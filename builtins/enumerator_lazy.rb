@@ -242,7 +242,6 @@ class Enumerator
       return super if b
       with.each do |a|
         raise TypeError, "wrong argument type #{a.class} (must respond to :each)" unless a.respond_to?(:each)
-        __sp_absent("zip") if (a.is_a?(Lazy) && !a.size.is_a?(Integer)) || (a.is_a?(Range) && a.end.nil? && !__sp_int_range?(a))
       end
       __sp_stage("zip", nil, with)
     end
@@ -251,10 +250,10 @@ class Enumerator
       a.is_a?(Range) && a.begin.is_a?(Integer) && (a.end.nil? || a.end.is_a?(Integer) || a.end == Float::INFINITY)
     end
 
-    # (an Enumerator that may be endless is asked for one value at a time, through another one: its own place stays)
+    # (one that may be endless is asked for one value at a time, through an Enumerator: its own place stays)
     def __sp_zip_source(a)
       return a if a.is_a?(Array) || __sp_int_range?(a)
-      return a.to_a unless a.is_a?(Enumerator) && !a.is_a?(Lazy) && !a.size.is_a?(Integer)
+      return a.to_a if a.is_a?(Hash) || (!a.is_a?(Range) && a.respond_to?(:size) && a.size.is_a?(Integer))
       Enumerator.new { |y| a.each { |v| y << v } }
     end
 

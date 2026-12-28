@@ -16066,6 +16066,9 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
     if (!nm || !sp_streq(nm, "lazy") || nt_ref(nt, id, "block") >= 0) continue;
     int src = nt_ref(nt, id, "receiver");
     if (src < 0) continue;
+    int indexed, held = lazy_chain_held(nt, id, &indexed);
+    if (held && indexed)
+      lazy_retry_note(0, nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
     /* only a finite source: a typed array, or an array literal */
     TyKind st = infer_type(c, src);
     int finite = ty_is_array(st) ||
@@ -16188,6 +16191,9 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
       node = call;
     }
     if (!hit) continue;
+    /* (one that is held runs nothing yet: the eager form stands only where the second compile cannot hold it) */
+    if (held)
+      lazy_retry_note(0, nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
     /* the chain's first stage is a lazy chain's (lazy_stage): CRuby runs
        its blocks and the later stages' once the chain is forced, which a
        method list in them answers by (pr_in_untyped_block) */

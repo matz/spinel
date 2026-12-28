@@ -88809,10 +88809,32 @@ static int lzv_forced_in_place(const NodeTable *nt, int id) {
     const char *nm = up >= 0 && !nt_safe_nav(nt, up) ? nt_str(nt, up, "name") : NULL;
     if (!nm || is_lazy_name(nm) || sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat")) return 0;
     if (cur == id && (sp_streq(nm, "each") || sp_streq(nm, "eager"))) return 0;
+    if (sp_streq(nm, "with_index") && nt_ref(nt, up, "block") >= 0) return 0;   /* (no loop takes its block in) */
     if (an_lazy_terminal_fuses(nt, up)) return 1;
     if (is_each_window(nm)) return nt_ref(nt, up, "block") < 0 && !an_lazy_past_window(nt, up) && an_lazy_next_call(nt, up) >= 0;
     if (!lazy_stage_name(nm) && !is_with_index_alias(nm) && !sp_streq(nm, "zip"))
       return builtin_method_known("Enumerable", nm) || sp_streq(nm, "each") || sp_streq(nm, "size") || sp_streq(nm, "eager") || sp_streq(nm, "force");
+    cur = up;
+  }
+  return 0;
+}
+/* Is the chain that starts at `lazy` call id one that no call forces where it stands, and are its stages all of them
+   the class's own? Then the class holds it, in the second compile (desugar_lazy_values). *indexed: a with_index of it
+   has a block, which no loop takes in. */
+int lazy_chain_held(const NodeTable *nt, int id, int *indexed) {
+  static const char *const own[] = {
+    "map", "collect", "select", "filter", "find_all", "reject", "filter_map", "flat_map", "collect_concat", "take",
+    "take_while", "drop", "drop_while", "compact", "uniq", "with_index", "each_with_index", "each_slice", "each_cons",
+    "each_with_object", "with_object", "chunk_while", "slice_when", "lazy", NULL };
+  *indexed = 0;
+  if (lzv_forced_in_place(nt, id)) return 0;
+  for (int cur = id, d = 0; d < 64; d++) {
+    int up = an_lazy_next_call(nt, cur);
+    const char *nm = up >= 0 ? nt_str(nt, up, "name") : NULL;
+    if (!nm || !(lazy_stage_name(nm) || is_with_index_alias(nm) || is_with_object_alias(nm) || is_each_window(nm) || sp_streq(nm, "zip") ||
+                 sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when"))) return 1;
+    if (!str_in(nm, own)) return 0;
+    if (sp_streq(nm, "with_index") && nt_ref(nt, up, "block") >= 0) *indexed = 1;
     cur = up;
   }
   return 0;

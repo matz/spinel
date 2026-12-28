@@ -18807,6 +18807,56 @@ static int demr_rewrite_each_entry_and_chain(Compiler *c, NodeTable *nt, int id,
   return 0;
 }
 
+/* Does class k of the program answer to_set by a method of its own, a def or a reader? */
+static int to_set_own_class(Compiler *c, int id, int k) {
+  const ClassInfo *ci = &c->classes[k];
+  int reopen = is_builtin_reopen(ci->name);
+  if (comp_class_is_module(c, ci) || !(reopen || ci->instantiated || ci->ctor_reachable) || sp_streq(ci->name, "Set") ||
+      is_object_base_name(ci->name))
+    return 0;
+  MethodLookup ml = { .def_class = -1 };
+  if (reopen) return call_target(c, id, k, "to_set", CT_OWN, NULL) >= 0;
+  return call_target(c, id, k, "to_set", CT_METHODS, NULL) >= 0 || call_attr_target(c, id, k, "to_set", 0, &ml) != 0;
+}
+/* `x.to_set` on a value whose class the run gives, where some class it can be has a to_set of its own:
+
+     (__tosetr = x; __tosetr.instance_of?(K1) || ... ? __tosetr.to_set { blk } : __tosetr.to_set { blk' })
+
+   The first call is the class's, and the second, marked, the set package's (demr_rewrite_to_set). 1 if split. */
+static int to_set_split(Compiler *c, int id, TyKind rt) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, encl = c->nscope[id], cond = -1;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), over = ty_is_object(rt) ? ty_object_class(rt) : -1;
+  char rn[64]; snprintf(rn, sizeof rn, "__tosetr_%s", comp_node_tag(c, id));
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].name || (over >= 0 && !is_descendant(c, k, over)) || !to_set_own_class(c, id, k) || !poly_recv_may_be(c, id, k)) continue;
+    const char *tm = is_builtin_reopen(c->classes[k].name) ? "is_a?" : "instance_of?";
+    int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[k].name)), -1);
+    nt_mark_builtin_call(nt, test);
+    cond = cond < 0 ? test : disp_choose(nt, cond, nt_new_node(nt, "TrueNode"), test);
+  }
+  if (cond < 0) return 0;
+  int own = te_call(nt, te_lvread(nt, rn), "to_set", -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+  int set = te_call(nt, te_lvread(nt, rn), "to_set", -1, blk);
+  nt_node_set_int(nt, own, "to_set_arm", 1);
+  nt_node_set_int(nt, set, "to_set_arm", 2);
+  if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, set, 1);
+  nt_set_safe_nav(nt, id, 0);
+  int stmts[2] = { te_lvwrite(nt, rn, recv), disp_choose(nt, cond, own, set) };
+  for (int j = base; j < nt->count; j++)
+    if ((nt_kind(nt, j) == NK_LocalVariableReadNode || nt_kind(nt, j) == NK_LocalVariableWriteNode) &&
+        strncmp(nt_str(nt, j, "name"), "__tosetr", 8) == 0) nt_node_set_int(nt, j, "depth", 0);
+  nt_node_set_type(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, stmts, 2));
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+  comp_grow_node_arrays(c);
+  comp_stamp_new_scope(c, base, encl);
+  Scope *es = comp_scope_of(c, id);
+  if (es) scope_local_intern(es, rn);
+  return 1;
+}
 /* Phase 1: `enum.to_set` -> `Set.new(enum.to_a)` / `Set.__sp_to_set[_nav](enum)`. */
 static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *rty,
                                const DemrPass *ctx, int *changed) {
@@ -18842,6 +18892,14 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
       (ty_is_hash(rt) || ty_is_array(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
        rt == TY_STR_RANGE || rt == TY_ENUMERATOR || rt == TY_POLY))
     return 0;   /* (a value of several types: its dispatch picks) */
+  /* (a class of the program with a to_set of its own takes the call where the value is of it) */
+  int arm = (int)nt_int(nt, id, "to_set_arm", 0);
+  if (arm == 1) return 0;
+  if (!arm && an_user_defines_or_reads(c, "to_set") && (rt == TY_POLY || (ty_is_object(rt) && call_target(c, id, ty_object_class(rt), "to_set", CT_METHODS, NULL) < 0)) &&
+      to_set_split(c, id, rt)) {
+    *changed = 1;
+    return 1;
+  }
   /* Set#to_set is the receiver itself, which is also what keeps a
      `to_set.to_set` chain from nesting one Set.new inside another (#3623) */
   if (ty_is_object(rt) && ty_object_class(rt) == ctx->set_cid && nt_ref(nt, id, "block") < 0) {

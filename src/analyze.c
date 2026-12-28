@@ -18213,6 +18213,7 @@ static inline int demr_class_may_have_e2a(const DemrPass *ctx, int cid) {
   return ctx->class_has_e2a[cid];
 }
 
+static int demr_call_argc(const NodeTable *nt, int id);
 static int enum_stream_split(Compiler *c, int id, DemrPass *ctx);
 /* Does subtree n of a block jump by redo or retry outside a nested def, class or lambda? */
 static int to_h_block_jumps(const NodeTable *nt, int n) {
@@ -18227,10 +18228,20 @@ static int to_h_block_jumps(const NodeTable *nt, int n) {
 static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const char *nm,
                                    DemrRecvTy *rty, DemrPass *ctx, int late) {
   if (!nm || !sp_streq(nm, "to_h") || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode ||
-      nt_ref(nt, id, "arguments") >= 0) return 0;
+      demr_call_argc(nt, id) > 0) return 0;
   int trecv = nt_ref(nt, id, "receiver");
   if (trecv < 0) return 0;
   TyKind rt = rty ? demr_recv_ty(c, rty) : infer_type(c, trecv);
+  /* (a Hash subclass's object, where the builtin's to_h answers, a super's call among them: the Hash it holds first,
+     whose own to_h then takes the block) */
+  int own = cplan_builtin_call(c, id);
+  if (ty_is_object(rt) && comp_ary_is_hash(c, ty_object_class(rt)) && !nt_safe_nav(nt, id) &&
+      (own || call_target(c, id, ty_object_class(rt), "to_h", CT_METHODS, NULL) < 0)) {
+    int hash = an_interpose_recv_call(c, id, "to_h", -1);
+    if (hash < 0) return 0;
+    nt_mark_builtin_call(nt, hash);
+    return 1;
+  }
   if (rt != TY_POLY) return 0;
   for (int ci = 0; ci < c->nclasses; ci++)
     if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0) return 0;

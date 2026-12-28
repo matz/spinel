@@ -10823,7 +10823,7 @@ int infer_global_const_types(Compiler *c) {
                   k == NK_MultiWriteNode);
       if (!keep && k == NK_CallNode) {
         const char *cnm = nt_str(nt, id, "name");
-        if (cnm && (is_push_alias(cnm) || sp_streq(cnm, "[]="))) {
+        if (cnm && (nt_name_has(nt, id, BN_P_IS_PUSH_ALIAS) || sp_streq(cnm, "[]="))) {
           int crecv = nt_ref(nt, id, "receiver");
           if (crecv >= 0 && nt_kind(nt, crecv) == NK_ConstantReadNode) keep = 1;
         }

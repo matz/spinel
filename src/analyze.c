@@ -15318,8 +15318,7 @@ static int desugar_str_range_methods(Compiler *c) {
 int desugar_sym_to_proc_call_at(Compiler *c, LowerCtx *lc, int id) {
   (void)lc;
   NodeTable *nt = (NodeTable *)c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  if (!nm || !is_call_or_yield(nm)) return 0;
+  if (!nt_name_has(nt, id, BN_CALL_OR_YIELD)) return 0;
   int tp = nt_ref(nt, id, "receiver");
   if (tp < 0 || nt_kind(nt, tp) != NK_CallNode) return 0;
   const char *tpn = nt_str(nt, tp, "name");

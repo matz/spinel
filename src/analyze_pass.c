@@ -1605,7 +1605,7 @@ static int prog_has_unnamed_ivar_writer(Compiler *c) {
     const char *cn = nt_str(nt, id, "name");
     if (!cn) continue;
     /* (a C extension's manifest call, whichever pass registers it) */
-    if (is_unspelled_ivar_writer(cn) || !strncmp(cn, "__cext_", 7)) return 1;
+    if (nt_name_has(nt, id, BN_UNSPELLED_IVAR_WRITER) || !strncmp(cn, "__cext_", 7)) return 1;
     if (!is_attr_may_write(cn)) continue;
     /* a name the program computes: the class table cannot list it */
     int an; const int *av = nt_call_args(nt, id, &an);
@@ -3731,7 +3731,7 @@ typedef struct {
   NtStamp st;
   unsigned long edits;
   unsigned sgen, sedit, rewrites, lgen;
-  int count, nscopes;
+  int count, nscopes, in_probe;
   LocalVar **key;
   int *head, *next, nb, built;
 } LvWrites;
@@ -3767,9 +3767,8 @@ static void lv_writes_build(Compiler *c, LvWrites *ix) {
   for (int i = nw - 1; i >= 0; i--) {   /* (chains in node order) */
     int w = ws[i];
     ix->next[w] = -1;
-    const char *wn = nt_str(nt, w, "name");
-    Scope *ws_sc = wn ? comp_scope_of(c, w) : NULL;
-    LocalVar *lv = ws_sc ? scope_local(ws_sc, wn) : NULL;
+    Scope *ws_sc = comp_scope_of(c, w);
+    LocalVar *lv = ws_sc ? scope_local_node(nt, ws_sc, w) : NULL;
     if (!lv) continue;
     unsigned b = lv_writes_bucket(lv, nb);
     while (ix->key[b] && ix->key[b] != lv) b = (b + 1) & (unsigned)(nb - 1);
@@ -3778,9 +3777,11 @@ static void lv_writes_build(Compiler *c, LvWrites *ix) {
     ix->head[b] = w;
   }
   free(ws);
+  int in_probe = an_nt_in_probe();
   ix->nt = nt;
   ix->st = nt_stamp(nt);
-  ix->edits = an_nt_net_edits(nt);
+  ix->edits = (in_probe ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
+  ix->in_probe = in_probe;
   ix->sgen = comp_scope_index_gen();
   ix->sedit = c->scope_edit_gen;
   ix->rewrites = c->nscope_rewrites;
@@ -3791,8 +3792,10 @@ static void lv_writes_build(Compiler *c, LvWrites *ix) {
 }
 static void lv_writes_ensure(Compiler *c, LvWrites *ix) {
   const NodeTable *nt = c->nt;
+  int in_probe = an_nt_in_probe();
+  unsigned long sedits = (in_probe ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
   if (!ix->built || ix->nt != nt || ix->count != nt->count || ix->nscopes != c->nscopes ||
-      !nt_stamp_holds(nt, ix->st, 0) || ix->edits != an_nt_net_edits(nt) ||
+      !nt_stamp_holds(nt, ix->st, 0) || ix->in_probe != in_probe || ix->edits != sedits ||
       ix->sgen != comp_scope_index_gen() || ix->sedit != c->scope_edit_gen ||
       ix->rewrites != c->nscope_rewrites || ix->lgen != comp_locals_gen())
     lv_writes_build(c, ix);
@@ -3817,9 +3820,8 @@ static int local_alias_store_source(Compiler *c, LvWrites *ix, int recv) {
   int src = -1;
   TyKind kind = TY_UNKNOWN;
   for (int hop = 0; hop < 4 && recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode; hop++) {
-    const char *nm = nt_str(nt, recv, "name");
-    Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
-    LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+    Scope *sc = comp_scope_of(c, recv);
+    LocalVar *lv = sc ? scope_local_node(nt, sc, recv) : NULL;
     if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) break;
     int v0 = -1, ok = 1;
     TyRef slot = TY_REF_NULL;
@@ -15492,7 +15494,7 @@ static void container_local_literals_walk(Compiler *c, Scope *sc, const char *nm
     if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode) break;
     Scope *vsc = comp_scope_of(c, v);
     const char *vnm = nt_str(nt, v, "name");
-    LocalVar *vlv = vsc && vnm ? scope_local(vsc, vnm) : NULL;
+    LocalVar *vlv = vsc && vnm ? scope_local_node(nt, vsc, v) : NULL;
     if (vlv && vlv->is_block_param) break;
     sc = vsc;
     nm = vnm;
@@ -16018,6 +16020,7 @@ typedef struct { int call, cid, cside, used, n; int cls[16]; const char *iv[16];
 typedef struct { ElabStamp elab; unsigned long hgen; unsigned marks, drops; } GetterStamp;
 typedef struct {
   ClStamp at; ClKept *e; int *used_idx; int cap, used;
+  unsigned char flag_shapes[8];   /* bitmask of (depth>=0) | ((levels>=0)<<1) shapes present per (builders,calls,or_writes) */
   GetterKept *getters; int getter_cap, ngetters; GetterStamp getters_at;   /* (cl_getter_targets) */
 } ClTab;
 struct ContainerMemo {
@@ -16055,6 +16058,7 @@ static void cl_getters_clear(ClTab *t) {
 static void cl_tab_clear(ClTab *t) {
   for (int i = 0; i < t->used; i++) cl_kept_clear(&t->e[t->used_idx[i]]);
   t->used = 0;
+  memset(t->flag_shapes, 0, sizeof t->flag_shapes);
   cl_getters_clear(t);
 }
 static void cl_tab_free(ClTab *t) {
@@ -16147,18 +16151,35 @@ static int cl_kept_valid(struct ContainerMemo *m, const ClKept *e) {
   unsigned long long gen = cl_walk_gen(m);
   return gen && e->gen == gen;
 }
+static inline int cl_flag_idx(int b, int ca, int o) {
+  return ((b != 0) << 2) | ((ca != 0) << 1) | (o != 0);
+}
+static inline unsigned char cl_shape_bit(int depth, int levels) {
+  return (unsigned char)(1u << (((depth >= 0) ? 1 : 0) | ((levels >= 0) ? 2 : 0)));
+}
 static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, unsigned kh_base,
                                   int depth, const ContainerLiterals *out) {
   if (!m->cur.cap) return NULL;
   int levels = out->levels, b = out->builders, ca = out->calls, o = out->or_writes;
-  const ClKept *f = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, -1, -1, b, ca, o), -1, -1, b, ca, o);
-  if (cl_kept_valid(m, f) && depth <= f->d_max && levels <= f->l_max) return f;
-  const ClKept *dl = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, depth, -1, b, ca, o), depth, -1, b, ca, o);
-  if (cl_kept_valid(m, dl) && levels <= dl->l_max) return dl;
-  const ClKept *ld = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, -1, levels, b, ca, o), -1, levels, b, ca, o);
-  if (cl_kept_valid(m, ld) && depth <= ld->d_max) return ld;
-  const ClKept *e = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, depth, levels, b, ca, o), depth, levels, b, ca, o);
-  return cl_kept_valid(m, e) ? e : NULL;
+  unsigned char sm = m->cur.flag_shapes[cl_flag_idx(b, ca, o)];
+  if (!sm) return NULL;
+  if (sm & 1u) {
+    const ClKept *f = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, -1, -1, b, ca, o), -1, -1, b, ca, o);
+    if (cl_kept_valid(m, f) && depth <= f->d_max && levels <= f->l_max) return f;
+  }
+  if (sm & 2u) {
+    const ClKept *dl = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, depth, -1, b, ca, o), depth, -1, b, ca, o);
+    if (cl_kept_valid(m, dl) && levels <= dl->l_max) return dl;
+  }
+  if (sm & 4u) {
+    const ClKept *ld = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, -1, levels, b, ca, o), -1, levels, b, ca, o);
+    if (cl_kept_valid(m, ld) && depth <= ld->d_max) return ld;
+  }
+  if (sm & 8u) {
+    const ClKept *e = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, depth, levels, b, ca, o), depth, levels, b, ca, o);
+    if (cl_kept_valid(m, e)) return e;
+  }
+  return NULL;
 }
 /* Keeps the walk's answer `got`, begun at stamp `at` in generation `gen`,
    where it holds: nothing it rests on moved during the walk */
@@ -16178,6 +16199,7 @@ static void cl_kept_put(Compiler *c, VoKey key, unsigned kh, int depth, int leve
     int cap = old.cap ? old.cap : 1024;
     while (4 * (live + 1) > cap) cap *= 2;
     t->cap = cap; t->used = 0;
+    memset(t->flag_shapes, 0, sizeof t->flag_shapes);
     t->e = sp_xcalloc((size_t)t->cap, sizeof *t->e);
     t->used_idx = sp_xmalloc(sizeof *t->used_idx * (size_t)(t->cap / 2 + 1));
     unsigned mask = (unsigned)(t->cap - 1);
@@ -16191,6 +16213,7 @@ static void cl_kept_put(Compiler *c, VoKey key, unsigned kh, int depth, int leve
       while (t->e[h].key.kind) h = (h + 1) & mask;
       t->e[h] = *oe;
       t->used_idx[t->used++] = (int)h;
+      t->flag_shapes[cl_flag_idx(oe->builders, oe->calls, oe->or_writes)] |= cl_shape_bit(oe->depth, oe->levels);
     }
     free(old.e); free(old.used_idx);
   }
@@ -16199,6 +16222,7 @@ static void cl_kept_put(Compiler *c, VoKey key, unsigned kh, int depth, int leve
   else t->used_idx[t->used++] = (int)(e - t->e);
   e->key = key; e->hash = kh; e->depth = depth; e->levels = levels; e->builders = got->builders; e->calls = got->calls;
   e->or_writes = got->or_writes;
+  t->flag_shapes[cl_flag_idx(got->builders, got->calls, got->or_writes)] |= cl_shape_bit(depth, levels);
   e->d_max = (signed char)d_max; e->l_max = (signed char)l_max;
   if (key.name) e->key.name = e->name = sp_xstrdup(key.name);
   e->typed = got->typed; e->gen = (gen && cur_gen == gen) ? gen : 0; e->typed_epoch = m->typed_epoch;
@@ -16265,7 +16289,8 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
 static void cl_stale_note(ClKept *e, const ClStamp *at, int depth, int levels, ClStep step, const void *arg);
 static unsigned long cl_stale_reads(void);
 static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
-  if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
+  unsigned kh_base = vo_key_hash(key);
+  if (vo_seen_2d_h(&out->seen, key, kh_base, depth, out->levels)) return;
   struct ContainerMemo *m = cl_memo(c);
   if (imemo_dep_on) {
     cl_walk_enter(m);
@@ -16273,7 +16298,6 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
     m->walking--;
     return;
   }
-  unsigned kh_base = vo_key_hash(key);
   const ClKept *e = cl_kept_find(m, key, kh_base, depth, out);
   if (e && g_cmr_opt && !m->probe_tab && e->typed) {
     unsigned long long g = cl_walk_gen(m);
@@ -16298,7 +16322,7 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   unsigned long long gen = cl_walk_gen(m);
   unsigned long stale_reads = cl_stale_reads();
   ContainerLiterals own = cl_sub_open(out, out->builders, out->calls);
-  vo_seen_2d(&own.seen, key, depth, own.levels);
+  vo_seen_2d_h(&own.seen, key, kh_base, depth, own.levels);
   cl_walk_enter(m);
   step(c, &own, depth, arg);
   m->walking--;

@@ -1758,8 +1758,32 @@ int        nt_nodes_equal(const NodeTable *nt, int a, int b);
 
 /* Generic child iteration (for structural walks that don't know field
    names). Ref fields and array-field elements are the node's children. */
-int        nt_num_refs(const NodeTable *nt, int id);
-int        nt_ref_at(const NodeTable *nt, int id, int i);   /* ref value, may be -1 */
+static inline int nt_node_ref_count(const SpNode *nd) {
+  return __builtin_popcount((unsigned)nd->rmask) + (int)nd->nr;
+}
+/* Locate the i-th ref in exact insertion order: returns hot slot 0..NT_HREF_COUNT-1
+   or -(cold_idx + 1) for nd->r[cold_idx]. */
+static inline int nt_node_ref_locate(const SpNode *nd, int i) {
+  int hbefore = 0;
+  for (unsigned m = nd->rmask; m; m &= m - 1) {
+    int k = __builtin_ctz(m);
+    int p = nd->hpos[k];
+    if (p == i) return k;
+    if (p < i) hbefore++;
+  }
+  return -(i - hbefore + 1);
+}
+static inline int nt_num_refs(const NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return 0;
+  return nt_node_ref_count(&nt->nodes[id]);
+}
+static inline int nt_ref_at(const NodeTable *nt, int id, int i) {
+  if (id < 0 || id >= nt->count || i < 0) return -1;
+  const SpNode *nd = &nt->nodes[id];
+  if (i >= nt_node_ref_count(nd)) return -1;
+  int loc = nt_node_ref_locate(nd, i);
+  return loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
+}
 const char *nt_ref_key_at(const NodeTable *nt, int id, int i);
 void       nt_set_ref_at(NodeTable *nt, int id, int i, int child);
 void       nt_copy_refs(NodeTable *nt, int dst_id, int src_id);

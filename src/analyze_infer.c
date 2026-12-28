@@ -3283,7 +3283,7 @@ static int ivar_array_elems_all_int_array_impl(Compiler *c, int cid, const char 
       int is_store = is_store_alias(nm);
       int is_insert = sp_streq(nm, "insert");
       int is_concat = sp_streq(nm, "concat");
-      int is_append = is_array_push_family(nm);
+      int is_append = nt_name_has(nt, id, BN_ARRAY_PUSH_FAMILY);
       if (!is_store && !is_insert && !is_concat && !is_append) continue;
       int recv = nt_ref(nt, id, "receiver");
       if (recv < 0 || nt_kind(nt, recv) != NK_InstanceVariableReadNode) continue;

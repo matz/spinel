@@ -37824,6 +37824,13 @@ int elab_own_changes_after(Compiler *c, int cls, const char *name, LoadPoint fro
   return 0;
 }
 /* See analyze.h. */
+int elab_own_has(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || cls < 0 || cls >= c->nclasses) return 1;
+  const LrHist *h = lr_hist(r, cls, 0, name, 0);
+  return h && h->n > 0;
+}
+/* See analyze.h. */
 int elab_own_entries(Compiler *c, int cls, const char *name, LoadPoint from, int *late) {
   LoadRecord *r = c->lrec;
   *late = -1;

@@ -66603,10 +66603,11 @@ static int mm_changes_after(Compiler *c, int m, const char *nm, LoadPoint from) 
         elab_own_changes_after(c, u, nm, from)) return 1;
   return 0;
 }
+/* (the builtins on every class object's lookup path, which a class's extend comes ahead of) */
+static const int mm_cores[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_MODULE, CORE_CLASS };
 static int mm_core_mixes_in(Compiler *c, int m) {
-  static const int cores[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_MODULE, CORE_CLASS };
   for (int i = 0; i < 5; i++) {
-    int u = comp_core_class(c, cores[i]);
+    int u = comp_core_class(c, mm_cores[i]);
     if (u >= 0 && u < c->nclasses && u != m && comp_mixes_in(c, u, m, 1)) return 1;
   }
   return 0;
@@ -66671,7 +66672,6 @@ static int mm_path_classes(Compiler *c, int k, int module_recv, int *path, int c
    where Object, Kernel, BasicObject or Module (Class too, for a class) surely mixes m in already: CRuby's extend then adds no copy of m, and
    m stands behind them on the path (`class Object; include Q; end` and then `class Object; extend Q; end`)? */
 static int mm_extend_noop(Compiler *c, int k, int m, int module_recv) {
-  static const int cores[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_MODULE, CORE_CLASS };
   int path[64], any = 0, np = mm_path_classes(c, k, module_recv, path, 64);
   int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT);
   for (int i = 0; i < np; i++) {
@@ -66688,8 +66688,8 @@ static int mm_extend_noop(Compiler *c, int k, int m, int module_recv) {
       if (p.region < 0 || mx[j].unplaced || mx[j].body > 0) return 0;
       int held = 0;
       for (int q = 0; q < 5 && !held; q++) {
-        int cu = comp_core_class(c, cores[q]);
-        if (cu < 0 || cu >= c->nclasses || (module_recv && cores[q] == CORE_CLASS)) continue;
+        int cu = comp_core_class(c, mm_cores[q]);
+        if (cu < 0 || cu >= c->nclasses || (module_recv && mm_cores[q] == CORE_CLASS)) continue;
         held = elab_mixed_at(c, cu, 0, m, p) == ELAB_YES;
       }
       if (!held) return 0;
@@ -66732,10 +66732,31 @@ static int mm_plain_statement(Compiler *c, int n) {
    where a mark after it tells the call at run time which side it runs on (mm_switch_rewrite); -1 where the call has
    no such change. Object, Kernel, BasicObject, Module and Class keep the name as they hold it at that point. */
 static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint from, int module_recv) {
-  static const int cores[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, CORE_MODULE, CORE_CLASS };
-  if (from.region < 0 || mm_core_mixes_in(c, m)) return -1;
+  if (from.region < 0 || mm_core_mixes_in(c, m) || mm_hook_may_go(c->nt)) return -1;
+  /* (a hook the program defines may run inside the change's statement, between the def and its word, `private def`,
+     or before the extend is done: the mark after the statement would be late for a call it makes) */
+  NT_FOREACH_KIND(c->nt, NK_DefNode, d) {
+    const char *dn = nt_str(c->nt, d, "name");
+    if (dn && (sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added") || sp_streq(dn, "extended") ||
+               sp_streq(dn, "extend_object") || sp_streq(dn, "included") || sp_streq(dn, "append_features") ||
+               sp_streq(dn, "prepended") || sp_streq(dn, "prepend_features") || sp_streq(dn, "method_removed") ||
+               sp_streq(dn, "method_undefined")))
+      return -1;
+  }
+  /* (each class-side method_missing of k or a class above it is defined before the point: the call has the hook on
+     either side) */
+  for (int s = an_scopes_named_first(c, "method_missing"); s >= 0; s = an_scopes_named_next(c, "method_missing", s)) {
+    int d = c->scopes[s].def_node, above = 0;
+    if (!c->scopes[s].is_cmethod) continue;
+    for (int u = k, n = 0; u >= 0 && u < c->nclasses && n < c->nclasses && !above; u = c->classes[u].parent, n++) {
+      above = u == c->scopes[s].class_id;
+      if (u == c->classes[u].parent) break;
+    }
+    if (!above && c->scopes[s].class_id >= 0) continue;
+    if (d < 0 || elab_point_may(c, d) || elab_cmp(elab_point_of(c, d), from) != PROG_BEFORE) return -1;
+  }
   for (int q = 0; q < 5; q++) {
-    int u = comp_core_class(c, cores[q]);
+    int u = comp_core_class(c, mm_cores[q]);
     if (u >= 0 && u < c->nclasses && elab_own_changes_after(c, u, nm, from)) return -1;
   }
   int oc = comp_core_class(c, CORE_OBJECT);
@@ -66863,6 +66884,9 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
          object's path, and CRuby's extend of it is then a no-op: so where the record shows each extend made after
          such a mixin, mm_extend_noop, the extend places nothing; else the record does not say which came first) */
       if (ext && mm_core_mixes_in(c, m) && mm_extend_noop(c, k, m, first)) ext = 0;
+      /* (a module with no entry of its own of the name holds it through a module it mixes in, which the loop reads
+         itself, extend and no-op alike: `module R; include Q; end` and `class Object; include Q; extend R; end`) */
+      if (ext && !undef && !elab_own_has(c, m, nm)) ext = 0;
       if (ext == 1 && mm_core_mixes_in(c, m)) ext = 2;
       /* (a protected holder answers a caller whose self is kind of the module, which this rewrite cannot read) */
       int prot = !undef && mv == SP_VIS_PROTECTED;

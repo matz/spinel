@@ -4641,4 +4641,10 @@ int prog_has_hash_default_block(Compiler *c);
 /* Is Kernel's function uname one a super reaches by its bare call: not one that reads its caller's frame, which the
    method's is not, nor one an emitter of its own iterates but loop and catch, which take the method's block */
 int kernel_fn_super_path(const char *uname);
+
+/* Shared wrapper depth bound and synthetic `$__spinel_ver_* = <int>` write
+   predicate for guarded method-body mixin/extend tail checks across call_plan
+   and codegen_stmt. */
+enum { CPLAN_BODY_MIXIN_MAX_DEPTH = 256 };
+int cplan_is_ver_cell_write(const NodeTable *nt, int st);
 #endif

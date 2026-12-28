@@ -2030,9 +2030,19 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver"), mi = -1;
-    static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
-    if (recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_range(w, c, recv, depth + 1))
+    static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", "dig", "find", "detect", "pop",
+                                           "shift", "delete", "delete_at", NULL };
+    /* (an object whose class is under no builtin holds no elements: `@svc.find(1)` runs its own method, below) */
+    TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
+    int plain = ty_is_object(rt) && comp_ty_ary_root(c, rt) < 0;
+    if (recv >= 0 && nm && !plain && str_in(nm, elem_rd) && array_src_holds_range(w, c, recv, depth + 1))
       return VO_STOP_1;
+    /* (a send of a name only the run gives may be any of them) */
+    if (recv >= 0 && nm && !plain && is_send_family(nm)) {
+      int an = 0; const int *av = nt_call_args(nt, node, &an);
+      if (an && nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode &&
+          array_src_holds_range(w, c, recv, depth + 1)) return VO_STOP_1;
+    }
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, node, nm);
     else if (ty_is_object(comp_ntype(c, recv))) {
       int k = ty_object_class(comp_ntype(c, recv));
@@ -7824,7 +7834,8 @@ static int vsite_new(Compiler *c, VsKind k, int site, int var, unsigned *b) {
    `=`, `||=` or `&&=`, a class variable's and a constant's too), call a String
    mutator on it (VS_MUT: the call, also through the calls that answer their
    receiver, `x.to_s << y`) or call any method on it (VS_RECV: the call whose
-   receiver it is), one entry per (kind, site), chained by (kind, variable)
+   receiver it is) or put elements in the container it holds (VS_FILL), one
+   entry per (kind, site), chained by (kind, variable)
    in node order. The refusals asked each of those by walking a
    node kind per candidate. Beside the chains, a per-node lookup the same
    walk fills: the call whose receiver a node is (comp_recv_parent). Chains
@@ -7849,6 +7860,10 @@ static void vsite_add_tail(Compiler *c, VsKind k, int site, int var) {
   if (c->vs.tail[b] >= 0) c->vs.next[c->vs.tail[b]] = e;
   else c->vs.head[b] = e;
   c->vs.tail[b] = e;
+}
+/* (a constant's and a class variable's reads are no VS_READ, but are receivers) */
+static int vsite_names_container(const NodeTable *nt, int n) {
+  return vsite_is_read(nt, n) || nt_kind(nt, n) == NK_ConstantReadNode || nt_kind(nt, n) == NK_ClassVariableReadNode;
 }
 static void vsite_build(Compiler *c, int toplevel) {
   const NodeTable *nt = c->nt;
@@ -7878,6 +7893,16 @@ static void vsite_build(Compiler *c, int toplevel) {
     /* every store into a variable, its `||=` and `&&=` and a class
        variable's included (VS_STORE) */
     if (vsite_is_store(k)) vsite_add(c, VS_STORE, u, u);
+    /* what puts elements in the container a variable holds (VS_FILL): a call that stores, `h[k] ||= v`, and the write
+       of a `Hash.new`, whose default it may answer */
+    if (vsite_is_store(k)) {
+      int nv = nt_paren_single(nt, nt_ref(nt, u, "value"));
+      if (nv >= 0 && nt_kind(nt, nv) == NK_CallNode && nt_name_is(nt, nv, SYM_NEW)) vsite_add(c, VS_FILL, u, u);
+    }
+    else if (k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode) {
+      int rv = nt_paren_single(nt, nt_ref(nt, u, "receiver"));
+      if (rv >= 0 && vsite_names_container(nt, rv)) vsite_add(c, VS_FILL, u, rv);
+    }
     if (k == NK_LocalVariableWriteNode) {
       int v = nt_ref(nt, u, "value");
       if (v >= 0 && v < n) { c->vs.wnext[u] = c->vs.whead[v]; c->vs.whead[v] = u; }
@@ -7891,9 +7916,10 @@ static void vsite_build(Compiler *c, int toplevel) {
       if (ru >= 0 && ru < n) c->vs.rparent[ru] = u;
       /* a constant or a class variable is a receiver here too: stores into its
          container share the receiver */
-      if (vsite_is_read(nt, ru) || nt_kind(nt, ru) == NK_ConstantReadNode ||
-          nt_kind(nt, ru) == NK_ClassVariableReadNode)
+      if (vsite_names_container(nt, ru)) {
         vsite_add(c, VS_RECV, u, ru);
+        if (container_fill_name(un)) vsite_add(c, VS_FILL, u, ru);
+      }
       if (un && sp_str_mutator(un, SP_MUT_LOCAL)) {
         while (str_self_call(nt, nt_paren_single(nt, r))) r = nt_ref(nt, nt_paren_single(nt, r), "receiver");
         int base = nt_paren_single(nt, r);
@@ -7980,6 +8006,14 @@ int comp_vsite_first(Compiler *c, VsKind k, NodeKind kind, const char *name, int
   vsite_sync(c);
   if (!name) return -1;
   return vsite_same_kind(c, c->vs.head[vsite_hash(k, kind, name, key) & (unsigned)(c->vs.nbuckets - 1)], k);
+}
+int comp_vsite_first_of(Compiler *c, VsKind k, int var) {
+  NodeKind vk; const char *vn; int key;
+  return vsite_key(c, var, &vk, &vn, &key) ? comp_vsite_first(c, k, vk, vn, key) : -1;
+}
+int comp_same_variable(Compiler *c, int a, int b) {
+  NodeKind ka, kb; const char *na, *nb; int ia, ib;
+  return vsite_key(c, a, &ka, &na, &ia) && vsite_key(c, b, &kb, &nb, &ib) && ka == kb && ia == ib && sp_streq(na, nb);
 }
 int comp_vsite_next(const Compiler *c, int e) {
   return (e >= 0 && e < c->vs.count) ? vsite_same_kind(c, c->vs.next[e], c->vs.kind[e]) : -1;

@@ -28304,6 +28304,7 @@ int emit_text_eval_hole(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (g_unsup.probe || defer_refusals_at(c, id) || !cplan_runtime_text_eval(c, id)) return 0;
   const char *name = nt_str(nt, id, "name");
+  if (!name) return 0;
   int recv = nt_ref(nt, id, "receiver"), argc;
   const int *argv = call_args(nt, id, &argc);
   warn_unrouted_call(c, id, name);

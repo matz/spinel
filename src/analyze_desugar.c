@@ -44037,6 +44037,28 @@ int desugar_builtin_splat_forward(Compiler *c) {
         continue;
       }
     }
+    /* (the whole list past splat_dispatch_on_length's cap, for a method of the program's: a builtin takes no such list) */
+    int over = (int)nt_int(nt, id, "spl_over", 0);   /* (the cap and 1) */
+    if (over && !g_infer_optimistic) {
+      TyKind wt = infer_type(c, recv);
+      if (!ty_is_untyped(wt) && !ty_is_object(wt) && !recv_may_reach_program_method(c, id, wt, nm)) {
+        char msg[160];
+        snprintf(msg, sizeof msg, "spinel: a splat of more than %d arguments into %s is not supported", over - 1, nm);
+        int ea[2] = { ast_const_read(nt, "NotImplementedError"), nt_new_str_like(nt, -1, msg) };
+        nt_node_set_ref(nt, id, "arguments", ast_args(nt, ea, 2));
+        nt_node_set_ref(nt, id, "receiver", -1);
+        nt_node_set_ref(nt, id, "block", -1);
+        nt_node_set_str(nt, id, "name", "raise");
+        nt_node_set_int(nt, id, "kernel_recv", 1);
+        nt_node_set_int(nt, id, "spl_over", 0);
+        nt_mark_builtin_call(nt, id);
+        comp_grow_node_arrays(c);
+        for (int k = 0; k < 2; k++) c->nscope[ea[k]] = c->nscope[id];
+        c->nscope[nt_ref(nt, id, "arguments")] = c->nscope[id];
+        changed = 1;
+        continue;
+      }
+    }
     int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
     /* (Time.new's keywords after the splat, `Time.new(*fields, in: z)`: the
        arm desugar_builtin_kwsplat makes of `Time.new(*fields, **h)`) */

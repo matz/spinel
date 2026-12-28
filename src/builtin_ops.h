@@ -1039,6 +1039,53 @@ typedef enum {
   IR_COUNT_RECV, /* as many times as the receiver's value (Integer#times) */
   IR_MANY        /* a number of times the receiver's size does not tell (cycle, loop) */
 } IterRuns;
+/* Canonical Layer 1 iterator operation IDs stored on IterRow.op.
+   Every row with the same method name carries the same IterOp (verified by
+   iter_rows_check), giving O(1) dispatch without duplicating name tables. */
+typedef enum {
+  ITER_OP_NONE = 0,
+  ITER_OP_EACH,
+  ITER_OP_EACH_PAIR,
+  ITER_OP_EACH_VALUE,
+  ITER_OP_EACH_KEY,
+  ITER_OP_EACH_WITH_INDEX,
+  ITER_OP_REVERSE_EACH,
+  ITER_OP_EACH_ENTRY,
+  ITER_OP_EACH_SLICE,
+  ITER_OP_EACH_CONS,
+  ITER_OP_EACH_CHAR,
+  ITER_OP_EACH_BYTE,
+  ITER_OP_EACH_LINE,
+  ITER_OP_EACH_GRAPHEME_CLUSTER,
+  ITER_OP_EACH_CODEPOINT,
+  ITER_OP_TAP,
+  ITER_OP_SPLIT,
+  ITER_OP_SCAN,
+  ITER_OP_CHARS,
+  ITER_OP_BYTES,
+  ITER_OP_CODEPOINTS,
+  ITER_OP_GRAPHEME_CLUSTERS,
+  ITER_OP_STEP,
+  ITER_OP_TIMES,
+  ITER_OP_UPTO,
+  ITER_OP_DOWNTO,
+  ITER_OP_PERMUTATION,
+  ITER_OP_COMBINATION,
+  ITER_OP_REPEATED_PERMUTATION,
+  ITER_OP_REPEATED_COMBINATION,
+  ITER_OP_DELETE_IF,
+  ITER_OP_REJECT_BANG,
+  ITER_OP_TAKE_WHILE,
+  ITER_OP_DROP_WHILE,
+  ITER_OP_SUM,
+  ITER_OP_COUNT,
+  ITER_OP_ALL,
+  ITER_OP_ANY,
+  ITER_OP_NONE_Q,
+  ITER_OP_ONE,
+  ITER_OP_TO_H,
+  ITER_OP_MAX
+} IterOp;
 typedef struct IterRow {
   TyKind fam;
   const char *name;
@@ -1048,6 +1095,7 @@ typedef struct IterRow {
   unsigned char answer;     /* IterAnswer */
   unsigned char flags;      /* IRF_* */
   unsigned char runs;       /* IterRuns */
+  unsigned char op;         /* IterOp */
 } IterRow;
 
 /* The first row of family fam for `name` that takes argc arguments (any
@@ -1057,6 +1105,9 @@ const IterRow *iter_row(TyKind fam, const char *name, int argc, unsigned skip);
    one that yields to its block before it answers? (The load-phase record
    asks it of a block whose receiver is not typed yet.) */
 int iter_row_named(const char *name);
+/* Canonical IterOp for iterator method `name` from iter_rows[] (O(1) hash
+   lookup), or ITER_OP_NONE if `name` has no cataloged IterOp. */
+IterOp iter_op_of_name(const char *name);
 /* Does family fam's row for `name` take the block's values apart as
    [key, value] pairs (IRF_PAIRS: to_h)? */
 int iter_row_pairs(TyKind fam, const char *name);
@@ -1102,9 +1153,15 @@ typedef enum {
 } BopMathOp;
 
 /* Single Layer 1 catalog for plain float-returning Math.* operations, shared
-   by analyze_infer.c and codegen_call_module.c. Pass argc < 0 to match any
-   arity (type inference). */
+   by analyze_infer.c and call_plan.c. Pass argc < 0 to match any arity (type
+   inference). */
 BopMathOp bop_math_lookup(const char *name, int argc);
 const char *bop_math_c_fn(BopMathOp op);
+const char *bop_math_poly_c_fn(BopMathOp op);
+
+/* Single Layer 1 catalog for Math::PI / Math::E constants. Returns the C macro
+   expression (`"SP_FLT_PI"` / `"SP_FLT_E"`) when `name` is a built-in Math
+   constant, or NULL otherwise. */
+const char *bop_math_const_c_expr(const char *name);
 
 #endif

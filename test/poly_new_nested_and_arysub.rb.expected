@@ -1,0 +1,15 @@
+"inst:inner:"
+"inst:outer:Box(1)"
+"inst:outer:inst:inner:"
+[BoxArr, true, true, 7]
+[BoxHash, true, 7, {a: 1, k: 7}]
+99
+"inst:d:inst:d:inst:d:inst:d:inst:d:inst:d:99"
+[1, 2, 3, [:recv, :a0, :a1]]
+[1, 2, 3, [:recv, :a0, :inst, :a1, :inst]]
+[10, 20, 30, [:recv, :a0, :wrapA]]
+[10, 20, 30, [:recv, :a0, :inst, :wrapA, :inst]]
+[[1, [3]], [[4], {extra: 2}]]
+[[1, [3]], [[4], {extra: 2}]]
+[5, 6, 7]
+[5, 6, 7]

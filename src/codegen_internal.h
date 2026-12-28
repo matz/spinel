@@ -552,6 +552,7 @@ typedef struct {
   int sn_proc_node;
   int sn_skip;
   int one_elem_raw;
+  int poly_new_skip;
 } CgCallArmState;
 
 typedef struct {
@@ -1319,20 +1320,9 @@ static inline const char *sig_poll_stmt(void) {
   return g_cgp.uses_traps ? "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_run_pending()"
                       : "if (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED))) sp_sig_poll_raise()";
 }
-int poll_scope_on_cycle(Compiler *c, int si);
-int poll_is_method_name(Compiler *c, const char *nm);
-int poll_pure_method(Compiler *c, int si);
-/* Can method si, or call n with its operands, never run a collection: no
-   allocation and no safe point on the way (codegen.c)? */
-int scope_cannot_collect(Compiler *c, int si);
-int call_cannot_collect(Compiler *c, int n);
-int poll_pure_loop(Compiler *c, int id);
-int poll_chunk_loop(Compiler *c, int id);
-int poll_chunk_body(Compiler *c, int body);
-int poll_pred_quiet(Compiler *c, int pred);
+#include "poll_plan.h"
 /* the passes a chunked loop runs between two polls (poll_chunk_loop) */
 #define SP_SIG_CHUNK 1024
-int poll_pure_iter(Compiler *c, int id);
 typedef struct {
   int quiet;          /* next emit_loop_body leaves polls to an enclosing loop */
   int polls_in_cond;  /* next emit_loop_body leaves polls to loop condition */
@@ -1493,6 +1483,8 @@ const char *emit_ctor_rt_arg(Compiler *c, int ci, const char *rtid, Buf *b);   /
 const char *ctor_rt_id(const char *cls, char *out, size_t n);
 int class_has_ctor(const ClassInfo *ci);   /* does the class get a sp_X_new (an object of it may exist) */
 int anon_class_text(Compiler *c, int ci, const char *obj, const char *head, Buf *b);
+char *nomethod_instance_head(int vis, const char *name);   /* the head anon_class_text takes; the caller frees it */
+void emit_member_names(const ClassInfo *cls, Buf *b);   /* a Struct's or Data's member names, as a C array */
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
 void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
@@ -1783,7 +1775,9 @@ int scope_missing_kw_message(Compiler *c, const Scope *m, char *out, size_t n);
    a Symbol's shows bare. */
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n);
+void buf_kw_key(Buf *b, const char *kn, size_t len, int is_sym);
 int sym_name_plain(const char *s);
+int sym_ident(const char *s, int suffix);
 /* True when `m`'s `**kwrest` takes a key of any class (TY_POLY_POLY_HASH):
    some call may bring it one that is no Symbol (bind_call_params). */
 int kwrest_any_key(Compiler *c, const Scope *m);
@@ -2521,6 +2515,8 @@ int emit_late_mixin_limit(Compiler *c, int id, Buf *b);
 /* s as the text of a C string literal, escaped as emit_c_escaped escapes it:
    s itself when it needs no escape (see codegen_util.c) */
 const char *c_lit_text(const char *s);
+/* ...inside the format of a sp_sprintf the program runs: a `%` is doubled too */
+const char *c_fmt_text(const char *s);
 /* A poly RHS assigned into a scalar slot needs an unbox. The statement form
    (emit_assign) and the expression form (`x = v` in value position) share the
    rule; #3303 was the expression form missing it. Returns 1 when it emitted. */

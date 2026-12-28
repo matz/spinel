@@ -967,7 +967,6 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
      other arguments in the array of them all */
   if (has_splat_arg && kwh < 0 && c->classes[k].instantiated) {
     const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
-    if (!rm) return;
     Buf cb, all; memset(&cb, 0, sizeof cb); memset(&all, 0, sizeof all);
     int sp = stk >= 0 ? stk : atmp[0];
     if (argc > 1) {
@@ -984,6 +983,14 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
         else emit_boxed_repr(c, repr_rendered(c, atmp_ty[a], U->atmp_h && U->atmp_h[a]), tn, &all);
         buf_puts(&all, "); ");
       }
+    }
+    if (!rm) {   /* bindings of fixed counts: one is chosen by the length (`io.gets(*args)`) */
+      if (emit_poly_native_splat_arm(c, k, nk, name, tv, sp, tr, ret, plan_slot_oint(c, id, ret), is_setter_val, &cb)) {
+        buf_printf(b, " case %d: {%s%s break; }", k, all.p ? all.p : "", cb.p);
+        if (g_plan_check) pa_observe(PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
+      }
+      free(cb.p); free(all.p);
+      return;
     }
     if (sp_streq(rm->ret, "string?")) buf_puts(&cb, "sp_box_nullable_str_new(");
     buf_printf(&cb, "%s((%s *)_t%d.v.p, _t%d->len, _t%d->data)",
@@ -1039,7 +1046,7 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
       emit_poly_native_arm_stmt(c, cb.p, mret, mret_h, ret, plan_slot_oint(c, id, ret), tr, is_setter_val, &arm);
       fit = 1;
     }
-    else buf_printf(&arm, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", name, tv);
+    else buf_printf(&arm, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", c_lit_text(name), tv);
     free(cb.p);
   }
   buf_puts(&arm, " } break;");
@@ -1870,7 +1877,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
        was written with (cplan_call_name), whatever its length */
     Buf osget; memset(&osget, 0, sizeof osget);
     buf_printf(&osget, "sp_OpenStruct_get((sp_OpenStruct *)_t%d.v.p, sp_sym_intern(\"%s\"))",
-               tv, cplan_call_name(nt, id));
+               tv, c_lit_text(cplan_call_name(nt, id)));
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OPENSTRUCT) _t%d = ",
                tv, tv, tr);
     if (ret == TY_POLY) buf_puts(b, osget.p);
@@ -2678,7 +2685,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
         int kept = emit_poly_builtin_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, 0, b);
         if (g_plan_check) pa_observe(PA_TRIAL, PA_KEY_TRIAL + PT_ARRAY_FALLBACK, -1, TY_UNKNOWN, kept);
         if (!kept)
-          buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
+          buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
         obj_default_done = 1;
       }
       break;
@@ -3136,9 +3143,10 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
        itself (#9269) */
     int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) {
-      /* a splat goes to a binding that is all :rest, as the plan's arm and
-         its emission take it (`io.print(*parts)` on a boxed StringIO) */
-      if (has_splat_arg) ncand += kwh < 0 && c->classes[k].instantiated && cplan_native_all_rest(c, nk, name) != NULL;
+      /* a splat goes to a binding that is all :rest, or to the one of its count, as the plan's arm and
+         its emission take it (`io.print(*parts)`, `io.gets(*args)` on a boxed StringIO) */
+      if (has_splat_arg) ncand += kwh < 0 && c->classes[k].instantiated &&
+                                  (cplan_native_all_rest(c, nk, name) || emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, TY_POLY, 0, 0, NULL));
       else if (c->classes[k].instantiated) {
         for (int n = kw_pos ? pos_argc : argc; n <= argc; n++) {
           int nmi = comp_native_method_find(c, nk, name, n, 0);
@@ -3667,7 +3675,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
           emit_poly_temp_boxed(c, T, a, arg, b);
           buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", first + a);
         }
-        buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", name, tv, argc);
+        buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", c_lit_text(name), tv, argc);
         for (int a = 0; a < argc; a++) buf_printf(b, "%s_t%d", a ? ", " : "", first + a);
         buf_puts(b, "})); }\nelse ");
       } else {
@@ -5124,7 +5132,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
           ret != TY_POLY &&
           (SP_NUM_ARM[ai].box_as != TY_UNKNOWN ? ret != SP_NUM_ARM[ai].box_as
                                                : (ret != TY_POLY_ARRAY && ret != TY_INT_ARRAY)))
-        buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
+        buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
       else {
         buf_printf(b, " _t%d = ", tr);
         switch (SP_NUM_ARM[ai].kind) {
@@ -5386,7 +5394,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     /* Never leave the switch without a default: with every user arm
        dropped as incompatible, an armless switch fell through and the
        call answered the result temp's zero initializer, silently. */
-    else if (!root_whole) buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
+    else if (!root_whole) buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
     free(mb.p);
   }
   /* `x[a, b]` beside a user class's own two-argument `[]`: a String or

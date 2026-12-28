@@ -1,0 +1,28 @@
+"full false {} a"
+"full true {order: :top} a"
+"full false {} a"
+"full true {order: :top} a"
+"sub of full false {} a"
+"sub of full true {order: :top} a"
+nil
+nil
+"told false b"
+"told false b"
+"[b (Wrap)]"
+"[b (Wrap)]"
+[1]
+[1]
+"b (RuntimeError)"
+"b (RuntimeError)"
+test/exception_own_full_message_rescue.rb:64:in '<main>': c (RuntimeError)
+"full false {} d"
+"full false {} d"
+"full false {} d"
+:full_message
+"full true {} m"
+arg
+full false {} m
+full false {} m!
+nil
+arg
+told true m

@@ -3231,6 +3231,12 @@ static const char *sp_kw_key_name_data(sp_RbVal k) {
   return n ? n : sp_poly_check_str(k);
 }
 
+/* Appends member `name`, as its Symbol inspects, to the missing keywords listed in buf; answers the list's new length */
+static size_t sp_kw_missing_add(char *buf, size_t cap, size_t len, const char *name) {
+  if (len >= cap) return len;
+  return len + (size_t)snprintf(buf + len, cap - len, "%s%s", len ? ", " : "", sp_sym_inspect(sp_sym_intern(name)));
+}
+
 sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsigned char *lit, int is_data)
 {
   SP_GC_ROOT_RBVAL(h);
@@ -3267,7 +3273,7 @@ sp_RbVal sp_kw_splat_check(sp_RbVal h, const char *const *mem, int n, const unsi
         f = sp_kw_key_names(nm.tag == SP_TAG_NIL ? sp_kw_key_name(k) : sp_rbval_string_bytes(nm), mem[i]);
       }
       if (f) continue;
-      if (len < sizeof buf) len += (size_t)snprintf(buf + len, sizeof buf - len, "%s:%s", cnt ? ", " : "", mem[i]);
+      len = sp_kw_missing_add(buf, sizeof buf, len, mem[i]);
       cnt++;
     }
     if (cnt) sp_raise_kw_error("missing", cnt, buf);
@@ -5592,6 +5598,23 @@ sp_bool sp_feat_base_same(sp_RbVal base, sp_RbVal given, const char *hook) {
   return FALSE;
 }
 
+/* sp_raise_frozen_obj for a builtin Hash held as its pointer and class. */
+SP_COLD void sp_raise_frozen_hash_at(void *h, int cls_id) {
+  sp_raise_frozen_obj(sp_box_obj(h, cls_id), (&("\xff" "can't modify frozen Hash")[1]));
+}
+
+/* A boxed value a typed Array, or a key or value a typed Hash, cannot hold. */
+SP_NORETURN SP_COLD void sp_raise_typed_elem(sp_RbVal v, const char *kind) {
+  sp_exc_stage_recv(v);
+  sp_raise_cls("TypeError", sp_sprintf("cannot store %s into an Array[%s]: a typed array holds one kind of element",
+                                       sp_poly_class_name(v), kind));
+}
+SP_NORETURN SP_COLD void sp_raise_typed_hash_part(sp_RbVal v, const char *part, const char *kind) {
+  sp_exc_stage_recv(v);
+  sp_raise_cls("TypeError", sp_sprintf("cannot store %s as a %s of a hash Spinel typed with %s %ss (the hash was not widened for this store)",
+                                       sp_poly_class_name(v), part, kind, part));
+}
+
 SP_COLD void sp_raise_frozen_obj(sp_RbVal v, const char *what) {
   SP_GC_ROOT_RBVAL(v);
   what = sp_frozen_what(v, what);
@@ -7358,6 +7381,60 @@ SP_NORETURN SP_COLD void sp_raise_nomethod_rest_c(int czset, void *cz, const cha
   if (sp_poly_length(kw) > 0) sp_PolyArray_push(a, kw);
   if (czset) SP_CAUSE_STAGE(cz);
   sp_raise_nomethod_obj(msg, name, recv, a);
+}
+
+/* The NoMethodError raisers generated code and spinel_rt.h's boxed helpers
+   call: on a boxed receiver with no argument (sp_raise_poly_nomethod, and
+   sp_raise_poly_nomethod0 with an empty #args), on nil, on a bare Object.new,
+   and a dispatcher's variadic and rest forms. */
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod(const char *m, sp_RbVal v) {
+  sp_raise_cls("NoMethodError", sp_nomethod_msg(m, v));
+}
+SP_NORETURN SP_COLD void sp_raise_poly_nomethod0(const char *m, sp_RbVal v) {
+  sp_raise_cls("NoMethodError", sp_nomethod_msg_args(m, v, 0, NULL));
+}
+SP_NORETURN SP_COLD SP_NOINLINE void sp_poly_plain_obj_raise(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, v, n, args));
+  abort();
+}
+SP_NORETURN SP_COLD SP_NOINLINE void sp_nil_recv_raise(const char *m) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), 0, NULL));
+  abort();
+}
+SP_NORETURN SP_COLD SP_NOINLINE void sp_nil_recv_raise_args(const char *m, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args(m, sp_box_nil(), n, args));
+  abort();
+}
+SP_NORETURN SP_COLD SP_NOINLINE void sp_raise_nomethod_call(const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  sp_raise_nomethod_va(0, NULL, msg, name, recv, n, ap);
+}
+SP_NORETURN SP_COLD SP_NOINLINE void sp_raise_nomethod_call_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_int n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  sp_raise_nomethod_va(1, cz, msg, name, recv, n, ap);
+}
+SP_NORETURN SP_COLD SP_NOINLINE void sp_raise_nomethod_call_rest(const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw) {
+  sp_raise_nomethod_rest_c(0, NULL, msg, name, recv, rest, kw);
+}
+SP_NORETURN SP_COLD SP_NOINLINE void sp_raise_nomethod_call_rest_cz(void *cz, const char *msg, sp_RbVal name, sp_RbVal recv, sp_RbVal rest, sp_RbVal kw) {
+  sp_raise_nomethod_rest_c(1, cz, msg, name, recv, rest, kw);
+}
+
+/* A typed raise using a String message keeps its object for Exception#message.
+   The boxed dummy result lets this diverging call feed any expression slot. */
+SP_NORETURN SP_COLD sp_RbVal sp_raise_cls_handle(const char *cls, sp_String *msg) {
+#if defined(SP_EXC_ABORT) && !defined(SP_EXC_ABORT_REPORT)
+  /* nothing can rescue it: no object to keep, print and trap (sp_raise_cls) */
+  sp_raise_cls(cls, msg ? sp_strbuf_read(msg) : NULL);
+#endif
+  SP_GC_ROOT(msg);
+  sp_Exception *e = sp_exc_new_for_catch(cls, sp_exc_msg_given(sp_strbuf_read(msg)));
+  /* (the program's `raise KeyError, msg` records no key or receiver: #key raises, as in CRuby) */
+  e->has_key = 0; e->has_recv = 0;
+  sp_raise_exc((sp_Exception *)sp_exc_attach_msg(e, msg));
+  SP_UNREACHABLE();
 }
 
 SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v) {
@@ -9575,10 +9652,12 @@ sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = 
 
 /* `o[k]` on a boxed program object whose class has no `[]` (the call
    takes this helper only when no program class defines one) and that is
-   no Struct, whose members the read answers, and on an IO: CRuby's
-   NoMethodError, where the read answered nil. */
+   no Struct, whose members the read answers, on an IO, and on a class or a
+   module (Array, Hash and a class with a `[]` of its own were called ahead
+   of the read): CRuby's NoMethodError, where the read answered nil. */
 static int sp_poly_obj_no_aref(sp_RbVal v) {
-  return (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO);
+  return (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) ||
+         (v.tag == SP_TAG_CLASS && !sp_poly_root_defines("[]"));
 }
 static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key) {
   if (sp_poly_obj_no_aref(v)) sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &key));
@@ -9598,6 +9677,7 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
        String's: CRuby's TypeError, where the read answered nil. */
     if (sp_rbval_is_string(v) || v.tag == SP_TAG_SYM)
       sp_raise_cls("TypeError", SPL("no implicit conversion of Symbol into Integer"));
+    sp_poly_obj_aref_chk(v, sp_box_sym(key));
     return sp_box_nil();
   }
   switch (v.cls_id) {
@@ -9753,7 +9833,10 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
     return sp_poly_call_aref(v, sp_box_str_new(key));
   }
   if (sp_poly_lacks_index(v)) { SP_GC_ROOT_RBVAL(v); sp_raise_lacks_index(v, sp_box_str_new(key)); }
-  if (v.tag != SP_TAG_OBJ) return sp_box_nil();
+  if (v.tag != SP_TAG_OBJ) {
+    if (sp_poly_obj_no_aref(v)) sp_poly_obj_aref_chk(v, sp_box_str_new(key));
+    return sp_box_nil();
+  }
   switch (v.cls_id) {
     case SP_BUILTIN_CURRY: {
       SP_GC_ROOT_RBVAL(v);
@@ -17031,7 +17114,7 @@ void sp_data_new_check(sp_int npos, sp_RbVal kw, const char *const *mem, int n) 
   char buf[1024]; size_t len = 0;
   buf[0] = 0;
   for (int i = (int)npos; i < n; i++)
-    if (len < sizeof buf) len += (size_t)snprintf(buf + len, sizeof buf - len, "%s:%s", i > npos ? ", " : "", mem[i]);
+    len = sp_kw_missing_add(buf, sizeof buf, len, mem[i]);
   sp_raise_kw_error("missing", n - npos, buf);
 }
 
@@ -22402,10 +22485,11 @@ sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
   return sp_enum_pairs_ewo(sp_box_poly_array(pairs), sp_box_obj(e, SP_BUILTIN_ENUMERATOR), memo);
 }
 
-/* a cycle or cycle(n) over a Range with no end is read as it is pulled, its first round never over; NULL for another */
+/* a cycle or cycle(n) over a Range with no end is read as it is pulled, its first round never over, and so is one over
+   a Range with no begin, whose walk raises when a member is asked for; NULL for another */
 static sp_Enumerator *sp_range_cycle_gen(sp_RbVal v, sp_int n, sp_bool counted) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
-  if (v.cls_id == SP_BUILTIN_RANGE ? !((sp_Range *)v.v.p)->noend || ((sp_Range *)v.v.p)->nobeg
+  if (v.cls_id == SP_BUILTIN_RANGE ? !((sp_Range *)v.v.p)->noend && !((sp_Range *)v.v.p)->nobeg
                                    : v.cls_id != SP_BUILTIN_STR_RANGE || sp_srange_value(v.v.p).last != NULL) return NULL;
   SP_GC_ROOT_RBVAL(v);
   sp_Enumerator *w = sp_Enumerator_new_from(v); SP_GC_ROOT(w);
@@ -25726,10 +25810,11 @@ sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
   /* an Enumerator's step hands the block each value it yielded, not the
      one Array its to_a packs them into */
   int steps = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p;
-  sp_PolyArray *a = steps ? sp_Enumerator_to_a_yielded((sp_Enumerator *)v.v.p, TRUE) : sp_poly_to_a_arr_as(src, "to_h", 0);
+  /* (an Array is read as the walk reaches each element: the block may change it) */
+  sp_PolyArray *a = ary ? NULL : steps ? sp_Enumerator_to_a_yielded((sp_Enumerator *)v.v.p, TRUE) : sp_poly_to_a_arr_as(src, "to_h", 0);
   SP_GC_ROOT(a);
-  for (sp_int i = 0; a && i < a->len; i++) {
-    sp_RbVal e = a->data[i]; SP_GC_ROOT_RBVAL(e);
+  for (sp_int i = 0; i < (ary ? sp_poly_length(v) : a ? a->len : 0); i++) {
+    sp_RbVal e = ary ? sp_poly_arr_get(v, i) : a->data[i]; SP_GC_ROOT_RBVAL(e);
     sp_RbVal r = steps ? sp_penum_call_step(blk, e) :
                  two ? sp_penum_call2(blk, sp_poly_arr_get(e, 0), sp_poly_arr_get(e, 1)) : sp_penum_call1(blk, e);
     SP_GC_ROOT_RBVAL(r);

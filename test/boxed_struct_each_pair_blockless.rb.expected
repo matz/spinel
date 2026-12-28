@@ -1,0 +1,10 @@
+next: [:a, 1]
+to_a: [[:a, 1], [:b, 2]]
+class: Enumerator
+size: 2
+local: [[:a, 1], [:b, 2]]
+with_index: [[[:a, 1], 0], [[:b, 2], 1]]
+a Hash: [:k, 1]
+of a method: [:a, 3]
+block: #<struct S a=1, b=2>
+[[:a, 1], [:b, 2]]

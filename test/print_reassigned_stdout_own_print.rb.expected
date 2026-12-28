@@ -1,0 +1,16 @@
+[[:write, ["a"]], [:write, ["b"]]]
+[[:write, ["a"]]]
+[[:write, [1]], [:write, [nil]], [:write, [:s]], [:write, [[2]]]]
+[[:write, [{k: 1}]]]
+[[:write, [{}]]]
+[[:puts, ["a", "b"]]]
+[[:write, ["a"]], [:write, [2]]]
+[[:print, ["a", 2]]]
+["r", 1]
+"s1"
+[[:write, ["x"]]]
+[[:write, ["x"]], [:write, [{a: 1}]]]
+""
+[[:write, ["v"]]]
+to the terminal
+[[:write, ["a"]], [:write, ["b"]], [:write, ["!\n"]]]

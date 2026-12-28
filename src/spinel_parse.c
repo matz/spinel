@@ -743,7 +743,7 @@ static void sp_kw_names_scan(const pm_parser_t *p, const pm_node_t *root) {
 static const char *sp_local_held(const pm_parser_t *p, pm_constant_id_t cid) {
   const pm_constant_t *c = sp_pm_constant(p, cid);
   if (c->length <= NT_NAME_BOUND || sp_long_kw_name(c->start, c->length)) return NULL;
-  return nt_name_bounded((const char *)c->start, c->length, NULL);
+  return nt_name_bounded(out_nt, (const char *)c->start, c->length, NULL);
 }
 static void emit_local(int id, pm_constant_id_t name, int depth) {
   int d = nt_build_scope_at(out_nt, depth);
@@ -7886,6 +7886,16 @@ static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
     if (e[0] == '!') continue;
     if (sp_names_has(facts, e)) return 1;
     if (!strcmp(e, "u:Queue") && sp_names_queue_alias_subclassed(facts)) return 1;
+    /* (a call on a constant, by a name the run knows: both its constant and its method spelled as literals) */
+    if (dyn && e[0] == 'r') {
+      const char *dot = strrchr(e + 2, '.');
+      char k[300];
+      if (!dot || (size_t)(dot - (e + 2)) + 3 > sizeof k) continue;
+      snprintf(k, sizeof k, "s:%.*s", (int)(dot - (e + 2)), e + 2);
+      if (!sp_names_has(facts, k)) continue;
+      snprintf(k, sizeof k, "s:%s", dot + 1);
+      if (sp_names_has(facts, k)) return 1;
+    }
     if (dyn && e[0] != 'l') {
       char k[300];
       snprintf(k, sizeof k, "s:%s", e + 2);

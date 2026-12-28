@@ -1,0 +1,24 @@
+# tools/node_fields.allow -- allowlist for tools/node_fields_check.rb
+#
+# Format:
+#   indirect <TYPE> <key> <reason>
+#     Field read with literal <key> whose writer passes the key through a
+#     variable or table (checked to remain referenced).
+#   cross <key> <T1,T2,...> <reason>
+#     Field name legitimately shared across multiple NodeTable storage types
+#     (S = string, I = int, R = ref, A = array), matching Prism's schema.
+#   legacy_read <TYPE> <key> <reason>
+#     Pre-existing unwritten read tracked by an open fix PR; ignored once fixed.
+
+indirect I cond_def_override written via VerNamed.refuse in src/call_plan.c
+indirect A dyn_cdef_arms written via dyn_const_arms_key in src/analyze_desugar.c
+indirect A dyn_cget_arms written via dyn_const_arms_key in src/analyze_desugar.c
+
+cross arguments A,R Prism ArgumentsNode.arguments (array) vs CallNode.arguments (ref)
+cross body A,R Prism StatementsNode.body (array) vs DefNode/BlockNode/ClassNode.body (ref)
+cross locals A,S Prism BlockParametersNode.locals (array) vs scope locals list (string)
+cross value I,R,S Prism IntegerNode.value (int) vs write value (ref) vs SymbolNode.value (string)
+
+legacy_read R keywords fixed by PR #19900 (src/analyze.c lower_builtin_supers)
+legacy_read S read_name fixed by PR #19900 (LocalVariableOperatorWriteNode/CallTargetNode)
+legacy_read I safe_navigation fixed by PR #19900 (src/analyze_supermaker.c -> nt_safe_nav)

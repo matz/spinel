@@ -1740,7 +1740,7 @@ static int emit_output_rand(Compiler *c, const NodeTable *nt, const int *argv, i
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || recv >= 0 || (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0))) return 0;
+  if (!name || recv >= 0 || (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_mod_call", 0))) return 0;
   refuse_prepass_at_emit(c, id);
   if (!cplan_kernel_output_reaches(c, id, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return 0;
   refuse_unredirected_output(c, id);
@@ -18417,7 +18417,7 @@ static int attr_no_one_defines(Compiler *c, const char *attr) {
 static void emit_no_writer_raise(Compiler *c, int recv, int recv_tmp, const char *name, Buf *b) {
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_node_or_tmp(c, recv, recv_tmp, &rb);
-  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", name);
+  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", c_lit_text(name));
   emit_boxed_text(c, repr_of(c, recv).as_ty, rb.p ? rb.p : "0", b);
   buf_puts(b, "));\n");
   free(rb.p);
@@ -18806,7 +18806,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
           emit_indent(b, indent); buf_puts(b, "break; }");
         }
       }
-      buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", nm, tv);
+      buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(nm), tv);
       buf_puts(b, " } }\n");
       return 1;
     }
@@ -19314,7 +19314,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         const char *rn = ci >= 0 ? class_ruby_name(c, ci) : NULL;
         emit_indent(b, indent);
         buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method '%s' for %s %s\");\n",
-                   cn, ci >= 0 && comp_class_is_module(c, &c->classes[ci]) ? "module" : "class", rn ? rn : "Object");
+                   c_lit_text(cn), ci >= 0 && comp_class_is_module(c, &c->classes[ci]) ? "module" : "class", rn ? rn : "Object");
         continue;
       }
       if (!executable) {
@@ -20828,6 +20828,26 @@ static void emit_stmt_capture_recv(Compiler *c, int recv, const char *open, int 
 
 /* Declarative-only calls emitted as no-ops (or their runtime NameError /
    TypeError / NoMethodError / visibility-cell write). */
+/* A bare `attr`, `private`, `include` and the other class-body words in an instance method's body, where self is
+   the object, are calls of the object's methods: one of the program's own of that name runs (CRuby's), the word
+   declares nothing. */
+static int bare_word_runs_own_def(Compiler *c, int id, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  int dn = -1;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) { dn = p; break; }
+    if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  }
+  if (dn < 0 || nt_ref(nt, dn, "receiver") >= 0) return 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->def_node != dn) continue;
+    return sc->class_id >= 0 && !sc->is_cmethod && call_target(c, id, sc->class_id, nm, 0, NULL) >= 0;
+  }
+  return 0;
+}
 static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
@@ -20858,7 +20878,9 @@ static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, con
          sp_streq(nm, "module_function") || sp_streq(nm, "private") || sp_streq(nm, "protected") ||
          sp_streq(nm, "public") || sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") ||
          sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr") ||
-         (nt_int(nt, id, "mixin_by_record", 0) && is_send_family(nm)))))
+         (nt_int(nt, id, "mixin_by_record", 0) && is_send_family(nm))) &&
+        /* (asked last: only a word's bare call looks up the def it is in) */
+        !(recv < 0 && bare_word_runs_own_def(c, id, nm))))
     return 0;
   int fan = 0;
   const int *fav = nt_call_args(nt, id, &fan);
@@ -21095,7 +21117,7 @@ static int emit_call_stmt_attr_writer_sub(Compiler *c, int recv, TyKind rt, cons
   snprintf(objp, sizeof objp, "_t%d", tp);
   emit_boxed_writer_arms_h(c, base, nm, objp, src, at, 0, argv[0], -1, tval, 0, 0, -1, 0, -1, b);
   buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_obj((void *)_t%d, _t%d->cls_id))); break; } }\n",
-             nm, tp, tp);
+             c_lit_text(nm), tp, tp);
   return 1;
 }
 
@@ -21174,7 +21196,7 @@ static int emit_call_stmt_attr_writer_poly(Compiler *c, int id, int recv, const 
     view_unbind(vb);
     emit_indent(b, indent); buf_puts(b, "break; }");
   } else {
-    buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", nm, tv);
+    buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(nm), tv);
   }
   buf_puts(b, " } }\n");
   return 1;
@@ -23017,7 +23039,7 @@ static int definer_loop_runs(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), argc = 0; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || definer_registered(c, id)) return 0;
   NodeKind k = nt_kind(nt, argv[0]);
-  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_str(nt, id, "send_blind") && !nt_str(nt, id, "vis_enforce")) return 0;
+  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_send_blind(nt, id) && !nt_vis_enforce(nt, id)) return 0;
   if (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && elab_def_scope_of(c, id) > 0))
     return g_cg.self.class_body_id >= 0 || definer_in_def(c, id);
   return nt_is_static_const_ref(nt, recv) && definer_in_def(c, id) && !an_user_method_reaches(c, "define_method", 1);
@@ -23030,7 +23052,7 @@ static int emit_definer_unrun(Compiler *c, int id, Buf *b, int indent) {
   int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1) return 0;
   NodeKind k = nt_kind(nt, argv[0]);
-  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_str(nt, id, "send_blind") && !nt_str(nt, id, "vis_enforce")) return 0;
+  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_send_blind(nt, id) && !nt_vis_enforce(nt, id)) return 0;
   /* (one at the top level is main's, which has no define_method) */
   if (g_cg.self.class_body_id < 0 && !definer_in_def(c, id)) return 0;
   if (definer_registered(c, id)) return 0;

@@ -5006,30 +5006,32 @@ static const BopShareRow bop_share_rows[] = {
    The IRF_GAP_* flags on the rows record those differences. For example,
    String#scan has a sharing contract even though neither block reader uses
    its row. When extending a reader, change its flag with a regression test. */
-static const IterRow iter_rows[] = {
-  { TY_STRING, "bytes", 0, 0, 1, { YS_NUM }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
-  { TY_STRING, "chars", 0, 0, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
-  { TY_STRING, "codepoints", 0, 0, 1, { YS_NUM }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
-  { TY_STRING, "each_codepoint", 0, 0, 1, { YS_NUM }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
-  { TY_STRING, "grapheme_clusters", 0, 0, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
+_Static_assert(ITER_OP_MAX <= 255, "IterOp fits in unsigned char");
 
-  { TY_STRING, "each_char",  0, 0, 1, { YS_FRESH }, IA_RECV, 0 },
-  { TY_STRING, "each_line",  0, 0, 1, { YS_FRESH }, IA_RECV, 0 },
-  { TY_STRING, "each_line",  1, 2, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE },
-  { TY_STRING, "each_byte",  0, 0, 1, { YS_NUM }, IA_RECV, 0 },
-  { TY_STRING, "each_grapheme_cluster", 0, 0, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE },
-  { TY_STRING, "scan",       1, 1, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
+static const IterRow iter_rows[] = {
+  { TY_STRING, "bytes", 0, 0, 1, { YS_NUM }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD, .op = ITER_OP_BYTES },
+  { TY_STRING, "chars", 0, 0, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD, .op = ITER_OP_CHARS },
+  { TY_STRING, "codepoints", 0, 0, 1, { YS_NUM }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD, .op = ITER_OP_CODEPOINTS },
+  { TY_STRING, "each_codepoint", 0, 0, 1, { YS_NUM }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD, .op = ITER_OP_EACH_CODEPOINT },
+  { TY_STRING, "grapheme_clusters", 0, 0, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD, .op = ITER_OP_GRAPHEME_CLUSTERS },
+
+  { TY_STRING, "each_char",  0, 0, 1, { YS_FRESH }, IA_RECV, 0, .op = ITER_OP_EACH_CHAR },
+  { TY_STRING, "each_line",  0, 0, 1, { YS_FRESH }, IA_RECV, 0, .op = ITER_OP_EACH_LINE },
+  { TY_STRING, "each_line",  1, 2, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE, .op = ITER_OP_EACH_LINE },
+  { TY_STRING, "each_byte",  0, 0, 1, { YS_NUM }, IA_RECV, 0, .op = ITER_OP_EACH_BYTE },
+  { TY_STRING, "each_grapheme_cluster", 0, 0, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE, .op = ITER_OP_EACH_GRAPHEME_CLUSTER },
+  { TY_STRING, "scan",       1, 1, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD, .op = ITER_OP_SCAN },
   { TY_STRING, "gsub",       1, 1, 1, { YS_FRESH }, IA_FRESH, IRF_GAP_SHAPE },
   { TY_STRING, "sub",        1, 1, 1, { YS_FRESH }, IA_FRESH, IRF_GAP_SHAPE },
   { TY_STRING, "gsub!",      1, 1, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE },
   { TY_STRING, "sub!",       1, 1, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE },
-  { TY_STRING, "upto",       1, 2, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE },
-  { TY_STRING, "split",      0, 2, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE },
+  { TY_STRING, "upto",       1, 2, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE, .op = ITER_OP_UPTO },
+  { TY_STRING, "split",      0, 2, 1, { YS_FRESH }, IA_RECV, IRF_GAP_SHAPE, .op = ITER_OP_SPLIT },
 
-  { BOP_ANY_ARRAY, "each",            0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH },
-  { BOP_ANY_ARRAY, "each_entry",      0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH },
-  { BOP_ANY_ARRAY, "reverse_each",    0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH },
-  { BOP_ANY_ARRAY, "each_with_index", 0, 0, 2, { YS_ELEM, YS_INDEX }, IA_RECV, 0, IR_EACH },
+  { BOP_ANY_ARRAY, "each",            0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH, ITER_OP_EACH },
+  { BOP_ANY_ARRAY, "each_entry",      0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH, ITER_OP_EACH_ENTRY },
+  { BOP_ANY_ARRAY, "reverse_each",    0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH, ITER_OP_REVERSE_EACH },
+  { BOP_ANY_ARRAY, "each_with_index", 0, 0, 2, { YS_ELEM, YS_INDEX }, IA_RECV, 0, IR_EACH, ITER_OP_EACH_WITH_INDEX },
   { BOP_ANY_ARRAY, "map",             0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, 0, IR_EACH },
   { BOP_ANY_ARRAY, "collect",         0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, 0, IR_EACH },
   { BOP_ANY_ARRAY, "flat_map",        0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, 0, IR_EACH },
@@ -5043,9 +5045,9 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_ARRAY, "find_all",        0, 0, 1, { YS_ELEM }, IA_SOME, IRF_GAP_SHARE | IRF_GAP_SHAPE, IR_EACH },
   { BOP_ANY_ARRAY, "select!",         0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH },
   { BOP_ANY_ARRAY, "filter!",         0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH },
-  { BOP_ANY_ARRAY, "reject!",         0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH },
+  { BOP_ANY_ARRAY, "reject!",         0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH, ITER_OP_REJECT_BANG },
   { BOP_ANY_ARRAY, "keep_if",         0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH },
-  { BOP_ANY_ARRAY, "delete_if",       0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH },
+  { BOP_ANY_ARRAY, "delete_if",       0, 0, 1, { YS_ELEM }, IA_RECV, 0, IR_EACH, ITER_OP_DELETE_IF },
   { BOP_ANY_ARRAY, "find",            0, 0, 1, { YS_ELEM }, IA_ONE, 0 },
   { BOP_ANY_ARRAY, "find",            1, 1, 1, { YS_ELEM }, IA_ONE, IRF_GAP_SHAPE },
   { BOP_ANY_ARRAY, "detect",          0, 0, 1, { YS_ELEM }, IA_ONE, 0 },
@@ -5059,23 +5061,23 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_ARRAY, "sort_by!",        0, 0, 1, { YS_ELEM }, IA_RECV, 0 },
   { BOP_ANY_ARRAY, "group_by",        0, 0, 1, { YS_ELEM }, IA_GROUPS, 0, IR_EACH },
   { BOP_ANY_ARRAY, "partition",       0, 0, 1, { YS_ELEM }, IA_PARTS, 0, IR_EACH },
-  { BOP_ANY_ARRAY, "sum",             0, 1, 1, { YS_ELEM }, IA_OTHER, 0, IR_EACH },
-  { BOP_ANY_ARRAY, "count",           0, 0, 1, { YS_ELEM }, IA_OTHER, 0, IR_EACH },
-  { BOP_ANY_ARRAY, "any?",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { BOP_ANY_ARRAY, "all?",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { BOP_ANY_ARRAY, "none?",           0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { BOP_ANY_ARRAY, "one?",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { BOP_ANY_ARRAY, "take_while",      0, 0, 1, { YS_ELEM }, IA_SOME, 0 },
-  { BOP_ANY_ARRAY, "drop_while",      0, 0, 1, { YS_ELEM }, IA_SOME, 0 },
+  { BOP_ANY_ARRAY, "sum",             0, 1, 1, { YS_ELEM }, IA_OTHER, 0, IR_EACH, ITER_OP_SUM },
+  { BOP_ANY_ARRAY, "count",           0, 0, 1, { YS_ELEM }, IA_OTHER, 0, IR_EACH, ITER_OP_COUNT },
+  { BOP_ANY_ARRAY, "any?",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_ANY },
+  { BOP_ANY_ARRAY, "all?",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_ALL },
+  { BOP_ANY_ARRAY, "none?",           0, 0, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_NONE_Q },
+  { BOP_ANY_ARRAY, "one?",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_ONE },
+  { BOP_ANY_ARRAY, "take_while",      0, 0, 1, { YS_ELEM }, IA_SOME, 0, .op = ITER_OP_TAKE_WHILE },
+  { BOP_ANY_ARRAY, "drop_while",      0, 0, 1, { YS_ELEM }, IA_SOME, 0, .op = ITER_OP_DROP_WHILE },
   { BOP_ANY_ARRAY, "uniq",            0, 0, 1, { YS_ELEM }, IA_SOME, IRF_GAP_FWD },
   { BOP_ANY_ARRAY, "uniq!",           0, 0, 1, { YS_ELEM }, IA_RECV, IRF_GAP_SHAPE | IRF_GAP_FWD },
-  { BOP_ANY_ARRAY, "to_h",            0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, IRF_GAP_SHARE | IRF_GAP_SHAPE | IRF_PAIRS, IR_EACH },
-  { BOP_ANY_ARRAY, "each_slice",      1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED | IRF_SHAPE_BOXED },
-  { BOP_ANY_ARRAY, "each_cons",       1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED | IRF_SHAPE_BOXED },
-  { BOP_ANY_ARRAY, "combination",     1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED },
-  { BOP_ANY_ARRAY, "permutation",     0, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED },
-  { BOP_ANY_ARRAY, "repeated_combination", 1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED },
-  { BOP_ANY_ARRAY, "repeated_permutation", 1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED },
+  { BOP_ANY_ARRAY, "to_h",            0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, IRF_GAP_SHARE | IRF_GAP_SHAPE | IRF_PAIRS, IR_EACH, ITER_OP_TO_H },
+  { BOP_ANY_ARRAY, "each_slice",      1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED | IRF_SHAPE_BOXED, .op = ITER_OP_EACH_SLICE },
+  { BOP_ANY_ARRAY, "each_cons",       1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED | IRF_SHAPE_BOXED, .op = ITER_OP_EACH_CONS },
+  { BOP_ANY_ARRAY, "combination",     1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED, .op = ITER_OP_COMBINATION },
+  { BOP_ANY_ARRAY, "permutation",     0, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED, .op = ITER_OP_PERMUTATION },
+  { BOP_ANY_ARRAY, "repeated_combination", 1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED, .op = ITER_OP_REPEATED_COMBINATION },
+  { BOP_ANY_ARRAY, "repeated_permutation", 1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED, .op = ITER_OP_REPEATED_PERMUTATION },
   { BOP_ANY_ARRAY, "product",         0, BOP_ARGC_ANY, 1, { YS_TUPLE }, IA_RECV, IRF_GAP_FWD | IRF_SHAPE_BOXED },
   { BOP_ANY_ARRAY, "zip",             1, 1, 1, { YS_TUPLE }, IA_OTHER, IRF_SHAPE_BOXED },
   { BOP_ANY_ARRAY, "zip",             0, 0, 1, { YS_TUPLE }, IA_OTHER, IRF_GAP_SHAPE },
@@ -5109,13 +5111,13 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_ARRAY, "rindex",          0, 0, 1, { YS_ELEM }, IA_OTHER,     IRF_GAP_SHARE | IRF_GAP_SHAPE | IRF_GAP_FWD },
   { BOP_ANY_ARRAY, "chunk",           0, 0, 1, { YS_ELEM }, IA_PARTS,     IRF_GAP_SHARE | IRF_GAP_SHAPE | IRF_GAP_FWD },
 
-  { BOP_ANY_HASH, "each",             0, 0, 1, { YS_PAIR }, IA_RECV, 0, IR_EACH },
-  { BOP_ANY_HASH, "each_pair",        0, 0, 1, { YS_PAIR }, IA_RECV, 0, IR_EACH },
-  { BOP_ANY_HASH, "each_key",         0, 0, 1, { YS_PAIR_KEY }, IA_RECV, IRF_SHAPE_BOXED },
-  { BOP_ANY_HASH, "each_value",       0, 0, 1, { YS_PAIR_VAL }, IA_RECV, IRF_SHAPE_BOXED },
-  { BOP_ANY_HASH, "each_with_index",  0, 0, 2, { YS_PAIR, YS_INDEX }, IA_RECV, IRF_GAP_FWD, IR_EACH },
-  { BOP_ANY_HASH, "each_entry",       0, 0, 1, { YS_PAIR }, IA_RECV, IRF_GAP_SHARE, IR_EACH },
-  { BOP_ANY_HASH, "reverse_each",     0, 0, 1, { YS_PAIR }, IA_RECV, IRF_GAP_SHARE | IRF_GAP_SHAPE, IR_EACH },
+  { BOP_ANY_HASH, "each",             0, 0, 1, { YS_PAIR }, IA_RECV, 0, IR_EACH, ITER_OP_EACH },
+  { BOP_ANY_HASH, "each_pair",        0, 0, 1, { YS_PAIR }, IA_RECV, 0, IR_EACH, ITER_OP_EACH_PAIR },
+  { BOP_ANY_HASH, "each_key",         0, 0, 1, { YS_PAIR_KEY }, IA_RECV, IRF_SHAPE_BOXED, .op = ITER_OP_EACH_KEY },
+  { BOP_ANY_HASH, "each_value",       0, 0, 1, { YS_PAIR_VAL }, IA_RECV, IRF_SHAPE_BOXED, .op = ITER_OP_EACH_VALUE },
+  { BOP_ANY_HASH, "each_with_index",  0, 0, 2, { YS_PAIR, YS_INDEX }, IA_RECV, IRF_GAP_FWD, IR_EACH, ITER_OP_EACH_WITH_INDEX },
+  { BOP_ANY_HASH, "each_entry",       0, 0, 1, { YS_PAIR }, IA_RECV, IRF_GAP_SHARE, IR_EACH, ITER_OP_EACH_ENTRY },
+  { BOP_ANY_HASH, "reverse_each",     0, 0, 1, { YS_PAIR }, IA_RECV, IRF_GAP_SHARE | IRF_GAP_SHAPE, IR_EACH, ITER_OP_REVERSE_EACH },
   { BOP_ANY_HASH, "map",              0, 0, 1, { YS_PAIR }, IA_BLOCKVALS, 0, IR_EACH },
   { BOP_ANY_HASH, "collect",          0, 0, 1, { YS_PAIR }, IA_BLOCKVALS, 0, IR_EACH },
   { BOP_ANY_HASH, "flat_map",         0, 0, 1, { YS_PAIR }, IA_BLOCKVALS, 0, IR_EACH },
@@ -5127,9 +5129,9 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_HASH, "find_all",         0, 0, 1, { YS_PAIR }, IA_SOME, IRF_GAP_SHARE | IRF_GAP_SHAPE },
   { BOP_ANY_HASH, "select!",          0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_RECV, 0 },
   { BOP_ANY_HASH, "filter!",          0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_RECV, IRF_GAP_SHARE },
-  { BOP_ANY_HASH, "reject!",          0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_RECV, 0 },
+  { BOP_ANY_HASH, "reject!",          0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_RECV, 0, .op = ITER_OP_REJECT_BANG },
   { BOP_ANY_HASH, "keep_if",          0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_RECV, 0 },
-  { BOP_ANY_HASH, "delete_if",        0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_RECV, 0 },
+  { BOP_ANY_HASH, "delete_if",        0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_RECV, 0, .op = ITER_OP_DELETE_IF },
   { BOP_ANY_HASH, "find",             0, 0, 1, { YS_PAIR }, IA_ONE, 0 },
   { BOP_ANY_HASH, "find",             1, 1, 1, { YS_PAIR }, IA_ONE, IRF_GAP_SHAPE },
   { BOP_ANY_HASH, "detect",           0, 0, 1, { YS_PAIR }, IA_ONE, 0 },
@@ -5142,18 +5144,18 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_HASH, "sort_by",          0, 0, 1, { YS_PAIR }, IA_SOME, 0 },
   { BOP_ANY_HASH, "group_by",         0, 0, 1, { YS_PAIR }, IA_GROUPS, 0 },
   { BOP_ANY_HASH, "partition",        0, 0, 1, { YS_PAIR }, IA_PARTS, 0 },
-  { BOP_ANY_HASH, "sum",              0, 0, 1, { YS_PAIR }, IA_OTHER, 0 },
-  { BOP_ANY_HASH, "sum",              1, 1, 1, { YS_PAIR }, IA_OTHER, IRF_GAP_SHAPE },
-  { BOP_ANY_HASH, "count",            0, 0, 1, { YS_PAIR }, IA_OTHER, 0 },
-  { BOP_ANY_HASH, "any?",             0, 0, 1, { YS_PAIR }, IA_OTHER, 0 },
-  { BOP_ANY_HASH, "all?",             0, 0, 1, { YS_PAIR }, IA_OTHER, 0 },
-  { BOP_ANY_HASH, "none?",            0, 0, 1, { YS_PAIR }, IA_OTHER, 0 },
-  { BOP_ANY_HASH, "one?",             0, 0, 1, { YS_PAIR }, IA_OTHER, IRF_GAP_SHARE },
-  { BOP_ANY_HASH, "take_while",       0, 0, 1, { YS_PAIR }, IA_SOME, IRF_GAP_SHARE },
-  { BOP_ANY_HASH, "drop_while",       0, 0, 1, { YS_PAIR }, IA_SOME, IRF_GAP_SHARE },
-  { BOP_ANY_HASH, "to_h",             0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_BLOCKVALS, IRF_PAIRS },
-  { BOP_ANY_HASH, "each_slice",       1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_SHARE | IRF_GAP_SHAPE },
-  { BOP_ANY_HASH, "each_cons",        1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_SHARE | IRF_GAP_SHAPE },
+  { BOP_ANY_HASH, "sum",              0, 0, 1, { YS_PAIR }, IA_OTHER, 0, .op = ITER_OP_SUM },
+  { BOP_ANY_HASH, "sum",              1, 1, 1, { YS_PAIR }, IA_OTHER, IRF_GAP_SHAPE, .op = ITER_OP_SUM },
+  { BOP_ANY_HASH, "count",            0, 0, 1, { YS_PAIR }, IA_OTHER, 0, .op = ITER_OP_COUNT },
+  { BOP_ANY_HASH, "any?",             0, 0, 1, { YS_PAIR }, IA_OTHER, 0, .op = ITER_OP_ANY },
+  { BOP_ANY_HASH, "all?",             0, 0, 1, { YS_PAIR }, IA_OTHER, 0, .op = ITER_OP_ALL },
+  { BOP_ANY_HASH, "none?",            0, 0, 1, { YS_PAIR }, IA_OTHER, 0, .op = ITER_OP_NONE_Q },
+  { BOP_ANY_HASH, "one?",             0, 0, 1, { YS_PAIR }, IA_OTHER, IRF_GAP_SHARE, .op = ITER_OP_ONE },
+  { BOP_ANY_HASH, "take_while",       0, 0, 1, { YS_PAIR }, IA_SOME, IRF_GAP_SHARE, .op = ITER_OP_TAKE_WHILE },
+  { BOP_ANY_HASH, "drop_while",       0, 0, 1, { YS_PAIR }, IA_SOME, IRF_GAP_SHARE, .op = ITER_OP_DROP_WHILE },
+  { BOP_ANY_HASH, "to_h",             0, 0, 2, { YS_PAIR_KEY, YS_PAIR_VAL }, IA_BLOCKVALS, IRF_PAIRS, .op = ITER_OP_TO_H },
+  { BOP_ANY_HASH, "each_slice",       1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_SHARE | IRF_GAP_SHAPE, .op = ITER_OP_EACH_SLICE },
+  { BOP_ANY_HASH, "each_cons",        1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_SHARE | IRF_GAP_SHAPE, .op = ITER_OP_EACH_CONS },
   { BOP_ANY_HASH, "transform_values", 0, 0, 1, { YS_PAIR_VAL }, IA_BLOCKVALS, IRF_GAP_FWD },
   { BOP_ANY_HASH, "transform_values!", 0, 0, 1, { YS_PAIR_VAL }, IA_BLOCKVALS_INPLACE, IRF_GAP_FWD },
   { BOP_ANY_HASH, "transform_keys",   0, 0, 1, { YS_PAIR_KEY }, IA_BLOCKVALS, IRF_GAP_FWD },
@@ -5163,10 +5165,10 @@ static const IterRow iter_rows[] = {
   { BOP_ANY_HASH, "each_with_object", 1, 1, 2, { YS_PAIR, YS_MEMO }, IA_MEMO, IRF_GAP_FWD },
 
   /* an Integer range's elements are Integers */
-  { TY_RANGE, "each",             0, 0, 1, { YS_ELEM }, IA_RECV, 0 },
-  { TY_RANGE, "each_entry",       0, 0, 1, { YS_ELEM }, IA_RECV, 0 },
-  { TY_RANGE, "reverse_each",     0, 0, 1, { YS_ELEM }, IA_RECV, IRF_GAP_SHAPE },
-  { TY_RANGE, "each_with_index",  0, 0, 2, { YS_ELEM, YS_INDEX }, IA_RECV, 0 },
+  { TY_RANGE, "each",             0, 0, 1, { YS_ELEM }, IA_RECV, 0, .op = ITER_OP_EACH },
+  { TY_RANGE, "each_entry",       0, 0, 1, { YS_ELEM }, IA_RECV, 0, .op = ITER_OP_EACH_ENTRY },
+  { TY_RANGE, "reverse_each",     0, 0, 1, { YS_ELEM }, IA_RECV, IRF_GAP_SHAPE, .op = ITER_OP_REVERSE_EACH },
+  { TY_RANGE, "each_with_index",  0, 0, 2, { YS_ELEM, YS_INDEX }, IA_RECV, 0, .op = ITER_OP_EACH_WITH_INDEX },
   { TY_RANGE, "map",              0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, 0 },
   { TY_RANGE, "collect",          0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, 0 },
   { TY_RANGE, "flat_map",         0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, 0 },
@@ -5188,43 +5190,43 @@ static const IterRow iter_rows[] = {
   { TY_RANGE, "sort_by",          0, 0, 1, { YS_ELEM }, IA_SOME, 0 },
   { TY_RANGE, "group_by",         0, 0, 1, { YS_ELEM }, IA_GROUPS, 0 },
   { TY_RANGE, "partition",        0, 0, 1, { YS_ELEM }, IA_PARTS, 0 },
-  { TY_RANGE, "sum",              0, 1, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { TY_RANGE, "count",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { TY_RANGE, "any?",             0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { TY_RANGE, "all?",             0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { TY_RANGE, "none?",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { TY_RANGE, "one?",             0, 0, 1, { YS_ELEM }, IA_OTHER, 0 },
-  { TY_RANGE, "take_while",       0, 0, 1, { YS_ELEM }, IA_SOME, 0 },
-  { TY_RANGE, "drop_while",       0, 0, 1, { YS_ELEM }, IA_SOME, 0 },
-  { TY_RANGE, "to_h",             0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, IRF_GAP_SHAPE | IRF_PAIRS },
-  { TY_RANGE, "each_slice",       1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED },
-  { TY_RANGE, "each_cons",        1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED },
+  { TY_RANGE, "sum",              0, 1, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_SUM },
+  { TY_RANGE, "count",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_COUNT },
+  { TY_RANGE, "any?",             0, 0, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_ANY },
+  { TY_RANGE, "all?",             0, 0, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_ALL },
+  { TY_RANGE, "none?",            0, 0, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_NONE_Q },
+  { TY_RANGE, "one?",             0, 0, 1, { YS_ELEM }, IA_OTHER, 0, .op = ITER_OP_ONE },
+  { TY_RANGE, "take_while",       0, 0, 1, { YS_ELEM }, IA_SOME, 0, .op = ITER_OP_TAKE_WHILE },
+  { TY_RANGE, "drop_while",       0, 0, 1, { YS_ELEM }, IA_SOME, 0, .op = ITER_OP_DROP_WHILE },
+  { TY_RANGE, "to_h",             0, 0, 1, { YS_ELEM }, IA_BLOCKVALS, IRF_GAP_SHAPE | IRF_PAIRS, .op = ITER_OP_TO_H },
+  { TY_RANGE, "each_slice",       1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED, .op = ITER_OP_EACH_SLICE },
+  { TY_RANGE, "each_cons",        1, 1, 1, { YS_SUB }, IA_RECV, IRF_GAP_RUN_BOXED, .op = ITER_OP_EACH_CONS },
   { TY_RANGE, "inject",           1, 1, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_FWD },
   { TY_RANGE, "inject",           0, 0, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_SHAPE | IRF_GAP_FWD },
   { TY_RANGE, "reduce",           1, 1, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_FWD },
   { TY_RANGE, "reduce",           0, 0, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_SHAPE | IRF_GAP_FWD },
   { TY_RANGE, "each_with_object", 1, 1, 2, { YS_ELEM, YS_MEMO }, IA_MEMO, IRF_GAP_FWD },
-  { TY_RANGE, "step",             0, 1, 1, { YS_NUM }, IA_RECV, IRF_GAP_FWD },
-  { TY_FLOAT_RANGE, "step",       0, 1, 1, { YS_NUM }, IA_RECV, 0 },
-  { TY_TIME_RANGE, "step",        1, 1, 1, { YS_NUM }, IA_RECV, 0 },
-  { TY_OBJ_RANGE, "each",         0, 0, 1, { YS_ELEM }, IA_RECV, 0 },
-  { TY_OBJ_RANGE, "step",         1, 1, 1, { YS_ELEM }, IA_RECV, 0 },
+  { TY_RANGE, "step",             0, 1, 1, { YS_NUM }, IA_RECV, IRF_GAP_FWD, .op = ITER_OP_STEP },
+  { TY_FLOAT_RANGE, "step",       0, 1, 1, { YS_NUM }, IA_RECV, 0, .op = ITER_OP_STEP },
+  { TY_TIME_RANGE, "step",        1, 1, 1, { YS_NUM }, IA_RECV, 0, .op = ITER_OP_STEP },
+  { TY_OBJ_RANGE, "each",         0, 0, 1, { YS_ELEM }, IA_RECV, 0, .op = ITER_OP_EACH },
+  { TY_OBJ_RANGE, "step",         1, 1, 1, { YS_ELEM }, IA_RECV, 0, .op = ITER_OP_STEP },
 
-  { TY_INT, "times",   0, 0, 1, { YS_NUM }, IA_RECV, 0, IR_COUNT_RECV },
-  { TY_INT, "upto",    1, 1, 1, { YS_NUM }, IA_RECV, 0 },
-  { TY_INT, "downto",  1, 1, 1, { YS_NUM }, IA_RECV, 0 },
-  { TY_INT, "step",    1, 2, 1, { YS_NUM }, IA_RECV, IRF_GAP_FWD },
-  { TY_FLOAT, "step",  1, 2, 1, { YS_NUM }, IA_RECV, 0 },
+  { TY_INT, "times",   0, 0, 1, { YS_NUM }, IA_RECV, 0, IR_COUNT_RECV, ITER_OP_TIMES },
+  { TY_INT, "upto",    1, 1, 1, { YS_NUM }, IA_RECV, 0, .op = ITER_OP_UPTO },
+  { TY_INT, "downto",  1, 1, 1, { YS_NUM }, IA_RECV, 0, .op = ITER_OP_DOWNTO },
+  { TY_INT, "step",    1, 2, 1, { YS_NUM }, IA_RECV, IRF_GAP_FWD, .op = ITER_OP_STEP },
+  { TY_FLOAT, "step",  1, 2, 1, { YS_NUM }, IA_RECV, 0, .op = ITER_OP_STEP },
 
   { BOP_KERNEL, "loop",  0, 0, 0, { YS_NONE }, IA_OTHER, 0, IR_MANY },
   /* a catch's block is handed its tag: the one given, or a fresh Object */
   { BOP_KERNEL, "catch", 0, 1, 1, { YS_ARG0 }, IA_BLOCKVAL, 0, IR_ONCE },
 
-  { BOP_ANY_RECV, "tap",        0, 0, 1, { YS_RECV }, IA_RECV, 0, IR_ONCE },
+  { BOP_ANY_RECV, "tap",        0, 0, 1, { YS_RECV }, IA_RECV, 0, IR_ONCE, ITER_OP_TAP },
   { BOP_ANY_RECV, "then",       0, 0, 1, { YS_RECV }, IA_BLOCKVAL, 0, IR_ONCE },
   { BOP_ANY_RECV, "yield_self", 0, 0, 1, { YS_RECV }, IA_BLOCKVAL, 0, IR_ONCE },
   /* Enumerable's, read by the shape desugar on any receiver */
-  { BOP_ANY_RECV, "each_with_index",  0, 0, 2, { YS_ELEM, YS_INDEX }, IA_RECV, IRF_GAP_SHARE, IR_EACH },
+  { BOP_ANY_RECV, "each_with_index",  0, 0, 2, { YS_ELEM, YS_INDEX }, IA_RECV, IRF_GAP_SHARE, IR_EACH, ITER_OP_EACH_WITH_INDEX },
   { BOP_ANY_RECV, "each_with_object", 1, 1, 2, { YS_ELEM, YS_MEMO }, IA_MEMO, 0 },
   { BOP_ANY_RECV, "inject", 1, 1, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_SHAPE | IRF_GAP_FWD },
   { BOP_ANY_RECV, "inject", 0, 0, 2, { YS_MEMO, YS_ELEM }, IA_MEMO, IRF_GAP_SHAPE | IRF_GAP_FWD },
@@ -5301,25 +5303,41 @@ IterRuns iter_row_runs(TyKind rt, const char *name, int argc) {
 #define ITER_NAME_CAP 512
 _Static_assert(ITER_NROWS * 2 <= ITER_NAME_CAP, "iter_name_ht load factor <= 50%");
 static const char *iter_name_ht[ITER_NAME_CAP];
+static unsigned char iter_name_op[ITER_NAME_CAP];
 static int iter_name_built;
+
+static void iter_name_ensure(void) {
+  if (iter_name_built) return;
+  for (int i = 0; i < ITER_NROWS; i++) {
+    unsigned h = sp_strhash(iter_rows[i].name) & (ITER_NAME_CAP - 1);
+    while (iter_name_ht[h] && !sp_streq(iter_name_ht[h], iter_rows[i].name))
+      h = (h + 1) & (ITER_NAME_CAP - 1);
+    iter_name_ht[h] = iter_rows[i].name;
+    iter_name_op[h] = iter_rows[i].op;
+  }
+  iter_name_built = 1;
+}
 
 int iter_row_named(const char *name) {
   if (!name) return 0;
-  if (!iter_name_built) {
-    for (int i = 0; i < ITER_NROWS; i++) {
-      unsigned h = sp_strhash(iter_rows[i].name) & (ITER_NAME_CAP - 1);
-      while (iter_name_ht[h] && strcmp(iter_name_ht[h], iter_rows[i].name) != 0)
-        h = (h + 1) & (ITER_NAME_CAP - 1);
-      iter_name_ht[h] = iter_rows[i].name;
-    }
-    iter_name_built = 1;
-  }
+  iter_name_ensure();
   unsigned h = sp_strhash(name) & (ITER_NAME_CAP - 1);
   while (iter_name_ht[h]) {
     if (sp_streq(iter_name_ht[h], name)) return 1;
     h = (h + 1) & (ITER_NAME_CAP - 1);
   }
   return 0;
+}
+
+IterOp iter_op_of_name(const char *name) {
+  if (!name) return ITER_OP_NONE;
+  iter_name_ensure();
+  unsigned h = sp_strhash(name) & (ITER_NAME_CAP - 1);
+  while (iter_name_ht[h]) {
+    if (sp_streq(iter_name_ht[h], name)) return (IterOp)iter_name_op[h];
+    h = (h + 1) & (ITER_NAME_CAP - 1);
+  }
+  return ITER_OP_NONE;
 }
 
 const IterRow *iter_row_of(TyKind rt, const char *name, int argc) {
@@ -5714,6 +5732,7 @@ static const char *iter_row_malformed(const IterRow *r) {
   if (r->runs > IR_MANY || (r->runs == IR_COUNT_RECV && r->fam != TY_INT)) return "a bad run count";
   if ((r->flags & IRF_SHAPE_BOXED) && r->fam != BOP_ANY_ARRAY && r->fam != BOP_ANY_HASH)
     return "IRF_SHAPE_BOXED on a row neither an Array's nor a Hash's";
+  if (r->op >= ITER_OP_MAX) return "op out of range";
   return NULL;
 }
 
@@ -5722,13 +5741,22 @@ void iter_rows_check(void) {
     const IterRow *r = &iter_rows[i];
     const char *why = iter_row_malformed(r);
     /* none of the rows after it of its family and name may take one of
-       its argument counts: iter_row would never reach that row there */
+       its argument counts: iter_row would never reach that row there.
+       All rows sharing a name must agree on op, and distinct names may not
+       share a non-NONE op. */
     for (int j = i + 1; !why && j < ITER_NROWS; j++) {
       const IterRow *o = &iter_rows[j];
-      if (o->fam == r->fam && sp_streq(o->name, r->name) &&
+      int same_name = sp_streq(o->name, r->name);
+      if (o->fam == r->fam && same_name &&
           o->argc_min <= r->argc_max && r->argc_min <= o->argc_max)
         why = "another row of the name takes one of its argument counts";
+      else if (same_name && o->op != r->op)
+        why = "another row of the name disagrees on op";
+      else if (!same_name && r->op != ITER_OP_NONE && o->op == r->op)
+        why = "another row with a different name reuses its op";
     }
+    if (!why && iter_op_of_name(r->name) != (IterOp)r->op)
+      why = "iter_op_of_name disagrees with row op";
     if (why) fprintf(stderr, "plan-check: iter-row-error: %s (family %d, %d..%d): %s\n",
                      r->name, (int)r->fam, r->argc_min, r->argc_max, why);
   }
@@ -5952,35 +5980,36 @@ typedef struct {
   unsigned char argc;
   BopMathOp op;
   const char *c_fn;
+  const char *poly_c_fn;
 } BopMathEntry;
 
 static const BopMathEntry k_bop_math[] = {
-  { "sqrt",   1, BMATH_SQRT,     "sp_math_sqrt" },
-  { "sin",    1, BMATH_SIN,      "sin" },
-  { "cos",    1, BMATH_COS,      "cos" },
-  { "tan",    1, BMATH_TAN,      "tan" },
-  { "asin",   1, BMATH_ASIN,     "sp_math_asin" },
-  { "acos",   1, BMATH_ACOS,     "sp_math_acos" },
-  { "atan",   1, BMATH_ATAN,     "atan" },
-  { "sinh",   1, BMATH_SINH,     "sinh" },
-  { "cosh",   1, BMATH_COSH,     "cosh" },
-  { "tanh",   1, BMATH_TANH,     "tanh" },
-  { "asinh",  1, BMATH_ASINH,    "asinh" },
-  { "acosh",  1, BMATH_ACOSH,    "sp_math_acosh" },
-  { "atanh",  1, BMATH_ATANH,    "sp_math_atanh" },
-  { "exp",    1, BMATH_EXP,      "exp" },
-  { "cbrt",   1, BMATH_CBRT,     "sp_math_cbrt" },
-  { "expm1",  1, BMATH_EXPM1,    "expm1" },
-  { "log1p",  1, BMATH_LOG1P,    "sp_math_log1p" },
-  { "erf",    1, BMATH_ERF,      "erf" },
-  { "erfc",   1, BMATH_ERFC,     "erfc" },
-  { "gamma",  1, BMATH_GAMMA,    "sp_math_gamma" },
-  { "log",    1, BMATH_LOG,      "sp_math_log" },
-  { "log2",   1, BMATH_LOG2,     "sp_math_log2" },
-  { "log10",  1, BMATH_LOG10,    "sp_math_log10" },
-  { "atan2",  2, BMATH_ATAN2,    "atan2" },
-  { "hypot",  2, BMATH_HYPOT,    "hypot" },
-  { "log",    2, BMATH_LOG_BASE, "sp_math_log_base" },
+  { "sqrt",   1, BMATH_SQRT,     "sp_math_sqrt",     NULL },
+  { "sin",    1, BMATH_SIN,      "sin",              NULL },
+  { "cos",    1, BMATH_COS,      "cos",              NULL },
+  { "tan",    1, BMATH_TAN,      "tan",              NULL },
+  { "asin",   1, BMATH_ASIN,     "sp_math_asin",     NULL },
+  { "acos",   1, BMATH_ACOS,     "sp_math_acos",     NULL },
+  { "atan",   1, BMATH_ATAN,     "atan",             NULL },
+  { "sinh",   1, BMATH_SINH,     "sinh",             NULL },
+  { "cosh",   1, BMATH_COSH,     "cosh",             NULL },
+  { "tanh",   1, BMATH_TANH,     "tanh",             NULL },
+  { "asinh",  1, BMATH_ASINH,    "asinh",            NULL },
+  { "acosh",  1, BMATH_ACOSH,    "sp_math_acosh",    NULL },
+  { "atanh",  1, BMATH_ATANH,    "sp_math_atanh",    NULL },
+  { "exp",    1, BMATH_EXP,      "exp",              NULL },
+  { "cbrt",   1, BMATH_CBRT,     "sp_math_cbrt",     NULL },
+  { "expm1",  1, BMATH_EXPM1,    "expm1",            NULL },
+  { "log1p",  1, BMATH_LOG1P,    "sp_math_log1p",    NULL },
+  { "erf",    1, BMATH_ERF,      "erf",              NULL },
+  { "erfc",   1, BMATH_ERFC,     "erfc",             NULL },
+  { "gamma",  1, BMATH_GAMMA,    "sp_math_gamma",    NULL },
+  { "log",    1, BMATH_LOG,      "sp_math_log",      "sp_poly_math_log" },
+  { "log2",   1, BMATH_LOG2,     "sp_math_log2",     "sp_poly_math_log2" },
+  { "log10",  1, BMATH_LOG10,    "sp_math_log10",    "sp_poly_math_log10" },
+  { "atan2",  2, BMATH_ATAN2,    "atan2",            NULL },
+  { "hypot",  2, BMATH_HYPOT,    "hypot",            NULL },
+  { "log",    2, BMATH_LOG_BASE, "sp_math_log_base", "sp_poly_math_log_base" },
 };
 
 BopMathOp bop_math_lookup(const char *name, int argc) {
@@ -5995,5 +6024,30 @@ BopMathOp bop_math_lookup(const char *name, int argc) {
 const char *bop_math_c_fn(BopMathOp op) {
   for (size_t i = 0; i < sizeof(k_bop_math) / sizeof(k_bop_math[0]); i++)
     if (k_bop_math[i].op == op) return k_bop_math[i].c_fn;
+  return NULL;
+}
+
+const char *bop_math_poly_c_fn(BopMathOp op) {
+  for (size_t i = 0; i < sizeof(k_bop_math) / sizeof(k_bop_math[0]); i++)
+    if (k_bop_math[i].op == op) return k_bop_math[i].poly_c_fn;
+  return NULL;
+}
+
+typedef struct {
+  const char *name;
+  const char *c_expr;
+} BopMathConstEntry;
+
+static const BopMathConstEntry k_bop_math_consts[] = {
+  { "PI", "SP_FLT_PI" },
+  { "E",  "SP_FLT_E"  },
+};
+
+const char *bop_math_const_c_expr(const char *name) {
+  if (!name) return NULL;
+  for (size_t i = 0; i < sizeof(k_bop_math_consts) / sizeof(k_bop_math_consts[0]); i++) {
+    if (sp_streq(name, k_bop_math_consts[i].name))
+      return k_bop_math_consts[i].c_expr;
+  }
   return NULL;
 }

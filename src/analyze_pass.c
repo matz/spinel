@@ -20175,8 +20175,10 @@ static int *proc_call_sites(Compiler *c, int lit, int *n) {
 typedef struct { unsigned gen; TyKind elem; signed char depth, poly_depth; } WbasRec;
 static struct { int cap; WbasRec *rec[2]; } wbas_memo;
 static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
-/* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks */
-static unsigned wbas_shared_gen(void) { return wbas_shared ? wbas_gen : 0; }
+/* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks
+   and a walk from outside them (wbas_walks), whose writes end its generation as theirs do */
+static int wbas_walks;
+static unsigned wbas_shared_gen(void) { return wbas_shared || wbas_walks ? wbas_gen : 0; }
 static void wbas_touch(void) {
   if (++wbas_gen_next == 0) {
     for (int f = 0; f < 2; f++)
@@ -20294,7 +20296,9 @@ static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth)
   if (!wbas_seen(0, v, elem, depth) && !wb_active_has(WBA_A_NODE, v, NULL, elem, TY_UNKNOWN, depth)) {
     unsigned gen = wbas_gen;
     int pushed = wb_active_push(WBA_A_NODE, v, NULL, elem, TY_UNKNOWN, depth);
+    wbas_walks++;
     ch = widen_boxed_array_sources_1(c, v, elem, depth);
+    wbas_walks--;
     wb_active_pop(pushed);
     if (!ch) wbas_note(c, 0, v, elem, depth, gen);
   }
@@ -27614,7 +27618,7 @@ static void bind_boxed_receiver(Compiler *c, int id, int recv, const char *name,
   bind_param_candidates(c, id, name, CT_CMETHOD, NULL, targets, changed);
   c->range_unheld = 0;
   /* a send's name reaches a top-level def past the classes' own methods */
-  if (name && nt_str(nt, id, "send_blind")) *changed |= bind_call_params(c, id, plan_top_def_target(c, id));
+  if (name && nt_send_blind(nt, id)) *changed |= bind_call_params(c, id, plan_top_def_target(c, id));
 }
 
 /* The positional parameters of the write of an object a program's $stdout or
@@ -30755,7 +30759,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
        is reachable bare without a receiver (and public_send still checks
        visibility on the rebound self). */
     int top_obj = top_mi >= 0 && !(c->scopes[top_mi].is_cmethod && c->scopes[top_mi].class_id < 0);
-    int pub_send = nt_str(nt, root, "vis_enforce") != NULL;
+    int pub_send = nt_vis_enforce(nt, root);
     /* the receiver's own method binds ahead of a top-level def (a private
        Object method) or the Kernel one of that name */
     int is_cls_recv = rci >= -1;
@@ -41570,7 +41574,7 @@ void analyze_pass_caches_free(const Compiler *c) {
   memset(&wbhs_memo, 0, sizeof wbhs_memo);
   free(wbhs_lmemo.key); free(wbhs_lmemo.rec);
   memset(&wbhs_lmemo, 0, sizeof wbhs_lmemo);
-  wbas_gen = wbas_gen_next = 1; wbas_shared = 0;
+  wbas_gen = wbas_gen_next = 1; wbas_shared = wbas_walks = 0;
   cext_shared.live = 0;
   wbas_share_changed = wbas_share_any = NULL;
 

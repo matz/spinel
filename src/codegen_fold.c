@@ -322,7 +322,7 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
 
 void emit_method_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (nt_str(nt, id, "vis_enforce") && emit_vis_refusal(c, id, b)) return;
+  if (nt_vis_enforce(nt, id) && emit_vis_refusal(c, id, b)) return;
   /* the target is the call's plan (call_plan.c): a top-level def, reached
      bare, through a retargeted send, or on an explicit receiver it is open to.
      A plan of another kind does not serve this site; the fallback path emits
@@ -949,9 +949,10 @@ static int emit_hash_reduce_scalar_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  int is_sum = sp_streq(name, "sum"), is_count = sp_streq(name, "count");
-  int is_all = sp_streq(name, "all?"), is_any = sp_streq(name, "any?");
-  int is_none = sp_streq(name, "none?"), is_one = sp_streq(name, "one?");
+  IterOp iop = iter_op_of_name(name);
+  int is_sum = iop == ITER_OP_SUM, is_count = iop == ITER_OP_COUNT;
+  int is_all = iop == ITER_OP_ALL, is_any = iop == ITER_OP_ANY;
+  int is_none = iop == ITER_OP_NONE_Q, is_one = iop == ITER_OP_ONE;
   if (!is_sum && !is_count && !is_all && !is_any && !is_none && !is_one) return 0;
   int argc = 0; { int ar = nt_ref(nt, id, "arguments"); if (ar >= 0) nt_arr(nt, ar, "arguments", &argc); }
   if (is_sum ? argc > 1 : argc != 0) return 0;
@@ -3251,8 +3252,9 @@ int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   if (cac != 0) return 0;  /* only the argless (infinite) cycle */
   int pr = nt_ref(nt, recv, "receiver");
   /* an Enumerator's cycle (through its to_a hop) is cycled as it is pulled
-     (sp_poly_cycle): a generator runs only as far as first reads it */
-  if (enum_hop_enumerator(c, pr) >= 0 || comp_cycle_object(c, pr) >= 0) return 0;
+     (sp_poly_cycle): a generator runs only as far as first reads it, and so
+     is a Range that may have no end */
+  if (enum_hop_enumerator(c, pr) >= 0 || range_hop_maybe_open(c, pr) || comp_cycle_object(c, pr) >= 0) return 0;
   Repr rr = repr_of(c, pr);
   TyKind rt = rr.as_ty;
   if (!ty_is_array(rt)) return 0;
@@ -5078,10 +5080,11 @@ int emit_each_with_index_terminal(Compiler *c, int id, Buf *b) {
   int is_sel = shape == TY_ITER_SELECT;
   int is_rej = shape == TY_ITER_REJECT;
   int is_toa = is_to_array_alias(name);
-  int is_cnt = sp_streq(name, "count");
-  int is_any = sp_streq(name, "any?"), is_all = sp_streq(name, "all?"), is_none = sp_streq(name, "none?");
-  int is_each = sp_streq(name, "each");
-  int is_toh = sp_streq(name, "to_h");
+  IterOp iop = iter_op_of_name(name);
+  int is_cnt = iop == ITER_OP_COUNT;
+  int is_any = iop == ITER_OP_ANY, is_all = iop == ITER_OP_ALL, is_none = iop == ITER_OP_NONE_Q;
+  int is_each = iop == ITER_OP_EACH;
+  int is_toh = iop == ITER_OP_TO_H;
   if (!(is_map || is_sel || is_rej || is_toa || is_cnt || is_any || is_all || is_none || is_each || is_toh)) return 0;
 
   int arr = -1, off = -1;
@@ -7453,8 +7456,9 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     tneedle = ++g_tmp;
     tneedle = hold_operand_pre(c, iargv[0], TY_POLY, 1, tneedle, 1);
   }
-  int q_all = quant && sp_streq(name, "all?"), q_none = quant && sp_streq(name, "none?");
-  int q_one = quant && sp_streq(name, "one?");
+  IterOp qop = quant ? iter_op_of_name(name) : ITER_OP_NONE;
+  int q_all = qop == ITER_OP_ALL, q_none = qop == ITER_OP_NONE_Q;
+  int q_one = qop == ITER_OP_ONE;
 
   int tres = ++g_tmp, tv = ++g_tmp, tg = ++g_tmp;
   int tfn = f_ifnone ? ++g_tmp : -1;
@@ -7929,9 +7933,9 @@ static void pred_fold_answer(Compiler *c, int id, int tacc, int is_all, int is_a
 int emit_predicate_expr(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name) return 0;
-  int is_all = sp_streq(name, "all?"), is_any = sp_streq(name, "any?"),
-      is_none = sp_streq(name, "none?"), is_one = sp_streq(name, "one?");
+  IterOp iop = iter_op_of_name(name);
+  int is_all = iop == ITER_OP_ALL, is_any = iop == ITER_OP_ANY,
+      is_none = iop == ITER_OP_NONE_Q, is_one = iop == ITER_OP_ONE;
   if (!(is_all || is_any || is_none || is_one)) return 0;
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
@@ -11838,18 +11842,6 @@ static void ds_operand_reads_temp(Compiler *c, int node, int tmp) {
   else view_bind_temp(node, tmp);
 }
 
-/* `s` as a C string literal: a key a message names (`"q\"z"`) may carry
-   what a C literal escapes. */
-static void emit_c_str(Buf *b, const char *s) {
-  buf_puts(b, "\"");
-  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-    if (*p == '"' || *p == '\\') buf_printf(b, "\\%c", *p);
-    else if (*p < 0x20 || *p == 0x7f) buf_printf(b, "\\%03o", *p);
-    else buf_printf(b, "%c", *p);
-  }
-  buf_puts(b, "\"");
-}
-
 /* Can `kwh` bring a key that is no Symbol: a literal String or computed
    key, or a `**` operand of a hash kind keyed by something else, or only
    known at run time? An anonymous `**` can when the rest it forwards takes
@@ -12083,7 +12075,7 @@ void emit_ds_kwarg_check(Compiler *c, Scope *m, int kwh, int ds_hash_tmp, TyKind
       int is_sym = nt_kind(nt, key) == NK_SymbolNode;
       char iv[300];
       kw_key_inspect(nt_str(nt, key, is_sym ? "value" : "content"), is_sym, iv, sizeof iv);
-      emit_c_str(g_pre, iv);
+      buf_printf(g_pre, "\"%s\"", c_lit_text(iv));
       buf_puts(g_pre, ", ");
     }
     buf_puts(g_pre, "0};\n");
@@ -12390,7 +12382,7 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, any ? "sp_PolyPolyHash_set(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), %s);\n"
                             : "sp_SymPolyHash_set(_t%d, sp_sym_intern(\"%s\"), %s);\n",
-                 krhash, kname3, vb3.p ? vb3.p : "sp_box_nil()");
+                 krhash, c_lit_text(kname3), vb3.p ? vb3.p : "sp_box_nil()");
       free(vb3.p);
     }
     /* Keys merged from a `**hash` that name an explicit keyword param are
@@ -12631,7 +12623,7 @@ static void args_raise(Compiler *c, const int *argv, int argc, const char *fmt, 
 static void emit_argument_error(const char *msg) {
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "sp_raise_cls(\"ArgumentError\", ");
-  emit_c_str(g_pre, msg);
+  buf_printf(g_pre, "\"%s\"", c_lit_text(msg));
   buf_puts(g_pre, ");\n");
 }
 

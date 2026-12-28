@@ -3895,6 +3895,13 @@ int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out
 /* May an instance of class cls be without the implicit conversion method `name` its chain has a def of: one a later
    statement makes, or an undef or a remove takes away? */
 int cplan_conv_may_be_gone(Compiler *c, int cls, const char *name);
+/* The method_missing, respond_to? or respond_to_missing? (`name`) of the program that a conversion of an instance of
+   cls asks, by its chain or Object's: its scope, the last def's, or -1. In *live, where not NULL, a test of the version
+   cells that tells whether there is one when the test runs; -1 where there always is. Asked in the desugaring, as
+   cplan_mm_hidden_vis is */
+int cplan_conv_asked(Compiler *c, int cls, const char *name, int *live);
+/* The node of the def that first gives cls's chain the method `name`, -1 for none the record has */
+int cplan_first_version_node(Compiler *c, int cls, const char *name);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver

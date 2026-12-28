@@ -37126,6 +37126,14 @@ int cplan_guard_kept_alias(Compiler *c, int node, int cls, const char *target, i
   return 0;
 }
 /* ...and one whose chain version cells a runtime operator/protocol hook tests (VerGuard.chain) */
+/* The last def of `name` among the nv versions vs hook_versions lists for cls, for a chain whose lookup ends in an undef
+   or a removal: its scope, *defcls (where not NULL) the class that has it; -1 for none */
+static int hook_last_version(Compiler *c, int cls, const char *name, const ElabVersion *vs, int nv, int *defcls) {
+  int mi = -1;
+  for (int i = nv - 1; i >= 0 && mi < 0; i--)
+    if (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE) mi = ct_def_version(c, cls, name, 0, vs[i].v, defcls);
+  return mi;
+}
 static void ver_need_chain_guard(Compiler *c, int cls, const char *name) {
   struct VerGuard *g = ver_need_history_guard(c, cls, 0, name);
   if (!g->chain) g->chain = 1, g->cells = 0;
@@ -37282,6 +37290,58 @@ static int conditional_arm_guard(Compiler *c, int scope) {
   const char *selector = cplan_conditional_entry_selector(c, scope);
   return selector ? cond_disp_any_arm((NodeTable *)c->nt, c->scopes[scope].def_node, selector) : -1;
 }
+/* The answer of the nearest live version of `name` on cls's chain, of its n versions v: `if <v[0] is live> then <ans[0]>
+   elsif ... else <els> end`, each ans[i] copied (one live in a history ahead of another hides that one; a remove leaves
+   its history without the name, so the next one answers). The caller has the versions' cells written
+   (ver_need_chain_guard) */
+static int ver_live_choose(Compiler *c, const char *name, const ElabVersion *v, int n, const int *ans, int els) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int i = n - 1; i >= 0; i--) {
+    const LrDef *d = v[i].v;
+    if (d->kind == LR_REMOVE) continue;
+    char sel[32];
+    ver_cell_name(v[i].cell, sel);
+    DispArm arm = { sel, v[i].n, name, v[i].cell + 1, 0 };
+    int live = disp_cell_any(nt, &arm, 1);
+    if (d->arm1) {
+      int ran = nt_new_node(nt, "AndNode");
+      nt_node_set_ref(nt, ran, "left", live);
+      nt_node_set_ref(nt, ran, "right", cond_disp_any_arm(nt, d->node, cond_disp_selector(nt, d->node)));
+      live = ran;
+    }
+    els = disp_choose(nt, live, nt_clone_subtree(nt, ans[i]), els);
+  }
+  return els;
+}
+/* See call_plan.h. */
+int cplan_conv_asked(Compiler *c, int cls, const char *name, int *live) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int k = cls, nv = hook_versions(c, k, name, vs, VER_MAX_ARMS), oc = class_is_blank_slate(c, cls) ? -1 : comp_core_class(c, CORE_OBJECT);
+  /* (a reopened Object's, which has the top level's too) */
+  if (nv <= 0 && oc >= 0) nv = hook_versions(c, k = oc, name, vs, VER_MAX_ARMS);
+  if (live) *live = -1;
+  if (nv <= 0) return call_target(c, -1, cls, name, CT_METHODS | CT_SHARED, NULL);
+  mtab_enter(c);
+  int mi = nv <= VER_MAX_ARMS ? hook_last_version(c, k, name, vs, nv, NULL) : -1;
+  mtab_leave(c);
+  if (!live || mi < 0 || !hook_may_lack(c, k, name)) return mi;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ans[VER_MAX_ARMS], yes = nt_new_node(nt, "TrueNode"), no = nt_new_node(nt, "FalseNode");
+  for (int i = 0; i < nv; i++) ans[i] = vs[i].v->kind == LR_UNDEF ? no : yes;
+  *live = ver_live_choose(c, name, vs, nv, ans, no);
+  ver_need_chain_guard(c, k, name);
+  return mi;
+}
+/* See call_plan.h. */
+int cplan_first_version_node(Compiler *c, int cls, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = hook_versions(c, cls, name, vs, VER_MAX_ARMS), first = -1;
+  for (int i = 0; i < nv && i < VER_MAX_ARMS; i++) {
+    if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) continue;
+    if (first < 0 || elab_cmp(elab_point_of(c, vs[i].v->node), elab_point_of(c, first)) == PROG_BEFORE) first = vs[i].v->node;
+  }
+  return first;
+}
 /* See call_plan.h. */
 int cplan_mm_hidden_vis(Compiler *c, int cls, const char *name, int priv, int prot, int plain) {
   ElabVersion v[VER_MAX_ARMS];
@@ -37296,26 +37356,10 @@ int cplan_mm_hidden_vis(Compiler *c, int cls, const char *name, int priv, int pr
     if (d->arm1 && (!cond_disp_selector(c->nt, d->node) || !nt_int(c->nt, d->node, "cond_first_arm", 0))) return -1;
   }
   if (plain < 0) return 0;
-  NodeTable *nt = (NodeTable *)c->nt;
-  /* (the nearest live version answers: one live in a history ahead of another hides that one; a remove leaves its
-     history without the name, so the next one answers) */
-  int acc = nt_clone_subtree(nt, plain);
-  for (int i = n - 1; i >= 0; i--) {
-    const LrDef *d = v[i].v;
-    if (d->kind == LR_REMOVE) continue;
-    int ans = d->kind == LR_UNDEF || d->vis == SP_VIS_PUBLIC ? plain : d->vis == SP_VIS_PRIVATE ? priv : prot;
-    char sel[32];
-    ver_cell_name(v[i].cell, sel);
-    DispArm arm = { sel, v[i].n, name, v[i].cell + 1, 0 };
-    int live = disp_cell_any(nt, &arm, 1);
-    if (d->arm1) {
-      int ran = nt_new_node(nt, "AndNode");
-      nt_node_set_ref(nt, ran, "left", live);
-      nt_node_set_ref(nt, ran, "right", cond_disp_any_arm(nt, d->node, cond_disp_selector(nt, d->node)));
-      live = ran;
-    }
-    acc = disp_choose(nt, live, nt_clone_subtree(nt, ans), acc);
-  }
+  int ans[VER_MAX_ARMS];
+  for (int i = 0; i < n; i++)
+    ans[i] = v[i].v->kind == LR_UNDEF || v[i].v->vis == SP_VIS_PUBLIC ? plain : v[i].v->vis == SP_VIS_PRIVATE ? priv : prot;
+  int acc = ver_live_choose(c, name, v, n, ans, nt_clone_subtree((NodeTable *)c->nt, plain));
   ver_need_chain_guard(c, cls, name);
   return acc;
 }
@@ -37498,12 +37542,7 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       MethodLookup ml = { .def_class = -1 };
       int mi = ct_lookup(c, -1, k, op, &fl, &ml);
       int defcls = ml.def_class;
-      if (mi < 0) {
-        for (int i = nv - 1; i >= 0 && mi < 0; i--) {
-          if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) continue;
-          mi = ct_def_version(c, k, op, 0, vs[i].v, &defcls);
-        }
-      }
+      if (mi < 0) mi = hook_last_version(c, k, op, vs, nv, &defcls);
       if (breopen && defcls != k) continue;
       if (mi < 0 || c->scopes[mi].mixin_guarded) continue;
       if (has_null || (is_coerce && has_undef))
@@ -37546,8 +37585,7 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       unsigned fl = CT_METHODS | CT_SHARED;
       MethodLookup ml = { .def_class = -1 };
       int mi = ct_lookup(c, -1, k, cn, &fl, &ml);
-      for (int i = nv - 1; i >= 0 && mi < 0; i--)
-        if (cv[i].v->kind != LR_UNDEF && cv[i].v->kind != LR_REMOVE) mi = ct_def_version(c, k, cn, 0, cv[i].v, NULL);
+      if (mi < 0) mi = hook_last_version(c, k, cn, cv, nv, NULL);
       if (mi < 0 || c->scopes[mi].mixin_guarded || !ct_versioned(c, mi, cn)) continue;
       ver_need_chain_guard(c, k, cn);
       VerNeed w = { VER_ENTRY_CHAIN, k, 0, mi, 0, cn, 0, VF_NONE };

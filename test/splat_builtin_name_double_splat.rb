@@ -107,6 +107,10 @@ class Src
   def initialize(v) = @v = v
   def to_a = [@v]
 end
+class Same
+  def initialize(l) = @l = l
+  def to_a = @l
+end
 class Runs
   def initialize(&f) = @f = f
   def to_proc
@@ -122,6 +126,9 @@ end
 [{}, { k: 1 }].each do |h|
   s = Src.new(1)
   try("to_a #{h}") { conv(own, s, h, Runs.new { s.v = 9 }) }
+  l = [1]
+  s = Same.new(l)
+  try("to_a's own #{h}") { conv(own, s, h, Runs.new { l << 2 }) }
   i = Held.new
   try("ivar #{h}") { [i.go(own, h, Runs.new { i.a << 2 }), i.go(own, h, Runs.new { i.a = [9] })] }
   try("no array #{h}") { [conv(own, nil, h, Runs.new {}), conv(own, { a: 1 }, h, Runs.new {}), conv(own, 5, h, Runs.new {})] }

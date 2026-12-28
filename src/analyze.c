@@ -51266,11 +51266,9 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     int late = -1;
     if (list_late) {
       int src = sd_hold(c, nt, hsc, id, "kwl", -1, nt_ref(nt, args[n - 2], "expression"), pre, &npre);
-      int kc = ast_const_read(nt, "Array"), sp = nt_new_node(nt, "SplatNode"), ary = nt_new_node(nt, "ArrayNode");
-      nt_node_set_ref(nt, sp, "expression", nt_clone_subtree(nt, src));
-      nt_node_set_arr(nt, ary, "elements", &sp, 1);
-      int is = sd_bcall(nt, "is_a?", nt_clone_subtree(nt, src), &kc, 1);
-      late = sd_hold(c, nt, hsc, id, "kwa", -1, sd_if(nt, is, src, ary), pre, &npre);
+      int kc = ast_const_read(nt, "Array"), rd = nt_clone_subtree(nt, src);
+      int is = sd_bcall(nt, "is_a?", nt_clone_subtree(nt, src), &kc, 1), conv = sd_bcall(nt, "__splat_list", -1, &rd, 1);
+      late = sd_hold(c, nt, hsc, id, "kwa", -1, sd_if(nt, is, src, conv), pre, &npre);
     }
     if (simple) {
       int hc = sd_hold(c, nt, hsc, id, "kwh", -1, sd_bcall(nt, "__kw_hash", -1, (int[]){ nt_ref(nt, dyn[0], "value") }, 1), pre, &npre);

@@ -2422,6 +2422,37 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
 }
 
 /* See node_table.h. */
+void nt_arr_splice(NodeTable *nt, int id, const char *key, int pos, int del, const int *ins, int nins) {
+  if (!nt || id < 0 || id >= nt->count) return;
+  int bn = 0;
+  const int *bb = nt_arr(nt, id, key, &bn);
+  if (!bb) bn = 0;
+  if (pos < 0 || pos > bn) pos = bn;
+  if (del < 0) del = 0;
+  if (del > bn - pos) del = bn - pos;
+  if (nins < 0 || !ins) nins = 0;
+  if (del == 0 && nins == 0) return;
+  int nn = bn - del + nins;
+  int sbuf[64];
+  int *nb = nn <= 64 ? sbuf : sp_xmalloc(sizeof(int) * (size_t)nn);
+  if (pos > 0) memcpy(nb, bb, sizeof(int) * (size_t)pos);
+  if (nins > 0) memcpy(nb + pos, ins, sizeof(int) * (size_t)nins);
+  int tail = bn - (pos + del);
+  if (tail > 0) memcpy(nb + pos + nins, bb + pos + del, sizeof(int) * (size_t)tail);
+  nt_node_set_arr(nt, id, key, nb, nn);
+  if (nb != sbuf) free(nb);
+}
+
+/* See node_table.h. */
+void nt_arr_replace(NodeTable *nt, int id, const char *key, int pos, int elem) {
+  if (!nt || id < 0 || id >= nt->count || pos < 0) return;
+  int bn = 0;
+  (void)nt_arr(nt, id, key, &bn);
+  if (pos >= bn) return;
+  nt_arr_splice(nt, id, key, pos, 1, &elem, 1);
+}
+
+/* See node_table.h. */
 int nt_paren_peel(NodeTable *nt, int n) {
   int un = nt_paren_single(nt, n);
   while (n != un) {

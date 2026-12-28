@@ -2041,12 +2041,7 @@ int desugar_blk_param_writes_at(Compiler *c, LowerCtx *lc, int id) {
   int wr = nt_new_node(nt, "LocalVariableWriteNode"); if (wr < 0) return 0;
   nt_node_set_str(nt, wr, "name", nn);
   nt_node_set_ref(nt, wr, "value", rd);
-  int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-  int *nb = (int *)malloc(sizeof(int) * (size_t)(bn + 1));
-  if (!nb) return 0;
-  nb[0] = wr; for (int j = 0; j < bn; j++) nb[j + 1] = bb[j];
-  nt_node_set_arr(nt, body, "body", nb, bn + 1);
-  free(nb);
+  nt_arr_prepend(nt, body, "body", wr);
   comp_grow_node_arrays(c);
   return 1;
 }
@@ -3783,12 +3778,7 @@ static void kr_object_arms(NodeTable *nt, int n, const char **names, unsigned ch
       nt_node_set_ref(nt, oc, "constant_path", ocp);
       nt_node_set_arr(nt, ob, "body", &made, 1);
       nt_node_set_ref(nt, oc, "body", ob);
-      bb = nt_arr(nt, n, "body", &bn);
-      int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
-      memcpy(nb, bb, sizeof(int) * (size_t)bn);
-      nb[i] = oc;
-      nt_node_set_arr(nt, n, "body", nb, bn);
-      free(nb);
+      nt_arr_replace(nt, n, "body", i, oc);
       bb = nt_arr(nt, n, "body", &bn);
       if (isdef && *nn < KR_MAX && nt_str(nt, d, "name")) {
         priv[*nn] = arm || (word == BVIS_PRIVATE && !mf);
@@ -3896,11 +3886,7 @@ static int kr_vis_values(NodeTable *nt, int body) {
     nt_node_set_int(nt, val, "node_line", nt_int(nt, word, "node_line", 0));
     nt_node_set_int(nt, val, "node_file", nt_int(nt, word, "node_file", 0));
     nt_replace_child(nt, parent, word, val);
-    bb = nt_arr(nt, body, "body", &bn);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)), w = 0;
-    for (int k = 0; k < bn; k++) { if (k == at) nb[w++] = word; nb[w++] = bb[k]; }
-    nt_node_set_arr(nt, body, "body", nb, w);
-    free(nb);
+    nt_arr_insert(nt, body, "body", at, word);
     changed = 1;
   }
 }
@@ -6234,24 +6220,13 @@ static void tpo_copies(Compiler *c, const int *par, const TpoEntry *ents, int ne
      at the head of its body */
   for (int k = 0; k < w.nc; k++) {
     if (!w.cv[k].cls) continue;
-    int bn = 0; const int *bs = nt_arr(nt, w.cv[k].at, "body", &bn);
-    int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-    out[0] = w.cv[k].node;
-    memcpy(out + 1, bs, sizeof(int) * (size_t)bn);
-    nt_node_set_arr(nt, w.cv[k].at, "body", out, bn + 1);
-    free(out);
+    nt_arr_prepend(nt, w.cv[k].at, "body", w.cv[k].node);
   }
   for (int d = w.nd - 1; d >= 0; d--)
     for (int k = w.dv[d].first; k >= 0; k = w.cv[k].next) {
       if (w.cv[k].cls) continue;
-      int stmts = nt_ref(nt, nt_root(nt, w.dv[d].root), "statements"), bn = 0, at = w.dv[d].i;
-      const int *bs = nt_arr(nt, stmts, "body", &bn);
-      int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-      memcpy(out, bs, sizeof(int) * (size_t)at);
-      out[at] = w.cv[k].node;
-      memcpy(out + at + 1, bs + at, sizeof(int) * (size_t)(bn - at));
-      nt_node_set_arr(nt, stmts, "body", out, bn + 1);
-      free(out);
+      int stmts = nt_ref(nt, nt_root(nt, w.dv[d].root), "statements");
+      nt_arr_insert(nt, stmts, "body", w.dv[d].i, w.cv[k].node);
     }
   if (w.nc) tpo_drop_unrun(c, &w);
   for (int k = 0; k < w.nc; k++) free(w.cv[k].cls);
@@ -8440,14 +8415,11 @@ int handle_attr_form(Compiler *c, int call, int list, int j, int now, int file) 
     top = prog_root_stmts(c, file);
     if (top < 0) return -1;
     owner = -1;
-    bb = nt_arr(nt, top, "body", &bn);
+    (void)nt_arr(nt, top, "body", &bn);
     at = bn;
   }
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-  memcpy(nb, bb, sizeof(int) * (size_t)bn);
-  nb[at] = cls;
-  nt_node_set_arr(nt, top, "body", nb, here ? bn : bn + 1);
-  free(nb);
+  if (here) nt_arr_replace(nt, top, "body", at, cls);
+  else nt_arr_append(nt, top, "body", cls);
   host_splice(c, h, owner, top, at, 1, NULL, NULL);
   comp_grow_node_arrays(c);
   if (!here) {
@@ -9470,12 +9442,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
     nt_node_set_arr(nt, newp, "requireds", nreqs, nnr);
     nt_node_set_ref(nt, bpn, "parameters", newp);
     /* the body: the prefix, then what was there */
-    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(npre + bn + 1));
-    for (int k = 0; k < npre; k++) nb[k] = pre[k];
-    for (int k = 0; k < bn; k++) nb[npre + k] = bb[k];
-    nt_node_set_arr(nt, body, "body", nb, npre + bn);
-    free(nb);
+    nt_arr_splice(nt, body, "body", 0, 0, pre, npre);
     int bnodes_end = nt->count;
     /* (c = off; src.m { ... }), or (r = src; c = off; r.m { ... }) for an offset that is no literal: the receiver is
        evaluated first */
@@ -11689,11 +11656,8 @@ int desugar_enum_method_aliases(Compiler *c) {
         own_send = program_defines_name(nt, n0, "send") || program_defines_name(nt, n0, "public_send") || program_defines_name(nt, n0, "__send__");
       if (snd && own_send) continue;
       if (snd) {
-        int *rest = sp_xmalloc(sizeof(int) * (size_t)ac);
-        memcpy(rest, av + 1, sizeof(int) * (size_t)(ac - 1));
-        if (ac > 1) nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", rest, ac - 1);
+        if (ac > 1) nt_arr_splice(nt, nt_ref(nt, id, "arguments"), "arguments", 0, 1, NULL, 0);
         else nt_node_set_ref(nt, id, "arguments", -1);
-        free(rest);
       }
       nt_node_set_str(nt, id, "name", a->od);
       nt_node_set_int(nt, id, "enum_name_alias", 1);
@@ -11871,11 +11835,8 @@ static int enum_name_alias_check(Compiler *c, int id, signed char *boxed) {
     return 1;
   }
   if (moved) {
-    int *rest = sp_xmalloc(sizeof(int) * (size_t)ac);
-    memcpy(rest, av + 1, sizeof(int) * (size_t)(ac - 1));
-    if (ac > 1) nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", rest, ac - 1);
+    if (ac > 1) nt_arr_splice(nt, nt_ref(nt, id, "arguments"), "arguments", 0, 1, NULL, 0);
     else nt_node_set_ref(nt, id, "arguments", -1);
-    free(rest);
   }
   if (moved || wrapped) nt_node_set_ref(nt, id, "receiver", recv);
   /* (the bare alias would run the class's own method of the old name) */
@@ -12738,13 +12699,8 @@ static int cwl_body(Compiler *c, int body) {
   int closed = 0;
   for (int k = 0; k < bn; k++) closed |= cwl_bare_word(nt, nt_arr(nt, body, "body", &bn)[k]) > 1;
   cwl_after(nt, body, i + 1, gv, closed, 0);
-  bb = nt_arr(nt, body, "body", &bn);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-  memcpy(nb, bb, sizeof(int) * (size_t)i);
-  nb[i] = ast_gvar_write(nt, gv, ast_int(nt, 0));
-  memcpy(nb + i + 1, nt_arr(nt, body, "body", &bn) + i, sizeof(int) * (size_t)(bn - i));
-  nt_node_set_arr(nt, body, "body", nb, bn + 1);
-  free(nb);
+  int init = ast_gvar_write(nt, gv, ast_int(nt, 0));
+  nt_arr_insert(nt, body, "body", i, init);
   return 1;
 }
 int desugar_called_visibility_block(Compiler *c) {
@@ -12790,12 +12746,8 @@ int desugar_called_visibility_block(Compiler *c) {
         /* (a literal called through a container or a variable stays, and its word follows the statement) */
         int w = i < bn - 1 ? cvb_stored_word(c, body, bb, i, st) : -1;
         if (w < 0) continue;
-        int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-        memcpy(nb, bb, sizeof(int) * (size_t)(i + 1));
-        nb[i + 1] = nt_clone_subtree(nt, w);
-        memcpy(nb + i + 2, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
-        nt_node_set_arr(nt, body, "body", nb, bn + 1);
-        free(nb);
+        int cw = nt_clone_subtree(nt, w);
+        nt_arr_insert(nt, body, "body", i + 1, cw);
         bb = nt_arr(nt, body, "body", &bn);
         i++;
         changed = grown = 1;
@@ -12834,13 +12786,7 @@ int desugar_called_visibility_block(Compiler *c) {
       grown = 1;
       an_replace_child(c, par, call, nil);
       cvb_as_tap(nt, call, lam, blk);
-      int *nb = malloc(sizeof(int) * (size_t)(bn + 1));
-      if (!nb) continue;
-      memcpy(nb, bb, sizeof(int) * (size_t)i);
-      nb[i] = call;
-      memcpy(nb + i + 1, bb + i, sizeof(int) * (size_t)(bn - i));
-      nt_node_set_arr(nt, body, "body", nb, bn + 1);
-      free(nb);
+      nt_arr_insert(nt, body, "body", i, call);
       bb = nt_arr(nt, body, "body", &bn);
       i++;   /* st, now one further on */
       changed = 1;
@@ -18844,12 +18790,7 @@ static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, cons
   int cp = dsend_arm_block(c, nt, blk, comp_scope_of(c, id));
   if (cp == blk) return blk;
   nt_node_set_str(nt, cp, "dsend_blk_name", name);
-  had = nt_arr(nt, id, "dsend_blk_copies", &n);
-  int *nv = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
-  for (int i = 0; i < n; i++) nv[i] = had[i];
-  nv[n] = cp;
-  nt_node_set_arr(nt, id, "dsend_blk_copies", nv, n + 1);
-  free(nv);
+  nt_arr_append(nt, id, "dsend_blk_copies", cp);
   return cp;
 }
 
@@ -21132,21 +21073,13 @@ int desugar_interp_reopened_to_s(Compiler *c) {
         nt_node_set_ref(nt, orn, "left", expr);
         nt_node_set_ref(nt, orn, "right", fallback);
         comp_stamp_scope_from(c, mark, expr);
-        int *nb = sp_xmalloc(sizeof *nb * (size_t)bn);
-        memcpy(nb, body, sizeof *nb * (size_t)bn);
-        nb[bn - 1] = orn;
-        nt_node_set_arr(nt, st, "body", nb, bn);
-        free(nb);
+        nt_arr_replace(nt, st, "body", bn - 1, orn);
         changed = 1;
         continue;
       }
       int tsc = interp_to_s_of(c, nt, expr);
       if (tsc < 0) continue;
-      int *nb = sp_xmalloc(sizeof *nb * (size_t)bn);
-      memcpy(nb, body, sizeof *nb * (size_t)bn);
-      nb[bn - 1] = tsc;
-      nt_node_set_arr(nt, st, "body", nb, bn);
-      free(nb);
+      nt_arr_replace(nt, st, "body", bn - 1, tsc);
       changed = 1;
     }
   }
@@ -26320,12 +26253,7 @@ static void exc_ctor_spell_new(Compiler *c, int id) {
   for (int e = 0; e < en; e++) els[e] = ev[e];
   nt_node_set_arr(nt, h, "elements", els, en);
   free(els);
-  int *moved = sp_xmalloc(sizeof(int) * (size_t)ac);
-  av = nt_arr(nt, args, "arguments", &ac);
-  for (int k = 0; k < ac - 1; k++) moved[k] = av[k];
-  moved[ac - 1] = h;
-  nt_node_set_arr(nt, args, "arguments", moved, ac);
-  free(moved);
+  nt_arr_replace(nt, args, "arguments", ac - 1, h);
   comp_grow_node_arrays(c);
   c->nscope[h] = c->nscope[id];
   c->node_cbody[h] = c->node_cbody[id];
@@ -26795,13 +26723,7 @@ static int raise_value_own_exception(Compiler *c, int id, int npos) {
   if (hold) {
     int rd = fwd_new_node_like(nt, kept, "LocalVariableReadNode");
     nt_node_set_str(nt, rd, "name", tname); nt_node_set_int(nt, rd, "depth", 0);
-    int kargs = nt_ref(nt, kept, "arguments"), kn = 0;
-    const int *kav = nt_arr(nt, kargs, "arguments", &kn);
-    int *nav = sp_xmalloc(sizeof(int) * (size_t)kn);
-    for (int j = 0; j < kn; j++) nav[j] = kav[j];
-    nav[0] = rd;
-    nt_node_set_arr(nt, kargs, "arguments", nav, kn);
-    free(nav);
+    nt_arr_replace(nt, nt_ref(nt, kept, "arguments"), "arguments", 0, rd);
   }
   int el = nt_new_node(nt, "ElseNode"), est = nt_new_node(nt, "StatementsNode");
   nt_node_set_arr(nt, est, "body", &kept, 1);
@@ -26995,10 +26917,6 @@ static int raise_kw_split_raise(Compiler *c, NodeTable *nt, int id, const int *p
   nt_copy_loc(nt, r, id);
   return r;
 }
-static int raise_kw_split_sym(NodeTable *nt, const char *v) {
-  int s = ast_sym(nt, v);
-  return s;
-}
 static int raise_kw_clone_hash(NodeTable *nt, int id, int kh) {
   int kn = 0; const int *ke = nt_arr(nt, kh, "elements", &kn);
   int *kc = sp_xmalloc(sizeof(int) * (kn > 0 ? kn : 1));
@@ -27061,7 +26979,7 @@ static int raise_kw_split(Compiler *c, int id, const int *av, int npos) {
   NodeKind k0 = nt_kind(nt, pv[0]);
   int msg_lit = k0 == NK_StringNode || k0 == NK_InterpolatedStringNode;
   /* the cause arm */
-  int del = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "delete", raise_kw_split_sym(nt, "cause"));
+  int del = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "delete", ast_sym(nt, "cause"));
   nt_copy_loc(nt, del, id);
   int cw = rbt_var(c, nt, id, tc, del);
   /* A Hash left after X and m is a backtrace, whose TypeError
@@ -27085,7 +27003,7 @@ static int raise_kw_split(Compiler *c, int id, const int *av, int npos) {
   int ne = disp_choose(nt, fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1),
                        raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 0, NULL),
                        raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, NULL));
-  int has = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "key?", raise_kw_split_sym(nt, "cause"));
+  int has = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "key?", ast_sym(nt, "cause"));
   stm[ns++] = disp_choose(nt, has, cpar, ne);
   return raise_kw_finish(c, nt, id, base, stm, ns);
 }
@@ -27123,7 +27041,7 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   nt_node_set_arr(nt, aa, "arguments", aargs, 2);
   nt_node_set_ref(nt, ar, "arguments", aa);
   nt_copy_loc(nt, ar, id);
-  int del = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "delete", raise_kw_split_sym(nt, "cause"));
+  int del = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "delete", ast_sym(nt, "cause"));
   nt_copy_loc(nt, del, id);
   /* the builtin Hash's key?, delete and empty?: a program's own Hash
      methods do not decide which raise runs */
@@ -27135,7 +27053,7 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   int e2 = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1);
   nt_mark_builtin_call(nt, e2);
   int ne = disp_choose(nt, e2, bare, on_t2);
-  int has = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "key?", raise_kw_split_sym(nt, "cause"));
+  int has = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "key?", ast_sym(nt, "cause"));
   nt_mark_builtin_call(nt, has);
   stm[ns++] = disp_choose(nt, has, cpar, ne);
   return raise_kw_finish(c, nt, id, base, stm, ns);
@@ -31784,14 +31702,9 @@ int desugar_set_subclass_compat(Compiler *c, HostStep *h) {
     int d = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
     nt_free(tmp);
     if (d < 0) continue;
-    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-    nb[0] = d;
-    if (bn) memcpy(nb + 1, bb, sizeof(int) * (size_t)bn);
     comp_grow_node_arrays(c);
     comp_stamp_scope_from(c, base, id);
-    nt_node_set_arr(nt, body, "body", nb, bn + 1);
-    free(nb);
+    nt_arr_prepend(nt, body, "body", d);
     host_splice(c, h, id, body, 0, 1, NULL, NULL);
     nt_node_set_int(nt, id, "set_compat", 1);
     changed = 1;
@@ -32188,12 +32101,8 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     nt_node_set_int(nt, add[0], "enum_twin", 1);   /* no constant of the class's (class_body_constants) */
     int cls = v[i].node, body = ee_body_stmts(nt, cls);
     if (body < 0) { free(add); continue; }
-    int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + na));
-    memcpy(nb, add, sizeof(int) * (size_t)na);
-    if (bn) memcpy(nb + na, bb, sizeof(int) * (size_t)bn);
-    nt_node_set_arr(nt, body, "body", nb, bn + na);
-    free(nb); free(add);
+    nt_arr_splice(nt, body, "body", 0, 0, add, na);
+    free(add);
     host_splice(c, h, cls, body, 0, na, NULL, NULL);
     changed = 1;
   }
@@ -32611,12 +32520,7 @@ int desugar_delegate_class_superclass(Compiler *c, HostStep *h) {
     int at = 0;
     while (at < bn && bb[at] != cls) at++;
     if (at == bn) continue;
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-    memcpy(nb, bb, sizeof(int) * (size_t)at);
-    nb[at] = hid;
-    memcpy(nb + at + 1, bb + at, sizeof(int) * (size_t)(bn - at));
-    nt_node_set_arr(nt, list, "body", nb, bn + 1);
-    free(nb);
+    nt_arr_insert(nt, list, "body", at, hid);
     host_splice(c, h, owner, list, at, 1, NULL, NULL);
     comp_grow_node_arrays(c);
     par = comp_parent_map(c);
@@ -34405,7 +34309,7 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
       if (qn && !strncmp(qn, "SpinelAnonClass", 15)) return 0;
     }
   }
-  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  const int *bv = nt_arr(nt, body, "body", NULL);
   if (bv[i] != id && dm_stmt_call(nt, bv[i]) != id) return 0;
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   if (an < 1) return 0;
@@ -34490,13 +34394,7 @@ static int dmp_runtime_proc(Compiler *c, NodeTable *nt, LowerCtx *lc, int i, int
   if (blk >= 0) nt_node_reset(nt, blk, "NilNode");
   nt_node_set_ref(nt, id, "block", pblk);
   nt_node_reset(nt, pc, "NilNode");
-  bv = nt_arr(nt, body, "body", &bn);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + npre));
-  memcpy(nb, bv, sizeof(int) * (size_t)i);
-  for (int k = 0; k < npre; k++) nb[i + k] = pre[k];
-  memcpy(nb + i + npre, bv + i, sizeof(int) * (size_t)(bn - i));
-  nt_node_set_arr(nt, body, "body", nb, bn + npre);
-  free(nb);
+  nt_arr_splice(nt, body, "body", i, 0, pre, npre);
   return 1;
 }
 
@@ -34568,14 +34466,8 @@ static int dmo_computed_recv_split(Compiler *c, LowerCtx *lc, int i, int id, int
     arms[k] = iff;
     tail = iff;
   }
-  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1)), no = 0;
-  for (int k = 0; k < bn; k++) {
-    if (k == i) { nb[no++] = wr; nb[no++] = tail; }
-    else nb[no++] = bv[k];
-  }
-  nt_node_set_arr(nt, body, "body", nb, no);
-  free(nb);
+  int pair[2] = { wr, tail };
+  nt_arr_splice(nt, body, "body", i, 1, pair, 2);
   comp_grow_node_arrays(c);
   /* (each arm's call on its constant, in the arm's statements) */
   for (int k = 0; k < nc; k++) {
@@ -35027,14 +34919,8 @@ static int sco_sclass(Compiler *c, int id, int plan, const ScoCopy *o) {
 }
 /* Statement i of body gives way to the statements put[0..n), and stays after them where `keep` */
 static void sco_put(NodeTable *nt, int body, int i, const int *put, int n, int keep) {
-  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + n + 1)), k = 0;
-  for (int j = 0; j < bn; j++) {
-    for (int q = 0; j == i && q < n; q++) nb[k++] = put[q];
-    if (j != i || keep) nb[k++] = bv[j];
-  }
-  nt_node_set_arr(nt, body, "body", nb, k);
-  free(nb);
+  int bn = 0; (void)nt_arr(nt, body, "body", &bn);
+  if (i >= 0 && i < bn) nt_arr_splice(nt, body, "body", i, keep ? 0 : 1, put, n);
 }
 /* The call of statement s whose value the statement uses first: s, the value of its write, or the first argument of its
    p, puts or print */
@@ -35237,7 +35123,7 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
     return any;
   }
   int body = lc->body;
-  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  const int *bv = nt_arr(nt, body, "body", NULL);
   int i = lower_stmt_at(nt, lc, stmt);
   int id = dm_stmt_call(nt, stmt);
   if (id < 0) return 0;
@@ -35304,12 +35190,7 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
     if (copy < 0) copy = dmo_copy_module_def(nt, id, cn, src, blk);
     if (copy < 0) bound = (copy = dmo_bind_builtin_def(c, nt, id, cn, src, blk)) >= 0;
     if (copy >= 0) {
-      int *nb = malloc(sizeof(int) * (size_t)bn);
-      if (!nb) return 0;
-      memcpy(nb, bv, sizeof(int) * (size_t)bn);
-      nb[i] = copy;
-      nt_node_set_arr(nt, body, "body", nb, bn);
-      free(nb);
+      nt_arr_replace(nt, body, "body", i, copy);
       /* the replaced call, its `Kernel.instance_method(:x)` and that name are no calls or literals any more:
          the walks over every call in the table (desugar_builtin_method_obj, which would lower the
          instance_method call again, and value_block_name_free once per one the new defs read) leave them out */
@@ -35328,14 +35209,8 @@ int desugar_define_method_proc_arg_at(Compiler *c, LowerCtx *lc, int stmt) {
     int vis = bv[i];
     int an2; const int *av2 = nt_call_args(nt, id, &an2);
     int name = nt_clone_subtree(nt, av2[0]);
-    int *nb = malloc(sizeof(int) * (size_t)(bn + 1));
-    if (!nb || name < 0) { free(nb); return 1; }
-    memcpy(nb, bv, sizeof(int) * (size_t)i);
-    nb[i] = id;
-    nb[i + 1] = vis;
-    memcpy(nb + i + 2, bv + i + 1, sizeof(int) * (size_t)(bn - i - 1));
-    nt_node_set_arr(nt, body, "body", nb, bn + 1);
-    free(nb);
+    if (name < 0) return 1;
+    nt_arr_insert(nt, body, "body", i, id);
     nt_node_set_arr(nt, nt_ref(nt, vis, "arguments"), "arguments", &name, 1);
     return 1;
   }
@@ -35523,7 +35398,7 @@ int desugar_define_method_captures_at(Compiler *c, LowerCtx *lc, int id) {
 int desugar_define_method_keywords_at(Compiler *c, LowerCtx *lc, int stmt) {
   NodeTable *nt = (NodeTable *)c->nt;
   int body = lc->body, ck = nt_kind(nt, lc->owner);
-  int bn = 0; const int *bv = nt_arr(nt, body, "body", &bn);
+  const int *bv = nt_arr(nt, body, "body", NULL);
   int i = lower_stmt_at(nt, lc, stmt);
   int id = dm_stmt_call(nt, stmt);
   if (id < 0) return 0;
@@ -35573,13 +35448,9 @@ int desugar_define_method_keywords_at(Compiler *c, LowerCtx *lc, int stmt) {
     nt_node_set_arr(nt, nt_ref(nt, bv[i], "arguments"), "arguments", &def, 1);
   }
   else {
-    int *nb = malloc(sizeof(int) * (size_t)bn);
-    if (!nb) return 0;
-    memcpy(nb, bv, sizeof(int) * (size_t)bn);
     /* (main's define_method defines a public method, where a top-level def is private; a `def self.` is main's own) */
-    nb[i] = ck == NK_ProgramNode && !single ? ast_call_args(nt, -1, "public", &def, 1) : def;
-    nt_node_set_arr(nt, body, "body", nb, bn);
-    free(nb);
+    int rep = ck == NK_ProgramNode && !single ? ast_call_args(nt, -1, "public", &def, 1) : def;
+    nt_arr_replace(nt, body, "body", i, rep);
   }
   /* the parameters and body are the def's alone now: passes that scan
      every block or call must not reach them through the old nodes */
@@ -36570,11 +36441,7 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
       int sn = 0; const int *ss = nt_arr(nt, x.st, "body", &sn);
       for (int i = 0; i < sn; i++)
         if (ss[i] == id) {
-          int *nb = sp_xmalloc(sizeof(int) * (size_t)sn);
-          memcpy(nb, ss, sizeof(int) * (size_t)sn);
-          nb[i] = ps[0];
-          nt_node_set_arr(nt, x.st, "body", nb, sn);
-          free(nb);
+          nt_arr_replace(nt, x.st, "body", i, ps[0]);
           cdef_q(q, CDEF_WALK, ps[0], x);
           break;
         }
@@ -37315,16 +37182,10 @@ static void mm_why_mark(NodeTable *nt, int call, int why) {
   nt_node_set_int(nt, call, "mm_why", why + 1);
 }
 int disp_method_missing_call(NodeTable *nt, const char *name, int ar, int blk, int why) {
-  int call = disp_forward_call(nt, "method_missing", ar, blk), args = nt_ref(nt, call, "arguments"), n = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
-  int sym = nt_new_node(nt, "SymbolNode");
-  int *nv = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
-  nt_node_set_str(nt, sym, "value", name);
-  nv[0] = sym;
-  if (n) memcpy(nv + 1, av, sizeof(int) * (size_t)n);
+  int call = disp_forward_call(nt, "method_missing", ar, blk), args = nt_ref(nt, call, "arguments");
+  int sym = ast_sym(nt, name);
   if (args < 0) nt_node_set_ref(nt, call, "arguments", args = nt_new_node(nt, "ArgumentsNode"));
-  nt_node_set_arr(nt, args, "arguments", nv, n + 1);
-  free(nv);
+  nt_arr_prepend(nt, args, "arguments", sym);
   mm_why_mark(nt, call, why);
   return call;
 }
@@ -37680,13 +37541,7 @@ int desugar_concat_builtin_version(Compiler *c) {
   nt_node_set_str(nt, cp, "name", "Array");
   nt_node_set_ref(nt, cls, "constant_path", cp);
   nt_node_set_ref(nt, cls, "body", cdef_stmts(nt, def));
-  int top = prog_root_stmts(c, 0), count = 0;
-  const int *old = nt_arr(nt, top, "body", &count);
-  int *body = sp_xmalloc(sizeof(int) * (size_t)(count + 1));
-  body[0] = cls;
-  if (count) memcpy(body + 1, old, sizeof(int) * (size_t)count);
-  nt_node_set_arr(nt, top, "body", body, count + 1);
-  free(body);
+  nt_arr_prepend(nt, prog_root_stmts(c, 0), "body", cls);
   comp_grow_node_arrays(c);
   return 1;
 }
@@ -39008,16 +38863,9 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
     nt_node_set_str(nt, cp, "name", nn);
     /* (`def self.m` copied into a `class << R` body is a def of the body's own) */
     if (sgc) nt_node_set_ref(nt, cp, "receiver", -1);
-    static const char *const pos[] = { "node_line", "node_file", "node_col" };
-    for (int k = 0; k < 3; k++) {
-      nt_node_set_int(nt, cp, pos[k], nt_int(nt, a, pos[k], 0));
-      if (top != cp) nt_node_set_int(nt, top, pos[k], nt_int(nt, a, pos[k], 0));
-    }
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
-    memcpy(nb, b, sizeof(int) * (size_t)bn);
-    nb[at] = top;
-    nt_node_set_arr(nt, v[i].st, "body", nb, bn);
-    free(nb);
+    nt_copy_loc(nt, cp, a);
+    if (top != cp) nt_copy_loc(nt, top, a);
+    nt_arr_replace(nt, v[i].st, "body", at, top);
     /* (the alias statement, out of the tree now, is no alias a scan of the nodes finds) */
     nt_node_set_type(nt, a, "NilNode");
     made = 1;
@@ -39278,12 +39126,7 @@ static void cdef_feature_includes(NodeTable *nt, int mod, const char *mark, cons
         int at = -1;
         for (int i = 0; i < bn && at < 0; i++) if (b[i] == id) at = i;
         if (at < 0) continue;
-        int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-        memcpy(nb, b, sizeof(int) * (size_t)at);
-        nb[at] = ifn;
-        memcpy(nb + at + 1, b + at, sizeof(int) * (size_t)(bn - at));
-        nt_node_set_arr(nt, q, "body", nb, bn + 1);
-        free(nb);
+        nt_arr_insert(nt, q, "body", at, ifn);
         break;
       }
       continue;
@@ -39890,12 +39733,7 @@ int desugar_def_call_args(Compiler *c) {
       int sym = fwd_new_node_like(nt, d, "SymbolNode");
       nt_node_set_str(nt, sym, "value", nt_str(nt, d, "name"));
       nt_replace_child(nt, args, d, sym);
-      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-      memcpy(nb, b, sizeof(int) * (size_t)i);
-      nb[i] = d;
-      memcpy(nb + i + 1, b + i, sizeof(int) * (size_t)(bn - i));
-      nt_node_set_arr(nt, body, "body", nb, bn + 1);
-      free(nb);
+      nt_arr_insert(nt, body, "body", i, d);
       b = nt_arr(nt, body, "body", &bn);   /* (the call again next: it may hold another def) */
       changed = 1;
     }
@@ -40013,11 +39851,7 @@ int desugar_and_or_defs(Compiler *c) {
       int st = ast_stmts(nt, &d, 1);
       nt_copy_loc(nt, st, d);
       nt_node_set_ref(nt, ifn, "statements", st);
-      int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
-      memcpy(nb, b, sizeof(int) * (size_t)bn);
-      nb[i] = ifn;
-      nt_node_set_arr(nt, body, "body", nb, bn);
-      free(nb);
+      nt_arr_replace(nt, body, "body", i, ifn);
       b = nt_arr(nt, body, "body", &bn);
       changed = 1;
     }
@@ -40239,14 +40073,7 @@ int desugar_conditional_defs(Compiler *c) {
         const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
         int guard = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
         nt_free(tmp);
-        int bn = 0; const int *b = nt_arr(nt, body, "body", &bn);
-        int *nb = guard >= 0 ? sp_xmalloc(sizeof(int) * (size_t)(bn + 1)) : NULL;
-        if (nb) {
-          nb[0] = guard;
-          memcpy(nb + 1, b, sizeof(int) * (size_t)bn);
-          nt_node_set_arr(nt, body, "body", nb, bn + 1);
-          free(nb);
-        }
+        if (guard >= 0) nt_arr_prepend(nt, body, "body", guard);
       }
       /* (the class's other statement outside a condition: its objects exist where the branch did not run) */
       int dc = g[0].cls >= 0 ? class_def_path(nt, g[0].cls) : -1;
@@ -41309,11 +41136,7 @@ static int own_enum_generic(NodeTable *nt, BiRoots *br, int def, const char *cls
   if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) return -1; nt_node_set_ref(nt, copy, "parameters", pn); }
   int sp = nt_new_node(nt, "RequiredParameterNode"); if (sp < 0) return -1;
   nt_node_set_str(nt, sp, "name", "__self");
-  int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-  int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
-  if (!nr) return -1;
-  nr[0] = sp; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-  nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr);
+  nt_arr_prepend(nt, pn, "requireds", sp);
   char gn[256]; snprintf(gn, sizeof gn, "__enum_%s", nt_str(nt, def, "name"));
   nt_node_set_str(nt, copy, "name", gn);
   return copy;
@@ -41854,11 +41677,7 @@ int desugar_builtins(Compiler *c) {
       if (pn < 0) { pn = nt_new_node(nt, "ParametersNode"); if (pn < 0) break; nt_node_set_ref(nt, def, "parameters", pn); }
       int sp = nt_new_node(nt, "RequiredParameterNode"); if (sp < 0) break;
       nt_node_set_str(nt, sp, "name", "__self");
-      { int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-        int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
-        if (!nr) break;
-        nr[0] = sp; for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-        nt_node_set_arr(nt, pn, "requireds", nr, rn + 1); free(nr); }
+      nt_arr_prepend(nt, pn, "requireds", sp);
       /* `self` and the receiverless calls in the body */
       int dbody = nt_ref(nt, def, "body");
       bi_self_to_local(nt, &br, dbody >= 0 ? dbody : def, mn, !nt_int(nt, def, "node_bi", 0));
@@ -42121,12 +41940,8 @@ int enum_sites_after_graft(Compiler *c, HostStep *h, int body, int at, int n) {
     ok = enum_site_one(c, &x, id, &nb, &nbn, &cap);
   }
   if (nbn) {
-    int bn = 0; const int *bb = nt_arr(nt, top, "body", &bn);
-    int *all = sp_xmalloc(sizeof(int) * (size_t)(bn + nbn));
-    memcpy(all, bb, sizeof(int) * (size_t)bn);
-    memcpy(all + bn, nb, sizeof(int) * (size_t)nbn);
-    nt_node_set_arr(nt, top, "body", all, bn + nbn);
-    free(all);
+    int bn = 0; (void)nt_arr(nt, top, "body", &bn);
+    nt_arr_splice(nt, top, "body", -1, 0, nb, nbn);
     comp_grow_node_arrays(c);
     host_lower_now(c, h, root, top, bn, nbn, -1);
   }
@@ -43410,11 +43225,8 @@ static int spl_has_yield(const NodeTable *nt, int n) {
   return 0;
 }
 static int spl_call(NodeTable *nt, int recv, const char *name, const int *args, int argc, int blk) {
-  int call = ast_call(nt, recv, name, -1);
-  int an = -1;
-  if (argc > 0) { an = nt_new_node(nt, "ArgumentsNode"); nt_node_set_arr(nt, an, "arguments", args, argc); }
-  nt_node_set_ref(nt, call, "arguments", an);
-  nt_node_set_ref(nt, call, "block", blk);
+  int call = ast_call_args(nt, recv, name, args, argc);
+  if (call >= 0 && blk >= 0) nt_node_set_ref(nt, call, "block", blk);
   return call;
 }
 /* A raise the compiler writes (an arity's ArgumentError): Kernel's own, which a program's
@@ -46562,14 +46374,7 @@ int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name) {
   int spself = nt_new_node(nt, "RequiredParameterNode");
   if (spself < 0) { bi_roots_free(&br); return -1; }
   nt_node_set_str(nt, spself, "name", "__self");
-  int rn = 0;
-  const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-  int *nr = (int *)malloc(sizeof(int) * (size_t)(rn + 1));
-  if (!nr) { bi_roots_free(&br); return -1; }
-  nr[0] = spself;
-  for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-  nt_node_set_arr(nt, pn, "requireds", nr, rn + 1);
-  free(nr);
+  nt_arr_prepend(nt, pn, "requireds", spself);
   nt_node_set_str(nt, copy, "name", name);
   nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);
   bi_roots_free(&br);
@@ -46638,13 +46443,7 @@ static int bx_prepend_self_param(NodeTable *nt, int def) {
   int spself = nt_new_node(nt, "RequiredParameterNode");
   if (spself < 0) return 0;
   nt_node_set_str(nt, spself, "name", "__self");
-  int rn = 0;
-  const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-  int *nr = (int *)sp_xmalloc(sizeof(int) * (size_t)(rn + 1));
-  nr[0] = spself;
-  for (int j = 0; j < rn; j++) nr[j + 1] = reqs[j];
-  nt_node_set_arr(nt, pn, "requireds", nr, rn + 1);
-  free(nr);
+  nt_arr_prepend(nt, pn, "requireds", spself);
   return 1;
 }
 
@@ -51100,24 +50899,9 @@ int desugar_alias_method_values_at(Compiler *c, LowerCtx *lc, int id) {
   int cn = 0; const int *cv = nt_call_args(nt, call, &cn);
   nt_node_set_str(nt, sym, "value", nt_str(nt, cv[0], "value"));
   if (j < 0) nt_node_set_ref(nt, s, "value", sym);
-  else {
-    int args = nt_ref(nt, s, "arguments");
-    int ac = 0; const int *av0 = nt_arr(nt, args, "arguments", &ac);
-    int *av = sp_xmalloc(sizeof(int) * (size_t)ac);
-    memcpy(av, av0, sizeof(int) * (size_t)ac);
-    av[j] = sym;
-    nt_node_set_arr(nt, args, "arguments", av, ac);
-    free(av);
-  }
+  else nt_arr_replace(nt, nt_ref(nt, s, "arguments"), "arguments", j, sym);
   /* the call moves in front of the statement */
-  int at = lower_stmt_at(nt, lc, id), n = 0;
-  const int *st = nt_arr(nt, lc->body, "body", &n);
-  int *out = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
-  memcpy(out, st, sizeof(int) * (size_t)at);
-  out[at] = call;
-  memcpy(out + at + 1, st + at, sizeof(int) * (size_t)(n - at));
-  nt_node_set_arr(nt, lc->body, "body", out, n + 1);
-  free(out);
+  nt_arr_insert(nt, lc->body, "body", lower_stmt_at(nt, lc, id), call);
   return 1;
 }
 
@@ -51357,15 +51141,8 @@ int desugar_send_aliases(Compiler *c) {
       const char *nwc = nt_name_hold(nt, nw);
       int fd = send_forwarder_like(nt, s, nwc, sp_streq(od, "public_send") ? "public_send" : "__send__");
       if (fd < 0) continue;
-      /* the forwarder in the alias's place (st is read again: the new nodes may
-         have moved the table's arrays) */
-      st = nt_arr(nt, body, "body", &n);
-      int *out = malloc(sizeof(int) * (size_t)n);
-      if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }
-      memcpy(out, st, sizeof(int) * (size_t)n);
-      out[k] = fd;
-      nt_node_set_arr(nt, body, "body", out, n);
-      free(out);
+      /* the forwarder in the alias's place */
+      nt_arr_replace(nt, body, "body", k, fd);
       st = nt_arr(nt, body, "body", &n);
       changed = 1;
     }
@@ -51488,13 +51265,7 @@ int desugar_object_method_aliases(Compiler *c) {
         changed = 1;
         continue;
       }
-      st = nt_arr(nt, body, "body", &n);
-      int *out = malloc(sizeof(int) * (size_t)n);
-      if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }
-      memcpy(out, st, sizeof(int) * (size_t)n);
-      out[k] = fd;
-      nt_node_set_arr(nt, body, "body", out, n);
-      free(out);
+      nt_arr_replace(nt, body, "body", k, fd);
       st = nt_arr(nt, body, "body", &n);
       changed = 1;
     }
@@ -51794,15 +51565,8 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
       nt_node_set_ref(nt, word, "arguments", args);
       nt_node_set_ref(nt, word, "receiver", -1);
     }
-    st = nt_arr(nt, list, "body", &n);
-    int m = n + (word >= 0);
-    int *out = sp_xmalloc(sizeof(int) * (size_t)m);
-    for (int i = 0, o = 0; i < n; i++) {
-      out[o++] = i == k ? fd : st[i];
-      if (i == k && word >= 0) out[o++] = word;
-    }
-    nt_node_set_arr(nt, list, "body", out, m);
-    free(out);
+    int pair[2] = { fd, word };
+    nt_arr_splice(nt, list, "body", k, 1, pair, word >= 0 ? 2 : 1);
     st = nt_arr(nt, list, "body", &n);
     if (word >= 0) k++;
     /* (the alias the forwarder stands for, out of the tree now: no alias to a pass that reads the table's nodes) */
@@ -52361,12 +52125,7 @@ int desugar_record_class_aliases(Compiler *c) {
       nt_node_set_ref(nt, fd, "parameters", -1);
       nt_node_set_ref(nt, fd, "body", bd);
       nt_node_set_ref(nt, fd, "receiver", -1);
-      st = nt_arr(nt, body, "body", &n);
-      int *out = sp_xmalloc(sizeof(int) * (size_t)n);
-      memcpy(out, st, sizeof(int) * (size_t)n);
-      out[k] = fd;
-      nt_node_set_arr(nt, body, "body", out, n);
-      free(out);
+      nt_arr_replace(nt, body, "body", k, fd);
       nt_node_reset_keep_loc(nt, s, "NilNode");
       st = nt_arr(nt, body, "body", &n);
       changed = 1;
@@ -52408,14 +52167,7 @@ int desugar_record_instance_aliases(Compiler *c) {
         nt_node_set_str(nt, sym, "value", nt_str(nt, out2[0], "name"));
         out2[1] = ast_call(nt, -1, "public", ast_args(nt, &sym, 1));
       }
-      st = nt_arr(nt, body, "body", &n);
-      int *out = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), no = 0;
-      for (int i = 0; i < n; i++) {
-        out[no++] = i == k ? out2[0] : st[i];
-        if (i == k && bare) out[no++] = out2[1];
-      }
-      nt_node_set_arr(nt, body, "body", out, no);
-      free(out);
+      nt_arr_splice(nt, body, "body", k, 1, out2, bare ? 2 : 1);
       nt_node_reset_keep_loc(nt, s, "NilNode");
       st = nt_arr(nt, body, "body", &n);
       changed = 1;
@@ -52910,18 +52662,11 @@ int desugar_ext_forwarders(Compiler *c) {
     int nfw = fact && fact->first == m && ext_new_init(&facts, fact, &init)
                 ? ext_forwarder_set(nt, m, init, "new", 1, class_def_path(nt, m), 1, &fw) : 0;
     if (nfw > 0) {
-      int n = 0;
-      const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-      int *out = malloc(sizeof(int) * (size_t)(n + nfw));
-      if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }
-      if (n > 0) memcpy(out, st, sizeof(int) * (size_t)n);
-      memcpy(out + n, fw, sizeof(int) * (size_t)nfw);
       if (body < 0) {
         body = fwd_new_node_like(nt, m, "StatementsNode");
         class_def_set_body(nt, m, body);
       }
-      nt_node_set_arr(nt, body, "body", out, n + nfw);
-      free(out);
+      nt_arr_splice(nt, body, "body", -1, 0, fw, nfw);
       free(fw);
       changed = 1;
     }
@@ -52936,16 +52681,8 @@ int desugar_ext_forwarders(Compiler *c) {
       if (rc >= 0 && nt_kind(nt, rc) != NK_SelfNode) continue;
       nfw = ext_forwarder_set(nt, s, s, name, rc >= 0, -1, 0, &fw);
       if (nfw == 0) continue;
-      /* the forwarders after the def (st is read again: the new nodes may
-         have moved the table's arrays) */
-      st = nt_arr(nt, body, "body", &n);
-      int *out = malloc(sizeof(int) * (size_t)(n + nfw));
-      if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }
-      memcpy(out, st, sizeof(int) * (size_t)(k + 1));
-      memcpy(out + k + 1, fw, sizeof(int) * (size_t)nfw);
-      memcpy(out + k + 1 + nfw, st + k + 1, sizeof(int) * (size_t)(n - k - 1));
-      nt_node_set_arr(nt, body, "body", out, n + nfw);
-      free(out);
+      /* the forwarders after the def */
+      nt_arr_splice(nt, body, "body", k + 1, 0, fw, nfw);
       free(fw);
       st = nt_arr(nt, body, "body", &n);
       k += nfw;
@@ -53427,15 +53164,8 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
          : exc_alias_forwarder(nt, cls, lc->body, k, id, nt->count, &repl) ? 1
          : exc ? 0 : alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl, &add);
   if (!did) return 0;
-  int n = 0; const int *st = nt_arr(nt, lc->body, "body", &n);
-  int *out = malloc(sizeof(int) * (size_t)(n + 1)), no = 0;
-  if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }
-  for (int i = 0; i < n; i++) {
-    out[no++] = i == k && did == 1 ? repl : st[i];
-    if (i == k && did == 2) out[no++] = add;
-  }
-  nt_node_set_arr(nt, lc->body, "body", out, no);
-  free(out);
+  if (did == 1) nt_arr_replace(nt, lc->body, "body", k, repl);
+  else nt_arr_insert(nt, lc->body, "body", k + 1, add);
   return 1;
 }
 
@@ -53887,14 +53617,9 @@ int desugar_rescued_module_function(Compiler *c) {
       const int *par = nt_parents(nt);
       if (!par || mfr_named_elsewhere(nt, par, id, name, &q, av[0])) continue;
       for (int d = 0; d < q.n; d++) {
-        int cp = nt_clone_subtree(nt, q.def[d]), self = nt_new_node(nt, "SelfNode"), ln = 0;
+        int cp = nt_clone_subtree(nt, q.def[d]), self = nt_new_node(nt, "SelfNode");
         nt_node_set_ref(nt, cp, "receiver", self);
-        const int *lv = nt_arr(nt, q.list[d], "body", &ln);
-        int *nl = sp_xmalloc(sizeof *nl * (size_t)(ln + 1));
-        memcpy(nl, lv, sizeof *nl * (size_t)ln);
-        nl[ln] = cp;
-        nt_node_set_arr(nt, q.list[d], "body", nl, ln + 1);
-        free(nl);
+        nt_arr_append(nt, q.list[d], "body", cp);
       }
       nt_node_set_str(nt, w, "name", "private");
       comp_grow_node_arrays(c);
@@ -54430,12 +54155,7 @@ int desugar_mixin_ternary_arg(Compiler *c) {
       if (t < 0 || nt_kind(nt, t) != NK_IfNode || !mixin_ternary_constants(nt, t, 0)) continue;
       mixin_ternary_calls(nt, t, st);
       nt_node_set_arr(nt, holder, key, NULL, 0);   /* (the parent map keeps a node under its first holder) */
-      bb = nt_arr(nt, body, "body", &bn);   /* the node table may have moved */
-      int *out = sp_xmalloc(sizeof(int) * (size_t)bn);
-      memcpy(out, bb, sizeof(int) * (size_t)bn);
-      out[i] = t;
-      nt_node_set_arr(nt, body, "body", out, bn);
-      free(out);
+      nt_arr_replace(nt, body, "body", i, t);
       changed = 1;
     }
   }
@@ -54485,12 +54205,7 @@ static int tci_walk(NodeTable *nt, int n, int may, const SpStrSet *mods) {
       nt_node_set_ref(nt, oc, "superclass", -1);
       nt_node_set_arr(nt, ob, "body", &st, 1);
       nt_node_set_ref(nt, oc, "body", ob);
-      bb = nt_arr(nt, n, "body", &bn);
-      int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
-      memcpy(nb, bb, sizeof(int) * (size_t)bn);
-      nb[i] = oc;
-      nt_node_set_arr(nt, n, "body", nb, bn);
-      free(nb);
+      nt_arr_replace(nt, n, "body", i, oc);
       bb = nt_arr(nt, n, "body", &bn);
       changed = 1;
     }
@@ -54986,15 +54701,9 @@ int desugar_kernel_mixins(Compiler *c) {
 
 /* st put into list, right after (or ahead of) the statement at */
 static void cmx_put(NodeTable *nt, int list, int at, int after, int st) {
-  int bn = 0, n = 0; const int *b = nt_arr(nt, list, "body", &bn);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-  for (int i = 0; i < bn; i++) {
-    if (b[i] == at && !after) nb[n++] = st;
-    nb[n++] = b[i];
-    if (b[i] == at && after) nb[n++] = st;
-  }
-  nt_node_set_arr(nt, list, "body", nb, n);
-  free(nb);
+  int bn = 0; const int *b = nt_arr(nt, list, "body", &bn);
+  for (int i = 0; i < bn; i++)
+    if (b[i] == at) { nt_arr_insert(nt, list, "body", after ? i + 1 : i, st); return; }
 }
 /* The call id in place, as `(test ? on : off)` */
 static void ast_split_call(NodeTable *nt, int id, int test, int on, int off) {
@@ -55535,17 +55244,15 @@ int desugar_missing_to_ary(Compiler *c) {
     const int *bb = nt_arr(nt, body, "body", &bn);
     int mm = mta_def_of(nt, bb, bn, METHOD_MISSING_NAME), rtm = mta_def_of(nt, bb, bn, RESPOND_TO_MISSING_NAME);
     if (mm < 0 || rtm < 0 || !mta_takes(nt, mm, 1) || !mta_takes(nt, rtm, 2)) continue;
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 3));
-    memcpy(nb, bb, sizeof(int) * (size_t)bn);
-    nb[bn] = fwd_new_call(nt, -1, "private", -1);
-    nb[bn + 1] = mta_make_def(nt, mm, "to_ary", "to_ary");
-    nt_node_set_int(nt, nb[bn + 1], "missing_to_ary", 1);
+    int add[3];
+    add[0] = fwd_new_call(nt, -1, "private", -1);
+    add[1] = mta_make_def(nt, mm, "to_ary", "to_ary");
+    nt_node_set_int(nt, add[1], "missing_to_ary", 1);
     if (joins) {
-      nb[bn + 2] = mta_make_def(nt, mm, MISSING_TO_STR_NAME, "to_str");
-      nt_node_set_int(nt, nb[bn + 2], "missing_to_ary", 1);
+      add[2] = mta_make_def(nt, mm, MISSING_TO_STR_NAME, "to_str");
+      nt_node_set_int(nt, add[2], "missing_to_ary", 1);
     }
-    nt_node_set_arr(nt, body, "body", nb, bn + 2 + joins);
-    free(nb);
+    nt_arr_splice(nt, body, "body", -1, 0, add, 2 + joins);
     changed = 1;
   }
   anh_free(&y.full); anh_free(&y.leaf); anh_free(&y.alias);
@@ -55878,13 +55585,7 @@ int desugar_comparable_eql_aliases(Compiler *c) {
       nt_node_set_ref(nt, fd, "body", bd);
       nt_node_set_ref(nt, fd, "receiver", -1);
       nt_node_set_int(nt, fd, "alias_forwarder", 1);
-      st = nt_arr(nt, body, "body", &n);
-      int *out = malloc(sizeof(int) * (size_t)n);
-      if (!out) { fprintf(stderr, "out of memory\n"); exit(1); }
-      memcpy(out, st, sizeof(int) * (size_t)n);
-      out[k] = fd;
-      nt_node_set_arr(nt, body, "body", out, n);
-      free(out);
+      nt_arr_replace(nt, body, "body", k, fd);
       st = nt_arr(nt, body, "body", &n);
       changed = 1;
     }
@@ -56181,14 +55882,7 @@ int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
     pre = sp_xrealloc(pre, sizeof(int) * (size_t)(npre + 1));
     pre[npre++] = w;
   }
-  if (npre > 0) {
-    int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
-    int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + npre));
-    memcpy(out, pre, sizeof(int) * (size_t)npre);
-    memcpy(out + npre, bs, sizeof(int) * (size_t)bn);
-    nt_node_set_arr(nt, body, "body", out, bn + npre);
-    free(out);
-  }
+  if (npre > 0) nt_arr_splice(nt, body, "body", 0, 0, pre, npre);
   free(pre);
   free(rq);
   return npre > 0;
@@ -59109,13 +58803,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
           nt_node_set_str(nt, rd, "name", nt_str(nt, w, "name"));
           nt_node_set_ref(nt, w, "value", id);
           nt_node_set_ref(nt, fz, "receiver", rd);
-          ss = nt_arr(nt, st, "body", &sn);
-          int *out = sp_xmalloc(sizeof(int) * (size_t)(sn + 1));
-          memcpy(out, ss, sizeof(int) * (size_t)(at + 1));
-          out[at + 1] = fz;
-          memcpy(out + at + 2, ss + at + 1, sizeof(int) * (size_t)(sn - at - 1));
-          nt_node_set_arr(nt, st, "body", out, sn + 1);
-          free(out);
+          nt_arr_insert(nt, st, "body", at + 1, fz);
           parent[id] = w; parent[fz] = st;
           par = w;
         }
@@ -59189,13 +58877,7 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
       /* (one class for every evaluation of a block: register_rt_sites) */
       if (!rt && !omitted && cn_site_repeats(nt, parent, id, 0)) nt_node_set_int(nt, cls, "class_new_static_repeat", 1);
       nt_node_set_int(nt, cls, "block_made_body", 1);
-      rs = nt_arr(nt, host_st, "body", &rn2);
-      int *out = sp_xmalloc(sizeof(int) * (size_t)(rn2 + 1));
-      memcpy(out, rs, sizeof(int) * (size_t)at);
-      out[at] = cls;
-      memcpy(out + at + 1, rs + at, sizeof(int) * (size_t)(rn2 - at));
-      nt_node_set_arr(nt, host_st, "body", out, rn2 + 1);
-      free(out);
+      nt_arr_insert(nt, host_st, "body", at, cls);
       if (rt) {
         /* a class at each evaluation: the call stays, its superclass and
            body now the site class's, and the record keeps the site for the
@@ -59388,18 +59070,13 @@ static void incl_call_on_mod(Compiler *c, NodeTable *nt, int node, const InclSub
   int sym = fwd_new_node_like(nt, node, "SymbolNode");
   if (recv < 0 || sym < 0) return;
   nt_node_set_str(nt, sym, "value", nt_str(nt, node, "name"));
-  int an = nt_ref(nt, node, "arguments"), ac = 0;
-  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-  int *out = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
-  out[0] = sym;
-  if (ac > 0) memcpy(out + 1, av, sizeof(int) * (size_t)ac);
+  int an = nt_ref(nt, node, "arguments");
   if (an < 0) {
     an = fwd_new_node_like(nt, node, "ArgumentsNode");
-    if (an < 0) { free(out); return; }
+    if (an < 0) return;
     nt_node_set_ref(nt, node, "arguments", an);
   }
-  nt_node_set_arr(nt, an, "arguments", out, ac + 1);
-  free(out);
+  nt_arr_prepend(nt, an, "arguments", sym);
   nt_node_set_str(nt, node, "name", "__send__");
   nt_node_set_ref(nt, node, "receiver", recv);
 }
@@ -60117,16 +59794,10 @@ int desugar_self_class_eval_blocks(Compiler *c) {
       /* (a block parameter's default would run before the guard raises, where CRuby's call raises first) */
       if (!mod && (own || nt_ref(nt, blk, "parameters") >= 0)) continue;
       if (!mod) {
-        int g = sce_module_guard(c, nt, id, nm), bn = 0;
-        const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-        if (body >= 0 && !bb) continue;
-        int *nb = malloc(sizeof(int) * ((size_t)bn + 1));
-        if (!nb) continue;
-        nb[0] = g;
-        for (int i = 0; i < bn; i++) nb[i + 1] = bb[i];
+        if (body >= 0 && (nt_kind(nt, body) != NK_StatementsNode || !nt_arr(nt, body, "body", NULL))) continue;
+        int g = sce_module_guard(c, nt, id, nm);
         if (body < 0) { body = fwd_new_node_like(nt, id, "StatementsNode"); nt_node_set_ref(nt, blk, "body", body); }
-        nt_node_set_arr(nt, body, "body", nb, bn + 1);
-        free(nb);
+        nt_arr_prepend(nt, body, "body", g);
       }
       nt_node_set_str(nt, id, "name", "instance_exec");
     }
@@ -60817,16 +60488,10 @@ int desugar_class_value_class_eval(Compiler *c) {
         changed = 1;
         continue;
       }
-      int bn = 0;
-      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-      if (body >= 0 && !bb) continue;
+      if (body >= 0 && (nt_kind(nt, body) != NK_StatementsNode || !nt_arr(nt, body, "body", NULL))) continue;
       int g = cvce_module_guard(c, nt, id, nm, -1);
-      int *nb = sp_xmalloc(sizeof(int) * ((size_t)bn + 1));
-      nb[0] = g;
-      for (int i = 0; i < bn; i++) nb[i + 1] = bb[i];
       if (body < 0) { body = fwd_new_node_like(nt, id, "StatementsNode"); nt_node_set_ref(nt, blk, "body", body); }
-      nt_node_set_arr(nt, body, "body", nb, bn + 1);
-      free(nb);
+      nt_arr_prepend(nt, body, "body", g);
     }
     if (rt == TY_CLASS) cvce_rename(nt, id, to);
     else nt_node_set_str(nt, id, "name", to);
@@ -61073,14 +60738,6 @@ static int hd_import(HdCtx *h, const char *text, int like) {
   for (int i = from; i < h->nt->count; i++) if (ln) { nt_node_set_int(h->nt, i, "node_line", ln); nt_node_set_int(h->nt, i, "node_file", fl); }
   return r;
 }
-static void hd_prepend(NodeTable *nt, int body, int st) {
-  int n = 0; const int *b = nt_arr(nt, body, "body", &n);
-  int *nb = sp_xmalloc(sizeof(int) * ((size_t)n + 1));
-  nb[0] = st;
-  for (int i = 0; i < n; i++) nb[i + 1] = b[i];
-  nt_node_set_arr(nt, body, "body", nb, n + 1);
-  free(nb);
-}
 /* each `:__spinel_hd_def` under id becomes a copy of the definition d (a statement, or a body of them), and each __spinel_hd_eval a class_eval (a name
    sp_parse_snippet takes no text with) */
 static void hd_fill(NodeTable *nt, int id, int d) {
@@ -61172,7 +60829,7 @@ static int hd_move(HdCtx *h, int id, int body, int stored) {
     hd_fill(nt, m, d);
     nt_node_set_int(nt, m, "hook_def_method", 1);   /* (no method of the program's: name_is_synth_method) */
     if (keep && !attr) { nt_node_set_int(nt, b[i], "hook_home_def", 1); hd_fill(nt, st, b[i]); }
-    hd_prepend(nt, home, m);
+    nt_arr_prepend(nt, home, "body", m);
     b[i] = st;
     moved++;
   }
@@ -61744,7 +61401,7 @@ int desugar_hook_defs(Compiler *c) {
   if (h.need_main) {
     int w = hd_import(&h, "$__spinel_hd_main = self", nt_root(nt, 0));
     int st = nt_ref(nt, nt_root(nt, 0), "statements");
-    if (w >= 0 && st >= 0) hd_prepend(nt, st, w);
+    if (w >= 0 && st >= 0) nt_arr_prepend(nt, st, "body", w);
   }
   free(work);
   if (h.qn) { for (int i = 0; i < n0; i++) { free(h.qn[i]); free(h.qs[i]); } free(h.qn); free(h.qs); }
@@ -65818,13 +65475,11 @@ int desugar_user_send_others(Compiler *c) {
     nt_node_set_int(nt, wn, "us_name", 1);   /* (dsend_name_source: a write the send alone reads, and a split may copy) */
     nt_node_set_ref(nt, wn, "value", av[0]);
     }
-    if (!splat) { int *na = malloc(sizeof(int) * (size_t)an);
-      if (!na) continue;
-      for (int i = 0; i < an; i++) na[i] = av[i];
-      na[0] = local_read_like(nt, id, nn);
-      nt_node_set_arr(nt, a, "arguments", na, an);
-      free(na);
-      av = nt_arr(nt, a, "arguments", &an); }
+    if (!splat) {
+      int lr = local_read_like(nt, id, nn);
+      nt_arr_replace(nt, a, "arguments", 0, lr);
+      av = nt_arr(nt, a, "arguments", &an);
+    }
     /* (prism numbers a call before its arguments and receiver: a send among them is split after this one, from where it now sits) */
     if (wn >= 0) parent[nt_ref(nt, wn, "value")] = wn;
     if (w >= 0) parent[r] = w;
@@ -66722,11 +66377,7 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
       c->nscope[j] = c->nscope[bs[0]];
       if (c->node_cbody && j < c->node_cap && bs[0] < c->node_cap) c->node_cbody[j] = c->node_cbody[bs[0]];
     }
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-    nb[0] = entry;
-    memcpy(nb + 1, bs, sizeof(int) * (size_t)bn);
-    nt_node_set_arr(nt, body, "body", nb, bn + 1);
-    free(nb);
+    nt_arr_prepend(nt, body, "body", entry);
   }
   return 1;
 }
@@ -67644,17 +67295,11 @@ static int cmethod_chain_has_record_cmethod(Compiler *c, int k, const char *nm) 
    calling the hook. A pinned target belongs to the original name. */
 static void mm_retarget_class_call(Compiler *c, NodeTable *nt, int id, int args, int mark) {
   const char *nm = nt_str(nt, id, "name");
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  int *nv = sp_xmalloc(sizeof(int) * (size_t)(an + 1));
-  for (int j = 0; j < an; j++) nv[j + 1] = av[j];
   int sym = fwd_new_node_like(nt, id, "SymbolNode");
   nt_node_set_str(nt, sym, "value", nm);
   comp_sym_intern(c, nm);
-  nv[0] = sym;
   if (args < 0) nt_node_set_ref(nt, id, "arguments", args = fwd_new_node_like(nt, id, "ArgumentsNode"));
-  nt_node_set_arr(nt, args, "arguments", nv, an + 1);
-  free(nv);
+  nt_arr_prepend(nt, args, "arguments", sym);
   cplan_ver_unpin(c, id);
   nt_node_set_str(nt, id, "written_name", nm);
   nt_node_set_str(nt, id, "name", "method_missing");
@@ -69179,13 +68824,7 @@ static int *exc_missing_args(Compiler *c, int id, int *nw) {
     if (x->field) nt_node_set_ref(nt, x->at, x->field, rd);
     else {
       const char *list = nt_kind(nt, x->at) == NK_ArgumentsNode ? "arguments" : "elements";
-      int n = 0;
-      const int *el = nt_arr(nt, x->at, list, &n);
-      int *own = sp_xmalloc(sizeof(int) * (size_t)n);
-      memcpy(own, el, sizeof(int) * (size_t)n);
-      own[x->el] = rd;
-      nt_node_set_arr(nt, x->at, list, own, n);
-      free(own);
+      nt_arr_replace(nt, x->at, list, x->el, rd);
     }
     w[(*nw)++] = wr;
   }
@@ -69904,15 +69543,8 @@ static int mm_rewrite_whole(Compiler *c, MmPass *mp, MmSite *s) {
   int sym = fwd_new_node_like(nt, id, "SymbolNode");
   nt_node_set_str(nt, sym, "value", s->nm);
   comp_sym_intern(c, s->nm);
-  int an = 0;
-  const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-  int *nv = malloc(sizeof(int) * (size_t)(an + 1));
-  if (!nv) return 0;
-  nv[0] = sym;
-  for (int i = 0; i < an; i++) nv[i + 1] = av[i];
   if (a < 0) { a = fwd_new_node_like(nt, id, "ArgumentsNode"); nt_node_set_ref(nt, id, "arguments", a); }
-  nt_node_set_arr(nt, a, "arguments", nv, an + 1);
-  free(nv);
+  nt_arr_prepend(nt, a, "arguments", sym);
   nt_node_set_str(nt, id, "name", "method_missing");
   /* (as mm_call's: a nil receiver answers the name the program called) */
   if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", s->nm);
@@ -70587,14 +70219,9 @@ static int mm_why_entries(Compiler *c, NodeTable *nt) {
       else { nt_node_set_ref(nt, s->def_node, "body", st); s->body = b = st; comp_touch_scope(s->idx); }
     }
     nt_node_set_int(nt, b, "mm_why_entry", 1);
-    int enter = fwd_new_call(nt, -1, "__mm_why_enter", -1), bn = 0;
+    int enter = fwd_new_call(nt, -1, "__mm_why_enter", -1);
     nt_mark_builtin_call(nt, enter);
-    const int *bv = nt_arr(nt, st, "body", &bn);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-    nb[0] = enter;
-    if (bn) memcpy(nb + 1, bv, sizeof(int) * (size_t)bn);
-    nt_node_set_arr(nt, st, "body", nb, bn + 1);
-    free(nb);
+    nt_arr_prepend(nt, st, "body", enter);
     comp_grow_node_arrays(c);
     for (int j = mark; j < nt->count; j++) c->nscope[j] = si;
     changed = 1;
@@ -72833,12 +72460,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       nt_node_set_arr(nt, ob, "body", &d, 1);
       nt_node_set_ref(nt, oc, "body", ob);
       /* before the program's own statements, as the class body would be */
-      int rn = 0; const int *rs = nt_arr(nt, rst, "body", &rn);
-      int *nr = sp_xmalloc(sizeof(int) * (size_t)(rn + 1));
-      nr[0] = oc;
-      if (rn) memcpy(nr + 1, rs, sizeof(int) * (size_t)rn);
-      nt_node_set_arr(nt, rst, "body", nr, rn + 1);
-      free(nr);
+      nt_arr_prepend(nt, rst, "body", oc);
       changed = 1;
     }
     if (nk != bn || (bn && memcmp(keep, bs, sizeof(int) * (size_t)nk) != 0)) nt_node_set_arr(nt, b, "body", keep, nk);
@@ -73364,13 +72986,7 @@ static void civ_ensure_accessor_as(NodeTable *nt, int m, const char *iv, int kin
   /* no method of the program's: a call of it is the access it stands for
      (2 for the setter, whose call elab_singleton_made reads as the write) */
   nt_node_set_int(nt, d, "civ_accessor", kind == 1 ? 2 : 1);
-  int *nb = malloc(sizeof(int) * (size_t)(bn + 1));
-  if (!nb) return;
-  nb[0] = d;
-  bs = nt_arr(nt, body, "body", &bn);
-  if (bn > 0) memcpy(nb + 1, bs, sizeof(int) * (size_t)bn);
-  nt_node_set_arr(nt, body, "body", nb, bn + 1);
-  free(nb);
+  nt_arr_prepend(nt, body, "body", d);
 }
 static void civ_ensure_accessor(NodeTable *nt, int m, const char *iv, int kind) {
   civ_ensure_accessor_as(nt, m, iv, kind, 0);
@@ -78617,11 +78233,8 @@ int desugar_native_func_defs(Compiler *c) {
       out[no++] = def;
     }
     if (no == 0) continue;
-    int *all = sp_xmalloc(sizeof(int) * (size_t)(n + no));
-    memcpy(all, out, sizeof(int) * (size_t)no);
-    memcpy(all + no, st, sizeof(int) * (size_t)n);
-    nt_node_set_arr(nt, body, "body", all, n + no);
-    free(all); free(out);
+    nt_arr_splice(nt, body, "body", 0, 0, out, no);
+    free(out);
     changed = 1;
   }
   if (changed) comp_grow_node_arrays(c);
@@ -78956,11 +78569,6 @@ int rewrite_ffi_dynamic_calls(Compiler *c) {
   }
   return changed;
 }
-static int ma_stmts1(NodeTable *nt, int st) {
-  int b = nt_new_node(nt, "StatementsNode"); if (b < 0) return -1;
-  nt_node_set_arr(nt, b, "body", &st, 1);
-  return b;
-}
 /* `def name(val)` / `def self.name` with a one-statement body */
 static int ma_def(NodeTable *nt, const char *name, int self_recv, int with_val, int body_stmt, long long line) {
   int def = nt_new_node(nt, "DefNode"); if (def < 0) return -1;
@@ -78976,7 +78584,7 @@ static int ma_def(NodeTable *nt, const char *name, int self_recv, int with_val, 
     nt_node_set_ref(nt, def, "parameters", params);
   }
   else nt_node_set_ref(nt, def, "parameters", -1);
-  int body = ma_stmts1(nt, body_stmt); if (body < 0) return -1;
+  int body = ast_stmts(nt, &body_stmt, 1); if (body < 0) return -1;
   nt_node_set_ref(nt, def, "body", body);
   return def;
 }
@@ -81738,18 +81346,6 @@ static int cmx_plain_module(NodeTable *nt, const char *name) {
   }
   return any;
 }
-/* st put into list, right after (or ahead of) the statement at */
-static void cmx_insert(NodeTable *nt, int list, int at, int after, int st) {
-  int bn = 0, n = 0; const int *b = nt_arr(nt, list, "body", &bn);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-  for (int i = 0; i < bn; i++) {
-    if (b[i] == at && !after) nb[n++] = st;
-    nb[n++] = b[i];
-    if (b[i] == at && after) nb[n++] = st;
-  }
-  nt_node_set_arr(nt, list, "body", nb, n);
-  free(nb);
-}
 int desugar_cond_mixin_chain(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -81776,7 +81372,7 @@ int desugar_cond_mixin_chain(Compiler *c) {
         snprintf(g, sizeof g, "$__spinel_cmx_%d", v[j].word);
         if (!nt_int(nt, v[j].word, "cmx_flag", 0)) {
           nt_node_set_int(nt, v[j].word, "cmx_flag", 1);
-          cmx_insert(nt, v[j].list, v[j].word, 1, ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")));
+          cmx_put(nt, v[j].list, v[j].word, 1, ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")));
         }
         int w = nt_clone_subtree(nt, v[i].word), a = ast_const_read(nt, v[j].name), ifn = fwd_new_node_like(nt, v[i].word, "IfNode");
         nt_node_set_int(nt, w, "cmx_done", 0);
@@ -81785,8 +81381,8 @@ int desugar_cond_mixin_chain(Compiler *c) {
         nt_node_set_ref(nt, ifn, "predicate", ast_gvar_read(nt, g));
         nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &w, 1));
         /* prepend P: Q in front goes after it, Q behind ahead of it; include P (Q in front): after it */
-        if (kp && !pp) cmx_insert(nt, v[i].list, v[i].word, 0, ifn);
-        else { cmx_insert(nt, v[i].list, at, 1, ifn); at = ifn; }
+        if (kp && !pp) cmx_put(nt, v[i].list, v[i].word, 0, ifn);
+        else { cmx_put(nt, v[i].list, at, 1, ifn); at = ifn; }
         made = 1;
       }
     }
@@ -81933,7 +81529,7 @@ int desugar_mixin_above(Compiler *c) {
       snprintf(g, sizeof g, "$__spinel_cmx_%d", v[j].word);
       if (!nt_int(nt, v[j].word, "cmx_flag", 0)) {
         nt_node_set_int(nt, v[j].word, "cmx_flag", 1);
-        cmx_insert(nt, v[j].list, v[j].word, 1, ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")));
+        cmx_put(nt, v[j].list, v[j].word, 1, ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode")));
       }
       int un = fwd_new_node_like(nt, v[i].word, "UnlessNode"), w = v[i].word;
       if (through) {
@@ -81944,7 +81540,7 @@ int desugar_mixin_above(Compiler *c) {
       nt_node_set_ref(nt, un, "predicate", ast_gvar_read(nt, g));
       nt_node_set_ref(nt, un, "statements", st);
       if (through) {
-        cmx_insert(nt, v[i].list, v[i].word, 0, un);
+        cmx_put(nt, v[i].list, v[i].word, 0, un);
         changed = 1;
         continue;
       }
@@ -82465,8 +82061,7 @@ int desugar_eval_block_self_param(Compiler *c) {
     char pn[128]; snprintf(pn, sizeof pn, "%s", pname);
     int body = nt_ref(nt, blk, "body");
     {
-      int bn = 0; const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-      if (body >= 0 && !bs) continue;
+      if (body >= 0 && (nt_kind(nt, body) != NK_StatementsNode || !nt_arr(nt, body, "body", NULL))) continue;
       /* (the constant itself, not self: a reopened builtin's self is its reopening's class) */
       int kv = exec ? nt_new_node(nt, "NilNode") : nt_clone_subtree(nt, recv);
       /* (`::K`: inside a reopening of K, a bare K names the reopening) */
@@ -82478,12 +82073,8 @@ int desugar_eval_block_self_param(Compiler *c) {
         kv = top;
       }
       int w = ast_lvar_write(nt, pn, kv);
-      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-      nb[0] = w;
-      for (int i = 0; i < bn; i++) nb[i + 1] = bs[i];
-      if (body >= 0) nt_node_set_arr(nt, body, "body", nb, bn + 1);
-      else nt_node_set_ref(nt, blk, "body", ast_stmts(nt, nb, 1));
-      free(nb);
+      if (body >= 0) nt_arr_prepend(nt, body, "body", w);
+      else nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &w, 1));
     }
     nt_node_set_ref(nt, blk, "parameters", -1);
     changed = 1;
@@ -82561,13 +82152,7 @@ int desugar_builtin_class_eval(Compiler *c) {
         changed = 1;
       }
       free(calls);
-      if (nh) {
-        int *nb2 = sp_xmalloc(sizeof(int) * (size_t)(nh + bn));
-        memcpy(nb2, hoist, sizeof(int) * (size_t)nh);
-        memcpy(nb2 + nh, bb, sizeof(int) * (size_t)bn);
-        nt_node_set_arr(nt, stmts, "body", nb2, nh + bn);
-        free(nb2);
-      }
+      if (nh) nt_arr_splice(nt, stmts, "body", 0, 0, hoist, nh);
       free(hoist);
       bb = nt_arr(nt, stmts, "body", &bn);
     }
@@ -83128,13 +82713,7 @@ int desugar_class_eval_value_hoist(Compiler *c) {
     nt_node_set_str(nt, sy, "value", nt_str(nt, bb[bn - 1], "name"));
     nt_copy_loc(nt, sy, id);
     an_replace_child(c, par[id], id, sy);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(ln + 1));
-    lb = nt_arr(nt, list, "body", &ln);
-    memcpy(nb, lb, sizeof(int) * (size_t)at);
-    nb[at] = id;
-    memcpy(nb + at + 1, lb + at, sizeof(int) * (size_t)(ln - at));
-    nt_node_set_arr(nt, list, "body", nb, ln + 1);
-    free(nb);
+    nt_arr_insert(nt, list, "body", at, id);
     par = nt_parents(nt);
     changed = 1;
   }
@@ -83932,14 +83511,9 @@ static int hook_paren_recv_hoist(NodeTable *nt, int def) {
     if (x < 0) continue;
     int pn = 0;
     const int *pv = nt_arr(nt, nt_ref(nt, x, "body"), "body", &pn);
-    int nn = bn + pn - 1;
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)nn);
-    memcpy(nb, bb, sizeof(int) * (size_t)i);
-    memcpy(nb + i, pv, sizeof(int) * (size_t)(pn - 1));
-    memcpy(nb + i + pn - 1, bb + i, sizeof(int) * (size_t)(bn - i));
-    nt_node_set_ref(nt, holder, field, pv[pn - 1]);
-    nt_node_set_arr(nt, body, "body", nb, nn);
-    free(nb);
+    int last = pv[pn - 1];
+    nt_arr_splice(nt, body, "body", i, 0, pv, pn - 1);
+    nt_node_set_ref(nt, holder, field, last);
     return 1;
   }
   return 0;
@@ -84280,16 +83854,18 @@ static int gm_mixin_quiet(const NodeTable *nt, GmWalk *g, int s, const GmCref *c
 }
 /* Put the first k statements of list `from` in statement i's place in body, with i itself kept after them (keep) */
 static void gm_splice(NodeTable *nt, int body, int i, int from, int k, int keep) {
-  int n = 0, m = 0, w = 0;
-  const int *st = nt_arr(nt, body, "body", &n), *fs = nt_arr(nt, from, "body", &m);
-  int *out = sp_xmalloc(sizeof(int) * (size_t)(n + k)), *rest = sp_xmalloc(sizeof(int) * (size_t)(m + 1));
-  for (int j = 0; j < i; j++) out[w++] = st[j];
-  for (int j = 0; j < k; j++) out[w++] = fs[j];
-  for (int j = i + !keep; j < n; j++) out[w++] = st[j];
-  for (int j = k; j < m; j++) rest[j - k] = fs[j];
-  nt_node_set_arr(nt, from, "body", rest, m - k);
-  nt_node_set_arr(nt, body, "body", out, w);
-  free(out); free(rest);
+  int m = 0;
+  const int *fs = nt_arr(nt, from, "body", &m);
+  if (k > m) k = m;
+  if (k <= 0) {
+    if (!keep) nt_arr_splice(nt, body, "body", i, 1, NULL, 0);
+    return;
+  }
+  int sbuf[64], *moved = k <= 64 ? sbuf : sp_xmalloc(sizeof(int) * (size_t)k);
+  memcpy(moved, fs, sizeof(int) * (size_t)k);
+  nt_arr_splice(nt, from, "body", 0, k, NULL, 0);
+  nt_arr_splice(nt, body, "body", i, keep ? 0 : 1, moved, k);
+  if (moved != sbuf) free(moved);
 }
 static int gm_body(NodeTable *nt, GmWalk *g, int body, const GmCref *cref);
 /* A statement of the top level or of a body that defines a constant: kept, and the body it opens walked */
@@ -84513,12 +84089,8 @@ static int sclass_cond_includes_out(NodeTable *nt, int body, int dropped) {
       } else keep[nk++] = ss[j];
     }
     nt_node_set_arr(nt, sb, "body", keep, nk);
-    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + nm));
-    memcpy(nb, bb, sizeof(int) * (size_t)(i + 1));
-    memcpy(nb + i + 1, move, sizeof(int) * (size_t)nm);
-    memcpy(nb + i + 1 + nm, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
-    nt_node_set_arr(nt, body, "body", nb, bn + nm);
-    free(nb); free(keep); free(move);
+    nt_arr_splice(nt, body, "body", i + 1, 0, move, nm);
+    free(keep); free(move);
     bb = nt_arr(nt, body, "body", &bn);
     i += nm;
     changed = 1;
@@ -84578,12 +84150,7 @@ static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_las
       if (!ss && s >= 0) continue;
       /* (an empty begin is nil, which nothing in a body reads but its last statement) */
       if (sn == 0 && i == bn - 1) continue;
-      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn - 1 + sn + 1));
-      memcpy(nb, bb, sizeof(int) * (size_t)i);
-      if (sn) memcpy(nb + i, ss, sizeof(int) * (size_t)sn);
-      memcpy(nb + i + sn, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
-      nt_node_set_arr(nt, body, "body", nb, bn - 1 + sn);
-      free(nb);
+      nt_arr_splice(nt, body, "body", i, 1, ss, sn);
       /* (the begin, out of the tree, holds its statements no more: a parent map built from the table finds the
          body they stand in now, not the begin's list) */
       if (s >= 0) nt_node_set_arr(nt, s, "body", NULL, 0);
@@ -84720,13 +84287,7 @@ int desugar_body_word_value(Compiler *c) {
       nt_copy_loc(nt, nil, w);
       grown = 1;
       nt_replace_child(nt, wpar, w, nil);
-      int *nb = malloc(sizeof(int) * (size_t)(bn + 1));
-      if (!nb) continue;
-      memcpy(nb, bb, sizeof(int) * (size_t)i);
-      nb[i] = w;
-      memcpy(nb + i + 1, bb + i, sizeof(int) * (size_t)(bn - i));
-      nt_node_set_arr(nt, body, "body", nb, bn + 1);
-      free(nb);
+      nt_arr_insert(nt, body, "body", i, w);
       bb = nt_arr(nt, body, "body", &bn);
       changed = 1;   /* (st is next, one further on: another word in it is taken then) */
     }
@@ -85047,12 +84608,7 @@ int desugar_vis_word_args(Compiler *c) {
           if (nlead) memcpy(lead, ps, sizeof(int) * (size_t)nlead);
           nt_replace_child(nt, a, x, last);
           if (nlead) {
-            int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + nlead));
-            memcpy(nb, bb, sizeof(int) * (size_t)i);
-            memcpy(nb + i, lead, sizeof(int) * (size_t)nlead);
-            memcpy(nb + i + nlead, bb + i, sizeof(int) * (size_t)(bn - i));
-            nt_node_set_arr(nt, body, "body", nb, bn + nlead);
-            free(nb);
+            nt_arr_splice(nt, body, "body", i, 0, lead, nlead);
             bb = nt_arr(nt, body, "body", &bn);
             i += nlead;
           }
@@ -85073,12 +84629,7 @@ int desugar_vis_word_args(Compiler *c) {
           nt_node_set_str(nt, sym, "value", nt_str(nt, hd, "name"));
           if (hd == av[0]) nt_replace_child(nt, a, hd, sym);
           else nt_replace_child(nt, holder, hd, sym);
-          int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-          memcpy(nb, bb, sizeof(int) * (size_t)i);
-          nb[i] = hd;
-          memcpy(nb + i + 1, bb + i, sizeof(int) * (size_t)(bn - i));
-          nt_node_set_arr(nt, body, "body", nb, bn + 1);
-          free(nb);
+          nt_arr_insert(nt, body, "body", i, hd);
           bb = nt_arr(nt, body, "body", &bn);
           i++;
           av = nt_arr(nt, a, "arguments", &an);
@@ -85086,12 +84637,8 @@ int desugar_vis_word_args(Compiler *c) {
         }
         int cs = vwa_runtime_case(c, bb, i, st, av[0], held);
         if (cs < 0) continue;
-        int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
-        memcpy(nb, bb, sizeof(int) * (size_t)bn);
-        nb[i] = cs;
         nt_node_reset_keep_loc(nt, st, "NilNode");   /* (the word it replaces: no pass that scans the table meets it) */
-        nt_node_set_arr(nt, body, "body", nb, bn);
-        free(nb);
+        nt_arr_replace(nt, body, "body", i, cs);
         bb = nt_arr(nt, body, "body", &bn);
         changed = 1;
       }
@@ -85102,13 +84649,8 @@ int desugar_vis_word_args(Compiler *c) {
         int *ss = sp_xmalloc(sizeof(int) * (size_t)ns);
         int n = vwa_runtime_splat(c, d, bb, i, st, nt_ref(nt, av[0], "expression"), ++splats, ss, ns);
         if (n > 0) {
-          int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + n - 1));
-          memcpy(nb, bb, sizeof(int) * (size_t)i);
-          memcpy(nb + i, ss, sizeof(int) * (size_t)n);
           nt_node_reset_keep_loc(nt, st, "NilNode");   /* (the word it replaces: no pass that scans the table meets it) */
-          memcpy(nb + i + n, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
-          nt_node_set_arr(nt, body, "body", nb, bn + n - 1);
-          free(nb);
+          nt_arr_splice(nt, body, "body", i, 1, ss, n);
           bb = nt_arr(nt, body, "body", &bn);
           i += n - 1;
           changed = 1;
@@ -85186,11 +84728,8 @@ int desugar_const_vis_word_locals(Compiler *c) {
           if (ak == NK_SymbolNode || ak == NK_StringNode) continue;
           int lit = cvw_literal_of(nt, bs, bn, k, av[i]);
           if (lit < 0) continue;
-          int *na = sp_xmalloc(sizeof *na * (size_t)an);
-          memcpy(na, av, sizeof *na * (size_t)an);
-          na[i] = nt_clone_subtree(nt, lit);
-          nt_node_set_arr(nt, a, "arguments", na, an);
-          free(na);
+          int cl = nt_clone_subtree(nt, lit);
+          nt_arr_replace(nt, a, "arguments", i, cl);
           av = nt_arr(nt, a, "arguments", &an);
           changed = 1;
         }
@@ -85218,13 +84757,8 @@ static int feat_ck_fill(NodeTable *nt, int node, const char *name, int with) {
     const int *ids = nt_arr_at(nt, node, i, &m);
     for (int j = 0; j < m; j++) {
       if (nt_kind(nt, ids[j]) == NK_CallNode && nt_str(nt, ids[j], "name") && sp_streq(nt_str(nt, ids[j], "name"), name)) {
-        int *nb = sp_xmalloc(sizeof(int) * (size_t)m);
-        memcpy(nb, ids, sizeof(int) * (size_t)m);
-        int ph = nb[j];
-        nb[j] = with;
-        nt_node_set_type(nt, ph, "NilNode");
-        nt_node_set_arr(nt, node, nt_arr_key_at(nt, node, i), nb, m);
-        free(nb);
+        nt_node_set_type(nt, ids[j], "NilNode");
+        nt_arr_replace(nt, node, nt_arr_key_at(nt, node, i), j, with);
         return 1;
       }
       if (feat_ck_fill(nt, ids[j], name, with)) return 1;
@@ -85232,24 +84766,6 @@ static int feat_ck_fill(NodeTable *nt, int node, const char *name, int with) {
     }
   }
   return 0;
-}
-/* Node id's place in its parent up taken by node with */
-static void feat_ck_place(NodeTable *nt, int up, int id, int with) {
-  for (int i = 0, n = nt_num_refs(nt, up); i < n; i++)
-    if (nt_ref_at(nt, up, i) == id) { nt_node_set_ref(nt, up, nt_ref_key_at(nt, up, i), with); return; }
-  for (int i = 0, n = nt_num_arrs(nt, up); i < n; i++) {
-    int m = 0;
-    const int *ids = nt_arr_at(nt, up, i, &m);
-    for (int j = 0; j < m; j++) {
-      if (ids[j] != id) continue;
-      int *nb = sp_xmalloc(sizeof(int) * (size_t)m);
-      memcpy(nb, ids, sizeof(int) * (size_t)m);
-      nb[j] = with;
-      nt_node_set_arr(nt, up, nt_arr_key_at(nt, up, i), nb, m);
-      free(nb);
-      return;
-    }
-  }
 }
 /* A `...` in def d, which a check reads the first argument of, as named
    rest, keyword and block parameters */
@@ -85289,12 +84805,7 @@ static void feat_ck_name_forward(Compiler *c, int d) {
     }
     int call = nt_arr(nt, nt_ref(nt, def, "body"), "body", &tn)[0], nn = 0;
     const int *nv = nt_arr(nt, nt_ref(nt, call, "arguments"), "arguments", &nn);
-    av = nt_arr(nt, an, "arguments", &ac);
-    int *all = sp_xmalloc(sizeof(int) * (size_t)(ac + nn));
-    memcpy(all, av, sizeof(int) * (size_t)(ac - 1));
-    memcpy(all + ac - 1, nv, sizeof(int) * (size_t)nn);
-    nt_node_set_arr(nt, an, "arguments", all, ac - 1 + nn);
-    free(all);
+    nt_arr_splice(nt, an, "arguments", ac - 1, 1, nv, nn);
     nt_node_set_ref(nt, sub[i], "block", nt_ref(nt, call, "block"));
   }
   free(sub);
@@ -85492,7 +85003,7 @@ buf_puts(&t, ")");
       nt_node_set_ref(nt, splat, "expression", got[2]);
       int up = comp_parent_map(c)[id];
       feat_ck_fill(nt, val, "__feat_call", id);
-      feat_ck_place(nt, up, id, val);
+      nt_replace_child(nt, up, id, val);
     }
     else {
       int an = nt_ref(nt, id, "arguments");
@@ -85696,11 +85207,8 @@ int desugar_lazy_values(Compiler *c) {
     if (k == NK_WhenNode) {
       const int *cv = nt_arr(nt, id, "conditions", &ac);
       for (int i = 0; i < ac; i++) if (lzv_enumerator(nt, cv[i])) {
-        int *nv = sp_xmalloc(sizeof(int) * (size_t)(ac + 1));
-        memcpy(nv, cv, sizeof(int) * (size_t)ac);
-        nv[ac] = lzv_class(nt, id);
-        nt_node_set_arr(nt, id, "conditions", nv, ac + 1);
-        free(nv);
+        int lzv = lzv_class(nt, id);
+        nt_arr_append(nt, id, "conditions", lzv);
         break;
       }
     }

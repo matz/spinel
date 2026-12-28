@@ -270,7 +270,7 @@ struct LoadRecord {
   const char **cb_names; int ncb_names, ccb_names; unsigned char cb_made;
   unsigned char evhooks;                /* lr_event_hooks' memo: 1 no, 2 yes */
   unsigned char marshal_builtin;        /* lr_marshal_load's memo: 1 `Marshal` is the builtin module's, 2 it may not be */
-  unsigned char mixin_builtin[2];       /* lr_mixes_no_file_load's: the same for `Comparable` and `Enumerable` */
+  unsigned char mixin_builtin[2];       /* lr_mixes_no_file_load's: `Comparable` and `Enumerable`, opened or not, or the program's own */
   unsigned char file_load_public;       /* lr_private_file_load's memo: 1 nothing may make Kernel's load / require public, nor give a constant a value by a name the source does not spell; 2 something may */
   char **reopens; int nreopens, creopens;   /* the builtin classes and modules a header of the program reopens, sorted (lr_reopens_take) */
   char **refl; int nrefl, crefl;        /* the names a reflection reader of the source names, sorted (lr_refl_take) */
@@ -8657,6 +8657,7 @@ static int lr_tree_writes_const(const NodeTable *nt, const char *name) {
   }
   return 0;
 }
+static int lr_call_writes_const_in_tree(LoadRecord *r, const NodeTable *nt, const int *par, const char *name, int top);
 /* Does every read of constant `name` that finds one find the builtin's? (One
    that finds none, from a BasicObject's scope or after a remove_const, runs
    const_missing, which the caller asks.) Not where the source writes or
@@ -8664,11 +8665,20 @@ static int lr_tree_writes_const(const NodeTable *nt, const char *name) {
    first from its scope), nor where something may write one by a name the
    source does not spell: a const_set of such a name, a send of a name it
    computes with the two arguments a const_set takes, or an eval of a
-   String. `memo` keeps the answer (1 yes, 2 no). */
-static int lr_const_stays_builtin(Compiler *c, const char *name, unsigned char *memo) {
+   String. With `opened`, a class or module statement of the name is no
+   such write: a read then finds the builtin, reopened or not, or a module
+   of the program's own. `memo` keeps the answer (1 yes, 2 no). */
+static int lr_const_stays_builtin(Compiler *c, const char *name, int opened, unsigned char *memo) {
   const NodeTable *nt = c->nt;
   if (*memo) return *memo == 1;
-  int ok = !elab_source_writes_const(c, name, 0) && !lr_tree_writes_const(nt, name), cn = 0;
+  int ok = !lr_tree_writes_const(nt, name), cn = 0;
+  if (!opened) ok = ok && !elab_source_writes_const(c, name, 0);
+  else {
+    LoadRecord *r = lr_get(c);
+    for (int i = lr_srcw_next(r, nt, name, -1, 0); ok && i >= 0; i = lr_srcw_next(r, nt, name, i, 0))
+      ok = r->srcw[i].is_hdr;   /* (a statement of a builtins/ file is taken out once its methods are copied) */
+    ok = ok && !lr_call_writes_const_in_tree(r, nt, NULL, name, 0);
+  }
   const int *cv = nt_nodes_of_kind(nt, NK_CallNode, &cn);
   for (int i = 0; ok && i < cn; i++) {
     int u = 0, an = 0;
@@ -8714,7 +8724,7 @@ static int lr_marshal_load(Compiler *c, int n) {
   if (ac != 1) return 0;
   NodeKind ak = nt_kind(nt, av[0]);
   if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) return 0;
-  return lr_const_stays_builtin(c, "Marshal", &c->lrec->marshal_builtin);
+  return lr_const_stays_builtin(c, "Marshal", 0, &c->lrec->marshal_builtin);
 }
 
 /* Is call n `X.load(f)`, `X.require(f)` or `X.require_relative(f)` with X
@@ -8947,13 +8957,15 @@ static int lr_mixin_may_take_another(Compiler *c) {
 }
 /* Is node n the constant of a builtin module whose mixin puts no method `nm`
    (load, require) ahead of a class's own: Comparable or Enumerable, the two
-   a program mixes in? Kernel's holds one. */
+   a program mixes in? Kernel's holds one. A program that opens the module
+   (builtins/comparable.rb does, for a `clamp`) gives it methods of the
+   program's only, as a module of its own has. */
 static int lr_mixes_no_file_load(Compiler *c, int n, const char *nm) {
   static const char *const mods[] = { "Comparable", "Enumerable" };
   const char *w = nt_kind(c->nt, n) == NK_ConstantReadNode ? nt_str(c->nt, n, "name") : NULL;
   for (int i = 0; w && i < 2; i++)
     if (sp_streq(w, mods[i]))
-      return core_method_vis(w, nm, 1, NULL) == 0 && lr_const_stays_builtin(c, w, &c->lrec->mixin_builtin[i]);
+      return core_method_vis(w, nm, 1, NULL) == 0 && lr_const_stays_builtin(c, w, 1, &c->lrec->mixin_builtin[i]);
   return 0;
 }
 /* Is node n a constant path (`App::Model::Macros`) that names a module or
@@ -9003,7 +9015,7 @@ static int lr_path_of_program_modules(Compiler *c, int n) {
      undef_method or attr form naming it or a name the source does not
      spell, no include, prepend, extend or import_methods of anything but a
      constant naming a module of the program's, or Comparable or Enumerable,
-     which have no method of the name (lr_mixes_no_file_load), nor any where
+     whose builtin has no method of the name (lr_mixes_no_file_load), nor any where
      it may mix in another (lr_mixin_may_take_another), no Method of
      one of these forms, a const_set or a send, or of a name the source does not spell, no
      eval of a String and no send of a computed name with more than one

@@ -21623,7 +21623,7 @@ static KernelFn kernel_reach(Compiler *c, int id, int priv) {
 static KernelFn kernel_block_given_self(Compiler *c, int id, int s, const char *nm) {
   if (s < 0) {
     int cs = bare_self_class_side(s);
-    if (cs >= 0 && class_side_undef(c, id, cs, nm) != 0) return KF_MISS;
+    if (cs >= 0 && elab_name_has_undef(c, nm) && class_side_undef(c, id, cs, nm) != 0) return KF_MISS;
     if (cplan_main_chain_step(c, id, nm) == EMC_STOP) return KF_MISS;
     int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
     if ((oc >= 0 && cplan_undefined(c, oc, 0, nm)) || (kc >= 0 && cplan_undefined(c, kc, 0, nm)))

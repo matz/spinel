@@ -5443,6 +5443,7 @@ SP_COLD void sp_exc_stage_name_str(const char *nm);
 SP_COLD void sp_exc_stage_val(sp_RbVal v);
 /* The miss of a constant lookup by a run-time name: lib/sp_poly_cold.c */
 sp_bool sp_const_name_plain_p(const char *name);
+SP_COLD void sp_ivar_not_defined(sp_sym k, sp_RbVal recv);   /* remove_instance_variable's */
 SP_COLD void sp_const_name_miss(const char *name, sp_RbVal in, int kind, int def, sp_RbVal (*class_of)(const char *));
 /* frozen-Hash raise carrying the receiver (identity-preserving) (#3119), and
    naming it as CRuby's message does: "can't modify frozen Hash: {k: 1}" */
@@ -10165,7 +10166,7 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 /* A dig into an Array always converts its key as an Integer index, even
    when the Array and key reached this step through boxed containers. */
 int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out);
-void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig);
+void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig, sp_RbVal recv);
 sp_RbVal sp_struct_key_off(sp_RbVal key);
 static SP_O0_INLINE sp_RbVal sp_poly_dig_index(sp_RbVal recv, sp_RbVal key) { recv = sp_arr_res(recv);
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) {
@@ -10651,7 +10652,7 @@ SP_UNUSED static SP_O0_INLINE sp_String *sp_String_dup_h(sp_String *src, int clo
 }
 /* remove_instance_variable of a name in a program object's table (#8219):
    its value, or CRuby's NameError when the table holds no such name */
-SP_UNUSED static SP_O0_INLINE sp_RbVal sp_bivar_remove_obj(const void *obj, sp_sym k) {
+SP_UNUSED static SP_O0_INLINE sp_RbVal sp_bivar_remove_obj(const void *obj, sp_sym k, sp_RbVal recv) {
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
   sp_ivtbl_tables_lock();
@@ -10661,14 +10662,14 @@ SP_UNUSED static SP_O0_INLINE sp_RbVal sp_bivar_remove_obj(const void *obj, sp_s
   if (has) { v = t->vals[idx]; sp_SymPolyHash_delete(t, k); sp_SymPolyHash_delete(t, sp_bivar_marker_of(k)); }
   sp_ivtbl_tables_unlock();
   /* (raised with the lock released) */
-  if (!has) sp_raise_cls("NameError", sp_sprintf("instance variable %s not defined", sp_sym_to_s(k)));
+  if (!has) sp_ivar_not_defined(k, recv);
   return v;
 }
 /* remove_instance_variable of a name on a builtin value: the frozen check,
    then the removed value or NameError (sp_bivar_remove_obj) */
 SP_UNUSED static SP_O0_INLINE sp_RbVal sp_bivar_remove(sp_RbVal o, sp_sym k) {
   sp_bivar_frozen_check(o);
-  return sp_bivar_remove_obj(sp_bivar_key(o), k);
+  return sp_bivar_remove_obj(sp_bivar_key(o), k, o);
 }
 /* Exception#exception(msg)'s copy (sp_exc_exception), through
    sp_exc_bivar_copy_fn once the program can write a builtin value's ivar */
@@ -11178,8 +11179,9 @@ static inline int sp_ivar_sort(int *ix, sp_ivrank *rk, int n) {
 }
 /* Builtin values have no ivar slots, but reflection still validates a
    dynamic name before answering nil/false or raising for a frozen set. */
-static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
+static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value, sp_RbVal recv) {
   SP_GC_ROOT_RBVAL(value);
+  SP_GC_ROOT_RBVAL(recv);
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
   if (!sp_str_valid_encoding(name))
@@ -11187,6 +11189,7 @@ static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
   if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) || sp_str_byte_len(name) != strlen(name)) {
     /* NameError#name is the name as passed, a Symbol or a String */
     const char *msg = sp_sprintf("'%s' is not allowed as an instance variable name", name);
+    sp_exc_stage_recv(recv);
     if (value.tag == SP_TAG_SYM) sp_exc_stage_name(name);
     else sp_exc_stage_name_str(name);
     sp_raise_cls("NameError", msg);
@@ -11200,15 +11203,17 @@ static inline sp_sym sp_ivar_str_sym(const char *name) {
   sp_ivar_str_name = s + 1;
   return s;
 }
-/* The same check for a name already a Symbol: one that has passed is kept, as a Symbol's name never changes */
-static inline void sp_ivar_sym_check(sp_sym s) {
-  static sp_sym passed[64];   /* s + 1; 0 is empty */
-  unsigned at = (unsigned)s & 63u;
-  if (s >= 0 && passed[at] == s + 1) return;   /* (-1: no name) */
+/* The same check for a name already a Symbol: one that has passed is kept, as a Symbol's name never changes.
+   The receiver is boxed by the caller only where the check is made */
+static sp_sym sp_ivar_sym_ok[64];   /* s + 1; 0 is empty */
+static inline int sp_ivar_sym_passed(sp_sym s) {
+  return s >= 0 && sp_ivar_sym_ok[(unsigned)s & 63u] == s + 1;   /* (-1: no name) */
+}
+static inline void sp_ivar_sym_check(sp_sym s, sp_RbVal recv) {
   int str = sp_ivar_str_name == s + 1;
   sp_ivar_str_name = 0;
-  sp_ivar_name_check(str ? sp_box_str_new(sp_sym_to_s(s)) : sp_box_sym(s));
-  passed[at] = s + 1;
+  sp_ivar_name_check(str ? sp_box_str_new(sp_sym_to_s(s)) : sp_box_sym(s), recv);
+  sp_ivar_sym_ok[(unsigned)s & 63u] = s + 1;
 }
 /* class_variable_get / _defined? of a computed name: CRuby's TypeError and
    NameError for one that is none */

@@ -6183,9 +6183,8 @@ static void emit_dsend_mm_fallback(Compiler *c, int id, int recv, int argc, cons
     int tv = ++g_tmp;
     buf_puts(b, "{ ");
     emit_root_boxed_node(c, recv, tv, " ", b);
-    buf_printf(b, "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for class '%%s'\", sp_sym_to_s(_t%d), "
-                  "_t%d.tag == SP_TAG_CLASS ? sp_sprintf(\"#<Class:%%s>\", sp_poly_inspect(_t%d)) : sp_poly_class_name(_t%d))); "
-                  "_r%d = sp_box_nil(); } } _r%d; })", t, tv, tv, tv, t, t);
+    buf_printf(b, "sp_raise_cls(\"NameError\", sp_nomethod_class_msg(sp_sym_to_s(_t%d), _t%d)); "
+                  "_r%d = sp_box_nil(); } } _r%d; })", t, tv, t, t);
   }
   else if (recv >= 0 && argc == 2 && nt_int(nt, id, "reduce_send", 0)) {
     int tr = ++g_tmp, te = ++g_tmp;

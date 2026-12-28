@@ -359,7 +359,9 @@ static void emit_struct_member_by_key_box(Compiler *c, ClassInfo *sc, const char
     buf_puts(b, ";}\nelse");
   }
   /* #dig answers nil for a key no member matches, where #[] raises (#3892) */
-  buf_printf(b, " { sp_struct_key_miss(_t%d, %d, %d); } _t%d; })", tk0, sc->nmembers, nil_on_miss ? 1 : 0, tr);
+  buf_printf(b, " { sp_struct_key_miss(_t%d, %d, %d, ", tk0, sc->nmembers, nil_on_miss ? 1 : 0);
+  emit_held_obj_box(c, (int)(sc - c->classes), rtxt, b);
+  buf_printf(b, "); } _t%d; })", tr);
 }
 
 /* 1 when the node is a user object that may compare -- its class, or a
@@ -10809,7 +10811,9 @@ void emit_struct_store_by_key_text(Compiler *c, int cid, const char *rtxt, const
     else emit_struct_member_value(c, sc->ivar_types[i], TY_POLY, vt, b);
     buf_puts(b, ";}\nelse");
   }
-  buf_printf(b, " { sp_struct_key_miss(_t%d, %d, 0); } _t%d; })", tk0, sc->nmembers, tv);
+  buf_printf(b, " { sp_struct_key_miss(_t%d, %d, 0, ", tk0, sc->nmembers);
+  emit_held_obj_box(c, (int)(sc - c->classes), rtxt, b);
+  buf_printf(b, "); } _t%d; })", tv);
 }
 
 /* Data#with keywords a Hash the run builds carries (sp_poly_with_m, as a
@@ -12215,7 +12219,9 @@ static void emit_struct_aset(Compiler *c, int id, ClassInfo *sc, int recv,
     else emit_struct_member_value(c, sc->ivar_types[i], vt, vtxt, b);
     buf_puts(b, ";}\nelse");
   }
-  buf_printf(b, " { sp_struct_key_miss(_t%d, %d, 0); } _t%d; })", tk0, sc->nmembers,
+  buf_printf(b, " { sp_struct_key_miss(_t%d, %d, 0, ", tk0, sc->nmembers);
+  emit_held_obj_box(c, scid, obj, b);
+  buf_printf(b, "); } _t%d; })",
              (repr_of(c, id).kind == RK_BOXED && tvraw != tv) ? tv : tvraw);
 }
 
@@ -13399,9 +13405,11 @@ static int emit_object_reflection(Compiler *c, int id, Buf *b, const NodeTable *
     int to = ++g_tmp, tv = ++g_tmp;
     buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, to); emit_expr(c, recv, b);
     buf_printf(b, "; sp_RbVal _t%d = _t%d->iv_%s;", tv, to, iv_c(sym + 1));
-    buf_printf(b, " if (_t%d.tag == SP_TAG_NIL && _t%d.cls_id == 0x%x)"
-                  " sp_raise_cls(\"NameError\", \"instance variable %s not defined\");",
-               tv, tv, SP_IVAR_UNSET_MARK, sym);
+    buf_printf(b, " if (_t%d.tag == SP_TAG_NIL && _t%d.cls_id == 0x%x) sp_ivar_not_defined(sp_sym_intern(\"%s\"), ",
+               tv, tv, SP_IVAR_UNSET_MARK, c_lit_text(sym));
+    char oh[24]; snprintf(oh, sizeof oh, "_t%d", to);
+    emit_held_obj_box(c, cid, oh, b);
+    buf_puts(b, ");");
     buf_printf(b, " _t%d->iv_%s = ((sp_RbVal){SP_TAG_NIL, 0x%x, {0}}); _t%d; })",
                to, iv_c(sym + 1), SP_IVAR_UNSET_MARK, tv);
   } else if (mi >= 0) {
@@ -13410,21 +13418,20 @@ static int emit_object_reflection(Compiler *c, int id, Buf *b, const NodeTable *
     emit_object_ivar_remove(c, id, recv, NULL, rt, cid, sym, b);
     if (rd) buf_puts(b, ")");
   } else if (sym && !ivar_name_ok(sym)) {
-    buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
-    emit_ivar_name_error(c, b, sym, argv[0]);
-    buf_puts(b, ", sp_box_nil())");
+    emit_ivar_bad_name_call(c, recv, argv, 1, sym, "sp_box_nil()", b);
   } else if (sym && sym[0] == '@' && c->classes[cid].computed_ivar_set && !comp_ty_value_obj(c, rt)) {
     Repr rp = repr_of(c, id);
     Buf rv; memset(&rv, 0, sizeof rv);
-    buf_puts(&rv, "sp_bivar_remove_obj((const void *)("); emit_expr(c, recv, &rv);
-    buf_printf(&rv, "), sp_sym_intern(\"%s\"))", c_lit_text(sym));
+    int tr = ++g_tmp;
+    buf_puts(&rv, "({ "); tr = hold_operand(c, recv, TY_POLY, 1, tr, 1, " ", &rv);
+    buf_printf(&rv, "sp_bivar_remove_obj((const void *)_t%d.v.p, sp_sym_intern(\"%s\"), _t%d); })", tr, c_lit_text(sym), tr);
     if (rp.kind != RK_BOXED && rp.kind != RK_NONE) emit_unbox_text(c, rp.as_ty, rv.p, b);
     else buf_puts(b, rv.p);
     free(rv.p);
   } else {
-    buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
-    buf_printf(b, "sp_raise_cls(\"NameError\", \"instance variable %s not defined\"), sp_box_nil())",
-               sym ? sym : "");
+    int tr = ++g_tmp;
+    buf_puts(b, "({ "); tr = hold_operand(c, recv, TY_POLY, 1, tr, 1, " ", b);
+    buf_printf(b, "sp_ivar_not_defined(sp_sym_intern(\"%s\"), _t%d); sp_box_nil(); })", c_lit_text(sym ? sym : ""), tr);
   }
   return 1;
 }
@@ -18607,10 +18614,7 @@ static void emit_ivar_switch_key(Compiler *c, int tv, Buf *b) {
    instance variable name: the receiver and the other arguments run, then
    CRuby's NameError (emit_ivar_name_error), as the call's own form. */
 static void emit_ivar_name_error_call(Compiler *c, int id, int recv, const int *argv, int argc, const char *sym, Buf *b) {
-  buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
-  for (int k = 1; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "), "); }
-  emit_ivar_name_error(c, b, sym, argv[0]);
-  buf_printf(b, ", %s)", ivar_raise_tail(c, id));
+  emit_ivar_bad_name_call(c, recv, argv, argc, sym, ivar_raise_tail(c, id), b);
 }
 
 /* main's ivars are the top level's statics (civ_toplevel_<x>), each beside the count its first assignment took
@@ -18688,7 +18692,7 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
     int val = comp_ty_value_obj(c, ty_object(k));
     if (iv < 0 || (ck->is_struct && iv < ck->nmembers)) {
       if (ck->computed_ivar_set && !val)
-        buf_printf(b, " case %d: _ivf%d = 1; sp_bivar_frozen_check(_t%d); _ivr%d = sp_bivar_remove_obj(_t%d.v.p, sp_sym_intern(\"%s\")); break;", k, tv, tv, tv, tv, c_lit_text(sym));
+        buf_printf(b, " case %d: _ivf%d = 1; sp_bivar_frozen_check(_t%d); _ivr%d = sp_bivar_remove_obj(_t%d.v.p, sp_sym_intern(\"%s\"), _t%d); break;", k, tv, tv, tv, tv, c_lit_text(sym), tv);
       continue;
     }
     TyKind t = ck->ivar_types[iv];
@@ -18726,7 +18730,7 @@ static int emit_poly_ivar_remove(Compiler *c, int id, int recv, TyKind rt, const
   /* a frozen receiver raises before the name is looked at, as CRuby's does
      (a frozen String the map was never asked) */
   buf_printf(b, "if (!_ivf%d) sp_bivar_frozen_check(_t%d); ", tv, tv);
-  buf_printf(b, "if (!_ivf%d) sp_raise_cls(\"NameError\", \"instance variable %s not defined\"); _ivr%d; })", tv, sym, tv);
+  buf_printf(b, "if (!_ivf%d) sp_ivar_not_defined(sp_sym_intern(\"%s\"), _t%d); _ivr%d; })", tv, c_lit_text(sym), tv, tv);
   free(nm.p); free(bs.p);
   return 1;
 }
@@ -18755,8 +18759,19 @@ static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
 
 /* NameError for a name that is no instance variable's, as CRuby raises
    before it looks anything up */
-static void emit_ivar_name_check(const char *syv, Buf *b) {
-  buf_printf(b, "sp_ivar_sym_check(%s); ", syv);
+static void emit_ivar_name_check(const char *syv, const char *recv, Buf *b) {
+  buf_printf(b, "if (!sp_ivar_sym_passed(%s)) sp_ivar_sym_check(%s, %s); ", syv, syv, recv);
+}
+/* (on an object of class cid whose fields are read at `op`, its text with `->` or `.`) */
+static void emit_ivar_name_check_obj(Compiler *c, const char *syv, int cid, const char *op, Buf *b) {
+  size_t n = strlen(op);
+  int ptr = n > 2 && sp_streq(op + n - 2, "->"), val = comp_ty_value_obj(c, ty_object(cid));
+  char ot[128];
+  snprintf(ot, sizeof ot, val && ptr ? "(*%.*s)" : "%.*s", (int)(n - (ptr ? 2 : 1)), op);
+  Buf bx = {0, 0, 0};
+  emit_boxed_text(c, ty_object(cid), ot, &bx);
+  emit_ivar_name_check(syv, bx.p, b);
+  free(bx.p);
 }
 
 /* The read of the ivar the sp_sym `syv` names on an instance of class k at
@@ -18858,7 +18873,7 @@ int emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, B
     snprintf(objp, sizeof objp, ptr ? "_t%d->" : "_t%d.", tv);
     buf_printf(b, "({ sp_%s %s%s = ", c->classes[cid].c_name, ptr ? "*" : "", obj); emit_expr(c, recv, b);
     buf_printf(b, "; (void)%s; sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
-    emit_ivar_name_check(syv, b);
+    emit_ivar_name_check_obj(c, syv, cid, objp, b);
     buf_printf(b, "sp_bool %s = FALSE; ", out);
     emit_ivar_defined_by_name(c, cid, objp, obj, syv, out, b);
     buf_printf(b, " %s; })", out);
@@ -18866,7 +18881,7 @@ int emit_object_ivar_defined_computed(Compiler *c, int recv, int cid, int arg, B
   }
   buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
-  emit_ivar_name_check(syv, b);
+  emit_ivar_name_check_obj(c, syv, cid, objp, b);
 buf_printf(b, "sp_bool %s = FALSE; ", out);
 if (ivar_sub_switch(c, cid, obj, b)) {
   for (int k = 0; k < c->nclasses; k++) {
@@ -18917,10 +18932,11 @@ static void emit_ivar_remove_by_name(Compiler *c, int id, int k, const char *obj
     any = 1;
   }
   if (ci->computed_ivar_set && !ci->is_value_type)
-    buf_printf(b, "%s%s = sp_bivar_remove_obj((const void *)%s, %s); ", any ? "else " : "", out, obj, syv);
+    buf_printf(b, "%s%s = sp_bivar_remove_obj((const void *)%s, %s, ", any ? "else " : "", out, obj, syv);
   else
-    buf_printf(b, "%ssp_raise_cls(\"NameError\", sp_sprintf(\"instance variable %%s not defined\", sp_sym_to_s(%s))); ",
-               any ? "else " : "", syv);
+    buf_printf(b, "%ssp_ivar_not_defined(%s, ", any ? "else " : "", syv);
+  emit_held_obj_box(c, k, obj, b);
+  buf_puts(b, "); ");
 }
 int emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int arg, Buf *b) {
   if (repr_of(c, recv).kind == RK_VOBJ) return 0;
@@ -18930,7 +18946,7 @@ int emit_object_ivar_remove_computed(Compiler *c, int id, int recv, int cid, int
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(out, sizeof out, "_ivr%d", tv);
   buf_printf(b, "({ sp_%s *%s = ", c->classes[cid].c_name, obj); emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
-  emit_ivar_name_check(syv, b);
+  { char op[40]; snprintf(op, sizeof op, "%s->", obj); emit_ivar_name_check_obj(c, syv, cid, op, b); }
   buf_printf(b, "sp_RbVal %s = sp_box_nil(); ", out);
   if (ivar_sub_switch(c, cid, obj, b)) {
     for (int k = 0; k < c->nclasses; k++) {
@@ -19049,7 +19065,7 @@ int emit_object_ivar_get_computed(Compiler *c, int id, const char *objp, int rec
     snprintf(op, sizeof op, "_t%d%s", tv, is_val ? "." : "->");
   }
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
-  emit_ivar_name_check(syv, b);
+  emit_ivar_name_check_obj(c, syv, cid, op, b);
   buf_printf(b, "sp_RbVal %s = sp_box_nil(); ", out);
   Buf bx; memset(&bx, 0, sizeof bx);
 char pv[24]; snprintf(pv, sizeof pv, "_t%d", tv);
@@ -19168,7 +19184,7 @@ int emit_object_ivar_set_computed(Compiler *c, int id, int recv, int cid, int ar
   emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT(%s); sp_sym %s = ", obj, syv); emit_ivar_name_sym(c, arg, b);
   buf_printf(b, "; sp_RbVal %s = ", ivn); emit_boxed(c, value, b); buf_puts(b, "; ");
-  emit_ivar_name_check(syv, b);
+  { char op[40]; snprintf(op, sizeof op, "%s->", obj); emit_ivar_name_check_obj(c, syv, cid, op, b); }
   emit_computed_ivar_ids(c, syv, b);
   Buf bx; memset(&bx, 0, sizeof bx);
   emit_boxed_text(c, ty_object(cid), obj, &bx);
@@ -19205,7 +19221,7 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
   snprintf(boxv, sizeof boxv, "_t%d", tv);
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, argv[0], b);
   buf_printf(b, "; sp_RbVal %s = ", ivn); emit_boxed(c, argv[1], b); buf_puts(b, "; ");
-  emit_ivar_name_check(syv, b);
+  { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
   emit_computed_ivar_ids(c, syv, b);
   buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
@@ -19302,7 +19318,7 @@ static void emit_poly_ivar_remove_computed(Compiler *c, int id, int recv, TyKind
   if (rt == TY_EXCEPTION) emit_boxed(c, recv, b); else emit_expr(c, recv, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_sym _sy%d = ", tv, tv); emit_ivar_name_sym(c, arg, b); buf_puts(b, "; ");
   char syv[24]; snprintf(syv, sizeof syv, "_sy%d", tv);
-  emit_ivar_name_check(syv, b);
+  { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
   buf_printf(b, "sp_RbVal %s = sp_ivar_remove_named(_t%d, %s); ", out, tv, syv);
   emit_ivar_reflect_answer(c, id, out, b);
 }
@@ -19353,7 +19369,7 @@ static void emit_poly_ivar_get_computed(Compiler *c, int id, int recv, TyKind rt
   snprintf(syv, sizeof syv, "_sy%d", tv);
   snprintf(ivn, sizeof ivn, "_ivg%d", tv);
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, arg0, b); buf_puts(b, "; ");
-  emit_ivar_name_check(syv, b);
+  { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
   buf_printf(b, "sp_RbVal %s = sp_box_nil(); if (_t%d.tag == SP_TAG_OBJ) switch (", ivn, tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
@@ -19633,7 +19649,7 @@ static void emit_poly_ivar_defined_computed(Compiler *c, int id, int recv, TyKin
   buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt != TY_POLY, tv, 1, " ", b);
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(dv, sizeof dv, "_ivd%d", tv);
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, arg0, b); buf_puts(b, "; ");
-  emit_ivar_name_check(syv, b);
+  { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
   buf_printf(b, "sp_bool %s = FALSE; if (_t%d.tag == SP_TAG_OBJ) switch (", dv, tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");

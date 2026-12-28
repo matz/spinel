@@ -22599,8 +22599,8 @@ static void emit_super_class_ivar(Compiler *c, int id, Scope *s, BsuperArm barm,
     buf_printf(b, "sp_RbVal _ivs%d = %s; SP_GC_ROOT_RBVAL(_ivs%d); ",
                tv, ab1.p ? ab1.p : "sp_box_nil()", tv);
   if (eb.p) buf_puts(b, eb.p);
-  buf_printf(b, "sp_ivar_name_check(_a%d); sp_sym %s = _a%d.tag == SP_TAG_SYM ? (sp_sym)_a%d.v.i : sp_sym_intern(sp_poly_to_name(_a%d)); ",
-             tv, syv, tv, tv, tv);
+  buf_printf(b, "sp_ivar_name_check(_a%d, _t%d); sp_sym %s = _a%d.tag == SP_TAG_SYM ? (sp_sym)_a%d.v.i : sp_sym_intern(sp_poly_to_name(_a%d)); ",
+             tv, tv, syv, tv, tv, tv);
   if (is_set) {
     snprintf(bst, sizeof bst, "sp_bivar_set(_t%d, %s, _ivs%d)", tv, syv, tv);
     emit_class_ivar_by_name(c, tv, syv, 's', bst, b);

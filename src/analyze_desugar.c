@@ -42226,9 +42226,8 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
        builtin the alias may hold there) */
     int nreal = v[i].cls >= 0 && cn && !cdef_def_in_builtin_class(c, &v[i]) ? cdef_alias_builtins(&v[i]) : 0;
     int maybe = nreal > 1 || (nreal && cca_other) ? 1 : nreal ? 2 : 0;
-    /* (an alias that may hold another class, or no builtin, on some run: the header is read as master reads it,
-       as the program's own class) */
-    if (maybe == 1) continue;
+    /* (an alias that may hold another class, or no builtin, on some run: the header is read as master reads it) */
+    if (maybe == 1) nreal = 0, maybe = 0;
     for (int r = 0; r < (nreal ? nreal : 1); r++) {
       const char *on = nreal ? cca_found[r] : cn;
       if (!on || strlen(on) >= 32 ||

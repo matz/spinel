@@ -3214,6 +3214,10 @@ spinel: test/reject/conversion_hook_object_to_a.rb:8: an implicit conversion thr
 spinel: test/reject/conversion_hook_object_to_a_const_alias.rb:9: an implicit conversion through to_a of a value whose class only the run time knows, where the program redefines Object#to_a, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_object_to_a_const_alias.rb [promote] rc=1
 spinel: test/reject/conversion_hook_object_to_a_const_alias.rb:9: an implicit conversion through to_a of a value whose class only the run time knows, where the program redefines Object#to_a, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_object_to_a_maybe_alias_nested.rb [default] rc=1
+spinel: test/reject/conversion_hook_object_to_a_maybe_alias_nested.rb:7: an implicit conversion of a value of class Integer through Object#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_object_to_a_maybe_alias_nested.rb [promote] rc=1
+spinel: test/reject/conversion_hook_object_to_a_maybe_alias_nested.rb:7: an implicit conversion of a value of class Integer through Object#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_object_to_ary.rb [default] rc=1
 spinel: test/reject/conversion_hook_object_to_ary.rb:9: an implicit conversion through to_ary of a value whose class only the run time knows, where the program redefines Object#to_ary, is not supported: the conversion would not call it; call to_ary explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_object_to_ary.rb [promote] rc=1

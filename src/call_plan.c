@@ -30901,7 +30901,10 @@ int cplan_nil(Compiler *c, int id) {
   int reader_tested = ((rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt))) ||
                       cplan_nil_unset_object(c, id, r, rt, nm);
   op_write = op_write && (rk == NK_GlobalVariableReadNode || rk == NK_LocalVariableReadNode);
-  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested && !op_write) return CN_NONE;
+  /* (a Method in a local a define_method block reads from around it, a global of the compiler's: its call goes to the
+     method the writes name (method_recv_node), which a write that did not run leaves unread) */
+  int captured_method = rk == NK_GlobalVariableReadNode && rt == TY_METHOD && nt_int(nt, r, "was_local", 0);
+  if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested && !op_write && !captured_method) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */
   if (why == NFW_ELEM && !conv && !ivar_tested && an_elem_read_in_bounds(c, r)) return CN_NONE;

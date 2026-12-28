@@ -1481,12 +1481,15 @@ static int np_unused_boxed_conv(Compiler *c, int id) {
   return !comp_name_answered(c, name, 0) && call_block_reaches_no_method_missing(c, id);
 }
 /* Does the check of call id's `&` argument, where it cannot go ahead of the call (np_check_ahead_ok), go between
-   the operands, run into temps, and the call? A builtin that leaves the block unused converts it nowhere else. */
-static int np_check_held(Compiler *c, int id) {
+   the operands, run into temps, and the call? A builtin that leaves the block unused converts it nowhere else, and
+   one that takes it reads a value of no callable type as no block. */
+static int np_check_held(Compiler *c, int id, int fe) {
   const NodeTable *nt = c->nt;
+  int pure = np_operand_pure(c, fe);
   const char *nm = nt_str(nt, id, "name");
   int an = 0; const int *av = call_args(nt, id, &an);
-  return g_pre && nm && nt_ref(nt, id, "receiver") >= 0 && !nt_safe_nav(nt, id) && builtin_read_ignores_block(nm) &&
+  return g_pre && nm && nt_ref(nt, id, "receiver") >= 0 && !nt_safe_nav(nt, id) &&
+         (pure || builtin_read_ignores_block(nm)) &&
          !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
          (cplan_builtin_call(c, id) || (!comp_name_answered(c, nm, 0) && call_block_reaches_no_method_missing(c, id)));
 }
@@ -1508,7 +1511,7 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
   /* The check goes ahead of the call, so only where the receiver, the
      arguments and fe run nothing. */
   if (!np_check_ahead_ok(c, id, fe)) {
-    if (!np_check_held(c, id)) return 0;
+    if (!np_check_held(c, id, fe)) return 0;
     int sv_argov = g_argov.n, sv_np = np_block_node;
     emit_args_before_range_ends(c, &recv, 1, g_pre);
     emit_args_off_self(c, av, an, g_pre);
@@ -1563,7 +1566,7 @@ int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent) {
     free(vb.p);
     return 1;
   }
-  if (!np_check_ahead_ok(c, id, fe)) return np_check_held(c, id) ? -1 : 0;
+  if (!np_check_ahead_ok(c, id, fe)) return np_check_held(c, id, fe) ? -1 : 0;
   emit_indent(b, indent);
   buf_puts(b, "(void)");
   emit_block_arg_check(c, fe, cn, b);

@@ -1894,12 +1894,12 @@ static LoadRecord *elab_fresh(Compiler *c) {
         r->built_str_clean && elab_swaps_harmless(nt, r)) {
       r->ver = nt->version;
       if (r->check && r->kd && nt->nstr_swaps == 0) elab_check_matches_full(c, r, "skip");
-      return r;
+    } else {
+      int dirty = r->hold_dirty;
+      r->hold_dirty = 0;
+      if (!lr_points_extend(c, r, dirty)) elab_points_walk(c, 0);
+      else if (r->check) elab_check_matches_full(c, r, "extension");
     }
-    int dirty = r->hold_dirty;
-    r->hold_dirty = 0;
-    if (!lr_points_extend(c, r, dirty)) elab_points_walk(c, 0);
-    else if (r->check) elab_check_matches_full(c, r, "extension");
   }
   if (r->hold_depth > 0 && !r->hold_held && !r->walk && !r->plan_depth) r->hold_held = 1;
   return r;

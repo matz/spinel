@@ -770,7 +770,7 @@ static void par_relist(NodeTable *nt, int id, const int *was, int wn, const int 
       for (int e = 0; e < n; e++) nt_elab_touch(nt, now[e]);
     } else if (n == 0) {
       for (int e = 0; e < wn; e++) nt_elab_touch(nt, was[e]);
-    } else if ((long)wn * (long)n <= 256) {
+    } else if ((uint64_t)wn * (uint64_t)n <= 256) {
       for (int e = 0; e < wn; e++) {
         int found = 0;
         for (int f = 0; f < n; f++) if (now[f] == was[e]) { found = 1; break; }

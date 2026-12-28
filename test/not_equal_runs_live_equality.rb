@@ -64,3 +64,48 @@ class Kind
   def ==(_o) = nil
 end
 kinds(*KINDS)
+
+# Direct binding to a Boolean == when a subclass later overrides == with a non-Boolean return
+class DirectBoolEq
+  def ==(_o) = false
+end
+class SubStrEq < DirectBoolEq
+end
+mixed_eq = [1, "x"]
+maybe_eq = ARGV.length > 0 ? nil : DirectBoolEq.new
+p DirectBoolEq.new != mixed_eq[ARGV.length], maybe_eq != mixed_eq[ARGV.length]
+class SubStrEq
+  def ==(_o) = "truthy"
+end
+p DirectBoolEq.new != mixed_eq[ARGV.length], SubStrEq.new != mixed_eq[ARGV.length]
+
+# Same direct-binding case when the base == yields (runs through its proc form)
+class YieldBoolEq
+  def ==(_o)
+    yield if block_given?
+    false
+  end
+end
+class SubYieldStrEq < YieldBoolEq
+end
+p YieldBoolEq.new != mixed_eq[ARGV.length]
+class SubYieldStrEq
+  def ==(_o) = "truthy"
+end
+p YieldBoolEq.new != mixed_eq[ARGV.length], SubYieldStrEq.new != mixed_eq[ARGV.length]
+
+# Same-name virtual == on a nullable receiver when another subclass later adds a non-Boolean ==
+class VirtBaseEq
+  def ==(_o) = true
+end
+class VirtSubBool < VirtBaseEq
+  def ==(_o) = false
+end
+class VirtSubLateStr < VirtBaseEq
+end
+maybe_virt = ARGV.length > 0 ? nil : (ARGV.length > 1 ? VirtSubBool.new : VirtBaseEq.new)
+p maybe_virt == VirtBaseEq.new
+class VirtSubLateStr
+  def ==(_o) = "truthy"
+end
+p VirtSubLateStr.new == VirtBaseEq.new

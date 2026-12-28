@@ -14437,7 +14437,9 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
     mark = view_bind_temp_form(arg, ta, ao);
   }
   buf_printf(b, "((%s) ? %s", selfb.p, eq || !sp_streq(name, "==") ? "" : "!");
-  int ret = view_push(c, id, dispatch_ret_over(c, ecid, name, 0, mi, mi >= 0 ? c->scopes[mi].ret : TY_BOOL, -1));
+  TyKind dret = disp_delegated_ret(c, id, recv, ecid, name, 0, NULL, NULL);
+  if (dret == TY_UNKNOWN) dret = mi >= 0 ? repr_method_ret_ty(&c->scopes[mi]) : TY_BOOL;
+  int ret = view_push(c, id, dret);
   int self = st >= 0 ? view_bind_temp(recv, st) : view_bind(recv, "%s", selfb.p);
   int target = view_push_target(c, id, name, TARGET_DELEGATE), tested = view_push_nil_tested(c, recv, 1);
   emit_cond(c, id, b);
@@ -14999,7 +15001,7 @@ static int emit_eq_container_arms(Compiler *c, int id, const NodeTable *nt, int 
   return 0;
 }
 
-static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt, int ecid, int eqm2, Buf *b);
+static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt, int ecid, Buf *b);
 /* Boxed equality arm (cplan_object_equality.boxed). Returns 1 emitted, -1 to decline to dispatch, 0 unused. */
 static int emit_eq_boxed_arm(Compiler *c, int id, int recv, int arg, TyKind rt,
                              CplanObjectEq cmp, int eq, Buf *b) {
@@ -15009,7 +15011,7 @@ static int emit_eq_boxed_arm(Compiler *c, int id, int recv, int arg, TyKind rt,
     int ecid = ty_object_class(rt);
     if (emit_eq_on_nil_slot(c, id, recv, arg, ecid, "==", cmp.mi, eq, b)) return 1;
     if (eq) return -1;
-    emit_negated_eq_dispatch(c, id, recv, rt, ecid, cmp.mi, b);
+    emit_negated_eq_dispatch(c, id, recv, rt, ecid, b);
     return 1;
   }
   /* typed boxed, the call answers the program's == value itself */
@@ -15298,15 +15300,16 @@ static int emit_eq_builtin_tail_arms(Compiler *c, int id, const NodeTable *nt, i
 }
 
 /* Negate the Ruby truthiness of the class dispatch for `==` on receiver `recv`
-   (class `ecid`, base method `eqm2`). A boolean answer is negated directly, a
-   boxed one (including Integer under --int-overflow=promote) goes through
-   sp_poly_truthy, nullable values test their nil form, and concrete values
-   that are never nil or false run for effects and yield false. */
+   (class `ecid`). A boolean answer is negated directly, a boxed one (including
+   Integer under --int-overflow=promote) goes through sp_poly_truthy, nullable
+   values test their nil form, and concrete values that are never nil or false
+   run for effects and yield false. */
 static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
-                                     int ecid, int eqm2, Buf *b) {
+                                     int ecid, Buf *b) {
   const NodeTable *nt = c->nt;
-  Scope *m = &c->scopes[eqm2];
-  TyKind dret = dispatch_ret_over(c, ecid, "==", 0, eqm2, repr_method_ret_ty(m), -1);
+  int form = CP_SWITCH, mi = -1;
+  TyKind dret = disp_delegated_ret(c, id, recv, ecid, "==", 1, &form, &mi);
+  Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
   int args = nt_ref(nt, id, "arguments");
   Buf selfb = emit_cmp_self(c, recv, rt, NULL);
   if (dret == TY_BOOL) {
@@ -15325,10 +15328,7 @@ static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
     buf_puts(b, "), (sp_bool)1)");
   }
   else if (oint_kind(dret)) {
-    int root_oci = comp_core_class(c, CORE_OBJECT);
-    int has_base = !(ecid != root_oci && (m->class_id < 0 || m->class_id == root_oci));
-    int form = cplan_dispatch_form(c, cplan_builtin_call(c, id) ? -1 : id, ecid, "==", has_base);
-    if (form < CP_SWITCH && !m->yields && method_ret_is_oint(m)) {
+    if (form < CP_SWITCH && m && !m->yields && method_ret_is_oint(m)) {
       buf_puts(b, "((");
       emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
       buf_puts(b, ").nil)");
@@ -15510,7 +15510,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       int eqm2 = cplan_implied_target(c, id, recv, ecid, "==", 0, NULL);
       if (eqm2 >= 0) {
         if (emit_eq_on_nil_slot(c, id, recv, argv[0], ecid, "==", eqm2, 0, b)) return 1;
-        emit_negated_eq_dispatch(c, id, recv, rt, ecid, eqm2, b);
+        emit_negated_eq_dispatch(c, id, recv, rt, ecid, b);
         return 1;
       }
     }

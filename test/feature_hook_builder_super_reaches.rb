@@ -226,33 +226,13 @@ begin
 rescue NotImplementedError => e
   puts e.message
 end
-# A frozen class: Module's hook raises FrozenError
-module Fz
-  def self.append_features(b)
-    begin
-      super
-    rescue FrozenError
-      puts "frozen"
-    end
-  end
-end
-begin
-  C12 = Class.new { freeze; include Fz }
-rescue NotImplementedError => e
-  puts e.message
-end
-# In a class body, a hook with a statement that does nothing beside its super mixes the module in
+# In a class body, a hook that writes a literal to a local nothing reads, beside its super, mixes the module in
 module Nx
   def self.append_features(base, opt = nil)
     x = 1
-    [base]
     super(base)
   end
   def nx = :nx
 end
-module Nt
-  def self.append_features(base, opt = nil) = super(base).tap {}
-  def nt = :nt
-end
-class C13; include Nx; include Nt; end
-p [C13.new.nx, C13.new.nt]
+class C13; include Nx; end
+p C13.new.nx

@@ -32798,8 +32798,18 @@ static int lr_feat_list_quiet(const NodeTable *nt, int l) {
   }
   return 1;
 }
-/* (the hook's body, for the written locals that no statement reads) */
+/* (the hook's body, for the written locals that no statement reads; set where such a write was taken as quiet) */
 static int lr_fq_body = -1;
+static int lr_fq_wrote;
+/* Does node hold a node of kind k (not in a nested def)? */
+static int lr_feat_has_kind(const NodeTable *nt, int node, NodeKind k) {
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return 0;
+  if (nt_kind(nt, node) == k) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_feat_has_kind(nt, ch, k)) return 1;
+  return 0;
+}
 static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
   if (s < 0) return 1;
   NodeKind k = nt_kind(nt, s);
@@ -32816,33 +32826,17 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
   }
   if (k == NK_RescueModifierNode) return lr_feat_stmt_quiet(nt, nt_ref(nt, s, "expression"));
   if (k == NK_ParenthesesNode) return lr_feat_list_quiet(nt, nt_ref(nt, s, "body"));
-  /* (a write of a literal to a local of the hook's own that no statement reads, `x = 1`, not the parameter) */
+  /* (a write of a literal to a local of the hook's own that no statement reads, `x = 1; super(base)`: not the
+     parameter, and not where a bare super, which passes every parameter as it stands, or no super is in the body) */
   if (k == NK_LocalVariableWriteNode && lr_fq_param && lr_fq_body >= 0) {
     const char *nm = nt_str(nt, s, "name");
     int val = nt_ref(nt, s, "value");
     NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NONE;
-    if (nm && !sp_streq(nm, lr_fq_param) && nt_int(nt, s, "depth", 0) == 0 && !lr_feat_reads_local(nt, lr_fq_body, nm) &&
+    if (lr_feat_has_kind(nt, lr_fq_body, NK_ForwardingSuperNode)) return 0;
+    if (nm && !sp_streq(nm, lr_fq_param) && nt_int(nt, s, "depth", 0) == 0 && lr_node_has_super(nt, lr_fq_body) &&
+        !lr_feat_reads_local(nt, lr_fq_body, nm) &&
         (vk == NK_NilNode || vk == NK_TrueNode || vk == NK_FalseNode || vk == NK_IntegerNode || vk == NK_SymbolNode ||
-         vk == NK_StringNode || vk == NK_FloatNode)) return 1;
-    return 0;
-  }
-  /* (an Array of quiet values whose value is not used, `[base]`) */
-  if (k == NK_ArrayNode) {
-    int en = 0;
-    const int *ev = nt_arr(nt, s, "elements", &en);
-    for (int i = 0; i < en; i++) {
-      NodeKind ek = nt_kind(nt, ev[i]);
-      if (nt_is_super_kind(ek) || ek == NK_SplatNode || !lr_feat_stmt_quiet(nt, ev[i])) return 0;
-    }
-    return 1;
-  }
-  /* (`super.tap {}`: a plain super with Kernel#tap of an empty block, where the program has no tap of its own) */
-  if (k == NK_CallNode && sp_streq(nt_str(nt, s, "name"), "tap") && lr_fq_c && !elab_names_method(lr_fq_c, "tap")) {
-    int rv = nt_ref(nt, s, "receiver"), b = nt_ref(nt, s, "block"), an = 0;
-    nt_call_args(nt, s, &an);
-    if (rv >= 0 && nt_kind(nt, rv) == NK_SuperNode && an == 0 && b >= 0 && nt_kind(nt, b) == NK_BlockNode &&
-        nt_ref(nt, b, "body") < 0 && nt_ref(nt, b, "parameters") < 0)
-      return lr_feat_super_plain(nt, rv);
+         vk == NK_StringNode || vk == NK_FloatNode)) { lr_fq_wrote = 1; return 1; }
     return 0;
   }
   /* (`block_given?` and `binding` with no receiver and no argument read the frame and change nothing; the mixin
@@ -32887,6 +32881,7 @@ static int lr_feat_body_quiet(Compiler *c, const NodeTable *nt, int hb, const ch
   if (!q && (!param || !lr_feat_writes_local_run(nt, hb, param))) {
     lr_fq_c = c;
     lr_fq_ret = 0;
+    lr_fq_wrote = 0;
     int was_b = lr_fq_body;
     lr_fq_body = hb;
     q = lr_feat_list_quiet(nt, hb);
@@ -32938,6 +32933,30 @@ static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d) {
   /* (any def of the name, a module's own `def self.proc` too: self in the hook is the module) */
   return an_scopes_named_first(c, nm) < 0 && !elab_names_method(c, nm);
 }
+/* Is node d a value that runs no code when made: nil, true, false, self, a number, a Symbol, a String, and an Array, a
+   Hash or a Range of such (`[1]`, `{a: 1}`, `1..2`)? */
+static int lr_feat_value_literal(const NodeTable *nt, int d) {
+  if (d < 0) return 1;
+  NodeKind k = nt_kind(nt, d);
+  if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_SelfNode || k == NK_IntegerNode ||
+      k == NK_FloatNode || k == NK_RationalNode || k == NK_ImaginaryNode || k == NK_SymbolNode || k == NK_StringNode)
+    return 1;
+  if (k == NK_RangeNode) return lr_feat_value_literal(nt, nt_ref(nt, d, "left")) && lr_feat_value_literal(nt, nt_ref(nt, d, "right"));
+  if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) {
+    int en = 0;
+    const int *ev = nt_arr(nt, d, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      NodeKind ek = nt_kind(nt, ev[i]);
+      if (ek == NK_AssocNode) {
+        if (!lr_feat_value_literal(nt, nt_ref(nt, ev[i], "key")) || !lr_feat_value_literal(nt, nt_ref(nt, ev[i], "value"))) return 0;
+      } else if (k == NK_ArrayNode && ek != NK_SplatNode && ek != NK_AssocSplatNode) {
+        if (!lr_feat_value_literal(nt, ev[i])) return 0;
+      } else return 0;
+    }
+    return 1;
+  }
+  return 0;
+}
 static int lr_feat_opt_defaults_nil(Compiler *c, const NodeTable *nt, int dn) {
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
   if (ps < 0) return 1;
@@ -32954,9 +32973,7 @@ static int lr_feat_opt_defaults_nil(Compiler *c, const NodeTable *nt, int dn) {
       NodeKind k = nt_kind(nt, d);
       if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_IntegerNode || k == NK_FloatNode ||
           k == NK_RationalNode || k == NK_ImaginaryNode || k == NK_SymbolNode || k == NK_StringNode ||
-          lr_feat_proc_literal(c, nt, d)) continue;
-      if (k == NK_HashNode || k == NK_KeywordHashNode) { int en = 0; nt_arr(nt, d, "elements", &en); if (en == 0) continue; }
-      if (k == NK_ArrayNode) { int en = 0; nt_arr(nt, d, "elements", &en); if (en == 0) continue; }
+          lr_feat_proc_literal(c, nt, d) || lr_feat_value_literal(nt, d)) continue;
       return 0;
     }
   }
@@ -33088,30 +33105,90 @@ static int lr_feat_ext_hook_forwards(Compiler *c, int xm, const LrDef *d) {
   lr_fq_param = was;
   return ok;
 }
-/* Does node call a method named nm (`freeze`, `self.freeze`, any receiver)? */
-static int lr_feat_calls_named(const NodeTable *nt, int node, const char *nm) {
-  if (node < 0) return 0;
-  if (nt_kind(nt, node) == NK_CallNode && sp_streq(nt_str(nt, node, "name"), nm)) return 1;
-  int ch;
-  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
-    if (lr_feat_calls_named(nt, ch, nm)) return 1;
+/* Does every other def in the history of v's hook pass the test def dn passed: in a builder's block (builder), it
+   only passes the mixin on (lr_feat_hook_forwards) with a quiet body; in a class body, its body is quiet? A
+   remove_method leaves Module's own hook, and a visibility word changes nothing the mixin sees; an undef, an alias or
+   any other entry is not known */
+static int lr_feat_hist_defs_ok(Compiler *c, const LrEvent *v, int dn, int builder, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  const LrHist *h = c->lrec ? lr_hist(c->lrec, v->mod, 1, v->name, 0) : NULL;
+  if (!h) {
+    const LrDef *got = NULL;
+    return elab_method_at(c, v->mod, v->name, 1, p, &got) == ELAB_YES && got && got->node == dn;
+  }
+  /* (from the last entry ahead of p back to the last one that surely ran: an earlier def is replaced) */
+  for (int i = h->n - 1; i >= 0; i--) {
+    const LrDef *e = &h->v[i];
+    if (e->node < 0 || elab_cmp(elab_point_of(c, e->node), p) >= 0) continue;
+    if (e->kind == LR_VIS) continue;
+    if (e->kind == LR_REMOVE) { if (!e->may) break; continue; }
+    if (e->kind != LR_DEF || nt_kind(nt, e->node) != NK_DefNode) return 0;
+    if (e->node != dn) {
+      int hb = nt_ref(nt, e->node, "body");
+      const char *was = lr_fq_param;
+      lr_fq_param = lr_feat_class_param_name(nt, e->node);
+      int ok = builder ? lr_feat_hook_forwards(c, nt, hb, e->node) && !lr_feat_super_block_lit(nt, hb) &&
+                         ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) || lr_feat_body_quiet(c, nt, hb, lr_fq_param))
+                       : lr_feat_body_quiet(c, nt, hb, lr_fq_param);
+      lr_fq_param = was;
+      if (!ok) return 0;
+    }
+    if (!e->may) break;
+  }
+  return 1;
+}
+/* Is hook body hb quiet (lr_feat_body_quiet), where a quiet write of a local, `x = 1`, counts only in the def dn that
+   surely is the hook at p: a later def under a condition may run instead */
+static int lr_feat_hook_quiet_sure(Compiler *c, const LrEvent *v, const NodeTable *nt, int hb, int dn, const char *param,
+                                   LoadPoint p) {
+  if (!lr_feat_body_quiet(c, nt, hb, param)) return 0;
+  return !lr_fq_wrote || lr_feat_hist_defs_ok(c, v, dn, 0, p);
+}
+/* May the program freeze a class: a `freeze` on a receiver that is not a literal, a Symbol or String spelling
+   `freeze`, or a send, method object or eval whose name or code the source does not spell? `X = %w[a].freeze` and
+   `"x".freeze` freeze no class */
+static int lr_prog_may_freeze(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int id = an_calls_named_first(c, "freeze"); id >= 0; id = an_calls_named_next(id)) {
+    int rv = nt_ref(nt, id, "receiver");
+    NodeKind k = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
+    if (k == NK_StringNode || k == NK_InterpolatedStringNode || k == NK_ArrayNode || k == NK_HashNode ||
+        k == NK_SymbolNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_RangeNode ||
+        k == NK_RegularExpressionNode || k == NK_XStringNode) continue;
+    if (an_written_call(c, id)) return 1;
+  }
+  if (elab_name_spelled(c, "freeze", -1, 0)) return 1;
+  static const char *const dyn[] = { "send", "__send__", "public_send", "method", "public_method", "instance_method",
+                                     "eval", "instance_eval", "class_eval", "module_eval", "instance_exec",
+                                     "class_exec", "module_exec" };
+  for (size_t d = 0; d < sizeof dyn / sizeof *dyn; d++)
+    for (int id = an_calls_named_first(c, dyn[d]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      /* (a block form of an eval runs code the source spells; a first argument of a literal name or code too) */
+      if (an == 0) continue;
+      if (an >= 1 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode)) continue;
+      if (an_written_call(c, id)) return 1;
+    }
   return 0;
 }
 static int lr_feat_builder_super_only(Compiler *c, const NodeTable *nt, const LrEvent *v, int hb, int dn, LoadPoint p) {
   if (!lr_feat_hook_forwards(c, nt, hb, dn)) return 0;
-  /* (the hook the mixin runs is surely def dn: not where a def of it may have run, `module M; def self.append_features(b)
-     ... end if cond`) */
-  const LrDef *got = NULL;
-  if (elab_method_at(c, v->mod, v->name, 1, p, &got) != ELAB_YES || !got || got->node != dn) return 0;
+  /* (every def of the hook that may be the one the mixin runs does so too: not a later def under a condition,
+     `module M; def self.append_features(b) = (puts "x"; super); end if cond`) */
+  if (!lr_feat_hist_defs_ok(c, v, dn, 1, p)) return 0;
   return !lr_hook_super_live_fwd(c, v->mod, v->name, p, 1);
 }
 static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, int dn, int is_builder, int frame,
                                const LrDef *sole, LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (v->mod < 0 || v->mod >= c->nclasses) return;
-  /* (a builder's block that may freeze the class, `Class.new { freeze; include M }`: Module's hook then raises
-     FrozenError, which the hook may rescue) */
-  if (is_builder && lr_feat_calls_named(nt, frame, "freeze")) goto feat_raise;
+  /* (a class the program may freeze, `Class.new { freeze; include M }`: Module's hook then raises FrozenError, which
+     a rescue in the hook may take) */
+  if (is_builder && (lr_feat_has_kind(nt, hb, NK_RescueModifierNode) || lr_feat_has_kind(nt, hb, NK_RescueNode)) &&
+      lr_prog_may_freeze(c))
+    goto feat_raise;
+  (void)frame;
   if (lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) &&
       (!is_builder || lr_feat_builder_super_only(c, nt, v, hb, dn, p))) return;
   /* (in a builder's block too, a hook of only its supers mixes the module in and does nothing else; not a super
@@ -33680,7 +33757,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
          `base.send(:include, M)`, any other statement) */
       int own_left = mxn && mcn && !(lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) &&
                      !(lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) &&
-                     !lr_feat_body_quiet(c, nt, hb, qparam) && !lr_feat_concern_marks(nt, hb);
+                     !lr_feat_hook_quiet_sure(c, v, nt, hb, dn, qparam, p) && !lr_feat_concern_marks(nt, hb);
       if (out && out->n == spans0 && ((own_left && (self_hook || sclass_hook || (ext_hook && v->cls != v->mod))) || ((self_hook || sclass_hook) && lr_hook_calls_self_toplevel(nt, hb, 0))) &&
           v->mod >= 0 && v->mod < c->nclasses) {
         const char *mn = class_ruby_name(c, v->mod);

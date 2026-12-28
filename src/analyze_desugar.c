@@ -7984,8 +7984,9 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     /* const_defined? also knows the builtin top-level names (String,
        Comparable, ARGV), each arm answered at compile time */
     int rci = const_get_recv_class(c, id, recv);
+    int rci_below = const_get_recv_below_object(c, rci);
     /* a class below BasicObject sees BasicObject's own name alone */
-    if (sp_streq(nm, "const_defined?") && rci >= 0 && class_below_object(c, rci)) {
+    if (sp_streq(nm, "const_defined?") && rci_below) {
       int dup = 0;
       for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], "BasicObject");
       char **g = dup ? cand : (char **)sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + 1));
@@ -8053,19 +8054,31 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
        makes the literal form. ObjectSpace is left to the NameError: a call on
        its value is a compile-time refusal, and a method called on the result
        has an arm per builtin read. */
-    else if (sp_streq(nm, "const_get") && !(rci >= 0 && class_below_object(c, rci)) && nrest == 0 &&
+    else if (sp_streq(nm, "const_get") && nrest == 0 &&
              nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_NONE) {
-      int nw = 0; while (comp_wellknown_const_at(nw)) nw++;
-      int nb = 0; while (builtin_class_at(nb)) nb++;
-      cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + nw + nb + 2));
-      for (int w = 0; w < nw + nb + 1; w++) {
-        const BuiltinClass *br = w >= nw && w < nw + nb ? builtin_class_at(w - nw) : NULL;
-        const char *wn = w < nw ? comp_wellknown_const_at(w) : w < nw + nb ? (br ? br->name : NULL) : "Errno";
-        if (!wn || (w >= nw && !is_builtin_toplevel_const(wn)) || sp_streq(wn, "ObjectSpace") ||
-            !cg_builtin_name_written(c, n0, wn)) continue;
-        int dup = 0;
-        for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn);
-        if (!dup) cand[ncand++] = (char *)wn;
+      if (rci_below) {
+        if (cg_builtin_name_written(c, n0, "BasicObject")) {
+          int dup = 0;
+          for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], "BasicObject");
+          if (!dup) {
+            cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + 1));
+            cand[ncand++] = (char *)"BasicObject";
+          }
+        }
+      }
+      else {
+        int nw = 0; while (comp_wellknown_const_at(nw)) nw++;
+        int nb = 0; while (builtin_class_at(nb)) nb++;
+        cand = sp_xrealloc(cand, sizeof(char *) * (size_t)(ncand + nw + nb + 2));
+        for (int w = 0; w < nw + nb + 1; w++) {
+          const BuiltinClass *br = w >= nw && w < nw + nb ? builtin_class_at(w - nw) : NULL;
+          const char *wn = w < nw ? comp_wellknown_const_at(w) : w < nw + nb ? (br ? br->name : NULL) : "Errno";
+          if (!wn || (w >= nw && !is_builtin_toplevel_const(wn)) || sp_streq(wn, "ObjectSpace") ||
+              !cg_builtin_name_written(c, n0, wn)) continue;
+          int dup = 0;
+          for (int k = 0; k < ncand && !dup; k++) dup = sp_streq(cand[k], wn);
+          if (!dup) cand[ncand++] = (char *)wn;
+        }
       }
     }
     if (ncand == 0) {

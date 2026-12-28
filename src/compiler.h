@@ -3358,6 +3358,7 @@ int        const_get_recv_class_for(Compiler *c, int call, int recv, const char 
 enum { CS_NONE, CS_SLOT, CS_AMBIG };            /* const_set_slot's answers */
 int        const_set_slot(Compiler *c, int call, const char *n, const char **key);
 int        const_set_owner_to_check(Compiler *c, int call, const char *n, const char *key);
+int        const_get_recv_below_object(Compiler *c, int rk);
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);

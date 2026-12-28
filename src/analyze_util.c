@@ -4310,20 +4310,39 @@ static int const_root_class(Compiler *c) {
   return k >= 0 ? k : CG_OBJECT;
 }
 
+int const_get_recv_below_object(Compiler *c, int rk) {
+  return rk >= 0 ? class_below_object(c, rk) : cg_builtin_reaches(cg_recv_builtin_name(rk), "Object") == 0;
+}
+
 /* Once program slots have been checked, a loaded class can still be
    represented by its builtin name alone. */
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit) {
   if (!path) return NULL;
   int root = !strncmp(path, "::", 2);
   const char *name = root ? path + 2 : path;
+  if (!is_builtin_class_name(name) && !is_builtin_module_name(name) && !is_loaded_stdlib_class(name))
+    return NULL;
   if (!root && rk != const_root_class(c)) {
     if (!inherit) return NULL;
-    if (!sp_streq(name, "BasicObject") &&
-        (rk >= 0 ? class_below_object(c, rk) : cg_builtin_reaches(cg_recv_builtin_name(rk), "Object") == 0))
+    if (!sp_streq(name, "BasicObject") && const_get_recv_below_object(c, rk))
       return NULL;
   }
-  if (is_builtin_class_name(name) || is_builtin_module_name(name)) return name;
-  return is_loaded_stdlib_class(name) ? name : NULL;
+  /* A relative qualified path ("Process::Status") whose first segment resolves
+     in rk to a nested or shadowing constant fails on that lookup. */
+  const char *sep = !root ? strstr(name, "::") : NULL;
+  if (sep && rk != CG_NONE) {
+    char seg[256];
+    size_t l = (size_t)(sep - name);
+    if (l > 0 && l < sizeof seg) {
+      memcpy(seg, name, l); seg[l] = '\0';
+      int k = -1;
+      const char *vk = const_get_resolve(c, rk, seg, &k);
+      if (vk) return NULL;
+      if (k >= 0 && (c->classes[k].enclosing_class >= 0 || !sp_streq(c->classes[k].name, seg)))
+        return NULL;
+    }
+  }
+  return name;
 }
 
 static int g_cgr_superclass_only;   /* const_get_resolve_at's walk of the superclasses alone */

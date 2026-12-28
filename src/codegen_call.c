@@ -6522,6 +6522,27 @@ static int emit_sock_const_lookup(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+static void emit_class_reaches_object(Compiler *c, int ts, Buf *b) {
+  char tsv[24]; snprintf(tsv, sizeof tsv, "_t%d", ts);
+  buf_printf(b, "(_t%d.cls_id != %d", ts, builtin_class_id("BasicObject"));
+  int any = 0;
+  for (int j = 0; j < c->nclasses; j++) if (class_below_object(c, j)) { any = 1; break; }
+  if (any) {
+    buf_puts(b, " && ({ int _ck = ");
+    emit_class_value_key(c, -1, tsv, b);
+    buf_puts(b, "; ");
+    int first = 1;
+    for (int j = 0; j < c->nclasses; j++) {
+      if (!class_below_object(c, j)) continue;
+      if (!first) buf_puts(b, " && ");
+      buf_printf(b, "_ck != %d", j);
+      first = 0;
+    }
+    buf_puts(b, "; })");
+  }
+  buf_puts(b, ")");
+}
+
 /* g_cg.arm.cget_cls holds the shared const_get arm's class temp (codegen_internal.h) */
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -6571,7 +6592,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
       emit_expr(c, recv, b);
       buf_puts(b, "; ");
     }
-    else if (bn || (!nt_is_const_ref_kind(rk) && rk != NK_SelfNode && (rt == TY_CLASS || rt == TY_POLY))) {
+    else if (bn || ((!nt_is_const_ref_kind(rk) || rk0 == CG_UNTABLED) && rk != NK_SelfNode && (rt == TY_CLASS || rt == TY_POLY))) {
       kv = ++g_tmp;
       buf_printf(b, "sp_Class _k%d = ", kv);
       if (bn) emit_builtin_class_value(c, bn, b);
@@ -6681,6 +6702,13 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   else emit_boxed(c, recv, &in);
   size_t from = b->len;
   unsigned long lm = g_lm_moves;
+  int ro = -1;
+  if (!def && ts >= 0) {
+    ro = ++g_tmp;
+    buf_printf(b, "int _t%d = ", ro);
+    emit_class_reaches_object(c, ts, b);
+    buf_puts(b, "; ");
+  }
   buf_printf(b, "%s _t%d; switch (0) { default: ", def ? "sp_bool" : "sp_RbVal", tr);
   for (int k = 0; k < narm; k++) {
     int arm = arms[k];
@@ -6709,6 +6737,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     arm_probe_end(c, &ap, ok);
     if (ok) {
       buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
+      if (ro >= 0 && nt_kind(nt, arm) == NK_ConstantReadNode && !sp_streq(nm, "BasicObject"))
+        buf_printf(b, " && _t%d", ro);
       /* (a class of the program's the call may meet before its header has run: present only after, else the miss,
          as CRuby's NameError; analyze_const marks the flag read) */
       int kc = -1, au = 0;   /* (au: the LoadError its autoload kept is raised) */
@@ -6751,9 +6781,12 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   emit_const_name_miss(c, t, in.p, st, 0, b);
   buf_puts(b, "} else");
   /* (a builtin top-level name the program never writes, which a lookup reaching Object's finds in CRuby: cgtl_make) */
-  if (argc == 1 && !(rk >= 0 && class_below_object(c, rk)))
-    buf_printf(b, " if (sp_pd_%s(_t%d)) sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"const_get of %%s, a builtin constant "
+  if (argc == 1 && !const_get_recv_below_object(c, rk)) {
+    buf_puts(b, " if (");
+    if (ro >= 0) buf_printf(b, "_t%d && ", ro);
+    buf_printf(b, "sp_pd_%s(_t%d)) sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"const_get of %%s, a builtin constant "
                   "the program does not name, is not supported\", _t%d)); else", pd_helper(c, "cgtopname", cgtl_make, NULL), t, t);
+  }
   /* (inline, as the arms read the class) */
   if (cm > 0) { char kn[24]; snprintf(kn, sizeof kn, "_k%d", kv); emit_const_missing_arms(c, id, kn, tr, b); }
   buf_puts(b, " ");

@@ -1625,7 +1625,7 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
     int kc = -1;
     const char *kk = key && c->classes[k].name ? const_get_resolve(c, k, name, &kc) : NULL;
     int match = kk && sp_streq(kk, key);
-    int isolated = root && class_below_object(c, k);
+    int isolated = root && (class_below_object(c, k) || (!key && strstr(name, "::") && !const_get_builtin_name(c, k, name, 1)));
     if (!match && !isolated) continue;
     buf_printf(b, " case %d:", k);
     if (isolated) buf_printf(b, " _root%d = 0;", t);
@@ -1640,7 +1640,7 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
                 "sp_exc_stage_recv(sp_box_class(_cr%d)); "
                 "if (strcmp(_cn%d, \"Object\") == 0) sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
                 "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } ",
-             t, t, t, t, name, name, t);
+             t, t, t, t, c_lit_text(name), c_fmt_text(name), t);
   if (library_slot) buf_printf(b, "_ok%d; })", t);
   else buf_puts(b, "}), ");
 }
@@ -2671,7 +2671,8 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       if (cg_builtin) {
         /* Even without a competing value slot, a runtime receiver may
            have no path to Object. An explicit root bypasses the receiver. */
-        int guard = cg_rk == CG_NONE && !strstr(cg_qm, "::") && is_loaded_stdlib_class(cg_builtin) &&
+        int guard = (cg_rk == CG_NONE || cg_rk == CG_UNTABLED) && strncmp(cg_qm, "::", 2) != 0 &&
+                    !sp_streq(cg_builtin, "BasicObject") &&
                     (repr_as_ty(c, recv) == TY_CLASS || repr_as_ty(c, recv) == TY_POLY);
         if (guard) emit_const_get_guard(c, recv, cg_qm, NULL, NULL, b);
         else guard = emit_const_lookup_effects(c, id, recv, argc, argv, b);

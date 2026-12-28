@@ -53185,7 +53185,12 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (on_guess) s->spec_call = node;
     s->spec += on_guess;
     int mmode = psb_visit_mode(s, elems);
+    /* (a method that takes another number of arguments raises: its values are not this call's) */
+    int argc = 0; const int *argv = nt_call_args(nt, node, &argc);
+    for (int k = 0; k < argc && argc >= 0; k++)
+      if (nt_is_nonpos_arg_kind(nt_kind(nt, argv[k])) || nt_kind(nt, argv[k]) == NK_SplatNode) argc = -1;
     for (int t = 0; t < ntg; t++) {
+      if (argc >= 0 && !cplan_def_takes_argc(c, tg[t], argc)) continue;
       if (vo_seen(&s->memo, (VoKey){ VOK_METHOD, tg[t], mmode, NULL }, depth)) continue;
       int lv[64], nl = method_value_leaves_or_nil(c, tg[t], lv, 64);
       for (int l = 0; l < nl; l++) psb_collect(c, lv[l], elems, s, depth + 1);

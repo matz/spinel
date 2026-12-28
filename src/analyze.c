@@ -55235,6 +55235,15 @@ static void lower_builtin_supers(Compiler *c) {
                      (comp_enum_reaches(c, st->class_id) || prog_enum || reopen_enum || an_builtin_root_enum_super(c, st->class_id, mname)) &&
                      (ecopy >= 0 || core_method_vis("Enumerable", mname, 0, NULL) == 1);   /* (not is_array_enum_method's Array-only extras: join) */
     if (path == BSP_NONE && !enum_super) continue;
+    int asked = nt_parents(nt)[id];
+    while (enum_super && asked >= 0 && (nt_kind(nt, asked) == NK_ParenthesesNode || nt_kind(nt, asked) == NK_StatementsNode)) asked = nt_parents(nt)[asked];
+    if (enum_super && asked >= 0 && nt_kind(nt, asked) == NK_DefinedNode) {   /* (`defined?(super)`: there is one) */
+      nt_node_reset(nt, asked, "StringNode");
+      nt_node_set_str(nt, asked, "unescaped", "super");
+      nt_node_set_str(nt, asked, "content", "super");
+      nt_str_freeze(nt, asked);
+      continue;
+    }
     int blk = nt_ref(nt, id, "block");
     int kfn = path == BSP_KERNEL;
     /* (a `super(...)` that passes what a bare super does, SAS_BARE, is spelled as one: the slots the calls' arity gave

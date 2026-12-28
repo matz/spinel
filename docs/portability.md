@@ -65,7 +65,7 @@ These have no macro spelling. A compiler without them cannot build the
 generated C until the generator writes them differently:
 
 - statement expressions `({ ... })`, the shape of most generated expressions
-  (and `SP_WBO`, `SP_POOL_NEW` in the runtime headers);
+  (and `SP_WBO` in the runtime headers);
 - `__attribute__((cleanup))`, which pops the GC roots (`SP_GC_SAVE`,
   `SP_GC_ROOT*`) and the regexp frame on every scope exit;
 - `__COUNTER__` in the names of those guards, and `__typeof__` in a few

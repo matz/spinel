@@ -51,3 +51,12 @@ c = CondVar.new
 p c.a, c.new_signal, c.pool_recycle
 p [SymArray.new, SymArray.new]
 p ObjRange.new.a, Foo.new.pool_recycle
+class Pooled
+  attr_reader :pool, :pool_max
+  def initialize(n) = (@pool = [n]; @pool_max = n)
+  def pool_head = 6
+  def pool_count = 7
+  def pool_pops = 8
+end
+w = Pooled.new(9)
+p w.pool, w.pool_max, w.pool_head, w.pool_count, w.pool_pops

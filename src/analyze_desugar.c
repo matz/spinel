@@ -28700,6 +28700,11 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
   if (sp_streq(name, "synchronize") && (rt == TY_MUTEX || rt == TY_POLY) &&
       !recv_may_reach_program_method(c, id, rt, name))
     return 0;
+  /* (a Hash's zip gives its block one value, the Array of a pair and what the others hold beside it) */
+  if (ty_is_hash(rt) && sp_streq(name, "zip") && !recv_may_reach_program_method(c, id, rt, name)) {
+    pty[0] = TY_POLY_ARRAY;
+    return 1;
+  }
   if (ty_is_hash(rt) && (sp_streq(name, "min") || sp_streq(name, "max")) &&
       nt_ref(nt, id, "arguments") < 0 && !recv_may_reach_program_method(c, id, rt, name)) {
     pty[0] = pty[1] = TY_POLY_ARRAY;

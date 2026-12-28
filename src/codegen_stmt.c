@@ -16759,9 +16759,18 @@ static void emit_load_stmt(Compiler *c, int id, Buf *b, int indent) {
   buf_puts(b, ";\n");
 }
 
+/* Class ci's order for Class#subclasses (g_cgp.subclass_order), taken the first time the class is made */
+static void emit_class_order_take(int ci, Buf *b) {
+  if (g_cgp.subclass_order) buf_printf(b, " if (!sp_class_order_%d) sp_class_order_%d = sp_class_order_next();", ci, ci);
+}
+
 static void emit_class_presence_store(Compiler *c, int id, Buf *b, int indent) {
   int flag = an_class_presence_write(c, id);
-  if (flag) { emit_indent(b, indent); buf_printf(b, "sp_class_present_%d = 1;\n", flag - 1); }
+  if (!flag) return;
+  emit_indent(b, indent);
+  buf_printf(b, "sp_class_present_%d = 1;", flag - 1);
+  emit_class_order_take(flag - 1, b);
+  buf_puts(b, "\n");
 }
 
 /* `private_constant :NAME` (or public_constant, deprecate_constant) in the
@@ -22140,6 +22149,14 @@ static void emit_cpath_recv_name(Compiler *c, const char *name, int t, Buf *b, i
    class or module of the program (class_def_builder), read for nothing. */
 static void emit_builder_write(Compiler *c, int id, Buf *b, int indent) {
   int sci = elab_builder_class(c, id);
+  /* (Class#subclasses lists the class while its block runs, and takes its order there: a class the block makes is
+     newer) */
+  if (class_listed_at_builder(c, sci)) {
+    emit_indent(b, indent);
+    buf_printf(b, "sp_class_listed_%d = 1;", sci);
+    emit_class_order_take(sci, b);
+    buf_puts(b, "\n");
+  }
   emit_class_body_stmts(c, sci, class_def_body(c->nt, id), b, indent);
   if (comp_class_anonymous(c, sci)) emit_class_assign_name(c, sci, class_ruby_name(c, sci), b, indent);
 }

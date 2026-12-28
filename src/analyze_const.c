@@ -380,7 +380,9 @@ static void mark_subclass_presence_read(Compiler *c, const char *rn) {
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     if (ci->def_node < 0 || ci->is_singleton_of || is_builtin_reopen(ci->name)) continue;
-    int sn = nt_kind(nt, ci->def_node) == NK_ClassNode ? class_def_super(nt, ci->def_node) : -1;
+    /* (a header, or a write of `Class.new(Base)`: the list holds that class once the write has run) */
+    NodeKind dk = nt_kind(nt, ci->def_node);
+    int sn = dk == NK_ClassNode || dk == NK_ConstantWriteNode || dk == NK_ConstantPathWriteNode ? class_def_super(nt, ci->def_node) : -1;
     if (sn < 0) continue;
     const char *pn = nt_str(nt, sn, "name");
     if (rn && !(pn && sp_streq(pn, rn))) continue;

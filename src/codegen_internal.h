@@ -1292,6 +1292,7 @@ typedef struct {
   int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
+  int subclass_order;   /* order slots beside the presence flags hold the order classes were made (cplan_subclass_order) */
   int re_init_needed, exc_reinit_hook; /* exc_reinit_hook: builtin exc reopened with initialize (sp_user_exc_reinit) */
   unsigned char *pruned_consts, *pruned_const_nodes;
   int pruned_consts_n, pruned_const_nodes_n, pruned_const_any;
@@ -1466,6 +1467,11 @@ void emit_obj_class_id(Compiler *c, int ci, const char *obj, Buf *b);
 void emit_obj_class_value(Compiler *c, int ci, const char *obj, Buf *b);   /* the same, as an sp_Class */
 /* Class#subclasses' entry for class k onto the PolyArray arr (codegen.c) */
 void emit_subclass_push(Compiler *c, int k, const char *arr, const char *when, Buf *b);
+/* Is class k a class builder's write (`K = Class.new(Base) { ... }`) whose
+   presence a read asks? Class#subclasses lists it from the start of the
+   write (sp_class_listed_N), while a read of K waits for the write's end
+   (sp_class_present_N). */
+int class_listed_at_builder(Compiler *c, int k);
 /* Kernel#to_s or #inspect (want_inspect) of an object of program class cid,
    the builtin's own text whatever the program defines: #<Name:0x...>, and
    for inspect the default ivar walk (sp_obj_kernel_inspect). obj is the C

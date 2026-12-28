@@ -7844,6 +7844,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         char arr[24]; snprintf(arr, sizeof arr, "_t%d", ta);
         emit_subclass_push(c, k, arr, NULL, b);
       }
+      if (g_cgp.subclass_order) buf_printf(b, " sp_subclasses_newest_first(_t%d);", ta);
       buf_printf(b, " _t%d; })", ta);
       return 1;
     }

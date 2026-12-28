@@ -13,6 +13,8 @@ int cdef_local(NodeTable *nt, const char *ty, const char *nm);
 int cdef_stmts(NodeTable *nt, int st);
 int disp_raise_parts(Compiler *c, const char *name, int em, int recv, int args, int ar, int vcall);
 int disp_raise_parts_named(Compiler *c, const char *name, int name_node, int em, int recv, int args, int ar, int vcall);
+int dsend_writer_has_class_mm(Compiler *c, int id, int recv);
+int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name);
 void dtb_mm_name(Compiler *c, int mi, const char *nm);
 int enum_name_alias_checks(Compiler *c);
 int fwd_nil_test(NodeTable *nt, int recv);
@@ -21,6 +23,7 @@ int local_read_like(NodeTable *nt, int like, const char *name);
 void mm_why_mark(NodeTable *nt, int call, int why);
 int program_defines_method_named(Compiler *c, const char *name);
 int program_defines_name(const NodeTable *nt, int n0, const char *name);
+int pum_in(const char *m, const char *const *set);
 int rsc_shadowed(char **names, int nn, const char *nm);
 int sus_class_const(Compiler *c, int ci);
 

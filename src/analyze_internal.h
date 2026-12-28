@@ -223,7 +223,7 @@ int desugar_builtin_reopen_self_cmethods(Compiler *c);
 /* class_ruby_name, class_builtin_superclass_name are declared in compiler.h. */
 int builtin_object_method_known(const char *m);
 /* core_method_name, object_public_method_name, and object_instance_method_name are declared in builtin_names.h. */
-/* analyze_desugar.c, the method_missing facts the bare-call owner
+/* analyze_desugar_mm.c, the method_missing facts the bare-call owner
    (cplan_bare_arm) reads: does class k answer nm at call id without
    method_missing, for the call's form? roots_none: the caller found that the
    roots answer nm for k with nothing (cplan_root_answers), so it is not asked again. */
@@ -1894,7 +1894,7 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar);
    method_missing that can; 2 when it, or one its supers reach, raises that
    error itself (desugar_method_missing_super's mm_super_raise, or one that
    pass will rewrite so); 1 else. The one answer to "may a call reach this
-   hook" for the split and the call plan's arms alike (analyze_desugar.c) */
+   hook" for the split and the call plan's arms alike (analyze_desugar_mm.c) */
 int mm_chain(Compiler *c, int mi);
 /* Is the method_missing def `own` (a scope) of class cls a statement the load
    makes for sure, at a point of its own, where an instance of cls may already
@@ -1904,7 +1904,7 @@ int mm_chain(Compiler *c, int mi);
    A bare call's receiver of cls meets no method_missing there: the call's own
    NameError names that class. 0 where the record cannot say (a method body's
    def, one under a condition), where a call keeps reaching the hook. The one
-   answer for the split and the call plan's arms alike (analyze_desugar.c) */
+   answer for the split and the call plan's arms alike (analyze_desugar_mm.c) */
 int mm_made_after_a_call(Compiler *c, const char *name, int own, int cls);
 int desugar_dynamic_respond_to(Compiler *c);
 int desugar_toplevel_instance_exec(Compiler *c);

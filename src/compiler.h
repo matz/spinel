@@ -4009,7 +4009,7 @@ int        class_is_comparable(Compiler *c, int cid);
 int        class_struct_kind(Compiler *c, int cid);
 /* By class id, whether an exception of the class runs a method_missing of the program's for a name it lacks, and in
    *other that of an exception none of the program's classes is above; *yields where such a hook yields. NULL where none
-   does. The caller frees it. (analyze_desugar.c) */
+   does. The caller frees it. (analyze_desugar_mm.c) */
 unsigned char *exc_hooked_classes(Compiler *c, int *other, int *yields);
 #define EXC_HOOKED_CALL "__sp_exc_hooked?"   /* the call a desugar writes to ask it of a value */
 int        comp_plain_class(Compiler *c, int cid);    /* only Object's and Kernel's builtin methods behind the class: no core class or core module among its ancestors */

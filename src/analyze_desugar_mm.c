@@ -1105,7 +1105,6 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
 static int mm_new_type_pred(NodeTable *nt, int id, int rr, const char *pred_name, const char *cls_name);
 static int mm_or_pred(NodeTable *nt, int id, int acc, int q);
 static int mm_bin_node(NodeTable *nt, int id, const char *kind, int l, int r);
-static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 /* The method_missing of the program's that answers instances of class k, or k itself (cm), at call id; -1 for none */
 static int mm_side_user(Compiler *c, int id, int k, int cm) {
   return cm ? call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) : mm_user(c, id, k);
@@ -1389,15 +1388,11 @@ int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts
    list is a superset; mm_relower_sends tests each again. */
 static void mm_sends_gather(Compiler *c, NodeTable *nt) {
   MmSends *s = &ad_caches(c)->mm_sends;
+  if (s->nt != nt || s->scanned > nt->count) { s->nt = nt; s->len = 0; s->scanned = 0; }
   for (; s->scanned < nt->count; s->scanned++) {
     int n = s->scanned;
     if (nt_kind(nt, n) != NK_CallNode || !is_send_family(nt_str(nt, n, "name"))) continue;
-    if (s->len == s->cap) {
-      int nc = s->cap ? 2 * s->cap : 64;
-      int *nn = realloc(s->n, sizeof(int) * (size_t)nc);
-      if (!nn) continue;
-      s->n = nn; s->cap = nc;
-    }
+    SP_VEC_ENSURE(s->n, s->cap, s->len + 1, 64);
     s->n[s->len++] = n;
   }
 }
@@ -2096,7 +2091,7 @@ static int mm_cside_hook_sure(Compiler *c, int k, const char *nm) {
       const char *v = nt_str(nt, y, q ? "content" : "value");
       if (v && (sp_streq(v, nm) || is_method_missing_method(v))) return 0;
     }
-  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) return 0;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) { (void)al; return 0; }
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
     const char *cn = nt_str(nt, cl, "name");
     if (!cn) return 0;
@@ -2492,7 +2487,7 @@ static int mm_hooks_ready(Compiler *c, int k, LoadPoint p) {
   }
   return 1;
 }
-static int pum_in(const char *m, const char *const *set);
+/* pum_in is declared in analyze_desugar_mm.h */
 /* May a visibility word name a method the source does not spell, `public(n)`, `public(*names)` or
    `send(:public, n)`? The record then cannot tell any name's visibility from the words it holds. */
 static int mm_vis_word_unread(Compiler *c) {

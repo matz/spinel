@@ -54,7 +54,7 @@ typedef struct { const char *cls; int pub; int scope, lowered, call, recv, top; 
 typedef struct { const char *name; int node, off, len; } FwdWrite;
 typedef struct { int id; const LowerRow *r; unsigned char stepped; } EnumWalkCand;
 typedef struct { signed char asked, ok; int ns, *sup; } MmSupers;
-typedef struct { int *n; int len, cap, scanned; } MmSends;
+typedef struct { const NodeTable *nt; int *n; int len, cap, scanned; } MmSends;
 typedef struct { int id; const char *name; unsigned char always; } NilSplitCand;   /* always: 2 for a NilClass method of the program's */
 
 typedef struct AnDesugarCaches {

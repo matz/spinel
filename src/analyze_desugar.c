@@ -19338,12 +19338,12 @@ static int dsend_name_has_def(Compiler *c, const char *name, int depth) {
 }
 /* Is `name` a writer's (`size=`) no def of the program's spells, so that it takes no block: an attribute's, a Struct
    member's or a builtin's? Its arm is the plain write, which no lowering makes of a call that carries one. */
-static int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name) {
+int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name) {
   size_t n = strlen(name);
   if (n < 2 || name[n - 1] != '=' || !(name[0] == '_' || isalpha((unsigned char)name[0]) || (name[0] & 0x80))) return 0;
   return dsend_block_is_sound(c, id, blk) && !dsend_name_has_def(c, name, 0);
 }
-static int dsend_writer_has_class_mm(Compiler *c, int id, int recv) {
+int dsend_writer_has_class_mm(Compiler *c, int id, int recv) {
   if (ty_is_object(infer_type(c, recv))) return 0;
   for (int k = 0; k < c->nclasses; k++)
     if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 && !cls_fact_excludes_class_value(c, recv, k)) return 1;
@@ -21969,7 +21969,7 @@ static int unused_block_local_ok(Compiler *c, int e) {
   const char *n = nt_str(c->nt, e, "name");
   return s && n && s->blk_param && sp_streq(s->blk_param, n) && !an_block_param_written(c, s, n);
 }
-static int block_conversion_call(NodeTable *nt, int expr);
+/* block_conversion_call is declared in analyze_desugar_mm.h */
 static int any_class_to_proc(Compiler *c);
 static int boxed_class_conversion(Compiler *c, int id, const char *vn, int conv);
 /* Does the program define or answer nm or method_missing on any instance,
@@ -76164,7 +76164,7 @@ int desugar_builtin_reopen_named_superclass(Compiler *c) {
    (to_s, each, <=>, initialize). The last statement of a body stays: its
    value is the body's. */
 
-static int pum_in(const char *m, const char *const *set) {
+int pum_in(const char *m, const char *const *set) {
   for (int i = 0; m && set[i]; i++) if (sp_streq(m, set[i])) return 1;
   return 0;
 }

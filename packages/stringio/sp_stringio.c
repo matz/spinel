@@ -929,6 +929,9 @@ static int64_t sio_write_val(sp_StringIO *s, sp_RbVal v, int is_puts) {SP_GC_ROO
   /* a builtin class's to_s the program reopens (Integer's), as Kernel#puts
      asks it (sp_poly_puts); an Array's elements are written each */
   if (SP_UNLIKELY(sp_builtin_display_fn != NULL) && sp_display_to_s_first && !sp_rbval_is_string(v) && !(is_puts && sp_json_kind_fn && sp_json_kind_fn(v) == 1)) {
+    /* (puts asks an object for to_ary first, also an instance of a
+       subclass of the program's: CRuby writes that Array's lines) */
+    if (is_puts && v.tag == SP_TAG_OBJ && v.v.p) { sp_RbVal a = sp_poly_puts_operand(v); if (a.v.p != v.v.p) return sio_write_val(s, a, 1); }
     int found = 0;
     sp_RbVal r = sp_builtin_display_fn(v, 0, &found);
     const char *rt = found ? sp_rbval_string_bytes(r) : NULL;

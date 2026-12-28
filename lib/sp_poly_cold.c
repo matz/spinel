@@ -1397,9 +1397,9 @@ static const char *sp_range_bound_to_s(sp_int x, int *found) {
 const char *sp_range_str(sp_Range r) {
   if (SP_LIKELY(sp_builtin_display_fn == NULL) || !sp_display_to_s_first || r.fe || (r.nobeg && r.noend)) return sp_range_str_raw(r);
   int fa = 0, fb = 0;
-  const char *a = r.nobeg ? "" : sp_range_bound_to_s(r.first, &fa);
+  const char *a = r.nobeg ? SPL("") : sp_range_bound_to_s(r.first, &fa);
   SP_GC_ROOT_STR(a);
-  const char *b = r.noend ? "" : sp_range_bound_to_s(r.last, &fb);
+  const char *b = r.noend ? SPL("") : sp_range_bound_to_s(r.last, &fb);
   SP_GC_ROOT_STR(b);
   if (!fa && !fb) return sp_range_str_raw(r);
   /* (each bound keeps every byte, a NUL among them) */

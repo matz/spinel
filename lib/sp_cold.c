@@ -8663,7 +8663,8 @@ const char *sp_range_str_raw(sp_Range r) {
                    : sp_sprintf("%lld%s%s", (long long)r.first, dots, sp_float_to_s(r.fend));
   }
   const char *dots = r.excl ? "..." : "..";
-  if (r.nobeg && r.noend) return dots;
+  /* (a marked literal: a caller may read its byte length) */
+  if (r.nobeg && r.noend) return r.excl ? SPL("...") : SPL("..");
   if (r.nobeg) return sp_sprintf("%s%lld", dots, (long long)r.last);
   if (r.noend)  return sp_sprintf("%lld%s", (long long)r.first, dots);
   return sp_sprintf("%lld%s%lld", (long long)r.first, dots, (long long)r.last);

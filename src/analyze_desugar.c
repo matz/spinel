@@ -72087,6 +72087,13 @@ static int mm_rewrite_whole(Compiler *c, MmPass *mp, MmSite *s) {
   /* (a public_send's call is replaced: its vis_enforce would hold the method_missing call to a public one) */
   if (nt_vis_enforce(nt, id) && mp->parent[id] >= 0) {
     int mm = mm_call(c, nt, id, s->r, s->nm, a, s->blk, s->why);
+    /* (an arm of a send by a run-time name stays the arm of its name: without the mark the send was found to have
+       none for it, and was lowered again each round) */
+    if (nt_int(nt, id, "dyn_arm", 0) && nt_str(nt, id, "dyn_name")) {
+      nt_node_set_int(nt, mm, "dyn_arm", 1);
+      nt_node_set_str(nt, mm, "dyn_name", s->nm);
+      if (nt_int(nt, id, "dsend_no_block", 0)) nt_node_set_int(nt, mm, "dsend_no_block", 1);
+    }
     nt_replace_child(nt, mp->parent[id], id, mm);
     mm_relower_all_misses(c, nt, s, 0);
     comp_grow_node_arrays(c);

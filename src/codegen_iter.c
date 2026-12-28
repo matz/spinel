@@ -4275,7 +4275,7 @@ int emit_tap_then_expr(Compiler *c, int id, Buf *b) {
   if (ty_is_object(et) && cplan_has_method(c, id, ty_object_class(et), name, 0)) return 0;
   /* a boxed receiver that may be one goes through the dispatch, whose
      builtin arm comes back here (user_defines_or_reads is 0 inside it) */
-  if (et == TY_POLY && user_defines_or_reads(c, name)) return 0;
+  if (et == TY_POLY && user_answers_call(c, id, name)) return 0;
   LocalVar *empty = is_tap ? tap_empty_array_slot(c, block, recv) : NULL;
   int empty_arr_adopt = empty && ty_is_array(empty->type);
   if (empty_arr_adopt) et = empty->type;
@@ -4644,7 +4644,7 @@ int iter_value_answers_recv(Compiler *c, int id) {
   if (row->flags & ITF_COMBINATION) return ty_is_array(rt);
   /* a boxed receiver's chars, bytes, codepoints or grapheme_clusters with a
      block answers the receiver (iter_boxed_str_block_arm walks it) */
-  if (row->flags & ITF_BOXED_STR_ANSWERS) return rt == TY_POLY && !user_defines_or_reads(c, name);
+  if (row->flags & ITF_BOXED_STR_ANSWERS) return rt == TY_POLY && !user_answers_call(c, id, name);
   switch (row->op) {
   case ITER_OP_STEP:
     return rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ||
@@ -8484,7 +8484,7 @@ static int iter_boxed_str_block_arm(Compiler *c, int id, Buf *b, int indent, con
   const IterNameRow *row = iter_method_find(name);
   if (!row || !(row->flags & ITF_BOXED_STR_BLOCK)) return -1;
   /* (a class of the program's that answers the name takes the dispatch) */
-  if (user_defines_or_reads(c, name)) return -1;
+  if (user_answers_call(c, id, name)) return -1;
   int tr = ++g_tmp, ts = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_boxed(c, recv, &rb);

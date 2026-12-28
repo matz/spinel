@@ -3391,7 +3391,10 @@ ViewMark view_mark(void);
    see whether a builtin answers it, and the gap of that call
    (emit_unrouted_gap) sets *gap_hit: the builtin declined it. A gap of
    another call in the arm's text (in a block the arm splices, an operand)
-   is that call's own raise, which the arm runs. arm_cls names the builtin
+   is that call's own raise, which the arm runs. facts_call is 1 + the id of a call emitted whole
+   as the builtin's because the class facts leave it alone
+   (cplan_builtin_call): a call in its operands or its block is no part
+   of that arm (emit_call_inner). arm_cls names the builtin
    class every value of a builtin arm is (String's pre-arm), NULL where the
    arm takes any builtin's value: the class whose lookup decides whether
    the arm's call reaches the program's Object method
@@ -3416,7 +3419,7 @@ ViewMark view_mark(void);
 typedef struct DsendFrame { int id, depth, via, *copies; const struct DsendFrame *up; } DsendFrame;
 typedef struct MasgnBack { int mw, n; const int *tv; } MasgnBack;
 struct SwitchRtId;
-typedef struct { int pd_skip, prbd_skip, builtin_arm, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
+typedef struct { int pd_skip, prbd_skip, builtin_arm, facts_call, send_split, each_inline, each_dispatch, gap_watch; int *gap_hit; const char *arm_cls;
                  const DsendFrame *dsend; int count_arm; struct SwitchRtId *rt_switch; const MasgnBack *masgn_back; int root_arm;
                  int blank_slate_id; int native_handle_node; int at_checked; int root_split; } ArmCtx;
 extern ArmCtx g_arm;
@@ -3941,6 +3944,7 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
 const char *case_map_suffix(Compiler *c, int argc, const int *argv);
 int emit_op_poly_case_options(Compiler *c, const BopCtx *x, Buf *b);
 int user_defines_or_reads(Compiler *c, const char *name);
+int user_answers_call(Compiler *c, int id, const char *name);
 /* does an instance method of that name call super? (codegen_call.c) */
 int user_defines_calls_super(Compiler *c, const char *name);
 int user_plain_class_defines(Compiler *c, const char *name);

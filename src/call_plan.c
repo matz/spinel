@@ -707,9 +707,92 @@ int cplan_root_switch(Compiler *c, int id, int scls) {
   return cplan_plan_root_switch(c, &p, scls);
 }
 
+/* May the receiver of call id hold a class or module of the program's itself, or an object of one of its classes that
+   answers more than its methods say: a Struct, a Data or an exception, a subclass of a builtin, one with
+   method_missing? The builtin such a call runs is the class's own kind's, which the dispatch finds. */
+static int receiver_has_own_builtins(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), n = 0;
+  comp_poly_candidates_at(c, id, "method_missing", &n);
+  if (n) return 1;
+  comp_cmethod_candidates_at(c, id, "method_missing", &n);
+  if (n) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->name || is_builtin_reopen_name(ci->name)) continue;
+    if (!cls_fact_excludes_class_value(c, recv, k)) return 1;
+    if (comp_class_is_module(c, ci) || cls_fact_excludes(c, recv, k)) continue;
+    if (ci->is_struct || ci->is_data || ci->is_native_class || ci->nsub_root > 0 || comp_ary_root(c, k) >= 0 ||
+        class_is_exc_subclass(c, k) || an_class_includes_enumerable(c, k)) return 1;
+  }
+  return 0;
+}
+/* The builtins the class facts may leave a boxed call to (facts_leave_builtin), with the arguments and the block they
+   take there: those whose emission outside the dispatch answers every receiver as the dispatch does and is no slower.
+   Of the others the dispatch's own arms answer more (upto to a Bignum, gcd, a Range of Symbols' sum), or answer faster
+   ([], size, merge). block: 0 none, 1 a literal one. */
+static const struct { const char *name; int min, max, block; } facts_left[] = {
+  { "abs", 0, 0, 0 }, { "byteindex", 1, 2, 0 }, { "byterindex", 1, 2, 0 }, { "bytes", 0, 0, 0 }, { "chars", 0, 0, 0 },
+  { "codepoints", 0, 0, 0 }, { "collect", 0, 0, 1 }, { "delete_if", 0, 0, 1 }, { "each_char", 0, 0, 1 },
+  { "end_with?", 1, 8, 0 }, { "filter", 0, 0, 1 }, { "first", 0, 0, 0 }, { "gsub", 2, 2, 0 }, { "join", 0, 1, 0 },
+  { "last", 0, 0, 0 }, { "lines", 0, 0, 0 }, { "lstrip", 0, 0, 0 }, { "map", 0, 0, 1 }, { "match?", 1, 2, 0 },
+  { "reject", 0, 0, 1 }, { "rstrip", 0, 0, 0 }, { "select", 0, 0, 1 }, { "sort_by", 0, 0, 1 }, { "split", 0, 1, 0 },
+  { "start_with?", 1, 8, 0 }, { "strip", 0, 0, 0 }, { "sub", 2, 2, 0 }, { "to_i", 0, 0, 0 }, { "values_at", 0, 8, 0 },
+};
+/* The row of name, or -1. Asked of nearly every call: most names are none of the first letter and the length. */
+static int facts_left_row(const char *name) {
+  static unsigned short lens[26];   /* by first letter, the lengths of its names, a bit each */
+  int rows = (int)(sizeof facts_left / sizeof *facts_left), k = name ? name[0] - 'a' : -1;
+  if (!lens[0]) for (int i = 0; i < rows; i++) lens[facts_left[i].name[0] - 'a'] |= (unsigned short)(1u << strlen(facts_left[i].name));
+  if (k < 0 || k >= 26 || !lens[k]) return -1;
+  size_t n = strlen(name);
+  if (n > 15 || !(lens[k] >> n & 1)) return -1;
+  for (int i = 0; i < rows; i++) if (sp_streq(facts_left[i].name, name)) return i;
+  return -1;
+}
+static int facts_left_shape(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int r = facts_left_row(nt_str(nt, id, "name")), n, blk = nt_ref(nt, id, "block");
+  const int *av = nt_call_args(nt, id, &n);
+  if (r < 0 || n < facts_left[r].min || n > facts_left[r].max || facts_left[r].block != (blk >= 0) ||
+      (blk >= 0 && (nt_kind(nt, blk) != NK_BlockNode || call_breaks(c, id)))) return 0;   /* (a break's value is the call's too) */
+  for (int i = 0; i < n; i++) if (nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) return 0;
+  return 1;
+}
+/* May some class of the program's take `name` from its objects or hide it: an undef of it, a private or protected
+   word, or a descent from BasicObject alone? Such a class has no method of the name for the facts to find, and the
+   builtin of the name is not its objects' either. */
+static int name_may_be_closed(Compiler *c, int id, const char *name) {
+  if (program_has_blank_slate(c) || elab_name_has_undef(c, name) || elab_method_vis_varies(c, name)) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->nvis; i++)
+      if (ci->vis_kinds[i] != SP_VIS_PUBLIC && sp_streq(ci->vis_names[i], name)) return 1;
+    for (int i = 0; i < ci->nundefs; i++)
+      if (sp_streq(ci->undefs[i], name)) return 1;
+  }
+  return receiver_has_own_builtins(c, id);
+}
+/* Is call id of a method of the program's that no object its boxed receiver may hold has (the class facts,
+   cls_fact_excludes), so that the builtin of the name alone may answer? */
+static int facts_leave_builtin(Compiler *c, int id) {
+  if (!comp_facts_leave_name(c, id, facts_left_row, name_may_be_closed)) return 0;
+  /* (a receiver of a known type has its own class's answer) */
+  const NodeTable *nt = c->nt;
+  TyKind rt = comp_ntype(c, nt_ref(nt, id, "receiver"));
+  return (rt == TY_POLY || rt == TY_UNKNOWN) && facts_left_shape(c, id) && !nt_str(nt, id, "dyn_name") &&
+         !nt_int(nt, id, "dyn_arm", 0);
+}
+/* See call_plan.h. */
+int cplan_marked_builtin(const Compiler *c, int id) {
+  return nt_pass_flag(c->nt, id, NT_PF_BUILTIN_ONLY) || view_str_transform(c, id);
+}
+/* See call_plan.h. */
+int cplan_facts_builtin(const Compiler *c, int id) {
+  return !cplan_marked_builtin(c, id) && facts_leave_builtin((Compiler *)c, id);
+}
 /* See call_plan.h. */
 int cplan_builtin_call(const Compiler *c, int id) {
-  return nt_pass_flag(c->nt, id, NT_PF_BUILTIN_ONLY) || view_str_transform(c, id);
+  return cplan_marked_builtin(c, id) || facts_leave_builtin((Compiler *)c, id);
 }
 
 /* The answer per name and arity, kept as user_defines_or_reads keeps its

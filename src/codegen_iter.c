@@ -5146,7 +5146,11 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   if (kp) {
     emit_indent(b, indent + 1);
     if (hkt == TY_STRING) {
-      buf_printf(b, "sp_String *lv_%s = sp_String_key_handle(_t%d); SP_GC_ROOT(lv_%s);\n", kp, tkey, kp);
+      /* As in the Array filter, a String handle already has a rooted
+         slot. Keep the shadow for cells and retyped dispatch arms. */
+      if (!binding.changed && klv && !klv->is_cell && elem_param_is_handle(c, klv, hkt))
+        buf_printf(b, "lv_%s = sp_String_key_handle(_t%d);\n", kp, tkey);
+      else buf_printf(b, "sp_String *lv_%s = sp_String_key_handle(_t%d); SP_GC_ROOT(lv_%s);\n", kp, tkey, kp);
     }
     else {
       emit_ctype(c, hkt, b);
@@ -5167,15 +5171,19 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
     /* a value of a Hash that holds the handle (elem_held) binds as that
        handle into a parameter whose slot is one, its bytes into any other */
     int vh = typed_elem_is_handle(rt) && repr_of_slot(c, vlv).handle;
+    int reuse = vh && !binding.changed && vlv && !vlv->is_cell;
     emit_indent(b, indent + 1);
-    if (vh) buf_puts(b, "sp_String *"); else emit_ctype(c, hvt, b);
-    buf_printf(b, " lv_%s = ", vp);
+    if (!reuse) {
+      if (vh) buf_puts(b, "sp_String *"); else emit_ctype(c, hvt, b);
+      buf_puts(b, " ");
+    }
+    buf_printf(b, "lv_%s = ", vp);
     if (typed_elem_is_handle(rt)) emit_strbuf_param_bind_h(c, vlv, TY_STRING, 1, hash_order_val(rt, t, ti), b);
     else buf_puts(b, hash_order_val(rt, t, ti));
     buf_puts(b, ";");
     if (hvt == TY_POLY) buf_printf(b, " SP_GC_ROOT_RBVAL(lv_%s);", vp);
-    else if (vh) buf_printf(b, " SP_GC_ROOT(lv_%s);", vp);
-    else if (hvt == TY_STRING) buf_printf(b, " SP_GC_ROOT_STR(lv_%s);", vp);
+    else if (vh && !reuse) buf_printf(b, " SP_GC_ROOT(lv_%s);", vp);
+    else if (!vh && hvt == TY_STRING) buf_printf(b, " SP_GC_ROOT_STR(lv_%s);", vp);
     buf_puts(b, "\n");
   }
   emit_filter_body(c, body, tnv, tk, is_rej, b, indent);

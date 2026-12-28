@@ -6,3 +6,4 @@ end
 class U1 < Sup; end
 class U2 < Sup; end
 p Sup.subclasses
+p ::Sup.subclasses

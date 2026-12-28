@@ -16562,7 +16562,7 @@ int cplan_subclass_order(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "subclasses")) continue;
     int r = nt_ref(nt, id, "receiver");
-    int cls = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? const_node_class_index(c, r) : -1;
+    int cls = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? const_node_class_index(c, r) : -1;
     if (cls < 0 || !elab_cmethod_before_call(c, id, cls, "subclasses")) return 0;
   }
   return 1;

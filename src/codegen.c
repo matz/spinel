@@ -17211,15 +17211,23 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
   else buf_puts(b, "    default: return NULL;\n  }\n}\n");
 }
 
+/* See codegen_internal.h. */
+int class_listed_at_builder(Compiler *c, int k) {
+  int d = c->classes[k].def_node;
+  NodeKind dk = d >= 0 ? nt_kind(c->nt, d) : NK_NONE;
+  return (dk == NK_ConstantWriteNode || dk == NK_ConstantPathWriteNode) && an_class_presence_is_read(c, k);
+}
+
 /* The order of the classes the program makes, for Class#subclasses
-   (g_cgp.subclass_order): a header's presence flag holds the number of
-   classes made at run time before it ran, above the bit that marks a
-   class made at run time, above the count of headers run before it. So a
-   class made at run time, whose key is its own index there with that bit,
-   comes after every header that ran before it, and before every header
-   that ran after it. sp_subclasses_newest_first sorts a list by that key,
-   newest first; a class with no flag (it is always there) keeps its place
-   by its id, after every class with a flag. */
+   (g_cgp.subclass_order): a class's order slot (sp_class_order_N, beside
+   its presence flag, which stays 0 or 1) holds the number of classes made
+   at run time before it ran, above the bit that marks a class made at run
+   time, above the count of headers run before it. So a class made at run
+   time, whose key is its own index there with that bit, comes after every
+   header that ran before it, and before every header that ran after it.
+   sp_subclasses_newest_first sorts a list by that key, newest first; a
+   class with no flag (it is always there) keeps its place by its id, after
+   every class with a flag. */
 static void emit_subclass_order(Compiler *c, Buf *b) {
   int rt = 0;
   for (int k = 0; k < c->nclasses && !rt; k++) rt = cplan_rt_site(c, k);
@@ -17230,7 +17238,7 @@ static void emit_subclass_order(Compiler *c, Buf *b) {
   if (rt) buf_puts(b, "  if (sp_rtclass_id_p(id)) return ((long long)(id - SP_RTCLASS_BASE) << 33) | (1LL << 32);\n");
   buf_puts(b, "  switch (id) {\n");
   for (int k = 0; k < c->nclasses; k++)
-    if (an_class_presence_is_read(c, k)) buf_printf(b, "    case %d: return sp_class_present_%d;\n", k, k);
+    if (an_class_presence_is_read(c, k)) buf_printf(b, "    case %d: return sp_class_order_%d;\n", k, k);
   buf_puts(b, "    default: return 0;\n  }\n}\n"
               "static void sp_subclasses_newest_first(sp_PolyArray *a) {\n"
               "  for (sp_int i = 1; i < a->len; i++) {\n"
@@ -17264,7 +17272,7 @@ void emit_subclass_push(Compiler *c, int k, const char *arr, const char *when, B
   int present = an_class_presence_is_read(c, k);
   if (when || present)
     buf_printf(b, " if (%s%s", when ? when : "", when && present ? " && " : "");
-  if (present) buf_printf(b, "sp_class_present_%d", k);
+  if (present) buf_printf(b, "sp_class_%s_%d", class_listed_at_builder(c, k) ? "listed" : "present", k);
   if (when || present) buf_puts(b, ")");
   buf_printf(b, " sp_PolyArray_push(%s, sp_box_class(((sp_Class){%d, NULL})));", arr, k);
 }
@@ -34397,8 +34405,11 @@ static void emit_required_table(Compiler *c, Buf *b, const unsigned char *has) {
 /* The presence flag of each class a read asks (an_class_presence_is_read) */
 static void emit_class_presence_decls(Compiler *c, Buf *b) {
   for (int ci = 0; ci < c->nclasses; ci++)
-    if (an_class_presence_is_read(c, ci))
-      buf_printf(b, "static %s sp_class_present_%d;\n", g_cgp.subclass_order ? "long long" : "int", ci);
+    if (an_class_presence_is_read(c, ci)) {
+      buf_printf(b, "static int sp_class_present_%d;\n", ci);
+      if (class_listed_at_builder(c, ci)) buf_printf(b, "static int sp_class_listed_%d;\n", ci);
+      if (g_cgp.subclass_order) buf_printf(b, "static long long sp_class_order_%d;\n", ci);
+    }
   if (g_cgp.subclass_order) emit_subclass_order(c, b);
 }
 static void emit_file_top_decls(Compiler *c, Buf *b) {

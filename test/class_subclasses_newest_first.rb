@@ -33,3 +33,16 @@ k = ARGV.size > 9 ? S1 : Base
 p k.subclasses.map(&:name)
 v = [Base, 1, "s"][ARGV.size]
 p v.subclasses.map(&:name)
+
+# a presence flag read as a boolean stays true or false
+class Pres; end
+class PA < Pres; end
+class PB < Pres; end
+p Object.const_defined?(:PB) == true
+p (Object.const_defined?(:PA) & true), (Object.const_defined?(:PB) ^ true)
+p Pres.subclasses
+
+# a Class.new block sees its own class in the list, and a class the block makes is newer
+class Bld; end
+BK = Class.new(Bld) { p Bld.subclasses.size; BL = Class.new(Bld) }
+p Bld.subclasses

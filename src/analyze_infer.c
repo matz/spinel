@@ -5277,17 +5277,7 @@ static int time_may_be(const NodeTable *nt, int n) {
 static int time_program_node(const NodeTable *nt, int n) {
   if (nt_int(nt, n, "node_bi", 0)) return 0;
   int fid = (int)nt_int(nt, n, "node_file", -1);
-  if (nt_file_tier(nt, fid) != SP_LIB_NONE) return 0;
-  const char *path = nt_file_path(nt, fid), *cut = path ? strstr(path, "packages/") : NULL;
-  if (!cut) return 1;
-  const char *end = strchr(cut + 9, '/');
-  if (!end) return 1;
-  /* (the package file is named from the root, what it require_relatives may not be) */
-  for (int p = 0; nt_file_path(nt, p); p++) {
-    const char *in = strstr(nt_file_path(nt, p), "packages/");
-    if (in && nt_file_tier(nt, p) == SP_LIB_PACKAGE && strncmp(in, cut, (size_t)(end - cut + 1)) == 0) return 0;
-  }
-  return 1;
+  return nt_file_tier(nt, fid) == SP_LIB_NONE && !an_file_in_package(nt, fid);
 }
 /* Can the receiver of an `at` or `new` be Time or Range? Any but a constant that names another class: a
    local, a parameter or an alias the compiler does not follow may hold either. */

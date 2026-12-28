@@ -7,6 +7,7 @@
 #include "value_origin.h"
 #include <errno.h>
 #include <limits.h>
+#include <unistd.h>   /* getcwd: an_file_in_package */
 
 /* The per-compile StopIteration facts (loop_may_stop). */
 typedef struct {
@@ -10504,6 +10505,28 @@ int an_send_computes_name(Compiler *c, int id, int arg) {
   int r = an_send_name_is_computed(c, arg);
   c->send_slices_read = held;
   return r;
+}
+
+/* Is file `fid` a bundled package's: one a require found among them, or one beside or below it that the package
+   require_relatives? The parser names the first by its whole path, and the second from the current directory where the
+   entry file is given relative to it (sp_shown_path): the answer is the same however the entry is named. */
+int an_file_in_package(const NodeTable *nt, int fid) {
+  int tier = nt_file_tier(nt, fid);
+  if (tier != SP_LIB_NONE) return tier == SP_LIB_PACKAGE;
+  const char *path = nt_file_path(nt, fid), *in;
+  char cwd[1024];
+  size_t cl = path && path[0] != '/' && getcwd(cwd, sizeof cwd) ? strlen(cwd) : 0;
+  for (int p = 0; path && (in = nt_file_path(nt, p)); p++) {
+    if (nt_file_tier(nt, p) != SP_LIB_PACKAGE) continue;
+    /* (the last "packages/" that names the package's own directory: the root above may have one of the name) */
+    const char *cut = NULL;
+    for (const char *q = in; (q = strstr(q, "packages/")); q += 9) cut = q;
+    const char *end = cut ? strchr(cut + 9, '/') : NULL;
+    if (!end) continue;
+    if (cl && strncmp(in, cwd, cl) == 0 && in[cl] == '/' && in + cl < end) in += cl + 1;
+    if (strncmp(path, in, (size_t)(end - in + 1)) == 0) return 1;
+  }
+  return 0;
 }
 
 int an_indexed_each_source(const NodeTable *nt, int recv) {

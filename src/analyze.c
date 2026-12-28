@@ -63681,19 +63681,7 @@ static void an_unpark(Compiler *c, int s) {
    package require_relatives? Only those are parked: a program that loads none is analyzed as it was, and what the
    methods of the program, of a `-I` root and of the builtins/ prelude refuse or warn of stays. */
 static int an_reach_package_def(const NodeTable *nt, int d) {
-  if (nt_int(nt, d, "node_bi", 0)) return 0;
-  int fid = (int)nt_int(nt, d, "node_file", -1), tier = nt_file_tier(nt, fid);
-  if (tier != SP_LIB_NONE) return tier == SP_LIB_PACKAGE;
-  const char *path = nt_file_path(nt, fid), *in;
-  for (int p = 0; path && (in = nt_file_path(nt, p)); p++) {
-    if (nt_file_tier(nt, p) != SP_LIB_PACKAGE) continue;
-    /* (the last "packages/" that names the package's own directory: the root above may have one of the name) */
-    const char *cut = NULL;
-    for (const char *q = in; (q = strstr(q, "packages/")); q += 9) cut = q;
-    const char *end = cut ? strchr(cut + 9, '/') : NULL;
-    if (end && strncmp(path, in, (size_t)(end - in + 1)) == 0) return 1;
-  }
-  return 0;
+  return !nt_int(nt, d, "node_bi", 0) && an_file_in_package(nt, (int)nt_int(nt, d, "node_file", -1));
 }
 /* Park the body of each method compute_reachable has not reached: ahead of the rounds */
 void an_reach_park(Compiler *c) {

@@ -6559,7 +6559,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
       if (!builtin_owner_named(bn)) bn = NULL;
     }
     TyKind rt = repr_as_ty(c, recv);
-    if (!bn && cm > 0 && nt_is_const_ref_kind(rk) && rt == TY_CLASS) {
+    /* (and self in a class method, `const_get(name)` with no receiver: the class it runs on) */
+    if (!bn && cm > 0 && (nt_is_const_ref_kind(rk) || rk == NK_SelfNode) && rt == TY_CLASS) {
       kv = ++g_tmp;
       buf_printf(b, "sp_Class _k%d = ", kv);
       emit_expr(c, recv, b);

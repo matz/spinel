@@ -7627,6 +7627,16 @@ static int cg_builtin_name_written(Compiler *c, int n0, const char *wn) {
    A value no such class covers raises NameError, which is what the builtin
    Module#const_missing does; that method is not one a program can call by
    itself here (`Integer.const_missing(:X)` is NoMethodError). */
+/* Class k into ks, which holds *nk classes, the deepest first; 0 when it is there or the list is full */
+static int cm_class_add(const Compiler *c, int k, int *ks, int *dp, int *nk) {
+  for (int j = 0; j < *nk; j++) if (ks[j] == k) return 0;
+  if (*nk >= 16) return 0;
+  int d = 0, at = (*nk)++;
+  for (int p = c->classes[k].parent; p >= 0 && p < c->nclasses && d < 64; p = c->classes[p].parent) d++;
+  while (at > 0 && dp[at - 1] < d) { ks[at] = ks[at - 1]; dp[at] = dp[at - 1]; at--; }
+  ks[at] = k; dp[at] = d;
+  return 1;
+}
 int desugar_value_const_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ks[16], dp[16], nk = 0;
@@ -7635,16 +7645,18 @@ int desugar_value_const_missing(Compiler *c) {
     if (!sc->is_cmethod || sc->class_id < 0 || sc->class_id >= c->nclasses || !sc->name || !sp_streq(sc->name, "const_missing") ||
         !class_ruby_name(c, sc->class_id))
       continue;
-    int dup = 0;
-    for (int j = 0; j < nk; j++) dup |= ks[j] == sc->class_id;
-    if (dup) continue;
-    int d = 0;
-    for (int p = c->classes[sc->class_id].parent; p >= 0 && p < c->nclasses && d < 64; p = c->classes[p].parent) d++;
-    /* (deepest first) */
-    int at = nk++;
-    while (at > 0 && dp[at - 1] < d) { ks[at] = ks[at - 1]; dp[at] = dp[at - 1]; at--; }
-    ks[at] = sc->class_id; dp[at] = d;
+    cm_class_add(c, sc->class_id, ks, dp, &nk);
   }
+  /* (and each class below one of them, whose hook runs with that class as self, while they fit) */
+  int below[16], nb = 0, fit = 1;
+  for (int k = 0; k < c->nclasses && nk > 0 && fit; k++) {
+    int under = 0;
+    for (int j = 0; j < nk && !under; j++) under = ks[j] != k && is_descendant(c, k, ks[j]);
+    if (!under || !class_ruby_name(c, k) || c->classes[k].is_singleton_of || c->classes[k].unreferenced) continue;
+    if (nk + nb >= 16) fit = 0;
+    else below[nb++] = k;
+  }
+  for (int j = 0; j < nb && fit; j++) cm_class_add(c, below[j], ks, dp, &nk);
   if (nk == 0) return 0;
   int n0 = nt->count, changed = 0;
   for (int id = 0; id < n0; id++) {

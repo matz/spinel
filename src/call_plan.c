@@ -19676,11 +19676,17 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls)
   /* (a class side's on self or bare in a class method too, as its readers ask it: cells_reader_class) */
   int rc = sym && mi >= 0 && sg && capture_cells_shape(c->nt, id) ? cells_reader_class(c, id) : -2;
   if (ci < 0 && rc >= 0) ci = rc;
-  if (rc > -2 && elab_method_body_word(c, sym, 1) && (rc < 0 || elab_method_vis_at(c, rc, sym, 1, elab_point_of(c, id)) < 0)) {
+  /* (a word a class body runs under a condition, too: asked of the cells where they tell it, and the method kept
+     where they do not, where one a method body's word sets is refused, CP_CLOSED_UNTOLD) */
+  int body = rc > -2 && elab_method_body_word(c, sym, 1), word = rc >= 0 && mi >= 0 && elab_method_vis_gated(c, sym);
+  if ((body || word) && (rc < 0 || elab_method_vis_at(c, rc, sym, 1, elab_point_of(c, id)) < 0)) {
     CplanCells cs;
-    *cls = (short)rc;
-    return rc >= 0 && cplan_cmethod_presence(c, id, rc, sym, 7, 0, &cs) && cplan_cells_testable(c, &cs) &&
-           !cplan_class_builtin_has(c, rc, sym) && cplan_capture_names(c, id, rc, 1, sym, 0) == CP_ABSENT_SG ? CP_CLOSED_RUN : CP_CLOSED_UNTOLD;
+    int told = rc >= 0 && cplan_cmethod_presence(c, id, rc, sym, 7, 0, &cs) && cplan_cells_testable(c, &cs) &&
+               !cplan_class_builtin_has(c, rc, sym) && cplan_capture_names(c, id, rc, 1, sym, 0) == CP_ABSENT_SG;
+    if (told || body) {
+      *cls = (short)rc;
+      return told ? CP_CLOSED_RUN : CP_CLOSED_UNTOLD;
+    }
   }
   int may_nil = 0;
   if (sym && ci < 0 && !sg) ci = capture_inst_recv_class(c, id, &may_nil);
@@ -37719,7 +37725,7 @@ static int ver_cells_reader(Compiler *c, int id, int written, const char **qm, i
   int pc = cap ? cells_reader_class(c, id) : is_respond_to_name(nm) ? cplan_presence_class(c, id) : -1;
   if (mask) *mask = pc >= 0 && !cap ? respond_to_vis_mask(c->nt, id) : 0;
   *qm = pc >= 0 && (!written || scope_written(c, comp_scope_of(c, id))) ? method_sym_arg(c, id) : NULL;
-  if (*qm && cap && !elab_method_body_word(c, *qm, 1)) *qm = NULL;
+  if (*qm && cap && !elab_method_body_word(c, *qm, 1) && !elab_method_vis_gated(c, *qm)) *qm = NULL;
   return *qm ? pc : -1;
 }
 /* (...and a respond_to? of a name only the run knows reads, of each class whose class object it may ask, the cells

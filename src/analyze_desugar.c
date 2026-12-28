@@ -55650,6 +55650,88 @@ static int stmt_undefines(const NodeTable *nt, int st, const char *cls, const ch
   }
   return 0;
 }
+/* Does class k's first body undefine nm, as a statement of its own: no instance of the class is made ahead of it */
+static int class_undefines_from_start(Compiler *c, int k, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int d = c->classes[k].def_node, n = 0;
+  int body = d >= 0 && nt_kind(nt, d) == NK_ClassNode ? nt_ref(nt, d, "body") : -1;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (stmt_undefines(nt, st[i], c->classes[k].name, nm)) return 1;
+  return 0;
+}
+/* A method of class T calls, on self, a builtin's method that a class below T undefines (`class T < Array; def g =
+   sort; end; class S < T; undef_method :sort; end`): self is typed T there, whose method answered an S as well, where
+   CRuby finds none. The call becomes
+     self.instance_of?(S) || ... ? raise(NoMethodError...) : sort
+   over the classes below that have no method of the name. Not for a class whose undef runs later than its first body,
+   which has the method until then, nor for one with a method_missing or a prepend. A method the program defines in T dispatches on
+   self's class already. */
+void split_self_calls_undefined_below(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), si = c->nscope[id], nd = 0, nk = 0, ks[16];
+    if (!nm || !elab_name_has_undef(c, nm) || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || si < 0 || cplan_builtin_call(c, id)) continue;
+    Scope *s = &c->scopes[si];
+    int cid = s->class_id;
+    if (!s->name || s->is_cmethod || cid < 0 || comp_class_is_module(c, &c->classes[cid]) || is_kind_query(nm) || is_class_query(nm)) continue;
+    if (call_answers(c, id, cid, nm, 0, NULL) || cplan_undefined(c, cid, 0, nm) || !comp_chain_builtin_answers(c, cid, nm) ||
+        self_rebound_at(c, id)) continue;
+    const int *ds = comp_descendants(c, cid, &nd);
+    for (int i = 0; i < nd && nk < 16; i++) {
+      int k = ds[i], from = 0;
+      if (k == cid || !cplan_undefined(c, k, 0, nm) || call_answers(c, id, k, nm, 0, NULL) || call_answers(c, id, k, "method_missing", 0, NULL)) continue;
+      int front = 0;   /* (a module prepended there may give the name back) */
+      for (int p = k; p >= 0 && p != cid; p = c->classes[p].parent) {
+        ClassInfo *ci = &c->classes[p];
+        front |= ci->nprepended_mods > 0 || ci->cmp_prepended || ci->enum_prepended;
+        if (!from) from = class_undefines_from_start(c, p, nm);
+      }
+      if (from && !front) ks[nk++] = k;
+    }
+    if (nk == 0) continue;
+    /* (the arguments run before the call finds no method: written in both arms, so none that holds a block) */
+    static const NodeKind blk[] = { NK_BlockNode, NK_LambdaNode, NK_DefNode };
+    int an = 0, plain = 1;
+    const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an && plain; i++) plain = !nt_subtree_has_any_kind(nt, av[i], blk, 3);
+    if (!plain) continue;
+    int base = nt->count, vcall = nt_vcall(nt, id), args = nt_new_node(nt, "ArrayNode"), cond = -1;
+    int *ev = sp_xmalloc(sizeof(int) * (size_t)(an > 0 ? an : 1));
+    for (int i = 0; i < an; i++) ev[i] = nt_clone_subtree(nt, nt_call_args(nt, id, &an)[i]);
+    nt_node_set_arr(nt, args, "elements", ev, an);
+    free(ev);
+    for (int i = 0; i < nk; i++) {
+      int kc = sus_class_const(c, ks[i]);
+      if (kc < 0) continue;
+      int isk = fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "instance_of?", kc);
+      nt_mark_builtin_call(nt, isk);
+      if (cond >= 0) {
+        int either = nt_new_node(nt, "OrNode");
+        nt_node_set_ref(nt, either, "left", cond);
+        nt_node_set_ref(nt, either, "right", isk);
+        isk = either;
+      }
+      cond = isk;
+    }
+    if (cond < 0) continue;
+    char head[256];
+    snprintf(head, sizeof head, "%s '%s' for an instance of ", vcall ? "undefined local variable or method" : "undefined method", nm);
+    comp_sym_intern(c, nm);
+    int gone = disp_raise_no_method_self_args(c, nm, head, 1, vcall ? -1 : args, 0, vcall);
+    int call = nt_new_node(nt, "CallNode");
+    fwd_move_call(c, id, call, "IfNode");
+    int then = ast_stmts(nt, &gone, 1), other = ast_stmts(nt, &call, 1), els = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, els, "statements", other);
+    nt_node_set_ref(nt, id, "predicate", cond);
+    nt_node_set_ref(nt, id, "statements", then);
+    nt_node_set_ref(nt, id, "subsequent", els);
+    comp_grow_node_arrays(c);
+    comp_stamp_nodes_from(c, base, id);
+  }
+}
 /* May the module that `arg` of an include names define ==, in a body of its
    own or by a module it includes? One that is no constant, or a constant the
    program assigns (`N = M`), may. */

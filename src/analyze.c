@@ -56767,7 +56767,7 @@ static void rewrite_array_subclass_self_call(Compiler *c, int id) {
 
 /* Is id inside a block an instance_exec (or the like) runs with a self of
    its own, within the def that holds it? */
-static int self_rebound_at(Compiler *c, int id) {
+int self_rebound_at(Compiler *c, int id) {
   static const char *const rebinders[] = { "instance_eval", "instance_exec", "class_eval", "class_exec",
     "module_eval", "module_exec", "define_singleton_method", NULL };
   const NodeTable *nt = c->nt;
@@ -62153,6 +62153,7 @@ static void an_phase_class_structure(Compiler *c) {
   AN_STEP_V("rewrite_builtin_alias_self_calls", rewrite_builtin_alias_self_calls(c, 1));
   /* super into Array, X.new / X[], implicit self, in the class's methods and
      the copies its modules put in (#7449) */
+  AN_STEP_V("split_self_calls_undefined_below", split_self_calls_undefined_below(c));   /* sort on self, which a class below undefines */
   AN_STEP_V("rewrite_array_subclass_calls", rewrite_array_subclass_calls(c));
   AN_STEP_V("lower_builtin_supers", lower_builtin_supers(c));   /* super with no program method -> the builtin's call on self */
   AN_STEP_V("lower_zsuper_assigned_rest", lower_zsuper_assigned_rest(c));   /* a bare super after the rest was assigned passes its current value */

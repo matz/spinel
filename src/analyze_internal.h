@@ -2363,4 +2363,6 @@ int me_runs_after(Compiler *c, int a, int at, int *once);
 int me_body_defines(Compiler *c, const char *leaf, const char *m, int skip, int at);
 int me_body_defines_only_after(Compiler *c, const char *leaf, const char *m, int skip, int at);
 int cev_literal(const NodeTable *nt, int r);
+int self_rebound_at(Compiler *c, int id);   /* analyze.c */
+void split_self_calls_undefined_below(Compiler *c);   /* analyze_desugar.c */
 #endif

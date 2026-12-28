@@ -849,6 +849,7 @@ int elab_method_restricted(Compiler *c, int cls, const char *name);
 int elab_recv_may_be_class(Compiler *c, int id);
 /* ...the i-th name the record holds versions of, in no order; NULL past the last */
 const char *elab_version_name(Compiler *c, int i);
+int elab_version_on_main(Compiler *c, int i);   /* ...does main hold a history of the i-th name, a top-level def's or a `def self.m`'s? */
 /* ...the classes holding a history of `name` on side sg (1: the class side) with a version, out[0..cap), by the
    record's list of the name's histories: their count, which may pass cap; -1 with no record, or on the class
    side where a module is mixed onto a singleton (elab_history_classes_own lists the histories there too) */
@@ -1604,6 +1605,7 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
 int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
 int elab_class_mixin_repeats(Compiler *c, int cls, int i);   /* does mixin i of elab_class_mixins(c, cls) change nothing, its module among the ancestors already: ELAB_YES / NO / UNKNOWN */
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
+int elab_method_versioned(Compiler *c, const char *name);   /* is name one of several versions (elab_method_replaced, elab_method_versions), late, gated by a visibility word, or a conditional accessor's? */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
 int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2), one a guarded undef may skip, or one a call may meet before its first version runs (lr_late_make)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
 /* How the record reads the blocks around mixin m's statement that a call on self hands to a method of the

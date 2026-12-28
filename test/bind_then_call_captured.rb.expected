@@ -1,0 +1,11 @@
+8
+[3, 1, nil, :end]
+[3, 5, 9, :end]
+22
+15
+self
+a
+b
+[1, 2]
+1
+bind argument must be an instance of Strict

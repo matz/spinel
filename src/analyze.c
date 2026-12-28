@@ -61119,6 +61119,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_reopened_builtin_constants", desugar_reopened_builtin_constants(c));
   AN_STEP_V("desugar_enum_method_aliases", desugar_enum_method_aliases(c));   /* module Enumerable; alias m2 map; end; a.m2 { } -> a.map { } */
   /* Enumerable.module_eval { defs } -> module Enumerable; defs; end, read as the program's reopening by every pass below */
+  AN_STEP_V("desugar_bind_then_call", desugar_bind_then_call(c));   /* o = instance_method(:m); define_method(:m) { o.bind(self).call } -> { o.bind_call(self) } */
   AN_STEP_V("desugar_called_class_lambda", desugar_called_class_lambda(c));   /* -> { class String ... end }.call -> tap { class String ... end } */
   AN_STEP_V("desugar_superclass_races", desugar_superclass_races(c));   /* f = -> { class F < A; end }; f.call; class F < B; end -> TypeError there */
   AN_STEP_V("desugar_local_class_eval_recv", desugar_local_class_eval_recv(c));   /* t = [1, self][1]; t.module_eval { alias a b } -> self.module_eval { alias a b } */

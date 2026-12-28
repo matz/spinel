@@ -11822,6 +11822,67 @@ static void cvb_as_tap(NodeTable *nt, int st, int lam, int blk) {
   nt_node_set_ref(nt, st, "receiver", -1);
   nt_node_set_ref(nt, st, "block", blk);
 }
+/* Is each write of a local `nm` in the program the lookup of an UnboundMethod (`orig = instance_method(:m)`,
+   `K.instance_method(:m)`, `m.unbind`), and is there one? */
+static int btc_holds_unbound(const NodeTable *nt, const char *nm) {
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (!sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+    const char *vn = v >= 0 && nt_kind(nt, v) == NK_CallNode && !nt_safe_nav(nt, v) ? nt_str(nt, v, "name") : NULL;
+    if (!vn || !(sp_streq(vn, "instance_method") || sp_streq(vn, "public_instance_method") || sp_streq(vn, "unbind"))) return 0;
+    any = 1;
+  }
+  return any;
+}
+/* Has the local `r` reads been written by the time it is read: is an earlier statement ahead of the read, in the
+   scope the read finds the local in, a write of it? One written under a condition may be nil, whose NoMethodError
+   names `bind`. */
+static int btc_written_ahead(const NodeTable *nt, const int *par, int r) {
+  const char *nm = nt_str(nt, r, "name");
+  int out = (int)nt_int(nt, r, "depth", 0);
+  for (int n = r, p = par[n]; p >= 0; n = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode) { if (--out < 0) return 0; continue; }
+    if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+    if (out || k != NK_StatementsNode) continue;
+    int bn = 0;
+    const int *b = nt_arr(nt, p, "body", &bn);
+    for (int i = 0; i < bn && b[i] != n; i++)
+      if (nt_kind(nt, b[i]) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, b[i], "name"), nm)) return 1;
+  }
+  return 0;
+}
+/* `orig.bind(o).call(x)` in a block that captures `orig` -> `orig.bind_call(o, x)`, which makes no Method: a held
+   UnboundMethod is bound to one only where its method is known (emit_bind_held). */
+int desugar_bind_then_call(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || !is_call_alias(nt_str(nt, id, "name"))) continue;
+    int b = nt_ref(nt, id, "receiver");
+    if (b < 0 || nt_kind(nt, b) != NK_CallNode || nt_safe_nav(nt, b) || !sp_streq(nt_str(nt, b, "name"), "bind") ||
+        nt_ref(nt, b, "block") >= 0) continue;
+    int r = nt_ref(nt, b, "receiver"), bn = 0, an = 0;
+    const int *ba = nt_call_args(nt, b, &bn);
+    if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || nt_int(nt, r, "depth", 0) < 1 || bn != 1 ||
+        nt_kind(nt, ba[0]) == NK_SplatNode || nt_kind(nt, ba[0]) == NK_KeywordHashNode) continue;
+    if (an_user_defines_method(c, "bind") || an_user_defines_method(c, "bind_call")) return changed;
+    if (!btc_holds_unbound(nt, nt_str(nt, r, "name")) || !btc_written_ahead(nt, nt_parents(nt), r)) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    int *args = sp_xmalloc(sizeof *args * (size_t)(an + 1));
+    args[0] = ba[0];
+    for (int i = 0; i < an; i++) args[i + 1] = av[i];
+    int al = ast_args(nt, args, an + 1);
+    free(args);
+    nt_node_set_str(nt, id, "name", "bind_call");
+    nt_node_set_ref(nt, id, "receiver", r);
+    nt_node_set_ref(nt, id, "arguments", al);
+    nt_node_reset(nt, b, "NilNode");
+    changed = 1;
+  }
+  return changed;
+}
 /* A statement `-> { class String ... end }.call` (or `proc { }.call`, `lambda { }.call`) of the top level or of a
    class or module body, whose parameterless literal holds class and module definitions alone: the lambda runs at
    once, so it is `tap { class String ... end }` (a block shares the frame around it, where a class reopened in it is

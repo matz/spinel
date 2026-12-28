@@ -6588,11 +6588,84 @@ static int data_new_defined_on_the_fly(const NodeTable *nt) {
   return found;
 }
 
+/* `D.new(x: v0, y: v1)`: the first n of the values as the keywords the members of dcls name */
+static int data_member_keywords(NodeTable *nt, const ClassInfo *dcls, const int *vals, int n) {
+  int *els = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  int kwh = nt_new_node(nt, "KeywordHashNode");
+  for (int a = 0; a < n; a++) {
+    int sy = ast_sym(nt, dcls->ivars[a] + 1);
+    int as = nt_new_node(nt, "AssocNode");
+    nt_node_set_ref(nt, as, "key", sy);
+    nt_node_set_ref(nt, as, "value", vals[a]);
+    els[a] = as;
+  }
+  nt_node_set_arr(nt, kwh, "elements", els, n);
+  free(els);
+  return kwh;
+}
+/* May the receiver of a `new` be written once more in each arm of data_new_by_count: a name, self or self's class? */
+static int data_new_recv_repeats(const NodeTable *nt, int recv) {
+  if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv))) return 1;
+  if (nt_kind(nt, recv) == NK_CallNode) {
+    int r = nt_ref(nt, recv, "receiver");
+    return sp_streq(nt_str(nt, recv, "name"), "class") && r >= 0 && nt_kind(nt, r) == NK_SelfNode;
+  }
+  return nt_kind(nt, recv) == NK_SelfNode || nt_kind(nt, recv) == NK_LocalVariableReadNode;
+}
+/* `D.new(a, *b)`, whose count only the run time tells: the values are gathered once, and the count picks the call
+     (t = [a, *b]; if t.size == 1 then D.new(x: t[0]) elsif t.size == 2 then D.new(x: t[0], y: t[1])
+                   else raise ArgumentError, "wrong number of arguments (given N, expected 0..2)" end)
+   No arm is made for fewer values than the call writes out. */
+static void data_new_by_count(Compiler *c, int id, const ClassInfo *dcls) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int args = nt_ref(nt, id, "arguments"), an = 0, given = 0, n = dcls->nmembers;
+  const int *av = nt_arr(nt, args, "arguments", &an);
+  for (int a = 0; a < an; a++) given += nt_kind(nt, av[a]) != NK_SplatNode;
+  char tn[128], takes[32];
+  snprintf(tn, sizeof tn, "__dnew_%s", comp_node_tag(c, id));
+  snprintf(takes, sizeof takes, n ? "0..%d" : "%d", n);
+  int first = nt->count, sc = id < c->node_cap ? c->nscope[id] : 0;
+  int hold = ast_lvar_write(nt, tn, ast_array(nt, av, an));
+  nt_node_set_ref(nt, id, "arguments", -1);
+  int size = ast_call(nt, ast_lvar_read(nt, tn), "size", -1);
+  nt_mark_builtin_call(nt, size);
+  int pick = disp_raise_arity_text(c, size, takes);
+  int *vals = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  for (int k = n; k >= given; k--) {
+    for (int a = 0; a < k; a++) {
+      int at = ast_int(nt, a);
+      vals[a] = ast_call_args(nt, ast_lvar_read(nt, tn), "[]", &at, 1);
+      nt_mark_builtin_call(nt, vals[a]);
+    }
+    int make = nt_clone_subtree(nt, id);
+    if (k) {
+      int kwh = data_member_keywords(nt, dcls, vals, k);
+      nt_node_set_ref(nt, make, "arguments", ast_args(nt, &kwh, 1));
+    }
+    int count = ast_int(nt, k);
+    size = ast_call(nt, ast_lvar_read(nt, tn), "size", -1);
+    nt_mark_builtin_call(nt, size);
+    int is = ast_call_args(nt, size, "==", &count, 1), iff = nt_new_node(nt, "IfNode"), els = nt_new_node(nt, "ElseNode");
+    nt_mark_builtin_call(nt, is);
+    nt_node_set_ref(nt, iff, "predicate", is);
+    nt_node_set_ref(nt, iff, "statements", ast_stmts(nt, &make, 1));
+    nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &pick, 1));
+    nt_node_set_ref(nt, iff, "subsequent", els);
+    pick = iff;
+  }
+  free(vals);
+  int body[2] = { hold, pick }, run = ast_stmts(nt, body, 2);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", run);
+  comp_stamp_new_scope(c, first, sc);
+  if (sc >= 0 && sc < c->nscopes) scope_local_intern(&c->scopes[sc], tn);
+}
+
 /* The calls are all asked about before one is rewritten: a query after a rewrite reads the tree again */
 void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent) {
   NodeTable *nt = (NodeTable *)c->nt;
   MtabMark mt_pass = mtab_mark(c);
-  struct { int id, dc; } *take = sp_xmalloc(sizeof *take * (size_t)(n > 0 ? n : 1));
+  struct { int id, dc, splat; } *take = sp_xmalloc(sizeof *take * (size_t)(n > 0 ? n : 1));
   int ntake = 0, ways = -1;
   for (int i = 0; i < n; i++) {
     int id = ids[i];
@@ -6609,8 +6682,10 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
     int args = nt_ref(nt, id, "arguments");
     int an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    if (an == 0 || an > c->classes[dc].nmembers) continue;
-    if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
+    int splat = nt_argv_has(nt, av, an, NT_ARG_SPLAT);
+    if (an == 0 || (!splat && an > c->classes[dc].nmembers)) continue;
+    if (nt_argv_has(nt, av, an, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
+    if (splat && (nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || !data_new_recv_repeats(nt, recv))) continue;
     mtab_push_in(c, id);
     /* (a send keeps main's arguments where the class gets a `new` of its own anywhere: what runs ahead of that
        definition is chosen as the program runs, and the keywords named here would reach the program's `new`) */
@@ -6620,6 +6695,7 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
        member keywords. A program's new or [] receives the original call. */
     if (cplan_user_new(c, id, ci) >= 0 || cplan_hook_target(c, id, ci, "initialize", NULL) < 0) continue;
     take[ntake].id = id;
+    take[ntake].splat = splat;
     take[ntake++].dc = dc;
   }
   mtab_pop(c, mt_pass);
@@ -6627,20 +6703,10 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
     int id = take[t].id, args = nt_ref(nt, id, "arguments"), an = 0;
     const int *av = nt_arr(nt, args, "arguments", &an);
     ClassInfo *dcls = &c->classes[take[t].dc];
-    int *els = malloc(sizeof(int) * (size_t)an);
-    if (!els) continue;
+    if (take[t].splat) { data_new_by_count(c, id, dcls); continue; }
     int first = nt->count;
-    int kwh = nt_new_node(nt, "KeywordHashNode");
-    for (int a = 0; a < an; a++) {
-      int sy = ast_sym(nt, dcls->ivars[a] + 1);
-      int as = nt_new_node(nt, "AssocNode");
-      nt_node_set_ref(nt, as, "key", sy);
-      nt_node_set_ref(nt, as, "value", av[a]);
-      els[a] = as;
-    }
-    nt_node_set_arr(nt, kwh, "elements", els, an);
+    int kwh = data_member_keywords(nt, dcls, av, an);
     nt_node_set_arr(nt, args, "arguments", &kwh, 1);
-    free(els);
     int sc = id < c->node_cap ? c->nscope[id] : 0;
     comp_stamp_new_scope(c, first, sc);
   }

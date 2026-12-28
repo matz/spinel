@@ -10139,7 +10139,7 @@ static int build_minmax_neg_check(NodeTable *nt, const char *kn, int rhold, cons
   return minmax_if(nt, judged, nraise, -1);
 }
 
-/* May the program give a class `nm`, or take it away, by a name it hands a call (`define_method(:min)`,
+/* May the program give a class a method `nm`, or take it away, by a name it hands a call (`define_method(:min)`,
    `def_delegators :@a, :min`, `undef_method :min`) or by an alias or an undef? Any call given the name counts, but
    not a `&:min`. */
 static int minmax_name_handed(const NodeTable *nt, const char *nm) {
@@ -56679,6 +56679,26 @@ static void lower_zsuper_assigned_rest(Compiler *c) {
   free(par0);
 }
 
+/* Does the program write an undef of `nm`, in any class, module or singleton class (`undef zip`, `undef_method :zip`,
+   `S.send(:undef_method, :zip)`)? */
+static int name_undef_written(const NodeTable *nt, const char *nm) {
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    const int *ns = nt_arr(nt, u, "names", &n);
+    for (int i = 0; i < n; i++) if (lit_name_is(nt, ns[i], nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    const int *av = nt_call_args(nt, call, &n);
+    int undef = nt_str_is(nt, call, "name", "undef_method"), named = 0;
+    for (int i = 0; i < n; i++) {
+      undef |= lit_name_is(nt, av[i], "undef_method");
+      named |= lit_name_is(nt, av[i], nm);
+    }
+    if (undef && named) return 1;
+  }
+  return 0;
+}
+
 /* A receiverless call in an Array subclass's instance method of a name its
    class chain does not define but Array does (`size`, `each { }`, `first`):
    Array's method on self, spelled with self as the receiver, as
@@ -56694,13 +56714,13 @@ static void rewrite_array_subclass_self_call(Compiler *c, int id) {
   int ro = comp_arysub_reopen(c, k);
   if ((call_target(c, id, k, nm, 0, &ml) >= 0 && (ro < 0 || ml.def_class != ro)) || ml.kind == ML_ATTR) return;
   if (!comp_arysub_builtin_name(c, id, k, nm)) {
-    /* (one Hash takes from Enumerable, `zip(x)`, where no undef in the class takes it away. One with a splat keeps
-       the path that lays the splat out) */
+    /* (one Hash takes from Enumerable, `zip(x)`, where the program undefines no method of the name: a class below may
+       have, and the builtin would still answer there. One with a splat keeps the path that lays the splat out) */
     const char *how = NULL;
     int an = 0;
     const int *av = nt_call_args(c->nt, id, &an);
     if (!comp_ary_is_hash(c, k) || core_method_vis("Hash", nm, 1, &how) != 1 || !how || !sp_streq(how, "Enumerable") ||
-        cplan_undefined(c, k, 0, nm)) return;
+        elab_name_has_undef(c, nm) || name_undef_written(c->nt, nm)) return;
     for (int i = 0; i < an; i++) if (nt_kind(c->nt, av[i]) == NK_SplatNode) return;
   }
   int self = arysub_node(c, "SelfNode", id);

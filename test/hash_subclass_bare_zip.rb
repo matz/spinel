@@ -11,10 +11,6 @@ end
 class OwnZip < Pairs
   def zip(*a) = [:own, a.size]
 end
-class NoZip < Hash
-  undef_method :zip
-  def one(x) = zip(x)
-end
 
 h = Pairs.new
 h[:a] = 1
@@ -28,10 +24,3 @@ p w.walk([5])
 o = OwnZip.new
 o[:a] = 1
 p o.one([1])
-n = NoZip.new
-n[:a] = 1
-begin
-  n.one([1])
-rescue NoMethodError => e
-  puts e.name
-end

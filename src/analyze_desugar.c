@@ -58670,8 +58670,10 @@ static int cn_macro_stmt_moves(const NodeTable *nt, int node, char *const *param
   if (k == NK_ReturnNode || k == NK_YieldNode) return 0;
   if (k == NK_DefNode) return 1;
   if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && moved) return 0;
-  if (k == NK_CallNode && nm && nt_ref(nt, node, "receiver") < 0)
-    for (size_t i = 0; i < sizeof frame / sizeof *frame; i++) if (sp_streq(nm, frame[i])) return 0;
+  /* (on any receiver, `self.binding`, `Kernel.eval`, or a name a send is given) */
+  const char *fn = k == NK_CallNode ? nm : k == NK_SymbolNode ? nt_str(nt, node, "value") : k == NK_StringNode ? nt_str(nt, node, "content") : NULL;
+  if (fn)
+    for (size_t i = 0; i < sizeof frame / sizeof *frame; i++) if (sp_streq(fn, frame[i])) return 0;
   if (nm && k != NK_CallNode && k != NK_LocalVariableReadNode && nt_is_lvar_kind(k))
     for (int i = 0; i < np; i++) if (sp_streq(nm, params[i])) return 0;
   int ch;
@@ -58714,7 +58716,8 @@ static const char *cn_top_name(const NodeTable *nt, const int *parent, int cls) 
   return nt_str(nt, path, "name");
 }
 /* Does a call on self in the body of class cls, at `call`, reach the def d: a class method of cls or of a superclass, or
-   a method of a module one of them extended before the call? *moved: d stands in another class or module. */
+   a method of a module one of them extended before the call? *moved: d stands in another class or module, or in a
+   `class << self`, which has constants of its own. */
 static int cn_macro_reaches(const NodeTable *nt, const int *parent, const int *order, int cls, int call, int d, int *moved) {
   int recv = nt_ref(nt, d, "receiver"), own = cn_body_owner(nt, parent, d), sclass = 0;
   if (own < 0 || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return 0;
@@ -58728,7 +58731,7 @@ static int cn_macro_reaches(const NodeTable *nt, const int *parent, const int *o
   if (!on || !cn) return 0;
   int by_extend = recv < 0 && !sclass;
   if (by_extend ? nt_kind(nt, own) != NK_ModuleNode : nt_kind(nt, own) != NK_ClassNode) return 0;
-  *moved = own != cls;
+  *moved = sclass || own != cls;
   for (int hops = 0; cn && hops < 64; hops++) {
     if (!by_extend && sp_streq(cn, on)) return 1;
     const char *sup = NULL;
@@ -58793,6 +58796,11 @@ static int cn_expand_module_macros(Compiler *c) {
   int n0 = nt->count, changed = 0, serial = 0, any = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) any |= cn_module_macro_stmt(nt, d) >= 0;
   if (!any) return 0;
+  /* (numbered above any local of the program's so named) */
+  for (int id = 0, k; id < n0; id++) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sscanf(nm, "__module_macro_%d", &k) == 1 && k >= serial && k < 1000000000) serial = k + 1;
+  }
   int *parent = an_build_parent_index(nt, n0), *order = sp_xcalloc((size_t)n0, sizeof *order), at = 0;
   if (!parent) { free(order); return 0; }
   unsigned char *skip = sp_xcalloc((size_t)n0, 1);

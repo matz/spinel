@@ -6054,6 +6054,20 @@ static int lr_cells_settle(Compiler *c, int cls, int sg, const char *nm, LoadPoi
     if (ev[i].v->kind == LR_REMOVE || ev[i].v->unplaced || ev[i].v->absent) return 0;
   return 1;
 }
+static int lr_ready(Compiler *c, LoadPoint p);
+/* ...does every version of nm the chain of cls holds, each one the load places, run after p at every run? */
+static int lr_versions_after(Compiler *c, int cls, int sg, const char *nm, LoadPoint p) {
+  ElabVersion ev[LR_BODY_VERSIONS];
+  int n = p.region < 0 || !lr_ready(c, p) ? 0 : lr_chain_versions(c, cls, sg, nm, ev, LR_BODY_VERSIONS);
+  /* (Kernel's own defs are hoisted to where a bare call finds them: not all of them are on its chain) */
+  if (n <= 0 || n > LR_BODY_VERSIONS || (cls >= 0 && cls == lr_core(c->lrec, CORE_KERNEL)) || !lr_chain_whole(c, cls, sg, nm, p)) return 0;
+  for (int i = 0; i < n; i++)
+    /* (a dispatcher stands for the defs of the name it was made of, those ahead of p among them) */
+    if (ev[i].v->kind >= LR_UNDEF || ev[i].v->unplaced || ev[i].v->absent || ev[i].v->body || ev[i].v->node < 0 ||
+        nt_int(c->nt, ev[i].v->node, "cond_dispatch", 0) || nt_int(c->nt, ev[i].v->node, "cond_lone_disp", 0) ||
+        elab_cmp(elab_point_of(c, ev[i].v->node), p) != PROG_AFTER) return 0;
+  return 1;
+}
 /* ...whether nm is a method of cls (side sg) where a word runs at p: 1 surely, -1 surely not, 0 not known, LR_HAS_CELL where the
    versions a method's body makes of it may or may not have run and each has the version cell that tells (lr_cells_settle) */
 static int lr_has_state(Compiler *c, int cls, int sg, const char *nm, LoadPoint p, int depth) {
@@ -6089,12 +6103,13 @@ static int lr_has_state(Compiler *c, int cls, int sg, const char *nm, LoadPoint 
   /* (not known to have it: the record cannot say a conditional entry or an include ran, a chain it does not hold to its
      end, a Struct's or Data's member, an entry no point places or a method body's, which run when they run; the reach
      stops there and the names from there on keep the answer they have without the word) */
-  if ((o != ELAB_NO && bs != -1) || !lr_chain_closed(c, cls)) return 0;
-  if (nonbody) return 0;   /* (a def after the word, an undef, a removal, one no point places: the program's own entries answer the name) */
+  int after = nonbody && bs == 2 && lr_versions_after(c, cls, sg, nm, p);   /* (whatever the search says of a def that may not run) */
+  if ((o != ELAB_NO && bs != -1 && !after) || !lr_chain_closed(c, cls)) return 0;
+  if (nonbody && !after) return 0;   /* (an undef, a removal, one no point places: the program's own entries answer the name) */
   if (sg ? cplan_class_builtin_has(c, cls, nm) : builtin_id_has_instance_method(class_builtin_parent(c, cls), nm)) return 1;
   /* (missing for sure where no method of the name is made anywhere, a method body's definer or another class's among them,
      or where every body's version of it first runs after the word) */
-  return bs == -1 || !lr_named(c, nm) ? -1 : 0;
+  return after || bs == -1 || !lr_named(c, nm) ? -1 : 0;
 }
 static int lr_has_at(Compiler *c, int cls, int sg, const char *nm, LoadPoint p, int depth) {
   return lr_has_state(c, cls, sg, nm, p, depth) == 1;

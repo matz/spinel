@@ -16981,7 +16981,9 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
       /* (a def of the name on some class's singleton, or in a class the word's own does not reach, provides nothing here,
          which the record proves) */
       (cm || vcid < 0 || !class_ruby_name(c, vcid) || object_private_method_name(mn) || is_kernel_module_function(mn) ||
-       !cu_name_absent(c, id, class_ruby_name(c, vcid), vcid, mn, 0))) out->ans = PRA_YES;
+       !cu_name_absent(c, id, class_ruby_name(c, vcid), vcid, mn, 0)) &&
+      /* (nor does a def the record proves to run after the word) */
+      !elab_word_elem_missing(c, id, vcid, cm, k)) out->ans = PRA_YES;
   /* (nor a name of a builtin class's reopening or of a class below one, whose own methods no table here lists:
      `class Array; private :first; end`) */
   for (int k = vcid, g = 0; decl && !found && out->ans == PRA_NO && k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)

@@ -2054,6 +2054,8 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         (argc == 0 && boxed_stat_pred(name) >= 0 && !comp_name_answered(c, name, 1))))
     return 0;
   if (poly_io_has_user_candidate(c, id, name, argc)) return 0;
+  /* (an assignment beside an attribute of the name: the writers' switch, which has an IO's arm) */
+  if (pa && pa->op == PIO_TIMEOUT_SET && call_is_setter_assign(nt, id) && attr_writer_named(c, id, -1, name)) return 0;
   int tio2 = ++g_tmp;
   char tio[32]; snprintf(tio, sizeof tio, "_t%d", tio2);
   const BuiltinOp *lop = cplan_builtin_op_row(c, id, TY_IO, name, 0, NULL);

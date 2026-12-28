@@ -1,0 +1,29 @@
+"s"
+2
+3
+9
+1
+"q"
+"a1b"
+9
+3
+9
+1
+5
+7
+4
+9
+5
+[1, 2]
+9
+4
+7
+3
+#<RuntimeError: a>
+one
+no implicit conversion from nil to integer
+one
+two
+no implicit conversion of Symbol into Integer
+one
+FrozenError

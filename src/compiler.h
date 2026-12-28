@@ -2199,6 +2199,7 @@ typedef struct {
   int self_only_hold;
   struct AnRatRewriteCache *an_rat_rw;
   struct AnInferCaches *an_infer;
+  struct AnDesugarCaches *an_desugar;
   /* per node, 1 once warn_unrouted_call has warned of it */
   unsigned char *unrouted_warned;
   int unrouted_warned_n;
@@ -4307,8 +4308,8 @@ void analyze_caches_free(Compiler *c);              /* analyze.c */
 void an_rat_rw_free(Compiler *c);                   /* analyze_infer.c */
 void analyze_infer_caches_free(Compiler *c);        /* analyze_infer.c */
 void analyze_scope_caches_free(Compiler *c);        /* analyze_scope.c */
-void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */
-void analyze_pass_caches_free(Compiler *c);           /* analyze_pass.c */
+void analyze_desugar_caches_free(Compiler *c);      /* analyze_desugar.c */
+void analyze_pass_caches_free(Compiler *c);         /* analyze_pass.c */
 
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);

@@ -56,8 +56,12 @@ NotImplementedError: Unsupported advice: :none
 "advise normal  0"
 "advise normal 0 "
 "advise"
-"advise none 3 0"
+advise none
 "fcntl 2 true"
 "fcntl 1 0"
 "fcntl 2 false"
 "fcntl 1 "
+true
+"advise normal 0 -1"
+true
+true

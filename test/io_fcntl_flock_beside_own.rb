@@ -71,8 +71,7 @@ end
   try { io.advise(:normal, 0, nil) }
   try { io.advise(:willneed, Loud.new, Loud.new).to_s[0, 6] }
   begin
-    p io.advise(:none, 3)
-    io.advise(:none, Loud.new)
+    puts io.advise(:none, Loud.new)[0, 11]
   rescue NotImplementedError => e
     puts "#{e.class}: #{e.message}"
   end
@@ -81,3 +80,18 @@ end
   try { io.fcntl(F_SETFD, false) }
   try { io.fcntl(F_GETFD, nil) }
 end
+
+# the error of the system (macOS has no such call, and there nothing is raised)
+def refused(want, message)
+  yield
+  RUBY_PLATFORM.include?("darwin")
+rescue SystemCallError => e
+  e.class == want && e.message == message
+end
+path = __FILE__
+[[f, 0], [Wrap.new, 1]].each do |io, own|
+  next p(io.advise(:normal, 0, -1)) if own == 1
+  p refused(Errno::EINVAL, "Invalid argument - #{path} (0, -1, normal)") { io.advise(:normal, 0, -1) }
+end
+p refused(Errno::EINVAL, "Invalid argument - #{path} (2, -3, random)") { File.open(path) { |g| g.advise(:random, 2, -3) } }
+p refused(Errno::ESPIPE, "Illegal seek -  (0, 0, normal)") { [r, Wrap.new][0].advise(:normal) }

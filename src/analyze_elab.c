@@ -32895,7 +32895,8 @@ static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d) {
   int an = 0, b = nt_ref(nt, d, "block"), ar = nt_ref(nt, d, "arguments");
   if (ar >= 0) nt_arr(nt, ar, "arguments", &an);
   if (!nm || (strcmp(nm, "proc") && strcmp(nm, "lambda")) || an || b < 0 || nt_kind(nt, b) != NK_BlockNode) return 0;
-  return !an_user_defines_method(c, nm);
+  /* (any def of the name, a module's own `def self.proc` too: self in the hook is the module) */
+  return an_scopes_named_first(c, nm) < 0;
 }
 static int lr_feat_opt_defaults_nil(Compiler *c, const NodeTable *nt, int dn) {
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
@@ -32943,7 +32944,8 @@ static int lr_feat_sbr_walk(const NodeTable *nt, int s, int *seen) {
     for (int i = 0; i < 3; i++) {
       int x = nt_ref(nt, s, cl[i]);
       if (x >= 0 && !*seen && nt_subtree_has_kind(nt, x, NK_ReturnNode)) return 0;
-      if (x >= 0 && lr_node_has_super(nt, x)) *seen = 1;
+      /* (a super in a rescue or else clause runs only on some runs; one in an ensure clause on every run) */
+      if (x >= 0 && i == 2 && lr_node_has_super(nt, x)) *seen = 1;
     }
     return 1;
   }
@@ -32951,7 +32953,6 @@ static int lr_feat_sbr_walk(const NodeTable *nt, int s, int *seen) {
     if (!lr_feat_sbr_walk(nt, nt_ref(nt, s, "expression"), seen)) return 0;
     int x = nt_ref(nt, s, "rescue_expression");
     if (x >= 0 && !*seen && nt_subtree_has_kind(nt, x, NK_ReturnNode)) return 0;
-    if (x >= 0 && lr_node_has_super(nt, x)) *seen = 1;
     return 1;
   }
   if (k == NK_ReturnNode) {
@@ -32983,7 +32984,19 @@ static int lr_feat_bare_super_extra(const NodeTable *nt, int hb, int dn) {
    surely runs (one there, no `return`: a bare one mixes nothing in, nor does an empty body), that reaches Module's own
    hook (no module the hook's owner extends answers it, lr_hook_super_live), and no parameter default that runs code
    or a required keyword, which raises ArgumentError at the call */
+/* (does def dn take the one class the mixin passes: no post parameter, at most one required one, and where none, an
+   optional or a rest that takes it) */
+static int lr_feat_takes_one(const NodeTable *nt, int dn) {
+  int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
+  if (ps < 0) return 0;
+  int nreq = 0, nopt = 0, npost = 0;
+  nt_arr(nt, ps, "requireds", &nreq);
+  nt_arr(nt, ps, "optionals", &nopt);
+  nt_arr(nt, ps, "posts", &npost);
+  return npost == 0 && (nreq == 1 || (nreq == 0 && (nopt > 0 || nt_ref(nt, ps, "rest") >= 0)));
+}
 static int lr_feat_hook_forwards(Compiler *c, const NodeTable *nt, int hb, int dn) {
+  if (!lr_feat_takes_one(nt, dn)) return 0;
   if (!lr_node_has_super(nt, hb) || !lr_feat_super_before_return(nt, hb)) return 0;
   if (!lr_feat_opt_defaults_nil(c, nt, dn) || lr_feat_bare_super_extra(nt, hb, dn)) return 0;
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1, kn = 0;

@@ -134,3 +134,34 @@ begin
 rescue NotImplementedError => e
   puts e.message
 end
+
+# a post parameter that takes the class, a module's own lambda for the default, and a super only in a rescue: the
+# hook may not do what Module's does, so the include raises
+module Po
+  def self.append_features(x = 1, base) = super
+  def f = :f
+end
+module Ol
+  def self.lambda(&b) = ($log << :l; b)
+  def self.append_features(base, x = lambda { 1 }); super(base); end
+  def f = :f
+end
+module Rs
+  def self.append_features(base); nil rescue super; end
+  def f = :f
+end
+begin
+  C6 = Class.new { include Po }
+rescue NotImplementedError => e
+  puts e.message
+end
+begin
+  C7 = Class.new { include Ol }
+rescue NotImplementedError => e
+  puts e.message
+end
+begin
+  C8 = Class.new { include Rs }
+rescue NotImplementedError => e
+  puts e.message
+end

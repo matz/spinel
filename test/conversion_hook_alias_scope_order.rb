@@ -53,6 +53,24 @@ R9 = Range
 R9, *rest9 = Own9, 0
 class R9; def to_a = [:own9]; end
 
+# an include in a nested module changes that module's ancestors, not N11's: `M11::R = Own11` always rebinds
+class Own11; end
+module M11; R = Range; end
+module N11
+  module Inner; include Enumerable; end
+  M11::R = Own11
+end
+class M11::R; def to_a = [:own11]; end
+
+# `const_set(:R, Own12)` as a module body's last statement rebinds R where the call stands
+class Own12; end
+module M12; R = Range; end
+module M12
+  const_set(:R, Own12)
+end
+class M12::R; def to_a = [:own12]; end
+
 p [*(1..3)]
+p M11::R.new.to_a, M12::R.new.to_a
 p R8.new.to_a, R9.new.to_a
 p R3.new.to_a, R4.new.to_a, R7.new.to_a, M1::A.new.to_a, M2::A.new.to_a

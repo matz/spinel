@@ -41459,6 +41459,46 @@ static int cca_ln, cca_lno, cca_resolve, cca_wr_unsure;
 static int cca_sclass;
 /* cca_keep_obj: the value read is `Object::X` where a lexical frame holds its own Object */
 static int cca_keep_obj;
+/* cca_own_cs: the program defines a const_set that a class or module value may reach; the const_set calls then
+   stay calls (desugar_const_set_write_gate) */
+static int cca_own_cs;
+/* Does the body of class or module node id call include, prepend or extend? In a class, module or singleton
+   class it opens under its own name (nested), only a call on an explicit receiver (`N.include(Q)`) counts: a bare
+   call there changes that other namespace */
+static int cca_body_mixes(const NodeTable *nt, int id, int nested) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_SingletonClassNode) nested = 1;
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    int cp = nt_ref(nt, id, "constant_path");
+    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode) nested = 1;
+  }
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    int rv = nt_ref(nt, id, "receiver");
+    if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend")) &&
+        (!nested || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode))) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);)
+    if (cca_body_mixes(nt, ch, nested)) return 1;
+  return 0;
+}
+/* Does the class or module body that holds node id (its nearest one, in no method or block) define its own
+   `def self.const_set`, so that a bare `const_set` there calls it? */
+static int cca_body_own_cs(const NodeTable *nt, int id) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int q = par[id];
+  while (q >= 0 && (nt_kind(nt, q) == NK_StatementsNode || nt_kind(nt, q) == NK_ParenthesesNode)) q = par[q];
+  if (q < 0 || (nt_kind(nt, q) != NK_ClassNode && nt_kind(nt, q) != NK_ModuleNode)) return 0;
+  int body = nt_ref(nt, q, "body"), bn = 0;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    if (nt_kind(nt, b[i]) != NK_DefNode || !sp_streq(nt_str(nt, b[i], "name"), "const_set")) continue;
+    int r = nt_ref(nt, b[i], "receiver");
+    if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) return 1;
+  }
+  return 0;
+}
 /* cca_alt: the other path a written path may be, when its first segment is a frame's name that only a write which
    may not run binds (`module M; N = K if c; N::R = Range`: M::N::R or ::N::R), else "" */
 static char cca_alt[128];
@@ -41476,8 +41516,18 @@ static int cca_pre_has(int node) {
   return 0;
 }
 /* The run order of node n in its file: the BEGIN bodies first, in their text order, then the other nodes */
+/* cca_pos: each node's place in a walk of the tree from the roots, in source order (a node an earlier pass made,
+   such as the write a `const_set(:R, v)` lowers to, has a high id but stands where the call stood); NULL: the id */
+static int *cca_pos;
+static void cca_number(const NodeTable *nt, int id, int *next) {
+  if (id < 0 || id >= nt->count || cca_pos[id] >= 0) return;
+  cca_pos[id] = (*next)++;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) cca_number(nt, ch, next);
+}
 static int cca_ord(int n) {
-  return n >= 0 && cca_npre && cca_pre_has(n) ? n - (1 << 29) : n;
+  int o = n >= 0 && cca_pos && n < cca_nt->count && cca_pos[n] >= 0 ? cca_pos[n] : n;
+  return n >= 0 && cca_npre && cca_pre_has(n) ? o - (1 << 29) : o;
 }
 static int cca_int_cmp(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
@@ -41663,13 +41713,11 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     snprintf(cca_opened[cca_no].path, 128, "%s", in);
     cca_opened[cca_no].node = id;
     /* (a superclass, or an include, prepend or extend in the body: constants found through ancestors) */
+    /* (a class or module the body opens by a bare name is another namespace, and a singleton class's mixins go to
+       that singleton class: their calls leave this one's ancestors alone) */
     int anc = k == NK_ClassNode && nt_ref(nt, id, "superclass") >= 0;
-    int bn = 0, body = nt_ref(nt, id, "body"), *bids = body >= 0 ? nt_subtree_ids((NodeTable *)nt, &body, 1, &bn) : NULL;
-    for (int i = 0; !anc && i < bn; i++) {
-      const char *cn = nt_kind(nt, bids[i]) == NK_CallNode ? nt_str(nt, bids[i], "name") : NULL;
-      anc = cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend") || sp_streq(cn, "extend"));
-    }
-    free(bids);
+    int body = nt_ref(nt, id, "body");
+    if (!anc && body >= 0) anc = cca_body_mixes(nt, body, 0);
     cca_opened[cca_no++].anc = anc;
     if (lex[0]) snprintf(inner, sizeof inner, "%s;%s", lex, in); else snprintf(inner, sizeof inner, "%s", in);
     /* (`class ::Foo` in `class << self` opens Foo: its body's bare writes are Foo's) */
@@ -41751,7 +41799,10 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     const char *nm = an == 2 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                      an == 2 && nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
     int top = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode && sp_streq(nt_str(nt, rv, "name"), "Object");
-    if (nm && ((!cca_sclass && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)) || top)) {
+    /* (an own const_set keeps the calls as calls: a bare one in a body that defines `def self.const_set` calls it
+       and binds nothing; any other may reach the builtin, and stays a write that may not run) */
+    int own = cca_own_cs && !top && cca_body_own_cs(nt, id);
+    if (nm && !own && ((!cca_sclass && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)) || top)) {
       if (cur[0] && !top) snprintf(to, sizeof to, "%s::%s", cur, nm); else snprintf(to, sizeof to, "%s", nm);
       cca_wr_unsure = 0;
       cca_alt[0] = '\0';
@@ -41759,9 +41810,10 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
       if (cv >= 0 || cca_fresh_value(nt, av[1])) cca_add(nt, to, cv, lex, id, 0);
     }
   }
-  /* (a statement list, the program, a class or module body run their statements in turn; anything else may run
-     what it holds once, more than once or not at all) */
-  int keep = sure && (k == NK_StatementsNode || k == NK_ProgramNode);
+  /* (a statement list, the program, a class or module body, a parenthesized group (`(R = Own)`, as a used
+     `const_set(:R, Own)` lowers) run their statements in turn; anything else may run what it holds once, more
+     than once or not at all) */
+  int keep = sure && (k == NK_StatementsNode || k == NK_ProgramNode || k == NK_ParenthesesNode);
   int ch;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) cca_walk(nt, ch, lex, keep);
 }
@@ -41923,6 +41975,16 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
   cca_n = cca_no = cca_nm = 0;
   cca_nt = nt;
   cca_sclass = cca_keep_obj = 0;
+  cca_own_cs = ct_method_defined_for_class_values(nt, nt_parents(nt), "const_set");
+  free(cca_pos);
+  cca_pos = nt->count > 0 ? malloc(sizeof *cca_pos * (size_t)nt->count) : NULL;
+  if (cca_pos) {
+    int next = 0;
+    for (int i = 0; i < nt->count; i++) cca_pos[i] = -1;
+    for (int r = 0; r < nt_nroots(nt); r++) cca_number(nt, nt_root(nt, r), &next);
+    /* (a node no root reaches keeps a place past every reached one, in id order) */
+    for (int i = 0; i < nt->count; i++) if (cca_pos[i] < 0) cca_pos[i] = next + i;
+  }
   free(cca_pre);
   cca_pre = NULL; cca_npre = 0;
   {

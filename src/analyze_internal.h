@@ -215,8 +215,7 @@ int desugar_time_singleton_bare_ctor(Compiler *c);
 int desugar_instance_method_mixins(Compiler *c);
 int desugar_self_extend_stmts(Compiler *c);
 int desugar_builtin_reopen_self_cmethods(Compiler *c);
-const char *class_ruby_name(Compiler *c, int ci); /* codegen.c */
-const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+/* class_ruby_name, class_builtin_superclass_name are declared in compiler.h. */
 int builtin_object_method_known(const char *m);
 int core_method_name(const char *n);   /* analyze_desugar.c: a core class's public method */
 int object_public_method_name(const char *n); /* analyze_desugar.c: one of Object's public instance methods */
@@ -229,7 +228,7 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none);
 /* ...the part of it every object has: a method of the roots, a top-level def among them, as the bare-call owner
    finds it for self (a class, a class value's side, or BARE_SELF_ANY), or Object's or Kernel's method */
 int mm_object_answers(Compiler *c, int id, const char *nm, int self, int roots_none);
-int basicobject_own_method(const char *n);
+/* basicobject_own_method is declared in builtin_names.h. */
 /* ...the part of it a builtin class above k's chain answers (String#length for a String subclass); own: only by a
    method of the builtin's own, ahead of Object (not Kernel's Array, which every object has) */
 int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
@@ -871,7 +870,7 @@ TyKind infer_builtin_self(Compiler *c, int self_cls);
 TyKind builtin_value_kind(const char *n);   /* the builtin class n's own value kind, or TY_UNKNOWN */
 TyKind an_self_node_type(Compiler *c, int id);
 int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out);
-extern int g_scopes_settled;   /* analysis done (codegen_util.c) */
+/* g_scopes_settled is declared in compiler.h. */
 int poly_expr_flows_container(Compiler *c, int node);
 int rejoin_local_writes(Compiler *c);
 int widen_arrays_from_map_bang(Compiler *c);
@@ -911,12 +910,11 @@ void fill_check_kind(TyKind k);   /* codegen_fold.c: the kind the fill under che
 int ty_runs_no_code(TyKind t);  /* order_plan.c: a builtin reading such a value runs no program code */
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* codegen_call.c */
 int subtree_reads_match_globals(Compiler *c, int root);  /* codegen_call_recv.c: $~, $1.. read there */
-/* rest_packable_arm and cls_switch_rest_arm are declared in compiler.h. */
-int class_is_comparable(Compiler *c, int cid);                   /* codegen_call.c */
+/* rest_packable_arm, cls_switch_rest_arm, and class_is_comparable are declared in compiler.h. */
 /* More codegen-side helpers the analyzer calls (declared here so no analyzer
    TU calls one undeclared, as with unsupported_feature above; codegen_internal.h
    declares the same). */
-const int *call_args(const NodeTable *nt, int id, int *argc);    /* codegen_call.c */
+/* call_args is an inline alias to nt_call_args in node_table.h. */
 int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *name);  /* codegen_fold.c */
 int is_exc_name(const char *n);                                  /* codegen.c */
 /* Is call id a respond_to? by a literal Symbol or String, with a literal include_all if

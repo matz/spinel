@@ -1283,31 +1283,7 @@ static int const_ref_is_guarded(Compiler *c, int id) {
    class) stops the walk: what is left is the written tail, which is still more
    of the path than the leaf pair was. `Object::X` keeps dropping the Object,
    as CRuby does -- Object's constants are the top-level ones (#3976). */
-void const_path_written(const NodeTable *nt, int id, char *out, size_t cap) {
-  const char *parts[16];
-  int n = 0, cur = id;
-  while (cur >= 0 && n < 16) {
-    const char *t = nt_type(nt, cur);
-    NodeKind k = nt_kind(nt, cur);
-    const char *nm = t ? nt_str(nt, cur, "name") : NULL;
-    /* a leaf renamed to the builtin class it aliases is shown as written */
-    if (nm && nt_str(nt, cur, "written_name")) nm = nt_str(nt, cur, "written_name");
-    if (!nm || !*nm) break;
-    if (k == NK_ConstantPathNode) { parts[n++] = nm; cur = nt_ref(nt, cur, "parent"); }
-    else if (k == NK_ConstantReadNode) { parts[n++] = nm; break; }
-    else break;
-  }
-  if (n > 1 && sp_streq(parts[n - 1], "Object")) n--;
-  size_t off = 0;
-  out[0] = 0;
-  for (int i = n - 1; i >= 0; i--) {
-    int w = snprintf(out + off, off < cap ? cap - off : 0, "%s%s",
-                     i == n - 1 ? "" : "::", parts[i]);
-    if (w < 0) break;
-    off += (size_t)w;
-    if (off >= cap) { out[cap - 1] = 0; break; }
-  }
-}
+/* const_path_written lives in node_table.c. */
 
 /* One build-time warning per constant that the whole program never defines.
    The reference still emits its runtime NameError (CRuby's behaviour, which

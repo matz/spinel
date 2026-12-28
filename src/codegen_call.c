@@ -57,11 +57,7 @@ static int g_pp_hash_boxes = 0;
    is not a recursion guard. */
 static int g_handle_face_node = -1;
 
-const int *call_args(const NodeTable *nt, int id, int *argc) {
-  *argc = 0;
-  int args = nt_ref(nt, id, "arguments");
-  return args >= 0 ? nt_arr(nt, args, "arguments", argc) : NULL;
-}
+/* call_args is an inline alias to nt_call_args in node_table.h. */
 
 
 /* Rewrite a printf format that uses named references into a positional one.
@@ -4282,13 +4278,7 @@ int poly_cls_value_may_arm(Compiler *c, int id, const char *name) {
   return 0;
 }
 
-/* BasicObject's own instance methods (the spinel-relevant surface). */
-int basicobject_own_method(const char *n) {
-  static const char *const B[] = { "==", "!=", "!", "equal?", "instance_eval",
-    "instance_exec", "__send__", "__id__", "initialize", "method_missing", NULL };
-  for (int i = 0; B[i]; i++) if (sp_streq(n, B[i])) return 1;
-  return 0;
-}
+/* basicobject_own_method lives in builtin_names.c. */
 
 /* A call to something spinel deliberately does not support (docs/limitations.md)
    is refused naming the feature (cplan_feature_why). A documented limit
@@ -17161,26 +17151,7 @@ int class_mixes_in(Compiler *c, int cid, int mod, int depth) {
    (String, Numeric, Time), or Object reopened to include it. A class that
    defines `<=>` alone compares by identity in `==` and has no `<`, as in
    CRuby; sort, min and max call its `<=>` either way. */
-int class_is_comparable(Compiler *c, int cid) {
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  for (int cur = cid; cur >= 0; cur = c->classes[cur].parent) {
-    if (comp_comparable_reaches(c, cur)) return 1;
-    if (c->classes[cur].parent == cur) break;
-  }
-  /* Object's includes reach every class but a BasicObject descendant */
-  int oc = comp_core_class(c, CORE_OBJECT);
-  return oc >= 0 && !class_is_blank_slate(c, cid) && comp_comparable_reaches(c, oc);
-}
-/* 1 for a class whose chain reaches a Struct.new class, 2 for a Data.define
-   one, 0 otherwise. */
-int class_struct_kind(Compiler *c, int cid) {
-  for (int g = 0; cid >= 0 && cid < c->nclasses && g <= c->nclasses; g++) {
-    if (c->classes[cid].is_data) return 2;
-    if (c->classes[cid].is_struct) return 1;
-    cid = c->classes[cid].parent;
-  }
-  return 0;
-}
+/* class_is_comparable and class_struct_kind live in compiler.c. */
 
 /* Does any user class answer respond_to?(qm) at run time, through a method or
    an alias of its own (the call plan's table answer) or a name it carries

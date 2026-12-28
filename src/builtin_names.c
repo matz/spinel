@@ -1258,6 +1258,14 @@ int is_builtin_reopen_name(const char *name) {
   return 0;
 }
 
+/* BasicObject's own instance methods (the spinel-relevant surface). */
+int basicobject_own_method(const char *n) {
+  static const char *const B[] = { "==", "!=", "!", "equal?", "instance_eval",
+    "instance_exec", "__send__", "__id__", "initialize", "method_missing", NULL };
+  for (int i = 0; B[i]; i++) if (sp_streq(n, B[i])) return 1;
+  return 0;
+}
+
 int io_output_buffer_pos(const char *n) {
   if (!n) return -1;
   if (sp_streq(n, "pread")) return 2;

@@ -721,6 +721,7 @@ const char *const *gated_exception_accessor_owners(const char *n); /* the builti
 static inline int is_symbol_exception_accessor(const char *n) { return bn_has(n, BN_SYMBOL_EXCEPTION_ACCESSOR); } /* exception accessors that can return a Symbol */
 
 int is_builtin_reopen_name(const char *name);
+int basicobject_own_method(const char *n);
 /* A reopened class whose instance methods take self boxed (`sp_RbVal self`,
    emit_method_signature): Object, Numeric, Array, Hash. */
 int is_boxed_self_class_name(const char *name);

@@ -8,7 +8,7 @@
 #include "value_pos.h"
 #include "value_origin.h"
 #include "call_plan.h"
-#include "codegen_internal.h"
+#include "sp_buf.h"
 #include "sp_strtab.h"
 #include "implied_calls.h"
 #include "method_table_check.h"

@@ -13015,7 +13015,7 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
      yielding scopes, not just the builtin receiver and argument kinds. */
   /* (a literal block, `true.send(:m) { }`, the def leaves unread: it neither yields nor names a block parameter) */
   int blk = nt_ref(nt, id, "block");
-  if (nt_send_blind(nt, id) && recv >= 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
+  if (nt_send_marks(nt, id, NT_CF_SEND_BLIND) && recv >= 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     if (smi >= 0 && !(smi < c->nscopes && (c->scopes[smi].yields || (blk >= 0 && c->scopes[smi].blk_param)))) {
       TyKind srt = infer_type(c, recv);

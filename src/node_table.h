@@ -1248,6 +1248,11 @@ static inline void nt_set_vis_enforce(NodeTable *nt, int id, int on) {
 static inline int nt_send_blind(const NodeTable *nt, int id) {
   return nt_int(nt, id, "send_blind", 0) != 0;
 }
+/* Any of the marks of `mask` (NT_CF_SEND_BLIND, NT_CF_VIS_ENFORCE), read in one
+   step: for the paths that ask it of every value or call. */
+static inline int nt_send_marks(const NodeTable *nt, int id, unsigned mask) {
+  return id >= 0 && id < nt->count && (nt->nodes[id].cflags & mask) != 0;
+}
 static inline void nt_set_send_blind(NodeTable *nt, int id, int on) {
   if (on || nt_send_blind(nt, id)) nt_node_set_int(nt, id, "send_blind", on ? 1 : 0);
 }

@@ -17527,6 +17527,7 @@ static TyKind infer_self_node(Compiler *c, const NodeTable *nt, int id) {
     if (binding == IE_RSELF_INHERITED && ie_class_eval_target(c, id) >= -1) return TY_CLASS;
     return TY_POLY;
   }
+  if (nt_int(nt, id, "box_self", 0)) return TY_POLY;   /* (a Time or String subclass's, asked its own class: bsc_box_self) */
   if (nt_int(nt, id, "main_self", 0)) return TY_POLY;   /* main, a boxed Object (#4926): a split on self names it */
   if (sclass_self_target(c, id) >= 0) return TY_CLASS;
   if (ie_class_eval_target(c, id) >= -1) return TY_CLASS;

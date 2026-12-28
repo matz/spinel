@@ -6340,6 +6340,13 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       buf_puts(b, ")");
       return 1;
     }
+    /* (so may a Time be, self in the program's Time above all: its subclass's instance is held as a Time) */
+    if (rt == TY_TIME && program_has_timesub(c)) {
+      buf_puts(b, "sp_poly_class_val(");
+      emit_boxed(c, recv, b);
+      buf_puts(b, ")");
+      return 1;
+    }
     const char *cn = NULL;
     switch (rt) {
     case TY_INT: cn = "Integer"; break;

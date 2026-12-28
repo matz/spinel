@@ -7546,7 +7546,9 @@ void sp_sig_poll_raise(void) {
   if (sp_sig_default_raiser) sp_sig_default_raiser(no);
   abort();
 }
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_pending_exc_obj;
+#endif
 /* The raise of the default SIGINT / SIGTERM (see sp_sig_default_handler in
    spinel_rt.h, which installs it as sp_sig_default_raiser). */
 SP_NORETURN void sp_sig_default_raise(int no) {

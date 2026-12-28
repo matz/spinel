@@ -900,14 +900,16 @@ static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *u
 static int ct_kw_hash(const char **kn, const CtVal *kv, int nk, const int *taken, CtVal *h) {
   memset(h, 0, sizeof *h);
   h->mv = mv_hash(nk); h->mv.n = 0;
+  int any_shared = 0;
   for (int q = 0; q < nk; q++) {
     if (taken[q]) continue;
     if (kv[q].k != CT_VALUE) return 0;
     h->mv.a[2 * h->mv.n] = mv_str(kn[q], strlen(kn[q]), MV_SYM);
     h->mv.a[2 * h->mv.n + 1] = kv[q].mv;
-    h->shared |= kv[q].shared || kv[q].tmp != 0;
+    any_shared |= kv[q].shared || kv[q].tmp != 0;
     h->mv.n++;
   }
+  h->shared = any_shared && mv_holds_mutable(h->mv);   /* (as a literal Hash: ct_eval) */
   return 1;
 }
 static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *pv, int np, const char **kn, const CtVal *kv, int nk) {

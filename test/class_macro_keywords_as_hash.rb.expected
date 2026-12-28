@@ -10,3 +10,5 @@ true
 99
 true
 {max: 5, null: false}
+{max: 80, min: 1}
+{max: 80}

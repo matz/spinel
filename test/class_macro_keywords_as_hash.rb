@@ -35,3 +35,17 @@ p x.title, x.body, x.none, x.two, x.list, x.bare, x.draft, x.rank, x.low, x.high
 p x.title.equal?(x.title)
 x.title[:max] = 5
 p Post.new.title
+
+# a value read from a constant
+MAX = 80
+class Limits
+  def self.limit(name, opts)
+    define_method(name) { opts }
+  end
+  def self.bound(name, **opts)
+    define_method(name) { opts }
+  end
+  limit :title, max: MAX, min: 1
+  bound :body, max: MAX
+end
+p Limits.new.title, Limits.new.body

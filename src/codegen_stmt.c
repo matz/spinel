@@ -4361,7 +4361,7 @@ int static_block_given_cond(Compiler *c, int pred) {
   }
   else {
     if (nt_ref(nt, pred, "block") >= 0 || nt_safe_nav(nt, pred)) return -1;
-    if (!cplan_kernel_block_given_plain(c, pred, g_cg.self.ie_class_id, g_cg.self.emitting_class_id))
+    if (cplan_kernel_block_given(c, pred, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) != KF_ALL)
       return -1;
   }
   if (g_cg.yield.block_id >= 0) {
@@ -4420,7 +4420,7 @@ static int guard_discard_safe(Compiler *c, int n) {
       int rv = nt_ref(nt, n, "receiver");
       /* (a plain receiverless Kernel#block_given? reads the frame and runs nothing) */
       if (rv < 0 && nt_ref(nt, n, "block") < 0 &&
-          cplan_kernel_block_given_plain(c, n, g_cg.self.ie_class_id, g_cg.self.emitting_class_id))
+          cplan_kernel_block_given(c, n, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) == KF_ALL)
         return 1;
       if (rv < 0 || !guard_discard_safe(c, rv) || nt_ref(nt, n, "block") >= 0) return 0;
       int ac = 0; const int *av = call_args(nt, n, &ac);

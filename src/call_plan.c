@@ -21614,37 +21614,40 @@ static KernelFn kernel_reach(Compiler *c, int id, int priv) {
   return row == 0 ? KF_MISS : row == n ? KF_ALL : KF_SOME;
 }
 
-static int kernel_block_given_self_ok(Compiler *c, int id, int s, const char *nm) {
+/* What self s answers `block_given?` with: Kernel's (KF_ALL), something else (KF_MISS), or not known (KF_HELD) */
+static KernelFn kernel_block_given_self(Compiler *c, int id, int s, const char *nm) {
   if (s < 0) {
     int cs = bare_self_class_side(s);
-    if (cs >= 0 && class_side_undef(c, id, cs, nm) != 0) return 0;
-    if (cplan_main_chain_step(c, id, nm) == EMC_STOP) return 0;
+    if (cs >= 0 && class_side_undef(c, id, cs, nm) != 0) return KF_MISS;
+    if (cplan_main_chain_step(c, id, nm) == EMC_STOP) return KF_MISS;
     int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
     if ((oc >= 0 && cplan_undefined(c, oc, 0, nm)) || (kc >= 0 && cplan_undefined(c, kc, 0, nm)))
-      return 0;
+      return KF_MISS;
   }
-  return cplan_bare_arm(c, id, s).kind == BA_ROW;
+  BareKind k = cplan_bare_arm(c, id, s).kind;
+  return k == BA_ROW ? KF_ALL : k == BA_HELD ? KF_HELD : KF_MISS;
 }
 
-int cplan_kernel_block_given_plain(Compiler *c, int id, int iec, int emc) {
-  if (!c || id < 0) return 0;
+/* See call_plan.h. */
+KernelFn cplan_kernel_block_given(Compiler *c, int id, int iec, int emc) {
+  if (!c || id < 0) return KF_NONE;
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  if (nt_kind(nt, id) != NK_CallNode) return KF_NONE;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || !sp_streq(nm, "block_given?")) return 0;
+  if (!nm || !sp_streq(nm, "block_given?")) return KF_NONE;
   int ac = 0;
   nt_call_args(nt, id, &ac);
-  if (ac != 0) return 0;
+  if (ac != 0) return KF_NONE;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
-  if (cplan_builtin_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0) return 1;
-  if (nt_str(nt, id, "vis_enforce")) return 0;
-  if (iec < 0 && ie_rebound_node(c, id)) return 0;
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return KF_NONE;
+  if (cplan_builtin_call(c, id) || nt_int(nt, id, "node_bi", 0) > 0) return KF_ALL;
+  if (nt_str(nt, id, "vis_enforce")) return KF_MISS;
+  if (iec < 0 && ie_rebound_node(c, id)) return KF_HELD;
   int sel[64], n = -1;
   int self = BARE_SELF_ANY;
   if (iec >= 0) {
     self = cplan_bare_self_at(c, id, iec, emc);
-    if (self == BARE_SELF_ANY) return 0;
+    if (self == BARE_SELF_ANY) return KF_HELD;
     if (self >= 0) n = bare_selves_of(c, self, 0, -1, sel, 64);
     else { sel[0] = self; n = 1; }
   }
@@ -21652,7 +21655,7 @@ int cplan_kernel_block_given_plain(Compiler *c, int id, int iec, int emc) {
     n = cplan_bare_selves(c, id, sel, 64);
     if (n <= 0) {
       self = cplan_bare_self_at(c, id, iec, emc);
-      if (self == BARE_SELF_ANY) return 0;
+      if (self == BARE_SELF_ANY) return KF_HELD;
       if (self == BARE_SELF_MAIN && cplan_runs_on_main(c, id)) {
         sel[0] = BARE_SELF_MAIN;
         n = 1;
@@ -21673,23 +21676,27 @@ int cplan_kernel_block_given_plain(Compiler *c, int id, int iec, int emc) {
     }
   }
   if (n > 0) {
-    for (int i = 0; i < n; i++)
-      if (!kernel_block_given_self_ok(c, id, sel[i], nm)) return 0;
-    return 1;
+    int row = 0;
+    for (int i = 0; i < n; i++) {
+      KernelFn f = kernel_block_given_self(c, id, sel[i], nm);
+      if (f == KF_HELD) return KF_HELD;
+      row += f == KF_ALL;
+    }
+    return row == n ? KF_ALL : row ? KF_SOME : KF_MISS;
   }
   /* Open/enumerator-overflow self set (top-level def, define_method/proc block
-     on main, module mixed into a builtin class, or >64 subclasses): only allow
+     on main, module mixed into a builtin class, or >64 subclasses): Kernel's
      when no class in the program defines or undefines block_given? and self
      cannot be a BasicObject blank slate lacking Kernel. */
-  if (self == BARE_SELF_ANY) return 0;
-  if (comp_name_answered_any_side(c, nm) || elab_name_has_undef(c, nm)) return 0;
+  if (self == BARE_SELF_ANY) return KF_HELD;
+  if (comp_name_answered_any_side(c, nm) || elab_name_has_undef(c, nm)) return KF_HELD;
   if (self >= 0 && comp_class_is_module(c, &c->classes[self])) {
     for (int k = 0; k < c->nclasses; k++)
       if (!comp_class_is_module(c, &c->classes[k]) && class_mixes_in(c, k, self, 0) &&
           !cplan_self_reaches_object(c, k) && cplan_class_kernel(c, k) != KERN_HAS)
-        return 0;
+        return KF_HELD;
   }
-  return kernel_block_given_self_ok(c, id, self, nm);
+  return kernel_block_given_self(c, id, self, nm);
 }
 /* See call_plan.h. */
 int cplan_kernel_owned(Compiler *c, int id, int iec, int emc) {
@@ -21761,13 +21768,16 @@ int cplan_kernel_output_reaches(Compiler *c, int id, const char *name, int iec, 
   }
   return 1;
 }
+/* Does a self the owner lists answer something other than Kernel's function? Where it cannot list them (KF_HELD) the
+   emitters' own lowering stands, which Kernel's function answers in. */
+static int kernel_fn_off_a_self(KernelFn f) { return f != KF_ALL && f != KF_HELD; }
 /* See call_plan.h. */
 int cplan_kernel_fn_unshadowed(Compiler *c, int id, int recv, int iec, int emc) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (nm && sp_streq(nm, "block_given?") && !cplan_pinned_builtin(c, id) &&
       !cplan_send_kernel_fn(c, id) &&
-      !cplan_kernel_block_given_plain(c, id, iec, emc))
+      kernel_fn_off_a_self(cplan_kernel_block_given(c, id, iec, emc)))
     return 0;
   if (recv >= 0 || nt_int(nt, id, "end_once", 0)) return 1;
   if (cplan_kernel_owned(c, id, iec, emc) || cplan_kernel_undef_at(c, id, iec, emc))
@@ -21889,7 +21899,7 @@ int cplan_kernel_row(Compiler *c, int id, const char *name) {
   int pin = ct_pin_of(c, id);
   if (pin != -1) return pin == CT_PIN_BUILTIN;
   if (sp_streq(name, "block_given?") && !cplan_send_kernel_fn(c, id) &&
-      !cplan_kernel_block_given_plain(c, id, ie_class_of(c, id), -1))
+      kernel_fn_off_a_self(cplan_kernel_block_given(c, id, ie_class_of(c, id), -1)))
     return 0;
   int self = cplan_self_class(c, id);
   /* (a call whose self the record cannot place, in a def the analysis made, has its scope's class) */

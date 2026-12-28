@@ -66932,7 +66932,15 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
       /* (an undef in force where the call runs, not one a later reopening of the module writes) */
       int undef = cplan_undef_before(c, id, m, nm);
-      if (mv < 0 && !undef) continue;
+      /* (a module with an entry of the name whose visibility the record does not know at the call, a word under a
+         condition, `private :x if c`, may hold it either way: refused, if an extend places it on the path) */
+      if (mv < 0 && !undef) {
+        if (elab_own_has(c, m, nm, 0) && elab_no_version_before(c, m, nm, 0, cp) != 1 &&
+            mm_extend_on_class_path(c, k, m, first, cp, cfrom) && ext_first < 0) {
+          ext_first = m; ext_first_maybe = 1; ext_first_soft = 0;
+        }
+        continue;
+      }
       mm_saw_soft = mm_saw_hard = 0;
       int ext = mm_extend_on_class_path(c, k, m, first, cp, cfrom);
       int soft = ext == 2 && mm_saw_soft && !mm_saw_hard;
@@ -66974,6 +66982,20 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        public module that may come first, `extend Q; extend R` with a public R, is refused whatever its place. So is
        one that a private module ahead of it hides, `module Q; include Z; private def blorp; end`: a refusal, not a
        wrong result) */
+    /* (a class-side entry of the name on a class of the path, a word among them, `K.public_class_method :x`, sets the
+       method's visibility on the class object over the extended module's: refused) */
+    if (ext_first < 0 && ext_hides) {
+      int path[64], np = mm_path_classes(c, k, first, path, 64);
+      for (int i = 0; i < np && ext_first < 0; i++)
+        if (elab_own_has(c, path[i], nm, 1)) {
+          char msg[320];
+          snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where an extended "
+                   "module's private `%s` meets a class-side entry of the name on %s", nm, nm,
+                   c->classes[path[i]].name ? c->classes[path[i]].name : "a class of the path");
+          unsupported_feature_collect(c, id, msg);
+          return 1;
+        }
+    }
     if (ext_first < 0 && ext_hides) {
       stop = 1;
       /* (the extend's module sends the call to the hook: the hook must be there at the call, else CRuby raises

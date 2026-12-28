@@ -2558,6 +2558,10 @@ spinel: test/reject/class_method_missing_object_extend_protected.rb:8: a class-s
 spinel: test/reject/class_method_missing_object_extend_public.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
 == test/reject/class_method_missing_object_extend_public.rb [promote] rc=1
 spinel: test/reject/class_method_missing_object_extend_public.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
+== test/reject/class_method_missing_object_extend_public_class_method.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_public_class_method.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module's private `x` meets a class-side entry of the name on K
+== test/reject/class_method_missing_object_extend_public_class_method.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_public_class_method.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module's private `x` meets a class-side entry of the name on K
 == test/reject/class_method_missing_object_extend_send.rb [default] rc=1
 spinel: test/reject/class_method_missing_object_extend_send.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
 == test/reject/class_method_missing_object_extend_send.rb [promote] rc=1
@@ -2566,6 +2570,10 @@ spinel: test/reject/class_method_missing_object_extend_send.rb:10: a class-side 
 spinel: test/reject/class_method_missing_object_extend_under_if_rescued.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
 == test/reject/class_method_missing_object_extend_under_if_rescued.rb [promote] rc=1
 spinel: test/reject/class_method_missing_object_extend_under_if_rescued.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_vis_unknown.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_vis_unknown.rb:12: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_vis_unknown.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_vis_unknown.rb:12: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: calling 'private' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written

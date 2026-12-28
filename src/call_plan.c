@@ -29631,6 +29631,18 @@ int cplan_blank_slate_lacks(Compiler *c, int id, int k, const char *name, int *m
   return 1;
 }
 
+/* Does the program define or alias instance method name on class ci's chain (a version of a history there, a mixin's
+   or a root reopening's too)? */
+static int builtin_name_redefined(Compiler *c, int ci, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_chain_versions(c, ci, 0, name, vs, VER_MAX_ARMS);
+  if (nv < 0 || nv >= VER_MAX_ARMS) return 1;
+  for (int i = 0; i < nv; i++)
+    if (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE && vs[i].v->kind != LR_VIS) return 1;
+  /* (a root reopening's def, `class Object; def abs`, which the chain's versions may not list) */
+  return root_reopen_holds(c, name);
+}
+
 int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *hook, int *undef) {
   /* (no undef of the name on the class's chain: no call misses it, and the
      call is not placed to say so) */
@@ -29662,7 +29674,12 @@ int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *
        the name comes after it) */
     else if (elab_in_method_body(c, id)) {
       int def = cplan_enclosing_def(c, id);
-      LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+      /* (not a def that a pass made, such as a reopened builtin's method lowered to a function: the pass puts it in
+         a place where the program's def does not run, so its point proves nothing, and the answer stays with the
+         run, *undef -1. Where the program defines the name too, the run's cells do not tell the undef apart, and
+         the old answer stays) */
+      LoadPoint dp = def >= 0 && (def < c->parsed_nodes || builtin_name_redefined(c, ci, name)) ? elab_point_of(c, def)
+                                                                                                 : (LoadPoint){ -1, -1, -1 };
       own = dp.region >= 0 && (elab_own_undef_at(c, ci, name, dp) || elab_own_removed_at(c, ci, name, dp)) &&
             !elab_method_recorded_after(c, ci, name, dp);
     }
@@ -31204,7 +31221,10 @@ int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap)
     if (comp_class_is_module(c, ci) || !ci->name) continue;
     /* (a builtin the program opened: an undef alone, of the builtin's own method or of the def that took its place) */
     if (is_builtin_reopen(ci->name)) {
-      if (!is_builtin_exception_name(ci->name) &&
+      /* (not where a cell guard of this class's undef wraps the call: this is the arm where the run told that the
+         undef has not run, desugar_missing_method_calls) */
+      int live = nt_int(c->nt, id, "string_live_builtin", 0) && nt_int(c->nt, id, "string_live_class", -1) == k;
+      if (!is_builtin_exception_name(ci->name) && !live &&
           ((undefs && cplan_undef_proved(c, id, k, name)) || cplan_builtin_removed(c, id, k, name)) &&
           !cplan_has_method_missing(c, id, k, 0)) {
         gone[n] = 1;

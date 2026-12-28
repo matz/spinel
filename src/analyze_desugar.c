@@ -69719,7 +69719,12 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
       dispatch = dispatch < 0 ? missing : mm_if_call(nt, id, s->hook_guard, dispatch, missing, NULL);
     }
     replacement = mm_if_call(nt, id, str_pred, dispatch, replacement, es < 0 ? &es : NULL);
-    if (s->str_guard >= 0) nt_node_set_int(nt, id, "string_live_builtin", 1);
+    if (s->str_guard >= 0) {
+      nt_node_set_int(nt, id, "string_live_builtin", 1);
+      /* (the class whose undef the cell guard tests: in this arm the run has told that it has not run, so a boxed
+         receiver's class test does not raise for it, cplan_boxed_word_classes) */
+      nt_node_set_int(nt, id, "string_live_class", s->str_class);
+    }
   }
   if (s->nil_arm) {
     int tr = mm_recv_clone(nt, id, r, hold, held, clones, ncl);

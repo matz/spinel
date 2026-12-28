@@ -43157,6 +43157,88 @@ int desugar_def_call_args(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+static int def_at_top_level(const NodeTable *nt, int n0, int def);
+/* Does a statement of a class body define an instance method of this name? */
+static int body_defines(const NodeTable *nt, int body, const char *name) {
+  int bn = 0;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++)
+    if (nt_kind(nt, b[i]) == NK_DefNode && nt_ref(nt, b[i], "receiver") < 0 && sp_streq(nt_str(nt, b[i], "name"), name)) return 1;
+  return 0;
+}
+/* Can statement s of a class body, ahead of an instance_method(sym) in it, leave the class without a method sym of its
+   own or a module's? (yes: a def of another name, a write of a value that makes no method, a declaration of literal
+   names other than sym) */
+static int stmt_defines_other(const NodeTable *nt, int s, const char *sym) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_DefNode)   /* (nor one that answers instance_method itself: `def self.instance_method(name)`) */
+    return nt_ref(nt, s, "receiver") >= 0 ? !sp_streq(nt_str(nt, s, "name"), "instance_method") : !sp_streq(nt_str(nt, s, "name"), sym);
+  if (k == NK_LocalVariableWriteNode || k == NK_ConstantWriteNode || k == NK_InstanceVariableWriteNode) {
+    int v = nt_ref(nt, s, "value");
+    NodeKind vk = nt_kind(nt, v);
+    return vk == NK_IntegerNode || vk == NK_StringNode || vk == NK_SymbolNode || vk == NK_NilNode || vk == NK_TrueNode || vk == NK_FalseNode ||
+           (vk == NK_CallNode && nt_str(nt, v, "name") && sp_streq(nt_str(nt, v, "name"), "instance_method") && nt_ref(nt, v, "block") < 0);
+  }
+  if (k != NK_CallNode || nt_ref(nt, s, "receiver") >= 0) return 0;
+  const char *nm = nt_str(nt, s, "name");
+  int an = 0;
+  const int *av = nt_call_args(nt, s, &an);
+  if (!nm || !(is_attr_name(nm) || visibility_of_name(nm) || is_define_method_name(nm) || is_alias_method_name(nm)) ||
+      (an == 0 && !visibility_of_name(nm))) return 0;
+  for (int i = 0; i < an; i++) {
+    const char *t = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+    size_t n = t ? strlen(t) : 0;
+    /* (`attr_writer :x` and `attr_accessor :x` make x= too) */
+    if (!t || sp_streq(t, sym) || (!strncmp(sym, t, n) && sym[n] == '=' && !sym[n + 1])) return 0;
+  }
+  return 1;
+}
+/* `old = instance_method(:inspect)` in a class body that has defined no inspect yet: Object's, the
+   class having no superclass written, no module mixed in and no other body, and no def of the name the program puts
+   in a module or at the top level. Asked of the class, the name was the def the class makes after it, which called
+   itself for the old one. */
+int desugar_root_instance_method(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  for (int m = 0; m < n0; m++) {
+    if (nt_kind(nt, m) != NK_ClassNode || class_def_super(nt, m) >= 0) continue;
+    int body = class_def_body(nt, m), bn = 0;
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      NodeKind k = nt_kind(nt, b[i]);
+      int v = k == NK_LocalVariableWriteNode || k == NK_ConstantWriteNode ? nt_ref(nt, b[i], "value") : -1, an = 0, plain = 1;
+      if (v < 0 || nt_kind(nt, v) != NK_CallNode || !nt_str(nt, v, "name") || !sp_streq(nt_str(nt, v, "name"), "instance_method") ||
+          nt_ref(nt, v, "block") >= 0 || (nt_ref(nt, v, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, v, "receiver")) != NK_SelfNode)) continue;
+      const int *av = nt_call_args(nt, v, &an);
+      const char *sym = an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+      if (!sym || !builtin_object_method_known(sym)) continue;
+      for (int j = 0; j < i && plain; j++) plain = stmt_defines_other(nt, b[j], sym);
+      const char *cn = nt_str(nt, nt_ref(nt, m, "constant_path"), "name");
+      /* (a builtin class may have its own: String#to_s, Array#inspect) */
+      if (cn && (is_builtin_reopen(cn) || is_builtin_class_name(cn))) continue;
+      for (int d = 0; d < n0 && plain && cn; d++) {
+        NodeKind dk = nt_kind(nt, d);
+        if (d != m && dk == NK_ClassNode) {
+          const char *on = nt_str(nt, nt_ref(nt, d, "constant_path"), "name");
+          plain = on && !sp_streq(on, cn) && !is_object_base_name(on) &&
+                  !((sp_streq(on, "Module") || sp_streq(on, "Class")) && body_defines(nt, class_def_body(nt, d), "instance_method"));
+        }
+        else if (dk == NK_ModuleNode) {
+          const char *on = nt_str(nt, nt_ref(nt, d, "constant_path"), "name");
+          plain = on && !sp_streq(on, "Kernel");
+        }
+        else if (dk == NK_DefNode && def_at_top_level(nt, n0, d)) plain = !sp_streq(nt_str(nt, d, "name"), sym);
+      }
+      if (!plain || !cn) continue;
+      int kr = fwd_new_node_like(nt, v, "ConstantReadNode");
+      nt_node_set_str(nt, kr, "name", "Object");
+      nt_node_set_ref(nt, v, "receiver", kr);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 /* `c && (def m ...)` as a statement of a class or module body whose value nothing reads (not the body's last) ->
    `if c; def m ...; end` (`||`: `unless c`), the branch the conditional defs below choose an arm from, as they do the
    if's: left as it was, the def was a version the run may make beside the arms of the others, and a module_function

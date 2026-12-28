@@ -1725,6 +1725,7 @@ int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV =
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
 int desugar_and_or_defs(Compiler *c);
 int desugar_def_call_args(Compiler *c);
+int desugar_root_instance_method(Compiler *c);
 int desugar_mixin_stand_ins(Compiler *c);
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);

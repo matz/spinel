@@ -14034,6 +14034,51 @@ static int bam_share_parted(Compiler *c, int id, const char *sym) {
   return parted;
 }
 
+/* `um.bind_call(self, x)` or `um.bind(self).call(x)`, um a method of Kernel, Object or BasicObject that the program
+   leaves as it is (`Kernel.instance_method(:inspect)`), self an instance of a class of the program's: the builtin's
+   own method of self, `self.inspect` marked so. The wrapper's receiver is boxed, and a boxed `inspect` or `==` runs
+   the class's own def of the name, the one that made this call. */
+static int bam_self_root_call(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int direct = sp_streq(nt_str(nt, id, "name"), "bind_call"), um = nt_ref(nt, id, "receiver"), an = 0, bn = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  int self = direct && an > 0 ? av[0] : -1;
+  if (um < 0 || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) return 0;
+  if (!direct) {
+    if (nt_kind(nt, um) != NK_CallNode || !nt_str(nt, um, "name") || !sp_streq(nt_str(nt, um, "name"), "bind") || nt_safe_nav(nt, um)) return 0;
+    const int *bv = nt_call_args(nt, um, &bn);
+    self = bn == 1 ? bv[0] : -1;
+    um = nt_ref(nt, um, "receiver");
+  }
+  if (self < 0 || nt_kind(nt, self) != NK_SelfNode) return 0;
+  for (int i = direct; i < an; i++)
+    if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
+  /* (self takes the receiver's place: only one that is the capture, or reads a variable, runs nothing of its own) */
+  um = nt_paren_single(nt, um);
+  int cap = um >= 0 ? method_recv_node(c, um) : -1;
+  NodeKind uk = um >= 0 ? nt_kind(nt, um) : NK_CallNode;
+  if (cap != um && uk != NK_ConstantReadNode && uk != NK_LocalVariableReadNode && uk != NK_InstanceVariableReadNode &&
+      uk != NK_ClassVariableReadNode && uk != NK_GlobalVariableReadNode) return 0;
+  if (cap < 0 || !is_instance_method_name(nt_str(nt, cap, "name"))) return 0;
+  int k = nt_ref(nt, cap, "receiver"), san = 0;
+  const char *kn = k >= 0 && nt_kind(nt, k) == NK_ConstantReadNode ? nt_str(nt, k, "name") : NULL;
+  const int *sv = nt_call_args(nt, cap, &san);
+  const char *sym = san == 1 ? nt_str(nt, sv[0], "bam_sym") : NULL;
+  if (!sym) sym = method_sym_arg(c, cap);
+  TyKind st = infer_type(c, self);
+  int ci = ty_is_object(st) ? ty_object_class(st) : -1;
+  if (!kn || !sym || !(is_object_base_name(kn) || sp_streq(kn, "Kernel")) || ci < 0 || is_builtin_reopen(c->classes[ci].name) ||
+      class_builtin_parent(c, ci) != -116 || !builtin_object_method_known(sym) || cplan_root_method(c, id, "Object", sym, NULL) >= 0) return 0;
+  int args = nt_new_node(nt, "ArgumentsNode");
+  nt_node_set_arr(nt, args, "arguments", av + direct, an - direct);
+  nt_node_set_str(nt, id, "name", sym);
+  nt_node_set_ref(nt, id, "receiver", self);
+  nt_node_set_ref(nt, id, "arguments", an - direct ? args : -1);
+  nt_set_ignore_visibility(nt, id, 1);
+  nt_mark_builtin_call(nt, id);
+  comp_grow_node_arrays(c);
+  return 1;
+}
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   /* (repin wrappers made in an earlier round whose receiver type settled since) */
@@ -14052,6 +14097,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
   for (int b = 0; b < 2; b++)
     for (int id = an_calls_named_first(c, bnames[b]); id >= 0; id = an_calls_named_next(id))
       if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
+  static const char *const rnames[] = { "bind_call", "call", "()", "[]", NULL };
+  if (an_calls_named_first(c, "instance_method") >= 0) {
+    int *rc, nrc = an_calls_named_any(c, rnames, c->nt->count, &rc);
+    for (int q = 0; q < nrc; q++)
+      if (nt_kind(c->nt, rc[q]) == NK_CallNode && bam_self_root_call(c, rc[q])) rebound = 1;
+    free(rc);
+  }
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = rebound;
   int n0 = nt->count;
@@ -61450,6 +61502,7 @@ static void an_phase_desugar_register(Compiler *c) {
                                            ahead of the runtime-condition defs, which it answers statically */
   AN_STEP_V("desugar_vis_section_conds", desugar_vis_section_conds(c));   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
   AN_STEP_V("desugar_def_call_args", desugar_def_call_args(c));   /* memo def m = 1 in a class body -> def m = 1; memo :m */
+  AN_STEP_V("desugar_root_instance_method", desugar_root_instance_method(c));   /* old = instance_method(:inspect) ahead of def inspect -> Object.instance_method(:inspect) */
   AN_STEP_V("desugar_and_or_defs", desugar_and_or_defs(c));   /* c && (def m = 1) in a class body -> if c; def m = 1; end */
   AN_STEP_V("desugar_mixin_stand_ins", desugar_mixin_stand_ins(c));   /* include Enumerable + a def of its name that may not run -> def name(*a, &b) = super */
   analyze_cond_def_groups(c);

@@ -53424,8 +53424,15 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
        (`h.public_send(name, :x)`, name :fetch) */
     if (!elems && psb_runtime_named_send(nt, node)) psb_unread(s);
     if (nm) psb_collect_container(c, node, nm, elems, s, depth);
-    /* `v.then { |s| ... }`: what its literal block answers, its last value and each `next`'s */
-    if (nm && (sp_streq(nm, "then") || sp_streq(nm, "yield_self")) && nt_ref(nt, node, "arguments") < 0 &&
+    /* a Proc's or a Method's call (`b ? b.call : :swapcase`): what its body answers, which the walk does not follow */
+    if (!elems && nm && is_call_alias(nm)) {
+      TyKind pt = infer_type(c, nt_ref(nt, node, "receiver"));
+      if (pt == TY_PROC || pt == TY_METHOD) { psb_unread(s); return; }
+    }
+    /* `v.then { |s| ... }`: what its literal block answers, its last value and each `next`'s. `h.fetch(k) { ... }` and
+       `h.delete(k) { ... }` answer that beside what they hold */
+    int then = nm && (sp_streq(nm, "then") || sp_streq(nm, "yield_self")) && nt_ref(nt, node, "arguments") < 0;
+    if (nm && (then || sp_streq(nm, "fetch") || sp_streq(nm, "delete")) &&
         nt_kind(nt, nt_ref(nt, node, "block")) == NK_BlockNode && !an_user_defines_or_reads(c, nm)) {
       int blk = nt_ref(nt, node, "block"), *jv = NULL, nj = 0, cap = 0;
       psb_collect(c, nt_ref(nt, blk, "body"), elems, s, depth + 1);
@@ -53436,7 +53443,12 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
         if (jn == 1) psb_collect(c, jav[0], elems, s, depth + 1);
       }
       free(jv);
-      return;
+      if (then) return;
+    }
+    /* `h.fetch(k, :name)`: the default */
+    if (nm && sp_streq(nm, "fetch")) {
+      int fn = 0; const int *fv = nt_call_args(nt, node, &fn);
+      if (fn == 2 && nt_kind(nt, fv[1]) != NK_KeywordHashNode) psb_collect(c, fv[1], elems, s, depth + 1);
     }
     /* a program method's answers: `def ident(v) = v` answers what its
        calls pass (`ident(:upcase)`); a call on a receiver that may be no
@@ -53699,8 +53711,10 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     syms.wide = 1;
     psb_collect(c, ex, 0, &syms, 0);
     /* (a Symbol made at run time beside another kind: sent by its name in
-       the last arm; one only ever a Symbol is the Symbol local's) */
-    if (et != TY_POLY && !mk) syms.dyn = 0;
+       the last arm; one only ever a Symbol is the Symbol local's, and the
+       literals read are not all it holds: `pick(1) { :downcase }`) */
+    int unread = syms.dyn && et != TY_POLY && !mk;
+    if (unread) syms.dyn = 0;
     /* The literals a wide read finds need not be all the Symbols the value holds, so a Symbol-typed value takes
        the narrow read's. So does a set that needs a send by the run's name: that send reaches every writer, and
        one site would retype what another has read */
@@ -53708,8 +53722,9 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
       psb_syms_free(&syms);
       psb_syms_init(&syms);
       psb_collect(c, ex, 0, &syms, 0);
-      if (et != TY_POLY && !mk) syms.dyn = 0;
+      if (et != TY_POLY && !mk) unread |= syms.dyn, syms.dyn = 0;
     }
+    if (unread) syms.n = 0;
     /* an operator's Symbol: an arm calling it on the first value with the rest where the call passes several (a
        comparator, a fold), else sent by its name */
     if ((et == TY_POLY || mk) && syms.op) {

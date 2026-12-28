@@ -32896,7 +32896,7 @@ static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d) {
   if (ar >= 0) nt_arr(nt, ar, "arguments", &an);
   if (!nm || (strcmp(nm, "proc") && strcmp(nm, "lambda")) || an || b < 0 || nt_kind(nt, b) != NK_BlockNode) return 0;
   /* (any def of the name, a module's own `def self.proc` too: self in the hook is the module) */
-  return an_scopes_named_first(c, nm) < 0;
+  return an_scopes_named_first(c, nm) < 0 && !elab_names_method(c, nm);
 }
 static int lr_feat_opt_defaults_nil(Compiler *c, const NodeTable *nt, int dn) {
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;

@@ -9176,8 +9176,7 @@ static int refl_md_asked_names(Compiler *c, ReflNames *out) {
 }
 /* Is m among r's names? */
 static int refl_names_has(const ReflNames *r, const char *m) {
-  for (int i = 0; i < r->n; i++) if (sp_streq(r->v[i], m)) return 1;
-  return 0;
+  return refl_find(r, m) >= 0;
 }
 /* The names the table holds rows for (emit_refl_method_defined), into rn; the names its callers ask, into asked,
    where every caller names its method by a literal (the return is 1), which the caller frees */
@@ -9190,12 +9189,11 @@ static int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked) {
   for (int i = 0; i < c->n_native_methods; i++)
     if (c->native_methods[i].kind == 0) refl_note(rn, c->native_methods[i].name, 0);
   if (only) {
-    int w = 0;
-    for (int i = 0; i < rn->n; i++) {
-      if (refl_names_has(asked, rn->v[i])) { rn->v[w] = rn->v[i]; rn->show[w] = rn->show[i]; w++; }
-      else free(rn->v[i]);
-    }
-    rn->n = w;
+    ReflNames all = *rn;
+    memset(rn, 0, sizeof *rn);
+    for (int i = 0; i < all.n; i++)
+      if (refl_names_has(asked, all.v[i])) refl_note(rn, all.v[i], all.show[i]);
+    refl_free(&all);
   }
   return only;
 }
@@ -9376,7 +9374,7 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
   int oc = comp_core_class(c, CORE_OBJECT);
   const NodeTable *nt = c->nt;
   memset(td, 0, sizeof *td);
-  ReflNames off = {0};   /* (names whose callers disagree, or that the record cannot tell) */
+  ReflNames off = {0};   /* (names whose callers disagree, that the record cannot tell, or that are none of main's) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!method_defined_vis_mask(nm ? nm : "")) continue;
@@ -9387,7 +9385,8 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
     for (int ni = 0; ni < (lit ? 1 : nn + c->nscopes); ni++) {
     const char *qm = lit ? nt_str(nt, av[0], "value") : ni < nn ? names[ni] :
                      c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
-    if (!qm || refl_names_has(&off, qm) || !cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) continue;
+    if (!qm || refl_names_has(&off, qm)) continue;
+    if (!cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) { refl_note(&off, qm, 0); continue; }
     int v = -1;
     if (!kernel) v = elab_main_method_vis_at(c, id, qm);
     else {
@@ -9395,14 +9394,13 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
       if (kv < 0 && oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0) kv = cplan_program_method_vis(c, id, oc, qm, 0);
       v = kv >= 0 ? core_bit_of_vis(kv) : -1;
     }
-    int i = 0;
-    while (i < td->n && !sp_streq(td->v[i], qm)) i++;
-    if (v <= 0 || (i < td->n && td->show[i] != v)) {
+    int i = refl_find(td, qm);
+    if (v <= 0 || (i >= 0 && td->show[i] != v)) {
       refl_note(&off, qm, 0);
-      if (i < td->n) td->show[i] = 0;
+      if (i >= 0) td->show[i] = 0;
       continue;
     }
-    if (i == td->n && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
+    if (i < 0 && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
     }
   }
   refl_free(&off);

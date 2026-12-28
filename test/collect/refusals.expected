@@ -3168,6 +3168,10 @@ spinel: 1 refusal, nothing written
 == test/reject/conversion_hook_integer_to_str.rb [promote] rc=1
 spinel: test/reject/conversion_hook_integer_to_str.rb:8: an implicit conversion through to_str of a value whose class only the run time knows, where the program redefines Integer#to_str, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/conversion_hook_kernel_to_a_nested_alias_other_module.rb [default] rc=1
+spinel: test/reject/conversion_hook_kernel_to_a_nested_alias_other_module.rb:9: an implicit conversion of a value of class Integer through Kernel#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/conversion_hook_kernel_to_a_nested_alias_other_module.rb [promote] rc=1
+spinel: test/reject/conversion_hook_kernel_to_a_nested_alias_other_module.rb:9: an implicit conversion of a value of class Integer through Kernel#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_nilclass_to_ary.rb [default] rc=1
 spinel: test/reject/conversion_hook_nilclass_to_ary.rb:9: an implicit conversion of a value of class NilClass through NilClass#to_ary, which the program redefines, is not supported: the conversion would not call it; call to_ary explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_nilclass_to_ary.rb [promote] rc=1

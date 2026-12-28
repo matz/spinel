@@ -41646,6 +41646,9 @@ static int cca_const_value(const NodeTable *nt, int v) {
 /* v: the constant the write reads, or -1 for a new object (an entry with no from); fresh 0 and v -1: a value
    that may be anything, which records nothing (an earlier alias still binds the name, as far as it is known) */
 static void cca_add_1(const NodeTable *nt, const char *to, int v, const char *lex, int node, int sure);
+/* (cca_unsure_all: the program may remove a constant (`remove_const`, also by a send), or a path was cut to fit:
+   every alias may hold another class) */
+static int cca_unsure_all;
 /* Is a frame of lex a class or module that the walk opened with a superclass or a mixin? */
 static int cca_lex_anc(const char *lex) {
   char fr[256];
@@ -41691,6 +41694,8 @@ add:
   CdefConstAlias *e = &cca_v[cca_n++];
   snprintf(e->to, sizeof e->to, "%s", to);
   snprintf(e->from, sizeof e->from, "%s", from);
+  /* (a path cut to fit may meet another one that shares its start) */
+  if (strlen(to) >= sizeof e->to - 1 || strlen(from) >= sizeof e->from - 1) cca_unsure_all = 1;
   snprintf(e->lex, sizeof e->lex, "%s", v >= 0 && !vroot ? lex : "");
   e->node = node;
   e->sure = sure;
@@ -42136,6 +42141,7 @@ static int cdef_alias_builtins(const CondDef *d) {
     else path[n++] = *q;
   }
   path[n] = '\0';
+  if (n + 4 >= sizeof path) return 0;   /* (a path cut to fit: read as master reads it) */
   cca_nm = 0;
   cca_other = 0;
   cca_nspan = 0;
@@ -42157,6 +42163,10 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
   cca_nt = nt;
   cca_sclass = cca_keep_obj = 0;
   cca_own_cs = ct_method_defined_for_class_values(nt, nt_parents(nt), "const_set");
+  cca_unsure_all = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, u) if (sp_streq(nt_str(nt, u, "name"), "remove_const")) cca_unsure_all = 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, u) if (sp_streq(nt_str(nt, u, "value"), "remove_const")) cca_unsure_all = 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, u) if (sp_streq(nt_str(nt, u, "content"), "remove_const")) cca_unsure_all = 1;
   free(cca_pos);
   cca_pos = nt->count > 0 ? malloc(sizeof *cca_pos * (size_t)nt->count) : NULL;
   if (cca_pos) {
@@ -42227,11 +42237,14 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
     int nreal = v[i].cls >= 0 && cn && !cdef_def_in_builtin_class(c, &v[i]) ? cdef_alias_builtins(&v[i]) : 0;
     int maybe = nreal > 1 || (nreal && cca_other) ? 1 : nreal ? 2 : 0;
     /* (an alias that may hold another class, or no builtin, on some run: the header is read as master reads it) */
-    if (maybe == 1) nreal = 0, maybe = 0;
-    for (int r = 0; r < (nreal ? nreal : 1); r++) {
-      const char *on = nreal ? cca_found[r] : cn;
+    if (maybe == 1 || (nreal && cca_unsure_all)) nreal = 0, maybe = 0;
+    /* (past the alias's builtins, the pair master gives the header: a nested `module Kernel` that is an alias of
+       Comparable keeps the refusal for Kernel) */
+    for (int r = 0; r <= nreal; r++) {
+      const char *on = r < nreal ? cca_found[r] : cn;
+      if (r == nreal) maybe = 0;
       if (!on || strlen(on) >= 32 ||
-          (!nreal && v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && !is_object_base_name(on) && !sp_streq(on, "Kernel")))
+          (r == nreal && v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && !is_object_base_name(on) && !sp_streq(on, "Kernel")))
         continue;
       SP_VEC_ENSURE(chk_pairs, chk_cap, chk_n + 1, 8);
       SP_VEC_ENSURE(chk_defs, chk_dcap, chk_n + 1, 8);

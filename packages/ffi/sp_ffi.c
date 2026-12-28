@@ -12,6 +12,11 @@
  * stays with whoever the Ruby side says owns it (see MemoryPointer in ffi.rb,
  * whose bytes live in a GC string so the collector frees them).
  */
+/* RTLD_DEFAULT and RTLD_NEXT: an older glibc (2.28) declares them only for
+   _GNU_SOURCE, and the package dropped out of the build there */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "spinel/runtime.h"
 #include "sp_sched.h"   /* sp_native_enter / sp_native_leave: no-ops without threads */
 #include <dlfcn.h>
@@ -84,7 +89,9 @@ sp_int sp_ffi_rtld(sp_int which) {
     case 2: return RTLD_GLOBAL;
     case 3: return RTLD_LOCAL;
     case 4: return (sp_int)(intptr_t)RTLD_DEFAULT;    /* dlsym handles, for fiddle */
+#ifdef RTLD_NEXT   /* not in the dlfcn.h of the Windows shim */
     case 5: return (sp_int)(intptr_t)RTLD_NEXT;
+#endif
     default: return 0;
   }
 }

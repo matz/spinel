@@ -347,7 +347,8 @@ int sp_exc_cls_matches(const char *raised, const char *target) {
      second copy here, and the two drifted (Errno::* / SystemCallError reached
      only one of them, so `rescue SystemCallError` missed what #is_a? matched). */
   const char *cls = raised;
-  for (int depth = 0; depth < 30 && cls; depth++) {
+  /* (a class's ancestry ends: no depth to cap) */
+  while (cls) {
     if (sp_exc_level_matches(cls, target)) return 1;
     const char *parent = NULL;
     /* user hierarchy first */
@@ -370,7 +371,7 @@ int sp_exc_cls_matches(const char *raised, const char *target) {
 int sp_exc_nearest_cls(const char *raised, const char *const *targets, int n) {
   if (!raised) return -1;
   const char *cls = sp_exc_canonical_name(raised);
-  for (int depth = 0; depth < 30 && cls; depth++) {
+  while (cls) {
     for (int i = 0; i < n; i++)
       if (sp_exc_level_matches(cls, sp_exc_canonical_name(targets[i]))) return i;
     const char *parent = NULL;
@@ -416,7 +417,7 @@ int sp_exc_is_standard_error(const char *raised) {
     "Interrupt", "SystemExit", "SystemStackError", "fatal", NULL
   };
   const char *cls = raised;
-  for (int depth = 0; depth < 30 && cls; depth++) {
+  while (cls) {
     if (!strcmp(cls, "StandardError")) return 1;
     for (int i = 0; NONSTD[i]; i++)
       if (!strcmp(cls, NONSTD[i])) return 0;
@@ -1653,13 +1654,17 @@ const char *(*sp_user_exc_message_fn)(sp_Exception *) = NULL;
 const char *(*sp_user_exc_detailed_fn)(sp_Exception *, int, sp_RbVal) = NULL;
 void *(*sp_user_exc_reinit_fn)(const char *cls, const char *msg, void *obj) = NULL;
 void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal *av) = NULL;
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_exc_user_raise = 0;
+#endif
 /* The raise point's frame (sp_alloc.h): stored by the point, taken by the
    raise, and kept as the last raise's for the rescue that lands and the
    report of one nothing rescues. A raise that keeps the frames it had (a
    re-raise, an ensure resuming) keeps the last one too. */
+#ifndef SP_TLS_GROUP
 SP_TLS const sp_raise_site_t *sp_raise_site = NULL;
 SP_TLS const sp_raise_site_t *sp_raise_last_site = NULL;
+#endif
 const sp_raise_site_t sp_raise_site_none = { NULL, 0, NULL };
 SP_TLS int sp_exc_bt_arg_locations = 0;
 SP_TLS void *sp_exc_bt_arg_locs = NULL;
@@ -1765,7 +1770,7 @@ sp_int sp_exc_is_a(volatile sp_Exception *ve, const char *cn) {
   /* find the exception's class chain and check if cn appears in it */
   const char *cls = e->cls_name;
   int used_parent = 0;
-  for (int depth = 0; depth < 20 && cls; depth++) {
+  while (cls) {
     if (!strcmp(cls, cn)) return 1;
     const char *parent = sp_exc_parent_of_name(cls);
     if (!parent) {
@@ -1928,16 +1933,23 @@ SP_NORETURN void sp_exc_abort_trap(void) {
    compiled into every program. Per worker (SP_TLS) in the threaded build. */
 #include "sp_alloc.h"   /* sp_str_empty */
 const int SP_EXC_DEPTHS_SYM(SP_EXC_STACK_MAX, SP_CATCH_STACK_MAX) = 1;
-SP_TLS jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
+#ifndef SP_TLS_GROUP
+SP_TLS_BIG jmp_buf sp_exc_stack[SP_EXC_STACK_MAX];
 SP_TLS const char *sp_exc_msg[SP_EXC_STACK_MAX];
 SP_TLS int sp_exc_rootmark[SP_EXC_STACK_MAX];
+#endif
 #ifdef SP_CEXT
 SP_TLS sp_cext_arena_mark sp_exc_cextmark[SP_EXC_STACK_MAX];
 #endif
+#ifndef SP_TLS_GROUP
 SP_TLS volatile int sp_exc_top = 0;
+#endif
 SP_TLS int sp_exc_mm_why;
+#ifndef SP_TLS_GROUP
 SP_TLS const char *sp_exc_cls[SP_EXC_STACK_MAX];
+#endif
 SP_TLS volatile const char *sp_last_exc_cls = sp_str_empty;
+#ifndef SP_TLS_GROUP
 SP_TLS void *sp_exc_obj[SP_EXC_STACK_MAX];
 SP_TLS void *sp_pending_exc_obj = NULL;
 SP_TLS void *sp_pending_cause = NULL;
@@ -1947,10 +1959,12 @@ SP_TLS void *sp_explicit_cause = NULL;
 SP_TLS int sp_explicit_cause_set = 0;
 SP_TLS int sp_reraise_continues = 0;
 SP_TLS void *sp_exc_handling[SP_EXC_STACK_MAX];
+#endif
 /* Set while the bottom of the handler stack is the exception an at_exit hook
    or END block started with, not one it handles. It belongs to the fiber
    running the hook, so it travels with the handler stack: a thread or fiber
    that runs during the hook starts without it. */
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_at_exit_inherited = 0;
 SP_TLS int sp_rescue_sp = 0;
 SP_TLS int sp_rescue_mark[SP_EXC_STACK_MAX];
@@ -1959,25 +1973,32 @@ SP_TLS void *sp_re_frame_top = NULL;
 SP_TLS void (*sp_re_unwind_hook)(int to_catch, int idx) = NULL;
 SP_TLS void (*sp_re_unwind_to_hook)(void *top) = NULL;
 SP_TLS int sp_unwind_kind = SP_UNWIND_NONE;
+#endif
 SP_TLS int sp_unwind_target = -1;
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_unwind_exc_top = 0;
 SP_TLS struct sp_proc_home *sp_unwind_home = NULL;
-SP_TLS jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];
+SP_TLS_BIG jmp_buf sp_catch_stack[SP_CATCH_STACK_MAX];
 SP_TLS const char *sp_catch_tag[SP_CATCH_STACK_MAX];
 SP_TLS unsigned char sp_catch_tag_kind[SP_CATCH_STACK_MAX];
-SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
+#endif
+SP_TLS_BIG sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX];
 SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX];
 SP_TLS volatile int sp_catch_top = 0;
 SP_TLS jmp_buf *sp_brk_stack;
+#endif
 SP_TLS sp_RbVal *sp_brk_val;
+#ifndef SP_TLS_GROUP
 SP_TLS sp_int *sp_brk_serial;
 SP_TLS int *sp_brk_exc_top;
 SP_TLS int *sp_brk_recur_mark;
 SP_TLS void **sp_brk_re_top;
 SP_TLS volatile int sp_brk_top = 0;
 SP_TLS sp_proc_home *sp_proc_ret_head = NULL;
+#endif
 
 /* Grow a per-fiber snapshot buffer to hold at least `need` elements.
    The first allocation sizes to `need` (a fiber typically holds a single
@@ -2430,6 +2451,7 @@ void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt) {
    so the caller's report stands and the process dies as before. */
 static void sp_raise_from_fault(const char *cls, const char *msg) {
   if (sp_exc_top <= 0) return;   /* nothing armed: let the handler report */
+  sp_ivtbl_tables_abandon();
   sp_exc_msg[sp_exc_top-1] = msg;
   sp_exc_cls[sp_exc_top-1] = cls;
   sp_exc_obj[sp_exc_top-1] = NULL;
@@ -2590,6 +2612,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   /* a raise leaves any region a signal may be raised in at once (#9222):
      what follows allocates */
   sp_sig_async_ok = 0;
+  sp_ivtbl_tables_abandon();
   /* Launder the message into a String object and root the copy before anything
      below allocates. `msg` is the caller's own pointer and comes in one of two
      shapes, neither of which survives a collection here. A raiser that formats
@@ -2919,6 +2942,113 @@ void sp_unwind_resume(void) {
   sp_poly_recur_pop(sp_catch_recur_mark[sp_unwind_target]);
   if (sp_re_frame_top) sp_re_unwind_hook(1, sp_unwind_target);
   longjmp(sp_catch_stack[sp_unwind_target], 1);
+}
+/* Push a handled exception. sp_rescue_sp grows with recursion *through* rescue
+   bodies (the handler stays pushed across the recursive call it makes, unlike a
+   begin frame which is popped first), so a fixed SP_EXC_STACK_MAX can be reached;
+   fail loudly rather than write past sp_exc_handling.
+   An exception an at_exit hook handles takes the place of the one the hook
+   started with: `$!` is nil once that rescue is done, until the next hook, as
+   in CRuby, whose rescue clears the errinfo a hook started with. */
+void sp_rescue_push(void *e) {
+  if (sp_rescue_sp >= SP_EXC_STACK_MAX) {
+    fprintf(stderr, "rescue nesting too deep (> %d)\n", SP_EXC_STACK_MAX);
+    exit(1);
+  }
+  if (sp_at_exit_inherited) { sp_at_exit_inherited = 0; sp_exc_handling[0] = NULL; }
+  sp_exc_handling[sp_rescue_sp++] = e;
+}
+static inline void sp_exc_frame_push(int top) {
+  sp_exc_rootmark[top] = sp_gc_nroots; sp_rescue_mark[top] = sp_rescue_sp;
+  sp_exc_msg[top] = 0; sp_exc_obj[top] = 0; sp_exc_top = top + 1;
+}
+void sp_exc_enter(void) {
+  sp_exc_check_depth();
+  sp_exc_frame_push(sp_exc_top);
+}
+/* The landings of begin/rescue sites, described in sp_exc_ctx.h */
+int sp_exc_landed(void) {
+  int top = sp_exc_top - 1;
+  sp_exc_top = top;
+  sp_gc_nroots = sp_exc_rootmark[top]; sp_rescue_sp = sp_rescue_mark[top];
+  return sp_unwind_kind == SP_UNWIND_NONE;
+}
+/* A Fiber#kill (lib/sp_fiber.c) bypasses every rescue clause. strcmp, not
+   sp_str_eq: a class name may be a bare literal, with no marker byte. */
+static int sp_exc_is_kill(void) {
+  const char *cls = (const char *)sp_last_exc_cls;
+  return cls[0] == 'F' && strcmp(cls, "FiberKillSignal") == 0;
+}
+void sp_exc_rescue_land(void) {
+  if (!sp_exc_landed()) sp_unwind_resume();
+  if (sp_exc_is_kill()) sp_raise_cls("FiberKillSignal", sp_exc_msg[sp_exc_top]);
+}
+/* (strcmp here too, for the same reason) */
+int sp_exc_matches_names(const char *raised, const char *names) {
+  if (!names) return sp_exc_is_standard_error(raised);
+  for (const char *n = names; *n; n += strlen(n) + 1) {
+    if (*n == '*') return 1;
+    if (*n == '=' ? !strcmp(raised, n + 1) : sp_exc_cls_matches(raised, n)) return 1;
+  }
+  return 0;
+}
+/* The exception goes on to the next handler as it was raised: its object
+   (the ivars, a SystemExit's status: #1415, #2761), its cause and its
+   raise's frames. */
+SP_NORETURN void sp_exc_pass(void) {
+  sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1;
+  sp_raise_cls((const char *)sp_last_exc_cls, sp_exc_msg[sp_exc_top]);
+}
+sp_Exception *sp_exc_rescue_as(const char *names, int last, size_t size, const char *only) {
+  const char *cls = (const char *)sp_last_exc_cls, *msg = sp_exc_msg[sp_exc_top];
+  if (!sp_exc_matches_names(cls, names)) {
+    if (last) sp_exc_pass();
+    return NULL;
+  }
+  /* The object the raise carried, so that $!, the clause's variable and what
+     was raised are one, or one built now. A carried one of another class than
+     the variable's has not its fields: the variable gets an empty one. */
+  sp_Exception *e = (sp_Exception *)sp_exc_obj[sp_exc_top];
+  if (size) {
+    if (!e || (only && !sp_exc_cls_matches(cls, only))) e = (sp_Exception *)sp_exc_new_sub_sized(size, cls, msg);
+  }
+  else if (!e) e = sp_exc_new_for_catch(cls, msg);
+  /* The push is what roots one built here, so it goes ahead of anything that
+     allocates; the arm's end pops it. */
+  sp_rescue_push(e);
+  /* Only an exception without a backtrace takes this raise's (#895, #4310). */
+  sp_exc_take_backtrace(e);
+  /* It never loses a cause it already carries (#3745). The object can be OLD
+     (raised again, or a constant's), so the store takes the barrier, after
+     what allocates: a collection there would clear the barrier's record. */
+  if (!e->cause) { sp_gc_wb((void *)e); e->cause = (sp_Exception *)sp_pending_cause; }
+  sp_pending_cause = NULL;
+  return e;
+}
+sp_Exception *sp_exc_rescue(const char *names, int last) {
+  return sp_exc_rescue_as(names, last, 0, NULL);
+}
+int sp_exc_rescue_rearm(const char **msg, const char **cls) {
+  int top = sp_exc_top;
+  if (sp_exc_is_kill()) { *msg = sp_exc_msg[top]; *cls = sp_exc_cls[top]; return 0; }
+  /* the clauses read the exception at sp_exc_top, one slot above the frame
+     pushed here: it moves up first */
+  sp_exc_check_depth();
+  if (SP_UNLIKELY(top + 1 >= SP_EXC_STACK_MAX)) sp_stack_too_deep();
+  sp_exc_msg[top + 1] = sp_exc_msg[top]; sp_exc_cls[top + 1] = sp_exc_cls[top]; sp_exc_obj[top + 1] = sp_exc_obj[top];
+  sp_exc_frame_push(top);
+  return 1;
+}
+int sp_exc_rescue_left(const char **msg, const char **cls, void **obj) {
+  if (!sp_exc_landed()) return 0;
+  int top = sp_exc_top;
+  /* held as its object, which takes the cause a raise in a clause gave it
+     (the exception that clause handled), as a rescue's binding does */
+  sp_Exception *e = sp_exc_obj[top] ? (sp_Exception *)sp_exc_obj[top] : sp_exc_new_for_catch(sp_exc_cls[top], sp_exc_msg[top]);
+  if (!e->cause) { sp_gc_wb((void *)e); e->cause = (sp_Exception *)sp_pending_cause; }
+  sp_pending_cause = NULL;
+  *msg = sp_exc_msg[top]; *cls = sp_exc_cls[top]; *obj = e;
+  return 1;
 }
 void sp_exc_arm(jmp_buf b)     { sp_exc_check_depth();
 #ifdef SP_CEXT

@@ -1,0 +1,24 @@
+[:a, :reduce]
+[:b, :reduce]
+[:c, :reduce]
+3
+:reduce
+:reduce
+:reduce
+[10, 20]
+[3, 4]
+:map
+:map
+[4]
+[3, 4]
+[]
+[]
+Enumerator
+3
+3
+argument
+:first
+receiver
+:first
+block
+:map

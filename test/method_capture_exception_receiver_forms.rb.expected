@@ -1,0 +1,17 @@
+NameError
+undefined method 'gone' for class 'E'
+:own
+NameError
+undefined method 'gone' for class 'E'
+NameError
+undefined method 'gone' for class 'E'
+:own
+NameError
+undefined method 'gone' for class 'E'
+:own
+"boom"
+NameError
+undefined method 'gone' for class 'E'
+NameError
+undefined method 'gone' for class 'ArgumentError'
+"bad"

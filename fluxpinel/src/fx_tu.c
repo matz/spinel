@@ -231,6 +231,12 @@ static double fx_mono_now(void) {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
+#ifdef FX_KERNEL
+static int fx_load_path_used;          /* global.c: the program has read $LOAD_PATH */
+static SP_COLD SP_NOINLINE void fx_load_path_enter(void);
+static SP_COLD SP_NOINLINE void fx_load_path_leave(void);
+static int fx_lock_depth(void);
+#endif
 static void fx_lock(void) {
   if (!fx_walker_lock) return;
   fx_lock_adopt();
@@ -252,10 +258,16 @@ static void fx_lock(void) {
     fx_lock_slice_at = fx_mono_now();   /* the new holder's quantum starts */
   }
   if (in_trap) t->in_trap = in_trap;
+#ifdef FX_KERNEL
+  if (SP_UNLIKELY(fx_load_path_used) && fx_lock_depth() == 1) fx_load_path_enter();
+#endif
 }
 static void fx_unlock(void) {
   if (!fx_walker_lock) return;
   fx_lock_adopt();
+#ifdef FX_KERNEL
+  if (SP_UNLIKELY(fx_load_path_used) && fx_lock_depth() == 1) fx_load_path_leave();
+#endif
   sp_Mutex_unlock(fx_walker_lock);
 }
 

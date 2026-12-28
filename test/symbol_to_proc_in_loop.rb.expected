@@ -1,0 +1,7 @@
+["AB", 2, "ba"]
+[["AB", true, -2], [2, true, -2], ["ba", true, -2]]
+["AB", 2, "ba"]
+["XY", 2, "yx"]
+["Q", "xq", 1]
+[[:upcase, "MN"], [:size, "2"], [:reverse, "nm"]]
+["AB", 2, "ba"]

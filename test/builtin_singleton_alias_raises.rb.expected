@@ -3,5 +3,5 @@ Time
 Time
 spinel: Dir.exist?: rebinding a builtin singleton method captured by an alias is not supported
 true
-spinel: Regexp.escape: rebinding a builtin singleton method captured by an alias is not supported
+private of a method whose name is known only at run time (use a literal Symbol or String)
 "a\\.b"

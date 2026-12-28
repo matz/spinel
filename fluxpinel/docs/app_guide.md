@@ -141,9 +141,15 @@ interpreter loads such a file.
 - **Rule.** Write the app with no call of `eval`, when the speed of
   the whole app is important.
 - **Reason.** The build has no rule that gives an `eval` alone to the
-  interpreter. The interpreter runs all of an app that has one, and the
-  build tells `no rule for FILE:LINE: unsupported eval of a runtime
-  string`.
+  interpreter. The interpreter runs all of an app that has one. For an
+  `eval` in a method, the build tells `FILE:LINE: eval is not supported`
+  and `spinel compiles a place of it to a raise`. For an `eval` at the
+  top level, the build tells `no rule for FILE:LINE: unsupported eval of
+  a runtime string`. For an app that has a refused place and an `eval`
+  in a method, the build tells `no rule for FILE:LINE: eval is not
+  supported`.
+- One `eval` in the compiled code has this effect, also in a method
+  that the app does not call.
 - A file that the app reads with `load` can use `eval`. The
   interpreter runs such a file in each case.
 
@@ -245,3 +251,48 @@ This rule applies only when you give `--ext-class`.
 - Example: in the `spinatra` example, the Hash of the headers has
   String keys and String values. A loaded file stores
   `headers["x-posts"] = "3"`. With the Integer `3`, it gets `TypeError`.
+
+### 3.13 Call a method of a module of the run time in code that the interpreter runs
+
+- **Rule.** When a method body includes or prepends a module that its
+  caller gives, call the methods of that module only in a file that the
+  app loads.
+- **Reason.** The build gives such an `include` or `prepend` to the
+  interpreter, and the interpreter alone has the module among the
+  ancestors of the class. The compiled part does not find its methods,
+  and a call there raises `NoMethodError`.
+- **No error tells these cases.** In the compiled part, a method of the
+  class runs in place of a method of the module with the same name. A
+  prepended method does not run there. `is_a?`, `include?`,
+  `respond_to?`, `ancestors` and `case` with `when` answer with no
+  module there.
+- Do not pass a builtin module such as `Comparable` in this way. Write
+  `include Comparable` in the class body.
+- Example: `def self.helpers(*mods) = include(*mods)` in the compiled
+  part, and `Page.helpers(Emphasis)` in a file that the app loads. A
+  route in that file calls a method of `Emphasis`.
+
+### 3.14 Give a loaded file its own instance variables
+
+- **Rule.** In a file that the app loads, write only the instance
+  variables that the compiled class does not name. Change a variable of
+  the compiled class with a method of that class.
+- **Reason.** A variable that the compiled class names is a field of a
+  C type in the object. The interpreter has no conversion to that type,
+  and a write raises `NotImplementedError`. The interpreter keeps a
+  variable with any other name on the object.
+- **No error tells these cases.** The compiled part does not see a
+  variable that a loaded file has set. These places of the compiled
+  part answer with no such variable:
+  - `instance_variables`, `instance_variable_get` and
+    `instance_variable_defined?`
+  - `inspect`
+  - a copy of the object by `dup`, by `clone` or through Marshal
+- In a loaded file, `instance_variables` lists the variable, and `dup`
+  and `clone` keep it.
+- Do not copy the object in the compiled part after a loaded file has
+  set a variable. An app that makes a copy of itself for each request
+  (`dup.call(env)`) loses the variables of the copy.
+- Example: in the `spinatra` example, a helper of the app has a memo,
+  `def user = @user ||= find_user`. The compiled class has `@status`,
+  so the app calls `status 404` and does not write `@status = 404`.

@@ -1,0 +1,12 @@
+{go: "moves", stop: ""}
+[:go, :stop]
+"go(1,2)"
+"stop()"
+[:a, :b]
+[:c]
+nil
+:b
+:c
+[:x, :y]
+0
+1

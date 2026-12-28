@@ -1,0 +1,29 @@
+[:found, "alpha.txt"]
+nil
+nil
+nil
+nil
+42
+nil
+nil
+nil
+nil
+"alpha.txt"
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+[nil, nil]
+[nil, nil]
+nil
+[Item, nil]
+1
+true
+[nil, nil, ["alpha.txt", "beta.txt"]]
+nil
+nil
+[:line, "a"]
+[:ioline, "a"]

@@ -1,0 +1,27 @@
+{"k" => 1, "k" => 2}
+{"k" => 1, "k" => 2}
+{"k" => 1, "k" => 2}
+false
+false
+false
+true
+false
+true
+true
+true
+true
+2
+Hash
+11
+4
+{x: 1}
+false
+true
+true
+{x: 1}
+[["k", 1], ["k", 2]]
+2
+true
+true
+:ok_frozen_again
+FrozenError

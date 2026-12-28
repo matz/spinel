@@ -113,6 +113,11 @@ SP_NORETURN void sp_raise_load_error(const char *feature);
    (sp_require_search). Allocated and marked as
    $LOADED_FEATURES' array is. */
 extern sp_StrArray *sp_load_path_cache;
+/* Called ahead of each read of the Array: an interpreter in the program has a
+   $LOAD_PATH of its own, and brings this one up to it (Fluxpinel). */
+extern void (*sp_load_path_hook)(void);
+/* Set by a read, and it stays: whoever read the Array can keep and change it. */
+extern int sp_load_path_read;
 sp_StrArray *sp_get_load_path(void);
 int sp_argf_ensure(void);
 const char *sp_argf_gets(void);

@@ -379,7 +379,6 @@ range_reopened_member_answer
 range_reopened_time_range
 rational_include_method
 rational_pow_bignum
-recursive_default_reads_block
 recursive_mixin_extended_hook
 recursive_mixin_feature_hook
 recursive_mixin_feature_hook_block

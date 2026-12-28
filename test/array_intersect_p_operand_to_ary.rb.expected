@@ -1,0 +1,14 @@
+recv
+conv
+true
+recv
+true
+undefined method 'intersect?' for nil
+no implicit conversion of nil into Array
+false
+true
+true
+no implicit conversion of Integer into Array
+false
+no implicit conversion of nil into Array
+no implicit conversion of Range into Array

@@ -199,5 +199,6 @@
   X(SYM_U_ENUM_TO_A, "__enum_to_a") \
   X(SYM_U_IE_BIND, "__ie_bind") \
   X(SYM_U_ENUM_NAMED, "__enum_named") \
+  X(SYM_U_ENUM_SIZELESS, "__enum_sizeless") \
   X(SYM_U_BLK_CONV, "__blk_conv") \
   X(SYM_NO_SUCH_CONST, "SpinelNoSuchConstant__")

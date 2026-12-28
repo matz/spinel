@@ -1,0 +1,7 @@
+[1]
+"== [1]"
+:own
+private method 'hid' called for an instance of L
+private method 'hid' called for an instance of M
+private method 'hid' called for an instance of L
+undefined method 'hid' for an instance of M

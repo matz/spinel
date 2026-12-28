@@ -580,18 +580,22 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
     return 1;
   }
-  /* == and eql?: the same class, and members that are == or eql? */
+  /* == and eql?: the same class, and members that are == or eql?. A pair met
+     again inside its own == is equal, as in CRuby; eql? of the members keeps
+     such a record itself (sp_poly_eql), and is not the == of the pair */
   if (argc == 1 && (FX_IS("==") || FX_IS("eql?") || FX_IS("!="))) {
     sp_RbVal o = argv[0];
-    int eq = r.v.p == o.v.p;
-    if (!eq && fx_record_class(o) && fx_class_of(o) == fx_class_of(r)) {
+    int eq = r.v.p == o.v.p, eql = FX_IS("eql?");
+    if (!eq && fx_record_class(o) && fx_class_of(o) == fx_class_of(r) &&
+        !(eq = !eql && sp_poly_recur_seen(SP_POLY_RECUR_REC_EQ, r.v.p, o.v.p))) {
       eq = 1;
-      int eql = FX_IS("eql?");
+      int mark = eql ? -1 : sp_poly_recur_push(SP_POLY_RECUR_REC_EQ, r.v.p, o.v.p);
       for (int i = 0; i < rk->nmembers && eq; i++) {
         v = fx_rec_get(o, rk, i);
         sp_RbVal w = fx_rec_get(r, rk, i);
         eq = eql ? sp_poly_eql(w, v) : (w.tag == SP_TAG_CLASS && sp_poly_equal(w, v)) || sp_poly_truthy(fx_send(w, "==", 1, &v));
       }
+      if (!eql) sp_poly_recur_pop(mark);
     }
     *out = sp_box_bool(name[0] == '!' ? !eq : eq);
     return 1;

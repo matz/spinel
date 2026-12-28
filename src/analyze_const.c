@@ -521,10 +521,6 @@ static int cr_recv_owner(Compiler *c, int call, int recv) {   /* -2: not known *
   int k = const_get_recv_class(c, call, recv);
   return k == CG_OBJECT ? -1 : k >= 0 ? cr_owner(c, k) : -2;
 }
-static const char *cr_literal(const NodeTable *nt, int n) {
-  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
-  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-}
 /* The names the program removes, sorted, each with what one walk of the
    program says of it: the constants of the leaf, the owners that write it,
    and whether a use tests or names more than the flag does (an `||=`, `&&=`
@@ -561,7 +557,7 @@ static int cr_uses(Compiler *c, CrName *names, int nn) {
       const char *cn = nt_str(nt, id, "name");
       int ac = 0; const int *av = nt_call_args(nt, id, &ac);
       int at = cn && is_const_set_name(cn) ? 0 : 1;
-      const char *v = ac > at ? cr_literal(nt, av[at]) : NULL;
+      const char *v = ac > at ? an_literal_name(nt, av[at]) : NULL;
       if (!v) return 0;
       CrName *u = cr_find(names, nn, v);
       if (u) cr_write(u, cr_recv_owner(c, id, nt_ref(nt, id, "receiver")));
@@ -611,7 +607,7 @@ static void an_const_removals(Compiler *c) {
     if (sent && sp_streq(cn, "public_send")) continue;
     if (sent && (sp_streq(cn, "__send__") ? own_usend : own_send)) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-    const char *leaf = ac == (sent ? 2 : 1) ? cr_literal(nt, av[ac - 1]) : NULL;
+    const char *leaf = ac == (sent ? 2 : 1) ? an_literal_name(nt, av[ac - 1]) : NULL;
     int owner = leaf ? cr_recv_owner(c, id, recv) : -2;
     if (owner == -2) continue;
     SP_VEC_ENSURE(calls, ccap, ncalls + 1, 8);
@@ -963,6 +959,7 @@ int an_class_needs_presence(Compiler *c, int ci) {
       is_builtin_exception_name(c->classes[ci].name)) return 0;
   /* (a singleton class the passes made for one object, `def U.inspect`, is no constant of the program) */
   if (c->classes[ci].is_singleton_of || c->object_standin == ci + 1) return 0;
+  if (c->classes[ci].au_err) return 1;   /* (its autoload's load may have raised a LoadError, before the header or after) */
   int node = c->classes[ci].def_node;
   if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantPathWriteNode) return 1;
   /* (a builder under a condition, `K = Class.new { } unless defined?(K)`, or a
@@ -1086,7 +1083,7 @@ static int class_presence_at(Compiler *c, int id, int ci, int plain, int program
   for (; own >= 0 && !in_own; own = c->classes[own].enclosing_class) in_own = own == ci;
   if (nt_kind(c->nt, def) != NK_ConstantPathWriteNode) {
     if (in_own) return 0;
-    if (header_in_unplaced_file(c, ci)) return ci + 1;
+    if (c->classes[ci].au_err || header_in_unplaced_file(c, ci)) return ci + 1;
     /* a read that can run ahead of the header (top-level code, BEGIN, a
        method or a proc made before it), or after one that may not have run
        (under a condition), asks its flag */
@@ -1185,6 +1182,8 @@ int an_const_path_keys(Compiler *c, int v, const char **early, int cap, int *rea
     /* (a registered segment may name a constant though no write defines it) */
     if (!const_seg_resolves(c, seg)) return -1;
     LocalVar *lv = comp_const(c, nm);
+    /* (File::LOCK_EX is not the program's LOCK_EX, whenever that is written) */
+    if (lv && lv->const_early && !const_path_reaches_leaf_const(c, seg)) lv = NULL;
     int check = (lv && lv->const_early) || ce.class_presence;
     if (check && ne < cap) {
       if (early) early[ne] = lv ? lv->name : nm;

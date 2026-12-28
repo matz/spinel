@@ -1,0 +1,24 @@
+:quiet
+17
+{"a" => 1}
+3
+-Infinity
+"abc"
+18
+true
+true
+false
+1
+Other
+[:object]
+:updated
+{"a" => 1}
+[:object, :object]
+:shifted
+16
+[:object, :object, :object]
+:added
+5
+[:object, :object, :object, :object]
+:shadow
+Shadow::Hash

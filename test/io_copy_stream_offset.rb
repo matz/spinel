@@ -504,3 +504,35 @@ Dir.mktmpdir do |dir|
     f.close
   end
 end
+
+# a read, then a copy shorter than what stdio holds: the descriptor is left
+# after the copy
+require "stringio"
+Dir.mktmpdir do |dir|
+  path = File.join(dir, "held")
+  ["rb", "r+"].each do |mode|
+    File.binwrite(path, "0123456789")
+    File.open(path, mode) do |f|
+      p f.read(2)
+      # (nothing asks the File between the copy and the sysread)
+      p IO.copy_stream(f, StringIO.new, 3)
+      p IO.for_fd(f.fileno, autoclose: false).sysread(4)
+      p f.pos
+    end
+  end
+  # (a byte pushed back and not copied is still read)
+  File.binwrite(path, "0123456789")
+  File.open(path, "rb") do |f|
+    p f.read(2)
+    f.ungetc("QR")
+    o = StringIO.new
+    p IO.copy_stream(f, o, 1), o.string, f.read(3)
+  end
+  # (one that differs from the file only far in)
+  File.binwrite(path, "x" * 100)
+  File.open(path, "rb") do |f|
+    f.read(50)
+    f.ungetc("x" * 20 + "Y")
+    p IO.copy_stream(f, StringIO.new, 1), f.read(24)
+  end
+end

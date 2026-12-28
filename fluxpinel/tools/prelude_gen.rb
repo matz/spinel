@@ -13,6 +13,9 @@ src = ARGV[0]
 abort "usage: ruby tools/prelude_gen.rb PRELUDE.rb" if src.nil?
 
 File.binread(src).each_line do |line|
+  # A checkout with core.autocrlf (Windows) has CRLF: a raw CR in the
+  # literal ends the line for the C compiler.
+  line = line.sub(/\r\n\z/, "\n")
   puts '"' + line.gsub(/[\\"]/) { "\\#{_1}" }.gsub("\n", "\\n") + '"'
 end
 puts '""' if File.size(src).zero?

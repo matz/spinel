@@ -99,7 +99,7 @@ const K3: write#14 may
 const K4: write#15
 const M: write#17
 const M1: write#18
-const M2: write#20 may
+const M2: write#20
 main#run: def#22 private end=yes
 const R1: write#24 may
 const R2: write#26 may
@@ -122,7 +122,7 @@ S39#b: def#51 end=yes
 Object#zz: def#54 end=yes
 const O21: write#57
 const SpinelAnonClass2: write#58
-SpinelAnonClass2#hi: def#59 runs=#52 end=yes
+SpinelAnonClass2#hi: def#59 runs=#59 end=yes
 const Y21: write#60
 post: after #63
 extent block each line 27: from=#19 sure=#19 count=once kept=no
@@ -139,5 +139,5 @@ extent block new line 58: from=#50 sure=#50 count=once kept=no
 extent def b line 59: from=#52 sure=never count=many kept=no
 extent def zz line 63: from=#55 sure=never count=many kept=no
 extent block line 69: from=any sure=never count=many kept=yes
-extent def hi line 69: from=#52 sure=never count=many kept=no
+extent def hi line 69: from=#59 sure=never count=many kept=no
 extent block new line 48: from=#42 sure=#42 count=once kept=no

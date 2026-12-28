@@ -1,0 +1,15 @@
+1
+true
+true
+[:a, :b, :p, :d1, :a, :b, :p, :c1, :base]
+[:a, :b, :p, :e]
+[:a, :b, :p, :se]
+[C1, [:a, :b, :p, :c1, :base], [A, B, P, C1, Base, Object]]
+[C4, [:a, :b, :p, :c4, :base], [A, B, P, C4, Base, Object]]
+[C5, [:c5, :base], [C5, Base, Object, Kernel, BasicObject]]
+[C7, [:a, :b, :p, :c7, :base], [A, B, P, C7, Base, Object]]
+[C8, [:a, :b, :p, :c8, :base], [A, B, P, C8, Base, Object]]
+[C9, [:a, :b, :p, :c9, :a, :base], [A, B, P, C9, A, Base]]
+[:a, :q]
+[:f2]
+[:a, :b, :p, :f2]

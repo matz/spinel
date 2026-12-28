@@ -1,0 +1,15 @@
+[Model, "model:x", "model"]
+[Model, "blank0"]
+[Car, "model:x", "car"]
+[Car, "blank0"]
+[Truck, "MODEL:X", "truck"]
+[Truck, "BLANK0"]
+[Bike, "bike:x", "bike"]
+[Bike, "blank0"]
+[Hidden, "model:x", "model"]
+[Hidden, "blank0"]
+6
+"MODEL:BIG"
+"car"
+"bike"
+"private method 'new' called for class Hidden"

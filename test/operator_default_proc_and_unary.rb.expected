@@ -1,0 +1,20 @@
+Proc
+def:missing
+-1000000000000000000000000000000
+1000000000000000000000000000000
+true
+false
+5
+-5
+nil uminus ok
+""
+""
+frozen clear ok
+0
+nil
+nil
+0
+nil
+true
+30
+[:lhs, :rhs]

@@ -5,3 +5,9 @@
 [:ran, :foo]
 1
 private method 'foo' called for an instance of L4
+wrong number of arguments (given 1, expected 0)
+1
+[:ran, :foo]
+1
+private method 'foo' called for an instance of K7
+private method 'foo' called for an instance of K8

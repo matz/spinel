@@ -1,0 +1,7 @@
+{1 => 2, 2 => 1}
+false
+false
+false
+undefined method 'shout' for an instance of String
+1
+false

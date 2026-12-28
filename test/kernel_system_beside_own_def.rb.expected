@@ -1,0 +1,13 @@
+one
+three
+true
+true
+true
+false
+RuntimeError
+"Command failed with exit 3: exit 3"
+run echo four
+four
+true
+run five
+true

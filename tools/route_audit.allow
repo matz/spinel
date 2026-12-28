@@ -27,7 +27,8 @@ files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.
 # which classes answer a name, over every class: a poly receiver's arms
 src/analyze_capture.c a_dispatch_arm_takes_block which classes answer the name
 src/analyze_scope.c sg_chain_defines whether a singleton chain has the name already
-src/analyze.c compute_reachable comp_method_in_chain a send's name, in every class
+src/analyze.c cr_mark_dyn a send's name, in every class
+src/analyze.c cr_seed_roots_and_index comp_method_in_chain --ext-class copy hooks, in every class
 src/analyze_ie.c ie_class_value_target which classes answer the name
 src/analyze_ie.c ie_answered_below which classes below the caller's answer the name
 src/analyze_ie.c ie_two_selves which classes answer the name, and whether one runs the block as written
@@ -46,7 +47,7 @@ src/analyze_desugar.c dsend_name_is_helper which subclasses answer the name
 src/analyze_desugar.c user_block_method which classes answer the name
 src/analyze_infer.c an_user_ret_disagrees the return of every class's method of the name
 src/analyze_infer.c infer_poly_operand_call comp_name_responders which classes answer the name
-src/analyze_infer.c infer_poly_user_dispatch comp_name_responders which classes answer the name
+src/analyze_infer.c infer_poly_numeric_conc_fallback comp_name_responders which classes answer the name
 src/analyze_pass.c class_owns_getter which classes define the getter
 src/analyze_pass.c infer_block_params_call_arms comp_name_responders which classes answer the name
 src/analyze_scope.c cm_call_names which classes answer the name
@@ -58,6 +59,7 @@ src/codegen_call.c emit_poly_dispatch_key_pick which exception classes answer th
 src/codegen_stmt.c masgn_writer_overridden which subclasses override the writer
 src/compiler.c cc_build which classes answer the name
 src/compiler.c cc_subtree which classes answer the name
+src/compiler.c comp_comparable_precedes comp_method_in_chain whether the method the table finds stands above the class that includes Comparable; call_target asks it
 src/compiler.c comp_strsub_own_classes which String subclasses answer the name
 src/compiler.c comp_method_overridden which subclasses override the name
 src/compiler.c comp_name_answered which classes answer the name
@@ -72,8 +74,11 @@ src/compiler.c pc_build which classes answer the name
 # is a name defined (or listable) for a class, module or the program
 src/analyze_strict.c ps_op_reopened an operator's presence
 src/analyze.c rd_builtin_string_method a name's presence
+src/analyze.c desugar_random_draws_typed whether the program gives Array the name itself
 src/analyze_desugar.c fwd_io_one_param_iter a name's presence in a File or IO reopening
 src/analyze_desugar.c iter_name_program_defined a name's presence in a reopened Array, Hash, Range or Enumerable
+src/analyze_desugar.c exc_reopened_above whether a reopening above has a method of the name, ahead of the call
+src/analyze_desugar.c desugar_exc_self_calls whether the class chain has a method of the name, ahead of the call
 src/analyze_desugar.c send_split_by_owner the classes that define a send-family name of their own
 src/analyze_desugar.c send_family_defined_anywhere a name's presence
 src/analyze_infer.c an_any_class_cmethod a name's presence
@@ -116,8 +121,10 @@ src/analyze_cls.c cf_proto_ret_build the protocol methods' names
 src/analyze_cls.c cf_scal_build Enumerable's iterator names
 src/analyze_desugar.c class_answers_own to_ary / to_a
 src/analyze_infer.c kconv_integer_kind to_int / to_i
+src/call_plan.c cplan_body_word_class comp_method_in_chain which class's def holds a name, for its visibility cell: no call target is asked
 src/call_plan.c cplan_conversion the conversion protocol's names
 src/call_plan.c cplan_level_answers one level of a mixin walk's lookup, its own table, where the record cannot tell
+src/call_plan.c cplan_module_function_bits comp_cmethod_in_class whether a module function is the module's last one of its name: no call target is asked
 src/call_plan.c cplan_mm_chain =METHOD_MISSING_NAME method_missing, which a call of a name no method answers runs, not one call's name
 src/call_plan.c mm_program_has_any =METHOD_MISSING_NAME method_missing presence check across the program, not one call's name
 src/call_plan.c mm_table_hook =METHOD_MISSING_NAME method_missing top-level presence check before CT_TOP lookup, not one call's name
@@ -161,7 +168,7 @@ src/analyze.c reinit_reaches a scope's own name
 src/analyze.c rewrite_array_subclass_super super, by its def's name
 src/analyze.c super_reach super, by its def's name
 src/analyze_cls.c cf_kdyn_method a scope's own name
-src/analyze_cls.c cf_node a scope's own name
+src/analyze_cls.c cf_super a scope's own name
 src/analyze_infer.c infer_uncached a scope's own shadow name
 src/analyze_infer.c super_reaches_exc_text super, by its def's name
 src/analyze_infer.c an_rat_op_own1 whether a reopened Rational, Integer or Object defines the operator itself (then no Rational is counted)
@@ -293,6 +300,7 @@ src/codegen_call.c user_defines_or_reads_walk which classes define or read the n
 src/analyze_pass.c cr_mark_implied the implicit-callback rows' method-table names
 src/call_plan.c cps_key_callbacks_run_code the builtin-callback rows' names a builtin []= calls on its keys, in a key's class
 src/call_plan.c ver_entries_build the current own body of each public name before entries are installed
+src/call_plan.c ver_need_guards the guarded copies of the name on a super's chain, which the entries are made for, before entries are installed
 src/call_plan.c ver_named_one the method an includer holds of a module's open history's name, its copy's or its own
 src/call_plan.c ver_kern_own which class below a Kernel guard's holder answers the guarded name, for its arm on that class, not one call's target
 src/call_plan.c pr_alias the class's alias entry of a name
@@ -312,3 +320,4 @@ src/analyze_scope.c alias_register_cond_record_index whether a Struct class defi
 src/compiler.c comp_bsub_own_classes which builtin subclasses answer the name, for a Method's arms by class
 src/analyze_scope.c register_module_undefs whether the class or a module included later defines the name an included module undefines
 src/analyze_scope.c super_walk_next comp_cmethod_in_class =next the internal name of the copy kept behind a method, which the walk has just read off that class
+src/call_plan.c cplan_capture_guard comp_method_in_chain whether an exception class defines the name at all, for the guard that lists the classes by it, not which method a call runs

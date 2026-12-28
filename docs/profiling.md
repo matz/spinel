@@ -292,6 +292,17 @@ costs a flag test. A phase that did not run (a `-c` build has no `cc_*`) or fail
 nothing, so a failed build is not a sample. Record the compiler, the input,
 the flags, the host and the cache state beside the lines; they are not in them.
 
+The bodies of bundled packages' methods that nothing in the program reaches are
+left out of the analysis; `SPINEL_REACH_SKIP=0` in the environment analyzes
+them too, which costs time and works around a mistake in telling which are
+reached (the compiler then stops with an internal error that names it).
+
+A subclass's copy of a class method it inherits, made because the method calls
+one the subclass overrides, is folded into the original where the two are the
+same C but for those calls and the body is long enough to save the C compiler
+time. `SPINEL_CM_FOLD=0` in the environment keeps every copy, and
+`SPINEL_CM_FOLD=1` folds those of a short body too.
+
 ### A faster compiler binary: `make pgo`
 
 The frontend is CPU-bound pointer chasing, which profile-guided optimization

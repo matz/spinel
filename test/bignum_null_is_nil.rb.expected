@@ -1,0 +1,87 @@
+-- 0
+arg 1
++=: NoMethodError
+-=: NoMethodError
+**=: NoMethodError
+<<=: NoMethodError
+>>=: NoMethodError
+**= nil: NoMethodError
+<<= nil: NoMethodError
+a += y: TypeError
+a &= y: TypeError
+f += y: TypeError
+fetch: TypeError
+[]: TypeError
+take: TypeError
+Array.new: TypeError
+*: TypeError
+round: TypeError
+sqrt: TypeError
+isqrt: TypeError
+Float: TypeError
+Rational: TypeError
+5[]: TypeError
+coerce: TypeError
+pow: TypeError
+divmod: TypeError
+<=> nil: 0
+to_f: 0.0
+to_i: 0
+-- 1
+arg 1
++=: 8
+-=: 6
+**=: 49
+<<=: 28
+>>=: 1
+**= nil: TypeError
+<<= nil: TypeError
+a += y: 1208925819614629174706183
+a &= y: 0
+f += y: 8.5
+fetch: 2
+[]: "b"
+take: [1, 2]
+Array.new: [0, 0]
+*: "abab"
+round: 3.8
+sqrt: 2.6457513110645907
+isqrt: 2
+Float: 7.0
+Rational: (7/1)
+5[]: 0
+coerce: [7, 5]
+pow: 6
+divmod: [1, 3]
+<=> nil: nil
+to_f: 7.0
+to_i: 7
+-- 2
+arg 1
++=: 1180591620717411303425
+-=: 1180591620717411303423
+**=: 1393796574908163946345982392040522594123776
+<<=: 4722366482869645213696
+>>=: 295147905179352825856
+**= nil: 1645504557321206042154969182557350504982735865633579863348609024
+<<= nil: 9444732965739290427392
+a += y: 1210106411235346586009600
+a &= y: 0
+f += y: 1.1805916207174113e+21
+fetch: 2
+[]: "b"
+take: [1, 2]
+Array.new: [0, 0]
+*: "abab"
+round: 3.8
+sqrt: 34359738368.0
+isqrt: 34359738368
+Float: 1.1805916207174113e+21
+Rational: (1180591620717411303424/1)
+5[]: 0
+coerce: [1180591620717411303424, 5]
+pow: 1000
+divmod: [0, 10]
+<=> nil: nil
+to_f: 1.1805916207174113e+21
+to_i: 1180591620717411303424

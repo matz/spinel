@@ -93,6 +93,8 @@ int ll_frame_def(const NodeTable *nt, const int *parent, int node);   /* the def
 /* (borrowed: an edit that changes the table's version or count, followed by
    another ask, frees it; see analyze_util.c) */
 const int *comp_parent_map(Compiler *c);
+int header_becomes_raise(Compiler *c, int id, const char *cls, const char *msg);   /* analyze_scope.c: a class or module header made the raise of cls with msg */
+int desugar_superclass_races(Compiler *c);
 /* Is DefNode d a module mixin hook the load walk splices into each mixing
    class (lr_fire_mixin): `def self.included/extended/prepended` in a module
    body, or `def included/...` in its `class << self` (analyze_desugar.c) */
@@ -325,6 +327,7 @@ int an_call_may_reach_instance(Compiler *c, int call, int k);
 /* Puts a call `name` (args, -1 for none) between call id and its receiver,
    carrying id's `&.` and receiver visibility; the new call, or -1. */
 int an_interpose_recv_call(Compiler *c, int id, const char *name, int args);
+void an_keep_written_name(NodeTable *nt, int call, int id);
 /* The calls below n0 named any of names (NULL-terminated), ascending, into
    *out, which the caller frees: their count. A pass that acts only on calls
    of those names, and renames no call it has not reached yet, walks these
@@ -351,6 +354,8 @@ int *an_scope_call_candidates(Compiler *c, Scope *m, int *n);
 int an_protocol_method_name(const char *nm);
 /* Is method scope mi one that only a send of a computed name can call (analyze.c)? */
 int an_scope_send_only(Compiler *c, int mi);
+/* Is an eval of a run-time text, or a binding, one that raises where it runs (cplan_late_code_why)? */
+int an_late_code_site(Compiler *c, int id);
 int is_arith_op(const char *op);
 int node_is_empty_container(Compiler *c, int node);
 int empty_container_copy_recv(Compiler *c, int node, int *frozen_out);
@@ -457,7 +462,18 @@ int method_may_lack_block(Compiler *c, int mi);   /* may some call enter mi with
    (`...`, `&` of the block parameter) rather than a proc value of its own. */
 int call_forwards_own_block(Compiler *c, int cid);
 int yield_value_diverges(Compiler *c, int mi);
+/* A question of method mi's yield put to the tails of its sites' blocks. A
+   recursive call's block can end in that very yield (`r(n - 1) { yield }`):
+   asked again on the way, it adds no answer of its own. yield_ask_enter
+   answers 0 there; after a 1, yield_ask_leave ends the question. */
+typedef enum { YA_DIVERGES, YA_NIL, YA_OPERAND, YA_RECEIVER, YA_ELEMS, YA_BOXED, YA_WIDEN } YieldAskKind;
+typedef struct YieldAsk { int mi; YieldAskKind kind; const struct YieldAsk *up; } YieldAsk;
+int yield_ask_enter(YieldAsk *a, int mi, YieldAskKind kind);
+void yield_ask_leave(const YieldAsk *a);
 int yield_boxed_site(Compiler *c, int mi);
+int yield_node_diverges(Compiler *c, int node);
+int yield_answer_boxed(Compiler *c, int mi);
+int nt_subtree_yields(const NodeTable *nt, int id, int in_blocks);
 /* Is node `id` the value scope `mi` returns by falling off its end? */
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
@@ -545,6 +561,11 @@ void an_block_env(const NodeTable *nt, int block, ANameSet *names, int *yields);
 int an_const_set_call(const NodeTable *nt, int w, const char **name);
 int an_const_set_any(const NodeTable *nt, const int *parent, int n);
 const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
+int an_visibility_word(const NodeTable *nt, int id);   /* a bare `private`, `module_function`: its BVIS_*, else 0 */
+int an_reopens_builtin(const Compiler *c, int id);
+int an_subtree_param_named(const NodeTable *nt, int root, const char *name);
+int an_paren_tail(const NodeTable *nt, int n);
+void *an_grow(void *p, int n, int *cap, size_t sz);   /* room for one more after n entries of sz bytes */
 int an_aliases_name(Compiler *c, const char *a, const char *b);   /* does the program alias method a or b (b may be NULL), or an alias it cannot read */
 const char *an_block_env_gap(const NodeTable *nt, int block);   /* why a define_method block cannot close over the method around it (it yields to its block), or NULL */
 /* The return type of a call to method `mi`. A method whose body is just a
@@ -567,6 +588,7 @@ int proc_literal_calls_in_sight(Compiler *c, int lit);
 int proc_literal_uncalled(Compiler *c, int lit);
 int proc_lit_carrier(Compiler *c, int v, int lit);
 int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv);
+int widen_boxed_arrays_of(Compiler *c, int v);
 int pivs_settle_hash_stores(Compiler *c);
 int pivs_hash_stores_widened(Compiler *c);
 int pivs_hold_box_store(Compiler *c);
@@ -741,6 +763,7 @@ void register_removes(Compiler *c);
 int is_c_ident(const char *s);
 int is_c_ident_u8(const char *s);
 void register_globals_consts(Compiler *c);
+void desugar_method_singleton_define(Compiler *c);
 int ffi_arg_int(const NodeTable *nt, int nid);
 TyKind ffi_spec_to_ty(const char *spec);
 void register_ffi_decls(Compiler *c);
@@ -802,6 +825,7 @@ void class_unpin_ivar(ClassInfo *ci, const char *name);
 /* 1 if a seed still pins the slot against a value of type `vt`; a Hash
    keyed by boxed values reaching a Hash the seed keys by one class drops
    the seed (see seed_form_gives_way in analyze.c) */
+int rbs_ivar_pins_drop_class_side(Compiler *c);
 int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt);
 int param_seed_holds(Compiler *c, LocalVar *lv, TyKind at);
 int param_seed_takes_bigint(LocalVar *lv, TyKind at);
@@ -930,6 +954,9 @@ int list_module_method(Compiler *c, int id);
    also with a flag the run decides), and no block; 0 for any other (its own methods' form, `(false)`, reads the
    tables) */
 int list_chain_shape(const NodeTable *nt, int id);
+/* Is id a list of a class's own instance methods (`k.instance_methods(false)` and its kin) on a value the run gives,
+   whose arm for each class the value may be reads that class's cells as the list on its constant does? */
+int list_own_class_value(const NodeTable *nt, int id);
 /* ...and `x.public_methods(false)`, an object's list of its class's own public methods, or its private_methods(false)
    or protected_methods(false) (the plan reads their cells as it reads a chain's) */
 int list_own_object_shape(const NodeTable *nt, int id);
@@ -970,6 +997,7 @@ TyKind ivar_value_ty(ClassInfo *ci, int iv);
 int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int range_object_face(const char *name);  /* Object's face of a Float / String range */
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out);
+int an_arg_may_be_bignum(Compiler *c, int arg);
 int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int infer_arysub_call(Compiler *c, int id, TyKind *out);
 TyKind infer_op_assign_type(Compiler *c, TyKind lhs, int write);
@@ -1086,6 +1114,8 @@ typedef int (*BlockValueVisit)(Compiler *c, int v, int how, void *ctx);
 int block_site_values(Compiler *c, const BlockSig *s, const int *av, int ac, int at, int rix,
                       BlockValueVisit fn, void *ctx);
 int block_param_values(Compiler *c, int holder, int at, int rix, BlockValueVisit fn, void *ctx);
+int block_param_index_values(Compiler *c, Scope *sc, const char *nm, int rest, int rix,
+                             BlockValueVisit fn, void *ctx);
 int block_settle_types(Compiler *c, int blk, const BlockSig *s,
                        const TyKind *pos, const char *absent, const TyKind *kws);
 int infer_block_params(Compiler *c);
@@ -1123,6 +1153,14 @@ int builtin_counts_when_walked(const char *cls, const char *m);
    one), for a boxed value that may be either, or NULL: only where CRuby's
    argument counts prove argc right for the class, as a row's own range can
    be the legacy any-count one (analyze_infer.c) */
+#ifndef POLY_ROW_KINDS
+#define POLY_ROW_KINDS
+/* A builtin kind a boxed value answers its own rows for: the class CRuby counts its arguments by, and the run-time
+   test of the box (the temp, up to three times) */
+typedef struct { TyKind kind; const char *cls, *test; } PolyRowKind;
+extern const PolyRowKind poly_row_kinds[];   /* ended by a NULL cls */
+int poly_kind_answers(Compiler *c, const PolyRowKind *p, const char *name);
+#endif
 const struct BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block);
 int desugar_lazy_method_call(Compiler *c);
 int desugar_value_callable_forwards(Compiler *c);
@@ -1170,15 +1208,21 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
+int desugar_catch_without_block(Compiler *c);
 int desugar_quant_callable_pattern(Compiler *c);
 int desugar_index_op_write_user(Compiler *c);
+int desugar_var_op_write_user(Compiler *c);
+void spell_out_op_writes_for_missing(Compiler *c);
 int desugar_main_self_call(Compiler *c);
 int desugar_cmethod_cvar_reflection(Compiler *c);
 int desugar_builtin_enum_calls(Compiler *c);
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
+int an_builtin_root_enum_super(Compiler *c, int ci, const char *name);
+int an_builtin_sub_own_each(Compiler *c, int ci, const char *name);   /* a Hash or Array subclass with a program #each, whose builtin defines name itself (analyze.c) */
 int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
 int desugar_builtin_scalar_calls(Compiler *c);
+int desugar_random_draws_typed(Compiler *c);
 int revert_widened_builtin_scalar_calls(Compiler *c);
 /* Block iterator the nested-table narrow pass keeps. each / map / zip stay
    on the typed emitter. each_with_index / reduce / inject are rewritten
@@ -1249,8 +1293,10 @@ int desugar_path_exception_reopens(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int desugar_object_definers(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
+int desugar_class_new_singletons(Compiler *c);
 int desugar_user_send_others(Compiler *c);
 int desugar_method_missing_super(Compiler *c);
+int desugar_exc_missing_calls(Compiler *c);
 int desugar_ostruct_delete_field_block(Compiler *c);
 int desugar_super_method_missing(Compiler *c);
 int desugar_missing_cmethod_calls(Compiler *c);
@@ -1261,6 +1307,7 @@ int desugar_method_missing_why(Compiler *c);
 int desugar_self_kernel_call(Compiler *c);
 int desugar_bare_main_split(Compiler *c);
 int desugar_bare_kernel_split(Compiler *c);
+int desugar_core_kernel_name_split(Compiler *c);
 int ie_receiverless_self_class_of(Compiler *c, int id);
 int ie_block_self_class_of(Compiler *c, int id);
 int desugar_self_class_eval_blocks(Compiler *c);
@@ -1277,8 +1324,11 @@ int desugar_class_eval_guard_jump(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
 int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
+int desugar_inherited_new_words(Compiler *c);
 int desugar_kernel_reopen(Compiler *c);
+int desugar_missing_to_ary(Compiler *c);
 int desugar_top_public_object(Compiler *c);
+int desugar_object_new_block_ivars(Compiler *c);
 int is_builtin_module_mixin_name(const char *leaf);
 const char *builtin_explicit_mixin_name(const NodeTable *nt, int st, int *is_sclass);
 int toplevel_include_object_eligible(Compiler *c, int st);
@@ -1323,7 +1373,7 @@ int ct_value_discarded(const NodeTable *nt, const int *parent, int id);   /* not
 
 /* the rows, in the order the stage runs them */
 enum {
-  LW_DEFINE_METHOD_ZSUPER, LW_SEQ_OPERAND, LW_CONST_PICKED_VALUE, LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_UNDEF_RESCUED, LW_CONST_LOCAL_MIXIN, LW_CONST_SET_WRITE, LW_TOP_CONST_PATH_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_KERNEL_GEM, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK,
+  LW_DEFINE_METHOD_ZSUPER, LW_SEQ_OPERAND, LW_CONST_PICKED_VALUE, LW_SYM_PROC_BLOCK, LW_FWD_SUPER_TO_REST, LW_FORWARDABLE_DELEGATORS, LW_NIL_BLOCK_ARG, LW_GUARDED_INCLUDE, LW_UNDEF_RESCUED, LW_CONST_LOCAL_MIXIN, LW_CONST_SET_WRITE, LW_TOP_CONST_PATH_WRITE, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN, LW_SYSTEM_OPTIONS, LW_KERNEL_GEM, LW_RANDOM_DRAWS, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK,
   LW_USER_BACKTICK, LW_LITERAL_UNDEF_METHOD, LW_EXPLICIT_INITIALIZE_CALLS, LW_NOARG_DISPLAY_WRAPPERS, LW_BIND_ATTR_HELPERS,
   LW_PAREN_BLOCK_ARG, LW_PAREN_OPERANDS, LW_OWN_METHODS_LIST, LW_SEND_CLASS_MAKERS, LW_CLASS_VALUE_RECORD_BUILDERS, LW_BODY_SEND_DECL, LW_BODY_MIXIN_EACH, LW_BODY_CLASS_EXEC_ARGS, LW_BUILTIN_REOPEN_SELF_CALLS, LW_RESCUE_NONLOCAL_REF, LW_BUILTIN_IVARS, LW_SELF_SUPERCLASS, LW_STRUCT_SUBCLASS_NEW_WRITE,
   LW_REFUSE_SUPERCLASS_EXPRS, LW_RESCUE_BLOCK_BODIES, LW_BIND_MEMBER_HELPERS,
@@ -1361,7 +1411,7 @@ typedef struct LowerCtx {
   int parent_n, parent_live;
   unsigned parent_version;
   unsigned long parent_edits;
-  int prog_memo[5];         /* answers of the whole program a row asks for as needed: -1 until asked */
+  int prog_memo[6];         /* answers of the whole program a row asks for as needed: -1 until asked */
   int send_defined[2];      /* does the program define send, public_send, among its first send_scanned nodes */
   int send_scanned[2];
   /* spans (lower_span): code a step splices in after rows have run */
@@ -1424,10 +1474,14 @@ int host_splice(Compiler *c, HostStep *h, int owner, int body, int at, int n, co
 void host_end(Compiler *c, HostStep *h);
 int ct_table_loop_form(Compiler *c, int st, int list, int j);   /* analyze_ct.c: a table loop that makes no class, statement j of `list`, run under the walk (#10791): the statement now first in its place, or -1 */
 int ct_macro_form(Compiler *c, int call, int list, int j);   /* analyze_ct.c: class-body macro call `call`, statement j of `list`, run under the walk: the statement now first in its place, or -1 */
+/* The walk marked a define_method of a computed name (define_method_name 1), maybe after ct_macro_form first asked
+   whether the program has one. */
+void ct_note_computed_definer(Compiler *c);
 const char *handle_attr_decl(const NodeTable *nt, int call);   /* analyze_desugar.c: Thread or Fiber for a `Thread.attr_accessor :x` declaration, else NULL */
 int sc_declaration(const char *nm);   /* analyze_desugar.c: a declaration a class body makes by a call (attr_*, define_method, alias_method, a visibility word, a mixin, a removal) */
 int handle_attr_form(Compiler *c, int call, int list, int j, int now, int file);   /* analyze_desugar.c: `Thread.attr_accessor :x` reached by the walk (statement j of list, run there when now, in file): the reopening in its place (its first statement), -2 at the file's end, -1 none */
 void ct_macro_facts_free(struct CtMacroFacts *f);
+int ct_macro_made(const HostStep *h, const char *name);   /* analyze_ct.c: has a text the walk's macros spliced so far defined a method `name`? */
 struct HostStep *elab_walk_host(Compiler *c);   /* analyze_elab.c: the host a walk-time form splices through, while the walk runs */
 int mf_arm_base_len(const char *nm);   /* analyze_scope.c: the length of the name a conditional def's arm (`m#__condN`) stands for, -1 when nm is no arm */
 int elab_fire_after(Compiler *c, int list, int j);   /* analyze_elab.c: the hook calls the versions statement j of `list` added, spliced after it (the number) */
@@ -1435,6 +1489,7 @@ void elab_tag_mixin_hook_frame(NodeTable *nt, int id, int frame);   /* analyze_e
 void elab_tag_feature_parent(NodeTable *nt, int id, int parent);   /* analyze_elab.c: tag mixin and string-eval calls under id with their enclosing feature hook */
 int elab_walk_replace(Compiler *c, int old, int with);   /* ...and node with, spliced in place of entered statement old, takes its point */
 int elab_class_opening_body(Compiler *c, int cls, int i, int *header);   /* the i-th opening's statements of class cls the record holds (-1: none), -2 past the last; *header its header */
+int lr_may_load(Compiler *c, int id, int stop, int cls, int depth);   /* may what runs of statement id (the header of class cls, or -1) before node `stop` in it load a file: 1, 0, or 2 where it comes to `stop` first */
 int elab_stmt_list(Compiler *c, int node, int *frame);   /* the statement list statement node is an element of, *frame the class or module header around it (-1: main's); -1 for no statement */
 int sce_walk_frame(Compiler *c, HostStep *h, int frame);
 int sce_text_stmt_names(int s, void (*add)(void *ud, const char *name), void *ud);   /* the names a read statement's class_eval texts define */
@@ -1470,12 +1525,13 @@ int desugar_builtin_ivars_def(Compiler *c, const char *cn, int d);
 LowerGate desugar_guarded_include_gate;
 LowerGate desugar_undef_rescued_gate;
 LowerGate desugar_thread_start_gate, desugar_marshal_restore_gate, desugar_socket_open_gate;   /* analyze.c */
-LowerGate desugar_kernel_gem_gate, desugar_system_options_gate, desugar_io_popen_block_gate, desugar_backtrace_locations_gate;
+LowerGate desugar_kernel_gem_gate, desugar_random_draws_gate, desugar_system_options_gate, desugar_io_popen_block_gate, desugar_backtrace_locations_gate;
 LowerFn desugar_thread_start_at, desugar_thread_start_left;
 LowerFn desugar_marshal_restore_at, desugar_marshal_restore_left;
 LowerFn desugar_socket_open_at, desugar_socket_open_left;
 LowerFn desugar_system_options_at, desugar_system_options_left;
 LowerFn desugar_kernel_gem_at, desugar_kernel_gem_left;
+LowerFn desugar_random_draws_at, desugar_random_draws_left;
 LowerFn desugar_backtrace_locations_at, desugar_backtrace_locations_left;
 LowerFn desugar_io_popen_block_at, desugar_io_popen_block_left;
 LowerGate desugar_builtin_kwsplat_gate;
@@ -1575,6 +1631,7 @@ int desugar_curry_arity_to_int(Compiler *c);
 int desugar_int_enum_with_index(Compiler *c);
 int desugar_hash_iter_with_index(Compiler *c);
 int desugar_array_op_to_ary(Compiler *c);
+int desugar_array_op_write_to_ary(Compiler *c);
 int desugar_masgn_to_ary(Compiler *c);
 void desugar_core_extend(Compiler *c);   /* analyze_core_extend.c */
 int desugar_masgn_class_setters(Compiler *c);
@@ -1621,12 +1678,14 @@ int desugar_enumerable_chain(Compiler *c);
 int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_enum_method_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
+int desugar_cond_visibility_attrs(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);
 int desugar_guarded_mixins(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
 int desugar_sclass_self_calls(Compiler *c);
 int desugar_sclass_body_new(Compiler *c);
+int desugar_feat_name_checks(Compiler *c);
 int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
 void desugar_singleton_method_copy(Compiler *c);
@@ -1652,6 +1711,9 @@ void rest_param_copy_name(char *out, size_t cap, const char *rp);   /* the local
 int fwd_fixed_call_arity(const NodeTable *nt, const char *name);   /* the one positional count every call of a `...` forwarder passes, -1 when they differ or pass a splat or keywords, -2 for no call */
 int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, int *hi);   /* the counts the calls of a `...` forwarder pass, *lo..*hi (*lo > *hi for none); with kw_one literal keywords are one Hash; 0 for a splat, a `...`, keywords without kw_one, or a `**` */
 int desugar_dynamic_method(Compiler *c);
+/* analyze.c: `x.method(..)` on a boxed x split on the classes with a `method` of their own (sym NULL: a run-time name) */
+int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind rt);
+void bsu_tab_free(void);
 int desugar_method_call_runtime_name(Compiler *c);
 int desugar_builtin_method_defined_conds(Compiler *c);
 int desugar_engine_branches(Compiler *c);
@@ -1659,6 +1721,7 @@ void analyze_cond_def_groups(Compiler *c);
 int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV == 5 ? private : public -> the arm */
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
 int desugar_and_or_defs(Compiler *c);
+int desugar_mixin_stand_ins(Compiler *c);
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);
 int desugar_concat_builtin_version(Compiler *c);
@@ -1700,11 +1763,14 @@ int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
+int disp_raise_no_method_args(Compiler *c, const char *name, const char *msg, int args, int ar, int vcall);
 /* The raise of the NoMethodError a call of `name` with no argument meets on class cls's side sg that has no such
    method, its message as CRuby's (call_plan.c) */
 int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
+int disp_raise_no_method_self_args(Compiler *c, const char *name, const char *head, int inst, int args, int ar, int vcall);
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall);
+int disp_raise_no_method_recv_desc_args(Compiler *c, const char *name, const char *head, int args, int ar, int vcall);
 int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv);
 int disp_rescue_no_method(Compiler *c, int body, int answer);
 int disp_forward_call(NodeTable *nt, const char *callee, int ar, int blk);
@@ -1765,14 +1831,24 @@ int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
 int desugar_mixin_ternary_arg(Compiler *c);
 int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an anonymous superclass */
+int desugar_toplevel_cond_include(Compiler *c);
+int desugar_kernel_name_ahead(Compiler *c);
+int desugar_kernel_mixins(Compiler *c);
+int desugar_kernel_body_frames(Compiler *c);
+int desugar_object_kernel_def_supers(Compiler *c);
+int desugar_cond_mixin_chain(Compiler *c);
+int desugar_mixin_above(Compiler *c);
+int desugar_mixin_brought_order(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
+int desugar_lazy_values(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);
 int an_step_answers_aseq(Compiler *c, int id);
 int desugar_arith_seq_step(Compiler *c);
 int desugar_nil_count_arg(Compiler *c);
 int desugar_defined_method_call(Compiler *c);
+int desugar_defined_sends(Compiler *c);
 int desugar_respond_to_flag(Compiler *c);
 int desugar_respond_to_missing(Compiler *c);
 int desugar_respond_to_probe(Compiler *c);
@@ -1810,6 +1886,8 @@ int desugar_display_port(Compiler *c);
 int desugar_value_form_drop_block(Compiler *c);
 int desugar_iter_splat_args(Compiler *c);
 int desugar_builtin_iter_block_shapes(Compiler *c);
+/* m of a block written out for `&:m`, or NULL */
+const char *sym_proc_block_name(const NodeTable *nt, int blk);
 int desugar_enum_pair_lone_param(Compiler *c);
 int prune_unnamed_methods(Compiler *c);   /* blank the methods nothing names and reading tells nothing (#11708) */
 /* The names the program may call a method by, into *named (the caller
@@ -1823,6 +1901,13 @@ int program_name_makers(Compiler *c, int **out);
    frees *out); their number. */
 int name_mention_nodes(Compiler *c, const char *nm, int **out);
 int pum_name_is_callback(const char *nm);   /* a name builtin code may call unspelled */
+int lr_name_makes_code(const char *name);   /* a builtin name that hands back code to run later (analyze_elab.c) */
+int pum_name_is_implicit_callback(const char *nm);   /* the names builtin code calls back unspelled, builtin method names left out */
+/* The fixpoint's rounds infer the methods a run may reach alone (analyze.c; SPINEL_REACH_SKIP=0 infers them all) */
+int an_reach_skip_on(void);
+void an_reach_live_update(Compiler *c);
+void an_reach_park(Compiler *c);
+void an_reach_settle(Compiler *c);
 int sym_block_open(Compiler *c, int id);
 int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi);
 int desugar_open_sym_block(Compiler *c);
@@ -1861,7 +1946,10 @@ int desugar_struct_member_ivars(Compiler *c);    /* S = Struct.new(:x) { def m =
 int desugar_send_aliases(Compiler *c);
 int desugar_comparable_eql_aliases(Compiler *c);
 int desugar_object_method_aliases(Compiler *c);
+int desugar_computed_record_const(Compiler *c);
 int desugar_sclass_cond_builtin_aliases(Compiler *c);
+int desugar_record_instance_aliases(Compiler *c);
+int desugar_record_class_aliases(Compiler *c);
 int desugar_ext_forwarders(Compiler *c);
 const char *const *elab_prov_qualified_leaves(int *n);
 void elab_prov_free_leaves(void);
@@ -1911,9 +1999,11 @@ int desugar_struct_block_anonymous(Compiler *c);
 int desugar_eval_method_block(Compiler *c);
 int desugar_singleton_body_self(Compiler *c);
 int desugar_visibility_names(Compiler *c);
+int desugar_range_reverse_each(Compiler *c);
 int desugar_kernel_yield_override(Compiler *c);
 int desugar_self_const_get(Compiler *c);
 int desugar_holder_block_self_const(Compiler *c);
+int an_kernel_fn_own_call(Compiler *c, int id, const char *name);   /* analyze.c: is call id of Kernel function name its own, whatever the program defines */
 int holder_subclass_defines(const NodeTable *nt, const char *holder, const char *name);
 int desugar_dynamic_const_get(Compiler *c);
 TyKind return_node_type(Compiler *c, int id);
@@ -2057,9 +2147,11 @@ void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void mark_captured_init_values(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
-void refuse_readonly_global_write(Compiler *c);
+void refuse_load_path_alias(Compiler *c);
 void mark_overtaken_class_vars(Compiler *c);
 void refine_literal_target_raises(Compiler *c);
+int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, const char *name,
+                   long long line, long long file);   /* node rc becomes `raise cls, msg` */
 void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin module's include or extend under a run-time condition */
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: one site of it */
 void refuse_conv_hook_sites(Compiler *c);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
@@ -2123,6 +2215,7 @@ void scope_forwarding_params(Compiler *c);
 extern const ANameHash *g_cr_typed, *g_cr_untyped;
 extern int g_enum_late;
 int promote_boxed_var_read(Compiler *c, int v);
+int call_answer_may_be_nil(Compiler *c, int v);
 void cr_literal_locals_build(Compiler *c);
 void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
 

@@ -1,0 +1,3 @@
+[NameError, "undefined method 'only' for class '#<Class:Lacks>'"]
+2
+[NameError, "undefined method 'only' for class '#<Class:Holder>'"]

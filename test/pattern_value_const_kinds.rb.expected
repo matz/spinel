@@ -1,0 +1,55 @@
+:nothing
+:yes
+:other
+[:word, "c"]
+:alpha
+:other
+:pair
+:table
+:huge
+:five
+:half
+:range_or_ten
+:range_or_ten
+:even
+:other
+[3, "xbz"]
+[:k, 2]
+:other
+[:found, 8]
+:other
+false
+false
+"c"
+7: 3..6 === 7 does not return true
+boom
+boom
+boom
+boom
+2
+loud
+loud
+2
+4
+4
+"c"
+3
+1
+1
+2
+asked
+no match
+cmp
+1
+1
+1
+3
+2
+3
+2
+cmp
+no match
+eq
+no match
+eq
+no match

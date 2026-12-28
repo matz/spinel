@@ -1,0 +1,15 @@
+private method 'new' called for class K
+private method 'f' called for class K
+private method 'f' called for class K
+K
+private method 'f' called for class K
+2
+1
+private method 'g' called for an instance of K
+[K, K]
+[K, K]
+[0, 1]
+private method 'f' called for class K
+K
+1
+private method 'new' called for class K

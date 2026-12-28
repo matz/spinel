@@ -1,0 +1,74 @@
+1
+2
+0
+1
+2
+[3]
+[1, 2]
+[1, 2]
+[1, 2, 0]
+[:k, 1, 2]
+3
+{1 => 2, 3 => 4}
+[1, 2]
+[2, [3]]
+[9, []]
+1
+2
+5
+[Integer, 2]
+[Integer, 4]
+[Integer, nil]
+[D, nil]
+[D, nil]
+respond_to_missing? to_ary true
+method_missing to_ary []
+7
+8
+Log
+respond_to_missing? to_ary true
+method_missing to_ary []
+8
+true
+nil
+true
+nil
+can't convert Gives to Array (Gives#to_ary gives Integer)
+5
+6
+true
+nil
+[:method_missing]
+false
+false
+true
+false
+[1, 2]
+false
+undefined method 'to_ary' for an instance of D
+"a,bb,own"
+"a-bb-own"
+"d"
+"1 2 e"
+can't convert Name to String (Name#to_str gives Integer)
+nil
+"own"
+can't convert Name to Array (Name#to_ary gives String)
+3
+2
+2
+"to_s"
+"to_s"
+7
+8
+9
+10
+[:__missing_to_str, :to_s]
+"right"
+"wrong"
+#<Forwards:>
+#<Forwards:>
+<#<Silent:>>
+<#<Silent:>>
+1-2
+#<Forwards:>

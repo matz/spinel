@@ -1,0 +1,38 @@
+:dog1
+:dog1
+:animal1
+:animal1
+:dog1
+:dog1
+:animal1
+:dog1
+:dog1
+:animal2
+:animal2
+:dog1
+:dog1
+:animal2
+:dog2
+:dog2
+:animal2
+:animal2
+:dog2
+:dog2
+:animal2
+:dog2
+:dog2
+:cat
+:animal2
+:dog2
+:dog2
+:cat
+:dog1
+[:hi1, 1]
+[:hi1, 1]
+[:hi2, 2]
+[:hi2, 2]
+[:down, :up1]
+[:down, :up2]
+[:old, 3]
+[:late, 3]
+undefined method 'm' for class 'Integer'

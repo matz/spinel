@@ -359,6 +359,12 @@ int emit_op_int_gcd_lcm(Compiler *c, const BopCtx *x, Buf *b) {
   if (repr_of(c, argv[0]).big) {
     emit_int_big_call_held(c, is_gcd ? "sp_bigint_to_int(sp_bigint_gcd(" : "sp_bigint_lcm(",
                            r, argv[0], is_gcd ? "))" : ")", b);
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED && nt_kind(c->nt, argv[0]) != NK_SplatNode) {
+    /* (by its value: an Integer of either size, or CRuby's TypeError) */
+    int boxed = repr_of(c, x->id).kind == RK_BOXED;
+    buf_printf(b, "%ssp_poly_int_%s(sp_box_int(%s), ", boxed ? "" : "sp_poly_arg_int_chk(", x->op->arg, r);
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, boxed ? ")" : "))");
   } else {
     buf_printf(b, "sp_%s(%s, ", x->op->arg, r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
   }
@@ -426,7 +432,7 @@ int emit_op_int_remainder(Compiler *c, const BopCtx *x, Buf *b) {
                tb, r, tb, r, tb);
   } else if (a0 == TY_RATIONAL) {
     buf_printf(b, "sp_int_rat_rem(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
-  } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).big) {
     emit_int_boxed_divisor(c, r, argv[0], "sp_iremainder", "sp_poly_remainder", "remainder", b);
   } else {
     buf_printf(b, "sp_iremainder(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
@@ -547,9 +553,10 @@ int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b) {
   if (argc != 1) return 0;
   const char *r = x->rtext;
   if (repr_of(c, argv[0]).big) {
-    int tdb = ++g_tmp;
-    buf_printf(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
-    buf_printf(b, "); if ((%s) < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", r);
+    int tdb = ++g_tmp, tbb = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tbb); emit_boxed(c, argv[0], b);
+    buf_printf(b, "; if ((%s) < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", r);
+    buf_printf(b, " if (sp_bigint_sign((sp_Bigint *)_t%d.v.p) < 0) sp_raise_cls(\"ArgumentError\", \"negative radix\");", tbb);
     buf_puts(b, " "); emit_root_new(b, "sp_IntArray", tdb, "");
     buf_printf(b, " sp_IntArray_push(_t%d, %s); _t%d; })", tdb, r, tdb);
   } else {
@@ -594,7 +601,7 @@ int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b) {
   const char *r = x->rtext;
   if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
     buf_printf(b, "((sp_int)ceil((sp_float)(%s) / (", r); emit_expr(c, argv[0], b); buf_puts(b, ")))");
-  } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).big) {
     emit_int_boxed_divisor(c, r, argv[0], "sp_ceildiv", "sp_poly_int_ceildiv", "ceildiv", b);
   } else {
     buf_printf(b, "sp_ceildiv(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
@@ -1166,6 +1173,12 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       /* digits: kept only for the poly "face table" re-entry, not reached by
          any static concrete call site any more -- see emit_op_int_digits above
          and desugar_builtin_scalar_calls. */
+      if (argc == 1 && repr_as_ty(c, id) != TY_INT_ARRAY && (repr_of(c, argv[0]).big || repr_of(c, argv[0]).kind == RK_BOXED)) {
+        int boxed = repr_of(c, id).kind == RK_BOXED;
+        buf_printf(b, "%ssp_poly_int_digits_v(sp_box_bigint(%s), ", boxed ? "sp_box_poly_array(" : "", r);
+        emit_boxed(c, argv[0], b); buf_puts(b, boxed ? "))" : ")");
+        break;
+      }
       int td = ++g_tmp, tb2 = ++g_tmp, tn2 = ++g_tmp, ti2 = ++g_tmp, tr2 = ++g_tmp;
       buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", tr2, r, tr2, tb2);
       if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "10");
@@ -1760,7 +1773,63 @@ int emit_op_range_freeze(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
-/* A boxed Integer, Float or Dir reaches a call no target of the program and
+/* Does kind k get an arm of its own in call id's miss (poly_kind_arms_open)? In a boxed dispatch's default the String,
+   the Array and the Hash have arms already, and in a computed send, where each name the program may send is the call
+   again, every kind for every name is most of the program's text: the scalar kinds and Dir only. */
+static int poly_kind_arm_wanted(int id, TyKind k) {
+  if (g_arm.dsend) return k == TY_INT || k == TY_FLOAT || k == TY_DIR;
+  return g_arm.pd_skip != id || (k != TY_STRING && k != TY_POLY_ARRAY && k != TY_POLY_POLY_HASH);
+}
+
+/* The arm of call id for a value of kind k, held in _t<tv>, from k's row. Declined where the row refuses the call or
+   stages code ahead of the statement, which would run for every value, ahead of the tag test: the call is re-entered
+   then (poly_reentry_arm), its prelude inside its own arm. An operand is converted inside the arm for the same
+   reason, not held ahead of the call (ConvHold). */
+static int poly_row_arm(Compiler *c, int id, int recv, TyKind k, const char *name, int tv, Buf *b) {
+  char box[24]; snprintf(box, sizeof box, "_t%d", tv);
+  Buf rd; memset(&rd, 0, sizeof rd);
+  Buf pre; memset(&pre, 0, sizeof pre);
+  emit_unbox_text(c, k, box, &rd);
+  int sv_argov = g_argov.n;
+  volatile int ok = 0;
+  ArmProbe ap; arm_probe_begin(c, &ap, &pre);
+  g_conv.hold = NULL;
+  if (setjmp(g_unsup.recover) == 0) {
+    argov_reserve();
+    view_bind(recv, "%s", rd.p);
+    int fv = view_push_typed_face(c, recv, k, 0);
+    ok = emit_builtin_op_arm_boxed(c, id, recv, k, name, b) && pre.len == 0;
+    view_pop(c, fv);
+  }
+  else arm_probe_dropped(&ap);
+  arm_probe_end(c, &ap, ok);
+  view_unbind(sv_argov);
+  free(rd.p); free(pre.p);
+  return ok;
+}
+
+/* Is the call's answer on a value of kind k the value itself, by a row whose text is its receiver ("$r")? The held value
+   is the answer then: a face may read a copy of it, as a typed Hash's to_hash did. */
+static int poly_kind_answers_held(TyKind k, const char *name, int argc, int blk) {
+  const BuiltinOp *op = bop_find(k == TY_POLY_ARRAY ? BOP_ANY_ARRAY : k == TY_POLY_POLY_HASH ? BOP_ANY_HASH : k, name, argc, blk);
+  return op && op->arg && (op->flags & BOPF_SELF) && sp_streq(op->arg, "$r");
+}
+
+/* Does poly_kind_arms_open open for call id: is there a kind whose row, or whose class's public method, it asks? */
+int poly_kind_arms_wanted(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || nt_ref(nt, id, "receiver") < 0 || nt_call_has_block_arg(nt, id) || g_argov.n + 8 > MAX_ARG_OVERRIDE) return 0;
+  int argc; const int *argv = call_args(nt, id, &argc);
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
+  int blk = nt_ref(nt, id, "block") >= 0;
+  for (const PolyRowKind *p = poly_row_kinds; p->cls; p++)
+    if (poly_kind_arm_wanted(id, p->kind) && (poly_kind_row(c, p->kind, name, argc, blk) || poly_kind_answers(c, p, name)))
+      return 1;
+  return 0;
+}
+
+/* A boxed value of one of poly_row_kinds reaches a call no target of the program and
    no family of the boxed dispatch answers. CRuby calls the value's own
    method, and the typed receiver of that kind answers it from its row, so
    each kind with a row for the call (poly_kind_row) gets an arm, tag-guarded, ahead of
@@ -1773,47 +1842,33 @@ int emit_op_range_freeze(Compiler *c, const BopCtx *x, Buf *b) {
    were made b gets `(tag test ? arm : tag test ? arm : `, the close its `)`. */
 int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* (a handle's tag is SP_TAG_OBJ; its class id tells it) */
-  static const struct { TyKind k; const char *tag, *cls, *fmt; } S[] = {
-    { TY_INT, "SP_TAG_INT", NULL, "_t%d.v.i" }, { TY_FLOAT, "SP_TAG_FLT", NULL, "_t%d.v.f" },
-    { TY_DIR, "SP_TAG_OBJ", "SP_BUILTIN_DIR", "((sp_Dir *)_t%d.v.p)" },
-  };
-  const int ns = (int)(sizeof S / sizeof *S);
   memset(pa, 0, sizeof *pa);
+  if (!poly_kind_arms_wanted(c, id)) return 0;
   const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv < 0 || nt_call_has_block_arg(nt, id) || g_argov.n + 8 > MAX_ARG_OVERRIDE) return 0;
-  int argc; const int *argv = call_args(nt, id, &argc);
-  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
-  int blk = nt_ref(nt, id, "block") >= 0, any = 0;
-  for (int i = 0; i < ns; i++) any |= poly_kind_row(c, S[i].k, name, argc, blk) != NULL;
-  if (!any) return 0;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block") >= 0;
+  int argc; (void)call_args(nt, id, &argc);
   int tv = hoist_boxed_rooted(c, recv);
   pa->mark = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), 0);
   argov_reserve();
   view_bind_temp(recv, tv);
   pa->open = 1;
   Buf ab; memset(&ab, 0, sizeof ab);
-  for (int i = 0; i < ns; i++) {
-    argov_reserve();
-    int slot = g_argov.n;
-    view_bind(recv, S[i].fmt, tv);
-    int fv = view_push_typed_face(c, recv, S[i].k, 0);
-    size_t pre = g_pre->len;
+  for (const PolyRowKind *p = poly_row_kinds; p->cls; p++) {
+    if (!poly_kind_arm_wanted(id, p->kind)) continue;
+    const BuiltinOp *row = poly_kind_row(c, p->kind, name, argc, blk);
+    if (!row && !poly_kind_answers(c, p, name)) continue;
     Buf one; memset(&one, 0, sizeof one);
-    /* an emitter that stages code ahead of the statement would run it for
-       every tag: such a row gets no arm */
-    if (poly_kind_row(c, S[i].k, name, argc, blk) &&
-        emit_builtin_op_arm_boxed(c, id, recv, S[i].k, name, &one) && g_pre->len == pre) {
-      buf_printf(&ab, "(_t%d.tag == %s", tv, S[i].tag);
-      if (S[i].cls) buf_printf(&ab, " && _t%d.cls_id == %s", tv, S[i].cls);
+    int ok = poly_kind_answers_held(p->kind, name, argc, blk);
+    if (ok) buf_printf(&one, "_t%d", tv);
+    else ok = row && poly_row_arm(c, id, recv, p->kind, name, tv, &one);
+    if (!ok) { free(one.p); memset(&one, 0, sizeof one); ok = poly_reentry_arm(c, id, p->kind, tv, &one); }
+    if (ok) {
+      buf_puts(&ab, "(");
+      buf_printf(&ab, p->test, tv, tv, tv);
       buf_printf(&ab, ") ? %s : ", one.p ? one.p : "sp_box_nil()");
       pa->arms++;
     }
-    else if (g_pre->len != pre) buf_erase(g_pre, pre, g_pre->len - pre);
     free(one.p);
-    view_pop(c, fv);
-    view_unbind(slot);
   }
   if (pa->arms) { buf_puts(b, "("); buf_puts(b, ab.p); }
   free(ab.p);

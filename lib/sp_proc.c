@@ -45,6 +45,12 @@ sp_Proc *sp_proc_shape_from(sp_Proc *p, sp_RbVal v) {
 }
 sp_int sp_proc_arity(sp_Proc *p) { return p ? p->arity : 0; }
 sp_bool sp_proc_lambda_p(sp_Proc *p) { return p ? p->lambda_p : FALSE; }
+/* `lambda(&p)`: a lambda is answered as it is, a Proc a block made is refused, and so is no Proc */
+sp_Proc *sp_lambda_of(sp_Proc *p) {
+  if (!p) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+  if (!p->lambda_p) sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+  return p;
+}
 /* Proc#inspect: CRuby prints "#<Proc:0xADDR file:line (lambda)>", the file
    and line of the block or lambda it was built from (sp_proc_at), a
    Symbol's to_proc its name; one with neither (a Method's to_proc, a

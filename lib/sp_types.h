@@ -54,6 +54,34 @@
 # define SP_TLS
 #endif
 
+/* The runtime's big zero-filled tables (the GC root stack and the
+   remembered and pinned sets, the exception and catch stacks, the
+   allocation statistics) go in a zero-fill section of their own, each
+   starting on a page. Left among the small globals, every page they shared
+   with one was dirtied by a write to that global: a program that never
+   used a table still had its first and last page in its footprint, and a
+   forked worker copied them. Apart, the small globals pack onto a few pages
+   and a table's untouched pages stay clean. Zero-fill, so the binary does
+   not grow. SP_TLS_BIG is the same for a table that is per-worker
+   (SP_TLS): thread-local storage has its own section, so it applies only
+   where SP_TLS is empty. Only hosted targets with virtual memory: on a
+   board (the newlib builds) there are no pages to keep clean, and the
+   alignment would only pad scarce RAM. */
+#if defined(__APPLE__) && defined(__MACH__)
+# define SP_BIG_BSS __attribute__((section("__DATA,__sp_big,zerofill"), aligned(16384)))
+#elif defined(__ELF__) && !defined(SP_NEWLIB_CONFIG_H) && \
+      (defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || \
+       defined(__OpenBSD__) || defined(__DragonFly__) || defined(__sun))
+# define SP_BIG_BSS __attribute__((section(".bss.sp_big"), aligned(4096)))
+#else
+# define SP_BIG_BSS
+#endif
+#ifdef SP_THREADS
+# define SP_TLS_BIG SP_TLS
+#else
+# define SP_TLS_BIG SP_BIG_BSS
+#endif
+
 /* Worker identity, shared by the allocators (per-worker string/object heaps) and
    the scheduler that owns it. In the base header so sp_gc.h's SP_GC_HEAP_PUSH --
    included ahead of sp_alloc.h -- can index the per-worker object heap. */
@@ -61,7 +89,9 @@
 # ifndef SP_MAX_WORKERS
 #  define SP_MAX_WORKERS 256
 # endif
+#ifndef SP_TLS_GROUP
 extern SP_TLS int sp_worker_id;      /* this OS worker's slot (0 = main); sp_sched.c */
+#endif
 extern int sp_active_workers;        /* live worker count; sp_sched.c */
 #endif
 
@@ -83,6 +113,159 @@ extern int sp_active_workers;        /* live worker count; sp_sched.c */
 #error "spinel: unsupported intptr_t width (need 32- or 64-bit)"
 #endif
 typedef intptr_t sp_int;
+
+/* Two ways per bucket: a scan loop reading one string while measuring another
+   (a CSV parser walking the input and its field buffer) collided on every
+   character with a direct-mapped table and rescanned both strings each time. */
+#define SP_STR_LCACHE_BITS 6
+#define SP_STR_LCACHE_WAYS 2
+#define SP_STR_LCACHE_SIZE ((1u << SP_STR_LCACHE_BITS) * SP_STR_LCACHE_WAYS)
+struct sp_str_lcache_entry {
+  const char *s;
+  size_t byte_len;
+  sp_int char_len;
+#ifdef SP_THREADS
+  uintptr_t mut_epoch;  /* sp_str_fe_mut_epoch snapshot for 0xfe entries */
+  uint32_t hdr_tag;     /* for 0xfd: BINARY | GEN; for 0xfe: BINARY */
+  unsigned char marker; /* marker byte at insert time */
+#endif
+};
+
+/* macOS has no initial-exec thread-local model: every use of a thread-local variable's address is a call through its
+   descriptor (_tlv_get_addr), one for each variable a function touches. The ones the allocator, the root stack, the
+   String and Hash paths and a raise and its rescue read are therefore the members of one variable there, and a
+   function that uses several of them asks for one address. Elsewhere they stay variables of their own, a register
+   and a constant away. The scalars are first, within reach of a load's immediate offset, and the big tables last.
+   All of it is zero at the start, so that it takes no room in the binary: a variable that starts otherwise
+   (sp_unwind_target, sp_last_exc_cls) stays out. */
+#if defined(SP_THREADS) && defined(__APPLE__) && defined(__MACH__)
+# define SP_TLS_GROUP 1
+# ifndef SP_GC_STACK_MAX
+#  define SP_GC_STACK_MAX 65536   /* as in sp_gc.h */
+# endif
+# ifndef SP_EXC_STACK_MAX
+#  define SP_EXC_STACK_MAX 1024     /* as in sp_exc_ctx.h, with the next */
+# endif
+# ifndef SP_CATCH_STACK_MAX
+#  define SP_CATCH_STACK_MAX 1024
+# endif
+struct sp_gc_hdr;
+struct sp_Fiber;
+struct sp_poly_recur_frame;
+struct sp_proc_home;
+struct sp_raise_site_s;
+struct sp_tls_group {
+  int worker_id;
+  int gc_in_sweeper;
+  int gc_nroots;
+  int poly_recur_top;
+  struct sp_poly_recur_frame *poly_recur_stack;
+  struct sp_Fiber *fiber_current;
+  char *thread_stack_lo, *thread_stack_hi;
+  unsigned long slab_frees;
+  struct sp_gc_hdr *polyarr_pool_head;
+  long polyarr_pool_count;
+  /* the handler stacks and what a raise carries (lib/sp_exc.c, spinel_rt.h) */
+  volatile int exc_top;
+  int rescue_sp;
+  int unwind_kind;
+  int unwind_exc_top;
+  volatile int catch_top;
+  volatile int brk_top;
+  int bt_keep;
+  int reraise_continues;
+  int explicit_cause_set;
+  int exc_user_raise;
+  int at_exit_inherited;
+  void *pending_exc_obj;
+  void *pending_cause;
+  void *inflight_cause;
+  void *explicit_cause;
+  void *re_frame_top;
+  void (*re_unwind_hook)(int to_catch, int idx);
+  void (*re_unwind_to_hook)(void *top);
+  struct sp_proc_home *unwind_home;
+  struct sp_proc_home *proc_ret_head;
+  const struct sp_raise_site_s *raise_site;
+  const struct sp_raise_site_s *raise_last_site;
+  jmp_buf *brk_stack;
+  sp_int *brk_serial;
+  int *brk_exc_top;
+  int *brk_recur_mark;
+  void **brk_re_top;
+  struct sp_str_lcache_entry str_lcache[SP_STR_LCACHE_SIZE];
+  int exc_rootmark[SP_EXC_STACK_MAX];
+  int rescue_mark[SP_EXC_STACK_MAX];
+  int poly_recur_mark[SP_EXC_STACK_MAX];
+  const char *exc_msg[SP_EXC_STACK_MAX];
+  const char *exc_cls[SP_EXC_STACK_MAX];
+  void *exc_obj[SP_EXC_STACK_MAX];
+  void *exc_handling[SP_EXC_STACK_MAX];
+  int catch_exc_top[SP_CATCH_STACK_MAX];
+  int catch_rootmark[SP_CATCH_STACK_MAX];
+  int catch_recur_mark[SP_CATCH_STACK_MAX];
+  unsigned char catch_tag_kind[SP_CATCH_STACK_MAX];
+  const char *catch_tag[SP_CATCH_STACK_MAX];
+  jmp_buf exc_stack[SP_EXC_STACK_MAX];
+  jmp_buf catch_stack[SP_CATCH_STACK_MAX];
+  void **gc_roots[SP_GC_STACK_MAX];
+};
+extern SP_TLS struct sp_tls_group sp_tls_group;   /* sp_gc.c */
+# define sp_worker_id         (sp_tls_group.worker_id)
+# define sp_gc_in_sweeper     (sp_tls_group.gc_in_sweeper)
+# define sp_gc_nroots         (sp_tls_group.gc_nroots)
+# define sp_poly_recur_top    (sp_tls_group.poly_recur_top)
+# define sp_poly_recur_stack  (sp_tls_group.poly_recur_stack)
+# define sp_fiber_current     (sp_tls_group.fiber_current)
+# define sp_thread_stack_lo   (sp_tls_group.thread_stack_lo)
+# define sp_thread_stack_hi   (sp_tls_group.thread_stack_hi)
+# define sp_slab_frees        (sp_tls_group.slab_frees)
+# define sp_polyarr_pool_head (sp_tls_group.polyarr_pool_head)
+# define sp_polyarr_pool_count (sp_tls_group.polyarr_pool_count)
+# define sp_str_lcache        (sp_tls_group.str_lcache)
+# define sp_gc_roots          (sp_tls_group.gc_roots)
+# define sp_exc_top             (sp_tls_group.exc_top)
+# define sp_rescue_sp           (sp_tls_group.rescue_sp)
+# define sp_unwind_kind         (sp_tls_group.unwind_kind)
+# define sp_unwind_exc_top      (sp_tls_group.unwind_exc_top)
+# define sp_catch_top           (sp_tls_group.catch_top)
+# define sp_brk_top             (sp_tls_group.brk_top)
+# define sp_bt_keep             (sp_tls_group.bt_keep)
+# define sp_reraise_continues   (sp_tls_group.reraise_continues)
+# define sp_explicit_cause_set  (sp_tls_group.explicit_cause_set)
+# define sp_exc_user_raise      (sp_tls_group.exc_user_raise)
+# define sp_at_exit_inherited   (sp_tls_group.at_exit_inherited)
+# define sp_pending_exc_obj     (sp_tls_group.pending_exc_obj)
+# define sp_pending_cause       (sp_tls_group.pending_cause)
+# define sp_inflight_cause      (sp_tls_group.inflight_cause)
+# define sp_explicit_cause      (sp_tls_group.explicit_cause)
+# define sp_re_frame_top        (sp_tls_group.re_frame_top)
+# define sp_re_unwind_hook      (sp_tls_group.re_unwind_hook)
+# define sp_re_unwind_to_hook   (sp_tls_group.re_unwind_to_hook)
+# define sp_unwind_home         (sp_tls_group.unwind_home)
+# define sp_proc_ret_head       (sp_tls_group.proc_ret_head)
+# define sp_raise_site          (sp_tls_group.raise_site)
+# define sp_raise_last_site     (sp_tls_group.raise_last_site)
+# define sp_brk_stack           (sp_tls_group.brk_stack)
+# define sp_brk_serial          (sp_tls_group.brk_serial)
+# define sp_brk_exc_top         (sp_tls_group.brk_exc_top)
+# define sp_brk_recur_mark      (sp_tls_group.brk_recur_mark)
+# define sp_brk_re_top          (sp_tls_group.brk_re_top)
+# define sp_exc_rootmark        (sp_tls_group.exc_rootmark)
+# define sp_rescue_mark         (sp_tls_group.rescue_mark)
+# define sp_poly_recur_mark     (sp_tls_group.poly_recur_mark)
+# define sp_exc_msg             (sp_tls_group.exc_msg)
+# define sp_exc_cls             (sp_tls_group.exc_cls)
+# define sp_exc_obj             (sp_tls_group.exc_obj)
+# define sp_exc_handling        (sp_tls_group.exc_handling)
+# define sp_catch_exc_top       (sp_tls_group.catch_exc_top)
+# define sp_catch_rootmark      (sp_tls_group.catch_rootmark)
+# define sp_catch_recur_mark    (sp_tls_group.catch_recur_mark)
+# define sp_catch_tag_kind      (sp_tls_group.catch_tag_kind)
+# define sp_catch_tag           (sp_tls_group.catch_tag)
+# define sp_exc_stack           (sp_tls_group.exc_stack)
+# define sp_catch_stack         (sp_tls_group.catch_stack)
+#endif
 /* What a Float is: double, as in CRuby, or with SP_USE_FLOAT32 float, as mruby's MRB_USE_FLOAT32
    makes it, for a target whose FPU has single precision only. The runtime is written in sp_float,
    and the generated code spells a Float literal (SP_FLT(0.5)) and the constants of Float and Math
@@ -513,8 +696,10 @@ struct sp_String_s {
    The header is the GC's contract for an object it never allocated: it
    links to itself, which no list's header does (sp_gc_hdr_is_static), so
    the verify registry accepts it (sp_gc_obj_registered); `old` keeps a
-   minor mark off it, and a major one stamps it and stops, since it has no
-   scan; `pinned` keeps it off the sticky remembered set; `frozen` is the
+   minor mark off it, and a major one returns on the self link without
+   stamping it, so a forked child's full cycle does not copy its page (the
+   liveness tests read a static header as live: sp_ivt_key_live, the pinned
+   compaction in sp_ivt_mark, live() in sp_cext.c); `pinned` keeps it off the sticky remembered set; `frozen` is the
    String's frozen bit (sp_String_is_frozen); a size of 0 counts nothing to
    the live bytes. No sweep reaches it, since no list holds it, and it
    holds nothing collectable, so a store of it needs no barrier

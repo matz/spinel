@@ -1,0 +1,41 @@
+RangeError
+"NaN out of Time range"
+ArgumentError
+"time interval must not be negative"
+0
+ArgumentError
+"time interval must not be negative"
+ArgumentError
+"time interval must not be negative"
+RangeError
+"bignum too big to convert into 'long'"
+RangeError
+"bignum too big to convert into 'long'"
+RangeError
+"Inf out of Time range"
+RangeError
+"1000000000000000019884624838656.000000 out of Time range"
+ArgumentError
+"time interval must not be negative"
+RangeError
+"bignum too big to convert into 'long'"
+RangeError
+"NaN out of Time range"
+TypeError
+"can't convert String into time interval"
+ArgumentError
+"wrong number of arguments (given 4, expected 0..1)"
+ArgumentError
+"time interval must not be negative"
+ArgumentError
+"time interval must not be negative"
+ArgumentError
+"time interval must not be negative"
+ArgumentError
+"time interval must not be negative"
+ArgumentError
+"time interval must not be negative"
+ArgumentError
+"time interval must not be negative"
+TypeError
+"can't convert String into time interval"

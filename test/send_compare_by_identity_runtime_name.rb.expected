@@ -1,7 +1,10 @@
-NotImplementedError
+{}
 {}
 0
-NotImplementedError
+{a: 1}
 {a: 1}
 1
+true
+{}
+true
 :after

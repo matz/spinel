@@ -83,3 +83,17 @@ class CO; def self.===(x = 1, *rest, flag: true) = x == 42; end
 p [:cls_opt_first, (case 42 when CO then :y else :n end)]
 class CG; def self.===(*a) = block_given? ? :b : a[0] == 1; end
 p [:cls_grep_yields, [1, 2].grep(CG)]
+# a rest-first self.=== that writes through the subject
+class RestWrite; def self.===(*r) = (r[0] << "s"; true); end
+rw = [1]
+case rw
+when RestWrite then p rw
+end
+# a pin inside an array pattern tests an element that may be nil
+class PinKw; def ===(x, flag: true) = !x.nil? && flag; end
+pk = PinKw.new
+pv = ARGV.empty? ? [nil] : [1]
+p(case pv
+  in [^pk] then :pin
+  in _ then :other
+  end)

@@ -217,6 +217,7 @@ static inline void sp_re_scan_begin(sp_re_scan_it *it, struct sp_String_s *h) {
 }
 const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it);
 sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it);
+int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *out);
 /* gsub and scan with a block leave `$~` at their own last match, whatever
    the block matched. sp_re_keep_match copies the match in the registers, if
    any, and sp_re_put_back_match writes it back unless it is the one still
@@ -352,12 +353,16 @@ void sp_re_frames_unwind(int to_catch, int idx);
 /* A break or a proc's return pops them down to the frame live where its
    landing was armed (sp_re_unwind_to_hook). */
 void sp_re_frames_unwind_to(void *top);
+#ifndef SP_TLS_GROUP
 extern SP_TLS void (*sp_re_unwind_to_hook)(void *top);
+#endif
 /* (both defined in lib/sp_exc.c, and declared with it in lib/sp_exc_ctx.h) */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_re_frame_top;
 extern SP_TLS void (*sp_re_unwind_hook)(int to_catch, int idx);
 extern SP_TLS volatile int sp_exc_top;
 extern SP_TLS volatile int sp_catch_top;
+#endif
 /* The match registers of one green thread across a switch: `$~` is
    thread-local in Ruby, and the registers are per worker, so the thread that
    leaves a worker saves its own and puts them back when it runs again

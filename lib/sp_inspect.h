@@ -78,7 +78,7 @@ const char *sp_insp_walk_row(const sp_insp_unit *u, const sp_insp_cls *d, int cl
    nil, false and 0 all hash to 0 and a Struct holding itself must not hash like
    one holding nil. */
 #define SP_POLY_RECUR_HASH_VALUE ((sp_int)0x3f5b9d7e2c1a4d05LL)
-typedef struct { const void *a, *b; int kind; sp_int hash_next; } sp_poly_recur_frame;
+typedef struct sp_poly_recur_frame { const void *a, *b; int kind; sp_int hash_next; } sp_poly_recur_frame;
 /* How many times a #hash walk has met a container it was already inside
    (sp_rbval_hash_member compares it before and after a member). It only
    counts up, per worker. */
@@ -90,8 +90,10 @@ extern SP_TLS unsigned sp_poly_recur_hash_cycles;
    measuring 8% of optcarrot on exactly that. Only the pointer and the two
    counts live in TLS; the frames are malloc'd on the first push, doubled when
    full, and never shrunk, per worker. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS sp_poly_recur_frame *sp_poly_recur_stack;
 extern SP_TLS int sp_poly_recur_top;
+#endif
 extern SP_TLS int sp_poly_recur_cap;
 void sp_poly_recur_grow(int want);   /* first allocation and every doubling */
 /* A lookup scans the path: a real program's path is under ten frames, and a
@@ -184,6 +186,15 @@ static inline void sp_poly_recur_drop_kind(int kind) {
    same pair met again inside it -- its builtin fallback before the def --
    compares as the builtin, while another pair still asks the method */
 #define SP_POLY_RECUR_BCMP_PAIR   16
+/* two Structs or Datas that Fluxpinel's walker compares (fluxpinel/src/struct.c):
+   sp_poly_eq_deep pushes its own frame for the pair before it sends ==, so
+   the walker's is another kind */
+#define SP_POLY_RECUR_REC_EQ      17
+/* two Structs or Datas that super in their class's own == compares: the
+   frame of the call to that == is of the same pair, so this is another kind */
+#define SP_POLY_RECUR_SUPER_EQ    18
+/* and in its own eql?: an eql? asked inside an == of the pair is a walk of its own */
+#define SP_POLY_RECUR_SUPER_EQL   19
 static inline const void *sp_bhook_cls_key(int cls_id) {
   return (const void *)(uintptr_t)((unsigned)cls_id << 4);
 }

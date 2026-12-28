@@ -44,11 +44,22 @@ check boxes.
   that the compiled callers do not use. The call gives a TypeError.
 - The interpreter side reads the global variables of the compiled side.
   It also reads the constants that are not a class and not a module.
-- The interpreter side writes to an instance variable of a compiled
-  object.
+- The interpreter side writes to an instance variable that a compiled
+  class names. The variable is a field of a C type in the object.
+- The compiled code sees an instance variable that the interpreter side
+  adds to a compiled object. The places are `dup`, `clone`, `inspect`,
+  `instance_variables`, `instance_variable_get` and
+  `instance_variable_defined?`. The compiled code reads the table of
+  such variables only in an app with a computed
+  `instance_variable_set`.
 - A method that the interpreter side defines again reaches the compiled
   callers. This change makes the call indirect, so it costs speed. It
   is possible that this change is not made.
+- A class of the interpreter side has a compiled class as its
+  superclass, and calls the methods that it inherits. An app in the
+  form `class App < Framework::Base` in a file that the binary loads is
+  an example. `new` and each inherited method raise
+  `NotImplementedError`.
 - `$0` of an app that is compiled as a library is the name of the app.
   The output has an empty string as `$0`.
 

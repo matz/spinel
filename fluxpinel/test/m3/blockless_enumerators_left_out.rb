@@ -1,7 +1,7 @@
 # A receiver which an Array stands in for, a receiver with an each or a size
 # of the program, and a beginless Range raise. CRuby answers an Enumerator,
 # so the expected output is kept. E (an Enumerable object with its own each),
-# a Set and a lazy Enumerator answer one.
+# a Set, a lazy Enumerator and an Array's Enumerator answer one.
 require "set"
 
 def t

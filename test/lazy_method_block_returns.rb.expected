@@ -1,0 +1,5 @@
+LocalJumpError
+[[:named, 4], [:named, 5], [:named, 6]]
+[[:named, 4]]
+[4, 0, 6]
+:end

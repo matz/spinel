@@ -1,0 +1,4 @@
+top attr_accessor
+top define_method
+false
+false

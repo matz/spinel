@@ -81,7 +81,8 @@ typedef struct {
   unsigned char size_own;                /* #size is made of a program object's own, asked when it is
                                             (sp_enum_own_size): 1 a cycle over the object, `size` its count
                                             or nil; 2 an Enumerator built on one with no walk of its
-                                            own (sp_enum_derived_size), whose size is refused */
+                                            own (sp_enum_derived_size), whose size is refused; 3 a walk
+                                            of the object, held in `size` (sp_enum_own) */
   sp_bool endless;                       /* an argless #cycle: the items are one round, and
                                              #next / #peek start over at their end, so the
                                              enumerator never stops (sp_gc_alloc zero-fills) */
@@ -138,6 +139,9 @@ typedef struct {
                                             out, which CRuby walks as bytes */
   sp_bool str_tail;                      /* allocated as an sp_EnumStr: a live one, a walk
                                             copy of one, or one over an Array */
+  sp_bool fed_end;                       /* a materialized one's #next run ended, at its last item or by a value
+                                            fed (a find's truthy one): gen_result is what the walk answered
+                                            (sp_enum_run_end, sp_enum_feed_taken) */
   sp_bool is_aseq;                       /* built by a blockless Numeric#step, Range#step or
                                             Range#%: gen_cap is its sp_ArithSeq (lib/sp_poly_cold.c),
                                             and #class reports Enumerator::ArithmeticSequence
@@ -150,10 +154,23 @@ typedef struct {
                                             an object with no each (`b.map`): #inspect shows the
                                             call, `#<Enumerator: #<B>:map>`, its receiver insp_src
                                             and its one argument insp_arg when insp_nargs is 1
-                                            (sp_enum_set_insp); NULL otherwise */
+                                            (sp_enum_set_insp), or an Array of them
+                                            when it is more; NULL otherwise */
   sp_RbVal insp_src, insp_arg;
   sp_int insp_nargs;
+  sp_bool has_ifnone;                    /* find(ifnone)'s: each with a block answers the element
+                                            the block picks, else what ifnone's call answers
+                                            (SP_ENUM_FIND_IFNONE_OP) */
+  sp_RbVal ifnone;
 } sp_Enumerator;
+
+/* What a materialized e's #next run was fed or answered, forgotten: its next run starts over (a blockless
+   each_with_object keeps its memo there) */
+static inline void sp_enum_run_clear(sp_Enumerator *e) {
+  if (e->gen) return;
+  e->fed_end = FALSE;
+  if (e->meth && strcmp(e->meth, "each_with_object") != 0) e->gen_result = sp_box_nil();
+}
 
 /* A fresh generator fiber with the Enumerator's captures, or NULL for an
    item-backed Enumerator. The caller owns and roots the returned fiber. */
@@ -192,6 +209,20 @@ static inline sp_Fiber *sp_enum_run_fiber(sp_Enumerator *source) {
 
 sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out);
 void sp_enum_run_close(sp_Enumerator *source, sp_Fiber *fiber);
+sp_Enumerator *sp_enum_reenum_base(sp_Enumerator *e);
+sp_Enumerator *sp_enum_collector_src(sp_Enumerator *e);
+int sp_enum_walk_stopped(sp_Enumerator *walk, int pulling, const char *cls, const char *msg, void *obj);
+
+/* Is a signal recorded, or (with threads) a safe point asked, as a raise aimed at main does: a pull looks (sp_enum_pull_signal) */
+extern volatile int sp_sig_pending_flag;   /* (lib/sp_alloc.c) */
+extern volatile int sp_safepoint_flag;     /* (lib/sp_sched.c) */
+static inline int sp_enum_poll_due(void) {
+#ifdef SP_THREADS
+  if (SP_ATOMIC_LOAD(&sp_safepoint_flag, __ATOMIC_RELAXED)) return 1;
+#endif
+  return SP_ATOMIC_LOAD(&sp_sig_pending_flag, __ATOMIC_RELAXED);
+}
+void sp_enum_pull_signal(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed);
 
 /* Advance an independent run through a generator or a snapshot. The caller
    roots the source and its fiber slot. A return step carries the generator's
@@ -205,6 +236,8 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
   if (*cursor >= items->len) {
     if (!source->endless || !items->len) return SP_ENUM_RUN_DONE;
     *cursor = 0;
+    /* (a round of a cycle: the safe point sp_enum_run_resume is) */
+    if (SP_UNLIKELY(sp_enum_poll_due())) sp_enum_pull_signal(source, fiber, feed);
   }
   *out = items->data[(*cursor)++];
   return SP_ENUM_RUN_YIELD;
@@ -282,6 +315,7 @@ typedef struct {
   sp_int ary_arg;                        /* ...the offset or the group size */
   unsigned char ary_kind;                /* ...SP_ENUM_ARY_* */
   sp_bool has_ary;                       /* ...set: ary is the Array */
+  sp_bool ary_hash;                      /* ...or a Hash, read as the Array of its pairs */
 } sp_EnumStr;
 /* e's fields past the Enumerator's: e->str_tail is set */
 static inline sp_EnumStr *sp_enum_str(sp_Enumerator *e) {
@@ -356,16 +390,23 @@ static inline sp_Enumerator *sp_enum_size_nil(sp_Enumerator *e) {
   return e;
 }
 
-sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e);
+sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e, sp_RbVal ifnone);
 sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e);
 /* What a cycle over a program object is long, made of the size s of the object (lib/sp_poly_cold.c) */
 sp_RbVal sp_enum_own_size(sp_Enumerator *e);
+/* e, a blockless walk of v (a program object with a size, or a Range whose class has an #each of its own), has v's size,
+   or the count of v's windows for each_slice and each_cons */
+sp_Enumerator *sp_enum_own(sp_Enumerator *e, sp_RbVal v);
+sp_Enumerator *sp_enum_own_windows(sp_Enumerator *e, sp_RbVal v, sp_int n, sp_bool cons);
+sp_RbVal sp_enum_owner_size(sp_RbVal v);
+sp_RbVal sp_enum_window_count(sp_RbVal z, sp_int n, sp_bool cons);   /* lib/sp_cold.c */
 sp_RbVal sp_enum_cycle_size(sp_RbVal s, sp_RbVal n);
 /* An Enumerator built on `e` (with_index, each_slice, cycle, ...) has the size
    its source has: unknown, when the source's is. */
 static inline sp_Enumerator *sp_enum_inherit_size(sp_Enumerator *r, const sp_Enumerator *e) {
   if (e && (e->size_nil || sp_enum_meth_sizeless(e))) r->size_nil = TRUE;
-  if (e && e->size_own) r->size_own = 2;
+  if (e && e->size_own == 3) sp_enum_own(r, e->size);
+  else if (e && e->size_own) r->size_own = 2;
   return r;
 }
 

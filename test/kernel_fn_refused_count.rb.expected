@@ -1,0 +1,23 @@
+exit: wrong number of arguments (given 2, expected 0..1)
+exit in a value: wrong number of arguments (given 2, expected 0..1)
+exit as a statement: wrong number of arguments (given 2, expected 0..1)
+exit with three: wrong number of arguments (given 3, expected 0..1)
+abort: wrong number of arguments (given 2, expected 0..1)
+abort as a statement: wrong number of arguments (given 2, expected 0..1)
+exit!: wrong number of arguments (given 2, expected 0..1)
+exit! as a statement: wrong number of arguments (given 2, expected 0..1)
+sleep: wrong number of arguments (given 2, expected 0..1)
+sleep as a statement: wrong number of arguments (given 2, expected 0..1)
+putc: wrong number of arguments (given 2, expected 1)
+putc with none: wrong number of arguments (given 0, expected 1)
+srand as a statement: wrong number of arguments (given 2, expected 0..1)
+Kernel.exit: wrong number of arguments (given 2, expected 0..1)
+Kernel.abort: wrong number of arguments (given 2, expected 0..1)
+one
+two
+operands first: wrong number of arguments (given 2, expected 0..1)
+splat: wrong number of arguments (given 2, expected 0..1)
+status: exit 3
+no status: exit 0
+false: exit 1
+slept: 0

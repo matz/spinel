@@ -71,6 +71,23 @@ sp_Time sp_timev_add_nsec(sp_Time t, int64_t ns) {
   t.tv_nsec = (int32_t)((int64_t)t.tv_nsec + ns % 1000000000LL);
   return sp_timev_norm(t);
 }
+/* t + sec seconds and ns nanoseconds, less than a second of either sign: the
+   carry goes in first, so that only a second past the word raises */
+sp_Time sp_timev_add_split(sp_Time t, int64_t sec, int64_t ns) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
+  ns += t.tv_nsec;
+  int64_t carry = ns < 0 ? -1 : ns >= 1000000000LL ? 1 : 0;
+  if (__builtin_add_overflow(sec, carry, &sec) || __builtin_add_overflow(t.tv_sec, sec, &t.tv_sec))
+    sp_raise_cls("RangeError", "time out of range");
+  t.tv_nsec = (int32_t)(ns - carry * 1000000000LL);
+  return t;
+}
+/* t + n units of ns nanoseconds each (a divisor of a second): the whole
+   seconds apart, as a count that fits the word may not in nanoseconds */
+sp_Time sp_timev_add_units(sp_Time t, int64_t n, int64_t ns) {
+  int64_t per = 1000000000LL / ns;
+  return sp_timev_add_split(t, n / per, n % per * ns);
+}
 sp_Time sp_timev_at_int(int64_t sec) {
   return (sp_Time){ sec, 0, 0 };
 }
@@ -1145,26 +1162,35 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     int upcase = 0, downcase = 0, pad0 = 0, padsp = 0, nopad = 0, colon = 0;
     /* the padding the last of `0` `_` `-` asks for, as CRuby keeps one */
     char padc = 0;
-    for (; p < fend; p++) {
-      if (*p == '^') upcase = 1; else if (*p == '#') downcase = 1;
-      else if (*p == '0') { pad0 = 1; padc = '0'; }
-      else if (*p == '_') { padsp = 1; padc = ' '; }
-      else if (*p == '-') { nopad = 1; padc = 0; } else break;
-    }
-    /* the width comes before the colons (`%10:z`), as CRuby reads them */
     int width = -1;
-    if (p < fend && *p >= '0' && *p <= '9') {
-      width = 0;
-      while (p < fend && *p >= '0' && *p <= '9') {
-        if (width < 1000000) width = width * 10 + (*p - '0');
-        p++;
+    for (;;) {
+      for (; p < fend; p++) {
+        if (*p == '^') upcase = 1; else if (*p == '#') downcase = 1;
+        else if (*p == '0') { pad0 = 1; padc = '0'; }
+        else if (*p == '_') { padsp = 1; padc = ' '; }
+        else if (*p == '-') { nopad = 1; padc = 0; } else break;
       }
+      /* the width comes before the colons (`%10:z`), as CRuby reads them */
+      if (p < fend && *p >= '0' && *p <= '9') {
+        width = 0;
+        while (p < fend && *p >= '0' && *p <= '9') {
+          if (width < 1000000) width = width * 10 + (*p - '0');
+          p++;
+        }
+      }
+      /* CRuby reads four colons and goes on with what follows, flags and
+         width included, so `%::::H` is `%H`; four right before `z` are one
+         too many */
+      for (colon = 0; p < fend && *p == ':' && colon < 4; p++) colon++;
+      if (colon < 4 || (p < fend && *p == 'z')) break;
+      colon = 0;
     }
-    while (p < fend && *p == ':') { colon++; p++; }
     /* CRuby takes one to three colons only right before `z`; any other
        token with them is copied as written */
     int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
     if (colon_bad && p >= fend) p = fend - 1;
+    /* (a `%` there starts a directive of its own) */
+    else if (colon_bad && *p == '%') p--;
     /* the E / O locale modifiers select an alternative representation the C
        locale does not have, so the unmodified directive is what they mean
        (#3705); before a directive that takes none (E: c C x X y Y, O: d e H
@@ -1172,10 +1198,10 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     if (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) {
       const char *ok = *p == 'E' ? "cCxXyY" : "deHImMSuUVwWy";
       p++;
-      if (!strchr(ok, *p)) colon_bad = 1;
+      if (!strchr(ok, *p)) { colon_bad = 1; if (*p == '%') p--; }
     }
     /* a format ending in a bare `%` is invalid, not a literal one (#3705) */
-    if (p >= fend) sp_raise_cls("ArgumentError", "invalid format");
+    if (p >= fend) sp_raise_cls("ArgumentError", sp_sprintf("invalid format: %.*s", (int)flen, fmt));
     char d = colon_bad ? 0 : *p;
     char val[128];
     size_t vl = 0;
@@ -2291,6 +2317,7 @@ sp_Time *sp_time_now(void) { return sp_time_ref(sp_timev_now()); }
 sp_Time *sp_time_at_int(int64_t sec) { return sp_time_ref(sp_timev_at_int(sec)); }
 sp_Time *sp_time_norm(const sp_Time *t) { return sp_time_ref(sp_timev_norm(*t)); }
 sp_Time *sp_time_add_nsec(const sp_Time *t, int64_t ns) { return sp_time_ref(sp_timev_add_nsec(*t, ns)); }
+sp_Time *sp_time_add_units(const sp_Time *t, int64_t n, int64_t ns) { return sp_time_ref(sp_timev_add_units(*t, n, ns)); }
 sp_Time *sp_time_in_zone_i(const sp_Time *t, int64_t off) { return sp_time_ref(sp_timev_in_zone_i(*t, off)); }
 sp_Time *sp_time_in_zone_s(const sp_Time *t, const char *z) { return sp_time_ref(sp_timev_in_zone_s(*t, z)); }
 sp_Time *sp_time_at_float(double epoch) { return sp_time_ref(sp_timev_at_float(epoch)); }

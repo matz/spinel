@@ -172,6 +172,17 @@ sp_Random *sp_Random_new(sp_int seed) {
   r->seed = seed;
   return r;
 }
+/* A generator whose every index is draw(by, n); `by` is a heap object it keeps. */
+static void sp_random_drawn_scan(void *p) { sp_gc_mark(((sp_Random *)p)->by); }
+sp_Random *sp_Random_new_drawn(sp_int (*draw)(void *by, sp_int n), void *by) {
+  SP_GC_ROOT(by);
+  sp_Random *r = (sp_Random *)sp_gc_alloc(sizeof(sp_Random), NULL, sp_random_drawn_scan);
+  r->state = 0;
+  r->seed = 0;
+  r->draw = draw;
+  r->by = by;
+  return r;
+}
 /* Random#dup / #clone: a distinct generator that continues from the same state. */
 sp_Random *sp_Random_dup(sp_Random *r) {
   if (!r) return NULL;   /* nil.dup is nil */
@@ -254,6 +265,7 @@ sp_int sp_Random_rand_range(sp_Random *r, sp_Range rg) {SP_GC_ROOT(r);
 sp_int sp_Random_rand_int(sp_Random *r, sp_int n) {SP_GC_ROOT(r);
   if (n <= 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid argument - %lld", (long long)n));
   if (!r) return 0;
+  if (r->draw) return r->draw(r->by, n);
   return (sp_int)sp_random_below_u64(r, (uint64_t)n);
 }
 sp_float sp_Random_rand_float(sp_Random *r) {SP_GC_ROOT(r);

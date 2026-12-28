@@ -453,7 +453,7 @@ module Enumerable
       end
       found
     else
-      nil.equal?(ifnone) ? __enum_named(each) : __enum_sizeless(each)
+      nil.equal?(ifnone) ? __enum_named(each) : __enum_sizeless(each, -> { ifnone.call }, ifnone)
     end
   end
 
@@ -555,6 +555,7 @@ module Enumerable
         recv.each do |x|
           y << [x, j]
           j += 1
+          nil
         end
         # (Enumerator#each answers what each_with_index answers: the receiver)
         recv
@@ -568,10 +569,11 @@ module Enumerable
       each do |x|
         break unless yield x
         out << __enum_item(self, x)
+        nil
       end
       out
     else
-      __take_while_enum
+      __enum_named(__take_while_enum, self)
     end
   end
 
@@ -582,10 +584,11 @@ module Enumerable
       each do |x|
         dropping = false if dropping && !yield(x)
         out << x unless dropping
+        nil
       end
       out
     else
-      __drop_while_enum
+      __enum_named(__drop_while_enum, self)
     end
   end
 
@@ -599,6 +602,7 @@ module Enumerable
       recv.each do |v|
         break unless y.yield(v)
         kept << v
+        nil
       end
       kept
     end, recv, :take_while)
@@ -612,6 +616,7 @@ module Enumerable
       recv.each do |v|
         skip = false if skip && !y.yield(v)
         rest << v unless skip
+        nil
       end
       rest
     end, recv, :drop_while)

@@ -21,6 +21,10 @@ require "digest"
 require "fileutils"
 require "tmpdir"
 
+# The Makefile of spinel has UTF-8 text: read it so under any locale (a
+# shell with no LANG reads files as US-ASCII).
+Encoding.default_external = Encoding::UTF_8
+
 list, out, spinel, patch = ARGV
 abort "usage: ruby tools/fetch_libs.rb LIST OUT SPINEL PATCH" unless patch
 
@@ -56,8 +60,10 @@ File.readlines(list, chomp: true).each do |line|
     abort "fetch_libs: #{name}-#{version}.gem has the SHA-256 #{got}, not #{sha}" unless got == sha
     data = File.join(tmp, "data")
     FileUtils.mkdir_p(data)
-    sh("tar", "-xf", gem, "-C", tmp, "data.tar.gz")
-    sh("tar", "-xzf", File.join(tmp, "data.tar.gz"), "-C", data)
+    # Relative names under chdir: a tar of MSYS reads the "C:" of a
+    # Windows path as the name of a remote host.
+    sh("tar", "-xf", File.basename(gem), "data.tar.gz", chdir: tmp)
+    sh("tar", "-xzf", "../data.tar.gz", chdir: data)
     abort "fetch_libs: #{name}-#{version}.gem has no lib directory" unless File.directory?(File.join(data, "lib"))
     install(data, dir, stamp)
   end

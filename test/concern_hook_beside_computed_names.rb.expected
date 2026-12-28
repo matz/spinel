@@ -1,0 +1,18 @@
+"Ann tag of Person"
+true
+2
+:fast
+:kind
+9
+5
+nil
+[2, 3]
+12
+2
+2
+9
+5
+"Concern"
+[:counter_ivar, 11, 11, 1]
+[:flip_ivar, 22, 22, 1]
+"tag of Other"

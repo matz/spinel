@@ -92,7 +92,7 @@ int emit_call_range_literal_arms(Compiler *c, Buf *b, const NodeTable *nt, const
 int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_symbol_misc_arms(Compiler *c, Buf *b, const char *name, int recv, int argc, const int *argv, TyKind rt);
-void emit_builtin_new_vis_check(Compiler *c, int id, int cls, const LocalVar *vis, Buf *b);
+void emit_builtin_new_vis_check(Compiler *c, int id, int cls, Buf *b);
 int emit_call_untyped_array_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, TyKind rt);
 int emit_call_handle_op_arms(Compiler *c, int id, Buf *b, const char *name, int recv);
 int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv);
@@ -106,11 +106,13 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
    for a visible sighting, REFL_ROW where a builtin row made it (a
    method present from the start, version 0, which the row answers) and
    REFL_OWN where the object's own singleton class made it (a method it has
-   from its own def, which no cell of the class at `at_cls` tells). at:
+   from its own def, which no cell of the class at `at_cls` tells), REFL_OBJ
+   where a reopened Object's own method made it on a chain that does not reach
+   Object's table (the plan asks Object, not `at_cls`, of it). at:
    the list call the names answer (its node + 1, 0 for a list no one site
    has), at_cls and at_side the receiver class and side it asks there
    (refl_at, cplan_list_omits). */
-enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4 };
+enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4, REFL_OBJ = 8 };
 typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side; } ReflNames;
 /* The classes a `k.new(...)` switch gives an ArgumentError arm, grouped by
    message so each message is emitted once. */
@@ -120,6 +122,9 @@ void emit_bigint_operand(Compiler *c, int node, Buf *b);
 int cmp_operand_may_be_nil(Compiler *c, int id);
 int emit_guard_kind_test(const char *cn, const char *v, Buf *b);
 int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int exact, Buf *b);
+int kind_query_to_dispatch(Compiler *c, int id, const char *name, TyKind rt);
+int poly_isa_ids(Compiler *c, int cid, int exact, unsigned char *ids);
+int emit_class_tests_or(Compiler *c, int id, Buf *b);
 void emit_pre_root(Compiler *c, TyKind t, int tmp);
 int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int mod, int exact, Buf *b);
 int hoist_boxed_rooted(Compiler *c, int node);
@@ -326,6 +331,10 @@ int ctor_run_allocates(Compiler *c, int id, CtorRun run);
 int ctor_site_allocates(Compiler *c, int id, int ci, int initm);
 int emit_ctor_site_alloc(Compiler *c, int id, int ci, int argsn, const char *rtid, Buf *b);
 void emit_ctor_new_args(Compiler *c, int id, int ci, int initm, const char *rtid, Buf *b);
+/* The ArgumentError a construction `new` (call id of class ci) raises for a
+   count its initialize does not take, written into pre once the arguments
+   have run; 0 where none is raised. */
+int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre);
 void ctor_arity_add(CtorArityArms *g, int ci, const char *msg);
 void ctor_arity_emit(CtorArityArms *g, Buf *b);
 int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t n);
@@ -361,7 +370,7 @@ typedef struct SwitchRtId {
   int tok;            /* the arm context the switch pushed */
   struct SwitchRtId *up;   /* the switch this one is written inside of */
 } SwitchRtId;
-void emit_class_value_new_switch(Compiler *c, int recv, int rt2, int kt, int boxed, SwitchRtId *sid, Buf *b);
+void emit_class_value_new_switch(Compiler *c, int id, int recv, int rt2, int kt, int boxed, SwitchRtId *sid, Buf *b);
 /* Once the switch's arms are written into b: pop its arm context and bind
    sid's temp ahead of the switch where an arm wrote it, so no switch
    declares an id nothing reads */
@@ -432,6 +441,8 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain);
    answer it through the scalar kinds' rows ahead of the NoMethodError. */
 typedef struct { int open, arms; ViewMark mark; } PolyKindArms;
 int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b);
+int poly_kind_arms_wanted(Compiler *c, int id);
+int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b);
 void poly_kind_arms_close(PolyKindArms *pa, Buf *b);
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r);
 void refl_class_private_methods(Compiler *c, int ci, ReflNames *r);

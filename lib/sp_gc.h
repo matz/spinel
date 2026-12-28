@@ -92,9 +92,11 @@ typedef struct { int tag; int cls_id; union { sp_int i; const char *s; sp_float 
 /* Per-worker root stack (SP_TLS): each OS worker carries the active roots of
    the green thread it runs, swapped with the fiber's saved_roots on a context
    switch. Plain globals in the single-threaded build. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS void **sp_gc_roots[SP_GC_STACK_MAX];
 extern SP_TLS int sp_gc_nroots;
 extern SP_TLS int sp_gc_in_sweeper;   /* set on a sweeper thread: finalizers skip the per-worker byte accounting */
+#endif
 
 /* GC root tracking. SP_GC_ROOT registers a stack-resident root with a
    cleanup-attribute sentinel so it auto-pops when its declaring scope ends.
@@ -532,6 +534,21 @@ static inline int sp_slab_owns(const void *p) { return (uintptr_t)p - sp_slab_ba
 void *sp_slab_alloc(size_t need);        /* an object: zeroed, in the current epoch's young generation */
 void *sp_slab_alloc_obj(size_t need, void (*fin)(void *), void (*scn)(void *));   /* the same, with the header written */
 void *sp_slab_alloc_raw(size_t need);    /* a payload: no sweep frees it, only sp_slab_free_raw */
+/* On macOS a block of SP_BIG_MAP_MIN or more is a mapping of its own: the
+   system allocator keeps the pages of a freed block that large in the
+   footprint for good, and an unmapped one leaves at once. sp_big_map answers
+   NULL when the mapping fails (the caller mallocs instead); sp_big_unmap
+   takes back a block sp_big_map made (kept for the next request of its size;
+   a full cycle unmaps those it does not expect to reuse) and answers 1, or
+   answers 0 for any other block, which the caller frees. lib/sp_slab.c. */
+#if defined(__APPLE__) && !defined(SP_NO_SLAB)   /* (SP_NO_SLAB frees every block outside a slab with free: all stay malloc's) */
+#define SP_BIG_MAP_MIN ((size_t)32 << 10)
+void *sp_big_map(size_t need, int zero);
+int sp_big_unmap(void *p);
+size_t sp_big_len(const void *p);
+void sp_big_release(void);   /* the end of a full cycle: freed mappings past recent demand leave */
+void sp_big_release_all(void);   /* an explicit GC.start: every freed mapping leaves */
+#endif
 void *sp_slab_zalloc_raw(size_t need);   /* the same, zeroed */
 void  sp_slab_free(void *p);
 void  sp_slab_free_raw(void *p);
@@ -548,7 +565,9 @@ void  sp_slab_verify_all(void);          /* SPINEL_GC_VERIFY: the bitmaps agains
    bitmap updates for parallel mark vs plain writes under serial STW mark. */
 void  sp_slab_mark_claimed(const void *p, int promote, int par);
 extern unsigned sp_slab_epoch;
+#ifndef SP_TLS_GROUP
 extern SP_TLS unsigned long sp_slab_frees;   /* this thread's explicit frees, counted */
+#endif
 void  sp_slab_epoch_flip(void);          /* under the barrier: new allocations go to the other parity */
 void  sp_slab_runs_release(void);
 void  sp_slab_history(const void *p);    /* SPINEL_GC_VERIFY: print a slot's recorded events */
@@ -562,6 +581,7 @@ typedef struct { size_t freed_slots, slots, swept, kept_young, parked; } sp_slab
    at a full cycle, the old generation's unmarked); `die` runs a dead
    object's finalizer or recycler and answers 1 when the slot is freed, 0
    when the pool keeps the header */
+int   sp_slab_sweep_idle(int wid, int full);   /* a sweep of this worker's chunks would find nothing */
 void  sp_slab_sweep_worker(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st);
 void  sp_slab_each_object(int young, int old, void (*fn)(void *hdr, void *arg), void *arg);
 void  sp_slab_release(void);
@@ -585,6 +605,7 @@ static inline void sp_slab_ptr_off(const void *p) { (void)p; }
 static inline void sp_slab_void_off(void) { }
 static inline void sp_slab_int_off(int i) { (void)i; }
 static inline void sp_slab_each_off(int young, int old, void (*fn)(void *hdr, void *arg), void *arg) { (void)young; (void)old; (void)fn; (void)arg; }
+static inline int sp_slab_sweep_idle_off(int wid, int full) { (void)wid; (void)full; return 0; }
 static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*die)(void *hdr), sp_slab_sweep_stats *st) {
   (void)wid; (void)full; (void)aging; (void)die; if (st) memset(st, 0, sizeof *st);
 }
@@ -619,6 +640,7 @@ static inline void *sp_slab_alloc_obj_off(size_t need, void (*fin)(void *), void
 }
 static inline void sp_slab_epoch_flip_off(void) { sp_slab_epoch = sp_slab_epoch + 1; }
 #define sp_slab_sweep_worker     sp_slab_sweep_worker_off
+#define sp_slab_sweep_idle       sp_slab_sweep_idle_off
 #define sp_slab_alloc_obj        sp_slab_alloc_obj_off
 #define sp_slab_zalloc_raw       sp_slab_alloc_off
 #define sp_slab_free_raw         sp_slab_free_off
@@ -770,6 +792,11 @@ void sp_oom_die(void);
 void *sp_ivtbl_get(const void *obj);
 /* the lock of the tables' contents: around every read and write of a table (lib/sp_gc.c) */
 void sp_ivtbl_tables_lock(void);
+#ifdef SP_THREADS
+void sp_ivtbl_tables_abandon(void);   /* a raise: unlocks where this thread holds the lock */
+#else
+#define sp_ivtbl_tables_abandon() ((void)0)
+#endif
 void sp_ivtbl_tables_unlock(void);
 void sp_ivtbl_put(const void *obj, void *tbl);
 /* The module a Hash or an Array is extended with, by the number the compiler gave it (0: none), in the same
@@ -906,6 +933,9 @@ extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose e
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
 extern int (*sp_obj_has_to_ary_fn)(sp_RbVal);   /* has its class a public #to_ary? calls nothing */
+/* What #to_str gives by method_missing for an object whose #to_ary comes the same way, nil for none: Array#join
+   asks it ahead of the #to_ary. */
+extern sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal);
 /* A program object's own #dig, which a dig walk that lands on it hands the
    keys left, as CRuby's rb_obj_dig calls it: (object, key count, keys,
    *found set where its class has one). */
@@ -936,6 +966,9 @@ extern sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found);
    String subclass and distinguishing a missing conversion from nil. */
 extern sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok);
 extern sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found);
+/* The dispatcher that Array#join last asked whether the program has a #to_str, and its answer (sp_join_may_ask) */
+extern sp_RbVal (*sp_join_asked_fn)(int cls_id, void *p, int *found);
+extern int sp_join_has_to_str;
 /* Fluxpinel: renders a Method whose desc is unset, each time it is asked */
 extern const char *(*sp_bm_desc_fn)(void *bm);
 /* #to_path, which File/Dir/IO's path slots ask before #to_str (CRuby's

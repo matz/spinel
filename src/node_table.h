@@ -72,7 +72,10 @@ typedef struct {
   const char *key;
   const char *old_val;
   const char *new_val;
+  size_t old_val_len;
   SpSymId old_sym;
+  int old_const_id;
+  unsigned old_const_id_gen;
   unsigned char old_pooled;
 } NtStrSwap;
 #define NT_STR_SWAPS_MAX 16
@@ -176,6 +179,10 @@ typedef struct {
   /* Bumped only when an existing node changes NodeKind, nodes are swapped,
      or the table is truncated (not on pure appends or string edits). */
   unsigned kind_retype_ver;
+  /* Bumped only when nki_drop runs (node swap or truncation), and per-kind
+     when a node is retyped into kind k (kind_join_ver[k], allocated lazily). */
+  unsigned kind_drop_ver;
+  unsigned *kind_join_ver;
   /* Bumped only when a local-variable write/target node is created, cloned,
      retyped to/from, renamed, swapped, or truncated. */
   unsigned lvw_ver;
@@ -222,6 +229,11 @@ typedef struct {
      it (mdx_touched) */
   int mdx_mark;
   unsigned char mdx_touched;
+  /* The count the feature-hook scan (analyze_elab.c, lr_feat_scan_sync) last
+     covered (feat_mark, set by nt_feat_watch), and whether a mutation below
+     it touched any node kind the scan reads (excluding feat_ck tags). */
+  int feat_mark;
+  unsigned char feat_touched;
   unsigned char has_nul_str;      /* 1 if any string/symbol value with an embedded NUL was stored */
   int sof_lit[16];
   int nsof_lit;
@@ -303,6 +315,7 @@ typedef struct {
   /* the class builder each constant write holds (class_def_builder), asked
      node by node; NULL until the first */
   struct NtBuilders *builders;
+  struct NtBlockParams *block_params;
   /* the names of the FFI library modules (ffi_library_module); NULL until the first ask */
   struct NtFfiLibs *ffi_libs;
   /* the names of each scope's `locals`, split once (nt_scope_locals): node
@@ -341,6 +354,7 @@ typedef struct {
      node reset or name edit */
   int *const_id;
   int const_id_cap;
+  unsigned const_id_gen;
   /* Target node ids kept from dropped self-alias constant path writes
      (desugar_constant_path_self_alias), so readers don't scan all NK_NilNode. */
   int *dropped_targets, ndropped_targets, cdropped_targets;
@@ -391,6 +405,19 @@ struct NtBuilders {
   unsigned ver;
   unsigned long edits;
   int cnt;
+};
+
+/* Does a def write its own named block parameter (lr_block_param_written)?
+   mark[id] of the parameter's node is cur * 2, plus 1 where it does, and
+   counts only while the table's version and edits are the ones it saw (ver,
+   edits: those of an int field left out, which the answer does not read).
+   Freed with the table. */
+struct NtBlockParams {
+  unsigned *mark;
+  int cap;
+  unsigned cur;
+  unsigned ver;
+  unsigned long edits;
 };
 
 /* A scope node's `locals` split into names, kept on the table it was asked
@@ -646,6 +673,9 @@ const int *nt_nodes_of_kind(const NodeTable *nt, NodeKind k, int *count);
 /* Generation counter for kind `k`'s id list: bumped whenever a node of kind
    `k` is added, removed, retyped, swapped, or renumbered. */
 unsigned nt_kind_gen(const NodeTable *nt, NodeKind k);
+static inline unsigned nt_kind_join_ver(const NodeTable *nt, NodeKind k) {
+  return (nt->kind_join_ver && k >= 0 && k < NK__COUNT) ? nt->kind_join_ver[k] : 0;
+}
 
 /* Iterate the ids of kind KIND (ascending), binding each to a fresh `int IDV`:
      NT_FOREACH_KIND(nt, NK_CallNode, id) { ... use id ... }
@@ -796,6 +826,17 @@ int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k);
 int nt_subtree_has_any_kind(const NodeTable *nt, int root, const NodeKind *ks, int nk);
 /* Does the subtree rooted at `root` contain node `target`? */
 int nt_subtree_contains(const NodeTable *nt, int root, int target);
+/* Does any node under `root` carry the name `name` (a local, a parameter, a call)? */
+int nt_subtree_has_name(const NodeTable *nt, int root, const char *name);
+/* Set mark[id] for every node under `root`; one marked already is not entered */
+void nt_subtree_mark(const NodeTable *nt, int root, unsigned char *mark);
+/* The name a constant write (`Pt = ...`, `::Pt = ...`, `Box::Pt ||= ...`, a
+   multiple assignment's target) gives a value, or NULL for another node */
+const char *nt_const_write_name(const NodeTable *nt, int id);
+/* Is node id (par[] its parents) an unconditional statement of a file's top
+   level, or of class and module bodies that are: never inside a branch, loop,
+   method, block, singleton class or a value? */
+int nt_in_top_or_class_body(const NodeTable *nt, const int *par, int id);
 /* The ids of the subtrees at roots[0..n), each once, in walk order (a node
    two roots share is listed once): a malloc'd list the caller frees, its
    length in *out. A walk of those subtrees alone. */
@@ -837,8 +878,15 @@ int nt_call_args_plain(const NodeTable *nt, int id);
    nt_new_node grows nt->count; like nt_clone_subtree, callers must resize the
    parallel per-node arrays (comp_grow_node_arrays) afterward. The set_* helpers
    overwrite a field of the same key if present, else append it. */
+int  nt_new_kind(NodeTable *nt, NodeKind kind);                    /* new id, -1 on OOM */
 int  nt_new_node(NodeTable *nt, const char *type);                 /* new id, -1 on OOM */
+void nt_node_set_kind(NodeTable *nt, int id, NodeKind kind);       /* retype in place */
 void nt_node_set_type(NodeTable *nt, int id, const char *type);    /* retype in place */
+/* Hide node id from its kind (a NilNode, its fields kept), its kind and flags kept in *kind and *flags; and back */
+void nt_node_park(NodeTable *nt, int id, unsigned char *kind, unsigned char *flags);
+void nt_node_unpark(NodeTable *nt, int id, unsigned char kind, unsigned char flags);
+void nt_node_reset_kind(NodeTable *nt, int id, NodeKind kind);
+void nt_node_reset_kind_keep_loc(NodeTable *nt, int id, NodeKind kind);
 void nt_node_reset(NodeTable *nt, int id, const char *type);
 void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type);
 void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val);
@@ -904,6 +952,8 @@ void nt_low_watch(NodeTable *nt);
 void nt_sof_watch(NodeTable *nt);
 /* ...and for the index of the names the program may define (mdx_mark). */
 void nt_mdx_watch(NodeTable *nt);
+/* ...and for the feature-hook scan (feat_mark). */
+void nt_feat_watch(NodeTable *nt, int mark);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */
@@ -916,6 +966,8 @@ void nt_elab_ext_watch(NodeTable *nt);
    BasicObject) names the node by nt_node_set_str instead, which bumps it.
    -1 on OOM. */
 int  nt_new_const_path(NodeTable *nt, int like, const char *name, int parent);
+/* ...and a new ConstantReadNode `name`, on the same terms. */
+int  nt_new_const_read(NodeTable *nt, const char *name);
 /* The table's version when an index was built, with its rename count.
    nt_stamp_holds answers whether every version bump since was, with renames,
    a call's name swapped or restored: an index that reads no call's name (or
@@ -973,6 +1025,9 @@ static inline const char *nt_type(const NodeTable *nt, int id) {
 #define NT_CF_VIS_ENFORCE     (1u << 14)
 #define NT_CF_SEND_BLIND      (1u << 15)
 extern const char *const NT_CFLAG_KEYS[NT_CF_COUNT];
+static inline unsigned short nt_cflags(const NodeTable *nt, int id) {
+  return (id >= 0 && id < nt->count) ? nt->nodes[id].cflags : 0;
+}
 NT_INLINE unsigned short nt_str_cflag(const char *key) {
   if (nt_key_eq(key, "vis_enforce")) return NT_CF_VIS_ENFORCE;
   if (nt_key_eq(key, "send_blind")) return NT_CF_SEND_BLIND;
@@ -1388,6 +1443,14 @@ static inline unsigned nt_arg_shape(NodeKind k) {
   default: return 0;
   }
 }
+/* Does keyword hash kwh hold a `**` (or anything but plain pairs, or none: a `**{}` folded away)? */
+static inline int nt_kwh_spreads(const NodeTable *nt, int kwh) {
+  int en = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &en);
+  if (en == 0) return 1;
+  for (int j = 0; j < en; j++) if (nt_kind(nt, el[j]) != NK_AssocNode) return 1;
+  return 0;
+}
 /* Is any of argv[0..argc) one of the shapes (a mask of NT_ARG_*)? The single
    shapes below name the common questions; a caller that asks for several
    at once ("no splat, keyword or block argument") passes the mask. */
@@ -1628,6 +1691,35 @@ static inline int nt_kind_is_constant(NodeKind k) {
 int nt_pred_const(const NodeTable *nt, int pred);   /* a predicate's constant truth: 1, 0, -1 not constant */
 const char *nt_content(const NodeTable *nt, int id);
 
+/* Generic string-field iteration (inline "name" first when set, then cold
+   string fields), matching nt_num_refs / nt_num_arrs. */
+static inline int nt_num_strs(const NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return 0;
+  const SpNode *nd = &nt->nodes[id];
+  return (nd->name_sym ? 1 : 0) + (int)nd->ns;
+}
+static inline const char *nt_str_key_at(const NodeTable *nt, int id, int i) {
+  if (id < 0 || id >= nt->count || i < 0) return NULL;
+  const SpNode *nd = &nt->nodes[id];
+  int has_name = nd->name_sym ? 1 : 0;
+  if (has_name && i == 0) return "name";
+  int j = i - has_name;
+  return j < (int)nd->ns ? nd->s[j].key : NULL;
+}
+static inline const char *nt_str_val_at(const NodeTable *nt, int id, int i) {
+  if (id < 0 || id >= nt->count || i < 0) return NULL;
+  const SpNode *nd = &nt->nodes[id];
+  int has_name = nd->name_sym ? 1 : 0;
+  if (has_name && i == 0) return nt->sym_cstr[nd->name_sym];
+  int j = i - has_name;
+  return j < (int)nd->ns ? nd->s[j].val : NULL;
+}
+void       nt_copy_strs(NodeTable *nt, int dst_id, int src_id);
+void       nt_copy_ints(NodeTable *nt, int dst_id, int src_id);
+/* Structural equality of two subtrees, ignoring source-location int values
+   (pos[] values and cold "node_*" int values). */
+int        nt_nodes_equal(const NodeTable *nt, int a, int b);
+
 /* Generic child iteration (for structural walks that don't know field
    names). Ref fields and array-field elements are the node's children. */
 int        nt_num_refs(const NodeTable *nt, int id);
@@ -1739,6 +1831,7 @@ typedef struct {
       defer_refusals, emit_types_keep_c, strict_rbs, warn_verbose;
   const char *emit_types, *emit_rbs, *emit_symbol_map, *profile_symbol_map,
              *rbs_seed, *eval_path;
+  int lazy_values;   /* the second compile of a program that holds a Lazy as a value (lazy_retry_begin) */
 } SpCliOpts;
 extern SpCliOpts g_opt;
 #define g_opt_debug              (g_opt.debug)
@@ -1757,6 +1850,7 @@ extern SpCliOpts g_opt;
 #define g_opt_profile_symbol_map (g_opt.profile_symbol_map)
 #define g_opt_rbs_seed           (g_opt.rbs_seed)
 #define g_opt_eval_path          (g_opt.eval_path)
+#define g_lazy_values            (g_opt.lazy_values)
 
 
 /* ---- a scope's local names ----

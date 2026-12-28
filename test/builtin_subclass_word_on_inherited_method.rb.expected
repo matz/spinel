@@ -1,0 +1,30 @@
+private method 'upcase' called for an instance of Word
+private method 'upcase' called for an instance of Word
+private method '<<' called for an instance of Word
+protected method 'downcase' called for an instance of Word
+"b"
+"A"
+"ABC"
+3
+"ABC"
+private method 'upcase' called for an instance of Word
+3
+private method 'upcase' called for an instance of Open
+private method 'size' called for an instance of List
+private method 'map' called for an instance of List
+private method '[]' called for an instance of List
+private method 'first' called for an instance of List
+1
+2
+private method 'keys' called for an instance of Table
+private method 'each' called for an instance of Table
+[]
+:upcase
+"x"
+false
+true
+false
+true
+false
+true
+false

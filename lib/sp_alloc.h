@@ -67,22 +67,6 @@ static inline size_t sp_file_path_root_len(const char *p) {
 #endif
 
 /* UTF-8 char-length cache shared by the runtime and the generated unit. */
-/* Two ways per bucket: a scan loop reading one string while measuring another
-   (a CSV parser walking the input and its field buffer) collided on every
-   character with a direct-mapped table and rescanned both strings each time. */
-#define SP_STR_LCACHE_BITS 6
-#define SP_STR_LCACHE_WAYS 2
-#define SP_STR_LCACHE_SIZE ((1u << SP_STR_LCACHE_BITS) * SP_STR_LCACHE_WAYS)
-struct sp_str_lcache_entry {
-  const char *s;
-  size_t byte_len;
-  sp_int char_len;
-#ifdef SP_THREADS
-  uintptr_t mut_epoch;  /* sp_str_fe_mut_epoch snapshot for 0xfe entries */
-  uint32_t hdr_tag;     /* for 0xfd: BINARY | GEN; for 0xfe: BINARY */
-  unsigned char marker; /* marker byte at insert time */
-#endif
-};
 #ifdef SP_THREADS
 /* Monotonic counter bumped only on rare in-place mutations of 0xfe strings
    (setbyte). Stays read-only in normal traffic so cross-worker 0xfe lcache
@@ -100,7 +84,9 @@ static inline void sp_str_fe_mut_bump(void) {}
    yields a wrong length and sp_str_concat's memcpy overruns. Each worker keeps
    its own; it is cleared at every safepoint park (before a sweep can recycle a
    cached String's address) and before the collector sweeps. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS struct sp_str_lcache_entry sp_str_lcache[SP_STR_LCACHE_SIZE];
+#endif
 static inline unsigned sp_str_lcache_slot(const char *s) {
   uintptr_t k = (uintptr_t)s;
   return (unsigned)((k ^ (k >> 4) ^ (k >> 12)) & ((1u << SP_STR_LCACHE_BITS) - 1))
@@ -178,6 +164,7 @@ extern int sp_gc_disabled;             /* GC.disable: no collection but one the 
 int  sp_gc_set_disabled(int off);       /* GC.disable / GC.enable: was it disabled before? */
 void sp_stw_collect(void);   /* lib/sp_sched.c: stop-the-world collect (threaded) */
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
+void sp_gc_join_collection(void);   /* park for a collection another thread asked */
 
 /* SPINEL_ALLOC_REPORT counters (#1336): defined in sp_alloc.c. The `on` flag
    is set once by a constructor from the env var; the hot entry points guard
@@ -932,8 +919,10 @@ void sp_enc_stage_info(const char *sn, const char *dn, const char *bytes, size_t
    written. A rescued exception keeps the pointer (sp_Exception.raise_site)
    and formats its backtrace only when it is read (sp_exc_backtrace). */
 typedef struct sp_raise_site_s { const char *file; int line; const char *label; } sp_raise_site_t;
+#ifndef SP_TLS_GROUP
 extern SP_TLS const sp_raise_site_t *sp_raise_site;
 extern SP_TLS const sp_raise_site_t *sp_raise_last_site;
+#endif
 /* the site of a raise whose point stored none: its backtrace is [] */
 extern const sp_raise_site_t sp_raise_site_none;
 #define SP_RS(file, line, label) ({ static const sp_raise_site_t _sp_rs = { file, line, label }; &_sp_rs; })
@@ -1020,8 +1009,10 @@ void sp_PolyArray_fin(void *p);
    its recycler) where an unpooled one dies in its chunk's bitmap. */
 /* The pool is per thread (sp_alloc.c says why), so the pop is a plain
    list operation on both builds. */
+#ifndef SP_TLS_GROUP
 extern SP_TLS sp_gc_hdr *sp_polyarr_pool_head;
 extern SP_TLS long sp_polyarr_pool_count;
+#endif
 void sp_PolyArray_pool_recycle(sp_gc_hdr *h);
 /* An Array subclass instance's embedded Array (#7449, see
    sp_IntArray_init_embedded): its elements start inline, and the first growth

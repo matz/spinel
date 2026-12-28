@@ -24,6 +24,12 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s);
 sp_PolyArray *sp_enum_items_from(sp_RbVal v);
 sp_int sp_enum_ary_len(sp_RbVal a);
 sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i);
+sp_bool sp_enum_hash_recv(sp_RbVal v);
+sp_bool sp_enum_feed_taken(sp_Enumerator *e, sp_PolyArray *items, sp_int at);
+sp_bool sp_enum_hash_holds(sp_RbVal h, sp_int i, sp_RbVal pair);
+/* (an Enumerator over a Hash is one over an Array of its pairs, but for a #next run, which reads the pairs the Hash has
+   where the run starts: a key deleted during it does not move the ones after it) */
+static sp_bool sp_enum_ary_hashed(const sp_EnumStr *t) { return t->ary_hash; }
 
 /* the Enumerator of a blockless each_char, each_line,
    each_byte or each_codepoint over a shared String holds the String (its
@@ -258,6 +264,7 @@ sp_Enumerator *sp_enum_ary_new(sp_RbVal arr, unsigned char kind, sp_int arg, con
   e->source = arr; e->meth = meth; e->str_tail = TRUE;
   e->yields_pair = kind == SP_ENUM_ARY_PAIRS;
   t->ary = arr; t->ary_snap = snap; t->ary_kind = kind; t->ary_arg = arg; t->has_ary = TRUE;
+  t->ary_hash = sp_enum_hash_recv(arr);
   return e;
 }
 /* (an element is the same one when its box is: a String or an object by
@@ -271,6 +278,10 @@ static sp_bool sp_enum_ary_changed(sp_EnumStr *t) {
   sp_PolyArray *s = t->ary_snap;
   sp_int len = sp_enum_ary_len(t->ary);
   if (!s || s->len != len) return TRUE;
+  if (sp_enum_ary_hashed(t)) {
+    for (sp_int i = 0; i < len; i++) if (!sp_enum_hash_holds(t->ary, i, s->data[i])) return TRUE;
+    return FALSE;
+  }
   for (sp_int i = 0; i < len; i++)
     if (!sp_enum_ary_same(s->data[i], sp_enum_ary_at(t->ary, i))) return TRUE;
   return FALSE;
@@ -285,21 +296,40 @@ static void sp_enum_ary_sync(sp_Enumerator *e) {
   sp_gc_wb((void *)e);
   t->ary_snap = snap; e->items = items;
 }
+/* A copy of e at its start, with no #next run of its own */
+static sp_Enumerator *sp_enum_ary_rewound(sp_Enumerator *e) {
+  e = sp_enum_str_dup(e);
+  e->cursor = 0; e->peeked = FALSE; e->peek_val = sp_box_nil(); e->gen_finished = FALSE; sp_enum_run_clear(e);
+  e->feed = sp_box_nil(); e->has_feed = FALSE;
+  sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL;
+  return e;
+}
 /* The Enumerator a walk reads: e, its items laid out again where the Array
    has changed, or, while a #next run of e's is under way or has ended, a
    copy laid out from the Array, so the walk leaves that run's items alone */
 sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
-  if (!t->has_ary || !sp_enum_ary_changed(t)) return e;
+  if (!t->has_ary) return e;
+  if (sp_enum_ary_hashed(t)) {
+    /* (a walk of a Hash's pairs holds them in a copy of its own: one nested in it, or a #next in its block, lays e's
+       out again) */
+    if (e->cursor == 0 && !e->peeked && !e->gen_finished) sp_enum_ary_sync(e);
+    e = sp_enum_ary_rewound(e);
+    sp_enum_ary_sync(e);
+    return e;
+  }
+  if (!sp_enum_ary_changed(t)) return e;
   if (e->cursor > 0 || e->peeked || e->gen_finished) {
-    e = sp_enum_str_dup(e);
-    e->cursor = 0; e->peeked = FALSE; e->peek_val = sp_box_nil(); e->gen_finished = FALSE;
-    e->feed = sp_box_nil(); e->has_feed = FALSE;
-    sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL;
+    e = sp_enum_ary_rewound(e);
   }
   sp_enum_ary_sync(e);
   return e;
+}
+/* A copy of an Enumerator over an Array for a walk of its own that reads the Array with sp_enum_ary_pull, or NULL */
+sp_Enumerator *sp_enum_ary_fresh(sp_Enumerator *e) {
+  if (!e->str_tail || !sp_enum_str(e)->has_ary || sp_enum_ary_hashed(sp_enum_str(e))) return NULL;
+  return sp_enum_ary_rewound(e);
 }
 /* The #size of an Enumerator over an Array, from the Array's length now,
    as CRuby's size functions count it: the elements, or the slices or
@@ -327,12 +357,17 @@ sp_int sp_enum_ary_size(sp_Enumerator *e) {
 static sp_bool sp_enum_ary_answers_source(sp_Enumerator *e) {
   const char *m = e->meth;
   return m && (!strcmp(m, "each") || !strcmp(m, "reverse_each") || !strcmp(m, "each_entry") ||
-               !strcmp(m, "each_with_index") || !strncmp(m, "each_slice", 10) || !strncmp(m, "each_cons", 9));
+               (!strcmp(m, "each_with_index") && !(e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR)) ||
+               !strncmp(m, "each_slice", 10) || !strncmp(m, "each_cons", 9));
 }
 sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
   if (!t->has_ary) return FALSE;
+  if (sp_enum_ary_hashed(t)) {
+    if (e->cursor == 0 && !e->peeked && !e->gen_finished) sp_enum_ary_sync(e);
+    return FALSE;
+  }
   unsigned char k = t->ary_kind;
   if (e->peeked) {
     if (!peek) e->peeked = FALSE;
@@ -340,11 +375,11 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
     return TRUE;
   }
   if (e->gen_finished) return FALSE;
-  if (e->cursor > 0 && e->has_feed) {
+  if (e->cursor > 0 && (e->has_feed || e->gen_result.tag != SP_TAG_NIL)) {
     /* (an answer that turns the search is not followed) */
-    if (k == SP_ENUM_ARY_BSEARCH && e->feed.tag != SP_TAG_NIL && !(e->feed.tag == SP_TAG_BOOL && !e->feed.v.b))
+    if (k == SP_ENUM_ARY_BSEARCH && e->has_feed && e->feed.tag != SP_TAG_NIL && !(e->feed.tag == SP_TAG_BOOL && !e->feed.v.b))
       sp_raise_cls("NotImplementedError", "feed to the Enumerator of a blockless bsearch_index");
-    e->has_feed = FALSE; e->feed = sp_box_nil();
+    if (sp_enum_feed_taken(e, t->ary_run, t->ary_run ? t->ary_run->len - 1 : -1)) return FALSE;
   }
   if (e->cursor == 0) {
     sp_PolyArray *r = sp_enum_ary_answers_source(e) ? NULL : sp_PolyArray_new(); SP_GC_ROOT(r);
@@ -436,7 +471,7 @@ sp_Enumerator *sp_enum_walk_copy(sp_Enumerator *e) {
   sp_EnumStr *t = sp_enum_str(w);
   w->items = e->walk_buf; w->walk_buf = NULL; w->walk_done = FALSE; w->walk_next = 0; w->walk_base = 0;
   w->live = FALSE; t->der_src = NULL; t->der_from = NULL;
-  t->ext = NULL; t->ext_done = FALSE; w->cursor = 0; w->gen_finished = FALSE; w->peeked = FALSE; w->peek_val = sp_box_nil(); t->run_h = NULL;
+  t->ext = NULL; t->ext_done = FALSE; w->cursor = 0; w->gen_finished = FALSE; sp_enum_run_clear(w); w->peeked = FALSE; w->peek_val = sp_box_nil(); t->run_h = NULL;
   return w;
 }
 /* #next and #peek of a live Enumerator, from the materialized paths

@@ -1,0 +1,8 @@
+[:c, :a, :b, :p, :p2, :base]
+[:a, :b, :p, :p2, :sbase]
+[:a, :b, :p, :p2, :c, :base]
+[:a, :b, :p, :p2, :p3, :c, :base]
+[:a, :b, :p, :p2, :p3, :base]
+[:a, :b, :p, :p2, :p3, :s, :sbase]
+[:a, :b, :p, :p2, :p3, :base]
+[:a, :b, :p, :p2, :p3, :base]

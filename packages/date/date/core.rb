@@ -1155,12 +1155,13 @@ class Date
   private def hour = 0
   private def min = 0
   private def sec = 0
-  private def minute = min
-  private def second = sec
+  private def minute = 0
+  private def second = 0
 
   def hash
     days, seconds, fraction = utc_parts
-    [days * 86400 + seconds, fraction.numerator, fraction.denominator].hash
+    # (the days in seconds do not fit a 32-bit Integer)
+    [days, seconds, fraction.numerator, fraction.denominator].hash
   end
 
   # call-seq:
@@ -2080,13 +2081,6 @@ class Date
     @month = m + 3 - 12 * (m / 10)
     @year  = 100 * b + d - 4800 + m / 10
   end
-
-  # A Date is at midnight. DateTime has these as public methods.
-  private def hour = 0
-  private def min = 0
-  private def minute = 0
-  private def sec = 0
-  private def second = 0
 
   # Compute [cwyear, cweek] from the Julian Day. Recomputed on each access
   # rather than cached, since commercial fields are rarely read repeatedly.

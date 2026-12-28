@@ -1,0 +1,28 @@
+["Coder", "coder", [:@z, 1]]
+[true, A, 1]
+[true, "B!", 1]
+[false, "coder", [:@z, 1]]
+5
+true
+A
+[3]
+true
+"private method 'run' called for an instance of C"
+[:put, :tag, :text, :z]
+[:run]
+2
+1
+true
+13
+3
+invalid value for Integer(): "zz"
+wrong number of arguments (given 0, expected 1)
+5
+5
+title"title"
+nil
+"title"
+"three"
+"t3"
+"a1"
+cannot load such file -- no_such_title

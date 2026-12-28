@@ -1,0 +1,21 @@
+Sub:99
+S:Sub:99:7
+Sub:42
+S:Sub:55:8
+Sub:200
+S:Sub:200:30
+B:Base:200:40
+P:10
+leaf=2 order=[10, 1, 2]
+hi:Sub:1
+x:3
+seq_order=[1, 2, 3]
+Base:5|B:Base:5:3
+Sub:6|S:Sub:6:3
+SubErr
+B::9:11
+Sub
+Base
+Sub
+Base
+Sub

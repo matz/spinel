@@ -1,0 +1,9 @@
+"a: O Err"
+[:not, Err]
+"b: own"
+"a: own"
+:own
+:own
+[[:not, Box], [:not, Box]]
+:own
+:own

@@ -1,0 +1,8 @@
+ArgumentError: wrong number of arguments (given 0, expected 1)
+NoMethodError: undefined method '[]' for nil
+ArgumentError: wrong number of arguments (given 2, expected 1)
+NoMethodError: undefined method '[]' for nil
+ArgumentError: wrong number of arguments (given 3, expected 2)
+NoMethodError: undefined method '[]=' for nil
+ArgumentError: wrong number of arguments (given 3, expected 2)
+NoMethodError: undefined method '[]=' for nil

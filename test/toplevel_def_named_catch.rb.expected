@@ -1,0 +1,9 @@
+[:own, [:y], false]
+[:own, [:x], 3]
+[:own, [:z], 1]
+[:own, [:w], 10]
+[[:own, [1], false], [:own, [2], false]]
+[:own, [3], false]
+[:own, [:d], 4]
+[:own, [:k], 5]
+3

@@ -23,7 +23,11 @@
 SP_TLS int sp_sig_fault_unsafe = 0;
 void sp_str_lcache_clear(void);   /* lib/sp_alloc.c: this thread's string-length cache */
 /* ---- Globals shared with the generated TU (declared extern in sp_gc.h) ---- */
-SP_TLS void **sp_gc_roots[SP_GC_STACK_MAX];   /* per-worker (SP_TLS); see sp_gc.h */
+#ifdef SP_TLS_GROUP
+SP_TLS struct sp_tls_group sp_tls_group;   /* sp_types.h */
+#else
+SP_TLS_BIG void **sp_gc_roots[SP_GC_STACK_MAX];   /* per-worker (SP_TLS); see sp_gc.h */
+#endif
 /* The overflow segment: roots SP_GC_STACK_MAX and up, grown on demand and
    kept for the worker's life. A push the array cannot take used to be dropped
    on the floor, and a deep enough recursion then had the collector free
@@ -46,7 +50,9 @@ int sp_gc_root_push_slow(void **p) {
   sp_gc_nroots++;
   return 1;
 }
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_gc_nroots = 0;
+#endif
 #ifdef SP_THREADS
 sp_gc_wslot_t sp_gc_wslot[SP_MAX_WORKERS];   /* per-worker young head + flush delta, cache-line padded */
 #else
@@ -90,6 +96,7 @@ sp_RbVal (*sp_obj_each_gen_fn)(sp_RbVal) = NULL;
 int (*sp_obj_yields_pair_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal) = NULL;
 int (*sp_obj_has_to_ary_fn)(sp_RbVal) = NULL;
+sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal) = NULL;
 sp_RbVal (*sp_obj_dig_fn)(sp_RbVal, sp_int, const sp_RbVal *, int *) = NULL;
 sp_RbVal (*sp_obj_deconstruct_fn)(sp_RbVal) = NULL;
 int (*sp_obj_is_data_fn)(int) = NULL;
@@ -99,6 +106,8 @@ sp_RbVal (*sp_obj_to_s_fn)(int cls_id, void *p, int *found) = NULL;
 sp_RbVal (*sp_builtin_display_fn)(sp_RbVal v, int inspect, int *found) = NULL;
 sp_int (*sp_obj_to_int_fn)(int cls_id, void *p, int *ok) = NULL;
 sp_RbVal (*sp_obj_to_str_fn)(int cls_id, void *p, int *found) = NULL;
+sp_RbVal (*sp_join_asked_fn)(int cls_id, void *p, int *found) = NULL;
+int sp_join_has_to_str = 0;
 const char *(*sp_bm_desc_fn)(void *bm) = NULL;
 const char *(*sp_obj_to_path_fn)(int cls_id, void *p) = NULL;
 sp_RbVal (*sp_root_conv_fn)(int which, sp_RbVal self, int *found) = NULL;
@@ -130,7 +139,9 @@ void (*sp_gc_conc_wait_hook)(void) = NULL;
 int sp_gc_conc_on = -1;          /* SPINEL_GC_CONC=0 turns the concurrent sweep off */
 int sp_gc_conc_promote = 0;      /* this cycle's mark promotes what it marks (the sweep is concurrent) */
 size_t sp_gc_mk_bytes = 0, sp_gc_mk_young_bytes = 0;   /* bytes the mark reached, and of those the young ones */
+#ifndef SP_TLS_GROUP
 SP_TLS int sp_gc_in_sweeper = 0; /* a sweeper thread: finalizers skip the per-worker byte accounting */
+#endif
 /* ---- Collector-private globals ---- */
 /* -DSP_NO_GC_VERIFY: no SPINEL_GC_VERIFY / SPINEL_GC_VERIFY_GEN (a part with
    no environment can never turn them on): the flags stay 0, the compiler
@@ -653,6 +664,7 @@ void sp_gc_mark(void *obj) {
     unsigned *w=sp_gc_hdr_flags(h);unsigned o=SP_ATOMIC_LOAD(w,__ATOMIC_RELAXED);
     if((o&SP_GC_FL_MARK_MASK)==sp_gc_mark_gen)return;
     if(sp_gc_minor&&(o&SP_GC_FL_OLD))return;
+    if(SP_UNLIKELY(sp_gc_hdr_is_static(h)))return;
     is_slab=sp_slab_owns(h);
     for(;;){
       unsigned nw=(o&~SP_GC_FL_MARK_MASK)|sp_gc_mark_gen;
@@ -665,7 +677,7 @@ void sp_gc_mark(void *obj) {
   }
   else
 #endif
-  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;is_slab=sp_slab_owns(h);if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote||is_slab)h->old=1;/* promoted here, under the barrier: concurrent sweep and slab sweeps never write this bit */}}
+  {if(h->marked==sp_gc_mark_gen)return;if(sp_gc_minor&&h->old)return;if(SP_UNLIKELY(sp_gc_hdr_is_static(h)))return;h->marked=sp_gc_mark_gen;sp_gc_mkl_marked++;sp_gc_mkl_bytes+=h->size;is_slab=sp_slab_owns(h);if(!h->old){sp_gc_mkl_young+=h->size;was_young=1;if(sp_gc_conc_promote||is_slab)h->old=1;/* promoted here, under the barrier: concurrent sweep and slab sweeps never write this bit */}}
   /* A slab object: its generation is a bit in its chunk, and the mark is what
      promotes it -- the sweep reads the bitmaps and never this header. The
      header's `old` bit was already set above along with the mark stamp. */
@@ -790,10 +802,10 @@ int sp_gc_age_on = 0;
 size_t sp_gc_young_kept_bytes = 0;
 size_t sp_gc_npromoted = 0;
 unsigned sp_gc_verify_probe = 0;
-void *sp_gc_remembered[SP_GC_REMEMBERED_MAX];
+SP_BIG_BSS void *sp_gc_remembered[SP_GC_REMEMBERED_MAX];
 int sp_gc_nremembered = 0;
 int sp_gc_rem_overflow = 0;
-void *sp_gc_pinned[SP_GC_PINNED_MAX];
+SP_BIG_BSS void *sp_gc_pinned[SP_GC_PINNED_MAX];
 int sp_gc_npinned = 0;
 int sp_gc_pin_overflow = 0;
 
@@ -1439,8 +1451,20 @@ static sp_ivt_ent *sp_ivt; static int sp_ivt_cap;   /* and sp_ivt_n, declared ab
 static int *sp_ivt_ix; static int sp_ivt_icap;   /* entry index + 1; 0 empty; icap a power of two */
 #ifdef SP_THREADS
 static pthread_mutex_t sp_ivt_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_IVT_LOCK() sp_mutex_rt_lock(&sp_ivt_lock)
+/* Room for the frames under it, as sp_ivtbl_tables_lock has below: a stack
+   that runs out does so here, before the lock is held. A holder of the
+   tables' lock (SP_IVT_HELD) has that room already. */
+#define SP_IVT_HELD 0x10000
+static SP_NOINLINE SP_NO_CANARY void sp_ivt_room(void) {
+  char room[1024];
+  __asm__ volatile("" : : "r"(room) : "memory");
+  *(volatile char *)room = 0;
+}
+#define SP_IVT_LOCK() do { if (sp_sig_fault_unsafe < SP_IVT_HELD) sp_ivt_room(); sp_mutex_rt_lock(&sp_ivt_lock); } while (0)
 #define SP_IVT_UNLOCK() sp_mutex_rt_unlock(&sp_ivt_lock)
+extern int (*sp_stack_headroom_low_fn)(void);   /* lib/sp_slab.c, set by sp_fiber_fault_arm */
+extern void (*sp_stack_too_deep_fn)(void);
+#define SP_IVT_STACK_LOW() SP_UNLIKELY(sp_stack_headroom_low_fn && sp_stack_headroom_low_fn())
 #else
 #define SP_IVT_LOCK() ((void)0)
 #define SP_IVT_UNLOCK() ((void)0)
@@ -1479,13 +1503,24 @@ int64_t (*sp_bivar_nstatic_fn)(const void *p, int cls_id) = NULL;
 static pthread_mutex_t sp_ivt_tables_mu = PTHREAD_MUTEX_INITIALIZER;
 extern void sp_native_enter(void);
 extern void sp_native_leave(void);
-void sp_ivtbl_tables_lock(void) {
-  if (pthread_mutex_trylock(&sp_ivt_tables_mu) == 0) { sp_sig_fault_unsafe++; return; }
+/* A stack that runs out raises by a jump, which would leave the lock held.
+   A holder's frames that do not allocate are smaller than the room here, so
+   an overflow comes in the call that takes the lock. What allocates raises
+   from a call (sp_stack_too_deep, sp_raise_cls), and the raise gives the
+   lock up: a holder is known by SP_IVT_HELD in its sp_sig_fault_unsafe. */
+SP_NO_CANARY void sp_ivtbl_tables_lock(void) {
+  char room[3072];
+  __asm__ volatile("" : : "r"(room) : "memory");   /* (keeps the room in the frame) */
+  *(volatile char *)room = 0;   /* (its far end: a stack without the room faults here, less than a page past the frames above) */
+  if (pthread_mutex_trylock(&sp_ivt_tables_mu) == 0) { sp_sig_fault_unsafe += SP_IVT_HELD; return; }
+  if (SP_IVT_STACK_LOW()) sp_stack_too_deep_fn();   /* (a wait has frames of its own) */
   sp_native_enter();
   sp_mutex_rt_lock(&sp_ivt_tables_mu);
   sp_native_leave();
+  sp_sig_fault_unsafe += SP_IVT_HELD - 1;
 }
-void sp_ivtbl_tables_unlock(void) { sp_mutex_rt_unlock(&sp_ivt_tables_mu); }
+void sp_ivtbl_tables_unlock(void) { pthread_mutex_unlock(&sp_ivt_tables_mu); sp_sig_fault_unsafe -= SP_IVT_HELD; }
+void sp_ivtbl_tables_abandon(void) { if (sp_sig_fault_unsafe >= SP_IVT_HELD) sp_ivtbl_tables_unlock(); }
 #else
 void sp_ivtbl_tables_lock(void) {}
 void sp_ivtbl_tables_unlock(void) {}
@@ -1505,6 +1540,13 @@ static sp_ivt_ent *sp_ivt_entry(const void *obj) {
     int s = sp_ivt_slot(obj);
     if (sp_ivt_ix[s]) return &sp_ivt[sp_ivt_ix[s] - 1];
   }
+#ifdef SP_THREADS
+  /* (raised ahead of the malloc of a growth, with the lock given up) */
+  if ((sp_ivt_n == sp_ivt_cap || (size_t)(sp_ivt_n + 1) * 2 > (size_t)sp_ivt_icap) && SP_IVT_STACK_LOW()) {
+    SP_IVT_UNLOCK();
+    sp_stack_too_deep_fn();
+  }
+#endif
   if (sp_ivt_n == sp_ivt_cap) {
     sp_ivt_cap = sp_ivt_cap ? sp_ivt_cap * 2 : 16;
     sp_ivt = (sp_ivt_ent *)realloc(sp_ivt, sizeof(sp_ivt_ent) * (size_t)sp_ivt_cap);
@@ -1565,6 +1607,7 @@ static int sp_ivt_key_live(const void *obj, int full) {
   unsigned char pm = ((const unsigned char *)obj)[-1];
   if (pm == SP_STR_MARKER_STATIC || pm == SP_STR_MARKER_PAYLOAD || pm == SP_STR_MARKER_RETIRED || pm == SP_STR_MARKER_FROZEN || pm == SP_STR_MARKER_STATIC_HDR) return 1;
   const sp_gc_hdr *h = (const sp_gc_hdr *)obj - 1;
+  if (sp_gc_hdr_is_static(h)) return 1;   /* a static literal: never stamped, never freed */
   return full ? h->marked == sp_gc_mark_gen : (h->old || h->marked == sp_gc_mark_gen);
 }
 
@@ -1628,15 +1671,24 @@ static sp_fd_retired_t sp_fd_retired[1];
 #define SP_FD_RETIRED_LISTS 1
 #endif
 static int sp_fd_nretired;   /* any list non-empty since the last full sweep */
-/* The bytes the lists hold. Past SP_FD_RETIRED_BUDGET a full cycle is due:
-   no minor one frees a retired block, and the growth that made it moved the
-   live count by the difference alone (sp_fd_grow), so the blocks of a
-   String grown and dropped once per request piled up to the next scheduled
-   full cycle, gigabytes at a large live heap. The count is pushed past the
-   trigger once, so the cycle comes where nothing else allocates too. */
+/* The bytes the lists hold. Past a budget a full cycle is due: no minor one
+   frees a retired block, and the growth that made it moved the live count by
+   the difference alone (sp_fd_grow), so the blocks of a String grown and
+   dropped once per request piled up to the next scheduled full cycle,
+   gigabytes at a large live heap. The count is pushed past the trigger once,
+   so the cycle comes where nothing else allocates too.
+   The budget is twice what the old generation held live at the last full
+   cycle (a full cycle's cost grows with what it marks), and at least
+   SP_FD_RETIRED_BUDGET or the object heap's trigger, whichever is smaller.
+   The floor was SP_FD_RETIRED_BUDGET alone: a program with a few MB live,
+   building each page by appending, held 16 MB of retired blocks on top of its
+   trigger between two full cycles, uncounted, and on a heap that small a
+   full cycle costs little more than a minor one. A larger heap keeps the
+   budget it had. */
 #define SP_FD_RETIRED_BUDGET ((size_t)16 << 20)
 static size_t sp_fd_retired_bytes;
 static int sp_fd_retired_kicked;
+size_t sp_fd_retired_held(void) { return SP_GC_CTR_GET(sp_fd_retired_bytes); }
 void sp_fd_retire(char *base, size_t bytes) {
   sp_str_hdr *fh = (sp_str_hdr *)base;
   sp_str_hash_word_store(fh, 0);
@@ -1659,9 +1711,9 @@ void sp_fd_retire(char *base, size_t bytes) {
   if (!sp_fd_nretired) sp_fd_nretired = 1;
   SP_GC_CTR_ADD(sp_fd_retired_bytes, bytes);
   size_t total = SP_GC_CTR_GET(sp_fd_retired_bytes);
-  /* (as much again as the old generation held live at the last full cycle,
-     where that is more: a full cycle's cost grows with what it marks) */
-  size_t budget = 2 * sp_gc_old_live > SP_FD_RETIRED_BUDGET ? 2 * sp_gc_old_live : SP_FD_RETIRED_BUDGET;
+  size_t trigger = SP_GC_CTR_GET(sp_gc_threshold);
+  size_t floor = trigger < SP_FD_RETIRED_BUDGET ? trigger : SP_FD_RETIRED_BUDGET;
+  size_t budget = 2 * sp_gc_old_live > floor ? 2 * sp_gc_old_live : floor;
   /* (workers retire at once: one of them takes the latch and adds the bytes) */
   if (total > budget && !SP_ATOMIC_LOAD(&sp_fd_retired_kicked, __ATOMIC_RELAXED) &&
       !SP_ATOMIC_EXCHANGE(&sp_fd_retired_kicked, 1, __ATOMIC_RELAXED)) {
@@ -1679,9 +1731,22 @@ static void sp_fd_retired_sweep(void) {
     for (int i = 0; i < r->n; i++) {
       sp_str_hdr *fh = (sp_str_hdr *)r->v[i];
       if (fh->hash == (uint64_t)sp_gc_mark_gen) { r->sz[keep] = r->sz[i]; r->v[keep++] = r->v[i]; }
+#ifdef SP_BIG_MAP_MIN
+      else if (r->sz[i] < SP_BIG_MAP_MIN || !sp_big_unmap(r->v[i])) free(r->v[i]);   /* (sp_fd_free) */
+#else
       else free(r->v[i]);
+#endif
     }
     r->n = keep;
+    /* (a burst doubled the list; give the room back once it is mostly empty) */
+    if (r->cap > 64 && r->n < r->cap / 4) {
+      int nc = r->n * 2 > 64 ? r->n * 2 : 64;
+      char **nv = (char **)realloc(r->v, sizeof(char *) * (size_t)nc);
+      if (nv) r->v = nv;
+      size_t *ns = (size_t *)realloc(r->sz, sizeof(size_t) * (size_t)nc);
+      if (ns) r->sz = ns;
+      r->cap = nc;   /* (a shrink that fails leaves the larger block: room for nc either way) */
+    }
   }
   /* (what a view still reaches is kept, and counts toward the next budget) */
   size_t held = 0;
@@ -1799,8 +1864,8 @@ static void sp_gc_collect_body(void){
   { int keep = 0;
     for (int pi = 0; pi < sp_gc_npinned; pi++) {
       sp_gc_hdr *ph = (sp_gc_hdr *)sp_gc_pinned[pi] - 1;
-      int live = full ? (ph->marked == sp_gc_mark_gen)
-                      : (ph->old || ph->marked == sp_gc_mark_gen);
+      int live = sp_gc_hdr_is_static(ph) || (full ? (ph->marked == sp_gc_mark_gen)
+                                                 : (ph->old || ph->marked == sp_gc_mark_gen));
       if (live) sp_gc_pinned[keep++] = sp_gc_pinned[pi];
       else ph->pinned = 0;
     }
@@ -2100,6 +2165,9 @@ static void sp_gc_collect_body(void){
     /* the object heap's own chunks first: what the slab hands back here is
        what malloc_trim used to find in the arena */
     sp_slab_release();
+#ifdef SP_BIG_MAP_MIN
+    sp_big_release();
+#endif
     sp_gc_trim_request();
   }
   SP_GC_PH(sp_gc_ph_trim);

@@ -46,6 +46,8 @@ typedef enum {
   CT_VALUE = 0,  /* mv */
   CT_CONST,      /* the constant the node `node` reads (ConstantRead / ConstantPath) */
   CT_CLASS,      /* the class `cls` the evaluation made (CtEnv.cls) */
+  CT_CODE,       /* a value the run does not know, which hidden local `tmp` holds (CT_FX_CODE) */
+  CT_PLACE,      /* `caller_locations(1, 1).first` in the frame call `node` runs, read only for a text's file and line */
   CT_BLOCK       /* a macro's `&block` parameter: the block literal `node` the
                     class body's call passes (stale: no evaluation reads it;
                     a `&` argument of a statement left as written passes it) */
@@ -59,7 +61,8 @@ typedef enum {
    (ct_stale_obj). shared: a macro call's argument held by the caller's
    local or self's instance variable too, which the call's statements
    cannot write anew as a literal (ct_param_holder) */
-typedef struct { CtKind k; Mv mv; int node; int cls; int stale, shared, inner; } CtVal;
+/* tmp: the hidden local that holds the object too (CT_FX_CODE), or 0 */
+typedef struct { CtKind k; Mv mv; int node; int cls; int stale, shared, inner; int tmp; } CtVal;
 
 /* a class `Class.new(parent)` made: `parent` is the constant node; `name`
    is NULL until a const_set names it */
@@ -72,18 +75,31 @@ typedef enum {
   CT_FX_INDEX_SET,   /* recv[key] = val, recv a constant */
   /* macro mode; frame: the macro frame (CtEnv.frames) the effect ran in */
   CT_FX_DEFINE_METHOD,  /* self's method name (sg: its singleton method), its body block (the call at site's) */
-  CT_FX_ATTR,        /* the attr_* method name, of self (sg: of its singleton class), for attrs[0..nattrs) */
+  CT_FX_ATTR,        /* the attr_* method name, of self (sg: of its singleton class), for attrs[0..nattrs);
+                        or the visibility word name, for the methods attrs name;
+                        or self's alias_method, attrs its new name and its old one */
   CT_FX_LOCAL,       /* site wrote the frame's local name = val */
   CT_FX_RESIDUAL,    /* statement site, not followed: it runs as written */
-  CT_FX_EVAL         /* site, a class_eval / module_eval on self, runs text name as self's body's code */
+  CT_FX_EVAL,        /* site, a class_eval / module_eval on self, runs text name as self's body's code (block: the call whose file and line it takes, or -1) */
+  /* with CtEnv.more */
+  CT_FX_CODE,        /* hidden local cls = the value of `block`: an argument of the call's, or the call's block, run there.
+                        names: the run knows the value, and the write is needed only where an effect reads the local */
+  CT_FX_CVAR_SET     /* self's class variable name = val, under cond (CtCvarCond) */
 } CtFxKind;
+/* class_variable_set runs always, `unless defined?(@@x)`, `unless v.nil? && defined?(@@x)`, or `unless v.nil?` */
+typedef enum { CT_CV_ALWAYS = 0, CT_CV_UNDEFINED, CT_CV_VALUE_OR_UNDEFINED, CT_CV_VALUE } CtCvarCond;
 /* a local: its value, the statement that last wrote it (-1: a parameter)
    and how many writes ran */
 typedef struct { char *name; CtVal v; int wr, nw; } CtLocal;
+/* a local a define_method in a loop's block may read: its value where the
+   define_method ran, how often it had been written, whether its round is over
+   (done) and whether a later statement of that round wrote it (lost) */
+typedef struct { char *name; Mv v; int nw, done, lost; } CtRound;
 
 typedef struct {
   CtFxKind k; int site; char *name; int cls, names, block, frame, sg;
   int lam;     /* a define_method whose body is a lambda argument (block: the LambdaNode) */
+  CtCvarCond cond;
   int vcode;   /* a macro's const_set whose value the run does not know: the value's node + 1 (0: val holds it) */
   /* ...and in that code, the name argument of each send on self the run
      knows (fold[i], a node of the macro's body), spelled foldv[i] */
@@ -93,6 +109,8 @@ typedef struct {
   /* a residual or a local write: the frame's locals as they stood when
      it ran, in the frame's order (names not owned) */
   CtLocal *snap; int nsnap;
+  /* a define_method in the blocks of `loops` loops: the locals there */
+  CtRound *round; int nround, loops;
 } CtFx;
 
 /* a core method the evaluation ran: on an instance of `cls`, or (a class
@@ -103,7 +121,7 @@ typedef struct { const char *cls; const char *meth; } CtRan;
 typedef struct { char *name; int after; } CtRelied;
 /* a macro frame: the def whose body ran for call `call` of frame parent's
    (-1: the first), its locals as the body left them */
-typedef struct { int def, call, parent; CtLocal *loc; int nloc; } CtFrame;
+typedef struct { int def, call, parent; CtLocal *loc; int nloc; int blk; } CtFrame;   /* blk: the block literal the call passes, or -1 */
 
 typedef struct {
   CtLocal loc[64]; int nloc;
@@ -118,6 +136,8 @@ typedef struct {
      it (define_method with a block) */
   const char *self_name;
   int (*self_core)(void *host, const char *meth);
+  /* does self answer respond_to?(meth) before the call: 1, 0, or -1 where that is not known */
+  int (*self_responds)(void *host, const char *meth);
   /* the def a call of meth on self finds when it is a macro the frame may
      run (one of the program's), or -1 */
   int (*self_macro)(void *host, const char *meth);
@@ -163,6 +183,20 @@ typedef struct {
      of a macro left as that call (ct_exec_call); and whether that macro ran
      other code the run did not follow, which may raise first */
   int raise_at, raise_unsure;
+  /* macro mode, a second try where the first left the call: the run also
+     follows a loop whose block does more than attr_*, `<<` on a local's
+     Array or String, class_variable_set, a yield to the call's block, and an
+     argument whose value it does not know, kept in a hidden local. dead: it
+     met a statement these do not cover, and the call is left. */
+  int more, dead;
+  int steps;           /* cumulative statements / loop rounds in macro mode (bounded by CT_STEPS_MAX) */
+  int ntmp;            /* the hidden locals made */
+  int yields;          /* the expression running is a local's write, whose yield may be an effect */
+  char **cvs; int ncvs, ccvs;     /* the class variables the run has set */
+  char **gone; int ngone, cgone;  /* the names of locals a loop dropped, which a snapshot may hold */
+  /* with raise_plain, where the run first reached a raise: the count of effects then + 1 (0: none). What the run
+     follows past it did not happen where the raise ends the call */
+  int plain_raise_fx;
   /* how many loop blocks the run is inside: a local read that many scopes
      out is the frame's (ct_exec_call's each) */
   int blk;
@@ -213,6 +247,9 @@ void ct_env_ran(CtEnv *e, const char *cls, const char *meth);
 /* note that a call of meth on self was taken to reach what the record says,
    with the effects that ran so far before it */
 void ct_env_free(CtEnv *e);
+/* With raise_plain, drop what the run did past the first raise it reached (plain_raise_fx): the raise, run as written
+   where the call stands, ends the call first. Returns whether there was one */
+int ct_env_drop_past_raise(CtEnv *e);
 
 /* is nm a method that reads its receiver and changes nothing of it */
 int ct_readonly_call(const char *nm);

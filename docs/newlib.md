@@ -225,6 +225,7 @@ command line wins.
 | `SP_POOL_DEFAULT_MAX` | 64 | 1048576 | freed objects each class keeps for reuse; a sweep frees the rest back to `malloc` |
 | `SP_POLYARR_POOL_MAX` | 64 | 65536 | the same for Arrays of mixed elements |
 | `SP_DYN_SYMS_MAX` | 64 | 8192 | Symbols made at run time |
+| `SP_IO_RBUF_MIN` | 4096 | 16384 | the read buffer of an open socket, in bytes, allocated at its first read |
 | `SP_STR_CHAR_CACHE` | 0 | 1 | the table of one-character Strings |
 
 Past `SP_EXC_STACK_MAX`, a `begin` raises `SystemStackError`, and a

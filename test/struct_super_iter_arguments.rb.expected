@@ -1,0 +1,22 @@
+required: wrong number of arguments (given 1, expected 0)
+required, block: wrong number of arguments (given 1, expected 0)
+optional: wrong number of arguments (given 2, expected 0)
+splat, none: [1, 2]
+splat, one: wrong number of arguments (given 1, expected 0)
+splat, two, block: wrong number of arguments (given 2, expected 0)
+splat, none, block: #<struct B a=1, b=2>
+[1, 2]
+keywords, none: [[:a, 1], [:b, 2]]
+keywords, one: wrong number of arguments (given 1, expected 0)
+1
+2
+block parameter: #<struct C a=1, b=2>
+block parameter, none: [1, 2]
+explicit: wrong number of arguments (given 1, expected 0)
+in each
+1
+2
+empty parentheses: #<struct D a=1, b=2>
+before 6
+after
+ensure: wrong number of arguments (given 1, expected 0)

@@ -1,9 +1,18 @@
 # A program that spinel refuses with its own Integer, and compiles with the
 # Integer of the interpreter (--int-overflow promote). The refusal names
-# the power of the Rational to 2**64 (test/reject/rational_pow_bignum.rb
-# of spinel). The program has no place for the interpreter.
-def big
-  2**64
+# the nil that goes into the Integer of an exception
+# (test/reject/exception_ivar_set_nil_numeric_slot.rb of spinel). The
+# program has no place for the interpreter.
+class Counted < StandardError
+  def initialize(message = "counted")
+    super
+    @count = 1
+  end
 end
 
-p Rational(1, 1)**big
+counted = Counted.new
+begin
+  raise counted
+rescue => e
+  p e.instance_variable_set(:@count, nil)
+end

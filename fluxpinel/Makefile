@@ -8,7 +8,8 @@
 #   make        build build/fluxpinel
 #   make test   run test/*.rb under CRuby and Fluxpinel and compare, once as is
 #               and once under the GC stress and verify modes of spinel, and
-#               run the cases of the command line (test/cli.rb), `spinel
+#               run the cases of the command line (test/cli.rb), a binary
+#               that moved with its files (test/relocate.rb), `spinel
 #               run` and `spinel irb` (test/spinel_run.rb), the sessions of
 #               IRB (test/irb.rb) and IRB on a pseudo terminal
 #               (test/irb_tty.rb)
@@ -77,6 +78,14 @@ ifeq ($(wildcard $(SPINEL)/lib/libspinel_rt.a),)
 $(error The spinel of $(SPINEL) is not built. Run `make deps`)
 endif
 endif
+endif
+# Windows (MSYS2, with OS=Windows_NT as spinel's win32.mk takes it): the
+# compiler, the ruby of the tools and the binary are native programs, which
+# read C:/x and not the /c/x of the make of MSYS. The flags of the platform
+# are below, after HOST_OS.
+ifeq ($(OS),Windows_NT)
+override SPINEL := $(shell cygpath -m '$(SPINEL)')
+override CURDIR := $(shell cygpath -m '$(CURDIR)')
 endif
 # The name of the source of spinel that this build reads: the tree of its
 # commit and its changes that are not committed, with the directory of
@@ -205,6 +214,14 @@ else
 LIB_DIR_FLAGS = -DFX_PACKAGES_DIR='"$(SPINEL)/packages"' -DFX_BUILTINS_DIR='"$(SPINEL)/builtins"' \
          -DFX_LIB_DIR='"$(CURDIR)/lib"' -DFX_KIT_CONF='"$(KIT_CONF)"'
 EMBED_INC =
+# In the spinel checkout, the binary also has the path of the checkout and
+# its own path in it: a binary that moved with the files of the checkout
+# (copied, or unpacked from an archive on another machine) reads them from
+# the tree it is in (fx_relocated, src/load.c).
+ifneq ($(filter $(SPINEL)/%,$(CURDIR)),)
+FX_RELOCATABLE_BUILD = 1
+LIB_DIR_FLAGS += -DFX_ROOT='"$(SPINEL)"' -DFX_ROOT_EXE='"$(patsubst $(SPINEL)/%,%,$(CURDIR))/$(BUILD)/fluxpinel"'
+endif
 endif
 # The build kit: the files that `xpin build` needs to make a binary of the
 # interpreter with a native part (docs/design.md, the build kit). They are
@@ -281,6 +298,19 @@ endif
 else
 CRYPT_LIBS = -lcrypt
 endif
+# Windows: the shim of spinel (lib/win32) gives the POSIX headers, and the
+# flags and libraries are those of spinel's win32.mk; -L names its empty
+# archives of -lc, -ldl and -lcrypt. The dlsym of the shim finds a function
+# of the binary in its exports, which -rdynamic does not make there.
+ifeq ($(OS),Windows_NT)
+CC = gcc
+RT_CFLAGS += -I$(SPINEL)/lib/win32 -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN \
+             -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -mcmodel=small
+RT_LIBS += -static -L$(SPINEL)/lib/win32 -lwinpthread -lws2_32 -lbcrypt -lcrypt32 -Wl,--stack,8388608
+ifeq ($(FFI),1)
+FFI_LIBS = -lffi -ldl -Wl,--export-all-symbols
+endif
+endif
 # The prism of the binary: the whole library, made here from the source
 # that spinel fetches (vendor/prism). The libprism.a of spinel leaves the
 # serialization API out, which spinel does not call. The prism gem of
@@ -288,6 +318,45 @@ endif
 PRISM_DIR = $(SPINEL)/vendor/prism
 PRISM_LIB = $(BUILD)/libprism.a
 LIBS = $(RT_ARCHIVE) $(PRISM_LIB) -lm $(CRYPT_LIBS) $(RT_LIBS) $(FFI_LIBS)
+
+# LINK_STATIC=DIR links the libraries of DIR that the binary would load as
+# shared ones -- libffi.a, libssl.a, libcrypto.a, libcrypt.a, whichever DIR
+# has -- into the binary instead: a fluxpinel that starts on a machine with
+# none of them (a prebuilt one, copied to other systems). Each -lNAME of the
+# link becomes DIR/libNAME.a, so a shared library beside it or in a system
+# directory is never picked. On an ELF host their symbols stay out of the
+# binary's dynamic symbols (--exclude-libs): a library that a program opens
+# with ffi_lib binds to its own copy, not to the binary's. An ffi_lib of one
+# of them that the system does not have is not an error (FX_LINKED_LIBS in
+# src/ffi.c): the package's native functions are in the binary. The kit
+# (kit.conf, native.flags) keeps the -l flags, for `xpin build` on the
+# machine that has the libraries.
+LINK_STATIC ?=
+FX_STATIC_NAMES := $(strip $(if $(LINK_STATIC),$(foreach l,ffi ssl crypto crypt,$(if $(wildcard $(LINK_STATIC)/lib$(l).a),$(l)))))
+fx_static = $(foreach w,$(1),$(if $(filter $(addprefix -l,$(FX_STATIC_NAMES)),$(w)),$(LINK_STATIC)/lib$(patsubst -l%,%,$(w)).a,$(w)))
+fx_comma := ,
+fx_empty :=
+fx_space := $(fx_empty) $(fx_empty)
+ifneq ($(FX_STATIC_NAMES),)
+FX_STATIC_CFLAGS = -DFX_LINKED_LIBS='" $(FX_STATIC_NAMES) "'
+# native.flags is read when the recipe runs: sed puts the archives in its -l
+# flags (the line padded with a space, so each flag has one on both sides)
+FX_STATIC_SED = sed -e 's/$$/ /' $(foreach l,$(FX_STATIC_NAMES),-e 's| -l$(l) | $(LINK_STATIC)/lib$(l).a |g')
+ifneq ($(HOST_OS),Darwin)
+FX_STATIC_LDFLAGS = -Wl,--exclude-libs,$(subst $(fx_space),:,$(patsubst %,lib%.a,$(FX_STATIC_NAMES)))
+endif
+FX_LINK_LIBS = $(call fx_static,$(LIBS)) $(if $(filter Linux,$(HOST_OS)),-ldl -lpthread)
+else
+FX_STATIC_CFLAGS =
+FX_STATIC_SED = cat
+FX_STATIC_LDFLAGS =
+FX_LINK_LIBS = $(LIBS)
+# Windows links with -static (RT_LIBS): the libraries are in the binary,
+# with no libNAME.so to open
+ifeq ($(OS),Windows_NT)
+FX_STATIC_CFLAGS = -DFX_LINKED_LIBS='" ffi ssl crypto crypt "'
+endif
+endif
 
 # The other names of the command (src/xpin.c): links to the binary.
 NAMES = $(BUILD)/ruby $(BUILD)/irb $(BUILD)/xpin
@@ -422,7 +491,7 @@ endif
 
 # spinel.rev records the spinel commit that the binary was built from. The
 # oracle compares it with the spinel tree it tests.
-$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb) | $(RUBY_DEP)
+$(BUILD)/native.flags: tools/native_link.rb $(wildcard $(SPINEL)/packages/*/*.rb) $(BUILD)/spinel_path | $(RUBY_DEP)
 	mkdir -p $(BUILD)
 	$(RUBY) tools/native_link.rb $(SPINEL) $(THREADS) $(FFI) > $@
 
@@ -486,6 +555,24 @@ $(BUILD)/prefix_mode: FORCE
 	@mkdir -p $(BUILD)
 	@echo '$(PREFIX)' | cmp -s - $@ || echo '$(PREFIX)' > $@
 
+# spinel_path records the checkout of spinel the build reads (SPINEL): the
+# binary has its packages' paths in it, and native.flags its objects', so a
+# build from another checkout of the same source makes both again.
+SPINEL_PATH = $(abspath $(SPINEL))
+$(BUILD)/spinel_path: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(SPINEL_PATH)' | cmp -s - $@ || echo '$(SPINEL_PATH)' > $@
+
+# static_mode records what LINK_STATIC links in (its directory and the
+# archives found there), as prefix_mode does PREFIX: a build with another
+# LINK_STATIC, or none, links the binary again, and so does a changed
+# archive, which the binary also depends on.
+STATIC_MODE = $(if $(FX_STATIC_NAMES),$(abspath $(LINK_STATIC)) $(FX_STATIC_NAMES))
+FX_STATIC_ARCHIVES = $(foreach l,$(FX_STATIC_NAMES),$(LINK_STATIC)/lib$(l).a)
+$(BUILD)/static_mode: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(STATIC_MODE)' | cmp -s - $@ || echo '$(STATIC_MODE)' > $@
+
 # the Ruby files of the libraries, and of EMBED_EXTRA, as a table of C,
 # for EMBED=1. embed.args makes the table again for a new EMBED_EXTRA.
 EMBED_EXTRA_DIRS = $(foreach pair,$(EMBED_EXTRA),$(word 2,$(subst =, ,$(pair))))
@@ -511,9 +598,9 @@ $(PRISM_LIB): $(SPINEL_ID) $(wildcard $(PRISM_DIR)/src/*.c $(PRISM_DIR)/src/util
 
 $(BUILD)/fluxpinel: src/*.c src/*.h $(BUILD)/bop_gen_out.c $(BUILD)/off.flags $(BUILD)/prelude.inc $(BUILD)/responds.inc \
                     $(BUILD)/gem_dirs.h $(NATIVE_FLAGS) VERSION $(BUILD)/int_overflow $(BUILD)/embed_mode $(EMBED_INC) \
-                    $(BUILD)/prefix_mode $(PRISM_LIB)
-	$(CC) $(CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c $(if $(NATIVE_FLAGS),$$(cat $(NATIVE_FLAGS))) \
-	  $(LIBS)
+                    $(BUILD)/prefix_mode $(BUILD)/spinel_path $(BUILD)/static_mode $(FX_STATIC_ARCHIVES) $(PRISM_LIB)
+	$(CC) $(CFLAGS) $(FX_STATIC_CFLAGS) $$(cat $(BUILD)/off.flags) -o $@ src/main.c \
+	  $(if $(NATIVE_FLAGS),$$($(FX_STATIC_SED) $(NATIVE_FLAGS))) $(FX_LINK_LIBS) $(FX_STATIC_LDFLAGS)
 	$(if $(DIST_MARK),cp .fluxpinel-dist,git -C $(SPINEL) rev-parse HEAD >) $(BUILD)/spinel.rev
 
 # A missing GC root passes the plain run and fails the stress run: the
@@ -527,6 +614,7 @@ test: $(BUILD)/fluxpinel $(NAMES) ensure-kit park-audit
 	ruby test/console.rb $(BUILD)/fluxpinel test/console
 	SPINEL_GC_STRESS=2 SPINEL_GC_VERIFY=1 ruby test/console.rb $(BUILD)/fluxpinel test/console
 	ruby test/cli.rb $(BUILD)/fluxpinel
+	$(if $(FX_RELOCATABLE_BUILD),ruby test/relocate.rb $(BUILD)/fluxpinel $(SPINEL))
 	ruby test/spinel_run.rb $(SPINEL)/bin/spinel $(BUILD)/fluxpinel
 	ruby test/irb.rb $(BUILD)/fluxpinel test/irb $(IRB_LIBS_DIR)
 	ruby test/ripper.rb $(BUILD)/fluxpinel test/ripper

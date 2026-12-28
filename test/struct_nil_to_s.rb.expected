@@ -1,0 +1,43 @@
+""
+""
+"nil"
+""
+""
+"a"
+""
+""
+"nil"
+""
+""
+"nil"
+""
+""
+"nil"
+""
+""
+"nil"
+""
+""
+"nil"
+
+
+
+
+|
+nil
+""
+true
+true
+true
+"can't modify frozen String: \"\""
+""
+"#<struct P a=7>"
+"#<struct P a=2>"
+"#<struct P a=2>"
+"#<struct Q b=3>"
+"R!"
+"R!"
+"#<struct I e=6>"
+"I?"
+"m"
+"#<data D d=5>"

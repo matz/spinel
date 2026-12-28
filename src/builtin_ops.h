@@ -280,6 +280,7 @@ typedef enum {
   BOPE_IO_SELECT,         /* IO.select(read [, write [, error [, timeout]]]) */
   BOPE_IO_COPY_STREAM,    /* IO.copy_stream(src, dst [, length [, offset]]) */
   BOPE_IO_SYSOPEN,        /* IO.sysopen(path [, mode [, perm]]) */
+  BOPE_IO_IOCTL_LIST,     /* IO#ioctl with a splat */
   BOPE_IO_SET_WINSIZE,    /* IO#winsize= (io/console) with an Integer Array */
   /* Class.new / Module.new the call plan answers (cplan_class_new, codegen_call_class.c) */
   BOPE_CLASS_NEW,
@@ -498,6 +499,19 @@ typedef struct BuiltinOp {
 static inline int bop_returns_handle(const BuiltinOp *op) {
   return op && (op->flags & BOPF_RET_HANDLE) != 0;
 }
+/* Parsed summary of a plain BOPE_TEMPLATE row whose placeholders are restricted
+   to $r or $S (receiver, appearing before any arg), optional $A/$H (container
+   variant name), and 0..2 positional args ($i/$s/$f/$b + 0..1) in strict
+   left-to-right order (each argument slot used once). */
+typedef struct {
+  unsigned char uses_handle;  /* 1 => $S, 0 => $r */
+  unsigned char uses_arr;     /* 1 => $A */
+  unsigned char uses_hash;    /* 1 => $H */
+  unsigned char nargs;        /* 0..2 */
+  char arg_kind[2];           /* 'i', 's', 'f', 'b' */
+} BopPlainTmpl;
+
+int bop_is_plain_template(const BuiltinOp *row, BopPlainTmpl *out);
 /* True when row is a zero-argument BOPE_TEMPLATE whose C template uses only
    $r or only $S (never both, no other placeholders, and $S only on TY_STRING).
    Sets *uses_handle_out to 1 for $S, 0 for $r. */

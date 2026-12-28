@@ -1066,6 +1066,7 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
   if (argc == 0) {
     if ((s == fx_ops.size || s == fx_ops.length) && r.tag == SP_TAG_OBJ && sp_poly_is_array_kind(r.cls_id) &&
         r.v.p && fx_fast_obj(r, FX_FAST_ARY)) {
+      if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();
       *out = sp_box_int(sp_poly_length(r));
       return 1;
     }
@@ -1117,6 +1118,7 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
   if (r.tag != SP_TAG_OBJ || !r.v.p) return 0;
   if (sp_poly_is_array_kind(r.cls_id)) {
     if (!fx_fast_obj(r, FX_FAST_ARY)) return 0;
+    if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();
     if (a.tag == SP_TAG_INT && argc == 1 && s == fx_ops.aref) { *out = sp_poly_arr_get_hash(r, a.v.i); return 1; }
     if (a.tag == SP_TAG_INT && argc == 2 && s == fx_ops.aset) {
       sp_poly_arr_set(r, a.v.i, argv[1]);
@@ -1657,9 +1659,38 @@ static int fx_passes_kept(sp_RbVal recv, const char *name) {
 }
 static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
+/* A builtin method of $LOAD_PATH. Its block, or a == of its argument, can run
+   compiled code while the method changes the Array. */
+static SP_COLD SP_NOINLINE int fx_load_path_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv,
+                                                 const FxBlock *blk, sp_RbVal *out) {
+  const void *const kept = fx_flagged_kw;
+  if (kept && !fx_passes_kept(recv, name)) fx_flagged_kw = NULL;
+  fx_load_path_touch();
+  const size_t nl = strlen(name);
+  const int place = nl && (name[nl - 1] == '!' || !strcmp(name, "delete") || !strcmp(name, "delete_if") ||
+                           !strcmp(name, "keep_if") || !strcmp(name, "fill"));
+  const int in = place && !fx_lp.in;
+  if (place && fx_lp.in && fx_lp.in != fx_fs()) fx_lp.loose = 1;   /* (one of another Fiber or Thread is under way) */
+  if (in) {
+    fx_lp.in_at = __builtin_frame_address(0);
+    fx_lp.in = fx_fs();
+  }
+  const int r = fx_builtin_call_k(recv, name, argc, argv, blk, out);
+  if (!r) fx_flagged_kw = kept;
+  if (in) fx_lp.in = NULL;
+  if (r && (place || !strcmp(name, "to_enum") || !strcmp(name, "enum_for")) && out->tag == SP_TAG_OBJ &&
+      out->cls_id == SP_BUILTIN_ENUMERATOR) fx_lp.loose = 1;
+  fx_lp.touched = 1;
+  return r;
+}
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
   const void *const kept = fx_flagged_kw;
+  if (SP_UNLIKELY(fx_lp.own != NULL)) {
+    if (recv.v.p == fx_lp.key) return fx_load_path_call(recv, name, argc, argv, blk, out);
+    for (int i = 0; i < argc; i++)
+      if (argv[i].v.p == fx_lp.key) fx_load_path_touch();
+  }
   if (SP_LIKELY(!kept) || fx_passes_kept(recv, name)) return fx_builtin_call_k(recv, name, argc, argv, blk, out);
   fx_flagged_kw = NULL;
   if (fx_builtin_call_k(recv, name, argc, argv, blk, out)) return 1;

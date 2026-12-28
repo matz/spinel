@@ -18,7 +18,22 @@
 
 #include "fluxpinel.h"
 #include <sys/ioctl.h>
+#ifdef _WIN32
+/* The console of Windows has no termios: IO#raw and IO#noecho set the mode
+   of the console handle. Only the calls the file makes are declared, as
+   <windows.h> would bring its own sockets next to the shim's. */
+#include <io.h>
+__declspec(dllimport) int __stdcall GetConsoleMode(void *h, unsigned long *mode);
+__declspec(dllimport) int __stdcall SetConsoleMode(void *h, unsigned long mode);
+#define FX_CON_PROCESSED_INPUT 0x0001
+#define FX_CON_LINE_INPUT      0x0002
+#define FX_CON_ECHO_INPUT      0x0004
+#define FX_CON_VT_INPUT        0x0200
+typedef unsigned long fx_tty_state;
+#else
 #include <termios.h>
+typedef struct termios fx_tty_state;
+#endif
 
 #define FX_IS(s) (!strcmp(name, (s)))
 
@@ -90,6 +105,310 @@ static int fx_thread_stream(const char *key, sp_RbVal *out) {
   return out->tag != SP_TAG_NIL;
 }
 
+/* Sets the slot of the global s, a new one if it has none. */
+static void fx_gvar_put(sp_sym s, sp_RbVal v) {
+  FxConst *g = fx_gvar_slot(s);
+  if (g) { g->value = v; return; }
+  if (L.nglobals == L.globals_cap) {
+    L.globals_cap = L.globals_cap ? L.globals_cap * 2 : 16;
+    L.globals = realloc(L.globals, sizeof *L.globals * (size_t)L.globals_cap);
+  }
+  L.globals[L.nglobals++] = (FxConst){ s, v };
+}
+
+/* $LOAD_PATH as the program has it: an Array that holds any object, a
+   Pathname too, where the one of the runtime holds Strings alone, which the
+   compiled code of a kernel reads and changes. The first read makes it, and
+   it stays in the slot of the variable. fx_load_path_sync brings the two
+   together, entry by entry. It runs for a require, and where one of the two
+   can have changed:
+   - the walker lock passes to compiled code after the program used its Array
+     (a read of the variable, or a method of the Array)
+   - the program uses its Array after compiled code ran
+   - the lock passes, and the length or the storage of either is another one,
+     or compiled code has read the list once, so that it can have kept it, and
+     an element is another one
+   The two hold the same String objects. For another object the list of the
+   runtime has a String of its own, with the path. */
+static sp_StrArray *fx_load_path_raw(void) {
+  if (sp_load_path_cache) return sp_load_path_cache;
+  const int read = sp_load_path_read;   /* (of compiled code, which this is not) */
+  sp_StrArray *lp = sp_get_load_path();
+  sp_load_path_read = read;
+  return lp;
+}
+static sp_PolyArray *fx_load_path_own(void) { return fx_lp.own; }
+/* Whether an entry of fx_lp.from is an object that has given no path yet */
+static char *fx_load_path_unasked;
+static int fx_load_path_used;
+static int fx_load_path_same_entry(sp_RbVal x, sp_RbVal y) {
+  return x.tag == y.tag && x.cls_id == y.cls_id && x.v.i == y.v.i;
+}
+/* How many entries list and a have alike from the start */
+static sp_int fx_load_path_alike(const sp_PolyArray *list, const sp_PolyArray *a) {
+  sp_int n = 0;
+  while (list && n < list->len && n < a->len && fx_load_path_same_entry(list->data[n], a->data[n])) n++;
+  return n;
+}
+/* The index in list of the entry a[i]: the same occurrence of the object, as
+   its to_path can give another path each time; -1 for none. The two lists
+   have alike entries alike from the start. */
+static sp_int fx_load_path_entry_at(const sp_PolyArray *list, const sp_PolyArray *a, sp_int i, sp_int alike) {
+  if (i < alike) return i;
+  sp_int k = 0;
+  for (sp_int j = alike; j < i; j++) k += fx_load_path_same_entry(a->data[i], a->data[j]);
+  for (sp_int j = alike; j < list->len; j++)
+    if (fx_load_path_same_entry(a->data[i], list->data[j]) && !k--) return j;
+  return -1;
+}
+/* The entries of a list that were asked for their paths, with the paths they
+   gave: NULL for one that was not asked. */
+typedef struct { const sp_PolyArray *list; const sp_StrArray *paths; sp_int alike, from_alike; } FxAsked;
+static sp_strelem fx_load_path_given(const FxAsked *q, const sp_PolyArray *a, sp_int i) {
+  const sp_int at = q->list ? fx_load_path_entry_at(q->list, a, i, q->alike) : -1;
+  return at < 0 ? NULL : q->paths->data[at];
+}
+static void fx_load_path_see(sp_PolyArray *a, const FxAsked *q) {
+  sp_StrArray *lp = fx_load_path_raw(), *seen = fx_lp.seen;
+  sp_PolyArray *from = fx_lp.from;
+  char *unasked = calloc((size_t)a->len + 1, 1);
+  for (sp_int i = 0; i < a->len; i++) {
+    if (sp_rbval_is_string(a->data[i]) || fx_load_path_given(q, a, i)) continue;
+    const sp_int was = fx_load_path_entry_at(from, a, i, q->from_alike);
+    unasked[i] = was < 0 || fx_load_path_unasked[was];
+  }
+  free(fx_load_path_unasked);
+  fx_load_path_unasked = unasked;
+  seen->len = from->len = 0;
+  for (sp_int i = 0; i < lp->len; i++) sp_StrArray_push_e(seen, lp->data[i]);
+  for (sp_int i = 0; i < a->len; i++) sp_PolyArray_push(from, a->data[i]);
+}
+static int fx_load_path_unmoved(void) {
+  const sp_StrArray *lp = fx_load_path_raw(), *seen = fx_lp.seen;
+  return lp->len == seen->len && !(lp->len && memcmp(lp->data, seen->data, sizeof *lp->data * (size_t)lp->len));
+}
+/* Takes what compiled code changed in the list of the runtime. An entry that
+   it kept, at any place, keeps its object. */
+static void fx_load_path_in(sp_PolyArray *a) {
+  sp_StrArray *lp = fx_load_path_raw(), *seen = fx_lp.seen;
+  if (!fx_load_path_unmoved() && !a->frozen) {
+    char *taken = calloc((size_t)seen->len + 1, 1);
+    a->len = 0;
+    for (sp_int i = 0; i < lp->len; i++) {
+      sp_int j = 0;
+      while (j < seen->len && (taken[j] || seen->data[j] != lp->data[i])) j++;
+      if (j < seen->len && j < fx_lp.from->len) { taken[j] = 1; sp_PolyArray_push(a, fx_lp.from->data[j]); }
+      else sp_PolyArray_push(a, sp_StrArray_box_handle(lp, i));
+    }
+    free(taken);
+    const FxAsked none = { .from_alike = fx_load_path_alike(fx_lp.from, a) };
+    fx_load_path_see(a, &none);
+  }
+  if (lp->frozen) a->frozen = 1;
+}
+/* The String that stands for the entry a[i] in the list of the runtime,
+   without running code: a String is itself, so that a change of it in place
+   is one in both lists, and an object is the path that its to_path gave,
+   just now where it was asked. 0 for an object that has given none. */
+static SP_NOINLINE int fx_load_path_object_word(const sp_PolyArray *a, sp_int i, const FxAsked *q, sp_strelem *word) {
+  const sp_int was = fx_load_path_entry_at(fx_lp.from, a, i, q->from_alike);
+  const sp_strelem now = fx_load_path_given(q, a, i);
+  if (was >= 0 && was < fx_lp.seen->len) *word = fx_lp.seen->data[was];
+  if (now && !(*word && !strcmp(SP_SEB(*word), SP_SEB(now)))) *word = now;
+  return *word != NULL;
+}
+static inline int fx_load_path_word(const sp_PolyArray *a, sp_int i, const FxAsked *q, sp_strelem *word) {
+  const sp_RbVal v = a->data[i];
+  *word = sp_rbval_is_string(v) ? (sp_strelem)v.v.p : NULL;
+  if (*word || v.tag == SP_TAG_NIL) return 1;
+  return fx_load_path_object_word(a, i, q, word);
+}
+#ifdef FX_KERNEL
+static void fx_load_path_hook(void);   /* host.c */
+#endif
+static FxListShape fx_load_path_own_shape(void) {
+  return (FxListShape){ fx_lp.own->data, fx_lp.own->len, fx_lp.own->frozen };
+}
+static FxListShape fx_load_path_raw_shape(void) {
+  const sp_StrArray *lp = fx_load_path_raw();
+  return (FxListShape){ lp->data, lp->len, lp->frozen };
+}
+static int fx_load_path_same_shape(FxListShape x, FxListShape y) {
+  return x.data == y.data && x.len == y.len && x.frozen == y.frozen;
+}
+/* Gives the runtime what the program changed. With no change nothing is
+   allocated. The hook of a compiled read stays set while an entry has given
+   no path yet. */
+static void fx_load_path_out(sp_PolyArray *a, sp_PolyArray *asked, sp_StrArray *paths) {
+  sp_StrArray *lp = fx_load_path_raw();
+  const FxAsked q = { asked, paths, fx_load_path_alike(asked, a), fx_load_path_alike(fx_lp.from, a) };
+  sp_strelem word;
+  int same = a->len == lp->len;
+  for (sp_int i = 0; same && i < a->len; i++)
+    same = fx_load_path_word(a, i, &q, &word) && word == lp->data[i];
+  if (!same) {
+    sp_StrArray *now = sp_StrArray_new();
+    SP_GC_ROOT(now);
+    for (sp_int i = 0; i < a->len; i++) {
+      if (fx_load_path_word(a, i, &q, &word)) sp_StrArray_push_e(now, word);
+      else fx_strs_push(now, sp_sprintf("#<%s>", sp_poly_class_name(a->data[i])));
+    }
+    lp->frozen = 0;
+    lp->len = 0;
+    for (sp_int i = 0; i < now->len; i++) sp_StrArray_push_e(lp, now->data[i]);
+  }
+  if (!same || asked || fx_lp.from->len != a->len || q.from_alike != a->len) fx_load_path_see(a, &q);
+  if (a->frozen) lp->frozen = 1;
+  fx_lp.own_was = fx_load_path_own_shape();
+  fx_lp.raw_was = fx_load_path_raw_shape();
+  fx_lp.touched = fx_lp.in != NULL;   /* (a method under way has writes to come) */
+  fx_lp.stale = 0;
+#ifdef FX_KERNEL
+  sp_load_path_hook = memchr(fx_load_path_unasked, 1, (size_t)a->len) ? fx_load_path_hook : NULL;
+#endif
+}
+/* Both ways, running no code of the program. The collector waits: the lock
+   passes where a caller holds a value that no root names. */
+static void fx_load_path_sync(void) {
+  sp_PolyArray *a = fx_load_path_own();
+  if (!a) return;
+  const int gc_off = sp_gc_set_disabled(1);
+  fx_load_path_in(a);
+  fx_load_path_out(a, NULL, NULL);
+  sp_gc_set_disabled(gc_off);
+}
+/* The program uses its Array: what compiled code changed goes in first */
+static SP_COLD SP_NOINLINE void fx_load_path_touch(void) {
+  if (fx_lp.stale || !fx_load_path_same_shape(fx_load_path_raw_shape(), fx_lp.raw_was)) fx_load_path_sync();
+  fx_lp.touched = 1;
+}
+#ifdef FX_KERNEL
+/* The walker lock passes to the interpreter, and to compiled code */
+static SP_COLD SP_NOINLINE void fx_load_path_enter(void) {
+  int same = fx_load_path_same_shape(fx_load_path_raw_shape(), fx_lp.raw_was) &&
+             fx_load_path_same_shape(fx_load_path_own_shape(), fx_lp.own_was);
+  if (sp_load_path_read) same = same && fx_load_path_unmoved();
+  if (!same) fx_load_path_sync();
+  fx_lp.stale = 1;
+}
+static SP_COLD SP_NOINLINE void fx_load_path_leave(void) {
+  if (fx_lp.touched || fx_lp.in || fx_lp.loose || !fx_load_path_same_shape(fx_load_path_own_shape(), fx_lp.own_was)) fx_load_path_sync();
+}
+#endif
+static sp_RbVal fx_load_path_array(void) {
+  sp_StrArray *lp = fx_load_path_raw();
+  sp_PolyArray *a = sp_PolyArray_new();
+  sp_RbVal v = sp_box_poly_array(a);
+  SP_GC_ROOT_RBVAL(v);
+  fx_lp.from = sp_PolyArray_new();   /* (marked by the scan of the walker's state) */
+  fx_lp.seen = sp_StrArray_new();
+  for (sp_int i = 0; i < lp->len; i++) sp_PolyArray_push(a, sp_StrArray_box_handle(lp, i));
+  if (lp->frozen) a->frozen = 1;
+  fx_gvar_put(sp_sym_intern("$LOAD_PATH"), v);
+  fx_lp.key = fx_lp.own = a;
+  fx_load_path_see(a, &(FxAsked){ 0 });
+  fx_lp.touched = 1;   /* (the first handoff records the shapes) */
+  fx_load_path_used = 1;
+  return v;
+}
+
+/* The directories of $LOAD_PATH for a require: the Strings of the runtime,
+   brought to what the Array of the program holds now, an object by its
+   to_path, which can run any code. Each entry of the Array as it was is
+   asked once; what that code changes, in either list, stays. A read of
+   $LOAD_PATH by compiled code inside that code asks nothing again. With
+   unasked, for a read by compiled code: only the entries that have given no
+   path yet. */
+/* The path of an entry: it can hold no null byte */
+static int fx_load_path_nul(const char *path) { return strlen(path) != sp_str_byte_len(path); }
+static const char *fx_load_path_dir(sp_RbVal v) {
+  const char *path = sp_poly_arg_path(v);
+  if (fx_load_path_nul(path)) sp_raise_cls("ArgumentError", "path name contains null byte");
+  return path;
+}
+static sp_StrArray *fx_load_path_as(int unasked) {
+  sp_StrArray *lp = fx_load_path_raw();
+  sp_PolyArray *a = fx_load_path_own();
+  if (!a) return lp;
+  fx_load_path_sync();
+  int strings = 1;
+  for (sp_int i = 0; strings && i < a->len; i++) {
+    const sp_RbVal v = sp_PolyArray_get(a, i);
+    strings = sp_rbval_is_string(v);
+    if (strings && !unasked) fx_load_path_dir(v);
+  }
+  if (strings) return lp;
+  sp_PolyArray *asked = sp_PolyArray_new();
+  SP_GC_ROOT(asked);
+  sp_IntArray *ask = sp_IntArray_new();
+  SP_GC_ROOT(ask);
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_PolyArray_push(asked, a->data[i]);
+    sp_IntArray_push(ask, !unasked || fx_load_path_unasked[i]);
+  }
+  sp_StrArray *paths = sp_StrArray_new();
+  SP_GC_ROOT(paths);
+  FxFrameStack *const fs = fx_fs();
+  const int asking = fs->asking, depth = fs->depth;
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    fs->asking = 1;
+    for (sp_int i = 0; i < asked->len; i++) {
+      if (!sp_IntArray_get(ask, i)) { sp_StrArray_push_e(paths, NULL); continue; }
+      const sp_RbVal v = sp_PolyArray_get(asked, i);   /* (a read by compiled code raises for no null byte) */
+      fx_strs_push(paths, sp_str_dup(unasked ? sp_poly_arg_path(v) : fx_load_path_dir(v)));
+    }
+    sp_exc_top--;
+    fs->asking = asking;
+  } else {
+    FX_TRY_LANDED(depth);
+    fs->asking = asking;
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  fx_load_path_in(a);
+  fx_load_path_out(a, asked, paths);
+  return lp;
+}
+static sp_StrArray *fx_load_path(void) { return fx_load_path_as(0); }
+
+/* ...and for a lookup that runs no code of the program and does not raise for
+   a bad entry: the entries that are Strings */
+static sp_StrArray *fx_load_path_strings(void) {
+  fx_load_path_sync();
+  sp_PolyArray *a = fx_load_path_own();
+  int all = 1;
+  for (sp_int i = 0; a && all && i < a->len; i++) {
+    const sp_RbVal v = sp_PolyArray_get(a, i);
+    all = fx_is_string(v) && !fx_load_path_nul(sp_poly_arg_path(v));
+  }
+  if (all) return fx_load_path();
+  sp_StrArray *now = sp_StrArray_new();
+  SP_GC_ROOT(now);
+  for (sp_int i = 0; i < a->len; i++) {
+    const sp_RbVal v = sp_PolyArray_get(a, i);
+    if (fx_is_string(v) && !fx_load_path_nul(sp_poly_arg_path(v))) fx_strs_push(now, sp_str_dup(sp_poly_arg_path(v)));
+  }
+  return now;
+}
+
+/* A directory that Fluxpinel adds to $LOAD_PATH, at index at, or at the end for -1 */
+static void fx_load_path_put(const char *dir, int at) {
+  SP_GC_ROOT_STR(dir);
+  sp_StrArray *lp = fx_load_path();
+  sp_PolyArray *a = fx_load_path_own();
+  if (a) {   /* (first: a frozen one raises) */
+    sp_RbVal v = sp_box_str_new(sp_str_dup(dir));
+    SP_GC_ROOT_RBVAL(v);
+    if (at < 0) sp_PolyArray_push(a, v);
+    else sp_PolyArray_insert(a, at, v);
+    fx_lp.touched = 1;
+    return;
+  }
+  if (at < 0) fx_strs_push(lp, dir);
+  else fx_strs_insert(lp, at, dir);
+}
+
 static sp_RbVal fx_gvar_get(const char *name) {
   name = fx_gvar_canon(name);
   sp_RbVal ts;
@@ -98,7 +417,10 @@ static sp_RbVal fx_gvar_get(const char *name) {
   /* the runtime's line readers set it */
   if (FX_IS("$.")) return sp_box_int(sp_last_lineno);
   FxConst *g = fx_gvar_slot(sp_sym_intern(name));
-  if (g) return g->value;
+  if (g) {
+    if (SP_UNLIKELY(g->value.v.p == fx_lp.key)) fx_load_path_touch();
+    return g->value;
+  }
   /* a back reference under an alias ($MATCH of English); the node of the
      name itself is a back reference node (fx_re_backref) */
   if (FX_IS("$&") || FX_IS("$`") || FX_IS("$'") || FX_IS("$+")) return fx_re_backref(name);
@@ -110,7 +432,7 @@ static sp_RbVal fx_gvar_get(const char *name) {
   if (FX_IS("$~")) return fx_re_last();
   if (FX_IS("$$")) return sp_box_int((sp_int)getpid());
   if (FX_IS("$0")) return fx_new_string((const uint8_t *)L.path, strlen(L.path));
-  if (FX_IS("$LOAD_PATH")) return sp_box_nullable_obj((void *)sp_get_load_path(), SP_BUILTIN_STR_ARRAY);
+  if (FX_IS("$LOAD_PATH")) return fx_load_path_array();
   sp_RbVal argv;
   if (FX_IS("$*") && fx_const_lookup(L.object, sp_sym_intern("ARGV"), &argv)) return argv;
   if (FX_IS("$LOADED_FEATURES"))
@@ -156,14 +478,7 @@ static void fx_gvar_set(const char *name, sp_RbVal v) {
                                          v.tag == SP_TAG_NIL ? "NilClass" : sp_poly_class_name(v)));
   if (FX_IS("$~")) { fx_re_set_last(v); return; }
   if (FX_IS("$.")) { sp_last_lineno = sp_poly_arg_int_chk(v); return; }
-  sp_sym s = sp_sym_intern(name);
-  FxConst *g = fx_gvar_slot(s);
-  if (g) { g->value = v; return; }
-  if (L.nglobals == L.globals_cap) {
-    L.globals_cap = L.globals_cap ? L.globals_cap * 2 : 16;
-    L.globals = realloc(L.globals, sizeof *L.globals * (size_t)L.globals_cap);
-  }
-  L.globals[L.nglobals++] = (FxConst){ s, v };
+  fx_gvar_put(sp_sym_intern(name), v);
 }
 
 /* The object that Kernel#puts writes to, when the thread has a $stdout of
@@ -369,7 +684,7 @@ static void fx_builtin_consts(void) {
   SP_GC_ROOT_RBVAL(sep);
   fx_const_set(file, sp_sym_intern("SEPARATOR"), sep);
   fx_const_set(file, sp_sym_intern("Separator"), sep);
-  fx_const_set(file, sp_sym_intern("PATH_SEPARATOR"), fx_frozen_cstr(":"));
+  fx_const_set(file, sp_sym_intern("PATH_SEPARATOR"), fx_frozen_cstr(FX_PATH_SEP_S));
   /* the null device is IO's, and File's through it; the File of Fluxpinel is
      no subclass of IO, so both are set, as the seek whences above */
   fx_const_set(ios[0], sp_sym_intern("NULL"), fx_frozen_cstr("/dev/null"));
@@ -417,23 +732,23 @@ static void fx_global_init(void) {
   /* --disable-gems: neither is defined before the program, as in CRuby
      with no RubyGems (a require of rbconfig or rubygems defines them) */
   if (fx_gems) {
-    fx_autoload_builtin(L.object, sp_sym_intern("RbConfig"), FX_BUILTINS_DIR "/rbconfig.rb");
-    fx_autoload_builtin(L.object, sp_sym_intern("Gem"), FX_BUILTINS_DIR "/gem.rb");
+    fx_autoload_builtin(L.object, sp_sym_intern("RbConfig"), fx_dir_path(FX_BUILTINS_DIR, "/rbconfig.rb"));
+    fx_autoload_builtin(L.object, sp_sym_intern("Gem"), fx_dir_path(FX_BUILTINS_DIR, "/gem.rb"));
   }
   /* ThreadGroup and ObjectSpace: files of the builtins directory that
      spinel splices when a program names them (the finalizers of
      ObjectSpace bind to the runtime with native_func) */
-  fx_autoload_builtin(L.object, sp_sym_intern("ThreadGroup"), FX_BUILTINS_DIR "/thread_group.rb");
-  fx_autoload_builtin(L.object, sp_sym_intern("ObjectSpace"), FX_BUILTINS_DIR "/object_space.rb");
-  fx_autoload_builtin(L.object, sp_sym_intern("MonitorMixin"), FX_BUILTINS_DIR "/monitor_mixin.rb");
+  fx_autoload_builtin(L.object, sp_sym_intern("ThreadGroup"), fx_dir_path(FX_BUILTINS_DIR, "/thread_group.rb"));
+  fx_autoload_builtin(L.object, sp_sym_intern("ObjectSpace"), fx_dir_path(FX_BUILTINS_DIR, "/object_space.rb"));
+  fx_autoload_builtin(L.object, sp_sym_intern("MonitorMixin"), fx_dir_path(FX_BUILTINS_DIR, "/monitor_mixin.rb"));
   /* Enumerator::Lazy: lib/fluxpinel/lazy.rb of Fluxpinel. spinel compiles
      a lazy chain to a loop and has no Lazy object in its runtime. */
-  fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), FX_LIB_DIR "/fluxpinel/lazy.rb");
+  fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Lazy"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/lazy.rb"));
   /* Enumerator::Chain: lib/fluxpinel/chain.rb of Fluxpinel. The chain of
      the runtime reads its sources to the end when it is made. */
-  fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Chain"), FX_LIB_DIR "/fluxpinel/chain.rb");
+  fx_autoload_builtin(fx_builtin("Enumerator"), sp_sym_intern("Chain"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/chain.rb"));
   /* Warning: lib/fluxpinel/warning.rb of Fluxpinel. spinel has none. */
-  fx_autoload_builtin(L.object, sp_sym_intern("Warning"), FX_LIB_DIR "/fluxpinel/warning.rb");
+  fx_autoload_builtin(L.object, sp_sym_intern("Warning"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/warning.rb"));
   /* ARGV: the arguments after the path, as frozen Strings (CRuby 4.0) */
   sp_PolyArray *argv = sp_PolyArray_new();
   SP_GC_ROOT(argv);
@@ -556,7 +871,36 @@ static void fx_tty_opts(sp_RbVal kw, int *min, int *time, int *intr) {
 
 /* Sets the mode kind (1 raw, 2 noecho) on fd and leaves the settings before
    it in *saved. */
-static void fx_tty_mode(int fd, struct termios *saved, int kind, sp_RbVal kw) {
+#ifdef _WIN32
+static void fx_tty_set(int fd, const fx_tty_state *st) {
+  SetConsoleMode((void *)_get_osfhandle(fd), *st);
+}
+
+/* min: and time: have no console mode; they are read and left. intr: keeps
+   Ctrl-C as a signal. */
+static void fx_tty_mode(int fd, fx_tty_state *saved, int kind, sp_RbVal kw) {
+  void *h = (void *)_get_osfhandle(fd);
+  if (h == (void *)-1 || !GetConsoleMode(h, saved)) { errno = ENOTTY; fx_tty_raise(); }
+  unsigned long m = *saved;
+  if (kind == 1) {
+    int min = -1, time = -1, intr = 0;
+    if (kw.tag != SP_TAG_NIL) fx_tty_opts(kw, &min, &time, &intr);
+    m &= ~(unsigned long)(FX_CON_LINE_INPUT | FX_CON_ECHO_INPUT);
+    /* set, not kept: an outer raw (or a raw!) has cleared it */
+    if (intr) m |= FX_CON_PROCESSED_INPUT;
+    else m &= ~(unsigned long)FX_CON_PROCESSED_INPUT;
+    m |= FX_CON_VT_INPUT;
+  } else {
+    m &= ~(unsigned long)FX_CON_ECHO_INPUT;
+  }
+  if (!SetConsoleMode(h, m)) { errno = ENOTTY; fx_tty_raise(); }
+}
+#else
+static void fx_tty_set(int fd, const fx_tty_state *st) {
+  tcsetattr(fd, TCSANOW, st);
+}
+
+static void fx_tty_mode(int fd, fx_tty_state *saved, int kind, sp_RbVal kw) {
   if (tcgetattr(fd, saved) != 0) fx_tty_raise();
   struct termios t = *saved;
   if (kind == 1) {
@@ -576,13 +920,14 @@ static void fx_tty_mode(int fd, struct termios *saved, int kind, sp_RbVal kw) {
   }
   if (tcsetattr(fd, TCSANOW, &t) != 0) fx_tty_raise();
 }
+#endif
 
 /* The block form: the block takes the IO, and the settings come back when
    the block ends, also by a raise or a jump. Answers the value of the
    block. */
 static sp_RbVal fx_tty_with(sp_RbVal r, int kind, sp_RbVal kw, const FxBlock *blk) {
   int fd = (int)sp_File_fileno((sp_File *)r.v.p);
-  struct termios saved;
+  fx_tty_state saved;
   fx_tty_mode(fd, &saved, kind, kw);
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
@@ -594,11 +939,11 @@ static sp_RbVal fx_tty_with(sp_RbVal r, int kind, sp_RbVal kw, const FxBlock *bl
     sp_exc_top--;
   } else {
     FX_TRY_LANDED(depth);
-    tcsetattr(fd, TCSANOW, &saved);
+    fx_tty_set(fd, &saved);
     if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
     fx_reraise(fx_caught());
   }
-  tcsetattr(fd, TCSANOW, &saved);
+  fx_tty_set(fd, &saved);
   return v;
 }
 
@@ -615,7 +960,7 @@ static int fx_io_console(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (kw && !raw && !bang) sp_raise_cls("ArgumentError", "wrong number of arguments (given 1, expected 0)");
   sp_RbVal opts = kw ? argv[0] : sp_box_nil();
   if (bang) {
-    struct termios saved;
+    fx_tty_state saved;
     fx_tty_mode((int)sp_File_fileno((sp_File *)r.v.p), &saved, 1, opts);
     *out = r;
     return 1;
@@ -702,7 +1047,7 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
     }
   }
   if (FX_IS("reopen") && (argc == 1 || argc == 2) && !fx_is_io(argv[0])) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
     const char *mode = argc == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_str_chk(argv[1]) : NULL;
     SP_GC_ROOT_STR(mode);
@@ -815,9 +1160,11 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
         size_t len = sp_str_byte_len(s);
 #ifdef IOCPARM_LEN
         size_t need = IOCPARM_LEN(req);
-#else
+#elif defined(_IOC_SIZE)
         size_t need = _IOC_SIZE(req);   /* 0 for the old requests of Linux (TIOCGWINSZ is 0x5413): 256 at least, as CRuby takes there */
         if (need < 256) need = 256;
+#else
+        size_t need = 256;   /* Windows: a request does not encode its length */
 #endif
         bin = sp_str_is_binary(s);
         slen = len < need + 1 ? need + 1 : len;

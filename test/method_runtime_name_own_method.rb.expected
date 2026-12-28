@@ -1,0 +1,41 @@
+recv
+arg
+"a1"
+recv
+arg
+"GET append"
+recv
+arg
+"GET zork"
+recv
+arg
+"STR"
+recv
+arg
+"resp"
+recv
+arg
+"str"
+recv
+arg
+"GET to_s"
+recv
+arg
+"[3, 4]"
+recv
+arg
+1
+recv
+arg
+undefined method 'zork' for class 'Resp'
+:upcase
+nil
+"o4"
+"a4"
+"a6"
+"GET append"
+"a7"
+"a1"
+"a2"
+"o8"
+"a9"

@@ -91,10 +91,15 @@ class PP < PrettyPrint
     else
       if obj.respond_to?(:pretty_print)
         obj.pretty_print(self)
-      elsif pp_address(obj) && !obj.instance_variables.empty?
-        pp_object obj
       else
-        text obj.inspect
+        # (inspect once: a program's own inspect runs as many times as CRuby's pp runs it)
+        ins = obj.inspect
+        head = pp_address(obj, ins)
+        if head && !obj.instance_variables.empty?
+          pp_object obj, head
+        else
+          text ins
+        end
       end
     end
   end
@@ -110,10 +115,10 @@ class PP < PrettyPrint
 
   # `#<Name:0x...` when obj's inspect is the default one, which starts
   # with it; nil when its class (or an ancestor) defines its own
-  def pp_address(obj)
+  def pp_address(obj, ins = nil)
     name = obj.class.name
     return nil unless name
-    ins = obj.inspect
+    ins ||= obj.inspect
     head = "#<#{name}:0x"
     return nil unless ins.start_with?(head)
     i = head.length
@@ -128,8 +133,8 @@ class PP < PrettyPrint
     group(1, "#<" + obj.class.name, ">", &block)
   end
 
-  def object_address_group(obj, &block)
-    head = pp_address(obj)
+  def object_address_group(obj, head = nil, &block)
+    head ||= pp_address(obj)
     head = obj.to_s.chomp(">") unless head
     group(1, head, ">", &block)
   end
@@ -162,8 +167,8 @@ class PP < PrettyPrint
     end
   end
 
-  def pp_object(obj)
-    object_address_group(obj) {
+  def pp_object(obj, head = nil)
+    object_address_group(obj, head) {
       # a public instance_variables_to_inspect names the ivars, as CRuby's
       # pretty_print_instance_variables
       names = (obj.respond_to?(:instance_variables_to_inspect) ? obj.instance_variables_to_inspect : obj.instance_variables).sort

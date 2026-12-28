@@ -1,0 +1,66 @@
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+"axcb"
+"axcx"
+"axcb"
+"axcx"
+"a1cb"
+"a2c2"
+"axcb"
+"ab!cb!"
+"aBcb"
+pattern
+FrozenError: can't modify frozen String: "abcb"
+pattern
+FrozenError: can't modify frozen String: "abcb"
+pattern
+FrozenError: can't modify frozen String: "abcb"
+pattern
+FrozenError: can't modify frozen String: "abcb"
+pattern
+FrozenError: can't modify frozen String: "abcb"
+pattern
+FrozenError: can't modify frozen String: "abcb"
+pattern
+TypeError: wrong argument type nil (expected Regexp)
+pattern
+"axcx"
+pattern
+nil
+"axcx"
+pattern
+to_str
+TypeError: wrong argument type nil (expected Regexp)
+pattern
+to_str
+TypeError: wrong argument type nil (expected Regexp)
+pattern
+to_str
+TypeError: wrong argument type nil (expected Regexp)
+pattern
+to_str
+TypeError: wrong argument type nil (expected Regexp)
+pattern
+to_str
+TypeError: wrong argument type nil (expected Regexp)
+pattern
+TypeError: no implicit conversion of Integer into String
+pattern
+TypeError: no implicit conversion of Integer into String
+pattern
+TypeError: no implicit conversion of Integer into String
+pattern
+TypeError: no implicit conversion of Integer into String
+pattern
+TypeError: no implicit conversion of Integer into String
+pattern
+undefined method 'gsub' for nil
+pattern
+undefined method 'sub' for nil

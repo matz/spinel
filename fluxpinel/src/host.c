@@ -310,6 +310,7 @@ static sp_RbVal fx_extm_invoke_landed(sp_RbVal self, const char *name, int argc,
   sp_rescue_sp = rescue_sp;
   fx_lock_set_depth(lockmark);
   fx_fs()->depth = depth;
+  fx_load_path_landed(__builtin_frame_address(0));
   L.kwhash = NULL;
   L.ctl = land.ctl;
   L.ctl_target = land.target;
@@ -407,6 +408,21 @@ static void fx_api_jump(const FxApiJump *j) {
   }
   if (j->ctl == FX_CTL_RETURN) sp_raise_cls("LocalJumpError", "unexpected return");
   sp_raise_cls("LocalJumpError", "break from proc-closure");
+}
+
+/* A read of $LOAD_PATH by compiled code: the list of the runtime, up to what
+   the program has in its own. Called while the list holds an object that has
+   given no path yet; each object is asked once, and again by a require. */
+static sp_RbVal fx_load_path_read(void) {
+  if (!fx_fs()->asking) fx_load_path_as(1);
+  else fx_load_path_sync();
+  return sp_box_nil();
+}
+static void fx_load_path_hook(void) {
+  FxApiJump j = { FX_CTL_NONE, NULL, sp_box_nil(), 0 };
+  SP_GC_ROOT_RBVAL(j.val);
+  FX_LOCKED(fx_api_end(fx_load_path_read(), &j));
+  fx_api_jump(&j);
 }
 
 /* Runs a new source at the top level and answers the value of its last

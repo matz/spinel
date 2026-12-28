@@ -1,0 +1,92 @@
+rev: #<Enumerator: 1..:reverse_each>
+slice: #<Enumerator: #<Enumerator: 1..:reverse_each>:each_slice(2)>
+cons: #<Enumerator: #<Enumerator: 1..:reverse_each>:each_cons(2)>
+wi: #<Enumerator: #<Enumerator: 1..:reverse_each>:with_index>
+wi1: #<Enumerator: #<Enumerator: 1..:reverse_each>:with_index(1)>
+ewi: #<Enumerator: #<Enumerator: 1..:reverse_each>:each_with_index>
+map: #<Enumerator: #<Enumerator: 1..:reverse_each>:map>
+deep: #<Enumerator: #<Enumerator: #<Enumerator: 1..:reverse_each>:each_slice(2)>:with_index(1)>
+str: #<Enumerator: #<Enumerator: "a"..:reverse_each>:each_slice(2)>
+beginless: #<Enumerator: #<Enumerator: ..5:reverse_each>:each_slice(2)>
+bounded: #<Enumerator: #<Enumerator: 1..3:reverse_each>:each_slice(2)>
+endless each: #<Enumerator: #<Enumerator: 1..:each>:each_slice(2)>
+endless slice: #<Enumerator: 1..:each_slice(2)>
+endless slice wi: #<Enumerator: #<Enumerator: 1..:each_slice(2)>:with_index>
+str each: #<Enumerator: #<Enumerator: "a"..:each>:each_slice(2)>
+gen: #<Enumerator: #<Enumerator::Generator:XX>:each>
+gen slice: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:each_slice(2)>
+gen cons: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:each_cons(2)>
+gen wi: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:with_index>
+gen wi2: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:with_index(2)>
+gen ewi: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:each_with_index>
+gen map: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:map>
+gen select: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:select>
+gen ee: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:each_entry>
+gen cycle: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:cycle>
+gen deep: #<Enumerator: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:each_slice(2)>:with_index>
+times: #<Enumerator: #<Enumerator: 3:times>:each_slice(2)>
+upto: #<Enumerator: #<Enumerator: 1:upto(Infinity)>:each_slice(2)>
+step: #<Enumerator: (1.step):each_slice(2)>
+cycle: #<Enumerator: #<Enumerator: [1]:cycle>:each_slice(2)>
+chars: #<Enumerator: #<Enumerator: "ab":each_char>:each_slice(2)>
+poly: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:each_slice(2)>
+poly wi: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:with_index(1)>
+poly: #<Enumerator: #<Enumerator: 1..:reverse_each>:each_slice(2)>
+poly wi: #<Enumerator: #<Enumerator: 1..:reverse_each>:with_index(1)>
+poly: #<Enumerator: #<Enumerator: [1]:each>:each_slice(2)>
+poly wi: #<Enumerator: #<Enumerator: [1]:each>:with_index(1)>
+#<Enumerator: 1..:each>
+#<Enumerator: #<Enumerator: 1..:each>:each_slice(2)>
+#<Enumerator: 1..:each>
+#<Enumerator: 1..:each_entry>
+#<Enumerator: #<Enumerator: 1..:each>:with_index>
+#<Enumerator: 1..:each_with_index>
+#<Enumerator: 1..:each_slice(3)>
+#<Enumerator: 1..:map>
+((1..).step(2))
+#<Enumerator: #<Enumerator: #<Enumerator: #<Enumerator::Generator:XX>:each>:cycle>:with_index(1)>
+#<Enumerator: "a"..:each>
+#<Enumerator: "a"..:each_slice(2)>
+#<Enumerator: "a"..:each_with_index>
+#<Enumerator: #<Enumerator: [1, 2, 3]:each_slice(2)>:with_index>
+[[[1, 2], 0], [[3], 1]]
+[1, 2, 3]
+[[1, 2]]
+nil
+[1, 2]
+[[1, 2], [3, 4]]
+Infinity
+"#<Enumerator: #<Enumerator: F:each_line>:with_index(1)>"
+#<Enumerator: #<Enumerator: {a: 1}:each>:with_index>
+#<Enumerator: #<Enumerator: {a: 1}:each>:each_with_index>
+#<Enumerator: #<Enumerator: {a: 1}:each>:each_slice(1)>
+#<Enumerator: 1..3:each_with_index>
+#<Enumerator: #<Enumerator: 1..3:each>:with_index(2)>
+#<Enumerator: 1..3:each_slice(2)>
+#<Enumerator: #<Enumerator: "ab":each_char>:with_index>
+#<Enumerator: #<Enumerator: "ab":each_char>:each_slice(2)>
+#<Enumerator: #<Enumerator: 3:times>:with_index>
+#<Enumerator: #<Enumerator: 1:upto(3)>:with_index(1)>
+#<Enumerator: (1.step(9, 3)):with_index>
+#<Enumerator: 1..:each_with_index>
+#<Enumerator: 1..:each_slice(2)>
+#<Enumerator: 1..:each>
+#<Enumerator: "a"..:each_with_index>
+#<Enumerator: "a"..:each_slice(2)>
+#<Enumerator: "a"..:each>
+#<Enumerator: 1..Infinity:each>
+[1, 2]
+#<Enumerator: 1..Infinity:each>
+[1, 2]
+#<Enumerator: #<Enumerator: 1..Infinity:each>:each_slice(2)>
+#<Enumerator: "a".."c":each_slice(2)>
+[["a", "b"], ["b", "c"]]
+#<Enumerator: "a".."c":each_with_index>
+#<Enumerator: "a".."c":each_with_index>
+#<Enumerator: "a".."c":each_slice(2)>
+[["a", 0], ["b", 1], ["c", 2]]
+nil
+#<Enumerator: 1..3:each_with_index>
+#<Enumerator: 1..3:each_slice(2)>
+[[1, 0], [2, 1], [3, 2]]
+3

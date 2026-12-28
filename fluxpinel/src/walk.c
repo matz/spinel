@@ -4184,12 +4184,15 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   FxClass *k = NULL;
   /* an autoload constant loads its file first, so that the body reopens
      the class of the file */
-  const FxConst *pre = fx_const_own(scope, name);
-  const int autoloads = pre && pre->autoload && !pre->loading && !pre->provided &&
-                        (!fx_autoload_provided(pre->autoload) || fx_autoloaded_has(pre->autoload));
+  const FxConst *pre = is_module && !fx_fill ? fx_const_own(scope, name) : NULL;
+  int autoloads = pre && pre->autoload && !pre->loading && !pre->provided;
+  if (autoloads && fx_autoload_provided(pre->autoload)) {
+    pre = fx_const_own(scope, name);
+    autoloads = pre && pre->autoload && fx_autoloaded_has(pre->autoload);
+  }
   FxConst *own = fx_const_find(scope, name, 1);
   /* a module whose autoload file defines no such constant is no new one, as in CRuby (a class is) */
-  if (autoloads && !own && is_module && !fx_fill)
+  if (autoloads && !own)
     sp_raise_cls("NameError", sp_sprintf("uninitialized constant %s%s%s", scope == L.object ? "" : scope->name,
                                          scope == L.object ? "" : "::", cname));
   if (own) {
@@ -5037,6 +5040,7 @@ static sp_RbVal fx_catch(int argc, sp_RbVal *argv, const FxBlock *blk) {
   sp_catch_top = top;
   sp_brk_top = brk_top;
   fx_fs()->depth = depth;
+  fx_load_path_landed(__builtin_frame_address(0));
   L.ctl = FX_CTL_NONE;
   L.kwhash = NULL;
   return sp_catch_val[top];

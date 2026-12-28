@@ -1,0 +1,9 @@
+spinel: include sent by a name the run gives is not supported: a class's ancestors and methods are fixed at compile time
+spinel: prepend sent by a name the run gives is not supported: a class's ancestors and methods are fixed at compile time
+spinel: attr_accessor sent by a name the run gives is not supported: a class's ancestors and methods are fixed at compile time
+spinel: define_method sent by a name the run gives is not supported: a class's ancestors and methods are fixed at compile time
+"own 5"
+1
+NoMethodError
+NameError
+NoMethodError

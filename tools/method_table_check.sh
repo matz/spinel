@@ -67,6 +67,8 @@
 # The compiles run in tools/method_table_check.pl: one worker per job, each
 # taking the next program from a shared list, the largest first; the only
 # process a program starts is the compiler.
+# METHOD_TABLE_CHECK_TIMES=<file>: also writes `<program> <CPU seconds>` to
+# <file>, sorted: the CPU its compiles used (a record only; nothing is judged by it).
 # METHOD_TABLE_CHECK_HASHES=<file>: also writes, for each program, the line
 # `<program> <exit status> <hash of its C> <hash of its output>` to <file>,
 # sorted (the hashes are MD5s, "none" for no C). The C is compiled with --file-prefix-map <root>=/spinel, leaves out
@@ -162,6 +164,7 @@ SCR=$(mktemp -d "$SHM/spinel-method-table-check-c.XXXXXX") || {
 }
 cleanup() { rm -rf "${PARTS:?}" "${SCR:?}"; rm -f "$OUT"; }
 HASHES=${METHOD_TABLE_CHECK_HASHES:-}
+TIMES=${METHOD_TABLE_CHECK_TIMES:-}
 # the programs naming one of METHOD_TABLE_CHECK_NAMES (the C is kept with the hashes)
 NAMES=${METHOD_TABLE_CHECK_NAMES:-}
 NAMED=${METHOD_TABLE_CHECK_NAMED:-}
@@ -187,7 +190,8 @@ if [ -n "${METHOD_TABLE_CHECK_TIMEOUT:-}" ]; then
   if [ -n "$TO" ]; then WRAP=$TO; else LIM=0; fi
 fi
 MTC_SPINEL=$SP MTC_ROOT=$ROOT MTC_LIMIT=$LIM MTC_WRAPPER=$WRAP MTC_HASHES=$([ -n "$HASHES" ] && echo 1) \
-  MTC_NAMES=$NAMES MTC_SCRATCH=$SCR perl "$ROOT/tools/method_table_check.pl" "$JOBS" "$PARTS" "$PARTS/list"
+  MTC_NAMES=$NAMES MTC_SCRATCH=$SCR MTC_TIMES=$([ -n "$TIMES" ] && echo 1) \
+  perl "$ROOT/tools/method_table_check.pl" "$JOBS" "$PARTS" "$PARTS/list"
 if [ $? -ne 0 ]; then
   cleanup
   stop 2 "a compile job could not run"
@@ -197,6 +201,9 @@ if [ -n "$NAMES" ]; then
 fi
 if [ -n "$HASHES" ]; then
   cat "$PARTS"/hash.* | LC_ALL=C sort > "$HASHES" || { cleanup; stop 2 "could not write $HASHES"; }
+fi
+if [ -n "$TIMES" ]; then
+  cat "$PARTS"/time.* | LC_ALL=C sort > "$TIMES" || { cleanup; stop 2 "could not write $TIMES"; }
 fi
 cat "$PARTS"/diag.* > "$OUT" || { cleanup; stop 2 "could not collect compile results"; }
 PROGS=$(cat "$PARTS"/count.* | awk '{ n += $1 } END { print n + 0 }')

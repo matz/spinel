@@ -126,8 +126,59 @@ static const char *fx_embed_bytes(const char *path, size_t *len) {
 static char *fx_real_path(const char *path) {
   if (!fx_path_embedded(path)) return access(path, F_OK) ? NULL : realpath(path, NULL);
   const char *clean = fx_path_clean(path);
-  return fx_embed_find(clean) >= 0 ? strdup(clean) : NULL;
+  /* a directory of the table is a directory, as realpath answers for the disk */
+  return (fx_embed_find(clean) >= 0 || fx_embed_dir(clean)) ? strdup(clean) : NULL;
 }
+
+#ifdef FX_RELOCATABLE
+/* The tree this binary is in, when that is not FX_ROOT: the real path of
+   the binary less FX_ROOT_EXE. NULL for the binary of FX_ROOT itself, and
+   for a binary that is not at FX_ROOT_EXE of a tree. */
+static const char *fx_moved_root(void) {
+  static int done;
+  static char *root;
+  if (done || !fx_exe_real) return root;
+  done = 1;
+  const char *tail = "/" FX_ROOT_EXE;
+  size_t n = strlen(fx_exe_real), k = strlen(tail);
+  if (n <= k || strcmp(fx_exe_real + n - k, tail)) return NULL;
+  root = strndup(fx_exe_real, n - k);
+  char *built = realpath(FX_ROOT, NULL);
+  if (built && !strcmp(built, root)) {
+    free(root);
+    root = NULL;
+  }
+  free(built);
+  return root;
+}
+
+/* path, a path of the Makefile, as the same path under the tree of a
+   binary that moved, when the file is there; else path. Answers the same
+   string for the same path. */
+static const char *fx_relocated(const char *path) {
+  static const char *from[4], *to[4];
+  for (int i = 0; i < 4 && from[i]; i++)
+    if (from[i] == path) return to[i];
+  const char *r = path, *root = fx_moved_root();
+  size_t n = strlen(FX_ROOT);
+  if (root && !strncmp(path, FX_ROOT, n) && path[n] == '/') {
+    size_t len = strlen(root) + strlen(path + n) + 1;
+    char *moved = malloc(len);
+    struct stat st;
+    snprintf(moved, len, "%s%s", root, path + n);
+    if (!stat(moved, &st)) r = moved;
+    else free(moved);
+  }
+  if (!fx_exe_real) return r;   /* (before main names the binary: not kept) */
+  for (int i = 0; i < 4; i++)
+    if (!from[i] || from[i] == path) {
+      to[i] = r;
+      from[i] = path;
+      break;
+    }
+  return r;
+}
+#endif
 
 /* The bytes of a file, or NULL when it cannot be read. */
 static char *fx_read_file(const char *path, size_t *len) {
@@ -145,6 +196,15 @@ static char *fx_read_file(const char *path, size_t *len) {
 #endif
   FILE *fp = fopen(path, "rb");
   if (!fp) return NULL;
+  /* a directory opens on Linux, and its ftell is 0 on some file systems:
+     it read as an empty file, and load(".") ran nothing in the place of
+     CRuby's LoadError */
+  struct stat st;
+  if (!fstat(fileno(fp), &st) && S_ISDIR(st.st_mode)) {
+    fclose(fp);
+    errno = EISDIR;
+    return NULL;
+  }
   fseek(fp, 0, SEEK_END);
   long n = ftell(fp);
   fseek(fp, 0, SEEK_SET);
@@ -693,7 +753,7 @@ static SP_NORETURN void fx_raise_syntax(const char *err, const char *path) {
 /* The same for a load, whose path CRuby has whole, with no "." and "..", unless it is a bare name */
 static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) {
   SP_GC_ROOT_STR(err);
-  if (path[0] == '/' || path[0] == '~' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) path = sp_file_expand_path(path, NULL);
+  if (fx_path_abs(path) || path[0] == '~' || fx_path_explicit_rel(path)) path = sp_file_expand_path(path, NULL);
   fx_raise_syntax(err, path);
 }
 
@@ -997,24 +1057,25 @@ static const char *fx_path_clean(const char *path) {
   size_t n = strlen(path), nseg = 0;
   const char *seg[n / 2 + 1];
   size_t len[n / 2 + 1];
-  int abs = path[0] == '/';
-  for (const char *p = path; *p;) {
-    while (*p == '/') p++;
+  size_t rl = fx_path_root_len(path);   /* "/" or "C:/": kept, and ".." stops there */
+  for (const char *p = path + rl; *p;) {
+    while (FX_IS_DIR_SEP(*p)) p++;
     const char *s = p;
-    while (*p && *p != '/') p++;
+    while (*p && !FX_IS_DIR_SEP(*p)) p++;
     size_t l = (size_t)(p - s);
     if (l == 0 || (l == 1 && s[0] == '.')) continue;
     if (l == 2 && s[0] == '.' && s[1] == '.') {
       int top_up = nseg > 0 && len[nseg - 1] == 2 && !strncmp(seg[nseg - 1], "..", 2);
       if (nseg > 0 && !top_up) { nseg--; continue; }
-      if (abs) continue;   /* "/.." is "/" */
+      if (rl) continue;   /* "/.." is "/" */
     }
     seg[nseg] = s;
     len[nseg++] = l;
   }
   char *out = sp_str_alloc_nogc(n + 1);
-  size_t o = 0;
-  if (abs) out[o++] = '/';
+  memcpy(out, path, rl);
+  if (rl) out[rl - 1] = '/';   /* "C:\" as "C:/": the segments join with "/" too */
+  size_t o = rl;
   for (size_t i = 0; i < nseg; i++) {
     if (i) out[o++] = '/';
     memcpy(out + o, seg[i], len[i]);
@@ -1066,7 +1127,8 @@ static int fx_feature_given(const char *path, int exact) {
 /* The same for the name of a library, also in a directory of $LOAD_PATH */
 static int fx_feature_given_lib(const char *name) {
   if (fx_feature_given(name, 1)) return 1;
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path_strings();
+  SP_GC_ROOT(lp);
   for (sp_int i = 0; lp && i < lp->len; i++) {
     const char *file = sp_StrArray_get(lp, i) ? sp_sprintf("%s/%s", sp_StrArray_get(lp, i), name) : NULL;
     SP_GC_ROOT_STR(file);
@@ -1229,7 +1291,7 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
   SP_GC_ROOT_STR(file);
   SP_GC_ROOT_STR(shown);
   /* an absolute path names the file itself */
-  if (rel && arg[0] != '/') {
+  if (rel && !fx_path_abs(arg)) {
     /* an eval with no file has no directory, as in CRuby */
     if (fx_source_is_eval(fx_source_of(n))) sp_raise_cls("LoadError", "cannot infer basepath");
     char *dir = fx_dirname(fx_source_of(n)->real);
@@ -1259,7 +1321,7 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
   /* the path that $LOADED_FEATURES lists: a relative path from the real
      path of the working directory, a link in it kept */
   char *feature = NULL;
-  if (file[0] == '/') feature = strdup(file);
+  if (fx_path_abs(file)) feature = strdup(file);
   else {
     char *cwd = realpath(".", NULL);
     if (cwd) feature = strdup(fx_path_clean(sp_sprintf("%s/%s", cwd, file)));
@@ -1284,6 +1346,15 @@ static int fx_lib_in(const char *name, const char *const *list) {
   return 0;
 }
 
+/* $LOAD_PATH for the feature name. For one that is in Ruby itself a bad entry does not raise. */
+static sp_StrArray *fx_load_path_for(const char *name) {
+  static const char *const own[] = { "set", "set.rb", "thread", "thread.rb", "enumerator.so", "rational.so", "complex.so",
+                                     "fiber.so", "ruby2_keywords.rb", NULL };
+  for (int i = 0; own[i]; i++)
+    if (!strcmp(name, own[i])) return fx_load_path_strings();
+  return fx_load_path();
+}
+
 /* The file of require "name" in a directory of $LOAD_PATH (-I, or a push
    of the program), as a new realpath; NULL for none. A directory can be
    one of the binary: an executable of xpin build has the directories of
@@ -1295,7 +1366,8 @@ static char *fx_load_path_find(const char *name) { return fx_load_path_find_as(n
    the real path of its directory of $LOAD_PATH and the name, a link in
    the name kept (a malloc copy) */
 static char *fx_load_path_find_as(const char *name, char **feature) {
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path_for(name);
+  SP_GC_ROOT(lp);
   size_t nl = strlen(name);
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   for (sp_int i = 0; i < lp->len; i++) {
@@ -1327,9 +1399,9 @@ static int fx_load_readable(const char *path) {
    written in it. */
 static const char *fx_load_path_file(const char *path) {
   if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
-  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
+  if (fx_path_abs(path) || fx_path_explicit_rel(path)) return path;
   SP_GC_ROOT_STR(path);
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path();
   size_t len = strlen(path);
   while (len > 1 && path[len - 1] == '/') len--;   /* (as File.expand_path has it) */
   for (sp_int i = 0; i < lp->len; i++) {
@@ -1424,7 +1496,7 @@ static void fx_gem_path_find(const char *name, const char *ext, char *best, size
   if (fx_ngem_paths < 0) {
     fx_ngem_paths = 0;
     for (const char *r = fx_gem_roots(); *r;) {
-      size_t n = strcspn(r, ":");
+      size_t n = strcspn(r, FX_PATH_SEP_S);
       if (n) {
         fx_gem_paths_read(r, (int)n, "");
         fx_gem_paths_read(r, (int)n, "/default");
@@ -1457,12 +1529,12 @@ static const char *fx_gem_roots(void) {
   if ((home && *home) || (path && *path)) {
     size_t n = (home ? strlen(home) : 0) + (path ? strlen(path) : 0) + 2;
     roots = malloc(n);
-    snprintf(roots, n, "%s:%s", home ? home : "", path ? path : "");
+    snprintf(roots, n, "%s" FX_PATH_SEP_S "%s", home ? home : "", path ? path : "");
     return roots;
   }
   char buf[4096];
   size_t n = 0;
-  FILE *p = popen("ruby -e 'print Gem.path.join(\":\")' 2>/dev/null", "r");
+  FILE *p = popen("ruby -e \"print Gem.path.join(File::PATH_SEPARATOR)\" 2>/dev/null", "r");
   if (p) {
     n = fread(buf, 1, sizeof buf - 1, p);
     if (pclose(p)) n = 0;
@@ -1493,12 +1565,12 @@ static const char *fx_gem_lib_find(const char *name) {
   (void)name;
   return NULL;
 #else
-  if (!fx_gems || name[0] == '/' || name[0] == '.') return NULL;
+  if (!fx_gems || fx_path_abs(name) || name[0] == '.') return NULL;
   size_t nl = strlen(name);
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   char best[PATH_MAX] = "", base[NAME_MAX + 1] = "", file[PATH_MAX];
   for (const char *r = fx_gem_roots(); *r;) {
-    size_t n = strcspn(r, ":");
+    size_t n = strcspn(r, FX_PATH_SEP_S);
     char gems[PATH_MAX];
     DIR *d = n && (size_t)snprintf(gems, sizeof gems, "%.*s/gems", (int)n, r) < sizeof gems ? opendir(gems) : NULL;
     for (struct dirent *e; d && (e = readdir(d));) {
@@ -1569,7 +1641,8 @@ static int fx_gem_known(const char *name) {
   if (!strcmp(name, "sqlite3")) return 1;
   /* a gem that is on $LOAD_PATH already, from its directory gems/NAME-VERSION */
   size_t n = strlen(name);
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path_strings();   /* (a require that is done asks it too: a bad entry is not its error) */
+  SP_GC_ROOT(lp);
   for (sp_int i = 0; n && lp && i < lp->len; i++)
     for (const char *p = sp_StrArray_get(lp, i); p && (p = strstr(p, "/gems/")) != NULL; p++)
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
@@ -1653,22 +1726,25 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     int ran = fx_load_once_as(real, NULL, has_extra ? extra : NULL, name);
     /* pty: PTY.open and the block form of PTY.spawn, which the package
        leaves out for the typing of a compiled program (lib/fluxpinel/pty.rb) */
-    if (ran && !strcmp(name, "pty")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pty.rb"), NULL);
+    if (ran && !strcmp(name, "pty")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/pty.rb")), NULL);
     /* etc: Etc.nprocessors, which the package does not have (lib/fluxpinel/etc.rb) */
-    if (ran && !strcmp(name, "etc")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/etc.rb"), NULL);
+    if (ran && !strcmp(name, "etc")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/etc.rb")), NULL);
     /* pp: #pretty_print on the core classes and Object (lib/fluxpinel/pp.rb) */
-    if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/pp.rb"), NULL);
+    if (ran && nl == 2 && !strncmp(name, "pp", 2)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/pp.rb")), NULL);
     /* strscan: StringScanner::Version and Id (lib/fluxpinel/strscan.rb) */
-    if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/strscan.rb"), NULL);
+    if (ran && !strcmp(name, "strscan")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/strscan.rb")), NULL);
     /* openssl: OpenSSL::KDF.pbkdf2_hmac with its loop in C (lib/fluxpinel/openssl.rb) */
-    if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/openssl.rb"), NULL);
+    if (ran && !strcmp(name, "openssl")) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/openssl.rb")), NULL);
     /* json, strscan: the error classes the runtime raises by name, as constants of the package's module */
     if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_pkg_exc_consts("JSON", (const char *const[]){ "JSONError", "ParserError", "GeneratorError", "NestingError", NULL });
     if (ran && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
     /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
-    if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/json.rb"), NULL);
+    if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/json.rb")), NULL);
+    /* psych: load and dump objects of the program after the package loads;
+       a require after one that raised in them runs them again */
+    if (nl == 5 && !strncmp(name, "psych", 5) && fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/psych.rb")), NULL)) ran = 1;
     /* did_you_mean: DidYouMean::Correctable, which the package leaves out (lib/fluxpinel/did_you_mean.rb) */
-    if (ran && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/did_you_mean.rb"), NULL);
+    if (ran && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/did_you_mean.rb")), NULL);
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
@@ -1685,15 +1761,15 @@ static sp_RbVal fx_require_lib_run(const char *name) {
        RbConfig.ruby is this binary after the load, as after the autoload
        (fx_autoload_ran, which fx_const_load calls). */
     if (!fx_gems && (!strcmp(name, "rbconfig") || !strcmp(name, "rubygems"))) {
-      char *real = fx_real_path(FX_BUILTINS_DIR "/rbconfig.rb");
+      char *real = fx_real_path(fx_dir_path(FX_BUILTINS_DIR, "/rbconfig.rb"));
       if (!real) sp_raise_load_error(name);
       int ran = fx_load_once(real, NULL);
-      if (ran) fx_autoload_ran(FX_BUILTINS_DIR "/rbconfig.rb");
+      if (ran) fx_autoload_ran(fx_dir_path(FX_BUILTINS_DIR, "/rbconfig.rb"));
       if (name[1] == 'u') {
-        real = fx_real_path(FX_BUILTINS_DIR "/gem.rb");
+        real = fx_real_path(fx_dir_path(FX_BUILTINS_DIR, "/gem.rb"));
         if (!real) sp_raise_load_error(name);
         ran = fx_load_once(real, NULL);
-        if (ran) fx_autoload_ran(FX_BUILTINS_DIR "/gem.rb");
+        if (ran) fx_autoload_ran(fx_dir_path(FX_BUILTINS_DIR, "/gem.rb"));
       }
       if (!ran) return sp_box_bool(0);
       return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
@@ -1712,7 +1788,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
   if (fx_feature_given_lib(name)) return sp_box_bool(0);
   const char *gem = fx_gem_lib_find(name);
   if (gem) {
-    fx_strs_push(sp_get_load_path(), gem);
+    fx_load_path_put(gem, -1);
     found = fx_load_path_find(name);
     if (found) {
       if (!fx_load_once_as(found, NULL, NULL, name)) return sp_box_bool(0);
@@ -1744,7 +1820,7 @@ static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
     kept = calloc((size_t)lp->len, sizeof *kept);
     nkept = lp->len;
   }
-  if (kept[i].dir && kept[i].real && dir[0] == '/') return kept[i].real;
+  if (kept[i].dir && kept[i].real && fx_path_abs(dir)) return kept[i].real;
   free(kept[i].dir);
   free(kept[i].real);
   kept[i].dir = strdup(dir);
@@ -1754,9 +1830,11 @@ static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
 /* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
-static int fx_autoload_provided(const char *path) {
+static int fx_autoload_provided_in(const char *path, int quiet) {
+  path = sp_sprintf("%s", path);   /* (a to_path of $LOAD_PATH can take the autoload away) */
+  SP_GC_ROOT_STR(path);
   sp_StrArray *feats = sp_get_loaded_features();
-  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
+  if (fx_path_abs(path) || fx_path_explicit_rel(path)) {
     size_t n = strlen(path);
     const char *file = n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
     SP_GC_ROOT_STR(file);
@@ -1767,7 +1845,8 @@ static int fx_autoload_provided(const char *path) {
   if (feats) fx_feats_seen(feats);
   size_t nl = strlen(path);
   int rb = nl > 3 && !strcmp(path + nl - 3, ".rb");
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = quiet ? fx_load_path_strings() : fx_load_path_for(path);
+  SP_GC_ROOT(lp);
   for (sp_int i = 0; lp && i < lp->len; i++) {
     if (!sp_StrArray_get(lp, i)) continue;
     /* a directory of $LOAD_PATH is read by its real path, as CRuby does */
@@ -1779,6 +1858,9 @@ static int fx_autoload_provided(const char *path) {
   }
   return 0;
 }
+static int fx_autoload_provided(const char *path) { return fx_autoload_provided_in(path, 0); }
+/* ...as the autoload is defined: CRuby calls no to_path of $LOAD_PATH there, and a bad entry does not raise */
+static int fx_autoload_provided_quiet(const char *path) { return fx_autoload_provided_in(path, 1); }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's
    builtins describes a compiled program, which has no Ruby of its own: its
@@ -1791,22 +1873,22 @@ static void fx_autoload_ran(const char *path) {
   /* ObjectSpace::WeakMap is a file of the builtins of spinel, and
      ObjectSpace::WeakKeyMap a file of Fluxpinel; each loads at its first read.
      each_object is in a file of Fluxpinel too, as spinel has none */
-  if (!strcmp(path, FX_BUILTINS_DIR "/object_space.rb")) {
+  if (!strcmp(path, fx_dir_path(FX_BUILTINS_DIR, "/object_space.rb"))) {
     sp_RbVal os;
     FxClass *k = fx_const_lookup(L.object, sp_sym_intern("ObjectSpace"), &os) ? fx_class_value(os) : NULL;
     if (k) {
-      fx_autoload_builtin(k, sp_sym_intern("WeakMap"), FX_BUILTINS_DIR "/weak_map.rb");
-      fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), FX_LIB_DIR "/fluxpinel/weak_key_map.rb");
-      fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/object_space.rb"), NULL);
+      fx_autoload_builtin(k, sp_sym_intern("WeakMap"), fx_dir_path(FX_BUILTINS_DIR, "/weak_map.rb"));
+      fx_autoload_builtin(k, sp_sym_intern("WeakKeyMap"), fx_dir_path(FX_LIB_DIR, "/fluxpinel/weak_key_map.rb"));
+      fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/object_space.rb")), NULL);
     }
     return;
   }
   /* Gem.find_files over the gems on the disk (lib/fluxpinel/gem.rb) */
-  if (!strcmp(path, FX_BUILTINS_DIR "/gem.rb")) {
-    fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/gem.rb"), NULL);
+  if (!strcmp(path, fx_dir_path(FX_BUILTINS_DIR, "/gem.rb"))) {
+    fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/gem.rb")), NULL);
     return;
   }
-  if (!strcmp(path, FX_LIB_DIR "/fluxpinel/warning.rb")) {
+  if (!strcmp(path, fx_dir_path(FX_LIB_DIR, "/fluxpinel/warning.rb"))) {
     sp_RbVal w;
     if (!fx_const_lookup(L.object, sp_sym_intern("Warning"), &w)) return;
     for (int i = 0; i < FX_WARN_N; i++)
@@ -1814,7 +1896,7 @@ static void fx_autoload_ran(const char *path) {
         fx_send(w, "[]=", 2, (sp_RbVal[]){ sp_box_sym(sp_sym_intern(fx_warn_names[i])), sp_box_bool(fx_warn_cats[i]) });
     return;
   }
-  if (strcmp(path, FX_BUILTINS_DIR "/rbconfig.rb") || !fx_exe_real) return;
+  if (strcmp(path, fx_dir_path(FX_BUILTINS_DIR, "/rbconfig.rb")) || !fx_exe_real) return;
   sp_RbVal mod;
   if (!fx_const_lookup(L.object, sp_sym_intern("RbConfig"), &mod) || !fx_class_value(mod)) return;
   /* the path as a literal: \, " and # escaped */
@@ -1855,6 +1937,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
     const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
+    if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
     size_t len;
     char *buf = fx_read_file(path, &len);
     if (!buf) sp_raise_load_error(path);
@@ -1874,6 +1957,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
     const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
+    if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
     size_t len;
     char *buf = fx_read_file(path, &len);
     if (!buf) sp_raise_load_error(path);
@@ -1904,7 +1988,8 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
                                          argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
   const char *arg = sp_poly_recv_s(argv[0], name);
-  if (!rel && !(arg[0] == '/' || !strncmp(arg, "./", 2) || !strncmp(arg, "../", 3)))
+  if (strlen(arg) != sp_str_byte_len(arg)) sp_raise_cls("ArgumentError", "path name contains null byte");
+  if (!rel && !(fx_path_abs(arg) || fx_path_explicit_rel(arg)))
     *out = fx_require_lib(arg);
   else
     *out = fx_require(n, arg, rel);
@@ -1913,7 +1998,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
 
 /* -r lib of the command line: require "lib" before the main program. */
 static void fx_require_option(const char *lib) {
-  if (lib[0] == '/' || !strncmp(lib, "./", 2) || !strncmp(lib, "../", 3)) fx_require(NULL, lib, 0);
+  if (fx_path_abs(lib) || fx_path_explicit_rel(lib)) fx_require(NULL, lib, 0);
   else fx_require_lib(lib);
 }
 
@@ -1930,7 +2015,13 @@ static void fx_require_exact(const char *path) {
 
 /* Whether n is code of a package of spinel or of lib/ of Fluxpinel. */
 static int fx_library_code(const pm_node_t *n) {
-  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
+  /* (the directories as this binary reads them, made once: a moved binary's are under its tree, fx_relocated) */
+  static char *dirs[3];
+  if (!dirs[0]) {
+    dirs[0] = strdup(fx_dir_path(FX_PACKAGES_DIR, "/"));
+    dirs[1] = strdup(fx_dir_path(FX_BUILTINS_DIR, "/"));
+    dirs[2] = strdup(fx_dir_path(FX_LIB_DIR, "/"));
+  }
   const char *path = fx_source_of(n)->real;
   for (int d = 0; path && d < 3; d++)
     if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;

@@ -1,0 +1,31 @@
+5
+5
+0
+5
+0
+"mine 1 \"s\""
+"mine 2 nil"
+1
+5
+5
+0
+0
+0
+0
+0
+0
+0
+"mine 1 2"
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+0
+0
+0
+FrozenError: can't modify frozen String: "lit"
+TypeError: no implicit conversion of Symbol into Integer
+NoMethodError: undefined method 'ioctl' for an instance of Integer
+NoMethodError: undefined method 'ioctl' for nil
+NoMethodError: undefined method 'ioctl' for an instance of File::Stat
+IOError: closed stream

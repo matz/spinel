@@ -6,4 +6,4 @@ meth y symbol symbol
 meth b bool bool
 meth t bool bool
 meth n nil nil
-meth v - -
+meth v -void -

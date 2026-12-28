@@ -5534,6 +5534,8 @@ static int give_self_predicates_a_receiver(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (nt_ref(nt, id, "receiver") >= 0) continue;
+    /* (defined?(freeze), which desugar_defined_method_call has asked of as the bare call it is) */
+    if (nt_int(nt, id, "defined_bare", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int cargc = 0;

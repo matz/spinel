@@ -466,3 +466,31 @@ module FxKernel
     o
   end
 end
+
+# Marshal in the kernel (test/host/marshal_beside_kernel.rb).
+module FxKernel
+  class Crate
+    attr_reader :item
+
+    def initialize(item) = @item = item
+  end
+
+  def self.dumped(value) = Marshal.dump(value)
+
+  def self.loaded(data) = Marshal.load(data)
+end
+
+# Classes of the kernel with no name (test/host/nameless_kernel_class.rb).
+module FxKernel
+  NAMELESS = [Class.new, Module.new, Struct.new(:a)]
+
+  def self.nameless(i) = NAMELESS[i]
+
+  # a name given at run time, a class made at run time, singleton classes
+  Given = [Class.new][0]
+  def self.given = Given
+  def self.fresh = Class.new { def hi = 1 }
+  def self.tag_singleton = Tag.singleton_class
+  def self.string_singleton = String.singleton_class
+  def self.shown(value) = "#{value.inspect} #{value}"
+end

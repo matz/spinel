@@ -1617,474 +1617,530 @@ static int emit_literal_method_defined(Compiler *c, int id, Buf *b, int recv, co
 }
 
 static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask, const char *nv, Buf *out);
-static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv, TyKind rt) {
+
+/* true or false where TrueClass or FalseClass defines the name: the
+   value picks its class's answer. */
+static int emit_respond_to_bool_recv(Compiler *c, int id, int recv, const char *qm,
+                                     int argc, const int *argv, int boxed, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (argc >= 1 && !cplan_respond_to_user_defined(c, id, recv)) {
-    const char *qm = vis_arg_name(nt, argv[0]);
-    /* main's singleton method, `def self.m` at the top level, made for sure
-       by this point: main answers it (a public method) */
-    if (qm && argc <= 2 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cplan_runs_on_main(c, id)) {
-      const LrDef *md = NULL;
-      if (elab_main_singleton_at(c, qm, elab_point_of(c, id), &md) == ELAB_YES && md) {
-        int boxed = repr_of(c, id).kind == RK_BOXED;
-        buf_puts(b, boxed ? "sp_box_bool(((void)(" : "(((void)(");
-        if (argc >= 2) emit_expr_for_effect(c, argv[1], b); else buf_puts(b, "0");
-        buf_puts(b, "), 1))");
-        return 1;
-      }
+  int bta, bfa;
+  int bia = argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode;
+  int bfo = argc < 2 || nt_kind(nt, argv[1]) == NK_TrueNode || nt_kind(nt, argv[1]) == NK_FalseNode;
+  if (!cplan_respond_to_bool_sides(c, id, qm, bia, bfo, &bta, &bfa) ||
+      cplan_respond_to_static(c, id, recv, TY_BOOL, qm, argc, argv, -1).ans >= 0)
+    return 0;
+  int tv = ++g_tmp;
+  if (boxed) buf_puts(b, "sp_box_bool(");
+  buf_printf(b, "({ int _t%d = ", tv);
+  emit_expr(c, recv, b);
+  /* (a second argument only the run time knows: read after the receiver) */
+  if (!bfo) { buf_printf(b, "; int _ia%d = ", tv); emit_cond(c, argv[1], b); }
+  buf_printf(b, "; _t%d ? ", tv);
+  for (int side = 0; side < 2; side++) {
+    int a = side == 0 ? bta : bfa;
+    if (a == 2) buf_printf(b, "_ia%d", tv);
+    else if (a >= 0) buf_printf(b, "%d", a);
+    else {
+      buf_printf(b, "sp_poly_responds_builtin(sp_box_bool(_t%d), \"", tv);
+      emit_c_escaped(b, qm);
+      buf_puts(b, "\")");
     }
-    if (qm && recv >= 0 && argc <= 2 && cplan_respond_to_guard_reaches(c, rt, qm)) {
-      emit_respond_to_runtime_name(c, id, b, recv, argc, argv, qm);
-      return 1;
-    }
-    /* main's def whose visibility only the run tells (a word under a condition, in a loop): every value
-       answers by its cell, and a private one to a true include_all */
-    const LocalVar *tg = qm && recv >= 0 && argc <= 2 && !ty_is_object(rt) && !any_class_responds(c, qm) ? cplan_top_def_cell(c, id, qm) : NULL;
-    if (tg) {
-      int boxed = repr_of(c, id).kind == RK_BOXED;
-      if (boxed) buf_puts(b, "sp_box_bool(");
-      buf_puts(b, "((void)(");
-      emit_expr_for_effect(c, recv, b);
-      buf_puts(b, "), ");
-      /* (the include_all argument runs once, after the receiver, whether or
-         not the cell is public: the cell is read after it) */
-      int ia = argc >= 2 ? ++g_tmp : 0;
-      if (ia) { buf_printf(b, "({ int _ia%d = (", ia); emit_cond(c, argv[1], b); buf_puts(b, "); "); }
-      buf_printf(b, repr_slot_kind(c, tg) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "(gv_%s == %dLL)", tg->name, SP_VIS_PUBLIC);
-      if (ia) buf_printf(b, " || _ia%d; })", ia);
-      buf_puts(b, ")");
-      if (boxed) buf_puts(b, ")");
-      return 1;
-    }
-    if (qm && recv >= 0 && rt == TY_EXCEPTION && (argc == 1 || argc == 2) &&
-        emit_exc_respond_to(c, id, recv, qm, argc == 2 ? argv[1] : -1, b)) return 1;
-    /* true or false where TrueClass or FalseClass defines the name: the
-       value picks its class's answer */
-    int bta, bfa, bia = argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode,
-        bfo = argc < 2 || nt_kind(nt, argv[1]) == NK_TrueNode || nt_kind(nt, argv[1]) == NK_FalseNode;
-    if (qm && recv >= 0 && rt == TY_BOOL && cplan_respond_to_bool_sides(c, id, qm, bia, bfo, &bta, &bfa) &&
-        cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1).ans < 0) {
-      int tv = ++g_tmp, boxed = repr_of(c, id).kind == RK_BOXED;
-      if (boxed) buf_puts(b, "sp_box_bool(");
-      buf_printf(b, "({ int _t%d = ", tv);
+    buf_puts(b, side == 0 ? " : " : "; })");
+  }
+  if (boxed) buf_puts(b, ")");
+  return 1;
+}
+
+/* Emit a statically known respond_to? answer, accounting for nullable
+   object/String/MatchData/Integer/Float receivers and side-effecting args. */
+static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, const char *qm,
+                                      int argc, const int *argv, const CplanRespondTo *rto,
+                                      int boxed, Buf *b) {
+  int ans = rto->ans;
+  if (ans < 0) return 0;
+  int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
+  /* (a String slot that may hold nil holds it as NULL, as an object's,
+     and so does a MatchData slot) */
+  int nil_str = !rto->nil_obj && recv >= 0 &&
+                ((nil_prog && ty_is_string(rt) && repr_of(c, recv).may_nil) ||
+                 cplan_matchdata_may_be_nil(c, recv, rt));
+  if (rto->nil_obj || nil_str) {
+    /* (nil's answer is the include_all, read after the receiver) */
+    if (nil_too == 2) {
+      int st = ++g_tmp;
+      buf_printf(b, "({ const void *_t%d = (const void *)(", st);
       emit_expr(c, recv, b);
-      /* (a second argument only the run time knows: read after the receiver) */
-      if (!bfo) { buf_printf(b, "; int _ia%d = ", tv); emit_cond(c, argv[1], b); }
-      buf_printf(b, "; _t%d ? ", tv);
-      for (int side = 0; side < 2; side++) {
-        int a = side == 0 ? bta : bfa;
-        if (a == 2) buf_printf(b, "_ia%d", tv);
-        else if (a >= 0) buf_printf(b, "%d", a);
-        else {
-          buf_printf(b, "sp_poly_responds_builtin(sp_box_bool(_t%d), \"", tv);
-          emit_c_escaped(b, qm);
-          buf_puts(b, "\")");
-        }
-        buf_puts(b, side == 0 ? " : " : "; })");
-      }
-      if (boxed) buf_puts(b, ")");
+      buf_printf(b, "); int _ia%d = ", st);
+      emit_cond(c, argv[1], b);
+      buf_printf(b, "; _t%d != NULL ? %d : _ia%d; })", st, ans, st);
       return 1;
     }
-    if (qm && emit_respond_to_object_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
-    if (qm && emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
-    if (qm) {
-      CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
-      int ans = rto.ans;
-      int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
-      /* (a String slot that may hold nil holds it as NULL, as an object's,
-         and so does a MatchData slot) */
-      int nil_str = ans >= 0 && !rto.nil_obj && recv >= 0 &&
-                    ((nil_prog && ty_is_string(rt) && repr_of(c, recv).may_nil) ||
-                     cplan_matchdata_may_be_nil(c, recv, rt));
-      if (ans >= 0 && (rto.nil_obj || nil_str)) {
-        /* (nil's answer is the include_all, read after the receiver) */
-        if (nil_too == 2) {
-          int st = ++g_tmp;
-          buf_printf(b, "({ const void *_t%d = (const void *)(", st);
-          emit_expr(c, recv, b);
-          buf_printf(b, "); int _ia%d = ", st);
-          emit_cond(c, argv[1], b);
-          buf_printf(b, "; _t%d != NULL ? %d : _ia%d; })", st, ans, st);
-          return 1;
-        }
-        if ((ans && !nil_too) || (!ans && nil_too)) {
-          /* (an include_all that acts or can raise runs once, after the receiver, though the answer is fixed) */
-          int st = argc >= 2 && !order_operand_inert(c, id, argv[1], 0) ? ++g_tmp : 0;
-          if (st) { buf_printf(b, "({ const void *_t%d = (const void *)(", st); emit_expr(c, recv, b); buf_puts(b, "); (void)("); emit_expr_for_effect(c, argv[1], b); buf_printf(b, "); _t%d %s NULL; })", st, ans ? "!=" : "=="); }
-          else { buf_puts(b, "(("); emit_expr(c, recv, b); buf_printf(b, ") %s NULL)", ans ? "!=" : "=="); }
-          return 1;
-        }
-      }
-      /* the answer is the slot kind's; a nullable Integer or Float whose
-         nil flag is set is nil, which answers its own, smaller surface */
-      if (ans >= 0 && recv >= 0 && (ty_is_int_or_float(rt)) &&
-          repr_has_opt(c, recv)) {
-        char ref[24];
-        buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
-        int ia = nil_too == 2 ? ++g_tmp : 0;
-        if (ia) { buf_printf(b, "int _ia%d = ", ia); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
-        emit_slot_truthy(rt, ref, b);
-        buf_printf(b, " ? %d : ", ans);
-        emit_nil_side_answer(c, id, qm, argc, argv, ia, b);
-        buf_puts(b, "; })");
-        return 1;
-      }
-      /* boxed when the call is typed so ($stderr, a global, is folded here
-         as the IO it holds, where the analysis typed the call poly) */
-      if (ans >= 0) {
-        /* a receiver that runs code (a call, a write) is evaluated, as
-           CRuby does, though the answer is known */
-        int run = recv >= 0 && subtree_has_side_effect(c, recv), run_ia = argc >= 2 && !order_operand_inert(c, id, argv[1], 0);
-        if (run || run_ia) buf_puts(b, "({ ");
-        if (run) { buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); "); }
-        /* (the include_all argument runs after the receiver) */
-        if (run_ia) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "); "); }
-        run |= run_ia;
-        buf_printf(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(%d)" : "%d", ans);
-        if (run) buf_puts(b, "; })");
-        return 1;
-      }
-      if (emit_respond_to_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
-      if (ans < 0 && emit_respond_to_flag_split(c, id, recv, rt, qm, argc, argv, b)) return 1;
-      /* a user object's include_all known only at run time, or one of
-         Object's private methods (exit, puts) to a literal one where some
-         class could answer otherwise: the run-time answer, which reads the
-         flag and has Object's private methods for every value but a
-         BasicObject one or one whose class undefines the name. A name an
-         Object reopening defines or undefines is left to the arms below. */
-      if (ans < 0 && recv >= 0 && rt != TY_CLASS && argc >= 2 && !root_reopen_defines(c, id, qm) &&
-          (nt_kind(nt, argv[1]) == NK_TrueNode ? object_private_method_name(qm)
-                                               : ty_is_object(rt) && nt_kind(nt, argv[1]) != NK_FalseNode &&
-                                                 nt_kind(nt, argv[1]) != NK_NilNode) &&
-          cplan_respond_to_runtime_reaches(c, id, rt)) {
-        emit_respond_to_runtime_name(c, id, b, recv, argc, argv, qm);
-        return 1;
-      }
-      /* a subclass instance the receiver may hold answers by its own class */
-      if (rto.by_cls >= 0) {
-        int boxed = repr_of(c, id).kind == RK_BOXED;
-        if (boxed) buf_puts(b, "sp_box_bool(");
-        emit_respond_to_by_cls(c, id, recv, rto.by_cls, rto.nil_obj, qm, argc, argv, b);
-        if (boxed) buf_puts(b, ")");
-        return 1;
-      }
-      /* an exception whose class may be one that defines the name */
-      if (rto.exc) {
-        int boxed = repr_of(c, id).kind == RK_BOXED;
-        if (boxed) buf_puts(b, "sp_box_bool(");
-        emit_respond_to_exc_cls(c, recv, qm, argc, argv, b);
-        if (boxed) buf_puts(b, ")");
-        return 1;
-      }
-      /* the runtime answers: a Range value's builtin surface (the probe has
-         no reading for it, #3619), an IO (the handle knows its kind), and a
-         poly receiver */
-      /* an Enumerator's next, peek, next_values, peek_values and feed
-         (cplan_respond_to_static): a chain or a product has none of them */
-      /* (only those names: any other the answer above leaves open is the
-         run time's; an include_all that acts runs once, after the receiver) */
-      if (recv >= 0 && rt == TY_ENUMERATOR && cplan_is_enum_cursor_name(qm)) {
-        int tv = ++g_tmp;
-        buf_printf(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_bool(({ sp_Enumerator *_t%d = " : "({ sp_Enumerator *_t%d = ", tv);
+    if ((ans && !nil_too) || (!ans && nil_too)) {
+      /* (an include_all that acts or can raise runs once, after the receiver, though the answer is fixed) */
+      int st = argc >= 2 && !order_operand_inert(c, id, argv[1], 0) ? ++g_tmp : 0;
+      if (st) {
+        buf_printf(b, "({ const void *_t%d = (const void *)(", st);
         emit_expr(c, recv, b);
-        if (argc >= 2 && !order_operand_inert(c, id, argv[1], 0)) {
-          buf_printf(b, "; SP_GC_ROOT(_t%d); (void)(", tv); emit_expr_for_effect(c, argv[1], b); buf_puts(b, ")");
-        }
-        buf_printf(b, "; sp_enum_has_external_cursor(_t%d); })", tv);
-        if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, ")");
-        return 1;
+        buf_puts(b, "); (void)(");
+        emit_expr_for_effect(c, argv[1], b);
+        buf_printf(b, "); _t%d %s NULL; })", st, ans ? "!=" : "==");
       }
-      if (recv >= 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_IO)) {
-        int tv = ++g_tmp;
-        if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, "sp_box_bool(");
-        buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-        emit_boxed(c, recv, b);
-        buf_puts(b, "; ");
-        emit_literal_builtin_responds(c, id, tv, rt, qm, argc >= 2 && nt_kind(nt, argv[1]) == NK_TrueNode,
-                                      0, NULL, 0, 0, b);
-        buf_puts(b, "; })");
-        if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, ")");
-        return 1;
+      else {
+        buf_puts(b, "((");
+        emit_expr(c, recv, b);
+        buf_printf(b, ") %s NULL)", ans ? "!=" : "==");
       }
-      if (recv >= 0) {
-        CplanPresList cvl;
-        int cv = -1;
-        /* a public top-level def is Object's public method: every value a boxed receiver may hold
-           answers it (no class of the program has one of the name) */
-        if ((ty_is_untyped(rt)) && !any_class_responds(c, qm) &&
-                 cplan_top_def_vis(c, id, qm) == SP_VIS_PUBLIC) {
-          int boxed = repr_of(c, id).kind == RK_BOXED;
-          buf_puts(b, boxed ? "sp_box_bool(((void)(" : "(((void)(");
-          emit_expr_for_effect(c, recv, b);
-          /* (the include_all argument runs, after the receiver, though the answer is true either way) */
-          if (argc >= 2) { buf_puts(b, "), ("); emit_expr_for_effect(c, argv[1], b); }
-          buf_puts(b, "), 1))");
-          return 1;
-        }
-        else if ((rt == TY_CLASS && class_value_arms(c, id, qm, &cvl, &cv)) ||
-                 ((ty_is_untyped(rt)) && !any_class_responds(c, qm))) {
-          /* a nil the poly value holds answers by the program's NilClass
-             (Object, Kernel) where it defines, undefines or hides the name */
-          int nil_prog = 0, nil_ans = rt == TY_CLASS ? 0 : cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
-          /* (an include_all only the run time knows, which a private name
-             of the program's NilClass, Object or Kernel answers by: read once) */
-          NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
-          int ia_once = rt != TY_CLASS && nil_prog && nil_ans == 2 && argc >= 2 &&
-                        iak != NK_TrueNode && iak != NK_FalseNode;
-          int nil_arm = rt != TY_CLASS && nil_prog && (nil_ans != 2 || ia_once);
-          int cls_arm = class_value_arms(c, id, qm, &cvl, &cv);
-          /* (a boxed value's classes that all answer no leave it the builtin's answer, as with none) */
-          if (cls_arm && rt != TY_CLASS && !class_value_arms_yes(&cvl)) cplan_presence_list_free(&cvl), cls_arm = 0;
-          int tv = cls_arm || nil_arm ? ++g_tmp : 0;
-          if (!tv && argc == 1 && (ty_is_untyped(rt)) &&
-              emit_boxed_responds_builtin_absent(c, recv, qm, b)) return 1;
-          if (tv) {
-            buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b); buf_puts(b, "; ");
-            if (ia_once) { buf_printf(b, "int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
-            if (nil_arm) {
-              buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
-              emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
-              buf_puts(b, ") : ");
-            }
-            buf_printf(b, "sp_poly_responds_builtin(_t%d", tv);
-          }
-          else { buf_puts(b, "sp_poly_responds_builtin("); emit_boxed(c, recv, b); }
-          buf_puts(b, ", \"");
-          emit_c_escaped(b, qm);
-          buf_puts(b, "\")");
-          if (tv) { if (cls_arm) class_value_responds(c, &cvl, tv, b); buf_puts(b, "; })"); }
-          if (cls_arm) cplan_presence_list_free(&cvl);
-          return 1;
-        }
-        else if ((ty_is_untyped(rt)) && any_class_responds(c, qm)) {
-          /* poly receiver + a user protocol method (some user class defines qm):
-             the analyze probe answers "SOME union member responds", which
-             mis-decides per value -- a String member of String|UserClass would
-             report true for the user's method and take the wrong branch. Emit a
-             runtime check against the exact user classes that define qm; a
-             builtin value (which cannot define a user protocol method) answers
-             false. This mirrors the poly is_a? runtime cls_id check. */
-          int tv = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b); buf_puts(b, "; ");
-          /* The value's class as the poly dispatch keys it: a boxed builtin a
-             reopening extended -- a Time is an OBJ box naming SP_BUILTIN_TIME,
-             a String the string tag -- maps to the reopening's entry, where
-             the plain cls_id never did (activesupport's Object#acts_like?
-             asking a Time for acts_like_time? read false). A root class's
-             method (a `class Object` reopening) is every value's. */
-          buf_printf(b, "sp_int _k%d = ", tv);
-          emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, qm), b);
-          buf_puts(b, "; ");
-          /* an include_all only the run time knows: read once */
-          NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
-          int ia_once = argc >= 2 && iak != NK_TrueNode && iak != NK_FalseNode;
-          if (ia_once) { buf_printf(b, "int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
-          /* a nil the value holds answers by the program's NilClass (Object,
-             Kernel) where it defines, undefines or hides the name: the
-             builtin surface below does not know a private or undefined one */
-          { int nil_prog = 0, nil_ans = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
-            if (nil_prog && (nil_ans != 2 || ia_once)) {
-              buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
-              emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
-              buf_puts(b, ") : ");
-            } }
-          /* (the classes whose versions' cells answer, the plan's list: cplan_presence_list) */
-          CplanPresList pl;
-          int listed = cplan_presence_list(c, id, rt, &pl) && pl.form == PRL_BOXED;
-          if (listed) {
-            char key[24];
-            snprintf(key, sizeof key, "_k%d == ", tv);
-            /* (Object's arm answers every value whose class has no method of the name ahead of Object's) */
-            int oc = comp_core_class(c, CORE_OBJECT);
-            for (int i = 0; i < pl.n; i++) {
-              if (pl.arm[i].cls == oc && oc >= 0 && !builtin_name_below_object(qm)) {
-                buf_puts(b, "(1");
-                for (int k = 0; k < c->nclasses; k++)
-                  if (k != oc && cplan_class_answers_ahead_of_object(c, id, k, qm)) buf_printf(b, " && _k%d != %d", tv, k);
-                buf_puts(b, ") ? ");
-              }
-              else buf_printf(b, "%s%d ? ", key, pl.arm[i].cls);
-              emit_presence_answer(c, &pl.arm[i], b);
-              buf_puts(b, " : ");
-            }
-          }
-          buf_puts(b, "(");
-          int first = 1, root_seen = 0, own[256], nown = 0, own_full = 0, hide[64], nhide = 0, uni_hid = 0, root_hid = 0;
-          for (int u = 0; !uni_hid && respond_universal[u]; u++) uni_hid = sp_streq(qm, respond_universal[u]);
-          int xn;
-          CplanExcArm *xr = cplan_exc_arms(c, -1, qm, EXC_CALL, -1, &xn);
-          for (int k = 0; k < c->nclasses; k++) {
-            int arm = 0;
-            for (int i = 0; listed && i < pl.n; i++) arm |= pl.arm[i].cls == k;
-            if (arm) continue;
-            /* (an undef hides a root class's method from the class's values) */
-            CplanPresence pr;
-            PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
-            /* (not where the record proves the class's method live at the call: the undef has not run yet) */
-            if (pr.undef && pk != PR_PRESENT) {
-              if (nown < (int)(sizeof own / sizeof own[0])) own[nown++] = k; else own_full = 1;
-              if (uni_hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
-              continue;
-            }
-            /* a universal name the class makes private or protected with no def: its values answer by the
-               include_all alone, as a method of its own would */
-            int kroot = c->classes[k].name && is_object_root(c->classes[k].name);
-            int hid = (uni_hid || (c->classes[k].instantiated && class_builtin_ancestor_public(c, k, qm))) &&
-                      (c->classes[k].instantiated || kroot) && !pr.table && !pr.implied && pr.vis != SP_VIS_PUBLIC;
-            if (hid && kroot) root_hid = 1;
-            else if (hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
-            int nk = comp_native_binding_class(c, k, qm);
-            int native = nk >= 0 && comp_native_method_find(c, nk, qm, 0, 0) >= 0;
-            /* (the names the class carries without a method entry answer as they do on the typed receiver) */
-            int has = (pk != PR_ABSENT && pr.table) || native || pr.implied || hid;
-            /* a private or protected method, the program's own as much as a
-               native one, answers only to a true include_all */
-            int nonpublic = has && pr.vis != SP_VIS_PUBLIC;
-            /* (...and one of Object's public names the class defines itself, `def to_s` with a `private :to_s`: the
-               builtin surface below does not answer it for the class's values) */
-            if (nonpublic && uni_hid && !hid && pk == PR_PRESENT && pr.table && !c->classes[k].is_singleton_of &&
-                (c->classes[k].instantiated || c->classes[k].is_builtin_const) && nhide < (int)(sizeof hide / sizeof hide[0])) {
-              /* (only where the record has the class's word in force at the call: a later `private :to_s`
-                 leaves the value's public method answering) */
-              int framed = elab_plan_enter(c, id);
-              LoadPoint lp = elab_point_of(c, id);
-              int vat = elab_method_vis_at(c, k, qm, 0, lp);
-              if (framed) elab_plan_leave(c);
-              if (vat > SP_VIS_PUBLIC) hide[nhide++] = k;
-            }
-            /* an exception class with no method of its own for the name
-               answers through a builtin reopening its runtime class is under */
-            if (!has && (!xn || (!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)))) continue;
-            const char *kn = c->classes[k].name;
-            int root = kn && is_object_root(kn);
-            if (root) { root_seen = 1; continue; }
-            /* a reopened builtin module or class a builtin value has among
-               its ancestors (`module Comparable` of a String): no value is
-               keyed by it, so the value's builtin class answers */
-            const char *holders[9];
-            if (has && builtin_ancestor_holders(c, k, qm, holders)) {
-              /* asked where the load record places the call, the def must
-                 have run by then */
-              if (!cplan_builtin_ancestor_def_ran(c, id, k, qm)) continue;
-              if (!holders[0]) continue;
-              buf_printf(b, "%s(sp_str_in_list(sp_poly_class_name(_t%d), (const char *const[]){", first ? "" : " || ", tv);
-              for (int h = 0; holders[h]; h++) buf_printf(b, "\"%s\", ", holders[h]);
-              buf_puts(b, "NULL})");
-              if (nonpublic) {
-                if (ia_once) buf_printf(b, " && _ia%d", tv);
-                else buf_puts(b, argc >= 2 && iak == NK_TrueNode ? " && 1" : " && 0");
-              }
-              buf_puts(b, ")");
-              first = 0;
-              continue;
-            }
-            if (has) { if (nown < (int)(sizeof own / sizeof own[0])) own[nown++] = k; else own_full = 1; }
-            if (!has) {
-              buf_printf(b, "%s(_k%d == %d && (", first ? "" : " || ", tv, k);
-              for (int q = 0; q < xn; q++)
-                buf_printf(b, "%ssp_exc_cls_matches(((sp_Exception *)_t%d.v.p)->cls_name, \"%s\")",
-                           q ? " || " : "", tv, c->classes[xr[q].cls].name);
-              buf_puts(b, "))");
-            }
-            else if (nonpublic) {
-              buf_printf(b, "%s(_k%d == %d && (", first ? "" : " || ", tv, k);
-              if (ia_once) buf_printf(b, "_ia%d", tv);
-              else buf_puts(b, argc >= 2 && iak == NK_TrueNode ? "1" : "0");
-              buf_puts(b, "))");
-            }
-            else {
-              /* a singleton class's own method answers once its def has run:
-                 the box keeps the static id, the object carries the parent's
-                 until then (and in a #dup) */
-              MethodLookup dl = { .def_class = -1 };
-              int dk = call_target(c, -1, k, qm, CT_METHODS, &dl) >= 0 ? dl.def_class : -1;
-              if (dk >= 0 && c->classes[dk].is_singleton_of && !c->classes[dk].is_value_type)
-                buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d}))",
-                           first ? "" : " || ", tv, k, tv, dk);
-              else buf_printf(b, "%s_k%d == %d", first ? "" : " || ", tv, k);
-            }
-            first = 0;
-          }
-          free(xr);
-          /* (a top-level def is Object's method too, public where a word makes it so: root_method_vis) */
-          if (call_target(c, -1, -1, qm, CT_TOP, NULL) >= 0) root_seen = 1;
-          /* A root class's method (a `class Object` reopening) answers for
-             every other value, by the first of Object, Kernel and
-             BasicObject that defines it: a private one only to a true
-             include_all. A class with its own term above answers by it. */
-          if (root_seen) {
-            int vis = root_method_vis(c, id, qm);
-            buf_printf(b, "%s(", first ? "" : " || ");
-            if (vis < 0) buf_puts(b, "0");
-            else if (vis == SP_VIS_PUBLIC) buf_puts(b, "1");
-            else if (ia_once) buf_printf(b, "_ia%d", tv);
-            else buf_puts(b, argc >= 2 && iak == NK_TrueNode ? "1" : "0");
-            /* (a guard class's method is its values': asked of the value's class name, as every reader asks the mark) */
-            if (vis >= 0) {
-              int oc = comp_core_class(c, CORE_OBJECT);
-              if (oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0 && !root_guard_admits(c, oc, qm, "Object")) {
-                static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
-                buf_printf(b, " && sp_str_in_list(sp_poly_class_name(_t%d), (const char *const[]){", tv);
-                for (int g = 0; G[g]; g++) if (root_guard_admits(c, oc, qm, G[g])) buf_printf(b, "\"%s\", ", G[g]);
-                buf_puts(b, "NULL})");
-              }
-            }
-            for (int i = 0; i < nown && !own_full; i++) buf_printf(b, " && _k%d != %d", tv, own[i]);
-            buf_puts(b, ")");
-            first = 0;
-          }
-          if (first) buf_puts(b, "0");
-          /* a builtin member of the union cannot carry a user method, but it
-             does have its own surface: Array really responds to :each. Ask
-             the runtime rather than answering a flat false here (#3072). */
-          buf_puts(b, ") || ");
-          emit_literal_builtin_responds(c, id, tv, TY_POLY, qm, argc >= 2 && iak == NK_TrueNode,
-                                        ia_once, hide, nhide, root_hid, b);
-          if (class_value_arms(c, id, qm, &cvl, &cv)) { class_value_responds(c, &cvl, tv, b); cplan_presence_list_free(&cvl); }
-          buf_puts(b, "; })");
-          cplan_presence_list_free(&pl);
-          return 1;
-        }
-      }
-      /* a class value: its probe is typed when any class has the method (a
-         class method of one, `def self.m`), so only the run time tells which
-         class the value holds and whether that one has it. Asked by the
-         value's class, as a name read at run time is. */
-      if (recv >= 0 && rt == TY_CLASS && cplan_respond_to_runtime_reaches(c, id, rt)) {
-        emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
-        return 1;
-      }
-      /* a class value the probe answers for: nil (the slot's own nil) responds
-         to nothing, so the answer is the value's non-nilness */
-      if (recv >= 0 && rt == TY_CLASS) {
-        int pyes = 0;
-        if (rt_probe_answer(c, id, &pyes) && pyes) {
-          /* (a builtin class that undefines the name on its own side, as
-             Integer does new, answers false: its id is told apart here) */
-          int tk = ++g_tmp;
-          buf_printf(b, "({ sp_Class _cl%d = ", tk); emit_expr(c, recv, b);
-          buf_printf(b, "; !sp_class_nil_p(_cl%d)", tk);
-          const BuiltinClass *br;
-          for (int i = 0; (br = builtin_class_at(i)); i++)
-            if (br->id && (br->flags & BC_CLASS) && builtin_singleton(br->name, qm, BSG_CHAIN).undefines)
-              buf_printf(b, " && _cl%d.cls_id != %d", tk, br->id);
-          /* (a program's reopening of one, unless it defines the name) */
-          for (int k = 0; k < c->nclasses; k++)
-            if (cplan_builtin_class_lacks_cmethod(c, k, qm)) buf_printf(b, " && _cl%d.cls_id != %d", tk, k);
-          buf_puts(b, "; })");
-          return 1;
-        }
-      }
-    }
-    /* (a class or module value too -- a literal's, or a class-typed slot's:
-       the key guard keeps it out of the classes' arms, and sp_class_value_responds
-       answers its own methods and the Class/Module surface) */
-    else if (recv >= 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
-             cplan_respond_to_runtime_reaches(c, id, rt)) {
-      emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
       return 1;
     }
   }
+  /* the answer is the slot kind's; a nullable Integer or Float whose
+     nil flag is set is nil, which answers its own, smaller surface */
+  if (recv >= 0 && ty_is_int_or_float(rt) && repr_has_opt(c, recv)) {
+    char ref[24];
+    buf_puts(b, "({ "); emit_sentinel_bind(c, rt, recv, ref, sizeof ref, b);
+    int ia = nil_too == 2 ? ++g_tmp : 0;
+    if (ia) { buf_printf(b, "int _ia%d = ", ia); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+    emit_slot_truthy(rt, ref, b);
+    buf_printf(b, " ? %d : ", ans);
+    emit_nil_side_answer(c, id, qm, argc, argv, ia, b);
+    buf_puts(b, "; })");
+    return 1;
+  }
+  /* boxed when the call is typed so ($stderr, a global, is folded here
+     as the IO it holds, where the analysis typed the call poly) */
+  /* a receiver that runs code (a call, a write) is evaluated, as
+     CRuby does, though the answer is known */
+  int run = recv >= 0 && subtree_has_side_effect(c, recv);
+  int run_ia = argc >= 2 && !order_operand_inert(c, id, argv[1], 0);
+  if (run || run_ia) buf_puts(b, "({ ");
+  if (run) { buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); "); }
+  /* (the include_all argument runs after the receiver) */
+  if (run_ia) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "); "); }
+  run |= run_ia;
+  buf_printf(b, boxed ? "sp_box_bool(%d)" : "%d", ans);
+  if (run) buf_puts(b, "; })");
+  return 1;
+}
+
+static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt, const char *qm,
+                                        int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  CplanPresList cvl;
+  int cv = -1;
+  if (!((rt == TY_CLASS && class_value_arms(c, id, qm, &cvl, &cv)) ||
+        (ty_is_untyped(rt) && !any_class_responds(c, qm))))
+    return 0;
+  /* a nil the poly value holds answers by the program's NilClass
+     (Object, Kernel) where it defines, undefines or hides the name */
+  int nil_prog = 0, nil_ans = rt == TY_CLASS ? 0 : cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
+  /* (an include_all only the run time knows, which a private name
+     of the program's NilClass, Object or Kernel answers by: read once) */
+  NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
+  int ia_once = rt != TY_CLASS && nil_prog && nil_ans == 2 && argc >= 2 &&
+                iak != NK_TrueNode && iak != NK_FalseNode;
+  int nil_arm = rt != TY_CLASS && nil_prog && (nil_ans != 2 || ia_once);
+  int cls_arm = class_value_arms(c, id, qm, &cvl, &cv);
+  /* (a boxed value's classes that all answer no leave it the builtin's answer, as with none) */
+  if (cls_arm && rt != TY_CLASS && !class_value_arms_yes(&cvl)) cplan_presence_list_free(&cvl), cls_arm = 0;
+  int tv = cls_arm || nil_arm ? ++g_tmp : 0;
+  if (!tv && argc == 1 && ty_is_untyped(rt) &&
+      emit_boxed_responds_builtin_absent(c, recv, qm, b))
+    return 1;
+  if (tv) {
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b); buf_puts(b, "; ");
+    if (ia_once) { buf_printf(b, "int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+    if (nil_arm) {
+      buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
+      emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
+      buf_puts(b, ") : ");
+    }
+    buf_printf(b, "sp_poly_responds_builtin(_t%d", tv);
+  }
+  else { buf_puts(b, "sp_poly_responds_builtin("); emit_boxed(c, recv, b); }
+  buf_puts(b, ", \"");
+  emit_c_escaped(b, qm);
+  buf_puts(b, "\")");
+  if (tv) { if (cls_arm) class_value_responds(c, &cvl, tv, b); buf_puts(b, "; })"); }
+  if (cls_arm) cplan_presence_list_free(&cvl);
+  return 1;
+}
+
+/* A root class's method (a `class Object` reopening) answers for every other
+   value, by the first of Object, Kernel and BasicObject that defines it: a
+   private one only to a true include_all. A class with its own term above
+   answers by it. */
+static void emit_respond_to_poly_root_term(Compiler *c, int id, const char *qm, int argc,
+                                           NodeKind iak, int ia_once, int tv,
+                                           const int *own, int nown, int own_full,
+                                           int *first, Buf *b) {
+  int vis = root_method_vis(c, id, qm);
+  buf_printf(b, "%s(", *first ? "" : " || ");
+  if (vis < 0) buf_puts(b, "0");
+  else if (vis == SP_VIS_PUBLIC) buf_puts(b, "1");
+  else if (ia_once) buf_printf(b, "_ia%d", tv);
+  else buf_puts(b, argc >= 2 && iak == NK_TrueNode ? "1" : "0");
+  /* (a guard class's method is its values': asked of the value's class name, as every reader asks the mark) */
+  if (vis >= 0) {
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0 && cplan_has_method(c, -1, oc, qm, CT_OWN) && !root_guard_admits(c, oc, qm, "Object")) {
+      static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
+      buf_printf(b, " && sp_str_in_list(sp_poly_class_name(_t%d), (const char *const[]){", tv);
+      for (int g = 0; G[g]; g++) if (root_guard_admits(c, oc, qm, G[g])) buf_printf(b, "\"%s\", ", G[g]);
+      buf_puts(b, "NULL})");
+    }
+  }
+  for (int i = 0; i < nown && !own_full; i++) buf_printf(b, " && _k%d != %d", tv, own[i]);
+  buf_puts(b, ")");
+  *first = 0;
+}
+
+/* poly receiver + a user protocol method (some user class defines qm):
+   the analyze probe answers "SOME union member responds", which
+   mis-decides per value -- a String member of String|UserClass would
+   report true for the user's method and take the wrong branch. Emit a
+   runtime check against the exact user classes that define qm; a
+   builtin value (which cannot define a user protocol method) answers
+   false. This mirrors the poly is_a? runtime cls_id check. */
+static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind rt, const char *qm,
+                                         int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b); buf_puts(b, "; ");
+  /* The value's class as the poly dispatch keys it: a boxed builtin a
+     reopening extended -- a Time is an OBJ box naming SP_BUILTIN_TIME,
+     a String the string tag -- maps to the reopening's entry, where
+     the plain cls_id never did (activesupport's Object#acts_like?
+     asking a Time for acts_like_time? read false). A root class's
+     method (a `class Object` reopening) is every value's. */
+  buf_printf(b, "sp_int _k%d = ", tv);
+  emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, qm), b);
+  buf_puts(b, "; ");
+  /* an include_all only the run time knows: read once */
+  NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
+  int ia_once = argc >= 2 && iak != NK_TrueNode && iak != NK_FalseNode;
+  if (ia_once) { buf_printf(b, "int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+  /* a nil the value holds answers by the program's NilClass (Object,
+     Kernel) where it defines, undefines or hides the name: the
+     builtin surface below does not know a private or undefined one */
+  {
+    int nil_prog = 0, nil_ans = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
+    if (nil_prog && (nil_ans != 2 || ia_once)) {
+      buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
+      emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
+      buf_puts(b, ") : ");
+    }
+  }
+  /* (the classes whose versions' cells answer, the plan's list: cplan_presence_list) */
+  CplanPresList pl;
+  int listed = cplan_presence_list(c, id, rt, &pl) && pl.form == PRL_BOXED;
+  if (listed) {
+    char key[24];
+    snprintf(key, sizeof key, "_k%d == ", tv);
+    /* (Object's arm answers every value whose class has no method of the name ahead of Object's) */
+    int oc = comp_core_class(c, CORE_OBJECT);
+    for (int i = 0; i < pl.n; i++) {
+      if (pl.arm[i].cls == oc && oc >= 0 && !builtin_name_below_object(qm)) {
+        buf_puts(b, "(1");
+        for (int k = 0; k < c->nclasses; k++)
+          if (k != oc && cplan_class_answers_ahead_of_object(c, id, k, qm)) buf_printf(b, " && _k%d != %d", tv, k);
+        buf_puts(b, ") ? ");
+      }
+      else buf_printf(b, "%s%d ? ", key, pl.arm[i].cls);
+      emit_presence_answer(c, &pl.arm[i], b);
+      buf_puts(b, " : ");
+    }
+  }
+  buf_puts(b, "(");
+  int first = 1, root_seen = 0, own[256], nown = 0, own_full = 0, hide[64], nhide = 0, uni_hid = 0, root_hid = 0;
+  for (int u = 0; !uni_hid && respond_universal[u]; u++) uni_hid = sp_streq(qm, respond_universal[u]);
+  int xn;
+  CplanExcArm *xr = cplan_exc_arms(c, -1, qm, EXC_CALL, -1, &xn);
+  for (int k = 0; k < c->nclasses; k++) {
+    int arm = 0;
+    for (int i = 0; listed && i < pl.n; i++) arm |= pl.arm[i].cls == k;
+    if (arm) continue;
+    /* (an undef hides a root class's method from the class's values) */
+    CplanPresence pr;
+    PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
+    /* (not where the record proves the class's method live at the call: the undef has not run yet) */
+    if (pr.undef && pk != PR_PRESENT) {
+      if (nown < (int)(sizeof own / sizeof own[0])) own[nown++] = k; else own_full = 1;
+      if (uni_hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
+      continue;
+    }
+    /* a universal name the class makes private or protected with no def: its values answer by the
+       include_all alone, as a method of its own would */
+    int kroot = c->classes[k].name && is_object_root(c->classes[k].name);
+    int hid = (uni_hid || (c->classes[k].instantiated && class_builtin_ancestor_public(c, k, qm))) &&
+              (c->classes[k].instantiated || kroot) && !pr.table && !pr.implied && pr.vis != SP_VIS_PUBLIC;
+    if (hid && kroot) root_hid = 1;
+    else if (hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
+    int nk = comp_native_binding_class(c, k, qm);
+    int native = nk >= 0 && comp_native_method_find(c, nk, qm, 0, 0) >= 0;
+    /* (the names the class carries without a method entry answer as they do on the typed receiver) */
+    int has = (pk != PR_ABSENT && pr.table) || native || pr.implied || hid;
+    /* a private or protected method, the program's own as much as a
+       native one, answers only to a true include_all */
+    int nonpublic = has && pr.vis != SP_VIS_PUBLIC;
+    /* (...and one of Object's public names the class defines itself, `def to_s` with a `private :to_s`: the
+       builtin surface below does not answer it for the class's values) */
+    if (nonpublic && uni_hid && !hid && pk == PR_PRESENT && pr.table && !c->classes[k].is_singleton_of &&
+        (c->classes[k].instantiated || c->classes[k].is_builtin_const) && nhide < (int)(sizeof hide / sizeof hide[0])) {
+      /* (only where the record has the class's word in force at the call: a later `private :to_s`
+         leaves the value's public method answering) */
+      int framed = elab_plan_enter(c, id);
+      LoadPoint lp = elab_point_of(c, id);
+      int vat = elab_method_vis_at(c, k, qm, 0, lp);
+      if (framed) elab_plan_leave(c);
+      if (vat > SP_VIS_PUBLIC) hide[nhide++] = k;
+    }
+    /* an exception class with no method of its own for the name
+       answers through a builtin reopening its runtime class is under */
+    if (!has && (!xn || (!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)))) continue;
+    const char *kn = c->classes[k].name;
+    int root = kn && is_object_root(kn);
+    if (root) { root_seen = 1; continue; }
+    /* a reopened builtin module or class a builtin value has among
+       its ancestors (`module Comparable` of a String): no value is
+       keyed by it, so the value's builtin class answers */
+    const char *holders[9];
+    if (has && builtin_ancestor_holders(c, k, qm, holders)) {
+      /* asked where the load record places the call, the def must
+         have run by then */
+      if (!cplan_builtin_ancestor_def_ran(c, id, k, qm)) continue;
+      if (!holders[0]) continue;
+      buf_printf(b, "%s(sp_str_in_list(sp_poly_class_name(_t%d), (const char *const[]){", first ? "" : " || ", tv);
+      for (int h = 0; holders[h]; h++) buf_printf(b, "\"%s\", ", holders[h]);
+      buf_puts(b, "NULL})");
+      if (nonpublic) {
+        if (ia_once) buf_printf(b, " && _ia%d", tv);
+        else buf_puts(b, argc >= 2 && iak == NK_TrueNode ? " && 1" : " && 0");
+      }
+      buf_puts(b, ")");
+      first = 0;
+      continue;
+    }
+    if (has) { if (nown < (int)(sizeof own / sizeof own[0])) own[nown++] = k; else own_full = 1; }
+    if (!has) {
+      buf_printf(b, "%s(_k%d == %d && (", first ? "" : " || ", tv, k);
+      for (int q = 0; q < xn; q++)
+        buf_printf(b, "%ssp_exc_cls_matches(((sp_Exception *)_t%d.v.p)->cls_name, \"%s\")",
+                   q ? " || " : "", tv, c->classes[xr[q].cls].name);
+      buf_puts(b, "))");
+    }
+    else if (nonpublic) {
+      buf_printf(b, "%s(_k%d == %d && (", first ? "" : " || ", tv, k);
+      if (ia_once) buf_printf(b, "_ia%d", tv);
+      else buf_puts(b, argc >= 2 && iak == NK_TrueNode ? "1" : "0");
+      buf_puts(b, "))");
+    }
+    else {
+      /* a singleton class's own method answers once its def has run:
+         the box keeps the static id, the object carries the parent's
+         until then (and in a #dup) */
+      MethodLookup dl = { .def_class = -1 };
+      int dk = cplan_method_target(c, -1, k, qm, CT_METHODS, &dl) >= 0 ? dl.def_class : -1;
+      if (dk >= 0 && c->classes[dk].is_singleton_of && !c->classes[dk].is_value_type)
+        buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d}))",
+                   first ? "" : " || ", tv, k, tv, dk);
+      else buf_printf(b, "%s_k%d == %d", first ? "" : " || ", tv, k);
+    }
+    first = 0;
+  }
+  free(xr);
+  /* (a top-level def is Object's method too, public where a word makes it so: root_method_vis) */
+  if (cplan_has_method(c, -1, -1, qm, CT_TOP)) root_seen = 1;
+  if (root_seen)
+    emit_respond_to_poly_root_term(c, id, qm, argc, iak, ia_once, tv, own, nown, own_full, &first, b);
+  if (first) buf_puts(b, "0");
+  /* a builtin member of the union cannot carry a user method, but it
+     does have its own surface: Array really responds to :each. Ask
+     the runtime rather than answering a flat false here (#3072). */
+  buf_puts(b, ") || ");
+  emit_literal_builtin_responds(c, id, tv, TY_POLY, qm, argc >= 2 && iak == NK_TrueNode,
+                                ia_once, hide, nhide, root_hid, b);
+  CplanPresList cvl;
+  int cv = -1;
+  if (class_value_arms(c, id, qm, &cvl, &cv)) { class_value_responds(c, &cvl, tv, b); cplan_presence_list_free(&cvl); }
+  buf_puts(b, "; })");
+  cplan_presence_list_free(&pl);
+}
+
+/* a class value the probe answers for: nil (the slot's own nil) responds
+   to nothing, so the answer is the value's non-nilness */
+static int emit_respond_to_class_probe(Compiler *c, int id, int recv, const char *qm, Buf *b) {
+  int pyes = 0;
+  if (!rt_probe_answer(c, id, &pyes) || !pyes) return 0;
+  /* (a builtin class that undefines the name on its own side, as
+     Integer does new, answers false: its id is told apart here) */
+  int tk = ++g_tmp;
+  buf_printf(b, "({ sp_Class _cl%d = ", tk); emit_expr(c, recv, b);
+  buf_printf(b, "; !sp_class_nil_p(_cl%d)", tk);
+  const BuiltinClass *br;
+  for (int i = 0; (br = builtin_class_at(i)); i++)
+    if (br->id && (br->flags & BC_CLASS) && builtin_singleton(br->name, qm, BSG_CHAIN).undefines)
+      buf_printf(b, " && _cl%d.cls_id != %d", tk, br->id);
+  /* (a program's reopening of one, unless it defines the name) */
+  for (int k = 0; k < c->nclasses; k++)
+    if (cplan_builtin_class_lacks_cmethod(c, k, qm)) buf_printf(b, " && _cl%d.cls_id != %d", tk, k);
+  buf_puts(b, "; })");
+  return 1;
+}
+
+static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  if (argc < 1 || cplan_respond_to_user_defined(c, id, recv)) return 0;
+  const char *qm = vis_arg_name(nt, argv[0]);
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  if (!qm) {
+    /* (a class or module value too -- a literal's, or a class-typed slot's:
+       the key guard keeps it out of the classes' arms, and sp_class_value_responds
+       answers its own methods and the Class/Module surface) */
+    if (recv >= 0 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+        cplan_respond_to_runtime_reaches(c, id, rt)) {
+      emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
+      return 1;
+    }
+    return 0;
+  }
+  /* main's singleton method, `def self.m` at the top level, made for sure
+     by this point: main answers it (a public method) */
+  if (argc <= 2 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && cplan_runs_on_main(c, id)) {
+    const LrDef *md = NULL;
+    if (elab_main_singleton_at(c, qm, elab_point_of(c, id), &md) == ELAB_YES && md) {
+      buf_puts(b, boxed ? "sp_box_bool(((void)(" : "(((void)(");
+      if (argc >= 2) emit_expr_for_effect(c, argv[1], b); else buf_puts(b, "0");
+      buf_puts(b, "), 1))");
+      return 1;
+    }
+  }
+  if (recv >= 0 && argc <= 2 && cplan_respond_to_guard_reaches(c, rt, qm)) {
+    emit_respond_to_runtime_name(c, id, b, recv, argc, argv, qm);
+    return 1;
+  }
+  /* main's def whose visibility only the run tells (a word under a condition, in a loop): every value
+     answers by its cell, and a private one to a true include_all */
+  const LocalVar *tg = recv >= 0 && argc <= 2 && !ty_is_object(rt) && !any_class_responds(c, qm)
+                     ? cplan_top_def_cell(c, id, qm) : NULL;
+  if (tg) {
+    if (boxed) buf_puts(b, "sp_box_bool(");
+    buf_puts(b, "((void)(");
+    emit_expr_for_effect(c, recv, b);
+    buf_puts(b, "), ");
+    /* (the include_all argument runs once, after the receiver, whether or
+       not the cell is public: the cell is read after it) */
+    int ia = argc >= 2 ? ++g_tmp : 0;
+    if (ia) { buf_printf(b, "({ int _ia%d = (", ia); emit_cond(c, argv[1], b); buf_puts(b, "); "); }
+    buf_printf(b, repr_slot_kind(c, tg) == RK_BOXED ? "sp_poly_eq(gv_%s, sp_box_int(%dLL))" : "(gv_%s == %dLL)", tg->name, SP_VIS_PUBLIC);
+    if (ia) buf_printf(b, " || _ia%d; })", ia);
+    buf_puts(b, ")");
+    if (boxed) buf_puts(b, ")");
+    return 1;
+  }
+  if (recv >= 0 && rt == TY_EXCEPTION && (argc == 1 || argc == 2) &&
+      emit_exc_respond_to(c, id, recv, qm, argc == 2 ? argv[1] : -1, b)) return 1;
+  if (recv >= 0 && rt == TY_BOOL && emit_respond_to_bool_recv(c, id, recv, qm, argc, argv, boxed, b)) return 1;
+  if (emit_respond_to_object_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
+  if (emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
+
+  CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
+  if (emit_respond_to_static_ans(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
+  if (emit_respond_to_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
+  if (emit_respond_to_flag_split(c, id, recv, rt, qm, argc, argv, b)) return 1;
+  /* a user object's include_all known only at run time, or one of
+     Object's private methods (exit, puts) to a literal one where some
+     class could answer otherwise: the run-time answer, which reads the
+     flag and has Object's private methods for every value but a
+     BasicObject one or one whose class undefines the name. A name an
+     Object reopening defines or undefines is left to the arms below. */
+  if (recv >= 0 && rt != TY_CLASS && argc >= 2 && !root_reopen_defines(c, id, qm) &&
+      (nt_kind(nt, argv[1]) == NK_TrueNode ? object_private_method_name(qm)
+                                           : ty_is_object(rt) && nt_kind(nt, argv[1]) != NK_FalseNode &&
+                                             nt_kind(nt, argv[1]) != NK_NilNode) &&
+      cplan_respond_to_runtime_reaches(c, id, rt)) {
+    emit_respond_to_runtime_name(c, id, b, recv, argc, argv, qm);
+    return 1;
+  }
+  /* a subclass instance the receiver may hold answers by its own class */
+  if (rto.by_cls >= 0) {
+    if (boxed) buf_puts(b, "sp_box_bool(");
+    emit_respond_to_by_cls(c, id, recv, rto.by_cls, rto.nil_obj, qm, argc, argv, b);
+    if (boxed) buf_puts(b, ")");
+    return 1;
+  }
+  /* an exception whose class may be one that defines the name */
+  if (rto.exc) {
+    if (boxed) buf_puts(b, "sp_box_bool(");
+    emit_respond_to_exc_cls(c, recv, qm, argc, argv, b);
+    if (boxed) buf_puts(b, ")");
+    return 1;
+  }
+  /* the runtime answers: a Range value's builtin surface (the probe has
+     no reading for it, #3619), an IO (the handle knows its kind), and a
+     poly receiver. An Enumerator's next, peek, next_values, peek_values
+     and feed (cplan_respond_to_static): a chain or a product has none of
+     them (only those names: any other the answer above leaves open is the
+     run time's; an include_all that acts runs once, after the receiver). */
+  if (recv >= 0 && rt == TY_ENUMERATOR && cplan_is_enum_cursor_name(qm)) {
+    int tv = ++g_tmp;
+    buf_printf(b, boxed ? "sp_box_bool(({ sp_Enumerator *_t%d = " : "({ sp_Enumerator *_t%d = ", tv);
+    emit_expr(c, recv, b);
+    if (argc >= 2 && !order_operand_inert(c, id, argv[1], 0)) {
+      buf_puts(b, "; "); emit_gc_root_tmp(c, TY_ENUMERATOR, tv, b); buf_puts(b, " (void)(");
+      emit_expr_for_effect(c, argv[1], b); buf_puts(b, ")");
+    }
+    buf_printf(b, "; sp_enum_has_external_cursor(_t%d); })", tv);
+    if (boxed) buf_puts(b, ")");
+    return 1;
+  }
+  if (recv >= 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_IO)) {
+    int tv = ++g_tmp;
+    NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_FalseNode;
+    int ia_once = rt == TY_IO && argc >= 2 &&
+                  iak != NK_TrueNode && iak != NK_FalseNode && iak != NK_NilNode;
+    int ia_effect = !ia_once && argc >= 2 && !order_operand_inert(c, id, argv[1], 0);
+    if (boxed) buf_puts(b, "sp_box_bool(");
+    buf_printf(b, "({ sp_RbVal _t%d = ", tv);
+    emit_boxed(c, recv, b);
+    buf_puts(b, "; ");
+    if (ia_once || ia_effect) {
+      emit_gc_root_tmp(c, TY_POLY, tv, b);
+      if (ia_once) { buf_printf(b, " int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+      else { buf_puts(b, " (void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "); "); }
+    }
+    emit_literal_builtin_responds(c, id, tv, rt, qm, iak == NK_TrueNode,
+                                  ia_once, NULL, 0, 0, b);
+    buf_puts(b, "; })");
+    if (boxed) buf_puts(b, ")");
+    return 1;
+  }
+  if (recv >= 0) {
+    /* a public top-level def is Object's public method: every value a boxed receiver may hold
+       answers it (no class of the program has one of the name) */
+    if (ty_is_untyped(rt) && !any_class_responds(c, qm) &&
+        cplan_top_def_vis(c, id, qm) == SP_VIS_PUBLIC) {
+      buf_puts(b, boxed ? "sp_box_bool(((void)(" : "(((void)(");
+      emit_expr_for_effect(c, recv, b);
+      /* (the include_all argument runs, after the receiver, though the answer is true either way) */
+      if (argc >= 2) { buf_puts(b, "), ("); emit_expr_for_effect(c, argv[1], b); }
+      buf_puts(b, "), 1))");
+      return 1;
+    }
+    if (emit_respond_to_poly_builtin(c, id, recv, rt, qm, argc, argv, b)) return 1;
+    if (ty_is_untyped(rt) && any_class_responds(c, qm)) {
+      emit_respond_to_poly_classes(c, id, recv, rt, qm, argc, argv, b);
+      return 1;
+    }
+  }
+  /* a class value: its probe is typed when any class has the method (a
+     class method of one, `def self.m`), so only the run time tells which
+     class the value holds and whether that one has it. Asked by the
+     value's class, as a name read at run time is. */
+  if (recv >= 0 && rt == TY_CLASS && cplan_respond_to_runtime_reaches(c, id, rt)) {
+    emit_respond_to_runtime_name(c, id, b, recv, argc, argv, NULL);
+    return 1;
+  }
+  if (recv >= 0 && rt == TY_CLASS && emit_respond_to_class_probe(c, id, recv, qm, b)) return 1;
   return 0;
 }
 

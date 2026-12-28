@@ -12799,7 +12799,8 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
              include's does, and the stand-in of the guard's other arm is never reached) */
           if (src->mixin_guarded && !mod_own) { own = uown; oc = ci; un = usr; viasuper = 1; }
         }
-        else if (src->mixin_guarded && !elab_history_absent(c, ci, 0, usr) && !mixin_reached_behind_own(c, ci, 0, uown, ms)) {
+        else if (src->mixin_guarded && !elab_history_absent(c, ci, 0, usr) && !elab_reads_super_method(c) &&
+                 !mixin_reached_behind_own(c, ci, 0, uown, ms)) {
           if (!module_aliases_name(&c->classes[mod_id], usr)) continue;
           /* (one such copy alone: of two, which the alias names only the run tells) */
           int ng = 0;
@@ -12962,7 +12963,9 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
          module makes of it reaches it too: then it is copied under a
          shadow name only, which the alias names (register_include_attrs).
          Otherwise the module method is simply shadowed -- nothing to emit. */
-      int behind_own = elab_history_absent(c, ci, 0, un) || mixin_reached_behind_own(c, ci, 0, own, ms);
+      /* (the super_method of a Method of own reaches a guarded include's copy too; it finds a sure include's method in
+         the module itself) */
+      int behind_own = elab_history_absent(c, ci, 0, un) || (guarded && elab_reads_super_method(c)) || mixin_reached_behind_own(c, ci, 0, own, ms);
       /* A reflective lookup can reach the same hidden copy as a
          written super. Only this copy shares the module's identity. */
       if (!behind_own && !src->shadow && elab_super_include(c, ci, mod_id, un))

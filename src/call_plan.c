@@ -18669,6 +18669,13 @@ static int boxed_named_parents(Compiler *c, int e, int *out) {
    of, or to none with no builtin's behind it; -1 for a builtin's method,
    whose Method no capture made; 0 otherwise (a version layer) */
 static int pos_gone_only(Compiler *c, int t);
+/* Is e the entry over the guarded copies behind a def, which a super or a super_method of the def reaches
+   (VerEntry.from)? */
+static int super_guard_scope(const Compiler *c, int e) {
+  for (int i = 0; e >= 0 && i < c->nver_entries; i++)
+    if (c->ver_entries[i].scope == e && c->ver_entries[i].guard == VER_ENTRY_GUARD && c->ver_entries[i].from) return 1;
+  return 0;
+}
 int cplan_boxed_super_step(Compiler *c, int mi, int *st) {
   const Scope *m = &c->scopes[mi];
   int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], ao = 0;
@@ -18677,6 +18684,9 @@ int cplan_boxed_super_step(Compiler *c, int mi, int *st) {
     /* (a hidden copy its module's undef or removal may take away: one step holds one parent, the copy) */
     int t = ao ? -1 : cplan_super_target(c, -1, m, NULL);
     if (t >= 0 && c->scopes[t].entry == ENTRY_NONE && pos_gone_only(c, t) && scope_is_emitted(c, t)) return *st = t, 1;
+    /* (the copies of an include that may not have run: the lookup picks one by the guard's cells) */
+    int ge = ao || m->mixin_guarded ? -1 : cplan_super_method_target(c, mi);
+    if (super_guard_scope(c, ge)) return *st = ge, 1;
     /* A subclass may see a different installation on each lookup. */
     *st = !ao && c->has_capture_definitions ? cplan_super_method_target(c, mi) : -1;
     return cplan_versioned_capture(c, *st);
@@ -18738,7 +18748,7 @@ static int boxed_table_entry(Compiler *c, int mi) {
 }
 static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int unbound) {
   int named = c->scopes[mi].entry == ENTRY_NAMED;
-  if (named || (c->scopes[mi].entry && (cplan_versioned_capture(c, mi) || boxed_table_entry(c, mi)))) {
+  if (named || (c->scopes[mi].entry && (cplan_versioned_capture(c, mi) || boxed_table_entry(c, mi) || super_guard_scope(c, mi)))) {
     int to[2 * (VER_MAX_ARMS + 1)];
     int n = named ? boxed_named_parents(c, mi, to) : cplan_method_held(c, mi, capture, to);
     for (int i = 0; i < n; i++) {
@@ -37001,6 +37011,19 @@ void ver_entries_build(Compiler *c) {
         if (!ver_need_has(c, &o, w)) ver_need_add(&o, w);
       }
     }
+  /* (and the super_method of a def that calls no super: the entry over the guarded copies behind it, whose arms the
+     Method's are: cplan_super_method_target) */
+  for (int i = 1; elab_reads_super_method(c) && i < c->nscopes; i++) {
+    Scope *s = &c->scopes[i];
+    if (s->class_id < 0 || !s->name || s->is_cmethod || s->is_include_copy || s->is_prepend_copy || s->super_behind || s->entry ||
+        s->is_proc_form || comp_class_is_module(c, &c->classes[s->class_id]) || scope_calls_super(c, i)) continue;
+    int t = cplan_super_target(c, -1, s, NULL);
+    if (t < 0 || !c->scopes[t].mixin_guarded) continue;
+    const Scope *m = &c->scopes[t];
+    int gt[VER_MAX_ARMS + 1], gn = guard_chain(c, t, gt, NULL, NULL);
+    VerNeed w = { VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, guard_arity(c, -1, gt, gn), comp_scope_user_name(m), t + 1, VF_NONE };
+    if (!ver_need_has(c, &o, w)) ver_need_add(&o, w);
+  }
   comp_ver_asking(c, 0);
   int hooks = -1;   /* (guard_else_bare) */
   for (int i = 0; i < o.n; i++) {
@@ -38015,6 +38038,9 @@ void ver_cells_settle(Compiler *c) {
      them) */
   unsigned char *capt = any ? sp_xcalloc((size_t)c->nscopes + 1, 1) : NULL;
   int capt_all = any && ver_maker_entries(c, capt);
+  /* (and those a super_method copies the tests of) */
+  for (int i = 0; any && elab_reads_super_method(c) && i < c->nver_entries; i++)
+    if (c->ver_entries[i].scope >= 0 && c->ver_entries[i].guard == VER_ENTRY_GUARD && c->ver_entries[i].from) capt[c->ver_entries[i].scope] = 1;
   for (int id = 0; any && id < nt->count; id++) {
     const char *nm = nt_str(nt, id, "name");
     NodeKind k = nt_kind(nt, id);

@@ -66525,6 +66525,17 @@ static const int *mm_cur_parent;
 static int mm_saw_soft, mm_saw_hard;
 /* (the call mm_class_call_missing asks for: one that reads an extend marked below as not run is guarded, mm_cond_guard) */
 static int mm_cur_call = -1;
+/* (pairs of a node and a module m: an extend that mixes m in, which a mark `$__spinel_mmc<m> = true` comes ahead of,
+   and a call that read those extends as not run, which raises where that mark is set; done once placed) */
+typedef struct { int node, m, done; } MmGuard;
+static MmGuard *mm_gext, *mm_gcall;
+static int mm_ngext, mm_ngcall, mm_capgext, mm_capgcall;
+static void mm_guard_add(MmGuard **v, int *n, int *cap, int node, int m) {
+  for (int i = 0; i < *n; i++) if ((*v)[i].node == node && (*v)[i].m == m) return;
+  if (*n == *cap) { *cap = *cap ? *cap * 2 : 16; *v = sp_xrealloc(*v, sizeof **v * (size_t)*cap); }
+  (*v)[(*n)++] = (MmGuard){ node, m, 0 };
+}
+static void mm_guard_name(char *g, size_t sz, int m) { snprintf(g, sz, "$__spinel_mmc%d", m); }
 /* (a rescue around the extend could catch the raise and run on as if the extend had not been made: one in its class
    body, or one around the class body, `begin; class Object; extend Q if c; end; rescue NotImplementedError; end`. An
    extend in a file another file requires may have such a rescue around the require, so only the main file's count) */
@@ -66582,8 +66593,17 @@ static int mm_extend_at(Compiler *c, int u, int m, LoadPoint p, LoadPoint from) 
   int r = mm_extend_at_1(c, u, m, p, from);
   /* (the call reads the marked extend as one not run: it raises where the extend has begun, mm_cond_guard) */
   if (co == 2) {
-    if (r && mm_cur_call >= 0 && !nt_int(c->nt, mm_cur_call, "mm_cond_guarded", 0))
-      nt_node_set_int((NodeTable *)c->nt, mm_cur_call, "mm_cond_guard", 1);
+    if (r && mm_cur_call >= 0) {
+      int nmx = 0;
+      const LrMixin *mx = elab_class_mixins(c, u, &nmx);
+      for (int i = 0; i < nmx; i++) {
+        if (mx[i].kind != LR_EXTEND || mx[i].node < 0) continue;
+        int mod = elab_mixin_module(c, &mx[i]);
+        if (mod >= 0 && mod < c->nclasses && comp_mixes_in(c, mod, m, 1))
+          mm_guard_add(&mm_gext, &mm_ngext, &mm_capgext, mx[i].node, m);
+      }
+      mm_guard_add(&mm_gcall, &mm_ngcall, &mm_capgcall, mm_cur_call, m);
+    }
     return 0;
   }
   if (r == 2) { if (co == 1) mm_saw_soft = 1; else mm_saw_hard = 1; }
@@ -66616,6 +66636,22 @@ static int mm_core_mixes_in(Compiler *c, int m) {
   for (int i = 0; i < 5; i++) {
     int u = comp_core_class(c, mm_cores[i]);
     if (u >= 0 && u < c->nclasses && u != m && comp_mixes_in(c, u, m, 1)) return 1;
+  }
+  return 0;
+}
+/* (a mixin into a builtin on every class object's path, under a condition too, of a module that may mix m in: where it
+   ran, a later extend of m changes no lookup) */
+static int mm_core_may_mix_in(Compiler *c, int m) {
+  if (mm_core_mixes_in(c, m)) return 1;
+  for (int i = 0; i < 5; i++) {
+    int u = comp_core_class(c, mm_cores[i]), nmx = 0;
+    if (u < 0 || u >= c->nclasses) continue;
+    const LrMixin *mx = elab_class_mixins(c, u, &nmx);
+    for (int j = 0; j < nmx; j++) {
+      if (mx[j].kind == LR_EXTEND || elab_mix_on_singleton(mx[j].kind)) continue;
+      int mod = elab_mixin_module(c, &mx[j]);
+      if (mod < 0 || mod >= c->nclasses || comp_mixes_in(c, mod, m, 1)) return 1;
+    }
   }
   return 0;
 }
@@ -66845,7 +66881,7 @@ static int mm_switch_hook_may_be(const NodeTable *nt) {
    where a mark after it tells the call at run time which side it runs on (mm_switch_rewrite); -1 where the call has
    no such change. Object, Kernel, BasicObject, Module and Class keep the name as they hold it at that point. */
 static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint from, int module_recv) {
-  if (from.region < 0 || mm_core_mixes_in(c, m) || mm_hook_may_go(c->nt) || !mm_hooks_ready(c, k, from)) return -1;
+  if (from.region < 0 || mm_core_may_mix_in(c, m) || mm_hook_may_go(c->nt) || !mm_hooks_ready(c, k, from)) return -1;
   /* (a hook the program defines may run inside the change's statement, between the def and its word, `private def`,
      or before the extend is done: the mark after the statement would be late for a call it makes) */
   if (mm_switch_hook_may_be(c->nt)) return -1;
@@ -67170,11 +67206,10 @@ static int *mm_class_hook_classes(Compiler *c, int *n) {
   return out;
 }
 /* A call that reads an extend under a condition as one not run, rewritten: it raises NotImplementedError where the
-   extend has begun (`$__spinel_mmcond`, set ahead of each such extend) */
-static int mm_cond_guard_rewrite(Compiler *c, NodeTable *nt, int id, const int *parent) {
-  int mark = nt->count, p = parent[id];
-  comp_gvar_intern(c, "__spinel_mmcond");
-  nt_node_set_int(nt, id, "mm_cond_guarded", 1);
+   extend has begun (`$__spinel_mmc<m>`, set ahead of each extend that mixes m in) */
+static int mm_cond_guard_rewrite(Compiler *c, NodeTable *nt, int id, int cur, int p, const char *g) {
+  int mark = nt->count;
+  comp_gvar_intern(c, g + 1);
   char msg[320];
   snprintf(msg, sizeof msg, "spinel: a class-side call of `%s` after an extend under a condition, with a class-side "
            "method_missing that the call may reach, is not supported", nt_str(nt, id, "name"));
@@ -67186,14 +67221,14 @@ static int mm_cond_guard_rewrite(Compiler *c, NodeTable *nt, int id, const int *
   int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode"), t = nt_new_node(nt, "TrueNode");
   nt_node_set_arr(nt, qa, "arguments", &t, 1);
   nt_node_set_str(nt, q, "name", "equal?");
-  nt_node_set_ref(nt, q, "receiver", ast_gvar_read(nt, "$__spinel_mmcond"));
+  nt_node_set_ref(nt, q, "receiver", ast_gvar_read(nt, g));
   nt_node_set_ref(nt, q, "arguments", qa);
   nt_mark_builtin_call(nt, q);
-  int ifn = mm_if_call(nt, id, q, rz, id, NULL);
-  nt_replace_child(nt, p, id, ifn);
+  int ifn = mm_if_call(nt, id, q, rz, cur, NULL);
+  nt_replace_child(nt, p, cur, ifn);
   comp_grow_node_arrays(c);
   comp_stamp_scope_from(c, mark, id);
-  return 1;
+  return ifn;
 }
 /* ...rewritten: `$__spinel_mmswN ? K.method_missing(:blorp) : K.blorp`, where `$__spinel_mmswN = true` follows the
    statement of the change (mm_late_switch) */
@@ -67572,20 +67607,9 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, x) {
     int mod = nt_int(nt, x, "mm_ext_raise", 0) - 1;
     if (mod < 0 || !nt_name_is(nt, x, SYM_EXTEND)) continue;
-    /* (an extend that is a statement of its branch: the mark ahead of it, `$__spinel_mmcond = true; extend Q`, tells
-       each call that read it as not run that it may have run, and that call raises there, mm_cond_guard_rewrite) */
-    int xl = parent ? parent[x] : -1;
-    if (xl >= 0 && nt_kind(nt, xl) == NK_StatementsNode) {
-      comp_gvar_intern(c, "__spinel_mmcond");
-      int bn = 0, m2 = 0;
-      const int *b = nt_arr(nt, xl, "body", &bn);
-      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
-      for (int q = 0; q < bn; q++) {
-        if (b[q] == x) nb[m2++] = ast_gvar_write(nt, "$__spinel_mmcond", nt_new_node(nt, "TrueNode"));
-        nb[m2++] = b[q];
-      }
-      nt_node_set_arr(nt, xl, "body", nb, m2);
-      free(nb);
+    /* (an extend that is a statement of its branch: a mark ahead of it, `$__spinel_mmc<m> = true; extend Q`, tells each
+       call that read it as not run that it may have run, and that call raises there, mm_cond_guard_rewrite) */
+    if (parent && parent[x] >= 0 && nt_kind(nt, parent[x]) == NK_StatementsNode) {
       nt_node_set_int(nt, x, "mm_ext_raise", 0);
       nt_node_set_int(nt, x, "mm_ext_done", 1);
       changed = 1;
@@ -67619,15 +67643,51 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     changed = 1;
   }
   free(wparent);
-  /* (a call that read a marked extend as not run: `$__spinel_mmcond.equal?(true) ? raise(NotImplementedError, ...) :
+  /* (a call that read a marked extend as not run: `$__spinel_mmc<m>.equal?(true) ? raise(NotImplementedError, ...) :
      K.blorp`, on the tree as the rewrites above left it) */
   int *gparent = NULL;
-  NT_FOREACH_KIND(nt, NK_CallNode, x) {
-    if (!nt_int(nt, x, "mm_cond_guard", 0)) continue;
-    nt_node_set_int(nt, x, "mm_cond_guard", 0);
-    if (nt_int(nt, x, "mm_cond_guarded", 0)) continue;
+  for (int i = 0; i < mm_ngext; i++) {
+    MmGuard *ge = &mm_gext[i];
+    if (ge->done || ge->node < 0 || ge->node >= nt->count) continue;
+    ge->done = 1;
+    int x = ge->node;
+    /* (an extend lowered to a raise needs no mark) */
+    if (nt_kind(nt, x) != NK_CallNode || !nt_name_is(nt, x, SYM_EXTEND)) continue;
     if (!gparent && !(gparent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    if (gparent[x] >= 0) changed |= mm_cond_guard_rewrite(c, nt, x, gparent);
+    int xl = gparent[x];
+    if (xl < 0 || nt_kind(nt, xl) != NK_StatementsNode) continue;
+    char g[48];
+    mm_guard_name(g, sizeof g, ge->m);
+    comp_gvar_intern(c, g + 1);
+    int bn = 0, m2 = 0;
+    const int *b = nt_arr(nt, xl, "body", &bn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+    for (int q = 0; q < bn; q++) {
+      if (b[q] == x) nb[m2++] = ast_gvar_write(nt, g, nt_new_node(nt, "TrueNode"));
+      nb[m2++] = b[q];
+    }
+    nt_node_set_arr(nt, xl, "body", nb, m2);
+    free(nb);
+    changed = 1;
+  }
+  free(gparent);
+  gparent = NULL;
+  for (int i = 0; i < mm_ngcall; i++) {
+    MmGuard *gc = &mm_gcall[i];
+    if (gc->done || gc->node < 0 || gc->node >= nt->count) continue;
+    gc->done = 1;
+    if (!gparent && !(gparent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    /* (a call guarded already for another module: the new guard wraps the outermost one) */
+    int cur = gc->node;
+    while (gparent[cur] >= 0 && nt_int(nt, gparent[cur], "mm_cond_wrap", 0) == gc->node + 1) cur = gparent[cur];
+    if (gparent[cur] < 0) continue;
+    char g[48];
+    mm_guard_name(g, sizeof g, gc->m);
+    int ifn = mm_cond_guard_rewrite(c, nt, gc->node, cur, gparent[cur], g);
+    nt_node_set_int(nt, ifn, "mm_cond_wrap", gc->node + 1);
+    free(gparent);
+    gparent = NULL;
+    changed = 1;
   }
   free(gparent);
   for (int i = 0; i < nvhit; i++) changed |= mm_class_value_split(c, nt, vhit[i], vmiss[i], vnmiss[i]);

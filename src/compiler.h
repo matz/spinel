@@ -1810,6 +1810,8 @@ typedef struct {
   struct LoadRecord *lrec;
   /* per-Compiler RBS seeding and contradiction state (analyze_rbs.c); NULL until used */
   struct RbsState *rbs;
+  /* per-Compiler lookup and analysis caches owned by analyze.c; NULL until used */
+  struct AnMainCaches *an_main;
   /* the program module's memos of prog_file_tops and prog_load_sets_flag
      (analyze_program.c); NULL until first asked at codegen time */
   unsigned char *file_tops_has;

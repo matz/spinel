@@ -18068,11 +18068,13 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
   Buf pre = {0}; CgPre sv = cg_pre_enter(&pre, 0);
   /* (a default runs on the object converted: an instance variable or a call
      of self in it reads that object, not the caller's self, which the
-     bridge has none of; a boxed self, repr_self_boxed, keeps the caller's) */
-  int bind = !vobj && !repr_self_boxed(c, mi) && !comp_class_is_module(c, &c->classes[defc]);
+     bridge has none of) */
+  int boxed = !vobj && repr_self_boxed(c, mi);
+  int bind = boxed || (!vobj && !comp_class_is_module(c, &c->classes[defc]));
   char selfx[192];
-  snprintf(selfx, sizeof selfx, "((sp_%s *)%s.v.p)", c->classes[defc].c_name, v);
-  CgSelfBind sv_self = bind ? cg_self_bind(selfx, "->", defc) : (CgSelfBind){ 0 };
+  if (boxed) snprintf(selfx, sizeof selfx, "%s", v);
+  else snprintf(selfx, sizeof selfx, "((sp_%s *)%s.v.p)", c->classes[defc].c_name, v);
+  CgSelfBind sv_self = bind ? cg_self_bind(selfx, boxed ? g_cg.self.self_deref : "->", defc) : (CgSelfBind){ 0 };
   emit_args_filled(c, mi, -1, ", ", &cx);
   if (bind) cg_self_unbind(sv_self);
   cg_pre_leave(sv);
@@ -18523,13 +18525,14 @@ static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *ou
   int t = ++g_tmp;
   Buf d; memset(&d, 0, sizeof d);
   /* (a default runs on the object converted: a `super` in it is that object's, not the caller's self, which a
-     bridge has none of; a boxed self, repr_self_boxed, keeps the caller's) */
-  int bind = !repr_self_boxed(c, tmi) && m->class_id >= 0 && !comp_class_is_module(c, &c->classes[m->class_id]) &&
-             !comp_ty_value_obj(c, ty_object(m->class_id));
+     bridge has none of) */
+  int boxed = repr_self_boxed(c, tmi);
+  int bind = m->class_id >= 0 && (boxed || (!comp_class_is_module(c, &c->classes[m->class_id]) &&
+                                            !comp_ty_value_obj(c, ty_object(m->class_id))));
   /* (parenthesized: an instance variable's `->` binds tighter than self_arg's cast) */
   char self_paren[256];
   snprintf(self_paren, sizeof self_paren, "(%s)", self_arg);
-  CgSelfBind sv_self = bind ? cg_self_bind(self_paren, "->", m->class_id) : (CgSelfBind){ 0 };
+  CgSelfBind sv_self = bind ? cg_self_bind(self_paren, boxed ? g_cg.self.self_deref : "->", m->class_id) : (CgSelfBind){ 0 };
   /* (a default that reads an earlier parameter reads its temporary: the
      parameter is renamed to it once it is bound, as a direct call's are) */
   int ren_base = g_ren.n;
@@ -20045,8 +20048,8 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   if (load) buf_printf(b, "__builtin_offsetof(sp_%s, cls_id), ", ci->c_name); else buf_puts(b, "0, ");
   if (load && ci->ary_root > 0) buf_printf(b, "(void *(*)(void))sp_%s__alloc, { NULL } };\n", ci->c_name);
   else if (load)
-    buf_printf(b, "NULL, { &sp_%s_pool_head, &sp_%s_pool_count, &sp_%s_pool_pops, sp_%s_pool_recycle, sizeof(sp_%s), %s%s%s } };\n",
-               ci->c_name, ci->c_name, ci->c_name, ci->c_name, ci->c_name,
+    buf_printf(b, "NULL, { &sp_pool_of_%s, sizeof(sp_%s), %s%s%s } };\n",
+               ci->c_name, ci->c_name,
                class_needs_scan(ci) ? "sp_" : "", class_needs_scan(ci) ? ci->c_name : "NULL",
                class_needs_scan(ci) ? "__gc_scan" : "");
   else buf_puts(b, "NULL, { NULL } };\n");

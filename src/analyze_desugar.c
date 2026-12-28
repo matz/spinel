@@ -48719,11 +48719,13 @@ static int bec_prepare_call(Compiler *c, NodeTable *nt, int id, BecSite *s, int 
   const LowerRow *ixr = lower_row_nt(nt, id, LR_INDEX_BLOCK);
   if (ixr && builtin_enum_name_index(ixr->target) >= 0) {
     TyKind irt = infer_type(c, nt_ref(nt, id, "receiver"));
-    if (ty_is_array(irt) || ty_is_obj_array(irt)) {
+    /* (a program's reopened Array with an index of its own answers the call: no rename) */
+    int own_ix = comp_builtin_kind_reopen_mi(c, id, TY_POLY_ARRAY, "index") >= 0;
+    if (!own_ix && (ty_is_array(irt) || ty_is_obj_array(irt))) {
       nt_node_set_str(nt, id, "name", ixr->target);
       s->name = nt_str(nt, id, "name");
       *changed = 1;
-    } else if (irt == TY_POLY) {
+    } else if (!own_ix && irt == TY_POLY) {
       s->bname = ixr->target;
     }
   }
@@ -72086,6 +72088,13 @@ static int mm_rewrite_whole(Compiler *c, MmPass *mp, MmSite *s) {
   /* (a public_send's call is replaced: its vis_enforce would hold the method_missing call to a public one) */
   if (nt_vis_enforce(nt, id) && mp->parent[id] >= 0) {
     int mm = mm_call(c, nt, id, s->r, s->nm, a, s->blk, s->why);
+    /* (an arm of a send by a run-time name stays the arm of its name: without the mark the send was found to have
+       none for it, and was lowered again each round) */
+    if (nt_int(nt, id, "dyn_arm", 0) && nt_str(nt, id, "dyn_name")) {
+      nt_node_set_int(nt, mm, "dyn_arm", 1);
+      nt_node_set_str(nt, mm, "dyn_name", s->nm);
+      if (nt_int(nt, id, "dsend_no_block", 0)) nt_node_set_int(nt, mm, "dsend_no_block", 1);
+    }
     an_replace_child(c, mp->parent[id], id, mm);
     mm_relower_all_misses(c, nt, s, 0);
     comp_grow_node_arrays(c);

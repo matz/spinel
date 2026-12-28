@@ -769,186 +769,30 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD void sp_cold_path(void) {
 }
 /* marker-prefixed message: see sp_raise_frozen_array (lib/sp_alloc.h) */
 static SP_O0_INLINE SP_NOINLINE SP_COLD void sp_raise_frozen_hash(void){sp_raise_cls("FrozenError",(&("\xff" "can't modify frozen Hash")[1]));}
-/* Pool-aware alloc. The recycle hook is stored in the gc_hdr; sweep
-   calls it on unmarked objects instead of finalize+free. The hook
-   decides whether to push the storage onto a per-class free-list or
-   actually free it. */
-static SP_O0_INLINE void *sp_gc_alloc_pool(size_t sz, void(*scn)(void*), void(*recycle)(sp_gc_hdr*)) {
-  void *p = sp_gc_alloc(sz, NULL, scn);
-  sp_gc_hdr *h = (sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr));
-  h->recycle = recycle;
-  sp_slab_set_fin(h);
-  return p;
-}
-/* Re-link a previously-pooled slot back into sp_gc_heap so the next
-   GC cycle visits it. Called by class _new functions when reusing
-   a pooled instance. The storage was kept alive by the pool
-   free-list since the last sweep unlinked it from sp_gc_heap. */
-/* The heap list is shared across workers; a pooled re-link used to push onto
-   it bare, racing sp_gc_alloc's push at N>1 (a lost link is a leaked-then-UAF
-   header). SP_GC_HEAP_PUSH is a lock-free CAS push in the threaded build --
-   the pool hit stays off the heap mutex -- and the exact plain push in the
-   single-threaded one (see sp_gc.h). */
-static SP_O0_INLINE void sp_gc_pool_relink(sp_gc_hdr *h) {
-  /* every bit a fresh header starts with: the dead object's `frozen` (and
-     `aged`) carried over made the next object of the class frozen, which is
-     what the malloc fallback (the slab off: SPINEL_GC_SLAB=0, MCU targets)
-     reuses pooled headers for */
-  h->marked = 0; h->old = 0; h->dirty = 0; h->frozen = 0; h->aged = 0;
-  if (sp_slab_owns(h)) sp_slab_relive(h);
-  else SP_GC_HEAP_PUSH(h);
-  sp_gc_bytes_add(h->size);
-}
-
-/* Per-class free-list pool boilerplate. SP_POOL_DEFINE(CLS) goes at
-   file scope, near the class _new function. SP_POOL_NEW(CLS, scan)
-   replaces the body of an `sp_gc_alloc(sizeof(sp_CLS), NULL, scan)`
-   call, popping from the per-class free-list if non-empty.
-   SP_POOL_DEFAULT_MAX caps each class's list; what a sweep frees past it
-   goes back to the allocator. A build that cannot spare the memory (every
-   object a malloc, a small heap) sets it lower. */
-#ifndef SP_POOL_DEFAULT_MAX
-#define SP_POOL_DEFAULT_MAX 1048576L
-#endif
-/* Pool concurrency (threaded build). The free lists stay SHARED across
-   workers. Pushes (recycle) happen only during the stop-the-world sweep,
-   where every mutator is parked -- but the sweep itself is PARALLEL
-   (sp_sched_par_sweep: every parked worker sweeps its own slot), so several
-   workers push onto one list at once, and a push is a CAS loop with atomic
-   counters, like a pop. Pops run concurrently on any worker through the
-   lock-free CAS below. Pushes and pops never overlap each other: a popped
-   node can only reappear on the list via the sweep, and no sweep can run
-   while a mutator is mid-pop (it is not at a safepoint), so the Treiber
-   stack has no ABA window in either direction. A shared list also keeps
-   recycled storage visible to every worker -- per-worker (TLS) lists would
-   strand the whole recycle crop on whichever worker ran the collection.
-   Single-threaded: the macros expand to the exact plain code this had. */
-#ifdef SP_THREADS
-static inline sp_gc_hdr *sp_pool_try_pop(sp_gc_hdr **head) {
-  sp_gc_hdr *old = SP_ATOMIC_LOAD(head, __ATOMIC_ACQUIRE);
-  while (old) {
-    /* A stale `old` may already belong to another worker, which is
-       concurrently rewriting old->next (its relink push). The atomic load
-       keeps that defined; the CAS below then fails and retries with a
-       fresh head, discarding the stale next. */
-    sp_gc_hdr *nxt = SP_ATOMIC_LOAD(&old->next, __ATOMIC_RELAXED);
-    if (SP_ATOMIC_CAS(head, &old, nxt, 1,
-                                    __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) break;
-  }
-  return old;
-}
-#define SP_POOL_CTR_INC(c) SP_ATOMIC_FETCH_ADD(&(c), 1, __ATOMIC_RELAXED)
-#define SP_POOL_CTR_DEC(c) SP_ATOMIC_FETCH_SUB(&(c), 1, __ATOMIC_RELAXED)
-/* The cap is reserved before the push, not checked beside it: a load-then-add
-   lets every concurrent sweeper see room and all of them push, overshooting
-   pool_max by up to their number. Add first; over the cap, give the slot back
-   and free the storage. The count rises and falls by one per over-cap sweeper
-   in between, which nothing reads for anything but the same cap. */
-#define SP_POOL_RECYCLE_BODY(P, h) \
-    long _c = SP_ATOMIC_ADD_FETCH(&P##_pool_count, 1, __ATOMIC_RELAXED); \
-    if (_c > P##_pool_max) { \
-      SP_ATOMIC_FETCH_SUB(&P##_pool_count, 1, __ATOMIC_RELAXED); \
-      sp_slab_free(h); SP_ATOMIC_FETCH_ADD(&P##_pool_freed, 1, __ATOMIC_RELAXED); return; \
-    } \
-    { sp_gc_hdr *_old; \
-      do { _old = SP_ATOMIC_LOAD(&P##_pool_head, __ATOMIC_ACQUIRE); (h)->next = _old; \
-      } while (!SP_ATOMIC_CAS(&P##_pool_head, &_old, (h), \
-                                            0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)); } \
-    { SP_ATOMIC_FETCH_ADD(&P##_pool_pushes, 1, __ATOMIC_RELAXED); \
-      long _hwm = SP_ATOMIC_LOAD(&P##_pool_hwm, __ATOMIC_RELAXED); \
-      while (_c > _hwm && !SP_ATOMIC_CAS(&P##_pool_hwm, &_hwm, _c, \
-                                                       1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {} }
-#else
-static inline sp_gc_hdr *sp_pool_try_pop(sp_gc_hdr **head) {
-  sp_gc_hdr *old = *head;
-  if (old) *head = old->next;
-  return old;
-}
-#define SP_POOL_CTR_INC(c) ((c)++)
-#define SP_POOL_CTR_DEC(c) ((c)--)
-#define SP_POOL_RECYCLE_BODY(P, h) \
-    if (P##_pool_count >= P##_pool_max) { \
-      sp_slab_free(h); P##_pool_freed++; return; \
-    } \
-    (h)->next = P##_pool_head; \
-    P##_pool_head = (h); \
-    P##_pool_count++; \
-    P##_pool_pushes++; \
-    if (P##_pool_count > P##_pool_hwm) P##_pool_hwm = P##_pool_count;
-#endif
-#define SP_POOL_DEFINE(CLS) \
-  static sp_gc_hdr *sp_##CLS##_pool_head = NULL; \
-  static long sp_##CLS##_pool_count = 0; \
-  static long sp_##CLS##_pool_max = SP_POOL_DEFAULT_MAX; \
-  static long sp_##CLS##_pool_pushes = 0; \
-  static long sp_##CLS##_pool_pops = 0; \
-  static long sp_##CLS##_pool_freed = 0; \
-  static long sp_##CLS##_pool_hwm = 0; \
-  /* Runs only from the sweep, so no pop can run concurrently -- but the sweep
-     is PARALLEL in the threaded build (sp_sched_par_sweep: every parked worker
-     sweeps its own slot), so several workers push onto this one list at once.
-     A plain push there loses nodes and tears the counters; the threaded arm
-     pushes with the same CAS loop sp_PolyArray_pool_recycle uses, and counts
-     atomically. Single-threaded: the exact plain code this always had. */ \
-  static SP_O0_INLINE void sp_##CLS##_pool_recycle(sp_gc_hdr *h) { \
-    SP_POOL_RECYCLE_BODY(sp_##CLS, h) \
-  }
-
-/* With the slab on the pool is bypassed: the slab's own allocation is as
+/* A class's free-list pool (sp_pool, sp_alloc.h). SP_POOL_DEFINE(CLS) goes
+   at file scope, near the class _new function. SP_POOL_NEW(CLS, scan)
+   replaces the body of an `sp_gc_alloc(sizeof(sp_CLS), NULL, scan)` call.
+   With the slab on the pool is bypassed: the slab's own allocation is as
    cheap as a pop, and a pooled header is one the sweep must touch dead to
    run its recycler, where an unpooled one dies in its chunk's bitmap
-   untouched (lib/sp_slab.c). The pool keeps serving the malloc fallback. */
-/* What SP_POOL_NEW reads, for a function written ahead of SP_POOL_DEFINE:
-   tentative definitions the definition completes. */
-#define SP_POOL_DECLARE(CLS) \
-  static sp_gc_hdr *sp_##CLS##_pool_head; \
-  static long sp_##CLS##_pool_count; \
-  static long sp_##CLS##_pool_pops; \
-  static void sp_##CLS##_pool_recycle(sp_gc_hdr *h);
-
-#define SP_POOL_NEW(CLS, SCAN) (__extension__ ({ \
-  sp_##CLS *_p; \
-  sp_gc_hdr *_h = sp_slab_on > 0 ? NULL : sp_pool_try_pop(&sp_##CLS##_pool_head); \
-  if (_h) { \
-    SP_POOL_CTR_DEC(sp_##CLS##_pool_count); \
-    SP_POOL_CTR_INC(sp_##CLS##_pool_pops); \
-    sp_gc_pool_relink(_h); \
-    _h->recycle = sp_##CLS##_pool_recycle; \
-    _p = (sp_##CLS *)((char *)_h + sizeof(sp_gc_hdr)); \
-    memset(_p, 0, sizeof(sp_##CLS));   /* a recycled slot is not zeroed; a fresh one is, by the allocator */ \
-    if (sp_alloc_report_on) sp_alloc_report_count((void *)(SCAN), sizeof(sp_##CLS)); \
-  } \
-  else if (sp_slab_on > 0) { \
-    _p = (sp_##CLS *)sp_gc_alloc_sized(sizeof(sp_##CLS), SCAN); \
-  } \
-  else { \
-    _p = (sp_##CLS *)sp_gc_alloc_pool(sizeof(sp_##CLS), SCAN, sp_##CLS##_pool_recycle); \
-  } \
-  _p; \
-}))
-/* SP_POOL_NEW for a caller that knows the class only at run time (the
-   Marshal loader's table): the pool's variables by address, and the size
-   and the scan as values. */
-typedef struct {
-  sp_gc_hdr **head; long *count, *pops; void (*recycle)(sp_gc_hdr *);
-  size_t size; void (*scan)(void *);
-} sp_pool_ref;
-static SP_O0_INLINE SP_UNUSED void *sp_pool_new_at(const sp_pool_ref *q) {
-  void *p;
-  sp_gc_hdr *h = sp_slab_on > 0 ? NULL : sp_pool_try_pop(q->head);
-  if (h) {
-    SP_POOL_CTR_DEC(*q->count);
-    SP_POOL_CTR_INC(*q->pops);
-    sp_gc_pool_relink(h);
-    h->recycle = q->recycle;
-    p = (char *)h + sizeof(sp_gc_hdr);
-    memset(p, 0, q->size);   /* a recycled slot is not zeroed; a fresh one is, by the allocator */
-    if (sp_alloc_report_on) sp_alloc_report_count((void *)(q->scan), q->size);
-  }
-  else if (sp_slab_on > 0) p = sp_gc_alloc_sized(q->size, q->scan);
-  else p = sp_gc_alloc_pool(q->size, q->scan, q->recycle);
-  return p;
-}
+   untouched (lib/sp_slab.c). The pool keeps serving the malloc fallback,
+   through the runtime's one copy of it (lib/sp_alloc.c). An SP_NO_SLAB
+   build has only the pool, and writes the pop and the push out in place.
+   The pool is no sp_CLS_ name, which a method of the class could have. */
+#define SP_POOL_DECLARE(CLS)   /* for a function written ahead of SP_POOL_DEFINE: a tentative definition */ \
+  static sp_pool sp_pool_of_##CLS;
+#define SP_POOL_DEFINE(CLS) \
+  static void sp_##CLS##_pool_recycle(sp_gc_hdr *h); \
+  static sp_pool sp_pool_of_##CLS = { .max = SP_POOL_DEFAULT_MAX, .recycle = sp_##CLS##_pool_recycle }; \
+  static SP_O0_INLINE void sp_##CLS##_pool_recycle(sp_gc_hdr *h) { SP_POOL_PUSH(&sp_pool_of_##CLS, h); }
+#ifdef SP_NO_SLAB
+#define SP_POOL_PUSH(q, h) sp_pool_push_inline((q), (h))
+#define SP_POOL_NEW(CLS, SCAN) ((sp_##CLS *)sp_pool_new_inline(&sp_pool_of_##CLS, sizeof(sp_##CLS), (SCAN)))
+#else
+#define SP_POOL_PUSH(q, h) sp_pool_push((q), (h))
+#define SP_POOL_NEW(CLS, SCAN) ((sp_##CLS *)(SP_EXPECT(sp_slab_on > 0, 1) \
+  ? sp_gc_alloc_sized(sizeof(sp_##CLS), (SCAN)) : sp_pool_new(&sp_pool_of_##CLS, sizeof(sp_##CLS), (SCAN))))
+#endif
 
 /* `Object.new` -- a sentinel object whose meaningful properties are
    identity and the instance variables instance_variable_set gives it,

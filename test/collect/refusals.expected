@@ -3182,6 +3182,10 @@ spinel: 1 refusal, nothing written
 == test/reject/conversion_hook_nilclass_to_str.rb [promote] rc=1
 spinel: test/reject/conversion_hook_nilclass_to_str.rb:8: an implicit conversion through to_str of a value whose class only the run time knows, where the program redefines NilClass#to_str, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/conversion_hook_num_eq_alias_call_value.rb [default] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_call_value.rb:14: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_alias_call_value.rb [promote] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_call_value.rb:14: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_maybe.rb [default] rc=1
 spinel: test/reject/conversion_hook_num_eq_alias_maybe.rb:13: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_maybe.rb [promote] rc=1
@@ -3190,6 +3194,10 @@ spinel: test/reject/conversion_hook_num_eq_alias_maybe.rb:13: comparing a value 
 spinel: test/reject/conversion_hook_num_eq_alias_or_write.rb:11: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_or_write.rb [promote] rc=1
 spinel: test/reject/conversion_hook_num_eq_alias_or_write.rb:11: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_alias_singleton_header.rb [default] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_singleton_header.rb:12: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_num_eq_alias_singleton_header.rb [promote] rc=1
+spinel: test/reject/conversion_hook_num_eq_alias_singleton_header.rb:12: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_own_eq_alias_maybe.rb [default] rc=1
 spinel: test/reject/conversion_hook_num_own_eq_alias_maybe.rb:7: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
 == test/reject/conversion_hook_num_own_eq_alias_maybe.rb [promote] rc=1
@@ -3354,6 +3362,14 @@ spinel: 1 refusal, nothing written
 == test/reject/conversion_hook_range_to_str.rb [promote] rc=1
 spinel: test/reject/conversion_hook_range_to_str.rb:8: an implicit conversion of a value of class Range through Range#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/conversion_hook_str_eq_alias_const_set_in_method.rb [default] rc=1
+spinel: test/reject/conversion_hook_str_eq_alias_const_set_in_method.rb:16: comparing a String with a value of class Float, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_str_eq_alias_const_set_in_method.rb [promote] rc=1
+spinel: test/reject/conversion_hook_str_eq_alias_const_set_in_method.rb:16: comparing a String with a value of class Float, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_str_eq_alias_maybe_private.rb [default] rc=1
+spinel: test/reject/conversion_hook_str_eq_alias_maybe_private.rb:14: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/conversion_hook_str_eq_alias_maybe_private.rb [promote] rc=1
+spinel: test/reject/conversion_hook_str_eq_alias_maybe_private.rb:14: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_str_eq_alias_private_to_str.rb [default] rc=1
 spinel: test/reject/conversion_hook_str_eq_alias_private_to_str.rb:16: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_str_eq_alias_private_to_str.rb [promote] rc=1

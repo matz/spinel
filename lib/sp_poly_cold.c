@@ -19705,7 +19705,7 @@ sp_PolyPolyHash *sp_PolyPolyHash_lift(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   sp_PolyPolyHash *h = sp_PolyPolyHash_from_poly(v); SP_GC_ROOT(h);
   if (sp_poly_hash_ident(v)) { h->ident = TRUE; if (h->len > 0) sp_PolyPolyHash_rehash(h); }
-  sp_bivar_copy(v, sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH));
+  sp_bivar_copy_obj(v.v.p, h);   /* (two Hashes: not sp_bivar_copy, whose key depends on SP_TU_BIVAR_USER) */
   return h;
 }
 

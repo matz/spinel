@@ -42,7 +42,9 @@ see of each other.
    is slow and correct. Do not make a fast binary that gives a wrong
    result. One case is different: a rewrite rule can change other nodes
    together with the node of a refusal. When it leaves one of those
-   nodes, the build goes on, and the command prints the reason.
+   nodes, the build goes on, and the command prints the reason. No
+   choice is the safe answer of the present state. It is not the goal
+   ([concept.md](concept.md), "The balance").
 5. **A new rewrite rule that changes a behavior makes the command print
    the line and the reason.** A method or a module that only the
    interpreter has is an example. Section 3.3.22 of `design.md`
@@ -105,8 +107,9 @@ see of each other.
 - A check of the select part for a node that spinel does not refuse and
   that gives different results in the two parts. Section 3.3.22 of
   `design.md` names one such node as an open problem.
-- A select build that gives the method or the file around a left place
-  to the interpreter, as an alternative to no choice.
+- The mechanism that gives only the method or the file around a left
+  place to the interpreter, as an alternative to no choice. `concept.md`
+  gives the direction.
 - A request to spinel for the column in the line of a refusal.
 
 A contributor does not decide these items in a pull request. Open an

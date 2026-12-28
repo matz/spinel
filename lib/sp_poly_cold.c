@@ -21287,10 +21287,13 @@ sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, char *ow
     free(own);
     sp_raise_cls("ArgumentError", "one hash required");
   }
-  sp_sym name = sp_sym_intern(nm);
+  size_t len = sp_str_byte_len(nm);
+  sp_sym name = sp_sym_intern_n_fn(nm, len);
   sp_RbVal value;
   if (sp_fmt_hash_lookup(h, name, &value)) return value;
-  { const char *m = sp_sprintf(nclose == '}' ? "key{%s} not found" : "key<%s> not found", nm);
+  /* (CRuby's words end at a NUL in the name) */
+  { const char *m = sp_sprintf(nclose == '}' ? "key{%s%s not found" : "key<%s%s not found", nm,
+                               strlen(nm) < len ? "" : nclose == '}' ? "}" : ">");
     free(own);
     sp_exc_stage_recv(h);
     sp_exc_stage_key(sp_box_sym(name));

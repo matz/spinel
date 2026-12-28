@@ -737,9 +737,9 @@ omitted. The timeout converts as CRuby's time interval does, in both: nil
 waits, written or held in a variable, a parameter, a keyword or a box (one
 that can hold a number too included), and a value that is not a number
 raises TypeError ("can't convert String into time interval").
-`#addr` / `#peeraddr` return CRuby's numeric 4-element form. The numeric
-host and IP in an address row, including a row from `recvfrom`, can share
-the same String. Each lookup produces its own result. `#accept` parks
+`#addr` / `#peeraddr` return CRuby's 4-element form, with the host's name
+where `do_not_reverse_lookup` is false. The numeric host and IP in an address
+row, including a row from `recvfrom`, can share the same String. Each lookup produces its own result. `#accept` parks
 cooperatively on the green-thread scheduler, so a thread-per-connection server
 does not stall its siblings, and socket writes bypass stdio (`#sync` is true,
 as in CRuby).

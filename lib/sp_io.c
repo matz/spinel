@@ -5727,7 +5727,9 @@ static sp_RbVal sp_sock_sender_addrinfo(int fam, const char *addr, int alen, int
    what recvfrom(2) reports: an IP sender is the 4-element row, a UNIX one
    ["AF_UNIX", path] (an unbound or unreported sender's path is empty), and
    an IP socket's stream, which reports none, answers nil. `sock_fam` is the
-   receiving socket's own family, for when no sender is reported. A
+   receiving socket's own family, for when no sender is reported. The host is
+   the name the address reverse-resolves to where the socket's
+   do_not_reverse_lookup is false, and else the address, as #addr has it. A
    Socket answers an Addrinfo of the receiving socket's type instead (an
    empty-sockaddr one for no sender), as CRuby's Socket#recvfrom does. */
 static sp_RbVal sp_sock_from_row(sp_File *f, int fam, const char *addr, int alen, int port,
@@ -5749,7 +5751,10 @@ static sp_RbVal sp_sock_from_row(sp_File *f, int fam, const char *addr, int alen
   sp_PolyArray_push(from, sp_box_int(port));
   sp_RbVal address = sp_box_obj(sp_String_from_cstr(addr), SP_BUILTIN_STRBUF);
   SP_GC_ROOT_RBVAL(address);
-  sp_PolyArray_push(from, address);
+  char name[NI_MAXHOST];
+  if (f->rev_lookup && sp_sock_ip_name(addr, fam, name, (int)sizeof name) == 0)
+    sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr(name), SP_BUILTIN_STRBUF));
+  else sp_PolyArray_push(from, address);
   sp_PolyArray_push(from, address);
   return sp_box_poly_array(from);
 }

@@ -57823,12 +57823,117 @@ static int masgn_sub_aset_may_reach(Compiler *c, int t, int ev) {
    which dropped a member's store through a box, and refused one on a
    receiver typed as the Struct. So does one a class over a builtin may
    answer with its own (masgn_sub_aset_may_reach). */
+/* May the program bind `[]=` again after its def: an alias to it, or an alias_method or define_method of it or
+   of a name not written out (the multiple assignment's target then cannot tell which `[]=` runs) */
+static int aset_may_rebind(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int nn = nt_ref(nt, a, "new_name");
+    if (nt_kind(nt, nn) != NK_SymbolNode || lit_name_is(nt, nn, "[]=")) return 1;   /* (or a name not written out) */
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, call)
+    if (dyn_def_binds_name(nt, call, "[]=")) return 1;
+  return 0;
+}
+/* May a visibility word change `[]=`: a private, protected or public that names it, a def of it, or a name not
+   written out, or a bare one in a `class Array` or `class Hash` body. The target's check of the method's
+   visibility does not follow when the word runs. */
+static int aset_vis_may_change(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const words[] = { "private", "protected", "public" };
+  const int *par = comp_parent_map(c);
+  for (int w = 0; w < 3; w++)
+    for (int call = an_calls_named_first(c, words[w]); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      int an = 0; const int *av = nt_call_args(nt, call, &an);
+      for (int i = 0; i < an; i++) {
+        NodeKind ak = nt_kind(nt, av[i]);
+        if (ak == NK_DefNode) { const char *dn = nt_str(nt, av[i], "name"); if (dn && sp_streq(dn, "[]=")) return 1; continue; }
+        if (!nt_is_str_or_sym_kind(ak) || lit_name_is(nt, av[i], "[]=")) return 1;
+      }
+      if (an > 0) continue;
+      if (!par) return 1;
+      int p = par[call], g = 0;
+      while (p >= 0 && g < 4096 && nt_kind(nt, p) != NK_ClassNode) { p = par[p]; g++; }
+      if (p < 0 || nt_kind(nt, p) != NK_ClassNode) continue;
+      int cp = nt_ref(nt, p, "constant_path");
+      const char *cn = cp >= 0 ? key_name(c, cp) : NULL;
+      if (!cn || sp_streq(cn, "Array") || sp_streq(cn, "Hash")) return 1;
+    }
+  return 0;
+}
+/* Does each reopened Array's and Hash's `[]=` take just its key and its value: two required parameters, and no
+   optional, rest, post or keyword one (a block parameter is fine), and sit in a parsed class body */
+static int reopened_asets_plain(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int m = 0; m < c->nscopes; m++) {
+    int k = c->scopes[m].class_id, d = c->scopes[m].def_node;
+    if (k < 0 || d < 0 || !c->scopes[m].name || !sp_streq(c->scopes[m].name, "[]=")) continue;
+    const char *kn = c->classes[k].name;
+    if (!kn || !is_builtin_reopen(kn) || !(sp_streq(kn, "Array") || sp_streq(kn, "Hash"))) continue;
+    /* (and sits in a `class Array` or `class Hash` body: a def in a lambda or a method body may not run where its
+       place says, so the target cannot tell if it is made) */
+    const int *par = comp_parent_map(c);
+    if (!par) return 0;
+    /* (a copy Spinel made of a def stands in no tree: its own def is asked) */
+    if (d >= nt->count || par[d] < 0) continue;
+    int p = par[d], g = 0;
+    for (; p >= 0 && g < 4096 && nt_kind(nt, p) != NK_ClassNode; p = par[p], g++) {
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_BlockNode || pk == NK_LambdaNode || pk == NK_DefNode || pk == NK_SingletonClassNode) return 0;
+    }
+    /* (a `class_eval` block becomes a class body before this runs, and the `if` or lambda around the call is not
+       kept with it: that class node is made after the defs it holds, where a parsed class comes before them) */
+    if (p < 0 || nt_kind(nt, p) != NK_ClassNode || p > d) return 0;
+    int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, qn = 0, kw = 0;
+    if (pn < 0) return 0;
+    nt_arr(nt, pn, "requireds", &rn); nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn);
+    nt_arr(nt, pn, "keywords", &kw);
+    if (rn != 2 || on || qn || kw || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0) return 0;
+    int rq = 0; const int *rv = nt_arr(nt, pn, "requireds", &rq);
+    for (int i = 0; i < rq; i++) if (nt_kind(nt, rv[i]) != NK_RequiredParameterNode) return 0;
+  }
+  return 1;
+}
 static void mark_struct_aset_targets(Compiler *c) {
   const NodeTable *nt = c->nt;
+  int prog_keeps_builtin = -1;   /* (the program-wide checks below, asked once: -1 until the first target asks) */
   NT_FOREACH_KIND(nt, NK_IndexTargetNode, t) {
     int ev = (int)nt_int(nt, t, "aset_ev", 0) - 1;
-    if (ev >= 0 && masgn_sub_aset_may_reach(c, t, ev)) { nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1); continue; }
-    if (ev < 0 || !struct_aset_may_reach(c, t)) continue;
+    if (ev < 0) continue;
+    if (masgn_sub_aset_may_reach(c, t, ev)) { nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1); continue; }
+    /* (a reopened Array's or Hash's own `[]=` takes the store too, as the single `a[i] = v` calls it) */
+    TyKind ort = comp_ntype(c, nt_ref(nt, t, "receiver"));
+    /* (the method's def runs before the target wherever the multiple assignment may run, as the single store asks
+       the record; the evidence call stands in no statement list, so the target is asked) */
+    int omi = (ty_is_hash(ort) || ty_is_array(ort)) ? comp_builtin_kind_reopen_mi(c, ev, ort, "[]=") : -1;
+    int own = omi >= 0 && c->scopes[omi].def_node >= 0 && elab_def_before_call(c, t, c->scopes[omi].def_node);
+    /* (a boxed receiver that may hold such an Array or Hash: its call dispatches on the class the box holds, so
+       each reopened class's `[]=` must run before the target, or the arm of a class reopened later calls a method
+       that is not there yet) */
+    for (int k = 0; ort == TY_POLY && k < c->nclasses; k++) {
+      const char *kn = c->classes[k].name;
+      if (!kn || !is_builtin_reopen(kn) || !(sp_streq(kn, "Array") || sp_streq(kn, "Hash"))) continue;
+      int m = call_target(c, ev, k, "[]=", CT_METHODS, NULL);
+      if (m < 0) continue;
+      if (c->scopes[m].def_node < 0 || !elab_def_before_call(c, t, c->scopes[m].def_node)) { own = 0; break; }
+      if (!own) { omi = m; own = 1; }
+    }
+    /* (a program that may take a `[]=` away keeps the builtin store, as before, and so does one that may bind
+       `[]=` again or change its visibility, or a reopened `[]=` that takes other than its two plain parameters) */
+    /* (the evidence call must read the target's own receiver: `h.instance_eval { self[:c], x = 3, 4 }` is lowered
+       with the target's `self` read as `h`, but the evidence call still reads the scope's self, so the target keeps
+       the builtin store) */
+    if (own && nt_ref(nt, ev, "receiver") != nt_ref(nt, t, "receiver")) own = 0;
+    if (own && prog_keeps_builtin < 0)
+      prog_keeps_builtin = oa_name_may_be_removed(c, "[]=") || aset_may_rebind(nt) || aset_vis_may_change(c) ||
+                           !reopened_asets_plain(c);
+    if (own && prog_keeps_builtin) own = 0;
+    if (own) {
+      nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1);
+      nt_node_set_int((NodeTable *)nt, t, "reopen_aset", omi + 1);   /* (1 + the method's scope) */
+      continue;
+    }
+    if (!struct_aset_may_reach(c, t)) continue;
     /* A String member holds its handle directly so a later change through
        either name
        would show it: on a receiver typed as the Struct, where master

@@ -18330,11 +18330,16 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   TyKind rrt = repr_of(c, recv).as_ty;
   int vr = view_push(c, recv, rrt == TY_UNKNOWN ? TY_POLY : rrt);
   int rb = recv_tmp >= 0 ? view_bind_temp(recv, recv_tmp) : -1;
-  int kv = an == 2 ? view_push(c, av[0], repr_as_ty(c, av[0])) : -1;
+  /* (a reopened Array's or Hash's own `[]=` takes a key that is a number that may be nil, RK_OPT,
+     from its boxed temp, masgn_hoist_targets) */
+  int kbox = an == 2 && key_tmp >= 0 && nt_int(nt, tgt, "reopen_aset", 0) && repr_of(c, av[0]).kind == RK_OPT;
+  int kv = an == 2 ? view_push(c, av[0], kbox ? TY_POLY : repr_as_ty(c, av[0])) : -1;
   int kb = an == 2 && key_tmp >= 0 ? view_bind_temp(av[0], key_tmp) : -1;
-  /* (an element held with its nil beside it, masgn_elem_temp, reaches method_missing as that boxed oint) */
+  /* (an element held with its nil beside it, masgn_elem_temp, reaches method_missing, or a reopened Array's or
+     Hash's own `[]=`, as that boxed oint) */
   Buf ob; memset(&ob, 0, sizeof ob);
-  if (!boxed && (alt >= 0 || masgn_ev_is_mm(nt, tgt)) && oint_kind(vt) && masgn_oint_temp(val) >= 0) {
+  if (!boxed && (alt >= 0 || masgn_ev_is_mm(nt, tgt) || nt_int(nt, tgt, "reopen_aset", 0)) && oint_kind(vt) &&
+      masgn_oint_temp(val) >= 0) {
     masgn_conv(c, tgt, TY_POLY, vt, val, &ob);
     boxed = 1;
   }
@@ -18349,7 +18354,8 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
   /* (method_missing's symbol and argument Array are set up after the
      statement's element temps, beside the call) */
   Buf mpre = {0};
-  int mm = !vis_only && (masgn_ev_is_mm(nt, tgt) || alt >= 0);
+  /* (and so are the roots of a reopened Array's or Hash's own `[]=` call, whose arguments are boxed) */
+  int mm = !vis_only && (masgn_ev_is_mm(nt, tgt) || alt >= 0 || nt_int(nt, tgt, "reopen_aset", 0));
   CgPre sv_pre = mm ? cg_pre_enter(&mpre, indent) : (CgPre){ g_pre, g_indent };
   if (!vis_only) emit_expr(c, alt >= 0 ? alt : call, &out);
   if (mm) cg_pre_leave(sv_pre);
@@ -20136,6 +20142,23 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     int obj_ix = index && ty_is_object(rt) && masgn_index_writer(c, rt, NULL, &okt, &okt_h) >= 0;
     /* a Struct's `[]=` (masgn_struct_store) takes the key as it is */
     if (index && nt_int(nt, flat[i], "struct_aset", 0)) { obj_ix = 1; okt = TY_UNKNOWN; okt_h = 0; }
+    /* (a nil key, which has no C value of its own, is held as a reopened Array's or Hash's own `[]=` takes its key) */
+    int ra = index ? (int)nt_int(nt, flat[i], "reopen_aset", 0) - 1 : -1;
+    TyKind rkt = ra >= 0 ? repr_as_ty(c, k) : TY_POLY;
+    if (ra >= 0 && ra < c->nscopes && (rkt == TY_NIL || rkt == TY_VOID)) {
+      LocalVar *kp = c->scopes[ra].nparams > 0 ? scope_local(&c->scopes[ra], c->scopes[ra].pnames[0]) : NULL;
+      Repr kr = kp ? repr_of_slot(c, kp) : (Repr){ .as_ty = TY_POLY };
+      /* (only a slot that holds nil as its own value, a pointer or a box: an Integer slot that can hold nil
+         beside its value, RK_OPT, has no plain C value for the nil) */
+      /* (a key that only computes nil, such as a call to a method that returns nil, has no C value
+         of the slot's type: it is held boxed too) */
+      okt = ty_is_nil_void_or_unknown(kr.as_ty) || (kr.kind != RK_PTR && kr.kind != RK_BOXED)
+            || nt_kind(nt, k) != NK_NilNode ? TY_POLY : kr.as_ty;
+      okt_h = okt == kr.as_ty ? kr.handle : 0;
+    }
+    /* (a key of no known type is held boxed, and so is a number that may be nil, RK_OPT:
+       its plain C value has no room for the nil) */
+    else if (ra >= 0 && (rkt == TY_UNKNOWN || repr_of(c, k).kind == RK_OPT)) okt = TY_POLY;
     int k2 = index ? masgn_target_key2(nt, flat[i]) : -1;
     if (k2 >= 0) obj_ix = 0;   /* a user `[]=` takes one key here */
     int arr_ix = index && (ty_is_array(rt) || ty_is_obj_array(rt));

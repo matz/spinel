@@ -9565,7 +9565,7 @@ static int hash_decl_push(const VpLeaf *leaf, void *ud) {
 }
 /* ...each value `v` may be (an arm of a conditional) is to be read */
 static void hash_decl_add(Compiler *c, HashDeclWalk *w, int v) {
-  if (v >= 0) for_each_value_position(c->nt, v, VPS_ALL, hash_decl_push, w);
+  if (v >= 0) for_each_value_position(c->nt, v, VPS_ALL | VP_WRITES, hash_decl_push, w);
 }
 static int hash_kept_kind(TyKind t) { return ty_is_hash(t) && t != TY_POLY_POLY_HASH; }
 static int is_plain_or_cond_write(NodeKind k) {
@@ -9608,14 +9608,51 @@ static int ivar_hash_declared(Compiler *c, int cls, const char *nm, HashDeclWalk
   }
   return 0;
 }
-/* Is parameter `nm` of `m` declared such a Hash? If not, what each call
-   hands it, or its default, is to be read. */
-static int param_hash_declared(Compiler *c, Scope *m, const char *nm, HashDeclWalk *w) {
+/* A splat can supply a declared Hash through an Array held in a local.
+   Use the element at the layout's index, or ask the gather which elements
+   can reach the parameter after expanding this literal. */
+static void hash_decl_splat(Compiler *c, Scope *m, const int *av, const ArgLayout *L, int pi, HashDeclWalk *w) {
+  const NodeTable *nt = c->nt;
+  for (int s = 0; s < L->pos_argc; s++) {
+    if (nt_kind(nt, av[s]) != NK_SplatNode || (!L->gather && s != L->splat)) continue;
+    int expr = nt_ref(nt, av[s], "expression");
+    if (expr < 0) continue;
+    ContainerLiterals lits = { .or_writes = 1 };
+    container_literals(c, expr, &lits, 0);
+    for (int j = 0; j < lits.count; j++) {
+      if (nt_kind(nt, lits.items[j]) != NK_ArrayNode) continue;
+      int en = 0;
+      const int *ev = nt_arr(nt, lits.items[j], "elements", &en);
+      if (!en) continue;
+      if (!L->gather || (L->from[pi] == ARG_ELEM && !nt_argv_has_splat(nt, av, s))) {
+        int at = L->arg[pi] - (L->gather ? s : 0);
+        if (at >= 0 && at < en) hash_decl_add(c, w, ev[at]);
+        continue;
+      }
+      int n = L->pos_argc - 1 + en;
+      int *args = sp_xmalloc((size_t)n * sizeof(int));
+      memcpy(args, av, s * sizeof(int));
+      memcpy(args + s, ev, en * sizeof(int));
+      memcpy(args + s + en, av + s + 1, (L->pos_argc - s - 1) * sizeof(int));
+      for (int k = 0; k < en; k++)
+        if (gather_reaches(c, m, args, n, L->gather_kwh, s + k, pi)) hash_decl_add(c, w, ev[k]);
+      free(args);
+    }
+    free_container_literals(&lits);
+  }
+}
+/* Visit a local once, including both its writes and any incoming arguments.
+   A parameter can occur on the right of its own assignment. */
+static int local_hash_declared(Compiler *c, Scope *m, const char *nm, HashDeclWalk *w) {
   const NodeTable *nt = c->nt;
   int mi = (int)(m - c->scopes), pi = -1, n = 0;
   LocalVar *lv = scope_local(m, nm);
-  if (lv && lv->rbs_seeded) return hash_kept_kind(lv->type);
-  if (!hash_decl_enter(w, mi, -1, nm)) return 0;
+  if (!lv || lv->is_block_param || !hash_decl_enter(w, mi, -1, nm)) return 0;
+  if (lv->is_param && lv->rbs_seeded) return hash_kept_kind(lv->type);
+  for (int id = comp_lvw_first_sc(c, mi, nm); id >= 0; id = comp_lvw_next_sc(c, id))
+    if (is_plain_or_cond_write(nt_kind(nt, id)) && comp_scope_of(c, id) == m && sp_streq(nt_str(nt, id, "name"), nm))
+      hash_decl_add(c, w, nt_ref(nt, id, "value"));
+  if (!lv->is_param) return 0;
   for (int i = 0; i < m->nparams && pi < 0; i++)
     if (m->pnames[i] && sp_streq(m->pnames[i], nm)) pi = i;
   const int *ids = pi >= 0 ? vk_call_candidates(c, mi, &n) : NULL;
@@ -9628,6 +9665,8 @@ static int param_hash_declared(Compiler *c, Scope *m, const char *nm, HashDeclWa
     arg_layout_untyped(c, m, av, kwh >= 0 ? an - 1 : an, kwh, &L);
     int a = layout_source_arg(c, m, av, &L, pi);
     if (a < 0 && pi < L.n && L.from[pi] == ARG_DEFAULT) a = m->pdefault[pi];
+    if (a < 0 && pi < L.n && (L.from[pi] == ARG_ELEM || L.from[pi] == ARG_GATHERED))
+      hash_decl_splat(c, m, av, &L, pi, w);
     arg_layout_free(&L);
     hash_decl_add(c, w, a);
   }
@@ -9644,16 +9683,7 @@ static int hash_declared(Compiler *c, int a, HashDeclWalk *w) {
   int own = sc && sc->class_id >= 0 ? sc->class_id : c->toplevel_class;
   if (!nm) return 0;
   if (k == NK_InstanceVariableReadNode) return ivar_hash_declared(c, own, nm, w);
-  if (k == NK_LocalVariableReadNode && sc) {
-    LocalVar *lv = scope_local(sc, nm);
-    if (!lv || lv->is_block_param) return 0;
-    int si = (int)(sc - c->scopes);
-    if (lv->is_param ? param_hash_declared(c, sc, nm, w) : !hash_decl_enter(w, si, -1, nm)) return lv->is_param;
-    for (int n = comp_lvw_first_sc(c, si, nm); n >= 0; n = comp_lvw_next_sc(c, n))
-      if (is_plain_or_cond_write(nt_kind(nt, n)) && comp_scope_of(c, n) == sc && sp_streq(nt_str(nt, n, "name"), nm))
-        hash_decl_add(c, w, nt_ref(nt, n, "value"));
-    return 0;
-  }
+  if (k == NK_LocalVariableReadNode && sc) return local_hash_declared(c, sc, nm, w);
   if (k != NK_CallNode) return 0;
   int mi = backprop_call_target(c, a);
   if (mi >= 0) {
@@ -9669,10 +9699,10 @@ static int hash_declared(Compiler *c, int a, HashDeclWalk *w) {
   if (cls < 0 || !call_attr_target(c, a, cls, nm, 0, &ml)) return 0;
   return ivar_hash_declared(c, cls, ivar_name_of(nm), w);
 }
-/* Can the Hash parameter `nm` of `m` holds be one of a declared kind? */
+/* Can the Hash held by parameter `nm` of `m` be one of a declared kind? */
 static int param_may_hold_declared_hash(Compiler *c, Scope *m, const char *nm) {
   HashDeclWalk w = { 0 };
-  int found = param_hash_declared(c, m, nm, &w);
+  int found = local_hash_declared(c, m, nm, &w);
   while (!found && w.ntodo > 0) found = hash_declared(c, w.todo[--w.ntodo], &w);
   free(w.at); free(w.todo);
   return found;
@@ -9697,6 +9727,12 @@ static int iwcu_param_hash_store(Compiler *c, Scope *lsc, LocalVar *lv, const Iw
   TyKind folded = lv->type;
   int fits = fold_evidence(&folded, 0, 0, hkt, hvt);
   if (fits && folded == lv->type) return 0;
+  /* A literal shift can reach the store as a Bignum directly, without
+     passing through a boxed slot. Check it at the store as well. */
+  if (g_promote_mode && !st->is_merge && !lv->push_widened && (kt == TY_BIGINT || vt == TY_BIGINT) &&
+      (kt == TY_BIGINT ? ty_hash_key(lv->type) == TY_INT : kt == ty_hash_key(lv->type)) &&
+      (vt == TY_BIGINT ? ty_hash_val(lv->type) == TY_INT : vt == ty_hash_val(lv->type)) &&
+      param_may_hold_declared_hash(c, lsc, lv->name)) return 0;
   if (!st->is_merge && (kt == TY_POLY || vt == TY_POLY)) {
     TyKind own = lv->type;
     TyKind sk = kt == TY_POLY ? ty_hash_key(lv->type) : hkt;

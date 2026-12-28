@@ -30733,7 +30733,7 @@ static void an_program_slots_settle(Compiler *c, AnProgramSlots *ps) {
       (!c->nconsts || memcmp(c->consts, ps->consts, sizeof(LocalVar) * (size_t)c->nconsts) == 0) &&
       (!c->ngvars || memcmp(c->gvars, ps->gvars, sizeof(LocalVar) * (size_t)c->ngvars) == 0)) {
     comp_global_ver = ps->ver;
-    infer_memo_forget_since(ps->at);
+    infer_memo_forget_since(c, ps->at);
   }
   free(ps->consts); free(ps->gvars);
 }

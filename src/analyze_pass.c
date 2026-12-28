@@ -12129,7 +12129,7 @@ static void iwt_try_dry_run_scope(Compiler *c, IwtRound *rt, int s, int lv_base,
 /* Phase 1A-fast: Run IwtStamp skips and no-reset dry-run verifications BEFORE
    advancing to iwt_p0 and BEFORE resetting any scope. Zero scopes are reset
    during this sub-phase, so every d->n >= 0 imemo entry built here is derived
-   from the true un-reset state and survives infer_memo_forget_since(iwt_p0)
+   from the true un-reset state and survives infer_memo_forget_since(c, iwt_p0)
    once infer_memo_boundary() bumps comp_ty_edits at the boundary below. */
 static void iwt_run_phase1a_fast(Compiler *c, IwtRound *rt) {
   const unsigned char *isol = g_iwt_idx.isol;
@@ -12401,7 +12401,7 @@ static void iwt_commit_versions_and_stamps(Compiler *c, const IwtRound *rt, unsi
   }
   /* (what was derived off the reset state reads as current under the
      versions put back: it goes) */
-  if (restored) infer_memo_forget_since(iwt_p0);
+  if (restored) infer_memo_forget_since(c, iwt_p0);
   /* Commit pending isolated-scope skip stamps only if Phase 2 made zero
      touches to the scope, its version stands at rt->v0, all recorded owners
      still stand after the restores above, and (for stamps recorded at >= iwt_p0)
@@ -12506,7 +12506,7 @@ int infer_write_types(Compiler *c) {
 
   /* Advance comp_ty_edits before taking iwt_p0 so:
      (1) pure d->n >= 0 imemo entries and dry-run stamps from Phase 1A-fast
-         have at < iwt_p0 and survive infer_memo_forget_since(iwt_p0), and
+         have at < iwt_p0 and survive infer_memo_forget_since(c, iwt_p0), and
      (2) any d->n < 0 entries from Phase 1A-fast are immediately invalidated. */
   infer_memo_boundary();
   unsigned long iwt_p0 = comp_ty_edits;

@@ -44948,7 +44948,7 @@ static int widen_nil_keyed_stores(Compiler *c) {
       if (!for_each_value_position(nt, av[0], NIL_KEY_VP, nil_key_leaf, &k)) continue;
       memset(k.mseen, 0, (size_t)c->nscopes);
       k.nl = 0;
-      { int w9 = widen_hash_arg_for_store(c, r, TY_POLY, TY_UNKNOWN); if (w9 && getenv("DBGR")) fprintf(stderr, "\nDBGW node %d line %d recv %s %s scope %s\n", id, (int)nt_int(nt, id, "line", 0), (sp_kind_names[nt_kind(nt, r) - 1]), nt_str(nt, r, "name"), comp_scope_of(c, id) ? comp_scope_of(c, id)->name : "-"); changed |= w9; }
+      changed |= widen_hash_arg_for_store(c, r, TY_POLY, TY_UNKNOWN);
     }
   free(k.mseen); free(k.lseen);
   nn_unmarked = 0;
@@ -63358,7 +63358,6 @@ static int an_pass_leave(Compiler *c, const char *name, AnPassFrame *f, int ran,
   if (an_shadow_on()) an_shadow_end(c, f->shadow_slot, r, f->tree_slot >= 0);
   else if (ran && f->tree_slot >= 0) an_tree_ran(c, f->tree_slot);
   if (sp_timing_on()) an_pass_note(name, f->t0, r != 0);
-  if (r && getenv("DBGR")) fprintf(stderr, " %s", name);
   return r;
 }
 #define AN_PASS(nm, call) \
@@ -64005,7 +64004,6 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
   for (int iter = 0; iter < rc.cap; iter++) {
     cmr_opt_iter(fp_opt);
     g_fixpoint_total_rounds++;
-    { static double t9; double n9 = sp_timing_now(); static unsigned long e9; if (getenv("DBGR")) fprintf(stderr, "\nDBGR prev %.0fms edits %lu | round %d iter %d opt %d pf %d infer_only %d:", n9 - t9, comp_ty_edits - e9, g_fixpoint_total_rounds, iter, g_infer_optimistic, pf_round, g_an_infer_only); t9 = n9; e9 = comp_ty_edits; }
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
     an_reach_live_update(c);   /* (the methods this round infers: an_reach_skips) */

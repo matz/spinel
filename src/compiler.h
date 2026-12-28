@@ -2888,6 +2888,8 @@ int    comp_scope_is_private_helper(Compiler *c, int si);
 /* Is scope si a method the builtins/ prelude defines (its def stamped node_bi): the builtin's own
    implementation, which a call that reaches it answers as that builtin does. See analyze_util.c. */
 int    comp_scope_is_prelude(Compiler *c, int si);
+/* Is file fid a bundled package's, however the entry file was named? See analyze_util.c. */
+int    an_file_in_package(const NodeTable *nt, int fid);
 /* Is scope si a bundled method whose body the analysis parked, unreached (analyze.c); and the stop where one is needed after all */
 int    an_reach_skips(const Compiler *c, int s);
 void   an_reach_skip_stop(const Compiler *c, int s);

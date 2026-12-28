@@ -17358,6 +17358,13 @@ static ReprKind cells_test_kind(Compiler *c, const char *cell) {
   }
   return repr_of_holder(c, &gh).kind;
 }
+/* See codegen_call_arms.h. */
+int cell_is_plain_int(Compiler *c, const char *cell) {
+  HolderRef gh;
+  ReprKind k = cells_test_kind(c, cell);
+  LocalVar *g = holder_gvar(c, cell + 1, &gh) ? gh.lv : NULL;
+  return k == RK_SCALAR && g && g->type == TY_INT;
+}
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b) {
   ReprKind k = cells_test_kind(c, cell);
   if (k == RK_OPT) buf_printf(b, "(!gv_%s.nil && gv_%s.v == %d)", cell + 1, cell + 1, value);

@@ -9242,6 +9242,14 @@ static sp_sym sp_sym_intern_n(const char *s, size_t n);
 static SP_UNUSED SP_NOINLINE void sp_PolyArray_push_names(sp_PolyArray *a, const char *s, int n) {
   for (; n > 0; n--, s += strlen(s) + 1) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(s)));
 }
+/* The Symbols of the n names of t onto a, each where one of its cells holds the version it is listed for, read at each
+   call (a cell changes as the program defines methods), or always where it has none. */
+struct sp_flagged_name { const char *name; const sp_int *cell; int val; const sp_int *cell2; int val2; };
+static SP_UNUSED SP_NOINLINE void sp_PolyArray_push_flagged(sp_PolyArray *a, const struct sp_flagged_name *t, int n) {
+  for (; n > 0; n--, t++)
+    if (!t->cell || *t->cell == t->val || (t->cell2 && *t->cell2 == t->val2))
+      sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(t->name)));
+}
 /* An end or a member of a String Range as a value: the String, or in a
    Range of Symbols (sym) the Symbol of that name; nil for an absent end. */
 sp_sym sp_thread_local_key_bytes(const char *key);

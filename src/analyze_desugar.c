@@ -28,6 +28,7 @@ AnDesugarCaches *ad_caches(Compiler *c) {
     AnDesugarCaches *ad = sp_xcalloc(1, sizeof *ad);
     ad->cg_bi.n0 = -1;
     ad->ostruct_w.n = -1;
+    ad->ir_spelled.ans = -1;
     ad->dsm.count = -1;
     ad->prog_def_m.n = -1;
     ad->ew_walk.count = -1;
@@ -46,7 +47,6 @@ int recv_from_block_call(const NodeTable *nt, int recv) {
     if (nt_ref(nt, w, "block") >= 0) return 1;
   return nt_kind(nt, recv) == NK_LocalVariableReadNode;
 }
-
 /* Required-param count of a forwarded callable expression `ex`, or -1 if it
    cannot be determined statically. Chooses the hash-pair calling convention: a
    1-param callable receives the [k,v] pair as one array, a 2-param one is called
@@ -64395,7 +64395,6 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
 static int mm_new_type_pred(NodeTable *nt, int id, int rr, const char *pred_name, const char *cls_name);
 static int mm_or_pred(NodeTable *nt, int id, int acc, int q);
 static int mm_bin_node(NodeTable *nt, int id, const char *kind, int l, int r);
-static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 /* The method_missing of the program's that answers instances of class k, or k itself (cm), at call id; -1 for none */
 static int mm_side_user(Compiler *c, int id, int k, int cm) {
   return cm ? call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) : mm_user(c, id, k);
@@ -78402,6 +78401,7 @@ int desugar_fwd_super_to_rest_left(Compiler *c, LowerCtx *lc, int id) {
 
 void analyze_desugar_caches_free(Compiler *c) {
   if (!c) return;
+  g_dsend_fwd_arms = 0;
   sce_pending_clear();
   free(g_sce_pend); g_sce_pend = NULL; g_sce_cpend = 0;
   free(g_sce_vis); g_sce_vis = NULL; g_sce_cvis = 0;
@@ -78427,12 +78427,12 @@ void analyze_desugar_caches_free(Compiler *c) {
   for (int i = 0; i < ad->dtb.n; i++) {
     if (ad->dtb.v[i].top) free((char *)ad->dtb.v[i].cls);
     free(ad->dtb.v[i].name);
-    ad_anh_free_owned(&ad->dtb.v[i].names);
+    anh_free_owned(&ad->dtb.v[i].names);
     free(ad->dtb.v[i].sites);
   }
   free(ad->dtb.v);
-  ad_anh_free_owned(&ad->dtop.names);
-  ad_anh_free_owned(&ad->dtopk.keys);
+  anh_free_owned(&ad->dtop.names);
+  anh_free_owned(&ad->dtopk.keys);
   free(ad->dtopk.n);
   fwm_end(ad);
   free(ad->fwi.w); free(ad->fwi.pool); free(ad->fwi.head); free(ad->fwi.next); free(ad->fwi.reached);

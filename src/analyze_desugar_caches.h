@@ -44,12 +44,6 @@ static inline void ad_namelist_add(AdNameList *l, const char *v) {
   ad_namelist_push(l, v);
 }
 
-static inline void ad_anh_free_owned(ANameHash *h) {
-  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
-  anh_free(h);
-  memset(h, 0, sizeof *h);
-}
-
 typedef struct { const char *cls; int pub; int scope, lowered, call, recv, top; char *name; ANameHash names; int *sites, nsites, csites; } DtbHelper;
 typedef struct { const char *name; int node, off, len; } FwdWrite;
 typedef struct { int id; const LowerRow *r; unsigned char stepped; } EnumWalkCand;
@@ -74,6 +68,9 @@ typedef struct AnDesugarCaches {
   } cvb;
   /* ostruct_member_written */
   struct { const NodeTable *nt; int n; unsigned bits; } ostruct_w;
+  /* object_method_arm / an_ivar_reflection_spelled */
+  struct { const NodeTable *nt; unsigned ver; unsigned long edits; unsigned bits; } oma;
+  struct { const NodeTable *nt; unsigned ver; unsigned long edits; int ans; } ir_spelled;
   /* dsend_name_mutated */
   struct { ANameHash names; const NodeTable *nt; int count; ANameHash *aliases; int cap; } dsm;
   /* dsend_module_extends_modules */

@@ -1785,7 +1785,7 @@ typedef struct {
      are of; next NULL for none made. Made at an asking period's first ask
      and freed when the period ends */
   struct DefOwners { int *kd, *kc, *head, *tail, *next, cap, nscopes; } def_owners;
-  /* the dynamic send's candidate memo (analyze_desugar.c, dsn_memo_begin):
+  /* the dynamic send's candidate memo (analyze_desugar_send.c, dsn_memo_begin):
      each class's names, the call plan's list for each class, the program's
      instance-method names, and the names every object answers, kept from
      one run of the passes to the next while nothing they read has moved
@@ -2761,7 +2761,7 @@ enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
 Compiler *comp_new(const NodeTable *nt);
 void comp_free(Compiler *c);
-/* the dynamic send's candidate memo and literal set (Compiler.dsn), dropped (analyze_desugar.c) */
+/* the dynamic send's candidate memo and literal set (Compiler.dsn), dropped (analyze_desugar_send.c) */
 void dsn_free(Compiler *c);
 void ic_free(Compiler *c);   /* implicit_calls.c */
 void yvt_free(Compiler *c);  /* analyze_util.c */

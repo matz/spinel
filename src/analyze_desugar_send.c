@@ -10,6 +10,14 @@
 #include "value_origin.h"
 #include "value_pos.h"
 
+/* Does recv, or a call it is made by, carry a block (`y(o) { |v| v }`,
+   `y(o) { |v| [v] }[0]`), or is it a local such a call is written to? */
+static int recv_from_block_call(const NodeTable *nt, int recv) {
+  for (int w = recv; w >= 0 && nt_kind(nt, w) == NK_CallNode; w = nt_ref(nt, w, "receiver"))
+    if (nt_ref(nt, w, "block") >= 0) return 1;
+  return nt_kind(nt, recv) == NK_LocalVariableReadNode;
+}
+
 /* `recv.send(name_expr, args)` with a NON-literal name and an explicit receiver:
    lower it to a static dispatch over the method names that appear as symbol
    literals in the program. For each candidate name `m` we synthesize an ordinary
@@ -67,13 +75,13 @@ const char *const object_methods[] = { "to_s", "inspect", "class", "hash", "froz
    tap in every computed send with a block gave the block the receiver, and a block parameter every receiver's
    class */
 static int object_method_arm(Compiler *c, int k) {
-  static const NodeTable *m_nt; static unsigned m_ver; static unsigned long m_edits; static unsigned m_bits;
   static int first_extra = -1;
   if (first_extra < 0)
     for (int i = 0; object_methods[i]; i++) if (sp_streq(object_methods[i], "then")) { first_extra = i; break; }
   if (k < first_extra) return 1;
+  AnDesugarCaches *ad = ad_caches(c);
   const NodeTable *nt = c->nt;
-  if (!(m_nt == nt && m_ver == nt->version && m_edits == nt->edits)) {
+  if (!(ad->oma.nt == nt && ad->oma.ver == nt->version && ad->oma.edits == nt->edits)) {
     unsigned bits = 0;
     static const NodeKind kinds[] = { NK_SymbolNode, NK_StringNode };
     for (int q = 0; q < 2; q++)
@@ -87,9 +95,9 @@ static int object_method_arm(Compiler *c, int k) {
             bits |= 1u << (i - first_extra);
         }
       }
-    m_nt = nt; m_ver = nt->version; m_edits = nt->edits; m_bits = bits;
+    ad->oma.nt = nt; ad->oma.ver = nt->version; ad->oma.edits = nt->edits; ad->oma.bits = bits;
   }
-  return k - first_extra < 32 && (m_bits >> (k - first_extra)) & 1u;
+  return k - first_extra < 32 && (ad->oma.bits >> (k - first_extra)) & 1u;
 }
 /* ...and the reflections on ivars, which a name the program computes reaches
    only where it spells one (an_ivar_reflection_spelled): an arm of
@@ -106,9 +114,11 @@ static const char *const ivar_reflection_names[] = { "instance_variables", "inst
    writes `private :instance`, and its every computed send would get the
    arms back (#14576). */
 int an_ivar_reflection_spelled(Compiler *c) {
-  static const NodeTable *m_nt; static unsigned m_ver; static unsigned long m_edits; static int m_ans = -1;
+  AnDesugarCaches *ad = ad_caches(c);
   const NodeTable *nt = c->nt;
-  if (m_ans >= 0 && m_nt == nt && m_ver == nt->version && m_edits == nt->edits) return m_ans;
+  if (ad->ir_spelled.ans >= 0 && ad->ir_spelled.nt == nt && ad->ir_spelled.ver == nt->version &&
+      ad->ir_spelled.edits == nt->edits)
+    return ad->ir_spelled.ans;
   int ans = 0;
   static const NodeKind kinds[] = { NK_SymbolNode, NK_StringNode };
   for (int q = 0; q < 2 && !ans; q++)
@@ -124,7 +134,7 @@ int an_ivar_reflection_spelled(Compiler *c) {
           if (strncmp(p, v, l) == 0) ans = 1;
       if (ans) break;
     }
-  m_nt = nt; m_ver = nt->version; m_edits = nt->edits; m_ans = ans;
+  ad->ir_spelled.nt = nt; ad->ir_spelled.ver = nt->version; ad->ir_spelled.edits = nt->edits; ad->ir_spelled.ans = ans;
   return ans;
 }
 /* While desugar_dynamic_send runs, each class's names are computed once:
@@ -142,36 +152,31 @@ int an_ivar_reflection_spelled(Compiler *c) {
    and class counts, as the chain lookup's memo is kept), the parents and
    aliases (comp_class_shape_gen), and the readers and writers
    (comp_table_gen). */
-static void dsn_inames_free(char **in, int n) {
-  for (int i = 0; i < n; i++) free(in[i]);
-  free(in);
+static void dsend_free_names(char **names, int n) {
+  for (int k = 0; k < n; k++) free(names[k]);
+  free(names);
 }
 static void dsn_memo_free(Compiler *c) {
   if (c->dsn.names) {
-    for (int i = 0; i < c->dsn.ncls * 2 + 2; i++) {
-      if (c->dsn.n[i] < 0) continue;
-      for (int j = 0; j < c->dsn.n[i]; j++) free(c->dsn.names[i][j]);
-      free(c->dsn.names[i]);
-    }
+    for (int i = 0; i < c->dsn.ncls * 2 + 2; i++)
+      if (c->dsn.n[i] >= 0) dsend_free_names(c->dsn.names[i], c->dsn.n[i]);
   }
   free(c->dsn.names); free(c->dsn.n);
-  dsn_inames_free(c->dsn.inames, c->dsn.ninames);
+  dsend_free_names(c->dsn.inames, c->dsn.ninames);
   free(c->dsn.every);
   if (c->dsn.own) {
     for (int i = 0; i < c->dsn.ncls; i++)
-      if (c->dsn.nown[i] >= 0) dsn_inames_free(c->dsn.own[i], c->dsn.nown[i]);
+      if (c->dsn.nown[i] >= 0) dsend_free_names(c->dsn.own[i], c->dsn.nown[i]);
   }
   free(c->dsn.own); free(c->dsn.nown);
   c->dsn.own = NULL; c->dsn.nown = NULL;
-  dsn_inames_free(c->dsn.all, c->dsn.nall);
-  dsn_inames_free(c->dsn.all_any_keys, c->dsn.nall_any);
+  dsend_free_names(c->dsn.all, c->dsn.nall);
+  dsend_free_names(c->dsn.all_any_keys, c->dsn.nall_any);
   anh_free(&c->dsn.all_seen); memset(&c->dsn.all_seen, 0, sizeof c->dsn.all_seen);
   anh_free(&c->dsn.all_any); memset(&c->dsn.all_any, 0, sizeof c->dsn.all_any);
-  for (int i = 0; i < c->dsn.cm_yes.n; i++) free((char *)c->dsn.cm_yes.key[i]);
-  for (int i = 0; i < c->dsn.cm_no.n; i++) free((char *)c->dsn.cm_no.key[i]);
-  anh_free(&c->dsn.cm_yes); memset(&c->dsn.cm_yes, 0, sizeof c->dsn.cm_yes);
-  anh_free(&c->dsn.cm_no); memset(&c->dsn.cm_no, 0, sizeof c->dsn.cm_no);
-  dsn_inames_free(c->dsn.bi, c->dsn.nbi);
+  anh_free_owned(&c->dsn.cm_yes);
+  anh_free_owned(&c->dsn.cm_no);
+  dsend_free_names(c->dsn.bi, c->dsn.nbi);
   anh_free(&c->dsn.bi_seen); memset(&c->dsn.bi_seen, 0, sizeof c->dsn.bi_seen);
   c->dsn.bi = NULL; c->dsn.nbi = 0; c->dsn.bi_built = 0; c->dsn.nbi_held = 0;
   c->dsn.all = NULL; c->dsn.nall = 0; c->dsn.all_built = 0;
@@ -385,7 +390,7 @@ static int dsend_receiver_names_uncached(Compiler *c, int cls, int subclasses, c
       if (c->dsn.on) nk = dsend_cplan_names(c, k, &kn);
       else nk = dsend_class_names_uncached(c, k, &kn);
       for (int j = 0; j < nk; j++) dsend_add_name(&names, &n, &cap, &seen, kn[j]);
-      if (!c->dsn.on) dsn_inames_free(kn, nk);
+      if (!c->dsn.on) dsend_free_names(kn, nk);
     }
   }
   if (cls >= 0) dsend_add_every_object_names(c, cls, in, nin, &names, &n, &cap, &seen);
@@ -393,7 +398,7 @@ static int dsend_receiver_names_uncached(Compiler *c, int cls, int subclasses, c
   if (an_ivar_reflection_spelled(c))
     for (int k = 0; object_ivar_reflections[k]; k++) dsend_add_name(&names, &n, &cap, &seen, object_ivar_reflections[k]);
   anh_free(&seen);
-  if (owned) dsn_inames_free(in, nin);
+  if (owned) dsend_free_names(in, nin);
   *out = names;
   return n;
 }
@@ -766,8 +771,7 @@ static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
       ok = nt_kind(nt, el[i]) != NK_SplatNode && dsend_literal_names(c, el[i], names, n, &cap, &seen);
     anh_free(&seen);
     if (ok && *n > 0) return 1;
-    for (int k = 0; k < *n; k++) free((*names)[k]);
-    free(*names); *names = NULL; *n = 0;
+    dsend_free_names(*names, *n); *names = NULL; *n = 0;
     return 0;
   }
   if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
@@ -820,8 +824,7 @@ static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
   }
   anh_free(&seen);
   if (!ok || nw == 0 || *n == 0) {
-    for (int k = 0; k < *n; k++) free((*names)[k]);
-    free(*names); *names = NULL; *n = 0;
+    dsend_free_names(*names, *n); *names = NULL; *n = 0;
     return 0;
   }
   return 1;
@@ -889,9 +892,8 @@ static void dsend_mm_note_block(DsendMmBlocks *b, const char *name) {
   if (!anh_has(&b->with, name)) anh_add(&b->with, sp_xstrdup(name));
 }
 static void dsend_mm_blocks_free(DsendMmBlocks *b) {
-  for (int k = 0; k < b->with.n; k++) free((char *)b->with.key[k]);
-  anh_free(&b->with);
-  memset(b, 0, sizeof *b);
+  anh_free_owned(&b->with);
+  b->known = 0; b->all = 0;
 }
 /* (blocks: which of them come with a block. A name handed on comes with the block it came with, where the call hands
    on its method_missing's own) */
@@ -976,8 +978,7 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
   }
   anh_free(&seen);
   if (!ok || *n == 0) {
-    for (int k = 0; k < *n; k++) free((*names)[k]);
-    free(*names); *names = NULL; *n = 0;
+    dsend_free_names(*names, *n); *names = NULL; *n = 0;
     return 0;
   }
   return 1;
@@ -1089,9 +1090,8 @@ static int dsend_module_extends_modules(Compiler *c, int mod_node) {
     /* an extend anywhere else gives the module to a class or an object */
     for (int id = an_calls_named_first(c, "extend"); id >= 0; id = an_calls_named_next(id))
       if (!body_extend[id]) dsx_off(c, id);
-    static const char *const sends[] = { "send", "__send__", "public_send" };
-    for (int q = 0; q < 3; q++)
-      for (int id = an_calls_named_first(c, sends[q]); id >= 0; id = an_calls_named_next(id)) {
+    for (int q = 0; send_family_names[q]; q++)
+      for (int id = an_calls_named_first(c, send_family_names[q]); id >= 0; id = an_calls_named_next(id)) {
         int ac = 0; const int *av = nt_call_args(nt, id, &ac);
         if (ac > 1 && nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), "extend")) dsx_off(c, id);
       }
@@ -1224,7 +1224,7 @@ static int dsend_class_names(Compiler *c, int cls, char ***out) {
   int nin = 0, owned, n0 = n;
   char **in = dsn_inames(c, &nin, &owned);
   dsend_add_every_object_names(c, -1, in, nin, &names, &n, &cap, &seen);
-  if (owned) dsn_inames_free(in, nin);
+  if (owned) dsend_free_names(in, nin);
   anh_free(&seen);
   /* (not a method the compiler made for itself, the enumerator's `__enumw_map` or a builtin's per-site copy, which
      no Ruby name reaches) */
@@ -1788,7 +1788,6 @@ static int dsend_kernel_short_guard(Compiler *c, int id, int recv, const char *n
   nt_node_set_ref(nt, or, "right", guard);
   return or;
 }
-int elab_class_includes_kernel(Compiler *c, int cls);
 /* Does every method a call of `name` may reach take no keywords? No
    builtin of the name takes any (nor counts one it takes as a positional,
    raise's cause:), no method of the program's of the name has a keyword,
@@ -1812,7 +1811,6 @@ static int dsend_name_kwless(Compiler *c, const char *name, ANameHash *kwdefs, i
   }
   return !anh_has(kwdefs, name);
 }
-static int dsend_name_only_outside(Compiler *c, int id, int recv, const char *name);
 int g_dsend_fwd_arms;
 static int desugar_dynamic_send_inner(Compiler *c);
 /* `x.is_a?(1)`, kind_of? and instance_of? given a literal that is no class or module: CRuby's TypeError, after the
@@ -2317,7 +2315,7 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
   if (comp_builtin_class_named(c, "Object") < 0) {
     int nin = 0, owned; char **in = dsn_inames(c, &nin, &owned);
     dsend_add_every_object_names(c, -1, in, nin, own, nown, cap, seen);
-    if (owned) dsn_inames_free(in, nin);
+    if (owned) dsend_free_names(in, nin);
   }
 }
 
@@ -2376,7 +2374,7 @@ static int dsn_builtin_names(Compiler *c, const char **held, int nheld, char ***
   int same = c->dsn.bi_built && c->dsn.nbi_held == nheld;
   for (int k = 0; same && k < nheld; k++) same = sp_streq(c->dsn.bi_held[k], held[k]);
   if (!same) {
-    dsn_inames_free(c->dsn.bi, c->dsn.nbi);
+    dsend_free_names(c->dsn.bi, c->dsn.nbi);
     anh_free(&c->dsn.bi_seen); memset(&c->dsn.bi_seen, 0, sizeof c->dsn.bi_seen);
     c->dsn.bi = NULL; c->dsn.nbi = 0;
     int cap = 0;
@@ -2567,7 +2565,6 @@ static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, cons
   return cp;
 }
 
-static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int cap, int *guard);
 /* Is blk a block no call refuses: a literal one, `&nil`, or the method's own block parameter, never assigned? Another
    `&x` may hold what is no Proc, which the call that carries it raises TypeError for. */
 static int dsend_block_is_sound(Compiler *c, int id, int blk) {
@@ -2596,12 +2593,12 @@ static int dsend_name_has_def(Compiler *c, const char *name, int depth) {
 }
 /* Is `name` a writer's (`size=`) no def of the program's spells, so that it takes no block: an attribute's, a Struct
    member's or a builtin's? Its arm is the plain write, which no lowering makes of a call that carries one. */
-static int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name) {
+int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name) {
   size_t n = strlen(name);
   if (n < 2 || name[n - 1] != '=' || !(name[0] == '_' || isalpha((unsigned char)name[0]) || (name[0] & 0x80))) return 0;
   return dsend_block_is_sound(c, id, blk) && !dsend_name_has_def(c, name, 0);
 }
-static int dsend_writer_has_class_mm(Compiler *c, int id, int recv) {
+int dsend_writer_has_class_mm(Compiler *c, int id, int recv) {
   if (ty_is_object(infer_type(c, recv))) return 0;
   for (int k = 0; k < c->nclasses; k++)
     if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 && !cls_fact_excludes_class_value(c, recv, k)) return 1;
@@ -2644,19 +2641,28 @@ enum { DTB_ANY_NAMES = 256 };
    plain write of an attribute, and no plain call of a method that takes none) */
 static const char dtb_any_cls[] = "any with block", dtb_any_nb_cls[] = "any";
 static int dtb_is_any(const char *cls) { return cls == dtb_any_cls || cls == dtb_any_nb_cls; }
-static int dsend_recv_unsettled(Compiler *c, int n);
 /* (top: the helper of the names only a top-level def answers, dtb_top_route) */
-static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int site_recv) {
-  AnDesugarCaches *ad = ad_caches(c);
-  int pub = sp_streq(sn, "public_send");
+static int dtb_find_helper(Compiler *c, AnDesugarCaches *ad, const char *cls, int pub, int top, int run) {
   for (int i = 0; i < ad->dtb.n; i++)
-    if (sp_streq(ad->dtb.v[i].cls, cls) && ad->dtb.v[i].pub == pub) {
+    if (ad->dtb.v[i].top == top && sp_streq(ad->dtb.v[i].cls, cls) && ad->dtb.v[i].pub == pub) {
       if (run && !c->scopes[ad->dtb.v[i].scope].reachable) {
         c->scopes[ad->dtb.v[i].scope].reachable = 1;
         comp_touch_scope(c->scopes[ad->dtb.v[i].scope].idx);
       }
       return i;
     }
+  return -1;
+}
+static void dtb_invalidate_helper(NodeTable *nt, DtbHelper *d) {
+  d->lowered = 0;
+  nt_node_set_arr(nt, d->call, "dyn_send_arms", NULL, 0);
+  nt_pass_flag_clear(nt, d->call, NT_PF_DYN_SEND_COMPLETE);
+}
+static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int site_recv) {
+  AnDesugarCaches *ad = ad_caches(c);
+  int pub = sp_streq(sn, "public_send");
+  int existing = dtb_find_helper(c, ad, cls, pub, 0, run);
+  if (existing >= 0) return existing;
   NodeTable *nt = (NodeTable *)c->nt;
   /* (first of the helper's nodes: a fact is given to a node past those that have one) */
   int rr = cdef_local(nt, "LocalVariableReadNode", "__dtb_r");
@@ -2751,7 +2757,7 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   int mode = dsend_env_mode();
   if (mode == 2 || (mode != 1 && nuse < DTB_AUTO_NAMES)) return 0;
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_safe_nav(nt, id) || nt_pass_flag(nt, id, NT_PF_DTB_INNER)) return 0;
-  if (!(sp_streq(sn, "send") || sp_streq(sn, "__send__") || sp_streq(sn, "public_send"))) return 0;
+  if (!is_send_family(sn)) return 0;
   int blk = nt_ref(nt, id, "block");
   if (blk >= 0 && nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int argc = 0;
@@ -2831,9 +2837,7 @@ void dtb_mm_name(Compiler *c, int mi, const char *nm) {
     if (!at || anh_has(&d->names, nm) || nt_int(nt, d->call, "dyn_send_no_lit_relower", 0)) continue;
     anh_add(&d->names, sp_xstrdup(nm));
     if (!d->lowered) continue;
-    d->lowered = 0;
-    nt_node_set_arr(nt, d->call, "dyn_send_arms", NULL, 0);
-    nt_pass_flag_clear(nt, d->call, NT_PF_DYN_SEND_COMPLETE);
+    dtb_invalidate_helper(nt, d);
   }
 }
 
@@ -2932,7 +2936,7 @@ static void dtop_drop(ANameHash *h, const char *nm) {
 static const ANameHash *dtop_names(Compiler *c) {
   AnDesugarCaches *ad = ad_caches(c);
   if (ad->dtop.on && ad->dtop.nscopes == c->nscopes && ad->dtop.nclasses == c->nclasses) return &ad->dtop.names;
-  ad_anh_free_owned(&ad->dtop.names);
+  anh_free_owned(&ad->dtop.names);
   memset(&ad->dtop, 0, sizeof ad->dtop);
   ad->dtop.on = 1; ad->dtop.nscopes = c->nscopes; ad->dtop.nclasses = c->nclasses;
   ANameHash other = {0};
@@ -2957,7 +2961,7 @@ static const ANameHash *dtop_names(Compiler *c) {
         !elab_main_always_private(c, sc->name)) continue;
     anh_add(&ad->dtop.names, sp_xstrdup(sc->name));
   }
-  ad_anh_free_owned(&other);
+  anh_free_owned(&other);
   return &ad->dtop.names;
 }
 
@@ -2966,14 +2970,8 @@ static const ANameHash *dtop_names(Compiler *c) {
    made at the first. */
 static int dtb_top_helper(Compiler *c, const char *key, int pub, int nrest, int run) {
   AnDesugarCaches *ad = ad_caches(c);
-  for (int i = 0; i < ad->dtb.n; i++)
-    if (ad->dtb.v[i].top && sp_streq(ad->dtb.v[i].cls, key) && ad->dtb.v[i].pub == pub) {
-      if (run && !c->scopes[ad->dtb.v[i].scope].reachable) {
-        c->scopes[ad->dtb.v[i].scope].reachable = 1;
-        comp_touch_scope(c->scopes[ad->dtb.v[i].scope].idx);
-      }
-      return i;
-    }
+  int existing = dtb_find_helper(c, ad, key, pub, 1, run);
+  if (existing >= 0) return existing;
   NodeTable *nt = (NodeTable *)c->nt;
   char hn[256], an[16];
   snprintf(hn, sizeof hn, "__dtb %s %s", pub ? "public_send" : "send", key);
@@ -3013,7 +3011,7 @@ static int dtb_top_key(Compiler *c, int id, int recv, const char *sn, const int 
   NodeTable *nt = (NodeTable *)c->nt;
   if (argc - 1 > DTB_TOP_ARGS || nt_safe_nav(nt, id) || nt_pass_flag(nt, id, NT_PF_DTB_INNER) || nt_ref(nt, id, "block") >= 0 ||
       nt_int(nt, id, "method_call", 0) || nt_int(nt, id, "reduce_send", 0)) return 0;
-  if (!(sp_streq(sn, "send") || sp_streq(sn, "__send__") || sp_streq(sn, "public_send"))) return 0;
+  if (!is_send_family(sn)) return 0;
   const Scope *site = comp_scope_of(c, id);
   if (!site || (site->class_id >= 0 && site->class_id < c->nclasses && class_is_blank_slate(c, site->class_id)) ||
       (site->class_id < 0 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))) return 0;
@@ -3036,9 +3034,8 @@ static int dtb_top_key(Compiler *c, int id, int recv, const char *sn, const int 
 static int dtop_shared(Compiler *c, const char *key) {
   AnDesugarCaches *ad = ad_caches(c);
   if (!ad->dtopk.on) {
-    static const char *const names[] = { "send", "__send__", "public_send", NULL };
     const NodeTable *nt = c->nt;
-    int *calls, n = an_calls_named_any(c, names, nt->count, &calls);
+    int *calls, n = an_calls_named_any(c, send_family_names, nt->count, &calls);
     ad->dtopk.on = 1;
     for (int i = 0; i < n; i++) {
       char k[160];
@@ -3065,7 +3062,7 @@ static int dtop_shared(Compiler *c, const char *key) {
 }
 static void dtop_shared_reset(Compiler *c) {
   AnDesugarCaches *ad = ad_caches(c);
-  ad_anh_free_owned(&ad->dtopk.keys);
+  anh_free_owned(&ad->dtopk.keys);
   ad->dtopk.on = 0;
 }
 /* A send on an object or a class of the program's reaches each top-level
@@ -3099,11 +3096,7 @@ static int dtb_top_route(Compiler *c, int id, int recv, const char *sn, const in
     anh_add(&d->names, sp_xstrdup((*use)[k]));
     grew = 1;
   }
-  if (grew && d->lowered) {
-    d->lowered = 0;
-    nt_node_set_arr(nt, d->call, "dyn_send_arms", NULL, 0);
-    nt_pass_flag_clear(nt, d->call, NT_PF_DYN_SEND_COMPLETE);
-  }
+  if (grew && d->lowered) dtb_invalidate_helper(nt, d);
   *use = *kept = left; *nuse = nl;
   return h;
 }
@@ -3128,22 +3121,12 @@ static int dtb_top_arm(Compiler *c, int id, int recv, int h, const int *rest, in
   return call;
 }
 
-static void dsend_free_names(char **names, int n) {
-  for (int k = 0; k < n; k++) free(names[k]);
-  free(names);
-}
-
 static void dsend_anh_absorb(ANameHash *dst, char **names, int n) {
   for (int k = 0; k < n; k++) {
     if (!anh_has(dst, names[k])) anh_add(dst, names[k]);
     else free(names[k]);
   }
   free(names);
-}
-
-static void dsend_anh_free_keys(ANameHash *h) {
-  for (int k = 0; k < h->n; k++) free((char *)h->key[k]);
-  anh_free(h);
 }
 
 static int dsend_has_pending_site(Compiler *c, const NodeTable *nt, int n0, int **out_calls, int *out_ncalls) {
@@ -3223,7 +3206,7 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
         else st->own[w++] = st->own[k];
       }
       st->nown = w;
-      dsend_anh_free_keys(&held_names);
+      anh_free_owned(&held_names);
     }
     int fits = st->splat_src >= 0;
     for (int k = 0; k < st->nown && !fits; k++) fits = !dsend_defined_arity_excludes(c, st->own[k], st->nrest);
@@ -3271,7 +3254,7 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
       if (anh_has(&answers, lits[k]) || (all_any && anh_has(all_any, lits[k]))) picked[npick++] = lits[k];
     for (int k = 0; k < nlit && npick < 256; k++)
       if (!anh_has(&answers, lits[k]) && !(all_any && anh_has(all_any, lits[k]))) picked[npick++] = lits[k];
-    dsend_anh_free_keys(&answers);
+    anh_free_owned(&answers);
     st->use = picked; st->nuse = npick;
   }
 }
@@ -3589,8 +3572,7 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
       }
       if (kept) { st->nown = w; if (st->nprog >= 0) st->nprog = wprog; }
       anh_free(&keep);
-      for (int k = 0; k < nln; k++) free(ln[k]);
-      free(ln);
+      dsend_free_names(ln, nln);
     }
   }
   if (st->nown == 0) { free(st->own); st->own = NULL; return -1; }
@@ -4307,8 +4289,7 @@ static int desugar_dynamic_instance_method(Compiler *c) {
       comp_stamp_nodes_from(c, base, id);
       changed = 1;
     }
-    for (int k = 0; k < nown; k++) free(own[k]);
-    free(own);
+    dsend_free_names(own, nown);
   }
   free(ids);
   return changed;
@@ -4438,8 +4419,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       }
       free(cand);
       anh_free(&made);
-      for (int k = 0; k < nb; k++) free(bn[k]);
-      free(bn);
+      dsend_free_names(bn, nb);
       anh_free(&bseen); anh_free(&seen);
     }
     int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(nown > 0 ? nown : 1));

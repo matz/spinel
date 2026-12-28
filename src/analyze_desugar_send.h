@@ -19,7 +19,6 @@ int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closure
 int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 int mm_path_node(NodeTable *nt, int like, const char *qn);
 int program_defines_name_off_class(const NodeTable *nt, int n0, const char *name, int recv);
-int recv_from_block_call(const NodeTable *nt, int recv);
 int socket_send_boxed(Compiler *c, const NodeTable *nt, int id, TyKind recv_ty);
 int socket_send_untyped(const NodeTable *nt, int id, TyKind recv_ty);
 
@@ -32,5 +31,7 @@ extern const char *const object_methods[];
 extern const char *const object_ivar_reflections[];
 int dsend_arm_block(Compiler *c, NodeTable *nt, int blk, Scope *sc);
 int dsend_poly_builtin_classes(Compiler *c, const char **out, int cap);
+int dsend_writer_has_class_mm(Compiler *c, int id, int recv);
+int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name);
 void dtb_mm_name(Compiler *c, int mi, const char *nm);
 #endif

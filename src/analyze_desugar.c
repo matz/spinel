@@ -84641,6 +84641,71 @@ static int cmw_word_of(NodeTable *nt, int st) {
   free(ids);
   return ok ? b[0] : -1;
 }
+/* Does a body of the module name mix a module in, or does any statement of header m where m is given? */
+static int cmw_mixes(const NodeTable *nt, const char *name, int m) {
+  static const NodeKind hdrs[] = { NK_ModuleNode, NK_ClassNode };
+  static const char *const hows[] = { "include", "prepend", "extend", NULL };
+  for (int h = 0; h < 2; h++) NT_FOREACH_KIND(nt, hdrs[h], o) {
+    const char *on = class_def_bare_name(nt, o);
+    int bn = 0; const int *b = (m >= 0 ? o == m : on && sp_streq(on, name)) ? nt_arr(nt, class_def_body(nt, o), "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) if (nt_kind(nt, b[i]) == NK_CallNode && nt_str(nt, b[i], "name") && str_in(nt_str(nt, b[i], "name"), hows)) return 1;
+  }
+  return 0;
+}
+static void cmw_list_edit(NodeTable *nt, int list, int drop, int add, int at, int after) {
+  int bn = 0, n = 0; const int *b = nt_arr(nt, list, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  for (int i = 0; i < bn; i++) {
+    if (b[i] == at && !after) nb[n++] = add;
+    if (b[i] != drop) nb[n++] = b[i];
+    if (b[i] == at && after) nb[n++] = add;
+  }
+  nt_node_set_arr(nt, list, "body", nb, n);
+  free(nb);
+}
+/* The two words in two bodies of a class, `class K; prepend A; end; class K; prepend P; end`: st, P's word or the
+   condition around it, stands in list, the body of tops[u]. Where the statements between the words run none of the
+   program's code, P's word goes ahead of A's, or, where P itself is written between them, A's word right behind P's.
+   A mixin between that brings modules of its own, and one in another class, which may be a subclass that asks what K
+   has, leave the words as they are. */
+static int cmw_order_reopened(NodeTable *nt, const int *tops, int u, int list, int st, int w, int hooks) {
+  static const char *const hows[] = { "include", "prepend", "extend", NULL };
+  const char *kn = class_def_bare_name(nt, tops[u]), *how = cmw_how(nt, w), *p = cmx_named(nt, w);
+  int bn = 0, others = 0, pdef = 0; const int *b = nt_arr(nt, list, "body", &bn);
+  if (!kn || !cmx_plain_module(nt, p)) return 0;
+  int j = 0;
+  while (j < bn && b[j] != st) j++;
+  for (int t = u; t >= 0; t--) {
+    const char *tn = nt_is_class_or_mod_kind(nt_kind(nt, tops[t])) ? class_def_bare_name(nt, tops[t]) : NULL;
+    if (tn && sp_streq(tn, kn)) {
+      int l = class_def_body(nt, tops[t]), n = 0;
+      if (l >= 0 && nt_kind(nt, l) != NK_StatementsNode) return 0;
+      b = l >= 0 ? nt_arr(nt, l, "body", &n) : NULL;
+      for (int i = (t == u ? j : n) - 1; i >= 0; i--) {
+        const char *hi = cmw_how(nt, b[i]), *a = hi ? cmx_named(nt, b[i]) : NULL;
+        if (hi && t < u && sp_streq(hi, how) && cmw_prepends(nt, p, a, w)) {
+          if (!cmx_plain_module(nt, a) || (pdef && others)) return 0;
+          int at = b[i];
+          if (pdef) { cmw_list_edit(nt, list, -1, at, st, 1); cmw_list_edit(nt, l, at, -1, -1, 0); }
+          else { cmw_list_edit(nt, l, -1, st, at, 0); cmw_list_edit(nt, list, st, -1, -1, 0); }
+          return 1;
+        }
+        int vn = 0;   /* (`private def x`) */
+        const int *va = nt_kind(nt, b[i]) == NK_CallNode && nt_ref(nt, b[i], "receiver") < 0 && visibility_of_name(nt_str(nt, b[i], "name")) ? nt_call_args(nt, b[i], &vn) : NULL;
+        if (va && vn == 1 && nt_kind(nt, va[0]) == NK_DefNode) continue;
+        if (!mo_inert_body_stmt(nt, b[i], hooks) || (hi && (sp_streq(a, p) || cmw_mixes(nt, a, -1)))) return 0;
+        const char *wn = !hi && nt_kind(nt, b[i]) == NK_CallNode ? nt_str(nt, b[i], "name") : NULL;
+        if (wn && str_in(wn, hows)) return 0;   /* (of two modules) */
+        others |= hi && sp_streq(hi, how);
+      }
+      continue;
+    }
+    if (!enum_order_inert(nt, tops[t], hooks)) return 0;
+    if (tn && sp_streq(tn, p)) pdef = 1;
+    else if (tn && cmw_mixes(nt, tn, tops[t])) return 0;
+  }
+  return 0;
+}
 /* `prepend A; prepend P` where P's body prepends A: P comes with A in front of it, and CRuby, which finds A in the
    class's chain, puts P right behind it. That is the chain of `prepend P; prepend A`, so P's word moves ahead of A's,
    past definitions and mixins alone, with the condition it stands under (cmw_word_of). include and extend likewise,
@@ -84673,6 +84738,20 @@ int desugar_mixin_brought_order(Compiler *c) {
         const char *hi = cmw_how(nt, b[i]);
         if (hi ? sp_streq(hi, how) && cmw_prepends(nt, p, cmx_named(nt, b[i]), w) && cmx_plain_module(nt, cmx_named(nt, b[i])) : 0) to = i;
         else if (!hi && nt_kind(nt, b[i]) != NK_DefNode) break;
+      }
+      if (to < 0) {   /* (A's word in an earlier body) */
+        NT_FOREACH_KIND(nt, NK_StatementsNode, tl) {
+          int tn = 0, u = 0; const int *ts = nt_arr(nt, tl, "body", &tn);
+          while (u < tn && ts[u] != m) u++;
+          if (u == tn) continue;
+          if (cmw_order_reopened(nt, ts, u, list, b[j], w, mo_program_hooks(nt))) {
+            changed = 1;
+            b = nt_arr(nt, list, "body", &bn);
+            if (j >= bn || nt_kind(nt, b[j]) == NK_NONE || cmw_word_of(nt, b[j]) != w) j--;   /* (the word has left this body) */
+          }
+          break;
+        }
+        continue;
       }
       if (to < 0 || !cmx_plain_module(nt, p)) continue;
       int *nb = sp_xmalloc(sizeof(int) * (size_t)bn), n = 0;

@@ -116,7 +116,7 @@ extern SpBuildModes g_mode;
 #define g_gc_none      (g_mode.gc_none)
 #define g_plan_check   (g_mode.plan_check)
 #define g_arm_check    (g_mode.arm_check)
-int an_rat_boxed(int id);
+int an_rat_boxed(const Compiler *c, int id);
 int an_rat_value(Compiler *c, int n);
 int an_float_step_dynamic_limit(Compiler *c, int id);
 int an_int_step_boxed(Compiler *c, int id, int infer);
@@ -1027,6 +1027,9 @@ int elab_program_may_take(Compiler *c, const char *nm);
    the call (elab_program_may_take)? The record places such a block at its
    call, and a bare call in it may take the receiver as self. */
 int elab_ie_runs_block_now(Compiler *c, const char *nm);
+/* Does every method of the program's a call of nm may run only run the block it is given before it answers, with the
+   self the block was written on: by a yield or a call, or a hand-on to a method that does so too? */
+int elab_name_keeps_block_self(Compiler *c, const char *nm);
 /* the scope walk made method scope `scope` of def or define_method node
    `node`: the record's version of it holds it (LrDef.scope) */
 void elab_def_scope(Compiler *c, int node, int scope);
@@ -1414,7 +1417,8 @@ int elab_closing_words_late(Compiler *c, int k, const char *name, int cls);
 /* Is stmt a statement of the body that made class cls, with none ahead of it there that runs a call? */
 int class_body_starts_to(Compiler *c, int cls, int stmt);
 /* A direct definition in the class's original body, before the header
-   or any earlier statement can run program code. */
+   or any earlier statement can run program code; or one of a module the
+   class, or a superclass, takes in there. */
 int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);
 int elab_capture_undef(Compiler *c, const ElabVersion *ev);
 /* Did the record read a send of a spelled name, or an alias of a class method, on class cls as the call it makes? */
@@ -2015,6 +2019,7 @@ int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
 int an_prog_meta_by_value(void);
+int an_prog_gives_by_value(void);   /* does the program define or rename a method by a name it computes? */
 /* A single word-sized Integer literal, including nested parentheses. */
 int an_pow_literal(const NodeTable *nt, int id, long long *value);
 /* the timeout: value of a call in Queue's timed pop / push form, -1 otherwise

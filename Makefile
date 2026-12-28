@@ -1383,6 +1383,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/^struct sp_Left_s \{/,/^\}/' "$$tmp/gbo.c" | grep -Fq 'sp_PolyPolyHash * iv_letters;' && awk '/^struct sp_Right_s \{/,/^\}/' "$$tmp/gbo.c" | grep -Fq 'sp_PolyPolyHash * iv_numbers;' || { echo "infer-test: FAIL (a boxed getter receiver lost a possible owner)"; ok=0; }; \
 	$(SPINEL) test/array_filled_by_callee_shapes.rb -c --no-line-map -o "$$tmp/afs.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (array_filled_by_callee_shapes: -c)"; ok=0; }; \
 	[ "$$(awk '/^struct sp_Bag_s \{/,/^\}/' "$$tmp/afs.c" | grep -c 'sp_IntArray \* iv_[a-g];')" = 7 ] || { echo "infer-test: FAIL (an empty [] a helper only pushes into lost the helper's element kind)"; ok=0; }; \
+	SPINEL_CLS_FACTS=1 $(SPINEL) test/infer/open_receiver_beside_plain_self.rb -c -o "$$tmp/orp.c" 2> "$$tmp/orp.txt" >/dev/null || { echo "infer-test: FAIL (open_receiver_beside_plain_self: -c)"; ok=0; }; \
+	grep -Eq "_self.rb:34 eat receiver: Apple( [+]|$$)" "$$tmp/orp.txt" && grep -Eq "_self.rb:35 eat receiver: Pear( [+]|$$)" "$$tmp/orp.txt" || { echo "infer-test: FAIL (a dup or a << on a value of any class joined the elements of every such receiver through a self that holds none)"; ok=0; }; \
 	$(SPINEL) test/obj_array_reduce_narrows.rb -c --no-line-map -o "$$tmp/oar.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile obj_array_reduce_narrows)"; exit 1; }; \
 	awk '/^struct sp_Bin_s \{/,/^\}/' "$$tmp/oar.c" | grep -Fq 'sp_PtrArray * iv_cells;' || { echo "infer-test: FAIL (a reduce or an inject over an Array of one class kept it boxed)"; ok=0; }; \
 	$(SPINEL) test/dynamic_new_unreached_initialize.rb -c --no-line-map -o "$$tmp/dnu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (dynamic_new_unreached_initialize: -c)"; ok=0; }; \
@@ -2705,6 +2707,10 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	! grep -q 'did not converge' "$$tmp/bpc.err" || { echo "infer-test: FAIL (a boxed push into a local that is one of two other locals' Arrays pinned them again every round: the fixpoint ran to its cap)"; ok=0; }; \
 	$(SPINEL) test/empty_hash_default_any_key_group_converges.rb -c --no-line-map -o "$$tmp/ehd.c" >/dev/null 2>"$$tmp/ehd.err" || { echo "infer-test: FAIL (compile empty_hash_default_any_key_group_converges)"; ok=0; }; \
 	! grep -q 'did not converge' "$$tmp/ehd.err" || { echo "infer-test: FAIL (a parameter with an empty Hash default was narrowed and joined with its group's Hash of any key again every round: the fixpoint ran to its cap)"; ok=0; }; \
+	for f in defined_bare_builtin_method defined_on_basic_object_subclass boxed_string_each_char_in_place instance_exec_block_params_builtin_receiver block_self_boxed_receiver_two_arms forward_dots_empty_after_leading_param; do \
+	  $(SPINEL) test/$$f.rb -c --no-line-map -o "$$tmp/cvg.c" >/dev/null 2>"$$tmp/cvg.err" || { echo "infer-test: FAIL (compile $$f)"; ok=0; }; \
+	  ! grep -q 'did not converge' "$$tmp/cvg.err" || { echo "infer-test: FAIL ($$f: two passes undid each other's work every round: the fixpoint ran to its cap)"; ok=0; }; \
+	done; \
 	$(SPINEL) test/infer/when_boxed_keeps_capture_typed.rb -c --no-line-map -o "$$tmp/wbk.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile when_boxed_keeps_capture_typed)"; ok=0; }; \
 	grep -q 'sp_int sp_sq(sp_int lv_x)' "$$tmp/wbk.c" || { echo "infer-test: FAIL (a boxed when operand widened a Method capture held in a Method local and only called: sq's parameter went boxed)"; ok=0; }; \
 	$(SPINEL) test/infer/dead_constructor_no_arm.rb -c --no-line-map -o "$$tmp/dc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile dead_constructor_no_arm)"; exit 1; }; \
@@ -3355,12 +3361,15 @@ gate-props: thread-exit-status-test
 # optcarrot when `make optcarrot` has fetched it, and the programs the
 # corpus showed differing with one setter's count taken out. A local's type
 # uncounted differs in the first eight, a method's return type in the two
-# after them, a node's type in route_object_ivar.rb.
+# after them, a node's type in route_object_ivar.rb. In the last two a yield
+# was asked for while another method's sites were being joined, and answered
+# under that question.
 IMEMO_SHADOW_PROGRAMS = test/proc_curry_arity_arg.rb test/issue_3071.rb \
   test/string_receiver_snapshot_copy.rb test/issue_3069.rb test/to_set_forms.rb \
   test/enumerator_produce_pair.rb test/issue_3174.rb test/set_comparator_block.rb \
   test/builtin_singleton_alias_user.rb test/kw_only_positional_hash_sym_local.rb \
-  test/route_object_ivar.rb
+  test/route_object_ivar.rb test/new_block_yields_versioned_initialize.rb \
+  test/yield_in_replaced_method_reopened_callee.rb
 imemo-shadow-test: $(SPINEL)
 	@tmp=$$(mktemp -d /tmp/spinel-imemo.XXXXXX); ok=1; \
 	gen () { sh test/scale/$$1.sh $$2 > "$$tmp/$$3" && test -s "$$tmp/$$3" || \

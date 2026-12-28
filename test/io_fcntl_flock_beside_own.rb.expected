@@ -1,0 +1,67 @@
+1
+0
+0
+5
+7
+0
+0
+nil
+nil
+"fcntl 1 0"
+"fcntl 2 0"
+"fcntl 1 0"
+"sysseek 5 0"
+"sysseek 2 1"
+"flock 1"
+"flock 8"
+"advise normal 0 0"
+"advise sequential 0 10"
+0
+1
+ArgumentError: wrong number of arguments (given 2, expected 1)
+TypeError: no implicit conversion of String into Integer
+"fcntl 1 0"
+"sysseek 1 0"
+ArgumentError: wrong number of arguments (given 2, expected 1)
+"fcntl x 0"
+TypeError: advice must be a Symbol
+NoMethodError: undefined method 'flock' for an instance of IO
+NoMethodError: undefined method 'flock' for an instance of Integer
+NoMethodError: undefined method 'flock' for nil
+NoMethodError: undefined method 'flock' for an instance of String
+NoMethodError: undefined method 'fcntl' for an instance of Integer
+NoMethodError: undefined method 'fcntl' for nil
+1
+1
+false
+6
+2
+3
+TypeError: no implicit conversion of Symbol into Integer
+TypeError: no implicit conversion from nil to integer
+nil
+nil
+to_int
+to_int
+""
+NotImplementedError: Unsupported advice: :none
+0
+1
+0
+0
+"sysseek 2 SET"
+"sysseek 1 CUR"
+"sysseek 0 NONE"
+"sysseek 0 "
+"advise normal  0"
+"advise normal 0 "
+"advise"
+advise none
+"fcntl 2 true"
+"fcntl 1 0"
+"fcntl 2 false"
+"fcntl 1 "
+true
+"advise normal 0 -1"
+true
+true

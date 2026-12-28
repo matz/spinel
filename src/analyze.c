@@ -340,7 +340,7 @@ static ANameHash g_written, g_written_twice, g_by_name_words, g_symbol_names, g_
 /* the names a word that gives, takes away, renames or hides a method spells
    (an alias, an undef, define_method, a visibility word, also sent) */
 static ANameHash g_meta_names;
-static int g_written_by_value, g_meta_by_value;
+static int g_written_by_value, g_meta_by_value, g_given_by_value;
 static void an_written_add(ANameHash *st, const char *nm) {
   if (nm && !anh_has(st, nm)) anh_add(st, sp_xstrdup(nm));
 }
@@ -492,7 +492,10 @@ static void an_note_written_names(Compiler *c) {
           /* (`send(:define_method, :m)`: the word sent names them) */
           if (how == AN_CALLS && an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode) { mh = an_by_name_how(nt_str(nt, av[0], "value")); m0 = 1; }
           if (mh == AN_GIVES || mh == AN_GIVES_ALL || mh == AN_RENAMES || mh == AN_VIS)
-            for (int i = m0; i < an; i++) an_meta_name_add(nt, av[i]); }
+            for (int i = m0; i < an; i++) an_meta_name_add(nt, av[i]);
+          /* (`send(:define_method, n)`: the first argument sent is the name) */
+          if (m0 && (mh == AN_GIVES || mh == AN_GIVES_ALL || mh == AN_RENAMES) && (an < 2 || nt_kind(nt, av[1]) != NK_SymbolNode))
+            g_given_by_value = 1; }
         int lit_blk = nt_kind(nt, blk) == NK_BlockNode;
         int by_value_before = by_value;
         by_value = 0;
@@ -540,6 +543,7 @@ static void an_note_written_names(Compiler *c) {
             break;
         }
         if (by_value && (how == AN_GIVES || how == AN_GIVES_ALL || how == AN_RENAMES || how == AN_VIS)) g_meta_by_value = 1;
+        if (by_value && (how == AN_GIVES || how == AN_GIVES_ALL || how == AN_RENAMES)) g_given_by_value = 1;
         if (by_value && (how == AN_MIX || how == AN_MIX_HOOK)) { mixes = 1; by_value = 0; }
         if (by_value && is_file_load_name(nt_str(nt, id, "name"))) { loads = 1; by_value = 0; }
         by_value |= by_value_before;
@@ -599,6 +603,10 @@ int an_name_run_spelled(Compiler *c, const char *nm) {
    computes? */
 int an_prog_meta_by_value(void) {
   return g_meta_by_value;
+}
+/* ...define or rename one so (a visibility word gives no class a method)? */
+int an_prog_gives_by_value(void) {
+  return g_given_by_value;
 }
 
 static int cr_class_is_ancestor(Compiler *c, int sup, int cls) {
@@ -2247,6 +2255,19 @@ static int walk_range_sub_hop(Compiler *c, int recv) {
   TyKind t = obj >= 0 ? comp_ntype(c, obj) : TY_UNKNOWN;
   return ty_is_untyped(t) ? obj >= 0 : ty_is_object(t) && an_range_sub_own_each(c, ty_object_class(t));
 }
+/* Enumerator.product over a value that may be an object of the program, of any class: its size is made of its factors' */
+int comp_product_asks_size(Compiler *c, int id, int typed) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), an = 0;
+  if (recv < 0 || !sp_streq(nt_str(nt, id, "name"), "product") || nt_kind(nt, recv) != NK_ConstantReadNode ||
+      !sp_streq(nt_str(nt, recv, "name"), "Enumerator")) return 0;
+  const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    TyKind t = typed ? comp_ntype(c, av[i]) : TY_UNKNOWN;
+    if (ty_is_untyped(t) || ty_is_object(t) || nt_kind(nt, av[i]) == NK_SplatNode) return 1;
+  }
+  return 0;
+}
 /* A blockless cycle or walk (map, each_entry, a builtins/ copy of one) on a receiver that may be a boxed object of the
    program: the Enumerator's size asks the object's own (sp_obj_size_hook), which no call names. Before inference
    (typed 0) any receiver may be one. */
@@ -2255,6 +2276,7 @@ int comp_cycle_asks_size(Compiler *c, int id, int typed) {
   int recv = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
   if (!nm || nt_ref(nt, id, "block") >= 0) return 0;
+  if (comp_product_asks_size(c, id, typed)) return 1;
   if (recv < 0 && strncmp(nm, "__enum_", 7) == 0) {   /* (the walked value first) */
     int an = 0;
     const int *av = nt_call_args(nt, id, &an);
@@ -2653,6 +2675,11 @@ static void cr_seed_roots_and_index(CrReachCtx *R) {
       if (comp_class_is_module(c, &c->classes[k])) continue;
       for (int i = 0; i < 3; i++) {
         int mi = comp_method_in_chain(c, k, hooks[i], NULL);
+        if (mi >= 0) cr_live_reach(&R->lv, mi);
+      }
+      /* (and what the switch runs for it, where that is the entry over the hook's versions) */
+      for (int i = 1; i < 3; i++) {
+        int dc = -1, mi = cplan_copy_hook_fn(c, -1, k, hooks[i], &dc);
         if (mi >= 0) cr_live_reach(&R->lv, mi);
       }
     }
@@ -5534,6 +5561,8 @@ static int give_self_predicates_a_receiver(Compiler *c) {
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (nt_ref(nt, id, "receiver") >= 0) continue;
+    /* (defined?(freeze), which desugar_defined_method_call has asked of as the bare call it is) */
+    if (nt_int(nt, id, "defined_bare", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     int cargc = 0;
@@ -6521,7 +6550,8 @@ static int in_plain_class_body(const NodeTable *nt, const int *parent, int id) {
 /* May a `new` of the program's own be given to a class in a way the class tables do not hold: by a definer call
    of the name or of a computed one, an `alias`, or a def on a local? */
 static int data_new_defined_on_the_fly(const NodeTable *nt) {
-  int *parent = an_parent_map(nt), found = !parent;
+  const int *parent = nt_parents_pin(nt);
+  int found = 0;
   for (int id = 0; id < nt->count && !found; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_AliasMethodNode) {
@@ -6554,7 +6584,7 @@ static int data_new_defined_on_the_fly(const NodeTable *nt) {
       else if (singleton) found = 1;
     }
   }
-  free(parent);
+  nt_parents_unpin(nt);
   return found;
 }
 
@@ -6770,7 +6800,9 @@ static int struct_iter_body(Compiler *c, int ci, const char *name) {
   int ns = ast_stmts(nt, &en, 1);
   int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, el, "statements", ns);
-  nt_node_set_ref(nt, ifn, "predicate", ast_call(nt, -1, "block_given?", -1));
+  int bg = ast_call(nt, -1, "block_given?", -1);
+  nt_mark_builtin_call(nt, bg);
+  nt_node_set_ref(nt, ifn, "predicate", bg);
   nt_node_set_ref(nt, ifn, "statements", ys);
   nt_node_set_ref(nt, ifn, "subsequent", el);
   return ifn;
@@ -9302,6 +9334,7 @@ static int tk_maybe_nil_block(Compiler *c, NodeTable *nt, int id, int ba) {
   }
   else call = ast_call(nt, nt_clone_subtree(nt, ex), "call", ast_args(nt, &arg, 1));
   int pred = own ? ast_call(nt, -1, "block_given?", -1) : nt_clone_subtree(nt, ex);
+  if (own) nt_mark_builtin_call(nt, pred);
   int ifn = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, ifn, "predicate", pred);
   nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &call, 1));
@@ -16137,7 +16170,7 @@ static void proc_param_syms_intern(Compiler *c, int id);
 static int psb_may_be_symbol(Compiler *c, int node);
 static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
 static int an_program_symbol_in_value(Compiler *c);
-static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
+static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
   NodeKind ek = nt_kind(nt, ex);
@@ -16215,9 +16248,9 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   scope_local_intern(sc, vn);
   /* (fresh in each run of an enclosing block, as the Symbol local's is: two
      procs made in one walk keep their own Symbols) */
-  if (*parentp) free(*parentp);
-  *parentp = an_parent_map(nt);
-  if (*parentp) sv_block_local(nt, *parentp, id, vn);
+  const int *par = nt_parents_pin(nt);
+  sv_block_local(nt, par, id, vn);
+  nt_parents_unpin(nt);
   return 1;
 }
 
@@ -16291,7 +16324,6 @@ static int in_defined_operand(Compiler *c, int id) {
 }
 static int desugar_symbol_var_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int *parent = NULL;
   int changed = 0;
   int n0 = nt->count;
   static const char *const tp_names[] = { "to_proc", NULL };
@@ -16335,7 +16367,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     if (ex < 0 || nt_kind(nt, ex) == NK_NONE) continue;
     if (is_toproc && in_defined_operand(c, id)) continue;
     if (is_toproc && sym_to_proc_bind_recv(c, id, ex)) { changed = 1; continue; }
-    if (is_toproc && sym_to_proc_poly_split(c, id, ex, &parent)) { changed = 1; continue; }
+    if (is_toproc && sym_to_proc_poly_split(c, id, ex)) { changed = 1; continue; }
     /* (a literal's lambda is its own lowering's, made before this pass:
        desugar_sym_to_proc_lambda_at) */
     if (nt_kind(nt, ex) != NK_LocalVariableReadNode) continue;
@@ -16374,8 +16406,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     /* (A lambda called where it is made, `s.to_proc.call(x)`, runs before
        anything could write s, and stays a call the call desugars read; nor
        is one defined? asks about, which it never runs.) */
-    if (!parent && !(parent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    int pc = parent[id];
+    const int *par = nt_parents_pin(nt);
+    int pc = par[id];
+    nt_parents_unpin(nt);
     int bound = !(is_toproc && pc >= 0 &&
                   ((nt_kind(nt, pc) == NK_CallNode && nt_ref(nt, pc, "receiver") == id) ||
                    nt_kind(nt, pc) == NK_DefinedNode));
@@ -16504,11 +16537,14 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     nt_node_set_ref(nt, id, "body", stmts);
     comp_stamp_scope_from(c, base, id);
     if (sc2) lv_set_type(scope_local_intern(sc2, vn), TY_SYMBOL);
-    sv_block_local(nt, parent, id, vn);
+    {
+      const int *bpar = nt_parents_pin(nt);
+      sv_block_local(nt, bpar, id, vn);
+      nt_parents_unpin(nt);
+    }
     changed = 1;
   }
   free(cands);
-  free(parent);
   return changed;
 }
 
@@ -17347,7 +17383,7 @@ static int desugar_std_stream_bare_input(Compiler *c) {
   if (!std_stream_assigned(c, "$stdin")) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const calls_of[] = { "gets", "readline", "readlines", NULL };
-  int changed = 0, n0 = nt->count, *parent = NULL;
+  int changed = 0, n0 = nt->count;
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
@@ -17357,9 +17393,11 @@ static int desugar_std_stream_bare_input(Compiler *c) {
     if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline") && !sp_streq(nm, "readlines"))) continue;
     if (!nt_int(nt, id, "kernel_recv", 0) && std_stream_bare_call_own(c, id, nm)) continue;
     if (!comp_scope_of(c, id)) continue;
-    if (!parent) parent = an_parent_map(nt);
-    if (!parent || parent[id] < 0) continue;
-    int first = nt->count, up = parent[id];
+    const int *par = nt_parents_pin(nt);
+    int up = par[id];
+    nt_parents_unpin(nt);
+    if (up < 0) continue;
+    int first = nt->count;
     int call = nt_clone_subtree(nt, id);
     int argf = nt_new_node(nt, "ConstantReadNode"), files = nt_new_node(nt, "ConstantReadNode"), dash = nt_new_frozen_str_like(nt, -1, "-");
     int ys = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
@@ -17389,7 +17427,6 @@ static int desugar_std_stream_bare_input(Compiler *c) {
     comp_stamp_scope_from(c, first, id);
     changed = 1;
   }
-  free(parent);
   free(calls);
   return changed;
 }
@@ -18798,6 +18835,8 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
   if (!tsr || recv < 0) return 0;
   TyKind rt = demr_recv_ty(c, rty);
   if (rt == TY_UNKNOWN && g_infer_optimistic) return 0;   /* not yet known */
+  /* (a program's reopened Array or Hash with a to_set of its own answers the call) */
+  if (comp_builtin_kind_reopen_mi(c, id, rt, "to_set") >= 0) return 0;
   /* a program's Enumerable#to_set answers every receiver but a Set */
   if (an_enum_prog_method(c, "to_set") &&
       (ty_is_hash(rt) || ty_is_array(rt) || rt == TY_RANGE || rt == TY_FLOAT_RANGE ||
@@ -18930,7 +18969,7 @@ static int demr_rewrite_enum_ctor(Compiler *c, NodeTable *nt, int id, const char
       nt_node_set_str(nt, id, "name", "each");
       nt_node_set_ref(nt, id, "arguments", -1);
       /* the block form answers nil, not the enumerator #each hands back */
-      nt_node_set_int(nt, id, "nil_result", 1);
+      nt_node_set_int(nt, id, "foreach_nil_result", 1);
       comp_grow_node_arrays(c);
       c->nscope[inner] = c->nscope[id];
       *changed = 1;
@@ -19033,10 +19072,10 @@ static int demr_rewrite_each_fuse(Compiler *c, NodeTable *nt, int id, DemrRecvTy
       /* ...but never a synthesized one. `Enumerator.product(a, b) { blk }` is
          lowered to `Enumerator.product(a, b).each { blk }` above (#3589), and
          rewriting that back left the two rules undoing each other until the
-         fixpoint gave up, with the block never run. The nil_result marker is
+         fixpoint gave up, with the block never run. The foreach_nil_result marker is
          what that lowering leaves behind, and `lowered_each` the string
          range's block-driven step (#4962). */
-      nt_int(nt, id, "nil_result", 0) || nt_int(nt, id, "lowered_each", 0))
+      nt_int(nt, id, "foreach_nil_result", 0) || nt_int(nt, id, "lowered_each", 0))
     return 0;
   int er = rty->recv;
   if (demr_call_argc(nt, id) != 0 || er < 0 || nt_kind(nt, er) != NK_CallNode ||
@@ -19063,6 +19102,8 @@ static int demr_rewrite_each_fuse(Compiler *c, NodeTable *nt, int id, DemrRecvTy
   if (!wo_poly && !wo_enum && !ewi_obj && demr_recv_ty(c, rty) != TY_ENUMERATOR) return 0;
   const char *ern = wrn;
   if (!ern || sp_streq(ern, "lazy") || sp_streq(ern, "+")) return 0;   /* (nor does Enumerator#+ run a block) */
+  /* (Enumerator.product answers nil with a block, and its product's each the product) */
+  if (sp_streq(ern, "product") && nt_kind(nt, nt_ref(nt, er, "receiver")) == NK_ConstantReadNode) return 0;
   /* (slice_before(pat) and slice_after(pat) take a pattern or a
      block, never both: the block is the groups' each's) */
   if ((sp_streq(ern, "slice_before") || sp_streq(ern, "slice_after")) && nt_ref(nt, er, "arguments") >= 0)
@@ -25353,6 +25394,8 @@ typedef struct {
   char *esc;           /* [node] a read some binding hands to a box no edge follows */
   int gave_up;         /* a value walk gave up (a cycle): nothing moves */
   ANameIndex ivix;     /* an ivar name: its slot's group (v), sorted by name */
+  ANameIndex lvix;     /* a local's name: its slot (v, -1 once dropped), of those the pass could move at the first drop */
+  int lvix_built;
   int ivset_any;       /* an ivar is written by a name computed at run time */
   int query;           /* built for bw_sites_held_typed (bw_graph_build) */
 } BwGraph;
@@ -25430,12 +25473,22 @@ static int bw_local_node_id(BwGraph *g, int id) {
   LocalVar *lv = scope_local(sc, n);
   return lv ? bw_local_id(g, lv) : -2;
 }
-/* Keeps every scope's local named `n` typed */
+/* Keeps every scope's local named `n` typed. A slot dropped stays so: each
+   name is dropped once, however many reads name it */
 static void bw_drop_locals_named(BwGraph *g, const char *n) {
   if (!n) return;
-  for (int i = 0; i < g->c->nscopes; i++)
-    for (int k = 0; k < g->c->scopes[i].nlocals; k++)
-      if (g->c->scopes[i].locals[k].name && sp_streq(g->c->scopes[i].locals[k].name, n)) g->in[g->loff[i] + k] = 0;
+  ANameIndex *x = &g->lvix;
+  if (!g->lvix_built) {
+    g->lvix_built = 1;
+    for (int i = 0; i < g->c->nscopes; i++)
+      for (int k = 0; k < g->c->scopes[i].nlocals; k++)
+        if (g->in[g->loff[i] + k] && g->c->scopes[i].locals[k].name) ani_add(x, g->c->scopes[i].locals[k].name, g->loff[i] + k);
+    ani_sort(x);
+  }
+  for (int q = ani_first(x, n); q < x->n && x->e[q].v >= 0 && sp_streq(x->e[q].name, n); q++) {
+    g->in[x->e[q].v] = 0;
+    x->e[q].v = -1;
+  }
 }
 /* Keeps every parameter of the method scope `mi` typed */
 static void bw_drop_params(BwGraph *g, int mi) {
@@ -26918,6 +26971,7 @@ static void bw_graph_deny(BwGraph *g, const int *probe, int np, char *probe_ok) 
 static void bw_graph_free(BwGraph *g) {
   free(g->in); free(g->e); free(g->loff); free(g->ioff); free(g->modeled); free(g->gid); free(g->gpoly); free(g->esc);
   ani_free(&g->ivix);
+  ani_free(&g->lvix);
 }
 
 /* The re-narrow's question (an_phase_infer_fixpoint): may each of the ns
@@ -44914,7 +44968,7 @@ static int widen_nil_keyed_stores(Compiler *c) {
       if (!for_each_value_position(nt, av[0], NIL_KEY_VP, nil_key_leaf, &k)) continue;
       memset(k.mseen, 0, (size_t)c->nscopes);
       k.nl = 0;
-      { int w9 = widen_hash_arg_for_store(c, r, TY_POLY, TY_UNKNOWN); if (w9 && getenv("DBGR")) fprintf(stderr, "\nDBGW node %d line %d recv %s %s scope %s\n", id, (int)nt_int(nt, id, "line", 0), (sp_kind_names[nt_kind(nt, r) - 1]), nt_str(nt, r, "name"), comp_scope_of(c, id) ? comp_scope_of(c, id)->name : "-"); changed |= w9; }
+      changed |= widen_hash_arg_for_store(c, r, TY_POLY, TY_UNKNOWN);
     }
   free(k.mseen); free(k.lseen);
   nn_unmarked = 0;
@@ -45442,9 +45496,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
   static const NodeKind cw[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode };   /* (`K::X = v` too) */
   for (int k = 0; k < 2; k++)
   NT_FOREACH_KIND(nt, cw[k], id) {
-    const char *cn = const_key_at(c, id);
-    int v = nt_ref(nt, id, "value");
-    LocalVar *cv = cn ? comp_const(c, cn) : NULL;
+    int v = nt_ref(nt, id, "value"), at = k == 1 ? nt_ref(nt, id, "target") : id;
+    LocalVar *cv = at >= 0 ? comp_const_at(c, at) : NULL;   /* (a path's by its target, as the slot's type is) */
     if (!cv || v < 0 || (!ty_is_int_or_float(cv->type))) continue;
     /* (under promote a path write's value may be boxed already) */
     if (!nullable_int_value(c, v) && !(k == 1 && infer_type(c, v) == TY_POLY)) continue;
@@ -45458,9 +45511,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
     again = 0;
     for (int k = 0; k < 2; k++)
     NT_FOREACH_KIND(nt, cw[k], id) {
-      const char *cn = const_key_at(c, id);
-      int v = nt_paren_single(nt, nt_ref(nt, id, "value"));
-      LocalVar *cv = cn ? comp_const(c, cn) : NULL;
+      int v = nt_paren_single(nt, nt_ref(nt, id, "value")), at = k == 1 ? nt_ref(nt, id, "target") : id;
+      LocalVar *cv = at >= 0 ? comp_const_at(c, at) : NULL;
       if (!cv || v < 0 || (!ty_is_int_or_float(cv->type))) continue;
       NodeKind vk = nt_kind(nt, v);
       if (!nt_is_const_ref_kind(vk)) continue;
@@ -49733,7 +49785,7 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
     int bx = nt_ref(nt, P->blk, "expression");
     int nil_blk = an_own_fwd_block_never_given(c, id);
     if (nil_blk) bx = -1;
-    int test = bx >= 0 ? nt_clone_subtree(nt, bx) : sd_call(nt, "block_given?", -1, NULL, 0);
+    int test = bx >= 0 ? nt_clone_subtree(nt, bx) : sd_bcall(nt, "block_given?", -1, NULL, 0);
     int bare = splat_disp_new_call(c, P, 0, 0);
     nt_node_set_ref(nt, bare, "arguments", -1);
     nt_node_set_ref(nt, bare, "block", -1);
@@ -49750,7 +49802,7 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
     int bare = nt_clone_subtree(nt, cl);
     nt_node_set_ref(nt, bare, "block", -1);
     an_blockless_arm_name(nt, bare, id);
-    cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
+    cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_bcall(nt, "block_given?", -1, NULL, 0), cl, bare);
   }
   return cl;
 }
@@ -49981,7 +50033,7 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
       int bare = nt_clone_subtree(nt, cl);
       nt_node_set_ref(nt, bare, "block", -1);
       an_blockless_arm_name(nt, bare, id);
-      cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
+      cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_bcall(nt, "block_given?", -1, NULL, 0), cl, bare);
     }
     arms[k] = cl;
   }
@@ -52521,8 +52573,26 @@ static int psb_any_class(Compiler *c, int cls) {
   return cls < 0 || comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].core_slot >= 0 ||
          c->classes[cls].is_singleton_of;
 }
+/* ...and a def of module m of the program's, not reached through self? A module method runs for the module alone, an
+   instance method for what mixes the module in or is extended by it: `Pages.load(rel, :after)` calls neither JSON.load nor
+   JSON#load, whose `proc = nil` a Symbol passed there made a send of any name. */
+static int psb_module_def_reached(Compiler *c, int rv, const Scope *sc, int m) {
+  TyKind rt = infer_type(c, rv);
+  int own = nt_is_const_ref_kind(nt_kind(c->nt, rv)) ? const_node_class_index(c, rv) : -1;
+  if (sc->is_cmethod) return own >= 0 ? own == m : !ty_is_object(rt) && !cls_fact_excludes_class_value(c, rv, m);
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int e = 0; e < ci->nextended_mods; e++)
+      if (comp_mixes_in(c, ci->extended_mods[e], m, 1) &&
+          (own >= 0 ? own == k || is_descendant(c, own, k) : !cls_fact_excludes_class_value(c, rv, k))) return 1;
+    if (own < 0 && k != m && comp_mixes_in(c, k, m, 1) && !cls_fact_excludes(c, rv, k)) return 1;
+  }
+  return 0;
+}
 static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
   int cls = sc->class_id, rv = nt_ref(c->nt, call, "receiver"), k;
+  if (cls >= 0 && rv >= 0 && nt_kind(c->nt, rv) != NK_SelfNode && comp_class_is_module(c, &c->classes[cls]) &&
+      c->classes[cls].name && !is_builtin_reopen_name(c->classes[cls].name)) return psb_module_def_reached(c, rv, sc, cls);
   if (psb_any_class(c, cls)) return 1;
   /* A call on a class or module a constant names (`Views.configure(root)`) runs a method of that object, never an
      instance method of an ordinary class: JSON::State#configure's `opts` took what Views.configure was passed */
@@ -53120,7 +53190,12 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (on_guess) s->spec_call = node;
     s->spec += on_guess;
     int mmode = psb_visit_mode(s, elems);
+    /* (a method that takes another number of arguments raises: its values are not this call's) */
+    int argc = 0; const int *argv = nt_call_args(nt, node, &argc);
+    for (int k = 0; k < argc && argc >= 0; k++)
+      if (nt_is_nonpos_arg_kind(nt_kind(nt, argv[k])) || nt_kind(nt, argv[k]) == NK_SplatNode) argc = -1;
     for (int t = 0; t < ntg; t++) {
+      if (argc >= 0 && !cplan_def_takes_argc(c, tg[t], argc)) continue;
       if (vo_seen(&s->memo, (VoKey){ VOK_METHOD, tg[t], mmode, NULL }, depth)) continue;
       int lv[64], nl = method_value_leaves_or_nil(c, tg[t], lv, 64);
       for (int l = 0; l < nl; l++) psb_collect(c, lv[l], elems, s, depth + 1);
@@ -55755,6 +55830,7 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
   arysub_super_into(c, id, with, mname, init, args, fwd, kfn);
   arysub_super_into(c, id, without, mname, init, args, -1, kfn);
   arysub_set_call(c, bg, -1, "block_given?", -1, -1);
+  nt_mark_builtin_call(wnt, bg);
   arysub_set_if(c, id, bg, with, without);
 }
 
@@ -61153,10 +61229,12 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_GUARDED_INCLUDE);            /* include M unless include?(M) -> include M */
   lower_run(c, &lc, LW_UNDEF_RESCUED);              /* undef_method :method_missing rescue nil -> undef_method */
   lower_run(c, &lc, LW_CONST_LOCAL_MIXIN);          /* m = M; include m -> m = M; include M */
+  AN_STEP_V("desugar_exc_text_readers", desugar_exc_text_readers(c));   /* attr_reader :message in an exception class -> def message = @message */
   AN_STEP_V("desugar_defined_sends", desugar_defined_sends(c));   /* defined?(x.send(:m)) -> defined?(x.itself(:m)), defined?(Class.new) -> defined?(Class.name) */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* M.const_set(:N, v) -> M::N = v, a constant write to every pass */
   AN_STEP_V("desugar_table_loop_const_sets", desugar_table_loop_const_sets(c)); /* %w[A B].each { |n| const_set(n, Class.new(P)) } -> one copy per entry, ahead of the builder lowering */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("A", v) -> A = v */
+  AN_STEP_V("desugar_value_path_write", desugar_value_path_write(c));   /* m::X = v, m a value -> a write of each class's X under m.equal? */
   lower_run(c, &lc, LW_TOP_CONST_PATH_WRITE);       /* ::N = v, Object::N = v at the top level -> N = v */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);         /* ...and their values: const_set(:N, (nil; v)) -> N = v, as N = (nil; v) */
   AN_STEP_V("desugar_builtin_class_alias_reads", desugar_builtin_class_alias_reads(c));   /* K = Range; K.new(1, 3) -> Range.new(1, 3) */
@@ -61676,7 +61754,8 @@ static void an_phase_class_structure(Compiler *c) {
        walk of the whole table twice and a parent map of its own, which was
        never freed: quadratic in the program, in time and in memory, on one
        with many such methods (gems' DSLs). */
-    int *par = NULL, *sc_at = NULL, *sc_ids = NULL, built = 0;
+    const int *par = NULL;
+    int *sc_at = NULL, *sc_ids = NULL, built = 0;
     for (int p = 0; p < n0; p++) {
       NodeKind pk = nt_kind(nt, p);
       if (!(pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_WhileNode || pk == NK_UntilNode)) continue;
@@ -61687,7 +61766,7 @@ static void an_phase_class_structure(Compiler *c) {
       if (!pn || !ms || !ms->name || !ms->blk_param || !ms->blk_param[0] || !sp_streq(ms->blk_param, pn)) continue;
       if (!built) {
         built = 1;
-        par = an_parent_map(nt);
+        par = nt_parents_pin(nt);
         sc_at = sp_xcalloc((size_t)c->nscopes + 1, sizeof(int));
         int nloc = 0;
         for (int pass = 0; pass < 2 && sc_at; pass++) {
@@ -61763,8 +61842,10 @@ static void an_phase_class_structure(Compiler *c) {
       nt_node_set_ref(nt, pr, "receiver", -1);
       nt_node_set_ref(nt, pr, "arguments", -1);
       nt_node_set_ref(nt, pr, "block", -1);
+      nt_mark_builtin_call(nt, pr);
     }
-    free(par); free(sc_at); free(sc_ids);
+    if (par) nt_parents_unpin(nt);
+    free(sc_at); free(sc_ids);
   }
 
   /* mark block-aware methods (contain yield or block_given?) -- these are
@@ -62951,7 +63032,7 @@ static int an_settle_seed_boxes(Compiler *c) {
    summed over the rounds, how often it ran and how often it reported a
    change. AN_PASS wraps a pass call: off, a flag test and the call; on, a
    clock read on each side. Reported by an_pass_report after the analysis. */
-#define AN_PASS_MAX 256
+#define AN_PASS_MAX 512
 static struct { const char *name; double ms; int calls, changed; } g_an_pass[AN_PASS_MAX];
 static int g_an_npass;
 static double g_renarrow_ms;
@@ -62975,46 +63056,19 @@ static void an_pass_note(const char *name, double t0, int changed) {
    inferred types. Every pass still runs; a call that would have been
    skipped is counted with its time, and one that changed anything all the
    same is reported as a violation. */
-/* The desugar passes that read nothing but the tree (#7237): no inferred type,
-   directly or through what they call, and none of them ever changed anything
-   in the shadow schedule over the corpus. One that has run since the node
-   table last changed is not run again: it would find what it found then.
-   A pass that comes to read types leaves this list; `make shadow-check` runs
-   the shadow schedule and fails on a violation by one of these. */
-static const char *const an_tree_only_passes[] = {
-  "desugar_bare_class_self_calls",
-  "desugar_bare_object_reopen_calls",
-  "desugar_binding_lvget",
-  "desugar_block_capture_wrap",
-  "desugar_builtin_class_var_recv",
-  "desugar_class_body_bare_new",
-  "desugar_class_literal_ctors",
-  "desugar_cmethod_cvar_reflection",
-  "desugar_defined_method_call",
-  "desugar_descendant_reader_calls",
-  "desugar_dynamic_const_get_arms",
-  "desugar_held_const_get",
-  "desugar_dynamic_respond_to",
-  "desugar_empty_block_body",
-  "desugar_file_stat_new",
-  "desugar_handle_reopen_self_recv",
-  "desugar_implicit_send",
-  "desugar_include_math",
-  "desugar_kernel_recv",
-  "desugar_lazy_method_call",
-  "desugar_lazy_terminal",
-  "desugar_main_self_call",
-  "desugar_method_call_runtime_name",
-  "desugar_reduce_method_symbol",
-  "desugar_sym_to_proc_call",
-  "desugar_toplevel_instance_exec",
-  NULL };
+/* Passes marked ANPF_TREE_ONLY in an_fp_passes (#7237) read nothing but the
+   tree: no inferred type, directly or through what they call, and none of them
+   ever changed anything in the shadow schedule over the corpus. One that has
+   run since the node table last changed is not run again: it would find what it
+   found then. A pass that comes to read types drops ANPF_TREE_ONLY;
+   `make shadow-check` runs the shadow schedule and fails on a violation by one
+   of these. */
 static int an_shadow_on(void) {
   static int on = -1;
   if (on < 0) on = getenv("SP_SHADOW_GEN") != NULL;
   return on;
 }
-#define AN_SHADOW_MAX 256
+#define AN_SHADOW_MAX 512
 static struct { const char *name; unsigned after; int ran, skippable, violations; double skip_ms; } g_an_sh[AN_SHADOW_MAX];
 static int g_an_nsh;
 static int an_shadow_slot(const char *name) {
@@ -63030,15 +63084,15 @@ static int an_shadow_slot(const char *name) {
 /* around one pass call (AN_PASS calls do not nest): -1 for a pass not
    shadowed */
 static unsigned g_an_sh_v0; static int g_an_sh_stale; static struct timespec g_an_sh_t0;
-static int an_shadow_begin(Compiler *c, const char *name) {
-  int i = strncmp(name, "desugar_", 8) == 0 ? an_shadow_slot(name) : -1;
+static int an_shadow_begin(Compiler *c, const char *name, int tree_only) {
+  int i = (tree_only || strncmp(name, "desugar_", 8) == 0) ? an_shadow_slot(name) : -1;
   if (i < 0) return -1;
   g_an_sh_v0 = c->nt->version;
   g_an_sh_stale = g_an_sh[i].ran && g_an_sh[i].after == g_an_sh_v0;
   clock_gettime(CLOCK_MONOTONIC, &g_an_sh_t0);
   return i;
 }
-static void an_shadow_end(Compiler *c, int i, int r) {
+static void an_shadow_end(Compiler *c, int i, int r, int listed) {
   if (i < 0) return;
   struct timespec ts1;
   clock_gettime(CLOCK_MONOTONIC, &ts1);
@@ -63048,8 +63102,6 @@ static void an_shadow_end(Compiler *c, int i, int r) {
                           (double)(ts1.tv_nsec - g_an_sh_t0.tv_nsec) / 1e6;
     if (r || c->nt->version != g_an_sh_v0) {
       g_an_sh[i].violations++;
-      int listed = 0;
-      for (int k = 0; an_tree_only_passes[k]; k++) if (strcmp(an_tree_only_passes[k], g_an_sh[i].name) == 0) listed = 1;
       fprintf(stderr, "spinel-shadow: violation pass=%s round=%d%s%s\n", g_an_sh[i].name, g_infer_round,
               c->nt->version != g_an_sh_v0 ? " tree" : " result", listed ? " LISTED" : "");
     }
@@ -63067,50 +63119,41 @@ static void an_shadow_report(void) {
     fprintf(stderr, "spinel-shadow: pass=%s skippable=%d skippable_ms=%.2f violations=%d\n",
             g_an_sh[i].name, g_an_sh[i].skippable, g_an_sh[i].skip_ms, g_an_sh[i].violations);
 }
-/* the shadow schedule (SP_SHADOW_GEN) runs every pass */
-static int an_tree_skip_off(void) {
-  return an_shadow_on();
-}
-#define AN_TREE_MAX 64
-static struct { const char *name; unsigned after; int ran; } g_an_tree[AN_TREE_MAX];
-static int g_an_ntree = -1;
-/* the slot of a tree-only pass, -1 for any other */
-static int an_tree_slot(const char *name) {
-  if (g_an_ntree < 0) {
-    g_an_ntree = 0;
-    for (int k = 0; an_tree_only_passes[k] && g_an_ntree < AN_TREE_MAX; k++) {
-      g_an_tree[g_an_ntree].name = an_tree_only_passes[k];
-      g_an_tree[g_an_ntree].ran = 0;
-      g_an_ntree++;
-    }
+#define AN_FP_MAX 512
+static struct { unsigned after; unsigned char ran; } g_an_tree[AN_FP_MAX];
+static const NodeTable *g_an_tree_nt;
+static void an_tree_sync(const Compiler *c) {
+  if (g_an_tree_nt != c->nt) {
+    memset(g_an_tree, 0, sizeof g_an_tree);
+    g_an_tree_nt = c->nt;
   }
-  for (int i = 0; i < g_an_ntree; i++)
-    if (g_an_tree[i].name == name || strcmp(g_an_tree[i].name, name) == 0) return i;
-  return -1;
 }
-/* a tree-only pass that ran with the tree as it is now: skip it */
-static int an_tree_skip(Compiler *c, const char *name, int *slot) {
-  *slot = an_tree_skip_off() ? -1 : an_tree_slot(name);
-  return *slot >= 0 && g_an_tree[*slot].ran && g_an_tree[*slot].after == c->nt->version;
+/* a tree-only pass (indexed by its an_fp_passes slot) that ran with the tree
+   as it is now: skip it */
+static int an_tree_skip(const Compiler *c, int slot) {
+  if (slot < 0 || slot >= AN_FP_MAX) return 0;
+  an_tree_sync(c);
+  return g_an_tree[slot].ran && g_an_tree[slot].after == c->nt->version;
 }
-static void an_tree_ran(Compiler *c, int slot) {
-  if (slot < 0) return;
+static void an_tree_ran(const Compiler *c, int slot) {
+  if (slot < 0 || slot >= AN_FP_MAX) return;
+  an_tree_sync(c);
   g_an_tree[slot].ran = 1;
   g_an_tree[slot].after = c->nt->version;
 }
-/* What AN_PASS does around a pass, in two calls so the pass's own call is
-   written once in the expansion (the macro is used ~220 times in one function,
-   and an expansion that repeated the call per mode made that function several
-   times its size). A named pass begins and ends with infer_type's memo emptied
-   (#8852). Without the shadow schedule a tree-only pass that ran with the tree
-   as it is now is skipped: an_pass_enter answers 0 and the pass is not called;
-   under it (SP_SHADOW_GEN) every pass runs, and a desugar pass is shadowed. */
+/* What a framed pass does around a call, in two calls so the pass's own call is
+   written once in the expansion. A named pass begins and ends with infer_type's
+   memo emptied (#8852). Without the shadow schedule a tree-only pass
+   (tree_slot >= 0) that ran with the tree as it is now is skipped: an_pass_enter
+   answers 0 and the pass is not called; under it (SP_SHADOW_GEN) every pass
+   runs, and a desugar or tree-only pass is shadowed. */
 typedef struct { double t0; int tree_slot, shadow_slot; } AnPassFrame;
-static int an_pass_enter(Compiler *c, const char *name, AnPassFrame *f) {
+static int an_pass_enter(Compiler *c, const char *name, int tree_slot, AnPassFrame *f) {
   f->t0 = sp_timing_now();
-  f->tree_slot = f->shadow_slot = -1;
-  if (an_shadow_on()) f->shadow_slot = an_shadow_begin(c, name);
-  else if (an_tree_skip(c, name, &f->tree_slot)) return 0;
+  f->tree_slot = tree_slot;
+  f->shadow_slot = -1;
+  if (an_shadow_on()) f->shadow_slot = an_shadow_begin(c, name, tree_slot >= 0);
+  else if (tree_slot >= 0 && an_tree_skip(c, tree_slot)) return 0;
   infer_memo_boundary();
   return 1;
 }
@@ -63338,24 +63381,15 @@ void an_reach_live_update(Compiler *c) {
 
 static int an_pass_leave(Compiler *c, const char *name, AnPassFrame *f, int ran, int r) {
   if (ran) infer_memo_boundary();
-  if (an_shadow_on()) an_shadow_end(c, f->shadow_slot, r);
-  else if (!r || f->tree_slot >= 0) an_tree_ran(c, f->tree_slot);
+  if (an_shadow_on()) an_shadow_end(c, f->shadow_slot, r, f->tree_slot >= 0);
+  else if (ran && f->tree_slot >= 0) an_tree_ran(c, f->tree_slot);
   if (sp_timing_on()) an_pass_note(name, f->t0, r != 0);
-  if (r && getenv("DBGR")) fprintf(stderr, " %s", name);
   return r;
 }
-/* (the once-more run of the rounds for the backstops' types, an_phase_post_fixpoint: the inference rules alone, no
-   pass that rewrites or makes nodes, whose work the first rounds did and whose new nodes every later phase walks) */
-static int g_an_infer_only = 0;
-static int an_pass_makes_nodes(const char *nm) {
-  static const char *const pre[] = { "desugar_", "make_", "lower_", "rewrite_", "give_", "expand_", "pad_", "fold_", NULL };
-  for (int i = 0; pre[i]; i++) if (!strncmp(nm, pre[i], strlen(pre[i]))) return 1;
-  return 0;
-}
 #define AN_PASS(nm, call) \
-  ({ AnPassFrame _pf; int _sk = g_an_infer_only && an_pass_makes_nodes(nm); \
-     int _pe = !_sk && an_pass_enter(c, (nm), &_pf); int _pr = _pe ? AN_STEP(nm, call) : 0; \
-     _sk ? 0 : an_pass_leave(c, (nm), &_pf, _pe, _pr); })
+  ({ AnPassFrame _pf; \
+     int _pe = an_pass_enter(c, (nm), -1, &_pf); int _pr = _pe ? AN_STEP(nm, call) : 0; \
+     an_pass_leave(c, (nm), &_pf, _pe, _pr); })
 #define AN_PASS_V(nm, call) do { infer_memo_boundary(); double _pt0 = sp_timing_now(); \
   AN_STEP_V(nm, call); \
   if (sp_timing_on()) an_pass_note((nm), _pt0, 0); infer_memo_boundary(); } while (0)
@@ -63629,22 +63663,347 @@ static int an_latch_range_self_boxed(Compiler *c) {
 
 static int lower_pty_spawn_block(Compiler *c);
 static int desugar_ewi_block_answer(Compiler *c);
+static int fp_narrow_int_table_ivars(Compiler *c) { return narrow_int_table_ivars(c, 1); }
+static int fp_desugar_sym_to_proc_call(Compiler *c) { return lower_row_once(c, LW_SYM_TO_PROC_CALL); }
+static int fp_desugar_call_op_write(Compiler *c) { return desugar_call_op_write(c, 0); }
+static int fp_desugar_call_or_write_reopen(Compiler *c) { return desugar_call_or_write_reopen(c, 0); }
+static int fp_infer_cvar_types(Compiler *c) { return infer_cvar_types(c, 0); }
+
+enum {
+  ANPF_NONE           = 0,
+  ANPF_MUTATES_AST    = 1u << 0, /* rewrites/creates AST nodes; skipped when infer_only != 0 */
+  ANPF_TREE_ONLY      = 1u << 1, /* reads only the AST; skipped while nt->version is unchanged */
+  ANPF_VOID           = 1u << 2, /* void (*vfn)(Compiler *) pass (framed like AN_PASS_V) */
+  ANPF_REINFER_WRITES = 1u << 3, /* when pass returns non-zero, re-run infer_write_types and OR only its result into ch */
+  ANPF_MM_MARK        = 1u << 4, /* OR result into mmch (and ch) for ie_rself_mark_mm_literals */
+  ANPF_FLUSH_MM       = 1u << 5, /* after pass, if mmch != 0 run ie_rself_mark_mm_literals */
+  ANPF_MARK_EMPTY_ARG = 1u << 6, /* when pass returns non-zero, run mark_empty_literal_args */
+  ANPF_SKIP_IF_GWP    = 1u << 7, /* skip while c->an.infer_getter_write_pending is set */
+  ANPF_SETTLED_ONLY   = 1u << 8, /* skip while g_infer_optimistic is set */
+  ANPF_BUMP_NARROW    = 1u << 9, /* call sp_narrow_memo_bump() right after this pass */
+  ANPF_IGNORE_RET     = 1u << 10 /* int (*fn)(Compiler *) whose return value does not drive ch */
+};
+
+typedef struct {
+  const char *name;
+  int (*fn)(Compiler *);
+  void (*vfn)(Compiler *);
+  unsigned flags;
+} AnFixpointPass;
+
+#define FP_INF(fn, fl)      { #fn, (fn), NULL, (fl) }
+#define FP_INF_N(nm, fn, fl) { (nm), (fn), NULL, (fl) }
+#define FP_INF_V(fn, fl)    { #fn, NULL, (fn), ANPF_VOID | (fl) }
+#define FP_MUT(fn, fl)      { #fn, (fn), NULL, ANPF_MUTATES_AST | (fl) }
+#define FP_MUT_N(nm, fn, fl) { (nm), (fn), NULL, ANPF_MUTATES_AST | (fl) }
+#define FP_TREE(fn)         { #fn, (fn), NULL, ANPF_MUTATES_AST | ANPF_TREE_ONLY }
+
+static const AnFixpointPass an_fp_passes[] = {
+  FP_INF(an_latch_range_self_boxed, ANPF_NONE),  /* ahead of the round's binding: self of a reopened Range */
+  FP_INF(an_latch_string_self_boxed, ANPF_NONE),  /* ...and of a reopened String */
+  FP_INF_V(seed_unsupplied_nil_defaults, ANPF_BUMP_NARROW),  /* ahead of the round's binding, every round: the round's reset clears it (#4583) */
+  FP_INF_V(build_ie_map, ANPF_NONE),  /* refresh instance_exec receiver-class map each pass */
+  FP_INF(register_ie_block_ivars, ANPF_NONE),  /* slot ivars first assigned in iexec blocks */
+  FP_INF(infer_write_types, ANPF_NONE),
+  /* The table type has to be visible HERE, not after the fixpoint: a
+     parameter bound from `@t[k][j]` widens to poly on the first iteration
+     and never comes back (parameters only widen). The narrowing needs
+     infer_write_types to have given the ivar its poly-array type first, and
+     the locals read out of it (`row = @t[r]`) need one more write pass to
+     re-derive from the narrowed type before the binding below sees them. */
+  FP_INF_N("narrow_int_table_ivars", fp_narrow_int_table_ivars, ANPF_REINFER_WRITES),
+  /* The same timing argument for a table held in a LOCAL, or one that
+     crosses a call: the helper reading `row = t[i]` binds its parameter on
+     the round the call is first seen, and a parameter only ever widens. Run
+     after the ivar narrowing so a table read out of an ivar is already
+     typed when the local reading it is derived. */
+  FP_INF_N("narrow_object_arrays", narrow_object_arrays_framed, ANPF_REINFER_WRITES),
+  /* Enumerable over a Hash/Range with only an Array arm: route through to_a
+     (needs the receiver kind, so it runs inside the fixpoint). */
+  FP_MUT(desugar_enumerable_via_to_a, ANPF_REINFER_WRITES),
+  FP_INF(narrow_locals_from_arrays, ANPF_IGNORE_RET),
+  /* A write_nonblock result's guarded reads take Integer in the round, as the
+     table narrowing above does: a parameter bound from the poly local on the
+     round the call is first seen only ever widens. */
+  FP_INF(narrow_nonblock_guards, ANPF_REINFER_WRITES),
+  /* the binding settles a forwarding chain within the round
+     (infer_param_types_settle); the re-runs after the fixpoint, which
+     reset slots on purpose, bind once as before */
+  FP_INF(infer_param_types_settle, ANPF_NONE),
+  FP_INF(reassert_rbs_param_seeds, ANPF_IGNORE_RET),  /* a seed outranks a narrowing derived from one call site */
+  FP_INF(bind_coerce_operator_params, ANPF_NONE),  /* 3 + obj calls obj's op WITH obj */
+  FP_INF(bind_marshal_hook_params, ANPF_NONE),
+  FP_INF(infer_param_hash_value, ANPF_NONE),
+  FP_INF(propagate_prep_params, ANPF_NONE),
+  FP_INF(infer_string_params, ANPF_NONE),
+  FP_INF(infer_default_param_types, ANPF_NONE),
+  FP_MUT(expand_literal_splat_args, ANPF_NONE),  /* builtin/proc m(*[a,b]) -> m(a, b) */
+  FP_MUT(desugar_tail_return, ANPF_NONE),
+  FP_MUT(desugar_hash_new_capacity, ANPF_NONE),  /* Hash.new(capacity: n) -> Hash.new */
+  FP_MUT(desugar_queue_new_items, ANPF_NONE),  /* Queue.new(x) -> Queue.new(x.to_a) */
+  FP_MUT(desugar_builtin_new_init_args, ANPF_NONE),  /* an empty initialize on a builtin: its `new` is the empty value */
+  FP_MUT(pad_unsupplied_params, ANPF_NONE),  /* under-supplied call: placeholder param type */
+  FP_MUT(desugar_builtin_super_method, ANPF_NONE),  /* m.super_method behind a builtin -> its capture */
+  FP_MUT(desugar_builtin_method_obj, ANPF_NONE),  /* builtin recv.method(:sym) -> wrapper def */
+  FP_MUT(desugar_missing_method_obj, ANPF_NONE),  /* respond_to_missing? recv.method(:sym) -> method_missing wrapper */
+  FP_MUT(desugar_conv_method_missing, ANPF_NONE),  /* a conversion method_missing answers -> `__mmc to_int` */
+  FP_TREE(desugar_class_body_bare_new),  /* class body `new(x)` -> `Klass.new(x)` */
+  FP_TREE(desugar_bare_class_self_calls),  /* cmethod `const_get(:K)` -> `self.const_get(:K)` */
+  FP_MUT(desugar_bare_sg_reader_calls, ANPF_NONE),
+  FP_MUT(desugar_ie_bare_object_calls, ANPF_NONE),  /* instance_eval { is_a?(K) } -> self.is_a?(K) */
+  FP_MUT(desugar_class_value_eval_blocks, ANPF_NONE),  /* c.instance_eval { cm; @civ } on a Class value -> self.cm; self.instance_variable_get(:@civ) */
+  FP_MUT(desugar_main_singleton_calls, ANPF_NONE),  /* `to_s` on main: its singleton's, the builtin's */
+  FP_MUT(desugar_bare_attr_method_obj, ANPF_NONE),  /* method(:attr) in an instance method -> self.method(:attr) */
+  FP_TREE(desugar_bare_object_reopen_calls),  /* Object reopened: `helper` -> `self.helper` */
+  FP_MUT(desugar_bare_reopen_override_calls, ANPF_NONE),  /* reopened Array: `me` -> `self.me` */
+  FP_TREE(desugar_descendant_reader_calls),
+  FP_MUT(desugar_owned_require_loads, ANPF_NONE),  /* require(k) in a class with its own require -> the call */
+  FP_MUT(desugar_masgn_store_evidence, ANPF_NONE),  /* h[k], o.x = v, w -> detached h[k] = v, o.x = w as type evidence */
+  FP_MUT(desugar_index_assign_user_recv, ANPF_NONE),  /* r[k] ||= v on a user [] / []= receiver -> r[k] || (r[k] = v) */
+  FP_TREE(desugar_dynamic_const_get_arms),  /* recv.const_get(var) on any other receiver -> static name dispatch */
+  FP_TREE(desugar_held_const_get),  /* k.const_get(:X) -> k::X where classes hold X */
+  FP_MUT(desugar_value_const_missing, ANPF_NONE),  /* v::X a Class value lacks -> K.const_missing(:X) arms */
+  FP_MUT(desugar_reopen_implicit_self, ANPF_NONE),  /* `last` in `class Range; def m` -> self.last */
+  FP_MUT(desugar_const_fall_out, ANPF_NONE),  /* a constant written under a condition: the outer one where it was not */
+  FP_TREE(desugar_include_math),  /* include Math: sqrt(x) -> Math.sqrt(x) */
+  FP_MUT(desugar_json_state_to_json, ANPF_NONE),  /* x.to_json(st) -> JSON.__to_json_call(x, own, st) */
+  FP_MUT(desugar_copy_hook_supers, ANPF_NONE),  /* super in initialize_dup -> initialize_copy(o) */
+  FP_MUT(desugar_kw_init_zsuper, ANPF_NONE),  /* Data initialize(**kw): super -> super(**kw) */
+  FP_MUT(desugar_kw_init_hash_new, ANPF_NONE),  /* keyword_init K.new({a: 1}) -> K.new(a: 1) */
+  FP_MUT(desugar_bare_spawn, ANPF_NONE),  /* spawn(...) -> Process.spawn(...) */
+  FP_TREE(desugar_kernel_recv),  /* Kernel.puts x -> puts x */
+  FP_MUT(desugar_builtin_alias_calls, ANPF_NONE),  /* Params#to_params_hash -> to_h */
+  FP_MUT(desugar_std_stream_bare_input, ANPF_NONE),  /* gets -> $stdin.gets, once $stdin is assigned */
+  FP_MUT(desugar_std_stream_bare_output, ANPF_NONE),  /* puts x -> $stdout.puts x, once $stdout can hold a StringIO */
+  FP_MUT(desugar_std_stream_bare_warn, ANPF_NONE),  /* warn x -> $stderr.write(<x as warn renders it>), once $stderr can hold a program object with its own write */
+  FP_TREE(desugar_class_literal_ctors),  /* Array[a,b] -> [a,b]; Range.new -> (a..b) */
+  FP_MUT(desugar_enum_iter_splat_args, ANPF_NONE),  /* enum.map(*a, &b) -> enum.map(&b) */
+  FP_MUT(desugar_index_value_block_pass, ANPF_NONE),  /* a.index(v, &mk) -> (b = mk; a.index(v, &b)) */
+  FP_MUT(desugar_value_form_drop_block, ANPF_NONE),  /* a.count(v) { } -> a.count(v) */
+  FP_MUT(desugar_iter_splat_args, ANPF_NONE),  /* ary.each(*a) { } -> raise unless a.empty?; ary.each { } */
+  FP_MUT(desugar_enum_pair_lone_param, ANPF_NONE),  /* a.each_with_index.map { |x| } -> { |x, i| } */
+  FP_MUT(desugar_builtin_iter_block_shapes, ANPF_NONE),  /* [1].each { |c, a = 10| } -> { |v| c = v; a = 10 } */
+  FP_MUT(desugar_fresh_array_map_bang, ANPF_NONE),  /* "1 2".split.map! { |s| s.to_i } -> map */
+  FP_MUT(desugar_multi_yield_map_param, ANPF_NONE),  /* multi-yield each: map's |x| takes the 1st */
+  FP_MUT(desugar_ewi_pack_values, ANPF_NONE),  /* multi-yield each: each_with_index packs */
+  FP_MUT(desugar_enum_walk_calls, ANPF_NONE),  /* enum.map { break } -> __enumw_map(enum) { } */
+  FP_MUT(desugar_quant_callable_pattern, ANPF_NONE),  /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
+  FP_MUT(desugar_io_enum_via_each, ANPF_NONE),  /* file.select{} -> file.each.select{} */
+  FP_MUT(desugar_native_open_none, ANPF_NONE),  /* StringIO.open(s) { |i| x = i } -> __open_none */
+  FP_MUT(desugar_enum_method_recv, ANPF_NONE),  /* obj.map{} -> obj.__enum_to_a.map{} */
+  FP_MUT(give_native_self_calls_a_receiver, ANPF_NONE),  /* native class: implicit self -> self.m */
+  FP_MUT(give_exception_self_calls_a_receiver, ANPF_NONE),  /* exception class: message on implicit self -> self.message */
+  FP_MUT(give_object_methods_a_class_self, ANPF_NONE),  /* class method: Object#m on implicit self -> self.m */
+  FP_MUT(give_self_predicates_a_receiver, ANPF_NONE),  /* is_a?(X) on implicit self -> self.is_a?(X) */
+  FP_MUT(desugar_display_port, ANPF_NONE),  /* x.display(io) -> (t = x; io.write(t); nil) */
+  FP_MUT(desugar_kernel_conv_builtin_owned, ANPF_NONE),  /* Rational(own_ary) -> Rational(own_ary.to_r checked) */
+  FP_MUT(desugar_rangesub_splat, ANPF_NONE),  /* *r of a Range subclass instance -> *r.to_a */
+  FP_MUT(desugar_for_enumerable, ANPF_NONE),  /* for x in obj -> for x in obj.__enum_to_a */
+  FP_MUT(desugar_lazy_nilable_local, ANPF_NONE),  /* e = a.lazy.map{}; e = nil if c; e.first -> a flag for the nil */
+  FP_TREE(desugar_lazy_terminal),  /* lz.sum -> lz.to_a.sum */
+  FP_MUT(desugar_string_upto, ANPF_NONE),  /* "a".upto("c") -> ("a".."c").each */
+  FP_TREE(desugar_file_stat_new),  /* File::Stat.new(p) -> File.stat(p) */
+  FP_MUT(desugar_slice_callable_pattern, ANPF_NONE),  /* a.slice_before(pr) -> a.slice_before(&pr) */
+  FP_MUT(desugar_method_block_arg, ANPF_NONE),  /* m(&method(:x)) -> m(&method(:x).to_proc) */
+  FP_MUT(desugar_curry_block_arg, ANPF_NONE),  /* iter(&curried) -> iter { |e| curried[e] } */
+  FP_MUT(desugar_yielder_block_arg, ANPF_NONE),  /* src.each(&y) -> src.each { |e| y << e } */
+  FP_MUT(desugar_to_enum, ANPF_NONE),  /* recv.to_enum(:m) -> generator/blockless */
+  FP_INF(type_block_rest_params, ANPF_NONE),  /* |*rest| locals are poly arrays */
+  FP_MUT(desugar_public_method, ANPF_NONE),  /* recv.public_method(:m) -> recv.method(:m) */
+  FP_MUT(desugar_lister_flag_arg, ANPF_NONE),  /* K.instance_methods(x) -> (x ? K.instance_methods(true) : K.instance_methods(false)) */
+  FP_MUT(desugar_class_eval_value, ANPF_NONE),
+  FP_MUT(desugar_instance_eval_builtin, ANPF_NONE),  /* "s".instance_eval { m } -> splice on a temp */
+  FP_TREE(desugar_builtin_class_var_recv),  /* k = Array; k.new(..) -> Array.new(..) */
+  FP_MUT(desugar_compose_method_operand, ANPF_NONE),  /* proc >> meth -> proc >> meth.to_proc */
+  FP_MUT(desugar_array_op_write_to_ary, ANPF_NONE),  /* a += w -> a = a + w (w answers to_ary) */
+  FP_MUT(desugar_array_op_to_ary, ANPF_NONE),  /* [1] + w -> [1] + w.to_ary (w answers to_ary) */
+  FP_MUT(desugar_masgn_to_ary, ANPF_NONE),  /* a, b = w -> a, b = w.to_ary (w answers to_ary) */
+  FP_MUT(desugar_masgn_class_setters, ANPF_NONE),  /* a, K.x = v, w -> a, t = v, w; K.x = t */
+  FP_MUT(desugar_mutator_receiver_value, ANPF_NONE),  /* (c ? s : t) << x -> (c ? s << x : t << x) */
+  FP_MUT(desugar_method_curry, ANPF_NONE),  /* meth.curry -> meth.to_proc.curry */
+  FP_MUT(desugar_curry_arity_to_int, ANPF_NONE),  /* proc.curry(obj) -> proc.curry(obj.to_int) */
+  FP_MUT(desugar_open_range_walk, ANPF_NONE),  /* (1..).map { } -> (1..).each { }; (1..).zip(a) { } -> (1..).each.zip(a) { } */
+  FP_MUT(desugar_int_enum_with_index, ANPF_NONE),  /* n.times.with_index -> n.times.each.with_index */
+  FP_MUT(desugar_hash_iter_with_index, ANPF_NONE),  /* h.select.with_index { } -> h.select { } with a counter */
+  FP_INF(widen_shared_cmp_params, ANPF_NONE),  /* multi-class <=> takes its operand boxed */
+  FP_INF(widen_dig_walk_params, ANPF_NONE),  /* a dig a walk may reach takes its keys boxed */
+  FP_INF(widen_default_cmp_eq_params, ANPF_NONE),  /* a default <=> calls == with its operand */
+  FP_MUT(desugar_reduce_splat_args, ANPF_NONE),  /* inject(*a) -> by a.length */
+  FP_MUT(desugar_splat_view_scalars, ANPF_NONE),  /* h.fetch(*k), k an Integer -> the arms read [k] */
+  FP_MUT(desugar_reduce_proc_arg, ANPF_NONE),  /* reduce(&pr) -> reduce { |a,b| pr.call(a,b) } */
+  FP_TREE(desugar_block_capture_wrap),  /* { |i| ->{i} } -> { |i| (->(i){ ->{i} }).call(i) } */
+  FP_MUT(desugar_user_not_match, ANPF_NONE),  /* a !~ b -> !(a =~ b) for a user =~ (#3019) */
+  FP_MUT(desugar_user_match_operand, ANPF_NONE),  /* s =~ obj -> obj =~ s for a user =~ */
+  FP_MUT(desugar_exception_super_new, ANPF_NONE),  /* super in self.exception past the program's -> self.new */
+  FP_MUT(desugar_raise_own_exception, ANPF_NONE),  /* raise K, m -> raise K.exception(m) (K's own self.exception) */
+  FP_MUT(desugar_concurrency_raise_class, ANPF_NONE),  /* th.raise(K) -> th.raise(K.exception) */
+  FP_MUT(desugar_exception_class_ctor, ANPF_NONE),  /* K.exception(a) -> K.new(a) */
+  FP_MUT(desugar_env_enum, ANPF_NONE),  /* ENV.keys/... -> __env_to_h.keys/... */
+  FP_MUT(desugar_obj_range_via_a, ANPF_NONE),  /* (d1..d2).each { } -> (d1..d2).to_a.each { } */
+  FP_MUT(desugar_io_console_modes, ANPF_NONE),  /* io.raw { } / io.noecho { } -> mode, begin, ensure restore */
+  FP_MUT(desugar_io_nonblock_block, ANPF_NONE),  /* io.nonblock(nb) { } -> enter, begin then { } ensure leave */
+  FP_MUT(desugar_blockless_tap, ANPF_NONE),  /* x.tap with no block -> x; raise LocalJumpError */
+  FP_MUT(desugar_open_block_ensure, ANPF_NONE),  /* File.open { } / Dir.open { } close on every exit */
+  FP_MUT(desugar_dir_surface, ANPF_NONE),  /* Dir.foreach{} -> entries.each{}, chdir{} splice, ... */           /* C.class_eval { v } -> (->(){v}).call */
+  FP_MUT(desugar_enumerable_chain, ANPF_NONE),  /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
+  FP_TREE(desugar_implicit_send),  /* send(:m, a) -> m(a) on self */
+  FP_MUT(desugar_public_send_recv, ANPF_NONE),  /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
+  FP_MUT(desugar_record_value_aliases, ANPF_NONE),
+  FP_MUT(desugar_core_initialize_calls, ANPF_NONE),  /* a.send(:initialize, n) on an Array -> a.clear.fill(nil, 0, n) */
+  FP_MUT(desugar_random_number_calls, ANPF_NONE),  /* Random.random_number(10) -> Random.rand(10) */
+  FP_MUT(desugar_dead_load_error_rescue, ANPF_NONE),  /* begin; true; K = ::A; rescue LoadError; K = ::B; end -> begin; true; K = ::A; end */
+  FP_MUT(desugar_class_value_builtin_cmethod, ANPF_NONE),  /* k.now on a boxed Time -> k.equal?(Time) ? Time.now : k.now */
+  FP_MUT(desugar_class_value_class_eval, ANPF_NONE),  /* k.class_eval { } on a Class value -> k.instance_eval { } */
+  FP_MUT(desugar_symbol_string_methods, ANPF_NONE),  /* :sym.match(re) -> :sym.to_s.match(re) */
+  FP_MUT(desugar_interp_reopened_to_s, ANPF_NONE),  /* "#{5}" with Integer#to_s reopened -> "#{5.to_s}" */
+  FP_MUT(desugar_interp_elided_to_s, ANPF_NONE),  /* "#{s}\<nl>" -> s.to_s */
+  /* re-run inside the fixpoint: a key whose type comes from a PARAMETER is
+     still UNKNOWN on the pre-fixpoint pass, so `h[k] ||= []` fell back to
+     the StrPolyHash default and handed an Integer key to a const char *
+     (#3353). The mark is monotone, so repeating it only ever fills in. */
+  FP_INF(mark_empty_hash_key_ctx, ANPF_NONE),
+  FP_INF(widen_mixed_key_hash_slots, ANPF_NONE),
+  FP_MUT(desugar_lazy_stateful_stage, ANPF_NONE),  /* arr.lazy.uniq -> arr.uniq (finite source) */
+  FP_TREE(desugar_lazy_method_call),  /* lz.first where `def lz; ...lazy...; end` */
+  FP_MUT(desugar_str_range_methods, ANPF_NONE),  /* ("a".."e").map -> .to_a.map */
+  FP_MUT_N("desugar_sym_to_proc_call", fp_desugar_sym_to_proc_call, ANPF_TREE_ONLY),  /* :m.to_proc.call(r, a) -> r.m(a) */
+  FP_TREE(desugar_reduce_method_symbol),  /* reduce(:gcd) -> reduce { |a,x| a.gcd(x) } */
+  FP_MUT(desugar_unused_block_arg, ANPF_NONE),  /* a.size(&b) -> a.size */
+  FP_MUT(desugar_open_sym_block, ANPF_NONE),  /* m(&:+) -> m { |*r| r[0] + r[1] } */
+  FP_MUT(desugar_symbol_var_block_arg, ANPF_NONE),  /* m(&sym_var) -> m { |x| x.public_send(sym_var) }; sym.to_proc -> a lambda */
+  FP_MUT(desugar_poly_symbol_block_arg, ANPF_NONE),  /* m(&poly) -> each literal Symbol its own proc */
+  FP_MUT(desugar_poly_symbol_to_proc, ANPF_NONE),  /* poly.to_proc -> a Symbol's lambda or its own to_proc */
+  FP_MUT(desugar_kernel_method_block_arg, ANPF_NONE),  /* m(&method(:Integer)) -> m { |x| Integer(x) } */
+  FP_TREE(desugar_empty_block_body),  /* m { } -> m { nil } */
+  FP_MUT(desugar_hash_block_arg, ANPF_NONE),  /* m(&hash) -> m { |x| hash[x] } */
+  FP_TREE(desugar_method_call_runtime_name),  /* method(var).call(a) -> send(var, a) */
+  FP_MUT(desugar_method_missing_super, ANPF_NONE),  /* super in the one method_missing -> raise NoMethodError naming the call */
+  FP_MUT(desugar_super_method_missing, ANPF_MM_MARK),  /* super no method above answers -> method_missing(:name, args, &blk) */
+  FP_MUT(desugar_self_kernel_call, ANPF_NONE),  /* self.puts(a) Kernel answers on every self -> puts(a) */
+  FP_MUT(desugar_bare_main_split, ANPF_NONE),  /* m(a) in Object's method -> (self.equal?(main) ? m(a) : m(a)) */
+  FP_MUT(desugar_missing_cmethod_calls, ANPF_MM_MARK),  /* K.m(a) no class method answers, K's own method_missing -> K.method_missing(:m, a) */
+  FP_MUT(desugar_missing_method_calls, ANPF_MM_MARK),  /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */
+  FP_MUT(desugar_missing_cvalue_calls, ANPF_MM_MARK),  /* v.m(a) on Class values none answers, one with a class-side hook -> v.method_missing(:m, a) */
+  FP_MUT(desugar_exc_missing_calls, ANPF_MM_MARK | ANPF_FLUSH_MM),  /* e.m(a) no exception answers -> e.method_missing(:m, a) */
+  FP_MUT(desugar_nilable_object_nil_methods, ANPF_NONE),  /* obj_or_nil.m nil answers itself -> (nil == r ? nil.m : r.m) */
+  FP_MUT(desugar_bare_kernel_split, ANPF_NONE),  /* format(a) only subclasses define -> (self.is_a?(D) ? self.format(a) : format(a)) */
+  FP_MUT(desugar_fork_hook, ANPF_NONE),
+  FP_MUT(desugar_dynamic_send, ANPF_NONE),  /* recv.send(var, a) -> static name dispatch */
+  FP_MUT(desugar_kind_query_nonclass, ANPF_NONE),  /* x.is_a?(1) -> (x; raise TypeError) */
+  FP_MUT(desugar_ostruct_delete_field_block, ANPF_NONE),  /* os.delete_field(k) { b } -> member ? os.delete_field(k) : proc { b }.call */
+  FP_MUT(desugar_dynamic_method, ANPF_NONE),
+  FP_INF_N("mark_kept_blocks", an_mark_kept_blocks, ANPF_NONE),  /* a block its typed target keeps */
+  FP_INF(ver_entries_demand, ANPF_NONE),  /* a deferred history a call names now */
+  FP_MUT(desugar_method_missing_why, ANPF_NONE),  /* method_missing(:m) for a call that found none -> (__mm_why_set(k); method_missing(:m)) */
+  FP_MUT(desugar_ostruct_member_shadow, ANPF_NONE),  /* os.class -> os.to_h.key?(:class) ? os[:class] : os.class */
+  FP_MUT(desugar_ostruct_boxed_writer, ANPF_NONE),  /* x.k = v (x boxed) -> x.is_a?(OpenStruct) ? x[:k] = v : x.k = v */
+  FP_TREE(desugar_dynamic_respond_to),  /* recv.respond_to?(var) -> static name dispatch */
+  FP_TREE(desugar_toplevel_instance_exec),  /* top-level instance_exec(&b) -> b.call */
+  FP_MUT(desugar_binding_eval_backref, ANPF_NONE),  /* blk.binding.eval("proc { |m| $~ = m }") -> proc { |m| $~ = m } in blk's frame */
+  FP_TREE(desugar_binding_lvget),  /* binding.local_variable_get(:x) -> x.itself */
+  FP_MUT(desugar_step_kwargs, ANPF_NONE),  /* n.step(to: X, by: Y) -> n.step(X, Y) */
+  FP_MUT(desugar_nil_count_arg, ANPF_NONE),  /* a.max(nil) -> a.max; a.max(n) -> n.nil? ? a.max : a.max(n) */
+  FP_MUT(desugar_arith_seq_step, ANPF_NONE),  /* e = n.step(X, Y) -> __aseq_step(n, X, Y) */
+  FP_TREE(desugar_defined_method_call),  /* defined?(r.m) -> r.respond_to?(:m) */
+  FP_MUT(desugar_respond_to_flag, ANPF_NONE),  /* r.respond_to?(:m, flag) -> flag ? r.respond_to?(:m, true) : r.respond_to?(:m, false) */
+  FP_MUT(desugar_respond_to_missing, ANPF_NONE),  /* r.respond_to?(:m) -> t.respond_to?(:m) || t.respond_to_missing?(:m, false) */
+  FP_MUT(desugar_respond_to_probe, ANPF_NONE),  /* recv.respond_to?(:m) -> probe recv.m type */
+  FP_TREE(desugar_handle_reopen_self_recv),  /* bare m(..) in a Thread/Fiber reopen -> self.m(..) */
+  FP_MUT_N("desugar_call_op_write", fp_desugar_call_op_write, ANPF_NONE),  /* r.x += 1 with a def writer -> r.x = r.x + 1 */
+  FP_MUT(desugar_program_name_op_write, ANPF_NONE),  /* $0 += s -> $0 = $0 + s */
+  FP_MUT(desugar_argv_global, ANPF_NONE),  /* $* -> ARGV */
+  FP_MUT(desugar_conv_keywords, ANPF_NONE),  /* Integer(x, exception: v) -> its strict or nil-answering form */
+  FP_MUT(desugar_match_nil_to_s, ANPF_NONE),
+  FP_MUT(desugar_match_last_line, ANPF_NONE),  /* if /re/ -> /re/ =~ $_ */
+  FP_MUT(desugar_print_last_line, ANPF_NONE),  /* print -> print($_) */
+  FP_MUT(desugar_enum_no_each_call, ANPF_NONE),  /* b.sort, Enumerable with no each -> (b; b.each) */
+  FP_MUT(desugar_gets_sets_lastline, ANPF_NONE),  /* io.gets where $_ is read -> ($_ = io.gets) */
+  FP_MUT(desugar_lastline_frame_local, ANPF_NONE),  /* $_ in a def (and its blocks) -> the def's local __ll_<def> */
+  FP_MUT(lower_pty_spawn_block, ANPF_NONE),  /* PTY.spawn(...) { } -> PTY.__spawn_block(...) { } */
+  FP_MUT_N("desugar_call_or_write_reopen", fp_desugar_call_or_write_reopen, ANPF_NONE),  /* r.x ||= v on a reopened builtin with a def writer, or on a poly r -> the two calls */
+  FP_MUT(desugar_index_op_write_user, ANPF_NONE),  /* obj[k] ||= v on a user [] / []= -> the calls */
+  FP_MUT(desugar_var_op_write_user, ANPF_NONE),  /* x += v on an object with a + of its own -> x = x + v */
+  FP_MUT(desugar_index_assign_value, ANPF_NONE),  /* x = (obj[k] = v) on a program []= -> (v1 = v; obj[k] = v1; v1) */
+  FP_TREE(desugar_main_self_call),  /* self.m on main with a top-level def m -> m */
+  FP_TREE(desugar_cmethod_cvar_reflection),  /* class_variable_get(:@@x) in def self.m -> K.class_variable_get */
+  FP_MUT(desugar_array_at, ANPF_NONE),  /* a.at(i) -> a[i] */
+  FP_MUT(desugar_array_first_last, ANPF_NONE),  /* arr.first -> arr[0], arr.last -> arr[-1] */
+  FP_MUT(desugar_to_h_block, ANPF_NONE),  /* recv.to_h{|e|[k,v]} -> recv.map{...}.to_h */
+  FP_MUT(desugar_unpack_block, ANPF_NONE),  /* s.unpack(f){|v|..} -> (s.unpack(f).each{|v|..}; nil) */
+  /* The callable pass holds effectful arguments ahead of &expr.
+     Expose both splat conversions before choosing what to hold. */
+  FP_MUT(desugar_to_hash_splat, ANPF_NONE),  /* f(**obj) -> f(**obj.to_hash) */
+  FP_MUT(desugar_hash_merge_fold, ANPF_NONE),  /* h.merge(a, b) -> h.merge(a).merge(b) (a program merge elsewhere) */
+  FP_MUT(desugar_transform_wait, ANPF_NONE),
+  FP_MUT(desugar_lines_wait, ANPF_NONE),  /* f.each_line.map { } on an IO: each_line again */       /* transform_keys!{ } and the like where the program may own the name */
+  FP_MUT(desugar_kernel_array_conv, ANPF_NONE),  /* Array(h) -> Array(h.to_ary) (Hash/String subclass's own) */
+  FP_MUT(desugar_splat_to_a, ANPF_NONE),  /* [*h] -> [*h.to_a] (Hash, user #to_a) */
+  FP_MUT(desugar_to_proc_block_arg, ANPF_NONE),  /* &obj (user to_proc) -> &(obj.to_proc) hoisted once */
+  FP_MUT(desugar_proc_expr_block_arg, ANPF_NONE),  /* &(a >> b) -> hoisted temp */
+  FP_MUT(desugar_builtin_splat_forward, ANPF_NONE),  /* @a.m(*args, &blk) on a builtin -> one fixed arity per args.size */
+  FP_MUT(desugar_callable_index_splat, ANPF_NONE),  /* pr[*a] split by a's length, pr a Proc or a Method -> pr.call(*a) */
+  FP_MUT(desugar_boxed_splat_arity_raise, ANPF_NONE),  /* a splat's count no arm takes, on a boxed receiver -> its class's raise */
+  FP_MUT(desugar_boxed_lazy_ignored_block, ANPF_NONE),  /* t.lazy(&b) on a boxed t, b a Proc or nil -> t.lazy */
+  FP_MUT(desugar_scrub_bang_block, ANPF_NONE),  /* s.scrub!(r) { } -> (t = s; t.replace(t.scrub(r) { })) */
+  FP_MUT(desugar_match_block, ANPF_NONE),  /* s.match(p) { |m| } -> (t = s.match(p)) && t.then { |m| } */
+  FP_MUT(rewrite_time_maker_class_value, ANPF_NONE),  /* klass.at(..) on a Class value -> Time's, or a Time subclass's */
+  FP_MUT(desugar_value_callable_forwards, ANPF_NONE),  /* &proc -> { |x| proc.call(x) } */
+  FP_MUT(desugar_catch_without_block, ANPF_NONE),  /* catch(t) -> (t; raise LocalJumpError) */
+  FP_MUT(desugar_blockless_enum_chain, ANPF_NONE),  /* r.map.map { } -> r.map { }; e.map.class -> e.class */
+  FP_MUT(desugar_builtin_enum_calls, ANPF_MARK_EMPTY_ARG),  /* recv.m(a) { } -> __enum_m(recv, a) { } */
+  FP_MUT(desugar_random_draws_typed, ANPF_NONE),  /* ary.sample(random: g), the program having a sample */
+  FP_MUT(desugar_ewi_block_answer, ANPF_NONE),  /* an each of the program's reads the block's answer */
+  FP_MUT(desugar_builtin_scalar_calls, ANPF_NONE),  /* recv.m(a) -> __int_m(recv, a) etc */
+  FP_INF(narrow_empty_array_args_by_yield, ANPF_NONE),  /* f([]) { |m| m << 1 }: the [] is an int array */
+  FP_MUT(fold_static_is_a, ANPF_SKIP_IF_GWP),  /* if v.is_a?(Array) on a typed local: one arm */
+  FP_INF(infer_block_params, ANPF_NONE),
+  FP_INF(mark_int_pow_signed, ANPF_NONE),  /* an Integer power's exponent that may be negative: boxed */
+  FP_INF(infer_for_index, ANPF_NONE),
+  FP_INF(infer_catch_block_params, ANPF_NONE),
+  /* Resolve constant types before ivar inference: a destructured constant
+     (`CLK_1,.. = (1..8).map{...}`) is transiently poly in infer_write_types
+     before its array element type settles, and a monotonic ivar that reads
+     it (`@clk += CLK_1`) would lock onto that poly. Resolving constants
+     first feeds the settled type into ivar inference. */
+  FP_INF(infer_global_const_types, ANPF_NONE),
+  FP_INF(infer_multiwrite_const_types, ANPF_NONE),
+  FP_INF(infer_ivar_types, ANPF_NONE),
+  FP_INF_N("infer_cvar_types", fp_infer_cvar_types, ANPF_NONE),
+  FP_INF(infer_inherited_ivars, ANPF_NONE),
+  FP_INF(infer_return_types, ANPF_NONE),
+  FP_INF(backprop_hash_return_types, ANPF_NONE),
+  /* (not on a guess still held at bottom: the widening only grows) */
+  FP_INF(widen_block_key_cmp_params, ANPF_SETTLED_ONLY),
+};
+
+#undef FP_INF
+#undef FP_INF_N
+#undef FP_INF_V
+#undef FP_MUT
+#undef FP_MUT_N
+#undef FP_TREE
+
+_Static_assert(sizeof(an_fp_passes) / sizeof(an_fp_passes[0]) <= AN_FP_MAX, "increase AN_FP_MAX");
+
 /* The monotone inference + desugar fixpoint rounds (and proc-form/type clones
-   between them). Shared by an_phase_infer_fixpoint (optimistic=1) and
-   an_phase_post_fixpoint's late RBS seed settlement (optimistic=0, starting
-   pf_round 0 directly in the settled stage while keeping pf_round >= 1
-   optimistic so newly cloned bodies settle cleanly). */
-static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
+   between them). Shared by an_phase_infer_fixpoint (optimistic=1, infer_only=0)
+   and an_phase_post_fixpoint's late RBS seed / backstop settlement
+   (optimistic=0, starting pf_round 0 directly in the settled stage while
+   keeping pf_round >= 1 optimistic so newly cloned bodies settle cleanly;
+   infer_only=1 runs only the inference rules, skipping every pass that creates
+   or rewrites AST nodes, whose work the first rounds already did). */
+static void an_fixpoint_pf_rounds(Compiler *c, int optimistic, int infer_only) {
   /* (ahead of the rebinding marks: a literal's stamped self is a self read
      of the block it is nested in, which an instance_exec may run) */
-  if (!g_an_infer_only && (!c->an.pbs_ran || c->nt->version != c->an.pbs_nt_ver || c->nt->edits != c->an.pbs_nt_edits)) {
-    AN_STEP_V("proc_binding_selves", proc_binding_selves(c));
-    c->an.pbs_ran = 1;
-    c->an.pbs_nt_ver = c->nt->version;
-    c->an.pbs_nt_edits = c->nt->edits;
-  }
-  if (!g_an_infer_only)
+  if (!infer_only) {
+    if (!c->an.pbs_ran || c->nt->version != c->an.pbs_nt_ver || c->nt->edits != c->an.pbs_nt_edits) {
+      AN_STEP_V("proc_binding_selves", proc_binding_selves(c));
+      c->an.pbs_ran = 1;
+      c->an.pbs_nt_ver = c->nt->version;
+      c->an.pbs_nt_edits = c->nt->edits;
+    }
     AN_STEP_V("mark_ie_rebindable_literals", mark_ie_rebindable_literals(c));
+  }
   /* Two rounds. The proc-form clones are made between them: knowing which
      methods a poly dispatch will name needs settled receiver types, and the
      clones' own bodies then need inferring like any other. The second round is
@@ -63659,8 +64018,8 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     /* (the proc forms go on round by round too: a clone's parameters
        arrive boxed, so a call on one, or on a local it writes, dispatches
        by class to its callee's clone once the clone's body is inferred) */
-    int pf = g_an_infer_only ? 0 : AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c));
-    int ts = g_an_infer_only ? 0 : AN_STEP("make_type_clones", make_type_clones(c));
+    int pf = infer_only ? 0 : AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c));
+    int ts = infer_only ? 0 : AN_STEP("make_type_clones", make_type_clones(c));
     if (!pf && !ts) break;
   }
   g_infer_optimistic = (optimistic || pf_round >= 1) ? 1 : 0; comp_touch_global();   /* (a mode inference reads) */
@@ -63671,296 +64030,43 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
   for (int iter = 0; iter < rc.cap; iter++) {
     cmr_opt_iter(fp_opt);
     g_fixpoint_total_rounds++;
-    { static double t9; double n9 = sp_timing_now(); static unsigned long e9; if (getenv("DBGR")) fprintf(stderr, "\nDBGR prev %.0fms edits %lu | round %d iter %d opt %d pf %d infer_only %d:", n9 - t9, comp_ty_edits - e9, g_fixpoint_total_rounds, iter, g_infer_optimistic, pf_round, g_an_infer_only); t9 = n9; e9 = comp_ty_edits; }
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
     an_reach_live_update(c);   /* (the methods this round infers: an_reach_skips) */
-    int ch = 0;
-    ch |= AN_PASS("an_latch_range_self_boxed", an_latch_range_self_boxed(c));   /* ahead of the round's binding: self of a reopened Range */
-    ch |= AN_PASS("an_latch_string_self_boxed", an_latch_string_self_boxed(c));   /* ...and of a reopened String */
-    AN_PASS_V("seed_unsupplied_nil_defaults", seed_unsupplied_nil_defaults(c));   /* ahead of the round's binding, every round: the round's reset clears it (#4583) */
-    sp_narrow_memo_bump();  /* invalidate per-iteration narrow-helper memo */
-    AN_PASS_V("build_ie_map", build_ie_map(c));  /* refresh instance_exec receiver-class map each pass */
-    ch |= AN_PASS("register_ie_block_ivars", register_ie_block_ivars(c));  /* slot ivars first assigned in iexec blocks */
-    ch |= AN_PASS("infer_write_types", infer_write_types(c));
-    /* The table type has to be visible HERE, not after the fixpoint: a
-       parameter bound from `@t[k][j]` widens to poly on the first iteration
-       and never comes back (parameters only widen). The narrowing needs
-       infer_write_types to have given the ivar its poly-array type first, and
-       the locals read out of it (`row = @t[r]`) need one more write pass to
-       re-derive from the narrowed type before the binding below sees them. */
-    if (AN_PASS("narrow_int_table_ivars", narrow_int_table_ivars(c, 1))) ch |= AN_PASS("infer_write_types", infer_write_types(c));
-    /* The same timing argument for a table held in a LOCAL, or one that
-       crosses a call: the helper reading `row = t[i]` binds its parameter on
-       the round the call is first seen, and a parameter only ever widens. Run
-       after the ivar narrowing so a table read out of an ivar is already
-       typed when the local reading it is derived. */
-    if (AN_PASS("narrow_object_arrays", narrow_object_arrays_framed(c))) ch |= AN_PASS("infer_write_types", infer_write_types(c));
-    /* Enumerable over a Hash/Range with only an Array arm: route through to_a
-       (needs the receiver kind, so it runs inside the fixpoint). */
-    if (AN_PASS("desugar_enumerable_via_to_a", desugar_enumerable_via_to_a(c))) ch |= AN_PASS("infer_write_types", infer_write_types(c));
-    AN_PASS_V("narrow_locals_from_arrays", narrow_locals_from_arrays(c));
-    /* A write_nonblock result's guarded reads take Integer in the round, as the
-       table narrowing above does: a parameter bound from the poly local on the
-       round the call is first seen only ever widens. */
-    if (AN_PASS("narrow_nonblock_guards", narrow_nonblock_guards(c))) ch |= AN_PASS("infer_write_types", infer_write_types(c));
-    /* the binding settles a forwarding chain within the round
-       (infer_param_types_settle); the re-runs after the fixpoint, which
-       reset slots on purpose, bind once as before */
-    ch |= AN_PASS("infer_param_types_settle", infer_param_types_settle(c));
-    AN_PASS_V("reassert_rbs_param_seeds", reassert_rbs_param_seeds(c));   /* a seed outranks a narrowing derived from one call site */
-    ch |= AN_PASS("bind_coerce_operator_params", bind_coerce_operator_params(c));   /* 3 + obj calls obj's op WITH obj */
-    ch |= AN_PASS("bind_marshal_hook_params", bind_marshal_hook_params(c));
-    ch |= AN_PASS("infer_param_hash_value", infer_param_hash_value(c));
-    ch |= AN_PASS("propagate_prep_params", propagate_prep_params(c));
-    ch |= AN_PASS("infer_string_params", infer_string_params(c));
-    ch |= AN_PASS("infer_default_param_types", infer_default_param_types(c));
-    ch |= AN_PASS("expand_literal_splat_args", expand_literal_splat_args(c));        /* builtin/proc m(*[a,b]) -> m(a, b) */
-    ch |= AN_PASS("desugar_tail_return", desugar_tail_return(c));
-    ch |= AN_PASS("desugar_hash_new_capacity", desugar_hash_new_capacity(c));        /* Hash.new(capacity: n) -> Hash.new */
-    ch |= AN_PASS("desugar_queue_new_items", desugar_queue_new_items(c));            /* Queue.new(x) -> Queue.new(x.to_a) */
-    ch |= AN_PASS("desugar_builtin_new_init_args", desugar_builtin_new_init_args(c));   /* an empty initialize on a builtin: its `new` is the empty value */
-    ch |= AN_PASS("pad_unsupplied_params", pad_unsupplied_params(c));            /* under-supplied call: placeholder param type */
-    ch |= AN_PASS("desugar_builtin_super_method", desugar_builtin_super_method(c));  /* m.super_method behind a builtin -> its capture */
-    ch |= AN_PASS("desugar_builtin_method_obj", desugar_builtin_method_obj(c));       /* builtin recv.method(:sym) -> wrapper def */
-    ch |= AN_PASS("desugar_missing_method_obj", desugar_missing_method_obj(c));       /* respond_to_missing? recv.method(:sym) -> method_missing wrapper */
-    ch |= AN_PASS("desugar_conv_method_missing", desugar_conv_method_missing(c));     /* a conversion method_missing answers -> `__mmc to_int` */
-    ch |= AN_PASS("desugar_class_body_bare_new", desugar_class_body_bare_new(c));      /* class body `new(x)` -> `Klass.new(x)` */
-    ch |= AN_PASS("desugar_bare_class_self_calls", desugar_bare_class_self_calls(c));    /* cmethod `const_get(:K)` -> `self.const_get(:K)` */
-    ch |= AN_PASS("desugar_bare_sg_reader_calls", desugar_bare_sg_reader_calls(c));
-    ch |= AN_PASS("desugar_ie_bare_object_calls", desugar_ie_bare_object_calls(c));     /* instance_eval { is_a?(K) } -> self.is_a?(K) */
-    ch |= AN_PASS("desugar_class_value_eval_blocks", desugar_class_value_eval_blocks(c));   /* c.instance_eval { cm; @civ } on a Class value -> self.cm; self.instance_variable_get(:@civ) */
-    ch |= AN_PASS("desugar_main_singleton_calls", desugar_main_singleton_calls(c));  /* `to_s` on main: its singleton's, the builtin's */
-    ch |= AN_PASS("desugar_bare_attr_method_obj", desugar_bare_attr_method_obj(c));  /* method(:attr) in an instance method -> self.method(:attr) */
-    ch |= AN_PASS("desugar_bare_object_reopen_calls", desugar_bare_object_reopen_calls(c));  /* Object reopened: `helper` -> `self.helper` */
-    ch |= AN_PASS("desugar_bare_reopen_override_calls", desugar_bare_reopen_override_calls(c));  /* reopened Array: `me` -> `self.me` */
-    ch |= AN_PASS("desugar_descendant_reader_calls", desugar_descendant_reader_calls(c));
-    ch |= AN_PASS("desugar_owned_require_loads", desugar_owned_require_loads(c));   /* require(k) in a class with its own require -> the call */
-    ch |= AN_PASS("desugar_masgn_store_evidence", desugar_masgn_store_evidence(c));     /* h[k], o.x = v, w -> detached h[k] = v, o.x = w as type evidence */
-    ch |= AN_PASS("desugar_index_assign_user_recv", desugar_index_assign_user_recv(c));   /* r[k] ||= v on a user [] / []= receiver -> r[k] || (r[k] = v) */
-    ch |= AN_PASS("desugar_dynamic_const_get_arms", desugar_dynamic_const_get_arms(c));   /* recv.const_get(var) on any other receiver -> static name dispatch */
-    ch |= AN_PASS("desugar_held_const_get", desugar_held_const_get(c));   /* k.const_get(:X) -> k::X where classes hold X */
-    ch |= AN_PASS("desugar_value_const_missing", desugar_value_const_missing(c));   /* v::X a Class value lacks -> K.const_missing(:X) arms */
-    ch |= AN_PASS("desugar_reopen_implicit_self", desugar_reopen_implicit_self(c));     /* `last` in `class Range; def m` -> self.last */
-    ch |= AN_PASS("desugar_const_fall_out", desugar_const_fall_out(c));       /* a constant written under a condition: the outer one where it was not */
-    ch |= AN_PASS("desugar_include_math", desugar_include_math(c));             /* include Math: sqrt(x) -> Math.sqrt(x) */
-    ch |= AN_PASS("desugar_json_state_to_json", desugar_json_state_to_json(c));   /* x.to_json(st) -> JSON.__to_json_call(x, own, st) */
-    ch |= AN_PASS("desugar_copy_hook_supers", desugar_copy_hook_supers(c));     /* super in initialize_dup -> initialize_copy(o) */
-    ch |= AN_PASS("desugar_kw_init_zsuper", desugar_kw_init_zsuper(c));         /* Data initialize(**kw): super -> super(**kw) */
-    ch |= AN_PASS("desugar_kw_init_hash_new", desugar_kw_init_hash_new(c));     /* keyword_init K.new({a: 1}) -> K.new(a: 1) */
-    ch |= AN_PASS("desugar_bare_spawn", desugar_bare_spawn(c));               /* spawn(...) -> Process.spawn(...) */
-    ch |= AN_PASS("desugar_kernel_recv", desugar_kernel_recv(c));              /* Kernel.puts x -> puts x */
-    ch |= AN_PASS("desugar_builtin_alias_calls", desugar_builtin_alias_calls(c)); /* Params#to_params_hash -> to_h */
-    ch |= AN_PASS("desugar_std_stream_bare_input", desugar_std_stream_bare_input(c));  /* gets -> $stdin.gets, once $stdin is assigned */
-    ch |= AN_PASS("desugar_std_stream_bare_output", desugar_std_stream_bare_output(c));  /* puts x -> $stdout.puts x, once $stdout can hold a StringIO */
-    ch |= AN_PASS("desugar_std_stream_bare_warn", desugar_std_stream_bare_warn(c));  /* warn x -> $stderr.write(<x as warn renders it>), once $stderr can hold a program object with its own write */
-    ch |= AN_PASS("desugar_class_literal_ctors", desugar_class_literal_ctors(c));      /* Array[a,b] -> [a,b]; Range.new -> (a..b) */
-    ch |= AN_PASS("desugar_enum_iter_splat_args", desugar_enum_iter_splat_args(c));     /* enum.map(*a, &b) -> enum.map(&b) */
-    ch |= AN_PASS("desugar_index_value_block_pass", desugar_index_value_block_pass(c));  /* a.index(v, &mk) -> (b = mk; a.index(v, &b)) */
-    ch |= AN_PASS("desugar_value_form_drop_block", desugar_value_form_drop_block(c));  /* a.count(v) { } -> a.count(v) */
-    ch |= AN_PASS("desugar_iter_splat_args", desugar_iter_splat_args(c));     /* ary.each(*a) { } -> raise unless a.empty?; ary.each { } */
-    ch |= AN_PASS("desugar_enum_pair_lone_param", desugar_enum_pair_lone_param(c));     /* a.each_with_index.map { |x| } -> { |x, i| } */
-    ch |= AN_PASS("desugar_builtin_iter_block_shapes", desugar_builtin_iter_block_shapes(c));  /* [1].each { |c, a = 10| } -> { |v| c = v; a = 10 } */
-    ch |= AN_PASS("desugar_fresh_array_map_bang", desugar_fresh_array_map_bang(c));  /* "1 2".split.map! { |s| s.to_i } -> map */
-    ch |= AN_PASS("desugar_multi_yield_map_param", desugar_multi_yield_map_param(c));    /* multi-yield each: map's |x| takes the 1st */
-    ch |= AN_PASS("desugar_ewi_pack_values", desugar_ewi_pack_values(c));          /* multi-yield each: each_with_index packs */
-    ch |= AN_PASS("desugar_enum_walk_calls", desugar_enum_walk_calls(c));          /* enum.map { break } -> __enumw_map(enum) { } */
-    ch |= AN_PASS("desugar_quant_callable_pattern", desugar_quant_callable_pattern(c));   /* a.any?(a_proc) -> __quantc_any(a, a_proc) */
-    ch |= AN_PASS("desugar_io_enum_via_each", desugar_io_enum_via_each(c));         /* file.select{} -> file.each.select{} */
-    ch |= AN_PASS("desugar_native_open_none", desugar_native_open_none(c));        /* StringIO.open(s) { |i| x = i } -> __open_none */
-    ch |= AN_PASS("desugar_enum_method_recv", desugar_enum_method_recv(c));         /* obj.map{} -> obj.__enum_to_a.map{} */
-    ch |= AN_PASS("give_native_self_calls_a_receiver", give_native_self_calls_a_receiver(c));  /* native class: implicit self -> self.m */
-    ch |= AN_PASS("give_exception_self_calls_a_receiver", give_exception_self_calls_a_receiver(c));  /* exception class: message on implicit self -> self.message */
-    ch |= AN_PASS("give_object_methods_a_class_self", give_object_methods_a_class_self(c));    /* class method: Object#m on implicit self -> self.m */
-    ch |= AN_PASS("give_self_predicates_a_receiver", give_self_predicates_a_receiver(c));    /* is_a?(X) on implicit self -> self.is_a?(X) */
-    ch |= AN_PASS("desugar_display_port", desugar_display_port(c));    /* x.display(io) -> (t = x; io.write(t); nil) */
-    ch |= AN_PASS("desugar_kernel_conv_builtin_owned", desugar_kernel_conv_builtin_owned(c));  /* Rational(own_ary) -> Rational(own_ary.to_r checked) */
-    ch |= AN_PASS("desugar_rangesub_splat", desugar_rangesub_splat(c));           /* *r of a Range subclass instance -> *r.to_a */
-    ch |= AN_PASS("desugar_for_enumerable", desugar_for_enumerable(c));           /* for x in obj -> for x in obj.__enum_to_a */
-    ch |= AN_PASS("desugar_lazy_nilable_local", desugar_lazy_nilable_local(c));  /* e = a.lazy.map{}; e = nil if c; e.first -> a flag for the nil */
-    ch |= AN_PASS("desugar_lazy_terminal", desugar_lazy_terminal(c));            /* lz.sum -> lz.to_a.sum */
-    ch |= AN_PASS("desugar_string_upto", desugar_string_upto(c));              /* "a".upto("c") -> ("a".."c").each */
-    ch |= AN_PASS("desugar_file_stat_new", desugar_file_stat_new(c));            /* File::Stat.new(p) -> File.stat(p) */
-    ch |= AN_PASS("desugar_slice_callable_pattern", desugar_slice_callable_pattern(c));  /* a.slice_before(pr) -> a.slice_before(&pr) */
-    ch |= AN_PASS("desugar_method_block_arg", desugar_method_block_arg(c));         /* m(&method(:x)) -> m(&method(:x).to_proc) */
-    ch |= AN_PASS("desugar_curry_block_arg", desugar_curry_block_arg(c));          /* iter(&curried) -> iter { |e| curried[e] } */
-    ch |= AN_PASS("desugar_yielder_block_arg", desugar_yielder_block_arg(c));        /* src.each(&y) -> src.each { |e| y << e } */
-    ch |= AN_PASS("desugar_to_enum", desugar_to_enum(c));                  /* recv.to_enum(:m) -> generator/blockless */
-    ch |= AN_PASS("type_block_rest_params", type_block_rest_params(c));           /* |*rest| locals are poly arrays */
-    ch |= AN_PASS("desugar_public_method", desugar_public_method(c));            /* recv.public_method(:m) -> recv.method(:m) */
-    ch |= AN_PASS("desugar_lister_flag_arg", desugar_lister_flag_arg(c));        /* K.instance_methods(x) -> (x ? K.instance_methods(true) : K.instance_methods(false)) */
-    ch |= AN_PASS("desugar_class_eval_value", desugar_class_eval_value(c));
-    ch |= AN_PASS("desugar_instance_eval_builtin", desugar_instance_eval_builtin(c));    /* "s".instance_eval { m } -> splice on a temp */
-    ch |= AN_PASS("desugar_builtin_class_var_recv", desugar_builtin_class_var_recv(c));   /* k = Array; k.new(..) -> Array.new(..) */
-    ch |= AN_PASS("desugar_compose_method_operand", desugar_compose_method_operand(c));   /* proc >> meth -> proc >> meth.to_proc */
-    ch |= AN_PASS("desugar_array_op_write_to_ary", desugar_array_op_write_to_ary(c));   /* a += w -> a = a + w (w answers to_ary) */
-    ch |= AN_PASS("desugar_array_op_to_ary", desugar_array_op_to_ary(c));          /* [1] + w -> [1] + w.to_ary (w answers to_ary) */
-    ch |= AN_PASS("desugar_masgn_to_ary", desugar_masgn_to_ary(c));             /* a, b = w -> a, b = w.to_ary (w answers to_ary) */
-    ch |= AN_PASS("desugar_masgn_class_setters", desugar_masgn_class_setters(c)); /* a, K.x = v, w -> a, t = v, w; K.x = t */
-    ch |= AN_PASS("desugar_mutator_receiver_value", desugar_mutator_receiver_value(c));   /* (c ? s : t) << x -> (c ? s << x : t << x) */
-    ch |= AN_PASS("desugar_method_curry", desugar_method_curry(c));             /* meth.curry -> meth.to_proc.curry */
-    ch |= AN_PASS("desugar_curry_arity_to_int", desugar_curry_arity_to_int(c));       /* proc.curry(obj) -> proc.curry(obj.to_int) */
-    ch |= AN_PASS("desugar_open_range_walk", desugar_open_range_walk(c));   /* (1..).map { } -> (1..).each { }; (1..).zip(a) { } -> (1..).each.zip(a) { } */
-    ch |= AN_PASS("desugar_int_enum_with_index", desugar_int_enum_with_index(c));      /* n.times.with_index -> n.times.each.with_index */
-    ch |= AN_PASS("desugar_hash_iter_with_index", desugar_hash_iter_with_index(c));     /* h.select.with_index { } -> h.select { } with a counter */
-    ch |= AN_PASS("widen_shared_cmp_params", widen_shared_cmp_params(c));          /* multi-class <=> takes its operand boxed */
-    ch |= AN_PASS("widen_dig_walk_params", widen_dig_walk_params(c));              /* a dig a walk may reach takes its keys boxed */
-    ch |= AN_PASS("widen_default_cmp_eq_params", widen_default_cmp_eq_params(c));  /* a default <=> calls == with its operand */
-    ch |= AN_PASS("desugar_reduce_splat_args", desugar_reduce_splat_args(c));      /* inject(*a) -> by a.length */
-    ch |= AN_PASS("desugar_splat_view_scalars", desugar_splat_view_scalars(c));   /* h.fetch(*k), k an Integer -> the arms read [k] */
-    ch |= AN_PASS("desugar_reduce_proc_arg", desugar_reduce_proc_arg(c));          /* reduce(&pr) -> reduce { |a,b| pr.call(a,b) } */
-    ch |= AN_PASS("desugar_block_capture_wrap", desugar_block_capture_wrap(c));       /* { |i| ->{i} } -> { |i| (->(i){ ->{i} }).call(i) } */
-    ch |= AN_PASS("desugar_user_not_match", desugar_user_not_match(c));            /* a !~ b -> !(a =~ b) for a user =~ (#3019) */
-    ch |= AN_PASS("desugar_user_match_operand", desugar_user_match_operand(c));    /* s =~ obj -> obj =~ s for a user =~ */
-    ch |= AN_PASS("desugar_exception_super_new", desugar_exception_super_new(c));     /* super in self.exception past the program's -> self.new */
-    ch |= AN_PASS("desugar_raise_own_exception", desugar_raise_own_exception(c));     /* raise K, m -> raise K.exception(m) (K's own self.exception) */
-    ch |= AN_PASS("desugar_concurrency_raise_class", desugar_concurrency_raise_class(c));     /* th.raise(K) -> th.raise(K.exception) */
-    ch |= AN_PASS("desugar_exception_class_ctor", desugar_exception_class_ctor(c));   /* K.exception(a) -> K.new(a) */
-    ch |= AN_PASS("desugar_env_enum", desugar_env_enum(c));                 /* ENV.keys/... -> __env_to_h.keys/... */
-    ch |= AN_PASS("desugar_obj_range_via_a", desugar_obj_range_via_a(c));   /* (d1..d2).each { } -> (d1..d2).to_a.each { } */
-    ch |= AN_PASS("desugar_io_console_modes", desugar_io_console_modes(c));         /* io.raw { } / io.noecho { } -> mode, begin, ensure restore */
-    ch |= AN_PASS("desugar_io_nonblock_block", desugar_io_nonblock_block(c));       /* io.nonblock(nb) { } -> enter, begin then { } ensure leave */
-    ch |= AN_PASS("desugar_blockless_tap", desugar_blockless_tap(c));         /* x.tap with no block -> x; raise LocalJumpError */
-    ch |= AN_PASS("desugar_open_block_ensure", desugar_open_block_ensure(c));   /* File.open { } / Dir.open { } close on every exit */
-    ch |= AN_PASS("desugar_dir_surface", desugar_dir_surface(c));              /* Dir.foreach{} -> entries.each{}, chdir{} splice, ... */           /* C.class_eval { v } -> (->(){v}).call */
-    ch |= AN_PASS("desugar_enumerable_chain", desugar_enumerable_chain(c));               /* x.chain(y) / enum+enum -> __enum_chain(x.to_a + y.to_a) */
-    ch |= AN_PASS("desugar_implicit_send", desugar_implicit_send(c));            /* send(:m, a) -> m(a) on self */
-    ch |= AN_PASS("desugar_public_send_recv", desugar_public_send_recv(c));         /* r.public_send(:m, a) -> r.m(a), visibility-stamped */
-    ch |= AN_PASS("desugar_record_value_aliases", desugar_record_value_aliases(c));
-    ch |= AN_PASS("desugar_core_initialize_calls", desugar_core_initialize_calls(c));   /* a.send(:initialize, n) on an Array -> a.clear.fill(nil, 0, n) */
-    ch |= AN_PASS("desugar_random_number_calls", desugar_random_number_calls(c));   /* Random.random_number(10) -> Random.rand(10) */
-    ch |= AN_PASS("desugar_dead_load_error_rescue", desugar_dead_load_error_rescue(c));   /* begin; true; K = ::A; rescue LoadError; K = ::B; end -> begin; true; K = ::A; end */
-    ch |= AN_PASS("desugar_class_value_builtin_cmethod", desugar_class_value_builtin_cmethod(c));   /* k.now on a boxed Time -> k.equal?(Time) ? Time.now : k.now */
-    ch |= AN_PASS("desugar_class_value_class_eval", desugar_class_value_class_eval(c));   /* k.class_eval { } on a Class value -> k.instance_eval { } */
-    ch |= AN_PASS("desugar_symbol_string_methods", desugar_symbol_string_methods(c));    /* :sym.match(re) -> :sym.to_s.match(re) */
-    ch |= AN_PASS("desugar_interp_reopened_to_s", desugar_interp_reopened_to_s(c));     /* "#{5}" with Integer#to_s reopened -> "#{5.to_s}" */
-    ch |= AN_PASS("desugar_interp_elided_to_s", desugar_interp_elided_to_s(c));         /* "#{s}\<nl>" -> s.to_s */
-    /* re-run inside the fixpoint: a key whose type comes from a PARAMETER is
-       still UNKNOWN on the pre-fixpoint pass, so `h[k] ||= []` fell back to
-       the StrPolyHash default and handed an Integer key to a const char *
-       (#3353). The mark is monotone, so repeating it only ever fills in. */
-    ch |= AN_PASS("mark_empty_hash_key_ctx", mark_empty_hash_key_ctx(c));
-    ch |= AN_PASS("widen_mixed_key_hash_slots", widen_mixed_key_hash_slots(c));
-    ch |= AN_PASS("desugar_lazy_stateful_stage", desugar_lazy_stateful_stage(c));     /* arr.lazy.uniq -> arr.uniq (finite source) */
-    ch |= AN_PASS("desugar_lazy_method_call", desugar_lazy_method_call(c));         /* lz.first where `def lz; ...lazy...; end` */
-    ch |= AN_PASS("desugar_str_range_methods", desugar_str_range_methods(c));        /* ("a".."e").map -> .to_a.map */
-    ch |= AN_PASS("desugar_sym_to_proc_call", lower_row_once(c, LW_SYM_TO_PROC_CALL));         /* :m.to_proc.call(r, a) -> r.m(a) */
-    ch |= AN_PASS("desugar_reduce_method_symbol", desugar_reduce_method_symbol(c));     /* reduce(:gcd) -> reduce { |a,x| a.gcd(x) } */
-    ch |= AN_PASS("desugar_unused_block_arg", desugar_unused_block_arg(c));         /* a.size(&b) -> a.size */
-    ch |= AN_PASS("desugar_open_sym_block", desugar_open_sym_block(c));                 /* m(&:+) -> m { |*r| r[0] + r[1] } */
-    ch |= AN_PASS("desugar_symbol_var_block_arg", desugar_symbol_var_block_arg(c));     /* m(&sym_var) -> m { |x| x.public_send(sym_var) }; sym.to_proc -> a lambda */
-    ch |= AN_PASS("desugar_poly_symbol_block_arg", desugar_poly_symbol_block_arg(c));    /* m(&poly) -> each literal Symbol its own proc */
-    ch |= AN_PASS("desugar_poly_symbol_to_proc", desugar_poly_symbol_to_proc(c));    /* poly.to_proc -> a Symbol's lambda or its own to_proc */
-    ch |= AN_PASS("desugar_kernel_method_block_arg", desugar_kernel_method_block_arg(c));  /* m(&method(:Integer)) -> m { |x| Integer(x) } */
-    ch |= AN_PASS("desugar_empty_block_body", desugar_empty_block_body(c));         /* m { } -> m { nil } */
-    ch |= AN_PASS("desugar_hash_block_arg", desugar_hash_block_arg(c));           /* m(&hash) -> m { |x| hash[x] } */
-    ch |= AN_PASS("desugar_method_call_runtime_name", desugar_method_call_runtime_name(c)); /* method(var).call(a) -> send(var, a) */
-    ch |= AN_PASS("desugar_method_missing_super", desugar_method_missing_super(c));   /* super in the one method_missing -> raise NoMethodError naming the call */
-    int mmch = 0;
-    mmch |= AN_PASS("desugar_super_method_missing", desugar_super_method_missing(c));   /* super no method above answers -> method_missing(:name, args, &blk) */
-    ch |= AN_PASS("desugar_self_kernel_call", desugar_self_kernel_call(c));         /* self.puts(a) Kernel answers on every self -> puts(a) */
-    ch |= AN_PASS("desugar_bare_main_split", desugar_bare_main_split(c));           /* m(a) in Object's method -> (self.equal?(main) ? m(a) : m(a)) */
-    mmch |= AN_PASS("desugar_missing_cmethod_calls", desugar_missing_cmethod_calls(c)); /* K.m(a) no class method answers, K's own method_missing -> K.method_missing(:m, a) */
-    mmch |= AN_PASS("desugar_missing_method_calls", desugar_missing_method_calls(c));   /* proxy.m(a) no method answers -> proxy.method_missing(:m, a) */
-    mmch |= AN_PASS("desugar_missing_cvalue_calls", desugar_missing_cvalue_calls(c));   /* v.m(a) on Class values none answers, one with a class-side hook -> v.method_missing(:m, a) */
-    mmch |= AN_PASS("desugar_exc_missing_calls", desugar_exc_missing_calls(c));   /* e.m(a) no exception answers -> e.method_missing(:m, a) */
-    ch |= mmch;
-    if (mmch) AN_PASS_V("ie_rself_mark_mm_literals", ie_rself_mark_mm_literals(c));
-    ch |= AN_PASS("desugar_nilable_object_nil_methods", desugar_nilable_object_nil_methods(c)); /* obj_or_nil.m nil answers itself -> (nil == r ? nil.m : r.m) */
-    ch |= AN_PASS("desugar_bare_kernel_split", desugar_bare_kernel_split(c));       /* format(a) only subclasses define -> (self.is_a?(D) ? self.format(a) : format(a)) */
-    ch |= AN_PASS("desugar_fork_hook", desugar_fork_hook(c));
-    ch |= AN_PASS("desugar_dynamic_send", desugar_dynamic_send(c));             /* recv.send(var, a) -> static name dispatch */
-    ch |= AN_PASS("desugar_kind_query_nonclass", desugar_kind_query_nonclass(c));   /* x.is_a?(1) -> (x; raise TypeError) */
-    ch |= AN_PASS("desugar_ostruct_delete_field_block", desugar_ostruct_delete_field_block(c)); /* os.delete_field(k) { b } -> member ? os.delete_field(k) : proc { b }.call */
-    ch |= AN_PASS("desugar_dynamic_method", desugar_dynamic_method(c));
-    ch |= AN_PASS("mark_kept_blocks", an_mark_kept_blocks(c));               /* a block its typed target keeps */
-    ch |= AN_PASS("ver_entries_demand", ver_entries_demand(c));               /* a deferred history a call names now */
-    ch |= AN_PASS("desugar_method_missing_why", desugar_method_missing_why(c));   /* method_missing(:m) for a call that found none -> (__mm_why_set(k); method_missing(:m)) */
-    ch |= AN_PASS("desugar_ostruct_member_shadow", desugar_ostruct_member_shadow(c)); /* os.class -> os.to_h.key?(:class) ? os[:class] : os.class */
-    ch |= AN_PASS("desugar_ostruct_boxed_writer", desugar_ostruct_boxed_writer(c)); /* x.k = v (x boxed) -> x.is_a?(OpenStruct) ? x[:k] = v : x.k = v */
-    ch |= AN_PASS("desugar_dynamic_respond_to", desugar_dynamic_respond_to(c));       /* recv.respond_to?(var) -> static name dispatch */
-    ch |= AN_PASS("desugar_toplevel_instance_exec", desugar_toplevel_instance_exec(c));   /* top-level instance_exec(&b) -> b.call */
-    ch |= AN_PASS("desugar_binding_eval_backref", desugar_binding_eval_backref(c));   /* blk.binding.eval("proc { |m| $~ = m }") -> proc { |m| $~ = m } in blk's frame */
-    ch |= AN_PASS("desugar_binding_lvget", desugar_binding_lvget(c));            /* binding.local_variable_get(:x) -> x.itself */
-    ch |= AN_PASS("desugar_step_kwargs", desugar_step_kwargs(c));              /* n.step(to: X, by: Y) -> n.step(X, Y) */
-    ch |= AN_PASS("desugar_nil_count_arg", desugar_nil_count_arg(c));          /* a.max(nil) -> a.max; a.max(n) -> n.nil? ? a.max : a.max(n) */
-    ch |= AN_PASS("desugar_arith_seq_step", desugar_arith_seq_step(c));        /* e = n.step(X, Y) -> __aseq_step(n, X, Y) */
-    ch |= AN_PASS("desugar_defined_method_call", desugar_defined_method_call(c));      /* defined?(r.m) -> r.respond_to?(:m) */
-    ch |= AN_PASS("desugar_respond_to_flag", desugar_respond_to_flag(c));         /* r.respond_to?(:m, flag) -> flag ? r.respond_to?(:m, true) : r.respond_to?(:m, false) */
-    ch |= AN_PASS("desugar_respond_to_missing", desugar_respond_to_missing(c));   /* r.respond_to?(:m) -> t.respond_to?(:m) || t.respond_to_missing?(:m, false) */
-    ch |= AN_PASS("desugar_respond_to_probe", desugar_respond_to_probe(c));         /* recv.respond_to?(:m) -> probe recv.m type */
-    ch |= AN_PASS("desugar_handle_reopen_self_recv", desugar_handle_reopen_self_recv(c));  /* bare m(..) in a Thread/Fiber reopen -> self.m(..) */
-    ch |= AN_PASS("desugar_call_op_write", desugar_call_op_write(c, 0));            /* r.x += 1 with a def writer -> r.x = r.x + 1 */
-    ch |= AN_PASS("desugar_program_name_op_write", desugar_program_name_op_write(c)); /* $0 += s -> $0 = $0 + s */
-    ch |= AN_PASS("desugar_argv_global", desugar_argv_global(c));                   /* $* -> ARGV */
-    ch |= AN_PASS("desugar_conv_keywords", desugar_conv_keywords(c));               /* Integer(x, exception: v) -> its strict or nil-answering form */
-    ch |= AN_PASS("desugar_match_nil_to_s", desugar_match_nil_to_s(c));
-    ch |= AN_PASS("desugar_match_last_line", desugar_match_last_line(c));           /* if /re/ -> /re/ =~ $_ */
-    ch |= AN_PASS("desugar_print_last_line", desugar_print_last_line(c));           /* print -> print($_) */
-    ch |= AN_PASS("desugar_enum_no_each_call", desugar_enum_no_each_call(c));       /* b.sort, Enumerable with no each -> (b; b.each) */
-    ch |= AN_PASS("desugar_gets_sets_lastline", desugar_gets_sets_lastline(c));     /* io.gets where $_ is read -> ($_ = io.gets) */
-    ch |= AN_PASS("desugar_lastline_frame_local", desugar_lastline_frame_local(c)); /* $_ in a def (and its blocks) -> the def's local __ll_<def> */
-    ch |= AN_PASS("lower_pty_spawn_block", lower_pty_spawn_block(c));               /* PTY.spawn(...) { } -> PTY.__spawn_block(...) { } */
-    ch |= AN_PASS("desugar_call_or_write_reopen", desugar_call_or_write_reopen(c, 0));     /* r.x ||= v on a reopened builtin with a def writer, or on a poly r -> the two calls */
-    ch |= AN_PASS("desugar_index_op_write_user", desugar_index_op_write_user(c));      /* obj[k] ||= v on a user [] / []= -> the calls */
-    ch |= AN_PASS("desugar_var_op_write_user", desugar_var_op_write_user(c));          /* x += v on an object with a + of its own -> x = x + v */
-    ch |= AN_PASS("desugar_index_assign_value", desugar_index_assign_value(c));       /* x = (obj[k] = v) on a program []= -> (v1 = v; obj[k] = v1; v1) */
-    ch |= AN_PASS("desugar_main_self_call", desugar_main_self_call(c));           /* self.m on main with a top-level def m -> m */
-    ch |= AN_PASS("desugar_cmethod_cvar_reflection", desugar_cmethod_cvar_reflection(c)); /* class_variable_get(:@@x) in def self.m -> K.class_variable_get */
-    ch |= AN_PASS("desugar_array_at", desugar_array_at(c));                 /* a.at(i) -> a[i] */
-    ch |= AN_PASS("desugar_array_first_last", desugar_array_first_last(c));         /* arr.first -> arr[0], arr.last -> arr[-1] */
-    ch |= AN_PASS("desugar_to_h_block", desugar_to_h_block(c));               /* recv.to_h{|e|[k,v]} -> recv.map{...}.to_h */
-    ch |= AN_PASS("desugar_unpack_block", desugar_unpack_block(c));             /* s.unpack(f){|v|..} -> (s.unpack(f).each{|v|..}; nil) */
-    /* The callable pass holds effectful arguments ahead of &expr.
-       Expose both splat conversions before choosing what to hold. */
-    ch |= AN_PASS("desugar_to_hash_splat", desugar_to_hash_splat(c));            /* f(**obj) -> f(**obj.to_hash) */
-    ch |= AN_PASS("desugar_hash_merge_fold", desugar_hash_merge_fold(c));       /* h.merge(a, b) -> h.merge(a).merge(b) (a program merge elsewhere) */
-    ch |= AN_PASS("desugar_transform_wait", desugar_transform_wait(c));
-    ch |= AN_PASS("desugar_lines_wait", desugar_lines_wait(c));             /* f.each_line.map { } on an IO: each_line again */       /* transform_keys!{ } and the like where the program may own the name */
-    ch |= AN_PASS("desugar_kernel_array_conv", desugar_kernel_array_conv(c));    /* Array(h) -> Array(h.to_ary) (Hash/String subclass's own) */
-    ch |= AN_PASS("desugar_splat_to_a", desugar_splat_to_a(c));               /* [*h] -> [*h.to_a] (Hash, user #to_a) */
-    ch |= AN_PASS("desugar_to_proc_block_arg", desugar_to_proc_block_arg(c));        /* &obj (user to_proc) -> &(obj.to_proc) hoisted once */
-    ch |= AN_PASS("desugar_proc_expr_block_arg", desugar_proc_expr_block_arg(c));      /* &(a >> b) -> hoisted temp */
-    ch |= AN_PASS("desugar_builtin_splat_forward", desugar_builtin_splat_forward(c));    /* @a.m(*args, &blk) on a builtin -> one fixed arity per args.size */
-    ch |= AN_PASS("desugar_callable_index_splat", desugar_callable_index_splat(c));    /* pr[*a] split by a's length, pr a Proc or a Method -> pr.call(*a) */
-    ch |= AN_PASS("desugar_boxed_splat_arity_raise", desugar_boxed_splat_arity_raise(c));    /* a splat's count no arm takes, on a boxed receiver -> its class's raise */
-    ch |= AN_PASS("desugar_boxed_lazy_ignored_block", desugar_boxed_lazy_ignored_block(c));    /* t.lazy(&b) on a boxed t, b a Proc or nil -> t.lazy */
-    ch |= AN_PASS("desugar_scrub_bang_block", desugar_scrub_bang_block(c));    /* s.scrub!(r) { } -> (t = s; t.replace(t.scrub(r) { })) */
-    ch |= AN_PASS("desugar_match_block", desugar_match_block(c));    /* s.match(p) { |m| } -> (t = s.match(p)) && t.then { |m| } */
-    ch |= AN_PASS("rewrite_time_maker_class_value", rewrite_time_maker_class_value(c));  /* klass.at(..) on a Class value -> Time's, or a Time subclass's */
-    ch |= AN_PASS("desugar_value_callable_forwards", desugar_value_callable_forwards(c));  /* &proc -> { |x| proc.call(x) } */
-    ch |= AN_PASS("desugar_catch_without_block", desugar_catch_without_block(c));  /* catch(t) -> (t; raise LocalJumpError) */
-    ch |= AN_PASS("desugar_blockless_enum_chain", desugar_blockless_enum_chain(c));  /* r.map.map { } -> r.map { }; e.map.class -> e.class */
-    if (AN_PASS("desugar_builtin_enum_calls", desugar_builtin_enum_calls(c))) {       /* recv.m(a) { } -> __enum_m(recv, a) { } */
-      ch = 1;
-      /* the call is a user method's now: its empty `{}` argument takes the
-         widest hash the way any yielding method's does */
-      AN_PASS_V("mark_empty_literal_args", mark_empty_literal_args(c));
+    int ch = 0, mmch = 0;
+    for (size_t pi = 0; pi < sizeof(an_fp_passes) / sizeof(an_fp_passes[0]); pi++) {
+      const AnFixpointPass *p = &an_fp_passes[pi];
+      int skip = (infer_only && (p->flags & ANPF_MUTATES_AST)) ||
+                 ((p->flags & ANPF_SKIP_IF_GWP) && c->an.infer_getter_write_pending) ||
+                 ((p->flags & ANPF_SETTLED_ONLY) && g_infer_optimistic);
+      if (!skip) {
+        if (p->flags & ANPF_VOID) {
+          AN_PASS_V(p->name, p->vfn(c));
+        } else {
+          int tree_slot = (p->flags & ANPF_TREE_ONLY) ? (int)pi : -1;
+          AnPassFrame pf;
+          int pe = an_pass_enter(c, p->name, tree_slot, &pf);
+          int r = pe ? AN_STEP(p->name, p->fn(c)) : 0;
+          r = an_pass_leave(c, p->name, &pf, pe, r);
+          if (p->flags & ANPF_MM_MARK) mmch |= r;
+          if (p->flags & ANPF_REINFER_WRITES) {
+            if (r) ch |= AN_PASS("infer_write_types", infer_write_types(c));
+          } else if (!(p->flags & ANPF_IGNORE_RET)) {
+            ch |= r;
+          }
+          if ((p->flags & ANPF_MARK_EMPTY_ARG) && r) {
+            /* the call is a user method's now: its empty `{}` argument takes the
+               widest hash the way any yielding method's does */
+            AN_PASS_V("mark_empty_literal_args", mark_empty_literal_args(c));
+          }
+        }
+      }
+      if (p->flags & ANPF_FLUSH_MM) {
+        if (mmch) AN_PASS_V("ie_rself_mark_mm_literals", ie_rself_mark_mm_literals(c));
+        mmch = 0;
+      }
+      if (p->flags & ANPF_BUMP_NARROW) sp_narrow_memo_bump();
     }
-    ch |= AN_PASS("desugar_random_draws_typed", desugar_random_draws_typed(c));   /* ary.sample(random: g), the program having a sample */
-    ch |= AN_PASS("desugar_ewi_block_answer", desugar_ewi_block_answer(c));           /* an each of the program's reads the block's answer */
-    ch |= AN_PASS("desugar_builtin_scalar_calls", desugar_builtin_scalar_calls(c));     /* recv.m(a) -> __int_m(recv, a) etc */
-    ch |= AN_PASS("narrow_empty_array_args_by_yield", narrow_empty_array_args_by_yield(c)); /* f([]) { |m| m << 1 }: the [] is an int array */
-    if (!c->an.infer_getter_write_pending)
-      ch |= AN_PASS("fold_static_is_a", fold_static_is_a(c));               /* if v.is_a?(Array) on a typed local: one arm */
-    ch |= AN_PASS("infer_block_params", infer_block_params(c));
-    ch |= AN_PASS("mark_int_pow_signed", mark_int_pow_signed(c));            /* an Integer power's exponent that may be negative: boxed */
-    ch |= AN_PASS("infer_for_index", infer_for_index(c));
-    ch |= AN_PASS("infer_catch_block_params", infer_catch_block_params(c));
-    /* Resolve constant types before ivar inference: a destructured constant
-       (`CLK_1,.. = (1..8).map{...}`) is transiently poly in infer_write_types
-       before its array element type settles, and a monotonic ivar that reads
-       it (`@clk += CLK_1`) would lock onto that poly. Resolving constants
-       first feeds the settled type into ivar inference. */
-    ch |= AN_PASS("infer_global_const_types", infer_global_const_types(c));
-    ch |= AN_PASS("infer_multiwrite_const_types", infer_multiwrite_const_types(c));
-    ch |= AN_PASS("infer_ivar_types", infer_ivar_types(c));
-    ch |= AN_PASS("infer_cvar_types", infer_cvar_types(c, 0));
-    ch |= AN_PASS("infer_inherited_ivars", infer_inherited_ivars(c));
-    ch |= AN_PASS("infer_return_types", infer_return_types(c));
-    ch |= AN_PASS("backprop_hash_return_types", backprop_hash_return_types(c));
-    /* (not on a guess still held at bottom: the widening only grows) */
-    if (!g_infer_optimistic) ch |= AN_PASS("widen_block_key_cmp_params", widen_block_key_cmp_params(c));
     if (!ch) {
       /* Converged with the ambiguous guesses held at bottom. Clear the flag
          and keep going: a slot whose evidence never arrived is genuinely
@@ -63984,7 +64090,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
         c->an.final_bind_pass = 0;
       }
       /* (then a Method of a receiver no round typed: its wrapper takes the boxed value) */
-      if (!ch && !bam_open_ran && !g_an_infer_only) {
+      if (!ch && !bam_open_ran && !infer_only) {
         bam_open_ran = 1;
         c->an.bam_open_recv_boxed = 1;
         ch = desugar_builtin_method_obj(c);
@@ -63996,11 +64102,11 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
          wait for this settled round. */
       if (!ch && c->an.infer_getter_write_pending) {
         c->an.infer_getter_write_pending = 0;
-        ch |= AN_PASS("fold_static_is_a", fold_static_is_a(c));
+        if (!infer_only) ch |= AN_PASS("fold_static_is_a", fold_static_is_a(c));
       }
       /* (a join whose value a settled type shows where the class facts do not) */
       if (!ch) ch |= AN_PASS("cls_fact_join_verify", cls_fact_join_verify(c));
-      if (!ch && (g_an_infer_only || !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c)))) {
+      if (!ch && (infer_only || !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c)))) {
         if (cmr_opt_exit(c, &fp_opt)) break;
         if (iter + 1 == rc.cap) rc.cap++;
         continue;
@@ -64470,7 +64576,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
   g_fixpoint_rounds = 0;
   g_fixpoint_capped = 0;
   for (;;) {
-    an_fixpoint_pf_rounds(c, 1);
+    an_fixpoint_pf_rounds(c, 1, 0);
 
     /* Optimistic re-narrow: reset transient poly ivars/locals/params/returns
        and site floors, then re-derive monotonically over settled inputs until
@@ -65375,8 +65481,9 @@ static void an_phase_post_fixpoint(Compiler *c) {
      A box the backstops make (e.g. an ivar holding an empty `{}` nothing
      typed) reaches a container or Integer seed only now, after the main
      fixpoint judged the seeds. Dropping a seed only widens slots, so settle
-     through an_fixpoint_pf_rounds(c, 0) (sharing the full fixpoint pass list
-     without re-running re-narrow, which would clear the backstop-typed slots). */
+     through an_fixpoint_pf_rounds(c, 0, rerun_now) (sharing the full fixpoint
+     pass list without re-running re-narrow, which would clear the
+     backstop-typed slots). */
   /* (once: the slots the first backstops type from no type at all take part in one more run of the rounds,
      where something reads them, so the rules that join an alias, widen a slot a store does not fit and follow
      an ivar across its readers settle on them as they do on any type the rounds find:
@@ -65437,11 +65544,9 @@ static void an_phase_post_fixpoint(Compiler *c) {
         (e2a_asked++ || !(AN_PASS("e2a_wrap_widened", e2a_wrap_widened(c)) |
                           AN_PASS("enum_recv_typed_late", enum_recv_typed_late(c, untyped, nuntyped)))))
       break;
-    g_an_infer_only = rerun_now;
     do {
-      an_fixpoint_pf_rounds(c, 0);
+      an_fixpoint_pf_rounds(c, 0, rerun_now);
     } while (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c)));
-    g_an_infer_only = 0;
   }
   free(untyped);
 
@@ -70658,6 +70763,11 @@ static void desugar_own_symbol_to_proc(Compiler *c) {
   }
 }
 void analyze_program(Compiler *c) {
+  g_an_npass = 0;
+  g_renarrow_ms = 0;
+  g_renarrow_rounds = 0;
+  g_an_nsh = 0;
+  g_an_tree_nt = NULL;
   g_join_c = c;
   drop_define_method_block_beside_body(c);
   /* Capture source IDs before a Symbol block becomes a named call. */

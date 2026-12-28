@@ -930,6 +930,18 @@ def section_select(checks, root, _prefix, _sources)
                                 File.join(dir, "procs"), "procs", chdir: dir)
   checks << ["select: the interpreter uses such a Proc with the stress of the collector",
              st.success? && out == want_procs && err.empty?, out + err]
+  # bin/helpers.rb: a compiled class_eval runs a block of the interpreter,
+  # and a def in the block is an instance method of the class
+  want_helpers, = Open3.capture2("ruby", "bin/helpers.rb", "helpers", chdir: dir)
+  _, err, st = run(XPIN, "compile", "--select", "bin/helpers.rb", "-o", "helpers", dir: dir)
+  checks << ["select: a program whose compiled class_eval runs a block of the interpreter", st.success?, err]
+  out, err, st = run(File.join(dir, "helpers"), "helpers", dir: dir)
+  checks << ["select: a def in the block of a compiled class_eval is a method of the class",
+             st.success? && out == want_helpers && err.empty?, out + err]
+  out, err, st = Open3.capture3(ENV_OF_RUN.merge("SPINEL_GC_STRESS" => "2", "SPINEL_GC_VERIFY" => "1"),
+                                File.join(dir, "helpers"), "helpers", chdir: dir)
+  checks << ["select: the block of a compiled class_eval runs with the stress of the collector",
+             st.success? && out == want_helpers && err.empty?, out + err]
   _, err, st = run(XPIN, "compile", "--select", "bin/wrap.rb", "-o", "wrap", dir: dir)
   head = "xpin: bin/wrap.rb:5: unsupported call\n" \
          "xpin: spinel does not compile that place, so the interpreter goes in the binary\n" \

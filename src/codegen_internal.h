@@ -16,6 +16,7 @@
 #include "decide.h"
 #include "holder.h"
 #include "repr.h"
+#include "order_plan.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -553,6 +554,12 @@ typedef struct {
   int sn_skip;
   int one_elem_raw;
   int poly_new_skip;
+  int cget_cls;          /* class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */
+  int prot_guard_id;     /* call whose open protected form is being written, or -1 (codegen_call.c) */
+  int case_opts_node;    /* case mapping whose options have run, or -1 (codegen_call.c) */
+  int paren_raised_node; /* ParenthesesNode whose emission just ended in a raise helper, or -1 (emit_paren_value) */
+  const int *nil_sub_argv; /* arguments of a sub/gsub a nil receiver runs before raising (codegen_stmt.c) */
+  int nil_sub_argc;
 } CgCallArmState;
 
 typedef struct {
@@ -730,10 +737,6 @@ int subtree_has_side_effect(Compiler *c, int id);
    whole subtree, -1 ask the node's operands. The operand-order record
    composes them over a memo, each node once. */
 int call_unused_block(Compiler *c, int id);
-/* Can evaluating the subtree store into an ivar, class variable or global? A
-   write to one, or anything that runs Ruby code it does not show; not scalar
-   arithmetic, a typed-array read or a plain field read (codegen_call.c). */
-int subtree_may_reassign_state(Compiler *c, int id);
 /* Does the receiver of element write `node` (a store, an index-and/or-write, a slice store) need a root of its own
    while its operands run (store_recv_needs_root, codegen_call.c)? held_ok 0 keeps the older rule the Hash arms use. */
 int store_recv_needs_root(Compiler *c, int node, int recv, const int *ops, int nops, int held_ok);
@@ -747,15 +750,12 @@ void emit_index_write_operands(Compiler *c, int id, int recv, int key, int value
                                int ta, int tb, IndexWriteKey *hash_key, Buf *b);
 /* The root of that receiver's temp ta, written into b where the answer is yes. */
 void emit_index_recv_root(Compiler *c, TyKind irt, int node, int ir, const int *ops, int nops, int ta, int held_ok, Buf *b);
-int node_may_reassign_state(Compiler *c, int id);
 /* Can evaluating the subtree run a proc or block of the program's? A
    yield, a super, a block, a call of a method the program defines (or of a
    name it defines on any class), and a builtin handed anything but numbers,
    Strings, Symbols, their ranges and typed Arrays can; a builtin over those
    alone, with no block, cannot: `total + i.to_s` (codegen_call.c). */
 int subtree_may_run_proc(Compiler *c, int id);
-/* a builtin reading a value of kind t runs no program code */
-int ty_runs_no_code(TyKind t);
 /* the match a gsub or a scan with a block leaves in the registers
    (codegen_iter.c) */
 void emit_kept_match(int t, Buf *b);
@@ -899,16 +899,9 @@ int hc_recv_cached(Compiler *c, int recv);
 /* the nil test a cached array read writes in its out-of-range branch for
    a receiver seen as Repr.nil_cold (emit_nil_target_cold, codegen_call.c) */
 void emit_nil_cold_test(Compiler *c, int id, int r, Buf *b);
-int call_is_scalar_op(Compiler *c, int id);   /* a builtin operator over scalars */
-int scalar_op_over_scalars(Compiler *c, int id);   /* ...whose one operand is a number or a boolean */
-int scalar_op_over_numbers(Compiler *c, int id);   /* ...of Integers and Floats alone */
-int scalar_op_runs_no_code(Compiler *c, int id);   /* ...whose operands run no code of the program's */
-int scalar_op_may_raise(Compiler *c, int id);   /* ...that can raise (a zero divisor, an Integer power, a nil operand) */
+int scalar_op_may_raise(Compiler *c, int id);   /* a builtin scalar operator that can raise (a zero divisor, an Integer power, a nil operand) */
 int operand_op_may_raise(Compiler *c, int id);   /* a subtree holding one (`f(1 / n)`, `[x % 0.0]`) */
 int sub_operand_may_raise(Compiler *c, int id);   /* ...as an argument of sub or gsub */
-/* The arguments of a sub or gsub a nil receiver runs before it raises, those that may raise among them */
-extern const int *g_nil_sub_argv;
-extern int g_nil_sub_argc;
 /* The operands a value runs before the call in it that finds no method
    where it runs (cplan_missing), each a whole subtree its caller runs for
    its effect; a growable list. */
@@ -1053,6 +1046,7 @@ enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or quer
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 int self_is_vptr(Compiler *c, int cid, const char *selfptr);
+int conv_held_class(Compiler *c, int cid, int def);
 int emit_arm_self_boxed(Compiler *c, int cid, int defcls, const char *selfptr, int vptr, Buf *b);
 void emit_class_self_boxed(Compiler *c, int cls, int mi, const char *self, Buf *b);
 /* A receiver value already known at the call site, independent of the static owner. */
@@ -1298,6 +1292,7 @@ typedef struct {
   int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
+  int subclass_order;   /* order slots beside the presence flags hold the order classes were made (cplan_subclass_order) */
   int re_init_needed, exc_reinit_hook; /* exc_reinit_hook: builtin exc reopened with initialize (sp_user_exc_reinit) */
   unsigned char *pruned_consts, *pruned_const_nodes;
   int pruned_consts_n, pruned_const_nodes_n, pruned_const_any;
@@ -1472,6 +1467,11 @@ void emit_obj_class_id(Compiler *c, int ci, const char *obj, Buf *b);
 void emit_obj_class_value(Compiler *c, int ci, const char *obj, Buf *b);   /* the same, as an sp_Class */
 /* Class#subclasses' entry for class k onto the PolyArray arr (codegen.c) */
 void emit_subclass_push(Compiler *c, int k, const char *arr, const char *when, Buf *b);
+/* Is class k a class builder's write (`K = Class.new(Base) { ... }`) whose
+   presence a read asks? Class#subclasses lists it from the start of the
+   write (sp_class_listed_N), while a read of K waits for the write's end
+   (sp_class_present_N). */
+int class_listed_at_builder(Compiler *c, int k);
 /* Kernel#to_s or #inspect (want_inspect) of an object of program class cid,
    the builtin's own text whatever the program defines: #<Name:0x...>, and
    for inspect the default ivar walk (sp_obj_kernel_inspect). obj is the C
@@ -1559,7 +1559,7 @@ int  emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int  emit_loop_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, int nest, int latch);
 int  next_is_block_value(Compiler *c, int next);
-int  subtree_reads_local(const NodeTable *nt, int id, const char *name);
+/* subtree_reads_local is declared in node_table.h. */
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
 int  emit_inline_expr(Compiler *c, int id, Buf *b);
 void emit_cond(Compiler *c, int id, Buf *b);
@@ -1955,11 +1955,6 @@ void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);
 int subtree_has_param_named_pub(const Compiler *c, int id, const char *nm);
 const char *past_open_parens(const char *s);
-/* The ParenthesesNode whose emission just ended in a raise helper's call
-   (`(f; zz)`, emit_paren_value), or -1: its text leads with the first
-   statement, so the scalar slots' raise test (coerce_const_raise) asks by
-   node */
-extern int g_paren_raised_node;
 int text_diverges(const char *txt);
 int inlined_local_needs_volatile(Compiler *c, LocalVar *lv);
 void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, int din);
@@ -2171,10 +2166,6 @@ typedef struct { SpDiag *items; int n, cap; } CgDiagList;
 extern CgDiagList g_diag;
 void format_refusal_since(int first, char *msg, size_t cap);
 void discard_refusals(int first, int end);
-/* the refusals already reported, g_diags[lo, hi): one of them is not
-   printed again while a deferral tries its statement in a finer form
-   (defer_retry_finer) */
-extern int g_unsup_mute_lo, g_unsup_mute_hi;
 typedef struct {
   jmp_buf recover;     /* per-unit recovery point, armed by the driver */
   int armed;           /* nonzero while a recovery point is live */
@@ -2182,6 +2173,8 @@ typedef struct {
   int probe;           /* silent emittability probe (drop a dynamic-send arm) */
   int deferred_diags;  /* the refusals a deferral took (codegen_util.c) */
   int stmt_deferrals;  /* refusals emit_stmt_or_defer turned into a raise in place */
+  int mute_lo;         /* refusals g_diag.items[mute_lo, mute_hi) already reported during defer_retry_finer */
+  int mute_hi;
 } CgUnsupState;
 extern CgUnsupState g_unsup;
 int defer_refusals(void);
@@ -2593,7 +2586,7 @@ int hoisted_value_is_stmt(Compiler *c, int id);
    the node the chain bottoms out at. Returns the link count. */
 int str_append_chain(Compiler *c, int recv, int **chain, int *base);
 int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv);
-int kwh_only_spreads(const NodeTable *nt, int kwh);
+/* kwh_only_spreads is declared in node_table.h. */
 int elem_param_is_handle(Compiler *c, const LocalVar *lv, TyKind et);
 const char *int_arith_fn(const char *op);
 const char *bigint_arith_fn(const char *op);
@@ -2629,16 +2622,16 @@ const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3
    where the last definition wins, matching comp_method_in_class. A top-level
    `def` is shadowed by a later top-level `def` of the same name. */
 int scope_is_shadowed(Compiler *c, int s);
-int  scope_needs_proc_form(Compiler *c, int s);
-int  scope_proc_form_of(Compiler *c, int s);
+int  scope_needs_proc_form(Compiler *c, int s);   /* call_plan.c */
+/* scope_proc_form_of is declared in compiler.h. */
 int  expr_is_held_ref(Compiler *c, int node);   /* a read of a held object: no root needed */
 /* Reads kept by their existing frame slot across later argument evaluation. */
 int read_of_fixed_param(Compiler *c, int node);
 int read_unbound_in_stmt(Compiler *c, int node);
 int read_unbound_by_call(Compiler *c, int node, int call);   /* ...and by the call's own arguments and block */
 int  typed_array_src_held(Compiler *c, int node);   /* a typed Array held while it is boxed */
-int  proc_form_live(Compiler *c, int s);
-int  scope_unspliced_fn(Compiler *c, int mi);   /* the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
+int  proc_form_live(Compiler *c, int s);   /* call_plan.c */
+int  scope_unspliced_fn(Compiler *c, int mi);   /* call_plan.c: the scope whose function a hook's call of mi with no block runs: mi, a yielding one's proc-form clone, or -1 */
 /* Does boxed operator call id (named name) go by sp_poly_bsub_op: a subclass
    of String, Array or Hash of the program defines the operator, which the
    builtin's helper would pass by? Not a call bound to the builtin's own (a
@@ -2650,8 +2643,8 @@ const char *bsub_op_fn(Compiler *c, const char *op, const char *pf);
 int  ctor_init_proc_form(Compiler *c, int cid);
 /* codegen_call.c: a Struct's yielding initialize given a proc it splices (see there) */
 int  ctor_struct_proc_block(Compiler *c, int id, int ci);
-int scope_has_callable_symbol(Compiler *c, int s);
-int scope_uses_ivars(Compiler *c, int mi);
+int scope_has_callable_symbol(Compiler *c, int s);   /* call_plan.c */
+/* scope_uses_ivars is declared in compiler.h. */
 int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b);
 const char *forwarded_real_proc(int blk0, int blk);
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b);
@@ -2819,13 +2812,12 @@ int arg_read_boxes_cell(Compiler *c, TyKind pt, int provided);
 void emit_rooted_conversion_h(Compiler *c, TyKind pt, int pt_h, const char *expr, Buf *out);
 void emit_rooted_conversion(Compiler *c, TyKind pt, const char *expr, Buf *out);
 int prelude_is_held_decls(const char *p);
-int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc);
+/* arg_slot_for_param and opt_before_required are declared in compiler.h. */
 /* 1 when a parameter default reads an earlier parameter: it must be evaluated
    with that parameter bound (see emit_args_filled). */
 int default_refs_earlier_param(Compiler *c, Scope *m);
 /* Does parameter i's default read (or write) a parameter before it? */
 int default_refs_earlier_param_at(Compiler *c, Scope *m, int i);
-int opt_before_required(Compiler *c, Scope *m);
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread);
 void emit_pd_param_bind(Compiler *c, Scope *m, int i, int uid, const char *val, char *name, size_t cap);
 void emit_pd_cell_copyback(Compiler *c, Scope *m, int uid, char names[][64]);
@@ -2836,19 +2828,11 @@ void emit_obj_upcast_prefix(Compiler *c, TyKind slot, TyKind val, Buf *b);
    object of a class below the slot's, neither of them a value type?
    (codegen_stmt.c) */
 int slot_takes_subclass(Compiler *c, TyKind slot, TyKind val);
-/* Value node for keyword `name` inside a KeywordHashNode, the last when the
-   key is written twice, or -1. */
-int kwh_lookup(const NodeTable *nt, int kwh, const char *kname);
-/* named_captures(kwh) with String keys: a literal false/nil symbolize_names:
-   and no ** splat beside it (codegen_fold.c) */
-int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);
+/* kwh_lookup and kwh_named_captures_string_keys are declared in node_table.h. */
 const char *encode_opt_unread(const NodeTable *nt, const int *els, int en);   /* codegen_call_recv.c */
 int enc_const_path(const NodeTable *nt, int n);   /* Encoding::X (codegen_call_recv.c) */
-int callee_has_kwarg(Compiler *c, Scope *m, const char *name);
-int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
-int rest_packable_arm(Compiler *c, Scope *s);
-int cls_switch_rest_arm(Compiler *c, Scope *s);
-int callee_declares_kwargs(Compiler *c, Scope *m);
+/* callee_has_kwarg, callee_param_is_declared_kwarg, rest_packable_arm,
+   cls_switch_rest_arm, and callee_declares_kwargs are declared in compiler.h. */
 int is_fresh_array(Compiler *c, int v);
 /* True when the keyword hash `kwh` passes keywords from more than one source
    that may carry the same key -- two `**` operands, a literal Symbol key
@@ -3152,7 +3136,6 @@ int builtin_reopen_call_closed(Compiler *c, int id);   /* a private or protected
 int word_in_sclass_body(Compiler *c, int id);   /* does a word stand in a `class << x` body that is emitted where it stands? */
 int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
-extern int g_cget_cls;   /* the class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */
 int class_builtin_ancestor_public(Compiler *c, int k, const char *qm);   /* codegen_call.c */
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_chain_root(Compiler *c, int cid);   /* codegen.c: the topmost program class above cid */
@@ -3162,7 +3145,7 @@ int class_isa_user(Compiler *c, int k, int cid);  /* codegen_call.c */
 int class_is_user_numeric(Compiler *c, int cid);  /* codegen.c */
 void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b);  /* codegen_call.c */
 void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *first, Buf *b);  /* codegen_call.c */
-int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
+int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);   /* call_plan.c */
 /* do a dispatch switch's arms bind the call's arguments differently (each
    arm then lays them out itself)? the plan's CP_PER_ARM */
 int dispatch_arms_disagree(Compiler *c, int call, int cid, const char *name);
@@ -3238,8 +3221,6 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
 int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty);
 int reader_override_handle_arms(Compiler *c, int id, int cid, const char *name, int boxed);
 int operand_may_change_string(Compiler *c, int n);
-/* Does the program give a Hash a default block anywhere? Only such a Hash runs code on a missing key. */
-int prog_has_hash_default_block(Compiler *c);
 /* One class's arm of a dispatch switch, written apart (arm_texts_flush) */
 typedef struct { int k; Buf t; } ArmText;
 void arm_texts_flush(Compiler *c, ArmText *a, int n, Buf *b);
@@ -4481,9 +4462,7 @@ void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b);
 /* codegen_call.c: the raise of a call open when self is an instance of a protected method's owner, under the run-time
    test of self, as a statement ahead of the open form a path ahead of emit_call writes; 1 when written */
 int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent);
-extern int g_prot_guard_id;   /* the call whose open form is being written (codegen_call.c) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b);   /* codegen_call_class.c: the self call id runs on, boxed */
-extern int g_case_opts_node;   /* codegen_call.c: the case mapping whose options have run */
 int runs_before_each_def(Compiler *c, int id, int ci, const char *name);
 int ie_arm_self_is_object(Compiler *c);   /* codegen_call_class.c */
 /* node as a plain scalar through its oint form: `sp_oint_val(<oint>, op)`

@@ -2567,6 +2567,7 @@ static int ct_local_taken(const CtBind *b, const char *nm) {
   return 0;
 }
 
+static int ct_block_closed(const NodeTable *nt, int node, int lv);
 /* May frame local l, named nm, be written in the call's statements, so
    the code reads the object there: a statement the run followed wrote
    it, once. The statements of one call share their locals, so a local of
@@ -2590,6 +2591,14 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
     for (int i = 0; i < b->e->nfx && !top; i++)
       top = b->e->fx[i].k == CT_FX_LOCAL && b->e->fx[i].frame == b->frame && sp_streq(b->e->fx[i].name, nm) &&
             nt_kind(b->nt, b->e->fx[i].site) != NK_LocalVariableWriteNode;
+  /* the block parameter, holding the call's block literal: written once as `proc { ... }` of it, where the block
+     may move there (ct_bind_read) and no other statement takes it */
+  if (l->wr < 0 && l->v.k == CT_BLOCK) {
+    if (b->blocks || !ct_block_closed(b->nt, l->v.node, 0) || an_user_method_kinds(b->c, "proc")) return 0;
+    for (int i = 0; i < b->e->nfx && !top; i++)
+      top = b->e->fx[i].k == CT_FX_LOCAL && b->e->fx[i].frame == b->frame && b->e->fx[i].val.k == CT_BLOCK && sp_streq(b->e->fx[i].name, nm);
+    b->blocks += top;
+  }
   if (!top) return 0;
   /* (a value written anew at a `<<` is spelled from the run's; and one a class variable shares through its hidden
      local is that object, which a literal is not) */
@@ -2597,7 +2606,7 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
     const CtFx *f = &b->e->fx[i];
     if (f->k != CT_FX_LOCAL || f->frame != b->frame || !sp_streq(f->name, nm)) continue;
     if (ct_tmp_read(b->e, f->val.tmp) || (b->e->more && nt_kind(b->nt, f->site) != NK_LocalVariableWriteNode &&
-                                         (f->val.k != CT_VALUE || !ct_spellable(b->e, NULL, f->val)))) return 0;
+                                         f->val.k != CT_BLOCK && (f->val.k != CT_VALUE || !ct_spellable(b->e, NULL, f->val)))) return 0;
   }
   if (b->nprom == b->cprom) {
     b->cprom = b->cprom ? b->cprom * 2 : 8;
@@ -3174,6 +3183,19 @@ static int ct_bind_round(CtBind *b, int id, int par, int gpar) {
   return 1;
 }
 
+/* Does a define_method of the running frame read its local nm in the block? */
+static NtWalkAction ct_named_read_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  return nt_kind(nt, id) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, id, "name"), (const char *)ud) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static int ct_read_later(const CtBind *b, const char *nm) {
+  for (int i = 0; i < b->e->nfx; i++) {
+    const CtFx *f = &b->e->fx[i];
+    if (f->k == CT_FX_DEFINE_METHOD && f->frame == b->frame && nt_walk_preorder(b->nt, f->block, ct_named_read_cb, (void *)nm)) return 1;
+  }
+  return 0;
+}
+
 static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   NodeTable *nt = b->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -3191,6 +3213,13 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   if (v && v->v.k == CT_VALUE && v->v.mv.k == MV_NIL && nt_kind(nt, par) == NK_BlockArgumentNode &&
       nt_kind(nt, gpar) == NK_CallNode && nt_ref(nt, gpar, "block") == par) {
     if (b->apply) nt_node_set_ref(nt, gpar, "block", -1);
+    return 1;
+  }
+  /* (the block parameter, a define_method's block reading it: that block runs later, so it and every other read
+     read the local that holds the Proc, ct_promote) */
+  if (v && v->v.k == CT_BLOCK && nt_kind(nt, par) != NK_DefinedNode && (!b->fx || (b->residual && ct_read_later(b, nm)))) {
+    if (!ct_promote(b, l, nm)) return 0;
+    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
     return 1;
   }
   /* (`&block` of the macro's block parameter where the class body's call
@@ -3829,7 +3858,17 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     int st = ct_node_at(nt, "LocalVariableWriteNode", call);
     nt_node_set_str(nt, st, "name", ct_promoted(b, f->frame, f->name));
     nt_node_set_int(nt, st, "depth", 0);
-    nt_node_set_ref(nt, st, "value", ct_value_node(nt, b->e, f->val));
+    int v;
+    if (f->val.k == CT_BLOCK) {   /* (its block itself, moved: the call leaves the program) */
+      v = ct_node_at(nt, "CallNode", call);
+      nt_node_set_str(nt, v, "name", "proc");
+      nt_node_set_ref(nt, v, "receiver", -1);
+      nt_node_set_ref(nt, v, "arguments", -1);
+      nt_node_set_ref(nt, v, "block", f->val.node);
+      nt_node_set_ref(nt, b->call, "block", -1);
+    }
+    else v = ct_value_node(nt, b->e, f->val);
+    nt_node_set_ref(nt, st, "value", v);
     return st;
   }
   if (f->k == CT_FX_RESIDUAL || f->k == CT_FX_LOCAL) {

@@ -1,0 +1,18 @@
+Integer: undefined method 'call' for an instance of Integer
+Integer, a match: 2
+String: undefined method 'call' for an instance of String
+Symbol: undefined method 'call' for an instance of Symbol
+false: undefined method 'call' for false
+nil: nil
+object: :called
+object, a match: 2
+object, nil matches: nil
+Method: :called
+lambda: :none
+element: [:called, nil]
+element, Integer: undefined method 'call' for an instance of Integer
+Enumerator: undefined method 'call' for an instance of Integer
+Enumerator, object: :called
+Enumerator, endless: 6
+Enumerator, a pair: [4, 1]
+Enumerator, a break: 6

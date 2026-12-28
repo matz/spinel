@@ -3041,6 +3041,7 @@ int emit_call_enum_random_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   if (ercore == CORE_ENUMERATOR && sp_streq(name, "product")) {
     int tf = ++g_tmp;
     buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tf, "");
+    if (an_user_defines_method(c, "each_entry")) buf_puts(b, " sp_product_own_entry = 1;");
     for (int i = 0; i < argc; i++) {
       if (nt_kind(nt, argv[i]) == NK_KeywordHashNode) {
         buf_puts(b, " sp_enum_product_kw_check("); emit_boxed(c, argv[i], b); buf_puts(b, ");");

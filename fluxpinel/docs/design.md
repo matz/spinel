@@ -505,6 +505,13 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   functions that park and checks each call of them (`make park-audit`).
   The host build thus keeps the workers of the kernel. The standalone command sets `SPINEL_WORKERS=1`, since the walker
   runs all its Ruby code, one thread at a time.
+- **Files that load.** A `require` holds a mutex on its file while the
+  file runs, and an autoload one on its constant. Another thread locks
+  the mutex to wait and then looks again. Until the file of an autoload
+  has run, the constant that it defines belongs to the loading fiber
+  (and the walk of an Enumerator there), and another thread still finds
+  an autoload. A wait on the loading thread itself, or two threads that
+  wait for each other, raise as a Mutex does.
 - **Blocking calls.** I/O, `sleep`, and a wait on a Queue or a Mutex park
   a green thread in the scheduler. A call that blocks in the OS stops
   every thread until it returns. An example is an `ffi_func` call that
@@ -552,7 +559,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
     segment of the name selects the package. The file runs once, and its
     `<name>.share.rb` follows it when that file exists.
     After loading the Psych package, Fluxpinel loads
-    `lib/fluxpinel/psych.rb` to read and write Ruby objects as YAML.
+    `lib/fluxpinel/psych.rb` to read and write Ruby objects as YAML, and the
+    package's `psych_nodes.rb` and `psych_scalar_scanner.rb` (the node/event
+    API and scalar scanner, which ride `require "psych"` as CRuby's do).
   - A feature of the runtime (`socket`, `ostruct`, `monitor`, `time`,
     `io/console`) and a core capability (`thread`, `fiber`, `rbconfig`,
     ...) load nothing. The require answers false. `io/console` turns on
@@ -2402,6 +2411,9 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   Fluxpinel keeps each hook of the kernel and sets its own. The hook of Fluxpinel
   handles a class of Fluxpinel (`cls_id >= FX_CLS_BASE`) and calls the hook
   of the kernel for a class of the kernel (`0 <= cls_id < FX_CLS_BASE`).
+  For a comparison and a binary operator on an object of the kernel, the
+  hook of Fluxpinel first asks the operator that a script defines on the
+  class. It calls the hook of the kernel when the script defines none.
   With no kernel, the kept hooks are NULL, so one source serves both
   builds.
 

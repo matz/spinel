@@ -1031,7 +1031,7 @@ static int emit_ie_nonobj_block_arg(Compiler *c, int id, const NodeTable *nt, in
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, nexec ? "LocalJumpError" : "ArgumentError",
                nexec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
-    char ref[64]; snprintf(ref, sizeof ref, "sp_ie_bind(_t%d, _t%d)", tp, tr);
+    char ref[64]; snprintf(ref, sizeof ref, "%s(_t%d, _t%d)", ie_bind_fn(nt, id), tp, tr);
     const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref;
     if (nexec) emit_yield_proc_call(c, id, t, b, g_indent, 1);
     else {
@@ -1503,6 +1503,14 @@ static int copy_hook_module(Compiler *c, int s) {
   return -1;
 }
 
+/* Is scope s a def of one of the two copy hooks, in class k or in a module it includes? (An entry over the versions of
+   one is none: each version is asked for itself.) */
+static int stringio_copy_def(Compiler *c, int s, int k, const char *const hooks[2]) {
+  const Scope *sc = &c->scopes[s];
+  return sc->name && !sc->is_cmethod && sc->entry == ENTRY_NONE && sc->class_id >= 0 &&
+         (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
+         (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1]));
+}
 /* Why a dup or clone of a StringIO subclass (cid) cannot run its copy hooks as
    CRuby does, or NULL where it can: the hooks run only where the program's
    code is all of the shape above and the class they are chosen by is the
@@ -1524,12 +1532,7 @@ static const char *stringio_sub_copy_refusal(Compiler *c, int id, int cid, const
     /* (a hook that takes no one object, `(*)`, is not found above) */
     int cls = -1;
     for (int k = cid; k >= 0 && k != root && cls < 0; k = c->classes[k].parent)
-      for (int s = 1; s < c->nscopes; s++) {
-        const Scope *sc = &c->scopes[s];
-        if (sc->name && !sc->is_cmethod && sc->class_id >= 0 &&
-            (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
-            (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1]))) { cls = k; break; }
-      }
+      for (int s = 1; s < c->nscopes && cls < 0; s++) if (stringio_copy_def(c, s, k, hooks)) cls = k;
     if (cls < 0) return NULL;
   }
   if (argc > 0) return "clone with arguments of a StringIO subclass that has a copy hook";
@@ -1537,16 +1540,10 @@ static const char *stringio_sub_copy_refusal(Compiler *c, int id, int cid, const
   for (int k = cid; k >= 0 && k != root; k = c->classes[k].parent) {
     for (int h = 0; h < 2; h++) {
       int m = stringio_copy_hook_fn(c, id, k, hooks[h], NULL);
-      if (m >= 0) ok = ok && stringio_copy_hook_shape(c, m);
+      if (m >= 0 && c->scopes[m].entry == ENTRY_NONE) ok = ok && stringio_copy_hook_shape(c, m);
     }
     /* (a hook of the class or of a module it includes, which a super may reach) */
-    for (int s = 1; s < c->nscopes; s++) {
-      const Scope *sc = &c->scopes[s];
-      if (sc->name && !sc->is_cmethod && sc->class_id >= 0 &&
-          (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
-          (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1])))
-        ok = ok && stringio_copy_hook_shape(c, s);
-    }
+    for (int s = 1; s < c->nscopes; s++) if (stringio_copy_def(c, s, k, hooks)) ok = ok && stringio_copy_hook_shape(c, s);
   }
   if (!ok) return "dup or clone of a StringIO subclass whose copy hook is not a plain parameter and a super as its first statement";
   /* (a module's super was rewritten for the module, not for the class that includes it: with another hook def
@@ -1554,14 +1551,9 @@ static const char *stringio_sub_copy_refusal(Compiler *c, int id, int cid, const
   int ndefs = 0, def0 = -1, in_module = 0;
   for (int k = cid; k >= 0 && k != root && ndefs < 2; k = c->classes[k].parent)
     for (int s = 1; s < c->nscopes; s++) {
-      const Scope *sc = &c->scopes[s];
-      if (sc->name && !sc->is_cmethod && sc->class_id >= 0 &&
-          (sc->class_id == k || (comp_class_is_module(c, &c->classes[sc->class_id]) && class_includes_module(c, k, sc->class_id))) &&
-          (sp_streq(sc->name, hooks[0]) || sp_streq(sc->name, hooks[1]))) {
-        if (sc->def_node == def0) continue;
-        if (ndefs++ == 0) def0 = sc->def_node;
-        in_module |= copy_hook_module(c, s) >= 0;
-      }
+      if (!stringio_copy_def(c, s, k, hooks) || c->scopes[s].def_node == def0) continue;
+      if (ndefs++ == 0) def0 = c->scopes[s].def_node;
+      in_module |= copy_hook_module(c, s) >= 0;
     }
   if (ndefs > 1 && in_module) return "dup or clone of a StringIO subclass with a module's copy hook beside another copy hook";
   /* (a parent's initialize_dup or initialize_clone, rewritten to the initialize_copy its class has) */

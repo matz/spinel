@@ -5289,6 +5289,9 @@ skip_posix_bracket(const char *src, const char *end)
  *   whole and written it at full width before it reaches the comment. *pad
  *   says how many '0' bytes bring the escape to full width, for the pass to
  *   write after the letter; a full-width or non-numeric escape sets it to 0.
+ * - `\c`, `\C-` and `\M-` take the byte after: `\c(` opens no group and `\c#`
+ *   no comment. A backslash there starts an escape of its own, which the next
+ *   call reads.
  *
  * `\1`-`\9` are the backslash and the digit, and the digits after them are
  * plain bytes, as they are to CRuby's pre-pass: a removed comment does join
@@ -5329,6 +5332,10 @@ skip_uninterpreted(const char *src, const char *end, uint32_t *class_depth, int 
       int n = 0;
       while (n < 2 && src < end && *src >= '0' && *src <= '7') { src++; n++; }
       *pad = 2 - n;
+    }
+    else if (kind == 'c' || ((kind == 'C' || kind == 'M') && src < end && *src == '-')) {
+      if (kind != 'c') src++;
+      if (src < end && *src != '\\') src++;
     }
     return src;
   }
@@ -5534,6 +5541,52 @@ preprocess_pattern(mrb_state *mrb, const char *src, mrb_int len,
   }
   *out_len = o;
   return buf;
+}
+
+/* Past the group name that a '<' or a quote at `src` opens, whose bytes may be
+   parentheses, or `src` where none opens there. */
+static const char*
+skip_group_name(const char *src, const char *end)
+{
+  if (end - src < 2 || (*src != '<' && *src != '\'')) return src;
+  if (*src == '<' && (src[1] == '=' || src[1] == '!')) return src;   /* lookbehind */
+  const char *q = (const char*)memchr(src + 1, *src == '<' ? '>' : '\'', (size_t)(end - src - 1));
+  return q ? q + 1 : src;
+}
+
+/*
+ * Is `src` the whole body of a group: the text between a "(?:" and a ")" that
+ * closes it? In "(?i:a)(b)" the text between the two ends is "a)(b", whose
+ * first ')' closes the group early. Asked of a pattern that compiles, so an
+ * unmatched ')' is all there is to find; `extended` is whether x is on where
+ * the text begins, for a ')' in a `#` comment.
+ */
+mrb_bool
+mrb_re_group_body_p(mrb_state *mrb, const char *src, mrb_int len, mrb_bool extended)
+{
+  const char *p = preprocess_pattern(mrb, src, len, extended, &len);
+  const char *end = p + len;
+  uint32_t class_depth = 0;
+  mrb_int depth = 0;
+
+  while (p < end) {
+    int pad;
+    const char *skip = skip_uninterpreted(p, end, &class_depth, &pad);
+    if (skip) {
+      /* \k<name> and \g<name> */
+      if (class_depth == 0 && *p == '\\' && (p[1] == 'k' || p[1] == 'g')) skip = skip_group_name(skip, end);
+      p = skip;
+      continue;
+    }
+    if (*p == ')' && depth-- == 0) return FALSE;
+    if (*p++ != '(') continue;
+    depth++;
+    if (p == end || *p != '?') continue;
+    p++;
+    if (p < end && *p == '(') { depth++; p++; }   /* (?(<name>)yes|no) */
+    p = skip_group_name(p, end);
+  }
+  return depth == 0 && class_depth == 0;
 }
 
 /*

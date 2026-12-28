@@ -901,19 +901,17 @@ int call_param_arg(Compiler *c, Scope *m, const int *argv, int argc, int i);
 int spliced_rest_poison(Compiler *c, Scope *m);
 int unassigned_param_read(Compiler *c, Scope *sc, int n);
 int param_rest_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *argv, int an);
-int opt_before_required(Compiler *c, Scope *m);                 /* codegen_fold.c */
-int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc); /* codegen_fold.c */
+/* opt_before_required and arg_slot_for_param are declared in compiler.h. */
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i); /* codegen_fold.c */
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread); /* codegen_fold.c */
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);         /* codegen_fold.c */
 int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided); /* codegen_fold.c */
 int ivar_fill_reads_safe(Compiler *c, int cid, const char *ivname);              /* codegen_fold.c */
 void fill_check_kind(TyKind k);   /* codegen_fold.c: the kind the fill under check gives */
-int ty_runs_no_code(TyKind t);  /* codegen_call.c: a builtin reading such a value runs no program code */
+int ty_runs_no_code(TyKind t);  /* order_plan.c: a builtin reading such a value runs no program code */
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* codegen_call.c */
 int subtree_reads_match_globals(Compiler *c, int root);  /* codegen_call_recv.c: $~, $1.. read there */
-int rest_packable_arm(Compiler *c, Scope *s);                    /* codegen_fold.c */
-int cls_switch_rest_arm(Compiler *c, Scope *s);                  /* codegen_fold.c */
+/* rest_packable_arm and cls_switch_rest_arm are declared in compiler.h. */
 int class_is_comparable(Compiler *c, int cid);                   /* codegen_call.c */
 /* More codegen-side helpers the analyzer calls (declared here so no analyzer
    TU calls one undeclared, as with unsupported_feature above; codegen_internal.h
@@ -984,12 +982,11 @@ int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 int new_sets_ivar(Compiler *c, int k, const char *ivn);
 /* May an `allocate` make an object of class k with ivn unset (analyze.c)? */
 int allocated_without(Compiler *c, int k, const char *ivn);  /* analyze.c */
-int kwh_lookup(const NodeTable *nt, int kwh, const char *kname); /* codegen_fold.c */
-int kwh_named_captures_string_keys(const NodeTable *nt, int kwh);  /* codegen_fold.c */
+/* kwh_lookup and kwh_named_captures_string_keys are declared in node_table.h. */
 int lazy_endpoint_is_infinite(Compiler *c, int right);           /* codegen_call.c */
 int scope_is_shadowed(Compiler *c, int s);                       /* codegen_util.c */
 int str_append_chain(Compiler *c, int recv, int **chain, int *base);  /* codegen_util.c */
-int subtree_may_reassign_state(Compiler *c, int id);             /* codegen_call.c */
+int subtree_may_reassign_state(Compiler *c, int id);             /* order_plan.c */
 int subtree_may_run_proc(Compiler *c, int id);                   /* codegen_call.c */
 /* The type a READ of ivar slot `iv` yields (a shared-mutable string slot
    reads as a plain String). Shared with the receiver-face helpers. */
@@ -1683,6 +1680,7 @@ int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_enum_method_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
 int desugar_cond_visibility_attrs(Compiler *c);
+int desugar_exc_text_readers(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);
 int desugar_guarded_mixins(Compiler *c);
@@ -2007,6 +2005,7 @@ int desugar_visibility_names(Compiler *c);
 int desugar_range_reverse_each(Compiler *c);
 int desugar_kernel_yield_override(Compiler *c);
 int desugar_self_const_get(Compiler *c);
+int desugar_value_path_write(Compiler *c);   /* analyze_desugar.c: m::X = v, m a value */
 int desugar_holder_block_self_const(Compiler *c);
 int an_kernel_fn_own_call(Compiler *c, int id, const char *name);   /* analyze.c: is call id of Kernel function name its own, whatever the program defines */
 int holder_subclass_defines(const NodeTable *nt, const char *holder, const char *name);
@@ -2181,11 +2180,10 @@ int an_exc_um_reentry(int id);
 /* Defined in codegen_fold.c; 1 if class `k` is `anc` or a descendant of it. */
 int is_descendant(Compiler *c, int k, int anc);
 int class_includes_module(Compiler *c, int cid, int mod);
-/* Defined in codegen_fold.c; distinct implementations of call `call`'s
+/* Defined in call_plan.c; distinct implementations of call `call`'s
    `name` across cid's subtree. */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name);
-/* Defined in codegen_util.c; the proc-form clone of scope `s`, or -1. */
-int scope_proc_form_of(Compiler *c, int s);
+/* scope_proc_form_of is declared in compiler.h. */
 int reopen_yields_known_container(Compiler *c, Scope *m);
 /* Defined in codegen_fold.c; the parameter a keyword hash binds as one more
    positional argument after `pos_argc` others, or -1. */
@@ -2227,12 +2225,10 @@ void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
 /* Shared query helpers currently defined in codegen*.c */
 int collect_mode(void);
 int class_is_comparable(Compiler *c, int cid);
-int callee_has_kwarg(Compiler *c, Scope *m, const char *name);
-int callee_declares_kwargs(Compiler *c, Scope *m);
-int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
+/* callee_has_kwarg, callee_declares_kwargs, and callee_param_is_declared_kwarg
+   are declared in compiler.h; kwh_only_spreads and subtree_reads_local are in
+   node_table.h. */
 int gather_lead_placed(Compiler *c, Scope *m, const int *argv, int argc, int i);
-int kwh_only_spreads(const NodeTable *nt, int kwh);
-int subtree_reads_local(const NodeTable *nt, int id, const char *name);
 int stmts_read_local_first(const NodeTable *nt, int stmts, const char *nm);
 int scope_refuses_keywords(Compiler *c, const Scope *m);
 const char *proc_param_name(Compiler *c, int create, int idx);
@@ -2306,6 +2302,32 @@ void mark_ie_rebindable_literals(Compiler *c);
    after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
    which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
 void ie_rself_mark_mm_literals(Compiler *c);
+/* Compact growable per-node bitset for single-pass transient marks (avoids
+   allocating SpNode.i entries and bumping NodeTable.edits). */
+typedef struct { uint64_t *w; int nwords; } SpBitset;
+static inline int sp_bits_test(const SpBitset *b, int id) {
+  if (id < 0) return 0;
+  int wi = (int)((unsigned)id >> 6);
+  return wi < b->nwords && ((b->w[wi] >> ((unsigned)id & 63u)) & 1ull) != 0;
+}
+static inline void sp_bits_set(SpBitset *b, int id) {
+  if (id < 0) return;
+  int wi = (int)((unsigned)id >> 6);
+  if (wi >= b->nwords) {
+    int nw = b->nwords ? b->nwords * 2 : 16;
+    while (nw <= wi) nw *= 2;
+    b->w = (uint64_t *)sp_xrealloc(b->w, sizeof(uint64_t) * (size_t)nw);
+    memset(b->w + b->nwords, 0, sizeof(uint64_t) * (size_t)(nw - b->nwords));
+    b->nwords = nw;
+  }
+  b->w[wi] |= 1ull << ((unsigned)id & 63u);
+}
+static inline void sp_bits_free(SpBitset *b) {
+  free(b->w);
+  b->w = NULL;
+  b->nwords = 0;
+}
+
 extern int g_fixpoint_total_rounds;
 int register_ie_block_ivars(Compiler *c);
 #endif

@@ -1176,6 +1176,13 @@ void emit_ie_param_default(Compiler *c, TyKind t, Buf *b) {
   buf_puts(b, default_value_from_compiler(c, t));
 }
 
+/* The runtime function that binds the receiver of call id to a Proc handed
+   as `&b`: sp_ie_bind_class where the call was written class_eval,
+   module_eval, class_exec or module_exec (ie_class), so that a host's Proc
+   places its defs in the class. */
+const char *ie_bind_fn(const NodeTable *nt, int id) {
+  return nt_int(nt, id, "ie_class", 0) ? "sp_ie_bind_class" : "sp_ie_bind";
+}
 int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp, Buf *b) {
   const NodeTable *nt = c->nt;
   Repr tr = repr_of(c, id);
@@ -1239,7 +1246,7 @@ emit:;
                "sp_raise_cls(\"NotImplementedError\", \"instance_eval of a proc spinel could not trace to the receiver's class\");\n",
                tp, ts, ts, tp);
     Buf ref; memset(&ref, 0, sizeof ref);
-    buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, _t%d) : (_sp_ie_self = _t%d.v.p, _t%d))", tp, tp, ts, ts, tp);
+    buf_printf(&ref, "(_t%d->ie_cls == -1 ? %s(_t%d, _t%d) : (_sp_ie_self = _t%d.v.p, _t%d))", tp, ie_bind_fn(nt, id), tp, ts, ts, tp);
     const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref.p;
     char self[24]; snprintf(self, sizeof self, "_t%d", ts);
     int io = tr.kind != RK_BOXED && oint_kind(t) && repr_opt_producer(c, id);
@@ -1278,7 +1285,7 @@ emit:;
   /* (a literal that reads its self at run time takes the receiver boxed:
      ie_two_selves, ie_own_split_blocks) */
   Buf ref; memset(&ref, 0, sizeof ref);
-  buf_printf(&ref, "(_t%d->ie_cls == -1 ? sp_ie_bind(_t%d, ", tp, tp);
+  buf_printf(&ref, "(_t%d->ie_cls == -1 ? %s(_t%d, ", tp, ie_bind_fn(nt, id), tp);
   emit_boxed_text(c, rt, self, &ref);
   buf_printf(&ref, ") : (_sp_ie_self = _t%d, _t%d))", ts, tp);
   const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref.p;
@@ -1324,7 +1331,7 @@ int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b) {
   buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, exec ? "LocalJumpError" : "ArgumentError",
              exec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
   char ref[64];
-  snprintf(ref, sizeof ref, "sp_ie_bind(_t%d, _t%d)", tp, tr);
+  snprintf(ref, sizeof ref, "%s(_t%d, _t%d)", ie_bind_fn(nt, id), tp, tr);
   const char *sv = g_cg.yield.proc_ref; g_cg.yield.proc_ref = ref;
   if (exec) emit_yield_proc_call(c, id, t, b, g_indent, 1);
   else {
@@ -3957,7 +3964,18 @@ static int collect_constants_walk(Compiler *c, int ci, int inherit, const char *
                                   int max, int n, unsigned char *seen) {
   if (ci < 0 || ci >= c->nclasses || seen[ci] || n >= max) return n;
   seen[ci] = 1;
-  n = class_own_constants(c, ci, out, shown, max, n);
+  /* (a name an earlier class of the walk holds is that one's, unless it may
+     not have been written yet: the list asks both, constant_listed_unset) */
+  int n0 = n, end = n0 + class_own_constants(c, ci, out + n0, shown + n0, max - n0, 0);
+  for (int k = n0; k < end; k++) {
+    int had = 0;
+    for (int j = 0; j < n0 && !had; j++) {
+      HolderRef h;
+      had = sp_streq(shown[j], shown[k]) &&
+            (sp_streq(out[j], out[k]) || !(holder_const_slot(c, -1, out[j], &h) && const_has_flag(h.lv)));
+    }
+    if (!had) out[n] = out[k], shown[n++] = shown[k];
+  }
   if (!inherit) return n;
   int nm2 = 0, *mods = class_module_refs(c, ci, "prepend", &nm2);
   for (int q = nm2 - 1; q >= 0; q--) n = collect_constants_walk(c, mods[q], 1, out, shown, max, n, seen);
@@ -4670,7 +4688,7 @@ static void emit_rat_kernel_arg(Compiler *c, int node, Buf *b) {
    sp_Rational raised RangeError. */
 static void emit_rat_kernel_div(Compiler *c, int id, const int *argv, Buf *b) {
   int t = ++g_tmp;
-  if (g_promote_mode && an_rat_boxed(id)) {
+  if (g_promote_mode && an_rat_boxed(c, id)) {
     for (int k = 0; k < 2; k++) {
       buf_printf(b, k ? "sp_RbVal _qb%d = " : "({ sp_RbVal _qa%d = ", t);
       if (repr_as_ty(c, argv[k]) == TY_COMPLEX) {
@@ -6386,7 +6404,7 @@ static void cgtl_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf 
                 "  return 0;\n}\n");
 }
 
-int g_cget_cls = -1;
+/* g_cg.arm.cget_cls holds the shared const_get arm's class temp (codegen_internal.h) */
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_cget_arms", &narm);
@@ -6538,10 +6556,10 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     Buf pre = {0, 0, 0}, body = {0, 0, 0};
     ArmProbe ap; arm_probe_begin(c, &ap, &pre);
     volatile int ok;
-    g_cget_cls = plain ? ts : -1;
+    g_cg.arm.cget_cls = plain ? ts : -1;
     if (setjmp(g_unsup.recover) == 0) { emit_expr(c, arm, &body); ok = 1; }
     else { ok = 0; arm_probe_dropped(&ap); }
-    g_cget_cls = -1;
+    g_cg.arm.cget_cls = -1;
     arm_probe_end(c, &ap, ok);
     if (ok) {
       buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
@@ -11092,8 +11110,9 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   if (bt == TY_UNKNOWN && tr < 0 && argc == 1 && call_is_setter_assign(nt, id)) bt = atmp_ty[0];
   if (bt == TY_UNKNOWN) return 0;
   /* a String the program reopens with the name under a run-time condition: the re-entered call is the
-     reopen's entry, which answers boxed whichever version runs, not the builtin row's type */
-  if (ret == TY_POLY && bt != TY_POLY) {
+     reopen's entry, which answers boxed whichever version runs, not the builtin row's type (json's to_json is the
+     generator's text on every value, a String: emit_to_json_arm) */
+  if (ret == TY_POLY && bt != TY_POLY && !(sp_streq(name, "to_json") && sp_feature_required("json"))) {
     int smi = comp_builtin_kind_reopen_mi(c, id, TY_STRING, name);
     if (smi >= 0 && c->scopes[smi].ret == TY_POLY) bt = TY_POLY;
   }
@@ -17079,20 +17098,6 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
    class object inherits (`new` answered by classes, not modules). Shared
    by the explicit `Const.respond_to?(:m)` fold and the receiverless form
    inside a `def self.x` method (implicit self = the class object). */
-/* Does any user class's chain define qm (instance method, attr reader, or a
-   `m=` attr writer)? Lets a poly respond_to?(:qm) decide whether a runtime
-   cls_id check is needed instead of the union-wide static probe answer. */
-int any_class_defines(Compiler *c, const char *qm) {
-  const char *wbase = setter_base(qm);
-  int is_wr = wbase != NULL;
-  if (comp_name_answered(c, qm, 0) || comp_name_reader_any(c, qm) || (is_wr && comp_name_writer_any(c, wbase))) return 1;
-  for (int k = 0; k < c->nclasses; k++)
-    /* a native class's methods are its declared bindings, not scopes:
-       without this a native object in a poly slot answered false to
-       respond_to? for every method it has (#4504) */
-    if (c->classes[k].is_native_class && comp_native_method_find(c, k, qm, 0, 0) >= 0) return 1;
-  return 0;
-}
 /* (one id into v[0..n), once) */
 static void mixin_set_add(int **v, int *n, int *cap, int x) {
   for (int i = 0; i < *n; i++)
@@ -17501,7 +17506,7 @@ static int vis_word_eval_class(Compiler *c, int id) {
    Object has no method of raises */
 static int emit_main_word_absent(Compiler *c, int id, int skip, const char *cw, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (nt_ref(nt, id, "receiver") >= 0 || !cplan_runs_on_main(c, id) || word_in_sclass_body(c, id)) return 0;
+  if (nt_ref(nt, id, "receiver") >= 0 || !cplan_word_runs_on_main(c, id) || word_in_sclass_body(c, id)) return 0;
   int n = 0;
   const int *av = nt_call_args(nt, id, &n);
   av += skip, n -= skip;
@@ -19651,7 +19656,7 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
    (emit_brk_wrapped_call) and the check runs inside the wrapper: the
    wrapper hoists the call it re-enters into g_pre, ahead of the temp this
    check would declare around it. */
-int g_case_opts_node = -1;
+/* g_cg.arm.case_opts_node lives in g_cg.arm (codegen_internal.h) */
 /* The options of a call that splats them (`s.upcase(*opts)`, and a
    builtin's Method wrapper, `__bam_r.upcase(*__bam_a)`, which every call of
    the Method reaches) are known only at run time: gathered into one Array,
@@ -19695,9 +19700,9 @@ static void emit_case_opts_splat(Compiler *c, int id, int recv, TyKind rt, const
   { char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv); emit_boxed_text(c, rt, tn, b); }
   buf_puts(b, "); ");
   view_bind_temp(recv, tv);
-  int sv = g_case_opts_node; g_case_opts_node = id;
+  int sv = g_cg.arm.case_opts_node; g_cg.arm.case_opts_node = id;
   emit_call(c, id, b);
-  g_case_opts_node = sv;
+  g_cg.arm.case_opts_node = sv;
   view_unbind(g_argov.n - 1);
   buf_puts(b, pick ? "; }); })" : "; })");
 }
@@ -19713,7 +19718,7 @@ static int case_name_left_builtin(Compiler *c, TyKind rt, const char *name) {
 }
 static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
+  if (g_cg.arm.case_opts_node == id || (id != g_cg.loop.brk_skip_id && call_breaks(c, id))) return 0;
   const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   if (!name || recv < 0) return 0;
@@ -19783,9 +19788,9 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
   else { char tn[32]; snprintf(tn, sizeof tn, "_t%d", tv); emit_boxed_text(c, rt, tn, b); }
   buf_printf(b, ")%s ", (plain && !rt_turkic) ? "," : ";");
   if (!plain || rt_turkic) view_bind_temp(recv, tv);
-  int sv = g_case_opts_node; g_case_opts_node = id;
+  int sv = g_cg.arm.case_opts_node; g_cg.arm.case_opts_node = id;
   emit_call(c, id, b);
-  g_case_opts_node = sv;
+  g_cg.arm.case_opts_node = sv;
   if (!plain || rt_turkic) view_unbind(g_argov.n - 1);
   buf_puts(b, rt_turkic ? "; }); })" : (plain ? ")" : "; })"));
   return 1;
@@ -20140,22 +20145,22 @@ static int enum_over_sizeless_obj(Compiler *c, int id) {
    Enumerators built on it inherit that (sp_enum_inherit_size). */
 static int enum_name_sizeless(const char *nm);
 static int emit_own_sized_test(Compiler *c, const char *nm, int tv, Buf *b);
-/* The object whose own size the Enumerator of blockless call id has, as CRuby's Enumerable makes it: the one under the
-   call's __enum_to_a hop (or a window's __to_enum#each), of a class whose size the hook answers or of a Range subclass
-   with an #each of its own, whose size is Range's; -1 for none. A class's own windows are counted from its size where
-   they are made (__to_win_enum#each). */
-static int enum_own_sized_obj(Compiler *c, int id) {
+/* The object a blockless call id of Enumerable's was written on, where the call is made on the object's member Array: the
+   one under the call's __enum_to_a hop, or a window's __to_enum#each (*win: id is each_slice or each_cons). -1 for
+   none, and with `sized` for a walk that has no size in CRuby. */
+static int enum_call_hop_obj(Compiler *c, int id, int sized, int *win) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), an = 0;
-  if (!nm || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "struct_own_each", 0) || sp_streq(nm, "cycle") || enum_name_sizeless(nm)) return -1;
+  if (!nm || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "struct_own_each", 0) || sp_streq(nm, "cycle") ||
+      (sized && enum_name_sizeless(nm))) return -1;
   int copy = recv < 0 && strncmp(nm, "__enum_", 7) == 0;
   if (copy) {
     char cn[64];   /* (the copy's name is the method's and a number) */
     snprintf(cn, sizeof cn, "%s", nm + 7);
     char *us = strstr(cn, "__");
     if (us) *us = 0;
-    if (enum_name_sizeless(cn)) return -1;
+    if (sized && enum_name_sizeless(cn)) return -1;
     const int *av = nt_call_args(nt, id, &an);
     recv = an > 0 ? av[0] : -1;
   }
@@ -20164,8 +20169,18 @@ static int enum_own_sized_obj(Compiler *c, int id) {
     recv = nt_ref(nt, recv, "receiver");
     hn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
   }
-  int win = !copy && is_each_window(nm), obj = nt_ref(nt, recv < 0 ? id : recv, "receiver");
-  if (!hn || obj < 0 || !(sp_streq(hn, "__enum_to_a") || (win && sp_streq(hn, "__to_enum#each")))) return -1;
+  int obj = nt_ref(nt, recv < 0 ? id : recv, "receiver");
+  *win = !copy && is_each_window(nm);
+  return hn && obj >= 0 && (sp_streq(hn, "__enum_to_a") || (*win && (sp_streq(hn, "__to_enum#each") || (!sized && sp_streq(hn, "__to_win_enum#each"))))) ? obj : -1;
+}
+/* The object whose own size the Enumerator of blockless call id has, as CRuby's Enumerable makes it: the one under the
+   call's __enum_to_a hop (or a window's __to_enum#each), of a class whose size the hook answers or of a Range subclass
+   with an #each of its own, whose size is Range's; -1 for none. A class's own windows are counted from its size where
+   they are made (__to_win_enum#each). */
+static int enum_own_sized_obj(Compiler *c, int id) {
+  int win, obj = enum_call_hop_obj(c, id, 1, &win);
+  if (obj < 0) return -1;
+  const char *nm = nt_str(c->nt, id, "name");
   TyKind t = repr_as_ty(c, obj);
   if (repr_of(c, obj).kind == RK_BOXED) return emit_own_sized_test(c, nm, 0, NULL) ? obj : -1;
   int k = ty_is_object(t) ? ty_object_class(t) : -1;
@@ -20179,7 +20194,7 @@ static int emit_enum_own_sized(Compiler *c, int id, int obj, Buf *b) {
   const char *nm = nt_str(c->nt, id, "name");
   NodeKind k = nt_kind(c->nt, obj);
   int sv = g_argov.n;
-  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_SelfNode) {
+  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_SelfNode && !arg_ran_first(obj, 0)) {
     if (!g_pre || g_argov.n + 1 > MAX_ARG_OVERRIDE || !fetch_hold_operand(c, obj)) { view_unbind(sv); return 0; }
   }
   if (repr_of(c, obj).kind == RK_BOXED) {   /* (a boxed object: where it is one of those) */
@@ -20199,7 +20214,47 @@ static int emit_enum_own_sized(Compiler *c, int id, int obj, Buf *b) {
   view_unbind(sv);
   return 1;
 }
+static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b);
+/* The Enumerator a blockless call makes on the member Array (__enum_to_a) of an object whose #each made it shows the
+   object, `#<Enumerator: #<K>:map>`, as CRuby's does, not the Array. The object is held ahead of the call, which reads
+   it for the Array: what makes it runs once. (A boxed one no variable holds is labeled by the runtime, where it is an
+   object of the program's.) */
+static int g_enum_labeled_id = -1;
+static int emit_enum_labeled(Compiler *c, int id, Buf *b) {
+  int win, obj = id == g_enum_labeled_id ? -1 : enum_call_hop_obj(c, id, 0, &win);
+  NodeKind k = nt_kind(c->nt, obj);
+  int boxed = obj >= 0 && repr_of(c, obj).kind == RK_BOXED;
+  if (obj < 0 || (boxed ? k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode : !ty_is_object(repr_as_ty(c, obj))) ||
+      (nt_safe_nav(c->nt, id) && g_cg.arm.sn_skip != id)) return 0;
+  int plain = k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_SelfNode || arg_ran_first(obj, 0);
+  if (!plain && g_argov.n + 1 > MAX_ARG_OVERRIDE) return 0;
+  int mark = g_argov.n, was = g_enum_labeled_id, tv = ++g_tmp;
+  Buf pre = {0}, call = {0}, held = {0};
+  buf_puts(b, "({ ");
+  if (!plain) {
+    int to = ++g_tmp;
+    TyKind t = repr_as_ty(c, obj);
+    Buf ob = expr_buf(c, obj);
+    emit_ctype(c, t, &held); buf_printf(&held, " _t%d = %s; ", to, ob.p ? ob.p : "NULL");
+    emit_gc_root_tmp_refs(c, t, to, &held);
+    buf_puts(b, held.p);
+    free(ob.p); free(held.p);
+    view_bind_temp(obj, to);
+  }
+  g_enum_labeled_id = id;
+  Buf *saved = cg_pre_capture(&pre);
+  if (!emit_srange_enum_wrap(c, id, &call)) emit_call_unwrapped(c, id, &call);
+  cg_pre_restore(saved);
+  g_enum_labeled_id = was;
+  buf_drain_to(&pre, b);
+  buf_printf(b, "sp_Enumerator *_t%d = ", tv);
+  buf_drain_to(&call, b);
+  buf_printf(b, "; sp_enum_over(_t%d, ", tv); emit_boxed(c, obj, b); buf_puts(b, "); })");
+  view_unbind(mark);
+  return 1;
+}
 static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
+  if (repr_as_ty(c, id) == TY_ENUMERATOR && repr_of(c, id).kind != RK_BOXED && emit_enum_labeled(c, id, b)) return 1;
   if (repr_as_ty(c, id) == TY_ENUMERATOR && repr_of(c, id).kind != RK_BOXED) {
     int obj = enum_own_sized_obj(c, id);
     if (obj >= 0 && emit_enum_own_sized(c, id, obj, b)) return 1;
@@ -20208,27 +20263,6 @@ static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
       repr_of(c, id).kind == RK_BOXED) return 0;
   Buf nb; memset(&nb, 0, sizeof nb);
   emit_call_unwrapped(c, id, &nb);
-  /* (a window of a constant width over the members of an object's own each shows the object and the call, as
-     CRuby's does; the zero-argument names are labeled where they are made, emit_enum_hop_insp) */
-  int an = 0;
-  const int *av = nt_call_args(c->nt, id, &an);
-  int recv = nt_ref(c->nt, id, "receiver");
-  const char *nm = nt_str(c->nt, id, "name");
-  if (an == 1 && nm && is_each_window(nm) && nt_kind(c->nt, av[0]) == NK_IntegerNode && recv >= 0 &&
-      nt_kind(c->nt, recv) == NK_CallNode && nt_ref(c->nt, recv, "arguments") < 0 && nt_str(c->nt, recv, "name") &&
-      sp_streq(nt_str(c->nt, recv, "name"), "__enum_to_a")) {
-    int hr = nt_ref(c->nt, recv, "receiver");
-    NodeKind hk = hr >= 0 ? nt_kind(c->nt, hr) : NK_NONE;
-    if (hk == NK_LocalVariableReadNode || hk == NK_InstanceVariableReadNode || hk == NK_SelfNode) {
-      int te = ++g_tmp, ts = ++g_tmp;
-      buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_size_nil(%s); SP_GC_ROOT(_t%d); ", te, nb.p ? nb.p : "NULL", te);
-      emit_root_boxed_node(c, hr, ts, " ", b);
-      buf_printf(b, "sp_enum_set_insp(_t%d, _t%d, SPL(\"%s\"), 1, sp_box_int(%lldLL)); _t%d; })", te, ts, nm,
-                 (long long)nt_int(c->nt, av[0], "value", 0), te);
-      free(nb.p);
-      return 1;
-    }
-  }
   buf_printf(b, "sp_enum_size_nil(%s)", nb.p ? nb.p : "NULL");
   free(nb.p);
   return 1;
@@ -21030,20 +21064,6 @@ static int enum_name_sizeless(const char *nm) {
   return sp_streq(nm, "find") || sp_streq(nm, "detect") || sp_streq(nm, "find_index") || sp_streq(nm, "index") ||
          sp_streq(nm, "take_while") || sp_streq(nm, "drop_while");
 }
-/* An Enumerator a blockless call makes on the member Array (__enum_to_a) of an object whose #each made it, held in
-   _t<te>: it shows the object, `#<Enumerator: #<K>:map>`, as CRuby's does, not the Array. The object is read again,
-   so only one no read of which runs anything (a local, an ivar, self). */
-static void emit_enum_hop_insp(Compiler *c, int recv, int te, const char *name, Buf *b) {
-  const NodeTable *nt = c->nt;
-  const char *hn = recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "arguments") < 0 &&
-                   nt_ref(nt, recv, "block") < 0 ? nt_str(nt, recv, "name") : NULL;
-  int hr = hn && sp_streq(hn, "__enum_to_a") ? nt_ref(nt, recv, "receiver") : -1;
-  NodeKind hk = hr >= 0 ? nt_kind(nt, hr) : NK_NONE;
-  if (hk != NK_LocalVariableReadNode && hk != NK_InstanceVariableReadNode && hk != NK_SelfNode) return;
-  int ts = ++g_tmp;
-  buf_puts(b, "{ "); emit_root_boxed_node(c, hr, ts, " ", b);
-  buf_printf(b, "sp_enum_set_insp(_t%d, _t%d, SPL(\"%s\"), 0, sp_box_nil()); } ", te, ts, name);
-}
 /* The object whose own each an Enumerator walks, when the Enumerator is `obj.__to_enum#each` of an obj that is a
    local, an ivar or self (what a blockless each_slice over a program class's each reads); else -1 */
 static int enum_own_each_src(Compiler *c, int e) {
@@ -21220,7 +21240,6 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_poly_blockless_enum(_t%d, \"%s\", %d); _t%d->meth = SPL(\"%s\"); ",
                tv, te, tv, name, is_select_reject(name), te, name);
     emit_user_nosize_mark(c, id, name, tv, te, b);
-    emit_enum_hop_insp(c, recv, te, name, b);
     buf_printf(b, "_t%d; })", te);
     return 1;
   }
@@ -21276,7 +21295,6 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       { int k = enum_hop_class(c, recv);
         if (k >= 0 && !(enum_name_sizeless(name) ? call_answers(c, id, k, "size", 0, NULL) : class_has_size(c, id, k) > 0))
           buf_printf(b, "_t%d->size_nil = TRUE; ", te); }
-      if (!lab) emit_enum_hop_insp(c, recv, te, name, b);
       buf_printf(b, "_t%d; })", te);
       return 1;
     }
@@ -22125,8 +22143,18 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
 }
 /* the boxed value _t<tv> is an instance of class k: an Array, Hash, String
    or Time subclass instance is boxed as its builtin (#7449) */
-/* Does every private, protected and public of the program run when its class body does: none in a branch, a block
-   or a method? Where one may not run, the class's table does not tell what is private. Asked once. */
+/* Is node the body of a class that no exception inherits from: one of the program's that is no exception class, nor
+   Object or BasicObject? A visibility word there reaches no exception's method. */
+static int vis_word_class_is_apart(Compiler *c, int node) {
+  if (node < 0 || nt_kind(c->nt, node) != NK_ClassNode) return 0;
+  int k = const_node_class_index(c, nt_ref(c->nt, node, "constant_path"));
+  if (k < 0 || class_is_exc_subclass(c, k)) return 0;
+  return !is_object_base_name(c->classes[k].name) && !sp_streq(c->classes[k].name, "Object") &&
+         !sp_streq(c->classes[k].name, "BasicObject");
+}
+/* Does every private, protected and public that may reach an exception's method run when its class body does: none in
+   a branch, a block or a method? Where one may not run, the class's table does not tell what is private. A word in
+   another class's body (vis_word_class_is_apart) does not count. Asked once. */
 int vis_words_always_run(Compiler *c) {
   static const Compiler *seen;
   static int always;
@@ -22139,11 +22167,15 @@ int vis_words_always_run(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!always || !nm || nt_ref(nt, id, "receiver") >= 0 ||
         !(sp_streq(nm, words[0]) || sp_streq(nm, words[1]) || sp_streq(nm, words[2]))) continue;
-    for (int p = par[id]; p >= 0 && always; p = par[p]) {
+    int sure = 1, body = -1;   /* body: the nearest class, module or singleton body, or def or block, around it */
+    for (int p = par[id]; p >= 0; p = par[p]) {
       NodeKind k = nt_kind(nt, p);
-      always = k == NK_StatementsNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
-               k == NK_ProgramNode;
+      if (body < 0 && (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode ||
+                       k == NK_BlockNode)) body = p;
+      sure = sure && (k == NK_StatementsNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+                      k == NK_ProgramNode);
     }
+    if (!sure && !vis_word_class_is_apart(c, body)) always = 0;
   }
   return always;
 }
@@ -22201,7 +22233,7 @@ void emit_protected_self_split(const char *cond, Buf *closed, Buf *cpre, Buf *op
 }
 /* A typed receiver's call of a protected method whose owner is below the caller's class: the call runs when self is an
    instance of the owner, else raises the protected NoMethodError. 1 when it wrote the call. */
-int g_prot_guard_id = -1;   /* the call whose open form is being written: its test of self is written already */
+/* g_cg.arm.prot_guard_id lives in g_cg.arm (codegen_internal.h) */
 /* The test of self call id needs (protected_self_cond) into cond, and its closed form (the raise) into closed, with
    the statements that form hoists into cpre; 0 where the call needs none. */
 /* A protected method refused on an explicit receiver in a block that runs with a self only the run tells (a Proc
@@ -22240,7 +22272,7 @@ static int protected_rself_cond(Compiler *c, int id, const CplanVisRefusal *vr, 
   return 1;
 }
 static int protected_self_closed(Compiler *c, int id, Buf *cond, Buf *closed, Buf *cpre) {
-  if (g_prot_guard_id == id || !g_cg.self.self) return 0;
+  if (g_cg.arm.prot_guard_id == id || !g_cg.self.self) return 0;
   /* (a `&.` call's nil test goes first: the guard re-enters on its non-nil path, sn_guard_pending) */
   if (sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
@@ -22302,7 +22334,7 @@ static void forwarding_closed_form(Compiler *c, int id, int cm_cls, int forced, 
 /* A private or protected refusal that a word on an inherited method makes only once it has run
    (cplan_forwarding_vis_cond): the refusal under the word's cells, the call as written otherwise */
 static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
-  if (g_vis_skip_call == id || g_prot_guard_id == id || sn_guard_pending(c, id)) return 0;
+  if (g_vis_skip_call == id || g_cg.arm.prot_guard_id == id || sn_guard_pending(c, id)) return 0;
   CplanVisRefusal vr;
   cplan_call_vis(c, id, 0, &vr);
   char cond[256], pcond[512];
@@ -22367,12 +22399,12 @@ static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
   Buf cond = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
   if (!protected_self_closed(c, id, &cond, &closed, &cpre)) { free(cond.p); free(closed.p); free(cpre.p); return 0; }
   Buf *sv_pre = g_pre;
-  int sv_gid = g_prot_guard_id, sv_ro = g_prot_rself_open;
-  g_prot_guard_id = id;
+  int sv_gid = g_cg.arm.prot_guard_id, sv_ro = g_prot_rself_open;
+  g_cg.arm.prot_guard_id = id;
   g_prot_rself_open = id;
   g_pre = &opre;
   emit_call(c, id, &open);
-  g_prot_guard_id = sv_gid;
+  g_cg.arm.prot_guard_id = sv_gid;
   g_prot_rself_open = sv_ro;
   g_pre = sv_pre;
   emit_protected_self_split(cond.p, &closed, &cpre, &open, &opre, b);
@@ -26035,27 +26067,6 @@ int subtree_is_plain_value(Compiler *c, int id) {
   }
 }
 
-/* Does the program give a Hash a default block anywhere (`Hash.new { }`,
-   `default_proc=`)? Only such a Hash runs code on a missing key. */
-int prog_has_hash_default_block(Compiler *c) {
-  static const Compiler *memo_c; static int memo;
-  if (memo_c == c) return memo;
-  memo_c = c; memo = 0;
-  const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (memo) break;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm) continue;
-    if (sp_streq(nm, "default_proc=")) { memo = 1; break; }
-    if (!sp_streq(nm, "new") || nt_ref(nt, id, "block") < 0) continue;
-    int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) ||
-        const_recv_core_class(c, r) == CORE_HASH ||
-        const_node_class_ref(c, r) == CLASS_REF_NONE)
-      memo = 1;   /* a computed class or Hash alias may be Hash */
-  }
-  return memo;
-}
 /* Is this operand a call that only reads, and builds nothing: a typed
    Array's element or a plain slot's reader (subtree_is_pure_read), a Hash's
    value under a Symbol, String or Integer key that allocates nothing, in a
@@ -26081,45 +26092,6 @@ int operand_is_held_read(Compiler *c, int id) {
   return (kt == TY_SYMBOL || kt == TY_STRING || kt == TY_INT) && !operand_may_allocate(c, av[0]) &&
          !prog_has_hash_default_block(c);
 }
-/* Can evaluating this subtree store a new value into an ivar, a class
-   variable or a global? A write to one does, and so can anything that runs
-   Ruby code the subtree does not show -- a user method, a yield, a super.
-   A call that runs none (order_call_runs_no_code) cannot, recursively;
-   every other call counts, conservatively. */
-int node_may_reassign_state(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) return 0;
-  if (k == NK_YieldNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
-  if ((nt_is_var_write_kind(k) && !nt_is_lvar_only_write_kind(k)) ||
-      k == NK_InstanceVariableTargetNode || k == NK_ClassVariableTargetNode || k == NK_GlobalVariableTargetNode)
-    return 1;
-  if (k == NK_CallNode) {
-    MtabMark mt_was = mtab_push_in(c, id);   /* (the call's question, asked by a walk of its parent) */
-    int runs_code = !order_call_runs_no_code(c, id);
-    mtab_pop(c, mt_was);
-    if (runs_code) return 1;
-  }
-  return -1;
-}
-int subtree_may_reassign_state(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  int own = node_may_reassign_state(c, id);
-  if (own >= 0) return own;
-  int nr = nt_num_refs(nt, id);
-  for (int i = 0; i < nr; i++)
-    if (subtree_may_reassign_state(c, nt_ref_at(nt, id, i))) return 1;
-  int na = nt_num_arrs(nt, id);
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++)
-      if (subtree_may_reassign_state(c, ids[j])) return 1;
-  }
-  return 0;
-}
-
 /* Does the receiver of an element write (`a[i] = v`, `a[i] ||= v`, `a[i, n] = v`; `node` the write) need a root of
    its own while its operands (the index, the length, the value) run? Its temp is the container's only holder once
    an operand drops it (an assignment of the variable that held it, a delete).
@@ -26160,21 +26132,6 @@ int store_recv_needs_root(Compiler *c, int node, int recv, const int *ops, int n
    `({ T _t = recv; ... })`). */
 void emit_index_recv_root(Compiler *c, TyKind irt, int node, int ir, const int *ops, int nops, int ta, int held_ok, Buf *b) {
   if (store_recv_needs_root(c, node, ir, ops, nops, held_ok)) { emit_gc_root_tmp(c, irt, ta, b); buf_puts(b, " "); }
-}
-
-/* A value of a kind whose builtin methods run no Ruby code of the
-   program's: numbers, Strings, Symbols, their ranges and typed Arrays. A
-   Proc, an object, a boxed value or a container of them may call back into
-   the program (an element's #==, #to_s, #<=>). */
-int ty_runs_no_code(TyKind t) {
-  switch (t) {
-    case TY_NIL: case TY_INT: case TY_BIGINT: case TY_FLOAT: case TY_STRING:
-    case TY_SYMBOL: case TY_BOOL: case TY_RANGE: case TY_FLOAT_RANGE:
-    case TY_STR_RANGE: case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_STR_ARRAY:
-      return 1;
-    default:
-      return 0;
-  }
 }
 
 /* See codegen_internal.h. */
@@ -28484,6 +28441,69 @@ static void emit_root_word_raise(Compiler *c, int id, Buf *b) {
   buf_printf(b, "sp_raise_private_call(\"%s\", _t%d, _t%d); })", nt_str(nt, id, "name"), tv, ta);
   emit_raise_placeholder(c, id, b);
 }
+/* A call on a boxed receiver that may be an instance of a class whose word closed or undefined the builtin's method
+   (cplan_boxed_word_classes): the receiver is held, CRuby's NoMethodError raised where it is one, and the call made as it
+   was elsewhere, whose arms answer by the value alone. */
+static int g_boxed_word_open_id = -1;   /* (the call being emitted past its test) */
+static int emit_boxed_word_refusal(Compiler *c, int id, Buf *b) {
+  enum { MAX = 64 };
+  int recv = nt_ref(c->nt, id, "receiver"), ks[MAX], argc = 0, plain = 1, exc = 0, sub = 0, code = 0;
+  char gone[MAX];
+  if (id == g_boxed_word_open_id || recv < 0 || g_arm.builtin_arm || repr_as_ty(c, recv) != TY_POLY) return 0;
+  int n = cplan_boxed_word_classes(c, id, ks, gone, MAX);
+  if (!n) return 0;
+  const char *name = nt_str(c->nt, id, "name");
+  const int *argv = call_args(c->nt, id, &argc);
+  for (int i = 0; i < argc; i++) {
+    NodeKind ak = nt_kind(c->nt, argv[i]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
+    code |= nt_subtree_has_kind(c->nt, argv[i], NK_BlockNode) || nt_subtree_has_kind(c->nt, argv[i], NK_LambdaNode);
+  }
+  for (int i = 0; i < n; i++) {
+    const char *root = comp_super_builtin_root(c, ks[i], NULL);
+    exc |= class_is_exc_subclass(c, ks[i]);
+    sub |= root && !sp_streq(root, "Object") && !sp_streq(root, "BasicObject");
+  }
+  ViewMark vm = view_mark();
+  Buf pre = {0}, val = {0};
+  CgPre pp = cg_pre_enter(&pre, 0);
+  int t = hold_and_bind_pre(c, recv, 1), tk = ++g_tmp;
+  buf_printf(&pre, " int _t%d = _t%d.tag != SP_TAG_OBJ ? -1 : ", tk, t);
+  if (exc) buf_printf(&pre, "_t%d.cls_id == SP_BUILTIN_EXCEPTION ? sp_exc_user_cls_id(_t%d) : ", t, t);
+  /* (an instance of a class below a builtin is boxed with the builtin's id) */
+  buf_printf(&pre, sub ? "sp_poly_bsub_obj(_t%d).cls_id;" : "_t%d.cls_id;", t);
+  for (int g = 0; g < 2; g++) {
+    int any = 0;
+    for (int i = 0; i < n; i++) {
+      if (gone[i] != g) continue;
+      buf_printf(&pre, "%s_t%d == %d", any++ ? " || " : " if (SP_UNLIKELY(", tk, ks[i]);
+    }
+    if (!any) continue;
+    buf_puts(&pre, ")) { ");
+    int ta = ++g_tmp;
+    buf_printf(&pre, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", ta, plain && !code ? "sp_PolyArray_new()" : "NULL", ta);
+    /* (the arguments run first, as CRuby has them; one that holds a block's code is emitted once, in the call) */
+    if (!plain && !code) emit_dsend_miss_args(c, id, argv, argc, &pre);
+    for (int i = 0; plain && !code && i < argc; i++) {
+      int te = ++g_tmp;
+      emit_missing_operand(c, argv[i], te, &pre);
+      buf_printf(&pre, "sp_PolyArray_push(_t%d, _t%d); ", ta, te);
+    }
+    if (g) buf_printf(&pre, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, _t%d ? _t%d->len : 0, _t%d ? _t%d->data : NULL)); }",
+                      name, t, ta, ta, ta, ta);
+    else buf_printf(&pre, "sp_raise_private_call(\"%s\", _t%d, _t%d); }", name, t, ta);
+  }
+  int sv = g_boxed_word_open_id;
+  g_boxed_word_open_id = id;
+  emit_call(c, id, &val);
+  g_boxed_word_open_id = sv;
+  cg_pre_leave(pp);
+  view_unwind(vm);
+  buf_printf(b, "({ %s %s; })", pre.p ? pre.p : "", val.p ? val.p : "0");
+  free(pre.p);
+  free(val.p);
+  return 1;
+}
 /* A receiver chain of calls (`a << 1 << 2 ...`, `x + 1 + 2 ...`,
    `o.f.f ...`) is emitted link by link, each link's emission recursing into
    its receiver's through about eleven C frames, 4 KiB a link: 2000 links
@@ -29035,6 +29055,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_reflection_hole(c, id, b)) return;
   if (emit_text_eval_hole(c, id, b)) return;
   if (emit_root_word_refusal(c, id, b)) return;
+  if (emit_boxed_word_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
       Repr r = repr_of(c, id);

@@ -1,0 +1,36 @@
+interp bo: NoMethodError: undefined method 'to_s' for an instance of BasicObject
+interp sub: NoMethodError: undefined method 'to_s' for an instance of Bo
+interp own: "bt"
+interp var: NoMethodError: undefined method 'to_s' for an instance of BasicObject
+interp boxed: NoMethodError: undefined method 'to_s' for an instance of Bo
+interp boxed basic: NoMethodError: undefined method 'to_s' for an instance of BasicObject
+bo to_s: NoMethodError: undefined method 'to_s' for an instance of BasicObject
+bo sub to_s: NoMethodError: undefined method 'to_s' for an instance of Bo
+bo inspect: NoMethodError: undefined method 'inspect' for an instance of BasicObject
+String(): TypeError: can't convert BasicObject into String
+puts: NoMethodError: undefined method 'to_s' for an instance of Bo
+join: NoMethodError: undefined method 'to_s' for an instance of Bo
+sym interp: NoMethodError: undefined method 'to_s' for an instance of Bo
+format: NoMethodError: undefined method 'to_s' for an instance of Bo
+non string: "#<Bn:>"
+kernel: "#<Bk:>"
+sub sub: NoMethodError: undefined method 'to_s' for an instance of Bo2
+sub sub boxed: NoMethodError: undefined method 'to_s' for an instance of Bo2
+puts boxed: NoMethodError: undefined method 'to_s' for an instance of Bo
+bt
+puts own: nil
+print: NoMethodError: undefined method 'to_s' for an instance of Bo
+puts bare: NoMethodError: undefined method 'to_s' for an instance of BasicObject
+puts array: NoMethodError: undefined method 'to_s' for an instance of Bo
+String sub: TypeError: can't convert Bo into String
+String own: "bt"
+plus: TypeError: no implicit conversion of Bo into String
+append: TypeError: no implicit conversion of Bo into String
+error msg: TypeError: can't convert Bo into Integer
+undefined: NoMethodError: undefined method 'foo' for an instance of Bo
+raise: TypeError: exception class/object expected
+ivar: NoMethodError: undefined method 'to_s' for an instance of Bo
+in a method: NoMethodError: undefined method 'to_s' for an instance of Bo
+in a method own: "<bt>"
+String method_missing: String
+sub method_missing: String

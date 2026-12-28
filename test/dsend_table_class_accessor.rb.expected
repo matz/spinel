@@ -1,0 +1,13 @@
+1
+nil
+5
+5
+1
+:base
+nil
+undefined method 'rank' for an instance of Integer
+undefined method 'kind=' for class Base
+"def"
+7
+8
+8

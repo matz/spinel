@@ -2146,7 +2146,7 @@ static void emit_expr_mode(Compiler *c, int id, int want_o, Buf *b) {
      temp, whatever its C type. */
   int slot = g_argov.n ? view_slot_for(id) : -1;
   int bound = slot >= 0;
-  if (!bound && g_promote_mode && id != g_rat_box_node && an_rat_boxed(id)) {
+  if (!bound && g_promote_mode && id != g_rat_box_node && an_rat_boxed(c, id)) {
     if (emit_promote_rat_exact(c, id, b)) return;
     /* A Rational settled as Float in a later round needs no boxing. */
     if (repr_as_ty(c, id) != TY_FLOAT) {
@@ -3836,10 +3836,10 @@ static int emit_scg_receiver_raise(Compiler *c, int id, const char *mn, Buf *b) 
   return in;
 }
 
-static void emit_const_uninit_msg_on_class(Buf *b, int tk, int oid, int obj_k, const char *nm) {
+static void emit_const_uninit_msg_on_class(Compiler *c, Buf *b, int tk, int oid, int obj_k, const char *nm) {
   buf_printf(b, "_t%d.cls_id == %d || _t%d.cls_id == %d ? \"uninitialized constant %s\" : sp_sprintf("
-                "\"uninitialized constant %%s::%s\", sp_class_to_s(_t%d))",
-             tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, tk);
+                "\"uninitialized constant %%s::%s\", %s(_t%d))",
+             tk, oid, tk, obj_k >= 0 ? obj_k : oid, nm, nm, comp_class_base_display_fn(c), tk);
 }
 
 static int emit_const_read_bare(Compiler *c, int id, Buf *b, int slot) {
@@ -3882,6 +3882,39 @@ static int emit_const_read_bare(Compiler *c, int id, Buf *b, int slot) {
   return 1;
 }
 
+/* The constant NM a write through a value gave classes no slot is for (vpw_aside): the table of its value for each,
+   and the slot a read takes the value through */
+typedef struct { const LocalVar *lv, *of; } ConstAside;
+static ConstAside const_aside(Compiler *c, const char *nm) {
+  ConstAside a = { const_aside_slot(c, nm, ""), const_aside_slot(c, nm, "_sp_of") };
+  if (!a.of || a.of->type != TY_POLY_POLY_HASH) a.lv = NULL;
+  return a;
+}
+static void emit_const_aside_test(const ConstAside *a, int tk, Buf *b) {
+  buf_printf(b, "sp_PolyPolyHash_has_key(cst_%s, sp_box_class(_t%d))", a->of->name, tk);
+}
+/* the class's value into the slot */
+static void emit_const_aside_load(Compiler *c, const ConstAside *a, int tk, Buf *b) {
+  if (a->lv->type == TY_NIL || a->lv->type == TY_VOID) return;
+  char e[300];
+  snprintf(e, sizeof e, "sp_PolyPolyHash_get(cst_%s, sp_box_class(_t%d))", a->of->name, tk);
+  buf_printf(b, "cst_%s = ", a->lv->name);
+  if (a->lv->type == TY_POLY) buf_puts(b, e);
+  else {
+    Repr r = repr_of_slot(c, a->lv);
+    if (r.kind == RK_OPT) emit_unbox_nilable_repr(c, r, e, b);
+    else emit_unbox_repr(c, r, e, b);
+  }
+  buf_puts(b, "; ");
+}
+/* The value of constant lv as an arm of the switch below stores it */
+static void emit_switch_const_value(Compiler *c, const LocalVar *lv, int boxed, int slot, Buf *b) {
+  if (!boxed) { buf_printf(b, "%scst_%s", slot ? "&" : "", lv->name); return; }
+  Buf ref = {0};
+  buf_printf(&ref, "cst_%s", lv->name);
+  emit_boxed_repr(c, repr_rendered(c, lv->type, repr_of_slot(c, lv).handle), ref.p, b);
+  free(ref.p);
+}
 static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                         int par_idc, Repr par_r, const char *nm, int slot) {
   int *ccls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 2));
@@ -3925,9 +3958,11 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
     cnest[nc] = -1; ccls[nc] = oid; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++;
     if (obj_k >= 0) { cnest[nc] = -1; ccls[nc] = obj_k; ckey[nc] = topc->name; cty[nc] = topc->type; clv[nc] = topc; nc++; }
   }
+  ConstAside aside = const_aside(c, nm);
   /* (the builtin of the parent's name, whose constant the default arm reads) */
   TyKind bit = nc > 0 && !slot ? const_path_maybe_builtin_type(c, par_idc, nm) : TY_UNKNOWN;
   if (bit != TY_UNKNOWN && (bit != ct || bit == TY_STRING)) uniform = 0, mixed = 1;
+  if (aside.lv && nc > 0 && (ct == TY_NIL || ct == TY_VOID)) mixed = 1;   /* (nil in each: no C type of its own) */
   int boxed = mixed && boxable && !slot;
   for (int i = 0; i < nc && slot; i++) if (cnest[i] >= 0) nc = 0;
   int strbuf = 0;
@@ -3959,19 +3994,33 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
         continue;
       }
       Buf rhs = {0};
+      int chained = 0;
       if (cnest[i] >= 0) {
         buf_printf(&rhs, boxed ? "sp_box_class(((sp_Class){%d}))" : "((sp_Class){%d})", cnest[i]);
         buf_printf(b, " case %d: _t%d = %s; break;", ccls[i], tr, rhs.p);
         free(rhs.p);
         continue;
       }
-      if (boxed) {
-        Buf ref = {0};
-        buf_printf(&ref, "cst_%s", ckey[i]);
-        emit_boxed_repr(c, repr_rendered(c, cty[i], repr_of_slot(c, clv[i]).handle), ref.p, &rhs);
-        free(ref.p);
+      /* (one not written yet goes on to the next holder in the chain) */
+      int chain[32], ncn = !through && const_has_flag(clv[i]) ? const_value_chain(c, ccls[i], nm, chain, 32) : 0;
+      for (int j = 1; j < ncn; j++) {
+        const LocalVar *nx = &c->consts[chain[j]];
+        if (!boxed && (nx->type != ct || repr_of_slot(c, nx).handle != strbuf)) break;
+        if (j == 1) buf_printf(b, " case %d: if (cst_%s__set) _t%d = ", ccls[i], ckey[i], tr), emit_switch_const_value(c, clv[i], boxed, slot, b), buf_puts(b, ";\n");
+        buf_puts(b, " else ");
+        if (const_has_flag(nx)) buf_printf(b, "if (cst_%s__set) ", nx->name);
+        buf_printf(b, "_t%d = ", tr);
+        emit_switch_const_value(c, nx, boxed, slot, b);
+        buf_puts(b, ";\n");
+        chained = !const_has_flag(nx) ? 2 : 1;
       }
-      else buf_printf(&rhs, "%scst_%s", slot ? "&" : "", ckey[i]);
+      if (chained == 2) { buf_puts(b, " break;"); continue; }
+      if (chained) {
+        buf_printf(b, " else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", %s(_t%d))); break;",
+                   nm, comp_class_display_fn(c), tk);
+        continue;
+      }
+      emit_switch_const_value(c, clv[i], boxed, slot, &rhs);
       if (const_has_flag(clv[i]) && topc && i >= nc - (obj_k >= 0 ? 2 : 1))
         buf_printf(b, " case %d: if (!cst_%s__set) sp_raise_cls(\"NameError\", \"uninitialized constant %s\");"
                       " _t%d = %s; break;", ccls[i], ckey[i], nm, tr, rhs.p);
@@ -3996,8 +4045,17 @@ static int emit_const_path_class_switch(Compiler *c, int id, Buf *b, const NodeT
       buf_puts(b, "; break; } ");
       free(v.p);
     }
+    if (aside.lv) {
+      buf_puts(b, "if (");
+      emit_const_aside_test(&aside, tk, b);
+      buf_puts(b, ") { ");
+      emit_const_aside_load(c, &aside, tk, b);
+      buf_printf(b, "_t%d = ", tr);
+      emit_switch_const_value(c, aside.lv, boxed, slot, b);
+      buf_puts(b, "; break; } ");
+    }
     buf_puts(b, "sp_raise_cls(\"NameError\", ");
-    emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
+    emit_const_uninit_msg_on_class(c, b, tk, oid, obj_k, nm);
     buf_puts(b, "); break;");
     if (strbuf && !slot) {
       char sref[40]; snprintf(sref, sizeof sref, "_t%d", tr);
@@ -4063,7 +4121,7 @@ static int emit_const_path_dyn_builtin(Compiler *c, int id, Buf *b, const NodeTa
     snprintf(tkn, sizeof tkn, "_t%d", tk);
     emit_const_missing_arms(c, id, tkn, tr, b);
     buf_puts(b, " sp_raise_cls(\"NameError\", ");
-    emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
+    emit_const_uninit_msg_on_class(c, b, tk, oid, obj_k, nm);
     buf_printf(b, "); _t%d; })", tr);
     return 1;
   }
@@ -4072,7 +4130,7 @@ static int emit_const_path_dyn_builtin(Compiler *c, int id, Buf *b, const NodeTa
   if (par_r.kind == RK_BOXED) emit_boxed_path_parent(c, par_idc, b);
   else emit_expr(c, par_idc, b);
   buf_puts(b, "; ");
-  emit_const_uninit_msg_on_class(b, tk, oid, obj_k, nm);
+  emit_const_uninit_msg_on_class(c, b, tk, oid, obj_k, nm);
   buf_puts(b, "; })");
   const_raise_close(b);
   return 1;
@@ -4435,6 +4493,17 @@ static void emit_defined_seg_test(Compiler *c, int seg, Buf *b) {
   buf_puts(b, ")");
 }
 
+/* Is NM there for class k, whose first holder is constant ci: that one's
+   write, or any behind it in the chain, has run */
+static void emit_const_chain_present(Compiler *c, int k, const char *nm, int ci, Buf *b) {
+  int chain[32], n = const_value_chain(c, k, nm, chain, 32);
+  buf_printf(b, "cst_%s__set", c->consts[ci].name);
+  for (int j = 0; j < n; j++) {
+    if (chain[j] == ci) continue;
+    if (const_has_flag(&c->consts[chain[j]])) buf_printf(b, " || cst_%s__set", c->consts[chain[j]].name);
+    else buf_puts(b, " || 1");
+  }
+}
 /* A defined?(...) expression (emit_expr_node's arms, in their order) */
 static int emit_defined_value(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k);
 /* Whether the program makes NM private anywhere (`private_constant :NM`):
@@ -4454,8 +4523,8 @@ static int defined_path_privatized(Compiler *c, const char *nm) {
   }
   return 0;
 }
-/* A parent the switch may run as it is: a local, an instance variable,
-   self, or a call with no arguments on one of them (or on no receiver).
+/* A parent the switch may run as it is: a local, an instance or global
+   variable, self, or a call with no arguments on one of them (or on no receiver).
    Any other one (a constant, a call on a constant that may be missing)
    is defined? only if it is itself, which the path below asks. */
 /* A constant (path) every segment of which names a class the program has:
@@ -4476,7 +4545,7 @@ static int defined_const_known(Compiler *c, const NodeTable *nt, int r) {
 static int defined_value_parent(Compiler *c, const NodeTable *nt, int par) {
   for (int n = 0; par >= 0 && n < 16; n++) {
     switch (nt_kind(nt, par)) {
-      case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_SelfNode:
+      case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_GlobalVariableReadNode: case NK_SelfNode:
         return 1;
       case NK_CallNode: {
         int r = nt_ref(nt, par, "receiver");
@@ -4500,13 +4569,29 @@ static int defined_value_parent(Compiler *c, const NodeTable *nt, int par) {
 static void emit_defined_label(Buf *b, const char *s) {
   emit_str_literal_n(b, s, strlen(s), 1);
 }
+static int defined_value_path_of(Compiler *c, int v, int par, const char *nm, Buf *b);
 /* (see the ConstantPathNode arm of emit_defined_expr) */
 static int defined_value_path(Compiler *c, int v, Buf *b) {
   const NodeTable *nt = c->nt;
   int par = nt_ref(nt, v, "parent");
   const char *nm = key_name(c, v);
   if (par < 0 || !nm) return 0;
+  /* (`$m::In::B`: read only where `$m::In` is defined, asked first; a variable's read runs twice unseen) */
+  int root = par, deep = 0;
+  while (root >= 0 && nt_kind(nt, root) == NK_ConstantPathNode && deep < 16) root = nt_ref(nt, root, "parent"), deep++;
+  NodeKind rk = nt_kind(nt, root);
+  if (deep > 0 && root >= 0 && (rk == NK_GlobalVariableReadNode || nt_is_lvar_or_ivar_read_kind(rk)) && !defined_const_known(c, nt, par)) {
+    Buf first = {0}, then = {0};
+    int ok = defined_value_path(c, par, &first) && defined_value_path_of(c, v, par, nm, &then);
+    if (ok) buf_printf(b, "(%s ? %s : NULL)", first.p, then.p);
+    free(first.p); free(then.p);
+    return ok;
+  }
   if (!defined_value_parent(c, nt, par)) return 0;
+  return defined_value_path_of(c, v, par, nm, b);
+}
+/* ...the last name nm of path v, looked up in what its parent par reads */
+static int defined_value_path_of(Compiler *c, int v, int par, const char *nm, Buf *b) {
   Repr pr = repr_of(c, par);
   if (pr.as_ty != TY_CLASS && pr.as_ty != TY_POLY) return 0;
   if (const_written_through_value(c, nm) || defined_path_privatized(c, nm)) return 0;
@@ -4539,7 +4624,9 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
     if (k == obj_k) continue;
     int ci2 = const_path_value_const(c, k, nm, cands, ncands), vc = -1;
     if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) {
-      buf_printf(b, " case %d: if (cst_%s__set) _t%d_r = ", k, c->consts[ci2].name, tk);
+      buf_printf(b, " case %d: if (", k);
+      emit_const_chain_present(c, k, nm, ci2, b);
+      buf_printf(b, ") _t%d_r = ", tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
     else if (ci2 >= 0 && DVP_PTR(ci2) && !an_const_read_finds(c, v, c->consts[ci2].name)) {
@@ -4568,6 +4655,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
     else {
+      if (!topc && topcls && an_class_presence_is_read(c, tck)) { buf_puts(b, " if ("); emit_class_present(c, tck, b); buf_puts(b, ")"); }
       buf_printf(b, " _t%d_r = ", tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
@@ -4583,6 +4671,13 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
     /* (where this system has it) */
     int seek = io_const_mixed_bit(nm) & 3;
     if (seek) buf_printf(b, "!sp_File_seek_defined(%d) ? NULL : ", seek >> 1);
+    emit_defined_label(b, "constant"); buf_puts(b, ";");
+  }
+  ConstAside aside = const_aside(c, nm);
+  if (aside.lv) {
+    buf_printf(b, " if (");
+    emit_const_aside_test(&aside, tk, b);
+    buf_printf(b, ") _t%d_r = ", tk);
     emit_defined_label(b, "constant"); buf_puts(b, ";");
   }
   buf_printf(b, " break; } _t%d_r; })", tk);
@@ -4871,8 +4966,19 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       }
       if (nf > 0) {
         buf_puts(b, "(");
-        for (int k = 0; k < ne; k++)
-          if (flagged[k]) buf_printf(b, "cst_%s__set && ", early[k]);
+        int pk = nt_ref(nt, v, "parent") >= 0 ? const_node_class_index(c, nt_ref(nt, v, "parent")) : -1;
+        for (int k = 0; k < ne; k++) {
+          if (!flagged[k]) continue;
+          /* (the last name's: any holder of it in the parent's chain) */
+          int ch1[1];
+          if (pk >= 0 && pk != comp_core_class(c, CORE_OBJECT) && const_value_chain(c, pk, nt_str(nt, v, "name"), ch1, 1) == 1 &&
+              sp_streq(c->consts[ch1[0]].name, early[k])) {
+            buf_puts(b, "(");
+            emit_const_chain_present(c, pk, nt_str(nt, v, "name"), ch1[0], b);
+            buf_puts(b, ") && ");
+          }
+          else buf_printf(b, "cst_%s__set && ", early[k]);
+        }
         buf_puts(b, "1 ? "); emit_defined_label(b, "constant"); buf_puts(b, " : NULL)");
         return 1;
       }
@@ -7144,9 +7250,6 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
   return 1;
 }
 
-/* The parentheses whose emission last ended in a raise helper's call
-   (emit_paren_tail), or -1: see codegen_internal.h */
-int g_paren_raised_node = -1;
 static int g_paren_tail_raised;
 /* A parenthesized sequence answers its last expression. Across inlined
    copies, the sequence may need a box even when this tail is concrete.
@@ -7215,12 +7318,12 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   int tail = stmts[n - 1];
   Repr result = repr_of(c, id);
   g_paren_tail_raised = 0;
-  g_paren_raised_node = -1;
+  g_cg.arm.paren_raised_node = -1;
   if (n == 1) {
     buf_puts(b, "(");
     emit_paren_tail(c, result, n, tail, b);
     buf_puts(b, ")");
-    if (g_paren_tail_raised) g_paren_raised_node = id;
+    if (g_paren_tail_raised) g_cg.arm.paren_raised_node = id;
     return;
   }
 
@@ -7242,7 +7345,7 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   else buf_printf(b, "%s; })", text);
   free(value.p);
   /* (the leading statements may hold parentheses of their own) */
-  g_paren_raised_node = raised && !hoist ? id : -1;
+  g_cg.arm.paren_raised_node = raised && !hoist ? id : -1;
 }
 
 /* Does the instance_exec or class_eval block being spliced hold its self

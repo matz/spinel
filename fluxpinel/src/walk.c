@@ -1417,11 +1417,14 @@ static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
 /* Calls a block as a compiled instance_eval or instance_exec of *r does:
    self is *r, and the definee is that of fx_eval_block (a def defines a
    singleton method of an object, and a class method of a class or a
-   module). mblk goes to the block parameter of b. */
-static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int argc, sp_RbVal *argv, const FxBlock *mblk) {
+   module). mod is set for a compiled class_eval, module_eval, class_exec
+   or module_exec (sp_ie_bind_class): a def is then an instance method of
+   the class. mblk goes to the block parameter of b. */
+static sp_RbVal fx_yield_instance(const FxBlock *b, const sp_RbVal *r, int mod, int argc, sp_RbVal *argv,
+                                  const FxBlock *mblk) {
   FxClass *k = fx_class_value(*r);
   FxClass *definee = k ? k : fx_class_of(*r);
-  int sdefs = k ? 4 : 3;
+  int sdefs = mod && k ? 0 : k ? 4 : 3;
   if (k && k->attached) {
     definee = k->attached;
     sdefs = 1;
@@ -1501,11 +1504,11 @@ static FxProc *fx_proc_dup(FxProc *src) {
    of the caller (blk, or NULL for none). A jump that the call leaves
    pending goes to *ctl. */
 static sp_RbVal fx_proc_fn_call(FxProc *p, int argc, sp_RbVal *argv, int kw, const FxBlock *blk, const sp_RbVal *self,
-                                FxCtl *ctl) {
+                                int mod, FxCtl *ctl) {
   L.kwhash = kw == 2 && argc > 0 && fx_is_hash(argv[argc - 1]) ? argv[argc - 1].v.p : NULL;
   /* self: the receiver of a compiled instance_eval or instance_exec, or
      NULL */
-  sp_RbVal r = self ? fx_yield_instance(&p->b, self, argc, argv, blk) : fx_yield_xb(&p->b, argc, argv, blk);
+  sp_RbVal r = self ? fx_yield_instance(&p->b, self, mod, argc, argv, blk) : fx_yield_xb(&p->b, argc, argv, blk);
   *ctl = L.ctl;
   L.ctl = FX_CTL_NONE;
   return r;
@@ -1537,6 +1540,8 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   /* the self that a compiled instance_eval bound (sp_ie_bind): taken
      first, before anything enters another Proc */
   const int bound = sp_ie_rself_bound();
+  /* (set when the binding is that of a compiled class_eval) */
+  const int mod = sp_ie_class_take();
   sp_RbVal iself = sp_ie_rself(sp_box_nil());
   SP_GC_ROOT_RBVAL(iself);  const int kw = _sp_proc_kwpos;
   _sp_proc_kwpos = 0;
@@ -1577,7 +1582,7 @@ static sp_int fx_proc_fn(void *cap, sp_int argc, sp_int *args) {
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
   FxCtl ctl = FX_CTL_NONE;
-  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, bound ? &iself : NULL, &ctl));
+  FX_HOOKED(r = fx_proc_fn_call(p, n, argv, kw, blk, bound ? &iself : NULL, mod, &ctl));
   if (ctl == FX_CTL_RETURN) sp_raise_cls("LocalJumpError", "unexpected return");
   if (ctl != FX_CTL_NONE) sp_raise_cls("LocalJumpError", "break from proc-closure");
   sp_proc_ret_set(r);
@@ -1665,7 +1670,7 @@ static const FxBlock *fx_make_block(FxFrame *f, const pm_node_t *bn, FxBlock *li
      for it. A to_proc of the program is called; a value with none is a
      TypeError, as is a to_proc that answers no Proc. A Hash's to_proc
      is the lambda of fx_hash_core. */
-  if (fx_find_method(fx_lookup_class(v), fx_name_sym("to_proc")) || fx_is_hash(v)) {
+  if (fx_find_hook(v, "to_proc") || fx_is_hash(v)) {
     sp_RbVal pv = fx_send(v, "to_proc", 0, NULL);
     if (L.ctl != FX_CTL_NONE) return NULL;
     pv = fx_proc_in(pv);

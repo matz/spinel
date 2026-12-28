@@ -27,6 +27,7 @@ static struct {
   const char *(*class_name)(sp_Class c);
   void (*mark)(void);
   const char *(*obj_cls_name)(int cls_id);
+  int (*bsub_cls)(sp_RbVal v);
   sp_RbVal (*obj_to_s)(int cls_id, void *p, int *found);
   sp_RbVal (*obj_inspect)(int cls_id, void *p, int *found);
   int (*class_is_module)(sp_Class c);
@@ -45,6 +46,13 @@ static struct {
   sp_obj_hash_fn hash;
   sp_obj_eql_fn eql;
 } fx_kernel_hooks;
+
+/* The class of the kernel of an instance of its subclass of Array, Hash,
+   String, Range or Time, which is boxed as that builtin; -1 for any other
+   value. */
+static int fx_kernel_bsub(sp_RbVal v) {
+  return fx_kernel_hooks.bsub_cls && v.tag == SP_TAG_OBJ && v.cls_id < 0 ? fx_kernel_hooks.bsub_cls(v) : -1;
+}
 
 #ifndef FX_KERNEL
 /* ---- symbols: dynamic interning only (no symbols known at build time) ---- */
@@ -330,6 +338,15 @@ static void fx_park_restore(const FxPark *p);
     fx_park_restore(&_fx_park);                                                        \
   } while (0)
 
+/* Whether the fiber of this uid is the running one, or the one that walks an
+   Enumerator there (each, map): CRuby runs that walk on the fiber itself.
+   Out of line: a caller would look up the thread-local fiber at its entry. */
+static __attribute__((noinline)) int fx_load_mine(unsigned long long uid) {
+  const sp_Fiber *f = sp_fiber_current;
+  while (f && f->uid != uid && f->walk) f = f->resumer;
+  return (f ? f->uid : 0) == uid;
+}
+
 /* The same, for a wait whose result is a value of the heap (a String, a
    handle, an Array): the lock can park on its way back, and a collection in
    that park frees what no root names. root is the SP_GC_ROOT* of the result,
@@ -345,6 +362,18 @@ static void fx_park_restore(const FxPark *p);
     fx_lock_set_depth(_fx_n);                                                          \
     fx_park_restore(&_fx_park);                                                        \
   } while (0)
+
+/* Waits until the fiber that loads a file, which holds m, is done with it */
+static void fx_load_wait(sp_mutex *m) {
+  SP_GC_SAVE();
+  SP_GC_ROOT(m);
+  /* (in a trap proc too, as the walker lock is taken) */
+  sp_thread *th = sp_Thread_current();
+  unsigned char in_trap = th ? th->in_trap : 0;
+  if (in_trap) th->in_trap = 0;
+  FX_UNLOCKED((sp_Mutex_lock(m), sp_Mutex_unlock(m)));
+  if (in_trap) th->in_trap = in_trap;
+}
 
 /* A safepoint poll of the walker: a collection or a preemption parks the
    thread, and another thread of the walker may run meanwhile. */
@@ -434,6 +463,7 @@ void fx_tu_hooks(void) {
   fx_kernel_hooks.class_name = sp_class_name_fn;
   fx_kernel_hooks.mark = sp_gc_mark_globals_hook;
   fx_kernel_hooks.obj_cls_name = sp_obj_cls_name_fn;
+  fx_kernel_hooks.bsub_cls = sp_bsub_cls_fn;
   fx_kernel_hooks.obj_to_s = sp_obj_to_s_fn;
   fx_kernel_hooks.obj_inspect = sp_obj_inspect_fn;
   fx_kernel_hooks.class_is_module = sp_class_is_module_fn;

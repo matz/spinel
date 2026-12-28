@@ -685,7 +685,7 @@ void refuse_initialize_call_value(Compiler *c) {
    forward out from the synthesized params, `super(__fwd_0, .., k: k)`, so it
    sets the members as the same explicit super would. A Data's bare `super` with positional parameters is
    spelled out too: a sole Hash among them is the keywords (emit_struct_super_spread). */
-static void expand_data_zsuper(Compiler *c, int id, int **par) {
+static void expand_data_zsuper(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int si = id < c->node_cap ? c->nscope[id] : -1;
   if (si <= 0 || si >= c->nscopes) return;
@@ -707,8 +707,9 @@ static void expand_data_zsuper(Compiler *c, int id, int **par) {
   char cp[300];
   const char *rn = NULL;
   if (rest) {
-    if (!*par) *par = an_parent_map(nt);
-    rn = zsuper_rest_local(c, *par, id, s->pnames[s->rest_idx], cp, sizeof cp);
+    const int *par = nt_parents_pin(nt);
+    rn = zsuper_rest_local(c, par, id, s->pnames[s->rest_idx], cp, sizeof cp);
+    nt_parents_unpin(nt);
   }
   int first = nt->count;
   int *na = sp_xmalloc(sizeof(int) * (size_t)(s->nparams + 1)), *kels = sp_xmalloc(sizeof(int) * (size_t)(s->nparams + 1));
@@ -752,9 +753,9 @@ static void expand_data_zsuper(Compiler *c, int id, int **par) {
 }
 void expand_struct_forwarding_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, *par = NULL;
+  int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) == NK_ForwardingSuperNode) { expand_data_zsuper(c, id, &par); continue; }
+    if (nt_kind(nt, id) == NK_ForwardingSuperNode) { expand_data_zsuper(c, id); continue; }
     if (nt_kind(nt, id) != NK_SuperNode) continue;
     int args = nt_ref(nt, id, "arguments");
     int an = 0;
@@ -799,7 +800,6 @@ void expand_struct_forwarding_super(Compiler *c) {
     free(na); free(kels);
     comp_stamp_new_scope(c, first, si);
   }
-  free(par);
 }
 
 
@@ -4846,17 +4846,41 @@ static int builder_call_as(const NodeTable *nt, int def_node, int *module, int k
   if (nt_kind(nt, def_node) == NK_ConstantPathWriteNode && !nt_str(nt, def_node, "ns_defined_before")) return -1;
   return val;
 }
-/* The builder call of a constant or constant path write (-1: none), and in
-   *module whether it is Module.new. The loops over class_def_kinds ask
-   every such write, per question, so the answer is found once per write
-   while the table holds (NtBuilders); -1 for any other node. */
+/* The class builder call each constant write holds (class_def_builder) and
+   its kind, kept in NT_CACHE_BUILDERS on the table it was asked of: call[id]
+   (-1: none) and module[id] (Module.new) are the answer when stamp[id] is cur,
+   and an entry counts only while the table's count, version and edits are the
+   ones it saw (ver, edits, cnt), so an edit clears nothing. Freed with the
+   table. */
+typedef struct {
+  int *call;
+  unsigned char *module;
+  unsigned *stamp;
+  int cap;
+  unsigned cur;
+  unsigned ver;
+  unsigned long edits;
+  int cnt;
+} ClassBuildersCache;
+
+static void class_builders_free(void *p) {
+  ClassBuildersCache *b = (ClassBuildersCache *)p;
+  free(b->call);
+  free(b->module);
+  free(b->stamp);
+  free(b);
+}
+
 static int builder_call(const NodeTable *nt, int def_node, int *module) {
   *module = 0;
   NodeKind k = def_node >= 0 ? nt_kind(nt, def_node) : NK_NONE;
   if (k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) return -1;
-  NodeTable *m = (NodeTable *)nt;   /* the index is the table's own */
-  struct NtBuilders *b = m->builders;
-  if (!b) b = m->builders = sp_xcalloc(1, sizeof *b);
+  ClassBuildersCache *b = (ClassBuildersCache *)nt_cache_get(nt, NT_CACHE_BUILDERS);
+  if (!b) {
+    b = sp_xcalloc(1, sizeof *b);
+    b->cnt = -1;
+    nt_cache_set((NodeTable *)nt, NT_CACHE_BUILDERS, b, class_builders_free);
+  }
   if (b->ver != nt->version || b->edits != (unsigned long)nt->edits || b->cnt != nt->count) {
     if (nt->count > b->cap) {
       int cap = b->cap > 0 ? b->cap : 1024;
@@ -4881,7 +4905,7 @@ static int builder_call(const NodeTable *nt, int def_node, int *module) {
     if (b->call[def_node] < 0) { *module = 0; return -1; }
     is_mod = 0;
     int call = builder_call_as(nt, def_node, &is_mod, 1);
-    b = m->builders;
+    b = (ClassBuildersCache *)nt_cache_get(nt, NT_CACHE_BUILDERS);
     b->call[def_node] = call;
     b->module[def_node] = (unsigned char)(b->call[def_node] >= 0 && is_mod);
     b->stamp[def_node] = b->cur;
@@ -22314,6 +22338,7 @@ typedef struct {
   int in_def;           /* the walk is in a method's body */
   const char *cref[64]; int ncref;
   char **strs; int nstrs, cstrs;   /* owned strings the cref stack points at */
+  SpBitset cm_guard;               /* copied const refs already guarded by bc_guard_read */
 } Bc;
 
 static char *bc_join(const char *p, const char *leaf) {
@@ -22933,11 +22958,12 @@ static int bc_missing_call_on(NodeTable *nt, int id, int recv, const char *n) {
 }
 
 /* A copy of the constant reference id (`A`, `A::B`, `::A`), or -1 for another node */
-static int bc_copy_const_ref(NodeTable *nt, int id) {
+static int bc_copy_const_ref(Bc *b, int id) {
+  NodeTable *nt = (NodeTable *)b->nt;
   NodeKind k = nt_kind(nt, id);
   if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return -1;
   int par = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
-  int cp = par >= 0 ? bc_copy_const_ref(nt, par) : -1;
+  int cp = par >= 0 ? bc_copy_const_ref(b, par) : -1;
   if (par >= 0 && cp < 0) return -1;
   int r = nt_new_node(nt, k == NK_ConstantPathNode ? "ConstantPathNode" : "ConstantReadNode");
   if (r < 0) return -1;
@@ -22946,7 +22972,7 @@ static int bc_copy_const_ref(NodeTable *nt, int id) {
   long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
   if (ln) nt_node_set_int(nt, r, "node_line", ln);
   if (fl) nt_node_set_int(nt, r, "node_file", fl);
-  nt_node_set_int(nt, r, "cm_guard", 1);
+  sp_bits_set(&b->cm_guard, r);
   return r;
 }
 /* A read the lookup finds, of a constant the program assigns, where a
@@ -22957,7 +22983,7 @@ static int bc_copy_const_ref(NodeTable *nt, int id) {
    guard (an_const_presence keeps it in such a program). */
 static void bc_guard_read(Bc *b, int id, int recv, const char *n) {
   NodeTable *nt = (NodeTable *)b->nt;
-  int r0 = bc_copy_const_ref(nt, id), r1 = bc_copy_const_ref(nt, id);
+  int r0 = bc_copy_const_ref(b, id), r1 = bc_copy_const_ref(b, id);
   int dn = nt_new_node(nt, "DefinedNode"), cm = nt_new_node(nt, "NilNode");
   if (r0 < 0 || r1 < 0 || dn < 0 || cm < 0 || !bc_missing_call_on(nt, cm, recv, n)) return;
   nt_node_set_ref(nt, dn, "value", r0);
@@ -23005,14 +23031,14 @@ static int bc_scoped_missing_call(Bc *b, int id) {
         !is_builtin_exception_name(qn))
       r = 0;
   }
-  int sure = (r == 0 || r == BC_FOUND) && !nt_int(nt, id, "cm_guard", 0) && bc_const_missing_sure(b, p, &owner) &&
+  int sure = (r == 0 || r == BC_FOUND) && !sp_bits_test(&b->cm_guard, id) && bc_const_missing_sure(b, p, &owner) &&
              (b->in_def || owner->cm_seen);
   /* (one P assigns itself: while it is not there, P's hook) */
   char *full = sure && r == BC_FOUND ? bc_join(p, n) : NULL;
   int guard = full && bc_has(&b->written, full);
   free(full); free(p);
   if (sure && guard) {
-    int rc = bc_copy_const_ref(nt, par);
+    int rc = bc_copy_const_ref(b, par);
     if (rc >= 0) bc_guard_read(b, id, rc, n);
     return 0;
   }
@@ -23038,7 +23064,7 @@ static void bc_check(Bc *b, int id, int in_defined) {
   const char *n = nt_str(nt, id, "name");
   if (n && !in_defined && bc_missing_call(b, id, n)) return;
   /* (one the program assigns, found but perhaps not yet there: bc_guard_read) */
-  if (n && !in_defined && b->has_const_missing && !nt_int(nt, id, "cm_guard", 0) && !is_toplevel_const_name(n)) {
+  if (n && !in_defined && b->has_const_missing && !sp_bits_test(&b->cm_guard, id) && !is_toplevel_const_name(n)) {
     const char *top = b->cref[b->ncref - 1];
     BcMod *owner = NULL;
     if (bc_const_missing_sure(b, top, &owner) && (b->in_def || owner->cm_seen)) {
@@ -23542,6 +23568,7 @@ void refuse_unreachable_bare_constants(Compiler *c) {
   free(b->modix);
   for (int i = 0; i < b->nstrs; i++) free(b->strs[i]);
   free(b->strs);
+  sp_bits_free(&b->cm_guard);
   free(b);
 }
 

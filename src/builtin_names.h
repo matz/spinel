@@ -440,6 +440,7 @@ int cmethod_block_closes_handle(const char *cls, const char *n);
 
 static inline int is_succ_alias(const char *n) { return n && (sp_streq(n, "succ") || sp_streq(n, "next")); } /* next succ */
 
+static inline int is_io_desc_control(const char *n) { return n && (sp_streq(n, "fcntl") || sp_streq(n, "sysseek") || sp_streq(n, "flock") || sp_streq(n, "advise")); } /* the descriptor controls with an arm beside a program's own (PB_IO_DESC); ioctl has one of its own */
 static inline int is_io_offset_move(const char *n) { return n && (sp_streq(n, "pos=") || sp_streq(n, "sysseek")); } /* pos= sysseek: the descriptor-control calls (boxed_desc_control_arity) whose first argument is an offset, NUM2OFFT-converted */
 static inline int is_sort_family(const char *n) { return n && (sp_streq(n, "sort") || sp_streq(n, "sort!")); } /* sort sort! */
 static inline int is_hash_transform_bang(const char *n) { return n && (sp_streq(n, "transform_values!") || sp_streq(n, "transform_keys!")); }

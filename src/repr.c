@@ -543,7 +543,13 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   case NK_CallAndWriteNode:
     return node_is_oint_call_op_write(c, nt, node, k, ctx);
   case NK_CallNode: {
-    if (nt_safe_nav(nt, node) && ctx.sn_skip != node && sn_guard_pending(c, node)) return 1;
+    if (nt_safe_nav(nt, node) && ctx.sn_skip != node) {
+      if (sn_guard_pending(c, node)) return 1;
+      /* a yield is typed nil where this site's block answers nil: the call is
+         nil there with no guard, in the form the other sites' answers take */
+      int sr = nt_ref(nt, node, "receiver");
+      if (sr >= 0 && repr_as_ty(c, sr) == TY_NIL) return 1;
+    }
     const char *nm = view_call_name(c, node);
     if (!nm) return 0;
     int blk = nt_ref(nt, node, "block");
@@ -1711,6 +1717,12 @@ int repr_array_box_lift(const Compiler *c, int node, TyKind t) {
   int v = -1;
   return nt_kind(c->nt, node) == NK_ParenthesesNode && vp_one(c->nt, node, VPS_NONE, &v) == VP1_NODE &&
          v >= 0 && v < c->node_cap && c->box_lift_arr[v];
+}
+
+int repr_hash_box_lift(const Compiler *c, int node, TyKind t) {
+  if (!c || !c->nt || !ty_is_hash(t) || t == TY_POLY_POLY_HASH || !c->box_lift_arr) return 0;
+  node = nt_paren_single(c->nt, node);
+  return node >= 0 && node < c->node_cap && c->box_lift_arr[node];
 }
 
 const char *repr_array_to_poly_fn(TyKind t, int str_handles) {

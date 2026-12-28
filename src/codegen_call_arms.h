@@ -112,7 +112,8 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
    has), at_cls and at_side the receiver class and side it asks there
    (refl_at, cplan_list_omits). */
 enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4, REFL_OBJ = 8 };
-typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side; } ReflNames;
+/* slot: v by name, open-addressed (refl_find), once the list is long; hash: each name's sp_strhash */
+typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side, *hash; int *slot, nslot; } ReflNames;
 /* The classes a `k.new(...)` switch gives an ArgumentError arm, grouped by
    message so each message is emitted once. */
 typedef struct { char msg[256]; int *cis; int ncis; } CtorArityArm;
@@ -133,6 +134,7 @@ void emit_ie_param_default(Compiler *c, TyKind t, Buf *b);
 int emit_ie_poly(Compiler *c, int id, Buf *b);
 int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp, Buf *b);
 int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b);
+const char *ie_bind_fn(const NodeTable *nt, int id);
 int emit_ie_non_proc_block(Compiler *c, int id, int recv, int blk, Buf *b);
 int ie_body_ivar_write(const NodeTable *nt, int node);
 TyKind ie_splice_value_ty(Compiler *c, int node);
@@ -151,7 +153,6 @@ int emit_int_operand_fail(Compiler *c, int id, int recv, int arg, int is_shift, 
 int exc_subclass_defines_cmp(Compiler *c);
 int obj_cmp_by_identity(TyKind t);
 int object_defines_cmp(Compiler *c);
-int any_class_defines(Compiler *c, const char *qm);
 int any_class_responds(Compiler *c, const char *qm);
 int class_struct_kind(Compiler *c, int cid);
 int class_value_arms(Compiler *c, int id, const char *qm, CplanPresList *l, int *asked);
@@ -316,8 +317,8 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
                                int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b);
 int cls_value_sg_accessor_any(Compiler *c, const char *name);
 int cls_sg_accessor_name_held(Compiler *c, const char *name);
-int cls_sg_accessor_any_kept(const char *name);
-void cls_sg_accessor_any_keep(const char *name, int ans);
+int cls_sg_accessor_any_kept(const Compiler *c, const char *name);
+void cls_sg_accessor_any_keep(Compiler *c, const char *name, int ans);
 int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
 int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
@@ -466,6 +467,7 @@ void refl_free(ReflNames *r);
    not known ahead of time. */
 int emit_super_instance_method_list(Compiler *c, int id, const Scope *s, const char *name, const char *cls,
                                     const char *inherit, Buf *b);
+int refl_find(const ReflNames *r, const char *m);   /* where r holds m, -1 for none */
 int refl_note(ReflNames *r, const char *m, int show);   /* r holds m once (1 when it was new) */
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv, int with_modules, ReflNames *r);
 int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *b);

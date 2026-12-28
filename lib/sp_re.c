@@ -1553,7 +1553,8 @@ static void sp_re_scan_record_match(mrb_regexp_pattern *pat, sp_re_scan_it *it,
       it->kept_bin = (int)h->binary;
     }
   }
-  sp_re_set_last_match(pat, snap, caps, n);
+  if (pat) sp_re_set_last_match(pat, snap, caps, n);
+  else sp_re_set_lit_match(snap, caps[0], caps[1]);   /* (a String pattern) */
   it->kept_gen = hd ? sp_re_last_gen : 0;
   it->last_pos = it->pos;
   it->last_gen = sp_re_last_gen;
@@ -1623,6 +1624,7 @@ const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
 /* ...and for a pattern only the run time knows: the next match as sp_re_scan_poly's element is, the whole
    match a String without groups, the row of groups with them. 0 past the last. */
 static sp_PolyArray *sp_re_scan_next_row_g(mrb_regexp_pattern *pat, sp_re_scan_it *it, int *grouped);
+static sp_RbVal sp_re_capture_box(const char *str, int start, int end);
 int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *out) {
   int grouped = 0;
   sp_PolyArray *row = sp_re_scan_next_row_g(pat, it, &grouped);
@@ -1630,6 +1632,42 @@ int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *ou
   /* (a match without groups: the row is the whole match alone) */
   *out = grouped ? sp_box_poly_array(row) : row->data[0];
   return 1;
+}
+/* ...and for a String pattern, its next occurrence in the String as it is then */
+static int sp_re_scan_next_str(const char *pat, sp_re_scan_it *it, sp_RbVal *out) {
+  sp_String *h = it->h;
+  if (!h) sp_nil_recv("scan");
+  SP_GC_ROOT(h); SP_GC_ROOT_STR(pat);
+  if (it->started && h->len != it->len) sp_raise_cls("RuntimeError", "string modified");
+  it->started = 1;
+  const char *str = h->data, *f = NULL;
+  size_t pl = sp_str_byte_len(pat), len = (size_t)h->len;
+  if (it->pos <= h->len) f = pl ? sp_bytestr(str + it->pos, len - (size_t)it->pos, pat, pl) : str + it->pos;
+  if (!f) {
+    it->pos = h->len + 1;
+    if (!sp_re_track_last) return 0;
+    /* (the last match stands while the String and the pattern are the ones that made it) */
+    if (it->found && it->last_gen == sp_re_last_gen && sp_re_scan_subject_same(it) &&
+        (size_t)(sp_re_caps[1] - sp_re_caps[0]) == pl && memcmp(str + sp_re_caps[0], pat, pl) == 0) return 0;
+    sp_re_clear_last_match();
+    if (it->found && it->last_pos <= h->len) {
+      f = pl ? sp_bytestr(str + it->last_pos, len - (size_t)it->last_pos, pat, pl) : str + it->last_pos;
+      if (f) sp_re_set_lit_match(str, (sp_int)(f - str), (sp_int)(f - str) + (sp_int)pl);
+    }
+    return 0;
+  }
+  int caps[2] = { (int)(f - str), (int)(f - str) + (int)pl };
+  it->found = 1;
+  if (sp_re_track_last) sp_re_scan_record_match(NULL, it, h, str, caps, 1);
+  *out = sp_re_capture_box(h->data, caps[0], caps[1]);
+  it->pos = pl ? caps[1] : f < str + len && !sp_str_is_binary(str) ? caps[0] + sp_utf8_advance(f) : caps[0] + 1;
+  it->data = h->data; it->len = h->len;
+  return 1;
+}
+/* A turn of a scan whose pattern is boxed, a Regexp or a String (sp_scan_pattern) */
+int sp_re_scan_next_boxed(sp_RbVal pat, sp_re_scan_it *it, sp_RbVal *out) {
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX) return sp_re_scan_next_box((mrb_regexp_pattern *)pat.v.p, it, out);
+  return sp_re_scan_next_str(sp_rbval_string_bytes(pat), it, out);
 }
 /* Each participating span makes its own mutable String, even when empty.
    Construct the handle directly from the byte span and its encoding. */
@@ -1915,7 +1953,7 @@ const char *sp_re_alt_join(const char *a, const char *b) {SP_GC_ROOT_STR(a);SP_G
   return buf;
 }
 
-static void sp_re_append_to_s(sp_String *b, void *vpat);
+static void sp_re_append_to_s(sp_String *b, void *vpat, bool literal);
 
 /* Non-zero entries map a Regexp.escape metacharacter to the byte emitted after
    `\`. Control whitespace escapes to its letter form (`\n`, not backslash +
@@ -1972,8 +2010,9 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
 }
 /* Regexp.union over a runtime array (elements known only at run time, e.g. an
    Array held in a variable). Each element joins by alternation: a String is
-   regexp-escaped, a Regexp contributes its #to_s form `(?on-off:src)` so its
-   options survive. An empty array yields the never-matching /(?!)/. */
+   regexp-escaped, a Regexp contributes its #to_s form `(?on-off:src)`, with a
+   `/` as it is, so its options survive. An empty array yields the
+   never-matching /(?!)/. */
 mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
   if (!a || a->len == 0) return sp_re_unfrozen(re_compile("(?!)", 4, 0));
   /* a lone Regexp is the answer itself, its source and flags as they are */
@@ -1996,7 +2035,7 @@ mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
     else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) {
       flags |= sp_re_union_flag(v.v.p);
       if (i > 0) sp_fd_append_len(b, "|", 1);
-      sp_re_append_to_s(b, v.v.p);
+      sp_re_append_to_s(b, v.v.p, false);
     }
     else { sp_raise_cls("TypeError", "no implicit conversion of element into String or Regexp"); return NULL; }
   }
@@ -2073,10 +2112,10 @@ sp_PolyArray *sp_re_match_data(mrb_regexp_pattern *pat, const char *str) {
    These used to live beside the engine in lib/regexp, where the only string
    builder available is sp_sprintf -- whose %s ends at a NUL, so a pattern
    holding one rendered short. They belong on this side anyway: the engine is
-   a port from mruby-regexp and these are spinel's own surface. */
-static void sp_re_append_escaped_source(sp_String *b, void *vpat) {
-  const char *src = sp_re_source(vpat);
-  size_t n = sp_re_source_len(vpat);
+   a port from mruby-regexp and these are spinel's own surface.
+   `literal` is whether the text is one a /.../ literal can hold: a source
+   that goes into another one, as Regexp.union's operands do, keeps its `/`. */
+static void sp_re_append_escaped_source(sp_String *b, const char *src, size_t n, bool literal) {
   size_t run = 0;
   for (size_t i = 0; i < n; i++) {
     unsigned char c = (unsigned char)src[i];
@@ -2084,7 +2123,7 @@ static void sp_re_append_escaped_source(sp_String *b, void *vpat) {
        backslashes before it, as `\\/` is an escaped backslash and a bare
        slash (CRuby's rb_reg_desc); read by the one byte before it, the
        slash of `\\/` passed as escaped and the text was no literal */
-    if (c == '/') {
+    if (c == '/' && literal) {
       size_t bs = 0;
       while (bs < i && src[i - 1 - bs] == '\\') bs++;
       if (bs % 2 == 0) {
@@ -2116,7 +2155,7 @@ const char *sp_re_inspect_str(void *vpat) {
   uint32_t f = sp_re_raw_flags(vpat);
   sp_String *b = sp_String_new(""); SP_GC_ROOT(b);
   sp_String_append(b, "/");
-  sp_re_append_escaped_source(b, vpat);
+  sp_re_append_escaped_source(b, sp_re_source(vpat), sp_re_source_len(vpat), true);
   sp_String_append(b, "/");
   if (f & SP_RE_F_DOTALL)     sp_String_append(b, "m");
   if (f & SP_RE_F_IGNORECASE) sp_String_append(b, "i");
@@ -2125,8 +2164,9 @@ const char *sp_re_inspect_str(void *vpat) {
   return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
 }
 
-static void sp_re_append_to_s(sp_String *b, void *vpat) {
-  uint32_t f = sp_re_raw_flags(vpat);
+static void sp_re_append_to_s(sp_String *b, void *vpat, bool literal) {
+  uint32_t f, len;
+  const char *src = sp_re_to_s_source(vpat, &len, &f);
   char hdr[12];
   int n = 0;
   hdr[n++] = '('; hdr[n++] = '?';
@@ -2141,16 +2181,17 @@ static void sp_re_append_to_s(sp_String *b, void *vpat) {
   }
   hdr[n++] = ':';
   sp_fd_append_len(b, hdr, n);
-  sp_re_append_escaped_source(b, vpat);
+  sp_re_append_escaped_source(b, src, len, literal);
   sp_fd_append_len(b, ")", 1);
 }
 
-const char *sp_re_to_s_str(void *vpat) {
+static const char *sp_re_to_s_form(void *vpat, bool literal) {
   sp_String *b = sp_String_new(""); SP_GC_ROOT(b);
-  sp_re_append_to_s(b, vpat);
+  sp_re_append_to_s(b, vpat, literal);
   /* a BINARY Regexp's form is BINARY, as CRuby's */
   return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
 }
+const char *sp_re_to_s_str(void *vpat) { return sp_re_to_s_form(vpat, true); }
 /* A String operand of Regexp.union that is BINARY and not all ASCII makes the
    union BINARY, as a BINARY Regexp operand does (sp_re_union_flag) */
 uint32_t sp_re_union_str_flag(const char *s) {
@@ -2160,7 +2201,7 @@ uint32_t sp_re_union_str_flag(const char *s) {
    text it joins by, with the flags it gives the union added to *flags */
 const char *sp_re_union_part(void *pat, uint32_t *flags) {
   *flags |= sp_re_union_flag(pat);
-  return sp_re_to_s_str(pat);
+  return sp_re_to_s_form(pat, false);
 }
 const char *sp_re_union_part_str(const char *s, uint32_t *flags) {
   *flags |= sp_re_union_str_flag(s);

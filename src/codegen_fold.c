@@ -8217,81 +8217,7 @@ void emit_obj_upcast_prefix(Compiler *c, TyKind slot, TyKind val, Buf *b) {
     if (k == sc) { buf_printf(b, "(sp_%s *)", c->classes[sc].c_name); return; }
 }
 
-/* Which actual argument fills parameter `idx`, or -1 for its default.
-
-   Ruby funds the required parameters first and spends what is left on the
-   optional ones, so with a leading optional (`def f(x = 1, y)`) the single
-   argument of `f(8)` goes to `y` and `x` takes its default. Reading argv[idx]
-   positionally put it in the wrong slot and left the required parameter at its
-   zero value, and the arity check -- walking the list and raising at the first
-   undefaulted parameter past the argument count -- rejected the call outright.
-
-   Everything here is gated on opt_before_required, which is false for every
-   conventional shape: the rest of the file's reading of a parameter list,
-   including Scope's documented "requireds then optionals" order and
-   nrequired's index-past-the-last-required meaning, is left exactly as it
-   was. Prism files a required parameter after an optional under "posts",
-   so an optional with posts beside it is one Ruby funds late. nrequired --
-   the index past the LAST required parameter -- could not say it: a required
-   KEYWORD counts there too, and `def f(a, b = 0, k:)` read as a leading
-   optional. It is still the answer for a scope with no def's parameter list
-   to read (a synthesized one, a block's). */
-static void scope_param_shape(Compiler *c, Scope *m) {
-  const NodeTable *nt = c->nt;
-  if (m->ps_nt == (const void *)nt && m->ps_edits == nt->edits && m->ps_def == m->def_node) return;
-  m->ps_nt = nt; m->ps_edits = nt->edits; m->ps_def = m->def_node;
-  int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
-  m->ps_pn = pn; m->ps_nkw = 0; m->ps_kws = NULL; m->ps_fwd = 0; m->ps_obr = -1;
-  if (pn >= 0) {
-    m->ps_kws = nt_arr(nt, pn, "keywords", &m->ps_nkw);
-    int kwr = nt_ref(nt, pn, "keyword_rest");
-    NodeKind kwr_type_k = nt_kind(nt, kwr);
-    m->ps_fwd = kwr_type_k == NK_ForwardingParameterNode;
-  }
-  if (pn >= 0 && nt_kind(nt, pn) == NK_ParametersNode) {
-    int on = 0, postn = 0;
-    nt_arr(nt, pn, "optionals", &on);
-    nt_arr(nt, pn, "posts", &postn);
-    m->ps_obr = on > 0 && postn > 0;
-  }
-  else if (pn < 0 && m->def_node >= 0 && nt_kind(nt, m->def_node) == NK_DefNode) m->ps_obr = 0;
-}
-int opt_before_required(Compiler *c, Scope *m) {
-  scope_param_shape(c, m);
-  if (m->ps_obr >= 0) return m->ps_obr;
-  for (int i = 0; i < m->nrequired && i < m->nparams; i++)
-    if (m->pdefault && m->pdefault[i] >= 0) return 1;
-  return 0;
-}
-int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc) {
-  if (idx < 0 || idx >= m->nparams) return -1;
-  if (!opt_before_required(c, m)) return idx < argc ? idx : -1;
-  /* keywords and a **rest sit in pnames too but take no positional
-     argument; map over the positional prefix only. A **kw was mapped by
-     position once, so `def m(a = 1, b, **kw)` given one argument bound it
-     to a and left b nil. */
-  int n = m->nparams;
-  while (n > 0 && (n - 1 == m->kwrest_idx || callee_param_is_declared_kwarg(c, m, m->pnames[n - 1]))) n--;
-  if (idx >= n || idx == m->rest_idx) return -1;
-  int pre = 0;
-  while (pre < n && (!m->pdefault || m->pdefault[pre] < 0)) pre++;
-  int opt_end = pre;
-  while (opt_end < n && m->pdefault && m->pdefault[opt_end] >= 0) opt_end++;
-  /* a *rest sits between the optionals and the trailing requireds and takes
-     only what is left once both are funded: `def r(a = {}, *rest, c)` called
-     `r(5)` binds c and leaves a at its default, where mapping it positionally gave a the 5 too */
-  int post_from = (m->rest_idx >= 0 && m->rest_idx == opt_end) ? opt_end + 1 : opt_end;
-  if (post_from >= n) return idx < argc ? idx : -1;   /* optionals trail after all */
-  int post = n - post_from;
-  if (idx < pre) return idx < argc ? idx : -1;
-  if (idx < opt_end) {
-    int avail = argc - pre - post;      /* optionals this call can fund */
-    int k = idx - pre;
-    return k < avail ? pre + k : -1;
-  }
-  int at = argc - (n - idx);            /* trailing required: count from the end */
-  return at >= pre ? at : -1;
-}
+/* scope_param_shape, opt_before_required, and arg_slot_for_param are defined in compiler.c. */
 
 /* Does scope mi's body mutate the array held by its local `name` in place: a
    receiver-mutating Array method on a plain read of it, or the name passed
@@ -9663,8 +9589,14 @@ static int emit_arg_container_fill(Compiler *c, Scope *m, int idx, LocalVar *p, 
     free(ab.p); free(bx.p);
     return 1;
   }
-  /* Typed hash into a push_widened PolyPolyHash parameter: refuse un-widened copy */
+  /* Typed hash into a push_widened PolyPolyHash parameter: a new one nothing else holds (`f(@h.dup)`) is converted,
+     and a copy of one the caller keeps is refused */
   if (pt == TY_POLY_POLY_HASH && ty_is_hash(at) && at != TY_POLY_POLY_HASH && p && p->push_widened) {
+    if (an_is_fresh_hash_value(c, provided)) {
+      buf_puts(out, "sp_PolyPolyHash_lift(");
+      emit_boxed(c, provided, out); buf_puts(out, ")");
+      return 1;
+    }
     char msg[512];
     snprintf(msg, sizeof msg,
              "a typed Hash is passed to `%s`'s parameter `%s`, which the method stores keys or "
@@ -9959,46 +9891,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
 
 /* Emit a comma-separated argument list filling defaults for omitted
    optional params. `lead` is prepended before the first arg. */
-/* Find the value node for keyword param named `kname` in a KeywordHashNode
-   `kwh`: the last one when the key is written twice, as CRuby binds it. */
-int kwh_lookup(const NodeTable *nt, int kwh, const char *kname) {
-  if (kwh < 0 || !kname) return -1;
-  int en = 0, v = -1;
-  const int *elems = nt_arr(nt, kwh, "elements", &en);
-  for (int e = 0; e < en; e++) {
-    int key = nt_ref(nt, elems[e], "key");
-    if (key < 0) continue;
-    NodeKind kk = nt_kind(nt, key);
-    const char *kn = (kk == NK_SymbolNode) ? nt_str(nt, key, "value") : NULL;
-    if (kn && sp_streq(kn, kname)) v = nt_ref(nt, elems[e], "value");
-  }
-  return v;
-}
-
-/* Does MatchData#named_captures(kwh) ask for String keys? Only when the
-   last symbolize_names: written is a literal false or nil (CRuby tests the
-   value with RTEST) and no `**` splat follows it in the hash, since a later
-   value binds the key again and wins: `(**opts, symbolize_names: false)`
-   is String keys, `(symbolize_names: false, **opts)` is read as Symbol keys
-   because opts may say true. A non-literal value is read as true, as it was
-   before the literal false arm (#3640): the key type is fixed at compile
-   time, so the analyzer (infer) and the codegen must agree, and both ask
-   here. */
-int kwh_named_captures_string_keys(const NodeTable *nt, int kwh) {
-  if (kwh < 0) return 0;
-  int en = 0, last = -1, splat_after = 0;
-  const int *elems = nt_arr(nt, kwh, "elements", &en);
-  for (int e = 0; e < en; e++) {
-    if (nt_kind(nt, elems[e]) == NK_AssocSplatNode) { if (last >= 0) splat_after = 1; continue; }
-    int key = nt_ref(nt, elems[e], "key");
-    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) continue;
-    const char *kn = nt_str(nt, key, "value");
-    if (kn && sp_streq(kn, "symbolize_names")) { last = nt_ref(nt, elems[e], "value"); splat_after = 0; }
-  }
-  if (last < 0 || splat_after) return 0;
-  NodeKind kvk = nt_kind(nt, last);
-  return kvk == NK_FalseNode || kvk == NK_NilNode;
-}
+/* kwh_lookup and kwh_named_captures_string_keys are defined in node_table.c. */
 
 /* Emit a PolyArray expression that collects call args[from..pos_argc-1].
    SplatNode arguments are expanded element-by-element into the array. */
@@ -10702,69 +10595,8 @@ static void emit_arg_rooted(Compiler *c, Scope *m, int idx, int provided, int he
   free(ab.p);
 }
 
-/* True if `name` is one of the callee's explicit keyword parameters (`k:` /
-   `k: default`). Only keyword params consume a key from a forwarded `**hash`;
-   positional params with the same name do not. Read from the callee's AST
-   `keywords` array rather than pnames[], which mixes positional and keyword. */
-int callee_has_kwarg(Compiler *c, Scope *m, const char *name) {
-  if (!m || !name || m->def_node < 0) return 0;
-  scope_param_shape(c, m);
-  if (m->ps_pn < 0) return 0;
-  /* A `def m(...)` forwarding method synthesizes a key-NAMED param for every
-     keyword its call sites pass (analyze_scope), so those params are
-     keyword-matchable even though the AST declares no keywords. Positional
-     synthesized params (__fwd_N) can never collide with a real key name. */
-  if (m->ps_fwd) return 1;
-  for (int i = 0; i < m->ps_nkw; i++) {
-    const char *kpn = nt_str(c->nt, m->ps_kws[i], "name");
-    if (kpn && sp_streq(kpn, name)) return 1;
-  }
-  return 0;
-}
-
-/* Like callee_has_kwarg, but for a param that is a REAL declared keyword param
-   (present in the def's keywords list). Unlike callee_has_kwarg it does NOT
-   treat every param of a `...` forwarding method as keyword-matchable, so it
-   answers "can this param be bound by position?" (#3114). */
-int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name) {
-  if (!m || !name || m->def_node < 0) return 0;
-  scope_param_shape(c, m);
-  for (int i = 0; i < m->ps_nkw; i++) {
-    const char *kpn = nt_str(c->nt, m->ps_kws[i], "name");
-    if (kpn && sp_streq(kpn, name)) return 1;
-  }
-  return 0;
-}
-
-/* A *rest method a class-value or boxed dispatch can call by packing the
-   arguments no positional parameter takes into its rest: the rest is the
-   boxed array a splat parameter starts as, and no keyword rides beside it
-   (FFI::Struct.layout, a getter and a DSL in one, read as `klass.layout`). */
-int rest_packable_arm(Compiler *c, Scope *s) {
-  if (!cls_switch_rest_arm(c, s) || s->kwrest_idx >= 0) return 0;
-  for (int a = 0; a < s->nparams; a++)
-    if (callee_param_is_declared_kwarg(c, s, s->pnames[a])) return 0;
-  return 1;
-}
-/* ...and one the switch of a class-valued call can call (cplan_cls_value_arms): each arm binds the
-   call's held operands by the binder a direct call uses (emit_args_filled), which takes keywords
-   beside a rest, so only the rest's own boxed array is asked of it */
-int cls_switch_rest_arm(Compiler *c, Scope *s) {
-  if (!s || s->rest_idx < 0) return 0;
-  LocalVar *rl = scope_local(s, s->pnames[s->rest_idx]);
-  return !rl || rl->type == TY_POLY_ARRAY || rl->type == TY_UNKNOWN;
-}
-
-/* True when the callee declares a keyword parameter (`k:` / `k: 1`). Ruby
-   then takes a braceless `f(a, j: 2)` as keywords whatever its keys, so the
-   hash is never one more positional argument and a key no parameter names is
-   an unknown keyword -- not the options hash it is for a callee without
-   keywords. */
-int callee_declares_kwargs(Compiler *c, Scope *m) {
-  if (!m || m->def_node < 0) return 0;
-  scope_param_shape(c, m);
-  return m->ps_nkw > 0;
-}
+/* callee_has_kwarg, callee_param_is_declared_kwarg, rest_packable_arm,
+   cls_switch_rest_arm, and callee_declares_kwargs are defined in compiler.c. */
 
 /* Materialize the first `**hash` source inside `kwh` (a KeywordHashNode) into
    a typed temp so per-param extraction / kwrest collection can read it -- or,
@@ -11434,8 +11266,6 @@ static void emit_splat_copy(Compiler *c, int x, int start) {
   view_mark_copied(x, start);
 }
 /* rebound: 1 where a later argument may change what v reads, 2 where v may raise */
-const int *g_nil_sub_argv;
-int g_nil_sub_argc;
 static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
   const NodeTable *nt = c->nt;
   int x = nt_kind(nt, v) == NK_SplatNode ? nt_ref(nt, v, "expression") : v;
@@ -11456,7 +11286,7 @@ static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
     return;
   }
   int effect = subtree_has_side_effect(c, x);
-  for (int i = 0; !effect && i < g_nil_sub_argc; i++) effect = g_nil_sub_argv[i] == v && sub_operand_may_raise(c, x);
+  for (int i = 0; !effect && i < g_cg.arm.nil_sub_argc; i++) effect = g_cg.arm.nil_sub_argv[i] == v && sub_operand_may_raise(c, x);
   if (!effect && !rebound) return;
   TyKind at = repr_as_ty(c, x);
   if (ty_is_object(at) || c_type_name(at)) {
@@ -12406,20 +12236,7 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
 }
 
 
-/* True if the subtree at `id` reads a local variable named `name`. */
-int subtree_reads_local(const NodeTable *nt, int id, const char *name) {
-  if (id < 0 || !name) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) return 0;
-  if (k == NK_LocalVariableReadNode) {
-    const char *n = nt_str(nt, id, "name");
-    if (n && sp_streq(n, name)) return 1;
-  }
-  int ch;
-  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
-    if (subtree_reads_local(nt, ch, name)) return 1;
-  return 0;
-}
+/* subtree_reads_local is defined in node_table.c. */
 
 /* Parameter i of m bound ahead of the call from `val` (its C text), for a
    method whose default reads an earlier parameter: into `_pd<uid>_<i>`, and
@@ -13464,11 +13281,7 @@ void arg_layout_untyped(Compiler *c, Scope *m, const int *argv, int pos_argc, in
   layout_untyped = 0;
 }
 
-void arg_layout_free(ArgLayout *L) {
-  if (L->from != L->from_inline) free(L->from);
-  if (L->arg != L->arg_inline) free(L->arg);
-  L->from = NULL; L->arg = NULL;
-}
+/* arg_layout_free is defined in analyze_util.c. */
 
 static int positional_layout_is_identity(Compiler *c, Scope *m) {
   scope_param_shape(c, m);
@@ -14821,30 +14634,7 @@ else {
   arg_layout_free(&L);
 }
 
-/* Number of distinct implementations of call `call`'s `name` across cid's
-   subtree (cid + all descendants). >1 means a self/obj call needs runtime
-   dispatch. A subclass's alias may name another method of the class that
-   defines `name`, so the methods are told apart, not only their classes. */
-int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
-  int impls[256], mis[256], n = 0;
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  /* cid and its descendants (comp_descendants, less the unreferenced ones
-     is_descendant leaves out), not every class with its parent chain: the
-     count does not depend on the order */
-  int nd = 0;
-  const int *ds = comp_descendants(c, cid, &nd);
-  for (int di = -1; di < nd; di++) {
-    int k = di < 0 ? cid : ds[di];
-    if (di >= 0 && c->classes[k].unreferenced) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int mi = cplan_method_target(c, call, k, name, 0, &ml);
-    if (mi < 0) continue;
-    int seen = 0;
-    for (int j = 0; j < n; j++) if (impls[j] == ml.def_class && mis[j] == mi) seen = 1;
-    if (!seen && n < 256) { impls[n] = ml.def_class; mis[n++] = mi; }
-  }
-  return n;
-}
+/* dispatch_impl_count is defined in call_plan.c. */
 
 /* Append `, <arg>` for dispatch arm `arm`'s parameter `a`, coercing the shared
    pre-evaluated temp `atmp[a]` (of C type `from`) to that arm's declared param
@@ -15691,6 +15481,12 @@ int self_is_vptr(Compiler *c, int cid, const char *selfptr) {
   return comp_ty_value_obj(c, ty_object(cid)) && g_cg.self.self && sp_streq(selfptr, g_cg.self.self) &&
          g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->");
 }
+/* The class whose struct a conversion's operand of class cid is held in, for a method that class def defines: def,
+   or cid where def is a reopened Numeric or another class whose methods take self boxed, which has none. */
+int conv_held_class(Compiler *c, int cid, int def) {
+  return cid >= 0 && def != cid && reopen_takes_boxed_self(c, def) ? cid : def;
+}
+
 /* Self of class cid, boxed for a method of class defcls that takes it so (Object's, Numeric's, Array's or Hash's
    reopening), into b; 0 where defcls's take no boxed self, or selfptr holds it boxed already. An Array or Hash
    subclass's instance is a typed pointer to its own struct, and a program class's instance one to its own, a value

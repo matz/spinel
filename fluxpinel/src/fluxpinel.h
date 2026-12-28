@@ -69,7 +69,8 @@ typedef struct {
   int matches;                /* whether the body can set $~: 0 not known yet, 1 no, 2 yes */
   unsigned gvar_gen;          /* fx_gvar_alias_gen when matches was computed */
   struct FxFfi *ffi;        /* FX_M_FFI: what ffi_func and its kin declared */
-  int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c) */
+  int entry;                  /* FX_M_ENTRY: the row of fx_kernel_entries (host.c). FX_M_EXTM: 1 + the class id of
+                                 the kernel for a builtin module that it opens again, else 0 */
   int argc;                   /* FX_M_EXTM: the arity of the row of the table */
   void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs roots it */
   sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
@@ -107,14 +108,29 @@ typedef struct {
   sp_sym name;
   sp_RbVal value;         /* marked by the globals hook */
   const char *autoload;   /* the file that defines it, until a read loads it */
-  int loading;            /* the file runs now: the constant is not defined yet */
-  int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require,
-                             and stays marked once its file defines it */
+  struct FxLoading *loading;   /* while the file of the autoload runs, else NULL */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
-  int priv;               /* private_constant */
-  int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
+  uint8_t internal;       /* preloaded runtime constant: loads without Ruby Kernel#require,
+                             and stays marked once its file defines it */
+  uint8_t priv;           /* private_constant */
+  uint8_t provided;       /* the feature was provided when the autoload was set: a module of the name is a new one */
 } FxConst;
+
+/* An autoload whose file runs. The loading fiber holds lock, and reads the
+   constant that the file defines here; for another thread the autoload is
+   still pending until the file has run. */
+typedef struct FxLoading {
+  struct FxLoading *next;
+  struct FxClass *of;         /* the class or module of the constant */
+  sp_mutex *lock;
+  unsigned long long fiber;   /* the loading one (fx_load_mine) */
+  const char *path;           /* the autoload's path, for the loading fiber */
+  char *real;                 /* the file that its require found, NULL until then */
+  uint8_t defined;
+  uint8_t again;              /* autoload was called again with the path: none for autoload? */
+  FxConst c;
+} FxLoading;
 
 /* One place in the ancestors of a class or a module. The entries of a
    class are a list: the class, the modules that it prepends, the class
@@ -192,6 +208,8 @@ typedef struct FxClass {
                                        sp_ext_record (host.c), with members and nmembers
                                        above. record stays 0: an object of it is no
                                        FxObject, and new is the kernel's */
+  int kernel_box;                   /* the id that boxes an instance of a class of the kernel under Array, Hash,
+                                       String, Range or Time; 0 until one is seen (fx_hook_bsub_cls) */
   int native;                       /* a native class of a package (native_struct) or its
                                        subclass: an instance is a C struct of the package,
                                        not a FxObject, and keeps its ivars in sp_bivar */
@@ -444,6 +462,8 @@ typedef struct {
   pm_node_t *root;
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
+  sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
+  unsigned long long fiber;  /* that fiber, while lock is set (fx_load_mine) */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
                                 while $LOADED_FEATURES names its real path (fx_source_held).
                                 3: a library CRuby has before the program, loaded while the list
@@ -772,6 +792,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   do {                                                                                 \
     if (fx_lock_depth()) { stmt; } else FX_LOCKED(stmt);                               \
   } while (0)
+/* object.c: the operator that the script gives a class of the kernel */
+static sp_RbVal fx_script_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);
 /* iter.c: Method values */
 static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_RbVal *out);
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);
@@ -1093,6 +1115,8 @@ static const char *fx_dir_path(const char *dir, const char *rel) {
   return p;
 }
 static void fx_autoload_ran(const char *path);
+static int fx_autoload_running_here(const FxLoading *p, const char *path);
+static int fx_autoload_same(const FxLoading *p, const char *path);
 static int fx_autoload_provided(const char *path);
 static int fx_autoload_provided_quiet(const char *path);
 /* The features of --enable and --disable (fx_options of main.c), as ruby

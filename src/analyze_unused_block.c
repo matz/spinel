@@ -346,18 +346,25 @@ int desugar_unused_literal_blocks(Compiler *c) {
     if (!nm && nt_str(nt, id, "name") && is_send_family(nt_str(nt, id, "name"))) sends = 1;
     if (!nm || (!sp_streq(nm, "new") && !ub_is_const(nt, nt_ref(nt, id, "receiver"), "Data") && !ub_builtin_ignores(nm) && ub_builtin_answers(nm))) continue;
     if (!read) {
-      u.par = an_parent_map(nt);
-      if (!u.par) break;
+      u.par = nt_parents_pin(nt);
       ub_read_program(&u);
+      nt_parents_unpin(nt);
+      u.par = NULL;
       read = 1;
     }
     if (u.any) break;
     if (!sp_streq(nm, nt_str(nt, id, "name")) && sp_strset_has(&u.defs, nt_str(nt, id, "name"))) continue;
-    if (!ub_own_data_define(&u, id, nm) && !ub_call_ignores(&u, nt_ref(nt, id, "receiver"), nm)) continue;
-    /* (`defined?(x.m { })` is "expression", as `defined?(x.m)` is not) */
-    int p = u.par[id];
-    while (p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode || nt_kind(nt, p) == NK_StatementsNode)) p = u.par[p];
-    if (p >= 0 && nt_kind(nt, p) == NK_DefinedNode) continue;
+    u.par = nt_parents_pin(nt);
+    int skip = !ub_own_data_define(&u, id, nm) && !ub_call_ignores(&u, nt_ref(nt, id, "receiver"), nm);
+    if (!skip) {
+      /* (`defined?(x.m { })` is "expression", as `defined?(x.m)` is not) */
+      int p = u.par[id];
+      while (p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode || nt_kind(nt, p) == NK_StatementsNode)) p = u.par[p];
+      if (p >= 0 && nt_kind(nt, p) == NK_DefinedNode) skip = 1;
+    }
+    nt_parents_unpin(nt);
+    u.par = NULL;
+    if (skip) continue;
     /* (the nodes under the block hold nothing, so no walk by id finds a write, a def or a call in them) */
     int bn = 0, *ids = nt_subtree_ids(nt, &blk, 1, &bn);
     nt_node_set_ref(nt, id, "block", -1);
@@ -365,12 +372,13 @@ int desugar_unused_literal_blocks(Compiler *c) {
     free(ids);
     changed = 1;
   }
-  if (sends && !read && (u.par = an_parent_map(nt))) {
+  if (sends && !read) {
+    u.par = nt_parents_pin(nt);
     ub_read_program(&u);
+    nt_parents_unpin(nt);
+    u.par = NULL;
     read = 1;
   }
-  free((void *)u.par);
-  u.par = NULL;
   ub_kept = u;
   ub_kept_read = read;
   return changed;

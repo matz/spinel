@@ -31,6 +31,16 @@ p refused { m(1, &Bad.new) }
 # a singleton to_proc, and the forms that were there before
 o = Object.new
 def o.to_proc = proc { |x| [:single, x] }
+# the to_proc of a class, of its superclass and of a module
+class Order
+  def self.to_proc = proc { |x| -x }
+end
+class Reversed < Order; end
+module Tripler
+  def self.to_proc = proc { |x| x * 3 }
+end
+p [2, 1, 3].sort_by(&Order), [2, 1, 3].sort_by(&Reversed), [1, 2].map(&Tripler)
+p refused { m(1, &Doubler) }
 p m(7, &o), m(3, &nil), m(3, &:to_s), m(3, &method(:p).unbind.bind(self)).class
 
 # a to_proc that the program gives a builtin class

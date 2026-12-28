@@ -4138,11 +4138,61 @@ static int cplan_super_class_kernel(Compiler *c, const Scope *s, const MethodLoo
   }
   return 1;
 }
+/* Does a call of the program name uname with an explicit receiver, not self or Kernel, and a block (or does a
+   public_send with a block, whose name the run may give)? Read once over the calls for a name, and again when nodes
+   are added. */
+static int called_outside_with_block(Compiler *c, const char *uname) {
+  static const NodeTable *at; static int count, answer; static char of[64];
+  const NodeTable *nt = c->nt;
+  if (at == nt && count == nt->count && sp_streq(of, uname)) return answer;
+  at = nt; count = nt->count; answer = 0;
+  snprintf(of, sizeof of, "%s", uname);
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode || nt_ref(nt, id, "block") < 0) continue;
+    const char *nm = nt_str(nt, id, "name"), *rn = nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+    if ((rn && sp_streq(rn, "Kernel")) || !nm || !(sp_streq(nm, uname) || sp_streq(nm, "public_send"))) continue;
+    answer = 1;
+    break;
+  }
+  return answer;
+}
+/* May a call with an explicit receiver, which CRuby answers with a private method's NoMethodError, reach the stand-in st
+   behind a later include's copies of uname? The entry over them has raised it, but a method that yields is spliced at
+   the call, which passes the entry by. Where the class has a def of its own under the name, only that def's super
+   reaches the stand-in. */
+static int behind_reached_from_outside(Compiler *c, const Scope *st, const char *uname) {
+  mtab_enter(c);   /* (the plan's own read: the def the class's table holds over the stand-in) */
+  int own = comp_method_in_class(c, st->class_id, uname);
+  mtab_leave(c);
+  const Scope *m = own >= 0 ? &c->scopes[own] : NULL;
+  if (m && m->def_node >= 0 && m->entry == ENTRY_NONE && !m->super_behind && !m->mixin_guarded && !m->origin_module_ci &&
+      !m->is_include_copy && !m->is_prepend_copy)
+    return 0;
+  return called_outside_with_block(c, uname);
+}
+/* Does Kernel's function uname take what the super of a stand-in behind a later include (Scope.super_behind) passes,
+   the parameters of the module's method? The program may never make that call, so where the function has no call of
+   the count or of a keyword, which the call layer refuses, or needs a block written at the call, the super stays the
+   raise. */
+static int behind_kernel_fn_takes(Compiler *c, int id, const Scope *s, const char *uname) {
+  static const char *const some[] = { "load", "select", "spawn", "system", "trap", NULL };
+  static const char *const keyed[] = { "Integer", "Float", "Rational", "Complex", "warn", NULL };
+  if (is_proc_constructor(uname) || sp_streq(uname, "at_exit")) return 0;
+  int pn = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1, nk = 0;
+  if (pn >= 0) (void)nt_arr(c->nt, pn, "keywords", &nk);
+  if (nk > 0 && !str_in(uname, keyed)) return 0;
+  int argc = cplan_super_static_argc(c, id, s, NULL);
+  char exp[32];
+  return argc < 0 || !(kernel_fn_few_refuses(uname, argc, exp, sizeof exp) || (argc == 0 && str_in(uname, some)));
+}
 static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Scope *st, const char *uname, const char *bowner) {
-  /* (the stand-in a version entry's else arm calls for the call made before a later include or prepend is that
-     call's method: a Kernel function is private, and the visibility-blind call a lowered super is would answer an
-     explicit receiver where CRuby raises) */
-  if (builtin_owner_kind(bowner) == BOWN_KERNEL && !st->super_behind && kernel_fn_super_path(uname)) return BSP_KERNEL;
+  /* (the stand-in a version entry's else arm calls for the call made before a later include or prepend too: a
+     call with an explicit receiver, which no private function answers, has raised by the entry's visibility at that
+     point, guard_visibility_at) */
+  if (builtin_owner_kind(bowner) == BOWN_KERNEL && kernel_fn_super_path(uname) &&
+      (!st->super_behind || (behind_kernel_fn_takes(c, id, s, uname) && !behind_reached_from_outside(c, st, uname))))
+    return BSP_KERNEL;
   int self = 0;
   const char *root = comp_super_builtin_root(c, st->class_id, &self);
   int slot = root ? builtin_core_class_slot(root) : -1;

@@ -32922,9 +32922,14 @@ static int lr_feat_value_literal(const NodeTable *nt, int d) {
   if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_SelfNode || k == NK_IntegerNode ||
       k == NK_FloatNode || k == NK_RationalNode || k == NK_ImaginaryNode || k == NK_SymbolNode || k == NK_StringNode ||
       k == NK_SourceLineNode || k == NK_SourceFileNode || k == NK_SourceEncodingNode || k == NK_RegularExpressionNode ||
-      k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
-      k == NK_DefinedNode)
+      k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode)
     return 1;
+  /* (`defined?(x)` of a variable: of a call, `defined?(log.size)`, it runs the receiver) */
+  if (k == NK_DefinedNode) {
+    int e = nt_ref(nt, d, "value");
+    NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
+    return ek == NK_LocalVariableReadNode || ek == NK_InstanceVariableReadNode || ek == NK_GlobalVariableReadNode;
+  }
   /* (`("a".."b")`; `"a" "b"`, whose parts are all plain Strings) */
   if (k == NK_ParenthesesNode) {
     int b = nt_ref(nt, d, "body"), bn = 1;
@@ -32938,7 +32943,16 @@ static int lr_feat_value_literal(const NodeTable *nt, int d) {
     for (int i = 0; i < pn; i++) if (nt_kind(nt, pv[i]) != NK_StringNode) return 0;
     return 1;
   }
-  if (k == NK_RangeNode) return lr_feat_value_literal(nt, nt_ref(nt, d, "left")) && lr_feat_value_literal(nt, nt_ref(nt, d, "right"));
+  /* (a Range of two Integers or two Strings, either end may be left out: `1.."b"` raises ArgumentError) */
+  if (k == NK_RangeNode) {
+    int l = nt_ref(nt, d, "left"), r = nt_ref(nt, d, "right");
+    NodeKind lk = l >= 0 ? nt_kind(nt, l) : NK_NONE, rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+    if (lk == NK_NilNode) lk = NK_NONE;
+    if (rk == NK_NilNode) rk = NK_NONE;
+    NodeKind one = lk != NK_NONE ? lk : rk;
+    if (one != NK_NONE && one != NK_IntegerNode && one != NK_StringNode) return 0;
+    return (lk == NK_NONE || lk == one) && (rk == NK_NONE || rk == one);
+  }
   if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) {
     int en = 0;
     const int *ev = nt_arr(nt, d, "elements", &en);

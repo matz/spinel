@@ -2070,7 +2070,12 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
         buf_puts(b, "; }))");
       }
     }
-    buf_printf(b, "%s)) { _t%d = ", tg, tr);
+    buf_printf(b, "%s)", tg);
+    /* (and only those of a Range subclass with its own) */
+    for (int k = 0; tn && k < c->nclasses; k++)
+      if (comp_ary_is_range(c, k) && !comp_arysub_name_is_array(c, id, k, name))
+        buf_printf(b, " && sp_bsub_cls_of(_t%d) != %d", tv, k);
+    buf_printf(b, ") { _t%d = ", tr);
     plan_put_result(c, id, ret, cex, b);
     buf_puts(b, "; }\nelse ");
   }
@@ -2367,7 +2372,9 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
                        ti, ti, ta, ta, th, ti, blk_tmp0, ta, ta, ti, th, ti, tv);
         }
       }
-      buf_printf(b, "if (sp_rbval_is_string(_t%d)) { _t%d = ", tv, tr);
+      buf_printf(b, "if (sp_rbval_is_string(_t%d)", tv);
+      emit_arysub_own_name_exclusions(c, id, name, b, tv);
+      buf_printf(b, ") { _t%d = ", tr);
       plan_put_result(c, id, ret, lcall.p, b);
       free(lcall.p);
       buf_puts(b, "; }\nelse ");
@@ -3438,27 +3445,33 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   }
   /* Range#cover? on a runtime Range receiver (#3234) */
   if (is_cover) {
+    /* (not for a Range subclass's instance with its own: the switch below) */
+    Buf ob = {0};
+    for (int k = 0; program_has_arysub(c) && k < c->nclasses; k++)
+      if (comp_ary_is_range(c, k) && !comp_arysub_name_is_array(c, T->id, k, name))
+        buf_printf(&ob, " && sp_bsub_cls_of(_t%d) != %d", tv, k);
+    const char *own = ob.p ? ob.p : "";
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_COVER, -1, TY_UNKNOWN, PC_SAME);
     const char *fn = atmp_ty[0] == TY_POLY ? "cover_poly" : atmp_ty[0] == TY_FLOAT ? "cover_f" : "include";
     /* a Range argument: whether both its ends lie inside, as the typed
        cover?(range) answers -- the Integer test took the sp_Range as a value */
     if (atmp_ty[0] == TY_RANGE)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE)"
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
                     " { _t%d = %ssp_range_cover_rng(*(sp_Range *)_t%d.v.p, _t%d)%s; }\nelse ",
-                 tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0],
+                 tv, own, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0],
                  ret == TY_POLY ? ")" : "");
     /* ...and a boxed one, which sp_range_cover_poly (include?'s too) does
        not read as a Range */
     else if (atmp_ty[0] == TY_POLY) {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE)"
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
                     " { _t%d = %ssp_range_cover_val((sp_Range *)_t%d.v.p, _t%d)%s; }\nelse ",
-                 tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0],
+                 tv, own, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0],
                  ret == TY_POLY ? ")" : "");
       /* a boxed String Range: a String by comparison, a String Range by its
          ends (sp_srange_cover_poly); it answered false */
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_STR_RANGE && _t%d.v.p)"
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_STR_RANGE && _t%d.v.p)"
                     " { _t%d = %ssp_srange_cover_poly(_t%d, _t%d)%s; }\nelse ",
-                 tv, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0], ret == TY_POLY ? ")" : "");
+                 tv, own, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0], ret == TY_POLY ? ")" : "");
     }
     /* an argument of another class (a String, an Array, nil) compares
        boxed, as a boxed one does: it went into sp_range_include's sp_int
@@ -3466,39 +3479,39 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
     else if (!ty_is_int_or_float(atmp_ty[0])) {
       char tn7[24]; snprintf(tn7, sizeof tn7, "_t%d", atmp[0]);
       Buf ab7; memset(&ab7, 0, sizeof ab7); emit_poly_temp_boxed(c, T, 0, tn7, &ab7);
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE)"
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
                     " { _t%d = %ssp_range_cover_val((sp_Range *)_t%d.v.p, %s)%s; }\nelse ",
-                 tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, ab7.p ? ab7.p : "sp_box_nil()",
+                 tv, own, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, ab7.p ? ab7.p : "sp_box_nil()",
                  ret == TY_POLY ? ")" : "");
       /* a Float Range covers a Range by its ends, and no other value of
          these classes (sp_frange_cover_val) */
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
                     " { _t%d = %ssp_frange_cover_val(*(sp_FloatRange *)_t%d.v.p, %s)%s; }\nelse ",
-                 tv, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, ab7.p ? ab7.p : "sp_box_nil()",
+                 tv, own, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, ab7.p ? ab7.p : "sp_box_nil()",
                  ret == TY_POLY ? ")" : "");
       /* a String Range covers by string comparison, as its === does, and a
          String Range by its ends (sp_srange_cover_poly) */
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_STR_RANGE)"
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_STR_RANGE)"
                     " { _t%d = %ssp_srange_cover_poly(_t%d, %s)%s; }\nelse ",
-                 tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, ab7.p ? ab7.p : "sp_box_nil()",
+                 tv, own, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, ab7.p ? ab7.p : "sp_box_nil()",
                  ret == TY_POLY ? ")" : "");
       free(ab7.p);
     }
     else
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE)"
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_RANGE)"
                   " { _t%d = %ssp_range_%s((sp_Range *)_t%d.v.p, _t%d)%s; }\nelse ",
-               tv, tv, tr,
+               tv, own, tv, tr,
                ret == TY_POLY ? "sp_box_bool(" : "", fn, tv, atmp[0],
                ret == TY_POLY ? ")" : "");
     /* a Float range covers by value (it fell through to false) */
     if (atmp_ty[0] == TY_RANGE)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
                     " { _t%d = %ssp_frange_cover_rng(*(sp_FloatRange *)_t%d.v.p, _t%d)%s; }\nelse ",
-                 tv, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0],
+                 tv, own, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "", tv, atmp[0],
                  ret == TY_POLY ? ")" : "");
     if (atmp_ty[0] == TY_POLY || atmp_ty[0] == TY_FLOAT || atmp_ty[0] == TY_INT) {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
-                    " { _t%d = %s", tv, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "");
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ%s && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && _t%d.v.p)"
+                    " { _t%d = %s", tv, own, tv, tv, tr, ret == TY_POLY ? "sp_box_bool(" : "");
       /* a boxed Range argument is covered by its ends, not as a scalar */
       if (atmp_ty[0] == TY_POLY)
         buf_printf(b, "sp_frange_cover_val(*(sp_FloatRange *)_t%d.v.p, _t%d)", tv, atmp[0]);
@@ -3507,6 +3520,7 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
       else buf_printf(b, "sp_frange_cover(*(sp_FloatRange *)_t%d.v.p, (sp_float)_t%d)", tv, atmp[0]);
       buf_printf(b, "%s; }\nelse ", ret == TY_POLY ? ")" : "");
     }
+    free(ob.p);
   }
   /* Klass.try_convert(x) on a class-tagged receiver, checked ahead of
      the cls_id switch: no user class defines the name, so no arm below
@@ -3705,7 +3719,9 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   /* Hash#store on a boxed hash receiver (#4195) */
   if (is_pstore && ret == TY_POLY) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STORE, -1, TY_UNKNOWN, PC_SAME);
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)) { ", tv, tv);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)", tv, tv);
+    emit_arysub_own_name_exclusions(c, T->id, name, b, tv);
+    buf_puts(b, ") { ");
     /* (keywords were split off for the user's arms: the Hash stores them as one) */
     Buf key = {0}, value = {0};
     poly_case_arg_boxed(c, T, kw, 0, &key, b);

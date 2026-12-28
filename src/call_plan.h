@@ -2589,6 +2589,13 @@ int cplan_matchdata_reopen_boxed_rt(Compiler *c, int id, const char *name, int r
    with one visibility across them keeps the typed call (its refusal names
    the object's class at run time: emit_vis_refusal_x) */
 int cplan_subclass_vis_differs(Compiler *c, int id);
+/* a call on an object typed by a class whose builtin superclass (an Array
+   or a Hash subclass's, or Object) answers the name, while a descendant
+   overrides it: dispatched boxed (PB_SUBDISPATCH), where the typed call ran
+   the builtin's for every object */
+int cplan_sub_over_builtin(Compiler *c, int id);
+/* the same, for a receiver of type rt (the inference's) */
+int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt);
 /* The same, any subclass counted, instantiated or not: asked before
    instantiation is known (pf_wanted's proc-form clone). */
 int cplan_subclass_vis_may_differ(Compiler *c, int id);
@@ -3902,6 +3909,8 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name);
    has run. decl: the word stands as a declaration of a class's body (a bare statement), which tests no name the table does not find
    that some code makes: the record cannot place its provider, a mixin or an attribute under a condition or in a block */
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out);
+/* Has Object surely no method mn anywhere in the program, so that a visibility word of main (`private :nosuch`) raises NameError? */
+int cplan_main_word_name_absent(Compiler *c, const char *mn);
 /* Is call id (receiverless or on self, no block) of a Module method that no route took (no class method of the
    program's, no word the record reads) in a class method, where self is a class? The raise codegen makes of an
    unrouted self call names an instance of the class, which a class method's self is not: the call is refused, not

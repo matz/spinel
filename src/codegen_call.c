@@ -1666,6 +1666,8 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
      call routed here has them celled. */
   if (recv < 0 || repr_of(c, recv).kind != RK_BOXED) return 0;
   const char *name = nt_str(nt, id, "name");
+  /* (the default arm's own emission of Object's tap or then) */
+  if (iter_hands_recv(name) && view_builtin_arm_call(id)) return 0;
   /* (and the Array iterators the dispatch's default arm re-enters:
      poly_ary_blk_default_name; that arm's own emission is the builtin's) */
   /* the self of a program class's method is an object of the program's, which has no builtin
@@ -10773,6 +10775,7 @@ static int arm_raises_nomethod_for(const char *text, const char *name) {
 /* The builtin default's re-entered emission of call id with its receiver
    bound to _t<tv> (emit_poly_builtin_default_at): the arm's text into nb,
    what it hoists into *arm_pre. 0 when the probe declined. */
+static int poly_default_is_root(Compiler *c, int id, const char *name);
 static int poly_default_obj_spreads(Compiler *c, int id, const char *name);
 /* Does the typed emitter behind the boxed face spread this call's operands
    itself, in a row for the spread call alone (PF_SPREAD_ONLY: merge)? The
@@ -10882,7 +10885,8 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
      emitters take the call without one (the plan records the same form); the
      program's root method takes it */
   int dblk = nt_ref(nt, id, "block");
-  int drop_blk = root_mi >= 0 ? 0 : omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name));
+  int drop_blk = root_mi >= 0 ? 0 : omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name) &&
+                                                    !poly_default_is_root(c, id, name));
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
   /* Array#at, kept by name where a program class owns it */
   int as_at = at_index_view(c, id, name, argc, argv);
@@ -10895,6 +10899,11 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   view_pop(c, va);
   view_unwind(mark);
   return ok;
+}
+/* Is the builtin default of call id's dispatch the program's method on Object, which no builtin class answers ahead
+   of (cplan_root_default leaves it to that default)? */
+static int poly_default_is_root(Compiler *c, int id, const char *name) {
+  return cplan_object_default(c, id, name) >= 0 && !builtin_object_method_known(name) && !cplan_builtin_row_ahead(c, id, name);
 }
 /* Does the re-entered emission of call id land on a method the program
    adds to Object itself, of a name no builtin has? That method's binder
@@ -10927,11 +10936,14 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      class of the program's defines the name (exc_user_method_name). */
   int omit_block = 0;
   { int fb0 = nt_ref(nt, id, "block");
-    omit_block = fb0 >= 0 && (is_exception_message(name) ||
+    /* (Object's method of the program's, with no builtin ahead of it, takes the block whatever a builtin class of the
+       name, which this receiver is not, would do with one: `add` beside Set's) */
+    int root = fb0 >= 0 && poly_default_is_root(c, id, name);
+    omit_block = fb0 >= 0 && ((nt_kind(nt, fb0) == NK_BlockArgumentNode &&
+                 resolve_forwarded_block(c, fb0) < 0 && !forwarded_real_proc(fb0, -1)) || (!root &&
+                (is_exception_message(name) ||
                 sp_streq(name, "line") || sp_streq(name, "column") ||
                 (exc_um_reentered(id) && exc_gated_acc_fn(name)) ||
-                (nt_kind(nt, fb0) == NK_BlockArgumentNode &&
-                 resolve_forwarded_block(c, fb0) < 0 && !forwarded_real_proc(fb0, -1)) ||
                 /* (a reader that leaves any block unused, `x.first(&b)` with a block given or
                    `x.take(2) { }`: its arm is the blockless call, as bi_default_probe emits it) */
                 builtin_ignores_block_at(c, id, name) ||
@@ -10942,7 +10954,7 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                 (argc > 0 && (sp_streq(name, "count") || sp_streq(name, "index") ||
                               sp_streq(name, "find_index") || sp_streq(name, "rindex") ||
                               /* (and the predicates' pattern: `x.none?(Array) { }`) */
-                              is_quantifier(name)))); }
+                              is_quantifier(name)))))); }
   /* a block call without arguments takes the builtin's arm only for the
      in-place mutators, which answer the receiver (or nil), and the Array
      iterators the analysis types boxed beside a class's method of the name
@@ -16773,6 +16785,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
                                    (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH) ||
                                    cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
+                 !cplan_sub_over_builtin(c, id) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
                   (wname && sp_streq(wname, "step") && (repr_as_ty(c, wrecv) == TY_FLOAT_RANGE ||
@@ -17450,6 +17463,27 @@ static int vis_word_eval_class(Compiler *c, int id) {
   int rv = call >= 0 && class_eval_block(nt, call) == p ? nt_ref(nt, call, "receiver") : -1;
   return rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) ? const_node_class_index(c, rv) : -1;
 }
+/* ...for a word main runs, `private :nosuch` or `private def self.m`, which acts on Object: the first literal name
+   Object has no method of raises */
+static int emit_main_word_absent(Compiler *c, int id, int skip, const char *cw, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "receiver") >= 0 || !cplan_runs_on_main(c, id) || word_in_sclass_body(c, id)) return 0;
+  int n = 0;
+  const int *av = nt_call_args(nt, id, &n);
+  av += skip, n -= skip;
+  if (n == 1 && nt_kind(nt, av[0]) == NK_ArrayNode) av = nt_arr(nt, av[0], "elements", &n);
+  for (int i = 0; i < n; i++) {
+    int def = nt_kind(nt, av[i]) == NK_DefNode;
+    const char *mn = def ? nt_str(nt, av[i], "name") : vis_arg_name(nt, av[i]);
+    if (!mn || (def && nt_ref(nt, av[i], "receiver") < 0)) return 0;
+    if (!cplan_main_word_name_absent(c, mn)) continue;
+    if (*cw) buf_printf(b, "(%s, ", cw);
+    emit_word_missing(c, mn, 0, 0, -1, b);
+    if (*cw) buf_puts(b, ")");
+    return 1;
+  }
+  return 0;
+}
 static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl, int on, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *cs = *cw ? ", " : "", *ct = *cw ? "; " : "";
@@ -17465,6 +17499,7 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
   else sw = -1;
   if (!cm && on < 0) on = vis_word_eval_class(c, id);
   int vcid = sw >= 0 ? sw : cm ? vis_decl_class(c, id) : on >= 0 ? on : g_cg.self.class_body_id >= 0 ? g_cg.self.class_body_id : (comp_scope_of(c, id) ? comp_scope_of(c, id)->class_id : -1);
+  if (vcid < 0 && !cm) return emit_main_word_absent(c, id, skip, cw, b);
   int vargs = vcid >= 0 ? nt_ref(nt, id, "arguments") : -1, van = 0;
   const int *vav = vargs >= 0 ? nt_arr(nt, vargs, "arguments", &van) : NULL;
   if (vav) vav += skip, van -= skip;
@@ -17534,7 +17569,7 @@ static int emit_vis_word_absent_x(Compiler *c, int id, const char *cw, int decl,
 /* ...the NameError a visibility word raises for a name no method of the class has where it runs (the class side's is its
    singleton class's: `#<Class:K>`, a module's too) */
 static void emit_word_missing(Compiler *c, const char *mn, int cm, int mod, int vcid, Buf *b) {
-  const char *cn = class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
+  const char *cn = vcid < 0 ? "Object" : class_ruby_name(c, vcid) ? class_ruby_name(c, vcid) : c->classes[vcid].name;
   buf_puts(b, "sp_raise_cls(\"NameError\", \"undefined method '");
   emit_c_escaped(b, mn);
   buf_puts(b, cm ? "' for class '#<Class:" : mod ? "' for module '" : "' for class '");
@@ -24989,7 +25024,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     }
   }
   if (!name) return 0;
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+  /* (a self emitted boxed, emit_call_reboxed, is any boxed receiver) */
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && g_subdispatch_id != id &&
       emit_unresolved_self(c, id, recv, name, argc, argv, rt, b)) return 1;
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && emit_main_singleton_on_value(c, id, recv, name, argc, rt, b)) return 1;
   /* a public top-level def is Object's method, which CRuby runs on this receiver */
@@ -28992,7 +29028,8 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   int nrv = nt_ref(c->nt, id, "receiver");
   if (nrv >= 0 && g_argov.n < MAX_ARG_OVERRIDE && g_subdispatch_id != id &&
       !(id != g_cg.loop.brk_skip_id && call_breaks(c, id)) &&
-      (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id))) {
+      (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id) ||
+       cplan_sub_over_builtin(c, id))) {
     emit_call_reboxed(c, id, nrv, b);
     return;
   }

@@ -28144,10 +28144,23 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
    it compiles without this test. The receiver and the arguments run once,
    ahead of the test. */
 static int g_core_aref_skip = -1;
+/* Does call id's class value, when it is Array or Hash (core: CORE_ARRAY
+   or CORE_HASH), answer [] by a class method that the program defines on
+   the class itself where the call runs (cplan_presence with CT_OWN)? A
+   module that the class extends answers after the builtin []. Then the call's own
+   dispatch runs that method, and the builtin [] is not tested for. Where
+   the record cannot tell, the builtin [] keeps its arm, as before. */
+static int core_class_own_aref(Compiler *c, int id, int core) {
+  int k = comp_core_class(c, core);
+  if (k < 0) return 0;
+  CplanPresence pr;
+  return cplan_presence(c, id, k, CT_CMETHOD | CT_OWN, "[]", &pr) == PR_PRESENT;
+}
 static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || g_core_aref_skip == id || !g_pre || !nt_name_is(nt, id, SYM_AREF) ||
+      (core_class_own_aref(c, id, CORE_ARRAY) && core_class_own_aref(c, id, CORE_HASH)) ||
       nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || repr_as_ty(c, recv) != TY_POLY ||
       repr_of(c, id).kind != RK_BOXED)
     return 0;
@@ -28187,9 +28200,15 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   int ka = comp_core_class(c, CORE_ARRAY), kh = comp_core_class(c, CORE_HASH);
   if (ka < 0) ka = builtin_class_id("Array");
   if (kh < 0) kh = builtin_class_id("Hash");
-  buf_printf(b, "({ %s(%s.tag == SP_TAG_CLASS && (%s == %d || %s == %d)) ? "
+  /* (a class whose own `self.[]` the program defines takes the call's own
+     dispatch, which runs that def: only the other class's builtin []) */
+  int test_a = !core_class_own_aref(c, id, CORE_ARRAY), test_h = !core_class_own_aref(c, id, CORE_HASH);
+  char cond[160];
+  if (test_a && test_h) snprintf(cond, sizeof cond, "(%s == %d || %s == %d)", key, ka, key, kh);
+  else snprintf(cond, sizeof cond, "%s == %d", key, test_a ? ka : kh);
+  buf_printf(b, "({ %s(%s.tag == SP_TAG_CLASS && %s) ? "
                 "sp_builtin_class_aref(%s == %d ? 'A' : 'H', %d, %s) : ({ %s%s; }); })",
-             hp.p ? hp.p : "", tvn, key, ka, key, kh, key, ka, argc, ab.p, ip.p ? ip.p : "",
+             hp.p ? hp.p : "", tvn, cond, key, ka, argc, ab.p, ip.p ? ip.p : "",
              eb.p ? eb.p : "sp_box_nil()");
   free(ab.p); free(eb.p); free(hp.p); free(ip.p);
   return 1;

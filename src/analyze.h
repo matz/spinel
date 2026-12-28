@@ -1402,6 +1402,10 @@ int elab_version_by_class(Compiler *c, const ElabVersion *ev);
 /* Does class cls undefine method name or give it a visibility in words of its own, each of which surely runs ahead of
    every call on an object of cls? */
 int elab_closed_early(Compiler *c, int cls, const char *name);
+/* Does an undef or visibility word of `name` in class k's own history (each one, word or undef) stand where an object
+   of cls, or of a class below it, or the class object of one, may already exist? 1 too where the record places one
+   nowhere. */
+int elab_closing_words_late(Compiler *c, int k, const char *name, int cls);
 /* Is stmt a statement of the body that made class cls, with none ahead of it there that runs a call? */
 int class_body_starts_to(Compiler *c, int cls, int stmt);
 /* A direct definition in the class's original body, before the header

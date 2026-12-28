@@ -1604,6 +1604,9 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
                               const char *objp, const char *src, TyKind at, int at_h, int vnode,
                               int box_tv, int src_tv, int native_answer, int fresh, int back_tv,
                               int attr_only, int empty_lit, Buf *b);
+/* The default arm of such a switch: the NoMethodError of writer nm on the box recv, whose args hold src, a value of
+   type at (at_h: a String's handle). */
+void emit_boxed_writer_miss(Compiler *c, const char *nm, const char *recv, TyKind at, int at_h, const char *src, Buf *b);
 /* is String value v held as its handle for those arms
    (a field of theirs holds it), -1 when not, else the field's sharing. */
 int  boxed_writer_holds_handle(Compiler *c, const char *base, int v);

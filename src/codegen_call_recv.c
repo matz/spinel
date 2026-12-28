@@ -18054,7 +18054,10 @@ static int emit_poly_boxed_writer(Compiler *c, int id, const NodeTable *nt,
     view_unbind(vb);
     emit_indent(b, g_indent); buf_puts(b, "break; }");
   }
-  else buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
+  else {
+    char bx[32]; snprintf(bx, sizeof bx, "_t%d", tv);
+    emit_boxed_writer_miss(c, name, bx, at_eff, at_eff_h, src, b);
+  }
 
   Repr svr = repr_of(c, id);
   TyKind svt = svr.as_ty;

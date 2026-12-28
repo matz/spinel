@@ -6081,6 +6081,7 @@ static int ct_calls(Compiler *c, int id, const char *name) {
   for (int i = 0; i < n; i++) if (nm[i] && sp_streq(nm[i], name)) return 1;
   return 0;
 }
+int cplan_node_calls(Compiler *c, int id, const char *name) { return ct_calls(c, id, name); }
 /* The method scope of version d of `name` for a call on class rcls (class
    side when sg; main when rcls < 0), as the record answered it: a def's
    or a define_method's scope (rcls's copy of it, when a mixin copied it); for a module_function

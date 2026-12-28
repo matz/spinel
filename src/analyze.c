@@ -2468,6 +2468,7 @@ void compute_reachable(Compiler *c, int typed) {
     compute_reachable_once(c, typed);
     c->reach_passes = reach_passes;   /* (one pass of the pipeline's) */
   }
+  cr_implied_end();
 }
 typedef struct {
   Compiler *c;
@@ -3215,6 +3216,7 @@ static void cr_propagate_aliases_and_prep(CrReachCtx *R) {
 }
 
 static void compute_reachable_once(Compiler *c, int typed) {
+  cr_implied_begin();
   cr_hook_memo_reset();   /* the entries and the typed filter the lists read change only between calls */
   mtab_enter(c);   /* (a scan of every call's name) */
 

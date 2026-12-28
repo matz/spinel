@@ -56,3 +56,23 @@ Plain = Data.define(:x, :y)
 p Plain.new(*a)
 err { Plain.new(*[1]) }
 err { Plain.new(*[1, 2, 3]) }
+
+# a class named by a path, and a private `new`, refused whatever the count
+module Outer
+  Point = Data.define(:x) do
+    def initialize(x: 0) = super
+  end
+end
+p Outer::Point.new(*[3]), ::Outer::Point.new(*[4])
+
+Hidden = Data.define(:x, :y) do
+  private_class_method :new
+  def self.make(*a) = new(*a)
+  def initialize(x: 0, y: 1) = super
+end
+[[1], [1, 2, 3]].each do |a|
+  Hidden.new(*a)
+rescue NoMethodError => e
+  puts e.message
+end
+p Hidden.make(5), Hidden.make(5, 6)

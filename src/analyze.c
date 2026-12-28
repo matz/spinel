@@ -6603,9 +6603,14 @@ static int data_member_keywords(NodeTable *nt, const ClassInfo *dcls, const int 
   free(els);
   return kwh;
 }
-/* May the receiver of a `new` be written once more in each arm of data_new_by_count: a name, self or self's class? */
+/* May the receiver of a `new` be written once more in each arm of data_new_by_count: a name (`A::D`, not `make::D`),
+   self or self's class? */
 static int data_new_recv_repeats(const NodeTable *nt, int recv) {
-  if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv))) return 1;
+  if (recv < 0) return 1;
+  if (nt_is_const_ref_kind(nt_kind(nt, recv))) {
+    while (recv >= 0 && nt_kind(nt, recv) == NK_ConstantPathNode) recv = nt_ref(nt, recv, "parent");
+    return recv < 0 || nt_kind(nt, recv) == NK_ConstantReadNode;
+  }
   if (nt_kind(nt, recv) == NK_CallNode) {
     int r = nt_ref(nt, recv, "receiver");
     return sp_streq(nt_str(nt, recv, "name"), "class") && r >= 0 && nt_kind(nt, r) == NK_SelfNode;
@@ -6694,6 +6699,8 @@ void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent
     /* Only the builtin Data constructor converts positional arguments to
        member keywords. A program's new or [] receives the original call. */
     if (cplan_user_new(c, id, ci) >= 0 || cplan_hook_target(c, id, ci, "initialize", NULL) < 0) continue;
+    /* (a private `new` raises NoMethodError whatever the count) */
+    if (splat && !cplan_cmethod_visible(c, id, ci, "new")) continue;
     take[ntake].id = id;
     take[ntake].splat = splat;
     take[ntake++].dc = dc;

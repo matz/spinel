@@ -28,3 +28,9 @@ wrong number of arguments (given 3, expected 0..2)
 #<data Plain x=3, y=9>
 missing keyword: :y
 wrong number of arguments (given 3, expected 0..2)
+#<data Outer::Point x=3>
+#<data Outer::Point x=4>
+private method 'new' called for class Hidden
+private method 'new' called for class Hidden
+#<data Hidden x=5, y=1>
+#<data Hidden x=5, y=6>

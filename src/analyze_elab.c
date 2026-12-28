@@ -3468,6 +3468,24 @@ static int lr_header_later_in_file(Compiler *c, int w, int at) {
   }
   return 0;
 }
+static int lr_nested_out_of_reach(Compiler *c, int j, int in);
+static int lr_builtin_consts(Compiler *c, int cls);
+/* Can the bare read at node at not meet class k, nested in a namespace apart from the read's own
+   (lr_nested_out_of_reach)? Asked where each lexical scope of the read is a module, or a class naming no superclass,
+   whose ancestors would bring constants of their own. */
+static int lr_read_misses_nested(Compiler *c, int k, int at) {
+  const LoadRecord *r = c->lrec;
+  int e = at >= 0 && at < r->n ? r->at[at] : -1, in = LR_MAIN;
+  if (e < 0 || k < 0 || k >= c->nclasses) return 0;
+  for (int g = r->st[e].frame; g >= 0; g = r->st[g].frame) {
+    int h = r->st[g].node;
+    if (!nt_is_class_or_mod_kind(nt_kind(c->nt, h))) return 0;
+    int ci = elab_header_class(c, h, NULL, NULL);
+    if (ci < 0 || lr_builtin_consts(c, ci) || (!comp_class_is_module(c, &c->classes[ci]) && lr_super(c, ci) != LR_MAIN)) return 0;
+    if (in == LR_MAIN) in = ci;
+  }
+  return lr_nested_out_of_reach(c, k, in);
+}
 static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int pc) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
@@ -3492,6 +3510,8 @@ static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int
       if (top < 0) top = lr_read_at_top(c, at);
       if (top && !lr_top_read_meets(c, c->classes[wk].enclosing_class)) continue;
     }
+    /* (nor a header of a class in another namespace: `module N; class Base`, read in M) */
+    if (pc == LR_MAIN && lr_read_misses_nested(c, wk, at)) continue;
     int we = w < r->n ? r->at[w] : -1;
     /* (a header later in the file that the walk has not reached yet, which runs after the read: lr_header_later_in_file) */
     if (we < 0 && pa.region >= 0 && lr_header_later_in_file(c, w, at)) continue;
@@ -34331,8 +34351,28 @@ static int lr_name_written(Compiler *c, const char *nm) {
 /* Is class j, nested in a namespace (`Views::Base`), out of reach of a bare read of its name whose lexical owner is
    in: in's path does not lie in j's namespace, and no include, prepend or extend of the program names the
    namespace's outermost module (which could bring its constants into an ancestor of the read's scope)? */
-static int lr_nested_out_of_reach(Compiler *c, int j, int in) {
-  const char *jp = class_ruby_name(c, j);
+static int lr_path_out_of_reach(Compiler *c, const char *jp, int in);
+static int lr_nested_out_of_reach(Compiler *c, int j, int in) { return lr_path_out_of_reach(c, class_ruby_name(c, j), in); }
+/* ...and may a header of the name nm that the record maps to no class yet (in a file the walk has not reached) make
+   one within that reach? */
+static int lr_unmapped_header_reached(Compiler *c, const char *nm, int in) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int i = lr_srcw_next(r, nt, nm, -1, 0); i >= 0; i = lr_srcw_next(r, nt, nm, i, 0)) {
+    int w = r->srcw[i].node, top = w;
+    if (w < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, w)) || elab_header_class(c, w, NULL, NULL) >= 0) continue;
+    for (int p = par[w]; p >= 0; p = par[p]) if (nt_is_class_or_mod_kind(nt_kind(nt, p))) top = p;
+    const char *tn = class_def_name(nt, top);
+    if (!tn) return 1;
+    char path[600];
+    if (top == w) snprintf(path, sizeof path, "%s", tn);
+    else snprintf(path, sizeof path, "%s::%s", tn, nm);
+    if (!lr_path_out_of_reach(c, path, in)) return 1;
+  }
+  return 0;
+}
+static int lr_path_out_of_reach(Compiler *c, const char *jp, int in) {
   const char *sep = jp ? strstr(jp, "::") : NULL;
   if (!sep) return 0;
   const char *last = jp;
@@ -34424,6 +34464,7 @@ static int lr_ref_at(Compiler *c, int ref, int site, int *cls, const char **miss
       unreached = lr_nested_out_of_reach(c, j, in) ? 1 : -1;
     }
   int none_else = !scoped && unreached > 0 && ci < 0 && !lr_reopened(r, nm) && !lr_name_written(c, nm);
+  if (!scoped && ci < 0 && unreached >= 0 && lr_unmapped_header_reached(c, nm, in)) return ELAB_UNKNOWN;
   if (!none_else && ((ci >= 0 && (!kc || !kc->nopen)) || lr_reopened(r, nm) || !lr_const_seen(c, nm))) return ELAB_UNKNOWN;
   *miss = nm; *owner = in;
   return ELAB_NO;

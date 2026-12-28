@@ -1054,8 +1054,8 @@ const char *conv_wrong_str_cls_name(TyKind t) {
 /* Does the program give Rational or Complex, whichever T is, a to_str: its own, or one of a class or module above it? */
 int num_has_to_str(TyKind t) {
   if (t != TY_RATIONAL && t != TY_COMPLEX) return 0;
-  return conv_hook_owner(t == TY_RATIONAL ? "Rational" : "Complex", "to_str") || conv_hook_owner("Numeric", "to_str") ||
-         conv_hook_owner("Comparable", "to_str");
+  return conv_hook_owner_sure(t == TY_RATIONAL ? "Rational" : "Complex", "to_str") || conv_hook_owner_sure("Numeric", "to_str") ||
+         conv_hook_owner_sure("Comparable", "to_str");
 }
 
 /* The Ruby class name a TypeError should name for any settled static kind:
@@ -1103,7 +1103,7 @@ static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil
                                              !(want == TY_INT && ty_is_numeric(t)));
   /* (a to_str the program gives another builtin class stands at the roots too, and is none of these two's) */
   int other = want == TY_STRING && (t == TY_RATIONAL || t == TY_COMPLEX) && !num_has_to_str(t);
-  if (wrong && want == TY_STRING && num_has_to_str(t) && !conv_hook_owner(t == TY_RATIONAL ? "Rational" : "Complex", "to_str"))
+  if (wrong && want == TY_STRING && num_has_to_str(t) && !conv_hook_owner_sure(t == TY_RATIONAL ? "Rational" : "Complex", "to_str"))
     unsupported_feature(c, node, "an implicit conversion of a Rational or a Complex through the to_str of Numeric or Comparable; "
                                  "call to_str explicitly here");
   if (wrong && !other && root_conv_arm_method(c, -1, want == TY_STRING ? "to_str" : "to_int") >= 0) {

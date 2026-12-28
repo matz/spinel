@@ -42136,6 +42136,15 @@ const char *conv_hook_owner(const char *cls, const char *hook) {
       if (sp_streq(chk_pairs[i][0], base[b]) && sp_streq(chk_pairs[i][1], hook) && !chk_skip_maybe(i)) return base[b];
   return NULL;
 }
+/* conv_hook_owner by the pairs of a header that names the builtin itself: the def the generated code runs (a
+   def through a constant alias, chk_maybe, is not wired into the conversion) */
+const char *conv_hook_owner_sure(const char *cls, const char *hook) {
+  int was = chk_sure_only;
+  chk_sure_only = 1;
+  const char *o = conv_hook_owner(cls, hook);
+  chk_sure_only = was;
+  return o;
+}
 /* The builtin class a value of static kind t is, for the conversion hooks
    (NilClass, TrueClass and FalseClass included), or NULL */
 static const char *chk_class_of(TyKind t) {
@@ -42240,12 +42249,7 @@ static void refuse_conv_hook_ty(Compiler *c, int site, TyKind t, const char *hoo
   chk_sure_only = 1;
   const char *sowner = cls ? conv_hook_owner(cls, hook) : NULL;
   chk_sure_only = 0;
-  /* (where a pair that may be cls's or not names cls and the sure ones name another owner or none, the def
-     that runs depends on what the alias holds: refused too) */
-  int split = 0;
-  for (int i = 0; owner && sowner != owner && sp_streq(owner, cls) && i < chk_n && !split; i++)
-    split = chk_maybe[i] == 1 && sp_streq(chk_pairs[i][0], cls) && sp_streq(chk_pairs[i][1], hook);
-  if (!split && !chk_owner_refuses(cls, hook, owner)) owner = sowner != owner && chk_owner_refuses(cls, hook, sowner) ? sowner : NULL;
+  if (!chk_owner_refuses(cls, hook, owner)) owner = sowner != owner && chk_owner_refuses(cls, hook, sowner) ? sowner : NULL;
   if (!owner) return;
   snprintf(msg, sizeof msg, "an implicit conversion of a value of class %s through %s#%s, which the program redefines, is not supported: "
            "the conversion would not call it; call %s explicitly here (see docs/limitations.md)", cls, owner, hook, hook);
@@ -42318,21 +42322,7 @@ NodeKind block_arg_bool_literal(Compiler *c, int e) {
    the block takes as it is (another answer is checked as any value) */
 static void refuse_conv_hook_block_arg(Compiler *c, int site, int e, int depth) {
   int v = chk_temp_value(c, e);
-  if (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && nt_int(c->nt, v, "implied_conv", 0) && comp_ntype(c, v) == TY_PROC) {
-    /* (the call the block argument makes runs the to_proc the tables hold: where a def through an alias may be the
-       value's class's or not, chk_maybe, it may not be that one) */
-    int r = nt_ref(c->nt, v, "receiver");
-    const char *rc = r >= 0 ? chk_class_of(comp_ntype(c, r)) : NULL;
-    for (int i = 0; rc && i < chk_n; i++)
-      if (chk_maybe[i] == 1 && sp_streq(chk_pairs[i][0], rc) && sp_streq(chk_pairs[i][1], "to_proc")) {
-        char msg[320];
-        snprintf(msg, sizeof msg, "a block argument of class %s, which a class header that names a constant alias may "
-                 "give its own to_proc, is not supported: the conversion may not call it (see docs/limitations.md)", rc);
-        unsupported_feature_collect(c, site, msg);
-        return;
-      }
-    return;
-  }
+  if (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && nt_int(c->nt, v, "implied_conv", 0) && comp_ntype(c, v) == TY_PROC) return;
   int lv[8], nl = chk_value_leaves(c->nt, v, lv, 0, 8);
   if (nl <= 0 || depth >= 4) { refuse_conv_hook_at(c, site, v, "to_proc"); return; }
   for (int l = 0; l < nl; l++) {
@@ -42558,18 +42548,6 @@ static void refuse_num_eq_operands(Compiler *c) {
     /* (a program's own == of the number is what runs; === is the builtin's) */
     const char *ncls = et == TY_FLOAT ? "Float" : "Integer";
     if (!sp_streq(nm, "===") && chk_defines_eq(c, id, ncls, 0)) continue;
-    /* (an == through an alias that may hold the number's class or not: the compare may not call it) */
-    int maybe_eq = 0;
-    for (int j = 0; j < chk_n && !maybe_eq && !sp_streq(nm, "==="); j++)
-      maybe_eq = chk_maybe[j] == 1 && sp_streq(chk_pairs[j][0], ncls) && sp_streq(chk_pairs[j][1], "==") &&
-                 !chk_before_def(c, id, chk_defs[j]);
-    if (maybe_eq) {
-      char msg[320];
-      snprintf(msg, sizeof msg, "comparing a value of class %s, which a class header that names a constant alias may "
-               "give its own ==, is not supported: the compare may not call it (see docs/limitations.md)", ncls);
-      unsupported_feature_collect(c, id, msg);
-      continue;
-    }
     TyKind t = chk_type(c, v1[0]);
     const char *cls = NULL;
     /* (an exception is asked at run time) */

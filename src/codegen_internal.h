@@ -953,6 +953,7 @@ void refuse_yield_lost_block(Compiler *c, int id);
 void emit_yield_no_block_key(Compiler *c, int id, Buf *b);
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
 const char *conv_hook_owner(const char *cls, const char *hook);   /* the reopened class whose hook a builtin CLS's value answers, or NULL */
+const char *conv_hook_owner_sure(const char *cls, const char *hook);   /* analyze_desugar.c: by the direct reopenings only */
 /* Entering the body of a proc made from a literal block of scope `bs`, with
    `outer_block` the block the enclosing emission splices for its yields:
    sets g_proc_lost_yield_scope and returns the value to restore. */

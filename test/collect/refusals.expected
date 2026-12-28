@@ -3187,21 +3187,17 @@ spinel: test/reject/conversion_hook_num_eq_alias_call_value.rb:14: comparing a n
 == test/reject/conversion_hook_num_eq_alias_call_value.rb [promote] rc=1
 spinel: test/reject/conversion_hook_num_eq_alias_call_value.rb:14: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_maybe.rb [default] rc=1
-spinel: test/reject/conversion_hook_num_eq_alias_maybe.rb:13: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
+spinel: test/reject/conversion_hook_num_eq_alias_maybe.rb:13: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_maybe.rb [promote] rc=1
-spinel: test/reject/conversion_hook_num_eq_alias_maybe.rb:13: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
+spinel: test/reject/conversion_hook_num_eq_alias_maybe.rb:13: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_or_write.rb [default] rc=1
-spinel: test/reject/conversion_hook_num_eq_alias_or_write.rb:11: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
+spinel: test/reject/conversion_hook_num_eq_alias_or_write.rb:11: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_or_write.rb [promote] rc=1
-spinel: test/reject/conversion_hook_num_eq_alias_or_write.rb:11: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
+spinel: test/reject/conversion_hook_num_eq_alias_or_write.rb:11: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_singleton_header.rb [default] rc=1
 spinel: test/reject/conversion_hook_num_eq_alias_singleton_header.rb:12: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/conversion_hook_num_eq_alias_singleton_header.rb [promote] rc=1
 spinel: test/reject/conversion_hook_num_eq_alias_singleton_header.rb:12: comparing a number with a value of class Symbol, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
-== test/reject/conversion_hook_num_own_eq_alias_maybe.rb [default] rc=1
-spinel: test/reject/conversion_hook_num_own_eq_alias_maybe.rb:7: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
-== test/reject/conversion_hook_num_own_eq_alias_maybe.rb [promote] rc=1
-spinel: test/reject/conversion_hook_num_own_eq_alias_maybe.rb:7: comparing a value of class Integer, which a class header that names a constant alias may give its own ==, is not supported: the compare may not call it (see docs/limitations.md)
 == test/reject/conversion_hook_object_to_a.rb [default] rc=1
 spinel: test/reject/conversion_hook_object_to_a.rb:8: an implicit conversion through to_a of a value whose class only the run time knows, where the program redefines Object#to_a, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_object_to_a.rb [promote] rc=1
@@ -3408,10 +3404,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/conversion_hook_to_a_alias_conditional_object.rb:7: an implicit conversion of a value of class Integer through Object#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_to_a_alias_conditional_object.rb [promote] rc=1
 spinel: test/reject/conversion_hook_to_a_alias_conditional_object.rb:7: an implicit conversion of a value of class Integer through Object#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
-== test/reject/conversion_hook_to_proc_alias_maybe.rb [default] rc=1
-spinel: test/reject/conversion_hook_to_proc_alias_maybe.rb:8: a block argument of class Integer, which a class header that names a constant alias may give its own to_proc, is not supported: the conversion may not call it (see docs/limitations.md)
-== test/reject/conversion_hook_to_proc_alias_maybe.rb [promote] rc=1
-spinel: test/reject/conversion_hook_to_proc_alias_maybe.rb:8: a block argument of class Integer, which a class header that names a constant alias may give its own to_proc, is not supported: the conversion may not call it (see docs/limitations.md)
 == test/reject/conversion_hook_trueclass_to_a.rb [default] rc=1
 spinel: test/reject/conversion_hook_trueclass_to_a.rb:8: an implicit conversion of a value of class TrueClass through TrueClass#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_trueclass_to_a.rb [promote] rc=1

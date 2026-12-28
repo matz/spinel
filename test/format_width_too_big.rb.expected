@@ -1,0 +1,17 @@
+wide: ArgumentError: width too big
+prec: ArgumentError: precision too big
+nth big: ArgumentError: width too big
+star prec digits: ArgumentError: prec too big
+lit prec digits: ArgumentError: precision too big
+star width digits: ArgumentError: width too big
+float width: RangeError: integer 3000000000 too big to convert to 'int'
+float prec: RangeError: integer 3000000000 too big to convert to 'int'
+neg float width: RangeError: integer -3000000000 too small to convert to 'int'
+to_int width: RangeError: integer 3000000000 too big to convert to 'int'
+to_int prec: RangeError: integer 3000000000 too big to convert to 'int'
+int width: RangeError: integer 3000000000 too big to convert to 'int'
+neg int width: RangeError: integer -3000000000 too small to convert to 'int'
+ok float: "    1"
+ok to_int: "   1"
+huge float: RangeError: float 1e+30 out of range of integer
+nan: RangeError: float NaN out of range of integer

@@ -2,6 +2,18 @@
    arguments, compiled twice: as sp_str_format_polyarr in lib/sp_poly_cold.c,
    and as sp_str_format_polyarr_nf, without the float conversions, in
    lib/sp_format_nf.c (SP_FMT_NO_FLOAT). */
+/* The digits at *pp into *n: NULL, or the words of CRuby's ArgumentError, for a count past an int and for a format
+   that ends at the digits. */
+static const char *sp_fmt_digits(const char **pp, const char *pend, int prec, int star, long long *n) {
+  const char *p = *pp;
+  *n = 0;
+  for (; p < pend && *p >= '0' && *p <= '9'; p++) {
+    *n = *n * 10 + (*p - '0');
+    if (*n > INT32_MAX) return !prec ? "width too big" : star ? "prec too big" : "precision too big";
+  }
+  *pp = p;
+  return p >= pend ? "malformed format string - %*[0-9]" : NULL;
+}
 SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
   /* a %p or %s formats by inspect / to_s, which allocate: a list the call
      made for this (an Array of Floats boxed for it) was freed partway */
@@ -13,7 +25,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
   char sb[512];
   char *buf = sb;
   size_t cap = sizeof(sb);
-  size_t out = 0; sp_int idx = 0; const char *p = fmt;
+  size_t out = 0; const char *p = fmt;
 #define SP_FMT_FREE() do { if (buf != sb) free(buf); } while (0)
 #define SP_FMT_ENSURE(need) do { \
     size_t _need = (size_t)(need); \
@@ -30,13 +42,30 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
   } while (0)
   int anybin = 0;   /* a BINARY %s argument makes the result BINARY, as CRuby's format does */
   /* CRuby refuses to mix numbered (%1$s), sequential (%s) and named (%<a>d)
-     references in one format string (#3723) */
-  sp_bool used_numbered = FALSE, used_sequential = FALSE, used_named = FALSE;
-  sp_RbVal named_v = sp_box_nil(); SP_GC_ROOT_RBVAL(named_v);
+     references in one format string (#3723): `used` is the last sequential
+     argument taken, -1 after a numbered one and -2 after a named one, and
+     `next` the next sequential one. Both count from 1. */
+  sp_int used = 0, next = 1;
+#define SP_FMT_FAIL(msg) do { const char *_m = (msg); SP_FMT_FREE(); sp_raise_cls("ArgumentError", _m); } while (0)
+#define SP_FMT_NEXT_ARG(dst) do { \
+    if (used < 0) SP_FMT_FAIL(sp_sprintf("unnumbered(%lld) mixed with %s", (long long)next, used == -1 ? "numbered" : "named")); \
+    used = next++; \
+    if (used > a->len) SP_FMT_FAIL("too few arguments"); \
+    dst = a->data[used - 1]; \
+  } while (0)
+#define SP_FMT_NTH_ARG(dst, n) do { \
+    if (used > 0) SP_FMT_FAIL(sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)(n), (long long)used)); \
+    if (used == -2) SP_FMT_FAIL(sp_sprintf("numbered(%lld) after named", (long long)(n))); \
+    if ((n) < 1) SP_FMT_FAIL(sp_sprintf("invalid index - %lld$", (long long)(n))); \
+    used = -1; \
+    if ((n) > a->len) SP_FMT_FAIL("too few arguments"); \
+    dst = a->data[(n) - 1]; \
+  } while (0)
+  sp_RbVal v = sp_box_nil(); SP_GC_ROOT_RBVAL(v);
   while (p < pend) {
     if (*p != '%') {
-      const char *next = (const char *)memchr(p, '%', (size_t)(pend - p));
-      size_t run = next ? (size_t)(next - p) : (size_t)(pend - p);
+      const char *pct = (const char *)memchr(p, '%', (size_t)(pend - p));
+      size_t run = pct ? (size_t)(pct - p) : (size_t)(pend - p);
       SP_FMT_ENSURE(run);
       memcpy(buf + out, p, run);
       out += run; p += run; continue;
@@ -47,10 +76,10 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
     }
     /* Fast path for bare sequential %s: skip spec parsing, fmt_use copy, and
        sp_str_length completely. */
-    if (p + 1 < pend && p[1] == 's' && !used_numbered && !used_named && idx < a->len) {
+    if (p + 1 < pend && p[1] == 's' && used >= 0 && next <= a->len) {
       p += 2;
-      used_sequential = TRUE;
-      sp_RbVal v = a->data[idx++];
+      used = next++;
+      v = a->data[used - 1];
       const char *sv = sp_rbval_string_bytes(v);
       if (!sv) {
         sv = sp_poly_to_s(v);
@@ -63,174 +92,120 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       out += svl;
       continue;
     }
-    char spec[64]; size_t sl = 0; spec[sl++] = *p++;
-    sp_bool this_numbered = FALSE;
-    /* positional argument reference: %N$conv selects the Nth (1-based) arg */
-    {
-      const char *q = p; sp_int argnum = 0; sp_bool overflow = FALSE;
-      while (*q >= '0' && *q <= '9') {
-        if (sp_int_mul_overflow_p(argnum, 10, &argnum) ||
-            sp_int_add_overflow_p(argnum, *q - '0', &argnum)) { overflow = TRUE; break; }
-        q++;
-      }
-      if (!overflow && argnum > 0 && *q == '$') {
-        /* (CRuby's words: the number, and the count of unnumbered ones before) */
-        if (used_named) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after named", (long long)argnum)); }
-        if (used_sequential) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)argnum, (long long)idx)); }
-        idx = argnum - 1; p = q + 1;
-        used_numbered = TRUE; this_numbered = TRUE;
-      }
-    }
-    /* %<name>conv / %{name}: named reference into the format's hash argument,
-       which may stand anywhere among the flags and width (`%-5<s>s`,
-       `%0<n>5d`). %<name> substitutes the value for the conversion that
-       follows; %{name} is the conversion itself, the value's to_s, padded as
-       a %s when flags came before it. */
-    named_v = sp_box_nil();
-    sp_bool have_named = FALSE, brace_named = FALSE;
-    /* one width and one precision per conversion, as CRuby's sprintf
-       checks them: a second width (`%**s`, `%5*s`, `%*5s`) is "width given
-       twice", a second `.` "precision given twice", and a width after the
-       precision "width after precision" */
-    int fw_seen = 0, fprec = 0, in_width_run = 0, after_dot = 0;
-    while (p < pend && sl < sizeof(spec) - 8) {
-      char c = *p;
-      if (c == '*') {
-        in_width_run = 0;
-        /* the precision's star stands right after the `.` (not `%.<n>*s`) */
-        int prec_star = after_dot && spec[sl - 1] == '.';
-        if (prec_star) after_dot = 0;
-        else {
-          if (fw_seen) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width given twice"); }
-          if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width after precision"); }
-          fw_seen = 1;
-        }
-        /* dynamic width / precision: the next positional argument supplies the
-           number (a negative width left-justifies, like printf) */
-        /* `*N$` takes the Nth argument (1-based), as a numbered reference */
-        sp_int wpos = 0; const char *wq = p + 1;
-        while (wq < pend && *wq >= '0' && *wq <= '9' && wpos < 100000000) wpos = wpos * 10 + (*wq++ - '0');
-        sp_RbVal wv;
-        /* (numbered and unnumbered references do not mix, CRuby's messages) */
-        if (wpos > 0 && wq < pend && *wq == '$') {
-          if (used_sequential) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)wpos, (long long)idx)); }
-          if (wpos > a->len) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "too few arguments"); }
-          wv = a->data[wpos - 1];
-          used_numbered = TRUE;
-          p = wq;   /* (at the `$`, which the p++ below steps past) */
-        }
-        else {
-          if (used_numbered) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("unnumbered(%lld) mixed with numbered", (long long)idx + 1)); }
-          if (idx >= a->len) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "too few arguments"); }
-          wv = a->data[idx]; idx++;
-          used_sequential = TRUE;
-        }
-        if (wv.tag == SP_TAG_FLT && !(wv.v.f >= (sp_float)INTPTR_MIN && wv.v.f < -(sp_float)INTPTR_MIN)) {
-          SP_FMT_FREE(); sp_float_arg_check(wv.v.f);
-        }
-        long long wnum = 0;
-        if (wv.tag == SP_TAG_INT) wnum = (long long)wv.v.i;
-        else if (wv.tag == SP_TAG_FLT) wnum = (long long)wv.v.f;
-        /* anything else converts as NUM2INT does, through #to_int, and is
-           CRuby's TypeError without one (nil, a String), not a width of 0 */
-        else {
-          SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
-          wnum = (long long)sp_poly_arg_int_chk(wv);
-        }
-        /* an Integer past what a C int holds is CRuby's RangeError, not a size */
-        if (wv.tag == SP_TAG_INT && (wnum > INT32_MAX || wnum < INT32_MIN)) {
-          SP_FMT_FREE();
-          sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'",
-                                                wnum, wnum < 0 ? "small" : "big"));
-        }
-        /* a negative PRECISION is ignored (a negative width left-justifies) */
-        if (wnum < 0 && prec_star) { sl--; p++; continue; }
-        char wbuf[24]; int wl = snprintf(wbuf, sizeof wbuf, "%lld", wnum);
-        if (sl + (size_t)wl < sizeof(spec) - 8) { memcpy(spec + sl, wbuf, (size_t)wl); sl += (size_t)wl; }
-        p++;
-      }
-      /* `N$` after the flags, width or precision (`%*1$.*2$3$d`): the
-         argument the conversion takes, a numbered reference. Digits right
-         after the `.` are the precision, and a `$` past them is malformed */
-      else if (c >= '1' && c <= '9' && !this_numbered && !after_dot && ({
-                 const char *dq = p; while (dq < pend && *dq >= '0' && *dq <= '9') dq++;
-                 dq < pend && *dq == '$'; })) {
-        sp_int argnum = 0;
-        while (*p >= '0' && *p <= '9' && argnum < 100000000) argnum = argnum * 10 + (*p++ - '0');
-        while (*p >= '0' && *p <= '9') p++;
-        p++;   /* the `$` */
-        if (used_sequential || used_named) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("numbered(%lld) after unnumbered(%lld)", (long long)argnum, (long long)idx)); }
-        idx = argnum - 1;
-        used_numbered = TRUE; this_numbered = TRUE;
-      }
-      else if (c == '.') {
-        if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "precision given twice"); }
-        fprec = 1; after_dot = 1; in_width_run = 0;
-        spec[sl++] = c; p++;
-      }
-      else if (c >= '0' && c <= '9') {
-        /* a run of digits is the precision after the `.`, the width when
-           it starts with 1-9, and a leading `0` the zero flag */
-        if (!after_dot && !in_width_run && c != '0') {
-          if (fw_seen) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width given twice"); }
-          if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width after precision"); }
-          fw_seen = 1; in_width_run = 1;
-        }
-        else if (!after_dot && !in_width_run) {   /* the zero flag */
-          if (fw_seen) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "flag after width"); }
-          if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "flag after precision"); }
-        }
-        spec[sl++] = c; p++;
-      }
-      else if (c == '-' || c == '+' || c == ' ' || c == '#') {
-        /* a flag comes ahead of the width and the precision */
-        if (fw_seen) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "flag after width"); }
-        if (fprec) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "flag after precision"); }
-        in_width_run = 0; after_dot = 0; spec[sl++] = c; p++;
-      }
-      else if ((c == '<' || c == '{') && !have_named) {
-        char nclose = (c == '<') ? '>' : '}';
-        char nm[64]; size_t nl = 0; const char *q = p + 1;
-        while (*q && *q != nclose && nl < sizeof nm - 1) nm[nl++] = *q++;
-        nm[nl] = 0;
-        if (*q != nclose) break;
-        p = q + 1;
-        in_width_run = 0; after_dot = 0;   /* digits past the name are a width of their own */
-        if (used_numbered || used_sequential) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", sp_sprintf("named%c%s%c after unnumbered(1)", c, nm, nclose)); }
-        named_v = sp_fmt_named_ref(a, nm, nclose, buf == sb ? NULL : buf);
-        have_named = TRUE;
-        used_named = TRUE;
-        if (nclose == '}') { brace_named = TRUE; break; }
-      }
-      else break;
-    }
-    if (brace_named && sl == 0) {
-      const char *sv2 = sp_poly_to_s(named_v);
-      size_t svl = sv2 ? strlen(sv2) : 0;
-      SP_FMT_ENSURE(svl);
-      if (svl) memcpy(buf + out, sv2, svl);
-      out += svl;
-      continue;
-    }
     /* a trailing bare `%` is a malformed format, not a literal (#3723) */
-    if (!brace_named && p >= pend) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "incomplete format specifier; use %% (double %) instead"); }
-    char conv = brace_named ? 's' : *p++; spec[sl++] = conv;
+    if (p + 1 == pend) SP_FMT_FAIL("incomplete format specifier; use %% (double %) instead");
+    /* the flags, each once, the width and the precision, for the conversions below: 31 bytes at most */
+    char spec[64]; size_t sl = 0; spec[sl++] = *p++;
+    /* CRuby's sprintf takes the flags ahead of the width and the width ahead
+       of the precision, each number once. `N$` and `<name>` give the value
+       and may stand anywhere among them (`%-5<s>s`, `%*1$.*2$3$d`); `{name}`
+       is the conversion itself, the value's to_s. */
+    int have_width = 0, have_prec = 0, have_value = 0, plain = 1;
+    const char *name = NULL; int name_len = 0;
+    char conv = 0;
+    const char *bad;
+    while (!conv) {
+      char c = p < pend ? *p : 0;
+      /* (the usual end, ahead of the rest) */
+      if (c == 'd' || c == 's' || c == 'f' || c == 'x') { conv = c; p++; break; }
+      if (c == ' ' || c == '#' || c == '+' || c == '-' || c == '0') {
+        if (have_width) SP_FMT_FAIL("flag after width");
+        if (have_prec) SP_FMT_FAIL("flag after precision");
+        if (!memchr(spec + 1, c, sl - 1)) spec[sl++] = c;
+        plain = 0; p++;
+      }
+      else if ((c >= '1' && c <= '9') || c == '*' || c == '.') {
+        int prec = c == '.', star = c == '*';
+        long long n = 0;
+        const char *digits = NULL;
+        if (prec) {
+          if (have_prec) SP_FMT_FAIL("precision given twice");
+          have_prec = 1; plain = 0; p++;
+          star = p < pend && *p == '*';
+        }
+        else if (star) {
+          if (have_width) SP_FMT_FAIL("width given twice");
+          if (have_prec) SP_FMT_FAIL("width after precision");
+          have_width = 1; plain = 0;
+        }
+        if (star) {
+          /* the next argument is the number, or with `*N$` the Nth */
+          const char *q = ++p;
+          sp_RbVal wv;
+          if ((bad = sp_fmt_digits(&p, pend, prec, star, &n))) SP_FMT_FAIL(bad);
+          if (*p == '$') { SP_FMT_NTH_ARG(wv, n); p++; }
+          else { SP_FMT_NEXT_ARG(wv); p = q; }
+          if (wv.tag == SP_TAG_FLT && !(wv.v.f >= (sp_float)INTPTR_MIN && wv.v.f < -(sp_float)INTPTR_MIN)) {
+            SP_FMT_FREE(); sp_float_arg_check(wv.v.f);
+          }
+          if (wv.tag == SP_TAG_INT) n = (long long)wv.v.i;
+          else if (wv.tag == SP_TAG_FLT) n = (long long)wv.v.f;
+          /* anything else converts as NUM2INT does, through #to_int, and is
+             CRuby's TypeError without one (nil, a String), not a width of 0 */
+          else n = (long long)sp_poly_arg_int_chk(wv);
+          /* a number past what a C int holds is CRuby's RangeError, not a size */
+          if (n > INT32_MAX || n < INT32_MIN) {
+            SP_FMT_FREE();
+            sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", n, n < 0 ? "small" : "big"));
+          }
+          /* a negative width left-justifies, and a negative precision is none */
+          if (n < 0 && prec) continue;
+          if (n == INT32_MIN) SP_FMT_FAIL("width too big");
+        }
+        else {
+          digits = p;
+          if ((bad = sp_fmt_digits(&p, pend, prec, star, &n))) SP_FMT_FAIL(bad);
+          if (!prec && *p == '$') {
+            if (have_value) SP_FMT_FAIL(sp_sprintf("value given twice - %lld$", n));
+            SP_FMT_NTH_ARG(v, n);
+            have_value = 1; p++;
+            continue;
+          }
+          if (!prec) {
+            if (have_width) SP_FMT_FAIL("width given twice");
+            if (have_prec) SP_FMT_FAIL("width after precision");
+            have_width = 1; plain = 0;
+          }
+        }
+        if (prec) spec[sl++] = '.';
+        /* (as written, unless that is many leading zeros) */
+        if (digits && p - digits <= 10) { while (digits < p) spec[sl++] = *digits++; }
+        else sl += (size_t)snprintf(spec + sl, 24, "%lld", n);
+      }
+      else if (c == '<' || c == '{') {
+        char close = c == '<' ? '>' : '}';
+        const char *e = (const char *)memchr(p, close, (size_t)(pend - p));
+        if (!e) SP_FMT_FAIL("malformed name - unmatched parenthesis");
+        int len = (int)(e - p) + 1;
+        if (name) SP_FMT_FAIL(sp_sprintf("named%.*s after <%.*s>", len, p, name_len, name));
+        if (used > 0) SP_FMT_FAIL(sp_sprintf("named%.*s after unnumbered(%lld)", len, p, (long long)used));
+        if (used == -1) SP_FMT_FAIL(sp_sprintf("named%.*s after numbered", len, p));
+        used = -2;
+        name = p + 1; name_len = len - 2;
+        const char *nm = sp_str_from_bytes(name, (size_t)name_len);
+        SP_GC_ROOT_STR(nm);
+        v = sp_fmt_named_ref(a, nm, close, buf == sb ? NULL : buf);
+        have_value = 1;
+        p = e + 1;
+        if (c == '{') conv = 's';
+      }
+      /* (the bare `%%` is above; `%1$%` is one too) */
+      else if (c == '%') {
+        if (!plain) SP_FMT_FAIL("invalid format character - %");
+        conv = '%'; p++;
+      }
+      else if (c && strchr("csdiuoxXbBpfgGeEaA", c)) { conv = c; p++; }
+      else if (c > ' ' && c < 127) SP_FMT_FAIL(sp_sprintf("malformed format string - %%%c", c));
+      else SP_FMT_FAIL("malformed format string");
+    }
+    if (conv == '%') { SP_FMT_ENSURE(1); buf[out++] = '%'; continue; }
     /* Ruby's %u is %d: it prints a negative as -N rather than wrapping */
-    if (conv == 'u') { conv = 'd'; spec[sl - 1] = 'd'; }
+    if (conv == 'u') conv = 'd';
+    spec[sl++] = conv;
+    /* CRuby raises rather than padding a missing argument with nil/0 */
+    if (!have_value) SP_FMT_NEXT_ARG(v);
     char tmp[256]; int wn = 0;
     char *wide = NULL;   /* a field longer than tmp, formatted again into the heap */
-    sp_RbVal v;
-    if (have_named) v = named_v;
-    else {
-      /* CRuby raises rather than padding a missing argument with nil/0 */
-      if (idx >= a->len) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "too few arguments"); }
-      if (!this_numbered) {
-        if (used_named) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "unnumbered(1) mixed with named"); }
-        if (used_numbered) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "unnumbered(1) mixed with numbered"); }
-        used_sequential = TRUE;
-      }
-      v = a->data[idx]; idx++;
-    }
     const char *text = sp_rbval_string_bytes(v);
     if (conv == 'd' || conv == 'i' || conv == 'x' || conv == 'X' || conv == 'o' ||
         conv == 'b' || conv == 'B') {
@@ -602,5 +577,8 @@ else {
   buf[out] = 0;
   char *r = sp_str_alloc(out); if (out) memcpy(r, buf, out); SP_FMT_FREE(); if (anybin) sp_str_mark_binary(r); return r;
 #undef SP_FMT_ENSURE
+#undef SP_FMT_FAIL
+#undef SP_FMT_NEXT_ARG
+#undef SP_FMT_NTH_ARG
 #undef SP_FMT_FREE
 }

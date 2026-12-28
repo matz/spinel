@@ -66700,11 +66700,12 @@ static int mm_extend_noop(Compiler *c, int k, int m, int module_recv) {
 }
 /* (the statement of a class or module body, or of the main file's top level, that holds node n, where n stands alone
    there or as the argument of a visibility word, and each body around it is a class's or a module's, under no
-   condition: -1 for another) */
-static int mm_plain_statement(Compiler *c, int n) {
+   condition: -1 for another. With cond, an if or unless around it in the body counts too: the mark after it runs
+   only where n did, `class Object; extend Q if c; end`) */
+static int mm_plain_statement(Compiler *c, int n, int cond) {
   const NodeTable *nt = c->nt;
   const int *par = mm_cur_parent;
-  if (!par || n < 0 || elab_point_may(c, n) || elab_point_partial(c, n)) return -1;
+  if (!par || n < 0 || (!cond && elab_point_may(c, n)) || elab_point_partial(c, n)) return -1;
   int x = n;
   while (par[x] >= 0 && nt_kind(nt, par[x]) != NK_StatementsNode) {
     int p = par[x], k = nt_kind(nt, p);
@@ -66721,7 +66722,8 @@ static int mm_plain_statement(Compiler *c, int n) {
   int top = x;
   for (int y = par[x]; y >= 0; y = par[y]) {
     int k = nt_kind(nt, y);
-    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && k != NK_ProgramNode) return -1;
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && k != NK_ProgramNode &&
+        !(cond && (k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode))) return -1;
     top = y;
   }
   return top == nt_root(nt, 0) ? x : -1;
@@ -66812,7 +66814,22 @@ static int mm_switch_hook_may_be(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (pum_in(nt_str(nt, d, "name"), HOOKS)) return 1;
   NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (pum_in(nt_str(nt, y, "value"), HOOKS)) return 1;
   NT_FOREACH_KIND(nt, NK_StringNode, y) if (pum_in(nt_str(nt, y, "value"), HOOKS)) return 1;
-  NT_FOREACH_KIND(nt, NK_CallNode, x) if (pum_in(nt_str(nt, x, "name"), DEFINERS)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, x) {
+    const char *w = nt_str(nt, x, "name");
+    if (!pum_in(w, DEFINERS)) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, x, &an);
+    /* (an eval of a block: its defs are DefNodes, read above) */
+    if (an == 0 && nt_ref(nt, x, "block") >= 0 && nt_kind(nt, nt_ref(nt, x, "block")) == NK_BlockNode &&
+        strcmp(w, "define_method") && strcmp(w, "define_singleton_method") && strcmp(w, "alias_method")) continue;
+    /* (a define_method or alias_method whose new name the source spells and is no hook's) */
+    if (an >= 1 && (!strcmp(w, "define_method") || !strcmp(w, "define_singleton_method") || !strcmp(w, "alias_method"))) {
+      NodeKind ak = nt_kind(nt, av[0]);
+      const char *nm = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (nm && !pum_in(nm, HOOKS)) continue;
+    }
+    return 1;
+  }
   return 0;
 }
 /* A call in a body (no point of its own) that may run before or after one change, the sole one after the point that
@@ -66851,7 +66868,7 @@ static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint f
   }
   int late_def = -1, ne = elab_own_entries(c, m, nm, from, &late_def);
   if (ne < 0) return -1;
-  int path[64], next = 0, late_ext = -1, np = mm_path_classes(c, k, module_recv, path, 64);
+  int path[64], next = 0, late_ext = -1, late_cond = 0, np = mm_path_classes(c, k, module_recv, path, 64);
   /* (no class on the path has a class-side entry of the name, a word among them, `K.public_class_method :blorp`) */
   for (int i = 0; i < np; i++)
     if (elab_own_has(c, path[i], nm, 1)) return -1;
@@ -66863,18 +66880,19 @@ static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint f
       int mod = elab_mixin_module(c, &mx[j]);
       if (mod < 0 || mod >= c->nclasses) return -1;
       if (!comp_mixes_in(c, mod, m, 1)) continue;
-      if (mod != m || mx[j].cond || mx[j].body > 0 || mx[j].unplaced || mx[j].may || mx[j].node < 0 ||
+      if (mod != m || mx[j].body > 0 || mx[j].unplaced || mx[j].may || mx[j].node < 0 ||
           elab_mixin_block_run(c, &mx[j]) != ELAB_MIXBLK_NONE) return -1;
       int at = elab_cmp(elab_point_of(c, mx[j].node), from);
       if (at == PROG_UNKNOWN || at == PROG_SAME) return -1;
       next++;
-      if (at == PROG_AFTER) late_ext = mx[j].node;
+      /* (an extend under a condition, ahead of the point too: the mark after it tells whether it ran) */
+      if (at == PROG_AFTER || mx[j].cond) { late_ext = mx[j].node; late_cond = mx[j].cond; }
     }
   }
   /* (the one extend after the point, the module's history all ahead of it; or the extends all ahead of it and the
      module's one entry after it: before the change, Object's public method answers) */
-  if (late_ext >= 0 && next == 1 && late_def < 0) return mm_plain_statement(c, late_ext);
-  if (late_ext < 0 && late_def >= 0 && ne == 1 && next >= 1) return mm_plain_statement(c, late_def);
+  if (late_ext >= 0 && next == 1 && late_def < 0) return mm_plain_statement(c, late_ext, late_cond);
+  if (late_ext < 0 && late_def >= 0 && ne == 1 && next >= 1) return mm_plain_statement(c, late_def, 0);
   return -1;
 }
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
@@ -66882,8 +66900,12 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   mm_cur_parent = parent;
   /* (a call under defined? is asked, not made: the rewrite would answer "method" or "expression" for it, so it keeps
      the plain call's answer) */
-  for (int u = parent[id], n = 0; u >= 0 && n < nt->count; u = parent[u], n++)
-    if (nt_kind(nt, u) == NK_DefinedNode) return 0;
+  /* (only the call defined? asks about: `defined?(K.foo.size)` makes K.foo to ask about size) */
+  for (int u = parent[id], n = 0; u >= 0 && n < nt->count; u = parent[u], n++) {
+    NodeKind uk = nt_kind(nt, u);
+    if (uk == NK_DefinedNode) return 0;
+    if (uk != NK_ParenthesesNode && uk != NK_StatementsNode) break;
+  }
   int pubsend = nt_vis_enforce(nt, id);
   int outside = (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || pubsend;
   if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && !pubsend) {
@@ -67094,15 +67116,15 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
          Q if ...; end`, or a module of the name an extend under a condition places there, `class Object; extend Q if
          ...; end`, hides the public method on the runs where the mixin ran and not on the others: the rewrite
          cannot follow both, so the call is refused) */
-      if (maybe >= 0 && maybe_ext && maybe_soft && mm_mark_cond_extends(c, k, maybe, first))
-        return mm_class_call_missing(c, id, r, k, nm, parent);
-      /* (a call in a body that one later change takes to the hook, the only module in question: it asks at run time
-         whether that change has run, mm_late_switch) */
-      if (maybe >= 0 && maybe_ext && nmaybe == 1 && !other_on && cp.region < 0 && r >= 0 &&
+      /* (a call that one change takes to the hook, the only module in question, a later one for a call in a body or
+         an extend under a condition: it asks at run time whether that change has run, mm_late_switch) */
+      if (maybe >= 0 && maybe_ext && nmaybe == 1 && !other_on && (cp.region < 0 || maybe_soft) && r >= 0 &&
           nt_is_const_ref_kind(nt_kind(nt, r)) && !nt_int(nt, id, "attr_write", 0) && !blind && mm_switch_args_inert(nt, id)) {
         int st = mm_late_switch(c, k, maybe, nm, cfrom, first);
         if (st >= 0) { nt_node_set_int((NodeTable *)nt, id, "mm_switch", st + 1); return 1; }
       }
+      if (maybe >= 0 && maybe_ext && maybe_soft && mm_mark_cond_extends(c, k, maybe, first))
+        return mm_class_call_missing(c, id, r, k, nm, parent);
       if (maybe >= 0) {
         char msg[320];
         snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where %s `%s` of "

@@ -3945,6 +3945,9 @@ void       comp_add_sg_reader(ClassInfo *ci, const char *name);
 void       comp_add_sg_writer(ClassInfo *ci, const char *name);
 int        comp_is_sg_reader(ClassInfo *ci, const char *name);
 int        comp_is_sg_writer(ClassInfo *ci, const char *name);
+/* Does a call of a `class << self` accessor give a splat, whose count of arguments only the run tells
+   (`self.class.items(*rest)`)? A writer's takes a lone one */
+int        comp_sg_counts_at_run(const NodeTable *nt, const char *name, int argc, const int *argv);
 void       comp_add_alias(ClassInfo *ci, const char *new_name, const char *old_name);
 void       comp_add_alias_from(ClassInfo *ci, const char *new_name, const char *old_name, int from_cls);
 void       comp_add_sg_civ(ClassInfo *ci, const char *name);

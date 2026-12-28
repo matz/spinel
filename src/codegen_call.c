@@ -32379,7 +32379,7 @@ void emit_push_format_arg_list(Compiler *c, const int *argv, int argc, int tpa, 
 
 /* The statements that run the arguments of a `class << self` reader's call and raise CRuby's
    ArgumentError where they come to any: a `*` or `**` counts what it holds when the call runs. */
-static void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b) {
+void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b) {
   const NodeTable *nt = c->nt;
   int tn = ++g_tmp;
   buf_printf(b, "sp_int _t%d = 0; ", tn);

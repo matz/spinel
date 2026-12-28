@@ -5199,7 +5199,9 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
   int setter = base != NULL;
   int expected = setter ? 1 : 0;
   if (!cls_value_sg_accessor_any(c, name)) return 0;
-  if (!cls_sg_args_ok(c->nt, name, argc, argv)) return 0;
+  /* (a splat's count is told as the arm of the class runs) */
+  int counts = comp_sg_counts_at_run(c->nt, name, argc, argv);
+  if (!counts && !cls_sg_args_ok(c->nt, name, argc, argv)) return 0;
   int tk = ++g_tmp, tr = ++g_tmp;
   buf_printf(b, "({ sp_Class _t%d = ", tk);
   if (ktext) buf_puts(b, ktext);
@@ -5226,7 +5228,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
                  vis == SP_VIS_PRIVATE ? "private" : "protected", c_lit_text(name), ck, cn ? cn : "?");
       continue;
     }
-    if (argc != expected) {
+    if (argc != expected && !counts) {
       buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %d)\"); } ",
                  argc, expected);
       continue;
@@ -5236,6 +5238,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
       emit_sg_accessor(c, id, k, cls->name, name, argc, argv, b);
       buf_puts(b, "; ");
     }
+    if (counts && !setter) emit_sg_reader_arity(c, argv, argc, b);
     buf_printf(b, "_t%d = ", tr);
     sg_slot_boxed(c, k, setter ? base : rn, b);
     buf_puts(b, "; } ");

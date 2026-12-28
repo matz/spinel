@@ -37313,35 +37313,59 @@ static int ver_live_choose(Compiler *c, const char *name, const ElabVersion *v, 
   }
   return els;
 }
+/* The versions of method `name` (a method_missing, respond_to? or respond_to_missing?) that a conversion of an instance
+   of *cls may meet: by its chain, else, in *cls then, a reopened Object's, which has the top level's too. -1 where they
+   are more than VER_MAX_ARMS or not known: the last def, as the table has it, then answers for all */
+static int conv_asked_versions(Compiler *c, int *cls, const char *name, ElabVersion *vs) {
+  int nv = hook_versions(c, *cls, name, vs, VER_MAX_ARMS), oc = class_is_blank_slate(c, *cls) ? -1 : comp_core_class(c, CORE_OBJECT);
+  if (oc >= 0 && (nv == 0 || (nv < 0 && call_target(c, -1, *cls, name, CT_METHODS | CT_SHARED, NULL) < 0)))
+    nv = hook_versions(c, *cls = oc, name, vs, VER_MAX_ARMS);
+  return nv;
+}
+/* A test of the version cells: is the version of cls's `name` that stands one of those marked in yes? */
+static int conv_version_test(Compiler *c, int cls, const char *name, const ElabVersion *vs, int nv, const unsigned char *yes) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ans[VER_MAX_ARMS], t = nt_new_node(nt, "TrueNode"), f = nt_new_node(nt, "FalseNode");
+  for (int i = 0; i < nv; i++) ans[i] = yes[i] ? t : f;
+  int test = ver_live_choose(c, name, vs, nv, ans, f);
+  ver_need_chain_guard(c, cls, name);
+  return test;
+}
 /* See call_plan.h. */
 int cplan_conv_asked(Compiler *c, int cls, const char *name, int *live) {
   ElabVersion vs[VER_MAX_ARMS];
-  int k = cls, nv = hook_versions(c, k, name, vs, VER_MAX_ARMS), oc = class_is_blank_slate(c, cls) ? -1 : comp_core_class(c, CORE_OBJECT);
-  /* (a reopened Object's, which has the top level's too) */
-  if (nv <= 0 && oc >= 0) nv = hook_versions(c, k = oc, name, vs, VER_MAX_ARMS);
+  int k = cls, nv = conv_asked_versions(c, &k, name, vs);
   if (live) *live = -1;
-  /* (too many versions to choose among: the last def, as the table has it) */
-  if (nv <= 0 || nv > VER_MAX_ARMS) return call_target(c, -1, cls, name, CT_METHODS | CT_SHARED, NULL);
+  if (nv <= 0) return call_target(c, -1, k, name, CT_METHODS | CT_SHARED, NULL);
   mtab_enter(c);
   int mi = hook_last_version(c, k, name, vs, nv, NULL);
   mtab_leave(c);
   if (!live || mi < 0 || !hook_may_lack(c, k, name)) return mi;
-  NodeTable *nt = (NodeTable *)c->nt;
-  int ans[VER_MAX_ARMS], yes = nt_new_node(nt, "TrueNode"), no = nt_new_node(nt, "FalseNode");
-  for (int i = 0; i < nv; i++) ans[i] = vs[i].v->kind == LR_UNDEF ? no : yes;
-  *live = ver_live_choose(c, name, vs, nv, ans, no);
-  ver_need_chain_guard(c, k, name);
+  unsigned char stands[VER_MAX_ARMS];
+  for (int i = 0; i < nv; i++) stands[i] = vs[i].v->kind != LR_UNDEF;
+  *live = conv_version_test(c, k, name, vs, nv, stands);
   return mi;
 }
+static int conv_scope_takes_one(const Compiler *c, int mi) {
+  return mi >= 0 && c->scopes[mi].nparams == 1 && c->scopes[mi].nrequired == 1 && c->scopes[mi].rest_idx < 0;
+}
 /* See call_plan.h. */
-int cplan_first_version_node(Compiler *c, int cls, const char *name) {
+int cplan_conv_takes_one(Compiler *c, int cls, const char *name, int *test) {
   ElabVersion vs[VER_MAX_ARMS];
-  int nv = hook_versions(c, cls, name, vs, VER_MAX_ARMS), first = -1;
-  for (int i = 0; i < nv && i < VER_MAX_ARMS; i++) {
-    if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) continue;
-    if (first < 0 || elab_cmp(elab_point_of(c, vs[i].v->node), elab_point_of(c, first)) == PROG_BEFORE) first = vs[i].v->node;
+  unsigned char one[VER_MAX_ARMS];
+  int k = cls, nv = conv_asked_versions(c, &k, name, vs), ones = 0, defs = 0;
+  *test = -1;
+  if (nv <= 0) return conv_scope_takes_one(c, call_target(c, -1, k, name, CT_METHODS | CT_SHARED, NULL));
+  mtab_enter(c);
+  for (int i = 0; i < nv; i++) {
+    int def = vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE;
+    one[i] = def && conv_scope_takes_one(c, ct_def_version(c, k, name, 0, vs[i].v, NULL));
+    defs += def;
+    ones += one[i];
   }
-  return first;
+  mtab_leave(c);
+  if (ones && ones < defs) *test = conv_version_test(c, k, name, vs, nv, one);
+  return ones > 0;
 }
 /* See call_plan.h. */
 int cplan_mm_hidden_vis(Compiler *c, int cls, const char *name, int priv, int prot, int plain) {
@@ -42238,7 +42262,9 @@ CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err
   CplanClassHook none = { -1, -1 };
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, -1, cid, "to_ary", CT_METHODS | CT_SHARED, &ml);
-  if (mi < 0 || cplan_undefined(c, cid, 0, "to_ary")) return none;
+  CplanCells live;
+  /* (an undef somewhere: its row asks the cells whether the def still stands, emit_conv_row_mm; none where they cannot tell) */
+  if (mi < 0 || (cplan_undefined(c, cid, 0, "to_ary") && !cplan_conv_live_cells(c, cid, "to_ary", &live))) return none;
   /* (a yielding one, or the alias of one, by its clone that takes the block as a proc: none here) */
   { int pfi = scope_proc_form_of(c, mi); if (pfi >= 0) mi = pfi; }
   if (ml.def_class >= 0 && cplan_conv_zero_enters(c, mi) && conv_hook_callable(c, mi))

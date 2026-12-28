@@ -3900,8 +3900,9 @@ int cplan_conv_may_be_gone(Compiler *c, int cls, const char *name);
    cells that tells whether there is one when the test runs; -1 where there always is. Asked in the desugaring, as
    cplan_mm_hidden_vis is */
 int cplan_conv_asked(Compiler *c, int cls, const char *name, int *live);
-/* The node of the def that first gives cls's chain the method `name`, -1 for none the record has */
-int cplan_first_version_node(Compiler *c, int cls, const char *name);
+/* Does that method (a respond_to?) take one argument alone, so that the conversion gives it no second? Where its
+   versions differ in that, *test tells it of the one that stands when the test runs; -1 where they do not */
+int cplan_conv_takes_one(Compiler *c, int cls, const char *name, int *test);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver

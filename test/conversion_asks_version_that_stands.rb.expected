@@ -1,0 +1,15 @@
+7
+7
+TypeError
+7
+7
+TypeError
+[[:to_int, true]]
+7
+[[:to_int, true], [:to_int, true]]
+TypeError
+[[:to_int, true], [:to_int, true], [:to_int, true]]
+TypeError
+[:respond_to, :missing]
+8
+[:respond_to, :missing, :respond_to, :missing]

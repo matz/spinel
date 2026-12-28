@@ -12797,7 +12797,7 @@ static void emit_proc_parameter(void *data, const char *kind, const char *name) 
 /* ...and so is the arm `proc { |x| x.name }` a boxed value takes where it is that Symbol (sym_arm, psb_symbol_proc) */
 static int proc_is_symbol_block(const NodeTable *nt, int create) {
   if (nt_kind(nt, create) == NK_CallNode) return nt_int(nt, nt_ref(nt, create, "block"), "sym_arm", 0) != 0;
-  return nt_kind(nt, create) == NK_BlockNode && (nt_int(nt, create, "sym_proc_block", 0) || nt_int(nt, create, "stp_arity", 0));
+  return nt_kind(nt, create) == NK_BlockNode && (nt_pass_flag(nt, create, NT_PF_SYM_PROC_BLOCK) || nt_pass_flag(nt, create, NT_PF_STP_ARITY));
 }
 static void emit_proc_metadata(Compiler *c, int create, const char *pid, int lambda,
                                int numbered, ProcMetadata *m) {
@@ -12817,7 +12817,7 @@ static void emit_proc_metadata(Compiler *c, int create, const char *pid, int lam
       emit_proc_parameter(m, "req", it ? NULL : name);
     }
   }
-  if (nt_int(c->nt, create, "stp_arity", 0) || proc_is_symbol_block(c->nt, create)) m->arity = -2;
+  if (nt_pass_flag(c->nt, create, NT_PF_STP_ARITY) || proc_is_symbol_block(c->nt, create)) m->arity = -2;
   if (!m->count) {
     snprintf(m->args, sizeof m->args, "NULL, NULL");
     return;
@@ -13906,7 +13906,7 @@ static void emit_lambda_arity_check(Compiler *c, int create, int lreq, int max, 
     emit_arity_check(pb, "argc", bn, bn, "");
     buf_puts(pb, ";\n    }\n");
   }
-  if (nt_int(nt, create, "stp_arity", 0) && lreq == 1)
+  if (nt_pass_flag(nt, create, NT_PF_STP_ARITY) && lreq == 1)
     buf_puts(pb, "    if (argc == 0) sp_raise_cls(\"ArgumentError\", \"no receiver given\");\n");
   buf_puts(pb, "    ");
   emit_arity_check(pb, "argc", lreq, max, kw);
@@ -19134,7 +19134,7 @@ static int obj_kernel_inspect_used(Compiler *c) {
     }
   NT_FOREACH_KIND(c->nt, NK_CallNode, cn) {
     const Scope *cs = comp_scope_of(c, cn);
-    if (nt_int(c->nt, cn, "rt_probe", 0) || (cs && cs->name && !scope_written(c, cs))) continue;
+    if (nt_pass_flag(c->nt, cn, NT_PF_RT_PROBE) || (cs && cs->name && !scope_written(c, cs))) continue;
     int r = nt_ref(c->nt, cn, "receiver");
     TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_UNKNOWN;
     if (cplan_builtin_call(c, cn) && nt_name_is(c->nt, cn, SYM_INSPECT) && ty_is_object(rt)) return 1;
@@ -27952,7 +27952,7 @@ typedef struct {
 static int scope_is_made_entry(Compiler *c, const Scope *s) {
   if (!s) return 0;
   if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED) return 1;
-  return s->def_node >= 0 && nt_int(c->nt, s->def_node, "disp_made", 0) != 0;
+  return s->def_node >= 0 && nt_pass_flag(c->nt, s->def_node, NT_PF_DISP_MADE);
 }
 /* The method's name as the program wrote it: a conditional def's arm is
    `m#__condN` (desugar_conditional_defs), and reads as `m`. */
@@ -28802,7 +28802,7 @@ static char *build_types_json(Compiler *c) {
         entry_def = v >= 0 && !scope_is_made_entry(c, &c->scopes[v]);
       }
     if (!entry_def && c->nscope && c->nscope[id] >= 0 && c->nscope[id] < c->nscopes && scope_is_made_entry(c, &c->scopes[c->nscope[id]])) continue;
-    if (!entry_def && nt_int(nt, id, "disp_made", 0)) continue;
+    if (!entry_def && nt_pass_flag(nt, id, NT_PF_DISP_MADE)) continue;
     if (tn > 0) buf_puts(&b, ",\n");
     buf_puts(&b, "    {\"file\":\"");
     json_escape_into(&b, emit_file_path(c, fid));

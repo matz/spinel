@@ -7346,7 +7346,7 @@ int comp_self_class_root(Compiler *c, int recv) {
   if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !nt_name_is(nt, recv, SYM_CLASS) ||
       nt_ref(nt, recv, "arguments") >= 0 || nt_ref(nt, recv, "block") >= 0) return -1;
   int self = nt_ref(nt, recv, "receiver");
-  if (self < 0 || nt_kind(nt, self) != NK_SelfNode || nt_int(nt, self, "ie_self", 0) ||
+  if (self < 0 || nt_kind(nt, self) != NK_SelfNode || nt_pass_flag(nt, self, NT_PF_IE_SELF) ||
       nt_int(nt, self, "ie_rself", 0)) return -1;
   const Scope *s = comp_scope_of(c, self);
   int k = s && !s->is_cmethod ? s->class_id : -1;

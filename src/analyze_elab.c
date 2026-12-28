@@ -1949,7 +1949,7 @@ static int lr_stmt_applied(const LrStmt *s, int unplaced, int may) {
 static int lr_def_applied(Compiler *c, int def, const LrStmt *s, int unplaced, int may) {
   int a = lr_stmt_applied(s, unplaced, may);
   return a == 1 && s && s->region >= 0 && s->bmay &&
-         (nt_int(c->nt, def, "cond_lone", 0) || elab_stmt_in_md_guard(c->lrec, c->nt, s->frame)) ? 2 : a;
+         (nt_pass_flag(c->nt, def, NT_PF_COND_LONE) || elab_stmt_in_md_guard(c->lrec, c->nt, s->frame)) ? 2 : a;
 }
 
 /* The point from which node can run: its statement's, and for a node in a
@@ -6183,7 +6183,7 @@ static int lr_versions_after(Compiler *c, int cls, int sg, const char *nm, LoadP
   for (int i = 0; i < n; i++)
     /* (a dispatcher stands for the defs of the name it was made of, those ahead of p among them) */
     if (ev[i].v->kind >= LR_UNDEF || ev[i].v->unplaced || ev[i].v->absent || ev[i].v->body || ev[i].v->node < 0 ||
-        nt_int(c->nt, ev[i].v->node, "cond_dispatch", 0) || nt_int(c->nt, ev[i].v->node, "cond_lone_disp", 0) ||
+        nt_pass_flag(c->nt, ev[i].v->node, NT_PF_COND_DISPATCH) || nt_pass_flag(c->nt, ev[i].v->node, NT_PF_COND_LONE_DISP) ||
         elab_cmp(elab_point_of(c, ev[i].v->node), p) != PROG_AFTER) return 0;
   return 1;
 }
@@ -6201,7 +6201,7 @@ static int lr_has_state(Compiler *c, int cls, int sg, const char *nm, LoadPoint 
        sure at the alias; on a straight-line path from the main file's top level, reached through links that are too) */
     if (!d || d->may || d->unplaced || d->body || d->absent || d->node < 0 || d->node >= c->node_cap ||
         !(d->kind == LR_DEF || d->kind == LR_DEFINE_METHOD || d->kind == LR_READER || d->kind == LR_WRITER || d->kind == LR_ALIAS) ||
-        nt_int(c->nt, d->node, "cond_dispatch", 0) || nt_int(c->nt, d->node, "cond_lone_disp", 0) || !lr_path_sure(c, d->node))
+        nt_pass_flag(c->nt, d->node, NT_PF_COND_DISPATCH) || nt_pass_flag(c->nt, d->node, NT_PF_COND_LONE_DISP) || !lr_path_sure(c, d->node))
       return 0;
     int owner = c->node_cbody[d->node];
     if (!lr_link_sure(c, cls, owner, sg, 0)) return lr_class_def_sure(c, cls, sg, nm, p);
@@ -8267,7 +8267,7 @@ static int lr_stored_code_one(Compiler *c, const int *par, int n, int direct, in
        yielded after the first are its arguments, the name one) */
     if (an == used) {
       int b = par[n] >= 0 ? par[par[n]] : -1;
-      return b >= 0 && nt_kind(nt, b) == NK_BlockNode && nt_int(nt, b, "sym_proc_block", 0) ? LR_OPAQUE_DEFINES : 0;
+      return b >= 0 && nt_kind(nt, b) == NK_BlockNode && nt_pass_flag(nt, b, NT_PF_SYM_PROC_BLOCK) ? LR_OPAQUE_DEFINES : 0;
     }
     const char *mn = vis_arg_name(nt, av[used]);
     return mn && !lr_name_makes_code(mn) ? lr_call_defines(c, mn, direct, depth, 0) : LR_OPAQUE_DEFINES;
@@ -10826,7 +10826,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       lr_chain_invalidate(x->r, cls, elab_mix_on_singleton(kind));
       /* `K.include M` in another class's body or at the top level, on a
          class of the program: validate every operand before marking the call
-         `mixin_by_record` after the loop (lr_foreign_mixin). */
+         `NT_PF_MIXIN_BY_RECORD` after the loop (lr_foreign_mixin). */
       int fm = lr_foreign_mixin(x, node, &k->mix[k->nmix - 1], cls, fc, sg, nested);
       if (fm == 1) foreign_ok = 1;
       else foreign_all = 0;
@@ -10867,7 +10867,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     }
   }
   if (foreign_all && foreign_ok) {
-    nt_node_set_int((NodeTable *)nt, node, "mixin_by_record", 1);
+    nt_pass_flag_set((NodeTable *)nt, node, NT_PF_MIXIN_BY_RECORD);
     if (!nested && fs == LR_FS_NONE && !sg &&
         !(from == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))) {
       LrClass *fk = lr_class(x->r, cls);
@@ -12289,7 +12289,7 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
     if (id >= r->n) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_include_name(nm) && !is_prepend_name(nm))) continue;
-    if (nt_int(nt, id, "mixin_by_record", 0) || nt_safe_nav(nt, id)) continue;
+    if (nt_pass_flag(nt, id, NT_PF_MIXIN_BY_RECORD) || nt_safe_nav(nt, id)) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && !(nt_kind(nt, blk) == NK_BlockArgumentNode &&
                       nt_ref(nt, blk, "expression") >= 0 &&
@@ -12630,7 +12630,7 @@ static void lr_body_builtin_sclass_mixins(Compiler *c) {
       if (kind == LR_EXTEND) kc->has_extend = 1;
       r->hgen++;
       lr_chain_invalidate(r, cls, 1);
-      nt_node_set_int((NodeTable *)nt, st, "mixin_by_record", 1);
+      nt_pass_flag_set((NodeTable *)nt, st, NT_PF_MIXIN_BY_RECORD);
       nt_node_set_int((NodeTable *)nt, st, "bsm_mixin", cls + 1);
     }
   }
@@ -13323,7 +13323,7 @@ static void lr_block_cond_dms(Compiler *c) {
     if (sc->is_cmethod || ci < 0 || ci >= c->nclasses || !blk[ci]) continue;
     if (nt_kind(nt, dn) != NK_CallNode || !is_define_method_name(nt_str(nt, dn, "name"))) continue;
     if ((sc->class_id >= 0 && elab_def_applied(c, dn)) || elab_body_def(c, dn) >= 0) continue;   /* (in a method's body: its version) */
-    if (sc->class_id >= 0) { nt_node_set_int(nt, dn, "cond_lone", 1); continue; }
+    if (sc->class_id >= 0) { nt_pass_flag_set(nt, dn, NT_PF_COND_LONE); continue; }
     nt_node_set_str(nt, dn, "name", "raise");
     nt_node_set_ref(nt, dn, "receiver", -1);
     nt_node_set_ref(nt, dn, "block", -1);
@@ -14179,8 +14179,8 @@ static int lr_may_dominates(const LoadRecord *r, const LrDef *v, LoadPoint p);
 static int lr_version_may_lack(Compiler *c, const LrHist *h, const LrDef *v) {
   LoadRecord *r = c->lrec;
   if (!v || !v->may || v->body || v->unplaced || v->absent) return 0;
-  if (v->arm1 || nt_int(c->nt, v->node, "cond_arm", 0) || nt_int(c->nt, v->node, "cond_dispatch", 0) ||
-      nt_int(c->nt, v->node, "cond_lone_disp", 0)) return 0;
+  if (v->arm1 || nt_pass_flag(c->nt, v->node, NT_PF_COND_ARM) || nt_pass_flag(c->nt, v->node, NT_PF_COND_DISPATCH) ||
+      nt_pass_flag(c->nt, v->node, NT_PF_COND_LONE_DISP)) return 0;
   const LrStmt *st = lr_stmt_of(r, v->node);
   if (!st || st->region != 0) return 0;
   if (v->may == LR_MAY_IN || st->fmay || st->fpartial) return 1;
@@ -15091,7 +15091,7 @@ static int lr_hist_hidden_may(Compiler *c, const LoadRecord *r, int i) {
   for (int j = 0; j < r->hist[i].n; j++) {
     const LrDef *v = &r->hist[i].v[j];
     if (v->kind != LR_UNDEF && v->kind != LR_REMOVE && v->vis != SP_VIS_PUBLIC && (v->may || v->arm1) &&
-        !(v->node >= 0 && nt_int(c->nt, v->node, "cond_arm", 0))) return 1;
+        !(v->node >= 0 && nt_pass_flag(c->nt, v->node, NT_PF_COND_ARM))) return 1;
   }
   return 0;
 }
@@ -18151,7 +18151,7 @@ static int lr_baf_bvis(int vis) {
    plain def has a body that can be saved by scope alone. */
 static int lr_plain_capture_def(Compiler *c, const LrDef *d) {
   return d->kind == LR_DEF && d->scope > 0 && !d->arm1 &&
-         !nt_int(c->nt, d->node, "cond_dispatch", 0) && !nt_int(c->nt, d->node, "cond_arm", 0);
+         !nt_pass_flag(c->nt, d->node, NT_PF_COND_DISPATCH) && !nt_pass_flag(c->nt, d->node, NT_PF_COND_ARM);
 }
 static int lr_hist_holds(const LrHist *h, int node);
 /* Scope registration sees defs in a nested class_eval even when the
@@ -19477,7 +19477,7 @@ static int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p) {
 static int lr_may_not_have_run_in_file(Compiler *c, const LrDef *v, LoadPoint p) {
   LrStmt f;
   const LrStmt *st = lr_form_stmt(c, v->node, &f);
-  return nt_int(c->nt, v->node, "cond_lone_disp", 0) ||
+  return nt_pass_flag(c->nt, v->node, NT_PF_COND_LONE_DISP) ||
          ((v->may || (st && (st->may || st->fmay || st->fpartial))) && !lr_may_dominates(c->lrec, v, p));
 }
 int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p) {
@@ -25397,7 +25397,7 @@ static void lr_sg_makers(Compiler *c) {
       const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
       if (!nm) continue;
       NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_ProgramNode, rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
-      if ((is_include_name(nm) || is_prepend_name(nm)) && !nt_int(nt, id, "mixin_by_record", 0) &&
+      if ((is_include_name(nm) || is_prepend_name(nm)) && !nt_pass_flag(nt, id, NT_PF_MIXIN_BY_RECORD) &&
           rk != NK_ConstantReadNode && rk != NK_ConstantPathNode && rk != NK_SelfNode)
         r->sgchain_any = 1;
       if (id >= r->n) continue;   /* (appended since the map: a desugar's, not the program's) */
@@ -27246,8 +27246,8 @@ static void lr_event(ElabRec *x, int cls, int sg, const char *name, LrKind kind,
   /* a conditional def is its branches' arms (named `m#__condN`), which run
      where the branch does, and a dispatcher that is no def of the program's:
      the hook is told the name the program wrote, once the arm ran */
-  if (kind == LR_DEF && (nt_int(x->c->nt, node, "cond_lone_disp", 0) || nt_int(x->c->nt, node, "bind_helper", 0))) return;
-  int arm = kind == LR_DEF && nt_int(x->c->nt, node, "cond_arm", 0) ? mf_arm_base_len(name) : -1;
+  if (kind == LR_DEF && (nt_pass_flag(x->c->nt, node, NT_PF_COND_LONE_DISP) || nt_int(x->c->nt, node, "bind_helper", 0))) return;
+  int arm = kind == LR_DEF && nt_pass_flag(x->c->nt, node, NT_PF_COND_ARM) ? mf_arm_base_len(name) : -1;
   size_t len = arm >= 0 ? (size_t)arm : strlen(name);
   r->ev = lr_grow(r->ev, &r->cev, r->nev, sizeof *r->ev);
   char *copy = sp_xmalloc(len + 1);
@@ -31916,7 +31916,7 @@ int lr_mixin_body_site(const NodeTable *nt, int node, int frame) {
    incl_hook_acts_on_param answered it, -1 not asked). A live super is the
    caller's to ask: it depends on the point of the firing. */
 int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, int acts) {
-  return param && !nt_int(nt, dn, "cond_lone_disp", 0) && !incl_hook_called(nt, hb, param, acts) &&
+  return param && !nt_pass_flag(nt, dn, NT_PF_COND_LONE_DISP) && !incl_hook_called(nt, hb, param, acts) &&
          !lr_hook_calls_self_toplevel(nt, hb, 0);
 }
 /* ...and whether a hook's body hb holds a super, live or not */
@@ -32944,11 +32944,11 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   int main_ext = is_main && v->mix - 1 == LR_EXTEND;
   int main_inc = is_main && v->mix - 1 == LR_INCLUDE;
   /* Explicit receiver (`K.include(M)` at top level or in another body,
-     including autoload retry before `mixin_by_record` is set; keep `self`
-     when `mixin_by_record` is set so `class_eval { self.include(M) }` has a
+     including autoload retry before `NT_PF_MIXIN_BY_RECORD` is set; keep `self`
+     when `NT_PF_MIXIN_BY_RECORD` is set so `class_eval { self.include(M) }` has a
      receiver for fallback hook calls). */
   int rnode = !is_main ? nt_ref(nt, node, "receiver") : -1;
-  int recv = rnode >= 0 && (nt_int(nt, node, "mixin_by_record", 0) || nt_kind(nt, rnode) != NK_SelfNode) ? rnode : -1;
+  int recv = rnode >= 0 && (nt_pass_flag(nt, node, NT_PF_MIXIN_BY_RECORD) || nt_kind(nt, rnode) != NK_SelfNode) ? rnode : -1;
   /* a module the record cannot name (lr_mix_hook_unknown): `M.__send__(:included, K)`, which binds to the hook of
      the module M holds when the statement runs, or to Module's no-op */
   if (v->mod == LR_UNKNOWN_CLASS) {
@@ -33049,7 +33049,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
         (mxn && lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) ||
         (mcn && lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) ||
         (ext_hook && v->cls == v->mod) ||
-        !param || !lone || total != 1 || !(self_hook || sclass_hook || ext_hook) || nt_int(nt, dn, "cond_lone_disp", 0) ||
+        !param || !lone || total != 1 || !(self_hook || sclass_hook || ext_hook) || nt_pass_flag(nt, dn, NT_PF_COND_LONE_DISP) ||
         !(body_splice || wrap_splice) || is_builder ||
         (hb >= 0 && lr_node_has_super(nt, hb) &&
          (self_hook || sclass_hook ? lr_hook_super_live(c, v->mod, v->name, p) : lr_feat_ext_super_live(c, v->mod, v->name, dn, p))) ||
@@ -33829,7 +33829,7 @@ int elab_fire_after(Compiler *c, int list, int j) {
     LrEvent *v = &r->ev[i];
     if (v->mix) {   /* a mixin's: the module's hook, after the mixin (lr_fire_mixin) */
       int rn = nt_ref(nt, node, "receiver");
-      if ((body || nt_int(nt, node, "mixin_by_record", 0) || v->cls == LR_MAIN ||
+      if ((body || nt_pass_flag(nt, node, NT_PF_MIXIN_BY_RECORD) || v->cls == LR_MAIN ||
            (rn >= 0 && nt_kind(nt, rn) != NK_SelfNode)) &&
           v->stmt == e && v->node == node &&
           lr_fire_mixin(c, v, node, frame, p, &mix)) {
@@ -33920,7 +33920,7 @@ int elab_fire_after(Compiler *c, int list, int j) {
     /* The selector written by desugar_conditional_defs is part of
        installing the definition. A hook can capture it immediately. */
     int after = j + 1;
-    if (after < bn && nt_kind(nt, st[after]) == NK_GlobalVariableWriteNode && nt_int(nt, st[after], "disp_made", 0)) after++;
+    if (after < bn && nt_kind(nt, st[after]) == NK_GlobalVariableWriteNode && nt_pass_flag(nt, st[after], NT_PF_DISP_MADE)) after++;
     int at = after;
     int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + total));
     memcpy(out, st, sizeof(int) * (size_t)after);
@@ -37000,7 +37000,7 @@ ElabBody *elab_all_bodies(Compiler *c, int *n) {
           if (os > max_own[oi]) max_own[oi] = os;
         }
       }
-      if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0)) continue;
+      if (!nt_pass_flag(c->nt, mx[j].node, NT_PF_MIXIN_BY_RECORD)) continue;
       int fb = lr_frame_body(c->nt, mx[j].open);
       if (fb < 0 || (no > 0 && lr_has_int(own_bodies, no, fb))) continue;
       if (os >= 0) {
@@ -37129,7 +37129,7 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt) {
   for (int i = only_stmt >= 0 ? elab_class_mixin_stmt_first(c, cls, only_stmt) : 0;
        i >= 0 && i < nmx;
        i = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, cls, i) : i + 1)
-    if (nt_int(c->nt, mx[i].node, "mixin_by_record", 0) && lr_frame_body(c->nt, mx[i].open) == body) return mx[i].open;
+    if (nt_pass_flag(c->nt, mx[i].node, NT_PF_MIXIN_BY_RECORD) && lr_frame_body(c->nt, mx[i].open) == body) return mx[i].open;
   return -1;
 }
 
@@ -37637,7 +37637,7 @@ static char *lr_def_text(Compiler *c, int node) {
   if (k == NK_DefNode) {
     /* (a conditional def's arm, `m#__condN`: the name the program wrote) */
     nm = nt_str(nt, node, "name"); pre = lr_def_of_alias(nt, node) ? "alias " : "def ";
-    if (nm && nt_int(nt, node, "cond_arm", 0)) len = mf_arm_base_len(nm);
+    if (nm && nt_pass_flag(nt, node, NT_PF_COND_ARM)) len = mf_arm_base_len(nm);
   }
   else if (k == NK_CallNode) nm = nt_str(nt, node, "name");
   else if (k == NK_AliasMethodNode) nm = "alias";
@@ -37733,7 +37733,7 @@ void elab_note_conditional_defs(Compiler *c) {
       const LrDef *v = &h->v[j];
       NodeKind k = nt_kind(nt, v->node);
       /* (a dispatcher over a conditional def's arms is no def of the program's: its arms are) */
-      if (k == NK_DefNode && (nt_int(nt, v->node, "cond_lone_disp", 0) || nt_int(nt, v->node, "bind_helper", 0))) continue;
+      if (k == NK_DefNode && (nt_pass_flag(nt, v->node, NT_PF_COND_LONE_DISP) || nt_int(nt, v->node, "bind_helper", 0))) continue;
       /* (`K ||= v` leaves K set whether it writes or not: only what holds it decides) */
       int or_w = k == NK_ConstantOrWriteNode || k == NK_ConstantPathOrWriteNode;
       lr_cond_def(c, v->node, v->body, v->may && !or_w);
@@ -41226,7 +41226,7 @@ int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int
       }
       if (v->kind == LR_DEF) {
         if (!v->unplaced && !v->body && !v->may &&
-            !nt_int(c->nt, v->node, "cond_lone_disp", 0) &&
+            !nt_pass_flag(c->nt, v->node, NT_PF_COND_LONE_DISP) &&
             !an_in_md_guard(c->nt, comp_parent_map(c), v->node)) {
           LoadPoint vp = elab_point_of(c, v->node);
           if (vp.region >= 0 && (p.region < 0 || (elab_cmp(vp, p) == PROG_BEFORE && !lr_may_not_have_run(c, v, p))))

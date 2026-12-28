@@ -693,7 +693,7 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
      that misses the name to its own, with the block, and the classes left answer the name. It is the builtin
      reader's, which leaves the block unused, where the block kept it: no row of the reader takes one, and the
      call answered an always-raise beside the method_missing's value) */
-  if (nt_int(nt, id, "mm_split", 0)) return 1;
+  if (nt_pass_flag(nt, id, NT_PF_MM_SPLIT)) return 1;
   /* (a method_missing of a class the receiver may be, or of a builtin's reopening, may take the block: where
      the receiver's classes are not known, any class's. Not a block that is nil at each call: none goes to a
      method_missing either, as `def s(o, m, *a, &b) = o.__send__(m, *a, &b)` called without one hands on; asked
@@ -11687,7 +11687,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      method_missing is called for its name, as for a name without `?`) */
   /* (nor a respond_to? probe: its type says whether the receiver has the
      method, which the name alone does not, desugar_respond_to_probe) */
-  if (nl > 0 && name[nl - 1] == '?' && !dyn_arm_to_mm(c, id, recv, rt) && !nt_int(nt, id, "rt_probe", 0)) { *out = TY_BOOL; return 1; }
+  if (nl > 0 && name[nl - 1] == '?' && !dyn_arm_to_mm(c, id, recv, rt) && !nt_pass_flag(nt, id, NT_PF_RT_PROBE)) { *out = TY_BOOL; return 1; }
 
   if (sp_streq(name, "to_s") || sp_streq(name, "inspect") ||
       sp_streq(name, "chr") || sp_streq(name, "to_str")) { *out = TY_STRING; return 1; }
@@ -12584,7 +12584,7 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
     }
     if (!own_cm && nblk >= 0 && nt_kind(nt, nblk) == NK_BlockNode) ie_kind = 1;
     else if (!own_cm && rt == TY_CLASS && nblk >= 0 && nt_kind(nt, nblk) == NK_BlockArgumentNode) ie_kind = 1;
-    else if (nt_int(nt, id, "ie_usite", 0)) { *out = TY_POLY; return 1; }
+    else if (nt_pass_flag(nt, id, NT_PF_IE_USITE)) { *out = TY_POLY; return 1; }
   }
   if (!ie_kind && recv >= 0 && ty_is_object(rt) && nt_ref(nt, id, "block") >= 0)
     ie_kind = comp_trampoline_kind(c, call_target(c, id, ty_object_class(rt), name, 0, NULL)) != 0;

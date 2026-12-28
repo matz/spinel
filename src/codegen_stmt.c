@@ -20932,7 +20932,7 @@ static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, con
       return 1;
     }
   }
-  int sc_attr = recv >= 0 && (nt_int(nt, id, "sg_attr_decl", 0) || nt_int(nt, id, "mixin_by_record", 0) ||
+  int sc_attr = recv >= 0 && (nt_int(nt, id, "sg_attr_decl", 0) || nt_pass_flag(nt, id, NT_PF_MIXIN_BY_RECORD) ||
                               nt_int(nt, id, "attr_by_record", 0) ||
                               elab_body_mixin_guarded(c, id) || elab_body_extend_guarded(c, id));
   {
@@ -20947,7 +20947,7 @@ static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, con
          sp_streq(nm, "module_function") || sp_streq(nm, "private") || sp_streq(nm, "protected") ||
          sp_streq(nm, "public") || sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") ||
          sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr") ||
-         (nt_int(nt, id, "mixin_by_record", 0) && is_send_family(nm))) &&
+         (nt_pass_flag(nt, id, NT_PF_MIXIN_BY_RECORD) && is_send_family(nm))) &&
         /* (asked last: only a word's bare call looks up the def it is in) */
         !(recv < 0 && bare_word_runs_own_def(c, id, nm))))
     return 0;
@@ -21377,7 +21377,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
     int own = (int)nt_int(nt, id, "mixin_own_call", 0);
     const char *mnm = own > 0 ? nt_str(nt, id, "name") : NULL;
     int dn = own - 1;
-    const char *why = !mnm ? NULL : nt_int(nt, dn, "cond_dispatch", 0) ? "a condition defines"
+    const char *why = !mnm ? NULL : nt_pass_flag(nt, dn, NT_PF_COND_DISPATCH) ? "a condition defines"
                     : own_mixin_body_reaches_builtin(c, dn) ? "may call super or a builtin mixin" : NULL;
     if (why) {
       char msg[600];
@@ -23497,11 +23497,11 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
           int body_rm = body_edit_version(c, stmts[k]);
           int sclass_bad_mix = sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 &&
                                snm && (is_include_name(snm) || is_prepend_name(snm)) &&
-                               !nt_int(nt, stmts[k], "mixin_by_record", 0) && exk != NK_SelfNode;
+                               !nt_pass_flag(nt, stmts[k], NT_PF_MIXIN_BY_RECORD) && exk != NK_SelfNode;
           /* (...nor is one in a method's `class << self` that no cell guards: it mixes in when the method runs) */
           if (!sclass_bad_mix && sk == NK_CallNode && nt_ref(nt, stmts[k], "receiver") < 0 && snm &&
               (is_include_name(snm) || is_prepend_name(snm)) && call_in_def_body(nt, id) &&
-              !nt_int(nt, stmts[k], "mixin_by_record", 0) && !elab_body_extend_guarded(c, stmts[k])) {
+              !nt_pass_flag(nt, stmts[k], NT_PF_MIXIN_BY_RECORD) && !elab_body_extend_guarded(c, stmts[k])) {
             emit_sclass_refusal_or_defer(c, stmts[k], "an include or prepend in a `class << self` inside a method is "
                                          "supported only in a class method of a class with no subclass or of a module, "
                                          "with modules the program defines that have no hook for it, and that nothing else extends "

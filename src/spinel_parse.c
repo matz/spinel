@@ -474,6 +474,10 @@ static int sp_file_id_defers(int i) {
   if (sp_file_defer_force && sp_file_defer_force[i]) return sp_file_defer_force[i] == 2;
   return sp_path_defers(sp_file_table[i]);
 }
+static void sp_defer_paths_reset(void) {
+  for (int k = 0; k < sp_defer_npaths; k++) free(sp_defer_paths[k]);
+  sp_defer_npaths = 0;
+}
 static void sp_defer_paths_mark(NodeTable *nt) {
   for (int i = 0; i < sp_file_count; i++)
     if (sp_file_id_defers(i)) nt_put_file_defers(nt, i);
@@ -3541,6 +3545,12 @@ static void sp_req_place(int k) {
   sp_req_slots[i] = k;
 }
 
+static void sp_feature_reset(void) {
+  for (int k = 0; k < sp_req_feats_n; k++) free(sp_req_feats[k]);
+  sp_req_feats_n = 0;
+  for (int i = 0; i < sp_req_nslots; i++) sp_req_slots[i] = -1;
+}
+
 static void sp_feature_mark(const char *name) {
   if (!name || sp_req_find(name) >= 0) return;
   sp_req_feats = sp_grow_strs(sp_req_feats, sp_req_feats_n, &sp_req_feats_cap, 64);
@@ -3631,6 +3641,11 @@ static int sp_file_count = 0, sp_file_cap = 0;
    (a require_relative, the entry) changes nothing. */
 static int sp_tier_merge(int old, int tier) { return tier > old ? tier : old; }
 
+static void sp_file_table_reset(void) {
+  for (int i = 0; i < sp_file_count; i++) free(sp_file_table[i]);
+  sp_file_count = 0;
+}
+
 static int sp_new_file(const char *path, int tier) {
   int cap = sp_file_cap;
   sp_file_table = sp_grow_strs(sp_file_table, sp_file_count, &sp_file_cap, 8);
@@ -3669,7 +3684,7 @@ static void sp_insert_file_slots(int at, int count) {
 
 static int sp_intern_file(const char *path, int tier) {
   for (int i = 0; i < sp_file_count; i++)
-    if (strcmp(sp_file_table[i], path) == 0) {
+    if (sp_file_table[i] && strcmp(sp_file_table[i], path) == 0) {
       sp_file_tier[i] = (unsigned char)sp_tier_merge(sp_file_tier[i], tier);
       return i;
     }
@@ -9800,6 +9815,12 @@ static struct { int w_ruby, x_orig_msg, dyn; } sp_boot_prog;
 static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   SpLoadGraph g;
   memset(&g, 0, sizeof g);
+  sp_file_table_reset();
+  sp_feature_reset();
+  sp_defer_paths_reset();
+  sp_gem_own = 0;
+  sp_inline_rbs_failed = 0;
+  sp_parse_reported = 0;
   g_require_unread = 0;
   sp_has_non_boot_feature = 0;
   sp_has_fileless_feature = 0;
@@ -9901,6 +9922,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
     for (int f = 0; f < g.nfile; f++) nt->file_roots[f] = g.gf[f]->root;
     if (g_dump_load_graph) { sp_load_graph_dump(&g); sp_load_order_dump(&g); }
   }
+  sp_roots_set(&g, NULL, 0);
   sp_load_graph_free(&g);
   sp_au_reset();
   sp_au_place_reset();
@@ -9921,11 +9943,23 @@ NodeTable *sp_parse_file(const char *source_file, const char *argv0) {
   return sp_parse_graph(source_file, argv0);
 }
 
+static int sp_nt_has_file_path(const NodeTable *nt, const char *canon) {
+  if (!nt || !canon) return 0;
+  int nr = nt_nroots(nt);
+  for (int f = 0; f < nr; f++) {
+    const char *fp = nt_str(nt, nt_root(nt, f), "file_path");
+    if (fp && strcmp(fp, canon) == 0) return 1;
+  }
+  return 0;
+}
+
 /* Splice `builtins/enumerator_lazy.rb` (and any unloaded `builtins/*.rb` it
    references) directly into an already-parsed `NodeTable`, so `lazy_retry`
    does not re-read or re-parse the user's program. Builtin boot libraries
    under `builtins/` contain no `require`/`autoload` sites and need no package
-   add-ons. Returns 1 on success, 0 on I/O or parse error. */
+   add-ons. Returns 1 on success, -1 if a selected boot library resolves to a
+   non-builtin `-I` override (caller should fall back to `sp_parse_file` so
+   load sites and graph resolution run in full), or 0 on I/O or parse error. */
 int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
   if (!nt || !g_lazy_values || getenv("SPINEL_NO_BUILTINS") != NULL) return 1;
   if (sp_feature_required("builtins/enumerator_lazy")) return 1;
@@ -9935,23 +9969,32 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
   int nlib = 0, cap = 0;
   sp_boot_collect_builtins(lib_dir, &libs, &nlib, &cap, NULL);
   if (!nlib) { free(libs); return 1; }
-  for (int i = 0; i < nlib; i++) libs[i].loaded = sp_feature_required(libs[i].lib) ? 1 : 0;
   SpSrcFile *srcs = sp_xcalloc((size_t)nlib, sizeof *srcs);
   char **texts = sp_xcalloc((size_t)nlib, sizeof *texts);
   char **canons = sp_xcalloc((size_t)nlib, sizeof *canons);
+  for (int i = 0; i < nlib; i++) {
+    canons[i] = sp_canonical_path(libs[i].path);
+    libs[i].loaded = (sp_feature_required(libs[i].lib) || sp_nt_has_file_path(nt, canons[i])) ? 1 : 0;
+  }
   int *order = sp_xmalloc(sizeof(int) * (size_t)nlib);
   SpNames facts = { NULL, 0, 0, 0 };
-  int added = 0, ok = 1;
-  for (int changed = 1; changed && ok; ) {
+  int added = 0, ok = 1, fallback = 0;
+  for (int changed = 1; changed && ok && !fallback; ) {
     changed = 0;
     int dyn = sp_boot_prog.dyn || sp_names_has(&facts, "dyn");
-    for (int i = 0; i < nlib && ok; i++) {
+    for (int i = 0; i < nlib && ok && !fallback; i++) {
       SpBootLib *b = &libs[i];
       if (b->loaded) continue;
       if (!strcmp(b->lib, "builtins/enumerator_lazy") ? 0 : !sp_boot_lib_named(&facts, b, dyn)) continue;
       if ((sp_boot_prog.w_ruby || sp_names_has(&facts, "w:Ruby")) && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if ((sp_boot_prog.x_orig_msg || sp_names_has(&facts, "x:original_message")) && !strcmp(b->lib, "builtins/did_you_mean")) continue;
       if (!strcmp(b->lib, "builtins/socket_ancillary_data") && !sp_feature_required("socket")) continue;
+      /* A `-I` feature-root override may contain `require`/`require_relative`,
+         `autoload`, or inline RBS that require full graph loading. */
+      if (b->tier != SP_LIB_BUILTIN) {
+        fallback = 1;
+        break;
+      }
       size_t tlen = 0;
       char *text = sp_lib_text_appended(read_file_len(b->path, &tlen), &tlen, b->path, b->tier);
       if (!text) {
@@ -9961,7 +10004,6 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
         break;
       }
       texts[i] = text;
-      canons[i] = sp_canonical_path(b->path);
       sp_src_file_parse(&srcs[i], text, tlen, canons[i]);
       if (srcs[i].parser.error_list.size) {
         sp_report_parse_errors(&srcs[i].parser, canons[i]);
@@ -9978,10 +10020,20 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
       changed = 1;
     }
   }
-  if (ok && added > 0) {
+  if (ok && !fallback && added > 0) {
     int old_nroots = nt->nfile_roots ? nt->nfile_roots : 1;
     nt_insert_file_slots(nt, old_nroots, added);
     sp_insert_file_slots(old_nroots, added);
+    for (int j = 0; j < added; j++) {
+      int i = order[j];
+      int fid = old_nroots + j;
+      sp_file_table[fid] = sp_xstrdup(canons[i]);
+      sp_file_tier[fid] = (unsigned char)libs[i].tier;
+      sp_file_defer_force[fid] = 0;
+      nt_put_file(nt, fid, canons[i]);
+      nt_put_file_tier(nt, fid, libs[i].tier);
+      sp_feature_mark(libs[i].lib);
+    }
     int *roots = sp_xrealloc(nt->file_roots, sizeof(int) * (size_t)(old_nroots + added));
     if (!nt->file_roots) roots[0] = nt->root_id;
     nt->file_roots = roots;
@@ -9998,15 +10050,10 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
       .builtin = 1,
       .bi_base = -1,
     };
+    int disp_before = sp_file_count;
     for (int j = 0; j < added; j++) {
       int i = order[j];
       int fid = old_nroots + j;
-      sp_file_table[fid] = sp_xstrdup(canons[i]);
-      sp_file_tier[fid] = (unsigned char)libs[i].tier;
-      sp_file_defer_force[fid] = 0;
-      nt_put_file(nt, fid, canons[i]);
-      nt_put_file_tier(nt, fid, libs[i].tier);
-      sp_feature_mark(libs[i].lib);
       g_flat_file = fid;
       g_parser = &srcs[i].parser;
       g_in_pattern = 0;
@@ -10014,10 +10061,16 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
       g_flat.top_stmts = NULL;
       g_flat.disp = NULL;
       g_flat.ndisp = 0;
+      int df0 = sp_file_count;
+      sp_build_disp_spans(g_parser, fid);
+      for (int df = df0; df < sp_file_count; df++) nt_put_file(nt, df, sp_file_table[df]);
       size_t ssym_cap = 0;
       SpSymId *ssym_map = sp_pm_sym_push(g_parser, &ssym_cap);
       int boot_root = flatten(srcs[i].root);
       sp_pm_sym_pop(ssym_map, ssym_cap);
+      free(g_flat.disp);
+      g_flat.disp = NULL;
+      g_flat.ndisp = 0;
       emit_int(boot_root, "load_file", fid);
       emit_str(boot_root, "file_path", canons[i]);
       char *bare = sp_bare_features_path(lib_dir, canons[i], NULL, -1);
@@ -10028,6 +10081,10 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
         int ld_id = sp_boot_emit_load_node(fid, libs[i].lib, boot_at++);
         emit_int(boot_root, "load_by", ld_id);
       }
+    }
+    if (sp_file_count > disp_before) {
+      sp_defer_paths_mark(nt);
+      sp_file_tiers_mark(nt);
     }
     g_flat = saved;
     nt->nfile_roots = old_nroots + added;
@@ -10048,7 +10105,7 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
   free(texts);
   sp_names_free(&facts);
   free(libs);
-  return ok;
+  return fallback ? -1 : ok;
 }
 
 /* Parse a Ruby snippet -- compiler-written text, or a class_eval string a

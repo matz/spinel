@@ -1423,12 +1423,21 @@ typedef struct {
    a raise at the chain, the compile without the class, which this process then makes. What a child writes to stderr
    is kept until its code generation is over, and what is left of it when the child ends, however it ends, this
    process writes. The RBS seed file is this process's to remove. */
+static char g_eval_cleanup_path[4096];
+static void cleanup_eval_temp(void) {
+  if (g_eval_cleanup_path[0] &&
+      (remove(g_eval_cleanup_path) == 0 || errno == ENOENT)) {
+    g_eval_cleanup_path[0] = '\0';
+  }
+}
+
 #if defined(_WIN32)
 static int lazy_retry_child(void) { return 0; }
 void lazy_retry_note(int refused, const char *file, int line) { (void)refused; (void)file; (void)line; }
 int lazy_retry_placed(const char *file, int line) { (void)file; (void)line; return 0; }
 static int lazy_retry_begin(const NodeTable *nt, const CliOpts *o) { (void)nt; (void)o; return 0; }
 static void lazy_retry_compiled(int ok) { (void)ok; }
+static void lazy_retry_parsed(void) { }
 #else
 static struct { int child, met, words, keep, tell; } g_lzr = { 0, 0, -1, -1, -1 };
 /* The chains the first child met, by the file and the line of their `lazy` (line 0: one it could not tell) */
@@ -1449,6 +1458,11 @@ static void lazy_retry_say(int from) {
   while ((n = read(from, buf, sizeof buf)) > 0)
     for (ssize_t at = 0, w; at < n; at += w) if ((w = write(2, buf + at, (size_t)(n - at))) <= 0) return;
   if (ftruncate(from, 0) != 0) return;
+}
+/* The second parse is over: its warnings are the first one's, which stand */
+static void lazy_retry_parsed(void) {
+  fflush(stderr);
+  if (g_lzr.keep >= 0 && ftruncate(g_lzr.words, 0) == 0) lseek(g_lzr.words, 0, SEEK_SET);
 }
 static void lazy_retry_tell(const char *file, int line) {
   LazyRetryAt at = { lazy_retry_file(file), line };
@@ -1496,6 +1510,7 @@ static void lazy_retry_on_signal(int sig) {
 /* End as the child did */
 static void lazy_retry_end(int status) {
   rbs_seed_remove();
+  cleanup_eval_temp();
   int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
   if (sig) { signal(sig, SIG_DFL); raise(sig); }
   _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 1);
@@ -1528,6 +1543,7 @@ static pid_t lazy_retry_fork(int which, int *words, int *told, int *status) {
     prctl(PR_SET_PDEATHSIG, SIGTERM);   /* (SIGKILL reaches no handler) */
 #endif
     if (g_lzr_sig || getppid() != self) _exit(1);
+    g_eval_cleanup_path[0] = '\0';
     close(p[0]);
     g_lzr.child = which;
     g_lzr.tell = p[1];
@@ -2678,14 +2694,6 @@ ready_to_link:;
   return run_rc ? 1 : 0;
 }
 
-static char g_eval_cleanup_path[4096];
-static void cleanup_eval_temp(void) {
-  if (g_eval_cleanup_path[0] &&
-      (remove(g_eval_cleanup_path) == 0 || errno == ENOENT)) {
-    g_eval_cleanup_path[0] = '\0';
-  }
-}
-
 int main(int argc, char **argv) {
 #ifdef SP_WORK_COUNT
   atexit(work_report);
@@ -2815,10 +2823,18 @@ int main(int argc, char **argv) {
                                                    &target_i386, &target_apple, &cc_excludes_newlib);
   double tm_front = sp_timing_now();
   NodeTable *nt = sp_parse_file(o.source, argv[0]);
-  cleanup_eval_temp();
   if (nt && lazy_retry_begin(nt, &o)) {
-    if (!sp_splice_lazy_boot(nt, argv[0])) { nt_free(nt); nt = NULL; }
+    int sr = sp_splice_lazy_boot(nt, argv[0]);
+    if (sr < 0) {
+      nt_free(nt);
+      nt = sp_parse_file(o.source, argv[0]);
+      if (nt) lazy_retry_parsed();
+    } else if (sr == 0) {
+      nt_free(nt);
+      nt = NULL;
+    }
   }
+  cleanup_eval_temp();
   if (!nt) {
     /* an inline RBS error has been reported at the annotation */
     if (!sp_inline_rbs_failed && !sp_parse_reported) fprintf(stderr, "spinel: parse failed for '%s'\n", o.source);

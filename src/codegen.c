@@ -18722,6 +18722,9 @@ static void emit_root_conv_fn(Compiler *c, Buf *b) {
     Buf gb = {0};
     if (emit_root_conv_guard(c, root_conv_names[w], &gb)) buf_printf(b, "if (!(%s)) break; ", gb.p);
     free(gb.p);
+    /* (Object's and Kernel's are not a BasicObject's) */
+    if (c->scopes[rm].class_id < 0 || c->scopes[rm].class_id != comp_core_class(c, CORE_BASIC_OBJECT))
+      buf_puts(b, "if (self.tag == SP_TAG_OBJ && self.cls_id == SP_BUILTIN_BASIC_OBJECT) break; ");
     int disp_ifn = root_conv_cond_disp_if(c, rm);
     if (disp_ifn >= 0) {
       /* (a top-level def under a condition: its dispatcher's else arm raises NoMethodError, which names main, where
@@ -18913,10 +18916,12 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   int tmi = h.mi, callee = h.def_class;
   if (callee < 0) {
     /* (#to_int's, #to_str's and #to_hash's rows: the roots', where the chain has none: emit_root_conv_arms) */
-    int rm = !reader.name && (w == 0 || w == 3 || w == 5) ? root_conv_arm_method(c, i, kconv_name(w)) : -1;
+    int ifn = -1, rm = !reader.name && (w == 0 || w == 3 || w == 5) ? root_conv_class_arm(c, i, kconv_name(w), &ifn) : -1;
     if (rm >= 0) {
       if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
-      buf_printf(b, "      case %d: if (out) { ", w);
+      buf_printf(b, "      case %d: ", w);
+      if (ifn >= 0) { buf_puts(b, "if (!"); emit_cond_disp_live(c, ifn, b); buf_puts(b, ") return 0; "); }
+      buf_puts(b, "if (out) { ");
       emit_root_conv_call(c, rm, "cls_id", b);
       buf_puts(b, "*out = r; } return 1;\n");
       return;

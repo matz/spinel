@@ -19797,7 +19797,7 @@ static void container_block_param_iter_literals(Compiler *c, Scope *sc, const ch
    pass, whose next round walks under a new generation. Leaving it out had
    every path into the cycle walk it again. */
 enum { WBA_H_NODE, WBA_H_LOCAL, WBA_H_SELF, WBA_A_NODE, WBA_A_ELEM, WBA_A_ROWS, WBA_A_ROWS_MAX = WBA_A_ROWS + 2, WBA_A_LOCAL, WBA_A_SELF,
-       WBA_A_CALLERS, WBA_A_CALLEES };
+       WBA_A_CALLERS, WBA_A_CALLEES, WBA_A_NAMES };
 typedef struct { signed char kind, depth; int id; const void *ptr; TyKind a, b; } WbActive;
 static WbActive wb_active[128];
 static int wb_active_n = 0;
@@ -20556,7 +20556,7 @@ static int *proc_call_sites(Compiler *c, int lit, int *n) {
    arrays are the same from each of its stores, and a change it reports
    ends the generation at the next store or walk. */
 typedef struct { unsigned gen; TyKind elem; signed char depth, poly_depth; } WbasRec;
-enum { WBAS_CALLERS = 5, WBAS_CALLEES, WBAS_KINDS };
+enum { WBAS_CALLERS = 5, WBAS_CALLEES, WBAS_NAMES, WBAS_KINDS };
 static struct { int cap; WbasRec *rec[WBAS_KINDS]; } wbas_memo;
 static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
 /* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks
@@ -22544,12 +22544,94 @@ static int widen_once_per_variable(Compiler *c, int r, TyKind elem, int depth, i
 static int widen_callee_stores(Compiler *c, int r, TyKind elem, int depth) {
   return widen_once_per_variable(c, r, elem, depth, WBAS_CALLEES, WBA_A_CALLEES, widen_callee_stores_1);
 }
+/* Is node n a plain write of a variable (`h2 = ...`, `@h = ...`)? */
+static int variable_write(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  return k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
+         k == NK_ClassVariableWriteNode || k == NK_ConstantWriteNode;
+}
+/* ...or a read of one? */
+static int variable_read(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
+  return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
+         k == NK_ClassVariableReadNode || k == NK_ConstantReadNode;
+}
+/* The variable write that node n's value goes to, through parentheses and the arms of `||`, `&&` and a condition
+   (`g = h || {}`, `g = f ? h : {}`), or -1. */
+static int written_from(const NodeTable *nt, const int *par, int n) {
+  for (int d = 0; d < 16; d++) {
+    int up = n >= 0 && n < nt->par_cap ? par[n] : -1;
+    if (up < 0 || up >= nt->par_cap) return -1;
+    if (variable_write(nt, up)) return nt_ref(nt, up, "value") == n ? up : -1;
+    NodeKind k = nt_kind(nt, up);
+    int bn = 0;
+    const int *b = k == NK_StatementsNode ? nt_arr(nt, up, "body", &bn) : NULL;
+    if (b ? b[bn - 1] != n
+          : k == NK_IfNode || k == NK_UnlessNode ? nt_ref(nt, up, "predicate") == n
+          : k != NK_ParenthesesNode && k != NK_ElseNode && k != NK_OrNode && k != NK_AndNode) return -1;
+    n = up;
+  }
+  return -1;
+}
+/* The Arrays stored in the container `r` reads under another variable that holds it: one written from r's (`h2 = h`),
+   or one that r's is written from (`h = @h`, `h = h2 = {}`). */
+static int widen_stored_elem_sources(Compiler *c, int r, TyKind elem, int depth);
+/* The Arrays stored in the instance variable that call `v` reads by an attribute's reader (`t.rows[0] << "s"`). */
+static int widen_reader_stores(Compiler *c, int v, TyKind elem, int depth) {
+  const char *ivn = NULL;
+  IvarSlots sl;
+  int ch = 0;
+  if (nt_kind(c->nt, v) != NK_CallNode) return 0;
+  int n = ivar_value_slots(c, v, &ivn, &sl);
+  if (n <= 0) return 0;
+  for (int i = 0; i < n; i++)
+    for (int e = comp_vsite_first(c, VS_READ, NK_InstanceVariableReadNode, ivn, sl.cls[i]); e >= 0; e = comp_vsite_next(c, e)) {
+      int x = comp_vsite_node(c, e);
+      if (nt_kind(c->nt, x) != NK_InstanceVariableReadNode || !sp_streq(nt_str(c->nt, x, "name"), ivn) ||
+          comp_ivar_owner(c, x) != sl.cls[i]) continue;
+      ch |= widen_stored_elem_sources(c, x, elem, depth + 1);
+      break;
+    }
+  ivar_slots_free(&sl);
+  return ch;
+}
+/* (each variable that value v can be) */
+static int widen_value_names_stores(Compiler *c, int v, TyKind elem, int depth) {
+  int leaves[16], ch = 0;
+  int n = value_leaves_ex(c, v, leaves, 0, 16, VL_NIL);
+  for (int i = 0; i < n; i++) {
+    int l = nt_paren_single(c->nt, leaves[i]);
+    int o = variable_read(c->nt, l) || variable_write(c->nt, l) ? first_read_of(c, l) : -1;
+    ch |= o >= 0 ? widen_stored_elem_sources(c, o, elem, depth + 1) : l >= 0 ? widen_reader_stores(c, l, elem, depth) : 0;
+  }
+  return ch;
+}
+static int widen_other_names_stores(Compiler *c, int r, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  int ch = 0;
+  if (!par) return 0;
+  const VsKind sites[2] = { VS_READ, VS_WRITE };
+  for (int k = 0; k < 2; k++)
+    for (int e = comp_vsite_first_of(c, sites[k], r); e >= 0; e = comp_vsite_next(c, e)) {
+      if (!comp_same_variable(c, comp_vsite_var(c, e), r)) continue;
+      int x = comp_vsite_node(c, e);
+      /* (what this read or write is the value of) */
+      int up = written_from(nt, par, x), o = up >= 0 ? first_read_of(c, up) : -1;
+      if (o >= 0) ch |= widen_stored_elem_sources(c, o, elem, depth + 1);
+      if (k == 0 || !variable_write(nt, x)) continue;
+      ch |= widen_value_names_stores(c, nt_ref(nt, x, "value"), elem, depth);
+    }
+  return ch;
+}
 static int widen_stored_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
   int ch = widen_stored_sources(c, r, elem, depth, 0);
   r = nt_paren_single(c->nt, r);
   if (r < 0) return ch;
   if (nt_kind(c->nt, r) == NK_LocalVariableReadNode)
     ch |= widen_once_per_variable(c, r, elem, depth, WBAS_CALLERS, WBA_A_CALLERS, widen_caller_elem_sources);
+  if (nt_kind(c->nt, r) == NK_CallNode && depth <= 6) ch |= widen_reader_stores(c, r, elem, depth);
+  if (variable_read(c->nt, r)) ch |= widen_once_per_variable(c, r, elem, depth, WBAS_NAMES, WBA_A_NAMES, widen_other_names_stores);
   return ch | widen_callee_stores(c, r, elem, depth);
 }
 static int widen_boxed_elem_sources_1(Compiler *c, int r, TyKind elem, int depth) {

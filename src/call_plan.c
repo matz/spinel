@@ -33338,7 +33338,7 @@ int cplan_cside_mm_hook_ok(Compiler *c, int ci) {
   int own = cplan_mm_owner(c, -1, ci, 1).hook;
   if (own < 0 || (c->scopes[own].blk_param && c->scopes[own].blk_param[0]) || c->scopes[own].yields) return 0;
   int hd = c->scopes[own].def_node;
-  return hd >= 0 && !nt_int(c->nt, hd, "cond_dispatch", 0) && !nt_int(c->nt, hd, "cond_lone_disp", 0);
+  return hd >= 0 && !nt_pass_flag(c->nt, hd, NT_PF_COND_DISPATCH) && !nt_pass_flag(c->nt, hd, NT_PF_COND_LONE_DISP);
 }
 static int cside_mm_noted(int ci, const char *name) {
   for (int i = 0; i < g_ncside_mm; i++)

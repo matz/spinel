@@ -1558,10 +1558,21 @@ static int cplan_root_defs_cover(Compiler *c, int call, int cls, const char *nam
   const LrDef *d0 = vs[0].v;
   return !d0->may && nt_kind(c->nt, d0->node) == NK_DefNode && elab_def_before_call(c, call, d0->node) == 1;
 }
-/* Is scope s an entry whose else arm answers for none (VerEntry.absent 2)? */
-static int ver_scope_answers_none(const Compiler *c, int s) {
-  for (int i = 0; c->scopes[s].entry && i < c->nver_entries; i++)
-    if (c->ver_entries[i].scope == s && c->ver_entries[i].absent == 2) return 1;
+static int ct_after_point(Compiler *c, int id);
+/* Is scope s, the method of cls's `name` call `call` finds, an entry that answers at every state the call may meet: its
+   else arm answers for none (VerEntry.absent 2), or the record tells that a version is live wherever the call runs
+   (elab_call_span names no empty stretch)? */
+static int ver_scope_answers_all(Compiler *c, int call, int cls, const char *name, int s) {
+  if (!c->scopes[s].entry) return 0;
+  for (int i = 0; i < c->nver_entries; i++) {
+    if (c->ver_entries[i].scope != s) continue;
+    if (c->ver_entries[i].absent) return c->ver_entries[i].absent == 2;
+    const LrDef *ds[VER_MAX_ARMS];
+    int n = elab_call_span(c, call, cls, name, 0, ct_after_point(c, call), NULL, ds, VER_MAX_ARMS);
+    if (n < 1 || n > VER_MAX_ARMS) return 0;
+    for (int k = 0; k < n; k++) if (!ds[k]) return 0;
+    return 1;
+  }
   return 0;
 }
 /* A program's own method on builtin class root (CORE_OBJECT, CORE_NUMERIC,
@@ -1581,11 +1592,11 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
      only a name the builtin owns (Kernel's tap, frozen?) could tell apart,
      so that call keeps the builtin's, as before the def. One in a block the
      record runs at once (`[1].map { |o| o.tap }`) has its statement's
-     point, where the record answers below. The root's entry whose else
-     arm answers for none, the builtin's (VerEntry.absent 2), tells which at
+     point, where the record answers below. The root's entry that answers at
+     every state the call may meet (ver_scope_answers_all) tells which at
      run time wherever the call runs. */
   int rci = comp_core_class(c, root);
-  int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1, told = mi >= 0 && ver_scope_answers_none(c, mi);
+  int mi = rci >= 0 ? call_target(c, call, rci, name, 0, NULL) : -1, told = mi >= 0 && ver_scope_answers_all(c, call, rci, name, mi);
   int in_clo = !told && cplan_root_keeps_builtin(c, call, cls, name);
   /* (...but not where the record proves the root's def, or an alias of a method to the name, the one version the call
      meets wherever it runs (cplan_window_version): a closure made once it has run, which nothing removes, runs after
@@ -4360,9 +4371,8 @@ static int exc_self_call_method(const char *name) {
   for (int k = 0; names[k]; k++) if (sp_streq(name, names[k])) return 1;
   return 0;
 }
-/* Is Kernel's function uname one a super reaches by its bare call: not one that reads its caller's frame, which the
-   method's is not, nor one an emitter of its own iterates but loop and catch, which take the method's block */
-static int kernel_fn_super_path(const char *uname) {
+/* See call_plan.h. */
+int kernel_fn_super_path(const char *uname) {
   return is_kernel_module_function(uname) && !is_frame_reading_function(uname) &&
          (kernel_fn_takes_block(uname) || !iter_row(BOP_KERNEL, uname, -1, 0));
 }
@@ -4426,11 +4436,12 @@ static int behind_kernel_fn_takes(Compiler *c, int id, const Scope *s, const cha
   return argc < 0 || !(kernel_fn_few_refuses(uname, argc, exp, sizeof exp) || (argc == 0 && str_in(uname, some)));
 }
 static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Scope *st, const char *uname, const char *bowner) {
-  /* (the stand-in a version entry's else arm calls for the call made before a later include or prepend too: a
-     call with an explicit receiver, which no private function answers, has raised by the entry's visibility at that
-     point, guard_visibility_at) */
+  /* (the stand-in a version entry's else arm calls for the call made before a later include or prepend too: a call
+     with an explicit receiver, which no private function answers, has raised by the entry's visibility at that point,
+     guard_visibility_at. Object's own stand-in is private itself, mixin_method_behind) */
   if (builtin_owner_kind(bowner) == BOWN_KERNEL && kernel_fn_super_path(uname) &&
-      (!st->super_behind || (behind_kernel_fn_takes(c, id, s, uname) && !behind_reached_from_outside(c, st, uname))))
+      (!st->super_behind || st->class_id == comp_core_class(c, CORE_OBJECT) ||
+       (behind_kernel_fn_takes(c, id, s, uname) && !behind_reached_from_outside(c, st, uname))))
     return BSP_KERNEL;
   int self = 0;
   const char *root = comp_super_builtin_root(c, st->class_id, &self);
@@ -20616,6 +20627,10 @@ int cplan_bare_settled(Compiler *c, int id, int self) {
     int late = elab_method_late(c, names[k]);
     for (int s = an_scopes_named_first(c, names[k]); s >= 0 && r; s = an_scopes_named_next(c, names[k], s)) {
       int d = c->scopes[s].def_node, j = c->scopes[s].class_id;
+      /* (Object's version entry, and the stand-in behind a guarded copy a late mixin puts in Object, are no defs of the
+         program's: the versions' own defs are asked) */
+      if (j >= 0 && j == comp_core_class(c, CORE_OBJECT) &&
+          (c->scopes[s].entry || (c->scopes[s].super_behind && c->scopes[s].unwritten))) continue;
       /* (an instance's chain holds its class's, its ancestors' and their modules' defs, and Object's) */
       if (self >= 0 && j >= 0 && j != self && !is_descendant(c, self, j) && j != comp_core_class(c, CORE_OBJECT)) {
         if (nmix < 0) nmix = class_mixin_set(c, self, &mix, &mcap);

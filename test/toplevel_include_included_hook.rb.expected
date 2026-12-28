@@ -1,0 +1,21 @@
+elsewhere in A
+[NoMethodError, false, false]
+[NoMethodError, false, false]
+false
+included in Object
+[:tag, true, true]
+[:tag, true, true]
+[:tag, true, true]
+[:tag, true, true]
+:tag
+:tag
+true
+:plain
+:built
+:made
+:made
+:quiet
+:quiet
+:other
+NoMethodError
+[A, Elsewhere, Object, Quiet, Building, Named]

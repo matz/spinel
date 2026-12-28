@@ -10525,7 +10525,8 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   /* An unreachable mixin cannot hide a method's recorded history. */
   int mix = nm && is_mixin_call(nm);
   if (mix && nt_int(nt, node, "refusal_dead", 0)) return;
-  /* Unconditionally loaded bare top-level `include M`: Object.include(M) */
+  /* Unconditionally loaded bare top-level `include M`: Object.include(M), whose hook fires as main's (from) */
+  int from = cls;
   if (mix && cls == LR_MAIN && !sg && recv < 0 && nt_int(nt, node, "toplevel_include_object", 0)) {
     int oc = comp_core_class(x->c, CORE_OBJECT);
     if (oc >= 0) cls = oc;
@@ -10800,8 +10801,8 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       /* include, extend or prepend on the body's own class: the module's
          hook fires after it (elab_fire_after) */
       if (mod >= 0 && !nested && fs == LR_FS_NONE && !sg &&
-          cls == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))
-        lr_mix_event(x, cls, node, av[i], mod, lr_mix_kind(nt, node, nm, sg));
+          from == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))
+        lr_mix_event(x, from, node, av[i], mod, lr_mix_kind(nt, node, nm, sg));
       /* ...and an include or prepend in a `class << self` body, on the
          singleton class */
       else if (mod >= 0 && !nested && fs == LR_FS_SCLASS && sg && !is_extend_name(nm) && cls == fc &&
@@ -10836,7 +10837,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   if (foreign_all && foreign_ok) {
     nt_node_set_int((NodeTable *)nt, node, "mixin_by_record", 1);
     if (!nested && fs == LR_FS_NONE && !sg &&
-        !(cls == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))) {
+        !(from == fc && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode))) {
       LrClass *fk = lr_class(x->r, cls);
       for (int mi = mix0; fk && mi < fk->nmix; mi++) {
         if (fk->mix[mi].node != node) continue;
@@ -38229,6 +38230,9 @@ int elab_mixin_may_not_run(const LrMixin *m) {
 static int lr_mixin_late(Compiler *c, int cls, const LrMixin *m);
 /* See analyze.h. */
 int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
+  /* (Object's own include a call runs ahead of, which mixin_ancestry_cells gave a cell) */
+  if (m->kind == LR_INCLUDE && cls >= 0 && cls == comp_core_class(c, CORE_OBJECT) && m->node >= 0 &&
+      nt_int(c->nt, m->node, "mixin_anc_cell", 0)) return 1;
   return m->asked && (m->kind == LR_INCLUDE || m->kind == LR_PREPEND) && cls >= 0 && cls < c->nclasses && c->classes[cls].def_node >= 0 &&
          m->open >= 0 ? 1 : lr_mixin_late(c, cls, m);
 }

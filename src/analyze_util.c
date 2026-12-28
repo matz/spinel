@@ -10652,8 +10652,8 @@ static int tio_body_has_ivar(const NodeTable *nt, int node) {
 
 /* Is bare top-level `include M1, ...` in an unconditionally loaded file
    eligible to be treated as `Object.include(M1, ...)`: program modules only,
-   no un-rewritten ivars, no `included`/`append_features` hook, and no
-   `autoload` call in the program? */
+   no un-rewritten ivars, no `append_features` of the program's, and no
+   `autoload` call in the program? (An `included` hook fires as main's.) */
 int toplevel_include_object_eligible(Compiler *c, int st) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 ||
@@ -10677,7 +10677,7 @@ int toplevel_include_object_eligible(Compiler *c, int st) {
     /* (a core module by its name, Comparable, as `class Object; include Comparable; end` takes it) */
     if (!found && !(ak == NK_ConstantReadNode && is_builtin_module_name(mk))) return 0;
   }
-  if (ct_method_defined(nt, "included") || ct_method_defined(nt, "append_features")) return 0;
+  if (ct_method_defined(nt, "append_features")) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, cn) {
     const char *an_ = nt_str(nt, cn, "name");
     if (an_ && sp_streq(an_, "autoload")) return 0;

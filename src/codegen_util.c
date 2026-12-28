@@ -7712,6 +7712,9 @@ static int tmc_includes(const Compiler *c, int k, int mod) {
       /* (a builtin class's reopening that may not run: the class is there either way) */
       if (nsure && c->classes[cur].name && is_builtin_reopen_name(c->classes[cur].name) && elab_point_may((Compiler *)c, mx[i].node))
         nsure = 0;
+      /* (Object's include that a question may run ahead of: its ancestry cell tells) */
+      if (nsure && cur == comp_core_class((Compiler *)c, CORE_OBJECT) && mx[i].node >= 0 && nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0))
+        nsure = 0;
       if (x == mod) {
         if (nsure) { definite = 1; break; }
         uncertain = 1;

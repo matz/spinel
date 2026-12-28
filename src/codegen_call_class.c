@@ -1849,10 +1849,17 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
   NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int ia_once = argc >= 2 && iak != NK_TrueNode && iak != NK_FalseNode;
   if (ia_once) { buf_printf(b, "int _ia%d = ", tv); emit_cond(c, argv[1], b); buf_puts(b, "; "); }
+  /* (the classes whose versions' cells answer, the plan's list: cplan_presence_list) */
+  CplanPresList pl;
+  int listed = cplan_presence_list(c, id, rt, &pl) && pl.form == PRL_BOXED;
   /* a nil the value holds answers by the program's NilClass (Object,
      Kernel) where it defines, undefines or hides the name: the
-     builtin surface below does not know a private or undefined one */
-  {
+     builtin surface below does not know a private or undefined one.
+     Where Object's arm in the list tells and NilClass has none of its
+     own, nil answers there as every other value does */
+  int oa = 0, onc = comp_core_class(c, CORE_NILCLASS);
+  for (int i = 0; listed && i < pl.n; i++) oa |= pl.arm[i].cls >= 0 && pl.arm[i].cls == comp_core_class(c, CORE_OBJECT);
+  if (!oa || (onc >= 0 && cplan_class_answers_ahead_of_object(c, id, onc, qm))) {
     int nil_prog = 0, nil_ans = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
     if (nil_prog && (nil_ans != 2 || ia_once)) {
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (sp_bool)(", tv);
@@ -1860,17 +1867,20 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
       buf_puts(b, ") : ");
     }
   }
-  /* (the classes whose versions' cells answer, the plan's list: cplan_presence_list) */
-  CplanPresList pl;
-  int listed = cplan_presence_list(c, id, rt, &pl) && pl.form == PRL_BOXED;
   if (listed) {
     char key[24];
     snprintf(key, sizeof key, "_k%d == ", tv);
     /* (Object's arm answers every value whose class has no method of the name ahead of Object's) */
     int oc = comp_core_class(c, CORE_OBJECT);
     for (int i = 0; i < pl.n; i++) {
-      if (pl.arm[i].cls == oc && oc >= 0 && !builtin_name_below_object(qm)) {
+      if (pl.arm[i].cls == oc && oc >= 0) {
         buf_puts(b, "(1");
+        /* (a name a builtin class below Object has, Random's rand: that class's values answer by it first) */
+        if (builtin_name_below_object(qm)) {
+          buf_printf(b, " && !sp_poly_responds_builtin(_t%d, \"", tv);
+          emit_c_escaped(b, qm);
+          buf_puts(b, "\")");
+        }
         for (int k = 0; k < c->nclasses; k++)
           if (k != oc && cplan_class_answers_ahead_of_object(c, id, k, qm)) buf_printf(b, " && _k%d != %d", tv, k);
         buf_puts(b, ") ? ");

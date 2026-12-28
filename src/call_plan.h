@@ -4611,4 +4611,7 @@ int any_class_defines(Compiler *c, const char *qm);
 /* Does the program give a Hash a default block anywhere (`Hash.new { }`,
    `default_proc=`)? Only such a Hash runs code on a missing key. */
 int prog_has_hash_default_block(Compiler *c);
+/* Is Kernel's function uname one a super reaches by its bare call: not one that reads its caller's frame, which the
+   method's is not, nor one an emitter of its own iterates but loop and catch, which take the method's block */
+int kernel_fn_super_path(const char *uname);
 #endif

@@ -138,6 +138,7 @@ module OpenSSL
 
     def padding=(pad)
       @padding = pad.to_int == 0 ? 0 : 1
+      pad
     end
 
     def authenticated?
@@ -147,9 +148,9 @@ module OpenSSL
 
     def iv_len=(n)
       raise ::OpenSSL::Cipher::CipherError, "cipher does not support AEAD" unless @aead
-      n = n.to_int
-      raise ArgumentError, "iv_len must be positive" unless n > 0
-      @iv_len = n
+      len = n.to_int
+      raise ArgumentError, "iv_len must be positive" unless len > 0
+      @iv_len = len
       n
     end
 

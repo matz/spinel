@@ -597,6 +597,7 @@ module OpenSSL
         @verify_mode = mode
         @setup_verify_mode = nil
         @verify_mode_set = true
+        mode
       end
 
       # CRuby's defaults, VERIFY_PEER and verify_hostname, with what params
@@ -664,6 +665,7 @@ module OpenSSL
         v = SSLContext.proto_version(version)
         SSLContext.check_proto(v, @max_proto)
         @min_proto = v
+        version
       end
 
       def max_version=(version)
@@ -671,6 +673,7 @@ module OpenSSL
         v = SSLContext.proto_version(version)
         SSLContext.check_proto(@min_proto, v)
         @max_proto = v
+        version
       end
 
       # Not CRuby's: the bounds SSLSocket#connect and #accept hand to the C,

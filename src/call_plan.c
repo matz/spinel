@@ -817,7 +817,7 @@ static unsigned char ct_enf_byte(Compiler *c, int id) {
   if (v) return v;
   unsigned enf = 0;
   if (cplan_call_enforces_vis(c, id)) {
-    if (nt_vis_enforce(nt, id)) enf = CT_PUBLIC | CT_PROTECTED;
+    if (nt_send_marks(nt, id, NT_CF_VIS_ENFORCE)) enf = CT_PUBLIC | CT_PROTECTED;
     else {
       const char *nm = nt_str(nt, id, "name");
       enf = CT_PUBLIC | ((nm && is_public_send(nm)) || !object_protected_open(c, id) ? CT_PROTECTED : 0);
@@ -4304,7 +4304,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
      not own itself */
   /* (with a literal block the def leaves unread: it neither yields nor names a block parameter) */
   int sblk = nt_ref(nt, id, "block");
-  if (recv >= 0 && nt_send_blind(nt, id) && (sblk < 0 || nt_kind(nt, sblk) == NK_BlockNode)) {
+  if (recv >= 0 && nt_send_marks(nt, id, NT_CF_SEND_BLIND) && (sblk < 0 || nt_kind(nt, sblk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     /* (main's singleton method, `def self.m` at the top level, is main's
        alone: another receiver's send of the name raises NoMethodError) */
@@ -4450,7 +4450,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     /* (a top-level def a send reaches on another receiver, `x.send(:flags)`, which a descendant of the receiver's
        class overrides (send_blind_recv_owns): the switch on the receiver's class, the def its default, as for
        Object's method below) */
-    if (mi < 0 && recv >= 0 && rk != NK_SelfNode && nt_send_blind(nt, id)) {
+    if (mi < 0 && recv >= 0 && rk != NK_SelfNode && nt_send_marks(nt, id, NT_CF_SEND_BLIND)) {
       int tmi = call_target(c, id, -1, name, CT_TOP, NULL);
       if (tmi >= 0 && c->scopes[tmi].class_id < 0 && !c->scopes[tmi].is_cmethod && !c->scopes[tmi].yields &&
           !p->vis_cell && cplan_recv_root_override(c, id, cid, tmi)) {
@@ -4914,7 +4914,7 @@ void cplan_served_report(void) {
 }
 
 static int ct_send_shadow(Compiler *c, int id, const char *name) {
-  return id >= 0 && (nt_send_blind(c->nt, id) || nt_vis_enforce(c->nt, id)) &&
+  return nt_send_marks(c->nt, id, NT_CF_SEND_BLIND | NT_CF_VIS_ENFORCE) &&
          comp_name_is_shadow_copy(c, name, SHADOW_PREP);
 }
 

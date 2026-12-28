@@ -20562,14 +20562,22 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
                           irr.elem == TY_FLOAT ? "SP_BUILTIN_FLT_ARRAY" :
                           irr.elem == TY_STRING   ? "SP_BUILTIN_STR_ARRAY" :
                           irr.elem == TY_POLY  ? "SP_BUILTIN_POLY_ARRAY" : NULL;
-        if (mutates && bid) {
-          int tf5 = ++g_tmp;
+        int tf5 = mutates && bid ? ++g_tmp : 0;
+        if (tf5) {
           buf_printf(b, "({ "); emit_ctype(c, irt, b);
-          buf_printf(b, " _t%d = ", tf5); emit_expr(c, ir, b);
-          buf_printf(b, "; if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); ",
-                     tf5, tf5, tf5, bid);
+          buf_printf(b, " _t%d = ", tf5); emit_expr(c, ir, b); buf_puts(b, "; ");
         }
         else { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, ir, b); buf_puts(b, "); "); }
+        /* the arguments run ahead of the check: a yield there may leave, and a raise of its own comes first */
+        if (!sp_streq(badc, "Boolean")) {
+          int ban = 0; const int *bav = call_args(nt, id, &ban);
+          for (int a = 0; a < ban; a++)
+            if (subtree_has_side_effect(c, bav[a])) {
+              buf_puts(b, "(void)("); emit_boxed(c, bav[a], b); buf_puts(b, "); ");
+            }
+        }
+        if (tf5)
+          buf_printf(b, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); ", tf5, tf5, tf5, bid);
         if (sp_streq(badc, "nil"))
           buf_puts(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ");
         else if (sp_streq(badc, "Boolean")) {

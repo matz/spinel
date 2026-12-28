@@ -2428,7 +2428,7 @@ static int emit_unresolved_text_into(Compiler *c, int node, Repr dest, const cha
      evaluated for that and answers its own type's placeholder, here an
      untyped one's boxed nil, which the slot's type does not hold. */
   else if (target != TY_UNKNOWN && (call_answers_no_value(c, node) ||
-                                    paren_tail_has_no_value(c, node, target) ||
+                                    paren_tail_has_no_value(c, node, target) || operand_hands_no_value(c, node) ||
                                     (target != TY_POLY && (call_never_returns(c, node) ||
                                                            boxed_dispatch_no_value(c, nt_paren_single(c->nt, node)))))) {
     buf_printf(b, "((void)(%s), %s)", txt, (dest.handle) ? "(sp_String *)NULL" : raise_tail_value_c(c, target));
@@ -2606,6 +2606,8 @@ static int emit_boxed_yield(Compiler *c, int node, TyKind t, const Repr *tr, Buf
     bt = bt == TY_UNKNOWN ? nx : ty_unify(bt, nx);
   } else {
     plain = bt == TY_INT && ttail >= 0 && int_value_plain(c, ttail);
+    /* (a block that leaves on every path has no value, whatever type its jumps carry away) */
+    if (block_never_answers(c, bbody)) { bt = TY_VOID; plain = 0; }
   }
   if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && repr_opt_producer(c, ttail) && !repr_opt_producer(c, node))) {
     emit_block_invoke(c, node, b, 0, 1, TY_POLY);
@@ -2615,7 +2617,9 @@ static int emit_boxed_yield(Compiler *c, int node, TyKind t, const Repr *tr, Buf
   if ((bt != t || plain) && bt != TY_UNKNOWN) {
     if (bt == TY_POLY) { emit_expr(c, node, b); RC(RF_PASS, RW_YIELD); return 1; }
     Buf yb = {0};
-    emit_expr(c, node, &yb);
+    /* (a nil answer is dropped below: the slot's form with its nil, not the plain one, whose check raises for it) */
+    if (ty_is_nil_or_void(bt) && oint_kind(t) && repr_opt_producer(c, node)) emit_oint_expr(c, node, t, &yb);
+    else emit_expr(c, node, &yb);
     const char *yt = yb.p ? yb.p : "0";
     /* The invoke emitter already boxes object tails (#3329) and `next`-carried
        numbers into a poly slot when the yield itself has RK_BOXED. */

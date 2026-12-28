@@ -1255,6 +1255,9 @@ extern CgRegexTable g_re;
    bare `raise` / `throw`? A splice of it into a value position has to supply a
    value of its own, because the C statement expression is then void. */
 int stmts_diverge(Compiler *c, int stmts);
+/* Does every path of block body `body` leave the block for good, by a break, a return or a call that raises, so that the
+   yield running it has no value? (A `next` hands back one.) */
+int block_never_answers(Compiler *c, int body);
 int begin_diverges(Compiler *c, int id);
 /* Distinct out-of-int64 integer literals, shared per TU (see codegen_util.c). */
 typedef struct { char **val; int n, cap; } CgBiglTable;
@@ -4011,6 +4014,7 @@ int emit_poly_recv_block_dispatch(Compiler *c, int id, Buf *b, int indent);
 int emit_poly_recv_block_value(Compiler *c, int id, Buf *b);
 int is_block_call(Compiler *c, int id);
 int yield_hands_no_value(Compiler *c, int node);
+int operand_hands_no_value(Compiler *c, int node);
 int is_blockless_block_param_call(Compiler *c, int id);
 const char *blockless_block_param_call_name(Compiler *c, int id);
 void emit_missing_block_call(Compiler *c, int id, Buf *b);

@@ -492,7 +492,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
     const char *iv = vexpr[0] ? vexpr : (ivp.p ? ivp.p : "");
     /* Diverging parts discard their dead placeholder and answer sp_str_empty. */
     if (strncmp(past_open_parens(iv), "sp_raise_", 9) == 0 ||
-        (!vexpr[0] && (call_never_returns(c, expr) || operand_only_raises(c, expr)))) {
+        (!vexpr[0] && (call_never_returns(c, expr) || operand_only_raises(c, expr) || yield_hands_no_value(c, expr)))) {
       held_string = 0;
       buf_printf(&conv, "((void)(%s), sp_str_empty)", iv);
     }
@@ -6572,7 +6572,7 @@ static void emit_logical_expr(Compiler *c, int id, int is_and, Buf *b) {
   }
   if (lt == TY_UNKNOWN) {
     emit_expr(c, left, &lunk);
-    if (text_diverges(lunk.p ? lunk.p : "")) {
+    if (text_diverges(lunk.p ? lunk.p : "") || (lunk.p && yield_hands_no_value(c, left))) {
       buf_printf(b, "((void)(%s), %s)", lunk.p,
                  res == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, res));
       free(lunk.p);

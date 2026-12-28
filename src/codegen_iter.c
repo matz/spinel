@@ -1108,8 +1108,9 @@ int emit_inline_call(Compiler *c, int id, Buf *b, int indent) {
 
 /* Does `node`, a `yield` or a call of the method's own block (`b.call`) as
    this splice emits it, run a literal block that leaves only by a jump
-   (block_leaving_jump: no `next` hands it a value), so that it never
-   produces a value here? A consumer runs such a node for its
+   (block_leaving_jump: no `next` hands it a value) or on every path by one
+   or by a raise (block_never_answers), so that it never produces a value
+   here? A consumer runs such a node for its
    effect and keeps its own nil, whatever type the node itself was given:
    the node is typed for every site of its method, this answer for one. */
 int yield_hands_no_value(Compiler *c, int node) {
@@ -1117,7 +1118,25 @@ int yield_hands_no_value(Compiler *c, int node) {
   int n = nt_paren_single(nt, node);
   if (g_cg.yield.proc_ref || (nt_kind(nt, n) != NK_YieldNode && !is_block_call(c, n))) return 0;
   if (nt_kind(nt, g_cg.yield.block_id) != NK_BlockNode) return 0;
-  return block_leaving_jump(c, g_cg.yield.block_id) >= 0;
+  if (block_leaving_jump(c, g_cg.yield.block_id) >= 0) return 1;
+  int body = nt_ref(nt, g_cg.yield.block_id, "body");
+  return block_never_answers(c, body) && block_next_value_ty(c, body) == TY_UNKNOWN;
+}
+/* Is node such a yield, or a binary operator an operand of which is one, so that it has no value either? */
+int operand_hands_no_value(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  for (int d = 0; d < 64; d++) {
+    node = nt_paren_single(nt, node);
+    if (node < 0) return 0;
+    if (yield_hands_no_value(c, node)) return 1;
+    int argc = 0;
+    const int *argv = nt_kind(nt, node) == NK_CallNode ? nt_call_args(nt, node, &argc) : NULL;
+    int recv = nt_ref(nt, node, "receiver");
+    if (argc != 1 || recv < 0 || !is_arith_op(nt_str(nt, node, "name"))) return 0;
+    if (yield_hands_no_value(c, argv[0])) return 1;
+    node = recv;
+  }
+  return 0;
 }
 /* Both forms call the current inline's block parameter. A generator's
    yielder has its own Fiber.yield path when splicing a supplied block. */
@@ -2908,7 +2927,7 @@ static void emit_block_bind_block_param(Compiler *c, int site, int blk, const in
 /* Set up the `do { ... } while(0)` frame and typed result carrier when the
    spliced block body contains its own `next`. */
 static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn, int as_expr,
-                                  int want_poly, int want_h, int ywo, int indent, SpliceNext *nx, Buf *b) {
+                                  TyKind want_ty, int want_poly, int want_h, int ywo, int indent, SpliceNext *nx, Buf *b) {
   const NodeTable *nt = c->nt;
   memset(nx, 0, sizeof *nx);
   nx->bt = TY_NIL;
@@ -2928,12 +2947,14 @@ static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn,
   if (bt == TY_VOID) bt = TY_NIL;
   TyKind nxv = block_next_value_ntype(c, bbody);
   if (!ty_is_unknown_or_void(nxv)) bt = ty_unify(bt, nxv);
+  /* (a block that answers nil alone, into a slot holding an Integer or a Float with its nil: that slot's nil) */
+  if (bt == TY_NIL && ywo) bt = want_ty;
   if (want_h) { bt = TY_STRING; nx->h = 1; }
   nx->bt = bt;
   if (bn > 0) {
     NodeKind tk = nt_kind(nt, bd[bn - 1]);
     nx->tail_stmt = (tk == NK_IfNode || tk == NK_CaseNode || nt_is_while_or_until_kind(tk) ||
-                     tk == NK_BeginNode || tk == NK_NextNode || tk == NK_ReturnNode);
+                     tk == NK_BeginNode || tk == NK_NextNode || tk == NK_ReturnNode || block_never_answers(c, bd[bn - 1]));
   }
   nx->tmp = ++g_tmp;
   snprintf(nx->var, sizeof nx->var, "_t%d", nx->tmp);
@@ -3194,7 +3215,7 @@ static void emit_block_spliced_diverge_filler(Compiler *c, int bbody, TyKind wan
     tl = inner;
     if (tl >= 0 && nt_kind(nt, tl) == NK_BreakNode) tail_brk = 1;
   }
-  if (!tail_ret && !tail_brk && !stmts_diverge(c, bbody)) return;
+  if (!tail_ret && !tail_brk && !stmts_diverge(c, bbody) && !block_never_answers(c, bbody)) return;
   TyKind ft = want_ty;
   if (ty_is_nil_void_or_unknown(ft) && tail_ret) {
     int rn; const int *rv = nt_call_args(nt, bd2[bn2 - 1], &rn);
@@ -3264,7 +3285,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
 
   int bn3 = 0; const int *bd3 = bbody >= 0 ? nt_arr(nt, bbody, "body", &bn3) : NULL;
   SpliceNext nx;
-  emit_block_next_enter(c, bbody, bd3, bn3, as_expr, want_poly, want_h, ywo, indent, &nx, b);
+  emit_block_next_enter(c, bbody, bd3, bn3, as_expr, want_ty, want_poly, want_h, ywo, indent, &nx, b);
   int rd_lbl = (bbody >= 0 && vp_first_jump(nt, bbody, VJ_REDO) >= 0) ? redo_label_push(bbody) : 0;
   int rd_head = rd_lbl ? cplan_block_param_rebind_len(nt, bbody) : 0;
   emit_block_spliced_body(c, bbody, bd3, bn3, as_expr, want_ty, want_poly, want_h, ywo, indent, rd_lbl, rd_head, &nx, b);

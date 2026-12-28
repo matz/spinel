@@ -4059,6 +4059,11 @@ void emit_cond(Compiler *c, int id, Buf *b) {
   if (t == TY_UNKNOWN && arg_static_nomethod(c, nt_paren_single(c->nt, id))) {
     buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return;
   }
+  /* (a yield whose block only leaves, `yield(x) ? a : b`, takes neither arm) */
+  if (t != TY_BOOL && yield_hands_no_value(c, id)) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)");
+    return;
+  }
   if (t != TY_BOOL) unsupported(c, id, "condition (non-bool)");
   emit_expr(c, id, b);
 }
@@ -19994,6 +19999,8 @@ static void masgn_emit_poly_rhs(const MasgnScalarCtx *M, TyKind st) {
 /* A MultiWriteNode whose value is not an Array literal (a, b = x) (emit_multi_write_stmt's arms, in their order) */
 static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int ln, const int *lefts, int value, const char *vty, int tuple, int rn, const int *rights, const char *rest_var, const char *rest_gvar, LocalVar *rest_glv, int rest_tgt, int *ttr, int *ttk, const MasgnTmps *mt) {
   if (tuple) return 0;
+  /* a yield whose block only leaves stores nothing */
+  if (yield_hands_no_value(c, value)) { emit_stmt(c, value, b, indent); return 1; }
   TyKind st = repr_of(c, value).as_ty;
   NodeKind vk = vty ? nt_kind(nt, value) : NK_NONE;
   if (vk == NK_SplatNode) st = TY_POLY_ARRAY;
@@ -24105,6 +24112,15 @@ int stmts_diverge(Compiler *c, int stmts) {
   if (lk == NK_ReturnNode) return 1;
   if (lk == NK_ParenthesesNode) return stmts_diverge(c, nt_ref(nt, last, "body"));
   return cplan_diverges(c, last, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
+}
+
+static int never_answers_leaf(const VpLeaf *leaf, void *ud) {
+  Compiler *c = (Compiler *)ud;
+  if (leaf->kind == VPK_JUMP) return nt_kind(c->nt, leaf->node) == NK_NextNode;
+  return leaf->kind != VPK_EXPR || !cplan_diverges(c, leaf->node, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
+}
+int block_never_answers(Compiler *c, int body) {
+  return body >= 0 && !for_each_value_position(c->nt, body, VPS_ALL, never_answers_leaf, c);
 }
 
 /* An ensure can replace a pending jump, but it cannot turn that jump

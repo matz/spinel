@@ -1724,6 +1724,8 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
      leaves the node's own (unified) type in place */
   if (ty_is_unknown_or_void(bt)) return 0;
   if (!ty_is_unknown_or_void(nx)) bt = ty_unify(bt, nx);
+  /* (nor one no path of the block reaches: its type is what the jumps carry away) */
+  else if (block_never_answers((Compiler *)c, abody)) return 0;
   *out = bt;
   return 1;
 }

@@ -28441,6 +28441,69 @@ static void emit_root_word_raise(Compiler *c, int id, Buf *b) {
   buf_printf(b, "sp_raise_private_call(\"%s\", _t%d, _t%d); })", nt_str(nt, id, "name"), tv, ta);
   emit_raise_placeholder(c, id, b);
 }
+/* A call on a boxed receiver that may be an instance of a class whose word closed or undefined the builtin's method
+   (cplan_boxed_word_classes): the receiver is held, CRuby's NoMethodError raised where it is one, and the call made as it
+   was elsewhere, whose arms answer by the value alone. */
+static int g_boxed_word_open_id = -1;   /* (the call being emitted past its test) */
+static int emit_boxed_word_refusal(Compiler *c, int id, Buf *b) {
+  enum { MAX = 64 };
+  int recv = nt_ref(c->nt, id, "receiver"), ks[MAX], argc = 0, plain = 1, exc = 0, sub = 0, code = 0;
+  char gone[MAX];
+  if (id == g_boxed_word_open_id || recv < 0 || g_arm.builtin_arm || repr_as_ty(c, recv) != TY_POLY) return 0;
+  int n = cplan_boxed_word_classes(c, id, ks, gone, MAX);
+  if (!n) return 0;
+  const char *name = nt_str(c->nt, id, "name");
+  const int *argv = call_args(c->nt, id, &argc);
+  for (int i = 0; i < argc; i++) {
+    NodeKind ak = nt_kind(c->nt, argv[i]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode) plain = 0;
+    code |= nt_subtree_has_kind(c->nt, argv[i], NK_BlockNode) || nt_subtree_has_kind(c->nt, argv[i], NK_LambdaNode);
+  }
+  for (int i = 0; i < n; i++) {
+    const char *root = comp_super_builtin_root(c, ks[i], NULL);
+    exc |= class_is_exc_subclass(c, ks[i]);
+    sub |= root && !sp_streq(root, "Object") && !sp_streq(root, "BasicObject");
+  }
+  ViewMark vm = view_mark();
+  Buf pre = {0}, val = {0};
+  CgPre pp = cg_pre_enter(&pre, 0);
+  int t = hold_and_bind_pre(c, recv, 1), tk = ++g_tmp;
+  buf_printf(&pre, " int _t%d = _t%d.tag != SP_TAG_OBJ ? -1 : ", tk, t);
+  if (exc) buf_printf(&pre, "_t%d.cls_id == SP_BUILTIN_EXCEPTION ? sp_exc_user_cls_id(_t%d) : ", t, t);
+  /* (an instance of a class below a builtin is boxed with the builtin's id) */
+  buf_printf(&pre, sub ? "sp_poly_bsub_obj(_t%d).cls_id;" : "_t%d.cls_id;", t);
+  for (int g = 0; g < 2; g++) {
+    int any = 0;
+    for (int i = 0; i < n; i++) {
+      if (gone[i] != g) continue;
+      buf_printf(&pre, "%s_t%d == %d", any++ ? " || " : " if (SP_UNLIKELY(", tk, ks[i]);
+    }
+    if (!any) continue;
+    buf_puts(&pre, ")) { ");
+    int ta = ++g_tmp;
+    buf_printf(&pre, "sp_PolyArray *_t%d = %s; SP_GC_ROOT(_t%d); ", ta, plain && !code ? "sp_PolyArray_new()" : "NULL", ta);
+    /* (the arguments run first, as CRuby has them; one that holds a block's code is emitted once, in the call) */
+    if (!plain && !code) emit_dsend_miss_args(c, id, argv, argc, &pre);
+    for (int i = 0; plain && !code && i < argc; i++) {
+      int te = ++g_tmp;
+      emit_missing_operand(c, argv[i], te, &pre);
+      buf_printf(&pre, "sp_PolyArray_push(_t%d, _t%d); ", ta, te);
+    }
+    if (g) buf_printf(&pre, "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, _t%d ? _t%d->len : 0, _t%d ? _t%d->data : NULL)); }",
+                      name, t, ta, ta, ta, ta);
+    else buf_printf(&pre, "sp_raise_private_call(\"%s\", _t%d, _t%d); }", name, t, ta);
+  }
+  int sv = g_boxed_word_open_id;
+  g_boxed_word_open_id = id;
+  emit_call(c, id, &val);
+  g_boxed_word_open_id = sv;
+  cg_pre_leave(pp);
+  view_unwind(vm);
+  buf_printf(b, "({ %s %s; })", pre.p ? pre.p : "", val.p ? val.p : "0");
+  free(pre.p);
+  free(val.p);
+  return 1;
+}
 /* A receiver chain of calls (`a << 1 << 2 ...`, `x + 1 + 2 ...`,
    `o.f.f ...`) is emitted link by link, each link's emission recursing into
    its receiver's through about eleven C frames, 4 KiB a link: 2000 links
@@ -28992,6 +29055,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_reflection_hole(c, id, b)) return;
   if (emit_text_eval_hole(c, id, b)) return;
   if (emit_root_word_refusal(c, id, b)) return;
+  if (emit_boxed_word_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
       Repr r = repr_of(c, id);

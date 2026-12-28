@@ -30521,6 +30521,88 @@ int cplan_root_word_closed(Compiler *c, int id) {
   return cplan_root_word_closed_x(c, id, 0);
 }
 
+/* Does visibility word w, of class k's body, surely run before call id: on a straight line from the top level, and
+   ahead of the call there, or in the body that makes the class, which the call stands outside of? */
+static int class_word_before(Compiler *c, int w, int k, int id, const int *par, int np) {
+  const NodeTable *nt = c->nt;
+  int hdr = elab_lexical_header(nt, par, w), first = -1;
+  for (int a = par[w]; a >= 0; a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (ak != NK_StatementsNode && ak != NK_ClassNode && ak != NK_ModuleNode && ak != NK_ProgramNode) return 0;
+  }
+  if (elab_order(c, w, id) == PROG_BEFORE) return 1;
+  elab_class_opening_body(c, k, 0, &first);
+  if (hdr < 0 || first != hdr) return 0;
+  for (int a = id < np ? par[id] : -1; a >= 0; a = par[a]) if (a == hdr) return 0;
+  return id < np;
+}
+/* The visibility words with arguments on self, *n of them, listed once and again when nodes are added: a boxed call of a
+   name some word may change asks them, and there may be many */
+static const int *class_vis_words(Compiler *c, int *n) {
+  static const NodeTable *of; static int count, *v, nv, cap;
+  const NodeTable *nt = c->nt;
+  if (of != nt || count != nt->count) {
+    of = nt; count = nt->count; nv = 0;
+    NT_FOREACH_KIND(nt, NK_CallNode, w) {
+      const char *wn = nt_ref(nt, w, "receiver") < 0 && nt_ref(nt, w, "arguments") >= 0 ? vis_word_call(nt, w, NULL) : NULL;
+      if (!wn || !visibility_of_name(wn)) continue;
+      if (nv == cap) { cap = cap ? cap * 2 : 64; v = sp_xrealloc(v, sizeof *v * (size_t)cap); }
+      v[nv++] = w;
+    }
+  }
+  *n = nv;
+  return v;
+}
+/* See call_plan.h. */
+int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int recv = name ? nt_ref(nt, id, "receiver") : -1, n = 0, np = 0, nw = 0;
+  if (recv < 0 || cplan_builtin_call(c, id)) return 0;
+  int closes = elab_method_vis_varies(c, name) && cplan_call_enforces_vis(c, id), undefs = elab_name_has_undef(c, name);
+  if (!closes && !undefs) return 0;
+  const int *par = elab_node_parents(c, &np);
+  if (!par) return 0;
+  char *closed = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  int nws = 0;
+  const int *ws = closes ? class_vis_words(c, &nws) : NULL;
+  for (int i = 0; i < nws; i++) {
+    int w = ws[i], skip = 0, argc = 0, named = 0;
+    const char *wn = w < np ? vis_word_call(nt, w, &skip) : NULL;
+    if (!wn) continue;
+    const int *av = call_args(nt, w, &argc);
+    av += skip, argc -= skip;
+    if (argc == 1 && nt_kind(nt, av[0]) == NK_ArrayNode) av = nt_arr(nt, av[0], "elements", &argc);
+    for (int a = 0; a < argc; a++) {
+      const char *an = vis_arg_name(nt, av[a]);
+      named |= an && sp_streq(an, name);
+    }
+    if (!named) continue;
+    int k = c->node_cbody && w < c->node_cap ? c->node_cbody[w] : -1, own = k >= 0 && k < c->nclasses && !comp_class_is_module(c, &c->classes[k]);
+    /* (a word that may open it again, which only the run orders with one that closes it: the class, and those below it,
+       keep the call as it was; every class, where the word is of no class's body) */
+    if (visibility_of_name(wn) != BVIS_PRIVATE) {
+      if (!own) { nw = 0; break; }
+      closed[k] = 2;
+    }
+    else if (own && !closed[k] && class_word_before(c, w, k, id, par, np)) closed[k] = 1, nw++;
+  }
+  for (int k = 0; k < c->nclasses && n < cap; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (comp_class_is_module(c, ci) || !ci->name || is_builtin_reopen(ci->name) || call_target(c, -1, k, name, CT_METHODS, NULL) >= 0) continue;
+    int priv = 0, open = 0;
+    for (int a = k, h = 0; nw && a >= 0 && h < c->nclasses; a = c->classes[a].parent, h++) priv |= closed[a] == 1, open |= closed[a] == 2;
+    priv &= !open;
+    if (priv && cplan_method_vis(c, id, k, name, 0, NULL) != SP_VIS_PRIVATE) priv = 0;
+    int und = !priv && undefs && cplan_undef_proved(c, id, k, name);
+    if ((!priv && !und) || cplan_has_method_missing(c, id, k, 0)) continue;
+    gone[n] = (char)und;
+    out[n++] = k;
+  }
+  free(closed);
+  return n;
+}
+
 /* See call_plan.h. */
 int cplan_top_def_vis(Compiler *c, int call, const char *name) {
   if (!name || call_target(c, -1, -1, name, CT_TOP, NULL) < 0) return -1;

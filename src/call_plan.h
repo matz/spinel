@@ -2855,6 +2855,11 @@ int cplan_root_closed(Compiler *c, int id, int *vis);
    Kernel reopening on a builtin method of Object's or Kernel's that no program method of the name stands before?
    It raises CRuby's NoMethodError, 'private method ... called for' the receiver (emit_root_word_refusal). */
 int cplan_root_word_closed(Compiler *c, int id);
+/* The program's classes whose instances refuse call id, on a boxed explicit receiver, though they have no method of the
+   name but the builtin's: one a `private :name` word of the class (or of one above it) closed, or one it undefined
+   (gone[i] 1), where the word surely ran before the call. Into out[0..cap), their number. The builtin arms of such a
+   call answer by the value and ask no class (emit_boxed_word_refusal). */
+int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap);
 /* The same with mm_aside set: a method_missing of the program's does not leave the call alone, as the split that
    hands the call to it (desugar_missing_method_calls) asks. */
 int cplan_root_word_closed_x(Compiler *c, int id, int mm_aside);

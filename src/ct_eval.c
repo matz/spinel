@@ -357,7 +357,8 @@ static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtV
 
 /* A macro on self called for its value (`kind` reading what `kind :box`
    kept): its frame runs, and must have no effect but its own locals'
-   writes, which no statement of the call carries. Not known where an
+   writes, which no statement of the call carries. A method taken is not
+   such a write: its lookup may raise. Not known where an
    argument, or an instance variable its body may read, holds a String a
    statement left as written handed on (`s << "z"; ... if short?`) */
 static int ct_macro_value(const NodeTable *nt, CtEnv *e, int call, int def, CtVal *out) {
@@ -365,7 +366,7 @@ static int ct_macro_value(const NodeTable *nt, CtEnv *e, int call, int def, CtVa
   for (int i = 0; i < e->nivar; i++) if (e->ivar[i].v.k == CT_VALUE && ct_mv_holds_rstr(e, e->ivar[i].v.mv)) return 0;
   int nfx = e->nfx, ok = ct_run_macro_as(nt, e, call, def, out) && !e->raised;
   e->raised = 0;
-  for (int i = nfx; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_LOCAL;
+  for (int i = nfx; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_LOCAL && e->fx[i].val.k != CT_METHOD;
   while (e->nfx > nfx) ct_fx_clear(&e->fx[--e->nfx]);
   if (!ok) memset(out, 0, sizeof *out);
   return ok;

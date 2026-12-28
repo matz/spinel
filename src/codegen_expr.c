@@ -7506,7 +7506,11 @@ static int masgn_hold_target_parts(Compiler *c, int id) {
       view_bind(v, "sp_box_nil()");
       continue;
     }
-    int boxed = vt != TY_POLY && (p == 1 ? scalar[j / 2] : nt_kind(nt, flat[j / 2]) == NK_ConstantPathTargetNode);
+    /* (a key goes boxed into a general Hash or a boxed receiver: held so, as the store would box what it reads then,
+       and a nil String or Integer keeps its nil) */
+    TyKind into = p == 1 ? repr_as_ty(c, part[j - 1]) : TY_UNKNOWN;
+    int boxed = vt != TY_POLY && (p == 1 ? scalar[j / 2] || into == TY_POLY_POLY_HASH || into == TY_POLY
+                                         : nt_kind(nt, flat[j / 2]) == NK_ConstantPathTargetNode);
     Buf vb; memset(&vb, 0, sizeof vb);
     if (boxed) { emit_boxed(c, v, &vb); vt = TY_POLY; }
     else emit_expr(c, v, &vb);

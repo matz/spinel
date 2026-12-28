@@ -1284,7 +1284,7 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
       CtLocal *o = ct_local(e, own[k]);
       if (o) { sv[k] = *o; had[k] = 1; }
     }
-    e->blk++;
+    e->blk++; e->looping++;
     for (int i = 0; i < arr.n && !e->returning; i++) {
       if (!ct_step(e)) return 0;
       /* (the block's own locals start anew each round) */
@@ -1318,7 +1318,7 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
       for (int q = 0; !e->returning && q < cells; q++) if (!mv_eq(now.a[q], arr.a[q])) return 0;
       if (stop) break;
     }
-    e->blk--;
+    e->blk--; e->looping--;
     for (int i = nfx0; i < e->nfx; i++) e->fx[i].looped = 1;
     ct_drop_locals(e, nloc0);
     for (int k = 0; k < rn && arr.n; k++) if (had[k]) *ct_local(e, own[k]) = sv[k];
@@ -1457,7 +1457,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     if (niv0 && !iv0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     if (niv0) memcpy(iv0, e->ivar, sizeof *iv0 * (size_t)niv0);
     int nfx0 = e->nfx, nloc0 = e->nloc, ok = 1;
-    e->blk++;
+    e->blk++; e->looping++;
     for (int i = 0; i < arr.n && ok; i++) {
       if (!ct_step(e)) { ok = 0; break; }
       CtVal v; memset(&v, 0, sizeof v);
@@ -1467,7 +1467,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
       for (int j = 0; j < sn && ok; j++) ok = ct_step(e) && nt_kind(nt, body[j]) == NK_CallNode && ct_exec_call(nt, e, body[j]);
       if (ok) ct_round_over(e, nfx0, nloc0, pn, rn);
     }
-    e->blk--;
+    e->blk--; e->looping--;
     /* (what the loop's calls define; not a statement left as written, nor a local) */
     for (int i = nfx0; ok && i < e->nfx; i++) ok = e->fx[i].k == CT_FX_ATTR || e->fx[i].k == CT_FX_DEFINE_METHOD;
     for (int k = 0; k < rn && arr.n > 0; k++) {
@@ -2216,6 +2216,44 @@ static int ct_raises(const NodeTable *nt, CtEnv *e, int n) {
   return raises && !e->raise_plain;
 }
 
+/* does a local of the frame running or an instance variable of self hold an
+   object the program can change that value m is, or holds */
+static int ct_mutable_held(const CtEnv *e, Mv m, int *budget) {
+  if (m.k == MV_STR) return !m.frozen && ct_str_held(e, m.s, NULL);
+  if (m.k != MV_ARR && m.k != MV_HASH) return 0;
+  if (--*budget < 0 || ct_held(e, m, NULL)) return 1;
+  int n = m.k == MV_HASH ? 2 * m.n : m.n;
+  for (int i = 0; i < n; i++) if (ct_mutable_held(e, m.a[i], budget)) return 1;
+  return 0;
+}
+typedef struct { const CtFx *f; } CtSnapRead;
+static NtWalkAction ct_reads_mutable_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  const CtFx *f = ((CtSnapRead *)ud)->f;
+  const char *nm = nt_kind(nt, id) == NK_LocalVariableReadNode ? nt_str(nt, id, "name") : NULL;
+  (void)depth;
+  for (int i = 0; nm && i < f->nsnap; i++)
+    if (!strcmp(f->snap[i].name, nm) && f->snap[i].v.k == CT_VALUE &&
+        (mv_holds_mutable(f->snap[i].v.mv) || f->snap[i].v.mv.k == MV_ARR || f->snap[i].v.mv.k == MV_HASH ||
+         (f->snap[i].v.mv.k == MV_STR && !f->snap[i].v.mv.frozen))) return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+/* May a constant the run set, in a loop or with a loop running now, hold an object the program can change that the
+   run goes on reading? Code the run does not follow may change it through
+   the constant (`const_set(:S, s); change; define_method(s) { }`). */
+static int ct_const_shares(const NodeTable *nt, const CtEnv *e) {
+  for (int i = 0; i < e->nfx; i++) {
+    const CtFx *f = &e->fx[i];
+    if (f->k != CT_FX_CONST_SET || !(e->looping || f->looped)) continue;
+    CtSnapRead r = { f };
+    int budget = 4096;
+    if (f->vcode) { if (nt_walk_preorder(nt, f->vcode - 1, ct_reads_mutable_cb, &r)) return 1; }
+    else if (f->val.k != CT_VALUE) continue;
+    else if (f->frame != e->frame ? f->val.mv.k == MV_ARR || f->val.mv.k == MV_HASH || (f->val.mv.k == MV_STR && !f->val.mv.frozen)
+                                  : ct_mutable_held(e, f->val.mv, &budget)) return 1;
+  }
+  return 0;
+}
+
 /* In a macro's frame, a statement not followed runs as written where the
    call stands, if the caller can let it: what it did (the effects from nfx
    on) is undone. One in a loop's block does so in each round, and reads the
@@ -2225,6 +2263,7 @@ static int ct_leave_stmt(const NodeTable *nt, CtEnv *e, int stmt, int nfx) {
   if (!e->self_macro || nt_kind(nt, stmt) == NK_ReturnNode) return 0;   /* (a return is the frame's, not the class body's) */
   while (e->nfx > nfx) ct_fx_clear(&e->fx[--e->nfx]);
   if (e->blk && (e->raised || nt_kind(nt, stmt) != NK_CallNode)) { e->dead = 1; return 0; }
+  if (ct_const_shares(nt, e)) { e->dead = 1; return 0; }
   e->raised = 0;
   CtFx *f = ct_fx(e, CT_FX_RESIDUAL, stmt);
   ct_fx_snap(e, f);

@@ -2828,6 +2828,27 @@ static int ct_str_leaves(const CtBind *b, int from, int to, const char *str) {
   }
   return 0;
 }
+typedef struct { const CtFx *f; const char *str, *own; } CtRoundRead;
+static NtWalkAction ct_round_object_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  const CtFx *f = ((CtRoundRead *)ud)->f;
+  const char *str = ((CtRoundRead *)ud)->str, *own = ((CtRoundRead *)ud)->own;
+  (void)depth;
+  if (nt_is_block_kind(nt_kind(nt, id))) return NT_WALK_STOP;   /* (its parameters may have the names) */
+  if (nt_kind(nt, id) != NK_LocalVariableReadNode) return NT_WALK_CONTINUE;
+  const char *nm = nt_str(nt, id, "name");
+  for (int i = 0; nm && i < f->nround; i++) {
+    MvKind k = f->round[i].v.k;
+    if (sp_streq(f->round[i].name, nm))
+      return !f->round[i].lost && (k == MV_NIL || k == MV_TRUE || k == MV_FALSE || k == MV_INT || k == MV_SYM || (k == MV_STR && str && (f->round[i].v.s != str || (own && sp_streq(own, nm))))) ? NT_WALK_CONTINUE : NT_WALK_STOP;
+  }
+  return NT_WALK_STOP;
+}
+/* Does node id of effect f, which ran in a loop's block, read a local that
+   may be, or hold, String object str (NULL: any) there, other than local own? */
+static int ct_round_reads_object(const CtBind *b, const CtFx *f, int id, const char *str, const char *own) {
+  CtRoundRead r = { f, str, own };
+  return id >= 0 && nt_walk_preorder(b->nt, id, ct_round_object_cb, &r);
+}
 /* May effect f, which the run made after residual b->fx, have read the
    bytes of String str the residual read through local nm -- through the
    local, or through another that held the same object (`g = fk`, `box =
@@ -2851,12 +2872,12 @@ static int ct_fx_reads_str(const CtBind *b, const CtFx *f, const char *nm, const
     int call = e->frames[at].call;
     return ct_reads_holder(b->nt, call, nm, str, b->fx, fr) || ct_reads_in_loop(b->nt, call, fr);
   }
-  if (f->k == CT_FX_RESIDUAL && f->loops && nt_walk_preorder(b->nt, f->site, ct_reads_local_cb, NULL)) return 1;
+  if (f->k == CT_FX_RESIDUAL && f->loops && ct_round_reads_object(b, f, f->site, str, nm)) return 1;
   if (f->k == CT_FX_DEFINE_METHOD) {
     int da = nt_int(b->nt, f->site, "define_method_name", 0) == 1 ? (int)nt_int(b->nt, f->site, "dm_args", -1)
                                                                   : nt_ref(b->nt, f->site, "arguments");
     /* (a loop's parameter may be the String) */
-    if (f->loops && nt_walk_preorder(b->nt, da, ct_reads_local_cb, NULL)) return 1;
+    if (f->loops && ct_round_reads_object(b, f, da, str, NULL)) return 1;
     return ct_reads_holder(b->nt, da, nm, str, b->fx, fr) || (ct_reads_ivar(b->nt, da) && (!str || ct_ivars_hold(e, str)));
   }
   /* (a residual reads the variable itself where it runs, but for a send's name the run spelled) */

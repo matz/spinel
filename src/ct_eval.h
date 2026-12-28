@@ -203,6 +203,7 @@ typedef struct {
   /* how many loop blocks the run is inside: a local read that many scopes
      out is the frame's (ct_exec_call's each) */
   int blk;
+  int looping;   /* the loops running, those of the frames that called this one too */
   /* a `next` (1) or `break` (2) ran in the innermost of them (CtEnv.more) */
   int leaves;
   /* macro mode: a statement left as written held the Array or Hash `obj`

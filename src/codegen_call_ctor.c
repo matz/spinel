@@ -5558,7 +5558,7 @@ static int emit_socket_constructor(Compiler *c, const char *cn, int argc, const 
   /* UDPSocket.new / UDPSocket.new(Socket::AF_INET6) */
   if (sp_streq(cn, "UDPSocket") && argc <= 1) {
     buf_puts(b, "sp_sock_udp_new(");
-    if (argc == 1) emit_sock_family_arg(c, argv[0], 1, b); else buf_puts(b, "0");
+    if (argc == 1) emit_sock_family_arg(c, argv[0], 1, b); else buf_puts(b, "sp_sock_const(\"AF_INET\")");
     buf_puts(b, ")");
     return 1;
   }

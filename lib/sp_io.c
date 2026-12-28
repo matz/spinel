@@ -4264,10 +4264,11 @@ sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit) {
 /* UDPSocket.new / UNIXSocket.new / UNIXServer.new -- each wraps its fd in the
    same handle every other stream uses; the kind label is what tells them
    apart. A UDP handle keeps its own datagram path, so it is not fdopen'd. */
+static int sp_sock_int_arg(sp_int v);
 sp_File *sp_sock_udp_new(sp_int family) {
   extern int sp_net_udp_open(int family);
-  int fd = sp_net_udp_open((int)family);
-  if (fd < 0) sp_raise_cls("SocketError", "cannot create UDP socket");
+  int fd = sp_net_udp_open(sp_sock_int_arg(family));
+  if (fd < 0) sp_sock_raise_errno("socket(2) - udp");
   sp_File *f = (sp_File *)sp_gc_alloc(sizeof(sp_File), sp_File_fin, sp_File_scan);
   f->fp = fdopen(fd, "r+");
   if (!f->fp) { close(fd); sp_raise_cls("IOError", "fdopen failed"); return NULL; }
@@ -5350,6 +5351,12 @@ sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer) {SP_GC_ROOT(f);
   const char *k = sp_io_kind_name(f);
   int conn = peer == 2;
   if (conn) peer = 0;
+  if (peer) {   /* (no peer: ENOTCONN) */
+    struct sockaddr_storage to;
+    int n = sp_net_sock_name(sp_io_fd_use(f), 1, &to, (int)sizeof to), e = errno;
+    sp_io_fd_unuse(f);
+    if (n < 0) { errno = e; sp_sock_raise_errno("getpeername(2)"); }
+  }
   /* The address goes to sp_addrinfo_new as a String: it roots its argument
      across its allocation, and a root on this stack buffer had the
      collector read the byte before the array for a tag. */

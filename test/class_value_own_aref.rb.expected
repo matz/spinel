@@ -1,0 +1,17 @@
+"own a [5]"
+"own a [7]"
+"own a [1, 2]"
+{1 => 2}
+3
+{1 => 2}
+"own h [5]"
+"own h [7]"
+"own a [1]"
+"own h [1]"
+0
+"own a [7]"
+"own h [7]"
+"own a [3]"
+["own a [4]"]
+"mya [1, 2]"
+"own a [1, 2]"

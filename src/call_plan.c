@@ -31212,9 +31212,12 @@ int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap)
       }
       continue;
     }
-    if (call_target(c, -1, k, name, CT_METHODS, NULL) >= 0) continue;
+    /* (one with a def of the program's has it in the arms, unless an undef has surely taken the def away at the call:
+       no arm is left to it, and the builtin's would answer) */
+    int def = call_target(c, -1, k, name, CT_METHODS, NULL) >= 0;
+    if (def && (!undefs || !comp_chain_builtin_answers(c, k, name))) continue;
     int priv = 0, open = 0;
-    for (int a = k, h = 0; nw && a >= 0 && h < c->nclasses; a = c->classes[a].parent, h++) priv |= closed[a] == 1, open |= closed[a] == 2;
+    for (int a = k, h = 0; !def && nw && a >= 0 && h < c->nclasses; a = c->classes[a].parent, h++) priv |= closed[a] == 1, open |= closed[a] == 2;
     priv &= !open;
     if (priv && cplan_method_vis(c, id, k, name, 0, NULL) != SP_VIS_PRIVATE) priv = 0;
     int und = !priv && undefs && cplan_undef_proved(c, id, k, name);

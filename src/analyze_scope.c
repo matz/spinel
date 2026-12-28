@@ -3085,6 +3085,37 @@ static int super_reflect_any(const NodeTable *nt, const int *par) {
   }
   return memo_any;
 }
+/* Does mixin call k only mix in builtin modules that hold no constants (Comparable, Enumerable, Kernel) and that the
+   program never reopens? Such a mixin gives no body a constant, so it does not rebind a read. */
+static int super_mixin_adds_no_constant(const NodeTable *nt, int k) {
+  int ac = 0; const int *av = nt_call_args(nt, k, &ac);
+  if (ac == 0) return 0;
+  for (int i = 0; i < ac; i++) {
+    if (nt_kind(nt, av[i]) != NK_ConstantReadNode) return 0;
+    const char *mn = nt_str(nt, av[i], "name");
+    if (!mn || !(sp_streq(mn, "Comparable") || sp_streq(mn, "Enumerable") || sp_streq(mn, "Kernel"))) return 0;
+    NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+      int mc = nt_ref(nt, m, "constant_path");
+      const char *rn = mc >= 0 ? nt_str(nt, mc, "name") : NULL;
+      if (rn && sp_streq(rn, mn)) return 0;
+    }
+  }
+  return 1;
+}
+/* Is w a `nm ||= v` that cannot change nm: a plain write of nm that surely runs comes before it (by node id, in the
+   same file) in the same body? */
+static int super_or_write_inert(Compiler *c, const int *par, int w, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, w) != NK_ConstantOrWriteNode) return 0;
+  int fw = (int)nt_int(nt, w, "node_file", 0), sw = super_lex_scope(c, super_lex_owner(nt, par, w));
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, p) {
+    if (p >= w) break;
+    const char *pn = nt_str(nt, p, "name");
+    if (!pn || !sp_streq(pn, nm) || (int)nt_int(nt, p, "node_file", 0) != fw) continue;
+    if (super_lex_scope(c, super_lex_owner(nt, par, p)) == sw && super_write_sure(c, par, p)) return 1;
+  }
+  return 0;
+}
 static int super_refs_one_read(Compiler *c, int a, int b) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!super_ref_text_same(nt, a, b)) return 0;
@@ -3136,12 +3167,17 @@ static int super_refs_one_read(Compiler *c, int a, int b) {
     for (int q = 0; q < nchain && !in; q++) in = chain[q] == os;
     /* (outside the two reads, only a definition in one of the bodies counts) */
     if (!between && (o < 0 || !in)) { if (ev[i].kind != 2) continue; }
-    if (ev[i].kind == 0) { if ((!ev[i].name || sp_streq(ev[i].name, nm)) && (between || in)) return 0; continue; }
+    if (ev[i].kind == 0) {
+      if (ev[i].name && sp_streq(ev[i].name, nm) && super_or_write_inert(c, par, ev[i].id, nm)) continue;
+      if ((!ev[i].name || sp_streq(ev[i].name, nm)) && (between || in)) return 0;
+      continue;
+    }
     /* (a header of nm between the reads anywhere: one in a superclass or a mixed-in module of a body the later read
        looks up from rebinds what it reads too) */
     if (ev[i].kind == 1) { if (!ev[i].name || sp_streq(ev[i].name, nm)) return 0; continue; }
     /* (a mixin: receiverless or on self in one of the bodies, in a def (any self), on Object or Kernel, on a constant
        naming one of the bodies, or on any other value) */
+    if (super_mixin_adds_no_constant(nt, ev[i].id)) continue;
     int r = nt_ref(nt, ev[i].id, "receiver"), in_def = 0;
     for (int u = par[ev[i].id]; u >= 0 && u != o && !in_def; u = par[u])
       in_def = nt_kind(nt, u) == NK_DefNode || nt_kind(nt, u) == NK_BlockNode || nt_kind(nt, u) == NK_LambdaNode;
@@ -3244,15 +3280,18 @@ static int super_refs_same(Compiler *c, int h, int a, int b) {
     return ka && kb && sp_streq(ka, kb);
   }
   /* (where a module of either name exists, the reference may be that module: CRuby raises a different error, which
-     this does not model) */
+     this does not model, so the names decide, as before) */
   if (same == 0) {
     const char *na = nt_str(c->nt, a, "name"), *nb = nt_str(c->nt, b, "name");
     NT_FOREACH_KIND(c->nt, NK_ModuleNode, m) {
       int mc = nt_ref(c->nt, m, "constant_path");
       const char *mn = mc >= 0 ? nt_str(c->nt, mc, "name") : NULL;
       if (!mn) continue;
-      if ((na && sp_streq(mn, na) && super_module_may_reach(c, m, a)) || (nb && sp_streq(mn, nb) && super_module_may_reach(c, m, b)))
-        return -1;
+      if ((na && sp_streq(mn, na) && super_module_may_reach(c, m, a)) || (nb && sp_streq(mn, nb) && super_module_may_reach(c, m, b))) {
+        /* (the header then keeps master's answer, by the texts' names) */
+        const char *ka = key_name(c, a), *kb = key_name(c, b);
+        return ka && kb && sp_streq(ka, kb);
+      }
     }
     return 0;
   }

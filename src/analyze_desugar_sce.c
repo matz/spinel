@@ -5032,14 +5032,26 @@ static int sce_reflect_may_write(const NodeTable *nt, const char *sn) {
   }
   return memo_any || sp_strset_has(&memo_names, sn);
 }
+/* Is node v a literal that is never a class: a number, a String, a Symbol, nil, true, false, an Array or a Hash? */
+static int sce_value_no_class(const NodeTable *nt, int v) {
+  switch (nt_kind(nt, v)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode: case NK_NilNode:
+    case NK_TrueNode: case NK_FalseNode: case NK_ArrayNode: case NK_HashNode: return 1;
+    default: return 0;
+  }
+}
 /* The one write that gives superclass constant `sn` a value, where the program writes sn once and has no class or
    module body of that name (a body's name is the class the body makes, `Mid`, whatever a module's `Mid = Plain`
    holds); -1 for none */
 static int sce_single_write(const SceIx *x, const NodeTable *nt, const char *sn) {
   int w = -1;
   for (int i = anh_find(&x->cwrites.h, sn); i >= 0; i = x->cwrites.h.next[i]) {
+    int n = x->cwrites.node[i];
+    /* (a write of a literal that is no class, `Q::X = 5`, cannot hold a class with a hook) */
+    int v = nt_kind(nt, n) == NK_ConstantWriteNode || nt_kind(nt, n) == NK_ConstantPathWriteNode ? nt_ref(nt, n, "value") : -1;
+    if (v >= 0 && sce_value_no_class(nt, v)) continue;
     if (w >= 0) return -1;
-    w = x->cwrites.node[i];
+    w = n;
   }
   if (w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode || anh_find(&x->defs.h, sn) >= 0) return -1;
   /* (a const_set or remove_const may write sn too: one of sn, or one whose name is not in the text) */

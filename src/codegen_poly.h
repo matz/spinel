@@ -1,7 +1,7 @@
 /* codegen_poly.h -- the poly dispatch's helpers, shared by the files that
-   build and emit it: codegen_call.c (the dispatch's arms), codegen_poly_plan.c
-   (its plan) and call_plan.c (the resolver). Include after
-   codegen_internal.h, whose types they use. */
+   build and emit it: codegen_call.c, codegen_call_poly.c (the dispatch's
+   arms), codegen_poly_plan.c (its plan) and call_plan.c (the resolver).
+   Include after codegen_internal.h, whose types they use. */
 #ifndef SPINEL_CODEGEN_POLY_H
 #define SPINEL_CODEGEN_POLY_H
 
@@ -194,5 +194,81 @@ int  poly_key_prim(Compiler *c, int call, const char *name, int argc, int kwh, i
 void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b);
 int  emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr,
                             int *blk_tmp0, Buf *b);
+
+/* shared between codegen_call.c and codegen_call_poly.c */
+typedef struct { char *cn; char *name; int next; } SingletonDef;
+typedef struct { char *name; char reader, answer; } PlainKept;
+typedef struct { char *name; int fn; } BiGenericEntry;
+
+typedef struct CodegenCallCaches {
+  /* class_def_nodes cache */
+  int *cdn_ids, cdn_n, cdn_cap, cdn_count;
+  const NodeTable *cdn_nt;
+  unsigned cdn_kv, cdn_cv;
+  /* dsend_kernel_fn_spelled memo */
+  const NodeTable *dsend_kfn_nt;
+  int dsend_kfn_n;
+  signed char dsend_kfn_memo[64];
+  /* bi_generic_fn table */
+  BiGenericEntry *bi_tab;
+  int bi_n, bi_cap;
+  /* user_defines_or_reads memo */
+  char **udrc_name;
+  unsigned char *udrc_ans;
+  int udrc_cap, udrc_n;
+  unsigned udrc_gen, udrc_shape;
+  int udrc_nscopes, udrc_nclasses;
+  /* singleton_def_of index */
+  SingletonDef *sdefs;
+  int nsdefs, csdefs;
+  int *sdefs_head, sdefs_nb;
+  const NodeTable *sdefs_nt;
+  int sdefs_count;
+  unsigned sdefs_version, sdefs_base_ver;
+  int sdefs_built_clean;
+  /* vis_words_always_run and vis_name_may_refuse caches */
+  int vis_words_seen, vis_words_always;
+  const char **pvr_name;
+  int pvr_cap, pvr_nclasses;
+  /* plain_* memos */
+  const NodeTable *plain_parsed_nt;
+  int plain_parsed_unseen;
+  const NodeTable *plain_nt;
+  int plain_gen;
+  int plain_unseen_gen, plain_unseen_val;
+  PlainKept *plain_kept;
+  int plain_kept_used, plain_kept_cap, plain_kept_gen;
+  /* eval_name_written memo */
+  const NodeTable *eval_nt;
+  int eval_count;
+  signed char eval_written[3];
+  /* ooo_declined cache */
+  const NodeTable *ooo_nt;
+  unsigned char *ooo_declined;
+  int ooo_n;
+} CodegenCallCaches;
+
+CodegenCallCaches *cg_call_caches(Compiler *c);
+typedef void (*PolyProbeFn)(Compiler *c, int id, void *ctx, Buf *nb);
+#define VIS_STAGE_HERE "\x01"
+extern int g_lift_recv, g_lift_kinds;
+extern int g_spread_blk_arm;
+int  poly_recv_only_objects(Compiler *c, int id);
+int  poly_recv_held_unrooted(int id);
+int  poly_cmethod_collision(Compiler *c, int id, const char *name);
+int  poly_arm_reads_arg_temp(Compiler *c, int id, int v);
+void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, const char *fallback, Buf *b);
+int  emit_range_literal_cover(Compiler *c, int id, Buf *b);
+const char *iof_builtin_class_name(const char *cn, char *buf, size_t n);
+int  emit_poly_builtin_method(Compiler *c, int id, Buf *b);
+void emit_at_owner_check(Buf *b, int tv);
+int  poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *nb, char **arm_pre);
+int  at_index_view(Compiler *c, int id, const char *name, int argc, const int *argv);
+int  pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char **tdecl_out, int *nt_out);
+int  pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
+              const int *pid, const TyKind *pty, int np);
+void pd_hoist_vis(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tv);
+void emit_vis_staged(const Buf *vc, const char *stage, Buf *b);
+int  poly_name_takes_handle(Compiler *c, const char *name);
 
 #endif

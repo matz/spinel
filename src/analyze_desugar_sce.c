@@ -7145,7 +7145,9 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
     }
     if (blk) {
       int g = fw_new_at(nt, "IfNode", at);
-      nt_node_set_ref(nt, g, "predicate", fw_new_call(nt, -1, "block_given?", -1, 1, at));
+      int bg = fw_new_call(nt, -1, "block_given?", -1, 1, at);
+      nt_mark_builtin_call(nt, bg);
+      nt_node_set_ref(nt, g, "predicate", bg);
       nt_node_set_ref(nt, g, "statements", fw_new_stmts(nt, arm[1], at));
       int ge = fw_new_at(nt, "ElseNode", at);
       nt_node_set_ref(nt, ge, "statements", fw_new_stmts(nt, arm[0], at));

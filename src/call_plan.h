@@ -3356,6 +3356,22 @@ int cplan_bare_kernel(Compiler *c, int id);
    A caller switches on the answer. */
 typedef enum { KF_NONE, KF_TOP, KF_MISS, KF_ALL, KF_SOME, KF_HELD } KernelFn;
 KernelFn cplan_kernel_fn(Compiler *c, int id, const char *name, int iec, int emc);
+
+/* What `block_given?` call `id` (bare or `self.block_given?`, no arguments)
+   answers with over the selves it may have in the current context (iec/emc),
+   as cplan_kernel_fn reads them:
+     KF_ALL   Kernel's on every one: not a class's, subclass's, top-level or
+              mixed-in definition, not undefined, not a blank slate without
+              Kernel. Only then may a caller fold the call away (safe
+              navigation and a block argument it rejects itself)
+     KF_MISS, KF_SOME  not Kernel's on any, on some, of the selves listed
+     KF_HELD  the selves cannot be listed and a class of the program has the
+              name, or its undef: no fold, and the call is still made
+     KF_NONE  no such call */
+KernelFn cplan_kernel_block_given(Compiler *c, int id, int iec, int emc);
+/* The same where the call stands in the tree, with no emission to ask of: the
+   typing folds a `block_given?` arm away where this is KF_ALL, as the emitter does. */
+KernelFn cplan_kernel_block_given_in_tree(Compiler *c, int id);
 /* Does a bare output call `id` (puts, print, p, pp, printf, warn, putc) reach
    Kernel rather than a method on self's chain, an undef, a top-level def, or
    an Object/main mixin? */

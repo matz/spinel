@@ -38693,9 +38693,11 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, uint64_t key) {
   return ch;
 }
 
-static void irt_collect_noblk_cond(Compiler *c, int id, IrtIdSet *noblk) {
+/* Collect the returns of `return ... unless block_given?`, a guard id whose test is the call bg */
+static void irt_collect_noblk_cond(Compiler *c, int id, int bg, IrtIdSet *noblk) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "subsequent") >= 0) return;   /* an else arm: not a plain guard */
+  if (cplan_kernel_block_given_in_tree(c, bg) != KF_ALL) return;   /* another answer than Kernel's: no guard of the block */
   /* only a guard at the method's top level stops every blockless call:
      one under `if x.nil?` lets the call with an x run on to the body,
      and typed as the guard's nil it printed nil for a found index
@@ -38796,12 +38798,12 @@ int infer_return_types(Compiler *c) {
         if (p < 0) continue;
         NodeKind pk = nt_kind(nt, p);
         if (pk == NK_UnlessNode && nt_ref(nt, p, "predicate") == bg) {
-          irt_collect_noblk_cond(c, p, &x.noblk);
+          irt_collect_noblk_cond(c, p, bg, &x.noblk);
         } else if (pk == NK_CallNode && nt_name_is(nt, p, SYM_NOT_OP) && nt_ref(nt, p, "receiver") == bg) {
           if (p >= nt->count || p >= nt->par_cap || nt->par_nref[p] > 1) { need_full = 1; break; }
           int gp = par[p];
           if (gp >= 0 && nt_kind(nt, gp) == NK_IfNode && nt_ref(nt, gp, "predicate") == p)
-            irt_collect_noblk_cond(c, gp, &x.noblk);
+            irt_collect_noblk_cond(c, gp, bg, &x.noblk);
         }
       }
       if (need_full) {
@@ -38815,9 +38817,7 @@ int infer_return_types(Compiler *c) {
             if (gk == NK_UnlessNode) bg = pred;
             else if (nt_kind(nt, pred) == NK_CallNode && nt_name_is(nt, pred, SYM_NOT_OP)) bg = nt_ref(nt, pred, "receiver");
             if (bg < 0 || nt_kind(nt, bg) != NK_CallNode || nt_ref(nt, bg, "receiver") >= 0) continue;
-            const char *bn = nt_str(nt, bg, "name");
-            if (!bn || !sp_streq(bn, "block_given?")) continue;
-            irt_collect_noblk_cond(c, id, &x.noblk);
+            irt_collect_noblk_cond(c, id, bg, &x.noblk);
           }
         }
       }

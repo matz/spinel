@@ -6785,7 +6785,9 @@ static int struct_iter_body(Compiler *c, int ci, const char *name) {
   int ns = ast_stmts(nt, &en, 1);
   int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, el, "statements", ns);
-  nt_node_set_ref(nt, ifn, "predicate", ast_call(nt, -1, "block_given?", -1));
+  int bg = ast_call(nt, -1, "block_given?", -1);
+  nt_mark_builtin_call(nt, bg);
+  nt_node_set_ref(nt, ifn, "predicate", bg);
   nt_node_set_ref(nt, ifn, "statements", ys);
   nt_node_set_ref(nt, ifn, "subsequent", el);
   return ifn;
@@ -9317,6 +9319,7 @@ static int tk_maybe_nil_block(Compiler *c, NodeTable *nt, int id, int ba) {
   }
   else call = ast_call(nt, nt_clone_subtree(nt, ex), "call", ast_args(nt, &arg, 1));
   int pred = own ? ast_call(nt, -1, "block_given?", -1) : nt_clone_subtree(nt, ex);
+  if (own) nt_mark_builtin_call(nt, pred);
   int ifn = nt_new_node(nt, "IfNode");
   nt_node_set_ref(nt, ifn, "predicate", pred);
   nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &call, 1));
@@ -49767,7 +49770,7 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
     int bx = nt_ref(nt, P->blk, "expression");
     int nil_blk = an_own_fwd_block_never_given(c, id);
     if (nil_blk) bx = -1;
-    int test = bx >= 0 ? nt_clone_subtree(nt, bx) : sd_call(nt, "block_given?", -1, NULL, 0);
+    int test = bx >= 0 ? nt_clone_subtree(nt, bx) : sd_bcall(nt, "block_given?", -1, NULL, 0);
     int bare = splat_disp_new_call(c, P, 0, 0);
     nt_node_set_ref(nt, bare, "arguments", -1);
     nt_node_set_ref(nt, bare, "block", -1);
@@ -49784,7 +49787,7 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
     int bare = nt_clone_subtree(nt, cl);
     nt_node_set_ref(nt, bare, "block", -1);
     an_blockless_arm_name(nt, bare, id);
-    cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
+    cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_bcall(nt, "block_given?", -1, NULL, 0), cl, bare);
   }
   return cl;
 }
@@ -50015,7 +50018,7 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
       int bare = nt_clone_subtree(nt, cl);
       nt_node_set_ref(nt, bare, "block", -1);
       an_blockless_arm_name(nt, bare, id);
-      cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_call(nt, "block_given?", -1, NULL, 0), cl, bare);
+      cl = an_own_fwd_block_never_given(c, id) ? bare : sd_if(nt, sd_bcall(nt, "block_given?", -1, NULL, 0), cl, bare);
     }
     arms[k] = cl;
   }
@@ -55807,6 +55810,7 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
   arysub_super_into(c, id, with, mname, init, args, fwd, kfn);
   arysub_super_into(c, id, without, mname, init, args, -1, kfn);
   arysub_set_call(c, bg, -1, "block_given?", -1, -1);
+  nt_mark_builtin_call(wnt, bg);
   arysub_set_if(c, id, bg, with, without);
 }
 
@@ -61817,6 +61821,7 @@ static void an_phase_class_structure(Compiler *c) {
       nt_node_set_ref(nt, pr, "receiver", -1);
       nt_node_set_ref(nt, pr, "arguments", -1);
       nt_node_set_ref(nt, pr, "block", -1);
+      nt_mark_builtin_call(nt, pr);
     }
     if (par) nt_parents_unpin(nt);
     free(sc_at); free(sc_ids);

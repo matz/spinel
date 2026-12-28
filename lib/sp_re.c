@@ -1915,7 +1915,7 @@ const char *sp_re_alt_join(const char *a, const char *b) {SP_GC_ROOT_STR(a);SP_G
   return buf;
 }
 
-static void sp_re_append_to_s(sp_String *b, void *vpat);
+static void sp_re_append_to_s(sp_String *b, void *vpat, bool literal);
 
 /* Non-zero entries map a Regexp.escape metacharacter to the byte emitted after
    `\`. Control whitespace escapes to its letter form (`\n`, not backslash +
@@ -1972,8 +1972,9 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
 }
 /* Regexp.union over a runtime array (elements known only at run time, e.g. an
    Array held in a variable). Each element joins by alternation: a String is
-   regexp-escaped, a Regexp contributes its #to_s form `(?on-off:src)` so its
-   options survive. An empty array yields the never-matching /(?!)/. */
+   regexp-escaped, a Regexp contributes its #to_s form `(?on-off:src)`, with a
+   `/` as it is, so its options survive. An empty array yields the
+   never-matching /(?!)/. */
 mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
   if (!a || a->len == 0) return sp_re_unfrozen(re_compile("(?!)", 4, 0));
   /* a lone Regexp is the answer itself, its source and flags as they are */
@@ -1996,7 +1997,7 @@ mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
     else if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) {
       flags |= sp_re_union_flag(v.v.p);
       if (i > 0) sp_fd_append_len(b, "|", 1);
-      sp_re_append_to_s(b, v.v.p);
+      sp_re_append_to_s(b, v.v.p, false);
     }
     else { sp_raise_cls("TypeError", "no implicit conversion of element into String or Regexp"); return NULL; }
   }
@@ -2073,8 +2074,10 @@ sp_PolyArray *sp_re_match_data(mrb_regexp_pattern *pat, const char *str) {
    These used to live beside the engine in lib/regexp, where the only string
    builder available is sp_sprintf -- whose %s ends at a NUL, so a pattern
    holding one rendered short. They belong on this side anyway: the engine is
-   a port from mruby-regexp and these are spinel's own surface. */
-static void sp_re_append_escaped_source(sp_String *b, const char *src, size_t n) {
+   a port from mruby-regexp and these are spinel's own surface.
+   `literal` is whether the text is one a /.../ literal can hold: a source
+   that goes into another one, as Regexp.union's operands do, keeps its `/`. */
+static void sp_re_append_escaped_source(sp_String *b, const char *src, size_t n, bool literal) {
   size_t run = 0;
   for (size_t i = 0; i < n; i++) {
     unsigned char c = (unsigned char)src[i];
@@ -2082,7 +2085,7 @@ static void sp_re_append_escaped_source(sp_String *b, const char *src, size_t n)
        backslashes before it, as `\\/` is an escaped backslash and a bare
        slash (CRuby's rb_reg_desc); read by the one byte before it, the
        slash of `\\/` passed as escaped and the text was no literal */
-    if (c == '/') {
+    if (c == '/' && literal) {
       size_t bs = 0;
       while (bs < i && src[i - 1 - bs] == '\\') bs++;
       if (bs % 2 == 0) {
@@ -2114,7 +2117,7 @@ const char *sp_re_inspect_str(void *vpat) {
   uint32_t f = sp_re_raw_flags(vpat);
   sp_String *b = sp_String_new(""); SP_GC_ROOT(b);
   sp_String_append(b, "/");
-  sp_re_append_escaped_source(b, sp_re_source(vpat), sp_re_source_len(vpat));
+  sp_re_append_escaped_source(b, sp_re_source(vpat), sp_re_source_len(vpat), true);
   sp_String_append(b, "/");
   if (f & SP_RE_F_DOTALL)     sp_String_append(b, "m");
   if (f & SP_RE_F_IGNORECASE) sp_String_append(b, "i");
@@ -2123,7 +2126,7 @@ const char *sp_re_inspect_str(void *vpat) {
   return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
 }
 
-static void sp_re_append_to_s(sp_String *b, void *vpat) {
+static void sp_re_append_to_s(sp_String *b, void *vpat, bool literal) {
   uint32_t f, len;
   const char *src = sp_re_to_s_source(vpat, &len, &f);
   char hdr[12];
@@ -2140,16 +2143,17 @@ static void sp_re_append_to_s(sp_String *b, void *vpat) {
   }
   hdr[n++] = ':';
   sp_fd_append_len(b, hdr, n);
-  sp_re_append_escaped_source(b, src, len);
+  sp_re_append_escaped_source(b, src, len, literal);
   sp_fd_append_len(b, ")", 1);
 }
 
-const char *sp_re_to_s_str(void *vpat) {
+static const char *sp_re_to_s_form(void *vpat, bool literal) {
   sp_String *b = sp_String_new(""); SP_GC_ROOT(b);
-  sp_re_append_to_s(b, vpat);
+  sp_re_append_to_s(b, vpat, literal);
   /* a BINARY Regexp's form is BINARY, as CRuby's */
   return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
 }
+const char *sp_re_to_s_str(void *vpat) { return sp_re_to_s_form(vpat, true); }
 /* A String operand of Regexp.union that is BINARY and not all ASCII makes the
    union BINARY, as a BINARY Regexp operand does (sp_re_union_flag) */
 uint32_t sp_re_union_str_flag(const char *s) {
@@ -2159,7 +2163,7 @@ uint32_t sp_re_union_str_flag(const char *s) {
    text it joins by, with the flags it gives the union added to *flags */
 const char *sp_re_union_part(void *pat, uint32_t *flags) {
   *flags |= sp_re_union_flag(pat);
-  return sp_re_to_s_str(pat);
+  return sp_re_to_s_form(pat, false);
 }
 const char *sp_re_union_part_str(const char *s, uint32_t *flags) {
   *flags |= sp_re_union_str_flag(s);

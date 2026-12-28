@@ -9059,11 +9059,6 @@ int program_builtin_may_to_str(Compiler *c) {
   }
   return 0;
 }
-/* Does the program name to_str as a Symbol (`alias to_str to_s`, `alias_method :to_str`), name methods it
-   computes, or answer calls in a method_missing? Such a to_str has no scope of that name. */
-static int program_names_to_str_symbol(Compiler *c) {
-  return an_prog_names_method("to_str") || an_scopes_named_first(c, "method_missing") >= 0;
-}
 /* May a respond_to? or respond_to_missing? of the program's say yes to to_str for a value? Then String#=== asks
    that value's ==. A hook made by an alias or a computed name may be anywhere. A hook of a program class answers
    only for its objects: count it where that class or one below it makes objects. A class method hook answers for
@@ -9085,6 +9080,41 @@ static int program_respond_hook_may_answer(Compiler *c, int builtin_only) {
   }
   return 0;
 }
+/* ...for a Class subject (pt TY_CLASS): a class method hook of any program class; for an object of class k: an
+   instance method hook of k, of a class above k or of one below it. A hook in a builtin or a module, or one made by
+   an alias or a computed name, program_respond_hook_may_answer(c, 1) counts already. */
+/* Does def node d sit in another method's body, a block or a lambda (where its `self.` is not the class)? */
+static int def_inside_method(const NodeTable *nt, int d) {
+  if (d < 0) return 1;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int a = par[d]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  }
+  return 0;
+}
+static int subject_respond_hook_may_answer(Compiler *c, TyKind pt) {
+  static const char *const hooks[] = { "respond_to?", "respond_to_missing?" };
+  int k = ty_is_object(pt) ? ty_object_class(pt) : -1;
+  if (ty_is_object(pt) && (k < 0 || k >= c->nclasses)) return program_respond_hook_may_answer(c, 0);
+  for (int h = 0; h < 2; h++)
+    for (int s = an_scopes_named_first(c, hooks[h]); s >= 0; s = an_scopes_named_next(c, hooks[h], s)) {
+      int kk = c->scopes[s].class_id;
+      if (kk < 0 || kk >= c->nclasses) return 1;
+      if (pt == TY_CLASS) { if (c->scopes[s].is_cmethod) return 1; continue; }
+      /* (a `def self.respond_to_missing?` inside a method body gives the method's self, maybe an object, a hook) */
+      if (c->scopes[s].is_cmethod && !def_inside_method(c->nt, c->scopes[s].def_node)) continue;
+      if (c->scopes[s].is_cmethod) return 1;
+      if (kk == k) return 1;
+      int nd = 0;
+      const int *ds = comp_descendants(c, kk, &nd);
+      for (int i = 0; i < nd; i++) if (ds[i] == k) return 1;
+      ds = comp_descendants(c, k, &nd);
+      for (int i = 0; i < nd; i++) if (ds[i] == kk) return 1;
+    }
+  return 0;
+}
 /* Is a method of this name defined where it may answer for a builtin value: in no program class, in a reopened
    builtin or in a module? */
 static int program_name_on_builtin_side(Compiler *c, const char *nm) {
@@ -9095,14 +9125,15 @@ static int program_name_on_builtin_side(Compiler *c, const char *nm) {
   return 0;
 }
 /* May a rescued exception have a to_str of the program's, or a respond_to? or respond_to_missing? that may say yes
-   to it? Only instance methods of an exception subclass count: a class method answers for the Class value. */
+   to it? Only instance methods of an exception subclass count: a class method answers for the Class value. A
+   `def self.` inside a method body, a block or a lambda may give any object such a method, so it counts. */
 static int program_exc_may_to_str(Compiler *c) {
   static const char *const names[] = { "to_str", "respond_to?", "respond_to_missing?" };
   for (int h = 0; h < 3; h++)
     for (int s = an_scopes_named_first(c, names[h]); s >= 0; s = an_scopes_named_next(c, names[h], s)) {
       int k = c->scopes[s].class_id;
-      if (k < 0 || k >= c->nclasses || c->scopes[s].is_cmethod) continue;
-      if (class_is_exc_subclass(c, k)) return 1;
+      if (k < 0 || k >= c->nclasses || (c->scopes[s].is_cmethod && !def_inside_method(c->nt, c->scopes[s].def_node))) continue;
+      if (class_is_exc_subclass(c, k) || c->scopes[s].is_cmethod) return 1;
     }
   return 0;
 }
@@ -9153,13 +9184,14 @@ int program_rt_may_to_str(Compiler *c) {
 /* May a case subject of type pt be an object with a to_str of the program's? A boxed or unknown subject: where the
    program defines any to_str. An object: where its class or one below it answers to_str. */
 static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
-  /* (a to_str made by an alias or answered by method_missing: any subject that is not a String may have it) */
-  if (program_names_to_str_symbol(c)) return 1;
-  /* (a respond_to? hook: a boxed, unknown, object or Class subject may get its yes; a builtin subject only from
-     a hook for a builtin) */
+  /* (a to_str made by an alias or a computed name: any subject that is not a String may have it. A method_missing
+     alone does not count: String#=== asks respond_to?, which a method_missing never answers) */
+  if (an_prog_names_method("to_str")) return 1;
+  /* (a respond_to? hook: a boxed or unknown subject may get its yes; a builtin subject only from a hook for a
+     builtin; a Class subject from a class method hook; an object from a hook of its class, above or below it) */
   if (program_respond_hook_may_answer(c, 1)) return 1;
-  if ((pt == TY_POLY || pt == TY_UNKNOWN || pt == TY_CLASS || ty_is_object(pt)) && program_respond_hook_may_answer(c, 0))
-    return 1;
+  if ((pt == TY_POLY || pt == TY_UNKNOWN) && program_respond_hook_may_answer(c, 0)) return 1;
+  if ((pt == TY_CLASS || ty_is_object(pt)) && subject_respond_hook_may_answer(c, pt)) return 1;
   /* (a rescued value is an Exception handle: an exception subclass's to_str or hook may answer) */
   if (pt == TY_EXCEPTION && program_exc_may_to_str(c)) return 1;
   if (an_scopes_named_first(c, "to_str") < 0) return 0;

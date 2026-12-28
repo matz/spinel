@@ -3389,6 +3389,24 @@ static int lr_header_later_in_file(Compiler *c, int w, int at) {
   }
   return 0;
 }
+static int lr_nested_out_of_reach(Compiler *c, int j, int in);
+static int lr_builtin_consts(Compiler *c, int cls);
+/* Can the bare read at node at not meet class k, nested in a namespace apart from the read's own
+   (lr_nested_out_of_reach)? Asked where each lexical scope of the read is a module, or a class naming no superclass,
+   whose ancestors would bring constants of their own. */
+static int lr_read_misses_nested(Compiler *c, int k, int at) {
+  const LoadRecord *r = c->lrec;
+  int e = at >= 0 && at < r->n ? r->at[at] : -1, in = LR_MAIN;
+  if (e < 0 || k < 0 || k >= c->nclasses) return 0;
+  for (int g = r->st[e].frame; g >= 0; g = r->st[g].frame) {
+    int h = r->st[g].node;
+    if (!nt_is_class_or_mod_kind(nt_kind(c->nt, h))) return 0;
+    int ci = elab_header_class(c, h, NULL, NULL);
+    if (ci < 0 || lr_builtin_consts(c, ci) || (!comp_class_is_module(c, &c->classes[ci]) && lr_super(c, ci) != LR_MAIN)) return 0;
+    if (in == LR_MAIN) in = ci;
+  }
+  return lr_nested_out_of_reach(c, k, in);
+}
 static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int pc) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
@@ -3413,6 +3431,8 @@ static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int
       if (top < 0) top = lr_read_at_top(c, at);
       if (top && !lr_top_read_meets(c, c->classes[wk].enclosing_class)) continue;
     }
+    /* (nor a header of a class in another namespace: `module N; class Base`, read in M) */
+    if (pc == LR_MAIN && lr_read_misses_nested(c, wk, at)) continue;
     int we = w < r->n ? r->at[w] : -1;
     /* (a header later in the file that the walk has not reached yet, which runs after the read: lr_header_later_in_file) */
     if (we < 0 && pa.region >= 0 && lr_header_later_in_file(c, w, at)) continue;

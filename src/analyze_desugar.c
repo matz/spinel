@@ -37199,6 +37199,39 @@ int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords
   nt_node_set_ref(nt, iff, "subsequent", el);
   return iff;
 }
+/* What Kernel's initialize_dup or initialize_clone (name) does with a dispatcher's ar parameters: initialize_copy on
+   self with the original, where a class of self's has one (copy), and self. It takes the original alone, another
+   count being CRuby's ArgumentError; keywords count as one more argument of initialize_dup. initialize_clone's are not
+   passed on, nor checked (CRuby takes a freeze: of true, false or nil alone). */
+int disp_kernel_copy_hook(Compiler *c, const char *name, int ar, int copy) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (ar >= 0 && ar != 1) return disp_raise_arity(c, nt_new_int(nt, ar), 1);
+  int run = nt_new_node(nt, "SelfNode");
+  if (copy) {
+    int call = disp_forward_call(nt, "initialize_copy", 1, 0);
+    nt_set_ignore_visibility(nt, call, 1);
+    if (ar < 0) {
+      int orig = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "[]", nt_new_int(nt, 0));
+      nt_mark_builtin_call(nt, orig);
+      nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", &orig, 1);
+    }
+    run = disp_ahead(nt, &call, 1, run);
+  }
+  if (ar < 0) {
+    int given = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "size", -1);
+    nt_mark_builtin_call(nt, given);
+    if (!sp_streq(name, "initialize_clone")) {
+      int none = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condk"), "empty?", -1);
+      nt_mark_builtin_call(nt, none);
+      given = fwd_new_call(nt, given, "+", disp_choose(nt, none, nt_new_int(nt, 0), nt_new_int(nt, 1)));
+    }
+    int one = fwd_new_call(nt, nt_clone_subtree(nt, given), "==", nt_new_int(nt, 1));
+    run = disp_choose(nt, one, run, disp_raise_arity(c, given, 1));
+  }
+  /* (a super here finds a method: defined?(super), ver_else_runs_builtin) */
+  nt_node_set_int(nt, run, "vk_obj_builtin_else", 1);
+  return run;
+}
 /* `raise ArgumentError, "wrong number of arguments (given #{given}, expected
    arity)"`, a dispatcher arm's raise for the count node given */
 int disp_raise_arity(Compiler *c, int given, int arity) {

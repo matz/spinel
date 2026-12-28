@@ -1,0 +1,49 @@
+[1]
+true
+Down copy
+Down dup
+Down copy
+Down clone false
+Down copy
+Down dup
+Low dup
+Down copy
+Down clone false
+--
+Down copy
+Down copy
+Down copy
+Low dup
+Down copy
+Down copy
+--
+Up dup
+Up clone false
+Down copy
+Up dup
+Down copy
+Up clone false
+Down copy
+Up dup
+Low dup
+Down copy
+Up clone false
+Down copy
+Up dup
+Mid dup
+Leaf dup
+Mid dup
+Leaf dup
+Base dup
+Base dup
+Leaf dup
+2
+false
+second false
+2
+true
+second false
+second false
+4
+[1]
+nil

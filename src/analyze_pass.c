@@ -39861,9 +39861,10 @@ static void cr_collect_name_versions(Compiler *c, int id, const char *nm, char *
 static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap) {
   const char *names[CALL_NAMES_MAX];
   CrMarks m = { out, n, cap };
-  /* a copy of an object: the initialize_copy it runs, an entry or a version a later def replaces
+  /* a copy of an object: the copy hook it runs, an entry or a version a later def replaces
      (cplan_copy_hook_fn), which no call names */
-  if (ct_version_marked(c, "initialize_copy") && nt_kind(nt, id) == NK_CallNode && is_object_copy(key_name(c, id)) &&
+  if ((ct_version_marked(c, "initialize_copy") || ct_version_marked(c, "initialize_dup") || ct_version_marked(c, "initialize_clone")) &&
+      nt_kind(nt, id) == NK_CallNode && is_object_copy(key_name(c, id)) &&
       nt_ref(nt, id, "receiver") >= 0) {
     TyKind rt = infer_type(c, nt_ref(nt, id, "receiver"));
     const char *hook = nt_name_is(nt, id, SYM_CLONE) ? "initialize_clone" : "initialize_dup";

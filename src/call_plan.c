@@ -9200,34 +9200,41 @@ static int hook_may_lack(Compiler *c, int cls, const char *name) {
   return nv > 0 && !made;
 }
 /* Does a copy the record does not place, as the switch every boxed copy shares, which runs at any time, meet several
-   versions of cls's initialize_copy, mi the table's, or none? */
-static int copy_hook_moves(Compiler *c, int cls, int mi) {
+   versions of cls's copy hook `name`, mi the table's, or none? */
+static int copy_hook_moves(Compiler *c, int cls, const char *name, int mi) {
   ElabVersion vs[VER_MAX_ARMS];
-  int nv = ct_versioned(c, mi, "initialize_copy") ? hook_versions(c, cls, "initialize_copy", vs, VER_MAX_ARMS) : 0;
-  return (nv >= 2 && nv <= VER_MAX_ARMS && !hook_settled(c, cls, vs, nv)) || hook_may_lack(c, cls, "initialize_copy");
+  int nv = ct_versioned(c, mi, name) ? hook_versions(c, cls, name, vs, VER_MAX_ARMS) : 0;
+  return (nv >= 2 && nv <= VER_MAX_ARMS && !hook_settled(c, cls, vs, nv)) || hook_may_lack(c, cls, name);
+}
+/* The count of the entry over the versions of copy hook `name`, mi one of them. (initialize_dup and initialize_clone may
+   take keywords, which no entry of a fixed count does: -1, `*r, **k`) */
+static int copy_hook_entry_arity(Compiler *c, int mi, const char *name) {
+  const Scope *m = &c->scopes[mi];
+  return is_initialize_copy_name(name) || (m->nparams == 1 && m->rest_idx < 0 && m->kwrest_idx < 0) ? m->nparams : -1;
 }
 /* Object's initialize_dup and initialize_clone delegate to initialize_copy.
    No block is passed, including when a copy is nested in another default. */
 int cplan_copy_hook_fn(Compiler *c, int id, int cls, const char *specific, int *defcls) {
   MethodLookup ml = { .def_class = -1 };
+  const char *name = specific;
   int mi = specific ? cplan_hook_target(c, id, cls, specific, &ml) : -1;
-  if (mi < 0) {
-    mi = cplan_hook_target(c, id, cls, "initialize_copy", &ml);
-    /* (a copy that may run where the program's initialize_copy is not made yet, or with more than one of its
-       versions, a reopening further down that a method's copy runs both before and after: the entry over the
-       versions, whose cell the run reads, its else arm the copy with none, as ver_absent_note demands it of the
-       entries) */
-    int none = mi >= 0 && id >= 0 && cls >= 0 && c->scopes[mi].entry == ENTRY_NONE && new_hook_meets_none(c, id, cls, "initialize_copy");
-    int many = !none && mi >= 0 && cls >= 0 && c->scopes[mi].entry == ENTRY_NONE &&
-               ml.kind == ML_TABLE && (ml.why == MLW_MANY || copy_hook_moves(c, cls, mi));
+  if (mi < 0) mi = cplan_hook_target(c, id, cls, name = "initialize_copy", &ml);
+  /* (a copy that may run where the program's hook is not made yet, or with more than one of its versions, a reopening
+     further down that a method's copy runs both before and after: the entry over the versions, whose cell the run
+     reads, its else arm the copy with none, as ver_absent_note demands it of the entries) */
+  if (mi >= 0 && cls >= 0 && c->scopes[mi].entry == ENTRY_NONE) {
+    int none = id >= 0 && new_hook_meets_none(c, id, cls, name);
+    int many = !none && ml.kind == ML_TABLE && (ml.why == MLW_MANY || copy_hook_moves(c, cls, name, mi));
     if (none || many) {
-      int ar = c->scopes[mi].nparams;
-      int ix = c->nver_entries ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, 0, "initialize_copy", ar, VF_NONE) : -1;
+      int ar = copy_hook_entry_arity(c, mi, name);
+      int ix = c->nver_entries ? ver_entry_ix(c, VER_ENTRY_CHAIN, 0, cls, 0, name, ar, VF_NONE) : -1;
       /* (its else arm the copy with none, where a copy may meet none) */
-      if (many && hook_may_lack(c, cls, "initialize_copy")) none = 1;
+      if (many && hook_may_lack(c, cls, name)) none = 1;
       if (ix < 0 || c->ver_entries[ix].scope < 0 || (none && !c->ver_entries[ix].absent))
-        ver_absent_note(c, cls, 0, "initialize_copy", mi, ar, 0, !none, VF_NONE);
-      if (ix >= 0 && c->ver_entries[ix].scope >= 0) {
+        ver_absent_note(c, cls, 0, name, mi, ar, 0, !none, VF_NONE);
+      /* (an entry over versions that yield has no function of its own to call where its block form is not written: the
+         version found is called) */
+      if (ix >= 0 && scope_unspliced_fn(c, c->ver_entries[ix].scope) >= 0) {
         mi = c->ver_entries[ix].scope;
         ml.def_class = cls;
       }
@@ -32191,7 +32198,8 @@ int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
    (method_added, inherited and the like: a private no-op, nil after its
    arguments); VK_BASIC_MM BasicObject#method_missing's raise; VK_INIT
    BasicObject's initialize (private, of no parameter: nil, or ArgumentError
-   for any argument); VK_NOMETHOD NoMethodError; VK_KEEP
+   for any argument); VK_COPY Kernel's initialize_dup or initialize_clone,
+   which calls initialize_copy; VK_NOMETHOD NoMethodError; VK_KEEP
    no entry, where none of these is CRuby's answer: the history keeps the
    handling it had (its last version taken as run); a version entry's
    else arm the same, VK_KEEP its last version (ver_entry_make);
@@ -32199,7 +32207,7 @@ int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
    finds no method: what the conversion answers then (NtConversion.missing),
    the value kept or CRuby's TypeError; VK_MM_UNMADE its method_missing of
    the program's, whose NoMethodError is that answer (check_funcall_failed) */
-enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT, VK_UNMADE, VK_MM_UNMADE };
+enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT, VK_COPY, VK_UNMADE, VK_MM_UNMADE };
 struct VerNamedAsks;
 static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm);
 static int ver_mm_answers(Compiler *c, int cls, int sg, int mm);
@@ -32440,7 +32448,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      answer ver_named_kind gives: ver_init_else_kind, and for a class's `new`, whose else arm is the class's own
      constructor, a core class's under it too) */
   if (late && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
-      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && (is_initialize_name(name) || is_initialize_copy_name(name))) ||
+      (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && (is_initialize_name(name) || is_initialize_copy_name(name) || is_copy_hook_caller_name(name))) ||
        (!sg && ver_exc_text(c, rcls, name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
@@ -32472,7 +32480,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      rb_check_funcall, and calls only a method_missing of the program's) */
   if (face == VF_IMPLIED && (kind == VK_NOMETHOD || kind == VK_BASIC_MM || kind == VK_MM)) kind = kind == VK_MM ? VK_MM_UNMADE : VK_UNMADE;
   int priv_else = 0;
-  if ((kind == VK_NOOP || kind == VK_INIT) && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private, so is BasicObject's initialize) */
+  if ((kind == VK_NOOP || kind == VK_INIT || kind == VK_COPY) && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private, so is BasicObject's initialize) */
   /* (so is a class side's Kernel function or Module's private method, ct_cside_core_private, past the arms where no
      method of the program's the else arm reaches is open to the call: its private message, or the receiver's
      method_missing where it answers the calls (ver_mm_answers), which CRuby calls for a private method as for none;
@@ -32491,7 +32499,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      version kept (VK_KEEP), raises nothing of its own, whatever the call's
      form or its method_missing: asked with a variable-like call's face or a
      super's, the entry of no face, -2, ver_late_make) */
-  int forms = kind == VK_SUPER || kind == VK_IVAR || kind == VK_TEXT || kind == VK_BUILTIN || kind == VK_NOOP || kind == VK_BASIC_MM || kind == VK_KEEP;
+  int forms = kind == VK_SUPER || kind == VK_IVAR || kind == VK_TEXT || kind == VK_BUILTIN || kind == VK_NOOP || kind == VK_COPY || kind == VK_BASIC_MM || kind == VK_KEEP;
   /* (where the else arm is the last version kept, an undef's arm still raises, by the call's form: `undef_method :puts` in a subclass, of a
      method whose name a builtin answers too) */
   int undef_kept = 0;
@@ -34745,6 +34753,13 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
     return call;
   }
   case VK_NOOP: return nt_new_node(nt, "NilNode");
+  /* (self's own class picks the initialize_copy, a subclass's too, as desugar_copy_hook_supers has it) */
+  case VK_COPY: {
+    int copy = call_target(c, -1, cls, "initialize_copy", 0, NULL) >= 0, nd = 0;
+    const int *ds = comp_descendants(c, cls, &nd);
+    for (int i = 0; i < nd && !copy; i++) copy = call_target(c, -1, ds[i], "initialize_copy", 0, NULL) >= 0;
+    return disp_kernel_copy_hook(c, name, w->ar, copy);
+  }
   case VK_UNMADE: {
     /* (NTM_KEEP: the value as it is, as a conversion that answers nil leaves it; NTM_RAISE: CRuby's TypeError) */
     const NtConversion *cv = nt_implied_conversion(name);
@@ -35244,6 +35259,8 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (sg && cls >= 0 && ar == 1 && !blk && is_definition_hook_name(name)) return farther ? VK_KEEP : VK_NOOP;
   /* (the copy hook, initialize_copy, with no version run: Kernel's, which does nothing a copy shows) */
   if (!sg && cls >= 0 && ar == 1 && !blk && is_initialize_copy_name(name)) return farther ? VK_KEEP : VK_NOOP;
+  /* (initialize_dup or initialize_clone with no version run: Kernel's, which calls initialize_copy) */
+  if (!sg && cls >= 0 && is_copy_hook_caller_name(name)) return farther ? VK_KEEP : VK_COPY;
   if (!sg && cls >= 0 && is_initialize_name(name)) return ver_init_else_kind(c, cls, to, nv, farther);
   for (int i = 0; q && i < nv; i++) if (to[i] < q->nsup && q->sup[to[i]]) return VK_KEEP;
   if (cls >= 0 && (st = ver_behind_target(c, last >= 0 ? elab_version_owner(c, &cv[last]) : -1, sg, name, to[nv - 1])) >= 0) {
@@ -35385,7 +35402,7 @@ static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *nam
       if (cv >= 0) { vis = cv; break; }
     }
     return VER_FINDS_PUBLIC;
-  case VK_CELL: case VK_NOOP: case VK_INIT: return VER_FINDS_PRIVATE;   /* (a Kernel row's, the core's hook, BasicObject's initialize: private, not found where the cell is clear either) */
+  case VK_CELL: case VK_NOOP: case VK_INIT: case VK_COPY: return VER_FINDS_PRIVATE;   /* (a Kernel row's, the core's hook, BasicObject's initialize: private, not found where the cell is clear either) */
   case VK_BASIC_MM:
     vis = elab_basic_mm_vis(c, cls, sg, NULL);
     break;
@@ -37415,16 +37432,22 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
       VerNeed w = { VER_ENTRY_CHAIN, k, 0, mi, 0, cn, 0, VF_NONE };
       if (!ver_need_has(c, o, w)) ver_need_add(o, w);
     }
-  /* (and the initialize_copy of a boxed copy, whose switch is first asked once every type is settled: cplan_copy_hook_fn) */
-  if (elab_method_versions(c, "initialize_copy") > 0 &&
-      (an_calls_named_first(c, "dup") >= 0 || an_calls_named_first(c, "clone") >= 0 || (g_ext_classes && *g_ext_classes)))   /* (the host's) */
+  /* (and the copy hooks of a boxed copy, whose switch is first asked once every type is settled: cplan_copy_hook_fn) */
+  static const char *const copy_hooks[] = { "initialize_copy", "initialize_dup", "initialize_clone" };
+  for (int h = 0; h < 3; h++) {
+    const char *hook = copy_hooks[h];
+    if (elab_method_versions(c, hook) <= 0 ||
+        (an_calls_named_first(c, "dup") < 0 && an_calls_named_first(c, "clone") < 0 && !(g_ext_classes && *g_ext_classes))) continue;   /* (the host's) */
     for (int k = 0; k < c->nclasses; k++) {
       if (comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name)) continue;
-      int mi = cplan_hook_target(c, -1, k, "initialize_copy", NULL);
-      if (mi >= 0 && !c->scopes[mi].mixin_guarded && copy_hook_moves(c, k, mi))
-        ver_absent_note(c, k, 0, "initialize_copy", mi, c->scopes[mi].nparams, 0,
-                        !hook_may_lack(c, k, "initialize_copy"), VF_NONE);
+      int mi = cplan_hook_target(c, -1, k, hook, NULL);
+      if (mi < 0 || c->scopes[mi].mixin_guarded || c->scopes[mi].entry != ENTRY_NONE || !copy_hook_moves(c, k, hook, mi)) continue;
+      int ar = copy_hook_entry_arity(c, mi, hook), lack = hook_may_lack(c, k, hook);
+      ver_absent_note(c, k, 0, hook, mi, ar, 0, !lack, VF_NONE);
+      /* (a subclass's super passes the original alone: its entry, of one argument, may meet none as well) */
+      if (lack && ar < 0) ver_absent_note(c, k, 0, hook, mi, 1, 0, 0, VF_NONE);
     }
+  }
   /* (and the versions of the #write of an object $stdout holds, each an arm of the stream's switch) */
   for (int k = 0; k < c->nclasses; k++) {
     CplanWriteVersions w;

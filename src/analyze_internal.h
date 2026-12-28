@@ -1795,6 +1795,7 @@ int disp_builtin_params(NodeTable *nt, const char *owner, const char *name);
    send, which lists none of the three (dsend_candidates) (analyze_desugar.c) */
 int disp_send_behind_body(NodeTable *nt, int sup);
 int disp_when_fixed_arity(Compiler *c, int call, int arity, int builtin_keywords);
+int disp_kernel_copy_hook(Compiler *c, const char *name, int ar, int copy);
 int disp_raise_arity(Compiler *c, int given, int arity);
 int disp_raise_arity_text(Compiler *c, int given, const char *count);
 int an_builtin_keyword_hash(NodeTable *nt, const char *name, int hash);

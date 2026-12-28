@@ -483,6 +483,7 @@ static inline int is_format_alias(const char *n) { return n && (sp_streq(n, "for
 static inline int is_initialize_name(const char *n) { return n && sp_streq(n, "initialize"); } /* initialize */
 int is_initialize_family(const char *n); /* initialize initialize_copy */
 static inline int is_initialize_copy_name(const char *n) { return n && sp_streq(n, "initialize_copy"); } /* initialize_copy */
+static inline int is_copy_hook_caller_name(const char *n) { return n && (sp_streq(n, "initialize_dup") || sp_streq(n, "initialize_clone")); } /* initialize_dup initialize_clone: Kernel's call initialize_copy */
 static inline int is_initialize_hook_name(const char *n) { return is_initialize_family(n) || sp_streq(n, "initialize_clone") || sp_streq(n, "initialize_dup"); } /* initialize initialize_copy initialize_clone initialize_dup: private on every class, defined or not */
 
 static inline int is_iso8601_alias(const char *n) { return n && (sp_streq(n, "iso8601") || sp_streq(n, "xmlschema")); } /* iso8601 xmlschema */

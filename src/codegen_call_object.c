@@ -1584,14 +1584,17 @@ void emit_native_sub_copy_hook(Compiler *c, int id, int cid, const char *name, i
   Scope *m = &c->scopes[ic];
   LocalVar *original = arm_arg_local(c, m, &pi);
   TyKind ictp = original ? original->type : TY_UNKNOWN;
-  if (!ty_is_object(ictp) && ictp != TY_POLY) {
+  int star = init_copy_takes_star(m);
+  if (!star && !ty_is_object(ictp) && ictp != TY_POLY) {
     if (sp_streq(c->classes[c->classes[cid].nsub_root - 1].name, "StringIO"))
       unsupported_feature(c, id, "dup or clone of a StringIO subclass whose copy hook takes no object");
     return;
   }
-  char copyself[64], a0[96];
+  char copyself[64], a0[320], boxed[64];
   snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, td);
-  if (ictp == TY_POLY) snprintf(a0, sizeof a0, "sp_box_obj(_t%d, _t%d->cls_id)", ts, ts);
+  snprintf(boxed, sizeof boxed, "sp_box_obj(_t%d, _t%d->cls_id)", ts, ts);
+  if (star) { init_copy_star_arg(boxed, a0, sizeof a0); pi = 0; }
+  else if (ictp == TY_POLY) snprintf(a0, sizeof a0, "%s", boxed);
   else snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, ts);
   buf_printf(b, " SP_GC_ROOT(_t%d); ", td);
   /* (the freeze: keyword of clone, as a boxed clone hands it: 2 true, 3 false) */
@@ -1628,8 +1631,13 @@ static void emit_obj_struct_copy(Compiler *c, int cid, int to, int td, Buf *b) {
   if (any) buf_puts(b, "} } ");
 }
 
-/* A copy hook that takes `*` alone gets the original in an Array. */
-int init_copy_takes_star(const Scope *m) { return m && m->nparams == 1 && m->rest_idx == 0; }
+/* A copy hook whose parameters start with `*` gets the original in an Array: `*` alone, a version entry's `*r, **k`,
+   or beside keywords that each have a default. */
+int init_copy_takes_star(const Scope *m) {
+  if (!m || m->nparams < 1 || m->rest_idx != 0) return 0;
+  for (int i = 1; i < m->nparams; i++) if (i != m->kwrest_idx && (!m->pdefault || m->pdefault[i] < 0)) return 0;
+  return 1;
+}
 void init_copy_star_arg(const char *boxed, char *out, size_t n) {
   snprintf(out, n, "({ sp_PolyArray *_ia = sp_PolyArray_new(); SP_GC_ROOT(_ia); sp_PolyArray_push(_ia, %s); _ia; })", boxed);
 }
@@ -1651,7 +1659,7 @@ static void emit_copy_hook_on(Compiler *c, int id, int ic, int defcls, int cid, 
      and its hook runs only on an object of exactly cid) */
   if (class_is_exc_subclass(c, cid)) snprintf(boxed, sizeof boxed, "sp_box_obj(_t%d, %d)", to, cid);
   else snprintf(boxed, sizeof boxed, "sp_box_obj(_t%d, _t%d->cls_id)", to, to);
-  if (star) init_copy_star_arg(boxed, a0, sizeof a0);
+  if (star) { init_copy_star_arg(boxed, a0, sizeof a0); pi = 0; }
   else if (ictp == TY_POLY) snprintf(a0, sizeof a0, "%s", boxed);
   else snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, to);
   emit_init_copy_call(c, id, m, self, pi, a0, freeze, NULL, b);
@@ -1955,19 +1963,28 @@ static void emit_fd_arysub_copy(Compiler *c, int id, int recv, uint8_t fdm,
   int pi;
   LocalVar *original = arm_arg_local(c, m, &pi);
   TyKind ictp = original ? original->type : TY_UNKNOWN;
-  if (ic >= 0 && !ty_is_object(ictp) && ictp != TY_POLY)
+  int star = init_copy_takes_star(m);
+  if (ic >= 0 && !star && !ty_is_object(ictp) && ictp != TY_POLY)
     unsupported_feature(c, id, "an initialize_copy of an Array or Hash subclass whose parameter "
                                "is not typed as the class is not supported yet");
   else if (ic >= 0) {
     char copyself[64];
     snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, d);
     Buf a0; memset(&a0, 0, sizeof a0);
-    if (ictp == TY_POLY) {
+    if (star || ictp == TY_POLY) {
       buf_printf(&a0, "sp_box_obj(_t%d, ", t);
       arysub_box_id(c, rt, &a0);
       buf_puts(&a0, ")");
     }
     else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
+    if (star) {
+      size_t n = strlen(a0.p) + 160;
+      char *arg = sp_xmalloc(n);
+      init_copy_star_arg(a0.p, arg, n);
+      free(a0.p);
+      a0.p = arg;
+      pi = 0;
+    }
     buf_printf(b, "if (_t%d) ", d);
     emit_init_copy_call(c, id, m, copyself, pi, a0.p, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
     free(a0.p);
@@ -2151,16 +2168,18 @@ static void emit_fd_boxed_dup(Compiler *c, int id, int recv, int is_clone, Buf *
   int td = nd ? ++g_tmp : -1;
   if (nd) buf_printf(b, "({ sp_RbVal _t%d = ", td);
   if (noff) {
-    int tv = ++g_tmp, th = ++g_tmp, tr = ++g_tmp;
+    int tv = ++g_tmp, th = ++g_tmp, tr = ++g_tmp, to = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_expr(c, recv, b);
     buf_puts(b, "; "); emit_gc_root_tmp(c, TY_POLY, tv, b);
     buf_printf(b, " void (*_t%d)(sp_RbVal, sp_RbVal, int) = sp_user_init_copy_hook_lib; "
-                  "if (_t%d.tag == SP_TAG_OBJ && (0", th, tv);
+                  "int _t%d = _t%d.tag == SP_TAG_OBJ && (0", th, to, tv);
     for (int k = 0; k < c->nclasses; k++)
       if (user_init_copy_off_at(c, id, k, is_clone)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
-    buf_puts(b, ")) sp_user_init_copy_hook_lib = NULL; ");
-    emit_root_rbvalf(b, tr, " ", "sp_poly_dup(_t%d, %d)", tv, is_clone);
+    buf_printf(b, "); if (_t%d) sp_user_init_copy_hook_lib = NULL; ", to);
+    /* (a clone of a frozen object is frozen past its hook, which runs below) */
+    if (is_clone) emit_root_rbvalf(b, tr, " ", "sp_poly_dup(_t%d, !_t%d)", tv, to);
+    else emit_root_rbvalf(b, tr, " ", "sp_poly_dup(_t%d, 0)", tv);
     buf_printf(b, "sp_user_init_copy_hook_lib = _t%d; ", th);
     /* (and the hook the call has in its place: the entry over the versions, which reads the cells) */
     char cp[32], ob[24], op[32];
@@ -2172,6 +2191,7 @@ static void emit_fd_boxed_dup(Compiler *c, int id, int recv, int is_clone, Buf *
         buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { %s } ", tr, tr, k, call.p);
       free(call.p);
     }
+    if (is_clone) buf_printf(b, "if (_t%d && sp_gc_is_frozen(_t%d.v.p)) sp_gc_freeze(_t%d.v.p); ", to, tv, tr);
     buf_printf(b, "_t%d; })", tr);
   }
   else {

@@ -24458,6 +24458,7 @@ static int user_init_copy_scope(Compiler *c, int k, int clone, int *defcls) {
   Scope *m = &c->scopes[mi];
   int pi;
   LocalVar *p = arm_arg_local(c, m, &pi);
+  if (init_copy_takes_star(m)) pi = 0;
   if (!(init_copy_takes_star(m) || (p && (ty_is_object(p->type) || p->type == TY_POLY))) || !scope_written(c, m) ||
       scope_is_shadowed(c, mi) || m->is_transplanted_source || c->classes[*defcls].is_value_type) return -1;
   for (int i = 0; i < m->nparams; i++)
@@ -24480,7 +24481,7 @@ static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char
 int emit_user_init_copy_at(Compiler *c, int id, int k, int clone, const char *copy, const char *orig_box,
                            const char *orig_ptr, Buf *b) {
   int defcls = -1, mi = cplan_copy_hook_fn(c, id, k, clone ? "initialize_clone" : "initialize_dup", &defcls);
-  if (mi < 0 || defcls < 0 || !arm_arg_local(c, &c->scopes[mi], NULL)) return 0;
+  if (mi < 0 || defcls < 0 || !(init_copy_takes_star(&c->scopes[mi]) || arm_arg_local(c, &c->scopes[mi], NULL))) return 0;
   emit_user_init_copy_call(c, mi, defcls, clone ? "1" : "0", copy, orig_box, orig_ptr, b);
   return 1;
 }
@@ -24520,7 +24521,7 @@ static void emit_user_init_copy_call(Compiler *c, int mi, int defcls, const char
   /* (a hook of the reopened Object takes its self boxed: the original's box around the copy) */
   if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "({ sp_RbVal _cp = %s; _cp.v.p = %s; _cp; })", orig_box, copy);
   else snprintf(self, sizeof self, "((sp_%s *)%s)", c->classes[defcls].c_name, copy);
-  if (init_copy_takes_star(m)) init_copy_star_arg(orig_box, a0, sizeof a0);
+  if (init_copy_takes_star(m)) { init_copy_star_arg(orig_box, a0, sizeof a0); pi = 0; }
   else if (p->type == TY_POLY) snprintf(a0, sizeof a0, "%s", orig_box);
   else snprintf(a0, sizeof a0, "(sp_%s *)%s", c->classes[ty_object_class(p->type)].c_name, orig_ptr);
   emit_init_copy_call(c, -1, m, self, pi, a0, -1, clone, b);

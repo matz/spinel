@@ -33090,6 +33090,22 @@ static const char *lr_feat_class_param_name(const NodeTable *nt, int dn) {
 static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
   if (d < 0) return 0;
   NodeKind k = nt_kind(nt, d);
+  /* (any write: `$g ||= 1`, `(a, $b = 1, 2)`, `(base = String)` that changes a parameter, `y += 1` that calls +) */
+  const char *tn = nt_type(nt, d);
+  size_t tl = tn ? strlen(tn) : 0;
+  if (tl > 9 && !strcmp(tn + tl - 9, "WriteNode")) return 1;
+  /* (`"a" "b"` and a heredoc are parts of plain Strings) */
+  if (k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode) {
+    int pn = 0;
+    const int *pv = nt_arr(nt, d, "parts", &pn);
+    for (int i = 0; i < pn; i++) {
+      NodeKind pk = nt_kind(nt, pv[i]);
+      if (pk == NK_StringNode) continue;
+      if (pk == NK_InterpolatedStringNode && !lr_feat_default_runs(nt, pv[i], const_ok)) continue;
+      return 1;
+    }
+    return 0;
+  }
   if (k == NK_CallNode || nt_is_super_kind(k) || k == NK_YieldNode || k == NK_InterpolatedStringNode ||
       k == NK_InterpolatedSymbolNode || k == NK_InterpolatedXStringNode || k == NK_XStringNode ||
       k == NK_InterpolatedRegularExpressionNode || k == NK_MatchWriteNode || k == NK_DefNode || k == NK_LambdaNode ||
@@ -33106,7 +33122,11 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
     if (lk == NK_NilNode) lk = NK_NONE;
     if (rk == NK_NilNode) rk = NK_NONE;
     NodeKind one = lk != NK_NONE ? lk : rk;
-    if (one != NK_NONE && one != NK_IntegerNode && one != NK_FloatNode && one != NK_StringNode && one != NK_SymbolNode)
+    if (lk == NK_SourceLineNode) lk = NK_IntegerNode;
+    if (rk == NK_SourceLineNode) rk = NK_IntegerNode;
+    one = lk != NK_NONE ? lk : rk;
+    if (one != NK_NONE && one != NK_IntegerNode && one != NK_FloatNode && one != NK_RationalNode &&
+        one != NK_StringNode && one != NK_SymbolNode)
       return 1;
     return !((lk == NK_NONE || lk == one) && (rk == NK_NONE || rk == one));
   }
@@ -33114,13 +33134,18 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
   if (k == NK_DefinedNode) {
     int e = nt_ref(nt, d, "value");
     if (e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "receiver") < 0 && nt_ref(nt, e, "arguments") < 0) return 0;
+    NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
+    if (ek == NK_InstanceVariableReadNode || ek == NK_GlobalVariableReadNode || ek == NK_ClassVariableReadNode ||
+        ek == NK_LocalVariableReadNode || nt_is_super_kind(ek) || ek == NK_SelfNode || ek == NK_NilNode) return 0;
     return lr_feat_default_runs(nt, e, const_ok);
   }
   if (k == NK_AssocNode) {
     int ky = nt_ref(nt, d, "key");
     NodeKind kk = ky >= 0 ? nt_kind(nt, ky) : NK_NONE;
     if (kk != NK_NilNode && kk != NK_TrueNode && kk != NK_FalseNode && kk != NK_IntegerNode && kk != NK_FloatNode &&
-        kk != NK_SymbolNode && kk != NK_StringNode) return 1;
+        kk != NK_RationalNode && kk != NK_ImaginaryNode && kk != NK_SymbolNode && kk != NK_StringNode &&
+        kk != NK_SourceLineNode && kk != NK_SourceFileNode &&
+        !(kk == NK_InterpolatedStringNode && !lr_feat_default_runs(nt, ky, const_ok))) return 1;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, d); nt_child_next(nt, &ci, &ch); )

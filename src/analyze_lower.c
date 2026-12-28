@@ -274,16 +274,60 @@ static const Lowering lowerings[LW__COUNT] = {
 
 /* ---- the kinds a row enters at ---- */
 
+enum { LOWER_SITE_MAX_KINDS = LW_MAX_KINDS + 8 };
 typedef struct { unsigned long long w[(NK__COUNT + 63) / 64]; } KindSet;
 
-static KindSet kind_set_of(const Lowering *w) {
-  KindSet s;
-  memset(&s, 0, sizeof s);
-  for (int k = 0; k < LW_MAX_KINDS && w->kinds[k]; k++) s.w[w->kinds[k] >> 6] |= 1ull << (w->kinds[k] & 63);
-  return s;
+static KindSet lower_kset[LW__COUNT];
+static NodeKind lower_ks[LW__COUNT][LOWER_SITE_MAX_KINDS];
+static int lower_nk[LW__COUNT];
+static unsigned char lower_koverflow[LW__COUNT];
+static KindSet lower_frame_kset;
+static int lower_tables_ready = 0;
+
+static void kind_set_add(KindSet *s, NodeKind k) {
+  if (k > 0 && k < NK__COUNT) s->w[k >> 6] |= 1ull << (k & 63);
 }
 
 static int kind_set_has(const KindSet *s, NodeKind k) { return (int)(s->w[k >> 6] >> (k & 63) & 1); }
+
+static int kind_set_intersects(const KindSet *a, const KindSet *b) {
+  for (size_t i = 0; i < sizeof a->w / sizeof a->w[0]; i++)
+    if (a->w[i] & b->w[i]) return 1;
+  return 0;
+}
+
+static void lower_init_tables(void) {
+  if (lower_tables_ready) return;
+  memset(&lower_frame_kset, 0, sizeof lower_frame_kset);
+  int ncdk = 0;
+  const NodeKind *cdk = class_def_kinds(&ncdk);
+  for (int k = 0; k < ncdk; k++) kind_set_add(&lower_frame_kset, cdk[k]);
+  for (int row = 0; row < LW__COUNT; row++) {
+    const Lowering *w = &lowerings[row];
+    KindSet *set = &lower_kset[row];
+    memset(set, 0, sizeof *set);
+    int nk = 0, overflow = 0;
+    for (int k = 0; k < LW_MAX_KINDS && w->kinds[k]; k++) {
+      kind_set_add(set, w->kinds[k]);
+      int dup = 0;
+      for (int j = 0; j < nk; j++) if (lower_ks[row][j] == w->kinds[k]) { dup = 1; break; }
+      if (!dup) lower_ks[row][nk++] = w->kinds[k];
+    }
+    if (w->flags & LF_FRAMES) {
+      for (int k = 0; k < ncdk; k++) {
+        int dup = kind_set_has(set, cdk[k]);
+        for (int j = 0; !dup && j < nk; j++) if (lower_ks[row][j] == cdk[k]) dup = 1;
+        if (!dup) {
+          if (nk == LOWER_SITE_MAX_KINDS) { overflow = 1; break; }
+          lower_ks[row][nk++] = cdk[k];
+        }
+      }
+    }
+    lower_nk[row] = nk;
+    lower_koverflow[row] = (unsigned char)overflow;
+  }
+  lower_tables_ready = 1;
+}
 
 /* Does row w enter at node id: a node of its kinds (set), or for a row that
    enters at frames (LF_FRAMES) a definition that opens one */
@@ -407,9 +451,47 @@ static int lower_span_sites(Compiler *c, LowerCtx *lc, const Lowering *w);
    owner's body held when it was reached, in order: a statement a visit
    inserts is not visited, one it moves is visited where it stood. */
 
+/* Collect all node ids of kinds `ks[0..nk)` in `[cur, end)` in ascending order
+   into `sbuf` (or grown `*hbuf`). Returns total count; `*out_buf` points to the
+   active buffer. */
+static int lower_collect_kinds(const NodeTable *nt, const NodeKind *ks, int nk, int cur, int end,
+                               int *sbuf, int scap, int **hbuf, int *hcap, int **out_buf) {
+  int total = 0, nonempty = 0;
+  int *buf = sbuf, cap = scap;
+  for (int k = 0; k < nk; k++) {
+    int cnt = 0;
+    const int *ids = nt_nodes_of_kind(nt, ks[k], &cnt);
+    int lo = 0, hi = cnt;
+    while (lo < hi) {
+      int m = lo + (hi - lo) / 2;
+      if (ids[m] < cur) lo = m + 1; else hi = m;
+    }
+    int lo2 = lo, hi2 = cnt;
+    while (lo2 < hi2) {
+      int m = lo2 + (hi2 - lo2) / 2;
+      if (ids[m] < end) lo2 = m + 1; else hi2 = m;
+    }
+    int len = lo2 - lo;
+    if (len <= 0) continue;
+    if (total + len > cap) {
+      int need = total + len;
+      if (need > *hcap) SP_VEC_ENSURE(*hbuf, *hcap, need, 512);
+      if (buf == sbuf && total > 0) memcpy(*hbuf, sbuf, sizeof(int) * (size_t)total);
+      buf = *hbuf; cap = *hcap;
+    }
+    memcpy(buf + total, ids + lo, sizeof(int) * (size_t)len);
+    total += len;
+    nonempty++;
+  }
+  if (nonempty > 1) qsort(buf, (size_t)total, sizeof(int), sp_int_cmp);
+  *out_buf = buf;
+  return total;
+}
+
 static int lower_sites(Compiler *c, LowerCtx *lc, const Lowering *w, int ask, int *first) {
   const NodeTable *nt = c->nt;
-  KindSet set = kind_set_of(w);
+  int row = (int)(w - lowerings);
+  const KindSet *set = &lower_kset[row];
   int n = 0, end = ask ? nt->count : lc->n0;
   if (w->flags & LF_PROGRAM) {
     /* what a whole-program pass rewrote is not counted; whether it changed the table is */
@@ -418,30 +500,11 @@ static int lower_sites(Compiler *c, LowerCtx *lc, const Lowering *w, int ask, in
     return r ? r : nt->edits != edits;
   }
   if (lc->span && !ask) return lower_span_sites(c, lc, w);
-  /* Collect every distinct NodeKind that lower_enters can match. */
-  enum { LOWER_SITE_MAX_KINDS = LW_MAX_KINDS + 8 };
-  NodeKind ks[LOWER_SITE_MAX_KINDS];
-  int nk = 0, overflow = 0;
-  for (int k = 0; k < LW_MAX_KINDS && w->kinds[k]; k++) {
-    int dup = 0;
-    for (int j = 0; j < nk; j++) if (ks[j] == w->kinds[k]) { dup = 1; break; }
-    if (!dup) ks[nk++] = w->kinds[k];
-  }
-  if (w->flags & LF_FRAMES) {
-    int ncdk = 0;
-    const NodeKind *cdk = class_def_kinds(&ncdk);
-    for (int k = 0; k < ncdk; k++) {
-      int dup = kind_set_has(&set, cdk[k]);
-      for (int j = 0; !dup && j < nk; j++) if (ks[j] == cdk[k]) dup = 1;
-      if (!dup) {
-        if (nk == LOWER_SITE_MAX_KINDS) { overflow = 1; break; }
-        ks[nk++] = cdk[k];
-      }
-    }
-  }
-  if (overflow) {
+  const NodeKind *ks = lower_ks[row];
+  int nk = lower_nk[row];
+  if (lower_koverflow[row]) {
     for (int id = 0; id < end; id++)
-      if (lower_enters(nt, w, &set, id)) n += lower_site(c, lc, w, id, ask, first);
+      if (lower_enters(nt, w, set, id)) n += lower_site(c, lc, w, id, ask, first);
     return n;
   }
   if (nk == 0) return 0;
@@ -463,7 +526,7 @@ static int lower_sites(Compiler *c, LowerCtx *lc, const Lowering *w, int ask, in
       for (int i = lo; i < it.n; i++) {
         int id = it.ids[i];
         if (id >= end) break;
-        if (lower_enters(nt, w, &set, id)) n += lower_site(c, lc, w, id, ask, first);
+        if (lower_enters(nt, w, set, id)) n += lower_site(c, lc, w, id, ask, first);
         if (nt->kind_drop_ver != dv0 || nt_kind_join_ver(nt, ks[0]) != jv0) {
           cur = id + 1; restarted = 1; break;
         }
@@ -477,42 +540,16 @@ static int lower_sites(Compiler *c, LowerCtx *lc, const Lowering *w, int ask, in
   int sbuf[256], *hbuf = NULL, hcap = 0;
   int cur = 0;
   while (cur < end) {
-    int total = 0, nonempty = 0;
-    int *buf = sbuf, cap = (int)(sizeof sbuf / sizeof sbuf[0]);
-    for (int k = 0; k < nk; k++) {
-      int cnt = 0;
-      const int *ids = nt_nodes_of_kind(nt, ks[k], &cnt);
-      int lo = 0, hi = cnt;
-      while (lo < hi) {
-        int m = lo + (hi - lo) / 2;
-        if (ids[m] < cur) lo = m + 1; else hi = m;
-      }
-      int lo2 = lo, hi2 = cnt;
-      while (lo2 < hi2) {
-        int m = lo2 + (hi2 - lo2) / 2;
-        if (ids[m] < end) lo2 = m + 1; else hi2 = m;
-      }
-      int len = lo2 - lo;
-      if (len <= 0) continue;
-      if (total + len > cap) {
-        int need = total + len;
-        if (need > hcap) SP_VEC_ENSURE(hbuf, hcap, need, 512);
-        if (buf == sbuf && total > 0) memcpy(hbuf, sbuf, sizeof(int) * (size_t)total);
-        buf = hbuf; cap = hcap;
-      }
-      memcpy(buf + total, ids + lo, sizeof(int) * (size_t)len);
-      total += len;
-      nonempty++;
-    }
+    int *buf = NULL;
+    int total = lower_collect_kinds(nt, ks, nk, cur, end, sbuf, (int)(sizeof sbuf / sizeof sbuf[0]), &hbuf, &hcap, &buf);
     if (total == 0) break;
-    if (nonempty > 1) qsort(buf, (size_t)total, sizeof(int), sp_int_cmp);
     unsigned dv0 = nt->kind_drop_ver;
     unsigned jv0[LOWER_SITE_MAX_KINDS];
     for (int k = 0; k < nk; k++) jv0[k] = nt_kind_join_ver(nt, ks[k]);
     int restarted = 0;
     for (int i = 0; i < total; i++) {
       int id = buf[i];
-      if (lower_enters(nt, w, &set, id)) n += lower_site(c, lc, w, id, ask, first);
+      if (lower_enters(nt, w, set, id)) n += lower_site(c, lc, w, id, ask, first);
       int joined = nt->kind_drop_ver != dv0;
       for (int k = 0; !joined && k < nk; k++)
         if (nt_kind_join_ver(nt, ks[k]) != jv0[k]) joined = 1;
@@ -661,6 +698,7 @@ void lower_check_unreachable(Compiler *c, LowerCtx *lc, const char *row, int roo
 
 void lower_begin(Compiler *c, LowerCtx *lc) {
   (void)c;
+  lower_init_tables();
   memset(lc, 0, sizeof *lc);
   const char *e = getenv("SPINEL_LOWER_CHECK");
   lc->check = e && *e && *e != '0';
@@ -679,6 +717,234 @@ int lower_run(Compiler *c, LowerCtx *lc, int row) {
   }
   nt_set_pass(nt, was);
   return rewrote;
+}
+
+enum { LOWER_BATCH_MAX = 16 };
+
+typedef struct {
+  int row;
+  int *ids;
+  int nids;
+  const char **aliases;
+  int naliases;
+  int serial;
+  int memo[6];
+  int send_defined[2];
+  int send_scanned[2];
+} LowerBatchSlot;
+
+/* Run one active batch slot at `id`, keeping all per-row scratch isolated and
+   invalidating `lc->parent_live` if the visit mutated `nt`. */
+static int lower_batch_visit(Compiler *c, LowerCtx *lc, LowerBatchSlot *slot, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const Lowering *w = &lowerings[slot->row];
+  lc->ids = slot->ids;
+  lc->nids = slot->nids;
+  lc->aliases = slot->aliases;
+  lc->naliases = slot->naliases;
+  lc->serial = slot->serial;
+  memcpy(lc->prog_memo, slot->memo, sizeof lc->prog_memo);
+  memcpy(lc->send_defined, slot->send_defined, sizeof lc->send_defined);
+  memcpy(lc->send_scanned, slot->send_scanned, sizeof lc->send_scanned);
+  nt_set_pass(nt, w->name);
+  unsigned long e0 = nt->edits;
+  int c0 = nt->count;
+  int r = w->visit(c, lc, id);
+  slot->ids = lc->ids;
+  slot->nids = lc->nids;
+  slot->aliases = lc->aliases;
+  slot->naliases = lc->naliases;
+  slot->serial = lc->serial;
+  memcpy(slot->memo, lc->prog_memo, sizeof slot->memo);
+  memcpy(slot->send_defined, lc->send_defined, sizeof slot->send_defined);
+  memcpy(slot->send_scanned, lc->send_scanned, sizeof slot->send_scanned);
+  lc->ids = NULL;
+  lc->nids = 0;
+  lc->aliases = NULL;
+  lc->naliases = 0;
+  if (r) lc->rewrote[slot->row] += r;
+  if (nt->edits != e0 || nt->count != c0) lc->parent_live = 0;
+  return r;
+}
+
+/* Fused single-pass sweep over contiguous compatible rows (`fix == 0`, same
+   kind set and flags: either `flags == 0` with identical `kinds`, or
+   `LF_STMT | LF_FRAMES` with empty `kinds`). Callers must only batch rows
+   that are semantically independent in interleaved ascending-id order:
+   no cross-row gate or visit dependence, no cloning of unvisited subtrees
+   that can contain another row's shape (clones land >= lc->n0 and would be
+   missed by the other row), and for `LF_STMT` batches no deleting,
+   replacing, or inserting statements matched by another row in the batch.
+   Runs each row's gate once up front with isolated per-row scratch, visits
+   every matching node or frame statement once in ascending order, and
+   verifies every row under SPINEL_LOWER_CHECK=1. */
+int lower_run_batch(Compiler *c, LowerCtx *lc, const int *rows, int nrows) {
+  if (nrows <= 0) return 0;
+  if (nrows == 1 || nrows > LOWER_BATCH_MAX) {
+    int tot = 0;
+    for (int i = 0; i < nrows; i++) tot += lower_run(c, lc, rows[i]);
+    return tot;
+  }
+  NodeTable *nt = (NodeTable *)c->nt;
+  int r0 = rows[0];
+  unsigned bflags = lowerings[r0].flags;
+  int bnk = lower_nk[r0];
+  int ok = !lower_koverflow[r0] && lowerings[r0].fix == 0 &&
+           (bflags == 0 || (bflags == (LF_STMT | LF_FRAMES) && lowerings[r0].kinds[0] == NK_NONE));
+  for (int i = 1; ok && i < nrows; i++) {
+    int r = rows[i];
+    if (lowerings[r].flags != bflags || lowerings[r].fix != 0 || lower_nk[r] != bnk || lower_koverflow[r] ||
+        memcmp(&lower_kset[r], &lower_kset[r0], sizeof(KindSet)) != 0) {
+      ok = 0; break;
+    }
+    for (int k = 0; k < bnk; k++) if (lower_ks[r][k] != lower_ks[r0][k]) { ok = 0; break; }
+  }
+  if (!ok) {
+    int tot = 0;
+    for (int i = 0; i < nrows; i++) tot += lower_run(c, lc, rows[i]);
+    return tot;
+  }
+
+  const char *was_pass = nt_set_pass(nt, lowerings[r0].name);
+  LowerBatchSlot slots[LOWER_BATCH_MAX];
+  int nactive = 0;
+  lc->n0 = nt->count;
+  for (int i = 0; i < nrows; i++) {
+    int row = rows[i];
+    const Lowering *w = &lowerings[row];
+    lc->ran[row] = 1;
+    nt_set_pass(nt, w->name);
+    lower_scratch_reset(lc);
+    if (w->gate && !lower_gate(c, lc, w)) continue;
+    LowerBatchSlot *s = &slots[nactive++];
+    s->row = row;
+    s->ids = lc->ids;
+    s->nids = lc->nids;
+    s->aliases = lc->aliases;
+    s->naliases = lc->naliases;
+    s->serial = 0;
+    memcpy(s->memo, lc->prog_memo, sizeof s->memo);
+    memcpy(s->send_defined, lc->send_defined, sizeof s->send_defined);
+    memcpy(s->send_scanned, lc->send_scanned, sizeof s->send_scanned);
+    lc->ids = NULL;
+    lc->nids = 0;
+    lc->aliases = NULL;
+    lc->naliases = 0;
+  }
+
+  lower_scratch_reset(lc);
+  int total_rewrote = 0;
+  if (nactive == 1) {
+    int row = slots[0].row;
+    const Lowering *w = &lowerings[row];
+    lc->ids = slots[0].ids;
+    lc->nids = slots[0].nids;
+    lc->aliases = slots[0].aliases;
+    lc->naliases = slots[0].naliases;
+    lc->serial = 0;
+    memcpy(lc->prog_memo, slots[0].memo, sizeof lc->prog_memo);
+    memcpy(lc->send_defined, slots[0].send_defined, sizeof lc->send_defined);
+    memcpy(lc->send_scanned, slots[0].send_scanned, sizeof lc->send_scanned);
+    slots[0].ids = NULL;
+    slots[0].aliases = NULL;
+    nt_set_pass(nt, w->name);
+    int r = lower_sites(c, lc, w, 0, NULL);
+    comp_grow_node_arrays(c);
+    lc->rewrote[row] += r;
+    total_rewrote = r;
+    lower_scratch_reset(lc);
+  }
+  else if (nactive > 1) {
+    int end = lc->n0;
+    const NodeKind *ks = lower_ks[r0];
+    const KindSet *set0 = &lower_kset[r0];
+    const Lowering *w0 = &lowerings[slots[0].row];
+    int is_stmt = (bflags & LF_STMT) != 0;
+    int sbuf[256], *hbuf = NULL, hcap = 0;
+    int cur = 0;
+    while (cur < end) {
+      if (bnk == 1 && !is_stmt) {
+        NtKindIter it = nt_kind_iter_begin(nt, ks[0]);
+        int lo = 0, hi = it.n;
+        while (lo < hi) {
+          int m = lo + (hi - lo) / 2;
+          if (it.ids[m] < cur) lo = m + 1; else hi = m;
+        }
+        unsigned dv0 = nt->kind_drop_ver;
+        unsigned jv0 = nt_kind_join_ver(nt, ks[0]);
+        int restarted = 0;
+        for (int i = lo; i < it.n; i++) {
+          int id = it.ids[i];
+          if (id >= end) break;
+          for (int a = 0; a < nactive; a++) {
+            if (!lower_enters(nt, w0, set0, id)) break;
+            total_rewrote += lower_batch_visit(c, lc, &slots[a], id);
+          }
+          if (nt->kind_drop_ver != dv0 || nt_kind_join_ver(nt, ks[0]) != jv0) {
+            cur = id + 1; restarted = 1; break;
+          }
+        }
+        nt_kind_iter_close(&it);
+        if (!restarted) break;
+        continue;
+      }
+      int *buf = NULL;
+      int total = lower_collect_kinds(nt, ks, bnk, cur, end, sbuf, (int)(sizeof sbuf / sizeof sbuf[0]), &hbuf, &hcap, &buf);
+      if (total == 0) break;
+      unsigned dv0 = nt->kind_drop_ver;
+      unsigned jv0[LOWER_SITE_MAX_KINDS];
+      for (int k = 0; k < bnk; k++) jv0[k] = nt_kind_join_ver(nt, ks[k]);
+      int restarted = 0;
+      for (int i = 0; i < total; i++) {
+        int id = buf[i];
+        if (!lower_enters(nt, w0, set0, id)) continue;
+        if (is_stmt) {
+          int body = class_def_body(nt, id);
+          if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+          int sn = 0;
+          const int *sv = nt_arr(nt, body, "body", &sn);
+          if (sn <= 0) continue;
+          int *st = sp_xmalloc(sizeof(int) * (size_t)sn);
+          memcpy(st, sv, sizeof(int) * (size_t)sn);
+          int owner_ok = 1;
+          for (int si = 0; si < sn && owner_ok; si++) {
+            for (int a = 0; a < nactive; a++) {
+              if (!lower_enters(nt, w0, set0, id) || class_def_body(nt, id) != body) { owner_ok = 0; break; }
+              lc->owner = id;
+              lc->body = body;
+              total_rewrote += lower_batch_visit(c, lc, &slots[a], st[si]);
+            }
+          }
+          free(st);
+        }
+        else {
+          for (int a = 0; a < nactive; a++) {
+            if (!lower_enters(nt, w0, set0, id)) break;
+            total_rewrote += lower_batch_visit(c, lc, &slots[a], id);
+          }
+        }
+        int joined = nt->kind_drop_ver != dv0;
+        for (int k = 0; !joined && k < bnk; k++)
+          if (nt_kind_join_ver(nt, ks[k]) != jv0[k]) joined = 1;
+        if (joined) { cur = id + 1; restarted = 1; break; }
+      }
+      if (!restarted) break;
+    }
+    free(hbuf);
+    comp_grow_node_arrays(c);
+    for (int a = 0; a < nactive; a++) { free(slots[a].ids); free(slots[a].aliases); }
+    lower_scratch_reset(lc);
+  }
+  if (lc->check) {
+    for (int i = 0; i < nrows; i++) {
+      int row = rows[i];
+      nt_set_pass(nt, lowerings[row].name);
+      lower_check_left(c, lc, row, "after its run");
+      lower_check_again(c, lc, row);
+    }
+  }
+  nt_set_pass(nt, was_pass);
+  return total_rewrote;
 }
 
 static void lower_release(LowerCtx *lc) {
@@ -730,9 +996,9 @@ static void lower_later(LowerCtx *lc, int row, int owner) {
 static int lower_span_sites(Compiler *c, LowerCtx *lc, const Lowering *w) {
   const NodeTable *nt = c->nt;
   const LowerSpan *s = lc->span;
-  KindSet set = kind_set_of(w);
+  const KindSet *set = &lower_kset[w - lowerings];
   int n = 0;
-  if (s->owner >= 0 && lower_enters(nt, w, &set, s->owner)) {
+  if (s->owner >= 0 && lower_enters(nt, w, set, s->owner)) {
     if (w->flags & LF_STMT) n += lower_stmts(c, lc, w, s->owner, s->body, s->stmts, s->nstmts, 0, NULL);
     else if (w->flags & LF_SCOPE)
       for (int i = 0, j; i < s->nstmts; i = j) {
@@ -742,13 +1008,21 @@ static int lower_span_sites(Compiler *c, LowerCtx *lc, const Lowering *w) {
     else if (lc->span_now) lower_later(lc, (int)(w - lowerings), s->owner);
     else n += lower_site(c, lc, w, s->owner, 0, NULL);
   }
-  if (s->body >= 0 && kind_set_has(&set, nt_kind(nt, s->body)))
+  if (s->body >= 0 && kind_set_has(set, nt_kind(nt, s->body)))
     n += lower_site(c, lc, w, s->body, 0, NULL);
   for (int i = 0; i < s->nnodes; i++)
-    if (s->nodes[i] < lc->n0 && lower_enters(nt, w, &set, s->nodes[i])) n += lower_site(c, lc, w, s->nodes[i], 0, NULL);
+    if (s->nodes[i] < lc->n0 && lower_enters(nt, w, set, s->nodes[i])) n += lower_site(c, lc, w, s->nodes[i], 0, NULL);
   for (int id = s->count0; id < lc->n0; id++)
-    if (lower_enters(nt, w, &set, id)) n += lower_site(c, lc, w, id, 0, NULL);
+    if (lower_enters(nt, w, set, id)) n += lower_site(c, lc, w, id, 0, NULL);
   return n;
+}
+
+static void lower_span_kinds_build(const NodeTable *nt, const LowerSpan *s, KindSet *out) {
+  memset(out, 0, sizeof *out);
+  if (s->owner >= 0) kind_set_add(out, nt_kind(nt, s->owner));
+  if (s->body >= 0) kind_set_add(out, nt_kind(nt, s->body));
+  for (int i = 0; i < s->nnodes; i++) kind_set_add(out, nt_kind(nt, s->nodes[i]));
+  for (int id = s->count0; id < nt->count; id++) kind_set_add(out, nt_kind(nt, id));
 }
 
 /* Statements stmts[0..n), which a step has put into `body` (owner's), lowered
@@ -766,18 +1040,44 @@ int lower_span(Compiler *c, LowerCtx *lc, int owner, int body, const int *stmts,
   }
   LowerSpan s = { owner, body, stmts, scopes, n, NULL, 0, nt->count };
   lower_span_collect(nt, &s);
+  KindSet span_kinds;
+  lower_span_kinds_build(nt, &s, &span_kinds);
+  int span_scanned = nt->count;
+  unsigned kver = nt->kind_retype_ver;
   lc->span = &s;
   int rewrote = 0;
   for (int row = 0; row < LW__COUNT; row++) {
     if (!lc->ran[row]) continue;
     const Lowering *w = &lowerings[row];
-    if (w->flags & LF_PROGRAM) lc->settle[row] = 1;
-    if (w->flags & LF_PROGRAM) continue;
+    if (w->flags & LF_PROGRAM) { lc->settle[row] = 1; continue; }
+    int hits = kind_set_intersects(&span_kinds, &lower_kset[row]) ||
+               ((w->flags & LF_FRAMES) && kind_set_intersects(&span_kinds, &lower_frame_kset));
+    if (!hits) {
+      /* Even when the span holds none of the row's kinds, a splice may flip a
+         gate that previously returned 0 (scheduling lower_settle). */
+      if (w->gate && lc->gate_no[row]) {
+        const char *was = nt_set_pass(nt, w->name);
+        lc->n0 = nt->count;
+        lower_scratch_reset(lc);
+        (void)lower_span_gate(c, lc, w);
+        nt_set_pass(nt, was);
+      }
+      continue;
+    }
     const char *was = nt_set_pass(nt, w->name);
     int r = lower_pass(c, lc, w);
     lc->rewrote[row] += r;
     rewrote += r;
     nt_set_pass(nt, was);
+    if (nt->kind_retype_ver != kver) {
+      lower_span_kinds_build(nt, &s, &span_kinds);
+      span_scanned = nt->count;
+      kver = nt->kind_retype_ver;
+    }
+    else if (nt->count > span_scanned) {
+      for (int id = span_scanned; id < nt->count; id++) kind_set_add(&span_kinds, nt_kind(nt, id));
+      span_scanned = nt->count;
+    }
   }
   lc->span = NULL;
   lc->ids = NULL;

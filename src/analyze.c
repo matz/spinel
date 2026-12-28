@@ -61812,21 +61812,15 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_TOP_CONST_PATH_WRITE);       /* ::N = v, Object::N = v at the top level -> N = v */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);         /* ...and their values: const_set(:N, (nil; v)) -> N = v, as N = (nil; v) */
   AN_STEP_V("desugar_builtin_class_alias_reads", desugar_builtin_class_alias_reads(c));   /* K = Range; K.new(1, 3) -> Range.new(1, 3) */
-  lower_run(c, &lc, LW_THREAD_START);               /* Thread.start / .fork -> Thread.new */
-  lower_run(c, &lc, LW_MARSHAL_RESTORE);            /* Marshal.restore -> Marshal.load */
-  lower_run(c, &lc, LW_SOCKET_OPEN);                /* TCPSocket.open(h, p) -> TCPSocket.new(h, p) */
-  lower_run(c, &lc, LW_SYSTEM_OPTIONS);             /* system(..., out:) -> spawn + wait */
-  lower_run(c, &lc, LW_RANDOM_DRAWS);               /* sample(random: g) -> builtins/random_draws.rb */
-  lower_run(c, &lc, LW_KERNEL_GEM);                 /* gem "name" -> builtins/kernel_gem.rb */
+  LOWER_BATCH(c, &lc, LW_THREAD_START, LW_MARSHAL_RESTORE, LW_SOCKET_OPEN,
+                      LW_SYSTEM_OPTIONS, LW_RANDOM_DRAWS, LW_KERNEL_GEM);
   desugar_gem_requires(c);
   desugar_gem_find_files(c);                        /* Gem.find_files("x/*_plugin.rb") -> the program's files it names */
-  lower_run(c, &lc, LW_BACKTRACE_LOCATIONS);        /* e.backtrace_locations -> __sp_backtrace_locations(e) */
-  lower_run(c, &lc, LW_IO_POPEN_BLOCK);             /* IO.popen(cmd) { } -> pipe + spawn + wait */
+  LOWER_BATCH(c, &lc, LW_BACKTRACE_LOCATIONS, LW_IO_POPEN_BLOCK);
   lower_run(c, &lc, LW_USER_BACKTICK);              /* `cmd` -> `("cmd") beside a def of ` */
   lower_run(c, &lc, LW_LITERAL_UNDEF_METHOD);       /* undef_method :a in a body -> undef a */
   lower_run(c, &lc, LW_EXPLICIT_INITIALIZE_CALLS);  /* initialize(x) in a method -> a copy of it as a method */
-  lower_run(c, &lc, LW_NOARG_DISPLAY_WRAPPERS);     /* def inspect(i = 0) -> + `__noarg inspect` = inspect */
-  lower_run(c, &lc, LW_BIND_ATTR_HELPERS);          /* attr_reader :x an instance_method names -> + `__bind x` = @x */
+  LOWER_BATCH(c, &lc, LW_NOARG_DISPLAY_WRAPPERS, LW_BIND_ATTR_HELPERS);
   /* (ahead of the next, which takes Integer::X for missing where `class Integer` has no X) */
   AN_STEP_V("desugar_builtin_inherited_const_paths", desugar_builtin_inherited_const_paths(c));  /* class Numeric; X = 3; end; Integer::X -> Numeric::X */
   /* a bare constant CRuby's lookup cannot reach, bound by its leaf name to a
@@ -61840,8 +61834,7 @@ static void an_phase_desugar_register(Compiler *c) {
      hide the expression from every shape check below */
   lower_run(c, &lc, LW_PAREN_BLOCK_ARG);
   lower_run(c, &lc, LW_PAREN_OPERANDS);
-  lower_run(c, &lc, LW_OWN_METHODS_LIST);          /* v.methods(false) -> v.singleton_methods(false) */
-  lower_run(c, &lc, LW_SEND_CLASS_MAKERS);
+  LOWER_BATCH(c, &lc, LW_OWN_METHODS_LIST, LW_SEND_CLASS_MAKERS);
   lower_run(c, &lc, LW_SOCKET_OPEN);               /* TCPSocket.send(:open, h, p), made an open just above */
   AN_STEP_V("desugar_computed_record_const", desugar_computed_record_const(c)); /* S = f(Struct).new(:x); class << S -> S = Struct.new(:x), behind a test of f(Struct) */
   lower_run(c, &lc, LW_CLASS_VALUE_RECORD_BUILDERS);   /* v.define(:a) -> v.equal?(Data) ? Data.define(:a) : v.define(:a) */
@@ -61850,8 +61843,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_mixin_brought_order", desugar_mixin_brought_order(c));   /* prepend A; prepend P, P with prepend A -> prepend P; prepend A */
   AN_STEP_V("desugar_mixin_above", desugar_mixin_above(c));   /* include M under a superclass with include M if c -> include M unless $f */
   AN_STEP_V("desugar_cond_mixin_chain", desugar_cond_mixin_chain(c));   /* prepend P if c, P with prepend Q if d -> prepend P; prepend Q if $f */
-  lower_run(c, &lc, LW_BODY_SEND_DECL);            /* send(:attr_accessor, :v) in a class body -> attr_accessor :v */
-  lower_run(c, &lc, LW_BODY_CLASS_EXEC_ARGS);      /* class_exec(7) { |n| .. } in a class body -> class_eval do n = 7; .. end */
+  LOWER_BATCH(c, &lc, LW_BODY_SEND_DECL, LW_BODY_CLASS_EXEC_ARGS);
   /* class X < DelegateClass(C) -> class DelegateClass_C < ::Delegator (C's delegating methods); class X < it */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_delegate_class_superclass", desugar_delegate_class_superclass(c, &hs));
@@ -61909,8 +61901,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_MARK_MATCH_RANGES);   /* when 0..0.05 matches as 0.0..0.05 */
   lower_run(c, &lc, LW_MARK_RANGE_LOCALS);
   lower_run(c, &lc, LW_DUPLICATE_UNDERSCORE_PARAMS); /* |_, _| -> |_, _dup1| */
-  lower_run(c, &lc, LW_ENCODING_QUERIES);          /* Encoding.default_internal -> nil, find("x") -> a constant */
-  lower_run(c, &lc, LW_ALIAS_METHOD_STRING_NAMES); /* alias_method "k", "y" -> alias_method :k, :y */
+  LOWER_BATCH(c, &lc, LW_ENCODING_QUERIES, LW_ALIAS_METHOD_STRING_NAMES);
   lower_run(c, &lc, LW_ALIAS_METHOD_SELF);         /* alias_method m, m -> m.to_sym where a method of it is defined, else NameError */
   lower_run(c, &lc, LW_ALIAS_METHOD_VALUES);       /* r = alias_method :a, :b -> alias_method :a, :b; r = :a */
   AN_STEP_V("desugar_ext_forwarders", desugar_ext_forwarders(c));               /* --ext-class: def m(a = 1, *r) gets forwarders of fixed arguments */
@@ -61981,9 +61972,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_IVAR_CALL);            /* C.instance_variable_set(:@x, v) -> C.__spinel_civset_x(v) */
   AN_STEP_V("desugar_class_eval_ivars", desugar_class_eval_ivars(c));           /* C.class_eval { @x = v } -> C.class_eval { C.__spinel_civset_x(v) } */
   AN_STEP_V("desugar_body_ivars", desugar_body_ivars(c));                 /* module-body @x read / in a block -> Mod.__spinel_civget_x */
-  lower_run(c, &lc, LW_BLK_PARAM_WRITES);           /* `blk = proc {}` on a &blk param -> a fresh local */
-  lower_run(c, &lc, LW_REST_PARAM_WRITES);          /* `args = args.first` on a *args param -> a fresh local */
-  lower_run(c, &lc, LW_YIELD_IN_CLOSURE);           /* `yield` inside proc { } -> blk.call(...) */
+  LOWER_BATCH(c, &lc, LW_BLK_PARAM_WRITES, LW_REST_PARAM_WRITES, LW_YIELD_IN_CLOSURE);
   lower_run(c, &lc, LW_SAFE_NAV_ATTR_WRITE);        /* r&.a op= v -> (t = r; t.nil? ? nil : t.a op= v) */
   lower_run(c, &lc, LW_CONST_ATTR_OP_ASSIGN);       /* Klass.a op= v -> Klass.a = Klass.a op v (a class-level accessor) */
                 /* `extend self` -> a def self.m twin per def */

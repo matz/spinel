@@ -32744,13 +32744,16 @@ static int lr_feat_opt_holds_class(const NodeTable *nt, const char *x) {
   int ps = lr_fq_dn >= 0 ? nt_ref(nt, lr_fq_dn, "parameters") : -1, n = 0;
   const char *cp = lr_fq_dn >= 0 ? lr_feat_class_param_name(nt, lr_fq_dn) : NULL;
   if (ps < 0 || !cp || !x || sp_streq(x, cp)) return 0;
-  const int *v = nt_arr(nt, ps, "optionals", &n);
-  for (int i = 0; i < n; i++) {
-    if (!lr_fq_name_is(nt, v[i], x)) continue;
-    int d = nt_ref(nt, v[i], "value"), en = 0;
-    if (d < 0 || nt_kind(nt, d) != NK_ArrayNode) return 0;
-    const int *ev = nt_arr(nt, d, "elements", &en);
-    return en == 1 && nt_kind(nt, ev[0]) == NK_LocalVariableReadNode && lr_fq_name_is(nt, ev[0], cp);
+  const char *arrs[] = { "optionals", "keywords" };
+  for (int a = 0; a < 2; a++) {
+    const int *v = nt_arr(nt, ps, arrs[a], &n);
+    for (int i = 0; i < n; i++) {
+      if (!lr_fq_name_is(nt, v[i], x)) continue;
+      int d = nt_ref(nt, v[i], "value"), en = 0;
+      if (d < 0 || nt_kind(nt, d) != NK_ArrayNode) return 0;
+      const int *ev = nt_arr(nt, d, "elements", &en);
+      return en == 1 && nt_kind(nt, ev[0]) == NK_LocalVariableReadNode && lr_fq_name_is(nt, ev[0], cp);
+    }
   }
   return 0;
 }
@@ -32778,9 +32781,12 @@ static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
       if (!lr_fq_name_is(nt, v[i], x)) continue;
       int d = nt_ref(nt, v[i], "value"), dn = 0;
       NodeKind dk = d >= 0 ? nt_kind(nt, d) : NK_NONE;
+      /* (`*nil` and `**nil` pass nothing; `&:sym` passes a block, which Module's hook ignores) */
+      if (dk == NK_NilNode) return 1;
       if (form == 0 && dk == NK_ArrayNode) { nt_arr(nt, d, "elements", &dn); return dn == 0 || lr_feat_opt_holds_class(nt, x); }
       if (form == 1 && dk == NK_HashNode) { nt_arr(nt, d, "elements", &dn); return dn == 0; }
-      return form == 2 && (dk == NK_NilNode || (lr_fq_dnc && lr_feat_proc_literal(lr_fq_dnc, nt, d)));
+      return form == 2 && lr_fq_dnc && ((dk == NK_SymbolNode && !elab_names_method(lr_fq_dnc, "to_proc")) ||
+                                        lr_feat_proc_literal(lr_fq_dnc, nt, d));
     }
   }
   return 0;
@@ -32975,89 +32981,6 @@ static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d) {
   /* (any def of the name, a module's own `def self.proc` too: self in the hook is the module) */
   return an_scopes_named_first(c, nm) < 0 && !elab_names_method(c, nm);
 }
-/* Is node d a value that runs no code when made: nil, true, false, self, a number, a Symbol, a String, a Regexp,
-   `__LINE__` or `__FILE__`, a read of a variable, `defined?`, and an Array, a Hash or a Range of such (`[1]`,
-   `{a: 1}`, `1..2`)? */
-static int lr_feat_value_literal(const NodeTable *nt, int d) {
-  if (d < 0) return 1;
-  NodeKind k = nt_kind(nt, d);
-  if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_SelfNode || k == NK_IntegerNode ||
-      k == NK_FloatNode || k == NK_RationalNode || k == NK_ImaginaryNode || k == NK_SymbolNode || k == NK_StringNode ||
-      k == NK_SourceLineNode || k == NK_SourceFileNode || k == NK_SourceEncodingNode || k == NK_RegularExpressionNode ||
-      k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode)
-    return 1;
-  /* (`defined?(x)` of a variable: of a call, `defined?(log.size)`, it runs the receiver) */
-  if (k == NK_DefinedNode) {
-    int e = nt_ref(nt, d, "value");
-    NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
-    return ek == NK_LocalVariableReadNode || ek == NK_InstanceVariableReadNode || ek == NK_GlobalVariableReadNode;
-  }
-  /* (`("a".."b")`; `"a" "b"`, whose parts are all plain Strings) */
-  if (k == NK_ParenthesesNode) {
-    int b = nt_ref(nt, d, "body"), bn = 1;
-    const int *bv = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : &b;
-    for (int i = 0; b >= 0 && i < bn; i++) if (!lr_feat_value_literal(nt, bv[i])) return 0;
-    return b >= 0;
-  }
-  if (k == NK_InterpolatedStringNode) {
-    int pn = 0;
-    const int *pv = nt_arr(nt, d, "parts", &pn);
-    for (int i = 0; i < pn; i++) if (nt_kind(nt, pv[i]) != NK_StringNode) return 0;
-    return 1;
-  }
-  /* (a Range of two Integers or two Strings, either end may be left out: `1.."b"` raises ArgumentError) */
-  if (k == NK_RangeNode) {
-    int l = nt_ref(nt, d, "left"), r = nt_ref(nt, d, "right");
-    NodeKind lk = l >= 0 ? nt_kind(nt, l) : NK_NONE, rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
-    if (lk == NK_NilNode) lk = NK_NONE;
-    if (rk == NK_NilNode) rk = NK_NONE;
-    NodeKind one = lk != NK_NONE ? lk : rk;
-    if (one != NK_NONE && one != NK_IntegerNode && one != NK_StringNode) return 0;
-    return (lk == NK_NONE || lk == one) && (rk == NK_NONE || rk == one);
-  }
-  if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) {
-    int en = 0;
-    const int *ev = nt_arr(nt, d, "elements", &en);
-    for (int i = 0; i < en; i++) {
-      NodeKind ek = nt_kind(nt, ev[i]);
-      if (ek == NK_AssocNode) {
-        /* (a key is hashed: `{ self => 1 }` calls the module's own `hash`. Only a key whose hash runs no code of the
-           program: nil, true, false, a number, a Symbol or a String) */
-        int ky = nt_ref(nt, ev[i], "key");
-        NodeKind kk = ky >= 0 ? nt_kind(nt, ky) : NK_NONE;
-        if (kk != NK_NilNode && kk != NK_TrueNode && kk != NK_FalseNode && kk != NK_IntegerNode && kk != NK_FloatNode &&
-            kk != NK_SymbolNode && kk != NK_StringNode) return 0;
-        if (!lr_feat_value_literal(nt, nt_ref(nt, ev[i], "value"))) return 0;
-      } else if (k == NK_ArrayNode && ek != NK_SplatNode && ek != NK_AssocSplatNode) {
-        if (!lr_feat_value_literal(nt, ev[i])) return 0;
-      } else return 0;
-    }
-    return 1;
-  }
-  return 0;
-}
-static int lr_feat_opt_defaults_nil(Compiler *c, const NodeTable *nt, int dn) {
-  int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
-  if (ps < 0) return 1;
-  const char *arrs[] = { "optionals", "keywords" };
-  /* (with no required parameter, the first optional one takes the class the mixin passes: its default never runs) */
-  int nreq = 0;
-  nt_arr(nt, ps, "requireds", &nreq);
-  for (int a = 0; a < 2; a++) {
-    int n = 0;
-    const int *v = nt_arr(nt, ps, arrs[a], &n);
-    for (int i = a == 0 && nreq == 0 ? 1 : 0; i < n; i++) {
-      int d = nt_ref(nt, v[i], "value");
-      if (d < 0) continue;
-      NodeKind k = nt_kind(nt, d);
-      if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_IntegerNode || k == NK_FloatNode ||
-          k == NK_RationalNode || k == NK_ImaginaryNode || k == NK_SymbolNode || k == NK_StringNode ||
-          lr_feat_proc_literal(c, nt, d) || lr_feat_value_literal(nt, d)) continue;
-      return 0;
-    }
-  }
-  return 1;
-}
 /* Does no `return` of hook body hb run before its super: a return only in a statement after one that holds the super,
    or `return super`? A return in an if ahead of the super may skip it */
 /* (statement s in the order it runs: a begin, parentheses or a rescue modifier is read through, `return super rescue
@@ -33160,20 +33083,78 @@ static const char *lr_feat_class_param_name(const NodeTable *nt, int dn) {
   if (nreq == 1) return nt_kind(nt, rq[0]) == NK_RequiredParameterNode ? nt_str(nt, rq[0], "name") : NULL;
   return nreq == 0 && nopt > 0 ? nt_str(nt, op[0], "name") : NULL;
 }
-/* (do def dn's parameters take the mixin's one class quietly: no default that runs code, no required keyword, and no
-   bare super that passes an extra parameter on. `def self.append_features(base, x = log(:d)) = super(base)` runs log
-   in CRuby, and a required keyword raises ArgumentError) */
-static int lr_feat_params_quiet(Compiler *c, const NodeTable *nt, int hb, int dn) {
-  if (!lr_feat_opt_defaults_nil(c, nt, dn) || lr_feat_bare_super_extra(nt, hb, dn)) return 0;
-  int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1, kn = 0;
-  const int *kv = ps >= 0 ? nt_arr(nt, ps, "keywords", &kn) : NULL;
-  for (int i = 0; i < kn; i++) if (nt_kind(nt, kv[i]) == NK_RequiredKeywordParameterNode) return 0;
+/* (may default d run code of the program, or code that has a side effect: a call, a super, a yield, an
+   interpolation, a write of a variable other than a local, or a Hash key other than a plain literal, which is
+   hashed, or a constant read where const_ok is 0. `x = log(:d)` and `{ self => 1 }` do; `1.0..2.0`, `$1`,
+   `(true && 1)` and `(y = 1)` do not) */
+static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
+  if (d < 0) return 0;
+  NodeKind k = nt_kind(nt, d);
+  if (k == NK_CallNode || nt_is_super_kind(k) || k == NK_YieldNode || k == NK_InterpolatedStringNode ||
+      k == NK_InterpolatedSymbolNode || k == NK_InterpolatedXStringNode || k == NK_XStringNode ||
+      k == NK_InterpolatedRegularExpressionNode || k == NK_MatchWriteNode || k == NK_DefNode || k == NK_LambdaNode ||
+      k == NK_BlockNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
+      k == NK_ClassVariableWriteNode || k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode ||
+      k == NK_ClassVariableReadNode || k == NK_SplatNode || k == NK_AssocSplatNode ||
+      (!const_ok && (k == NK_ConstantReadNode || k == NK_ConstantPathNode)))
+    return 1;
+  /* (a Range compares its ends: only two literals of one kind, or one left out, `1.0..2.0`; `1.."b"` raises
+     ArgumentError) */
+  if (k == NK_RangeNode) {
+    int l = nt_ref(nt, d, "left"), r = nt_ref(nt, d, "right");
+    NodeKind lk = l >= 0 ? nt_kind(nt, l) : NK_NONE, rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+    if (lk == NK_NilNode) lk = NK_NONE;
+    if (rk == NK_NilNode) rk = NK_NONE;
+    NodeKind one = lk != NK_NONE ? lk : rk;
+    if (one != NK_NONE && one != NK_IntegerNode && one != NK_FloatNode && one != NK_StringNode && one != NK_SymbolNode)
+      return 1;
+    return !((lk == NK_NONE || lk == one) && (rk == NK_NONE || rk == one));
+  }
+  /* (`defined?(@x)` or `defined?(foo)` runs nothing; `defined?(a.b)` runs a) */
+  if (k == NK_DefinedNode) {
+    int e = nt_ref(nt, d, "value");
+    if (e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "receiver") < 0 && nt_ref(nt, e, "arguments") < 0) return 0;
+    return lr_feat_default_runs(nt, e, const_ok);
+  }
+  if (k == NK_AssocNode) {
+    int ky = nt_ref(nt, d, "key");
+    NodeKind kk = ky >= 0 ? nt_kind(nt, ky) : NK_NONE;
+    if (kk != NK_NilNode && kk != NK_TrueNode && kk != NK_FalseNode && kk != NK_IntegerNode && kk != NK_FloatNode &&
+        kk != NK_SymbolNode && kk != NK_StringNode) return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, d); nt_child_next(nt, &ci, &ch); )
+    if (lr_feat_default_runs(nt, ch, const_ok)) return 1;
+  return 0;
+}
+/* (do def dn's parameters let the hook left unrun keep CRuby's result: no default that runs code, no required
+   keyword, and no bare super that passes an extra parameter on) */
+static int lr_feat_params_inert(Compiler *c, const NodeTable *nt, int hb, int dn) {
+  int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
+  if (ps < 0) return 1;
+  if (lr_feat_bare_super_extra(nt, hb, dn)) return 0;
+  int nreq = 0;
+  nt_arr(nt, ps, "requireds", &nreq);
+  /* (a constant read runs no code unless the program may load or make the constant: `const_missing`, `autoload`) */
+  int const_ok = !elab_names_method(c, "const_missing") && !elab_names_method(c, "autoload") &&
+                 an_scopes_named_first(c, "autoload") < 0;
+  const char *arrs[] = { "optionals", "keywords" };
+  for (int a = 0; a < 2; a++) {
+    int n = 0;
+    const int *v = nt_arr(nt, ps, arrs[a], &n);
+    /* (with no required parameter, the first optional one takes the class: its default never runs) */
+    for (int i = a == 0 && nreq == 0 ? 1 : 0; i < n; i++) {
+      if (nt_kind(nt, v[i]) == NK_RequiredKeywordParameterNode) return 0;
+      int d = nt_ref(nt, v[i], "value");
+      if (d >= 0 && lr_feat_default_runs(nt, d, const_ok) && !lr_feat_proc_literal(c, nt, d)) return 0;
+    }
+  }
   return 1;
 }
 static int lr_feat_hook_forwards(Compiler *c, const NodeTable *nt, int hb, int dn) {
   if (!lr_feat_takes_one(nt, dn)) return 0;
   if (!lr_node_has_super(nt, hb) || !lr_feat_super_before_return(nt, hb)) return 0;
-  return lr_feat_params_quiet(c, nt, hb, dn);
+  return lr_feat_params_inert(c, nt, hb, dn);
 }
 /* (does the hook def d, of a module xm that the hook's owner extends, only pass the mixin on with its super, as the
    builder's hook does: one plain def that surely ran, in a module with no mixin of its own, whose body is inert and
@@ -33280,7 +33261,7 @@ static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, 
       lr_prog_may_freeze(c))
     goto feat_raise;
   /* (the hook left unrun skips its parameters' defaults too: one that runs code makes the statement raise) */
-  if (!lr_feat_params_quiet(c, nt, hb, dn)) goto feat_raise;
+  if (!lr_feat_params_inert(c, nt, hb, dn)) goto feat_raise;
   if (lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) &&
       (!is_builder || lr_feat_builder_super_only(c, nt, v, hb, dn, p))) return;
   /* (in a builder's block too, a hook of only its supers mixes the module in and does nothing else; not a super
@@ -33851,7 +33832,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
          `base.send(:include, M)`, any other statement) */
       int own_left = mxn && mcn && !(lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) &&
                      !(lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) &&
-                     (!lr_feat_body_quiet(c, nt, hb, qparam) || !lr_feat_params_quiet(c, nt, hb, dn)) &&
+                     (!lr_feat_body_quiet(c, nt, hb, qparam) || !lr_feat_params_inert(c, nt, hb, dn)) &&
                      !lr_feat_concern_marks(nt, hb);
       lr_fq_dn = -1;
       if (out && out->n == spans0 && ((own_left && (self_hook || sclass_hook || (ext_hook && v->cls != v->mod))) || ((self_hook || sclass_hook) && lr_hook_calls_self_toplevel(nt, hb, 0))) &&

@@ -9779,11 +9779,12 @@ static sp_PolyArray *sp_enum_finite_items(sp_RbVal v);   /* fwd: a finite materi
 /* An Integer Range in a box is walked by index (sp_poly_arr_len_ex,
    sp_poly_each_elem) rather than as its materialized items: an endless one
    stops where a block breaks out, and a long one takes no Array. One with
-   a step or a Float end is walked as its items. */
+   a step or a finite Float end is walked as its items; one that ends at
+   Float::INFINITY has no last item, so it is walked as an endless one. */
 static SP_O0_INLINE sp_bool sp_poly_range_walks(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p)) return 0;
   sp_Range *r = (sp_Range *)v.v.p;
-  return !r->nobeg && r->step == 0 && !r->fe;
+  return !r->nobeg && r->step == 0 && (!r->fe || r->noend);
 }
 sp_RbVal sp_dir_each_enumerator(sp_Dir *dir);
 /* The walker of a generator or endless Enumerator; nil for anything else

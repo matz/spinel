@@ -1,0 +1,98 @@
+[:include?, [], {}]
+[:index, [], {}]
+[:key?, [], {}]
+[:start_with?, [], {}]
+[:join, [], {}]
+[:delete, [], {}]
+[:fetch, [], {}]
+[:include?, [1], {}]
+[:index, [1], {}]
+[:key?, [1], {}]
+[:start_with?, [1], {}]
+[:join, [1], {}]
+[:delete, [1], {}]
+[:fetch, [1], {}]
+[:include?, [1, 2], {}]
+[:index, [1, 2], {}]
+[:key?, [1, 2], {}]
+[:start_with?, [1, 2], {}]
+[:join, [1, 2], {}]
+[:delete, [1, 2], {}]
+[:fetch, [1, 2], {}]
+[:include?, [1, 2, 3], {}]
+[:index, [1, 2, 3], {}]
+[:key?, [1, 2, 3], {}]
+[:start_with?, [1, 2, 3], {}]
+[:join, [1, 2, 3], {}]
+[:delete, [1, 2, 3], {}]
+[:fetch, [1, 2, 3], {}]
+NoMethodError: undefined method 'include?' for an instance of Integer
+NoMethodError: undefined method 'index' for an instance of Integer
+NoMethodError: undefined method 'key?' for an instance of Integer
+NoMethodError: undefined method 'start_with?' for an instance of Integer
+NoMethodError: undefined method 'join' for an instance of Integer
+NoMethodError: undefined method 'delete' for an instance of Integer
+NoMethodError: undefined method 'fetch' for an instance of Integer
+NoMethodError: undefined method 'include?' for an instance of Integer
+NoMethodError: undefined method 'index' for an instance of Integer
+NoMethodError: undefined method 'key?' for an instance of Integer
+NoMethodError: undefined method 'start_with?' for an instance of Integer
+NoMethodError: undefined method 'join' for an instance of Integer
+NoMethodError: undefined method 'delete' for an instance of Integer
+NoMethodError: undefined method 'fetch' for an instance of Integer
+NoMethodError: undefined method 'include?' for an instance of Integer
+NoMethodError: undefined method 'index' for an instance of Integer
+NoMethodError: undefined method 'key?' for an instance of Integer
+NoMethodError: undefined method 'start_with?' for an instance of Integer
+NoMethodError: undefined method 'join' for an instance of Integer
+NoMethodError: undefined method 'delete' for an instance of Integer
+NoMethodError: undefined method 'fetch' for an instance of Integer
+NoMethodError: undefined method 'include?' for an instance of Integer
+NoMethodError: undefined method 'index' for an instance of Integer
+NoMethodError: undefined method 'key?' for an instance of Integer
+NoMethodError: undefined method 'start_with?' for an instance of Integer
+NoMethodError: undefined method 'join' for an instance of Integer
+NoMethodError: undefined method 'delete' for an instance of Integer
+NoMethodError: undefined method 'fetch' for an instance of Integer
+[:member?, :none, :none, {}]
+[:count, :none, :none, {}]
+[:member?, 1, :none, {}]
+[:count, 1, :none, {}]
+[:member?, 1, 2, {}]
+[:count, 1, 2, {}]
+NoMethodError: undefined method 'member?' for an instance of Integer
+NoMethodError: undefined method 'count' for an instance of Integer
+NoMethodError: undefined method 'member?' for an instance of Integer
+NoMethodError: undefined method 'count' for an instance of Integer
+NoMethodError: undefined method 'member?' for an instance of Integer
+NoMethodError: undefined method 'count' for an instance of Integer
+[:include?, [1], {}]
+[:include?, [], {}]
+[:include?, [1, 2], {}]
+[:index, [2], {}]
+true
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+1
+true
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+NoMethodError: undefined method 'index' for an instance of Enumerator
+[:key?, [1], {}]
+[:fetch, [1], {}]
+[:fetch, [5, :other], {}]
+true
+2
+:other
+true
+true
+[:include?, [], {k: 1}]
+[:include?, [1], {k: 1}]
+[:include?, [1, 2], {k: 1}]
+[:index, [], {k: 1}]
+[:index, [1, 2], {k: 1}]
+NoMethodError: undefined method 'include?' for an instance of Integer
+NoMethodError: undefined method 'include?' for an instance of Integer
+NoMethodError: undefined method 'include?' for an instance of Integer
+NoMethodError: undefined method 'index' for an instance of Integer
+NoMethodError: undefined method 'index' for an instance of Integer

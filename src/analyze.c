@@ -49476,10 +49476,10 @@ static int splat_widen_one_scope(const NodeTable *nt, const Scope *s, SplatDispP
   P->nuser++;
   int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
   if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
-  if (kn > 0) P->ukw = 1;
+  if (kn > 0 || s->kwrest_idx >= 0) P->ukw = 1;
   int req = 0;
   for (int p = 0; p < s->nparams; p++)
-    if (s->pdefault && s->pdefault[p] < 0 && p != s->rest_idx) req++;
+    if (s->pdefault && s->pdefault[p] < 0 && p != s->rest_idx && p != s->kwrest_idx) req++;
   if (req < P->lo) P->lo = req;
   /* (a `**kw` is no positional: the counts the arity message names stop at the last positional) */
   int npos = s->kwrest_idx >= 0 ? s->nparams - 1 : s->nparams;
@@ -49549,7 +49549,14 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
         P->variadic = 2;
         continue;
       }
-      if (!sp_streq(cnm, "[]")) return 0;
+      /* (a name of splat_builtin_arity's is read to the builtin's count where the dispatch declines: the
+         method would get a nil for an element there is not, or lose one there is. A call with a `**` operand
+         is left to the `**` split.) */
+      int cn = 0;
+      const int *cv = nt_call_args(nt, id, &cn);
+      int kwh = nt_argv_kwh(nt, cv, cn);
+      if (!sp_streq(cnm, "[]") &&
+          (splat_builtin_arity(cnm) < 0 || P->odyn || (kwh >= 0 && nt_hash_has_splat(nt, kwh)))) return 0;
     }
     if (!splat_widen_one_scope(nt, s, P)) return 0;
   }

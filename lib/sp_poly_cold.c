@@ -4796,6 +4796,34 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
       "try_lock", "unlock", NULL };
     return sp_str_in_list(m, mutexm);
   }
+  /* a boxed Process::Status, Random, Dir, Encoding or ENV: the names its
+     boxed dispatch answers */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROCESS_STATUS) {
+    static const char *const statusm[] = { "coredump?", "exited?", "exitstatus", "pid", "signaled?", "stopped?",
+      "stopsig", "success?", "termsig", "to_i", NULL };
+    return sp_str_in_list(m, statusm);
+  }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANDOM) {
+    static const char *const randomm[] = { "bytes", "rand", "random_number", "seed", NULL };
+    return sp_str_in_list(m, randomm);
+  }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_DIR) {
+    static const char *const dirm[] = { "children", "close", "each", "each_child", "fileno", "path", "pos", "read",
+      "rewind", "tell", "to_a", "to_path", NULL };
+    return sp_str_in_list(m, dirm);
+  }
+  if (strcmp(cn, "Encoding") == 0) {
+    static const char *const encodingm[] = { "ascii_compatible?", "dummy?", "name", "names", NULL };
+    return sp_str_in_list(m, encodingm);
+  }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENV) {
+    static const char *const envm[] = { "[]", "[]=", "assoc", "clear", "count", "delete", "delete_if", "empty?",
+      "except", "fetch", "filter", "filter!", "has_key?", "has_value?", "include?", "invert", "keep_if", "key",
+      "key?", "keys", "length", "map", "member?", "merge!", "rassoc", "rehash", "reject", "reject!", "replace",
+      "select", "select!", "size", "slice", "sort", "store", "to_a", "to_h", "to_hash", "update", "value?",
+      "values", "values_at", NULL };
+    return sp_str_in_list(m, envm);
+  }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_CONDVAR) {
     static const char *const condvarm[] = { "broadcast", "signal", "wait", NULL };
     return sp_str_in_list(m, condvarm);

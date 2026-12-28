@@ -2153,7 +2153,7 @@ typedef struct {
   int *in_off;
   ProgLoadEdge *in_edges, *open_edges;
   unsigned char *memo_state, *memo_h;
-  int *memo_val;
+  int *memo_val, *own;
 } ProgEarliestCtx;
 
 static void prog_earliest_init(ProgEarliestCtx *ec, const Compiler *c, const int *parent, const unsigned char *seen) {
@@ -2164,6 +2164,7 @@ static void prog_earliest_init(ProgEarliestCtx *ec, const Compiler *c, const int
   ec->memo_state = sp_xcalloc((size_t)n, 1);
   ec->memo_h = sp_xcalloc((size_t)n, 1);
   ec->memo_val = sp_xcalloc((size_t)n, sizeof(int));
+  ec->own = sp_xcalloc((size_t)n, sizeof(int));
   NT_FOREACH_KIND(nt, NK_LoadNode, id) {
     if (!seen[id]) continue;
     if (prog_load_open(nt, id)) { nopen++; continue; }
@@ -2196,7 +2197,7 @@ static void prog_earliest_init(ProgEarliestCtx *ec, const Compiler *c, const int
 
 static void prog_earliest_free(ProgEarliestCtx *ec) {
   free(ec->in_off); free(ec->in_edges); free(ec->open_edges);
-  free(ec->memo_state); free(ec->memo_h); free(ec->memo_val);
+  free(ec->memo_state); free(ec->memo_h); free(ec->memo_val); free(ec->own);
 }
 
 /* The earliest position in the order (pos) at which file f's top level can
@@ -2247,6 +2248,15 @@ static int prog_file_earliest(ProgEarliestCtx *ec, const int *pos, int f, int de
   else ec->memo_state[f] = saved;
   *out_clean = clean; *out_h = max_h;
   return res;
+}
+
+/* prog_file_earliest of file f asked by itself, kept until the order changes (a file in a cycle of requires is
+   not in the walk's own memo) */
+static int prog_file_first(ProgEarliestCtx *ec, const int *pos, int f) {
+  int clean = 1, h = 0;
+  if (f <= 0 || f >= ec->n) return -1;
+  if (!ec->own[f]) ec->own[f] = prog_file_earliest(ec, pos, f, 0, &clean, &h) + 2;
+  return ec->own[f] - 2;
 }
 
 /* The last segment a class header or a superclass names, NULL for another form */
@@ -2499,30 +2509,35 @@ static const ProgMention *prog_mentions(ProgFirstRun *fr, const char *nm) {
    among them, runs only after a way in from outside). INT_MAX where no
    node outside such bodies names it; -1 where it cannot be bounded (a
    name builtin code calls unspelled, a file with no place, a chain too
-   deep). */
-static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm);
+   deep). Here and in the functions below the caller tells apart only the
+   answers between lo and hi: for one of at most lo any such answer will
+   do, for one of at least hi any such, so a way in that cannot change the
+   caller's answer is not walked. */
+static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm, int lo, int hi);
 /* The place of top-level statement `top` of file `file`: its own in the order, or the file's earliest */
 static int prog_stmt_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int top, int file) {
-  int at = top >= 0 ? pos[top] : -1, clean = 1, h = 0;
+  int at = top >= 0 ? pos[top] : -1;
   if (at >= 0) return at;
   if (!ec->built) prog_earliest_init(ec, fr->c, fr->parent, fr->seen);
-  return prog_file_earliest(ec, pos, file, 0, &clean, &h);
+  return prog_file_first(ec, pos, file);
 }
 /* Where a node of method `def`, which stands under `top` of `file`, can first run: the method's first run, and no
    earlier than that statement, which makes the method. The statement alone bounds one whose calls are not all seen
    (one a callback runs, `def inherited(sub)`). */
-static int prog_in_def_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int def, int top, int file) {
-  int r = prog_first_run(fr, ec, pos, nt_str(fr->c->nt, def, "name"));
-  if (r == INT_MAX) return r;
+static int prog_in_def_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int def, int top, int file,
+                             int lo, int hi) {
   int at = prog_stmt_first(fr, ec, pos, top, file);
+  if (at >= hi) return at;
+  int r = prog_first_run(fr, ec, pos, nt_str(fr->c->nt, def, "name"), at > lo ? at : lo, hi);
   return r > at ? r : at;
 }
 /* Where a mention of a name, at node `top`/`file`/`def` as prog_mentions
    keeps them, can first run: its statement's place, or its method's first run */
-static int prog_mention_at(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int top, int file, int def) {
+static int prog_mention_at(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int top, int file, int def,
+                           int lo, int hi) {
   if (def >= 0) {
     if (fr->named && def_never_named(fr->c, fr->named, def)) return INT_MAX;
-    return prog_in_def_first(fr, ec, pos, def, top, file);
+    return prog_in_def_first(fr, ec, pos, def, top, file, lo, hi);
   }
   return prog_stmt_first(fr, ec, pos, top, file);
 }
@@ -2548,45 +2563,49 @@ static int prog_reaches_class_unnamed(const NodeTable *nt) {
   return 0;
 }
 /* The least of where the nodes that name nm can run, -1 where one is not bounded */
-static int prog_mentions_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm) {
+static int prog_mentions_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm, int lo, int hi) {
   /* (by index: a nested call may add a mention and move fr->m) */
   const ProgMention *m0 = prog_mentions(fr, nm);
   int mi = (int)(m0 - fr->m), first = INT_MAX;
-  for (int i = 0; i < fr->m[mi].n && first >= 0; i++) {
-    const ProgMention *e = &fr->m[mi];
-    int at = prog_mention_at(fr, ec, pos, e->top[i], e->file[i], e->def[i]);
-    if (at < 0) first = -1;
-    else if (at < first) first = at;
-  }
+  /* (the statements, then the nodes in methods, fewer of which are then worth a walk) */
+  for (int in_def = 0; in_def < 2; in_def++)
+    for (int i = 0; i < fr->m[mi].n && first > lo; i++) {
+      const ProgMention *e = &fr->m[mi];
+      if ((e->def[i] >= 0) != in_def) continue;
+      int at = prog_mention_at(fr, ec, pos, e->top[i], e->file[i], e->def[i], lo, first < hi ? first : hi);
+      if (at < first) first = at;
+    }
   return first;
 }
 /* Where node id can run (prog_mention_at) */
-static int prog_node_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int id) {
+static int prog_node_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int id, int lo, int hi) {
   int d = -1;
   for (int p = fr->parent[id], k = 0; p >= 0 && k < 256 && d < 0; p = fr->parent[p], k++)
     if (nt_kind(fr->c->nt, p) == NK_DefNode) d = p;
-  return prog_mention_at(fr, ec, pos, prog_top_stmt_of(fr->c, fr->parent, id), prog_file_of(fr->c->nt, id), d);
+  return prog_mention_at(fr, ec, pos, prog_top_stmt_of(fr->c, fr->parent, id), prog_file_of(fr->c->nt, id), d,
+                         lo, hi);
 }
 /* The first run of an `inherited` hook: no earlier than a class statement with a superclass, a mention of Class
    (`Class.new(Base)`), or a node that names the hook (its def and the classes' statements, which name_mention_nodes
    lists too, apart). -1 where that is no bound: a class made by no name or by a text. */
-static int prog_inherited_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos) {
+static int prog_inherited_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, int lo, int hi) {
   const NodeTable *nt = fr->c->nt;
   if (prog_reaches_class_unnamed(nt) || an_calls_named_first(fr->c, "eval") >= 0) return -1;
   static const NodeKind kinds[] = { NK_ClassNode, NK_ConstantReadNode, NK_ConstantPathNode };
   int first = INT_MAX, *ms = NULL, nm = name_mention_nodes(fr->c, "inherited", &ms);
-  for (int i = 0; i < nm && first >= 0; i++) {
+  for (int i = 0; i < nm && first > lo; i++) {
     NodeKind k = nt_kind(nt, ms[i]);
-    int at = k == NK_ClassNode || k == NK_DefNode ? INT_MAX : prog_node_first(fr, ec, pos, ms[i]);
+    int at = k == NK_ClassNode || k == NK_DefNode ? INT_MAX :
+             prog_node_first(fr, ec, pos, ms[i], lo, first < hi ? first : hi);
     if (at < first) first = at;
   }
   free(ms);
   for (int k = 0; k < 3; k++) {
     int n = 0;
     const int *v = nt_nodes_of_kind(nt, kinds[k], &n);
-    for (int i = 0; i < n && first >= 0; i++) {
+    for (int i = 0; i < n && first > lo; i++) {
       if (k ? !sp_streq(nt_str(nt, v[i], "name"), "Class") : nt_ref(nt, v[i], "superclass") < 0) continue;
-      int at = prog_node_first(fr, ec, pos, v[i]);
+      int at = prog_node_first(fr, ec, pos, v[i], lo, first < hi ? first : hi);
       if (at < first) first = at;
     }
   }
@@ -2598,15 +2617,16 @@ static int prog_inherited_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int
    mention of the class's name. -1 where that is no bound: a def outside a
    plain class body of the program's own, a class the program may reach
    by no name, the callback named anywhere but its defs. */
-static int prog_instance_callback_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm) {
+static int prog_instance_callback_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm,
+                                        int lo, int hi) {
   const NodeTable *nt = fr->c->nt;
-  if (sp_streq(nm, "inherited")) return prog_inherited_first(fr, ec, pos);
+  if (sp_streq(nm, "inherited")) return prog_inherited_first(fr, ec, pos, lo, hi);
   if (!sp_streq(nm, "method_missing") && !sp_streq(nm, "respond_to_missing?")) return -1;
   if (prog_reaches_class_unnamed(nt)) return -1;
   int first = INT_MAX, any = 0;
   /* (a call that spells it, a super in it, runs where its statement or method does) */
-  first = prog_mentions_first(fr, ec, pos, nm);
-  if (first < 0) return -1;
+  first = prog_mentions_first(fr, ec, pos, nm, lo, hi);
+  if (first <= lo) return first;
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (!dn || !sp_streq(dn, nm)) continue;
@@ -2622,35 +2642,34 @@ static int prog_instance_callback_first(ProgFirstRun *fr, ProgEarliestCtx *ec, c
     if (!cn || is_builtin_class_name(cn)) return -1;
     /* every mention of the class's name but the one the class statement
        opens it with */
-    for (int pass = 0; pass < 2 && first >= 0; pass++) {
+    for (int pass = 0; pass < 2 && first > lo; pass++) {
       int n = 0;
       const int *v = nt_nodes_of_kind(nt, pass ? NK_ConstantPathNode : NK_ConstantReadNode, &n);
-      for (int i = 0; i < n && first >= 0; i++) {
+      for (int i = 0; i < n && first > lo; i++) {
         int id = v[i];
         if (id == cp || !sp_streq(nt_str(nt, id, "name"), cn)) continue;
         int pp = fr->parent[id];
         if (pp >= 0 && nt_kind(nt, pp) == NK_ClassNode && nt_ref(nt, pp, "constant_path") == id) continue;
-        int at = prog_node_first(fr, ec, pos, id);
-        if (at < 0) first = -1;
-        else if (at < first) first = at;
+        int at = prog_node_first(fr, ec, pos, id, lo, first < hi ? first : hi);
+        if (at < first) first = at;
       }
     }
-    if (first < 0) return -1;
+    if (first <= lo) return first;
   }
   return any ? first : -1;
 }
-static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm) {
+static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const char *nm, int lo, int hi) {
   if (nm && pum_name_is_callback(nm) && fr->depth < 8) {
     for (int i = 0; i < fr->depth; i++) if (sp_streq(fr->stack[i], nm)) return INT_MAX;
     fr->stack[fr->depth++] = nm;
-    int r = prog_instance_callback_first(fr, ec, pos, nm);
+    int r = prog_instance_callback_first(fr, ec, pos, nm, lo, hi);
     fr->depth--;
     return r;
   }
   if (!nm || pum_name_is_callback(nm) || fr->depth >= 8) return -1;
   for (int i = 0; i < fr->depth; i++) if (sp_streq(fr->stack[i], nm)) return INT_MAX;
   fr->stack[fr->depth++] = nm;
-  int first = prog_mentions_first(fr, ec, pos, nm);
+  int first = prog_mentions_first(fr, ec, pos, nm, lo, hi);
   fr->depth--;
   return first;
 }
@@ -2660,16 +2679,15 @@ static int prog_first_run(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos,
    no earlier than the def's statement and the method's first run. A
    method reached only by such a name runs no earlier. -1 where one cannot
    be bounded. */
-static int prog_makers_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const int *makers, int n) {
+static int prog_makers_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *pos, const int *makers, int n, int lo) {
   int first = INT_MAX;
-  for (int i = 0; i < n && first >= 0; i++) {
+  for (int i = 0; i < n && first > lo; i++) {
     int d = -1;
     for (int p = fr->parent[makers[i]], k = 0; p >= 0 && k < 256 && d < 0; p = fr->parent[p], k++)
       if (nt_kind(fr->c->nt, p) == NK_DefNode) d = p;
     int top = prog_top_stmt_of(fr->c, fr->parent, makers[i]), file = prog_file_of(fr->c->nt, makers[i]);
-    int at = d >= 0 ? prog_in_def_first(fr, ec, pos, d, top, file) : prog_stmt_first(fr, ec, pos, top, file);
-    if (at < 0) first = -1;
-    else if (at < first) first = at;
+    int at = d >= 0 ? prog_in_def_first(fr, ec, pos, d, top, file, lo, first) : prog_stmt_first(fr, ec, pos, top, file);
+    if (at < first) first = at;
   }
   return first;
 }
@@ -2720,7 +2738,9 @@ static void prog_cands_free(ProgCands *q) {
 }
 /* The order (pos) changed: what the files' first runs were found from it is asked again */
 static void prog_cands_reorder(ProgCands *q) {
-  if (q->ec.built) memset(q->ec.memo_state, 0, (size_t)q->ec.n);
+  if (!q->ec.built) return;
+  memset(q->ec.memo_state, 0, (size_t)q->ec.n);
+  memset(q->ec.own, 0, sizeof(int) * (size_t)q->ec.n);
 }
 /* The earliest position in the order at which q's load ci can run, -1 where none bounds it */
 static int prog_cand_first(ProgCands *q, const int *pos, int ci) {
@@ -2728,17 +2748,16 @@ static int prog_cand_first(ProgCands *q, const int *pos, int ci) {
   int sp = l->ts >= 0 ? pos[l->ts] : -1;
   if (sp < 0) {
     if (!q->ec.built) prog_earliest_init(&q->ec, q->fr.c, q->fr.parent, q->fr.seen);
-    int clean = 1, h = 0;
-    sp = prog_file_earliest(&q->ec, pos, l->from, 0, &clean, &h);
+    sp = prog_file_first(&q->ec, pos, l->from);
   }
   /* (one in a method runs no earlier than the method's first call:
      `Loader.load_named(path)` after the program's own requires leaves
      them their places) */
   if (sp >= 0 && l->def >= 0) {
-    int first = prog_first_run(&q->fr, &q->ec, pos, nt_str(q->fr.c->nt, l->def, "name"));
+    int first = prog_first_run(&q->fr, &q->ec, pos, nt_str(q->fr.c->nt, l->def, "name"), sp, INT_MAX);
     /* (or after a name made at run time can first reach it) */
     if (l->dyn && first >= 0) {
-      int m = prog_makers_first(&q->fr, &q->ec, pos, q->makers, q->nmakers);
+      int m = prog_makers_first(&q->fr, &q->ec, pos, q->makers, q->nmakers, sp);
       first = m < 0 ? -1 : m < first ? m : first;
     }
     if (first > sp) sp = first;

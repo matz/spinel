@@ -32731,6 +32731,8 @@ static const char *lr_fq_param;
 static int lr_fq_ret;
 /* (the hook def whose supers lr_feat_super_plain reads, -1 where not known) */
 static int lr_fq_dn = -1;
+static Compiler *lr_fq_dnc;
+static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d);
 static const char *lr_feat_class_param_name(const NodeTable *nt, int dn);
 static int lr_fq_name_is(const NodeTable *nt, int node, const char *x) {
   const char *n = node >= 0 ? nt_str(nt, node, "name") : NULL;
@@ -32753,16 +32755,17 @@ static int lr_feat_opt_holds_class(const NodeTable *nt, const char *x) {
   return 0;
 }
 /* Does `*x`, `**x` or `&x` (form 0, 1 or 2) of the local x, in a super of the hook def lr_fq_dn, pass on what
-   Module's hook takes? The mixin passes one class. So the parameter that takes it gives one value to `*base`, and
-   `**base` or `&base` raises TypeError. A rest gives its values to `*r`, a keyword rest none to `**k`, a block
-   parameter nil to `&b`. Any other parameter holds its default: `[]` for `*o`, `{}` for `**o`, nil for `&o`.
+   Module's hook takes? The mixin passes one class. A splat of the parameter that takes it calls the class's `to_a`,
+   which the program may define, and `**base` or `&base` raises TypeError: none of them. A rest gives its values to `*r`, a keyword rest none to `**k`, a block
+   parameter nil to `&b`. Any other parameter holds its default: `[]` for `*o`, `{}` for `**o`, nil or a proc literal
+   for `&o`.
    `def self.append_features(base, b = 1) = super(base, &b)` raises TypeError in CRuby */
 static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
   if (lr_fq_dn < 0) return 1;
   int ps = nt_ref(nt, lr_fq_dn, "parameters");
   if (!x || ps < 0) return 0;
   const char *cp = lr_feat_class_param_name(nt, lr_fq_dn);
-  if (cp && sp_streq(x, cp)) return form == 0;
+  if (cp && sp_streq(x, cp)) return 0;
   int r = nt_ref(nt, ps, "rest"), kr = nt_ref(nt, ps, "keyword_rest"), b = nt_ref(nt, ps, "block");
   if (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode && lr_fq_name_is(nt, r, x)) return form == 0;
   if (kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode && lr_fq_name_is(nt, kr, x)) return form == 1;
@@ -32777,7 +32780,7 @@ static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
       NodeKind dk = d >= 0 ? nt_kind(nt, d) : NK_NONE;
       if (form == 0 && dk == NK_ArrayNode) { nt_arr(nt, d, "elements", &dn); return dn == 0 || lr_feat_opt_holds_class(nt, x); }
       if (form == 1 && dk == NK_HashNode) { nt_arr(nt, d, "elements", &dn); return dn == 0; }
-      return form == 2 && dk == NK_NilNode;
+      return form == 2 && (dk == NK_NilNode || (lr_fq_dnc && lr_feat_proc_literal(lr_fq_dnc, nt, d)));
     }
   }
   return 0;
@@ -33184,6 +33187,7 @@ static int lr_feat_ext_hook_forwards(Compiler *c, int xm, const LrDef *d) {
   int was_dn = lr_fq_dn;
   lr_fq_param = lr_feat_class_param_name(nt, d->node);
   lr_fq_dn = d->node;
+  lr_fq_dnc = c;
   int ok = lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) && !lr_feat_super_block_lit(nt, hb) &&
            lr_feat_hook_forwards(c, nt, hb, d->node);
   lr_fq_param = was;
@@ -33214,6 +33218,7 @@ static int lr_feat_hist_defs_ok(Compiler *c, const LrEvent *v, int dn, LoadPoint
       int was_dn = lr_fq_dn;
       lr_fq_param = lr_feat_class_param_name(nt, e->node);
       lr_fq_dn = e->node;
+      lr_fq_dnc = c;
       int ok = lr_feat_hook_forwards(c, nt, hb, e->node) && !lr_feat_super_block_lit(nt, hb) &&
                ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) || lr_feat_body_quiet(c, nt, hb, lr_fq_param));
       lr_fq_param = was;
@@ -33831,6 +33836,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       int spans0 = out ? out->n : 0;
       lr_fq_param = qparam;   /* (for the plain-super test of lr_feat_left_raise: `super(base)` passes the class on) */
       lr_fq_dn = dn;
+      lr_fq_dnc = c;
       lr_feat_left_raise(c, v, node, hb, dn, is_builder, sole, p, out);
       lr_fq_param = NULL;
       /* (the module's own hook, `def self.append_features(base)`, that calls a

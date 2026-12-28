@@ -68,3 +68,25 @@ class Oops < StandardError
   def self.with(...) = Oops.new(...)
 end
 p Oops.with("no").message
+
+# through a second `...`, which the block and the keywords come by
+class Table < Hash
+  def self.make(...) = new(...)
+  def self.outer(...) = make(...)
+end
+class Chain
+  def table(...) = Table.new(...)
+  def near(...) = table(...)
+  def far(...) = near(...)
+  def names(...) = Names.new(...)
+  def listed(...) = names(...)
+  def cart(...) = Shop::Cart.new(...)
+  def carted(...) = cart(...)
+end
+p Table.outer { |_h, k| k }[:a]
+p Chain.new.near { |_h, _k| 42 }[:x]
+p Chain.new.far { |_h, k| k }[:y]
+p Chain.new.listed(3) { |i| i * i }
+p Chain.new.carted.size
+refused { Chain.new.carted(k: 1) }
+refused { Chain.new.carted(1, k: 1) }

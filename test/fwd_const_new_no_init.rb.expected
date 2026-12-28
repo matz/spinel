@@ -12,3 +12,10 @@ wrong number of arguments (given 1, expected 0)
 true
 ["x", "x"]
 "no"
+:a
+42
+:y
+[0, 1, 4]
+0
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 2, expected 0)

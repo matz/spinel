@@ -36234,6 +36234,20 @@ static int fwd_caller_channels(FwdCtx *fx, const char *name, int want, int nlead
   return shape & want;
 }
 
+/* The shape of a `...` method whose `new` has no initialize to describe it.
+   Every channel beside a caller that forwards its own `...`: the block it
+   brings is no node of that call yet, and was dropped. */
+static int fwd_no_init_shape(FwdCtx *fx, const char *name) {
+  const NodeTable *nt = fx->nt;
+  for (int k = fwd_calls_of(fx, name); k >= 0; k = fx->calls.next[k]) {
+    int skip, ac;
+    if (!fwd_call_names(nt, fx->call[k].id, name, &skip)) continue;
+    const int *av = nt_call_args(nt, fx->call[k].id, &ac);
+    if (ac > skip && nt_kind(nt, av[ac - 1]) == NK_ForwardingArgumentsNode) return 7;
+  }
+  return 1 | fwd_caller_channels(fx, name, 6, 0);
+}
+
 /* The keyword and block channels a call of a missing method may hand a
    method_missing: the call spells another name, so these are the ones any
    call of the program uses */
@@ -36318,7 +36332,7 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
     int sh = fwd_class_method_shape(fx, elab_header_class(fx->c, cls, NULL, NULL), 1, "initialize");
     /* a class with no initialize takes the channels the callers use: the construction counts what they hold, or a
        builtin's constructor takes it. The __fwd_N model binds it into slots it hands nowhere */
-    return sh == -1 ? 1 | fwd_caller_channels(fx, nt_str(nt, def, "name"), 6, 0) : sh;
+    return sh == -1 ? fwd_no_init_shape(fx, nt_str(nt, def, "name")) : sh;
   }
   if (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) {
     int named = elab_class_ref_at(fx->c, recv, NULL);
@@ -36327,7 +36341,7 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
        channels; left to the __fwd_N model, `Pair.new(...)` was refused */
     if (sh == -1 && fwd_record_class_named(nt, nt_str(nt, recv, "name"))) return 3;
     /* a class of the program's with no initialize, as for a bare `new(...)` above */
-    if (sh == -1 && named >= 0) return 1 | fwd_caller_channels(fx, nt_str(nt, def, "name"), 6, 0);
+    if (sh == -1 && named >= 0) return fwd_no_init_shape(fx, nt_str(nt, def, "name"));
     return sh;
   }
   return fwd_class_value_new_shape(fx);

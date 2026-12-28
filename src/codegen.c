@@ -23043,10 +23043,15 @@ static void emit_super_class_object_target(Compiler *c, int id, Scope *s, int mi
   emit_super_call_tail(c, id, s, mi, 1, b);
 }
 
+/* Does super node id stand in the default of a parameter of s? */
+static int super_in_default(Compiler *c, int id, const Scope *s) {
+  for (int i = 0; s->pdefault && i < s->nparams; i++)
+    if (s->pdefault[i] >= 0 && nt_subtree_contains(c->nt, s->pdefault[i], id)) return 1;
+  return 0;
+}
 static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
-  int defcls = c->scopes[mi].class_id;
-  int pf = defcls >= 0 && class_is_exc_reopen(c, defcls) ? scope_proc_form_of(c, mi) : -1;
-  if (pf >= 0) {
+  int defcls = c->scopes[mi].class_id, pf = scope_proc_form_of(c, mi);
+  if (pf >= 0 && defcls >= 0 && class_is_exc_reopen(c, defcls)) {
     Buf call = {0};
     buf_printf(&call, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[pf]), g_cg.self.self);
     emit_super_call_tail(c, id, s, pf, 1, &call);
@@ -23054,6 +23059,27 @@ static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Bu
     free(call.p);
     return;
   }
+  /* (the stand-in behind a mixin that runs late, `= super`, answers what the proc form does) */
+  int from = proc_form_source(c, (int)(s - c->scopes));
+  if (pf >= 0 && defcls >= 0 && (from >= 0 ? &c->scopes[from] : s)->super_behind && repr_self_boxed(c, pf)) {
+    Buf call = {0};
+    buf_printf(&call, "%s(", mc_method(c, &c->scopes[pf]));
+    emit_reopen_self_boxed(c, s, &call);
+    emit_super_call_tail(c, id, s, pf, 1, &call);
+    emit_reopen_pf_result(c, id, pf, call.p, b);
+    free(call.p);
+    return;
+  }
+  /* (a yielding method of Object's, or a top-level def, has no function but its proc form) */
+  if (pf >= 0 && super_in_default(c, id, s)) {   /* (a default is filled in at the call, which has no block of the method's) */
+    emit_super_unsupported(c, id, "a super in a parameter's default, into a yielding method of Object's", NULL, b);
+    return;
+  }
+  if (pf >= 0 && !cplan_super_dropped(c, id)) {
+    emit_super_unsupported(c, id, "a super whose value is read, or with a block of its own, into a yielding method of Object's", NULL, b);
+    return;
+  }
+  if (pf >= 0) mi = pf;
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
   /* A top-level def takes no self. */
   if (defcls < 0) {
@@ -26123,21 +26149,61 @@ static int emit_bt_loc_frame(Compiler *c, Buf *b) {
   return 0;
 }
 
-static void emit_regex_section(Compiler *c, Buf *b) {
-  for (int i = 0; i < g_re.count; i++) {
-    size_t slen = strlen(g_re.src[i]);
-    buf_printf(b, "static SP_UNUSED mrb_regexp_pattern *%s(void) { static mrb_regexp_pattern *p; return sp_re_lit_get(&p, \"",
-               g_re.name[i]);
-    emit_c_escaped_n(b, g_re.src[i], slen);
-    buf_printf(b, "\", %d, %d); }\n", (int)slen, g_re.flg[i]);
-  }
-  for (int i = 0; i < g_re.once_count; i++)
-    buf_printf(b, "static mrb_regexp_pattern *sp_re_once_%d = NULL;\n", g_re.once_nid[i]);
-  /* sp_tu_init wires the hooks below. When none apply (a trivial program uses
-     no symbols, regex, class machinery, or heap globals) neither the function
-     nor its main() call is emitted, so the symbol/regex runtime it would pin
-     stays unreferenced and links away. */
-  if (!g_cgp.re_init_needed) return;
+typedef struct {
+  int builtin_cmp_reopens;
+  int super_names_class;
+  int user_eql;
+  int masquerade;
+  int arysub;
+  int reopens_cv_builtin;
+  int own_cmethod_eqq;
+  int obj_to_a;
+  int obj_each_a;
+  int obj_each_gen;
+  int obj_yields_pair;
+  int obj_to_ary;
+  int public_to_ary;
+  int obj_missing_to_str;
+  int obj_dig;
+  int obj_deconstruct;
+  int time_eq;
+  int arr_inspect;
+  int str_inspect;
+  int hash_inspect;
+  int builtin_display;
+  int dsend_table;
+  int any_computed_ivar;
+} TuInitFlags;
+
+static TuInitFlags tu_init_flags_build(Compiler *c) {
+  TuInitFlags f;
+  f.builtin_cmp_reopens = builtin_cmp_reopens(c);
+  f.super_names_class   = prog_super_names_class(c);
+  f.user_eql            = program_has_user_eql(c);
+  f.masquerade          = program_has_masquerade(c);
+  f.arysub              = program_has_arysub(c);
+  f.reopens_cv_builtin  = g_cgp.needs_class_machinery && comp_reopens_cv_builtin(c);
+  f.own_cmethod_eqq     = program_has_own_cmethod_eqq(c);
+  f.obj_to_a            = obj_to_a_any(c, -1, -1);
+  f.obj_each_a          = obj_each_a_any(c);
+  f.obj_each_gen        = obj_each_gen_any(c);
+  f.obj_yields_pair     = obj_yields_pair_any(c);
+  f.obj_to_ary          = obj_to_ary_any(c);
+  f.public_to_ary       = public_to_ary_any(c);
+  f.obj_missing_to_str  = obj_missing_to_str(c, 0) >= 0;
+  f.obj_dig             = obj_dig_any(c);
+  f.obj_deconstruct     = obj_deconstruct_any(c);
+  f.time_eq             = program_time_eq(c) >= 0;
+  f.arr_inspect         = cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0;
+  f.str_inspect         = cplan_builtin_inspect_hook(c, CORE_STRING) >= 0;
+  f.hash_inspect        = cplan_builtin_inspect_hook(c, CORE_HASH) >= 0;
+  f.builtin_display     = builtin_display_any(c);
+  f.dsend_table         = dsend_table_used(c);
+  f.any_computed_ivar   = comp_any_computed_ivar_set(c);
+  return f;
+}
+
+static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
   /* Forward-declare the symbol interner and the Marshal object dispatchers so
      sp_tu_init can take their addresses before their definitions (emitted into
      the later `body` buffer). */
@@ -26154,13 +26220,15 @@ static void emit_regex_section(Compiler *c, Buf *b) {
       "static const char *sp_mar_cls_name(sp_RbVal v, int *mod, const char **shown);\n"
       "static int sp_mar_cls_of_name(const char *n, sp_RbVal *out, int *mod);\n");
   }
-  if (c->uses_exc_hooked) buf_puts(b, "SP_UNUSED static sp_bool sp_exc_hooked(sp_Exception *e);\n"
-                                     "SP_UNUSED static sp_bool sp_exc_hooked_val(sp_RbVal v);\n"
-                                     "SP_UNUSED static sp_bool sp_exc_hooked_val_for(sp_RbVal v, const char *m);\n"
-                                     "SP_UNUSED static sp_bool sp_exc_hooked_for(sp_Exception *e, const char *m);\n");
+  if (c->uses_exc_hooked)
+    buf_puts(b, "SP_UNUSED static sp_bool sp_exc_hooked(sp_Exception *e);\n"
+                "SP_UNUSED static sp_bool sp_exc_hooked_val(sp_RbVal v);\n"
+                "SP_UNUSED static sp_bool sp_exc_hooked_val_for(sp_RbVal v, const char *m);\n"
+                "SP_UNUSED static sp_bool sp_exc_hooked_for(sp_Exception *e, const char *m);\n");
   if (g_cgp.has_user_cmp)
     buf_puts(b, "static sp_int sp_obj_cmp_dispatch(sp_RbVal a, sp_RbVal b, sp_bool *comparable);\n");
-    if (builtin_cmp_reopens(c)) buf_puts(b, "static int sp_builtin_cmp_rt(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);\n");
+  if (f->builtin_cmp_reopens)
+    buf_puts(b, "static int sp_builtin_cmp_rt(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);\n");
   /* Comparable#== by the class's `<=>`, the body sp_cmp_eq_outer guards */
   if (g_cgp.has_user_cmp && prog_cmp_asks_eq(c))
     buf_puts(b, "static SP_UNUSED sp_bool sp_obj_cmp_eq_body(sp_RbVal a, sp_RbVal b) {\n"
@@ -26168,16 +26236,16 @@ static void emit_regex_section(Compiler *c, Buf *b) {
                 "}\n");
   if (c->gen_comparable)
     buf_puts(b, "static sp_bool sp_obj_comparable_dispatch(int cls_id);\n");
-  if (prog_super_names_class(c))
+  if (f->super_names_class)
     buf_puts(b, "static const char *sp_super_nomethod_text(sp_RbVal recv, sp_RbVal name);\n");
   if (g_cgp.has_user_binop)
     buf_puts(b, "static sp_RbVal sp_user_binop_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
-  if (program_has_user_eql(c))
+  if (f->user_eql)
     buf_puts(b, "static sp_RbVal sp_user_eql_dispatch(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);\n");
   /* (the dispatch tables' arms read a singleton subclass's instance as its
      class through the class table, emitted later in a program without the
      class machinery: emit_cls_visible_fn) */
-  if (program_has_masquerade(c))
+  if (f->masquerade)
     buf_puts(b, "static int sp_cls_visible(int k);\n");
   if (g_cgp.has_user_aset)
     buf_puts(b, "static void sp_user_aset_dispatch(sp_RbVal a, sp_RbVal k, sp_RbVal v, sp_bool *handled);\n");
@@ -26197,57 +26265,42 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_obj_size_dispatch(sp_RbVal v, sp_bool *ok);\n");
   if (g_cgp.has_user_init_copy)
     buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig, int clone);\n");
-  if (program_has_arysub(c))
+  if (f->arysub)
     buf_puts(b, "static sp_RbVal sp_arysub_dup_dispatch(sp_RbVal v, int keep_frozen, sp_bool *handled);\n");
   if (g_cgp.needs_class_machinery)
     buf_puts(b, "static int sp_poly_is_a(sp_RbVal obj, sp_Class klass);\n");
-  if (g_cgp.needs_class_machinery && comp_reopens_cv_builtin(c))
+  if (f->reopens_cv_builtin)
     buf_puts(b, "static int sp_cls_reopen(int bid);\n");
-  if (program_has_own_cmethod_eqq(c))
+  if (f->own_cmethod_eqq)
     buf_puts(b, "static int sp_cmeth_eqq_dispatch(sp_RbVal e, sp_Class cl, sp_RbVal *out);\n");
   buf_puts(b, "static inline void *sp_poly_unbox_cls(sp_RbVal v, int cls, const char *want);\n");
   buf_puts(b, "SP_UNUSED static inline void *sp_poly_unbox_exc_cls(sp_RbVal v, int cls, const char *want);\n");
-  if (program_has_arysub(c)) {
+  if (f->arysub) {
     buf_puts(b, "static int sp_bsub_cls_of(sp_RbVal v);\n");
     buf_puts(b, "static void *sp_bsub_unbox(sp_RbVal v, int cls, const char *want);\n");
   }
-  if (g_cgp.gen_obj_hash)
-    buf_puts(b, "static sp_RbVal sp_obj_to_hash(sp_RbVal v);\n");
-  if (g_cgp.gen_obj_to_json)
-    buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v, void *w);\nextern const char *sp_json_user_answer(sp_RbVal);\n");
-  if (g_cgp.gen_obj_to_h)
-    buf_puts(b, "static sp_RbVal sp_obj_to_h(sp_RbVal v);\n");
-  if (g_cgp.gen_obj_struct_values)
-    buf_puts(b, "static sp_RbVal sp_obj_struct_values(sp_RbVal v);\n");
-  if (obj_to_a_any(c, -1, -1))
-    buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v);\n");
-  if (obj_each_a_any(c))
-    buf_puts(b, "static sp_RbVal sp_obj_each_a(sp_RbVal v);\n");
-  if (obj_each_gen_any(c))
-    buf_puts(b, "static sp_RbVal sp_obj_each_gen(sp_RbVal v);\n");
-  if (obj_yields_pair_any(c))
-    buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v);\n");
-  if (obj_to_ary_any(c))
-    buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
-  if (public_to_ary_any(c))
-    buf_puts(b, "static int sp_obj_has_to_ary(sp_RbVal v);\n");
-  if (obj_missing_to_str(c, 0) >= 0)
-    buf_puts(b, "static sp_RbVal sp_obj_missing_to_str(sp_RbVal v);\n");
-  if (obj_dig_any(c))
-    buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found);\n");
-  if (obj_deconstruct_any(c)) {
+  if (g_cgp.gen_obj_hash)       buf_puts(b, "static sp_RbVal sp_obj_to_hash(sp_RbVal v);\n");
+  if (g_cgp.gen_obj_to_json)    buf_puts(b, "static const char *sp_obj_to_json(sp_RbVal v, void *w);\nextern const char *sp_json_user_answer(sp_RbVal);\n");
+  if (g_cgp.gen_obj_to_h)       buf_puts(b, "static sp_RbVal sp_obj_to_h(sp_RbVal v);\n");
+  if (g_cgp.gen_obj_struct_values) buf_puts(b, "static sp_RbVal sp_obj_struct_values(sp_RbVal v);\n");
+  if (f->obj_to_a)              buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v);\n");
+  if (f->obj_each_a)            buf_puts(b, "static sp_RbVal sp_obj_each_a(sp_RbVal v);\n");
+  if (f->obj_each_gen)          buf_puts(b, "static sp_RbVal sp_obj_each_gen(sp_RbVal v);\n");
+  if (f->obj_yields_pair)       buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v);\n");
+  if (f->obj_to_ary)            buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
+  if (f->public_to_ary)         buf_puts(b, "static int sp_obj_has_to_ary(sp_RbVal v);\n");
+  if (f->obj_missing_to_str)    buf_puts(b, "static sp_RbVal sp_obj_missing_to_str(sp_RbVal v);\n");
+  if (f->obj_dig)               buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found);\n");
+  if (f->obj_deconstruct) {
     buf_puts(b, "static sp_RbVal sp_obj_deconstruct(sp_RbVal v);\n");
     buf_puts(b, "static int sp_obj_is_data(int cls_id);\n");
   }
-  if (g_cgp.gen_obj_with)
-    buf_puts(b, "static sp_RbVal sp_obj_with(sp_RbVal v, sp_RbVal ov);\n");
+  if (g_cgp.gen_obj_with)       buf_puts(b, "static sp_RbVal sp_obj_with(sp_RbVal v, sp_RbVal ov);\n");
   if (g_cgp.gen_obj_hashkey)
     buf_puts(b, "static sp_int sp_gen_obj_hash(int cls_id, void *p);\n"
                 "static sp_bool sp_gen_obj_eql(int cls_id, void *a, void *b_);\n");
-  if (g_cgp.gen_obj_valeq)
-    buf_puts(b, "static sp_bool sp_obj_eq_dispatch(sp_RbVal a, sp_RbVal b);\n");
-  if (program_time_eq(c) >= 0)
-    buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b);\n");
+  if (g_cgp.gen_obj_valeq)      buf_puts(b, "static sp_bool sp_obj_eq_dispatch(sp_RbVal a, sp_RbVal b);\n");
+  if (f->time_eq)               buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b);\n");
   /* the class a Struct's or Data's hash is salted with, from the object's
      runtime class id: the class Ruby sees, so a synthesized singleton
      subclass hashes as its parent (singleton_visible_ci). The typed inline
@@ -26266,24 +26319,18 @@ static void emit_regex_section(Compiler *c, Buf *b) {
      runtime's ==, eql? and hash of two program objects read when one has a
      singleton class; the class machinery emits it when it is emitted */
   if (!g_cgp.needs_class_machinery) emit_cls_visible_fn(c, b);
-  /* sp_tu_init (once sp_re_init, from the days it only compiled the regex
-     literals): the generated TU's startup, installing into the runtime the
-     hooks this program needs and compiling its regex literals. Emitted, and
-     called from main, only when at least one hook applies. */
   /* (the hook sp_tu_init installs is emitted with main, below) */
-  if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0) buf_puts(b, "static const char *sp_array_user_inspect(sp_RbVal v);\n");
-  if (cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) buf_puts(b, "static const char *sp_str_user_inspect(sp_RbVal v);\n");
-  if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) buf_puts(b, "static const char *sp_hash_user_inspect(sp_RbVal v);\n");
-  if (builtin_display_any(c)) buf_puts(b, "static sp_RbVal sp_builtin_display(sp_RbVal v, int inspect, int *found);\n");
-  if (struct_hash_used(c)) buf_puts(b, "static SP_UNUSED sp_int sp_gen_struct_hash(int cls_id, void *p);\n");
+  if (f->arr_inspect)           buf_puts(b, "static const char *sp_array_user_inspect(sp_RbVal v);\n");
+  if (f->str_inspect)           buf_puts(b, "static const char *sp_str_user_inspect(sp_RbVal v);\n");
+  if (f->hash_inspect)          buf_puts(b, "static const char *sp_hash_user_inspect(sp_RbVal v);\n");
+  if (f->builtin_display)       buf_puts(b, "static sp_RbVal sp_builtin_display(sp_RbVal v, int inspect, int *found);\n");
+  if (struct_hash_used(c))      buf_puts(b, "static SP_UNUSED sp_int sp_gen_struct_hash(int cls_id, void *p);\n");
   /* (the run-time method table's installer, emit_dsend_table) */
-  if (dsend_table_used(c)) buf_puts(b, "static void sp_dtab_install(void);\n");
-  if (comp_any_computed_ivar_set(c)) buf_puts(b, "static int64_t sp_bivar_nstatic(const void *p, int cls_id);\n");
-  int loc = emit_bt_loc_frame(c, b);
-  buf_puts(b, "static void sp_tu_init(void) {\n");
-  if (loc) buf_puts(b, "  sp_exc_loc_frame_fn = sp_bt_loc_frame;\n");
-  if (comp_any_computed_ivar_set(c)) buf_puts(b, "  sp_bivar_nstatic_fn = sp_bivar_nstatic;\n");
-  if (dsend_table_used(c)) buf_puts(b, "  sp_dtab_install();\n");
+  if (f->dsend_table)           buf_puts(b, "static void sp_dtab_install(void);\n");
+  if (f->any_computed_ivar)     buf_puts(b, "static int64_t sp_bivar_nstatic(const void *p, int cls_id);\n");
+}
+
+static void emit_tu_init_alloc_tags(Compiler *c, Buf *b) {
   /* SPINEL_ALLOC_REPORT type names: attach human names to the scan-fn keys
      the allocation counters use. Runtime-gated on the same flag, so a normal
      run does no work here (#1336). */
@@ -26321,18 +26368,20 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_printf(b, "    sp_alloc_report_tag((void *)sp_%s__gc_scan, \"%s\");\n", ci->c_name, rn);
   }
   buf_puts(b, "  }\n");
+}
+
+static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f, Buf *b) {
   /* The runtime archive names a Symbol through this hook (a Hash's `k: v`
      keys in inspect, a boxed Symbol's to_s and length, among others), so it
      goes in wherever the symbol runtime is emitted, as sp_json_sym_intern_fn
      does below, not only where the compiler interned a Symbol name of its own:
      `o["a"] = 1` on an OpenStruct interns :a at run time, and without the
-     hook `o.to_h` printed {"": 1}. */
-  if (g_cgp.emit_sym_rt)
-    buf_puts(b, "  sp_sym_name_fn = sp_sym_to_s;\n  sp_missing_name_fn = sp_sym_missing_name;\n");
-  /* ... and the class-name table through sp_class_name_fn: lib/sp_poly_cold.c
+     hook `o.to_h` printed {"": 1}.
+     And the class-name table through sp_class_name_fn: lib/sp_poly_cold.c
      renders boxed classes, and a program with no poly rendering has no
      sp_class_to_s to hand over (SP_TU_NO_POLY_RENDER). */
   if (g_cgp.emit_sym_rt) {
+    buf_puts(b, "  sp_sym_name_fn = sp_sym_to_s;\n  sp_missing_name_fn = sp_sym_missing_name;\n");
     buf_puts(b, "  sp_class_name_fn = sp_class_to_s;\n");
     /* ... and, where a Class.new class exists, the table that prints it */
     if (c->has_anonymous_classes)
@@ -26345,15 +26394,15 @@ static void emit_regex_section(Compiler *c, Buf *b) {
         break;
       }
   }
-  if (prog_has_cls_user_display(c, "to_s")) buf_puts(b, "  sp_class_user_to_s_fn = sp_class_user_to_s;\n");
+  if (prog_has_cls_user_display(c, "to_s"))    buf_puts(b, "  sp_class_user_to_s_fn = sp_class_user_to_s;\n");
   if (prog_has_cls_user_display(c, "inspect")) buf_puts(b, "  sp_class_user_inspect_fn = sp_class_user_inspect;\n");
-  if (prog_has_cls_user_display(c, "to_str")) buf_puts(b, "  sp_class_user_to_str_fn = sp_class_user_to_str;\n");
+  if (prog_has_cls_user_display(c, "to_str"))  buf_puts(b, "  sp_class_user_to_str_fn = sp_class_user_to_str;\n");
   if (prog_has_cls_user_display(c, "to_hash")) buf_puts(b, "  sp_class_user_to_hash_fn = sp_class_user_to_hash;\n");
-  if (cls_user_name_hook(c)) buf_puts(b, "  sp_class_user_name_fn = sp_class_user_name;\n");
-  if (cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0) buf_puts(b, "  sp_array_user_inspect_fn = sp_array_user_inspect;\n");
-  if (cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) buf_puts(b, "  sp_str_user_inspect_fn = sp_str_user_inspect;\n");
-  if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) buf_puts(b, "  sp_hash_user_inspect_fn = sp_hash_user_inspect;\n");
-  if (builtin_display_any(c)) buf_puts(b, "  sp_builtin_display_fn = sp_builtin_display;\n");
+  if (cls_user_name_hook(c))    buf_puts(b, "  sp_class_user_name_fn = sp_class_user_name;\n");
+  if (f->arr_inspect)           buf_puts(b, "  sp_array_user_inspect_fn = sp_array_user_inspect;\n");
+  if (f->str_inspect)           buf_puts(b, "  sp_str_user_inspect_fn = sp_str_user_inspect;\n");
+  if (f->hash_inspect)          buf_puts(b, "  sp_hash_user_inspect_fn = sp_hash_user_inspect;\n");
+  if (f->builtin_display)       buf_puts(b, "  sp_builtin_display_fn = sp_builtin_display;\n");
   /* A C stack that ran out becomes a catchable SystemStackError: the fault
      handler in the runtime archive cannot reach this TU's exception stack,
      so hand it the raise (see sp_raise_stack_overflow). */
@@ -26372,7 +26421,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   buf_puts(b, "  sp_stack_guard_init();\n");
   if (g_cgp.has_user_cmp)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_cmp_hook, sp_obj_cmp_dispatch);\n");
-  if (g_cgp.has_user_cmp && builtin_cmp_reopens(c)) buf_puts(b, "  sp_builtin_cmp_fn = sp_builtin_cmp_rt;\n");
+  if (g_cgp.has_user_cmp && f->builtin_cmp_reopens)
+    buf_puts(b, "  sp_builtin_cmp_fn = sp_builtin_cmp_rt;\n");
   if (g_cgp.has_user_cmp || g_cgp.has_user_succ)   /* (and the Range walk, which the cold half reaches through the unit's copy: SP_ORANGE_WALK) */
     buf_puts(b, "  sp_orange_walk_lib = sp_orange_to_a;\n");
   if (c->gen_comparable)
@@ -26386,7 +26436,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_binop_hook, sp_user_binop_dispatch);\n");
   if (g_cgp.prim_eq_open)
     buf_printf(b, "  sp_prim_eq_fn = sp_open_rb_equal;\n  sp_prim_eq_open = %d;\n", g_cgp.prim_eq_open);
-  if (program_has_user_eql(c))
+  if (f->user_eql)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_eql_hook, sp_user_eql_dispatch);\n");
   if (g_cgp.has_user_aset)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_aset_hook, sp_user_aset_dispatch);\n");
@@ -26406,14 +26456,14 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_size_hook, sp_obj_size_dispatch);\n");
   if (g_cgp.has_user_init_copy)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_init_copy_hook, sp_user_init_copy_dispatch);\n");
-  if (program_has_arysub(c)) buf_puts(b, "  SP_INSTALL_HOOK(sp_bsub_dup_hook, sp_arysub_dup_dispatch);\n");   /* #7449 */
+  if (f->arysub) buf_puts(b, "  SP_INSTALL_HOOK(sp_bsub_dup_hook, sp_arysub_dup_dispatch);\n");   /* #7449 */
   if (g_cgp.gen_obj_hashkey)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_hash_hook, sp_gen_obj_hash);\n  SP_INSTALL_HOOK(sp_obj_eql_hook, sp_gen_obj_eql);\n");
   if (g_cgp.gen_obj_valeq)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_eq_hook, sp_obj_eq_dispatch);\n");
-  if (program_time_eq(c) >= 0)
+  if (f->time_eq)
     buf_puts(b, "  sp_time_user_eq_fn = sp_time_user_eq;\n");
-  if (program_has_own_cmethod_eqq(c))
+  if (f->own_cmethod_eqq)
     buf_puts(b, "  sp_cmeth_eqq_hook = sp_cmeth_eqq_dispatch;\n");
   if (exc_has_user_msg_override(c))
     buf_puts(b, "  sp_user_exc_to_s_fn = sp_user_exc_to_s;\n  sp_user_exc_message_fn = sp_user_exc_message;\n");
@@ -26421,7 +26471,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_user_exc_inspect_fn = sp_user_exc_inspect;\n");
   if (exc_has_reopen_initialize(c))
     buf_puts(b, "  sp_user_exc_reinit_fn = sp_user_exc_reinit;\n  sp_user_exc_new_fn = sp_user_exc_new;\n");
-  if (prog_super_names_class(c)) buf_puts(b, "  sp_exc_super_text_fn = sp_super_nomethod_text;\n");
+  if (f->super_names_class) buf_puts(b, "  sp_exc_super_text_fn = sp_super_nomethod_text;\n");
   if (c->bivar_table)
     buf_puts(b, "  sp_exc_bivar_copy_fn = sp_exc_bivar_copy;\n");
   if (exc_ivar_get_hook(c))
@@ -26449,6 +26499,17 @@ static void emit_regex_section(Compiler *c, Buf *b) {
      --gc=none (no collection marks them, #10699). */
   if (g_cgp.has_user_global_marks && !g_gc_none)
     buf_puts(b, "  sp_gc_mark_globals_hook = sp_mark_user_globals;\n");
+}
+
+static void emit_tu_init_lacks_list(Buf *b, const char *var, const char *hook,
+                                    const char *const *hits, int nhits) {
+  if (!nhits) return;
+  buf_printf(b, "  { static const char *const %s[] = { ", var);
+  for (int i = 0; i < nhits; i++) buf_printf(b, "%s\"%s\"", i ? ", " : "", hits[i]);
+  buf_printf(b, ", NULL }; %s = %s; }\n", hook, var);
+}
+
+static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f, Buf *b) {
   mtab_enter(c);   /* (a survey of the program's classes, no call's own read) */
   for (int k = 0, def = -1; k < c->nclasses; k++)
     if (sp_streq(c->classes[k].name, "Array") && comp_method_in_chain(c, k, "to_int", &def) >= 0 &&
@@ -26478,15 +26539,16 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_to_str_fn = sp_obj_to_str_sw;\n");
     buf_puts(b, "  sp_obj_to_path_fn = sp_obj_to_path_sw;\n");
     if (program_has_root_conv(c)) buf_puts(b, "  sp_root_conv_fn = sp_root_conv_rt;\n");
-    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv || c->uses_rat_conv || c->uses_c_conv || c->uses_sym_conv) buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
+    if (c->uses_kconv || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
+        c->uses_rat_conv || c->uses_c_conv || c->uses_sym_conv)
+      buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
   }
-  if (c->nclasses > 0) buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
+  if (c->nclasses > 0)            buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
   if (program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
-  if (program_has_arysub(c)) buf_puts(b, "  sp_bsub_cls_fn = sp_bsub_cls_of;\n");   /* #7449 */
-  if (g_cgp.needs_class_machinery && comp_reopens_cv_builtin(c)) buf_puts(b, "  sp_cls_reopen_fn = sp_cls_reopen;\n");
-  if (program_has_masquerade(c))
-    buf_puts(b, "  sp_cls_visible_fn = sp_cls_visible;\n");
-  if (cplan_rt_site(c, -1)) buf_puts(b, "  sp_obj_rtclass_fn = sp_obj_rtclass;\n");
+  if (f->arysub)                  buf_puts(b, "  sp_bsub_cls_fn = sp_bsub_cls_of;\n");         /* #7449 */
+  if (f->reopens_cv_builtin)      buf_puts(b, "  sp_cls_reopen_fn = sp_cls_reopen;\n");
+  if (f->masquerade)              buf_puts(b, "  sp_cls_visible_fn = sp_cls_visible;\n");
+  if (cplan_rt_site(c, -1))       buf_puts(b, "  sp_obj_rtclass_fn = sp_obj_rtclass;\n");
   if (g_cgp.uses_marshal) {
     buf_puts(b,
       "  sp_marshal_v.sym_intern = sp_sym_intern;\n"
@@ -26509,88 +26571,99 @@ static void emit_regex_section(Compiler *c, Buf *b) {
       "  sp_marshal_v.plain_new = sp_marv_plain_new;\n"
       "  sp_marshal_v.plain_set = sp_marv_plain_set;\n"
       "  sp_marshal_v.records = 1;\n"
-      "  sp_marshal_v.raise = sp_marv_raise;\n");
-    buf_puts(b, "  sp_marshal_v.cls_name = sp_mar_cls_name;\n  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");
+      "  sp_marshal_v.raise = sp_marv_raise;\n"
+      "  sp_marshal_v.cls_name = sp_mar_cls_name;\n"
+      "  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");
   }
-  if (g_cgp.gen_obj_hash)
-    buf_puts(b, "  sp_obj_to_hash_fn = sp_obj_to_hash;\n");
-  if (g_cgp.gen_obj_to_json)
-    buf_puts(b, "  sp_obj_to_json_fn = sp_obj_to_json;\n");
-  if (g_cgp.gen_obj_to_h)
-    buf_puts(b, "  sp_obj_to_h_fn = sp_obj_to_h;\n");
-  if (g_cgp.gen_obj_struct_values)
-    buf_puts(b, "  sp_obj_struct_values_fn = sp_obj_struct_values;\n");
+  if (g_cgp.gen_obj_hash)          buf_puts(b, "  sp_obj_to_hash_fn = sp_obj_to_hash;\n");
+  if (g_cgp.gen_obj_to_json)       buf_puts(b, "  sp_obj_to_json_fn = sp_obj_to_json;\n");
+  if (g_cgp.gen_obj_to_h)          buf_puts(b, "  sp_obj_to_h_fn = sp_obj_to_h;\n");
+  if (g_cgp.gen_obj_struct_values) buf_puts(b, "  sp_obj_struct_values_fn = sp_obj_struct_values;\n");
   {
-    static const char *const lacks[] = { "last", "join", "sample", "shuffle", "shuffle!", "flatten", "at", "pack",
-                                         "rotate", "values_at", "length", "empty?", "include?", "member?",
-                                         "count", "first", "[]", NULL };
-    /* one entry per name: an Object#last leaves IO#length raising */
-    int any = 0;
-    for (int i = 0; lacks[i]; i++)
-      if (root_reopen_defines(c, -1, lacks[i])) {
-        buf_printf(b, "%s\"%s\"", any ? ", " : "  { static const char *const rl[] = { ", lacks[i]);
-        any = 1;
-      }
-    if (any) buf_puts(b, ", NULL }; sp_poly_root_lacks_names = rl; }\n");
+    /* one entry per name: an Object#last leaves IO#length raising; the first 10
+       are the Array names a boxed Enumerator lacks (sp_poly_ary_chk) */
+    static const char *const lacks[] = {
+      "last", "join", "sample", "shuffle", "shuffle!", "flatten", "at", "pack",
+      "rotate", "values_at", "length", "empty?", "include?", "member?",
+      "count", "first", "[]", NULL
+    };
+    const char *rl[18], *el[11];
+    int nrl = 0, nel = 0;
+    int enum_mm = reopened_owns(c, -1, "Enumerator", "method_missing") ||
+                  reopened_owns(c, -1, "Enumerable", "method_missing");
+    for (int i = 0; lacks[i]; i++) {
+      if (root_reopen_defines(c, -1, lacks[i])) rl[nrl++] = lacks[i];
+      if (i < 10 && (enum_mm || reopened_owns(c, -1, "Enumerator", lacks[i]) ||
+                     reopened_owns(c, -1, "Enumerable", lacks[i])))
+        el[nel++] = lacks[i];
+    }
+    emit_tu_init_lacks_list(b, "rl", "sp_poly_root_lacks_names", rl, nrl);
+    emit_tu_init_lacks_list(b, "el", "sp_poly_enum_lacks_names", el, nel);
   }
-  {
-    /* the Array names a boxed Enumerator lacks (sp_poly_ary_chk, the names
-       up to "values_at" above) that a reopened Enumerator or Enumerable
-       defines, or all of them when one defines method_missing */
-    static const char *const lacks[] = { "last", "join", "sample", "shuffle", "shuffle!", "flatten", "at", "pack",
-                                         "rotate", "values_at", NULL };
-    int mm = reopened_owns(c, -1, "Enumerator", "method_missing") || reopened_owns(c, -1, "Enumerable", "method_missing");
-    int any = 0;
-    for (int i = 0; lacks[i]; i++)
-      if (mm || reopened_owns(c, -1, "Enumerator", lacks[i]) || reopened_owns(c, -1, "Enumerable", lacks[i])) {
-        buf_printf(b, "%s\"%s\"", any ? ", " : "  { static const char *const el[] = { ", lacks[i]);
-        any = 1;
-      }
-    if (any) buf_puts(b, ", NULL }; sp_poly_enum_lacks_names = el; }\n");
-  }
-  if (c->chain_own_size)
-    buf_puts(b, "  sp_chain_own_size = 1;\n");
-  if (c->md_array_own)
-    buf_printf(b, "  sp_md_array_own = %d;\n", c->md_array_own);
-  if (c->io_array_own)
-    buf_printf(b, "  sp_io_array_own = %d;\n", c->io_array_own);
-  if (obj_to_a_any(c, -1, -1))
-    buf_puts(b, "  sp_obj_to_a_fn = sp_obj_to_a;\n");
-  if (obj_each_a_any(c))
-    buf_puts(b, "  sp_obj_each_a_fn = sp_obj_each_a;\n");
-  if (obj_each_gen_any(c))
-    buf_puts(b, "  sp_obj_each_gen_fn = sp_obj_each_gen;\n");
-  if (obj_yields_pair_any(c))
-    buf_puts(b, "  sp_obj_yields_pair_fn = sp_obj_yields_pair;\n");
-  if (obj_to_ary_any(c))
-    buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
-  if (public_to_ary_any(c))
-    buf_puts(b, "  sp_obj_has_to_ary_fn = sp_obj_has_to_ary;\n");
-  if (obj_missing_to_str(c, 0) >= 0)
-    buf_puts(b, "  sp_obj_missing_to_str_fn = sp_obj_missing_to_str;\n");
-  if (obj_dig_any(c))
-    buf_puts(b, "  sp_obj_dig_fn = sp_obj_dig;\n");
+  if (c->chain_own_size)  buf_puts(b, "  sp_chain_own_size = 1;\n");
+  if (c->md_array_own)    buf_printf(b, "  sp_md_array_own = %d;\n", c->md_array_own);
+  if (c->io_array_own)    buf_printf(b, "  sp_io_array_own = %d;\n", c->io_array_own);
+  if (f->obj_to_a)        buf_puts(b, "  sp_obj_to_a_fn = sp_obj_to_a;\n");
+  if (f->obj_each_a)      buf_puts(b, "  sp_obj_each_a_fn = sp_obj_each_a;\n");
+  if (f->obj_each_gen)    buf_puts(b, "  sp_obj_each_gen_fn = sp_obj_each_gen;\n");
+  if (f->obj_yields_pair) buf_puts(b, "  sp_obj_yields_pair_fn = sp_obj_yields_pair;\n");
+  if (f->obj_to_ary)      buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
+  if (f->public_to_ary)   buf_puts(b, "  sp_obj_has_to_ary_fn = sp_obj_has_to_ary;\n");
+  if (f->obj_missing_to_str) buf_puts(b, "  sp_obj_missing_to_str_fn = sp_obj_missing_to_str;\n");
+  if (f->obj_dig)         buf_puts(b, "  sp_obj_dig_fn = sp_obj_dig;\n");
   /* the global of a $stdout or $stderr the program assigns, which a spawn
      flushes (sp_flush_std_streams) */
   for (int k = 0; k < 2; k++) {
     const char *rn = comp_resolve_gvar(c, k ? "stderr" : "stdout");
     HolderRef sh;
-    if (!holder_gvar(c, rn, &sh) || (sh.r.as_ty != TY_IO && sh.r.as_ty != TY_POLY)) continue;
-    buf_printf(b, "  sp_std_%s_slot = (void *)&gv_%s; sp_std_%s_boxed = %d;\n", k ? "err" : "out", rn, k ? "err" : "out",
-               sh.r.as_ty == TY_POLY);
+    if (!holder_gvar(c, rn, &sh)) continue;
+    int boxed = sh.r.kind == RK_BOXED;
+    if (!boxed && sh.r.as_ty != TY_IO) continue;
+    buf_printf(b, "  sp_std_%s_slot = (void *)&gv_%s; sp_std_%s_boxed = %d;\n",
+               k ? "err" : "out", rn, k ? "err" : "out", boxed);
   }
-  if (obj_deconstruct_any(c)) {
+  if (f->obj_deconstruct) {
     buf_puts(b, "  sp_obj_deconstruct_fn = sp_obj_deconstruct;\n");
     buf_puts(b, "  sp_obj_is_data_fn = sp_obj_is_data;\n");
   }
-  if (g_cgp.gen_obj_with)
-    buf_puts(b, "  sp_obj_with_fn = sp_obj_with;\n");
+  if (g_cgp.gen_obj_with) buf_puts(b, "  sp_obj_with_fn = sp_obj_with;\n");
   /* Runtime regex compiles (Regexp.new, dynamic patterns, and lazy literal
      compilation) raise a catchable RegexpError via sp_raise_cls instead of
      aborting. Only needed when the program actually uses a regex, or can
      load one. */
   if (g_cgp.uses_regex || g_cgp.uses_marshal)
     buf_puts(b, "  sp_re_set_error_handler(sp_re_default_error_handler);\n");
+}
+
+static void emit_regex_section(Compiler *c, Buf *b) {
+  for (int i = 0; i < g_re.count; i++) {
+    size_t slen = strlen(g_re.src[i]);
+    buf_printf(b, "static SP_UNUSED mrb_regexp_pattern *%s(void) { static mrb_regexp_pattern *p; return sp_re_lit_get(&p, \"",
+               g_re.name[i]);
+    emit_c_escaped_n(b, g_re.src[i], slen);
+    buf_printf(b, "\", %d, %d); }\n", (int)slen, g_re.flg[i]);
+  }
+  for (int i = 0; i < g_re.once_count; i++)
+    buf_printf(b, "static mrb_regexp_pattern *sp_re_once_%d = NULL;\n", g_re.once_nid[i]);
+  /* sp_tu_init wires the hooks below. When none apply (a trivial program uses
+     no symbols, regex, class machinery, or heap globals) neither the function
+     nor its main() call is emitted, so the symbol/regex runtime it would pin
+     stays unreferenced and links away. */
+  if (!g_cgp.re_init_needed) return;
+  TuInitFlags f = tu_init_flags_build(c);
+  emit_tu_init_fwd_decls(c, &f, b);
+  /* sp_tu_init (once sp_re_init, from the days it only compiled the regex
+     literals): the generated TU's startup, installing into the runtime the
+     hooks this program needs and compiling its regex literals. Emitted, and
+     called from main, only when at least one hook applies. */
+  int loc = emit_bt_loc_frame(c, b);
+  buf_puts(b, "static void sp_tu_init(void) {\n");
+  if (loc) buf_puts(b, "  sp_exc_loc_frame_fn = sp_bt_loc_frame;\n");
+  if (f.any_computed_ivar) buf_puts(b, "  sp_bivar_nstatic_fn = sp_bivar_nstatic;\n");
+  if (f.dsend_table) buf_puts(b, "  sp_dtab_install();\n");
+  emit_tu_init_alloc_tags(c, b);
+  emit_tu_init_display_and_cmp_hooks(c, &f, b);
+  emit_tu_init_obj_and_marshal_hooks(c, &f, b);
   buf_puts(b, "}\n\n");
 }
 
@@ -30745,12 +30818,13 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
   /* self: a singleton method's is the class value, which only a method
      dispatched on the subclass reads; an instance's box is checked against
      the class, and a method an ancestor defines takes the ancestor's
-     pointer */
+     pointer, or the box itself (Numeric's, repr_self_boxed) */
+  int boxed = repr_self_boxed(c, s);
   if (sc->is_cmethod) buf_puts(b, "  (void)self;\n");
   else {
     buf_printf(b, "  %s %s_self = ", class_ctype(c, ci), vt ? "" : "*");
     emit_unbox_text(c, st, "self", b);
-    buf_puts(b, ";\n");
+    buf_puts(b, boxed ? ";\n  (void)_self;\n" : ";\n");
   }
   /* a forwarder of a rest parameter (desugar_ext_forwarders): its last
      parameter is the Array of the arguments after the fixed ones */
@@ -30791,8 +30865,8 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
     if (cmethod_takes_self_cls(c, sc)) { buf_puts(&call, "(sp_Class){ self.cls_id, 0 }"); sep = ", "; }
   }
   else {
-    if (def != ci && !vt) buf_printf(&call, "(%s *)", class_ctype(c, def));
-    buf_puts(&call, "_self");
+    if (def != ci && !vt && !boxed) buf_printf(&call, "(%s *)", class_ctype(c, def));
+    buf_puts(&call, boxed ? "self" : "_self");
     sep = ", ";
   }
   for (int p = 0; p < sc->nparams; p++) { buf_printf(&call, "%s_a%d", sep, p); sep = ", "; }

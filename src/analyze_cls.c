@@ -1550,7 +1550,7 @@ static inline int cf_v_pinned(const Compiler *c, int v) {
 static inline int cf_fast_nonver(CF *f, int v, int versioned, int has_tl, int v_pinned) {
   return !versioned && !v_pinned &&
          !nt_send_marks(f->nt, v, NT_CF_SEND_BLIND | NT_CF_VIS_ENFORCE) &&
-         !(nt_any_builtin_call(f->nt) && v >= 0 && cplan_builtin_call(f->c, v)) &&
+         !(nt_any_builtin_call(f->nt) && v >= 0 && cplan_marked_builtin(f->c, v)) &&
          !(has_tl && v >= 0 && nt_int(f->nt, v, "main_split", 0) == MSPLIT_MAIN);
 }
 static void cf_open_build(CF *f, CFByName *e) {
@@ -3525,6 +3525,17 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
   /* Exception#cause is the exception being handled when this one was
      raised: one of any class, not its receiver's */
   if (nm && sp_streq(nm, "cause") && argc == 0) cf_add_set(f, v, f->exc_set);
+  /* sock.recvmsg's answer holds the Socket::AncillaryData the runtime made of
+     each control message (LR_RECVMSG) */
+  if (v >= 0 && nm && (sp_streq(nm, "recvmsg") || sp_streq(nm, "recvmsg_nonblock"))) {
+    int ak = comp_class_at_ruby_path(f->c, "Socket::AncillaryData");
+    if (ak >= 0 && ak < f->c->nclasses) {
+      int el = cf_entry(f, -(v + 2), "#cm");
+      cf_add_set(f, v, cf_bv_nil_set(f, CORE_ARRAY));
+      cf_add_set(f, el, f->own[ak]);
+      cf_store(f, v, el);
+    }
+  }
   /* enum.to_set is Set.new(enum.to_a) once the program has the set package's
      Set (analyze.c, LR_TO_SET, which runs after these facts): its answer is
      one of Set's instances, so a poly call on it keeps Set's arms. Read as
@@ -6408,7 +6419,7 @@ static int cf_call(CF *f, int v) {
   if (f->round == 0 && f->directed && f->dynarg >= 0) cf_call_dynarg_flow(f, nt, nm, r, argv, argc);
   if (f->round == 0 && (is_reduce_alias(nm) || sp_streq(nm, "each_with_object"))) cf_symbol_fills(f, v, r, is_reduce_alias(nm), argv, argc, blk);
   if (nf & CF_NF_OPAQUE) return cf_call_opaque(f, nt, v, r, nm, argv, argc, blk, args_dyn);
-  if (cplan_builtin_call(c, v)) return cf_call_builtin(f, nt, v, r, nm, argv, argc, blk, args_dyn);
+  if (cplan_marked_builtin(c, v)) return cf_call_builtin(f, nt, v, r, nm, argv, argc, blk, args_dyn);
   if (r < 0) return cf_call_bare(f, nt, v, nm, argv, argc, blk, bn_slot, nf, args_dyn);
 
   int x = cf_is_class_const(f, r);

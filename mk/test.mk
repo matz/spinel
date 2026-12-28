@@ -985,6 +985,15 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	  fi; \
 	fi; \
 	if [ $$ok -eq 1 ]; then \
+	  if ! $(SPINEL) test/ext/numeric_sub.rb -c --no-line-map --ext-init Init_ext_numeric_sub \
+	      --ext-entry ExtNumeric.make --ext-class ExtNumeric::Meters -o "$$tmp/m.c" >/dev/null 2>&1; then \
+	    echo "ext-test: FAIL (--ext-class emission of a Numeric subclass)"; ok=0; \
+	  elif $(CC) -O1 -w $(PLATFORM_FLAGS) -Ilib -I"$$tmp" test/ext/numeric_sub_host.c "$$tmp/m.c" $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm -o "$$tmp/nshost" 2>"$$tmp/cc.err"; then \
+	    "$$tmp/nshost" > "$$tmp/out" 2>&1; rc=$$?; \
+	    cmp -s "$$tmp/out" test/ext/expected_numeric_sub && [ $$rc -eq 0 ] || { echo "ext-test: FAIL (Numeric subclass host output mismatch, or status $$rc)"; diff -u test/ext/expected_numeric_sub "$$tmp/out" || true; ok=0; }; \
+	  else echo "ext-test: FAIL (Numeric subclass host C did not compile)"; sed -n 1,6p "$$tmp/cc.err"; ok=0; fi; \
+	fi; \
+	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/methods_sub.rb -c --no-line-map --ext-init Init_ext_methods_sub \
 	      --ext-entry ExtSub.make --ext-class ExtSub::Sub -o "$$tmp/m.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (--ext-class subclass emission)"; ok=0; \

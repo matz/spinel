@@ -1,0 +1,24 @@
+Array: NameError: undefined local variable or method 'nosuch' for an instance of Array (:nosuch)
+String: NameError: undefined local variable or method 'nosuch' for an instance of String (:nosuch)
+Integer: NameError: undefined local variable or method 'nosuch' for an instance of Integer (:nosuch)
+Float: NameError: undefined local variable or method 'nosuch' for an instance of Float (:nosuch)
+Symbol: NameError: undefined local variable or method 'nosuch' for an instance of Symbol (:nosuch)
+Hash: NameError: undefined local variable or method 'nosuch' for an instance of Hash (:nosuch)
+Range: NameError: undefined local variable or method 'nosuch' for an instance of Range (:nosuch)
+Enumerator: NameError: undefined local variable or method 'nosuch' for an instance of Enumerator (:nosuch)
+nil: NameError: undefined local variable or method 'nosuch' for nil (:nosuch)
+instance_exec: NameError: undefined local variable or method 'nosuch' for an instance of Array (:nosuch)
+receiver: NameError: undefined local variable or method 'nosuch' for an instance of Array (:nosuch)
+argument of a call: NameError: undefined local variable or method 'nosuch' for an instance of Array (:nosuch)
+interpolated: NameError: undefined local variable or method 'nosuch' for an instance of Array (:nosuch)
+assigned: NameError: undefined local variable or method 'nosuch' for an instance of Array (:nosuch)
+index: NameError: undefined local variable or method 'nosuch' for an instance of Array (:nosuch)
+parentheses: NoMethodError: undefined method 'nosuch' for an instance of Array (:nosuch)
+argument: NoMethodError: undefined method 'nosuch' for an instance of Array (:nosuch)
+self: NoMethodError: undefined method 'nosuch' for an instance of Array (:nosuch)
+block: NoMethodError: undefined method 'nosuch' for an instance of Array (:nosuch)
+method: 2
+local: 5
+NameError
+[1]
+undefined local variable or method 'nosuch' for an instance of Array

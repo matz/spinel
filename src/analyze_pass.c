@@ -30646,6 +30646,8 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
       comp_grow_node_arrays(c);
       c->nscope[sn] = c->nscope[root];
       nt_set_self_receiver(nt, root, sn);
+      /* (a name written bare, which a receiver that answers none raises NameError for: emit_receiver_miss) */
+      if (nt_vcall(nt, root)) nt_node_set_int(nt, root, "rself_vcall", 1);
       changed = 1;
     }
     /* a receiver whose class the run time knows, one that may have a method
@@ -36519,8 +36521,16 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       if (ty_is_nil_or_void(rt)) rt = TY_POLY;
     } else {
       if (!ty_is_object(rt)) continue;
-      if (!sp_streq(cname, "instance_eval") &&
-          comp_trampoline_kind(c, call_target(c, id, ty_object_class(rt), cname, 0, NULL)) != 1) continue;
+      int mi = call_target(c, id, ty_object_class(rt), cname, 0, NULL);
+      if (!sp_streq(cname, "instance_eval")) {
+        if (comp_trampoline_kind(c, mi) != 1) continue;
+      }
+      else {
+        /* a program's own instance_eval that forwards no block is typed by what it yields */
+        int oc = mi < 0 ? comp_core_class(c, CORE_OBJECT) : -1;
+        if (oc >= 0) mi = call_target(c, id, oc, cname, 0, NULL);
+        if (mi >= 0 && comp_trampoline_kind(c, mi) != 1) continue;
+      }
     }
     Scope *bs = comp_scope_of(c, blk);
     int numbered = nt_kind(nt, pn) == NK_NumberedParametersNode;

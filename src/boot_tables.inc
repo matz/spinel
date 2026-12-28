@@ -102,6 +102,9 @@ static const char *const sp_gen_boot_builtins_rbconfig[] = {
 static const char *const sp_gen_boot_builtins_ruby_module[] = {
   "c:Ruby"
 };
+static const char *const sp_gen_boot_builtins_socket_ancillary_data[] = {
+  "c:Socket::AncillaryData", "l:__sp_ancdata"
+};
 static const char *const sp_gen_boot_builtins_socket_ifaddr[] = {
   "c:Socket::Ifaddr", "m:getifaddrs"
 };
@@ -163,6 +166,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/random_draws", sp_gen_boot_builtins_random_draws, 1 },
   { "builtins/rbconfig", sp_gen_boot_builtins_rbconfig, 1 },
   { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
+  { "builtins/socket_ancillary_data", sp_gen_boot_builtins_socket_ancillary_data, 2 },
   { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },
   { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 1 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },

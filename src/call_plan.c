@@ -343,16 +343,254 @@ static int call_in_block(Compiler *c, int id) {
   }
   return 0;
 }
-/* Does the switch on the receiver's class (root_override_arms) hand a block to its arms, with rm, the method above
-   them, as its default? Not for a name every object answers (`tap`, `freeze`), whose own emitters come first. */
+/* See call_plan.h. */
+int cplan_super_dropped(Compiler *c, int id) {
+  return nt_ref(c->nt, id, "block") < 0 && an_value_dropped(c, comp_parent_map(c), id);
+}
+static int cplan_chain_undef(Compiler *c, int cls, const char *name);
+static int instance_removal_before(Compiler *c, int site, int cls, const char *name, int capture);
+static int super_read_in(Compiler *c, int n) {
+  NodeKind k = nt_kind(c->nt, n);
+  if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && !cplan_super_dropped(c, n)) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(c->nt, n); nt_child_next(c->nt, &it, &ch); ) if (ch >= 0 && super_read_in(c, ch)) return 1;
+  return 0;
+}
+/* A super node in n's subtree, or -1; with `bare`, one with no block of
+   its own whose value is read. */
+static int super_node_in(Compiler *c, int n, int bare) {
+  NodeKind k = nt_kind(c->nt, n);
+  if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) &&
+      (!bare || (nt_ref(c->nt, n, "block") < 0 && !cplan_super_dropped(c, n)))) return n;
+  int ch, at = -1;
+  for (NtChildIter it = nt_children(c->nt, n); at < 0 && nt_child_next(c->nt, &it, &ch); ) if (ch >= 0) at = super_node_in(c, ch, bare);
+  return at;
+}
+/* A super or, asked for one, a yield in the defaults of method m's
+   parameters, or -1. */
+static int defaults_node_in(Compiler *c, int n, int yields) {
+  NodeKind k = nt_kind(c->nt, n);
+  if (yields ? k == NK_YieldNode : k == NK_SuperNode || k == NK_ForwardingSuperNode) return n;
+  int ch, at = -1;
+  for (NtChildIter it = nt_children(c->nt, n); at < 0 && nt_child_next(c->nt, &it, &ch); ) if (ch >= 0) at = defaults_node_in(c, ch, yields);
+  return at;
+}
+static int method_default_node(Compiler *c, int m, int yields) {
+  int def = c->scopes[m].def_node, pr = def >= 0 ? nt_ref(c->nt, def, "parameters") : -1;
+  return pr >= 0 ? defaults_node_in(c, pr, yields) : -1;
+}
+/* May an arm that takes the call's block run method kmi, whose super may
+   reach root method root_mi? A super into a top-level def is not resolved
+   there, and one into a yielding method of Object's runs its proc form,
+   whose boxed value the super is not typed by: the method whose super goes
+   there, kmi or one its super goes through, may not read that value. (A
+   block of the super's own runs the method in place in one it goes
+   through, where the value is typed.) A parameter's default has no block:
+   a yield there or such a super is not for an arm either. */
+static int root_block_arm_unfit(Compiler *c, int kmi, int root_mi) {
+  const Scope *rm = &c->scopes[root_mi];
+  if (method_default_node(c, kmi, 1) >= 0) return 1;
+  if (!scope_calls_super(c, kmi)) return 0;
+  if (rm->class_id < 0) return 1;
+  if (!rm->yields) return 0;
+  int m = kmi;
+  for (int hop = 0; hop < 64 && scope_calls_super(c, m); hop++) {
+    int dsup = method_default_node(c, m, 0), sup = dsup >= 0 ? dsup : super_node_in(c, c->scopes[m].body, 0);
+    int next = sup < 0 ? -1 : cplan_super_target(c, sup, &c->scopes[m], NULL);
+    if (next < 0) return 0;
+    if (next == root_mi)
+      return dsup >= 0 || (m == kmi ? super_read_in(c, c->scopes[m].body) : super_node_in(c, c->scopes[m].body, 1) >= 0);
+    m = next;
+  }
+  return scope_calls_super(c, m);   /* (a chain past the bound is not known to fit) */
+}
+/* Does a class, module or singleton-class header evaluate no run-time
+   expression (only static constant paths, or `class << self`)? */
+static int module_header_declares(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_SingletonClassNode) {
+    int ex = nt_ref(nt, st, "expression");
+    return nt_kind(nt, ex) == NK_SelfNode || nt_is_static_const_ref(nt, ex);
+  }
+  if (!nt_is_class_or_mod_kind(k) || !nt_is_static_const_ref(nt, nt_ref(nt, st, "constant_path"))) return 0;
+  int sup = k == NK_ClassNode ? nt_ref(nt, st, "superclass") : -1;
+  return sup < 0 || nt_is_static_const_ref(nt, sup);
+}
+/* Does the program define `name` as an instance or singleton method? */
+static int name_user_defined(Compiler *c, const char *name) {
+  return an_user_defines_method(c, name) || comp_name_answered(c, name, 1);
+}
+/* Does statement st only declare: a def, an undef, an alias, a visibility or
+   attribute word on literal names, or a class or module of such statements? */
+static int stmt_declares(Compiler *c, int st, int depth) {
+  static const char *const words[] = { "private", "public", "protected", "attr_reader", "attr_writer", "attr_accessor",
+                                       "undef_method", "remove_method", "alias_method", NULL };
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, st);
+  if (depth > 16) return 0;
+  if (k == NK_DefNode) return nt_ref(nt, st, "receiver") < 0;
+  if (k == NK_UndefNode) {
+    int un = 0;
+    const int *uv = nt_arr(nt, st, "names", &un);
+    for (int i = 0; i < un; i++) if (nt_kind(nt, uv[i]) != NK_SymbolNode) return 0;
+    return 1;
+  }
+  if (k == NK_AliasMethodNode)
+    return nt_kind(nt, nt_ref(nt, st, "new_name")) == NK_SymbolNode &&
+           nt_kind(nt, nt_ref(nt, st, "old_name")) == NK_SymbolNode;
+  /* (the compiler's own write of a version cell, ahead of the undef or def it counts) */
+  if (k == NK_GlobalVariableWriteNode)
+    return !strncmp(nt_str(nt, st, "name"), "$__spinel_ver_", 14) && nt_kind(nt, nt_ref(nt, st, "value")) == NK_IntegerNode;
+  if (nt_is_module_body_kind(k)) {
+    if (!module_header_declares(nt, st)) return 0;
+    int body = nt_ref(nt, st, "body"), n = 0;
+    const int *v = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    if (body >= 0 && !v) return 0;
+    for (int i = 0; i < n; i++) if (!stmt_declares(c, v[i], depth + 1)) return 0;
+    return 1;
+  }
+  int argc;
+  const int *av = k == NK_CallNode ? nt_call_args(nt, st, &argc) : NULL;
+  const char *nm = k == NK_CallNode ? nt_str(nt, st, "name") : NULL;
+  if (k != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0 ||
+      !str_in(nm, words) || name_user_defined(c, nm)) return 0;
+  for (int i = 0; i < argc; i++)
+    if (!nt_is_str_or_sym_kind(nt_kind(nt, av[i])) && (nt_kind(nt, av[i]) != NK_DefNode || nt_ref(nt, av[i], "receiver") >= 0)) return 0;
+  return 1;
+}
+/* The statement list node st stands in, and its place there. -1 for none. */
+static int stmt_list_of(Compiler *c, int st, int *at) {
+  int list = st >= 0 ? comp_parent_map(c)[st] : -1, n = 0;
+  const int *v = nt_kind(c->nt, list) == NK_StatementsNode ? nt_arr(c->nt, list, "body", &n) : NULL;
+  for (*at = 0; *at < n; ++*at) if (v[*at] == st) return list;
+  return -1;
+}
+/* Does statement st of a body of class k, or of one above it, run before an
+   instance of k can exist? Only declarations stand from the first opening of
+   that class to st, and the program has no hook that runs in them. */
+static int body_runs_first(Compiler *c, int k, int st) {
+  static const char *const hooks[] = {
+    "inherited", "method_added", "method_undefined", "method_removed",
+    "const_added", "const_missing",
+    "singleton_method_added", "singleton_method_removed", "singleton_method_undefined", NULL
+  };
+  for (int i = 0; hooks[i]; i++) if (name_user_defined(c, hooks[i])) return 0;
+  const NodeTable *nt = c->nt;
+  int at, list = stmt_list_of(c, st, &at), n;
+  if (list < 0) return 0;
+  const int *v = nt_arr(nt, list, "body", &n);
+  for (int i = 0; i < at; i++) if (!stmt_declares(c, v[i], 0)) return 0;
+  for (int u = k, m = 0; u >= 0 && m <= c->nclasses; u = c->classes[u].parent, m++) {
+    int h0 = -1, first = elab_class_opening_body(c, u, 0, &h0), h = h0;
+    if (first == -2) continue;
+    for (int j = 0, b = first; b != -2; b = elab_class_opening_body(c, u, ++j, &h)) {
+      if (b != list) continue;
+      if (j == 0) return 1;
+      int a0, a1, l0 = stmt_list_of(c, h0, &a0), l1 = stmt_list_of(c, h, &a1);
+      if (l0 < 0 || l0 != l1 || !module_header_declares(nt, h)) return 0;
+      v = nt_arr(nt, l0, "body", &n);
+      for (int i = a0; i < a1; i++) if (!stmt_declares(c, v[i], 0)) return 0;
+      return 1;
+    }
+  }
+  return 0;
+}
+/* Has an undef taken `name` from class k before an instance of k can run the
+   call? cplan_undef_before asks it of the calling method's def, which may
+   stand above class k. Here the chain ends in the undef, no later word
+   records the name, and the undef runs first (body_runs_first). */
+int cplan_undef_first(Compiler *c, int id, int k, const char *name) {
+  if (id < 0 || !elab_name_has_undef(c, name) || !cplan_chain_undef(c, k, name)) return 0;
+  if (instance_removal_before(c, id, k, name, 0) == LR_UNDEF) return 1;
+  const LrDef *stop = elab_instance_removal_at(c, k, name, (LoadPoint){ -1, -1, -1 });
+  return stop && stop->kind == LR_UNDEF && stop->node >= 0 &&
+         !elab_method_recorded_after(c, k, name, elab_point_of(c, stop->node)) && body_runs_first(c, k, stop->node);
+}
+/* Does the block have a redo of its own? For one passed on (`&b`), whose
+   literal is another method's call's: does a block of the program? */
+static int block_redoes(Compiler *c, int blk) {
+  if (nt_kind(c->nt, blk) == NK_BlockArgumentNode) {
+    const int *par = comp_parent_map(c);
+    NT_FOREACH_KIND(c->nt, NK_RedoNode, id) {
+      int p = par[id];
+      while (p >= 0 && nt_kind(c->nt, p) != NK_BlockNode && nt_kind(c->nt, p) != NK_LambdaNode && nt_kind(c->nt, p) != NK_DefNode &&
+             nt_kind(c->nt, p) != NK_WhileNode && nt_kind(c->nt, p) != NK_UntilNode) p = par[p];
+      if (p >= 0 && nt_kind(c->nt, p) == NK_BlockNode) return 1;
+    }
+    return 0;
+  }
+  int body = nt_kind(c->nt, blk) == NK_BlockNode ? nt_ref(c->nt, blk, "body") : -1;
+  return body >= 0 && vp_first_jump(c->nt, body, VJ_REDO) >= 0;
+}
+/* See call_plan.h. */
+int cplan_class_has_below(Compiler *c, int cls) {
+  int nd = 0;
+  const int *ds = comp_descendants(c, cls, &nd);
+  return nd > 1 || (nd == 1 && ds[0] != cls);
+}
+/* Do the includes of k and of the classes between it and upto run before an
+   instance of k can exist (body_runs_first)? The record's early bit of one
+   doesn't tell a `new` ahead of it in the same body. Asked where def is no
+   class body's: an included module's method has a copy in the class. */
+static int mixins_run_first(Compiler *c, int k, int upto, int def) {
+  const int *par = comp_parent_map(c);
+  int p = par[def];
+  while (p >= 0 && !nt_is_module_body_kind(nt_kind(c->nt, p))) p = par[p];
+  if (p >= 0 && nt_kind(c->nt, p) == NK_ClassNode) return 1;
+  for (int m = 0; k >= 0 && k != upto && m <= c->nclasses; k = c->classes[k].parent, m++) {
+    int n = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &n);
+    for (int i = 0; i < n; i++)
+      if ((mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && (mx[i].node < 0 || !body_runs_first(c, k, mx[i].node))) return 0;
+  }
+  return 1;
+}
+static int ver_first_stmt(const NodeTable *nt, int stmts);
+/* Is class k's override mi of `name` in place wherever call id, on an object
+   of scls or below, meets an instance of k? Its def runs before one exists,
+   or the call stands in the program's own statements after it. */
+static int override_in_place(Compiler *c, int id, int scls, int k, int mi, const char *name) {
+  /* (a def under a condition only the run decides, of a name the root method answers too: its entry refuses the call) */
+  if (c->scopes[mi].entry == ENTRY_NAMED) {
+    int d = c->scopes[mi].def_node;
+    if (nt_int(c->nt, d, "cond_def_bycount", 0) || nt_int(c->nt, ver_first_stmt(c->nt, nt_ref(c->nt, d, "body")), "cond_def_override", 0)) return 0;
+    return 1;
+  }
+  /* (a late include's copy asks whether it has run, and runs what stood there before) */
+  if (c->scopes[mi].mixin_guarded) return 1;
+  if (c->scopes[mi].entry) {
+    /* (so does an entry, but its call of a define_method's version is made whether that one ran or not) */
+    int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, mi, to, NULL);
+    for (int i = 0; i < n; i++) {
+      const Scope *v = to[i] >= 0 ? &c->scopes[to[i]] : NULL;
+      if (v && v->class_id >= 0 && nt_kind(c->nt, v->def_node) == NK_CallNode && !body_runs_first(c, v->class_id, v->def_node)) return 0;
+    }
+    return 1;
+  }
+  int def = c->scopes[mi].def_node, own = c->scopes[mi].class_id;
+  if (def >= 0 && elab_runs_below(c, k, scls, name, &def, 1, 0) == ELAB_YES && mixins_run_first(c, k, scls, def)) return 1;
+  const LrDef *d = NULL;
+  /* (an alias runs where it stands itself: mi is the method it copied) */
+  elab_method_at(c, k, name, 0, (LoadPoint){ -1, -1, -1 }, &d);
+  if (d && d->node != def && d->kind == LR_ALIAS) def = d->node, own = k;
+  else if (!c->scopes[mi].name || !sp_streq(c->scopes[mi].name, name)) return 0;
+  /* (the record takes a `v.new` on an unknown class for an instance of a class not opened yet) */
+  if (def >= 0 && own >= 0 && !comp_class_is_module(c, &c->classes[own]) && body_runs_first(c, own, def)) return 1;
+  const Scope *s = comp_scope_of(c, id);
+  d = NULL;
+  return s && prog_is_top_scope(c, s) && !call_in_block(c, id) &&
+         elab_method_at(c, k, name, 0, elab_point_of(c, id), &d) == ELAB_YES && d && d->node == def;
+}
+/* Does each call that reaches rm, a method of Object's, take the switch (root_override_arms), with a block or without
+   one? For a top-level def, or a name every object answers (`tap`), a call with a block takes it under conditions. */
 static int root_block_arms(const Scope *rm, const char *name) {
   return rm->class_id >= 0 && !object_instance_method_name(name);
 }
 /* The part of cplan_self_root_override and cplan_recv_root_override that
    does not depend on how the call names its receiver: an instance of class
    scls (no module, no native class) whose chain reaches root_mi, a
-   top-level def or Object's method, and a descendant of scls with a method
-   of its own of the name. */
+   top-level def (a yielding one only for a call with a block) or Object's
+   method, and a descendant of scls with a method of its own of the name. */
 static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const char *name, int explicit_recv) {
   ClassInfo *ci = &c->classes[scls];
   if (comp_class_is_module(c, ci) || ci->is_native_class) return 0;
@@ -361,13 +599,22 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
   Scope *rm = &c->scopes[root_mi];
   int oci = comp_core_class(c, CORE_OBJECT);
   if (rm->is_cmethod || (rm->class_id >= 0 && rm->class_id != oci) || scls == oci) return 0;
-  /* (a block goes to an arm's proc form, which a top-level def has none of) */
-  int no_block = !root_block_arms(rm, name);
-  if (no_block && (rm->yields || nt_ref(c->nt, id, "block") >= 0)) return 0;
+  int blk = nt_ref(c->nt, id, "block") >= 0;   /* (a yielding method takes the call's block in its proc form) */
+  /* (Object's takes a call without one too, in that form, which a top-level def has none of) */
+  int no_yield = !blk && rm->class_id < 0;
+  int cond = blk && !root_block_arms(rm, name);   /* (the old path runs the root method for each class) */
+  /* (the compiler binds the block of a call of these names to its receiver) */
+  if (cond && is_instance_eval_family(name)) return 0;
+  if (no_yield && rm->yields) return 0;
+  int nd = 0, found = 0;
+  const int *ds = comp_descendants(c, scls, &nd);
+  if (!cplan_class_has_below(c, scls)) return 0;
   /* the chain of scls itself answers first */
   MethodLookup oml = { .def_class = -1 };
   int own = call_target(c, id, scls, name, 0, &oml);
   if ((own >= 0 && own != root_mi) || oml.kind == ML_ATTR) return 0;
+  for (int k = scls; k >= 0; k = c->classes[k].parent)
+    if (cond && elab_takes_name(c, k, name)) return 0;
   /* (on another receiver an arm's visibility the run may change -- a word
      the load record cannot place, `Sub.send(:private, :m)` -- is checked by
      no arm: the old path) */
@@ -376,15 +623,21 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
      that may be mixed into one: one in a module a descendant includes changes
      that arm too; Object's and main's change the root's alone) */
   if (explicit_recv && elab_chain_vis_word(c, scls, name)) return 0;
-  int nd = 0, found = 0;
-  const int *ds = comp_descendants(c, scls, &nd);
   for (int i = 0; i < nd; i++) {
     int k = ds[i];
     if (k == scls || c->classes[k].unreferenced) continue;   /* (one with no instance has no arm: dispatch_impl_count) */
     if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 0;
+    /* (an override taken away again is still in the table. One an undef has
+       taken wherever the call runs is an arm that raises NoMethodError. For
+       another, a call with a block keeps the old path) */
+    int gone = cplan_undef_first(c, id, k, name);
+    if (!gone && cond && elab_takes_name(c, k, name)) return 0;
     int kmi = call_target(c, id, k, name, 0, NULL);
     if (kmi < 0 || kmi == root_mi) continue;
-    if (no_block && c->scopes[kmi].yields) return 0;
+    if (gone) { found = 1; continue; }
+    if (cond ? root_block_arm_unfit(c, kmi, root_mi) : no_yield && c->scopes[kmi].yields) return 0;
+    /* (a def that may run after the call: the old path) */
+    if (cond && !override_in_place(c, id, scls, k, kmi, name)) return 0;
     /* (on another receiver a private or protected override raises
        NoMethodError, which the switch's arms do not check: the old path.
        With no word for the name outside Object and main, refused above, an
@@ -402,7 +655,8 @@ static int root_override_arms(Compiler *c, int id, int scls, int root_mi, const 
     if (!explicit_recv && rm->class_id < 0 && scope_calls_super(c, kmi) && call_in_block(c, id)) return 0;
     found = 1;
   }
-  return found;
+  /* (a redo has no form in a block passed as a proc: the old path) */
+  return found && !(cond && block_redoes(c, nt_ref(c->nt, id, "block")));
 }
 int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi) {
   const NodeTable *nt = c->nt;
@@ -453,9 +707,92 @@ int cplan_root_switch(Compiler *c, int id, int scls) {
   return cplan_plan_root_switch(c, &p, scls);
 }
 
+/* May the receiver of call id hold a class or module of the program's itself, or an object of one of its classes that
+   answers more than its methods say: a Struct, a Data or an exception, a subclass of a builtin, one with
+   method_missing? The builtin such a call runs is the class's own kind's, which the dispatch finds. */
+static int receiver_has_own_builtins(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), n = 0;
+  comp_poly_candidates_at(c, id, "method_missing", &n);
+  if (n) return 1;
+  comp_cmethod_candidates_at(c, id, "method_missing", &n);
+  if (n) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->name || is_builtin_reopen_name(ci->name)) continue;
+    if (!cls_fact_excludes_class_value(c, recv, k)) return 1;
+    if (comp_class_is_module(c, ci) || cls_fact_excludes(c, recv, k)) continue;
+    if (ci->is_struct || ci->is_data || ci->is_native_class || ci->nsub_root > 0 || comp_ary_root(c, k) >= 0 ||
+        class_is_exc_subclass(c, k) || an_class_includes_enumerable(c, k)) return 1;
+  }
+  return 0;
+}
+/* The builtins the class facts may leave a boxed call to (facts_leave_builtin), with the arguments and the block they
+   take there: those whose emission outside the dispatch answers every receiver as the dispatch does and is no slower.
+   Of the others the dispatch's own arms answer more (upto to a Bignum, gcd, a Range of Symbols' sum), or answer faster
+   ([], size, merge). block: 0 none, 1 a literal one. */
+static const struct { const char *name; int min, max, block; } facts_left[] = {
+  { "abs", 0, 0, 0 }, { "byteindex", 1, 2, 0 }, { "byterindex", 1, 2, 0 }, { "bytes", 0, 0, 0 }, { "chars", 0, 0, 0 },
+  { "codepoints", 0, 0, 0 }, { "collect", 0, 0, 1 }, { "delete_if", 0, 0, 1 }, { "each_char", 0, 0, 1 },
+  { "end_with?", 1, 8, 0 }, { "filter", 0, 0, 1 }, { "first", 0, 0, 0 }, { "gsub", 2, 2, 0 }, { "join", 0, 1, 0 },
+  { "last", 0, 0, 0 }, { "lines", 0, 0, 0 }, { "lstrip", 0, 0, 0 }, { "map", 0, 0, 1 }, { "match?", 1, 2, 0 },
+  { "reject", 0, 0, 1 }, { "rstrip", 0, 0, 0 }, { "select", 0, 0, 1 }, { "sort_by", 0, 0, 1 }, { "split", 0, 1, 0 },
+  { "start_with?", 1, 8, 0 }, { "strip", 0, 0, 0 }, { "sub", 2, 2, 0 }, { "to_i", 0, 0, 0 }, { "values_at", 0, 8, 0 },
+};
+/* The row of name, or -1. Asked of nearly every call: most names are none of the first letter and the length. */
+static int facts_left_row(const char *name) {
+  static unsigned short lens[26];   /* by first letter, the lengths of its names, a bit each */
+  int rows = (int)(sizeof facts_left / sizeof *facts_left), k = name ? name[0] - 'a' : -1;
+  if (!lens[0]) for (int i = 0; i < rows; i++) lens[facts_left[i].name[0] - 'a'] |= (unsigned short)(1u << strlen(facts_left[i].name));
+  if (k < 0 || k >= 26 || !lens[k]) return -1;
+  size_t n = strlen(name);
+  if (n > 15 || !(lens[k] >> n & 1)) return -1;
+  for (int i = 0; i < rows; i++) if (sp_streq(facts_left[i].name, name)) return i;
+  return -1;
+}
+static int facts_left_shape(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int r = facts_left_row(nt_str(nt, id, "name")), n, blk = nt_ref(nt, id, "block");
+  const int *av = nt_call_args(nt, id, &n);
+  if (r < 0 || n < facts_left[r].min || n > facts_left[r].max || facts_left[r].block != (blk >= 0) ||
+      (blk >= 0 && (nt_kind(nt, blk) != NK_BlockNode || call_breaks(c, id)))) return 0;   /* (a break's value is the call's too) */
+  for (int i = 0; i < n; i++) if (nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) return 0;
+  return 1;
+}
+/* May some class of the program's take `name` from its objects or hide it: an undef of it, a private or protected
+   word, or a descent from BasicObject alone? Such a class has no method of the name for the facts to find, and the
+   builtin of the name is not its objects' either. */
+static int name_may_be_closed(Compiler *c, int id, const char *name) {
+  if (program_has_blank_slate(c) || elab_name_has_undef(c, name) || elab_method_vis_varies(c, name)) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->nvis; i++)
+      if (ci->vis_kinds[i] != SP_VIS_PUBLIC && sp_streq(ci->vis_names[i], name)) return 1;
+    for (int i = 0; i < ci->nundefs; i++)
+      if (sp_streq(ci->undefs[i], name)) return 1;
+  }
+  return receiver_has_own_builtins(c, id);
+}
+/* Is call id of a method of the program's that no object its boxed receiver may hold has (the class facts,
+   cls_fact_excludes), so that the builtin of the name alone may answer? */
+static int facts_leave_builtin(Compiler *c, int id) {
+  if (!comp_facts_leave_name(c, id, facts_left_row, name_may_be_closed)) return 0;
+  /* (a receiver of a known type has its own class's answer) */
+  const NodeTable *nt = c->nt;
+  TyKind rt = comp_ntype(c, nt_ref(nt, id, "receiver"));
+  return (rt == TY_POLY || rt == TY_UNKNOWN) && facts_left_shape(c, id) && !nt_str(nt, id, "dyn_name") &&
+         !nt_int(nt, id, "dyn_arm", 0);
+}
+/* See call_plan.h. */
+int cplan_marked_builtin(const Compiler *c, int id) {
+  return nt_pass_flag(c->nt, id, NT_PF_BUILTIN_ONLY) || view_str_transform(c, id);
+}
+/* See call_plan.h. */
+int cplan_facts_builtin(const Compiler *c, int id) {
+  return !cplan_marked_builtin(c, id) && facts_leave_builtin((Compiler *)c, id);
+}
 /* See call_plan.h. */
 int cplan_builtin_call(const Compiler *c, int id) {
-  return nt_pass_flag(c->nt, id, NT_PF_BUILTIN_ONLY) || view_str_transform(c, id);
+  return cplan_marked_builtin(c, id) || facts_leave_builtin((Compiler *)c, id);
 }
 
 /* The answer per name and arity, kept as user_defines_or_reads keeps its
@@ -4462,8 +4799,7 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     /* (Object's method that yields, ahead of the class's own def: called as on any receiver, through its proc form,
        which takes self boxed. Not where a subclass has its own: that dispatches below) */
     int oc = mi >= 0 && c->scopes[mi].yields ? comp_core_class(c, CORE_OBJECT) : -1;
-    if (oc >= 0 && oc != cid && c->scopes[mi].class_id == oc &&
-        (!root_block_arms(&c->scopes[mi], name) || cplan_dispatch_form(c, id, cid, name, 1) == CP_DIRECT)) {
+    if (oc >= 0 && oc != cid && c->scopes[mi].class_id == oc && cplan_dispatch_form(c, id, cid, name, 1) == CP_DIRECT) {
       cplan_set(p, mi, oc, UC_REOPEN, CP_DIRECT);
       return;
     }
@@ -21730,6 +22066,28 @@ static int ct_template_self(Compiler *c, int id, int *out) {
   return n > 0 ? n : -2;
 }
 
+/* The methods plan p, a switch on class owner_ci of a call of `name`, has
+   arms for: each descendant's own (cplan_virtual_member's last answer) and
+   the send's fallback, in scope order in *arms (malloc'd). -1 for a plan
+   that chooses its arms another way. */
+static int ct_below_arms(Compiler *c, int id, const CallPlan *p, const char *name, int **arms) {
+  if (p->by_name || p->owner_ci < 0 || p->via == UC_CMETH || p->via == UC_POLY || p->via == UC_REOPEN || p->via == UC_IE) return -1;
+  int nd = 0, n = 0;
+  unsigned flags = CT_OWN | (c->scopes[p->mi].is_cmethod ? CT_CMETHOD : 0);
+  const int *ds = comp_descendants(c, p->owner_ci, &nd);
+  int *v = *arms = (int *)sp_xmalloc((size_t)(nd + 1) * sizeof *v);
+  for (int i = -1; i < nd; i++) {
+    int mi = i < 0 ? p->send_fallback : call_target(c, id, ds[i], name, flags, NULL), at = n;
+    if (mi < 0) continue;
+    while (at > 0 && v[at - 1] > mi) at--;
+    if (at > 0 && v[at - 1] == mi) continue;
+    memmove(v + at + 1, v + at, (size_t)(n - at) * sizeof *v);
+    v[at] = mi;
+    n++;
+  }
+  return n;
+}
+
 /* set when an answer was CPT_UNKNOWN for a receiver not yet typed: that answer is not held */
 static int g_ct_unsettled;
 static int ct_resolve(Compiler *c, int id, int *out) {
@@ -21748,17 +22106,31 @@ static int ct_resolve(Compiler *c, int id, int *out) {
   if (plan.dispatch < CP_SWITCH) return n;
   const char *name = plan.delegate ? plan.delegate : c->scopes[plan.mi].name;
   if (!name) return n;
+  /* (asked once for a switch on a class, whose arms are the descendants':
+     testing each method of the name in the program against the call made
+     K calls of K overrides K * K) */
+  const char *cn = plan.delegate ? plan.delegate : nt_str(c->nt, id, "name");
+  int *below = NULL, nbelow = cn ? ct_below_arms(c, id, &plan, cn, &below) : -1, other = nbelow < 0;
+  for (int i = 0; i < nbelow; i++) {
+    int k = below[i];
+    if (k == plan.mi || !c->scopes[k].name) continue;
+    if (!sp_streq(c->scopes[k].name, name)) { other = 1; continue; }
+    if (n == CPT_MAX) { free(below); return CPT_UNKNOWN; }
+    out[n++] = k;
+  }
+  free(below);
+  if (!other) return n;
   if (g_ct_nidx < 0) ct_index_build(c);
   PolyBlockMembers blk;
   blk.state = 0;
-  int lo = 0, hi = g_ct_nidx;
+  int lo = 0, hi = nbelow < 0 ? g_ct_nidx : 0;
   g_ct_sort_c = c;
   while (lo < hi) {
     int mid = (lo + hi) / 2;
     if (strcmp(c->scopes[g_ct_idx[mid]].name, name) < 0) lo = mid + 1;
     else hi = mid;
   }
-  for (int i = lo; i < g_ct_nidx && sp_streq(c->scopes[g_ct_idx[i]].name, name); i++) {
+  for (int i = lo; nbelow < 0 && i < g_ct_nidx && sp_streq(c->scopes[g_ct_idx[i]].name, name); i++) {
     int k = g_ct_idx[i];
     if (k == plan.mi || !cplan_virtual_member(c, id, &plan, k, &blk)) continue;
     if (n == CPT_MAX) return CPT_UNKNOWN;
@@ -21767,7 +22139,6 @@ static int ct_resolve(Compiler *c, int id, int *out) {
   /* the methods named by the call, each class's own
      (comp_poly_candidates follows an alias, `alias get text`, whose method
      has another name than the call's and the first target's) */
-  const char *cn = plan.delegate ? plan.delegate : nt_str(c->nt, id, "name");
   /* (not for a text conversion, #to_s or #inspect: the boxed to_s route
      asks each class the receiver can hold for its own method, and adding
      every class's here widened the facts of the bundled library's calls,
@@ -24981,7 +25352,8 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   if (vr.kind != CVR_NONE) return NULL;
   CallPlan rp = cplan_user(c, id);
   if (nt_send_blind(nt, id) && rp.via == UC_SEND_BLIND) return NULL;
-  if (cplan_root_reopen_call(c, id, &rp) && rp.dispatch == CP_DIRECT) return NULL;
+  if ((cplan_root_reopen_call(c, id, &rp) && rp.dispatch == CP_DIRECT) ||
+      cplan_plan_root_switch(c, &rp, rp.owner_ci)) return NULL;
   /* emit_call_body_ordinary routes yielding builtin reopens through their proc
      form (emit_call_reopen_arms) ahead of the builtin emitters for receiver
      kinds emit_call_reopen_arms dispatches. */

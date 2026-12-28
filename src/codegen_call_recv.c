@@ -13548,14 +13548,10 @@ static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable 
   return 1;
 }
 
-/* Resolve and emit a user-defined instance method call (both value-type and heap objects). */
-static int emit_object_user_dispatch(Compiler *c, int id, Buf *b, const NodeTable *nt,
-                                     const char *name, int recv, TyKind rt, int cid) {
-  CallPlan opl = cplan_user(c, id);
-  if (!sp_streq(name, nt_str(nt, id, "name")) ||
-      !(opl.chain && opl.via == UC_INST && opl.owner_ci == cid))
-    opl = cplan_user_in(c, id, cid, CPX_TARGET);
-  int mi = opl.mi;
+/* The call of method mi, already resolved, on a value-type or heap object. */
+int emit_object_dispatch_call(Compiler *c, int id, Buf *b, int cid, int mi,
+                              const char *name, int recv, TyKind rt) {
+  const NodeTable *nt = c->nt;
   if (g_plan_check && mi >= 0) cplan_served("object-call");
   cplan_check_missing(c, id, mi, cid, name, 0, "object-call");
   if (mi < 0) return 0;
@@ -13594,6 +13590,16 @@ static int emit_object_user_dispatch(Compiler *c, int id, Buf *b, const NodeTabl
   recv_temp_named_if_preceded(recv, selfv.p, pre_at);
   free(selfv.p);
   return 1;
+}
+
+/* Resolve and emit a user-defined instance method call (both value-type and heap objects). */
+static int emit_object_user_dispatch(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                     const char *name, int recv, TyKind rt, int cid) {
+  CallPlan opl = cplan_user(c, id);
+  if (!sp_streq(name, nt_str(nt, id, "name")) ||
+      !(opl.chain && opl.via == UC_INST && opl.owner_ci == cid))
+    opl = cplan_user_in(c, id, cid, CPX_TARGET);
+  return emit_object_dispatch_call(c, id, b, cid, opl.mi, name, recv, rt);
 }
 
 int emit_object_call(Compiler *c, int id, Buf *b) {

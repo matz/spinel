@@ -1708,7 +1708,7 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
   for (int i = 0; i < (ks ? nk : c->nclasses); i++) {
     int k = ks ? ks[i] : i;
     if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated) continue;
-    if (is_each_name(name) && cls_fact_excludes(c, recv, k)) continue;
+    if ((is_each_name(name) || cplan_facts_builtin(c, id)) && cls_fact_excludes(c, recv, k)) continue;
     int mi = call_target(c, id, k, name, 0, NULL);
     /* (an attribute or a member of the name is the instance's, which the element loop does not have) */
     if (mi < 0 && class_reads_index(c, id, k, name)) owned = 1;
@@ -4019,6 +4019,11 @@ int emit_clock_id(Compiler *c, int node, int res, Buf *b) {
    re-emits the call with g_cls_tag_skip set to it, where the builtin takes
    the call as it would with no class method in the program. (A Hash
    method's conversion is made inside that arm, after the test.) */
+/* Does a class of the program's define or read `name`, one call id's receiver may be an object of
+   (cplan_facts_builtin)? */
+int user_answers_call(Compiler *c, int id, const char *name) {
+  return user_defines_or_reads(c, name) && !cplan_facts_builtin(c, id);
+}
 int cls_value_owns_name(Compiler *c, int id, const char *name) {
   if (g_cg.fn.cls_tag_skip == id || g_arm.builtin_arm) return 0;
   /* the dispatch is taken only for a boxed result (emit_unresolved_call) */
@@ -9200,7 +9205,7 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   /* a block is no bar to a reader that leaves it unused (`public_send(*args, &blk)` reaching to_s) */
   if (nt_ref(nt, id, "block") >= 0 && !builtin_ignores_block_at(c, id, name)) return 0;
   int argc; const int *argv = call_args(nt, id, &argc);
-  if (user_defines_or_reads(c, name)) return 0;   /* a user class owns the name */
+  if (user_answers_call(c, id, name)) return 0;   /* a user class owns the name */
   /* (nor where a class method answers beside the def of a class no code makes an object of: the dispatch arms it,
      cplan_cls_value_arm) */
   if (cplan_boxed_own_arm(c, name, argc) && cplan_boxed_cmethod(c, id, name)) return 0;
@@ -13198,7 +13203,7 @@ static void emit_poly_string_result_close(Compiler *c, int id, int tr, Buf *b) {
 }
 
 static int poly_dispatch_name_taken(Compiler *c, int id, const char *name) {
-  return user_defines_or_reads(c, name) || poly_cmethod_collision(c, id, name);
+  return user_answers_call(c, id, name) || poly_cmethod_collision(c, id, name);
 }
 
 static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
@@ -13207,7 +13212,7 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   poly_specials0(c, id, name, &ps);
   /* Open the switch if any candidate matches, any user class owns the name
      (even at a different arity), or any special builtin arm applies. */
-  if (!(ps.ncand > 0 || poly_dispatch_name_taken(c, id, name) || ps.lengthlike || ps.pred ||
+  if (!((ps.ncand > 0 && !cplan_facts_builtin(c, id)) || poly_dispatch_name_taken(c, id, name) || ps.lengthlike || ps.pred ||
         ps.class_named || ps.class_reflect || ps.ostruct || ps.io_rewind ||
         ps.poly_to_a || ps.poly_to_h || boxed_stat_reader(name)))
     return 0;
@@ -16659,6 +16664,14 @@ static int call_reaches_reopen_pf(Compiler *c, int id) {
   const CallPlan pl = cplan_user(c, id);
   return pl.mi >= 0 && pl.via == UC_REOPEN && c->scopes[pl.mi].yields && scope_proc_form_of(c, pl.mi) >= 0;
 }
+/* Does the subtree write a local? */
+static int writes_local(const NodeTable *nt, int node, int depth) {
+  if (node < 0) return 0;
+  if (depth > 200 || nt_is_lvar_write_kind(nt_kind(nt, node)) || nt_kind(nt, node) == NK_BlockNode) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); ) if (ch >= 0 && writes_local(nt, ch, depth + 1)) return 1;
+  return 0;
+}
 /* The wrapper below can skip its sp_brk_push + setjmp when the iterator
    splices the block as a C loop and every break in it is the goto: a
    container or Integer receiver's builtin iterator, or an inlined yielding
@@ -16677,6 +16690,15 @@ int brk_wrapper_light(Compiler *c, int id) {
   /* a builtin class's reopened yielding method is called through its proc
      form with the block as a proc, whose break is a throw */
   if (call_reaches_reopen_pf(c, id)) return 0;
+  /* (and so does a switch between Object's method or a top-level def and its overrides, cplan_self_root_override) */
+  const CallPlan p = cplan_user(c, id);
+  if (p.dispatch == CP_PER_ARM) {
+    /* (a top-level def's body is spliced, and each arm that takes the proc
+       has a scope of its own, emit_brk_arm_scope) */
+    if (!cplan_plan_root_switch(c, &p, p.owner_ci) || c->scopes[p.mi].class_id >= 0 || !c->scopes[p.mi].yields ||
+        !brk_block_direct_only(c, nt, c->scopes[p.mi].body, 0)) return 0;
+    return !writes_local(nt, nt_ref(nt, id, "arguments"), 0);
+  }
   if (call_user_yield_mi(c, id) >= 0) {
     /* an inlined yielding method splices this block at its yields; the proc
        and lowered forms call it as a proc, whose break is a throw */
@@ -16707,7 +16729,7 @@ int brk_wrapper_light(Compiler *c, int id) {
    user method (whose breaks are gotos by construction). */
 int brk_wrapper_surely_light(Compiler *c, int id) {
   if (!brk_wrapper_light(c, id)) return 0;
-  if (call_user_yield_mi(c, id) >= 0) return 1;
+  if (call_user_yield_mi(c, id) >= 0 || cplan_user(c, id).dispatch == CP_PER_ARM) return 1;
   const char *nm = nt_str(c->nt, id, "name");
   static const char *const plain[] = {
     "each", "each_with_index", "each_with_object", "each_index", "each_key", "each_value",
@@ -16718,6 +16740,18 @@ int brk_wrapper_surely_light(Compiler *c, int id) {
     "take_while", "drop_while", "inject", "reduce", NULL };
   for (int i = 0; plain[i]; i++) if (nm && sp_streq(nm, plain[i])) return 1;
   return 0;
+}
+/* See codegen_internal.h. */
+void emit_brk_arm_scope(int t, const char *to, Buf *b) {
+  buf_printf(b, "int SP_CLEANUP(sp_brk_scope_end) _brkg%d = sp_brk_top; (void)_brkg%d;\n", t, t);
+  buf_printf(b, "int _brkexc%d = sp_exc_top, _brkcat%d = sp_catch_top, _brknr%d = sp_gc_nroots;\n", t, t, t);
+  buf_printf(b, "sp_int _brkser%d = sp_brk_push(); int _brkslot%d = sp_brk_top; sp_proc_home *_brkph%d = sp_proc_ret_head;\n", t, t, t);
+  emit_jump_handler_save(b, 0, t);
+  buf_puts(b, "if (setjmp(sp_brk_stack[sp_brk_top - 1]) != 0) {\n");
+  buf_printf(b, "sp_gc_nroots = _brknr%d; sp_exc_top = _brkexc%d; sp_catch_top = _brkcat%d; sp_brk_top = _brkslot%d; sp_proc_ret_head = _brkph%d;\n",
+             t, t, t, t, t);
+  emit_jump_handler_restore(b, 0, t);
+  buf_printf(b, "_brkv%s = sp_brk_val[sp_brk_top - 1]; sp_brk_top--; goto _brklbl%s;\n}\n", to, to);
 }
 void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -16736,7 +16770,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   /* A switch between reopened methods also produces the selected
      method's value, even when their return types differ. */
   int user_result = wp.mi >= 0 && (wp.dispatch == CP_DIRECT ||
-                                   (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH));
+                                   (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH) ||
+                                   cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
@@ -24332,11 +24367,13 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   if (nm == name && argc == 0 && recv >= 0 && nt_int(nt, id, "rself_vcall", 0) &&
       nt_ref(nt, id, "block") < 0) {
     int t = ++g_tmp;
-    buf_printf(b, "(({ sp_RbVal _t%d = ", t);
+    /* (a boxed answer leads with the sp_raise_nomethod token the coercions know: its argument raises first) */
+    buf_printf(b, "%s({ sp_RbVal _t%d = ", boxed ? "sp_raise_nomethod(" : "(", t);
     emit_boxed(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local "
-                  "variable or method '%%s' for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); 0; }), %s)",
-               t, c_lit_text(name), t, t, boxed ? "sp_box_nil()" : dflt);
+                  "variable or method '%%s' for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); ", t, c_lit_text(name), t, t);
+    if (boxed) buf_puts(b, "(const char *)0; }))");
+    else buf_printf(b, "0; }), %s)", dflt);
     return;
   }
 
@@ -24512,7 +24549,9 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
     (void)comp_descendants(c, ty_object_class(grt), &nd);
     self_named = nd > 0;
   }
-  if (grt == TY_POLY || grt == TY_BOOL || value_gap || self_named) {
+  /* (a name written bare in an instance_eval block is the NameError emit_missing_value raises) */
+  int bare = argc == 0 && nt_int(nt, id, "rself_vcall", 0) && nt_ref(nt, id, "block") < 0;
+  if (grt == TY_POLY || grt == TY_BOOL || value_gap || self_named || bare) {
     emit_missing_value(c, id, recv, grt, name, dflt, b);
     return;
   }
@@ -29208,6 +29247,13 @@ static int emit_eval_text_sent(Compiler *c, int id, Buf *b) {
 }
 
 static void emit_call_inner(Compiler *c, int id, Buf *b) {
+  /* (a call in an operand or the block of one the class facts leave the builtin's: not the builtin's itself) */
+  if (g_arm.facts_call && g_arm.facts_call != id + 1) {
+    int va = view_push_arm(g_arm.pd_skip, g_arm.prbd_skip, 0);
+    emit_call_inner(c, id, b);
+    view_pop(c, va);
+    return;
+  }
   { int rv = nt_ref(c->nt, id, "receiver"), k = rv >= 0 && is_new_name(nt_str(c->nt, id, "name")) ? self_class_static_ci(c, rv) : -1;
     if (k >= 0 && cplan_self_class_new_kind(c, id, k) == 2)
       unsupported_feature(c, id, "self.class.new that may run before a module with another `new` is mixed into the class"); }
@@ -29257,6 +29303,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
          dispatch's builtin arms; the skip's re-entry guard is for an arm
          re-entering its own node) */
       int va = view_push_arm(g_arm.pd_skip, g_arm.prbd_skip, 1);
+      if (!cplan_marked_builtin(c, id)) g_arm.facts_call = id + 1;
       /* --int-overflow=promote boxed the prepended method's own Integer
          answer, so the call is poly while the builtin's stays scalar: the
          builtin's answer is emitted as its own type, then boxed. A reflective
@@ -29957,6 +30004,18 @@ int implicit_self_is_field_read(Compiler *c, int id) {
   return h.r.as_ty != TY_UNKNOWN && !h.r.handle && !reader_override_arms(c, id, cid, name, h.r.as_ty);
 }
 
+/* The class bare call id of scope self dispatches from: an instance_eval's
+   receiver class, else the class the body is emitted for. A switch between a
+   root method and its overrides (cplan_self_root_override) is typed for the
+   class the body is written in, and dispatches from it. */
+int implicit_self_dispatch_cid(Compiler *c, int id, const Scope *self) {
+  if (g_cg.self.ie_class_id >= 0) return g_cg.self.ie_class_id;
+  int emitted = g_cg.self.emitting_class_id;
+  if (emitted < 0 || emitted == self->class_id) return self->class_id;
+  return !self->is_cmethod && self->class_id >= 0 && is_descendant(c, emitted, self->class_id) && cplan_root_switch(c, id, self->class_id)
+         ? self->class_id : emitted;
+}
+
 /* The plan for a bare call with self of class dispatch_cid, including its
    descendant dispatch form when the class's own chain has no method. */
 CallPlan implicit_self_plan(Compiler *c, int id, int dispatch_cid) {
@@ -29986,7 +30045,10 @@ static TyKind dispatch_narrowed_ty(Compiler *c, int id, int dispatch_cid, int mi
   *nullable = 0;
   if (repr_as_ty(c, id) != TY_POLY) return TY_UNKNOWN;
   const Scope *m = &c->scopes[mi];
-  if (m->is_cmethod || (m->yields && nt_ref(c->nt, id, "block") >= 0)) return TY_UNKNOWN;
+  /* (a root method that yields runs in its proc form without a block too, whose value is boxed) */
+  int oci = comp_core_class(c, CORE_OBJECT);
+  int root_m = m->class_id < 0 || (m->class_id == oci && dispatch_cid != oci);
+  if (m->is_cmethod || (m->yields && (root_m || nt_ref(c->nt, id, "block") >= 0))) return TY_UNKNOWN;
   const char *name = nt_str(c->nt, id, "name");
   TyKind r = dispatch_ret_over(c, dispatch_cid, name, 0, mi, (TyKind)m->ret, id);
   if (r == TY_POLY || r == TY_UNKNOWN || r == TY_VOID || r == TY_NIL) return TY_UNKNOWN;
@@ -30058,8 +30120,7 @@ static int emit_implicit_self_call(Compiler *c, int id, Buf *b) {
   if (!name || nt_ref(nt, id, "receiver") >= 0) return 0;
   Scope *self = comp_scope_of(c, id);
   if (!self) return 0;
-  int dispatch_cid = (g_cg.self.ie_class_id >= 0) ? g_cg.self.ie_class_id
-                   : (g_cg.self.emitting_class_id >= 0) ? g_cg.self.emitting_class_id : self->class_id;
+  int dispatch_cid = implicit_self_dispatch_cid(c, id, self);
   if (dispatch_cid < 0) return 0;
   if (implicit_self_reader_cid(c, id) >= 0) {
     const char *rn = comp_resolve_alias(c, dispatch_cid, name);
@@ -34563,6 +34624,32 @@ static int emit_call_match_tilde_arms(Compiler *c, int id, const char *name, int
   return 0;
 }
 
+/* A method of a root class (Object, Numeric, NilClass) the plan binds answers
+   every receiver the lookup reaches it for, ahead of the arms below that know
+   the name (Kernel's tap, then, frozen?); and the same method where a
+   descendant of the receiver's class overrides it (cplan_self_root_override,
+   cplan_recv_root_override) dispatches on the class ahead of those arms too. */
+static int emit_root_plan_call(Compiler *c, int id, Buf *b, const NodeTable *nt) {
+  int rrecv = nt_ref(nt, id, "receiver");
+  if (rrecv < 0) return 0;
+  CallPlan rp = cplan_user(c, id);
+  /* (a block that breaks is wrapped first, below: the wrapper's own pass,
+     with the call as g_brk_skip_id, comes back here; so is a `&.` whose
+     nil guard is still ahead, by emit_call_safe_nav_arms, which re-enters
+     with the call as g_sn_skip) */
+  if ((id != g_cg.loop.brk_skip_id && call_breaks(c, id)) || sn_guard_pending(c, id)) return 0;
+  if (cplan_root_reopen_call(c, id, &rp) && rp.dispatch == CP_DIRECT) {
+    if (g_plan_check) cplan_served("root-reopen");
+    return emit_root_reopen_call(c, id, b, nt, rrecv, rp.owner_ci, rp.mi);
+  }
+  if (cplan_plan_root_switch(c, &rp, rp.owner_ci)) {
+    const char *rname = view_call_name(c, id);
+    TyKind rrt = comp_recv_type(c, rrecv);
+    if (rname && ty_is_object(rrt) && ty_object_class(rrt) == rp.owner_ci)
+      return emit_object_dispatch_call(c, id, b, rp.owner_ci, rp.mi, rname, rrecv, rrt);
+  }
+  return 0;
+}
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (enum_own_outside_brk_wrapper(c, id) && emit_poly_method_dispatch(c, id, b)) {
@@ -34627,16 +34714,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     return;
   if (emit_call_core_typed_reopen(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_vis_refusal)) return;
-
-  /* Root-class (Object, Numeric, NilClass) direct reopen ahead of Kernel arms. */
-  if (nt_ref(nt, id, "receiver") >= 0) {
-    CallPlan rp = cplan_user(c, id);
-    if (cplan_root_reopen_call(c, id, &rp) && rp.dispatch == CP_DIRECT &&
-        (id == g_cg.loop.brk_skip_id || !call_breaks(c, id)) && !sn_guard_pending(c, id)) {
-      if (g_plan_check) cplan_served("root-reopen");
-      if (emit_root_reopen_call(c, id, b, nt, nt_ref(nt, id, "receiver"), rp.owner_ci, rp.mi)) return;
-    }
-  }
+  if (emit_root_plan_call(c, id, b, nt)) return;
   if (emit_main_object_entry_call(c, id, b)) return;
   if (emit_anon_struct_value(c, id, b)) return;
   if (emit_call_array_lit_mutator(c, id, b)) return;

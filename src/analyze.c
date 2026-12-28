@@ -13706,6 +13706,84 @@ static int bam_bound_to_other(Compiler *c, int id, TyKind rt, int any) {
     }
   return 0;
 }
+
+/* A string the wrapper keys below are put together in */
+typedef struct { char *p; size_t n, cap; } BamKey;
+static void bam_key_add(BamKey *k, const char *s) {
+  size_t l = strlen(s);
+  if (k->n + l + 2 > k->cap) {
+    k->cap = (k->n + l + 2) * 2;
+    k->p = sp_xrealloc(k->p, k->cap);
+  }
+  memcpy(k->p + k->n, s, l);
+  k->n += l;
+  k->p[k->n++] = '|';
+  k->p[k->n] = 0;
+}
+static void bam_key_num(BamKey *k, int v) {
+  char t[16];
+  snprintf(t, sizeof t, "%d", v);
+  bam_key_add(k, t);
+}
+/* What a capture of sym at site finds, on each class's instance side and class side: the body the class has there
+   (an entry, where only the run tells) */
+static void bam_key_targets(Compiler *c, BamKey *key, int site, const char *sym) {
+  int na = 0, cm = 0;
+  CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
+  for (int i = 0; i < na; i++) {
+    bam_key_num(key, arms[i].cls);
+    bam_key_num(key, (int)arms[i].kind);
+    bam_key_num(key, arms[i].mi);
+  }
+  free(arms);
+  bam_key_add(key, ";");
+  for (int s = an_scopes_named_first(c, sym); s >= 0 && !cm; s = an_scopes_named_next(c, sym, s)) cm = c->scopes[s].is_cmethod;
+  for (int k = 0; cm && k < c->nclasses; k++) {
+    int t = cplan_cmethod_target(c, site, k, sym, CT_CAPTURE);
+    if (t < 0) continue;
+    bam_key_num(key, k);
+    bam_key_num(key, t);
+  }
+}
+/* The key of the wrapper plan p gives capture id: two captures of one key take one wrapper. The arms of a call whose
+   method is the run's name are captures of each name the program has, and each such call made a wrapper of each.
+   NULL where a wrapper is its capture's own: one the program wrote, one of a receiver of a known type, or whose reader
+   asks what is around the capture (an unbound one, main's, a super_method's), and one of a name whose visibility the
+   run tells, or whose answer is asked at the capture (respond_to?). The caller frees it. */
+static char *bam_share_key(Compiler *c, int id, const char *bsm, int reader_id, const BamPlan *p) {
+  int dyn = nt_int(c->nt, id, "dyn_of", -1) >= 0;
+  if (p->rt != TY_POLY || !p->poly_self || p->imcap || p->main_sg || p->int_nil || bsm || reader_id ||
+      (!dyn && nt_int(c->nt, id, "node_line", 0) > 0) || nt_int(c->nt, id, "bam_own_wrapper", 0) ||
+      nt_int(c->nt, id, "public_capture", 0) || sp_streq(p->sym, "respond_to?") || elab_method_vis_gated(c, p->sym))
+    return NULL;
+  BamKey key = {0};
+  const char *const names[] = { p->sym, p->alias_nm, p->sub_bcls, p->owner_name, p->root_owner, p->bclasses, p->priv_owner, p->priv_cls };
+  const int nums[] = { p->nfwd, p->passed, p->sites_kw, p->have_arity, p->sym_arity, p->binop, p->unop, p->own_def, p->aset,
+                       p->accessor, p->attr_decl, p->owner_ci, p->native_ci, p->bown, p->cmp_only, p->num_only,
+                       p->reopen_def, p->reopen_scope, p->priv_wrap, p->slice_recv, dyn };
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) bam_key_add(&key, names[i] ? names[i] : "-");
+  for (size_t i = 0; i < sizeof nums / sizeof *nums; i++) bam_key_num(&key, nums[i]);
+  bam_key_targets(c, &key, id, p->sym);
+  return key.p;
+}
+/* Has capture id, which shares the wrapper another capture made (bam_shares), come to find another body than that one
+   does? The load record can place a call anew as the rounds find what runs it. */
+static int bam_share_parted(Compiler *c, int id, const char *sym) {
+  int ws = (int)nt_int(c->nt, id, "bam_shares", 0) - 1;
+  if (ws < 0 || ws >= c->nscopes || c->scopes[ws].def_node < 0) return 0;
+  if (!elab_name_has_multi(c, sym) && !elab_name_has_undef(c, sym) && !elab_name_may_be_gone(c, sym) &&
+      !elab_method_late(c, sym)) return 0;
+  int site = (int)nt_int(c->nt, c->scopes[ws].def_node, "bam_site", 0) - 1;
+  if (site < 0 || site == id) return 0;
+  BamKey a = {0}, b = {0};
+  bam_key_targets(c, &a, id, sym);
+  bam_key_targets(c, &b, site, sym);
+  int parted = strcmp(a.p, b.p) != 0;
+  free(a.p);
+  free(b.p);
+  return parted;
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   /* (repin wrappers made in an earlier round whose receiver type settled since) */
@@ -13743,6 +13821,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
   TyKind *rt_of = sp_xmalloc((size_t)nmcalls * sizeof *rt_of);
   int *reader_of = sp_xcalloc((size_t)nmcalls, sizeof *reader_of);
   const char *reader_wrapper[BAM_NREADERS][2] = {0};
+  SpStrIntMap share = {0};   /* the wrappers captures share, by bam_share_key */
+  for (int s = 0; s < c->nscopes; s++) {
+    const char *key = c->scopes[s].def_node >= 0 ? nt_str(nt, c->scopes[s].def_node, "bam_share_key") : NULL;
+    if (key) sp_strint_put_copy(&share, key, s, 1024);
+  }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     rt_of[q] = bam_prescan_recv_type(c, id, r, &reader_of[q]);
@@ -13763,6 +13846,17 @@ static int desugar_builtin_method_obj(Compiler *c) {
       continue;
     }
     const char *sym = method_sym_arg(c, id);
+    if (nt_int(nt, id, "bam_shares", 0)) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      const char *was = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;
+      /* (what it stores into its own receiver, as the first pass above asks at the one site a wrapper records) */
+      if (was && !imcap && !g_infer_optimistic && bam_widen_stored_array(c, was, recv, rt_of[q])) changed = 1;
+      if (!was || !bam_share_parted(c, id, was)) continue;
+      nt_node_set_int(nt, id, "bam_shares", 0);
+      nt_node_set_int(nt, id, "bam_own_wrapper", 1);
+      nt_node_set_str(nt, av[0], "value", was);
+      sym = nt_str(nt, av[0], "value");
+    }
     if (!sym || !sym[0] || sym[0] == '_') continue;
     if (!imcap && bam_class_new(c, id, recv, sym)) { changed = 1; continue; }
     if (!imcap && bam_public_auto_private(c, id, recv, sym)) { changed = 1; continue; }
@@ -13817,7 +13911,27 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (!bam_compute_arity(c, id, reader_of[q], &p)) continue;
     const char **shared = reader_of[q] ? &reader_wrapper[reader_of[q] - 1][p.passed != 0] : NULL;
     if (shared && *shared) { bam_retarget(nt, id, p.sym, *shared); changed = 1; continue; }
+    char *key = bam_share_key(c, id, bsm, reader_of[q], &p);
+    int had = key ? sp_strint_get(&share, key, -1) : -1;
+    if (had >= 0) {
+      int hdef = c->scopes[had].def_node, by = (int)nt_int(nt, hdef, "bam_site", 0) - 1;
+      /* (what the wrapper runs is asked at a capture that may run) */
+      if (by >= 0 && !comp_scope_may_run(c, c->nscope[by]) && comp_scope_may_run(c, c->nscope[id])) {
+        nt_node_set_int(nt, hdef, "bam_site", id + 1);
+        nt_node_set_int(nt, by, "bam_shares", had + 1);
+      }
+      bam_retarget(nt, id, p.sym, c->scopes[had].name);
+      nt_node_set_int(nt, id, "bam_shares", had + 1);
+      free(key);
+      changed = 1;
+      continue;
+    }
     int def = bam_synth_wrapper(c, id, bsm, wname, reader_of[q], &p);
+    if (key) {
+      nt_node_set_str(nt, def, "bam_share_key", key);
+      sp_strint_put_copy(&share, key, comp_scope_of(c, nt_ref(nt, def, "body"))->idx, 1024);
+      free(key);
+    }
     bam_retarget(nt, id, p.sym, wname);
     if (shared) *shared = nt_str(nt, def, "name");
     changed = 1;
@@ -13827,6 +13941,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
   free(rt_of);
   free(reader_of);
   free(mcalls);
+  sp_strint_free_owned(&share);
   bam_tab_free();
   bsu_tab_free();
   return changed;
@@ -37618,7 +37733,7 @@ static int pf_scope_named(Compiler *c, const Scope *src, const char *name) {
   if (src->class_id < 0) return comp_method_index(c, name);
   return (src->is_cmethod ? comp_cmethod_in_class : comp_method_in_class)(c, src->class_id, name);
 }
-static char *pf_top_receiver_versions(Compiler *c, int n0) {
+static char *pf_top_receiver_versions(Compiler *c, int n0, ANameHash *over) {
   const NodeTable *nt = c->nt;
   char *mark = sp_xcalloc(n0 > 0 ? (size_t)n0 : 1, 1);
   /* (the names a top-level def yields under, any version of them: a call
@@ -37636,15 +37751,26 @@ static char *pf_top_receiver_versions(Compiler *c, int n0) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
-    if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
-    if (anh_has(&of_object, name) && ty_is_object(infer_type(c, recv))) {
+    if (!name) continue;
+    /* (a bare call's def is spliced in, but where a class below self's overrides it: cplan_self_root_override) */
+    int self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+    if (!self && anh_has(&of_object, name) && ty_is_object(infer_type(c, recv))) {
       const CallPlan p = cplan_user_fresh(c, id);
       if (p.mi >= 0 && p.mi < n0 && p.via == UC_REOPEN && c->scopes[p.mi].class_id == oc) mark[p.mi] = 1;
     }
+    if (self) {
+      const Scope *ss = comp_scope_of(c, id);
+      if (!ss || ss->class_id < 0 || ss->is_cmethod || !cplan_class_has_below(c, ss->class_id)) continue;
+    }
     int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
-    if (tm < 0 || !c->scopes[tm].name || !anh_has(&yielding, c->scopes[tm].name)) continue;
+    if (tm < 0 || !c->scopes[tm].name || (nt_ref(nt, id, "block") < 0 && !anh_has(&yielding, c->scopes[tm].name))) continue;
     const CallPlan p = cplan_user_fresh(c, id);
-    if (p.mi >= 0 && p.mi < n0 && cplan_root_reopen_call(c, id, &p) && c->scopes[p.mi].class_id < 0) mark[p.mi] = 1;
+    if (p.mi < 0 || p.mi >= n0 || c->scopes[p.mi].class_id >= 0) continue;
+    if (p.via == UC_INST && cplan_plan_root_switch(c, &p, p.owner_ci)) {
+      mark[p.mi] = c->scopes[p.mi].yields;
+      if (!anh_has(over, name)) anh_add(over, name);
+    }
+    if (!self && cplan_root_reopen_call(c, id, &p)) mark[p.mi] = 1;
   }
   anh_free(&yielding);
   anh_free(&of_object);
@@ -38219,7 +38345,8 @@ int make_yield_proc_forms(Compiler *c) {
   int made = 0, n0 = c->nscopes;
   mark_ctor_cycles(c);
   char *init_versions = pf_init_versions(c, n0);
-  char *top_recv = pf_top_receiver_versions(c, n0);
+  ANameHash top_over; memset(&top_over, 0, sizeof top_over);
+  char *top_recv = pf_top_receiver_versions(c, n0, &top_over);
   PfImpliedSites implied_sites = { 0 };
   char *entry_arms = pf_entry_arm_versions(c, n0);
   PfNames names = { 0 };
@@ -38315,8 +38442,8 @@ int make_yield_proc_forms(Compiler *c) {
     int entry_arm = (src->replaced && named >= 0 && named != s && c->scopes[named].entry && !c->scopes[named].yields) ||
                     (s < n0 && entry_arms[s]);
     /* (whether a caller other than the unspliced call of blk_captured may run the clone) */
-    int other_caller = src->class_id < 0 || shadow_clone || exc_init || exc_reopen || display || conv || exc_text || hook ||
-                       case_eqq || init_version || entry_arm || top_bound ||
+    int other_caller = src->class_id < 0 || (!src->is_cmethod && anh_has(&top_over, src->name)) || shadow_clone ||
+                       exc_init || exc_reopen || display || conv || exc_text || hook || case_eqq || init_version || entry_arm || top_bound ||
                        pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) || pf_alias_wanted(c, src) ||
                        pf_in_class_dispatch(c, src) || (src->ctor_cycle && ctor_graph_init(c, s)) ||
                        pf_cmethod_super_wanted(c, s);
@@ -38449,6 +38576,7 @@ int make_yield_proc_forms(Compiler *c) {
   free(init_versions);
   free(entry_arms);
   free(top_recv);
+  anh_free(&top_over);
   free(implied_sites.v);
   free(implied_sites.name);
   pf_names_free(&names);
@@ -38961,6 +39089,80 @@ static int poly_dispatch_nullable(Compiler *c, int v, const char *cn) {
    result slot still has to hold an arm's nil). */
 int an_poly_dispatch_nullable(Compiler *c, int v, const char *cn) {
   return poly_dispatch_nullable(c, v, cn);
+}
+
+static int call_block_tail(Compiler *c, int call);
+static int block_jumps_nil(Compiler *c, int blk);
+/* Can the block call `call` hands to its method answer nil: the literal's
+   tail or a jump of it, or, for the caller's own block passed on, that of a
+   block written at one of the caller's calls? */
+static int call_block_answers_nil(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, call, "block"), tails[64], n = 0;
+  if (blk < 0) return 0;
+  if (nt_kind(nt, blk) == NK_BlockNode) {
+    if (block_jumps_nil(c, blk) || (tails[0] = call_block_tail(c, call)) < 0) return 1;
+    n = 1;
+  }
+  else {
+    Scope *fs = call_forwards_own_block(c, call) ? comp_scope_of(c, call) : NULL;
+    if (!fs) return 1;
+    int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
+    n = yield_block_tails(c, (int)(fs - c->scopes), tails, (int)(sizeof tails / sizeof tails[0]));
+    yield_block_tails_next = sv_ybn;
+    if (n >= (int)(sizeof tails / sizeof tails[0])) return 1;
+  }
+  for (int i = 0; i < n; i++) {
+    TyKind t = infer_type(c, tails[i]);
+    if (ty_is_nil_void_or_unknown(t) || t == TY_POLY || nullable_int_value(c, tails[i])) return 1;
+  }
+  return 0;
+}
+int an_dispatch_hands_block_nil(Compiler *c, int call, int cid, int mi, const char *name) {
+  if (cid < 0 || nt_ref(c->nt, call, "block") < 0) return 0;
+  int nd = 0, over = 0, takes = mi >= 0 && c->scopes[mi].yields;
+  const int *ds = comp_descendants(c, cid, &nd);
+  for (int i = 0; i < nd && !(over && takes); i++) {
+    int kmi = call_target(c, call, ds[i], name, 0, NULL);
+    if (kmi < 0 || kmi == mi) continue;
+    over = 1;
+    const Scope *k = &c->scopes[kmi];
+    takes |= k->yields || k->entry || k->mixin_guarded || (k->blk_param && k->blk_param[0]);
+  }
+  return over && takes && call_block_answers_nil(c, call);
+}
+
+int an_scope_overrides(Compiler *c, int mi) {
+  const Scope *s = &c->scopes[mi];
+  if (!s->name || s->class_id < 0 || s->is_cmethod) return 0;
+  int up = c->classes[s->class_id].parent;
+  return (up >= 0 && call_target(c, -1, up, s->name, 0, NULL) >= 0) || cplan_root_method(c, -1, "Object", s->name, NULL) >= 0;
+}
+/* Does call v pass its method's block on to a method that yields, in an
+   override? A switch may hand the override that block, whose call no walk of
+   the override's own calls finds: its value, read out of a proc, may be nil. */
+static int arm_passes_block_on(Compiler *c, int v) {
+  if (!call_forwards_own_block(c, v)) return 0;
+  const Scope *s = comp_scope_of(c, v);
+  if (!s) return 0;
+  int to = cplan_user_fresh(c, v).mi;
+  if (to < 0 || !c->scopes[to].yields) return 0;
+  return an_scope_overrides(c, (int)(s - c->scopes));
+}
+/* The same question of the switch between Object's method or a top-level def
+   and the overrides below the receiver's class (cplan_plan_root_switch),
+   whose arms the plan names. */
+static int root_switch_nullable(Compiler *c, int v, const CallPlan *p, const char *cn) {
+  TyKind vt = infer_type(c, v);
+  int nil_rides = vt == TY_INT || vt == TY_FLOAT || vt == TY_NIL, nd = 0;
+  const int *ds = comp_descendants(c, p->owner_ci, &nd);
+  if (nil_rides && an_dispatch_hands_block_nil(c, v, p->owner_ci, p->mi, cn)) return 1;
+  for (int i = -1; i < nd; i++) {
+    int si = i < 0 ? p->mi : call_target(c, v, ds[i], cn, 0, NULL);
+    /* (a nil-answering one whatever the call is typed: a `break` of another kind boxes the call, not the switch) */
+    if (si >= 0 && (c->scopes[si].ret == TY_NIL || (nil_rides ? method_answers_nil(&c->scopes[si]) : c->scopes[si].ret_nullable_int))) return 1;
+  }
+  return 0;
 }
 
 /* Call `call` on class `cid` dispatches over the method `name` resolves to
@@ -43387,7 +43589,10 @@ static int niv_call_target_nullable(Compiler *c, const NodeTable *nt, int v,
           return 1;
       }
       mi = call_target(c, v, ocid, cn, 0, NULL);
-      if (mi < 0 && cplan_subclass_dispatch(c, v, ocid, cn)) return poly_dispatch_nullable(c, v, cn);
+      if (mi < 0 && cplan_subclass_dispatch(c, v, ocid, cn)) {
+        const CallPlan sp = cplan_user_fresh(c, v);
+        return cplan_plan_root_switch(c, &sp, ocid) ? root_switch_nullable(c, v, &sp, cn) : poly_dispatch_nullable(c, v, cn);
+      }
     } else if (nt_is_const_ref_kind(nt_kind(nt, rcv))) {
       int rci = const_node_class_index(c, rcv);
       if (rci >= 0) mi = call_target(c, v, rci, cn, CT_CMETHOD, NULL);
@@ -43429,16 +43634,18 @@ static int niv_call_target_nullable(Compiler *c, const NodeTable *nt, int v,
     Scope *cs = comp_scope_of(c, v);
     if (cs && cs->class_id >= 0 && niv_attr_reader_nullable(c, v, cs->class_id, cn, NULL)) return 1;
   }
+  if (arm_passes_block_on(c, v)) return 1;
   TyKind vt = nn_node_type(c, v);
   if (vt != TY_INT && vt != TY_FLOAT && vt != TY_NIL) return 0;
   if (rcv < 0) {
     if (mi >= 0 && method_answers_nil(&c->scopes[mi])) return 1;
     Scope *ss = comp_scope_of(c, v);
+    if (ss && ss->class_id >= 0 && !ss->is_cmethod && an_dispatch_hands_block_nil(c, v, ss->class_id, mi, cn)) return 1;
     return ss && ss->class_id >= 0 &&
            dispatch_answers_nil(c, v, ss->class_id, cn, ss->is_cmethod && mi >= 0 && c->scopes[mi].is_cmethod);
   }
   TyKind rt = nn_node_type(c, rcv);
-  if (ty_is_object(rt)) return dispatch_answers_nil(c, v, ty_object_class(rt), cn, 0);
+  if (ty_is_object(rt)) return an_dispatch_hands_block_nil(c, v, ty_object_class(rt), mi, cn) || dispatch_answers_nil(c, v, ty_object_class(rt), cn, 0);
   if (nt_is_const_ref_kind(nt_kind(nt, rcv)))
     return dispatch_answers_nil(c, v, const_node_class_index(c, rcv), cn, 1);
   if (nt_kind(nt, rcv) == NK_CallNode && nt_name_is(nt, rcv, SYM_CLASS) &&
@@ -50743,6 +50950,15 @@ static int bo_read_rebound(Compiler *c, int x, int be) {
   }
   return 0;
 }
+/* Does operand `x` read what a positional argument from av[k] on, held
+   ahead of the call, may change (`m(x, (x = 7), &b)`)? */
+static int bo_later_arg_rebinds(Compiler *c, int x, const int *av, int k, int an) {
+  for (; k < an; k++) {
+    NodeKind ak = nt_kind(c->nt, av[k]);
+    if (ak != NK_KeywordHashNode && (ak == NK_SplatNode || bo_may_act(c, av[k])) && bo_read_rebound(c, x, av[k])) return 1;
+  }
+  return 0;
+}
 static void bo_hold_ref(BoHoist *h, int node, const char *key, int effect, int later) {
   NodeTable *nt = (NodeTable *)h->c->nt;
   int from = nt_ref(nt, node, key);
@@ -50903,6 +51119,14 @@ static int bo_convert(NodeTable *nt, int e) {
   return un;
 }
 
+/* May `**h` be held as {**h}? Not where a #to_hash of the program always
+   raises: a Hash literal that spreads its answer has no type. */
+static int bo_spreads_held(Compiler *c) {
+  for (int s = an_scopes_named_first(c, "to_hash"); s >= 0; s = an_scopes_named_next(c, "to_hash", s))
+    if (!c->scopes[s].is_cmethod && scope_always_raises(c, s)) return 0;
+  return 1;
+}
+
 /* `recv.m(args, &expr)`: Ruby evaluates the receiver, then the arguments, then
    the block expression. The emitted C passes the block as one more function
    argument (or hoists it ahead of a Class-value dispatch, #4992), and C leaves
@@ -50918,6 +51142,7 @@ static int bo_convert(NodeTable *nt, int e) {
    the parentheses, keeping its id, line and scope. */
 static void desugar_block_arg_order(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int spreads = -1;   /* may a `**` be held: bo_spreads_held, asked at the first */
   ANameHash names;
   memset(&names, 0, sizeof names);
   for (int id = from; id < count; id++) {
@@ -50966,6 +51191,10 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
       else if (ak == NK_KeywordHashNode) {
         int en = 0; const int *el = nt_arr(nt, av0[k], "elements", &en);
         for (int e = 0; e < en; e++) {
+          if (nt_kind(nt, el[e]) == NK_AssocSplatNode && nt_ref(nt, el[e], "value") >= 0) {
+            if (spreads < 0) spreads = bo_spreads_held(c);
+            if (spreads) { ahead = 1; last_kw_effect = e; continue; }
+          }
           if (nt_kind(nt, el[e]) != NK_AssocNode) { plain = 0; break; }
           int key = nt_ref(nt, el[e], "key"), value = nt_ref(nt, el[e], "value");
           if (bo_may_act(c, key) || bo_may_act(c, value)) { ahead = 1; last_kw_effect = e; }
@@ -51008,7 +51237,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     /* A sequence can reassign even a plain read: capture the receiver and
        arguments before it, inside the call's own evaluation site. */
     int kw_effect = last_kw_effect >= 0 ? nt_argv_kwh(nt, av, an) : -1;
-    int nrecv = bo_hoist(&h, recv, safe || rb_recv || bo_read_rebound(c, recv, kw_effect));
+    int nrecv = bo_hoist(&h, recv, safe || rb_recv || bo_read_rebound(c, recv, kw_effect) || bo_later_arg_rebinds(c, recv, av, 0, an));
     int nhead = h.ns;
     for (int k = 0; k < an; k++) {
       NodeKind ak = nt_kind(nt, av[k]);
@@ -51029,6 +51258,15 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
         int *el = sp_xmalloc(sizeof(int) * (size_t)(en > 0 ? en : 1));
         for (int e = 0; e < en; e++) el[e] = el0[e];
         for (int e = 0; e < en; e++) {
+          /* `**h` spreads what h holds now, as `*a` does: {**h} is held. */
+          if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
+            int hash = nt_new_node(nt, "HashNode");
+            nt_node_set_arr(nt, hash, "elements", &el[e], 1);
+            int held = bo_hoist(&h, hash, 1);
+            el[e] = nt_new_node(nt, "AssocSplatNode");
+            nt_node_set_ref(nt, el[e], "value", held);
+            continue;
+          }
           /* A literal keyword is the parameter name. It cannot change
              and replacing it with a temporary loses the binding. */
           if (nt_kind(nt, nt_ref(nt, el[e], "key")) != NK_SymbolNode)
@@ -51036,10 +51274,11 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
           /* A later keyword value may also write a local read here. */
           bo_hold_ref(&h, el[e], "value", effect, e < last_kw_effect);
         }
+        nt_node_set_arr(nt, av[k], "elements", el, en);
         free(el);
       }
       else av[k] = bo_hoist(&h, av[k], bo_read_rebound(c, av[k], effect) ||
-                                          bo_read_rebound(c, av[k], kw_effect));
+                                          bo_read_rebound(c, av[k], kw_effect) || bo_later_arg_rebinds(c, av[k], av, k + 1, an));
     }
     /* `&(log; proc { ... })`: the sequence's statements run here, in turn,
        and the proc literal they end in is the block itself -- hoisted whole,

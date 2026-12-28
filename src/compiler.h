@@ -2487,6 +2487,7 @@ typedef struct {
      guard entry */
   int ver_built;
   unsigned ver_memo_gen;   /* ver_memo_drop counts here (yvt_sup_index) */
+  unsigned ver_mark_gen;   /* counts each write of a version's pin, its scope and the scopes' versioned marks (cl_getter_targets) */
   /* --method-table-check: the reads of the method tables made outside
      call_target (method_table_check.h); NULL without the flag */
   struct MethodTableCheck *mtab;

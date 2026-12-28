@@ -31504,6 +31504,7 @@ static int ver_first_stmt(const NodeTable *nt, int stmts) {
 /* (in the order of the nodes, for ct_pin_of: an entry's nodes come after
    every earlier entry's, so a pin moves past its own entry's at most) */
 static void ver_pin(Compiler *c, int node, int scope, int vis) {
+  c->ver_mark_gen++;
   if (!(c->nver_pins & (c->nver_pins - 1))) c->ver_pins = sp_xrealloc(c->ver_pins, sizeof *c->ver_pins * (size_t)(c->nver_pins ? 2 * c->nver_pins : 1));
   int i = c->nver_pins++;
   for (; i > 0 && c->ver_pins[i - 1].node > node; i--) c->ver_pins[i] = c->ver_pins[i - 1];
@@ -31543,7 +31544,7 @@ void cplan_ver_unpin(Compiler *c, int node) {
   int lo = 0, hi = c->nver_pins - 1;
   while (lo <= hi) {
     int mid = (lo + hi) / 2, at = c->ver_pins[mid].node;
-    if (at == node) { memmove(&c->ver_pins[mid], &c->ver_pins[mid + 1], (size_t)(c->nver_pins - mid - 1) * sizeof *c->ver_pins); c->nver_pins--; return; }
+    if (at == node) { memmove(&c->ver_pins[mid], &c->ver_pins[mid + 1], (size_t)(c->nver_pins - mid - 1) * sizeof *c->ver_pins); c->nver_pins--; c->ver_mark_gen++; return; }
     if (at < node) lo = mid + 1;
     else hi = mid - 1;
   }

@@ -1439,8 +1439,9 @@ int elab_closing_words_late(Compiler *c, int k, const char *name, int cls);
 /* Does class or module cls's own history of `name` (a def, a word, an undef, a removal) hold an entry that may run at
    or after point from, or one the record places nowhere? 1 too where the record cannot answer. */
 int elab_own_changes_after(Compiler *c, int cls, const char *name, LoadPoint from);
-/* Does class or module cls's own history of `name` hold an entry (1 too where the record cannot answer)? */
-int elab_own_has(Compiler *c, int cls, const char *name);
+/* Does class or module cls's own history of `name`, its singleton side's for sg, hold an entry (1 too where the record
+   cannot answer)? */
+int elab_own_has(Compiler *c, int cls, const char *name, int sg);
 /* The number of entries of class or module cls's own history of `name`, each placed, under no condition and not in a
    body; *late the node of the one that runs after point from (-1 for none). -1 where the record cannot answer, an
    entry is not so, or more than one runs after from. */

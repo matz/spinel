@@ -66770,6 +66770,9 @@ static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint f
   int late_def = -1, ne = elab_own_entries(c, m, nm, from, &late_def);
   if (ne < 0) return -1;
   int path[64], next = 0, late_ext = -1, np = mm_path_classes(c, k, module_recv, path, 64);
+  /* (no class on the path has a class-side entry of the name, a word among them, `K.public_class_method :blorp`) */
+  for (int i = 0; i < np; i++)
+    if (elab_own_has(c, path[i], nm, 1)) return -1;
   for (int i = 0; i < np; i++) {
     int nmx = 0;
     const LrMixin *mx = elab_class_mixins(c, path[i], &nmx);
@@ -66886,7 +66889,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       if (ext && mm_core_mixes_in(c, m) && mm_extend_noop(c, k, m, first)) ext = 0;
       /* (a module with no entry of its own of the name holds it through a module it mixes in, which the loop reads
          itself, extend and no-op alike: `module R; include Q; end` and `class Object; include Q; extend R; end`) */
-      if (ext && !undef && !elab_own_has(c, m, nm)) ext = 0;
+      if (ext && !undef && !elab_own_has(c, m, nm, 0)) ext = 0;
       if (ext == 1 && mm_core_mixes_in(c, m)) ext = 2;
       /* (a protected holder answers a caller whose self is kind of the module, which this rewrite cannot read) */
       int prot = !undef && mv == SP_VIS_PROTECTED;

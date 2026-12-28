@@ -8774,7 +8774,7 @@ static unsigned char iwcu_call_kind(const NodeTable *nt, int id, const char *nm,
   else if (sp_streq(nm, "[]=") && an == 2) return IWCU_ASET2;
   else if (sp_streq(nm, "store") && an == 2) return IWCU_STORE;
   else if (is_hash_default_setter(nm) && an == 1 && nt_kind(nt, argv[0]) != NK_NilNode) return IWCU_DEFAULT_SET;
-  else if (is_hash_transform_bang(nm) && an == 0 && blk < 0) return IWCU_TRANSFORM_BANG;
+  else if (is_hash_transform_bang(nm)) return IWCU_TRANSFORM_BANG;
   else if (is_hash_merge_bang(nm) && an >= 1) return IWCU_MERGE_BANG;
   else if (sp_streq(nm, "[]=") && an == 3) return IWCU_ASET3;
   else if (sp_streq(nm, "fill") && an == 1 && nt_kind(nt, argv[0]) == NK_SplatNode && blk < 0) return IWCU_FILL_SPLAT;
@@ -9386,7 +9386,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
   case IWCU_TRANSFORM_BANG:
     if (st->recv >= 0) {
       TyKind rt = infer_type(c, st->recv);
-      if (ty_is_hash(rt) || (rt == TY_POLY && an_boxed_bang_enum(c, id))) {
+      if (ty_is_hash(rt) || rt == TY_POLY) {
         const char *name = ent->sym ? ent->sym : nt_str(nt, id, "name");
         int keys = name && sp_streq(name, "transform_keys!");
         *changed |= widen_hash_arg_for_store(c, st->recv, keys ? TY_POLY : TY_UNKNOWN, keys ? TY_UNKNOWN : TY_POLY);

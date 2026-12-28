@@ -16020,6 +16020,7 @@ sp_RbVal sp_poly_delete_at(sp_RbVal v, sp_int i);
    unit that asks. */
 sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal));
 sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk);
+sp_RbVal sp_poly_transform_keys_bang_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk);
 
 static SP_O0_INLINE sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
   if (op == SP_PENUM_MIN && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OBJ_RANGE && recv.v.p &&

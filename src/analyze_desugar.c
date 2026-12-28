@@ -41437,7 +41437,8 @@ static char (*chk_pairs)[3][32];   /* (and the def's visibility word, "" for non
 static int *chk_defs;   /* (and its def node) */
 /* (and 1 for a pair of a header that names an alias which may hold another builtin or no builtin where it runs
    (`R = Integer; R = Float if c; class R`): the def may be that builtin's or not, so the pair may add a refusal
-   but hides none, nor says that the program's def is what runs) */
+   but hides none, nor says that the program's def is what runs; 2 where only an ancestor's constant may stand in
+   for the builtin (`include Mx; MD = MatchData`, Mx has its own MatchData)) */
 static int *chk_maybe;
 static int chk_n, chk_cap, chk_dcap, chk_mcap;
 /* The constants of the program written from a constant (`Rng = Range`,
@@ -41895,6 +41896,8 @@ static void cca_reach_1(const char *path, int at, int via);
 /* cca_other: a history the query searched may end at no builtin (a new class or module, a nil, a name no write
    binds, or a constant an ancestor may hold), so the header may reopen no builtin */
 static int cca_other;
+/* cca_other_anc: only an ancestor's constant that a bare value may read makes the query unsure (cca_anc_may_hold) */
+static int cca_other_anc;
 /* (the states still to search, as cca_memo indexes: a long chain of aliases is searched in a loop, not by
    recursion) */
 static int *cca_todo, cca_ntodo, cca_tcap;
@@ -41979,7 +41982,7 @@ static void cca_reach_1(const char *path, int at, int via) {
       /* (`Object::Range` that no frame's own Object holds is the top level's) */
       while (strncmp(from, "Object::", 8) == 0) memmove(from, from + 8, strlen(from + 8) + 1);
       /* (a name no frame holds, read in a frame with ancestors: an ancestor may hold it) */
-      if (lx[0] && !sp_streq(lx, ";") && sp_streq(from, cca_v[i].from) && cca_anc_may_hold(lx, from)) cca_other = 1;
+      if (lx[0] && !sp_streq(lx, ";") && sp_streq(from, cca_v[i].from) && cca_anc_may_hold(lx, from)) cca_other_anc = 1;
       cca_reach(from, cca_v[i].node, 1);
       if (!outer[0]) break;
       snprintf(lx, sizeof lx, "%s", outer);
@@ -42016,7 +42019,7 @@ static int cdef_alias_builtins(const CondDef *d) {
   }
   path[n] = '\0';
   cca_nm = 0;
-  cca_other = 0;
+  cca_other = cca_other_anc = 0;
   cca_ntodo = 0;
   if (cca_mixcap) for (int i = 0; i < cca_mixcap; i++) cca_mix[i] = -1;
   cca_reach(path, d->cls, 0);
@@ -42097,7 +42100,7 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
        builtin itself, so the hook is the builtin's: one pair for each
        builtin the alias may hold there) */
     int nreal = v[i].cls >= 0 && cn && !cdef_def_in_builtin_class(c, &v[i]) ? cdef_alias_builtins(&v[i]) : 0;
-    int maybe = nreal > 1 || (nreal && cca_other);
+    int maybe = nreal > 1 || (nreal && cca_other) ? 1 : nreal && cca_other_anc ? 2 : 0;
     for (int r = 0; r < (nreal ? nreal : 1); r++) {
       const char *on = nreal ? cca_found[r] : cn;
       if (!on || strlen(on) >= 32 ||
@@ -42117,15 +42120,19 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
 }
 /* The class whose reopening defines `hook` for a value of builtin class
    `cls`: cls itself, else Object, Kernel or BasicObject; NULL for none */
-/* (chk_sure_only: only the pairs whose def is certainly the class's, chk_maybe) */
+/* (chk_sure_only: 1 for only the pairs whose def is certainly the class's, 2 for those and the ones an alias
+   that may run or not gives, chk_maybe) */
 static int chk_sure_only;
+static int chk_skip_maybe(int i) {
+  return chk_sure_only && chk_maybe[i] && (chk_sure_only == 1 || chk_maybe[i] == 2);
+}
 const char *conv_hook_owner(const char *cls, const char *hook) {
   static const char *const base[] = { "Object", "Kernel", "BasicObject", NULL };
   for (int i = 0; i < chk_n; i++)
-    if (sp_streq(chk_pairs[i][0], cls) && sp_streq(chk_pairs[i][1], hook) && !(chk_sure_only && chk_maybe[i])) return chk_pairs[i][0];
+    if (sp_streq(chk_pairs[i][0], cls) && sp_streq(chk_pairs[i][1], hook) && !chk_skip_maybe(i)) return chk_pairs[i][0];
   for (int b = 0; base[b]; b++)
     for (int i = 0; i < chk_n; i++)
-      if (sp_streq(chk_pairs[i][0], base[b]) && sp_streq(chk_pairs[i][1], hook) && !(chk_sure_only && chk_maybe[i])) return base[b];
+      if (sp_streq(chk_pairs[i][0], base[b]) && sp_streq(chk_pairs[i][1], hook) && !chk_skip_maybe(i)) return base[b];
   return NULL;
 }
 /* The builtin class a value of static kind t is, for the conversion hooks
@@ -42151,6 +42158,12 @@ static int chk_site_answers(const char *cls, const char *hook, const char *owner
   return 0;
 }
 static void refuse_conv_hook_ty(Compiler *c, int site, TyKind t, const char *hook, const char *also);
+/* Is the conversion of a value of class cls through hook, whose def owner gives, one that would not call it? */
+static int chk_owner_refuses(const char *cls, const char *hook, const char *owner) {
+  if (!owner || chk_site_answers(cls, hook, owner)) return 0;
+  /* (a builtin class's own hook stands ahead of Object's: a String's to_str) */
+  return !(is_object_base_name(owner) && builtin_answers_ahead_of(cls, hook, owner));
+}
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook) {
   TyKind t = comp_ntype(c, val);
   /* (a literal is of its class, whatever slot holds it) */
@@ -42220,10 +42233,17 @@ static void refuse_conv_hook_ty(Compiler *c, int site, TyKind t, const char *hoo
     /* (...and Object's to_str, which its conversion calls: emit_obj_conv, emit_path_expr) */
     if (cls && !is_object_base_name(cls) && sp_streq(hook, "to_str")) return;
   }
+  /* (the owner by every pair, and by the sure ones: a def that may be cls's or not may leave Object's as the one
+     that runs, so the site is refused where either owner would be) */
   const char *owner = cls ? conv_hook_owner(cls, hook) : NULL;
-  if (!owner || chk_site_answers(cls, hook, owner)) return;
-  /* (a builtin class's own hook stands ahead of Object's: a String's to_str) */
-  if (is_object_base_name(owner) && builtin_answers_ahead_of(cls, hook, owner)) return;
+  chk_sure_only = 1;
+  const char *sowner = cls ? conv_hook_owner(cls, hook) : NULL;
+  chk_sure_only = 0;
+  /* (where a pair that may be cls's or not names cls and the sure ones name another owner or none, the def
+     that runs depends on what the alias holds: refused too) */
+  int split = owner && sowner != owner && sp_streq(owner, cls);
+  if (!split && !chk_owner_refuses(cls, hook, owner)) owner = sowner != owner && chk_owner_refuses(cls, hook, sowner) ? sowner : NULL;
+  if (!owner) return;
   snprintf(msg, sizeof msg, "an implicit conversion of a value of class %s through %s#%s, which the program redefines, is not supported: "
            "the conversion would not call it; call %s explicitly here (see docs/limitations.md)", cls, owner, hook, hook);
   unsupported_feature_collect(c, site, msg);
@@ -42295,7 +42315,21 @@ NodeKind block_arg_bool_literal(Compiler *c, int e) {
    the block takes as it is (another answer is checked as any value) */
 static void refuse_conv_hook_block_arg(Compiler *c, int site, int e, int depth) {
   int v = chk_temp_value(c, e);
-  if (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && nt_int(c->nt, v, "implied_conv", 0) && comp_ntype(c, v) == TY_PROC) return;
+  if (v >= 0 && nt_kind(c->nt, v) == NK_CallNode && nt_int(c->nt, v, "implied_conv", 0) && comp_ntype(c, v) == TY_PROC) {
+    /* (the call the block argument makes runs the to_proc the tables hold: where a def through an alias may be the
+       value's class's or not, chk_maybe, it may not be that one) */
+    int r = nt_ref(c->nt, v, "receiver");
+    const char *rc = r >= 0 ? chk_class_of(comp_ntype(c, r)) : NULL;
+    for (int i = 0; rc && i < chk_n; i++)
+      if (chk_maybe[i] && sp_streq(chk_pairs[i][0], rc) && sp_streq(chk_pairs[i][1], "to_proc")) {
+        char msg[320];
+        snprintf(msg, sizeof msg, "a block argument of class %s, which a class header that names a constant alias may "
+                 "give its own to_proc, is not supported: the conversion may not call it (see docs/limitations.md)", rc);
+        unsupported_feature_collect(c, site, msg);
+        return;
+      }
+    return;
+  }
   int lv[8], nl = chk_value_leaves(c->nt, v, lv, 0, 8);
   if (nl <= 0 || depth >= 4) { refuse_conv_hook_at(c, site, v, "to_proc"); return; }
   for (int l = 0; l < nl; l++) {
@@ -42395,8 +42429,11 @@ static int chk_exc_def(Compiler *c, int id, int k, const char *name) {
     root = sc >= 0 ? superclass_builtin_exc_name(c, c->nt, sc) : NULL;
     q = sc >= 0 ? const_node_class_index(c, sc) : -1;
   }
+  /* (a def that may be a's or not, chk_maybe, may be public, and hides nothing) */
   for (int i = 0; root && (a = builtin_ancestor_at(root, i)); i++) {
-    int d = is_exc_name(a) ? chk_own_def(c, id, a, name) : 0;
+    if (!is_exc_name(a)) continue;
+    if (chk_own_def(c, id, a, name) == 1) return 1;
+    int d = chk_own_def_in(c, id, a, name, 1);
     if (d) return d;
   }
   return 0;
@@ -42516,7 +42553,20 @@ static void refuse_num_eq_operands(Compiler *c) {
               : av && (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) ? ty_array_elem(rt) : TY_UNKNOWN;
     if (!ty_is_int_or_float(et) && et != TY_BIGINT) continue;
     /* (a program's own == of the number is what runs; === is the builtin's) */
-    if (!sp_streq(nm, "===") && chk_defines_eq(c, id, et == TY_FLOAT ? "Float" : "Integer", 0)) continue;
+    const char *ncls = et == TY_FLOAT ? "Float" : "Integer";
+    if (!sp_streq(nm, "===") && chk_defines_eq(c, id, ncls, 0)) continue;
+    /* (an == through an alias that may hold the number's class or not: the compare may not call it) */
+    int maybe_eq = 0;
+    for (int j = 0; j < chk_n && !maybe_eq && !sp_streq(nm, "==="); j++)
+      maybe_eq = chk_maybe[j] && sp_streq(chk_pairs[j][0], ncls) && sp_streq(chk_pairs[j][1], "==") &&
+                 !chk_before_def(c, id, chk_defs[j]);
+    if (maybe_eq) {
+      char msg[320];
+      snprintf(msg, sizeof msg, "comparing a value of class %s, which a class header that names a constant alias may "
+               "give its own ==, is not supported: the compare may not call it (see docs/limitations.md)", ncls);
+      unsupported_feature_collect(c, id, msg);
+      continue;
+    }
     TyKind t = chk_type(c, v1[0]);
     const char *cls = NULL;
     /* (an exception is asked at run time) */
@@ -42748,9 +42798,9 @@ void refuse_conv_hook_sites(Compiler *c) {
      it raises where it runs (an Object#to_a is behind MatchData's own).
      Where the program may change either another way, the MatchData is
      wrapped as any value without them. */
-  /* (only a def that is certainly MatchData's, File's, IO's or Dir's: one through an alias that may hold another
-     class, chk_maybe, leaves Array() as it is) */
-  chk_sure_only = 1;
+  /* (a def through an alias that may hold the class or not raises too, as one that does: only a def whose alias an
+     ancestor's constant may stand in for, chk_maybe 2, leaves Array() as it is) */
+  chk_sure_only = 2;
   const char *own = conv_hook_owner("MatchData", "to_a");
   c->md_array_own = conv_hook_owner("MatchData", "to_ary") || (own && sp_streq(own, "MatchData")) ? 1
                     : md_conversion_touched(c) ? 2 : 0;

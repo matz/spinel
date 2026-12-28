@@ -21657,7 +21657,9 @@ static int desugar_send_class_recv(Compiler *c) {
         infer_type(c, recv) != TY_CLASS || dsend_class_recv(c, id, recv) >= 0 ||
         call_target(c, id, -1, name, CT_TOP, NULL) < 0 || send_classes_own(c, id, recv, name) != 1) continue;
     int base = nt->count, pair[2] = { recv, nt_new_node(nt, "NilNode") }, zero = ast_int(nt, 0);
-    nt_node_set_ref(nt, id, "receiver", ast_call_args(nt, ast_array(nt, pair, 2), "[]", &zero, 1));
+    int box = ast_call_args(nt, ast_array(nt, pair, 2), "[]", &zero, 1);
+    nt_mark_builtin_call(nt, box);   /* (not the program's own Array#[]) */
+    nt_node_set_ref(nt, id, "receiver", box);
     comp_stamp_nodes_from(c, base, id);
     changed = 1;
   }

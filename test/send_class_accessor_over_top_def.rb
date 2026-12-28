@@ -23,3 +23,27 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+
+# an accessor remove_method took reaches the top-level def, one undef_method took does not
+class Undefd
+  class << self
+    attr_accessor :level
+    undef_method :level
+  end
+end
+class Removed
+  class << self
+    attr_accessor :level
+    remove_method :level, :level=
+  end
+end
+def level = :toplevel
+def level=(v)
+  puts "toplevel= #{v}"
+end
+[Undefd, Removed, 1].each do |x|
+  x.send(:level=, 3)
+  p x.send(:level)
+rescue NoMethodError => e
+  puts e.message
+end

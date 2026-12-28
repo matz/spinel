@@ -8507,10 +8507,14 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
 /* See compiler.h. */
 int send_class_owns(Compiler *c, int call, int recv, int k, const char *name) {
   if (c->classes[k].is_native_class || cls_fact_excludes_class_value(c, recv, k)) return 0;
+  /* (a remove_method took it: the lookup goes on past the class. After an undef it ends there) */
+  int gone = cplan_sg_cm_absent_at(c, call, k, name, 0);
+  if (gone == 1) return 0;
   if (call_target(c, call, k, name, CT_CMETHOD, NULL) >= 0) return 1;
   const char *wb = setter_base(name);
   for (int a = k; a >= 0; a = c->classes[a].parent)
-    if (wb ? comp_is_sg_writer(&c->classes[a], wb) : comp_is_sg_reader(&c->classes[a], name)) return 1;
+    if ((wb ? comp_is_sg_writer(&c->classes[a], wb) : comp_is_sg_reader(&c->classes[a], name)) &&
+        (gone == 2 || !cplan_sg_accessor_gone_at(c, call, a, name))) return 1;
   return 0;
 }
 /* See compiler.h. */

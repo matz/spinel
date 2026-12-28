@@ -25,3 +25,8 @@ top 5
 [:tophid, 1]
 [:tot, 2]
 private method 'hid' called for class Base
+undefined method 'level' for class Undefd
+toplevel= 3
+:toplevel
+toplevel= 3
+:toplevel

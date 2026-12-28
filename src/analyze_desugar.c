@@ -66523,6 +66523,8 @@ static int mm_cmethod_hook_call(Compiler *c, int id, int k, const char *nm, cons
    none counts for the call) */
 static const int *mm_cur_parent;
 static int mm_saw_soft, mm_saw_hard;
+/* (the call mm_class_call_missing asks for: one that reads an extend marked below as not run is guarded, mm_cond_guard) */
+static int mm_cur_call = -1;
 /* (a rescue around the extend could catch the raise and run on as if the extend had not been made: one in its class
    body, or one around the class body, `begin; class Object; extend Q if c; end; rescue NotImplementedError; end`. An
    extend in a file another file requires may have such a rescue around the require, so only the main file's count) */
@@ -66577,8 +66579,13 @@ static int mm_extend_at(Compiler *c, int u, int m, LoadPoint p, LoadPoint from) 
   /* (an extend that a refusal below made raise counts for no call; one that may yet be made so counts as one that may
      have run, mm_saw_soft) */
   int co = mm_extend_cond_only(c, u, m, 0);
-  if (co == 2) return 0;
   int r = mm_extend_at_1(c, u, m, p, from);
+  /* (the call reads the marked extend as one not run: it raises where the extend has begun, mm_cond_guard) */
+  if (co == 2) {
+    if (r && mm_cur_call >= 0 && !nt_int(c->nt, mm_cur_call, "mm_cond_guarded", 0))
+      nt_node_set_int((NodeTable *)c->nt, mm_cur_call, "mm_cond_guard", 1);
+    return 0;
+  }
   if (r == 2) { if (co == 1) mm_saw_soft = 1; else mm_saw_hard = 1; }
   return r;
 }
@@ -66898,6 +66905,7 @@ static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint f
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
   mm_cur_parent = parent;
+  mm_cur_call = id;
   /* (a call under defined? is asked, not made: the rewrite would answer "method" or "expression" for it, so it keeps
      the plain call's answer) */
   for (int u = parent[id], n = 0; u >= 0 && n < nt->count; u = parent[u], n++)
@@ -67160,6 +67168,32 @@ static int *mm_class_hook_classes(Compiler *c, int *n) {
   }
   mtab_leave(c);
   return out;
+}
+/* A call that reads an extend under a condition as one not run, rewritten: it raises NotImplementedError where the
+   extend has begun (`$__spinel_mmcond`, set ahead of each such extend) */
+static int mm_cond_guard_rewrite(Compiler *c, NodeTable *nt, int id, const int *parent) {
+  int mark = nt->count, p = parent[id];
+  comp_gvar_intern(c, "__spinel_mmcond");
+  nt_node_set_int(nt, id, "mm_cond_guarded", 1);
+  char msg[320];
+  snprintf(msg, sizeof msg, "spinel: a class-side call of `%s` after an extend under a condition, with a class-side "
+           "method_missing that the call may reach, is not supported", nt_str(nt, id, "name"));
+  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+  int rz = fwd_new_node_like(nt, id, "CallNode");
+  nt_node_set_str(nt, rz, "name", "raise");
+  nt_node_set_ref(nt, rz, "arguments", ast_args(nt, ea, 2));
+  nt_set_kernel_fn_call(nt, rz);
+  int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode"), t = nt_new_node(nt, "TrueNode");
+  nt_node_set_arr(nt, qa, "arguments", &t, 1);
+  nt_node_set_str(nt, q, "name", "equal?");
+  nt_node_set_ref(nt, q, "receiver", ast_gvar_read(nt, "$__spinel_mmcond"));
+  nt_node_set_ref(nt, q, "arguments", qa);
+  nt_mark_builtin_call(nt, q);
+  int ifn = mm_if_call(nt, id, q, rz, id, NULL);
+  nt_replace_child(nt, p, id, ifn);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, mark, id);
+  return 1;
 }
 /* ...rewritten: `$__spinel_mmswN ? K.method_missing(:blorp) : K.blorp`, where `$__spinel_mmswN = true` follows the
    statement of the change (mm_late_switch) */
@@ -67538,6 +67572,25 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, x) {
     int mod = nt_int(nt, x, "mm_ext_raise", 0) - 1;
     if (mod < 0 || !nt_name_is(nt, x, SYM_EXTEND)) continue;
+    /* (an extend that is a statement of its branch: the mark ahead of it, `$__spinel_mmcond = true; extend Q`, tells
+       each call that read it as not run that it may have run, and that call raises there, mm_cond_guard_rewrite) */
+    int xl = parent ? parent[x] : -1;
+    if (xl >= 0 && nt_kind(nt, xl) == NK_StatementsNode) {
+      comp_gvar_intern(c, "__spinel_mmcond");
+      int bn = 0, m2 = 0;
+      const int *b = nt_arr(nt, xl, "body", &bn);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+      for (int q = 0; q < bn; q++) {
+        if (b[q] == x) nb[m2++] = ast_gvar_write(nt, "$__spinel_mmcond", nt_new_node(nt, "TrueNode"));
+        nb[m2++] = b[q];
+      }
+      nt_node_set_arr(nt, xl, "body", nb, m2);
+      free(nb);
+      nt_node_set_int(nt, x, "mm_ext_raise", 0);
+      nt_node_set_int(nt, x, "mm_ext_done", 1);
+      changed = 1;
+      continue;
+    }
     char msg[320];
     snprintf(msg, sizeof msg, "spinel: extend %s under a condition, with a class-side method_missing that a call of its "
              "methods may reach, is not supported", c->classes[mod].name ? c->classes[mod].name : "of the module");
@@ -67566,6 +67619,17 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     changed = 1;
   }
   free(wparent);
+  /* (a call that read a marked extend as not run: `$__spinel_mmcond.equal?(true) ? raise(NotImplementedError, ...) :
+     K.blorp`, on the tree as the rewrites above left it) */
+  int *gparent = NULL;
+  NT_FOREACH_KIND(nt, NK_CallNode, x) {
+    if (!nt_int(nt, x, "mm_cond_guard", 0)) continue;
+    nt_node_set_int(nt, x, "mm_cond_guard", 0);
+    if (nt_int(nt, x, "mm_cond_guarded", 0)) continue;
+    if (!gparent && !(gparent = an_parent_map(nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    if (gparent[x] >= 0) changed |= mm_cond_guard_rewrite(c, nt, x, gparent);
+  }
+  free(gparent);
   for (int i = 0; i < nvhit; i++) changed |= mm_class_value_split(c, nt, vhit[i], vmiss[i], vnmiss[i]);
   for (int i = 0; i < nohit; i++) changed |= mm_object_self_split(c, nt, ohit[i], omiss[i], onmiss[i]);
   free(hit);

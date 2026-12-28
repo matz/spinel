@@ -44232,7 +44232,12 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     if (nt_kind(nt, call) != NK_CallNode) continue;
     if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new") && psb_new_may_run(c, call, sc->class_id))) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
-    if (pos >= ac) continue;
+    int limit = pos < ac ? pos + 1 : ac, plain = 1;
+    for (int k = 0; k < limit && plain; k++) {
+      NodeKind ak = nt_kind(nt, av[k]);
+      if (ak == NK_SplatNode || ak == NK_ForwardingArgumentsNode) plain = 0;
+    }
+    if (plain && pos >= ac) continue;
     if (!psb_call_may_reach(c, call, sc)) continue;
     /* No types are known here, so `a << x` of every Array counts for a `def <<(task)`, and a lowered dynamic-send arm
        (`target.configure(*args)` from `target.__send__(m, *args)`) on an untyped receiver counts for every method of the
@@ -44243,8 +44248,6 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     /* Not every `new`: counting one on a receiver of unknown class as no guess filled the table for net/http beside json (psb_full_table_net_http_json) */
     int on_guess = (shared || dyn_arm) && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) &&
                    !(is_new && new_recv_classes(c, rv, nk, 4) > 0);
-    int plain = 1;
-    for (int k = 0; k <= pos && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
     /* (a splat may well stop short of an optional parameter) */
     if (!plain) { if (!optional && !(dyn_arm && on_guess)) psb_unread(s); continue; }
     /* Not a guess inside a guess: `opts[:as_json]` reached Flash#[], whose `@notice = value` took every `x[k] = v` of the program; a `new` stays, as `k.new(:abs)` of a local class is how the Symbol gets there */

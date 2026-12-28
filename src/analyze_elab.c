@@ -63,6 +63,7 @@ typedef struct { const char *name; int node, owner; } LrCvarWrite;   /* a class 
    event (mix: 1 + its LrMixKind) is the module's: cls the includer, mod the
    module, arg the mixin's argument naming it, name the hook's. */
 typedef struct LrEvent { int stmt, cls, node, mod, arg; unsigned char sg, kind, vis, mix; char *name; } LrEvent;
+typedef struct LrDeferredMix { int sentinel, orig_node, recv, mixin_by_record, arg, cls, mod; unsigned char mix; char *name; } LrDeferredMix;
 
 /* A def of the program's, by its name (LoadRecord.defs) */
 typedef struct LrSite { const char *name; int node; } LrSite;
@@ -737,6 +738,8 @@ int elab_walk_replace(Compiler *c, int old, int with) {
   /* A text is compiled on entry even if the walk replaces its first form. */
   for (int i = 0; i < r->neval_sites; i++)
     if (r->eval_sites[i].first == old) r->eval_sites[i].first = with;
+  for (int i = 0; i < r->ndmix; i++)
+    if (r->dmix[i].sentinel == old) r->dmix[i].sentinel = with;
   r->placed++;
   return 1;
 }
@@ -10894,6 +10897,8 @@ static void lr_record_drop(LoadRecord *r) {
   }
   for (int i = 0; i < r->nev; i++) free(r->ev[i].name);
   r->nev = 0;
+  for (int i = 0; i < r->ndmix; i++) free(r->dmix[i].name);
+  r->ndmix = 0;
   if (r->cls) memset(r->cls, 0, sizeof *r->cls * (size_t)r->ncls);
   for (int b = 0; r->hhead && b < r->nhbuckets; b++) r->hhead[b] = -1;
   lr_nix_drop(r);
@@ -27580,7 +27585,7 @@ static int lr_hook_arm_ran(Compiler *c, int cls, int dispatcher, LoadPoint p) {
 }
 static int lr_hook_live(Compiler *c, int cls, const char *hook, LoadPoint p, const LrDef **d) {
   if (elab_method_at(c, cls, hook, 1, p, d) != ELAB_NO || lr_hook_body_def(c, cls, hook)) return 1;
-  if (is_module_hook_name(hook)) {
+  if (is_module_hook_name(hook) || is_hook_protocol_name(hook)) {
     LoadRecord *r = c->lrec;
     int nd;
     const LrSite *defs = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, hook, &nd);
@@ -31697,18 +31702,18 @@ static int lr_feat_base_guard(NodeTable *nt, int cp, const char *param) {
   nt_node_set_ref(nt, ifn, "statements", st);
   return ifn;
 }
-static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const char *param) {
+static void lr_feat_supers(Compiler *c, NodeTable *nt, int list, int node, int put, const char *param, int mod_cls, int wrap_path) {
   if (list < 0) return;
   NodeKind lk = nt_kind(nt, list);
   if (lk == NK_IfNode || lk == NK_UnlessNode) {
-    lr_feat_supers(nt, nt_ref(nt, list, "statements"), node, put, param);
-    lr_feat_supers(nt, nt_ref(nt, list, lk == NK_IfNode ? "subsequent" : "else_clause"), node, put, param);
+    lr_feat_supers(c, nt, nt_ref(nt, list, "statements"), node, put, param, mod_cls, wrap_path);
+    lr_feat_supers(c, nt, nt_ref(nt, list, lk == NK_IfNode ? "subsequent" : "else_clause"), node, put, param, mod_cls, wrap_path);
     return;
   }
-  if (lk == NK_ElseNode) { lr_feat_supers(nt, nt_ref(nt, list, "statements"), node, put, param); return; }
+  if (lk == NK_ElseNode) { lr_feat_supers(c, nt, nt_ref(nt, list, "statements"), node, put, param, mod_cls, wrap_path); return; }
   if (lr_feat_ensure_begin(nt, list)) {
-    lr_feat_supers(nt, nt_ref(nt, list, "statements"), node, put, param);
-    lr_feat_supers(nt, nt_ref(nt, nt_ref(nt, list, "ensure_clause"), "statements"), node, put, param);
+    lr_feat_supers(c, nt, nt_ref(nt, list, "statements"), node, put, param, mod_cls, wrap_path);
+    lr_feat_supers(c, nt, nt_ref(nt, nt_ref(nt, list, "ensure_clause"), "statements"), node, put, param, mod_cls, wrap_path);
     return;
   }
   if (lk != NK_StatementsNode) return;
@@ -31732,6 +31737,19 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const cha
     else if (put && k == NK_CallNode && nt_int(nt, st[i], "feature_super", 0)) {
       int cp = nt_clone_subtree(nt, node);
       if (cp < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+      int cp_ac = 0;
+      (void)nt_call_args(nt, cp, &cp_ac);
+      if (cp_ac == 1 && mod_cls >= 0) {
+        int mp = lr_class_const_node(c, cp, mod_cls);
+        if (mp >= 0) nt_node_set_arr(nt, nt_ref(nt, cp, "arguments"), "arguments", &mp, 1);
+      }
+      if (wrap_path >= 0) {
+        int cr = nt_ref(nt, cp, "receiver");
+        if (cr >= 0 && nt_is_const_ref_kind(nt_kind(nt, cr))) {
+          int rp = nt_clone_subtree(nt, wrap_path);
+          if (rp >= 0) nt_node_set_ref(nt, cp, "receiver", rp);
+        }
+      }
       nt_node_set_int(nt, cp, "feature_done", 1);
       st[i] = g_feat_base.on ? lr_feat_base_guard(nt, cp, param) : cp; changed = 1;
     }
@@ -31750,7 +31768,10 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const cha
         ans = nt_new_node(nt, "LocalVariableReadNode");
         nt_node_set_str(nt, ans, "name", param);
       }
-      else ans = ac >= 1 ? nt_clone_subtree(nt, av[0]) : nt_new_node(nt, "NilNode");
+      else {
+        ans = mod_cls >= 0 ? lr_class_const_node(c, node, mod_cls) : -1;
+        if (ans < 0) ans = ac >= 1 ? nt_clone_subtree(nt, av[0]) : nt_new_node(nt, "NilNode");
+      }
       int two[2] = { sv, ans };
       int body = nt_new_node(nt, "StatementsNode"), paren = nt_new_node(nt, "ParenthesesNode");
       nt_node_set_arr(nt, body, "body", two, 2);
@@ -31760,10 +31781,10 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const cha
     else if (put && (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
                      k == NK_ClassVariableWriteNode) && nt_ref(nt, st[i], "value") >= 0 &&
              nt_kind(nt, nt_ref(nt, st[i], "value")) == NK_ParenthesesNode)
-      lr_feat_supers(nt, nt_ref(nt, nt_ref(nt, st[i], "value"), "body"), node, put, param);
+      lr_feat_supers(c, nt, nt_ref(nt, nt_ref(nt, st[i], "value"), "body"), node, put, param, mod_cls, wrap_path);
     /* (`(super)`: the list it holds) */
-    else if (lr_feat_paren_one(nt, st[i]) >= 0) lr_feat_supers(nt, nt_ref(nt, st[i], "body"), node, put, param);
-    else lr_feat_supers(nt, st[i], node, put, param);
+    else if (lr_feat_paren_one(nt, st[i]) >= 0) lr_feat_supers(c, nt, nt_ref(nt, st[i], "body"), node, put, param, mod_cls, wrap_path);
+    else lr_feat_supers(c, nt, st[i], node, put, param, mod_cls, wrap_path);
   }
   if (changed) nt_node_set_arr(nt, list, "body", st, n);
   free(st);
@@ -32807,8 +32828,9 @@ static int lr_feat_hook_block_defines(Compiler *c, int mod, int node, int hb) {
   free(iv);
   return found;
 }
-static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
-  if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
+static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out,
+                         const LrDeferredMix *dm, int check_node) {
+  if (v->cls >= 0 && lr_in_kept_block(c, check_node, v->cls, p)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   LoadRecord *r = c->lrec;
   const LrDef *d = NULL;
@@ -32817,7 +32839,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   if (v->cls == LR_UNKNOWN_CLASS && v->mod >= 0 && v->mod < c->nclasses) {
     /* Explicit-receiver mixin on an autoloaded receiver not yet walked:
        dispatch `M.__send__(:hook, Recv)` when M's hook is live at p. */
-    int arecv = nt_ref(nt, node, "receiver");
+    int arecv = dm ? dm->recv : nt_ref(nt, node, "receiver");
     if (arecv < 0 || !lr_hook_live(c, v->mod, v->name, p, NULL)) return 0;
     int call = lr_hook_call(c, node, nt_clone_subtree(nt, v->arg), v->name, nt_clone_subtree(nt, arecv), NULL);
     nt_node_set_int(nt, call, "class_recv", 1);
@@ -32843,8 +32865,9 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
      including autoload retry before `NT_PF_MIXIN_BY_RECORD` is set; keep `self`
      when `NT_PF_MIXIN_BY_RECORD` is set so `class_eval { self.include(M) }` has a
      receiver for fallback hook calls). */
-  int rnode = !is_main ? nt_ref(nt, node, "receiver") : -1;
-  int recv = rnode >= 0 && (nt_pass_flag(nt, node, NT_PF_MIXIN_BY_RECORD) || nt_kind(nt, rnode) != NK_SelfNode) ? rnode : -1;
+  int rnode = dm ? (!is_main ? dm->recv : -1) : (!is_main ? nt_ref(nt, node, "receiver") : -1);
+  int mbr = dm ? dm->mixin_by_record : nt_pass_flag(nt, node, NT_PF_MIXIN_BY_RECORD);
+  int recv = rnode >= 0 && (mbr || nt_kind(nt, rnode) != NK_SelfNode) ? rnode : -1;
   /* a module the record cannot name (lr_mix_hook_unknown): `M.__send__(:included, K)`, which binds to the hook of
      the module M holds when the statement runs, or to Module's no-op */
   if (v->mod == LR_UNKNOWN_CLASS) {
@@ -32885,7 +32908,10 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   int is_sclass = frame >= 0 && nt_kind(nt, frame) == NK_SingletonClassNode &&
                   (rnode < 0 || nt_kind(nt, rnode) == NK_SelfNode);
   if (is_sclass && feat) return 0;   /* (append_features and prepend_features are not run there) */
-  int body_splice = !is_main && (is_sclass || lr_mixin_body_site(nt, node, frame));
+  int body_site = dm ? (frame >= 0 && dm->recv < 0 &&
+                        (nt_kind(nt, frame) == NK_ClassNode || nt_kind(nt, frame) == NK_ModuleNode || lr_frame_builder(nt, frame)))
+                     : lr_mixin_body_site(nt, node, frame);
+  int body_splice = !is_main && (is_sclass || body_site);
   if (body_splice && !is_builder && !is_sclass) {
     body_cls_node = class_def_path(nt, frame);
     if (body_cls_node < 0 || !nt_is_const_ref_kind(nt_kind(nt, body_cls_node))) {
@@ -33038,7 +33064,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   /* (the guards of a hook that follows a feature hook's body ask of a class
      that body has changed since p: left as conditions) */
   int folded = 0;
-  if (!feat && !r->feat.spliced && target_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode)
+  if (!feat && !dm && !r->feat.spliced && target_cls >= 0 && mv && mn == 1 && nt_kind(nt, mv[0]) != NK_SplatNode)
     folded = lr_hook_guard_fold(c, clone, param, target_cls, v->mod, p);
   if (!feat && hseen > 0 && !folded)
     unsupported_feature(c, node, "recursive mixin hook");
@@ -33069,7 +33095,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     lr_feat_ck_note_host(c, d->owner >= 0 ? d->owner : v->mod);
     lr_feat_commit_checks(c, clone, clone_start);
     if (target_cls >= 0) lr_feat_commit_deps(c, clone, target_cls, v->mod, node, param, p);
-    lr_feat_supers(nt, clone, node, 0, param);
+    lr_feat_supers(c, nt, clone, node, 0, param, v->mod, wrap_splice ? wrap_path : -1);
     lr_feat_blk_mark(c, clone, param);
   }
   /* (a receiverless call that answers about self is the module's, in an
@@ -33110,7 +33136,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       free(nb);
       g_feat_base.on = 1; g_feat_base.given = is.cls_node; g_feat_base.hook = v->name;
     }
-    lr_feat_supers(nt, clone, node, 1, param);
+    lr_feat_supers(c, nt, clone, node, 1, param, v->mod, wrap_splice ? wrap_path : -1);
     g_feat_base.on = 0;
     lr_feat_blk_put(c, clone);
     nt_node_set_int(nt, node, "feature_def", dn);
@@ -33121,8 +33147,8 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     elab_tag_mixin_hook_frame(nt, clone, hf);
   }
   r->feat.clone_start = 0;
-  if (feat || r->feat.spliced || parent >= 0)
-    elab_tag_feature_parent(nt, clone, (feat || r->feat.spliced) ? node : parent);
+  if (feat || r->feat.spliced || dm || parent >= 0)
+    elab_tag_feature_parent(nt, clone, (feat || r->feat.spliced || dm) ? node : parent);
   const char *hl = nt_str(nt, dn, "locals");
   char *fr = sp_xstrdup(hl ? hl : "");   /* the hook's frame, then the blocks' it unwraps */
   int *ids = NULL, n = 0, cap = 0, hn = 0;
@@ -33690,7 +33716,10 @@ int elab_fire_after(Compiler *c, int list, int j) {
   const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   int undef = nt_kind(nt, node) == NK_UndefNode || (nm && is_undef_method_name(nm));
   int remove = nm && is_remove_method_name(nm);
-  if (!undef && !remove && !lr_event_hooks(c) && !lr_mix_hooks(c)) return 0;
+  int has_dmix = 0;
+  for (int i = 0; i < r->ndmix; i++)
+    if (r->dmix[i].sentinel == node) { has_dmix = 1; break; }
+  if (!undef && !remove && !has_dmix && !lr_event_hooks(c) && !lr_mix_hooks(c)) return 0;
   int e = node >= 0 && node < r->n ? r->at[node] : -1;
   /* (a statement of the record's: one of a class body in a value is none, and is not recorded ahead of the
      statement it stands in, whose parts the walk has not all passed: lr_nested_body reads their headers) */
@@ -33699,7 +33728,7 @@ int elab_fire_after(Compiler *c, int list, int j) {
   int checked = 0, fail = -1;
   if (undef || remove) fail = lr_edit_prefix(c, remove ? LR_REMOVE : LR_UNDEF, node, e, frame, &checked);
   lr_record_upto(r, r->nst);   /* the statement is recorded: the hooks are asked after its versions */
-  if (!r->nev && fail < 0) return 0;
+  if (!r->nev && fail < 0 && !has_dmix) return 0;
   /* in a class or module body, or a class builder's block: a class_eval
      block run in a frame of its own (a top-level one) has the caller's self */
   int body = frame >= 0 && (class_def_opens_frame(nt, frame) || nt_kind(nt, frame) == NK_SingletonClassNode ||
@@ -33720,6 +33749,7 @@ int elab_fire_after(Compiler *c, int list, int j) {
   LrSpans mix = { 0 };
   int dead = 0;   /* a name of the statement raised NameError, which ends it */
   int feat_cls = -1, feat_mod = -1, feat_kind = 0;
+  LrDeferredMix *pending_dmix = NULL; int npending_dmix = 0, cpending_dmix = 0;
   r->feat.spliced = 0;
   for (int i = first; i < r->nev; i++) {
     LrEvent *v = &r->ev[i];
@@ -33727,10 +33757,24 @@ int elab_fire_after(Compiler *c, int list, int j) {
       int rn = nt_ref(nt, node, "receiver");
       if ((body || nt_pass_flag(nt, node, NT_PF_MIXIN_BY_RECORD) || v->cls == LR_MAIN ||
            (rn >= 0 && nt_kind(nt, rn) != NK_SelfNode)) &&
-          v->stmt == e && v->node == node &&
-          lr_fire_mixin(c, v, node, frame, p, &mix)) {
-        r->feat.spliced = 1;
-        feat_cls = v->cls; feat_mod = v->mod; feat_kind = v->mix - 1;
+          v->stmt == e && v->node == node) {
+        if (!v->vis && r->feat.spliced && mix.n > 0 &&
+            v->cls == feat_cls && v->mod == feat_mod && v->mix - 1 == feat_kind) {
+          int darg = v->mod >= 0 ? lr_class_const_node(c, node, v->mod) : -1;
+          if (darg < 0 && v->arg >= 0) darg = nt_clone_subtree(nt, v->arg);
+          int drecv = rn >= 0 ? nt_clone_subtree(nt, rn) : -1;
+          pending_dmix = lr_grow(pending_dmix, &cpending_dmix, npending_dmix, sizeof *pending_dmix);
+          pending_dmix[npending_dmix++] = (LrDeferredMix){
+            .sentinel = -1, .orig_node = node, .recv = drecv,
+            .mixin_by_record = nt_pass_flag(nt, node, NT_PF_MIXIN_BY_RECORD),
+            .arg = darg, .cls = v->cls, .mod = v->mod, .mix = v->mix, .name = sp_xstrdup(v->name)
+          };
+          continue;
+        }
+        if (lr_fire_mixin(c, v, node, frame, p, &mix, NULL, node)) {
+          r->feat.spliced = 1;
+          feat_cls = v->cls; feat_mod = v->mod; feat_kind = v->mix - 1;
+        }
       }
       continue;
     }
@@ -33810,6 +33854,25 @@ int elab_fire_after(Compiler *c, int list, int j) {
   if (fail >= 0) calls[n++] = fail;
   if (n) lr_span_add(&mix, calls, n, NULL, NULL);
   else free(calls);
+  if (has_dmix) {
+    LoadPoint p_after = { r->st[e].region, r->nst, -1 };
+    int w = 0;
+    for (int i = 0; i < r->ndmix; i++) {
+      if (r->dmix[i].sentinel != node) { r->dmix[w++] = r->dmix[i]; continue; }
+      LrDeferredMix dm = r->dmix[i];
+      if (mix.n > 0) {
+        dm.sentinel = -1;
+        pending_dmix = lr_grow(pending_dmix, &cpending_dmix, npending_dmix, sizeof *pending_dmix);
+        pending_dmix[npending_dmix++] = dm;
+      } else {
+        LrEvent dv = { .stmt = e, .cls = dm.cls, .node = dm.orig_node, .mod = dm.mod,
+                       .arg = dm.arg, .vis = 0, .mix = dm.mix, .name = dm.name };
+        lr_fire_mixin(c, &dv, dm.orig_node, frame, p_after, &mix, &dm, node);
+        free(dm.name);
+      }
+    }
+    r->ndmix = w;
+  }
   int total = 0;
   for (int k = 0; k < mix.n; k++) total += mix.v[k].n;
   if (total) {
@@ -33848,7 +33911,24 @@ int elab_fire_after(Compiler *c, int list, int j) {
       comp_grow_node_arrays(c);
       at2 += got; total += got;
     }
+    if (npending_dmix) {
+      int ln = 0;
+      const int *ls = nt_arr(nt, list, "body", &ln);
+      int last_stmt = total > 0 && after + total - 1 < ln ? ls[after + total - 1] : -1;
+      for (int i = 0; i < npending_dmix; i++) {
+        if (last_stmt >= 0) {
+          pending_dmix[i].sentinel = last_stmt;
+          r->dmix = lr_grow(r->dmix, &r->cdmix, r->ndmix, sizeof *r->dmix);
+          r->dmix[r->ndmix++] = pending_dmix[i];
+        } else {
+          free(pending_dmix[i].name);
+        }
+      }
+      npending_dmix = 0;
+    }
   }
+  for (int i = 0; i < npending_dmix; i++) free(pending_dmix[i].name);
+  free(pending_dmix);
   for (int k = 0; k < mix.n; k++) { free(mix.v[k].ids); free(mix.v[k].locals); free(mix.v[k].gone); }
   free(mix.v);
   return total;
@@ -37292,7 +37372,7 @@ void elab_free(Compiler *c) {
   free(r->ver_mixed.edge);
   g_nprov = 0;
   elab_prov_free_leaves();
-  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->walks); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r->own_seen); anh_free(&r->own_defs); free(r);
+  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->walks); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r->own_seen); free(r->dmix); anh_free(&r->own_defs); free(r);
   c->lrec = NULL;
 }
 

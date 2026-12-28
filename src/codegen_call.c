@@ -1488,6 +1488,9 @@ static int np_check_held(Compiler *c, int id, int fe) {
   int pure = np_operand_pure(c, fe);
   const char *nm = nt_str(nt, id, "name");
   int an = 0; const int *av = call_args(nt, id, &an);
+  /* (Enumerable's own method as builtins/enumerable.rb writes it, whose receiver is its first argument) */
+  if (g_pre && nm && nt_ref(nt, id, "receiver") < 0 && pure && strncmp(nm, "__enum_", 7) == 0 &&
+      !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 1;
   return g_pre && nm && nt_ref(nt, id, "receiver") >= 0 && !nt_safe_nav(nt, id) &&
          (pure || builtin_read_ignores_block(nm)) &&
          !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&

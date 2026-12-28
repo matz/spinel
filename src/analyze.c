@@ -17237,6 +17237,7 @@ static int desugar_kernel_recv(Compiler *c) {
     int process_fn = sp_streq(rn, "Process") &&
                      (sp_streq(mn, "fork") || sp_streq(mn, "exit") || sp_streq(mn, "exit!") || sp_streq(mn, "abort"));
     if ((!kernel_fn && !process_fn) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    if (kernel_fn && is_kernel_open_name(mn) && kernel_open_as_file(c, id)) { changed = 1; continue; }
     /* not a respond_to? probe (desugar_respond_to_probe), whose receiver is
        the asking call's own node: blanked here, `Kernel.respond_to?(:puts)`
        asked it of nil */
@@ -49558,7 +49559,9 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
   }
   int has_kwh = nt_argv_kwh(nt, argv, argc) >= 0;
   P->trow = has_kwh ? kwt_arm_row(c, id, P->cnm) : -1;
-  if (!P->ukw && P->trow < 0 && (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) &&
+  /* (File.open's and File.new's keywords stay keywords: a Hash after the path would be the mode) */
+  int file_kw = P->const_own && is_open_constructor(P->cnm) && nt_str_is(nt, nt_ref(nt, id, "receiver"), "name", "File");
+  if (!P->ukw && P->trow < 0 && !file_kw && (P->nuser > 0 || (P->ctor != 1 && !builtin_name_takes_keywords(P->cnm))) &&
       argc > 1 && has_kwh) {
     snprintf(P->knm, sizeof P->knm, "__splk%s", comp_node_tag(c, id));
     int ar = splat_operand_read(c, nt, P->anm, P->adepth, P->aview);

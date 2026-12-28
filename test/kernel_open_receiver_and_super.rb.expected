@@ -1,0 +1,24 @@
+""
+File
+File
+Errno::ENOENT
+"No such file or directory @ rb_sysopen - /no/such/file"
+wrong number of arguments (given 0, expected 1..3)
+""
+true
+open /dev/null
+open /dev/null
+""
+File
+""
+""
+File
+""
+""
+""
+""
+""
+""
+""
+""
+wrong number of arguments (given 0, expected 1..3)

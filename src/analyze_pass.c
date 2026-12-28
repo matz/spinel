@@ -32575,6 +32575,32 @@ static int ds_desugar_dir_call(Compiler *c, int id, const char *nm, int recv) {
   return 0;
 }
 
+/* `open(path, ...)` or `Kernel.open(path, ...)` that is Kernel's -> File.open(path, ...). 1 where the program changed or is to. */
+int kernel_open_as_file(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (nt_int(nt, id, "rt_probe", 0)) return 0;
+  if (recv >= 0 ? nt_kind(nt, recv) != NK_ConstantReadNode || !is_kernel_module_name(key_name(c, recv)) || cplan_const_user(c, id, recv, 1).mi >= 0
+                : cplan_top_self_held(c, id) || !cplan_bare_kernel(c, id)) return 0;
+  /* (a subclass of the class whose method calls it may have its own: the call is split by self's class first,
+     desugar_bare_kernel_split. One it has left whole after a round is taken here.) */
+  int whole = recv >= 0 || nt_int(nt, id, "kernel_recv", 0) || nt_int(nt, id, "open_waited", 0) || nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode;
+  Scope *in = whole ? NULL : comp_scope_of(c, id);
+  if (in && in->class_id >= 0 && comp_subclass_answers(c, in->class_id, "open")) {
+    nt_node_set_int(nt, id, "open_waited", 1);
+    return 1;
+  }
+  int base = nt->count, file = nt_new_node(nt, "ConstantReadNode");
+  nt_node_set_str(nt, file, "name", "File");
+  nt_node_set_ref(nt, id, "receiver", file);
+  nt_mark_builtin_call(nt, id);
+  comp_stamp_scope_from(c, base, id);
+  int an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1);   /* (File.open's counts are known) */
+  return 1;
+}
+
 int desugar_dir_surface(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -32626,19 +32652,7 @@ int desugar_dir_surface(Compiler *c) {
       if (toa2 >= 0) { nt_node_set_int(nt, toa2, "made_to_a", 1); changed = 1; continue; }
     }
     /* Kernel#open(path, ...) -> File.open(path, ...) when unshadowed (#2816, #4592) */
-    if (nm && recv < 0 && is_kernel_open_name(nm) && !cplan_top_self_held(c, id) &&
-        cplan_bare_kernel(c, id) && nt_ref(nt, id, "arguments") >= 0) {
-      int base = nt->count;
-      int fr2 = nt_new_node(nt, "ConstantReadNode");
-      if (fr2 >= 0) {
-        nt_node_set_str(nt, fr2, "name", "File");
-        nt_node_set_ref(nt, id, "receiver", fr2);
-        nt_mark_builtin_call(nt, id);
-        comp_stamp_scope_from(c, base, id);
-        changed = 1;
-      }
-      continue;
-    }
+    if (nm && recv < 0 && is_kernel_open_name(nm)) { changed |= kernel_open_as_file(c, id); continue; }
     /* File.foreach(path).first(n) -> File.__sp_foreach_first(path, n) */
     const LowerRow *ffr = has_foreach_first ? lower_row_nt(nt, id, LR_FOREACH_FIRST) : NULL;
     if (ffr) {

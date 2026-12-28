@@ -1,0 +1,9 @@
+to_i -3
+to_int -3
+abs 3 m
+magnitude 3 m
+zero? false
+nonzero? -3 m
+integer? false
+real? true
+infinite? nil

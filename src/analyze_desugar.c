@@ -69058,6 +69058,8 @@ int desugar_bare_kernel_split(Compiler *c) {
     }
     /* (a blank slate's Kernel is the cells', whose guarded row answers by the subclasses' methods already) */
     if (!cplan_self_reaches_object(c, k)) continue;
+    /* (one that undefines the name has no Kernel arm: the bare call, which finds no function there, is its answer) */
+    if (cplan_undefined(c, k, 0, nm)) continue;
     { int nd = 0; comp_descendants(c, k, &nd); if (nd == 0) continue; }
     split = sp_xrealloc(split, sizeof *split * (size_t)(ns + 1));
     ks = sp_xrealloc(ks, sizeof *ks * (size_t)(ns + 1));

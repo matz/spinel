@@ -16258,6 +16258,10 @@ static int lr_in_point_stmt(const LoadRecord *r, int node, LoadPoint p) {
 /* (set while lr_own reads the entries of Object's own table alone: lr_kernel_entry) */
 static int lr_skip_kernel;
 static int lr_kernel_entry(const Compiler *c, const LrDef *v);
+/* ...and is v a constant's write that never runs, as seen from outside its branch? */
+static int lr_dead_write(Compiler *c, const LrHist *h, const LrDef *v, LoadPoint p) {
+  return h->a == LR_KEY_CONST && v->may && v->node >= 0 && prog_const_write_dead(c, v->node) && !lr_may_dominates(c->lrec, v, p);
+}
 static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int skip_vis, const LrDef **out) {
   int unsure = 0;
   LoadRecord *r = c->lrec;
@@ -16275,7 +16279,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
       for (int i = h ? h->n - 1 : -1, j = t ? t->n - 1 : -1; i >= 0 || j >= 0;) {
         const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
         const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
-        if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent || (lr_skip_kernel && lr_kernel_entry(c, v))) continue;
+        if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent || (lr_skip_kernel && lr_kernel_entry(c, v)) || lr_dead_write(c, vh, v, p)) continue;
         int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
         int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
         int other = in && v->node != p.node;
@@ -16318,7 +16322,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
     const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
     const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
     if (take && v->unplaced) r->cand_bad = 1;
-    if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent || (lr_skip_kernel && lr_kernel_entry(c, v))) continue;
+    if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent || (lr_skip_kernel && lr_kernel_entry(c, v)) || lr_dead_write(c, vh, v, p)) continue;
     int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
     int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
     /* (one asked at its own node is ordered by the statement; one after the node in a statement that runs again

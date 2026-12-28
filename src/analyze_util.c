@@ -2304,7 +2304,11 @@ const char *superclass_builtin_exc_name(const Compiler *c, const NodeTable *nt, 
   {
     const char *src = is_read ? leaf : const_key_at((Compiler *)c, sc);
     for (int d = 0; src && d <= c->nconsts; d++) {
-      src = const_alias_source((Compiler *)c, src);
+      int v = const_alias_value((Compiler *)c, src);
+      /* (one named by its path, `Err = JSON::ParserError`) */
+      const char *pn = v >= 0 && const_node_class_index((Compiler *)c, v) < 0 ? const_path_builtin_name(c, v) : NULL;
+      if (pn && is_builtin_exception_name(pn)) return pn;
+      src = v >= 0 ? const_key_at((Compiler *)c, v) : NULL;
       if (src && is_builtin_exception_name(src)) return src;
     }
   }

@@ -466,8 +466,10 @@ int ic_node_runs_builtin(Compiler *c, int id) {
   if (cls < 0) return 1;
   if (recv < 0 && comp_class_is_module(c, &c->classes[cls])) return !ic_module_runs(c, id, cls);
   /* (the call as written: not a target an emission view renames it to, a `!=` lowered through the program's `==`,
-     which the builtin runs as its callback) */
-  if (cplan_user_in(c, id, cls, CPX_TARGET | CPX_OWN).mi >= 0) return 0;
+     which the builtin runs as its callback. On an object of a class below, a == may still run Comparable's, which asks
+     that class's <=> and compares the answer with 0) */
+  if (cplan_user_in(c, id, cls, CPX_TARGET | CPX_OWN).mi >= 0)
+    return is_eqeq_name(name) && cplan_eq_by_comparable_below(c, id, cls);
   return !(ic_plain_class(c, cls) && !object_instance_method_name(name));
 }
 

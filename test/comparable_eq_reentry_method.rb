@@ -6,23 +6,24 @@
 class Value
   attr_reader :n
   def initialize(n) = @n = n
+  def ==(o) = o.is_a?(Value) && @n == o.n
+  def differs?(o) = self != o
+  def changed?(o) = differs?(o)
+  def eq(o) = [self == o, self != o, self === o]
 end
 
-def all(a, b) = [a == b, a != b, a === b]
-
-# a method of its own, and one that calls it
+# a method of the superclass, and one that calls it
 class Helped < Value
   include Comparable
-  def differs?(o) = self != o
   def <=>(o) = differs?(o) ? @n <=> o.n : 0
 end
 
-class Behind < Helped
-  def changed?(o) = differs?(o)
+class Behind < Value
+  include Comparable
   def <=>(o) = changed?(o) ? @n <=> o.n : 0
 end
 
-# the <=> of the class above, which asks
+# a method of its own, and the <=> of the class above, which asks
 class Ordered < Value
   include Comparable
   def same?(o) = self == o
@@ -98,7 +99,6 @@ end
 # one that answers nil once it has asked
 class Unordered < Value
   include Comparable
-  def differs?(o) = self != o
   def <=>(o)
     differs?(o)
     nil
@@ -108,7 +108,7 @@ end
 [Helped, Behind, Ordered, Reversed, Loose, Strict, Mixed, Holding, Twice, First, Second, Defaulted, Unordered].each do |k|
   a = k.new(2)
   b = [k.new(1), k.new(2)]
-  p [k, all(a, b[1]), all(a, b[0]), all(a, a), a == b[1], b.include?(a), b.index(a)]
+  p [k, a.eq(b[1]), a.eq(b[0]), a.eq(a), a == b[1], b.include?(a), b.index(a)]
 end
 
 # the operands typed, and what asks the <=> itself
@@ -124,7 +124,7 @@ class Topped < Value
 end
 
 p Topped.new(1) != [3, Topped.new(1)][0], Topped.new(1) == [3, Topped.new(1)][1]
-p all(Topped.new(1), 3), all(Topped.new(1), Topped.new(1)), all(Topped.new(1), Value.new(1))
+p Topped.new(1).eq(3), Topped.new(1).eq(Topped.new(1)), Topped.new(1).eq(Value.new(1))
 
 # the same where a class below has a <=> of its own, which the super does not run
 class Above < Value
@@ -137,7 +137,7 @@ class Under < Above
 end
 
 [Above.new(1), Under.new(1)].each do |a|
-  p all(a, 3), all(a, 7), all(a, Above.new(1)), all(a, Under.new(2)), a <=> 3, a <=> Above.new(0), a <=> a
+  p a.eq(3), a.eq(7), a.eq(Above.new(1)), a.eq(Under.new(2)), a <=> 3, a <=> Above.new(0), a <=> a
 end
 
 # a <=> that compares objects of another class, whose own <=> asks: the == that
@@ -155,6 +155,8 @@ end
 class Item
   attr_reader :name
   def initialize(name) = @name = name
+  def ==(o) = equal?(o)
+  def eq(o) = [self == o, self != o, self === o]
 end
 
 class Named < Item
@@ -164,7 +166,7 @@ end
 
 a = Named.new(Name.new("x"))
 b = Named.new(Name.new("x"))
-p all(a, b), all(a, a), all(a, Named.new(a.name)), all(a, Named.new(Name.new("y")))
+p a.eq(b), a.eq(a), a.eq(Named.new(a.name)), a.eq(Named.new(Name.new("y")))
 p a == b, a != b, [a].include?(b), a <=> b, a <=> Named.new(Name.new("y"))
 
 # a class with no superclass, whose <=> answers nil or raises

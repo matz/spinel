@@ -22530,14 +22530,33 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
       sp_streq(name, "==") && an_calls_named_first(c, "<=>") >= 0)
     return 1;
   /* `a != b` runs a's == with no block spliced in (emit_delegated_dispatch): on a receiver that may be of the
-     asker's class or one below or above it */
+     asker's class or one below or above it (not where a Comparable subclass below makes it a compare-only clone) */
   if (asker && !asker->is_cmethod && asker->class_id >= 0 && is_eqeq_name(name))
     for (int id = an_calls_named_first(c, "!="); id >= 0; id = an_calls_named_next(id)) {
       TyKind t = nt_ref(nt, id, "receiver") >= 0 ? infer_type(c, nt_ref(nt, id, "receiver")) : TY_UNKNOWN;
       int k = ty_is_object(t) ? ty_object_class(t) : asker->class_id;
-      if (k == asker->class_id || is_descendant(c, k, asker->class_id) || is_descendant(c, asker->class_id, k)) return 1;
+      if ((k == asker->class_id || is_descendant(c, k, asker->class_id) || is_descendant(c, asker->class_id, k)) &&
+          !cplan_eq_by_comparable_below(c, id, k)) return 1;
     }
   return pf_calls_want(c, name, asker);
+}
+
+/* Does a written ==, != or === ask the run time's compare for the == of an object that may be of src's class, src being
+   that == (cplan_object_equality, where a class below the receiver's answers == by Comparable's)? */
+static int pf_compare_wanted(Compiler *c, const Scope *src) {
+  static const char *const ops[] = { "==", "!=", "===" };
+  if (src->class_id < 0 || src->is_cmethod || !is_eqeq_name(src->name) ||
+      !cplan_eq_by_comparable_below(c, -1, src->class_id)) return 0;
+  for (int u = 0; u < 3; u++)
+    for (int id = an_calls_named_first(c, ops[u]); id >= 0; id = an_calls_named_next(id)) {
+      int recv = nt_ref(c->nt, id, "receiver");
+      TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+      if (!ty_is_object(rt)) continue;
+      int cls = ty_object_class(rt);
+      if ((is_descendant(c, cls, src->class_id) || is_descendant(c, src->class_id, cls)) &&
+          cplan_eq_by_comparable_below(c, id, cls)) return 1;
+    }
+  return 0;
 }
 
 /* The planned implied calls whose version the case and pattern lowering calls with no block
@@ -23381,9 +23400,11 @@ int make_yield_proc_forms(Compiler *c) {
                        pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) || pf_alias_wanted(c, src) ||
                        pf_in_class_dispatch(c, src) || (src->ctor_cycle && ctor_graph_init(c, s)) ||
                        pf_cmethod_super_wanted(c, s);
-    if (!other_caller && !blk_captured) continue;
+    /* (the run time's compare calls it with no block) */
+    int compare = pf_compare_wanted(c, src);
+    if (!other_caller && !blk_captured && !compare) continue;
     /* (a clone the settle may leave unwritten: one for blk_captured alone, of a method nothing else reaches it from) */
-    int keep_clone = other_caller || !pf_blk_cell_only_ok(c, src);
+    int keep_clone = other_caller || compare || !pf_blk_cell_only_ok(c, src);
     /* A method the program reopens has two definitions in the scope table
        and the last one wins (comp_method_in_class): only that one gets the
        clone. Cloning the first left the poly dispatch arm running the
@@ -23416,6 +23437,7 @@ int make_yield_proc_forms(Compiler *c) {
       /* (a reason found in a later round keeps the clone whatever b is, for good: no round sets the flag on a
          clone made already) */
       if (keep_clone) c->scopes[src->pf_clone - 1].pf_blk_cell_only = 0;
+      if (other_caller || blk_captured) c->scopes[src->pf_clone - 1].pf_compare_only = 0;
       continue;
     }
     int nb_from = nt->count, nb = cplan_clone_proc_body(c, src->body);
@@ -23447,6 +23469,7 @@ int make_yield_proc_forms(Compiler *c) {
     dst->is_proc_form = 1;
     dst->pf_source = s + 1;
     dst->pf_blk_cell_only = !keep_clone;
+    dst->pf_compare_only = !other_caller && !blk_captured;
     src->pf_clone = di + 1;
     int ns0 = c->nscopes;
     walk_scope(c, nb, di, dst->class_id);

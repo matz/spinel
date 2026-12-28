@@ -15,9 +15,8 @@ p gap.by
 class Value
   attr_reader :n
   def initialize(n) = @n = n
+  def eq(o) = [self == o, self != o, self === o]
 end
-
-def all(a, b) = [a == b, a != b, a === b]
 
 class Spaced < Value
   include Comparable
@@ -49,14 +48,14 @@ class Bare
 end
 
 p Spaced.new(1) == Spaced.new(1), Spaced.new(1) != Spaced.new(1), Spaced.new(1) == Spaced.new(2)
-p all(Uneven.new(1), Uneven.new(1)), all(Uneven.new(1), Uneven.new(2))
-p all(Uneven.new(7), Uneven.new(7)), all(Uneven.new(7), Uneven.new(8)), all(Value.new(1), 3)
+p Uneven.new(1).eq(Uneven.new(1)), Uneven.new(1).eq(Uneven.new(2))
+p Uneven.new(7).eq(Uneven.new(7)), Uneven.new(7).eq(Uneven.new(8)), Value.new(1).eq(3)
 p Apart.new == Apart.new, Apart.new != Apart.new
 
 boxed = [Uneven.new(7), Apart.new, 5]
 p boxed[0] == Uneven.new(7), boxed[0] == Uneven.new(8), boxed.include?(Uneven.new(7)), boxed[1] == Apart.new, boxed[1] == boxed[2]
 
-p all(Guarded.new(1), Guarded.new(1)), all(Guarded.new(1), Guarded.new(2)), all(Guarded.new(1), :none)
+p Guarded.new(1).eq(Guarded.new(1)), Guarded.new(1).eq(Guarded.new(2)), Guarded.new(1).eq(:none)
 begin
   Bare.new == Bare.new
 rescue NoMethodError => e

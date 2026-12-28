@@ -1,0 +1,50 @@
+true
+false
+true
+false
+true
+true
+false
+false
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[false, true, false]
+[true, false, true]
+[true, false, true]
+[true, false, true]
+[false, true, false]
+[true, false, false, false]
+[false, true, false, false]
+true
+1
+true
+true
+false
+"same"
+"other"
+"same"
+"same"
+a
+a
+l
+not a
+neither
+not a
+neither
+not a
+[true, false, true]
+[false, true, false]
+[false, true, false]
+[true, false, true]
+true
+false
+true
+false
+true
+false
+[true, false, true]
+[false, true, false]
+[5, false, true]

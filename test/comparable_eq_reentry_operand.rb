@@ -3,8 +3,13 @@
 # the same object. 0, nil, false and 0.0 are one word in memory, and so are 1
 # and true, but each is an operand of its own. A pair that is asked again is
 # false at the outermost ==.
+class Base
+  def ==(o) = true
+  def check(o) = self == o
+end
+
 # Asks == of the operand after o in its list; it is equal to the last one.
-class Along
+class Along < Base
   include Comparable
   attr_reader :asked
   def initialize(list)
@@ -12,7 +17,6 @@ class Along
     @asked = []
   end
 
-  def check(o) = self == o
   def place(o) = @list.index { |v| v.equal?(o) }
 
   def <=>(o)
@@ -46,10 +50,9 @@ end
 end
 
 # Past 32 frames the path is looked up by an index.
-class Link
+class Link < Base
   include Comparable
   attr_accessor :rest, :top
-  def check(o) = self == o
   def <=>(o)
     return rest.check(o) ? 0 : 1 if rest
     return 0 if o.nil?

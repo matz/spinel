@@ -3181,8 +3181,7 @@ static int emit_case_eq_identity(Compiler *c, int id, int recv, Buf *b) {
   /* The condition path also reads scalar and nullable answers by their truth. */
   /* (asked first of the delegate's emitter, which tests a receiver that may be nil before it runs an == of any kind) */
   if (!emit_delegated_equality(c, id, 0, b)) {
-    int ret = view_push(c, id, dispatch_ret_over(c, ty_object_class(rt), "==", 0,
-                                                mi, c->scopes[mi].ret, id));
+    int ret = view_push(c, id, delegated_eq_type(c, id, ty_object_class(rt), "==", mi));
     emit_as_equality(c, id, 1, b);
     view_pop(c, ret);
   }
@@ -3743,9 +3742,13 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
         (cplan_builtin_call(c, id) || !comp_subclass_answers(c, ty_object_class(rt), "==="))) {
       if (emit_case_eq_identity(c, id, recv, b)) return 1;
       if (emit_delegated_equality(c, id, 0, b)) return 1;
+      /* (a superclass's == kept on a class that answers == by Comparable's: refused as it is on self, delegated_eq_type) */
+      CplanObjectEq keq = cplan_object_equality(c, id, rt, "==", 0, 0);
+      if (keq.kept && keq.mi >= 0 && ty_is_unknown_or_void(delegated_eq_type(c, id, ty_object_class(rt), "==", keq.mi)))
+        unsupported_feature(c, id, "=== over a yielding or raising == beside a Comparable subclass");
       /* (read for its truth, whatever kind the classes below answer, as emit_case_eq_identity reads it) */
       int eci = ty_object_class(rt), emi = cplan_implied_target(c, id, -1, eci, "==", 0, NULL);
-      int eret = emi >= 0 ? view_push(c, id, dispatch_ret_over(c, eci, "==", 0, emi, c->scopes[emi].ret, id)) : -1;
+      int eret = emi >= 0 ? view_push(c, id, delegated_eq_type(c, id, eci, "==", emi)) : -1;
       emit_as_equality(c, id, 1, b);
       if (eret >= 0) view_pop(c, eret);
       return 1;

@@ -3056,6 +3056,22 @@ spinel: 1 refusal, nothing written
 == test/reject/comparable_copy_unplain_mixin_kernel_name.rb [promote] rc=1
 spinel: test/reject/comparable_copy_unplain_mixin_kernel_name.rb:18: unsupported puts argument: node N (CallNode `qa`) recv=StringNode/ty6 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/comparable_eq_below_raising_eq.rb [default] rc=1
+spinel: test/reject/comparable_eq_below_raising_eq.rb:7: unsupported delegated equality condition: node N (CallNode `!=`) recv=SelfNode/ty1000 argc=1 arg0ty1001
+spinel: 1 refusal, nothing written
+== test/reject/comparable_eq_below_raising_eq.rb [promote] rc=1
+spinel: test/reject/comparable_eq_below_raising_eq.rb:7: unsupported delegated equality condition: node N (CallNode `!=`) recv=SelfNode/ty1000 argc=1 arg0ty1001
+spinel: 1 refusal, nothing written
+== test/reject/comparable_eq_below_yielding_eq.rb [default] rc=1
+spinel: test/reject/comparable_eq_below_yielding_eq.rb:10: unsupported delegated equality condition: node N (CallNode `!=`) recv=SelfNode/ty1000 argc=1 arg0ty3
+spinel: 1 refusal, nothing written
+== test/reject/comparable_eq_below_yielding_eq.rb [promote] rc=0
+== test/reject/comparable_eq_below_yielding_eq_eqq.rb [default] rc=1
+spinel: test/reject/comparable_eq_below_yielding_eq_eqq.rb:7: unsupported delegated equality condition: node N (CallNode `===`) recv=SelfNode/ty1000 argc=1 arg0ty1001
+spinel: 1 refusal, nothing written
+== test/reject/comparable_eq_below_yielding_eq_eqq.rb [promote] rc=1
+spinel: test/reject/comparable_eq_below_yielding_eq_eqq.rb:7: unsupported delegated equality condition: node N (CallNode `===`) recv=SelfNode/ty1000 argc=1 arg0ty1001
+spinel: 1 refusal, nothing written
 == test/reject/complex_bignum_component.rb [default] rc=1
 spinel: test/reject/complex_bignum_component.rb:7: a Complex component given an Integer past 64 bits, which no conversion keeps in its sp_float slot
 spinel: 1 refusal, nothing written

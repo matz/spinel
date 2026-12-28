@@ -5,9 +5,8 @@
 class Value
   attr_reader :n
   def initialize(n) = @n = n
+  def eq(o) = [self == o, self != o, self === o]
 end
-
-def all(a, b) = [a == b, a != b, a === b]
 
 $pair = []
 class Asked
@@ -117,7 +116,7 @@ end
 [Naming, Holding, Raising, Failing, Recording, Marking, Remarking].each do |k|
   a = k.new(2)
   b = [k.new(1), k.new(2)]
-  p [k, all(a, b[1]), all(a, b[0]), all(a, a), a == b[1], b.include?(a)]
+  p [k, a.eq(b[1]), a.eq(b[0]), a.eq(a), a == b[1], b.include?(a)]
 end
 p Raising.new(1) <=> Raising.new(2), Marking.new(3) > Marking.new(2)
 p [Failing.new(2), Failing.new(1)].min.n

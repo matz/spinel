@@ -49,7 +49,9 @@ int ic_node_calls(Compiler *c, int id, IcCall *out, int max);
 
 /* Does node `id` run the builtin whose callbacks it lists: any node but a call,
    or a super, that runs a method of the program's, which runs no builtin and
-   so none of its callbacks? Typed runs only say no; before them
+   so none of its callbacks? A == whose method a class below passes over for
+   Comparable's (cplan_eq_by_comparable_below) runs that too, and its <=>.
+   Typed runs only say no; before them
    every call may run its builtin. The one answer the readers of a node's
    implied calls ask: reachability, the unread returns, the operand order, the
    call plan's implied calls and the version entries they ask. */

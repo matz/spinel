@@ -1,13 +1,13 @@
 # spinel: share
 # Comparable's == asks a <=> that takes more than its operand, or answers
-# neither an Integer nor a Float, as it asks any other.
+# neither an Integer nor a Float, as it asks any other: from a superclass's
+# `self == x`, `self != x` and `self === x`, and on a boxed object.
 class Value
   attr_reader :n
   def initialize(n) = @n = n
   def ==(o) = o == 7
+  def eq(o) = [self == o, self != o, self === o]
 end
-
-def all(a, b) = [a == b, a != b, a === b]
 
 class Optional < Value
   include Comparable
@@ -52,11 +52,11 @@ end
 kinds = [Optional, Keyword, Rest, Yielding, Ratio, Spaced]
 kinds.each do |k|
   a = k.new(1)
-  p [k, all(a, k.new(1)), all(a, k.new(2)), all(a, 1), all(a, 7), all(a, nil), all(a, a)]
+  p [k, a.eq(k.new(1)), a.eq(k.new(2)), a.eq(1), a.eq(7), a.eq(nil), a.eq(a)]
   xs = [k.new(2), k.new(1), nil]
   p [xs[1] == a, xs[0] == a, xs[0] != a, xs[1] === a, a == xs[1], xs.include?(a), xs.index(a), xs == [k.new(2), a, nil]]
 end
-p all(Value.new(1), 7), all(Value.new(1), 1)
+p Value.new(1).eq(7), Value.new(1).eq(1)
 
 # an object of any of them with one of any other
 xs = kinds.map { |k| k.new(1) }
@@ -74,7 +74,7 @@ end
 
 a = Counted.new(1)
 b = Counted.new(1)
-p all(a, b), a.asked, all(a, a), a.asked, [a, nil][0] == [b, nil][0], a.asked, [a, nil][0] == [a, nil][0], a.asked
+p a.eq(b), a.asked, a.eq(a), a.asked, [a, nil][0] == [b, nil][0], a.asked, [a, nil][0] == [a, nil][0], a.asked
 
 # one that asks == again, of itself or of what it holds
 class Again < Value
@@ -82,7 +82,7 @@ class Again < Value
   def <=>(o, by = 1) = self == o ? 0 : @n * by <=> o.n * by
 end
 
-p all(Again.new(1), Again.new(1)), all(Again.new(1), Again.new(2)), [Again.new(1), nil].include?(Again.new(1))
+p Again.new(1).eq(Again.new(1)), Again.new(1).eq(Again.new(2)), [Again.new(1), nil].include?(Again.new(1))
 
 class Node
   include Comparable

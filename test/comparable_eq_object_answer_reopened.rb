@@ -16,9 +16,8 @@ end
 class Value
   attr_reader :n
   def initialize(n) = @n = n
+  def eq(o) = [self == o, self != o, self === o]
 end
-
-def all(a, b) = [a == b, a != b, a === b]
 
 # an Integer below 6, an Array from there
 class ByArray < Value
@@ -42,10 +41,10 @@ class Guarded < Value
   def <=>(o) = o == :none ? nil : @n > 5 ? Plain.new : Gap.new(@n - o.n)
 end
 
-p ByArray.new(7) == ByArray.new(7), all(ByArray.new(7), ByArray.new(7)), all(ByArray.new(1), ByArray.new(1))
-p ByPlain.new(1) == ByPlain.new(1), all(ByPlain.new(1), ByPlain.new(1))
-p ByGap.new(1) == ByGap.new(1), all(ByGap.new(1), ByGap.new(1)), all(ByGap.new(1), ByGap.new(2))
-p Guarded.new(7) == Guarded.new(7), all(Guarded.new(7), Guarded.new(7)), all(Guarded.new(1), Guarded.new(1)), all(Guarded.new(1), Guarded.new(2))
+p ByArray.new(7) == ByArray.new(7), ByArray.new(7).eq(ByArray.new(7)), ByArray.new(1).eq(ByArray.new(1))
+p ByPlain.new(1) == ByPlain.new(1), ByPlain.new(1).eq(ByPlain.new(1))
+p ByGap.new(1) == ByGap.new(1), ByGap.new(1).eq(ByGap.new(1)), ByGap.new(1).eq(ByGap.new(2))
+p Guarded.new(7) == Guarded.new(7), Guarded.new(7).eq(Guarded.new(7)), Guarded.new(1).eq(Guarded.new(1)), Guarded.new(1).eq(Guarded.new(2))
 
 boxed = [ByArray.new(7), ByPlain.new(1), ByGap.new(1), 5]
 p boxed[0] == ByArray.new(7), boxed[1] == ByPlain.new(1), boxed[2] == ByGap.new(1), boxed.include?(ByGap.new(1))

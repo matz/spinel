@@ -31252,8 +31252,35 @@ static void bind_bare_call(Compiler *c, int id, const char *name, int *changed) 
   if (cls >= 0 && !cplan_pinned(c, id)) bind_param_overrides(c, id, cls, name, flags, 0, changed);
 }
 
+/* Does call id, a == on an instance of cls, give a block that the == of a class below cls takes? The run time's compare
+   hands a method none. */
+static int eq_block_below(Compiler *c, int id, int cls) {
+  int nd = 0;
+  const int *ds = nt_ref(c->nt, id, "block") >= 0 ? comp_descendants(c, cls, &nd) : NULL;
+  for (int i = 0; i < nd; i++) {
+    int mi = c->classes[ds[i]].unreferenced ? -1 : cplan_implied_target(c, id, -1, ds[i], "==", 0, NULL);
+    if (mi >= 0 && (c->scopes[mi].yields || c->scopes[mi].blk_param)) return 1;
+  }
+  return 0;
+}
+/* A call of == on cls that the run time's compare makes, as a class below answers by Comparable's: the method of the
+   object's class, the <=> Comparable's asks among them, is handed the operand boxed. (Not beside a == that takes the
+   call's block: a boxed == in that <=> would have the compare call it with none.) */
+static void bind_comparable_below(Compiler *c, int id, int cls, int *changed) {
+  if (!cplan_eq_by_comparable_below(c, id, cls) || eq_block_below(c, id, cls)) return;
+  int n = 0;
+  const int *ds = comp_descendants(c, cls, &n);
+  for (int i = -1; i < n; i++) {
+    int k = i < 0 ? cls : ds[i];
+    if (i >= 0 && c->classes[k].unreferenced) continue;
+    int mi = cplan_implied_target(c, id, -1, k, cplan_eq_by_comparable(c, id, k, "==") ? "<=>" : "==", 0, NULL);
+    if (mi >= 0) *changed |= widen_comparison_operand(c, mi, TY_POLY);
+  }
+}
+
 static void bind_object_receiver(Compiler *c, int id, int cls, const char *name, int *changed) {
   int mi = call_target(c, id, cls, name, 0, NULL);
+  if (sp_streq(name, "==") || (mi < 0 && is_eq_op(name))) bind_comparable_below(c, id, cls, changed);
   /* Comparable and equality protocols can delegate to another method. */
   const char *target = name;
   if (mi < 0 && (is_cmp_op(name) || is_eq_op(name))) {

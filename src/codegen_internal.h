@@ -3325,6 +3325,11 @@ void emit_str_transform(Compiler *c, int id, const char *bang, StrTransform *t, 
 void emit_str_bang_transform(Compiler *c, int id, const char *bang, StrTransform *t, int mark, Buf *pre, int indent, Buf *b);
 void emit_as_equality(Compiler *c, int id, int condition, Buf *b);
 int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b);
+/* The type of what cls's method mi, or one below it, answers call id, a != or a ===, which reads it for its truth.
+   TY_UNKNOWN, which has none, refuses the call. Where the methods are kept for an object that Comparable's == answers
+   for (CplanObjectEq.kept) that is so if they have no type of their own, whatever Comparable's boolean would make of
+   it, or if the one function of a == that yields, its proc form, is the run time's compare's alone (pf_compare_only). */
+TyKind delegated_eq_type(Compiler *c, int id, int cls, const char *name, int mi);
 TyKind cg_natural_type(Compiler *c, int id);
 TyKind cg_arm_type(Compiler *c, int id);
 static inline int native_handle_wanted(const Compiler *c, int id) {

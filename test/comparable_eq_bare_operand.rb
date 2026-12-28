@@ -1,11 +1,14 @@
 # spinel: share
-# A <=> that hands its operand to a number's. Integer#<=> asks another object for
-# its #coerce alone, not for its ==, and answers nil without one: such an object
-# equals the bare number and itself, and no other object, not even one of its own
-# class.
+# A <=> that hands its operand to a number's, below a superclass that compares
+# itself. Integer#<=> asks another object for its #coerce alone, not for its ==,
+# and answers nil without one: such an object equals the bare number and itself,
+# and no other object, not even one of its own class.
 class Value
   attr_reader :n
   def initialize(n) = @n = n
+  def eq(x) = self == x
+  def ne(x) = self != x
+  def eqq(x) = self === x
 end
 
 class Bare < Value
@@ -13,10 +16,10 @@ class Bare < Value
   def <=>(x) = @n <=> x
 end
 
-p Bare.new(1) == Bare.new(1)
+p Bare.new(1).eq(Bare.new(1))
 
 [Bare.new(2), Bare.new(2.5)].each do |a|
-  [a, a.n, a.n + 1, Bare.new(a.n), Value.new(a.n), nil, "2"].each { |x| p [a == x, a != x, a === x] }
+  [a, a.n, a.n + 1, Bare.new(a.n), Value.new(a.n), nil, "2"].each { |x| p [a.eq(x), a.ne(x), a.eqq(x)] }
 end
 p [Bare.new(1) == Bare.new(1), Bare.new(1) != Bare.new(1), Bare.new(1) === Bare.new(1)]
 p [Bare.new(1), Bare.new(2)].include?(Bare.new(2)), [Bare.new(1), Bare.new(2)].index(2)

@@ -22,6 +22,7 @@ typedef struct {
   sp_PolyArray *args;    /* a Thread: the arguments of Thread.new; to_enum: of the method */
   int kind;
   int mm_why;            /* a Fiber: the miss reason of the fiber that made it (FxFrameStack) */
+  const FxClass *const_private_ref; /* a Fiber: private-constant scope captured at Fiber.new */
   sp_RbVal recv;         /* to_enum: the receiver and the method it calls */
   const char *meth;
   int kw;                /* to_enum, Thread.new: the last of args is the keywords of the call */
@@ -58,6 +59,7 @@ static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
   d->args = NULL;
   d->kind = kind;
   d->mm_why = L.fs ? fx_fs()->mm_why : FX_MISS_METHOD;
+  d->const_private_ref = L.fs ? fx_fs()->const_private_ref : NULL;
   d->recv = sp_box_nil();
   d->meth = NULL;
   d->self = sp_box_nil();
@@ -131,6 +133,7 @@ static void fx_fiber_body(sp_Fiber *f) {
      fiber that asks for the value; a Thread starts with none */
   if (d->kind == FX_FIB_FIBER) {
     fs->mm_why = d->mm_why;
+    fs->const_private_ref = d->const_private_ref;
   } else if (d->kind != FX_FIB_THREAD && f->resumer) {
     int i = fx_fs_slot(f->resumer);
     if (L.fstacks[i].fiber) fs->mm_why = L.fstacks[i].fs->mm_why;

@@ -4313,6 +4313,26 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
   return v;
 }
 
+static sp_RbVal fx_const_missed_marked(const FxClass *scope, sp_sym name) {
+  FxFrameStack *fs = fx_fs();
+  const FxClass *prev = fs->const_private_ref;
+  const int depth = fs->depth;
+  sp_RbVal v = sp_box_nil();
+  FX_TRY_PUSH();
+  fs->const_private_ref = scope;
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    v = fx_const_missed(scope, name);
+    sp_exc_top--;
+    fs->const_private_ref = prev;
+  } else {
+    FX_TRY_LANDED(depth);
+    fs->const_private_ref = prev;
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
+  }
+  return v;
+}
+
 static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
   sp_RbVal v;
   if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE)) {
@@ -4330,14 +4350,16 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
     if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
   }
   /* a private constant goes to the const_missing of the program too, as an absent one */
-  if (fx_const_private(scope, name) && fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing"))) {
-    fx_const_private_ref = scope;
-    v = fx_const_missed(scope, name);
-    fx_const_private_ref = NULL;
-    return v;
-  }
+  if (fx_const_private(scope, name) && fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing")))
+    return fx_const_missed_marked(scope, name);
   fx_const_check_private(scope, name);
-  if (!fx_const_path(scope, name, &v)) return fx_const_missed(scope, name);
+  const FxClass *priv_owner = NULL;
+  if (!fx_const_path_checked(scope, name, &v, &priv_owner)) return fx_const_missed(scope, name);
+  if (priv_owner) {
+    if (fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing")))
+      return fx_const_missed_marked(scope, name);
+    fx_const_raise_private(priv_owner, name);
+  }
   return v;
 }
 
@@ -4400,7 +4422,16 @@ static sp_RbVal fx_const_logic_write(FxFrame *f, const pm_node_t *n, int share) 
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     /* ||= takes a private constant as undefined, as its defined? does */
     if (kind != 1) fx_const_check_private(scope, name);
-    hit = !fx_const_private(scope, name) && fx_const_path(scope, name, &cur);
+    const FxClass *priv_owner = NULL;
+    hit = !fx_const_private(scope, name) && fx_const_path_checked(scope, name, &cur, &priv_owner);
+    if (hit && priv_owner) {
+      if (fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing"))) {
+        cur = fx_const_missed_marked(scope, name);
+        if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+      } else {
+        fx_const_raise_private(priv_owner, name);
+      }
+    }
   } else {
     scope = f->cref, name = fx_sym(id);
     hit = fx_const_lookup_frame(f, name, &cur);

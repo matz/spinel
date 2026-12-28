@@ -1435,6 +1435,11 @@ void lower_begin(Compiler *c, LowerCtx *lc);
 void lower_check_unreachable(Compiler *c, LowerCtx *lc, const char *row, int root);   /* SPINEL_LOWER_CHECK: no root reaches the subtree at root */
 void lower_say(LowerCtx *lc, const char *row, const char *what);   /* SPINEL_LOWER_CHECK: one finding of row's */
 int lower_run(Compiler *c, LowerCtx *lc, int row);   /* the nodes it rewrote */
+int lower_run_batch(Compiler *c, LowerCtx *lc, const int *rows, int nrows);   /* fused single-pass sweep over compatible contiguous rows */
+#define LOWER_BATCH(c, lc, ...) do { \
+  static const int _lb_rows[] = { __VA_ARGS__ }; \
+  lower_run_batch((c), (lc), _lb_rows, (int)(sizeof _lb_rows / sizeof _lb_rows[0])); \
+} while (0)
 int lower_row_once(Compiler *c, int row);   /* a row on a context of its own, for a pass the fixpoint repeats */
 int lower_row_visit_at(Compiler *c, int row, int id);    /* a row's visit at one node a later pass rewrote */
 int an_forwardable_delegator_kind(const char *nm, int *plural, int *single);

@@ -1825,7 +1825,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (after && nl == 4 && !strncmp(name, "json", 4)) fx_pkg_exc_consts("JSON", (const char *const[]){ "JSONError", "ParserError", "GeneratorError", "NestingError", NULL });
     if (after && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
     /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
-    if (after && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/json.rb")), NULL);
+    if (nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/json.rb")), NULL);
     /* psych: load and dump objects of the program after the package loads;
        a require after one that raised in them runs them again */
     if (nl == 5 && !strncmp(name, "psych", 5) && fx_load_once(strdup(fx_dir_path(FX_LIB_DIR, "/fluxpinel/psych.rb")), NULL)) ran = 1;

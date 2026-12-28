@@ -43,7 +43,25 @@ module JSON
         end
 
         module Object
-          def to_json(*args, **kw) = to_s.to_json(*args, **kw)
+          def to_json(*args, **kw)
+            args += [kw] unless kw.empty?
+            raise ArgumentError, "wrong number of arguments (given #{args.size}, expected 0..1)" if args.size > 1
+            state = JSON::State.from_state(args[0])
+            s = to_s
+            unless ::String === s
+              type_name = if nil.equal?(s)
+                            "nil"
+                          elsif true.equal?(s)
+                            "true"
+                          elsif false.equal?(s)
+                            "false"
+                          else
+                            ::Kernel.instance_method(:class).bind_call(s)
+                          end
+              raise TypeError, "wrong argument type #{type_name} (expected String)"
+            end
+            JSON.__escape(s, state.__send__(:__esc))
+          end
         end
 
         module Hash; include Core; end

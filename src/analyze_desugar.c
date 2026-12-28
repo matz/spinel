@@ -66726,6 +66726,30 @@ static int mm_plain_statement(Compiler *c, int n) {
   }
   return top == nt_root(nt, 0) ? x : -1;
 }
+/* (the call's arguments run no code: a literal, a local or self read, a constant; an argument that calls could pause
+   the call, `Fiber.yield`, after the switch is read and before the call runs, across the change) */
+static int mm_switch_args_inert(const NodeTable *nt, int id) {
+  int an = 0, args = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block");
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  for (int i = 0; i <= an; i++) {
+    int a = i < an ? av[i] : blk;
+    if (a < 0) continue;
+    NodeKind k = nt_kind(nt, a);
+    if (i == an) {
+      if (k == NK_BlockNode) continue;
+      if (k != NK_BlockArgumentNode) return 0;
+      a = nt_ref(nt, a, "expression");
+      if (a < 0) continue;
+      k = nt_kind(nt, a);
+    }
+    if (k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_NilNode ||
+        k == NK_TrueNode || k == NK_FalseNode || k == NK_LocalVariableReadNode || k == NK_SelfNode ||
+        k == NK_ConstantReadNode)
+      continue;
+    return 0;
+  }
+  return 1;
+}
 /* A call in a body (no point of its own) that may run before or after one change, the sole one after the point that
    makes the body, which takes the call from Object's public method to the hook: the module's one extend onto the
    path, or the module's one entry of the name (`module Q; private def blorp = 1; end`). The statement of that change,
@@ -66954,7 +66978,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       /* (a call in a body that one later change takes to the hook, the only module in question: it asks at run time
          whether that change has run, mm_late_switch) */
       if (maybe >= 0 && maybe_ext && nmaybe == 1 && !other_on && cp.region < 0 && r >= 0 &&
-          nt_is_const_ref_kind(nt_kind(nt, r)) && !nt_int(nt, id, "attr_write", 0) && !blind) {
+          nt_is_const_ref_kind(nt_kind(nt, r)) && !nt_int(nt, id, "attr_write", 0) && !blind && mm_switch_args_inert(nt, id)) {
         int st = mm_late_switch(c, k, maybe, nm, cfrom, first);
         if (st >= 0) { nt_node_set_int((NodeTable *)nt, id, "mm_switch", st + 1); return 1; }
       }

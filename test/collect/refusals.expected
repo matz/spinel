@@ -5928,6 +5928,18 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_enumerator.rb [promote] rc=1
 spinel: test/reject/table_loop_object_enumerator.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_path_target.rb [default] rc=1
+spinel: test/reject/table_loop_object_path_target.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_path_target.rb [promote] rc=1
+spinel: test/reject/table_loop_object_path_target.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_path_written.rb [default] rc=1
+spinel: test/reject/table_loop_object_path_written.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_path_written.rb [promote] rc=1
+spinel: test/reject/table_loop_object_path_written.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_string_method_redefined.rb [default] rc=1
 spinel: test/reject/table_loop_string_method_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written

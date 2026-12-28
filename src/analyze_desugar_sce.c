@@ -1475,11 +1475,12 @@ static int dmu_other_body_stmt(const NodeTable *nt, DmuConsts *x, int st, int bo
 /* The name a node writes or reads a constant by (a path write's by its target), else NULL */
 static const char *dmu_const_ref_name(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
-  int t = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : -1;
+  int t = k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+                  k == NK_ConstantPathOperatorWriteNode ? nt_ref(nt, id, "target") : -1;
   return t >= 0 ? nt_str(nt, t, "name")
                 : (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
                    k == NK_ConstantOperatorWriteNode || k == NK_ConstantAndWriteNode ||
-                   k == NK_ConstantReadNode || k == NK_ConstantTargetNode) ? nt_str(nt, id, "name") : NULL;
+                   k == NK_ConstantReadNode || k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) ? nt_str(nt, id, "name") : NULL;
 }
 /* The nodes below n0 that write or read a constant, filed by the hash of the name as a round of
    dmu_unroll_loops finds them (made at the round's first ask): a loop the round unrolls only blanks

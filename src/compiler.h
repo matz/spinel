@@ -2677,6 +2677,9 @@ typedef struct {
   unsigned char class_cmp_held;  /* class_compare_overridden's one result: 0 not asked, 1 no, 2 yes */
   /* codegen: the operators the program may give nil (program_gives_nil_compare), 0 until asked */
   unsigned nil_compare_given;
+  struct PollPlanCaches *poll_plan;       /* lazy call-graph/pure/nc caches (poll_plan.c) */
+  struct CgUtilCaches *cg_util;           /* lazy scope-node and block-owner indexes (codegen_util.c) */
+  struct CgPolyPlanCaches *cg_poly_plan;  /* lazy struct-layout and poly-specials caches (codegen_poly_plan.c) */
 } Compiler;
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
@@ -2720,10 +2723,11 @@ void comp_free(Compiler *c);
 void dsn_free(Compiler *c);
 void ic_free(Compiler *c);   /* implicit_calls.c */
 void yvt_free(Compiler *c);  /* analyze_util.c */
-void codegen_util_caches_free(const Compiler *c);  /* codegen_util.c */
+void codegen_util_caches_free(Compiler *c);        /* codegen_util.c */
 void codegen_caches_free(Compiler *c);             /* codegen.c */
 void codegen_call_caches_free(Compiler *c);        /* codegen_call.c */
-void codegen_poly_plan_caches_free(const Compiler *c); /* codegen_poly_plan.c */
+void codegen_poly_plan_caches_free(Compiler *c);   /* codegen_poly_plan.c */
+void poll_plan_free(Compiler *c);                  /* poll_plan.c */
 void analyze_cls_caches_free(Compiler *c);         /* analyze_cls.c */
 void analyze_util_caches_free(Compiler *c);        /* analyze_util.c */
 void an_new_call_idx_free(Compiler *c);            /* analyze_pass.c */

@@ -6477,9 +6477,41 @@ static void cgtl_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf 
                 "  return 0;\n}\n");
 }
 
+static int emit_dynamic_const_get(Compiler *c, int id, Buf *b);
+/* `Socket.const_get(name)` and `Socket.const_defined?(name[, inherit])`, the name known only at run time: the
+   system's constants are asked first, by the run time's table (sp_sock_const), then the call's arms, which are
+   Object's constants; const_defined? asks those only where inherit is true */
+static int emit_sock_const_lookup(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc, narm = 0; const int *argv = nt_call_args(nt, id, &argc);
+  int get = sp_streq(nt_str(nt, id, "name"), "const_get");
+  if (argc < 1 || argc > (get ? 1 : 2) || !argv) return 0;
+  nt_arr(nt, id, get ? "dyn_cget_arms" : "dyn_cdef_arms", &narm);
+  if (narm <= 0) return 0;
+  int tn = ++g_tmp, tf = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, argv[0], tn, " ", b);
+  if (get) buf_printf(b, "const char *_t%d = sp_poly_to_s(_t%d); sp_sock_const_defined(_t%d) ? sp_box_int(sp_sock_const_get(_t%d)) : ", tf, tn, tf, tf);
+  else {
+    buf_printf(b, "sp_bool _t%d = ", tf);
+    if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
+    /* (a path from the top, "::A", is read from Object whatever inherit is) */
+    buf_printf(b, "; sp_sock_const_defined_val(_t%d, _t%d) || ((_t%d || (_t%d.tag != SP_TAG_SYM && !strncmp(sp_poly_to_s(_t%d), \"::\", 2))) && ",
+               tn, tf, tf, tn, tn);
+  }
+  g_cg.arm.sock_name = tn;
+  emit_dynamic_const_get(c, id, b);
+  buf_puts(b, get ? "; })" : "); })");
+  return 1;
+}
+
 /* g_cg.arm.cget_cls holds the shared const_get arm's class temp (codegen_internal.h) */
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
+  int sock = g_cg.arm.sock_name;
+  g_cg.arm.sock_name = 0;
+  if (!sock && nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_ConstantReadNode &&
+      nt_name_is(nt, nt_ref(nt, id, "receiver"), SYM_SOCKET) && sp_feature_required("socket") && emit_sock_const_lookup(c, id, b)) return 1;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_cget_arms", &narm);
   /* const_defined?: the arms are true or false, and a miss is false */
   int def = 0;
@@ -6545,7 +6577,9 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   buf_printf(b, "const char *_t%d = ", t);
   int top = recv >= 0 && st != TY_SYMBOL && (rk0 == CG_OBJECT || rk0 == comp_core_class(c, CORE_OBJECT));
-  if (st == TY_STRING) { if (top) buf_puts(b, "sp_const_path_top("); emit_expr(c, sym, b); if (top) buf_puts(b, ")"); }
+  /* (the name has run: a path from the top is one from Object) */
+  if (sock) buf_printf(b, "({ const char *_s%d = sp_poly_to_s(_t%d); _t%d.tag == SP_TAG_SYM ? _s%d : sp_const_path_top(_s%d); })", sock, sock, sock, sock, sock);
+  else if (st == TY_STRING) { if (top) buf_puts(b, "sp_const_path_top("); emit_expr(c, sym, b); if (top) buf_puts(b, ")"); }
   else if (st == TY_SYMBOL) { buf_puts(b, "sp_sym_to_s("); emit_expr(c, sym, b); buf_puts(b, ")"); }
   /* (a path from the top, "::A::B", is one from Object; a Symbol is a name, never a path) */
   else if (top) {
@@ -6630,9 +6664,11 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     ArmProbe ap; arm_probe_begin(c, &ap, &pre);
     volatile int ok;
     g_cg.arm.cget_cls = plain ? ts : -1;
+    g_cg.arm.sock_own = sock > 0;
     if (setjmp(g_unsup.recover) == 0) { emit_expr(c, arm, &body); ok = 1; }
     else { ok = 0; arm_probe_dropped(&ap); }
     g_cg.arm.cget_cls = -1;
+    g_cg.arm.sock_own = 0;
     arm_probe_end(c, &ap, ok);
     if (ok) {
       buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");

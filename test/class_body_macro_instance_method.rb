@@ -52,3 +52,18 @@ class SubJob < Job
   logged :run
 end
 p SubJob.new.do_stop, SubJob.new.do_run(3, 4), Job.new.do_run(3, 4)
+
+# the method held by a second local, and by one of a conditional's arms
+class Copied
+  def self.wrap(n)
+    first = instance_method(n)
+    second = first
+    third = (n == :foo ? second : first)
+    define_method(n) { third.bind_call(self) + second.bind_call(self) }
+  end
+  def foo = 1
+  def bar = 2
+  wrap :foo
+  wrap :bar
+end
+p Copied.new.foo, Copied.new.bar

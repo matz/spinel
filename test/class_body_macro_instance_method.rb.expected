@@ -14,3 +14,5 @@ do_run/-1
 "[do_stop stopped]!"
 "[do_run [do_run 7]]"
 "[do_run 7]"
+2
+4

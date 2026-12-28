@@ -3500,11 +3500,15 @@ static int ct_tmp_read(const CtEnv *e, int tmp) {
   return 0;
 }
 
+/* is effect f a local's write of `instance_method(name)` itself, not of a local that holds one (`copy = orig`)? */
+static int ct_fx_takes_method(const CtFx *f) { return f->k == CT_FX_LOCAL && f->val.k == CT_METHOD && f->nfold > 0; }
+
 /* is effect f one the call's statements carry: a definition, a residual,
-   or the write of a promoted local */
+   the write of a promoted local, or a method taken, which raises where a
+   statement left as written has removed it, read or not */
 static int ct_fx_kept(const CtBind *b, const CtFx *f) {
   if (f->k == CT_FX_CODE) return !f->names || ct_tmp_read(b->e, f->cls);
-  return f->k != CT_FX_LOCAL || ct_promoted(b, f->frame, f->name) != NULL;
+  return f->k != CT_FX_LOCAL || ct_fx_takes_method(f) || ct_promoted(b, f->frame, f->name) != NULL;
 }
 
 static int ct_bind_fx(CtBind *b, Compiler *c, int list, const CtFx *f, int code) {
@@ -3847,7 +3851,10 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     int st = nt_clone_subtree(nt, f->site);
     ct_write_folds(nt, f, f->site, st);
     ct_bind_fx(b, c, list, f, f->k == CT_FX_LOCAL ? nt_ref(nt, st, "value") : st);
-    if (f->k == CT_FX_LOCAL) nt_node_set_str(nt, st, "name", ct_promoted(b, f->frame, f->name));
+    if (f->k != CT_FX_LOCAL) return st;
+    const char *to = ct_promoted(b, f->frame, f->name);
+    if (!to) return nt_ref(nt, st, "value");   /* (a method taken and not read: ct_fx_kept) */
+    nt_node_set_str(nt, st, "name", to);
     return st;
   }
   int n = f->k == CT_FX_DEFINE_METHOD ? 1 : f->nattrs;
@@ -5348,7 +5355,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
     if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_target_there(c, &e, f, e.fx[f].attrs[1], cls, p);
-    if (ok && k == CT_FX_LOCAL && e.fx[f].val.k == CT_METHOD) ok = ct_target_there(c, &e, f, e.fx[f].foldv[0], cls, p);
+    if (ok && ct_fx_takes_method(&e.fx[f])) ok = ct_target_there(c, &e, f, e.fx[f].foldv[0], cls, p);
     }
   if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
                !ct_ivar_outrun(c, &e);

@@ -1402,7 +1402,12 @@ const char *sp_range_str(sp_Range r) {
   const char *b = r.noend ? "" : sp_range_bound_to_s(r.last, &fb);
   SP_GC_ROOT_STR(b);
   if (!fa && !fb) return sp_range_str_raw(r);
-  return sp_sprintf("%s%s%s", a, r.excl ? "..." : "..", b);
+  /* (each bound keeps every byte, a NUL among them) */
+  size_t la = sp_str_byte_len(a), lb = sp_str_byte_len(b), ld = r.excl ? 3 : 2;
+  char *out = sp_str_alloc_raw((int64_t)(la + ld + lb + 1));
+  memcpy(out, a, la); memcpy(out + la, "...", ld); memcpy(out + la + ld, b, lb);
+  out[la + ld + lb] = '\0'; sp_str_set_len(out, la + ld + lb);
+  return out;
 }
 
 void sp_poly_puts(sp_RbVal v)

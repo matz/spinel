@@ -25,7 +25,7 @@ x = [1..2, "a"].first
 puts x
 puts (1..), (..2), (nil..nil)
 begin
-  [1, 2][5..9] = 3
+  [1, 2][-5..9] = 3
 rescue RangeError => e
   puts e.message
 end

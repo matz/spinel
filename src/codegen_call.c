@@ -5301,6 +5301,23 @@ static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, 
   buf_puts(b, "})); ");
 }
 
+/* The default of a send by a run-time name on a value that may be an OpenStruct: it answers a name no class of the
+   program defines with its member (sp_OpenStruct_send_missing). trv holds the boxed receiver, av the arguments
+   after the name, which run only where the receiver is one: the NoMethodError below runs its own. */
+static void emit_dsend_ostruct(Compiler *c, int recv, const int *av, int ac, int t, int trv, Buf *b) {
+  if (!sp_feature_required("ostruct")) return;
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_OPENSTRUCT && !(rt == TY_POLY && cls_fact_may_ostruct(c, recv))) return;
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OPENSTRUCT) { ", trv, trv);
+  int ta = 0;
+  if (ac > 0) emit_gather_call_args(c, av, ac, ta = ++g_tmp, b);
+  if (ta) buf_printf(b, " if (sp_OpenStruct_send_missing(_t%d, _t%d, (int)_t%d->len, _t%d->data, ", trv, t, ta, ta);
+  else buf_printf(b, "if (sp_OpenStruct_send_missing(_t%d, _t%d, 0, NULL, ", trv, t);
+  buf_printf(b, "&_r%d)) break; ", t);
+  if (ta) buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(sp_sym_to_s(_t%d), _t%d, _t%d->len, _t%d->data)); } ", t, trv, ta, ta);
+  else buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); } ", t, trv);
+}
+
 /* Kernel's `binding` as an arm of a send by a run-time name: a Binding has no
    compiled form, so the arm raises where the run picks it. (Given arguments,
    the arm is CRuby's ArgumentError, as any call of a wrong count.) */
@@ -6091,6 +6108,7 @@ static void emit_dsend_mm_fallback(Compiler *c, int id, int recv, int argc, cons
     buf_puts(b, "{ ");
     int trv = ++g_tmp;
     emit_root_boxed_node(c, recv, trv, " ", b);
+    if (miss_args) emit_dsend_ostruct(c, recv, argv + 1, argc - 1, t, trv, b);
     emit_dsend_miss_raise(c, id, argv + 1, argc - 1, t, trv, miss_args, !nt_name_is(nt, id, SYM_PUBLIC_SEND), b);
     buf_printf(b, "_r%d = sp_box_nil(); } } _r%d; })", t, t);
   }

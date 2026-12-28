@@ -4656,7 +4656,7 @@ sp_bool sp_OpenStruct_responds(sp_OpenStruct *o, const char *m) {
   if (o && o->tbl)
     for (sp_int i = 0; i < SP_HLEN(o->tbl); i++) {
       const char *k = sp_sym_to_s_frozen(o->tbl->order[i]);
-      if (k && strlen(k) == bn && !memcmp(k, m, bn)) return 1;
+      if (k && sp_str_byte_len(k) == bn && !memcmp(k, m, bn)) return 1;   /* (a name can hold a zero byte) */
     }
   if (sp_str_in_list(m, own) || sp_str_in_list(m, sp_gen_responds_object)) return 1;
   if (n > 1 && m[n - 1] == '!') {
@@ -4666,6 +4666,38 @@ sp_bool sp_OpenStruct_responds(sp_OpenStruct *o, const char *m) {
     return sp_str_in_list(b, own) || sp_str_in_list(b, sp_gen_responds_object);
   }
   return 0;
+}
+/* The answer of an OpenStruct to a send of a name none of the program's
+   methods took, into *out: a member's reader, and else as the library's
+   method_missing answers: any name that ends in `=` stores a member, and one
+   without arguments is nil. 0 where the send stays a NoMethodError: another
+   name given arguments, and a method an OpenStruct has that the send holds no
+   arm for, which nil would hide. (A name can hold a zero byte: its counted
+   length, and no method of that name.) */
+sp_bool sp_OpenStruct_send_missing(sp_RbVal v, sp_sym name, int argc, const sp_RbVal *argv, sp_RbVal *out) {
+  static const char *const ops[] = { "==", "===", "!=", "[]=", NULL };
+  static const char *const priv[] = {
+    "__callee__", "__dir__", "__method__", "initialize", "initialize_clone", "initialize_copy", "initialize_dup",
+    "method_missing", NULL };
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_OPENSTRUCT) return 0;
+  sp_OpenStruct *o = (sp_OpenStruct *)v.v.p;
+  const char *m = sp_sym_to_s(name);
+  size_t l = sp_str_byte_len(m);
+  int whole = strlen(m) == l;
+  if (sp_OpenStruct_has(o, name)) {
+    if (argc) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
+    *out = sp_OpenStruct_get(o, name);
+    return 1;
+  }
+  if (l && m[l - 1] == '=' && !(whole && sp_str_in_list(m, ops))) {
+    if (argc != 1) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    *out = argv[0];
+    sp_OpenStruct_set(o, sp_sym_intern_n(m, l - 1), *out);
+    return 1;
+  }
+  if (argc || (whole && (sp_OpenStruct_responds(o, m) || sp_nomethod_kernel_private(m) || sp_str_in_list(m, priv)))) return 0;
+  *out = sp_box_nil();
+  return 1;
 }
 sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) { v = sp_arr_res(v);
   const char *cn;

@@ -1,0 +1,23 @@
+nil
+ArgumentError: wrong number of arguments (given 1, expected 0)
+9
+9
+"new"
+"new"
+9
+nil
+9
+NoMethodError: undefined method 'age' for nil
+FrozenError: can't modify frozen Hash: {name: "mine", age: 9, fresh: "new"}
+9
+"one"
+"two"
+"three"
+{age: 3, "1": "one", "a b": "two", "": "three"}
+NoMethodError
+nil
+3
+9
+nil
+9
+false

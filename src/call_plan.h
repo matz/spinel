@@ -3380,6 +3380,8 @@ KernelFn cplan_kernel_block_given(Compiler *c, int id, int iec, int emc);
 /* The same where the call stands in the tree, with no emission to ask of: the
    typing folds a `block_given?` arm away where this is KF_ALL, as the emitter does. */
 KernelFn cplan_kernel_block_given_in_tree(Compiler *c, int id);
+/* Does node id itself call or send `name` (not a method the language or a builtin calls for it)? */
+int cplan_node_calls(Compiler *c, int id, const char *name);
 /* Does a bare output call `id` (puts, print, p, pp, printf, warn, putc) reach
    Kernel rather than a method on self's chain, an undef, a top-level def, or
    an Object/main mixin? */

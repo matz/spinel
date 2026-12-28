@@ -39359,20 +39359,105 @@ static int cr_literal_local(Compiler *c, const NodeTable *nt, int r) {
    "\x01<scope>" marks of the methods it binds to, asked for every class
    the call may run on (ct_version_classes). */
 typedef struct { char ***out; int *n, *cap; } CrMarks;
+/* What a call a builtin makes on class k (CT_IMPLIED: `puts v` a #to_s) binds to, kept for one reachability pass,
+   which makes no method. A node of a method body is at no point of the load: the record gives it the window of the
+   body's def, or of the block of it that may run later (elab_call_window), wherever in the body it stands. So the
+   answer is kept per scope and per the innermost block or def around the node, with what else of the node the plan
+   reads: its kind, its flags, how many arguments, whether it has a receiver or a block. Asked each time are the nodes
+   of the load itself, which have a point of their own, a node that calls or sends the name itself, and a name an undef
+   or a remove takes away, or Comparable answers, whose place in the load is read. */
+typedef struct { int name, cls, scope, body, argc, mi, show; unsigned flags, shape; } CrImplied;   /* name: + 1, 0 a free slot; show: the version's `__noarg` sibling */
+static struct {
+  int on, id, scope, body, argc; unsigned shape;   /* the node asked last; scope -1: its answers are not kept */
+  CrImplied *e; int cap, n;
+  ANameHash names; char **nm; int nnm, cnm;
+} cr_implied = { .id = -1 };
+void cr_implied_begin(void) {
+  cr_implied.on = 1; cr_implied.id = -1; cr_implied.n = 0;
+  if (cr_implied.cap) memset(cr_implied.e, 0, sizeof *cr_implied.e * (size_t)cr_implied.cap);
+}
+void cr_implied_end(void) { cr_implied.on = 0; }
+/* Reads what node id's answers are kept under; 0 where they are not kept */
+static int cr_implied_site(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (cr_implied.id == id) return cr_implied.scope >= 0;
+  NodeKind k = nt_kind(nt, id);
+  cr_implied.id = id; cr_implied.scope = -1;
+  if (c->nscope[id] < 0 || (k == NK_CallNode && is_send_family(nt_str(nt, id, "name")))) return 0;
+  const int *par = comp_parent_map(c);
+  int b = id;
+  do {
+    if (elab_point_of(c, b).region >= 0) return 0;
+    b = par[b];
+  } while (b >= 0 && nt_kind(nt, b) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, b)) && nt_kind(nt, b) != NK_PostExecutionNode);
+  if (b < 0) return 0;
+  cr_implied.argc = 0;
+  (void)nt_call_args(nt, id, &cr_implied.argc);
+  cr_implied.scope = c->nscope[id]; cr_implied.body = b;
+  cr_implied.shape = ((unsigned)nt_cflags(nt, id) << 11) | (unsigned)(nt_ref(nt, id, "receiver") >= 0) << 10 |
+                     (unsigned)(nt_ref(nt, id, "block") >= 0) << 9 | (unsigned)k;
+  return 1;
+}
+static unsigned cr_implied_hash(const CrImplied *e) {
+  uint64_t h = (uint64_t)(unsigned)e->name * UINT64_C(0x9E3779B97F4A7C15);
+  h = (h ^ (unsigned)e->cls) * UINT64_C(0x9E3779B97F4A7C15);
+  h = (h ^ h >> 32 ^ (unsigned)e->body) * UINT64_C(0x9E3779B97F4A7C15);
+  h = (h ^ h >> 32 ^ (unsigned)e->scope) * UINT64_C(0x9E3779B97F4A7C15);
+  return (unsigned)(h >> 32);
+}
+static CrImplied *cr_implied_find(const CrImplied *want) {
+  unsigned mask = (unsigned)cr_implied.cap - 1;
+  for (unsigned h = cr_implied_hash(want) & mask;; h = (h + 1) & mask) {
+    CrImplied *e = &cr_implied.e[h];
+    if (!e->name || (e->name == want->name && e->cls == want->cls && e->scope == want->scope && e->body == want->body &&
+                     e->argc == want->argc && e->flags == want->flags && e->shape == want->shape)) return e;
+  }
+}
+/* The slot of what id's call of nm binds on class k, free (name 0) where it is not kept yet, with *want the key to fill
+   it with; NULL where it is asked each time */
+static CrImplied *cr_implied_slot(Compiler *c, int id, const char *nm, int k, unsigned flags, CrImplied *want) {
+  if (!cr_implied.on || !(flags & CT_IMPLIED) || (flags & CT_CAPTURE) || !cr_implied_site(c, id) || c->has_removes ||
+      elab_name_has_undef(c, nm) || is_comparable_module_method(nm) || is_initialize_name(nm) ||
+      k == comp_core_class(c, CORE_SYMBOL) || cplan_node_calls(c, id, nm)) return NULL;
+  int ni = anh_find(&cr_implied.names, nm);
+  if (ni < 0) {
+    SP_VEC_ENSURE(cr_implied.nm, cr_implied.cnm, cr_implied.nnm + 1, 32);
+    ni = cr_implied.nnm++;
+    cr_implied.nm[ni] = sp_xstrdup(nm);
+    anh_add(&cr_implied.names, cr_implied.nm[ni]);
+  }
+  if (2 * (cr_implied.n + 1) > cr_implied.cap) {
+    CrImplied *old = cr_implied.e;
+    int ocap = cr_implied.cap;
+    cr_implied.cap = ocap ? 2 * ocap : 4096;
+    cr_implied.e = sp_xcalloc((size_t)cr_implied.cap, sizeof *old);
+    for (int i = 0; i < ocap; i++) if (old[i].name) *cr_implied_find(&old[i]) = old[i];
+    free(old);
+  }
+  *want = (CrImplied){ .name = ni + 1, .cls = k, .scope = cr_implied.scope, .body = cr_implied.body, .argc = cr_implied.argc,
+                       .flags = flags, .shape = cr_implied.shape };
+  return cr_implied_find(want);
+}
 static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   CrMarks *m = arg;
   if (nt_kind(c->nt, id) == NK_CallNode && nt_name_has(c->nt, id, BN_METHOD_OBJECT_MAKER)) flags |= CT_CAPTURE;
-  int mi = call_target(c, id, k, nm, flags, NULL);
-  char mark[24];
-  if (mi < 0 || cplan_sg_slot_call(c, id, k, nm, mi)) return;
-  snprintf(mark, sizeof mark, "\x01%d", mi);
-  cr_add_name(m->out, m->n, m->cap, mark);
-  /* (an implied display of a version that takes parameters runs the version's own `__noarg` sibling,
-     cplan_display_target) */
-  int w = (flags & CT_IMPLIED) && c->scopes[mi].nparams > 0 ? noarg_display_wrapper(c, k, mi, nm, NULL) : -1;
-  if (w < 0) return;
-  snprintf(mark, sizeof mark, "\x01%d", w);
-  cr_add_name(m->out, m->n, m->cap, mark);
+  CrImplied want, *e = cr_implied_slot(c, id, nm, k, flags, &want);
+  int mi, w = -1;
+  if (e && e->name) { mi = e->mi; w = e->show; }
+  else {
+    mi = call_target(c, id, k, nm, flags, NULL);
+    if (mi >= 0 && cplan_sg_slot_call(c, id, k, nm, mi)) mi = -1;
+    /* (an implied display of a version that takes parameters runs the version's own `__noarg` sibling,
+       cplan_display_target) */
+    if (mi >= 0 && (flags & CT_IMPLIED) && c->scopes[mi].nparams > 0) w = noarg_display_wrapper(c, k, mi, nm, NULL);
+    if (e) {
+      want.mi = mi; want.show = w;
+      *e = want;
+      cr_implied.n++;
+    }
+  }
+  if (mi >= 0) cr_add_scope(mi, m->out, m->n, m->cap);
+  if (w >= 0) cr_add_scope(w, m->out, m->n, m->cap);
 }
 /* The marks of the methods call id binds to under its own name nm alone (cr_mark_version), not the names it reaches
    (a Method maker's target) */

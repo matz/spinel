@@ -414,7 +414,7 @@ struct LoadRecord {
   struct LrExt *ext; int *extix, next, cext, cextix;   /* the extents of the map's bodies (LrExt): [next] entries, by body node + 1 in extix[cextix]; made again with the run points (lr_run_points) */
   struct LrCRead { const char *name; int node; unsigned char opens; } *cread; int ncread;   /* ...the program's constant reads by name, where a closure's invoking calls are read (lr_const_reads), and */
   signed char creach;                                  /* ...whether the program reaches a constant past them (lr_const_reached, -1 not asked) */
-  unsigned char ext_building;                          /* ...while lr_rta and lr_extents build them: a method body's version is not ordered yet (lr_version_order), and nothing reads a run point or an extent until they are done (lr_run_points) */
+  unsigned char ext_building;                          /* ...while the statements' run bits, lr_rta and lr_extents build them: a method body's version is not ordered yet (lr_version_order), and nothing reads a run point or an extent until they are done (lr_run_points) */
   int *rentry;               /* ...and each region's load (all three statements of region 0) */
   int *rmade;                /* ...by class + 1, the region that makes the class, 0 for none (lr_region_classes; NULL with one region) */
   unsigned char post;        /* ...whether anything may run after the load: the program has an exit handler (an at_exit call or an END, anywhere) or --ext-entry (lr_rta) */
@@ -22662,6 +22662,9 @@ static void lr_run_points(Compiler *c) {
     if (ac && !vis_arg_name(c->nt, av[0])) { r->defs_computed = 1; break; }
   }
   for (int s = 0; s < r->nst; s++) r->st[s].runs = 0;
+  /* (a statement's bits may ask what a constant of another region holds, `ALL << 1`: not ordered yet, as while the
+     extents are built, so the statement is taken to run code) */
+  r->ext_building = 1;
   for (int id = 0; id < r->n; id++) {
     int st = r->at[id];
     if (st >= 0 && !(r->bits[id] & LR_LATE) && !(r->st[st].runs & LR_RUN)) {
@@ -22685,7 +22688,6 @@ static void lr_run_points(Compiler *c) {
   r->rentry = sp_xcalloc((size_t)r->nregion, sizeof(int));
   if (!r->rinst || !r->rentry || (r->nregion > 1 && !r->rmade)) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   if (r->rmade) lr_region_classes(c);
-  r->ext_building = 1;
   lr_rta(c);
   lr_extents(c);
   r->ext_building = 0;

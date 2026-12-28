@@ -41646,6 +41646,18 @@ static int cca_const_value(const NodeTable *nt, int v) {
 /* v: the constant the write reads, or -1 for a new object (an entry with no from); fresh 0 and v -1: a value
    that may be anything, which records nothing (an earlier alias still binds the name, as far as it is known) */
 static void cca_add_1(const NodeTable *nt, const char *to, int v, const char *lex, int node, int sure);
+/* Is a frame of lex a class or module that the walk opened with a superclass or a mixin? */
+static int cca_lex_anc(const char *lex) {
+  char fr[256];
+  snprintf(fr, sizeof fr, "%s", lex ? lex : "");
+  for (char *t = fr; t && *t;) {
+    char *semi = strchr(t, ';');
+    if (semi) *semi = '\0';
+    for (int i = 0; t[0] && i < cca_no; i++) if (cca_opened[i].anc && sp_streq(cca_opened[i].path, t)) return 1;
+    t = semi ? semi + 1 : NULL;
+  }
+  return 0;
+}
 static void cca_add(const NodeTable *nt, const char *to, int v, const char *lex, int node, int sure) {
   char alt[128];
   snprintf(alt, sizeof alt, "%s", cca_alt);
@@ -41664,6 +41676,9 @@ static void cca_add_1(const NodeTable *nt, const char *to, int v, const char *le
   /* (`Object::Range` where a frame of lex holds its own Object reads that one: the value stays as written) */
   if (vrk == 2 && cca_obj_shadowed(lex, node)) vrk = 0;
   int vroot = vrk != 0, unsure = cca_wr_unsure;
+  /* (a frame with a superclass or a mixin may find the value's first segment through it, which this lookup does
+     not read: the value may be anything) */
+  if (!vroot && cca_lex_anc(lex)) { v = -1; sure = 0; goto add; }
   cca_keep_obj = !vroot;
   if (nt_kind(nt, v) == NK_ConstantReadNode) snprintf(from, sizeof from, "%s", nt_str(nt, v, "name") ? nt_str(nt, v, "name") : "");
   else cca_written(nt, v, "", NULL, -1, from, sizeof from);
@@ -41685,7 +41700,8 @@ add:
 static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_DefNode) return;
+  /* (a method body writes only through calls, `Object.const_set(:R, v)`: they may run or not) */
+  if (k == NK_DefNode) { cca_walk(nt, nt_ref(nt, id, "body"), lex, 0); return; }
   /* (a bare constant written in `class << self` is the singleton class's; a rooted or qualified write there still
      writes its path: the body runs where the statement stands) */
   if (k == NK_SingletonClassNode) {
@@ -41744,11 +41760,13 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     cca_wr_unsure = 0;
     cca_alt[0] = '\0';
     if (cv >= 0 || cca_fresh_value(nt, val)) cca_add(nt, to, cv, lex, id, sure && k != NK_ConstantOrWriteNode);
+    else cca_add(nt, to, -1, lex, id, 0);   /* (a value the search does not read: it may hold anything) */
   }
   else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode) {
     cca_written(nt, nt_ref(nt, id, "target"), cur, lex, id, to, sizeof to);
     int val = nt_ref(nt, id, "value"), cv = cca_const_value(nt, val);
     if (cv >= 0 || cca_fresh_value(nt, val)) cca_add(nt, to, cv, lex, id, sure && k != NK_ConstantPathOrWriteNode);
+    else cca_add(nt, to, -1, lex, id, 0);
   }
   else if (k == NK_MultiWriteNode) {
     /* (`R, S = Range, 1`, `*a, R = 0, Own`, `R, *a = Own, 0`: each constant target and the element at its place;
@@ -41789,6 +41807,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
         if (ei < 0) { cca_add(nt, to, -1, lex, id, sure); continue; }   /* (nil: no builtin) */
         int cv = cca_const_value(nt, ev[ei]);
         if (cv >= 0 || cca_fresh_value(nt, ev[ei])) cca_add(nt, to, cv, lex, id, sure);
+        else cca_add(nt, to, -1, lex, id, 0);
         continue;
       }
       cca_written(nt, tn, cur, lex, id, to, sizeof to);
@@ -41799,8 +41818,17 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
         int cv = cca_const_value(nt, e);
         snprintf(cca_alt, sizeof cca_alt, "%s", alt);
         if (cv >= 0) cca_add(nt, to, cv, lex, id, 0);
+        else { snprintf(cca_alt, sizeof cca_alt, "%s", alt); cca_add(nt, to, -1, lex, id, 0); }
       }
       cca_alt[0] = '\0';
+    }
+    /* (a value that is no list, `R, S = Integer`: each constant target may hold anything) */
+    for (int i = 0; !ev && i < nt_n; i++) {
+      int tn = i < ln ? lv[i] : rv[i - ln];
+      NodeKind tk = nt_kind(nt, tn);
+      if (tk != NK_ConstantTargetNode && tk != NK_ConstantPathTargetNode) continue;
+      cca_written(nt, tn, cur, lex, id, to, sizeof to);
+      cca_add(nt, to, -1, lex, id, 0);
     }
     free(tp);
     free(tsure);
@@ -41821,6 +41849,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
       cca_alt[0] = '\0';
       int cv = cca_const_value(nt, av[1]);
       if (cv >= 0 || cca_fresh_value(nt, av[1])) cca_add(nt, to, cv, lex, id, 0);
+      else cca_add(nt, to, -1, lex, id, 0);
     }
   }
   /* (a statement list, the program, a class or module body, a parenthesized group (`(R = Own)`, as a used
@@ -42197,6 +42226,9 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
        builtin the alias may hold there) */
     int nreal = v[i].cls >= 0 && cn && !cdef_def_in_builtin_class(c, &v[i]) ? cdef_alias_builtins(&v[i]) : 0;
     int maybe = nreal > 1 || (nreal && cca_other) ? 1 : nreal ? 2 : 0;
+    /* (an alias that may hold another class, or no builtin, on some run: the header is read as master reads it,
+       as the program's own class) */
+    if (maybe == 1) continue;
     for (int r = 0; r < (nreal ? nreal : 1); r++) {
       const char *on = nreal ? cca_found[r] : cn;
       if (!on || strlen(on) >= 32 ||
@@ -42530,7 +42562,7 @@ static int chk_exc_def(Compiler *c, int id, int k, const char *name) {
    Comparable's, which asks the String's <=>, and a number's asks the String's == back, with none of their own too.) */
 static int chk_str_eq_asks(Compiler *c, int id, const char *cls) {
   return chk_public_to_str(c, id, cls) && (sp_streq(cls, "Time") || is_numeric_class_name(cls) || sp_streq(cls, "Rational") || sp_streq(cls, "Complex") ||
-                                         chk_own_def(c, id, cls, "=="));
+                                         chk_own_def_in(c, id, cls, "==", 1));
 }
 /* The builtin class whose value, held in a boxed operand, String#== would ask so (chk_str_eq_asks), or NULL */
 static const char *chk_str_eq_asks_boxed(Compiler *c, int id) {
@@ -42584,13 +42616,8 @@ static int chk_defines_eq(Compiler *c, int id, const char *cls, int operand) {
   int on_object = 0;
   for (int i = 0; i < chk_n; i++) {
     if (!sp_streq(chk_pairs[i][1], "==")) continue;
-    /* (a def through a constant alias, chk_maybe, only adds refusals: for the number's own ==, which then runs in
-       place of the refusal, it does not count; for an operand it answers yes where it is defined by then, and
-       otherwise leaves the checks below as they are) */
-    if (chk_maybe[i]) {
-      if (operand && sp_streq(chk_pairs[i][0], cls) && chk_own_def(c, id, cls, "==")) return 1;
-      continue;
-    }
+    /* (a def through a constant alias, chk_maybe, does not count here: the compare runs as on master) */
+    if (chk_maybe[i]) continue;
     if (sp_streq(chk_pairs[i][0], "Object")) on_object = 1;
     if (sp_streq(chk_pairs[i][0], cls)) return chk_own_def_in(c, id, cls, "==", 1) != 0;
   }

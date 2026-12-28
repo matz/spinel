@@ -7729,6 +7729,26 @@ static int push_chain_base(Compiler *c, int recv) {
   }
   return recv;
 }
+static int elem_read_call(const NodeTable *nt, int v);
+/* Is `v` a row read out of a local that holds a table of Arrays (`rows[0]`, or `r` with `r = rows[0]`)? Not one a
+   signature types, whose rows are built at its kind, nor an instance variable's. */
+static int local_table_row(Compiler *c, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  int t = v >= 0 && nt_kind(nt, v) == NK_CallNode && elem_read_call(nt, v) ? nt_paren_single(nt, nt_ref(nt, v, "receiver")) : v;
+  const char *nm = t >= 0 && nt_kind(nt, t) == NK_LocalVariableReadNode ? nt_str(nt, t, "name") : NULL;
+  Scope *sc = nm ? comp_scope_of(c, t) : NULL;
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) return 0;
+  if (t != v) return ty_is_ptr_array(lv->type);
+  int si = (int)(sc - c->scopes), saw = 0;
+  if (depth > 0) return 0;
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    if (!local_table_row(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
+    saw = 1;
+  }
+  return saw;
+}
 
 /* `$g[i] = v`, `@@a << v`, `TABLE[i] = v`: the slot is typed from its
    writes alone, so an element its array kind cannot hold widens it to the
@@ -7759,8 +7779,7 @@ static int push_escape_widen(Compiler *c, int id, int recv, int is_push, TyKind 
   if (widen_arg_array(c, recv)) return 1;
   /* (a row of a table: where the rows a method was handed are built, `keep(rows, a); rows[0] << "s"`) */
   recv = nt_paren_single(c->nt, recv);
-  NodeKind rk = nt_kind(c->nt, recv);
-  return rk == NK_CallNode || rk == NK_LocalVariableReadNode ? widen_boxed_array_sources(c, recv, vt, 0) : 0;
+  return local_table_row(c, recv, 0) ? widen_boxed_array_sources(c, recv, vt, 0) : 0;
 }
 
 /* The levels a value is handed on through, a parameter's callers' or a

@@ -39748,7 +39748,7 @@ static int cr_literal_local(Compiler *c, const NodeTable *nt, int r) {
    name that binds one of those (ct_version_marked), the
    "\x01<scope>" marks of the methods it binds to, asked for every class
    the call may run on (ct_version_classes). */
-typedef struct { char ***out; int *n, *cap; } CrMarks;
+typedef struct { char ***out; int *n, *cap; int on_instance; } CrMarks;   /* on_instance: a call on self, an instance (cr_collect_node_marks) */
 /* What a call a builtin makes on class k (CT_IMPLIED: `puts v` a #to_s) binds to, kept for one reachability pass,
    which makes no method. A node of a method body is at no point of the load: the record gives it the window of the
    body's def, or of the block of it that may run later (elab_call_window), wherever in the body it stands. So the
@@ -39830,6 +39830,7 @@ static CrImplied *cr_implied_slot(Compiler *c, int id, const char *nm, int k, un
 }
 static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   CrMarks *m = arg;
+  if (m->on_instance && (flags & CT_CMETHOD)) return;   /* (one of the name may be the macro that defined the method it does reach) */
   if (nt_kind(c->nt, id) == NK_CallNode && nt_name_has(c->nt, id, BN_METHOD_OBJECT_MAKER)) flags |= CT_CAPTURE;
   CrImplied want, *e = cr_implied_slot(c, id, nm, k, flags, &want);
   int mi, w = -1;
@@ -39852,12 +39853,12 @@ static void cr_mark_version(Compiler *c, int id, const char *nm, int k, unsigned
 /* The marks of the methods call id binds to under its own name nm alone (cr_mark_version), not the names it reaches
    (a Method maker's target) */
 static void cr_collect_name_versions(Compiler *c, int id, const char *nm, char ***out, int *n, int *cap) {
-  CrMarks m = { out, n, cap };
+  CrMarks m = { out, n, cap, 0 };
   if (nm && ct_version_marked(c, nm)) ct_version_classes(c, id, nm, cr_mark_version, &m);
 }
-static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap) {
+static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap, int on_instance) {
   const char *names[CALL_NAMES_MAX];
-  CrMarks m = { out, n, cap };
+  CrMarks m = { out, n, cap, on_instance };
   /* a copy of an object: the initialize_copy it runs, an entry or a version a later def replaces
      (cplan_copy_hook_fn), which no call names */
   if (ct_version_marked(c, "initialize_copy") && nt_kind(nt, id) == NK_CallNode && is_object_copy(key_name(c, id)) &&
@@ -40505,6 +40506,12 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
     int mi = ct_main_target(c, id, nm);
     if (mi >= 0) { snprintf(resolved, sizeof resolved, "\x01%d", mi); names[0] = resolved; }
   }
+  /* A receiverless or `self.` call in a class's instance method runs on an
+     instance, so it reaches no class method. Not in a block or a lambda,
+     whose self instance_eval and similar calls rebind, and not in a module's
+     method, which extend runs with a class as self (compute_reachable). */
+  int on_self = instance_self && !(sc && cplan_root_scope(c, sc->idx)) && k0 == NK_CallNode &&
+                (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode);
   SP_NAME(arm_name);
   /* An arm on a class (`self`, written or not, in a `def self.`, or a class
      constant) reaches that class's `def self.` methods, which the "\x02"
@@ -40599,14 +40606,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
       }
     }
   }
-  /* A receiverless or `self.` call in a class's instance method runs on an
-     instance, so it reaches no class method. Not in a block or a lambda,
-     whose self instance_eval and similar calls rebind, and not in a module's
-     method, which extend runs with a class as self (compute_reachable). */
-  if (instance_self && !(sc && cplan_root_scope(c, sc->idx)) && k0 == NK_CallNode && nm && names[0] == nm) {
-    int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || nt_kind(nt, r) == NK_SelfNode) names[0] = inst_name = sp_namef(&inst_buf, "\x03%s", nm);
-  }
+  if (on_self && nm && names[0] == nm) names[0] = inst_name = sp_namef(&inst_buf, "\x03%s", nm);
   if (k0 == NK_IndexOperatorWriteNode || k0 == NK_IndexOrWriteNode || k0 == NK_IndexAndWriteNode) {
     names[1] = "[]"; names[2] = "[]=";
   }
@@ -40714,7 +40714,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   }
   if (nm && names[0] && (unsigned char)names[0][0] != 1) cr_mark_hook_entries(c, nm, out, n, cap);
   for (int j = 1; j < 3; j++) if (names[j] && (unsigned char)names[j][0] > 4) cr_mark_hook_entries(c, names[j], out, n, cap);
-  if (!builtin_recv) cr_collect_versions(c, nt, id, out, n, cap);
+  if (!builtin_recv) cr_collect_versions(c, nt, id, out, n, cap, on_self);
   /* the method a super reaches is what the plan says (cplan_resolve_super), for the instance and the class side, a module and a prepend alike */
   if (g_cr_typed && (nt_is_super_kind(ty_k))) cr_add_targets(c, id, 1, out, n, cap);
   if (k0 == NK_CallNode || nt_implied_possible(nt, id)) cr_collect_implied(c, nt, id, out, n, cap);

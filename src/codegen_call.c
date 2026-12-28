@@ -26754,12 +26754,34 @@ static void ooo_emit_bindings(Compiler *c, OooBind *binds, int nb, Buf *ob, Buf 
   free(ob->p); ob->p = NULL;
 }
 
+/* `f(x) + [g(y)].zork`, an operator of a number over an operand that only raises (operand_always_raises): the number is
+   evaluated for its effect, and then the operand with what it needs ahead of it, which g_pre would run first. The
+   operator is not reached: the value is a C number of the type its own emission has. */
+static int emit_raising_operand(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  const char *op = nt_str(c->nt, id, "name");
+  if (recv < 0 || argc != 1 || !op || !ty_is_int_or_float(repr_as_ty(c, recv)) || nt_safe_nav(c->nt, id)) return 0;
+  if (!is_arith_op(op) && !is_cmp_op(op) && !is_eq_op(op) && !is_int_bit_op(op)) return 0;
+  if (!operand_always_raises(c, argv[0]) || !subtree_has_side_effect(c, recv)) return 0;
+  const int node[2] = { recv, argv[0] };
+  buf_puts(b, "({ ");
+  for (int i = 0; i < 2; i++) {
+    Buf pre = {0}, val = {0};
+    Buf *sv = cg_pre_capture(&pre);
+    emit_expr_for_effect(c, node[i], &val);
+    cg_pre_restore(sv);
+    buf_printf(b, "%s(void)(%s); ", pre.p ? pre.p : "", val.p ? val.p : "0");
+    free(pre.p); free(val.p);
+  }
+  buf_printf(b, "%s; })", is_arith_op(op) && repr_as_ty(c, recv) == TY_FLOAT ? "0.0" : "(sp_int)0");
+  return 1;
+}
 static int emit_operands_in_order(Compiler *c, int id, Buf *b) {
   if (emit_io_read_nonblock_outbuf(c, id, b)) return 1;
   const NodeTable *nt = c->nt;
   if (id == g_operand_order_node || ooo_declined_before(c, id) || sn_guard_pending(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (emit_raising_operand(c, id, recv, argc, argv, b)) return 1;
 
   /* `outer[k][start, len] = v` through a box: outer and k (and outer[k] when
      a user class defines 3-arg `[]=`) stand in for recv so each runs once. */

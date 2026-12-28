@@ -33,6 +33,11 @@ p FxKernel.loaded(FxKernel.dumped(FxKernel.given)).equal?(FxKernel.given), FxKer
 p FxKernel.tag_singleton, FxKernel.string_singleton
 p FxKernel.tag_singleton.equal?(FxKernel::Tag.singleton_class), FxKernel.tag_singleton.class
 p FxKernel.shown(FxKernel.tag_singleton), FxKernel.shown(FxKernel.string_singleton)
+[FxKernel.tag_singleton, FxKernel::Tag.singleton_class].each_with_index do |s, i|
+  s.instance_variable_set(:"@x#{i}", i)
+  p s.instance_variable_get(:@x0), s.instance_variables
+end
+p FxKernel.tag_singleton.instance_variables, FxKernel.string_singleton.instance_variables
 p FxKernel.shown(Named), FxKernel.shown(Named.singleton_class)
 [FxKernel.tag_singleton, FxKernel.string_singleton, Named.singleton_class, FxKernel.fresh].each do |k|
   [-> { Marshal.dump(k) }, -> { FxKernel.dumped(k) }].each do |dump|

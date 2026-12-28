@@ -665,7 +665,7 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
                                         const int *argv, Buf *b);
 int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const char *name, int all,
                                    int arg, Buf *b);
-int scope_reads_callee(Compiler *c, int si);
+void emit_callee_name(Compiler *c, int mi, const char *name);
 int sp_yield_site_type(const Compiler *c, int id, TyKind *out);
 int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
 /* Argument-hoist overrides (see emit_args_filled): node id -> rooted temp

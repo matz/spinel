@@ -20,6 +20,7 @@
 #define SPINEL_CALL_PLAN_H
 
 #include "compiler.h"
+#include "repr.h"
 #include "sp_strlist.h"
 
 typedef enum {
@@ -3589,6 +3590,24 @@ int cplan_instance_targets(Compiler *c, int id, TyKind rt, int **out);
 int cplan_instance_lookup_closed(Compiler *c, int id);
 /* Does this scope have a function once reachability has settled? */
 int scope_is_emitted(Compiler *c, int s);
+/* What a call of method mi's C function goes by: its signature, and what the signature does not say. Whether the
+   function may collect is poll_plan.h's to answer (scope_cannot_collect), which reads this. */
+typedef struct {
+  ScopeAbi abi;
+  unsigned has_function:1;    /* scope_is_emitted; a method that yields is written into its callers instead */
+  unsigned yields_by_proc:1;  /* its yield calls the Proc in its block parameter (scope_yields_by_proc) */
+  unsigned forwards:1;        /* a `def m(...)` whose call binds the arguments of the method it reaches */
+  unsigned by_entry:1;        /* an entry of a versioned method, which takes its arguments its own way */
+  unsigned takes_name:1;      /* it reads __callee__, so an alias hands it the spelled name in sp_callee_name */
+  unsigned plain:1;           /* positional parameters alone, no extra channel: a direct C call */
+} CplanCallee;
+CplanCallee cplan_callee(Compiler *c, int mi);
+/* The name a call spelled `name` of method mi writes to sp_callee_name, or NULL. */
+const char *cplan_callee_name(Compiler *c, int mi, const char *name);
+/* Does call `id` run its method with no test ahead of it: none of the method's
+   visibility, of whether the name is there yet, or of the receiver's class,
+   and is it no call the compiler refuses? */
+int cplan_call_unguarded(Compiler *c, int id);
 /* The functions a boxed UnboundMethod can hold, each with a capture
    that supplies its calling convention. Shared by bind and bind_call. */
 typedef struct { int mi, capture, forwarded, singleton_ci; } CplanHeldMethod;

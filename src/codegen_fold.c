@@ -269,14 +269,7 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
     return;
   }
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-  /* a top-level alias reaches the target's one function: hand it the spelled
-     name for __callee__ (#3729) */
-  if (m && m->name && !sp_streq(m->name, name) && scope_reads_callee(c, mi)) {
-    emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "sp_callee_name = ");
-    emit_str_literal(g_pre, name);
-    buf_puts(g_pre, ";\n");
-  }
+  emit_callee_name(c, mi, name);
   /* a top-level alias resolves to the target's scope: emit ITS symbol, since
      the alias has no function of its own (#3730) */
   if (m) {
@@ -16069,11 +16062,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
         unsupported_feature(c, g_nd.call_id, msg.p);
       }
     }
-  /* An alias shares the definition's function, so __callee__ learns the spelled name here (#3729). */
-  if (m && m->name && !sp_streq(m->name, name) && scope_reads_callee(c, mi)) {
-    emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "sp_callee_name = "); emit_str_literal(g_pre, name); buf_puts(g_pre, ";\n");
-  }
+  emit_callee_name(c, mi, name);
   int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, g_nd.call_id, cid, name, m != NULL && !root_m);
   int virtual = form >= CP_SWITCH;
   TyKind ret = m ? m->ret : TY_UNKNOWN;
@@ -16210,12 +16199,7 @@ void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-  if (m && m->name && !sp_streq(m->name, name) && scope_reads_callee(c, mi)) {
-    emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "sp_callee_name = ");
-    emit_str_literal(g_pre, name);
-    buf_puts(g_pre, ";\n");
-  }
+  emit_callee_name(c, mi, name);
   if (m) nd_callee(c, id, mi, -1, 0);
   if (m) buf_printf(b, "%s(", mc_method(c, m));
   else buf_printf(b, "sp_%s(", mc_top(c, name));

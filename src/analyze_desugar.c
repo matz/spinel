@@ -25242,7 +25242,7 @@ static int splat_conv_itself(Compiler *c, int id, int val, int cid) {
    stand for. A subclass with a real to_a must still take its own path. */
 static int splat_yield_value(Compiler *c, int id, int val, TyKind type) {
   Scope *ys = comp_scope_of(c, val);
-  if (!ys || ys->is_proc_form || ys->is_lowered_yield) return -1;
+  if (!ys || scope_yields_by_proc(ys)) return -1;
   int local[32], *tails = local, cap = (int)(sizeof local / sizeof local[0]), n;
   while ((n = yield_block_tails(c, (int)(ys - c->scopes), tails, cap)) == cap) {
     cap *= 2;

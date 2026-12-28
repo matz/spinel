@@ -1653,12 +1653,14 @@ live_pids() {
 # Terminate one or more root PIDs and all of their descendants.
 # Stops the discovered tree until no new descendants appear (closing the
 # snapshot-to-TERM fork window), sends TERM+CONT, waits briefly, and escalates
-# remaining PIDs to SIGKILL. Falls back cleanly if `ps` fails.
+# remaining PIDs to SIGKILL. Returns non-zero if any tracked process remains
+# alive or if descendant discovery (`ps`) fails so callers retain scratch state.
 kill_tree() {
   _roots="$*"
   [ -n "$_roots" ] || return 0
   _all=$(live_pids $_roots)
   [ -n "$_all" ] || return 0
+  _ps_failed=0
   _stopped=0
   if _kids=$(descendants_of $_roots); then
     _all=$(live_pids $_all $_kids)
@@ -1667,7 +1669,10 @@ kill_tree() {
       _stopped=1
       _rounds=0
       while [ "$_rounds" -lt 10 ]; do
-        _more=$(descendants_of $_roots) || break
+        if ! _more=$(descendants_of $_roots); then
+          _ps_failed=1
+          break
+        fi
         _next=$(live_pids $_all $_more)
         [ "$_next" = "$_all" ] && break
         kill -STOP $_next 2>/dev/null || :
@@ -1675,31 +1680,46 @@ kill_tree() {
         _rounds=$((_rounds + 1))
       done
     fi
+  else
+    _ps_failed=1
   fi
   kill -TERM $_all 2>/dev/null || :
   [ "$_stopped" -eq 1 ] && kill -CONT $_all 2>/dev/null || :
   _tries=0
   while [ "$_tries" -lt 20 ]; do
-    _kids=$(descendants_of $_roots 2>/dev/null) || _kids=
+    if ! _kids=$(descendants_of $_roots 2>/dev/null); then
+      _ps_failed=1
+      _kids=
+    fi
     _all=$(live_pids $_all $_kids)
-    [ -n "$_all" ] || return 0
+    [ -n "$_all" ] || break
     [ -n "$_kids" ] && kill -TERM $_kids 2>/dev/null || :
     _tries=$((_tries + 1))
     sleep 0.1 2>/dev/null || sleep 1
   done
-  _kids=$(descendants_of $_roots 2>/dev/null) || _kids=
-  _all=$(live_pids $_all $_kids)
-  [ -n "$_all" ] || return 0
-  kill -KILL $_all 2>/dev/null || :
-  _tries=0
-  while [ "$_tries" -lt 20 ]; do
-    _kids=$(descendants_of $_roots 2>/dev/null) || _kids=
+  if [ -n "$_all" ]; then
+    if ! _kids=$(descendants_of $_roots 2>/dev/null); then
+      _ps_failed=1
+      _kids=
+    fi
     _all=$(live_pids $_all $_kids)
-    [ -n "$_all" ] || return 0
-    kill -KILL $_all 2>/dev/null || :
-    _tries=$((_tries + 1))
-    sleep 0.1 2>/dev/null || sleep 1
-  done
+    if [ -n "$_all" ]; then
+      kill -KILL $_all 2>/dev/null || :
+      _tries=0
+      while [ "$_tries" -lt 20 ]; do
+        if ! _kids=$(descendants_of $_roots 2>/dev/null); then
+          _ps_failed=1
+          _kids=
+        fi
+        _all=$(live_pids $_all $_kids)
+        [ -n "$_all" ] || break
+        kill -KILL $_all 2>/dev/null || :
+        _tries=$((_tries + 1))
+        sleep 0.1 2>/dev/null || sleep 1
+      done
+    fi
+  fi
+  [ -z "$_all" ] && [ "$_ps_failed" -eq 0 ]
 }
 
 run_pool() {
@@ -1711,7 +1731,10 @@ run_pool() {
   worker_pids=
   cleanup_pool() {
     if [ -n "$worker_pids" ]; then
-      kill_tree $worker_pids
+      if ! kill_tree $worker_pids; then
+        echo "infer-test: FAIL (processes still running or unverifiable; scratch kept at $pool)" >&2
+        return 1
+      fi
       wait $worker_pids 2>/dev/null || :
     fi
     rm -rf "$pool"

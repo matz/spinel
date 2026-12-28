@@ -5462,6 +5462,12 @@ spinel: 1 refusal, nothing written
 == test/reject/string_subclass_case_when_class_to_str_subject.rb [promote] rc=1
 spinel: test/reject/string_subclass_case_when_class_to_str_subject.rb:11: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
 spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_exception_to_str_subject.rb [default] rc=1
+spinel: test/reject/string_subclass_case_when_exception_to_str_subject.rb:15: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
+== test/reject/string_subclass_case_when_exception_to_str_subject.rb [promote] rc=1
+spinel: test/reject/string_subclass_case_when_exception_to_str_subject.rb:15: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
+spinel: 1 refusal, nothing written
 == test/reject/string_subclass_case_when_respond_to_missing_subject.rb [default] rc=1
 spinel: test/reject/string_subclass_case_when_respond_to_missing_subject.rb:13: a String subclass value with its own == as a case matcher where the subject may have the program's to_str
 spinel: 1 refusal, nothing written

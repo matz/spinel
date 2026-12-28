@@ -29024,6 +29024,15 @@ static int fwd_one_plain_arg(const NodeTable *nt, int id) {
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   return ac == 1 && av && nt_kind(nt, av[0]) != NK_SplatNode && nt_kind(nt, av[0]) != NK_KeywordHashNode;
 }
+/* The keywords of call id, its one argument, to a builtin of receiver type rt that takes none: where they always hold a
+   key they are its Hash argument, and become it (`[1].delete(**h, &b)`, in the branch of an h that is not empty). */
+static int recv_may_reach_program_method(Compiler *c, int call, TyKind rt, const char *name);
+static void fwd_keywords_positional(Compiler *c, int id, TyKind rt, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (ac == 1 && av && nt_kind(nt, av[0]) == NK_KeywordHashNode && kwh_never_empty(nt, av[0]) &&
+      !recv_may_reach_program_method(c, id, rt, name)) nt_node_set_type(nt, av[0], "HashNode");
+}
 /* Is each argument of call id, if it has one, positional and no splat? */
 static int fwd_plain_args(const NodeTable *nt, int id) {
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
@@ -32243,6 +32252,7 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
       (nt_int(nt, id, "fwd_ary_arm", 0) || !recv_may_reach_program_method(c, id, rt, name)) &&
       (arity = fwd_array_row_yield(c, id, rt, name, fi->anon, pty)) > 0)
     return arity;
+  if ((ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(name, "delete")) fwd_keywords_positional(c, id, rt, name);
   if ((ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(name, "delete") && fwd_one_plain_arg(nt, id) &&
       !recv_may_reach_program_method(c, id, rt, name)) {
     pty[0] = TY_POLY;

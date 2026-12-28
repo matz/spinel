@@ -49867,7 +49867,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
 
 /* Does the keyword hash `kwh` with a `**` operand always hold a key: a written pair beside it, a `**{k: v}`, or the
    branch split_kwsplat_calls runs for a hash that is not empty? */
-static int kwh_never_empty(const NodeTable *nt, int kwh) {
+int kwh_never_empty(const NodeTable *nt, int kwh) {
   if (nt_int(nt, kwh, "kwsplit_full", 0)) return 1;
   int ne = 0;
   const int *el = nt_arr(nt, kwh, "elements", &ne);

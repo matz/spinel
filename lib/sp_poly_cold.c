@@ -731,8 +731,8 @@ static const char *sp_poly_rangesub_display(sp_RbVal v, int inspect) {
 /* The value whose builtin to_s or inspect runs now (sp_poly_inspect_builtin,
    sp_poly_to_s_builtin, as for a `super` of the class's own method):
    sp_poly_bsub_display leaves it to the builtin once, and its elements still
-   ask their class. */
-static SP_TLS const void *sp_bsub_display_own;
+   ask their class. (Not static: tools/poly_cold_check.rb) */
+SP_TLS const void *sp_bsub_display_own;
 
 static const char *sp_poly_bsub_display(sp_RbVal v, int inspect) {
   if (SP_LIKELY(sp_bsub_cls_fn == NULL) || v.tag != SP_TAG_OBJ || v.cls_id >= 0 || !v.v.p) return NULL;

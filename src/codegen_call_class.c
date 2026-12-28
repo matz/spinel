@@ -5212,15 +5212,17 @@ int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *a
 }
 /* The value of `klass.x = v` runs once, after the receiver and ahead of the class's test, held in its own type for
    the arm that stores it: written in each arm, its block's setup, which goes ahead of the arms, ran once per class,
-   and a class without the writer raised before the value ran. A read or a literal stays in the arms. */
-static void hold_sg_value(Compiler *c, int v, Buf *b) {
+   and a class without the writer raised before the value ran. A read or a literal stays in the arms; what a splat
+   spreads is held as any dispatch's is. */
+static void hold_sg_value(Compiler *c, int id, int v, Buf *b) {
   NodeKind k = nt_kind(c->nt, v);
-  if (view_held(v) || repr_of(c, v).untyped || nt_is_lvar_or_ivar_read_kind(k) || k == NK_SelfNode || k == NK_IntegerNode ||
+  if (view_held(v) || (k != NK_SplatNode && repr_of(c, v).untyped) || nt_is_lvar_or_ivar_read_kind(k) || k == NK_SelfNode || k == NK_IntegerNode ||
       k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_NilNode || k == NK_TrueNode ||
-      k == NK_FalseNode || k == NK_SplatNode || k == NK_KeywordHashNode) return;
+      k == NK_FalseNode || k == NK_KeywordHashNode) return;
   Buf pre = {0};
   Buf *saved = cg_pre_capture(&pre);
-  hold_and_bind_pre(c, v, 1);
+  if (k == NK_SplatNode) hoist_dispatch_args(c, nt_ref(c->nt, id, "arguments"), 0);
+  else hold_and_bind_pre(c, v, 1);
   cg_pre_restore(saved);
   buf_drain_to(&pre, b);
 }
@@ -5240,7 +5242,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
   buf_puts(b, "; ");
   /* (a caller that gives the class's text holds the arguments already) */
   ViewMark held = view_mark();
-  if (setter && !ktext && argc == 1) hold_sg_value(c, argv[0], b);
+  if (setter && !ktext && argc == 1) hold_sg_value(c, id, argv[0], b);
   buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tr);
   emit_super_blockarg_effect(c, id, b);
   int first = 1;

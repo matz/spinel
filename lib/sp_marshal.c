@@ -1372,7 +1372,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       if (sp_mar_peek(r) == '/') { r->pos++; return sp_mar_r_regexp(r, 1); }
       if (sp_mar_peek(r) == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
       if (sp_mar_peek(r) == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
-      int rec = sp_mar_peek(r) == 'S';
+      int rec = sp_mar_peek(r) == 'S' || sp_mar_peek(r) == 'o';
       sp_RbVal inner = sp_mar_r0(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
       /* (a Struct with instance variables beside its members: set by the class's loader, by name) */
@@ -1525,7 +1525,8 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar value  */
       }
       if (plain) { if (n) { sp_marshal_v.plain_set(v, iv); sp_mar_ob_note(r, v, iv, NULL, 0); } return v; }
-      if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn, 0); }
+      sp_marshal_v.obj_load(cn, v, iv, &ok);
+      if (n) sp_mar_ob_note(r, v, iv, cn, 0);
       /* an instance of a subclass of Range: the record's ends (excl, begin,
          end, read by name among the instance variables) are its Range's.
          The value the loader made said the Range it had before them, so it

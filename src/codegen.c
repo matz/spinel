@@ -7142,7 +7142,7 @@ static void fi_build(Compiler *c) {
    class or a renamed top-level method spells differently. Class is the name
    the compiler knows the class by: its last constant, or the whole path
    joined by `__` (A__Foo) when two classes share that. */
-static const char *decide_method_site(Compiler *c, Scope *s) {
+const char *decide_method_site(Compiler *c, Scope *s) {
   if (!g_decide_on) return "";
   if (!s->name) return "main";
   CodegenCaches *cg = cg_caches(c);
@@ -10784,6 +10784,21 @@ static void restore_function_handlers(EnsureCtx *saved) {
   free(saved);
 }
 
+/* See codegen_internal.h. */
+int method_leaves_pp(Compiler *c, const Scope *s) {
+  return s->name && (sp_streq(s->name, "inspect") || sp_streq(s->name, "to_s") || sp_streq(s->name, "message")) &&
+         pp_prints_by_rt(c);
+}
+int method_entry_polls(Compiler *c, int si) {
+  return sig_polls() && poll_scope_on_cycle(c, si) && !poll_pure_method(c, si);
+}
+/* Does method s take the root stack from its caller where it has a frame: one
+   a loop calls (loop_callee) and the C compiler is not told to inline or to
+   keep apart, with no loop of its own? */
+static int method_in_root_context(Compiler *c, Scope *s, int loop_callee) {
+  return loop_callee && !(s->ret_rbs_cont && s->ret == TY_POLY) && !s->is_ext_entry && !poll_pure_wrapped(c, s->idx) &&
+         !method_inline_force(c, s) && !method_noinline_sjlj(c, s) && !fi_body_has_loop(c, s->body, 0);
+}
 static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   { char grp[UNIT_TAG_MAX];
     /* the unit is named after the function, past its sp_ */
@@ -10848,8 +10863,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
      entry, so the pp that reached the method prints the rest of its value
      without that method. A raise out of it leaves the flag cleared, the
      state outside a pp; a boxed render's call (SP_PP_USER) restores it. */
-  if (s->name && (sp_streq(s->name, "inspect") || sp_streq(s->name, "to_s") || sp_streq(s->name, "message")) &&
-      pp_prints_by_rt(c))
+  if (method_leaves_pp(c, s))
     buf_puts(b, "  int _sp_ppw SP_CLEANUP(sp_pp_user_leave) = sp_pp_user_enter();\n");
   /* The singleton override does not exist until the statement that created it
      has run (#4084). The object carries its parent's cls_id until then, so a
@@ -10986,7 +11000,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   /* a method's entry is a safe point for pending finalizers (sp_gc.h) */
   if (g_cgp.uses_finalizers) buf_puts(b, "    SP_FIN_POLL();\n");
   /* and for a delivered Signal.trap */
-  if (sig_polls() && poll_scope_on_cycle(c, (int)(s - c->scopes)) && !poll_pure_method(c, (int)(s - c->scopes)))
+  if (method_entry_polls(c, si))
     buf_printf(b, "    %s;\n", sig_poll_stmt());
   EnsureCtx *handlers = enter_function_handlers();
   g_cg.self.emitting_class_id = s->class_id;
@@ -11100,8 +11114,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   if (!g_no_root_elision) unused_roots_take_back(c, s, b, gc_save_off);
   if (!g_no_root_elision) gc_roots_take_back(c, s, b, gc_save_off);
   const char *site = decide_method_site(c, s);
-  int context = loop_callee && !rh_wrap && !s->is_ext_entry && !poll_pure_wrapped(c, s->idx) && !method_inline_force(c, s) &&
-                !method_noinline_sjlj(c, s) && !fi_body_has_loop(c, s->body, 0);
+  int context = method_in_root_context(c, s, loop_callee);
   int frame = g_no_root_frame ? GC_NO_FRAME : gc_frame_build_with_context(c, b, gc_save_off + gc_save_len, site, context);
   if (frame == GC_FRAME_WITH_CONTEXT) {
     buf_erase(b, gc_save_off, gc_save_len);

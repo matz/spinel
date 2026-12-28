@@ -7535,20 +7535,28 @@ int class_module_guarded(Compiler *c, int k, int mod) {
 }
 /* class_is_builtin_module_reopen, class_is_builtin_class_reopen, and ty_matches_class are defined in analyze_util.c. */
 
+/* See codegen_internal.h. */
+int class_ivar_needs_frozen_check(Compiler *c, int cid, int *has_descendants) {
+  if (has_descendants) *has_descendants = 0;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  if (c->classes[cid].is_value_type) return 0;
+  /* a method a subclass inherits writes the subclass's instance too: one only
+     the subclass freezes is frozen there (Base#memo on a frozen Child) */
+  int below = 0, observed = c->classes[cid].freeze_observed;
+  for (int j = 0; j < c->nclasses; j++)
+    if (j != cid && is_descendant(c, j, cid)) { below = 1; observed |= c->classes[j].freeze_observed; }
+  if (has_descendants) *has_descendants = below;
+  return observed != 0;
+}
+
 /* `if (frozen) raise FrozenError` guard preceding an ivar store on a
    freeze-observed class ("can't modify frozen <Name>: <inspect>"); emits
    nothing when instances of the class are never frozen. `selfexpr` is a C
    expression for the instance pointer, evaluated twice (bind a temp first
    when it has effects). */
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b) {
-  if (cid < 0 || cid >= c->nclasses) return;
-  if (c->classes[cid].is_value_type) return;
-  /* a method a subclass inherits writes the subclass's instance too: one only
-     the subclass freezes is frozen there (Base#memo on a frozen Child) */
-  int below = 0, observed = c->classes[cid].freeze_observed;
-  for (int j = 0; j < c->nclasses; j++)
-    if (j != cid && is_descendant(c, j, cid)) { below = 1; observed |= c->classes[j].freeze_observed; }
-  if (!observed) return;
+  int below = 0;
+  if (!class_ivar_needs_frozen_check(c, cid, &below)) return;
   const char *rn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
   /* an exception subclass's struct has no cls_id: its name is the cls_name the raise machinery reads,
      and the receiver is boxed as the sp_Exception it is, whose class that name gives

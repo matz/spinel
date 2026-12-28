@@ -67283,8 +67283,8 @@ static int mm_switch_rewrite(Compiler *c, NodeTable *nt, int id, const int *pare
   }
   int mr = nt_clone_subtree(nt, r);
   cls_fact_same(c, mr, r);
-  int mm = mm_call(c, nt, id, mr, nt_str(nt, id, "name"), mm_copy(nt, nt_ref(nt, id, "arguments")),
-                   mm_copy(nt, nt_ref(nt, id, "block")), MM_WHY_NONE);
+  int mm = mm_call(c, nt, id, mr, nt_str(nt, id, "name"), mm_copy(c, nt, nt_ref(nt, id, "arguments")),
+                   mm_copy(c, nt, nt_ref(nt, id, "block")), MM_WHY_NONE);
   nt_node_set_int(nt, mm, "mm_split", 1);
   int p = parent[id];
   /* (the mark is nil until the change runs: `$__spinel_mmswN.equal?(true)`, a bool) */

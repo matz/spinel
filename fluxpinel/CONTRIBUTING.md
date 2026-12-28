@@ -14,6 +14,7 @@ subject:
 - [boundary.md](docs/guidelines/boundary.md): the boundary between
   compiled code and the interpreter.
 - [gems.md](docs/guidelines/gems.md): how Fluxpinel finds gems.
+- [libraries.md](docs/guidelines/libraries.md): where a library lives.
 
 ## Before a pull request
 

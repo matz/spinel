@@ -2247,6 +2247,19 @@ static int walk_range_sub_hop(Compiler *c, int recv) {
   TyKind t = obj >= 0 ? comp_ntype(c, obj) : TY_UNKNOWN;
   return ty_is_untyped(t) ? obj >= 0 : ty_is_object(t) && an_range_sub_own_each(c, ty_object_class(t));
 }
+/* Enumerator.product over a value that may be an object of the program, of any class: its size is made of its factors' */
+int comp_product_asks_size(Compiler *c, int id, int typed) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), an = 0;
+  if (recv < 0 || !sp_streq(nt_str(nt, id, "name"), "product") || nt_kind(nt, recv) != NK_ConstantReadNode ||
+      !sp_streq(nt_str(nt, recv, "name"), "Enumerator")) return 0;
+  const int *av = nt_call_args(nt, id, &an);
+  for (int i = 0; i < an; i++) {
+    TyKind t = typed ? comp_ntype(c, av[i]) : TY_UNKNOWN;
+    if (ty_is_untyped(t) || ty_is_object(t) || nt_kind(nt, av[i]) == NK_SplatNode) return 1;
+  }
+  return 0;
+}
 /* A blockless cycle or walk (map, each_entry, a builtins/ copy of one) on a receiver that may be a boxed object of the
    program: the Enumerator's size asks the object's own (sp_obj_size_hook), which no call names. Before inference
    (typed 0) any receiver may be one. */
@@ -2255,6 +2268,7 @@ int comp_cycle_asks_size(Compiler *c, int id, int typed) {
   int recv = nt_ref(nt, id, "receiver");
   const char *nm = nt_str(nt, id, "name");
   if (!nm || nt_ref(nt, id, "block") >= 0) return 0;
+  if (comp_product_asks_size(c, id, typed)) return 1;
   if (recv < 0 && strncmp(nm, "__enum_", 7) == 0) {   /* (the walked value first) */
     int an = 0;
     const int *av = nt_call_args(nt, id, &an);
@@ -18842,7 +18856,7 @@ static int demr_rewrite_enum_ctor(Compiler *c, NodeTable *nt, int id, const char
       nt_node_set_str(nt, id, "name", "each");
       nt_node_set_ref(nt, id, "arguments", -1);
       /* the block form answers nil, not the enumerator #each hands back */
-      nt_node_set_int(nt, id, "nil_result", 1);
+      nt_node_set_int(nt, id, "foreach_nil_result", 1);
       comp_grow_node_arrays(c);
       c->nscope[inner] = c->nscope[id];
       *changed = 1;
@@ -18945,10 +18959,10 @@ static int demr_rewrite_each_fuse(Compiler *c, NodeTable *nt, int id, DemrRecvTy
       /* ...but never a synthesized one. `Enumerator.product(a, b) { blk }` is
          lowered to `Enumerator.product(a, b).each { blk }` above (#3589), and
          rewriting that back left the two rules undoing each other until the
-         fixpoint gave up, with the block never run. The nil_result marker is
+         fixpoint gave up, with the block never run. The foreach_nil_result marker is
          what that lowering leaves behind, and `lowered_each` the string
          range's block-driven step (#4962). */
-      nt_int(nt, id, "nil_result", 0) || nt_int(nt, id, "lowered_each", 0))
+      nt_int(nt, id, "foreach_nil_result", 0) || nt_int(nt, id, "lowered_each", 0))
     return 0;
   int er = rty->recv;
   if (demr_call_argc(nt, id) != 0 || er < 0 || nt_kind(nt, er) != NK_CallNode ||
@@ -18975,6 +18989,8 @@ static int demr_rewrite_each_fuse(Compiler *c, NodeTable *nt, int id, DemrRecvTy
   if (!wo_poly && !wo_enum && !ewi_obj && demr_recv_ty(c, rty) != TY_ENUMERATOR) return 0;
   const char *ern = wrn;
   if (!ern || sp_streq(ern, "lazy") || sp_streq(ern, "+")) return 0;   /* (nor does Enumerator#+ run a block) */
+  /* (Enumerator.product answers nil with a block, and its product's each the product) */
+  if (sp_streq(ern, "product") && nt_kind(nt, nt_ref(nt, er, "receiver")) == NK_ConstantReadNode) return 0;
   /* (slice_before(pat) and slice_after(pat) take a pattern or a
      block, never both: the block is the groups' each's) */
   if ((sp_streq(ern, "slice_before") || sp_streq(ern, "slice_after")) && nt_ref(nt, er, "arguments") >= 0)

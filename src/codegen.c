@@ -25202,9 +25202,10 @@ static int native_size_of(Compiler *c, int k, int *nc) {
 /* What class k's arm in sp_obj_size_dispatch does: call its method or a package's, read its attribute, answer a Struct's members, or
    refuse a size that is not one of these; NONE where the class has no size. */
 typedef enum { CYSZ_NONE, CYSZ_METHOD, CYSZ_ATTR, CYSZ_NATIVE, CYSZ_MEMBERS, CYSZ_REFUSED } CycleSize;
+static int g_size_of_any;   /* (a product, whose factor may be of a class that is no Enumerable) */
 static CycleSize cycle_size_arm(Compiler *c, int k) {
   int range = an_range_sub_own_each(c, k);   /* (its walks have Range's size, or the one it writes over it) */
-  if (!c->classes[k].instantiated || (!range && !comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
+  if (!c->classes[k].instantiated || (!range && !g_size_of_any && !comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
   int nc = -1, nm = native_size_of(c, k, &nc);
   if (nm >= 0)   /* (StringIO: the package's binding, or one the program writes over it) */
     return call_target(c, -1, k, "size", CT_METHODS | CT_SHARED, NULL) < 0 && sp_streq(c->native_methods[nm].ret, "int") ? CYSZ_NATIVE : CYSZ_REFUSED;
@@ -34766,7 +34767,11 @@ static void prepare_program_hooks(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
     if (cplan_unary_hook(c, k, "infinite?").mi >= 0) { g_cgp.has_user_infinite = 1; break; }
   int cycles = 0;
-  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (comp_cycle_asks_size(c, id, 1)) { cycles = 1; break; }
+  g_size_of_any = 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    if (!cycles && comp_cycle_asks_size(c, id, 1)) cycles = 1;
+    if (comp_product_asks_size(c, id, 1)) { g_size_of_any = 1; break; }
+  }
   if (cycles) cycle_size_owns_make(c);
   if (cycles && c->nclasses) {
     /* (each class's answer is settled here: a call's emission reads it) */

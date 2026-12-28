@@ -19820,6 +19820,7 @@ sp_RbVal sp_enum_walk_result(sp_Enumerator *e) {
   if (e->meth && (!strcmp(e->meth, "each_with_index") || !strncmp(e->meth, "with_index", 10)) &&
       e->source.tag == SP_TAG_OBJ && e->source.cls_id == SP_BUILTIN_ENUMERATOR && e->source.v.p)
     return sp_enum_walk_result((sp_Enumerator *)e->source.v.p);
+  if (e->is_product) return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
   if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (e->has_src || e->source.tag != SP_TAG_NIL) return e->source;
   /* (a generator a walk ran to its end answers what its body answered) */
@@ -22608,26 +22609,6 @@ sp_RbVal sp_poly_io_codepoint_enum(sp_RbVal v, sp_bool str_enum) {SP_GC_ROOT_RBV
   return sp_box_int_array(sp_str_codepoints(s));
 }
 
-void sp_enum_product_rec(sp_PolyArray *out, const sp_RbVal *fs, sp_int n,
-                                sp_int k, sp_PolyArray *prefix) {
-  if (k == n) {
-    sp_PolyArray *t = sp_PolyArray_new(); SP_GC_ROOT(t);
-    for (sp_int i = 0; i < prefix->len; i++) sp_PolyArray_push(t, prefix->data[i]);
-    sp_PolyArray_push(out, sp_box_poly_array(t));
-    return;
-  }
-  sp_RbVal f = fs[k];
-  if (f.tag == SP_TAG_OBJ && f.cls_id == SP_BUILTIN_RANGE && f.v.p &&
-      ((sp_Range *)f.v.p)->noend)
-    sp_raise_cls("RangeError", "cannot convert endless range to an array");
-  sp_PolyArray *items = sp_enum_items_from(f); SP_GC_ROOT(items);
-  for (sp_int i = 0; i < items->len; i++) {
-    sp_PolyArray_push(prefix, items->data[i]);
-    sp_enum_product_rec(out, fs, n, k + 1, prefix);
-    prefix->len--;
-  }
-}
-
 static sp_PolyArray *sp_zip_arg_each(sp_RbVal v) {
   /* every OBJ tag that carries an each: the array kinds, a Range, the hashes
      (which enumerate as their [key, value] pairs), an Enumerator, and a user
@@ -24941,13 +24922,87 @@ sp_File *sp_poly_each_io(sp_RbVal v, const char *meth) {
   if (io->mode && (strcmp(io->mode, "stat") == 0 || strcmp(io->mode, "lstat") == 0)) sp_raise_poly_nomethod(meth, v);
   return io;
 }
+/* Enumerator.product(*enums): each factor is walked anew for every tuple of those before it, as the product is read,
+   so a factor may be endless, and one never reached is not walked */
+int sp_product_own_entry;   /* the program writes an #each_entry of its own, which the walk does not call */
+static void sp_product_walk(sp_PolyArray *fs, sp_int k, sp_PolyArray *prefix);
+static void sp_product_step(sp_PolyArray *fs, sp_int k, sp_PolyArray *prefix, sp_RbVal v) {
+  sp_PolyArray_push(prefix, v);
+  sp_product_walk(fs, k + 1, prefix);
+  prefix->len = k;
+}
+static void sp_product_walk(sp_PolyArray *fs, sp_int k, sp_PolyArray *prefix) {
+  if (k == fs->len) { sp_Fiber_yield(sp_box_poly_array(sp_enum_items_from(sp_box_poly_array(prefix)))); return; }
+  sp_RbVal f = sp_arr_res(fs->data[k]); SP_GC_ROOT_RBVAL(f);
+  if (f.tag == SP_TAG_OBJ && sp_poly_is_array_kind(f.cls_id)) {
+    for (sp_int j = 0; j < sp_poly_length(f); j++) sp_product_step(fs, k, prefix, sp_poly_arr_get(f, j));
+    return;
+  }
+  if (!sp_poly_kind_of_builtin(f, "Enumerable")) {
+    if (sp_product_own_entry && sp_poly_is_user_obj(f))
+      sp_raise_cls("NotImplementedError", "Enumerator::Product over an object that is no Enumerable, in a program with an each_entry of its own");
+    sp_raise_poly_nomethod("each_entry", f);
+  }
+  if (f.tag == SP_TAG_OBJ && f.cls_id == SP_BUILTIN_TIME_RANGE && f.v.p) sp_trange_iterate_raise();
+  sp_RbVal g = sp_box_nil(); SP_GC_ROOT_RBVAL(g);
+  g = f.tag == SP_TAG_OBJ && f.cls_id == SP_BUILTIN_RANGE && f.v.p
+        ? sp_box_obj(sp_Enumerator_new_from(f), SP_BUILTIN_ENUMERATOR)
+      : f.tag == SP_TAG_OBJ && f.cls_id == SP_BUILTIN_STR_RANGE && f.v.p && !sp_srange_value(f.v.p).last
+        ? sp_box_obj(sp_srange_endless_enum(f, 1), SP_BUILTIN_ENUMERATOR)
+      : f.tag == SP_TAG_OBJ && f.cls_id == SP_BUILTIN_ENUMERATOR ? f : sp_poly_user_gen(f);
+  if (g.tag == SP_TAG_OBJ) {
+    sp_Enumerator *run = sp_enum_fresh_run((sp_Enumerator *)g.v.p); SP_GC_ROOT(run);
+    sp_Fiber *fib = NULL; SP_GC_ROOT(fib);
+    sp_RbVal out = sp_box_nil(); SP_GC_ROOT_RBVAL(out);
+    sp_int cursor = 0;
+    while (sp_enum_run_pull(run, &fib, &cursor, sp_box_nil(), &out) == SP_ENUM_RUN_YIELD) sp_product_step(fs, k, prefix, out);
+    return;
+  }
+  sp_PolyArray *part = sp_enum_items_from(f); SP_GC_ROOT(part);
+  for (sp_int j = 0; j < part->len; j++) sp_product_step(fs, k, prefix, part->data[j]);
+}
+typedef struct { sp_PolyArray *fs; sp_Enumerator *e; } sp_product_cap;
+static void sp_product_cap_scan(void *p) { sp_gc_mark(((sp_product_cap *)p)->fs); sp_gc_mark(((sp_product_cap *)p)->e); }
+static void sp_product_gen(sp_Fiber *f) {
+  sp_product_cap *cap = (sp_product_cap *)f->user_data; SP_GC_ROOT(cap);
+  sp_PolyArray *prefix = sp_PolyArray_new(); SP_GC_ROOT(prefix);
+  sp_product_walk(cap->fs, 0, prefix);
+  f->yielded_value = sp_box_obj(cap->e, SP_BUILTIN_ENUMERATOR);   /* (each answers the product) */
+}
+/* The factors' sizes multiplied, as CRuby's enum_product_total_size: an Integer 0 among them is the answer, else the
+   first that is no Integer (Infinity, or nil for any other) */
+sp_RbVal sp_product_size_of(const sp_Enumerator *e) {
+  sp_PolyArray *fs = (sp_PolyArray *)e->source.v.p; SP_GC_ROOT(fs);
+  sp_RbVal total = sp_box_int(1), s = sp_box_nil(); SP_GC_ROOT_RBVAL(total); SP_GC_ROOT_RBVAL(s);
+  for (sp_int i = 0; i < fs->len; i++) {
+    sp_RbVal f = sp_arr_res(fs->data[i]);
+    if (f.tag == SP_TAG_INT) s = sp_box_int(8);   /* (Integer#size) */
+    else if (sp_rbval_is_string(f) || f.tag == SP_TAG_SYM || (f.tag == SP_TAG_OBJ && !sp_poly_is_user_obj(f))) s = sp_poly_size_v(f);
+    else {
+      sp_bool ok = FALSE;
+      s = f.tag == SP_TAG_OBJ && sp_obj_size_hook ? sp_obj_size_hook(f, &ok) : sp_box_nil();
+      if (!ok) s = sp_box_nil();
+    }
+    if (s.tag == SP_TAG_INT && s.v.i == 0) return s;
+    if (total.tag != SP_TAG_INT) continue;
+    if (s.tag == SP_TAG_FLT && isinf(s.v.f)) total = s;
+    else if (s.tag != SP_TAG_INT) total = sp_box_nil();
+    else {
+      sp_int z;
+      if (__builtin_mul_overflow(total.v.i, s.v.i, &z))
+        sp_raise_cls("NotImplementedError", "size of an Enumerator::Product that is no Integer of the word");
+      total = sp_box_int(z);
+    }
+  }
+  return total;
+}
 sp_Enumerator *sp_enum_product_new(sp_PolyArray *factors) {
   SP_GC_ROOT(factors);
-  sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
-  sp_PolyArray *prefix = sp_PolyArray_new(); SP_GC_ROOT(prefix);
-  sp_enum_product_rec(out, factors->data, factors->len, 0, prefix);
-  sp_Enumerator *e = sp_Enumerator_new_from_items(out);
-  e->is_product = TRUE;
+  sp_product_cap *cap = (sp_product_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_product_cap_scan); SP_GC_ROOT(cap);
+  cap->fs = factors;
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_product_gen, cap, sp_box_nil());
+  sp_gc_wb((void *)cap); cap->e = e;
+  e->is_product = TRUE; e->meth = SPL("each");
   e->source = sp_box_poly_array(factors); e->has_src = TRUE;
   return e;
 }

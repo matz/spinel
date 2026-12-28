@@ -7756,7 +7756,11 @@ static int push_escape_widen(Compiler *c, int id, int recv, int is_push, TyKind 
   if (vt == TY_POLY || !ty_is_array(rt) || rt == TY_POLY_ARRAY || ty_is_ptr_array(rt)) return 0;
   TyKind el = ty_array_elem(rt);
   if (el == vt || !push_widens_arrays(c->nt, id, vt)) return 0;
-  return widen_arg_array(c, recv);
+  if (widen_arg_array(c, recv)) return 1;
+  /* (a row of a table: where the rows a method was handed are built, `keep(rows, a); rows[0] << "s"`) */
+  recv = nt_paren_single(c->nt, recv);
+  NodeKind rk = nt_kind(c->nt, recv);
+  return rk == NK_CallNode || rk == NK_LocalVariableReadNode ? widen_boxed_array_sources(c, recv, vt, 0) : 0;
 }
 
 /* The levels a value is handed on through, a parameter's callers' or a
@@ -22892,6 +22896,7 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
   arg = nt_paren_single(c->nt, arg);
   TyRef slot = TY_REF_NULL;
   int ivcls = -1, via_reader = 0;
+  TyKind table = TY_UNKNOWN;
   const char *ivname = NULL;
   if (nt_kind(nt, arg) == NK_LocalVariableReadNode) {
     const char *an = nt_str(nt, arg, "name");
@@ -22900,6 +22905,7 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
     if (!al || al->is_param || al->is_block_param || al->rbs_seeded ||
         !local_all_writes_empty_array(c, asc, an)) return 0;
     slot = ty_ref_lv(al);
+    table = al->oa_pin;
   }
   else if (nt_kind(nt, arg) == NK_InstanceVariableReadNode) {
     const char *ivn = nt_str(nt, arg, "name");
@@ -22908,6 +22914,7 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
     if (iv < 0) return 0;
     slot = ty_ref_ivar(&c->classes[cls], iv);
     ivcls = cls; ivname = ivn;
+    table = c->classes[cls].ivar_oa_type[iv];
   }
   /* (#817) a reader's call (`fill(o.items)`): the ivar it answers, resolved
      as the alias propagation resolves one (alias_side), filled the same way,
@@ -22921,9 +22928,13 @@ static int fill_empty_array_arg(Compiler *c, int arg, TyKind elem, Scope *m, con
     if (!alias_side(c, arg, &s) || prog_reaches_ivars_unnamed(c)) return 0;
     slot = s.slot;
     ivcls = s.cid; ivname = c->classes[s.cid].ivars[s.iv]; via_reader = 1;
+    table = c->classes[s.cid].ivar_oa_type[s.iv];
   }
   if (!ty_ref_valid(slot) || (ty_ref_get(slot) != TY_UNKNOWN && !ty_is_array(ty_ref_get(slot)))) return 0;
   TyKind was = ty_ref_get(slot), now = was;
+  /* (a table of Arrays or of objects: narrow_object_arrays decides it anew each round, these pushes among its
+     evidence. Folded here as well, the row took it back to the poly array, and the two never settled) */
+  if (table != TY_UNKNOWN && was == table) return 0;
   if (!fold_evidence(&now, 1, 0, TY_UNKNOWN, elem) || !ty_is_array(now) || now == was) return 0;
   /* (an instance variable's writes are read only for a fill that would
      change it: a scan of every write, which each binding of each round

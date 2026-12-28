@@ -102,3 +102,16 @@ h = {}
 fill_kw(into: ((h)), a: m)
 h[:x] << "s"
 p m
+
+# rows of one kind that a method stores in an empty Array: a table, whose type settles
+table = []
+keep(table, [1, 2])
+keep(table, [3])
+table[0] << 7
+p table, table[0].sum
+kept = [1.5]
+mixed = []
+keep(mixed, kept)
+row = mixed[0]
+row << "s"
+p kept

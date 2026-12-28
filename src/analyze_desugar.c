@@ -12954,6 +12954,8 @@ int desugar_implicit_send(Compiler *c) {
       if (sn >= 0) nt_set_self_receiver(nt, id, sn);
     }
     comp_stamp_scope_from(c, base, id);
+    /* (a builtin subclass's maker, `Row.send(:new, 1)`: as the written call was, by the pass that ran before) */
+    an_rewrite_sent_subclass_new(c, id);
     changed = 1;
   }
   free(calls);
@@ -14662,6 +14664,8 @@ int desugar_public_send_recv(Compiler *c) {
        send, the outer one, which runs first) */
     if (!sp_streq(nm, "__send__") && !nt_str(nt, id, "sent_by")) nt_node_set_str(nt, id, "sent_by", nm);
     comp_stamp_scope_from(c, base, id);
+    /* (a builtin subclass's maker, `Row.send(:new, 1)`: as the written call was, by the pass that ran before) */
+    an_rewrite_sent_subclass_new(c, id);
     expand_static_splat_args(c, id, id + 1);
     /* `r.send(:max, n) { cmp }` is max(n) with a block now, which the load
        stage's lowering serves (by sort) and the call's emitter does not:

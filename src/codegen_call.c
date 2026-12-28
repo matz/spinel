@@ -6183,7 +6183,15 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int recv_held = 0, recv_tmp = 0;
   int dsr = g_pre && nt_int(nt, recv, "dsr_recv", 0);
   emit_dsend_hold_recv(c, recv, rt, argc, argv, narm, dsr, b, &recv_held, &recv_tmp);
-  int arm_recv = (dsr && !recv_held && narm > 0) ? nt_ref(nt, arms[0], "receiver") : recv;
+  int arm_recv = recv;
+  if (dsr && !recv_held && narm > 0) {
+    if (nt_int(nt, arms[0], "dsend_top", 0)) {
+      int a0c = 0;
+      const int *a0v = nt_call_args(nt, arms[0], &a0c);
+      arm_recv = a0c > 0 ? a0v[0] : recv;
+    }
+    else arm_recv = nt_ref(nt, arms[0], "receiver");
+  }
   Buf sockr = {0};
   emit_dsend_name_and_socket(c, id, arm_recv, rt, sym, t, dsr, &sockr, b);
   CplanSendArity arity = mo ? (CplanSendArity){0} : cplan_send_arity(c, id);

@@ -785,6 +785,10 @@ void nt_put_content(NodeTable *nt, int id, const char *content);  /* copied */
 /* Record the source path, or the path of file id `fid` (copied). */
 void nt_put_source_file(NodeTable *nt, const char *path);
 void nt_put_file(NodeTable *nt, int fid, const char *path);
+/* Shift existing file entries at index `>= at` (and nodes' `node_file`
+   references to them) up by `count` to open `count` empty slots at `at`.
+   No-op when `at >= nt->nfiles` (subsequent `nt_put_file` calls append). */
+void nt_insert_file_slots(NodeTable *nt, int at, int count);
 
 /* Print the table in its text form (docs/internals/AST.md): the ROOT,
    SOURCE_FILE and FILE header lines, then each node's N line followed by
@@ -1978,5 +1982,6 @@ extern int sp_builtin_enum_names_n;
 int sp_builtin_extra_names_n(int idx);
 int sp_builtin_extra_name_index(int idx, const char *name);
 NodeTable *sp_parse_file(const char *source_file, const char *argv0);
+int sp_splice_lazy_boot(NodeTable *nt, const char *argv0);
 int sp_path_lookup(const char *name, char *out, size_t outsz);
 #endif

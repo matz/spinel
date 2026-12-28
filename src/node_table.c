@@ -1318,6 +1318,32 @@ void nt_put_file(NodeTable *nt, int fid, const char *path) {
   free(nt->files[fid]);
   nt->files[fid] = dup_n(path, strlen(path));
 }
+void nt_insert_file_slots(NodeTable *nt, int at, int count) {
+  if (!nt || at < 0 || count <= 0 || at >= nt->nfiles) return;
+  int old_n = nt->nfiles;
+  SP_VEC_ENSURE(nt->files, nt->cfiles, old_n + count, 8);
+  memmove(nt->files + at + count, nt->files + at, sizeof(char *) * (size_t)(old_n - at));
+  memset(nt->files + at, 0, sizeof(char *) * (size_t)count);
+  nt->nfiles = old_n + count;
+  if (at < nt->nfile_defers) {
+    int od = nt->nfile_defers;
+    SP_VEC_ENSURE(nt->file_defers, nt->cfile_defers, od + count, 8);
+    memmove(nt->file_defers + at + count, nt->file_defers + at, (size_t)(od - at));
+    memset(nt->file_defers + at, 0, (size_t)count);
+    nt->nfile_defers = od + count;
+  }
+  if (at < nt->nfile_tier) {
+    int ot = nt->nfile_tier;
+    SP_VEC_ENSURE(nt->file_tier, nt->cfile_tier, ot + count, 8);
+    memmove(nt->file_tier + at + count, nt->file_tier + at, (size_t)(ot - at));
+    memset(nt->file_tier + at, 0, (size_t)count);
+    nt->nfile_tier = ot + count;
+  }
+  for (int id = 0; id < nt->count; id++) {
+    long long nf = nt_int(nt, id, "node_file", -1);
+    if (nf >= at) nt_node_set_int(nt, id, "node_file", nf + count);
+  }
+}
 
 /* ---- the text form (--dump-ast) ---- */
 

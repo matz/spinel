@@ -7361,7 +7361,8 @@ static int masgn_hold_target_parts(Compiler *c, int id) {
     int target = tk == NK_IndexTargetNode || tk == NK_CallTargetNode;
     int args = tk == NK_IndexTargetNode ? nt_ref(nt, flat[i], "arguments") : -1, an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    part[2 * i] = target ? nt_ref(nt, flat[i], "receiver") : -1;
+    part[2 * i] = target ? nt_ref(nt, flat[i], "receiver")
+                : tk == NK_ConstantPathTargetNode ? nt_ref(nt, flat[i], "parent") : -1;
     part[2 * i + 1] = an == 1 ? av[0] : -1;
     /* a `[]=` of nil or a number is one there is none of: its index is held boxed */
     TyKind recv_t = part[2 * i] >= 0 ? repr_as_ty(c, part[2 * i]) : TY_UNKNOWN;
@@ -7371,12 +7372,26 @@ static int masgn_hold_target_parts(Compiler *c, int id) {
     for (int p = 0; p < 2; p++) {
       int v = part[2 * i + p];
       how[2 * i + p] = v < 0 ? MP_LEAVE : masgn_target_part(c, id, v, p, scalar[i]);
+      /* (a class before `::X` is held boxed) */
+      if (how[2 * i + p] == MP_STUCK && tk == NK_ConstantPathTargetNode && repr_as_ty(c, v) == TY_CLASS) how[2 * i + p] = MP_HOLD;
       /* (nothing behind a part that never returns is reached) */
       if (ended) continue;
       if (how[2 * i + p] == MP_STUCK) stuck = 1;
       else if (how[2 * i + p] != MP_LEAVE && stuck) reordered = 1;
       ended = how[2 * i + p] == MP_NEVER_RETURNS;
     }
+  }
+  /* a part left in place, a plain read, is held too when a later one gives what it reads another value */
+  for (int j = 0; !stuck && j < 2 * nf; j++) {
+    if (part[j] < 0 || how[j] != MP_LEAVE) continue;
+    TyKind pt = repr_as_ty(c, part[j]);
+    int by_value = repr_of(c, part[j]).kind == RK_STRUCT || repr_of(c, part[j]).kind == RK_VOBJ;
+    if (pt != TY_NIL && ty_is_nil_void_or_unknown(pt)) continue;
+    if (by_value && nt_kind(nt, flat[j / 2]) != NK_ConstantPathTargetNode) continue;
+    for (int l = j + 1; l < 2 * nf; l++)
+      if (part[l] >= 0 && how[l] != MP_LEAVE && read_rebound_by(c, part[j], part[l])) {
+        how[j] = pt == TY_NIL ? MP_NIL : MP_HOLD; break;
+      }
   }
   /* (a `[]=` there is none of builds only with its parts ahead of the right side) */
   if (stuck && any_scalar) unsupported(c, id, "multiple assignment index target non-array/hash");
@@ -7397,7 +7412,7 @@ static int masgn_hold_target_parts(Compiler *c, int id) {
       view_bind(v, "sp_box_nil()");
       continue;
     }
-    int boxed = scalar[j / 2] && p == 1 && vt != TY_POLY;
+    int boxed = vt != TY_POLY && (p == 1 ? scalar[j / 2] : nt_kind(nt, flat[j / 2]) == NK_ConstantPathTargetNode);
     Buf vb; memset(&vb, 0, sizeof vb);
     if (boxed) { emit_boxed(c, v, &vb); vt = TY_POLY; }
     else emit_expr(c, v, &vb);

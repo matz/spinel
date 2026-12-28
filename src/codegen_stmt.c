@@ -17681,6 +17681,9 @@ static int masgn_target_writes(const NodeTable *nt, int t, int id) {
   return 0;
 }
 static void emit_const_target_class_name(Compiler *c, int tgt, const char *nm, Buf *b, int indent);
+static int cpath_recv_dynamic(Compiler *c, int recv, int value_is_class);
+static void emit_cpath_recv_check(int t, Buf *b, int indent);
+static void emit_cpath_recv_name(Compiler *c, const char *name, int t, Buf *b, int indent);
 /* Does node id hold a `break`, `next`, `return` or `redo` of the frame it stands in? */
 int masgn_part_jumps(const NodeTable *nt, int id) {
   if (id < 0) return 0;
@@ -18583,12 +18586,14 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     LocalVar *cv = h.lv;
     nm = cv->name;
     TyKind cvt = h.r.as_ty;
+    if (recv_tmp >= 0) emit_cpath_recv_check(recv_tmp, b, indent);
     emit_indent(b, indent);
     buf_printf(b, "cst_%s = ", nm);
     masgn_conv_h(c, id, cvt, h.r.handle, vt, vt_h, val, b);
     buf_puts(b, ";\n");
     emit_const_flag_set(cv, nm, b, indent);
-    if (cv->type == TY_CLASS) emit_const_target_class_name(c, tgt, nm, b, indent);
+    if (cv->type == TY_CLASS && recv_tmp >= 0) emit_cpath_recv_name(c, nm, recv_tmp, b, indent);
+    else if (cv->type == TY_CLASS) emit_const_target_class_name(c, tgt, nm, b, indent);
     return 1;
   }
   if (ty_k == NK_IndexTargetNode) {
@@ -19665,6 +19670,7 @@ static void masgn_typed_arr_lefts(const MasgnScalarCtx *M, TyKind st, TyKind ele
       if (!masgn_holder(c, M->id, tgt, &ch)) continue;
       LocalVar *cv_rt = ch.lv;
       const char *cnm_rt = cv_rt->name;
+      if (M->ttr[i] >= 0) emit_cpath_recv_check(M->ttr[i], b, M->indent);
       emit_indent(b, M->indent);
       char cgx[80]; typed_elem_getf(cgx, sizeof cgx, st, k, "_t%d, %dLL", tarr, i);
       buf_printf(b, "cst_%s = ", cnm_rt);
@@ -19673,7 +19679,8 @@ static void masgn_typed_arr_lefts(const MasgnScalarCtx *M, TyKind st, TyKind ele
       else buf_puts(b, cgx);
       buf_puts(b, ";\n");
       emit_const_flag_set(cv_rt, cnm_rt, b, M->indent);
-      if (cv_rt->type == TY_CLASS) emit_const_target_class_name(c, tgt, cnm_rt, b, M->indent);
+      if (cv_rt->type == TY_CLASS && M->ttr[i] >= 0) emit_cpath_recv_name(c, cnm_rt, M->ttr[i], b, M->indent);
+      else if (cv_rt->type == TY_CLASS) emit_const_target_class_name(c, tgt, cnm_rt, b, M->indent);
     } else {
       char gx[80], ix[32]; snprintf(ix, sizeof ix, "%dLL", i);
       int gt = masgn_elem_temp(c, M->id, tgt, st, elem, k, tarr, ix, M->indent, b, gx, sizeof gx,
@@ -20030,6 +20037,14 @@ int masgn_flat_targets(const NodeTable *nt, int node, int *out, int n) {
   }
   return n;
 }
+/* The receiver of a target `recv::X` that has to run, as the single write runs it; -1 for any other target. */
+static int masgn_cpath_recv(Compiler *c, int mw, int tgt) {
+  if (nt_kind(c->nt, tgt) != NK_ConstantPathTargetNode) return -1;
+  int recv = nt_ref(c->nt, tgt, "parent");
+  HolderRef h;
+  int is_class = masgn_holder(c, mw, tgt, &h) && h.lv->type == TY_CLASS;
+  return cpath_recv_dynamic(c, recv, is_class) ? recv : -1;
+}
 /* Ruby evaluates each target's receiver and index before any value, left
    to right -- `a[i], o.x = f, g` reads a, i and o, then f and g -- and
    assigns last. A receiver or index that is a plain read or literal
@@ -20059,13 +20074,16 @@ static void masgn_hoist_targets(Compiler *c, int id, MasgnTmps *mt) {
     masgn_target_parts(nt, flat[i], &r, &k);
     mt->recv[i] = mt->key[i] = mt->key2[i] = -1;
     if (!masgn_part_plain(c, id, r, flat, i) || !masgn_part_plain(c, id, k, flat, i) ||
-        !masgn_part_plain(c, id, masgn_target_key2(nt, flat[i]), flat, i)) hoist = 1;
+        !masgn_part_plain(c, id, masgn_target_key2(nt, flat[i]), flat, i) ||
+        masgn_cpath_recv(c, id, flat[i]) >= 0) hoist = 1;
   }
   if (!hoist) return;
   Buf *hb = g_pre;
   for (int i = 0; i < mt->n; i++) {
     int r, k;
     masgn_target_parts(nt, flat[i], &r, &k);
+    int cr = masgn_cpath_recv(c, id, flat[i]);
+    if (cr >= 0) { mt->recv[i] = masgn_hoist_part(c, cr, TY_POLY, hb); continue; }
     if (r < 0) continue;
     int index = nt_kind(nt, flat[i]) == NK_IndexTargetNode;
     Repr rr = repr_of(c, r);

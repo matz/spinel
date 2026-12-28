@@ -57721,6 +57721,10 @@ static void mark_struct_aset_targets(Compiler *c) {
     }
     /* (a program that may take a `[]=` away keeps the builtin store, as before, and so does one that may bind
        `[]=` again or change its visibility, or a reopened `[]=` that takes other than its two plain parameters) */
+    /* (the evidence call must read the target's own receiver: `h.instance_eval { self[:c], x = 3, 4 }` is lowered
+       with the target's `self` read as `h`, but the evidence call still reads the scope's self, so the target keeps
+       the builtin store) */
+    if (own && nt_ref(nt, ev, "receiver") != nt_ref(nt, t, "receiver")) own = 0;
     if (own && prog_keeps_builtin < 0)
       prog_keeps_builtin = oa_name_may_be_removed(c, "[]=") || aset_may_rebind(nt) || aset_vis_may_change(c) ||
                            !reopened_asets_plain(c);

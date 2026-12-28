@@ -461,6 +461,9 @@ SPINEL_OBJ  += build/csrc/method_table_check.o
 SPINEL_OBJ  += build/csrc/analyze_desugar_respond_to.o
 # Compile-time engine, platform, constant-pick, and visibility-section branch folding.
 SPINEL_OBJ  += build/csrc/analyze_desugar_engine.o
+# Index-assignment, attribute/constant/reopened op-write, rescue `===`, and
+# class-body `unless method_defined?` guard desugaring.
+SPINEL_OBJ  += build/csrc/analyze_desugar_op_write.o build/csrc/analyze_desugar_rescue_eqq.o build/csrc/analyze_desugar_md_guard.o
 # The operand-order record (order_plan.c; --dump-order).
 SPINEL_HDRS += src/order_plan.h
 SPINEL_OBJ  += build/csrc/order_plan.o

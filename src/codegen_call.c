@@ -5323,9 +5323,7 @@ static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, 
    program defines with its member (sp_OpenStruct_send_missing). trv holds the boxed receiver, av the arguments
    after the name, which run only where the receiver is one: the NoMethodError below runs its own. */
 static void emit_dsend_ostruct(Compiler *c, int recv, const int *av, int ac, int t, int trv, Buf *b) {
-  if (!sp_feature_required("ostruct")) return;
-  TyKind rt = infer_type(c, recv);
-  if (rt != TY_OPENSTRUCT && !(rt == TY_POLY && cls_fact_may_ostruct(c, recv))) return;
+  if (!cplan_send_may_ostruct(c, recv)) return;
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OPENSTRUCT) { ", trv, trv);
   int ta = 0;
   if (ac > 0) emit_gather_call_args(c, av, ac, ta = ++g_tmp, b);

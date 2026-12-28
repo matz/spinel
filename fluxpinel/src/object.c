@@ -3090,7 +3090,8 @@ static sp_RbVal fx_ivar_holder(sp_RbVal self) {
   }
   sp_RbVal holder = fx_new_object(fx_builtin("Object"));
   SP_GC_ROOT_RBVAL(holder);
-  sp_PolyArray_push(fx_class_ivars, self);
+  /* (by the class found, which a singleton class of the kernel has another id than) */
+  sp_PolyArray_push(fx_class_ivars, exc ? self : fx_class_box(c));
   sp_PolyArray_push(fx_class_ivars, holder);
   return holder;
 }

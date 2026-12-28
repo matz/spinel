@@ -20676,8 +20676,48 @@ static int enum_range_sum_guarded(Compiler *c, int id) {
   const int *av = nt_call_args(c->nt, id, &n);
   return n == 0 || infer_type(c, av[0]) == TY_INT;
 }
+/* The class whose one plain def of `name` an instance of class k runs, whenever it is asked: -1 where a class from k up
+   to it undefines, redefines or aliases the name, or its def may not run */
+static int enum_arm_owner(Compiler *c, int id, int k, const char *name) {
+  int s = call_target(c, id, k, name, CT_METHODS, NULL), own = s >= 0 ? c->scopes[s].class_id : -1;
+  for (int d = 0; own >= 0 && k >= 0 && d < c->nclasses; k = c->classes[k].parent, d++) {
+    ElabVersion vs[2];
+    int n = elab_history_versions(c, k, 0, name, vs, 2);
+    if (k == own) return n == 1 && vs[0].v->kind == LR_DEF && !vs[0].v->may && !vs[0].v->unplaced ? own : -1;
+    if (n) return -1;
+  }
+  return -1;
+}
+/* May class k share its arm of the split of call id with others (enum_split_build)? Not Range or a subclass of it,
+   whose walk has forms of its own, nor a class with an object that has a singleton class, whose methods are its own,
+   nor one with a history of the method called. *each is the class of the #each it runs */
+static int enum_arm_shares(Compiler *c, int id, int k, int *each) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name"), *on = nt_str(nt, id, "orig_name");
+  ElabVersion v;
+  if (k == comp_core_class(c, CORE_RANGE) || an_range_sub_own_each(c, k) || c->classes[k].is_singleton_of) return 0;
+  for (int j = 0; j < c->nclasses; j++) if (c->classes[j].is_singleton_of == k + 1) return 0;
+  if ((*each = enum_arm_owner(c, id, k, "each")) < 0) return 0;
+  for (int a = k, d = 0; !sp_streq(nm, "each") && a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++)
+    if (elab_history_versions(c, a, 0, nm, &v, 1) || (on && elab_history_versions(c, a, 0, on, &v, 1))) return 0;
+  return 1;
+}
+/* The first of the arms before arms[a] whose call is arms[a]'s too, the same helper over the same #each: a itself where
+   there is none. each[] keeps the #each of those asked, -1 for a class that shares no arm */
+static int enum_arm_first(Compiler *c, int id, const char *hname, int takes, const int *arms, int a, int *each) {
+  if (takes == EW_RAW || !enum_arm_shares(c, id, arms[a], &each[a])) each[a] = -1;
+  const char *h = hname ? hname : enum_source_helper(c, id, arms[a], nt_str(c->nt, id, "name"));
+  for (int b = 0; each[a] >= 0 && b < a; b++)
+    if (each[b] == each[a] && (hname || sp_streq(h, enum_source_helper(c, id, arms[b], nt_str(c->nt, id, "name")))) &&
+        call_target(c, id, arms[b], h, CT_METHODS, NULL) == call_target(c, id, arms[a], h, CT_METHODS, NULL)) return b;
+  return a;
+}
 static int enum_split_build(Compiler *c, int id, const char *hname, int takes, const int *arms, int narms) {
   NodeTable *nt = (NodeTable *)c->nt;
+  /* (classes whose calls are one and the same share an arm, `r.instance_of?(K1) || r.instance_of?(K2)`: a copy of the
+     block in each is code made and read once per class) */
+  int *first = sp_xmalloc(sizeof(int) * (size_t)narms * 2);
+  for (int a = 0; a < narms; a++) first[a] = enum_arm_first(c, id, hname, takes, arms, a, first + narms);
   int an = 0; const int *av = call_args(nt, id, &an);
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
@@ -20707,6 +20747,8 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   int tail = gen;
   for (int a = narms - 1; a >= 0; a--) {
     int last = a == 0;
+    hcalls[a] = -1;
+    if (first[a] != a) continue;
     int on = te_lvread(nt, rn), aargs = args >= 0 ? (last ? args : nt_clone_subtree(nt, args)) : -1;
     /* (a Range's first(n) walks #each even for none, as on a typed Range: Range's own helper, enum_stream_rename) */
     const char *ahn = hname;
@@ -20734,6 +20776,12 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     const char *tm = arms[a] == comp_core_class(c, CORE_RANGE) ? "is_a?" : "instance_of?";
     int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[arms[a]].name)), -1);
     nt_mark_builtin_call(nt, test);   /* the class test itself, never a program's instance_of? */
+    for (int b = a + 1; b < narms; b++) {
+      if (first[b] != a) continue;
+      int t2 = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[arms[b]].name)), -1);
+      nt_mark_builtin_call(nt, t2);
+      test = ast_bin_logic(nt, "OrNode", test, t2);
+    }
     if (self_result) nt_node_set_int(nt, hc, "enum_self_result", te_lvread(nt, rn));   /* (a break's value is still the call's) */
     /* (a Range's, where the call may run before the program's Range#each is defined: the builtin's walk until then,
        as on a typed Range, an_guard_range_each) */
@@ -20805,6 +20853,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   if (es) scope_local_intern(es, rn);
   for (int a = 0; takes == EW_RAW && a < narms; a++) enum_raw_bind(c, nt_ref(nt, hcalls[a], "block"), enum_each_owner(c, id, arms[a]));
   free(hcalls);
+  free(first);
   return 1;
 }
 /* Does builtins/enumerable.rb's definition take call id (named nm) on a

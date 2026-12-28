@@ -5,6 +5,7 @@
 #include "implicit_calls.h"
 #include "method_table_check.h"
 #include "value_origin.h"
+#include "repr.h"
 #include <errno.h>
 #include <limits.h>
 #include <unistd.h>   /* getcwd: an_file_in_package */
@@ -8597,6 +8598,44 @@ static int send_some_class_owns(Compiler *c, int call, int recv, const char *nam
     if (send_class_owns(c, call, recv, k, name)) return 1;
   return 0;
 }
+/* `class NilClass; def foo` before `nil.send(:foo)`: the reopened class's method comes before Object's private
+   top-level def of the same name. bc is the receiver's builtin class. The walk goes up bc's builtin ancestors
+   (Integer, Numeric, Comparable) to Object. A reopening of a class below bc does not count: an Exception value can
+   be of any exception class, so only a reopening of Exception itself answers for every value. An undef of the name
+   on the way stops the walk: the send then keeps the top-level def, as before. */
+/* The def d stands in a parsed `class X` body: no block, lambda, method or `class << self` body holds it there.
+   Spinel turns a `class_eval` block into a class body before this runs and does not keep the `if`, the block or the
+   lambda around the call. That class node is made after the defs it holds, where a parsed class comes before them. */
+static int def_in_parsed_class_body(Compiler *c, int d) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par || d < 0 || d >= nt->count || par[d] < 0) return 0;
+  int p = par[d], g = 0;
+  for (; p >= 0 && g < 4096 && nt_kind(nt, p) != NK_ClassNode; p = par[p], g++) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_BlockNode || pk == NK_LambdaNode || pk == NK_DefNode || pk == NK_SingletonClassNode) return 0;
+  }
+  return p >= 0 && nt_kind(nt, p) == NK_ClassNode && p < d;
+}
+
+static int send_reopen_owns(Compiler *c, int call, const char *bc, const char *name) {
+  for (int i = 0; builtin_ancestor_at(bc, i); i++) {
+    const char *an = builtin_ancestor_at(bc, i);
+    if (sp_streq(an, "Object") || sp_streq(an, "Kernel") || sp_streq(an, "BasicObject")) break;
+    int k = comp_builtin_class_named(c, an);
+    if (k < 0) continue;
+    if (cplan_undefined(c, k, 0, name)) return 0;
+    /* (the def must be made before the send may first run, in a parsed class body: a def later in the same
+       block, one under a condition, or one in a `class_eval` block leaves the top-level def as the answer) */
+    int mi = call_target(c, call, k, name, 0, NULL);
+    if (mi >= 0) {
+      int d = c->scopes[mi].def_node;
+      /* (a `super` in that method keeps the top-level def too: the send's plan does not follow the chain above it) */
+      return d >= 0 && !scope_calls_super(c, mi) && def_in_parsed_class_body(c, d) && elab_def_before_call(c, call, d);
+    }
+  }
+  return 0;
+}
 
 int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char *name) {
   MethodLookup ml = { .def_class = -1 };
@@ -8653,13 +8692,39 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
       if (call_answers(c, call, k, name, 0, &ml)) return 1;
     return 0;
   }
-  if (srt == TY_BOOL)
-    return builtin_answers_ahead_of("TrueClass", name, "Object") ||
-           builtin_answers_ahead_of("FalseClass", name, "Object");
+  if (srt == TY_BOOL) {
+    if (builtin_answers_ahead_of("TrueClass", name, "Object") || builtin_answers_ahead_of("FalseClass", name, "Object"))
+      return 1;
+    /* A reopened TrueClass answers only for true. A literal receiver has one class. Any other bool value
+       needs the method in both classes, or the send of the other value keeps the top-level def. */
+    NodeKind bk = nt_kind(c->nt, recv);
+    int t = bk != NK_FalseNode && send_reopen_owns(c, call, "TrueClass", name);
+    int f = bk != NK_TrueNode && send_reopen_owns(c, call, "FalseClass", name);
+    return bk == NK_TrueNode ? t : bk == NK_FalseNode ? f : t && f;
+  }
   if (srt == TY_CLASS) return 0;
   int core = core_of_type(srt);
   const char *bc = srt == TY_IO ? "IO" : core >= 0 ? core_class_name(core) : NULL;
-  return bc && builtin_answers_ahead_of(bc, name, "Object");
+  if (!bc) return 0;
+  if (builtin_answers_ahead_of(bc, name, "Object")) return 1;
+  /* A receiver whose type keeps nil as a NULL pointer with no nil fact (an Exception: `$!`, a rescue variable that
+     was never set) may always be nil. It keeps the top-level def: the send has no split for nil, so nil would get
+     the reopened class's method and raise NoMethodError. */
+  const TyTraits *tr = ty_traits_of(srt);
+  if (tr && tr->null_is_nil && !nil_fact_tracked(srt)) return 0;
+  /* (so does an Integer or a Float that may be nil, `[1].find { }`: its may-nil form comes from its type, the same in
+     both passes, and nil has no method of a reopened Numeric) */
+  if (!nil_fact_tracked(srt) && repr_of(c, recv).may_nil) return 0;
+  /* A String, Symbol, Array or Hash keeps nil as a nil fact that the analysis refines between its passes. So only a
+     receiver that is never nil by its form takes the reopened class's method: a literal, or self (`"a".send(:m)`,
+     `[1].send(:m)`). Any other one, `a.find { }.send(:m)`, keeps the top-level def, as before. */
+  if (nil_fact_tracked(srt)) {
+    NodeKind rk2 = nt_kind(c->nt, recv);
+    if (rk2 != NK_StringNode && rk2 != NK_InterpolatedStringNode && rk2 != NK_SymbolNode && rk2 != NK_ArrayNode &&
+        rk2 != NK_HashNode && rk2 != NK_RegularExpressionNode && rk2 != NK_InterpolatedRegularExpressionNode &&
+        rk2 != NK_SelfNode) return 0;
+  }
+  return send_reopen_owns(c, call, bc, name);
 }
 
 /* A receiverless call directly in a class body is sent to the class. */

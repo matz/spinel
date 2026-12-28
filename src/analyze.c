@@ -57627,10 +57627,39 @@ static int masgn_sub_aset_may_reach(Compiler *c, int t, int ev) {
 /* May the program bind `[]=` again after its def: an alias to it, or an alias_method or define_method of it or
    of a name not written out (the multiple assignment's target then cannot tell which `[]=` runs) */
 static int aset_may_rebind(const NodeTable *nt) {
-  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a)
-    if (lit_name_is(nt, nt_ref(nt, a, "new_name"), "[]=")) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int nn = nt_ref(nt, a, "new_name");
+    if (nt_kind(nt, nn) != NK_SymbolNode || lit_name_is(nt, nn, "[]=")) return 1;   /* (or a name not written out) */
+  }
   for (int call = 0; call < nt->count; call++)
     if (nt_kind(nt, call) == NK_CallNode && dyn_def_binds_name(nt, call, "[]=")) return 1;
+  return 0;
+}
+/* May a visibility word change `[]=`: a private, protected or public that names it, a def of it, or a name not
+   written out, or a bare one in a `class Array` or `class Hash` body. The target's check of the method's
+   visibility does not follow when the word runs. */
+static int aset_vis_may_change(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const words[] = { "private", "protected", "public" };
+  const int *par = comp_parent_map(c);
+  for (int w = 0; w < 3; w++)
+    for (int call = an_calls_named_first(c, words[w]); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode) continue;
+      int an = 0; const int *av = nt_call_args(nt, call, &an);
+      for (int i = 0; i < an; i++) {
+        NodeKind ak = nt_kind(nt, av[i]);
+        if (ak == NK_DefNode) { const char *dn = nt_str(nt, av[i], "name"); if (dn && sp_streq(dn, "[]=")) return 1; continue; }
+        if (!nt_is_str_or_sym_kind(ak) || lit_name_is(nt, av[i], "[]=")) return 1;
+      }
+      if (an > 0) continue;
+      if (!par) return 1;
+      int p = par[call], g = 0;
+      while (p >= 0 && g < 4096 && nt_kind(nt, p) != NK_ClassNode) { p = par[p]; g++; }
+      if (p < 0 || nt_kind(nt, p) != NK_ClassNode) continue;
+      int cp = nt_ref(nt, p, "constant_path");
+      const char *cn = cp >= 0 ? key_name(c, cp) : NULL;
+      if (!cn || sp_streq(cn, "Array") || sp_streq(cn, "Hash")) return 1;
+    }
   return 0;
 }
 /* Does each reopened Array's and Hash's `[]=` take just its key and its value: two required parameters, and no
@@ -57690,8 +57719,8 @@ static void mark_struct_aset_targets(Compiler *c) {
       if (!own) { omi = m; own = 1; }
     }
     /* (a program that may take a `[]=` away keeps the builtin store, as before, and so does one that may bind
-       `[]=` again, or a reopened `[]=` that takes other than its two plain parameters) */
-    if (own && (oa_name_may_be_removed(c, "[]=") || aset_may_rebind(nt) || !reopened_asets_plain(c))) own = 0;
+       `[]=` again or change its visibility, or a reopened `[]=` that takes other than its two plain parameters) */
+    if (own && (oa_name_may_be_removed(c, "[]=") || aset_may_rebind(nt) || aset_vis_may_change(c) || !reopened_asets_plain(c))) own = 0;
     if (own) {
       nt_node_set_int((NodeTable *)nt, t, "struct_aset", 1);
       nt_node_set_int((NodeTable *)nt, t, "reopen_aset", omi + 1);   /* (1 + the method's scope) */

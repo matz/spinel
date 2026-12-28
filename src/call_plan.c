@@ -31000,7 +31000,16 @@ int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap)
   }
   for (int k = 0; k < c->nclasses && n < cap; k++) {
     const ClassInfo *ci = &c->classes[k];
-    if (comp_class_is_module(c, ci) || !ci->name || is_builtin_reopen(ci->name) || call_target(c, -1, k, name, CT_METHODS, NULL) >= 0) continue;
+    if (comp_class_is_module(c, ci) || !ci->name) continue;
+    /* (a builtin the program opened: an undef alone, of the builtin's own method or of the def that took its place) */
+    if (is_builtin_reopen(ci->name)) {
+      if (undefs && !is_builtin_exception_name(ci->name) && cplan_undef_proved(c, id, k, name) && !cplan_has_method_missing(c, id, k, 0)) {
+        gone[n] = 1;
+        out[n++] = k;
+      }
+      continue;
+    }
+    if (call_target(c, -1, k, name, CT_METHODS, NULL) >= 0) continue;
     int priv = 0, open = 0;
     for (int a = k, h = 0; nw && a >= 0 && h < c->nclasses; a = c->classes[a].parent, h++) priv |= closed[a] == 1, open |= closed[a] == 2;
     priv &= !open;

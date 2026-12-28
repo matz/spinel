@@ -1532,6 +1532,25 @@ static int emit_respond_to_chain_cells(Compiler *c, int id, int recv, TyKind rt,
   buf_puts(b, boxed ? "; }))" : "; })");
   return 1;
 }
+/* The classes the program opened, a builtin or one below it, whose undef of qm the record proves has run where call id
+   runs: the run time's table of a builtin's methods, asked of the boxed value _t<tv>, knows no undef. Each as ` && value
+   is none of it`; 0 where there is none (tv < 0 asks that alone). */
+static int emit_undef_builtin_hides(Compiler *c, int id, int tv, const char *qm, Buf *b) {
+  int n = 0;
+  if (!elab_name_has_undef(c, qm)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->name || ci->enclosing_class >= 0 || comp_class_is_module(c, ci)) continue;
+    if (!class_is_builtin_reopen(c, k)) {
+      const char *root = comp_super_builtin_root(c, k, NULL);
+      if (!root || sp_streq(root, "Object") || sp_streq(root, "BasicObject")) continue;
+    }
+    if (!cplan_undef_proved(c, id, k, qm)) continue;
+    n++;
+    if (tv >= 0) buf_printf(b, " && strcmp(sp_poly_class_name(_t%d), \"%s\")", tv, ci->name);
+  }
+  return n;
+}
 static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt, const char *name,
                                            int include_all, int ia_once, const int *hide, int nhide, int root_hid, Buf *b) {
   Buf fallback = {0};
@@ -1540,6 +1559,7 @@ static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt
   buf_puts(&fallback, "\")");
   for (int i = 0; i < nhide; i++) buf_printf(&fallback, " && _k%d != %d", tv, hide[i]);
   if (root_hid) buf_puts(&fallback, " && 0");
+  if (rt == TY_POLY) emit_undef_builtin_hides(c, id, tv, name, &fallback);
   if (rt == TY_IO || rt == TY_POLY) {
     CplanIOArms io = cplan_io_arms(c, id, name, IO_RESPONDS);
     char all[32];
@@ -1772,7 +1792,8 @@ static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt
   int cls_arm = class_value_arms(c, id, qm, &cvl, &cv);
   /* (a boxed value's classes that all answer no leave it the builtin's answer, as with none) */
   if (cls_arm && rt != TY_CLASS && !class_value_arms_yes(&cvl)) cplan_presence_list_free(&cvl), cls_arm = 0;
-  int tv = cls_arm || nil_arm ? ++g_tmp : 0;
+  int gone = rt != TY_CLASS && emit_undef_builtin_hides(c, id, -1, qm, NULL);
+  int tv = cls_arm || nil_arm || gone ? ++g_tmp : 0;
   if (!tv && argc == 1 && ty_is_untyped(rt) &&
       emit_boxed_responds_builtin_absent(c, recv, qm, b))
     return 1;
@@ -1784,12 +1805,13 @@ static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt
       emit_nil_side_answer(c, id, qm, argc, argv, ia_once ? tv : 0, b);
       buf_puts(b, ") : ");
     }
-    buf_printf(b, "sp_poly_responds_builtin(_t%d", tv);
+    buf_printf(b, "%ssp_poly_responds_builtin(_t%d", gone ? "(" : "", tv);
   }
   else { buf_puts(b, "sp_poly_responds_builtin("); emit_boxed(c, recv, b); }
   buf_puts(b, ", \"");
   emit_c_escaped(b, qm);
   buf_puts(b, "\")");
+  if (gone) { emit_undef_builtin_hides(c, id, tv, qm, b); buf_puts(b, ")"); }
   if (tv) { if (cls_arm) class_value_responds(c, &cvl, tv, b); buf_puts(b, "; })"); }
   if (cls_arm) cplan_presence_list_free(&cvl);
   return 1;

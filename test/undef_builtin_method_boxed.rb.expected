@@ -1,0 +1,65 @@
+"Q"
+:A
+"Q"
+true
+["undefined method 'upcase' for an instance of String", :upcase, []]
+:A
+["undefined method 'upcase' for an instance of Integer", :upcase, []]
+:foo
+["undefined method 'upcase' for an instance of Kid", :upcase, []]
+:own
+[false, true, false, true, false, true]
+[true, true, false, false, true, true]
+["undefined method 'upcase' for an instance of String", :upcase, []]
+:A
+[["undefined method 'swapcase' for an instance of String", :swapcase, []], :A]
+[["undefined method '<<' for an instance of String", :<<, [2]], [1, 2]]
+:arg
+["undefined method 'center' for an instance of String", :center, [5, "*"]]
+["undefined method 'center' for an instance of String", :center, [3, "*"]]
+["undefined method 'upcase' for an instance of String", :upcase, []]
+nil
+["undefined method 'upcase' for an instance of String", :upcase, []]
+"q"
+false
+true
+[false, true, false, false, false, true]
+["undefined method 'first' for an instance of Array", :first, []]
+7
+["undefined method 'succ' for an instance of Array", :succ, []]
+["undefined method 'floor' for an instance of Array", :floor, []]
+[7, 8]
+2
+[0, 5]
+"undefined method 'fetch' for an instance of Hash"
+["undefined method 'succ' for an instance of Hash", :succ, []]
+["undefined method 'floor' for an instance of Hash", :floor, []]
+[[0, 5]]
+1
+["undefined method 'first' for an instance of Integer", :first, []]
+"undefined method 'fetch' for an instance of Integer"
+["undefined method 'succ' for an instance of Integer", :succ, []]
+3
+["undefined method 'to_a' for an instance of Integer", :to_a, []]
+["undefined method 'sum' for an instance of Integer", :sum, []]
+["undefined method 'first' for an instance of Float", :first, []]
+"undefined method 'fetch' for an instance of Float"
+["undefined method 'succ' for an instance of Float", :succ, []]
+["undefined method 'floor' for an instance of Float", :floor, []]
+["undefined method 'to_a' for an instance of Float", :to_a, []]
+["undefined method 'sum' for an instance of Float", :sum, []]
+["undefined method 'first' for nil", :first, []]
+"undefined method 'fetch' for nil"
+["undefined method 'succ' for nil", :succ, []]
+["undefined method 'floor' for nil", :floor, []]
+["undefined method 'to_a' for nil", :to_a, []]
+["undefined method 'sum' for nil", :sum, []]
+1
+"undefined method 'fetch' for an instance of Range"
+["undefined method 'succ' for an instance of Range", :succ, []]
+["undefined method 'floor' for an instance of Range", :floor, []]
+[1, 2, 3]
+["undefined method 'sum' for an instance of Range", :sum, []]
+["undefined method 'first' for an instance of Array", :first, []]
+:first
+["undefined method '[]' for an instance of Array", :[], [0]]

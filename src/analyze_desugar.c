@@ -55659,20 +55659,51 @@ static int class_undefines_from_start(Compiler *c, int k, const char *nm) {
   for (int i = 0; i < n; i++) if (stmt_undefines(nt, st[i], c->classes[k].name, nm)) return 1;
   return 0;
 }
+static void cmx_insert(NodeTable *nt, int list, int at, int after, int st);
+static int sus_logic(NodeTable *nt, const char *kind, int left, int right) {
+  int n = nt_new_node(nt, kind);
+  nt_node_set_ref(nt, n, "left", left);
+  nt_node_set_ref(nt, n, "right", right);
+  return n;
+}
+/* The global that says an undef of nm in a later body of class k has run, written after each of them; NULL where no such
+   body has one as a statement of its own */
+static const char *undef_reopened_flag(Compiler *c, int k, const char *nm, char *buf, size_t cap) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int hit = 0, n0 = nt->count;
+  unsigned h = 2166136261u;
+  for (const char *q = nm; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+  snprintf(buf, cap, "$__spinel_undef_%d_%x", k, h);
+  if (comp_gvar(c, buf + 1)) return buf;
+  for (int d = 0; d < n0; d++) {
+    if (nt_kind(nt, d) != NK_ClassNode || d == c->classes[k].def_node) continue;
+    int body = nt_ref(nt, d, "body"), n = 0, un = -1;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n && un < 0; i++) if (stmt_undefines(nt, st[i], c->classes[k].name, nm)) un = st[i];
+    if (un < 0 || const_node_class_index(c, nt_ref(nt, d, "constant_path")) != k) continue;
+    int base = nt->count;
+    cmx_insert(nt, body, un, 1, ast_gvar_write(nt, buf, nt_new_node(nt, "TrueNode")));
+    comp_grow_node_arrays(c);
+    comp_stamp_scope_from(c, base, un);
+    hit = 1;
+  }
+  if (!hit) return NULL;
+  comp_gvar_intern(c, buf + 1);
+  return buf;
+}
 /* A method of class T calls, on self, a builtin's method that a class below T undefines (`class T < Array; def g =
    sort; end; class S < T; undef_method :sort; end`): self is typed T there, whose method answered an S as well, where
    CRuby finds none. The call becomes
      self.instance_of?(S) || ... ? raise(NoMethodError...) : sort
-   over the classes below that have no method of the name. Not for a class whose undef runs later than its first body,
-   which has the method until then, nor for one with a method_missing or a prepend. A method the program defines in T dispatches on
-   self's class already. */
+   over the classes below that have no method of the name. One whose undef is in a later body has the method until then,
+   and the undef sets a global the test reads beside it. Not for a class with a method_missing or a prepend. A method the program defines in T dispatches on self's class already. */
 void split_self_calls_undefined_below(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    int recv = nt_ref(nt, id, "receiver"), si = c->nscope[id], nd = 0, nk = 0, ks[16];
+    int recv = nt_ref(nt, id, "receiver"), si = c->nscope[id], nd = 0, nk = 0, ks[16], late[16][4], nl[16];
     if (!nm || !elab_name_has_undef(c, nm) || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || si < 0 || cplan_builtin_call(c, id)) continue;
     Scope *s = &c->scopes[si];
     int cid = s->class_id;
@@ -55689,7 +55720,12 @@ void split_self_calls_undefined_below(Compiler *c) {
         front |= ci->nprepended_mods > 0 || ci->cmp_prepended || ci->enum_prepended;
         if (!from) from = class_undefines_from_start(c, p, nm);
       }
-      if (from && !front) ks[nk++] = k;
+      char gv[64];
+      nl[nk] = 0;
+      if (!from && !front)
+        for (int p = k; p >= 0 && p != cid && nl[nk] < 4; p = c->classes[p].parent)
+          if (undef_reopened_flag(c, p, nm, gv, sizeof gv)) late[nk][nl[nk]++] = p;
+      if ((from || nl[nk]) && !front) ks[nk++] = k;
     }
     if (nk == 0) continue;
     /* (the arguments run before the call finds no method: written in both arms, so none that holds a block) */
@@ -55708,13 +55744,14 @@ void split_self_calls_undefined_below(Compiler *c) {
       if (kc < 0) continue;
       int isk = fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "instance_of?", kc);
       nt_mark_builtin_call(nt, isk);
-      if (cond >= 0) {
-        int either = nt_new_node(nt, "OrNode");
-        nt_node_set_ref(nt, either, "left", cond);
-        nt_node_set_ref(nt, either, "right", isk);
-        isk = either;
+      int ran = -1;
+      for (int j = 0; j < nl[i]; j++) {
+        char gv[64];
+        int rd = ast_gvar_read(nt, undef_reopened_flag(c, late[i][j], nm, gv, sizeof gv));
+        ran = ran < 0 ? rd : sus_logic(nt, "OrNode", ran, rd);
       }
-      cond = isk;
+      if (ran >= 0) isk = sus_logic(nt, "AndNode", ran, isk);
+      cond = cond >= 0 ? sus_logic(nt, "OrNode", cond, isk) : isk;
     }
     if (cond < 0) continue;
     char head[256];

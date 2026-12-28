@@ -12253,6 +12253,7 @@ static int cside_many_defs(Compiler *c, int cls, const char *name, const MethodL
   return 1;
 }
 static int uni_vis_over(Compiler *c, int id, int cid, const char *qm);
+static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk);
 /* Does a class or module of the program set a visibility word on instance method `name` with no def of the name of its
    own, `class B < A; private :to_s; end` or `module Comparable; private :==; end`? */
 static int uni_word_without_def(Compiler *c, const char *name) {
@@ -12277,8 +12278,8 @@ static int uni_def_late(Compiler *c, int id, int cls, int sg, int own, const cha
   if (nt_kind(c->nt, id) != NK_CallNode || !is_respond_to_name(nt_str(c->nt, id, "name"))) return 0;
   if (!is_respond_universal(name)) return 0;
   /* (not where Object, Kernel or BasicObject defines, removes or undefines the name: then the builtin is not sure to
-     answer where no version of the chain has run) */
-  if (root_reopen_holds(c, name)) return 0;
+     answer where no version of the chain has run; nor on a chain with a builtin class other than Object) */
+  if (root_reopen_holds(c, name) || ver_builtin_chain(c, cls, 0, name, 0, 0)) return 0;
   /* (not where a class or module sets a word on a method it does not define, `class B < A; private :to_s; end`: that
      word is no version of a chain's, so no cell tells where it has run) */
   if (uni_word_without_def(c, name)) return 0;
@@ -12695,6 +12696,9 @@ static int mixin_name_vis(Compiler *c, int id, int cid, const char *qm) {
    answers), -1 where the record cannot tell */
 static int uni_vis_over(Compiler *c, int id, int cid, const char *qm) {
   if (id < 0 || cid < 0) return -1;
+  /* (not on a chain with a builtin class other than Object, `class S < String`: the builtin's own methods and cells
+     are not the record's) */
+  if (ver_builtin_chain(c, cid, 0, qm, 0, 0)) return -1;
   /* (not where Object, Kernel or BasicObject defines, removes or undefines the name: the record of the chain alone
      does not tell then that the builtin answers) */
   if (root_reopen_holds(c, qm)) return -1;

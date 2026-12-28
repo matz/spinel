@@ -3608,6 +3608,35 @@ const char *cplan_callee_name(Compiler *c, int mi, const char *name);
    visibility, of whether the name is there yet, or of the receiver's class,
    and is it no call the compiler refuses? */
 int cplan_call_unguarded(Compiler *c, int id);
+/* Which builtin scalar operator a call or op-assign names, or CSOP_NONE.
+   CSOP_ADD..CSOP_BASIC_LAST (through CSOP_NEG) are the core arithmetic,
+   comparison, and negation operators returned by cplan_scalar_operator; the
+   remaining entries are extended scalar operators recognized by
+   cplan_scalar_op_kind. */
+typedef enum {
+  CSOP_NONE = 0,
+  CSOP_ADD, CSOP_SUB, CSOP_MUL, CSOP_DIV, CSOP_MOD,
+  CSOP_EQ, CSOP_NE, CSOP_LT, CSOP_LE, CSOP_GT, CSOP_GE,
+  CSOP_NEG,
+  CSOP_BASIC_LAST = CSOP_NEG,
+  CSOP_POW, CSOP_CMP, CSOP_BAND, CSOP_BOR, CSOP_BXOR, CSOP_SHL, CSOP_SHR,
+} CplanScalarOp;
+CplanScalarOp cplan_scalar_op_kind(const char *name, int argc);
+const char *cplan_scalar_op_name(CplanScalarOp op);
+/* If call `id` is a kept, unguarded builtin arithmetic (`+ - * / %`, `-@`) or
+   ordering (`< <= > >=`) operator on plain non-nil non-big Integers/Floats, or
+   equality (`==`, `!=`) on two plain non-nil non-big Integers/Floats or two
+   booleans, returns its CplanScalarOp; otherwise CSOP_NONE. */
+CplanScalarOp cplan_scalar_operator(Compiler *c, int id);
+/* Which builtin zero-arg object test (`nil?` or `!`) call `id` runs when kept,
+   unguarded, not undefined or removed on any class, and (for `nil?`) on a
+   non-BasicObject/non-blank-slate receiver; otherwise COT_NONE. */
+typedef enum {
+  COT_NONE = 0,
+  COT_NIL_P,
+  COT_NOT,
+} CplanObjectTest;
+CplanObjectTest cplan_object_test(Compiler *c, int id);
 /* The functions a boxed UnboundMethod can hold, each with a capture
    that supplies its calling convention. Shared by bind and bind_call. */
 typedef struct { int mi, capture, forwarded, singleton_ci; } CplanHeldMethod;

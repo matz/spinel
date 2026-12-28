@@ -127,7 +127,7 @@ typedef struct AnDesugarCaches {
   /* desugar_enum_walk_calls */
   struct { AdNtStamp stamp; int n, cap; EnumWalkCand *items; } ew;
   /* value_block_name_free */
-  struct { AdNtStamp stamp; char **key; signed char (*ans)[4]; int n, cap; } vbn;
+  struct { AdNtStamp stamp; int settled; char **key; signed char (*ans)[4]; int n, cap; } vbn;
   /* desugar_builtin_enum_calls_held */
   struct { AdNtStamp stamp; int nenum; int *calls, ncalls, ccalls; unsigned char *in_default, *chained; } bec;
   /* desugar_builtin_scalar_calls */
@@ -44704,6 +44704,7 @@ static void vbn_memo_reset(AnDesugarCaches *ad, const NodeTable *nt) {
   for (int i = 0; i < ad->vbn.cap; i++) { free(ad->vbn.key[i]); ad->vbn.key[i] = NULL; }
   ad->vbn.n = 0;
   ad_nt_set(&ad->vbn.stamp, nt);
+  ad->vbn.settled = g_scopes_settled != 0;
 }
 static signed char *vbn_memo_slot(AnDesugarCaches *ad, const char *name) {
   if (ad->vbn.n * 2 >= ad->vbn.cap) {
@@ -44735,8 +44736,14 @@ static signed char *vbn_memo_slot(AnDesugarCaches *ad, const char *name) {
 static int value_block_name_free(Compiler *c, const char *name, unsigned how) {
   const NodeTable *nt = c->nt;
   AnDesugarCaches *ad = ad_caches(c);
-  if (!ad_nt_fresh(&ad->vbn.stamp, nt))
+  if (g_scopes_settled && ad->vbn.settled && ad->vbn.stamp.nt == nt && ad->vbn.stamp.count == nt->count) {
+    /* Settled codegen AST: temporary call renames and int tags (e.g.
+       emit_boxed_class_aref) never add defs, aliases, or binder calls. */
+  } else if (!ad_nt_fresh(&ad->vbn.stamp, nt) || (!g_scopes_settled && ad->vbn.settled)) {
     vbn_memo_reset(ad, nt);
+  } else if (g_scopes_settled) {
+    ad->vbn.settled = 1;
+  }
   signed char *a = &vbn_memo_slot(ad, name)[how & 3];
   if (*a < 0) *a = (signed char)value_block_name_free_scan(c, name, how);
   return *a && !comp_name_reader_any(c, name);

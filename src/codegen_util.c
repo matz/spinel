@@ -8960,10 +8960,11 @@ static int cond_nil_bitop(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), argc;
   call_args(nt, id, &argc);
-  if (!nm || nm[1] || (nm[0] != '&' && nm[0] != '|' && nm[0] != '^') || recv < 0 || argc != 1 ||
-      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return -1;
+  CplanScalarOp sop = cplan_scalar_op_kind(nm, argc);
+  if ((sop != CSOP_BAND && sop != CSOP_BOR && sop != CSOP_BXOR) || recv < 0 ||
+      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || !an_name_binder_free(c, nm)) return -1;
   if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) || repr_as_ty(c, recv) != TY_INT ||
-      repr_opt_kind(c, recv) != TY_INT || !an_name_binder_free(c, nm)) return -1;
+      repr_opt_kind(c, recv) != TY_INT) return -1;
   return id;
 }
 

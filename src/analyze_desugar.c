@@ -41459,6 +41459,9 @@ static int cca_ln, cca_lno, cca_resolve, cca_wr_unsure;
 static int cca_sclass;
 /* cca_keep_obj: the value read is `Object::X` where a lexical frame holds its own Object */
 static int cca_keep_obj;
+/* cca_alt: the other path a written path may be, when its first segment is a frame's name that only a write which
+   may not run binds (`module M; N = K if c; N::R = Range`: M::N::R or ::N::R), else "" */
+static char cca_alt[128];
 static void cca_lookup(const char *lex, const char *path, int at, char *out, size_t cap);
 static void cca_lookup_in(const char *lex, const char *path, int at, char *out, size_t cap, char *outer, size_t ocap);
 /* The nodes in BEGIN bodies, sorted: a BEGIN body runs ahead of the rest of its file */
@@ -41509,6 +41512,7 @@ static void cca_written(const NodeTable *nt, int cp, const char *cur, const char
   char w[128] = "";
   NodeKind k = cp >= 0 ? nt_kind(nt, cp) : NK_NONE;
   cca_wr_unsure = 0;
+  if (lex) cca_alt[0] = '\0';
   if (k == NK_ConstantReadNode || k == NK_ConstantTargetNode)
     snprintf(w, sizeof w, "%s", nt_str(nt, cp, "name") ? nt_str(nt, cp, "name") : "");
   else if (k == NK_ConstantPathNode) const_path_written(nt, cp, w, sizeof w);
@@ -41545,9 +41549,13 @@ static void cca_written(const NodeTable *nt, int cp, const char *cur, const char
   else if (lex && cca_resolve && strstr(t, "::")) {
     char outer[256];
     cca_lookup_in(lex, t, at, out, cap, outer, sizeof outer);
-    /* (a first segment that only a write which may not run binds there: the write may go elsewhere, so it hides
-       nothing) */
-    if (outer[0]) sc_unsure = 1;
+    /* (a first segment that only a write which may not run binds there: the write may go to the outer reading
+       too, so it hides nothing, and the caller records both) */
+    if (outer[0]) {
+      sc_unsure = 1;
+      if (sp_streq(outer, ";")) snprintf(cca_alt, sizeof cca_alt, "%s", t);
+      else cca_lookup(outer, t, at, cca_alt, sizeof cca_alt);
+    }
     /* (a first segment no lexical scope holds is looked up in the ancestors of the innermost one, then at the top
        level: where that scope has a superclass or a mixin, the top-level path is a guess, which hides no write) */
     if (sp_streq(out, t))
@@ -41580,7 +41588,16 @@ static int cca_const_value(const NodeTable *nt, int v) {
 }
 /* v: the constant the write reads, or -1 for a new object (an entry with no from); fresh 0 and v -1: a value
    that may be anything, which records nothing (an earlier alias still binds the name, as far as it is known) */
+static void cca_add_1(const NodeTable *nt, const char *to, int v, const char *lex, int node, int sure);
 static void cca_add(const NodeTable *nt, const char *to, int v, const char *lex, int node, int sure) {
+  char alt[128];
+  snprintf(alt, sizeof alt, "%s", cca_alt);
+  cca_alt[0] = '\0';
+  int unsure = cca_wr_unsure;
+  cca_add_1(nt, to, v, lex, node, sure);
+  if (alt[0] && !sp_streq(alt, to)) { cca_wr_unsure = unsure; cca_add_1(nt, alt, v, lex, node, 0); }
+}
+static void cca_add_1(const NodeTable *nt, const char *to, int v, const char *lex, int node, int sure) {
   char from[128] = "";
   if (!to[0]) return;
   if (cca_wr_unsure) sure = 0;
@@ -41625,6 +41642,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
   if (k == NK_ClassNode || k == NK_ModuleNode) {
     char in[128], inner[256];
     cca_written(nt, nt_ref(nt, id, "constant_path"), cur, lex, id, in, sizeof in);
+    cca_alt[0] = '\0';
     /* (a bare header in `class << self` may name the singleton class's constant, or one an earlier pass made
        bare from `class ::Foo`: its body's writes count as the outer path's too, as ones that may run and hide
        nothing; the class is not noted as opened) */
@@ -41668,6 +41686,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     /* (`R ||= Range` may write or not) */
     int val = nt_ref(nt, id, "value"), cv = cca_const_value(nt, val);
     cca_wr_unsure = 0;
+    cca_alt[0] = '\0';
     if (cv >= 0 || cca_fresh_value(nt, val)) cca_add(nt, to, cv, lex, id, sure && k == NK_ConstantWriteNode);
   }
   else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode) {
@@ -41692,8 +41711,9 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
       if (tk != NK_ConstantTargetNode && tk != NK_ConstantPathTargetNode) continue;
       if (!spl) {
         /* (the element index: a left target's place, a right target's place from the end, past the left ones) */
-        int ei = i < ln ? i : en - rn + (i - ln);
-        if (i >= ln && ei < ln) ei = -1;
+        /* (Ruby fills the right targets from the elements left after the left ones, in order: `a, *r, R, S = 0,
+           Range` gives R Range and S nil) */
+        int ei = i < ln ? i : (en - rn > ln ? en - rn : ln) + (i - ln);
         if (ei >= en) ei = -1;
         /* (`R, R = Range, Own` writes its targets in turn: a later target of the same path hides this one) */
         int later = 0;
@@ -41713,11 +41733,15 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
         continue;
       }
       cca_written(nt, tn, cur, lex, id, to, sizeof to);
+      char alt[128];
+      snprintf(alt, sizeof alt, "%s", cca_alt);
       for (int j = 0; j < en; j++) {
         int e = nt_kind(nt, ev[j]) == NK_SplatNode ? nt_ref(nt, ev[j], "expression") : ev[j];
         int cv = cca_const_value(nt, e);
+        snprintf(cca_alt, sizeof cca_alt, "%s", alt);
         if (cv >= 0) cca_add(nt, to, cv, lex, id, 0);
       }
+      cca_alt[0] = '\0';
     }
   }
   else if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "const_set")) {
@@ -41730,6 +41754,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     if (nm && ((!cca_sclass && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)) || top)) {
       if (cur[0] && !top) snprintf(to, sizeof to, "%s::%s", cur, nm); else snprintf(to, sizeof to, "%s", nm);
       cca_wr_unsure = 0;
+      cca_alt[0] = '\0';
       int cv = cca_const_value(nt, av[1]);
       if (cv >= 0 || cca_fresh_value(nt, av[1])) cca_add(nt, to, cv, lex, id, 0);
     }

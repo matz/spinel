@@ -479,3 +479,10 @@ module FxKernel
 
   def self.loaded(data) = Marshal.load(data)
 end
+
+# Classes of the kernel with no name (test/host/nameless_kernel_class.rb).
+module FxKernel
+  NAMELESS = [Class.new, Module.new, Struct.new(:a)]
+
+  def self.nameless(i) = NAMELESS[i]
+end

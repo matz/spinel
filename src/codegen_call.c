@@ -24353,11 +24353,13 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   if (nm == name && argc == 0 && recv >= 0 && nt_int(nt, id, "rself_vcall", 0) &&
       nt_ref(nt, id, "block") < 0) {
     int t = ++g_tmp;
-    buf_printf(b, "(({ sp_RbVal _t%d = ", t);
+    /* (a boxed answer leads with the sp_raise_nomethod token the coercions know: its argument raises first) */
+    buf_printf(b, "%s({ sp_RbVal _t%d = ", boxed ? "sp_raise_nomethod(" : "(", t);
     emit_boxed(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local "
-                  "variable or method '%%s' for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); 0; }), %s)",
-               t, c_lit_text(name), t, t, boxed ? "sp_box_nil()" : dflt);
+                  "variable or method '%%s' for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); ", t, c_lit_text(name), t, t);
+    if (boxed) buf_puts(b, "(const char *)0; }))");
+    else buf_printf(b, "0; }), %s)", dflt);
     return;
   }
 
@@ -24533,7 +24535,9 @@ static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const 
     (void)comp_descendants(c, ty_object_class(grt), &nd);
     self_named = nd > 0;
   }
-  if (grt == TY_POLY || grt == TY_BOOL || value_gap || self_named) {
+  /* (a name written bare in an instance_eval block is the NameError emit_missing_value raises) */
+  int bare = argc == 0 && nt_int(nt, id, "rself_vcall", 0) && nt_ref(nt, id, "block") < 0;
+  if (grt == TY_POLY || grt == TY_BOOL || value_gap || self_named || bare) {
     emit_missing_value(c, id, recv, grt, name, dflt, b);
     return;
   }

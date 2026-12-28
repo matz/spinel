@@ -3044,10 +3044,10 @@ static int cf_self_fills(CF *f, int k) {
   return 0;
 }
 /* (directed) A method nm of a reopened builtin class or a module, run on recv_el: its self is what recv_el holds, so a
-   store into self fills that. Where self is of known classes, only what the two hold is joined.
-   (Not `<<` of a module only plain objects mix in, Digest::Instance's, nor a number's `dup`: each joined every
-   receiver of a call of the name) */
+   store into self fills that. Where self is of known classes, only what the two hold is joined. */
 static void cf_open_self_meets(CF *f, int v, int recv_el, int k) {
+  /* (not `<<` of a module only plain objects mix in, Digest::Instance's, nor a number's `dup`: each joined every
+     receiver of a call of the name) */
   if (!f->fills[k]) return;
   int se = f->self_el[k];
   if (cf_set_of(f, se) == CF_ALL) { cf_edge(f, recv_el, se); return; }

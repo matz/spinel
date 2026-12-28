@@ -66981,6 +66981,11 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
          object's path, and CRuby's extend of it is then a no-op: so where the record shows each extend made after
          such a mixin, mm_extend_noop, the extend places nothing; else the record does not say which came first) */
       if (ext && mm_core_mixes_in(c, m) && mm_extend_noop(c, k, m, first)) ext = 0;
+      /* (a program's own `extend` or `extend_object`, `class Module; def extend_object(o) = nil; end`, may make the
+         extend place nothing: the record does not tell, so the call is refused) */
+      if (ext && ext_first < 0 && (an_user_defines_method(c, "extend") || an_user_defines_method(c, "extend_object"))) {
+        ext_first = m; ext_first_maybe = 1; ext_first_soft = 0;
+      }
       /* (a module with no entry of its own of the name holds it through a module it mixes in, which the loop reads
          itself, extend and no-op alike: `module R; include Q; end` and `class Object; include Q; extend R; end`) */
       if (ext && !undef && !elab_own_has(c, m, nm, 0)) ext = 0;

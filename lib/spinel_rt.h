@@ -15356,6 +15356,18 @@ static SP_INLINE SP_UNUSED void sp_rbs_need_box(sp_RbVal v, int kind) {
   if (kind == 3 ? sp_rbval_is_string(v) : (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) return;
   sp_rbs_box_fail(v, kind);
 }
+static SP_INLINE SP_UNUSED sp_RbVal sp_rbs_need_box_val(sp_RbVal v, int kind) {
+  if (v.tag == SP_TAG_NIL) return v;
+  if (kind == 3) {
+    if (sp_rbval_is_string(v)) return v;
+    v = sp_rbs_str_arg(v);
+    if (sp_rbval_is_string(v)) return v;
+    sp_rbs_box_fail(v, kind);
+  }
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
+  sp_rbs_box_fail(v, kind);
+  return v;
+}
 #ifdef SP_RBS_CHECK
 static SP_O0_INLINE sp_RbVal sp_rbs_check(sp_RbVal v, int want, const char *slot, const char *wantname) {
   /* (a box of a String changed in place holds its handle, sp_String *, and

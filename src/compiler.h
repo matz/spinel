@@ -909,6 +909,8 @@ typedef struct {
   TyKind ret_rbs_type; /* original return type declared by an --rbs / inline RBS
                           signature, preserved if ret_seed_holds drops the pin
                           or infer_return_types widens it (for --strict-rbs) */
+  TyKind ret_rbs_parsed_type; /* return type as parsed before seed_slot_type
+                          boxes a container or String for a subclass value */
   unsigned char ret_rbs_type_nilable; /* ret_rbs_type was written nilable
                           (`Integer?`), kept likewise when the pin is dropped
                           (ret_rbs_nilable goes with the pin) */

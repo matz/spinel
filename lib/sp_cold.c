@@ -8468,6 +8468,7 @@ sp_StrIntHash *sp_gc_stat(void) {
   SP_GC_ROOT(stats);
   sp_StrIntHash_set(stats, SPL("bytes"), (sp_int)SP_GC_CTR_GET(sp_gc_bytes));
   sp_StrIntHash_set(stats, SPL("heap_live_slots"), (sp_int)live_objs);
+  sp_StrIntHash_set(stats, SPL("total_allocated_objects"), (sp_int)sp_gc_total_allocated_objects());
   sp_StrIntHash_set(stats, SPL("old_bytes"), (sp_int)sp_gc_old_bytes);
   sp_StrIntHash_set(stats, SPL("threshold"), (sp_int)sp_gc_threshold);
   sp_StrIntHash_set(stats, SPL("cycle"), (sp_int)sp_gc_cycle);

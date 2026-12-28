@@ -333,3 +333,4 @@ src/codegen_call_method.c cmethod_step_unmodeled comp_method_in_class checks whe
 src/analyze_scope.c object_prepend_guards comp_method_index whether a top-level def of the name stands behind the copy Object's prepend makes, asked as the copy is registered
 src/analyze_util.c send_name_on_a_class comp_name_responders whether any class has a class method of the name at all, before each class is asked through call_target
 src/compiler.c comp_own_sub_classes which builtin subclasses answer the name, for the candidate owners of a boxed receiver
+src/analyze_desugar.c mm_class_hook_classes a survey of every class for a class-side method_missing it may answer with, with no call behind it

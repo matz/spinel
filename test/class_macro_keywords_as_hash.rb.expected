@@ -1,0 +1,12 @@
+{max: 80, null: false}
+{max: 9}
+0
+2
+[1, {a: 2}]
+[{a: 3}]
+true
+7
+10
+99
+true
+{max: 5, null: false}

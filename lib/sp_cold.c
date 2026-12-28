@@ -12484,6 +12484,7 @@ static inline uint32_t sp_dsym_hash(const char *s, size_t n) {
    whose hash matched. A static slot holds the name's hash in its high half
    and its id + 1 in its low half (0 is empty); the compiler laid the table
    out at most half full, so every probe ends at an empty slot. */
+int sp_dsym_first = INT_MAX;
 sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
   uint32_t h = sp_dsym_hash(s, n);
   if (t->htab) {
@@ -12499,6 +12500,7 @@ sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
     }
   }
   int f = sp_dsym_find(t, s, n, h);
+  __atomic_store_n(&sp_dsym_first, t->base, __ATOMIC_RELAXED);
   return (sp_sym)(t->base + (f >= 0 ? f : sp_dsym_add(t, s, n, h)));
 }
 

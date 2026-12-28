@@ -32914,19 +32914,23 @@ static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d) {
   return an_scopes_named_first(c, nm) < 0 && !elab_names_method(c, nm);
 }
 /* Is node d a value that runs no code when made: nil, true, false, self, a number, a Symbol, a String, a Regexp,
-   `__LINE__` or `__FILE__`, and an Array, a Hash or a Range of such (`[1]`, `{a: 1}`, `1..2`)? */
+   `__LINE__` or `__FILE__`, a read of a variable, `defined?`, and an Array, a Hash or a Range of such (`[1]`,
+   `{a: 1}`, `1..2`)? */
 static int lr_feat_value_literal(const NodeTable *nt, int d) {
   if (d < 0) return 1;
   NodeKind k = nt_kind(nt, d);
   if (k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_SelfNode || k == NK_IntegerNode ||
       k == NK_FloatNode || k == NK_RationalNode || k == NK_ImaginaryNode || k == NK_SymbolNode || k == NK_StringNode ||
-      k == NK_SourceLineNode || k == NK_SourceFileNode || k == NK_SourceEncodingNode || k == NK_RegularExpressionNode)
+      k == NK_SourceLineNode || k == NK_SourceFileNode || k == NK_SourceEncodingNode || k == NK_RegularExpressionNode ||
+      k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
+      k == NK_DefinedNode)
     return 1;
   /* (`("a".."b")`; `"a" "b"`, whose parts are all plain Strings) */
   if (k == NK_ParenthesesNode) {
     int b = nt_ref(nt, d, "body"), bn = 1;
     const int *bv = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : &b;
-    return b >= 0 && bn == 1 && lr_feat_value_literal(nt, bv[0]);
+    for (int i = 0; b >= 0 && i < bn; i++) if (!lr_feat_value_literal(nt, bv[i])) return 0;
+    return b >= 0;
   }
   if (k == NK_InterpolatedStringNode) {
     int pn = 0;
@@ -33138,7 +33142,8 @@ static int lr_prog_may_freeze(Compiler *c) {
     int rv = nt_ref(nt, id, "receiver");
     NodeKind k = rv >= 0 ? nt_kind(nt, rv) : NK_NONE;
     if (k == NK_StringNode || k == NK_InterpolatedStringNode || k == NK_ArrayNode || k == NK_HashNode ||
-        k == NK_SymbolNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_RangeNode ||
+        k == NK_SymbolNode || k == NK_IntegerNode || k == NK_FloatNode || k == NK_RangeNode || k == NK_NilNode ||
+        k == NK_TrueNode || k == NK_FalseNode || k == NK_RationalNode || k == NK_ImaginaryNode ||
         k == NK_RegularExpressionNode || k == NK_XStringNode) continue;
     if (an_written_call(c, id)) return 1;
   }
@@ -33152,6 +33157,8 @@ static int lr_prog_may_freeze(Compiler *c) {
       const int *av = nt_call_args(nt, id, &an);
       /* (a block form of an eval runs code the source spells; a first argument of a literal name or code too) */
       if (an == 0) continue;
+      /* (`instance_exec(5) { |x| ... }`: the block, which the source spells, is the code; its arguments are values) */
+      if (d >= 10 && nt_ref(nt, id, "block") >= 0 && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) continue;
       if (an >= 1 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode)) continue;
       if (an_written_call(c, id)) return 1;
     }

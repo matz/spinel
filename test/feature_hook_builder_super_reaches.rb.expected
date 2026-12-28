@@ -15,3 +15,4 @@ Rs.append_features is not run for a mixin in a block of Class.new or Struct.new;
 Rn.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Rn in a class body
 Sr.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Sr in a class body
 Cd.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Cd in a class body
+:dv

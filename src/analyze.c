@@ -3968,7 +3968,7 @@ static void gale_wrap(Compiler *c, const char *gv, int x, int defd) {
     gale_pos(nt, s, x);
     nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, s));
   }
-  nt_replace_child(nt, pp, x, ifn);
+  an_replace_child(c, pp, x, ifn);
   nt_node_set_ref(nt, els, "statements", te_stmts1(nt, x));
   if (nt_is_const_ref_kind(nt_kind(nt, x))) nt_node_set_int(nt, x, "au_guarded", 1);   /* (no warning of a name defined nowhere) */
   comp_stamp_scope_from(c, base, x);
@@ -16947,7 +16947,7 @@ static int bni_lower_alloc_init(Compiler *c, int id) {
   comp_stamp_nodes_from(c, base, id);
   /* Pin `cread` to the builtin class `ci` so a nested `Box::Array` cannot shadow it. */
   comp_node_set_class(c, cread, ci);
-  nt_replace_child(nt, par_id, id, seq);
+  an_replace_child(c, par_id, id, seq);
   return 1;
 }
 
@@ -17016,7 +17016,7 @@ static int desugar_builtin_new_init_args(Compiler *c) {
       nt_node_set_arr(nt, stmts, "body", pre, np);
       nt_node_set_ref(nt, seq, "body", stmts);
       comp_stamp_nodes_from(c, base, id);
-      nt_replace_child(nt, par[id], id, seq);
+      an_replace_child(c, par[id], id, seq);
     }
     else {
       if (form != BNF_FILL) {
@@ -17292,7 +17292,7 @@ static int desugar_std_stream_bare_input(Compiler *c) {
     nt_node_set_ref(nt, ifn, "subsequent", el);
     nt_node_set_int(nt, ifn, "node_line", nt_int(nt, id, "node_line", 0));
     nt_node_set_int(nt, ifn, "node_file", nt_int(nt, id, "node_file", 0));
-    nt_replace_child(nt, up, id, ifn);
+    an_replace_child(c, up, id, ifn);
     comp_stamp_scope_from(c, first, id);
     changed = 1;
   }
@@ -22936,7 +22936,7 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
     nt_node_set_arr(nt, fstmts, "body", nf, fn + ndecl);
     free(nf);
   }
-  nt_replace_child(nt, parent, id, call);
+  an_replace_child(c, parent, id, call);
   comp_grow_node_arrays(c);
   comp_stamp_scope_from(c, n1, id);
   for (int i = 0; i < ln; i++) {
@@ -58231,7 +58231,7 @@ int desugar_paren_operands_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_ref(ntm, id, "receiver", cst);
     nt_node_set_arr(ntm, st, "body", nb, n);
     free(nb);
-    nt_replace_child(ntm, par, id, rc);
+    an_replace_child(c, par, id, rc);
     /* the run's parent map follows the move: the call, now in the
        sequence, moves again into a sequence its new receiver ends in */
     if (lc->parent && rc < lc->parent_n && id < lc->parent_n && cst < lc->parent_n) {
@@ -60312,7 +60312,7 @@ static void mixin_each_unroll_subst(Compiler *c, NodeTable *nt, int parent, int 
     if (k == NK_LocalVariableReadNode && d == level && sp_streq(nt_str(nt, node, "name"), pn) && parent >= 0) {
       int m = nt_clone_subtree(nt, mod);
       comp_grow_node_arrays(c);
-      nt_replace_child(nt, parent, node, m);
+      an_replace_child(c, parent, node, m);
       return;
     }
     if (d > level) nt_node_set_int(nt, node, "depth", d - 1);
@@ -60359,7 +60359,7 @@ static int mixin_each_rewrite(Compiler *c, LowerCtx *lc, int id) {
     if (line && !nt_int(nt, rd, "node_line", 0)) nt_node_set_int(nt, rd, "node_line", line);
     if (file && !nt_int(nt, rd, "node_file", 0)) nt_node_set_int(nt, rd, "node_file", file);
     c->nscope[rd] = c->nscope[id];
-    nt_replace_child(nt, lpar[id], id, rd);
+    an_replace_child(c, lpar[id], id, rd);
   }
   const int *bs = nt_arr(nt, pr, "body", &bn);
   int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + n + 1));
@@ -69727,7 +69727,7 @@ static int desugar_env_call_recv_hold(Compiler *c) {
     int rd = sd_hold(c, nt, sc, id, "envr", -1, r, pre, &np);
     nt_node_set_ref(nt, id, "receiver", rd);
     int ahead = disp_ahead(nt, pre, np, id);
-    nt_replace_child(nt, host, id, ahead);
+    an_replace_child(c, host, id, ahead);
     /* (the new nodes are the call's: its scope and its class body) */
     comp_stamp_nodes_from(c, at, id);
   }

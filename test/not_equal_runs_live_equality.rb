@@ -109,3 +109,53 @@ class VirtSubLateStr
   def ==(_o) = "truthy"
 end
 p VirtSubLateStr.new == VirtBaseEq.new
+
+# Yielding Integer-or-nil == called via super in != (direct proc form)
+class YieldOintSuper
+  def initialize(v) = @v = v
+  def ==(_o)
+    yield if block_given?
+    @v ? 1 : nil
+  end
+  def !=(o) = super
+end
+p YieldOintSuper.new(true) != 1, YieldOintSuper.new(false) != 1
+
+# Virtual super in != where base == returns Integer-or-nil and subclass == returns Integer
+class VirtOintBase
+  def initialize(v) = @v = v
+  def ==(_o)
+    yield if block_given?
+    @v ? 1 : nil
+  end
+  def !=(o) = super
+end
+class VirtOintSub < VirtOintBase
+  def ==(_o) = 2
+end
+vb_nil = ARGV.length > 0 ? VirtOintSub.new(false) : VirtOintBase.new(false)
+vb_int = ARGV.length > 0 ? VirtOintSub.new(true) : VirtOintBase.new(true)
+vs_int = ARGV.length > 0 ? VirtOintBase.new(false) : VirtOintSub.new(false)
+p vb_nil != 1, vb_int != 1, vs_int != 1
+
+# Virtual != (both ordinary and super) where one arm returns Integer and another returns nil
+class NilVsIntBase
+  def ==(_o) = 1
+end
+class NilVsIntSub < NilVsIntBase
+  def ==(_o) = nil
+end
+nv_sub = ARGV.length > 0 ? NilVsIntBase.new : NilVsIntSub.new
+nv_base = ARGV.length > 0 ? NilVsIntSub.new : NilVsIntBase.new
+p nv_sub != 1, nv_base != 1
+
+class NilVsIntSuperBase
+  def ==(_o) = 1
+  def !=(o) = super
+end
+class NilVsIntSuperSub < NilVsIntSuperBase
+  def ==(_o) = nil
+end
+nvs_sub = ARGV.length > 0 ? NilVsIntSuperBase.new : NilVsIntSuperSub.new
+nvs_base = ARGV.length > 0 ? NilVsIntSuperSub.new : NilVsIntSuperBase.new
+p nvs_sub != 1, nvs_base != 1

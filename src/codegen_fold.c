@@ -16189,6 +16189,25 @@ static void disp_eval_args(Compiler *c, int cid, Scope *pm, const char *selfptr,
   }
 }
 
+static int disp_arm_oint_or_nil(const Scope *s) {
+  return s && (method_ret_is_oint(s) || ty_is_nil_or_void(repr_method_ret_ty(s)));
+}
+
+static int disp_delegated_oint(Compiler *c, int cid, const char *name, int is_virtual,
+                               const Scope *m, TyKind ret, int call_id) {
+  if (!oint_kind(ret)) return 0;
+  if (!is_virtual) return m && method_ret_is_oint(m);
+  if (disp_arm_oint_or_nil(m)) return 1;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  for (int i = 0; i < nd; i++) {
+    if (c->classes[ds[i]].unreferenced) continue;
+    int kmi = call_target(c, call_id, ds[i], name, 0, NULL);
+    if (kmi >= 0 && disp_arm_oint_or_nil(&c->scopes[kmi])) return 1;
+  }
+  return 0;
+}
+
 static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls, const char *selfptr,
                              int blk_node, int blk_tmp, int needs_blk_arg, int result_id,
                              TyKind ret, int ret_is_void, Repr slot, const DispArgs *da, Buf *b) {
@@ -16377,6 +16396,12 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   nd_stamp(g_nd.call_id, virtual ? ND_SWITCH : ND_DIRECT);
   if (!virtual && m) nd_callee(c, g_nd.call_id, mi, defcls, 0);
   Repr slot = repr_dispatch_slot(c, virtual ? result_id : -1, ret, repr_storage_is_handle(ret));
+  if (result_id < 0 && sp_streq(name, "==") &&
+      disp_delegated_oint(c, cid, name, virtual, m, ret, g_nd.call_id)) {
+    slot.kind = RK_OPT;
+    slot.opt_producer = 1;
+    slot.may_nil = 1;
+  }
   if (virtual && form == CP_PER_ARM) {
     unsigned char *held = disp_held_new(c, miss_id, cid, name);
     emit_dispatch_per_arm(c, cid, miss_id, name, selfptr, argsNode, blk_node, mi, defcls, slot, held, b);
@@ -16408,10 +16433,10 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
    emit_delegated_dispatch / emit_dispatch_in so callers agree on direct vs.
    virtual return types. When `use_conv` is set and `id` is a lowered builtin
    `super` site, resolves through cplan_conversion as emit_delegated_dispatch
-   does. Writes the resolved dispatch form and base scope to *form_out /
-   *mi_out when non-NULL. */
+   does. When `oint_out` is non-NULL, sets *oint_out to 1 if the delegated
+   dispatch returns an optional Integer/Float (`sp_oint` / `sp_ofloat`). */
 TyKind disp_delegated_ret(Compiler *c, int id, int recv, int cid, const char *name,
-                          int use_conv, int *form_out, int *mi_out) {
+                          int use_conv, int *oint_out) {
   int sv_call_id = g_nd.call_id, sv_pc = g_plan_check;
   g_nd.call_id = id;
   g_plan_check = 0;
@@ -16433,15 +16458,12 @@ TyKind disp_delegated_ret(Compiler *c, int id, int recv, int cid, const char *na
   const char *call_name = id >= 0 ? nt_str(c->nt, id, "name") : NULL;
   int result_id = call_name && sp_streq(call_name, name) ? id : -1;
   if (form >= CP_SWITCH || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, result_id);
+  if (oint_out) *oint_out = disp_delegated_oint(c, cid, name, form >= CP_SWITCH, m, ret, id);
   if (cv >= 0) view_pop(c, cv);
   g_plan_check = sv_pc;
   g_nd.call_id = sv_call_id;
-  if (form_out) *form_out = form;
-  if (mi_out) *mi_out = mi;
   return ret;
 }
-
-
 
 /* True if `recv` names the constant `name` as a bare ConstantReadNode, a
    root-anchored absolute path `::name`, or a constant alias resolving to that

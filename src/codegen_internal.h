@@ -3232,7 +3232,7 @@ void emit_dispatch(Compiler *c, int cid, const char *name, const char *selfptr, 
 void emit_delegated_dispatch(Compiler *c, int id, int recv, int cid, const char *delegate,
                              const char *selfptr, int argsNode, int blk_node, Buf *b);
 TyKind disp_delegated_ret(Compiler *c, int id, int recv, int cid, const char *name,
-                          int use_conv, int *form_out, int *mi_out);
+                          int use_conv, int *oint_out);
 /* emit_dispatch for call `id` (mi its method on dispatch_cid), boxed where
    the call is typed boxed and the dispatch answers a narrower type */
 void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi, const char *selfptr, Buf *b);

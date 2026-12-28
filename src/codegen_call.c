@@ -14437,7 +14437,7 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
     mark = view_bind_temp_form(arg, ta, ao);
   }
   buf_printf(b, "((%s) ? %s", selfb.p, eq || !sp_streq(name, "==") ? "" : "!");
-  TyKind dret = disp_delegated_ret(c, id, recv, ecid, name, 0, NULL, NULL);
+  TyKind dret = disp_delegated_ret(c, id, recv, ecid, name, 0, NULL);
   if (dret == TY_UNKNOWN) dret = mi >= 0 ? repr_method_ret_ty(&c->scopes[mi]) : TY_BOOL;
   int ret = view_push(c, id, dret);
   int self = st >= 0 ? view_bind_temp(recv, st) : view_bind(recv, "%s", selfb.p);
@@ -15307,9 +15307,8 @@ static int emit_eq_builtin_tail_arms(Compiler *c, int id, const NodeTable *nt, i
 static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
                                      int ecid, Buf *b) {
   const NodeTable *nt = c->nt;
-  int form = CP_SWITCH, mi = -1;
-  TyKind dret = disp_delegated_ret(c, id, recv, ecid, "==", 1, &form, &mi);
-  Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+  int is_oint = 0;
+  TyKind dret = disp_delegated_ret(c, id, recv, ecid, "==", 1, &is_oint);
   int args = nt_ref(nt, id, "arguments");
   Buf selfb = emit_cmp_self(c, recv, rt, NULL);
   if (dret == TY_BOOL) {
@@ -15328,7 +15327,7 @@ static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt,
     buf_puts(b, "), (sp_bool)1)");
   }
   else if (oint_kind(dret)) {
-    if (form < CP_SWITCH && m && !m->yields && method_ret_is_oint(m)) {
+    if (is_oint) {
       buf_puts(b, "((");
       emit_delegated_dispatch(c, id, recv, ecid, "==", selfb.p, args, -1, b);
       buf_puts(b, ").nil)");

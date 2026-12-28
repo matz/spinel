@@ -232,9 +232,10 @@ The job does these steps:
   runs when the build passes, so one run shows every check that a change
   breaks.
 
-A failure on master does not stop a push or a merge. The maintainer of
-Fluxpinel corrects it. The job does not run on a pull request that
-changes none of these files.
+A failure fails the run, on a push to master too. When a change of spinel
+breaks Fluxpinel, the maintainers of spinel fix it (see the
+CONTRIBUTING.md of the repository). The job does not run on a pull
+request that changes none of these files.
 
 A push or a pull request that changes the directory `fluxpinel` alone
 does not start the workflow `ci.yml` of spinel.

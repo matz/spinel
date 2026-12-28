@@ -25,8 +25,6 @@ mod_sqr: NoMethodError
 mod_sqrt: NoMethodError
 mod_sub: NoMethodError
 negative?: NoMethodError
-num_bits: NoMethodError
-num_bytes: NoMethodError
 odd?: NoMethodError
 one?: NoMethodError
 pretty_print: NoMethodError

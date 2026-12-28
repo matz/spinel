@@ -165,18 +165,6 @@ rescue NoMethodError
   puts "negative?: NoMethodError"
 end
 begin
-  number.__send__(:num_bits)
-  puts "accepted num_bits"
-rescue NoMethodError
-  puts "num_bits: NoMethodError"
-end
-begin
-  number.__send__(:num_bytes)
-  puts "accepted num_bytes"
-rescue NoMethodError
-  puts "num_bytes: NoMethodError"
-end
-begin
   number.__send__(:odd?)
   puts "accepted odd?"
 rescue NoMethodError

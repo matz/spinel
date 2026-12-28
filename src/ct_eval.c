@@ -1413,7 +1413,10 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
         while (e->nfx > nfx0) ct_fx_clear(&e->fx[--e->nfx]);
         for (int i = 0; i < e->nrelied; i++) if (e->relied[i].after > nfx0) e->relied[i].after = nfx0;
         if (e->ivar_used > nfx0) e->ivar_used = nfx0;
-        ct_fx_snap(e, ct_fx(e, CT_FX_RESIDUAL, call));
+        if (e->blk && e->raised) { e->dead = 1; return 0; }   /* (as ct_leave_stmt: a raise in a round ends the run) */
+        CtFx *f = ct_fx(e, CT_FX_RESIDUAL, call);
+        ct_fx_snap(e, f);
+        if (e->blk) ct_fx_round(e, f);
       }
       return ok;
     }

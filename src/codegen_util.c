@@ -1707,7 +1707,6 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   int bn = 0;
   const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
   if (bn <= 0 || !bb) return 0;
-  int tail = bb[bn - 1];
   /* The answer is the tail of the block the splice runs last
      (yield_answering_block, as emit_boxed reads it): a tail yield's own
      cache is the union over every expansion. */
@@ -1715,8 +1714,7 @@ int sp_yield_site_type(const Compiler *c, int id, TyKind *out) {
   int ab = yield_answering_block(c, &nx, &carried);
   int abody = nt_ref(c->nt, ab, "body"), an = 0;
   const int *as = abody >= 0 ? nt_arr(c->nt, abody, "body", &an) : NULL;
-  if (an > 0) tail = as[an - 1];
-  TyKind bt = comp_ntype_settled(c, tail);
+  TyKind bt = an > 0 ? comp_ntype_settled(c, as[an - 1]) : TY_NIL;
   /* a `next v` leaves the block with v: the value is the tail OR any next
      (`{ |i| next 7 if i == 1; nil }` is 7 or nil, not nil). A void tail (a
      `raise`) beside a `next v` joins as nil, as yield_value_type's does:

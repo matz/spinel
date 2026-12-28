@@ -13310,7 +13310,11 @@ sp_Time *sp_time_with_usec_v(const sp_Time *t, sp_RbVal usec) {
   }
   sp_Time x = *t;
   x.lfix = 0; x.tv_nsec = 0; x.rn = x.rd = 0;
-  return sp_time_ref(sp_timev_add_sub_unit(x, usec, 1000000));
+  sp_Time r = sp_timev_add_sub_unit(x, usec, 1000000);
+  if (t->is_utc == 0 && t->lfix && t->lsec == r.tv_sec) {
+    r.lfix = t->lfix; r.ldst = t->ldst; r.utc_off = t->utc_off; r.lzn = t->lzn; r.lsec = t->lsec;
+  }
+  return sp_time_ref(r);
 }
 /* Time.at's seconds with a subsecond argument after them: a number, so no Time */
 static sp_Time sp_timev_at_num(sp_RbVal sec) {

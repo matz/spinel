@@ -6331,11 +6331,11 @@ int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted
    one (bsc_new_on_class_value). */
 static int bsc_new_on_class_value(const NodeTable *nt, int call, const char *cn) {
   int ac = 0; (void)nt_call_args(nt, call, &ac);
-  return (sp_streq(cn, "Array") || sp_streq(cn, "Hash") || (sp_streq(cn, "String") && !ac)) && nt_ref(nt, call, "block") < 0;
+  return (sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Time") || sp_streq(cn, "Range") || (sp_streq(cn, "String") && !ac)) && nt_ref(nt, call, "block") < 0;
 }
 static int bsc_subclassed(Compiler *c, const char *cn) {
   const NodeTable *nt = c->nt;
-  if (!is_string_class_name(cn) && !sp_streq(cn, "Array") && !sp_streq(cn, "Hash")) return 0;
+  if (!is_string_class_name(cn) && !sp_streq(cn, "Array") && !sp_streq(cn, "Hash") && !sp_streq(cn, "Time") && !sp_streq(cn, "Range")) return 0;
   for (int n = comp_kind_first(c, NK_ClassNode); n >= 0; n = comp_kind_next(c, n)) {
     int sup = nt_kind(nt, n) == NK_ClassNode ? class_def_super(nt, n) : -1;
     const char *sn = sup >= 0 && nt_kind(nt, sup) == NK_ConstantReadNode ? nt_str(nt, sup, "name") : NULL;
@@ -6362,6 +6362,33 @@ static void bsc_to_const(NodeTable *nt, int n, const char *cn) {
   nt_node_reset_keep_loc(nt, n, "ConstantReadNode");
   nt_node_set_str(nt, n, "name", cn);
 }
+/* Where a Time or String subclass's instance may be self, what a question on self answers (is_a?, a case's arms, dup)
+   depends on the value's own class: self is read as a boxed value there (box_self), as one held in a variable is */
+static int bsc_box_self(NodeTable *nt, int n) {
+  if (n < 0 || nt_kind(nt, n) != NK_SelfNode || nt_int(nt, n, "box_self", 0)) return 0;
+  nt_node_set_int(nt, n, "box_self", 1);
+  return 1;
+}
+static int bsc_question_name(const char *nm) {
+  static const char *const Q[] = { "is_a?", "kind_of?", "instance_of?", "dup", "clone", NULL };
+  for (int i = 0; nm && Q[i]; i++) if (sp_streq(nm, Q[i])) return 1;
+  return 0;
+}
+static int bsc_box_questions(NodeTable *nt, int n, NodeKind k) {
+  if (k == NK_CaseNode) return bsc_box_self(nt, nt_ref(nt, n, "predicate"));
+  const char *nm = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  int ac = 0, r = nm ? nt_ref(nt, n, "receiver") : -1;
+  const int *av = nm ? nt_call_args(nt, n, &ac) : NULL;
+  if (nm && sp_streq(nm, "===") && r >= 0 && ac == 1) return bsc_box_self(nt, av[0]);
+  if (!bsc_question_name(nm)) return 0;
+  if (r >= 0) return bsc_box_self(nt, r);
+  int s = nt_new_node(nt, "SelfNode");
+  if (s < 0) return 0;
+  nt_node_set_int(nt, s, "node_line", nt_int(nt, n, "node_line", 0));
+  nt_node_set_int(nt, s, "node_file", nt_int(nt, n, "node_file", 0));
+  nt_node_set_ref(nt, n, "receiver", s);
+  return bsc_box_self(nt, s);
+}
 static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
@@ -6385,6 +6412,7 @@ static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
       changed = 1;
     }
   }
+  if (keep_bare && (sp_streq(cn, "Time") || sp_streq(cn, "String"))) changed |= bsc_box_questions(nt, n, k);
   int nr = nt_num_refs(nt, n); int refs[64]; if (nr > 64) nr = 64;
   for (int j = 0; j < nr; j++) refs[j] = nt_ref_at(nt, n, j);
   for (int j = 0; j < nr; j++) changed |= bsc_walk(nt, refs[j], cn, keep_bare);
@@ -6417,7 +6445,9 @@ static int bsc_class_kept(const NodeTable *nt, const char *cn) {
    module's own body keeps its run-time `self.class`). */
 int desugar_included_self_class(Compiler *c, int body, const char *cn) {
   if (!cn || !bsc_builtin_one_class(cn) || bsc_class_kept(c->nt, cn)) return 0;
-  return bsc_walk((NodeTable *)c->nt, body, cn, bsc_subclassed(c, cn));
+  int changed = bsc_walk((NodeTable *)c->nt, body, cn, bsc_subclassed(c, cn));
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 
 /* Whether the program defines instance method `nm` in the reopened builtin

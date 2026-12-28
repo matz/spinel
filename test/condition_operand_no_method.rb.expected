@@ -1,0 +1,31 @@
+ternary: NoMethodError: undefined method 'nosuch' for an instance of Array
+if: NoMethodError: undefined method 'nosuch' for an instance of Array
+unless: NoMethodError: undefined method 'nosuch' for an instance of Array
+while: NoMethodError: undefined method 'nosuch' for an instance of Array
+until: NoMethodError: undefined method 'nosuch' for an instance of Array
+and: NoMethodError: undefined method 'nosuch' for an instance of Array
+or: NoMethodError: undefined method 'nosuch' for an instance of Array
+not: NoMethodError: undefined method 'nosuch' for an instance of Array
+string: NoMethodError: undefined method 'nosuch' for an instance of Array
+array: NoMethodError: undefined method 'nosuch' for an instance of Array
+compare: NoMethodError: undefined method 'nosuch' for an instance of Array
+index: NoMethodError: undefined method 'nosuch' for an instance of Array
+float: NoMethodError: undefined method 'nosuch' for an instance of Array
+modifier: NoMethodError: undefined method 'nosuch' for an instance of Array
+chain: NoMethodError: undefined method 'nosuch' for an instance of Array
+deep: NoMethodError: undefined method 'nosuch' for an instance of Array
+fine: 1
+receiver args: 0
+receiver safe nav: NoMethodError: undefined method 'nosuch' for an instance of Array
+and receiver: NoMethodError: undefined method 'nosuch' for an instance of Array
+and value: NoMethodError: undefined method 'nosuch' for an instance of Array
+or value: NoMethodError: undefined method 'nosuch' for an instance of Array
+and int: NoMethodError: undefined method 'nosuch' for an instance of Array
+and right: NoMethodError: undefined method 'nosuch' for an instance of Array
+and statement: NoMethodError: undefined method 'nosuch' for an instance of Array
+not reached: 0
+receiver paren: NoMethodError: undefined method 'nosuch' for an instance of Array
+cond nil: 2
+cond int: NoMethodError: undefined method 'nosuch' for an instance of Array
+if nil: 2
+literal: NoMethodError: undefined method 'nosuch' for an instance of Array

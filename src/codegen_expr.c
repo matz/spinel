@@ -6554,8 +6554,9 @@ static void emit_logical_expr(Compiler *c, int id, int is_and, Buf *b) {
   }
   if (lt == TY_UNKNOWN) {
     emit_expr(c, left, &lunk);
-    if (text_diverges(lunk.p ? lunk.p : "") || (lunk.p && yield_hands_no_value(c, left))) {
-      buf_printf(b, "((void)(%s), %s)", lunk.p,
+    /* (so does a number's operator over a call no method answers, `(1 + a.zork) && b`, a C number) */
+    if (text_diverges(lunk.p ? lunk.p : "") || (lunk.p && yield_hands_no_value(c, left)) || operand_always_raises(c, left)) {
+      buf_printf(b, "((void)(%s), %s)", lunk.p ? lunk.p : "0",
                  res == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, res));
       free(lunk.p);
       return;

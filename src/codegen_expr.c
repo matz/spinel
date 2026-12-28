@@ -3714,7 +3714,8 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
     Buf kv = {0, 0, 0};
     emit_builtin_class_value(c, "Socket", &kv);
     buf_printf(def, " if (sp_class_eq(k, %s)) {\n", kv.p);
-    /* (one the program writes on Socket itself is the program's: the caller's arms have it) */
+    /* (one the program writes on Socket itself is the program's once the write has run: the caller's arms have it) */
+    int sk = comp_class_at_ruby_path(c, "Socket");
     static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode,
                                        NK_ConstantTargetNode, NK_ConstantPathTargetNode, NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
                                        NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
@@ -3722,7 +3723,16 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
       NT_FOREACH_KIND(c->nt, writes[i], w) {
         int t = nt_ref(c->nt, w, "target");
         const char *wn = nt_str(c->nt, t >= 0 ? t : w, "name");
-        if (wn && program_writes_const_in(c, "Socket", wn)) buf_printf(def, "  if (!strcmp(n, \"%s\")) return 0;\n", wn);
+        if (!wn || !program_writes_const_in(c, "Socket", wn)) continue;
+        buf_printf(def, "  if (!strcmp(n, \"%s\")", wn);
+        ConstDefinedPresence cdp = {0};
+        if (sk >= 0) cdp = const_defined_presence(c, sk, wn, 1);
+        if (!cdp.always && cdp.nlvs > 0 && cdp.ncls == 0) {
+          for (int j = 0; j < cdp.nlvs; j++) buf_printf(def, "%scst_%s__set", j ? " || " : " && (", cdp.lvs[j]->name);
+          buf_puts(def, ")");
+        }
+        const_defined_presence_free(&cdp);
+        buf_puts(def, ") return 0;\n");
       }
     buf_printf(def, "  sp_int v = 0;\n  if (!sp_sock_const_lookup(n, def, &v)) return 0;\n"
                     "  if (!def) *out = sp_box_int(v);\n  return 1;\n }\n");

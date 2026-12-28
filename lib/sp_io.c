@@ -5054,7 +5054,13 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   sp_int af = sp_mload_const(e[0], "AF_", "address family", 0), pf = sp_mload_const(e[2], "PF_", "protocol family", 0);
   sp_int st = sp_mload_const(e[3], "SOCK_", "socktype", 1);
   /* (only an IP protocol has a name: sp_addrinfo_mdump) */
-  sp_int pr = af != AF_INET && af != AF_INET6 && e[4].tag == SP_TAG_INT ? e[4].v.i : sp_mload_const(e[4], "IPPROTO_", "protocol", 1);
+  sp_int pr;
+  if (af == AF_INET || af == AF_INET6) pr = sp_mload_const(e[4], "IPPROTO_", "protocol", 1);
+  else if (e[4].tag == SP_TAG_INT) pr = e[4].v.i;
+  else {
+    sp_poly_arg_str_chk_slow(e[4]);
+    sp_raise_cls("TypeError", "unexpected protocol");
+  }
   sp_Addrinfo *a;
   if (af == AF_UNIX) {
     const char *path = sp_mload_name(e[1]);

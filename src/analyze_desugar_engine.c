@@ -9,6 +9,64 @@
 #include <ctype.h>
 #include <string.h>
 
+static const char *engine_sym_or_str(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  return k == NK_SymbolNode ? nt_str(nt, id, "value")
+       : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+}
+
+/* Unwrap a single-statement ParenthesesNode to its inner expression, or -1
+   when empty or multi-statement. Sets *is_empty = 1 when `()` is empty. */
+static int engine_paren_inner(const NodeTable *nt, int id, int *is_empty) {
+  int body = nt_ref(nt, id, "body"), bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode
+                  ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (is_empty) *is_empty = (bn == 0);
+  return bn == 1 ? bb[0] : -1;
+}
+
+/* Evaluate a scalar AST literal (true/false/nil/non-bignum Integer/String,
+   and optionally Symbol). When `check_nul` is set, reject Strings/Symbols
+   with embedded NUL bytes. */
+static int engine_eval_scalar_lit(const NodeTable *nt, int id, int allow_sym, int check_nul, Mv *out) {
+  NodeKind k = nt_kind(nt, id);
+  switch (k) {
+    case NK_TrueNode:  *out = (Mv){ .k = MV_TRUE }; return 1;
+    case NK_FalseNode: *out = (Mv){ .k = MV_FALSE }; return 1;
+    case NK_NilNode:   *out = mv_nil(); return 1;
+    case NK_IntegerNode:
+      if (nt_str(nt, id, "bigval")) return 0;
+      *out = (Mv){ .k = MV_INT, .i = nt_int(nt, id, "value", 0) };
+      return 1;
+    case NK_StringNode:
+    case NK_SymbolNode: {
+      if (k == NK_SymbolNode && !allow_sym) return 0;
+      const char *key = k == NK_SymbolNode ? "value" : "content";
+      const char *s = nt_str(nt, id, key);
+      if (!s) return 0;
+      size_t slen = strlen(s);
+      if (check_nul && nt_str_len(nt, id, key) != slen) return 0;
+      *out = (Mv){ .k = k == NK_SymbolNode ? MV_SYM : MV_STR, .s = (char *)s, .slen = slen };
+      return 1;
+    }
+    default: return 0;
+  }
+}
+
+/* Evaluate a comparison operator (`==`, `!=`, `<`, `<=`, `>`, `>=`) given a
+   3-way `cmp` result. When `allow_ord` is 0, only `==`/`!=` match. Returns
+   1/0 for a recognized operator, or -1 otherwise. */
+static int engine_eval_cmp_op(const char *op, int cmp, int allow_ord) {
+  if (sp_streq(op, "==")) return cmp == 0;
+  if (sp_streq(op, "!=")) return cmp != 0;
+  if (!allow_ord) return -1;
+  if (sp_streq(op, "<"))  return cmp < 0;
+  if (sp_streq(op, "<=")) return cmp <= 0;
+  if (sp_streq(op, ">"))  return cmp > 0;
+  if (sp_streq(op, ">=")) return cmp >= 0;
+  return -1;
+}
+
 static void engine_blank(NodeTable *nt, int id) {
   if (id < 0 || id >= nt->count) return;
   int nr = nt_num_refs(nt, id);
@@ -182,6 +240,7 @@ typedef struct {
   int n_opaque_mix, cap_opaque_mix;
   ANameIndex const_set_names;
   int has_dyn_const_set;
+  int object_mixes_in;      /* 0 unasked, 1 no, 2 yes */
 } EngineAbsIx;
 
 static void engine_abs_ix_free(EngineAbsIx *ix) {
@@ -254,7 +313,7 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
     const char *cn = nt_str(nt, id, "name");
     int via = 0;
     const char *sn = call_sent_name(nt, id, &via);
-    if (sn && (sp_streq(sn, "include") || sp_streq(sn, "prepend") || sp_streq(sn, "extend"))) {
+    if (is_mixin_call(sn)) {
       int ac = 0; const int *av = nt_call_args(nt, id, &ac);
       for (int a = via; a < ac; a++) {
         const char *mn = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? nt_str(nt, av[a], "name") : NULL;
@@ -266,8 +325,7 @@ static void engine_abs_ix_ensure(Compiler *c, EngineAbsIx *ix) {
       int w = is_attr_writer_family(cn), r = !sp_streq(cn, "attr_writer");
       int ac = 0; const int *av = nt_call_args(nt, id, &ac);
       for (int a = 0; a < ac; a++) {
-        NodeKind ak = nt_kind(nt, av[a]);
-        const char *v = ak == NK_SymbolNode ? nt_str(nt, av[a], "value") : ak == NK_StringNode ? nt_str(nt, av[a], "content") : NULL;
+        const char *v = engine_sym_or_str(nt, av[a]);
         if (!v) continue;
         if (r) ani_add(&ix->defs, v, id);
         if (w) ani_add(&ix->attr_writers, v, id);
@@ -354,16 +412,15 @@ static int engine_writer_qualified(NodeTable *nt, int id, const EngineAbsIx *ix)
 
 /* Does the program mix a module into Object (a top-level `include M`,
    `Object.include M`, ...)? Then a module's constants are Object's too, and
-   the namespace test above is off. */
+   the namespace test above is off. Cached per desugar_engine_branches run on
+   EngineAbsIx: the pass only blanks nodes, so an answer taken before a fold
+   stays conservative. */
 static int engine_object_mixes_in_scan(NodeTable *nt, const EngineAbsIx *ix);
-/* Asked once per desugar_engine_branches run, not once per guard: the scan
-   walks every class body for each include, and a program with hundreds of
-   guards and includes took seconds. The pass only blanks nodes, so an
-   answer taken before a fold stays the conservative one. */
-static int g_engine_mixes = -1;
-static int engine_object_mixes_in(NodeTable *nt, const EngineAbsIx *ix) {
-  if (g_engine_mixes < 0) g_engine_mixes = engine_object_mixes_in_scan(nt, ix);
-  return g_engine_mixes;
+static int engine_object_mixes_in(NodeTable *nt, EngineAbsIx *ix) {
+  if (!ix) return engine_object_mixes_in_scan(nt, ix);
+  if (!ix->object_mixes_in)
+    ix->object_mixes_in = engine_object_mixes_in_scan(nt, ix) ? 2 : 1;
+  return ix->object_mixes_in == 2;
 }
 static int engine_object_mixes_in_scan(NodeTable *nt, const EngineAbsIx *ix) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -490,16 +547,21 @@ static int engine_method_absent(Compiler *c, const char *cls, const char *m, int
   return a;
 }
 
-/* Is node `id` inside guard `in` as the program runs it? In its subtree, or
-   in a file every load of which stands inside `in`: a definition the
-   guard's require brings is one the guard's own code makes (a chain of
-   requires goes as deep as the loads do). A file also loaded from outside
-   the guard, or from two arms, is inside none: its definitions may be there
-   without the guard. */
-static int engine_inside(const NodeTable *nt, int in, int id, int depth) {
-  if (id < 0 || id >= nt->count) return 0;
+/* Is node `id` inside guard `in` as the program runs it? When `branch_only`
+   is set, check only `in`'s guarded branch bodies (`statements`, `subsequent`,
+   `else_clause`) and not its predicate. Otherwise check `in`'s whole subtree.
+   Also follows files whose every require site stands inside `in` (up to depth
+   8): a file loaded from outside `in` or from two arms is inside neither. */
+static int engine_inside_impl(const NodeTable *nt, int in, int id, int branch_only, int depth) {
+  if (in < 0 || id < 0 || id >= nt->count) return 0;
   const int *par = nt_parents((NodeTable *)nt);
-  if (in >= 0 && nt_within(par, id, in)) return 1;
+  if (branch_only) {
+    int stmts = nt_ref(nt, in, "statements");
+    int alt = nt_kind(nt, in) == NK_UnlessNode ? nt_ref(nt, in, "else_clause") : nt_ref(nt, in, "subsequent");
+    if ((stmts >= 0 && nt_within(par, id, stmts)) || (alt >= 0 && nt_within(par, id, alt))) return 1;
+  } else if (nt_within(par, id, in)) {
+    return 1;
+  }
   if (nt_nroots(nt) < 2 || depth > 8) return 0;
   int root = id;
   while (par[root] >= 0) root = par[root];
@@ -509,11 +571,17 @@ static int engine_inside(const NodeTable *nt, int in, int id, int depth) {
     NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
       if (nt_int(nt, ld, "target_file", -1) != f) continue;
       sites++;
-      if (!engine_inside(nt, in, ld, depth + 1)) return 0;
+      if (!engine_inside_impl(nt, in, ld, branch_only, depth + 1)) return 0;
     }
     return sites > 0;
   }
   return 0;
+}
+static int engine_inside(const NodeTable *nt, int in, int id) {
+  return engine_inside_impl(nt, in, id, 0, 0);
+}
+static int engine_inside_branch(const NodeTable *nt, int cond, int id) {
+  return engine_inside_impl(nt, cond, id, 1, 0);
 }
 
 /* Does the program define library `h` from source (stdlib_name_from_source),
@@ -582,31 +650,6 @@ static int engine_source_lib_defines(Compiler *c, const char *h, const char *x, 
   return first >= 0 && !(in >= 0 && nt_within(par, in, first)) && elab_order(c, first, in) == PROG_BEFORE;
 }
 
-/* Is `id` inside a guarded branch body (`statements`, `subsequent`, or
-   `else_clause`) of conditional `cond`, and not in `cond`'s predicate (which
-   executes before or alongside the predicate query being folded)? */
-static int engine_inside_branch(const NodeTable *nt, int cond, int id, int depth) {
-  if (cond < 0 || id < 0 || id >= nt->count) return 0;
-  const int *par = nt_parents((NodeTable *)nt);
-  int stmts = nt_ref(nt, cond, "statements");
-  int alt = nt_kind(nt, cond) == NK_UnlessNode ? nt_ref(nt, cond, "else_clause") : nt_ref(nt, cond, "subsequent");
-  if ((stmts >= 0 && nt_within(par, id, stmts)) || (alt >= 0 && nt_within(par, id, alt))) return 1;
-  if (nt_nroots(nt) < 2 || depth > 8) return 0;
-  int root = id;
-  while (par[root] >= 0) root = par[root];
-  for (int f = 1; f < nt_nroots(nt); f++) {
-    if (nt_root(nt, f) != root) continue;
-    int sites = 0;
-    NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
-      if (nt_int(nt, ld, "target_file", -1) != f) continue;
-      sites++;
-      if (!engine_inside_branch(nt, cond, ld, depth + 1)) return 0;
-    }
-    return sites > 0;
-  }
-  return 0;
-}
-
 /* Is definition `id` owned by a module (distinct from queried receiver `cls`)
    that only `in` mixes in anywhere (the guarded `Fiber.prepend(Fiber::Annotation)`
    of the module defined above it)? Such a method reaches no class unless `in` runs. */
@@ -642,15 +685,15 @@ static int engine_def_mixed_in_only(NodeTable *nt, int id, int in, const char *c
   for (int i = 0; i < ix->n_opaque_mix; i++) {
     int k = ix->opaque_mix_calls[i];
     const char *cn = nt_kind(nt, k) == NK_CallNode ? call_sent_name(nt, k, NULL) : NULL;
-    if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "prepend") && !sp_streq(cn, "extend"))) continue;
-    if (!engine_inside_branch(nt, in, k, 0)) return 0;
+    if (!is_mixin_call(cn)) continue;
+    if (!engine_inside_branch(nt, in, k)) return 0;
   }
   int inside = 0;
   for (int i = ani_first(&ix->mix_calls, leaf); i < ix->mix_calls.n && sp_streq(ix->mix_calls.e[i].name, leaf); i++) {
     int k = ix->mix_calls.e[i].v;
     const char *cn = nt_kind(nt, k) == NK_CallNode ? call_sent_name(nt, k, NULL) : NULL;
-    if (!cn || (!sp_streq(cn, "include") && !sp_streq(cn, "prepend") && !sp_streq(cn, "extend"))) continue;
-    if (!engine_inside_branch(nt, in, k, 0)) return 0;
+    if (!is_mixin_call(cn)) continue;
+    if (!engine_inside_branch(nt, in, k)) return 0;
     inside = 1;
   }
   return inside;
@@ -696,7 +739,7 @@ static int engine_root_plain(NodeTable *nt, const char *x, const EngineAbsIx *ix
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     for (int i = 0; i < bn; i++) {
       const char *nm = nt_kind(nt, bb[i]) == NK_CallNode ? nt_str(nt, bb[i], "name") : NULL;
-      if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "extend"))) return 0;
+      if (is_mixin_call(nm)) return 0;
     }
     any = 1;
   }
@@ -714,9 +757,7 @@ static int engine_root_plain(NodeTable *nt, const char *x, const EngineAbsIx *ix
    statement that defines m. A member's reader comes from the record's
    call, ahead of the block, so a section in the block leaves it public. */
 static int me_vis_arg_names(const NodeTable *nt, int a, const char *m) {
-  NodeKind ak = nt_kind(nt, a);
-  const char *v = ak == NK_SymbolNode ? nt_str(nt, a, "value") : ak == NK_StringNode ? nt_str(nt, a, "content") :
-                  ak == NK_DefNode ? nt_str(nt, a, "name") : NULL;
+  const char *v = nt_kind(nt, a) == NK_DefNode ? nt_str(nt, a, "name") : engine_sym_or_str(nt, a);
   return !v || sp_streq(v, m);
 }
 /* a statement after a section word whose own definitions the scan reads
@@ -803,7 +844,7 @@ static int me_record_defines(Compiler *c, const char *cls, const char *m, int in
         }
         continue;
       }
-      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[a], "value") : ak == NK_StringNode ? nt_str(nt, av[a], "content") : NULL;
+      const char *v = engine_sym_or_str(nt, av[a]);
       if (!v) { unknown = 1; continue; }
       size_t vl = strlen(v);
       if (sp_streq(v, m) || (!data && !strncmp(v, m, vl) && sp_streq(m + vl, "="))) found = 1;
@@ -844,7 +885,7 @@ static int engine_any_outside_def(Compiler *c, const ANameIndex *defs, const cha
   NodeTable *nt = (NodeTable *)c->nt;
   for (int i = ani_first(defs, key); i < defs->n && sp_streq(defs->e[i].name, key); i++) {
     int id = defs->e[i].v;
-    if (me_stmt_defines(nt, id, m) && !engine_inside(nt, in, id, 0) && !engine_def_mixed_in_only(nt, id, in, cls, ix) &&
+    if (me_stmt_defines(nt, id, m) && !engine_inside(nt, in, id) && !engine_def_mixed_in_only(nt, id, in, cls, ix) &&
         !me_runs_after(c, id, in, once)) return 1;
   }
   return 0;
@@ -858,110 +899,123 @@ static int engine_autoload_no_file(const NodeTable *nt, const char *nm) {
         sp_streq(nt_str(nt, ld, "au_name"), nm)) return 1;
   return 0;
 }
+
+/* Resolve a `method_defined?` / `public_method_defined?` predicate inside
+   guard `in`: 1 absent, 0 present, -1 unknown. */
+static int engine_absent_method_defined(Compiler *c, int e, int in, const char *en, EngineAbsIx *ix) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int r = nt_ref(nt, e, "receiver"), ac = 0;
+  const int *av = nt_call_args(nt, e, &ac);
+  int bcls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? engine_body_class_node(nt, in) : -1;
+  const char *cls = bcls >= 0 ? class_def_name(nt, bcls) :
+                    r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  /* the second argument, inherit: true (the default) asks the ancestors
+     too, false the class's own bodies alone, as CRuby does */
+  int own = ac == 2 && nt_kind(nt, av[1]) == NK_FalseNode;
+  int ok = ac == 1 || own || (ac == 2 && nt_kind(nt, av[1]) == NK_TrueNode);
+  const char *m = ok ? vis_arg_name(nt, av[0]) : NULL;
+  /* Class/module body and top-level *_method_defined? guards are handled by
+     desugar_def_unless_method_defined (in execution order for builtins, or
+     deferred to elab_fold_md_guard for user classes/modules). Top-level
+     Struct.new / Data.define record guards stay on me_record_defines here
+     because Struct/Data synthesize member accessors after the scope walk. */
+  if (nt_is_cond_kind(nt_kind(nt, in)) && nt_int(nt, in, "defer_md_guard", 0))
+    return -1;
+  if (m && (md_pred_defined_in_ast(nt, en) ||
+            md_has_pending_body_mutator(c, m, en, (LoadPoint){ -1, -1, -1 }, cls)))
+    return -1;
+  {
+    MdGuardInfo md;
+    if (parse_md_guard(nt, in, &md) && md.pred_call == e) {
+      const int *par = comp_parent_map(c);
+      int root = in;
+      while (par && root >= 0 && par[root] >= 0 && nt_kind(nt, par[root]) == NK_IfNode &&
+             nt_ref(nt, par[root], "subsequent") == root)
+        root = par[root];
+      int stmts = par && root >= 0 ? par[root] : -1;
+      int owner = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? par[stmts] : -1;
+      NodeKind owner_k = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
+      if (nt_is_class_or_mod_kind(owner_k))
+        return -1;
+      if (owner_k == NK_ProgramNode && md.recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, md.recv))) {
+        int rdata = -1;
+        if (!cls || !m) return -1;
+        engine_abs_ix_ensure(c, ix);
+        if ((me_record_defines(c, cls, m, in, &rdata, ix), rdata < 0))
+          return -1;
+      }
+    }
+  }
+  if (cls && m) engine_abs_ix_ensure(c, ix);
+  me_order_skipped = 0;
+  int a = !cls || !m ? -1 : own ? engine_method_own_absent(c, cls, m, in, ix) :
+          builtin_object_method_known(m) ? 0 : engine_method_absent(c, cls, m, in, 0, ix);
+  /* (a def elsewhere could reach the class through a mixin; not asked of the own bodies alone) */
+  int once = -1;
+  if (a > 0 && !own) {
+    if (engine_any_outside_def(c, &ix->defs, m, cls, m, in, &once, ix)) return -1;
+    size_t ml = strlen(m);
+    if (ml >= 1 && m[ml - 1] == '=') {
+      char base_buf[256];
+      char *base = ml <= sizeof base_buf ? base_buf : sp_xmalloc(ml);
+      memcpy(base, m, ml - 1);
+      base[ml - 1] = '\0';
+      int hit = engine_any_outside_def(c, &ix->attr_writers, base, cls, m, in, &once, ix);
+      if (base != base_buf) free(base);
+      if (hit) return -1;
+    }
+  }
+  /* (found only by defs that stand after the guard, where the record cannot tell which runs first: the run's) */
+  if (a == 0 && !builtin_object_method_known(m) && !builtin_method_known(cls, m) &&
+      me_body_defines_only_after(c, cls, m, in, in)) return -1;
+  /* (an answer the point's order gave, an absence before a def that runs later or a def that ran before it, is
+     the point's: other readers of the name keep theirs) */
+  if (a >= 0 && !me_order_skipped) comp_def_asked_add(c, m);
+  return a;
+}
+
+/* Socket.const_defined?(:X) / defined?(Socket::X): the constants every
+   platform defines are there; the rest only the run time knows. Returns 1
+   when matched and writes 0/-1 into *ans. */
+static int engine_absent_socket_const(const NodeTable *nt, int e, const char *en, int *ans) {
+  int sr = -1; const char *sx = NULL;
+  if (en && sp_streq(en, "const_defined?")) {
+    int ac = 0; const int *av = nt_call_args(nt, e, &ac);
+    sr = nt_ref(nt, e, "receiver");
+    if (ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) sx = nt_str(nt, av[0], "value");
+  }
+  else if (nt_kind(nt, e) == NK_DefinedNode && nt_kind(nt, nt_ref(nt, e, "value")) == NK_ConstantPathNode) {
+    int val = nt_ref(nt, e, "value");
+    sr = nt_ref(nt, val, "parent");
+    sx = nt_str(nt, val, "name");
+  }
+  if (sr >= 0 && nt_kind(nt, sr) == NK_ConstantReadNode && nt_name_is(nt, sr, SYM_SOCKET) &&
+      sp_feature_required("socket")) {
+    *ans = sock_const_always(sx) ? 0 : -1;
+    return 1;
+  }
+  return 0;
+}
+
 static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *x = NULL;
   const char *en = nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "block") < 0 ? nt_str(nt, e, "name") : NULL;
-  if (en && (method_defined_vis_mask(en) & 1)) {
-    int r = nt_ref(nt, e, "receiver"), ac = 0;
-    const int *av = nt_call_args(nt, e, &ac);
-    int bcls = r < 0 || nt_kind(nt, r) == NK_SelfNode ? engine_body_class_node(nt, in) : -1;
-    const char *cls = bcls >= 0 ? class_def_name(nt, bcls) :
-                      r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
-    /* the second argument, inherit: true (the default) asks the ancestors
-       too, false the class's own bodies alone, as CRuby does */
-    int own = ac == 2 && nt_kind(nt, av[1]) == NK_FalseNode;
-    int ok = ac == 1 || own || (ac == 2 && nt_kind(nt, av[1]) == NK_TrueNode);
-    const char *m = ok ? vis_arg_name(nt, av[0]) : NULL;
-    /* Class/module body and top-level *_method_defined? guards are handled by
-       desugar_def_unless_method_defined (in execution order for builtins, or
-       deferred to elab_fold_md_guard for user classes/modules). Top-level
-       Struct.new / Data.define record guards stay on me_record_defines here
-       because Struct/Data synthesize member accessors after the scope walk. */
-    if (nt_is_cond_kind(nt_kind(nt, in)) && nt_int(nt, in, "defer_md_guard", 0))
-      return -1;
-    if (m && (md_pred_defined_in_ast(nt, en) ||
-              md_has_pending_body_mutator(c, m, en, (LoadPoint){ -1, -1 },
-                                          cls)))
-      return -1;
-    {
-      MdGuardInfo md;
-      if (parse_md_guard(nt, in, &md) && md.pred_call == e) {
-        const int *par = comp_parent_map(c);
-        int root = in;
-        while (par && root >= 0 && par[root] >= 0 && nt_kind(nt, par[root]) == NK_IfNode &&
-               nt_ref(nt, par[root], "subsequent") == root)
-          root = par[root];
-        int stmts = par && root >= 0 ? par[root] : -1;
-        int owner = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? par[stmts] : -1;
-        NodeKind ok = owner >= 0 ? nt_kind(nt, owner) : NK_NONE;
-        if (nt_is_class_or_mod_kind(ok))
-          return -1;
-        if (ok == NK_ProgramNode && md.recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, md.recv))) {
-          int rdata = -1;
-          if (!cls || !m) return -1;
-          engine_abs_ix_ensure(c, ix);
-          if ((me_record_defines(c, cls, m, in, &rdata, ix), rdata < 0))
-            return -1;
-        }
-      }
-    }
-    if (cls && m) engine_abs_ix_ensure(c, ix);
-    me_order_skipped = 0;
-    int a = !cls || !m ? -1 : own ? engine_method_own_absent(c, cls, m, in, ix) :
-            builtin_object_method_known(m) ? 0 : engine_method_absent(c, cls, m, in, 0, ix);
-    /* (a def elsewhere could reach the class through a mixin; not asked of the own bodies alone) */
-    int once = -1;
-    if (a > 0 && !own) {
-      if (engine_any_outside_def(c, &ix->defs, m, cls, m, in, &once, ix)) return -1;
-      size_t ml = strlen(m);
-      if (ml >= 1 && m[ml - 1] == '=') {
-        char base_buf[256];
-        char *base = ml <= sizeof base_buf ? base_buf : sp_xmalloc(ml);
-        memcpy(base, m, ml - 1);
-        base[ml - 1] = '\0';
-        int hit = engine_any_outside_def(c, &ix->attr_writers, base, cls, m, in, &once, ix);
-        if (base != base_buf) free(base);
-        if (hit) return -1;
-      }
-    }
-    /* (found only by defs that stand after the guard, where the record cannot tell which runs first: the run's) */
-    if (a == 0 && !builtin_object_method_known(m) && !builtin_method_known(cls, m) &&
-        me_body_defines_only_after(c, cls, m, in, in)) return -1;
-    /* (an answer the point's order gave, an absence before a def that runs later or a def that ran before it, is
-       the point's: other readers of the name keep theirs) */
-    if (a >= 0 && !me_order_skipped) comp_def_asked_add(c, m);
-    return a;
-  }
+  if (en && (method_defined_vis_mask(en) & 1))
+    return engine_absent_method_defined(c, e, in, en, ix);
   /* `L::X.instance_method(:m)` of a module the program defines with that
      method answers an UnboundMethod, which is true; absent, it raises
      NameError rather than answering false, so only presence folds */
   if (en && sp_streq(en, "instance_method")) {
     int r = nt_ref(nt, e, "receiver"), ac = 0;
     const int *av = nt_call_args(nt, e, &ac);
-    const char *cls = r >= 0 && (nt_kind(nt, r) == NK_ConstantReadNode || nt_kind(nt, r) == NK_ConstantPathNode)
-                      ? nt_str(nt, r, "name") : NULL;
+    const char *cls = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
     const char *m = ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
     return cls && m && !is_builtin_class_name(cls) && !is_builtin_module_name(cls) &&
            me_body_defines(c, cls, m, in, in) > 0 ? 0 : -1;
   }
-  /* Socket.const_defined?(:X) / defined?(Socket::X): the constants every
-     platform defines are there; the rest only the run time knows */
-  {
-    int sr = -1; const char *sx = NULL;
-    if (en && sp_streq(en, "const_defined?")) {
-      int ac = 0; const int *av = nt_call_args(nt, e, &ac);
-      sr = nt_ref(nt, e, "receiver");
-      if (ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) sx = nt_str(nt, av[0], "value");
-    }
-    else if (nt_kind(nt, e) == NK_DefinedNode && nt_kind(nt, nt_ref(nt, e, "value")) == NK_ConstantPathNode) {
-      sr = nt_ref(nt, nt_ref(nt, e, "value"), "parent");
-      sx = nt_str(nt, nt_ref(nt, e, "value"), "name");
-    }
-    if (sr >= 0 && nt_kind(nt, sr) == NK_ConstantReadNode && nt_name_is(nt, sr, SYM_SOCKET) &&
-        sp_feature_required("socket"))
-      return sock_const_always(sx) ? 0 : -1;
-  }
+  int sock_ans = -1;
+  if (engine_absent_socket_const(nt, e, en, &sock_ans)) return sock_ans;
   if (nt_kind(nt, e) == NK_DefinedNode) {
     int v = nt_ref(nt, e, "value"), below = -1;
     while (nt_kind(nt, v) == NK_ConstantPathNode && nt_ref(nt, v, "parent") >= 0) {
@@ -990,17 +1044,15 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
         int id = ix->written.e[i].v;
         const char *w = engine_written(nt, id);
         if (!w || !sp_streq(w, leaf)) continue;
-        if (engine_inside(nt, in, id, 0)) inside = 1;
+        if (engine_inside(nt, in, id)) inside = 1;
         else if (!engine_exclusive_arms(nt, in, id)) outside = 1;
       }
       if (inside && !outside) return 1;
     }
   }
-  else if (en && sp_streq(en, "const_defined?") && (nt_kind(nt, nt_ref(nt, e, "receiver")) == NK_ConstantReadNode ||
-                                                     nt_kind(nt, nt_ref(nt, e, "receiver")) == NK_ConstantPathNode)) {
+  else if (en && sp_streq(en, "const_defined?") && nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, e, "receiver")))) {
     int ac = 0; const int *av = nt_call_args(nt, e, &ac);
-    if (ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode) x = nt_str(nt, av[0], "value");
-    if (ac >= 1 && nt_kind(nt, av[0]) == NK_StringNode) x = nt_str(nt, av[0], "content");
+    if (ac >= 1) x = engine_sym_or_str(nt, av[0]);
   }
   if (!x || comp_is_wellknown_const(x) || is_builtin_class_name(x) || is_builtin_module_name(x) ||
       is_builtin_exception_name(x)) return -1;
@@ -1026,7 +1078,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   for (int i = ani_first(&ix->written, x); i < ix->written.n && sp_streq(ix->written.e[i].name, x); i++) {
     int id = ix->written.e[i].v;
     const char *wn = engine_written(nt, id);
-    if (wn && sp_streq(wn, x) && !engine_inside(nt, in, id, 0) &&
+    if (wn && sp_streq(wn, x) && !engine_inside(nt, in, id) &&
         !(top && engine_writer_qualified(nt, id, ix)) && !engine_exclusive_arms(nt, in, id)) return -1;
   }
   return engine_autoload_no_file(nt, x) ? -1 : 1;
@@ -1103,6 +1155,28 @@ void pre_nt_record_dead_locals(NodeTable *nt, int cond_id, int dead_id) {
   free(buf);
 }
 
+/* Record dead locals in `pred`, blank its ref children, replace it with a
+   TrueNode/FalseNode, and mark it settled. */
+static void engine_settle_pred(NodeTable *nt, int cond_id, int pred, int truth) {
+  pre_nt_record_dead_locals(nt, cond_id, pred);
+  int nr = nt_num_refs(nt, pred);
+  for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
+  nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
+  nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
+}
+
+/* Record dead locals from and blank the untaken branch of conditional `cond_id`. */
+static int engine_prune_dead_branch(NodeTable *nt, int cond_id, NodeKind k, int truth) {
+  int runs_statements = (truth != 0) == (k == NK_IfNode);
+  const char *dead = runs_statements ? (k == NK_IfNode ? "subsequent" : "else_clause") : "statements";
+  int d = nt_ref(nt, cond_id, dead);
+  if (d < 0) return 0;
+  pre_nt_record_dead_locals(nt, cond_id, d);
+  engine_blank(nt, d);
+  nt_node_set_ref(nt, cond_id, dead, -1);
+  return 1;
+}
+
 /* The settled engine checks of one statement list, spliced in O(N) per round:
    each if / unless whose predicate the engine fold decided is replaced by its
    live branch's statements, carrying dead_locals onto `body` and clearing them
@@ -1113,7 +1187,7 @@ static int engine_splice_list(NodeTable *nt, int body, int keep_last_value) {
   for (int again = 1, rounds = 0; again && rounds < 16; rounds++) {
     again = 0;
     int n = 0; const int *st = nt_arr(nt, body, "body", &n);
-    int cap = n > 0 ? n : 1, out_n = 0, round_chg = 0;
+    int cap = 0, out_n = 0, round_chg = 0;
     int *nb = NULL;
     char *dl_buf = NULL; size_t dl_len = 0, dl_cap = 0;
     for (int k = 0; k < n; k++) {
@@ -1131,21 +1205,21 @@ static int engine_splice_list(NodeTable *nt, int body, int keep_last_value) {
       }
       if (!splice) {
         if (nb) {
-          if (out_n >= cap) { cap *= 2; int *t = realloc(nb, sizeof(int) * (size_t)cap); if (!t) { free(nb); free(dl_buf); return changed; } nb = t; }
+          SP_VEC_ENSURE(nb, cap, out_n + 1, 16);
           nb[out_n++] = st[k];
         }
         continue;
       }
       if (!nb) {
-        nb = malloc(sizeof(int) * (size_t)cap);
-        if (!nb) { free(dl_buf); return changed; }
+        cap = n > 0 ? n : 1;
+        nb = sp_xmalloc(sizeof(int) * (size_t)cap);
         if (k > 0) memcpy(nb, st, sizeof(int) * (size_t)k);
         out_n = k;
       }
       const char *sdl = nt_str(nt, st[k], "dead_locals");
       if (sdl && *sdl) { pre_nt_append_str(&dl_buf, &dl_len, &dl_cap, sdl); nt_node_set_str(nt, st[k], "dead_locals", ""); }
       if (splice == 2) {
-        if (out_n >= cap) { cap *= 2; int *t = realloc(nb, sizeof(int) * (size_t)cap); if (!t) { free(nb); free(dl_buf); return changed; } nb = t; }
+        SP_VEC_ENSURE(nb, cap, out_n + 1, 16);
         nb[out_n++] = live;
         again = 1;
         /* (the detached if lets go of the arm it hands on, so the parent
@@ -1157,13 +1231,8 @@ static int engine_splice_list(NodeTable *nt, int body, int keep_last_value) {
         const char *ldl = nt_str(nt, live, "dead_locals");
         if (ldl && *ldl) { pre_nt_append_str(&dl_buf, &dl_len, &dl_cap, ldl); nt_node_set_str(nt, live, "dead_locals", ""); }
         int ln = 0; const int *lb = nt_arr(nt, live, "body", &ln);
-        if (out_n + ln > cap) {
-          while (out_n + ln > cap) cap *= 2;
-          int *t = realloc(nb, sizeof(int) * (size_t)cap);
-          if (!t) { free(nb); free(dl_buf); return changed; }
-          nb = t;
-        }
         if (ln) {
+          SP_VEC_ENSURE(nb, cap, out_n + ln, 16);
           memcpy(nb + out_n, lb, sizeof(int) * (size_t)ln);
           out_n += ln;
           again = 1;
@@ -1196,9 +1265,8 @@ static int literal_truth(NodeTable *nt, int e) {
   if (k == NK_TrueNode) return 1;
   if (k == NK_FalseNode || k == NK_NilNode) return 0;
   if (k == NK_ParenthesesNode) {
-    int body = nt_ref(nt, e, "body"), bn = 0;
-    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-    return bn == 1 ? literal_truth(nt, bb[0]) : -1;
+    int inner = engine_paren_inner(nt, e, NULL);
+    return inner >= 0 ? literal_truth(nt, inner) : -1;
   }
   /* `a && b`, `a || b`: fixed when the left side decides it, or when the
      left side is fixed and the right one too (a left side that is not
@@ -1218,10 +1286,8 @@ static int literal_truth(NodeTable *nt, int e) {
     int t = literal_truth(nt, recv);
     return t < 0 ? -1 : !t;
   }
-  if (ac != 1) return -1;
+  if (ac != 1 || engine_eval_cmp_op(op, 0, 1) < 0) return -1;
   int eq = sp_streq(op, "==") || sp_streq(op, "!=");
-  int ord = sp_streq(op, "<") || sp_streq(op, "<=") || sp_streq(op, ">") || sp_streq(op, ">=");
-  if (!eq && !ord) return -1;
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), op)) return -1;
   NodeKind lk = nt_kind(nt, recv), rk = nt_kind(nt, av[0]);
@@ -1235,14 +1301,12 @@ static int literal_truth(NodeTable *nt, int e) {
     cmp = a < b ? -1 : a > b;
   }
   else if (lk == NK_StringNode || (lk == NK_SymbolNode && eq)) {
-    const char *key = lk == NK_StringNode ? "content" : "value";
-    const char *a = nt_str(nt, recv, key), *b = nt_str(nt, av[0], key);
+    const char *a = engine_sym_or_str(nt, recv), *b = engine_sym_or_str(nt, av[0]);
     if (!a || !b) return -1;
     cmp = strcmp(a, b);
   }
   else return -1;
-  return sp_streq(op, "==") ? cmp == 0 : sp_streq(op, "!=") ? cmp != 0 : sp_streq(op, "<") ? cmp < 0 :
-         sp_streq(op, "<=") ? cmp <= 0 : sp_streq(op, ">") ? cmp > 0 : cmp >= 0;
+  return engine_eval_cmp_op(op, cmp, 1);
 }
 
 /* Does `node` hold a def (not inside a nested def)? */
@@ -1269,10 +1333,7 @@ static int literal_cond_has_def(NodeTable *nt, int node) {
 static int mdfold_names(NodeTable *nt, int id, const char *m) {
   int ac; const int *av = nt_call_args(nt, id, &ac);
   for (int i = 0; i < ac; i++) {
-    NodeKind ak = nt_kind(nt, av[i]);
-    const char *v = ak == NK_SymbolNode ? nt_str(nt, av[i], "value") :
-                    ak == NK_StringNode ? nt_str(nt, av[i], "content") :
-                    ak == NK_DefNode ? nt_str(nt, av[i], "name") : NULL;
+    const char *v = nt_kind(nt, av[i]) == NK_DefNode ? nt_str(nt, av[i], "name") : engine_sym_or_str(nt, av[i]);
     if (v && sp_streq(v, m)) return 1;
   }
   return 0;
@@ -1320,23 +1381,19 @@ static const char *mdfold_body_class(const Compiler *c, NodeTable *nt, const int
 static int mdfold_find_call(const Compiler *c, NodeTable *nt, const int *parent, int e, int cond) {
   NodeKind k = nt_kind(nt, e);
   if (k == NK_ParenthesesNode) {
-    int body = nt_ref(nt, e, "body"), bn = 0;
-    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-    return bn == 1 ? mdfold_find_call(c, nt, parent, bb[0], cond) : -1;
+    int inner = engine_paren_inner(nt, e, NULL);
+    return inner >= 0 ? mdfold_find_call(c, nt, parent, inner, cond) : -1;
   }
   if (k != NK_CallNode || nt_ref(nt, e, "block") >= 0) return -1;
   const char *nm = nt_str(nt, e, "name");
   int recv = nt_ref(nt, e, "receiver"), args = nt_ref(nt, e, "arguments"), ac = 0;
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
   if (nm && sp_streq(nm, "!") && ac == 0 && recv >= 0) return mdfold_find_call(c, nt, parent, recv, cond);
-  int mask = !nm ? 0 : sp_streq(nm, "method_defined?") ? 3 : sp_streq(nm, "public_method_defined?") ? 1 :
-             sp_streq(nm, "protected_method_defined?") ? 2 : sp_streq(nm, "private_method_defined?") ? 4 : 0;
+  int mask = method_defined_vis_mask(nm);
   if (!mask || ac < 1 || ac > 2) return -1;
   NodeKind ik = ac == 2 ? nt_kind(nt, av[1]) : NK_TrueNode;
   if (ik != NK_TrueNode && ik != NK_FalseNode) return -1;
-  NodeKind ak = nt_kind(nt, av[0]);
-  const char *m = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
-                  ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  const char *m = engine_sym_or_str(nt, av[0]);
   NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
   const char *cls = rk == NK_ConstantReadNode ? nt_str(nt, recv, "name") :
                     rk == NK_SelfNode ? mdfold_body_class(c, nt, parent, e) : NULL;
@@ -1389,6 +1446,11 @@ static int pre_nt_is_visibility_name(const char *nm) {
   return nm && (sp_streq(nm, "private") || sp_streq(nm, "protected"));
 }
 
+static int pre_nt_is_method_mutator(const char *nm) {
+  return nm && (sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
+                sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method"));
+}
+
 static int pre_nt_body_redefines_op(NodeTable *nt, int id, int depth) {
   if (id < 0 || id >= nt->count || depth > 64) return 0;
   NodeKind k = nt_kind(nt, id);
@@ -1404,11 +1466,9 @@ static int pre_nt_body_redefines_op(NodeTable *nt, int id, int depth) {
   }
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, id, "name");
-    if (cn && (sp_streq(cn, "define_method") || sp_streq(cn, "alias_method") ||
-               sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method") ||
-               sp_streq(cn, "include") || sp_streq(cn, "prepend"))) {
-      /* (`include` and `prepend` in the body: pre_nt_scan_ctx reads them) */
-      if (sp_streq(cn, "include") || sp_streq(cn, "prepend")) return 0;
+    /* (`include` and `prepend` in the body: pre_nt_scan_ctx reads them) */
+    if (cn && (is_include_name(cn) || is_prepend_name(cn))) return 0;
+    if (pre_nt_is_method_mutator(cn)) {
       int ac = 0; const int *av = call_args(nt, id, &ac);
       if (ac == 0) return 1;
       const char *mn = vis_arg_name(nt, av[0]);
@@ -1512,9 +1572,8 @@ static int pre_nt_class_name_kept(NodeTable *nt, const PreNtCtx *ctx) {
       int ac = 0, via = 0;
       const int *av = call_args(nt, id, &ac);
       const char *cn = call_sent_name(nt, id, &via);
-      if (cn && (sp_streq(cn, "attr") || sp_streq(cn, "attr_reader") || sp_streq(cn, "attr_accessor") ||
-                 sp_streq(cn, "define_method") || sp_streq(cn, "alias_method") || sp_streq(cn, "undef_method") ||
-                 sp_streq(cn, "remove_method") || sp_streq(cn, "define_singleton_method"))) {
+      if (cn && (sp_streq(cn, "attr") || is_attr_reader_family(cn) ||
+                 pre_nt_is_method_mutator(cn) || sp_streq(cn, "define_singleton_method"))) {
         int attr = strncmp(cn, "attr", 4) == 0;
         for (int i = via; i < (attr ? ac : ac > via ? via + 1 : ac); i++)
           hit |= pre_nt_write_reaches_literal(nt, id, vis_arg_name(nt, av[i]), ctx->core_mixed);
@@ -1533,11 +1592,8 @@ static int pre_nt_class_name_kept(NodeTable *nt, const PreNtCtx *ctx) {
 /* The class name of a literal, or NULL for a node that is not one (an Array
    or Hash with elements runs them, so only the empty ones count). */
 static const char *pre_nt_literal_class(NodeTable *nt, int id) {
-  while (id >= 0 && nt_kind(nt, id) == NK_ParenthesesNode) {
-    int body = nt_ref(nt, id, "body"), bn = 0;
-    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-    id = bn == 1 ? bb[0] : -1;
-  }
+  while (id >= 0 && nt_kind(nt, id) == NK_ParenthesesNode)
+    id = engine_paren_inner(nt, id, NULL);
   if (id < 0) return NULL;
   int n = 0;
   switch (nt_kind(nt, id)) {
@@ -1555,6 +1611,100 @@ static const char *pre_nt_literal_class(NodeTable *nt, int id) {
   }
 }
 
+static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bare, Mv *out, int *used_const, int depth);
+
+static int pre_nt_eval_call(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bare, Mv *out, int *used_const, int depth) {
+  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (ctx->core_ops_reopened) return 0;
+  const char *op = nt_str(nt, id, "name");
+  /* `1.class.name`: the literal's class, unless the program writes `class` or `name` */
+  int recv = nt_ref(nt, id, "receiver");
+  int ac = 0; const int *av = call_args(nt, id, &ac);
+  int snav = nt_safe_nav(nt, id);
+  if (ctx->class_name_kept && op && sp_streq(op, "name") && ac == 0 && !snav &&
+      recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
+      sp_streq(nt_str(nt, recv, "name"), "class") && nt_ref(nt, recv, "block") < 0) {
+    int kac = 0;
+    call_args(nt, recv, &kac);
+    const char *cn = kac == 0 ? pre_nt_literal_class(nt, nt_ref(nt, recv, "receiver")) : NULL;
+    if (cn) {
+      if (!*ctx->class_name_kept) *ctx->class_name_kept = pre_nt_class_name_kept(nt, ctx) ? 1 : -1;
+      if (*ctx->class_name_kept < 0) return 0;
+      *used_const = 1;
+      *out = (Mv){ .k = MV_STR, .s = (char *)cn, .slen = strlen(cn) };
+      return 1;
+    }
+  }
+  if (ctx->core_mixed && !(op && sp_streq(op, "=="))) return 0;
+  if (!op || recv < 0) return 0;
+  /* RbConfig::CONFIG["host_os"]: the target's, when RbConfig is the builtin's */
+  if (!snav && ac == 1 && ctx->allow_rbconfig && sp_streq(op, "[]") && nt_kind(nt, av[0]) == NK_StringNode &&
+      pre_nt_is_rbconfig_config(nt, recv, allow_bare)) {
+    const char *key = nt_str(nt, av[0], "content");
+    const char *v = key ? sp_pre_rbconfig_value(key, strlen(key)) : NULL;
+    if (!v) return 0;
+    *used_const = 1;
+    *out = (Mv){ .k = MV_STR, .s = (char *)v, .slen = strlen(v) };
+    return 1;
+  }
+  /* `RUBY_PLATFORM =~ /mswin|mingw/`, `!~`, `match?`, the regexp on either side */
+  if (!snav && ac == 1 && (sp_streq(op, "=~") || sp_streq(op, "!~") || sp_streq(op, "match?"))) {
+    int re = nt_kind(nt, av[0]) == NK_RegularExpressionNode ? av[0]
+           : nt_kind(nt, recv) == NK_RegularExpressionNode ? recv : -1;
+    if (re < 0) return 0;
+    if (!sp_streq(op, "match?") && (!ctx->match_hot || ctx->match_hot[id])) return 0;
+    int rc = 0; Mv sv;
+    if (!pre_nt_eval(nt, re == av[0] ? recv : av[0], ctx, allow_bare, &sv, &rc, depth + 1)) return 0;
+    const char *src = nt_str(nt, re, "unescaped");
+    if (!src || !sp_pre_eval_regexp_match(&sv, src, strlen(src), (nt_int(nt, re, "flags", 0) & NT_RE_IGNORE_CASE) != 0, op, out))
+      return 0;
+    *used_const |= rc;
+    return 1;
+  }
+  /* Object.const_defined?(:NAME) for provably fixed constants */
+  if (!snav && ctx->allow_object && sp_streq(op, "const_defined?") && ac == 1) {
+    const char *rn = pre_nt_const_name(nt, recv, allow_bare);
+    const char *cn = engine_sym_or_str(nt, av[0]);
+    size_t clen = cn ? strlen(cn) : 0;
+    if (rn && sp_streq(rn, "Object") && cn &&
+        (!ctx->cli_defined_only || sp_pre_define_index(cn, clen) >= 0) &&
+        sp_pre_defined_const_fixed(cn, clen, ctx->has_remove_const) == 1) {
+      *used_const = 1;
+      *out = (Mv){ .k = MV_TRUE };
+      return 1;
+    }
+    return 0;
+  }
+  int rc = 0; Mv rv;
+  if (!pre_nt_eval(nt, recv, ctx, allow_bare, &rv, &rc, depth + 1)) return 0;
+  if (snav && rv.k == MV_NIL) return 0;
+  if (ac == 0) {
+    if (!sp_pre_is_folded_op(op) || !mv_call(op, rv, 0, mv_undef(), out)) return 0;
+    *used_const |= rc;
+    return 1;
+  }
+  if (sp_streq(op, "start_with?") || sp_streq(op, "end_with?")) {
+    if (ac > 16) return 0;
+    Mv avals[16];
+    int auc = rc;
+    for (int i = 0; i < ac; i++)
+      if (!pre_nt_eval(nt, av[i], ctx, allow_bare, &avals[i], &auc, depth + 1)) return 0;
+    if (!sp_pre_eval_str_affix(&rv, sp_streq(op, "start_with?"), avals, ac, out)) return 0;
+    *used_const |= auc;
+    return 1;
+  }
+  if (ac == 1) {
+    if (!sp_pre_is_folded_op(op)) return 0;
+    int rrc = 0; Mv av0;
+    if (!pre_nt_eval(nt, av[0], ctx, allow_bare, &av0, &rrc, depth + 1)) return 0;
+    if (ctx->core_mixed && !(rv.k == MV_STR && av0.k == MV_STR)) return 0;
+    if (!mv_call(op, rv, 1, av0, out)) return 0;
+    *used_const |= (rc | rrc);
+    return 1;
+  }
+  return 0;
+}
+
 static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bare, Mv *out, int *used_const, int depth) {
   if (id < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, id);
@@ -1563,25 +1713,12 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
     *out = (Mv){ .k = k == NK_TrueNode ? MV_TRUE : MV_FALSE };
     return 1;
   }
+  if (engine_eval_scalar_lit(nt, id, 0, 0, out)) return 1;
   switch (k) {
-    case NK_TrueNode: *out = (Mv){ .k = MV_TRUE }; return 1;
-    case NK_FalseNode: *out = (Mv){ .k = MV_FALSE }; return 1;
-    case NK_NilNode: *out = mv_nil(); return 1;
-    case NK_IntegerNode:
-      if (nt_str(nt, id, "bigval")) return 0;
-      *out = (Mv){ .k = MV_INT, .i = nt_int(nt, id, "value", 0) };
-      return 1;
-    case NK_StringNode: {
-      const char *s = nt_str(nt, id, "content");
-      if (!s) return 0;
-      *out = (Mv){ .k = MV_STR, .s = (char *)s, .slen = strlen(s) };
-      return 1;
-    }
     case NK_ParenthesesNode: {
-      int body = nt_ref(nt, id, "body"), bn = 0;
-      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-      if (bn == 0) { *out = mv_nil(); return 1; }
-      return bn == 1 ? pre_nt_eval(nt, bb[0], ctx, allow_bare, out, used_const, depth + 1) : 0;
+      int empty = 0, inner = engine_paren_inner(nt, id, &empty);
+      if (empty) { *out = mv_nil(); return 1; }
+      return inner >= 0 ? pre_nt_eval(nt, inner, ctx, allow_bare, out, used_const, depth + 1) : 0;
     }
     case NK_StatementsNode: {
       int bn = 0; const int *bb = nt_arr(nt, id, "body", &bn);
@@ -1623,101 +1760,8 @@ static int pre_nt_eval(NodeTable *nt, int id, const PreNtCtx *ctx, int allow_bar
       *out = rv;
       return 1;
     }
-    case NK_CallNode: {
-      if (nt_ref(nt, id, "block") >= 0) return 0;
-      if (ctx->core_ops_reopened) return 0;
-      const char *op = nt_str(nt, id, "name");
-      /* `1.class.name`: the literal's class, unless the program writes `class` or `name` */
-      int klass = nt_ref(nt, id, "receiver"), nac = 0;
-      call_args(nt, id, &nac);
-      if (ctx->class_name_kept && op && sp_streq(op, "name") && nac == 0 && !nt_safe_nav(nt, id) &&
-          klass >= 0 && nt_kind(nt, klass) == NK_CallNode && nt_str(nt, klass, "name") &&
-          sp_streq(nt_str(nt, klass, "name"), "class") && nt_ref(nt, klass, "block") < 0) {
-        int kac = 0;
-        call_args(nt, klass, &kac);
-        const char *cn = kac == 0 ? pre_nt_literal_class(nt, nt_ref(nt, klass, "receiver")) : NULL;
-        if (cn) {
-          if (!*ctx->class_name_kept) *ctx->class_name_kept = pre_nt_class_name_kept(nt, ctx) ? 1 : -1;
-          if (*ctx->class_name_kept < 0) return 0;
-          *used_const = 1;
-          *out = (Mv){ .k = MV_STR, .s = (char *)cn, .slen = strlen(cn) };
-          return 1;
-        }
-      }
-      if (ctx->core_mixed && !(op && sp_streq(op, "=="))) return 0;
-      int recv = nt_ref(nt, id, "receiver");
-      int ac = 0; const int *av = call_args(nt, id, &ac);
-      int snav = nt_safe_nav(nt, id);
-      if (!op || recv < 0) return 0;
-      /* RbConfig::CONFIG["host_os"]: the target's, when RbConfig is the builtin's */
-      if (!snav && ac == 1 && ctx->allow_rbconfig && sp_streq(op, "[]") && nt_kind(nt, av[0]) == NK_StringNode &&
-          pre_nt_is_rbconfig_config(nt, recv, allow_bare)) {
-        const char *key = nt_str(nt, av[0], "content");
-        const char *v = key ? sp_pre_rbconfig_value(key, strlen(key)) : NULL;
-        if (!v) return 0;
-        *used_const = 1;
-        *out = (Mv){ .k = MV_STR, .s = (char *)v, .slen = strlen(v) };
-        return 1;
-      }
-      /* `RUBY_PLATFORM =~ /mswin|mingw/`, `!~`, `match?`, the regexp on either side */
-      if (!snav && ac == 1 && (sp_streq(op, "=~") || sp_streq(op, "!~") || sp_streq(op, "match?"))) {
-        int re = nt_kind(nt, av[0]) == NK_RegularExpressionNode ? av[0]
-               : nt_kind(nt, recv) == NK_RegularExpressionNode ? recv : -1;
-        if (re < 0) return 0;
-        if (!sp_streq(op, "match?") && (!ctx->match_hot || ctx->match_hot[id])) return 0;
-        int rc = 0; Mv sv;
-        if (!pre_nt_eval(nt, re == av[0] ? recv : av[0], ctx, allow_bare, &sv, &rc, depth + 1)) return 0;
-        const char *src = nt_str(nt, re, "unescaped");
-        if (!src || !sp_pre_eval_regexp_match(&sv, src, strlen(src), (nt_int(nt, re, "flags", 0) & NT_RE_IGNORE_CASE) != 0, op, out))
-          return 0;
-        *used_const |= rc;
-        return 1;
-      }
-      /* Object.const_defined?(:NAME) for provably fixed constants */
-      if (!snav && ctx->allow_object && sp_streq(op, "const_defined?") && ac == 1) {
-        const char *rn = pre_nt_const_name(nt, recv, allow_bare);
-        NodeKind ak = nt_kind(nt, av[0]);
-        const char *cn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
-                       : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-        size_t clen = cn ? strlen(cn) : 0;
-        if (rn && sp_streq(rn, "Object") && cn &&
-            (!ctx->cli_defined_only || sp_pre_define_index(cn, clen) >= 0) &&
-            sp_pre_defined_const_fixed(cn, clen, ctx->has_remove_const) == 1) {
-          *used_const = 1;
-          *out = (Mv){ .k = MV_TRUE };
-          return 1;
-        }
-        return 0;
-      }
-      int rc = 0; Mv rv;
-      if (!pre_nt_eval(nt, recv, ctx, allow_bare, &rv, &rc, depth + 1)) return 0;
-      if (snav && rv.k == MV_NIL) return 0;
-      if (ac == 0) {
-        if (!sp_pre_is_folded_op(op) || !mv_call(op, rv, 0, mv_undef(), out)) return 0;
-        *used_const |= rc;
-        return 1;
-      }
-      if (sp_streq(op, "start_with?") || sp_streq(op, "end_with?")) {
-        if (ac > 16) return 0;
-        Mv avals[16];
-        int auc = rc;
-        for (int i = 0; i < ac; i++)
-          if (!pre_nt_eval(nt, av[i], ctx, allow_bare, &avals[i], &auc, depth + 1)) return 0;
-        if (!sp_pre_eval_str_affix(&rv, sp_streq(op, "start_with?"), avals, ac, out)) return 0;
-        *used_const |= auc;
-        return 1;
-      }
-      if (ac == 1) {
-        if (!sp_pre_is_folded_op(op)) return 0;
-        int rrc = 0; Mv av0;
-        if (!pre_nt_eval(nt, av[0], ctx, allow_bare, &av0, &rrc, depth + 1)) return 0;
-        if (ctx->core_mixed && !(rv.k == MV_STR && av0.k == MV_STR)) return 0;
-        if (!mv_call(op, rv, 1, av0, out)) return 0;
-        *used_const |= (rc | rrc);
-        return 1;
-      }
-      return 0;
-    }
+    case NK_CallNode:
+      return pre_nt_eval_call(nt, id, ctx, allow_bare, out, used_const, depth);
     default: return 0;
   }
 }
@@ -1737,11 +1781,16 @@ static int pre_nt_fold_cli_defined_guards(NodeTable *nt, int n0, const unsigned 
                                           const unsigned char *in_bo, const PreNtCtx *base) {
   int nd = sp_pre_define_count();
   if (base->has_remove_const || base->core_ops_reopened || base->core_mixed || nd == 0) return 0;
-  unsigned char *all_shadowed = malloc((size_t)nd);
-  if (!all_shadowed) return 0;
+  unsigned char *all_shadowed = sp_xmalloc((size_t)nd);
   memset(all_shadowed, 1, (size_t)nd);
-  PreNtCtx dctx = { 0, 0, 0, base->allow_object, base->has_remove_const, base->core_ops_reopened, 1, all_shadowed };
-  dctx.match_hot = base->match_hot;
+  PreNtCtx dctx = {
+    .allow_object = base->allow_object,
+    .has_remove_const = base->has_remove_const,
+    .core_ops_reopened = base->core_ops_reopened,
+    .cli_defined_only = 1,
+    .def_shadowed = all_shadowed,
+    .match_hot = base->match_hot,
+  };
   int changed = 0;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -1751,19 +1800,8 @@ static int pre_nt_fold_cli_defined_guards(NodeTable *nt, int n0, const unsigned 
     int used = 0; Mv v;
     if (!pre_nt_eval(nt, pred, &dctx, !in_bo[id], &v, &used, 0) || !used) continue;
     int truth = mv_truthy(v);
-    pre_nt_record_dead_locals(nt, id, pred);
-    int nr = nt_num_refs(nt, pred);
-    for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
-    nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
-    nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
-    int runs_statements = (truth != 0) == (k == NK_IfNode);
-    const char *dead = runs_statements ? (k == NK_IfNode ? "subsequent" : "else_clause") : "statements";
-    int d = nt_ref(nt, id, dead);
-    if (d >= 0) {
-      pre_nt_record_dead_locals(nt, id, d);
-      engine_blank(nt, d);
-      nt_node_set_ref(nt, id, dead, -1);
-    }
+    engine_settle_pred(nt, id, pred, truth);
+    engine_prune_dead_branch(nt, id, k, truth);
     changed = 1;
   }
   free(all_shadowed);
@@ -1880,9 +1918,7 @@ static int pre_nt_subtree_writes_eq(NodeTable *nt, int id, int depth) {
   }
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, id, "name");
-    if (cn && (sp_streq(cn, "define_method") || sp_streq(cn, "alias_method") ||
-               sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method") ||
-               pre_nt_is_visibility_name(cn))) {
+    if (pre_nt_is_method_mutator(cn) || pre_nt_is_visibility_name(cn)) {
       int ac = 0; const int *av = call_args(nt, id, &ac);
       for (int i = 0; i < ac; i++) { const char *mn = vis_arg_name(nt, av[i]); if (mn && sp_streq(mn, "==")) return 1; }
     }
@@ -1927,6 +1963,21 @@ static int pre_nt_prepend_of_module(const NodeTable *nt, const int *av, int ac, 
   return 0;
 }
 
+/* Is `call` a class/module/record builder (`Struct.new`, `Class.new`,
+   `Module.new`, `Data.define`)? When `allow_path` is set, also match
+   `::Struct` / `Object::Struct` paths via `pre_nt_const_name`. */
+static int pre_nt_is_record_ctor(const NodeTable *nt, int call, int allow_path) {
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, call, "name");
+  int recv = nt_ref(nt, call, "receiver");
+  const char *rn = allow_path ? pre_nt_const_name((NodeTable *)nt, recv, 1)
+                 : (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL);
+  if (!cn || !rn) return 0;
+  if (sp_streq(cn, "new"))
+    return sp_streq(rn, "Struct") || sp_streq(rn, "Class") || sp_streq(rn, "Module");
+  return sp_streq(cn, "define") && sp_streq(rn, "Data");
+}
+
 /* Is node `id` in a block or a lambda of its method or class body? A hook
    (`def self.included(base)`) may run that block with String as self
    (`base.class_eval(&blk)`, `base.instance_exec { ... }`). The block of
@@ -1937,16 +1988,7 @@ static int pre_nt_in_block(NodeTable *nt, int id) {
   for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
     NodeKind pk = nt_kind(nt, p);
     if (pk == NK_LambdaNode) return 1;
-    if (pk == NK_BlockNode) {
-      int call = par[p];
-      if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 1;
-      const char *cn = nt_str(nt, call, "name");
-      int recv = nt_ref(nt, call, "receiver");
-      const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-      if (cn && rn && sp_streq(cn, "new") && (sp_streq(rn, "Struct") || sp_streq(rn, "Class") || sp_streq(rn, "Module"))) return 0;
-      if (cn && rn && sp_streq(cn, "define") && sp_streq(rn, "Data")) return 0;
-      return 1;
-    }
+    if (pk == NK_BlockNode) return !pre_nt_is_record_ctor(nt, par[p], 0);
     if (pk == NK_DefNode || nt_is_class_or_mod_kind(pk)) return 0;
   }
   return 0;
@@ -1955,15 +1997,6 @@ static int pre_nt_in_block(NodeTable *nt, int id) {
 /* Is `leaf` in the sorted name array `set`? */
 static int pre_nt_const_assigned(const char **set, int count, const char *leaf) {
   return leaf && count > 0 && bsearch(&leaf, set, (size_t)count, sizeof *set, sp_str_ptr_cmp) != NULL;
-}
-
-static int pre_nt_is_safe_ctor(NodeTable *nt, int val) {
-  if (val < 0 || nt_kind(nt, val) != NK_CallNode) return 0;
-  const char *cn = nt_str(nt, val, "name");
-  const char *rn = pre_nt_const_name(nt, nt_ref(nt, val, "receiver"), 1);
-  if (cn && rn && sp_streq(cn, "new") && (sp_streq(rn, "Struct") || sp_streq(rn, "Class") || sp_streq(rn, "Module"))) return 1;
-  if (cn && rn && sp_streq(cn, "define") && sp_streq(rn, "Data")) return 1;
-  return 0;
 }
 
 /* Does the program write a method `lambda`, `proc` or `Proc.new` of its own,
@@ -2179,7 +2212,7 @@ static int pre_nt_alias_rhs_grounded(const PreNtAlias *a, char *const *roots, in
   const char *first_sep = strstr(a->rhs, "::");
   size_t first_len = first_sep ? (size_t)(first_sep - a->rhs) : strlen(a->rhs);
   char scope_buf[512];
-  snprintf(scope_buf, sizeof scope_buf, "%s", a->scope);
+  if (snprintf(scope_buf, sizeof scope_buf, "%s", a->scope) >= (int)sizeof scope_buf) return 0;
   for (;;) {
     if (pre_nt_join_path(scope_buf, a->rhs, 0, cand, sizeof cand) &&
         !pre_nt_path_has_bad_seg(cand, set, nset)) {
@@ -2208,6 +2241,14 @@ static int pre_nt_alias_rhs_grounded(const PreNtAlias *a, char *const *roots, in
   return 0;
 }
 
+/* Format a constant write's target path into `rel` (0 if dynamic or too long). */
+static int pre_nt_write_target_str(NodeTable *nt, int id, const char *wn, char *rel, size_t cap, int *rooted) {
+  int t = nt_ref(nt, id, "target");
+  if (t >= 0) return pre_nt_const_path_str(nt, t, rel, cap, rooted);
+  *rooted = 0;
+  return snprintf(rel, cap, "%s", wn) < (int)cap;
+}
+
 /* The constants written by an assignment (`Target = String`, a multiple
    assignment, `||=`) that may alias a core op owner, sorted by name. A
    `class Target` or `module Target` header writes a class of the program, as
@@ -2234,7 +2275,7 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
       if (pre_nt_enclosing_scope(nt, id, 1, scope, sizeof scope) &&
           pre_nt_const_path_str(nt, class_def_path(nt, id), rel, sizeof rel, &rooted) &&
           pre_nt_join_path(scope, rel, rooted, full, sizeof full)) {
-        if (nroots == croots) { croots = croots ? croots * 2 : 32; roots = sp_xrealloc(roots, (size_t)croots * sizeof *roots); }
+        SP_VEC_ENSURE(roots, croots, nroots + 1, 32);
         roots[nroots++] = sp_xstrdup(full);
       }
       continue;
@@ -2246,8 +2287,8 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
       if (nm && is_const_set_name(nm) && ac > via) {
         const char *cn = vis_arg_name(nt, av[via]);
         int varg = ac > via + 1 ? av[via + 1] : -1;
-        if (cn && !pre_nt_is_safe_ctor(nt, varg) && !pre_nt_is_nonclass_literal(nt, varg)) {
-          if (n == cap) { cap = cap ? cap * 2 : 16; set = sp_xrealloc(set, (size_t)cap * sizeof *set); }
+        if (cn && !pre_nt_is_record_ctor(nt, varg, 1) && !pre_nt_is_nonclass_literal(nt, varg)) {
+          SP_VEC_ENSURE(set, cap, n + 1, 16);
           set[n++] = cn;
         }
       }
@@ -2259,17 +2300,14 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
                         k == NK_ConstantOrWriteNode || k == NK_ConstantPathOrWriteNode ||
                         k == NK_ConstantAndWriteNode || k == NK_ConstantPathAndWriteNode);
     int val = direct_write ? nt_ref(nt, id, "value") : -1;
-    if (direct_write && pre_nt_is_safe_ctor(nt, val)) {
+    if (direct_write && pre_nt_is_record_ctor(nt, val, 1)) {
       char scope[256], rel[256], full[512];
-      int rooted = 0, ok = 0;
-      if (pre_nt_enclosing_scope(nt, id, 1, scope, sizeof scope)) {
-        int t = nt_ref(nt, id, "target");
-        if (t >= 0) ok = pre_nt_const_path_str(nt, t, rel, sizeof rel, &rooted);
-        else { snprintf(rel, sizeof rel, "%s", wn); ok = 1; }
-        if (ok && pre_nt_join_path(scope, rel, rooted, full, sizeof full)) {
-          if (nroots == croots) { croots = croots ? croots * 2 : 32; roots = sp_xrealloc(roots, (size_t)croots * sizeof *roots); }
-          roots[nroots++] = sp_xstrdup(full);
-        }
+      int rooted = 0;
+      if (pre_nt_enclosing_scope(nt, id, 1, scope, sizeof scope) &&
+          pre_nt_write_target_str(nt, id, wn, rel, sizeof rel, &rooted) &&
+          pre_nt_join_path(scope, rel, rooted, full, sizeof full)) {
+        SP_VEC_ENSURE(roots, croots, nroots + 1, 32);
+        roots[nroots++] = sp_xstrdup(full);
       }
       continue;
     }
@@ -2278,22 +2316,19 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
       if (own_proc < 0) own_proc = pre_nt_own_proc_maker(nt);
       if (!own_proc) continue;
     }
-    if (direct_write && val >= 0 && (nt_kind(nt, val) == NK_ConstantReadNode || nt_kind(nt, val) == NK_ConstantPathNode)) {
+    if (direct_write && val >= 0 && nt_is_const_ref_kind(nt_kind(nt, val))) {
       char scope[256], rhs[256], rel[256], lhs[512];
-      int rhs_rooted = 0, lhs_rooted = 0, lhs_ok = 0;
+      int rhs_rooted = 0, lhs_rooted = 0;
       if (pre_nt_const_path_str(nt, val, rhs, sizeof rhs, &rhs_rooted) &&
-          pre_nt_enclosing_scope(nt, id, 0, scope, sizeof scope)) {
-        int t = nt_ref(nt, id, "target");
-        if (t >= 0) lhs_ok = pre_nt_const_path_str(nt, t, rel, sizeof rel, &lhs_rooted);
-        else { snprintf(rel, sizeof rel, "%s", wn); lhs_ok = 1; }
-        if (lhs_ok && pre_nt_join_path(scope, rel, lhs_rooted, lhs, sizeof lhs)) {
-          if (naliases == caliases) { caliases = caliases ? caliases * 2 : 16; aliases = sp_xrealloc(aliases, (size_t)caliases * sizeof *aliases); }
-          aliases[naliases++] = (PreNtAlias){ wn, sp_xstrdup(scope), sp_xstrdup(lhs), sp_xstrdup(rhs), rhs_rooted, 0 };
-          continue;
-        }
+          pre_nt_enclosing_scope(nt, id, 0, scope, sizeof scope) &&
+          pre_nt_write_target_str(nt, id, wn, rel, sizeof rel, &lhs_rooted) &&
+          pre_nt_join_path(scope, rel, lhs_rooted, lhs, sizeof lhs)) {
+        SP_VEC_ENSURE(aliases, caliases, naliases + 1, 16);
+        aliases[naliases++] = (PreNtAlias){ wn, sp_xstrdup(scope), sp_xstrdup(lhs), sp_xstrdup(rhs), rhs_rooted, 0 };
+        continue;
       }
     }
-    if (n == cap) { cap = cap ? cap * 2 : 16; set = sp_xrealloc(set, (size_t)cap * sizeof *set); }
+    SP_VEC_ENSURE(set, cap, n + 1, 16);
     set[n++] = wn;
   }
 
@@ -2317,7 +2352,7 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
     for (int i = 0; i < naliases; i++) {
       if (aliases[i].grounded) continue;
       if (!pre_nt_const_assigned(set, n, aliases[i].wn)) {
-        if (n == cap) { cap = cap ? cap * 2 : 16; set = sp_xrealloc(set, (size_t)cap * sizeof *set); }
+        SP_VEC_ENSURE(set, cap, n + 1, 16);
         set[n++] = aliases[i].wn;
         grew = 1;
       }
@@ -2371,9 +2406,7 @@ static int pre_nt_in_def_block(NodeTable *nt, int id) {
       int call = par[p];
       if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 1;
       const char *cn = nt_str(nt, call, "name");
-      if (cn && (sp_streq(cn, "class_eval") || sp_streq(cn, "module_eval") ||
-                 sp_streq(cn, "class_exec") || sp_streq(cn, "module_exec") ||
-                 sp_streq(cn, "instance_eval") || sp_streq(cn, "instance_exec"))) return 1;
+      if (cn && is_eval_exec_family(cn)) return 1;
       seen = 1;
       continue;
     }
@@ -2392,21 +2425,125 @@ static int pre_nt_body_only_defs(const NodeTable *nt, int body) {
   return 1;
 }
 
+static void pre_nt_note_const_shadow(PreNtCtx *ctx, const char *cn, int ndefs, int allow_reopen_object) {
+  if (!cn) {
+    for (int i = 0; i < ndefs; i++) ctx->def_shadowed[i] = 1;
+    return;
+  }
+  if (sp_streq(cn, "RUBY_ENGINE")) ctx->allow_engine = 0;
+  else if (sp_streq(cn, "RUBY_PLATFORM")) ctx->allow_platform = 0;
+  else if (sp_streq(cn, "RUBY_VERSION")) ctx->allow_version = 0;
+  else if (sp_streq(cn, "Object") && !allow_reopen_object) ctx->allow_object = 0;
+  else if (sp_streq(cn, "RbConfig")) ctx->allow_rbconfig = 0;
+  if (ndefs > 0) {
+    int di = sp_pre_define_index(cn, strlen(cn));
+    if (di >= 0) ctx->def_shadowed[di] = 1;
+  }
+}
+
+static void pre_nt_scan_call(NodeTable *nt, int id, PreNtCtx *ctx, int ndefs, const char **assigned, int nassigned) {
+  int ac = 0, via = 0;
+  const int *av = call_args(nt, id, &ac);
+  const char *nm = call_sent_name(nt, id, &via);
+  int recv = nt_ref(nt, id, "receiver");
+  if (nm && is_remove_const_name(nm)) ctx->has_remove_const = 1;
+  if (nm && sp_pre_is_hash_mutator(nm, strlen(nm)) && pre_nt_is_rbconfig_config(nt, recv, 1))
+    ctx->allow_rbconfig = 0;
+  if (nm && is_const_set_name(nm))
+    pre_nt_note_const_shadow(ctx, ac > via ? vis_arg_name(nt, av[via]) : NULL, ndefs, 0);
+  if (!ctx->core_ops_reopened && nm) {
+    const char *leaf = NULL;
+    int rk = pre_nt_recv_kind(nt, recv, &leaf);
+    const char *rn = pre_nt_const_name(nt, recv, 1);
+    int owner = rn && pre_nt_is_core_op_owner(rn);
+    int maybe_string = rk == 2 || (rk == 1 && leaf && sp_streq(leaf, "String"));
+    int mutator = pre_nt_is_method_mutator(nm);
+    int evals = is_eval_exec_family(nm);
+    /* (`Object.class_eval do ... end` that only defines methods writes them where they can be read) */
+    int blk = evals && owner && ac == 0 && (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) ? nt_ref(nt, id, "block") : -1;
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && pre_nt_body_only_defs(nt, nt_ref(nt, blk, "body"))) {
+      if (pre_nt_body_redefines_op(nt, nt_ref(nt, blk, "body"), 0)) ctx->core_ops_reopened = 1;
+    }
+    else if (owner && (mutator || evals)) ctx->core_ops_reopened = 1;
+    /* `String.send(:private, :==)`, `base.send(:private, :==)` */
+    else if (rk != 0 && pre_nt_is_visibility_name(nm) && pre_nt_args_name_folded(nt, av, ac, via)) ctx->core_ops_reopened = 1;
+    /* a module mixed in by `include` or `extend` is behind String, so
+       String#== is still String's own; `prepend` into String, or into a
+       receiver that may be String, is in front of it */
+    else if (is_prepend_name(nm) && maybe_string && pre_nt_prepend_of_module(nt, av, ac, via)) ctx->core_ops_reopened = 1;
+    /* (`Target = String`, then `Target.prepend(M)`) */
+    else if (is_prepend_name(nm) && rk == 1 && !owner && pre_nt_const_assigned(assigned, nassigned, leaf) &&
+             pre_nt_prepend_of_module(nt, av, ac, via)) ctx->core_ops_reopened = 1;
+    else if (owner && is_mixin_call(nm)) ctx->core_mixed = 1;
+    else if (maybe_string && mutator && pre_nt_args_name_eq(nt, av, ac, via)) ctx->core_ops_reopened = 1;
+    else if (maybe_string && evals && pre_nt_subtree_writes_eq(nt, id, 0)) ctx->core_ops_reopened = 1;
+    /* a constant such as `Target` (`Target = String`) may be String */
+    else if (rk == 1 && ((mutator && pre_nt_args_name_eq(nt, av, ac, via)) ||
+                         (evals && pre_nt_subtree_writes_eq(nt, id, 0)))) ctx->eq_in_block = 1;
+    /* `base.define_method(name)` in a hook, with `name` from a literal
+       list, and `base.class_eval "def #{name}(o) = true"` */
+    else if (rk != 0 && !owner && ((mutator && pre_nt_args_name_var(nt, av, ac, via)) ||
+                                   (evals && pre_nt_args_interp(nt, av, ac, via)))) ctx->eq_in_block = 1;
+    /* (`String.send(name, ...)`: a name read at run time) */
+    else if (owner && !via && is_send_family(nm))
+      ctx->core_ops_reopened = 1;
+  } else if (!ctx->core_ops_reopened) {
+    const char *cn = nt_str(nt, id, "name");
+    const char *rn = pre_nt_const_name(nt, recv, 1);
+    if (cn && rn && pre_nt_is_core_op_owner(rn) && is_send_family(cn))
+      ctx->core_ops_reopened = 1;   /* (a name read at run time) */
+  }
+  /* `define_method(name)` with self as the receiver and `name` from a
+     literal list, in a block of a method body */
+  if (!ctx->eq_in_block && nm && recv < 0 &&
+      ((pre_nt_is_method_mutator(nm) && pre_nt_args_name_var(nt, av, ac, via)) ||
+       ((sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval")) &&
+        pre_nt_args_interp(nt, av, ac, via))) &&
+      pre_nt_in_def_block(nt, id))
+    ctx->eq_in_block = 1;
+  /* `alias_method :==, :x` or `prepend M` with self as the receiver, in
+     a block */
+  if (!ctx->eq_in_block && nm && recv < 0 &&
+      ((is_prepend_name(nm) && pre_nt_prepend_of_module(nt, av, ac, via)) ||
+       ((pre_nt_is_method_mutator(nm) || pre_nt_is_visibility_name(nm)) &&
+        pre_nt_args_name_eq(nt, av, ac, via))) &&
+      pre_nt_in_block(nt, id))
+    ctx->eq_in_block = 1;
+  if (!ctx->core_ops_reopened && is_mixin_call(nm) &&
+      (recv < 0 || nt_kind(nt, recv) == NK_SelfNode)) {
+    /* `include M` or `self.include M` in the body of a reopened core class */
+    const int *par = nt_parents(nt);
+    for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_DefNode) break;
+      if (nt_is_class_or_mod_kind(pk)) {
+        const char *on = class_def_name(nt, p);
+        if (on && pre_nt_is_core_op_owner(on) && mo_def_is_toplevel(nt, p)) {
+          if (is_prepend_name(nm) && sp_streq(on, "String")) ctx->core_ops_reopened = 1;
+          else ctx->core_mixed = 1;
+        }
+        /* (`Target = String`, then `class Target; prepend M; end`) */
+        else if (on && pre_nt_const_assigned(assigned, nassigned, on)) {
+          if (is_prepend_name(nm)) ctx->core_ops_reopened = 1;
+          else ctx->core_mixed = 1;
+        }
+        break;
+      }
+    }
+  }
+}
+
 static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
   int ndefs = sp_pre_define_count();
-  ctx->class_name_kept = NULL;
-  ctx->allow_engine = 1;
-  ctx->allow_platform = sp_pre_target_platform_known();
-  ctx->allow_version = 1;
-  ctx->allow_object = 1;
-  ctx->allow_rbconfig = 1;
-  ctx->has_remove_const = 0;
-  ctx->core_ops_reopened = 0;
-  ctx->core_mixed = 0;
-  ctx->eq_in_block = 0;
-  ctx->cli_defined_only = 0;
-  ctx->def_shadowed = ndefs > 0 ? sp_xcalloc((size_t)ndefs, 1) : NULL;
-  ctx->match_hot = pre_nt_match_hot(nt, n0);
+  *ctx = (PreNtCtx){
+    .allow_engine = 1,
+    .allow_platform = sp_pre_target_platform_known(),
+    .allow_version = 1,
+    .allow_object = 1,
+    .allow_rbconfig = 1,
+    .def_shadowed = ndefs > 0 ? sp_xcalloc((size_t)ndefs, 1) : NULL,
+    .match_hot = pre_nt_match_hot(nt, n0),
+  };
   int nassigned = 0;
   const char **assigned = pre_nt_assigned_consts(nt, n0, &nassigned);
   for (int id = 0; id < n0; id++) {
@@ -2419,113 +2556,10 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
         pre_nt_is_rbconfig_config(nt, nt_ref(nt, id, "receiver"), 1))
       ctx->allow_rbconfig = 0;
     if (k == NK_CallNode) {
-      int ac = 0, via = 0;
-      const int *av = call_args(nt, id, &ac);
-      const char *nm = call_sent_name(nt, id, &via);
-      if (nm && is_remove_const_name(nm)) ctx->has_remove_const = 1;
-      if (nm && sp_pre_is_hash_mutator(nm, strlen(nm)) && pre_nt_is_rbconfig_config(nt, nt_ref(nt, id, "receiver"), 1))
-        ctx->allow_rbconfig = 0;
-      if (nm && is_const_set_name(nm)) {
-        const char *cn = ac > via ? vis_arg_name(nt, av[via]) : NULL;
-        if (cn) {
-          if (sp_streq(cn, "RUBY_ENGINE")) ctx->allow_engine = 0;
-          if (sp_streq(cn, "RUBY_PLATFORM")) ctx->allow_platform = 0;
-          if (sp_streq(cn, "RUBY_VERSION")) ctx->allow_version = 0;
-          if (sp_streq(cn, "Object")) ctx->allow_object = 0;
-          if (sp_streq(cn, "RbConfig")) ctx->allow_rbconfig = 0;
-        }
-        for (int i = 0; i < ndefs; i++)
-          if (!cn || sp_streq(cn, sp_pre_define_name(i))) ctx->def_shadowed[i] = 1;
-      }
-      if (!ctx->core_ops_reopened && nm) {
-        const char *leaf = NULL;
-        int rk = pre_nt_recv_kind(nt, nt_ref(nt, id, "receiver"), &leaf);
-        const char *rn = pre_nt_const_name(nt, nt_ref(nt, id, "receiver"), 1);
-        int owner = rn && pre_nt_is_core_op_owner(rn);
-        int maybe_string = rk == 2 || (rk == 1 && leaf && sp_streq(leaf, "String"));
-        int mutator = sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
-                      sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method");
-        int evals = sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") ||
-                    sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec") ||
-                    sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec");
-        /* (`Object.class_eval do ... end` that only defines methods writes them where they can be read) */
-        int blk = evals && owner && ac == 0 && (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) ? nt_ref(nt, id, "block") : -1;
-        if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && pre_nt_body_only_defs(nt, nt_ref(nt, blk, "body"))) {
-          if (pre_nt_body_redefines_op(nt, nt_ref(nt, blk, "body"), 0)) ctx->core_ops_reopened = 1;
-        }
-        else if (owner && (mutator || evals)) ctx->core_ops_reopened = 1;
-        /* `String.send(:private, :==)`, `base.send(:private, :==)` */
-        else if (rk != 0 && pre_nt_is_visibility_name(nm) && pre_nt_args_name_folded(nt, av, ac, via)) ctx->core_ops_reopened = 1;
-        /* a module mixed in by `include` or `extend` is behind String, so
-           String#== is still String's own; `prepend` into String, or into a
-           receiver that may be String, is in front of it */
-        else if (sp_streq(nm, "prepend") && maybe_string && pre_nt_prepend_of_module(nt, av, ac, via)) ctx->core_ops_reopened = 1;
-        /* (`Target = String`, then `Target.prepend(M)`) */
-        else if (sp_streq(nm, "prepend") && rk == 1 && !owner && pre_nt_const_assigned(assigned, nassigned, leaf) &&
-                 pre_nt_prepend_of_module(nt, av, ac, via)) ctx->core_ops_reopened = 1;
-        else if (owner && (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) ctx->core_mixed = 1;
-        else if (maybe_string && mutator && pre_nt_args_name_eq(nt, av, ac, via)) ctx->core_ops_reopened = 1;
-        else if (maybe_string && evals && pre_nt_subtree_writes_eq(nt, id, 0)) ctx->core_ops_reopened = 1;
-        /* a constant such as `Target` (`Target = String`) may be String */
-        else if (rk == 1 && ((mutator && pre_nt_args_name_eq(nt, av, ac, via)) ||
-                             (evals && pre_nt_subtree_writes_eq(nt, id, 0)))) ctx->eq_in_block = 1;
-        /* `base.define_method(name)` in a hook, with `name` from a literal
-           list, and `base.class_eval "def #{name}(o) = true"` */
-        else if (rk != 0 && !owner && ((mutator && pre_nt_args_name_var(nt, av, ac, via)) ||
-                                       (evals && pre_nt_args_interp(nt, av, ac, via)))) ctx->eq_in_block = 1;
-        /* (`String.send(name, ...)`: a name read at run time) */
-        else if (owner && !via && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")))
-          ctx->core_ops_reopened = 1;
-      } else if (!ctx->core_ops_reopened) {
-        const char *cn = nt_str(nt, id, "name");
-        const char *rn = pre_nt_const_name(nt, nt_ref(nt, id, "receiver"), 1);
-        if (cn && rn && pre_nt_is_core_op_owner(rn) && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")))
-          ctx->core_ops_reopened = 1;   /* (a name read at run time) */
-      }
-      /* `define_method(name)` with self as the receiver and `name` from a
-         literal list, in a block of a method body */
-      if (!ctx->eq_in_block && nm && nt_ref(nt, id, "receiver") < 0 &&
-          (((sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
-             sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method")) && pre_nt_args_name_var(nt, av, ac, via)) ||
-           ((sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") || sp_streq(nm, "instance_eval")) &&
-            pre_nt_args_interp(nt, av, ac, via))) &&
-          pre_nt_in_def_block(nt, id))
-        ctx->eq_in_block = 1;
-      /* `alias_method :==, :x` or `prepend M` with self as the receiver, in
-         a block */
-      if (!ctx->eq_in_block && nm && nt_ref(nt, id, "receiver") < 0 &&
-          ((sp_streq(nm, "prepend") && pre_nt_prepend_of_module(nt, av, ac, via)) ||
-           ((sp_streq(nm, "define_method") || sp_streq(nm, "alias_method") ||
-             sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method") ||
-             pre_nt_is_visibility_name(nm)) && pre_nt_args_name_eq(nt, av, ac, via))) &&
-          pre_nt_in_block(nt, id))
-        ctx->eq_in_block = 1;
-      if (!ctx->core_ops_reopened && nm &&
-          (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode) &&
-          (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) {
-        /* `include M` or `self.include M` in the body of a reopened core class */
-        const int *par = nt_parents(nt);
-        for (int p = par ? par[id] : -1; p >= 0; p = par[p]) {
-          NodeKind pk = nt_kind(nt, p);
-          if (pk == NK_DefNode) break;
-          if (nt_is_class_or_mod_kind(pk)) {
-            const char *on = class_def_name(nt, p);
-            if (on && pre_nt_is_core_op_owner(on) && mo_def_is_toplevel(nt, p)) {
-              if (sp_streq(nm, "prepend") && sp_streq(on, "String")) ctx->core_ops_reopened = 1;
-              else ctx->core_mixed = 1;
-            }
-            /* (`Target = String`, then `class Target; prepend M; end`) */
-            else if (on && pre_nt_const_assigned(assigned, nassigned, on)) {
-              if (sp_streq(nm, "prepend")) ctx->core_ops_reopened = 1;
-              else ctx->core_mixed = 1;
-            }
-            break;
-          }
-        }
-      }
+      pre_nt_scan_call(nt, id, ctx, ndefs, assigned, nassigned);
       continue;
     }
-    if ((nt_is_class_or_mod_kind(k)) && pre_nt_is_core_op_owner(class_def_name(nt, id)) &&
+    if (nt_is_class_or_mod_kind(k) && pre_nt_is_core_op_owner(class_def_name(nt, id)) &&
         mo_def_is_toplevel(nt, id)) {
       if (pre_nt_body_redefines_op(nt, class_def_body(nt, id), 0)) ctx->core_ops_reopened = 1;
     }
@@ -2550,15 +2584,7 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
     if (nt_int(nt, id, "cli_define", 0)) continue;
     const char *wn = engine_written(nt, id);
     if (!wn) continue;
-    if (sp_streq(wn, "RUBY_ENGINE")) ctx->allow_engine = 0;
-    else if (sp_streq(wn, "RUBY_PLATFORM")) ctx->allow_platform = 0;
-    else if (sp_streq(wn, "RUBY_VERSION")) ctx->allow_version = 0;
-    else if (sp_streq(wn, "Object") && !nt_is_class_or_mod_kind(k)) ctx->allow_object = 0;
-    else if (sp_streq(wn, "RbConfig")) ctx->allow_rbconfig = 0;
-    else if (ndefs > 0) {
-      int di = sp_pre_define_index(wn, strlen(wn));
-      if (di >= 0) ctx->def_shadowed[di] = 1;
-    }
+    pre_nt_note_const_shadow(ctx, wn, ndefs, nt_is_class_or_mod_kind(k));
   }
   /* a hook of the module mixed in may run the block on String, and the
      constant may be String */
@@ -2624,8 +2650,7 @@ static int pick_full_name(NodeTable *nt, const PickTree *t, int id, char *out, s
   char own[256], head[256] = "";
   if (!pick_const_text(nt, nt_ref(nt, id, "constant_path"), own, sizeof own)) {
     const char *nm = class_def_name(nt, id);
-    if (!nm) return 0;
-    snprintf(own, sizeof own, "%s", nm);
+    if (!nm || snprintf(own, sizeof own, "%s", nm) >= (int)sizeof own) return 0;
   }
   for (int up = t->par[id]; up >= 0; up = t->par[up])
     if (nt_kind(nt, up) == NK_ModuleNode || nt_kind(nt, up) == NK_ClassNode) {
@@ -2712,8 +2737,7 @@ static int pick_resolve(NodeTable *nt, const PickTree *t, int recv, char *out, s
     if (nt_kind(nt, up) != NK_ModuleNode && nt_kind(nt, up) != NK_ClassNode) continue;
     char full[256];
     if (!pick_full_name(nt, t, up, full, sizeof full)) return 0;
-    snprintf(want, sizeof want, "%s::%s", full, ref);
-    if (sp_streq(out, want)) return 1;
+    if (snprintf(want, sizeof want, "%s::%s", full, ref) < (int)sizeof want && sp_streq(out, want)) return 1;
   }
   return 0;
 }
@@ -2838,7 +2862,7 @@ static void pick_index(NodeTable *nt, PickTree *t) {
       for (int i = via; i < ac; i++) pick_hide(nt, t, av[i], id, 0);
       continue;
     }
-    if (sp_streq(nm, "extend") || sp_streq(nm, "include") || sp_streq(nm, "prepend")) {
+    if (is_mixin_call(nm)) {
       for (int i = via; i < ac; i++)
         if (nt_is_const_ref_kind(nt_kind(nt, av[i]))) pick_add(t, nt_str(nt, av[i], "name"), PICK_MIXED, id);
       continue;
@@ -2979,7 +3003,8 @@ static int pick_branch(NodeTable *nt, const PickTree *t, int v, const PreNtCtx *
 static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigned char *in_bo, int n0) {
   int changed = 0;
   PickTree t = {0};
-  for (int body = 0; !ctx->core_ops_reopened && body < n0; body++) {
+  if (!ctx->core_ops_reopened) NT_FOREACH_KIND(nt, NK_StatementsNode, body) {
+    if (body >= n0) break;
     if (nt_kind(nt, body) != NK_StatementsNode) continue;
     int *nb = NULL, nnb = 0, cnb = 0, taken = 0;   /* the body's new list, and the statements it holds */
     for (int at = 0;; at++) {
@@ -3046,23 +3071,82 @@ static int desugar_const_picks(NodeTable *nt, const PreNtCtx *ctx, const unsigne
   return changed;
 }
 
+/* Fold RUBY_ENGINE / RUBY_VERSION / Gem::Version comparisons (including
+   value-position expressions outside if/unless). */
+static int engine_fold_version_calls(NodeTable *nt, int n0, const unsigned char *in_bo, const PreNtCtx *pctx) {
+  if (pctx->core_ops_reopened) return 0;
+  int eng = pctx->allow_engine, ver = pctx->allow_version, changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    if (nt_kind(nt, id) != NK_CallNode || in_bo[id]) continue;
+    const char *op = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    int args = nt_ref(nt, id, "arguments");
+    int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+    if (!op || recv < 0 || ac != 1 || !av) continue;
+    int lc = 0, rc = 0, lg = 0, rg = 0;
+    const char *l = engine_operand(nt, recv, eng, ver, &lc, &lg);
+    const char *r = engine_operand(nt, av[0], eng, ver, &rc, &rg);
+    if (!l || !r || lc == rc || rg > lg || (lg && (!engine_numeric(l) || !engine_numeric(r)))) continue;
+    if (pctx->core_mixed && (lg || !sp_streq(op, "=="))) continue;
+    int cmp = lg ? engine_version_cmp(l, r) : strcmp(l, r);
+    int truth = engine_eval_cmp_op(op, cmp, 1);
+    if (truth < 0 && !lg && sp_streq(op, "start_with?"))
+      truth = strncmp(l, r, strlen(r)) == 0;
+    if (truth < 0) continue;
+    engine_blank(nt, recv);
+    engine_blank(nt, args);
+    nt_node_reset(nt, id, truth ? "TrueNode" : "FalseNode");
+    nt_pass_flag_set(nt, id, NT_PF_ENGINE_CHECK);
+    changed = 1;
+  }
+  return changed;
+}
+
+/* Drop trailing statements after an engine-settled conditional whose live
+   branch unconditionally ends in `return`. */
+static int engine_prune_after_return(NodeTable *nt) {
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, id) {
+    if (nt_kind(nt, id) != NK_StatementsNode) continue;
+    int n = 0; const int *st = nt_arr(nt, id, "body", &n);
+    for (int k = 0; k < n - 1; k++) {
+      NodeKind sk = nt_kind(nt, st[k]);
+      int pred = nt_is_cond_kind(sk) ? nt_ref(nt, st[k], "predicate") : -1;
+      if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) <= 0 || (nt_kind(nt, pred) == NK_TrueNode) != (sk == NK_IfNode)) continue;
+      int body = nt_ref(nt, st[k], "statements");
+      int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+      if (bn == 0 || nt_kind(nt, bb[bn - 1]) != NK_ReturnNode) continue;
+      int *keep = sp_xmalloc(sizeof(int) * (size_t)n);
+      memcpy(keep, st, sizeof(int) * (size_t)n);
+      for (int j = k + 1; j < n; j++) {
+        pre_nt_record_dead_locals(nt, id, keep[j]);
+        engine_blank(nt, keep[j]);
+      }
+      nt_node_set_arr(nt, id, "body", keep, k + 1);
+      free(keep);
+      changed = 1;
+      st = nt_arr(nt, id, "body", &n);
+    }
+  }
+  return changed;
+}
+
 int desugar_engine_branches(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int changed = 0;
-  g_engine_mixes = -1;
   unsigned char *in_pat = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
   unsigned char *in_bo = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
-  for (int id = 0; id < n0; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_InNode) {
-      int pat = nt_ref(nt, id, "pattern");
-      if (pat >= 0 && pat < n0) in_pat[pat] = 1;
-    }
-    else if (k == NK_ClassNode) {
-      const char *sn = pre_nt_const_name(nt, nt_ref(nt, id, "superclass"), 1);
-      if (sn && sp_streq(sn, "BasicObject")) pre_nt_mark_subtree(nt, nt_ref(nt, id, "body"), in_bo, n0);
-    }
+  NT_FOREACH_KIND(nt, NK_InNode, id) {
+    if (id >= n0) break;
+    int pat = nt_ref(nt, id, "pattern");
+    if (pat >= 0 && pat < n0) in_pat[pat] = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_ClassNode, id) {
+    if (id >= n0) break;
+    const char *sn = pre_nt_const_name(nt, nt_ref(nt, id, "superclass"), 1);
+    if (sn && sp_streq(sn, "BasicObject")) pre_nt_mark_subtree(nt, nt_ref(nt, id, "body"), in_bo, n0);
   }
   PreNtCtx pctx;
   signed char class_name_kept = 0;
@@ -3074,7 +3158,6 @@ int desugar_engine_branches(Compiler *c) {
     pre_nt_scan_ctx(nt, n0, &pctx);
   }
   pctx.class_name_kept = &class_name_kept;
-  int eng = pctx.allow_engine, ver = pctx.allow_version;
   /* every guard is decided against the load record as the first question
      finds it: a fold rewrites a predicate and moves no statement, and a
      class statement that stands under another guard is not surely run in
@@ -3094,38 +3177,10 @@ int desugar_engine_branches(Compiler *c) {
     if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0 || !literal_cond_has_def(nt, id)) continue;
     int truth = literal_truth(nt, pred);
     if (truth < 0) continue;
-    pre_nt_record_dead_locals(nt, id, pred);
-    int nr = nt_num_refs(nt, pred);
-    for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
-    nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
-    nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
+    engine_settle_pred(nt, id, pred, truth);
     changed = 1;
   }
-  /* Fold RUBY_ENGINE / RUBY_VERSION / Gem::Version comparisons (including
-     value-position expressions outside if/unless). */
-  for (int id = 0; !pctx.core_ops_reopened && id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || in_bo[id]) continue;
-    const char *op = nt_str(nt, id, "name");
-    int recv = nt_ref(nt, id, "receiver");
-    int args = nt_ref(nt, id, "arguments");
-    int ac = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    if (!op || recv < 0 || ac != 1 || !av) continue;
-    int lc = 0, rc = 0, lg = 0, rg = 0;
-    const char *l = engine_operand(nt, recv, eng, ver, &lc, &lg);
-    const char *r = engine_operand(nt, av[0], eng, ver, &rc, &rg);
-    if (!l || !r || lc == rc || rg > lg || (lg && (!engine_numeric(l) || !engine_numeric(r)))) continue;
-    if (pctx.core_mixed && (lg || !sp_streq(op, "=="))) continue;
-    int cmp = lg ? engine_version_cmp(l, r) : strcmp(l, r);
-    int truth = sp_streq(op, "==") ? cmp == 0 : sp_streq(op, "!=") ? cmp != 0 : sp_streq(op, "<") ? cmp < 0 :
-                sp_streq(op, "<=") ? cmp <= 0 : sp_streq(op, ">") ? cmp > 0 : sp_streq(op, ">=") ? cmp >= 0 :
-                sp_streq(op, "start_with?") && !lg ? strncmp(l, r, strlen(r)) == 0 : -1;
-    if (truth < 0) continue;
-    engine_blank(nt, recv);
-    engine_blank(nt, args);
-    nt_node_reset(nt, id, truth ? "TrueNode" : "FalseNode");
-    nt_pass_flag_set(nt, id, NT_PF_ENGINE_CHECK);
-    changed = 1;
-  }
+  changed |= engine_fold_version_calls(nt, n0, in_bo, &pctx);
   /* Evaluate composite constant predicates in if/unless/ternary/modifier guards
      (RUBY_PLATFORM, RUBY_ENGINE, RUBY_VERSION, -D NAME, defined?, !, &&, ||,
      include?, start_with?, end_with?, ==, !=, <, <=, >, >=). */
@@ -3136,12 +3191,7 @@ int desugar_engine_branches(Compiler *c) {
     if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
     int used = 0; Mv v;
     if (!pre_nt_eval(nt, pred, &pctx, !in_bo[id], &v, &used, 0) || !used) continue;
-    int truth = mv_truthy(v);
-    pre_nt_record_dead_locals(nt, id, pred);
-    int nr = nt_num_refs(nt, pred);
-    for (int i = 0; i < nr; i++) engine_blank(nt, nt_ref_at(nt, pred, i));
-    nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
-    nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
+    engine_settle_pred(nt, id, pred, mv_truthy(v));
     changed = 1;
   }
   for (int id = 0; id < n0; id++) {
@@ -3149,43 +3199,14 @@ int desugar_engine_branches(Compiler *c) {
     if ((!nt_is_cond_kind(k)) || in_pat[id]) continue;
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) <= 0) continue;
-    int runs_statements = (nt_kind(nt, pred) == NK_TrueNode) == (k == NK_IfNode);
-    const char *dead = runs_statements ? (k == NK_IfNode ? "subsequent" : "else_clause") : "statements";
-    int d = nt_ref(nt, id, dead);
-    if (d < 0) continue;
-    pre_nt_record_dead_locals(nt, id, d);
-    engine_blank(nt, d);
-    nt_node_set_ref(nt, id, dead, -1);
-    changed = 1;
+    changed |= engine_prune_dead_branch(nt, id, k, nt_kind(nt, pred) == NK_TrueNode);
   }
   changed |= desugar_const_picks(nt, &pctx, in_bo, n0);
   free(pctx.def_shadowed);
   free((void *)pctx.match_hot);
   free(in_pat);
   free(in_bo);
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) != NK_StatementsNode) continue;
-    int n = 0; const int *st = nt_arr(nt, id, "body", &n);
-    for (int k = 0; k < n - 1; k++) {
-      NodeKind sk = nt_kind(nt, st[k]);
-      int pred = nt_is_cond_kind(sk) ? nt_ref(nt, st[k], "predicate") : -1;
-      if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) <= 0 || (nt_kind(nt, pred) == NK_TrueNode) != (sk == NK_IfNode)) continue;
-      int body = nt_ref(nt, st[k], "statements");
-      int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-      if (bn == 0 || nt_kind(nt, bb[bn - 1]) != NK_ReturnNode) continue;
-      int *keep = malloc(sizeof(int) * (size_t)n);
-      if (!keep) break;
-      memcpy(keep, st, sizeof(int) * (size_t)n);
-      for (int j = k + 1; j < n; j++) {
-        pre_nt_record_dead_locals(nt, id, keep[j]);
-        engine_blank(nt, keep[j]);
-      }
-      nt_node_set_arr(nt, id, "body", keep, k + 1);
-      free(keep);
-      changed = 1;
-      st = nt_arr(nt, id, "body", &n);
-    }
-  }
+  changed |= engine_prune_after_return(nt);
   /* In a class or module body, or at the top level, a settled engine check
      is spliced away: the live branch's statements take the if's place, so a
      declaration the body scans for (native_lib, native_func, include,
@@ -3214,11 +3235,7 @@ int desugar_engine_branches(Compiler *c) {
 /* Does block blk of call `call` run as the body of a class: a class_eval's, a class builder's? */
 static int vsec_block_is_body(const NodeTable *nt, int call, int blk) {
   if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
-  if (class_eval_block(nt, call) == blk) return 1;
-  int rv = nt_ref(nt, call, "receiver");
-  const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL, *cn = nt_str(nt, call, "name");
-  return rn && cn && ((sp_streq(cn, "new") && (sp_streq(rn, "Class") || sp_streq(rn, "Module") || sp_streq(rn, "Struct"))) ||
-                      (sp_streq(cn, "define") && sp_streq(rn, "Data")));
+  return class_eval_block(nt, call) == blk || pre_nt_is_record_ctor(nt, call, 0);
 }
 /* The class, module or block whose body node id runs in, no def, lambda or other block between; -1 for none */
 static int vsec_frame(const NodeTable *nt, const int *par, int id) {
@@ -3301,7 +3318,7 @@ static void vsec_ctx_make(VsecCtx *x) {
     if (at < 0) {
       anh_add(&x->names, wn);
       at = anh_find(&x->names, wn);
-      if (at >= x->cnode) x->node = sp_xrealloc(x->node, sizeof(int) * (size_t)(x->cnode = 2 * at + 16));
+      SP_VEC_ENSURE(x->node, x->cnode, at + 1, 16);
       while (x->nnode <= at) x->node[x->nnode++] = -1;
       x->node[at] = id;
     }
@@ -3342,31 +3359,15 @@ static int vsec_const_value(VsecCtx *x, int id) {
 static int vsec_eval(VsecCtx *x, int id, Mv *out, int depth) {
   NodeTable *nt = x->nt;
   if (id < 0 || depth > 64) return 0;
+  if (engine_eval_scalar_lit(nt, id, 1, 1, out)) return 1;
   switch (nt_kind(nt, id)) {
-    case NK_TrueNode: *out = (Mv){ .k = MV_TRUE }; return 1;
-    case NK_FalseNode: *out = (Mv){ .k = MV_FALSE }; return 1;
-    case NK_NilNode: *out = mv_nil(); return 1;
-    case NK_IntegerNode:
-      if (nt_str(nt, id, "bigval")) return 0;
-      *out = (Mv){ .k = MV_INT, .i = nt_int(nt, id, "value", 0) };
-      return 1;
-    case NK_StringNode: case NK_SymbolNode: {
-      int sym = nt_kind(nt, id) == NK_SymbolNode;
-      const char *s = nt_str(nt, id, sym ? "value" : "content");
-      if (!s || nt_str_len(nt, id, sym ? "value" : "content") != strlen(s)) return 0;
-      *out = (Mv){ .k = sym ? MV_SYM : MV_STR, .s = (char *)s, .slen = strlen(s) };
-      return 1;
-    }
     case NK_ConstantReadNode: {
       int v = vsec_const_value(x, id);
-      NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
-      return (vk == NK_TrueNode || vk == NK_FalseNode || vk == NK_NilNode || vk == NK_IntegerNode || vk == NK_StringNode ||
-              vk == NK_SymbolNode) && vsec_eval(x, v, out, depth + 1);
+      return depth < 64 && v >= 0 && engine_eval_scalar_lit(nt, v, 1, 1, out);
     }
     case NK_ParenthesesNode: {
-      int body = nt_ref(nt, id, "body"), n = 0;
-      const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-      return n == 1 && vsec_eval(x, b[0], out, depth + 1);
+      int inner = engine_paren_inner(nt, id, NULL);
+      return inner >= 0 && vsec_eval(x, inner, out, depth + 1);
     }
     case NK_AndNode: case NK_OrNode:
       if (!vsec_eval(x, nt_ref(nt, id, "left"), out, depth + 1)) return 0;
@@ -3383,16 +3384,11 @@ static int vsec_eval(VsecCtx *x, int id, Mv *out, int depth) {
         return 1;
       }
       if (!vsec_eval(x, av[0], &r, depth + 1)) return 0;
-      int eq = sp_streq(op, "=="), ne = sp_streq(op, "!="), same = l.k == r.k, cmp = 0, t;
+      int same = l.k == r.k, cmp = same ? 0 : 1;
       if (same && l.k == MV_INT) cmp = l.i < r.i ? -1 : l.i > r.i;
       else if (same && (l.k == MV_STR || l.k == MV_SYM)) cmp = strcmp(l.s, r.s);
-      if (eq || ne) t = (same && !cmp) == eq;
-      else if (!same || (l.k != MV_INT && l.k != MV_STR)) return 0;
-      else if (sp_streq(op, "<")) t = cmp < 0;
-      else if (sp_streq(op, "<=")) t = cmp <= 0;
-      else if (sp_streq(op, ">")) t = cmp > 0;
-      else if (sp_streq(op, ">=")) t = cmp >= 0;
-      else return 0;
+      int t = engine_eval_cmp_op(op, cmp, same && (l.k == MV_INT || l.k == MV_STR));
+      if (t < 0) return 0;
       *out = (Mv){ .k = t ? MV_TRUE : MV_FALSE };
       return 1;
     }
@@ -3414,9 +3410,9 @@ int desugar_vis_section_words(Compiler *c) {
   VsecCtx x = { .nt = nt, .n0 = n0 };
   const int *par = NULL;
   int *conds = NULL, nc = 0, cc = 0;
-  for (int id = 0; id < n0; id++) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
     int skip = 0, ac = 0, sent = 0;
-    if (nt_kind(nt, id) != NK_CallNode) continue;
     if (!an_visibility_word(nt, id)) {
       if (!is_send_family(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
       const char *w = vis_word_call(nt, id, &skip);
@@ -3463,7 +3459,7 @@ int desugar_vis_section_words(Compiler *c) {
     }
     for (int p = par[id]; p >= 0 && p != f; p = par[p])
       if (nt_is_cond_kind(nt_kind(nt, p))) {
-        if (nc == cc) conds = sp_xrealloc(conds, sizeof(int) * (size_t)(cc = cc ? 2 * cc : 16));
+        SP_VEC_ENSURE(conds, cc, nc + 1, 16);
         conds[nc++] = p;
       }
   }
@@ -3473,11 +3469,7 @@ int desugar_vis_section_words(Compiler *c) {
     if (!x.ready) vsec_ctx_make(&x);
     Mv v;
     if (vsec_in_basic_object(nt, par, id) || !vsec_eval(&x, pred, &v, 0)) continue;
-    int truth = mv_truthy(v), nr = nt_num_refs(nt, pred);
-    pre_nt_record_dead_locals(nt, id, pred);
-    for (int j = 0; j < nr; j++) engine_blank(nt, nt_ref_at(nt, pred, j));
-    nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
-    nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
+    engine_settle_pred(nt, id, pred, mv_truthy(v));
     changed = 1;
   }
   vsec_ctx_free(&x);
@@ -3556,7 +3548,7 @@ static int vsec_lower_words(NodeTable *nt, int id, const char *var) {
   }
   int nch = 0, cch = 0, *ch = NULL, one;
   for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &one); ) {   /* (the writes add nodes) */
-    if (nch == cch) ch = sp_xrealloc(ch, sizeof(int) * (size_t)(cch = cch ? 2 * cch : 8));
+    SP_VEC_ENSURE(ch, cch, nch + 1, 8);
     ch[nch++] = one;
   }
   for (int i = 0; i < nch; i++) set |= vsec_lower_words(nt, ch[i], var);
@@ -3565,7 +3557,7 @@ static int vsec_lower_words(NodeTable *nt, int id, const char *var) {
 }
 typedef struct { int *v, n, cap; } VsecList;
 static void vsec_push(VsecList *l, int id) {
-  if (l->n == l->cap) l->v = sp_xrealloc(l->v, sizeof(int) * (size_t)(l->cap = l->cap ? 2 * l->cap : 16));
+  SP_VEC_ENSURE(l->v, l->cap, l->n + 1, 16);
   l->v[l->n++] = id;
 }
 /* `<word> :name if var == <word's number>` after a def at `like` */
@@ -3701,7 +3693,10 @@ static int vsec_body(Compiler *c, int body, int is_class, int *own) {
 int desugar_vis_section_conds(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, own = -1, words = 0;
-  for (int id = 0; id < n0 && !words; id++) words = an_visibility_word(nt, id) != 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    if (an_visibility_word(nt, id) != 0) { words = 1; break; }
+  }
   if (!words) return 0;
   for (int id = 0; id < n0; id++) {
     NodeKind k = nt_kind(nt, id);

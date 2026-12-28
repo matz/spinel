@@ -110,7 +110,8 @@ typedef struct {
                                   descriptor; this carries the ORIGINAL fd (+1,
                                   0 = unset) so #fileno answers it (#4208) */
   unsigned int wown_gen;       /* sp_io_child_fds_gen when this wown pipe write
-                                  end was created (0 when !wown) */
+                                  end or own_buf handle was created (0 for
+                                  inherited, for_fd, or SCM_RIGHTS handles) */
   unsigned int wnb_gen;        /* packed (sp_io_nb_clear_gen << 2) | state,
                                   accessed atomically: low 2 bits are 0 not
                                   asked, 1 O_NONBLOCK, 2 blocking (#4307);
@@ -132,6 +133,10 @@ typedef struct {
                                   (sp_io_stat_handle, sp_cold.c) */
   int popen_pid;               /* IO.popen without a block: the child the
                                   close reaps, setting $? (0 for none) */
+  char *wbuf;                  /* unsent output bytes preserved when a parked
+                                  flush of stdio output timed out or failed */
+  size_t wlen;
+  unsigned char wlock;
 } sp_File;
 
 sp_RbVal sp_File_timeout(sp_File *f);

@@ -220,20 +220,20 @@ static void close_redirect_srcs(int in_fd, int out_fd, int err_fd) {
 void sp_process_give_blocking(int in_fd, int out_fd, int err_fd) {
   int fds[3] = { in_fd, out_fd, err_fd };
   for (int i = 0; i < 3; i++) if (fds[i] == -1) fds[i] = i;
-  int given = 0;
   /* sp_io_nb_lock (all stripes of sp_io_nb_stripes): a clear between another
      thread's set of the flag and its read(2) or write(2) would leave that
-     call waiting (sp_io.c) */
+     call waiting (sp_io.c). Always bump child_fds_gen even when 0..2 are
+     closed, because extra redirections (3 => io) or close_others: false may
+     still share open file descriptions with the child. */
   extern void sp_io_nb_lock(void), sp_io_nb_unlock(void);
   extern void sp_io_child_fds_given(void);
   sp_io_nb_lock();
   for (int i = 0; i < 3; i++) {
     if (fds[i] < 0) continue;
-    given = 1;
     int fl = fcntl(fds[i], F_GETFL);
     if (fl >= 0 && (fl & O_NONBLOCK)) fcntl(fds[i], F_SETFL, fl & ~O_NONBLOCK);
   }
-  if (given) sp_io_child_fds_given();
+  sp_io_child_fds_given();
   sp_io_nb_unlock();
 }
 

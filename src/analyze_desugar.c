@@ -58649,16 +58649,27 @@ static int cn_module_macro_stmt(const NodeTable *nt, int d) {
       !is_module_new(nt_str(nt, mr, "name"), nt_str(nt, av[0], "name")) || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
   return ss[0];
 }
+/* Does the statement read what its place in the source decides: a constant but Module, a class variable, or
+   Module.nesting? A method defined in it reads them by that place too. */
+static int cn_reads_lexical_scope(const NodeTable *nt, int node) {
+  NodeKind k = nt_kind(nt, node);
+  const char *nm = nt_str(nt, node, "name");
+  if (k == NK_ConstantPathNode || (k == NK_ConstantReadNode && !sp_streq(nm, "Module"))) return 1;
+  if (nm && ((nm[0] == '@' && nm[1] == '@') || (k == NK_CallNode && sp_streq(nm, "nesting")))) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) if (cn_reads_lexical_scope(nt, ch)) return 1;
+  return 0;
+}
 /* Does the statement mean the same in the class body as in the method: no return, yield, super or rest of the frame, no
-   write of a parameter, and, where the two stand in different bodies (moved), no constant but Module? */
+   write of a parameter? (`eval` reads the frame's locals by name.) */
 static int cn_macro_stmt_moves(const NodeTable *nt, int node, char *const *params, int np, int moved) {
-  static const char *const frame[] = { "binding", "__method__", "block_given?", "caller", "caller_locations", "local_variables" };
+  static const char *const frame[] = { "binding", "__method__", "__callee__", "block_given?", "caller", "caller_locations",
+                                       "local_variables", "eval" };
   NodeKind k = nt_kind(nt, node);
   const char *nm = nt_str(nt, node, "name");
   if (k == NK_ReturnNode || k == NK_YieldNode) return 0;
   if (k == NK_DefNode) return 1;
   if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && moved) return 0;
-  if (moved && (k == NK_ConstantPathNode || (k == NK_ConstantReadNode && !sp_streq(nm, "Module")))) return 0;
   if (k == NK_CallNode && nm && nt_ref(nt, node, "receiver") < 0)
     for (size_t i = 0; i < sizeof frame / sizeof *frame; i++) if (sp_streq(nm, frame[i])) return 0;
   if (nm && k != NK_CallNode && k != NK_LocalVariableReadNode && nt_is_lvar_kind(k))
@@ -58740,6 +58751,37 @@ static int cn_macro_reaches(const NodeTable *nt, const int *parent, const int *o
   }
   return 0;
 }
+/* May the program take a method named nm away: `undef nm`, or remove_method or undef_method given the name, or one that
+   is not a literal, or called by a send? */
+static int cn_name_taken_away(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int n = 0;
+    const int *ns = nt_arr(nt, u, "names", &n);
+    for (int i = 0; i < n; i++) {
+      const char *l = an_literal_name(nt, ns[i]);
+      if (!l || sp_streq(l, nm)) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) {
+    const char *l = nt_str(nt, y, "value");
+    if (l && (is_remove_method_name(l) || is_undef_method_name(l))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_StringNode, y) {
+    const char *l = nt_str(nt, y, "content");
+    if (l && (is_remove_method_name(l) || is_undef_method_name(l))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, k) {
+    const char *cn = nt_str(nt, k, "name");
+    if (!cn || nt_int(nt, k, "node_bi", 0) || !(is_remove_method_name(cn) || is_undef_method_name(cn))) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, k, &n);
+    for (int i = 0; i < n; i++) {
+      const char *l = an_literal_name(nt, av[i]);
+      if (!l || sp_streq(l, nm)) return 1;
+    }
+  }
+  return 0;
+}
 /* A class body's call, with literal arguments, of a class method that only mixes in a module it makes from them:
 
      def self.fields(*names) = include(Module.new { names.each { |n| define_method(n) { n } } })
@@ -58768,7 +58810,7 @@ static int cn_expand_module_macros(Compiler *c) {
     int st = defs == 1 && d < n0 ? cn_module_macro_stmt(nt, d) : -1;
     if (st < 0 || order[d] > order[id] || !order[d] || comp_name_reader_any(c, nm) ||
         !value_block_name_free_scan(c, nm, NB_NO_DEFS, skip, n0) ||
-        !cn_macro_reaches(nt, parent, order, cls, id, d, &moved)) continue;
+        cn_name_taken_away(nt, nm) || !cn_macro_reaches(nt, parent, order, cls, id, d, &moved)) continue;
     const int *av = nt_call_args(nt, id, &ac);
     int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, sn = 0, kn = 0, ok = 1;
     const int *rq = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
@@ -58789,7 +58831,7 @@ static int cn_expand_module_macros(Compiler *c) {
     }
     int *args = sp_xmalloc(sizeof *args * (size_t)(ac + 1));
     if (ac) memcpy(args, av, sizeof *args * (size_t)ac);
-    if (cn_macro_stmt_moves(nt, st, params, np, moved)) {
+    if (cn_macro_stmt_moves(nt, st, params, np, moved) && !(moved && cn_reads_lexical_scope(nt, st))) {
       int list = parent[id], ln = 0, k = 0;
       int copy = nt_clone_subtree(nt, st);
       cn_macro_rename(nt, copy, 0, params, held, np);

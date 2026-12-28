@@ -1,0 +1,13 @@
+# The module a class method makes from its arguments reads a constant and a class
+# variable of the class that calls it, its own.
+class Example
+  LIMIT = 3
+  @@n = 2
+  def self.make(name)
+    include(Module.new { attr_reader name; def k = [LIMIT, @@n] })
+  end
+  def gone = 1
+  undef gone
+  make :x
+end
+p Example.new.k, Example.new.x

@@ -67969,7 +67969,10 @@ static int pw_widen_iter_block_params(Compiler *c) {
 static int pw_widen_array_pushes_and_splices(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  /* (12) a typed array local or ivar pushed a boxed value */
+  /* (12) a typed array local pushed a boxed value. An ivar's Array is not
+     retyped here, after the fixpoint: the slots it shares the Array with
+     would keep the old type, and the store a copy (widen_boxed_array_sources
+     widens them together) */
   for (int u = comp_kind_first(c, NK_CallNode); u >= 0; u = comp_kind_next(c, u)) {
     if (nt_kind(nt, u) != NK_CallNode) continue;
     const char *pn = nt_str(nt, u, "name");
@@ -67988,13 +67991,6 @@ static int pw_widen_array_pushes_and_splices(Compiler *c) {
       /* only an array the local built (#4412) */
       if (!pw_local_owns_array(c, recv, rn)) continue;
       lv_set_type(lv, TY_POLY_ARRAY); changed = 1;
-    }
-    else if (rk == NK_InstanceVariableReadNode) {
-      const char *rn = nt_str(nt, recv, "name");
-      int cid = rn ? comp_ivar_owner(c, recv) : -1;
-      int iv = cid >= 0 ? comp_ivar_index(&c->classes[cid], rn) : -1;
-      if (iv >= 0 && ty_is_prim_array(c->classes[cid].ivar_types[iv]))
-        { ivar_set_type(&c->classes[cid], iv, TY_POLY_ARRAY); changed = 1; }
     }
   }
   /* (13) a splice into a typed array from a source that is a poly array now (#4764) */

@@ -34,7 +34,9 @@ static int boxed_store_widens(int how, int fit, TyKind arr) {
   TyKind e = ty_array_elem(arr);
   switch (how) {
   case BOXED_STORE_NUMERIC: return e == TY_INT || e == TY_FLOAT;
-  case BOXED_STORE_KIND: return vk_of_type(e) != fit;
+  /* (under promote a boxed Integer may be one past the word, which an
+     Array of Integers has no room for) */
+  case BOXED_STORE_KIND: return vk_of_type(e) != fit || (g_promote_mode && e == TY_INT);
   case BOXED_STORE_OPW_FLOAT: return e == TY_INT;
   default: return 1;
   }
@@ -9558,8 +9560,184 @@ static int iwcu_param_boxed_idx_store(Compiler *c, Scope *lsc, LocalVar *lv, Iwc
   return changed;
 }
 
+static const struct MethodLeavesEntry *comp_method_leaves_entry(Compiler *c, int mi);
+static int layout_source_arg(Compiler *c, Scope *m, const int *argv, const ArgLayout *L, int i);
+/* A walk back from a Hash to where it may come from, for a Hash of a
+   declared kind, which no store widens: the values still to read, and each
+   variable (of scope sc or class cls) and method (nameless) already read,
+   once each, so that a cycle or a recursive method ends it. */
+typedef struct {
+  struct HashDeclSlot { int sc, cls; const char *name; } *at;
+  int n, cap;
+  int *todo, ntodo, ctodo;
+} HashDeclWalk;
+static int hash_decl_enter(HashDeclWalk *w, int sc, int cls, const char *name) {
+  for (int i = 0; i < w->n; i++)
+    if (w->at[i].sc == sc && w->at[i].cls == cls &&
+        (name && w->at[i].name ? sp_streq(w->at[i].name, name) : name == w->at[i].name)) return 0;
+  SP_VEC_ENSURE(w->at, w->cap, w->n + 1, 16);
+  w->at[w->n++] = (struct HashDeclSlot){ sc, cls, name };
+  return 1;
+}
+static int hash_decl_push(const VpLeaf *leaf, void *ud) {
+  HashDeclWalk *w = ud;
+  if (leaf->kind == VPK_NIL || leaf->kind == VPK_GAVE_UP || leaf->node < 0) return 0;
+  SP_VEC_ENSURE(w->todo, w->ctodo, w->ntodo + 1, 16);
+  w->todo[w->ntodo++] = leaf->node;
+  return 0;
+}
+/* ...each value `v` may be (an arm of a conditional) is to be read */
+static void hash_decl_add(Compiler *c, HashDeclWalk *w, int v) {
+  if (v >= 0) for_each_value_position(c->nt, v, VPS_ALL | VP_WRITES, hash_decl_push, w);
+}
+static int hash_kept_kind(TyKind t) { return ty_is_hash(t) && t != TY_POLY_POLY_HASH; }
+static int is_plain_or_cond_write(NodeKind k) {
+  return k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
+         k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode ||
+         k == NK_InstanceVariableAndWriteNode;
+}
+/* Is instance variable `nm` of class cls declared such a Hash? If not, what
+   is written to it, by an assignment or through its attr_writer, is to be
+   read. (A setter the program defines assigns it in its body.) */
+static int ivar_hash_declared(Compiler *c, int cls, const char *nm, HashDeclWalk *w) {
+  const NodeTable *nt = c->nt;
+  if (!nm || cls < 0 || !hash_decl_enter(w, -1, cls, nm)) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_ivar_pinned(&c->classes[k], nm)) continue;
+    int iv = comp_ivar_index(&c->classes[k], nm);
+    if (iv >= 0 && hash_kept_kind(c->classes[k].ivar_types[iv]) &&
+        (ivar_class_line(c, cls, k) || ivar_class_line(c, k, cls))) return 1;
+  }
+  vk_writes_build(c);
+  unsigned h = vk_name_hash(nm);
+  for (int i = vk_index_first(vk_writes.v, vk_writes.n, h); i < vk_writes.n && vk_writes.v[i].h == h; i++) {
+    int n = vk_writes.v[i].node;
+    if (vk_writes.v[i].vkind != 2 || !is_plain_or_cond_write(nt_kind(nt, n)) ||
+        !sp_streq(nt_str(nt, n, "name"), nm)) continue;
+    Scope *ws = comp_scope_of(c, n);
+    int wc = ws && ws->class_id >= 0 ? ws->class_id : c->toplevel_class;
+    if (ivar_class_line(c, cls, wc) || ivar_class_line(c, wc, cls)) hash_decl_add(c, w, nt_ref(nt, n, "value"));
+  }
+  char setter[256];
+  snprintf(setter, sizeof setter, "%s=", nm + 1);
+  for (int id = an_calls_named_first(c, setter); id >= 0; id = an_calls_named_next(id)) {
+    int recv = nt_ref(nt, id, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+    int k = ty_is_object(rt) ? ty_object_class(rt) : cls;
+    MethodLookup ml = { .def_class = -1 };
+    if (an == 1 && (ivar_class_line(c, cls, k) || ivar_class_line(c, k, cls)) &&
+        call_attr_target(c, id, k, nm + 1, CT_WRITER, &ml)) hash_decl_add(c, w, av[0]);
+  }
+  return 0;
+}
+/* A splat can supply a declared Hash through an Array held in a local.
+   Use the element at the layout's index, or ask the gather which elements
+   can reach the parameter after expanding this literal. */
+static void hash_decl_splat(Compiler *c, Scope *m, const int *av, const ArgLayout *L, int pi, HashDeclWalk *w) {
+  const NodeTable *nt = c->nt;
+  for (int s = 0; s < L->pos_argc; s++) {
+    if (nt_kind(nt, av[s]) != NK_SplatNode || (!L->gather && s != L->splat)) continue;
+    int expr = nt_ref(nt, av[s], "expression");
+    if (expr < 0) continue;
+    ContainerLiterals lits = { .or_writes = 1 };
+    container_literals(c, expr, &lits, 0);
+    for (int j = 0; j < lits.count; j++) {
+      if (nt_kind(nt, lits.items[j]) != NK_ArrayNode) continue;
+      int en = 0;
+      const int *ev = nt_arr(nt, lits.items[j], "elements", &en);
+      if (!en) continue;
+      if (!L->gather || (L->from[pi] == ARG_ELEM && !nt_argv_has_splat(nt, av, s))) {
+        int at = L->arg[pi] - (L->gather ? s : 0);
+        if (at >= 0 && at < en) hash_decl_add(c, w, ev[at]);
+        continue;
+      }
+      int n = L->pos_argc - 1 + en;
+      int *args = sp_xmalloc((size_t)n * sizeof(int));
+      memcpy(args, av, s * sizeof(int));
+      memcpy(args + s, ev, en * sizeof(int));
+      memcpy(args + s + en, av + s + 1, (L->pos_argc - s - 1) * sizeof(int));
+      for (int k = 0; k < en; k++)
+        if (gather_reaches(c, m, args, n, L->gather_kwh, s + k, pi)) hash_decl_add(c, w, ev[k]);
+      free(args);
+    }
+    free_container_literals(&lits);
+  }
+}
+/* Visit a local once, including both its writes and any incoming arguments.
+   A parameter can occur on the right of its own assignment. */
+static int local_hash_declared(Compiler *c, Scope *m, const char *nm, HashDeclWalk *w) {
+  const NodeTable *nt = c->nt;
+  int mi = (int)(m - c->scopes), pi = -1, n = 0;
+  LocalVar *lv = scope_local(m, nm);
+  if (!lv || lv->is_block_param || !hash_decl_enter(w, mi, -1, nm)) return 0;
+  if (lv->is_param && lv->rbs_seeded) return hash_kept_kind(lv->type);
+  for (int id = comp_lvw_first_sc(c, mi, nm); id >= 0; id = comp_lvw_next_sc(c, id))
+    if (is_plain_or_cond_write(nt_kind(nt, id)) && comp_scope_of(c, id) == m && sp_streq(nt_str(nt, id, "name"), nm))
+      hash_decl_add(c, w, nt_ref(nt, id, "value"));
+  if (!lv->is_param) return 0;
+  for (int i = 0; i < m->nparams && pi < 0; i++)
+    if (m->pnames[i] && sp_streq(m->pnames[i], nm)) pi = i;
+  const int *ids = pi >= 0 ? vk_call_candidates(c, mi, &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, ids[i]) != NK_CallNode || backprop_call_target(c, ids[i]) != mi) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, ids[i], &an);
+    int kwh = an > 0 && nt_kind(nt, av[an - 1]) == NK_KeywordHashNode ? av[an - 1] : -1;
+    ArgLayout L;
+    arg_layout_untyped(c, m, av, kwh >= 0 ? an - 1 : an, kwh, &L);
+    int a = layout_source_arg(c, m, av, &L, pi);
+    if (a < 0 && pi < L.n && L.from[pi] == ARG_DEFAULT) a = m->pdefault[pi];
+    if (a < 0 && pi < L.n && (L.from[pi] == ARG_ELEM || L.from[pi] == ARG_GATHERED))
+      hash_decl_splat(c, m, av, &L, pi, w);
+    arg_layout_free(&L);
+    hash_decl_add(c, w, a);
+  }
+  return 0;
+}
+/* Is the value `a` declared such a Hash? If not, what it reads is to be
+   read: a variable's writes, or the instance variable a reader answers, or
+   what a method does. */
+static int hash_declared(Compiler *c, int a, HashDeclWalk *w) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, a);
+  const char *nm = nt_str(nt, a, "name");
+  Scope *sc = comp_scope_of(c, a);
+  int own = sc && sc->class_id >= 0 ? sc->class_id : c->toplevel_class;
+  if (!nm) return 0;
+  if (k == NK_InstanceVariableReadNode) return ivar_hash_declared(c, own, nm, w);
+  if (k == NK_LocalVariableReadNode && sc) return local_hash_declared(c, sc, nm, w);
+  if (k != NK_CallNode) return 0;
+  int mi = backprop_call_target(c, a);
+  if (mi >= 0) {
+    if (c->scopes[mi].ret_rbs_seeded) return hash_kept_kind(c->scopes[mi].ret);
+    const struct MethodLeavesEntry *e = hash_decl_enter(w, mi, -1, NULL) ? comp_method_leaves_entry(c, mi) : NULL;
+    for (int i = 0; e && i < e->n; i++) hash_decl_add(c, w, e->leaves[i]);
+    return 0;
+  }
+  int recv = nt_ref(nt, a, "receiver");
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  int cls = recv < 0 ? own : ty_is_object(rt) ? ty_object_class(rt) : -1;
+  MethodLookup ml = { .def_class = -1 };
+  if (cls < 0 || !call_attr_target(c, a, cls, nm, 0, &ml)) return 0;
+  return ivar_hash_declared(c, cls, ivar_name_of(nm), w);
+}
+/* Can the Hash held by parameter `nm` of `m` be one of a declared kind? */
+static int param_may_hold_declared_hash(Compiler *c, Scope *m, const char *nm) {
+  HashDeclWalk w = { 0 };
+  int found = local_hash_declared(c, m, nm, &w);
+  while (!found && w.ntodo > 0) found = hash_declared(c, w.todo[--w.ntodo], &w);
+  free(w.at); free(w.todo);
+  return found;
+}
+/* May the boxed value `v` be an Integer, for a Hash side of Integers? (One
+   not typed yet may.) */
+static int boxed_may_be_word(Compiler *c, int v, TyKind side) {
+  int fit = 0, how = side == TY_INT && v >= 0 ? boxed_store_of(c, v, &fit) : BOXED_STORE_NONE;
+  return side == TY_INT && (how != BOXED_STORE_KIND || fit == TY_INT);
+}
 /* Record index-write widening on a typed hash method parameter `lv`. */
-static int iwcu_param_hash_store(Compiler *c, LocalVar *lv, const IwcuStore *st) {
+static int iwcu_param_hash_store(Compiler *c, Scope *lsc, LocalVar *lv, const IwcuStore *st) {
   TyKind kt = st->kt, vt = st->vt;
   TyKind hkt = kt, hvt = vt;
   if (kt == TY_POLY && !st->is_merge) {
@@ -9572,12 +9750,23 @@ static int iwcu_param_hash_store(Compiler *c, LocalVar *lv, const IwcuStore *st)
   TyKind folded = lv->type;
   int fits = fold_evidence(&folded, 0, 0, hkt, hvt);
   if (fits && folded == lv->type) return 0;
+  /* A literal shift can reach the store as a Bignum directly, without
+     passing through a boxed slot. Check it at the store as well. */
+  if (g_promote_mode && !st->is_merge && !lv->push_widened && (kt == TY_BIGINT || vt == TY_BIGINT) &&
+      (kt == TY_BIGINT ? ty_hash_key(lv->type) == TY_INT : kt == ty_hash_key(lv->type)) &&
+      (vt == TY_BIGINT ? ty_hash_val(lv->type) == TY_INT : vt == ty_hash_val(lv->type)) &&
+      param_may_hold_declared_hash(c, lsc, lv->name)) return 0;
   if (!st->is_merge && (kt == TY_POLY || vt == TY_POLY)) {
     TyKind own = lv->type;
     TyKind sk = kt == TY_POLY ? ty_hash_key(lv->type) : hkt;
     TyKind sv = vt == TY_POLY ? ty_hash_val(lv->type) : hvt;
     if (fold_evidence(&own, 0, 0, sk, sv) && own == lv->type) {
       if (pivs_hold_box_store(c)) return 0;
+      /* (under promote an Integer is boxed for the one past the word it may
+         be. A declared Hash of Integers, which nothing widens, takes each
+         that fits, and the store raises for one that does not) */
+      if (g_promote_mode && !lv->push_widened && (kt != TY_POLY || boxed_may_be_word(c, st->knode, sk)) &&
+          (vt != TY_POLY || boxed_may_be_word(c, st->vnode, sv)) && param_may_hold_declared_hash(c, lsc, lv->name)) return 0;
       if (!lv->push_widened) pivs_box_store_widened(c);
     }
   }
@@ -9621,7 +9810,7 @@ static int iwcu_param_store(Compiler *c, int id, Scope *lsc, LocalVar *lv, IwcuS
   if (st->is_idx_write && !st->is_push) {
     if (lv->type == TY_POLY) return changed | iwcu_param_boxed_idx_store(c, lsc, lv, st);
     if (!st->is_splice && ty_is_hash(lv->type) && lv->type != TY_POLY_POLY_HASH)
-      return changed | iwcu_param_hash_store(c, lv, st);
+      return changed | iwcu_param_hash_store(c, lsc, lv, st);
     return changed | iwcu_param_array_idx_store(c, lv, st);
   }
   if (st->is_push && !st->concat_scalar && (lv->type == TY_UNKNOWN || ty_is_array(lv->type))) {

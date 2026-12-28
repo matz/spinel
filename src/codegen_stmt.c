@@ -25124,8 +25124,8 @@ void emit_hash_store_key(Compiler *c, int key, TyKind rt, Buf *b) {
   TyKind kt = ty_hash_key(rt);
   const char *fn = kt == TY_STRING ? "sp_poly_hkey_s" : kt == TY_INT ? "sp_poly_hkey_i"
                  : kt == TY_SYMBOL ? "sp_poly_hkey_sym" : NULL;
-  if (fn && repr_of(c, key).kind == RK_BOXED) {
-    buf_printf(b, "%s(", fn); emit_expr(c, key, b); buf_puts(b, ")");
+  if (fn && (repr_of(c, key).kind == RK_BOXED || (g_promote_mode && kt == TY_INT && repr_as_ty(c, key) == TY_BIGINT))) {
+    buf_printf(b, "%s(", fn); emit_boxed(c, key, b); buf_puts(b, ")");
     return;
   }
   emit_hash_key(c, key, kt, b);
@@ -25230,7 +25230,9 @@ static void emit_hash_store_val(Compiler *c, int val, TyKind rt, Buf *b) {
   int vboxed = repr_of(c, val).kind == RK_BOXED;
   /* A boxed String and a typed String supply the same element handle. */
   if (typed_elem_is_handle(rt)) emit_typed_elem_value(c, val, rt, b);
-  else if (vboxed && hvt == TY_INT) { buf_puts(b, "sp_poly_hval_i("); emit_expr(c, val, b); buf_puts(b, ")"); }
+  else if (hvt == TY_INT && (vboxed || (g_promote_mode && repr_as_ty(c, val) == TY_BIGINT))) {
+    buf_puts(b, "sp_poly_hval_i("); emit_boxed(c, val, b); buf_puts(b, ")");
+  }
   else if (vboxed && hvt == TY_FLOAT) { buf_puts(b, "sp_poly_hval_f("); emit_expr(c, val, b); buf_puts(b, ")"); }
   else emit_coerce(c, val, hvt, CO_HOLD, "a Hash element store", b);
 }

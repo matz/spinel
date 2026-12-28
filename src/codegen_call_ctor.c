@@ -6101,10 +6101,17 @@ static int emit_array_new_fill(Compiler *c, int id, const int *argv, int an_eff,
   int fh = array_fill_boxes_handle(c, id, argv[1]);
   /* an Integer or Float fill value that can be nil is held as its oint */
   int fo = is_numeric_literal_tag(k) && *nil_store_sfx(c, k, argv[1]);
+  /* (into the general Array it is that oint boxed, a nil as nil) */
+  TyKind fbt = repr_as_ty(c, argv[1]);
+  int fbo = !fh && ar.elem == TY_POLY && oint_kind(fbt) && repr_of(c, argv[1]).kind != RK_BOXED && repr_has_opt(c, argv[1]);
   int fill_str_h = !fh && !fo && ar.elem == TY_STRING && sp_streq(k, "Str");
   Buf vb; memset(&vb, 0, sizeof vb);
   if (fh) emit_boxed(c, argv[1], &vb);
   else if (fo) emit_oint_expr(c, argv[1], ty_array_elem(at), &vb);
+  else if (fbo) {
+    buf_puts(&vb, fbt == TY_FLOAT ? "sp_box_ofloat(" : "sp_box_oint(");
+    emit_oint_expr(c, argv[1], fbt, &vb); buf_puts(&vb, ")");
+  }
   else if (fill_str_h) emit_strbuf_handle_of(c, argv[1], &vb);
   else vb = expr_buf(c, argv[1]);
   emit_indent(g_pre, g_indent);
@@ -6122,7 +6129,7 @@ static int emit_array_new_fill(Compiler *c, int id, const int *argv, int an_eff,
       buf_puts(g_pre, "sp_box_poly_array(sp_PolyArray_new())");
     else if (fvt == TY_UNKNOWN && fvk == NK_HashNode && fv_en == 0)
       buf_puts(g_pre, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)");
-    else if (fvtr.kind != RK_BOXED && !fh) emit_boxed_text(c, fvt, vb.p ? vb.p : "sp_box_nil()", g_pre);
+    else if (fvtr.kind != RK_BOXED && !fh && !fbo) emit_boxed_text(c, fvt, vb.p ? vb.p : "sp_box_nil()", g_pre);
     else buf_puts(g_pre, vb.p ? vb.p : "sp_box_nil()");
   }
   /* a nil fills the new array with nils (sp_IntArray_new_nil) */

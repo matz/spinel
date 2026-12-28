@@ -1,0 +1,7 @@
+[5, [false, "x1!"]]
+[2, [true, "X"]]
+[5, [true, "x1x1"]]
+[6, [true, "Y"]]
+[6, [true, :y]]
+[1, [true, "Y"]]
+wrong number of arguments (given 2, expected 1)

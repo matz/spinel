@@ -7231,467 +7231,458 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   return 0;
 }
 
+/* Operators, comparisons, and `include?` when either receiver or first operand is TY_POLY. */
+static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv, int argc, TyKind rt, TyKind *out) {
+  /* array * n is repetition (yielding the same array type), not poly
+     arithmetic, even when the count `n` widened to poly under promote. */
+  if ((ty_is_array(rt) || rt == TY_POLY_ARRAY) && sp_streq(name, "*") && argc == 1)
+    { *out = rt; return 1; }
+  /* String operators with a poly operand are NOT poly arithmetic: `str % x`
+     is printf formatting, `str + x` is concatenation, `str * n` is repeat --
+     all yield a string. Defer them to the rt==TY_STRING path below. */
+  if (!(rt == TY_STRING && (sp_streq(name, "%") || sp_streq(name, "+") || sp_streq(name, "*"))) &&
+      is_arith_op(name))
+    { *out = TY_POLY; return 1; }
+  /* unary numeric operators on a poly receiver: negation/unary-plus stay
+     poly, bitwise complement yields int. Resolve them here so the poly
+     method-dispatch below does not bind `-@`/`+@` to a user class that
+     happens to define one (e.g. `-@cents` with @cents widened to poly must
+     not infer the enclosing Money type). */
+  if (argc == 0 && is_unary_sign(name)) { *out = TY_POLY; return 1; }
+  /* (a native class's own `~`, IO::Buffer's, answers its object) */
+  if (argc == 0 && sp_streq(name, "~")) {
+    *out = (rt == TY_POLY && (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, name)))
+           ? TY_POLY : TY_INT;
+    return 1;
+  }
+  /* The disagreeing arm only matters when the RECEIVER's own identity is
+     ambiguous (rt == TY_POLY: it could dynamically be the reopening
+     class). A poly ARGUMENT alone, on a receiver whose kind is concrete
+     and known (rt == TY_STRING, say), can never reach a method some
+     unrelated class reopened -- that concrete kind's own reopen, if any,
+     is answered by the built-in-class-reopening arm below instead. Gated
+     on a0 too, `yield.include?(poly_arg)` with `Array#include?` reopened
+     elsewhere widened every String-site call to poly though the site's
+     receiver was always a literal String: codegen's per-site answer
+     (yield_builtin_method_site_type) only covers the yield_recv_builtin_
+     every_site family (K-024/K-025b), not this arm, so the site's bare
+     `bool` landed in the poly slot unboxed and the C did not compile. */
+  if (rt == TY_POLY && is_membership_alias(name) &&
+      an_user_ret_disagrees(c, id, name, TY_BOOL))
+    { *out = TY_POLY; return 1; }   /* the user arm answers something a bool cannot hold */
+  /* a user comparison operator answering something other than a bool
+     (ruby-vips' Image#> builds an image) makes the boxed call's answer
+     that value, not the builtin comparison's bool */
+  if (is_cmp_op(name)) {
+    /* (the classes whose chain answers the name, or every class while
+       the chain memo cannot be trusted) */
+    int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
+    for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
+      if (rp) k = rp[2 * i];
+      if (c->classes[k].is_native_class) continue;
+      int mi = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
+      if (mi < 0 || mi >= c->nscopes) continue;
+      TyKind ur = (TyKind)c->scopes[mi].ret;
+      if (ty_is_object(ur) || ur == TY_POLY) { *out = TY_POLY; return 1; }
+    }
+  }
+  /* a program's == answering anything but a bool (a Symbol, nil) answers
+     it through the boxed call too, where the boxed-operator dispatch can
+     call it (one positional, no rest): sp_poly_eq_value hands it back.
+     Only a boxed receiver may be that class: a Float or Integer one with
+     a boxed argument is the builtin ==, whose bool codegen emits. */
+  if (rt == TY_POLY && sp_streq(name, "==") && argc == 1) {
+    int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
+    for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
+      if (rp) k = rp[2 * i];
+      if (c->classes[k].is_native_class) continue;
+      int mi = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
+      if (mi < 0 || mi >= c->nscopes) continue;
+      TyKind ur = (TyKind)c->scopes[mi].ret;
+      if (ur != TY_BOOL && ur != TY_UNKNOWN && ur != TY_VOID &&
+          c->scopes[mi].nparams >= 1 && c->scopes[mi].rest_idx < 0)
+        { *out = TY_POLY; return 1; }
+    }
+  }
+  /* a program's nil? or is_a? answering anything but a bool: the boxed
+     call can reach it, so its answer is that value, as for == above;
+     so does its != (`w.!=(1, 2)` to a `def !=(*a)`), which the dispatch
+     calls with the arguments written */
+  if (rt == TY_POLY && (sp_streq(name, "nil?") || is_kind_query(name) || sp_streq(name, "!=")) &&
+      an_user_ret_disagrees(c, id, name, TY_BOOL))
+    { *out = TY_POLY; return 1; }
+  if (is_cmp_op(name) || sp_streq(name, "==") || sp_streq(name, "!=") ||
+      sp_streq(name, "nil?") || sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"))
+    { *out = TY_BOOL; return 1; }
+  /* include? is the receiver's row, or the String row that stands for a
+     boxed receiver; a bool where no row has it (a user object) */
+  if (sp_streq(name, "include?")) {
+    int blk = nt_ref(c->nt, id, "block") >= 0;
+    const BuiltinOp *op = rt == TY_POLY ? an_bop_find_boxed(c, id, TY_STRING, name, argc, blk)
+                                        : an_bop_find(c, id, bop_family_of(rt), name, argc, blk);
+    *out = op ? bop_result(op, rt) : TY_BOOL;
+    return 1;
+  }
+  return 0;
+}
+
+/* The multi-set forms of String#count/#delete/#squeeze, count(v), and
+   Hash#store on a boxed receiver (#4195). */
+static int infer_poly_count_or_store(Compiler *c, int id, const char *name, int recv, int argc, TyKind *out) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  /* a Range's count may be Infinity, as its size (above) */
+  if (argc == 0 && recv >= 0 && blk < 0 && sp_streq(name, "count") &&
+      cls_fact_may_hold_builtin(c, recv, CORE_RANGE) && an_program_makes_open_range(c))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* (a store takes no block: its `&` operand passed over, emit_boxed_sets_or_store) */
+  if (argc == 2 && sp_streq(name, "store") && blk >= 0 &&
+      nt_kind(nt, blk) == NK_BlockArgumentNode)
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  if (argc < 1 || blk >= 0) return 0;
+  if (argc >= 2 && sp_streq(name, "count")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
+  if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze"))
+    { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
+  if (argc == 2 && sp_streq(name, "store")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* count(v): the value-equality count (sp_poly_count_val). A user
+     definition of a class the receiver can be, of any arity, claims
+     the call (as codegen's arm does): the dispatch's arm raises
+     ArgumentError where it cannot take the argument, and genuine
+     Array, Hash and String receivers keep their builtin arms
+     (#4195's concern). A count on a class the receiver never is
+     leaves the builtin call direct. */
+  if (sp_streq(name, "count")) {
+    int can1 = 0, nr = -1;
+    const int *resp = (!c->nver_pins && !elab_method_versions(c, "count") && !an_native_defines_method(c, "count"))
+                      ? comp_name_responders_nodep(c, "count", 0, &nr) : NULL;
+    for (int i = 0, k2 = 0; !can1 && (nr >= 0 ? i < nr : k2 < c->nclasses); i++, k2++) {
+      if (nr >= 0) k2 = resp[2 * i];
+      if (c->classes[k2].is_native_class) {   /* bindings only (#4504) */
+        if (comp_poly_arm_defines_n(c, k2, "count", 1)) can1 = 1;
+        continue;
+      }
+      int mi2 = poly_recv_may_be(c, id, k2) ? call_target(c, id, k2, "count", CT_METHODS, NULL) : -1;
+      if (mi2 >= 0 && mi2 < c->nscopes) can1 = 1;
+    }
+    if (!can1) { *out = TY_INT; return 1; }
+  }
+  return 0;
+}
+
+/* Core conversions, length/size, Thread, ===, bit-ops, and Proc/Method face on TY_POLY. */
+static int infer_poly_core_face(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind *out) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (is_text_conversion(name)) { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
+  if (is_substitution(name) && argc == 2) { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
+  if (sp_streq(name, "join")) {
+    /* a numeric argument makes it Thread#join(limit), whose answer is the
+       thread or nil, not a joined string (#4287); in a program that spawns
+       threads the receiver may be one, and Thread#join answers the thread */
+    if ((argc == 1 && ty_is_numeric(infer_type(c, argv[0]))) ||
+        (argc == 0 && an_program_spawns_threads(c)))
+      { *out = TY_POLY; return 1; }
+    *out = an_poly_concrete(c, id, name, TY_STRING);
+    return 1;
+  }
+  if (infer_poly_count_or_store(c, id, name, recv, argc, out)) return 1;
+  /* A length-like read answers an Integer -- unless a user class owns the
+     name and answers something else, in which case the call's value is
+     that union. The dispatch ALWAYS emits the builtin length arms (a
+     symbol, a string, every array and hash kind), so pinning the call to
+     Integer left their sp_int and the user arm's own return meeting in one
+     slot, and the build stopped. Only a DISAGREEING user return widens it:
+     one that answers an Integer already agrees, and widening every
+     `poly.size` would box a count the whole program reads as a number. */
+  if (sp_streq(name, "to_i") || is_len_alias(name)) {
+    TyKind ur = an_user_read_ty(c, id, name, argc);
+    /* a Range's or an Enumerator's size may be Infinity (an endless
+       Range's), which the Integer cannot hold: boxed where the receiver
+       may be one and the program makes one */
+    if (sp_streq(name, "size") && argc == 0 && recv >= 0 && blk < 0 &&
+        an_poly_size_may_be_inf(c, recv))
+      { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+    if (sp_streq(name, "to_i") || ur == TY_UNKNOWN || ur == TY_INT || ur == TY_VOID)
+      { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
+    *out = an_poly_concrete(c, id, name, TY_POLY);
+    return 1;
+  }
+  if (sp_streq(name, "to_f")) { *out = an_poly_concrete(c, id, name, TY_FLOAT); return 1; }
+  /* Hash#keys, Hash#values and Thread#thread_variables return a poly array.
+     to_a on a poly value follows the same rule: nil -> [], arrays and
+     hashes materialize, anything else raises (sp_poly_to_a_arr). A user
+     class owning the name is handled by the container-union rule at the
+     user lookup below. */
+  if ((sp_streq(name, "keys") || sp_streq(name, "values") ||
+       sp_streq(name, "thread_variables") || sp_streq(name, "to_a")) && argc == 0) {
+    if (!cplan_boxed_own_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
+  }
+  if (sp_streq(name, "clamp")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }  /* boxed numeric clamp -> poly */
+  /* a boxed Encoding value, as the concrete String arm answers. Without a
+     type the call is UNKNOWN, and emit_boxed's untyped arm renders
+     `(expr, sp_box_nil())` -- it evaluates the answer and throws it away. */
+  if (sp_streq(name, "encoding") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* a boxed Thread's thread variables: the value, boxed (sp_poly_thread_tls) */
+  if (blk < 0 &&
+      ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
+       (argc == 2 && sp_streq(name, "thread_variable_set"))) &&
+      !cplan_boxed_own_arm(c, name, argc))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* and its priority, stop?, wakeup, run and writers, where no class of
+     the program has the method (a class method too); beside a program's
+     attr writer the value is the writer arms' own */
+  const char *thwb = NULL;
+  if (blk < 0 && boxed_thread_method_fn(name, argc) && !nt_argv_has_splat(nt, argv, argc) &&
+      !cplan_boxed_own_arm(c, name, argc) && !comp_name_answered(c, name, 1) &&
+      !(argc == 1 && (thwb = setter_base(name)) != NULL && comp_name_writer_any(c, thwb))) {
+    *out = an_poly_concrete(c, id, name, sp_streq(name, "priority") ? TY_INT : sp_streq(name, "stop?") ? TY_BOOL : TY_POLY);
+    return 1;
+  }
+  /* nil-aware conversions (a nil local widens to poly): boxed results.
+     Hash#to_h is the identity, so a boxed receiver keeps whatever variant
+     it really holds (#3972); nil.to_h is the empty hash, which the boxed
+     answer covers too. to_r and rationalize stay boxed for big Rationals. */
+  if (blk < 0 &&
+      ((argc == 0 && (sp_streq(name, "to_h") || sp_streq(name, "to_r"))) ||
+       (argc <= 1 && sp_streq(name, "rationalize"))) &&   /* an optional epsilon */
+      !cplan_boxed_own_arm(c, name, argc))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* to_h with a block (a proc argument too): the pairs it answers, boxed */
+  if (argc == 0 && sp_streq(name, "to_h") && blk >= 0 && !cplan_boxed_own_arm(c, name, argc))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  if (argc == 1 && sp_streq(name, "===")) {
+    /* A boxed receiver can be a Proc, whose #=== answers the proc's
+       return value rather than a boolean (#3818); a poly slot holds the
+       booleans every other kind answers just as well. */
+    if (!cplan_boxed_own_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  }
+  /* & | ^ on a poly receiver dispatch on the runtime tag (nil/bool take
+     the boolean ops, ints the bitwise ones) via sp_poly_bitop, whose
+     result is a boxed value -- so the static type stays poly (#2401). */
+  if (argc == 1 && is_bit_op(name)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* parameters(lambda: true/false/nil), read by proc_parameters_lambda_mode,
+     is an Array, as the no-argument call is, unless a class method of the
+     name exists (a boxed Class may be the receiver) */
+  if (sp_streq(name, "parameters") && proc_parameters_lambda_mode(nt, argc, argv) != -2) {
+    if (!an_any_class_cmethod_at(c, id, name)) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
+  }
+  /* poly.arity on a Method read out of a container: the stamped arity, an
+     Integer (#3231), and the rest of the Proc face (#3685). */
+  if (argc == 0 && sp_streq(name, "arity")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
+  if (argc == 0 && sp_streq(name, "lambda?")) { *out = an_poly_concrete(c, id, name, TY_BOOL); return 1; }
+  /* (boxed: [file, line], or nil for a Proc no block of the program made) */
+  if (argc == 0 && sp_streq(name, "source_location")) { *out = TY_POLY; return 1; }
+  if (argc == 0 && sp_streq(name, "parameters")) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
+  if (argc == 0 && sp_streq(name, "curry")) { *out = an_poly_concrete(c, id, name, TY_CURRY); return 1; }
+  /* the count form too, but not where a reopened Object or Kernel has a
+     curry, which answers for every receiver the Proc arm does not */
+  if (argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode && sp_streq(name, "curry")) {
+    int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+    if (!(oc >= 0 && call_target(c, id, oc, name, 0, NULL) >= 0) &&
+        !(kc >= 0 && call_target(c, id, kc, name, 0, NULL) >= 0))
+      { *out = an_poly_concrete(c, id, name, TY_CURRY); return 1; }
+  }
+  if (argc == 0 && sp_streq(name, "to_proc")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* Integer#chr(Encoding::X) on a boxed Integer (emit_poly_call) */
+  if (argc == 1 && sp_streq(name, "chr") && nt_kind(nt, argv[0]) == NK_ConstantPathNode)
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  return 0;
+}
+
+/* String transforms, unpack1, delete, and element-access methods on TY_POLY. */
+static int infer_poly_str_and_index(Compiler *c, int id, const char *name, int argc, const int *argv, TyKind *out) {
+  const NodeTable *nt = c->nt;
+  /* String transforms on a boxed value: emit_poly_call routes these
+     through sp_poly_to_s and re-boxes the result, so the value stays
+     poly (mirrors the codegen list in codegen_call_recv.c). */
+  if (argc == 0 &&
+      (sp_streq(name, "reverse") ||
+       sp_streq(name, "succ") || sp_streq(name, "next") || sp_streq(name, "peek") ||
+       sp_streq(name, "chr") ||
+       /* reverse, succ, next, peek and chr are answered by another
+          builtin too (an Array, an Integer, an Enumerator); the
+          predicates below are boxed booleans and read as one. The
+          String-only transforms are rows (builtin_ops.c, TY_POLY). */
+       sp_streq(name, "ascii_only?") ||
+       sp_streq(name, "ascii_compatible?") || sp_streq(name, "dummy?") ||
+       sp_streq(name, "valid_encoding?")))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* ...and the same names where they take arguments. unpack answers a
+     boxed array, byteslice a boxed String or nil; the codegen arm for
+     these sits outside its argc==0 block, and this mirrors it. */
+  if ((sp_streq(name, "unpack") &&
+       (argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode))) ||   /* (fmt, offset: n) too */
+      (sp_streq(name, "byteslice") && (argc == 1 || argc == 2)) ||
+      (sp_streq(name, "scrub") && argc == 1) ||
+      (sp_streq(name, "encode") && argc >= 1 && argc <= 3) ||
+      (is_encoding_mutator(name) && argc >= 1 && argc <= encoding_mutator_max_argc(name)))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* chomp / chop / delete_prefix / delete_suffix answer a String and are
+     served at argc 0 only, so the separator forms -- `line.chomp("|")`,
+     which is what a line reader does with its own separator -- fell to
+     NoMethodError on a boxed receiver with a clean C build. */
+  if (argc == 1 && (sp_streq(name, "chomp") || sp_streq(name, "delete_prefix") ||
+                    sp_streq(name, "delete_suffix")))
+    { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
+  /* poly.ljust/rjust/center(width[, pad]): a String read from a container
+     widened to poly; emit_poly_call pads via sp_poly_to_s and re-boxes, so
+     the result stays poly (#3222). */
+  if ((sp_streq(name, "ljust") || sp_streq(name, "rjust") || sp_streq(name, "center")) &&
+      (argc == 1 || argc == 2))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* poly.bytes / poly.codepoints on a value that is really a String (a
+     binary lump read whose method widened to poly): a concrete int array,
+     emitted via sp_str_bytes(sp_poly_to_s(...)) with no boxing. */
+  if ((sp_streq(name, "bytes") || sp_streq(name, "codepoints")) && argc == 0 &&
+      nt_ref(nt, id, "block") < 0) {
+    /* If a user class owns the name too, one C slot cannot be both an int
+       array and that class's member; box it so the tag pre-arm fills either (#3380). */
+    *out = an_poly_concrete(c, id, name, an_user_defines_or_reads(c, name) ? TY_POLY : TY_INT_ARRAY);
+    return 1;
+  }
+  /* poly.unpack1(fmt): String#unpack1 on a value that widened to poly
+     (pervasive in doom's binary WAD parsing). Mirrors the rt==TY_STRING
+     rule so a single-directive int format stays int, not poly. */
+  if (sp_streq(name, "unpack1") &&
+      (argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode))) {   /* (fmt, offset: n) too (#7317) */
+    /* a user class owning the name puts its own arm in the dispatch, and
+       both arms share one C temp: type the call for what both can hold */
+    TyKind u1 = an_unpack1_lit_type(nt, argv[0]);
+    *out = an_user_ret_disagrees(c, id, name, u1) ? TY_POLY : u1;
+    return 1;
+  }
+  /* poly.delete(chars): String#delete / Hash#delete / Array#delete on a boxed
+     receiver (#3806). The container check stays as documentation. */
+  if (sp_streq(name, "delete") && argc == 1) {
+    (void)poly_expr_flows_container;
+    *out = an_poly_concrete(c, id, name, TY_POLY);
+    return 1;
+  }
+  /* Boxed element access (`[]` 1/2-arg, `at` 1-arg, `fetch` 1/2-arg). */
+  if (((sp_streq(name, "[]") || sp_streq(name, "fetch")) && (argc == 1 || argc == 2)) ||
+      (sp_streq(name, "at") && argc == 1))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  return 0;
+}
+
+/* `x = v` through a writer on a poly receiver is the assigned value as
+   written, like `[]=` below: the dispatch calls the writer for effect
+   and yields the argument's own temp, so no arm's return widens it.
+   Only when some class has the writer -- otherwise the call is the
+   NoMethodError the dispatch raises. */
+static int infer_poly_plain_setter(Compiler *c, int id, const char *name, int argc, const int *argv, TyKind *out) {
+  const NodeTable *nt = c->nt;
+  if (argc != 1 || !name_is_plain_setter(name) || nt_ref(nt, id, "block") >= 0) return 0;
+  int has_def = 0, has_user_def = 0, has_writer = 0;
+  const char *sbase = setter_base(name);
+  int any_writer = sbase != NULL && comp_name_writer_any(c, sbase);
+  int nm = -1;
+  const int *resp = comp_name_responders_nodep(c, name, 0, &nm);
+  if (nm >= 0) {
+    for (int i = 0; i < nm && !has_user_def; i++) {
+      int k = resp[2 * i];
+      if (comp_poly_arm_defines_n(c, k, name, argc)) {
+        has_def = 1;
+        if (!c->classes[k].is_native_class) has_user_def = 1;
+      }
+    }
+    if (!has_user_def && c->n_native_methods > 0) {
+      int has_nat = 0;
+      for (int i = 0; i < c->n_native_methods; i++)
+        if (c->native_methods[i].kind == 0 && c->native_methods[i].name && sp_streq(c->native_methods[i].name, name))
+          { has_nat = 1; break; }
+      for (int k = 0; has_nat && k < c->nclasses && !has_user_def; k++) {
+        if (comp_poly_arm_defines_n(c, k, name, argc)) {
+          has_def = 1;
+          if (!c->classes[k].is_native_class) has_user_def = 1;
+        }
+      }
+    }
+    for (int k = 0; any_writer && k < c->nclasses && !has_writer; k++)
+      if (!c->classes[k].is_native_class &&
+          call_attr_target(c, id, k, sbase, CT_ATTR | CT_WRITER, NULL)) has_writer = 1;
+  } else {
+    for (int k = 0; k < c->nclasses && !(has_user_def && has_writer); k++) {
+      if (comp_poly_arm_defines_n(c, k, name, argc)) {
+        has_def = 1;
+        if (!c->classes[k].is_native_class) has_user_def = 1;
+      }
+      if (any_writer && !c->classes[k].is_native_class &&
+          call_attr_target(c, id, k, sbase, CT_ATTR | CT_WRITER, NULL)) has_writer = 1;
+    }
+  }
+  /* A call the send desugar retargeted (`obj.send(:x=, v)`, and a
+     public_send dispatch arm) is a plain call, not an assignment
+     (#4921): a hand-written `def x=` answers its body through the
+     method dispatch below. An attr writer has no body to answer with
+     and stores exactly the argument, so the plain call answers the
+     argument as the assignment does: gating it on the assignment shape
+     left `d.public_send("silenced=", v)` over a boxed receiver untyped,
+     and the dispatch dropped the arm. A native class's binding of the
+     name (a StringScanner's `pos=`) is an arm of the writers' switch,
+     which answers the argument too; counting it as a method typed
+     `h.__send__(a, w)` by the binding's answer while the switch
+     yielded the boxed argument. */
+  int owned = call_is_setter_assign(nt, id) ? (has_def || has_writer)
+                                            : (has_writer && !has_user_def);
+  TyKind at = owned ? infer_type(c, argv[0]) : TY_UNKNOWN;
+  if (at != TY_UNKNOWN) { *out = at; return 1; }
+  /* an empty `[]` / `{}` (or a bare Array.new / Hash.new) through an
+     attr writer is built at each arm's slot kind, and the value is
+     that arm's container, boxed (emit_boxed_writer_arms) */
+  if (owned && has_writer && an_bare_empty_container(c, argv[0])) { *out = TY_POLY; return 1; }
+  return 0;
+}
+
+static int infer_poly_block_iter(Compiler *c, int id, const char *name, TyKind *out) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0) return 0;
+  if (ty_iter_shape(name) == TY_ITER_MAP) {
+    int body = nt_ref(nt, blk, "body");
+    int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    TyKind et = bn > 0 ? infer_type(c, bb[bn - 1]) : TY_UNKNOWN;
+    TyKind bnt = ie_block_break_next_ty(c, body);
+    if (bnt != TY_UNKNOWN) et = (et == TY_UNKNOWN) ? bnt : ty_unify(et, bnt);
+    *out = et != TY_UNKNOWN ? ty_array_of(et) : TY_POLY_ARRAY;
+    return 1;
+  }
+  /* flat_map takes each block value in one level flat, of any kind:
+     the general Array, which the boxed walk builds (codegen_fold's
+     boxed map path). Not where a class of the program defines or reads the
+     name: its dispatch answers */
+  if ((sp_streq(name, "flat_map") || sp_streq(name, "collect_concat")) &&
+      !an_user_defines_or_reads(c, name))
+    { *out = TY_POLY_ARRAY; return 1; }
+  return 0;
+}
+
 /* A boxed receiver or a boxed first operand (infer_call_inner's rules, in their order) */
 static int infer_poly_operand_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind *out) {
   /* poly receiver / poly operand: result type of operations on sp_RbVal */
-  if (recv >= 0 && (rt == TY_POLY || a0 == TY_POLY)) {
-    /* array * n is repetition (yielding the same array type), not poly
-       arithmetic, even when the count `n` widened to poly under promote. */
-    if ((ty_is_array(rt) || rt == TY_POLY_ARRAY) && sp_streq(name, "*") && argc == 1)
-      { *out = rt; return 1; }
-    /* String operators with a poly operand are NOT poly arithmetic: `str % x`
-       is printf formatting, `str + x` is concatenation, `str * n` is repeat --
-       all yield a string. Defer them to the rt==TY_STRING path below. */
-    if (!(rt == TY_STRING && (sp_streq(name, "%") || sp_streq(name, "+") || sp_streq(name, "*"))) &&
-        is_arith_op(name))
-      { *out = TY_POLY; return 1; }
-    /* unary numeric operators on a poly receiver: negation/unary-plus stay
-       poly, bitwise complement yields int. Resolve them here so the poly
-       method-dispatch below does not bind `-@`/`+@` to a user class that
-       happens to define one (e.g. `-@cents` with @cents widened to poly must
-       not infer the enclosing Money type). */
-    if (argc == 0 && (is_unary_sign(name))) { *out = TY_POLY; return 1; }
-    /* (a native class's own `~`, IO::Buffer's, answers its object) */
-    if (argc == 0 && sp_streq(name, "~")) { *out = (rt == TY_POLY && (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, name))) ? TY_POLY : TY_INT; return 1; }
-    /* The disagreeing arm only matters when the RECEIVER's own identity is
-       ambiguous (rt == TY_POLY: it could dynamically be the reopening
-       class). A poly ARGUMENT alone, on a receiver whose kind is concrete
-       and known (rt == TY_STRING, say), can never reach a method some
-       unrelated class reopened -- that concrete kind's own reopen, if any,
-       is answered by the built-in-class-reopening arm below instead. Gated
-       on a0 too, `yield.include?(poly_arg)` with `Array#include?` reopened
-       elsewhere widened every String-site call to poly though the site's
-       receiver was always a literal String: codegen's per-site answer
-       (yield_builtin_method_site_type) only covers the yield_recv_builtin_
-       every_site family (K-024/K-025b), not this arm, so the site's bare
-       `bool` landed in the poly slot unboxed and the C did not compile. */
-    if (rt == TY_POLY && (is_membership_alias(name)) &&
-        an_user_ret_disagrees(c, id, name, TY_BOOL))
-      { *out = TY_POLY; return 1; }   /* the user arm answers something a bool cannot hold */
-    /* a user comparison operator answering something other than a bool
-       (ruby-vips' Image#> builds an image) makes the boxed call's answer
-       that value, not the builtin comparison's bool */
-    if (is_cmp_op(name)) {
-      /* (the classes whose chain answers the name, or every class while
-         the chain memo cannot be trusted) */
-      int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
-      for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
-        if (rp) k = rp[2 * i];
-        if (c->classes[k].is_native_class) continue;
-        int mi = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
-        if (mi < 0 || mi >= c->nscopes) continue;
-        TyKind ur = (TyKind)c->scopes[mi].ret;
-        if (ty_is_object(ur) || ur == TY_POLY) { *out = TY_POLY; return 1; }
-      }
-    }
-    /* a program's == answering anything but a bool (a Symbol, nil) answers
-       it through the boxed call too, where the boxed-operator dispatch can
-       call it (one positional, no rest): sp_poly_eq_value hands it back.
-       Only a boxed receiver may be that class: a Float or Integer one with
-       a boxed argument is the builtin ==, whose bool codegen emits. */
-    if (rt == TY_POLY && sp_streq(name, "==") && argc == 1) {
-      int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
-      for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
-        if (rp) k = rp[2 * i];
-        if (c->classes[k].is_native_class) continue;
-        int mi = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
-        if (mi < 0 || mi >= c->nscopes) continue;
-        TyKind ur = (TyKind)c->scopes[mi].ret;
-        if (ur != TY_BOOL && ur != TY_UNKNOWN && ur != TY_VOID &&
-            c->scopes[mi].nparams >= 1 && c->scopes[mi].rest_idx < 0) { *out = TY_POLY; return 1; }
-      }
-    }
-    /* a program's nil? or is_a? answering anything but a bool: the boxed
-       call can reach it, so its answer is that value, as for == above;
-       so does its != (`w.!=(1, 2)` to a `def !=(*a)`), which the dispatch
-       calls with the arguments written */
-    if (rt == TY_POLY && (sp_streq(name, "nil?") || is_kind_query(name) || sp_streq(name, "!=")) &&
-        an_user_ret_disagrees(c, id, name, TY_BOOL))
-      { *out = TY_POLY; return 1; }
-    if (sp_streq(name, "<") || sp_streq(name, ">") || sp_streq(name, "<=") ||
-        sp_streq(name, ">=") || sp_streq(name, "==") || sp_streq(name, "!=") ||
-        sp_streq(name, "nil?") || sp_streq(name, "is_a?") || sp_streq(name, "kind_of?"))
-      { *out = TY_BOOL; return 1; }
-    /* include? is the receiver's row, or the String row that stands for a
-       boxed receiver; a bool where no row has it (a user object) */
-    if (sp_streq(name, "include?")) {
-      int blk = nt_ref(nt, id, "block") >= 0;
-      const BuiltinOp *op = rt == TY_POLY ? an_bop_find_boxed(c, id, TY_STRING, name, argc, blk)
-                                          : an_bop_find(c, id, bop_family_of(rt), name, argc, blk);
-      { *out = op ? bop_result(op, rt) : TY_BOOL; return 1; }
-    }
-    if (rt == TY_POLY) {
-      /* a user class owning the name answers beside the builtin, whose
-         answer the dispatch's builtin arm takes its shape from */
-      if (recv >= 0 && nt_ref(nt, id, "block") < 0 && an_user_defines_or_reads(c, name))
-        an_record_poly_builtin(c, id, name);
-      if (is_text_conversion(name)) { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
-      if ((is_substitution(name)) && argc == 2) { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
-      /* a numeric argument makes it Thread#join(limit), whose answer is the
-         thread or nil, not a joined string (#4287) */
-      if (sp_streq(name, "join") && argc == 1 && ty_is_numeric(infer_type(c, argv[0])))
-        { *out = TY_POLY; return 1; }
-      /* in a program that spawns threads the receiver may be one, and
-         Thread#join answers the thread: the slot has to hold either */
-      if (sp_streq(name, "join") && argc == 0 && an_program_spawns_threads(c))
-        { *out = TY_POLY; return 1; }
-      if (sp_streq(name, "join")) { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
-      /* The multi-set forms of String#count/#delete/#squeeze, and
-         Hash#store, on a boxed value: the runtime helper answers the
-         string's (or the hash's) own result, and raises NoMethodError for
-         anything else, so the type is the string form's (#4195). delete's
-         single-set form has its own rules. */
-      /* a Range's count may be Infinity, as its size (above) */
-      if (argc == 0 && recv >= 0 && nt_ref(nt, id, "block") < 0 && sp_streq(name, "count") &&
-          cls_fact_may_hold_builtin(c, recv, CORE_RANGE) && an_program_makes_open_range(c))
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      /* (a store takes no block: its `&` operand passed over, emit_boxed_sets_or_store) */
-      if (argc == 2 && sp_streq(name, "store") && nt_ref(nt, id, "block") >= 0 &&
-          nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode)
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      if (argc >= 1 && nt_ref(nt, id, "block") < 0) {
-        if (argc >= 2 && sp_streq(name, "count")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
-        if ((argc >= 2 && sp_streq(name, "delete")) || sp_streq(name, "squeeze"))
-          { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
-        if (argc == 2 && sp_streq(name, "store")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-        /* count(v): the value-equality count (sp_poly_count_val). A user
-           definition of a class the receiver can be, of any arity, claims
-           the call (as codegen's arm does): the dispatch's arm raises
-           ArgumentError where it cannot take the argument, and genuine
-           Array, Hash and String receivers keep their builtin arms
-           (#4195's concern). A count on a class the receiver never is
-           leaves the builtin call direct. */
-        if (sp_streq(name, "count")) {
-          int can1 = 0, nr = -1;
-          const int *resp = (!c->nver_pins && !elab_method_versions(c, "count") && !an_native_defines_method(c, "count"))
-                            ? comp_name_responders_nodep(c, "count", 0, &nr) : NULL;
-          if (nr >= 0) {
-            for (int i = 0; i < nr && !can1; i++) {
-              int k2 = resp[2 * i];
-              if (c->classes[k2].is_native_class) {
-                if (comp_poly_arm_defines_n(c, k2, "count", 1)) can1 = 1;
-                continue;
-              }
-              int mi2 = poly_recv_may_be(c, id, k2) ? call_target(c, id, k2, "count", CT_METHODS, NULL) : -1;
-              if (mi2 >= 0 && mi2 < c->nscopes) can1 = 1;
-            }
-          } else {
-            for (int k2 = 0; k2 < c->nclasses && !can1; k2++) {
-              if (c->classes[k2].is_native_class) {   /* bindings only (#4504) */
-                if (comp_poly_arm_defines_n(c, k2, "count", 1)) can1 = 1;
-                continue;
-              }
-              int mi2 = poly_recv_may_be(c, id, k2) ? call_target(c, id, k2, "count", CT_METHODS, NULL) : -1;
-              if (mi2 >= 0 && mi2 < c->nscopes) can1 = 1;
-            }
-          }
-          if (!can1) { *out = TY_INT; return 1; }
-        }
-      }
-      /* A length-like read answers an Integer -- unless a user class owns the
-         name and answers something else, in which case the call's value is
-         that union. The dispatch ALWAYS emits the builtin length arms (a
-         symbol, a string, every array and hash kind), so pinning the call to
-         Integer left their sp_int and the user arm's own return meeting in one
-         slot, and the build stopped. Only a DISAGREEING user return widens it:
-         one that answers an Integer already agrees, and widening every
-         `poly.size` would box a count the whole program reads as a number. */
-      if (sp_streq(name, "to_i") || is_len_alias(name)) {
-        TyKind ur = an_user_read_ty(c, id, name, argc);
-        /* a Range's or an Enumerator's size may be Infinity (an endless
-           Range's), which the Integer cannot hold: boxed where the receiver
-           may be one and the program makes one */
-        if (sp_streq(name, "size") && argc == 0 && recv >= 0 && nt_ref(nt, id, "block") < 0 &&
-            an_poly_size_may_be_inf(c, recv))
-          { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-        if (sp_streq(name, "to_i") || ur == TY_UNKNOWN || ur == TY_INT || ur == TY_VOID)
-          { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      }
-      if (sp_streq(name, "to_f")) { *out = an_poly_concrete(c, id, name, TY_FLOAT); return 1; }
-      /* Hash#keys, Hash#values and Thread#thread_variables return a poly array.
-         to_a on a poly value follows the same rule: nil -> [], arrays and
-         hashes materialize, anything else raises (sp_poly_to_a_arr). A user
-         class owning the name is handled by the container-union rule at the
-         user lookup below. */
-      if ((sp_streq(name, "keys") || sp_streq(name, "values") ||
-           sp_streq(name, "thread_variables") || sp_streq(name, "to_a")) && argc == 0) {
-        if (!cplan_boxed_own_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
-      }
-      if (sp_streq(name, "clamp")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }  /* boxed numeric clamp -> poly */
-      /* a boxed Encoding value, as the concrete String arm answers. Without a
-         type the call is UNKNOWN, and emit_boxed's untyped arm renders
-         `(expr, sp_box_nil())` -- it evaluates the answer and throws it away. */
-      if (sp_streq(name, "encoding") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      /* a boxed Thread's thread variables: the value, boxed (sp_poly_thread_tls) */
-      if (nt_ref(nt, id, "block") < 0 &&
-          ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||
-           (argc == 2 && sp_streq(name, "thread_variable_set"))) &&
-          !cplan_boxed_own_arm(c, name, argc)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      /* and its priority, stop?, wakeup, run and writers, where no class of
-         the program has the method (a class method too); beside a program's
-         attr writer the value is the writer arms' own */
-      const char *thwb = NULL;
-      if (nt_ref(nt, id, "block") < 0 && boxed_thread_method_fn(name, argc) && !nt_argv_has_splat(nt, argv, argc) &&
-          !cplan_boxed_own_arm(c, name, argc) && !comp_name_answered(c, name, 1) &&
-          !(argc == 1 && (thwb = setter_base(name)) != NULL && comp_name_writer_any(c, thwb))) {
-        *out = an_poly_concrete(c, id, name, sp_streq(name, "priority") ? TY_INT : sp_streq(name, "stop?") ? TY_BOOL : TY_POLY);
-        return 1;
-      }
-      /* nil-aware conversions (a nil local widens to poly): boxed results */
-      if (nt_ref(nt, id, "block") < 0 &&
-          ((argc == 0 && (sp_streq(name, "to_a") || sp_streq(name, "to_h") ||
-                          sp_streq(name, "to_r"))) ||
-           (argc <= 1 && sp_streq(name, "rationalize")))) {   /* an optional epsilon */
-        if (!cplan_boxed_own_arm(c, name, argc)) {
-          /* to_a matches the TY_NIL receiver arm, so a local settled on an
-             early (pre-widening) pass stays consistent */
-          if (sp_streq(name, "to_a")) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
-          /* Hash#to_h is the identity, so a boxed receiver keeps whatever
-             variant it really holds: narrowing to the symbol-keyed one made
-             `opts.to_h` on a String-keyed hash raise (#3972). nil.to_h is the
-             empty hash, which the boxed answer covers too. */
-          if (sp_streq(name, "to_h")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-          /* to_r, rationalize: boxed, since the receiver may hold a big
-             Rational, which an sp_Rational slot cannot carry */
-          { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-        }
-      }
-      /* to_h with a block (a proc argument too): the pairs it answers, boxed */
-      if (argc == 0 && sp_streq(name, "to_h") && nt_ref(nt, id, "block") >= 0 &&
-          !cplan_boxed_own_arm(c, name, argc))
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      if (argc == 1 && sp_streq(name, "===")) {
-        int has_user = cplan_boxed_own_arm(c, name, argc);
-        /* A boxed receiver can be a Proc, whose #=== answers the proc's
-           return value rather than a boolean (#3818); a poly slot holds the
-           booleans every other kind answers just as well. */
-        if (!has_user) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      }
-      /* & | ^ on a poly receiver dispatch on the runtime tag (nil/bool take
-         the boolean ops, ints the bitwise ones) via sp_poly_bitop, whose
-         result is a boxed value -- so the static type stays poly (#2401). */
-      if (argc == 1 && is_bit_op(name))
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      /* parameters(lambda: true/false/nil), read by proc_parameters_lambda_mode,
-         is an Array, as the no-argument call is, unless a class method of the
-         name exists (a boxed Class may be the receiver) */
-      if (sp_streq(name, "parameters") && proc_parameters_lambda_mode(nt, argc, argv) != -2) {
-        if (!an_any_class_cmethod_at(c, id, name)) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
-      }
-      /* poly.arity on a Method read out of a container: the stamped arity, an
-         Integer (#3231). */
-      if (argc == 0 && sp_streq(name, "arity")) { *out = an_poly_concrete(c, id, name, TY_INT); return 1; }
-      /* the rest of the Proc face on a value read out of a container (#3685) */
-      if (argc == 0 && sp_streq(name, "lambda?")) { *out = an_poly_concrete(c, id, name, TY_BOOL); return 1; }
-      /* (boxed: [file, line], or nil for a Proc no block of the program made) */
-      if (argc == 0 && sp_streq(name, "source_location")) { *out = TY_POLY; return 1; }
-      if (argc == 0 && sp_streq(name, "parameters")) { *out = an_poly_concrete(c, id, name, TY_POLY_ARRAY); return 1; }
-      if (argc == 0 && sp_streq(name, "curry")) { *out = an_poly_concrete(c, id, name, TY_CURRY); return 1; }
-      /* the count form too, but not where a reopened Object or Kernel has a
-         curry, which answers for every receiver the Proc arm does not */
-      if (argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode && sp_streq(name, "curry") &&
-          !(comp_core_class(c, CORE_OBJECT) >= 0 &&
-            call_target(c, id, comp_core_class(c, CORE_OBJECT), name, 0, NULL) >= 0) &&
-          !(comp_core_class(c, CORE_KERNEL) >= 0 &&
-            call_target(c, id, comp_core_class(c, CORE_KERNEL), name, 0, NULL) >= 0))
-        { *out = an_poly_concrete(c, id, name, TY_CURRY); return 1; }
-      if (argc == 0 && sp_streq(name, "to_proc")) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      /* Integer#chr(Encoding::X) on a boxed Integer (emit_poly_call) */
-      if (argc == 1 && sp_streq(name, "chr") &&
-          nt_kind(nt, argv[0]) == NK_ConstantPathNode)
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      {
-        const BuiltinOp *op = an_bop_find(c, id, TY_POLY, name, argc, nt_ref(nt, id, "block") >= 0);
-        if (op) { *out = an_poly_concrete(c, id, name, bop_result(op, rt)); return 1; }
-      }
-      /* String transforms on a boxed value: emit_poly_call routes these
-         through sp_poly_to_s and re-boxes the result, so the value stays
-         poly (mirrors the codegen list in codegen_call_recv.c). */
-      if (argc == 0 &&
-          (sp_streq(name, "reverse") ||
-           sp_streq(name, "succ") || sp_streq(name, "next") || sp_streq(name, "peek") ||
-           sp_streq(name, "chr") ||
-           /* reverse, succ, next, peek and chr are answered by another
-              builtin too (an Array, an Integer, an Enumerator); the
-              predicates below are boxed booleans and read as one. The
-              String-only transforms are rows (builtin_ops.c, TY_POLY). */
-           sp_streq(name, "ascii_only?") ||
-           sp_streq(name, "ascii_compatible?") || sp_streq(name, "dummy?") ||
-           sp_streq(name, "valid_encoding?")))
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      /* ...and the same names where they take arguments. unpack answers a
-         boxed array, byteslice a boxed String or nil; the codegen arm for
-         these sits outside its argc==0 block, and this mirrors it. */
-      if ((sp_streq(name, "unpack") &&
-           (argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode))) ||   /* (fmt, offset: n) too */
-          (sp_streq(name, "byteslice") && (argc == 1 || argc == 2)) ||
-          (sp_streq(name, "scrub") && argc == 1) ||
-          (sp_streq(name, "encode") && argc >= 1 && argc <= 3) ||
-          ((is_encoding_mutator(name)) && argc >= 1 && argc <= encoding_mutator_max_argc(name)))
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      /* chomp / chop / delete_prefix / delete_suffix answer a String and are
-         served at argc 0 only, so the separator forms -- `line.chomp("|")`,
-         which is what a line reader does with its own separator -- fell to
-         NoMethodError on a boxed receiver with a clean C build. */
-      if (argc == 1 && (sp_streq(name, "chomp") || sp_streq(name, "delete_prefix") ||
-                        sp_streq(name, "delete_suffix")))
-        { *out = an_poly_concrete(c, id, name, TY_STRING); return 1; }
-      /* poly.ljust/rjust/center(width[, pad]): a String read from a container
-         widened to poly; emit_poly_call pads via sp_poly_to_s and re-boxes, so
-         the result stays poly (#3222). */
-      if ((sp_streq(name, "ljust") || sp_streq(name, "rjust") || sp_streq(name, "center")) &&
-          (argc == 1 || argc == 2))
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      /* poly.bytes / poly.codepoints on a value that is really a String (a
-         binary lump read whose method widened to poly): a concrete int array,
-         emitted via sp_str_bytes(sp_poly_to_s(...)) with no boxing. */
-      if ((sp_streq(name, "bytes") || sp_streq(name, "codepoints")) && argc == 0 &&
-          nt_ref(nt, id, "block") < 0) {
-        if (!an_user_defines_or_reads(c, name)) { *out = an_poly_concrete(c, id, name, TY_INT_ARRAY); return 1; }
-        /* A user class owns the name too, so the value may be a String (an int
-           array) or that class's member (whatever it holds). One C slot cannot
-           be both, and letting the member's type win made the String answer 0.
-           Box it: the codegen's tag pre-arm fills either side (#3380). */
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      }
-      /* poly.unpack1(fmt): String#unpack1 on a value that widened to poly
-         (pervasive in doom's binary WAD parsing). Mirrors the rt==TY_STRING
-         rule so a single-directive int format stays int, not poly. */
-      if (sp_streq(name, "unpack1") &&
-          (argc == 1 || (argc == 2 && nt_kind(nt, argv[1]) == NK_KeywordHashNode))) {   /* (fmt, offset: n) too (#7317) */
-        /* a user class owning the name puts its own arm in the dispatch, and
-           both arms share one C temp: type the call for what both can hold */
-        TyKind u1 = an_unpack1_lit_type(nt, argv[0]);
-        { *out = an_user_ret_disagrees(c, id, name, u1) ? TY_POLY : u1; return 1; }
-      }
-      /* poly.delete(chars): String#delete on a value that widened to poly
-         (`data[offset, 8].delete("\x00").upcase` stripping NUL padding off a
-         fixed-width WAD name field in doom's texture parser). Resolve it here
-         so the poly method-dispatch below does not bind `delete` to whatever
-         user class happens to define one: the receiver can still be a string,
-         so a user-class `delete` (e.g. the bundled Set's) unifies WITH
-         TY_STRING (-> poly) instead of replacing it. No user class keeps the
-         concrete TY_STRING, like the rt==TY_STRING rule. */
-      if (sp_streq(name, "delete") && argc == 1) {
-        /* The answer is whatever the receiver's own kind returns, so it is
-           boxed: a Hash gives the deleted value, an Array the object, a
-           String the stripped copy. Committing to TY_STRING here made the
-           emitter commit to String#delete, which stringified a Hash receiver
-           and answered a substring of its inspect text (#3806). The container
-           check below stays as documentation of the same conclusion. */
-        (void)poly_expr_flows_container;
-        { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      }
-      if (sp_streq(name, "[]") && argc == 1) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }  /* boxed array element access */
-      /* Array#at, the one builtin with the name, reads an element as `[]` does */
-      if (sp_streq(name, "at") && argc == 1) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      if (sp_streq(name, "[]") && argc == 2) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }  /* 2-arg poly slice */
-      /* fetch on a poly Hash yields a boxed (poly) value, like `[]` -- the
-         hash-value type is not statically known through the poly widening. Type
-         it here so the boxed dispatch result is not discarded as nil (without
-         this, `fetch` fell through to the non-hash `fetch(k, default)` rule or
-         to nil, and its value-position result was dropped). */
-      if (sp_streq(name, "fetch") && (argc == 1 || argc == 2)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      if ((sp_streq(name, "timeout=") || sp_streq(name, "winsize=")) && argc == 1) {
-        *out = call_is_setter_assign(nt, id) ? infer_type(c, argv[0]) : TY_POLY;
-        return 1;
-      }
-      /* `x = v` through a writer on a poly receiver is the assigned value as
-         written, like `[]=` below: the dispatch calls the writer for effect
-         and yields the argument's own temp, so no arm's return widens it.
-         Only when some class has the writer -- otherwise the call is the
-         NoMethodError the dispatch raises. */
-      if (argc == 1 && name_is_plain_setter(name) && nt_ref(nt, id, "block") < 0) {
-        int has_def = 0, has_user_def = 0, has_writer = 0;
-        const char *sbase = setter_base(name);
-        int has_base = sbase != NULL;
-        int any_writer = has_base && comp_name_writer_any(c, sbase);
-        int nm = -1;
-        const int *resp = comp_name_responders_nodep(c, name, 0, &nm);
-        if (nm >= 0) {
-          for (int i = 0; i < nm && !has_user_def; i++) {
-            int k = resp[2 * i];
-            if (comp_poly_arm_defines_n(c, k, name, argc)) {
-              has_def = 1;
-              if (!c->classes[k].is_native_class) has_user_def = 1;
-            }
-          }
-          if (!has_user_def && c->n_native_methods > 0) {
-            int has_nat = 0;
-            for (int i = 0; i < c->n_native_methods; i++)
-              if (c->native_methods[i].kind == 0 && c->native_methods[i].name && sp_streq(c->native_methods[i].name, name))
-                { has_nat = 1; break; }
-            if (has_nat) {
-              for (int k = 0; k < c->nclasses && !has_user_def; k++) {
-                if (comp_poly_arm_defines_n(c, k, name, argc)) {
-                  has_def = 1;
-                  if (!c->classes[k].is_native_class) has_user_def = 1;
-                }
-              }
-            }
-          }
-          if (any_writer) {
-            for (int k = 0; k < c->nclasses && !has_writer; k++)
-              if (!c->classes[k].is_native_class &&
-                  call_attr_target(c, id, k, sbase, CT_ATTR | CT_WRITER, NULL)) has_writer = 1;
-          }
-        } else {
-          for (int k = 0; k < c->nclasses && !(has_user_def && has_writer); k++) {
-            if (comp_poly_arm_defines_n(c, k, name, argc)) {
-              has_def = 1;
-              if (!c->classes[k].is_native_class) has_user_def = 1;
-            }
-            if (any_writer && !c->classes[k].is_native_class &&
-                call_attr_target(c, id, k, sbase, CT_ATTR | CT_WRITER, NULL)) has_writer = 1;
-          }
-        }
-        /* A call the send desugar retargeted (`obj.send(:x=, v)`, and a
-           public_send dispatch arm) is a plain call, not an assignment
-           (#4921): a hand-written `def x=` answers its body through the
-           method dispatch below. An attr writer has no body to answer with
-           and stores exactly the argument, so the plain call answers the
-           argument as the assignment does: gating it on the assignment shape
-           left `d.public_send("silenced=", v)` over a boxed receiver untyped,
-           and the dispatch dropped the arm. A native class's binding of the
-           name (a StringScanner's `pos=`) is an arm of the writers' switch,
-           which answers the argument too; counting it as a method typed
-           `h.__send__(a, w)` by the binding's answer while the switch
-           yielded the boxed argument. */
-        int owned = call_is_setter_assign(nt, id) ? (has_def || has_writer)
-                                                  : (has_writer && !has_user_def);
-        TyKind at = owned ? infer_type(c, argv[0]) : TY_UNKNOWN;
-        if (at != TY_UNKNOWN) { *out = at; return 1; }
-        /* an empty `[]` / `{}` (or a bare Array.new / Hash.new) through an
-           attr writer is built at each arm's slot kind, and the value is
-           that arm's container, boxed (emit_boxed_writer_arms) */
-        if (owned && has_writer && an_bare_empty_container(c, argv[0])) { *out = TY_POLY; return 1; }
-      }
-      /* []= on a poly receiver yields the assigned value, emitted boxed */
-      if (sp_streq(name, "[]=") && (argc == 2 || argc == 3)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      if (sp_streq(name, "dig") && argc >= 1) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
-      {
-        int blk = nt_ref(nt, id, "block");
-        if (blk >= 0 && (ty_iter_shape(name) == TY_ITER_MAP)) {
-          int body = nt_ref(nt, blk, "body");
-          int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
-          TyKind et = bn > 0 ? infer_type(c, bb[bn - 1]) : TY_UNKNOWN;
-          TyKind bnt = ie_block_break_next_ty(c, body);
-          if (bnt != TY_UNKNOWN) et = (et == TY_UNKNOWN) ? bnt : ty_unify(et, bnt);
-          { *out = et != TY_UNKNOWN ? ty_array_of(et) : TY_POLY_ARRAY; return 1; }
-        }
-        /* flat_map takes each block value in one level flat, of any kind:
-           the general Array, which the boxed walk builds (codegen_fold's
-           boxed map path). Not where a class of the program defines or reads the
-           name: its dispatch answers */
-        if (blk >= 0 && (sp_streq(name, "flat_map") || sp_streq(name, "collect_concat")) &&
-            !an_user_defines_or_reads(c, name))
-          { *out = TY_POLY_ARRAY; return 1; }
-      }
-      return infer_poly_user_dispatch(c, id, nt, name, recv, argc, argv, out);
-    }
+  if (recv < 0 || (rt != TY_POLY && a0 != TY_POLY)) return 0;
+  if (infer_poly_op_or_cmp(c, id, name, recv, argc, rt, out)) return 1;
+  if (rt != TY_POLY) return 0;
+  /* a user class owning the name answers beside the builtin, whose
+     answer the dispatch's builtin arm takes its shape from */
+  if (nt_ref(nt, id, "block") < 0 && an_user_defines_or_reads(c, name))
+    an_record_poly_builtin(c, id, name);
+  if (infer_poly_core_face(c, id, name, recv, argc, argv, out)) return 1;
+  {
+    const BuiltinOp *op = an_bop_find(c, id, TY_POLY, name, argc, nt_ref(nt, id, "block") >= 0);
+    if (op) { *out = an_poly_concrete(c, id, name, bop_result(op, rt)); return 1; }
   }
-  return 0;
+  if (infer_poly_str_and_index(c, id, name, argc, argv, out)) return 1;
+  if ((sp_streq(name, "timeout=") || sp_streq(name, "winsize=")) && argc == 1) {
+    *out = call_is_setter_assign(nt, id) ? infer_type(c, argv[0]) : TY_POLY;
+    return 1;
+  }
+  if (infer_poly_plain_setter(c, id, name, argc, argv, out)) return 1;
+  /* []= on a poly receiver yields the assigned value, emitted boxed */
+  if (sp_streq(name, "[]=") && (argc == 2 || argc == 3)) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  if (sp_streq(name, "dig") && argc >= 1) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  if (infer_poly_block_iter(c, id, name, out)) return 1;
+  return infer_poly_user_dispatch(c, id, nt, name, recv, argc, argv, out);
 }
 
 /* `Array.new(n, v)`: an Array of v's kind. a fill
@@ -8512,6 +8503,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { CORE_SOCKET, "getservbyname",      1, 2,          0,            TY_INT        },
         { CORE_SOCKET, "ip_address_list",    0, 0,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "__sp_ifaddr_rows",   0, 0,          0,            TY_POLY_ARRAY },
+        { CORE_SOCKET, "__sp_cmsg",          1, 1,          0,            TY_POLY },
         { CORE_SOCKET, "getnameinfo",        1, 2,          0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "tcp_server_sockets", 1, 2,          ACM_NO_BLOCK, TY_POLY_ARRAY },
         { CORE_SOCKET, "sockaddr_in",        2, 2,          0,            TY_STRING     },

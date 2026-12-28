@@ -4896,7 +4896,7 @@ static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flag
    `r`? lower_row_nt's question, of a parsed call: the graph decides its
    libraries before flattening. SPINEL_LOWER_ROWS_CHECK holds the two to
    one answer (sp_lower_rows_note, lower_rows_check). */
-static int sp_pm_row_fits(const pm_parser_t *p, const pm_call_node_t *c, const char *name, const LowerRow *r, int drop) {
+static int sp_pm_row_shape(const pm_parser_t *p, const pm_call_node_t *c, const char *name, const LowerRow *r, int drop) {
   if (strcmp(name, r->name) != 0) return 0;
   const pm_node_t *recv = c->receiver;
   if (r->recv == LR_RECV_NONE && recv) return 0;
@@ -4989,7 +4989,8 @@ static int sp_names_lowerings(SpNamesWalk *w, const pm_call_node_t *c, const cha
     any = 1;
     if (i < 64 && (w->seen_rows & (1ULL << i))) continue;
     if (drop < 0) drop = sp_pm_kwsplat_may_drop(c, w->defined);
-    if (sp_pm_row_fits(w->p, c, name, r, 0) || (drop && sp_pm_row_fits(w->p, c, name, r, 1))) {
+    /* (by its shape alone: a file read later may require the library the row asks for, so sp_graph_boot decides) */
+    if (sp_pm_row_shape(w->p, c, name, r, 0) || (drop && sp_pm_row_shape(w->p, c, name, r, 1))) {
       if (i < 64) w->seen_rows |= 1ULL << i;
       sp_names_add(w->s, sp_names_target_tag(r->target), r->target, strlen(r->target));
     }
@@ -5007,6 +5008,9 @@ static int sp_names_lowerings(SpNamesWalk *w, const pm_call_node_t *c, const cha
    row of a family is compared: the names the graph loads for a call are a
    superset of the rows' targets by construction (sp_names_add), and extra
    names are not this check's business. */
+static int sp_pm_row_fits(const pm_parser_t *p, const pm_call_node_t *c, const char *name, const LowerRow *r, int drop) {
+  return lower_row_loaded(r) && sp_pm_row_shape(p, c, name, r, drop);
+}
 static int g_lower_rows_check = -1;
 static void sp_lower_rows_note(const pm_node_t *node, int id) {
   if (g_lower_rows_check < 0) g_lower_rows_check = getenv("SPINEL_LOWER_ROWS_CHECK") != NULL;
@@ -8061,6 +8065,8 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
       if (!strcmp(b->lib, "builtins/enumerator_lazy") ? !g_lazy_values : !sp_boot_lib_named(facts, b, dyn)) continue;
       if (sp_names_has(facts, "w:Ruby") && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if (sp_names_has(facts, "x:original_message") && !strcmp(b->lib, "builtins/did_you_mean")) continue;
+      /* (its names are a socket's: a file read by now, or a library loaded on a later round, requires that) */
+      if (!strcmp(b->lib, "builtins/socket_ancillary_data") && !sp_feature_required("socket")) continue;
       b->loaded = changed = 1;
       int from = g->nfile;
       if (b->rides) sp_graph_addon_load(g, b);

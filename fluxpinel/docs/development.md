@@ -262,11 +262,29 @@ in the directory `fluxpinel`.
 | `make regress` prints `the test changed in spinel` under a test | The test asks for a behavior that Fluxpinel does not have. | Fix Fluxpinel. To go on without the fix, run `make agree` and give the reason in the commit message. |
 | `make regress` prints `the test is as it was` under a test | The runtime of spinel changed, or Fluxpinel changed. | Compile the test with spinel and run it. A wrong answer there is an issue of spinel. A right answer there points to Fluxpinel. |
 | `make test` prints a call from `park_audit` | A function of the runtime that Fluxpinel calls now waits for another thread. | Put the call inside `FX_UNLOCKED` (`docs/design.md`, section 3.3.5). |
+| `make test` prints a line of `guideline_audit` | Spinel has a new package with a file that `lib/` has too, or the generated code now sets a hook that Fluxpinel sets. | Remove the file of `lib/`, or make the hook save and call the earlier function (`docs/guidelines/libraries.md`, rule 4, and `docs/guidelines/runtime.md`, rule 8). |
 | `make regress` prints a program of `reject:` | A program of `test/reject` of spinel no longer gives the answer of CRuby under Fluxpinel. The line tells the class: `output`, `status` or `timeout`. | Fix Fluxpinel. To go on without the fix, run `make agree` and give the reason in the commit message. |
 
 `make census` runs at the end of `make regress`. `make park-audit` runs at
 the start of `make test`, and `make test` stops when it fails. Run
 `make park-audit` alone to see its calls: it takes a second.
+
+`make guideline-audit` runs at the start of `make test` too. It checks
+two rules of `docs/guidelines` and needs no build:
+
+- A file of `lib/` is not in place of a file of a package of spinel
+  (`libraries.md`, rule 4).
+- A hook that the compiled program sets too saves the earlier function
+  (`runtime.md`, rule 8).
+
+The hook check reads the form of the code. It finds a hook that does not
+save the earlier function. It does not see whether the hook calls that
+function.
+
+A line of the output names the finding and the rule. Correct the finding.
+When the rule allows it, add a line with the reason to
+`tools/guideline_known.txt`. The check also fails on a line of that file
+that has no finding, so such a line does not stay.
 
 A call that `park_audit` names takes one of these forms:
 

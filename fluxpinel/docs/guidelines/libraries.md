@@ -45,6 +45,8 @@ loads with `require "name"`. The rules tell what a change must keep.
    - The file of the package declares a C extension, which Fluxpinel does
      not load. The file of Fluxpinel does the same work with FFI
      (`sqlite3/sqlite3_native`).
+
+   `make guideline-audit` checks this rule.
 5. **Do not copy the source of a library of CRuby into the `lib`
    directory of Fluxpinel.** For a large library in Ruby, make it a
    fetched library, or leave it to a gem.

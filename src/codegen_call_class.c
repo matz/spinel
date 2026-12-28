@@ -5210,6 +5210,20 @@ int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *a
   }
   return 1;
 }
+/* The value of `klass.x = v` runs once, after the receiver and ahead of the class's test, held in its own type for
+   the arm that stores it: written in each arm, its block's setup, which goes ahead of the arms, ran once per class,
+   and a class without the writer raised before the value ran. A read or a literal stays in the arms. */
+static void hold_sg_value(Compiler *c, int v, Buf *b) {
+  NodeKind k = nt_kind(c->nt, v);
+  if (view_held(v) || repr_of(c, v).untyped || nt_is_lvar_or_ivar_read_kind(k) || k == NK_SelfNode || k == NK_IntegerNode ||
+      k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_NilNode || k == NK_TrueNode ||
+      k == NK_FalseNode || k == NK_SplatNode || k == NK_KeywordHashNode) return;
+  Buf pre = {0};
+  Buf *saved = cg_pre_capture(&pre);
+  hold_and_bind_pre(c, v, 1);
+  cg_pre_restore(saved);
+  buf_drain_to(&pre, b);
+}
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b) {
   const char *base = setter_base(name);
@@ -5221,7 +5235,11 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
   buf_printf(b, "({ sp_Class _t%d = ", tk);
   if (ktext) buf_puts(b, ktext);
   else emit_expr(c, recv, b);
-  buf_printf(b, "; sp_RbVal _t%d = sp_box_nil(); ", tr);
+  buf_puts(b, "; ");
+  /* (a caller that gives the class's text holds the arguments already) */
+  ViewMark held = view_mark();
+  if (setter && !ktext && argc == 1) hold_sg_value(c, argv[0], b);
+  buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tr);
   emit_super_blockarg_effect(c, id, b);
   int first = 1;
   for (int k = 0; k < c->nclasses; k++) {
@@ -5276,6 +5294,7 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
                   "sp_class_to_s(_t%d), \"\")); _t%d; })", els, bare ? "NameError" : "NoMethodError",
                bare ? "local variable or method" : "method", name, tk, tr);
   }
+  view_unwind(held);
   return 1;
 }
 static int emit_cls_value_sg_accessor(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,

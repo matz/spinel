@@ -2232,6 +2232,7 @@ void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi
                          int freeze, const char *mode, Buf *b);
 /* a call on a boxed receiver dispatched by the receiver's class (codegen_call_poly.c) */
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
+int class_ne_uses_poly_dispatch(Compiler *c, int id);
 void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b);
 void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
                            int *tr, int *to, int *ts, const char *nil_op, Buf *b);

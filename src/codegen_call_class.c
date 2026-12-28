@@ -7660,6 +7660,24 @@ static void emit_cls_value_cmethod_default_respond_to(Compiler *c, int id, const
   view_unbind(sv_vr);
 }
 
+/* The default of a class-value switch for `==`/`!=`: the generated class
+   equality hook answers a class's own `==` for any argument (its truthiness
+   is negated for `!=`, as BasicObject#!= does); every class without one
+   compares by identity (Module#== / BasicObject#!=). */
+static void emit_cls_value_eq_default(Compiler *c, int id, Buf *b, const char *name,
+                                      int recv, int arg, int tk9, int tr9, TyKind slot9) {
+  int neg = sp_streq(name, "!=");
+  int cl = ++g_tmp, rv = ++g_tmp, av = ++g_tmp;
+  buf_printf(b, "({ sp_Class _cl%d = _t%d; sp_RbVal _t%d = sp_box_class(_cl%d); SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ",
+             cl, tk9, rv, cl, rv, av);
+  emit_boxed(c, arg, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", av);
+  if (slot9 == TY_POLY || repr_of(c, id).kind == RK_BOXED)
+    buf_printf(b, "_t%d = sp_box_bool(%ssp_poly_eq(_t%d, _t%d)); })", tr9, neg ? "!" : "", rv, av);
+  else
+    buf_printf(b, "_t%d = %ssp_poly_eq(_t%d, _t%d); })", tr9, neg ? "!" : "", rv, av);
+}
+
 /* Dynamic class-value cmethod switch (`model.table_name` where model is a TY_CLASS variable/param, #2445). */
 static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *nt, const char *name,
                                          int recv, int argc, const int *argv, int *ncand_out, Buf *b) {
@@ -7685,10 +7703,17 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
   if ((ncand9 || nwrong9) && nt_int(nt, id, "public_method_call", 0) && sp_streq(name, "public_send"))
     unsupported_feature(c, id, "a public_method name only the run knows, called on a class value in a program where a class "
                                "defines its own self.public_send");
+  int eqsw9 = argc == 1 && (sp_streq(name, "==") || sp_streq(name, "!=")) &&
+              !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
+              (repr_as_ty(c, id) == TY_BOOL || repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, id) == TY_POLY);
   if (ncand9 == 0 && core_method_vis("Class", name, 1, NULL) == 1) nwrong9 = 0;
-  if (ncand9 == 0 && nwrong9 == 0 && cplan_cls_value_unanswered(c, id, name)) {
+  if (!eqsw9 && ncand9 == 0 && nwrong9 == 0 && cplan_cls_value_unanswered(c, id, name)) {
     emit_cls_value_nomethod(c, id, recv, NULL, name, b);
     return 1;
+  }
+  if (eqsw9 && !uret_set9 && ncand9 == 0) {
+    uret9 = repr_as_ty(c, id) == TY_POLY ? TY_POLY : TY_BOOL;
+    uret_set9 = 1;
   }
   if (ncand9 == 0 && nwrong9 > 0) { uret9 = wret9; uret_set9 = 1; }
   CplanClsFallback fallback = {0};
@@ -7713,7 +7738,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
     arm_mi9[kept9++] = arm_mi9[i];
   }
   narm9 = kept9;
-  if (ncand9 > 0 || nwrong9 > 0) {
+  if (ncand9 > 0 || nwrong9 > 0 || eqsw9) {
+    if (eqsw9) low9 |= CLS_LOWER_SWITCH;
     int simple9 = (low9 & CLS_LOWER_SWITCH) != 0;
     if (repr_of(c, id).kind == RK_BOXED && g_argov.n < MAX_ARG_OVERRIDE && (low9 & CLS_LOWER_PROC)) {
       int tsd = ++g_tmp;
@@ -7845,6 +7871,11 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
       }
       else if (!rdef9 && fallback.kind == CF_NONE && (slot9 == TY_BOOL || slot9 == TY_POLY) && cplan_asks_respond_to_missing(c, id))
         buf_printf(b, " default: _t%d = %s; break;", tr9, slot9 == TY_POLY ? "sp_box_bool(0)" : "0");
+      else if (!rdef9 && eqsw9 && (slot9 == TY_BOOL || slot9 == TY_POLY)) {
+        buf_puts(b, " default: { ");
+        emit_cls_value_eq_default(c, id, b, name, recv, argv[0], tk9, tr9, slot9);
+        buf_puts(b, "; break; }");
+      }
       /* A class without its own == answers Module's identity comparison. */
       else if (!rdef9 && argc == 1 && !splat9 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
                (sp_streq(name, "==") || sp_streq(name, "!=") || sp_streq(name, "eql?")) &&

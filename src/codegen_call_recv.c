@@ -4357,8 +4357,8 @@ static const char *fill_range_fn(TyKind t) {
    before any store, as CRuby's fill resizes first: an empty span past the
    end ((2...), 3, 0) grows it too. */
 static void emit_fill_grow(Buf *b, const char *fk, int t, int tn) {
-  int num = is_numeric_literal_tag(fk);
   buf_printf(b, " if (_t%d > sp_%sArray_length(_t%d)) ", tn, fk, t);
+  int num = is_numeric_literal_tag(fk);
   emit_array_entry(b, fk, num ? "set_nil" : "set");
   buf_printf(b, "(_t%d, _t%d - 1%s);", t, tn, num ? "" : sp_streq(fk, "Poly") ? ", sp_box_nil()" : ", NULL");
 }

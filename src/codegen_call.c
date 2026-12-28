@@ -11904,7 +11904,8 @@ int brk_wrapper_light(Compiler *c, int id) {
     if (scope_yields_by_proc(m) || !m->yields) return 0;
     return m->body >= 0 && brk_block_direct_only(c, nt, m->body, 0);
   }
-  if (recv < 0) return 0;
+  /* any other method of the program's (the entry a reopened builtin's versions share) takes the block as a proc */
+  if (recv < 0 || p.mi >= 0) return 0;
   /* A conflict Proc throws to the whole call, even on a typed Hash. */
   if (an_hash_merge_source_list(nt, id)) return 0;
   if (is_enum_stream_walk(c, id)) return 0;

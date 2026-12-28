@@ -30,8 +30,9 @@ place exists.
 ## Principles
 
 1. **One program gives the same result in the interpreter and in a
-   binary.** This is the purpose of Fluxpinel. Do not add a behavior that
-   only one of the two has when both can have it.
+   binary.** The concept of Fluxpinel needs this
+   ([concept.md](concept.md)). Do not add a behavior that only one of the
+   two has when both can have it.
 2. **The goal is the result of CRuby.** When a change differs from CRuby
    on purpose, name the difference in one line of the
    [README](../../README.md).

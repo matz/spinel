@@ -2,6 +2,9 @@
 
 ## 1. Goals
 
+[guidelines/concept.md](guidelines/concept.md) tells what Fluxpinel is
+for. This section describes the uses and the mechanism.
+
 Fluxpinel adds a dynamic layer to an AOT spinel program. The interpreted code
 and the AOT code share one value representation, one heap and one set of
 builtin semantics. Thus a value crosses between them by reference.
@@ -38,12 +41,13 @@ three settings (section 5.4):
 
 ## 2. Constraints
 
-- Fluxpinel does not change the compiler of spinel. The spinel maintainer
-  keeps a VM and `eval` out of the design of the compiler (matz/spinel#41,
-  matz/spinel#36). Fluxpinel is a part of its own in the repository of
-  spinel, in the directory `fluxpinel`. The build of spinel and `make gate`
-  do not read that directory. A change that Fluxpinel needs in spinel goes
-  to the maintainer as an issue, after a demo shows the use.
+- Fluxpinel is a part of the repository of spinel, in the directory
+  `fluxpinel`. A change of the compiler (`src/`) or of the runtime
+  (`lib/`) that Fluxpinel needs goes to spinel as a pull request. It
+  follows the `CONTRIBUTING.md` of spinel. Such a change must not make a
+  program with no interpreter slow
+  ([guidelines/principles.md](guidelines/principles.md), principle 6, and
+  [guidelines/runtime.md](guidelines/runtime.md), rule 9).
 - Fluxpinel is a tool for a host. A microcontroller is not a target of the
   design.
 - Fluxpinel builds on the spinel of the same commit. The runtime API of
@@ -3066,7 +3070,7 @@ These facts apply to spinel commit `ffac8340d`.
 
 The plan has six parts, in the order of their priority. The steps of a
 part are in order too. A step that needs a change of spinel says so. Such
-a change is proposed with a demo that shows its use.
+a change goes to spinel as a pull request (section 2).
 
 ### 9.1 A server in three settings
 

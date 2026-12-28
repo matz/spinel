@@ -26,6 +26,17 @@ concept, read this document again.
 
 Slow or fast, a program gives the same result.
 
+## The two ways
+
+Two ways lead to a binary in which native code and the interpreter work
+together. Fluxpinel supports both ways.
+
+- Compiled code gets a dynamic layer. The author writes the heavy part
+  in the form that spinel compiles. At run time, the program loads a
+  script, a plugin or a console. `examples/logq` is such a program.
+- A program that runs in the interpreter gets a native part. "The goal"
+  and the wall of "What a contributor can do" describe this way.
+
 ## The goal
 
 - Almost any application runs.

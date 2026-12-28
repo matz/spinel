@@ -101,7 +101,8 @@ A change of what a Ruby program gets comes with a test.
 - Do not edit `tools/oracle_agree.txt` or `tools/reject_agree.txt` by
   hand. `make agree` writes the lists (`docs/development.md`).
 - Report a defect of spinel as an issue of
-  [matz/spinel](https://github.com/matz/spinel).
+  [matz/spinel](https://github.com/matz/spinel), or correct it with a
+  pull request.
 - A builtin method comes from the runtime of spinel when spinel has it. A
   method that Fluxpinel writes by hand needs a reason (`docs/design.md`,
   section 3.2.2). `make regress` fails when such a method answers a call

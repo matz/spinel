@@ -9633,6 +9633,85 @@ static int refl_md_top_def_rows(Compiler *c, const ReflNames *td, int yes, Buf *
   }
   return n;
 }
+/* The rows no run changes (a method's own visibility, no cell to read). A class with more than MD_ROWS_CODE of them
+   has them as data, not a compare and a return each: a program of many classes that share their names has tens of
+   thousands. (A few compares in line are quicker than the two lookups, so a class with few rows keeps them.) A name
+   is its place among the table's names in byte order; a row is that place << 4 | 8 where the method is the class's
+   own | its visibility's bit, a class's rows in the names' order. */
+#define MD_ROWS_CODE 16
+typedef struct { unsigned *v; int n, cap; int *place; } MdRows;
+static char **md_rows_names;   /* (qsort takes no argument of the caller's) */
+static int md_rows_name_cmp(const void *a, const void *b) {
+  return strcmp(md_rows_names[*(const int *)a], md_rows_names[*(const int *)b]);
+}
+static int md_rows_cmp(const void *a, const void *b) {
+  unsigned x = *(const unsigned *)a, y = *(const unsigned *)b;
+  return x < y ? -1 : x > y;
+}
+/* the places of the nn names, and the names in that order (order[place], the caller's) */
+static int *md_rows_index(MdRows *r, char **names, int nn) {
+  memset(r, 0, sizeof *r);
+  int *order = sp_xmalloc(sizeof(int) * (size_t)(nn + 1));
+  r->place = sp_xmalloc(sizeof(int) * (size_t)(nn + 1));
+  for (int i = 0; i < nn; i++) order[i] = i;
+  md_rows_names = names;
+  qsort(order, (size_t)nn, sizeof *order, md_rows_name_cmp);
+  md_rows_names = NULL;
+  for (int i = 0; i < nn; i++) r->place[order[i]] = i;
+  return order;
+}
+static void md_rows_add(MdRows *r, int name, int own, int vis) {
+  SP_VEC_ENSURE(r->v, r->cap, r->n + 1, 256);
+  r->v[r->n++] = (unsigned)r->place[name] << 4 | (own ? 8u : 0u) | (unsigned)(vis & 7);
+}
+/* The rows from row0 on, class k's, in its case: the few as code, which leave the data, the many looked up there */
+static void md_rows_case(MdRows *r, int row0, char **names, const int *order, Buf *b) {
+  if (r->n - row0 > MD_ROWS_CODE) {
+    qsort(r->v + row0, (size_t)(r->n - row0), sizeof *r->v, md_rows_cmp);
+    buf_printf(b, "      if ((row = sp_refl_md_row(%d, %d, name, mask, inherit)) >= 0) return row;\n", row0, r->n);
+    return;
+  }
+  for (int i = row0; i < r->n; i++) {
+    buf_puts(b, "      if (!strcmp(name, \"");
+    emit_c_escaped(b, names[order[r->v[i] >> 4]]);
+    buf_printf(b, "\")) return (inherit || %d) && (%u & mask) != 0;\n", (r->v[i] & 8) != 0, r->v[i] & 7);
+  }
+  r->n = row0;
+}
+/* The data and its two lookups, ahead of the function that reads them */
+static void emit_md_rows(const MdRows *r, char **names, const int *order, int nn, Buf *b) {
+  buf_printf(b, "static const char *const sp_refl_md_names[%d] = {", nn);
+  for (int i = 0; i < nn; i++) {
+    buf_puts(b, i % 8 ? " \"" : "\n  \"");
+    emit_c_escaped(b, names[order[i]]);
+    buf_puts(b, "\",");
+  }
+  buf_printf(b, "\n};\nstatic const unsigned sp_refl_md_rows[%d] = {", r->n);
+  for (int i = 0; i < r->n; i++) buf_printf(b, "%s%u,", i % 16 ? "" : "\n  ", r->v[i]);
+  buf_puts(b, "\n};\n");
+  buf_printf(b, "static int sp_refl_md_name(const char *name) {\n"
+                "  int lo = 0, hi = %d;\n"
+                "  while (lo < hi) {\n"
+                "    int mid = (lo + hi) / 2, d = (unsigned char)name[0] - (unsigned char)sp_refl_md_names[mid][0];\n"
+                "    if (d == 0) d = strcmp(name, sp_refl_md_names[mid]);\n"
+                "    if (d == 0) return mid;\n"
+                "    if (d < 0) hi = mid;\n"
+                "    else lo = mid + 1;\n"
+                "  }\n"
+                "  return -1;\n}\n", nn);
+  /* (the rows lo to hi, one class's: 1 or 0, its answer; -1, no row of the name) */
+  buf_puts(b, "static int sp_refl_md_row(int lo, int hi, const char *name, int mask, int inherit) {\n"
+              "  int at = sp_refl_md_name(name);\n"
+              "  if (at < 0) return -1;\n"
+              "  while (lo < hi) {\n"
+              "    int mid = (lo + hi) / 2;\n"
+              "    unsigned row = sp_refl_md_rows[mid];\n"
+              "    if ((int)(row >> 4) == at) return (inherit || (row & 8)) && (row & 7 & (unsigned)mask) != 0;\n"
+              "    if ((int)(row >> 4) > at) hi = mid;\n"
+              "    else lo = mid + 1;\n"
+              "  }\n"
+              "  return -1;\n}\n");
+}
 void emit_refl_method_defined(Compiler *c, Buf *b) {
   /* every name a method or attr accessor of any class carries; where every
      caller names its method by a literal, those names alone: a row of
@@ -9647,8 +9726,12 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   /* (where an undef or remove by a run-time name edits the methods, the log's reader takes the name, emit_dedit_runtime) */
   int dedit = dedit_edit_used(c);
   if (dedit) buf_puts(b, "static int sp_refl_method_defined_log(sp_Class k, const char *name, int mask, int inherit, int site_answer);\n");
-  buf_puts(b, "static int sp_refl_method_defined_tab(");
-  buf_puts(b, "sp_Class k, const char *name, int mask, int inherit) {\n  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
+  /* (the function is written past the data its rows make) */
+  Buf fn, *out = b;
+  memset(&fn, 0, sizeof fn);
+  b = &fn;
+  MdRows mr;
+  int *order = md_rows_index(&mr, names, nn);
   int kci = comp_core_class(c, CORE_KERNEL);
   ReflNames td, kd;
   refl_md_top_defs(c, 0, &td, names, nn);
@@ -9659,7 +9742,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   static const char *const init_hooks[4] = { "initialize", "initialize_copy", "initialize_clone", "initialize_dup" };
   for (int k = 0; k < c->nclasses; k++) {
     Buf rows; memset(&rows, 0, sizeof rows);
-    int nrows = 0;
+    int nrows = 0, row0 = mr.n;
     unsigned init_emitted = 0;
     md_chain_class(c, &mc, k);
     /* (a module's own module functions, ahead of the names its includes bring) */
@@ -9673,6 +9756,8 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       nrows++;
     }
     free(ks);
+    /* (the rows no run changes go here: past its module functions, and no other row names one of theirs) */
+    size_t data_at = rows.len;
     for (int i = 0; i < nn; i++) {
       const char *qm = names[i];
       if (!md_chain_has(c, &mc, k, i)) continue;
@@ -9721,16 +9806,16 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       int own = ow.table && cplan_method_query_local(c, k, qm);
       int vis = core_bit_of_vis(pr.vis);
       if (vis < 0) vis = core_bit_of_vis(SP_VIS_PUBLIC);
-      buf_puts(&rows, "      if (!strcmp(name, \"");
-      emit_c_escaped(&rows, qm);
       /* (a visibility the run tells: its cell's, while the version is live) */
       const LocalVar *gv = NULL, *gw = NULL;
       if (refl_table_cells(c, k, qm, &gv, &gw)) {
+        buf_puts(&rows, "      if (!strcmp(name, \"");
+        emit_c_escaped(&rows, qm);
         buf_printf(&rows, "\")) return (inherit || %d) && ((", own);
         refl_vis_bits(c, k, qm, vis, &rows);
         buf_puts(&rows, " & mask) != 0);\n");
       }
-      else buf_printf(&rows, "\")) return (inherit || %d) && (%d & mask) != 0;\n", own, vis);
+      else md_rows_add(&mr, i, own, vis);
       nrows++;
       if (hidx >= 0) init_emitted |= (1u << hidx);
     }
@@ -9776,7 +9861,9 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     }
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);
-      buf_puts(b, rows.p);
+      if (data_at) buf_putn(b, rows.p, data_at);
+      md_rows_case(&mr, row0, names, order, b);
+      if (rows.p) buf_puts(b, rows.p + data_at);
       buf_puts(b, "      break;\n");
     }
     free(rows.p);
@@ -9813,6 +9900,16 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     buf_puts(b, "\")) return 1;\n");
   }
   buf_puts(b, "  }\n  return 0;\n}\n");
+  b = out;
+  if (mr.n) emit_md_rows(&mr, names, order, nn, b);
+  buf_puts(b, "static int sp_refl_method_defined_tab(sp_Class k, const char *name, int mask, int inherit) {\n"
+              "  if (sp_class_sclass_p(k)) sp_raise_cls(\"NotImplementedError\", \"spinel: the methods of a singleton class held in a variable are not modeled\");\n");
+  if (mr.n) buf_puts(b, "  int row;\n");
+  buf_puts(b, fn.p);
+  free(fn.p);
+  free(order);
+  free(mr.v);
+  free(mr.place);
   /* Only the public query takes Ruby bytes. Edit-table callers can pass
      plain C names without a String header. */
   buf_printf(b, "static int sp_refl_method_defined(sp_Class k, const char *name, int mask, int inherit, int site_answer) {\n"

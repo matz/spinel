@@ -74,6 +74,8 @@ class Enumerator
           v = m ? fn.call(*x) : fn.call(x)
           if v.is_a?(Lazy)
             v.__sp_run(proc { |y, k| sink.call(y, k == true) })
+          elsif !v.is_a?(Array) && v.respond_to?(:force) && v.respond_to?(:each)
+            v.each { |*y| sink.call(y.size > 1 ? y : y[0], y.size > 1) }
           else
             list = __sp_ary(v)
             list ? list.each { |y| sink.call(y, false) } : sink.call(v, false)
@@ -118,7 +120,7 @@ class Enumerator
         i = -1
         up.__sp_run(proc { |x, m|
           i += 1
-          sink.call([x] + with.map { |a| __sp_zip_at(a, i) }, false)
+          sink.call([x] + with.map { |a| __sp_zip_at(a, i) }, m && :pair)
         })
       when "chunk_while", "slice_when"
         joins = @__sp_name == "chunk_while"
@@ -240,21 +242,22 @@ class Enumerator
 
     def zip(*with, &b)
       return super if b
-      with.each do |a|
-        raise TypeError, "wrong argument type #{a.class} (must respond to :each)" unless a.respond_to?(:each)
-      end
-      __sp_stage("zip", nil, with)
+      of = with.map { |a|
+        v = __sp_ary(a) || a
+        raise TypeError, "wrong argument type #{a.class} (must respond to :each)" unless v.respond_to?(:each)
+        v
+      }
+      __sp_stage("zip", nil, of)
     end
 
     def __sp_int_range?(a)
       a.is_a?(Range) && a.begin.is_a?(Integer) && (a.end.nil? || a.end.is_a?(Integer) || a.end == Float::INFINITY)
     end
 
-    # (one that may be endless is asked for one value at a time, through an Enumerator: its own place stays)
+    # (read one value at a time, through an Enumerator: an Enumerator's own place stays)
     def __sp_zip_source(a)
       return a if a.is_a?(Array) || __sp_int_range?(a)
-      return a.to_a if a.is_a?(Hash) || (!a.is_a?(Range) && a.respond_to?(:size) && a.size.is_a?(Integer))
-      Enumerator.new { |y| a.each { |v| y << v } }
+      Enumerator.new { |y| a.each { |*v| y << (v.size > 1 ? v : v[0]) } }
     end
 
     def __sp_zip_at(a, i)
@@ -270,7 +273,7 @@ class Enumerator
       a.end.nil? || (a.exclude_end? ? v < a.end : v <= a.end) ? v : nil
     end
 
-    # The Array flat_map takes v apart as, or nil for a value of its own
+    # The Array that v is taken as by its to_ary, or nil
     def __sp_ary(v)
       return v if v.is_a?(Array)
       return nil unless v.respond_to?(:to_ary, true)

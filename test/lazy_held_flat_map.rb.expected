@@ -1,0 +1,5 @@
+[7, [8, 9]]
+[7]
+[1, [2]]
+1
+can't convert Pair to Array (Pair#to_ary gives Integer)

@@ -19,3 +19,32 @@ begin
 rescue TypeError => e
   puts e.message
 end
+
+z = [5].lazy.with_index.zip([9])
+p z.map { |x| x }.to_a, z.to_a
+z.each { |x| p x }
+
+class Both
+  def to_ary = [7, 8]
+  def each = raise("each")
+end
+class Only
+  def to_ary = [7, 8]
+end
+r = [1, 2, 3].lazy.zip(Both.new, Only.new)
+p r.to_a
+
+g = Enumerator.new(2) { |y| y << 7; raise "extra read" }
+r = [1].lazy
+p r.zip(g).first
+class Each
+  def each
+    yield 5
+  end
+end
+q = [1, 2].lazy.zip(Each.new)
+p q.to_a
+
+g = Enumerator.new { |y| y.yield(7, 8); y.yield([1, 2]); y.yield }
+r = [1, 2, 3].lazy.zip(g)
+p r.to_a

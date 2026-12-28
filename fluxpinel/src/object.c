@@ -2719,7 +2719,12 @@ static int fx_hook_bsub_cls(sp_RbVal v) {
     if (v.v.p == pl[0] || v.v.p == pl[1]) return -1;
   }
   const FxSubTail *t = fx_bsub_tail(v);
-  return t ? (int)t->inst_id : fx_kernel_bsub(v);
+  if (t) return (int)t->inst_id;
+  int k = fx_kernel_bsub(v);
+  /* (the operator hooks get the instance boxed under its class: fx_kernel_unview puts this box back) */
+  FxClass *kc = k >= 0 ? fx_class_by_id(k) : NULL;
+  if (kc) kc->kernel_box = sp_poly_is_range_kind(v.cls_id) ? SP_BUILTIN_RANGE_SUB : (int)v.cls_id;
+  return k;
 }
 
 /* The builtin class under k other than Object and BasicObject, or NULL. */
@@ -3921,8 +3926,41 @@ static sp_RbVal fx_time_op_u(const char *op, sp_RbVal t, sp_RbVal v) {
   return fx_send(t, op, 1, &n);
 }
 
+/* An instance of a class of the kernel under a builtin class, which the runtime hands a hook boxed under its class,
+   as the program has it. Any other value comes back as it was. */
+static sp_RbVal fx_kernel_unview(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !fx_kernel_cls(v.cls_id)) return v;
+  const FxClass *k = fx_class_by_id(v.cls_id);
+  return k && k->kernel_box ? sp_box_obj(v.v.p, k->kernel_box) : v;
+}
+
+/* The method op of an object of the kernel that the script defines, in its class, a module or its singleton class;
+   NULL for one of the kernel's own, and for one of Object or above, which come after the builtin class's. */
+static FxMethod *fx_script_op(sp_RbVal a, const char *op) {
+  FxClass *k = fx_lookup_class(a);
+  FxMethod *m = k ? fx_find_method(k, sp_sym_intern(op)) : NULL;
+  if (!m || m->kind == FX_M_EXTM || m->kind == FX_M_ENTRY || m->owner == L.object ||
+      !strcmp(m->owner->name, "Kernel") || !strcmp(m->owner->name, "BasicObject")) return NULL;
+  return m;
+}
+static sp_RbVal fx_script_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {
+  a = fx_kernel_unview(a);
+  b = fx_kernel_unview(fx_bsub_unview(b));
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  FxMethod *m = fx_script_op(a, op);
+  if (!m) return sp_box_nil();
+  *handled = TRUE;
+  return fx_invoke(m, a, 1, &b);
+}
+
 static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {
   *handled = FALSE;
+  if (a.tag == SP_TAG_OBJ && a.v.p && fx_kernel_cls(a.cls_id)) {
+    sp_RbVal own;
+    FX_HOOKED(own = fx_script_binop_u(op, a, b, handled));
+    if (*handled) return own;
+  }
   if (a.tag == SP_TAG_OBJ && fx_kernel_cls(a.cls_id) && fx_kernel_hooks.binop)
     return fx_kernel_hooks.binop(op, a, b, handled);
   sp_RbVal r;

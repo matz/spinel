@@ -548,9 +548,23 @@ static sp_int fx_hook_cmp_u(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
   return *comparable ? c.v.i : 0;
 }
 
+/* The <=> that the script gives a class of the kernel; *found says whether there is one. */
+static sp_int fx_script_cmp_u(sp_RbVal a, sp_RbVal b, sp_bool *comparable, sp_bool *found) {
+  sp_RbVal c = fx_script_binop_u("<=>", a, b, found);
+  if (!*found) return 0;
+  c = fx_class_cmp_int(c);
+  *comparable = c.tag == SP_TAG_INT;
+  return *comparable ? c.v.i : 0;
+}
+
 static sp_int fx_hook_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
-  if (a.tag == SP_TAG_OBJ && fx_kernel_cls(a.cls_id) && fx_kernel_hooks.cmp)
-    return fx_kernel_hooks.cmp(a, b, comparable);
+  if (a.tag == SP_TAG_OBJ && a.v.p && fx_kernel_cls(a.cls_id)) {
+    sp_bool found = FALSE;
+    sp_int own;
+    FX_HOOKED(own = fx_script_cmp_u(a, b, comparable, &found));
+    if (found) return own;
+    if (fx_kernel_hooks.cmp) return fx_kernel_hooks.cmp(a, b, comparable);
+  }
   sp_int r;
   FX_HOOKED(r = fx_hook_cmp_u(a, b, comparable));
   return r;

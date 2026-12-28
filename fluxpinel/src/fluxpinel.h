@@ -192,6 +192,8 @@ typedef struct FxClass {
                                        sp_ext_record (host.c), with members and nmembers
                                        above. record stays 0: an object of it is no
                                        FxObject, and new is the kernel's */
+  int kernel_box;                   /* the id that boxes an instance of a class of the kernel under Array, Hash,
+                                       String, Range or Time; 0 until one is seen (fx_hook_bsub_cls) */
   int native;                       /* a native class of a package (native_struct) or its
                                        subclass: an instance is a C struct of the package,
                                        not a FxObject, and keeps its ivars in sp_bivar */
@@ -772,6 +774,8 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   do {                                                                                 \
     if (fx_lock_depth()) { stmt; } else FX_LOCKED(stmt);                               \
   } while (0)
+/* object.c: the operator that the script gives a class of the kernel */
+static sp_RbVal fx_script_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled);
 /* iter.c: Method values */
 static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_RbVal *out);
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound);

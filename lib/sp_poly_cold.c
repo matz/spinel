@@ -22426,6 +22426,14 @@ void sp_poly_puts_line_to(sp_RbVal recv, sp_RbVal line, const char *txt, size_t 
   sp_poly_write_through(recv, "puts", ac, av);
 }
 
+sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text) {
+  if (recv.tag != SP_TAG_OBJ || recv.cls_id == SP_BUILTIN_IO || !recv.v.p || !sp_user_write_hook) return FALSE;
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(text);
+  sp_RbVal av[2] = { text, sp_box_str_new(sp_str_dup(SPL("\n"))) };
+  SP_GC_ROOT_RBVAL(av[1]);
+  return sp_user_write_hook(recv, 2, av);
+}
+
 sp_StrArray *sp_dir_glob_keywords(sp_RbVal pattern, sp_RbVal base, sp_RbVal flags,
                                          int flags_given, sp_RbVal sort, int sort_given) { pattern = sp_arr_res(pattern);
   SP_GC_ROOT_RBVAL(pattern);

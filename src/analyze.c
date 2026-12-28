@@ -17653,6 +17653,12 @@ static int sbo_own_print(Compiler *c) {
     if (call_target(c, -1, k, "print", 0, NULL) >= 0 || call_attr_target(c, -1, k, "print", CT_ATTR, NULL)) return 1;
   return 0;
 }
+/* Does a class of the program have a write, which an object in $stdout may answer? */
+static int sbo_own_write(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, -1, k, "write", 0, NULL) >= 0) return 1;
+  return 0;
+}
 /* `puts(*a, b)` -> `(t = [*a, b]; $stdout.puts(*t))`: the arguments are evaluated before $stdout is read. A print
    that may be left with none prints $_: `(t = [*a]; t = t.empty? ? [$_] : t; $stdout.print(*t))`. The statements go
    in stm, which holds three; their count, 0 for none. */
@@ -17707,6 +17713,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
   int n0 = nt->count;
   static const char *const calls_of[] = { "puts", "print", "p", "printf", "putc", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  int own_write = ncalls > 0 && sbo_own_write(c);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
@@ -17779,7 +17786,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
       }
       else if (is_p) {
         /* every argument is evaluated before anything prints */
-        int reads[16], writes[16];
+        int reads[16], writes[16], texts[16];
         for (int k = 0; k < argc && ok; k++) {
           /* `p k: 1` prints the Hash */
           if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
@@ -17812,15 +17819,42 @@ static int desugar_std_stream_bare_output(Compiler *c) {
           int nl = nt_new_frozen_str_like(nt, -1, "\n");   /* (an operand of the `+`: read, never handed out) */
           if (nl < 0) { ok = 0; break; }
           int insp = sbo_call(nt, r1, "inspect", NULL, 0, id);
+          /* An object of the program's takes the text and the newline as two
+             arguments of its write (or two calls, by its arity):
+               t = x.inspect; __p_line_to($stdout, t) ? nil : $stdout.write(t + "\n") */
+          int took = -1;
+          texts[k] = -1;
+          if (own_write && insp >= 0) {
+            char tn[64];
+            snprintf(tn, sizeof tn, "__sbo_%s_i%d", comp_node_tag(c, id), k);
+            int tw = nt_new_node(nt, "LocalVariableWriteNode"), t1 = nt_new_node(nt, "LocalVariableReadNode");
+            if (tw < 0 || t1 < 0) { ok = 0; break; }
+            nt_node_set_str(nt, tw, "name", tn);
+            nt_node_set_ref(nt, tw, "value", insp);
+            nt_node_set_int(nt, tw, "depth", 0);
+            nt_node_set_str(nt, t1, "name", tn);
+            nt_node_set_int(nt, t1, "depth", 0);
+            insp = nt_clone_subtree(nt, t1);
+            int la[2] = { sbo_stdout_read(c, id), t1 };
+            took = sbo_call(nt, -1, "__p_line_to", la, 2, id);
+            if (insp < 0 || took < 0) { ok = 0; break; }
+            nt_mark_builtin_call(nt, took);
+            scope_local_intern(sc, tn);
+            texts[k] = tw;
+          }
           int text = insp >= 0 ? sbo_call(nt, insp, "+", &nl, 1, id) : -1;
           int wr = text >= 0 ? sbo_call(nt, sbo_stdout_read(c, id), "write", &text, 1, id) : -1;
+          if (wr >= 0 && took >= 0) wr = disp_choose(nt, took, nt_new_node(nt, "NilNode"), wr);
           if (wr < 0) { ok = 0; break; }
           if (w >= 0) stm[ns++] = w;
           writes[k] = wr;
           reads[k] = r2;
         }
         if (!ok) continue;
-        for (int k = 0; k < argc; k++) stm[ns++] = writes[k];
+        for (int k = 0; k < argc; k++) {
+          if (texts[k] >= 0) stm[ns++] = texts[k];
+          stm[ns++] = writes[k];
+        }
         /* and flushes an IO it wrote to, as Kernel#p does */
         int isio = nt_new_node(nt, "ConstantReadNode");
         if (isio < 0) continue;

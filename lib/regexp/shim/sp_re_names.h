@@ -34,6 +34,7 @@
 #define mrb_re_find_literal sp_re_mrb_re_find_literal
 #define mrb_re_flags_cat sp_re_mrb_re_flags_cat
 #define mrb_re_free sp_re_mrb_re_free
+#define mrb_re_group_body_p sp_re_mrb_re_group_body_p
 #define mrb_re_is_word_char sp_re_mrb_re_is_word_char
 /* This name is a function only in the RE_NO_UNICODE_* build (the
    conditions shim/mruby.h turns into MRB_USE_ASCII_CTYPE); in the default

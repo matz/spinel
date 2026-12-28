@@ -643,6 +643,49 @@ uint32_t sp_re_raw_flags(void *vpat) {
   sp_re_record *r = re_rec(vpat);
   return r ? r->pat.flags : 0;
 }
+/* The flag an inline option letter turns on or off, 0 for any other byte. */
+static uint32_t re_option_letter(char c) {
+  switch (c) {
+  case 'i': return RE_FLAG_IGNORECASE;
+  case 'm': return RE_FLAG_DOTALL;
+  case 'x': return RE_FLAG_EXTENDED;
+  default:  return 0;
+  }
+}
+/* The source and flags Regexp#to_s writes. A leading option group becomes the
+   flags, as in CRuby (rb_reg_str_with_term) and mruby-regexp: each toggle
+   (?i), and then a scoped (?i:...) that holds all of the rest. Where a "(?"
+   that is neither follows, the source stays as written, toggles included:
+   /(?i)(?=a)/ is (?-mix:(?i)(?=a)). Answers the source; its length and the
+   flags go to *lenp and *flagsp. */
+const char *sp_re_to_s_source(void *vpat, uint32_t *lenp, uint32_t *flagsp) {
+  const char *src = sp_re_source(vpat);
+  const char *end = src + sp_re_source_len(vpat);
+  uint32_t flags = sp_re_raw_flags(vpat);
+  *lenp = (uint32_t)(end - src);
+  *flagsp = flags;
+  const char *p = src;
+  while (end - p >= 4 && p[0] == '(' && p[1] == '?') {
+    uint32_t bit;
+    p += 2;
+    while (p < end && (bit = re_option_letter(*p)) != 0) { flags |= bit; p++; }
+    if (p < end && *p == '-') {
+      p++;
+      while (p < end && (bit = re_option_letter(*p)) != 0) { flags &= ~bit; p++; }
+    }
+    if (p < end && *p == ')') { p++; continue; }
+    if (end - p < 2 || *p != ':' || end[-1] != ')') return src;
+    p++;
+    end--;
+    bool whole = mrb_re_group_body_p(&re_mrb, p, end - p, (flags & RE_FLAG_EXTENDED) != 0);
+    re_strs_release();
+    if (!whole) return src;
+    break;
+  }
+  *lenp = (uint32_t)(end - p);
+  *flagsp = flags;
+  return p;
+}
 /* The public Regexp option bits Regexp.new's second argument carries, as the
    flag bits re_compile takes (#3055). */
 uint32_t sp_re_opts_to_flags(intptr_t o) {

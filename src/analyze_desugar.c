@@ -14534,7 +14534,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      (and of any constant search on a boxed value), which take every class
      the value can be, the value is no module: NoMethodError too, but for
      an object whose own method of the name the dispatch finds */
-  int keep;
+  int keep, copy = -1;   /* (the copy of the call as written, where one is made) */
   /* (a class with a try_convert of its own beside those: its call is the dispatch's) */
   int answered = tryc && !cvb_class_unanswered(c, nm);
   if ((cls_typed && !carg && !beside && !answered) || (const_own && (cls_typed || !cvb_name_written(nt, nm)))) {
@@ -14552,7 +14552,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        the value may turn out to be another kind's, a ConditionVariable whose `wait` answers. The raise is held
        with the call as written, which takes its place should the local widen to a boxed value, cvb_redo_raises) */
     if (cls_typed && !carg && !const_own && g_infer_optimistic && nt_kind(nt, recv) == NK_LocalVariableReadNode) {
-      int alt = nt_clone_subtree(nt, id), held = nt_new_node(nt, "ParenthesesNode");
+      int alt = copy = nt_clone_subtree(nt, id), held = nt_new_node(nt, "ParenthesesNode");
       nt_node_set_int(nt, alt, "cvb_split", 1);
       nt_node_set_ref(nt, held, "body", ast_stmts(nt, &keep, 1));
       nt_node_set_int(nt, held, "cvb_redo", alt + 1);
@@ -14568,7 +14568,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     nt_node_set_int(nt, keep, "cvb_split", cls_typed ? 2 : 1);
   }
   else {
-    keep = nt_clone_subtree(nt, id);
+    keep = copy = nt_clone_subtree(nt, id);
     nt_node_set_int(nt, keep, "cvb_split", cls_typed ? 2 : 1);
   }
   /* (nil, which a value of a Class or of several kinds may be, has a singleton list, empty, that the dispatch past
@@ -14684,9 +14684,13 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   }
   /* each read of the local the receiver is held in holds what the receiver
      held: the call left to the dispatch is resolved by its class set, as
-     the call as written was (ascending, as cls_fact_same extends the facts) */
-  for (int j = base; hoist >= 0 && j < nt->count; j++)
-    if (nt_kind(nt, j) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, j, "name"), tname))
+     the call as written was (ascending, as cls_fact_same extends the facts).
+     A local's read is not held, and its copy in that call is resolved by the
+     read's own set: with none, a delegator's `t.select` went to the private
+     Kernel#select, no missing method */
+  int crecv = copy >= 0 ? nt_ref(nt, copy, "receiver") : -1;
+  for (int j = base; (hoist >= 0 || crecv >= 0) && j < nt->count; j++)
+    if (j == crecv || (hoist >= 0 && nt_kind(nt, j) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, j, "name"), tname)))
       cls_fact_same(c, j, held_recv);
   for (int i = 0; i < nnest; i++) an_lower_module_nesting(c, nest[i]);
   /* (a splat's arm, `Math.sqrt(*a)`, is spread by its count as the constant's call written out is: the pass that

@@ -66891,7 +66891,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        answers the call itself, and so does a private one for a send, which ignores visibility: this rewrite lowers
        neither, so the call is refused (ext_first). An extend the record shows has not run at the call does not count;
        one that may have run makes the call refused below (maybe)) */
-    int blind = nt_str(nt, id, "send_blind") != NULL, ext_hides = 0, ext_first_maybe = 0, ext_first_soft = 0, maybe_soft = 0;
+    int blind = nt_send_blind(nt, id), ext_hides = 0, ext_first_maybe = 0, ext_first_soft = 0, maybe_soft = 0;
     int nmaybe = 0, other_on = 0;
     LoadPoint cfrom = cp.region < 0 ? elab_point_from(c, id) : cp;
     for (int m = 0; m < c->nclasses && !stop; m++) {

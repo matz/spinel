@@ -41455,17 +41455,47 @@ static int cca_no, cca_ocap;
 static CdefConstAlias *cca_lv;
 static CdefOpened *cca_lo;
 static int cca_ln, cca_lno, cca_resolve, cca_wr_unsure;
+/* cca_sclass: the walk is in a `class << self` body, whose bare constants are the singleton class's */
+static int cca_sclass;
+/* cca_keep_obj: the value read is `Object::X` where a lexical frame holds its own Object */
+static int cca_keep_obj;
 static void cca_lookup(const char *lex, const char *path, int at, char *out, size_t cap);
-/* Is constant path cp rooted at the top level (`::N::X`, `Object::N`): its first segment has no parent, or is
-   Object? */
+/* The nodes in BEGIN bodies, sorted: a BEGIN body runs ahead of the rest of its file */
+static int *cca_pre, cca_npre;
+static int cca_pre_has(int node) {
+  int lo = 0, hi = cca_npre - 1;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2;
+    if (cca_pre[mid] == node) return 1;
+    if (cca_pre[mid] < node) lo = mid + 1; else hi = mid - 1;
+  }
+  return 0;
+}
+/* The run order of node n in its file: the BEGIN bodies first, in their text order, then the other nodes */
+static int cca_ord(int n) {
+  return n >= 0 && cca_npre && cca_pre_has(n) ? n - (1 << 29) : n;
+}
+static int cca_int_cmp(const void *a, const void *b) {
+  int x = *(const int *)a, y = *(const int *)b;
+  return (x > y) - (x < y);
+}
+/* Is constant path cp rooted at the top level: 1 for `::N::X` (its first segment has no parent), 2 for
+   `Object::N` (its first segment reads Object, which a lexical scope may shadow), else 0 */
 static int cca_rooted(const NodeTable *nt, int cp) {
   if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathTargetNode) {
     if (nt_ref(nt, cp, "parent") < 0) return 1;
     cp = nt_ref(nt, cp, "parent");
   }
   while (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0) cp = nt_ref(nt, cp, "parent");
-  if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode) return sp_streq(nt_str(nt, cp, "name"), "Object");
-  return cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode;
+  if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode) return sp_streq(nt_str(nt, cp, "name"), "Object") ? 2 : 0;
+  return cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode ? 1 : 0;
+}
+/* Does a lexical frame of lex hold its own Object (`module M; module Object`) by node at? */
+static int cca_obj_shadowed(const char *lex, int at) {
+  if (!lex || !lex[0] || !cca_resolve) return 0;
+  char out[128];
+  cca_lookup(lex, "Object", at, out, sizeof out);
+  return !sp_streq(out, "Object");
 }
 /* The innermost namespace of lexical frames lex ("M;M::N"), "" at the top level */
 static const char *cca_cur(const char *lex) {
@@ -41490,11 +41520,18 @@ static void cca_written(const NodeTable *nt, int cp, const char *cur, const char
     else if (par >= 0 && nt_kind(nt, par) == NK_ConstantPathNode) const_path_written(nt, par, pw, sizeof pw);
     if (nm && (par < 0 || pw[0])) snprintf(w, sizeof w, "%s::%s", pw, nm);
   }
-  /* (`::Range`, `::N::X`, `Object::Range` are the top level's; another path is read from where it is written) */
-  int root = (k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode) && cca_rooted(nt, cp);
+  /* (`::Range`, `::N::X`, `Object::Range` are the top level's; another path is read from where it is written: also
+     `Object::Range` where a lexical frame holds its own Object, `module M; module Object`) */
+  int rk = k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode ? cca_rooted(nt, cp) : 0;
+  if (rk == 2 && (lex ? cca_obj_shadowed(lex, at) : cca_keep_obj)) rk = 0;
+  int root = rk != 0;
   if (!w[0]) { out[0] = '\0'; return; }
+  /* (in `class << self`, a bare name is the singleton class's; a qualified path's first segment may be one of
+     its constants too, so that write may hide nothing; `::R` is the top level's) */
+  int sc_unsure = cca_sclass && lex && rk != 1;
+  if (cca_sclass && lex && (k == NK_ConstantReadNode || k == NK_ConstantTargetNode)) { out[0] = '\0'; return; }
   const char *t = strncmp(w, "::", 2) == 0 ? w + 2 : w;
-  while (strncmp(t, "Object::", 8) == 0) t += 8;
+  if (root) while (strncmp(t, "Object::", 8) == 0) t += 8;
   if (root || !cur[0]) snprintf(out, cap, "%s", t);
   else if (lex && cca_resolve && strstr(t, "::")) {
     cca_lookup(lex, t, at, out, cap);
@@ -41504,6 +41541,7 @@ static void cca_written(const NodeTable *nt, int cp, const char *cur, const char
       for (int i = 0; i < cca_lno; i++) if (sp_streq(cca_lo[i].path, cur) && cca_lo[i].anc) cca_wr_unsure = 1;
   }
   else snprintf(out, cap, "%s::%s", cur, t);
+  if (sc_unsure) cca_wr_unsure = 1;
 }
 /* Does value v make a new object, which is no builtin class (`Class.new`, `Struct.new(:a)`, a literal)? */
 static int cca_fresh_value(const NodeTable *nt, int v) {
@@ -41535,9 +41573,15 @@ static void cca_add(const NodeTable *nt, const char *to, int v, const char *lex,
   if (cca_wr_unsure) sure = 0;
   if (v < 0) goto add;
   /* (the value as written; a bare name, or a path's first segment, is looked up in lex's frames when asked) */
-  int vroot = v >= 0 && nt_kind(nt, v) == NK_ConstantPathNode && cca_rooted(nt, v);
+  int vrk = v >= 0 && nt_kind(nt, v) == NK_ConstantPathNode ? cca_rooted(nt, v) : 0;
+  /* (`Object::Range` where a frame of lex holds its own Object reads that one: the value stays as written) */
+  if (vrk == 2 && cca_obj_shadowed(lex, node)) vrk = 0;
+  int vroot = vrk != 0, unsure = cca_wr_unsure;
+  cca_keep_obj = !vroot;
   if (nt_kind(nt, v) == NK_ConstantReadNode) snprintf(from, sizeof from, "%s", nt_str(nt, v, "name") ? nt_str(nt, v, "name") : "");
   else cca_written(nt, v, "", NULL, -1, from, sizeof from);
+  cca_keep_obj = 0;
+  cca_wr_unsure = unsure;
   /* (a value that is no constant, `R = Class.new`, gives an entry with no from: R then holds no builtin) */
   if (!from[0]) return;
 add:
@@ -41554,12 +41598,22 @@ add:
 static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
-  /* (a constant written in `class << self` is the singleton class's) */
-  if (k == NK_DefNode || k == NK_SingletonClassNode) return;
+  if (k == NK_DefNode) return;
+  /* (a bare constant written in `class << self` is the singleton class's; a rooted or qualified write there still
+     writes its path: the body runs where the statement stands) */
+  if (k == NK_SingletonClassNode) {
+    int was = cca_sclass;
+    cca_sclass = 1;
+    cca_walk(nt, nt_ref(nt, id, "body"), lex, sure);
+    cca_sclass = was;
+    return;
+  }
   const char *cur = cca_cur(lex);
   if (k == NK_ClassNode || k == NK_ModuleNode) {
     char in[128], inner[256];
     cca_written(nt, nt_ref(nt, id, "constant_path"), cur, lex, id, in, sizeof in);
+    /* (a class the singleton class holds: its body's rooted and qualified writes still count) */
+    if (!in[0] && cca_sclass) { cca_walk(nt, nt_ref(nt, id, "body"), lex, sure); return; }
     if (!in[0]) return;
     SP_VEC_ENSURE(cca_opened, cca_ocap, cca_no + 1, 8);
     snprintf(cca_opened[cca_no].path, 128, "%s", in);
@@ -41579,7 +41633,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
   }
   char to[128] = "";
   if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode) {
-    const char *n = nt_str(nt, id, "name");
+    const char *n = cca_sclass ? NULL : nt_str(nt, id, "name");
     if (n) { if (cur[0]) snprintf(to, sizeof to, "%s::%s", cur, n); else snprintf(to, sizeof to, "%s", n); }
     /* (`R ||= Range` may write or not) */
     int val = nt_ref(nt, id, "value"), cv = cca_const_value(nt, val);
@@ -41604,13 +41658,24 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     for (int i = 0; lv && ev && i < ln; i++) {
       NodeKind tk = nt_kind(nt, lv[i]);
       if (tk != NK_ConstantTargetNode && tk != NK_ConstantPathTargetNode) continue;
-      cca_written(nt, lv[i], cur, lex, id, to, sizeof to);
       if (!spl) {
         if (i >= en) continue;
+        /* (`R, R = Range, Own` writes its targets in turn: a later target of the same path hides this one) */
+        int later = 0;
+        for (int j = i + 1; j < ln && !later; j++) {
+          NodeKind jk = nt_kind(nt, lv[j]);
+          if (jk != NK_ConstantTargetNode && jk != NK_ConstantPathTargetNode) continue;
+          char tj[128];
+          cca_written(nt, lv[j], cur, lex, id, tj, sizeof tj);
+          later = tj[0] && !cca_wr_unsure && sp_streq(tj, (cca_written(nt, lv[i], cur, lex, id, to, sizeof to), to));
+        }
+        if (later) continue;
+        cca_written(nt, lv[i], cur, lex, id, to, sizeof to);
         int cv = cca_const_value(nt, ev[i]);
         if (cv >= 0 || cca_fresh_value(nt, ev[i])) cca_add(nt, to, cv, lex, id, sure);
         continue;
       }
+      cca_written(nt, lv[i], cur, lex, id, to, sizeof to);
       for (int j = 0; j < en; j++) {
         int e = nt_kind(nt, ev[j]) == NK_SplatNode ? nt_ref(nt, ev[j], "expression") : ev[j];
         int cv = cca_const_value(nt, e);
@@ -41625,7 +41690,7 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     const char *nm = an == 2 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                      an == 2 && nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
     int top = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode && sp_streq(nt_str(nt, rv, "name"), "Object");
-    if (nm && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode || top)) {
+    if (nm && ((!cca_sclass && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode)) || top)) {
       if (cur[0] && !top) snprintf(to, sizeof to, "%s::%s", cur, nm); else snprintf(to, sizeof to, "%s", nm);
       cca_wr_unsure = 0;
       int cv = cca_const_value(nt, av[1]);
@@ -41643,9 +41708,9 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
 static int cca_names(const char *p, int at) {
   int f = nt_int(cca_nt, at, "node_file", 0);
   for (int i = 0; i < cca_lno; i++)
-    if (sp_streq(cca_lo[i].path, p) && (cca_lo[i].node < at || nt_int(cca_nt, cca_lo[i].node, "node_file", 0) != f)) return 1;
+    if (sp_streq(cca_lo[i].path, p) && (cca_ord(cca_lo[i].node) < cca_ord(at) || nt_int(cca_nt, cca_lo[i].node, "node_file", 0) != f)) return 1;
   for (int i = 0; i < cca_ln; i++)
-    if (sp_streq(cca_lv[i].to, p) && (cca_lv[i].node < at || nt_int(cca_nt, cca_lv[i].node, "node_file", 0) != f)) return 1;
+    if (sp_streq(cca_lv[i].to, p) && (cca_ord(cca_lv[i].node) < cca_ord(at) || nt_int(cca_nt, cca_lv[i].node, "node_file", 0) != f)) return 1;
   return 0;
 }
 /* The path a constant path read in lexical frames lex at node at reaches: its first segment is looked up in each
@@ -41714,25 +41779,30 @@ static void cca_reach(const char *path, int at, int depth, int via) {
   cca_reach_1(path, at, depth, via);
 }
 static void cca_reach_1(const char *path, int at, int depth, int via) {
-  int f = nt_int(cca_nt, at, "node_file", 0), from_sure = -1, any = 0;
-  for (int i = 0; i < cca_n; i++)
-    if (sp_streq(cca_v[i].to, path) && cca_v[i].sure && cca_v[i].node < at &&
-        nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f && (from_sure < 0 || cca_v[i].node > from_sure))
-      from_sure = cca_v[i].node;
+  /* (node order is run order, with the BEGIN bodies first: cca_ord) */
+  int f = nt_int(cca_nt, at, "node_file", 0), oat = cca_ord(at), from_sure = 0, has_sure = 0, any = 0;
+  for (int i = 0; i < cca_n; i++) {
+    int o = cca_ord(cca_v[i].node);
+    if (sp_streq(cca_v[i].to, path) && cca_v[i].sure && o < oat &&
+        nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f && (!has_sure || o > from_sure))
+      from_sure = o, has_sure = 1;
+  }
   for (int i = 0; i < cca_n; i++) {
     if (!sp_streq(cca_v[i].to, path)) continue;
-    int same = nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f;
-    if (same && (cca_v[i].node >= at || cca_v[i].node < from_sure)) continue;
+    int same = nt_int(cca_nt, cca_v[i].node, "node_file", 0) == f, o = cca_ord(cca_v[i].node);
+    if (same && (o >= oat || (has_sure && o < from_sure))) continue;
     any = 1;
     if (!cca_v[i].from[0]) continue;
     char from[128];
     if (cca_v[i].lex[0]) cca_lookup(cca_v[i].lex, cca_v[i].from, cca_v[i].node, from, sizeof from);
     else snprintf(from, sizeof from, "%s", cca_v[i].from);
+    /* (`Object::Range` that no frame's own Object holds is the top level's) */
+    while (strncmp(from, "Object::", 8) == 0) memmove(from, from + 8, strlen(from + 8) + 1);
     cca_reach(from, cca_v[i].node, depth + 1, 1);
   }
   /* (the header itself names a builtin only through an alias, so at least one step; a sure write hides the
      builtin the name held before) */
-  if (via && !(any && from_sure >= 0) && !strstr(path, "::") && strlen(path) < 32 &&
+  if (via && !(any && has_sure) && !strstr(path, "::") && strlen(path) < 32 &&
       (is_builtin_class_name(path) || is_builtin_module_name(path) || is_object_base_name(path))) {
     for (int i = 0; i < cca_nf; i++) if (sp_streq(cca_found[i], path)) return;
     SP_VEC_ENSURE(cca_found, cca_fcap, cca_nf + 1, 4);
@@ -41764,6 +41834,21 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
   chk_n = 0;
   cca_n = cca_no = cca_nm = 0;
   cca_nt = nt;
+  cca_sclass = cca_keep_obj = 0;
+  free(cca_pre);
+  cca_pre = NULL; cca_npre = 0;
+  {
+    int npre = 0, *pre = NULL, pcap = 0;
+    NT_FOREACH_KIND(nt, NK_PreExecutionNode, u) {
+      SP_VEC_ENSURE(pre, pcap, npre + 1, 4);
+      pre[npre++] = u;
+    }
+    if (npre) {
+      cca_pre = nt_subtree_ids(nt, pre, npre, &cca_npre);
+      qsort(cca_pre, (size_t)cca_npre, sizeof *cca_pre, cca_int_cmp);
+    }
+    free(pre);
+  }
   /* (a first walk finds what the program names; a second walk reads a qualified write's first segment there) */
   cca_resolve = 0;
   for (int r = 0; r < nt_nroots(nt); r++) cca_walk(nt, nt_root(nt, r), "", 1);

@@ -9300,11 +9300,12 @@ static int when_boxed_eqq_passable(Compiler *c, int fn, TyKind pt) {
   return when_eqq_param_ok(c, eqq_param(ws), pt, TY_UNKNOWN) && ws->ret != TY_UNKNOWN;
 }
 /* Can the pattern of `when cond` be an object of class k? A boxed one may be
-   any; one typed as a class (when_obj_arm_dispatches) is that class or one
-   below it, and the arms of the others are never taken. */
+   any its class fact does not rule out (`when Encoding::UTF_8` is boxed, and
+   no object of the program's); one typed as a class (when_obj_arm_dispatches)
+   is that class or one below it, and the arms of the others are never taken. */
 static int when_arm_may_be(Compiler *c, int cond, int k) {
   TyKind wt = repr_of(c, cond).as_ty;
-  if (repr_of(c, cond).kind == RK_BOXED || !ty_is_object(wt)) return 1;
+  if (repr_of(c, cond).kind == RK_BOXED || !ty_is_object(wt)) return !cls_fact_never_holds(c, cond, k);
   return k == ty_object_class(wt) || is_descendant(c, k, ty_object_class(wt));
 }
 static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, int tpw, Buf *b) {

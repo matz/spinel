@@ -22,6 +22,10 @@ on:
     paths:
       - 'lib/win32/**'
       - 'lib/sp_alloc.c'
+      - 'lib/sp_alloc.h'
+      - 'lib/sp_cold.c'
+      - 'packages/tmpdir/**'
+      - 'test/win32/**'
       - 'win32.mk'
       - 'common.mk'
       - 'docs/windows.md'
@@ -134,3 +138,13 @@ jobs:
           grep -q "cannot load such file -- pty" no_pty.err
           if ./no_pty.exe > no_pty.out 2>&1; then exit 1; fi
           grep -q "cannot load such file -- pty (LoadError)" no_pty.out
+
+      # File.realdirpath of a name that is not there, under a drive's root
+      # and with "\": compared with CRuby's of the same run, as the answers
+      # name the working directory
+      - name: File.realdirpath answers as in CRuby
+        run: |
+          bin/spinel test/win32/realdirpath.rb -o realdirpath.exe
+          ruby test/win32/realdirpath.rb > realdirpath.expected
+          ./realdirpath.exe > realdirpath.out
+          diff --strip-trailing-cr realdirpath.expected realdirpath.out

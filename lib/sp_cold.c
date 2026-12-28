@@ -4538,16 +4538,31 @@ const char *sp_file_realdirpath(const char *path) { sp_file_path_nil(path);
   const char *p = path ? path : "";
   char buf[4096];
   if (realpath(p, buf)) return sp_sprintf("%s", buf);
+  char dir[4096];
+#if defined(_WIN32)
+  /* "\" separates too, and the directory of a name just under a root is
+     the root: that of "C:/x" is "C:/", not "C:" (the working directory of
+     drive C) */
+  size_t rootn = sp_file_path_root_len(p);
+  const char *slash = NULL;
+  for (const char *q = p + rootn; *q; q++) if (*q == '/' || *q == '\\') slash = q;
+  const char *base = slash ? slash + 1 : p + rootn;
+  if (slash) snprintf(dir, sizeof dir, "%.*s", (int)(slash == p ? 1 : slash - p), p);   /* ("\x": "\") */
+  else if (rootn) snprintf(dir, sizeof dir, "%.*s", (int)rootn, p);
+  else snprintf(dir, sizeof dir, ".");
+#else
   const char *slash = strrchr(p, '/');
   const char *base = slash ? slash + 1 : p;
-  char dir[4096];
   if (!slash) snprintf(dir, sizeof dir, ".");
   else if (slash == p) snprintf(dir, sizeof dir, "/");
   else snprintf(dir, sizeof dir, "%.*s", (int)(slash - p), p);
+#endif
   if (!realpath(dir, buf))
     sp_file_raise_errno("realpath_rec", dir);
   if (!*base || strcmp(base, ".") == 0) return sp_sprintf("%s", buf);
-  if (strcmp(buf, "/") == 0) return sp_sprintf("/%s", base);
+  /* a root ("/", or "C:/" on Windows) ends with its separator */
+  size_t bl = strlen(buf);
+  if (bl && buf[bl - 1] == '/') return sp_sprintf("%s%s", buf, base);
   return sp_sprintf("%s/%s", buf, base);
 }
 #if defined(_WIN32)

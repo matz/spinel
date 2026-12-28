@@ -887,7 +887,8 @@ static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
   }
   /* (a default naming a parameter before it, `b: a`: one object, which two
      literals would not be; the frame's locals are the parameters bound so far) */
-  if (!e->self_macro || v.k != CT_VALUE || (v.mv.k != MV_ARR && v.mv.k != MV_HASH) || v.shared || ct_held(e, v.mv, name)) return;
+  /* (an MV_REF's read answers the one object however often it is written: whoever else holds it) */
+  if (!e->self_macro || v.k != CT_VALUE || (v.mv.k != MV_REF && ((v.mv.k != MV_ARR && v.mv.k != MV_HASH) || v.shared || ct_held(e, v.mv, name)))) return;
   CtFx *f = ct_fx(e, CT_FX_LOCAL, param);
   f->name = ct_strdup(name);
   f->val = v;

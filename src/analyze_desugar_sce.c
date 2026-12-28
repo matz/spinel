@@ -3793,7 +3793,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, side == DMU_KEYS);
     /* (a Hash of other values too, `{path: %w[. lib]}`, which the copies read where the table holds them: a
        constant of this body, so the name means it in a method's body too, and a loop that sets no constant) */
-    if (tv < 0 && wi >= 0 && (want & DMU_DEFINES) && dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_DEFINES) > 0 &&
+    if (tv < 0 && wi >= 0 && (want & DMU_DEFINES) && dmu_defines(nt, nt_ref(nt, blk, "body"), want & ~DMU_CONST_SETS) > 0 &&
         dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_CONST_SETS) == 0 && !core_method_redefined(nt, "Hash", "[]")) {
       tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, 1);
       held = tv >= 0;

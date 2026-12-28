@@ -20902,6 +20902,141 @@ static int cplan_boxed_bind_asked(Compiler *c) {
   }
   return 0;
 }
+
+/* Does some class have a `class << self` accessor `name` (`x`, or `x=`),
+   regardless of argument count? */
+int cls_value_sg_accessor_any(Compiler *c, const char *name) {
+  if (!name) return 0;
+  /* (not a walk of the classes per ask: the analysis asks this of every boxed call, so the answer is kept by
+     name while the analysis's accessor index holds, as its own argc-checked ask keeps it) */
+  if (!cls_sg_accessor_name_held(c, name)) return 0;
+  /* (not kept while a scope is moved for an instance_exec block: the move changes what blocks a lookup, as
+     call_plan's memos skip it) */
+  int moving = comp_scope_moving();
+  int kept = moving ? -1 : cls_sg_accessor_any_kept(c, name);
+  if (kept >= 0) return kept;
+  const char *base = setter_base(name);
+  int setter = base != NULL;
+  int ans = 0;
+  for (int k = 0; k < c->nclasses && !ans; k++) {
+    if (is_builtin_reopen(c->classes[k].name)) continue;
+    const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
+    if (setter ? comp_sg_writer_reached(c, k, name, NULL) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
+      ans = 1;
+  }
+  if (!moving) cls_sg_accessor_any_keep(c, name, ans);
+  return ans;
+}
+/* Does some class have a `class << self` accessor `name` (`x`, or `x=`) at
+   exact argument count `argc`? */
+int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc) {
+  if (!name) return 0;
+  const char *base = NULL;
+  int setter = (base = setter_base(name)) != NULL;
+  if (setter ? argc != 1 : argc != 0) return 0;
+  return cls_value_sg_accessor_any(c, name);
+}
+int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv) {
+  (void)name;
+  for (int a = 0; argv && a < argc; a++) {
+    NodeKind ak = nt_kind(nt, argv[a]);
+    if (ak == NK_SplatNode) return 0;
+    if (ak == NK_KeywordHashNode) {
+      int en = 0;
+      const int *el = nt_arr(nt, argv[a], "elements", &en);
+      for (int e = 0; e < en; e++)
+        if (nt_kind(nt, el[e]) != NK_AssocNode) return 0;
+    }
+  }
+  return 1;
+}
+
+/* See codegen_call_arms.h. The lookup walks k's singleton class and then its
+   superclasses': the first class that declares an accessor of the name or
+   defines a class method of it answers. A `def self.label` in a superclass
+   is behind a subclass's own `class << self; attr_accessor :label`, and
+   one defined below the accessor's class is ahead of it. Within one class
+   the later of the two answers, as the later definition replaces the
+   earlier. */
+int cls_sg_accessor_owns(Compiler *c, int call, int k, const char *name) {
+  if (!name || is_builtin_reopen(c->classes[k].name)) return 0;
+  const char *base = setter_base(name);
+  int setter = base != NULL;
+  const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
+  if (!rn) rn = name;
+  if (setter ? !comp_sg_writer_reached(c, k, name, &base) : !comp_is_sg_reader(&c->classes[k], rn))
+    return 0;
+  if (cplan_sg_accessor_gone_at(c, call, k, name)) return 0;
+  /* where a later def replaces the accessor, the plan's answer: the slot
+     where the call binds to the accessor's own version, the def or entry
+     where it binds to one (cplan_sg_version) */
+  int v = cplan_sg_version(c, call, k, name);
+  if (v == CP_SG_SLOT || v == CP_SG_METHOD) return v == CP_SG_SLOT;
+  for (int p = k, guard = 0; p >= 0 && guard < 256; p = c->classes[p].parent, guard++) {
+    int pmi = call_target(c, call, p, name, CT_OWN | CT_CMETHOD, NULL);
+    if (pmi >= 0 && cplan_cmethod_is_inherited_copy(c, pmi, p)) pmi = -1;
+    int own = comp_sg_accessor_own(c, p, name) || comp_sg_accessor_own(c, p, rn);
+    if (pmi >= 0 && own) {
+      int dn = comp_sg_accessor_decl_node(c, p, name), dr = comp_sg_accessor_decl_node(c, p, rn);
+      if (dr > dn) dn = dr;
+      return dn > c->scopes[pmi].def_node;
+    }
+    if (pmi >= 0) return 0;
+    if (own) return 1;
+    if (p == c->classes[p].parent) break;
+  }
+  return call_target(c, call, k, name, CT_CMETHOD, NULL) < 0;
+}
+int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int argc) {
+  if (!name) return 0;
+  const char *base = NULL;
+  int setter = (base = setter_base(name)) != NULL;
+  if (setter ? argc != 1 : argc != 0) return 0;
+  return cls_sg_accessor_owns(c, call, k, name);
+}
+
+/* The builtin a bound builtin's wrapper `__bam_N` calls, as the Method
+   names it (desugar_builtin_method_obj records it on the def), or dflt. */
+const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt) {
+  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
+  const char *s = dn >= 0 ? nt_str(c->nt, dn, "bam_sym") : NULL;
+  return s ? s : dflt;
+}
+
+/* Return the builtin exception parent name for user exc subclass ci,
+   walking up the chain until a builtin exception name is found. */
+const char *exc_builtin_parent(Compiler *c, int ci) {
+  for (int k = ci; k >= 0; k = c->classes[k].parent) {
+    int sc = class_def_super(c->nt, c->classes[k].def_node);
+    const char *sn = superclass_builtin_exc_name(c, c->nt, sc);
+    if (sn) return sn;
+  }
+  return "StandardError";
+}
+
+const char *define_method_param_body_refusal(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || (!sp_streq(nm, "define_method") && !sp_streq(nm, "define_singleton_method"))) return NULL;
+  if (nt_int(nt, id, "dyn_arm", 0)) return NULL;
+  Scope *sc = comp_scope_of(c, id);
+  if (!sc || sc->def_node < 0 || !sc->reachable) return NULL;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  int blk = nt_ref(nt, id, "block"), src = -1;
+  if (an == 2 && blk < 0) src = av[1];
+  else if (an == 1 && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) src = nt_ref(nt, blk, "expression");
+  if (src < 0 || nt_kind(nt, src) != NK_LocalVariableReadNode) return NULL;
+  LocalVar *lv = scope_local(sc, nt_str(nt, src, "name"));
+  if (!lv || !lv->is_param) return NULL;
+  return "Module#define_method with a block or Proc the method is handed (`&block`, a "
+         "parameter) is not supported: the defined method's body is the caller's block, "
+         "known only at run time. Pass a block literal to define_method instead";
+}
+
+static int enum_builtin_node(Compiler *c, int node) {
+  Scope *s = node >= 0 ? comp_scope_of(c, node) : NULL;
+  return s && s->name && !strncmp(s->name, "__enum_", 7);
+}
 /* Is instance_method capture id of a name that an include or prepend its class's chain holds brings, one a body
    may not run (elab_chain_may_mixin), with no method of the program's behind the mixin's copies? Its Method's arms read
    the mixin's cells, but where a builtin's method answers behind them, the capture's arm for it is no Method of the

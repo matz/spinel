@@ -257,6 +257,10 @@ ScopeParams repr_scope_params(const Compiler *c, int si);
 ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi);
 /* Settled C-ABI contract for method scope `si` (0 <= si < c->nscopes). */
 ScopeAbi repr_scope_abi(Compiler *c, int si);
+/* Attribute/native-assignment handle queries and ivar node slot lookup (repr.c). */
+int user_assign_handle(Compiler *c, int id);
+const NativeMethod *native_assign_keeps(Compiler *c, int id);
+int ivar_node_slot(Compiler *c, int node, int *cid, int *iv);
 /* repr_of_slot(c, lv).kind alone, without the rest (dyn_cls scans the
    classes): what inference asks of a global's or constant's slot on every
    read. */

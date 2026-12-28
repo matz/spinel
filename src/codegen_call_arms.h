@@ -324,8 +324,8 @@ int emit_or_take_back(Compiler *c, int id, Buf *b, int (*fn)(Compiler *, int, Bu
 void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b);
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name, int argc, const int *argv, Buf *b);
 /* Does a value of class k answer call `call`'s `name` by a `class << self`
-   accessor ahead of any class method of the name? And the arms of those
-   classes in the class-tag ternary over the boxed value in _t<tv>. */
+   accessor ahead of any class method of the name? (call_plan.c) And the arms
+   of those classes in the class-tag ternary over the boxed value in _t<tv>. */
 int cls_sg_accessor_owns(Compiler *c, int call, int k, const char *name);
 int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int argc);
 void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int argc, const int *argv, int tv, Buf *b);
@@ -334,12 +334,12 @@ void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int arg
 void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h,
                                int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b);
-int cls_value_sg_accessor_any(Compiler *c, const char *name);
+int cls_value_sg_accessor_any(Compiler *c, const char *name);   /* call_plan.c */
 int cls_sg_accessor_name_held(Compiler *c, const char *name);
 int cls_sg_accessor_any_kept(const Compiler *c, const char *name);
 void cls_sg_accessor_any_keep(Compiler *c, const char *name, int ans);
-int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
-int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);
+int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);   /* call_plan.c */
+int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);   /* call_plan.c */
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b);
 void ffi_check_buffer_bounds(Compiler *c, int id, int arg, const char *kind, int off, const char *dir);
@@ -584,7 +584,6 @@ void emit_wrong_count_value(Compiler *c, int id, const char *exp, int given, con
 const char *forwarded_real_proc(int blk0, int blk);
 int is_proc_create(Compiler *c, int id);
 void abi_sig_token(TyKind t, char *out);
-const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt);
 const char *bind_owner_name(Compiler *c, int target);
 int bind_owner_mismatch(Compiler *c, int target, int arg, TyKind ot);
 const char *bind_runtime_check_owner(Compiler *c, int target, int arg, TyKind ot);

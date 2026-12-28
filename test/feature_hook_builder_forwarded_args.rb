@@ -55,3 +55,18 @@ module H
   def h = "h"
 end
 p Class.new { include H }.new.h
+
+# Defaults that run no code, and nil or Symbol defaults passed on
+module J
+  def self.append_features(base, r = 1.0..2.0, s = "a" "b", m = $1, t = (true && 1), k = Comparable, q = 1r) = super(base)
+  def j = "j"
+end
+p Class.new { include J }.new.j
+class KJ; include J; end
+p KJ.new.j
+
+module L
+  def self.append_features(base, o = nil, h = nil, b = :itself) = super(base, *o, **h, &b)
+  def l = "l"
+end
+p Class.new { include L }.new.l

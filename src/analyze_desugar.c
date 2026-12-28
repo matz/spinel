@@ -66780,7 +66780,7 @@ static int mm_vis_word_unread(Compiler *c) {
   static const char *const words[] = { "private", "public", "protected", "module_function", "private_class_method",
                                        "public_class_method", NULL };
   static const char *const senders[] = { "send", "__send__", "public_send", NULL };
-  NodeTable *nt = c->nt;
+  const NodeTable *nt = c->nt;
   int n = 0;
   for (int w = 0; words[w]; w++)
     for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {

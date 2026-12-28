@@ -956,6 +956,22 @@ static inline int nt_in_program_tree(const NodeTable *nt, const int *par, int id
   while (par[q] >= 0) q = par[q];
   return nt_kind(nt, q) == NK_ProgramNode;
 }
+/* Splice `ins[0..nins)` into array field `key` of node `id`, replacing `del`
+   elements starting at `pos` (`pos < 0` or `pos > len` appends at the end).
+   Uses a stack buffer for <= 64 elements to avoid transient heap allocations. */
+void nt_arr_splice(NodeTable *nt, int id, const char *key, int pos, int del, const int *ins, int nins);
+/* Replace element `pos` of array field `key` on node `id` (no-op if out of bounds). */
+void nt_arr_replace(NodeTable *nt, int id, const char *key, int pos, int elem);
+static inline void nt_arr_prepend(NodeTable *nt, int id, const char *key, int elem) {
+  nt_arr_splice(nt, id, key, 0, 0, &elem, 1);
+}
+static inline void nt_arr_append(NodeTable *nt, int id, const char *key, int elem) {
+  nt_arr_splice(nt, id, key, -1, 0, &elem, 1);
+}
+/* Insert `elem` at `pos` (`pos < 0` is a no-op; `pos > len` appends). */
+static inline void nt_arr_insert(NodeTable *nt, int id, const char *key, int pos, int elem) {
+  if (pos >= 0) nt_arr_splice(nt, id, key, pos, 0, &elem, 1);
+}
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */

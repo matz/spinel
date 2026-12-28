@@ -12252,23 +12252,27 @@ static int cside_many_defs(Compiler *c, int cls, const char *name, const MethodL
     if (vs[i].v->kind != LR_DEF && vs[i].v->kind != LR_COPY) return 0;
   return 1;
 }
-static int uni_vis_over_public(Compiler *c, int id, int cid, const char *qm);
+static int uni_vis_over(Compiler *c, int id, int cid, const char *qm);
+/* Is qm one of Object's public instance methods (respond_universal)? */
+static int is_respond_universal(const char *qm) {
+  for (int u = 0; qm && respond_universal[u]; u++) if (sp_streq(qm, respond_universal[u])) return 1;
+  return 0;
+}
 /* Is reader id a respond_to? of one of Object's public names that class cls's chain (a program class's, no module's)
    defines or sets a word on, where the record cannot tell the name's visibility over every point the call may run at
    (a call in a method body, `def q = respond_to?(:to_s)`, ahead of a later `private def to_s`)? Then the version
-   cells answer at the run, Object's public method where none has run. */
+   cells answer at the run, Object's public method where none has run. Where the record tells the visibility, the
+   static answer stands (obj_response_vis). */
 static int uni_def_late(Compiler *c, int id, int cls, int sg, int own, const char *name) {
   if (sg || own || id < 0 || cls < 0 || cls >= c->nclasses || c->classes[cls].is_singleton_of ||
       comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].is_builtin_const) return 0;
   if (nt_kind(c->nt, id) != NK_CallNode || !is_respond_to_name(nt_str(c->nt, id, "name"))) return 0;
-  int uni = 0;
-  for (int u = 0; !uni && respond_universal[u]; u++) uni = sp_streq(name, respond_universal[u]);
-  if (!uni) return 0;
+  if (!is_respond_universal(name)) return 0;
   /* (not where a class of the chain sets a word on a method it inherits, `class B < A; private :to_s; end`: that word
      is no version of the chain's, so no cell tells where it has run) */
   for (int k = cls, g = 0; k >= 0 && k < c->nclasses && g <= c->nclasses; k = c->classes[k].parent, g++)
     if (elab_history_vis_word(c, k, 0, name) && call_target(c, -1, k, name, CT_OWN, NULL) < 0) return 0;
-  return !uni_vis_over_public(c, id, cls, name);
+  return uni_vis_over(c, id, cls, name) == -1;
 }
 static int presence_target_cells(Compiler *c, int id, int e, const MethodLookup *ml, int cls, int sg, const char *name, int mask, int own, CplanCells *out) {
   if (ml->kind == ML_ENTRY || entry_named_reads_cells(c, e)) return presence_cells(c, id, e, cls, sg, name, mask, own, out);
@@ -12676,15 +12680,20 @@ static int mixin_name_vis(Compiler *c, int id, int cid, const char *qm) {
   return vis;
 }
 
-/* Is one of Object's public names, which class cid's chain defines or a word of the chain's sets, public on cid over
-   every point call id may run at, as the record has it: none of those entries has run there (Object's own method
-   answers), or the last one ahead leaves it public and none may run inside? 0 where the record cannot tell. */
-static int uni_vis_over_public(Compiler *c, int id, int cid, const char *qm) {
-  if (id < 0 || cid < 0) return 0;
+/* The visibility one of Object's public names has on class cid over every point call id may run at, as the record has
+   it (elab_method_vis_over): ELAB_VIS_NONE where no def or word of the chain's has run there (Object's own method
+   answers), -1 where the record cannot tell */
+static int uni_vis_over(Compiler *c, int id, int cid, const char *qm) {
+  if (id < 0 || cid < 0) return -1;
   int framed = elab_plan_enter(c, id);
   ElabWindow w;
   int v = elab_call_window(c, id, &w) == ELAB_YES ? elab_method_vis_over(c, cid, qm, &w) : -1;
   if (framed) elab_plan_leave(c);
+  return v;
+}
+/* ...is it public there, Object's or the chain's own? */
+static int uni_vis_over_public(Compiler *c, int id, int cid, const char *qm) {
+  int v = uni_vis_over(c, id, cid, qm);
   return v == ELAB_VIS_NONE || v == SP_VIS_PUBLIC;
 }
 
@@ -12702,8 +12711,7 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
   }
   /* Object's public names answer public, unless the class's chain has its own def of the name (`def to_s` with a
      `private :to_s`): that def's entry answers below, and Object's own one where the record has it not live yet */
-  int uni = 0;
-  for (int u = 0; !uni && respond_universal[u]; u++) uni = sp_streq(qm, respond_universal[u]);
+  int uni = is_respond_universal(qm);
   /* (a singleton class keeps it: a #dup of its object has the parent's class, and the slot keeps the static id) */
   if (uni && (c->classes[cid].is_singleton_of || call_target(c, -1, cid, qm, CT_METHODS, NULL) < 0)) return SP_VIS_PUBLIC;
   /* (...and where the record proves that no def or word of the chain's has run anywhere the call may run, or that the

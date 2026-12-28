@@ -34839,20 +34839,21 @@ static int lr_run_vis(Compiler *c, int k, int sg, const char *name, const ElabWi
   return v;
 }
 /* See analyze.h. */
-int elab_cmethod_vis_over(Compiler *c, int cls, const char *name, const ElabWindow *w) {
-  if (!c->lrec || !c->lrec->recorded || w->never || cls < 0 || lr_chain_open(c, cls)) return -1;
+static int lr_vis_over(Compiler *c, int cls, int sg, const char *name, const ElabWindow *w) {
+  if (!c->lrec || !c->lrec->recorded || w->never || cls < 0 || lr_chain_open(c, cls)) return LR_RV_UNKNOWN;
   int *seen = NULL;
-  int v = lr_run_vis(c, cls, 1, name, w, 0, &seen);
+  int v = lr_run_vis(c, cls, sg, name, w, 0, &seen);
   free(seen);
+  return v;
+}
+int elab_cmethod_vis_over(Compiler *c, int cls, const char *name, const ElabWindow *w) {
+  int v = lr_vis_over(c, cls, 1, name, w);
   return v >= 0 ? v : -1;
 }
 
 /* See analyze.h. */
 int elab_method_vis_over(Compiler *c, int cls, const char *name, const ElabWindow *w) {
-  if (!c->lrec || !c->lrec->recorded || w->never || cls < 0 || lr_chain_open(c, cls)) return -1;
-  int *seen = NULL;
-  int v = lr_run_vis(c, cls, 0, name, w, 0, &seen);
-  free(seen);
+  int v = lr_vis_over(c, cls, 0, name, w);
   return v == LR_RV_NONE ? ELAB_VIS_NONE : v >= 0 ? v : -1;
 }
 

@@ -39,3 +39,15 @@ class A7; end
 p [A7.new.respond_to?(:to_s), A7.new.respond_to?(:foo)]
 class A7; def to_s = "x"; def foo = 1; end
 p [A7.new.respond_to?(:to_s), A7.new.respond_to?(:foo)]
+
+# a private def of such a name with a later `public` word: private until the
+# word runs
+class A8; def inspect = "c"; private :inspect; end
+def a8(o) = o.respond_to?(:inspect)
+p [A8.new.respond_to?(:inspect), a8(A8.new)]
+class A8; public :inspect; end
+p [A8.new.respond_to?(:inspect), a8(A8.new)]
+class A9; def ==(o) = true; private :==; end
+p A9.new.respond_to?(:==)
+class A9; public :==; end
+p A9.new.respond_to?(:==)

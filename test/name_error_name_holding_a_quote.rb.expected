@@ -1,0 +1,9 @@
+boxed capture: NameError :"a'b" undefined method 'a'b' for class 'Integer'
+object capture: NameError :"a'b" undefined method 'a'b' for class 'Object'
+send: NoMethodError :"a'b" undefined method 'a'b' for an instance of Object
+boxed send: NoMethodError :"a'b" undefined method 'a'b' for nil
+public_send of a private: NoMethodError :"it's" private method 'it's' called for an instance of Shy
+quote last: NoMethodError :"a'" undefined method 'a'' for an instance of Object
+quote first: NoMethodError :"'a" undefined method ''a' for an instance of Object
+the message's own words: NoMethodError :"a' for b" undefined method 'a' for b' for an instance of Object
+an ordinary name: NoMethodError :plain undefined method 'plain' for an instance of Object

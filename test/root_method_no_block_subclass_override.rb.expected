@@ -1,0 +1,21 @@
+:none
+7
+2
+7
+[:none, 7]
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+"asks"
+nil
+10
+nil
+["asks", nil]
+1.5
+[:plain]
+[:plain]
+[:plain]
+[1.5, [:plain]]
+"asks"
+nil
+9

@@ -1,0 +1,65 @@
+Shape
+[3, 30]
+[:stop, 1]
+[:leave, 1]
+2.5
+"2"
+0
+[4, 8]
+4
+4
+4
+[1, 2]
+Square
+[7, [70, :square]]
+[:stop, 7]
+[:leave, 7]
+[7.5, :square]
+["7", :square]
+0
+[5, 10]
+900
+4
+5
+[7]
+Loud
+[33, 330]
+[:stop, 1]
+[:leave, 1]
+30.5
+"30"
+0
+[11, 11]
+4
+4
+0
+[1, 2, 30]
+[5]
+5
+[5]
+5
+[5]
+[2]
+undefined method 'lost' for an instance of LostUndef
+undefined method 'lost' for an instance of LostUndefSub
+[2]
+[2]
+[1, 2]
+[11]
+[1, 2]
+[:object, 5]
+[:object_then, 6]
+[1]
+[:broke, 1]
+[:object, 11]
+[:own, 13]
+[:own_then, 12]
+[9]
+[:broke, 9]
+[:own, 19]
+[:object, 11]
+[:hdr_nested, 1]
+[:hdr_reopen, 1]
+[:hdr_static, 9]
+[:word_override, 1]
+[:word_undef, 1]

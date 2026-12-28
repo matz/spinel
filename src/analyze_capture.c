@@ -216,6 +216,7 @@ int ctor_site_on_cycle(Compiler *c, int id, int initm) {
 
 static int a_block_call_target(Compiler *c, int id, int roots, int *cls, int *class_recv,
                                int *have_rt, TyKind *rt_out);
+static int a_self_call_override_takes_block(Compiler *c, int id, const char *name, int mi);
 
 /* A merge block handed to the runtime sees every source, including
    the values it stored at earlier conflicts. */
@@ -295,8 +296,11 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
         tmi = a_block_call_target(c, nid, 0, &cls, NULL, &have_rt, &rt);
         if (have_rt && rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
       }
-      /* (a method of Object's runs in its proc form, a_call_lifts_block) */
-      if (tmi < 0 && a_call_on_object(c, nid) && an_object_method_reached(c, nid, tn) >= 0) { lifted = 1; break; }
+      /* (a method of Object's runs in its proc form, a_call_lifts_block; `class A < Object` finds it on A's own chain) */
+      if ((tmi < 0 || (c->scopes[tmi].class_id >= 0 && c->scopes[tmi].class_id == comp_core_class(c, CORE_OBJECT) &&
+                       c->scopes[mi].class_id != c->scopes[tmi].class_id)) && a_call_on_object(c, nid) && an_object_method_reached(c, nid, tn) >= 0) { lifted = 1; break; }
+      /* (a top-level def a subclass of self's overrides takes it as a proc) */
+      if (tmi >= 0 && recv < 0 && c->scopes[tmi].class_id < 0 && a_self_call_override_takes_block(c, nid, tn, tmi)) { lifted = 1; break; }
       if (tmi < 0 || tmi == mi) continue;
       if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
       if (!c->scopes[tmi].blk_param) continue;
@@ -517,6 +521,40 @@ int an_object_method_reached(Compiler *c, int id, const char *name) {
   return mi >= 0 && c->scopes[mi].class_id == oc ? mi : -1;
 }
 
+/* Does bare call id, whose method is mi, hand its block to an override?
+   self may be an instance of a subclass whose override of the method
+   takes the block (a Phlex component's view_template): the call then
+   dispatches on the runtime class and the block becomes a real proc,
+   which needs cells for what it captures even when the method resolved
+   here ignores its block (#5381). A spurious cell is only a missed
+   optimization. */
+static int a_self_call_override_takes_block(Compiler *c, int id, const char *name, int mi) {
+  Scope *sself = comp_scope_of(c, id);
+  if (!sself || sself->class_id < 0 || sself->is_cmethod) return 0;
+  int nr = -1;
+  const int *resp = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nr) : NULL;
+  if (nr >= 0) {
+    for (int i = 0; i < nr; i++) {
+      int k = resp[2 * i];
+      if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
+      int mk = call_target(c, id, k, name, 0, NULL);
+      if (mk >= 0 && mk != mi && (a_scope_takes_block(&c->scopes[mk]) || (mi >= 0 && c->scopes[mi].class_id < 0))) return 1;
+    }
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0 && oc != sself->class_id && is_descendant(c, oc, sself->class_id)) {
+      int mk = call_target(c, id, oc, name, 0, NULL);
+      if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
+    }
+    return 0;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
+    int mk = call_target(c, id, k, name, 0, NULL);
+    if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
+  }
+  return 0;
+}
+
 int a_call_lifts_block(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -552,6 +590,15 @@ int a_call_lifts_block(Compiler *c, int id) {
     if (lb >= 0 && nt_kind(nt, lb) == NK_BlockNode && (rt == TY_CLASS || rt == TY_POLY) &&
         cls_fact_may_be_builtin_class(c, recv)) return 1;
   }
+  /* a builtin's name a class below the receiver's overrides is the boxed
+     dispatch's (cplan_sub_over_builtin), its block one proc for every arm.
+     (A pure read: the dispatch asks here with the receiver viewed boxed.) */
+  if (recv >= 0 && nt_ref(nt, id, "block") >= 0) {
+    an_pure_read_begin();
+    int over = cplan_sub_over_builtin_rt(c, id, infer_type(c, recv));
+    an_pure_read_end();
+    if (over) return 1;
+  }
   if (a_hash_lifts_conflict(c, id)) return 1;
   /* and delete(key)'s, which the dispatch hands to sp_poly_delete_key_blk
      as a proc for a key the receiver misses */
@@ -580,37 +627,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   /* (an object whose class has none runs Object's or Kernel's method) */
   if (mi < 0 && recv >= 0 && have_rt && ty_is_object(cached_rt)) mi = a_block_call_target(c, id, 1, &cls, &class_recv, &have_rt, &cached_rt);
   if (recv < 0) {
-    /* self may be an instance of a subclass whose override of the method
-       takes the block (a Phlex component's view_template): the call then
-       dispatches on the runtime class and the block becomes a real proc,
-       which needs cells for what it captures even when the method resolved
-       here ignores its block (#5381). A spurious cell is only a missed
-       optimization. */
-    Scope *sself = comp_scope_of(c, id);
-    if (sself && sself->class_id >= 0 && !sself->is_cmethod) {
-      int nr = -1;
-      const int *resp = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nr) : NULL;
-      if (nr >= 0) {
-        for (int i = 0; i < nr; i++) {
-          int k = resp[2 * i];
-          if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
-          int mk = call_target(c, id, k, name, 0, NULL);
-          if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
-        }
-        int oc = comp_core_class(c, CORE_OBJECT);
-        if (oc >= 0 && oc != sself->class_id && is_descendant(c, oc, sself->class_id)) {
-          int mk = call_target(c, id, oc, name, 0, NULL);
-          if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
-        }
-      }
-      else {
-        for (int k = 0; k < c->nclasses; k++) {
-          if (k == sself->class_id || !is_descendant(c, k, sself->class_id)) continue;
-          int mk = call_target(c, id, k, name, 0, NULL);
-          if (mk >= 0 && mk != mi && a_scope_takes_block(&c->scopes[mk])) return 1;
-        }
-      }
-    }
+    if (a_self_call_override_takes_block(c, id, name, mi)) return 1;
   }
   else {
     /* A constant that names no class is an ordinary VALUE (`CONFIG.each { }`),

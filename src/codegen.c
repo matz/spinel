@@ -10,790 +10,6 @@
 #include "timing.h"
 #include "sp_strtab.h"
 
-/* The program's methods by name, sorted (built once per compile): a call's
-   targets taken by name, without a pass over every scope per call. */
-typedef struct { const char *name; int scope; } PollName;
-static PollName *g_poll_names;
-static int g_poll_nnames, g_poll_names_n = -1;
-static int poll_name_cmp(const void *a, const void *b) {
-  const PollName *x = a, *y = b;
-  int r = strcmp(x->name, y->name);
-  return r ? r : x->scope - y->scope;
-}
-static void poll_names_build(Compiler *c) {
-  if (g_poll_names_n == c->nscopes) return;
-  free(g_poll_names);
-  g_poll_names = sp_xmalloc(sizeof(PollName) * (size_t)(c->nscopes + 1));
-  g_poll_nnames = 0;
-  for (int t = 0; t < c->nscopes; t++)
-    if (c->scopes[t].name && c->scopes[t].def_node >= 0)
-      g_poll_names[g_poll_nnames++] = (PollName){ c->scopes[t].name, t };
-  qsort(g_poll_names, (size_t)g_poll_nnames, sizeof(PollName), poll_name_cmp);
-  g_poll_names_n = c->nscopes;
-}
-/* The first of the methods named nm in g_poll_names, and how many (*n) */
-static int poll_names_of(Compiler *c, const char *nm, int *n) {
-  poll_names_build(c);
-  int lo = 0, hi = g_poll_nnames;
-  while (lo < hi) { int m = (lo + hi) / 2; if (strcmp(g_poll_names[m].name, nm) < 0) lo = m + 1; else hi = m; }
-  int e = lo, hi2 = g_poll_nnames;   /* the end of the name's run, by search too: a name every class defines is long */
-  while (e < hi2) { int m = (e + hi2) / 2; if (strcmp(g_poll_names[m].name, nm) <= 0) e = m + 1; else hi2 = m; }
-  *n = e - lo;
-  return lo;
-}
-int poll_is_method_name(Compiler *c, const char *nm) {
-  int n;
-  poll_names_of(c, nm, &n);
-  return n > 0;
-}
-
-/* The methods call n may enter, for the call graph: the plan's list
-   (cplan_entries, tg), or where it cannot list them every method of the
-   names it bounds them by (cplan_entries_bound_names), as runs of
-   g_poll_names. */
-typedef struct { int tg[CPT_MAX], ntg, nrun, first[2], cnt[2]; } PollEntries;
-static int poll_entries(Compiler *c, int n, PollEntries *e) {
-  e->nrun = 0;
-  if ((e->ntg = cplan_entries(c, n, e->tg, CPT_MAX)) >= 0) return e->ntg;
-  const char *bn[2];
-  int nb = cplan_entries_bound_names(c, n, bn), all = 0;
-  for (int i = 0; i < nb; i++) { e->first[i] = poll_names_of(c, bn[i], &e->cnt[i]); all += e->cnt[i]; }
-  e->nrun = nb;
-  return all;
-}
-/* The i-th of the methods poll_entries found */
-static int poll_entry_at(const PollEntries *e, int i) {
-  if (e->ntg >= 0) return e->tg[i];
-  for (int r = 0; r < e->nrun; i -= e->cnt[r++])
-    if (i < e->cnt[r]) return g_poll_names[e->first[r] + i].scope;
-  return -1;
-}
-
-static unsigned char *g_poll_cyc;
-static void poll_edge(int **ef, int **et, int *ne, int *cap, int from, int to) {
-  if (*ne == *cap) { *cap *= 2; *ef = sp_xrealloc(*ef, *cap * sizeof(int)); *et = sp_xrealloc(*et, *cap * sizeof(int)); }
-  if (!*ef || !*et) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  (*ef)[*ne] = from; (*et)[*ne] = to; (*ne)++;
-}
-/* A call that reaches every method of its name (no plan names its
-   targets) has one edge, to the name's hub: a node past the methods
-   (g_poll_hub_base + the name's first index in g_poll_names) with an edge
-   to each method of the name, made once. Reachability, and so every
-   strongly connected component's methods, is what an edge per method
-   gives, in edges linear in calls plus methods: a name every class
-   defines (to_s) made calls x classes edges (#10546). */
-static int g_poll_hub_base;
-static unsigned char *g_poll_hub_made;
-static int poll_hub(Compiler *c, int first, int cnt, int **ef, int **et, int *ne, int *cap) {
-  (void)c;
-  int h = g_poll_hub_base + first;
-  if (!g_poll_hub_made[first]) {
-    g_poll_hub_made[first] = 1;
-    for (int k = 0; k < cnt; k++) poll_edge(ef, et, ne, cap, h, g_poll_names[first + k].scope);
-  }
-  return h;
-}
-/* Edges from method t to what the calls in block body n reach (a block
-   nested in it runs inside the method it is handed to, which the caller's
-   own walk accounts for). */
-static void poll_block_edges(Compiler *c, int n, int t, int **ef, int **et, int *ne, int *cap,
-                             unsigned char *dyn, int depth) {
-  const NodeTable *nt = c->nt;
-  if (n < 0 || depth > 200) return;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_DefNode || k == NK_LambdaNode) return;
-  if (k == NK_CallNode) {
-    const char *nm = nt_str(nt, n, "name");
-    if (nm && (is_send_family(nm) ||
-               sp_streq(nm, "call") || sp_streq(nm, "instance_exec") || sp_streq(nm, "instance_eval")))
-      dyn[t] = 1;
-    else if (nm) {
-      PollEntries pe;
-      int cnt = poll_entries(c, n, &pe);
-      if (pe.ntg < 0) {   /* every method of the names it is bound by: one edge to each name's hub */
-        for (int r = 0; r < pe.nrun; r++)
-          if (pe.cnt[r] > 0) poll_edge(ef, et, ne, cap, t, poll_hub(c, pe.first[r], pe.cnt[r], ef, et, ne, cap));
-      }
-      else
-        for (int i = 0; i < cnt; i++) {
-          poll_edge(ef, et, ne, cap, t, pe.tg[i]);
-          if (pe.tg[i] == t) g_poll_cyc[t] = 1;
-        }
-    }
-  }
-  if (k == NK_YieldNode || ((nt_is_super_kind(k)) && !cplan_core_hook(c, n))) dyn[t] = 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) poll_block_edges(c, _ch, t, ef, et, ne, cap, dyn, depth + 1); }
-}
-/* Is method scope si on a cycle of the call graph: a call reaches the
-   methods the plan says it enters where the receiver's type settles them
-   (cplan_entries: a builtin receiver's call reaches none, #9377, and a
-   builtin `new` the initialize it runs), else every method of the names
-   it bounds them by (an open `new`'s initialize too); a dynamic send, a
-   yield, a block's or a proc's call reaches every method? Only such a
-   method polls at its entry for a delivered signal (#9222): a call chain that ends returns to a loop
-   or a method that polls. A method is on one when its strongly connected
-   component has two methods or calls itself, or when it makes a call that
-   may reach any method (a cycle through that call enters it again; the
-   methods that reach it need not poll). Found once per compile, in time
-   linear in the calls. */
-static unsigned char *g_poll_cyc;
-static int g_poll_cyc_n = -1;
-int poll_scope_on_cycle(Compiler *c, int si) {
-  if (g_poll_cyc_n != c->nscopes) {
-    int ns = c->nscopes;
-    const NodeTable *nt = c->nt;
-    free(g_poll_cyc); g_poll_cyc = sp_xcalloc((size_t)ns + 1, 1); g_poll_cyc_n = ns;
-    unsigned char *dyn = sp_xcalloc(((size_t)ns + 1) * 2, 1);
-    unsigned char *forwarded = dyn + ns + 1;
-    int cap = 1024, ne = 0; int *ef = sp_xmalloc(cap * sizeof(int)), *et = sp_xmalloc(cap * sizeof(int));
-    /* the graph's nodes: the methods, then one hub per name (poll_hub) */
-    poll_names_build(c);
-    g_poll_hub_base = ns;
-    int nv = ns + g_poll_nnames;
-    free(g_poll_hub_made); g_poll_hub_made = sp_xcalloc((size_t)g_poll_nnames + 1,
-                                                        1);
-    NT_FOREACH_KIND(nt, NK_CallNode, n) {
-      int from = c->nscope[n];
-      if (from < 0 || from >= ns) continue;
-      const char *nm = nt_str(nt, n, "name");
-      if (!nm) continue;
-      if (is_send_family(nm) || sp_streq(nm, "method") ||
-          sp_streq(nm, "instance_exec") || sp_streq(nm, "instance_eval") || sp_streq(nm, "define_method") ||
-          sp_streq(nm, "call")) { dyn[from] = 1; continue; }
-      /* a block that is not a literal (`&blk`) may be any proc: the caller
-         and every method of the name, which may yield to it */
-      int bk = nt_ref(nt, n, "block");
-      if (bk >= 0 && nt_kind(nt, bk) != NK_BlockNode) {
-        dyn[from] = 1;
-        int cn2, f2 = poll_names_of(c, nm, &cn2);
-        for (int k = 0; k < cn2; k++) forwarded[g_poll_names[f2 + k].scope] = 1;
-        continue;
-      }
-      /* a literal block runs inside each method of the name that yields: an
-         edge from that method to what the block's body calls (its calls are
-         the caller's edges too, as the block shares its scope) */
-      PollEntries pe;
-      int cnt = poll_entries(c, n, &pe);
-      if (bk >= 0) {
-        for (int k = 0; k < cnt; k++) {
-          int t = poll_entry_at(&pe, k);
-          if (!c->scopes[t].yields) continue;
-          poll_block_edges(c, nt_ref(nt, bk, "body"), t, &ef, &et, &ne, &cap, dyn, 0);
-        }
-      }
-      if (pe.ntg < 0) {   /* every method of the names it is bound by, through each name's hub */
-        for (int r = 0; r < pe.nrun; r++)
-          if (pe.cnt[r] > 0) poll_edge(&ef, &et, &ne, &cap, from, poll_hub(c, pe.first[r], pe.cnt[r], &ef, &et, &ne, &cap));
-        continue;
-      }
-      for (int k = 0; k < cnt; k++) {
-        poll_edge(&ef, &et, &ne, &cap, from, pe.tg[k]);
-        if (pe.tg[k] == from) g_poll_cyc[from] = 1;   /* calls itself */
-      }
-    }
-    NT_FOREACH_KIND(nt, NK_SuperNode, n) { int f = c->nscope[n]; if (f >= 0 && f < ns && !cplan_core_hook(c, n)) dyn[f] = 1; }
-    NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, n) { int f = c->nscope[n]; if (f >= 0 && f < ns && !cplan_core_hook(c, n)) dyn[f] = 1; }
-    /* the edges by source (CSR), and their reverse */
-    int *off = sp_xcalloc((size_t)nv + 2, sizeof(int)), *adj = sp_xmalloc(sizeof(int) * (size_t)(ne + 1));
-    int *roff = sp_xcalloc((size_t)nv + 2, sizeof(int)), *radj = sp_xmalloc(sizeof(int) * (size_t)(ne + 1));
-    for (int e = 0; e < ne; e++) { off[ef[e] + 1]++; roff[et[e] + 1]++; }
-    for (int v = 0; v < nv; v++) { off[v + 1] += off[v]; roff[v + 1] += roff[v]; }
-    int *fill = sp_xcalloc((size_t)nv + 1, sizeof(int)), *rfill = sp_xcalloc((size_t)nv + 1, sizeof(int));
-    for (int e = 0; e < ne; e++) { adj[off[ef[e]] + fill[ef[e]]++] = et[e]; radj[roff[et[e]] + rfill[et[e]]++] = ef[e]; }
-    /* Tarjan's components, without recursion */
-    int *idx = sp_xmalloc(sizeof(int) * (size_t)(nv + 1)), *low = sp_xmalloc(sizeof(int) * (size_t)(nv + 1));
-    int *stk = sp_xmalloc(sizeof(int) * (size_t)(nv + 1)), *cs = sp_xmalloc(sizeof(int) * (size_t)(nv + 1));
-    int *ci = sp_xmalloc(sizeof(int) * (size_t)(nv + 1));
-    unsigned char *on = sp_xcalloc((size_t)nv + 1, 1);
-    for (int v = 0; v < nv; v++) idx[v] = -1;
-    int counter = 0, sp = 0;
-    for (int r = 0; r < nv; r++) {
-      if (idx[r] >= 0) continue;
-      int csp = 0;
-      cs[csp] = r; ci[csp] = off[r]; csp++;
-      idx[r] = low[r] = counter++; stk[sp++] = r; on[r] = 1;
-      while (csp > 0) {
-        int v = cs[csp - 1];
-        if (ci[csp - 1] < off[v + 1]) {
-          int w = adj[ci[csp - 1]++];
-          if (idx[w] < 0) {
-            idx[w] = low[w] = counter++; stk[sp++] = w; on[w] = 1;
-            cs[csp] = w; ci[csp] = off[w]; csp++;
-          }
-          else if (on[w] && idx[w] < low[v]) low[v] = idx[w];
-          continue;
-        }
-        if (low[v] == idx[v]) {
-          int size = 0, top = sp;
-          do { int w = stk[--top]; size++; (void)w; } while (stk[top] != v);
-          /* (a hub with one method in its component is that method calling its own name) */
-          while (1) { int w = stk[--sp]; on[w] = 0; if (size > 1 && w < ns) g_poll_cyc[w] = 1; if (w == v) break; }
-        }
-        csp--;
-        if (csp > 0) { int u = cs[csp - 1]; if (low[v] < low[u]) low[u] = low[v]; }
-      }
-    }
-    /* a method that makes a call that may reach any method, and the
-       callers of one that yields, whose body runs spliced into theirs */
-    int *q = sp_xmalloc(sizeof(int) * (size_t)(nv + 1)), qh = 0, qt = 0;
-    unsigned char *seen = sp_xcalloc((size_t)nv + 1, 1);
-    /* A target handed an unknown proc polls itself. That fact belongs to
-       that invocation, not to another caller's literal block. Real dynamic
-       calls in its body still propagate, and SCC edges still retain cycles. */
-    for (int v = 0; v < ns; v++) {
-      if (forwarded[v]) g_poll_cyc[v] = 1;
-      if (dyn[v]) { seen[v] = 1; q[qt++] = v; }
-    }
-    while (qh < qt) {
-      int v = q[qh++];
-      /* a hub passes the walk on to the name's callers */
-      if (v < ns) {
-        g_poll_cyc[v] = 1;
-        if (!c->scopes[v].yields) continue;
-      }
-      for (int k = roff[v]; k < roff[v + 1]; k++) if (!seen[radj[k]]) { seen[radj[k]] = 1; q[qt++] = radj[k]; }
-    }
-    free(q); free(seen); free(idx); free(low); free(stk); free(cs); free(ci); free(on);
-    free(off); free(adj); free(roff); free(radj); free(fill); free(rfill);
-    free(ef); free(et); free(dyn);
-  }
-  return si >= 0 && si < g_poll_cyc_n ? g_poll_cyc[si] : 1;
-}
-
-/* ---- pure regions (#9222) ----
-   A method or a loop that only computes on Integers, Floats and booleans,
-   reads locals and instance variables, writes scalar ones and calls such
-   methods touches nothing of the runtime: no allocation, no collector, no
-   stdio, no write barrier. Its only way into the runtime is a raise
-   (overflow, a zero division: sp_raise_cls, which leaves the region first).
-   A signal there can be raised where it lands, so such code carries no poll:
-   a pure method is entered through a wrapper that marks the region
-   (sp_sig_async_ok), a pure loop is marked around it, and the C compiler
-   keeps the code it would fold or vectorize without the polls.
-
-   It writes nothing that outlives its frame, though: an instance variable,
-   an attribute's or a Struct member's writer, a local a proc captured. With
-   no call in the loop the C compiler keeps such a slot in a register and
-   stores it after the loop, so a raise in the middle left a rescue reading
-   the value from before it. A loop that only adds those stores is a chunked
-   one (poll_chunk_loop): it polls once per SP_SIG_CHUNK passes, which is a
-   call the stores are made ahead of.
-
-   Only the default SIGINT / SIGTERM is raised where it lands, though. A
-   trap's proc is Ruby code, which runs at a poll (sp_sig_run_pending), so a
-   program that sets one has no pure region: its pure loops are chunked ones
-   too, and its pure methods and counting iterators poll as any other. */
-static int poll_scalar_ty(TyKind t) { return t == TY_INT || t == TY_FLOAT || t == TY_BOOL; }
-static int poll_pure_op(const char *nm) {
-  static const char *const ops[] = { "+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!=", "<=>", "&", "|",
-                                     "^", "<<", ">>", "-@", "+@", "!", "~", "abs", "succ", "pred", "even?", "odd?",
-                                     "zero?", "positive?", "negative?", "to_f", "to_i", "floor", "ceil", NULL };
-  for (int i = 0; ops[i]; i++) if (sp_streq(nm, ops[i])) return 1;
-  return 0;
-}
-static int poll_math_fn(const char *nm) {
-  static const char *const fns[] = { "sqrt", "cbrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh",
-                                     "cosh", "tanh", "exp", "log", "log2", "log10", "hypot", NULL };
-  for (int i = 0; fns[i]; i++) if (sp_streq(nm, fns[i])) return 1;
-  return 0;
-}
-static unsigned char *g_pure_cand;
-/* methods that are pure but for those stores, which a chunked loop may call
-   where they are short (no loop, on no cycle) */
-static unsigned char *g_chunk_cand;
-static signed char *g_pure_short;   /* poll_scope_short's answers, -1 for none yet */
-static int g_pure_n = -1;
-/* stores: judging a chunked loop, whose stores (see above) are allowed */
-static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores);
-static int poll_has_loop(const NodeTable *nt, int n);
-static int poll_scope_short(Compiler *c, int t);
-/* Is a local written at n one that outlives the frame: a proc's cell? */
-static int poll_local_on_heap(Compiler *c, int n) {
-  Scope *sc = comp_scope_of(c, n);
-  const char *nm = nt_str(c->nt, n, "name");
-  LocalVar *lv = sc && nm ? scope_local(sc, nm) : NULL;
-  return !lv || lv->is_cell;
-}
-static int poll_pure_kids(Compiler *c, int n, int ret_ok, int stores) {
-  const NodeTable *nt = c->nt;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (_ch >= 0 && !poll_pure_node(c, _ch, ret_ok, stores)) return 0; }
-  return 1;
-}
-/* Is a call of nm reaching only pure methods (every method of the name)? */
-static int poll_pure_targets(Compiler *c, const char *nm, int stores) {
-  int cnt, first = poll_names_of(c, nm, &cnt);
-  if (cnt == 0) return 0;
-  for (int k = 0; k < cnt; k++) {
-    int t = g_poll_names[first + k].scope;
-    if (!stores) { if (!g_pure_cand[t]) return 0; continue; }
-    /* a chunked loop's call: one that may run long would be a pure region
-       (or a poll) inside it, so only one that runs short all the way down */
-    if (!g_pure_cand[t] && !g_chunk_cand[t]) return 0;
-    if (!poll_scope_short(c, t)) return 0;
-  }
-  return 1;
-}
-static int poll_pure_node(Compiler *c, int n, int ret_ok, int stores) {
-  const NodeTable *nt = c->nt;
-  switch (nt_kind(nt, n)) {
-  case NK_IntegerNode: return !nt_str(nt, n, "bigval");
-  case NK_FloatNode: case NK_TrueNode: case NK_FalseNode: case NK_NilNode: case NK_SelfNode:
-  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode:
-    return 1;
-  case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode:
-    if (!stores && poll_local_on_heap(c, n)) return 0;
-    return poll_scalar_ty(comp_ntype_settled(c, n)) && poll_pure_node(c, nt_ref(nt, n, "value"), ret_ok, stores);
-  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode:
-    return stores && poll_scalar_ty(comp_ntype_settled(c, n)) && poll_pure_node(c, nt_ref(nt, n, "value"), ret_ok, stores);
-  case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
-  case NK_AndNode: case NK_OrNode: case NK_WhileNode: case NK_UntilNode: case NK_BreakNode: case NK_NextNode:
-    return poll_pure_kids(c, n, ret_ok, stores);
-  case NK_ReturnNode:
-    return ret_ok && poll_pure_kids(c, n, ret_ok, stores);
-  case NK_CallNode: {
-    const char *nm = nt_str(nt, n, "name");
-    if (!nm || nt_ref(nt, n, "block") >= 0) return 0;
-    int recv = nt_ref(nt, n, "receiver"), args = nt_ref(nt, n, "arguments");
-    int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    for (int i = 0; i < an; i++) {
-      NodeKind ak = nt_kind(nt, av[i]);
-      if (nt_is_nonpos_arg_kind(ak)) return 0;
-      if (!poll_pure_node(c, av[i], ret_ok, stores)) return 0;
-    }
-    if (recv >= 0 && poll_scalar_ty(comp_ntype_settled(c, recv)) && poll_pure_op(nm))
-      return an <= 1 && poll_pure_node(c, recv, ret_ok, stores) && (an == 0 || poll_scalar_ty(comp_ntype_settled(c, av[0])));
-    /* a Float power, and Math's functions of Floats: libm, which touches
-       nothing of the runtime (an Integer power may grow into a Bignum) */
-    if (recv >= 0 && sp_streq(nm, "**") && comp_ntype_settled(c, n) == TY_FLOAT && comp_ntype_settled(c, recv) == TY_FLOAT)
-      return an == 1 && poll_pure_node(c, recv, ret_ok, stores) && poll_scalar_ty(comp_ntype_settled(c, av[0]));
-    if (recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode && sp_streq(key_name(c, recv), "Math") &&
-        poll_math_fn(nm) && comp_ntype_settled(c, n) == TY_FLOAT && !an_user_defines_method(c, nm)) {
-      for (int i = 0; i < an; i++) if (!poll_scalar_ty(comp_ntype_settled(c, av[i]))) return 0;
-      return 1;
-    }
-    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && nt_kind(nt, recv) != NK_ConstantReadNode &&
-        !poll_pure_node(c, recv, ret_ok, stores)) return 0;
-    if (!poll_scalar_ty(comp_ntype_settled(c, n))) return 0;
-    if (poll_pure_targets(c, nm, stores)) return 1;
-    /* an attribute reader of a scalar instance variable */
-    TyKind rt = recv >= 0 ? comp_ntype_settled(c, recv) : TY_VOID;
-    if (an == 0 && recv >= 0 && ty_is_object(rt)) {
-      int cid = ty_object_class(rt);
-      int cnt; poll_names_of(c, nm, &cnt);
-      return cnt == 0 && cid >= 0 && cid < c->nclasses && comp_is_reader(&c->classes[cid], nm);
-    }
-    /* ...and, in a chunked loop, its writer storing a value of the
-       variable's own scalar type: the store an instance variable write is
-       (`obj.levar = (obj.levar ^ i) + 1` on a Struct) */
-    const char *base = NULL;
-    if (stores && an == 1 && recv >= 0 && ty_is_object(rt) && (base = setter_base(nm))) {
-      int cid = ty_object_class(rt);
-      int cnt; poll_names_of(c, nm, &cnt);
-      if (cnt || cid < 0 || cid >= c->nclasses || !comp_is_writer(&c->classes[cid], base)) return 0;
-      const char *ivn = ivar_name_of(base);
-      HolderRef h;
-      return holder_ivar_named(c, cid, ivn, IVS_INST | IVS_CLASS, &h) &&
-             poll_scalar_ty(h.r.as_ty) && h.r.as_ty == comp_ntype_settled(c, av[0]);
-    }
-    return 0;
-  }
-  case NK_ArgumentsNode:
-    return poll_pure_kids(c, n, ret_ok, stores);
-  default:
-    return 0;
-  }
-}
-static int poll_pure_shape(Compiler *c, int si) {
-  Scope *s = &c->scopes[si];
-  if (s->def_node < 0 || !s->name || s->body < 0 || s->yields || s->is_proc_form || s->blk_param) return 0;
-  if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->nrequired != s->nparams) return 0;
-  if (s->ret != TY_INT && s->ret != TY_FLOAT && s->ret != TY_BOOL) return 0;
-  ScopeAbi abi = repr_scope_abi(c, si);
-  if (abi.ret_void || sp_streq(s->name, "initialize")) return 0;   /* the wrapper returns the value */
-  if (scope_has_begin(c, si) || abi.takes_self_cls) return 0;
-  if (abi.takes_self) {
-    const ClassInfo *ci = &c->classes[s->class_id];
-    if (ci->is_value_type || ci->is_struct || ci->is_native_class || abi.self_kind != SA_SELF_PTR) return 0;
-  }
-  for (int i = 0; i < s->nparams; i++) {
-    LocalVar *p = scope_local(s, s->pnames[i]);
-    if (!p || p->is_cell || !poll_scalar_ty(p->type)) return 0;
-  }
-  return 1;
-}
-int poll_pure_method(Compiler *c, int si) {
-  if (g_promote_mode || !sig_polls()) return 0;
-  if (g_pure_n != c->nscopes) {
-    int ns = c->nscopes;
-    free(g_pure_cand); g_pure_cand = sp_xcalloc((size_t)ns + 1, 1); g_pure_n = ns;
-    for (int t = 0; t < ns; t++) g_pure_cand[t] = (unsigned char)poll_pure_shape(c, t);
-    for (int changed = 1; changed; ) {
-      changed = 0;
-      for (int t = 0; t < ns; t++)
-        if (g_pure_cand[t] && !poll_pure_node(c, c->scopes[t].body, 1, 0)) { g_pure_cand[t] = 0; changed = 1; }
-    }
-    free(g_pure_short); g_pure_short = sp_xmalloc((size_t)ns + 1);
-    memset(g_pure_short, -1, (size_t)ns + 1);
-    free(g_chunk_cand); g_chunk_cand = sp_xcalloc((size_t)ns + 1, 1);
-    for (int t = 0; t < ns; t++) g_chunk_cand[t] = (unsigned char)(!g_pure_cand[t] && poll_pure_shape(c, t));
-    for (int changed = 1; changed; ) {
-      changed = 0;
-      for (int t = 0; t < ns; t++)
-        if (g_chunk_cand[t] && !poll_pure_node(c, c->scopes[t].body, 1, 1)) { g_chunk_cand[t] = 0; changed = 1; }
-    }
-  }
-  return !g_cgp.uses_traps && si >= 0 && si < g_pure_n && g_pure_cand[si];
-}
-/* Does node n hold a while / until loop? */
-static int poll_has_loop(const NodeTable *nt, int n) {
-  if (n < 0) return 0;
-  NodeKind k = nt_kind(nt, n);
-  if (nt_is_while_or_until_kind(k)) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (poll_has_loop(nt, _ch)) return 1; }
-  return 0;
-}
-/* Does every call in node n reach only methods that run short (below)? A
-   definition or a block in it is code of its own scope, not n's. */
-static int poll_calls_short(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  if (n < 0) return 1;
-  NodeKind k = nt_kind(nt, n);
-  if (nt_is_scope_owner_kind(k) ||
-      nt_is_block_kind(k)) return 1;
-  if (k == NK_CallNode) {
-    const char *nm = nt_str(nt, n, "name");
-    int cnt, first = nm ? poll_names_of(c, nm, &cnt) : 0;
-    if (nm) for (int k = 0; k < cnt; k++) if (!poll_scope_short(c, g_poll_names[first + k].scope)) return 0;
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (!poll_calls_short(c, _ch)) return 0; }
-  return 1;
-}
-/* Does method t run short: no loop, on no call cycle, and only calls of
-   methods that run short? A chunked loop calls only such (poll_pure_targets):
-   one that reached a loop would run that method's pure region in the middle
-   of a pass. On no cycle, t is not met again below itself. */
-static int poll_scope_short(Compiler *c, int t) {
-  if (t < 0 || t >= g_pure_n) return 0;
-  if (g_pure_short[t] >= 0) return g_pure_short[t];
-  g_pure_short[t] = 0;   /* met again while it is asked: not short */
-  int ok = !poll_scope_on_cycle(c, t) && !poll_has_loop(c->nt, c->scopes[t].body) &&
-           poll_calls_short(c, c->scopes[t].body);
-  return g_pure_short[t] = (signed char)ok;
-}
-/* A pure method that may run long: on a call cycle or holding a loop. Only
-   such a one is entered through the region-marking wrapper; a short one is
-   left as it is (it never polled, and a wrapper per call costs more than it
-   runs). */
-static int poll_pure_wrapped(Compiler *c, int si) {
-  return poll_pure_method(c, si) && (poll_scope_on_cycle(c, si) || poll_has_loop(c->nt, c->scopes[si].body));
-}
-/* Is a while / until loop pure: its condition and body (no return) */
-int poll_pure_loop(Compiler *c, int id) {
-  if (g_promote_mode || !sig_polls() || g_cgp.uses_traps) return 0;
-  (void)poll_pure_method(c, 0);
-  const NodeTable *nt = c->nt;
-  return poll_pure_node(c, nt_ref(nt, id, "predicate"), 0, 0) && poll_pure_node(c, nt_ref(nt, id, "statements"), 0, 0);
-}
-/* Is a chunked loop's test one that may be evaluated a second time: pure,
-   storing nowhere, writing no local? */
-static int poll_has_local_write(const NodeTable *nt, int n) {
-  if (n < 0) return 0;
-  NodeKind k = nt_kind(nt, n);
-  if (comp_is_local_write(k) || k == NK_LocalVariableOperatorWriteNode) return 1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (poll_has_local_write(nt, _ch)) return 1; }
-  return 0;
-}
-int poll_pred_quiet(Compiler *c, int pred) {
-  return poll_pure_node(c, pred, 0, 0) && !poll_has_local_write(c->nt, pred);
-}
-/* Is a while / until loop one that is pure but for its stores to instance
-   variables, writers and captured locals (see above)? It is emitted with an
-   inner loop of SP_SIG_CHUNK passes, polled ahead of each, so it holds no
-   loop (whose own poll would sit in the inner one); emit_while_chunked
-   turns down one with a break. A program with threads or finalizers polls
-   for those at each pass anyway. */
-int poll_chunk_loop(Compiler *c, int id) {
-  if (g_promote_mode || !sig_polls() || g_cgp.uses_threads || g_cgp.uses_finalizers) return 0;
-  (void)poll_pure_method(c, 0);
-  const NodeTable *nt = c->nt;
-  int pred = nt_ref(nt, id, "predicate"), body = nt_ref(nt, id, "statements");
-  if (nt_loop_post(nt, id) || poll_has_loop(nt, pred) || poll_has_loop(nt, body)) return 0;
-  return poll_pure_node(c, pred, 0, 1) && (body < 0 || poll_pure_node(c, body, 0, 1));
-}
-/* May a loop that runs `body`, a block's, poll once per SP_SIG_CHUNK passes: a body as poll_chunk_loop asks for? */
-int poll_chunk_body(Compiler *c, int body) {
-  if (g_promote_mode || !sig_polls() || g_cgp.uses_threads || g_cgp.uses_finalizers) return 0;
-  (void)poll_pure_method(c, 0);
-  return body < 0 || (!poll_has_loop(c->nt, body) && poll_pure_node(c, body, 0, 1));
-}
-/* ---- methods that cannot collect ----
-   A method whose body only reads and writes Integers, Floats, booleans and
-   pointers to the program's objects (locals, instance variables, attribute
-   readers and writers), computes on the scalars and calls such methods
-   allocates nothing and has no safe point: no collection can run while it
-   runs. A caller need not root a temp across a call of it (subtree_allocates),
-   and its own roots guard nothing (gc_roots_take_back). It may still raise --
-   on nil, an overflow, a zero division -- and a raise does allocate, but it
-   leaves the method and the caller's expression for good, as the raise of a
-   checked unwrap does.
-
-   A method that polls is not one: a poll runs a collection asked of it
-   (sp_gc_poll_run). So it holds no loop, and if it is on a call cycle, only a
-   pure one (poll_pure_method), which does not poll. A program with threads
-   (each poll a safe point where another thread may collect), finalizers
-   (whose poll at each method's entry runs Ruby code), promoted Integers
-   (whose arithmetic allocates) or a visibility changed by a name known when
-   it runs (whose check at a call builds the ancestors) has none. */
-static unsigned char *g_nc_cand;
-static int g_nc_n = -1;
-static char **g_nc_names;
-static int g_nc_nnames = -1;
-static int nc_node(Compiler *c, int n);
-/* A slot of a kind no move into or out of allocates or runs code: a scalar,
-   or a pointer to one of the program's objects (NULL for nil) */
-static int nc_slot_ty(Compiler *c, TyKind t) {
-  return poll_scalar_ty(t) || (ty_is_object(t) && !comp_ty_value_obj(c, t));
-}
-/* No-collection checks compare the declared slot before codegen has
-   chosen an optional scalar form. Keep this a slot-only lookup. */
-static TyKind nc_ivar_type(Compiler *c, int cid, const char *name) {
-  HolderRef h;
-  return holder_ivar_slot(c, cid, name, IVS_INST | IVS_CLASS, &h) ? c->classes[cid].ivar_types[h.idx] : TY_UNKNOWN;
-}
-/* A value of node n of such a kind, or nil. (Its representation is not
-   asked: an Integer or Float that holds its nil beside it is unwrapped with
-   a raise and boxed with none, and asked this early the answer is kept for
-   the emission, which may hold the value otherwise.) */
-static int nc_val(Compiler *c, int n) {
-  TyKind t = comp_ntype_settled(c, n);
-  if (repr_as_ty(c, n) != t) return 0;
-  if (t == TY_NIL) return 1;
-  if (!nc_slot_ty(c, t)) return 0;
-  /* a read narrowed past its slot's type is held in the slot's form */
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, n, "name");
-  if (nt_kind(nt, n) == NK_LocalVariableReadNode) {
-    Scope *sc = nm ? comp_scope_of(c, n) : NULL;
-    LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
-    return lv && !lv->is_cell && lv->type == t;
-  }
-  if (nt_kind(nt, n) == NK_InstanceVariableReadNode) {
-    Scope *sc = nm ? comp_scope_of(c, n) : NULL;
-    return sc && nc_ivar_type(c, sc->class_id, nm) == t;
-  }
-  return 1;
-}
-/* Does a value of type vt go into a slot of type st as it is? */
-static int nc_same_slot(Compiler *c, TyKind st, TyKind vt) {
-  return nc_slot_ty(c, st) && (vt == st || (vt == TY_NIL && ty_is_object(st)));
-}
-static int nc_kids(Compiler *c, int n) {
-  int ch;
-  for (NtChildIter ci = nt_children(c->nt, n); nt_child_next(c->nt, &ci, &ch); ) if (ch >= 0 && !nc_node(c, ch)) return 0;
-  return 1;
-}
-static int nc_op(const char *nm) {
-  static const char *const ops[] = { "+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!=", "!", "-@", NULL };
-  for (int i = 0; ops[i]; i++) if (sp_streq(nm, ops[i])) return 1;
-  return 0;
-}
-/* Call n, its receiver and its arguments */
-static int nc_call(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, n, "name");
-  if (!nm || nt_ref(nt, n, "block") >= 0 || nt_safe_nav(nt, n)) return 0;
-  int recv = nt_ref(nt, n, "receiver"), args = nt_ref(nt, n, "arguments");
-  int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  for (int i = 0; i < an; i++)
-    if (nt_is_nonpos_arg_kind(nt_kind(nt, av[i])) || !nc_node(c, av[i]) || !nc_val(c, av[i])) return 0;
-  int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
-  if (!self_recv && (!nc_node(c, recv) || !nc_val(c, recv))) return 0;
-  TyKind nty = comp_ntype_settled(c, n), rt = recv >= 0 ? comp_ntype_settled(c, recv) : TY_VOID;
-  if (!nc_val(c, n) && !ty_is_nil_or_void(nty)) return 0;
-  int tg[CPT_MAX];
-  int nt_ = cplan_targets(c, n, tg, CPT_MAX);
-  if (nt_ < 0) return 0;
-  /* a builtin operator on scalars, or a nil test of an object */
-  if (nt_ == 0 && !self_recv && !an_user_defines_method(c, nm) &&
-      !(sp_streq(nm, "!=") && an_user_defines_method(c, "=="))) {
-    TyKind at = an == 1 ? comp_ntype_settled(c, av[0]) : TY_VOID;
-    if ((rt == TY_INT || rt == TY_FLOAT) && nc_op(nm) && an <= 1 && (an == 0 || at == TY_INT || at == TY_FLOAT))
-      return 1;
-    if (rt == TY_BOOL && ((an == 0 && sp_streq(nm, "!")) ||
-                          (an == 1 && at == TY_BOOL && (sp_streq(nm, "==") || sp_streq(nm, "!=")))))
-      return 1;
-    if (ty_is_object(rt) && an == 0 && (sp_streq(nm, "nil?") || sp_streq(nm, "!"))) return 1;
-  }
-  /* an attribute reader or writer of the receiver's class: a field */
-  int cnt; poll_names_of(c, nm, &cnt);
-  if (nt_ == 0 && cnt == 0 && !self_recv && ty_is_object(rt)) {
-    int cid = ty_object_class(rt);
-    if (cid < 0 || cid >= c->nclasses) return 0;
-    ClassInfo *ci = &c->classes[cid];
-    if (an == 0 && comp_is_reader(ci, nm)) return 1;
-    const char *base = NULL;
-    const char *ivn = NULL;
-    if (an == 1 && (base = setter_base(nm)) != NULL && comp_is_writer(ci, base)) {
-      ivn = ivar_name_of(base);
-      return nc_same_slot(c, nc_ivar_type(c, cid, ivn), comp_ntype_settled(c, av[0]));
-    }
-    return 0;
-  }
-  /* methods of the program that cannot collect, each given the arguments
-     in its parameters' own slots */
-  if (nt_ == 0 || an_user_defines_method(c, "method_missing")) return 0;
-  if (!self_recv && !ty_is_object(rt)) return 0;
-  for (int k = 0; k < nt_; k++) {
-    int t = tg[k];
-    if (t < 0 || t >= g_nc_n || !g_nc_cand[t]) return 0;
-    Scope *s = &c->scopes[t];
-    if (s->nparams != an) return 0;
-    for (int i = 0; i < an; i++) {
-      LocalVar *p = scope_local(s, s->pnames[i]);
-      if (!p || !nc_same_slot(c, p->type, comp_ntype_settled(c, av[i]))) return 0;
-    }
-  }
-  return 1;
-}
-static int nc_node(Compiler *c, int n) {
-  const NodeTable *nt = c->nt;
-  switch (nt_kind(nt, n)) {
-  case NK_IntegerNode: return !nt_str(nt, n, "bigval");
-  case NK_FloatNode: case NK_TrueNode: case NK_FalseNode: case NK_NilNode: case NK_SelfNode:
-  case NK_LocalVariableReadNode:
-    return 1;
-  case NK_InstanceVariableReadNode:
-    return nc_val(c, n);
-  case NK_LocalVariableWriteNode: {
-    Scope *sc = comp_scope_of(c, n);
-    const char *nm = nt_str(nt, n, "name");
-    LocalVar *lv = sc && nm ? scope_local(sc, nm) : NULL;
-    int v = nt_ref(nt, n, "value");
-    if (!lv || lv->is_cell || v < 0) return 0;
-    return nc_same_slot(c, lv->type, comp_ntype_settled(c, v)) && nc_node(c, v) && nc_val(c, v);
-  }
-  case NK_InstanceVariableWriteNode: {
-    Scope *sc = comp_scope_of(c, n);
-    const char *nm = nt_str(nt, n, "name");
-    int v = nt_ref(nt, n, "value");
-    return sc && v >= 0 && nc_same_slot(c, nc_ivar_type(c, sc->class_id, nm), comp_ntype_settled(c, v)) &&
-           nc_node(c, v) && nc_val(c, v);
-  }
-  case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
-  case NK_AndNode: case NK_OrNode: case NK_ReturnNode: case NK_ArgumentsNode:
-    return nc_kids(c, n);
-  case NK_CallNode:
-    return nc_call(c, n);
-  default:
-    return 0;
-  }
-}
-static int nc_shape(Compiler *c, int si) {
-  Scope *s = &c->scopes[si];
-  if (s->def_node < 0 || !s->name || s->body < 0 || s->yields || s->is_proc_form || s->blk_param || s->is_cmethod) return 0;
-  if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->nrequired != s->nparams || s->ps_nkw || s->fwd_target1) return 0;
-  if (s->env_host || s->is_ext_entry || s->entry != ENTRY_NONE || s->super_of || s->alias_of || s->is_lowered_yield) return 0;
-  if (s->mixin_guarded || s->guard_behind || s->mixin_conditional) return 0;
-  if (sp_streq(s->name, "initialize") || sp_streq(s->name, "inspect") || sp_streq(s->name, "to_s") ||
-      sp_streq(s->name, "message") || sp_streq(s->name, "method_missing")) return 0;
-  if (!method_is_void(s) && !nc_slot_ty(c, s->ret) && s->ret != TY_NIL) return 0;
-  if (scope_has_begin(c, si) || poll_has_loop(c->nt, s->body)) return 0;
-  ScopeAbi abi = repr_scope_abi(c, si);
-  if (abi.takes_self_cls) return 0;
-  if (abi.takes_self) {
-    if (s->class_id < 0 || s->class_id >= c->nclasses) return 0;
-    const ClassInfo *ci = &c->classes[s->class_id];
-    if (ci->is_value_type || ci->is_struct || ci->is_native_class || ci->is_singleton_of || abi.self_kind != SA_SELF_PTR) return 0;
-  }
-  for (int i = 0; i < s->nparams; i++) {
-    LocalVar *p = scope_local(s, s->pnames[i]);
-    if (!p || p->is_cell || !nc_slot_ty(c, p->type)) return 0;
-  }
-  /* the poll at the entry of a method on a call cycle */
-  if (sig_polls() && poll_scope_on_cycle(c, si) && !poll_pure_method(c, si)) return 0;
-  return 1;
-}
-/* Can method si never collect (above)? */
-int scope_cannot_collect(Compiler *c, int si) {
-  if (g_promote_mode || g_cgp.uses_threads || g_cgp.uses_finalizers || dedit_on(c)) return 0;
-  if (g_nc_n != c->nscopes) {
-    /* types under a view are one emission's: decide over the analysis's */
-    if (view_depth() > 0) return 0;
-    int ns = c->nscopes;
-    free(g_nc_cand); g_nc_cand = sp_xcalloc((size_t)ns + 1, 1); g_nc_n = ns;
-    for (int i = 0; i < g_nc_nnames; i++) free(g_nc_names[i]);
-    free(g_nc_names); g_nc_names = NULL; g_nc_nnames = -1;
-    for (int t = 0; t < ns; t++) g_nc_cand[t] = (unsigned char)nc_shape(c, t);
-    for (int changed = 1; changed; ) {
-      changed = 0;
-      for (int t = 0; t < ns; t++)
-        if (g_nc_cand[t] && !nc_node(c, c->scopes[t].body)) { g_nc_cand[t] = 0; changed = 1; }
-    }
-  }
-  return si >= 0 && si < g_nc_n && g_nc_cand[si];
-}
-/* Can call n (its receiver and arguments with it) never collect? */
-int call_cannot_collect(Compiler *c, int n) {
-  (void)scope_cannot_collect(c, -1);
-  if (g_nc_n != c->nscopes || g_promote_mode || g_cgp.uses_threads || g_cgp.uses_finalizers) return 0;
-  return nc_call(c, n);
-}
-/* Is a statement an Integer or Float counting iterator whose block is pure
-   (`(a..b).each { |i| s += i % 7 }`, `n.times`, `a.upto(b)`, `a.downto(b)`,
-   `a.step(b, k)`, `(a..b).step(k)`)? Each is emitted as a C for loop over
-   scalars, with no allocation, so the whole statement is a pure loop, marked
-   around as a pure while is. reverse_each is not one (it builds an Array). */
-int poll_pure_iter(Compiler *c, int id) {
-  if (g_promote_mode || !sig_polls() || g_cgp.uses_traps) return 0;
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
-  const char *nm = nt_str(nt, id, "name");
-  int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-  if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || recv < 0 || an_user_defines_method(c, nm)) return 0;
-  int is_each = sp_streq(nm, "each"), is_step = sp_streq(nm, "step");
-  if (!is_each && !is_step && !sp_streq(nm, "times") && !sp_streq(nm, "upto") && !sp_streq(nm, "downto")) return 0;
-  (void)poll_pure_method(c, 0);
-  int r = recv;
-  while (nt_kind(nt, r) == NK_ParenthesesNode) {
-    int bd = nt_ref(nt, r, "body"), bn = 0;
-    const int *bb = bd >= 0 ? nt_arr(nt, bd, "body", &bn) : NULL;
-    if (bn != 1) return 0;
-    r = bb[0];
-  }
-  if (nt_kind(nt, r) == NK_RangeNode) {
-    int lo = nt_ref(nt, r, "left"), hi = nt_ref(nt, r, "right");
-    if (lo < 0 || hi < 0 || comp_ntype_settled(c, lo) != TY_INT || comp_ntype_settled(c, hi) != TY_INT) return 0;
-    if (!poll_pure_node(c, lo, 0, 0) || !poll_pure_node(c, hi, 0, 0)) return 0;
-  }
-  else if (is_each || !poll_scalar_ty(comp_ntype_settled(c, r)) || comp_ntype_settled(c, r) == TY_BOOL || !poll_pure_node(c, r, 0, 0)) return 0;
-  int an; const int *av = nt_call_args(nt, id, &an);
-  for (int i = 0; i < an; i++) {
-    NodeKind ak = nt_kind(nt, av[i]);
-    if (nt_is_nonpos_arg_kind(ak)) return 0;
-    if (!poll_scalar_ty(comp_ntype_settled(c, av[i])) || comp_ntype_settled(c, av[i]) == TY_BOOL || !poll_pure_node(c, av[i], 0, 0)) return 0;
-  }
-  /* the block: plain parameters of a scalar kind, a body that is pure */
-  int bp = nt_ref(nt, blk, "parameters");
-  if (bp >= 0) {
-    int pl = nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
-    if (pl < 0) return 0;
-    int rn = 0; const int *rq = nt_arr(nt, pl, "requireds", &rn);
-    int on = 0; nt_arr(nt, pl, "optionals", &on);
-    if (on || nt_ref(nt, pl, "rest") >= 0 || nt_ref(nt, pl, "block") >= 0 || nt_ref(nt, pl, "keyword_rest") >= 0) return 0;
-    int kn = 0; nt_arr(nt, pl, "keywords", &kn);
-    int pn = 0; nt_arr(nt, pl, "posts", &pn);
-    if (kn || pn || rn > 1) return 0;
-    Scope *sc = comp_scope_of(c, id);
-    for (int i = 0; i < rn; i++) {
-      if (nt_kind(nt, rq[i]) != NK_RequiredParameterNode) return 0;
-      const char *pnm = nt_str(nt, rq[i], "name");
-      LocalVar *lv = sc && pnm ? scope_local(sc, pnm) : NULL;
-      if (!lv || lv->is_cell || !poll_scalar_ty(lv->type)) return 0;
-    }
-  }
-  int body = nt_ref(nt, blk, "body");
-  return body < 0 || poll_pure_node(c, body, 0, 0);
-}
 /* After pure method si was emitted at body[at..]: its C function becomes
    <name>__pure, its calls of pure methods call their __pure functions, and
    <name> is a wrapper that marks the region around the call (#9222). */
@@ -819,9 +35,9 @@ static void poll_pure_split(Compiler *c, int si, Buf *body, size_t at) {
       const char *e = r; while (e < end && poll_is_ident(*e)) e++;
       int hit = 0;
       if (e < end && *e == '(' && e - r > 3 && strncmp(r, "sp_", 3) == 0) {
-        for (int t = 0; t < g_pure_n && !hit; t++) {
+        for (int t = 0; t < c->nscopes && !hit; t++) {
           /* (a replaced version no call reaches has no function, nor a name to ask for) */
-          if (!g_pure_cand[t] || mc_version_unkept(&c->scopes[t]) || !poll_pure_wrapped(c, t)) continue;
+          if (!poll_pure_method(c, t) || mc_version_unkept(&c->scopes[t]) || !poll_pure_wrapped(c, t)) continue;
           const char *tn = mc_method(c, &c->scopes[t]);
           if (strlen(tn) == (size_t)(e - r) && strncmp(tn, r, (size_t)(e - r)) == 0) hit = 1;
         }
@@ -1294,10 +510,7 @@ void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
   else if (cls && ty_is_string(slot)) buf_printf(b, "SP_RBS_CHECK_CLS(sp_rbs_str_arg(%s), %s, \"", expr, cls);
   else if (cls) buf_printf(b, "SP_RBS_CHECK_CLS(%s, %s, \"", expr, cls);
   else buf_printf(b, "SP_RBS_CHECK_TAG(%s, %s, \"", expr, tag);
-  for (const char *p2 = slotname ? slotname : "?"; *p2; p2++) {
-    if (*p2 == '"' || *p2 == '\\') buf_puts(b, "\\");
-    buf_printf(b, "%c", *p2);
-  }
+  emit_c_escaped(b, slotname ? slotname : "?");
   buf_printf(b, "\", \"%s\")", want ? want : "?");
 }
 
@@ -3214,6 +2427,11 @@ static int emit_unresolved_text_into(Compiler *c, int node, Repr dest, const cha
     buf_printf(b, "((void)(%s), %s)", txt, (dest.handle) ? "(sp_String *)NULL" : raise_tail_value_c(c, target));
     is_tok = 1;
   }
+  /* A number's operator over a call that raises (`1 + a.zork`) is a C number, which another slot does not hold */
+  else if (!ty_is_untyped(target) && !ty_is_int_or_float(target) && operand_only_raises(c, node)) {
+    buf_printf(b, "((void)(%s), %s)", txt, (dest.handle) ? "(sp_String *)NULL" : raise_tail_value_c(c, target));
+    is_tok = 1;
+  }
   /* An untyped if or ternary is emitted boxed (its arms, a dispatch through
      method_missing and the NoMethodError of the call it stands for, settle
      no type): its sp_RbVal, unboxed into the typed slot */
@@ -3333,281 +2551,329 @@ void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
 void emit_array_lifted_text(TyKind t, const char *src, Buf *b) {
   buf_printf(b, "%s ? %s(%s) : NULL", src, repr_array_widen_fn(t), src);
 }
-static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
-  /* Parentheses are transparent: box the inner expression directly so a
-     wrapped yield (`out << (yield x)`) reaches the per-call-site yield boxing
-     below rather than being boxed by the shared node type (#2454). Not a
-     call argument that already ran into a temp (the g_argov overrides name
-     the parenthesized node): unwrapped, the inner expression ran again,
-     `m(**(lg(h)))` beside keywords that run ahead running lg twice, and
-     `m(x, (x = lg(2)))` into a boxed parameter printing twice. */
-  {
-    NodeKind pk = nt_kind(c->nt, node);
-    if (pk == NK_ParenthesesNode && !arg_ran_first(node, 0)) {
-      int pbody = nt_ref(c->nt, node, "body"); int pbn = 0;
-      const int *pbd = pbody >= 0 ? nt_arr(c->nt, pbody, "body", &pbn) : NULL;
-      if (pbn == 1) { emit_boxed(c, pbd[0], b); return; }
-    }
-  }
-  Repr tr = repr_of(c, node);
-  {
-    NodeKind bty0_k = nt_kind(c->nt, node);
-    /* `*x` in a boxed value position (break *x / next *x): Ruby's
-       splat-to-array (nil -> [], array -> itself, scalar -> [v]). */
-    if (bty0_k == NK_SplatNode) {
-      int inner0 = nt_ref(c->nt, node, "expression");
-      buf_puts(b, "sp_splat_to_array(");
-      if (inner0 >= 0) emit_boxed(c, inner0, b); else buf_puts(b, "sp_box_nil()");
-      buf_puts(b, ")");
-      RC(RF_SPECIAL, RW_LITERAL);
-      return;
-    }
-  }
-  TyKind t = tr.as_ty;
-  /* A yield that already ran into a temp (an argument the call sequenced or
-     rooted ahead of its binding, arg_ran_first) is that temp, boxed below by
-     the representation the temp was given. The arms here answer the block's
-     value where they stand: they call the proc or splice the block, and for
-     a temp ran it a second time (`C.str(yield)` into a boxed parameter). */
-  int yield_runs = nt_kind(c->nt, node) == NK_YieldNode && !arg_ran_first(node, 0);
-  /* Lowered self-recursive yield in a boxed value position (a `{ yield }` block
-     whose value rides the universal proc slot): the enclosing method's block is
-     the runtime __yblk__ proc, which publishes its boxed result into
-     _sp_proc_poly_ret. Call it for effect and take the boxed slot -- do NOT
-     fall through to the no-block raise below (a lowered scope has g_block_id
-     == -1 but is not a missing-block case). Checked before the raise because
-     emit_boxed, unlike the expr-position YieldNode emitter, is now reached for
-     a lowered yield tail once every proc returns through the boxed channel. */
+/* Box a YieldNode (lowered yield, proc_ref yield, missing-block raise,
+   open poly-array view, or per-call-site inline block tail/next). */
+static int emit_boxed_yield(Compiler *c, int node, TyKind t, const Repr *tr, Buf *b) {
+  /* A yield already hoisted into a temp must not be re-invoked here. */
+  int yield_runs = !arg_ran_first(node, 0);
   if (yield_runs && g_cg.fn.current_scope_is_lowered) {
     buf_puts(b, "((void)");
     emit_lowered_yield(c, node, b);
     buf_puts(b, ", _sp_proc_poly_ret)");
     RC(RF_YIELD, RW_YIELD);
-    return;
+    return 1;
   }
-  /* An inlined yield's value type is per-CALL-SITE: the method AST has ONE
-     YieldNode but each call site supplies its own block, so the node's cached
-     type is whichever site inference visited (a string-block site poisoned an
-     int-block site into a String box with an Integer payload). Box by the CURRENT
-     block's inferred result instead. */
-  /* A proc-form body has no inline block by construction -- the block arrives
-     as an sp_Proc * parameter -- so the yield lowers to a call on it, not to
-     the no-block raise (#3399). */
+  /* A proc-form body receives its block via proc_ref, not an inline block (#3399). */
   if (g_cg.yield.proc_ref && yield_runs) {
-    /* This helper's callers want a BOXED value, so ask for the poly form. */
     emit_yield_proc_call(c, node, TY_POLY, b, 0, 1);
     RC(RF_YIELD, RW_YIELD);
-    return;
+    return 1;
   }
   if (yield_runs && g_cg.yield.block_id < 0) {
-    /* An unguarded yield with no block raises LocalJumpError. A guarded yield
-       folds its guard to a compile-time false and sits inside an `if (0)`, so
-       the raise never executes there; the boxed nil keeps the comma expression
-       well-typed for the value position. */
     refuse_yield_lost_block(c, node);
     buf_puts(b, "(");
     emit_yield_no_block_key(c, node, b);
     buf_puts(b, ", sp_raise_cls(\"LocalJumpError\", \"no block given (yield)\"), sp_box_nil())");
     RC(RF_SPECIAL, RW_YIELD);
-    return;
+    return 1;
   }
-  /* A yield under an open type view (a redispatched receiver, whose value is
-     bound to a temp of the view's kind) is boxed as that kind, not by the
-     spliced block's own tail: that tail answers a different site's value. */
-  { TyKind vt;
-    if (nt_kind(c->nt, node) == NK_YieldNode &&
-        view_type_top(node, &vt) && vt == TY_POLY_ARRAY) {
-      buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
-      buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    } }
-  if (g_cg.yield.block_id >= 0 && yield_runs) {
-    /* A forwarding block (`wrap { yield }` handing its own block on) has a
-       yield for its tail, and that node's cached type is one site's too:
-       the value at THIS site is what the block one level out answers, the
-       one the splice will run (yield_answering_block). */
-    int plain = 0, ttail = -1, nx_carrier = 0;
-    TyKind bt = TY_NIL, nx;
-    int tblk = yield_answering_block(c, &nx, &nx_carrier);
-    int bbody = tblk >= 0 ? nt_ref(c->nt, tblk, "body") : -1, bn = 0;
-    const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
-    if (bn > 0) { ttail = bb[bn - 1]; bt = repr_as_ty(c, ttail); }
-    /* The tail is not the only value the block can produce: `next v` leaves
-       it early with one, and that value is as much this site's answer as
-       the tail is. Read from the tail alone, a block whose tail is `nil`
-       typed the whole splice TY_NIL, and the nil arm below throws the
-       splice's value away and hands back a constant -- so
-       `{ |i| next 7 if i == 1; nil }` answered nil for the 7 as well.
+  TyKind vt;
+  if (view_type_top(node, &vt) && vt == TY_POLY_ARRAY) {
+    buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
+    buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
+    RC(RF_NULLABLE, RW_NONE);
+    return 1;
+  }
+  if (g_cg.yield.block_id < 0 || !yield_runs) return 0;
 
-       `next` only, as yield_value_type joins it with the tail for the
-       analysis. A `break` leaves the ITERATOR rather than the block, so its
-       value belongs to the iterator call and not to this splice; counting it
-       widened blocks that carry one and put an sp_int where the slot was an
-       sp_RbVal.
+  /* An inlined yield's value type is per-call-site; unify tail with any `next v`
+     type (distinct from `break`, which exits the enclosing call, not yield). */
+  int plain = 0, ttail = -1, nx_carrier = 0;
+  TyKind bt = TY_NIL, nx;
+  int tblk = yield_answering_block(c, &nx, &nx_carrier);
+  int bbody = tblk >= 0 ? nt_ref(c->nt, tblk, "body") : -1, bn = 0;
+  const int *bb = bbody >= 0 ? nt_arr(c->nt, bbody, "body", &bn) : NULL;
+  if (bn > 0) { ttail = bb[bn - 1]; bt = repr_as_ty(c, ttail); }
+  if (nx != TY_UNKNOWN) {
+    if (bt == TY_VOID) bt = TY_NIL;
+    bt = bt == TY_UNKNOWN ? nx : ty_unify(bt, nx);
+  } else {
+    plain = bt == TY_INT && ttail >= 0 && int_value_plain(c, ttail);
+  }
+  if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && repr_opt_producer(c, ttail) && !repr_opt_producer(c, node))) {
+    emit_block_invoke(c, node, b, 0, 1, TY_POLY);
+    RC(RF_YIELD, RW_YIELD);
+    return 1;
+  }
+  if ((bt != t || plain) && bt != TY_UNKNOWN) {
+    if (bt == TY_POLY) { emit_expr(c, node, b); RC(RF_PASS, RW_YIELD); return 1; }
+    Buf yb = {0};
+    emit_expr(c, node, &yb);
+    const char *yt = yb.p ? yb.p : "0";
+    /* The invoke emitter already boxes object tails (#3329) and `next`-carried
+       numbers into a poly slot when the yield itself has RK_BOXED. */
+    int pre_boxed = (tr->kind == RK_BOXED && ty_is_object(bt)) ||
+                    (tr->kind == RK_BOXED && nx_carrier && oint_kind(bt));
+    if (ty_is_nil_or_void(bt)) {
+      buf_printf(b, "({ %s; sp_box_nil(); })", yt);
+      RC(RF_NIL_EFFECT, RW_YIELD);
+    } else if (pre_boxed) {
+      buf_puts(b, yt);
+      RC(RF_PASS, RW_YIELD);
+    } else if (plain) {
+      buf_printf(b, "sp_box_int_nn(%s)", yt);
+      RC(RF_INT, RW_YIELD);
+    } else {
+      emit_boxed_text(c, bt, yt, b);
+      RC_TEXT(RW_YIELD);
+    }
+    free(yb.p);
+    return 1;
+  }
+  return 0;
+}
 
-       A void tail (a `raise`) joins as nil, as yield_value_type's does:
-       joined as void it made the splice poly beside the yield's own
-       Integer, and the plain value went where a box was wanted. */
-    if (nx != TY_UNKNOWN) {
-      if (bt == TY_VOID) bt = TY_NIL;
-      bt = bt == TY_UNKNOWN ? nx : ty_unify(bt, nx);
-    }
-    else plain = bt == TY_INT && ttail >= 0 && int_value_plain(c, ttail);
-    /* The inline block can publish its String directly in a box,
-       including a nullable result or an early next. */
-    /* (and so can an Integer tail that may be nil, where the yield's own
-       slot, another site's, holds no nil: `{ |x| n += x if x > 5 }`) */
-    if (ty_is_string(bt) || (oint_kind(bt) && ttail >= 0 && repr_opt_producer(c, ttail) && !repr_opt_producer(c, node))) {
-      emit_block_invoke(c, node, b, 0, 1, TY_POLY);
-      RC(RF_YIELD, RW_YIELD);
-      return;
-    }
-    /* The same Integer type can still differ in whether INTPTR_MIN is nil. */
-    if ((bt != t || plain) && bt != TY_UNKNOWN) {
-      if (bt == TY_POLY) { emit_expr(c, node, b); RC(RF_PASS, RW_YIELD); return; }
-      Buf yb; memset(&yb, 0, sizeof yb);
-      emit_expr(c, node, &yb);
-      const char *yt = yb.p ? yb.p : "0";
-      /* The invoke emitter boxes an object tail into a poly slot, so for that
-         shape the splice above already yielded an sp_RbVal -- re-boxing would
-         cast a struct through (void *) (#3329). */
-      int pre_boxed = (tr.kind == RK_BOXED && ty_is_object(bt));
-      /* (so does a number a `next` carries into a boxed yield: the splice's
-         carrier is boxed then, emit_block_invoke_spliced, whatever the tail) */
-      if (tr.kind == RK_BOXED && nx_carrier && oint_kind(bt)) pre_boxed = 1;
-      if (ty_is_nil_or_void(bt)) {
-        buf_printf(b, "({ %s; sp_box_nil(); })", yt);
-        RC(RF_NIL_EFFECT, RW_YIELD);
-      }
-      else if (pre_boxed) {
-        buf_puts(b, yt);
-        RC(RF_PASS, RW_YIELD);
-      }
-      else if (plain) {
-        buf_printf(b, "sp_box_int_nn(%s)", yt);
-        RC(RF_INT, RW_YIELD);
-      }
-      else {
-        emit_boxed_text(c, bt, yt, b);
-        RC_TEXT(RW_YIELD);
-      }
-      free(yb.p);
-      return;
-    }
+/* Box a module-transplanted @ivar read using the concrete field type on the
+   emitting class. */
+static int emit_boxed_transplant_ivar(Compiler *c, int node, Buf *b) {
+  if (g_cg.self.emitting_class_id < 0 || ie_nil_ivar_read(c, node)) return 0;
+  Scope *sc0 = comp_scope_of(c, node);
+  if (sc0 && sc0->class_id == g_cg.self.emitting_class_id) return 0;
+  const char *nm0 = nt_str(c->nt, node, "name");
+  HolderRef h0;
+  holder_ivar_named(c, g_cg.self.emitting_class_id, nm0, IVS_INST | IVS_CLASS, &h0);
+  TyKind ft0 = h0.r.as_ty;
+  if (ty_is_untyped(ft0)) return 0;
+  int ft0_h = h0.r.handle;
+  Buf ib = {0};
+  if (ft0_h && strbuf_slot_text(c, node, &ib)) {
+    emit_boxed_repr(c, repr_rendered(c, ft0, 1), ib.p, b);
+  } else {
+    emit_expr(c, node, &ib);
+    emit_boxed_repr(c, repr_rendered(c, ft0, ft0_h), ib.p ? ib.p : "0", b);
   }
-  /* An instance-variable read whose node type came from a different class
-     than the one whose struct it reads: a module method transplanted into an
-     including class types `@x` in the module's own scope (there poly/unknown)
-     while the emitted field lives on the including class. Box the concrete
-     field so the two agree -- `sp_poly_add(self->iv_x, ...)` fed sp_int to an
-     sp_RbVal parameter and did not compile. */
-  if (tr.kind == RK_BOXED && g_cg.self.emitting_class_id >= 0 &&
-      nt_kind(c->nt, node) == NK_InstanceVariableReadNode &&
-      !ie_nil_ivar_read(c, node)) {
-    Scope *sc0 = comp_scope_of(c, node);
-    if (!sc0 || sc0->class_id != g_cg.self.emitting_class_id) {
-      const char *nm0 = nt_str(c->nt, node, "name");
-      HolderRef h0;
-      holder_ivar_named(c, g_cg.self.emitting_class_id, nm0, IVS_INST | IVS_CLASS, &h0);
-      TyKind ft0 = h0.r.as_ty;
-      if (!ty_is_untyped(ft0)) {
-        int ft0_h = h0.r.handle;
-        Buf ib; memset(&ib, 0, sizeof ib);
-        if (ft0_h && strbuf_slot_text(c, node, &ib)) {
-          emit_boxed_repr(c, repr_rendered(c, ft0, 1), ib.p, b);
-        }
-        else {
-          emit_expr(c, node, &ib);
-          emit_boxed_repr(c, repr_rendered(c, ft0, ft0_h), ib.p ? ib.p : "0", b);
-        }
-        RC_TEXT(RW_TRANSPLANT);
-        free(ib.p);
-        return;
-      }
-    }
+  RC_TEXT(RW_TRANSPLANT);
+  free(ib.p);
+  return 1;
+}
+
+/* Box untyped/unspecialized empty containers: [], Array.new, {}, {}.freeze,
+   guarded builtin new, and Hash.new([default]). */
+static int emit_boxed_untyped_container(Compiler *c, int node, NodeKind nk, TyKind t,
+                                        const Repr *tr, Buf *b) {
+  if (tr->untyped && nk == NK_ArrayNode) {
+    int ne = 0; nt_arr(c->nt, node, "elements", &ne);
+    if (ne == 0) { buf_puts(b, "sp_box_poly_array(sp_PolyArray_new())"); RC(RF_SPECIAL, RW_LITERAL); return 1; }
   }
-  /* an empty array literal [] has TY_UNKNOWN; box it as an empty PolyArray so
-     it can hold any element type when stored into a poly slot */
-  if (tr.untyped && nt_kind(c->nt, node) == NK_ArrayNode) {
-    int _ne = 0; nt_arr(c->nt, node, "elements", &_ne);
-    if (_ne == 0) { buf_puts(b, "sp_box_poly_array(sp_PolyArray_new())"); RC(RF_SPECIAL, RW_LITERAL); return; }
-  }
-  /* a bare `Array.new` is TY_UNKNOWN like an empty `[]` (so push-promotion can
-     narrow it), and its handler emits a sp_PolyArray *. When it is never pushed
-     and lands in a poly slot, box that array -- otherwise the fallback below
-     evaluates it for side effect and yields nil, dropping the array. */
-  if ((tr.untyped || tr.as_ty == TY_POLY_ARRAY) && nt_kind(c->nt, node) == NK_CallNode &&
+  if ((tr->untyped || t == TY_POLY_ARRAY) && nk == NK_CallNode &&
       node_is_empty_container(c, node) && an_empty_container_kind(c, node) == 1) {
-    buf_puts(b, "sp_box_poly_array("); emit_expr(c, node, b); buf_puts(b, ")"); RC(RF_SPECIAL, RW_LITERAL); return;
+    buf_puts(b, "sp_box_poly_array("); emit_expr(c, node, b); buf_puts(b, ")");
+    RC(RF_SPECIAL, RW_LITERAL);
+    return 1;
   }
-  /* an empty hash literal {} has TY_UNKNOWN; box it as an empty PolyPolyHash */
-  if (tr.untyped && nt_kind(c->nt, node) == NK_HashNode) {
-    int _ne = 0; nt_arr(c->nt, node, "elements", &_ne);
-    if (_ne == 0) { buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)"); RC(RF_SPECIAL, RW_LITERAL); return; }
+  if (tr->untyped && nk == NK_HashNode) {
+    int ne = 0; nt_arr(c->nt, node, "elements", &ne);
+    if (ne == 0) {
+      buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)");
+      RC(RF_SPECIAL, RW_LITERAL);
+      return 1;
+    }
   }
-  /* ...and so is a frozen one no key usage narrowed (`@h = {}.freeze`
-     in a module body, read through `@h.dup`): the String-keyed default
-     the call answers raised on the copy's first Symbol key */
-  if (nt_kind(c->nt, node) == NK_CallNode && nt_ref(c->nt, node, "arguments") < 0 &&
+  if (nk == NK_CallNode && nt_ref(c->nt, node, "arguments") < 0 &&
       nt_ref(c->nt, node, "block") < 0 && nt_name_is(c->nt, node, SYM_FREEZE)) {
-    int hl = nt_ref(c->nt, node, "receiver"), _ne = -1;
-    if (hl >= 0 && nt_kind(c->nt, hl) == NK_HashNode) nt_arr(c->nt, hl, "elements", &_ne);
-    if (_ne == 0 && !(c->hash_want && hl < c->node_cap && ty_is_hash(c->hash_want[hl]))) {
+    int hl = nt_ref(c->nt, node, "receiver"), ne = -1;
+    if (hl >= 0 && nt_kind(c->nt, hl) == NK_HashNode) nt_arr(c->nt, hl, "elements", &ne);
+    if (ne == 0 && !(c->hash_want && hl < c->node_cap && ty_is_hash(c->hash_want[hl]))) {
       int th = ++g_tmp;
       buf_printf(b, "({ sp_PolyPolyHash *_t%d = sp_PolyPolyHash_new(); sp_gc_freeze((void *)_t%d); "
                     "sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH); })", th, th, th);
       RC(RF_SPECIAL, RW_LITERAL);
-      return;
+      return 1;
     }
   }
-  /* Hash.new / Hash.new(default) whose variant no key usage ever narrowed:
-     box an empty PolyPolyHash carrying the default (it used to fall to the
-     constant path and raise "uninitialized constant Hash"). */
-  if (tr.untyped && nt_kind(c->nt, node) == NK_CallNode) {
+  if (tr->untyped && nk == NK_CallNode) {
     Buf h = {0};
     if (emit_guarded_builtin_new(c, node, TY_POLY_POLY_HASH, &h)) {
       buf_printf(b, "sp_box_obj(%s, SP_BUILTIN_POLY_POLY_HASH)", h.p);
       free(h.p);
       RC(RF_SPECIAL, RW_LITERAL);
-      return;
+      return 1;
     }
   }
-  if (tr.untyped && cplan_plain_hash_new(c, node, 0)) {
+  if (tr->untyped && cplan_plain_hash_new(c, node, 0)) {
     int han;
     const int *hav = nt_call_args(c->nt, node, &han);
     if (han <= 1) {
-      /* a `new` the plan refuses (an initialize the builtin construction does not run) is refused here as where
-         the call is emitted for its effect */
       refuse_from_plan(c, node, CRF_LIMIT, "refuse-limit");
-      /* an unknown keyword is CRuby's ArgumentError, not the default */
-      if (emit_hash_new_capacity_wrap(c, node, b, 1)) { RC(RF_SPECIAL, RW_LITERAL); return; }
-      if (emit_hash_new_arg_guard_boxed(c, node, b)) { RC(RF_SPECIAL, RW_LITERAL); return; }
+      if (emit_hash_new_capacity_wrap(c, node, b, 1)) { RC(RF_SPECIAL, RW_LITERAL); return 1; }
+      if (emit_hash_new_arg_guard_boxed(c, node, b)) { RC(RF_SPECIAL, RW_LITERAL); return 1; }
       if (han == 1 && hav) {
         buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new_with_default(");
         emit_boxed(c, hav[0], b);
         buf_puts(b, "), SP_BUILTIN_POLY_POLY_HASH)");
+      } else {
+        buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)");
       }
-      else buf_puts(b, "sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)");
       RC(RF_SPECIAL, RW_LITERAL);
-      return;
+      return 1;
     }
   }
-  /* The rest dispatches on the value's representation (repr.h), the one
-     place the flags beside its type are read: whether a scalar holds its
-     nil beside the value, where a shared String's handle comes from, whether
-     an object reads its class id from itself. */
+  return 0;
+}
+
+/* Box a pointer-represented expression (RK_PTR): strbufs, nullable builtins,
+   ENV, user objects, hashes, bigints, strings, and typed/pointer arrays. */
+static void emit_boxed_ptr_repr(Compiler *c, int node, TyKind t, const Repr *tr, Buf *b) {
+  if (repr_is_strbuf(*tr)) {
+    emit_boxed_strbuf(c, node, t, tr, b);
+    return;
+  }
+  if (t == TY_STRING && strbuf_narrowed_box_mutator(c, node)) {
+    emit_narrowed_box_mutator(c, node, b);
+    RC(RF_PASS, RW_HANDLE_ROUTE);
+    return;
+  }
+  if (t == TY_STRING && strbuf_poly_to_s(c, node)) {
+    int r = nt_ref(c->nt, node, "receiver");
+    Buf hr = {0};
+    int sn = nt_safe_nav(c->nt, node) && g_cg.arm.sn_skip != node;
+    if (strbuf_var_handle(c, r, &hr)) {
+      if (sn) {
+        buf_printf(b, "(%s ? ", hr.p);
+        str_box_handle(b, hr.p);
+        buf_puts(b, " : sp_box_nil())");
+      } else {
+        buf_printf(b, "sp_strbuf_to_s_box(%s)", hr.p);
+      }
+      free(hr.p);
+    } else if (sn) {
+      int t2 = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", t2);
+      emit_boxed(c, r, b);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? _t%d : sp_poly_to_s_box(_t%d); })", t2, t2, t2);
+    } else {
+      buf_puts(b, "sp_poly_to_s_box(");
+      emit_boxed(c, r, b);
+      buf_puts(b, ")");
+    }
+    RC(RF_PASS, RW_HANDLE_ROUTE);
+    return;
+  }
+  const char *nbid = ty_nullable_builtin_id(t);
+  if (nbid) {
+    buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
+    buf_printf(b, "), %s)", nbid);
+    RC(RF_NULLABLE, RW_NONE);
+    return;
+  }
+  if (t == TY_ENV) {
+    buf_puts(b, "sp_box_env("); emit_expr(c, node, b); buf_puts(b, ")");
+    RC(RF_NULLABLE, RW_NONE);
+    return;
+  }
+  if (ty_is_object(t)) {
+    /* Reference-type objects are nilable C pointers; tr->dyn_cls reads the
+       runtime class id so subclass instances do not dispatch as the parent
+       (#3773), while exceptions keep their static id when exc_own_box applies. */
+    if (!tr->dyn_cls && exc_own_box_applies(c, t)) {
+      Buf ex = {0};
+      emit_expr(c, node, &ex);
+      emit_exc_own_box(c, t, ex.p ? ex.p : "NULL", b);
+      free(ex.p);
+      RC(RF_NULLABLE, RW_NONE);
+      return;
+    }
+    buf_puts(b, tr->dyn_cls ? "sp_box_nullable_obj_dyn((void *)(" : "sp_box_nullable_obj((void *)(");
+    emit_expr(c, node, b);
+    buf_puts(b, "), ");
+    arysub_box_id(c, t, b);
+    buf_puts(b, ")");
+    RC(tr->dyn_cls ? RF_NULLABLE_DYN : RF_NULLABLE, RW_NONE);
+    return;
+  }
+  if (ty_is_hash(t)) {
+    /* Nullable C pointer, kept in step with emit_boxed_text (#4134). */
+    const char *hid = hash_box_cls(t);
+    if (hid) {
+      buf_puts(b, "sp_box_nullable_obj((void *)(");
+      emit_expr(c, node, b);
+      buf_printf(b, "), %s)", hid);
+      RC(RF_NULLABLE, RW_NONE);
+      return;
+    }
+    unsupported(c, node, "boxing value into poly"); RC(RF_SPECIAL, RW_NONE); return;
+  }
+  if (tr->big) {
+    /* NULL is a bigint slot's nil; check unconditionally (#4800). */
+    buf_printf(b, "%s(", ty_box_nil_fn(TY_BIGINT)); emit_expr(c, node, b); buf_puts(b, ")");
+    RC(RF_BIGINT, RW_NONE);
+    return;
+  }
+  if (t == TY_STRING) {
+    emit_str_box_rooted(c, node, b);
+    RC(RF_STR, RW_NONE);
+    return;
+  }
+  /* Array slots are nilable C pointers (#3275); lift when a mixed push reaches it. */
+  const char *aid = tr->elem == TY_INT ? "SP_BUILTIN_INT_ARRAY" : tr->elem == TY_FLOAT ? "SP_BUILTIN_FLT_ARRAY"
+                  : tr->elem == TY_STRING ? "SP_BUILTIN_STR_ARRAY" : tr->elem == TY_POLY ? "SP_BUILTIN_POLY_ARRAY"
+                  : t == TY_OPENSTRUCT ? "SP_BUILTIN_OPENSTRUCT" : NULL;
+  if (aid) {
+    if (repr_array_box_lift(c, node, t)) {
+      buf_puts(b, "sp_box_nullable_obj((void *)(");
+      emit_array_lifted(c, node, t, b);
+      buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
+      RC(RF_NULLABLE, RW_NONE);
+      return;
+    }
+    buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
+    buf_printf(b, "), %s)", aid);
+    RC(RF_NULLABLE, RW_NONE);
+    return;
+  }
+  if (ty_is_ptr_array(t)) {
+    /* Nested table or object array boxed by reference with element stamp (#4486). */
+    if (ty_is_obj_array(t)) g_cgp.tu_poly_values = 1;
+    buf_puts(b, "sp_box_ptr_array_k((void *)("); emit_expr(c, node, b);
+    buf_printf(b, "), %s)", ptr_array_stamp(c, t));
+    RC(RF_PTR_ARRAY, RW_NONE);
+    return;
+  }
+  buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())");
+  RC(RF_NIL_EFFECT, RW_NONE);
+}
+
+static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
+  NodeKind nk = nt_kind(c->nt, node);
+  /* Parentheses are transparent unless already hoisted into a temp (#2454). */
+  if (nk == NK_ParenthesesNode && !arg_ran_first(node, 0)) {
+    int pbody = nt_ref(c->nt, node, "body"), pbn = 0;
+    const int *pbd = pbody >= 0 ? nt_arr(c->nt, pbody, "body", &pbn) : NULL;
+    if (pbn == 1) { emit_boxed(c, pbd[0], b); return; }
+  }
+  Repr tr = repr_of(c, node);
+  if (nk == NK_SplatNode) {
+    int inner0 = nt_ref(c->nt, node, "expression");
+    buf_puts(b, "sp_splat_to_array(");
+    if (inner0 >= 0) emit_boxed(c, inner0, b); else buf_puts(b, "sp_box_nil()");
+    buf_puts(b, ")");
+    RC(RF_SPECIAL, RW_LITERAL);
+    return;
+  }
+  TyKind t = tr.as_ty;
+  if (nk == NK_YieldNode && emit_boxed_yield(c, node, t, &tr, b)) return;
+  if (tr.kind == RK_BOXED && nk == NK_InstanceVariableReadNode &&
+      emit_boxed_transplant_ivar(c, node, b))
+    return;
+  if (emit_boxed_untyped_container(c, node, nk, t, &tr, b)) return;
+
   switch ((ReprKind)tr.kind) {
   case RK_BOXED:
     emit_expr(c, node, b);
     RC(RF_PASS, RW_NONE);
     return;
   case RK_OPT:
-    /* The Integer or Float has an sp_oint form of its own (repr_nil_scalar:
-       a nilable builtin's answer, a read of a slot that holds its nil, a
-       parameter bound from one), so boxing it reads that nil (#3493,
-       #5085). Elsewhere a plain number is boxed plainly, the hot path
-       (every Integer into a poly slot). */
+    /* Integer or Float with an out-of-band nil flag (#3493, #5085). */
     buf_printf(b, "%s(", oint_box(t == TY_FLOAT ? TY_FLOAT : TY_INT));
     emit_oint_expr(c, node, t == TY_FLOAT ? TY_FLOAT : TY_INT, b);
     buf_puts(b, ")");
@@ -3615,10 +2881,7 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     return;
   case RK_SCALAR: {
     if (t == TY_NIL) {
-      NodeKind nk = nt_kind(c->nt, node);
       if (nk == NK_NilNode) { buf_puts(b, "sp_box_nil()"); RC(RF_NIL_EFFECT, RW_NONE); return; }
-      /* a nil-typed expression can still have side effects (e.g. a void-valued
-         block call): evaluate it for effect, then yield nil */
       buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())");
       RC(RF_NIL_EFFECT, RW_NONE);
       return;
@@ -3641,177 +2904,22 @@ static void emit_boxed_impl(Compiler *c, int node, Buf *b) {
     return;
   }
   case RK_VOBJ:
-    /* a value-type object is never NULL and is not a pointer, but for the self
-       of its initialize */
     buf_printf(b, "sp_box_vobj_%s(", c->classes[ty_object_class(t)].c_name);
-    if (nt_kind(c->nt, node) == NK_SelfNode && self_is_vptr(c, ty_object_class(t), g_cg.self.self)) buf_printf(b, "*%s", g_cg.self.self);
+    if (nk == NK_SelfNode && self_is_vptr(c, ty_object_class(t), g_cg.self.self)) buf_printf(b, "*%s", g_cg.self.self);
     else emit_expr(c, node, b);
     buf_puts(b, ")");
     RC(RF_VOBJ, RW_NONE);
     return;
   case RK_PTR:
-    if (repr_is_strbuf(tr)) {
-      emit_boxed_strbuf(c, node, t, &tr, b);
-      return;
-    }
-    /* a mutator on a narrowed box (`a << x` where an
-       is_a? guard narrows a boxed a) answers that box, read as one */
-    if (t == TY_STRING && strbuf_narrowed_box_mutator(c, node)) {
-      emit_narrowed_box_mutator(c, node, b);
-      RC(RF_PASS, RW_HANDLE_ROUTE);
-      return;
-    }
-    /* a box's to_s is the box's own String
-       (sp_poly_to_s_box) */
-    if (t == TY_STRING && strbuf_poly_to_s(c, node)) {
-      int r = nt_ref(c->nt, node, "receiver");
-      Buf hr; memset(&hr, 0, sizeof hr);
-      /* `s&.to_s` answers nil for a nil s, where `s.to_s` answers "". */
-      int sn = nt_safe_nav(c->nt, node) && g_cg.arm.sn_skip != node;
-      if (strbuf_var_handle(c, r, &hr)) {
-        if (sn) {
-          buf_printf(b, "(%s ? ", hr.p);
-          str_box_handle(b, hr.p);
-          buf_puts(b, " : sp_box_nil())");
-        }
-        else buf_printf(b, "sp_strbuf_to_s_box(%s)", hr.p);
-        free(hr.p);
-      }
-      else if (sn) {
-        int t2 = ++g_tmp;
-        buf_printf(b, "({ sp_RbVal _t%d = ", t2);
-        emit_boxed(c, r, b);
-        buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? _t%d : sp_poly_to_s_box(_t%d); })", t2, t2, t2);
-      }
-      else {
-        buf_puts(b, "sp_poly_to_s_box(");
-        emit_boxed(c, r, b);
-        buf_puts(b, ")");
-      }
-      RC(RF_PASS, RW_HANDLE_ROUTE);
-      return;
-    }
-    break;
+    emit_boxed_ptr_repr(c, node, t, &tr, b);
+    return;
   case RK_NONE:
   default:
-    /* a call of no type whose other arm raises, behind the nil arm the plan
-       serves (cplan_nil: CN_PROGRAM): the nil arm's answer, boxed by its
-       emitter, not a nil after it */
-    if (nt_kind(c->nt, node) == NK_CallNode && cplan_nil(c, node) == CN_PROGRAM) { emit_expr(c, node, b); RC(RF_NIL_EFFECT, RW_NONE); return; }
-    /* TY_UNKNOWN (e.g. unrecognized stdlib class .new): evaluate for side-effects, yield nil */
-    buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())"); RC(RF_NIL_EFFECT, RW_NONE); return;
-  }
-  /* A pointer: NULL is nil. Reference-backed builtins (IO/Fiber/Thread/
-     Queue/Mutex/ConditionVariable/Enumerator/Exception/Proc/Method/Regexp/
-     Random/ARGF) box NULL as nil via sp_box_nullable_obj, not a truthy
-     SP_TAG_OBJ over NULL. */
-  { const char *nbid = ty_nullable_builtin_id(t);
-    if (nbid) {
-      buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
-      buf_printf(b, "), %s)", nbid);
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    } }
-  /* ENV: its box function (sp_box_env, the environment's snapshot for now) */
-  if (t == TY_ENV) {
-    buf_puts(b, "sp_box_env("); emit_expr(c, node, b); buf_puts(b, ")");
-    RC(RF_NULLABLE, RW_NONE);
+    if (nk == NK_CallNode && cplan_nil(c, node) == CN_PROGRAM) { emit_expr(c, node, b); RC(RF_NIL_EFFECT, RW_NONE); return; }
+    buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())");
+    RC(RF_NIL_EFFECT, RW_NONE);
     return;
   }
-  if (ty_is_object(t)) {
-    /* A reference-type object is a nilable C pointer (a hash/cache lookup or a
-       method that can `return nil`, e.g. doom's TextureManager#[] boxing
-       build_composite's nullable result). Box via sp_box_nullable_obj so a
-       NULL pointer becomes SP_TAG_NIL rather than a truthy SP_TAG_OBJ over a
-       NULL v.p (which passes `unless x` then segfaults on the first field
-       read). A class with subclasses is only the STATIC type here: an
-       inherited method boxing `self` would stamp the defining class, and the
-       boxed value then dispatched as the parent (#3773), so the box reads the
-       id the object carries (dyn_cls; an exception, whose object starts with
-       its class name, keeps the static id: repr_dyn_cls). */
-    /* (an exception keeps its static id there; one of a class with subclasses
-       is boxed by the class its name names, so a class test reads its own) */
-    if (!tr.dyn_cls && exc_own_box_applies(c, t)) {
-      Buf ex; memset(&ex, 0, sizeof ex);
-      emit_expr(c, node, &ex);
-      emit_exc_own_box(c, t, ex.p ? ex.p : "NULL", b);
-      free(ex.p);
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    }
-    buf_puts(b, tr.dyn_cls ? "sp_box_nullable_obj_dyn((void *)(" : "sp_box_nullable_obj((void *)(");
-    emit_expr(c, node, b);
-    buf_puts(b, "), ");
-    arysub_box_id(c, t, b);
-    buf_puts(b, ")");
-    RC(tr.dyn_cls ? RF_NULLABLE_DYN : RF_NULLABLE, RW_NONE);
-    return;
-  }
-  if (ty_is_hash(t)) {
-    /* Nullable, for the same reason the object arm just above is: a hash slot
-       holding nil is a NULL pointer, and sp_box_obj wrapped that in a truthy
-       SP_TAG_OBJ -- so `h.nil?` answered false and the first read of it
-       dereferenced NULL (#4134). Kept in step with emit_boxed_text. */
-    const char *hid = hash_box_cls(t);
-    if (hid) {
-      buf_puts(b, "sp_box_nullable_obj((void *)(");
-      emit_expr(c, node, b);
-      buf_printf(b, "), %s)", hid);
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    }
-    unsupported(c, node, "boxing value into poly"); RC(RF_SPECIAL, RW_NONE); return;
-  }
-  /* NULL is a bigint slot's nil (nil_value), and boxing it as a Bignum made
-     a truthy Integer that printed 0 (#4800). Unconditional: a live Bignum is
-     never the NULL pointer, so the test costs one compare on a path that
-     already allocates, and no analysis has to prove nilability. */
-  if (tr.big) {
-    buf_printf(b, "%s(", ty_box_nil_fn(TY_BIGINT)); emit_expr(c, node, b); buf_puts(b, ")");
-    RC(RF_BIGINT, RW_NONE);
-    return;
-  }
-  if (t == TY_STRING) {
-    emit_str_box_rooted(c, node, b);
-    RC(RF_STR, RW_NONE);
-    return;
-  }
-  /* Array slots are nilable C pointers: a nil-defaulting param, a nullable
-     ivar, or `[x] if cond` in value position is NULL. Box NULL as a proper
-     nil, not a truthy OBJ wrapping NULL that passes `if x`/`unless x` and
-     then segfaults on the first access (#3275). A non-nil array is never
-     NULL, so the guard's untaken branch is free on the hot path. Matches
-     emit_boxed_text's array cases. */
-  { const char *aid = tr.elem == TY_INT ? "SP_BUILTIN_INT_ARRAY" : tr.elem == TY_FLOAT ? "SP_BUILTIN_FLT_ARRAY"
-                    : tr.elem == TY_STRING ? "SP_BUILTIN_STR_ARRAY" : tr.elem == TY_POLY ? "SP_BUILTIN_POLY_ARRAY"
-                    : t == TY_OPENSTRUCT ? "SP_BUILTIN_OPENSTRUCT" : NULL;
-    if (aid) {
-      /* a new Array a push of another kind reaches (box_lift_arr) */
-      if (repr_array_box_lift(c, node, t)) {
-        buf_puts(b, "sp_box_nullable_obj((void *)(");
-        emit_array_lifted(c, node, t, b);
-        buf_puts(b, "), SP_BUILTIN_POLY_ARRAY)");
-        RC(RF_NULLABLE, RW_NONE);
-        return;
-      }
-      /* (an Integer / Float array's nils are its own bitmap, which the box
-         keeps: a boxed sum tells nil from any number without a mark) */
-      buf_puts(b, "sp_box_nullable_obj((void *)("); emit_expr(c, node, b);
-      buf_printf(b, "), %s)", aid);
-      RC(RF_NULLABLE, RW_NONE);
-      return;
-    } }
-  /* a nested table or an object array boxes by reference, stamped with what
-     its elements are, where it used to be refused (#4486) */
-  if (ty_is_ptr_array(t)) {
-    if (ty_is_obj_array(t)) g_cgp.tu_poly_values = 1;
-    buf_puts(b, "sp_box_ptr_array_k((void *)("); emit_expr(c, node, b);
-    buf_printf(b, "), %s)", ptr_array_stamp(c, t));
-    RC(RF_PTR_ARRAY, RW_NONE);
-    return;
-  }
-  /* a pointer kind with no box: evaluate for side-effects, yield nil */
-  buf_puts(b, "("); emit_expr_for_effect(c, node, b); buf_puts(b, ", sp_box_nil())"); RC(RF_NIL_EFFECT, RW_NONE);
 }
 /* emit_boxed: the boxing of node `node`'s value (emit_boxed_impl); under
    --repr-check it keeps the nesting the recorder reads */
@@ -8817,14 +7925,24 @@ int g_no_write_barrier = 0;
    sp_poly_length call its #to_int, #to_f or #each, which may allocate. */
 /* The C names of the methods that cannot collect (scope_cannot_collect),
    sorted, for the scan below (g_nc_names, g_nc_nnames) */
+static char **g_nc_names;
+static int g_nc_nnames = -1;
+static int g_nc_names_n = -1;
+static unsigned g_nc_names_gen;
 static int nc_name_cmp(const void *x, const void *y) { return strcmp(*(char *const *)x, *(char *const *)y); }
 static int gc_calls_nc_method(Compiler *c, const char *id, size_t n) {
-  if (g_nc_nnames < 0) {
-    if (!scope_cannot_collect(c, -1) && g_nc_n != c->nscopes) return 0;
-    g_nc_names = sp_xcalloc((size_t)g_nc_n + 1, sizeof *g_nc_names);
+  unsigned gen = poll_plan_gen();
+  if (g_nc_nnames < 0 || g_nc_names_n != c->nscopes || g_nc_names_gen != gen) {
+    for (int i = 0; i < g_nc_nnames; i++) free(g_nc_names[i]);
+    free(g_nc_names); g_nc_names = NULL; g_nc_nnames = -1;
+    if (!poll_plan_nc_ready(c)) return 0;
+    g_nc_names = sp_xcalloc((size_t)c->nscopes + 1, sizeof *g_nc_names);
     g_nc_nnames = 0;
-    for (int t = 0; t < g_nc_n; t++)
-      if (g_nc_cand[t] && !mc_version_unkept(&c->scopes[t])) g_nc_names[g_nc_nnames++] = strdup(mc_method(c, &c->scopes[t]));
+    g_nc_names_n = c->nscopes;
+    g_nc_names_gen = gen;
+    for (int t = 0; t < c->nscopes; t++)
+      if (scope_cannot_collect(c, t) && !mc_version_unkept(&c->scopes[t]))
+        g_nc_names[g_nc_nnames++] = strdup(mc_method(c, &c->scopes[t]));
     qsort(g_nc_names, (size_t)g_nc_nnames, sizeof *g_nc_names, nc_name_cmp);
   }
   char key[600];
@@ -15013,130 +14131,425 @@ static void emit_proc_self_store(Compiler *c, const ProcReceiver *receiver, cons
   }
 }
 
-static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
+typedef struct {
+  int create, literal, body, param_node;
+  int is_lambda, is_lambda_node, is_block_node;
+  int ret_proc, in_home_proc, pr_lambda, brk_proc, brk_blk, re_lex, has_env;
+  int caller_lowered;
+  const char *caller_lbn;
+  const char *brk_home_var;
+  const char *pid;
+  const char *tid;
+  Scope *bs;
+  ProcSignature sig;
+  ProcReceiver receiver;
+  ProcMetadata meta;
+  NameSet params, used, locals, caps;
+} ProcEmitPlan;
+
+static void proc_emit_plan_free(ProcEmitPlan *pl) {
+  free(pl->params.v);
+  free(pl->used.v);
+  free(pl->locals.v);
+  free(pl->caps.v);
+  free(pl->receiver.rself_src.p);
+}
+
+static int proc_emit_plan_init(Compiler *c, int create, ProcEmitPlan *pl) {
   const NodeTable *nt = c->nt;
+  memset(pl, 0, sizeof *pl);
+  pl->create = create;
   NodeKind ck = nt_kind(nt, create);
-  int is_lambda_node = ck == NK_LambdaNode;
-  int is_block_node = ck == NK_BlockNode;
-  int literal = proc_literal_node(nt, create);
-  if (literal < 0) { unsupported(c, create, "proc literal without a block"); return; }
-  nd_stamp(literal, ND_BLOCK_PROC);
+  pl->is_lambda_node = ck == NK_LambdaNode;
+  pl->is_block_node = ck == NK_BlockNode;
+  pl->literal = proc_literal_node(nt, create);
+  if (pl->literal < 0) { unsupported(c, create, "proc literal without a block"); return 0; }
+  nd_stamp(pl->literal, ND_BLOCK_PROC);
 
-  Scope *bs = comp_scope_of(c, create);  /* enclosing scope: holds params + locals */
-  int body = proc_body_node(c, create);
-
-  int param_node = proc_params_node(c, create);
-  NameSet params = {0}, used = {0}, locals = {0}, caps = {0};
-  ProcSignature sig_info = proc_signature(c, create, param_node, &params);
-  proc_collect_used(c, body, &used);
-  proc_collect_used(c, param_node, &used);
-  proc_collect_body_locals(c, body, &used, &locals);
-  proc_collect_body_locals(c, param_node, &used, &locals);
-  if (block_of_body(c, body) >= 0) collect_block_own_locals(c, block_of_body(c, body), &locals);
-  if (!proc_classify_locals(c, bs, create, body, used, &params, &locals, &caps)) {
-    free(params.v); free(used.v); free(locals.v); free(caps.v);
-    return;
+  pl->bs = comp_scope_of(c, create);  /* enclosing scope: holds params + locals */
+  pl->body = proc_body_node(c, create);
+  pl->param_node = proc_params_node(c, create);
+  pl->sig = proc_signature(c, create, pl->param_node, &pl->params);
+  proc_collect_used(c, pl->body, &pl->used);
+  proc_collect_used(c, pl->param_node, &pl->used);
+  proc_collect_body_locals(c, pl->body, &pl->used, &pl->locals);
+  proc_collect_body_locals(c, pl->param_node, &pl->used, &pl->locals);
+  if (block_of_body(c, pl->body) >= 0)
+    collect_block_own_locals(c, block_of_body(c, pl->body), &pl->locals);
+  if (!proc_classify_locals(c, pl->bs, create, pl->body, pl->used,
+                            &pl->params, &pl->locals, &pl->caps)) {
+    proc_emit_plan_free(pl);
+    return 0;
   }
-  int arity = sig_info.arity, nopts = sig_info.nopts, nposts = sig_info.nposts;
-  int nkw = sig_info.nkw, nnumbered = sig_info.nnumbered;
-  const char *restn = sig_info.rest;
+
   /* Lowered self-recursive yield method: a `{ yield }` block forwards the
      enclosing method's block param (declared &block name or the synthetic
-     __yblk__) down via capture.  The YieldNode is not a LocalVariableRead so
-     proc_collect_used never picks it up -- force it. */
-  /* The literal block of a yielding method spliced into a lowered method
-     (`each { |x| yield x }` where #each takes its block as a parameter and
-     hands it on, so the block becomes a proc): its body is the caller's,
-     and a yield in it reaches the caller's block, which the splice set
-     aside (g_yield_lowered_fallback). The proc body takes that context
-     back below. */
-  int caller_lowered = !g_cg.fn.current_scope_is_lowered && create == g_cg.yield.block_id && g_cg.yield.lowered_fallback &&
-                       !g_cg.yield.proc_ref_fallback;
-  const char *caller_lbn = caller_lowered ? g_cg.yield.lowered_blk_fallback : NULL;
-  if (g_cg.fn.current_scope_is_lowered || caller_lowered) {
+     __yblk__) down via capture. The YieldNode is not a LocalVariableRead so
+     proc_collect_used never picks it up -- force it. Also restore the caller's
+     lowered context when a spliced method hands on its literal block. */
+  pl->caller_lowered = !g_cg.fn.current_scope_is_lowered && create == g_cg.yield.block_id &&
+                       g_cg.yield.lowered_fallback && !g_cg.yield.proc_ref_fallback;
+  pl->caller_lbn = pl->caller_lowered ? g_cg.yield.lowered_blk_fallback : NULL;
+  if (g_cg.fn.current_scope_is_lowered || pl->caller_lowered) {
     /* g_lowered_blk_name, not bs->blk_param: for an include-transplanted
        method comp_scope_of maps body nodes to the SOURCE scope, while the
        name in force is the emitting copy's -- the same one emit_yblk_ref
        will reference inside the proc body. */
-    const char *lbn = caller_lowered ? caller_lbn : g_cg.fn.lowered_blk_name;
+    const char *lbn = pl->caller_lowered ? pl->caller_lbn : g_cg.fn.lowered_blk_name;
     const char *ybn = (lbn && lbn[0]) ? lbn : "__yblk__";
-    if (body >= 0 && proc_body_has_yield(c, body) && !nameset_has(&caps, ybn)) {
-      LocalVar *yblk_lv = scope_local(bs, ybn);
-      if (yblk_lv && yblk_lv->is_cell) nameset_add(&caps, ybn);
+    if (pl->body >= 0 && proc_body_has_yield(c, pl->body) && !nameset_has(&pl->caps, ybn)) {
+      LocalVar *yblk_lv = scope_local(pl->bs, ybn);
+      if (yblk_lv && yblk_lv->is_cell) nameset_add(&pl->caps, ybn);
     }
   }
 
   /* proc {} / Proc.new {} are procs; lambda {} and ->(){} are lambdas */
   const char *cn = nt_str(nt, create, "name");
-  int is_lambda = is_lambda_node || (cn && sp_streq(cn, "lambda"));
-
+  pl->is_lambda = pl->is_lambda_node || (cn && sp_streq(cn, "lambda"));
 
   /* Inside another proc that owns a home (a block lifted within a block
      lifted), the method's frame is reached through that proc's home. */
-  int in_home_proc = g_cg.fn.method_pr_label == NULL && g_cg.fn.proc_return_home != NULL && !sp_streq(g_cg.fn.proc_return_home, "-1");
-  int ret_proc = (g_cg.fn.method_pr_label != NULL || in_home_proc) && proc_does_nonlocal_return(c, create);
+  pl->in_home_proc = g_cg.fn.method_pr_label == NULL && g_cg.fn.proc_return_home != NULL &&
+                     !sp_streq(g_cg.fn.proc_return_home, "-1");
+  pl->ret_proc = (g_cg.fn.method_pr_label != NULL || pl->in_home_proc) &&
+                 proc_does_nonlocal_return(c, create);
   /* A lambda whose body creates such a proc is that proc's home (CRuby: its
      `return` leaves the lambda), with a frame of its own; its value arrives boxed */
-  int pr_lambda = is_lambda && lambda_creates_returning_proc(c, body);
+  pl->pr_lambda = pl->is_lambda && lambda_creates_returning_proc(c, pl->body);
   /* A non-lambda EXPLICIT proc (`proc {}` / `Proc.new {}`) whose body
      top-level-breaks raises LocalJumpError "break from proc-closure" when
      called -- CRuby 4 delivers a break only for a block-converted proc, never
      an explicitly created one. A lambda's break is a return from the lambda. */
-  int brk_proc = !is_lambda && !is_block_node && vp_first_jump(c->nt, body, VJ_BREAK) >= 0;
-  /* A BLOCK lifted into a proc (the block of a boxed receiver's `each`
-     whose class list carries a Ruby each, say) keeps the break its writer
-     meant: the call site's break scope (g_brk_ser_var) is captured, and a
-     top-level `break` in the body throws to it, exactly as an inlined
-     block's does. It was emitted as a bare C `break` in a function with no
-     loop and the C did not build (#4665, the take_while of a builtin). */
-  /* (a literal block a spliced method hands on with its `&b`, lifted
-     there: the splice cleared the break scope for the method's own code,
-     and the block's breaks address the call site's, which it keeps) */
-  const char *brk_home_var = g_cg.loop.brk_ser_var ? g_cg.loop.brk_ser_var
-                           : is_block_node && create == g_cg.yield.block_id ? g_cg.yield.block_brk_var : NULL;
-  int brk_blk = !is_lambda && is_block_node && brk_home_var != NULL && vp_first_jump(c->nt, body, VJ_BREAK) >= 0;
+  int has_break = !pl->is_lambda && vp_first_jump(nt, pl->body, VJ_BREAK) >= 0;
+  pl->brk_proc = !pl->is_block_node && has_break;
+  /* A BLOCK lifted into a proc keeps the break its writer meant: the call
+     site's break scope (g_brk_ser_var) is captured, and a top-level `break`
+     in the body throws to it, exactly as an inlined block's does (#4665). */
+  pl->brk_home_var = g_cg.loop.brk_ser_var ? g_cg.loop.brk_ser_var
+                   : pl->is_block_node && create == g_cg.yield.block_id ? g_cg.yield.block_brk_var : NULL;
+  pl->brk_blk = pl->is_block_node && pl->brk_home_var != NULL && has_break;
   /* A body that reads or writes $~ does so in the frame it was made in,
      whichever method calls it: it records that frame (sp_re_home) and
      switches to it on entry (sp_re_lex_enter), in a program that reads the
-     registers at all */
-  int re_lex = g_cgp.reads_match_regs &&
-               (g_cgp.records_re_home || subtree_touches_match_regs(c, body) ||
-                subtree_touches_match_regs(c, proc_params_node(c, create)));
+     registers at all. */
+  pl->re_lex = g_cgp.reads_match_regs &&
+               (g_cgp.records_re_home || subtree_touches_match_regs(c, pl->body) ||
+                subtree_touches_match_regs(c, pl->param_node));
 
-  const char *pid = uid_new();
-  int ncap = caps.n;
+  pl->pid = uid_new();
+  pl->tid = pl->pid;
+  pl->receiver = proc_receiver(c, pl->bs, create, pl->body);
+  pl->has_env = pl->caps.n || pl->receiver.cap_self || pl->receiver.self_boxed ||
+                pl->receiver.rself_boxed || pl->receiver.ie_fb || pl->receiver.cap_cls ||
+                pl->ret_proc || pl->brk_blk;
+  return 1;
+}
+
+/* Capture struct + GC scan (only when the proc captures). cap_scan marks
+   the cap struct itself first (sp_Proc_scan does not), then each cell --
+   matching the sp_hashproc convention; marking only the cells would leave
+   the cap struct unreachable and free it out from under the proc. */
+static void emit_proc_cap_struct(Compiler *c, const ProcEmitPlan *pl) {
+  buf_printf(&g_pbuf.procs, "typedef struct {");
+  emit_cap_fields(c, pl->bs, &pl->caps, &g_pbuf.procs);
+  emit_proc_self_fields(&pl->receiver);
+  if (pl->ret_proc) buf_puts(&g_pbuf.procs, " sp_int _home;");  /* home method's proc-return id (sp_proc_home.id) */
+  if (pl->brk_blk) buf_puts(&g_pbuf.procs, " sp_int _brkhome;");  /* the call site's break serial (sp_brk_push) */
+  if (pl->re_lex) buf_puts(&g_pbuf.procs, " sp_re_home_box *_rehome;");  /* the $~ frame it was made in (sp_re_home) */
+  buf_printf(&g_pbuf.procs, " } _proc_cap_%s;\n", pl->pid);
+  buf_printf(&g_pbuf.procs, "static void _proc_cap_scan_%s(void *p) {\n", pl->pid);
+  buf_printf(&g_pbuf.procs, "  sp_gc_mark(p);\n");
+  buf_printf(&g_pbuf.procs, "  _proc_cap_%s *_c = (_proc_cap_%s *)p;\n", pl->pid, pl->pid);
+  emit_cap_marks(&pl->caps, &g_pbuf.procs);
+  emit_proc_self_marks(c, &pl->receiver);
+  /* (the registers its home leaves when it returns) */
+  if (pl->re_lex) buf_puts(&g_pbuf.procs, "  if (_c->_rehome) sp_gc_mark(_c->_rehome);\n");
+  buf_puts(&g_pbuf.procs, "}\n");
+}
+
+/* `&b`: read the incoming block from the _sp_proc_blk side-channel (nil when
+   absent, #2648) before any default expression or arity check can enter
+   another proc and overwrite the channel. */
+static void emit_proc_block_param_entry(Compiler *c, const ProcEmitPlan *pl, Buf *pb) {
+  const NodeTable *nt = c->nt;
+  int bpar = pl->param_node >= 0 ? nt_ref(nt, pl->param_node, "block") : -1;
+  if (nt_kind(nt, bpar) != NK_BlockParameterNode) return;
+  const char *bpn = nt_str(nt, bpar, "name");
+  if (!bpn) return;
+  g_cgp.needs_proc_poly_argslot = 1;
+  LocalVar *blv = scope_local(pl->bs, bpn);
+  int is_poly = blv && blv->type == TY_POLY;
+  /* The channel is cleared here. Keep the incoming block live while
+     a shared cell is allocated and across any default expressions. */
+  if (is_poly)
+    buf_printf(pb, "    sp_RbVal lv_%s = _sp_proc_blk ? sp_box_proc(_sp_proc_blk) : sp_box_nil(); ", bpn);
+  else
+    buf_printf(pb, "    sp_Proc *lv_%s = _sp_proc_blk; ", bpn);
+  emit_gc_root_var_pfx_h(c, is_poly ? TY_POLY : TY_PROC, 0, "lv_", bpn, pb);
+  buf_printf(pb, "\n    _sp_proc_blk = NULL; (void)lv_%s;\n", bpn);
+  emit_proc_param_cell(c, pl->bs, bpn, pb);
+}
+
+/* Bind all proc parameters (keywords, arity, autosplat, requireds, local cells,
+   destructured locals, numbered/post/optional/rest, keyword values) and clear
+   the boxed argument/result GC root channels. */
+static void emit_proc_params_and_locals(Compiler *c, ProcEmitPlan *pl, Buf *pb) {
+  const NodeTable *nt = c->nt;
+  int create = pl->create, body = pl->body, pnode = pl->param_node;
+  int arity = pl->sig.arity, nopts = pl->sig.nopts, nposts = pl->sig.nposts;
+  int nkw = pl->sig.nkw, nnumbered = pl->sig.nnumbered;
+  const char *restn = pl->sig.rest;
+  int kwr = pnode >= 0 ? nt_ref(nt, pnode, "keyword_rest") : -1;
+  int has_kwrest = kwr >= 0, no_kw = nt_kind(nt, kwr) == NK_NoKeywordsParameterNode;
+  const int *kwn = nkw ? nt_arr(nt, pnode, "keywords", &nkw) : NULL;
+  /* The trailing argument is keywords when it is a Hash the call site passed
+     as keywords (_sp_proc_kwpos, read before anything below can call another
+     proc, and cleared whatever this proc's shape is). A `**nil` proc takes
+     keywords only from a call site that passed them, and refuses them. */
+  int has_kwp = nkw > 0 || has_kwrest;
+  if (has_kwp) emit_proc_kw_head(no_kw, arity + nposts, pb);
+  int rest = pnode >= 0 ? nt_ref(nt, pnode, "rest") : -1;
+  int spread = !pl->is_lambda && block_auto_splats(arity, nopts, nposts, rest >= 0);
+  /* Empty **{} suppresses spreading except for a simple list of leading
+     parameters. An explicit &block also disqualifies that fast path. */
+  int lead = spread && !nopts && !nposts && !has_kwp && nt_ref(nt, pnode, "block") < 0 &&
+             (rest < 0 || nt_kind(nt, rest) == NK_ImplicitRestNode);
+  int has_rest_marker = rest >= 0;
+  emit_proc_arity(c, create, pl->is_lambda, arity, nopts, nposts, nnumbered, has_kwp, spread && !lead, pb);
+  if (spread) {
+    int block = pl->is_block_node ? create : nt_ref(nt, create, "block");
+    int full = (restn && restn[0]) || (nposts && rest >= 0);
+    char guard[96];
+    snprintf(guard, sizeof guard, "argc == 1%s%s%s", has_kwp ? " && !_sp_haskw" : "",
+             lead ? "" : " && _sp_kwpos != 3", g_cg.fn.proc_as_lambda ? " && !_sp_as_lambda" : "");
+    emit_proc_autosplat(c, block, arity, full ? -1 : arity + nopts + nposts, guard, pb);
+  }
+  if (nkw) emit_block_keyword_check(c, kwn, nkw, has_kwrest, "_sp_kwh", pb);
+  for (int k = 0; k < arity; k++) {
+    const char *p = proc_param_name(c, create, k);
+    emit_proc_required(c, pl->bs, create, p, k, pb);
+  }
+  emit_proc_local_cells(c, pl->bs, create, body, &pl->params, &pl->locals, pb);
+  /* A default may read a destructured local before the synthetic
+     assignments at body entry. Declare it with its initial nil value
+     here. The local set already includes names bound by defaults. */
+  for (int i = 0; i < pl->locals.n; i++) {
+    LocalVar *lv = scope_local(pl->bs, pl->locals.v[i]);
+    if (nameset_has(&pl->params, pl->locals.v[i])) continue;
+    if (lv && lv->type != TY_UNKNOWN && !lv->is_cell)
+      declare_local(c, pb, lv, proc_local_needs_volatile(c, create, lv));
+  }
+  if ((restn && restn[0]) || nposts > 0 || nopts > 0 || nnumbered > 0) {
+    g_cgp.needs_proc_poly_argslot = 1;  /* channel array now lives in spinel_rt.h */
+    /* Only the no-parameters-node form (`-> { _1 }`) binds here. Where the
+       block carries a NumberedParametersNode, proc_param_name answers those
+       names and the requireds loop above has already declared and bound them;
+       doing it twice is a redefinition the C compiler stops on. */
+    if (proc_numbered_params_node(c, create) < 0)
+      emit_proc_numbered_args(c, pl->bs, create, nnumbered, pb);
+    if (nopts > 0 || nposts > 0 || (restn && restn[0]))
+      buf_printf(pb, "    sp_int _sp_ot, _sp_ps; sp_proc_fill(%d, %d, %d, %d, argc, &_sp_ot, &_sp_ps);\n",
+                 arity, nopts, nposts, has_rest_marker);
+    emit_proc_posts(c, pl->bs, create, nposts, pb);
+    for (int j = 0; j < nopts; j++) {
+      const char *on = proc_opt_name(c, create, j);
+      if (!on) continue;
+      char cond[96], arg[64];
+      snprintf(cond, sizeof cond, "%d < _sp_ot", j);
+      proc_arg_ref(arity + j, arg, sizeof arg);
+      LocalVar *olv = scope_local(pl->bs, on);
+      emit_proc_param_slot(c, create, olv, pb, on, cond, arg, proc_opt_value(c, create, j),
+                           olv ? olv->type : TY_POLY, olv && olv->nullable_int);
+      emit_proc_param_cell(c, pl->bs, on, pb);
+    }
+    if (restn && restn[0]) {
+      emit_proc_rest_bind(c, pl->bs, restn, arity, pb);
+      emit_proc_param_cell(c, pl->bs, restn, pb);
+    }
+  }
+  if (has_kwp) emit_proc_keywords(c, pl->bs, create, kwn, nkw, kwr, pb);
+  /* The boxed-argument and result channels are GC roots: clear them once
+     parameters have been read out so stale arguments/results are not retained
+     across collections. Same discipline as _sp_proc_blk. */
+  buf_printf(pb, "    for (int _sp_ac = 0; _sp_ac < argc%s && _sp_ac < SP_PROC_ARG_SLOTS; _sp_ac++)"
+                 " _sp_proc_poly_args[_sp_ac] = sp_box_nil();\n", has_kwp ? " + _sp_haskw" : "");
+  buf_puts(pb, "    _sp_proc_poly_ret = sp_box_nil();\n");
+}
+
+/* Populate the capture struct's $~ frame slot (`_rehome`) in g_pre. */
+static void emit_proc_rehome_fill(Compiler *c, int create, const char *cv) {
+  const NodeTable *nt = c->nt;
+  /* (a proc made by `blk.binding.eval("proc { |m| $~ = m }")` runs in the frame blk was made in: blk's) */
+  int ho = nt_ref(nt, create, "rehome_of");
+  const int *par = nt_parents((NodeTable *)nt);
+  /* (only the made proc's own block: a literal receiver hangs under the call too, as its rehome_of) */
+  if (ho < 0 && par[create] >= 0 && nt_ref(nt, par[create], "block") == create)
+    ho = nt_ref(nt, par[create], "rehome_of");
+  if (ho >= 0) {
+    /* (the block is evaluated once; a nil one has no binding) */
+    Buf hb = {0};
+    int th = ++g_tmp, boxed = repr_of(c, ho).kind == RK_BOXED;
+    /* (a slot widened after the rewrite holds the Proc or nil boxed) */
+    if (boxed) emit_boxed(c, ho, &hb);
+    else emit_expr(c, ho, &hb);
+    emit_indent(g_pre, g_indent);
+    if (boxed)
+      buf_printf(g_pre, "sp_RbVal _v%d = %s; sp_Proc *_t%d = sp_poly_nil_p(_v%d) ? NULL : (sp_Proc *)_v%d.v.p; ",
+                 th, hb.p, th, th, th);
+    else
+      buf_printf(g_pre, "sp_Proc *_t%d = %s; ", th, hb.p);
+    emit_gc_root_tmp(c, TY_PROC, th, g_pre);
+    buf_puts(g_pre, "\n");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"binding\", sp_box_nil()));\n", th);
+    emit_indent(g_pre, g_indent);
+    /* (a Method's proc has a binding too, of a frame nothing else reads; a Symbol's, a Hash's, a curried or
+       composed one has none) */
+    buf_printf(g_pre, "if (!_t%d->rehome_set && _t%d->cap_scan != sp_method_proc_scan) sp_raise_cls(\"ArgumentError\", \"Can't create Binding from C level Proc\");\n", th, th);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "%s->_rehome = _t%d->rehome_set ? _t%d->rehome : sp_re_home_detached(); sp_gc_wb((void *)%s);\n", cv, th, th, cv);
+    free(hb.p);
+    return;
+  }
+  /* (a literal in a parameter default has a frame nothing else reads, in a program that asks for it) */
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "%s->_rehome = %s();\n", cv,
+             g_cgp.records_re_home && nt_int(nt, create, "dflt_home", 0) ? "sp_re_home_detached" : "sp_re_home");
+  /* (the box may be new, and its allocation may have promoted the capture) */
+  if (g_cgp.records_re_home) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_gc_wb((void *)%s);\n", cv);
+  }
+}
+
+/* Attach the maker's boxed self to the proc for #binding.receiver. */
+static void emit_proc_binding_self(Compiler *c, const ProcEmitPlan *pl, int bself, int tbs,
+                                   const char *cv, int sv_rself_on, const char *sv_self, Buf *b) {
+  buf_puts(b, "; ");
+  emit_gc_root_tmp(c, TY_PROC, tbs, b);
+  buf_printf(b, " sp_proc_self(_t%d, ", tbs);
+  /* Binding#receiver observes the same receiver as a normal invocation. */
+  if (pl->receiver.bound_fallback) buf_printf(b, "%s->__rself_dflt", cv);
+  else if (sv_rself_on) buf_puts(b, "_sp_rself");
+  else if (pl->receiver.ie_rb) buf_puts(b, sv_self);
+  else {
+    Buf st = {0};
+    /* (a value-type self held as a pointer, an initialize body's, is the
+       struct the box takes by value: dereferenced, as the capture is) */
+    TyKind sty = an_self_node_type(c, bself);
+    int vderef = comp_ty_value_obj(c, sty) && g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->");
+    if (vderef) buf_puts(&st, "(*");
+    emit_expr(c, bself, &st);
+    if (vderef) buf_puts(&st, ")");
+    emit_boxed_text(c, sty, st.p ? st.p : "", b);
+    free(st.p);
+  }
+  buf_puts(b, "); })");
+}
+
+/* Emit the site expression that allocates the capture struct (if any), builds
+   the sp_Proc, and wraps it with shape, binding-self, ie_cls, and source info. */
+static void emit_proc_create_expr(Compiler *c, const ProcEmitPlan *pl, const char *cv,
+                                  int sv_rself_on, const char *sv_self, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int create = pl->create;
+  /* the literal's file and line, which #source_location and #inspect read
+     (not a Symbol's to_proc or compiler-synthesized block: no location) */
+  int symbol = proc_literal_is_symbol(nt, create);
+  int line = proc_source_line(nt, create, symbol);
+  int stamp = line > 0;
+  /* (a Symbol's: its name, which #inspect prints as `(&:name)`) */
+  const char *stp_name = NULL;
+  if (symbol) {
+    stp_name = nt_str(nt, create, "stp_name");
+    if (!stp_name) stp_name = nt_str(nt, pl->literal, "stp_name");
+  }
+  if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
+  /* (a split call's block that reads no self: bound to any receiver, -3) */
+  int own_free = pl->receiver.own_proc && !pl->receiver.rself;
+  int wrap_ie = pl->receiver.ie_mark >= 0 || pl->receiver.rself || own_free;
+  if (wrap_ie) buf_puts(b, "({ sp_Proc *_pie = ");
+  /* the maker's self, for #binding.receiver (proc_binding_selves): boxed
+     once the proc holds a root, so a value self's box is not swept by the
+     proc's own allocation */
+  int bself = nt_ref(nt, pl->literal, "binding_self");
+  int tbs = bself >= 0 ? ++g_tmp : 0;
+  if (bself >= 0) buf_printf(b, "({ sp_Proc *_t%d = ", tbs);
+  /* a generator helper's trampoline (sp_proc_take_shape) and a forward's
+     block (sp_proc_shape_from) */
+  int tblk = (pl->is_lambda_node || pl->is_block_node) ? create : nt_ref(nt, create, "block");
+  int tramp = tblk >= 0 && nt_str(nt, tblk, "enum_tramp") != NULL;
+  if (tramp) buf_puts(b, "sp_proc_take_shape(");
+  int fsh = tblk >= 0 ? nt_ref(nt, tblk, "fwd_shape") : -1;
+  if (fsh >= 0) buf_puts(b, "sp_proc_shape_from(");
+
+  const char *lam_flag = (pl->is_lambda || proc_is_symbol_block(nt, create) ||
+                          (tblk >= 0 && nt_int(nt, tblk, "hash_proc", 0))) ? "TRUE" : "FALSE";
+  if (!pl->has_env && (!pl->re_lex || !g_pre || g_bridge_dflt)) {
+    buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
+               pl->tid, pl->meta.arity, lam_flag, pl->meta.count, pl->meta.args);
+  } else {
+    /* Allocate + populate the cap struct in the enclosing statement's prelude
+       (it shares the enclosing cells by pointer), then box the proc. */
+    if (g_pre) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "_proc_cap_%s *%s = (_proc_cap_%s *)sp_gc_alloc(sizeof(_proc_cap_%s), NULL, _proc_cap_scan_%s);\n",
+                 pl->tid, cv, pl->tid, pl->tid, pl->tid);
+      /* Root the capture struct: sp_proc_new_meta allocates the proc box and
+         can fire a GC that would otherwise sweep this still-unreferenced
+         struct before the box adopts it. */
+      emit_indent(g_pre, g_indent);
+      emit_gc_root_var(c, TY_PROC, cv, g_pre);
+      buf_puts(g_pre, "\n");
+      /* Forward cell pointers from the enclosing scope or capture struct (#3416). */
+      emit_cap_fill(g_pre, g_indent, cv, &pl->caps);
+      emit_proc_self_store(c, &pl->receiver, cv, pl->bs, sv_self);
+      if (pl->ret_proc) {
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "%s->_home = %s;\n", cv, pl->in_home_proc ? g_cg.fn.proc_return_home : "_h.id");
+      }
+      if (pl->brk_blk) {
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "%s->_brkhome = %s;\n", cv, pl->brk_home_var);
+      }
+      if (pl->re_lex) emit_proc_rehome_fill(c, create, cv);
+    }
+    /* (a Symbol's Proc and one the compiler wrote for a `&` (no line) are CRuby's C level ones: no frame recorded) */
+    int records = g_cgp.records_re_home && pl->re_lex && g_pre && !symbol && line > 0;
+    if (records) buf_puts(b, "sp_proc_rehome(");
+    buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, %s, _proc_cap_scan_%s, %d, %s, %d, %s)",
+               pl->tid, cv, pl->tid, pl->meta.arity, lam_flag, pl->meta.count, pl->meta.args);
+    if (records) buf_printf(b, ", %s->_rehome)", cv);
+  }
+  if (fsh >= 0) { buf_puts(b, ", "); emit_boxed(c, fsh, b); buf_puts(b, ")"); }
+  if (tramp) buf_puts(b, ")");
+  if (bself >= 0) emit_proc_binding_self(c, pl, bself, tbs, cv, sv_rself_on, sv_self, b);
+  if (wrap_ie)
+    buf_printf(b, "; _pie->ie_cls = %d; _pie; })",
+               pl->receiver.ie_mark >= 0 ? pl->receiver.ie_mark + 1 : own_free ? -3 : -pl->receiver.rself);
+  if (stamp) {
+    buf_puts(b, ", ");
+    emit_node_file_as_source(c, create, b);   /* the string __FILE__ is in that file */
+    buf_printf(b, ", (sp_int)%d)", line);
+  } else if (stp_name) {
+    /* (line -1 marks the name, which #source_location answers nil for) */
+    buf_puts(b, ", ");
+    emit_str_literal(b, stp_name);
+    buf_puts(b, ", (sp_int)-1)");
+  }
+}
+
+static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   int sv_rself_on = g_cg.self.ie_rself_on;
-  ProcReceiver receiver = proc_receiver(c, bs, create, body);
+  ProcEmitPlan pl;
+  if (!proc_emit_plan_init(c, create, &pl)) return;
 
-  ProcMetadata meta;
   size_t meta_at = g_pbuf.procs.len;   /* (its parameter tables in g_pbuf.procs) */
-  emit_proc_metadata(c, create, pid, is_lambda, nnumbered, &meta);
+  emit_proc_metadata(c, create, pl.pid, pl.is_lambda, pl.sig.nnumbered, &pl.meta);
   size_t meta_n = g_pbuf.procs.len - meta_at;
 
-  /* capture struct + GC scan (only when the proc captures). cap_scan marks
-     the cap struct itself first (sp_Proc_scan does not), then each cell --
-     matching the sp_hashproc convention; marking only the cells would leave
-     the cap struct unreachable and free it out from under the proc. */
-  int has_env = ncap || receiver.cap_self || receiver.self_boxed || receiver.rself_boxed ||
-                receiver.ie_fb || receiver.cap_cls || ret_proc || brk_blk;
   size_t cap_at = g_pbuf.procs.len;
-  if (has_env || re_lex) {
-    buf_printf(&g_pbuf.procs, "typedef struct {");
-    emit_cap_fields(c, bs, &caps, &g_pbuf.procs);
-    emit_proc_self_fields(&receiver);
-    if (ret_proc) buf_puts(&g_pbuf.procs, " sp_int _home;");  /* home method's proc-return id (sp_proc_home.id) */
-    if (brk_blk) buf_puts(&g_pbuf.procs, " sp_int _brkhome;");  /* the call site's break serial (sp_brk_push) */
-    if (re_lex) buf_puts(&g_pbuf.procs, " sp_re_home_box *_rehome;");  /* the $~ frame it was made in (sp_re_home) */
-    buf_printf(&g_pbuf.procs, " } _proc_cap_%s;\n", pid);
-    buf_printf(&g_pbuf.procs, "static void _proc_cap_scan_%s(void *p) {\n", pid);
-    buf_printf(&g_pbuf.procs, "  sp_gc_mark(p);\n");
-    buf_printf(&g_pbuf.procs, "  _proc_cap_%s *_c = (_proc_cap_%s *)p;\n", pid, pid);
-    emit_cap_marks(&caps, &g_pbuf.procs);
-    emit_proc_self_marks(c, &receiver);
-    /* (the registers its home leaves when it returns) */
-    if (re_lex) buf_puts(&g_pbuf.procs, "  if (_c->_rehome) sp_gc_mark(_c->_rehome);\n");
-    buf_puts(&g_pbuf.procs, "}\n");
-  }
+  if (pl.has_env || pl.re_lex) emit_proc_cap_struct(c, &pl);
 
   /* (the tables and the capture struct, read with the body by proc_same_body: one run of g_pbuf.procs) */
   int head_ok = 1;
@@ -15144,7 +14557,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
     if (meta_n && meta_at + meta_n != cap_at) head_ok = 0;
     else { if (!meta_n) meta_at = cap_at; meta_n = g_pbuf.procs.len - meta_at; }
   }
-  buf_printf(&g_pbuf.proc_protos, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args);\n", pid);
+  buf_printf(&g_pbuf.proc_protos, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args);\n", pl.pid);
 
   ProcFrame frame;
   enter_proc_frame(&frame);
@@ -15156,367 +14569,103 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   g_cg.fn.exc_frame_depth = 0; g_cg.fn.method_pr_exc_depth = 0; g_cg.fn.rescue_save_depth = 0;
   g_cg.fn.fn_pr_label = NULL; g_cg.fn.fn_pr_var = NULL; g_cg.fn.fn_ret_type = TY_POLY; g_cg.fn.fn_ret_handle = 0; g_cg.fn.fn_ret_oint = 0;
   char home_acc[UNIT_TAG_MAX + 48] = "";
-  if (ret_proc) { snprintf(home_acc, sizeof home_acc, "((_proc_cap_%s *)_cap)->_home", pid); g_cg.fn.proc_return_home = home_acc; }
+  if (pl.ret_proc) { snprintf(home_acc, sizeof home_acc, "((_proc_cap_%s *)_cap)->_home", pl.pid); g_cg.fn.proc_return_home = home_acc; }
   else g_cg.fn.proc_return_home = NULL;
   /* a non-lambda proc written at TOP LEVEL: its `return` is a top-level
      return, which ends the script rather than just leaving the proc (#3663) */
-  g_cg.fn.proc_toplevel_return = (!is_lambda && !is_block_node && !ret_proc &&
-                            comp_scope_of(c, create) == &c->scopes[0]);
+  g_cg.fn.proc_toplevel_return = (!pl.is_lambda && !pl.is_block_node && !pl.ret_proc &&
+                                  pl.bs == &c->scopes[0]);
   /* a define_method of a Proc value runs a non-lambda literal as a lambda
      (sp_ie_bind_lambda): the body asks, as it enters, whether this run is one */
-  g_cg.fn.proc_as_lambda = !is_lambda && c->an.ie_bind_lambda;
-  /* (the caller's lowered context, for a block of the caller's that a
-     spliced method made a proc: its yields reach the caller's block) */
-  if (caller_lowered) { g_cg.fn.current_scope_is_lowered = 1; g_cg.fn.lowered_blk_name = caller_lbn; }
-  /* (a proc a spliced method was given is a local of the function around: none of this one's) */
+  g_cg.fn.proc_as_lambda = !pl.is_lambda && c->an.ie_bind_lambda;
+  if (pl.caller_lowered) { g_cg.fn.current_scope_is_lowered = 1; g_cg.fn.lowered_blk_name = pl.caller_lbn; }
   g_cg.yield.proc_ref = NULL;
   /* the proc body is a function of its own: a conversion in it is held in
      front of its own statement, not in the call whose operands were being
      collected when the block met it (#8525) */
   ConvHold *sv_conv_hold = g_conv.hold; g_conv.hold = NULL;
   g_cg.self.self = "self"; g_cg.fn.res.var = NULL; g_cg.fn.ret_type = TY_POLY; g_cg.fn.ret_handle = 0; g_cg.fn.ret_oint = 0; g_cg.fn.ensure_depth = 0; g_cg.fn.res.poly = 0;
-  int ie_cls = receiver.ie_cls, ie_rb = receiver.ie_rb;
-  int cap_self = receiver.cap_self, self_is_value = receiver.self_is_value;
-  int sv_bcls = bs ? bs->class_id : -1, sv_bcm = bs ? bs->is_cmethod : 0;
+  int ie_cls = pl.receiver.ie_cls, ie_rb = pl.receiver.ie_rb;
+  int sv_bcls = pl.bs ? pl.bs->class_id : -1, sv_bcm = pl.bs ? pl.bs->is_cmethod : 0;
   /* a block written in a class method reads `self` as the class object, as
      the method's own body does: the proc function has no `self` (#7166) */
   char cm_self_p[32];
-  if (ie_cls < 0 && !receiver.ie_rb && bs && bs->class_id >= 0 && bs->is_cmethod)
-    g_cg.self.self = proc_cmethod_self(c, bs, cm_self_p, sizeof cm_self_p);
-  /* (a runtime-self body with no self of its own runs on the runtime's) */
-  if (receiver.rself_boxed && ie_cls < 0 && (receiver.own_proc || !(bs && bs->class_id >= 0 && bs->is_cmethod))) g_cg.self.self = "_sp_rself";
+  if (ie_cls < 0 && !ie_rb && pl.bs && pl.bs->class_id >= 0 && pl.bs->is_cmethod)
+    g_cg.self.self = proc_cmethod_self(c, pl.bs, cm_self_p, sizeof cm_self_p);
+  if (pl.receiver.rself_boxed && ie_cls < 0 && (pl.receiver.own_proc || !(pl.bs && pl.bs->class_id >= 0 && pl.bs->is_cmethod)))
+    g_cg.self.self = "_sp_rself";
   if (ie_cls >= 0) g_cg.self.ie_class_id = ie_cls;
   int bs_moved = ie_cls >= 0 && sv_bcls >= 0;
   if (bs_moved) {
-    comp_scope_move_begin(c, bs->idx);
-    bs->class_id = ie_cls;
-    bs->is_cmethod = 0;
-    comp_touch_scope_shape(c, bs->idx);
+    comp_scope_move_begin(c, pl.bs->idx);
+    pl.bs->class_id = ie_cls;
+    pl.bs->is_cmethod = 0;
+    comp_touch_scope_shape(c, pl.bs->idx);
   }
-  /* The proc body reads its captured self by value for a value-type class
-     (sp_X self) but by pointer otherwise (sp_X *self); ivar access inside the
-     body must match; a boxed ie receiver is read as the non-object path reads it. */
-  g_cg.self.self_deref = (cap_self && self_is_value) || ie_rb ? "." : "->";
-  g_cg.fn.proc_body_kind = is_lambda ? 1 : ((brk_proc || brk_blk) ? 2 : 0);
-  /* serial -1 never matches a live scope: sp_brk_throw raises the CRuby
-     LocalJumpError after evaluating the break value */
+  g_cg.self.self_deref = (pl.receiver.cap_self && pl.receiver.self_is_value) || ie_rb ? "." : "->";
+  g_cg.fn.proc_body_kind = pl.is_lambda ? 1 : ((pl.brk_proc || pl.brk_blk) ? 2 : 0);
+  /* serial -1 never matches a live scope: sp_brk_throw raises LocalJumpError */
   char brk_acc[UNIT_TAG_MAX + 48] = "";
-  if (brk_blk) snprintf(brk_acc, sizeof brk_acc, "((_proc_cap_%s *)_cap)->_brkhome", pid);
-  g_cg.fn.proc_brk_home = brk_blk ? brk_acc : brk_proc ? "-1" : NULL;
+  if (pl.brk_blk) snprintf(brk_acc, sizeof brk_acc, "((_proc_cap_%s *)_cap)->_brkhome", pl.pid);
+  g_cg.fn.proc_brk_home = pl.brk_blk ? brk_acc : pl.brk_proc ? "-1" : NULL;
   char cap_struct_name[UNIT_TAG_MAX + 32] = "";
-  if (ncap > 0) { snprintf(cap_struct_name, sizeof cap_struct_name, "_proc_cap_%s", pid); g_cg.fn.cap_struct = cap_struct_name; g_cg.fn.cap_names = &caps; }
+  if (pl.caps.n > 0) { snprintf(cap_struct_name, sizeof cap_struct_name, "_proc_cap_%s", pl.pid); g_cg.fn.cap_struct = cap_struct_name; g_cg.fn.cap_names = &pl.caps; }
   else { g_cg.fn.cap_struct = NULL; g_cg.fn.cap_names = NULL; }
 
   /* Append the complete function after any nested definitions. */
-  (void)proc_lost_yield_enter(c, frame.outer.yield.block_id, bs);
+  (void)proc_lost_yield_enter(c, frame.outer.yield.block_id, pl.bs);
   Buf proc_body_buf = {0};
   int literals = fzl_mark();
   Buf *pb = &proc_body_buf;
-  buf_printf(pb, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args) {\n", pid);
+  buf_printf(pb, "static sp_int _proc_%s(void *_cap, sp_int argc, sp_int *args) {\n", pl.pid);
   buf_puts(pb, "    SP_GC_SAVE();\n");
-  if (re_lex)
+  if (pl.re_lex)
     /* no capture when it was made with no prelude to build one in (a
        conversion bridge's default): it runs in its caller's registers */
-    buf_printf(pb, "    sp_re_frame _sp_lx SP_CLEANUP(sp_re_frame_pop); sp_re_lex_enter(&_sp_lx, _cap ? ((_proc_cap_%s *)_cap)->_rehome : sp_re_home());\n", pid);
+    buf_printf(pb, "    sp_re_frame _sp_lx SP_CLEANUP(sp_re_frame_pop); sp_re_lex_enter(&_sp_lx, _cap ? ((_proc_cap_%s *)_cap)->_rehome : sp_re_home());\n", pl.pid);
   size_t proc_frame_ins = pb->len;
-  if (!has_env && !re_lex) buf_puts(pb, "    (void)_cap;\n");
+  if (!pl.has_env && !pl.re_lex) buf_puts(pb, "    (void)_cap;\n");
   buf_puts(pb, "    (void)args;\n");
   buf_puts(pb, "    (void)argc;\n");
-  if (g_cg.fn.proc_as_lambda) buf_printf(pb, "    sp_bool _sp_as_lambda = sp_ie_lambda_take((void *)_proc_%s); (void)_sp_as_lambda;\n", pid);
-  /* `&b`: the block the call that entered this body was given, on the
-     _sp_proc_blk side-channel; nil (NULL) when none was (#2648). Read
-     before anything below can enter another proc -- a default, a keyword's
-     default, the lambda's arity raise -- which sets the channel for its own
-     call. */
-  {
-    int pnb = proc_params_node(c, create);
-    int bpar = pnb >= 0 ? nt_ref(nt, pnb, "block") : -1;
-    NodeKind bpk = nt_kind(nt, bpar);
-    const char *bpn = (bpk == NK_BlockParameterNode) ? nt_str(nt, bpar, "name") : NULL;
-    if (bpn) {
-      g_cgp.needs_proc_poly_argslot = 1;
-      LocalVar *blv = scope_local(bs, bpn);
-      /* The channel is cleared here. Keep the incoming block live while
-         a shared cell is allocated and across any default expressions. */
-      if (blv && blv->type == TY_POLY)
-        buf_printf(pb, "    sp_RbVal lv_%s = _sp_proc_blk ? sp_box_proc(_sp_proc_blk) : sp_box_nil();"
-                       " SP_GC_ROOT_RBVAL(lv_%s);\n", bpn, bpn);
-      else
-        buf_printf(pb, "    sp_Proc *lv_%s = _sp_proc_blk; SP_GC_ROOT(lv_%s);\n", bpn, bpn);
-      buf_printf(pb, "    _sp_proc_blk = NULL; (void)lv_%s;\n", bpn);
-      emit_proc_param_cell(c, bs, bpn, pb);
-    }
-  }
-  emit_proc_self_load(c, &receiver, pid, body, pb);
-  /* Lambda: strict arity -- requireds + trailing posts mandatory, optionals
-     widen the max, a splat rest lifts it entirely. */
-  int pnk = proc_params_node(c, create);
-  int kwr = pnk >= 0 ? nt_ref(nt, pnk, "keyword_rest") : -1;
-  int has_kwrest = kwr >= 0, no_kw = nt_kind(nt, kwr) == NK_NoKeywordsParameterNode;
-  const int *kwn = nkw ? nt_arr(nt, pnk, "keywords", &nkw) : NULL;
-  /* The trailing argument is keywords when it is a Hash the call site passed
-     as keywords (_sp_proc_kwpos, read before anything below can call another
-     proc, and cleared whatever this proc's shape is). A caller that does not
-     say -- a runtime path -- has it taken as keywords only past the required
-     positionals. The keywords are taken out of the positional count, so an
-     optional, a rest or a post never binds the keyword hash. A `**nil` proc
-     takes keywords only from a call site that passed them, and refuses them. */
-  int has_kwp = nkw > 0 || has_kwrest;
-  if (has_kwp) emit_proc_kw_head(no_kw, arity + nposts, pb);
-  int sig = proc_params_node(c, create);
-  int rest = sig >= 0 ? nt_ref(nt, sig, "rest") : -1;
-  int spread = !is_lambda && block_auto_splats(arity, nopts, nposts, rest >= 0);
-  /* Empty **{} suppresses spreading except for a simple list of leading
-     parameters. An explicit &block also disqualifies that fast path. */
-  int lead = spread && !nopts && !nposts && !has_kwp && nt_ref(nt, sig, "block") < 0 &&
-             (rest < 0 || nt_kind(nt, rest) == NK_ImplicitRestNode);
-  int has_rest_marker = rest >= 0;
-  emit_proc_arity(c, create, is_lambda, arity, nopts, nposts, nnumbered, has_kwp, spread && !lead, pb);
-  if (spread) {
-    int block = nt_kind(nt, create) == NK_BlockNode ? create : nt_ref(nt, create, "block");
-    int full = (restn && restn[0]) || (nposts && rest >= 0);
-    char guard[96];
-    snprintf(guard, sizeof guard, "argc == 1%s%s%s", has_kwp ? " && !_sp_haskw" : "",
-             lead ? "" : " && _sp_kwpos != 3", g_cg.fn.proc_as_lambda ? " && !_sp_as_lambda" : "");
-    emit_proc_autosplat(c, block, arity, full ? -1 : arity + nopts + nposts, guard, pb);
-  }
-  if (nkw) emit_block_keyword_check(c, kwn, nkw, has_kwrest, "_sp_kwh", pb);
-  for (int k = 0; k < arity; k++) {
-    const char *p = proc_param_name(c, create, k);
-    emit_proc_required(c, bs, create, p, k, pb);
-  }
-  emit_proc_local_cells(c, bs, create, body, &params, &locals, pb);
-  /* Splat rest and trailing post params. Both read the boxed side-channel:
-     every call path now publishes all args boxed (yield's lean ABI was
-     retired for this), so any position is recoverable regardless of the
-     callee's static types. They bind by the plan a yield's block does
-     (sp_proc_fill at run time, block_fill in emit_block_binds): requireds
-     leading and post first, optionals from what remains, a rest the
-     middle, extras dropped, missing posts nil. The posts were taken from
-     the end, so `proc { |a, b = 5, c| }.call(1, 2, 3, 4)` bound c = 4 and
-     `.call(1, "s", :t)` into `|a = 5, b|` bound b = :t. */
-  /* A default may read a destructured local before the synthetic
-     assignments at body entry. Declare it with its initial nil value
-     here. The local set already includes names bound by defaults. */
-  for (int i = 0; i < locals.n; i++) {
-    LocalVar *lv = scope_local(bs, locals.v[i]);
-    if (nameset_has(&params, locals.v[i])) continue;
-    if (lv && lv->type != TY_UNKNOWN && !lv->is_cell) declare_local(c, pb, lv, proc_local_needs_volatile(c, create, lv));
-  }
-  if ((restn && restn[0]) || nposts > 0 || nopts > 0 || nnumbered > 0) {
-    g_cgp.needs_proc_poly_argslot = 1;  /* channel array now lives in spinel_rt.h */
-    /* Only the no-parameters-node form (`-> { _1 }`) binds here. Where the
-       block carries a NumberedParametersNode, proc_param_name answers those
-       names and the requireds loop above has already declared and bound them;
-       doing it twice is a redefinition the C compiler stops on. */
-    if (proc_numbered_params_node(c, create) < 0)
-      emit_proc_numbered_args(c, bs, create, nnumbered, pb);
-    /* Optionals fill from the front with whatever arguments remain after the
-       requireds and the posts (_sp_ot of them); a slot with no argument evaluates its
-       default (which may reference earlier params -- they are bound above /
-       to the left). Boxed like rest/post: a first-class proc's optionals are
-       type-erased at the call site. */
-    if (nopts > 0 || nposts > 0 || (restn && restn[0]))
-      buf_printf(pb, "    sp_int _sp_ot, _sp_ps; sp_proc_fill(%d, %d, %d, %d, argc, &_sp_ot, &_sp_ps);\n",
-                 arity, nopts, nposts, has_rest_marker);
-    emit_proc_posts(c, bs, create, nposts, pb);
-    for (int j = 0; j < nopts; j++) {
-      const char *on = proc_opt_name(c, create, j);
-      if (!on) continue;
-      char cond[96], arg[64];
-      snprintf(cond, sizeof cond, "%d < _sp_ot", j);
-      proc_arg_ref(arity + j, arg, sizeof arg);
-      { LocalVar *olv = scope_local(bs, on);
-        emit_proc_param_slot(c, create, olv, pb, on, cond, arg, proc_opt_value(c, create, j),
-                             olv ? olv->type : TY_POLY, olv && olv->nullable_int); }
-      emit_proc_param_cell(c, bs, on, pb);
-    }
-    if (restn && restn[0]) {
-      emit_proc_rest_bind(c, bs, restn, arity, pb);
-      emit_proc_param_cell(c, bs, restn, pb);
-    }
-  }
-  if (has_kwp) emit_proc_keywords(c, bs, create, kwn, nkw, kwr, pb);
-  /* The boxed-argument and result channels are GC roots, and nothing cleared
-     them: the last call's arguments and the last call's result stayed
-     reachable for the rest of the program -- half a million objects in a
-     benchmark that had long since dropped them, re-marked at every
-     collection. The parameters have been read out above, and a call starting
-     here makes the previous result stale, so both can be dropped. Cleared
-     whatever this proc's own shape is: the CALLER published into them.
-     Same discipline as _sp_proc_blk. */
-  buf_printf(pb, "    for (int _sp_ac = 0; _sp_ac < argc%s && _sp_ac < SP_PROC_ARG_SLOTS; _sp_ac++)"
-                 " _sp_proc_poly_args[_sp_ac] = sp_box_nil();\n", has_kwp ? " + _sp_haskw" : "");
-  buf_puts(pb, "    _sp_proc_poly_ret = sp_box_nil();\n");
-  if (pr_lambda) emit_lambda_home_enter(pb);
-  emit_proc_result(c, body, pb);
-  if (pr_lambda) buf_puts(pb, "    }\n  _pr_done: ;\n  return 0;\n");
+  if (g_cg.fn.proc_as_lambda)
+    buf_printf(pb, "    sp_bool _sp_as_lambda = sp_ie_lambda_take((void *)_proc_%s); (void)_sp_as_lambda;\n", pl.pid);
+  emit_proc_block_param_entry(c, &pl, pb);
+  emit_proc_self_load(c, &pl.receiver, pl.pid, pl.body, pb);
+  emit_proc_params_and_locals(c, &pl, pb);
+  if (pl.pr_lambda) emit_lambda_home_enter(pb);
+  emit_proc_result(c, pl.body, pb);
+  if (pl.pr_lambda) buf_puts(pb, "    }\n  _pr_done: ;\n  return 0;\n");
   buf_puts(pb, "}\n");
   if (!g_no_root_frame) gc_frame_build(c, pb, proc_frame_ins, decide_node_site(c->nt, create));
-  /* One that reads as one written before, with its tables and capture struct, is made from that one
-     (proc_same_body): the site names its function, struct, scan and tables (tid), and fills a capture
-     struct of its own (cv) where it captures. (Where the site builds the struct: its statement's prelude.) */
-  int capfree = !has_env && (!re_lex || !frame.pre.pre);
+
+  /* Deduplicate identical proc bodies (proc_same_body): reuse the earlier
+     function, capture struct, scan, and parameter tables (pl.tid). */
+  int capfree = !pl.has_env && (!pl.re_lex || !frame.pre.pre);
   const char *same = head_ok && (capfree || frame.pre.pre)
-                     ? proc_same_body(&g_pbuf.procs, meta_at, meta_n, proc_body_buf.p, pid) : NULL;
-  const char *tid = same ? same : pid;
-  if (same && meta.count) snprintf(meta.args, sizeof meta.args, "_proc_kinds_%s, _proc_names_%s", tid, tid);
+                     ? proc_same_body(&g_pbuf.procs, meta_at, meta_n, proc_body_buf.p, pl.pid) : NULL;
   if (same) {
+    pl.tid = same;
+    if (pl.meta.count) snprintf(pl.meta.args, sizeof pl.meta.args, "_proc_kinds_%s, _proc_names_%s", pl.tid, pl.tid);
     free(proc_body_buf.p);
-    fzl_unwind(literals);   /* (the dropped copy's literal uses: the one it reads as keeps its own) */
-  }
-  else {
+    fzl_unwind(literals);
+  } else {
     buf_drain_to(&proc_body_buf, &g_pbuf.procs);
     fzl_publish(literals);
   }
+
   char cv[24];
   snprintf(cv, sizeof cv, "_pcv%d", ++g_tmp);
   g_conv.hold = sv_conv_hold;
   leave_proc_frame(&frame);
   if (bs_moved) {
-    bs->class_id = sv_bcls;
-    bs->is_cmethod = sv_bcm;
-    comp_touch_scope_shape(c, bs->idx);
+    pl.bs->class_id = sv_bcls;
+    pl.bs->is_cmethod = sv_bcm;
+    comp_touch_scope_shape(c, pl.bs->idx);
     comp_scope_move_end();
   }
 
-  /* the literal's file and line, which #source_location (sp_proc_source_location) and #inspect
-     (sp_proc_inspect, `#<Proc:0x... file:line>`) read */
-  /* (not a Symbol's to_proc, `&:name` or `:name.to_proc`: CRuby's has no location) */
-  /* (nor a block the compiler wrote, a Hash's `&h`: it has no line) */
-  int symbol = proc_literal_is_symbol(nt, create);
-  int line = proc_source_line(nt, create, symbol);
-  int stamp = line > 0;
-  /* (a Symbol's: its name, which #inspect prints as `(&:name)`) */
-  const char *stp_name = NULL;
-  if (symbol) {
-    stp_name = nt_str(nt, create, "stp_name");
-    if (!stp_name) stp_name = nt_str(nt, literal, "stp_name");
-  }
-  if (stamp || stp_name) buf_puts(b, "sp_proc_at(");
-  /* (a split call's block that reads no self: bound to any receiver, -3) */
-  int own_free = receiver.own_proc && !receiver.rself;
-  if (receiver.ie_mark >= 0 || receiver.rself || own_free) buf_puts(b, "({ sp_Proc *_pie = ");
-  /* the maker's self, for #binding.receiver (proc_binding_selves): boxed
-     once the proc holds a root, so a value self's box is not swept by the
-     proc's own allocation */
-  int bself = nt_ref(nt, literal, "binding_self");
-  int tbs = bself >= 0 ? ++g_tmp : 0;
-  if (bself >= 0) buf_printf(b, "({ sp_Proc *_t%d = ", tbs);
-  /* a generator helper's trampoline (synth_to_enum_generators tags it): when
-     Enumerator#each with a block walks the Enumerator, the method the helper
-     runs reads that block's arity, parameters and lambda? off it, as in CRuby,
-     where each hands the block to the method itself (sp_proc_take_shape) */
-  int tblk = (is_lambda_node || is_block_node) ? create : nt_ref(nt, create, "block");
-  int tramp = tblk >= 0 && nt_str(nt, tblk, "enum_tramp") != NULL;
-  if (tramp) buf_puts(b, "sp_proc_take_shape(");
-  /* a forward's block (fwd_made): the Proc or Method it forwards is its
-     shape source, read where the proc is built (sp_proc_shape_from) */
-  int fsh = tblk >= 0 ? nt_ref(nt, tblk, "fwd_shape") : -1;
-  if (fsh >= 0) buf_puts(b, "sp_proc_shape_from(");
-  if (!has_env && (!re_lex || !g_pre || g_bridge_dflt)) {
-    buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, NULL, NULL, %d, %s, %d, %s)",
-               tid, meta.arity, is_lambda || proc_is_symbol_block(nt, create) || (tblk >= 0 && nt_int(nt, tblk, "hash_proc", 0)) ? "TRUE" : "FALSE", meta.count, meta.args);
-  }
-  else {
-    /* Allocate + populate the cap struct in the enclosing statement's prelude
-       (it shares the enclosing cells by pointer), then box the proc. */
-    if (g_pre) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "_proc_cap_%s *%s = (_proc_cap_%s *)sp_gc_alloc(sizeof(_proc_cap_%s), NULL, _proc_cap_scan_%s);\n", tid, cv, tid, tid, tid);
-      /* Root the capture struct: sp_proc_new_meta allocates the proc box and
-         can fire a GC that would otherwise sweep this still-unreferenced
-         struct before the box adopts it. */
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "SP_GC_ROOT(%s);\n", cv);
-      /* The cell pointer, as named where this proc is BUILT. Inside another
-         proc that captures the same name, no `_cell_<n>` is in scope -- the
-         cell arrived through that proc's own capture struct, and the nested
-         proc has to forward it from there (#3416). */
-      emit_cap_fill(g_pre, g_indent, cv, &caps);
-      emit_proc_self_store(c, &receiver, cv, bs, sv_self);
-      if (ret_proc) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_home = %s;\n", cv, in_home_proc ? g_cg.fn.proc_return_home : "_h.id"); }
-      if (brk_blk) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s->_brkhome = %s;\n", cv, brk_home_var); }
-      if (re_lex) {
-        /* (a proc made by `blk.binding.eval("proc { |m| $~ = m }")` runs in the frame blk was made in: blk's) */
-        int ho = nt_ref(nt, create, "rehome_of");
-        const int *par = nt_parents((NodeTable *)nt);
-        /* (only the made proc's own block: a literal receiver hangs under the call too, as its rehome_of) */
-        if (ho < 0 && par[create] >= 0 && nt_ref(nt, par[create], "block") == create)
-          ho = nt_ref(nt, par[create], "rehome_of");
-        if (ho >= 0) {
-          /* (the block is evaluated once; a nil one has no binding) */
-          Buf hb; memset(&hb, 0, sizeof hb);
-          int th = ++g_tmp, boxed = repr_of(c, ho).kind == RK_BOXED;
-          /* (a slot widened after the rewrite holds the Proc or nil boxed) */
-          if (boxed) emit_boxed(c, ho, &hb);
-          else emit_expr(c, ho, &hb);
-          emit_indent(g_pre, g_indent);
-          if (boxed) buf_printf(g_pre, "sp_RbVal _v%d = %s; sp_Proc *_t%d = sp_poly_nil_p(_v%d) ? NULL : (sp_Proc *)_v%d.v.p; SP_GC_ROOT(_t%d);\n", th, hb.p, th, th, th, th);
-          else buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", th, hb.p, th);
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"binding\", sp_box_nil()));\n", th);
-          emit_indent(g_pre, g_indent);
-          /* (a Method's proc has a binding too, of a frame nothing else reads; a Symbol's, a Hash's, a curried or
-             composed one has none) */
-          buf_printf(g_pre, "if (!_t%d->rehome_set && _t%d->cap_scan != sp_method_proc_scan) sp_raise_cls(\"ArgumentError\", \"Can't create Binding from C level Proc\");\n", th, th);
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "%s->_rehome = _t%d->rehome_set ? _t%d->rehome : sp_re_home_detached(); sp_gc_wb((void *)%s);\n", cv, th, th, cv);
-          free(hb.p);
-        }
-        else {
-          /* (a literal in a parameter default has a frame nothing else reads, in a program that asks for it) */
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "%s->_rehome = %s();\n", cv,
-                     g_cgp.records_re_home && nt_int(nt, create, "dflt_home", 0) ? "sp_re_home_detached" : "sp_re_home");
-          /* (the box may be new, and its allocation may have promoted the capture) */
-          if (g_cgp.records_re_home) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_gc_wb((void *)%s);\n", cv); }
-        }
-      }
-    }
-    /* (a Symbol's Proc and one the compiler wrote for a `&` (no line) are CRuby's C level ones: no frame recorded) */
-    int records = g_cgp.records_re_home && re_lex && g_pre && !symbol && line > 0;
-    if (records) buf_puts(b, "sp_proc_rehome(");
-    buf_printf(b, "sp_proc_new_meta((void *)_proc_%s, %s, _proc_cap_scan_%s, %d, %s, %d, %s)",
-               tid, cv, tid, meta.arity, is_lambda || proc_is_symbol_block(nt, create) || (tblk >= 0 && nt_int(nt, tblk, "hash_proc", 0)) ? "TRUE" : "FALSE", meta.count, meta.args);
-    if (records) buf_printf(b, ", %s->_rehome)", cv);
-  }
-  if (tramp) buf_puts(b, ")");
-  if (fsh >= 0) { buf_puts(b, ", "); emit_boxed(c, fsh, b); buf_puts(b, ")"); }
-  if (bself >= 0) {
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_self(_t%d, ", tbs, tbs);
-    /* Binding#receiver observes the same receiver as a normal invocation. */
-    if (receiver.bound_fallback) buf_printf(b, "%s->__rself_dflt", cv);
-    else if (sv_rself_on) buf_puts(b, "_sp_rself");
-    else if (receiver.ie_rb) buf_puts(b, sv_self);
-    else {
-      Buf st; memset(&st, 0, sizeof st);
-      /* (a value-type self held as a pointer, an initialize body's, is the
-         struct the box takes by value: dereferenced, as the capture is) */
-      TyKind sty = an_self_node_type(c, bself);
-      int vderef = comp_ty_value_obj(c, sty) && g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->");
-      if (vderef) buf_puts(&st, "(*");
-      emit_expr(c, bself, &st);
-      if (vderef) buf_puts(&st, ")");
-      emit_boxed_text(c, sty, st.p ? st.p : "", b);
-      free(st.p);
-    }
-    buf_puts(b, "); })");
-  }
-  if (receiver.ie_mark >= 0 || receiver.rself || own_free) buf_printf(b, "; _pie->ie_cls = %d; _pie; })", receiver.ie_mark >= 0 ? receiver.ie_mark + 1 : own_free ? -3 : -receiver.rself);
-  if (stamp) {
-    buf_puts(b, ", ");
-    emit_node_file_as_source(c, create, b);   /* the string __FILE__ is in that file */
-    buf_printf(b, ", (sp_int)%d)", line);
-  }
-  else if (stp_name) {
-    /* (line -1 marks the name, which #source_location answers nil for) */
-    buf_puts(b, ", ");
-    emit_str_literal(b, stp_name);
-    buf_puts(b, ", (sp_int)-1)");
-  }
-
-  free(params.v); free(used.v); free(locals.v); free(caps.v); free(receiver.rself_src.p);
+  emit_proc_create_expr(c, &pl, cv, sv_rself_on, sv_self, b);
+  proc_emit_plan_free(&pl);
 }
 
 /* Emit the struct + the constructor (sp_<Class>_new) for one class. */
@@ -15781,7 +14930,7 @@ int obj_str_undef(Compiler *c, int site, int cid, int want_inspect) {
    of nil is NilClass's own, which CRuby never raises. */
 /* The raise itself, on the rooted boxed temporary _t<tv> (an expression of dflt's type). */
 void emit_nomethod_raise_boxed(Buf *b, const char *name, int tv, const char *dflt) {
-  buf_printf(b, "((void)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d))), %s)", name, tv, dflt);
+  buf_printf(b, "((void)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d))), %s)", c_lit_text(name), tv, dflt);
 }
 static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, const char *nil_ans, Buf *b) {
   int tv = ++g_tmp, ta = same && argc > 0 ? ++g_tmp : -1;
@@ -16943,11 +16092,10 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
     /* CRuby shows a non-identifier member as a symbol: `:verbose?=` (a
        plain identifier stays bare, `name=`) (#3110) */
     const char *mnm = ci->ivars[i] + 1;
-    int simple = ((mnm[0] >= 'a' && mnm[0] <= 'z') || (mnm[0] >= 'A' && mnm[0] <= 'Z') || mnm[0] == '_');
-    for (const char *q = mnm; simple && *q; q++)
-      if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') ||
-            (*q >= '0' && *q <= '9') || *q == '_')) simple = 0;
-    buf_printf(b, "  sp_String_append(s, \"%s%s%s=\");\n", i ? ", " : " ", simple ? "" : ":", mnm);
+    Buf shown = {0};
+    if (sym_ident(mnm, 0)) buf_puts(&shown, mnm); else buf_kw_key(&shown, mnm, strlen(mnm), 1);
+    buf_printf(b, "  sp_String_append(s, \"%s%s=\");\n", i ? ", " : " ", c_lit_text(shown.p));
+    free(shown.p);
     TyKind mt = ci->ivar_types[i];
     const char *mcn = ty_is_object(mt) ? obj_str_cname(c, -1, ty_object_class(mt), 1) : NULL;
     if (mcn) {
@@ -18193,7 +17341,7 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
     if (!cplan_struct_default_cmethod(c, i, "members")) continue;
     buf_printf(b, "    case %d:", i);
     for (int j = 0; j < ci->nmembers; j++)
-      buf_printf(b, " sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(\"%s\")));", ci->ivars[j] + 1);
+      buf_printf(b, " sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(\"%s\")));", c_lit_text(ci->ivars[j] + 1));
     buf_puts(b, " return a;\n");
   }
   buf_puts(b, "    default: break;\n  }\n"
@@ -18289,7 +17437,7 @@ static void emit_obj_to_h_dispatch(Compiler *c, Buf *b) {
     buf_puts(b, "      sp_SymPolyHash *h = sp_SymPolyHash_new(); SP_GC_ROOT(h);\n");
     for (int j = 0; j < ci->nmembers; j++) {
       const char *iv = ci->ivars[j] + 1;  /* member name, sans @ (sym key) */
-      buf_printf(b, "      sp_SymPolyHash_set(h, sp_sym_intern(\"%s\"), ", iv);
+      buf_printf(b, "      sp_SymPolyHash_set(h, sp_sym_intern(\"%s\"), ", c_lit_text(iv));
       emit_member_boxed(c, i, j, b);
       buf_puts(b, ");\n");
     }
@@ -19206,7 +18354,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
         buf_printf(b, " || (sp_sym)_k.v.i == sp_sym_intern(\"%s\")", m->pnames[j]);
       for (int j = 0; j < ci->nmembers; j++)
         if (!callee_param_is_declared_kwarg(c, m, ci->ivars[j] + 1))
-          buf_printf(b, " || (sp_sym)_k.v.i == sp_sym_intern(\"%s\")", ci->ivars[j] + 1);
+          buf_printf(b, " || (sp_sym)_k.v.i == sp_sym_intern(\"%s\")", c_lit_text(ci->ivars[j] + 1));
       buf_puts(b, ");\n"
                   "          if (!_ok) { const char *_ks = sp_poly_inspect(_k); "
                   "int _w = snprintf(_ub + _ul, sizeof _ub - _ul, \"%s%s\", _uc ? \", \" : \"\", _ks); "
@@ -19924,7 +19072,7 @@ static int marshal_pool_name(MarRows *R, const char *name) {
   }
   int off = R->pool_len;
   R->pnames[R->npn] = name; R->poffs[R->npn++] = off;
-  buf_printf(&R->pool, "\"%s\\0\"\n", name);
+  buf_printf(&R->pool, "\"%s\\0\"\n", c_lit_text(name));
   R->pool_len += (int)strlen(name) + 1;
   return off;
 }
@@ -22475,23 +21623,22 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
        Data#initialize names them; String and Symbol keys are both accepted. */
     if (cls->is_data) {
       Buf ml; memset(&ml, 0, sizeof ml);
-      for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-      if (cls->nmembers == 0) buf_puts(&ml, "\"\"");
+      emit_member_names(cls, &ml);
       if (kw) {
-        buf_printf(b, " if (_t%d.tag != SP_TAG_NIL) _t%d = sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 1); "
+        buf_printf(b, " if (_t%d.tag != SP_TAG_NIL) _t%d = sp_kw_splat_check(_t%d, %s, %d, NULL, 1); "
                       "else (void)sp_kw_splat_check(sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
-                      "(const char *const[]){%s}, %d, NULL, 1);", th, th, th, ml.p, cls->nmembers, ml.p, cls->nmembers);
+                      "%s, %d, NULL, 1);", th, th, th, ml.p, cls->nmembers, ml.p, cls->nmembers);
       } else if (cls->nmembers > 0) {
         buf_printf(b, " (void)sp_kw_splat_check(sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
-                      "(const char *const[]){%s}, %d, NULL, 1);", ml.p, cls->nmembers);
+                      "%s, %d, NULL, 1);", ml.p, cls->nmembers);
       }
       free(ml.p);
     }
     /* a keyword Struct's key that names no member is CRuby's ArgumentError */
     else if (kwh >= 0 && cls->nmembers > 0) {
       Buf ml; memset(&ml, 0, sizeof ml);
-      for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-      buf_printf(b, " if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 0);",
+      emit_member_names(cls, &ml);
+      buf_printf(b, " if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, %s, %d, NULL, 0);",
                  th, th, th, ml.p, cls->nmembers);
       free(ml.p);
     }
@@ -22512,8 +21659,8 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
          ArgumentError, `unknown keywords: z` */
       if (cls->nmembers > 0) {
         Buf ml; memset(&ml, 0, sizeof ml);
-        for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-        buf_printf(b, " if (_t%d) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 0);", tk, th, ml.p, cls->nmembers);
+        emit_member_names(cls, &ml);
+        buf_printf(b, " if (_t%d) (void)sp_kw_splat_check(_t%d, %s, %d, NULL, 0);", tk, th, ml.p, cls->nmembers);
         free(ml.p);
       }
     }
@@ -22523,21 +21670,24 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
   for (int a = 0; a < cls->nmembers; a++) {
     const char *mname = cls->ivars[a] + 1;
     Buf ev; memset(&ev, 0, sizeof ev);
+    Buf key = {0};   /* (as the message for one not given names it) */
+    if (cls->is_data) buf_kw_key(&key, mname, strlen(mname), 1);
     buf_printf(&ev, "(_t%d ? ", tk);
     if (kw) {
       if (cls->is_data) {
         /* sp_kw_splat_check above already verified every member is present;
            sp_kw_member_val uses CRuby's last-key-wins order across Symbol and
            String keys. */
-        buf_printf(&ev, "(_t%d.tag != SP_TAG_NIL ? sp_kw_member_val(_t%d, \"%s\") : (sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil()))",
-                   th, th, mname, mname);
+        buf_printf(&ev, "(_t%d.tag != SP_TAG_NIL ? sp_kw_member_val(_t%d, \"%s\") : (sp_raise_cls(\"ArgumentError\", \"missing keyword: %s\"), sp_box_nil()))",
+                   th, th, c_lit_text(mname), c_lit_text(key.p));
       } else {
         buf_printf(&ev, "({ sp_bool _f; sp_RbVal _v = _t%d.tag != SP_TAG_NIL ? sp_poly_hash_probe(_t%d, sp_box_sym(sp_sym_intern(\"%s\")), &_f) : (_f = 0, sp_box_nil()); _f ? _v : sp_box_nil(); })",
-                   th, th, mname);
+                   th, th, c_lit_text(mname));
       }
     }
-    else if (cls->is_data) buf_printf(&ev, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: :%s\"), sp_box_nil())", mname);
+    else if (cls->is_data) buf_printf(&ev, "(sp_raise_cls(\"ArgumentError\", \"missing keyword: %s\"), sp_box_nil())", c_lit_text(key.p));
     else buf_puts(&ev, "sp_box_nil()");
+    free(key.p);
     buf_printf(&ev, " : (%d < _t%d ? sp_PolyArray_get(_t%d, %d) : sp_box_nil()))", a, tl, ta, a);
     buf_printf(b, " %s->iv_%s = ", g_cg.self.self, iv_c(mname));
     if (cls->ivar_types[a] == TY_POLY) buf_puts(b, ev.p);
@@ -22664,7 +21814,9 @@ static void emit_struct_super_keyword_check(Compiler *c, ClassInfo *cls, int kwh
     int at = -1;
     for (int a = 0; a < cls->nmembers; a++) if (sp_streq(cls->ivars[a] + 1, kname)) at = a;
     if (at >= 0) { if (at < 64) lit[at] = 1; continue; }
-    char iv[300]; snprintf(iv, sizeof iv, cls->is_data ? ":%s" : "%s", kname);
+    char iv[300];
+    if (cls->is_data) kw_key_inspect(kname, 1, iv, sizeof iv);
+    else snprintf(iv, sizeof iv, "%s", kname);
     kw_names_add(ul, sizeof ul, &nu, iv);
   }
   if (nu) {
@@ -22678,13 +21830,11 @@ static void emit_struct_super_keyword_check(Compiler *c, ClassInfo *cls, int kwh
     int sv = nt_ref(c->nt, ke[e], "value");
     if (sv < 0 || nt_kind(c->nt, sv) != NK_LocalVariableReadNode) continue;
     Buf ml = {0}, lb = {0};
-    for (int a = 0; a < cls->nmembers; a++) {
-      buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
-      buf_printf(&lb, "%s%d", a ? ", " : "", lit[a]);
-    }
+    emit_member_names(cls, &ml);
+    for (int a = 0; a < cls->nmembers; a++) buf_printf(&lb, "%s%d", a ? ", " : "", lit[a]);
     int tsv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tsv); emit_boxed(c, sv, b);
-    buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, (const unsigned char[]){%s}, %d); 0; }); ",
+    buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0) (void)sp_kw_splat_check(_t%d, %s, %d, (const unsigned char[]){%s}, %d); 0; }); ",
                tsv, tsv, tsv, ml.p, cls->nmembers, lb.p, cls->is_data);
     free(ml.p); free(lb.p);
   }
@@ -22750,7 +21900,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
     char ml[512] = ""; int nm = 0;
     for (int a = 0; a < cls->nmembers; a++)
       if (struct_kwarg_value(c, kwh, cls->ivars[a] + 1) < 0) {
-        char iv[300]; snprintf(iv, sizeof iv, ":%s", cls->ivars[a] + 1);
+        char iv[300]; kw_key_inspect(cls->ivars[a] + 1, 1, iv, sizeof iv);
         kw_names_add(ml, sizeof ml, &nm, iv);
       }
     if (nm) kw_error_message(kmiss, sizeof kmiss, "missing", nm, ml);
@@ -22827,7 +21977,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
          still type-checks against the member slot -- a value-type-object
          member is an inline struct, so `NULL` won't assign; give it the
          compound-literal zero instead. */
-      buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), ", kmiss);
+      buf_printf(b, "(sp_raise_cls(\"ArgumentError\", \"%s\"), ", c_lit_text(kmiss));
       if (comp_ty_value_obj(c, ivt))
         buf_printf(b, "(sp_%s){0})", c->classes[ty_object_class(ivt)].c_name);
       else
@@ -23553,7 +22703,7 @@ static void emit_super_exception(Compiler *c, int id, Scope *s, const char *unam
     const char *scn = class_ruby_name(c, s->class_id);
     if (!scn) scn = c->classes[s->class_id].name;
     buf_printf(b, "if (_xi%d < 0) sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"); ",
-               pk, uname, scn);
+               pk, c_lit_text(uname), scn);
   }
   for (int q = 0; q < xn; q++) {
     int xm = xr[q].mi, pf = scope_proc_form_of(c, xm);
@@ -23898,10 +23048,15 @@ static void emit_super_class_object_target(Compiler *c, int id, Scope *s, int mi
   emit_super_call_tail(c, id, s, mi, 1, b);
 }
 
+/* Does super node id stand in the default of a parameter of s? */
+static int super_in_default(Compiler *c, int id, const Scope *s) {
+  for (int i = 0; s->pdefault && i < s->nparams; i++)
+    if (s->pdefault[i] >= 0 && nt_subtree_contains(c->nt, s->pdefault[i], id)) return 1;
+  return 0;
+}
 static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
-  int defcls = c->scopes[mi].class_id;
-  int pf = defcls >= 0 && class_is_exc_reopen(c, defcls) ? scope_proc_form_of(c, mi) : -1;
-  if (pf >= 0) {
+  int defcls = c->scopes[mi].class_id, pf = scope_proc_form_of(c, mi);
+  if (pf >= 0 && defcls >= 0 && class_is_exc_reopen(c, defcls)) {
     Buf call = {0};
     buf_printf(&call, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[pf]), g_cg.self.self);
     emit_super_call_tail(c, id, s, pf, 1, &call);
@@ -23909,6 +23064,27 @@ static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Bu
     free(call.p);
     return;
   }
+  /* (the stand-in behind a mixin that runs late, `= super`, answers what the proc form does) */
+  int from = proc_form_source(c, (int)(s - c->scopes));
+  if (pf >= 0 && defcls >= 0 && (from >= 0 ? &c->scopes[from] : s)->super_behind && repr_self_boxed(c, pf)) {
+    Buf call = {0};
+    buf_printf(&call, "%s(", mc_method(c, &c->scopes[pf]));
+    emit_reopen_self_boxed(c, s, &call);
+    emit_super_call_tail(c, id, s, pf, 1, &call);
+    emit_reopen_pf_result(c, id, pf, call.p, b);
+    free(call.p);
+    return;
+  }
+  /* (a yielding method of Object's, or a top-level def, has no function but its proc form) */
+  if (pf >= 0 && super_in_default(c, id, s)) {   /* (a default is filled in at the call, which has no block of the method's) */
+    emit_super_unsupported(c, id, "a super in a parameter's default, into a yielding method of Object's", NULL, b);
+    return;
+  }
+  if (pf >= 0 && !cplan_super_dropped(c, id)) {
+    emit_super_unsupported(c, id, "a super whose value is read, or with a block of its own, into a yielding method of Object's", NULL, b);
+    return;
+  }
+  if (pf >= 0) mi = pf;
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
   /* A top-level def takes no self. */
   if (defcls < 0) {
@@ -24265,7 +23441,7 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
     if (error != FSE_NONE) {
       buf_puts(b, "({ ");
       int args = zsuper_pack(c, s, zsuper_has_keywords(c, s), b);
-      buf_printf(b, "sp_raise_super_nomethod_args(%s, \"%s\", _t%d, %d); %s; })", rc, uname, args,
+      buf_printf(b, "sp_raise_super_nomethod_args(%s, \"%s\", _t%d, %d); %s; })", rc, c_lit_text(uname), args,
                  error == FSE_MISSING, tail);
     } else {
       /* (the arguments the super passes, where they are known: a method whose parameters are its `...` alone
@@ -24276,18 +23452,18 @@ static void emit_super_class_method(Compiler *c, int id, Scope *s, const Scope *
       Buf eb; memset(&eb, 0, sizeof eb);
       emit_super_blockarg_effect(c, id, &eb);
       if (args >= 0)
-        buf_printf(b, "(sp_raise_super_nomethod_args(%s, \"%s\", ({ %s%s_t%d; }), %d), %s)", rc, uname, ab.p, eb.p ? eb.p : "",
+        buf_printf(b, "(sp_raise_super_nomethod_args(%s, \"%s\", ({ %s%s_t%d; }), %d), %s)", rc, c_lit_text(uname), ab.p, eb.p ? eb.p : "",
                    args, def_takes_forwarding(c->nt, s->def_node) && def_lead_count(c, s->def_node) == 0, tail);
       else if (eb.p)
-        buf_printf(b, "(({ %s0; }), sp_raise_super_nomethod(%s, \"%s\"), %s)", eb.p, rc, uname, tail);
-      else buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", rc, uname, tail);
+        buf_printf(b, "(({ %s0; }), sp_raise_super_nomethod(%s, \"%s\"), %s)", eb.p, rc, c_lit_text(uname), tail);
+      else buf_printf(b, "(sp_raise_super_nomethod(%s, \"%s\"), %s)", rc, c_lit_text(uname), tail);
       free(ab.p); free(eb.p);
     }
     return;
   }
   const char *scn2 = class_ruby_name(c, s->class_id);
   if (!scn2) scn2 = c->classes[s->class_id].name;
-  buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for %s\"), %s)", uname, scn2, tail);
+  buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for %s\"), %s)", c_lit_text(uname), scn2, tail);
 }
 
 static void emit_super_value(Compiler *c, int id, Buf *b) {
@@ -24487,7 +23663,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     if (args < 0) {
       free(ab.p);
       buf_printf(b, "(sp_raise_cls(\"NoMethodError\", \"super: no superclass method '%s' for an instance of %s\"), %s)",
-                 uname, scn, raise_tail_value_node(c, id));
+                 c_lit_text(uname), scn, raise_tail_value_node(c, id));
       return;
     }
     /* CRuby's NoMethodError carries the call: the method's name, the arguments the super passes, evaluated first,
@@ -24502,7 +23678,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     emit_call_self_boxed(c, id, &sb);
     buf_printf(b, "sp_raise_nomethod_obj(\"%s'%s' for an instance of %s\", sp_box_sym(sp_sym_intern(\"%s\")), %s, _t%d); "
                   "(const char *)0; })), %s)",
-               fwd_only ? "undefined method " : "super: no superclass method ", uname, scn, uname, sb.p, args,
+               fwd_only ? "undefined method " : "super: no superclass method ", c_lit_text(uname), scn, c_lit_text(uname), sb.p, args,
                raise_tail_value_node(c, id));
     free(sb.p);
     return;
@@ -30424,6 +29600,15 @@ static void scan_prologue_features(Compiler *c) {
       }
     }
   }
+  PollPlanEnv penv = {
+    .uses_traps = g_cgp.uses_traps,
+    .uses_threads = g_cgp.uses_threads,
+    .uses_finalizers = g_cgp.uses_finalizers,
+    .scope_has_begin = scope_has_begin,
+    .dedit_on = dedit_on,
+    .view_depth = view_depth,
+  };
+  poll_plan_set_env(&penv);
   for (int i = 0; g_cgp.records_re_home && i < nt->count; i++)
     if (nt_kind(nt, i) == NK_DefNode) mark_default_literals((NodeTable *)nt, nt_ref(nt, i, "parameters"));
   /* A non-empty symbol table needs the symbol runtime, unless it holds
@@ -31728,7 +30913,7 @@ static int ext_name_taken(const char **names, int n, const char *name) {
 void emit_attr_ivar_thunk_body(Compiler *c, int ci, int w, const char *ivar, Buf *thunks) {
   buf_printf(thunks, "  %s *_self = ", class_ctype(c, ci));
   emit_unbox_text(c, ty_object(ci), "self", thunks);
-  buf_printf(thunks, ";\n  sp_sym _sy = sp_sym_intern(\"%s\");\n", ivar);
+  buf_printf(thunks, ";\n  sp_sym _sy = sp_sym_intern(\"%s\");\n", c_lit_text(ivar));
   if (w) {
     buf_puts(thunks, "  ");
     emit_frozen_obj_guard(c, ci, "_self", thunks);
@@ -34475,7 +33660,7 @@ static void emit_exc_new_argc_arm(Compiler *c, int xci, int im, int n, Buf *b) {
   char am[256];
   buf_printf(b, "case %d: ", n);
   if (ctor_arity_error(c, xci, im, n, am, sizeof am)) {
-    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); return NULL;\n", am);
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); return NULL;\n", c_lit_text(am));
     return;
   }
   Scope *is = &c->scopes[im];

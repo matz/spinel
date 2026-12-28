@@ -1,0 +1,36 @@
+undefined method '[]' for class String
+:[]
+[0]
+undefined method '[]' for class String
+:[]
+["k"]
+undefined method '[]' for module Comparable
+:[]
+[0]
+undefined method '[]' for module Comparable
+:[]
+["k"]
+undefined method '[]' for class Plain
+:[]
+[0]
+undefined method '[]' for class Plain
+:[]
+["k"]
+7
+undefined method '[]' for class String
+:[]
+[nil]
+undefined method '[]' for class String
+:[]
+[:a]
+undefined method '[]' for class String
+:[]
+[0]
+undefined method '[]' for class String
+:[]
+[0]
+{1 => 2}
+[1]
+["x"]
+3
+[]

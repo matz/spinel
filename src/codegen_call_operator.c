@@ -2252,6 +2252,8 @@ static int emit_str_clear_arm(Compiler *c, int id, const NodeTable *nt, int recv
 }
 
 static void emit_unary_sign_arm(Compiler *c, int id, const char *name, int recv, TyKind rt, Buf *b) {
+  /* (a receiver that raises, `-a.zork`: its raise is the value) */
+  if (rt == TY_UNKNOWN && operand_only_raises(c, recv)) { emit_expr(c, recv, b); return; }
   if (rt == TY_POLY) {
     buf_puts(b, name[0] == '-' ? "sp_poly_neg_chk(" : "sp_poly_uplus_chk(");
     emit_expr(c, recv, b); buf_puts(b, ")");

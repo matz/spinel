@@ -83,7 +83,7 @@ static int view_stmt = -1;   /* the innermost statement entry, or -1 */
 static int view_sp;
 static int view_nodes;   /* the entries that view a node (all but VK_ARM) */
 
-ArmCtx g_arm = { -1, -1, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1 };
+ArmCtx g_arm = { -1, -1, 0, 0, -1, -1, -1, -1, NULL, NULL, NULL, 0, NULL, NULL, -1, -1, -1, -1 };
 
 /* Argument-hoist overrides: emit_args_filled pre-evaluates GC-hazardous
    call arguments into rooted temps; emit_expr then substitutes the temp
@@ -380,6 +380,7 @@ int view_push_arm(int pd_skip, int prbd_skip, int builtin_arm) {
   g_arm.pd_skip = pd_skip;
   g_arm.prbd_skip = prbd_skip;
   g_arm.builtin_arm = builtin_arm;
+  g_arm.facts_call = 0;
   g_arm.arm_cls = NULL;
   return tok;
 }

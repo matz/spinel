@@ -1,0 +1,48 @@
+40
+40
+5
+nil
+[5, :all]
+6
+7
+8
+5
+[5, 6, 7, 8, 9]
+64
+"at 3"
+4
+3
+3
+"aa"
+[2, 4, 6]
+can't iterate from Float
+[4, 3]
+[4, 8]
+[5, 6]
+[4, 5]
+[3, nil]
+16
+20
+"sum 4"
+[true, true, true, false, false]
+[false, false, false, false, 3]
+[5, 6, 7]
+["a", "b"]
+map: can't iterate from NilClass
+select: can't iterate from NilClass
+sort_by: can't iterate from NilClass
+uniq: can't iterate from NilClass
+each_slice: can't iterate from NilClass
+each_cons: can't iterate from NilClass
+zip: can't iterate from NilClass
+inject: can't iterate from NilClass
+sum: can't iterate from NilClass
+any?: can't iterate from NilClass
+all?: can't iterate from NilClass
+find_index: can't iterate from NilClass
+with_index: can't iterate from NilClass
+[2, 4, 6]
+[2, 4]
+true
+1..3
+10

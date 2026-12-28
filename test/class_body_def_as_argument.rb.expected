@@ -1,0 +1,16 @@
+32
+16
+9
+1
+:fetch
+[1, 2]
+[1, 3]
+added a
+note a
+added b
+note b
+[[:a], [:b, :x, :y], [:c], [:d], [:e]]
+true
+false
+4
+:e

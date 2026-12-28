@@ -1072,8 +1072,9 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
       buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d %s _t%d%s; _t%d++) {\n",
                  P->tloop, lo_b.p ? lo_b.p : "0", P->tloop, P->excl ? "<" : "<=", P->thi, limit, P->tloop);
     else
-      buf_printf(g_pre, "for (sp_int _t%d = %s; _t%d <= _t%d - _t%d.excl%s; _t%d++) {\n",
-                 P->tloop, lo_b.p ? lo_b.p : "0", P->tloop, P->thi, P->trange, limit, P->tloop);
+      /* (the limit first: with no member to read, an end at the least Integer is not stepped below) */
+      buf_printf(g_pre, "for (sp_int _t%d = %s; 1%s && _t%d <= _t%d - _t%d.excl; _t%d++) {\n",
+                 P->tloop, lo_b.p ? lo_b.p : "0", limit, P->tloop, P->thi, P->trange, P->tloop);
     /* a loop that may not end takes the polls `loop` takes */
     if (P->endless) {
       int chunk = lazy_pipe_chunks(P);

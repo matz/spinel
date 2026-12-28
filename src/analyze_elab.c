@@ -5751,9 +5751,15 @@ int elab_mixin_has_method(Compiler *c, int cls, const char *name) {
   return c->lrec && c->lrec->recorded && name && lr_side_mixin_has_method(c, cls, 0, name);
 }
 
+/* (of Object and Kernel, and of main's defs and includes; mod: ...and of this module, -1 for none) */
+static int elab_object_has_method_m(Compiler *c, int mod, const char *nm);
 /* See analyze.h. */
 int elab_module_has_method(Compiler *c, int mod, const char *nm) {
   if (!c->lrec || !nm || mod < 0 || mod >= c->nclasses) return 0;
+  return elab_object_has_method_m(c, mod, nm) || builtin_id_has_instance_method(class_builtin_parent(c, mod), nm);
+}
+int elab_object_has_method(Compiler *c, const char *nm) { return !c->lrec || !c->lrec->recorded || elab_object_has_method_m(c, -1, nm); }
+static int elab_object_has_method_m(Compiler *c, int mod, const char *nm) {
   /* (the module's chain from its origin, then Object's from Object itself, its prepends too, depth 1: its
      reopening's and main's top-level includes, and Kernel's reopening) */
   LrModMemo seen;
@@ -5770,7 +5776,7 @@ int elab_module_has_method(Compiler *c, int mod, const char *nm) {
       if (km->mix[i].kind == LR_INCLUDE && lr_mixin_has_m(c, &km->mix[i], LR_MAIN, nm, 0, &seen)) { found = 1; break; }
   }
   lr_memo_free(&seen);
-  return found || builtin_id_has_instance_method(class_builtin_parent(c, mod), nm);
+  return found;
 }
 /* ...does the node run whenever the program does, each node on the way up to the main file's top level one of a
    straight-line form: a statement list, a class or module body or a `class << x` body, a `begin` with no rescue or
@@ -13941,6 +13947,21 @@ static int lr_refl_cell_table(Compiler *c, const char *name, int cside) {
       if (r->hist[h].v[j].kind == LR_REMOVE) return 1;
   return 0;
 }
+/* Does Object's history h hold a def inside a statement of a reopened Kernel's
+   body (kr_object_arms), which Kernel's own lists name? */
+static int lr_kernel_inner(const Compiler *c, const LrHist *h) {
+  if (h->a < 0 || h->b || h->a != comp_core_class(c, CORE_OBJECT)) return 0;
+  for (int j = 0; j < h->n; j++)
+    if (h->v[j].kind == LR_DEF && nt_int(c->nt, h->v[j].node, "kernel_inner", 0)) return 1;
+  return 0;
+}
+/* See analyze.h. */
+int elab_kernel_inner(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  int oc = comp_core_class(c, CORE_OBJECT);
+  const LrHist *h = r && r->recorded && oc >= 0 && name ? lr_hist(c->lrec, oc, 0, name, 0) : NULL;
+  return h && lr_kernel_inner(c, h);
+}
 /* the first version of history h, NULL for none */
 static const LrDef *lr_first_version(const LrHist *h) {
   for (int j = 0; j < h->n; j++) if (lr_is_version(&h->v[j])) return &h->v[j];
@@ -14493,7 +14514,8 @@ static void lr_late_make(Compiler *c) {
              constant those of the classes of its chain and of a module) */
           if (ls == 2 || (rq ? rconst : (ch || query) && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver"))))) {
             int core, lk = lr_class_ref_at(c, nt_ref(c->nt, id, "receiver"), &core);
-            if (ls == 2 ? lk >= LR_MAIN && lk != y->a : !lr_list_may_list(c, id, y->a)) continue;
+            if ((ls == 2 ? lk >= LR_MAIN && lk != y->a : !lr_list_may_list(c, id, y->a)) &&
+                !(lk >= 0 && lk == comp_core_class(c, CORE_KERNEL) && lr_kernel_inner(c, y))) continue;
           }
         }
         int before = lr_call_before(c, y, id, 0, &win, &w);
@@ -18451,7 +18473,7 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
   if (physical && lr_vis_cellable(c, h, t)) return -1;
   for (int id = an_calls_named_first(c, h->name); id >= 0; id = an_calls_named_next(id))
     if (nt_kind(nt, id) == NK_CallNode && sp_streq(nt_str(nt, id, "name"), h->name) &&
-        (nt_ref(nt, id, "receiver") >= 0 || nt_str(nt, id, "vis_enforce")) && lr_vis_call_ahead(c, h, t, v, pv, pw, id, unmapped))
+        (nt_ref(nt, id, "receiver") >= 0 || nt_vis_enforce(nt, id)) && lr_vis_call_ahead(c, h, t, v, pv, pw, id, unmapped))
       return lr_vis_cellable(c, h, t) ? -1 : v->vis;
   /* (and a send of the name by a literal Symbol, `x.public_send(:m)`, as
      lr_readers reads one, or of a name the record cannot read) */
@@ -18746,13 +18768,18 @@ int elab_kernel_def_vis_at(Compiler *c, int node, const char *name) {
   return lr_vis(bvis);
 }
 int elab_main_history_marked(Compiler *c, const char *name, const char *mark) {
-  ElabVersion vs[32];
-  int n = elab_history_versions(c, LR_MAIN, 0, name, vs, 32);
-  /* (-1: more versions than the buffer holds, or no record: unsure, which a
-     caller that must not answer past a marked version reads as marked) */
-  if (n < 0) return 1;
-  for (int i = 0; i < n; i++)
-    if (nt_int(c->nt, vs[i].v->node, mark, 0)) return 1;
+  /* (a def inside a statement of the Kernel body is Object's only, where it stands: kr_object_arms) */
+  int on[2] = { LR_MAIN, c->lrec ? lr_core(c->lrec, CORE_OBJECT) : -1 };
+  for (int k = 0; k < 2; k++) {
+    ElabVersion vs[32];
+    if (k && on[k] < 0) break;
+    int n = elab_history_versions(c, on[k], 0, name, vs, 32);
+    /* (-1: more versions than the buffer holds, or no record: unsure, which a
+       caller that must not answer past a marked version reads as marked) */
+    if (n < 0) return 1;
+    for (int i = 0; i < n; i++)
+      if (nt_int(c->nt, vs[i].v->node, mark, 0)) return 1;
+  }
   return 0;
 }
 ElabStamp elab_stamp(Compiler *c) {
@@ -18888,7 +18915,7 @@ static int lr_makes_unread(Compiler *c, int id) {
   const char *n = nt_str(nt, id, "name");
   int ac, recv = nt_ref(nt, id, "receiver");
   const int *av = nt_call_args(nt, id, &ac);
-  if (nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce")) return 1;   /* (a send of a definer, made the call it sends) */
+  if (nt_send_blind(nt, id) || nt_vis_enforce(nt, id)) return 1;   /* (a send of a definer, made the call it sends) */
   if (is_send_family(n)) {
     const char *sent = call_sent_name(nt, id, NULL);
     return !sent || lr_makes_methods(sent);
@@ -35934,6 +35961,14 @@ int elab_removes_name(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
+int elab_takes_name(Compiler *c, int cls, const char *name) {
+  const LrHist *h = c->lrec && c->lrec->recorded ? lr_hist(c->lrec, cls, 0, name, 0) : NULL;
+  for (int i = 0; h && i < h->n; i++)
+    if (h->v[i].kind == LR_UNDEF || h->v[i].kind == LR_REMOVE) return 1;
+  const ClassInfo *k = &c->classes[cls];
+  return (k->nremoves && name_list_has(k->removes, k->nremoves, name)) || (k->nundefs && name_list_has(k->undefs, k->nundefs, name));
+}
+
 int elab_mixin_module(Compiler *c, const LrMixin *m) {
   if (m->mod >= 0) return m->mod;
   NodeKind k = m->ref >= 0 ? nt_kind(c->nt, m->ref) : NK_NilNode;
@@ -39676,7 +39711,7 @@ int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int
       if (v->kind == LR_DEF) {
         if (!v->unplaced && !v->body && !v->may &&
             !nt_int(c->nt, v->node, "cond_lone_disp", 0) &&
-            !nt_int(c->nt, v->node, "ver_in_md_guard", 0)) {
+            !an_in_md_guard(c->nt, comp_parent_map(c), v->node)) {
           LoadPoint vp = elab_point_of(c, v->node);
           if (vp.region >= 0 && (p.region < 0 || (elab_cmp(vp, p) == PROG_BEFORE && !lr_may_not_have_run(c, v, p))))
             return -1; /* unconditional program def supersedes ancestor LR_VIS */
@@ -40013,8 +40048,7 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls) {
   if (!ss || sn == 0) {
     int niln = nt_new_node(nt, "NilNode");
     nt_node_set_int(nt, niln, "node_line", nt_int(nt, id, "node_line", 0));
-    const char *nf = nt_str(nt, id, "node_file");
-    if (nf) nt_node_set_str(nt, niln, "node_file", nf);
+    nt_node_set_int(nt, niln, "node_file", nt_int(nt, id, "node_file", 0));
     comp_grow_node_arrays(c);
     bb = nt_arr(nt, list, "body", &bn);
     int *out = sp_xmalloc(sizeof(int) * (size_t)bn);

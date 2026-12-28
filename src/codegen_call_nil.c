@@ -1066,11 +1066,11 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   /* the two are the arms of a choice on the receiver, as a dispatch
      switch's are: --plan-check stamps each as an arm (ucall_arm_push) */
   ucall_arm_push();
-  /* (a user's == beside a NilClass#== of another type gives its own type: cplan_nil_object_eq_boxed) */
+  /* (a user's == beside a NilClass#== of another type gives its own type: cplan_nil_object_eq_target) */
   TyKind ort = repr_as_ty(c, r);
-  int umi = ty_is_object(ort) ? call_target(c, id, ty_object_class(ort), nt_str(nt, id, "name"), 0, NULL) : -1;
+  int umi = -1;
   if (!stmt && repr_of(c, id).kind == RK_BOXED &&
-      cplan_nil_object_eq_boxed(c, id, nt_str(nt, id, "name"), ort)) {
+      cplan_nil_object_eq_target(c, id, nt_str(nt, id, "name"), ort, &umi)) {
     Buf ub = {0};
     /* (in the method's own type, which an argument that is boxed left boxed; Object's gives a bool) */
     TyKind ut = umi < 0 ? TY_BOOL : (TyKind)c->scopes[umi].ret;
@@ -1117,7 +1117,7 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     if (nops.len) buf_printf(&nb, "({ %s%s; }), ", nops.p, nstage.p);
     else if (nstage.len) buf_printf(&nb, "%s, ", nstage.p);
     buf_printf(&nb, "sp_exc_stage_recv(sp_box_nil()), sp_raise_cls(\"NoMethodError\", \"%s method '%s' called for nil\"), %s)",
-               cvis == SP_VIS_PROTECTED ? "protected" : "private", nt_str(nt, id, "name"), pv.p);
+               cvis == SP_VIS_PROTECTED ? "protected" : "private", c_lit_text(nt_str(nt, id, "name")), pv.p);
     free(pv.p);
   }
   if (stmt) buf_printf(&nv, "(void)(%s)", nb.p ? nb.p : "0");

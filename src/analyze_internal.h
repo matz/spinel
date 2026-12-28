@@ -1669,6 +1669,7 @@ int undo_env_enum(Compiler *c);   /* a call on ENV's snapshot back onto its vari
    reads (setting *lit_shared = 1 if any ENV read has multiple parents). */
 void an_env_flow_info(Compiler *c, int n0, int *has_lit, int *has_val,
                       int *lit_shared, int **lit_calls, int *nlit_calls);
+int desugar_open_range_walk(Compiler *c);
 int desugar_obj_range_via_a(Compiler *c);
 int mixin_def_module(Compiler *c, Scope *src);   /* the module whose own method a copy is */
 int desugar_dir_surface(Compiler *c);
@@ -1721,6 +1722,7 @@ void analyze_cond_def_groups(Compiler *c);
 int desugar_vis_section_words(Compiler *c);   /* send(:private) -> private, EV == 5 ? private : public -> the arm */
 int desugar_vis_section_conds(Compiler *c);   /* private if c; def m -> v = 3 if c; def m; private :m if v == 3 */
 int desugar_and_or_defs(Compiler *c);
+int desugar_def_call_args(Compiler *c);
 int desugar_mixin_stand_ins(Compiler *c);
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);

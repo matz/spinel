@@ -1,0 +1,5 @@
+test/exception_own_full_message_keywords.rb:13:in '<main>': a (RuntimeError)
+a (RuntimeError)
+expected true or false as highlight: 3
+expected true or false as highlight: 3
+a (RuntimeError)!

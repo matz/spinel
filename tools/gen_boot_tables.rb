@@ -178,7 +178,14 @@ def generate
   meta = []
   all_libs.each do |l|
     entries = []
-    collect_entries(parsed[l[:lib]], "", l[:addon], native_classes, entries)
+    # A file may name its entries itself (`# boot-entries: r:Process.detach ...`), where the names its defs give
+    # would bring it into programs that only share a method's name.
+    listed = File.read(l[:path])[/^# boot-entries:(.*)$/, 1]
+    if listed
+      entries = listed.split
+    else
+      collect_entries(parsed[l[:lib]], "", l[:addon], native_classes, entries)
+    end
     entries = entries.uniq.sort
     arr_name = "sp_gen_boot_#{c_ident(l[:lib])}"
     emit_str_array(out, arr_name, entries)

@@ -725,6 +725,7 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
         buf_printf(b, " _t%d->default_nil = _t%d->default_nil;", trp, to);
       if (rt == TY_SYM_POLY_HASH || rt == TY_STR_POLY_HASH || rt == TY_POLY_POLY_HASH)   /* the dproc variants */
         buf_printf(b, " _t%d->dproc = _t%d->dproc; _t%d->dproc_self = _t%d->dproc_self;", trp, to, trp, to);
+      if (rt == TY_SYM_POLY_HASH) buf_printf(b, " _t%d->ident = _t%d->ident;", trp, to);   /* (the general one's _replace copies it) */
       buf_puts(b, " }");
     }
     buf_printf(b, " _t%d; })", trp);
@@ -1604,7 +1605,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         int tv = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _v%d = ", tv); emit_boxed(c, argv[0], b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_v%d); sp_OpenStruct_set(", tv); emit_expr(c, recv, b);
-        buf_printf(b, ", sp_sym_intern(\"%s\"), _v%d); _v%d; })", mem, tv, tv);
+        buf_printf(b, ", sp_sym_intern(\"%s\"), _v%d); _v%d; })", c_lit_text(mem), tv, tv);
         return 1;
       }
     }
@@ -1612,7 +1613,7 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
        a method of its own (ostruct_keeps_method) */
     if (argc == 0 && !ostruct_keeps_method(name)) {
       buf_puts(b, "sp_OpenStruct_get("); emit_expr(c, recv, b);
-      buf_printf(b, ", sp_sym_intern(\"%s\"))", name);
+      buf_printf(b, ", sp_sym_intern(\"%s\"))", c_lit_text(name));
       return 1;
     }
   }

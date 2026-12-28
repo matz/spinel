@@ -70,6 +70,13 @@ static void emit_exc_answer(Compiler *c, int id, const char *box, Buf *b) {
   else emit_unbox_repr(c, repr_rendered(c, t, h), box, b);
 }
 
+/* A text the runtime made (its bytes), in the representation selected for this call. */
+static void emit_exc_text_answer(Compiler *c, int id, const char *text, Buf *b) {
+  if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "sp_box_str_new(%s)", text);
+  else if (native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id)) buf_printf(b, "sp_strface_h_bytes(%s)", text);
+  else buf_puts(b, text);
+}
+
 /* A written send can pass arguments and a block to a Ruby override.
    The ordinary dispatch binds them to the selected exception class.
    Its setup follows the receiver, inside the call's evaluation site. */
@@ -189,17 +196,23 @@ static int emit_exc_detailed_options(Compiler *c, int id, int recv, int argc, co
   int te = ++g_tmp, th = ++g_tmp;
   g_cgp.uses_symbols = 1;
   int sym = comp_sym_intern(c, "highlight");
+  Buf call = {0};
+  Buf *out = b;
+  b = &call;
   buf_printf(b, "({ sp_Exception *_e%d = sp_exc_detailed_receiver(_t%d); ", te, tr);
   buf_printf(b, "sp_bool _found%d; sp_bool _h%d = sp_exc_highlight_check("
                 "sp_poly_hash_get_pair_val(_t%d, sp_box_sym(%d), &_found%d)); ",
              th, th, kh, sym, th);
   buf_printf(b, "const char *_msg%d = %s(_e%d); ", te,
              exc_has_user_msg_override(c) ? "sp_user_exc_message" : "sp_exc_message", te);
-  int boxed = repr_of(c, id).kind == RK_BOXED;
+  int boxed = repr_of(c, id).kind == RK_BOXED || native_handle_wanted(c, id);
   if (boxed) buf_puts(b, "sp_box_str_new(");
   buf_printf(b, "_h%d ? sp_exc_detailed_highlight(_e%d, _msg%d) : "
                 "sp_exc_detailed_text(_e%d, _msg%d)", th, te, te, te, te);
   buf_puts(b, boxed ? "); })" : "; })");
+  if (boxed) emit_exc_answer(c, id, call.p, out);
+  else buf_puts(out, call.p);
+  free(call.p);
   return 1;
 }
 
@@ -318,6 +331,7 @@ static void emit_full_message_tail(Compiler *c, int id, int kh, Buf *b) {
 static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int full,
                                  int argc, const int *argv, Buf *b) {
   int t;
+  Buf text = {0};
   if (is_sub) {
     t = ++g_tmp;
     Buf rbm = expr_buf(c, recv);
@@ -331,15 +345,19 @@ static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int 
   }
   if (!full) {
     const char *mfn = exc_has_user_msg_override(c) ? "sp_user_exc_message" : "sp_exc_message";
-    buf_printf(b, "sp_exc_detailed_text(_t%d, %s(_t%d))", t, mfn, t);
+    buf_printf(&text, "sp_exc_detailed_text(_t%d, %s(_t%d))", t, mfn, t);
+    emit_exc_text_answer(c, id, text.p, b);
+    free(text.p);
     return;
   }
   /* full_message: its keywords (evaluated after the receiver) and, for an
      exception never raised, the place the call stands; the runtime asks for
      the text (#message, or the program's own detailed_message) */
   int kh = argc == 1 && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode ? emit_full_message_keywords(c, argv[0]) : 0;
-  buf_printf(b, "sp_exc_full_message_kw((sp_Exception *)_t%d, ", t);
-  emit_full_message_tail(c, id, kh, b);
+  buf_printf(&text, "sp_exc_full_message_kw((sp_Exception *)_t%d, ", t);
+  emit_full_message_tail(c, id, kh, &text);
+  emit_exc_text_answer(c, id, text.p, b);
+  free(text.p);
 }
 
 static int exc_poly_acc_known(Compiler *c, const char *m) {
@@ -504,10 +522,12 @@ static int emit_exc_poly_arms(Compiler *c, int id, const NodeTable *nt, const ch
     free(rb.p);
     int kh = emit_full_message_keywords(c, argv[0]);
     int unwrap = repr_of(c, id).as_ty == TY_STRING;
-    if (unwrap) buf_puts(b, "sp_poly_to_s(");
-    buf_printf(b, "sp_poly_exc_full_message(_t%d, ", tr);
-    emit_full_message_tail(c, id, kh, b);
-    if (unwrap) buf_puts(b, ")");
+    Buf call = {0};
+    buf_printf(&call, "%ssp_poly_exc_full_message(_t%d, ", unwrap ? "sp_poly_to_s(" : "", tr);
+    emit_full_message_tail(c, id, kh, &call);
+    if (unwrap) { buf_puts(&call, ")"); emit_exc_text_answer(c, id, call.p, b); }
+    else buf_puts(b, call.p);
+    free(call.p);
     return 1;
   }
   if (argc == 0 && (exc_poly_acc_known(c, name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
@@ -526,24 +546,31 @@ static int emit_exc_poly_arms(Compiler *c, int id, const NodeTable *nt, const ch
     }
     if (mk == EXCM_DETAILED_MESSAGE && exc_has_user_msg_override(c)) {
       int t = ++g_tmp;
-      buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b); buf_puts(b, "; ");
-      emit_gc_root_tmp(c, TY_POLY, t, b);
-      buf_printf(b, " sp_Exception *_e%d = ", t); emit_poly_is_exc_test(t, b);
-      buf_printf(b, " ? (sp_Exception *)_t%d.v.p : NULL; "
+      Buf text = {0};
+      buf_printf(&text, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, &text); buf_puts(&text, "; ");
+      emit_gc_root_tmp(c, TY_POLY, t, &text);
+      buf_printf(&text, " sp_Exception *_e%d = ", t); emit_poly_is_exc_test(t, &text);
+      buf_printf(&text, " ? (sp_Exception *)_t%d.v.p : NULL; "
                     "_e%d ? sp_exc_detailed_text(_e%d, sp_user_exc_message(_e%d))"
                     " : sp_poly_to_s(sp_poly_exc_acc_m(_t%d, \"%s\")); })",
                  t, t, t, t, t, name);
+      emit_exc_text_answer(c, id, text.p, b);
+      free(text.p);
       return 1;
     }
     int unwrap_s = repr_of(c, id).as_ty == TY_STRING;
-    if (unwrap_s) buf_puts(b, "sp_poly_to_s(");
+    Buf text = {0};
+    if (unwrap_s) buf_puts(&text, "sp_poly_to_s(");
     if (mk == EXCM_FULL_MESSAGE) {
-      buf_puts(b, "sp_poly_exc_full_message("); emit_expr(c, recv, b);
-      buf_puts(b, ", "); emit_full_message_tail(c, id, 0, b);
+      /* the place the call stands, for an exception never raised */
+      buf_puts(&text, "sp_poly_exc_full_message("); emit_expr(c, recv, &text);
+      buf_puts(&text, ", "); emit_full_message_tail(c, id, 0, &text);
     } else {
-      buf_puts(b, "sp_poly_exc_acc_m("); emit_expr(c, recv, b); buf_printf(b, ", \"%s\")", name);
+      buf_puts(&text, "sp_poly_exc_acc_m("); emit_expr(c, recv, &text); buf_printf(&text, ", \"%s\")", name);
     }
-    if (unwrap_s) buf_puts(b, ")");
+    if (unwrap_s) { buf_puts(&text, ")"); emit_exc_text_answer(c, id, text.p, b); }
+    else buf_puts(b, text.p);
+    free(text.p);
     return 1;
   }
   return 0;
@@ -581,7 +608,16 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
     g_cg.arm.sn_skip = id;
     nt_set_safe_nav((NodeTable *)c->nt, id, 0);
   }
-  if (so) emit_oint_expr(c, id, at, b);
+  if (is_exception_full_message(name)) {   /* (its keywords' setup reads the boxed receiver) */
+    Buf call = {0}, pre = {0};
+    Buf *saved = g_pre;
+    g_pre = &pre;
+    emit_expr(c, id, &call);
+    g_pre = saved;
+    buf_printf(b, "({ %s%s; })", pre.p ? pre.p : "", call.p);
+    free(call.p); free(pre.p);
+  }
+  else if (so) emit_oint_expr(c, id, at, b);
   else emit_expr(c, id, b);
   if (sn) nt_set_safe_nav((NodeTable *)c->nt, id, 1);
   g_cg.arm.sn_skip = sv_sn;
@@ -919,15 +955,6 @@ static void raise_site_label(Compiler *c, int id, char *out, size_t cap) {
   else if (blocks > 1) snprintf(out, cap, "block (%d levels) in %s", blocks, frame);
   else snprintf(out, cap, "%s", frame);
 }
-static void raise_site_cstr(Buf *b, const char *s) {
-  buf_puts(b, "\"");
-  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-    if (*p == '"' || *p == '\\') buf_printf(b, "\\%c", *p);
-    else if (*p < 0x20 || *p >= 0x7f || *p == '?') buf_printf(b, "\\%03o", *p);
-    else buf_printf(b, "%c", *p);
-  }
-  buf_puts(b, "\"");
-}
 /* The raise point's frame for node id, as `SP_RS(file, line, label)`: label
    is the builtin method's that raises (`Integer#/`), or NULL for the frame the
    code runs in. Answers 0, writing nothing, where none is kept: a --debug
@@ -960,11 +987,7 @@ int emit_source_site(Compiler *c, int id, const char *label, Buf *b) {
   char lab[512];
   if (label) snprintf(lab, sizeof lab, "%s", label);
   else raise_site_label(c, id, lab, sizeof lab);
-  buf_puts(b, "SP_RS(");
-  raise_site_cstr(b, path);
-  buf_printf(b, ", %d, ", ln);
-  raise_site_cstr(b, lab);
-  buf_puts(b, ")");
+  buf_printf(b, "SP_RS(\"%s\", %d, \"%s\")", c_lit_text(path), ln, c_lit_text(lab));
   return 1;
 }
 /* The opening of Hash#fetch's KeyError raise for the fetch at node id:

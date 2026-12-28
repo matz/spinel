@@ -852,6 +852,9 @@ void nt_origin_set(NodeTable *nt, int node, int from, char how, int a);
    The face table's rows describe positional calls, and the two halves that
    read it treat the other shapes alike. */
 int nt_call_args_plain(const NodeTable *nt, int id);
+void nt_interp_flatten(const NodeTable *nt, int id, int **out, int *n, int *cap);
+int interp_is_literal_fold(const NodeTable *nt, int id);
+int str_literal_ascii(const NodeTable *nt, int id);
 
 /* ---- synthetic node construction ----
    Append a freshly-typed node and populate its fields, for desugaring AST
@@ -1155,6 +1158,18 @@ static inline int nt_param_repeated(const NodeTable *nt, int id) {
 #define NT_RE_ASCII_8BIT 128       /* PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT */
 #define NT_RE_WINDOWS_31J 256      /* PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J */
 #define NT_RE_UTF_8 512            /* PM_REGULAR_EXPRESSION_FLAGS_UTF_8 */
+/* Map NT_RE_* Prism option flags to the regexp engine's bitmask. */
+static inline int nt_regexp_engine_flags(int pf) {
+  int f = 0;
+  if (pf & NT_RE_IGNORE_CASE) f |= 1;
+  if (pf & NT_RE_EXTENDED) f |= 8;
+  if (pf & NT_RE_MULTI_LINE) f |= 6;
+  if (pf & NT_RE_UTF_8) f |= 16;
+  if (pf & NT_RE_EUC_JP) f |= 16 | 64;
+  if (pf & NT_RE_WINDOWS_31J) f |= 16 | 128;
+  if (pf & NT_RE_ASCII_8BIT) f |= 32;
+  return f;
+}
 /* A range literal that excludes its end (`a...b`). */
 static inline int nt_range_excl(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_RangeNode && (nt_int(nt, id, "flags", 0) & NT_RANGE_EXCLUDE_END) != 0;

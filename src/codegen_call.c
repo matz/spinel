@@ -25851,35 +25851,7 @@ static int text_is_raise_token(const char *txt) {
   return emitted_no_method(txt) || strncmp(txt, "sp_raise_cls(", 13) == 0;
 }
 
-/* Is this call a reader the emitter lowers to a plain field read -- an
-   attr_reader or Struct member on a statically typed user object, with no
-   `def` of the name winning over it? The same test the reader arm makes, so a
-   call this answers for really is `(recv)->iv_x`. */
-int call_is_field_read(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
-  TyKind rt = repr_as_ty(c, recv);
-  if (!ty_is_object(rt)) return 0;
-  int cid = ty_object_class(rt);
-  if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_native_class) return 0;
-  MethodLookup ml = { .def_class = -1 };
-  if (!call_attr_target(c, id, cid, nm, 0, &ml)) return 0;
-  /* a read that dispatches on the runtime class is a call */
-  if (!comp_ty_value_obj(c, rt) && reader_override_ty(c, id, cid, nm) != TY_UNKNOWN) return 0;
-  return 1;
-}
-
-/* Emission can also read a node from a previously bound temp. */
-int subtree_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = { .ran = view_ran_first };
-  return order_pure_walk(c, id, &w);
-}
-int subtree_code_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = {0};
-  return order_pure_walk(c, id, &w);
-}
+/* call_is_field_read, subtree_is_pure_read, and subtree_code_is_pure_read are defined in order_plan.c. */
 static int plain_is_attr_call(const char *nm) {
   return is_attr_name(nm);
 }

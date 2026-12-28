@@ -721,237 +721,9 @@ int operand_may_allocate(Compiler *c, int id) {
    or an index read of a container someone else may write) or an assignment.
    Ruby fixes argument evaluation to left-to-right; C leaves a call's operand
    order unspecified, so such arguments have to be sequenced into temps. */
-/* Can a builtin operator over scalars (call_is_scalar_op) raise? A
-   quotient of two Integers and any modulo (a Float one too) raise
-   ZeroDivisionError at a divisor that may be zero, which only a nonzero
-   literal rules out; an Integer power raises for an exponent too large
-   (ArgumentError) and for 0 ** -1; any operator but == and != raises for
-   an operand that can be nil. The rest (+, -, * and the comparisons and
-   bit operators) answer for every Integer and Float. */
-int scalar_op_may_raise(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver"), ac = 0;
-  const int *av = call_args(nt, id, &ac);
-  int arg = ac == 1 ? av[0] : -1;
-  if (!is_eq_or_ne(nm) && (node_may_be_nil(c, recv) || node_may_be_nil(c, arg))) return 1;
-  TyKind rt = repr_as_ty(c, recv), at = arg >= 0 ? repr_as_ty(c, arg) : TY_UNKNOWN;
-  int fl = rt == TY_FLOAT || at == TY_FLOAT;
-  if (is_pow_op(nm)) return !fl;
-  if (!is_div_or_mod(nm) || (fl && !is_mod_operator(nm))) return 0;
-  NodeKind k = arg >= 0 ? nt_kind(nt, arg) : NK_NilNode;
-  if (k == NK_IntegerNode) return !nt_str(nt, arg, "bigval") && nt_int(nt, arg, "value", 0) == 0;
-  if (k == NK_FloatNode) return strtod(nt_content(nt, arg) ? nt_content(nt, arg) : "0", NULL) == 0.0;
-  return 1;
-}
-
-/* Does a subtree hold an operator over scalars that can raise
-   (scalar_op_may_raise: `1 / n`, `x % 0.0`, `2 ** e`)? */
-static NtWalkAction operand_op_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  (void)depth;
-  Compiler *c = (Compiler *)ud;
-  if (nt_kind(nt, id) == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id))
-    return NT_WALK_STOP;
-  return NT_WALK_CONTINUE;
-}
-int operand_op_may_raise(Compiler *c, int id) {
-  return nt_walk_preorder(c->nt, id, operand_op_may_raise_cb, c);
-}
-/* ...or, for an argument of sub and gsub, a class variable, constant or Range literal that may raise too */
-static NtWalkAction sub_operand_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  Compiler *c = (Compiler *)ud;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_ClassVariableReadNode && cvar_read_may_raise(c, id))
-    return NT_WALK_STOP;
-  if (nt_kind_is_constant(k))
-    return an_const_read_may_raise(c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
-  if (k == NK_RangeNode && !nt_range_lit_builds(nt, id)) {
-    int l = nt_ref(nt, id, "left"), r = nt_ref(nt, id, "right");
-    TyKind lt = l >= 0 ? repr_as_ty(c, l) : TY_NIL;
-    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_NIL;
-    if (lt != TY_NIL && rt != TY_NIL && !(lt == TY_INT && rt == TY_INT) && !(ty_is_string(lt) && ty_is_string(rt)))
-      return NT_WALK_STOP;
-  }
-  return operand_op_may_raise_cb(nt, id, depth, ud);
-}
-int sub_operand_may_raise(Compiler *c, int id) {
-  return nt_walk_preorder(c->nt, id, sub_operand_may_raise_cb, c);
-}
-/* The block of a call to a builtin that leaves it unused (Array#slice), so
-   the call is typed and emitted as the one without it: a literal block, or
-   a forwarded `&b` whose operand runs nothing. -1 for any other. */
-int call_unused_block(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  int blk = nt_ref(nt, id, "block");
-  if (blk < 0) return -1;
-  if (nt_kind(nt, blk) == NK_BlockNode) return blk;
-  return nt_kind(nt, blk) == NK_BlockArgumentNode && !subtree_has_side_effect(c, blk) ? blk : -1;
-}
-
-/* Does a `case` test its subject against a Regexp (`when /x/`, `when PAT`
- of a Regexp)? The test writes the match state ($~ and its kin), which a
- later sibling reads (`def m(a = (case s when /x/ then 1 end), b = $~)`):
- an effect with no call in the tree. */
-static int case_tests_regexp(Compiler *c, int id) {
-const NodeTable *nt = c->nt;
-int nw = 0; const int *whens = nt_arr(nt, id, "conditions", &nw);
-for (int w = 0; w < nw; w++) {
-  int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
-  for (int i = 0; i < wc; i++) {
-    NodeKind ck = nt_kind(nt, conds[i]);
-    if (ck == NK_RegularExpressionNode || ck == NK_InterpolatedRegularExpressionNode ||
-        repr_as_ty(c, conds[i]) == TY_REGEX)
-      return 1;
-  }
-}
-return 0;
-}
-
-/* See codegen_internal.h. */
-static int node_has_side_effect(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) return 0;
-  if (view_const_read_done(c, id)) return 0;
-  ConstReadEffect ce = an_const_read_effect(c, id);
-  if (ce.class_presence || ce.mixin_guard) return 1;
-  if (k == NK_ConstantPathNode && an_const_read_effect(c, nt_ref(nt, id, "parent")).presence != NULL) return 1;
-  if (nt_is_super_kind(k) ||
-      k == NK_YieldNode || nt_is_write_kind(k))
-    return 1;
-  /* A bare constructor is unobservable only when lookup cannot
-     raise for visibility. A builtin operator over
-     scalars is none where its operand's implicit call (to_int, coerce)
-     reaches no method of the program's (scalar_op_runs_no_code) */
-  if (k == NK_CallNode && !scalar_op_runs_no_code(c, id) &&
-      (!node_is_empty_container(c, id) || !cplan_builtin_new_fast(c, id, nt_ref(c->nt, id, "receiver")))) return 1;
-  if (k == NK_CaseNode && case_tests_regexp(c, id)) return 1;
-  return -1;
-}
-static NtWalkAction subtree_has_side_effect_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  (void)nt; (void)depth;
-  int own = node_has_side_effect((Compiler *)ud, id);
-  if (own > 0) return NT_WALK_STOP;
-  return own == 0 ? NT_WALK_SKIP : NT_WALK_CONTINUE;
-}
-int subtree_has_side_effect(Compiler *c, int id) {
-  return nt_walk_preorder(c->nt, id, subtree_has_side_effect_cb, c);
-}
-/* A value that is no Array or Hash, and whose methods run no code of the
-   program's. */
-static int node_is_plain_scalar(Compiler *c, int id) {
-  TyKind t = repr_as_ty(c, id);
-  return repr_of(c, id).kind != RK_BOXED && ty_runs_no_code(t) && !ty_is_array(t);
-}
-/* A builtin's method, handed only plain values, that leaves every Array and
-   Hash as it is: any on a scalar, a read of an Array of scalars, or a
-   lookup in a Hash with such keys and no default block to run. */
-static int builtin_call_keeps_objects(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || is_send_family(nm)) return 0;
-  TyKind rt = repr_as_ty(c, recv);
-  if (repr_of(c, recv).kind == RK_BOXED) return 0;
-  if (ty_is_hash(rt)) {
-    static const char *const LOOKUP[] = { "fetch", "key?", "has_key?", "include?", "member?", "size", "length", "empty?", "keys", NULL };
-    if (!ty_runs_no_code(ty_hash_key(rt)) ||
-        !(is_aref_name(nm) ? !prog_has_hash_default_block(c) : str_in(nm, LOOKUP))) return 0;
-  }
-  else if (!ty_runs_no_code(rt) || (ty_is_array(rt) && !bop_name_has_reader(nm, BOP_READ_ARRAY_INTACT))) return 0;
-  if (cplan_has_method(c, id, -1, nm, CT_TOP) || any_class_defines(c, nm)) return 0;
-  int ac;
-  const int *av = nt_call_args(nt, id, &ac);
-  for (int i = 0; i < ac; i++)
-    if (nt_is_nonpos_arg_kind(nt_kind(nt, av[i])) || nt_kind(nt, av[i]) == NK_SplatNode ||
-        !ty_runs_no_code(repr_as_ty(c, av[i]))) return 0;
-  return 1;
-}
-static NtWalkAction subtree_may_change_object_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  (void)depth;
-  Compiler *c = ud;
-  NodeKind k = nt_kind(nt, id);
-  /* (a value that ran ahead runs no more, and a lambda's body not yet) */
-  if (k == NK_LambdaNode || view_ran_first(id)) return NT_WALK_SKIP;
-  if (ic_node_may_call_program(c, id)) return NT_WALK_STOP;
-  int own = node_has_side_effect(c, id);
-  if (own <= 0) return own == 0 ? NT_WALK_SKIP : NT_WALK_CONTINUE;
-  if (nt_is_var_write_kind(k)) {
-    /* `x <<= v` appends to the Array x holds */
-    const char *op = nt_str(nt, id, "binary_operator");
-    return op && sp_streq(op, "<<") && !node_is_plain_scalar(c, id) ? NT_WALK_STOP : NT_WALK_CONTINUE;
-  }
-  if (k == NK_CallNode && (order_call_runs_no_code(c, id) || builtin_call_keeps_objects(c, id))) return NT_WALK_CONTINUE;
-  return NT_WALK_STOP;
-}
-/* See codegen_internal.h. */
-int subtree_may_change_object(Compiler *c, int id) {
-  return nt_walk_preorder(c->nt, id, subtree_may_change_object_cb, c);
-}
-/* See analyze_internal.h. */
-static NtWalkAction subtree_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  (void)depth;
-  Compiler *c = (Compiler *)ud;
-  NodeKind k = nt_kind(nt, id);
-  /* (a constant's own implied call is the const_missing of a miss) */
-  if (nt_kind_is_constant(k)) return an_const_read_may_raise(c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
-  if (k == NK_ClassVariableReadNode || nt_implied_calls(nt, id, NULL, 0) > 0) return NT_WALK_STOP;
-  if (k == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id)) return NT_WALK_STOP;
-  if (k == NK_RangeNode && !nt_range_lit_builds(nt, id)) return NT_WALK_STOP;
-  return NT_WALK_CONTINUE;
-}
-int subtree_may_raise(Compiler *c, int id) {
-  return nt_walk_preorder(c->nt, id, subtree_may_raise_cb, c);
-}
-/* See compiler.h. A write names the variable; a call on self follows the
-   one method the classes from `cls` down define for it, up to a few calls
-   deep; anything else that runs code of the program's -- a call on another
-   object, a yield, a super, a block, a scalar operator over an operand whose
-   to_int or coerce is the program's (scalar_op_runs_no_code) -- may write
-   any. */
-int node_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) return 0;
-  if (nt_is_ivar_assign_kind(k)) {
-    const char *wn = nt_str(nt, id, "name");
-    if (!wn || add(ctx, wn)) return 1;
-  }
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode ||
-      k == NK_BlockNode || k == NK_LambdaNode || k == NK_BlockArgumentNode)
-    return 1;
-  if (k == NK_CallNode && !scalar_op_runs_no_code(c, id)) {
-    int recv = nt_ref(nt, id, "receiver");
-    const char *nm = nt_str(nt, id, "name");
-    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 1;
-    int mi = cls >= 0 && nm && depth < 3 ? cplan_method_target(c, id, cls, nm, 0, NULL) : -1;
-    if (mi < 0 || c->scopes[mi].def_node < 0 || dispatch_impl_count(c, id, cls, nm) != 1) return 1;
-    /* the body, and the parameters' defaults, which run in the callee for
-       an argument the call leaves out (`def nxt(step = set(6))`) */
-    if (subtree_ivar_writes(c, nt_ref(nt, c->scopes[mi].def_node, "parameters"), cls, depth + 1, add, ctx)) return 1;
-    if (subtree_ivar_writes(c, nt_ref(nt, c->scopes[mi].def_node, "body"), cls, depth + 1, add, ctx)) return 1;
-  }
-  return -1;
-}
-typedef struct { Compiler *c; int cls, depth; IvarWriteFn add; void *ctx; } IvarWriteWalkCtx;
-static NtWalkAction subtree_ivar_writes_cb(const NodeTable *nt, int id, int d, void *ud) {
-  (void)nt; (void)d;
-  IvarWriteWalkCtx *u = (IvarWriteWalkCtx *)ud;
-  int own = node_ivar_writes(u->c, id, u->cls, u->depth, u->add, u->ctx);
-  if (own > 0) return NT_WALK_STOP;
-  return own == 0 ? NT_WALK_SKIP : NT_WALK_CONTINUE;
-}
-int subtree_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx) {
-  IvarWriteWalkCtx u = { c, cls, depth, add, ctx };
-  return nt_walk_preorder(c->nt, id, subtree_ivar_writes_cb, &u);
-}
-/* the one name asked: stop at its write */
-static int ivar_write_is(void *iv, const char *wn) {
-  return sp_streq(wn, (const char *)iv);
-}
-int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth) {
-  return subtree_ivar_writes(c, id, cls, depth, ivar_write_is, (void *)iv);
-}
+/* scalar_op_may_raise, operand_op_may_raise, sub_operand_may_raise, call_unused_block,
+   subtree_has_side_effect, subtree_may_change_object, subtree_may_raise, node_ivar_writes,
+   subtree_ivar_writes, and subtree_may_write_ivar are defined in order_plan.c. */
 int  g_tmp = 0;
 
 /* The unit tag and the names it hands out (codegen_internal.h). */
@@ -1869,17 +1641,6 @@ int emit_frame_unwind(Buf *b, int exc_base, int rescue_base, const char *guard) 
 }
 CgProcBufs g_pbuf;
 CgRegexTable g_re;
-static int re_engine_flags(int pf) {
-  int f = 0;
-  if (pf & NT_RE_IGNORE_CASE) f |= 1;
-  if (pf & NT_RE_EXTENDED) f |= 8;
-  if (pf & NT_RE_MULTI_LINE) f |= 6;
-  if (pf & NT_RE_UTF_8) f |= 16;
-  if (pf & NT_RE_EUC_JP) f |= 16 | 64;
-  if (pf & NT_RE_WINDOWS_31J) f |= 16 | 128;
-  if (pf & NT_RE_ASCII_8BIT) f |= 32;
-  return f;
-}
 /* The RegularExpressionNode behind `nid`, or -1 when the pattern is only
    knowable at run time. A bare literal, a constant bound to one
    (`PAT = /re/[.freeze]`, possibly namespaced) and a regex-typed local bound to
@@ -2074,7 +1835,7 @@ int re_lit_index(Compiler *c, int nid) {
   if (nid < 0) return -1;
   const char *src = nt_str(c->nt, nid, "unescaped");
   if (!src) return -1;
-  int flg = re_engine_flags(nt_regexp_opts(c->nt, nid));
+  int flg = nt_regexp_engine_flags(nt_regexp_opts(c->nt, nid));
   for (int i = 0; i < g_re.count; i++)
     if (g_re.flg[i] == flg && sp_streq(g_re.src[i], src)) return i;
   /* A literal is two constants, the pattern and its flags, so whether the
@@ -2149,7 +1910,7 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
        the engine's own allocation, never freed, so a static holds it).
        One TU-scope slot per AST node shares the cache when the node is
        emitted on more than one path (nil/non-nil receiver, inlined call). */
-    int flg = re_engine_flags(nt_regexp_opts(c->nt, nid));
+    int flg = nt_regexp_engine_flags(nt_regexp_opts(c->nt, nid));
     int ts = ++g_tmp;
     re_once_intern(nid);
     Buf pre; memset(&pre, 0, sizeof pre);
@@ -2171,7 +1932,7 @@ int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b) {
     return 1;
   }
   if (k == NK_InterpolatedRegularExpressionNode) {
-    int flg = re_engine_flags(nt_regexp_opts(c->nt, nid));
+    int flg = nt_regexp_engine_flags(nt_regexp_opts(c->nt, nid));
     int ts = ++g_tmp, tp = ++g_tmp;
     /* Emit the interpolated pattern into a local buffer: an embedded call that
        roots its own args pushes those decls to g_pre, which must land as whole
@@ -7684,162 +7445,7 @@ int eq_family(TyKind t) {
   if (t == TY_OBJ_RANGE) return 9;
   return 0;
 }
-/* Is module `mod` included or prepended by class/module `k`, directly or
-   through another mixed-in module? Consults the load record as well as
-   analysis's included_mods / prepended_mods.
-   Returns 1 (definitely), -1 (conditionally / may not run), or 0 (no). */
-static int tmc_includes(const Compiler *c, int k, int mod) {
-  if (k < 0 || k >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
-  unsigned char sbuf[256];
-  int wbuf[512];
-  unsigned char wsbuf[512];
-  int nc = c->nclasses;
-  unsigned char *seen = nc <= 256 ? (memset(sbuf, 0, (size_t)nc), sbuf) : sp_xcalloc((size_t)nc, 1);
-  int *work = nc <= 256 ? wbuf : sp_xmalloc(sizeof(int) * (size_t)(2 * nc));
-  unsigned char *wsure = nc <= 256 ? wsbuf : sp_xmalloc((size_t)(2 * nc));
-  int top = 0, uncertain = 0, definite = 0;
-  seen[k] = 2;
-  work[top] = k; wsure[top++] = 1;
-  while (top > 0 && !definite) {
-    int cur = work[--top];
-    int csure = wsure[top];
-    int nmx = 0;
-    const LrMixin *mx = elab_class_mixins((Compiler *)c, cur, &nmx);
-    for (int i = 0; i < nmx; i++) {
-      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
-      int x = elab_mixin_module((Compiler *)c, &mx[i]);
-      int nsure = csure && mx[i].applied && !mx[i].cond && !mx[i].may && !mx[i].unplaced;
-      /* (a builtin class's reopening that may not run: the class is there either way) */
-      if (nsure && c->classes[cur].name && is_builtin_reopen_name(c->classes[cur].name) && elab_point_may((Compiler *)c, mx[i].node))
-        nsure = 0;
-      /* (Object's include that a question may run ahead of: its ancestry cell tells) */
-      if (nsure && cur == comp_core_class((Compiler *)c, CORE_OBJECT) && mx[i].node >= 0 && nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0))
-        nsure = 0;
-      if (x == mod) {
-        if (nsure) { definite = 1; break; }
-        uncertain = 1;
-      } else if (x >= 0 && x < nc) {
-        unsigned char need = nsure ? 2 : 1;
-        if (seen[x] < need) { seen[x] = need; work[top] = x; wsure[top++] = (unsigned char)nsure; }
-      }
-    }
-    if (definite) break;
-    const ClassInfo *ci = &c->classes[cur];
-    for (int m = 0; m < ci->nincluded_mods; m++) {
-      int x = ci->included_mods[m];
-      int in_rec = 0;
-      for (int i = 0; i < nmx; i++)
-        if (mx[i].kind == LR_INCLUDE && elab_mixin_module((Compiler *)c, &mx[i]) == x) { in_rec = 1; break; }
-      if (in_rec) continue;
-      if (x == mod) {
-        if (csure) { definite = 1; break; }
-        uncertain = 1;
-      } else if (x >= 0 && x < nc) {
-        unsigned char need = csure ? 2 : 1;
-        if (seen[x] < need) { seen[x] = need; work[top] = x; wsure[top++] = (unsigned char)csure; }
-      }
-    }
-    if (definite) break;
-    for (int m = 0; m < ci->nprepended_mods; m++) {
-      int x = ci->prepended_mods[m];
-      int in_rec = 0;
-      for (int i = 0; i < nmx; i++)
-        if (mx[i].kind == LR_PREPEND && elab_mixin_module((Compiler *)c, &mx[i]) == x) { in_rec = 1; break; }
-      if (in_rec) continue;
-      if (x == mod) {
-        if (csure) { definite = 1; break; }
-        uncertain = 1;
-      } else if (x >= 0 && x < nc) {
-        unsigned char need = csure ? 2 : 1;
-        if (seen[x] < need) { seen[x] = need; work[top] = x; wsure[top++] = (unsigned char)csure; }
-      }
-    }
-  }
-  if (seen != sbuf) free(seen);
-  if (work != wbuf) free(work);
-  if (wsure != wsbuf) free(wsure);
-  return definite ? 1 : (uncertain ? -1 : 0);
-}
-/* Is program module `cn` among the ancestors of the builtin class `self_cls`
-   by way of a program reopening of it or of a builtin ancestor (`class Hash;
-   include DeepMergeable; end`, `class Numeric; include M; end`, `module
-   Enumerable; include M; end`)? Returns 1 (definitely), -1 (maybe), 0 (no). */
-static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod) {
-  if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
-  const char *chain[8]; int n = 0;
-  chain[n++] = self_cls;
-  if (sp_streq(self_cls, "Integer") || sp_streq(self_cls, "Float") ||
-      sp_streq(self_cls, "Complex") || sp_streq(self_cls, "Rational")) chain[n++] = "Numeric";
-  if (sp_streq(self_cls, "Array") || sp_streq(self_cls, "Hash") || sp_streq(self_cls, "Range") ||
-      sp_streq(self_cls, "Enumerator")) chain[n++] = "Enumerable";
-  if (sp_streq(self_cls, "String") || sp_streq(self_cls, "Symbol") || sp_streq(self_cls, "Time") ||
-      (n > 1 && sp_streq(chain[1], "Numeric"))) chain[n++] = "Comparable";
-  chain[n++] = "Object";
-  chain[n++] = "Kernel";
-  int uncertain = 0;
-  for (int i = 0; i < n; i++) {
-    int k = comp_builtin_class_named(c, chain[i]);
-    if (k < 0) continue;
-    int r = tmc_includes(c, k, mod);
-    if (r == 1) return 1;
-    if (r < 0) uncertain = 1;
-  }
-  return uncertain ? -1 : 0;
-}
-/* Does class k mix in program module mod only through its prepends (the record's, or analysis's where the record
-   does not hold the mixin)? 1 also where the record may not have run the mixin. */
-static int class_prepends_module(Compiler *c, int k, int mod) {
-  int nmx = 0;
-  const LrMixin *mx = elab_class_mixins(c, k, &nmx);
-  for (int i = 0; i < nmx; i++) {
-    if (mx[i].kind != LR_PREPEND) continue;
-    int x = elab_mixin_module(c, &mx[i]);
-    if (x < 0 || x >= c->nclasses || x == mod || tmc_includes(c, x, mod) != 0) return 1;
-  }
-  const ClassInfo *ci = &c->classes[k];
-  for (int i = 0; i < ci->nprepended_mods; i++) {
-    int x = ci->prepended_mods[i];
-    if (x < 0 || x >= c->nclasses || x == mod || tmc_includes(c, x, mod) != 0) return 1;
-  }
-  return 0;
-}
-/* See codegen_internal.h. */
-int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv) {
-  if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
-  int maybe = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *n = c->classes[k].name;
-    /* (Class's reopening is a module of its own, CLASS_REOPEN_NAME) */
-    int creo = k == comp_core_class(c, CORE_CLASS_REOPEN);
-    if (!n || (!creo && builtin_class_id(n) == 0 && !class_is_builtin_class_reopen(c, k))) continue;
-    int inc = tmc_includes(c, k, mod);
-    if (inc == 0) continue;
-    int slot = creo ? CORE_CLASS_REOPEN : c->classes[k].core_slot;
-    /* (a builtin no class object descends from, String or Array, is off the path) */
-    int on = 0;
-    if (slot == CORE_OBJECT) on = !object_own || class_prepends_module(c, k, mod);
-    else if (slot == CORE_KERNEL || slot == CORE_BASIC_OBJECT) on = !object_own;
-    /* (a module is no instance of Class) */
-    else if ((slot == CORE_CLASS || slot == CORE_CLASS_REOPEN) && module_recv) continue;
-    else on = slot < 0 || slot == CORE_CLASS || slot == CORE_MODULE || slot == CORE_CLASS_REOPEN;
-    /* (a mixin into Class under a condition, `class Class; include Q if ...; end`, may not run: 2, unless another
-       one places it. Under a condition into Object, Kernel or Module it counts as run, as before) */
-    if (on && (inc > 0 || (slot != CORE_CLASS && slot != CORE_CLASS_REOPEN))) return 1;
-    if (on) maybe = 1;
-  }
-  return maybe ? 2 : 0;
-}
-/* Is program module `mod` mixed into some builtin class (or builtin
-   module) by a reopening of it, directly or through another module? */
-int builtin_reopen_includes_module(Compiler *c, int mod) {
-  if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    const char *n = c->classes[k].name;
-    if (!n || (builtin_class_id(n) == 0 && !class_is_builtin_class_reopen(c, k))) continue;
-    if (tmc_includes(c, k, mod) != 0) return 1;
-  }
-  return 0;
-}
+/* module_on_class_object_path and builtin_reopen_includes_module are defined in analyze_util.c. */
 /* The ancestry cell a call's include or prepend writes, 0 for none. Once the load's mixins ran (sp_anc_left is 0) one
    that a hook asks about is as good as fixed: g_anc_form 1 leaves such a cell out, 2 is the form for the load itself. */
 static int g_anc_form;
@@ -7911,108 +7517,7 @@ int class_module_guarded(Compiler *c, int k, int mod) {
   }
   return 0;
 }
-/* Is class entry `cid` the program's reopening of a builtin module
-   (`module Comparable; def m; end`)? A builtin value (an Integer, a
-   String, an Array) carries no program class id, so an is_a? or a `when`
-   on that entry must also ask the runtime, which knows the builtin
-   classes that include the module. A program's own module of the same
-   leaf name in another module (`Ns::Comparable`) is not one. */
-int class_is_builtin_module_reopen(Compiler *c, int cid) {
-  if (cid < 0 || cid >= c->nclasses || !comp_class_is_module(c, &c->classes[cid])) return 0;
-  const char *qn = class_ruby_name(c, cid);
-  return qn && is_builtin_module_name(qn) && builtin_class_id(qn) != 0;
-}
-/* Is class entry `cid` the program's reopening of a builtin class
-   (`class Module; def m; end`, Method, BasicObject, Data)? Its values
-   (String, a Method, 5) carry the builtin's own tag or id, never the
-   entry's, so an is_a?, an instance_of? or a `when` on that entry must also
-   ask the runtime, by the class's Ruby name (Process::Status, not Status),
-   as for a builtin module (class_is_builtin_module_reopen). A program's own
-   class of the same leaf name in another module (`Ns::Method`) is not one,
-   and neither is a constant the program assigns (`Data = Struct.new(:a)`,
-   `BasicObject = Class.new`): only a `class` header reopens. */
-int class_is_builtin_class_reopen(Compiler *c, int cid) {
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  int def = c->classes[cid].def_node;
-  if (def >= 0 && nt_kind(c->nt, def) != NK_ClassNode) return 0;
-  if (def < 0 && (comp_class_in_namespace(c, cid) || c->classes[cid].is_singleton_of ||
-                  comp_class_is_module(c, &c->classes[cid]))) return 0;
-  const char *qn = class_ruby_name(c, cid);
-  return qn && is_builtin_class_name(qn);
-}
-int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) {
-  if (t == TY_METHOD) {
-    if (mod >= 0 && mod < c->nclasses &&
-        !class_is_builtin_class_reopen(c, mod) && !class_is_builtin_module_reopen(c, mod)) {
-      if (exact) return 0;
-      int m1 = tmc_prog_module_in_builtin(c, "Method", mod);
-      int m2 = tmc_prog_module_in_builtin(c, "UnboundMethod", mod);
-      return m1 == m2 ? m1 : -1;
-    }
-    if (cn && (sp_streq(cn, "Method") || sp_streq(cn, "UnboundMethod"))) return -1;
-    if (exact) return 0;
-    if (is_object_root(cn)) return 1;
-    int m1 = tmc_prog_module_in_builtin(c, "Method", mod);
-    int m2 = tmc_prog_module_in_builtin(c, "UnboundMethod", mod);
-    return m1 == m2 ? m1 : -1;
-  }
-  const char *self_cls = NULL;
-  switch (t) {
-  case TY_STRING: self_cls = "String"; break;
-  case TY_INT: case TY_BIGINT: self_cls = "Integer"; break;
-  case TY_FLOAT: self_cls = "Float"; break;
-  case TY_SYMBOL: self_cls = "Symbol"; break;
-  case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE: self_cls = "Range"; break;
-  case TY_NIL: self_cls = "NilClass"; break;
-  case TY_BOOL: self_cls = "Boolean"; break; /* true/false split handled at call site */
-  case TY_FIBER: self_cls = "Fiber"; break;
-  case TY_THREAD: self_cls = "Thread"; break;
-  case TY_QUEUE: self_cls = "Queue"; break;
-  case TY_MUTEX: self_cls = "Mutex"; break;
-  case TY_CONDVAR: self_cls = "ConditionVariable"; break;
-  case TY_ENUMERATOR: self_cls = "Enumerator"; break;
-  case TY_TIME: self_cls = "Time"; break;
-  case TY_COMPLEX: self_cls = "Complex"; break;
-  case TY_RATIONAL: self_cls = "Rational"; break;
-  case TY_REGEX: self_cls = "Regexp"; break;
-  case TY_MATCHDATA: self_cls = "MatchData"; break;
-  case TY_PROC: self_cls = "Proc"; break;
-  case TY_RANDOM: self_cls = "Random"; break;
-  case TY_IO: self_cls = "IO"; break;
-  case TY_OPENSTRUCT: self_cls = "OpenStruct"; break;
-  default: break;
-  }
-  if (ty_is_array(t)) self_cls = "Array";
-  else if (ty_is_hash(t)) self_cls = "Hash";
-  if (!self_cls) return -1;
-  /* A program class/module that is not a top-level reopened builtin (e.g.
-     `Box::String`, `N::Integer`, `BasicObject = Class.new`) must not match
-     builtin scalar types by leaf name; only a program module actually mixed
-     into `self_cls` can match. */
-  if (mod >= 0 && mod < c->nclasses &&
-      !class_is_builtin_class_reopen(c, mod) && !class_is_builtin_module_reopen(c, mod))
-    return exact ? 0 : tmc_prog_module_in_builtin(c, self_cls, mod);
-  if (cn && !strncmp(cn, "Thread::", 8) && is_thread_class_name(cn + 8)) cn += 8;
-  /* one type, two classes told apart by the object: a Monitor is a Mutex
-     with its reentrant flag on, a SizedQueue a Queue with a bound */
-  if (t == TY_MUTEX && sp_feature_enabled("monitor") && (sp_streq(cn, "Mutex") || sp_streq(cn, "Monitor"))) return -1;
-  if (t == TY_QUEUE && (sp_streq(cn, "SizedQueue") || (exact && sp_streq(cn, "Queue")))) return -1;
-  if (sp_streq(cn, self_cls)) return 1;
-  if (exact) return 0;
-  if (is_object_root(cn)) return 1;
-  if (sp_streq(cn, "Comparable") && (t == TY_STRING || t == TY_INT || t == TY_BIGINT ||
-                                     t == TY_FLOAT || t == TY_SYMBOL || t == TY_TIME ||
-                                     t == TY_COMPLEX || t == TY_RATIONAL)) return 1;
-  if (sp_streq(cn, "Numeric") && (ty_is_numeric(t) ||
-                                  t == TY_COMPLEX || t == TY_RATIONAL)) return 1;
-  if (sp_streq(cn, "Enumerable") && (ty_is_array(t) || ty_is_hash(t) || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE ||
-                                     t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
-                                     t == TY_ENUMERATOR)) return 1;
-  /* a program module the program mixed into this builtin by reopening it */
-  int bm = tmc_prog_module_in_builtin(c, self_cls, mod);
-  if (bm != 0) return bm;
-  return 0;
-}
+/* class_is_builtin_module_reopen, class_is_builtin_class_reopen, and ty_matches_class are defined in analyze_util.c. */
 
 /* `if (frozen) raise FrozenError` guard preceding an ivar store on a
    freeze-observed class ("can't modify frozen <Name>: <inspect>"); emits
@@ -9615,93 +9120,8 @@ int cg_has_pruned_consts(void) {
   return g_cgp.pruned_const_any != 0;
 }
 
-static int cp_scope_unemitted(Compiler *c, int id) {
-  int si = id >= 0 && id < c->node_cap ? c->nscope[id] : 0;
-  const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-  return sc && sc->def_node >= 0 && sc->name && !scope_written(c, &c->scopes[si]);
-}
-
-static int cp_is_const_reflect_name(const char *nm) {
-  return nm && (is_const_query_name(nm) || is_constants_list_name(nm) ||
-                is_const_set_name(nm) || is_remove_const_name(nm) ||
-                is_autoload_query_name(nm) || is_code_eval_name(nm) || is_local_reflection(nm));
-}
-
-/* Does constant read/path `id` name `GC` in a position that may observe heap
-   allocation counts (e.g. GC.stat, GC.stat_heap, GC.send, or escaping GC as a
-   value)? Pure control calls like GC.start / GC.disable do not read counts. */
-static int cp_gc_may_observe_allocs(Compiler *c, const int *par, int id) {
-  const NodeTable *nt = c->nt;
-  const char *kn = key_name(c, id), *nn = nt_str(nt, id, "name");
-  if (!((kn && sp_streq(kn, "GC")) || (nn && sp_streq(nn, "GC")))) return 0;
-  int p = par && id >= 0 && id < nt->count ? par[id] : -1;
-  if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id) {
-    const char *cn = nt_str(nt, p, "name");
-    if (cn && (sp_streq(cn, "start") || sp_streq(cn, "enable") || sp_streq(cn, "disable") ||
-               sp_streq(cn, "compact") || sp_streq(cn, "stress") || sp_streq(cn, "stress=") ||
-               sp_streq(cn, "auto_compact") || sp_streq(cn, "auto_compact=")))
-      return 0;
-  }
-  return 1;
-}
-
-/* Any emitted reflection, dynamic eval/send, ObjectSpace, GC.stat, const_added
-   hook, or C extension can observe constants or allocated literals dynamically. */
-static int cp_program_has_const_reflection(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  const int *par = comp_parent_map(c);
-  if (c->n_cext_extensions > 0) return 1;
-  if (an_user_method_kinds(c, "const_added")) return 1;
-  NT_FOREACH_KIND(nt, NK_DefNode, id) {
-    const char *dn = nt_str(nt, id, "name");
-    if (dn && is_const_added_name(dn)) return 1;
-  }
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_NONE || cp_scope_unemitted(c, id)) continue;
-    if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
-      if (is_object_space_name(key_name(c, id)) || is_object_space_name(nt_str(nt, id, "name")) ||
-          cp_gc_may_observe_allocs(c, par, id))
-        return 1;
-    }
-    else if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
-      int si = id < c->node_cap ? c->nscope[id] : 0;
-      const char *sn = si > 0 && si < c->nscopes ? c->scopes[si].name : NULL;
-      if (cp_is_const_reflect_name(sn)) return 1;
-    }
-    else if (k == NK_CallNode) {
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm) continue;
-      if (is_const_query_name(nm) || is_constants_list_name(nm) ||
-          is_const_set_name(nm) || is_remove_const_name(nm) ||
-          is_autoload_query_name(nm) || is_local_reflection(nm))
-        return 1;
-      if (is_class_eval_text_name(nm) || is_instance_eval_family(nm)) {
-        int ac = 0;
-        call_args(nt, id, &ac);
-        if (nt_ref(nt, id, "block") < 0 || ac > 0) return 1;
-      }
-      else if (is_code_eval_name(nm)) return 1;
-      if (is_send_family(nm)) {
-        const char *sn = call_sent_name(nt, id, NULL);
-        if (!sn || cp_is_const_reflect_name(sn)) return 1;
-      }
-      if (is_method_object_maker(nm)) {
-        int ac = 0;
-        const int *av = call_args(nt, id, &ac);
-        if (ac >= 1 && av && av[0] >= 0) {
-          NodeKind ak = nt_kind(nt, av[0]);
-          const char *an = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
-                           ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-          if (!an || cp_is_const_reflect_name(an)) return 1;
-        }
-      }
-    }
-  }
-  return 0;
-}
-
-int cg_program_has_const_reflection(Compiler *c) { return cp_program_has_const_reflection(c); }
+/* cg_scope_unemitted, cg_program_has_const_reflection, cg_static_class_path_pure,
+   and cg_expr_is_pure are defined in analyze_util.c. */
 
 static int cp_const_index(const Compiler *c, const LocalVar *lv) {
   if (!lv || !c->consts || lv < c->consts || lv >= c->consts + c->nconsts) return -1;
@@ -9723,312 +9143,7 @@ static int cp_write_const_index(Compiler *c, int id) {
   return holder_const_slot(c, -1, ck, &ch) ? cp_const_index(c, ch.lv) : -1;
 }
 
-static int cp_builtin_method_unmodified(Compiler *c, int site, const char *cls, const char *nm) {
-  return cls && nm && cplan_builtin_reopen_def(c, site, cls, nm, NULL) == -1;
-}
-
-static const char *cp_builtin_class_of_ty(TyKind t) {
-  switch (t) {
-    case TY_INT: return "Integer";
-    case TY_FLOAT: return "Float";
-    case TY_STRING: return "String";
-    case TY_SYMBOL: return "Symbol";
-    case TY_BOOL: return NULL;
-    case TY_NIL: return "NilClass";
-    case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_OBJ_RANGE: return "Range";
-    case TY_REGEX: return "Regexp";
-    case TY_RATIONAL: return "Rational";
-    case TY_COMPLEX: return "Complex";
-    default:
-      if (ty_is_array(t) || ty_is_obj_array(t)) return "Array";
-      if (ty_is_hash(t)) return "Hash";
-      return NULL;
-  }
-}
-
-static const char *cp_builtin_class_of_node(Compiler *c, int id) {
-  if (id < 0) return NULL;
-  switch (nt_kind(c->nt, id)) {
-    case NK_IntegerNode: return "Integer";
-    case NK_FloatNode: return "Float";
-    case NK_StringNode: return "String";
-    case NK_SymbolNode: return "Symbol";
-    case NK_TrueNode: return "TrueClass";
-    case NK_FalseNode: return "FalseClass";
-    case NK_NilNode: return "NilClass";
-    case NK_RationalNode: return "Rational";
-    case NK_ImaginaryNode: return "Complex";
-    case NK_RegularExpressionNode: return "Regexp";
-    case NK_ArrayNode: return "Array";
-    case NK_HashNode: return "Hash";
-    case NK_RangeNode: return "Range";
-    default:
-      return cp_builtin_class_of_ty(repr_as_ty(c, id));
-  }
-}
-
-/* Is p a static, already-defined class/module path with no
-   pending presence flag (so reading p cannot raise or load anything)? */
-static int cp_static_class_path_pure(Compiler *c, int p, int depth) {
-  const NodeTable *nt = c->nt;
-  if (depth > 32) return 0;
-  if (p < 0) return 1;
-  NodeKind k = nt_kind(nt, p);
-  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return 0;
-  if (k == NK_ConstantPathNode && !cp_static_class_path_pure(c, nt_ref(nt, p, "parent"), depth + 1))
-    return 0;
-  int ci = const_node_class_index(c, p);
-  if (ci >= 0) {
-    if (an_class_needs_presence(c, ci) || an_class_presence_is_read(c, ci)) return 0;
-    if (c->classes[ci].is_builtin_const) return 1;
-    int def = c->classes[ci].def_node;
-    return def >= 0 && elab_cmp(elab_point_of(c, def), elab_point_from(c, p)) == PROG_BEFORE;
-  }
-  if (k == NK_ConstantReadNode) {
-    const char *nm = nt_str(nt, p, "name");
-    return nm && (is_builtin_class_name(nm) || is_builtin_module_name(nm));
-  }
-  return 0;
-}
-
-static int cp_is_wellknown_float_or_math_const(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_ConstantPathNode) return 0;
-  if (holder_const_slot(c, id, const_key_at(c, id), NULL)) return 0;
-  int par = nt_ref(nt, id, "parent");
-  if (par < 0 || nt_kind(nt, par) != NK_ConstantReadNode) return 0;
-  int pci = const_node_class_index(c, par);
-  if (pci >= 0 && !(c->classes[pci].enclosing_class < 0 &&
-                    (c->classes[pci].is_builtin_const || is_builtin_reopen(c->classes[pci].name))))
-    return 0;
-  return is_pure_numeric_const(nt_str(nt, par, "name"), nt_str(nt, id, "name"));
-}
-
-static int cp_expr_is_pure(Compiler *c, int id, int depth);
-int cg_expr_is_pure(Compiler *c, int id) { return cp_expr_is_pure(c, id, 0); }
-
-static int cp_hash_key_pure(Compiler *c, int id, int site, int depth) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || depth > 64) return 0;
-  const char *cls = NULL;
-  switch (nt_kind(nt, id)) {
-    case NK_StringNode: cls = "String"; break;
-    case NK_SymbolNode: cls = "Symbol"; break;
-    case NK_IntegerNode: cls = "Integer"; break;
-    case NK_FloatNode: cls = "Float"; break;
-    case NK_TrueNode: cls = "TrueClass"; break;
-    case NK_FalseNode: cls = "FalseClass"; break;
-    case NK_NilNode: cls = "NilClass"; break;
-    case NK_RegularExpressionNode:
-      if (!cp_expr_is_pure(c, id, depth + 1)) return 0;
-      cls = "Regexp";
-      break;
-    case NK_ConstantReadNode:
-    case NK_ConstantPathNode: {
-      if (!cp_expr_is_pure(c, id, depth + 1)) return 0;
-      TyKind t = repr_as_ty(c, id);
-      if (t == TY_BOOL)
-        return cp_builtin_method_unmodified(c, site, "TrueClass", "hash") &&
-               cp_builtin_method_unmodified(c, site, "TrueClass", "eql?") &&
-               cp_builtin_method_unmodified(c, site, "FalseClass", "hash") &&
-               cp_builtin_method_unmodified(c, site, "FalseClass", "eql?");
-      cls = (t == TY_STRING || t == TY_SYMBOL || t == TY_INT || t == TY_FLOAT || t == TY_NIL || t == TY_REGEX)
-            ? cp_builtin_class_of_ty(t) : NULL;
-      break;
-    }
-    default:
-      return 0;
-  }
-  return cls && cp_builtin_method_unmodified(c, site, cls, "hash") &&
-         cp_builtin_method_unmodified(c, site, cls, "eql?");
-}
-
-/* True when freezing `id` (already known pure) cannot mutate any object
-   reachable outside `id`: either `id` evaluates to an always-frozen immediate/
-   immutable value, or `id` constructs a fresh unshared object (literal array,
-   hash, string, range, regexp, unary + on string literal, or nested freeze
-   of a fresh receiver). */
-static int cp_expr_is_fresh_for_freeze(Compiler *c, int id, int depth) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || depth > 64) return 0;
-  switch (nt_kind(nt, id)) {
-    case NK_IntegerNode:
-    case NK_FloatNode:
-    case NK_TrueNode:
-    case NK_FalseNode:
-    case NK_NilNode:
-    case NK_SymbolNode:
-    case NK_RationalNode:
-    case NK_ImaginaryNode:
-    case NK_StringNode:
-    case NK_RegularExpressionNode:
-    case NK_ArrayNode:
-    case NK_HashNode:
-    case NK_RangeNode:
-      return 1;
-    case NK_ParenthesesNode: {
-      int body = nt_ref(nt, id, "body");
-      if (body < 0) return 1;
-      if (nt_kind(nt, body) != NK_StatementsNode)
-        return cp_expr_is_fresh_for_freeze(c, body, depth + 1);
-      int n = 0; const int *st = nt_arr(nt, body, "body", &n);
-      return n <= 0 ? 1 : cp_expr_is_fresh_for_freeze(c, st[n - 1], depth + 1);
-    }
-    case NK_CallNode: {
-      const char *nm = nt_str(nt, id, "name");
-      int recv = nt_ref(nt, id, "receiver");
-      if (!nm || recv < 0) return 0;
-      if (is_freeze_name(nm)) return cp_expr_is_fresh_for_freeze(c, recv, depth + 1);
-      if (is_unary_sign(nm) || is_add_sub_mul(nm)) return 1;
-      return 0;
-    }
-    default: {
-      TyKind t = repr_as_ty(c, id);
-      return t == TY_INT || t == TY_FLOAT || t == TY_SYMBOL || t == TY_BOOL ||
-             t == TY_NIL || t == TY_RATIONAL || t == TY_COMPLEX;
-    }
-  }
-}
-
-/* Strictly sound purity predicate for constant initializers: returns 1 only
-   when evaluating `id` cannot raise, cannot run user code, cannot mutate
-   external state, and cannot trigger an autoload. */
-static int cp_expr_is_pure(Compiler *c, int id, int depth) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || depth > 64) return 0;
-  switch (nt_kind(nt, id)) {
-    case NK_IntegerNode:
-    case NK_FloatNode:
-    case NK_TrueNode:
-    case NK_FalseNode:
-    case NK_NilNode:
-    case NK_StringNode:
-    case NK_SymbolNode:
-    case NK_RationalNode:
-    case NK_ImaginaryNode:
-      return 1;
-    case NK_RegularExpressionNode: {
-      const char *src = nt_str(nt, id, "unescaped");
-      if (!src) return 0;
-      int flg = re_engine_flags(nt_regexp_opts(nt, id));
-      return sp_re_literal_error(src, (int)strlen(src), flg) == NULL;
-    }
-    case NK_ParenthesesNode: {
-      int body = nt_ref(nt, id, "body");
-      if (body < 0) return 1;
-      if (nt_kind(nt, body) != NK_StatementsNode) return cp_expr_is_pure(c, body, depth + 1);
-      int n = 0; const int *st = nt_arr(nt, body, "body", &n);
-      for (int i = 0; i < n; i++) if (!cp_expr_is_pure(c, st[i], depth + 1)) return 0;
-      return 1;
-    }
-    case NK_ArrayNode: {
-      int n = 0; const int *els = nt_arr(nt, id, "elements", &n);
-      for (int i = 0; i < n; i++) {
-        if (els[i] < 0 || nt_kind(nt, els[i]) == NK_SplatNode) return 0;
-        if (!cp_expr_is_pure(c, els[i], depth + 1)) return 0;
-      }
-      return 1;
-    }
-    case NK_HashNode: {
-      int n = 0; const int *els = nt_arr(nt, id, "elements", &n);
-      for (int i = 0; i < n; i++) {
-        if (els[i] < 0 || nt_kind(nt, els[i]) != NK_AssocNode) return 0;
-        if (!cp_hash_key_pure(c, nt_ref(nt, els[i], "key"), els[i], depth + 1)) return 0;
-        if (!cp_expr_is_pure(c, nt_ref(nt, els[i], "value"), depth + 1)) return 0;
-      }
-      return 1;
-    }
-    case NK_RangeNode: {
-      int l = nt_ref(nt, id, "left"), r = nt_ref(nt, id, "right");
-      if (l >= 0 && !cp_expr_is_pure(c, l, depth + 1)) return 0;
-      if (r >= 0 && !cp_expr_is_pure(c, r, depth + 1)) return 0;
-      if (l >= 0 && r >= 0) {
-        NodeKind lk = nt_kind(nt, l), rk = nt_kind(nt, r);
-        if (lk != rk) return 0;
-        const char *cls = lk == NK_IntegerNode ? "Integer" :
-                          lk == NK_FloatNode   ? "Float" :
-                          lk == NK_StringNode  ? "String" : NULL;
-        if (!cls || !cp_builtin_method_unmodified(c, id, cls, "<=>")) return 0;
-      }
-      return 1;
-    }
-    case NK_ConstantReadNode:
-    case NK_ConstantPathNode: {
-      if (cp_is_wellknown_float_or_math_const(c, id)) return 1;
-      if (nt_kind(nt, id) == NK_ConstantPathNode) {
-        int par = nt_ref(nt, id, "parent");
-        if (par >= 0 && !cp_static_class_path_pure(c, par, 0)) return 0;
-        if (par >= 0 && const_path_on_class_value(c, id, repr_as_ty(c, par))) return 0;
-      }
-      HolderRef h;
-      if (holder_of_node_slot(c, id, &h) && h.kind == HK_CONST && h.lv) {
-        LocalVar *lv = h.lv;
-        return !const_has_flag(lv) && lv->type != TY_UNKNOWN && lv->type != TY_VOID &&
-               !lv->init_guarded && an_const_read_finds(c, id, lv->name);
-      }
-      return cp_static_class_path_pure(c, id, 0);
-    }
-    case NK_CallNode: {
-      if (nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
-      int recv = nt_ref(nt, id, "receiver");
-      const char *nm = nt_str(nt, id, "name");
-      if (recv < 0 || !nm) return 0;
-      int argc = 0; const int *argv = call_args(nt, id, &argc);
-      if (argc == 0 && is_freeze_name(nm)) {
-        if (!cp_expr_is_pure(c, recv, depth + 1)) return 0;
-        if (!cp_expr_is_fresh_for_freeze(c, recv, depth + 1)) return 0;
-        const char *rcls = cp_builtin_class_of_node(c, recv);
-        if (!rcls) {
-          if (repr_as_ty(c, recv) == TY_BOOL)
-            return cplan_builtin_call(c, id) ||
-                   (cp_builtin_method_unmodified(c, id, "TrueClass", "freeze") &&
-                    cp_builtin_method_unmodified(c, id, "FalseClass", "freeze"));
-          return 0;
-        }
-        return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, rcls, "freeze");
-      }
-      if (argc == 0 && is_unary_sign(nm)) {
-        if (!cp_expr_is_pure(c, recv, depth + 1)) return 0;
-        TyKind rt = repr_as_ty(c, recv);
-        if (rt == TY_FLOAT)
-          return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Float", nm);
-        if (rt == TY_INT) {
-          int ok = !is_unary_minus(nm) || g_wrap_mode || (g_promote_mode && !g_no_bigint);
-          if (!ok && nt_kind(nt, recv) == NK_IntegerNode && !nt_str(nt, recv, "bigval")) {
-            int64_t v = nt_int(nt, recv, "value", 0);
-            int64_t lo = sp_target_int_bits == 32 ? (int64_t)INT32_MIN : INT64_MIN;
-            ok = v > lo;
-          }
-          if (ok) return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Integer", nm);
-        }
-        if (!is_unary_minus(nm) && nt_kind(nt, recv) == NK_StringNode)
-          return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "String", "+@");
-        return 0;
-      }
-      if (argc == 1 && argv && is_add_sub_mul(nm)) {
-        int a0 = argv[0];
-        if (a0 < 0) return 0;
-        if (nt_kind(nt, recv) == NK_IntegerNode && nt_kind(nt, a0) == NK_IntegerNode &&
-            !nt_str(nt, recv, "bigval") && !nt_str(nt, a0, "bigval")) {
-          int64_t lv = nt_int(nt, recv, "value", 0);
-          int64_t rv = nt_int(nt, a0, "value", 0);
-          if (lv >= -1000000000LL && lv <= 1000000000LL && rv >= -1000000000LL && rv <= 1000000000LL) {
-            int64_t res = nm[0] == '+' ? lv + rv : nm[0] == '-' ? lv - rv : lv * rv;
-            int64_t lo = sp_target_int_bits == 32 ? (int64_t)INT32_MIN : INT64_MIN;
-            int64_t hi = sp_target_int_bits == 32 ? (int64_t)INT32_MAX : INT64_MAX;
-            if (res >= lo && res <= hi)
-              return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Integer", nm);
-          }
-        }
-        if (nt_kind(nt, recv) == NK_FloatNode && nt_kind(nt, a0) == NK_FloatNode)
-          return cplan_builtin_call(c, id) || cp_builtin_method_unmodified(c, id, "Float", nm);
-      }
-      return 0;
-    }
-    default:
-      return 0;
-  }
-}
+/* cp_expr_is_pure and helpers are defined in analyze_util.c. */
 
 typedef struct {
   const char **keys;
@@ -10174,7 +9289,7 @@ static void cp_scan_live_subtree(Compiler *c, const int *par, int root, CpLeafIn
                                  unsigned char *pruned, int *wl, int *wl_tail, int depth) {
   const NodeTable *nt = c->nt;
   if (root < 0 || root >= nt->count || depth > 200) return;
-  if (!cp_scope_unemitted(c, root))
+  if (!cg_scope_unemitted(c, root))
     cp_process_read_node(c, par, root, lix, pruned, wl, wl_tail);
   for (int i = 0, nr = nt_num_refs(nt, root); i < nr; i++)
     cp_scan_live_subtree(c, par, nt_ref_at(nt, root, i), lix, pruned, wl, wl_tail, depth + 1);
@@ -10201,7 +9316,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
   /* Layer-1 extension builds (--ext-init) emit a host-callable library init
      rather than a closed whole-program executable; keep top-level constants. */
   if (g_ext_init_name) return;
-  if (cp_program_has_const_reflection(c)) return;
+  if (cg_program_has_const_reflection(c)) return;
   const NodeTable *nt = c->nt;
   int nc = c->nconsts, nn = nt->count;
   const int *par = comp_parent_map(c);
@@ -10231,7 +9346,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     LocalVar *lv = &c->consts[i];
     int w = write_node[i];
     if (write_count[i] != 1 || non_plain[i] || w < 0) continue;
-    if (cp_scope_unemitted(c, w)) continue;
+    if (cg_scope_unemitted(c, w)) continue;
     if (lv->type == TY_UNKNOWN || lv->type == TY_CLASS || lv->type == TY_VOID || lv->init_guarded) continue;
     if (elab_builder_class(c, w) >= 0 || comp_class_of_def(c, w) >= 0 || comp_class_c_name_exists(c, lv->name)) continue;
     if (comp_is_wellknown_const(lv->name) || is_builtin_class_name(lv->name) || is_builtin_module_name(lv->name)) continue;
@@ -10239,10 +9354,10 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     if (nt_kind(nt, w) == NK_ConstantPathWriteNode) {
       int tgt = nt_ref(nt, w, "target");
       int crecv = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
-      if (crecv >= 0 && !cp_static_class_path_pure(c, crecv, 0)) continue;
+      if (crecv >= 0 && !cg_static_class_path_pure(c, crecv)) continue;
     }
     /* (or a value the analysis left unbuilt, an_dead_const_write: its lambdas are made, not run) */
-    if (!cp_expr_is_pure(c, nt_ref(nt, w, "value"), 0) && !an_dead_const_write(w)) continue;
+    if (!cg_expr_is_pure(c, nt_ref(nt, w, "value")) && !an_dead_const_write(w)) continue;
     pruned[i] = 1;
     any_cand = 1;
   }
@@ -10253,7 +9368,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     for (int i = 0; i < nc; i++)
       if (pruned[i] && write_node[i] >= 0) nt_subtree_mark(nt, write_node[i], skip);
     for (int id = 0; id < nn; id++) {
-      if (skip[id] || cp_scope_unemitted(c, id)) continue;
+      if (skip[id] || cg_scope_unemitted(c, id)) continue;
       cp_process_read_node(c, par, id, &lix, pruned, wl, &wl_tail);
     }
     cp_drain_live_worklist(c, par, write_node, &lix, pruned, wl, &wl_head, &wl_tail);

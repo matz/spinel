@@ -51220,6 +51220,15 @@ static void split_kwsplat_calls(Compiler *c, int from) {
       nt_node_set_ref(nt, call, "receiver", rhold);
       nt_node_set_int(nt, rhold, "held_recv", recv + 1);   /* (what the hold reads: its receiver's own type and shape) */
     }
+    /* (the method's own block parameter beside a splat is a Proc or nil,
+       passed as it is) */
+    int own_blk = bexp >= 0 && blk >= 0 &&
+                  kwsplit_own_param(nt, par, n0, blk, bexp, "block", NK_BlockParameterNode);
+    int simple = (hold_list ? !own_blk : !own_splat && !(lvar_splat && own_blk)) && ne == 1 && ndyn == 1 &&
+                 nt_kind(nt, dyn[0]) == NK_AssocSplatNode &&
+                 nt_ref(nt, dyn[0], "value") >= 0 && blockarg_plain_read(nt, bexp);
+    /* (the list too is read after such a block is converted, where it is a variable: `[*a]` is built then) */
+    int list_late = hold_list && simple && splat_leaf_node(nt, nt_ref(nt, args[n - 2], "expression"));
     int hargs[24];
     /* (the last positional operand that runs code: with two splats or
        more, a splat of the rest parameter ahead of it is expanded where it
@@ -51235,7 +51244,7 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     for (int i = 0; i < n - 1; i++) {
       NodeKind ak = nt_kind(nt, args[i]);
       /* (the rest parameter, which no code reassigns: LW_REST_PARAM_WRITES) */
-      if (ak == NK_SplatNode && i < last_run) {
+      if (ak == NK_SplatNode && i < last_run && !list_late) {
         int ary = nt_new_node(nt, "ArrayNode");
         nt_node_set_arr(nt, ary, "elements", &args[i], 1);
         int sp = nt_new_node(nt, "SplatNode");
@@ -51253,12 +51262,6 @@ static void split_kwsplat_calls(Compiler *c, int from) {
        its to_proc adds is passed: the conversion runs, then the copy is built
        and tested. With any other `&` operand, or with two `**`, the Hash is
        built first. */
-    /* (the method's own block parameter beside a splat is a Proc or nil,
-       passed as it is) */
-    int own_blk = bexp >= 0 && blk >= 0 &&
-                  kwsplit_own_param(nt, par, n0, blk, bexp, "block", NK_BlockParameterNode);
-    int simple = !own_splat && !(lvar_splat && own_blk) && ne == 1 && ndyn == 1 && nt_kind(nt, dyn[0]) == NK_AssocSplatNode &&
-                 nt_ref(nt, dyn[0], "value") >= 0 && blockarg_plain_read(nt, bexp);
     if (simple) {
       int hc = sd_hold(c, nt, hsc, id, "kwh", -1, sd_bcall(nt, "__kw_hash", -1, (int[]){ nt_ref(nt, dyn[0], "value") }, 1), pre, &npre);
       nt_node_set_ref(nt, dyn[0], "value", hc);
@@ -51266,6 +51269,12 @@ static void split_kwsplat_calls(Compiler *c, int from) {
                       sd_bcall(nt, "__blk_conv", -1, (int[]){ nt_clone_subtree(nt, bexp) }, 1), pre, &npre));
       nt_subtree_blank(nt, bexp);
       c->uses_blk_conv = 1;
+    }
+    if (list_late) {
+      int ary = nt_new_node(nt, "ArrayNode"), sp = nt_new_node(nt, "SplatNode");
+      nt_node_set_arr(nt, ary, "elements", &args[n - 2], 1);
+      nt_node_set_ref(nt, sp, "expression", sd_hold(c, nt, hsc, id, "kws", n - 2, ary, pre, &npre));
+      hargs[n - 2] = sp;
     }
     /* `{**e1, **e2}` converts as the call would (nil, to_hash, TypeError) */
     int hash = nt_new_node(nt, "HashNode");

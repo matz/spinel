@@ -76,3 +76,27 @@ def recv(x) = ($log << :recv; x)
 def one = ($log << :one; 1)
 try("order") { recv(own).include?(one, *Noted.new(7), **Noted.new(8)) }
 p $log
+
+# a `&` operand's to_proc runs before the list and the hash are read
+class Adds
+  def initialize(h, l) = (@h = h; @l = l)
+  def to_proc
+    @h[:k] = 2
+    @l << 9
+    -> { :adds }
+  end
+end
+class Quiet
+  def to_proc = -> { :quiet }
+end
+def conv(x, a, h, b) = x.sub(*a, **h, &b)
+def two(x, a, h, b) = x.delete(0, *a, **h, &b)
+[{}, { j: 1 }].each do |h|
+  try("adds #{h}") { g = h.dup; l = [1]; conv(own, l, g, Adds.new(g, l)) }
+  try("adds lead #{h}") { g = h.dup; l = [1]; two(own, l, g, Adds.new(g, l)) }
+  try("quiet #{h}") { conv(own, [1, 2], h, Quiet.new) }
+end
+def del1(x, a, h, b) = x.delete(*a, **h, &b)
+none = ->(v) { [:none, v] }
+try("proc") { [del1([1], [5], {}, none), del1([1], [1], {}, nil), conv(own, [], {}, nil)] }
+try("proc hash") { [del1({ 1 => 2 }, [5], {}, none), del1({ 1 => 2 }, [1], {}, nil), del1({ 1 => 2 }, [], { k: 1 }, none)] }

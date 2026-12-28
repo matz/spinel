@@ -163,3 +163,11 @@ no argument ArgumentError
 nil nil
 order [:include?, [1, 7, 7], {n: 8}]
 [:recv, :one, :to_a, :to_hash]
+adds {} [:sub, [1, 9], {k: 2}, :adds]
+adds lead {} [:delete, [0, 1, 9], {k: 2}, :adds]
+quiet {} [:sub, [1, 2], {}, :quiet]
+adds {j: 1} [:sub, [1, 9], {j: 1, k: 2}, :adds]
+adds lead {j: 1} [:delete, [0, 1, 9], {j: 1, k: 2}, :adds]
+quiet {j: 1} [:sub, [1, 2], {j: 1}, :quiet]
+proc [[:none, 5], 1, [:sub, [], {}, nil]]
+proc hash [[:none, 5], 2, [:none, {k: 1}]]

@@ -95,8 +95,8 @@ src/analyze_method_obj.c:bam_desugar_receiverless
 src/analyze_method_obj.c:bam_make_kernel_wrapper
 src/analyze_desugar.c:desugar_array_at
 src/analyze_desugar.c:desugar_array_first_last
-src/analyze_desugar.c:desugar_enum_walk_calls
-src/analyze_desugar.c:enum_walk_mark_sum_steps
+src/analyze_desugar_builtins.c:desugar_enum_walk_calls
+src/analyze_desugar_builtins.c:enum_walk_mark_sum_steps
 src/analyze.c:srange_walk_leaves
 src/analyze.c:desugar_str_range_methods
 src/analyze_desugar.c:desugar_unpack_block
@@ -170,7 +170,7 @@ src/codegen.c:root_conv_arm_method
 src/codegen.c:root_conv_class_arm
 src/analyze_method_obj.c:desugar_conv_to_hash_question
 src/analyze.c:pf_implied_version_wanted
-src/analyze_desugar.c:desugar_quant_callable_pattern
+src/analyze_desugar_builtins.c:desugar_quant_callable_pattern
 src/analyze_method_obj.c:desugar_conv_method_missing
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'

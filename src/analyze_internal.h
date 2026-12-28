@@ -2594,4 +2594,5 @@ int fwd_new_node_like(NodeTable *nt, int like, const char *ty);
 char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper);
 int inh_scope_of(const NodeTable *nt, const int *parent, int id);
 const char *sym_or_str_literal(const NodeTable *nt, int node);
+const char *od_const_leaf(const NodeTable *nt, int n);
 #endif

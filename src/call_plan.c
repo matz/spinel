@@ -28261,6 +28261,10 @@ static int cpoly_str_trial(Compiler *c, int id, const char *name, int argc, cons
                            const TyKind *atmp_ty, TyKind ret, const PolyPlan *p) {
   if (!(poly_string_read_p(name) || (argc == 1 && sp_streq(name, "to_i")))) return 0;
   if (nt_ref(c->nt, id, "block") >= 0) return 0;
+  /* the program's own String method is a class arm */
+  { MethodLookup ml = { .def_class = -1 };
+    int sci = comp_core_class(c, CORE_STRING);
+    if (sci >= 0 && call_target(c, id, sci, name, 0, &ml) >= 0 && ml.def_class == sci) return 0; }
   for (int a = 0; a < argc; a++)
     if (subtree_has_side_effect(c, argv[a]) && comp_ntype(c, argv[a]) != atmp_ty[a]) return 0;
   TyKind bt = c->poly_builtin_ty && id < c->node_cap ? c->poly_builtin_ty[id] : TY_UNKNOWN;

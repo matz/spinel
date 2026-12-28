@@ -10246,6 +10246,11 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   if (nt_ref(nt, id, "block") >= 0) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
   if (g_arm.pd_skip == id || g_argov.n + argc + 1 > MAX_ARG_OVERRIDE) return 0;
+  /* The program's own String method of the name (`class String; def b`) is a class arm of the switch: this arm, ahead of
+     it, ran the builtin. */
+  { MethodLookup ml = { .def_class = -1 };
+    int sci = comp_core_class(c, CORE_STRING);
+    if (sci >= 0 && cplan_method_target(c, id, sci, name, 0, &ml) >= 0 && ml.def_class == sci) return 0; }
   /* The arguments were hoisted into temps ahead of the arms, so the arm has
      to read THOSE and not re-emit the expressions: an argument with a side
      effect would otherwise run twice, once per arm. Each temp was declared
@@ -10809,6 +10814,39 @@ static int arm_raises_nomethod_for(const char *text, const char *name) {
   }
   return 0;
 }
+/* Is the value of the C expression `text` a call of the function fn: the whole of it, or the last statement of the
+   statement expressions around it (`({ T _t1 = ...; fn(_t1, ...); })`)? */
+static int text_value_calls(const char *text, const char *fn) {
+  const char *e = text + strlen(text);
+  for (;;) {
+    while (e > text && (e[-1] == ' ' || e[-1] == ';')) e--;
+    if (e - text < 2 || e[-1] != ')' || e[-2] != '}') break;
+    e -= 2;
+  }
+  if (e == text || e[-1] != ')') return 0;
+  /* back to the parenthesis that opens the call's arguments, past the string literals */
+  int depth = 0;
+  const char *p = e;
+  while (p > text) {
+    char ch = *--p;
+    if (ch == '"') {
+      while (p > text && !(*--p == '"' && (p == text || p[-1] != '\\'))) {}
+    }
+    else if (ch == ')') depth++;
+    else if (ch == '(' && --depth == 0) break;
+  }
+  size_t n = strlen(fn);
+  if (depth || (size_t)(p - text) < n || strncmp(p - n, fn, n) != 0) return 0;
+  for (p -= n; p > text && (p[-1] == ' ' || p[-1] == '\n'); p--) {}
+  return p == text || p[-1] == ';' || p[-1] == '{' || p[-1] == '}';
+}
+/* Is the builtin arm `text` of call id a call of the program's own String method of the name (the re-entered emission
+   reads the receiver as a String, whose reopen answers), and does that method answer boxed? */
+static int arm_calls_boxed_reopen(Compiler *c, int id, const char *name, const char *text) {
+  int smi = comp_builtin_kind_reopen_mi(c, id, TY_STRING, name);
+  return smi >= 0 && c->scopes[smi].ret == TY_POLY && !mc_version_unkept(&c->scopes[smi]) &&
+         text_value_calls(text, mc_method(c, &c->scopes[smi]));
+}
 /* The builtin default's re-entered emission of call id with its receiver
    bound to _t<tv> (emit_poly_builtin_default_at): the arm's text into nb,
    what it hoists into *arm_pre. 0 when the probe declined. */
@@ -11103,7 +11141,9 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      reopen's entry, which answers boxed whichever version runs, not the builtin row's type */
   if (ret == TY_POLY && bt != TY_POLY) {
     int smi = comp_builtin_kind_reopen_mi(c, id, TY_STRING, name);
-    if (smi >= 0 && c->scopes[smi].ret == TY_POLY) bt = TY_POLY;
+    /* (a reopen every run has made has no entry: the default's text is the builtin's answer, or a call of the
+       reopen's method, which arm_calls_boxed_reopen tells) */
+    if (smi >= 0 && c->scopes[smi].ret == TY_POLY && c->scopes[smi].entry != ENTRY_NONE) bt = TY_POLY;
   }
   /* an operator on an instance of a builtin's subclass (`class S < String`): re-entered on the boxed receiver it is
      the boxed operator, whose answer is boxed too */
@@ -11131,7 +11171,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     /* a raise token is no value to box: the test below reads it bare */
     int is_raise = strncmp(nb->p, "sp_raise_", 9) == 0;
     if (box_o && !is_raise) buf_printf(&ib, "%s(%s)", bt == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint", nb->p);
-    else if (ret == TY_POLY && bt != TY_POLY && !is_raise) emit_builtin_arm_boxed(c, id, result, nb->p, &ib);
+    else if (ret == TY_POLY && bt != TY_POLY && !is_raise && !arm_calls_boxed_reopen(c, id, name, nb->p))
+      emit_builtin_arm_boxed(c, id, result, nb->p, &ib);
     else if (to_pa && !is_raise)
       buf_printf(&ib, "%s(%s)", to_pa, nb->p);
     /* an arm typed boxed (a generic entry's, or the builtin arm of a send

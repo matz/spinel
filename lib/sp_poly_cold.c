@@ -24798,7 +24798,11 @@ sp_Enumerator *sp_poly_enum_named(sp_RbVal v, const char *m) {
   return w;
 }
 sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_filter) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_reenum_named((sp_Enumerator *)v.v.p, m);
+  /* (each_with_index's items are the pairs, not the elements: a block forwarded as nil walked `[3, 4]` for
+     `[[3, 0], [4, 1]]`) */
+  int ewi = strcmp(m, "each_with_index") == 0;
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
+    return ewi ? sp_Enumerator_ewi((sp_Enumerator *)v.v.p) : sp_enum_reenum_named((sp_Enumerator *)v.v.p, m);
   if (v.tag != SP_TAG_OBJ || !v.v.p || v.cls_id == SP_BUILTIN_STRBUF)
     sp_raise_cls("NoMethodError", sp_nomethod_msg(m, v));
   /* a user object with no #each answers the NoMethodError of the call (it
@@ -24806,11 +24810,13 @@ sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_fi
   if (v.cls_id >= 0) {
     SP_GC_ROOT_RBVAL(v);
     sp_RbVal a = sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0));
-    sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(a) : sp_Enumerator_new_from(a);
+    sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(a)
+                     : ewi ? sp_Enumerator_new_ewi(a, 0) : sp_Enumerator_new_from(a);
     return sp_enum_set_insp(e, v, m, 0, sp_box_nil());
   }
   /* (reverse_each walks from the end) */
   if (strcmp(m, "reverse_each") == 0) return sp_poly_each_enum(v, m);
+  if (ewi) return sp_Enumerator_new_ewi(v, 0);
   if (hash_filter && sp_poly_is_hash_kind(v.cls_id)) return sp_enum_pairs_new(v);
   return sp_Enumerator_new_from(v);
 }

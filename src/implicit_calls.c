@@ -200,6 +200,17 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
       if (s->roles & BCR_ARG) ic_push(s, "to_int", id, BCR_ARG, 0, NULL);
       return s->n;
     }
+    /* an object a splat has the runtime spread (desugar_splat_to_a) */
+    if (nk == NK_CallNode && sp_streq(name, "__splat_items") && nt_ref(nt, id, "receiver") < 0) {
+      if (s->roles & BCR_ARG) ic_push(s, "to_a", id, BCR_ARG, 0, NULL);
+      return s->n;
+    }
+    /* an Array operation's operand the runtime converts (desugar_array_op_to_ary) */
+    if (nk == NK_CallNode && (sp_streq(name, "__ary_operand") || sp_streq(name, "__ary_operand_boxed")) &&
+        nt_ref(nt, id, "receiver") < 0) {
+      if (s->roles & BCR_ARG) ic_push(s, "to_ary", id, BCR_ARG, 0, NULL);
+      return s->n;
+    }
     /* ENV converts both store operands and every values_at name through
        to_str. This singleton has no core class callback row. */
     if (nk == NK_CallNode && (sp_streq(name, "values_at") ||

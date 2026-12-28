@@ -4378,6 +4378,10 @@ typedef struct {
   int mi;
   int def_class;
 } CplanClassHook;
+/* The method a run-time switch's row of class ci calls for `name`: the entry
+   over the versions of ci's chain (cplan_hook_entry), which runs the one that
+   stands when the row runs, where one is made, else h, the table's */
+CplanClassHook cplan_live_hook(Compiler *c, int ci, const char *name, CplanClassHook h);
 
 /* Core runtime protocol hooks (`to_io`, `succ`, Range linear `to_int`, `write`,
    operator/comparison/hash hooks, plain `[]=` absence, `attr_reader :hash`). */
@@ -4386,6 +4390,17 @@ CplanClassHook cplan_succ_hook(Compiler *c, int k);
 CplanClassHook cplan_unary_hook(Compiler *c, int k, const char *name);
 int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out);
 CplanClassHook cplan_write_hook(Compiler *c, int k);
+/* Does the program take conversion `name` away from an instance of cls (remove_method, undef_method, undef) somewhere? */
+int cplan_conv_taken_away(Compiler *c, int cls, const char *name);
+/* ...and may the conversion of operand op at site meet an instance of cls with no such method then: it stands in a body
+   that runs both before and after? The run-time conversion, which tests the version that stands, answers for it. */
+int cplan_conv_may_lack(Compiler *c, int site, int op, int cls, const char *name);
+/* The versions of class k's #write, where a program that stores its objects in $stdout or $stderr makes it more than
+   once or takes it away: each arm's method and the value its cell has while it stands, oldest first. They may take
+   different counts of arguments, which decide how a line is handed over (emit_user_write_dispatch), so no one entry
+   serves them. 0 where the table's method is the only answer (cplan_write_hook), or the record cannot order them. */
+typedef struct { int n, cell; struct { int scope, value; } arm[VER_MAX_ARMS]; } CplanWriteVersions;
+int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out);
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);
 int cplan_aset_plain_nomm(Compiler *c, int k);
 int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
@@ -4478,7 +4493,7 @@ RangeEachPlan cplan_range_each(Compiler *c, int id);
    and frees arms after synthesizing the helpers. */
 typedef struct {
   int n, cell;
-  int lacks;   /* 1 + the class whose object a call may meet before the first version is made, 0 for none */
+  int lacks;   /* 1 + the class whose object a call may meet before the first version is made, or once it is taken away; 0 for none */
   struct { int scope, value; } *arms;
 } RangeEachVersions;
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out);

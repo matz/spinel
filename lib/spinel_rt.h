@@ -2062,9 +2062,11 @@ static inline sp_bool sp_poly_responds_builtin(sp_RbVal v, const char *m) { retu
    library's are the caller's to leave out. recv.method(:m) raises
    NameError on a 1. */
 sp_bool sp_poly_lacks_builtin_method(sp_RbVal v, const char *m);
-/* `$stdout = v`: nil has no write method */
+/* `$stdout = v`: nil has no write method, nor an object whose class had it taken away */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_std_port_ck(sp_RbVal v, const char *g) {
   if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", sp_sprintf("%s must have write method, NilClass given", g));
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_user_write_hook && !sp_user_write_hook(v, 0, NULL))
+    sp_raise_cls("TypeError", sp_sprintf("%s must have write method, %s given", g, sp_poly_class_name(v)));
   return v;
 }
 static SP_O0_INLINE SP_UNUSED sp_File *sp_std_port_io_ck(sp_File *f, const char *g) {

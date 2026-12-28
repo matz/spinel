@@ -1112,11 +1112,11 @@ ext-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB) $(SP_RT_PIC_LIB) $(SP_RT_MT_PIC
 	fi; \
 	if [ $$ok -eq 1 ]; then \
 	  if ! $(SPINEL) test/ext/copy_hook.rb -c --no-line-map --ext-init Init_ext_copy \
-	      --ext-entry ExtCopy.basket,ExtCopy.crate --ext-class all -o "$$tmp/cp.c" >/dev/null 2>&1; then \
+	      --ext-entry ExtCopy.basket,ExtCopy.crate,ExtCopy.tray --ext-class all -o "$$tmp/cp.c" >/dev/null 2>&1; then \
 	    echo "ext-test: FAIL (--ext-class copy hook emission)"; ok=0; \
 	  elif ! grep -Fq 'SP_INSTALL_HOOK(sp_user_init_copy_hook' "$$tmp/cp.c"; then \
 	    echo "ext-test: FAIL (a host's dup would not run initialize_copy)"; ok=0; \
-	  else for k in Basket Crate; do \
+	  else for k in Basket Crate Tray; do \
 	    awk '/^static void sp_user_init_copy_dispatch\(.*\{/,/^}/' "$$tmp/cp.c" | grep -Eq "sp_$${k}[A-Za-z_]*initialize_copy" || \
 	      { echo "ext-test: FAIL (the copy hook leaves out $$k)"; ok=0; }; \
 	  done; fi; \

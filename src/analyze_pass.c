@@ -27776,13 +27776,18 @@ static int widen_stream_writer_params(Compiler *c) {
   int bounded = set && std_stream_value_classes(c, set), changed = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name) || (bounded && !set[k])) continue;
-    int mi = call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, NULL);
-    if (mi < 0) continue;
-    Scope *m = &c->scopes[mi];
-    for (int i = 0; i < m->nparams; i++) {
-      if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i] || param_is_keyword(c, m, i)) continue;
-      LocalVar *p = scope_local(m, m->pnames[i]);
-      if (p && !p->rbs_seeded && lv_widen(p, TY_POLY)) changed = 1;
+    CplanWriteVersions w;
+    if (!cplan_write_versions(c, k, &w)) {
+      w.arm[0].scope = call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, NULL);
+      w.n = w.arm[0].scope >= 0;
+    }
+    for (int a = 0; a < w.n; a++) {
+      Scope *m = &c->scopes[w.arm[a].scope];
+      for (int i = 0; i < m->nparams; i++) {
+        if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i] || param_is_keyword(c, m, i)) continue;
+        LocalVar *p = scope_local(m, m->pnames[i]);
+        if (p && !p->rbs_seeded && lv_widen(p, TY_POLY)) changed = 1;
+      }
     }
   }
   free(set);
@@ -39356,8 +39361,8 @@ static void cr_collect_name_versions(Compiler *c, int id, const char *nm, char *
 static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char ***out, int *n, int *cap) {
   const char *names[CALL_NAMES_MAX];
   CrMarks m = { out, n, cap };
-  /* a copy of an object: the initialize_copy entry it runs where it may meet none (cplan_copy_hook_fn), which no call
-     names */
+  /* a copy of an object: the initialize_copy it runs, an entry or a version a later def replaces
+     (cplan_copy_hook_fn), which no call names */
   if (ct_version_marked(c, "initialize_copy") && nt_kind(nt, id) == NK_CallNode && is_object_copy(key_name(c, id)) &&
       nt_ref(nt, id, "receiver") >= 0) {
     TyKind rt = infer_type(c, nt_ref(nt, id, "receiver"));
@@ -39365,8 +39370,10 @@ static void cr_collect_versions(Compiler *c, const NodeTable *nt, int id, char *
     /* (a boxed receiver's: each class's) */
     for (int k = ty_is_object(rt) ? ty_object_class(rt) : rt == TY_POLY ? 0 : c->nclasses;
          k < c->nclasses && (k == 0 || !ty_is_object(rt) || k == ty_object_class(rt)); k++) {
-      int dc = -1, mi = cplan_copy_hook_fn(c, id, k, hook, &dc);
-      if (mi >= 0 && c->scopes[mi].entry != ENTRY_NONE) {
+      /* (and the one the switch all boxed copies share runs, which no site narrows) */
+      for (int at = id, shared = ty_is_object(rt); shared < 2; shared++, at = -1) {
+        int dc = -1, mi = cplan_copy_hook_fn(c, at, k, hook, &dc);
+        if (mi < 0 || (c->scopes[mi].entry == ENTRY_NONE && !c->scopes[mi].replaced)) continue;
         char mark[24];
         snprintf(mark, sizeof mark, "\x01%d", mi);
         cr_add_name(out, n, cap, mark);
@@ -39577,6 +39584,12 @@ static const int *cr_hook_entry_scopes(Compiler *c, const char *name, int ar, in
     int *list = NULL, ln = 0, lc = 0;
     for (int k = 0; k < c->nclasses; k++) {
       if (g_cr_typed && !c->classes[k].instantiated && !(c->classes[k].name && is_builtin_reopen(c->classes[k].name))) continue;
+      CplanWriteVersions w;
+      if (sp_streq(name, "write") && cplan_write_versions(c, k, &w)) {
+        SP_VEC_ENSURE(list, lc, ln + w.n, 16);
+        for (int i = 0; i < w.n; i++) list[ln++] = w.arm[i].scope;
+        continue;
+      }
       int e = cplan_hook_entry(c, k, name, ar);
       if (e < 0) continue;
       SP_VEC_ENSURE(list, lc, ln + 1, 16);
@@ -39588,9 +39601,11 @@ static const int *cr_hook_entry_scopes(Compiler *c, const char *name, int ar, in
   return g_cr_hook_sc[ix];
 }
 static void cr_mark_hook_entries(Compiler *c, const char *name, char ***out, int *n, int *cap) {
-  /* The String conversion bridge also invokes its chain entry, and so do a pattern's deconstruct and a boxed splat's
-     switch #to_a's. */
-  int ar = sp_streq(name, "to_str") || sp_streq(name, "to_a") || sp_streq(name, "deconstruct") ? 0 :
+  /* The String conversion bridge also invokes its chain entry, and so do a pattern's deconstruct and the switches of
+     a boxed splat's #to_a, of an element's #to_ary and of a Range's #succ; the stream's switch calls each version of
+     a #write (cplan_write_versions). */
+  int ar = sp_streq(name, "to_str") || sp_streq(name, "to_a") || sp_streq(name, "to_ary") || sp_streq(name, "succ") ||
+           sp_streq(name, "deconstruct") || sp_streq(name, "write") ? 0 :
            sp_streq(name, "deconstruct_keys") ? 1 : cplan_hook_op_arity(name);
   if (ar < 0) return;
   int ns = 0;

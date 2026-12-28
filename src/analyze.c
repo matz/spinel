@@ -2677,6 +2677,11 @@ static void cr_seed_roots_and_index(CrReachCtx *R) {
         int mi = comp_method_in_chain(c, k, hooks[i], NULL);
         if (mi >= 0) cr_live_reach(&R->lv, mi);
       }
+      /* (and what the switch runs for it, where that is the entry over the hook's versions) */
+      for (int i = 1; i < 3; i++) {
+        int dc = -1, mi = cplan_copy_hook_fn(c, -1, k, hooks[i], &dc);
+        if (mi >= 0) cr_live_reach(&R->lv, mi);
+      }
     }
   }
   /* A class method `name` of a class's or module's own is called from

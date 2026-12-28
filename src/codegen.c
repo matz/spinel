@@ -936,15 +936,18 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
     return 1;
   }
   int mi = obj_conv_method(c, node, t, conv, want, &def);
-  if (mi >= 0) {
+  /* (one the program takes away, in a body that runs both before and after: the bridge tests it) */
+  int lacks = (sp_streq(conv, "to_int") || sp_streq(conv, "to_str")) &&
+              cplan_conv_may_lack(c, ic_operand_host(c, node), node, cid, conv);
+  if (mi >= 0 && !lacks) {
     emit_obj_conv_call(c, node, t, def, mi, conv, nil_w, b);
     return 1;
   }
   /* none on the class's chain: the roots' (a top-level def, a reopened Object's), which the boxed object's bridge
      calls and judges (emit_root_conv_arms) */
-  if (cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
+  if (lacks || cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
     int ifn = -1;
-    if ((sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
+    if (!lacks && (sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
       char rmsg[256];
       snprintf(rmsg, sizeof rmsg, "an implicit conversion of an object other than main through the top-level #%s, "
                "which reads self, is not supported: it would run with main as self; define #%s in a class or in a "
@@ -2107,7 +2110,10 @@ void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b) {
   MethodLookup lookup = { .def_class = ty_object_class(t) };
   int mi = cplan_implied_target(c, ic_operand_host(c, node), node, ty_object_class(t), "to_str", 0, &lookup);
   /* (the roots' #to_str, through the boxed object's bridge: emit_root_conv_arms) */
-  if (mi < 0) { buf_printf(b, "sp_poly_check_str(_t%d)", tmp); return; }
+  if (mi < 0 || cplan_conv_may_lack(c, ic_operand_host(c, node), node, ty_object_class(t), "to_str")) {
+    buf_printf(b, "sp_poly_check_str(_t%d)", tmp);
+    return;
+  }
   Scope *m = &c->scopes[mi];
   Buf call = {0};
   char self[160];
@@ -17667,6 +17673,7 @@ static void emit_hook_cls_switch(Compiler *c, Buf *b) {
     buf_puts(b, "  switch ((v.tag == SP_TAG_OBJ && v.cls_id < 0 && !sp_poly_is_array_kind(v.cls_id)) ? sp_bsub_cls_of(v) : v.cls_id) {\n");
   else buf_puts(b, "  switch (v.cls_id) {\n");
 }
+static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b);
 /* (a value with no payload asks whether its class has an arm: sp_poly_cls_has_to_a) */
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
@@ -17722,7 +17729,10 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
         free(bx.p);
         continue;
       }
-      buf_printf(b, "    case %d: {\n      if (!v.v.p) return sp_box_bool(1);\n", i);
+      /* (one the program has taken away is not there for the question either) */
+      buf_printf(b, "    case %d: {\n      ", i);
+      emit_conv_row_live(c, i, "to_a", "return sp_box_nil();", b);
+      buf_puts(b, "if (!v.v.p) return sp_box_bool(1);\n");
       char callx[1024];
       /* a value-type class is passed by value, not behind a pointer */
       int vobj = comp_ty_value_obj(c, ty_object(defc));
@@ -17896,7 +17906,6 @@ static void emit_obj_to_ary_entry_dispatch(Compiler *c, Buf *protos, Buf *defs) 
   }
   buf_puts(defs, "    default: return sp_box_nil();\n  }\n}\n");
 }
-static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b);
 /* sp_obj_has_to_ary, installed as sp_obj_has_to_ary_fn: has the class a public
    to_ary, a def or a reader, whatever its parameters? Array#== asks no more of
    an operand that is no Array (rb_respond_to), and calls nothing. */
@@ -17951,8 +17960,11 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
       continue;
     }
     int flag = c->scopes[mi].def_node >= 0 ? nt_int(c->nt, c->scopes[mi].def_node, "cond_conv_read", -1) : -1;
-    /* (one made of method_missing is no to_ary the class is known to have) */
-    buf_printf(b, "    case %d: if (!v.v.p) return %s; ", i, cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
+    /* (one the program has taken away is not there for the question either, nor is one made of method_missing a to_ary
+       the class is known to have) */
+    buf_printf(b, "    case %d: ", i);
+    emit_conv_row_live(c, i, "to_ary", "return sp_box_nil();", b);
+    buf_printf(b, "if (!v.v.p) return %s; ", cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
     if (flag >= 0) {
       /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */
       buf_puts(b, "if (!(");
@@ -18792,6 +18804,7 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
   int shape = result == TY_STRING && !sp_streq(mname, "to_path") ? 0 : 2;
   for (int i = 0; i < c->nclasses; i++) {
     CplanClassHook h = cplan_conv_bridge_hook(c, i, mname, want, shape, NULL);
+    if (h.mi >= 0) h = cplan_live_hook(c, i, mname, h);
     int tmi = h.mi, callee = h.def_class;
     if (callee != i) continue;   /* an ancestor's own row declares it */
     if (repr_self_boxed(c, tmi)) continue;   /* (declared with its boxed self with the methods) */
@@ -18800,8 +18813,11 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
   buf_printf(b, "%s {\n  switch (cls_id) {\n", sig);
   for (int i = 0; i < c->nclasses; i++) {
     CplanClassHook h = class_has_obj_arm(c, i) ? cplan_conv_bridge_hook(c, i, mname, want, shape, NULL) : (CplanClassHook){ -1, -1 };
+    if (h.mi >= 0) h = cplan_live_hook(c, i, mname, h);
     int tmi = h.mi, callee = h.def_class;
     if (callee < 0) continue;
+    buf_printf(b, "    case %d: ", i);
+    emit_conv_row_live(c, i, mname, dflt, b);
     /* a #to_int not statically an Integer, or one that may answer nil:
        its boxed answer is judged by the runtime, which takes an Integer and
        raises CRuby's TypeError (or a Bignum's RangeError) for the rest */
@@ -18812,13 +18828,13 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
       bridge_call_text(c, tmi, self_arg, &call);
       if (conv_hook_is_mm(c, tmi)) {
         /* (a method_missing's answer for none: the class's row for none) */
-        buf_printf(b, "    case %d: { sp_RbVal _mr = ", i);
+        buf_puts(b, "{ sp_RbVal _mr = ");
         emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
         buf_printf(b, "; if (_mr.tag == SP_TAG_SYM && _mr.v.i == %d) { %s } %sreturn sp_obj_to_int_answer(cls_id, _mr); }\n",
                    comp_sym_intern(c, "__mmc_none"), dflt, with_ok ? "*ok = 1; " : "");
       }
       else {
-        buf_printf(b, "    case %d: %sreturn sp_obj_to_int_answer(cls_id, ", i, with_ok ? "*ok = 1; " : "");
+        buf_printf(b, "%sreturn sp_obj_to_int_answer(cls_id, ", with_ok ? "*ok = 1; " : "");
         emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
         buf_puts(b, ");\n");
       }
@@ -18832,7 +18848,6 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
       Buf cb; memset(&cb, 0, sizeof cb);
       bridge_call_text(c, tmi, self_arg, &cb);
       const char *call = cb.p;
-      buf_printf(b, "    case %d: ", i);
       if (repr_method_ret_is_handle(m) ||
           (ty_is_object(m->ret) && comp_ary_is_str(c, ty_object_class(m->ret)))) {
         buf_printf(b, "return sp_strbuf_read((sp_String *)%s);\n", call);
@@ -18852,8 +18867,8 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
     conv_bridge_self(c, tmi, callee, self_arg, sizeof self_arg);
     Buf cl; memset(&cl, 0, sizeof cl);
     bridge_call_text(c, tmi, self_arg, &cl);
-    buf_printf(b, "    case %d: %sreturn %s%s%s;\n",
-               i, with_ok ? "*ok = 1; " : "", oret ? "sp_oint_arg(" : "", cl.p, oret ? ")" : "");
+    buf_printf(b, "%sreturn %s%s%s;\n",
+               with_ok ? "*ok = 1; " : "", oret ? "sp_oint_arg(" : "", cl.p, oret ? ")" : "");
     free(cl.p);
   }
   emit_root_conv_arms(c, b, mname, want);
@@ -18922,20 +18937,12 @@ static void emit_kconv_answer(Compiler *c, int tmi, const char *call, Buf *b) {
   emit_boxed_ret_call(c, &c->scopes[tmi], call, b);
   buf_puts(b, "; return 1;\n");
 }
-/* Both conversion bridges call the version in force where the program
-   runs. A removed method can reveal the one in an ancestor. */
-static CplanClassHook conv_live_hook(Compiler *c, int i, const char *name, CplanClassHook h) {
-  int e = cplan_hook_entry(c, i, name, 0);
-  if (e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i && !repr_self_boxed(c, e))
-    return (CplanClassHook){ e, i };
-  return h;
-}
 static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b) {
   CplanCells cells;
   if (!cplan_conv_live_cells(c, i, name, &cells)) return;
   buf_puts(b, "if (!");
   emit_cells_answer(c, &cells, b);
-  buf_printf(b, ") %s ", absent);
+  buf_printf(b, ") { %s } ", absent);
 }
 /* A conversion reader returns the field's Ruby value, including nil
    and the original handle of a mutable String. */
@@ -18985,7 +18992,7 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
     buf_puts(b, "; return 1;\n");
     return;
   }
-  h = conv_live_hook(c, i, kconv_name(w), h);
+  h = cplan_live_hook(c, i, kconv_name(w), h);
   tmi = h.mi; callee = h.def_class;
   if ((*rows)++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
   Buf call; memset(&call, 0, sizeof call);
@@ -19454,7 +19461,7 @@ static const char *ppu_close(Compiler *c) { return pp_prints_by_rt(c) ? ")" : ""
    must report absence before calling such a dispatcher. */
 static void emit_to_str_presence(Compiler *c, int k, int mi, Buf *b) {
   const char *absent = "{ *found = 0; return sp_box_nil(); }";
-  emit_conv_row_live(c, k, "to_str", absent, b);
+  emit_conv_row_live(c, k, "to_str", "*found = 0; return sp_box_nil();", b);
   if (cplan_conditional_entry_selector(c, mi)) {
     buf_puts(b, "if (!");
     emit_implied_entry_test(c, mi, 0, b);
@@ -19529,7 +19536,7 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
     buf_puts(b, "sp_RbVal r = ");
     if (h.mi < 0) emit_conv_reader(c, &field, b);
     else {
-      h = conv_live_hook(c, k, "to_str", h);
+      h = cplan_live_hook(c, k, "to_str", h);
       int def = h.def_class;
       char self[160];
       /* (a method of a reopened Numeric takes its self boxed, and has no struct to cast to) */
@@ -19585,7 +19592,7 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
       /* (the version in force where the program runs, as the conversion bridges call it: a def made after an
          object is shown leaves the text above it there, the entry's else arm) */
       {
-        CplanClassHook lh = conv_live_hook(c, k, inspect ? "inspect" : "to_s", (CplanClassHook){ mi, def });
+        CplanClassHook lh = cplan_live_hook(c, k, inspect ? "inspect" : "to_s", (CplanClassHook){ mi, def });
         if (lh.mi != mi && !c->scopes[lh.mi].yields) { mi = lh.mi; def = lh.def_class; }
       }
       snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
@@ -25182,7 +25189,9 @@ static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
     if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "v");
     else snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", c->classes[defcls].is_value_type ? "*" : "",
                   c->classes[defcls].c_name);
-    buf_printf(b, "    case %d: if (probe) return sp_box_nil(); return ", k);
+    buf_printf(b, "    case %d: ", k);
+    emit_conv_row_live(c, k, "succ", "break;", b);
+    buf_puts(b, "if (probe) return sp_box_nil(); return ");
     /* (with the defaults of a succ whose parameters all have them) */
     emit_zero_arg_boxed_call(c, mi, self, b);
     buf_puts(b, ";\n");
@@ -25434,6 +25443,65 @@ static const char *user_write_guard(const Buf *guard) {
   snprintf(out, sizeof out, "if (!(%s)) return FALSE; ", guard->p);
   return out;
 }
+/* The arm of sp_user_write_dispatch that calls method mi of class defcls on the stream's object rv */
+static void emit_user_write_arm(Compiler *c, int mi, int defcls, const char *rv, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  char self[200]; snprintf(self, sizeof self, "((sp_%s *)%s.v.p)", c->classes[defcls].c_name, rv);
+  char raise[640];
+  int one = m->rest_idx < 0 && m->nparams == 1 && (!m->pdefault || m->pdefault[0] < 0);
+  if (one) {
+    const char *text = "argv[_i]";
+    Buf guard = {0}, pre = {0}, args = {0};
+    int r = user_write_arm_args(c, mi, self, 1, &text, &guard, &pre, &args, raise, sizeof raise);
+    if (r > 0)
+      buf_printf(b, " for (int _i = 0; _i < argc; _i++) { %s%s(void)%s(%s%s); } return TRUE;\n",
+                 user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
+    else if (r < 0) buf_printf(b, " %s\n", raise);   /* (a keyword-only write takes no line) */
+    else buf_puts(b, " return FALSE;\n");
+    free(guard.p); free(pre.p); free(args.p);
+    return;
+  }
+  for (int n = 1; n <= 2; n++) {
+    const char *texts[2] = { "argv[0]", "argv[1]" };
+    Buf guard = {0}, pre = {0}, args = {0};
+    int r = user_write_arm_args(c, mi, self, n, texts, &guard, &pre, &args, raise, sizeof raise);
+    if (r > 0)
+      buf_printf(b, " if (argc == %d) { %s%s(void)%s(%s%s); return TRUE; }",
+                 n, user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
+    else if (r < 0) buf_printf(b, " if (argc == %d) { %s }", n, raise);
+    free(guard.p); free(pre.p); free(args.p);
+  }
+  buf_puts(b, " return FALSE;\n");
+}
+/* Whether version i of a class's #write stands here */
+static void emit_write_version_live(Compiler *c, const CplanWriteVersions *w, int i, Buf *b) {
+  CplanCells one = { .n = 1, .mask = 7 };
+  snprintf(one.cell[0], sizeof one.cell[0], "$__spinel_ver_%d", w->cell + 1);
+  one.ans[0] = 1;
+  one.val[0] = w->arm[i].value;
+  emit_cells_answer(c, &one, b);
+}
+/* No arguments ask whether the object has a write at all (sp_std_port_ck): each class with a row does, but one the
+   program takes the method from */
+static void emit_user_write_probe(Compiler *c, int tv, Buf *b) {
+  CplanWriteVersions w;
+  int any = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (cplan_write_hook(c, k).mi < 0 || !cplan_write_versions(c, k, &w)) continue;
+    if (!any++) {
+      buf_puts(b, "  if (!argc) switch (");
+      emit_obj_switch_key(c, tv, b);
+      buf_puts(b, ") {\n");
+    }
+    buf_printf(b, "    case %d: return ", k);
+    for (int i = 0; i < w.n; i++) {
+      if (i) buf_puts(b, " || ");
+      emit_write_version_live(c, &w, i, b);
+    }
+    buf_puts(b, ";\n");
+  }
+  buf_puts(b, any ? "    default: return TRUE;\n  }\n" : "  if (!argc) return TRUE;\n");
+}
 /* Generate sp_user_write_dispatch (sp_user_write_hook): the write of an
    object stored into $stdout or $stderr, which a bare puts or print reaches
    through the stream (sp_poly_puts_to). argv is a line and its newline, or
@@ -25451,6 +25519,7 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
   char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv);
   buf_printf(b, "static sp_bool sp_user_write_dispatch(sp_RbVal %s, int argc, sp_RbVal *argv) {\n", rv);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", rv);
+  emit_user_write_probe(c, tv, b);
   buf_puts(b, "  switch (");
   emit_obj_switch_key(c, tv, b);
   buf_puts(b, ") {\n");
@@ -25458,34 +25527,19 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
     CplanClassHook wh = cplan_write_hook(c, k);
     int mi = wh.mi, defcls = wh.def_class;
     if (mi < 0) continue;
-    Scope *m = &c->scopes[mi];
-    char self[200]; snprintf(self, sizeof self, "((sp_%s *)%s.v.p)", c->classes[defcls].c_name, rv);
-    char raise[640];
     buf_printf(b, "    case %d:", k);
-    int one = m->rest_idx < 0 && m->nparams == 1 && (!m->pdefault || m->pdefault[0] < 0);
-    if (one) {
-      const char *text = "argv[_i]";
-      Buf guard = {0}, pre = {0}, args = {0};
-      int r = user_write_arm_args(c, mi, self, 1, &text, &guard, &pre, &args, raise, sizeof raise);
-      if (r > 0)
-        buf_printf(b, " for (int _i = 0; _i < argc; _i++) { %s%s(void)%s(%s%s); } return TRUE;\n",
-                   user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
-      else if (r < 0) buf_printf(b, " %s\n", raise);   /* (a keyword-only write takes no line) */
-      else buf_puts(b, " return FALSE;\n");
-      free(guard.p); free(pre.p); free(args.p);
-      continue;
+    /* (a write the program makes again, or takes away: the one that stands here, FALSE for none) */
+    CplanWriteVersions w;
+    int nw = cplan_write_versions(c, k, &w);
+    for (int i = 0; i < nw; i++) {
+      buf_puts(b, " if (");
+      emit_write_version_live(c, &w, i, b);
+      buf_puts(b, ") {");
+      emit_user_write_arm(c, w.arm[i].scope, c->scopes[w.arm[i].scope].class_id, rv, b);
+      buf_puts(b, "    }");
     }
-    for (int n = 1; n <= 2; n++) {
-      const char *texts[2] = { "argv[0]", "argv[1]" };
-      Buf guard = {0}, pre = {0}, args = {0};
-      int r = user_write_arm_args(c, mi, self, n, texts, &guard, &pre, &args, raise, sizeof raise);
-      if (r > 0)
-        buf_printf(b, " if (argc == %d) { %s%s(void)%s(%s%s); return TRUE; }",
-                   n, user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
-      else if (r < 0) buf_printf(b, " if (argc == %d) { %s }", n, raise);
-      free(guard.p); free(pre.p); free(args.p);
-    }
-    buf_puts(b, " return FALSE;\n");
+    if (nw) buf_puts(b, " return FALSE;\n");
+    else emit_user_write_arm(c, mi, defcls, rv, b);
   }
   buf_puts(b, "    default: return FALSE;\n  }\n}\n");
 }

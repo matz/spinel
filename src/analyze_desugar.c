@@ -4388,7 +4388,7 @@ typedef struct {
   const char *name;
   unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured,
                 cmethod_named, inst_named, late_called, foreign_called, self_via,
-                uses_ivar, sent, cond_def;
+                uses_ivar, sent, cond_def, hidden;   /* hidden: a def that goes to Object calls it, and a class has its own */
 } TpoEntry;
 
 /* The entries by name, each at the index it was added at (desugar_top_public_object's one list, cleared as it
@@ -4468,6 +4468,21 @@ static int tpo_subtree_reads_self(const NodeTable *nt, int id, const TpoEntry *e
   return 0;
 }
 
+/* Is node p what makes the defs in it another class's than Object: a class or module body, `class << x`, or the block of
+   a Struct.new, Class.new, Module.new, Data.define, class_eval (not Object's own) or instance_eval? */
+static int tpo_holds_defs(const NodeTable *nt, const int *par, int p) {
+  static const char *const makers[] = { "Struct", "Class", "Module", NULL }, *const roots[] = { "Object", "Kernel", "BasicObject", NULL };
+  NodeKind k = nt_kind(nt, p);
+  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 1;
+  int call = k == NK_BlockNode ? par[p] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != p) return 0;
+  const char *cn = nt_str(nt, call, "name");
+  int r = nt_ref(nt, call, "receiver");
+  if (is_instance_eval_family(cn)) return 1;
+  if (is_class_eval_family(cn)) return r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || !str_in(nt_str(nt, r, "name"), roots);
+  const char *rn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+  return rn && cn && (sp_streq(cn, "new") ? str_in(rn, makers) : sp_streq(cn, "define") && sp_streq(rn, "Data"));
+}
 static void tpo_scan_class_body(const NodeTable *nt, int id, TpoEntry **ents, int *nent, int *cap) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
@@ -4498,6 +4513,15 @@ static void tpo_scan_expr(const NodeTable *nt, int id, int in_def, TpoEntry **en
   if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) {
     tpo_scan_class_body(nt, nt_ref(nt, id, "body"), ents, nent, cap);
     return;
+  }
+  /* (nor are the defs in the block of a Class.new or an A.class_eval top-level ones; one in an instance_eval's may be
+     main's own) */
+  if (k == NK_BlockNode) {
+    const int *par = nt_parents((NodeTable *)nt);
+    if (tpo_holds_defs(nt, par, id) && !is_instance_eval_family(nt_str(nt, par[id], "name")) && nt_ref(nt, par[id], "receiver") >= 0) {
+      tpo_scan_class_body(nt, nt_ref(nt, id, "body"), ents, nent, cap);
+      return;
+    }
   }
   if (k == NK_DefNode) {
     if (!in_def && nt_ref(nt, id, "receiver") < 0) {
@@ -4822,6 +4846,7 @@ static int tpo_wrap_in_object(NodeTable *nt, int st, int bare_def, int sect) {
 static int tpo_should_promote(const TpoEntry *e) {
   if (!e || !e->has_def || e->blocked) return 0;
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
+  if (e->hidden) return 1;
   if (e->uses_ivar)
     return e->captured || e->late_called || e->sent || (e->self_via && e->foreign_called);
   return (e->is_public && (e->reads_self || e->late_public)) ||
@@ -4880,11 +4905,9 @@ static int tpo_call_foreign(const NodeTable *nt, const int *par, int id, const T
     }
     if (k == NK_DefNode) {
       /* (a method of a class or module: its self is that one's) */
-      for (int q = par[p]; q >= 0; q = par[q]) {
-        NodeKind qk = nt_kind(nt, q);
-        if (qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_SingletonClassNode) return 1;
-      }
-      if (nt_ref(nt, p, "receiver") >= 0) return 0;   /* (main's own `def self.m`: main) */
+      for (int q = par[p]; q >= 0; q = par[q]) if (tpo_holds_defs(nt, par, q)) return 1;
+      int dr = nt_ref(nt, p, "receiver");
+      if (dr >= 0) return nt_kind(nt, nt_def_receiver(nt, dr)) != NK_SelfNode;   /* (main's own `def self.m`: main) */
       int ei = tpo_find((TpoEntry *)ents, nent, nt_str(nt, p, "name"));
       return ei >= 0 && ents[ei].foreign_called && ents[ei].self_via;
     }
@@ -4925,7 +4948,7 @@ static int tpo_top_def_of(const NodeTable *nt, const int *par, int id) {
   int d = -1;
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return -1;
+    if (tpo_holds_defs(nt, par, p)) return -1;
     if (k == NK_DefNode && d < 0) d = p;
   }
   return d >= 0 && nt_ref(nt, d, "receiver") < 0 ? d : -1;
@@ -4990,6 +5013,34 @@ static int tpo_call_of_mixin(const NodeTable *nt, const int *par, int id, const 
   }
   return 0;
 }
+/* The top-level defs' names that a class or module has a method of by another way than a `def m` in its body: a class
+   method, or a name an attribute, a define_method, an alias or a Struct's member gives by a Symbol or a String */
+static void tpo_add_class_names(const NodeTable *nt, const TpoEntry *ents, int nent, ANameHash *names) {
+  static const char *const words[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method", "define_singleton_method",
+                                       "alias_method", "def_delegator", "def_delegators", "def_instance_delegator",
+                                       "def_instance_delegators", "new", "define", NULL };
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (dn && nt_ref(nt, d, "receiver") >= 0 && tpo_find(ents, nent, dn) >= 0) anh_add(names, dn);
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    const char *an = nt_str(nt, nt_ref(nt, a, "new_name"), "value");
+    if (an && tpo_find(ents, nent, an) >= 0) anh_add(names, an);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !str_in(cn, words)) continue;
+    int r = nt_ref(nt, id, "receiver"), n = 0;
+    if (sp_streq(cn, "new") && (r < 0 || !nt_str_is(nt, r, "name", "Struct"))) continue;
+    if (sp_streq(cn, "define") && (r < 0 || !nt_str_is(nt, r, "name", "Data"))) continue;
+    const int *av = nt_call_args(nt, id, &n);
+    for (int i = 0; i < n; i++) {
+      const char *v = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") :
+                      nt_kind(nt, av[i]) == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (v && tpo_find(ents, nent, v) >= 0) anh_add(names, v);
+    }
+  }
+}
 static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
@@ -5000,13 +5051,11 @@ static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
     const char *dn = nt_str(nt, d, "name");
     if (dn && tpo_top_def_of(nt, par, d) < 0 && nt_ref(nt, d, "receiver") < 0) {
       int in_cls = 0;
-      for (int q = par[d]; q >= 0 && !in_cls; q = par[q]) {
-        NodeKind qk = nt_kind(nt, q);
-        in_cls = qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_SingletonClassNode;
-      }
+      for (int q = par[d]; q >= 0 && !in_cls; q = par[q]) in_cls = tpo_holds_defs(nt, par, q);
       if (in_cls) anh_add(&class_names, dn);
     }
   }
+  tpo_add_class_names(nt, ents, nent, &class_names);
   ANameHash bare_names; memset(&bare_names, 0, sizeof bare_names);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
@@ -5016,10 +5065,7 @@ static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     if (nt_ref(nt, d, "receiver") >= 0) continue;
     int in_cls = 0;
-    for (int q = par[d]; q >= 0 && !in_cls; q = par[q]) {
-      NodeKind qk = nt_kind(nt, q);
-      in_cls = qk == NK_ClassNode || qk == NK_ModuleNode || qk == NK_SingletonClassNode || qk == NK_DefNode;
-    }
+    for (int q = par[d]; q >= 0 && !in_cls; q = par[q]) in_cls = nt_kind(nt, q) == NK_DefNode || tpo_holds_defs(nt, par, q);
     int di = in_cls ? -1 : tpo_find(ents, nent, nt_str(nt, d, "name"));
     int ie = di >= 0 && !(tpo_optional_block_def(nt, d) && anh_has(&bare_names, nt_str(nt, d, "name")));
     if (di >= 0 && !ents[di].blocked &&
@@ -5027,7 +5073,6 @@ static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
          tpo_strict_reads_self(nt, nt_ref(nt, d, "parameters"), &class_names, ie, ents, nent)))
       ents[di].self_via = 1;
   }
-  anh_free(&class_names);
   anh_free(&bare_names);
   for (int round = 0, more = 1; more && round < 16; round++) {
     more = 0;
@@ -5051,6 +5096,26 @@ static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
       if (tpo_call_foreign(nt, par, id, ents, nent)) { ents[ei].foreign_called = 1; more = 1; }
     }
   }
+  for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, k ? NK_ForwardingSuperNode : NK_SuperNode, id) {
+    /* (a super in a class's method of the name reaches Object's) */
+    int d = id;
+    while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+    int ei = d >= 0 && tpo_top_def_of(nt, par, id) != d ? tpo_find(ents, nent, nt_str(nt, d, "name")) : -1;
+    if (ei >= 0 && ents[ei].self_via) ents[ei].foreign_called = 1;
+  }
+  /* (one def that goes to Object calls another on its own self, whose class may have one of the name ahead of
+     Object's: the call finds it as a method, not as main's function. What that one calls so reads self too, and is
+     foreign_called by the rounds above.) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
+    int ei = tpo_find(ents, nent, tpo_called_name(c, id));
+    if (ei < 0 || ents[ei].hidden || !ents[ei].has_def || !anh_has(&class_names, ents[ei].name)) continue;
+    int d = tpo_top_def_of(nt, par, id);
+    int di = d >= 0 ? tpo_find(ents, nent, nt_str(nt, d, "name")) : -1;
+    if (di >= 0 && di != ei && tpo_should_promote(&ents[di])) ents[ei].hidden = 1;
+  }
+  anh_free(&class_names);
 }
 /* A require runs its file once at the load site. Remember the bare
    declarations seen so far, but do not carry them to an unrelated root. */

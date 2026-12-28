@@ -19843,6 +19843,14 @@ static int enum_sub_defines(Compiler *c, int ci, const char *name) {
   }
   return 0;
 }
+/* ...a method of the name itself, its own or a mixin's? */
+static int enum_sub_answers(Compiler *c, int ci, const char *name) {
+  int nd = 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = 0; i < nd; i++)
+    if (ds[i] != ci && !c->classes[ds[i]].unreferenced && call_target(c, -1, ds[i], name, CT_METHODS, NULL) >= 0) return 1;
+  return 0;
+}
 
 /* A blockless each_slice(n) or each_cons(n), or find_index(value) or
    find_index { }: an Enumerator, or a search, that reads the receiver's
@@ -20961,6 +20969,10 @@ static int demr_desugar_implicit_self(Compiler *c, NodeTable *nt, int id,
   /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
   if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) return 0;
   if (!esup && !comp_enum_answers_first(c, id, ocid, qn)) return 0;
+  /* (a class further down with its own method of the name: self may be its object, as an explicit self is asked; not of
+     a name the dispatch there has no arm of Enumerable's for) */
+  if (!esup && enum_sub_answers(c, ocid, qn) && !str_in(qn, (const char *const[]){ "reverse_each", "lazy", "to_set", NULL }))
+    return demr_attach_self_recv(c, nt, id);
   /* (an undef of the name that has run at the call: the call's NoMethodError, as for an explicit receiver) */
   if (cplan_enum_undefined(c, id, ocid, qn) && !enum_sub_defines(c, ocid, qn)) return enum_unrename(nt, id);
   /* (one given arguments for #each takes self for its receiver, and the

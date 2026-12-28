@@ -2228,6 +2228,8 @@ typedef struct {
      under, as of the node table it was made for (analyze_util.c,
      program_writes_const_in; NULL before the first ask) */
   struct ConstPairs *const_pairs;
+  /* per-Compiler analysis-pass caches (analyze_pass.c; freed in analyze_pass_caches_free) */
+  struct AnPassCaches *an_pass;
   /* the inline hint's call counts (codegen.c, mih_count_calls): the first
      scope of each name, hashed (mih_head, mih_cap slots), and each scope's
      first scope of its name (mih_first) */
@@ -4273,7 +4275,7 @@ void an_rat_rw_free(Compiler *c);                   /* analyze_infer.c */
 void analyze_infer_caches_free(Compiler *c);        /* analyze_infer.c */
 void analyze_scope_caches_free(const Compiler *c);    /* analyze_scope.c */
 void analyze_desugar_caches_free(const Compiler *c);  /* analyze_desugar.c */
-void analyze_pass_caches_free(const Compiler *c);     /* analyze_pass.c */
+void analyze_pass_caches_free(Compiler *c);           /* analyze_pass.c */
 
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);

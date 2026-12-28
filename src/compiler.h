@@ -2437,6 +2437,7 @@ typedef struct {
   struct VerChain *ver_chain;   /* how many versions a class's chain holds of a name, by (class, side, name) (call_plan.c, ver_chain_count) */
   struct ScopesByName *scopes_by_name;   /* the scopes of each name, stamped on scope_name_gen (analyze.c, an_sbn) */
   struct NameOwners *name_owners;   /* where a name can be answered, and each class's scopes (compiler.c, name_owners) */
+  struct CompCaches *comp_caches;   /* lazy per-Compiler lookup and query caches (compiler.c) */
   struct VerHold *ver_hold;   /* the holders of a name worth asking, by name (call_plan.c, ver_holders) */
   struct VerActive *ver_active;   /* active instance-side classes per versioned name for presence readers (call_plan.c) */
   struct NewInits *new_inits;   /* the initialize methods a `new` of a class may run, by class (call_plan.c, cplan_new_initializers) */

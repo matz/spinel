@@ -5858,26 +5858,33 @@ static int ct_entry_of(const Compiler *c, int guard, int rcls, int sg, const cha
   int i = ver_entry_ix(c, guard, 0, rcls, sg, name, ar, VF_NONE);
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
-/* The entries by scope: whether one of a scope has a face, and the first of it. Read again when an entry is made, or
+/* The entries by scope: whether one of a scope has a face, the first of it, and after each entry the next of its scope. Read again when an entry is made, or
    given another scope (ver_scope_face_n = -1) */
 static void ver_scope_index(Compiler *c) {
   if (c->ver_scope_face && c->ver_scope_face_n == c->nver_entries && c->ver_scope_face_ns == c->nscopes) return;
-  free(c->ver_scope_face); free(c->ver_scope_entry);
+  free(c->ver_scope_face); free(c->ver_scope_entry); free(c->ver_scope_next);
   c->ver_scope_face = sp_xcalloc((size_t)c->nscopes + 1, 1);
   c->ver_scope_entry = sp_xcalloc((size_t)c->nscopes + 1, sizeof(int));
+  c->ver_scope_next = sp_xcalloc((size_t)c->nver_entries + 1, sizeof(int));
   for (int i = c->nver_entries - 1; i >= 0; i--) {
     int s = c->ver_entries[i].scope;
     if (s < 0 || s >= c->nscopes) continue;
     if (c->ver_entries[i].face) c->ver_scope_face[s] = 1;
+    c->ver_scope_next[i] = c->ver_scope_entry[s];
     c->ver_scope_entry[s] = i + 1;
   }
   c->ver_scope_face_n = c->nver_entries, c->ver_scope_face_ns = c->nscopes;
 }
+/* The first entry whose scope is r, and the next one after entry i of the same scope, in their order: -1 for none */
+static int ver_scope_first(Compiler *c, int r) {
+  ver_scope_index(c);
+  return r >= 0 && r < c->nscopes ? c->ver_scope_entry[r] - 1 : -1;
+}
+static int ver_scope_after(const Compiler *c, int i) { return c->ver_scope_next[i] - 1; }
 /* The parameter count of the entry whose scope is r, 0 for none: asked for each call of a versioned name */
 static int ver_scope_arity(Compiler *c, int r) {
-  ver_scope_index(c);
-  int i = r >= 0 && r < c->nscopes ? c->ver_scope_entry[r] : 0;
-  return i ? c->ver_entries[i - 1].ar : 0;
+  int i = ver_scope_first(c, r);
+  return i >= 0 ? c->ver_entries[i].ar : 0;
 }
 /* The twin of face `face` of method r, an entry or a dispatcher (ver_named_face_twin, ver_disp_face_twins): the entry
    of that face of r's own class and side, name and parameter count, -1 for none. Each copy of a module's dispatcher
@@ -11611,10 +11618,9 @@ static int cplan_presence_asks(Compiler *c, int id, int cls, const char *name) {
          (ver_cside_reads(c, cls, name) || !cplan_cmethod_later(c, id, cls, name)) &&
          !respond_to_missing_cmethod_answers(c, id, cls) && (!elab_method_reflected(c, name, 1) || ver_cside_reads(c, cls, name) || conditional_guard_method_side(c, cls, 1, name) >= 0);
 }
-static int ver_entry_vis(const Compiler *c, int scope) {
-  for (int i = 0; i < c->nver_entries; i++)
-    if (c->ver_entries[i].scope == scope) return c->ver_entries[i].vis;
-  return 0;
+static int ver_entry_vis(Compiler *c, int scope) {
+  int i = ver_scope_first(c, scope);
+  return i >= 0 ? c->ver_entries[i].vis : 0;
 }
 /* The cells over the versions of cls's `name` on side sg (own: cls's own
    history alone), as cplan_cmethod_presence gives them: finds, what a call
@@ -11662,8 +11668,8 @@ static void mask_presence_cells(CplanCells *out, int mask) {
    (ver_presence_mark); a guard entry's (ct_guard), the prepends' cells its arms test, as cplan_guarded_presence
    gives them, each answer counted against mask */
 static int presence_cells(Compiler *c, int id, int e, int cls, int sg, const char *name, int mask, int own, CplanCells *out) {
-  for (int i = 0; e >= 0 && i < c->nver_entries; i++)
-    if (c->ver_entries[i].scope == e && c->ver_entries[i].guard == VER_ENTRY_GUARD) {
+  for (int i = ver_scope_first(c, e); i >= 0; i = ver_scope_after(c, i))
+    if (c->ver_entries[i].guard == VER_ENTRY_GUARD) {
       if (!cplan_guarded_presence_side(c, id, cls, sg, name, own, out)) return 0;
       mask_presence_cells(out, mask);
       return 1;
@@ -11762,9 +11768,8 @@ static int ver_entry_cells(Compiler *c, int mi, int undefined, int count, CplanC
   memset(out, 0, sizeof *out);
   const Scope *scope = &c->scopes[mi];
   if (scope->entry != ENTRY_DISPATCH && scope->entry != ENTRY_NAMED) return -1;
-  const struct VerEntry *entry = NULL;
-  for (int i = 0; i < c->nver_entries && !entry; i++)
-    if (c->ver_entries[i].scope == mi) entry = &c->ver_entries[i];
+  int ei = ver_scope_first(c, mi);
+  const struct VerEntry *entry = ei >= 0 ? &c->ver_entries[ei] : NULL;
   if (!entry || (entry->guard != VER_ENTRY_CHAIN && entry->guard != VER_ENTRY_HISTORY)) return -1;
   *ep = entry;
   ElabVersion versions[VER_MAX_ARMS];
@@ -37835,8 +37840,8 @@ static void ver_forwarding_cells(Compiler *c, int keep) {
 }
 /* (a String history's entry keeps its own mark, VER_VIS_STRING_HISTORY: its visibility cells are written already) */
 static int ver_entry_vis_mark(Compiler *c, int e) {
-  for (int i = 0; e >= 0 && i < c->nver_entries; i++)
-    if (c->ver_entries[i].scope == e && c->ver_entries[i].vis == 0) {
+  for (int i = ver_scope_first(c, e); i >= 0; i = ver_scope_after(c, i))
+    if (c->ver_entries[i].vis == 0) {
       c->ver_entries[i].vis = VER_VIS_PRESENT;
       /* Version cells already emitted without a closing face still need
          their visibility cells written on the next ver_cells_put pass. */

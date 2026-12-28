@@ -44,10 +44,43 @@ static int fx_host_builtin_name(const char *name) {
   return fx_builtin_id(name) != 0 || sp_exc_parent_of_name(name) != NULL;
 }
 
+/* Whether the kernel's class id is a builtin module that the table does not
+   have (Process, which spinel's own Ruby opens for Process.pid), opened
+   again. The walker's module answers the name (fx_host_modules). Fcntl is
+   one only once a script requires it. */
+static int fx_host_opens_module(sp_int id) {
+  const char *name = fx_host_class_name(id);
+  return fx_builtin_named_module(name) && strcmp(name, "Fcntl") != 0;
+}
+
+/* The singleton methods that the kernel gives such a module, beside the
+   functions of the walker's. The names of spinel's own helpers stay out. */
+static void fx_host_modules(void) {
+  for (sp_int id = 0; id < FX_CLS_BASE && *fx_host_class_name(id); id++) {
+    if (!fx_host_opens_module(id)) continue;
+    FxClass *k = fx_builtin(fx_host_class_name(id));
+    for (const sp_ext_method *row = sp_ext_methods((int)id); row && row->name; row++) {
+      if (!row->singleton || row->block || row->owner != (int)id || !strncmp(row->name, "__sp_", 5)) continue;
+      if (fx_process_responds(fx_class_box(k), row->name)) continue;
+      sp_sym name = sp_sym_intern(row->name);
+      FxMethod *had = fx_table_get(&k->smethods, name);
+      if (had) {   /* another count of arguments, as in fx_host_init */
+        int a = had->argc < 0 ? -had->argc - 1 : had->argc, b = row->argc < 0 ? -row->argc - 1 : row->argc;
+        had->argc = -((a < b ? a : b) + 1);
+        continue;
+      }
+      FxMethod *m = fx_method_new(FX_M_EXTM, name, NULL, 0, k);
+      m->argc = row->argc;
+      m->entry = (int)id + 1;
+      fx_define_method(k, m, 1);
+    }
+  }
+}
+
 static void fx_host_init(void) {
   int first = L.nbuiltins;
   for (sp_int id = 0; id < FX_CLS_BASE && *fx_host_class_name(id); id++) {
-    if (fx_host_builtin_name(fx_host_class_name(id))) continue;
+    if (fx_host_builtin_name(fx_host_class_name(id)) || fx_host_opens_module(id)) continue;
     sp_Class c = { id, NULL };
     int is_module = fx_kernel_hooks.class_is_module && fx_kernel_hooks.class_is_module(c);
     FxClass *k = fx_class_alloc(id, fx_name_dup(fx_host_class_name(id)), is_module, NULL, NULL);
@@ -119,6 +152,7 @@ static void fx_host_init(void) {
       fx_define_method(k, m, row->singleton);
     }
   }
+  fx_host_modules();
 }
 
 /* The block of a script that a call of a method of the table passes. The
@@ -324,6 +358,9 @@ static sp_RbVal fx_extm_invoke_landed(sp_RbVal self, const char *name, int argc,
    without the walker lock, as an entry does. */
 static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
   const char *name = sp_sym_to_s(m->name);
+  /* a builtin module that the kernel opened again (fx_host_modules): the
+     table has the rows under the id of the kernel */
+  if (m->entry && self.tag == SP_TAG_CLASS) self = sp_box_class((sp_Class){ m->entry - 1, NULL });
   /* a class of the script under a class of the kernel inherits the method,
      and the table has no row for it (`new` of such a class, a method of
      its object) */

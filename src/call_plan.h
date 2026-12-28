@@ -3930,6 +3930,9 @@ int cplan_class_builtin_has(Compiler *c, int ci, const char *name);
    has run. decl: the word stands as a declaration of a class's body (a bare statement), which tests no name the table does not find
    that some code makes: the record cannot place its provider, a mixin or an attribute under a condition or in a block */
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out);
+/* Does call id, a visibility word, surely run on main: at the top level, or in blocks there that keep its self, a
+   builtin's or one given to a method of the program's that only yields to it or calls it (elab_name_keeps_block_self)? */
+int cplan_word_runs_on_main(Compiler *c, int id);
 /* Has Object surely no method mn anywhere in the program, so that a visibility word of main (`private :nosuch`) raises NameError? */
 int cplan_main_word_name_absent(Compiler *c, const char *mn);
 /* Is call id (receiverless or on self, no block) of a Module method that no route took (no class method of the

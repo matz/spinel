@@ -15774,6 +15774,30 @@ static int lr_name_runs_block_now(Compiler *c, const char *name, int self, int o
   }
   return on && !lr_name_taken_away(c->nt, name);
 }
+/* Does def node `def` hand its block on: a `&b`, `...` or super in its body? */
+static int lr_def_hands_on(const NodeTable *nt, int def) {
+  return nt_subtree_has_kind(nt, def, NK_BlockArgumentNode) || nt_subtree_has_kind(nt, def, NK_ForwardingArgumentsNode) ||
+         nt_subtree_has_kind(nt, def, NK_ForwardingSuperNode) || nt_subtree_has_kind(nt, def, NK_SuperNode);
+}
+/* Does the program hand a Proc to an eval or exec, or to a send, which may run it on another self? */
+static int lr_proc_rebound(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int b = nt_ref(nt, id, "block");
+    if (nm && b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode && (is_eval_exec_family(nm) || is_send_family(nm))) return 1;
+  }
+  return 0;
+}
+/* See analyze.h. */
+int elab_name_keeps_block_self(Compiler *c, const char *nm) {
+  const LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !nm || !lr_name_runs_block_now(c, nm, -1, 1)) return 0;
+  int nd = 0;
+  const LrSite *d = lr_name_range(r->defs, r->ndefs, sizeof *r->defs, nm, &nd);
+  /* (lr_def_block_self reads the def's own body: the methods it hands the block on to may rebind it) */
+  for (int i = 0; i < nd; i++) if (lr_def_hands_on(c->nt, d[i].node)) return !lr_proc_rebound(c->nt);
+  return 1;
+}
 /* Does some use in def's body keep the block it is given (a store, a closure that escapes, a hand-on to a call
    that keeps it), whatever its other uses do? */
 static int lr_def_keeps_some(Compiler *c, int def) {

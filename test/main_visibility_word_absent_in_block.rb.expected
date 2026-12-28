@@ -1,0 +1,16 @@
+NameError: undefined method 'absent1' for class 'Object'
+NameError: undefined method 'absent2' for class 'Object'
+NameError: undefined method 'absent3' for class 'Object'
+NameError: undefined method 'absent4' for class 'Object'
+NameError: undefined method 'absent5' for class 'Object'
+NameError: undefined method 'absent6' for class 'Object'
+NameError: undefined method 'absent7' for class 'Object'
+NameError: undefined method 'own' for class 'Object'
+no error
+no error
+no error
+no error
+NameError: undefined method 'absent9' for class 'Object'
+NameError: undefined method 'absent10' for class 'Object'
+NameError: undefined method 'absent11' for class 'Object'
+no error

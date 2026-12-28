@@ -13354,6 +13354,20 @@ static int ct_runs_on_main(Compiler *c, int id) {
   return self_is_main(c, id) && (prog_is_top_scope(c, s) || s->is_cmethod);
 }
 int cplan_runs_on_main(Compiler *c, int id) { return ct_runs_on_main(c, id); }
+/* See call_plan.h. */
+int cplan_word_runs_on_main(Compiler *c, int id) {
+  if (ct_runs_on_main(c, id)) return 1;
+  if (!self_is_main(c, id) || !prog_is_top_scope(c, comp_scope_of(c, id))) return 0;
+  const NodeTable *nt = c->nt;
+  for (int q = ct_block_self_call(c, id); q >= 0; q = ct_block_self_call(c, q)) {
+    const char *nm = nt_kind(nt, q) == NK_CallNode ? nt_str(nt, q, "name") : NULL;
+    int rv = nt_ref(nt, q, "receiver");
+    /* (a send's own name is no method of the program's) */
+    if (!nm || is_block_self_call(rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL, nm) ||
+        !elab_name_keeps_block_self(c, nm)) return 0;
+  }
+  return 1;
+}
 int cplan_block_self_call(Compiler *c, int id) { return ct_block_self_call(c, id); }
 /* Is call id written in an instance method of a class, outside any block whose self another object may be: its self
    is an instance of the class or of one below it? */
@@ -17384,7 +17398,7 @@ static int class_builtin_has_method(Compiler *c, int cid, const char *m) {
 int cplan_main_word_name_absent(Compiler *c, const char *mn) {
   if (builtin_method_answers("Object", mn, 1) || kernel_private_method(mn) || object_private_method_name(mn) ||
       is_initialize_family(mn)) return 0;
-  return !an_prog_meta_by_value() && !elab_runs_unseen(c) && !elab_object_has_method(c, mn);
+  return !an_prog_gives_by_value() && !elab_runs_unseen(c) && !elab_object_has_method(c, mn);
 }
 int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *mn, int builtin, int decl, CplanPresArm *out) {
   const NodeTable *nt = c->nt;

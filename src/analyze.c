@@ -340,7 +340,7 @@ static ANameHash g_written, g_written_twice, g_by_name_words, g_symbol_names, g_
 /* the names a word that gives, takes away, renames or hides a method spells
    (an alias, an undef, define_method, a visibility word, also sent) */
 static ANameHash g_meta_names;
-static int g_written_by_value, g_meta_by_value;
+static int g_written_by_value, g_meta_by_value, g_given_by_value;
 static void an_written_add(ANameHash *st, const char *nm) {
   if (nm && !anh_has(st, nm)) anh_add(st, sp_xstrdup(nm));
 }
@@ -492,7 +492,10 @@ static void an_note_written_names(Compiler *c) {
           /* (`send(:define_method, :m)`: the word sent names them) */
           if (how == AN_CALLS && an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode) { mh = an_by_name_how(nt_str(nt, av[0], "value")); m0 = 1; }
           if (mh == AN_GIVES || mh == AN_GIVES_ALL || mh == AN_RENAMES || mh == AN_VIS)
-            for (int i = m0; i < an; i++) an_meta_name_add(nt, av[i]); }
+            for (int i = m0; i < an; i++) an_meta_name_add(nt, av[i]);
+          /* (`send(:define_method, n)`: the first argument sent is the name) */
+          if (m0 && (mh == AN_GIVES || mh == AN_GIVES_ALL || mh == AN_RENAMES) && (an < 2 || nt_kind(nt, av[1]) != NK_SymbolNode))
+            g_given_by_value = 1; }
         int lit_blk = nt_kind(nt, blk) == NK_BlockNode;
         int by_value_before = by_value;
         by_value = 0;
@@ -540,6 +543,7 @@ static void an_note_written_names(Compiler *c) {
             break;
         }
         if (by_value && (how == AN_GIVES || how == AN_GIVES_ALL || how == AN_RENAMES || how == AN_VIS)) g_meta_by_value = 1;
+        if (by_value && (how == AN_GIVES || how == AN_GIVES_ALL || how == AN_RENAMES)) g_given_by_value = 1;
         if (by_value && (how == AN_MIX || how == AN_MIX_HOOK)) { mixes = 1; by_value = 0; }
         if (by_value && is_file_load_name(nt_str(nt, id, "name"))) { loads = 1; by_value = 0; }
         by_value |= by_value_before;
@@ -599,6 +603,10 @@ int an_name_run_spelled(Compiler *c, const char *nm) {
    computes? */
 int an_prog_meta_by_value(void) {
   return g_meta_by_value;
+}
+/* ...define or rename one so (a visibility word gives no class a method)? */
+int an_prog_gives_by_value(void) {
+  return g_given_by_value;
 }
 
 static int cr_class_is_ancestor(Compiler *c, int sup, int cls) {

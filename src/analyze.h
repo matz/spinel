@@ -1027,6 +1027,9 @@ int elab_program_may_take(Compiler *c, const char *nm);
    the call (elab_program_may_take)? The record places such a block at its
    call, and a bare call in it may take the receiver as self. */
 int elab_ie_runs_block_now(Compiler *c, const char *nm);
+/* Does every method of the program's a call of nm may run only run the block it is given before it answers, with the
+   self the block was written on: by a yield or a call, or a hand-on to a method that does so too? */
+int elab_name_keeps_block_self(Compiler *c, const char *nm);
 /* the scope walk made method scope `scope` of def or define_method node
    `node`: the record's version of it holds it (LrDef.scope) */
 void elab_def_scope(Compiler *c, int node, int scope);
@@ -2015,6 +2018,7 @@ int *an_blank_slates_lacking(Compiler *c, const char *name, int *n);
 /* The argument shape of a `super` in a ` override (analyze_util.c) */
 int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg);
 int an_prog_meta_by_value(void);
+int an_prog_gives_by_value(void);   /* does the program define or rename a method by a name it computes? */
 /* A single word-sized Integer literal, including nested parentheses. */
 int an_pow_literal(const NodeTable *nt, int id, long long *value);
 /* the timeout: value of a call in Queue's timed pop / push form, -1 otherwise

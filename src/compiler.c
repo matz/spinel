@@ -6135,8 +6135,8 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
     int k = ds[i];
     if (built && !c->classes[k].ctor_reachable) continue;
     /* (an `undef` on the subclass's chain takes the name away, as call_target answers it) */
-    if (comp_is_undeffed_in_chain(c, k, name)) continue;
-    int mi = j != -2 ? chain_lookup_at(c, k, name, NULL, 0, j) : -1;
+    /* (an undef ends the method lookup alone: an accessor declared below it still answers) */
+    int mi = j != -2 && !comp_is_undeffed_in_chain(c, k, name) ? chain_lookup_at(c, k, name, NULL, 0, j) : -1;
     /* (a superclass's method the subclass finds behind Comparable is no answer of the subclass's) */
     if (mi >= 0 && !comp_module_undef_hides(c, k, name, mi) && !comp_comparable_precedes(c, -1, k, name)) {
       IMEMO_DEP_SCOPE(mi); ans = 1; continue;

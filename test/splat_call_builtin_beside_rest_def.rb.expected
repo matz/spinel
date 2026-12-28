@@ -1,0 +1,22 @@
+arr [1, 2, :d, true, 2, 0, 2, [2, 1]]
+arr none [3, "121", "1-2-1"]
+ivar [1, 2, true, 2, 2]
+const [2, 3]
+hash [2, 2, true, 2, true]
+str ["bbb", "b", true, 2, "a", "ab"]
+own [[:delete, [1], :none], [:delete, [], :none], [:fetch, [1, 2]], [:include?, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]], [:count, []], [:aref, [1, 2]], [:gsub, ["a", "b"]], [:key?, [1]], [:join, []], [:index, [1, 2]]]
+own lead [[:delete, [0, 1], :none], [:fetch, [0, 1, 2]], [:include?, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]]
+[:include?, [1, 2, 3, 4, 5, 6, 7, 8, 9]]
+[:include?, [1, 2, 3, 4, 5, 6, 7, 8, 9]]
+too many ArgumentError
+too few ArgumentError
+1
+:none
+[:mine, [1]]
+[:mine, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]
+[:sub, [1]]
+[:sub, [1, 2, 3, 4, 5, 6, 7, 8, 9]]
+3
+[2, 3]
+[:recv, :list, :recv, :lead, :list]
+[7, 7, [0, 9]]

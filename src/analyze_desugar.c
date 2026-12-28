@@ -44037,6 +44037,19 @@ int desugar_builtin_splat_forward(Compiler *c) {
        first, the arms taken in the next round */
     if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
     if (sp_streq(nm, "new") && spl_time_new_one_list(c, id)) changed = 1;
+    /* (a call expand_static_splat_args left whole beside a method of the program's of the name: a receiver typed a
+       builtin that reaches no such method takes the builtin's counts) */
+    if (nt_int(nt, id, "spl_typed_wait", 0) && !g_infer_optimistic) {
+      TyKind wt = infer_type(c, recv);
+      if ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || ty_is_string(wt)) &&
+          !recv_may_reach_program_method(c, id, wt, nm)) {
+        nt_node_set_int(nt, id, "spl_typed_wait", 0);
+        nt_node_set_int(nt, id, "spl_recv_typed", 1);
+        expand_static_splat_args(c, id, id + 1);
+        changed = 1;
+        continue;
+      }
+    }
     int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
     /* (Time.new's keywords after the splat, `Time.new(*fields, in: z)`: the
        arm desugar_builtin_kwsplat makes of `Time.new(*fields, **h)`) */

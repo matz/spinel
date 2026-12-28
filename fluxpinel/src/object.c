@@ -3436,7 +3436,7 @@ static sp_RbVal fx_ivar_remove(sp_RbVal self, sp_RbVal namev) {
   if (fx_ivar_in_map(self, h)) {
     if (!sp_bivar_defined(self, sp_sym_intern(name)))
       fx_bad_name(self, namev, name, sp_sprintf("instance variable %s not defined", name));
-    return sp_bivar_remove_obj(sp_bivar_key(self), sp_sym_intern(name));
+    return sp_bivar_remove_obj(sp_bivar_key(self), sp_sym_intern(name), self);
   }
   int slot = o ? fx_ivar_slot(fx_class_by_id(o->cls_id), sp_sym_intern(name), 0) : -1;
   if (slot < 0 || !o->iv || slot >= o->iv->len || fx_ivar_gone(o->iv->data[slot])) {

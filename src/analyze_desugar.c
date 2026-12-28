@@ -66750,6 +66750,22 @@ static int mm_switch_args_inert(const NodeTable *nt, int id) {
   }
   return 1;
 }
+/* May the program give some object a hook that runs inside a change's statement (method_added, extended, ...)? A def
+   of such a name, the name as a Symbol or String anywhere (`define_singleton_method(:method_added)`, `alias`), or a
+   call that may define a method by a name made at run time or run code from a String: 1 for any of them */
+static int pum_in(const char *m, const char *const *set);
+static int mm_switch_hook_may_be(const NodeTable *nt) {
+  static const char *const HOOKS[] = { "method_added", "singleton_method_added", "extended", "extend_object",
+    "included", "append_features", "prepended", "prepend_features", "method_removed", "method_undefined",
+    "singleton_method_removed", "singleton_method_undefined", NULL };
+  static const char *const DEFINERS[] = { "define_method", "define_singleton_method", "instance_eval", "class_eval",
+    "module_eval", "class_exec", "module_exec", "instance_exec", "eval", "alias_method", NULL };
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (pum_in(nt_str(nt, d, "name"), HOOKS)) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (pum_in(nt_str(nt, y, "value"), HOOKS)) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (pum_in(nt_str(nt, y, "value"), HOOKS)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, x) if (pum_in(nt_str(nt, x, "name"), DEFINERS)) return 1;
+  return 0;
+}
 /* A call in a body (no point of its own) that may run before or after one change, the sole one after the point that
    makes the body, which takes the call from Object's public method to the hook: the module's one extend onto the
    path, or the module's one entry of the name (`module Q; private def blorp = 1; end`). The statement of that change,
@@ -66759,14 +66775,7 @@ static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint f
   if (from.region < 0 || mm_core_mixes_in(c, m) || mm_hook_may_go(c->nt)) return -1;
   /* (a hook the program defines may run inside the change's statement, between the def and its word, `private def`,
      or before the extend is done: the mark after the statement would be late for a call it makes) */
-  NT_FOREACH_KIND(c->nt, NK_DefNode, d) {
-    const char *dn = nt_str(c->nt, d, "name");
-    if (dn && (sp_streq(dn, "method_added") || sp_streq(dn, "singleton_method_added") || sp_streq(dn, "extended") ||
-               sp_streq(dn, "extend_object") || sp_streq(dn, "included") || sp_streq(dn, "append_features") ||
-               sp_streq(dn, "prepended") || sp_streq(dn, "prepend_features") || sp_streq(dn, "method_removed") ||
-               sp_streq(dn, "method_undefined")))
-      return -1;
-  }
+  if (mm_switch_hook_may_be(c->nt)) return -1;
   /* (each class-side method_missing of k or a class above it is defined before the point: the call has the hook on
      either side) */
   for (int s = an_scopes_named_first(c, "method_missing"); s >= 0; s = an_scopes_named_next(c, "method_missing", s)) {
@@ -66822,6 +66831,10 @@ static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint f
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
   mm_cur_parent = parent;
+  /* (a call under defined? is asked, not made: the rewrite would answer "method" or "expression" for it, so it keeps
+     the plain call's answer) */
+  for (int u = parent[id], n = 0; u >= 0 && n < nt->count; u = parent[u], n++)
+    if (nt_kind(nt, u) == NK_DefinedNode) return 0;
   int pubsend = nt_vis_enforce(nt, id);
   int outside = (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || pubsend;
   if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && !pubsend) {

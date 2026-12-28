@@ -2510,6 +2510,10 @@ spinel: test/reject/class_method_missing_object_extend_body_arg_call.rb:7: a cla
 spinel: test/reject/class_method_missing_object_extend_body_class_word.rb:6: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
 == test/reject/class_method_missing_object_extend_body_class_word.rb [promote] rc=1
 spinel: test/reject/class_method_missing_object_extend_body_class_word.rb:6: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_hook_dsm.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_hook_dsm.rb:8: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
+== test/reject/class_method_missing_object_extend_body_hook_dsm.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_body_hook_dsm.rb:8: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
 == test/reject/class_method_missing_object_extend_body_hook_later.rb [default] rc=1
 spinel: test/reject/class_method_missing_object_extend_body_hook_later.rb:6: a class-side call of `blorp` with a class-side method_missing, where the `blorp` of module Q, which an extend places on the class object's lookup path where the record cannot tell its order or the method's state at the call, may hide the public method
 == test/reject/class_method_missing_object_extend_body_hook_later.rb [promote] rc=1

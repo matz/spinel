@@ -14,6 +14,17 @@ class M1::A
   def to_a = [:m1]
 end
 
+# M2's own Object holds a class Range: `Object::Range` is that class
+module M2
+  module Object
+    class Range; end
+  end
+  A = Object::Range
+end
+class M2::A
+  def to_a = [:m2]
+end
+
 # `::R3 = Own3` in `class << self` writes the top level's R3
 class Own3; end
 R3 = Range
@@ -33,4 +44,4 @@ class << self; class X7; ::R7 = Own7; end; end
 class R7; def to_a = [:own7]; end
 
 p [*(1..3)]
-p R3.new.to_a, R4.new.to_a, R7.new.to_a, M1::A.new.to_a
+p R3.new.to_a, R4.new.to_a, R7.new.to_a, M1::A.new.to_a, M2::A.new.to_a

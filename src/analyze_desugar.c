@@ -41523,7 +41523,15 @@ static void cca_written(const NodeTable *nt, int cp, const char *cur, const char
   /* (`::Range`, `::N::X`, `Object::Range` are the top level's; another path is read from where it is written: also
      `Object::Range` where a lexical frame holds its own Object, `module M; module Object`) */
   int rk = k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode ? cca_rooted(nt, cp) : 0;
-  if (rk == 2 && (lex ? cca_obj_shadowed(lex, at) : cca_keep_obj)) rk = 0;
+  if (rk == 2 && (lex ? cca_obj_shadowed(lex, at) : cca_keep_obj)) {
+    rk = 0;
+    /* (const_path_written drops a leading Object: put it back, as it names the frame's own Object here) */
+    if (w[0] && strncmp(w, "Object::", 8) != 0) {
+      char t0[128];
+      snprintf(t0, sizeof t0, "Object::%s", w);
+      snprintf(w, sizeof w, "%s", t0);
+    }
+  }
   int root = rk != 0;
   if (!w[0]) { out[0] = '\0'; return; }
   /* (in `class << self`, a bare name is the singleton class's; a qualified path's first segment may be one of
@@ -41612,8 +41620,21 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
   if (k == NK_ClassNode || k == NK_ModuleNode) {
     char in[128], inner[256];
     cca_written(nt, nt_ref(nt, id, "constant_path"), cur, lex, id, in, sizeof in);
-    /* (a class the singleton class holds: its body's rooted and qualified writes still count) */
-    if (!in[0] && cca_sclass) { cca_walk(nt, nt_ref(nt, id, "body"), lex, sure); return; }
+    /* (a bare header in `class << self` may name the singleton class's constant, or one an earlier pass made
+       bare from `class ::Foo`: its body's writes count as the outer path's too, as ones that may run and hide
+       nothing; the class is not noted as opened) */
+    if (!in[0] && cca_sclass) {
+      char in2[128], inner2[256];
+      cca_sclass = 0;
+      cca_written(nt, nt_ref(nt, id, "constant_path"), cur, lex, id, in2, sizeof in2);
+      if (in2[0]) {
+        if (lex[0]) snprintf(inner2, sizeof inner2, "%s;%s", lex, in2); else snprintf(inner2, sizeof inner2, "%s", in2);
+        cca_walk(nt, nt_ref(nt, id, "body"), inner2, 0);
+      }
+      cca_sclass = 1;
+      cca_walk(nt, nt_ref(nt, id, "body"), lex, sure);
+      return;
+    }
     if (!in[0]) return;
     SP_VEC_ENSURE(cca_opened, cca_ocap, cca_no + 1, 8);
     snprintf(cca_opened[cca_no].path, 128, "%s", in);
@@ -41628,7 +41649,11 @@ static void cca_walk(const NodeTable *nt, int id, const char *lex, int sure) {
     free(bids);
     cca_opened[cca_no++].anc = anc;
     if (lex[0]) snprintf(inner, sizeof inner, "%s;%s", lex, in); else snprintf(inner, sizeof inner, "%s", in);
+    /* (`class ::Foo` in `class << self` opens Foo: its body's bare writes are Foo's) */
+    int was = cca_sclass;
+    cca_sclass = 0;
     cca_walk(nt, nt_ref(nt, id, "body"), inner, sure);
+    cca_sclass = was;
     return;
   }
   char to[128] = "";

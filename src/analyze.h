@@ -921,6 +921,8 @@ int elab_method_defs_only(Compiler *c, const char *name);
 int elab_module_has_method(Compiler *c, int mod, const char *nm);
 /* does class cls's own body undef or remove name */
 int elab_removes_name(Compiler *c, int cls, const char *name);
+/* ...or a method's body, or a block? */
+int elab_takes_name(Compiler *c, int cls, const char *name);
 /* Does class cls, or a module it includes or prepends, undef instance method name, wherever that runs? */
 int elab_class_undefs(Compiler *c, int cls, const char *name, unsigned char *memo);
 /* Can a module included or prepended by cls supply name through its chain? */
@@ -2130,6 +2132,13 @@ int nullable_int_value_for(Compiler *c, int id, int builtin_call);
    method answering nil or a reader over a scalar field), not counting the
    nil a safe-navigation guard adds. */
 int an_poly_dispatch_nullable(Compiler *c, int id, const char *name);
+/* Does an arm of the switch a call with a block takes, its method mi or an
+   override below class cid, take a block that can answer nil, so that the
+   call's value may be that nil? */
+int an_dispatch_hands_block_nil(Compiler *c, int call, int cid, int mi, const char *name);
+/* Is instance method mi an override: of a method its class inherits, or of
+   Object's or a top-level def's? */
+int an_scope_overrides(Compiler *c, int mi);
 /* 1: the typed Integer-valued Hash `node` evaluates to (TY_STR_INT_HASH /
    TY_INT_INT_HASH) may hold a nil VALUE; 0 for every other kind and for
    node < 0 (DESIGN.md D3b-ii) */

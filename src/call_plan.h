@@ -2058,17 +2058,29 @@ int cplan_dispatch_form(Compiler *c, int call, int cid, const char *name, int ha
    name, CRuby runs that method for an instance of the descendant. 1 when the
    call is then a switch on self's class whose default arm runs root_mi
    (CP_PER_ARM: each arm binds the arguments by its own parameters). Only
-   for a bare call or `self.m` without a block (inside a block or a lambda
-   too, not one instance_exec runs), in an instance method of a class (not
-   a module), and a root_mi that does not yield; a descendant's reader or
-   yielding method keeps the old path, and so does a call in a block when
-   a descendant's method calls super into a top-level def. */
+   for a bare call or `self.m` (inside a block or a lambda too, not one
+   instance_exec runs), in an instance method of a class (not a module). A
+   call's block goes to the arms as a proc, a yielding method's to its proc
+   form. The old path stays for a descendant's reader, for a yielding
+   top-level def or override below one when the call has no block, and for
+   a descendant's super into a top-level def when the call is in a block.
+   A call with a block to a top-level def, or to a name every object
+   answers (`tap`), keeps it too where a descendant's super reaches the
+   top-level def, or a yielding method of Object's with its value read or
+   a block of its own; where the block has a redo of its own; where a
+   descendant removes the name; and where an override may run after the
+   call. An override that is undefined again has an arm that raises
+   NoMethodError. */
 int cplan_self_root_override(Compiler *c, int id, int scls, int root_mi);
+/* Does class cls have a descendant? Reads no method table. */
+int cplan_class_has_below(Compiler *c, int cls);
+/* Is super node id run for its effect, with no block of its own? */
+int cplan_super_dropped(Compiler *c, int id);
 /* The same switch for a call on another receiver, one typed as an instance
    of scls (`x.m` with x a Base, where Ints < Base defines m and the chain
    of Base reaches root_mi only at Object): CRuby runs the descendant's
    method for an instance of the descendant. Not for a self receiver
-   (cplan_self_root_override), a call with a block, or a builtin's own. */
+   (cplan_self_root_override) or a builtin's own. */
 int cplan_recv_root_override(Compiler *c, int id, int scls, int root_mi);
 /* Is call id's plan that switch on class scls (cplan_self_root_override,
    cplan_recv_root_override), its default arm a top-level def or Object's
@@ -2923,6 +2935,8 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 int cplan_self_class_new_kind(Compiler *c, int id, int k);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
+/* ...or before an instance of cls can run it? */
+int cplan_undef_first(Compiler *c, int id, int cls, const char *name);
 /* Does the record prove an undef of name on cls's chain has run where call id runs, with no def of the name
    since (cplan_undef_before, or cplan_undef_at's 1)? */
 int cplan_undef_proved(Compiler *c, int id, int cls, const char *name);

@@ -1,0 +1,44 @@
+true
+false
+:part
+[2, 4]
+[0, 4]
+[2, 0]
+[1, 2]
+[2, 6]
+:top
+true
+false
+:part
+[4, 8]
+[0, 8]
+[4, 0]
+[:sub, 3, 6]
+[4, 12]
+:top
+true
+false
+:part
+[2, 4]
+[0, 4]
+[2, 0]
+[1, 2]
+true
+false
+:part
+[4, 8]
+[0, 8]
+[4, 0]
+[:leaf, 3, 6]
+true
+false
+:part
+[5, 10]
+[0, 10]
+[5, 0]
+true
+false
+[true, false]
+[:leaf, 6, 12]
+[:leaf, 0, 12]
+[:leaf, 6, 0]

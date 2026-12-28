@@ -66915,6 +66915,17 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
          itself, extend and no-op alike: `module R; include Q; end` and `class Object; include Q; extend R; end`) */
       if (ext && !undef && !elab_own_has(c, m, nm, 0)) ext = 0;
       if (ext == 1 && mm_core_mixes_in(c, m)) ext = 2;
+      /* (a module the holder mixes in that holds the name too, and that a core class mixes in already: CRuby's extend
+         skips it as a repeat, so the holder's own entry, not the module's, decides, and the record's state of the
+         holder reads the two as one, `module R; prepend Q; def x; end` with `class Object; include Q; extend R; end`:
+         refused) */
+      if (ext) {
+        for (int p = 0; p < c->nclasses; p++) {
+          if (p == m || !comp_class_is_module(c, &c->classes[p]) || !comp_mixes_in(c, m, p, 1)) continue;
+          if (!elab_own_has(c, p, nm, 0) || !mm_core_mixes_in(c, p)) continue;
+          if (ext_first < 0) { ext_first = m; ext_first_maybe = 1; ext_first_soft = 0; }
+        }
+      }
       /* (a protected holder answers a caller whose self is kind of the module, which this rewrite cannot read) */
       int prot = !undef && mv == SP_VIS_PROTECTED;
       if (prot && ext >= 1 && ext_first < 0) { ext_first = m; ext_first_maybe = 2; }
@@ -67403,9 +67414,11 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     snprintf(msg, sizeof msg, "spinel: extend %s under a condition, with a class-side method_missing that a call of its "
              "methods may reach, is not supported", c->classes[mod].name ? c->classes[mod].name : "of the module");
     int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
-    nt_node_set_ref(nt, x, "receiver", ast_const_read(nt, "Kernel"));
     nt_node_set_str(nt, x, "name", "raise");
     nt_node_set_ref(nt, x, "arguments", ast_args(nt, ea, 2));
+    nt_node_set_ref(nt, x, "block", -1);
+    /* (Kernel's own raise: a program's `def Kernel.raise` that returns must not let the extend run on) */
+    nt_set_kernel_fn_call(nt, x);
     nt_node_set_int(nt, x, "mm_ext_raise", 0);
     nt_node_set_int(nt, x, "mm_ext_done", 1);
     changed = 1;

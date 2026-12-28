@@ -1,0 +1,1 @@
+test/class_method_missing_object_extend_under_if_kernel_raise.rb:12:in '<class:Object>': spinel: extend Q under a condition, with a class-side method_missing that a call of its methods may reach, is not supported (NotImplementedError)

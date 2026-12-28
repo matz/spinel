@@ -21904,9 +21904,19 @@ static int widen_level_sources(Compiler *c, int v, TyKind elem, int depth, int l
   return level == 0 ? widen_boxed_array_sources(c, v, elem, depth) :
          level == 1 ? widen_boxed_elem_sources(c, v, elem, depth) : widen_rows_level(c, v, elem, depth, level);
 }
-static int widen_container_call_stores(Compiler *c, int call, TyKind elem, int depth, int level);
-/* The Arrays `level` containers down in each value the literal block of `call` answers: its last statement's, what a
-   store there stores (`h[k] = a`), and each `next`'s, where several values are the elements of one Array. */
+/* The same in the value a call's argument or a jump's names: a Hash written without braces holds its values one
+   container further down (`rows.push(x: a)`, `next :x => a`). */
+static int widen_level_arg(Compiler *c, int v, TyKind elem, int depth, int level) {
+  const NodeTable *nt = c->nt;
+  int en = 0, ch = 0;
+  if (nt_kind(nt, v) != NK_KeywordHashNode) return level < 0 ? 0 : widen_level_sources(c, v, elem, depth, level);
+  const int *el = nt_arr(nt, v, "elements", &en);
+  for (int e = 0; level > 0 && e < en; e++)
+    ch |= widen_level_sources(c, nt_ref(nt, el[e], "value"), elem, depth, level - 1 + (nt_kind(nt, el[e]) == NK_AssocSplatNode));
+  return ch;
+}
+/* The Arrays `level` containers down in each value the literal block of `call` answers: its last statement's, the
+   value of a store there (`h[k] = a`, `x[0, 1] = a`), and each `next`'s, where several values are the elements of one Array. */
 typedef struct { int *out, n, cap; } JumpNodes;
 static int jump_nodes_add(const NodeTable *nt, int jump, void *ud) {
   JumpNodes *jn = ud;
@@ -21924,8 +21934,9 @@ static int widen_block_answers(Compiler *c, int call, TyKind elem, int depth, in
   int n = value_leaves_ex(c, body, lv, 0, cap, VL_NIL);
   for (int i = 0; i < n; i++) {
     int l = value_node_or_self(nt, lv[i]);
-    if (l >= 0 && nt_kind(nt, l) == NK_CallNode && is_store_alias(nt_str(nt, l, "name"))) ch |= widen_container_call_stores(c, l, elem, depth, level);
-    else ch |= widen_level_sources(c, l, elem, depth + 1, level);
+    int an = 0;
+    const int *av = nt_kind(nt, l) == NK_CallNode && is_store_alias(nt_str(nt, l, "name")) ? nt_call_args(nt, l, &an) : NULL;
+    ch |= widen_level_arg(c, an > 0 ? av[an - 1] : l, elem, depth + 1, level);
   }
   JumpNodes jn = { lv, 0, cap };
   vp_each_jump(nt, body, VJ_NEXT, jump_nodes_add, &jn);
@@ -21934,7 +21945,7 @@ static int widen_block_answers(Compiler *c, int call, TyKind elem, int depth, in
     const int *av = nt_call_args(nt, lv[i], &an);
     for (int k = 0; k < an; k++) {
       int splat = nt_kind(nt, av[k]) == NK_SplatNode, in = level - (an > 1 || splat) + splat;
-      if (in >= 0) ch |= widen_level_sources(c, value_node_or_self(nt, splat ? nt_ref(nt, av[k], "expression") : av[k]), elem, depth + 1, in);
+      ch |= widen_level_arg(c, value_node_or_self(nt, splat ? nt_ref(nt, av[k], "expression") : av[k]), elem, depth + 1, in);
     }
   }
   free(lv);
@@ -21965,15 +21976,7 @@ static int widen_container_call_stores(Compiler *c, int call, TyKind elem, int d
   int each = shape == ROWS_ELEMS || (shape == ROWS_INDEX && !hash && (an > 2 || (an == 2 && value_may_be_range(c, av[0]))));
   for (int i = from; i < to; i++) {
     int splat = nt_kind(nt, av[i]) == NK_SplatNode;
-    if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
-      /* (`h.merge!(x: a)` stores a; `r.push(x: a)` a Hash that holds it) */
-      int en = 0, in = each ? level : level - 1;
-      const int *el = nt_arr(nt, av[i], "elements", &en);
-      for (int e = 0; in >= 0 && e < en; e++)
-        ch |= widen_level_sources(c, nt_ref(nt, el[e], "value"), elem, depth + 1, in + (nt_kind(nt, el[e]) == NK_AssocSplatNode));
-      continue;
-    }
-    ch |= widen_level_sources(c, splat ? nt_ref(nt, av[i], "expression") : av[i], elem, depth + 1, level + each + splat);
+    ch |= widen_level_arg(c, splat ? nt_ref(nt, av[i], "expression") : av[i], elem, depth + 1, level + each + splat);
   }
   return ch;
 }

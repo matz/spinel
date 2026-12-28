@@ -49,3 +49,6 @@
 [2, :other]
 {y: [2, :other]}
 [1, "deeper"]
+[1, "slice"]
+[1, "hash"]
+[2, :hash]

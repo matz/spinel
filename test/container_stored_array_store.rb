@@ -239,3 +239,19 @@ into = {}
 into.merge!(*deep)
 into[:x] << "deeper"
 p rd
+
+# a block that answers the value of a slice's assignment, or a Hash written without braces
+sa = [1]
+rows = [[0], [0]]
+rows.fill { x = [0]; x[0, 1] = sa }
+rows[0] << "slice"
+sb = [1]
+sc = [2]
+more = { y: sc }
+rows = [{ x: [0] }]
+rows.fill { next :x => sb, **more }
+into = {}
+into.merge!(*rows)
+into[:x] << "hash"
+into[:y] << :hash
+p sa, sb, sc

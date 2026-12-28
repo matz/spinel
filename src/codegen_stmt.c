@@ -9069,7 +9069,13 @@ static int program_names_to_str_symbol(Compiler *c) {
    alias or a computed name, or one a method_missing answers. Sets sp_builtin_to_str at start. (A Class element
    with a class method to_str runs Object#==, which is false: the boxed path already answers that.) */
 int program_rt_may_to_str(Compiler *c) {
-  return program_builtin_may_to_str(c) || program_names_to_str_symbol(c);
+  if (program_builtin_may_to_str(c) || an_prog_names_method("to_str")) return 1;
+  /* (a method_missing of a program class answers only for that class's objects, not for a builtin element) */
+  for (int s = an_scopes_named_first(c, "method_missing"); s >= 0; s = an_scopes_named_next(c, "method_missing", s)) {
+    int k = c->scopes[s].class_id;
+    if (k < 0 || k >= c->nclasses || class_is_builtin_reopen(c, k) || comp_class_is_module(c, &c->classes[k])) return 1;
+  }
+  return 0;
 }
 /* May a case subject of type pt be an object with a to_str of the program's? A boxed or unknown subject: where the
    program defines any to_str. An object: where its class or one below it answers to_str. */

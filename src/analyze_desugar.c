@@ -5080,7 +5080,7 @@ static int tpo_setter_in(const ANameHash *names, const char *cn) {
    another self. */
 static void tpo_mark_class_calls(Compiler *c, const int *par, TpoEntry *ents, int nent) {
   const NodeTable *nt = c->nt;
-  int mixes = 0, rebinds = 0;
+  int mixes = 0, rebinds = 0, marked = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
     if (!cn) continue;
@@ -5131,8 +5131,11 @@ static void tpo_mark_class_calls(Compiler *c, const int *par, TpoEntry *ents, in
     for (int p = par[id]; p != d && !blk; p = par[p]) blk = nt_kind(nt, p) == NK_BlockNode || nt_kind(nt, p) == NK_LambdaNode;
     if (blk && rebinds) continue;
     int di = tpo_find(ents, nent, nt_str(nt, d, "name"));
-    if (di >= 0) ents[di].class_call = 1;
+    if (di >= 0) ents[di].class_call = marked = 1;
   }
+  /* (the call on Object misses to Object's method_missing: a top-level def of it goes there with the caller) */
+  int mm = marked ? tpo_find(ents, nent, "method_missing") : -1;
+  if (mm >= 0) ents[mm].class_call = 1;
   anh_free(&of_class); anh_free(&of_main); anh_free(&set_class); anh_free(&set_main);
 }
 static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {

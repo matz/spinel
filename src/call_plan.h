@@ -2861,7 +2861,8 @@ int cplan_root_closed(Compiler *c, int id, int *vis);
 int cplan_root_word_closed(Compiler *c, int id);
 /* The program's classes whose instances refuse call id, on a boxed explicit receiver, though they have no method of the
    name but the builtin's: one a `private :name` word of the class (or of one above it) closed, or one it undefined
-   (gone[i] 1), where the word surely ran before the call. Into out[0..cap), their number. The builtin arms of such a
+   (gone[i] 1), where the word surely ran before the call; and the builtins the program opened with such an undef.
+   Into out[0..cap), their number. The builtin arms of such a
    call answer by the value and ask no class (emit_boxed_word_refusal). */
 int cplan_boxed_word_classes(Compiler *c, int id, int *out, char *gone, int cap);
 /* The same with mm_aside set: a method_missing of the program's does not leave the call alone, as the split that

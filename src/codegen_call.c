@@ -28454,7 +28454,7 @@ static void emit_root_word_raise(Compiler *c, int id, Buf *b) {
 static int g_boxed_word_open_id = -1;   /* (the call being emitted past its test) */
 static int emit_boxed_word_refusal(Compiler *c, int id, Buf *b) {
   enum { MAX = 64 };
-  int recv = nt_ref(c->nt, id, "receiver"), ks[MAX], argc = 0, plain = 1, exc = 0, sub = 0, code = 0;
+  int recv = nt_ref(c->nt, id, "receiver"), ks[MAX], argc = 0, plain = 1, exc = 0, sub = 0, code = 0, core = 0;
   char gone[MAX];
   if (id == g_boxed_word_open_id || recv < 0 || g_arm.builtin_arm || repr_as_ty(c, recv) != TY_POLY) return 0;
   int n = cplan_boxed_word_classes(c, id, ks, gone, MAX);
@@ -28468,8 +28468,10 @@ static int emit_boxed_word_refusal(Compiler *c, int id, Buf *b) {
   }
   for (int i = 0; i < n; i++) {
     const char *root = comp_super_builtin_root(c, ks[i], NULL);
-    exc |= class_is_exc_subclass(c, ks[i]);
-    sub |= root && !sp_streq(root, "Object") && !sp_streq(root, "BasicObject");
+    int re = class_is_builtin_reopen(c, ks[i]);
+    core |= re;
+    exc |= !re && class_is_exc_subclass(c, ks[i]);
+    sub |= !re && root && !sp_streq(root, "Object") && !sp_streq(root, "BasicObject");
   }
   ViewMark vm = view_mark();
   Buf pre = {0}, val = {0};
@@ -28479,11 +28481,17 @@ static int emit_boxed_word_refusal(Compiler *c, int id, Buf *b) {
   if (exc) buf_printf(&pre, "_t%d.cls_id == SP_BUILTIN_EXCEPTION ? sp_exc_user_cls_id(_t%d) : ", t, t);
   /* (an instance of a class below a builtin is boxed with the builtin's id) */
   buf_printf(&pre, sub ? "sp_poly_bsub_obj(_t%d).cls_id;" : "_t%d.cls_id;", t);
+  /* (a value of a builtin the program opened is known by its class's name; nil's `&.` makes no call) */
+  int tn = core ? ++g_tmp : -1, safe = nt_safe_nav(c->nt, id);
+  if (core) buf_printf(&pre, " const char *_t%d = sp_poly_class_name(_t%d);", tn, t);
   for (int g = 0; g < 2; g++) {
     int any = 0;
     for (int i = 0; i < n; i++) {
       if (gone[i] != g) continue;
-      buf_printf(&pre, "%s_t%d == %d", any++ ? " || " : " if (SP_UNLIKELY(", tk, ks[i]);
+      if (safe && sp_streq(c->classes[ks[i]].name, "NilClass")) continue;
+      buf_puts(&pre, any++ ? " || " : " if (SP_UNLIKELY(");
+      if (class_is_builtin_reopen(c, ks[i])) buf_printf(&pre, "!strcmp(_t%d, \"%s\")", tn, c->classes[ks[i]].name);
+      else buf_printf(&pre, "_t%d == %d", tk, ks[i]);
     }
     if (!any) continue;
     buf_puts(&pre, ")) { ");

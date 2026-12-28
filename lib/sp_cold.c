@@ -426,14 +426,15 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
 #if defined(_WIN32)
   /* "/x" is the current drive's (or share's): Windows has no root above
      them. A path "/x" with a base on a drive or a share is on that one, as
-     in CRuby. */
+     in CRuby: a drive's path with no root ("D:base") names its drive too. */
   if (raw[0] == '/' && raw[1] != '/') {
-    int own = path[0] == '/' && base && sp_file_path_root_len(base) > 1;
+    int own = path[0] == '/' && base && (sp_file_path_root_len(base) > 1 || sp_file_path_drive_rel(base));
     char *drv = own ? NULL : sp_file_getcwd();
     const char *from = own ? base : drv;
-    size_t rn = sp_file_path_root_len(from);
-    if (rn > 1) {
-      size_t k = rn - (SP_FILE_PATH_SEP(from[rn - 1]) ? 1 : 0);   /* "C:", "//server/share" */
+    size_t rn = sp_file_path_root_len(from), k = 0;
+    if (sp_file_path_drive_rel(from)) k = 2;   /* "D:" */
+    else if (rn > 1) k = rn - (SP_FILE_PATH_SEP(from[rn - 1]) ? 1 : 0);   /* "C:", "//server/share" */
+    if (k) {
       size_t rl = strlen(raw);
       char *t = (char *)malloc(k + rl + 1);
       if (!t) sp_oom_die();

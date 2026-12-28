@@ -25,6 +25,8 @@ show("C:x from D:/foo", File.expand_path("C:x", "D:/foo"))
 show("D:x", File.expand_path("D:x"))
 show("x from //h/s", File.expand_path("x", "//h/s"))
 show("/x from //h/s/y", File.expand_path("/x", "//h/s/y"))
+show("/x from D:base", File.expand_path("/x", "D:base"))
+show("/x from C:base", File.expand_path("/x", "C:base"))
 show("absolute_path C:x", File.absolute_path("C:x"))
 
 # A share on this machine: the administrative share of the drive of the

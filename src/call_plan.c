@@ -19047,6 +19047,14 @@ static int cm_capture_never_made(Compiler *c, int id, int cls, const char *name)
    is live, whose NameError names the singleton class, cplan_capture_names); CP_CLOSED_UNTOLD where they cannot. *cls,
    the class */
 static int capture_absent_hooked(Compiler *c, int cls, int sg);
+/* Do the cells at capture id tell class ci's presence and visibility of sym: each of the three masks testable? */
+static int capture_cells_tell(Compiler *c, int id, int ci, const char *sym) {
+  const int masks[3] = { 1, 7, 2 };
+  CplanCells cs;
+  for (int k = 0; k < 3; k++)
+    if (!cplan_capture_presence(c, id, ci, 0, sym, masks[k], &cs) || !cplan_cells_testable(c, &cs)) return 0;
+  return 1;
+}
 static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls) {
   const char *sym = nt_int(c->nt, id, "public_capture", 0) ? method_sym_arg(c, id) : NULL;
   if (sym && mi >= 0 && bam_poly_wrapper(c, mi)) {
@@ -19076,8 +19084,10 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls)
   if (sym && !sg && (gated || elab_method_body_word(c, sym, 0))) {
     int nd = 0;
     const int *ds = ci >= 0 ? comp_descendants(c, ci, &nd) : NULL;
+    /* (a split's typed arm runs only where instance_of? named the class, bam_split_poly_versions) */
+    int arm = nt_int(c->nt, id, "bam_typed_arm", 0);
     int exact = ci >= 0 && !may_nil;
-    for (int j = 0; j < nd && exact && !instance; j++)
+    for (int j = 0; j < nd && exact && !instance && !arm; j++)
       exact = recv >= 0 && cls_fact_excludes(c, recv, ds[j]);
     int affected = gated || ci < 0 || elab_class_body_word(c, ci, 0, sym, !exact);
     if (affected) {
@@ -19092,11 +19102,7 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls)
       if (dyn) {
         int ok = exact && !cplan_rt_family(c, ci) && !capture_absent_hooked(c, ci, 0) &&
                  !comp_class_is_module(c, &c->classes[ci]) && !c->classes[ci].is_singleton_of;
-        const int masks[3] = { 1, 7, 2 };
-        CplanCells cs;
-        for (int k = 0; k < 3 && ok; k++)
-          ok = cplan_capture_presence(c, id, ci, 0, sym, masks[k], &cs) && cplan_cells_testable(c, &cs);
-        if (ok) { *cls = (short)ci; return CP_CLOSED_RUN; }
+        if (ok && capture_cells_tell(c, id, ci, sym)) { *cls = (short)ci; return CP_CLOSED_RUN; }
         return CP_CLOSED_UNTOLD;
       }
     }
@@ -19114,6 +19120,9 @@ static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls)
       (elab_method_vis_varies(c, sym) && !(!sg && ci >= 0 && elab_method_vis_tied(c, ci, sym, c->scopes[mi].class_id, elab_point_of(c, id))) && elab_method_vis_at(c, ci, sym, sg, elab_point_of(c, id)) != v))
     return 0;   /* (a word that takes a name the run's cells decide counts as run, the table's visibility: the capture's NameError is the word's, as it was; no cell tells a capture's) */
   *cls = (short)ci;
+  /* (a def that may not have run, a version entry: CRuby's NameError is then "undefined method", which the cells'
+     test leaves to the capture) */
+  if (!sg && ci >= 0 && c->scopes[mi].entry && capture_cells_tell(c, id, ci, sym)) return CP_CLOSED_RUN;
   return v;
 }
 /* Where does capture id (`K.method(:k)`, `public_method`; mi its target,

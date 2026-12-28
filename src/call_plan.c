@@ -11605,7 +11605,7 @@ static int ver_active_class_ok(Compiler *c, int k, const char *nm, int mi, int o
                                int vis_gated, int body_word, int guarded) {
   if (k < 0 || k >= c->nclasses) return 0;
   const struct VerChainSlot *s = ver_chain_slot(c, k, 0, nm);
-  if (s->n <= 0 || s->removed) return 0;
+  if (s->n <= 0) return 0;
   if (s->n != 1 || !s->def || s->body || s->late == 2 || s->bh >= 0 ||
       vis_gated || body_word || guarded ||
       comp_class_is_module(c, &c->classes[k]) || k == oc) return 1;
@@ -11717,20 +11717,19 @@ static struct VerActive *ver_reader_active_all(Compiler *c) {
   m->act_built = 1;
   return m;
 }
-/* (a class whose chain holds no version of the name has no cell of it to read, and one that removes it has none the
-   cells answer from: presence_cells_of leaves it to the table, so the name is not asked of either) */
+/* (a class whose chain holds no version of the name has no cell of it to read) */
 static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *qm);
 static void reader_name_filter(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   const ChainFilter *f = arg;
   if (k < 0) return;
   const struct VerChainSlot *s = ver_chain_slot(c, k, 0, nm);
-  if (s->n > 0 && !s->removed) f->fn(c, id, nm, k, flags, f->arg);
+  if (s->n > 0) f->fn(c, id, nm, k, flags, f->arg);
   /* (and a class whose chain does not reach a reopened Object's table, which a list asks of Object's own methods
      there: Object's cells, refl_at_cls) */
   int oc = comp_core_class(c, CORE_OBJECT);
   if (oc >= 0 && k != oc && object_def_reaches(c, k, NULL, nm)) {
     const struct VerChainSlot *os = ver_chain_slot(c, oc, 0, nm);
-    if (os->n > 0 && !os->removed) f->fn(c, id, nm, oc, flags, f->arg);
+    if (os->n > 0) f->fn(c, id, nm, oc, flags, f->arg);
   }
 }
 static int kernel_inner_def(Compiler *c, int r, int ci, const char *qm);

@@ -14780,9 +14780,9 @@ static int conv_mm_wanted(Compiler *c) {
 }
 /* An object of a program class k whose own method_missing stands where k has no method of a conversion's name
    (nor an attribute reader of it): CRuby's rb_check_funcall calls method_missing for the conversion, unless a
-   respond_to_missing? of the program answers false (no conversion), and takes a NoMethodError out of it as no
-   conversion where the program has no respond_to_missing?. A method of k stands for that call, whose answer
-   :__mmc_none is no conversion, the bridge's row for none:
+   respond_to? or respond_to_missing? of the program, asked in that order, answers false (no conversion), and takes a
+   NoMethodError out of it as no conversion where the program has neither. A method of k stands for that call, whose
+   answer :__mmc_none is no conversion, the bridge's row for none:
      def `__mmc to_int` = respond_to_missing?(:to_int, true) ? method_missing(:to_int) : :__mmc_none
      def `__mmc to_int` = begin; method_missing(:to_int); rescue NoMethodError; :__mmc_none; end
    It is as live as the conversion's name is (synth_stands_for); the bridge calls it where the class has no
@@ -14797,6 +14797,25 @@ static int conv_mm_gone(Compiler *c, int k, const char *name) {
   for (int i = 0; i < c->nclasses; i++)
     if ((i == k || is_descendant(c, i, k)) && cplan_conv_may_be_gone(c, i, name)) return 1;
   return 0;
+}
+/* `body`, run where the `ask` (a respond_to? or respond_to_missing?) of name x answers so, else `none`. all: with the
+   true that asks for private methods too, which CRuby leaves out for a respond_to? of one parameter */
+static int conv_mm_asked(NodeTable *nt, const char *ask, const char *x, int all, int body, int none) {
+  int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
+  nt_node_set_str(nt, qs, "value", x);
+  int qv[2] = { qs, all ? nt_new_node(nt, "TrueNode") : -1 };
+  nt_node_set_arr(nt, qa, "arguments", qv, all ? 2 : 1);
+  int el = nt_new_node(nt, "ElseNode"), in = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, in, "predicate", te_call(nt, -1, ask, qa, -1));
+  nt_node_set_ref(nt, in, "statements", te_stmts1(nt, body));
+  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, none));
+  nt_node_set_ref(nt, in, "subsequent", el);
+  return in;
+}
+static int conv_mm_none(NodeTable *nt) {
+  int n = nt_new_node(nt, "SymbolNode");
+  nt_node_set_str(nt, n, "value", "__mmc_none");
+  return n;
 }
 static int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -14824,7 +14843,8 @@ static int desugar_conv_method_missing(Compiler *c) {
       builtin = is_builtin_reopen(c->classes[r].name) && (r == k || r != comp_core_class(c, CORE_OBJECT));
     if (builtin) continue;
     int rtm = call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0;
-    int rt = call_target(c, -1, k, "respond_to?", CT_METHODS | CT_SHARED, NULL) >= 0;
+    int rti = call_target(c, -1, k, "respond_to?", CT_METHODS | CT_SHARED, NULL), rt = rti >= 0;
+    int rt1 = rt && c->scopes[rti].nparams == 1 && c->scopes[rti].nrequired == 1 && c->scopes[rti].rest_idx < 0;
     for (int w = 0; w < nn; w++) {
       const char *x = names[w];
       if (!sym && sp_streq(x, "to_sym")) continue;
@@ -14837,25 +14857,13 @@ static int desugar_conv_method_missing(Compiler *c) {
       if (call_target(c, -1, k, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
       comp_sym_intern(c, x);
       comp_sym_intern(c, "__mmc_none");
-      int call = disp_method_missing_call(nt, x, 0, 0, MM_WHY_NONE), none = nt_new_node(nt, "SymbolNode");
+      int call = disp_method_missing_call(nt, x, 0, 0, MM_WHY_NONE), body = call;
       /* (called, not spliced: one helper for each conversion, each a copy of the whole method_missing, made a
          class with one cost seven times its method_missing in C. It passes no block, so the proc form runs it) */
       nt_node_set_int(nt, call, "no_splice", 1);
-      nt_node_set_str(nt, none, "value", "__mmc_none");
-      int body;
-      if (rtm) {
-        int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
-        nt_node_set_str(nt, qs, "value", x);
-        int qv[2] = { qs, nt_new_node(nt, "TrueNode") };
-        nt_node_set_arr(nt, qa, "arguments", qv, 2);
-        int ask = te_call(nt, -1, RESPOND_TO_MISSING_NAME, qa, -1), el = nt_new_node(nt, "ElseNode");
-        body = nt_new_node(nt, "IfNode");
-        nt_node_set_ref(nt, body, "predicate", ask);
-        nt_node_set_ref(nt, body, "statements", te_stmts1(nt, call));
-        nt_node_set_ref(nt, el, "statements", te_stmts1(nt, none));
-        nt_node_set_ref(nt, body, "subsequent", el);
-      }
-      else body = disp_rescue_no_method(c, call, none);
+      if (rtm) body = conv_mm_asked(nt, RESPOND_TO_MISSING_NAME, x, 1, body, conv_mm_none(nt));
+      if (rt) body = conv_mm_asked(nt, "respond_to?", x, !rt1, body, conv_mm_none(nt));
+      if (!rtm && !rt) body = disp_rescue_no_method(c, call, conv_mm_none(nt));
       int def = disp_def_build(nt, mm->def_node, hname, 0, 0, 0, NULL, 0, body);
       synth_def_scope(c, k, hname, def, 0);
       c->has_conv_mm = 1;

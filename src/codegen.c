@@ -17518,17 +17518,14 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
 static int obj_to_a_builtin_reopen(Compiler *c, int i) {
   return is_builtin_reopen(c->classes[i].name) && !comp_class_in_namespace(c, i);
 }
-/* Is class cid a Hash, Range or Time subclass, whose instances have the builtin's to_a where the program defines
-   none, unless the class undefines it: no method_missing is asked for theirs */
-static int obj_to_a_is_builtin(Compiler *c, int cid) {
-  const ClassInfo *ci = &c->classes[cid];
-  return (ci->ary_hash || ci->ary_range || ci->ary_time) && !cplan_undefined(c, cid, 0, "to_a");
-}
 /* The program's method_missing that answers a to_a call on class cid with
    no to_a of its own, in a shape the hook calls with the name alone
    (cplan_to_a_method_missing); -1 for none. */
 static int obj_to_a_mm(Compiler *c, int cid) {
-  return obj_to_a_is_builtin(c, cid) ? -1 : cplan_to_a_method_missing(c, cid);
+  /* (a Hash, Range or Time subclass has the builtin's to_a, so its method_missing is not asked unless it undefines to_a) */
+  const ClassInfo *ci = &c->classes[cid];
+  if ((ci->ary_hash || ci->ary_range || ci->ary_time) && !cplan_undefined(c, cid, 0, "to_a")) return -1;
+  return cplan_to_a_method_missing(c, cid);
 }
 /* The boxed call of that method_missing (obj_to_a_mm) with :to_a on the
    object `obj` (a pointer), into b */
@@ -17630,24 +17627,49 @@ static void emit_hook_cls_switch(Compiler *c, Buf *b) {
   else buf_puts(b, "  switch (v.cls_id) {\n");
 }
 static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b);
-/* emit_conv_row_live for the switch of #to_a or #to_ary, whose row for a class with no such method is Enumerable's
-   #to_a, or asks the program's method_missing (desugar_conv_method_missing): `asked` answers a value with no
-   payload, the runtime's question whether the class has the method */
-static void emit_conv_row_mm(Compiler *c, int i, const char *name, const char *asked, Buf *b) {
-  int to_a = sp_streq(name, "to_a");
-  CplanClassHook h = to_a ? cplan_enum_helper_hook(c, i, "__enum_to_a") : (CplanClassHook){ -1, -1 };
-  if (h.mi < 0 && !(to_a && obj_to_a_is_builtin(c, i))) h = cplan_conv_mm_helper(c, i, name);
-  if (h.mi < 0) { emit_conv_row_live(c, i, name, "return sp_box_nil();", b); return; }
-  Buf row = {0};
+/* The boxed call of hook h, with no argument, on the switch's value v */
+static void emit_conv_row_call(Compiler *c, CplanClassHook h, Buf *b) {
   char self[160];
-  snprintf(self, sizeof self, "%s((sp_%s *)v.v.p)", comp_ty_value_obj(c, ty_object(h.def_class)) ? "*" : "",
-           c->classes[h.def_class].c_name);
-  buf_printf(&row, "if (!v.v.p) return %s; sp_RbVal _mr = ", asked);
-  emit_zero_arg_boxed_call(c, h.mi, self, &row);
-  if (conv_hook_is_mm(c, h.mi)) buf_printf(&row, "; if (_mr.tag == SP_TAG_SYM && _mr.v.i == %d) return sp_box_nil()", comp_sym_intern(c, "__mmc_none"));
-  buf_puts(&row, "; return _mr;");
-  emit_conv_row_live(c, i, name, row.p, b);
-  free(row.p);
+  if (repr_self_boxed(c, h.mi)) snprintf(self, sizeof self, "v");
+  else snprintf(self, sizeof self, "%s((sp_%s *)v.v.p)", comp_ty_value_obj(c, ty_object(h.def_class)) ? "*" : "",
+                c->classes[h.def_class].c_name);
+  emit_zero_arg_boxed_call(c, h.mi, self, b);
+}
+/* emit_conv_row_live for the switch of #to_a or #to_ary, whose row for a class with no such method asks the program's
+   method_missing (desugar_conv_method_missing). A def that has not run yet, or that a remove took away, leaves the
+   #to_a of Enumerable or of the builtin (the runtime's own, for nil) in its place; an undef leaves none. `asked`
+   answers a value with no payload, the runtime's question whether the class has the method */
+static void emit_conv_row_mm(Compiler *c, int i, const char *name, const char *asked, Buf *b) {
+  CplanCells live, gone;
+  if (!cplan_conv_live_cells(c, i, name, &live)) return;
+  const ClassInfo *ci = &c->classes[i];
+  int to_a = sp_streq(name, "to_a"), undef = 0, builtin = to_a && (ci->ary_hash || ci->ary_range || ci->ary_time);
+  gone = live;
+  for (int j = 0; j < live.n; j++) undef |= gone.ans[j] = !live.ans[j];
+  CplanClassHook below = to_a ? cplan_enum_helper_hook(c, i, "__enum_to_a") : (CplanClassHook){ -1, -1 };
+  CplanClassHook mm = cplan_conv_mm_helper(c, i, name);
+  buf_puts(b, "if (!");
+  emit_cells_answer(c, &live, b);
+  buf_puts(b, ") { ");
+  if (below.mi >= 0 || builtin) {
+    if (undef) { buf_puts(b, "if (!"); emit_cells_answer(c, &gone, b); buf_puts(b, ") { "); }
+    if (below.mi >= 0) {
+      buf_printf(b, "if (!v.v.p) return %s; return ", asked);
+      emit_conv_row_call(c, below, b);
+      buf_puts(b, "; ");
+    }
+    else buf_puts(b, "return sp_box_nil(); ");
+    if (undef) buf_puts(b, "} ");
+  }
+  if (undef || (below.mi < 0 && !builtin)) {
+    if (mm.mi >= 0) {
+      buf_printf(b, "if (!v.v.p) return %s; sp_RbVal _mr = ", asked);
+      emit_conv_row_call(c, mm, b);
+      buf_printf(b, "; if (_mr.tag == SP_TAG_SYM && _mr.v.i == %d) return sp_box_nil(); return _mr; ", comp_sym_intern(c, "__mmc_none"));
+    }
+    else buf_puts(b, "return sp_box_nil(); ");
+  }
+  buf_puts(b, "} ");
 }
 /* (a value with no payload asks whether its class has an arm: sp_poly_cls_has_to_a) */
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {

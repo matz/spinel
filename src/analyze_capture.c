@@ -592,11 +592,12 @@ int a_call_lifts_block(Compiler *c, int id) {
   }
   /* a builtin's name a class below the receiver's overrides is the boxed
      dispatch's (cplan_sub_over_builtin), its block one proc for every arm.
-     (A pure read: the dispatch asks here with the receiver viewed boxed.) */
+     (Once the analysis is over, a pure read: the dispatch asks here with the receiver viewed boxed. Until then the
+     answer the inference keeps, so that a chain of block calls is not read again from its start at each link.) */
   if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && an_user_defines_or_reads(c, name)) {
-    an_pure_read_begin();
+    if (g_scopes_settled) an_pure_read_begin();
     int over = cplan_sub_over_builtin_rt(c, id, infer_type(c, recv));
-    an_pure_read_end();
+    if (g_scopes_settled) an_pure_read_end();
     if (over) return 1;
   }
   if (a_hash_lifts_conflict(c, id)) return 1;

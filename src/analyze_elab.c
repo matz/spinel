@@ -14153,6 +14153,19 @@ static int lr_core_object_known(Compiler *c, int a, const char *n) {
   if (!cn || is_object_base_name(cn) || sp_streq(cn, "Module") || sp_streq(cn, "Class") || builtin_method_known(cn, n)) return 0;
   return object_self_only_method(n);
 }
+/* ...or, for a program's class over Array, Hash or String, one of that class's own: a def of it, made after a call, is
+   late as on a program's class, and the entry's else arm calls the builtin's on self, as a super there does */
+static int lr_core_sub_known(Compiler *c, int a, const char *n) {
+  if (a < 0 || a >= c->nclasses || !n || c->classes[a].is_builtin_const || comp_class_is_module(c, &c->classes[a])) return 0;
+  /* (the record's superclasses, which it has before the class table is linked) */
+  for (int p = lr_super(c, a), d = 0; p >= 0 && !c->classes[p].is_builtin_const && d < lr_chain_bound(c); p = lr_super(c, a), d++) a = p;
+  const char *cn = comp_super_builtin_root(c, a, NULL);
+  if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "String"))) return 0;
+  /* (names a call the plan makes in the entry's else arm has no lowering for, with a block or none) */
+  static const char *const none[] = { "chunk_while", "slice_when", "cycle", "lazy", "each_line", "unicode_normalize", NULL };
+  if (str_in(n, none) || (sp_streq(cn, "Array") && sp_streq(n, "find_all")) || (sp_streq(cn, "Hash") && sp_streq(n, "to_h"))) return 0;
+  return (builtin_method_known(cn, n) || builtin_enumerable_owns(cn, n)) && !builtin_object_method_known(n);
+}
 static int lr_runs_in(const LoadRecord *r, int a, int b);
 /* May code of the program run between the first header of class cls and its first `new`, def d, both at sure points? A
    call there builds with the class's own constructor */
@@ -14174,7 +14187,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
   int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name) ||
-                                         lr_core_object_known(c, h->a, x->name));
+                                         lr_core_object_known(c, h->a, x->name) || lr_core_sub_known(c, h->a, x->name));
   /* (a method of a reopened Module or Class, which a class has on its own side: as that side's) */
   /* (nor Module's def of a method Class has, superclass, which no class reaches) */
   int of_class = !cside && h->a >= 0 && ((h->a == lr_core(r, CORE_MODULE) && !class_only_method(x->name)) || h->a == comp_core_class(c, CORE_CLASS_REOPEN));

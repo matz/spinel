@@ -9784,9 +9784,13 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
      with its nil */
   if (r.kind == RK_BOXED || vt == TY_UNKNOWN) {
     Buf ub; memset(&ub, 0, sizeof ub);
+    /* (a yield to a forwarded proc is read as the splice's result slot: as the box here, which is opened below) */
+    TyKind sv_slot = g_cg.yield.slot_ty;
+    if (g_cg.yield.proc_ref && oint_kind(sv_slot)) g_cg.yield.slot_ty = TY_POLY;
     /* (a yield's node takes its type from any site's block: box what this site's block hands back) */
     if (k == NK_YieldNode && g_cg.yield.block_id >= 0 && !g_cg.yield.proc_ref) emit_boxed(c, node, &ub);
     else emit_expr(c, node, &ub);
+    g_cg.yield.slot_ty = sv_slot;
     const char *ut = ub.p ? ub.p : "sp_box_nil()";
     /* a conditional whose condition folds is its live arm alone; a raise
        there has no box to open, so it runs, and the nil after it is never

@@ -21309,8 +21309,19 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       buf_printf(b, ", 0); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
       return 1;
     }
+    /* (a call lowered to an each that answers nil past its block, handed none here, `Dir.foreach(d, &b)`: its value is
+       boxed. Enumerator.product's is the product, not an each of what it lists: demr_rewrite_enum_ctor) */
+    int boxed = nt_int(nt, id, "foreach_nil_result", 0) != 0;
+    int src = nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) ? nt_ref(nt, recv, "receiver") : recv;
+    int of = nt_kind(nt, src) == NK_CallNode && sp_streq(nt_str(nt, src, "name"), "product") ? nt_ref(nt, src, "receiver") : -1;
+    if (boxed && of >= 0 && nt_kind(nt, of) == NK_ConstantReadNode && nt_name_is(nt, of, SYM_ENUMERATOR)) {
+      emit_boxed(c, src, b);
+      return 1;
+    }
+    if (boxed) buf_puts(b, "sp_box_nullable_obj((void *)(");
     buf_puts(b, "sp_enum_ary_each(");
     emit_enum_maker_source(c, recv, b); buf_printf(b, ", %d)", sp_streq(name, "reverse_each"));
+    if (boxed) buf_puts(b, "), SP_BUILTIN_ENUMERATOR)");
     return 1;
   }
   /* arr.each_with_index / arr.each_index with no block -> an external

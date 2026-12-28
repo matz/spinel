@@ -31962,6 +31962,8 @@ static int fwd_drop_nil_block_arg(Compiler *c, NodeTable *nt, int id, int ex) {
   nt_node_set_ref(nt, id, "block", -1);
   if (nt_int(nt, id, "enum_self_result", -1) >= 0)
     nt_node_set_int(nt, id, "enum_self_result", -1);
+  /* (nor is its answer the nil past a block, `Enumerator.product(a, &nil)`) */
+  if (nt_int(nt, id, "foreach_nil_result", 0)) nt_node_set_int(nt, id, "foreach_nil_result", 0);
   int hop = nt_ref(nt, id, "receiver");
   if (fwd_is_enum_to_a_hop(c, nt, hop))
     nt_node_set_ref(nt, id, "receiver", nt_ref(nt, hop, "receiver"));

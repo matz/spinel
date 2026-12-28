@@ -65114,9 +65114,7 @@ int desugar_kernel_yield_override(Compiler *c) {
       if (k == NK_DefNode) defs += sp_streq(nm, name);
       else if (sp_streq(nm, name)) { if (nt_ref(nt, id, "block") >= 0) blocks = 1; else other = 1; }
       else if (is_send_family(nm)) {   /* (a literal send of then with no block: the parent keeps Kernel's own; tap raises either way) */
-        int an = 0;
-        const int *av = nt_call_args(nt, id, &an);
-        const char *lit = an >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
+        const char *lit = call_sent_name(nt, id, NULL);
         computed |= !lit;
         if (nt_ref(nt, id, "block") >= 0) blocks = 1;
         else other |= lit && sp_streq(lit, name) && !sp_streq(name, "tap");

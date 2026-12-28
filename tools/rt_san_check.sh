@@ -178,7 +178,7 @@ else
   else
     printf '%s\n' $RT_SAN_SKIP > "$LOGS/skipped"
     : > "$LOGS/whole"
-    ls test/*.rb packages/*/test/*.rb 2>/dev/null | grep -vxF -f <(cat "$LOGS/skipped"; echo /) > "$LOGS/list"
+    tools/corpus.sh test packages/*/test | grep -vxF -f <(cat "$LOGS/skipped"; echo /) > "$LOGS/list"
   fi
 fi
 total=$(wc -l < "$LOGS/list" | tr -d ' ')

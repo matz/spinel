@@ -469,7 +469,7 @@ BENCH_PJOBS = $(if $(filter -j%,$(MAKEFLAGS)),1,$(NPROC))
 test-run: tag-check-test
 tag-check-test: $(SPINEL)
 	@tmp=$$(mktemp -d /tmp/spinel-tagcheck.XXXXXX); ok=1; n=0; \
-	for t in $$(grep -l 'require_relative' test/*.rb) $(wildcard test/*/main.rb); do \
+	for t in $(call rb_grep,-l 'require_relative',test) $(wildcard test/*/main.rb); do \
 	  n=$$((n + 1)); \
 	  SPINEL_TAG_CHECK=1 $(SPINEL) "$$t" -c --force -o "$$tmp/t.c" >/dev/null 2>"$$tmp/t.err"; \
 	  if ! grep -q '^spinel-tag-check: parsed=' "$$tmp/t.err"; then \

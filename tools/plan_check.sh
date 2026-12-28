@@ -41,13 +41,7 @@ if [ -n "$FROM" ]; then find "$FROM" -name "*.plan" -type f -exec cat {} + > "$P
 # Share one Bash startup across a few programs, keeping at most JOBS
 # compilers active. A worker failure must not leave a partial report.
 set -o pipefail
-{
-  # Keep the corpus in Bash: passing every name to ls can exceed ARG_MAX.
-  shopt -s nullglob
-  files=(test/*.rb benchmark/*.rb packages/*/test/*.rb test/reject/*.rb test/collect/*.rb)
-  if [ -f build/optcarrot-single.rb ]; then files+=(build/optcarrot-single.rb); fi
-  if [ "${#files[@]}" -gt 0 ]; then printf '%s\n' "${files[@]}"; fi
-} |
+{ tools/corpus.sh && tools/corpus.sh test/reject test/collect; } |
   if [ -s "$PARTS/_results" ]; then awk -F": " 'NR == FNR { done[$1] = 1; next } !($0 in done)' "$PARTS/_results" -; else cat; fi |
   LC_ALL=C tr '\n' '\0' | xargs -0 -P "$JOBS" -n 8 bash -c '
     sp=$1 parts=$2

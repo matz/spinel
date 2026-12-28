@@ -72,6 +72,7 @@ typedef struct {
 
 typedef struct {
   VoKey key;
+  unsigned hash;       /* cached vo_key_hash(key) */
   int depth;           /* visit depth (collect) or best_depth (pred) */
   int levels;          /* 2nd budget dim (collect) or sub_height (pred) */
   int stack_idx;       /* active DFS stack depth when state == VOS_ACTIVE */
@@ -126,6 +127,7 @@ void vo_memo_init_pred(VoMemo *m, int max_depth, int absorb, int capped_val, int
 void vo_memo_free(VoMemo *m);
 
 /* Collect/mark-all mode: returns 1 if dominated (SKIP), 0 if newly recorded (EXPLORE). */
+int vo_seen_2d_h(VoMemo *m, VoKey key, unsigned h, int depth, int levels);
 int vo_seen_2d(VoMemo *m, VoKey key, int depth, int levels);
 /* A key's hash and equality (the names compared as strings), for a table keyed by visits */
 unsigned vo_key_hash(VoKey k);

@@ -26676,7 +26676,7 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
   if (f->time_eq)
     buf_puts(b, "  sp_time_user_eq_fn = sp_time_user_eq;\n");
   if (f->own_cmethod_eqq)
-    buf_puts(b, "  sp_cmeth_eqq_hook = sp_cmeth_eqq_dispatch;\n");
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_cmeth_eqq_hook, sp_cmeth_eqq_dispatch);\n");
   if (exc_has_user_msg_override(c))
     buf_puts(b, "  sp_user_exc_to_s_fn = sp_user_exc_to_s;\n  sp_user_exc_message_fn = sp_user_exc_message;\n");
   if (exc_has_user_inspect(c))

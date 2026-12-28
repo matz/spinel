@@ -3060,8 +3060,11 @@ static int cr_alias_side_live(const CrReachCtx *R, const char *nm, int ci, int a
 
 static int cr_alias_propagate_one(CrReachCtx *R, const ClassInfo *cls, int ci, int i,
                                   const char *nm, int is_new, int named) {
+  /* (a class's instance alias names no class method: one of its name may be the macro that made the alias) */
+  int inst = nm && !(cls->alias_sg && cls->alias_sg[i]) && !comp_class_is_module(R->c, cls);
+  SP_NAME(ib);
   int prev_qtail = R->qtail, prev_cn = R->cn_n;
-  if (!cr_alias_mark_own(&R->lv, cls, ci, i, nm, is_new, named)) cr_mark_name(R, nm);
+  if (!cr_alias_mark_own(&R->lv, cls, ci, i, nm, is_new, named)) cr_mark_name(R, inst ? sp_namef(&ib, "\x03%s", nm) : nm);
   int grew = (R->qtail > prev_qtail || R->cn_n > prev_cn);
   cr_drain_bfs(R);
   return grew;

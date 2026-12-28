@@ -430,4 +430,12 @@ module FxKernel
   NAMELESS = [Class.new, Module.new, Struct.new(:a)]
 
   def self.nameless(i) = NAMELESS[i]
+
+  # a name given at run time, a class made at run time, singleton classes
+  Given = [Class.new][0]
+  def self.given = Given
+  def self.fresh = Class.new { def hi = 1 }
+  def self.tag_singleton = Tag.singleton_class
+  def self.string_singleton = String.singleton_class
+  def self.shown(value) = "#{value.inspect} #{value}"
 end

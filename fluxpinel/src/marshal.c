@@ -362,19 +362,32 @@ static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal d
 /* The name of a class or a module that Marshal.dump writes (`c`, `m`):
    NULL for one with no name of its own, with *shown the text of it. */
 static const char *fx_marshal_cls_name(sp_RbVal v, int *module, const char **shown) {
-  const FxClass *k = fx_class_value(v);
-  if (k->singleton) sp_raise_cls("TypeError", "singleton class can't be dumped");
-  /* the kernel knows which of its classes have no name: the id of one has a text here all the same */
-  if (fx_kernel_cls(k->cls_id) && fx_marshal_kernel.cls_name) return fx_marshal_kernel.cls_name(v, module, shown);
-  *module = k->is_module;
-  *shown = k->name;
-  return k->anon || k->tmpname ? NULL : k->name;
+  const FxClass *k;
+  const char *name = NULL;
+  int singleton = 0, kernel = 1;
+  FX_HOOKED({
+    k = fx_class_value(v);
+    if (k) {
+      singleton = k->singleton;
+      kernel = fx_kernel_cls(k->cls_id);
+      *module = k->is_module;
+      *shown = k->name;
+      name = k->anon || k->tmpname ? NULL : k->name;
+    }
+  });
+  if (singleton) sp_raise_cls("TypeError", "singleton class can't be dumped");
+  /* the kernel knows which of its classes have no name: the id of one has a text here all the same,
+     or, for one that the kernel made at run time, no class */
+  if (kernel && fx_marshal_kernel.cls_name) return fx_marshal_kernel.cls_name(v, module, shown);
+  if (!k) sp_raise_cls("TypeError", "unsupported value for Marshal.dump");
+  return name;
 }
 
 static int fx_marshal_cls_of_name(const char *name, sp_RbVal *cls, int *module) {
   FxClass *k;
   FX_HOOKED(k = fx_marshal_class(name));
-  if (!k) return 0;
+  /* (the kernel knows a class that it named at run time) */
+  if (!k) return fx_marshal_kernel.cls_of_name ? fx_marshal_kernel.cls_of_name(name, cls, module) : 0;
   *cls = fx_class_box(k);
   *module = k->is_module;
   return 1;

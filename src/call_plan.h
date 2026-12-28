@@ -419,6 +419,10 @@ int cplan_missing_value_method(Compiler *c, int id, TyKind rt, const char *name)
    the final one (a `public :sym` that follows does not count)? Not where the
    record cannot tell it. */
 int cplan_reopen_def_public(Compiler *c, int site, int mi, const char *sym);
+/* How does public_method capture id close sym on a value of class cls, whose def of it is mi? SP_VIS_PRIVATE or
+   SP_VIS_PROTECTED where the table's answer is the run's, CP_CLOSED_RUN where only the cells tell it (a word or a def
+   that may not have run), 0 where it is public. */
+int cplan_capture_arm_closed(Compiler *c, int id, int cls, int mi, const char *sym);
 /* Visibility of a program definition or declaration on this builtin's
    lookup path at the capture, or -1 for no known override. */
 int cplan_capture_builtin_vis(Compiler *c, int site, const char *cls, const char *sym);

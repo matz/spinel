@@ -13349,6 +13349,7 @@ static int bam_split_poly_versions(Compiler *c, int id, int recv, const char *sy
     nt_node_set_str(nt, sy, "unescaped", sym);
     int arm = te_call(nt, rd2, "method", te_args1(nt, sy), -1);
     nt_node_set_int(nt, arm, "bam_typed_arm", 1);
+    if (nt_int(nt, id, "public_capture", 0)) nt_node_set_int(nt, arm, "public_capture", 1);
     int ifn = nt_new_node(nt, "IfNode");
     nt_node_set_ref(nt, ifn, "predicate", bam_split_test(nt, rd, vk[i], c->classes[vk[i]].name));
     nt_node_set_ref(nt, ifn, "statements", bam_use == 2 ? bam_arm_stmts(nt, selv, i + 1, capv[i + 1], arm) : te_stmts1(nt, arm));

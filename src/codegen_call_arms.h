@@ -209,7 +209,7 @@ void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);
 /* The test ahead of public_method capture id (CallPlan.closed CP_CLOSED_RUN) of ci's method mn (on side sg): CRuby's
    NameError, naming class cn (or its singleton class when sg), where the cells there say no version is public, of the
    visibility they say, or none live (a statement) */
-void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, Buf *b);
+void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, int recv_cls, Buf *b);
 /* respond_to? call id (its argc arguments argv, asking qm) of a class's own
    class method whose answer the version cells hold (cplan_cmethod_presence),
    or of an instance (recv, of type rt) whose class's are (cplan_presence_cells):

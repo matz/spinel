@@ -4474,7 +4474,8 @@ static void emit_guarded_public_capture(Compiler *c, int id, const char *sym, in
 /* A public_method on a boxed receiver held in _t<tv>: a value of a class
    whose method of the name is private or protected where the capture runs
    raises CRuby's NameError, as the capture on an object of one class does
-   (CallPlan.closed). A visibility only the run decides is not asked here. */
+   (CallPlan.closed), asking the cells where only the run decides
+   (cplan_capture_arm_closed). */
 static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sym, int tv, Buf *b) {
   if (!sym || !nt_int(c->nt, id, "public_capture", 0)) return;
   /* (a method Ruby makes private wherever it is defined, whatever the value: its class's) */
@@ -4490,8 +4491,8 @@ static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sy
   for (int i = 0; i < n; i++) {
     int k = arms[i].cls;
     if (arms[i].mi < 0 || c->scopes[arms[i].mi].is_cmethod) continue;
-    int vis = cplan_method_vis(c, id, k, sym, 0, NULL);
-    if (vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) continue;
+    int vis = cplan_capture_arm_closed(c, id, k, arms[i].mi, sym);
+    if (!vis) continue;
     /* (an exception subclass's object boxes as the builtin exception: its class is by name) */
     if (!open) {
       int exc = 0;
@@ -4501,7 +4502,13 @@ static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sy
       else buf_printf(b, "_t%d.cls_id", tv);
       buf_puts(b, ") {");
     }
-open = 1;
+    open = 1;
+    if (vis == CP_CLOSED_RUN) {
+      buf_printf(b, " case %d: ", k);
+      emit_capture_closed_cells(c, id, sym, k, 0, method_desc_class_name(c, k), k, b);
+      buf_puts(b, "break;");
+      continue;
+    }
     buf_printf(b, " case %d: sp_exc_stage_recv(sp_box_class((sp_Class){%d})); sp_exc_stage_name(", k, k);
     emit_str_literal(b, sym);
     buf_puts(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '\" \"");
@@ -6094,7 +6101,7 @@ static int emit_capture_plan(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
     emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
                               plan.closed_sg,
-                              method_desc_class_name(c, plan.closed_cls), b);
+                              method_desc_class_name(c, plan.closed_cls), -1, b);
     if (!emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, mi, NULL)) {
       view_unwind(mark);
       buf_erase(b, at, b->len - at);
@@ -6137,7 +6144,7 @@ static int emit_capture_plan(Compiler *c, int id, Buf *b, const NodeTable *nt, c
                               captured_name ? -1 : boxed_receiver, b);
   if (run) emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
                                      plan.closed_sg,
-                                     method_desc_class_name(c, plan.closed_cls), b);
+                                     method_desc_class_name(c, plan.closed_cls), -1, b);
   for (int i = 0; i < n; i++) {
     if (i) buf_puts(b, "else ");
     /* (an arm of an arm: under both tests, cplan_method_arms) */

@@ -333,6 +333,37 @@ int ic_core_callback(const char *name, int class_side) {
   return (roles & ~(unsigned)(BCR_CLASS | BCR_HOOK)) != 0 || (nt_implied_name_sides(name) & NTS_INST) != 0;
 }
 
+int ic_extra_callbacks(const char *name, const char **out, int cap) {
+  static const struct { const char *name; const char *cbs[3]; } tbl[] = {
+    { "new",                 { "<=>", "to_path", NULL } },
+    { "find",                { "call", NULL, NULL } },
+    { "detect",              { "call", NULL, NULL } },
+    { "printf",              { "to_int", "to_i", "to_f" } },
+    { "__kw_hash",           { "to_hash", NULL, NULL } },
+    { "__blk_conv",          { "to_proc", NULL, NULL } },
+    { "remove_const",        { "to_str", NULL, NULL } },
+    { "__rtm_method_name",   { "to_str", NULL, NULL } },
+    { "values_at",           { "to_str", NULL, NULL } },
+    { "__enum_count_int",    { "to_int", NULL, NULL } },
+    { "max=",                { "to_int", NULL, NULL } },
+    { "__splat_items",       { "to_a", NULL, NULL } },
+    { "__ary_operand",       { "to_ary", NULL, NULL } },
+    { "__ary_operand_boxed", { "to_ary", NULL, NULL } },
+    { "shutdown",            { "to_str", "to_int", NULL } },
+    { "getsockopt",          { "to_str", "to_int", NULL } },
+    { "setsockopt",          { "to_str", "to_int", NULL } },
+  };
+  if (!name || cap <= 0) return 0;
+  int n = 0;
+  if (is_store_alias(name)) { out[n++] = "to_str"; return n; }
+  for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++) {
+    if (!sp_streq(name, tbl[i].name)) continue;
+    for (int j = 0; j < 3 && tbl[i].cbs[j] && n < cap; j++) out[n++] = tbl[i].cbs[j];
+    return n;
+  }
+  return 0;
+}
+
 /* ---- may the operand hold an object of the program's ---- */
 
 /* The program class a receiver node names as a class value: a constant of a

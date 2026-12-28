@@ -43,6 +43,7 @@
 #include "analyze_internal.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
+#include "cext_bridge.h"
 #include "sp_strtab.h"
 #include "call_plan.h"
 #include "holder.h"
@@ -20420,18 +20421,24 @@ static int lr_node_runs(Compiler *c, int id) {
    nodes, the blocks and lambdas it makes (live where made), and the body
    of each method it may reach, once, when first reached. A call reaches
    the methods of its name: on a constant the record resolves, those of its
-   singleton chain; on any receiver, the instance methods of each class an
-   instance of which may exist so far (E), and on one not resolved, every
-   singleton method too. A node that may call into the runtime
-   (lr_node_runs' LR_DISPATCH) calls the names it may call back
-   (method_name_implicitly_invoked, method_missing) and those CRuby's core
-   calls on the objects and class objects it is given
-   (ic_core_callback); a definition form its hooks; super its
-   method's name; send, a method object, an Enumerator or `&:sym` its name
-   (`&:new` making any class); refine the refining module's methods. A computed
-   name, eval, bind or an object loader calls every name and makes any
-   class; a method defined by a computed name only calls every name. new,
-   allocate, a builder's [], exception and raise make the class
+   singleton chain; on an unreopened core class (LR_CORE), instance methods
+   plus singleton chains of reopened core classes; on any receiver, the
+   instance methods of each class an instance of which may exist so far (E),
+   and on an unresolved receiver, the singleton methods of classes that have
+   escaped as first-class values (cval) and their extended modules (cext_mod).
+   Hooks (inherited, const_added, const_missing, method_added, etc.) reach
+   every class via RQ_ANY_CLASS. A call reaches only the core callbacks its
+   name may invoke (bop_name_callbacks, plus runtime/compiler helpers and
+   method_missing/inspect/to_s), falling back to lr_rta_all(t, 1) only for
+   unprobed names and C-extension methods; non-call nodes with
+   nt_implied_possible reach their nt_implied_calls (with explicit
+   NK_LoadNode and NK_ProgramNode handling). A definition form reaches its hooks; super its
+   method's name (narrowed on class methods to extended modules and ancestors);
+   send, a method object, an Enumerator or `&:sym` its name (`&:new` making
+   any class); refine the refining module's methods. A computed name, eval,
+   bind or an object loader calls every name, marks all class values live,
+   and makes any class; a method defined by a computed name calls every name.
+   new, allocate, a builder's [], exception and raise make the class
    of a constant they are given (of a class method's self, that class and
    its subclasses; of `x.class`, none new; else any; raise's of each value
    position of its argument). Main and the core
@@ -20449,7 +20456,12 @@ static int lr_node_runs(Compiler *c, int id) {
    first statement region k's load may run (LR_NEVER: none). All three are
    statements of region 0, the one time every region's code shares: a
    statement of another region is not ordered against them. */
-enum { LR_CORE = -4, RQ_INST = 1, RQ_CLASS = 2, LR_RG_NAMED = 1, LR_RG_IN = 2 };
+enum {
+  LR_CORE = -4,
+  RQ_INST = 1, RQ_CLASS = 2, RQ_ANY_CLASS = 4,
+  LR_NF_CEXT = 1, LR_NF_CLS_ANC = 2, LR_NF_STR_CONV = 4,
+  LR_RG_NAMED = 1, LR_RG_IN = 2
+};
 /* Does method body `body` first run after point p, and not again before
    it: p comes before the first statement the body may run on (lr_rta's
    LrExt.from), which does not run again before p (lr_runs_again)? Not
@@ -20617,11 +20629,12 @@ static int lr_rta_builder(Compiler *c, int w) {
 typedef struct { const char *name; int cls; } LrRtaName;
 typedef struct {
   Compiler *c; LoadRecord *r;
-  int s, n, *key, *ustart, *ulist, *stack, nstack, *hnext, *hfirst, *pend, npend, *hq, nhq;
-  unsigned char *hreach, *hn, *rq, *sub, *ext, *seen, *rbits;   /* (rbits: by region, LR_RG_*; hn: by history, how many times it was reached, to 255; seen: by def node, then by handler's block + n) */
-  int allinst, cb, allcls, any, anycore, builders, ncname, allreg, vdone, any_time, nthr;
+  int s, n, *key, *ustart, *ulist, *stack, nstack, *hnext, *hfirst, *chnext, *chfirst, *pend, npend, *hq, nhq;
+  unsigned char *hreach, *hn, *rq, *nflags, *sub, *ext, *cval, *cext_mod, *seen, *rbits;   /* (rbits: by region, LR_RG_*; hn: by history, how many times it was reached, to 255; nflags: LR_NF_* per r->names; seen: by def node, then by handler's block + n) */
+  int allinst, cb, allcls, allcval, allext, cls_called, cls_anc_mm, has_blank_slate, has_str_native, any, anycore, builders, ncname, ncleaf, n_core_reopens, allreg, vdone, any_time, nthr;
   const char **thr;
-  LrRtaName *cname;
+  LrRtaName *cname, *cleaf;
+  int *core_reopens;
   int *kid, *kids;   /* the classes by superclass: kids[kid[p + 1] .. kid[p + 2]) are p's (main's at p = LR_MAIN) */
   int *vfirst, *vlate;   /* the versions made at each statement of region 0, as pairs of a history and an index: vlate[2 * k], vlate[2 * k + 1] for k in vfirst[s] .. vfirst[s + 1] */
 } LrRta;
@@ -20633,13 +20646,69 @@ static int lr_name_ix(const LoadRecord *r, const char *nm) {
 }
 static void lr_rta_reach(LrRta *t, int hi);
 static void lr_rta_add(LrRta *t, int k);
+static void lr_rta_cval(LrRta *t, int k);
+static void lr_rta_cval_all(LrRta *t);
+static void lr_rta_cext_mod(LrRta *t, int m, int d);
+static void lr_rta_ext_all(LrRta *t) {
+  if (t->allext) return;
+  t->allext = 1;
+  for (int k = 0; k < t->c->nclasses; k++)
+    if (comp_class_is_module(t->c, &t->c->classes[k])) {
+      t->ext[k + 1] = 1;
+      if (t->allcval) lr_rta_cext_mod(t, k, 0);
+    }
+}
+static void lr_rta_cext_mod(LrRta *t, int m, int d) {
+  LrClass *mc = lr_class(t->r, m);
+  if (m < 0 || m >= t->c->nclasses || t->cext_mod[m + 1] || d > 64) return;
+  t->cext_mod[m + 1] = 1;
+  for (int h = t->hfirst[m + 1]; h >= 0; h = t->hnext[h]) {
+    int x = lr_name_ix(t->r, t->r->hist[h].name);
+    if (t->allcls || (x >= 0 && (t->rq[x] & (RQ_CLASS | RQ_ANY_CLASS)))) lr_rta_reach(t, h);
+  }
+  for (int j = 0; mc && j < mc->nmix; j++)
+    if (!elab_mix_on_singleton(mc->mix[j].kind)) {
+      int sub = lr_later(t->c, &mc->mix[j].mod, mc->mix[j].ref);
+      if (sub >= 0) lr_rta_cext_mod(t, sub, d + 1);
+      else { lr_rta_ext_all(t); lr_rta_cval_all(t); }
+    }
+}
+static void lr_rta_cval_one(LrRta *t, int a) {
+  LoadRecord *r = t->r;
+  LrClass *kc = lr_class(r, a);
+  if (a < LR_MAIN || a >= t->c->nclasses || t->cval[a + 1]) return;
+  t->cval[a + 1] = 1;
+  for (int h = t->chfirst[a + 1]; h >= 0; h = t->chnext[h]) {
+    int x = lr_name_ix(r, r->hist[h].name);
+    if (t->allcls || (x >= 0 && (t->rq[x] & (RQ_CLASS | RQ_ANY_CLASS)))) lr_rta_reach(t, h);
+  }
+  for (int j = 0; kc && j < kc->nmix; j++)
+    if (elab_mix_on_singleton(kc->mix[j].kind)) {
+      int m = lr_later(t->c, &kc->mix[j].mod, kc->mix[j].ref);
+      if (m >= 0) lr_rta_cext_mod(t, m, 0);
+      else { lr_rta_ext_all(t); lr_rta_cval_all(t); }
+    }
+}
+static void lr_rta_cval(LrRta *t, int k) {
+  for (int a = k; a >= LR_MAIN && a < t->c->nclasses && !t->cval[a + 1]; a = lr_super(t->c, a))
+    lr_rta_cval_one(t, a);
+}
+static void lr_rta_cval_all(LrRta *t) {
+  if (t->allcval) return;
+  t->allcval = 1;
+  for (int k = LR_MAIN; k < t->c->nclasses; k++) lr_rta_cval_one(t, k);
+  for (int k = 0; k < t->c->nclasses; k++) if (t->ext[k + 1]) lr_rta_cext_mod(t, k, 0);
+}
 static void lr_rta_recv(LrRta *t, int a) {   /* an object with a among its ancestors may exist */
   LoadRecord *r = t->r;
   LrClass *kc = lr_class(r, a);
   if (a < LR_MAIN || a >= t->c->nclasses || r->rinst[a + 1] != LR_NEVER) return;
   r->rinst[a + 1] = t->s;
-  for (int h = t->hfirst[a + 1]; h >= 0; h = t->hnext[h])
-    if (t->allinst || t->rq[lr_name_ix(r, r->hist[h].name)] & RQ_INST) lr_rta_reach(t, h);
+  for (int h = t->hfirst[a + 1]; h >= 0; h = t->hnext[h]) {
+    int x = lr_name_ix(r, r->hist[h].name);
+    if (t->allinst || (x >= 0 && (t->rq[x] & RQ_INST))) lr_rta_reach(t, h);
+  }
+  if (t->cls_called && a >= 0) lr_rta_cval(t, a);
   for (int j = 0; kc && j < kc->nmix; j++)
     if (!elab_mix_on_singleton(kc->mix[j].kind)) lr_rta_add(t, lr_later(t->c, &kc->mix[j].mod, kc->mix[j].ref));
 }
@@ -20651,8 +20720,9 @@ static void lr_rta_add(LrRta *t, int k) {   /* k into E */
   for (int a = k; a >= LR_MAIN && a < t->c->nclasses && t->r->rinst[a + 1] == LR_NEVER; a = lr_super(t->c, a)) lr_rta_recv(t, a);
 }
 static void lr_rta_ext(LrRta *t, int m, int d) {   /* module m extended onto a class, or included into one that is */
+  if (m < 0) { lr_rta_ext_all(t); return; }
   LrClass *mc = lr_class(t->r, m);
-  if (m < 0 || m >= t->c->nclasses || t->ext[m + 1] || d > 64) return;
+  if (m >= t->c->nclasses || t->ext[m + 1] || d > 64) return;
   t->ext[m + 1] = 1;
   for (int j = 0; mc && j < mc->nmix; j++)
     if (!elab_mix_on_singleton(mc->mix[j].kind)) lr_rta_ext(t, lr_later(t->c, &mc->mix[j].mod, mc->mix[j].ref), d + 1);
@@ -20696,7 +20766,13 @@ static void lr_rta_loads(LrRta *t, int id, int enter) {
    it) may load any file */
 static void lr_rta_call(LrRta *t, const char *name, int how) {
   LoadRecord *r = t->r;
+  if (!name || !how) return;
   if (!t->allreg && is_file_load_name(name)) lr_rta_enter_all(t);
+  /* Synthetic runtime aliases paired with their source callback names. */
+  if (sp_streq(name, "to_s")) lr_rta_call(t, "__noarg to_s", how);
+  else if (sp_streq(name, "inspect")) lr_rta_call(t, "__noarg inspect", how);
+  else if (sp_streq(name, "to_a") || sp_streq(name, "to_ary")) lr_rta_call(t, "__enum_to_a", how);
+  else if (sp_streq(name, "to_str")) lr_rta_call(t, MISSING_TO_STR_NAME, how);
   int x = lr_name_ix(r, name);
   if (x < 0 || (t->rq[x] & how) == how) return;
   how &= ~t->rq[x];
@@ -20704,31 +20780,74 @@ static void lr_rta_call(LrRta *t, const char *name, int how) {
   const LrVers *v = lr_vers(r, name);
   for (int i = v ? v->first : -1; i >= 0; i = r->hist[i].nlink) {
     const LrHist *h = &r->hist[i];
-    if (h->a >= LR_MAIN && h->a < t->c->nclasses && (((how & RQ_INST) && !h->b && r->rinst[h->a + 1] != LR_NEVER) ||
-                                                     ((how & RQ_CLASS) && (h->b || t->ext[h->a + 1])))) lr_rta_reach(t, i);
+    if (h->a >= LR_MAIN && h->a < t->c->nclasses &&
+        (((how & RQ_INST) && !h->b && r->rinst[h->a + 1] != LR_NEVER) ||
+         ((how & RQ_ANY_CLASS) && (h->b || t->ext[h->a + 1])) ||
+         ((how & RQ_CLASS) && ((h->b && (t->allcval || t->cval[h->a + 1])) ||
+                               (!h->b && t->ext[h->a + 1] && (t->allcval || t->cext_mod[h->a + 1]))))))
+      lr_rta_reach(t, i);
   }
 }
 static void lr_rta_reach_by(LrRta *t, int hi);
+/* name called on an extended module m (and modules included into m) directly. */
+static void lr_rta_chain_ext(LrRta *t, const char *name, int m, unsigned char *vis, int d) {
+  LoadRecord *r = t->r;
+  if (m < 0) { lr_rta_ext_all(t); lr_rta_cval_all(t); lr_rta_call(t, name, RQ_CLASS); return; }
+  if (m >= t->c->nclasses || vis[m + 1] || d > 64) return;
+  vis[m + 1] = 1;
+  LrHist *h = lr_hist(r, m, 0, name, 0);
+  if (h) lr_rta_reach(t, (int)(h - r->hist));
+  LrClass *mc = lr_class(r, m);
+  for (int j = 0; mc && j < mc->nmix; j++)
+    if (!elab_mix_on_singleton(mc->mix[j].kind))
+      lr_rta_chain_ext(t, name, lr_later(t->c, &mc->mix[j].mod, mc->mix[j].ref), vis, d + 1);
+}
+/* Walk every module extended onto class record kc (and its included modules). */
+static int lr_rta_chain_exts(LrRta *t, const char *name, LrClass *kc) {
+  int hit = 0, ncl = t->c->nclasses + 1;
+  unsigned char vis_buf[256], *vis = NULL;
+  for (int j = 0; kc && j < kc->nmix; j++)
+    if (elab_mix_on_singleton(kc->mix[j].kind)) {
+      int m = lr_later(t->c, &kc->mix[j].mod, kc->mix[j].ref);
+      if (m >= 0) {
+        if (!vis) {
+          if (ncl <= (int)sizeof vis_buf) { memset(vis_buf, 0, (size_t)ncl); vis = vis_buf; }
+          else vis = sp_xcalloc((size_t)ncl, 1);
+        }
+        lr_rta_chain_ext(t, name, m, vis, 0);
+      } else {
+        lr_rta_ext_all(t);
+        lr_rta_cval_all(t);
+        lr_rta_call(t, name, RQ_CLASS);
+      }
+      hit = 1;
+    }
+  if (vis && vis != vis_buf) free(vis);
+  return hit;
+}
 /* name called on class k: its singleton chain's, its extended modules'.
    once: by a call that runs when statement t->s does and at no other time
    (lr_rta_once), which reaches only the singleton versions made by then */
-static void lr_rta_chain(LrRta *t, const char *name, int k, int once) {
+static int lr_rta_chain(LrRta *t, const char *name, int k, int once) {
   LoadRecord *r = t->r;
+  int hit = 0;
   for (int a = k, d = 0; a >= LR_MAIN && a < t->c->nclasses && d < lr_chain_bound(t->c); a = lr_super(t->c, a), d++) {
-    LrClass *kc = lr_class(r, a);
     LrHist *h = lr_hist(r, a, 1, name, 0);
-    if (h && once) lr_rta_reach_by(t, (int)(h - r->hist));
-    else if (h) lr_rta_reach(t, (int)(h - r->hist));
-    for (int j = 0; kc && j < kc->nmix; j++)
-      if (elab_mix_on_singleton(kc->mix[j].kind)) lr_rta_call(t, name, RQ_CLASS);   /* the modules extended (lr_rta_ext) */
+    if (h) {
+      hit = 1;
+      if (once) lr_rta_reach_by(t, (int)(h - r->hist));
+      else lr_rta_reach(t, (int)(h - r->hist));
+    }
+    if (lr_rta_chain_exts(t, name, lr_class(r, a))) hit = 1;
   }
+  return hit;
 }
 static void lr_rta_call_on(LrRta *t, const char *name, int k, int once) {
   if (k >= 0 && k < t->c->nclasses && !comp_class_is_module(t->c, &t->c->classes[k]) &&
       (is_new_name(name) || is_allocate_name(name)))
     lr_rta_add(t, k);
   lr_rta_call(t, name, RQ_INST);
-  lr_rta_chain(t, name, k, once);
+  if (lr_rta_chain(t, name, k, once)) lr_rta_cval(t, k);
 }
 static void lr_rta_unit(LrRta *t, int d) {
   if (d < 0 || d >= t->n || t->seen[d]) return;
@@ -20745,6 +20864,8 @@ static void lr_rta_handler(LrRta *t, int b) {
   t->hq[t->nhq++] = b;
 }
 static void lr_rta_all(LrRta *t, int inst);
+static void lr_rta_bop_cb(LrRta *t, int id, const char *name, int rc);
+static void lr_rta_cval_producer(LrRta *t, const char *nm);
 /* The instance versions of `name` on module a, and of the originals its
    aliases take, as the copy of a module_function runs them though no object
    of the module may exist to call them */
@@ -20780,6 +20901,8 @@ static void lr_rta_version(LrRta *t, const LrHist *h, const LrDef *v) {
   else if ((v->kind == LR_ALIAS || v->kind == LR_COPY) && !v->target) lr_rta_all(t, 0);
   else if (v->kind == LR_ALIAS || v->kind == LR_COPY) {
     h->b ? lr_rta_call_on(t, v->target, h->a, 0) : lr_rta_call(t, v->target, RQ_INST);
+    lr_rta_bop_cb(t, -1, v->target, h->b ? h->a : LR_UNKNOWN_CLASS);
+    lr_rta_cval_producer(t, v->target);
     if (v->kind == LR_COPY) lr_rta_copy(t, h, v);
   }
 }
@@ -20870,7 +20993,7 @@ static int lr_rta_once(LrRta *t, int id) {
    invoked names, and on class objects its callbacks) */
 static void lr_rta_all(LrRta *t, int disp) {
   LoadRecord *r = t->r;
-  if (!disp) lr_rta_enter_all(t);   /* require among them */
+  if (!disp) { lr_rta_enter_all(t); lr_rta_cval_all(t); }   /* require and any class value among them */
   if (!disp && !t->allinst) {
     t->allinst = 1;
     for (int i = 0; i < r->nhist; i++)
@@ -20881,10 +21004,127 @@ static void lr_rta_all(LrRta *t, int disp) {
   for (int x = 0; x < r->nnames; x++) {
     const char *n = r->names[x];
     int imp = disp && (method_name_implicitly_invoked(n) || is_method_missing_name(n));
-    int how = (!disp || imp || ic_core_callback(n, 1) ? RQ_CLASS : 0) | (imp || (disp && ic_core_callback(n, 0)) ? RQ_INST : 0);
+    int cb = disp && (imp || ic_core_callback(n, 0) || ic_core_callback(n, 1));
+    int how = !disp ? RQ_CLASS : cb ? (RQ_INST | RQ_CLASS) : 0;
     if (how) lr_rta_call(t, n, how);
   }
 }
+/* Callbacks that core method `name` (at call node `id`, or -1 for an alias target,
+   on known class receiver `rc` or LR_UNKNOWN_CLASS) may invoke implicitly, read
+   from the probed callback table (bop_name_callbacks) + ic_extra_callbacks instead
+   of taking the global union over every core method in Ruby. Falls back to
+   lr_rta_all(t, 1) for unprobed core names and C-extension methods. Even after
+   t->cb is set, per-receiver singleton chains on unescaped rc >= LR_MAIN are checked. */
+static int lr_rta_non_obj_core_sub(LrRta *t, int k) {
+  Compiler *c = t->c;
+  int obj = lr_core(t->r, CORE_OBJECT), bo = lr_core(t->r, CORE_BASIC_OBJECT);
+  for (int d = 0; k >= 0; d++) {
+    if (k == obj || k == bo) return 0;
+    const LrClass *kc = lr_class(t->r, k);
+    if (d > lr_chain_bound(c) || !kc || !kc->nopen || c->classes[k].is_builtin_const || class_is_builtin_reopen(c, k) ||
+        c->classes[k].is_struct || c->classes[k].is_data || lr_record_root(c, k) ||
+        c->classes[k].cext_layout || c->classes[k].cext_extension || c->classes[k].is_native_class) return 1;
+    if (!kc->has_sup) return c->classes[k].parent >= 0 && c->classes[k].parent != obj && c->classes[k].parent != bo;
+    k = lr_later(c, &lr_class(t->r, k)->sup, kc->sup_ref);
+    if (k < LR_MAIN) return 1;
+  }
+  return 0;
+}
+static void lr_rta_bop_cb(LrRta *t, int id, const char *name, int rc) {
+  if (!name) return;
+  int x = lr_name_ix(t->r, name);
+  if (x >= 0 && (t->nflags[x] & LR_NF_CEXT)) {
+    lr_rta_all(t, 1);
+    if (rc >= LR_MAIN) lr_rta_cval(t, rc);
+    return;
+  }
+  int plain_new = is_new_name(name) && rc >= LR_MAIN && !lr_rta_non_obj_core_sub(t, rc);
+  const BopCallback *cb = NULL;
+  int ncb = plain_new ? bop_class_callbacks("Class", name, &cb) : bop_name_callbacks(name, &cb);
+  if (ncb < 0) {
+    lr_rta_all(t, 1);
+    if (rc >= LR_MAIN) lr_rta_cval(t, rc);
+    return;
+  }
+  for (int i = 0; i < ncb; i++) {
+    unsigned roles = cb[i].roles & BCR_HANDED;
+    if (!roles) continue;
+    if (!t->cb) {
+      int hook_any = (roles & BCR_HOOK) && !sp_streq(cb[i].name, "to_s") && !sp_streq(cb[i].name, "inspect");
+      lr_rta_call(t, cb[i].name, RQ_INST | RQ_CLASS | (hook_any ? RQ_ANY_CLASS : 0));
+    }
+    if (rc >= LR_MAIN && (roles & (BCR_HOOK | BCR_ASKED | BCR_CLASS))) {
+      int cx = lr_name_ix(t->r, cb[i].name);
+      if (lr_rta_chain(t, cb[i].name, rc, 0) || (cx >= 0 && (t->nflags[cx] & LR_NF_CLS_ANC)))
+        lr_rta_cval(t, rc);
+    }
+  }
+  if (!t->cb) {
+    if (!plain_new) {
+      const char *extra[4];
+      for (int i = ic_extra_callbacks(name, extra, 4) - 1; i >= 0; i--)
+        lr_rta_call(t, extra[i], RQ_INST | RQ_CLASS);
+    }
+    if (x >= 0 && (t->nflags[x] & LR_NF_STR_CONV)) {
+      lr_rta_call(t, "to_str", RQ_INST | RQ_CLASS);
+    } else if (t->has_str_native && lr_defines(t->r, "to_str")) {
+      for (int i = 0; i < t->c->n_native_funcs; i++) {
+        const NativeFunc *nf = &t->c->native_funcs[i];
+        if (!nf->name || !sp_streq(nf->name, name)) continue;
+        for (int a = 0; a < nf->nargs; a++)
+          if (sp_streq(nf->args[a], "string")) { lr_rta_call(t, "to_str", RQ_INST | RQ_CLASS); break; }
+      }
+    }
+    const char *from = id >= 0 ? nt_str(t->c->nt, id, "enum_stream_from") : NULL;
+    if (from && sp_streq(from, "first")) lr_rta_bop_cb(t, -1, "first", LR_UNKNOWN_CLASS);
+    lr_rta_call(t, "method_missing", RQ_INST | RQ_CLASS);
+    lr_rta_call(t, "inspect", RQ_INST | RQ_CLASS);
+    lr_rta_call(t, "to_s", RQ_INST | RQ_CLASS);
+  }
+  if (rc >= LR_MAIN) {
+    if (lr_rta_chain(t, "method_missing", rc, 0)) lr_rta_cval(t, rc);
+    if (lr_rta_chain(t, "inspect", rc, 0)) lr_rta_cval(t, rc);
+    if (lr_rta_chain(t, "to_s", rc, 0)) lr_rta_cval(t, rc);
+  }
+}
+
+/* Implied calls and callbacks of non-call AST node `id` (mirroring implicit_calls.c).
+   Never short-circuited on t->cb because operator writes (**=, &=, |=, ^=, >>=),
+   LoadNode's method, and cval producers are not covered by lr_rta_all(t, 1). */
+static void lr_rta_implied_cb(LrRta *t, int id) {
+  const NodeTable *nt = t->c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_LoadNode) {
+    const char *m = nt_str(nt, id, "method");
+    if (m) { lr_rta_call(t, m, RQ_INST | RQ_CLASS); lr_rta_bop_cb(t, id, m, LR_UNKNOWN_CLASS); }
+    lr_rta_call(t, "to_path", RQ_INST | RQ_CLASS);
+    lr_rta_call(t, "to_str", RQ_INST | RQ_CLASS);
+    lr_rta_call(t, "method_missing", RQ_INST | RQ_CLASS);
+    lr_rta_call(t, "inspect", RQ_INST | RQ_CLASS);
+    lr_rta_call(t, "to_s", RQ_INST | RQ_CLASS);
+    return;
+  }
+  NtImplied small[16], *rows = small;
+  int nr = nt_implied_calls(nt, id, small, 16);
+  if (nr > 16) {
+    rows = sp_xmalloc(sizeof *rows * (size_t)nr);
+    nr = nt_implied_calls(nt, id, rows, nr);
+  }
+  for (int i = 0; i < nr; i++) {
+    int hook_any = sp_streq(rows[i].name, "const_added") || sp_streq(rows[i].name, "const_missing") ||
+                   sp_streq(rows[i].name, "inherited") || sp_streq(rows[i].name, "method_added") ||
+                   sp_streq(rows[i].name, "method_undefined");
+    lr_rta_call(t, rows[i].name, RQ_INST | RQ_CLASS | (hook_any ? RQ_ANY_CLASS : 0));
+    lr_rta_bop_cb(t, id, rows[i].name, LR_UNKNOWN_CLASS);
+    lr_rta_cval_producer(t, rows[i].name);
+  }
+  if (rows != small) free(rows);
+  if (k == NK_WhenNode || k == NK_InNode || k == NK_MatchPredicateNode || k == NK_MatchRequiredNode ||
+      k == NK_ArrayPatternNode || k == NK_FindPatternNode || k == NK_HashPatternNode ||
+      k == NK_AlternationPatternNode || k == NK_CapturePatternNode)
+    lr_rta_bop_cb(t, id, "===", LR_UNKNOWN_CLASS);
+}
+
 static void lr_rta_any(LrRta *t) {
   for (int k = LR_MAIN; !t->any && k < t->c->nclasses; k++) lr_rta_add(t, k);
   t->any = 1;
@@ -21129,7 +21369,10 @@ static int lr_rta_symbol_leaf(const VpLeaf *leaf, void *ud) {
   const char *nm = k == NK_CallNode || k == NK_LocalVariableReadNode ? nt_str(nt, leaf->node, "name") : NULL;
   if (k == NK_NilNode) return 0;
   if (k == NK_SymbolNode && nt_str(nt, leaf->node, "value")) {
-    lr_rta_call(t, nt_str(nt, leaf->node, "value"), RQ_INST | RQ_CLASS);
+    const char *sv = nt_str(nt, leaf->node, "value");
+    lr_rta_call(t, sv, RQ_INST | RQ_CLASS);
+    lr_rta_bop_cb(t, leaf->node, sv, LR_UNKNOWN_CLASS);
+    lr_rta_cval_producer(t, sv);
     return 0;
   }
   if (lr_value_is_code(nt, leaf->node)) return 0;
@@ -21203,6 +21446,248 @@ static int lr_rta_beside(const LrRta *t, int id) {
   const char *cn = is_const_reaching_name(nm) && ac ? vis_arg_name(nt, av[0]) : NULL;
   return is_const_reaching_name(nm) && (!cn || lr_rta_thread_name(t, cn) || strstr(cn, "Thread") || strstr(cn, "Signal") || strstr(cn, "ObjectSpace"));
 }
+/* Mark all instance methods defined on the Class/Module ancestor chain
+   (Class, Module, Object, Kernel, BasicObject, main, plus modules mixed into them)
+   so lr_rta_cls_call_may_escape checks them in O(1). */
+static void lr_rta_mark_cls_anc(LrRta *t, int k, unsigned char *vis, int d) {
+  LoadRecord *r = t->r;
+  if (k < LR_MAIN || k >= t->c->nclasses || vis[k + 1] || d > 64) return;
+  vis[k + 1] = 1;
+  for (int h = t->hfirst[k + 1]; h >= 0; h = t->hnext[h]) {
+    int x = lr_name_ix(r, r->hist[h].name);
+    if (x >= 0) t->nflags[x] |= LR_NF_CLS_ANC;
+    if (sp_streq(r->hist[h].name, "method_missing")) t->cls_anc_mm = 1;
+  }
+  LrClass *kc = lr_class(r, k);
+  for (int j = 0; kc && j < kc->nmix; j++)
+    if (!elab_mix_on_singleton(kc->mix[j].kind)) {
+      int m = lr_later(t->c, &kc->mix[j].mod, kc->mix[j].ref);
+      if (m >= 0) lr_rta_mark_cls_anc(t, m, vis, d + 1);
+      else t->cls_anc_mm = 1;
+    }
+}
+static int lr_rta_val_used(const LrRta *t, int id) {
+  if (id < 0 || id >= t->c->nt->count) return 1;
+  return an_def_value_used(t->c->nt, comp_parent_map(t->c), id);
+}
+/* Is `call` a Struct.new / Data.define / Class.new / Module.new builder call
+   (including root-qualified ::Struct.new, ::Data.define, ::Class.new, ::Module.new)? */
+static int lr_rta_is_builder_call(const NodeTable *nt, int call, int *is_record) {
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  if (class_def_is_record_call(nt, call)) { if (is_record) *is_record = 1; return 1; }
+  const char *mn = nt_str(nt, call, "name");
+  int rv = nt_ref(nt, call, "receiver");
+  if (!mn || rv < 0) return 0;
+  NodeKind rk = nt_kind(nt, rv);
+  if (rk != NK_ConstantReadNode && !(rk == NK_ConstantPathNode && nt_ref(nt, rv, "parent") < 0)) return 0;
+  const char *rn = nt_str(nt, rv, "name");
+  if (is_record_class_builder(rn, mn)) { if (is_record) *is_record = 1; return 1; }
+  if (is_new_name(mn) && rn && (sp_streq(rn, "Class") || sp_streq(rn, "Module"))) {
+    if (is_record) *is_record = 0;
+    return 1;
+  }
+  return 0;
+}
+/* Can a call `K.nm(...)` (or bare `nm(...)` inside class K) on a Class/Module
+   receiver K return K itself or pass K to a block/callback/method object without
+   entering a user singleton method body? When val_used == 0, pure return-self
+   declarations (private, attr_reader, private_constant, include, etc.) cannot
+   escape K through their discarded return value (their hooks are checked separately). */
+static int lr_rta_cls_call_may_escape(const LrRta *t, const char *nm, int val_used) {
+  static const char *const side_esc[] = { "display", "dup", "clone", "const_missing", "respond_to_missing?", NULL };
+  static const char *const val_esc[] = {
+    "const_get", "constants", "nesting", "class", "set_temporary_name", "attached_object",
+    "const_set", "remove_const", "autoload", "binding", "refinements", "ruby2_keywords",
+    "append_features", "prepend_features", "extend_object", "initialize_copy",
+    "initialize_dup", "initialize_clone", NULL
+  };
+  if (!nm || t->cls_anc_mm) return 1;
+  int x = lr_name_ix(t->r, nm);
+  if (x >= 0 && (t->nflags[x] & LR_NF_CLS_ANC)) return 1;
+  if (is_tap_alias(nm) || is_self_rebinding_call(nm) || is_code_eval_name(nm) ||
+      is_send_family(nm) || str_in(nm, side_esc) ||
+      (sp_streq(nm, "respond_to?") && lr_defines(t->r, "respond_to_missing?")))
+    return 1;
+  if (!val_used) return 0;
+  return is_self_copy(nm) || is_class_self_answer(nm) || is_const_visibility_name(nm) ||
+         visibility_of_name(nm) || class_method_vis_of_name(nm) || is_attr_name(nm) ||
+         is_method_naming_call(nm) || is_mixin_call(nm) || is_using_name(nm) ||
+         is_refine_name(nm) || is_singleton_class_name(nm) || is_class_relatives_query(nm) ||
+         is_object_receiver_handoff(nm) || is_method_object_maker(nm) || str_in(nm, val_esc);
+}
+/* Dynamic class-value producers reached by any call, symbol-to-proc, reduce, or alias. */
+static void lr_rta_cval_producer(LrRta *t, const char *nm) {
+  static const char *const inst_cls[] = {
+    "class", "method", "public_method", "singleton_method",
+    "instance_method", "public_instance_method", NULL
+  };
+  static const char *const any_cls[] = {
+    "const_get", "ancestors", "included_modules", "subclasses", "constants", "nesting",
+    "each_object", "_id2ref", "singleton_class", "attached_object", "remove_const",
+    "owner", "receiver", "binding", "defined_class", "refinements", "set_trace_func",
+    "self", NULL
+  };
+  if (!nm) return;
+  if (!t->cls_called && str_in(nm, inst_cls)) {
+    t->cls_called = 1;
+    for (int k = 0; k < t->c->nclasses; k++)
+      if (t->r->rinst[k + 1] != LR_NEVER) lr_rta_cval(t, k);
+  }
+  if (!t->allcval && str_in(nm, any_cls)) lr_rta_cval_all(t);
+}
+/* Enclosing class/module that `self` may be at node `id`:
+   >= LR_MAIN: that specific class/module,
+   LR_UNKNOWN_CLASS: unknown class/singleton class (`self` may be any class),
+   -99: not a class/module self (instance method or top-level). */
+static int lr_rta_encl_cls(LrRta *t, int id) {
+  int cls = lr_rta_self(t, id);
+  if (cls >= LR_MAIN) return cls;
+  const Scope *sc = comp_scope_of(t->c, id);
+  if (sc && sc->is_cmethod)
+    return sc->class_id >= LR_MAIN ? sc->class_id : LR_UNKNOWN_CLASS;
+  const NodeTable *nt = t->c->nt;
+  int n = nt->count, in_sclass = 0;
+  if (id < 0 || id >= n) return LR_UNKNOWN_CLASS;
+  const int *par = comp_parent_map(t->c);
+  for (int p = par[id], lim = 0; p >= 0 && p < n && lim < 4096; p = par[p], lim++) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefNode) {
+      int sg = 0, dc = elab_def_definee(t->c, p, &sg);
+      if (sg || nt_ref(nt, p, "receiver") >= 0)
+        return dc >= LR_MAIN ? dc : LR_UNKNOWN_CLASS;
+      return in_sclass ? LR_UNKNOWN_CLASS : -99;
+    }
+    if (pk == NK_SingletonClassNode) {
+      int expr = nt_ref(nt, p, "expression");
+      if (expr >= 0 && nt_kind(nt, expr) == NK_SelfNode) { in_sclass = 1; continue; }
+      if (expr >= 0 && nt_is_const_ref_kind(nt_kind(nt, expr))) {
+        int kc = lr_rta_const(t, expr);
+        if (kc >= LR_MAIN) return kc;
+        if (kc == LR_CORE) return -99;
+      }
+      return LR_UNKNOWN_CLASS;
+    }
+    if (nt_is_class_or_mod_kind(pk)) {
+      int hc = elab_header_class(t->c, p, NULL, NULL);
+      return hc >= LR_MAIN ? hc : LR_UNKNOWN_CLASS;
+    }
+    if (pk == NK_BlockNode) {
+      int call = par[p], is_rec = 0;
+      if (call >= 0 && call < n && nt_ref(nt, call, "block") == p && lr_rta_is_builder_call(nt, call, &is_rec)) {
+        int w = par[call];
+        if (w >= 0 && w < n && (nt_kind(nt, w) == NK_ConstantWriteNode || nt_kind(nt, w) == NK_ConstantPathWriteNode)) {
+          int hc = is_rec ? lr_rta_builder(t->c, w) : elab_header_class(t->c, w, NULL, NULL);
+          if (hc >= LR_MAIN) return hc;
+        }
+        return LR_UNKNOWN_CLASS;
+      }
+    }
+  }
+  return in_sclass ? LR_UNKNOWN_CLASS : -99;
+}
+/* Is node `id` (a ConstantReadNode/ConstantPathNode or SelfNode) used solely in a
+   syntactic position that never yields its Class/Module object as a first-class value? */
+static int lr_rta_non_escaping_pos(LrRta *t, int id) {
+  const NodeTable *nt = t->c->nt;
+  int n = nt->count;
+  if (id < 0 || id >= n) return 0;
+  const int *par = comp_parent_map(t->c);
+  int p = par[id];
+  if (p < 0 || p >= n) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  if (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") == id) return 1;
+  if ((pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOrWriteNode ||
+       pk == NK_ConstantPathAndWriteNode || pk == NK_ConstantPathOperatorWriteNode ||
+       pk == NK_ConstantPathTargetNode) &&
+      nt_ref(nt, p, "target") == id) return 1;
+  if (nt_is_class_or_mod_kind(pk) && nt_ref(nt, p, "constant_path") == id) return 1;
+  if (pk == NK_ClassNode && nt_ref(nt, p, "superclass") == id) return 1;
+  if (pk == NK_SingletonClassNode && nt_ref(nt, p, "expression") == id) return 1;
+  if (pk == NK_DefNode && nt_ref(nt, p, "receiver") == id) return 1;
+  if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == id) {
+    const char *nm = nt_str(nt, p, "name");
+    if (!lr_rta_cls_call_may_escape(t, nm, lr_rta_val_used(t, p))) return 1;
+    return 0;
+  }
+  if (pk == NK_ArgumentsNode) {
+    int gp = par[p];
+    if (gp >= 0 && gp < n && nt_kind(nt, gp) == NK_CallNode) {
+      const char *nm = nt_str(nt, gp, "name");
+      if (nm && (sp_streq(nm, "is_a?") || sp_streq(nm, "kind_of?") || sp_streq(nm, "instance_of?")) &&
+          !lr_defines(t->r, nm) && !anh_has(&t->r->gone_names, nm) &&
+          (!t->has_blank_slate || !lr_defines(t->r, "method_missing")))
+        return 1;
+      int gr = nt_ref(nt, gp, "receiver");
+      if (nm && is_mixin_call(nm) && (gr < 0 || nt_kind(nt, gr) == NK_SelfNode) &&
+          lr_rta_encl_cls(t, gp) >= LR_MAIN && !lr_defines(t->r, nm) &&
+          !anh_has(&t->r->gone_names, nm) && !t->cls_anc_mm &&
+          !lr_defines(t->r, "included") && !lr_defines(t->r, "prepended") &&
+          !lr_defines(t->r, "extended") && !lr_defines(t->r, "append_features") &&
+          !lr_defines(t->r, "prepend_features") && !lr_defines(t->r, "extend_object"))
+        return 1;
+    }
+  }
+  return 0;
+}
+/* Escape constant node `id` as a class value (when check_pos is set, skips
+   non-escaping syntactic positions). Uses O(log nclasses) leaf lookup when ambiguous. */
+static void lr_rta_const_escape(LrRta *t, int id, int check_pos) {
+  if (t->allcval || id < 0 || (check_pos && lr_rta_non_escaping_pos(t, id))) return;
+  int k = lr_rta_const(t, id);
+  if (k >= LR_MAIN) { lr_rta_cval(t, k); return; }
+  if (k == LR_CORE) return;
+  if (t->ncname < 0) { lr_rta_cval_all(t); return; }
+  const char *nm = lr_written_name(t->c->nt, id);
+  if (!nm) { lr_rta_cval_all(t); return; }
+  int lo = 0, hi = t->ncleaf;
+  while (lo < hi) {
+    int mid = (lo + hi) / 2;
+    if (strcmp(t->cleaf[mid].name, nm) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  for (; lo < t->ncleaf && !strcmp(t->cleaf[lo].name, nm); lo++)
+    lr_rta_cval(t, t->cleaf[lo].cls);
+}
+/* Escape the class/module that `self` may be at node `id` (when check_pos is set,
+   skips non-escaping syntactic positions). */
+static void lr_rta_self_escape(LrRta *t, int id, int check_pos) {
+  if (t->allcval || (check_pos && lr_rta_non_escaping_pos(t, id))) return;
+  int ec = lr_rta_encl_cls(t, id);
+  if (ec >= LR_MAIN) lr_rta_cval(t, ec);
+  else if (ec == LR_UNKNOWN_CLASS) lr_rta_cval_all(t);
+}
+/* Escape the owner class/module that receives const_missing / const_added for a
+   constant read/write/class/module node `id` (with optional ConstantPathNode `path`). */
+static void lr_rta_const_owner_escape(LrRta *t, int id, int path) {
+  if (t->allcval) return;
+  const NodeTable *nt = t->c->nt;
+  if (path >= 0 && nt_kind(nt, path) == NK_ConstantPathNode) {
+    int par_c = nt_ref(nt, path, "parent");
+    if (par_c < 0) return;   /* ::X -> Object (already in cval) */
+    if (nt_is_const_ref_kind(nt_kind(nt, par_c))) lr_rta_const_escape(t, par_c, 0);
+    else if (nt_kind(nt, par_c) == NK_SelfNode) lr_rta_self_escape(t, par_c, 0);
+    return;
+  }
+  lr_rta_self_escape(t, id, 0);
+  int n = nt->count;
+  if (id < 0 || id >= n) { lr_rta_cval_all(t); return; }
+  const int *par = comp_parent_map(t->c);
+  for (int p = par[id], lim = 0; p >= 0 && p < n && lim < 4096; p = par[p], lim++) {
+    NodeKind pk = nt_kind(nt, p);
+    if (nt_is_class_or_mod_kind(pk)) {
+      int hc = elab_header_class(t->c, p, NULL, NULL);
+      if (hc >= LR_MAIN) lr_rta_cval(t, hc);
+      else lr_rta_cval_all(t);
+      return;
+    }
+    if (pk == NK_SingletonClassNode) {
+      int expr = nt_ref(nt, p, "expression");
+      if (expr >= 0 && nt_is_const_ref_kind(nt_kind(nt, expr))) lr_rta_const_escape(t, expr, 0);
+      else if (expr < 0 || nt_kind(nt, expr) != NK_SelfNode) { lr_rta_cval_all(t); return; }
+    }
+  }
+}
+
 static void lr_rta_node(LrRta *t, int id) {
   if (!t->any_time) t->any_time = lr_rta_beside(t, id);
   const NodeTable *nt = t->c->nt;
@@ -21233,23 +21718,19 @@ static void lr_rta_node(LrRta *t, int id) {
            singleton chains, and instance methods on Class/Module/Object/Kernel
            -- never sibling subclasses. */
         lr_rta_call(t, snm, RQ_INST);
-        const LrClass *kc = lr_class(t->r, cls);
-        int ext = 0;
-        for (int j = 0; kc && j < kc->nmix && !ext; j++)
-          ext = elab_mix_on_singleton(kc->mix[j].kind);
-        if (ext) lr_rta_call(t, snm, RQ_CLASS);
-        else {
-          int sup = lr_super(t->c, cls);
-          if (sup >= LR_MAIN) lr_rta_chain(t, snm, sup, 0);
-          int obj = lr_core(t->r, CORE_OBJECT), bobj = lr_core(t->r, CORE_BASIC_OBJECT);
-          if (obj >= 0 && obj != cls && cls != bobj) lr_rta_chain(t, snm, obj, 0);
-          if (bobj >= 0 && bobj != cls) lr_rta_chain(t, snm, bobj, 0);
-        }
+        lr_rta_chain_exts(t, snm, lr_class(t->r, cls));
+        int sup = lr_super(t->c, cls);
+        if (sup >= LR_MAIN) lr_rta_chain(t, snm, sup, 0);
+        int obj = lr_core(t->r, CORE_OBJECT), bobj = lr_core(t->r, CORE_BASIC_OBJECT);
+        if (obj >= 0 && obj != cls && cls != bobj) lr_rta_chain(t, snm, obj, 0);
+        if (bobj >= 0 && bobj != cls) lr_rta_chain(t, snm, bobj, 0);
       }
       else if (recorded_on && !sg && !comp_class_is_module(t->c, &t->c->classes[cls]))
         lr_rta_call(t, snm, RQ_INST);
       else
         lr_rta_call(t, snm, RQ_INST | RQ_CLASS);
+      lr_rta_bop_cb(t, id, snm, LR_UNKNOWN_CLASS);
+      lr_rta_cval_producer(t, snm);
       return;
     }
     case NK_DefNode:
@@ -21259,22 +21740,101 @@ static void lr_rta_node(LrRta *t, int id) {
       if (lr_def_from(t->r, id) == 0 || nt_int(nt, id, "cext_stub", 0)) lr_rta_unit(t, id);
       /* fallthrough */
     case NK_AliasMethodNode:
-      lr_rta_call(t, "method_added", RQ_INST | RQ_CLASS);
-      lr_rta_call(t, "singleton_method_added", RQ_INST | RQ_CLASS);
+      lr_rta_call(t, "method_added", RQ_INST | RQ_ANY_CLASS);
+      lr_rta_call(t, "singleton_method_added", RQ_INST | RQ_ANY_CLASS);
+      if (lr_defines(t->r, "method_added") || lr_defines(t->r, "singleton_method_added")) {
+        int drv = k == NK_DefNode ? nt_ref(nt, id, "receiver") : -1;
+        if (drv >= 0 && nt_is_const_ref_kind(nt_kind(nt, drv))) lr_rta_const_escape(t, drv, 0);
+        else lr_rta_self_escape(t, drv >= 0 ? drv : id, 0);
+      }
       return;
     case NK_UndefNode:
-      lr_rta_call(t, "method_undefined", RQ_INST | RQ_CLASS);
-      lr_rta_call(t, "singleton_method_undefined", RQ_INST | RQ_CLASS);
+      lr_rta_call(t, "method_undefined", RQ_INST | RQ_ANY_CLASS);
+      lr_rta_call(t, "singleton_method_undefined", RQ_INST | RQ_ANY_CLASS);
+      if (lr_defines(t->r, "method_undefined") || lr_defines(t->r, "singleton_method_undefined"))
+        lr_rta_self_escape(t, id, 0);
       return;
-    case NK_ClassNode: lr_rta_call(t, "inherited", RQ_CLASS); return;
-    case NK_ConstantWriteNode: case NK_ConstantPathWriteNode: lr_rta_call(t, "const_added", RQ_CLASS); return;
-    case NK_ConstantReadNode: case NK_ConstantPathNode: lr_rta_call(t, "const_missing", RQ_CLASS); return;
+    case NK_ClassNode: {
+      lr_rta_call(t, "inherited", RQ_INST | RQ_ANY_CLASS);
+      lr_rta_call(t, "const_added", RQ_INST | RQ_ANY_CLASS);
+      if (lr_defines(t->r, "inherited")) {
+        int hc = elab_header_class(t->c, id, NULL, NULL);
+        if (hc >= LR_MAIN) lr_rta_cval(t, hc);
+        else lr_rta_cval_all(t);
+      }
+      if (lr_defines(t->r, "const_added"))
+        lr_rta_const_owner_escape(t, id, nt_ref(nt, id, "constant_path"));
+      return;
+    }
+    case NK_ModuleNode:
+      lr_rta_call(t, "const_added", RQ_INST | RQ_ANY_CLASS);
+      if (lr_defines(t->r, "const_added"))
+        lr_rta_const_owner_escape(t, id, nt_ref(nt, id, "constant_path"));
+      return;
+    case NK_ConstantWriteNode: case NK_ConstantPathWriteNode:
+    case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
+      lr_rta_call(t, "const_added", RQ_INST | RQ_ANY_CLASS);
+      if (lr_defines(t->r, "const_added"))
+        lr_rta_const_owner_escape(t, id, (k == NK_ConstantPathWriteNode || k == NK_ConstantPathTargetNode) ? nt_ref(nt, id, "target") : -1);
+      return;
+    case NK_ConstantOrWriteNode: case NK_ConstantPathOrWriteNode:
+    case NK_ConstantAndWriteNode: case NK_ConstantPathAndWriteNode: {
+      int tgt = (k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode) ? nt_ref(nt, id, "target") : -1;
+      int is_and = k == NK_ConstantAndWriteNode || k == NK_ConstantPathAndWriteNode;
+      if (is_and) lr_rta_call(t, "const_missing", RQ_INST | RQ_ANY_CLASS);
+      lr_rta_call(t, "const_added", RQ_INST | RQ_ANY_CLASS);
+      if (lr_defines(t->r, "const_added") || (is_and && lr_defines(t->r, "const_missing")))
+        lr_rta_const_owner_escape(t, id, tgt);
+      if (!is_and && lr_rta_val_used(t, id))
+        lr_rta_const_escape(t, tgt >= 0 ? tgt : id, 0);
+      return;
+    }
+    case NK_ConstantOperatorWriteNode: case NK_ConstantPathOperatorWriteNode: {
+      int tgt = k == NK_ConstantPathOperatorWriteNode ? nt_ref(nt, id, "target") : -1;
+      lr_rta_call(t, "const_missing", RQ_INST | RQ_ANY_CLASS);
+      lr_rta_call(t, "const_added", RQ_INST | RQ_ANY_CLASS);
+      if (lr_defines(t->r, "const_missing") || lr_defines(t->r, "const_added"))
+        lr_rta_const_owner_escape(t, id, tgt);
+      lr_rta_const_escape(t, tgt >= 0 ? tgt : id, 0);
+      lr_rta_implied_cb(t, id);
+      return;
+    }
+    case NK_ConstantReadNode: case NK_ConstantPathNode:
+      lr_rta_call(t, "const_missing", RQ_INST | RQ_ANY_CLASS);
+      if (lr_defines(t->r, "const_missing"))
+        lr_rta_const_owner_escape(t, id, k == NK_ConstantPathNode ? id : -1);
+      lr_rta_const_escape(t, id, 1);
+      return;
+    case NK_SelfNode:
+      lr_rta_self_escape(t, id, 1);
+      return;
+    case NK_XStringNode: case NK_InterpolatedXStringNode: {
+      int ec = lr_rta_encl_cls(t, id);
+      if (ec >= LR_MAIN) {
+        if (lr_rta_chain(t, "`", ec, 0) || lr_rta_cls_call_may_escape(t, "`", 1))
+          lr_rta_cval(t, ec);
+      } else if (ec == LR_UNKNOWN_CLASS) {
+        lr_rta_cval_all(t);
+      }
+      lr_rta_implied_cb(t, id);
+      return;
+    }
     case NK_BlockArgumentNode:
       an = nt_ref(nt, id, "expression");
       nm = an >= 0 && nt_kind(nt, an) == NK_SymbolNode ? nt_str(nt, an, "value") : NULL;
-      if (nm) lr_rta_call(t, nm, RQ_INST | RQ_CLASS);
+      if (nm) {
+        lr_rta_call(t, nm, RQ_INST | RQ_CLASS);
+        lr_rta_bop_cb(t, id, nm, LR_UNKNOWN_CLASS);
+        lr_rta_cval_producer(t, nm);
+      }
       else {
-        lr_rta_all(t, 1);
+        lr_rta_call(t, "to_proc", RQ_INST | RQ_CLASS);
+        lr_rta_call(t, "call", RQ_INST | RQ_CLASS);
+        lr_rta_call(t, "respond_to?", RQ_INST | RQ_CLASS);
+        lr_rta_call(t, "respond_to_missing?", RQ_INST | RQ_CLASS);
+        lr_rta_call(t, "method_missing", RQ_INST | RQ_CLASS);
+        lr_rta_call(t, "inspect", RQ_INST | RQ_CLASS);
+        lr_rta_call(t, "to_s", RQ_INST | RQ_CLASS);
         /* (and a value that may be a Symbol the walk does not read, `&name.to_sym`, `&s`, a Proc calling the method
            of its name: not the def's own block passed on) */
         if (an >= 0 && !lr_block_passed_on(t->c, id, 1)) lr_rta_symbol_value(t, an, 0, 0);
@@ -21282,6 +21842,11 @@ static void lr_rta_node(LrRta *t, int id) {
       if (lr_rta_ctor(t, nm)) {   /* `&:new`: objects of whatever classes are yielded */
         is_new_name(nm) || is_allocate_name(nm) ? lr_rta_any(t) : lr_rta_any_core(t);
         lr_rta_call(t, "initialize", RQ_INST);
+        int ix = lr_name_ix(t->r, "initialize");
+        if (ix >= 0) {
+          if (t->nflags[ix] & LR_NF_CEXT) lr_rta_all(t, 1);
+          if (t->nflags[ix] & LR_NF_STR_CONV) lr_rta_call(t, "to_str", RQ_INST | RQ_CLASS);
+        }
       }
       return;
     case NK_CallNode:
@@ -21295,16 +21860,22 @@ static void lr_rta_node(LrRta *t, int id) {
     case NK_IndexTargetNode: case NK_IndexOperatorWriteNode: case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: {
       NtImplied rows[8];
       int nr = nt_implied_calls(nt, id, rows, 8);
-      for (int i = 0; i < nr && i < 8; i++) lr_rta_call(t, rows[i].name, RQ_INST | RQ_CLASS);
+      for (int i = 0; i < nr && i < 8; i++) {
+        lr_rta_call(t, rows[i].name, RQ_INST | RQ_CLASS);
+        lr_rta_bop_cb(t, id, rows[i].name, LR_UNKNOWN_CLASS);
+        lr_rta_cval_producer(t, rows[i].name);
+      }
       if (nr > 8) lr_rta_all(t, 0);
-      lr_rta_all(t, 1);
       return;
     }
     case NK_LoadNode:
       lr_rta_loads(t, id, 1);
-      /* fallthrough */
+      if (!lr_load_quiet(t->c, id)) lr_rta_implied_cb(t, id);
+      return;
+    case NK_ProgramNode:
+      return;
     default:
-      if (lr_node_runs(t->c, id) == LR_DISPATCH) lr_rta_all(t, 1);
+      if (nt_implied_possible(nt, id)) lr_rta_implied_cb(t, id);
       return;
   }
   nm = nt_str(nt, id, "name");
@@ -21319,7 +21890,11 @@ static void lr_rta_node(LrRta *t, int id) {
      : nm && (is_method_object_maker(nm) || is_enumerator_maker(nm)) ? (ac ? vis_arg_name(nt, av[0]) : "") : nm;
   /* (a maker retargeted at a wrapper runs the method the program captured, which the wrapper calls) */
   const char *held = nm && ac && is_method_object_maker(nm) && bam_wrapper_symbol(nt, av[0]) ? nt_str(nt, av[0], "bam_sym") : NULL;
-  if (held) lr_rta_call(t, held, RQ_INST | RQ_CLASS);
+  if (held) {
+    lr_rta_call(t, held, RQ_INST | RQ_CLASS);
+    lr_rta_bop_cb(t, -1, held, LR_UNKNOWN_CLASS);
+    lr_rta_cval_producer(t, held);
+  }
   /* (a send whose name is one of a few literals, `send(f ? :a : :b)`, is a send of each: sent_literal_names) */
   const char *lits[8];
   int nlit = !by && nm && is_send_family(nm) && used > 0 && used <= ac ? lr_sent_names(nt, av[used - 1], lits, 8) : -1;
@@ -21335,15 +21910,31 @@ static void lr_rta_by(LrRta *t, int id, const char *nm, const char *by, const in
     lr_rta_any(t);
     return;
   }
+  int ec = (rc < LR_MAIN && rc != LR_CORE && (recv < 0 || rk == NK_SelfNode)) ? lr_rta_encl_cls(t, id) : -99;
+  int eff_rc = rc >= LR_MAIN ? rc : ec >= LR_MAIN ? ec : LR_UNKNOWN_CLASS;
   if (ac && is_method_naming_call(nm) && !vis_arg_name(nt, av[0])) lr_rta_all(t, 0);   /* a method of a name not known: any name's, though it makes no object */
-  if (!lr_call_on_literals(t->c, id)) lr_rta_all(t, 1);
+  int quiet = lr_decl_quiet(t->c, id) && !lr_defines(t->r, nm) && !anh_has(&t->r->gone_names, nm) &&
+              (eff_rc >= LR_MAIN || !lr_defines(t->r, "method_missing"));
+  if (!lr_call_on_literals(t->c, id) && !quiet) {
+    lr_rta_bop_cb(t, id, by, eff_rc);
+    if (by != nm) lr_rta_bop_cb(t, id, nm, eff_rc);
+  }
   if (by != nm) lr_rta_call(t, nm, RQ_INST | RQ_CLASS);   /* send itself, which the program may define */
   for (int i = 0; i + 1 < used; i++) lr_rta_call(t, vis_arg_name(nt, av[i]), RQ_INST | RQ_CLASS);   /* (and a send it sends) */
-  if (rk == NK_SymbolNode && is_proc_conversion_name(nm)) lr_rta_call(t, nt_str(nt, recv, "value"), RQ_INST | RQ_CLASS);
+  if (rk == NK_SymbolNode && is_proc_conversion_name(nm)) {
+    const char *sv = nt_str(nt, recv, "value");
+    lr_rta_call(t, sv, RQ_INST | RQ_CLASS);
+    lr_rta_bop_cb(t, id, sv, LR_UNKNOWN_CLASS);
+    lr_rta_cval_producer(t, sv);
+  }
   else if (recv >= 0 && is_to_proc_name(nm)) lr_rta_symbol_value(t, recv, 0, 0);   /* (as `&s`) */
   /* inject(:op) and inject(init, :op) call the method the Symbol names on the elements, as `&:op` does */
-  if (is_reduce_alias(nm) && ac >= 1 && ac <= 2 && nt_kind(nt, av[ac - 1]) == NK_SymbolNode && nt_str(nt, av[ac - 1], "value"))
-    lr_rta_call(t, nt_str(nt, av[ac - 1], "value"), RQ_INST | RQ_CLASS);
+  if (is_reduce_alias(nm) && ac >= 1 && ac <= 2 && nt_kind(nt, av[ac - 1]) == NK_SymbolNode && nt_str(nt, av[ac - 1], "value")) {
+    const char *rv = nt_str(nt, av[ac - 1], "value");
+    lr_rta_call(t, rv, RQ_INST | RQ_CLASS);
+    lr_rta_bop_cb(t, id, rv, LR_UNKNOWN_CLASS);
+    lr_rta_cval_producer(t, rv);
+  }
   if (is_refine_name(nm)) {   /* a refinement's methods: the refining module's, live from here */
     int m = id;
     for (int np; m >= 0 && m < t->n && nt_kind(nt, m) != NK_ModuleNode;) m = elab_node_parents(t->c, &np)[m];
@@ -21352,11 +21943,60 @@ static void lr_rta_by(LrRta *t, int id, const char *nm, const char *by, const in
     else lr_rta_any(t);
   }
   if ((rc >= LR_MAIN || rk == NK_SelfNode) && by == nm) lr_rta_bind(t, id, by, rc);
-  if (rc >= LR_MAIN) lr_rta_call_on(t, by, rc, by == nm && lr_rta_once(t, id));   /* a method called, sent or made a callable by its name */
-  else lr_rta_call(t, by, RQ_INST | RQ_CLASS);
+  if (rc >= LR_MAIN) {
+    lr_rta_call_on(t, by, rc, by == nm && lr_rta_once(t, id));   /* a method called, sent or made a callable by its name */
+    if (!t->cval[rc + 1]) {
+      int vu = lr_rta_val_used(t, id);
+      if (lr_rta_cls_call_may_escape(t, by, vu) || (by != nm && lr_rta_cls_call_may_escape(t, nm, vu)))
+        lr_rta_cval(t, rc);
+    }
+  }
+  else if (rc == LR_CORE) {
+    /* An unreopened core class/module or anonymous Struct builder can only
+       dispatch singleton methods on reopened core ancestors (and instance
+       methods of Class/Module/Object/Kernel), never unrelated program classes. */
+    lr_rta_call(t, by, RQ_INST);
+    for (int i = 0; i < t->n_core_reopens; i++)
+      lr_rta_chain(t, by, t->core_reopens[i], 0);
+  }
+  else {
+    /* A bare or self. call inside a conditional/block/class method of a class or module
+       body has that class/module as self even when lr_rta_self returned LR_UNKNOWN_CLASS:
+       dispatch to its singleton chain directly and only escape it into cval if the call
+       enters a method on that chain or can return/pass self. */
+    if (recv < 0 || rk == NK_SelfNode) {
+      if (ec >= LR_MAIN) {
+        int hit = lr_rta_chain(t, by, ec, 0);
+        if (!t->cval[ec + 1]) {
+          int vu = lr_rta_val_used(t, id);
+          if (hit || lr_rta_cls_call_may_escape(t, by, vu) || (by != nm && lr_rta_cls_call_may_escape(t, nm, vu)))
+            lr_rta_cval(t, ec);
+        }
+      } else if (ec == LR_UNKNOWN_CLASS) {
+        lr_rta_cval_all(t);
+      }
+    }
+    lr_rta_call(t, by, RQ_INST | RQ_CLASS);
+  }
   if (lr_rta_ctor(t, by)) {
     lr_rta_made(t, id, recv, by);
     lr_rta_call(t, "initialize", RQ_INST);
+    int ix = lr_name_ix(t->r, "initialize");
+    if (ix >= 0) {
+      if (t->nflags[ix] & LR_NF_CEXT) lr_rta_all(t, 1);
+      if (t->nflags[ix] & LR_NF_STR_CONV) lr_rta_call(t, "to_str", RQ_INST | RQ_CLASS);
+    }
+  }
+  lr_rta_cval_producer(t, by);
+  int is_rec = 0;
+  if (lr_rta_is_builder_call(nt, id, &is_rec)) {
+    const int *par = comp_parent_map(t->c);
+    int p = id >= 0 && id < nt->count ? par[id] : -1;
+    int wk = p >= 0 && p < nt->count && nt_kind(nt, p) == NK_ConstantWriteNode
+           ? (is_rec ? lr_rta_builder(t->c, p) : elab_header_class(t->c, p, NULL, NULL))
+           : LR_UNKNOWN_CLASS;
+    if (wk < LR_MAIN && wk != LR_CORE) lr_rta_cval_all(t);
+    else if (wk >= LR_MAIN && lr_rta_val_used(t, p)) lr_rta_cval(t, wk);
   }
   /* raise makes an object of a class it is given, or a core one of a
      message; Timeout.timeout one of its klass: of each value position of
@@ -21375,7 +22015,20 @@ static void lr_rta_by(LrRta *t, int id, const char *nm, const char *by, const in
     else lr_rta_any(t);
   }
   for (int sg = 0; sg < 2; sg++)
-    for (int i = definition_form_hooks(by, sg, hook) - 1; i >= 0; i--) lr_rta_call(t, hook[i], RQ_INST | RQ_CLASS);
+    for (int i = definition_form_hooks(by, sg, hook) - 1; i >= 0; i--) {
+      lr_rta_call(t, hook[i], RQ_INST | RQ_ANY_CLASS);
+      if (lr_defines(t->r, hook[i])) {
+        if (eff_rc >= LR_MAIN) lr_rta_cval(t, eff_rc);
+        else lr_rta_self_escape(t, id, 0);
+      }
+    }
+  if (class_method_vis_of_name(by)) {
+    lr_rta_call(t, "singleton_method_added", RQ_INST | RQ_ANY_CLASS);
+    if (lr_defines(t->r, "singleton_method_added")) {
+      if (eff_rc >= LR_MAIN) lr_rta_cval(t, eff_rc);
+      else lr_rta_self_escape(t, id, 0);
+    }
+  }
 }
 
 /* The constants the program binds by class and module headers and builder
@@ -21411,7 +22064,7 @@ static void lr_rta_names(LrRta *t) {
 static void lr_rta_entry(const char *cls, const char *meth, void *ud) {
   LrRta *t = ud;
   int k = comp_class_for_ext_entry(t->c, cls);
-  if (k >= 0) lr_rta_chain(t, meth, k, 0);
+  if (k >= 0) { lr_rta_cval(t, k); lr_rta_chain(t, meth, k, 0); }
 }
 
 /* What lr_rta found of each def: its count (LrExt.count) is ZERO when no run
@@ -21713,10 +22366,43 @@ static void lr_rta(Compiler *c) {
   int n = r->plan_depth ? c->nt->count : rn;
   LrRta t = { .c = c, .r = r, .n = n, .allreg = r->nregion < 2 };
   int ncl = c->nclasses + 1, nk = r->nst + 2 * n;   /* (a unit for each def, and for each exit handler's block: n + the block) */
-  t.key = sp_xmalloc(sizeof(int) * (size_t)(7 * n + r->nst + 2 + r->nhist + ncl + r->nregion));
-  t.hreach = sp_xcalloc((size_t)(2 * r->nhist + r->nnames + 3 * ncl + 2 * n + r->nregion) + 1, 1);
-  t.ustart = t.key + n; t.ulist = t.ustart + nk + 2; t.stack = t.ulist + n; t.hq = t.stack + 2 * n; t.hnext = t.hq + n; t.hfirst = t.hnext + r->nhist; t.pend = t.hfirst + ncl;
-  t.hn = t.hreach + r->nhist; t.rq = t.hn + r->nhist; t.sub = t.rq + r->nnames; t.ext = t.sub + ncl; t.seen = t.ext + ncl; t.rbits = t.seen + 2 * n;
+  t.key = sp_xmalloc(sizeof(int) * (size_t)(7 * n + r->nst + 2 + 2 * r->nhist + 2 * ncl + r->nregion));
+  t.hreach = sp_xcalloc((size_t)(2 * r->nhist + 2 * r->nnames + 4 * ncl + 2 * n + r->nregion) + 1, 1);
+  t.ustart = t.key + n; t.ulist = t.ustart + nk + 2; t.stack = t.ulist + n; t.hq = t.stack + 2 * n; t.hnext = t.hq + n; t.hfirst = t.hnext + r->nhist; t.chnext = t.hfirst + ncl; t.chfirst = t.chnext + r->nhist; t.pend = t.chfirst + ncl;
+  t.hn = t.hreach + r->nhist; t.rq = t.hn + r->nhist; t.nflags = t.rq + r->nnames; t.sub = t.nflags + r->nnames; t.ext = t.sub + ncl; t.cval = t.ext + ncl; t.cext_mod = t.cval + ncl; t.seen = t.cext_mod + ncl; t.rbits = t.seen + 2 * n;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    const char *sn = comp_scope_user_name(sc);
+    int x = sn ? lr_name_ix(r, sn) : -1;
+    if (x < 0) continue;
+    if (cext_scope(c, s)) t.nflags[x] |= LR_NF_CEXT;
+    for (int i = 0; i < sc->nparams; i++) {
+      LocalVar *lv = sc->pnames[i] ? scope_local((Scope *)sc, sc->pnames[i]) : NULL;
+      if (lv && (lv->type == TY_STRING || lv->rbs_decl_type == TY_STRING)) {
+        t.nflags[x] |= LR_NF_STR_CONV;
+        break;
+      }
+    }
+  }
+  NT_FOREACH_KIND(c->nt, NK_DefNode, cid)
+    if (nt_int(c->nt, cid, "cext_stub", 0)) { int x = lr_name_ix(r, nt_str(c->nt, cid, "name")); if (x >= 0) t.nflags[x] |= LR_NF_CEXT; }
+  for (int more = 1; more;) {
+    more = 0;
+    for (int i = 0; i < r->nhist; i++) {
+      const LrHist *h = &r->hist[i];
+      int hx = h->name ? lr_name_ix(r, h->name) : -1;
+      if (hx < 0) continue;
+      for (int j = 0; j < h->n; j++) {
+        if (h->v[j].kind != LR_ALIAS || !h->v[j].target) continue;
+        int ox = lr_name_ix(r, h->v[j].target);
+        unsigned char fl = ox >= 0 ? (t.nflags[ox] & (LR_NF_CEXT | LR_NF_STR_CONV)) : 0;
+        if (fl && (t.nflags[hx] & fl) != fl) { t.nflags[hx] |= fl; more = 1; }
+      }
+    }
+  }
+  for (int i = 0; i < c->n_native_funcs && !t.has_str_native; i++)
+    for (int a = 0; a < c->native_funcs[i].nargs; a++)
+      if (sp_streq(c->native_funcs[i].args[a], "string")) { t.has_str_native = 1; break; }
   r->post = (unsigned char)(g_ext_entries != 0);
   for (int i = 0; i < n && !r->post; i++)   /* (any handler, reached or not: code the record cannot follow may run it) */
     r->post = nt_kind(c->nt, i) == NK_PostExecutionNode || lr_handler_call(c, i);
@@ -21756,7 +22442,7 @@ static void lr_rta(Compiler *c) {
   for (int i = 0; i < n; i++) if (t.key[i] >= 0) t.ustart[t.key[i] + 2]++;
   for (int i = 1; i < nk + 2; i++) t.ustart[i] += t.ustart[i - 1];
   for (int i = 0; i < n; i++) if (t.key[i] >= 0) t.ulist[t.ustart[t.key[i] + 1]++] = i;
-  for (int k = 0; k < ncl; k++) { t.hfirst[k] = -1; r->rinst[k] = LR_NEVER; }
+  for (int k = 0; k < ncl; k++) { t.hfirst[k] = -1; t.chfirst[k] = -1; r->rinst[k] = LR_NEVER; }
   t.kid = sp_xcalloc((size_t)(2 * ncl + 2), sizeof(int));
   t.kids = t.kid + ncl + 2;
   for (int k = 0; k < c->nclasses; k++) { int p = lr_super(c, k); if (p >= LR_MAIN && p < c->nclasses) t.kid[p + 3]++; }
@@ -21775,20 +22461,53 @@ static void lr_rta(Compiler *c) {
       }
     }
     if (!h->b) { t.hnext[i] = t.hfirst[h->a + 1]; t.hfirst[h->a + 1] = i; }
+    else { t.chnext[i] = t.chfirst[h->a + 1]; t.chfirst[h->a + 1] = i; }
   }
   for (int k = LR_MAIN; k < c->nclasses; k++) {
     LrClass *kc = lr_class(r, k);
     for (int j = 0; kc && j < kc->nmix; j++)
       if (elab_mix_on_singleton(kc->mix[j].kind)) lr_rta_ext(&t, lr_later(c, &kc->mix[j].mod, kc->mix[j].ref), 0);
   }
-  NT_FOREACH_KIND(c->nt, NK_CallNode, b)
-    if (class_def_is_record_call(c->nt, b)) t.builders = 1;
+  {
+    unsigned char *anc_vis = sp_xcalloc((size_t)ncl + 1, 1);
+    int tail[7] = { comp_core_class(c, CORE_CLASS_REOPEN), lr_core(r, CORE_CLASS),
+                    lr_core(r, CORE_MODULE), lr_core(r, CORE_OBJECT), LR_MAIN,
+                    lr_core(r, CORE_KERNEL), lr_core(r, CORE_BASIC_OBJECT) };
+    for (int i = 0; i < 7; i++)
+      if (tail[i] >= LR_MAIN) lr_rta_mark_cls_anc(&t, tail[i], anc_vis, 0);
+    free(anc_vis);
+    for (int k = 0; k < c->nclasses && !t.has_blank_slate; k++)
+      if (!comp_class_is_module(c, &c->classes[k]) && !lr_object_chain(c, k))
+        t.has_blank_slate = 1;
+    t.cleaf = sp_xmalloc(sizeof *t.cleaf * (size_t)(c->nclasses + 1));
+    t.core_reopens = sp_xmalloc(sizeof *t.core_reopens * (size_t)(c->nclasses + 1));
+    for (int k = 0; k < c->nclasses; k++) {
+      const char *cn = class_ruby_name(c, k);
+      const char *leaf = cn ? strrchr(cn, ':') : NULL;
+      leaf = leaf ? leaf + 1 : cn;
+      if (leaf && *leaf) t.cleaf[t.ncleaf++] = (LrRtaName){ leaf, k };
+      if (c->classes[k].is_builtin_const || class_is_builtin_reopen(c, k))
+        t.core_reopens[t.n_core_reopens++] = k;
+    }
+    if (t.ncleaf > 1) qsort(t.cleaf, (size_t)t.ncleaf, sizeof *t.cleaf, lr_rta_name_cmp);
+  }
+  NT_FOREACH_KIND(c->nt, NK_CallNode, b) {
+    int is_rec = 0;
+    if (lr_rta_is_builder_call(c->nt, b, &is_rec) && is_rec) t.builders = 1;
+  }
   lr_rta_names(&t);
   lr_rta_late_init(&t);
   lr_rta_thread_names(&t);
   lr_rta_add(&t, LR_MAIN);
-  for (int k = 0; k < c->nclasses; k++) if (c->classes[k].is_builtin_const) lr_rta_add(&t, k);
-  if (comp_core_class(c, CORE_CLASS_REOPEN) >= 0) lr_rta_add(&t, comp_core_class(c, CORE_CLASS_REOPEN));   /* (Class's own methods: each class is an instance) */
+  lr_rta_cval(&t, LR_MAIN);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].is_builtin_const) { lr_rta_add(&t, k); lr_rta_cval(&t, k); }
+    else if (class_is_builtin_reopen(c, k)) lr_rta_cval(&t, k);
+  }
+  if (comp_core_class(c, CORE_CLASS_REOPEN) >= 0) {
+    lr_rta_add(&t, comp_core_class(c, CORE_CLASS_REOPEN));   /* (Class's own methods: each class is an instance) */
+    lr_rta_cval(&t, comp_core_class(c, CORE_CLASS_REOPEN));
+  }
   for (int k = 1; k < r->nregion; k++) r->rentry[k] = LR_NEVER;
   NT_FOREACH_KIND(c->nt, NK_LoadNode, id)   /* a region no keyed require names, in any body: from the start */
     if (id < n && t.key[id] >= 0) lr_rta_loads(&t, id, 0);
@@ -21818,7 +22537,7 @@ static void lr_rta(Compiler *c) {
   }
   lr_rta_extents(&t);
   lr_rta_past_decls(c);
-  free(t.key); free(t.hreach); free(t.cname); free(t.kid); free(t.vfirst); free(t.vlate); free(t.thr);
+  free(t.key); free(t.hreach); free(t.cname); free(t.cleaf); free(t.core_reopens); free(t.kid); free(t.vfirst); free(t.vlate); free(t.thr);
 }
 
 /* Add to each statement that loads a file of another region (lr_load_regions)

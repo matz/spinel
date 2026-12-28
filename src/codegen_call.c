@@ -22111,8 +22111,18 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
 }
 /* the boxed value _t<tv> is an instance of class k: an Array, Hash, String
    or Time subclass instance is boxed as its builtin (#7449) */
-/* Does every private, protected and public of the program run when its class body does: none in a branch, a block
-   or a method? Where one may not run, the class's table does not tell what is private. Asked once. */
+/* Is node the body of a class that no exception inherits from: one of the program's that is no exception class, nor
+   Object or BasicObject? A visibility word there reaches no exception's method. */
+static int vis_word_class_is_apart(Compiler *c, int node) {
+  if (node < 0 || nt_kind(c->nt, node) != NK_ClassNode) return 0;
+  int k = const_node_class_index(c, nt_ref(c->nt, node, "constant_path"));
+  if (k < 0 || class_is_exc_subclass(c, k)) return 0;
+  return !is_object_base_name(c->classes[k].name) && !sp_streq(c->classes[k].name, "Object") &&
+         !sp_streq(c->classes[k].name, "BasicObject");
+}
+/* Does every private, protected and public that may reach an exception's method run when its class body does: none in
+   a branch, a block or a method? Where one may not run, the class's table does not tell what is private. A word in
+   another class's body (vis_word_class_is_apart) does not count. Asked once. */
 int vis_words_always_run(Compiler *c) {
   static const Compiler *seen;
   static int always;
@@ -22125,11 +22135,15 @@ int vis_words_always_run(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!always || !nm || nt_ref(nt, id, "receiver") >= 0 ||
         !(sp_streq(nm, words[0]) || sp_streq(nm, words[1]) || sp_streq(nm, words[2]))) continue;
-    for (int p = par[id]; p >= 0 && always; p = par[p]) {
+    int sure = 1, body = -1;   /* body: the nearest class, module or singleton body, or def or block, around it */
+    for (int p = par[id]; p >= 0; p = par[p]) {
       NodeKind k = nt_kind(nt, p);
-      always = k == NK_StatementsNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
-               k == NK_ProgramNode;
+      if (body < 0 && (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefNode ||
+                       k == NK_BlockNode)) body = p;
+      sure = sure && (k == NK_StatementsNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+                      k == NK_ProgramNode);
     }
+    if (!sure && !vis_word_class_is_apart(c, body)) always = 0;
   }
   return always;
 }

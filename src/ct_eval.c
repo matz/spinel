@@ -1270,6 +1270,8 @@ static int ct_more_stmt(const NodeTable *nt, CtEnv *e, int call, const char *nam
         /* (several parameters take an Array's elements apart) */
         Mv x = hash ? arr.a[2 * i + k] : arr.a[i];
         int apart = !hash && !wi && rn > 1;
+        /* (another value is asked for to_ary, which the program may define) */
+        if (apart && x.k != MV_ARR && ct_class_of(x)) ct_env_ran(e, ct_class_of(x), "to_ary");
         if (apart) x = x.k == MV_ARR ? (k < x.n ? x.a[k] : mv_nil()) : k ? mv_nil() : x;
         if (wi && k) { x = mv_nil(); x.k = MV_INT; x.i = i; }
         CtVal v; memset(&v, 0, sizeof v);

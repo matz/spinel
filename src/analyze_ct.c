@@ -2425,7 +2425,7 @@ static int ct_answer_unread(const NodeTable *nt, const int *parent, int count, i
   const char *nm = at && d >= 0 ? nt_str(nt, d, "name") : NULL;
   /* (a conversion, an operator and these run without a call that names them) */
   if (!nm || !strncmp(nm, "to_", 3) || !(isalpha((unsigned char)nm[0]) || nm[0] == '_') || sp_streq(nm, "coerce") ||
-      sp_streq(nm, "method_missing") || sp_streq(nm, "each")) return 0;
+      sp_streq(nm, "method_missing") || sp_streq(nm, "const_missing") || sp_streq(nm, "each")) return 0;
   for (int n = 0; n < count; n++) {
     NodeKind k = nt_kind(nt, n);
     if (k == NK_DefNode) { if (n != d && ct_eq(nt_str(nt, n, "name"), nm)) return 0; continue; }

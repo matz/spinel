@@ -2000,11 +2000,9 @@ static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *p
   }
   return 0;
 }
-/* Is the read id of an unfrozen table anything but the receiver of a reader the program leaves the builtin's (a reopened
-   Array's `map` that clears its receiver changes the table)? */
-static int dmu_bad_read(const NodeTable *nt, DmuConsts *x, const int *recv_of, int id) {
-  int par = recv_of[id];
-  const char *rn = par >= 0 ? nt_str(nt, par, "name") : NULL;
+/* Is the read id of an unfrozen table anything but the receiver of a reader (rn, NULL for none) the program leaves the
+   builtin's (a reopened Array's `map` that clears its receiver changes the table)? */
+static int dmu_bad_reader(const NodeTable *nt, DmuConsts *x, const char *rn) {
   if (!dmu_reader_name(rn)) return 1;
   int v = sp_strint_get(&x->reader, rn, 0);
   if (!v) {
@@ -2012,6 +2010,9 @@ static int dmu_bad_read(const NodeTable *nt, DmuConsts *x, const int *recv_of, i
     sp_strint_put_copy(&x->reader, rn, v, 64);
   }
   return v == 2;
+}
+static int dmu_bad_read(const NodeTable *nt, DmuConsts *x, const int *recv_of, int id) {
+  return dmu_bad_reader(nt, x, recv_of[id] >= 0 ? nt_str(nt, recv_of[id], "name") : NULL);
 }
 /* What the filed ref id of constant cn adds to the name's counts, `by` 1 or -1 (-1 takes it out of an ask) */
 static void dmu_name_add(const NodeTable *nt, DmuConsts *x, const int *recv_of, int at, const char *cn, int id, int by) {
@@ -2082,6 +2083,40 @@ static int dmu_const_settled(const NodeTable *nt, DmuConsts *x, const int *recv_
     if (dmu_bad_read(nt, x, recv_of, id)) return 0;
   }
   return 1;
+}
+/* The call that node id is the receiver of, or -1 */
+static int dmu_receiver_call(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id ? p : -1;
+}
+static int dmu_dropped(Compiler *c, int n, int depth);
+/* May read id of an unfrozen table hand the table itself to code that puts another value in an entry
+   (`T.each_pair { }[:a] = v`)? One that is no reader's receiver does, and an iteration whose answer, the table, is kept;
+   without a block that is an Enumerator, whose own readers make a new value. */
+static int dmu_read_hands_on(Compiler *c, DmuConsts *x, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  static const char *const SELF[] = { "each", "each_pair", "each_key", "each_value", "each_with_index", NULL };
+  int call = dmu_receiver_call(nt, par, id);
+  const char *nm = call >= 0 ? nt_str(nt, call, "name") : NULL;
+  if (par[id] < 0 || (call >= 0 && par[call] < 0)) return 0;   /* (left over from a loop unrolled ahead) */
+  if (dmu_bad_reader(nt, x, nm)) return 1;
+  if (!str_in(nm, SELF)) return 0;
+  int up = nt_ref(nt, call, "block") < 0 ? dmu_receiver_call(nt, par, call) : -1;
+  const char *un = up >= 0 ? nt_str(nt, up, "name") : NULL;
+  if (dmu_reader_name(un) && !str_in(un, SELF)) return 0;
+  return !dmu_dropped(c, call, 0) && dmu_answer_kept_at(nt, par, call);
+}
+/* ...any read of the constant cn but skip, by its name or by a path (`C::T`) */
+static int dmu_table_handed_on(Compiler *c, DmuConsts *x, const char *cn, int skip) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  static const NodeKind K[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, K[q], id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (id != skip && nm && sp_streq(nm, cn) && dmu_read_hands_on(c, x, par, id)) return 1;
+    }
+  return 0;
 }
 static int dmu_is_name(const char *nm, const char *const *names, int nn) {
   for (int i = 0; nm && i < nn; i++) if (sp_streq(nm, names[i])) return 1;
@@ -3784,6 +3819,8 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     }
     else {
     if (!dmu_const_settled(nt, dc, recv_of, n0, wbody, cn, w, r, frozen, comp_parent_map(c), blk, own)) return 0;
+    /* (the copies read an entry each time they run, so none may come to hold another object) */
+    if (held && !frozen && (!dropped || dmu_table_handed_on(c, dc, cn, r))) return 0;
     tcn = cn;
     if (wi < 0 && !frozen)   /* (a path's read of the table may change it) */
       NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) { const char *pn = nt_str(nt, id, "name"); if (id != r && pn && sp_streq(pn, cn)) return 0; }

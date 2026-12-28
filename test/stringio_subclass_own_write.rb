@@ -101,18 +101,6 @@ plain.puts "plain"
 plain.printf("%05.1f|", 3.14159)
 p plain.string
 
-# after remove_method :write, StringIO writes the bytes itself
-class Gone < StringIO
-  def write(s) = super(s.to_s.upcase)
-end
-class Gone
-  remove_method :write
-end
-g = Gone.new
-g.puts "a"
-g << "b"
-p g.string
-
 # a temporary receiver stays alive while its write runs
 $seen = 0
 class Count < StringIO

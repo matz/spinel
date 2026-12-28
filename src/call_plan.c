@@ -40905,9 +40905,11 @@ int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out) {
    reopened StringIO's). CRuby's StringIO hands each line or argument to
    that write; the package asks at run time (sp_native_write_through). */
 /* Does the program make another name for a write (`alias x write`,
-   alias_method(:x, :write)), or one that cannot be read? Through such a
-   name the program's write may call StringIO's, which would hand the
-   bytes back to the program's write again. */
+   alias_method(:x, :write)), or take a write away by a call the record
+   may not place (remove_method or undef_method, also through send, or
+   with a name that cannot be read)? Through another name the program's
+   write may call StringIO's, which would hand the bytes back to the
+   program's write again; a write taken away leaves StringIO's own. */
 static int write_has_alias_scan(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
@@ -40916,14 +40918,31 @@ static int write_has_alias_scan(Compiler *c) {
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, "alias_method")) continue;
+    if (!nm) continue;
     int n = 0;
     const int *av = nt_call_args(nt, id, &n);
-    if (n < 2) return 1;
-    NodeKind ak = nt_kind(nt, av[1]);
-    if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
-    const char *on = nt_str(nt, av[1], ak == NK_SymbolNode ? "value" : "unescaped");
-    if (!on || sp_streq(on, "write")) return 1;
+    int first = 0;
+    /* (send(:remove_method, ...) and its family: the name is the next
+       argument; a name that cannot be read may be any of them) */
+    if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) {
+      if (n < 1) continue;
+      NodeKind k0 = nt_kind(nt, av[0]);
+      if (k0 != NK_SymbolNode && k0 != NK_StringNode) return 1;
+      nm = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "unescaped");
+      if (!nm) return 1;
+      first = 1;
+    }
+    int alias = sp_streq(nm, "alias_method");
+    if (!alias && !sp_streq(nm, "remove_method") && !sp_streq(nm, "undef_method")) continue;
+    /* (alias_method's old name is its second argument; remove_method and
+       undef_method take any count of names) */
+    if (alias && n - first < 2) return 1;
+    for (int a = alias ? first + 1 : first; a < n && (!alias || a == first + 1); a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
+      const char *on = nt_str(nt, av[a], ak == NK_SymbolNode ? "value" : "unescaped");
+      if (!on || sp_streq(on, "write")) return 1;
+    }
   }
   return 0;
 }

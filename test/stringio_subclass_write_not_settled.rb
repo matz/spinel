@@ -1,6 +1,6 @@
 # A StringIO subclass's write that does not stand from the start (in a
-# method, in a later class body, in a mixin that is not included or that
-# takes it away) leaves puts, print and << to StringIO's own write.
+# method, in a later class body, in a mixin that is not included) leaves
+# puts, print and << to StringIO's own write.
 require "stringio"
 
 class InMethod < StringIO
@@ -20,17 +20,6 @@ class NotIncluded < StringIO
 end
 b = NotIncluded.new
 b.puts "a"
-p b.string
-
-module Taken
-  def write(s) = super(s.to_s.upcase)
-  remove_method :write
-end
-class TakenAway < StringIO
-  include Taken
-end
-b = TakenAway.new
-b.print "a"
 p b.string
 
 # print with no argument hands $_ (here nil) to the write

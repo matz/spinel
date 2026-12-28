@@ -27195,6 +27195,17 @@ static int lr_feat_writes_local(const NodeTable *nt, int node, const char *nm) {
     if (lr_feat_writes_local(nt, ch, nm)) return 1;
   return 0;
 }
+/* lr_feat_writes_local, past the block literal of a super, which Module#append_features never calls */
+static int lr_feat_writes_local_run(const NodeTable *nt, int node, const char *nm) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_lvar_kind(k) && k != NK_LocalVariableReadNode && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), nm)) return 1;
+  int skip = nt_is_super_kind(k) ? nt_ref(nt, node, "block") : -1, ch;
+  if (skip >= 0 && nt_kind(nt, skip) != NK_BlockNode) skip = -1;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ch != skip && lr_feat_writes_local_run(nt, ch, nm)) return 1;
+  return 0;
+}
 /* Does node read or write a local of a scope around the block it is in
    (level: the blocks between node and that block)? */
 static int lr_feat_outer_local(const NodeTable *nt, int node, int level) {
@@ -31280,6 +31291,8 @@ static int lr_feat_super_arg_plain(const NodeTable *nt, int a) {
   if (k == NK_SplatNode || k == NK_BlockArgumentNode) {
     int e = nt_ref(nt, a, "expression"), en = 0;
     if (e >= 0 && k == NK_SplatNode && nt_kind(nt, e) == NK_ArrayNode) { nt_arr(nt, e, "elements", &en); return en == 0; }
+    /* (`&nil` passes no block) */
+    if (e >= 0 && k == NK_BlockArgumentNode && nt_kind(nt, e) == NK_NilNode) return 1;
     return e < 0 || nt_kind(nt, e) == NK_LocalVariableReadNode;
   }
   if (k == NK_KeywordHashNode) {
@@ -31370,16 +31383,17 @@ static int lr_feat_stmt_quiet(const NodeTable *nt, int s) {
   return 0;
 }
 static int lr_feat_body_quiet(Compiler *c, const NodeTable *nt, int hb, const char *param) {
+  const char *was = lr_fq_param;
   lr_fq_param = param;
   int q = lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb);
   /* (with no lone parameter, `(*a)`, only a splat or a block passes it on, and nothing can write it by name) */
-  if (!q && (!param || !lr_feat_writes_local(nt, hb, param))) {
+  if (!q && (!param || !lr_feat_writes_local_run(nt, hb, param))) {
     lr_fq_c = c;
     lr_fq_ret = 0;
     q = lr_feat_list_quiet(nt, hb);
     lr_fq_c = NULL;
   }
-  lr_fq_param = NULL;
+  lr_fq_param = was;
   return q;
 }
 /* A feature hook the mixin at node leaves unrun, where CRuby runs it, and whose body does more than its supers:
@@ -31413,6 +31427,8 @@ static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, 
                                LoadPoint p, LrSpans *out) {
   NodeTable *nt = (NodeTable *)c->nt;
   if ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) || v->mod < 0 || v->mod >= c->nclasses) return;
+  /* (in a builder's block too, a hook of only its supers mixes the module in and does nothing else) */
+  if (is_builder && lr_feat_body_quiet(c, nt, hb, lr_fq_param)) return;
   char mark[48] = "";
   /* (an extend that gives the module the hook, which the record cannot place: the marks after the extends of the
      module whose module may define it, desugar_feature_hook_removes, tell whether one ran) */
@@ -31859,6 +31875,14 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   int hdr = ds && ds->frame >= 0 ? c->lrec->st[ds->frame].node : -1;
   int dr = dn >= 0 ? nt_ref(nt, dn, "receiver") : -1, hb = dn >= 0 ? nt_ref(nt, dn, "body") : -1;
   const char *param = rn == 1 ? nt_str(nt, rq[0], "name") : NULL;
+  /* (the name the includer binds for the quiet test: also a lone optional parameter, `(base = nil)`, whose default
+     the mixin's one argument leaves unused) */
+  int on = 0, pn = 0, kn = 0;
+  const int *oq = ps >= 0 && rn == 0 ? nt_arr(nt, ps, "optionals", &on) : NULL;
+  if (oq) { nt_arr(nt, ps, "posts", &pn); nt_arr(nt, ps, "keywords", &kn); }
+  const char *qparam = param ? param :
+                       oq && on == 1 && pn == 0 && kn == 0 && nt_ref(nt, ps, "rest") < 0 && nt_ref(nt, ps, "keyword_rest") < 0 ?
+                       nt_str(nt, oq[0], "name") : NULL;
   int self_hook = dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && hdr >= 0 && class_def_is_module(nt, hdr);
   int sclass_hook = dr < 0 && hdr >= 0 && nt_kind(nt, hdr) == NK_SingletonClassNode &&
                     lr_singleton_class(c, ds->frame) == v->mod;
@@ -31949,7 +31973,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       free(iv);
       if (hb >= 0 && param && target_cls >= 0) lr_feat_scan_unproven_deps(r, nt, hb, target_cls, node, param);
       int spans0 = out ? out->n : 0;
-      lr_fq_param = param;   /* (for the plain-super test of lr_feat_left_raise: `super(base)` passes the class on) */
+      lr_fq_param = qparam;   /* (for the plain-super test of lr_feat_left_raise: `super(base)` passes the class on) */
       lr_feat_left_raise(c, v, node, hb, is_builder, sole, p, out);
       lr_fq_param = NULL;
       /* (the module's own hook, `def self.append_features(base)`, that calls a
@@ -31961,7 +31985,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
          `base.send(:include, M)`, any other statement) */
       int own_left = mxn && mcn && !(lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) &&
                      !(lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) &&
-                     !lr_feat_body_quiet(c, nt, hb, param) && !lr_feat_concern_marks(nt, hb);
+                     !lr_feat_body_quiet(c, nt, hb, qparam) && !lr_feat_concern_marks(nt, hb);
       if (out && out->n == spans0 && ((own_left && (self_hook || sclass_hook || (ext_hook && v->cls != v->mod))) || ((self_hook || sclass_hook) && lr_hook_calls_self_toplevel(nt, hb, 0))) &&
           v->mod >= 0 && v->mod < c->nclasses) {
         const char *mn = class_ruby_name(c, v->mod);

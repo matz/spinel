@@ -280,3 +280,54 @@ rescue NotImplementedError => e
   puts e.message
 end
 p $log
+# Quiet too: a lone optional parameter, a block literal the super ignores, `&nil`, and a rescued super in a builder
+module Qo1
+  def self.append_features(base = nil)
+    super(base)
+  end
+  def q1 = :q1
+end
+module Qo2
+  def self.append_features(base)
+    super { base = nil }
+  end
+  def q2 = :q2
+end
+module Qo3
+  def self.append_features(base)
+    super(base, &nil)
+  end
+  def q3 = :q3
+end
+module Qo4
+  def self.append_features(base)
+    super rescue nil
+  end
+  def q4 = :q4
+end
+class A16; include Qo1; include Qo2; include Qo3; end
+K12 = Class.new { include Qo4 }
+p [A16.new.q1, A16.new.q2, A16.new.q3, K12.new.q4]
+# Still raise: the optional parameter written, a write after the super's block
+module Ro1
+  def self.append_features(base = nil)
+    base = Object
+    super(base)
+  end
+end
+module Ro2
+  def self.append_features(base)
+    super { }
+    base = nil
+  end
+end
+begin
+  class A17; include Ro1; end
+rescue NotImplementedError => e
+  puts e.message
+end
+begin
+  class A18; include Ro2; end
+rescue NotImplementedError => e
+  puts e.message
+end

@@ -24222,12 +24222,17 @@ sp_PolyArray *sp_poly_uniq(sp_RbVal v) {
 }
 void sp_enum_raise_gen(sp_Fiber *f) {
   sp_enum_raise_cap *cap = (sp_enum_raise_cap *)f->user_data;
+  if (cap->name) sp_exc_stage_name(cap->name);
   sp_raise_cls(cap->cls, cap->msg);
 }
 sp_Enumerator *sp_enum_raise_lazy(const char *cls, const char *msg) {
   sp_enum_raise_cap *cap = (sp_enum_raise_cap *)sp_gc_alloc(sizeof *cap, NULL, NULL);
   SP_GC_ROOT(cap);
   cap->cls = cls; cap->msg = msg;
+  /* a #name staged with msg goes with this deferred raise, not with whatever
+     is raised next */
+  cap->name = (sp_pending_exc_flags & 8) ? sp_pending_exc_name : NULL;
+  sp_pending_exc_flags &= ~8;
   return sp_Enumerator_new_gen(sp_enum_raise_gen, cap, sp_box_nil());
 }
 void sp_enum_cmp_raise_gen(sp_Fiber *f) {

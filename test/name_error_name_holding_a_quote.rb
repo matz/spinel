@@ -36,3 +36,19 @@ t("odd receiver: a name with the message's own words") { Odd.new.send(:"a' for b
 t("odd class: send") { Odd.send(computed) }
 t("odd receiver: each") { [Odd.new, 1][0].each { } }
 t("odd receiver: plus") { [Odd.new, 1][0] + 1 }
+# (main's message holds an address, so only the name is shown)
+def n(label)
+  yield
+rescue NameError => e
+  puts "#{label}: #{e.name.inspect}"
+end
+n("main capture, the message's own words") { method(:"a' for b") }
+t("object capture, the message's own words") { Object.new.method(:"a' for b") }
+
+# An Enumerator that raises only when walked keeps its error's name to itself.
+def make(x) = x.enum_for
+pair = [Object.new, [1, 2]]
+made = make(pair[0])
+n("a later capture") { method(:zzz) }
+t("the walk itself") { made.to_a }
+t("a later send") { Object.new.send(:plain) }

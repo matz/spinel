@@ -8626,6 +8626,14 @@ int cplan_reopen_def_public(Compiler *c, int site, int mi, const char *sym) {
 }
 static void ct_accessor_met(Compiler *c, int id, int cls, const char *name, CplanAccessor *a);
 /* See call_plan.h. */
+int cplan_capture_override_late(Compiler *c, int id, int k, int over, const char *sym) {
+  ElabWindow w;
+  if (elab_call_window(c, id, &w) != ELAB_YES || w.from.region < 0) return 0;
+  for (; k >= 0 && k != over; k = c->classes[k].parent)
+    if (elab_own_method_at(c, k, sym, w.from) == ELAB_YES) return 0;
+  return 1;
+}
+/* See call_plan.h. */
 CplanClassArm *cplan_capture_class_arms(Compiler *c, int mn, const char *sym, int *n) {
   int cap = 8;
   CplanClassArm *r = sp_xmalloc(sizeof *r * (size_t)cap);

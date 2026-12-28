@@ -8,10 +8,11 @@
 #endif
 #include "spinel_rt.h"
 
-/* Fluxpinel class ids start here, far above the ids that spinel codegen gives
-   the classes of an AOT program (0, 1, ...). In the host build, an id from
+/* Fluxpinel class ids start here, above the ids that spinel codegen gives
+   the classes of an AOT program (0, 1, ...), their singleton classes and the
+   classes made at run time (lib/sp_types.h). In the host build, an id from
    0 up to this one is a class of the kernel. */
-#define FX_CLS_BASE 0x100000
+#define FX_CLS_BASE (4 * SP_SCLASS_OFF)
 
 /* The ids of the exception classes that only the runtime names (LoadError,
    Math::DomainError, ...) count down from here, below the builtin table. */

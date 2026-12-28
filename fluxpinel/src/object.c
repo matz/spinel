@@ -921,6 +921,11 @@ static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a) {
 
 static FxClass *fx_class_by_id(sp_int cls_id) {
   if (cls_id >= FX_CLS_BASE && cls_id < FX_CLS_BASE + L.nclasses) return L.classes[cls_id - FX_CLS_BASE];
+  /* a singleton class that the kernel answered: that of the class here */
+  if (sp_sclass_id_p(cls_id)) {
+    FxClass *base = fx_class_by_id(sp_sclass_base_id(cls_id));
+    return base ? fx_meta_of(base) : NULL;
+  }
   int i = -100 - (int)cls_id;
   if (i >= 0 && i < FX_NBUILTIN_CLASSES) return fx_builtin(fx_builtin_class_names[i]);
   /* a class that only the runtime names, or a class of the kernel (host.c) */

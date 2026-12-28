@@ -52,6 +52,8 @@ cd "$ROOT" || exit 2
 # ahead of any one call (the block splice, a renamed yield, the boxed callable arm).
 # cycle_size_arm, emit_cycle_size_arm: the size a boxed blockless cycle's is made of (sp_obj_size_hook), one switch for
 # every class with Enumerable, asked when the Enumerator's size is; no call names the object's size.
+# emit_obj_size_dispatch: the size of an object a chain holds (Enumerator::Chain#size), one switch for every class that
+# answers size, asked when the chain's size is; no call names the object's size.
 # desugar_conv_method_missing: whether a class with a method_missing defines a conversion (to_int, to_str, ...), its
 # respond_to_missing?, or the helper it synthesized in an earlier round, a survey of the program's classes for the
 # conversion bridges' switch, which no call names.
@@ -153,6 +155,7 @@ src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
 src/codegen.c:cycle_size_arm
 src/codegen.c:emit_cycle_size_arm
+src/codegen.c:emit_obj_size_dispatch
 src/codegen.c:root_conv_arm_method
 src/codegen.c:root_conv_class_arm
 src/analyze.c:pf_implied_version_wanted

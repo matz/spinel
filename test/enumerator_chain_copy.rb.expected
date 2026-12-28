@@ -1,0 +1,22 @@
+true
+false
+true
+true
+true
+true
+true
+[1, 2, 3]
+"#<Enumerator::Chain: [#<Enumerator::Chain: [[1], [2]]>, [3]]>"
+"#<Enumerator::Chain: [[1], [2]]>"
+2
+true
+[1, 4, 6]
+[1, 4, 6]
+[1, 4, 6]
+[1, 4, 6]
+[1, 4, 6]
+[1, 4, 6]
+[1, 4, 6]
+[1, 2]
+[1, 2]
+2

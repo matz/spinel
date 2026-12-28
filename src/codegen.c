@@ -17505,19 +17505,21 @@ static void emit_obj_struct_values_dispatch(Compiler *c, Buf *b) {
    instantiated class defining a no-arg to_a with a callable symbol, so a
    container-read Set (or any to_a-bearing object) can be iterated by the
    generic poly machinery (#3234). */
-/* The instance variable behind an attr_reader that answers #to_a
+/* The instance variable behind an attr_reader that answers `name`
    (`alias to_a children` of `attr_reader :children`), as its index in class
-   cid's ivars, or -1. Whatever it holds is the answer: a caller raises
-   CRuby's TypeError for one that is not an Array. */
-static int obj_to_a_reader(Compiler *c, int cid) {
-  if (!call_attr_target(c, -1, cid, "to_a", 0, NULL)) return -1;
-  const char *rn = comp_resolve_alias(c, cid, "to_a");
+   cid's ivars, or -1 */
+static int obj_iv_reader(Compiler *c, int cid, const char *name) {
+  if (!call_attr_target(c, -1, cid, name, 0, NULL)) return -1;
+  const char *rn = comp_resolve_alias(c, cid, name);
   ClassInfo *ci = &c->classes[cid];
   for (int j = 0; j < ci->nivars; j++) {
     if (comp_ivar_on(ci, j, IVS_INST) && sp_streq(ci->ivars[j] + 1, rn)) return ci->ivar_types[j] == TY_UNKNOWN ? -1 : j;
   }
   return -1;
 }
+/* Whatever it holds is #to_a's answer: a caller raises CRuby's TypeError for
+   one that is not an Array. */
+static int obj_to_a_reader(Compiler *c, int cid) { return obj_iv_reader(c, cid, "to_a"); }
 /* The C text of class cid's elements as its #each yields them, boxed: the
    __enum_to_a synthesized for a class with an #each that includes
    Enumerable, which walks #each whatever the class's own #to_a answers.
@@ -18000,6 +18002,70 @@ static void emit_obj_missing_to_str_dispatch(Compiler *c, Buf *b) {
    defaults, the rest the keys past them, the keywords (the walk passes
    none) theirs, and a count the method cannot take, or a required keyword,
    is CRuby's ArgumentError. */
+static int obj_dig_any(Compiler *c);
+/* User-object #size, installed as sp_obj_size_fn in a program with a chain:
+   a def is called and an attr_reader read, any other way to answer size is
+   told apart (-1). */
+static int obj_size_answers(Compiler *c, int i) {
+  ClassInfo *ci = &c->classes[i];
+  return !ci->is_native_class && ci->instantiated && !comp_class_is_module(c, ci) &&
+         (call_answers(c, -1, i, "size", 0, NULL) || cplan_undefined(c, i, 0, "size"));
+}
+static int obj_size_any(Compiler *c) {
+  for (int i = 0; c->has_chain && i < c->nclasses; i++) if (obj_size_answers(c, i)) return 1;
+  return 0;
+}
+static void emit_obj_size_dispatch(Compiler *c, Buf *b) {
+  if (!obj_size_any(c)) return;
+  buf_puts(b, "static sp_RbVal sp_obj_size(sp_RbVal v, int *found) {\n");
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
+  /* (an Array or Hash subclass instance by its own class, as emit_obj_dig_dispatch has it) */
+  if (program_has_arysub(c)) buf_puts(b, "  switch (({ int _bk = sp_bsub_cls_of(v); _bk >= 0 ? _bk : v.cls_id; })) {\n");
+  else buf_puts(b, "  switch (v.cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!obj_size_answers(c, i)) continue;
+    ClassInfo *ci = &c->classes[i];
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, -1, i, "size", CT_METHODS | CT_SHARED, &ml);
+    int j = mi < 0 ? obj_iv_reader(c, i, "size") : -1;
+    if (j >= 0) {
+      char fld[256];
+      snprintf(fld, sizeof fld, "((sp_%s *)v.v.p)->iv_%s", ci->c_name, iv_c(ci->ivars[j] + 1));
+      Buf bx = {0};
+      emit_boxed_repr(c, repr_storage(c, ci->ivar_types[j]), fld, &bx);
+      buf_printf(b, "    case %d: *found = 1; ", i);
+      if (ivar_has_nilbit(c, i, j)) {
+        char obj[200], bit[256];
+        snprintf(obj, sizeof obj, "((sp_%s *)v.v.p)->", ci->c_name);
+        ivar_nilbit_test(c, i, j, obj, bit, sizeof bit);
+        buf_printf(b, "if %s return sp_box_nil(); ", bit);
+      }
+      buf_printf(b, "return %s;\n", bx.p ? bx.p : "sp_box_nil()");
+      free(bx.p);
+      continue;
+    }
+    if (cplan_undefined(c, i, 0, "size")) {
+      buf_printf(b, "    case %d: *found = 1; return sp_box_nil();\n", i);
+      continue;
+    }
+    /* (a def that may not have run raises where it has not: a chain would have to pass it over) */
+    const Scope *s = mi >= 0 ? &c->scopes[mi] : NULL;
+    if (!s || ml.def_class < 0 || s->is_cmethod || s->yields || !s->reachable || !scope_has_callable_symbol(c, mi) ||
+        (s->def_node >= 0 && nt_pass_flag(c->nt, s->def_node, NT_PF_COND_DISPATCH))) {
+      buf_printf(b, "    case %d: *found = -1; return sp_box_nil();\n", i);
+      continue;
+    }
+    char self[160];
+    if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "v");
+    else snprintf(self, sizeof self, "%s(sp_%s *)v.v.p", comp_ty_value_obj(c, ty_object(ml.def_class)) ? "*" : "", c->classes[ml.def_class].c_name);
+    buf_printf(b, "    case %d: ", i);
+    emit_conv_row_live(c, i, "size", "return sp_box_nil();", b);
+    buf_puts(b, "*found = 1; return ");
+    emit_zero_arg_boxed_call(c, mi, self, b);
+    buf_puts(b, ";\n");
+  }
+  buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
+}
 static int obj_dig_any(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
@@ -26489,6 +26555,7 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
   if (f->obj_to_ary)            buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
   if (f->public_to_ary)         buf_puts(b, "static int sp_obj_has_to_ary(sp_RbVal v);\n");
   if (f->obj_missing_to_str)    buf_puts(b, "static sp_RbVal sp_obj_missing_to_str(sp_RbVal v);\n");
+  if (obj_size_any(c))          buf_puts(b, "static sp_RbVal sp_obj_size(sp_RbVal v, int *found);\n");
   if (f->obj_dig)               buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found);\n");
   if (f->obj_deconstruct) {
     buf_puts(b, "static sp_RbVal sp_obj_deconstruct(sp_RbVal v);\n");
@@ -26807,7 +26874,7 @@ static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f
     emit_tu_init_lacks_list(b, "rl", "sp_poly_root_lacks_names", rl, nrl);
     emit_tu_init_lacks_list(b, "el", "sp_poly_enum_lacks_names", el, nel);
   }
-  if (c->chain_own_size)  buf_puts(b, "  sp_chain_own_size = 1;\n");
+  if (obj_size_any(c))        buf_puts(b, "  sp_obj_size_fn = sp_obj_size;\n");
   if (c->md_array_own)    buf_printf(b, "  sp_md_array_own = %d;\n", c->md_array_own);
   if (c->io_array_own)    buf_printf(b, "  sp_io_array_own = %d;\n", c->io_array_own);
   if (f->obj_to_a)        buf_puts(b, "  sp_obj_to_a_fn = sp_obj_to_a;\n");
@@ -34342,6 +34409,7 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
   emit_obj_to_ary_dispatch(c, body);
   emit_obj_missing_to_str_dispatch(c, body);
   emit_obj_dig_dispatch(c, body);
+  emit_obj_size_dispatch(c, body);
   emit_obj_with_dispatch(c, body);
 }
 /* The program after its header region: the procs' prototypes, the

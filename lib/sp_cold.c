@@ -5731,6 +5731,13 @@ sp_Enumerator *sp_Enumerator_dup(sp_Enumerator *e) {SP_GC_ROOT(e);
    fiber, so it raises as CRuby's does (until #rewind); one of a walk that has
    ended starts over */
 sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
+  /* (the walk of a chain that holds its sources answers the chain walked: the copy's, the copy) */
+  if (e && e->is_chain && e->gen && !e->fib) {
+    extern sp_Enumerator *sp_enum_chain_live(sp_RbVal sources);   /* lib/sp_poly_cold.c */
+    sp_Enumerator *d = sp_enum_chain_live(e->source);
+    d->frozen = e->frozen;
+    return d;
+  }
   if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
   if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
   sp_Enumerator *d = sp_Enumerator_dup(e);

@@ -942,6 +942,10 @@ extern sp_RbVal (*sp_obj_missing_to_str_fn)(sp_RbVal);
    keys left, as CRuby's rb_obj_dig calls it: (object, key count, keys,
    *found set where its class has one). */
 extern sp_RbVal (*sp_obj_dig_fn)(sp_RbVal, sp_int, const sp_RbVal *, int *);
+/* A program object's own #size, as Enumerator::Chain#size asks each source:
+   *found is 1 for its answer, -1 for a #size that cannot be called from
+   here, and 0 where the class has none of the program's. */
+extern sp_RbVal (*sp_obj_size_fn)(sp_RbVal, int *found);
 /* The array a `case/in` array pattern matches a user object against. Separate
    from #to_a: a Data answers #deconstruct but has no #to_a at all. */
 extern sp_RbVal (*sp_obj_deconstruct_fn)(sp_RbVal);

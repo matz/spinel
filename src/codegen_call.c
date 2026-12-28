@@ -8135,6 +8135,7 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
     if (argc == 1 && (sp_streq(name, "__enum_chain") || sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs"))) {
       const char *fn = sp_streq(name, "__enum_chain") ? "sp_enum_chain_new"
                      : sp_streq(name, "__enum_pairs") ? "sp_enum_pairs_new"
+                     : nt_int(nt, id, "chain_live", 0) == 2 ? "sp_enum_chain_call"
                      : nt_int(nt, id, "chain_live", 0) ? "sp_enum_chain_live" : "sp_enum_chain_of";
       buf_printf(b, "%s(", fn); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;

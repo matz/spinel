@@ -1444,7 +1444,7 @@ typedef struct {
 #if defined(_WIN32)
 static int lazy_retry_child(void) { return 0; }
 void lazy_retry_note(int refused, const char *file, int line) { (void)refused; (void)file; (void)line; }
-void lazy_retry_placed(const char *file, int line) { (void)file; (void)line; }
+int lazy_retry_placed(const char *file, int line) { (void)file; (void)line; return 0; }
 static int lazy_retry_begin(const NodeTable *nt, const CliOpts *o) { (void)nt; (void)o; return 0; }
 static void lazy_retry_compiled(int ok) { (void)ok; }
 static void lazy_retry_parsed(void) { }
@@ -1479,14 +1479,17 @@ static void lazy_retry_tell(const char *file, int line) {
   if (g_lzr.tell >= 0 && write(g_lzr.tell, &at, sizeof at) != (ssize_t)sizeof at) return;
 }
 /* The second child writes the chain of the `lazy` at file and line as a Lazy; NULL: that was the last. Where the first
-   child met one that is not among them, this compile would end at it too: it ends ahead of the analysis. */
-void lazy_retry_placed(const char *file, int line) {
-  if (g_lzr.child != 2) return;
+   child met one that is not among them, this compile would end at it too: it ends ahead of the analysis. 1 where the
+   first child met this one. */
+int lazy_retry_placed(const char *file, int line) {
+  if (g_lzr.child != 2) return 0;
   unsigned h = lazy_retry_file(file);
+  int met = 0;
   for (int i = 0; i < g_lzr_nat; i++) {
-    if (file && g_lzr_at[i].file == h && g_lzr_at[i].line == line) g_lzr_at[i].line = 0;
+    if (file && g_lzr_at[i].file == h && g_lzr_at[i].line == line) g_lzr_at[i].line = 0, met = 1;
     if (!file && g_lzr_at[i].line) exit(1);
   }
+  return met;
 }
 /* The code generator met a chain no loop takes in. The second child ends at one: what it would leave there is what
    the first one has. */

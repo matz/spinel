@@ -2740,6 +2740,6 @@ const char *builtin_class_of_type(TyKind t);
    writes the one there as a Lazy (NULL: they are all told) */
 int lazy_program_calls(const NodeTable *nt);
 void lazy_retry_note(int refused, const char *file, int line);
-void lazy_retry_placed(const char *file, int line);
+int lazy_retry_placed(const char *file, int line);
 
 #endif

@@ -86841,15 +86841,60 @@ buf_puts(&t, ")");
 static int lzv_call(const NodeTable *nt, int id) {
   return is_lazy_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "block") < 0 && nt_ref(nt, id, "arguments") < 0 && !nt_safe_nav(nt, id);
 }
-/* Has the program a `lazy` of its own: a def, an attribute, a Struct's member? */
+/* The `lazy` of the program's own: 0 none, 1 a `def lazy`, whose super may be Enumerable's, 2 one of another kind: a
+   singleton method, an attribute, a Struct's member */
 static int lzv_own(const NodeTable *nt) {
-  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_lazy_name(nt_str(nt, d, "name")) && !nt_int(nt, d, "node_bi", 0)) return 1;
-  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (is_lazy_name(nt_str(nt, s, "value")) && !nt_int(nt, s, "node_bi", 0)) return 1;
-  return 0;
+  int own = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_lazy_name(nt_str(nt, d, "name")) && !nt_int(nt, d, "node_bi", 0)) {
+    if (nt_ref(nt, d, "receiver") >= 0) return 2;
+    own = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (is_lazy_name(nt_str(nt, s, "value")) && !nt_int(nt, s, "node_bi", 0)) return 2;
+  return own;
+}
+/* With a `lazy` of the program's own, only a source surely no object of its class is asked for Enumerable's */
+static int lzv_plain_source(const NodeTable *nt, int id) {
+  int src = an_paren_tail(nt, nt_ref(nt, id, "receiver"));
+  NodeKind sk = src >= 0 ? nt_kind(nt, src) : NK_NONE;
+  return sk == NK_ArrayNode || sk == NK_RangeNode || sk == NK_HashNode || (sk == NK_CallNode && nt_str_is(nt, src, "name", "to_a"));
+}
+/* The supers at n, in a `def lazy` and not in a def in it, that pass no argument; bare: a bare super passes none */
+static int lzv_supers(const NodeTable *nt, int n, int bare, int *out, int got, int cap) {
+  if (n < 0) return got;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefinedNode || k == NK_DefNode || class_def_opens_frame(nt, n)) return got;
+  if (nt_is_super_kind(k)) {
+    if (got < cap && (k == NK_SuperNode ? nt_ref(nt, n, "arguments") < 0 : bare) && nt_ref(nt, n, "block") < 0) out[got++] = n;
+    return got;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) got = lzv_supers(nt, ch, bare, out, got, cap);
+  return got;
+}
+/* The supers of the program's `def lazy`s that may be Enumerable's. A module's method has a super for each class that
+   includes it, which may be another `def lazy`: only where it is the program's one. Nor is one of two defs' supers on
+   one line, which is how the first compile tells them (lazy_retry_note). */
+static int lzv_def_supers(const NodeTable *nt, int *out, int cap) {
+  int got = 0, defs = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) defs += is_lazy_name(nt_str(nt, d, "name")) && !nt_int(nt, d, "node_bi", 0);
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!is_lazy_name(nt_str(nt, d, "name")) || nt_int(nt, d, "node_bi", 0)) continue;
+    int p = nt_parents((NodeTable *)nt)[d], was = got, shared = 0;
+    while (p >= 0 && !nt_is_class_mod_def_kind(nt_kind(nt, p))) p = nt_parents((NodeTable *)nt)[p];
+    if (defs > 1 && p >= 0 && nt_kind(nt, p) != NK_ClassNode) continue;
+    got = lzv_supers(nt, nt_ref(nt, d, "body"), nt_ref(nt, d, "parameters") < 0, out, got, cap);
+    for (int i = was; i < got; i++) for (int k = 0; k < was; k++)
+      shared |= nt_int(nt, out[i], "node_line", 0) == nt_int(nt, out[k], "node_line", 0) &&
+                nt_int(nt, out[i], "node_file", 0) == nt_int(nt, out[k], "node_file", 0);
+    if (shared) return 0;
+  }
+  return got;
 }
 int lazy_program_calls(const NodeTable *nt) {
-  if (lzv_own(nt)) return 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) if (lzv_call(nt, id)) return 1;
+  int own = lzv_own(nt), one;
+  if (own == 2) return 0;
+  if (own && lzv_def_supers(nt, &one, 1)) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (lzv_call(nt, id) && (!own || lzv_plain_source(nt, id))) return 1;
   return 0;
 }
 /* Does a call of Enumerable's written on the chain that starts at `lazy` call id force it where it stands? The loop
@@ -86882,7 +86927,8 @@ static int lzv_enumerator(const NodeTable *nt, int id) {
 }
 /* `def l = a.lazy.map { }` -> `def l = Enumerator::Lazy.__sp_of(a).map { }`, in the second compile of a program that
    holds a Lazy as a value: each chain that no call forces where it is written is an instance of the class of
-   builtins/enumerator_lazy.rb. (A program with a `lazy` of its own has no second compile, lazy_program_calls.) */
+   builtins/enumerator_lazy.rb. So is a super in a `def lazy` that the first compile found to be Enumerable's. (A
+   program with a `lazy` of another kind has no second compile, lazy_program_calls.) */
 int desugar_lazy_values(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n = 0, changed = 0;
@@ -86890,12 +86936,23 @@ int desugar_lazy_values(Compiler *c) {
   int *hold = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), nh = 0;
   int base = nt->count;
   /* (where a method_missing may answer `lazy`, only a source written as a literal is known to be asked for a Lazy) */
-  int mm = 0;
+  int mm = 0, own = lzv_own(nt);
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str_is(nt, d, "name", "method_missing") && !nt_int(nt, d, "node_bi", 0)) mm = 1;
   for (int i = 0; i < n; i++) if (lzv_call(nt, ids[i]) && !lzv_forced_in_place(nt, ids[i])) {
     int src = an_paren_tail(nt, nt_ref(nt, ids[i], "receiver"));
     NodeKind sk = nt_kind(nt, src);
-    if (!mm || sk == NK_ArrayNode || sk == NK_RangeNode || sk == NK_HashNode) hold[nh++] = ids[i];
+    if (own ? lzv_plain_source(nt, ids[i]) : !mm || sk == NK_ArrayNode || sk == NK_RangeNode || sk == NK_HashNode) hold[nh++] = ids[i];
+  }
+  int sup[32], ns = own == 1 ? lzv_def_supers(nt, sup, 32) : 0;
+  for (int i = 0; i < ns; i++) {
+    /* (one the first compile did not meet has a method of the program's to call) */
+    if (!lazy_retry_placed(nt_file_path(nt, (int)nt_int(nt, sup[i], "node_file", 0)), (int)nt_int(nt, sup[i], "node_line", 0))) continue;
+    int self = fwd_new_node_like(nt, sup[i], "SelfNode"), path = lzv_class(nt, sup[i]);
+    nt_node_reset(nt, sup[i], "CallNode");
+    nt_node_set_str(nt, sup[i], "name", "__sp_of");
+    nt_node_set_ref(nt, sup[i], "receiver", path);
+    nt_node_set_ref(nt, sup[i], "arguments", ast_args(nt, &self, 1));
+    changed = 1;
   }
   for (int i = 0; i < nh; i++) {
     int id = hold[i], src = nt_ref(nt, id, "receiver");

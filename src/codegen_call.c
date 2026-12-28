@@ -35052,6 +35052,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_call_cls_value_untaken(c, id, b)) return;
+  if (is_lazy_name(name) && nt_int(nt, id, "enum_super", 0)) refuse_unfused_lazy(c, id, rt);
   unsupported(c, id, "call");
 }
 

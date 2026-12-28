@@ -36321,10 +36321,13 @@ static int fwd_target_shape(FwdCtx *fx, int def, int call, int is_super) {
     return sh == -1 ? 1 | fwd_caller_channels(fx, nt_str(nt, def, "name"), 6, 0) : sh;
   }
   if (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) {
-    int sh = fwd_class_method_shape(fx, elab_class_ref_at(fx->c, recv, NULL), 1, "initialize");
+    int named = elab_class_ref_at(fx->c, recv, NULL);
+    int sh = fwd_class_method_shape(fx, named, 1, "initialize");
     /* a Struct or Data class with no initialize of its own takes both
        channels; left to the __fwd_N model, `Pair.new(...)` was refused */
     if (sh == -1 && fwd_record_class_named(nt, nt_str(nt, recv, "name"))) return 3;
+    /* a class of the program's with no initialize, as for a bare `new(...)` above */
+    if (sh == -1 && named >= 0) return 1 | fwd_caller_channels(fx, nt_str(nt, def, "name"), 6, 0);
     return sh;
   }
   return fwd_class_value_new_shape(fx);

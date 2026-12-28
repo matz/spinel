@@ -1,0 +1,14 @@
+:base
+"ann"
+"BOB!"
+:base
+0
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 2, expected 0)
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 1, expected 0)
+:base
+:base
+true
+["x", "x"]
+"no"

@@ -23,28 +23,6 @@
    sp_oint_arg (TypeError for nil) -- the same wrap the dispatcher applies to an
    oint producer, applied here because this emitter decides the form. */
 
-/* Compact table-driven lookup shared by Array dispatch arms in this file. */
-typedef struct {
-  const char *method;
-  uint8_t op;
-  int8_t min_argc;
-  int8_t max_argc;
-  const char *fn;
-  uint8_t flag;
-} ArrArm;
-
-static const ArrArm *arr_arm_find(const ArrArm *tbl, size_t n, const char *s, int argc) {
-  if (!s) return NULL;
-  for (size_t i = 0; i < n; i++) {
-    if (argc >= tbl[i].min_argc && (tbl[i].max_argc < 0 || argc <= tbl[i].max_argc) &&
-        sp_streq(s, tbl[i].method))
-      return &tbl[i];
-  }
-  return NULL;
-}
-
-#define ARR_ARM_FIND(tbl, s, argc) arr_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s), (argc))
-
 typedef enum { QK_ALL, QK_ANY, QK_NONE, QK_ONE } QuantKind;
 typedef struct {
   const char *method;
@@ -290,13 +268,13 @@ int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
    the tail, shift the head; n clamps to the length). A frozen receiver
    raises before the count converts or is found negative, as in CRuby. */
 int emit_op_array_shift_n(Compiler *c, const BopCtx *x, Buf *b) {
-  static const ArrArm k_shift_arms[] = {
+  static const CallArmRow k_shift_arms[] = {
     { "pop",   1, 1, 1, NULL, 0 },
     { "shift", 0, 1, 1, NULL, 0 },
   };
   int recv = x->recv, argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  const ArrArm *arm = ARR_ARM_FIND(k_shift_arms, x->name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(k_shift_arms, x->name, argc);
   if (!arm) return 0;
   int is_pop = arm->op;
   if (x->rt == TY_POLY_ARRAY) {
@@ -1171,14 +1149,14 @@ int emit_op_array_uniq(Compiler *c, const BopCtx *x, Buf *b) {
 
 /* Array#min(n) / #max(n) without a block */
 int emit_op_array_nmin(Compiler *c, const BopCtx *x, Buf *b) {
-  static const ArrArm k_nmin_arms[] = {
+  static const CallArmRow k_nmin_arms[] = {
     { "min", 0, 1, 1, NULL, 0 },
     { "max", 1, 1, 1, NULL, 0 },
   };
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv, argc;
   const int *argv = call_args(nt, id, &argc);
-  const ArrArm *arm = ARR_ARM_FIND(k_nmin_arms, x->name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(k_nmin_arms, x->name, argc);
   if (!arm || nt_ref(nt, id, "block") >= 0) return 0;
   int want_max = arm->op;
   TyKind rt = x->rt;
@@ -1283,14 +1261,14 @@ int emit_op_array_sum0(Compiler *c, const BopCtx *x, Buf *b) {
    no-op (CRuby) */
 int emit_op_array_compact_bang(Compiler *c, const BopCtx *x, Buf *b) {
   enum { CB_COMPACT = 1, CB_FLATTEN };
-  static const ArrArm k_cb_arms[] = {
+  static const CallArmRow k_cb_arms[] = {
     { "compact!", CB_COMPACT, 0, 0, "sp_PolyArray_compact_bangq", 0 },
     { "flatten!", CB_FLATTEN, 0, 0, "sp_PolyArray_flatten_bangq", 0 },
   };
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv, argc;
   call_args(nt, id, &argc);
-  const ArrArm *arm = ARR_ARM_FIND(k_cb_arms, x->name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(k_cb_arms, x->name, argc);
   if (!arm) return 0;
   TyKind rt = x->rt;
   const char *k = array_kind(rt);
@@ -1330,14 +1308,14 @@ int emit_op_array_compact_bang(Compiler *c, const BopCtx *x, Buf *b) {
 /* Array#flatten / #flatten(depth) / #flatten!(depth) */
 int emit_op_array_flatten(Compiler *c, const BopCtx *x, Buf *b) {
   enum { FL_COPY = 1, FL_BANG };
-  static const ArrArm k_fl_arms[] = {
+  static const CallArmRow k_fl_arms[] = {
     { "flatten",  FL_COPY, 0, 1, NULL, 0 },
     { "flatten!", FL_BANG, 1, 1, NULL, 0 },
   };
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv, argc;
   const int *argv = call_args(nt, id, &argc);
-  const ArrArm *arm = ARR_ARM_FIND(k_fl_arms, x->name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(k_fl_arms, x->name, argc);
   if (!arm) return 0;
   TyKind rt = x->rt;
   const char *k = array_kind(rt);
@@ -1532,7 +1510,7 @@ void nil_recv_close(const char *name, int t, int has_value, Buf *b) {
    whatever the receiver. */
 int emit_op_array_nil_recv(Compiler *c, const BopCtx *x, Buf *b) {
   enum { NR_LEN = 0, NR_EMPTY, NR_TO_A, NR_ENTRIES };
-  static const ArrArm k_nr_arms[] = {
+  static const CallArmRow k_nr_arms[] = {
     { "empty?",  NR_EMPTY,   0, 0, NULL, 0 },
     { "to_a",    NR_TO_A,    0, 0, NULL, 0 },
     { "entries", NR_ENTRIES, 0, 0, NULL, 0 },
@@ -1542,7 +1520,7 @@ int emit_op_array_nil_recv(Compiler *c, const BopCtx *x, Buf *b) {
   if (!k) return 0;
   /* the Array of shared String handles is an sp_PtrArray for its length */
   const char *lk = k;
-  const ArrArm *arm = ARR_ARM_FIND(k_nr_arms, x->name, 0);
+  const CallArmRow *arm = CALL_ARM_FIND(k_nr_arms, x->name, 0);
   int kind = arm ? arm->op : NR_LEN;
   int entries = kind == NR_ENTRIES, to_a = kind == NR_TO_A, empty = kind == NR_EMPTY;
   /* a safe navigation has tested the receiver already */
@@ -1605,14 +1583,14 @@ int emit_op_array_transpose(Compiler *c, const BopCtx *x, Buf *b) {
 
 /* Array#assoc / #rassoc on a poly array */
 int emit_op_array_assoc(Compiler *c, const BopCtx *x, Buf *b) {
-  static const ArrArm k_assoc_arms[] = {
+  static const CallArmRow k_assoc_arms[] = {
     { "assoc",  1, 1, 1, "sp_PolyArray_assoc",  0 },
     { "rassoc", 2, 1, 1, "sp_PolyArray_rassoc", 0 },
   };
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv, argc;
   const int *argv = call_args(nt, id, &argc);
-  const ArrArm *arm = ARR_ARM_FIND(k_assoc_arms, x->name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(k_assoc_arms, x->name, argc);
   if (!arm) return 0;
   TyKind rt = x->rt;
   /* an array of numbers, Strings, Symbols or booleans holds no Array for
@@ -1644,7 +1622,7 @@ int combinator_kind(const char *name) {
 
 /* Array#combination / #permutation and their repeated forms without a block */
 int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b) {
-  static const ArrArm k_comb_arms[] = {
+  static const CallArmRow k_comb_arms[] = {
     { "combination",          1, 1, 1, "combination",          0 },
     { "permutation",          1, 0, 1, "permutation",          0 },
     { "repeated_permutation", 1, 1, 1, "repeated_permutation", 0 },
@@ -1654,7 +1632,7 @@ int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b) {
   const char *name = x->name;
   int id = x->id, recv = x->recv, argc;
   const int *argv = call_args(nt, id, &argc);
-  const ArrArm *arm = ARR_ARM_FIND(k_comb_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(k_comb_arms, name, argc);
   if (!arm || nt_ref(nt, id, "block") >= 0) return 0;
   if (x->rt == TY_POLY_ARRAY && repr_as_ty(c, id) != TY_ENUMERATOR) {
     /* a poly-array receiver materializes the tuples where the call on them
@@ -2492,7 +2470,7 @@ void emit_array_push_arg(Compiler *c, Buf *b, TyKind rt, const char *recv, int a
 /* << and push on a poly or array receiver, a splat into an Array mutator, and their poly element stores */
 int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   enum { PAPP_SHL = 1, PAPP_BITOP, PAPP_SETOP, PAPP_SHR };
-  static const ArrArm k_poly_append_arms[] = {
+  static const CallArmRow k_poly_append_arms[] = {
     { "<<",           PAPP_SHL,   1,  1, NULL, 0 },
     { "&",            PAPP_BITOP, 1,  1, NULL, 0 },
     { "|",            PAPP_BITOP, 1,  1, NULL, 1 },
@@ -2503,7 +2481,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     { ">>",           PAPP_SHR,   1,  1, NULL, 0 },
   };
   if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED) {
-    const ArrArm *arm = ARR_ARM_FIND(k_poly_append_arms, name, argc);
+    const CallArmRow *arm = CALL_ARM_FIND(k_poly_append_arms, name, argc);
     if (arm) {
       switch (arm->op) {
       case PAPP_SHL: {
@@ -2898,13 +2876,13 @@ static int untyped_empty_array(Compiler *c, int recv) {
    sample also takes a count before the keyword. */
 int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   enum { RKW_SAMPLE = 1, RKW_SHUFFLE, RKW_SHUFFLE_BANG };
-  static const ArrArm k_rkw_arms[] = {
+  static const CallArmRow k_rkw_arms[] = {
     { "sample",   RKW_SAMPLE,       1, 2, NULL, 0 },
     { "shuffle",  RKW_SHUFFLE,      1, 1, NULL, 0 },
     { "shuffle!", RKW_SHUFFLE_BANG, 1, 1, NULL, 0 },
   };
   if (recv < 0 || !(ty_is_array(rt) || rt == TY_POLY) || nt_ref(nt, id, "block") >= 0) return 0;
-  const ArrArm *arm = ARR_ARM_FIND(k_rkw_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(k_rkw_arms, name, argc);
   if (!arm) return 0;
   int kw = argv[argc - 1];
   if (nt_kind(nt, kw) != NK_KeywordHashNode) return 0;
@@ -3111,7 +3089,7 @@ static void emit_slice_bang_range_held(Compiler *c, int id, int recv, TyKind rt,
    guard's re-entry. On success save the mark to unwind to. */
 int frange_index_view(Compiler *c, int id, ViewMark *save) {
   enum { FRV_STR = 1, FRV_ARY = 2, FRV_VALS = 4 };
-  static const ArrArm k_frv_arms[] = {
+  static const CallArmRow k_frv_arms[] = {
     { "[]",        FRV_STR | FRV_ARY,  0, -1, NULL, 0 },
     { "[]=",       FRV_STR | FRV_ARY,  0, -1, NULL, 0 },
     { "slice",     FRV_STR | FRV_ARY,  0, -1, NULL, 0 },
@@ -3126,7 +3104,7 @@ int frange_index_view(Compiler *c, int id, ViewMark *save) {
   TyKind rt = repr_as_ty(c, recv);
   int str = ty_is_string(rt);
   if (!str && !ty_is_array(rt)) return 0;
-  const ArrArm *arm = ARR_ARM_FIND(k_frv_arms, nm, 0);
+  const CallArmRow *arm = CALL_ARM_FIND(k_frv_arms, nm, 0);
   if (!arm || !(arm->op & (str ? FRV_STR : FRV_ARY))) return 0;
   int vals = (arm->op & FRV_VALS) != 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
@@ -3223,11 +3201,11 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
      elsewhere; this covers rvalue chains like `b = arr[i] = v`. */
   if (recv >= 0 && ty_is_array(rt)) {
     enum { AAR_ASET = 1, AAR_SLICE_BANG };
-    static const ArrArm k_aar_arms[] = {
+    static const CallArmRow k_aar_arms[] = {
       { "[]=",    AAR_ASET,       2, 3, NULL, 0 },
       { "slice!", AAR_SLICE_BANG, 1, 1, NULL, 0 },
     };
-    const ArrArm *arm = ARR_ARM_FIND(k_aar_arms, name, argc);
+    const CallArmRow *arm = CALL_ARM_FIND(k_aar_arms, name, argc);
     if (arm) {
       switch (arm->op) {
       case AAR_ASET:
@@ -3341,7 +3319,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
     int en = 0; nt_arr(nt, recv, "elements", &en);
     if (en == 0) {
       enum { EMP_EACH_INDEX = 1, EMP_EMPTY_POLY, EMP_BIN_OR_NEW };
-      static const ArrArm k_empty_lit_arms[] = {
+      static const CallArmRow k_empty_lit_arms[] = {
         { "each_index",   EMP_EACH_INDEX, 0, -1, NULL,         0 },
         { "take_while",   EMP_EMPTY_POLY, 0, -1, NULL,         0 },
         { "drop_while",   EMP_EMPTY_POLY, 0, -1, NULL,         0 },
@@ -3360,7 +3338,7 @@ int emit_call_array_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const
         { "reverse",      EMP_BIN_OR_NEW, 0, -1, NULL,         0 },
         { "shuffle",      EMP_BIN_OR_NEW, 0, -1, NULL,         0 },
       };
-      const ArrArm *arm = ARR_ARM_FIND(k_empty_lit_arms, name, argc);
+      const CallArmRow *arm = CALL_ARM_FIND(k_empty_lit_arms, name, argc);
       if (arm) {
         switch (arm->op) {
         case EMP_EACH_INDEX:
@@ -3413,7 +3391,7 @@ int emit_call_untyped_array_arms(Compiler *c, Buf *b, const NodeTable *nt, const
          pop/shift are oint producers (node_is_oint); min/max of the empty literal
          are read plain here, where this arm has no node to ask -- their nil is
          the TypeError of a plain read. */
-      static const ArrArm k_untyped_arr_arms[] = {
+      static const CallArmRow k_untyped_arr_arms[] = {
         { "length",      1, 0, 0, "0",                          0 },
         { "size",        1, 0, 0, "0",                          0 },
         { "count",       1, 0, 0, "0",                          0 },
@@ -3444,7 +3422,7 @@ int emit_call_untyped_array_arms(Compiler *c, Buf *b, const NodeTable *nt, const
         { "deconstruct", 0, 0, 1, "sp_PolyArray_new()",         0 },
         { "entries",     0, 0, 1, "sp_PolyArray_new()",         0 },
       };
-      const ArrArm *arm = ARR_ARM_FIND(k_untyped_arr_arms, name, argc);
+      const CallArmRow *arm = CALL_ARM_FIND(k_untyped_arr_arms, name, argc);
       if (arm && (!typed || arm->op)) {
         /* Folding Array.new.size still performs the constructor lookup. */
         int cls;

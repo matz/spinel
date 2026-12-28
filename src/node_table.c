@@ -761,7 +761,6 @@ int *nt_parents_copy(const NodeTable *nt) {
   return parent;
 }
 
-static int par_int_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
 /* id's list `was` is `now` (already written): a list rewritten mostly keeps
    its entries, so only the ones it gained or lost move */
 static void par_relist(NodeTable *nt, int id, const int *was, int wn, const int *now, int n) {
@@ -789,8 +788,8 @@ static void par_relist(NodeTable *nt, int id, const int *was, int wn, const int 
   int *w = o + wn;
   if (wn) memcpy(o, was, sizeof(int) * (size_t)wn);
   if (n) memcpy(w, now, sizeof(int) * (size_t)n);
-  if (wn > 1) qsort(o, (size_t)wn, sizeof(int), par_int_cmp);
-  if (n > 1) qsort(w, (size_t)n, sizeof(int), par_int_cmp);
+  if (wn > 1) qsort(o, (size_t)wn, sizeof(int), sp_int_cmp);
+  if (n > 1) qsort(w, (size_t)n, sizeof(int), sp_int_cmp);
   int i = 0, j = 0, nlost = 0;
   while (i < wn || j < n) {
     int v = i < wn && (j >= n || o[i] <= w[j]) ? o[i] : w[j], a = 0, b = 0;

@@ -314,6 +314,21 @@ struct VoWalk {
 
 VoMemo *vo_walk_memo(VoWalk *w) { return &w->memo; }
 
+int vo_special_none(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)leaf; (void)depth; (void)ud;
+  return 0;
+}
+
+int vo_special_gave_up(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)depth; (void)ud;
+  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
+}
+
+int vo_special_nil(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)depth; (void)ud;
+  return leaf->kind == VPK_NIL ? 1 : 0;
+}
+
 static int vo_is_vp_container(NodeKind k) {
   switch (k) {
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode:

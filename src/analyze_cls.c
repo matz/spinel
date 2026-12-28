@@ -347,7 +347,6 @@ static void cf_tb_bit(CF *f, int b, int k) {
   if (!f->tb[b].d[q]) f->tb[b].t[f->tb[b].nt++] = q;
   f->tb[b].d[q] |= 1ULL << (k & 63);
 }
-static int cf_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 /* the pool index of set s, normalized (its member count; every class and
    no class are the sentinels); its words are copied in when it is new */
 static int cf_pool(CF *f, ClsSet *s) {
@@ -396,7 +395,7 @@ static int cf_pool(CF *f, ClsSet *s) {
 }
 /* the pool index of scratch set b with the two flags */
 static int cf_pool_tb(CF *f, int b, int bv, int os) {
-  if (f->tb[b].nt > 1) qsort(f->tb[b].t, (size_t)f->tb[b].nt, sizeof *f->tb[b].t, cf_int_cmp);
+  if (f->tb[b].nt > 1) qsort(f->tb[b].t, (size_t)f->tb[b].nt, sizeof *f->tb[b].t, sp_int_cmp);
   ClsSet s; memset(&s, 0, sizeof s);
   s.bv = (unsigned char)bv; s.os = (unsigned char)os; s.w = f->sw; s.wi = f->swi;
   for (int j = 0; j < f->tb[b].nt; j++) { s.wi[s.nw] = f->tb[b].t[j]; s.w[s.nw++] = f->tb[b].d[f->tb[b].t[j]]; }
@@ -5414,9 +5413,6 @@ static void cf_send_writers(CF *f, int v, int r, const int *argv, int argc) {
    arguments to the rest, and the helper's value to the call's. A call the
    desugar leaves alone (a receiver that is no Integer, a splat) binds
    values the helper never sees, which only widens it. */
-static int cf_scal_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
 static int cf_enum_copy_bind(CF *f, int mi);
 static void cf_scal_build(CF *f) {
   Compiler *c = f->c;
@@ -5473,7 +5469,7 @@ static void cf_scal_build(CF *f) {
     f->scal[f->nscal].base = sp_xstrdup(enumw[i][1]); f->scal[f->nscal].mi = mi; f->nscal++;
     f->scal_mi[mi] = 1;
   }
-  qsort(f->scal, (size_t)f->nscal, sizeof *f->scal, cf_scal_cmp);
+  qsort(f->scal, (size_t)f->nscal, sizeof *f->scal, sp_str_ptr_cmp);
 }
 static void cf_scal_bind(CF *f, int v, const char *nm, int r, const int *argv, int argc, int blk) {
   if (!f->nscal) return;
@@ -5604,7 +5600,6 @@ static int cf_dsend_wake(CF *f) {
    and an includer's private `m(x)`, and the second reaches no class
    method by its chain: every call of the name binds it (a call of
    another method of the name only widens it). */
-static int cf_bn_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static void cf_modfn_bind(CF *f, int v, const char *nm, const int *argv, int argc, int blk) {
   Compiler *c = f->c;
   if (!nm || !f->modfn_any) return;
@@ -5613,9 +5608,9 @@ static void cf_modfn_bind(CF *f, int v, const char *nm, const int *argv, int arg
     f->bn_names = sp_xmalloc(sizeof(char *) * ((size_t)c->nscopes + 1));
     for (int mi = 1; mi < c->nscopes; mi++)
       if (c->scopes[mi].name && (c->scopes[mi].is_module_function || f->byname[mi])) f->bn_names[f->nbn_names++] = c->scopes[mi].name;
-    qsort(f->bn_names, (size_t)f->nbn_names, sizeof *f->bn_names, cf_bn_cmp);
+    qsort(f->bn_names, (size_t)f->nbn_names, sizeof *f->bn_names, sp_str_ptr_cmp);
   }
-  if (!bsearch(&nm, f->bn_names, (size_t)f->nbn_names, sizeof *f->bn_names, cf_bn_cmp)) return;
+  if (!bsearch(&nm, f->bn_names, (size_t)f->nbn_names, sizeof *f->bn_names, sp_str_ptr_cmp)) return;
   CFByName *b = cf_byname(f, nm);
   for (int side = 0; side < 2; side++)
     for (int i = 0; i < (side ? b->ncm : b->n); i++) {

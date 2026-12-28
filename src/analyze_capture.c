@@ -1461,10 +1461,6 @@ static NtWalkAction mc_body_collect(const NodeTable *nt, int id, int depth, void
   s->v[s->n++] = id;
   return NT_WALK_CONTINUE;
 }
-static int mc_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* Does the body rooted at `root` hold node `target` (nt_subtree_contains)? `bidx` maps a root to its entry in
    `bodies` (-1: not walked yet), for the `nroots` roots the table had. */
 static int mc_body_contains(const NodeTable *nt, int root, int target, int *bidx, int nroots,
@@ -1476,7 +1472,7 @@ static int mc_body_contains(const NodeTable *nt, int root, int target, int *bidx
     McBody *nb = &(*bodies)[*nbodies];
     memset(nb, 0, sizeof *nb);
     nt_walk_preorder(nt, root, mc_body_collect, nb);
-    if (nb->n > 1) qsort(nb->v, (size_t)nb->n, sizeof(int), mc_int_cmp);
+    if (nb->n > 1) qsort(nb->v, (size_t)nb->n, sizeof(int), sp_int_cmp);
     bidx[root] = (*nbodies)++;
   }
   const McBody *b = &(*bodies)[bidx[root]];

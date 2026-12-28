@@ -38,6 +38,14 @@ static inline unsigned sp_strnhash(const char *s, unsigned n) {
   for (unsigned i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
   return h;
 }
+/* ASCII Ruby identifier word character ([A-Za-z0-9_]). */
+static inline int sp_word_char(char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+         (ch >= '0' && ch <= '9') || ch == '_';
+}
+/* Shared qsort comparators (types.c). */
+int sp_int_cmp(const void *a, const void *b);
+int sp_str_ptr_cmp(const void *a, const void *b);
 
 /* ---- The boxed-receiver face table ----
 

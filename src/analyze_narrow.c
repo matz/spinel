@@ -813,7 +813,6 @@ static void nb_note_mark(int id) {
   }
   g_nb_marks[g_nb_nmarks++] = id;
 }
-static int nb_cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 
 /* Mark reads of `nm` in `root` with `TY_INT` and record whether any read changed. */
 static void nb_mark_reads(Compiler *c, int root, Scope *s, const char *nm, int *marked) {
@@ -1352,8 +1351,8 @@ int narrow_nonblock_guards(Compiler *c) {
     nb_mark_guards(c, st_node, s, nm, need, st_idx + 1, &marked);
   }
   /* a change: a read marked now that was not before, or the reverse */
-  qsort(g_nb_marks, (size_t)g_nb_nmarks, sizeof(int), nb_cmp_int);
-  if (prev) qsort(prev, (size_t)nprev, sizeof(int), nb_cmp_int);
+  qsort(g_nb_marks, (size_t)g_nb_nmarks, sizeof(int), sp_int_cmp);
+  if (prev) qsort(prev, (size_t)nprev, sizeof(int), sp_int_cmp);
   int nnew = 0;
   for (int i = 0; i < g_nb_nmarks; i++) if (i == 0 || g_nb_marks[i] != g_nb_marks[i - 1]) g_nb_marks[nnew++] = g_nb_marks[i];
   g_nb_nmarks = nnew;

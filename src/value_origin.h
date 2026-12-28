@@ -183,6 +183,11 @@ int     vo_walk_node(VoWalk *w, int node, int depth);
 int     vo_walk_local(VoWalk *w, Scope *sc, const char *name, int depth);
 VoMemo *vo_walk_memo(VoWalk *w);
 
+/* Common VoVpSpecialFn callbacks for VoConfig.on_vp_special. */
+int     vo_special_none(VoWalk *w, const VpLeaf *leaf, int depth, void *ud);
+int     vo_special_gave_up(VoWalk *w, const VpLeaf *leaf, int depth, void *ud);
+int     vo_special_nil(VoWalk *w, const VpLeaf *leaf, int depth, void *ud);
+
 /* Unit self-test invoked by `--check-value-origin` (0 on pass, 1 on fail). */
 int value_origin_check(void);
 

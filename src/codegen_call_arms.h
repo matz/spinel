@@ -11,6 +11,28 @@
 #include "builtin_ops.h"
 #include "call_plan.h"
 
+/* Compact table-driven lookup shared by Array, Range, and boxed receiver
+   dispatch arms (codegen_call_array.c, codegen_call_recv.c). */
+typedef struct {
+  const char *method;
+  uint8_t op;
+  int8_t min_argc;
+  int8_t max_argc; /* < 0 for unbounded */
+  const char *fn;
+  uint8_t flag;
+} CallArmRow;
+
+static inline const CallArmRow *call_arm_find(const CallArmRow *tbl, size_t n, const char *s, int argc) {
+  if (!s) return NULL;
+  for (size_t i = 0; i < n; i++) {
+    if (argc >= tbl[i].min_argc && (tbl[i].max_argc < 0 || argc <= tbl[i].max_argc) &&
+        sp_streq(s, tbl[i].method))
+      return &tbl[i];
+  }
+  return NULL;
+}
+#define CALL_ARM_FIND(tbl, s, argc) call_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s), (argc))
+
 int array_fill_boxes_handle(Compiler *c, int id, int fill);
 /* main's own `to_s` or `inspect` (cplan_main_text_call): main's text, the
    String sp_poly_to_s answers for main, with no dispatch and no box for its

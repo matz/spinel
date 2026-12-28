@@ -1886,9 +1886,6 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
   }
 }
 
-static int ie_rself_op_write(NodeKind k) {
-  return k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
-}
 static int ie_new_takes_block(Compiler *c, int id, int recv);
 /* Is call's block one that runs on the self of the code around it, as an
    iterator's does: no instance_eval or instance_exec, no lambda or proc
@@ -1944,7 +1941,7 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
     if (acc == 2) return own & IE_ITER_IVAR ? own | 2 : own;
     return read ? own : own | ie_rself_use(c, nt_ref(nt, n, "arguments"), nested, mark);
   }
-  if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode || ie_rself_op_write(k)) {
+  if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode || nt_is_ivar_compound_write(k)) {
     if (nested == IE_IN_LAMBDA) return k == NK_InstanceVariableReadNode ? IE_SELF_NESTED : 2;
     int own = nested == IE_IN_BLOCK ? 2 : nested == IE_DIRECT ? 1 : IE_ITER_IVAR;
     if (k != NK_InstanceVariableReadNode) return own | ie_rself_use(c, nt_ref(nt, n, "value"), nested, mark);

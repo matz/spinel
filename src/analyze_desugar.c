@@ -55697,14 +55697,26 @@ static int stmt_undefines(const NodeTable *nt, int st, const char *cls, const ch
   }
   return 0;
 }
-/* Does class k's first body undefine nm, as a statement of its own: no instance of the class is made ahead of it */
-static int class_undefines_from_start(Compiler *c, int k, const char *nm) {
-  const NodeTable *nt = c->nt;
-  int d = c->classes[k].def_node, n = 0;
-  int body = d >= 0 && nt_kind(nt, d) == NK_ClassNode ? nt_ref(nt, d, "body") : -1;
+/* The statement of class cls's body that undefines nm, or -1, and the list it stands in; with sg, of a `class << self`
+   in the body */
+static int body_undef_stmt(const NodeTable *nt, int body, const char *cls, const char *nm, int sg, int *list) {
+  int n = 0;
   const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-  for (int i = 0; i < n; i++) if (stmt_undefines(nt, st[i], c->classes[k].name, nm)) return 1;
-  return 0;
+  for (int i = 0; i < n; i++) {
+    if (!sg && stmt_undefines(nt, st[i], cls, nm)) { *list = body; return st[i]; }
+    int own = sg && nt_kind(nt, st[i]) == NK_SingletonClassNode ? nt_ref(nt, st[i], "expression") : -1;
+    int un = own >= 0 && nt_kind(nt, own) == NK_SelfNode ? body_undef_stmt(nt, nt_ref(nt, st[i], "body"), "", nm, 0, list) : -1;
+    if (un >= 0) return un;
+  }
+  return -1;
+}
+/* Does class k's first body undefine nm (its class method, with sg), as a statement of its own: no instance of the class
+   is made ahead of it */
+static int class_undefines_from_start(Compiler *c, int k, const char *nm, int sg) {
+  const NodeTable *nt = c->nt;
+  int d = c->classes[k].def_node, list;
+  int body = d >= 0 && nt_kind(nt, d) == NK_ClassNode ? nt_ref(nt, d, "body") : -1;
+  return body_undef_stmt(nt, body, c->classes[k].name, nm, sg, &list) >= 0;
 }
 static void cmx_insert(NodeTable *nt, int list, int at, int after, int st);
 static int sus_logic(NodeTable *nt, const char *kind, int left, int right) {
@@ -55829,18 +55841,16 @@ int desugar_later_undefs(Compiler *c) {
 }
 /* The global that says an undef of nm in a later body of class k has run, written after each of them; NULL where no such
    body has one as a statement of its own */
-static const char *undef_reopened_flag(Compiler *c, int k, const char *nm, char *buf, size_t cap) {
+static const char *undef_reopened_flag(Compiler *c, int k, const char *nm, int sg, char *buf, size_t cap) {
   NodeTable *nt = (NodeTable *)c->nt;
   int hit = 0, n0 = nt->count;
   unsigned h = 2166136261u;
   for (const char *q = nm; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
-  snprintf(buf, cap, "$__spinel_undef_%d_%x", k, h);
+  snprintf(buf, cap, sg ? "$__spinel_undef_s%d_%x" : "$__spinel_undef_%d_%x", k, h);
   if (comp_gvar(c, buf + 1)) return buf;
   for (int d = 0; d < n0; d++) {
     if (nt_kind(nt, d) != NK_ClassNode || d == c->classes[k].def_node) continue;
-    int body = nt_ref(nt, d, "body"), n = 0, un = -1;
-    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    for (int i = 0; i < n && un < 0; i++) if (stmt_undefines(nt, st[i], c->classes[k].name, nm)) un = st[i];
+    int body = -1, un = body_undef_stmt(nt, nt_ref(nt, d, "body"), c->classes[k].name, nm, sg, &body);
     if (un < 0 || const_node_class_index(c, nt_ref(nt, d, "constant_path")) != k) continue;
     int base = nt->count;
     cmx_insert(nt, body, un, 1, ast_gvar_write(nt, buf, nt_new_node(nt, "TrueNode")));
@@ -55857,7 +55867,8 @@ static const char *undef_reopened_flag(Compiler *c, int k, const char *nm, char 
    CRuby finds none. The call becomes
      self.instance_of?(S) || ... ? raise(NoMethodError...) : sort
    over the classes below that have no method of the name. One whose undef is in a later body has the method until then,
-   and the undef sets a global the test reads beside it. Not for a class with a method_missing or a prepend. A method the program defines in T dispatches on self's class already. */
+   and the undef sets a global the test reads beside it. A class method's call on self is asked the same of the class
+   methods the classes below undefine, `self.equal?(S)` the test, and of `new`. Not for a class with a method_missing or a prepend. A method the program defines in T dispatches on self's class already. */
 void split_self_calls_undefined_below(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -55868,24 +55879,31 @@ void split_self_calls_undefined_below(Compiler *c) {
     if (!nm || !elab_name_has_undef(c, nm) || (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || si < 0 || cplan_builtin_call(c, id)) continue;
     Scope *s = &c->scopes[si];
     int cid = s->class_id;
-    if (!s->name || s->is_cmethod || cid < 0 || comp_class_is_module(c, &c->classes[cid]) || is_kind_query(nm) || is_class_query(nm)) continue;
-    if (call_answers(c, id, cid, nm, 0, NULL) || cplan_undefined(c, cid, 0, nm) || !comp_chain_builtin_answers(c, cid, nm) ||
-        self_rebound_at(c, id)) continue;
+    if (!s->name || cid < 0 || comp_class_is_module(c, &c->classes[cid]) || is_kind_query(nm) || is_class_query(nm)) continue;
+    int sg = s->is_cmethod;
+    unsigned side = sg ? CT_CMETHOD : 0;
+    if (sg ? cplan_cside_undef_recorded(c, cid, nm) || (!sp_streq(nm, "new") && !call_answers(c, id, cid, nm, side, NULL))
+           : call_answers(c, id, cid, nm, 0, NULL) || cplan_undefined(c, cid, 0, nm) || !comp_chain_builtin_answers(c, cid, nm)) continue;
+    if (self_rebound_at(c, id)) continue;
     const int *ds = comp_descendants(c, cid, &nd);
     for (int i = 0; i < nd && nk < 16; i++) {
       int k = ds[i], from = 0;
-      if (k == cid || !cplan_undefined(c, k, 0, nm) || call_answers(c, id, k, nm, 0, NULL) || call_answers(c, id, k, "method_missing", 0, NULL)) continue;
+      MethodLookup ml = { .def_class = -1 };
+      if (k == cid || call_answers(c, id, k, "method_missing", side, NULL)) continue;
+      if (sg ? !cplan_cside_undef_recorded(c, k, nm) : !cplan_undefined(c, k, 0, nm) || call_answers(c, id, k, nm, 0, NULL)) continue;
+      /* (a class method of its own, or of a class between) */
+      if (sg && call_target(c, -1, k, nm, side, &ml) >= 0 && ml.def_class != cid && ml.def_class >= 0 && is_descendant(c, ml.def_class, cid)) continue;
       int front = 0;   /* (a module prepended there may give the name back) */
       for (int p = k; p >= 0 && p != cid; p = c->classes[p].parent) {
         ClassInfo *ci = &c->classes[p];
         front |= ci->nprepended_mods > 0 || ci->cmp_prepended || ci->enum_prepended;
-        if (!from) from = class_undefines_from_start(c, p, nm);
+        if (!from) from = class_undefines_from_start(c, p, nm, sg);
       }
       char gv[64];
       nl[nk] = 0;
       if (!from && !front)
         for (int p = k; p >= 0 && p != cid && nl[nk] < 4; p = c->classes[p].parent)
-          if (undef_reopened_flag(c, p, nm, gv, sizeof gv)) late[nk][nl[nk]++] = p;
+          if (undef_reopened_flag(c, p, nm, sg, gv, sizeof gv)) late[nk][nl[nk]++] = p;
       if ((from || nl[nk]) && !front) ks[nk++] = k;
     }
     if (nk == 0) continue;
@@ -55903,12 +55921,12 @@ void split_self_calls_undefined_below(Compiler *c) {
     for (int i = 0; i < nk; i++) {
       int kc = sus_class_const(c, ks[i]);
       if (kc < 0) continue;
-      int isk = fwd_new_call(nt, nt_new_node(nt, "SelfNode"), "instance_of?", kc);
+      int isk = fwd_new_call(nt, nt_new_node(nt, "SelfNode"), sg ? "equal?" : "instance_of?", kc);
       nt_mark_builtin_call(nt, isk);
       int ran = -1;
       for (int j = 0; j < nl[i]; j++) {
         char gv[64];
-        int rd = ast_gvar_read(nt, undef_reopened_flag(c, late[i][j], nm, gv, sizeof gv));
+        int rd = ast_gvar_read(nt, undef_reopened_flag(c, late[i][j], nm, sg, gv, sizeof gv));
         ran = ran < 0 ? rd : sus_logic(nt, "OrNode", ran, rd);
       }
       if (ran >= 0) isk = sus_logic(nt, "AndNode", ran, isk);
@@ -55916,9 +55934,10 @@ void split_self_calls_undefined_below(Compiler *c) {
     }
     if (cond < 0) continue;
     char head[256];
-    snprintf(head, sizeof head, "%s '%s' for an instance of ", vcall ? "undefined local variable or method" : "undefined method", nm);
+    snprintf(head, sizeof head, "%s '%s' for %s ", vcall ? "undefined local variable or method" : "undefined method", nm,
+             sg ? "class" : "an instance of");
     comp_sym_intern(c, nm);
-    int gone = disp_raise_no_method_self_args(c, nm, head, 1, vcall ? -1 : args, 0, vcall);
+    int gone = disp_raise_no_method_self_args(c, nm, head, !sg, vcall ? -1 : args, 0, vcall);
     int call = nt_new_node(nt, "CallNode");
     fwd_move_call(c, id, call, "IfNode");
     int then = ast_stmts(nt, &gone, 1), other = ast_stmts(nt, &call, 1), els = nt_new_node(nt, "ElseNode");

@@ -41231,7 +41231,11 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
   }
   if (P->hi > 8) return 0;
   if (P->urest) { P->mhi = P->hi; P->hi = 8; }
-  if (P->vob && P->nuser > 0) return 0;
+  /* (a method of the program's takes the block at every count: a copy of one written out, or the read of a local) */
+  if (P->vob && P->nuser > 0) {
+    if (nt_kind(nt, P->blk) == NK_BlockNode) P->fwd_blk = 1;
+    else if (!P->bxl) return 0;
+  }
   return 1;
 }
 

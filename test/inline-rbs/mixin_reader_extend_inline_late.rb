@@ -1,4 +1,3 @@
-# spinel: not-cruby -- a compile-time refusal
 # As mixin_reader_extend_inline.rb, with the declaration in a later opening
 # of the class than the `extend`.
 module M

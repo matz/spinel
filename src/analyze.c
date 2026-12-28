@@ -32617,6 +32617,33 @@ static void alloc_sites_build(Compiler *c) {
     if (g_nalloc_sites == cap) { cap = cap ? cap * 2 : 16; g_alloc_sites = sp_xrealloc(g_alloc_sites, sizeof *g_alloc_sites * (size_t)cap); }
     g_alloc_sites[g_nalloc_sites++] = st;
   }
+  /* String subclass +@, -@, dedup and encode create a fresh instance via
+     sp_X__dup modes 4 and 5, bypassing initialize. */
+  if (c->has_arysub) {
+    NT_FOREACH_KIND(nt, NK_CallNode, u) {
+      const char *nm = nt_str(nt, u, "name");
+      if (!nm || !(is_unary_plus(nm) || is_unary_minus(nm) || sp_streq(nm, "dedup") || sp_streq(nm, "encode"))) continue;
+      int r = nt_ref(nt, u, "receiver");
+      if (r < 0) continue;
+      TyKind rt = infer_type(c, r);
+      int cid = -1;
+      if (ty_is_object(rt)) {
+        cid = ty_object_class(rt);
+        if (!comp_ary_is_str(c, cid)) continue;
+      }
+      else if (rt != TY_POLY && rt != TY_UNKNOWN) continue;
+      AllocSite st = { u, -1, cid, 0, 1, NULL, NULL, -1, -1, 0 };
+      if (cid < 0) {
+        int hit = 0;
+        st.own = sp_xcalloc((size_t)(mn > 0 ? mn : 1), 1);
+        for (int j = 0; j < mn; j++)
+          if (comp_ary_is_str(c, j)) { st.own[j] = 1; hit = 1; }
+        if (!hit) { free(st.own); continue; }
+      }
+      if (g_nalloc_sites == cap) { cap = cap ? cap * 2 : 16; g_alloc_sites = sp_xrealloc(g_alloc_sites, sizeof *g_alloc_sites * (size_t)cap); }
+      g_alloc_sites[g_nalloc_sites++] = st;
+    }
+  }
   if (!g_nalloc_sites) return;
   /* what can run a via's def past lookup (allocated_without) */
   int *site_by_node = sp_xcalloc((size_t)nt->count, sizeof *site_by_node);
@@ -37850,6 +37877,13 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     }
   }
   changed |= ivar_nullable_across_parents(c);
+  for (int k = 0; c->has_arysub && k < c->nclasses; k++) {
+    if (!comp_ary_is_str(c, k)) continue;
+    ClassInfo *ci = &c->classes[k];
+    for (int iv = 0; iv < ci->nivars; iv++)
+      if (ty_is_int_or_float(ci->ivar_types[iv]) && allocated_without(c, k, ci->ivars[iv]))
+        changed |= ivar_slot_mark_nullable(ci, iv);
+  }
   /* an ivar remove_instance_variable names reads nil after the removal */
   ANameHash removed = {0};
   for (int i = 0; i < c->pres.n; i++)

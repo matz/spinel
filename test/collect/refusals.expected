@@ -1076,6 +1076,12 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/class_body_macro_loop_raises.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: test/reject/class_body_macro_loop_raises.rb:15: a call of the class method 'ok' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_to_ary.rb [default] rc=1
+spinel: test/reject/class_body_macro_loop_to_ary.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_loop_to_ary.rb [promote] rc=1
+spinel: test/reject/class_body_macro_loop_to_ary.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_body_macro_loop_unknown_name.rb [default] rc=1
 spinel: test/reject/class_body_macro_loop_unknown_name.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: test/reject/class_body_macro_loop_unknown_name.rb:15: a call of the class method 'a' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out

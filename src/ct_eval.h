@@ -113,6 +113,7 @@ typedef struct {
   CtLocal *snap; int nsnap;
   /* a define_method in the blocks of `loops` loops: the locals there */
   CtRound *round; int nround, loops;
+  int looped;   /* it ran in a loop, of this frame or of one that called it (CtEnv.more) */
 } CtFx;
 
 /* a core method the evaluation ran: on an instance of `cls`, or (a class
@@ -202,6 +203,8 @@ typedef struct {
   /* how many loop blocks the run is inside: a local read that many scopes
      out is the frame's (ct_exec_call's each) */
   int blk;
+  /* a `next` (1) or `break` (2) ran in the innermost of them (CtEnv.more) */
+  int leaves;
   /* macro mode: a statement left as written held the Array or Hash `obj`
      (a frame's local's) in self's instance variable or the frame's local
      `into` (direct: as the value itself, not inside an Array or Hash it

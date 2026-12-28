@@ -51,10 +51,14 @@ static int ad_namelist_has(const AdNameList *l, const char *v) {
   for (int i = 0; i < l->n; i++) if (sp_streq(l->s[i], v)) return 1;
   return 0;
 }
-static void ad_namelist_add(AdNameList *l, const char *v) {
-  if (!v || ad_namelist_has(l, v)) return;
+static void ad_namelist_push(AdNameList *l, const char *v) {
+  if (!v) return;
   SP_VEC_ENSURE(l->s, l->cap, l->n + 1, 16);
   l->s[l->n++] = sp_xstrdup(v);
+}
+static void ad_namelist_add(AdNameList *l, const char *v) {
+  if (!v || ad_namelist_has(l, v)) return;
+  ad_namelist_push(l, v);
 }
 
 static void ad_anh_free_owned(ANameHash *h) {
@@ -33081,7 +33085,7 @@ static void errno_scan(Compiler *c) {
     if (on > 0) {
       char bp[512], sp[256], rp[512];
       for (int id = 0; id < nt->count; id++)
-        if (nt_is_class_or_mod_kind(nt_kind(nt, id)) && errno_body_path(nt, par, id, bp, sizeof bp)) ad_namelist_add(&ad->ew_walk.bodies, bp);
+        if (nt_is_class_or_mod_kind(nt_kind(nt, id)) && errno_body_path(nt, par, id, bp, sizeof bp)) ad_namelist_push(&ad->ew_walk.bodies, bp);
       for (int i = 0; i < on; i += 2) {
         const char *ow = NULL;
         if (od[i] < 0) ow = errno_body_path(nt, par, od[i + 1], bp, sizeof bp) ? bp : NULL;

@@ -88804,7 +88804,7 @@ int lazy_program_calls(const NodeTable *nt) {
    that forces it takes the stages in (the lazy emitters, desugar_lazy_terminal). A flat_map's block may answer a Lazy,
    which only the class takes apart, and an `each { }` with no stage before it answers the source's. */
 static int lzv_forced_in_place(const NodeTable *nt, int id) {
-  for (int cur = id, d = 0; d < 64; d++) {
+  for (int cur = id, d = 0; d < nt->count; d++) {
     int up = an_lazy_next_call(nt, cur);
     const char *nm = up >= 0 && !nt_safe_nav(nt, up) ? nt_str(nt, up, "name") : NULL;
     if (!nm || is_lazy_name(nm) || sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat")) return 0;
@@ -88820,15 +88820,15 @@ static int lzv_forced_in_place(const NodeTable *nt, int id) {
 }
 /* Is the chain that starts at `lazy` call id one that no call forces where it stands, and are its stages all of them
    the class's own? Then the class holds it, in the second compile (desugar_lazy_values). *indexed: a with_index of it
-   has a block, which no loop takes in. */
+   has a block, which no loop takes in. (Of a zip's arguments the class takes what it can count: lazy_zips_countable.) */
 int lazy_chain_held(const NodeTable *nt, int id, int *indexed) {
   static const char *const own[] = {
     "map", "collect", "select", "filter", "find_all", "reject", "filter_map", "flat_map", "collect_concat", "take",
     "take_while", "drop", "drop_while", "compact", "uniq", "with_index", "each_with_index", "each_slice", "each_cons",
-    "each_with_object", "with_object", "chunk_while", "slice_when", "lazy", NULL };
+    "each_with_object", "with_object", "chunk_while", "slice_when", "zip", "lazy", NULL };
   *indexed = 0;
   if (lzv_forced_in_place(nt, id)) return 0;
-  for (int cur = id, d = 0; d < 64; d++) {
+  for (int cur = id, d = 0; d < nt->count; d++) {
     int up = an_lazy_next_call(nt, cur);
     const char *nm = up >= 0 ? nt_str(nt, up, "name") : NULL;
     if (!nm || !(lazy_stage_name(nm) || is_with_index_alias(nm) || is_with_object_alias(nm) || is_each_window(nm) || sp_streq(nm, "zip") ||

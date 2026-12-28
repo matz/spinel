@@ -16048,6 +16048,22 @@ static int desugar_lazy_nilable_local(Compiler *c) {
   return 0;
 }
 
+/* Is every argument of the zips of the chain from `lazy` call id an Array, a Hash or a Range, which the class that holds
+   a Lazy zips? Another may be a Lazy of unknown size, which it refuses: the eager form stands for that chain. */
+static int lazy_zips_countable(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  for (int cur = an_lazy_next_call(nt, id), d = 0; cur >= 0 && d < nt->count; cur = an_lazy_next_call(nt, cur), d++) {
+    if (!nt_str_is(nt, cur, "name", "zip")) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, cur, &n);
+    for (int i = 0; i < n; i++) {
+      TyKind t = nt_kind(nt, av[i]) == NK_SplatNode ? TY_UNKNOWN : infer_type(c, av[i]);
+      if (!ty_is_array(t) && !ty_is_hash(t) && t != TY_RANGE && nt_kind(nt, av[i]) != NK_ArrayNode) return 0;
+    }
+  }
+  return 1;
+}
+
 static int desugar_lazy_stateful_stage(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16066,7 +16082,7 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
     if (!nm || !sp_streq(nm, "lazy") || nt_ref(nt, id, "block") >= 0) continue;
     int src = nt_ref(nt, id, "receiver");
     if (src < 0) continue;
-    int indexed, held = lazy_chain_held(nt, id, &indexed);
+    int indexed, held = lazy_chain_held(nt, id, &indexed) && lazy_zips_countable(c, id);
     if (held && indexed)
       lazy_retry_note(0, nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
     /* only a finite source: a typed array, or an array literal */

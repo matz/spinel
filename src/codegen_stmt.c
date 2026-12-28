@@ -17293,6 +17293,13 @@ int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int p
   return any_class_has_writer(c, *wbase_out);
 }
 
+void emit_boxed_writer_miss(Compiler *c, const char *nm, const char *recv, TyKind at, int at_h, const char *src, Buf *b) {
+  buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", %s, 1, (sp_RbVal[]){", c_lit_text(nm), recv);
+  if (at == TY_POLY || at == TY_UNKNOWN) buf_puts(b, src);
+  else emit_boxed_repr(c, repr_rendered(c, at, at_h), src, b);
+  buf_puts(b, "})); break;");
+}
+
 void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
                               const char *objp, const char *src, TyKind at, int at_h, int vnode,
                               int box_tv, int src_tv, int native_answer, int fresh, int back_tv,
@@ -18809,7 +18816,8 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
           emit_indent(b, indent); buf_puts(b, "break; }");
         }
       }
-      buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(nm), tv);
+      char bx[32]; snprintf(bx, sizeof bx, "_t%d", tv);
+      emit_boxed_writer_miss(c, nm, bx, at, at_h, src, b);
       buf_puts(b, " } }\n");
       return 1;
     }
@@ -21134,8 +21142,9 @@ static int emit_call_stmt_attr_writer_sub(Compiler *c, int recv, TyKind rt, cons
   snprintf(src, sizeof src, "_t%d", tval);
   snprintf(objp, sizeof objp, "_t%d", tp);
   emit_boxed_writer_arms_h(c, base, nm, objp, src, at, 0, argv[0], -1, tval, 0, 0, -1, 0, -1, b);
-  buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_obj((void *)_t%d, _t%d->cls_id))); break; } }\n",
-             c_lit_text(nm), tp, tp);
+  char bx[80]; snprintf(bx, sizeof bx, "sp_box_obj((void *)_t%d, _t%d->cls_id)", tp, tp);
+  emit_boxed_writer_miss(c, nm, bx, at, 0, src, b);
+  buf_puts(b, " } }\n");
   return 1;
 }
 
@@ -21214,7 +21223,8 @@ static int emit_call_stmt_attr_writer_poly(Compiler *c, int id, int recv, const 
     view_unbind(vb);
     emit_indent(b, indent); buf_puts(b, "break; }");
   } else {
-    buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(nm), tv);
+    char bx[32]; snprintf(bx, sizeof bx, "_t%d", tv);
+    emit_boxed_writer_miss(c, nm, bx, at_eff, at_eff_h, src, b);
   }
   buf_puts(b, " } }\n");
   return 1;

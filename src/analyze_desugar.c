@@ -41673,20 +41673,47 @@ static void cca_lookup(const char *lex, const char *path, int at, char *out, siz
 typedef struct { char path[128]; int at, via; } CcaMemo;
 static CcaMemo *cca_memo;
 static int cca_nm, cca_mcap;
-static const char *cca_reach_1(const char *path, int at, int depth, int via);
-/* (one query asks whether any history reaches a builtin: each state, a path asked at a node, is searched once, and
-   a state seen again, also through a cycle across files, adds nothing; a chain of `R = R if c` stays linear) */
-static const char *cca_reach(const char *path, int at, int depth, int via) {
-  for (int i = 0; i < cca_nm; i++)
-    if (cca_memo[i].at == at && cca_memo[i].via == via && sp_streq(cca_memo[i].path, path)) return NULL;
+static int *cca_mix, cca_mixcap;   /* (an open-addressed index of cca_memo, -1 for an empty slot) */
+static char (*cca_found)[32];      /* the builtins one query reaches */
+static int cca_nf, cca_fcap;
+static void cca_reach_1(const char *path, int at, int depth, int via);
+static unsigned cca_mhash(const char *path, int at, int via) {
+  unsigned h = 2166136261u ^ (unsigned)at * 16777619u ^ (unsigned)via;
+  for (const char *q = path; *q; q++) h = (h ^ (unsigned char)*q) * 16777619u;
+  return h;
+}
+static void cca_mix_put(int m) {
+  unsigned mask = (unsigned)cca_mixcap - 1, h = cca_mhash(cca_memo[m].path, cca_memo[m].at, cca_memo[m].via) & mask;
+  while (cca_mix[h] >= 0) h = (h + 1) & mask;
+  cca_mix[h] = m;
+}
+/* (one query asks which builtins any history reaches: each state, a path asked at a node, is searched once, and
+   a state seen again, also through a cycle across files, adds nothing, as its builtins are in the list already; a
+   chain of `R = R if c` stays linear) */
+static void cca_reach(const char *path, int at, int depth, int via) {
+  if (cca_mixcap) {
+    unsigned mask = (unsigned)cca_mixcap - 1;
+    for (unsigned h = cca_mhash(path, at, via) & mask; cca_mix[h] >= 0; h = (h + 1) & mask) {
+      const CcaMemo *e = &cca_memo[cca_mix[h]];
+      if (e->at == at && e->via == via && sp_streq(e->path, path)) return;
+    }
+  }
   SP_VEC_ENSURE(cca_memo, cca_mcap, cca_nm + 1, 16);
   int m = cca_nm++;
   snprintf(cca_memo[m].path, sizeof cca_memo[m].path, "%s", path);
   cca_memo[m].at = at; cca_memo[m].via = via;
-  return cca_reach_1(path, at, depth, via);
+  if (2 * cca_nm > cca_mixcap) {
+    int cap = cca_mixcap ? 2 * cca_mixcap : 64;
+    free(cca_mix);
+    cca_mix = malloc(sizeof *cca_mix * (size_t)cap);
+    cca_mixcap = cap;
+    for (int i = 0; i < cap; i++) cca_mix[i] = -1;
+    for (int i = 0; i < cca_nm; i++) cca_mix_put(i);
+  }
+  else cca_mix_put(m);
+  cca_reach_1(path, at, depth, via);
 }
-static const char *cca_reach_1(const char *path, int at, int depth, int via) {
-  static char real[128];
+static void cca_reach_1(const char *path, int at, int depth, int via) {
   int f = nt_int(cca_nt, at, "node_file", 0), from_sure = -1, any = 0;
   for (int i = 0; i < cca_n; i++)
     if (sp_streq(cca_v[i].to, path) && cca_v[i].sure && cca_v[i].node < at &&
@@ -41701,25 +41728,26 @@ static const char *cca_reach_1(const char *path, int at, int depth, int via) {
     char from[128];
     if (cca_v[i].lex[0]) cca_lookup(cca_v[i].lex, cca_v[i].from, cca_v[i].node, from, sizeof from);
     else snprintf(from, sizeof from, "%s", cca_v[i].from);
-    const char *r = cca_reach(from, cca_v[i].node, depth + 1, 1);
-    if (r) return r;
+    cca_reach(from, cca_v[i].node, depth + 1, 1);
   }
   /* (the header itself names a builtin only through an alias, so at least one step; a sure write hides the
      builtin the name held before) */
-  if (via && !(any && from_sure >= 0) && !strstr(path, "::") &&
+  if (via && !(any && from_sure >= 0) && !strstr(path, "::") && strlen(path) < 32 &&
       (is_builtin_class_name(path) || is_builtin_module_name(path) || is_object_base_name(path))) {
-    snprintf(real, sizeof real, "%s", path);
-    return real;
+    for (int i = 0; i < cca_nf; i++) if (sp_streq(cca_found[i], path)) return;
+    SP_VEC_ENSURE(cca_found, cca_fcap, cca_nf + 1, 4);
+    snprintf(cca_found[cca_nf++], 32, "%s", path);
   }
-  return NULL;
 }
-/* The builtin class or module that def d's class or module node reopens
-   through a constant alias of it (`Rng = Range; class Rng`, `M::Range =
-   ::Range; class M::Range`, a chain of them), or NULL. The header's path is
-   d's path up to the class (`/M/Range` is `M::Range`). */
-static const char *cdef_alias_builtin(const CondDef *d) {
+/* The builtin classes and modules that def d's class or module node may
+   reopen through a constant alias of one (`Rng = Range; class Rng`,
+   `M::Range = ::Range; class M::Range`, a chain of them, `R = Object if c`
+   after `R = Range`): their count, with the names in cca_found. The
+   header's path is d's path up to the class (`/M/Range` is `M::Range`). */
+static int cdef_alias_builtins(const CondDef *d) {
+  cca_nf = 0;
   const char *p = d->path;
-  if (!p || p[0] != '/' || !cca_n) return NULL;
+  if (!p || p[0] != '/' || !cca_n) return 0;
   while (strncmp(p, "/Object/", 8) == 0) p += 7;
   char path[128]; size_t n = 0;
   for (const char *q = p + 1; *q && n + 3 < sizeof path; q++) {
@@ -41728,11 +41756,9 @@ static const char *cdef_alias_builtin(const CondDef *d) {
   }
   path[n] = '\0';
   cca_nm = 0;
-  const char *r = cca_reach(path, d->cls, 0, 0);
-  static char keep[128];
-  if (!r) return NULL;
-  snprintf(keep, sizeof keep, "%s", r);
-  return keep;
+  if (cca_mixcap) for (int i = 0; i < cca_mixcap; i++) cca_mix[i] = -1;
+  cca_reach(path, d->cls, 0, 0);
+  return cca_nf;
 }
 static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   chk_n = 0;
@@ -41774,20 +41800,23 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
     NodeKind k = v[i].cls < 0 ? NK_ModuleNode : nt_kind(nt, v[i].cls);
     if (!hook || !nt_is_class_or_mod_kind(k) || (k == NK_ClassNode && nt_ref(nt, v[i].cls, "superclass") >= 0))
       continue;
-    /* (a header that names a constant alias of the builtin reopens the
-       builtin itself, so the hook is the builtin's) */
-    const char *real = v[i].cls >= 0 && cn && !cdef_def_in_builtin_class(c, &v[i]) ? cdef_alias_builtin(&v[i]) : NULL;
-    if (real) cn = real;
-    if (!cn || strlen(cn) >= 32 ||
-        (!real && v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && !is_object_base_name(cn) && !sp_streq(cn, "Kernel")))
-      continue;
-    SP_VEC_ENSURE(chk_pairs, chk_cap, chk_n + 1, 8);
-    SP_VEC_ENSURE(chk_defs, chk_dcap, chk_n + 1, 8);
-    chk_defs[chk_n] = v[i].def;
-    snprintf(chk_pairs[chk_n][0], 32, "%s", cn);
-    snprintf(chk_pairs[chk_n][1], 32, "%s", dn);
-    snprintf(chk_pairs[chk_n][2], 32, "%s", v[i].vis ? v[i].vis : "");
-    chk_n++;
+    /* (a header that names a constant alias of a builtin reopens the
+       builtin itself, so the hook is the builtin's: one pair for each
+       builtin the alias may hold there) */
+    int nreal = v[i].cls >= 0 && cn && !cdef_def_in_builtin_class(c, &v[i]) ? cdef_alias_builtins(&v[i]) : 0;
+    for (int r = 0; r < (nreal ? nreal : 1); r++) {
+      const char *on = nreal ? cca_found[r] : cn;
+      if (!on || strlen(on) >= 32 ||
+          (!nreal && v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && !is_object_base_name(on) && !sp_streq(on, "Kernel")))
+        continue;
+      SP_VEC_ENSURE(chk_pairs, chk_cap, chk_n + 1, 8);
+      SP_VEC_ENSURE(chk_defs, chk_dcap, chk_n + 1, 8);
+      chk_defs[chk_n] = v[i].def;
+      snprintf(chk_pairs[chk_n][0], 32, "%s", on);
+      snprintf(chk_pairs[chk_n][1], 32, "%s", dn);
+      snprintf(chk_pairs[chk_n][2], 32, "%s", v[i].vis ? v[i].vis : "");
+      chk_n++;
+    }
   }
 }
 /* The class whose reopening defines `hook` for a value of builtin class

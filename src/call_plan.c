@@ -37320,9 +37320,10 @@ int cplan_conv_asked(Compiler *c, int cls, const char *name, int *live) {
   /* (a reopened Object's, which has the top level's too) */
   if (nv <= 0 && oc >= 0) nv = hook_versions(c, k = oc, name, vs, VER_MAX_ARMS);
   if (live) *live = -1;
-  if (nv <= 0) return call_target(c, -1, cls, name, CT_METHODS | CT_SHARED, NULL);
+  /* (too many versions to choose among: the last def, as the table has it) */
+  if (nv <= 0 || nv > VER_MAX_ARMS) return call_target(c, -1, cls, name, CT_METHODS | CT_SHARED, NULL);
   mtab_enter(c);
-  int mi = nv <= VER_MAX_ARMS ? hook_last_version(c, k, name, vs, nv, NULL) : -1;
+  int mi = hook_last_version(c, k, name, vs, nv, NULL);
   mtab_leave(c);
   if (!live || mi < 0 || !hook_may_lack(c, k, name)) return mi;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -42258,6 +42259,14 @@ CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_n
   return (CplanClassHook){ mi, ml.def_class };
 }
 
+/* See call_plan.h. */
+CplanClassHook cplan_enum_to_a_hook(Compiler *c, int cid) {
+  /* (a Struct's, a Range's or another builtin's subclass has the #to_a of that) */
+  const char *root = comp_enum_reaches(c, cid) ? NULL : comp_super_builtin_root(c, cid, NULL);
+  if (root && (sp_streq(root, "Object") || sp_streq(root, "BasicObject"))) return (CplanClassHook){ -1, -1 };
+  return cplan_enum_helper_hook(c, cid, "__enum_to_a");
+}
+
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap) {
   if (err_msg && err_cap) err_msg[0] = '\0';
   CplanClassHook none = { -1, -1 };
@@ -42290,6 +42299,7 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
       return none;
   }
   if (c->classes[cid].is_data) return none;
+  /* (the elements of a class with an #each alone too: zip and the runtime's walks read them here) */
   return cplan_enum_helper_hook(c, cid, "__enum_to_a");
 }
 

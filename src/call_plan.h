@@ -4525,6 +4525,9 @@ int cplan_to_a_method_missing(Compiler *c, int cid);
    arguments it takes (hi -1: any number); two may be too many or too few. */
 int cplan_to_a_respond_to_missing(Compiler *c, int cid, int *lo, int *hi);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
+/* Enumerable's #to_a for class cid, by its __enum_to_a, or mi -1. A class with an #each alone has that helper too, for
+   the builtins that walk it, but no #to_a. */
+CplanClassHook cplan_enum_to_a_hook(Compiler *c, int cid);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);
 CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader);

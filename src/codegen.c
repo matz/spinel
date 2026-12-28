@@ -17646,7 +17646,7 @@ static void emit_conv_row_mm(Compiler *c, int i, const char *name, const char *a
   int to_a = sp_streq(name, "to_a"), undef = 0, builtin = to_a && (ci->ary_hash || ci->ary_range || ci->ary_time);
   gone = live;
   for (int j = 0; j < live.n; j++) undef |= gone.ans[j] = !live.ans[j];
-  CplanClassHook below = to_a ? cplan_enum_helper_hook(c, i, "__enum_to_a") : (CplanClassHook){ -1, -1 };
+  CplanClassHook below = to_a ? cplan_enum_to_a_hook(c, i) : (CplanClassHook){ -1, -1 };
   CplanClassHook mm = cplan_conv_mm_helper(c, i, name);
   buf_puts(b, "if (!");
   emit_cells_answer(c, &live, b);

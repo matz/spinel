@@ -153,6 +153,13 @@ static const char *bcv_write_class(Compiler *c, BcvLocals *t, int w, const char 
     if (pci >= 0) { cn = c->classes[pci].name; *out_ci = pci; }
     /* (a builtin a top-level path names has no class-table entry: its leaf) */
     else if (root && leaf && is_builtin_class_name(leaf)) cn = leaf;
+    /* (one inside another builtin, `Enumerator::Chain`, by its path: only its `new` is the constant's call) */
+    else if (pn && leaf && const_node_class_index(c, par) < 0) {
+      char path[96];
+      snprintf(path, sizeof path, "%s::%s", pn, leaf);
+      const char *in = bca_nested(path);
+      return in ? in : dyn;
+    }
     else return dyn;
   } else if (vk == NK_LocalVariableReadNode) {
     return nt_str(nt, val, "name") ? NULL : dyn;
@@ -529,6 +536,8 @@ int desugar_builtin_class_var_recv(Compiler *c) {
          class arm binds it, as the constant's call does; the class value's own call has no arm of the alias) */
       int alias_nil = hasnil[l] && anode >= 0 && order == PROG_BEFORE && !nt_int(nt, anode, "record_alias_stop", 0) &&
                       !nt_int(nt, id, "record_alias_else", 0) && nt_ref(nt, id, "block") < 0;
+      const char *in = t.fact_ci[l] < 0 ? bca_nested(cn) : NULL;
+      if (in && (hasnil[l] || nt_safe_nav(nt, id) || !is_new_name(nt_str(nt, id, "name")))) continue;
       if (hasnil[l] && !bcv_nil_guard_takes(c, id, recv, alias_nil)) continue;
       /* (nor an arm of a run-time name's const_get or const_defined?, desugar_dynamic_const_get_arms: the call
          that holds it reads it as the call on the name, and the guard's parentheses hid the name; that call guards
@@ -541,6 +550,16 @@ int desugar_builtin_class_var_recv(Compiler *c) {
            nt_ref(nt, id, "block") >= 0)) continue;
       int cr = nt_new_node(nt, "ConstantReadNode");
       if (cr < 0) continue;
+      if (in) {
+        int path = nt_new_node(nt, "ConstantPathNode");
+        bca_spell_path(nt, path, cr, in);
+        nt_node_set_int(nt, cr, "root_anchored", 1);   /* (Object's, as the write's was) */
+        nt_node_set_ref(nt, id, "receiver", path);
+        comp_grow_node_arrays(c);
+        c->nscope[cr] = c->nscope[path] = c->nscope[id];
+        changed = 1;
+        continue;
+      }
       /* (a `::`-spelled class reads Object's constant, as the write's did) */
       int root = !strncmp(cn, "::", 2);
       nt_node_set_str(nt, cr, "name", root ? cn + 2 : cn);

@@ -12268,6 +12268,9 @@ static int uni_def_late(Compiler *c, int id, int cls, int sg, int own, const cha
       comp_class_is_module(c, &c->classes[cls]) || c->classes[cls].is_builtin_const) return 0;
   if (nt_kind(c->nt, id) != NK_CallNode || !is_respond_to_name(nt_str(c->nt, id, "name"))) return 0;
   if (!is_respond_universal(name)) return 0;
+  /* (not where Object, Kernel or BasicObject defines, removes or undefines the name: then the builtin is not sure to
+     answer where no version of the chain has run) */
+  if (root_reopen_holds(c, name)) return 0;
   /* (not where a class of the chain sets a word on a method it inherits, `class B < A; private :to_s; end`: that word
      is no version of the chain's, so no cell tells where it has run) */
   for (int k = cls, g = 0; k >= 0 && k < c->nclasses && g <= c->nclasses; k = c->classes[k].parent, g++)
@@ -12685,6 +12688,9 @@ static int mixin_name_vis(Compiler *c, int id, int cid, const char *qm) {
    answers), -1 where the record cannot tell */
 static int uni_vis_over(Compiler *c, int id, int cid, const char *qm) {
   if (id < 0 || cid < 0) return -1;
+  /* (not where Object, Kernel or BasicObject defines, removes or undefines the name: the record of the chain alone
+     does not tell then that the builtin answers) */
+  if (root_reopen_holds(c, qm)) return -1;
   int framed = elab_plan_enter(c, id);
   ElabWindow w;
   int v = elab_call_window(c, id, &w) == ELAB_YES ? elab_method_vis_over(c, cid, qm, &w) : -1;

@@ -51,3 +51,10 @@ class A9; def ==(o) = true; private :==; end
 p A9.new.respond_to?(:==)
 class A9; public :==; end
 p A9.new.respond_to?(:==)
+
+# a def and remove_method of the name in BasicObject: the class's chain alone does not tell the answer
+class BasicObject; def instance_eval(*) = 1; remove_method :instance_eval; end
+class A10; end
+p A10.new.respond_to?(:instance_eval)
+class A10; def instance_eval = 2; private :instance_eval; end
+p A10.new.respond_to?(:instance_eval)

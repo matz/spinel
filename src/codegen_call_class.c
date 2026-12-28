@@ -660,6 +660,21 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     }
   if (hides) buf_printf(b, "sp_bool _h%d = 0; ", tv);
   if (arm_switch) buf_printf(b, "int _c%d; ", tv);
+  /* a builtin's method that an undef or a remove_method took from the class the program opened, before the
+     call: ahead of the table, which lists a def that stood in the builtin's place wherever the call is */
+  const char *un;
+  for (int v = 0; (un = elab_gone_name(c, v)); v++) {
+
+
+    for (int k = 0; k < c->nclasses; k++) {
+      const ClassInfo *ki = &c->classes[k];
+      if (!ki->name || !class_is_builtin_reopen(c, k) || comp_class_is_module(c, ki)) continue;
+      if (!cplan_undef_proved(c, id, k, un) && !cplan_builtin_removed(c, id, k, un)) continue;
+      buf_printf(b, "(!strcmp(_n%d, \"", tv);
+      emit_c_escaped(b, un);
+      buf_printf(b, "\") && !strcmp(sp_poly_class_name(_t%d), \"%s\")) ? 0 : ", tv, ki->name);
+    }
+  }
   /* The static table stores C names. An embedded NUL must not match
      a prefix here. The hook still receives the complete Symbol. */
   if (!literal) buf_printf(b, "!memchr(_n%d, 0, sp_str_byte_len(_n%d)) && (", tv, tv);
@@ -1523,7 +1538,8 @@ static int emit_respond_to_chain_cells(Compiler *c, int id, int recv, TyKind rt,
    is none of it`; 0 where there is none (tv < 0 asks that alone). */
 static int emit_undef_builtin_hides(Compiler *c, int id, int tv, const char *qm, Buf *b) {
   int n = 0;
-  if (!elab_name_has_undef(c, qm)) return 0;
+  int undefs = elab_name_has_undef(c, qm);
+  if (!undefs && !cplan_builtin_may_remove(c, qm)) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];
     if (!ci->name || ci->enclosing_class >= 0 || comp_class_is_module(c, ci)) continue;
@@ -1531,7 +1547,7 @@ static int emit_undef_builtin_hides(Compiler *c, int id, int tv, const char *qm,
       const char *root = comp_super_builtin_root(c, k, NULL);
       if (!root || sp_streq(root, "Object") || sp_streq(root, "BasicObject")) continue;
     }
-    if (!cplan_undef_proved(c, id, k, qm)) continue;
+    if (!(undefs && cplan_undef_proved(c, id, k, qm)) && !cplan_builtin_removed(c, id, k, qm)) continue;
     n++;
     if (tv >= 0) buf_printf(b, " && strcmp(sp_poly_class_name(_t%d), \"%s\")", tv, ci->name);
   }
@@ -1901,7 +1917,7 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
     CplanPresence pr;
     PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
     /* (not where the record proves the class's method live at the call: the undef has not run yet) */
-    if (pr.undef && pk != PR_PRESENT) {
+    if ((pr.undef && pk != PR_PRESENT) || cplan_builtin_removed(c, id, k, qm)) {
       if (nown < (int)(sizeof own / sizeof own[0])) own[nown++] = k; else own_full = 1;
       if (uni_hid && nhide < (int)(sizeof hide / sizeof hide[0])) hide[nhide++] = k;
       continue;

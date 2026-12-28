@@ -1,0 +1,33 @@
+6
+"undefined method 'upcase' for an instance of String"
+"undefined method 'keys' for an instance of Hash"
+"undefined method 'succ' for an instance of Integer"
+["undefined method 'upcase' for an instance of String", :A]
+"undefined method 'keys' for an instance of Hash"
+"undefined method 'succ' for an instance of Integer"
+"undefined method 'upcase' for an instance of String"
+:B
+"undefined method 'upcase' for an instance of String"
+:C
+4
+true
+[4, 1]
+true
+false
+3
+"A"
+"A"
+"Q"
+"Q"
+false
+false
+true
+[false, true]
+[:upcase, [false, true], false, false, true]
+[:swapcase, [false, true], false, false, true]
+[:size, [true, true], true, true, true]
+[:nothing, [false, false], false, false, false]
+false
+false
+false
+true

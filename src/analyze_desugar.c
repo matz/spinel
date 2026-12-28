@@ -50139,6 +50139,19 @@ static int bx_clone_site_copy(NodeTable *nt, int ver, int in_copy, const char *c
   return copy;
 }
 
+/* Does a `remove_method :name` of the program name the method? (Asked of the tree: this runs ahead of the record.) */
+static int bx_name_removed(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int call = an_calls_named_first(c, "remove_method"); call >= 0; call = an_calls_named_next(call)) {
+    if (nt_kind(nt, call) != NK_CallNode || !sp_streq(nt_str(nt, call, "name"), "remove_method")) continue;
+    int ac = 0; const int *av = nt_call_args(nt, call, &ac);
+    for (int a = 0; a < ac; a++) {
+      const char *v = vis_arg_name(nt, av[a]);
+      if (v && sp_streq(v, name)) return 1;
+    }
+  }
+  return 0;
+}
 static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *T, int n0,
                                       int **nb, int *nbn, int *cap) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -50182,6 +50195,8 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
       if (found >= 0) { bx = k; gd = found; }
     }
     if (gd < 0) continue;
+    /* (a def a remove_method takes away again: the ordinary call asks the record whether it is there) */
+    if (bx_name_removed(c, cn0)) continue;
     /* (a reopening of Integer and a method the program adds to `module Comparable` of the same name) */
     int alt_gd = -1, alt_bx = -1;
     if (bx == SP_BX_INTEGER && cn0) {
@@ -56800,6 +56815,8 @@ int desugar_builtin_alias_calls(Compiler *c) {
     if (mi < 0 || c->scopes[mi].def_node < 0) continue;
     const char *od = nt_str(nt, c->scopes[mi].def_node, "alias_of_builtin");
     if (!od || call_target(c, id, k, od, CT_METHODS, NULL) >= 0) continue;
+    /* (an undef or a remove_method of the builtin's name takes nothing from the alias, whose forwarder calls the builtin) */
+    if (elab_name_may_be_gone(c, od)) continue;
     if (recv >= 0) {
       nt_node_set_str(nt, id, "alias_call_from", nm);
       nt_node_set_int(nt, id, "alias_call_cls", k);
@@ -72636,7 +72653,8 @@ static int mm_collect_recv_misses(Compiler *c, MmPass *mp, MmSite *s) {
     s->str_class = comp_core_class(c, s->ucore);
   }
   if ((rt == TY_STRING || rt == TY_POLY || s->ucore != CORE_STRING) && cls_fact_may_hold_builtin(c, r, s->ucore) &&
-      mp->parent && mp->parent[id] >= 0 && cplan_builtin_may_undef(c, s->ucore, nm)) {
+      mp->parent && mp->parent[id] >= 0 &&
+      (cplan_builtin_may_undef(c, s->ucore, nm) || cplan_builtin_removed(c, id, comp_core_class(c, s->ucore), nm))) {
     int undef;
     if (cplan_builtin_missing(c, id, s->ucore, nm, &s->str_mi, &undef)) {
       /* (a block literal stays with the call the builtin answers: only a hook's copy of the call needs it) */
@@ -72991,7 +73009,7 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
        pass's early return had it before String's misses were planned) */
-    if (!mp.mm_any && !cplan_string_may_undef(c, s.nm) && !elab_name_has_undef(c, s.nm)) continue;
+    if (!mp.mm_any && !cplan_string_may_undef(c, s.nm) && !elab_name_has_undef(c, s.nm) && !cplan_builtin_may_remove(c, s.nm)) continue;
     /* (a defined? operand is not run: it answers for the name as written) */
     if (!mp.parent) mp.parent = an_parent_map(nt);
     { int d = mp.parent ? mp.parent[id] : -1;

@@ -56954,6 +56954,15 @@ static void rewrite_array_subclass_calls(Compiler *c) {
 }
 
 void an_rewrite_array_subclass_new(Compiler *c, int id) { rewrite_array_subclass_new(c, id); }
+/* See analyze_internal.h. */
+void an_rewrite_sent_subclass_new(Compiler *c, int id) {
+  int n0 = c->nt->count;
+  rewrite_array_subclass_new(c, id);
+  if (c->nt->count == n0) return;
+  int m0 = c->nt->count;
+  expand_static_splat_args(c, n0, m0);
+  arysub_keep_builtin_only(c, m0, NULL);
+}
 
 
 /* The String arguments a call's method answers as they are (`def id(x) =

@@ -4507,7 +4507,7 @@ static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sy
     open = 1;
     if (vis == CP_CLOSED_RUN) {
       buf_printf(b, " case %d: ", k);
-      emit_capture_closed_cells(c, id, sym, k, 0, method_desc_class_name(c, k), k, b);
+      emit_capture_closed_cells(c, id, sym, k, 0, method_desc_class_name(c, k), b);
       buf_puts(b, "break;");
       continue;
     }
@@ -6117,7 +6117,7 @@ static int emit_capture_plan(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
     emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
                               plan.closed_sg,
-                              method_desc_class_name(c, plan.closed_cls), -1, b);
+                              method_desc_class_name(c, plan.closed_cls), b);
     if (!emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, mi, NULL)) {
       view_unwind(mark);
       buf_erase(b, at, b->len - at);
@@ -6160,7 +6160,7 @@ static int emit_capture_plan(Compiler *c, int id, Buf *b, const NodeTable *nt, c
                               captured_name ? -1 : boxed_receiver, b);
   if (run) emit_capture_closed_cells(c, id, method_sym_arg(c, id), plan.closed_cls,
                                      plan.closed_sg,
-                                     method_desc_class_name(c, plan.closed_cls), -1, b);
+                                     method_desc_class_name(c, plan.closed_cls), b);
   for (int i = 0; i < n; i++) {
     if (i) buf_puts(b, "else ");
     /* (an arm of an arm: under both tests, cplan_method_arms) */

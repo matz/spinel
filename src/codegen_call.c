@@ -12481,7 +12481,7 @@ void emit_class_cells_answer(Compiler *c, const CplanCells *cs, int els, Buf *b)
   while (open-- >= 0) buf_puts(b, ")");
 }
 /* See codegen_call_arms.h. */
-void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, int recv_cls, Buf *b) {
+void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, Buf *b) {
   const int masks[3] = { 1, 7, 2 };   /* (public, any, protected: core_bit_of_vis) */
   const char *const pre[3] = { "if (!", "; sp_raise_cls(\"NameError\", sp_sprintf(", " ? (" };
   CplanCells cs[3];
@@ -12492,8 +12492,8 @@ void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int 
     emit_class_cells_answer(c, &cs[k], cs[k].els, b);
     if (k) continue;
     buf_puts(b, ") { ");
-    /* (a boxed receiver's arm names its class as the error's receiver; a static capture's has staged it) */
-    if (recv_cls >= 0) buf_printf(b, "sp_exc_stage_recv(sp_box_class((sp_Class){%d})); ", recv_cls);
+    /* (NameError#receiver, CRuby's: the class the lookup is in, a class method's its singleton class) */
+    buf_printf(b, sg ? "sp_exc_stage_recv(sp_box_class((sp_Class){sp_sclass_id(%d)})); " : "sp_exc_stage_recv(sp_box_class((sp_Class){%d})); ", ci);
     buf_puts(b, "sp_exc_stage_name(");
     emit_str_literal(b, mn);
     buf_puts(b, ")");

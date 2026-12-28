@@ -9230,7 +9230,14 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   for (int i = 0; i < nd; i++) {
     if (!c->classes[ds[i]].ctor_reachable) continue;
     MethodLookup dm = { .def_class = -1 };
-    if (cplan_eqq_method(c, ic_operand_host(c, cond), cond, ds[i], &dm) >= 0 || dm.why == MLW_RECORD) return 0;
+    if (cplan_eqq_method(c, ic_operand_host(c, cond), cond, ds[i], &dm) >= 0 || dm.why == MLW_RECORD) {
+      /* (where that path cannot call every === of the family, such as one with a rest parameter, nothing
+         here can: refuse) */
+      if (when_obj_arm_dispatches(c, cond, pt, 1)) return 0;
+      unsupported_feature(c, cond, "a String subclass value as a case matcher where a class below it has a === that the boxed match cannot call");
+      buf_puts(b, "0");
+      return 1;
+    }
   }
   int str_obj = ty_is_object(pt) && ty_object_class(pt) >= 0 && ty_object_class(pt) < c->nclasses &&
                 comp_ary_is_str(c, ty_object_class(pt));
@@ -9259,6 +9266,8 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
     buf_printf(b, "_t%d ? sp_rbval_is_string(_t%d) && sp_str_eq(sp_strbuf_read(_t%d), sp_rbval_string_bytes(_t%d)) : _t%d.tag == SP_TAG_NIL",
                ta, t, ta, t, t);
   else if (pt == TY_NIL) buf_printf(b, "(void)_t%d, _t%d == NULL", t, ta);
+  /* (an object that Spinel holds by value is never nil) */
+  else if (comp_ty_value_obj(c, pt)) buf_printf(b, "(void)_t%d, 0", t);
   else if (ty_is_object(pt)) buf_printf(b, "_t%d == NULL && _t%d == NULL", ta, t);
   else {
     /* (an Integer or Float subject that can be nil carries its nil flag beside it: a nil s matches it there) */

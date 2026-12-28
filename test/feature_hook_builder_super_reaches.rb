@@ -199,3 +199,60 @@ begin
 rescue NotImplementedError => e
   puts e.message
 end
+# A super of an empty rest passes no class: CRuby raises ArgumentError, which the hook rescues
+module Sr
+  def self.append_features(base, *a)
+    begin
+      super(*a)
+    rescue ArgumentError
+      $log << :argerr
+    end
+  end
+end
+begin
+  C10 = Class.new { include Sr }
+rescue NotImplementedError => e
+  puts e.message
+end
+# A later def of the hook that may have run
+module Cd
+  def self.append_features(b) = (super rescue nil)
+end
+module Cd
+  def self.append_features(b) = (puts "hook"; super)
+end if Time.now.year > 0
+begin
+  C11 = Class.new { include Cd }
+rescue NotImplementedError => e
+  puts e.message
+end
+# A frozen class: Module's hook raises FrozenError
+module Fz
+  def self.append_features(b)
+    begin
+      super
+    rescue FrozenError
+      puts "frozen"
+    end
+  end
+end
+begin
+  C12 = Class.new { freeze; include Fz }
+rescue NotImplementedError => e
+  puts e.message
+end
+# In a class body, a hook with a statement that does nothing beside its super mixes the module in
+module Nx
+  def self.append_features(base, opt = nil)
+    x = 1
+    [base]
+    super(base)
+  end
+  def nx = :nx
+end
+module Nt
+  def self.append_features(base, opt = nil) = super(base).tap {}
+  def nt = :nt
+end
+class C13; include Nx; include Nt; end
+p [C13.new.nx, C13.new.nt]

@@ -1454,6 +1454,7 @@ void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s) {
    of the arm's statement; nothing for a name Module does not have. */
 void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b) {
   if (!cplan_class_value_answers(c, id, nt_ref(c->nt, id, "receiver"), name) || poly_class_reflect_arm(c, id, name, NULL)) return;
+  if (sp_streq(name, "freeze") && nt_ref(c->nt, id, "arguments") < 0) return;   /* (emit_poly_obj_default_own_guard serves it) */
   /* (a record class's own members or keyword_init? is no Module method: the
      class arm ahead took a record class, and any other class value answers
      the program's method, as in CRuby) */
@@ -4792,11 +4793,13 @@ static void emit_poly_cases_strftime(Compiler *c, const PolySpecialsN *ps,
 
 static void emit_poly_cases_pred(Compiler *c, int id, const PolyTemps *T, const PolyKw *kw, Buf *b) {
   poly_obs_builtin(PB_PRED_N);
+  buf_puts(b, " default:");
+  if (emit_poly_root_default_kw(c, id, nt_ref(c->nt, id, "receiver"), nt_str(c->nt, id, "name"), T, kw, T->tr, b) == 2) return;
   char tvref[24]; snprintf(tvref, sizeof tvref, "_t%d", T->tv);
   Buf ab = {0}, hb = {0};
   int held = poly_case_arg_boxed(c, T, kw, 0, &ab, &hb);
   const char *argref = ab.p ? ab.p : "sp_box_nil()";
-  buf_printf(b, " default:%s _t%d = ", hb.p ? hb.p : "", T->tr);
+  buf_printf(b, "%s _t%d = ", hb.p ? hb.p : "", T->tr);
   if (T->ret == TY_POLY) { buf_puts(b, "sp_box_bool("); emit_poly_pred_value(c, id, tvref, argref, b); buf_puts(b, ")"); }
   else emit_poly_pred_value(c, id, tvref, argref, b);
   buf_puts(b, held ? "; } break;" : "; break;");

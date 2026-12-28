@@ -2044,6 +2044,9 @@ static inline int cg_is_captured(const char *nm) {
   return g_cg.fn.cap_struct && g_cg.fn.cap_names && nm && nameset_has(g_cg.fn.cap_names, nm);
 }
 int builtin_display_any(Compiler *c);
+/* Write the test that the boxed v is of a builtin class that reaches Object's method mi of the name, no builtin's
+   method being ahead of it; 0, writing nothing, where the classes are too many to list. */
+int emit_root_builtin_test(Compiler *c, const char *name, int mi, const char *v, Buf *b);
 int builtin_display_has_to_s(Compiler *c, const char *cls);
 int builtin_display_has(Compiler *c, const char *cls, int inspect);
 /* does pp print a record of class cid by its layout, not by the class's

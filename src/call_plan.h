@@ -258,7 +258,7 @@ int cplan_root_top_default(Compiler *c, int id, const char *name);
    default: a builtin answers the name ahead of Object? (freeze has a guard of its own: emit_poly_obj_default_own_guard) */
 int cplan_root_split0(Compiler *c, int id, TyKind ret);
 /* the most classes cplan_root_default lists ahead, the cap its callers pass */
-#define CPLAN_ROOT_AHEAD 16
+#define CPLAN_ROOT_AHEAD 56
 /* The method of the program's that p binds directly to a call on a builtin
    value (a root class's or a reopened builtin class's), -1 where p binds
    none: its answer is the call's. */
@@ -1193,6 +1193,7 @@ CplanStringValue cplan_string_value(Compiler *c, int id);
    builtin super bypasses the program method. Returns its scope or -1. */
 int cplan_object_default(Compiler *c, int id, const char *name);
 /* Does a builtin class with a row of its own, one a boxed value can be of, answer name ahead of Object? */
+int cplan_root_rows(Compiler *c, const char *name, const char **ahead, int cap);
 int cplan_builtin_row_ahead(Compiler *c, int id, const char *name);
 /* Whether a reopening on Object or Kernel supplies a fallback for
    values outside the boxed builtin's domain. */

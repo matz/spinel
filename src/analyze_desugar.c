@@ -9652,7 +9652,10 @@ int desugar_reduce_proc_arg(Compiler *c) {
        spliced into that method's body naming the caller's `b` from a frame
        that no longer has it (`'lv_b' undeclared`). */
     { TyKind rt0 = infer_type(c, nt_ref(nt, id, "receiver"));
-      if (ty_is_object(rt0) && !srec) continue; }
+      if (ty_is_object(rt0) && !srec) continue;
+      /* A program's min, max or minmax may yield fewer or more than two values. */
+      if ((rt0 == TY_EXCEPTION || rt0 == TY_POLY || rt0 == TY_UNKNOWN) &&
+          is_extrema_family(nm) && an_user_defines_or_reads(c, nm)) continue; }
     int ex = nt_ref(nt, blk, "expression");
     if (ex < 0) continue;
     const char *exty = nt_type(nt, ex);

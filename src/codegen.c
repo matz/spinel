@@ -29802,7 +29802,8 @@ static void scan_prologue_features(Compiler *c) {
   /* only where a call of one of those names has a boxed receiver: the
      dispatch is unreachable otherwise, and every Struct program would carry it */
   if (g_cgp.gen_obj_struct_values) {
-    int reached = 0;
+    int reached = 0, own_each = 0;
+    for (int k = 0; k < c->nclasses && !own_each; k++) own_each = c->classes[k].instantiated && struct_walks_own_each(c, k);
     for (int id = 0; id < c->nt->count && !reached; id++) {
       NodeKind nk = nt_kind(c->nt, id);
       if (nk != NK_CallNode) continue;
@@ -29826,6 +29827,9 @@ static void scan_prologue_features(Compiler *c) {
       { int argc = 0; call_args(c->nt, id, &argc);
         if (nm && rv >= 0 && (((argc == 0 || argc == 2) && sp_streq(nm, "[]")) || (argc == 3 && sp_streq(nm, "[]="))) &&
             repr_of(c, rv).kind == RK_BOXED) reached = 1; }
+      /* Struct's own select and filter, where the walk of the other names is an #each the program writes */
+      if (own_each && nm && rv >= 0 && is_select_alias(nm) && nt_ref(c->nt, id, "block") >= 0 &&
+          repr_of(c, rv).kind == RK_BOXED) reached = 1;
       /* a block walk a class of the program's takes by name too, a Struct's over its members */
       if (nm && rv >= 0 && nt_ref(c->nt, id, "block") >= 0 && repr_of(c, rv).kind == RK_BOXED)
         for (int k = 0, walks = 0, user = 0; k < c->nclasses && !reached; k++) {

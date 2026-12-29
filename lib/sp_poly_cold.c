@@ -27230,6 +27230,8 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
     recv = sp_box_poly_array(SP_ORANGE_WALK((sp_ObjRange *)recv.v.p));
   }
+  /* (select and filter are Struct's own, over the members) */
+  if (op == SP_PENUM_SELECT && sp_poly_struct_values(recv).tag == SP_TAG_OBJ) return sp_poly_struct_enum_proc_m(recv, op, blk, add);
   /* an Integer Range open at an end walks back as it is run: an endless one has no end to start from, and a beginless
      one walks down until the block leaves it */
   if (op == SP_PENUM_REVERSE_EACH && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_RANGE && recv.v.p) {

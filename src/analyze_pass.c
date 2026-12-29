@@ -40827,9 +40827,9 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
        leave unreached) */
     int r_arm = nt_ref(nt, id, "receiver");
     TyKind rt_arm = r_arm >= 0 ? comp_ntype(c, r_arm) : TY_UNKNOWN;
-    int inst_arm = g_cr_typed && r_arm >= 0 &&
+    int inst_arm = on_self || (g_cr_typed && r_arm >= 0 &&
                    (cr_ty_builtin_value(c, rt_arm) ||
-                    (ty_is_object(rt_arm) && cr_recv_holds_no_answering_class(c, id, nm)));
+                    (ty_is_object(rt_arm) && cr_recv_holds_no_answering_class(c, id, nm))));
     names[0] = sp_namef(&arm_name, "%c%s", inst_arm ? '\x03' : '\x02', nm);
   }
   /* The names a method_missing is handed by a call written out, beside the

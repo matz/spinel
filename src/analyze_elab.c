@@ -6663,9 +6663,47 @@ static int lr_built_writer(const NodeTable *nt, int node) {
   size_t len = t ? nt_str_len(nt, parts[n - 1], "content") : 0;
   return len && t[len - 1] == '=';
 }
+/* ...is cn a builtin class whose instances are modules, and that a program class may have as its superclass? */
+static int lr_module_class_name(const char *cn) { return is_module_const_name(cn) || (cn && sp_streq(cn, "Refinement")); }
+/* ...may a class of the program descend from Module or Refinement, whose instances are modules? The program reads the
+   constant elsewhere than as a call's receiver (`Module.new`) or a type test's argument */
+static int lr_body_module_subclassed(const NodeTable *nt, const int *par, int n) {
+  for (int id = 0; id < n; id++) {
+    if (!nt_is_const_ref_kind(nt_kind(nt, id)) || !lr_module_class_name(lr_leaf(nt, id))) continue;
+    int p = par[id], q = p >= 0 && p < n && nt_kind(nt, p) == NK_ArgumentsNode ? par[p] : -1;
+    if (p >= 0 && p < n && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id) continue;
+    const char *tn = q >= 0 && q < n && nt_kind(nt, q) == NK_CallNode ? nt_str(nt, q, "name") : NULL;
+    if (tn && (sp_streq(tn, "is_a?") || sp_streq(tn, "kind_of?") || sp_streq(tn, "instance_of?"))) continue;
+    if (p >= 0 && p < n && nt_kind(nt, p) == NK_WhenNode) continue;
+    return 1;
+  }
+  return 0;
+}
+/* ...is self at node an instance of a program class, whatever class of the program the walk has reached: in a def
+   directly in a class's body, in no block (which may run with another self)? A computed send there runs no class
+   method and binds no constant (const_set is Module's). In a reopening of Object, Kernel or BasicObject, or of
+   Module, Refinement or Class, self may be a module; so where a class descends from one (lr_body_module_subclassed). */
+static int lr_body_self_instance(const NodeTable *nt, const int *par, int n, int node) {
+  int d = par[node];
+  while (d >= 0 && d < n && nt_kind(nt, d) != NK_DefNode) {
+    NodeKind k = nt_kind(nt, d);
+    if (nt_is_block_kind(k) || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
+    d = par[d];
+  }
+  if (d < 0 || d >= n || nt_ref(nt, d, "receiver") >= 0) return 0;
+  int h = par[d];
+  while (h >= 0 && h < n && !nt_is_class_or_mod_kind(nt_kind(nt, h))) {
+    NodeKind k = nt_kind(nt, h);
+    if (nt_is_block_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode) return 0;
+    h = par[h];
+  }
+  const char *cn = h >= 0 && h < n && nt_kind(nt, h) == NK_ClassNode ? lr_leaf(nt, nt_ref(nt, h, "constant_path")) : NULL;
+  return cn && !is_object_root(cn) && !lr_module_class_name(cn) && !is_class_const_name(cn);
+}
 static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *x) {
   const NodeTable *nt = c->nt;
   *x = (LrBodyNames){ 0 };
+  int modsub = -1;   /* (asked at the first such send) */
   for (int id = 0; id < n; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_DefNode) {
@@ -6720,12 +6758,15 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
     else if (rself && lr_body_header(nt, par, n, id) >= 0) ani_add(&x->sites, cn, lr_body_header(nt, par, n, id));
     else anh_add(&x->unsure, cn);
     int writer = !a0 && ac >= 1 && lr_built_writer(nt, av[0]);
+    int on_inst = !a0 && rself && (is_send_family(cn) || is_method_object_maker(cn)) && lr_body_self_instance(nt, par, n, id);
+    if (on_inst && modsub < 0) modsub = lr_body_module_subclassed(nt, par, n);
+    on_inst = on_inst && !modsub;
     if (is_send_family(cn) || is_method_object_maker(cn)) {
       /* (a send on a constant is a call of the name there, lr_opaque_call) */
       if (a0 && rl && is_send_family(cn)) ani_add(&x->sites, a0, rv);
       else if (a0) anh_add(&x->unsure, a0);
-      else if (writer) x->dynw = 1;
-      else x->dyn = 1;
+      else if (writer && !on_inst) x->dynw = 1;
+      else if (!on_inst) x->dyn = 1;
     }
     if (rl && ((is_class_new(rl, cn) && ac > 0) || is_object_copy(cn))) x->anon = 1;
     /* (the constant writes a call makes) */
@@ -6734,7 +6775,7 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
       else x->copen = 1;
     }
     if ((is_send_family(cn) || is_method_object_maker(cn)) &&
-        (a0 ? is_const_set_name(a0) || is_remove_const_name(a0) || is_autoload_name(a0) : !writer))
+        (a0 ? is_const_set_name(a0) || is_remove_const_name(a0) || is_autoload_name(a0) : !writer && !on_inst))
       x->copen = 1;
     if (is_code_eval_name(cn) && ac > 0) x->copen = 1;
     /* (the readers that read no class-side version) */

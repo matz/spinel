@@ -72,11 +72,13 @@ int new_recv_every_class(Compiler *c, int recv) {
   if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
     TyKind ct = infer_type(c, recv);
     if (ct != TY_POLY && ct != TY_CLASS) return 0;
-    /* (a Class one only where the program writes it once, with a value that is no record call: a builtin's
-       constant, `Struct.new(:a)`, and `S = Struct.new(:a) do ... end` before the walk names its class, build
-       what they name, where taken for every class each built every record of the program) */
-    if (ct == TY_CLASS) {
-      int w = rk == NK_ConstantReadNode ? const_writes_single(c, nt_str(c->nt, recv, "name")) : -1;
+    /* A qualified constant can hold a class value too (Box::K = Foo).
+       Leave builtin constants and direct record definitions to their own constructors. */
+    if (ct == TY_CLASS && rk == NK_ConstantPathNode) {
+      LocalVar *lv = comp_const_at(c, recv);
+      if (!lv || (lv->type != TY_CLASS && lv->type != TY_POLY) || const_node_builtin_name(c, recv)) return 0;
+    } else if (ct == TY_CLASS) {
+      int w = const_writes_single(c, nt_str(c->nt, recv, "name"));
       if (w < 0 || class_def_record(c->nt, w) >= 0) return 0;
     }
   }

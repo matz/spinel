@@ -11936,14 +11936,15 @@ static void lr_body_aliases(Compiler *c) {
   }
   if (!nal) { free(tgts); free(kids); return; }
   /* Collect unrecorded late/body include/prepend/extend calls (e.g. on a superclass, with extend,
-     or skipped by lr_body_mixins) so fixed-target checks cannot miss a mixin that runs later. */
+     or skipped by lr_body_mixins / lr_body_extends) so fixed-target checks cannot miss a mixin that runs later. */
   int nbmix = 0, cbmix = 0;
   LrBodyMix *bmix = NULL;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= r->n || !(r->bits[id] & LR_LATE)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_include_name(nm) && !is_prepend_name(nm) && !is_extend_name(nm))) continue;
-    if (nt_int(nt, id, "body_mixin_recorded", 0) && !nt_int(nt, id, "body_mixin_declined", 0)) continue;
+    if ((nt_int(nt, id, "body_mixin_recorded", 0) && !nt_int(nt, id, "body_mixin_declined", 0)) ||
+        (nt_int(nt, id, "body_extend_recorded", 0) && !nt_int(nt, id, "body_extend_declined", 0))) continue;
     int rv = nt_ref(nt, id, "receiver"), mcls = LR_UNKNOWN_CLASS, msg = 0, ntgt = 0;
     if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
       lr_call_side(c, par, r->n, id, -1, &mcls, &msg);
@@ -12443,15 +12444,132 @@ static int lr_const_ref_sure_before(Compiler *c, int ref, int cm, int depth) {
       st->may || st->partial || st->bmay || st->fmay || st->fpartial || st->kept) return 0;
   return 1;
 }
+/* True when DefNode `cm` is an instance method of a module (`module M`,
+   `Module.new { ... }`, `M.module_eval { ... }`), which register_includes /
+   register_extends clones into target classes, making explicit-target body
+   mixins depend on class order. */
+static int lr_def_is_module_imethod(Compiler *c, const int *par, int n, int cm) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  if (cm < 0 || cm >= n || nt_ref(nt, cm, "receiver") >= 0) return 0;
+  int fs = LR_FS_NONE, pend = lr_bform_pending(r);
+  int owner = lr_body_frame(c, par, n, cm, r->at[cm], 0, &fs, NULL);
+  lr_bform_miss(r, pend);
+  return fs == LR_FS_NONE && owner >= 0 && owner < c->nclasses && comp_class_is_module(c, &c->classes[owner]);
+}
+/* Resolve enclosing def `cm` and fixed target program class `cls` for a
+   method-body mixin call `id` (`include`/`prepend`/`extend`):
+   - `K.<op>(M)` with constant receiver in any method body (when !sclass),
+   - receiverless / `self.<op>(M)` inside `K.class_eval`/`module_eval`/
+     `class_exec`/`module_exec` in any method body (when !sclass), or
+   - receiverless / `self.<op>(M)` in a class method (and `class << self`
+     `include`/`prepend` when sclass).
+   Returns 1 on match with *out_cm and *out_cls populated, else 0. */
+static int lr_body_mixin_target(Compiler *c, const int *par, int id, int sclass, int *out_cm, int *out_cls) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  int rv = nt_ref(nt, id, "receiver");
+  int cm = -1, cls = -1;
+  if (!sclass && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
+    cm = lr_body_enclosing_def(nt, par, r->n, id);
+    if (cm < 0 || lr_def_is_module_imethod(c, par, r->n, cm) || !lr_const_ref_final(c, rv)) return 0;
+    cls = lr_body_const(c, rv, r->at[id], 1);
+    if (cls < 0) cls = const_node_class_index(c, rv);
+    if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm) ||
+        !lr_const_ref_sure_before(c, rv, cm, 0)) return 0;
+  } else if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+    int ce = !sclass ? lr_body_class_eval_call(nt, par, r->n, id) : -1;
+    if (ce >= 0) {
+      const char *cen = nt_str(nt, ce, "name");
+      int ce_ac = 0;
+      nt_call_args(nt, ce, &ce_ac);
+      int ce_rv = nt_ref(nt, ce, "receiver");
+      if (nt_safe_nav(nt, ce) || an_program_owns_class_eval(c) ||
+          (!is_class_exec_name(cen) && ce_ac > 0) ||
+          ce_rv < 0 || !nt_is_const_ref_kind(nt_kind(nt, ce_rv)) || !lr_const_ref_final(c, ce_rv))
+        return 0;
+      cm = lr_body_enclosing_def(nt, par, r->n, ce);
+      if (cm < 0 || lr_def_is_module_imethod(c, par, r->n, cm)) return 0;
+      cls = lr_body_const(c, ce_rv, r->at[ce], 1);
+      if (cls < 0) cls = const_node_class_index(c, ce_rv);
+      if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm) ||
+          !lr_const_ref_sure_before(c, ce_rv, cm, 0)) return 0;
+    } else {
+      cm = lr_body_cmethod(nt, par, r->n, id);
+      if (cm < 0) return 0;
+      /* Reject lambdas, proc/lambda/Proc.new/define_method/eval blocks, and
+         any block that may escape or rebind `self` onto another receiver. */
+      for (int p = par[id]; p >= 0 && p < r->n && p != cm; p = par[p]) {
+        NodeKind pk = nt_kind(nt, p);
+        if (pk == NK_LambdaNode) return 0;
+        if (pk == NK_BlockNode) {
+          int call = par[p];
+          if (call < 0 || call >= r->n || nt_kind(nt, call) != NK_CallNode ||
+              elab_opens_frame(nt, call) || elab_block_when(c, call, 1) != ELAB_BLK_NOW)
+            return 0;
+        }
+      }
+      int sg = 0;
+      lr_call_side(c, par, r->n, id, -1, &cls, &sg);
+      if (sg != sclass) return 0;
+    }
+  } else {
+    return 0;
+  }
+  *out_cm = cm;
+  *out_cls = cls;
+  return 1;
+}
+/* Shared eligibility checks for lr_body_mixins and lr_body_extends: verifies
+   statement/block shape, resolves target class and enclosing def, checks the
+   target class is an unsubclassed non-builtin program class (or module when
+   sclass) with an opening header and non-empty arguments, and verifies `nm`
+   is not overridden on the class side. */
+static int lr_body_mixin_prepare(Compiler *c, LrBodyModIdx *ix, const int *par,
+                                 int id, const char *nm, int sclass,
+                                 int *out_cm, int *out_cls, int *out_open,
+                                 const int **out_av, int *out_ac) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  if (nt_pass_flag(nt, id, NT_PF_MIXIN_BY_RECORD) || nt_safe_nav(nt, id)) return 0;
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && !(nt_kind(nt, blk) == NK_BlockArgumentNode &&
+                    nt_ref(nt, blk, "expression") >= 0 &&
+                    nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_NilNode))
+    return 0;
+  int list = par[id];
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  int in_sclass = par[list] >= 0 && par[list] < r->n && nt_kind(nt, par[list]) == NK_SingletonClassNode;
+  if (sclass != in_sclass) return 0;
+  int cm = -1, cls = -1;
+  if (!lr_body_mixin_target(c, par, id, sclass, &cm, &cls)) return 0;
+  if (cls < 0 || cls >= c->nclasses || (!sclass && comp_class_is_module(c, &c->classes[cls])) || lr_chain_open(c, cls)) return 0;
+  const char *cn = c->classes[cls].name;
+  if (!cn || builtin_class_id(cn) || is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME)) return 0;
+  if (lr_class_has_descendant(ix, c, cls)) return 0;
+  if (an_user_method_reaches(c, nm, 1)) return 0;
+  LrClass *kc0 = lr_class(r, cls);
+  if (!kc0 || kc0->nopen < 1) return 0;
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  if (ac <= 0) return 0;
+  *out_cm = cm;
+  *out_cls = cls;
+  *out_open = kc0->open[0].node;
+  *out_av = av;
+  *out_ac = ac;
+  return 1;
+}
+
 /* Method-body `include M` and `prepend M` calls targeting a fixed program
    class (no subclasses, constant program-module arguments, no included/
    prepended hook) — either receiverless / `self.` in a class method, explicit
    `K.include(M)` / `K.prepend(M)` in any method body, or receiverless / `self.`
-   inside `K.class_eval` / `K.module_eval` in a method body: recorded as
-   conditional LrMixin entries with .body = cm so register_includes /
-   register_prepends guard their method copies and mixin_ancestry_cells guards
-   ancestors / include? / is_a? / === with link cells set when the method body
-   runs (#10866 step 7). */
+   inside `K.class_eval` / `K.module_eval` / `K.class_exec` / `K.module_exec`
+   in a method body: recorded as conditional LrMixin entries with .body = cm so
+   register_includes / register_prepends guard their method copies and
+   mixin_ancestry_cells guards ancestors / include? / is_a? / === with link
+   cells set when the method body runs (#10866 step 7). */
 static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -12460,69 +12578,9 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
     if (id >= r->n) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_include_name(nm) && !is_prepend_name(nm))) continue;
-    if (nt_pass_flag(nt, id, NT_PF_MIXIN_BY_RECORD) || nt_safe_nav(nt, id)) continue;
-    int blk = nt_ref(nt, id, "block");
-    if (blk >= 0 && !(nt_kind(nt, blk) == NK_BlockArgumentNode &&
-                      nt_ref(nt, blk, "expression") >= 0 &&
-                      nt_kind(nt, nt_ref(nt, blk, "expression")) == NK_NilNode))
-      continue;
-    int list = par[id];
-    if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) continue;
-    int rv = nt_ref(nt, id, "receiver");
-    int cm = -1, cls = -1;
-    if (rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
-      cm = lr_body_enclosing_def(nt, par, r->n, id);
-      if (cm < 0 || !lr_const_ref_final(c, rv)) continue;
-      cls = lr_body_const(c, rv, r->at[id], 1);
-      if (cls < 0) cls = const_node_class_index(c, rv);
-      if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm) ||
-          !lr_const_ref_sure_before(c, rv, cm, 0)) continue;
-    } else if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
-      int ce = lr_body_class_eval_call(nt, par, r->n, id);
-      if (ce >= 0) {
-        const char *cen = nt_str(nt, ce, "name");
-        int ce_ac = 0;
-        nt_call_args(nt, ce, &ce_ac);
-        int ce_rv = nt_ref(nt, ce, "receiver");
-        if (nt_safe_nav(nt, ce) || an_program_owns_class_eval(c) ||
-            (!is_class_exec_name(cen) && ce_ac > 0) ||
-            ce_rv < 0 || !nt_is_const_ref_kind(nt_kind(nt, ce_rv)) || !lr_const_ref_final(c, ce_rv))
-          continue;
-        cm = lr_body_enclosing_def(nt, par, r->n, ce);
-        if (cm < 0) continue;
-        cls = lr_body_const(c, ce_rv, r->at[ce], 1);
-        if (cls < 0) cls = const_node_class_index(c, ce_rv);
-        if (cls < 0 || !lr_class_first_open_sure_before(c, cls, cm) ||
-            !lr_const_ref_sure_before(c, ce_rv, cm, 0)) continue;
-      } else {
-        cm = lr_body_cmethod(nt, par, r->n, id);
-        if (cm < 0) continue;
-        int in_dm = 0;
-        for (int p = par[id]; p >= 0 && p < r->n && p != cm; p = par[p]) {
-          if (nt_kind(nt, p) == NK_LambdaNode) { in_dm = 1; break; }
-          if (nt_kind(nt, p) == NK_BlockNode && par[p] >= 0 && par[p] < r->n && nt_kind(nt, par[p]) == NK_CallNode &&
-              (is_define_method_name(nt_str(nt, par[p], "name")) ||
-               nt_name_is(nt, par[p], SYM_DEFINE_SINGLETON_METHOD))) { in_dm = 1; break; }
-        }
-        if (in_dm) continue;
-        int sg = 0;
-        lr_call_side(c, par, r->n, id, -1, &cls, &sg);
-        if (sg) continue;
-      }
-    } else {
-      continue;
-    }
-    if (cls < 0 || cls >= c->nclasses || comp_class_is_module(c, &c->classes[cls]) || lr_chain_open(c, cls)) continue;
-    const char *cn = c->classes[cls].name;
-    if (!cn || builtin_class_id(cn) || is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME)) continue;
-    if (lr_class_has_descendant(ix, c, cls)) continue;
-    if (an_user_method_reaches(c, nm, 1)) continue;
-    LrClass *kc0 = lr_class(r, cls);
-    if (!kc0 || kc0->nopen < 1) continue;
-    int open_node = kc0->open[0].node;
-    int ac = 0;
-    const int *av = nt_call_args(nt, id, &ac);
-    if (ac <= 0) continue;
+    int cm = -1, cls = -1, open_node = -1, ac = 0;
+    const int *av = NULL;
+    if (!lr_body_mixin_prepare(c, ix, par, id, nm, 0, &cm, &cls, &open_node, &av, &ac)) continue;
     LrMixKind kind = is_prepend_name(nm) ? LR_PREPEND : LR_INCLUDE;
     const char *hook = kind == LR_PREPEND ? "prepended" : "included";
     const char *feat = kind == LR_PREPEND ? "prepend_features" : "append_features";
@@ -12550,9 +12608,8 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
         kc->mix = lr_grow(kc->mix, &kc->cmix, kc->nmix, sizeof *kc->mix);
         kc->mix[kc->nmix++] = (LrMixin){ id, kind, mods[i], av[i], .cond = 1, .applied = 0,
                                          .open = open_node, .unplaced = 1, .may = 1, .body = cm };
-        if (kind == LR_EXTEND) kc->has_extend = 1;
         r->hgen++;
-        lr_chain_invalidate(r, cls, elab_mix_on_singleton(kind));
+        lr_chain_invalidate(r, cls, 0);
       }
       nt_node_set_int((NodeTable *)nt, id, "body_mixin_recorded", 1);
     }
@@ -12610,12 +12667,16 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
     }
   }
 }
-/* Method-body `extend M` (and `self.extend M`) calls, and `prepend M` and
-   `include M` in a `class << self` there (of a module too), in class methods of a
-   fixed program class (no subclasses, constant program-module arguments, no
-   hook of the mixin's kind, `extended`/`extend_object` for an extend): recorded as conditional LrMixin entries
-   with .body = cm so register_extends guards their class-method copies and
-   ancestry checks with link cells set when the method body runs (#10866 step 7). */
+/* Method-body `extend M` (receiverless / `self.` in a class method, explicit
+   `K.extend(M)` in any method body, or receiverless / `self.` inside
+   `K.class_eval` / `K.module_eval` / `K.class_exec` / `K.module_exec` in a
+   method body), and `prepend M` and `include M` in a `class << self` in a
+   class method (of a module too), targeting a fixed program class (no
+   subclasses, constant program-module arguments, no hook of the mixin's kind,
+   `extended`/`extend_object` for an extend): recorded as conditional LrMixin
+   entries with .body = cm so register_extends guards their class-method copies
+   and ancestry checks with link cells set when the method body runs (#10866
+   step 7). */
 static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -12628,38 +12689,9 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
        extend of the class, a prepend goes ahead of its class methods) */
     int sclass = is_include_name(nm) || is_prepend_name(nm);
     if (!sclass && !is_extend_name(nm)) continue;
-    int rv = nt_ref(nt, id, "receiver");
-    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) continue;
-    int cm = lr_body_cmethod(nt, par, r->n, id);
-    if (cm < 0) continue;
-    int in_dm = 0;
-    for (int p = par[id]; p >= 0 && p < r->n && p != cm; p = par[p]) {
-      if (nt_kind(nt, p) == NK_BlockNode && par[p] >= 0 && par[p] < r->n && nt_kind(nt, par[p]) == NK_CallNode &&
-          is_define_method_name(nt_str(nt, par[p], "name"))) { in_dm = 1; break; }
-    }
-    if (in_dm) continue;
-    int list = par[id];
-    if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) continue;
-    int in_sclass = par[list] >= 0 && par[list] < r->n && nt_kind(nt, par[list]) == NK_SingletonClassNode;
-    if (sclass != in_sclass) continue;
-    int cls = -1, sg = 0;
-    lr_call_side(c, par, r->n, id, -1, &cls, &sg);
-    if (sg != sclass || cls < 0 || cls >= c->nclasses || (!sclass && comp_class_is_module(c, &c->classes[cls])) || lr_chain_open(c, cls)) continue;
-    const char *cn = c->classes[cls].name;
-    if (!cn || builtin_class_id(cn) || is_builtin_reopen_name(cn) || is_builtin_module_name(cn) || sp_streq(cn, CLASS_REOPEN_NAME)) continue;
-    if (lr_class_has_descendant(ix, c, cls)) continue;
-    if (an_user_method_reaches(c, nm, 1)) continue;
-    LrClass *kc0 = lr_class(r, cls);
-    if (!kc0 || kc0->nopen < 1) continue;
-    int open_node = kc0->open[0].node;
-    int blk = nt_ref(nt, id, "block");
-    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
-      int ex = nt_ref(nt, blk, "expression");
-      if (ex < 0 || nt_kind(nt, ex) != NK_NilNode) continue;
-    }
-    int ac = 0;
-    const int *av = nt_call_args(nt, id, &ac);
-    if (ac <= 0) continue;
+    int cm = -1, cls = -1, open_node = -1, ac = 0;
+    const int *av = NULL;
+    if (!lr_body_mixin_prepare(c, ix, par, id, nm, sclass, &cm, &cls, &open_node, &av, &ac)) continue;
     int ok = 1;
     const char *const hook = is_prepend_name(nm) ? "prepended" : sclass ? "included" : "extended";
     const char *const feat = is_prepend_name(nm) ? "prepend_features" : sclass ? "append_features" : "extend_object";

@@ -546,8 +546,7 @@ static int stmt_declares(Compiler *c, int st, int depth) {
     return nt_kind(nt, nt_ref(nt, st, "new_name")) == NK_SymbolNode &&
            nt_kind(nt, nt_ref(nt, st, "old_name")) == NK_SymbolNode;
   /* (the compiler's own write of a version cell, ahead of the undef or def it counts) */
-  if (k == NK_GlobalVariableWriteNode)
-    return !strncmp(nt_str(nt, st, "name"), "$__spinel_ver_", 14) && nt_kind(nt, nt_ref(nt, st, "value")) == NK_IntegerNode;
+  if (k == NK_GlobalVariableWriteNode) return cplan_is_ver_cell_write(nt, st);
   if (nt_is_module_body_kind(k)) {
     if (!module_header_declares(nt, st)) return 0;
     int body = nt_ref(nt, st, "body"), n = 0;
@@ -27342,9 +27341,53 @@ int cplan_method_value_read(Compiler *c, int mi) {
    define_singleton_method's block), by
    a call of that method that reads it, or by any reader where a Symbol or a String names the method (elab_name_spelled,
    past the name the definer of a block gives it: a send of a name only the run tells is refused, reject_runtime_send)? */
+/* True for a synthetic `$__spinel_ver_* = <int>` version-cell write node. */
+int cplan_is_ver_cell_write(const NodeTable *nt, int st) {
+  if (st < 0 || nt_kind(nt, st) != NK_GlobalVariableWriteNode) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  return nm && strncmp(nm, "$__spinel_ver_", 14) == 0 &&
+         nt_kind(nt, nt_ref(nt, st, "value")) == NK_IntegerNode;
+}
 static int cplan_definer_value_used(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
+  /* `emit_stmt_node` lowers `&&` / `||` through `emit_expr`, and
+     `stmt_tail_has_body_mixin` caps wrapper nesting at
+     CPLAN_BODY_MIXIN_MAX_DEPTH. Treat a guarded method-body mixin or extend
+     inside a logical operator or deeper wrapper chain as value-used so
+     call_plan and codegen never disagree. */
+  if (elab_body_mixin_guarded(c, id) || elab_body_extend_guarded(c, id)) {
+    int wdepth = 0;
+    for (int v = id, p = par && id >= 0 && id < nt->count ? par[id] : -1;
+         p >= 0 && p < nt->count; v = p, p = par[p]) {
+      NodeKind pk = nt_kind(nt, p);
+      if (pk == NK_AndNode || pk == NK_OrNode) return 1;
+      if (pk == NK_StatementsNode) {
+        int sn = 0;
+        const int *sv = nt_arr(nt, p, "body", &sn);
+        while (sn > 0 && cplan_is_ver_cell_write(nt, sv[sn - 1])) sn--;
+        if (sn > 0 && sv[sn - 1] == v) continue;
+        break;
+      }
+      if (++wdepth > CPLAN_BODY_MIXIN_MAX_DEPTH) return 1;
+      if (pk == NK_BeginNode) {
+        if (nt_ref(nt, p, "ensure_clause") == v) break;
+        continue;
+      }
+      if (pk == NK_ParenthesesNode || pk == NK_RescueNode || pk == NK_ElseNode ||
+          pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_CaseNode || pk == NK_WhenNode ||
+          pk == NK_CaseMatchNode || pk == NK_InNode || pk == NK_RescueModifierNode) continue;
+      if (pk == NK_BlockNode && par[p] >= 0 && par[p] < nt->count &&
+          nt_kind(nt, par[p]) == NK_CallNode && nt_ref(nt, par[p], "block") == p &&
+          nt_name_has(nt, par[p], BN_CLASS_EVAL_FAMILY)) continue;
+      if (pk == NK_CallNode && nt_ref(nt, p, "block") == v &&
+          nt_name_has(nt, p, BN_CLASS_EVAL_FAMILY)) continue;
+      if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == v &&
+          nt_kind(nt, v) == NK_ParenthesesNode && nt_int(nt, v, "self_rebound", 0) &&
+          nt_name_is(nt, p, SYM_ITSELF)) continue;
+      break;
+    }
+  }
   if (!cplan_value_read(c, par, id)) return 0;
   VpUp up = {0};
   NodeKind k;

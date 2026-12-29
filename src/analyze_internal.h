@@ -85,7 +85,7 @@ int proc_method_targets_known(Compiler *c, int recv);
 int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
 int an_range_node_ends(Compiler *c, int n);          /* literal or single-def local Range with finite non-nil ends */
-int an_range_shape_may_be_open(Compiler *c, int recv); /* literal or single-def local Range that may be open or Float-ended */
+int an_range_shape_may_be_open(Compiler *c, int recv); /* 1 unless recv is shown to be a bounded non-Float Range */
 int an_range_end_integer(Compiler *c, int n);        /* Range end shown to be Integer/Bignum (or nil), never Float/Object */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);
 int *an_parent_map(const NodeTable *nt);

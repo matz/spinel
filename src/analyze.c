@@ -20876,9 +20876,235 @@ int an_range_node_ends(Compiler *c, int n) {
   if (ht == TY_POLY && !an_range_end_integer(c, hi)) return 0;
   return 1;
 }
+static int an_range_scope_reaches(Compiler *c, Scope *ws, const Scope *os) {
+  for (int up = 0; ws && up <= c->nscopes; up++) {
+    if (ws == os) return 1;
+    ws = ws->env_host > 0 && ws->env_host <= c->nscopes ? &c->scopes[ws->env_host - 1] : NULL;
+  }
+  return 0;
+}
+static int an_range_scope_has_indirect_caller(Compiler *c, const Scope *os) {
+  const NodeTable *nt = c->nt;
+  const char *nm = os->name;
+  const char *un = comp_scope_user_name(os);
+  if (!nm || !un || !sp_streq(un, nm) || os->alias_of || os->shadow_user || os->ts_source)
+    return 1;
+  if (os->def_node < 0 || nt_kind(nt, os->def_node) != NK_DefNode)
+    return 1;
+  if (sp_streq(nm, "initialize") || an_protocol_method_name(nm) ||
+      sp_streq(nm, "method_missing") || sp_streq(nm, "respond_to_missing?") || sp_streq(nm, "==="))
+    return 1;
+  if (an_aliases_name(c, nm, NULL) || an_alias_by_old_first(c, nm) >= 0)
+    return 1;
+  for (int r = 0; method_object_maker_names[r]; r++) {
+    if (an_aliases_name(c, method_object_maker_names[r], NULL)) return 1;
+    for (int u = an_calls_named_first(c, method_object_maker_names[r]); u >= 0; u = an_calls_named_next(u)) {
+      int an = 0; const int *av = nt_call_args(nt, u, &an);
+      const char *lit = an > 0 ? an_literal_name(nt, av[0]) : NULL;
+      if (!lit || sp_streq(lit, nm) || sp_streq(lit, "alias_method") ||
+          is_send_family(lit) || is_method_object_maker(lit))
+        return 1;
+    }
+  }
+  for (int r = 0; send_family_names[r]; r++) {
+    if (an_aliases_name(c, send_family_names[r], NULL)) return 1;
+    for (int u = an_calls_named_first(c, send_family_names[r]); u >= 0; u = an_calls_named_next(u)) {
+      int an = 0; const int *av = nt_call_args(nt, u, &an);
+      const char *lit = an > 0 ? an_literal_name(nt, av[0]) : NULL;
+      if (!lit || sp_streq(lit, nm) || sp_streq(lit, "alias_method") ||
+          is_send_family(lit) || is_method_object_maker(lit))
+        return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_CallTargetNode, id) {
+    const char *w = nt_wname(nt, id);
+    if (w && sp_streq(w, nm)) return 1;
+  }
+  static const NodeKind opw[3] = { NK_CallOrWriteNode, NK_CallAndWriteNode, NK_CallOperatorWriteNode };
+  for (int k = 0; k < 3; k++) {
+    NT_FOREACH_KIND(nt, opw[k], id) {
+      const char *w = nt_str(nt, id, "write_name");
+      if (w && sp_streq(w, nm)) return 1;
+      if (opw[k] == NK_CallOperatorWriteNode) {
+        const char *op = nt_str(nt, id, "binary_operator");
+        if (op && sp_streq(op, nm)) return 1;
+      }
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba) {
+    int ex = nt_ref(nt, ba, "expression");
+    if (ex < 0) continue;
+    if (nt_kind(nt, ex) == NK_SymbolNode) {
+      const char *sn = nt_str(nt, ex, "value");
+      if (sn && sp_streq(sn, nm)) return 1;
+    } else if (infer_type(c, ex) == TY_SYMBOL) {
+      return 1;
+    }
+  }
+  static const NodeKind sk[2] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int k = 0; k < 2; k++) {
+    NT_FOREACH_KIND(nt, sk[k], id) {
+      Scope *ss = comp_scope_of(c, id);
+      const char *sn = ss ? comp_scope_user_name(ss) : NULL;
+      if (!sn || sp_streq(sn, nm)) return 1;
+    }
+  }
+  return 0;
+}
+static int an_range_shape_may_be_open_at(Compiler *c, int recv, int depth, int *budget,
+                                         int *seen_sc, int *seen_pi, int nseen) {
+  const NodeTable *nt = c->nt;
+  if (depth > 8 || *budget <= 0) return 1;
+  (*budget)--;
+  recv = nt_paren_single(nt, recv);
+  if (recv < 0) return 1;
+  NodeKind k = nt_kind(nt, recv);
+  if (k == NK_RangeNode) return !an_range_node_ends(c, recv);
+  if (k == NK_ParenthesesNode) {
+    int body = nt_ref(nt, recv, "body");
+    return body < 0 || an_range_shape_may_be_open_at(c, body, depth + 1, budget, seen_sc, seen_pi, nseen);
+  }
+  if (k == NK_StatementsNode) {
+    int n = 0; const int *b = nt_arr(nt, recv, "body", &n);
+    return n == 0 || an_range_shape_may_be_open_at(c, b[n - 1], depth + 1, budget, seen_sc, seen_pi, nseen);
+  }
+  if (k == NK_BeginNode) {
+    int el = nt_ref(nt, recv, "else_clause");
+    if (an_range_shape_may_be_open_at(c, el >= 0 ? el : nt_ref(nt, recv, "statements"), depth + 1, budget, seen_sc, seen_pi, nseen))
+      return 1;
+    for (int rc = nt_ref(nt, recv, "rescue_clause"), d = 0; rc >= 0; rc = nt_ref(nt, rc, "subsequent"), d++)
+      if (d >= 64 || an_range_shape_may_be_open_at(c, nt_ref(nt, rc, "statements"), depth + 1, budget, seen_sc, seen_pi, nseen))
+        return 1;
+    return 0;
+  }
+  if (k == NK_RescueModifierNode) {
+    return an_range_shape_may_be_open_at(c, nt_ref(nt, recv, "expression"), depth + 1, budget, seen_sc, seen_pi, nseen) ||
+           an_range_shape_may_be_open_at(c, nt_ref(nt, recv, "rescue_expression"), depth + 1, budget, seen_sc, seen_pi, nseen);
+  }
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    int st = nt_ref(nt, recv, "statements");
+    int el = nt_ref(nt, recv, k == NK_IfNode ? "subsequent" : "else_clause");
+    if (el < 0 && k == NK_IfNode) el = nt_ref(nt, recv, "else_clause");
+    return an_range_shape_may_be_open_at(c, st, depth + 1, budget, seen_sc, seen_pi, nseen) ||
+           an_range_shape_may_be_open_at(c, el, depth + 1, budget, seen_sc, seen_pi, nseen);
+  }
+  if (k == NK_ElseNode)
+    return an_range_shape_may_be_open_at(c, nt_ref(nt, recv, "statements"), depth + 1, budget, seen_sc, seen_pi, nseen);
+  if (k == NK_CaseNode) {
+    int el = nt_ref(nt, recv, "else_clause");
+    if (el < 0 || an_range_shape_may_be_open_at(c, el, depth + 1, budget, seen_sc, seen_pi, nseen))
+      return 1;
+    int nw = 0; const int *whens = nt_arr(nt, recv, "conditions", &nw);
+    for (int i = 0; i < nw; i++)
+      if (an_range_shape_may_be_open_at(c, nt_ref(nt, whens[i], "statements"), depth + 1, budget, seen_sc, seen_pi, nseen))
+        return 1;
+    return 0;
+  }
+  if (k == NK_CaseMatchNode) {
+    int ni = 0; const int *ins = nt_arr(nt, recv, "conditions", &ni);
+    int el = nt_ref(nt, recv, "else_clause");
+    if (ni == 0 && el < 0) return 1;
+    if (el >= 0 && an_range_shape_may_be_open_at(c, el, depth + 1, budget, seen_sc, seen_pi, nseen))
+      return 1;
+    for (int i = 0; i < ni; i++)
+      if (an_range_shape_may_be_open_at(c, nt_ref(nt, ins[i], "statements"), depth + 1, budget, seen_sc, seen_pi, nseen))
+        return 1;
+    return 0;
+  }
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, recv, "name");
+    int rc = nt_ref(nt, recv, "receiver");
+    if (nm && sp_streq(nm, "new") && rc >= 0 && const_recv_core_class(c, rc) == CORE_RANGE &&
+        nt_ref(nt, recv, "block") < 0) {
+      int an = 0; const int *av = nt_call_args(nt, recv, &an);
+      if (an < 2 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING))
+        return 1;
+      if (demr_range_end_may_be_nil(c, nt, av[0], 0) || demr_range_end_may_be_nil(c, nt, av[1], 0))
+        return 1;
+      TyKind ht = infer_type(c, av[1]);
+      if (infer_end_is_float_inf(c, av[1]) || ht == TY_FLOAT) return 1;
+      if (ht == TY_POLY && !an_range_end_integer(c, av[1])) return 1;
+      return 0;
+    }
+    return 1;
+  }
+  if (k == NK_LocalVariableReadNode) {
+    const char *ln = nt_str(nt, recv, "name");
+    Scope *ls = ln ? comp_scope_of(c, recv) : NULL;
+    LocalVar *lv = ls ? scope_local(ls, ln) : NULL;
+    if (!lv) return 1;
+    Scope *os = (lv->owner >= 0 && lv->owner < c->nscopes) ? &c->scopes[lv->owner] : ls;
+    LocalVar *olv = scope_local(os, ln);
+    if (!olv) olv = lv;
+    if (olv->is_block_param || olv->maybe_unset) return 1;
+    int saw = 0;
+    for (int w = comp_lvw_first(c, ln); w >= 0; w = comp_lvw_next(c, w)) {
+      NodeKind wk = nt_kind(nt, w);
+      const char *wn = nt_str(nt, w, "name");
+      if (!comp_is_local_write(wk) || !wn || !sp_streq(wn, ln)) continue;
+      Scope *ws = comp_scope_of(c, w);
+      if (!ws || !an_range_scope_reaches(c, ws, os)) continue;
+      saw = 1;
+      if (wk != NK_LocalVariableWriteNode ||
+          an_range_shape_may_be_open_at(c, nt_ref(nt, w, "value"), depth + 1, budget, seen_sc, seen_pi, nseen))
+        return 1;
+    }
+    if (olv->is_param) {
+      int osi = (int)(os - c->scopes);
+      int pi = -1;
+      for (int i = 0; i < os->nparams; i++)
+        if (os->pnames[i] && sp_streq(os->pnames[i], ln)) { pi = i; break; }
+      if (pi < 0 || osi == 0 || !os->name) return 1;
+      if ((os->rest_idx >= 0 && pi >= os->rest_idx) || (os->kwrest_idx >= 0 && pi >= os->kwrest_idx))
+        return 1;
+      for (int i = 0; i < nseen; i++)
+        if (seen_sc[i] == osi && seen_pi[i] == pi) return 0;
+      if (nseen >= 8) return 1;
+      if (an_range_scope_has_indirect_caller(c, os)) return 1;
+      int pn = nt_ref(nt, os->def_node, "parameters");
+      if (pn >= 0) {
+        int nr = 0, no = 0, np = 0;
+        nt_arr(nt, pn, "requireds", &nr);
+        nt_arr(nt, pn, "optionals", &no);
+        nt_arr(nt, pn, "posts", &np);
+        if (np > 0 || pi >= nr + no) return 1;
+      }
+      seen_sc[nseen] = osi;
+      seen_pi[nseen] = pi;
+      nseen++;
+      if (os->pdefault && os->pdefault[pi] >= 0 &&
+          an_range_shape_may_be_open_at(c, os->pdefault[pi], depth + 1, budget, seen_sc, seen_pi, nseen))
+        return 1;
+      int seen_call = 0;
+      for (int id = an_calls_named_first(c, os->name); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode) continue;
+        int an = 0; const int *av = nt_call_args(nt, id, &an);
+        if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING))
+          return 1;
+        if (pi >= an) {
+          if (os->pdefault && os->pdefault[pi] >= 0) seen_call = 1;
+          continue;
+        }
+        TyKind at = infer_type(c, av[pi]);
+        if (at != TY_RANGE && at != TY_POLY && at != TY_UNKNOWN) continue;
+        seen_call = 1;
+        if (an_range_shape_may_be_open_at(c, av[pi], depth + 1, budget, seen_sc, seen_pi, nseen))
+          return 1;
+      }
+      if (!seen_call && !(os->pdefault && os->pdefault[pi] >= 0)) return 1;
+      return 0;
+    }
+    if (!saw) {
+      int rn = local_sole_range_scoped(c, recv);
+      return rn < 0 || !an_range_node_ends(c, rn);
+    }
+    return 0;
+  }
+  return 1;
+}
 int an_range_shape_may_be_open(Compiler *c, int recv) {
-  int rn = an_range_shape_node(c, recv);
-  return rn >= 0 && !an_range_node_ends(c, rn);
+  int seen_sc[8], seen_pi[8], budget = 128;
+  return an_range_shape_may_be_open_at(c, recv, 0, &budget, seen_sc, seen_pi, 0);
 }
 static int demr_finite_enum_source_at(Compiler *c, NodeTable *nt, int recv, int depth) {
   if (depth > 4) return 0;

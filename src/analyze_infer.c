@@ -2002,36 +2002,25 @@ int loop_answers_nil(Compiler *c, int v) {
   return v >= 0 && nt_is_while_or_until_kind(nt_kind(nt, v)) && !loop_has_valued_break(c, v);
 }
 
-/* Does the try e of a rescue modifier, typed nil, answer that nil on some
-   path rather than only diverge? A value position of it -- through an if's,
-   unless's or case's arms and a begin's body, rescues and else (never
-   its ensure), so `(x if c)` and `(c ? x : y)` are asked arm by arm -- that is nil by absence (a missing
-   else, `()`), a literal nil, a while or until with no `break v`
-   (loop_answers_nil), a yield (or a `blk.call`) whose block answers nil, a
-   read of an ivar nothing sets (ivar_never_set_in), or a call that reaches
-   a method of the program's (call_reaches_program_method: one answering
-   such a read, or a literal nil), or a `then` or File.open that answers
-   its block's nil (file_open_answer_block). Any other nil-typed position is taken as
-   one that diverges (a raise the folder has turned into a call); a walk
-   that gives up answers yes, the boxed join. */
+/* Return 1 when nil-typed rescue-modifier try expression e can evaluate to
+   nil on some path. Walk value positions through if, unless, case, case/in,
+   and begin (body, rescues, else): a missing branch, a walk that gives up,
+   or a concrete-typed expression where cplan_diverges and
+   loop_never_completes are 0 produces nil. */
 typedef struct { Compiler *c; int hit; } RmodNilWalk;
 static int rmod_nil_leaf(const VpLeaf *l, void *ud) {
   RmodNilWalk *w = (RmodNilWalk *)ud;
-  const NodeTable *nt = w->c->nt;
   int n = l->node;
   if (l->kind == VPK_NIL || l->kind == VPK_GAVE_UP) w->hit = 1;
-  else if (l->kind == VPK_EXPR)
-    w->hit = is_yield_or_blk_param_call(w->c, n) || nt_kind(nt, n) == NK_NilNode || loop_answers_nil(w->c, n) ||
-             nt_kind(nt, n) == NK_InstanceVariableReadNode ||
-             (nt_kind(nt, n) == NK_CallNode && call_reaches_program_method(w->c, n)) ||
-             file_open_answer_block(w->c, n) >= 0 ||
-             (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && is_then_alias(nt_str(nt, n, "name")) &&
-              nt_ref(nt, n, "block") >= 0 && nt_kind(nt, nt_ref(nt, n, "block")) == NK_BlockNode);
+  else if (l->kind == VPK_EXPR) {
+    TyKind t = w->c->repr_sealed ? comp_ntype(w->c, n) : infer_type(w->c, n);
+    w->hit = !cplan_diverges(w->c, n, -1, -1) && !loop_never_completes(w->c, n) && !ty_is_unknown_or_void(t);
+  }
   return w->hit;
 }
 int rescue_try_answers_nil(Compiler *c, int e) {
   RmodNilWalk w = { c, 0 };
-  if (e >= 0) for_each_value_position(c->nt, e, VPS_IF | VPS_UNLESS | VPS_CASE | VPS_BEGIN, rmod_nil_leaf, &w);
+  if (e >= 0) for_each_value_position(c->nt, e, VPS_IF | VPS_UNLESS | VPS_CASE | VPS_CASE_IN | VPS_BEGIN, rmod_nil_leaf, &w);
   return w.hit;
 }
 
@@ -3825,9 +3814,10 @@ static int range_lit_endless_x(Compiler *c, int recv, int inf) {
   const NodeTable *nt = c->nt;
   int rnode = range_lit_node(c, recv);
   int lo = rnode >= 0 ? nt_ref(nt, rnode, "left") : -1;
-  if (lo < 0 || nt_kind(nt, lo) == NK_NilNode) return 0;
+  if (lo < 0 || nt_kind(nt, lo) == NK_NilNode || infer_type(c, lo) == TY_NIL) return 0;
   int hi = nt_ref(nt, rnode, "right");
-  return hi < 0 || (inf && infer_end_is_float_inf(c, hi) && infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT);
+  return hi < 0 || nt_kind(nt, hi) == NK_NilNode || infer_type(c, hi) == TY_NIL ||
+         (inf && infer_end_is_float_inf(c, hi) && infer_type(c, lo) == TY_INT);
 }
 int range_lit_beginless(Compiler *c, int recv) {
   int node = range_lit_node(c, recv);
@@ -3929,6 +3919,8 @@ static int range_each_is_external(Compiler *c, int id) {
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
               sp_streq(m, "lazy") || (sp_streq(m, "sum") && nt_ref(nt, n, "block") >= 0) ||
+              ((sp_streq(m, "slice_before") || sp_streq(m, "slice_after")) && nt_ref(nt, n, "block") < 0 &&
+               an_range_shape_may_be_open(c, nt_ref(nt, id, "receiver"))) ||
               /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
                  Enumerator an Array's blockless each answers does) */
               range_each_array_only(m))) return 1;
@@ -17086,6 +17078,9 @@ static int range_end_integer_d(Compiler *c, int n, RangeEndInts *in) {
 static int range_end_integer(Compiler *c, int n) {
   RangeEndInts in = { .n = 0 };
   return n < 0 || range_end_integer_d(c, n, &in);
+}
+int an_range_end_integer(Compiler *c, int n) {
+  return n >= 0 && range_end_integer(c, n);
 }
 
 /* The kind of an empty `[]`, or of a bare `Array.new`, which carries no

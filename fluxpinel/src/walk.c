@@ -696,6 +696,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     if (!single && fx_singleton_frozen(rv)) fx_raise_frozen(rv);
     if (!k) k = fx_singleton_of(rv, 1);
     if (!k) sp_raise_cls("TypeError", "can't define singleton");
+    fx_redefines_compiled(k, single, name, &def->base, FX_OVER_ALL);
     FxMethod *sm = fx_method_new(FX_M_DEF, name, def, 0, k);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
@@ -708,6 +709,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     int own_class = f->self.tag == SP_TAG_NIL || f->self.tag == SP_TAG_BOOL;
     FxClass *sk = own_class ? fx_class_of(f->self) : fx_singleton_of(f->self, 1);
     if (!sk) sp_raise_cls("TypeError", "can't define singleton");
+    fx_redefines_compiled(sk, 0, name, &def->base, FX_OVER_ALL);
     FxMethod *sm = fx_method_new(FX_M_DEF, name, def, 0, sk);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
@@ -718,6 +720,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
   /* in class << obj of a frozen object */
   sp_RbVal of;
   if (k->singleton && !k->attached && fx_singleton_owner(k, &of) && fx_singleton_frozen(of)) fx_raise_frozen(of);
+  fx_redefines_compiled(k, f->singleton_defs == 1 || f->singleton_defs == 4, name, &def->base, FX_OVER_ALL);
   FxMethod *m = fx_method_new(FX_M_DEF, name, def, 0, k);
   m->lexical = f->cref;
   m->nest = fx_frame_nest(f);

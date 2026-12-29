@@ -13424,8 +13424,12 @@ static int value_handed_on_d(VhoCtx *ctx, int u, int chosen, int depth) {
     /* a condition, a pattern, a `when` or `in` clause's tests */
     if (pk == NK_CaseNode && nt_ref(nt, p, "predicate") == up.node && ctx->is_const &&
         (vho_user_compares(ctx) || !vho_static_when_tests(ctx, p))) return 1;
+    if (pk == NK_WhenNode) {
+      int cs = parent[p];
+      return chosen && cs >= 0 && nt_kind(nt, cs) == NK_CaseNode && nt_ref(nt, cs, "predicate") >= 0;
+    }
     if (pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_CaseNode || pk == NK_CaseMatchNode ||
-        pk == NK_WhenNode || pk == NK_InNode)
+        pk == NK_InNode)
       return 0;
     if (pk == NK_InterpolatedStringNode || pk == NK_InterpolatedSymbolNode ||
         pk == NK_InterpolatedXStringNode || pk == NK_InterpolatedRegularExpressionNode ||
@@ -31976,6 +31980,10 @@ int block_rest_unbound_name(const char *nm) {
   for (int k = 0; nm && no_rest[k]; k++) if (sp_streq(nm, no_rest[k])) return 1;
   return 0;
 }
+/* Does the builtin iterator `nm` leave its block unrun beside an argument (`count(x) { }`, `all?(pattern) { }`)? */
+static int block_unrun_beside_arg(const char *nm) {
+  return sp_streq(nm, "count") || sp_streq(nm, "find_index") || sp_streq(nm, "index") || is_quantifier(nm);
+}
 void check_block_rest_support(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -31986,6 +31994,7 @@ void check_block_rest_support(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     if (!block_rest_unbound_name(nm)) continue;
+    if (block_unrun_beside_arg(nm) && nt_ref(nt, id, "arguments") >= 0) continue;
     if (an_adjacent_predicate_mode(c, id)) continue;
     int recv = nt_ref(nt, id, "receiver");
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;

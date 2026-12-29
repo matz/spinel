@@ -13410,17 +13410,45 @@ static int emit_obj_reader_recv_open(Compiler *c, const NodeTable *nt, int recv,
   return 1;
 }
 
+/* Evaluate recv (when >= 0) and argv[0..argc-1] for side effects in order,
+   keeping each operand's prelude inside b rather than leaking it into g_pre. */
+void emit_operands_for_effect_isolated(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
+  for (int k = recv >= 0 ? -1 : 0; k < argc; k++) {
+    Buf eb = {0}, pre = {0}, *sv_pre = cg_pre_capture(&pre);
+    emit_expr_for_effect(c, k < 0 ? recv : argv[k], &eb);
+    cg_pre_restore(sv_pre);
+    buf_drain_to(&pre, b);
+    buf_puts(b, "(void)("); buf_drain_to(&eb, b); buf_puts(b, "); ");
+  }
+}
+
 /* See codegen_internal.h. */
 int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *argv, int takes, Buf *b) {
   if (argc == takes || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_BLOCK)) return 0;
   if (argc > 0 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode && nt_hash_has_splat(c->nt, argv[argc - 1])) return 0;
   buf_puts(b, "({ ");
-  for (int k = recv >= 0 ? -1 : 0; k < argc; k++) {
-    buf_puts(b, "(void)("); emit_expr_for_effect(c, k < 0 ? recv : argv[k], b); buf_puts(b, "); ");
-  }
+  emit_operands_for_effect_isolated(c, recv, argc, argv, b);
   buf_printf(b, "sp_raise_cls(\"ArgumentError\","
                 " \"wrong number of arguments (given %d, expected %d)\"); %s; })",
              argc, takes, raise_tail_c(c, id, repr_as_ty(c, id)));
+  return 1;
+}
+
+/* A reader of cid's called with a count it does not take. The refusal is the reader's own: where a subclass's def of
+   the name may take the call, it is the default arm of the dispatch on the runtime class. recv -1: a call on self. */
+int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, int recv, TyKind rt,
+                                     int argc, const int *argv, Buf *b) {
+  int own_h = native_handle_wanted(c, id);
+  TyKind ty = own_h ? TY_STRING : repr_as_ty(c, id);
+  const char *al = comp_resolve_alias(c, cid, name);
+  if (comp_ty_value_obj(c, rt) || (al && !sp_streq(al, name)) || !reader_override_arms(c, id, cid, name, ty))
+    return emit_attr_count_refusal(c, id, recv, argc, argv, 0, b);
+  Buf refused = {0}, self = {0};
+  if (!emit_attr_count_refusal(c, id, -1, argc, argv, 0, &refused)) return 0;
+  int wrapped = recv >= 0 && emit_obj_reader_recv_open(c, c->nt, recv, rt, &self, b);
+  emit_reader_override_dispatch(c, id, cid, name, recv >= 0 ? self.p : g_cg.self.self, refused.p, ty, own_h, 0, b);
+  if (wrapped) buf_puts(b, "; })");
+  free(refused.p); free(self.p);
   return 1;
 }
 
@@ -13431,7 +13459,7 @@ static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable 
   MethodLookup rml = { .def_class = -1 };
   if (!call_attr_target(c, id, cid, name, 0, &rml)) return 0;
   int rdc = rml.def_class;
-  if (emit_attr_count_refusal(c, id, recv, argc, argv, 0, b)) return 1;
+  if (argc && emit_reader_count_refusal(c, id, cid, name, recv, rt, argc, argv, b)) return 1;
   const char *rn2 = comp_resolve_alias(c, cid, name);
   int rcls = rdc >= 0 ? rdc : cid;
   HolderRef rdh;
@@ -18486,7 +18514,7 @@ static void emit_class_ivar_computed_set(Compiler *c, int tv, const char *syv, c
 static void emit_class_ivar_list_arm(Compiler *c, int tv, Buf *b) {
   if (!c->bivar_table) return;
   char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
-  buf_printf(b, " if (_t%d.tag == SP_TAG_CLASS) { _ivl%d = sp_bivar_list(_t%d); switch (", tv, tv, tv);
+  buf_printf(b, " if (_t%d.tag == SP_TAG_CLASS) { _ivl%d = sp_bivar_list(_t%d); SP_GC_ROOT(_ivl%d); switch (", tv, tv, tv, tv);
   emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
@@ -18569,6 +18597,7 @@ static void emit_main_ivar_list(Compiler *c, const char *obj, const char *out, B
   ClassInfo *ci = &c->classes[c->toplevel_class];
   int n = 0, t = ++g_tmp;
   buf_printf(b, "{ %s = sp_PolyArray_new(); ", out);
+  if (comp_any_computed_ivar_set(c)) buf_printf(b, "SP_GC_ROOT(%s); ", out);
   Buf at = {0}, nm = {0};
   for (int iv = 0; iv < ci->nivars; iv++) {
     const char *sym = ci->ivars[iv];

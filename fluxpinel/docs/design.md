@@ -2324,6 +2324,11 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
     with none.
   - `new` has a row for each count of arguments that the `initialize` of
     the class takes.
+- **The names.** The table has no row for some methods, for example a
+  private one. A second list (`sp_ext_names`) has the name of each method
+  that the program itself wrote, with the class that has it. It has no
+  function to call. Fluxpinel reads it when a script defines a method
+  (section 5.1).
 - **The methods in Fluxpinel.** At its start, Fluxpinel makes each row a
   method of the `FxClass` of its class (`FX_M_EXTM`). A class defines the
   rows that it owns, and its ancestors give the inherited ones. The rows
@@ -2536,8 +2541,8 @@ same program runs there for the answer of a test.
   that the kernel gives it with `Fluxpinel.constant`. Fluxpinel does not
   read the rows of a method that the kernel adds to the builtin class. A
   call of such a method from Fluxpinel raises NoMethodError.
-- A script does not replace a method that AOT code calls directly
-  (section 5.1).
+- A script does not replace or hide a method of the kernel: the change is
+  an error (section 5.1).
 
 ## 4. Use 2: oracle
 
@@ -2817,10 +2822,39 @@ owns the socket, and gives each line to the session.
     - a copy by `dup` or `clone`, and a copy through Marshal
   - AOT code of a kernel with a computed `instance_variable_set` of its
     own reads the table, and sees such an ivar in each of these places.
-- **Redefinition.** A script replaces a method only through a method table.
-  AOT code that calls a method directly keeps the old method.
-  [guidelines/boundary.md](guidelines/boundary.md) lists this case under
-  "Not decided".
+- **Redefinition.** AOT code calls a method of the kernel directly, or has
+  the body of the method in place of the call. It keeps the old method when
+  a script changes the method. Thus the change is an error
+  (`fx_redefines_compiled`, `src/host.c`): `NotImplementedError`, with the
+  message "cannot redefine Item#own: Item is compiled, and compiled code
+  keeps the old method".
+  - These changes ask, when a script makes one on a class or a module of
+    the kernel, or on one object of such a class:
+    - `def`, `define_method`, `define_singleton_method`, `attr_*` and
+      `alias`
+    - `undef` and `remove_method`
+    - `prepend`, `include` and `extend`: each method of the module counts,
+      also a method that the script defines in the module later
+  - A change is an error when it replaces or hides a method that the class
+    has:
+    - a method from the source of the kernel: from the class, a
+      superclass or a module. Private and protected methods, `initialize`
+      and `attr_*` methods count. `sp_ext_names` of spinel gives the names
+      (section 3.6.3).
+    - a method from a builtin class (`==`, `to_s`)
+  - A `def` of the top level is an error when the kernel has a top-level
+    method of that name.
+  - A new name is no error, and an `include` of a module whose methods are
+    all behind the methods of the class is none. A class of the script
+    under a class of the kernel can define each method. A hook that does
+    nothing in CRuby (`inherited`, `method_added`) can be defined too.
+  - The code of the kernel itself is no error (`fx_host_own_code`):
+    - a file that spinel compiled, when a script loads it and its content
+      is the same (`sp_ext_compiled_source`)
+    - a text of `Fluxpinel.eval_with`, which `xpin compile --select` makes
+    - a package of spinel, and `lib/` of Fluxpinel
+  - `private`, `public` and `protected` on a method of the kernel are no
+    error. The new visibility is that of a call of a script alone.
 
 ### 5.2 eval
 

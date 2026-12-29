@@ -14365,9 +14365,14 @@ int reader_override_plan(Compiler *c, int id, int cid, const char *name, TyKind 
   if (ty_is_nil_void_or_unknown(ret) || (ret != reader_ty && ret != TY_POLY)) return 0;
   int ro = oint_kind(ret) && repr_opt_producer(c, id);
   CplanAccessorArms a = cplan_reader_overrides(c, id, cid, name);
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
   for (int i = 0; i < a.n; i++) {
     int arm = dispatch_arm_scope(c, a.arm[i].mi);
     if (arm < 0) { free(a.arm); return 0; }
+    /* (an override that refuses the call's count only raises, whatever it answers) */
+    char msg[512];
+    if (call_static_arity_error(c, &c->scopes[arm], argc, argv, msg, sizeof msg)) continue;
     /* A yielding override calls its proc form. The switch can unbox that
        result into the reader slot, including an optional number's nil. */
     Repr from = repr_of_ret(c, &c->scopes[arm]);
@@ -29770,16 +29775,27 @@ static void cpoly_add(PolyPlan *p, int *cap, int kind, int key, int mi, TyKind v
   a->vty = (unsigned char)vty; a->conv = (unsigned char)conv; a->def = -1; a->vis = 0; a->unsettled = 0; a->untold = 0;
 }
 
+/* See call_plan.h. */
+int cplan_writer_misses(Compiler *c, int id, const char *name) {
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  return argc != 1 && name_is_plain_setter(name) && comp_name_writer_any(c, setter_base(name)) &&
+         !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_BLOCK) &&
+         !(argc > 0 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode && nt_hash_has_splat(c->nt, argv[argc - 1]));
+}
+
 /* The classes a dispatch of name can take an arm for, ascending: the ones
    whose chain has the method or a reader, and the native ones (the
    memoized candidates); every class while an exception reopening can lend
    its method to a class outside them. Into ks (sized nclasses). */
 /* ...less the classes the receiver never holds (cls_fact_excludes, #8530):
    their arms could not run, and an arm's parameters, typed by the calls
-   that can reach it, need not take this call's arguments */
+   that can reach it, need not take this call's arguments. An attribute's
+   writer is no method of its class, so one sent another count than one
+   asks every class. */
 static int cpoly_arm_classes(Compiler *c, int id, const char *name, int *ks) {
   int n = 0, recv = nt_ref(c->nt, id, "receiver");
-  if (any_exc_reopen(c) || (is_element_access(name) && is_store_alias(name))) {
+  if (any_exc_reopen(c) || cplan_writer_misses(c, id, name) || (is_element_access(name) && is_store_alias(name))) {
     for (int k = 0; k < c->nclasses; k++)
       if (!cls_fact_excludes(c, recv, k)) ks[n++] = k;
     return n;
@@ -29900,7 +29916,7 @@ static int cpoly_reader_arm(Compiler *c, int id, int k, const char *name, TyKind
 /* The user-class arms of a zero-argument poly dispatch, in emission order.
    The plan supplies each class's method, reader, native binding or refusal. */
 static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, PolyPlan *p) {
-  int cap = 0, slot_oint = -1;
+  int cap = 0, slot_oint = -1, wr_miss = cplan_writer_misses(c, id, name);
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
   int nks = cpoly_arm_classes(c, id, name, ks);
   for (int ki = 0; ki < nks; ki++) {
@@ -29910,6 +29926,10 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
        as an unreferenced static (#1608). A primitive reopen's instances
        exist without any constructor, so it keeps its arm (#4219). */
     if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
+    if (wr_miss && cplan_boxed_writer_attr_wins(c, id, k, setter_base(name))) {
+      cpoly_add(p, &cap, PA_ARITY, k, -1, TY_UNKNOWN, PC_VOID);
+      continue;
+    }
     /* native (C-backed) class arm: dispatch a declared no-arg method to its
        C symbol on the cast receiver, coercing the result into the slot. */
     if (comp_native_binding_class(c, k, name) >= 0) {
@@ -29960,7 +29980,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
     /* A yielding candidate has a proc form emitted for exactly this
        dispatch (#3399); it is as callable as any other symbol here. */
     { char zexp[600];
-      if (poly_arm_refuses_none(c, mi, zexp, sizeof zexp) && !call_attr_target(c, id, k, name, CT_ATTR, NULL)) {
+      if (poly_arm_refuses_none(c, mi, zexp, sizeof zexp) && !call_attr_target(c, id, k, name, 0, NULL)) {
         cpoly_add(p, &cap, PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID);
         continue;
       } }
@@ -30459,9 +30479,14 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
   int attr_wr = poly_writer_attr_arms(c, id, name, argc, pos_argc, kwh, splat_a, wret,
                                       pos_argc == 1 ? poly_arg_temp_ty(c, name, pos_argc, argv[0]) : TY_POLY,
                                       is_setter_val, &wbase);
+  int wr_miss = cplan_writer_misses(c, id, name);
   for (int ki = 0; ki < nks; ki++) {
     int k = ks[ki];
     if (attr_wr && cplan_boxed_writer_attr_wins(c, id, k, wbase)) continue;
+    if (wr_miss && c->classes[k].instantiated && cplan_boxed_writer_attr_wins(c, id, k, setter_base(name))) {
+      cpoly_add(p, &cap, PA_ARITY, k, -1, TY_UNKNOWN, PC_VOID);
+      continue;
+    }
     if (cplan_kernel_print_writes(c, id, name, k)) continue;
     if (!has_splat_arg && kwh < 0 && cplan_struct_aset(c, k, name, argc)) {
       cpoly_add(p, &cap, PA_STRUCT_SET, k, -1, ret, PC_SAME);

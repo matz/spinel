@@ -218,6 +218,7 @@ static unsigned char fx_data_to_h_choice(const FxClass *k, int singleton, const 
 }
 
 static void fx_alias(FxClass *k, int singleton, sp_sym to, sp_sym from) {
+  if (to != from) fx_redefines_compiled(k, singleton, to, fx_const_here(), FX_OVER_ALL);
   FxMethod *m = singleton ? fx_find_smethod(k, from) : fx_find_method(k, from);
   FxMethod *c;
   if (m) {
@@ -319,6 +320,7 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   if (missing)
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
                                          k->is_module && !singleton ? "module" : "class", k->name));
+  fx_redefines_compiled(k, singleton, name, fx_const_here(), FX_OVER_ALL);
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
   L.nundefs++;
   if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;
@@ -338,6 +340,7 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
 /* remove_method: the entry of name leaves the table of k itself, and the
    lookup goes on to the superclasses. NameError when k has no entry. */
 static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
+  fx_redefines_compiled(k, singleton, name, fx_const_here(), FX_OVER_OWN);
   FxMethodTable *t = singleton ? &k->smethods : &k->methods;
   int i = 0;
   while (i < t->n && (t->items[i]->name != name || t->items[i]->kind == FX_M_UNDEF)) i++;
@@ -699,6 +702,7 @@ static void fx_prepend_module(FxClass *k, FxClass *m) {
 static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self);
 static void fx_add_module(FxClass *into, FxClass *m, char kind, const FxClass *recv) {
   if (into->frozen) fx_raise_frozen(fx_class_box(into));
+  fx_mixes_compiled(into, m, fx_const_here(), kind == 'p' ? FX_OVER_ALL : FX_OVER_BEHIND);
   if (kind == 'p') fx_prepend_module(into, m);
   else fx_include_module(into, m);
   if (recv->cls_id < 0 && recv != L.object) fx_reopened_builtins++;
@@ -4443,7 +4447,6 @@ static int fx_responds_builtin(sp_RbVal r, const char *mn) {
   return fx_builtin_responds(r, mn) || fx_record_responds(r, mn) || fx_process_responds(r, mn) || fx_file_responds(r, mn) ||
          fx_prelude_has(r, mn) || fx_rs_responds(r, mn);
 }
-static int fx_library_code(const pm_node_t *n);   /* load.c */
 /* The same for a function that FFI or Fiddle attached to the class k: the hook of a program is not asked. */
 static int fx_ffi_attached_own(FxClass *k, const char *name) {
   const FxMethod *hook = fx_find_smethod(k, sp_sym_intern("__ffi_attached?"));
@@ -4948,11 +4951,13 @@ static sp_RbVal fx_attr(FxClass *k, int reader, int writer, int singleton, int v
     if (!fx_plain_name(v, n, 0)) fx_bad_name(fx_class_box(singleton ? fx_meta_of(k) : k), v, n, fx_name_message(SPL("invalid attribute name '"), n, SPL("'")));
     sp_sym name = sp_sym_intern(n), ivar = sp_sym_intern(sp_sprintf("@%s", n));
     if (reader) {
+      fx_redefines_compiled(k, singleton, name, fx_const_here(), FX_OVER_ALL);
       fx_define_vis(k, fx_method_new(FX_M_READER, name, NULL, ivar, k), singleton, vis);
       sp_PolyArray_push(a, sp_box_sym(name));
     }
     if (writer) {
       sp_sym set = sp_sym_intern(sp_sprintf("%s=", sp_sym_to_s(name)));
+      fx_redefines_compiled(k, singleton, set, fx_const_here(), FX_OVER_ALL);
       fx_define_vis(k, fx_method_new(FX_M_WRITER, set, NULL, ivar, k), singleton, vis);
       sp_PolyArray_push(a, sp_box_sym(set));
     }
@@ -5271,6 +5276,7 @@ static sp_RbVal fx_define_proc_method(FxClass *k, int singleton, int vis, int ar
   if (argc != 1 && argc != 2) fx_arity_error(argc, 1, 1, 0);
   sp_sym name = sp_sym_intern(fx_name_arg(argv[0]));
   sp_RbVal body, of;
+  if (argc == 2 || blk) fx_redefines_compiled(k, singleton, name, fx_const_here(), FX_OVER_ALL);
   if ((argc == 2 || blk) && fx_singleton_owner(k, &of) && fx_singleton_frozen(of)) fx_raise_frozen(of);
   if (argc == 2) {
     body = argv[1];
@@ -5322,6 +5328,7 @@ static FxClass *fx_extend_target(sp_RbVal obj) {
    a module in their builtin class reopens it. */
 static void fx_extend_include(sp_RbVal obj, FxClass *m) {
   FxClass *t = fx_extend_target(obj);
+  fx_mixes_compiled(t, m, fx_const_here(), FX_OVER_BEHIND);
   fx_include_module(t, m);
   if (obj.tag == SP_TAG_NIL || obj.tag == SP_TAG_BOOL) {
     fx_reopened_builtins++;
@@ -6154,7 +6161,10 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
         SP_GC_ROOT_RBVAL(base);
         fx_invoke(feat, argv[i], 1, &base);
       }
-      else if (name[0] == 'e') fx_include_module(into, m);
+      else if (name[0] == 'e') {
+        fx_mixes_compiled(into, m, fx_const_here(), FX_OVER_BEHIND);
+        fx_include_module(into, m);
+      }
       else fx_add_module(into, m, name[0], k);
       /* the hook of the module: included(base), prepended(base) or
          extended(base) */

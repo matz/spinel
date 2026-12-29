@@ -6830,8 +6830,9 @@ static int sp_gem_glob_pattern(const SpReqCtx *x, const pm_local_variable_read_n
  * whatever its receiver, is one of the wrapper's, and the paths its argument
  * takes (sp_req_values) go through the require's own expression, resolved as
  * that require would. A caller that passes its own parameter on is a wrapper
- * in turn, noted once for each such call, and a path goes from one to the
- * next by the called name (sp_req_wrap_pass). A call the walk met before the
+ * in turn where its receiver can be the method's (sp_req_recv_reaches), noted
+ * once for each such call, and a path goes from one to the next by the called
+ * name (sp_req_wrap_pass). A call the walk met before the
  * wrapper is met again, as a new wrapper has the files walked once more
  * (sp_parse_graph). */
 typedef struct {
@@ -6843,14 +6844,22 @@ typedef struct {
   int pos;                      /* ... which is this one of the required ones */
   char **seen; int nseen, cseen;   /* the paths one value of a call has given it */
   int told, told_long;
+  int reach;                    /* the receivers besides self that can be the method's (SP_REQ_ON_*) */
+  pm_constant_id_t owner;       /* the name of the method's class or module, in `pp`'s pool; 0 at the top */
+  int next;                     /* the next one in the name's chain, plus one */
 } SpReqWrap;
+enum { SP_REQ_ON_CONST = 1, SP_REQ_ON_NEW = 2, SP_REQ_MIXIN = 4, SP_REQ_NAMES = 1024 };
 /* (of a method that calls itself with another path each time; an argument may be longer than the path made of it) */
 enum { SP_REQ_WRAP_PATHS = 1024, SP_REQ_WRAP_LONGEST = 65536, SP_REQ_FILE_LONGEST = 1023 };
-static struct { SpReqWrap *v; int n, cap, fresh; unsigned char named[256]; } g_rw;
+static struct { SpReqWrap *v; int n, cap, fresh, head[SP_REQ_NAMES], tail[SP_REQ_NAMES]; } g_rw;   /* (a chain for each name, oldest first) */
 
-static unsigned char sp_req_name_key(const char *s, size_t n) {
-  return (unsigned char)(n * 31 + (n ? (unsigned char)s[0] * 7 + (unsigned char)s[n - 1] : 0));
+static unsigned sp_req_name_key(const char *s, size_t n) {
+  unsigned h = 2166136261u;
+  for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
+  return h % SP_REQ_NAMES;
 }
+/* The first wrapper in the chain of `name`, or -1; the one after `k` is g_rw.v[k].next - 1 */
+static int sp_req_wrap_first(const char *name, size_t n) { return g_rw.head[sp_req_name_key(name, n)] - 1; }
 /* (the next value gives each wrapper its paths anew: the load path may be another one) */
 static void sp_req_wrap_unsee(void) {
   for (int i = 0; i < g_rw.n; i++) {
@@ -6894,6 +6903,13 @@ static const pm_node_t *sp_req_local_value(const SpReqCtx *x, const pm_node_t *a
   return !ps.found && !sc.other && sc.nwrite == 1 && sc.val ? sc.val : arg;
 }
 
+/* The last name of constant `n`, or 0 of another node */
+static pm_constant_id_t sp_req_const_name(const pm_node_t *n) {
+  if (n && PM_NODE_TYPE(n) == PM_CONSTANT_READ_NODE) return ((const pm_constant_read_node_t *)n)->name;
+  if (n && PM_NODE_TYPE(n) == PM_CONSTANT_PATH_NODE) return ((const pm_constant_path_node_t *)n)->name;
+  return 0;
+}
+
 /* Notes the method around `x` as a wrapper, where `arg` reads one local and
    that is a required parameter the method assigns nowhere: of the require of
    edge `edge`, or (-1) of method `to`, given `arg` as its argument to_pos */
@@ -6913,15 +6929,31 @@ static void sp_req_wrap_note(const SpReqCtx *x, int f, const pm_node_t *arg, int
   SpLocalScan sc = { rs.rd[0]->name, 0, 0, 0, 0, NULL, NULL, NULL, NULL };
   if (d->body) pm_visit_node(d->body, sp_local_scan, &sc);
   if (sc.nwrite || sc.other) return;
-  for (int k = 0; k < g_rw.n; k++) {
+  char *name = sp_pool_str(x->pp, d->name);
+  for (int k = sp_req_wrap_first(name, strlen(name)); k >= 0; k = g_rw.v[k].next - 1) {
     const SpReqWrap *q = &g_rw.v[k];
-    if (!q->dead && q->arg == arg && q->edge == edge && q->to_pos == to_pos && (edge >= 0 || strcmp(q->to, to) == 0)) return;
+    if (!q->dead && q->arg == arg && q->edge == edge && q->to_pos == to_pos && (edge >= 0 || strcmp(q->to, to) == 0)) { free(name); return; }
   }
   SP_VEC_ENSURE(g_rw.v, g_rw.cap, g_rw.n + 1, 8);
   SpReqWrap *q = &g_rw.v[g_rw.n++];
-  *q = (SpReqWrap){ f, 0, edge, to_pos, x->pp, arg, sp_pool_str(x->pp, d->name), sp_pool_str(x->pp, rs.rd[0]->name),
-                    edge < 0 ? sp_xstrdup(to) : NULL, pos, NULL, 0, 0, 0, 0 };
-  g_rw.named[sp_req_name_key(q->name, strlen(q->name))] = 1;
+  /* (a constant reaches a `def self.` and a module's method; `Const.new` an instance's; either, of whatever name, a mixin's) */
+  int reach = d->receiver ? SP_REQ_ON_CONST : SP_REQ_ON_NEW;
+  pm_constant_id_t owner = d->receiver ? sp_req_const_name(d->receiver) : 0;
+  for (int i = x->depth - 1; i >= 0; i--) {
+    pm_node_type_t t = PM_NODE_TYPE(x->stack[i]);
+    if (t == PM_SINGLETON_CLASS_NODE) { reach = SP_REQ_ON_CONST; continue; }
+    if (t != PM_CLASS_NODE && t != PM_MODULE_NODE) continue;
+    if (t == PM_MODULE_NODE) reach |= SP_REQ_ON_CONST | (reach & SP_REQ_ON_NEW ? SP_REQ_MIXIN : 0);
+    if (!owner) owner = sp_req_const_name(t == PM_MODULE_NODE ? ((const pm_module_node_t *)x->stack[i])->constant_path
+                                                             : ((const pm_class_node_t *)x->stack[i])->constant_path);
+    break;
+  }
+  *q = (SpReqWrap){ f, 0, edge, to_pos, x->pp, arg, name, sp_pool_str(x->pp, rs.rd[0]->name),
+                    edge < 0 ? sp_xstrdup(to) : NULL, pos, NULL, 0, 0, 0, 0, reach, owner, 0 };
+  unsigned h = sp_req_name_key(name, strlen(name));
+  if (g_rw.tail[h]) g_rw.v[g_rw.tail[h] - 1].next = g_rw.n;
+  else g_rw.head[h] = g_rw.n;
+  g_rw.tail[h] = g_rw.n;
   g_rw.fresh = 1;
 }
 
@@ -7038,7 +7070,7 @@ static void sp_req_wrap_pass(SpLoadGraph *g, const char *name, int pos, const ch
   while (n) {
     SpReqPass t = todo[--n];
     size_t len = strlen(t.path);
-    for (int k = 0; k < nw; k++) {
+    for (int k = sp_req_wrap_first(t.name, strlen(t.name)); k >= 0 && k < nw; k = g_rw.v[k].next - 1) {
       SpReqWrap *q = &g_rw.v[k];
       if (q->dead || q->pos != t.pos || strcmp(q->name, t.name) != 0) continue;
       if (len > SP_REQ_WRAP_LONGEST) {
@@ -7083,18 +7115,43 @@ static void sp_req_wrap_pass(SpLoadGraph *g, const char *name, int pos, const ch
   free(todo);
 }
 
+/* Can receiver `r` of a call be wrapper `q`'s? Any object may hold the
+   method of a module or class that does the require itself: an instance of
+   it, a constant or a local naming one, a class that extends the module. A
+   method that only hands the path on is called by no receiver, self or its
+   class, or by the name of its module or class, as is or with `new`: by
+   name alone, `parse` and the like would take in the whole program. A
+   module's instance method may be mixed into what any constant names */
+static int sp_req_recv_reaches(const pm_parser_t *p, const pm_node_t *r, const SpReqWrap *q) {
+  if (!r || PM_NODE_TYPE(r) == PM_SELF_NODE || (q->edge >= 0 && q->owner)) return 1;
+  int need = SP_REQ_ON_CONST;
+  if (PM_NODE_TYPE(r) == PM_CALL_NODE) {
+    const pm_call_node_t *c = (const pm_call_node_t *)r;
+    if (c->receiver && PM_NODE_TYPE(c->receiver) == PM_SELF_NODE && sp_pm_name_is(p, c->name, "class")) return 1;
+    if (!c->receiver || !sp_pm_name_is(p, c->name, "new")) return 0;
+    need = SP_REQ_ON_NEW;
+    r = c->receiver;
+  }
+  pm_constant_id_t id = sp_req_const_name(r);
+  if (id && (q->reach & SP_REQ_MIXIN)) return 1;
+  if (!(q->reach & need) || !id || !q->owner) return 0;
+  const pm_constant_t *a = sp_pm_constant(p, id), *b = sp_pm_constant(q->pp, q->owner);
+  return a->length == b->length && memcmp(a->start, b->start, a->length) == 0;
+}
+
 /* Call `n` of the walk: the paths it hands to the wrappers of its name */
 static void sp_req_wrap_call(SpSiteWalk *w, const pm_call_node_t *n) {
   if (!g_rw.n || !n->arguments) return;
   const pm_constant_t *nm = sp_pm_constant(g_parser, n->name);
-  if (!g_rw.named[sp_req_name_key((const char *)nm->start, nm->length)]) return;
+  int first = sp_req_wrap_first((const char *)nm->start, nm->length);
+  if (first < 0) return;
   const pm_node_list_t *args = &n->arguments->arguments;
   char *name = NULL, *dir = NULL;
   int nw = g_rw.n;   /* (the ones this call adds are walked for again) */
-  for (int k = 0; k < nw; k++) {
-    int pos = g_rw.v[k].pos, skip = 0;
+  for (int k = first; k >= 0 && k < nw; k = g_rw.v[k].next - 1) {
+    int pos = g_rw.v[k].pos, skip = 0, reach = 0;
     if (g_rw.v[k].dead || !sp_pm_name_is(g_parser, n->name, g_rw.v[k].name) || (size_t)pos >= args->size) continue;
-    for (int i = 0; i < k && !skip; i++)   /* (the paths of an argument go to every wrapper that takes it) */
+    for (int i = first; i < k && !skip; i = g_rw.v[i].next - 1)   /* (the paths of an argument go to every wrapper that takes it) */
       skip = !g_rw.v[i].dead && g_rw.v[i].pos == pos && strcmp(g_rw.v[i].name, g_rw.v[k].name) == 0;
     for (int i = 0; i <= pos; i++) skip |= PM_NODE_TYPE(args->nodes[i]) == PM_SPLAT_NODE;
     if (skip) continue;
@@ -7104,7 +7161,10 @@ static void sp_req_wrap_call(SpSiteWalk *w, const pm_call_node_t *n) {
     SpReqArms open = { 0 };
     sp_req_all_values(&x, args->nodes[pos], &kv, &open, &g_rw.v[k].told);
     for (int i = 0; i < kv.n; i++) sp_req_wrap_pass(w->g, name, pos, kv.v[i]);
-    for (int i = 0; i < open.n; i++) sp_req_wrap_note(&x, w->f, open.v[i], -1, name, pos);
+    for (int i = k; open.n && !reach && i >= 0 && i < nw; i = g_rw.v[i].next - 1)
+      reach = !g_rw.v[i].dead && g_rw.v[i].pos == pos && strcmp(g_rw.v[i].name, name) == 0 &&
+              sp_req_recv_reaches(g_parser, n->receiver, &g_rw.v[i]);
+    for (int i = 0; i < open.n && reach; i++) sp_req_wrap_note(&x, w->f, open.v[i], -1, name, pos);
     free(open.v);
     sp_paths_free(&kv);
   }

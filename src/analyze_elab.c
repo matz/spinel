@@ -20216,6 +20216,11 @@ static int lr_include_held(Compiler *c, int k, LrMixin *m) {
   const char *mn = mc < 0 ? lr_builtin_mixin_name(mc) : mc < c->nclasses ? c->classes[mc].name : NULL;
   return mn && comp_include_held(c, k, mn);
 }
+/* ...or does class k on cls's instance chain, above cls, hold one of its own from before p on? What k includes is then
+   behind it, for cls as for k. */
+static int lr_above_holds_from(Compiler *c, int k, int cls, int sg, const char *name, LoadPoint p) {
+  return !sg && k >= 0 && k != cls && lr_own_holds_from(c, k, 0, name, p);
+}
 static int lr_mix_behind_own(Compiler *c, int held, int k, int cls, int sg, const char *name, const LrMixin *m) {
   if (cls == LR_MAIN && !sg && lr_main_def_hides_include(c, k, name, m)) return 1;
   return !(k == cls && m->kind == (sg ? LR_SG_PREPEND : LR_PREPEND)) &&
@@ -20274,7 +20279,7 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
     int k = ch ? ch[i].k : mk[i];
     const LrClass *kc = lr_class(r, k);
     if (!lr_chain_on(c, cls, sg, ch ? &ch[i] : NULL, k, end)) continue;
-    if (lr_opaque_defines_name(c, k, name, held && !sg)) return 0;
+    if (lr_opaque_defines_name(c, k, name, held && !sg) && lr_opaque_defines_name(c, k, name, lr_above_holds_from(c, k, cls, sg, name, p))) return 0;
     /* (a class the singleton's chain holds by its singleton alone, cls or a superclass that is not one of Class's
        ancestors: its include or prepend gives its instances the module, not the class) */
     int sg_only = sg && k >= 0 && lr_under(c, cls, k) && k != comp_core_class(c, CORE_OBJECT) &&
@@ -20286,6 +20291,7 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
       if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
       if (lr_include_held(c, k, m)) continue;
       if (lr_mixin_lacks(c, m, name)) continue;
+      if (m->kind == LR_INCLUDE && lr_above_holds_from(c, k, cls, sg, name, p)) continue;
       if (lr_later(c, &m->mod, m->ref) < 0) return 0;
       if (lr_search(c, m->mod, 0, name, -1, end, 1, 0, NULL, 0) == ELAB_NO) continue;
       /* (one whose version's cell its statement writes, lr_hist_mixed_at: the versions tell it apart) */

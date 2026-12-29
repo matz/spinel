@@ -4708,6 +4708,10 @@ spinel: test/reject/nested_define_method_replaces_module_alias_attr.rb:12: Modul
 spinel: test/reject/nested_define_method_replaces_subclass_attr.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_define_method_replaces_subclass_attr.rb [promote] rc=1
 spinel: test/reject/nested_define_method_replaces_subclass_attr.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_module_bfs_past_64_names.rb [default] rc=1
+spinel: test/reject/nested_definer_module_bfs_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_module_bfs_past_64_names.rb [promote] rc=1
+spinel: test/reject/nested_definer_module_bfs_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_class_reader.rb [default] rc=1
 spinel: test/reject/nested_definer_replaces_class_reader.rb:7: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_class_reader.rb [promote] rc=1

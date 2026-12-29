@@ -4553,18 +4553,15 @@ static int dm_replaces_own_def(Compiler *c, int id, int si) {
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
   const char *mn = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
-  int dn = c->scopes[si].def_node;
-  if (!mn || !elab_body_call_never_version(c, id)) return 0;
-  NT_FOREACH_KIND(nt, NK_ClassNode, h) {
-    int bn = 0, holds = 0, has = 0;
-    int b = nt_ref(nt, h, "body");
-    const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
-    for (int i = 0; i < bn; i++) {
-      if (bb[i] == dn) holds = 1;
-      if (nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0 && sp_streq(nt_str(nt, bb[i], "name"), mn)) has = 1;
-    }
-    if (holds) return has;
-  }
+  if (!mn) return 0;
+  /* (up from the def, not over every class for each call: the load record is asked last, for a name the body has) */
+  const int *par = comp_parent_map(c);
+  int b = c->scopes[si].def_node >= 0 ? par[c->scopes[si].def_node] : -1, bn = 0;
+  if (b < 0 || nt_kind(nt, b) != NK_StatementsNode || par[b] < 0 || nt_kind(nt, par[b]) != NK_ClassNode) return 0;
+  const int *bb = nt_arr(nt, b, "body", &bn);
+  for (int i = 0; i < bn; i++)
+    if (nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0 && sp_streq(nt_str(nt, bb[i], "name"), mn))
+      return elab_body_call_never_version(c, id);
   return 0;
 }
 

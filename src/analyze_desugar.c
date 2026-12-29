@@ -28879,6 +28879,13 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
     pty[0] = TY_POLY;
     return 1;
   }
+  /* (the driver a walk's callable goes to takes no argument: written with one, a number to start a sum from or one too
+     many, the call takes the block written out, whose dispatch reads it) */
+  if (rt == TY_POLY && poly_enum_op_for(name) && nt_ref(nt, id, "arguments") >= 0 && fwd_plain_args(nt, id) &&
+      !fwd_hash_transform(name) && !recv_may_reach_program_method(c, id, rt, name)) {
+    pty[0] = TY_POLY;
+    return 1;
+  }
   if (rt == TY_IO && fwd_io_one_param_iter(c, id, name)) {
     pty[0] = sp_streq(name, "each_byte") || sp_streq(name, "each_codepoint") ? TY_INT : TY_STRING;
     return 1;

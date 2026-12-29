@@ -7417,9 +7417,10 @@ int an_enum_reaches(Compiler *c, int ci) {
    map, not its select, which is Hash's own and walks the table whatever #each the subclass defines? */
 /* (Range's to_a, entries and first(n) are Enumerable's on a subclass with an #each of its own: CRuby's call super,
    which walks that #each) */
+static int an_range_sub_walks(Compiler *c, int k);
 static int range_sub_enum_name(Compiler *c, int ci, const char *name) {
   return name && (sp_streq(name, "to_a") || sp_streq(name, "entries") || sp_streq(name, "first")) &&
-         an_range_sub_own_each(c, ci);
+         an_range_sub_walks(c, ci);
 }
 static int an_builtin_root_enum(Compiler *c, int ci, const char *name) {
   const char *owner = comp_builtin_owner(c, ci, name);
@@ -7435,6 +7436,15 @@ int an_range_sub_own_each(Compiler *c, int k) {
   int rci = comp_core_class(c, CORE_RANGE);
   return es >= 0 && c->scopes[es].class_id >= 0 && c->scopes[es].class_id != rci &&
          !is_builtin_reopen(c->classes[c->scopes[es].class_id].name);
+}
+/* ...or with the program's #each of the reopened Range above it, which they walk as well */
+static int an_range_sub_walks(Compiler *c, int k) {
+  if (an_range_sub_own_each(c, k)) return 1;
+  int self = 0, rci = comp_core_class(c, CORE_RANGE);
+  const char *root = rci >= 0 && k != rci ? comp_super_builtin_root(c, k, &self) : NULL;
+  if (!root || self || builtin_core_class_slot(root) != CORE_RANGE) return 0;
+  int es = call_target(c, -1, k, "each", CT_METHODS, NULL);
+  return es >= 0 && c->scopes[es].class_id == rci;
 }
 /* Is class k a subclass of Hash or Array (not a reopening of one), or of Range with an #each of its own? */
 static int an_hash_or_array_subclass(Compiler *c, int k) {
@@ -7467,9 +7477,14 @@ int an_builtin_root_enum_super(Compiler *c, int ci, const char *name) {
    body) is no such name. */
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name) {
   /* (a prepended Enumerable answers ahead of the builtin: its method walks the subclass's #each) */
-  if (!an_builtin_sub_each(c, ci) || comp_enum_prepended(c, ci)) return 0;
+  if (!(an_builtin_sub_each(c, ci) || an_range_sub_walks(c, ci)) || comp_enum_prepended(c, ci)) return 0;
   const char *owner = comp_builtin_owner(c, ci, name);
   return owner && !sp_streq(owner, "Enumerable");
+}
+
+/* ...at call id, which on a Range subclass's object walks the #each in some of the name's forms: `count { }`, `min(2)` */
+int an_builtin_sub_own_call(Compiler *c, int id, int ci, const char *name) {
+  return an_builtin_sub_own_each(c, ci, name) && !(an_range_sub_walks(c, ci) && an_range_uses_each(c, id, name));
 }
 
 /* Is ci an Array subclass, and name a method Array has, its own or Enumerable's? */
@@ -7481,6 +7496,18 @@ int an_array_sub_answers(Compiler *c, int ci, const char *name) {
   return owner && (sp_streq(owner, "Array") || sp_streq(owner, "Enumerable"));
 }
 
+/* The test that both ends of the Range value r1 and r2 read are Integers */
+static int range_ends_integer(NodeTable *nt, int r1, int r2) {
+  int ends[2];
+  for (int e = 0; e < 2; e++) {
+    int ep = ast_call_args(nt, e ? r2 : r1, e ? "end" : "begin", NULL, 0);
+    nt_mark_builtin_call(nt, ep);
+    int integer = ast_const_read(nt, "Integer");
+    ends[e] = ast_call_args(nt, ep, "is_a?", &integer, 1);
+    nt_mark_builtin_call(nt, ends[e]);
+  }
+  return disp_choose(nt, ends[0], ends[1], nt_new_node(nt, "FalseNode"));
+}
 typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH, EG_VERSION } EnumGuard;
 static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -7537,8 +7564,13 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   } else if (test == EG_RANGE_SUM || test == EG_SUM_SEED) {
     if (test == EG_RANGE_SUM) {
       int obj = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
-      cond = ast_call_args(nt, -1, "__range_sum_walk", &obj, 1);
-      nt_mark_builtin_call(nt, cond);
+      /* (a subclass's object holds its Range, of any kind of ends; and a variable's may yet widen to a boxed one) */
+      if (ty_is_object(infer_type(c, recv)) || nt_kind(nt, recv) == NK_LocalVariableReadNode)
+        cond = disp_choose(nt, range_ends_integer(nt, obj, nt_clone_subtree(nt, obj)), nt_new_node(nt, "FalseNode"), nt_new_node(nt, "TrueNode"));
+      else {
+        cond = ast_call_args(nt, -1, "__range_sum_walk", &obj, 1);
+        nt_mark_builtin_call(nt, cond);
+      }
     }
     if (seed >= 0) {
       char sn[48];
@@ -15624,8 +15656,12 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
   int toa = direct ? -1 : nt_new_node(nt, "CallNode");
   if (cst < 0 || one < 0 || (!direct && toa < 0)) return 0;
   if (toa >= 0) {
-    nt_node_set_str(nt, toa, "name", "to_a");
-    nt_node_set_int(nt, toa, "made_to_a", 1);
+    int hc = ty_is_hash(rt) ? comp_core_class(c, CORE_HASH) : -1;
+    /* (a Hash with the program's #each: what that yields, not Hash#to_a's pairs) */
+    int walk = hc >= 0 && call_target(c, id, hc, "each", CT_METHODS, NULL) >= 0 &&
+               call_target(c, id, hc, "__enum_to_a", CT_METHODS, NULL) >= 0;
+    nt_node_set_str(nt, toa, "name", walk ? "__enum_to_a" : "to_a");
+    if (!walk) nt_node_set_int(nt, toa, "made_to_a", 1);
     nt_node_set_ref(nt, toa, "receiver", recv);
     nt_node_set_int(nt, toa, "to_set", 1);
   }
@@ -17203,6 +17239,9 @@ int an_range_uses_each(Compiler *c, int id, const char *name) {
   }
   if (core_method_vis("Range", name, 0, NULL) != 1) return 1;
   if (sp_streq(name, "first")) return argc == 1;
+  /* (a Range of Integers is counted by its ends) */
+  TyKind rt = infer_type(c, nt_ref(nt, id, "receiver"));
+  if (sp_streq(name, "count") && core_of_type(rt) == CORE_RANGE && rt != TY_RANGE) return 1;
   if (sp_streq(name, "count") || sp_streq(name, "min")) return block || argc == 1;
   return block && (sp_streq(name, "max") || sp_streq(name, "minmax"));
 }
@@ -17430,6 +17469,12 @@ static int enum_arm_owner(Compiler *c, int id, int k, const char *name) {
   }
   return -1;
 }
+/* That class for #each, where its def has run by the time node id does: -1 otherwise */
+static int core_each_run(Compiler *c, int id, int k) {
+  int own = enum_arm_owner(c, -1, k, "each");
+  ElabVersion v;
+  return own >= 0 && elab_history_versions(c, own, 0, "each", &v, 1) == 1 && elab_def_before_call(c, id, v.v->node) ? own : -1;
+}
 /* May class k share its arm of the split of call id with others (enum_split_build)? Not Range or a subclass of it,
    whose walk has forms of its own, nor a class with an object that has a singleton class, whose methods are its own,
    nor one with a history of the method called. *each is the class of the #each it runs */
@@ -17545,15 +17590,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
         if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, nb, "enum_copy", nt_int(nt, id, "enum_copy", -1));
         if (sumg) {
           /* (the endpoints added up where both are Integers, as CRuby's sum does; any other Range walks #each) */
-          int ends[2];
-          for (int e = 0; e < 2; e++) {
-            int ep = te_call(nt, te_lvread(nt, rn), e ? "end" : "begin", -1, -1);
-            nt_mark_builtin_call(nt, ep);
-            int integer = ast_const_read(nt, "Integer");
-            ends[e] = ast_call_args(nt, ep, "is_a?", &integer, 1);
-            nt_mark_builtin_call(nt, ends[e]);
-          }
-          int adds = disp_choose(nt, ends[0], ends[1], nt_new_node(nt, "FalseNode"));
+          int adds = range_ends_integer(nt, te_lvread(nt, rn), te_lvread(nt, rn));
           native = native >= 0 ? disp_choose(nt, native, nt_new_node(nt, "TrueNode"), adds) : adds;
           nt_node_set_int(nt, nb, "enum_guard_skip", 1);
           nt_node_set_int(nt, hc, "enum_guard_walk", 1);
@@ -17728,6 +17765,21 @@ static int enum_name_has_versions(Compiler *c, const DemrPass *ctx, const char *
   comp_name_responders_nodep(c, name, 0, &n);
   return n != 0 || ctx->any_undef_or_remove;
 }
+/* The class of core (CORE_HASH, CORE_ARRAY) where call id of a method it has from Enumerable, not of its own nor of a
+   reopening, walks the #each the program gave it, a plain def that has run where the call does; -1 otherwise */
+static int enum_container_walks(Compiler *c, int id, const char *nm, const char *qn, int core, const DemrPass *ctx) {
+  int cid = comp_core_class(c, core);
+  /* (an Array a rewrite put between the receiver written and the call holds the elements already) */
+  int recv = cid >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
+  const char *rn = nt_kind(c->nt, recv) == NK_CallNode ? nt_str(c->nt, recv, "name") : NULL;
+  if (rn && (nt_int(c->nt, recv, "made_to_a", 0) || nt_int(c->nt, recv, "recv_hop", 0) ||
+             nt_int(c->nt, recv, "e2a_obj_wrap", 0) || strncmp(rn, "__", 2) == 0)) return -1;
+  if (cid < 0 || sp_streq(nm, "each") || !demr_class_may_have_e2a(ctx, cid) || cplan_builtin_call(c, id) ||
+      nt_int(c->nt, id, "enum_in_copy", -1) >= 0 || core_method_vis("Enumerable", qn, 0, NULL) != 1 ||
+      core_method_vis(core == CORE_HASH ? "Hash" : "Array", qn, 0, NULL) == 1 || an_reopen_owner(c, id, core) >= 0 ||
+      core_each_run(c, id, cid) != cid || call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) return -1;
+  return cid;
+}
 static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT) || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) ||
@@ -17749,8 +17801,11 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   int subs = demr_root_classes(c, ctx) && (to_each || !enum_copy_takes(nt, id, nm, an));
   /* (to_set is lowered to a Set built from its receiver, which keeps no mark of a test) */
   int late = !sp_streq(qn, "to_set") && core_method_vis("Enumerable", qn, 0, NULL) == 1 && enum_name_has_versions(c, ctx, qn);
-  if (!range && !subs && !late) return 0;
-  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + 1)), narms = 0;
+  /* (and a Hash or an Array whose #each the program reopened) */
+  int hash = to_each ? -1 : enum_container_walks(c, id, nm, qn, CORE_HASH, ctx);
+  int ary = to_each ? -1 : enum_container_walks(c, id, nm, qn, CORE_ARRAY, ctx);
+  if (!range && !subs && !late && hash < 0 && ary < 0) return 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + 3)), narms = 0;
   /* (a class of the program with a version of the name that may run after its objects are made) */
   for (int k = 0; late && k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];
@@ -17774,6 +17829,8 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
         !enum_split_answers(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;
   }
+  if (hash >= 0 && poly_recv_may_be(c, id, hash)) arms[narms++] = hash;
+  if (ary >= 0 && poly_recv_may_be(c, id, ary)) arms[narms++] = ary;
   if (range) arms[narms++] = rcid;
   int split = narms && enum_split_build(c, id, NULL, EW_NONE, arms, narms);
   free(arms);
@@ -17997,7 +18054,7 @@ static int enum_stream_unrename(Compiler *c) {
       if (!from || recv < 0) continue;
       TyKind rt = infer_type(c, recv);
       if (ty_is_object(rt) && enum_stream_serves(c, id, ty_object_class(rt), hname)) continue;
-      if (rt == TY_RANGE && cplan_range_each(c, id) == RANGE_EACH_RUBY &&
+      if (core_of_type(rt) == CORE_RANGE && cplan_range_each(c, id) == RANGE_EACH_RUBY &&
           enum_stream_serves(c, id, comp_core_class(c, CORE_RANGE), hname)) continue;
       if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT) && (rt == TY_POLY || ty_is_unknown_or_void(rt))) continue;
       char orig[32];
@@ -18540,6 +18597,23 @@ static int demr_desugar_reopened_range(Compiler *c, NodeTable *nt, int id, const
   return 1;
 }
 
+/* Has the program given the class of Array or Hash type rt an #each, and does the class have method name itself, which
+   walks the elements then all the same? */
+int an_container_own_walk(Compiler *c, int id, TyKind rt, const char *name) {
+  int core = ty_is_hash(rt) ? CORE_HASH : CORE_ARRAY, cid = comp_core_class(c, core);
+  return cid >= 0 && core_method_vis(core == CORE_HASH ? "Hash" : "Array", name, 0, NULL) == 1 &&
+         call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0;
+}
+/* A reopened Hash#each or Array#each, a plain def that has run where the call does: a method the class has from
+   Enumerable, and not its own of the name, walks what that #each yields, as a reopened Range's does. */
+static int demr_desugar_reopened_container(Compiler *c, NodeTable *nt, int id, const char *nm, const char *qn, int blk,
+                                           TyKind rt, DemrPass *ctx) {
+  if (enum_container_walks(c, id, nm, qn, ty_is_hash(rt) ? CORE_HASH : CORE_ARRAY, ctx) < 0) return 0;
+  int returns_self = blk >= 0 && (is_each_window(nm) || sp_streq(qn, "each_entry") || sp_streq(qn, "each_with_index"));
+  if (returns_self) nt_node_set_int(nt, id, "enum_self_result", nt_ref(nt, id, "receiver"));
+  return an_interpose_recv_call(c, id, "__enum_to_a", -1) >= 0;
+}
+
 static int demr_is_struct_native_name(const char *nm) {
   static const char *const snative[] = {
     "to_a", "values", "to_h", "members", "size", "length",
@@ -18566,10 +18640,17 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
   if (!demr_class_may_have_e2a(ctx, cid) ||
       call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) return 0;
   if (!c->classes[cid].is_struct && !ewi_mm && !nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) &&
-      an_enum_reaches(c, cid) == 0 && !comp_enum_reaches(c, cid) && !an_builtin_root_enum(c, cid, qn))
+      an_enum_reaches(c, cid) == 0 && !comp_enum_reaches(c, cid) && !an_builtin_root_enum(c, cid, qn) &&
+      !(an_range_sub_walks(c, cid) && an_range_uses_each(c, id, qn)))
     return 0;
   /* (a Range's first with no count is its begin, whatever #each yields) */
-  if (sp_streq(qn, "first") && qargc == 0 && an_range_sub_own_each(c, cid)) return enum_unrename(nt, id);
+  if (sp_streq(qn, "first") && qargc == 0 && an_range_sub_walks(c, cid)) return enum_unrename(nt, id);
+  /* (and its sum, with no block, adds Integer endpoints up without a walk) */
+  if (sp_streq(qn, "sum") && blk < 0 && an_range_sub_walks(c, cid)) {
+    RangeSumRoute route = an_range_sum_route(c, id);
+    if (route == RS_ENDPOINTS) return 0;
+    if (route == RS_GUARD && an_guard_enum_call(c, id, recv, EG_RANGE_SUM) >= 0) return 1;
+  }
   /* A Struct's blockless #each returns an Enumerator over its members (CRuby). */
   if (c->classes[cid].is_struct && blk < 0 &&
       (sp_streq(nm, "each") || (sp_streq(nm, "each_entry") && !an_enum_reopen_serves(c, id, rt, nm)))) {
@@ -18666,9 +18747,53 @@ static int enum_helpers_reach(Compiler *c) {
   return changed;
 }
 
+/* Does node v, an operand of node at, hold a Range, or an object of a subclass of it, whose #each is the program's,
+   there for sure by then? */
+static int range_value_walks(Compiler *c, int at, int v) {
+  TyKind t = v >= 0 ? infer_type(c, v) : TY_UNKNOWN;
+  int k = ty_is_object(t) ? ty_object_class(t) : core_of_type(t) == CORE_RANGE ? comp_core_class(c, CORE_RANGE) : -1;
+  if (k < 0 || (ty_is_object(t) ? !an_range_sub_walks(c, k) : cplan_range_each(c, -1) != RANGE_EACH_RUBY)) return 0;
+  return core_each_run(c, at, k) >= 0;
+}
+/* The forms that reach a Range's #each through its to_a or first, written as those calls where the #each is the
+   program's: `[*r]`, `Array(r)`, `r.last(n)` (the tail of to_a) and `r.min(n)` (first(n), in Range#min) */
+static int desugar_range_walk_forms(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = comp_core_class(c, CORE_RANGE) >= 0 && cplan_range_each(c, -1) == RANGE_EACH_RUBY, changed = 0;
+  for (int k = 0; !any && k < c->nclasses; k++) any = an_range_sub_own_each(c, k);
+  if (!any) return 0;
+  int n0 = nt->count;
+  NT_FOREACH_KIND(nt, NK_SplatNode, id) {
+    int e = id < n0 ? nt_ref(nt, id, "expression") : -1;
+    if (e < 0 || !range_value_walks(c, id, e)) continue;
+    int k0 = nt->count, call = ast_call(nt, e, "to_a", -1);
+    nt_node_set_ref(nt, id, "expression", call);
+    comp_stamp_scope_from(c, k0, id);
+    changed = 1;
+  }
+  static const char *const names[] = { "Array", "last", "min" };
+  for (int q = 0; q < 3; q++)
+    for (int id = an_calls_named_first(c, names[q]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0, recv = nt_ref(nt, id, "receiver");
+      const int *av = id < n0 && nt_kind(nt, id) == NK_CallNode ? nt_call_args(nt, id, &an) : NULL;
+      if (an != 1 || nt_ref(nt, id, "block") >= 0 || nt_kind(nt, av[0]) == NK_SplatNode ||
+          nt_is_nonpos_arg_kind(nt_kind(nt, av[0])) || cplan_builtin_call(c, id) || (recv < 0) != (q == 0) ||
+          !range_value_walks(c, id, q ? recv : av[0]) || cplan_user_fresh(c, id).mi >= 0) continue;
+      if (q == 0) {
+        nt_node_set_ref(nt, id, "receiver", av[0]);
+        nt_node_set_ref(nt, id, "arguments", -1);
+        nt_node_set_str(nt, id, "name", "to_a");
+      }
+      else if (q == 1) an_interpose_recv_call(c, id, "to_a", -1);
+      else nt_node_set_str(nt, id, "name", "first");
+      changed = 1;
+    }
+  return changed;
+}
+
 static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = enum_stream_unrename(c) | each_entry_unrename(c) | enum_copy_each_bind(c);
+  int changed = enum_stream_unrename(c) | each_entry_unrename(c) | enum_copy_each_bind(c) | desugar_range_walk_forms(c);
   int n0 = nt->count;
   ANameHash *enum_user_names = NULL;
   int ncands = 0;
@@ -18761,9 +18886,15 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (rt == TY_POLY && blk >= 0 && sym_proc_poly_pair_view(c, id)) changed = 1;
     if (rt == TY_ENUMERATOR && demr_desugar_enumerator(c, nt, id, nm, recv, rk, blk, rt, &changed)) continue;
     if (ctx.has_any_e2a && is_zip) changed |= demr_desugar_zip_args(c, nt, id, nm, qn, rt, &ctx);
-    if (rt == TY_RANGE && ctx.has_any_e2a && cplan_range_each(c, id) == RANGE_EACH_RUBY &&
+    /* (a Range of other ends has no guard for an #each that may not have run) */
+    if (core_of_type(rt) == CORE_RANGE && ctx.has_any_e2a && cplan_range_each(c, id) == RANGE_EACH_RUBY &&
+        (rt == TY_RANGE || core_each_run(c, id, comp_core_class(c, CORE_RANGE)) >= 0) &&
         demr_desugar_reopened_range(c, nt, id, nm, qn, recv, blk, &ctx)) {
       changed = 1;
+      continue;
+    }
+    if ((ty_is_hash(rt) || ty_is_array(rt)) && ctx.has_any_e2a) {
+      changed |= demr_desugar_reopened_container(c, nt, id, nm, qn, blk, rt, &ctx);
       continue;
     }
     if (ty_is_object(rt) && ctx.has_any_e2a)
@@ -20324,7 +20455,8 @@ static int desugar_for_enumerable(Compiler *c) {
       if (for_each_block(c, id, coll, -1)) changed = 1;
       continue;
     }
-    if (rt == TY_CLASS) {   /* (a class or a module: its own each, or the NoMethodError the call raises) */
+    if (rt == TY_CLASS || (rt == TY_RANGE && range_value_walks(c, id, coll))) {   /* (a class or a module: its own each, or the NoMethodError the call raises;
+                                  and a Range whose #each the program reopened) */
       if (for_each_block(c, id, coll, -1)) changed = 1;
       continue;
     }

@@ -1228,6 +1228,8 @@ int desugar_cmethod_cvar_reflection(Compiler *c);
 int desugar_builtin_enum_calls(Compiler *c);
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int an_builtin_root_enum_super(Compiler *c, int ci, const char *name);
+int an_container_own_walk(Compiler *c, int id, TyKind rt, const char *name);   /* a reopened #each on Array or Hash, and a method of the class's own (analyze.c) */
+int an_builtin_sub_own_call(Compiler *c, int id, int ci, const char *name);   /* ...at call id (analyze.c) */
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name);   /* a Hash or Array subclass with a program #each, whose builtin defines name itself (analyze.c) */
 int an_array_sub_answers(Compiler *c, int ci, const char *name);
 int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name);

@@ -17387,8 +17387,12 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
   int mi = h.mi, defc = h.def_class;
   int vobj = comp_ty_value_obj(c, ty_object(defc));
   char callx[256];
-  snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)(%s).v.p)" : "%s((sp_%s *)(%s).v.p)",
-           mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
+  /* (a reopened builtin's, Hash's own for a subclass instance, takes self boxed: infer_builtin_self) */
+  if (defc != cid && class_is_builtin_class_reopen(c, defc) && infer_builtin_self(c, defc) == TY_POLY)
+    snprintf(callx, sizeof callx, "%s(%s)", mc_method(c, &c->scopes[mi]), v);
+  else
+    snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)(%s).v.p)" : "%s((sp_%s *)(%s).v.p)",
+             mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
   TyKind mret = (TyKind)c->scopes[mi].ret;
   if (mret == TY_POLY) { snprintf(out, cap, "%s", callx); return 1; }
   if (!ty_is_array(mret)) return 0;

@@ -9674,9 +9674,10 @@ static int sp_au_place_of(const SpLoadGraph *g, int f, const SpGraphSite *st, co
 }
 /* The place of each file-level registration's load (g_aur.place), and the
    file's sites in the order they then run. */
-/* Does the statement list `body` of a file, or of a class or module in it, open a class under constant `name` or
-   mix it in, where it surely runs? Its file then cannot load without that constant. */
-typedef struct { const char *name; int hit; } SpAuNeeds;
+/* Which of the names that sites (n indices into r's sites) register does a file open a class under or mix in, in its
+   own statement list or that of a class or module in it, where it surely runs? It cannot load without them: need[b]
+   is set for each, but where of[b] is 0. */
+typedef struct { const SpGraphFile *r; const int *sites; int n; const unsigned char *of; unsigned char *need; } SpAuNeeds;
 static int sp_au_names_leaf(const pm_node_t *n, const char *name) {
   pm_constant_id_t id;
   if (PM_NODE_TYPE_P(n, PM_CONSTANT_READ_NODE)) id = ((const pm_constant_read_node_t *)n)->name;
@@ -9685,13 +9686,16 @@ static int sp_au_names_leaf(const pm_node_t *n, const char *name) {
   const pm_constant_t *k = id ? sp_pm_constant(g_parser, id) : NULL;
   return k && k->length == strlen(name) && memcmp(k->start, name, k->length) == 0;
 }
+static void sp_au_needs_note(const SpAuNeeds *w, const pm_node_t *k) {
+  for (int b = 0; b < w->n; b++) if (w->of[b] && sp_au_names_leaf(k, w->r->site[w->sites[b]].au_name)) w->need[b] = 1;
+}
 static bool sp_au_needs_visit(const pm_node_t *node, void *data) {
   SpAuNeeds *w = data;
   switch (PM_NODE_TYPE(node)) {
   case PM_PROGRAM_NODE: case PM_STATEMENTS_NODE: case PM_MODULE_NODE: return true;
   case PM_CLASS_NODE: {
     const pm_node_t *sup = ((const pm_class_node_t *)node)->superclass;
-    if (sup && sp_au_names_leaf(sup, w->name)) w->hit = 1;
+    if (sup) sp_au_needs_note(w, sup);
     return true;
   }
   case PM_CALL_NODE: {
@@ -9699,29 +9703,23 @@ static bool sp_au_needs_visit(const pm_node_t *node, void *data) {
     const pm_constant_t *k = sp_pm_constant(g_parser, c->name);
     if (c->receiver || !c->arguments || !((k->length == 7 && (!memcmp(k->start, "include", 7) || !memcmp(k->start, "prepend", 7))) ||
                                           (k->length == 6 && !memcmp(k->start, "extend", 6)))) return false;
-    for (size_t i = 0; i < c->arguments->arguments.size; i++)
-      if (sp_au_names_leaf(c->arguments->arguments.nodes[i], w->name)) w->hit = 1;
+    for (size_t i = 0; i < c->arguments->arguments.size; i++) sp_au_needs_note(w, c->arguments->arguments.nodes[i]);
     return false;
   }
   default: return false;
   }
 }
-static int sp_au_file_needs(const SpLoadGraph *g, int f, const char *name) {
-  const SpGraphFile *r = f >= 0 && f < g->nfile ? g->gf[f] : NULL;
-  if (!r || !r->read || !r->src.root || !name) return 0;
-  const pm_parser_t *saved = g_parser;
-  SpAuNeeds w = { name, 0 };
-  g_parser = &r->src.parser;
-  pm_visit_node(r->src.root, sp_au_needs_visit, &w);
-  g_parser = saved;
-  return w.hit;
+static void sp_au_close(unsigned char *m, int n) {
+  for (int k = 0; k < n; k++)
+    for (int a = 0; a < n; a++)
+      for (int b = 0; b < n && m[a * n + k]; b++) m[a * n + b] |= m[k * n + b];
 }
 /* Which of file r's placed loads, g_aur.place[first..), need which: cyc[a * n + b], a and b indices into sites (the
    sites placed there, n of them), when a's file reaches the name b registers and b's file, through the others'
-   perhaps, the name a does. No order gives each of the two the other's constant: one that opens a class under the
-   other's, or mixes it in, loads after it (sp_au_file_needs), and two others keep the order they were registered
-   in. */
-static unsigned char *sp_au_place_cycles(const SpLoadGraph *g, const SpGraphFile *r, const int *sites, int n) {
+   perhaps, the name a does. No order gives each of the two the other's constant. rank[a] is a's place in the order such
+   loads run: the one registered first, but after those whose constant its file opens a class under or mixes in, and
+   after those that these need in turn. */
+static unsigned char *sp_au_place_cycles(const SpLoadGraph *g, const SpGraphFile *r, const int *sites, int n, int *rank) {
   unsigned char *m = sp_xcalloc((size_t)n * (size_t)n + 1, 1);
   for (int a = 0; a < n; a++) {
     const SpLoadEdge *ea = &g->edge[r->site[sites[a]].edge];
@@ -9731,11 +9729,33 @@ static unsigned char *sp_au_place_cycles(const SpLoadGraph *g, const SpGraphFile
       m[a * n + b] = sp_au_file_reaches(g, sp_au_reach_of(g, sp_au_target_of(sb)), ea->to) != 0;
     }
   }
-  for (int k = 0; k < n; k++)
-    for (int a = 0; a < n; a++)
-      for (int b = 0; b < n && m[a * n + k]; b++) m[a * n + b] |= m[k * n + b];
+  sp_au_close(m, n);
   for (int a = 0; a < n; a++)
     for (int b = a; b < n; b++) m[a * n + b] = m[b * n + a] = m[a * n + b] && m[b * n + a];
+  unsigned char *need = sp_xcalloc((size_t)n * (size_t)n + 1, 1);
+  const pm_parser_t *saved = g_parser;
+  for (int a = 0; a < n; a++) {
+    const SpLoadEdge *ea = &g->edge[r->site[sites[a]].edge];
+    const SpGraphFile *fa = ea->how == SP_LOAD_FILE && ea->to >= 0 && ea->to < g->nfile ? g->gf[ea->to] : NULL;
+    if (!fa || !fa->read || !fa->src.root) continue;
+    SpAuNeeds w = { r, sites, n, m + a * n, need + a * n };
+    g_parser = &fa->src.parser;
+    pm_visit_node(fa->src.root, sp_au_needs_visit, &w);
+  }
+  g_parser = saved;
+  sp_au_close(need, n);
+  for (int a = 0; a < n; a++) rank[a] = -1;
+  for (int at = 0; at < n; at++) {
+    int next = -1;
+    for (int a = 0; a < n; a++) {
+      int ok = rank[a] < 0 && (next < 0 || r->site[sites[a]].call->location.start < r->site[sites[next]].call->location.start);
+      /* (two that need each other wait for neither) */
+      for (int b = 0; b < n && ok; b++) ok = rank[b] >= 0 || !need[a * n + b] || need[b * n + a];
+      if (ok) next = a;
+    }
+    rank[next] = at;
+  }
+  free(need);
   return m;
 }
 /* Where the load of a name registered at `call` goes to run ahead of the load placed at pq, after it in the same file:
@@ -9849,9 +9869,8 @@ static void sp_au_place_sites(SpLoadGraph *g) {
     }
     /* a load whose file's top level reaches a name registered before it and
        loaded after it: that name's load moves ahead of it, under its flag where its call stands under a condition
-       (of two that need each other, sp_au_place_cycles, the one the other's class is under, or the one registered
-       first) */
-    int nsw = g_aur.nplace - first, *swsite = sp_xmalloc(sizeof(int) * (size_t)(nsw + 1));
+       (of two that reach each other, the one sp_au_place_cycles ranks first) */
+    int nsw = g_aur.nplace - first, *swsite = sp_xmalloc(sizeof(int) * (size_t)(nsw + 1)), *swrank = sp_xmalloc(sizeof(int) * (size_t)(nsw + 1));
     unsigned char *cyc = NULL;
     for (int q = 0; q < nsw; q++) swsite[q] = g_aur.place[first + q].site;
     for (int moved = 1, round = 0; moved && round < 64; round++) {
@@ -9869,16 +9888,11 @@ static void sp_au_place_sites(SpLoadGraph *g) {
           if (g->edge[sx->edge].how == SP_LOAD_FILE && g->edge[sx->edge].to == eq->to) continue;   /* (the file itself) */
           if ((long)(sx->call->location.start - r->src.parser.start) * 2 >= posq) continue;   /* (not registered by then) */
           if (!sp_au_file_reaches(g, sp_au_reach_of(g, sp_au_target_of(sx)), eq->to)) continue;
-          if (!cyc) cyc = sp_au_place_cycles(g, r, swsite, nsw);
+          if (!cyc) cyc = sp_au_place_cycles(g, r, swsite, nsw, swrank);
           int a = 0, b = 0;
           while (swsite[a] != pq->site) a++;
           while (swsite[b] != px->site) b++;
-          if (cyc[a * nsw + b]) {
-            const SpGraphSite *sq = &r->site[pq->site];
-            int qx = sp_au_file_needs(g, eq->to, sx->au_name);
-            int xq = !qx && g->edge[sx->edge].how == SP_LOAD_FILE && sp_au_file_needs(g, g->edge[sx->edge].to, sq->au_name);
-            if (xq || (!qx && sx->call->location.start > sq->call->location.start)) continue;
-          }
+          if (cyc[a * nsw + b] && swrank[b] > swrank[a]) continue;
           /* (x > q here, or it stood later: it goes just ahead of q) */
           SpAuPlace mv = { NULL, 0, px->file, px->site };
           sp_au_place_ahead(root, sx->call, pq, &mv);
@@ -9890,7 +9904,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
         if (moved) break;
       }
     }
-    free(swsite); free(cyc);
+    free(swsite); free(swrank); free(cyc);
     for (int q = first; q < g_aur.nplace; q++) {
       SpGraphSite *st = &r->site[g_aur.place[q].site];
       st->deferred = st->au_place == 2;

@@ -215,6 +215,15 @@ struct CplanMemo {
     unsigned gen, shape;
     int nscopes, nclasses;
   } udrc;
+  /* ver_table_words_need stamp */
+  struct {
+    const NodeTable *nt;
+    int frame, nt_count, nscopes, nclasses, nver_guards;
+    unsigned nt_ver, ver_mark_gen;
+    unsigned long nt_edits, scope_edit_gen;
+    ElabStamp elab_st;
+    unsigned long elab[ELAB_REF_MEMO_N];
+  } ver_tw;
 };
 
 static struct CplanMemo *cplan_memo(Compiler *c) {
@@ -12879,6 +12888,19 @@ int cplan_body_word_class(Compiler *c, int cls, const char *name) {
    mixin's copy, whose row reads them in its else arm (cplan_guarded_presence_side) */
 static void ver_table_words_need(Compiler *c) {
   if (!refl_md_dynamic_used(c)) return;
+  const NodeTable *nt = c->nt;
+  struct CplanMemo *cm = cplan_memo(c);
+  unsigned long es[ELAB_REF_MEMO_N];
+  int frame = elab_ref_memo_state(c, es);
+  ElabStamp st = elab_stamp(c);
+  unsigned long net_edits = (an_nt_in_probe() ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
+  if (frame && cm->ver_tw.nt == nt && cm->ver_tw.frame == frame && cm->ver_tw.nt_count == nt->count &&
+      cm->ver_tw.nt_ver == nt->version && cm->ver_tw.nt_edits == net_edits &&
+      cm->ver_tw.nscopes == c->nscopes && cm->ver_tw.scope_edit_gen == c->scope_edit_gen &&
+      cm->ver_tw.nclasses == c->nclasses && cm->ver_tw.ver_mark_gen == c->ver_mark_gen &&
+      cm->ver_tw.nver_guards == c->nver_guards && elab_stamp_same(cm->ver_tw.elab_st, st) &&
+      memcmp(cm->ver_tw.elab, es, sizeof es) == 0)
+    return;
   for (int s = 0, n = c->nscopes; s < n; s++) {
     const Scope *m = &c->scopes[s];
     if (m->class_id < 0 || !m->name || m->def_node < 0 || m->mixin_guarded || (m->is_cmethod && !m->is_module_function)) continue;
@@ -12892,6 +12914,17 @@ static void ver_table_words_need(Compiler *c) {
         break;
       }
   }
+  cm->ver_tw.nt = nt;
+  cm->ver_tw.frame = elab_ref_memo_state(c, cm->ver_tw.elab);
+  cm->ver_tw.elab_st = elab_stamp(c);
+  cm->ver_tw.nt_count = nt->count;
+  cm->ver_tw.nt_ver = nt->version;
+  cm->ver_tw.nt_edits = (an_nt_in_probe() ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
+  cm->ver_tw.nscopes = c->nscopes;
+  cm->ver_tw.scope_edit_gen = c->scope_edit_gen;
+  cm->ver_tw.nclasses = c->nclasses;
+  cm->ver_tw.ver_mark_gen = c->ver_mark_gen;
+  cm->ver_tw.nver_guards = c->nver_guards;
 }
 /* See call_plan.h. */
 int cplan_root_word_cells(Compiler *c, const char *name, const LocalVar **ver, const LocalVar **vis) {

@@ -2742,6 +2742,7 @@ int zsuper_kw_positional(Compiler *c, Scope *s, Scope *pm);
 int std_stream_boxed(Compiler *c, const char *nm);   /* $stdout/$stderr may hold a non-IO */
 int gvar_has_write(Compiler *c, const char *name);   /* is global name (no `$`) assigned anywhere */
 int std_stream_assigned(Compiler *c, const char *nm);   /* ... or is assigned at all */
+int sbo_text_first(Compiler *c, int id, int port, int t, int wr);   /* a write to port, after a method_missing's (desugar_std_stream_bare_output) */
 int std_stream_value_classes(Compiler *c, char *set);   /* classes the streams' stores hold; 0: unbounded */
 int std_stream_foreign_writer(Compiler *c);   /* an object warn cannot write to */
 int std_stream_bare_call_own(Compiler *c, int id, const char *nm);   /* bare nm reaches the program's own */

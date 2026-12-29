@@ -42246,6 +42246,30 @@ CplanClassHook cplan_write_hook(Compiler *c, int k) {
 }
 
 /* See call_plan.h. */
+CplanClassHook cplan_write_missing(Compiler *c, int k) {
+  CplanClassHook none = { -1, -1 };
+  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name) ||
+      c->classes[k].is_native_class || c->classes[k].nsub_root) return none;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || ml.def_class < 0 || c->classes[ml.def_class].is_value_type || !c->scopes[mi].reachable ||
+      scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) return none;
+  /* (one that uses its block has a function only as its proc form) */
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0 || repr_self_boxed(c, mi)) return none;
+  ElabVersion vs[VER_MAX_ARMS];
+  if (call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, NULL) >= 0) return none;
+  if (elab_method_versions(c, "write") > 0 && hook_versions(c, k, "write", vs, VER_MAX_ARMS) != 0) return none;
+  if (elab_method_versions(c, METHOD_MISSING_NAME) > 0) {
+    /* (the only def there is, or the one every instance has from the start) */
+    int nv = hook_versions(c, k, METHOD_MISSING_NAME, vs, VER_MAX_ARMS);
+    int only = nv == 1 && vs[0].v->kind == LR_DEF && !vs[0].v->may && !vs[0].v->body;
+    if (!only && !hook_settled(c, k, vs, nv)) return none;
+  }
+  return (CplanClassHook){ mi, ml.def_class };
+}
+
+/* See call_plan.h. */
 int cplan_conv_taken_away(Compiler *c, int cls, const char *name) {
   ElabVersion vs[VER_MAX_ARMS];
   int nv = elab_method_versions(c, name) ? hook_versions(c, cls, name, vs, VER_MAX_ARMS) : 0;

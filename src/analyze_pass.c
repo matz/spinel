@@ -28471,8 +28471,14 @@ static int widen_stream_writer_params(Compiler *c) {
     if (!c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
     if (!cplan_native_write_through(c, k) && (!streams || (bounded && !set[k]))) continue;
     CplanWriteVersions w;
+    int missing = 0;
     if (!cplan_write_versions(c, k, &w)) {
       w.arm[0].scope = call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, NULL);
+      /* (a class with no write may answer by its method_missing: :write, then the texts) */
+      if (w.arm[0].scope < 0 && streams) {
+        w.arm[0].scope = call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL);
+        missing = w.arm[0].scope >= 0;
+      }
       w.n = w.arm[0].scope >= 0;
     }
     for (int a = 0; a < w.n; a++) {
@@ -28480,7 +28486,7 @@ static int widen_stream_writer_params(Compiler *c) {
       for (int i = 0; i < m->nparams; i++) {
         if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i] || param_is_keyword(c, m, i)) continue;
         LocalVar *p = scope_local(m, m->pnames[i]);
-        if (p && !p->rbs_seeded && lv_widen(p, TY_POLY)) changed = 1;
+        if (p && !p->rbs_seeded && lv_widen(p, missing && !i ? TY_SYMBOL : TY_POLY)) changed = 1;
       }
     }
   }

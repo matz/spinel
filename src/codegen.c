@@ -25351,7 +25351,7 @@ static void emit_user_to_io_dispatch(Compiler *c, Buf *b) {
    parameter takes its argument converted to its slot (user_dispatch_arg,
    whose guard joins `guard`), a rest takes the rest boxed. -1 when the
    write cannot take n arguments (`def write(s = "")` handed a line and its
-   newline): `raise` then holds the statement that raises CRuby's
+   newline), or has a required keyword: `raise` then holds the statement that raises CRuby's
    ArgumentError, as rb_io_writev's call would. 0 when a slot can hold no
    boxed value. */
 static int user_write_arm_args(Compiler *c, int mi, const char *self, int n, const char *const *texts,
@@ -25362,16 +25362,26 @@ static int user_write_arm_args(Compiler *c, int mi, const char *self, int n, con
     snprintf(raise, rn, "sp_raise_cls(\"ArgumentError\", \"%s\");", msg);
     return -1;
   }
-  char g[2][96], a[2][160];
-  const char *conv[2];
-  for (int i = 0; i < n; i++) {
-    if (m->rest_idx >= 0 && i >= m->rest_idx) { snprintf(a[i], sizeof a[i], "%s", texts[i]); g[i][0] = 0; }
-    else if (!user_dispatch_arg(c, m, i, texts[i], g[i], sizeof g[i], a[i], sizeof a[i])) return 0;
-    if (g[i][0]) buf_printf(guard, "%s(%s)", guard->len ? " && " : "", g[i]);
-    conv[i] = a[i];
+  char g[96], a[3][160];
+  const char *conv[3];
+  for (int i = 0; i < n; i++) conv[i] = texts[i];
+  /* (each argument in the type of the parameter that binds it: an optional one before a required one is left out) */
+  ArgLayout L;
+  arg_layout(c, m, NULL, n, -1, 0, &L);
+  int fits = 1;
+  for (int i = 0; i < m->nparams && fits; i++) {
+    int x = L.from[i] == ARG_NODE ? L.arg[i] : -1;
+    if (x < 0 || x >= n) continue;
+    fits = user_dispatch_arg(c, m, i, texts[x], g, sizeof g, a[x], sizeof a[x]);
+    if (fits && g[0]) buf_printf(guard, "%s(%s)", guard->len ? " && " : "", g);
+    conv[x] = a[x];
   }
+  arg_layout_free(&L);
+  if (!fits) return 0;
   int builds = 0;
-  return emit_arm_args_text(c, mi, self, conv, n, pre, args, &builds, raise, rn);
+  raise[0] = 0;
+  int bound = emit_arm_args_text(c, mi, self, conv, n, pre, args, &builds, raise, rn);
+  return !bound && raise[0] ? -1 : bound;   /* (a required keyword, which no write is given) */
 }
 /* The statement that leaves an argument no slot can hold unhandled, or
    nothing when every slot takes a boxed value: the guard the arguments joined
@@ -25404,6 +25414,25 @@ static void emit_user_write_arm(Compiler *c, int mi, int defcls, const char *rv,
     const char *texts[2] = { "argv[0]", "argv[1]" };
     Buf guard = {0}, pre = {0}, args = {0};
     int r = user_write_arm_args(c, mi, self, n, texts, &guard, &pre, &args, raise, sizeof raise);
+    if (r > 0)
+      buf_printf(b, " if (argc == %d) { %s%s(void)%s(%s%s); return TRUE; }",
+                 n, user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
+    else if (r < 0) buf_printf(b, " if (argc == %d) { %s }", n, raise);
+    free(guard.p); free(pre.p); free(args.p);
+  }
+  buf_puts(b, " return FALSE;\n");
+}
+/* The arm of a class with no write, whose method_missing mi (of class defcls) answers for one: `:write` in front of
+   the texts, in one call, since CRuby splits them only for a method of arity 1 */
+static void emit_user_write_missing_arm(Compiler *c, int mi, int defcls, const char *rv, Buf *b) {
+  Scope *m = &c->scopes[mi];
+  char self[200], name[48], raise[640];
+  snprintf(self, sizeof self, "((sp_%s *)%s.v.p)", c->classes[defcls].c_name, rv);
+  snprintf(name, sizeof name, "sp_box_sym((sp_sym)%d)", comp_sym_intern(c, "write"));
+  for (int n = 1; n <= 2; n++) {
+    const char *texts[3] = { name, "argv[0]", "argv[1]" };
+    Buf guard = {0}, pre = {0}, args = {0};
+    int r = user_write_arm_args(c, mi, self, n + 1, texts, &guard, &pre, &args, raise, sizeof raise);
     if (r > 0)
       buf_printf(b, " if (argc == %d) { %s%s(void)%s(%s%s); return TRUE; }",
                  n, user_write_guard(&guard), pre.p ? pre.p : "", mc_method(c, m), self, args.p ? args.p : "");
@@ -25465,7 +25494,13 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
     CplanClassHook wh = cplan_write_hook(c, k);
     int mi = wh.mi, defcls = wh.def_class;
-    if (mi < 0) continue;
+    if (mi < 0) {
+      wh = cplan_write_missing(c, k);
+      if (wh.mi < 0) continue;
+      buf_printf(b, "    case %d:", k);
+      emit_user_write_missing_arm(c, wh.mi, wh.def_class, rv, b);
+      continue;
+    }
     buf_printf(b, "    case %d:", k);
     /* (a write the program makes again, or takes away: the one that stands here, FALSE for none) */
     CplanWriteVersions w;
@@ -34789,7 +34824,8 @@ static void prepare_program_hooks(Compiler *c) {
   for (int k = 0; k < c->nclasses && !g_cgp.has_native_write; k++)
     g_cgp.has_native_write = c->classes[k].instantiated && cplan_native_write_through(c, k);
   if (stream_assigned || g_cgp.has_native_write)
-    for (int k = 0; k < c->nclasses && !g_cgp.has_user_write; k++) g_cgp.has_user_write = cplan_write_hook(c, k).mi >= 0;
+    for (int k = 0; k < c->nclasses && !g_cgp.has_user_write; k++)
+      g_cgp.has_user_write = cplan_write_hook(c, k).mi >= 0 || (stream_assigned && cplan_write_missing(c, k).mi >= 0);
   g_cgp.exc_reinit_hook = exc_has_reopen_initialize(c);
   g_cgp.obj_range_used = c->nclasses && program_uses_object_range(c);
   for (int k = 0; k < c->nclasses; k++)

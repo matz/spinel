@@ -4463,6 +4463,9 @@ CplanClassHook cplan_succ_hook(Compiler *c, int k);
 CplanClassHook cplan_unary_hook(Compiler *c, int k, const char *name);
 int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out);
 CplanClassHook cplan_write_hook(Compiler *c, int k);
+/* The method_missing of the program's that answers write for an object of class k, which has none; mi -1 where the class,
+   a builtin it descends from or a version the program makes later has the write, or no one method_missing stands. */
+CplanClassHook cplan_write_missing(Compiler *c, int k);
 /* Does the program take conversion `name` away from an instance of cls (remove_method, undef_method, undef) somewhere? */
 int cplan_conv_taken_away(Compiler *c, int cls, const char *name);
 /* ...and may the conversion of operand op at site meet an instance of cls with no such method then: it stands in a body

@@ -17933,10 +17933,11 @@ static int sbo_own_print(Compiler *c) {
     if (call_target(c, -1, k, "print", 0, NULL) >= 0 || call_attr_target(c, -1, k, "print", CT_ATTR, NULL)) return 1;
   return 0;
 }
-/* Does a class of the program have a write, which an object in $stdout may answer? */
+/* Does a class of the program have a write, or a method_missing that may answer for one, which an object in $stdout may
+   answer? */
 static int sbo_own_write(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
-    if (call_target(c, -1, k, "write", 0, NULL) >= 0) return 1;
+    if (call_target(c, -1, k, "write", 0, NULL) >= 0 || call_target(c, -1, k, METHOD_MISSING_NAME, 0, NULL) >= 0) return 1;
   return 0;
 }
 /* `puts(*a, b)` -> `(t = [*a, b]; $stdout.puts(*t))`: the arguments are evaluated before $stdout is read. A print
@@ -17984,6 +17985,49 @@ static int sbo_splat_output(Compiler *c, int id, const char *nm, const int *argv
   stm[ns++] = w;
   if (w2 >= 0) stm[ns++] = w2;
   stm[ns++] = out;
+  return ns;
+}
+/* A local of the compiler's, `name = value`: its write (-1 for none), and a read of it in *rd */
+static int sbo_hold(NodeTable *nt, Scope *sc, const char *name, int value, int *rd) {
+  int w = nt_new_node(nt, "LocalVariableWriteNode"), r = nt_new_node(nt, "LocalVariableReadNode");
+  if (w < 0 || r < 0 || value < 0) return -1;
+  nt_node_set_str(nt, w, "name", name);
+  nt_node_set_ref(nt, w, "value", value);
+  nt_node_set_int(nt, w, "depth", 0);
+  nt_node_set_str(nt, r, "name", name);
+  nt_node_set_int(nt, r, "depth", 0);
+  scope_local_intern(sc, name);
+  *rd = r;
+  return w;
+}
+/* The text a putc, printf, display or warn writes, offered first to an object in the stream `port` that may answer
+   write by a method_missing of the program's: `__text_to(port, t) ? nil : wr`, wr the write itself, port and t reads
+   with no effect. wr alone where the program has no method_missing. */
+int sbo_text_first(Compiler *c, int id, int port, int t, int wr) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (wr < 0 || an_scopes_named_first(c, METHOD_MISSING_NAME) < 0) return wr;
+  int a[2] = { nt_clone_subtree(nt, port), nt_clone_subtree(nt, t) };
+  int took = sbo_call(nt, -1, "__text_to", a, 2, id);
+  if (took < 0 || a[0] < 0 || a[1] < 0) return -1;
+  nt_mark_builtin_call(nt, took);
+  return disp_choose(nt, took, nt_new_node(nt, "NilNode"), wr);
+}
+/* `$stdout.write(text)`, the stream and the text kept in locals written into stm where sbo_text_first reads them again; the count of
+   statements, 0 for none */
+static int sbo_write_text(Compiler *c, Scope *sc, int id, int text, int *stm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ns = 0, port = sbo_stdout_read(c, id);
+  if (text < 0 || port < 0) return 0;
+  if (an_scopes_named_first(c, METHOD_MISSING_NAME) >= 0) {
+    /* (the stream is read before the text is made, whose to_s may assign $stdout, as the call's receiver is) */
+    char on[64], tn[64];
+    snprintf(on, sizeof on, "__sbo_%s_o", comp_node_tag(c, id));
+    snprintf(tn, sizeof tn, "__sbo_%s_t", comp_node_tag(c, id));
+    if ((stm[ns++] = sbo_hold(nt, sc, on, port, &port)) < 0 || (stm[ns++] = sbo_hold(nt, sc, tn, text, &text)) < 0) return 0;
+  }
+  int wr = sbo_text_first(c, id, port, text, sbo_call(nt, port, "write", &text, 1, id));
+  if (wr < 0) return 0;
+  stm[ns++] = wr;
   return ns;
 }
 static int desugar_std_stream_bare_output(Compiler *c) {
@@ -18070,11 +18114,11 @@ static int desugar_std_stream_bare_output(Compiler *c) {
         for (int k = 0; k < argc && ok; k++) {
           /* `p k: 1` prints the Hash */
           if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
-          /* a read, a literal or self is used as it is, twice; anything
-             else is held in a temporary */
+          /* a literal or self is used as it is, twice; anything else is
+             held in a temporary, a variable too: the stream's own write
+             may assign it */
           NodeKind ak = nt_kind(nt, argv[k]);
-          int simple = nt_is_lvar_or_ivar_read_kind(ak) ||
-                       ak == NK_SelfNode || ak == NK_NilNode || ak == NK_TrueNode || ak == NK_FalseNode ||
+          int simple = ak == NK_SelfNode || ak == NK_NilNode || ak == NK_TrueNode || ak == NK_FalseNode ||
                        ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_SymbolNode ||
                        ak == NK_ConstantReadNode;
           int w = -1, r1, r2;
@@ -18160,7 +18204,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
            Kernel#putc writes one character through $stdout's write: a
            String's first, an Integer's low byte */
         NodeKind ak = nt_kind(nt, argv[0]);
-        int simple = nt_is_lvar_or_ivar_read_kind(ak) || ak == NK_IntegerNode || ak == NK_StringNode;
+        int simple = ak == NK_IntegerNode || ak == NK_StringNode;
         char tn[64];
         snprintf(tn, sizeof tn, "__sbo_%s_c", comp_node_tag(c, id));
         int w = -1;
@@ -18188,18 +18232,18 @@ static int desugar_std_stream_bare_output(Compiler *c) {
           nt_mark_builtin_call(nt, pred);
           text = disp_choose(nt, pred, sch, ich);
         }
-        int wr = sbo_call(nt, sbo_stdout_read(c, id), "write", &text, 1, id);
-        if (wr < 0) continue;
-        stm[ns++] = wr;
+        int nw = sbo_write_text(c, sc, id, text, stm + ns);
+        if (!nw) continue;
+        ns += nw;
         stm[ns++] = simple ? argv[0] : sbo_putc_arg(nt, simple, argv[0], tn);
       }
       else {
         int fmt = sbo_call(nt, -1, "format", argv, argc, id);
         if (fmt >= 0 && kern) { nt_node_set_int(nt, fmt, "kernel_recv", 1); nt_mark_builtin_call(nt, fmt); }
-        int wr = fmt >= 0 ? sbo_call(nt, sbo_stdout_read(c, id), "write", &fmt, 1, id) : -1;
+        int nw = sbo_write_text(c, sc, id, fmt, stm + ns);
         int nil = nt_new_node(nt, "NilNode");
-        if (wr < 0 || nil < 0) continue;
-        stm[ns++] = wr;
+        if (!nw || nil < 0) continue;
+        ns += nw;
         stm[ns++] = nil;
       }
       int stmts = nt_new_node(nt, "StatementsNode");
@@ -18298,7 +18342,8 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     nt_node_set_str(nt, r1, "name", tn); nt_node_set_int(nt, r1, "depth", 0);
     nt_node_set_str(nt, r2, "name", tn); nt_node_set_int(nt, r2, "depth", 0);
     scope_local_intern(sc, tn);
-    int wr = sbo_call(nt, sbo_gvar_read(c, id, "$stderr"), "write", &r1, 1, id);
+    int port = sbo_gvar_read(c, id, "$stderr");
+    int wr = sbo_text_first(c, id, port, r1, sbo_call(nt, port, "write", &r1, 1, id));
     if (wr < 0) continue;
     if (mark != 1) {
       int ws = nt_new_node(nt, "StatementsNode"), ifn = nt_new_node(nt, "IfNode");
@@ -29634,6 +29679,8 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   if (sp_streq(name, "to_ary")) return 1;
   /* (a conversion's helper calls method_missing so, no_splice: desugar_conv_method_missing) */
   if (c->has_conv_mm && sp_streq(name, METHOD_MISSING_NAME)) return 1;
+  /* (and so does the switch on an object in $stdout or $stderr that has no write: sp_user_write_hook) */
+  if (sp_streq(name, METHOD_MISSING_NAME) && (gvar_has_write(c, "stdout") || gvar_has_write(c, "stderr"))) return 1;
   if (asker && asker->class_id >= 0 && is_string_class_name(c->classes[asker->class_id].name) &&
       is_shovel_name(name)) return 1;
   if (asker && asker->class_id >= 0 && asker->class_id == comp_core_class(c, CORE_MATCHDATA) &&

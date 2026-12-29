@@ -13795,6 +13795,8 @@ void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v);
    an object of the program's stored in $stdout, as sp_poly_write_through
    hands puts's line. FALSE, nothing written, for any other $stdout. */
 sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text);
+/* The one text of putc, printf, display or warn, the same way */
+sp_bool sp_poly_text_to(sp_RbVal recv, sp_RbVal text);
 /* puts with no argument: the newline alone */
 static SP_O0_INLINE void sp_poly_puts_nl_to(sp_RbVal recv) {
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_write((sp_File *)recv.v.p, "\n"); return; }

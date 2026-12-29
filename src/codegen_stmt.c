@@ -21381,7 +21381,7 @@ static int emit_call_stmt_attr_writer(Compiler *c, int id, Buf *b, int indent, c
     if (call_attr_target(c, id, rc, base, CT_WRITER, NULL) && !cplan_subclass_dispatch(c, id, rc, nm))
       return emit_call_stmt_attr_writer_direct(c, id, recv, rt, base, an, argv, b, indent, nt);
     int nk = comp_native_answer_class(c, rc, nm);
-    if (an >= 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+    if (an == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
         call_target(c, id, rc, nm, 0, NULL) < 0 &&
         !(nk >= 0 && comp_native_method_find(c, nk, nm, 1, 0) >= 0) &&
         any_class_has_writer(c, base))
@@ -21390,7 +21390,7 @@ static int emit_call_stmt_attr_writer(Compiler *c, int id, Buf *b, int indent, c
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && poly_writer_block_to_dispatch(c, id, nm)) return 0;
     int an = 0; const int *argv = nt_call_args(nt, id, &an);
-    if (an >= 1 && nt_kind(nt, argv[0]) != NK_SplatNode && any_class_has_writer(c, base))
+    if (an == 1 && nt_kind(nt, argv[0]) != NK_SplatNode && any_class_has_writer(c, base))
       return emit_call_stmt_attr_writer_poly(c, id, recv, base, nm, an, argv, b, indent, nt);
   }
   return 0;

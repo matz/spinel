@@ -1,0 +1,27 @@
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+7
+[ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+x
+y
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+x
+y
+3
+[TypeError, "Hash can't be coerced into Integer"]
+taken
+x
+y
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+x
+y
+[NoMethodError, "undefined method 'w=' for an instance of Integer"]
+[NoMethodError, "undefined method 'w=' for an instance of Integer"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]

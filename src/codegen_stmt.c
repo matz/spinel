@@ -17587,6 +17587,54 @@ void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b) {
                 "(&(\"\\xff\" \"can't modify frozen %s\")[1])); 0; })", t, t, ci, cn);
 }
 
+/* Several statements can put methods on one singleton class (`def o.a`, later `def o.b`), and the object's class id
+   says only that one of them has run. Does an object of class ci, the last link of its chain (the class the object is
+   built as), keep a bit for each statement of the chain (`_sp_sgdefs`)? */
+int sg_def_bits(Compiler *c, int ci) {
+  if (ci < 0 || !c->classes[ci].is_singleton_of || c->classes[ci].is_value_type || class_is_exc_subclass(c, ci)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].is_singleton_of && c->classes[k].parent == ci) return 0;
+  for (int k = ci; k >= 0 && c->classes[k].is_singleton_of; k = c->classes[k].parent)
+    if (c->classes[k].sg_ndefs > 1) return 1;
+  return 0;
+}
+/* The bit of statement def (Scope.sg_def) of link ci, and in *last the class whose struct holds it; -1 where the class
+   id alone tells: the link's only statement, or one past the word. */
+static int sg_def_bit(Compiler *c, int ci, int def, int *last) {
+  int at = def - 1, end = ci;
+  if (def <= 0 || c->classes[ci].sg_ndefs < 2) return -1;
+  for (int k = c->classes[ci].parent; k >= 0 && c->classes[k].is_singleton_of; k = c->classes[k].parent) at += c->classes[k].sg_ndefs;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].is_singleton_of && c->classes[k].parent == end) { end = k; k = -1; }
+  *last = end;
+  return at < 32 && sg_def_bits(c, end) ? at : -1;
+}
+/* The mark singleton node `at` leaves on the object recv reads: its class id, and the statement's bit. */
+void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
+  int last = -1, bit = sg_def_bit(c, ci, (int)nt_int(c->nt, at, "sg_def", 0), &last);
+  buf_puts(b, "("); emit_sg_recv(c, at, recv, b);
+  buf_printf(b, ")->cls_id = %d", ci);
+  if (bit < 0) return;
+  buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
+  buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
+}
+/* The condition, in singleton method s, that the statement making it has not run on self (nor on what self is a #dup
+   of): the class id says it, or the bits of the statements that define the name. */
+void emit_sg_not_yet(Compiler *c, const Scope *s, Buf *b) {
+  if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) s = &c->scopes[s->pf_source - 1];
+  int last = -1;
+  unsigned mask = 0;
+  for (int k = 1; k < c->nscopes; k++) {
+    const Scope *o = &c->scopes[k];
+    if (o->class_id != s->class_id || o->is_cmethod || !sp_streq(o->name, s->name)) continue;
+    int bit = sg_def_bit(c, s->class_id, o->sg_def, &last);
+    if (bit >= 0) mask |= 1u << bit;
+  }
+  if (sg_def_bit(c, s->class_id, s->sg_def, &last) < 0) mask = 0;
+  buf_printf(b, "!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})", s->class_id);
+  if (mask) buf_printf(b, " || !(((sp_%s *)self)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, mask);
+}
+
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent) {
   if (recv < 0) return;
   const char *basic_to_a = nt_str(c->nt, node, "sg_basic_to_a");
@@ -17619,8 +17667,8 @@ void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent) {
     defines = st >= 0 && nt_kind(c->nt, st) == NK_DefNode;
   }
   if (defines) { buf_puts(b, "(void)"); emit_sg_frozen_check(c, ci, node, recv, b); buf_puts(b, "; "); }
-  buf_puts(b, "("); emit_sg_recv(c, node, recv, b);
-  buf_printf(b, ")->cls_id = %d;\n", ci);
+  emit_sg_mark(c, ci, node, recv, b);
+  buf_puts(b, ";\n");
 }
 
 /* The receiver and the index of a multiple-assignment target that has them

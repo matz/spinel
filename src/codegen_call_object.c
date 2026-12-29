@@ -3385,8 +3385,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           int dsm_sym = repr_as_ty(c, id) == TY_SYMBOL;   /* its name, as the analysis typed it */
           if (dsm_sym) buf_puts(b, "(");
           buf_puts(b, "((void)"); emit_sg_frozen_check(c, sgci, id, crecv, b);
-          buf_puts(b, ", (void)(("); emit_sg_recv(c, id, crecv, b);
-          buf_printf(b, ")->cls_id = %d))", sgci);
+          buf_puts(b, ", (void)("); emit_sg_mark(c, sgci, id, crecv, b);
+          buf_puts(b, "))");
           if (dsm_sym) {
             /* a String name answers as its Symbol */
             int na = 0; const int *av = call_args(nt, id, &na);

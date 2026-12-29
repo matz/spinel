@@ -7117,6 +7117,13 @@ static void sg_mark_activation(NodeTable *nt, int id, int newci) {
   snprintf(buf, sizeof buf, "%d", newci);
   nt_node_set_str(nt, id, "sg_activates", buf);
 }
+/* Number singleton node id among the statements that put methods on class ci, and the methods it put there. */
+static void sg_number_defs(Compiler *c, int id, int ci) {
+  int k = ++c->classes[ci].sg_ndefs;
+  nt_node_set_int((NodeTable *)c->nt, id, "sg_def", k);
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == ci && !c->scopes[s].is_cmethod && !c->scopes[s].sg_def) c->scopes[s].sg_def = k;
+}
 
 /* Does this `def <recv>.m` body need a `self` -- an ivar of its own, or the
    receiver itself? Without a synthesized subclass the def falls through to the
@@ -7780,6 +7787,7 @@ void register_singleton_defs(Compiler *c) {
         free(anc);
       }
       sg_mark_activation(nt, id, newci);
+      if (newci >= 0) sg_number_defs(c, id, newci);
       continue;
     }
     int curci = sg_map_last(&m, wnode), newci;
@@ -7793,6 +7801,7 @@ void register_singleton_defs(Compiler *c) {
        or a dsm. The generic walk already created each as a (receiverless)
        scope; only class_id/is_cmethod need flipping, exactly like def obj.m. */
     sg_reattach_scopes(c, id, newci, is_scls);
+    sg_number_defs(c, id, newci);
     if (is_scls) continue;
     /* Mark the dsm CALL as compile-time resolved. The emitter cannot re-derive
        this from the receiver's type: a local that also carries a `def obj.m`

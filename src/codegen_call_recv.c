@@ -14464,7 +14464,8 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
         buf_printf(b, "; sp_srange_cover_poly(_r%d, _a%d); })", tr, tr);
         return 1;
       }
-      if (a0 == TY_POLY) {
+      /* (include? and member? ask an object for its to_str) */
+      if (a0 == TY_POLY || (ty_is_object(a0) && sp_streq(arm->fn, "sp_srange_include"))) {
         buf_printf(b, "({ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
         buf_puts(b, "; ");
         if (hold) { emit_gc_root_tmp_refs(c, rt, tr, b); buf_puts(b, " "); }

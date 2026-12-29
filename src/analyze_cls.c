@@ -6472,6 +6472,20 @@ static int cf_call_other_const(CF *f, const NodeTable *nt, int v, int r, const c
   return 1;
 }
 
+/* `class_variable_set(:@@v, x)` stores x as `@@v = x` does, and `class_variable_get(:@@v)` at v reads as `@@v` does: any
+   object where the name is not written out. (A set of such a name is refused.) */
+static void cf_cvar_reflect(CF *f, int v, const char *nm, const int *argv, int argc) {
+  int set = is_cvar_set_name(nm);
+  if (set ? argc != 2 : !is_cvar_get_name(nm) || argc != 1) return;
+  const NodeTable *nt = f->nt;
+  NodeKind k = nt_kind(nt, argv[0]);
+  const char *cv = k == NK_SymbolNode ? nt_str(nt, argv[0], "value") : k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+  if (!cv) { if (!set) cf_all(f, v); return; }
+  if (cv[0] != '@' || cv[1] != '@' || !cv[2]) return;
+  int el = cf_entry(f, CF_K_CVAR, cv);
+  if (set) cf_flow(f, argv[1], el); else cf_flow(f, el, v);
+}
+
 /* Returns 1 if call node v may produce new edges on a later round (and must
    remain in cf_solve's dynamic worklist), or 0 once all of its edges are
    permanently wired. */
@@ -6517,6 +6531,7 @@ static int cf_call(CF *f, int v) {
   if (f->round == 0 && f->directed && f->dynarg >= 0) cf_call_dynarg_flow(f, nt, nm, r, argv, argc);
   if (f->round == 0 && (is_reduce_alias(nm) || sp_streq(nm, "each_with_object"))) cf_symbol_fills(f, v, r, is_reduce_alias(nm), argv, argc, blk);
   if (nf & CF_NF_OPAQUE) return cf_call_opaque(f, nt, v, r, nm, argv, argc, blk, args_dyn);
+  if (f->round == 0) cf_cvar_reflect(f, v, nm, argv, argc);
   if (cplan_marked_builtin(c, v)) return cf_call_builtin(f, nt, v, r, nm, argv, argc, blk, args_dyn);
   if (r < 0) return cf_call_bare(f, nt, v, nm, argv, argc, blk, bn_slot, nf, args_dyn);
 

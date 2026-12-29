@@ -13192,6 +13192,9 @@ static int emit_object_native_call(Compiler *c, int id, Buf *b, const NodeTable 
 /* Emit NoMethodError for an undef'd method on `cid` (or delegate to unresolved if guarded). */
 static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                    const char *name, int recv, TyKind rt, int cid, int argc) {
+  /* (not a call that binds the builtin's own method, cplan_builtin_call: it never meets the program's undef. A
+     version entry's else arm is one, where no def or undef of the program's has run yet) */
+  if (cplan_builtin_call(c, id)) return 0;
   int und = cplan_undef_at(c, id, cid, name);
   if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) return 0;
   /* (a subclass has the name again: the dispatch over those, which raises for the others) */

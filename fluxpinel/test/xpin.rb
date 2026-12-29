@@ -515,6 +515,9 @@ def section_compile(checks, root, _prefix, _sources)
   told = head.lines.first(2).join + "xpin: the interpreter runs all of the program: no rule for lib/formula.rb:2: eval is not supported\n"
   checks << ["compile: --select has no choice for a place that spinel compiles to a raise and that has no rule",
              st.success? && out == told && err.empty?, out + err]
+  fallback = "h = { a: 1 }; h.find(-> { h[:b] = 2 }) { false }"
+  out, err, st = run(calc, "Ruby", fallback, dir: File.dirname(calc))
+  checks << ["compile: a find fallback adds a Hash key", st.success? && out.lines.include?("#{fallback} = 2\n") && err.empty?, out + err]
   # the same warning with another name: the program passes by the place,
   # and the binary of spinel alone is right
   File.write(File.join(dir, "bin/passed.rb"), "def never(flag)\n  return 1 unless flag\n  local_variables\nend\np never(false)\n")

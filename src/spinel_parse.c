@@ -8305,6 +8305,62 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
   return ok;
 }
 
+/* Mark each file reachable from a boot file as SP_FILE_BOOT. When the program
+   requires a boot library's dependency before sp_graph_boot runs, the
+   dependency's own requires resolved while SP_FILE_BOOT was clear. */
+static void sp_graph_propagate_boot(SpLoadGraph *g) {
+  int nf = g->nfile, ne = g->nedge;
+  if (nf <= 1 || ne <= 0) return;
+  int *off = calloc((size_t)(nf + 1), sizeof(int));
+  int *adj = malloc(sizeof(int) * (size_t)ne);
+  int *cur = malloc(sizeof(int) * (size_t)nf);
+  int *q = malloc(sizeof(int) * (size_t)nf);
+  if (!off || !adj || !cur || !q) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+  for (int e = 0; e < ne; e++) {
+    int from = g->edge[e].from;
+    if (from > 0 && from < nf) off[from + 1]++;
+  }
+  for (int f = 0; f < nf; f++) off[f + 1] += off[f];
+  memcpy(cur, off, sizeof(int) * (size_t)nf);
+  for (int e = 0; e < ne; e++) {
+    int from = g->edge[e].from;
+    if (from > 0 && from < nf) adj[cur[from]++] = e;
+  }
+  int qh = 0, qt = 0;
+  for (int f = 1; f < nf; f++)
+    if (*sp_load_flags(g, f) & SP_FILE_BOOT) q[qt++] = f;
+  while (qh < qt) {
+    int f = q[qh++];
+    for (int i = off[f]; i < off[f + 1]; i++) {
+      const SpLoadEdge *x = &g->edge[adj[i]];
+      if (x->how == SP_LOAD_FILE && x->to > 0 && x->to < nf && !(*sp_load_flags(g, x->to) & SP_FILE_BOOT)) {
+        *sp_load_flags(g, x->to) |= SP_FILE_BOOT;
+        q[qt++] = x->to;
+      }
+      else if (x->how == SP_LOAD_SET && !x->open) {
+        for (int k = 0; k < x->ncand; k++) {
+          int t = x->cand[k];
+          if (t > 0 && t < nf && !(*sp_load_flags(g, t) & SP_FILE_BOOT)) {
+            *sp_load_flags(g, t) |= SP_FILE_BOOT;
+            q[qt++] = t;
+          }
+        }
+      }
+      for (int k = 0; k < x->nauto; k++) {
+        int t = x->auto_file[k];
+        if (t > 0 && t < nf && !(*sp_load_flags(g, t) & SP_FILE_BOOT)) {
+          *sp_load_flags(g, t) |= SP_FILE_BOOT;
+          q[qt++] = t;
+        }
+      }
+    }
+  }
+  free(q);
+  free(cur);
+  free(adj);
+  free(off);
+}
+
 /* ---- Load order ----
  *
  * When each file's top level runs, as CRuby runs it: the entry's statements
@@ -10072,6 +10128,7 @@ static NodeTable *sp_parse_graph(const char *source_file, const char *argv0) {
   if (ok) sp_pre_emit_cli_defines(out_nt->root_id, g.nboot);
   if (ok) {
     sp_load_order_export(&g);
+    sp_graph_propagate_boot(&g);
     sp_has_non_boot_feature = sp_has_fileless_feature = g.has_native_or_core;
     for (int f = 1; f < g.nfile && !sp_has_non_boot_feature; f++)
       if (!(*sp_load_flags(&g, f) & (SP_FILE_BOOT | SP_FILE_BUILTIN)))

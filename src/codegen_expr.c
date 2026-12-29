@@ -1959,8 +1959,8 @@ static void emit_def_expr(Compiler *c, int id, Buf *b) {
   int activate = ci >= 0 && recv >= 0;
   if (activate) {
     buf_puts(b, "((void)"); emit_sg_frozen_check(c, ci, id, recv, b);
-    buf_puts(b, ", ((void)(("); emit_sg_recv(c, id, recv, b);
-    buf_printf(b, ")->cls_id = %d)), ", ci);
+    buf_puts(b, ", ((void)("); emit_sg_mark(c, ci, id, recv, b);
+    buf_puts(b, ")), ");
   }
   buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, name ? name : ""));
   if (activate) buf_puts(b, ")");

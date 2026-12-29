@@ -17292,6 +17292,75 @@ static void forwarding_closed_form(Compiler *c, int id, int cm_cls, int forced, 
   g_vis_force_cm = sv_cm;
   g_pre = sv_pre;
 }
+/* May evaluating node n run code of the program's: anything but a read of a variable or constant, self, or an
+   immediate literal */
+static int vis_operand_may_run(Compiler *c, int n) {
+  switch (nt_kind(c->nt, n)) {
+    case NK_LocalVariableReadNode: case NK_SelfNode: case NK_InstanceVariableReadNode:
+    case NK_GlobalVariableReadNode: case NK_ClassVariableReadNode: case NK_ConstantReadNode:
+    case NK_ConstantPathNode: case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+      return 0;
+    default: return 1;
+  }
+}
+/* The values call id evaluates before its method is looked up, the receiver and then each argument (a splat's and a
+   keyword's the value they spread or pass), into ops; their count, or -1 past cap */
+static int vis_call_operands(Compiler *c, int id, int *ops, int cap) {
+  const NodeTable *nt = c->nt;
+  int n = 0, recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), argc = 0;
+  if (recv >= 0) ops[n++] = recv;
+  const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  for (int i = 0; i < argc; i++) {
+    NodeKind k = nt_kind(nt, argv[i]);
+    int en = 0;
+    const int *els = k == NK_KeywordHashNode ? nt_arr(nt, argv[i], "elements", &en) : NULL;
+    if (n + 2 * en + 1 >= cap) return -1;
+    if (k == NK_SplatNode) {
+      int e = nt_ref(nt, argv[i], "expression");
+      /* (held, only the Array is: an operand after it that changes it would be seen, where the call as written
+         copies the elements first) */
+      for (int j = i + 1; j < argc; j++)
+        if (vis_operand_may_run(c, argv[j])) return -1;
+      if (e >= 0) ops[n++] = e;
+    }
+    else if (k == NK_KeywordHashNode) {
+      for (int j = 0; j < en; j++) {
+        int key = nt_ref(nt, els[j], "key");
+        if (key >= 0 && vis_operand_may_run(c, key)) ops[n++] = key;
+        int v = nt_ref(nt, els[j], "value");
+        if (v >= 0) ops[n++] = v;
+      }
+    }
+    else ops[n++] = argv[i];
+  }
+  return n;
+}
+/* CRuby evaluates a call's receiver and arguments before it looks the method up, so a word one of them runs is
+   seen by that call. Where one may run code, hold them all in order into out, ahead of the word's test, and bind
+   each for both forms. The g_argov mark to unbind, or -1 where nothing is held. */
+static int vis_stage_operands(Compiler *c, int id, Buf *out) {
+  int ops[MAX_ARG_OVERRIDE], n = vis_call_operands(c, id, ops, MAX_ARG_OVERRIDE), run = 0;
+  for (int i = 0; i < n; i++) run |= vis_operand_may_run(c, ops[i]);
+  if (!run || g_cg.self.inline_recv_expr || g_argov.n + n >= MAX_ARG_OVERRIDE) return -1;
+  int sv_argov = g_argov.n;
+  Buf pre = {0};
+  CgPre sv_p = cg_pre_enter(&pre, g_indent);
+  for (int i = 0; i < n; i++)
+    if (view_slot_for(ops[i]) >= 0) continue;
+    else if (!ty_is_nil_void_or_unknown(repr_of(c, ops[i]).as_ty)) hold_and_bind_pre(c, ops[i], 1);
+    else if (vis_operand_may_run(c, ops[i])) {   /* (no value to hold: run it, and read nil after) */
+      Buf e = {0};
+      emit_expr(c, ops[i], &e);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "(void)(%s);\n", e.p ? e.p : "0");
+      free(e.p);
+      view_bind(ops[i], "0");
+    }
+  cg_pre_leave(sv_p);
+  buf_drain_to(&pre, out);
+  return sv_argov;
+}
 /* A private or protected refusal that a word on an inherited method makes only once it has run
    (cplan_forwarding_vis_cond): the refusal under the word's cells, the call as written otherwise */
 static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
@@ -17312,7 +17381,8 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
     return 0;
   int pself = -1;
   /* (a public_send is no plain call, but one the table answers public meets a private word's cells the same) */
-  int enforced = !vr.plain && vr.kind == CVR_NONE && nt_vis_enforce(c->nt, id);
+  int enforced = !vr.plain && (vr.kind == CVR_NONE || (vr.kind == CVR_INSTANCE && vr.vis == SP_VIS_PRIVATE)) &&
+                 nt_vis_enforce(c->nt, id);
   if ((!vr.plain && !enforced) || vr.at_main || vr.vcid < 0 || vr.vcid >= c->nclasses || !vr.vnm ||
       !(cm ? cplan_cforwarding_vis_cond : cplan_forwarding_vis_cond)(c, id, vr.vcid, vr.vnm, cond, sizeof cond, pcond,
                                                                     sizeof pcond, &pself)) return 0;
@@ -17320,7 +17390,10 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
   if (pself >= 0 && !forwarding_self_cond(c, id, pself, vr.vcid, pcond, sizeof pcond)) return 0;
   /* (forced where the table's answer is none: the instance's, or a class method's on cm_cls) */
   int forced = cm ? cm_cls >= 0 : 1;
-  Buf closed = {0}, cpre = {0}, open = {0}, opre = {0};
+  Buf rpre = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
+  int sv_argov = vis_stage_operands(c, id, &rpre);
+  const char *test = cond[0] ? cond : pcond;
+  char both[800];
   if (cond[0] && pcond[0]) {
     Buf c1 = {0}, p1 = {0}, c2 = {0}, p2 = {0};
     forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PRIVATE, &c1, &p1);
@@ -17334,20 +17407,10 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
     emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "}\n");
     buf_puts(&closed, "0");
     free(c1.p); free(p1.p); free(c2.p); free(p2.p);
-    char both[800];
     snprintf(both, sizeof both, "(%s || %s)", cond, pcond);
-    Buf *sv_pre = g_pre;
-    g_pre = &opre;
-    int sv_skip = g_vis_skip_call;
-    g_vis_skip_call = id;
-    emit_call(c, id, &open);
-    g_vis_skip_call = sv_skip;
-    g_pre = sv_pre;
-    emit_protected_self_split(both, &closed, &cpre, &open, &opre, b);
-    free(closed.p); free(cpre.p); free(open.p); free(opre.p);
-    return 1;
+    test = both;
   }
-  forwarding_closed_form(c, id, cm_cls, forced, cond[0] ? SP_VIS_PRIVATE : SP_VIS_PROTECTED, &closed, &cpre);
+  else forwarding_closed_form(c, id, cm_cls, forced, cond[0] ? SP_VIS_PRIVATE : SP_VIS_PROTECTED, &closed, &cpre);
   Buf *sv_pre = g_pre;
   g_pre = &opre;
   int sv_skip = g_vis_skip_call;
@@ -17355,8 +17418,15 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
   emit_call(c, id, &open);
   g_vis_skip_call = sv_skip;
   g_pre = sv_pre;
-  emit_protected_self_split(cond[0] ? cond : pcond, &closed, &cpre, &open, &opre, b);
-  free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+  if (sv_argov >= 0) view_unbind(sv_argov);
+  /* (the held values go ahead of the test: in the statement prelude where a form's statements go there too, else
+     in the expression itself) */
+  int hoisted = g_pre && (cpre.len || opre.len);
+  if (rpre.len && hoisted) buf_puts(g_pre, rpre.p);
+  if (rpre.len && !hoisted) buf_printf(b, "({ %s", rpre.p);
+  emit_protected_self_split(test, &closed, &cpre, &open, &opre, b);
+  if (rpre.len && !hoisted) buf_puts(b, "; })");
+  free(rpre.p); free(closed.p); free(cpre.p); free(open.p); free(opre.p);
   return 1;
 }
 static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {

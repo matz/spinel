@@ -4474,8 +4474,19 @@ static int core_own_vis(const char *cls, size_t cl, const char *m, const char **
 
 /* CRuby's ancestors of core class or module `cls`, nearest first and
    separated by spaces, or NULL where the table does not hold it */
+/* Set when the program changes the methods of Enumerator, Enumerable or one of Enumerator's own subclasses
+   (cplan_enum_subs_edited): the table then does not hold those subclasses, as the compiler's other answers
+   about them stay as they were before the table had their rows. */
+static int core_enum_subs_hidden;
+void core_enum_subs_hide(int on) { core_enum_subs_hidden = on; }
+static int core_enum_sub_name(const char *cls) {
+  return sp_streq(cls, "Enumerator::ArithmeticSequence") || sp_streq(cls, "Enumerator::Chain") ||
+         sp_streq(cls, "Enumerator::Product");
+}
+
 const char *core_class_ancestors(const char *cls) {
   if (!cls) return NULL;
+  if (core_enum_subs_hidden && core_enum_sub_name(cls)) return NULL;
   if (!core_tables_ready) core_tables_init();
   unsigned h = sp_strhash(cls) & core_anc_mask;
   for (int i; (i = core_anc_ht[h]) >= 0; h = (h + 1) & core_anc_mask)
@@ -4566,7 +4577,8 @@ int core_bit_of_vis(int vis) {
 }
 
 int core_method_undefined(const char *cls, const char *m) {
-  return cls && m && core_own_vis(cls, strlen(cls), m, NULL) == CORE_VIS_UNDEF;
+  return cls && m && !(core_enum_subs_hidden && core_enum_sub_name(cls)) &&
+         core_own_vis(cls, strlen(cls), m, NULL) == CORE_VIS_UNDEF;
 }
 
 int is_pure_numeric_const(const char *mod, const char *name) {

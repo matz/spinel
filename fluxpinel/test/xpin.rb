@@ -736,6 +736,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   checks << ["compile: --with-irb makes the binary with the interpreter and IRB",
              st.success? && err.lines.last.start_with?("xpin: built shell with the interpreter and IRB in "), err]
   FileUtils.rm_rf(dir)
+  expr = 'IO.popen("cat", "r+") { |io| io.write("hello"); io.close_write; io.read }'
+  out, err, st = run(binary, "Ruby", expr, dir: away)
+  checks << ["compile: read and write a child pipe", st.success? && out == "hello, Ruby\nhello\n" && err.empty?, out + err]
   reversed = "class ::Time; def <=>(other) = other.to_i <=> to_i; end; [Time.at(1), Time.at(2)].min.to_i"
   out, err, st = run(binary, "Ruby", reversed, dir: away)
   checks << ["compile: min calls a reopened Time comparison", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]

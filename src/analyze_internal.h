@@ -401,7 +401,7 @@ int scope_body_value(Compiler *c, int mi);
 /* The block can run in a custom new, its initialize, or both. */
 int an_new_block_target(Compiler *c, int id, int *several);
 int an_def_value_only(const NodeTable *nt, int def);   /* body and defaults run no user code or ivar reads */
-int scope_calls_super(Compiler *c, int s);   /* analyze.c */
+int scope_calls_super(Compiler *c, int s);   /* analyze_reach.c */
 /* The expressions whose value method scope mi answers (its body's and each
    `return`'s; see analyze_pass.c). Answers the count, or -1. */
 enum { VL_NIL = 1 };

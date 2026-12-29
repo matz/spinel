@@ -3205,7 +3205,7 @@ int const_alias_reads_as_class(Compiler *c, int id);
 int an_instances_plain(Compiler *c, int cid);
 int class_is_builtin_or_standin(Compiler *c, int ci);   /* a reopened builtin, or a stand-in class named as one (analyze_util.c) */
 int const_node_class_index(Compiler *c, int id);
-/* Does scope s call `super` in its body or its parameter defaults (analyze.c).
+/* Does scope s call `super` in its body or its parameter defaults (analyze_reach.c).
    Analysis and codegen both ask it. */
 int scope_calls_super(Compiler *c, int s);
 void builtin_given_free(Compiler *c);
@@ -4143,7 +4143,7 @@ int cls_switch_rest_arm(Compiler *c, Scope *s);
 int callee_declares_kwargs(Compiler *c, Scope *m);
 int scope_proc_form_of(Compiler *c, int s);
 int scope_uses_ivars(Compiler *c, int mi);
-int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze.c) */
+int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze_reach.c) */
 int an_dead_const_write(int id);   /* the write of one */
 int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (analyze_util.c) */
 int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (analyze_util.c) */

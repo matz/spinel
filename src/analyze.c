@@ -15,7 +15,6 @@
 #include "builtin_ops.h"
 #include "repr.h"
 #include "order_plan.h"
-#include "decide.h"
 #include "call_plan.h"
 #include "timing.h"
 #include "value_origin.h"
@@ -212,40 +211,6 @@ int method_name_implicitly_invoked(const char *nm) {
     NULL };
   if (!nm) return 0;
   return str_in(nm, implicit);
-}
-
-/* Can this fold seed only ever be a BUILTIN? A literal, or an expression whose
-   value a literal decides, can never reach a user class's `+`, so a seeded
-   `sum` written with one must not keep every `+` in the program alive. Asked
-   of the Prism node because compute_reachable runs before inference. */
-int an_seed_is_builtin(const NodeTable *nt, int id) {
-  if (id < 0) return 0;
-  switch (nt_kind(nt, id)) {
-    case NK_IntegerNode: case NK_FloatNode: case NK_StringNode:
-    case NK_InterpolatedStringNode: case NK_SymbolNode:
-    case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
-    case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
-    case NK_RationalNode: case NK_ImaginaryNode:
-      return 1;
-    case NK_CallNode: {
-      const char *nm = nt_str(nt, id, "name");
-      int rcv = nt_ref(nt, id, "receiver");
-      if (!nm) return 0;
-      /* the Kernel constructors, which name a builtin class and answer one */
-      if (rcv < 0 &&
-          (sp_streq(nm, "Rational") || sp_streq(nm, "Complex") ||
-           sp_streq(nm, "Float") || sp_streq(nm, "Integer") ||
-           sp_streq(nm, "String") || sp_streq(nm, "Array")))
-        return 1;
-      /* arithmetic ON a literal is still a literal's class: `10**30`, `-1`.
-         An operator name is the one that does not start like an identifier. */
-      if (rcv >= 0 && nm[0] &&
-          !((nm[0] >= 'a' && nm[0] <= 'z') || (nm[0] >= 'A' && nm[0] <= 'Z') || nm[0] == '_'))
-        return an_seed_is_builtin(nt, rcv);
-      return 0;
-    }
-    default: return 0;
-  }
 }
 
 /* A hashed name set (ANameHash). Passes that asked "is this name among
@@ -35180,7 +35145,7 @@ void an_reach_settle(Compiler *c) {
    only those of the names the reached methods call, which are the names that arrive. */
 static int an_reach_any_name_missing(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (g_fwd_any_name) return 1;
+  if (an_fwd_any_name()) return 1;
   for (int id = an_calls_named_first(c, "method_missing"); id >= 0; id = an_calls_named_next(id)) {
     int ac = 0, how = (int)nt_pass_flag(nt, id, NT_PF_DSEND_MM) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
     const int *av = nt_call_args(nt, id, &ac);

@@ -12200,7 +12200,7 @@ static int ext_class_path_is(Compiler *c, int k, const char *path) {
    class whose Ruby leaf it is, whatever encloses it (`Sub` for
    ExtSub::Sub). Two classes of one leaf (A::Base and B::Base) are keyed
    by their paths in the table, so a name alone names both: the check of
-   the list (analyze.c) refuses it. */
+   the list (analyze_reach.c) refuses it. */
 static int ext_item_names(Compiler *c, const char *item, size_t len, int k) {
   char buf[512];
   if (len == 0 || len >= sizeof buf) return 0;

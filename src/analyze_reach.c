@@ -1,19 +1,12 @@
 /* analyze_reach.c -- reachability, class liveness, dead-constant-init,
  * and instantiation analysis extracted from analyze.c. */
 #include "analyze_reach.h"
-#include "builtin_names.h"
-#include "builtin_ops.h"
 #include "call_plan.h"
-#include "cext_bridge.h"
 #include "codegen.h"
 #include "decide.h"
 #include "holder.h"
 #include "implicit_calls.h"
 #include "method_table_check.h"
-#include "repr.h"
-#include "sp_strtab.h"
-#include "value_pos.h"
-#include <ctype.h>
 #include <stdint.h>
 
 int cr_class_is_ancestor(Compiler *c, int sup, int cls) {
@@ -925,10 +918,7 @@ static int cr_live_host_method(CrLive *lv, const char *nm) {
   }
   ix = lv->host_memo.n;
   anh_add(&lv->host_memo, sp_xstrdup(nm));
-  if (ix == lv->host_cap) {
-    lv->host_cap = lv->host_cap ? lv->host_cap * 2 : 64;
-    lv->host_vals = sp_xrealloc(lv->host_vals, sizeof *lv->host_vals * (size_t)lv->host_cap);
-  }
+  SP_VEC_ENSURE(lv->host_vals, lv->host_cap, ix + 1, 64);
   lv->host_vals[ix] = (signed char)ans;
   return ans;
 }
@@ -1117,6 +1107,7 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
   if (g_cr_live_owner != c) {
     anh_free_owned(&g_cr_live_dyn);
     anh_free_owned(&g_cr_live_adm);
+    anh_free_owned(&g_cr_live_dyn_typed);
     g_cr_live_owner = c;
   }
   lv->dyn = &g_cr_live_dyn; lv->adm = &g_cr_live_adm;
@@ -1129,15 +1120,12 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
   lv->kid_next = sp_xmalloc(sizeof(int) * (size_t)nc);
   lv->desc = sp_xmalloc(sizeof(int) * (size_t)nc);
   lv->desc_seen = sp_xcalloc((size_t)nc, sizeof(int));
-  if (lv->kid_first && lv->kid_next && lv->desc && lv->desc_seen) {
-    for (int k = 0; k < c->nclasses; k++) lv->kid_first[k] = lv->kid_next[k] = -1;
-    for (int k = c->nclasses - 1; k >= 0; k--) {
-      int p = c->classes[k].parent;
-      if (p >= 0 && p < c->nclasses && p != k) { lv->kid_next[k] = lv->kid_first[p]; lv->kid_first[p] = k; }
-    }
-    lv->kid_n = c->nclasses;
+  for (int k = 0; k < c->nclasses; k++) lv->kid_first[k] = lv->kid_next[k] = -1;
+  for (int k = c->nclasses - 1; k >= 0; k--) {
+    int p = c->classes[k].parent;
+    if (p >= 0 && p < c->nclasses && p != k) { lv->kid_next[k] = lv->kid_first[p]; lv->kid_first[p] = k; }
   }
-  else lv->kid_n = -1;
+  lv->kid_n = c->nclasses;
   lv->pend_c = sp_xmalloc(sizeof(int) * (size_t)nc);
   lv->pend_i = sp_xmalloc(sizeof(int) * (size_t)nc);
   lv->seg_next = sp_xmalloc(sizeof(int) * (size_t)nc);
@@ -1167,7 +1155,7 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
      hands its name to const_get, reaches nothing (cr_hook_inert); any other --
      an instance method of a module extended elsewhere (Concern#included), a
      const_missing that computes -- opens every class, as before. */
-  int *hook_mods = NULL, nhook = 0;
+  int *hook_mods = NULL, nhook = 0, chook = 0;
   for (int s = 0; s < c->nscopes && !all; s++) {
     const Scope *sc = &c->scopes[s];
     const char *nm = sc->name;
@@ -1176,7 +1164,7 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     if (!mixin && !sp_streq(nm, "const_missing")) continue;
     if (cr_hook_inert(c, s)) continue;
     if (!mixin || !sc->is_cmethod || sc->class_id < 0 || sc->class_id >= c->nclasses) { all = 1; break; }
-    hook_mods = sp_xrealloc(hook_mods, sizeof(int) * (size_t)(nhook + 1));
+    SP_VEC_ENSURE(hook_mods, chook, nhook + 1, 8);
     hook_mods[nhook++] = sc->class_id;
   }
   for (int k = 0; k < c->nclasses; k++) {
@@ -1188,8 +1176,10 @@ static void cr_live_begin(CrLive *lv, Compiler *c, int *queue, int *qtail) {
     const char *sg = cr_live_segment(c->classes[k].name);
     int i = anh_find(&lv->seg, sg);
     if (i < 0) {
+      int old_cap = lv->seg.cap;
       anh_add(&lv->seg, sg); i = lv->seg.n - 1;
-      lv->seg_first = sp_xrealloc(lv->seg_first, sizeof(int) * (size_t)lv->seg.cap);
+      if (lv->seg.cap != old_cap)
+        lv->seg_first = sp_xrealloc(lv->seg_first, sizeof(int) * (size_t)lv->seg.cap);
       lv->seg_first[i] = -1;
     }
     lv->seg_next[k] = lv->seg_first[i]; lv->seg_first[i] = k;
@@ -1439,19 +1429,16 @@ static void mark_ext_entry(const char *cls, const char *meth, void *ud) {
 /* The names that arrived at a forwarding method_missing in the last
    compute_reachable (its fw_seen), for the emitter: an arm of a name that
    did not arrive is never run, and what it calls was left unreached. */
-static ANameHash g_fwd_arrived; static char **g_fwd_arrived_names; static int g_fwd_arrived_n, g_fwd_all = 1;
-int g_fwd_any_name = 1;   /* (a method_missing may be handed a name only the run knows: CrReachCtx.fw_all) */
+static ANameHash g_fwd_arrived;
+static int g_fwd_all = 1;
+static int g_fwd_any_name = 1;   /* (a method_missing may be handed a name only the run knows: CrReachCtx.fw_all) */
+int an_fwd_any_name(void) { return g_fwd_any_name; }
 static void cr_fwd_arrived_set(const ANameHash *seen, int all, int parked) {
-  for (int i = 0; i < g_fwd_arrived_n; i++) free(g_fwd_arrived_names[i]);
-  free(g_fwd_arrived_names); g_fwd_arrived_names = NULL; g_fwd_arrived_n = 0;
-  anh_free(&g_fwd_arrived); memset(&g_fwd_arrived, 0, sizeof g_fwd_arrived);
+  anh_free_owned(&g_fwd_arrived);
   g_fwd_all = all || !parked;
   if (g_fwd_all) return;
-  g_fwd_arrived_names = sp_xmalloc(sizeof(char *) * (size_t)(seen->n > 0 ? seen->n : 1));
-  for (int i = 0; i < seen->n; i++) {
-    g_fwd_arrived_names[g_fwd_arrived_n] = sp_xstrdup(seen->key[i]);
-    anh_add(&g_fwd_arrived, g_fwd_arrived_names[g_fwd_arrived_n++]);
-  }
+  for (int i = 0; i < seen->n; i++)
+    anh_add(&g_fwd_arrived, sp_xstrdup(seen->key[i]));
 }
 /* See analyze.h */
 int an_fwd_name_arrives(const char *nm) {
@@ -2135,6 +2122,40 @@ static void cr_seed_roots_and_index(CrReachCtx *R) {
     }
   }
   free(sn_last);
+}
+
+/* Can this fold seed only ever be a BUILTIN? A literal, or an expression whose
+   value a literal decides, can never reach a user class's `+`, so a seeded
+   `sum` written with one must not keep every `+` in the program alive. Asked
+   of the Prism node because compute_reachable runs before inference. */
+static int an_seed_is_builtin(const NodeTable *nt, int id) {
+  if (id < 0) return 0;
+  switch (nt_kind(nt, id)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_StringNode:
+    case NK_InterpolatedStringNode: case NK_SymbolNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    case NK_ArrayNode: case NK_HashNode: case NK_RangeNode:
+    case NK_RationalNode: case NK_ImaginaryNode:
+      return 1;
+    case NK_CallNode: {
+      const char *nm = nt_str(nt, id, "name");
+      int rcv = nt_ref(nt, id, "receiver");
+      if (!nm) return 0;
+      /* the Kernel constructors, which name a builtin class and answer one */
+      if (rcv < 0 &&
+          (sp_streq(nm, "Rational") || sp_streq(nm, "Complex") ||
+           sp_streq(nm, "Float") || sp_streq(nm, "Integer") ||
+           sp_streq(nm, "String") || sp_streq(nm, "Array")))
+        return 1;
+      /* arithmetic ON a literal is still a literal's class: `10**30`, `-1`.
+         An operator name is the one that does not start like an identifier. */
+      if (rcv >= 0 && nm[0] &&
+          !((nm[0] >= 'a' && nm[0] <= 'z') || (nm[0] >= 'A' && nm[0] <= 'Z') || nm[0] == '_'))
+        return an_seed_is_builtin(nt, rcv);
+      return 0;
+    }
+    default: return 0;
+  }
 }
 
 /* Mark methods invoked implicitly by AST constructs that have no explicit
@@ -2862,4 +2883,13 @@ void analyze_reach_caches_free(void) {
   anh_free_owned(&g_cr_live_adm);
   anh_free_owned(&g_cr_live_dyn_typed);
   g_cr_live_owner = NULL;
+  anh_free_owned(&g_fwd_arrived);
+  g_fwd_all = 1;
+  g_fwd_any_name = 1;
+  free(g_dead_init);
+  free(g_dead_write);
+  g_dead_init = NULL;
+  g_dead_write = NULL;
+  g_dead_init_n = 0;
+  g_cr_by = CR_BY_CALL;
 }

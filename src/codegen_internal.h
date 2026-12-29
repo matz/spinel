@@ -399,6 +399,8 @@ typedef struct CgLoopState {
      lazy stage's, emit_lazy_pipeline_expr), or -1 */
   int         ljump_block;
   int         enum_item_empty_tmp;
+  const char *step_param;   /* a forwarded block's `|v|` bound to a whole step (fwd_step), and the temp that says */
+  int         step_tmp;     /* whether the walked receiver's steps pack several values (sp_poly_yields_pair) */
 } CgLoopState;
 
 typedef struct {

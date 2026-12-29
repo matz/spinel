@@ -6621,8 +6621,14 @@ static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, cons
   }
   else if (p0p && tpair2) {
     emit_indent(g_pre, g_indent + 2);
-    buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));",
-               p0p, tpair2, trecv2, ti2, tpair2);
+    if (nt_int(nt, block, "fwd_step", 0)) {
+      g_cg.loop.step_param = block_param_name(c, block, 0);
+      g_cg.loop.step_tmp = tpair2;
+      buf_printf(g_pre, "sp_RbVal lv_%s = sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem);", p0p, trecv2, ti2, tpair2);
+    }
+    else
+      buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));",
+                 p0p, tpair2, trecv2, ti2, tpair2);
     buf_printf(g_pre, root2, p0p);
     buf_puts(g_pre, "\n");
   }
@@ -6894,7 +6900,12 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     return 0;
   }
   int range_recv = (rt == TY_RANGE);
-  if (rr.kind == RK_BOXED) return emit_collect_poly_expr(c, id, recv, block, name, b);
+  if (rr.kind == RK_BOXED) {
+    const char *sv_step = g_cg.loop.step_param; int sv_stept = g_cg.loop.step_tmp;
+    int r = emit_collect_poly_expr(c, id, recv, block, name, b);
+    g_cg.loop.step_param = sv_step; g_cg.loop.step_tmp = sv_stept;
+    return r;
+  }
   if (!ty_is_array(rt) && !ty_is_ptr_array(rt) && !range_recv) return 0;
   const char *k = range_recv ? "Int" : array_iter_kind(rt);
   if (!k) return 0;

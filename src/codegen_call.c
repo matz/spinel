@@ -1737,6 +1737,11 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
   /* (a reopened Array or Hash, or a module it prepends, whose method of the name takes no block: the boxed
      Array's or Hash's answer is that method's, which only the dispatch has an arm for) */
   if (!owned && quant != 2 && an_poly_builtin_owner(c, id, name) >= 0) owned = 1;
+  /* (another builtin class the program opens again with the name, String's each, or Object's map: the element loop
+     has no String to walk; not where the program takes a method of the name away, whose arm would run it still) */
+  for (int k = 0; !owned && quant != 2 && !oa_name_may_be_removed(c, name) && k < c->nclasses; k++)
+    owned = is_builtin_reopen(c->classes[k].name) && !sp_streq(c->classes[k].name, "Enumerable") &&
+            call_target(c, id, k, name, CT_OWN, NULL) >= 0 && poly_recv_may_be(c, id, k);
   return owned;
 }
 

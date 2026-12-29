@@ -556,6 +556,9 @@ def section_compile_reads(checks, root, _prefix, _sources)
   out, err, st = run(where, dir: File.dirname(where))
   checks << ["compile: each file that the binary reads is in the binary",
              st.success? && out == "\"/@fluxpinel/app/bin\"\n[]\n[]\n\"hello, 1\"\n" && err.empty?, out + err]
+  File.write(File.join(File.dirname(where), "lines.rb"), 'p File.readlines("/@fluxpinel/app/lib/greet.rb", mode: "rb").first.encoding == Encoding::BINARY')
+  out, err, st = run(where, "lines.rb", dir: File.dirname(where))
+  checks << ["compile: binary lines from an embedded file", st.success? && out.lines.last == "true\n" && err.empty?, out + err]
   out, err, st = Open3.capture3(ENV_OF_RUN.merge("RUBYLIB" => "/nope"), where, chdir: File.dirname(where))
   checks << ["compile: the binary does not read RUBYLIB", st.success? && out.lines[1] == "[]\n", out + err]
   # a script of the machine, with a file next to it: no build between the

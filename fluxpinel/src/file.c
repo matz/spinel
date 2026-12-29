@@ -248,6 +248,25 @@ static long long fx_file_size_of(sp_RbVal v) {
   return stat(path, &st) == 0 ? (long long)st.st_size : -1;
 }
 
+/* 1 when the keywords of File.read or File.readlines ask for binary text:
+   a mode with b, binmode, or a BINARY encoding */
+static int fx_read_kwargs_bin(sp_RbVal kwargs) {
+  int bin = 0;
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(kwargs);
+  sp_RbVal mode = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("mode")));
+  sp_RbVal enc = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("external_encoding")));
+  if (enc.tag == SP_TAG_NIL) enc = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("encoding")));
+  SP_GC_ROOT_RBVAL(mode);
+  SP_GC_ROOT_RBVAL(enc);
+  if (mode.tag != SP_TAG_NIL && strchr(sp_poly_arg_str_chk(mode), 'b')) bin = 1;
+  if (sp_poly_truthy(sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("binmode"))))) bin = 1;
+  if (enc.tag != SP_TAG_NIL) {
+    const char *e = fx_is_string(enc) ? sp_poly_arg_str_chk(enc) : sp_poly_to_s(enc);
+    if (!strncasecmp(e, "BINARY", 6) || !strncasecmp(e, "ASCII-8BIT", 10)) bin = 1;
+  }
+  return bin;
+}
+
 static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (FX_IS("join")) {
     sp_PolyArray *parts = sp_PolyArray_new();
@@ -256,15 +275,18 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     *out = sp_box_str_new(sp_file_join_vals(parts->data, (int)parts->len));
     return 1;
   }
-  /* File.readlines(path[, sep[, limit]], chomp:): the lines as IO#readlines
-     reads them (sp_io_line_args) */
+  /* File.readlines(path[, sep[, limit]], chomp:, mode:, encoding:, ...): the
+     lines as IO#readlines reads them (sp_io_line_args), and the keywords of
+     the encoding as File.read takes them */
   if (FX_IS("readlines") && argc >= 1) {
-    static const char *const keys[] = { "chomp", NULL };
-    int chomp = 0;
+    static const char *const keys[] = { "chomp", "mode", "encoding", "external_encoding", "internal_encoding",
+                                        "binmode", NULL };
+    int chomp = 0, bin = 0;
     if (argc >= 2 && fx_is_kwargs(argv[argc - 1])) {
       if (!fx_kwargs_only(argv[argc - 1], keys)) return 0;
       chomp = sp_poly_truthy(sp_PolyPolyHash_get(sp_poly_as_poly_poly_hash(argv[argc - 1]),
                                                  sp_box_sym(sp_sym_intern("chomp"))));
+      bin = fx_read_kwargs_bin(argv[argc - 1]);
       argc--;
     }
     sp_PolyArray *rest = sp_PolyArray_new();
@@ -276,13 +298,13 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     SP_GC_ROOT_STR(sep);
     const char *path = fx_path_arg(argv[0]);
     SP_GC_ROOT_STR(path);
-    sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, 0, "readlines");
+    sp_StrArray *lines = fx_embed_lines(path, sep, limit, chomp, bin, "readlines");
     if (lines) {
       *out = fx_box_poly_arr(sp_box_nullable_obj((void *)lines, SP_BUILTIN_STR_ARRAY));
       return 1;
     }
     sp_File *f;
-    FX_UNLOCKED_ROOT(f = sp_File_open(path, SPL("r")), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
+    FX_UNLOCKED_ROOT(f = sp_File_open(path, bin ? SPL("rb") : SPL("r")), SP_GC_ROOT(f));   /* an open of a FIFO waits for its peer */
     SP_GC_ROOT(f);
     sp_StrArray *a = sp_StrArray_new();
     SP_GC_ROOT(a);
@@ -306,17 +328,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     int bin = name[0] == 'b';
     if (fx_is_kwargs(argv[argc - 1])) {
       if (!fx_kwargs_only(argv[argc - 1], keys)) return 0;
-      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[argc - 1]);
-      sp_RbVal mode = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("mode")));
-      sp_RbVal enc = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("encoding")));
-      SP_GC_ROOT_RBVAL(mode);
-      SP_GC_ROOT_RBVAL(enc);
-      if (mode.tag != SP_TAG_NIL && strchr(sp_poly_arg_str_chk(mode), 'b')) bin = 1;
-      if (sp_poly_truthy(sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("binmode"))))) bin = 1;
-      if (enc.tag != SP_TAG_NIL) {
-        const char *e = fx_is_string(enc) ? sp_poly_arg_str_chk(enc) : sp_poly_to_s(enc);
-        if (!strncasecmp(e, "BINARY", 6) || !strncasecmp(e, "ASCII-8BIT", 10)) bin = 1;
-      }
+      if (fx_read_kwargs_bin(argv[argc - 1])) bin = 1;
       argc--;
     }
     if (argc > 3) return 0;

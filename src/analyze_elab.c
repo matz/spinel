@@ -3508,7 +3508,23 @@ static int lr_write_off_path(Compiler *c, int w, int pc) {
     if (k >= c->nclasses) return 0;
     own = c->classes[k].enclosing_class;
   }
-  else if (wk == NK_ConstantWriteNode) own = elab_const_write_owner(c, w);
+  else if (wk == NK_ConstantWriteNode) {
+    own = elab_const_write_owner(c, w);
+    /* (no owner: Object, which the program does not reopen, or one the record has not found yet, the class or module
+       whose body holds the write: one of another name than pc's where the walk has not made its header a class yet) */
+    if (own == LR_UNKNOWN_CLASS) {
+      const int *par = nt_parents((NodeTable *)nt);
+      int h = par[w];
+      while (h >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, h)) && nt_kind(nt, h) != NK_SingletonClassNode) h = par[h];
+      if (h < 0) return 1;
+      if (nt_kind(nt, h) == NK_SingletonClassNode) return 0;
+      own = elab_header_class(c, h, NULL, NULL);
+      if (own < 0) {
+        const char *hn = lr_written_name(nt, class_def_path(nt, h)), *pn = class_ruby_name(c, pc), *q = pn ? strrchr(pn, ':') : NULL;
+        return hn && pn && !sp_streq(hn, q ? q + 1 : pn);
+      }
+    }
+  }
   else return 0;
   if (own == -1 || own == comp_core_class(c, CORE_OBJECT) || own == lr_core(c->lrec, CORE_OBJECT)) return 1;
   if (own < 0 || own >= c->nclasses || own == pc) return 0;
@@ -35711,6 +35727,37 @@ int elab_class_super_by_run(Compiler *c, int cls) {
   if (!nm || p.region < 0 || lr_const_at(c, at, nm, p, &d, LR_KEY_CONST) != ELAB_UNKNOWN) return 0;
   return d && d->node >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, d->node)) && elab_point_may(c, d->node) &&
          lr_one_header_class(c, nm, d->node, at, LR_MAIN) < 0;
+}
+
+/* What the constant reference node resolves to where it stands (lr_const_at's answer), its write in *d */
+static int lr_ref_write(Compiler *c, int node, const LrDef **d) {
+  const NodeTable *nt = c->nt;
+  int at = lr_anchor(c, node), in = LR_MAIN, own;
+  const char *nm = lr_written_name(nt, node), *miss;
+  LoadPoint p = elab_point_of(c, at);
+  *d = NULL;
+  if (!nm || p.region < 0) return ELAB_NO;
+  if (nt_kind(nt, node) == NK_ConstantReadNode && !lr_root_read(nt, node)) return lr_const_at(c, at, nm, p, d, LR_KEY_CONST);
+  int par = nt_kind(nt, node) == NK_ConstantPathNode ? nt_ref(nt, node, "parent") : -1;
+  if (par >= 0 && (lr_ref_at(c, par, at, &in, &miss, &own) != ELAB_YES || in < 0)) return ELAB_NO;
+  return lr_const_in(c, in, nm, p, 0, 0, d, 0, LR_KEY_CONST);
+}
+/* See analyze.h */
+int elab_class_super_two_writes(Compiler *c, int cls) {
+  const LrClass *k = c->lrec && c->lrec->recorded ? lr_class(c->lrec, cls) : NULL;
+  if (!k || !k->has_sup || k->sup >= 0) return 0;
+  const LrDef *d = NULL;
+  int node = k->sup_ref, o = ELAB_NO;
+  /* (through each constant that surely holds another, `Base = Lib::Base`) */
+  for (int n = 0; n < 8 && node >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, node)); n++) {
+    o = lr_ref_write(c, node, &d);
+    if (o != ELAB_YES || !d || d->node < 0 || nt_kind(c->nt, d->node) != NK_ConstantWriteNode) break;
+    node = nt_ref(c->nt, d->node, "value");
+  }
+  if (o != ELAB_UNKNOWN || !d || d->node < 0) return 0;
+  const char *key = const_key_at(c, d->node);
+  int w = key ? const_writes_head(c, key) : -1;
+  return w >= 0 && const_writes_next(c, w) >= 0;
 }
 
 int elab_body_visibility_at(Compiler *c, int node) {

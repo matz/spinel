@@ -12250,6 +12250,8 @@ int class_super_index(Compiler *c, int i, int *wr) {
   int p = elab_class_super(c, i);
   /* (a name whose class the run picks, `class Foo < Foo` where an enclosing module's Foo is opened under an if) */
   if (p < 0 && elab_class_super_by_run(c, i)) { *wr = -1; return -2; }
+  /* (a constant two writes give a value, `if x; Err = A; else; Err = B; end`: by name it is the class of one of them) */
+  if (p < 0 && elab_class_super_two_writes(c, i) && !builtin_value_superclass(c, sc) && !superclass_builtin_exc_name(c, nt, sc)) return -2;
   if (p < 0) p = const_node_class_index(c, sc);
   if (p < 0 && !builtin_value_superclass(c, sc)) p = superclass_alias_target(c, nt_str(nt, sc, "name"), 0, wr);
   return p;

@@ -5891,10 +5891,11 @@ static int te_size_block(const NodeTable *nt, int id) {
    dropped as before. */
 static int desugar_to_enum_size_blocks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int changed = 0, n0 = nt->count;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
     const char *nm = nt_str(nt, id, "name");
-    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    int blk = nt_ref(nt, id, "block");
     if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for")) || nt_int(nt, id, "te_size", 0)) continue;
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int bp = nt_ref(nt, blk, "parameters");
@@ -24571,6 +24572,30 @@ static int te_own_class(Compiler *c, int id, int k, const char *nm) {
   if (comp_class_is_module(c, ci) || !(reopen || ci->instantiated || ci->ctor_reachable) || is_object_base_name(ci->name)) return 0;
   return te_own_runs(c, call_target(c, id, k, nm, reopen ? CT_OWN : CT_METHODS, NULL)) && poly_recv_may_be(c, id, k);
 }
+/* Undo desugar_to_enum_size_blocks on call id when the receiver's own
+   to_enum or enum_for answers it: restore the wrapped block from the
+   appended lambda argument back onto id and neutralize the wrapper call. */
+static int te_restore_size_block(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int szb = te_size_block(nt, id);
+  if (szb < 0 || nt_kind(nt, szb) != NK_CallNode) return 0;
+  int blk = nt_ref(nt, szb, "block");
+  if (blk < 0) return 0;
+  int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
+  if (ac < 2 || av0[ac - 1] != szb) return 0;
+  int args = nt_ref(nt, id, "arguments");
+  if (args >= 0) {
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac - 1));
+    for (int j = 0; j < ac - 1; j++) av[j] = av0[j];
+    nt_node_set_arr(nt, args, "arguments", av, ac - 1);
+    free(av);
+  }
+  nt_node_set_ref(nt, szb, "block", -1);
+  nt_node_set_type(nt, szb, "NilNode");
+  nt_node_set_ref(nt, id, "block", blk);
+  nt_node_set_int(nt, id, "te_size", 0);
+  return 1;
+}
 /* `x.to_enum(:m)` on a value whose class the run gives, where some class it can be has a to_enum of its own:
 
      (__tenumr = x; __tenumr.instance_of?(K1) || ... ? __tenumr.to_enum(:m) : __tenumr.to_enum(:m))
@@ -24580,6 +24605,7 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count, cond = -1;
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), args = nt_ref(nt, id, "arguments");
+  int is_sz = nt_int(nt, id, "te_size", 0);
   char rn[64]; snprintf(rn, sizeof rn, "__tenumr_%s", comp_node_tag(c, id));
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].name || !te_own_class(c, id, k, nm)) continue;
@@ -24594,6 +24620,11 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   int kernel = te_call(nt, te_lvread(nt, rn), name, args, blk);
   nt_node_set_int(nt, own, "te_own_arm", 1);
   nt_node_set_int(nt, kernel, "te_own_arm", 2);
+  if (is_sz) {
+    nt_node_set_int(nt, own, "te_size", 1);
+    nt_node_set_int(nt, kernel, "te_size", 1);
+    nt_node_set_int(nt, id, "te_size", 0);
+  }
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, kernel, 1);
   nt_set_safe_nav(nt, id, 0);
   int stmts[2] = { te_lvwrite(nt, rn, recv), disp_choose(nt, cond, own, kernel) };
@@ -24606,6 +24637,7 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   nt_node_set_ref(nt, id, "arguments", -1);
   nt_node_set_ref(nt, id, "block", -1);
   comp_stamp_nodes_from(c, base, id);
+  if (is_sz) te_restore_size_block(c, own);
   Scope *es = comp_scope_of(c, id);
   if (es) scope_local_intern(es, rn);
   return 1;
@@ -24617,6 +24649,24 @@ static int te_own_answers(Compiler *c, int id, TyKind rt) {
   if (!nt_int(c->nt, id, "te_written", 0)) return 0;
   const char *nm = nt_str(c->nt, id, "name");
   if (te_own_runs(c, cplan_root_method(c, id, "Object", nm, NULL))) return 1;
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv))) {
+    int ck = const_node_class_index(c, recv);
+    if (ck >= 0 && te_own_runs(c, call_target(c, id, ck, nm, CT_CMETHOD | CT_METHODS, NULL))) return 1;
+  }
+  if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
+    Scope *es = comp_scope_of(c, id);
+    if (es && es->class_id >= 0 && es->is_cmethod &&
+        te_own_runs(c, call_target(c, id, es->class_id, nm, CT_CMETHOD | CT_METHODS, NULL)))
+      return 1;
+    if (es && es->class_id < 0 && !es->is_cmethod &&
+        te_own_runs(c, call_target(c, id, -1, nm, CT_TOP, NULL)))
+      return 1;
+  }
+  if (rt == TY_CLASS) {
+    for (int ck = 0; ck < c->nclasses; ck++)
+      if (te_own_runs(c, call_target(c, id, ck, nm, CT_CMETHOD | CT_METHODS, NULL))) return 1;
+  }
   if (rt == TY_POLY) return te_own_split(c, id, nm) ? 2 : 0;
   int k = ty_is_object(rt) ? ty_object_class(rt) : core_of_type(rt) >= 0 ? comp_core_class(c, core_of_type(rt)) : -1;
   return k >= 0 && te_own_runs(c, call_target(c, id, k, nm, CT_METHODS, NULL));
@@ -24649,6 +24699,7 @@ static int desugar_to_enum(Compiler *c) {
     else rt = (es && es->class_id >= 0 && !es->is_cmethod) ? ty_object(es->class_id) : TY_UNKNOWN;
     int own = te_own_answers(c, id, rt);
     if (own == 2) changed = 1;
+    if (own == 1 && szb >= 0 && te_restore_size_block(c, id)) changed = 1;
     if (own) continue;
     int self_recv = recv < 0 ||
                     (nt_kind(nt, recv) == NK_SelfNode);
@@ -24668,6 +24719,7 @@ static int desugar_to_enum(Compiler *c) {
       int empty = ast_args(nt, NULL, 0);
       nt_node_set_ref(nt, id, "arguments", empty);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
+      if (szb >= 0) nt_node_set_int(nt, id, "te_size", 0);
       comp_grow_node_arrays(c);
       c->nscope[empty] = c->nscope[id];
       changed = 1;
@@ -24758,6 +24810,7 @@ static int desugar_to_enum(Compiler *c) {
         nt_node_set_arr(nt, empty, "arguments", ac2 > 1 ? av2 + 1 : NULL, ac2 > 1 ? ac2 - 1 : 0); }
       nt_node_set_ref(nt, id, "arguments", empty);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
+      if (szb >= 0) nt_node_set_int(nt, id, "te_size", 0);
       comp_grow_node_arrays(c);
       c->nscope[empty] = c->nscope[id];
       changed = 1;
@@ -24804,6 +24857,7 @@ static int desugar_to_enum(Compiler *c) {
       int newargs = ast_args(nt, rest, ac > 1 ? ac - 1 : 0);
       nt_node_set_ref(nt, id, "arguments", newargs);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
+      if (szb >= 0) nt_node_set_int(nt, id, "te_size", 0);
       comp_grow_node_arrays(c);
       c->nscope[newargs] = c->nscope[id];
       free(rest);

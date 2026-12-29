@@ -13226,6 +13226,21 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
   return 1;
 }
 
+/* See codegen_internal.h. */
+int emit_object_undef_ahead(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || cplan_builtin_call(c, id) || (nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id)) return 0;
+  const char *name = view_call_name(c, id);
+  /* (a test the compiler made, `x.nil?`, is the builtin's) */
+  if (!name || !builtin_object_method_known(name) || !node_from_source(c, id)) return 0;
+  TyKind rt = comp_recv_type(c, recv);
+  if (!ty_is_object(rt) || !cplan_undef_proved(c, id, ty_object_class(rt), name)) return 0;
+  int argc;
+  call_args(nt, id, &argc);
+  return emit_object_undef_raise(c, id, b, nt, name, recv, rt, ty_object_class(rt), argc);
+}
+
 /* Emit ivar/method reflection calls on user objects (`instance_variables`, `*methods`,
    `instance_variable_get/set/defined?`, `remove_instance_variable`). */
 static int emit_object_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt,

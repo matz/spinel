@@ -10025,8 +10025,8 @@ int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
 static int param_synthesized(const char *name) {
   return name[0] == '_' && name[1] == '_' && strncmp(name, "__anon_", 7) != 0;
 }
-/* Is node id one the parser made, or a copy of one? */
-static int node_from_source(Compiler *c, int id) {
+/* See codegen_internal.h. */
+int node_from_source(Compiler *c, int id) {
   for (int hop = 0; id >= c->parsed_nodes && hop < 64; hop++) id = nt_clone_source(c->nt, id);
   return id >= 0 && id < c->parsed_nodes;
 }

@@ -9740,13 +9740,14 @@ int desugar_user_not_match(Compiler *c) {
   int changed = 0, own = -1;
   int n0 = nt->count;
   unsigned char *asked = NULL;   /* (nodes a defined? reads, which it does not run) */
-  static const char *const calls_of[] = { "!~", NULL };
+  static const char *const calls_of[] = { "!~", "!=", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, "!~")) continue;
+    int ne = nm && sp_streq(nm, "!=");
+    if (!nm || (!ne && !sp_streq(nm, "!~")) || (ne && !elab_name_has_undef(c, "=="))) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
     int an = 0; nt_call_args(nt, id, &an);
@@ -9759,7 +9760,18 @@ int desugar_user_not_match(Compiler *c) {
     if (asked[id]) continue;
     TyKind rt = infer_type(c, recv);
     int cid = ty_is_object(rt) ? ty_object_class(rt) : -1;
+    /* (BasicObject#!= calls ==, which a class that undefines it hands to its method_missing) */
+    if (ne) {
+      if (cid < 0 || call_target(c, id, cid, "!=", CT_METHODS, NULL) >= 0 || cplan_undef_proved(c, id, cid, "!=") ||
+          !cplan_undef_proved(c, id, cid, "==") || call_target(c, id, cid, "method_missing", CT_METHODS, NULL) < 0) continue;
+      if (an_interpose_recv_call(c, id, "==", nt_ref(nt, id, "arguments")) < 0) continue;
+      nt_node_set_str(nt, id, "name", "!");
+      nt_node_set_ref(nt, id, "arguments", -1);
+      changed = 1;
+      continue;
+    }
     if (cid >= 0 && call_target(c, id, cid, "!~", CT_METHODS, NULL) >= 0) continue;  /* user !~ wins */
+    if (cid >= 0 && cplan_undef_proved(c, id, cid, "!~")) continue;   /* (the call is its own NoMethodError) */
     if (cid < 0 || call_target(c, id, cid, "=~", CT_METHODS, NULL) < 0) {
       /* Kernel#!~ is `!(a =~ b)`: where the program has no !~ of its own, and the receiver is none that keeps
          its own match (a String, a Symbol, a Regexp, nil, true or false) */
@@ -69514,7 +69526,7 @@ typedef struct {
 typedef struct {
   int id, r, a, blk, had_block, mark, revisit, dyn, rself, ie_self, vcall_site, why;
   int object_answers, top_closed, top_told, vsite, others, reread, str_mi, bk_only;
-  int own_vis, typed_builtin, non_nil_lit, root_split, nil_arm, cls_arm;
+  int own_vis, typed_builtin, non_nil_lit, root_split, nil_arm, nil_own, cls_arm;
   int str_arm, str_guard, hook_guard, str_class, ucore, top_only_nil, hold_value;
   int miss[64], nmiss, vmiss[16], nvmiss, ansg[64], nansg;
   const char *nm, *covered;
@@ -69956,6 +69968,10 @@ static int mm_collect_recv_misses(Compiler *c, MmPass *mp, MmSite *s) {
       s->bk_only = 0;
     }
   }
+  /* (a name every object answers and the class undefines, `==`, `to_s`: nil has its own) */
+  if (!s->object_answers && !s->others && !s->dyn && s->nmiss > 0 && ty_is_object(rt) && !sp_streq(nm, "nil?") && mm_object_builtin_answers(nm) &&
+      (nk < 0 || mm_answers(c, id, nk, nm, 0)) && nil_split_may_nil(c, r, 0))
+    s->nil_arm = s->nil_own = s->others = 1;
   return 1;
 }
 
@@ -70093,7 +70109,15 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
   }
   if (s->nil_arm) {
     int tr = mm_recv_clone(nt, id, r, hold, held, clones, ncl);
-    int mm = mm_call(c, nt, id, fwd_new_node_like(nt, id, "NilNode"), nm, mm_copy(c, nt, a), mm_copy(c, nt, blk), s->why);
+    int nil = fwd_new_node_like(nt, id, "NilNode"), mm;
+    if (s->nil_own) {
+      mm = fwd_new_node_like(nt, id, "CallNode");
+      nt_node_set_str(nt, mm, "name", nm);
+      nt_node_set_ref(nt, mm, "receiver", nil);
+      nt_node_set_ref(nt, mm, "arguments", mm_copy(c, nt, a));
+      nt_node_set_ref(nt, mm, "block", mm_copy(c, nt, blk));
+    }
+    else mm = mm_call(c, nt, id, nil, nm, mm_copy(c, nt, a), mm_copy(c, nt, blk), s->why);
     replacement = mm_if_call(nt, id, fwd_nil_test(nt, tr), mm, replacement, es < 0 ? &es : NULL);
   }
   nt_pass_flag_set(nt, id, NT_PF_MM_SPLIT);
@@ -70301,6 +70325,7 @@ int desugar_missing_method_calls(Compiler *c) {
     if (s.nmiss < 0 || (s.nmiss == 0 && !s.nil_arm && !s.nvmiss && !s.cls_arm)) continue;
     /* (a builtin part in bk alone, on a call the split declines: rewritten whole, as a set of the program's classes is) */
     if (s.bk_only && mm_split_declines(c, id, s.r, s.blk, s.reread, 0, 0, s.typed_builtin, 0, mp.parent, s.miss, s.nmiss)) s.others = s.bk_only = 0;
+    if (s.nil_own && mm_split_declines(c, id, s.r, s.blk, s.reread, 0, 0, 0, 0, mp.parent, s.miss, s.nmiss)) s.others = s.nil_arm = s.nil_own = 0;
     if (s.dyn && s.r >= 0 && s.others && s.nmiss > 0 && !s.nvmiss && !s.nil_arm && !s.str_arm && !s.bk_only && !s.own_vis && !s.top_closed &&
         !s.root_split && !s.rself && !s.ie_self && !s.nansg && !s.typed_builtin) {
       if (!mp.parent) mp.parent = an_parent_map(nt);

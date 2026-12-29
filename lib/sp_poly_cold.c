@@ -12018,9 +12018,15 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
     return a;
   }
   char ip[64], host[1025];
-  int port = sp_net_sock_ip(sp_io_fd_use(f), peer, ip, (int)sizeof ip);
+  errno = 0;
+  int port = sp_net_sock_ip(sp_io_fd_use(f), peer, ip, (int)sizeof ip), err = errno;
   sp_io_fd_unuse(f);
-  if (port < 0) { ip[0] = '\0'; port = 0; }
+  if (port < 0) {
+    /* a peeraddr with no peer: ENOTCONN */
+    if (err) sp_raise_cls(sp_errno_class_name(err), sp_sprintf("%s - %s", strerror(err),
+                                                              peer ? "getpeername(2)" : "getsockname(2)"));
+    ip[0] = '\0'; port = 0;
+  }
   const char *fam = strchr(ip, ':') ? "AF_INET6" : "AF_INET";
   sp_PolyArray_push(a, sp_box_str_new(sp_sprintf("%s", fam)));
   sp_PolyArray_push(a, sp_box_int((sp_int)port));

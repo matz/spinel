@@ -2301,7 +2301,7 @@ static const char *reopened_native_class(Compiler *c, int cp, int class_id, cons
    builder's (`X = Class.new do ... end`), or an anonymous one's rewritten
    to a header (block_made_body)? */
 static int block_body_class(const NodeTable *nt, int def_node) {
-  return nt_int(nt, def_node, "block_made_body", 0) || class_def_builder(nt, def_node) >= 0;
+  return nt_pass_flag(nt, def_node, NT_PF_BLOCK_MADE_BODY) || class_def_builder(nt, def_node) >= 0;
 }
 
 /* Does class or module header id take a qualified `Outer__Leaf` name, so
@@ -4908,7 +4908,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
   if (hc >= 0) cw.hdr = hc;
   if (child_class >= 0) cw.cbody = child_class;
   /* a header opens a constant scope, unless it is a block rewritten to one */
-  cw.cblock = nt_is_class_or_mod_kind(ty_k) ? nt_int(c->nt, id, "block_made_body", 0) != 0 : w.cblock;
+  cw.cblock = nt_is_class_or_mod_kind(ty_k) ? nt_pass_flag(c->nt, id, NT_PF_BLOCK_MADE_BODY) != 0 : w.cblock;
   /* direct is the class whose body we are *directly* in (where `self` is the
      class). A method/block scope is entered exactly when `child` was
      reassigned (DefNode/define_method/block); there `self` is no longer the class,
@@ -11636,7 +11636,7 @@ int infer_global_const_types(Compiler *c) {
      builtin class (cmx_bi, elab_const_keys): the read answers either, so a
      slot that holds no Class holds its value boxed (emit_const_slot_read) */
   if (elab_cmx_bi_marks) NT_FOREACH_KIND(nt, NK_ConstantReadNode, r) {
-    if (!nt_int(nt, r, "cmx_bi", 0)) continue;
+    if (!nt_pass_flag(nt, r, NT_PF_CMX_BI)) continue;
     HolderRef h;
     LocalVar *cv = holder_of_node(c, r, &h) ? h.lv : NULL;
     if (!cv || cv->type == TY_UNKNOWN || cv->type == TY_POLY || cv->type == TY_CLASS) continue;
@@ -14560,7 +14560,7 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     int guard = here && !mixin_rebrought_behind(c, ci, mod_id, jlate) && !mixin_meets_plain_late(c, ci, mod_id) && !layered;
     /* (a conditional include with no guard is left out, as one that may not run) */
     if (mx[j].conditional && !guard && !brought) {
-      if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_declined", 1);
+      if (mx[j].body > 0) nt_pass_flag_set((NodeTable *)nt, mx[j].stmt, NT_PF_BODY_MIXIN_DECLINED);
       continue;
     }
     /* record membership for `rescue M` matching (dedup across reopenings;
@@ -17042,7 +17042,7 @@ void register_extends(Compiler *c) {
                                       mixin_already_brought(c, ci, mx[q].mod, LR_EXTEND, uncond_seen, nuncond, NULL, -1)))))
               body_stmt_declined = 1;
           if (body_stmt_declined)
-            nt_node_set_int((NodeTable *)c->nt, s, "body_extend_declined", 1);
+            nt_pass_flag_set((NodeTable *)c->nt, s, NT_PF_BODY_EXTEND_DECLINED);
         }
       }
       if (is_body && body_stmt_declined) continue;
@@ -19016,7 +19016,7 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
       int layered = stmt_here && !string_chain && !mx[j].conditional && mixin_layers_call_super(c, ci, mod_id, at, mx[j].stmt);
       int here = stmt_here && !mixin_rebrought_behind(c, ci, mod_id, at) && !mixin_meets_plain_late(c, ci, mod_id) && !layered;
       if (mx[j].conditional && !here) {
-        if (mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_declined", 1);
+        if (mx[j].body > 0) nt_pass_flag_set((NodeTable *)nt, mx[j].stmt, NT_PF_BODY_MIXIN_DECLINED);
         continue;
       }
       int placement = mx[j].stmt + 2;

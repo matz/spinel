@@ -1693,7 +1693,7 @@ static int emit_output_rand(Compiler *c, const NodeTable *nt, const int *argv, i
 int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
-  if (!name || recv >= 0 || (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_mod_call", 0))) return 0;
+  if (!name || recv >= 0 || (nt_vis_enforce(nt, id) && !nt_pass_flag(nt, id, NT_PF_KERNEL_MOD_CALL))) return 0;
   refuse_prepass_at_emit(c, id);
   if (!cplan_kernel_output_reaches(c, id, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return 0;
   refuse_unredirected_output(c, id);
@@ -3999,7 +3999,7 @@ void emit_cond(Compiler *c, int id, Buf *b) {
     buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 1)"); return;
   }
   /* ...and Hash[x] through a constant alias, of an x that no Hash is made from: its raise */
-  if (ty_is_unknown_or_void(t) && nt_kind(c->nt, id) == NK_CallNode && nt_int(c->nt, id, "alias_recv", 0)) {
+  if (ty_is_unknown_or_void(t) && nt_kind(c->nt, id) == NK_CallNode && nt_pass_flag(c->nt, id, NT_PF_ALIAS_RECV)) {
     buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return;
   }
   /* ...and a call no method answers on a value of known type (`if [1].zork`), also as an operand
@@ -4372,7 +4372,7 @@ int static_block_given_cond(Compiler *c, int pred) {
     /* the `{ |__fwd| yield __fwd }` a forwarded `&b` became stands for the
        ENCLOSING method's block: the answer is whether that one exists at
        this expansion (a lowered enclosing method asks at run time) */
-    if (nt_int(nt, g_cg.yield.block_id, "fwd_yield", 0)) {
+    if (nt_pass_flag(nt, g_cg.yield.block_id, NT_PF_FWD_YIELD)) {
       /* a proc form's own block, NULL where its caller gave none */
       if (fwd_yield_proc_form_block(c)) return -1;
       if (g_cg.yield.fallback >= 0 || g_cg.yield.proc_ref_fallback) return 1;
@@ -19645,7 +19645,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
          (desugar_attr_const_splat) would declare nothing: emitted as a
          statement, refused there (deferred at it under --defer-refusals),
          not skipped as a declaration */
-      if (nt_int(nt, stmts[k], "attr_splat", 0) || nt_int(nt, stmts[k], "attr_name", 0)) {
+      if (nt_pass_flag(nt, stmts[k], NT_PF_ATTR_SPLAT) || nt_pass_flag(nt, stmts[k], NT_PF_ATTR_NAME)) {
         emit_stmt_or_defer(c, stmts[k], b, indent);
         continue;
       }
@@ -20170,7 +20170,7 @@ static void masgn_emit_typed_array_rhs(const MasgnScalarCtx *M, TyKind st) {
 
   int cv = -1;
   if (nt_kind(nt, M->value) == NK_ParenthesesNode) vp_one(nt, M->value, VPS_NONE, &cv);
-  const NtConversion *ic = cv >= 0 && nt_kind(nt, cv) == NK_CallNode && nt_int(nt, cv, "implied_conv", 0)
+  const NtConversion *ic = cv >= 0 && nt_kind(nt, cv) == NK_CallNode && nt_pass_flag(nt, cv, NT_PF_IMPLIED_CONV)
                          ? nt_implied_conversion(nt_str(nt, cv, "name")) : NULL;
   int conv = st == TY_POLY_ARRAY && ic && ic->missing == NTM_KEEP && !recv_never_nil(c, M->value) ? nt_ref(nt, cv, "receiver") : -1;
   if (conv >= 0 && nt_kind(nt, conv) != NK_LocalVariableReadNode) {
@@ -21255,7 +21255,7 @@ static int stmt_tail_has_body_mixin(Compiler *c, int id, int depth) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (nm && is_itself_name(nm) && recv >= 0 && nt_kind(nt, recv) == NK_ParenthesesNode &&
-        nt_int(nt, recv, "self_rebound", 0) && nt_ref(nt, id, "arguments") < 0 &&
+        nt_pass_flag(nt, recv, NT_PF_SELF_REBOUND) && nt_ref(nt, id, "arguments") < 0 &&
         nt_ref(nt, id, "block") < 0)
       return stmt_tail_has_body_mixin(c, nt_ref(nt, recv, "body"), depth + 1);
     return 0;
@@ -21301,7 +21301,7 @@ static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, con
      guarded body mixin or extend: run every statement as a statement so the
      mixin skips cleanly after its link-cell write. */
   if (nm && is_itself_name(nm) && recv >= 0 && nt_kind(nt, recv) == NK_ParenthesesNode &&
-      nt_int(nt, recv, "self_rebound", 0) && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0) {
+      nt_pass_flag(nt, recv, NT_PF_SELF_REBOUND) && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0) {
     int pb = nt_ref(nt, recv, "body"), pn = 0;
     const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
     if (pn > 0 && stmt_tail_has_body_mixin(c, pb, 0)) {
@@ -23963,7 +23963,7 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
           continue;
         /* (an attr call with a computed name or splat is refused where it
            stands, deferred at it under --defer-refusals) */
-        if (nt_int(nt, stmts[k], "attr_name", 0) || nt_int(nt, stmts[k], "attr_splat", 0)) {
+        if (nt_pass_flag(nt, stmts[k], NT_PF_ATTR_NAME) || nt_pass_flag(nt, stmts[k], NT_PF_ATTR_SPLAT)) {
           emit_stmt_or_defer(c, stmts[k], b, indent);
           continue;
         }

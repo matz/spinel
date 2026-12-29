@@ -5629,7 +5629,7 @@ static int lr_body_frame(Compiler *c, const int *par, int n, int node, int e, in
     }
     /* (a constant's class_eval block whose value is read, spliced in place, desugar_class_eval_value: self there is
        that class, which the tree no longer names) */
-    if (k == NK_ParenthesesNode && nt_int(nt, p, "self_rebound", 0)) return LR_UNKNOWN_CLASS;
+    if (k == NK_ParenthesesNode && nt_pass_flag(nt, p, NT_PF_SELF_REBOUND)) return LR_UNKNOWN_CLASS;
     if (self && k == NK_BlockNode && par[p] >= 0 && nt_ref(nt, par[p], "block") == p) {
       const char *nm = nt_str(nt, par[p], "name");
       int rv = nt_ref(nt, par[p], "receiver");
@@ -11761,8 +11761,8 @@ static void lr_body_aliases(Compiler *c) {
     if (id >= r->n || !(r->bits[id] & LR_LATE)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_include_name(nm) && !is_prepend_name(nm) && !is_extend_name(nm))) continue;
-    if ((nt_int(nt, id, "body_mixin_recorded", 0) && !nt_int(nt, id, "body_mixin_declined", 0)) ||
-        (nt_int(nt, id, "body_extend_recorded", 0) && !nt_int(nt, id, "body_extend_declined", 0))) continue;
+    if ((nt_int(nt, id, "body_mixin_recorded", 0) && !nt_pass_flag(nt, id, NT_PF_BODY_MIXIN_DECLINED)) ||
+        (nt_int(nt, id, "body_extend_recorded", 0) && !nt_pass_flag(nt, id, NT_PF_BODY_EXTEND_DECLINED))) continue;
     int rv = nt_ref(nt, id, "receiver"), mcls = LR_UNKNOWN_CLASS, msg = 0, ntgt = 0;
     if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
       lr_call_side(c, par, r->n, id, -1, &mcls, &msg);
@@ -12419,7 +12419,7 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
       }
       mods[i] = mod;
     }
-    if (feat_blocked) nt_node_set_int((NodeTable *)nt, id, "body_mixin_declined", 1);
+    if (feat_blocked) nt_pass_flag_set((NodeTable *)nt, id, NT_PF_BODY_MIXIN_DECLINED);
     if (ok) {
       LrClass *kc = lr_class(r, cls);
       for (int i = ac - 1; kc && i >= 0; i--) {
@@ -12451,8 +12451,8 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
         int m1 = kc->mix[i].mod, m2 = kc->mix[j].mod;
         if (kc->mix[j].body) {
           if (j > i && m1 != m2) {
-            nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_mixin_declined", 1);
-            nt_node_set_int((NodeTable *)nt, kc->mix[j].node, "body_mixin_declined", 1);
+            nt_pass_flag_set((NodeTable *)nt, kc->mix[i].node, NT_PF_BODY_MIXIN_DECLINED);
+            nt_pass_flag_set((NodeTable *)nt, kc->mix[j].node, NT_PF_BODY_MIXIN_DECLINED);
             drop = 1;
           }
           continue;
@@ -12468,7 +12468,7 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
         if (!clash && cond_j && lr_mods_share_mod(ix, c, m1, m2))
           clash = 1;
         if (clash) {
-          nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_mixin_declined", 1);
+          nt_pass_flag_set((NodeTable *)nt, kc->mix[i].node, NT_PF_BODY_MIXIN_DECLINED);
           drop = 1;
         }
       }
@@ -12477,7 +12477,7 @@ static void lr_body_mixins(Compiler *c, LrBodyModIdx *ix) {
       int w = 0;
       for (int i = 0; i < kc->nmix; i++)
         if (!kc->mix[i].body || (kc->mix[i].kind != LR_INCLUDE && kc->mix[i].kind != LR_PREPEND) ||
-            !nt_int(nt, kc->mix[i].node, "body_mixin_declined", 0))
+            !nt_pass_flag(nt, kc->mix[i].node, NT_PF_BODY_MIXIN_DECLINED))
           kc->mix[w++] = kc->mix[i];
       kc->nmix = w;
       lr_chain_invalidate(r, cls, 0);
@@ -12559,14 +12559,14 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
             (kc->mix[j].body || kc->mix[j].cond || kc->mix[j].may || !kc->mix[j].applied ||
              elab_sort_key(c, kc->mix[j].node) > elab_sort_key(c, kc->mix[i].node)) &&
             lr_mods_share_mod(ix, c, m1, m2)) {
-          nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_extend_declined", 1);
+          nt_pass_flag_set((NodeTable *)nt, kc->mix[i].node, NT_PF_BODY_EXTEND_DECLINED);
           drop = 1;
           continue;
         }
         if (kc->mix[j].body) {
           if (j > i && m1 != m2 && lr_mods_overlap_methods(ix, c, m1, m2)) {
-            nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_extend_declined", 1);
-            nt_node_set_int((NodeTable *)nt, kc->mix[j].node, "body_extend_declined", 1);
+            nt_pass_flag_set((NodeTable *)nt, kc->mix[i].node, NT_PF_BODY_EXTEND_DECLINED);
+            nt_pass_flag_set((NodeTable *)nt, kc->mix[j].node, NT_PF_BODY_EXTEND_DECLINED);
             drop = 1;
           }
           continue;
@@ -12576,7 +12576,7 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
         if (!clash && cond_j && lr_mods_share_mod(ix, c, m1, m2))
           clash = 1;
         if (clash) {
-          nt_node_set_int((NodeTable *)nt, kc->mix[i].node, "body_extend_declined", 1);
+          nt_pass_flag_set((NodeTable *)nt, kc->mix[i].node, NT_PF_BODY_EXTEND_DECLINED);
           drop = 1;
         }
       }
@@ -12585,7 +12585,7 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
       int w = 0;
       for (int i = 0; i < kc->nmix; i++)
         if (!kc->mix[i].body || !elab_mix_on_singleton(kc->mix[i].kind) ||
-            !nt_int(nt, kc->mix[i].node, "body_extend_declined", 0))
+            !nt_pass_flag(nt, kc->mix[i].node, NT_PF_BODY_EXTEND_DECLINED))
           kc->mix[w++] = kc->mix[i];
       kc->nmix = w;
       lr_chain_invalidate(r, cls, 1);
@@ -13535,13 +13535,13 @@ int elab_body_call_never_version(Compiler *c, int call) {
 int elab_body_mixin_guarded(Compiler *c, int call) {
   return call >= 0 && nt_int(c->nt, call, "body_mixin_recorded", 0) &&
          nt_int(c->nt, call, "body_mixin_guarded", 0) &&
-         !nt_int(c->nt, call, "body_mixin_declined", 0);
+         !nt_pass_flag(c->nt, call, NT_PF_BODY_MIXIN_DECLINED);
 }
 /* See analyze.h */
 int elab_body_extend_guarded(Compiler *c, int call) {
   return call >= 0 && nt_int(c->nt, call, "body_extend_recorded", 0) &&
          nt_int(c->nt, call, "body_extend_guarded", 0) &&
-         !nt_int(c->nt, call, "body_extend_declined", 0);
+         !nt_pass_flag(c->nt, call, NT_PF_BODY_EXTEND_DECLINED);
 }
 /* See analyze.h */
 int elab_body_call_targets(Compiler *c, int call, int *tgts, int cap, int *sg) {
@@ -25835,7 +25835,7 @@ static int lr_cvar_cref_at(Compiler *c, int node) {
   for (int f = r->st[p.seq].frame; f >= 0; f = r->st[f].frame) {
     int h = r->st[f].node;
     NodeKind k = nt_kind(c->nt, h);
-    if ((nt_is_class_or_mod_kind(k)) && !nt_int(c->nt, h, "block_made_body", 0))
+    if ((nt_is_class_or_mod_kind(k)) && !nt_pass_flag(c->nt, h, NT_PF_BLOCK_MADE_BODY))
       return elab_header_class(c, h, NULL, NULL);
   }
   return LR_MAIN;
@@ -29273,7 +29273,7 @@ static int lr_feat_node_may_loop(Compiler *c, int b) {
     NodeKind k = nt_kind(nt, u);
     if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode ||
         (k == NK_BlockNode && par[u] >= 0 && !class_def_opens_frame(nt, par[u]) && !elab_opens_frame(nt, par[u])) ||
-        nt_int(nt, u, "class_new_anonymous", 0) || nt_int(nt, u, "block_made_body", 0))
+        nt_int(nt, u, "class_new_anonymous", 0) || nt_pass_flag(nt, u, NT_PF_BLOCK_MADE_BODY))
       return 1;
   }
   return 0;
@@ -29289,7 +29289,7 @@ static int lr_feat_same_loop(Compiler *c, int a, int b) {
     if (k != NK_WhileNode && k != NK_UntilNode && k != NK_ForNode &&
         !(k == NK_BlockNode && par[q] >= 0 && !class_def_opens_frame(nt, par[q]) && !elab_opens_frame(nt, par[q]))) continue;
     for (int u = b; u >= 0; u = par[u])
-      if (u == q || nt_int(nt, u, "class_new_anonymous", 0) || nt_int(nt, u, "block_made_body", 0)) return 1;
+      if (u == q || nt_int(nt, u, "class_new_anonymous", 0) || nt_pass_flag(nt, u, NT_PF_BLOCK_MADE_BODY)) return 1;
   }
   return 0;
 }
@@ -30777,7 +30777,7 @@ static int lr_feat_mixin_stmt(Compiler *c, int open, int mix) {
         k != NK_UnlessNode && k != NK_ElseNode)
       return -1;
     /* (a Class.new or Module.new block moved here as a body runs where the call stood, which may be later) */
-    if (nt_int(nt, p, "class_new_anonymous", 0) || nt_int(nt, p, "block_made_body", 0)) return -1;
+    if (nt_int(nt, p, "class_new_anonymous", 0) || nt_pass_flag(nt, p, NT_PF_BLOCK_MADE_BODY)) return -1;
   }
   for (int i = 0; stmt >= 0 && i < nt->count; i++)
     if (nt_kind(nt, i) == NK_CallNode && sp_streq(nt_str(nt, i, "name"), "load")) return -1;

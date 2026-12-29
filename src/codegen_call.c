@@ -6749,7 +6749,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   int def = 0;
   if (narm <= 0) { arms = nt_arr(nt, id, "dyn_cdef_arms", &narm); def = 1; }
   /* (none: only a builtin's own constants answer, desugar_dynamic_const_get_arms) */
-  int cbt = narm <= 0 && nt_int(nt, id, "dyn_cbt", 0) > 0;
+  int cbt = narm <= 0 && nt_pass_flag(nt, id, NT_PF_DYN_CBT) > 0;
   if (cbt) def = !sp_streq(nt_str(nt, id, "name"), "const_get");
   if (narm <= 0 && !cbt) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
@@ -12461,7 +12461,7 @@ static int vis_word_eval_class(Compiler *c, int id) {
   const int *par = comp_parent_map(c);
   int p = par && id < nt->count ? par[id] : -1;
   while (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
-  if (p >= 0 && nt_kind(nt, p) == NK_ParenthesesNode && nt_int(nt, p, "self_rebound", 0))
+  if (p >= 0 && nt_kind(nt, p) == NK_ParenthesesNode && nt_pass_flag(nt, p, NT_PF_SELF_REBOUND))
     return (int)nt_int(nt, p, "self_rebound_cls", 0) - 1;
   int call = p >= 0 && nt_kind(nt, p) == NK_BlockNode ? par[p] : -1;
   int rv = call >= 0 && class_eval_block(nt, call) == p ? nt_ref(nt, call, "receiver") : -1;
@@ -15331,7 +15331,7 @@ int emit_range_literal_cover(Compiler *c, int id, Buf *b) {
 /* Is call id the side of a nil split (desugar_nilable_object_nil_methods) that runs an Integer's or a Float's own
    method nn, whatever other class defines the name? */
 static int nil_split_number(Compiler *c, int id, TyKind rt, const char *nn) {
-  return nt_int(c->nt, id, "nil_split_kept", 0) && ty_is_int_or_float(rt) &&
+  return nt_pass_flag(c->nt, id, NT_PF_NIL_SPLIT_KEPT) && ty_is_int_or_float(rt) &&
          cplan_core_method(c, id, rt == TY_FLOAT ? CORE_FLOAT : CORE_INTEGER, nn) < 0 &&
          cplan_core_method(c, id, CORE_NUMERIC, nn) < 0;
 }
@@ -19171,7 +19171,7 @@ static int node_self_kept(Compiler *c, int root, int id, int depth) {
   NodeKind k = nt_kind(nt, root);
   if (depth > 0 && (nt_is_scope_owner_kind(k))) return -1;
   /* a class_eval body spliced in place (desugar_class_eval_value) */
-  if (k == NK_ParenthesesNode && nt_int(nt, root, "self_rebound", 0)) return node_self_kept(c, nt_ref(nt, root, "body"), id, depth + 1) >= 0 ? 0 : -1;
+  if (k == NK_ParenthesesNode && nt_pass_flag(nt, root, NT_PF_SELF_REBOUND)) return node_self_kept(c, nt_ref(nt, root, "body"), id, depth + 1) >= 0 ? 0 : -1;
   int own = -1;
   if (k == NK_CallNode) {
     int rv = nt_ref(nt, root, "receiver"), blk = nt_ref(nt, root, "block");
@@ -20393,7 +20393,7 @@ int emit_class_tests_or(Compiler *c, int id, Buf *b) {
     int argc; const int *argv = call_args(nt, t, &argc);
     int rv = nt_ref(nt, t, "receiver");
     const char *vn = rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode ? nt_str(nt, rv, "name") : NULL;
-    if (argc != 1 || nt_kind(nt, argv[0]) != NK_ConstantReadNode || !nt_int(nt, argv[0], "class_test", 0) ||
+    if (argc != 1 || nt_kind(nt, argv[0]) != NK_ConstantReadNode || !nt_pass_flag(nt, argv[0], NT_PF_CLASS_TEST) ||
         !vn || (var && !sp_streq(var, vn)) || repr_of(c, rv).kind != RK_BOXED || repr_as_ty(c, rv) != TY_POLY ||
         kind_query_to_dispatch(c, t, nm, TY_POLY)) return 0;
     var = vn; recv = rv; n++;
@@ -23144,7 +23144,7 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   int on_arm = cvb_builtin_arm_value(nt, recv);
   /* (a call the program made on a constant alias of the builtin, desugar_builtin_class_alias_reads: one refused on
      the class raises NoMethodError where it runs, as on a class value) */
-  int alias = !on_arm && nt_int(nt, id, "alias_recv", 0);
+  int alias = !on_arm && nt_pass_flag(nt, id, NT_PF_ALIAS_RECV);
   if (!on_arm && !alias && !nt_int(nt, id, "cvb_split", 0)) return 0;
   const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
   if (!on_arm && (!rn || !(alias || in_send || nt_int(nt, id, "cvb_chance", 0) || cget_builtin_arm_name(c, rn)))) return 0;
@@ -23766,7 +23766,7 @@ static BigintNilSplit bigint_nil_split_kind(Compiler *c, int id, int recv_done, 
   if (!nm) nm = cplan_call_name(nt, id);
   int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments");
   /* (these read a NULL as nil themselves) */
-  if (!nm || sp_streq(nm, "<=>") || sp_streq(nm, "!") || sp_streq(nm, "nil?") || recv < 0 || comp_safe_nav(c, id) || nt_int(nt, id, "nil_split_kept", 0) ||
+  if (!nm || sp_streq(nm, "<=>") || sp_streq(nm, "!") || sp_streq(nm, "nil?") || recv < 0 || comp_safe_nav(c, id) || nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT) ||
       (args >= 0 && nt_args_has_splat(nt, args))) return BNS_NONE;
   *name = nm;
   int boxed = repr_as_ty(c, id) == TY_BOOL && nt_ref(nt, id, "block") < 0;

@@ -22161,10 +22161,11 @@ static int demr_desugar_enumerator(Compiler *c, NodeTable *nt, int id, const cha
       !sp_streq(nm, "to_a") && !sp_streq(nm, "entries")) {
     if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
   }
-  /* (the block forms of the run groupings over [element, index] pairs) */
+  /* (the block forms of the run groupings over [element, index] pairs or indices; runs that a to_a takes at once read
+     their source to its end) */
   if (recv_is_index_enum && !recv_is_slice_enum && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
       !enum_lazy_driven && (is_run_grouping(nm) || sp_streq(nm, "chunk")) &&
-      nt_ref(nt, id, "arguments") < 0 && demr_finite_enum_source(c, nt, recv)) {
+      nt_ref(nt, id, "arguments") < 0 && (demr_finite_enum_source(c, nt, recv) || an_chunk_family_to_a(c, id))) {
     if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
   }
   if (recv_is_index_enum && enum_terminal && !enum_lazy_driven &&

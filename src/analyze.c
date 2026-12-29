@@ -1394,7 +1394,8 @@ static void cr_live_reach_as(CrLive *lv, int t, int bound) {
      run, sg_delegate_scope: one no call names, a conditional include's dispatcher) */
   if (!sc->is_cmethod && sc->name && k >= 0 && k < c->nclasses && c->classes[k].is_singleton_of &&
       !c->classes[k].is_value_type && c->classes[k].parent >= 0) {
-    int pm = call_target(c, -1, c->classes[k].parent, sc->name, CT_METHODS | CT_SHARED, NULL);
+    int pm = an_own_behind(c, sc);
+    if (pm < 0) pm = call_target(c, -1, c->classes[k].parent, sc->name, CT_METHODS | CT_SHARED, NULL);
     if (pm < 0) pm = an_enum_stream_behind(c, sc);
     if (pm < 0) pm = an_mixin_behind(c, sc);
     if (pm >= 0 && pm < c->nscopes && pm != t) cr_live_reach_as(lv, pm, 1);
@@ -7665,15 +7666,26 @@ int an_enum_stream_behind(Compiler *c, const Scope *s) {
   if (kind < 0 || !comp_enum_reaches(c, par) || !comp_enum_answers_first(c, -1, par, s->name)) return -1;
   return call_target(c, -1, par, enum_stream_helper_names[kind], CT_METHODS | CT_SHARED, NULL);
 }
-/* See analyze_internal.h. */
-int an_mixin_behind(Compiler *c, const Scope *s) {
+static int an_behind_on(Compiler *c, const Scope *s, int own) {
   int k = s->class_id;
   if (k < 0 || s->is_cmethod || !s->name || !c->classes[k].is_singleton_of || c->classes[k].parent < 0) return -1;
   int blk = s->is_proc_form || (s->blk_param && s->blk_param[0]);
   if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) s = &c->scopes[s->pf_source - 1];
   char name[96];
   int n = snprintf(name, sizeof name, MIXIN_BEHIND_FMT, s->nparams, blk || s->yields, s->name);
-  return n < (int)sizeof name ? call_target(c, -1, c->classes[k].parent, name, CT_METHODS | CT_SHARED, NULL) : -1;
+  return n >= (int)sizeof name ? -1
+       : own ? call_target(c, -1, k, name, CT_OWN | CT_SHARED, NULL)
+       : call_target(c, -1, c->classes[k].parent, name, CT_METHODS | CT_SHARED, NULL);
+}
+/* See analyze_internal.h. */
+int an_mixin_behind(Compiler *c, const Scope *s) {
+  int pm = an_own_behind(c, s);
+  return pm >= 0 ? pm : an_behind_on(c, s, 0);
+}
+/* See analyze_internal.h. */
+int an_own_behind(Compiler *c, const Scope *s) {
+  int pm = an_behind_on(c, s, 1);
+  return pm >= 0 && call_target(c, -1, c->classes[s->class_id].parent, s->name, CT_METHODS | CT_SHARED, NULL) >= 0 ? pm : -1;
 }
 /* The methods builtins/enumerable.rb walks #each for, and what each takes of
    a yield of several values: the Array of them as one element (EW_ONE), or

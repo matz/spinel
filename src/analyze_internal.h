@@ -1756,6 +1756,9 @@ int desugar_singleton_behinds(Compiler *c);
 /* The hidden method that runs Enumerable's or Comparable's method of s's name (desugar_singleton_behinds), where s is
    an object's own method (`def o.first`) of a name its class has from the mixin alone; -1 for none */
 int an_mixin_behind(Compiler *c, const Scope *s);
+/* ...and the one on the object itself (`def o.__sg_behind = super`), which meets the version of the class's method in
+   force when it runs; -1 for none, or where the class has no method of the program's of the name */
+int an_own_behind(Compiler *c, const Scope *s);
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);
 int desugar_concat_builtin_version(Compiler *c);

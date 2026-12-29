@@ -1313,7 +1313,7 @@ static int emit_poly_collection_method(Compiler *c, int id, const char *name, in
 
 int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || repr_of(c, recv).kind != RK_BOXED || !name) return 0;
   /* a block is no bar to a reader that leaves it unused (`public_send(*args, &blk)` reaching to_s) */
@@ -6057,7 +6057,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
   if (g_arm.pd_skip == id) return 0;
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return 1;
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);

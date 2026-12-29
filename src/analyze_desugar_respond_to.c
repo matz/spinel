@@ -129,7 +129,8 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (sn && sp_streq(sn, "respond_to?")) any_user = 1; }
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 ||
+        nt_int(nt, id, "defined_bare", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "dyn_arm", 0)) continue;
     if (rto_left_as_written(c, id, any_user)) continue;
@@ -159,7 +160,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?")) continue;
-    if (nt_int(nt, id, "dyn_arm", 0)) continue;
+    if (nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "defined_bare", 0)) continue;
     { int dn = 0; nt_arr(nt, id, "dyn_rto_arms", &dn); if (dn > 0) continue; }
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     if (!rto_runtime_name(nt, id) || rto_left_as_written(c, id, any_user)) continue;
@@ -174,7 +175,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?")) continue;
-    if (nt_int(nt, id, "dyn_arm", 0)) continue;
+    if (nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "defined_bare", 0)) continue;
     { int dn = 0; nt_arr(nt, id, "dyn_rto_arms", &dn); if (dn > 0) continue; }
     int recv = nt_ref(nt, id, "receiver");
     /* an explicit receiver takes the runtime name check at the call (the

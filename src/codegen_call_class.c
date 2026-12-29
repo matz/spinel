@@ -3253,7 +3253,7 @@ int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
   int rc = ty_object_class(rt);
   if (!call_attr_target(c, -1, rc, attr, 0, NULL) || !call_attr_target(c, -1, rc, attr, CT_WRITER, NULL))
     return 0;
-  if (!nt_ignore_visibility(nt, id) && (method_vis_for_caller(c, id, rc, attr) != SP_VIS_PUBLIC ||
+  if (!comp_ignore_visibility(c, id) && (method_vis_for_caller(c, id, rc, attr) != SP_VIS_PUBLIC ||
                                         method_vis_for_caller(c, id, rc, wn) != SP_VIS_PUBLIC))
     return 0;
   ivn = ivar_name_of(attr);
@@ -10751,11 +10751,10 @@ static void emit_dedit_runtime_vis(Buf *b) {
 static int dedit_site_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  const char *nm = nt_str(nt, id, "name");
-  return recv >= 0 && nm && !is_send_family(nm) && !dedit_call_vis_exempt(nt, id);
+  const char *nm = view_swap_name(c, id);
+  return recv >= 0 && nm && !is_send_family(nm) && !(id >= 0 && id == c->dedit_open_node) && !dedit_call_vis_exempt(nt, id);
 }
 static int g_dedit_site = -1;
-int g_dedit_open = -1;
 /* The class of the caller's self, for a protected method, as call id's site
    reads it: an instance method's, else none (-1) */
 static void dedit_caller(Compiler *c, int id, char *caller, size_t cap) {
@@ -10769,7 +10768,7 @@ static void dedit_caller(Compiler *c, int id, char *caller, size_t cap) {
 int dedit_site_reads_self(Compiler *c, int id) {
   if (nt_kind(c->nt, id) != NK_CallNode || nt_ref(c->nt, id, "receiver") < 0 || !dedit_on(c) ||
       (!DEDIT_HAS(DEDIT_VIS) && !DEDIT_HAS(DEDIT_ALIAS)) || id >= g_de.nread || !dedit_site_call(c, id) ||
-      dedit_cell(c, nt_str(c->nt, id, "name")) < 0)
+      dedit_cell(c, view_swap_name(c, id)) < 0)
     return 0;
   const Scope *s = comp_scope_of(c, id);
   return s && !s->is_cmethod && s->class_id >= 0 && dedit_guard_scope(c, s);
@@ -10778,7 +10777,7 @@ int dedit_site_reads_self(Compiler *c, int id) {
 void emit_dedit_inline_site(Compiler *c, int id, const char *self, Buf *b) {
   if (!dedit_on(c) || (!DEDIT_HAS(DEDIT_VIS) && !DEDIT_HAS(DEDIT_ALIAS)) || id >= g_de.nread || !dedit_site_call(c, id))
     return;
-  const char *nm = nt_str(c->nt, id, "name");
+  const char *nm = view_swap_name(c, id);
   int cell = dedit_cell(c, nm);
   if (cell < 0) return;
   char caller[160];
@@ -10811,12 +10810,12 @@ int dedit_site_pending(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   return id != g_dedit_site && nt_kind(nt, id) == NK_CallNode && dedit_on(c) &&
          (DEDIT_HAS(DEDIT_VIS) || DEDIT_HAS(DEDIT_ALIAS)) && id < g_de.nread && dedit_site_call(c, id) &&
-         dedit_cell(c, nt_str(nt, id, "name")) >= 0;
+         dedit_cell(c, view_swap_name(c, id)) >= 0;
 }
 int emit_dedit_site(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   if (!dedit_site_pending(c, id)) return 0;
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = view_swap_name(c, id);
   int cell = dedit_cell(c, nm), recv = nt_ref(nt, id, "receiver");
   if (cell < 0) return 0;
   Repr r = repr_of(c, recv);
@@ -10847,7 +10846,7 @@ int emit_dedit_site(Compiler *c, int id, Buf *b) {
   int vbx = 0;
   if (obj) buf_printf(&vb, "sp_box_obj((%s), (%s)->cls_id)", rv, rv);
   else emit_boxed(c, recv, &vb);
-  int safe = nt_safe_nav(nt, id) ? 1 : 0;
+  int safe = comp_safe_nav(c, id) ? 1 : 0;
   buf_printf(b, "%s(SP_UNLIKELY(sp_dedit_c[%d]) && %s ? sp_dedit_vis_check(%s, \"", plain || pre ? "(" : "", cell,
              gb.p, vb.p + vbx);
   emit_c_escaped(b, nm);
@@ -10861,14 +10860,9 @@ int emit_dedit_site(Compiler *c, int id, Buf *b) {
     buf_printf(b, "(SP_UNLIKELY(sp_dedit_c[%d]) && %s ? sp_dedit_vis_open(%s, \"", cell, gb.p, vb.p + vbx);
     emit_c_escaped(b, nm);
     buf_printf(b, "\", %s) : 0) ? ", caller);
-    NodeTable *wnt = (NodeTable *)nt;
-    int was = nt_ignore_visibility(nt, id);
-    nt_set_ignore_visibility(wnt, id, 1);
-    int svo = g_dedit_open;
-    g_dedit_open = id;
+    int tok = view_push_dedit_open(c, id);
     emit_call(c, id, b);
-    g_dedit_open = svo;
-    nt_set_ignore_visibility(wnt, id, was);
+    view_pop(c, tok);
     buf_puts(b, " : ");
   }
   emit_call(c, id, b);

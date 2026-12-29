@@ -1311,7 +1311,6 @@ static void elab_points_walk(Compiler *c, int reg) {
   lr_fit(r, nt->count);
   r->ver = nt->version;
   r->elab_ver = nt->elab_ver;
-  r->built_str_clean = nt->nstr_swaps == 0;
   const int *par = comp_parent_map(c);
   int n = r->n;
   /* a node the walk placed at its first visit is placed again by the
@@ -1461,7 +1460,7 @@ static void lr_refresh_call_block_kd(Compiler *c, LoadRecord *r, int call) {
 static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   const NodeTable *nt = c->nt;
   int m = nt->elab_mark, n = nt->count;
-  if (!r->at || !r->up || !r->kd || !r->built_str_clean || nt->nstr_swaps > 0 ||
+  if (!r->at || !r->up || !r->kd ||
       r->nup < m || r->n < m || n < m || nt->elab_touched) return 0;
   /* (nor one a root of which is appended, or whose roots changed: the walk starts from them) */
   if (nt_nroots(nt) != r->kd_roots) return 0;
@@ -1473,7 +1472,6 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
     lr_fit(r, n);
     r->ver = nt->version;
     r->elab_ver = nt->elab_ver;
-    r->built_str_clean = nt->nstr_swaps == 0;
     lr_climb(c, r, start);
     nt_elab_ext_watch((NodeTable *)nt);
     r->builds++; r->extends++;
@@ -1578,21 +1576,9 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   }
   r->ver = nt->version;
   r->elab_ver = nt->elab_ver;
-  r->built_str_clean = nt->nstr_swaps == 0;
   nt_elab_watch((NodeTable *)nt);
   r->builds++; r->extends++;
   if (sp_timing_on()) r->ms += sp_timing_now() - t0;
-  return 1;
-}
-
-static int elab_swaps_harmless(const NodeTable *nt, const LoadRecord *r) {
-  for (int i = 0; i < nt->nstr_swaps; i++) {
-    const NtStrSwap *s = &nt->str_swaps[i];
-    if (s->id < 0 || s->id >= r->n || nt_kind(nt, s->id) != NK_CallNode || !sp_streq(s->key, "name")) return 0;
-    /* Inside a method body (LR_BODY), elab_walk never enters and the climb's
-       elab_child only inspects a CallNode's name when it carries a block. */
-    if (!(r->bits[s->id] & LR_BODY) || nt_ref(nt, s->id, "block") >= 0) return 0;
-  }
   return 1;
 }
 
@@ -1673,10 +1659,9 @@ LoadRecord *elab_fresh(Compiler *c) {
   }
   if (!r->walk && !r->plan_depth && !r->hold_held &&
       (r->hold_dirty || !r->at || r->n != nt->count || r->ver != nt->version)) {
-    if (!r->hold_dirty && r->at && r->n == nt->count && r->elab_ver == nt->elab_ver &&
-        r->built_str_clean && elab_swaps_harmless(nt, r)) {
+    if (!r->hold_dirty && r->at && r->n == nt->count && r->elab_ver == nt->elab_ver) {
       r->ver = nt->version;
-      if (r->check && r->kd && nt->nstr_swaps == 0) elab_check_matches_full(c, r, "skip");
+      if (r->check && r->kd) elab_check_matches_full(c, r, "skip");
     } else {
       int dirty = r->hold_dirty;
       r->hold_dirty = 0;
@@ -11293,6 +11278,9 @@ static void lr_record_drop(LoadRecord *r) {
   memset(&r->undef_names, 0, sizeof r->undef_names);
   anh_free(&r->gone_names);
   memset(&r->gone_names, 0, sizeof r->gone_names);
+  anh_free(&r->cfo_names);
+  memset(&r->cfo_names, 0, sizeof r->cfo_names);
+  r->cfo_of.ready = 0;
   r->nhist = 0; r->frontier = 0; r->nset = 0;
   r->slot_builds = -1;
   r->nentries = 0; r->indexed = r->opened = r->lated = -1; r->parted = -1;   /* the by-name index and the open and late bits are of the dropped histories */
@@ -26678,6 +26666,46 @@ int elab_const_sure_owner_at(Compiler *c, int cls, const char *name, int site) {
   return lr_const_in(c, cls, name, p, 0, 0, &d, 0, LR_KEY_CONST) == ELAB_YES && d ? d->owner : -1;
 }
 
+/* Constant names that can pass elab_const_may_fall_out: at least one
+   non-LR_MAIN LR_KEY_CONST history holding a conditional write or a
+   non-class/module constant definition (necessary condition for the inner
+   write `d` in elab_const_may_fall_out). */
+static const ANameHash *lr_cfo_names(Compiler *c, LoadRecord *r) {
+  const NodeTable *nt = c->nt;
+  if (!r->walk && r->cfo_of.ready && r->cfo_of.builds == r->builds &&
+      r->cfo_of.nhist == r->nhist && r->cfo_of.nt_ver == nt->version &&
+      r->cfo_of.hgen == r->hgen)
+    return &r->cfo_names;
+  anh_free(&r->cfo_names);
+  memset(&r->cfo_names, 0, sizeof r->cfo_names);
+  r->cfo_of.ready = 0;
+  int main_own = lr_const_owner(LR_MAIN);
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a != LR_KEY_CONST || h->b == main_own || h->n <= 0 || !h->name) continue;
+    if (anh_has(&r->cfo_names, h->name)) continue;
+    for (int j = 0; j < h->n; j++) {
+      const LrDef *d = &h->v[j];
+      if (d->may || !nt_is_class_or_mod_kind(nt_kind(nt, d->node))) {
+        anh_add(&r->cfo_names, h->name);
+        break;
+      }
+    }
+  }
+  if (!r->walk) {
+    r->cfo_of.builds = r->builds;
+    r->cfo_of.nhist = r->nhist;
+    r->cfo_of.nt_ver = nt->version;
+    r->cfo_of.hgen = r->hgen;
+    r->cfo_of.ready = 1;
+  }
+  return &r->cfo_names;
+}
+const ANameHash *elab_const_fallout_names(Compiler *c) {
+  LoadRecord *r = elab_fresh(c);
+  const ANameHash *h = lr_cfo_names(c, r);
+  return h->n > 0 ? h : NULL;
+}
 /* A lexical read whose nearest scope holds the name only by a write that may not have run (a
    constant written under a condition) and whose outer scope, or Object, holds it for certain:
    the read finds the inner constant where it was written and the outer one where it was not.
@@ -26687,6 +26715,7 @@ int elab_const_may_fall_out(Compiler *c, int node, int *inner, int *outer, int *
   int e = node >= 0 && node < r->n ? r->at[node] : -1;
   const char *name = node >= 0 && nt_kind(c->nt, node) == NK_ConstantReadNode ? lr_written_name(c->nt, node) : NULL;
   if (e < 0 || !name || lr_root_read(c->nt, node)) return 0;
+  if (!anh_has(lr_cfo_names(c, r), name)) return 0;
   LoadPoint p = elab_point_of(c, node);
   int late = p.region < 0, first = LR_MAIN, in = LR_UNKNOWN_CLASS, iw = -1, hc = (int)nt_int(c->nt, node, "hook_cref", 0) - 1, switched = 0;
   for (int g = lr_cref_step(c, r->st[e].frame, hc, &switched); g >= 0; g = lr_cref_step(c, r->st[g].frame, hc, &switched)) {
@@ -27601,7 +27630,7 @@ static int lr_defines_const_missing(const NodeTable *nt, int id) {
    mixes nothing in (#11132). */
 /* Cached program-wide root constant definitions and open-constant flag,
    used by lr_const_root_undefined / lr_const_names_open (called on every
-   rescue clause during codegen). Rebuilt only when non-read, non-swap edits
+   rescue clause during codegen). Rebuilt only when non-read edits
    change the table; pure appends extend over [cnt .. nt->count). */
 static void lr_const_cache_scan(LoadRecord *r, const NodeTable *nt, int from, int to) {
   for (int id = from; id < to; id++) {
@@ -27624,22 +27653,8 @@ static void lr_const_cache_scan(LoadRecord *r, const NodeTable *nt, int from, in
     if (in && !anh_has(&r->lrc.roots, in)) anh_add(&r->lrc.roots, in);
   }
 }
-static int lr_const_swaps_harmless(const NodeTable *nt) {
-  for (int i = 0; i < nt->nstr_swaps; i++) {
-    const NtStrSwap *s = &nt->str_swaps[i];
-    if (nt_kind(nt, s->id) != NK_CallNode) return 0;
-    if (!sp_streq(s->key, "name")) continue;
-    const char *a = s->old_val, *b = s->new_val;
-    if ((a && (sp_streq(a, "const_set") || sp_streq(a, "autoload") || is_define_method_name(a) || is_define_singleton_method_name(a))) ||
-        (b && (sp_streq(b, "const_set") || sp_streq(b, "autoload") || is_define_method_name(b) || is_define_singleton_method_name(b))))
-      return 0;
-  }
-  return 1;
-}
 static int lr_const_cache_sync(LoadRecord *r, const NodeTable *nt) {
-  if (!lr_const_swaps_harmless(nt)) return 0;
-  unsigned cur_base = nt->version - nt->str_swap_ver;
-  if (r->lrc.nt == nt && r->lrc.cnt >= 0 && nt->count >= r->lrc.cnt && r->lrc.base_ver == cur_base) {
+  if (r->lrc.nt == nt && r->lrc.cnt >= 0 && nt->count >= r->lrc.cnt && r->lrc.ver == nt->version) {
     if (nt->count > r->lrc.cnt) {
       lr_const_cache_scan(r, nt, r->lrc.cnt, nt->count);
       r->lrc.cnt = nt->count;
@@ -27649,7 +27664,7 @@ static int lr_const_cache_sync(LoadRecord *r, const NodeTable *nt) {
   anh_free(&r->lrc.roots); memset(&r->lrc.roots, 0, sizeof r->lrc.roots);
   r->lrc.open = 0;
   lr_const_cache_scan(r, nt, 0, nt->count);
-  r->lrc.nt = nt; r->lrc.base_ver = cur_base; r->lrc.cnt = nt->count;
+  r->lrc.nt = nt; r->lrc.ver = nt->version; r->lrc.cnt = nt->count;
   return 1;
 }
 static int lr_const_root_undefined(Compiler *c, int n) {
@@ -28958,9 +28973,9 @@ static void lr_feat_scan_sync(Compiler *c) {
   struct LrFeatScan *s = &r->fscan;
   int lim = r->feat.clone_start > 0 && r->feat.clone_start < nt->count ? r->feat.clone_start : nt->count;
   if (s->nt == nt && !nt->feat_touched && nt->feat_mark == s->count && s->count == lim &&
-      s->str_swap_ver == nt->str_swap_ver && r->nst >= s->walk_nst)
+      r->nst >= s->walk_nst)
     return;
-  if (s->nt == nt && !nt->feat_touched && nt->feat_mark == s->count && s->str_swap_ver == nt->str_swap_ver &&
+  if (s->nt == nt && !nt->feat_touched && nt->feat_mark == s->count &&
       lim >= s->count && r->nst >= s->walk_nst) {
     for (int id = s->count; id < lim; id++) lr_feat_scan_node(c, s, id);
     s->count = lim;
@@ -28975,7 +28990,6 @@ static void lr_feat_scan_sync(Compiler *c) {
   s->nt = nt;
   s->count = lim;
   s->walk_nst = r->nst;
-  s->str_swap_ver = nt->str_swap_ver;
   nt_feat_watch((NodeTable *)nt, lim);
 }
 static int lr_feat_lit_first(Compiler *c, int fam, const char *name) {
@@ -37826,6 +37840,7 @@ void elab_free(Compiler *c) {
   free(r->eval_sites);
   free(r->names); free(r->cb_names); free(r->defs); free(r->accs); free(r->als); free(r->dms); free(r->hc_names); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr);
   anh_free(&r->path_w_names);
+  anh_free(&r->cfo_names);
   free(r->sghist_head); free(r->sghist_next);
   free(r->removes);
   for (int i = 0; i < r->nsrcw; i++) free(r->srcw[i].name);

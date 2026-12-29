@@ -184,7 +184,7 @@ static void wrn_build(Compiler *c) {
 static void wrn_ensure(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (wrn_nt != nt || wrn_ntc != nt->count || wrn_nscopes != c->nscopes ||
-      !nt_stamp_holds(nt, wrn_st, 0) || wrn_edits != an_nt_net_edits(nt) ||
+      !nt_stamp_holds(nt, wrn_st) || wrn_edits != an_nt_net_edits(nt) ||
       wrn_sgen != comp_scope_index_gen() || wrn_sedit != c->scope_edit_gen ||
       wrn_rewrites != c->nscope_rewrites)
     wrn_build(c);
@@ -931,7 +931,7 @@ static NewCallIndex *an_new_call_idx(Compiler *c) {
   const NodeTable *nt = c->nt;
   NewCallIndex *ix = (NewCallIndex *)c->new_call_idx;
   unsigned csg = comp_class_shape_gen();
-  if (ix && ix->nt == nt && nt_stamp_holds(nt, ix->st, 0) &&
+  if (ix && ix->nt == nt && nt_stamp_holds(nt, ix->st) &&
       ix->nclasses == c->nclasses && ix->nscopes == c->nscopes && ix->nconsts == c->nconsts &&
       ix->scope_edit_gen == c->scope_edit_gen && ix->class_shape_gen == csg &&
       ix->mixin_gen == c->mixin_gen && ix->node_class_gen == c->node_class_gen &&
@@ -3797,7 +3797,7 @@ static void lv_writes_ensure(Compiler *c, LvWrites *ix) {
   int in_probe = an_nt_in_probe();
   unsigned long sedits = (in_probe ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
   if (!ix->built || ix->nt != nt || ix->count != nt->count || ix->nscopes != c->nscopes ||
-      !nt_stamp_holds(nt, ix->st, 0) || ix->in_probe != in_probe || ix->edits != sedits ||
+      !nt_stamp_holds(nt, ix->st) || ix->in_probe != in_probe || ix->edits != sedits ||
       ix->sgen != comp_scope_index_gen() || ix->sedit != c->scope_edit_gen ||
       ix->rewrites != c->nscope_rewrites || ix->lgen != comp_locals_gen())
     lv_writes_build(c, ix);
@@ -4168,7 +4168,7 @@ static void alias_idx_ensure(Compiler *c) {
            shape = comp_class_shape_gen(), igen = comp_ivar_gen();
   int kgen = elab_const_keys_gen(c);
   if (g_alias_idx.nt == nt && g_alias_idx.count == nt->count &&
-      nt_stamp_holds(nt, g_alias_idx.st, 0) && g_alias_idx.edits == edits &&
+      nt_stamp_holds(nt, g_alias_idx.st) && g_alias_idx.edits == edits &&
       g_alias_idx.sgen == sgen && g_alias_idx.sedit == c->scope_edit_gen &&
       g_alias_idx.rewrites == c->nscope_rewrites && g_alias_idx.lgen == lgen &&
       g_alias_idx.shape == shape && g_alias_idx.igen == igen &&
@@ -8871,7 +8871,7 @@ static void iwcu_cache_ensure(Compiler *c) {
   unsigned sgen = comp_scope_index_gen(), lgen = comp_locals_gen();
   if (g_iwcu_cache.nt == nt && g_iwcu_cache.count == nt->count &&
       g_iwcu_cache.nscopes == c->nscopes && g_iwcu_cache.has_arysub == c->has_arysub &&
-      nt_stamp_holds(nt, g_iwcu_cache.st, 0) && g_iwcu_cache.edits == edits &&
+      nt_stamp_holds(nt, g_iwcu_cache.st) && g_iwcu_cache.edits == edits &&
       g_iwcu_cache.sgen == sgen && g_iwcu_cache.sedit == c->scope_edit_gen &&
       g_iwcu_cache.rewrites == c->nscope_rewrites && g_iwcu_cache.lgen == lgen)
     return;
@@ -11782,7 +11782,7 @@ static void iwt_append_writes(const NodeTable *nt, int from) {
 
 static void iwt_refresh_node_caches(Compiler *c, unsigned long net_edits, int *out_has_tramp) {
   const NodeTable *nt = c->nt;
-  if (g_iwt_fb.nt != nt || !nt_stamp_holds(nt, g_iwt_fb.st, 0) ||
+  if (g_iwt_fb.nt != nt || !nt_stamp_holds(nt, g_iwt_fb.st) ||
       g_iwt_fb.count != nt->count || g_iwt_fb.net_edits != net_edits) {
     free(g_iwt_fb.blocks);
     g_iwt_fb.blocks = fiber_new_blocks(c, &g_iwt_fb.n);
@@ -11796,7 +11796,7 @@ static void iwt_refresh_node_caches(Compiler *c, unsigned long net_edits, int *o
     ivw_index_build(c, &g_iwt_ivw);
     g_iwt_ivw_nt = nt; g_iwt_ivw_cnt = nt->count; g_iwt_ivw_ver = nt->version;
   }
-  if (g_iwt_cache.nt != nt || !nt_stamp_holds(nt, g_iwt_cache.st, 1) || nt->count < g_iwt_cache.count) {
+  if (g_iwt_cache.nt != nt || !nt_stamp_holds(nt, g_iwt_cache.st) || nt->count < g_iwt_cache.count) {
     g_iwt_cache.n = 0;
     iwt_append_writes(nt, 0);
     iwt_order_inner_first(nt, g_iwt_cache.ids, g_iwt_cache.n);
@@ -11818,7 +11818,7 @@ static void iwt_refresh_node_caches(Compiler *c, unsigned long net_edits, int *o
   }
   *out_has_tramp = has_any_tramp;
   if (g_iwt2_cache.nt != nt || g_iwt2_cache.has_tramp != has_any_tramp ||
-      !nt_stamp_holds(nt, g_iwt2_cache.st, 0) || nt->count < g_iwt2_cache.count ||
+      !nt_stamp_holds(nt, g_iwt2_cache.st) || nt->count < g_iwt2_cache.count ||
       (nt->edits - g_iwt2_cache.edits) != 2u * (unsigned)(nt->count - g_iwt2_cache.count)) {
     g_iwt2_cache.n = 0;
     NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
@@ -11850,7 +11850,7 @@ static void iwt_refresh_node_caches(Compiler *c, unsigned long net_edits, int *o
     g_iwt2_cache.count = nt->count;
     g_iwt2_cache.edits = nt->edits;
   }
-  if (g_iwt_lcase.nt != nt || !nt_stamp_holds(nt, g_iwt_lcase.st, 1) ||
+  if (g_iwt_lcase.nt != nt || !nt_stamp_holds(nt, g_iwt_lcase.st) ||
       nt->count < g_iwt_lcase.count ||
       (nt->edits - g_iwt_lcase.edits) != 2u * (unsigned)(nt->count - g_iwt_lcase.count)) {
     g_iwt_lcase.n = 0;
@@ -12246,7 +12246,7 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
   /* (recorded first: with no record of this tree no scope is isolated, and each is typed afresh) */
   bi_memo_refresh(c);
   int bi_ready = bi_memo_mark_scopes(c, NULL, 0);
-  if (g_iwt_idx.c == c && g_iwt_idx.nt == nt && nt_stamp_holds(nt, g_iwt_idx.st, 0) &&
+  if (g_iwt_idx.c == c && g_iwt_idx.nt == nt && nt_stamp_holds(nt, g_iwt_idx.st) &&
       g_iwt_idx.net_edits == net_edits && g_iwt_idx.sc_flags_sig == sc_flags_sig &&
       g_iwt_idx.count == nt->count &&
       g_iwt_idx.nscopes == ns && g_iwt_idx.nlocals == total_nlocals &&
@@ -28424,7 +28424,7 @@ static const int *ipt_sites(const NodeTable *nt, int *nids) {
     NtStamp stamp;
     int count, *ids, n, cap;
   } sites;
-  if (sites.nt != nt || !nt_stamp_holds(nt, sites.stamp, 1) || nt->count < sites.count) {
+  if (sites.nt != nt || !nt_stamp_holds(nt, sites.stamp) || nt->count < sites.count) {
     sites.nt = nt;
     sites.n = sites.count = 0;
   }
@@ -38531,7 +38531,7 @@ static struct {
 } ibp_bcalls;
 
 static void ibp_bcalls_sync(const NodeTable *nt) {
-  if (ibp_bcalls.nt != nt || !nt_stamp_holds(nt, ibp_bcalls.st, 0) ||
+  if (ibp_bcalls.nt != nt || !nt_stamp_holds(nt, ibp_bcalls.st) ||
       nt->count < ibp_bcalls.count ||
       (nt->edits - ibp_bcalls.edits) != 2u * (unsigned)(nt->count - ibp_bcalls.count)) {
     ibp_bcalls.n = 0;

@@ -40242,7 +40242,7 @@ int desugar_mixin_stand_ins(Compiler *c) {
 typedef struct { const char *name; int n, blk; } SgOwnDef;
 typedef struct { SgOwnDef *v; int n, cap; } SgOwnDefs;
 static void sg_own_defs_add(SgOwnDefs *d, const char *name, int n, int blk) {
-  if (!name || (!builtin_owns_instance_method("Enumerable", name) && !builtin_owns_instance_method("Comparable", name))) return;
+  if (!name) return;
   for (int i = 0; i < d->n; i++) if (d->v[i].n == n && d->v[i].blk == blk && sp_streq(d->v[i].name, name)) return;
   SP_VEC_ENSURE(d->v, d->cap, d->n + 1, 8);
   d->v[d->n++] = (SgOwnDef){ name, n, blk };
@@ -40273,10 +40273,24 @@ static int sg_own_receiver(Compiler *c, int rv) {
       if (sp_streq(nt_str(nt, nt_ref(nt, d, "constant_path"), "name"), nt_str(nt, rv, "name"))) return 0;
   return !is_builtin_class_name(nt_str(nt, rv, "name"));
 }
+/* Does statement st of a class body, an attr_reader, attr_writer or attr_accessor, make the method that d names? */
+static int sg_attr_makes(const NodeTable *nt, int st, const SgOwnDef *d) {
+  const char *w = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  size_t len = strlen(d->name);
+  int wr = d->n == 1 && len > 1 && d->name[len - 1] == '=', an = 0;
+  if (!w || d->blk || (d->n && !wr) || !(sp_streq(w, "attr_accessor") || sp_streq(w, wr ? "attr_writer" : "attr_reader"))) return 0;
+  const int *av = nt_call_args(nt, st, &an);
+  for (int i = 0; i < an; i++) {
+    const char *v = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+    if (v && strlen(v) == len - (size_t)wr && !strncmp(v, d->name, len - (size_t)wr)) return 1;
+  }
+  return 0;
+}
 /* A class whose body includes Enumerable or Comparable, in a program that gives an object a method of its own of one
    of the mixin's names (`def o.first`, `class << o`, `o.extend(M)`): the mixin's method stands under a hidden name,
    `def __sg_behind(a) = super(a)` with the super into the name, for the object's method to run until its def has
-   (an_mixin_behind), as it runs a method of the program's its class has. */
+   (an_mixin_behind), as it runs a method of the program's its class has. An attr_reader's or an attr_writer's method
+   stands so too, as a def that reads or writes the variable. */
 int desugar_singleton_behinds(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const mods[] = { "Enumerable", "Comparable", NULL };
@@ -40319,16 +40333,20 @@ int desugar_singleton_behinds(Compiler *c) {
       for (int m = 0; an == 1 && nt_kind(nt, av[0]) == NK_ConstantReadNode && mods[m]; m++)
         if (sp_streq(nt_str(nt, av[0], "name"), mods[m])) mod = mods[m];
     }
-    if (!mod) continue;
     int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + ds.n)), n = 0;
     for (int i = 0; i < ds.n; i++) {
       const SgOwnDef *d = &ds.v[i];
-      if (!builtin_owns_instance_method(mod, d->name) || !mixin_stand_in_params(mod, d->name) || d->n > 4) continue;
+      int attr = 0;
+      for (int k = 0; k < bn && !attr; k++) attr = sg_attr_makes(nt, bs[k], d);
+      if (!attr && (!mod || !builtin_owns_instance_method(mod, d->name) || !mixin_stand_in_params(mod, d->name) || d->n > 4)) continue;
       char ps[64] = "", text[256], name[96];
+      if (strlen(d->name) > 60) continue;
       for (int a = 0, at = 0; a < d->n + d->blk; a++)
         at += snprintf(ps + at, sizeof ps - (size_t)at, a == d->n ? "%s&b" : "%sa%d", a ? ", " : "", a);
       /* (without a block of its own the object's method hands on none) */
-      snprintf(text, sizeof text, "def m(%s) = super(%s%s)\n", ps, ps, d->blk ? "" : d->n ? ", &nil" : "&nil");
+      if (attr && d->n) snprintf(text, sizeof text, "def m(a0)\n  @%.*s = a0\nend\n", (int)strlen(d->name) - 1, d->name);
+      else if (attr) snprintf(text, sizeof text, "def m = @%s\n", d->name);
+      else snprintf(text, sizeof text, "def m(%s) = super(%s%s)\n", ps, ps, d->blk ? "" : d->n ? ", &nil" : "&nil");
       NodeTable *tmp = sp_parse_snippet(text);
       int ts0 = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, tn = 0;
       const int *ts = ts0 >= 0 ? nt_arr(tmp, ts0, "body", &tn) : NULL;
@@ -40337,7 +40355,7 @@ int desugar_singleton_behinds(Compiler *c) {
       if (def < 0) continue;
       snprintf(name, sizeof name, MIXIN_BEHIND_FMT, d->n, d->blk, d->name);
       nt_node_set_str(nt, def, "name", name);
-      nt_node_set_str(nt, def, "super_target", d->name);
+      if (!attr) nt_node_set_str(nt, def, "super_target", d->name);
       nt_node_set_int(nt, def, "mixin_behind", 1);
       nt_pass_flag_set(nt, def, NT_PF_PRIVATE_HELPER);
       nb[n++] = def;

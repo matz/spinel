@@ -507,6 +507,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, TY_POLY, BOPE_CONV_USER_OK, "sp_poly_blk_conv", 0, 0, BOPF_INTERNAL },
   /* (p's text for an object of the program's in $stdout: desugar_std_stream_bare_output) */
   { BOP_KERNEL, "__p_line_to", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_poly_p_line_to($b0, $b1)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__text_to",   2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_poly_text_to($b0, $b1)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__mm_recv_desc", 1, 1, BF_NONE, TY_STRING, BOPE_TEMPLATE, "sp_nomethod_recv_desc($b0)", 0, 0, BOPF_INTERNAL },
   /* (an object with a singleton class, as a NoMethodError names it: `#<K:0x...>`) */
   { BOP_KERNEL, "__mm_obj_desc", 1, 1, BF_NONE, TY_STRING, BOPE_TEMPLATE, "sp_obj_to_s_fallback($b0)", 0, 0, BOPF_INTERNAL },

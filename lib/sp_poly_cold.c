@@ -22607,6 +22607,12 @@ void sp_poly_puts_line_to(sp_RbVal recv, sp_RbVal line, const char *txt, size_t 
   sp_poly_write_through(recv, "puts", ac, av);
 }
 
+sp_bool sp_poly_text_to(sp_RbVal recv, sp_RbVal text) {
+  if (recv.tag != SP_TAG_OBJ || recv.cls_id == SP_BUILTIN_IO || !recv.v.p || !sp_user_write_hook) return FALSE;
+  SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(text);
+  return sp_user_write_hook(recv, 1, &text);
+}
+
 sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text) {
   if (recv.tag != SP_TAG_OBJ || recv.cls_id == SP_BUILTIN_IO || !recv.v.p || !sp_user_write_hook) return FALSE;
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(text);

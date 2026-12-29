@@ -1,0 +1,9 @@
+:a
+:b
+:c
+:d
+:e
+:f
+:g
+Match.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Match in a class body
+ForTarget.append_features is not run for a mixin in a block of Class.new or Struct.new; mix ForTarget in a class body

@@ -7851,7 +7851,8 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
   {
     char *hot = NULL;
     for (int si = 1; si < c->nscopes; si++) {
-      if (!c->scopes[si].yields) continue;
+      /* (one an_phase_procs or an_lower_yielders made a function taking its block as a Proc yields as before) */
+      if (!c->scopes[si].yields && !c->scopes[si].is_lowered_yield) continue;
       const int *sites = NULL;
       int ns = block_sites(c, si, &sites);
       for (int k = 0; k < ns; k++) {

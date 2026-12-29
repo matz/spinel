@@ -109,7 +109,12 @@ static const char *const sp_gen_boot_builtins_socket_ifaddr[] = {
   "c:Socket::Ifaddr", "m:getifaddrs"
 };
 static const char *const sp_gen_boot_builtins_socket_open[] = {
-  "l:__sp_addrinfo_open", "l:__sp_socket_open"
+  "l:__sp_addrinfo_open", "l:__sp_socket_open", "l:__sp_sockets_open"
+};
+static const char *const sp_gen_boot_builtins_socket_server[] = {
+  "c:Socket::UDPSource", "l:__sp_udp_any_port", "l:__sp_udp_port", "m:accept_loop",
+  "m:tcp_server_loop", "m:udp_server_loop", "m:udp_server_loop_on", "m:udp_server_recv",
+  "m:udp_server_sockets", "m:unix_server_loop", "m:unix_server_socket"
 };
 static const char *const sp_gen_boot_builtins_system_spawn[] = {
   "l:__sp_system_spawn"
@@ -168,7 +173,8 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
   { "builtins/socket_ancillary_data", sp_gen_boot_builtins_socket_ancillary_data, 2 },
   { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },
-  { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 2 },
+  { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 3 },
+  { "builtins/socket_server", sp_gen_boot_builtins_socket_server, 11 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },
   { "builtins/weak_key_map", sp_gen_boot_builtins_weak_key_map, 1 },

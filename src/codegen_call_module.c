@@ -2609,8 +2609,8 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
     return 1;
   }
   case SOCKOP_TCP_SERVER_SOCKETS:
-    if (nt_ref(nt, id, "block") >= 0)
-      unsupported_feature(c, id, "Socket.tcp_server_sockets with a block is not supported: call it without one and close the Sockets in an ensure");
+    if (nt_ref(nt, id, "block") >= 0)   /* (one the analysis did not lower: a program with a Socket of its own) */
+      unsupported_feature(c, id, "Socket.tcp_server_sockets with a block is not supported here: call it without one and close the Sockets in an ensure");
     {
       int th, tp;
       buf_puts(b, "({ "); emit_sock_host_port(c, argc == 2 ? argv[0] : -1, argv[argc - 1], &th, &tp, b);

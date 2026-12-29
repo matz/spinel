@@ -23050,9 +23050,9 @@ static int is_socket_constructor_class(const char *n) {
    reached the private Kernel#open. With a block, which gets the socket
    closed after it -> IO.__sp_socket_open(TCPSocket.new(host, port)) { }
    (builtins/socket_open.rb, LR_SOCKET_OPEN_BLOCK's rows), and so are
-   Socket.tcp and Socket.unix with a block. A program defining a class method
-   of the name on a class of its own with one of these names keeps its call
-   too. An Addrinfo's #connect, #listen and the like with a block are lowered
+   Socket.tcp, .unix and .tcp_server_sockets with a block. A program defining
+   a class method of the name on a class of its own with one of these names
+   keeps its call too. An Addrinfo's #connect, #listen and the like with a block are lowered
    the same way (LR_ADDRINFO_OPEN's rows), to a method that takes the block
    for a Socket alone, as the receiver's class is not known here. */
 int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
@@ -23062,7 +23062,8 @@ int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
   for (int id = 0; id < lc->n0 && !own; id++) {
     if (nt_kind(nt, id) != NK_DefNode) continue;
     const char *dn = nt_str(nt, id, "name");
-    if (dn && nt_ref(nt, id, "receiver") >= 0 && (sp_streq(dn, "open") || sp_streq(dn, "tcp") || sp_streq(dn, "unix"))) own = 1;
+    if (dn && nt_ref(nt, id, "receiver") >= 0 && (sp_streq(dn, "open") || sp_streq(dn, "tcp") || sp_streq(dn, "unix") ||
+                                             sp_streq(dn, "tcp_server_sockets"))) own = 1;
   }
   if (!own) return 1;
   const int *par = comp_parent_map(c);
@@ -23106,7 +23107,7 @@ int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
     return 1;
   }
   const char *nm = nt_str(nt, id, "name");
-  int family = addrinfo_open_call(nt, id) ? LR_ADDRINFO_OPEN : LR_SOCKET_OPEN_BLOCK;
+  const LowerRow *row = lower_row_nt(nt, id, addrinfo_open_call(nt, id) ? LR_ADDRINFO_OPEN : LR_SOCKET_OPEN_BLOCK);
   int mk = ast_call(nt, nt_ref(nt, id, "receiver"), sp_streq(nm, "open") ? "new" : nm, nt_ref(nt, id, "arguments"));
   int io = ast_const_read(nt, "IO");
   int args = mk >= 0 ? ast_args(nt, &mk, 1) : -1;
@@ -23114,7 +23115,7 @@ int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
   nt_copy_loc(nt, mk, id);
   nt_node_set_ref(nt, id, "receiver", io);
   nt_node_set_ref(nt, id, "arguments", args);
-  nt_node_set_str(nt, id, "name", lower_row_of(family)->target);
+  nt_node_set_str(nt, id, "name", row->target);
   return 1;
 }
 

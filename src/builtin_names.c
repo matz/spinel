@@ -3701,6 +3701,9 @@ static const LowerRow lower_rows[] = {
     "__sp_socket_open", "builtins/socket_open" },
   { LR_SOCKET_OPEN_BLOCK, "unix", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_socket_open", "builtins/socket_open" },
+  /* Socket.tcp_server_sockets(host, port) { |sockets| ... }: the same of each socket in the Array */
+  { LR_SOCKET_OPEN_BLOCK, "tcp_server_sockets", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_sockets_open", "builtins/socket_open" },
   /* Addrinfo.tcp(host, port).connect { |s| ... } and the others that make a Socket of an Addrinfo: the same */
   { LR_ADDRINFO_OPEN, "connect", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_addrinfo_open", "builtins/socket_open" },
@@ -3856,6 +3859,23 @@ static const LowerRow lower_rows[] = {
   /* Socket.getifaddrs: builtins/socket_ifaddr.rb defines it, with Socket::Ifaddr */
   { LR_GETIFADDRS, "getifaddrs", LR_RECV_CONST, "Socket", NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
     "getifaddrs", "builtins/socket_ifaddr" },
+  /* Socket's server methods: builtins/socket_server.rb defines them, with Socket::UDPSource */
+  { LR_SOCKET_SERVER, "accept_loop", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "accept_loop", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "tcp_server_loop", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "tcp_server_loop", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "udp_server_loop", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "udp_server_loop", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "udp_server_loop_on", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "udp_server_loop_on", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "udp_server_recv", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "udp_server_recv", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "udp_server_sockets", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "udp_server_sockets", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "unix_server_loop", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "unix_server_loop", "builtins/socket_server" },
+  { LR_SOCKET_SERVER, "unix_server_socket", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "unix_server_socket", "builtins/socket_server" },
   /* sock.recvmsg / .recvmsg_nonblock, or a bare call in a socket's own method: their answer holds a
      Socket::AncillaryData per control message */
   { LR_RECVMSG, "recvmsg", LR_RECV_ANY, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,

@@ -8268,8 +8268,8 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
       if (sp_names_has(facts, "w:Ruby") && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if (sp_names_has(facts, "x:original_message") && !strcmp(b->lib, "builtins/did_you_mean")) continue;
       /* (its names are a socket's: a file read by now, or a library loaded on a later round, requires that) */
-      if ((!strcmp(b->lib, "builtins/socket_ancillary_data") || !strcmp(b->lib, "builtins/socket_open")) &&
-          !sp_feature_required("socket")) continue;
+      if ((!strcmp(b->lib, "builtins/socket_ancillary_data") || !strcmp(b->lib, "builtins/socket_open") ||
+           !strcmp(b->lib, "builtins/socket_server")) && !sp_feature_required("socket")) continue;
       b->loaded = changed = 1;
       int from = g->nfile;
       if (b->rides) sp_graph_addon_load(g, b);
@@ -10147,8 +10147,8 @@ int sp_splice_lazy_boot(NodeTable *nt, const char *argv0) {
       if (!strcmp(b->lib, "builtins/enumerator_lazy") ? 0 : !sp_boot_lib_named(&facts, b, dyn)) continue;
       if ((sp_boot_prog.w_ruby || sp_names_has(&facts, "w:Ruby")) && !strcmp(b->lib, "builtins/ruby_module")) continue;
       if ((sp_boot_prog.x_orig_msg || sp_names_has(&facts, "x:original_message")) && !strcmp(b->lib, "builtins/did_you_mean")) continue;
-      if ((!strcmp(b->lib, "builtins/socket_ancillary_data") || !strcmp(b->lib, "builtins/socket_open")) &&
-          !sp_feature_required("socket")) continue;
+      if ((!strcmp(b->lib, "builtins/socket_ancillary_data") || !strcmp(b->lib, "builtins/socket_open") ||
+           !strcmp(b->lib, "builtins/socket_server")) && !sp_feature_required("socket")) continue;
       /* A `-I` feature-root override may contain `require`/`require_relative`,
          `autoload`, or inline RBS that require full graph loading. */
       if (b->tier != SP_LIB_BUILTIN) {

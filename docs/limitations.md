@@ -786,7 +786,11 @@ and `defined?(Socket::X)` ask the same table.
 `Socket.sockaddr_un(path)` / `.pack_sockaddr_un`, `Socket.unpack_sockaddr_in`,
 `Socket.unix(path)` and `Socket.tcp(host, port, local_host, local_port)`, which
 answer a `Socket`, as CRuby's do, or with a block close it after the block and
-answer the block's value. Of `Socket.tcp`'s options, `connect_timeout:`.
+answer the block's value. Of `Socket.tcp`'s options, `connect_timeout:`. The
+servers are `Socket.tcp_server_sockets`, `.tcp_server_loop`, `.accept_loop`,
+`.unix_server_socket`, `.unix_server_loop`, `.udp_server_sockets`,
+`.udp_server_recv`, `.udp_server_loop_on` and `.udp_server_loop`, whose block
+gets a `Socket::UDPSource` to reply to.
 
 **Addrinfo.** `Addrinfo.tcp` / `.udp` / `.ip` (a host name resolved to its first address) / `.unix`, and `#ip_address`,
 `#ip_port`, `#afamily`, `#pfamily`, `#socktype`, `#protocol`, `#unix_path`,
@@ -845,9 +849,7 @@ before each `read(2)`.
   messages only in a program that names `Socket::AncillaryData`.
 - `SOCKSSocket` does not exist (CRuby only defines it when built with the
   SOCKS library, so a program cannot rely on it either).
-- Missing class methods: `Socket.getservbyport`, and the server loops
-  (`Socket.tcp_server_loop`, `.udp_server_loop`, `.unix_server_loop` and
-  `.accept_loop`).
+- Missing class method: `Socket.getservbyport`.
 - `TCPSocket.gethostbyname`, `Socket.gethostbyname` and `Socket.gethostbyaddr`
   do not print the deprecation warning CRuby writes to stderr at each call.
 - `TCPServer.new` takes no backlog argument (the listen backlog is fixed).

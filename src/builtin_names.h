@@ -1053,6 +1053,7 @@ enum {
   LR_BT_LOCATIONS,     /* desugar_backtrace_locations */
   LR_PRODUCE_SIZE,     /* desugar_enumerator_produce_at: a size: it converts at run time */
   LR_GETIFADDRS,       /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
+  LR_SOCKET_SERVER,    /* none: builtins/socket_server.rb defines Socket.tcp_server_loop and the others itself */
   LR_RANDOM_DRAWS,     /* desugar_random_draws */
   LR_RECVMSG           /* none: the runtime makes and reads the Socket::AncillaryData of the message calls */
 };

@@ -1,0 +1,46 @@
+"ab\n"
+"cb\n"
+"ab"
+"cb"
+["ab\n", "cb\n"]
+["ab", "cb"]
+ArgumentError: unknown keyword: :chop
+ArgumentError: unknown keywords: :a, :b
+"ab\n"
+"cb\n"
+"ab"
+"\ncb"
+"\n"
+"a"
+"\nc"
+"\n"
+["ab\n", "cb\n"]
+["ab", "\ncb", "\n"]
+["ab", "cb"]
+"ab\n"
+"cb\n"
+"a"
+"\nc"
+"\n"
+["ab", "\ncb", "\n"]
+["a", "\nc", "\n"]
+"ab"
+"cb"
+"ab"
+"\ncb"
+"\n"
+["ab\n", "cb\n"]
+["a", "\nc", "\n"]
+["ab\n", "cb\n"]
+"ab\n"
+"cb\n"
+"ab\ncb\n"
+Yields
+"ab\n"
+["ab", "cb"]
+"ab"
+"cb"
+"ab"
+"cb"
+"ab\n"
+"cb\n"

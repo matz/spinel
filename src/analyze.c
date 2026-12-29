@@ -47842,6 +47842,34 @@ static int lbs_named(const NodeTable *nt, int n, const char *mn) {
   const char *nm = nt_str(nt, n, "name"), *on = nt_str(nt, n, "orig_name");
   return (nm && sp_streq(nm, mn)) || (on && sp_streq(on, mn));
 }
+/* The arguments of a super into a builtin whose one keyword a `**` may bring (kwb_rows: a line method's chomp), at node
+   id of method s: the `**` as the keyword it holds, with the check of the others, as the lowering writes it in a call
+   (desugar_builtin_kwsplat_at), which ran before the super became one. The method's anonymous `**` is read by its slot. */
+static int super_one_keyword(Compiler *c, int id, const Scope *s, const char *mname, int args) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int row = kwb_row(mname), n = 0, en = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  if (row < 0 || n < 1 || n > 16 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode) return args;
+  int kh = av[n - 1], splat = 0, base = nt->count;
+  nt_arr(nt, kh, "elements", &en);
+  for (int i = 0; i < en; i++) {
+    int e = nt_arr(nt, kh, "elements", &en)[i];
+    if (nt_kind(nt, e) != NK_AssocSplatNode) continue;
+    splat = 1;
+    if (nt_ref(nt, e, "value") >= 0) continue;
+    if (s->kwrest_idx < 0 || !s->pnames || !s->pnames[s->kwrest_idx]) return args;
+    nt_node_set_ref(nt, e, "value", zsuper_read(c, id, s->pnames[s->kwrest_idx]));
+  }
+  if (!splat) return args;
+  int h = en == 1 ? nt_ref(nt, nt_arr(nt, kh, "elements", &en)[0], "value") : nt_new_node(nt, "HashNode");
+  if (en > 1) nt_node_set_arr(nt, h, "elements", nt_arr(nt, kh, "elements", &en), en);
+  int keep[16];
+  av = nt_arr(nt, args, "arguments", &n);
+  for (int i = 0; i + 1 < n; i++) keep[i] = av[i];
+  keep[n - 1] = kwb_explicit(nt, kwb_rows[row][1], kwb_rows[row][2], h, comp_scope_of(c, id));
+  comp_stamp_scope_from(c, base, id);
+  return arysub_args(c, id, keep, n);
+}
 static void lower_builtin_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -47929,8 +47957,9 @@ static void lower_builtin_supers(Compiler *c) {
     int prep_init = path == BSP_PREPENDED && is_initialize_name(mname) && builtin_init_mutable(rname);
     if (path == BSP_PREPENDED && is_initialize_name(mname) && !prep_init) continue;
     /* (String's line methods take their chomp written out, not from a `**k`) */
-    if (!prep_init && !kfn && (sh & SAS_KW) && bare &&
-        (!builtin_method_hands_keywords(sp.bowner, mname) || (is_str_line_method(mname) && s->kwrest_idx >= 0))) {
+    if (path == BSP_ARRAY && (sh & SAS_KW) && is_str_line_method(mname) && sp.bowner && sp_streq(sp.bowner, "String"))
+      args = super_one_keyword(c, id, s, mname, args);
+    if (!prep_init && !kfn && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
       assert(path != BSP_OBJECT);
       if (path == BSP_ARRAY)
         unsupported_feature(c, id, "a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword "

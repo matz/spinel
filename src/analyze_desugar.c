@@ -28666,6 +28666,11 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
     pty[0] = sp_streq(name, "bytes") || sp_streq(name, "codepoints") || sp_streq(name, "each_codepoint") ? TY_INT : TY_STRING;
     return 1;
   }
+  /* (a super into String's lines, the builtin's loop over a boxed self) */
+  if (rt == TY_POLY && sp_streq(name, "lines") && cplan_builtin_call(c, id)) {
+    pty[0] = TY_STRING;
+    return 1;
+  }
   if (ty_is_hash(rt) && fwd_hash_transform(name) &&
       (nt_ref(nt, id, "arguments") < 0 || (fwd_one_plain_arg(nt, id) && fwd_hash_transform(name) == 1)) &&
       !recv_may_reach_program_method(c, id, rt, name)) {
@@ -35840,6 +35845,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
          count: the builtin takes each count, spread from the rest, as a call of it does */
       if (sh == -1 && is_super && !nlead && fwd_fixed_arity(fx, dname) < 0 && fwd_keywords_spread(fx, dname) &&
           fwd_string_counts_ok(fx, def, id, is_super, dname) && fwd_super_only_builtin(fx, def, dname)) sh = FWD_BUILTIN;
+      /* ...and String's lines and each_line take the keywords and the block of those calls too (super_one_keyword) */
+      if ((sh == -1 || sh == FWD_BUILTIN) && is_super && !nlead && is_str_line_method(dname) && fwd_fixed_arity(fx, dname) < 0 &&
+          fwd_super_only_builtin(fx, def, dname)) {
+        nt_node_set_int(nt, def, "fwd_builtin", 1);
+        sh = 1 | fwd_caller_channels(fx, dname, 6, 0);
+      }
       if (!is_super) only_super = 0;
       else if (!is_zsuper && (ac > 1 || nlead)) shifted = 1;
       /* (a method_missing has no call by name to read the channels from, so

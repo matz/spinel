@@ -24441,9 +24441,32 @@ int elab_instance_settled(Compiler *c, int cls, const char *name, int has) {
 int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out, int cap) {
   LoadRecord *r = elab_fresh(c);
   if (!r->recorded) return -1;
+  /* (every class with an initialize asks it in every round. What an instance meets is a fact of the load phase, as LrDef.early
+     is: it is kept over the builds of the map, whose run points are not made for it again, until a history, a mixin or a
+     class changes) */
+  struct LrInstSpan *m = NULL;
+  if (cls >= 0 && cls < c->nclasses && sp_streq(name, "initialize")) {
+    if (!r->init_span.of || r->init_span.n != c->nclasses || r->init_span.hgen != r->hgen || r->init_span.mix != r->mix_edits ||
+        r->init_span.shape != comp_class_shape_gen() || r->init_span.nhist != r->nhist) {
+      free(r->init_span.of);
+      r->init_span.of = sp_xcalloc((size_t)c->nclasses, sizeof *r->init_span.of);
+      r->init_span.n = c->nclasses; r->init_span.hgen = r->hgen; r->init_span.mix = r->mix_edits;
+      r->init_span.shape = comp_class_shape_gen(); r->init_span.nhist = r->nhist;
+    }
+    m = &r->init_span.of[cls];
+    if (m->kept) {
+      for (int i = 0; i < m->n && i < cap; i++) out[i] = m->v[i];
+      return m->n;
+    }
+  }
   lr_run_points(c);
   ElabWindow w = { { 0, 0, -1 }, { 0, r->rend[0], -1 }, 0, 0, 0 };
-  return lr_span(c, cls, name, 0, &w, out, cap, NULL, 0);
+  int n = lr_span(c, cls, name, 0, &w, out, cap, NULL, 0);
+  if (m && n <= cap && n <= (int)(sizeof m->v / sizeof *m->v)) {
+    for (int i = 0; i < n; i++) m->v[i] = out[i];
+    m->n = n; m->kept = 1;
+  }
+  return n;
 }
 void elab_call_meet(Compiler *c, int id, int cls, const char *name, int sg, int how, ElabMeet *m, const LrDef **out, int cap) {
   LoadPoint p = elab_point_of(c, id);
@@ -38460,6 +38483,7 @@ void elab_free(Compiler *c) {
   free(r->prov.cls); free(r->prov.np); free(r->prov.hdr); free(r->prov.owner);
   free(r->prov.name); free(r->prov.of);
   free(r->req_cache.first_req_seq); free(r->req_cache.first_site);
+  free(r->init_span.of);
   free(r->lr_had.has);
   elab_unplaced_headers_free(r);
   free(r->lambda_hdrs.idx); free(r->body_hdrs.idx);

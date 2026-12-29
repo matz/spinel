@@ -505,6 +505,12 @@ struct LoadRecord {
   struct { unsigned long hgen; unsigned mix; int n, ans; } kern_ahead;   /* lr_kernel_ahead_somewhere memo */
   struct {
     unsigned long hgen;
+    unsigned mix, shape;
+    int nhist, n;
+    struct LrInstSpan { int kept, n; const LrDef *v[8]; } *of;   /* [n] by class, its answer where kept (one of more than 8 versions is not) */
+  } init_span;               /* elab_instance_span's answers for initialize */
+  struct {
+    unsigned long hgen;
     unsigned shape, pgen;
     int ncls, nodes, par, into, region, seq, n;
     unsigned char *has;

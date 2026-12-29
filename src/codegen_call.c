@@ -20997,8 +20997,8 @@ int subtree_is_plain_value(Compiler *c, int id) {
       int num = (ty_is_int_or_float(rt)) && (ty_is_int_or_float(vt));
       int ok = 0;
       /* `size`, `length` and `abs` as master's own lists of calls with
-         nothing to run take them: hash_new_capacity_pure and nn_pure_call
-         (analyze.c) */
+         nothing to run take them: hash_new_capacity_pure (analyze.c) and
+         nn_pure_call (analyze_nullable.c) */
       if (ac == 0 && (sp_streq(nm, "-@") || sp_streq(nm, "abs"))) ok = num;
       else if (ac == 0 && sp_streq(nm, "!")) ok = rt == TY_BOOL;
       else if (ac == 0 && (is_len_alias(nm)))

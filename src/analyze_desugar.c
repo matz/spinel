@@ -130,6 +130,7 @@ typedef struct AnDesugarCaches {
   struct { AdNtStamp stamp; int settled; char **key; signed char (*ans)[4]; int n, cap; } vbn;
   /* desugar_builtin_enum_calls_held */
   struct { AdNtStamp stamp; int nenum; int *calls, ncalls, ccalls; unsigned char *in_default, *chained; } bec;
+  struct { const NodeTable *nt; int *ids, n, cap, upto; } bec_direct;
   /* desugar_builtin_scalar_calls */
   struct { AdNtStamp stamp; int *calls, ncalls, ccalls; } bsc;
   /* bs_def_may_run_block */
@@ -46840,6 +46841,17 @@ static int bec_finish_rewrite(Compiler *c, NodeTable *nt, int id, const BecSite 
                               int recv_read, int generic, int own_stmts, int base, int encl) {
   int *na = (int *)malloc(sizeof(int) * (size_t)(s->an + 1));
   if (!na) return -1;
+  /* (undone where the receiver's type widens to a boxed one: bec_undo_direct) */
+  if (generic == id && s->rt != TY_POLY && !s->bi_marked && !nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) &&
+      !nt_str(nt, id, "enum_direct")) {
+    AnDesugarCaches *ad = ad_caches(c);
+    char was[256]; snprintf(was, sizeof was, "%s", s->name);
+    nt_node_set_str(nt, id, "enum_direct", was);
+    if (id < ad->bec_direct.upto) {
+      SP_VEC_ENSURE(ad->bec_direct.ids, ad->bec_direct.cap, ad->bec_direct.n + 1, 32);
+      ad->bec_direct.ids[ad->bec_direct.n++] = id;
+    }
+  }
   na[0] = recv_read;
   for (int j = 0; j < s->an; j++) na[j + 1] = s->av[j];
   int nargs = nt_new_node(nt, "ArgumentsNode");
@@ -46877,6 +46889,55 @@ static int bec_finish_rewrite(Compiler *c, NodeTable *nt, int id, const BecSite 
   return 1;
 }
 
+/* A call on a receiver of a known class is made one of the copy alone (bec_finish_rewrite), with no test of a class
+   that has its own method of the name. "enum_direct" keeps the name it had, and where the receiver's type has widened
+   to a boxed one since, as a parameter's does when another call passes an object, the call is as it was before, to be
+   rewritten with those tests in the next round: once, so that the rounds end. 1 if any was. */
+static int bec_undo_direct(Compiler *c) {
+  AnDesugarCaches *ad = ad_caches(c);
+  NodeTable *nt = (NodeTable *)c->nt;
+  int undone = 0;
+  if (ad->bec_direct.nt != nt) { ad->bec_direct.nt = nt; ad->bec_direct.n = ad->bec_direct.upto = 0; }
+  /* (a copy of such a call is one too) */
+  for (; ad->bec_direct.upto < nt->count; ad->bec_direct.upto++) {
+    if (nt_kind(nt, ad->bec_direct.upto) != NK_CallNode || !nt_str(nt, ad->bec_direct.upto, "enum_direct")) continue;
+    SP_VEC_ENSURE(ad->bec_direct.ids, ad->bec_direct.cap, ad->bec_direct.n + 1, 32);
+    ad->bec_direct.ids[ad->bec_direct.n++] = ad->bec_direct.upto;
+  }
+  int kept = 0;
+  for (int i = 0; i < ad->bec_direct.n; i++) {
+    int id = ad->bec_direct.ids[i], an = 0;
+    const char *was = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "enum_direct") : NULL;
+    const int *av = was && *was && nt_ref(nt, id, "receiver") < 0 ? nt_call_args(nt, id, &an) : NULL;
+    if (!av || an < 1) continue;
+    if (infer_type(c, av[0]) != TY_POLY) { ad->bec_direct.ids[kept++] = id; continue; }
+    int args = nt_ref(nt, id, "arguments");
+    int *all = sp_xmalloc(sizeof(int) * (size_t)an);
+    memcpy(all, av, sizeof(int) * (size_t)an);
+    char nm[256], copy[256];
+    snprintf(nm, sizeof nm, "%s", was);
+    snprintf(copy, sizeof copy, "%s", nt_str(nt, id, "name"));
+    if (an > 1) nt_node_set_arr(nt, args, "arguments", all + 1, an - 1);
+    else nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "receiver", all[0]);
+    nt_node_set_str(nt, id, "name", nm);
+    /* (a yield's type goes by where it stands: boxed as the copy's argument, it may be an Array as a receiver) */
+    int boxed = infer_type(c, all[0]) == TY_POLY;
+    if (!boxed) {
+      nt_node_set_ref(nt, id, "receiver", -1);
+      nt_node_set_arr(nt, args, "arguments", all, an);
+      nt_node_set_ref(nt, id, "arguments", args);
+      nt_node_set_str(nt, id, "name", copy);
+    }
+    free(all);
+    if (!boxed) { ad->bec_direct.ids[kept++] = id; continue; }
+    nt_node_set_str(nt, id, "enum_direct", "");
+    c->an.pivs_hold_ready = 0;
+    undone = 1;
+  }
+  ad->bec_direct.n = kept;
+  return undone;
+}
 static int desugar_builtin_enum_calls_held(Compiler *c) {
   if (sp_builtin_enum_names_n == 0) return 0;
   AnDesugarCaches *ad = ad_caches(c);
@@ -46970,6 +47031,8 @@ int desugar_builtin_enum_calls(Compiler *c) {
   c->an.pivs_hold_ready = 0;
   unsigned long long work = nt_work_now();
   int changed = desugar_builtin_enum_calls_held(c);
+  /* (last: the splits by the receiver's class, which run ahead of this pass, look at such a call first) */
+  changed |= bec_undo_direct(c);
   nt_work_step("desugar_builtin_enum_calls", work);
   c->an.vsite_hold = hold;
   c->an.vsite_hold_ready = 0;
@@ -77912,6 +77975,7 @@ void analyze_desugar_caches_free(Compiler *c) {
   for (int i = 0; i < ad->vbn.cap; i++) free(ad->vbn.key[i]);
   free(ad->vbn.key); free(ad->vbn.ans);
   free(ad->bec.calls); free(ad->bec.in_default); free(ad->bec.chained);
+  free(ad->bec_direct.ids);
   free(ad->bsc.calls);
   anh_free(&ad->bs_def_runs.yes);
   anh_free(&ad->bs_def_runs.no);

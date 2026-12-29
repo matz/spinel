@@ -20597,10 +20597,18 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
             int rmark = g_argov.n;
             view_bind_temp(recv, tsv);
             char *sv_nm = nt_node_swap_str((NodeTable *)nt, id, "name", "[]");
-            Buf ib; memset(&ib, 0, sizeof ib); emit_call(c, id, &ib);
+            /* (what the `[]` runs ahead of itself reads the receiver held above, so it stays in this arm) */
+            Buf ib, ipre, *sv_pre = g_pre;
+            memset(&ib, 0, sizeof ib); memset(&ipre, 0, sizeof ipre);
+            g_pre = &ipre;
+            emit_call(c, id, &ib);
+            g_pre = sv_pre;
             nt_node_restore_str((NodeTable *)nt, id, "name", sv_nm);
             view_unbind(rmark);
+            if (ipre.p) buf_printf(b, "({ %s", ipre.p);
             buf_puts(b, ib.p ? ib.p : "sp_box_nil()");
+            if (ipre.p) buf_puts(b, "; })");
+            free(ipre.p);
             free(ib.p);
           }
           buf_printf(b, " : (sp_raise_nomethod(sp_nomethod_msg_args(\"slice\", _t%d, %d, (sp_RbVal[]){", tsv, argc);

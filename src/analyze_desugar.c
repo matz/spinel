@@ -9776,8 +9776,6 @@ int desugar_user_not_match(Compiler *c) {
       }
       if (own < 0) own = an_user_defines_method(c, "!~");
       if (own) continue;
-      /* (a boxed receiver's own =~ is not reached by every operand: left as it was) */
-      if (cid < 0 && rt == TY_POLY && an_user_defines_method(c, "=~")) continue;
     }
     if (an_interpose_recv_call(c, id, "=~", nt_ref(nt, id, "arguments")) < 0) continue;
     nt_node_set_str(nt, id, "name", "!");

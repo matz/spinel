@@ -8352,7 +8352,9 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_ary_cycle_pull) return sp_ary_cycle_size(e);
   { extern sp_bool sp_enum_ewo_size(sp_Enumerator *e, sp_int *n);   /* sp_poly_cold.c */
     sp_int n;
-    if (e->gen == sp_enum_direct_generate && sp_enum_ewo_size(e, &n)) return sp_box_int(n); }
+    if (e->gen == sp_enum_direct_generate && sp_enum_ewo_size(e, &n)) return sp_box_int(n);
+    extern sp_bool sp_enum_codepoint_size(sp_Enumerator *e, sp_int *n);   /* sp_enum_str.c */
+    if (e->gen == sp_enum_direct_generate && sp_enum_codepoint_size(e, &n)) return sp_box_int(n); }
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();

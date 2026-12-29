@@ -10545,7 +10545,8 @@ static void lower_str_each_with_index(Compiler *c, LowerCtx *lc, int id, int rec
   /* and a String that is no variable: the (walk; s) form below cannot
      read it again, and the walk alone answered the pieces (the shape is
      LR_STR_WALK's row) */
-  if (swr && (vp_first_jump(nt, nt_ref(nt, wblk, "body"), VJ_BREAK) >= 0 || !wvar) &&
+  int cp = sp_streq(rn, "each_codepoint");
+  if (swr && (vp_first_jump(nt, nt_ref(nt, wblk, "body"), VJ_BREAK) >= 0 || !wvar || cp) &&
       ecw_helper_spliced(nt, swr->target)) {
     int na[2] = { wsrc, wan ? wav[0] : -1 };
     int nargs = ast_args(nt, na, wan + 1);
@@ -10556,12 +10557,12 @@ static void lower_str_each_with_index(Compiler *c, LowerCtx *lc, int id, int rec
     comp_grow_node_arrays(c);
     return;
   }
+  /* (each_codepoint's stays: `codepoints` raises for broken UTF-8 ahead of the walk, which gives what comes
+     before the broken bytes) */
+  if (cp) return;
   /* (each_line's, which an IO answers as well: desugar_lines_wait) */
   int el = sp_streq(rn, "each_line");
-  nt_node_set_str(nt, recv, "name",
-                  sp_streq(rn, "each_char") ? "chars" :
-                  el ? "lines" :
-                  sp_streq(rn, "each_byte") ? "bytes" : "codepoints");
+  nt_node_set_str(nt, recv, "name", sp_streq(rn, "each_char") ? "chars" : el ? "lines" : "bytes");
   if (el) nt_node_set_int(nt, recv, "el_wait", 1);
   int eachn = an_interpose_recv_call(c, id, "each", -1);
   if (eachn < 0) return;

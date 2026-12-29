@@ -27601,6 +27601,13 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
 static int splat_find_name(const char *name) {
   return sp_streq(name, "find") || sp_streq(name, "detect") || sp_streq(name, "rfind");
 }
+/* Is the receiver nil itself, whose method of the name is NilClass's own? The nil arm of a call on an object that may be
+   nil (desugar_nilable_object_nil_methods) is so: no class of the program answers it. */
+static int splat_recv_nil_own(Compiler *c, int id, const char *name) {
+  int r = nt_ref(c->nt, id, "receiver"), nk = comp_core_class(c, CORE_NILCLASS);
+  return r >= 0 && nt_kind(c->nt, r) == NK_NilNode && (nk < 0 || call_target(c, id, nk, name, 0, NULL) < 0) &&
+         call_target(c, id, -1, name, CT_TOP, NULL) < 0;
+}
 /* The counts CRuby's tables give every class with a builtin instance
    method of this name, where they are few (find_index, assoc, casecmp,
    divmod), for a blockless call `id` the list above leaves out. 0 for a name no builtin has,
@@ -27617,7 +27624,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (...nor a call marked as the builtin's own, a bound Method wrapper's
      call of Kernel.instance_method(:respond_to?) beside a module's def of
      the name) */
-  int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name);
+  int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name) || splat_recv_nil_own(c, id, name);
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
      is no row of theirs */
   int r = nt_ref(nt, id, "receiver");
@@ -27656,7 +27663,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     return 1;
   }
   /* ...nor is a reader it declares of the name */
-  if (!kfn && comp_name_reader_any(c, name)) return 0;
+  if (!kfn && !splat_recv_nil_own(c, id, name) && comp_name_reader_any(c, name)) return 0;
   /* (a Method wrapper's own `&__bam_b`, given in the arm it rides in: the counts the name takes with a block,
      `m.call { }` of a Method of reduce taking none) */
   int with_block = splat_bam_block(nt, nt_ref(nt, id, "block"));
@@ -29270,7 +29277,7 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
   P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
   P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || an_kernel_fn_own_call(c, id, cnm));
   if (P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
-      cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
+      cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm) || splat_recv_nil_own(c, id, cnm))
     return 1;
   /* (a method of the program's is reached by the name written: `detect` is find by here, which finds no def detect) */
   const char *written = nt_str(nt, id, "orig_name");

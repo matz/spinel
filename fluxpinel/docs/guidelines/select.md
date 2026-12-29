@@ -73,7 +73,7 @@ see of each other.
     interpreter. Add a program to `test/xpin/select` and its checks to
     `test/xpin.rb`. `make test-xpin` runs them. Where the two parts
     differ by design, the check compares with the difference that
-    `design.md` describes. Section 3.3.22 of `design.md`, "A new rule",
+    `design.md` describes. "The steps for a new rewrite rule" below
     gives the steps with `make select-agree`.
 11. **A rewrite rule that asks the user for a way to write code adds a
     section to [app_guide.md](../app_guide.md).** The section tells how
@@ -95,6 +95,22 @@ see of each other.
 - A user learns from the output of the command which lines the
   interpreter runs. A user cannot find a difference that the output
   does not name.
+
+## The steps for a new rewrite rule
+
+1. Run `make select-agree` (`design.md`, section 4.1). The file
+   `build/select-agree/reasons.tsv` counts the programs for each reason
+   that ends the choice. Choose a kind of place from it.
+2. Write the rewrite rule. `takes?` reads the refusal. `target` gives
+   the kind and the name of its node. `rewrite` gives the new text of
+   the node, or the reason to leave the node. Use `EvalWith.edit` for a
+   node that the interpreter runs with the locals of its place.
+3. Run `xpin compile --select --dry-run --rewritten DIR FILE` on a
+   program with such a place. Read the new text in `DIR`.
+4. Add the tests of rule 10, and the texts of rules 5, 9 and 11.
+5. Run `make select-agree` again. The diff of `tools/select_agree.txt`
+   shows the programs that the rewrite rule adds. A name that leaves the
+   list is a program that the rewrite rule breaks.
 
 ## What a change must not do
 

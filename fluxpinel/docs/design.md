@@ -18,7 +18,8 @@ Fluxpinel serves two uses:
     connects over a socket, reads live objects and calls AOT methods.
   - **eval.** AOT code evaluates a Ruby string.
   - **Dynamic dispatch.** A call that AOT code cannot resolve goes to Fluxpinel.
-    `define_method` with a computed name is one case (section 5.3).
+    `define_method` with a computed name is one case. This form is not
+    implemented (section 5.3).
 - **Oracle (use 2).** Fluxpinel runs a program as a reference. It does no type
   inference and no optimization. A difference between Fluxpinel and the AOT
   binary points to the analysis or the codegen of spinel. The oracle also
@@ -757,11 +758,7 @@ The walker evaluates the prism AST directly (`src/walk.c`).
 
 ### 3.3.8 Speed
 
-The walker is slower than CRuby. The target is the speed of the CRuby
-interpreter with no JIT. A tree-walking interpreter on a runtime that it
-borrows reaches it: abruby of ASTro (section 6) walks its tree on the
-values, the GC and the parser of CRuby, and runs `fib` in 0.85 s where
-CRuby takes 1.33 s.
+The walker is slower than CRuby.
 
 Most of the cost of the walker is not the walk over the AST. It is the
 work that each call does again on each run:
@@ -844,16 +841,12 @@ The walker removes them. The measures, in order:
 Two parts of the work stay as they are:
 
 - **Calls into the runtime.** A builtin method is a function of the spinel
-  runtime, and the walker does not make it faster. abruby has the same
-  limit: the functions of CRuby take about 30% of its profile.
+  runtime, and the walker does not make it faster. abruby of ASTro
+  (section 6) has the same limit: the functions of CRuby take about 30%
+  of its profile.
 - **Code generation.** ASTro gets most of its speed from C code that it
   generates for each node and compiles. A part of a program that needs
   that speed moves to AOT code in Fluxpinel, and spinel compiles it.
-
-Each measure keeps the semantics. The oracle (section 4) checks this: the
-same tests must agree after each step. A step must also show its gain on
-a benchmark: `fib`, and `examples/logq/queries/per_row_block.rb`, which calls into
-the walker once for each row of the log.
 
 ### 3.3.9 The names of the command
 
@@ -1970,20 +1963,7 @@ spinel refuses. spinel compiles the rest of the program. With no
   - The interpreter runs all of the program, with the reason.
 - **A new rule.** A rule is one file of `rules/` and one row of
   `Rules::ALL`. It reads the node and the file of the node only.
-  1. Run `make select-agree` (section 4.1). The file
-     `build/select-agree/reasons.tsv` counts the programs for each reason
-     that ends the choice. Choose a kind of place from it.
-  2. Write the rule. `takes?` reads the refusal. `target` gives the kind
-     and the name of its node. `rewrite` gives the new text of the node,
-     or the reason to leave the node. Use `EvalWith.edit` for a node
-     that the interpreter runs with the locals of its place.
-  3. Run `xpin compile --select --dry-run --rewritten DIR FILE` on a
-     program with such a place. Read the new text in `DIR`.
-  4. Add a program to `test/xpin/select` and its checks to
-     `test/xpin.rb`.
-  5. Run `make select-agree` again. The diff of `tools/select_agree.txt`
-     shows the programs that the rule adds. A name that leaves the list
-     is a program that the rule breaks.
+  [guidelines/select.md](guidelines/select.md) gives the steps.
 - **The check.** `test/xpin.rb` compiles the programs of
   `test/xpin/select`. Three runs give the same output: the program under
   CRuby, the binary, and the files of `--rewritten` under CRuby with
@@ -2121,9 +2101,6 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   not keep the value alive. `dup`, `clone` and `Hash#merge` copy the
   ivars. A write to a frozen value (an Integer, a Symbol) raises
   FrozenError.
-
-`sp_cext_dispatch_fn` sends a method by name to a foreign object. It is a
-candidate for the AOT to walker direction of section 3.6.
 
 ### 3.4.1 Struct, Data and anonymous classes
 
@@ -2717,7 +2694,7 @@ the one before it.
 |---|---|---|
 | Scripts and the console | AOT calls Fluxpinel; Fluxpinel calls the entries and the methods of the classes | none |
 | eval | AOT calls Fluxpinel with a String | none with no binding; a change for a binding |
-| Dynamic dispatch | AOT hands an unresolved call to Fluxpinel | a change to the analysis |
+| Dynamic dispatch (not implemented) | AOT hands an unresolved call to Fluxpinel | a change to the analysis |
 
 Requirements for all forms:
 
@@ -2832,11 +2809,12 @@ Spinel resolves a call at compile time:
 - Spinel refuses `define_method` with a name that the program makes at run
   time.
 
-For dynamic dispatch, spinel must emit code that hands a call that it
-cannot resolve to Fluxpinel at run time. Then a class of the program can
-use `define_method` with a computed name, and the static part of the
-program stays AOT code. A port of a CRuby application can start with the
-dynamic parts in Fluxpinel, and move them to AOT code one by one.
+This form is not implemented. AOT code does not hand a call by name that
+it cannot resolve to Fluxpinel. The hooks of the runtime (section 3.6)
+are the exception: they answer operators, conversions and the text of an
+object. A build of `xpin compile --select` gives a
+place that spinel refuses to Fluxpinel by a rewrite of the source
+(section 3.3.22).
 
 ### 5.4 A server in two settings
 

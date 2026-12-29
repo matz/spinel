@@ -2864,9 +2864,10 @@ void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b);
 int emit_data_with_entry_body(Compiler *c, int scid, Scope *vm, const char *obj, const char *ov, Buf *b);
 int emit_data_with_plain_poly(Compiler *c, int scid, const char *obj, const char *ov, int raw_alloc, Buf *b);
 int class_value_new_kw_handles_struct(Compiler *c, int id, int ci);
-/* True when emit_ds_hash_materialize runs keyword code with an effect ahead
-   of the call's positionals: a kwh_merged call's merged hash, or a first
-   `**` operand with a side effect that it evaluates. */
+/* True when emit_ds_hash_materialize evaluates keyword code ahead of the
+   call's positionals: a kwh_merged call's merged hash, or a first `**`
+   operand that it materializes (which may read state mutated by a preceding
+   positional argument). */
 int kwh_runs_ahead(Compiler *c, Scope *m, int kwh);
 /* True when the literal keys of the keyword hash `kwh` into `m` do not come
    in the order `m` binds them: a key names a keyword parameter ahead of an

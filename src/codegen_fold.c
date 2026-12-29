@@ -10040,7 +10040,7 @@ void emit_dropped_value(Compiler *c, int v, Buf *b) {
 
 /* See codegen_internal.h. */
 int kwh_merged(Compiler *c, Scope *m, int kwh) {
-  return callee_declares_kwargs(c, m) && kwh_sources_overlap(c->nt, kwh);
+  return (callee_declares_kwargs(c, m) || (m && m->kwrest_idx >= 0)) && kwh_sources_overlap(c->nt, kwh);
 }
 
 /* See codegen_internal.h. */
@@ -10050,11 +10050,15 @@ int kwh_runs_ahead(Compiler *c, Scope *m, int kwh) {
   if (kwh < 0) return 0;
   int en = 0; const int *el = nt_arr(nt, kwh, "elements", &en);
   for (int e = 0; e < en; e++) {
-    if (nt_kind(nt, el[e]) != NK_AssocSplatNode) continue;
+    if (nt_kind(nt, el[e]) != NK_AssocSplatNode) {
+      if (!callee_declares_kwargs(c, m) && (!m || m->kwrest_idx < 0)) return 0;
+      continue;
+    }
     int v = nt_ref(nt, el[e], "value");
-    TyKind t = v >= 0 ? repr_as_ty(c, v) : TY_UNKNOWN;
-    return v >= 0 && subtree_has_side_effect(c, v) &&
-           (ty_is_hash(t) || t == TY_POLY || t == TY_NIL || kw_splat_bad_cls(c, t));
+    if (v < 0) return 0;
+    TyKind t = repr_as_ty(c, v);
+    return ty_is_hash(t) || t == TY_POLY || kw_splat_checked_boxed(c, v) ||
+           kw_splat_bad_cls(c, t) || (t == TY_NIL && nt_kind(nt, v) != NK_NilNode);
   }
   return 0;
 }
@@ -10908,7 +10912,10 @@ int emit_ds_hash_materialize(Compiler *c, Scope *m, int kwh, TyKind *out_type) {
   int en2 = 0; const int *elems2 = nt_arr(nt, kwh, "elements", &en2);
   for (int e = 0; e < en2; e++) {
     NodeKind ety2_k = nt_kind(nt, elems2[e]);
-    if (ety2_k != NK_AssocSplatNode) continue;
+    if (ety2_k != NK_AssocSplatNode) {
+      if (!callee_declares_kwargs(c, m) && (!m || m->kwrest_idx < 0)) return -1;
+      continue;
+    }
     int inner2 = nt_ref(nt, elems2[e], "value");
     if (inner2 >= 0) {
       *out_type = repr_as_ty(c, inner2);

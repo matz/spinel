@@ -42706,9 +42706,11 @@ int cplan_respond_to_enum_split(Compiler *c, TyKind rt, const char *qm, int argc
   int differs = 0;
   ans[0] = nv == 1;
   ans[4] = ev == 1;
-  /* (each inherits Enumerator's public methods, and adds public ones of its own) */
+  /* (CRuby's table of each: Enumerator's methods, its own, and its undefs, as Chain's next) */
   for (int i = 0; i < 3; i++) {
-    ans[i + 1] = ev == 1 || builtin_owns_public_instance_method(subs[i], qm);
+    int sv = core_method_vis(subs[i], qm, 1, NULL);
+    if (sv < 0) return 0;
+    ans[i + 1] = sv == 1;
     differs |= ans[i + 1] != ans[4];
   }
   return differs;

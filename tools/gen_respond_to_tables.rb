@@ -80,13 +80,14 @@ module GenRespondToTables
   # - Enumerator::Chain / Enumerator::Product: CRuby also undefines next,
   #   next_values, peek, peek_values, and feed
   # - Enumerator::ArithmeticSequence: its own methods and Enumerator's, but +
+  #   and step (left out until boxed dispatch has it)
   CORE_EXCLUDES = {
     "Proc"             => %w[ruby2_keywords],
     "Complex"          => %w[singleton_method_added],
     "Rational"         => %w[singleton_method_added step],
     "Enumerator"       => %w[+],
     "Enumerator_Chain" => %w[+ feed with_object next next_values peek peek_values],
-    "Enumerator_ArithmeticSequence" => %w[+],
+    "Enumerator_ArithmeticSequence" => %w[+ step],
   }.freeze
 
   # Which of the shared generated arrays sp_poly_responds_builtin_ex already

@@ -1458,7 +1458,8 @@ typedef struct {
   unsigned char *def_shadowed;
   int allow_rbconfig;
   const unsigned char *match_hot;   /* per node: its frame reads the match state, so a match there runs */
-  int core_mixed;   /* a module is mixed into a core class: String#== is still String's own, every other fold stops */
+  int core_mixed;   /* an included module is behind String's own methods */
+  int affix_written;  /* the program may replace start_with? or end_with? */
   int eq_in_block;  /* `==` is written, or a module prepended, where the class may be String: in a block a hook may run on String, or on a constant other than String; or a method is written under a name from a variable */
   signed char *class_name_kept;   /* 0 unasked, 1 `class` and `name` are Ruby's own for a literal, -1 not; NULL: not asked here */
 } PreNtCtx;
@@ -1662,7 +1663,8 @@ static int pre_nt_eval_call(NodeTable *nt, int id, const PreNtCtx *ctx, int allo
       return 1;
     }
   }
-  if (ctx->core_mixed && !(op && sp_streq(op, "=="))) return 0;
+  if (ctx->core_mixed && op && !sp_streq(op, "==") &&
+      (ctx->affix_written || !(sp_streq(op, "start_with?") || sp_streq(op, "end_with?")))) return 0;
   if (!op || recv < 0) return 0;
   /* RbConfig::CONFIG["host_os"]: the target's, when RbConfig is the builtin's */
   if (!snav && ac == 1 && ctx->allow_rbconfig && sp_streq(op, "[]") && nt_kind(nt, av[0]) == NK_StringNode &&
@@ -2578,6 +2580,12 @@ static void pre_nt_scan_ctx(NodeTable *nt, int n0, PreNtCtx *ctx) {
     if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN)
       continue;
     NodeKind k = nt_kind(nt, id);
+    /* A hook can write a method on String through a local or eval text.
+       Leave the affix tests to the run time if the source names one. */
+    if (!ctx->affix_written && (k == NK_DefNode || k == NK_SymbolNode || k == NK_StringNode)) {
+      const char *name = k == NK_DefNode ? nt_str(nt, id, "name") : engine_sym_or_str(nt, id);
+      if (name && (strstr(name, "start_with?") || strstr(name, "end_with?"))) ctx->affix_written = 1;
+    }
     /* `RbConfig::CONFIG["host_os"] += s`, `||=`, `&&=`, and a target of a
        multiple assignment write the table as its `[]=` does */
     if ((k == NK_IndexOperatorWriteNode || k == NK_IndexAndWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexTargetNode) &&

@@ -43905,6 +43905,7 @@ typedef struct {
 #define FP_MUT_N(nm, fn, fl) { (nm), (fn), NULL, ANPF_MUTATES_AST | (fl) }
 #define FP_TREE(fn)         { #fn, (fn), NULL, ANPF_MUTATES_AST | ANPF_TREE_ONLY }
 
+static int desugar_yield_recv_hold(Compiler *c);
 static const AnFixpointPass an_fp_passes[] = {
   FP_INF(an_latch_range_self_boxed, ANPF_NONE),  /* ahead of the round's binding: self of a reopened Range */
   FP_INF(an_latch_string_self_boxed, ANPF_NONE),  /* ...and of a reopened String */
@@ -44158,6 +44159,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_value_callable_forwards, ANPF_NONE),  /* &proc -> { |x| proc.call(x) } */
   FP_MUT(desugar_catch_without_block, ANPF_NONE),  /* catch(t) -> (t; raise LocalJumpError) */
   FP_MUT(desugar_blockless_enum_chain, ANPF_NONE),  /* r.map.map { } -> r.map { }; e.map.class -> e.class */
+  FP_MUT(desugar_yield_recv_hold, 0),   /* yield.m -> (t = yield; t.m) where the blocks answer objects and Arrays */
   FP_MUT(desugar_builtin_enum_calls, ANPF_MARK_EMPTY_ARG),  /* recv.m(a) { } -> __enum_m(recv, a) { } */
   FP_MUT(desugar_random_draws_typed, ANPF_NONE),  /* ary.sample(random: g), the program having a sample */
   FP_MUT(desugar_ewi_block_answer, ANPF_NONE),  /* an each of the program's reads the block's answer */
@@ -50325,6 +50327,51 @@ static int desugar_env_call_recv_hold(Compiler *c) {
     int ahead = disp_ahead(nt, pre, np, id);
     an_replace_child(c, host, id, ahead);
     /* (the new nodes are the call's: its scope and its class body) */
+    comp_stamp_nodes_from(c, at, id);
+  }
+  free(ids);
+  return n > 0;
+}
+/* Do the blocks of method mi's callers answer an object, or a value known only at run time, at one call and an Array, a
+   Hash or a Range at another? (Numbers, where one may be boxed as a Bignum, keep the operator written for each.) */
+int yield_mixes_objects(Compiler *c, int mi) {
+  if (!yield_value_diverges(c, mi)) return 0;
+  int local[32], *tails = local, cap = (int)(sizeof local / sizeof local[0]), n, object = 0, items = 0;
+  while ((n = yield_block_tails(c, mi, tails, cap)) == cap) {
+    cap *= 2;
+    tails = sp_xrealloc(tails == local ? NULL : tails, (size_t)cap * sizeof *tails);
+  }
+  for (int i = 0; i < n; i++) {
+    TyKind t = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
+    object |= t == TY_POLY || ty_is_object(t);
+    items |= ty_is_array(t) || ty_is_hash(t) || t == TY_RANGE;
+  }
+  if (tails != local) free(tails);
+  return object && items;
+}
+/* `yield.m(args)` where the callers' blocks answer an object at one call and an Array at another: a yield is typed as a
+   receiver by one of the blocks, for a method written out at each call, and the call made for that one's class ran for the
+   others as well, or did not compile. The value goes into a local first, `(t = yield; t.m(args))`, which holds any of
+   them, and the call is one on a boxed value. */
+static int desugar_yield_recv_hold(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = NULL;
+  int n = 0, cap = 0, *ids = NULL;
+  NT_FOREACH_KIND(nt, NK_YieldNode, y) {
+    if (!par) par = comp_parent_map(c);
+    int top = y;
+    while (par[top] >= 0 && par[par[top]] >= 0 && nt_paren_single(nt, par[par[top]]) == y) top = par[par[top]];
+    int id = par[top];
+    if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") != top || par[id] < 0) continue;
+    if (infer_type(c, y) == TY_POLY || !yield_mixes_objects(c, c->nscope[y])) continue;
+    SP_VEC_ENSURE(ids, cap, n + 1, 8);
+    ids[n++] = id;
+  }
+  for (int i = 0; i < n; i++) {
+    int id = ids[i], pre[1], np = 0, at = nt->count, host = par[id];
+    int rd = sd_hold(c, nt, comp_scope_of(c, id), id, "yldr", -1, nt_ref(nt, id, "receiver"), pre, &np);
+    nt_node_set_ref(nt, id, "receiver", rd);
+    an_replace_child(c, host, id, disp_ahead(nt, pre, np, id));
     comp_stamp_nodes_from(c, at, id);
   }
   free(ids);

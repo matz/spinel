@@ -1960,6 +1960,10 @@ int exc_user_method_name(Compiler *c, int id, const char *name, int argc);
 int exc_state_reader(Compiler *c, int id, const char *name, int argc);   /* backtrace or cause, called with nothing */
 int exc_class_defines(Compiler *c, int id, const char *name);
 int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci);
+int exc_init_takes_own_args(const char *name);
+const char *exc_init_own_args_name(int i);
+int exc_reopen_initialize(Compiler *c, int id, int ci);
+int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);
 
 /* ---- CP_REFUSE: a call the compiler refuses ----
    Whether codegen refuses the call node id, and in which words, decided
@@ -2930,7 +2934,17 @@ int cplan_root_word_closed_cells(Compiler *c, int id, const LocalVar **ver, cons
 int cplan_guard_closed(Compiler *c, int id, int *vis);
 /* Does call id's slot take what nil's method mi (NilClass's or Object's) answers, as its arm writes it? */
 int cplan_nil_object_answer_fits(Compiler *c, int id, int mi);
-int cplan_nil_program_served(Compiler *c, int id);  /* codegen_call.c: nil's method's answer has the call's type */
+int cplan_nil_program_served(Compiler *c, int id);
+int io_given_count(Compiler *c, int id, const char *name);
+int io_library_count_refused(Compiler *c, int id, const struct BuiltinOp *op, const char *name);
+enum {
+  PSI_CALL_RECV = 1 << 0,
+  PSI_STR_ITER  = 1 << 1,
+  PSI_IO_ITER   = 1 << 2
+};
+uint8_t poly_stream_iter_flags(const char *s);
+int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max);
+int fwd_typed_ary_to_driver(Compiler *c, int id);
 /* Is a nil fact's source `why` (nil_fact_why) a nil the program writes --
    a literal, a missing else, a safe navigation, a slot read before its
    write, an element of an Array the program stores nil into -- which a

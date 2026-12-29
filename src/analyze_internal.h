@@ -983,7 +983,7 @@ int new_sets_ivar(Compiler *c, int k, const char *ivn);
 /* May an `allocate` make an object of class k with ivn unset (analyze_nullable.c)? */
 int allocated_without(Compiler *c, int k, const char *ivn);  /* analyze_nullable.c */
 /* kwh_lookup and kwh_named_captures_string_keys are declared in node_table.h. */
-int lazy_endpoint_is_infinite(Compiler *c, int right);           /* codegen_call.c */
+int lazy_endpoint_is_infinite(Compiler *c, int right);           /* analyze_util.c */
 int scope_is_shadowed(Compiler *c, int s);                       /* codegen_util.c */
 int str_append_chain(Compiler *c, int recv, int **chain, int *base);  /* codegen_util.c */
 int subtree_may_reassign_state(Compiler *c, int id);             /* order_plan.c */
@@ -2247,8 +2247,8 @@ int poly_ivar_set_class(Compiler *c, int k);
 int is_builtin_reopen(const char *name);
 char **dsend_candidates(Compiler *c, int *out_n);
 int dsend_builtin_name(Compiler *c, const char *n);   /* a builtin answers the name, on some value or class value */
-int dsend_env_mode(void);   /* SPINEL_DSEND at compile time: 1 table, 2 switch, 0 unset (codegen_dsend.c) */
-int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);   /* codegen_call.c */
+int dsend_env_mode(void);   /* SPINEL_DSEND at compile time: 1 table, 2 switch, 0 unset (analyze_util.c) */
+int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);   /* call_plan.c */
 
 int infer_cext_builtin_constant(Compiler *c, int node);
 /* What a `super` reaches, from the load record (analyze_elab.c): bits 1 << MX_*, *reach the program defs it reaches first

@@ -1,11 +1,13 @@
 #include "analyze_internal.h"
 #include "sp_strtab.h"
 #include "builtin_names.h"
+#include "builtin_ops.h"
 #include "call_plan.h"
 #include "holder.h"
 #include "repr.h"
 #include "implicit_calls.h"
 #include "method_table_check.h"
+#include "repr.h"
 #include "value_origin.h"
 #include "repr.h"
 #include <errno.h>
@@ -15295,4 +15297,110 @@ void arg_layout_free(ArgLayout *L) {
   if (L->from != L->from_inline) free(L->from);
   if (L->arg != L->arg_inline) free(L->arg);
   L->from = NULL; L->arg = NULL;
+}
+
+/* Returns 1 if `right` is a `Float::INFINITY` / `nil` / absent range endpoint. */
+int lazy_endpoint_is_infinite(Compiler *c, int right) {
+  const NodeTable *nt = c->nt;
+  if (right < 0) return 1;
+  NodeKind rk = nt_kind(nt, right);
+  if (rk == NK_NilNode) return 1;
+  if (rk == NK_ConstantPathNode) {
+    const char *cpnm = nt_str(nt, right, "name");
+    if (cpnm && sp_streq(cpnm, "INFINITY")) {
+      int par = nt_ref(nt, right, "parent");
+      const char *parnm = (par >= 0 &&
+                           nt_kind(nt, par) == NK_ConstantReadNode)
+                          ? nt_str(nt, par, "name") : NULL;
+      if (parnm && sp_streq(parnm, "Float")) return 1;
+    }
+  }
+  return 0;
+}
+
+/* SPINEL_DSEND at compile time: `table` takes the table for a program of any size, `switch` never. */
+int dsend_env_mode(void) {
+  static int m = -1;
+  if (m < 0) { const char *e = getenv("SPINEL_DSEND"); m = !e ? 0 : sp_streq(e, "table") ? 1 : sp_streq(e, "switch") ? 2 : 0; }
+  return m;
+}
+
+/* Does a builtin answer the name, on some value or on some class value? */
+int dsend_builtin_name(Compiler *c, const char *n) {
+  int lo = 0, hi = -1;
+  if (core_method_name_any(n) || core_class_value_name_any(n) || builtin_every_object_answers(n, 1) ||
+      builtin_name_arity_span(n, 0, &lo, &hi) || builtin_name_arity_span(n, 1, &lo, &hi) || is_send_family(n))
+    return 1;
+  for (int i = 0; kernel_private_method_at(i); i++) if (sp_streq(kernel_private_method_at(i), n)) return 1;
+  for (int i = 0; i < c->n_native_methods; i++) if (sp_streq(c->native_methods[i].name, n)) return 1;
+  return 0;
+}
+
+/* Can `initialize` (scope initm) take this call: the positional count within
+   its required..required+optional range (or any, with a rest), every literal
+   keyword one it names (or a **rest), and every required keyword supplied
+   (or a **splat that might supply it)? Read off the def's own parameter
+   lists, which say which of pnames are keywords. A `*splat` has a run-time
+   length: the positionals beside it only bound the count from above, and the
+   layout checks the rest when the call runs. */
+int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
+  const NodeTable *nt = c->nt;
+  Scope *sc = &c->scopes[initm];
+  ScopeParams sp = repr_scope_params(c, initm);
+  int pn = sc->def_node >= 0 ? nt_ref(nt, sc->def_node, "parameters") : -1;
+  int nreq = sp.nreq, nopt = sp.nopt, npost = sp.npost, nkw = sp.nkw;
+  const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", NULL) : NULL;
+  int has_rest = sp.has_rest, has_kwrest = sp.has_kwrest;
+  int npos = 0, kwsplat = 0, kwh = -1, psplat = 0;
+  for (int a = 0; a < argc; a++) {
+    NodeKind k = nt_kind(nt, argv[a]);
+    if (k == NK_KeywordHashNode) kwh = argv[a];
+    else if (k == NK_BlockArgumentNode) continue;
+    else if (k == NK_SplatNode) psplat = 1;
+    else npos++;
+  }
+  if (kwh >= 0 && nkw == 0 && !has_kwrest) {
+    int ne0 = 0; const int *els0 = nt_arr(nt, kwh, "elements", &ne0);
+    int lit = ne0 > 0;
+    for (int e = 0; e < ne0 && lit; e++) lit = nt_kind(nt, els0[e]) != NK_AssocSplatNode;
+    if (lit) {
+      npos++;
+      if (!psplat && npos < nreq + npost) return 0;
+      return has_rest || npos <= nreq + npost + nopt;
+    }
+    if (kwh_only_spreads(nt, kwh)) {
+      if (!psplat && npos + 1 < nreq + npost) return 0;
+      return has_rest || npos <= nreq + npost + nopt;
+    }
+  }
+  if (!psplat && npos < nreq + npost) return 0;
+  if (!has_rest && npos > nreq + npost + nopt) return 0;
+  int ne = 0;
+  const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &ne) : NULL;
+  for (int e = 0; e < ne; e++) {
+    if (nt_kind(nt, els[e]) == NK_AssocSplatNode) { kwsplat = 1; continue; }
+    int key = nt_ref(nt, els[e], "key");
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (!kn) return 0;
+    int known = has_kwrest;
+    for (int i = 0; i < nkw && !known; i++) {
+      const char *pn2 = nt_str(nt, kws[i], "name");
+      if (pn2 && sp_streq(pn2, kn)) known = 1;
+    }
+    if (!known) return 0;
+  }
+  if (!kwsplat)
+    for (int i = 0; i < nkw; i++) {
+      if (nt_kind(nt, kws[i]) != NK_RequiredKeywordParameterNode) continue;
+      const char *pn2 = nt_str(nt, kws[i], "name");
+      int given = 0;
+      for (int e = 0; e < ne && !given; e++) {
+        int key = nt_ref(nt, els[e], "key");
+        const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
+        if (kn && pn2 && sp_streq(kn, pn2)) given = 1;
+      }
+      if (!given) return 0;
+    }
+  if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
+  return 1;
 }

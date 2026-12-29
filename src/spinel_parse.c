@@ -8072,6 +8072,21 @@ static int sp_names_split_spelled(SpNames *facts, const char *name) {
   return 0;
 }
 
+/* ...or by the other name Enumerable has for a definition of library `b` (LR_ENUM_NAME: detect is find), as a String or
+   a Symbol that a send may take for its name? The arm of such a send is the definition's call. */
+static int sp_boot_lib_alias_spelled(SpNames *facts, const SpBootLib *b) {
+  const LowerRow *r;
+  for (int i = 0; (r = lower_row_at(i)) != NULL; i++) {
+    if (r->family != LR_ENUM_NAME || !r->lib || strcmp(r->lib, b->lib)) continue;
+    char k[300];
+    for (int t = 0; t < 2; t++) {
+      snprintf(k, sizeof k, "%c:%s", "sm"[t], r->name);
+      if (sp_names_has(facts, k)) return 1;
+    }
+  }
+  return 0;
+}
+
 /* Does the program name what library `b` defines? `facts` are the names of
    every file read so far; `dyn` says its literals count as names too. */
 static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
@@ -8103,7 +8118,7 @@ static int sp_boot_lib_named(SpNames *facts, SpBootLib *b, int dyn) {
       if (sp_names_split_spelled(facts, e + 2)) return 1;
     }
   }
-  return 0;
+  return dyn && sp_boot_lib_alias_spelled(facts, b);
 }
 
 /* ---- The parts of the bundled packages a program gets by what it writes ----

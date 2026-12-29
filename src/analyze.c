@@ -41475,7 +41475,8 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
          (string_edit_ignores_block(nt, id, cnm) && !splat_blk_other_local(c, id, blk)) ||
          builtin_ignores_block_at(c, id, cnm))) P->fwd_blk = 1;
     if (bk == NK_BlockNode &&
-        (builtin_read_ignores_block(cnm) || string_edit_ignores_block(nt, id, cnm) || none || P->del_blk)) P->fwd_blk = 1;
+        (builtin_read_ignores_block(cnm) || string_edit_ignores_block(nt, id, cnm) || none || P->del_blk ||
+         sp_streq(cnm, "fetch"))) P->fwd_blk = 1;   /* (fetch's block answers a miss at each count: a copy for each arm) */
     if (!subst && !P->fwd_blk && bx_lvar) {
       const char *bn = nt_str(nt, bx, "name");
       if (bn && sp_streq(bn, "__bam_b")) P->fwd_blk = 1;

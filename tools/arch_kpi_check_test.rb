@@ -292,6 +292,37 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     static void alias_ptr(Buf *b) { char *p = b->p; p[0] = 120; }
     static void alias_ptr_comma(Buf *b) { char *p, *q; p = b->p; q = p; q[0] = 0; }
     static void alias_ptr_after_cast(Buf *b) { char *p = b->p; (void)(char *)p, *p = 0; }
+    static void alias_buf_write_before_reassign(Buf *b) { Buf tmp = {0}; Buf *out = b; out->len = 0; out = &tmp; }
+    static void alias_buf_cond_reassign(Buf *b, int c) { Buf tmp = {0}; Buf *out = b; if (c) { out = &tmp; } out->len = 0; }
+    static void alias_buf_chained(Buf *b) { Buf *c = NULL, *d = NULL; c = d = b; d->len = 0; }
+    static void alias_ptr_chained(Buf *b) { char *p = NULL, *q = NULL; p = q = b->p; q[0] = 0; }
+    static void alias_buf_comma_assign(Buf *b) { Buf tmp = {0}; Buf *out = &tmp, *other = &tmp; other = &tmp, out = b; out->len = 0; }
+    static void alias_buf_loop_backedge(Buf *b) { Buf tmp = {0}; Buf *out = &tmp; for (int i = 0; i < 2; i++) { out->len = 0; out = b; } }
+    static void alias_buf_for_step_kill(Buf *b) { Buf tmp = {0}; Buf *out = b; for (int i = 0; i < 2; out = &tmp) { out->len = 0; } }
+    static void alias_buf_ifdef_kill(Buf *b) {
+      Buf tmp = {0}; Buf *out = b;
+    #ifdef FOO
+      out = &tmp;
+    #endif
+      out->len = 0;
+    }
+    static void alias_buf_goto_kill(Buf *b, int c) {
+      Buf tmp = {0}; Buf *out = b;
+      if (c) goto skip;
+      out = &tmp;
+    skip:
+      out->len = 0;
+    }
+    static void readonly_reassigned_aliases(Buf *b) {
+      Buf tmp = {0};
+      Buf *out = b;
+      out = &tmp;
+      out->len = 0;
+      char scratch[16];
+      char *p = b->p;
+      p = scratch;
+      p[0] = 0;
+    }
     static void readonly_aliases(Buf *b) {
       Buf *hb = NULL, *ob = hb ? hb : b;
       const char *p = ob->p;
@@ -312,8 +343,8 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     }
   C
   _, err, st = run_kpi("--root", dir)
-  ok(!st.success? && err.include?("cg_text_passes: 11 > ceiling 0"),
-     "cg_text_passes detects nonmatching-name, attributed, struct-returning, multi-item, compound/cast, and local-alias Buf* rewriters while ignoring read-only scans, comparisons, and copies (#{err})")
+  ok(!st.success? && err.include?("cg_text_passes: 20 > ceiling 0"),
+     "cg_text_passes detects live-alias, chained, comma, loop-backedge, for-step, #ifdef, and goto rewrites while ignoring reassigned scratch aliases, read-only scans, comparisons, and copies (#{err})")
 
   # Conditional brace layouts that leave unbalanced braces must fail cleanly rather than returning 0.
   File.binwrite(File.join(dir, "src/codegen.c"), <<~C)

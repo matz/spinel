@@ -280,84 +280,219 @@ def collect_local_ptr_decls(body, base_type_rx, skip_const_pointee:)
   [names.uniq, inits, cleaned]
 end
 
+# Helper: check whether statement text `stmt` (and its declarator-star-cleaned
+# twin `stmt_clean`) mutates any buffer in `live_buf` or data pointer in `live_ptr`.
+def stmt_mutates_buf?(stmt, stmt_clean, live_buf, live_ptr)
+  assign_op = /(?:(?<![=!<>])=(?!=)|(?:[-+*\/%&|^]|<<|>>)=)/
+  mut_op = /(?:#{assign_op}|\+\+|--)/
+  return true if stmt.match?(/\b(?:buf_erase|buf_erase_ranges|buf_insert_at)\s*\(/)
+  live_buf.each do |p|
+    q = Regexp.escape(p)
+    return true if stmt_clean.match?(/(?:\A|\belse\b|[^A-Za-z0-9_\s])\s*\*\s*#{q}\s*=(?!=)/) ||
+                   stmt.match?(/\b#{q}\s*->\s*(?:p|len)\s*#{mut_op}/) ||
+                   stmt.match?(/(?:\+\+|--)\s*#{q}\s*->\s*len\b/) ||
+                   stmt.match?(/\b#{q}\s*->\s*p\s*\[[^\]]*\]\s*#{mut_op}/) ||
+                   stmt.match?(/\b(?:memmove|memcpy|memset)\s*\(\s*[^,;]*\b#{q}\s*->\s*p\b/)
+  end
+  live_ptr.each do |p|
+    q = Regexp.escape(p)
+    return true if stmt.match?(/\b#{q}\s*\[[^\]]*\]\s*#{mut_op}/) ||
+                   stmt_clean.match?(/(?:\A|\belse\b|[^A-Za-z0-9_\s])\s*\*\s*(?:\(\s*#{q}(?:\s*[+-][^)=;,]*)?\s*\)|#{q})\s*#{assign_op}/) ||
+                   stmt.match?(/\(\s*\*\s*#{q}\s*\)\s*(?:\+\+|--)/) ||
+                   stmt.match?(/(?:\+\+|--)\s*\*\s*#{q}\b/) ||
+                   stmt.match?(/\b(?:memmove|memcpy|memset)\s*\(\s*[^,;]*\b#{q}\b/)
+  end
+  false
+end
+
+# Split a stripped function body into ordered [depth, text] segments bounded by
+# ';', '{', and '}' outside parentheses (so `for (init; cond; step)` stays one
+# non-killable header segment).
+def body_stmt_segments(body)
+  segs = []
+  depth = 0
+  pdepth = 0
+  start = 0
+  i = 0
+  while (pos = body.index(/[;{}()]/, i))
+    ch = body.getbyte(pos)
+    if ch == 40 # '('
+      pdepth += 1
+    elsif ch == 41 # ')'
+      pdepth -= 1 if pdepth > 0
+    elsif ch == 59 # ';'
+      if pdepth == 0
+        segs << [depth, body.byteslice(start, pos - start + 1)]
+        start = pos + 1
+      end
+    elsif ch == 123 # '{'
+      seg = body.byteslice(start, pos - start)
+      segs << [depth, seg] unless seg.strip.empty?
+      depth += 1
+      start = pos + 1
+    else # '}'
+      seg = body.byteslice(start, pos - start)
+      segs << [depth, seg] unless seg.strip.empty?
+      depth -= 1 if depth > 0
+      start = pos + 1
+    end
+    i = pos + 1
+  end
+  if start < body.bytesize
+    seg = body.byteslice(start, body.bytesize - start)
+    segs << [depth, seg] unless seg.strip.empty?
+  end
+  segs
+end
+
+# Update `live_buf` and `live_ptr` from one statement segment.
+# Allows unconditional kills only when `can_kill` is true and `depth == 0` on
+# a plain, non-chained assignment (`lhs = rhs`).
+def update_stmt_aliases(stmt, depth, can_kill, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+  _, stmt_buf_inits, = collect_local_ptr_decls(stmt, "Buf", skip_const_pointee: false)
+  stmt_buf_inits.each do |lhs, rhs|
+    if !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/)
+      live_buf << lhs unless live_buf.include?(lhs)
+    elsif can_kill && depth == 0
+      live_buf.delete(lhs)
+    end
+  end
+  _, stmt_ptr_inits, = collect_local_ptr_decls(stmt, "char|uint8_t|void", skip_const_pointee: true)
+  stmt_ptr_inits.each do |lhs, rhs|
+    buf_p_hit = !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\s*->\s*p\b/)
+    ptr_hit = !live_ptr.empty? && rhs.match?(/\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/)
+    if (buf_p_hit || ptr_hit) && !rhs.match?(fresh_copy_rx)
+      live_ptr << lhs unless live_ptr.include?(lhs)
+    elsif can_kill && depth == 0
+      live_ptr.delete(lhs)
+    end
+  end
+
+  ends_with_semi = stmt.match?(/;\s*\z/)
+  allow_kill = can_kill && depth == 0 && ends_with_semi
+  stmt_no_semi = stmt.sub(/;\s*\z/, "")
+  comma_items = split_top_level_commas(stmt_no_semi)
+
+  if stmt_buf_inits.empty? && !lbuf_alt.empty?
+    comma_items.each do |item|
+      if allow_kill && item =~ /\A\s*(#{lbuf_alt})\s*(?<![=!<>])=(?!=)\s*(.+)\z/m &&
+         !$2.match?(/(?<![=!<>])=(?!=)/)
+        lhs, rhs = $1, $2
+        if !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/)
+          live_buf << lhs unless live_buf.include?(lhs)
+        else
+          live_buf.delete(lhs)
+        end
+      else
+        loop do
+          before = live_buf.size
+          item.scan(/(?<!\.|->)\b(#{lbuf_alt})\s*(?<![=!<>])=(?!=)(?=\s*([^;]+))/) do |lhs, rhs|
+            if !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/)
+              live_buf << lhs unless live_buf.include?(lhs)
+            end
+          end
+          break if live_buf.size == before
+        end
+      end
+    end
+  end
+
+  if stmt_ptr_inits.empty? && lptr_alt
+    comma_items.each do |item|
+      if allow_kill && item =~ /\A\s*(#{lptr_alt})\s*(?<![=!<>])=(?!=)\s*(.+)\z/m &&
+         !$2.match?(/(?<![=!<>])=(?!=)/)
+        lhs, rhs = $1, $2
+        buf_p_hit = !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\s*->\s*p\b/)
+        ptr_hit = !live_ptr.empty? && rhs.match?(/\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/)
+        if (buf_p_hit || ptr_hit) && !rhs.match?(fresh_copy_rx)
+          live_ptr << lhs unless live_ptr.include?(lhs)
+        else
+          live_ptr.delete(lhs)
+        end
+      else
+        loop do
+          before = live_ptr.size
+          item.scan(/(?<!\.|->)\b(#{lptr_alt})\s*(?<![=!<>])=(?!=)(?=\s*([^;]+))/) do |lhs, rhs|
+            buf_p_hit = !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\s*->\s*p\b/)
+            ptr_hit = !live_ptr.empty? && rhs.match?(/\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/)
+            if (buf_p_hit || ptr_hit) && !rhs.match?(fresh_copy_rx)
+              live_ptr << lhs unless live_ptr.include?(lhs)
+            end
+          end
+          break if live_ptr.size == before
+        end
+      end
+    end
+  end
+end
+
 # Identify post-emission C-text rewrite functions in a comment/string-stripped
 # C file by behavior rather than function name: any top-level function that
 # calls buf_erase/buf_erase_ranges/buf_insert_at or mutates a Buf* parameter's
-# buffer in place (directly or through local Buf* / mutable data pointer aliases).
+# buffer in place (directly or through live local Buf* / mutable data pointer
+# aliases, invalidating aliases after unconditional reassignment).
 def find_text_rewrite_passes(stripped)
   passes = []
-  assign_op = /(?:(?<![=!<>])=(?!=)|(?:[-+*\/%&|^]|<<|>>)=)/
-  mut_op = /(?:#{assign_op}|\+\+|--)/
   fresh_copy_rx = /\b(?:sp_x)?strn?dup\s*\(/
-  each_top_level_c_unit(stripped) do |kind, header, body, _range|
+  raw_b = stripped.b
+  each_top_level_c_unit(stripped) do |kind, header, body, range|
     next unless kind == :def
     parsed = parse_c_func_sig(header)
     next unless parsed
     fn_name, param_part = parsed
-    buf_vars = param_part.scan(/\bBuf\s*\*\s*(?:const\s+)?([A-Za-z_]\w*)/).flatten.uniq
-    local_buf_decls, buf_inits, body_no_buf_stars = collect_local_ptr_decls(body, "Buf", skip_const_pointee: false)
-    loop do
-      break if buf_vars.empty?
-      alt = buf_vars.map { |v| Regexp.escape(v) }.join("|")
-      rhs_rx = /\b(?:#{alt})\b/
-      added = buf_inits.select { |_, rhs| rhs.match?(rhs_rx) }.map(&:first)
-      unless local_buf_decls.empty?
-        lalt = local_buf_decls.map { |v| Regexp.escape(v) }.join("|")
-        body.scan(/(?<!\.|->)\b(#{lalt})\s*(?<![=!<>])=(?!=)\s*([^;]+)/) do |lhs, rhs|
-          added << lhs if rhs.match?(rhs_rx)
-        end
-      end
-      before = buf_vars.size
-      buf_vars = (buf_vars + added).uniq
-      break if buf_vars.size == before
+    buf_params = param_part.scan(/\bBuf\s*\*\s*(?:const\s+)?([A-Za-z_]\w*)/).flatten.uniq
+    if buf_params.empty?
+      passes << fn_name if body.match?(/\b(?:buf_erase|buf_erase_ranges|buf_insert_at)\s*\(/)
+      next
     end
-    ptr_vars = []
-    body_no_ptr_stars = body_no_buf_stars
-    unless buf_vars.empty?
-      alt = buf_vars.map { |v| Regexp.escape(v) }.join("|")
-      buf_p_rx = /\b(?:#{alt})\s*->\s*p\b/
-      local_ptr_decls, ptr_inits, body_no_ptr_stars = collect_local_ptr_decls(body_no_buf_stars, "char|uint8_t|void", skip_const_pointee: true)
-      ptr_vars = ptr_inits.select { |_, rhs| rhs.match?(buf_p_rx) && !rhs.match?(fresh_copy_rx) }.map(&:first).uniq
-      unless local_ptr_decls.empty?
-        lalt = local_ptr_decls.map { |v| Regexp.escape(v) }.join("|")
-        body.scan(/(?<!\.|->)\b(#{lalt})\s*(?<![=!<>])=(?!=)\s*([^;]+)/) do |lhs, rhs|
-          ptr_vars << lhs if rhs.match?(buf_p_rx) && !rhs.match?(fresh_copy_rx)
-        end
-        ptr_vars.uniq!
-      end
-      loop do
-        break if ptr_vars.empty?
-        palt = ptr_vars.map { |v| Regexp.escape(v) }.join("|")
-        p_rx = /\b(?:#{palt})\b/
-        added = ptr_inits.select { |_, rhs| rhs.match?(p_rx) && !rhs.match?(fresh_copy_rx) }.map(&:first)
-        unless local_ptr_decls.empty?
-          lalt = local_ptr_decls.map { |v| Regexp.escape(v) }.join("|")
-          body.scan(/(?<!\.|->)\b(#{lalt})\s*(?<![=!<>])=(?!=)\s*([^;]+)/) do |lhs, rhs|
-            added << lhs if rhs.match?(p_rx) && !rhs.match?(fresh_copy_rx)
+    local_buf_decls, _, body_no_buf = collect_local_ptr_decls(body, "Buf", skip_const_pointee: false)
+    local_ptr_decls, _, body_clean = collect_local_ptr_decls(body_no_buf, "char|uint8_t|void", skip_const_pointee: true)
+    all_buf_names = (buf_params + local_buf_decls).uniq
+    lbuf_alt = all_buf_names.map { |v| Regexp.escape(v) }.join("|")
+    lptr_alt = local_ptr_decls.empty? ? nil : local_ptr_decls.map { |v| Regexp.escape(v) }.join("|")
+
+    # Disable unconditional depth-0 kills when preprocessor conditionals or
+    # goto jumps could bypass a reassignment.
+    raw_unit = raw_b.byteslice(range)
+    can_kill = !raw_unit.match?(/^[ \t]*#\s*(?:if|ifdef|ifndef|elif|else|endif)\b/) &&
+               !body.match?(/\bgoto\b/)
+
+    live_buf = buf_params.dup
+    live_ptr = []
+    segs = body_stmt_segments(body)
+    clean_segs = body_stmt_segments(body_clean)
+    mutates = false
+
+    idx = 0
+    while idx < segs.size && !mutates
+      depth, stmt = segs[idx]
+      if depth == 0
+        stmt_clean = clean_segs[idx] ? clean_segs[idx][1] : stmt
+        update_stmt_aliases(stmt, 0, can_kill, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+        mutates = true if stmt_mutates_buf?(stmt, stmt_clean, live_buf, live_ptr)
+        idx += 1
+      else
+        # Run contiguous nested block(s) to fixed point so loop backedges see
+        # aliases acquired later in the loop body.
+        blk_start = idx
+        idx += 1 while idx < segs.size && segs[idx][0] > 0
+        blk_end = idx
+        loop do
+          before_b = live_buf.size
+          before_p = live_ptr.size
+          (blk_start...blk_end).each do |j|
+            d_j, s_j = segs[j]
+            sc_j = clean_segs[j] ? clean_segs[j][1] : s_j
+            update_stmt_aliases(s_j, d_j, false, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+            if stmt_mutates_buf?(s_j, sc_j, live_buf, live_ptr)
+              mutates = true
+              break
+            end
           end
+          break if mutates || (live_buf.size == before_b && live_ptr.size == before_p)
         end
-        before = ptr_vars.size
-        ptr_vars = (ptr_vars + added).uniq
-        break if ptr_vars.size == before
       end
     end
-    mutates = body.match?(/\b(?:buf_erase|buf_erase_ranges|buf_insert_at)\s*\(/) ||
-      buf_vars.any? do |p|
-        q = Regexp.escape(p)
-        body_no_buf_stars.match?(/(?:\A|\belse\b|[^A-Za-z0-9_\s])\s*\*\s*#{q}\s*=(?!=)/) ||
-          body.match?(/\b#{q}\s*->\s*(?:p|len)\s*#{mut_op}/) ||
-          body.match?(/(?:\+\+|--)\s*#{q}\s*->\s*len\b/) ||
-          body.match?(/\b#{q}\s*->\s*p\s*\[[^\]]*\]\s*#{mut_op}/) ||
-          body.match?(/\b(?:memmove|memcpy|memset)\s*\(\s*[^,;]*\b#{q}\s*->\s*p\b/)
-      end ||
-      ptr_vars.any? do |p|
-        q = Regexp.escape(p)
-        body.match?(/\b#{q}\s*\[[^\]]*\]\s*#{mut_op}/) ||
-          body_no_ptr_stars.match?(/(?:\A|\belse\b|[^A-Za-z0-9_\s])\s*\*\s*(?:\(\s*#{q}(?:\s*[+-][^)=;,]*)?\s*\)|#{q})\s*#{assign_op}/) ||
-          body.match?(/\(\s*\*\s*#{q}\s*\)\s*(?:\+\+|--)/) ||
-          body.match?(/(?:\+\+|--)\s*\*\s*#{q}\b/) ||
-          body.match?(/\b(?:memmove|memcpy|memset)\s*\(\s*[^,;]*\b#{q}\b/)
-      end
     passes << fn_name if mutates
   end
   passes.uniq.sort

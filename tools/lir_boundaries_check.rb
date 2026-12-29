@@ -157,6 +157,26 @@ Dir[File.join(root, "src/*.c")].sort.each do |p|
   other_c[rel] = strip_c(splice_c(File.binread(p)))
 end
 
+# Also collect inline function bodies defined in non-LIR headers (src/*.h) so
+# a Layer 1 query called through a header inline helper that legacy C code
+# invokes is recognized as shared, while an uncalled or LIR-only header wrapper
+# does not mask a missing legacy caller.
+header_inlines = [] # [[wrapper_name, body], ...]
+Dir[File.join(root, "src/*.h")].sort.each do |p|
+  rel = "src/#{File.basename(p)}"
+  next if rel.start_with?("src/lir")
+  src = strip_c(splice_c(File.binread(p)))
+  begin
+    each_top_level_c_unit(src) do |kind, header, body, _range|
+      next unless kind == :def
+      parsed = parse_c_func_sig(header)
+      header_inlines << [parsed.first, body] if parsed
+    end
+  rescue UnbalancedBracesError => e
+    errors << "parse-error: #{rel}: #{e.message}" unless LAYER1_HEADERS.include?(rel)
+  end
+end
+
 # Index top-level declarations and definitions in `src` by function name once
 # per file so each non-LIR translation unit is walked at most once.
 def index_top_level_ranges(src)
@@ -184,9 +204,11 @@ end
 
 unit_index = {}
 parse_failed = {}
-l1_called_by_lir.each do |fn|
+legacy_cache = {}
+
+has_direct_legacy_caller = lambda do |fn|
   call_rx = /\b#{Regexp.escape(fn)}\s*\(/
-  has_legacy_caller = other_c.any? do |rel, src|
+  other_c.any? do |rel, src|
     next false if parse_failed[rel] || !src.match?(call_rx)
     begin
       by_fn = (unit_index[rel] ||= index_top_level_ranges(src))
@@ -197,7 +219,27 @@ l1_called_by_lir.each do |fn|
     end
     strip_ranges(src, by_fn[fn]).match?(call_rx)
   end
-  unless has_legacy_caller
+end
+
+has_legacy_caller = lambda do |fn, visited = {}|
+  return legacy_cache[fn] if legacy_cache.key?(fn)
+  return false if visited[fn]
+  root_call = visited.empty?
+  visited[fn] = true
+  if has_direct_legacy_caller.call(fn)
+    legacy_cache[fn] = true
+    return true
+  end
+  call_rx = /\b#{Regexp.escape(fn)}\s*\(/
+  found = header_inlines.any? do |wrapper, body|
+    wrapper != fn && body.match?(call_rx) && has_legacy_caller.call(wrapper, visited)
+  end
+  legacy_cache[fn] = found if root_call || found
+  found
+end
+
+l1_called_by_lir.each do |fn|
+  unless has_legacy_caller.call(fn)
     errors << "no-lir-only-decision: `#{fn}` (declared in #{l1_decls[fn]}) has no legacy caller outside src/lir_lower.c"
   end
 end

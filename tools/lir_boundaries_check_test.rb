@@ -74,6 +74,33 @@ Dir.mktmpdir("spinel-lir-boundaries-") do |dir|
   out, err, st = run_check("--root", dir)
   ok(st.success? && out.include?("pass"), "preserves #define caller preceding fn's own definition (#{err})")
 
+  # Positive fixture: header-defined inline wrapper called by legacy code counts
+  # as a legacy caller of review_lir_only.
+  write_fixture(
+    dir,
+    call_plan_h: "int review_lir_only(int x);\nstatic inline int legacy_wrapper(int x) { return review_lir_only(x); }\n",
+    codegen_c: "static int use_legacy(int x) { return legacy_wrapper(x); }\n",
+    call_plan_c: "int review_lir_only(int x) { return x; }\n",
+    lir_lower_c: "static int lower(int x) { return review_lir_only(x); }\n",
+    cg_text_passes: 0
+  )
+  out, err, st = run_check("--root", dir)
+  ok(st.success? && out.include?("pass"), "accepts header-defined inline wrapper when legacy code calls the wrapper (#{err})")
+
+  # Negative fixture: unused or LIR-only header inline wrapper must NOT mask a
+  # missing legacy caller.
+  write_fixture(
+    dir,
+    call_plan_h: "int review_lir_only(int x);\nstatic inline int unused_wrapper(int x) { return review_lir_only(x); }\n",
+    codegen_c: "static void emit_plain(Buf *b) { buf_puts(b, \"ok\"); }\n",
+    call_plan_c: "int review_lir_only(int x) { return x; }\n",
+    lir_lower_c: "static int lower(int x) { return review_lir_only(x) + unused_wrapper(x); }\n",
+    cg_text_passes: 0
+  )
+  _, err, st = run_check("--root", dir)
+  ok(!st.success? && err.include?("no-lir-only-decision: `review_lir_only`"),
+     "rejects header-defined inline wrapper when no legacy C code calls the wrapper (#{err})")
+
   # Negative fixture 1: split-signature, attributed, grouped-decl, and
   # multi-item-line declarations/definitions with no legacy caller must all fail.
   write_fixture(

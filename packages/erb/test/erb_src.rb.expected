@@ -1,0 +1,10 @@
+"#coding:UTF-8\n_erbout = +''; _erbout.<< \"a \".freeze; _erbout.<<(( name ).to_s); _erbout.<< \" b\".freeze; _erbout"
+"#coding:UTF-8\n_erbout = +'';  rows.each do |r| ; _erbout.<< \"[\".freeze; _erbout.<<(( r ).to_s); _erbout.<< \"]\".freeze;  end ; _erbout.<< \"\\n\".freeze\n; _erbout"
+"#coding:UTF-8\n_erbout = +''; _erbout.<< \"x\".freeze; ; _erbout.<< \"y <% z %%>\\n\".freeze\n; _erbout"
+"#coding:UTF-8\n_erbout = +''; _erbout.<< \"a\\n\".freeze\n;  2.times do |i| \n if i > 0 \n_erbout.<< \"[\".freeze; _erbout.<<(( i ).to_s); _erbout.<< \"]\\n\".freeze\n;  end \n end \n_erbout.<< \"b\".freeze; _erbout"
+"#coding:UTF-8\n_erbout = +''; _erbout.<< \"\\\"q\\\" \\\\ \\\#{z} \".freeze; _erbout.<<(( \"s\" ).to_s); _erbout"
+"#coding:UTF-8\n@out = +''; @out.<<(( v ).to_s); @out"
+"#coding:UTF-8\n_erbout = +''; _erbout"
+"#coding:UTF-8\n_erbout = +''; _erbout.<< \"no tags\\n\".freeze\n; _erbout"
+true
+true

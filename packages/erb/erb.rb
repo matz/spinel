@@ -26,6 +26,8 @@ class ERB
       raise NotImplementedError, "ERB trim_mode #{trim_mode.inspect}: only \"-\" is supported"
     end
     @trim = trim_mode == "-"
+    @eoutvar = eoutvar
+    @src = nil
     @encoding = input.encoding
     @filename = nil
     @lineno = 0
@@ -40,8 +42,11 @@ class ERB
     @lineno = lineno if lineno
   end
 
+  # The Ruby source of the template. `require "erb/compiler"` has the
+  # compiler of CRuby's ERB and the src that runs it; a program that does
+  # not show the source does not carry the compiler.
   def src
-    raise NotImplementedError, "ERB#src: a compiled program has no Ruby source to show"
+    raise NotImplementedError, "ERB#src needs the compiler: require \"erb/compiler\""
   end
 
   def result(_binding = nil)

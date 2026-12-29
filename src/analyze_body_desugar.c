@@ -1,14 +1,10 @@
 /* analyze_body_desugar.c -- pre-fixpoint class-body, record-builder, mixin-unroll,
  * and operand/wrapper AST lowering passes, split out of analyze.c. */
 #include <assert.h>
-#include <ctype.h>
 #include "analyze_body_desugar.h"
 #include "builtin_names.h"
-#include "builtin_ops.h"
-#include "call_plan.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
-#include "value_pos.h"
 
 /* See analyze.h. */
 int def_params_all_optional(const NodeTable *nt, int pn) {
@@ -2152,7 +2148,7 @@ static void ml_ns(MixList *m, int node, char *key, size_t cap) {
 static int ml_mixin_call(const NodeTable *nt, int node);
 static void ml_link(MixList *m, SpStrIntMap *map, const char *key, int node) {
   if (!key) return;
-  if (m->nlink == m->clink) { m->clink = m->clink ? 2 * m->clink : 64; m->link = sp_xrealloc(m->link, sizeof *m->link * (size_t)m->clink); }
+  SP_VEC_ENSURE(m->link, m->clink, m->nlink + 1, 64);
   m->link[m->nlink] = (MlLink){ node, sp_strint_get(map, key, 0) };
   sp_strint_put_ref(map, key, ++m->nlink, 64);
 }
@@ -2163,7 +2159,7 @@ static void ml_add(char *key, size_t cap, const char *seg);
 static void ml_link_full(MixList *m, SpStrIntMap *map, char *ns, size_t cap, const char *nm, int node) {
   int nested = ns[0] != 0;
   ml_add(ns, cap, nm);
-  if (m->nkey == m->ckey) { m->ckey = m->ckey ? 2 * m->ckey : 64; m->key = sp_xrealloc(m->key, sizeof *m->key * (size_t)m->ckey); }
+  SP_VEC_ENSURE(m->key, m->ckey, m->nkey + 1, 64);
   char *k = m->key[m->nkey++] = sp_xstrdup(ns);
   ml_link(m, map, k, node);
   if (nested) sp_strint_put_ref(&m->nested, nm, 1, 64);
@@ -2827,30 +2823,33 @@ static int g_mix_builds;
 static int ml_current(const NodeTable *nt) {
   return g_mix && g_mix->nt == nt && g_mix->count == nt->count && g_mix->version == nt->version && g_mix->edits == nt->edits;
 }
+static void ml_free(void) {
+  if (!g_mix) return;
+  sp_strint_free_refs(&g_mix->defs);
+  sp_strint_free_refs(&g_mix->writes);
+  sp_strint_free_refs(&g_mix->defined);
+  sp_strint_free_refs(&g_mix->set);
+  sp_strint_free_refs(&g_mix->set_at);
+  sp_strint_free_refs(&g_mix->read);
+  sp_strint_free_refs(&g_mix->modules);
+  sp_strint_free_refs(&g_mix->nested);
+  sp_strint_clear_owned(&g_mix->quiet);
+  sp_strint_free_refs(&g_mix->quiet);
+  for (int i = 0; i < g_mix->nkey; i++) free(g_mix->key[i]);
+  free(g_mix->key);
+  sp_strint_free_refs(&g_mix->rewritten);
+  sp_strint_free_refs(&g_mix->mixed);
+  sp_strint_free_refs(&g_mix->loud_on);
+  free(g_mix->link);
+  free(g_mix->par);
+  free(g_mix->seq);
+  free(g_mix->cond);
+  free(g_mix);
+  g_mix = NULL;
+}
 static MixList *ml_begin(Compiler *c, int site) {
   if (ml_current(c->nt) && g_mix->c == c && site < g_mix->count) { g_mix->n = 0; return g_mix; }
-  if (g_mix) {
-    sp_strint_free_refs(&g_mix->defs);
-    sp_strint_free_refs(&g_mix->writes);
-    sp_strint_free_refs(&g_mix->defined);
-    sp_strint_free_refs(&g_mix->set);
-    sp_strint_free_refs(&g_mix->set_at);
-    sp_strint_free_refs(&g_mix->read);
-    sp_strint_free_refs(&g_mix->modules);
-    sp_strint_free_refs(&g_mix->nested);
-    sp_strint_clear_owned(&g_mix->quiet);
-    sp_strint_free_refs(&g_mix->quiet);
-    for (int i = 0; i < g_mix->nkey; i++) free(g_mix->key[i]);
-    free(g_mix->key);
-    sp_strint_free_refs(&g_mix->rewritten);
-    sp_strint_free_refs(&g_mix->mixed);
-    sp_strint_free_refs(&g_mix->loud_on);
-    free(g_mix->link);
-    free(g_mix->par);
-    free(g_mix->seq);
-    free(g_mix->cond);
-    free(g_mix);
-  }
+  ml_free();
   MixList *m = g_mix = sp_xcalloc(1, sizeof *m);
   g_mix_builds++;
   m->c = c;
@@ -3463,10 +3462,7 @@ static int lex_seen_has(const LexSeen *s, const char *q) {
 }
 
 static void lex_seen_add(LexSeen *s, const char *q) {
-  if (s->n >= s->cap) {
-    s->cap = s->cap ? s->cap * 2 : 16;
-    s->v = sp_xrealloc(s->v, (size_t)s->cap * sizeof *s->v);
-  }
+  SP_VEC_ENSURE(s->v, s->cap, s->n + 1, 16);
   s->v[s->n++] = sp_xstrdup(q);
 }
 
@@ -3509,10 +3505,7 @@ static int ancestor_const_dfs(const NodeTable *nt, const int *par, const char *c
         if (an <= 0 || (pass == 0 ? !prep : prep)) continue;
         for (int a = 0; a < an; a++) {
           if (av[a] < 0 || !nt_is_const_ref_kind(nt_kind(nt, av[a]))) continue;
-          if (nmix >= cmix) {
-            cmix = cmix ? cmix * 2 : 8;
-            mix_refs = sp_xrealloc(mix_refs, (size_t)cmix * sizeof *mix_refs);
-          }
+          SP_VEC_ENSURE(mix_refs, cmix, nmix + 1, 8);
           mix_refs[nmix++] = av[a];
         }
       }
@@ -3735,10 +3728,7 @@ static int struct_maker_const(Compiler *c, int rv) {
     int dup = 0;
     for (int i = 0; i < nseen; i++) if (seen[i] == def) { dup = 1; break; }
     if (dup) break;
-    if (nseen >= cseen) {
-      cseen = cseen ? cseen * 2 : 16;
-      seen = sp_xrealloc(seen, (size_t)cseen * sizeof *seen);
-    }
+    SP_VEC_ENSURE(seen, cseen, nseen + 1, 16);
     seen[nseen++] = def;
     if (!class_def_is_class(nt, def)) break;
     if (struct_class_defines_new(nt, par, def)) break;
@@ -3872,4 +3862,13 @@ int desugar_rescue_block_bodies_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(ntm, id, "body", st);
   comp_grow_node_arrays(c);
   return 1;
+}
+
+void analyze_body_desugar_caches_free(void) {
+  memset(cvr_reads, 0, sizeof cvr_reads);
+  sp_strset_free_owned(&cvr_classes);
+  sp_strset_free_owned(&cvr_hash_locals);
+  for (int b = 0; b < CVR_N; b++) sp_strset_free_owned(&cvr_consts[b]);
+  ml_free();
+  g_mix_builds = 0;
 }

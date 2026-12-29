@@ -51166,6 +51166,7 @@ void analyze_caches_free(Compiler *c) {
   bam_tab_free();
   bsu_tab_free();
   analyze_obj_array_caches_free();
+  analyze_body_desugar_caches_free();
   free(hlm_key); free(hlm_off); free(hlm_pool);
   hlm_key = hlm_off = hlm_pool = NULL;
   hlm_hcap = hlm_used = hlm_pn = hlm_pcap = 0;

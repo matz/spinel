@@ -1,0 +1,24 @@
+1
+"Base"
+Object
+"hidden"
+"NoMethodError: undefined method 'inst' for class Base"
+"ArgumentError: wrong number of arguments (given 0, expected 1..2)"
+"NoMethodError: hidden for class Base"
+1
+9
+9
+["Base", 1, 2, 5]
+[:inst, :settings]
+nil
+"App"
+Base
+"hidden"
+"NoMethodError: undefined method 'inst' for class App"
+"ArgumentError: wrong number of arguments (given 0, expected 1..2)"
+"NoMethodError: hidden for class App"
+nil
+9
+9
+[:app, ["App", 1, {k: 5}, 0]]
+[]

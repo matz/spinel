@@ -19574,6 +19574,27 @@ static int dsend_spells_method(Compiler *c) {
     }
   return 0;
 }
+/* May the receiver recv of send id hold a class of the program's that the arms of a boxed class do not serve: one
+   with a method_missing of its own, or, for a public_method capture made a public_send, a public_send of its own? */
+static int dsend_class_unserved(Compiler *c, int id, int recv) {
+  int cap = nt_int(c->nt, id, "public_method_call", 0);
+  for (int k = 0; k < c->nclasses; k++)
+    if (!c->classes[k].is_native_class && !cls_fact_excludes_class_value(c, recv, k) &&
+        (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 ||
+         (cap && call_target(c, id, k, "public_send", CT_CMETHOD, NULL) >= 0))) return 1;
+  return 0;
+}
+/* `[recv, nil][0]`: the class value recv of send id, boxed. A send to a class no node names has the arms of a
+   boxed receiver's, which ask the value which class it is. */
+static void dsend_box_class(Compiler *c, NodeTable *nt, int id, int recv) {
+  int base = nt->count;
+  int pair[2] = { recv, nt_new_node(nt, "NilNode") }, zero = ast_int(nt, 0);
+  int box = ast_call_args(nt, ast_array(nt, pair, 2), "[]", &zero, 1);
+  nt_mark_builtin_call(nt, box);   /* (not the program's own Array#[]) */
+  nt_node_set_ref(nt, id, "receiver", box);
+  comp_stamp_nodes_from(c, base, id);
+}
+
 /* Computed send: gather candidate method names for the receiver's type, add
    reachable Kernel/clone names, apply interpolation prefix/suffix shaping,
    validate class receivers, and cap boxed builtin arms. Returns 1 if ready to
@@ -19588,6 +19609,11 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
   if ((rt == TY_UNKNOWN || rt == TY_VOID || rt == TY_NIL) && g_infer_optimistic) return 0;
   if (g_infer_optimistic && rt != TY_POLY && !ty_is_object(rt) && recv_from_block_call(nt, recv)) return 0;
   if (g_infer_optimistic && ty_is_object(rt) && dsend_param_arg_untyped(c, recv)) return 0;
+  if (rt == TY_CLASS && nt_kind(nt, recv) != NK_SelfNode && dsend_class_recv(c, id, recv) < 0) {
+    if (dsend_class_unserved(c, id, recv)) return -1;   /* (refused) */
+    dsend_box_class(c, nt, id, recv);
+    return 0;   /* (the next round lowers it) */
+  }
   /* (a method_missing's forwarding send is lowered again at any size: a name a split hands it later has no arm else) */
   int mm_fwd = dsend_is_mm_name_param(c, dsend_name_local(c, argv[0]));
   st->no_lit_relower = (!(ty_is_untyped(rt) || rt == TY_VOID) || (ndef >= 256 && !mm_fwd));
@@ -20259,6 +20285,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       dsend_pick_literal_candidates(c, nt, &st, argv[0], cand, ncand, lits, picked, &mm_blocks, held, &nheld);
     else if (inner < 0) {
       int cr = dsend_pick_computed_candidates(c, nt, &st, argv, argc, cand, ncand, ndef, &open, nscopes, held, &nheld);
+      if (nt_ref(nt, id, "receiver") != recv) changed = 1;
       if (cr <= 0) {
         if (cr < 0) id -= dsend_slice_as_element(c, id, argv[0]);
         continue;

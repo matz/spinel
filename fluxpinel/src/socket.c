@@ -89,6 +89,17 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     *out = sp_box_poly_array(pa);
     return 1;
   }
+  /* Socket classes share the runtime default. New sockets copy the
+     setting and existing sockets keep their own. */
+  if (FX_IS("do_not_reverse_lookup") && argc == 0) {
+    *out = sp_box_bool(sp_sock_dnrl_default);
+    return 1;
+  }
+  if (FX_IS("do_not_reverse_lookup=") && argc == 1) {
+    sp_sock_dnrl_default = sp_poly_truthy(argv[0]);
+    *out = argv[0];
+    return 1;
+  }
   /* IPSocket.getaddress(host), on IPSocket and the classes below it: the
      first address of the name; the lookup can wait */
   if (FX_IS("getaddress") && argc == 1 && (!strcmp(cn, "IPSocket") || !strcmp(cn, "TCPSocket") || !strcmp(cn, "UDPSocket"))) {
@@ -99,6 +110,10 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     return 1;
   }
   if (!strcmp(cn, "Socket")) {
+    if (FX_IS("ip_address_list") && argc == 0) {
+      *out = sp_box_poly_array(sp_sock_ip_address_list());
+      return 1;
+    }
     /* Socket.getaddrinfo(host, port[, family[, socktype]]): the family and
        the socket type as an Integer, a String or a Symbol, or nil for any */
     if (FX_IS("getaddrinfo") && argc >= 2 && argc <= 7) {

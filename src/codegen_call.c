@@ -3360,7 +3360,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   emit_class_value_key(c, nt_ref(nt, id, "receiver"), tvn8, b); buf_puts(b, ") {");
   char rcls8[48], rraise8[256];
   snprintf(rcls8, sizeof rcls8, "sp_unbox_class(_t%d)", tv);
-  snprintf(rraise8, sizeof rraise8, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d))", name, tv);
+  snprintf(rraise8, sizeof rraise8, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d))", cls_value_raise_name(nt, id, name), tv);
   int rdef8 = 0;
   int ngr8 = 0;
   int slot_o8 = oint_kind(ret) && repr_opt_producer(c, id);

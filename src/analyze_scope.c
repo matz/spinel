@@ -18269,7 +18269,7 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
    codegen folds it only where the original's `new` builds each class the
    copy is for; with new_ok 2, one that does wherever that `new` is. */
 static int body_tail_is_bare_new(const NodeTable *nt, int body);
-int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok) {
+static int cmethod_copy_for_override_only_ask(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok) {
   int has_new = 0;
   int own = cmethod_needs_specialization_own(c, mi, ci, def_cls, &has_new);
   if ((has_new && new_ok < 2 && !(new_ok && body_tail_is_bare_new(c->nt, c->scopes[mi].body))) ||
@@ -18339,20 +18339,13 @@ static int cmethod_needs_specialization_d(Compiler *c, int mi, int ci, int def_c
   if (need_key) cmk_put(as, need_key, need | (hn << 1));
   return need;
 }
-/* The same answer for an asker that asks while the program stands still
-   (the call plan, of every class method of a class in turn), kept between
-   the asks: see c->an_scope->cmk. */
-int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, int *has_new) {
+/* Opens and closes an ask that keeps what it learns for the next, for an asker that asks while the program stands
+   still: see c->an_scope->cmk. 0 where the ask goes the plain way: one from inside another, or one the keys have no
+   room for */
+static int cmk_open(Compiler *c, int mi, int ci, int *sn_own) {
   AnScopeCaches *as = an_scope_caches(c);
   if (as->cmk.on || comp_scope_moving() || mi < 0 || mi >= c->nscopes || ci < 0 || ci >= c->nclasses ||
-      c->nscopes >= (1 << 28) || c->nclasses >= (1 << 28)) {
-    /* (an ask from inside one, or one the keys have no room for: the plain way) */
-    int was = as->cmk.on;
-    as->cmk.on = 0;
-    int r = cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
-    as->cmk.on = was;
-    return r;
-  }
+      c->nscopes >= (1 << 28) || c->nclasses >= (1 << 28)) return 0;
   struct CmkKey key;
   memset(&key, 0, sizeof key);
   key.index = comp_scope_index_gen(); key.edit = c->scope_edit_gen; key.shape = comp_class_shape_gen();
@@ -18361,18 +18354,46 @@ int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, 
   if (!as->cmk.ivar || memcmp(&key, &as->cmk.key, sizeof key) != 0) { cmk_clear(c); as->cmk.key = key; as->sn.kept = 0; }
   /* (the chains of each scope's nodes are kept with the key, which moves with any node or scope: the asks scanned
      the whole table for each class method's body) */
-  int sn_own = !as->sn.on;
-  if (sn_own) {
+  *sn_own = !as->sn.on;
+  if (*sn_own) {
     if (!as->sn.kept) { as->sn.upto = 0; as->sn.ns = 0; as->sn.kept = 1; }
     as->sn.on = 1;
   }
   as->cmk.on = 1; as->cmk.taint = 0; as->cmk.nvis = 0;
-  int r = cmethod_needs_specialization_d(c, mi, ci, def_cls, has_new, 0);
+  return 1;
+}
+/* 0 where the answer is not to be used, and the ask is made again the plain way */
+static int cmk_close(Compiler *c, int sn_own) {
+  AnScopeCaches *as = c->an_scope;
   as->cmk.on = 0;
   if (sn_own) as->sn.on = 0;
-  if (!as->cmk.taint) return r;
+  if (!as->cmk.taint) return 1;
   cmk_clear(c);
-  return cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
+  return 0;
+}
+/* cmethod_needs_specialization for the call plan, which asks of every class method of a class in turn */
+int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, int *has_new) {
+  int sn_own = 0;
+  if (cmk_open(c, mi, ci, &sn_own)) {
+    int r = cmethod_needs_specialization_d(c, mi, ci, def_cls, has_new, 0);
+    if (cmk_close(c, sn_own)) return r;
+    return cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
+  }
+  AnScopeCaches *as = c->an_scope;
+  int was = as->cmk.on;
+  as->cmk.on = 0;
+  int r = cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
+  as->cmk.on = was;
+  return r;
+}
+/* cmethod_copy_for_override_only for the fold of the copies, which asks of every copy in turn */
+int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok) {
+  int sn_own = 0;
+  if (cmk_open(c, mi, ci, &sn_own)) {
+    int r = cmethod_copy_for_override_only_ask(c, mi, ci, def_cls, sibling_ok, new_ok);
+    if (cmk_close(c, sn_own)) return r;
+  }
+  return cmethod_copy_for_override_only_ask(c, mi, ci, def_cls, sibling_ok, new_ok);
 }
 
 /* Clone inherited cls method `mi` (defined on def_cls) as a ci-owned copy whose

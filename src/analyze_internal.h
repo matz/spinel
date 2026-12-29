@@ -1131,6 +1131,7 @@ int desugar_boxed_lazy_ignored_block(Compiler *c);
 int desugar_marshal_dump_to(Compiler *c);
 int desugar_scrub_bang_block(Compiler *c);
 int desugar_match_block(Compiler *c);
+void an_blockless_answer(NodeTable *nt, int id);   /* a call that lost its block no longer answers as the block form does */
 void an_blockless_arm_name(NodeTable *nt, int arm, int id);   /* a renamed call's blockless arm takes the written name */
 int an_fiber_raise_scope(Compiler *c, int si);
 int an_fiber_raise_defined(Compiler *c);

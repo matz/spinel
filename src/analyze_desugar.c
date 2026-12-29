@@ -26363,6 +26363,11 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
   if (noblk < 0) return;
   nt_node_set_ref(nt, noblk, "block", -1);
   an_blockless_arm_name(nt, noblk, id);
+  /* (the to_a put in front of an Enumerator's walk is for the block, whose values it gathers: with none the call is the
+     Enumerator's own, and answers one over it) */
+  { int hop = nt_ref(nt, noblk, "receiver");
+    if (hop >= 0 && nt_kind(nt, hop) == NK_CallNode && nt_str(nt, hop, "enum_hop"))
+      nt_node_set_ref(nt, noblk, "receiver", nt_ref(nt, hop, "receiver")); }
   /* (the blockless call's receiver is a copy of the call's: the classes it may be are that one's, which the
      missing-method split asks. With none, the copy was any class's, the split left the call whole, and a
      wrapper in a wrapper reached the builtin's count(v) where its method_missing was due) */
@@ -28699,10 +28704,7 @@ static int fwd_drop_nil_block_arg(Compiler *c, NodeTable *nt, int id, int ex) {
         (sp_streq(nt_str(nt, id, "name"), "catch") && cplan_bare_kernel(c, id))))
     return 0;
   nt_node_set_ref(nt, id, "block", -1);
-  if (nt_int(nt, id, "enum_self_result", -1) >= 0)
-    nt_node_set_int(nt, id, "enum_self_result", -1);
-  /* (nor is its answer the nil past a block, `Enumerator.product(a, &nil)`) */
-  if (nt_int(nt, id, "foreach_nil_result", 0)) nt_node_set_int(nt, id, "foreach_nil_result", 0);
+  an_blockless_answer(nt, id);
   int hop = nt_ref(nt, id, "receiver");
   if (fwd_is_enum_to_a_hop(c, nt, hop))
     nt_node_set_ref(nt, id, "receiver", nt_ref(nt, hop, "receiver"));
@@ -29012,7 +29014,7 @@ static int fwd_build_and_attach_block(Compiler *c, NodeTable *nt, int id, int n0
                                       int fill_nilable, int blk_nilable, int fill_test,
                                       const char *cmp_safe_recv, int *ahead, int nahead) {
   int rest_fwd = anon && hash_two_value_iter(name) && (ty_is_array(rt) || rt == TY_POLY) && !wrap_pair;
-  int hop_rest = !rest_fwd && !wrap_pair && !anon && arity == 1 && recv >= 0 && enum_pair_spread_iter(name) &&
+  int hop_rest = !rest_fwd && !wrap_pair && arity == 1 && recv >= 0 && enum_pair_spread_iter(name) &&
                  nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_hop") &&
                  sp_streq(nt_str(nt, recv, "name"), "to_a") && !enum_pair_source_call(nt, recv);
   if (hop_rest) rest_fwd = 1;
@@ -43966,6 +43968,12 @@ int desugar_match_block(Compiler *c) {
   free(calls);
   return changed;
 }
+/* Call id has lost its block: what it answers past one, its receiver or a nil (`Enumerator.product(a, &nil)`), is not
+   its answer now. */
+void an_blockless_answer(NodeTable *nt, int id) {
+  if (nt_int(nt, id, "enum_self_result", -1) >= 0) nt_node_set_int(nt, id, "enum_self_result", -1);
+  if (nt_int(nt, id, "foreach_nil_result", 0)) nt_node_set_int(nt, id, "foreach_nil_result", 0);
+}
 /* The blockless arm `arm` made of call id, which had a block: a name the
    block form was renamed to (find_all to select, each_entry to each) goes
    back to the one written, whose blockless Enumerator says it. */
@@ -43974,8 +43982,7 @@ void an_blockless_arm_name(NodeTable *nt, int arm, int id) {
   const EnumNameAlias *a = nt_int(nt, id, "enum_name_alias", 0) ? ena_find(w) : NULL;   /* (written as an alias's) */
   if (a) w = a->od;
   if (w && arm >= 0) nt_node_set_str(nt, arm, "name", w);
-  if (arm >= 0 && nt_int(nt, arm, "enum_self_result", -1) >= 0)
-    nt_node_set_int(nt, arm, "enum_self_result", -1);
+  if (arm >= 0) an_blockless_answer(nt, arm);
 }
 /* Is call id's block `&block`, the enclosing method's own block parameter
    (nil where the method's caller gave none)? */

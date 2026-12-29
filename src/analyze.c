@@ -15770,12 +15770,16 @@ static int demr_rewrite_brackets(Compiler *c, NodeTable *nt, int id, const char 
           if (wmi < 0) wmi = struct_member_idx_float(c, wsc, wav[0]);
           if (wmi >= 0) {
             char wn[300]; snprintf(wn, sizeof wn, "%s=", wsc->ivars[wmi] + 1);
+            /* (Struct#[]= stores the member itself: a writer the program gives it, `def n=(v) = self[:n] = v * 10`, is
+               not run) */
+            if (an_user_defines_method(c, wn)) return 1;
             int one = nt_new_node(nt, "ArgumentsNode");
             if (one >= 0) {
               int varg = wav[1];
               nt_node_set_arr(nt, one, "arguments", &varg, 1);
               nt_node_set_str(nt, id, "name", wn);
               nt_node_set_ref(nt, id, "arguments", one);
+              nt_set_ignore_visibility(nt, id, 1);   /* (whatever the writer's visibility: `private :n=`) */
               comp_grow_node_arrays(c);
               c->nscope[one] = c->nscope[id];
               *changed = 1;

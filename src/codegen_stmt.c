@@ -17920,7 +17920,7 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
 /* The condition, in singleton method s, that the statement making it has not run on self, the C expression (nor on what self is a #dup
    of): the class id says it, or the bits of the statements that define the name. */
 /* Does the head of singleton method s's body test whether s has run (sg_guard_params), with a method of its class's or
-   Kernel's to run until then? */
+   Kernel's or Struct's to run until then? */
 int sg_body_guards(Compiler *c, const Scope *s) {
   int why = s->def_node >= 0 ? (int)nt_int(c->nt, s->def_node, "sg_guarded", 0) : 0;
   if (!why || s->class_id < 0 || !c->classes[s->class_id].is_singleton_of || c->classes[s->class_id].is_value_type ||
@@ -17928,7 +17928,19 @@ int sg_body_guards(Compiler *c, const Scope *s) {
   mtab_enter(c);   /* (asked of the def itself, in whichever call it is spliced) */
   int own = call_target(c, -1, c->classes[s->class_id].parent, s->name, CT_METHODS | CT_SHARED, NULL) >= 0;
   mtab_leave(c);
-  return why & (own ? SG_GUARD_PARAMS : SG_GUARD_KERNEL);
+  if (own) return why & SG_GUARD_PARAMS;
+  int rec = 0, up = c->classes[s->class_id].parent;
+  for (int k = c->classes[s->class_id].is_singleton_of - 1, n = 0; k >= 0 && !rec && n < c->nclasses; k = c->classes[k].parent, n++)
+    rec = c->classes[k].is_struct && !c->classes[k].is_data;
+  if (rec && !struct_own_method(s->name) && !builtin_owns_instance_method("Enumerable", s->name)) {
+    char m[256];
+    snprintf(m, sizeof m, "%s", s->name);
+    size_t n = strlen(m);
+    int w = n > 1 && m[n - 1] == '=';
+    if (w) m[n - 1] = 0;
+    rec = call_attr_target(c, -1, up, m, (w ? CT_ATTR | CT_WRITER : CT_ATTR) | CT_SHARED, NULL) != 0;
+  }
+  return why & (SG_GUARD_KERNEL | (rec ? SG_GUARD_STRUCT : 0));
 }
 void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
   if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) s = &c->scopes[s->pf_source - 1];

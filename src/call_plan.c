@@ -18485,8 +18485,11 @@ static const char *cu_class_root(Compiler *c, int ci) {
   int depth = 0;
   for (int k = ci; k >= 0 && depth++ <= c->nclasses; k = c->classes[k].parent)
     if (c->classes[k].is_native_class) return NULL;
-  const ClassInfo *ri = &c->classes[ci];
-  if (ri->is_builtin_const && ri->enclosing_class < 0) return ri->name;
+  /* (the nearest builtin the program reopens: the class itself, or one above it, which class_builtin_parent, asked of
+     the reopening, reads as Object) */
+  depth = 0;
+  for (int k = ci; k >= 0 && depth++ <= c->nclasses; k = c->classes[k].parent)
+    if (c->classes[k].is_builtin_const && c->classes[k].enclosing_class < 0) return c->classes[k].name;
   /* the builtin class the whole chain stands on (class_builtin_parent), by its row */
   int bid = class_builtin_parent(c, ci), i = 0;
   const BuiltinClass *r = NULL;

@@ -50,6 +50,9 @@
  *                      parent's to close.
  *  [11] close_others - true marks unredirected descriptors past 2 close-on-exec.
  *  [12] umask        - Integer the child's umask is set to; nil keeps the parent's.
+ *  [13] the options Hash as the call gave it, when it gave one: its keys are
+ *                      checked after the redirections and the command
+ *                      (spawn_keys_check).
  *
  * An IO value in opts[0..2] is resolved to its fd by the codegen (which
  * has access to sp_File_fileno); a String value reaches the runtime
@@ -937,6 +940,20 @@ static void spawn_prepare_cmd_env(sp_RbVal cmd, sp_RbVal args_box,
   out->search_path = search_path;
 }
 
+/* CRuby's ArgumentError for the first key of spawn's options that names no option. CRuby checks each key in turn as
+   it reads the options; here it comes after the checks of the redirections, the other options' values and the
+   command, ahead of the fork. A Hash with IO.popen's mark takes any key. */
+const char *sp_process_option_keys_error(sp_RbVal opts);   /* lib/sp_poly_cold.c */
+static void spawn_keys_check(sp_RbVal opts_box, int owned[3], sp_spawn_cmd *c) {
+  sp_PolyArray *opts = (sp_PolyArray *)opts_box.v.p;
+  if (opts->len < 14) return;
+  const char *msg = sp_process_option_keys_error(opts->data[13]);
+  if (!msg) return;
+  free(c->argv);
+  free(c->envp);
+  sp_process_spawn_fail(owned, "ArgumentError", msg);
+}
+
 sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
                         sp_RbVal opts_box) {
   SP_GC_ROOT_RBVAL(cmd);
@@ -952,6 +969,7 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
 
   sp_spawn_cmd c;
   spawn_prepare_cmd_env(cmd, args_box, &o, owned, &c);
+  spawn_keys_check(opts_box, owned, &c);
 
 #if defined(_WIN32)
   /* posix_spawn, where there is no fork (lib/win32 answers it over
@@ -1192,6 +1210,7 @@ void sp_process_exec(sp_RbVal cmd, sp_RbVal args_box, sp_RbVal opts_box) {
 #endif
   sp_spawn_cmd c;
   spawn_prepare_cmd_env(cmd, args_box, &o, owned, &c);
+  spawn_keys_check(opts_box, owned, &c);
   char **env_was = environ;   /* (a failure gives the environment back) */
   sp_process_give_blocking(o.in_fd, o.out_fd, o.err_fd);
   int which = 0;

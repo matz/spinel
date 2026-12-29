@@ -4468,8 +4468,9 @@ static void sp_process_past_std_push(sp_PolyArray *a, int dst, int kind, sp_int 
 /* The kind of a key of spawn's options, as CRuby's rb_execarg_addopt reads it: 0 a key it takes (an option Symbol, a
    descriptor, an IO, an Array of them; a program's object, which may convert to an IO, too), 1 a Symbol that names no
    option (`bogus:`, `rlimit_foo:`, `new_pgroup:`, which only Windows has), 2 `exception:`, which only system takes,
-   3 another value (true, false, nil, a Float, a String). */
-static int sp_process_option_key_kind(sp_RbVal key) {
+   3 another value (true, false, nil, a Float, a String), 4 the mark IO.popen gives its spawn (`__sp_popen: true`),
+   which takes keys that are no spawn option, as CRuby's popen reads them as IO options or ignores them. */
+int sp_process_option_key_kind(sp_RbVal key) {
   static const char *const names[] = { "in", "out", "err", "pgroup", "unsetenv_others", "chdir", "umask", "close_others",
                                        "uid", "gid", NULL };
   if (key.tag == SP_TAG_NIL || key.tag == SP_TAG_FLT || key.tag == SP_TAG_BOOL || sp_rbval_is_string(key)) return 3;
@@ -4477,27 +4478,30 @@ static int sp_process_option_key_kind(sp_RbVal key) {
   const char *name = sp_sym_name_fn((sp_sym)key.v.i);
   for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return 0;
   if (strncmp(name, "rlimit_", 7) == 0 && sp_rlimit_option_known(name + 7)) return 0;
+  if (strcmp(name, "__sp_popen") == 0) return 4;
   return strcmp(name, "exception") == 0 ? 2 : 1;
 }
-/* Process.__sp_spawn_option?(key): does spawn take the key (IO.popen passes on only those)? */
-sp_bool sp_process_spawn_option_p(sp_RbVal key) {
-  return sp_process_option_key_kind(key) == 0;
-}
-/* CRuby's ArgumentError for the first key of spawn's options that names no option. It runs after the checks of the
-   redirections' values, ahead of the fork. */
-void sp_process_option_keys_check(sp_RbVal opts) {
-  SP_GC_ROOT_RBVAL(opts);
-  if (sp_json_kind(opts) != 2) return;
-  for (sp_int j = 0, n = sp_poly_length(opts); j < n; j++) {
+/* The message of CRuby's ArgumentError for the first key of spawn's options Hash that names no option, or NULL for
+   none (and for a Hash with IO.popen's mark). lib/sp_process.c raises it. */
+const char *sp_process_option_keys_error(sp_RbVal opts) {
+  if (sp_json_kind(opts) != 2) return NULL;
+  sp_int n = sp_poly_length(opts);
+  for (sp_int j = 0; j < n; j++) {
+    sp_RbVal key, value;
+    sp_poly_hash_pair(opts, j, &key, &value);
+    if (sp_process_option_key_kind(key) == 4) return NULL;
+  }
+  for (sp_int j = 0; j < n; j++) {
     sp_RbVal key, value;
     sp_poly_hash_pair(opts, j, &key, &value);
     switch (sp_process_option_key_kind(key)) {
-    case 1: sp_raise_cls("ArgumentError", sp_sprintf("wrong exec option symbol: %s", sp_sym_name_fn((sp_sym)key.v.i)));
-    case 2: sp_raise_cls("ArgumentError", "exception option is not allowed");
-    case 3: sp_raise_cls("ArgumentError", "wrong exec option");
+    case 1: return sp_sprintf("wrong exec option symbol: %s", sp_sym_name_fn((sp_sym)key.v.i));
+    case 2: return "exception option is not allowed";
+    case 3: return "wrong exec option";
     default: break;
     }
   }
+  return NULL;
 }
 /* Process.spawn's redirections of the descriptors past 2, as slot 10 of the
    options array of lib/sp_process.c reads them: six values for each

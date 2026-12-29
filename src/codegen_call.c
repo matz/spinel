@@ -5623,7 +5623,7 @@ static int dsend_copy_same_form(Compiler *c, int a, int b) {
 static void dsend_bind_copies(Compiler *c, int n) {
   if (n < 0 || !g_argov.n || nt_is_block_kind(nt_kind(c->nt, n))) return;
   int of = (int)nt_int(c->nt, n, "dsend_copy_of", 0) - 1;
-  if (of >= 0 && dsend_copy_same_form(c, of, n)) view_bind_as(n, of);
+  if (of >= 0 && view_slot_for(of) >= 0 && dsend_copy_same_form(c, of, n)) view_bind_as(n, of);
   int ch;
   for (NtChildIter it = nt_children(c->nt, n); nt_child_next(c->nt, &it, &ch);) dsend_bind_copies(c, ch);
 }

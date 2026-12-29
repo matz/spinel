@@ -35819,6 +35819,7 @@ static void report_program_emission(Compiler *c) {
 char *codegen_program(const NodeTable *nt) {
   Compiler *c = comp_new(nt);
   plain_note_parsed(c);   /* ahead of the analysis's desugars */
+  core_enum_subs_hide(cplan_enum_subs_edited(c));
   analyze_program(c);
   if (g_plan_check) local_names_check(c);
   double tcg = sp_timing_now();

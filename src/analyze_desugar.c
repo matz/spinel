@@ -162,6 +162,8 @@ static AnDesugarCaches *ad_caches(Compiler *c) {
   return c->an_desugar;
 }
 
+static int biv_def_in_class(Compiler *c, int cls_node, int d);
+
 /* Does recv, or a call it is made by, carry a block (`y(o) { |v| v }`,
    `y(o) { |v| [v] }[0]`), or is it a local such a call is written to? */
 static int recv_from_block_call(const NodeTable *nt, int recv) {
@@ -2468,6 +2470,10 @@ int g_sce_npend;
 static int g_sce_cpend;
 static int *g_sce_vis;
 static int g_sce_nvis, g_sce_cvis;
+typedef struct { int stmt; char *name; int shadow; } ScePendingConst;
+static ScePendingConst *g_sce_const;
+static int g_sce_nconst, g_sce_cconst;
+static unsigned g_sce_const_ver;
 void sce_pending_add(int stmt, const char *name) {
   if (g_sce_npend == g_sce_cpend) {
     g_sce_cpend = g_sce_cpend ? g_sce_cpend * 2 : 16;
@@ -2485,6 +2491,22 @@ void sce_pending_vis_add(int stmt) {
   }
   g_sce_vis[g_sce_nvis++] = stmt;
 }
+void sce_pending_const_add(int stmt, const char *name, int shadow) {
+  if (stmt < 0 || !name || !*name) return;
+  for (int i = 0; i < g_sce_nconst; i++)
+    if (g_sce_const[i].stmt == stmt && sp_streq(g_sce_const[i].name, name)) {
+      if (!shadow && g_sce_const[i].shadow) { g_sce_const[i].shadow = 0; g_sce_const_ver++; }
+      return;
+    }
+  if (g_sce_nconst == g_sce_cconst) {
+    g_sce_cconst = g_sce_cconst ? g_sce_cconst * 2 : 16;
+    g_sce_const = sp_xrealloc(g_sce_const, sizeof *g_sce_const * (size_t)g_sce_cconst);
+  }
+  g_sce_const[g_sce_nconst].stmt = stmt;
+  g_sce_const[g_sce_nconst].name = sp_xstrdup(name);
+  g_sce_const[g_sce_nconst++].shadow = shadow;
+  g_sce_const_ver++;
+}
 int sce_pending_stmt_has_vis(int s) {
   for (int i = 0; i < g_sce_nvis; i++) if (g_sce_vis[i] == s) return 1;
   return 0;
@@ -2493,6 +2515,11 @@ void sce_pending_clear(void) {
   for (int i = 0; i < g_sce_npend; i++) free(g_sce_pend[i].name);
   g_sce_npend = 0;
   g_sce_nvis = 0;
+  if (g_sce_nconst > 0) {
+    for (int i = 0; i < g_sce_nconst; i++) free(g_sce_const[i].name);
+    g_sce_nconst = 0;
+    g_sce_const_ver++;
+  }
 }
 /* Every name the texts of a statement define, read from each text's nodes
    (elab_text_names), or the statement marked unreadable: a name or form the
@@ -41363,7 +41390,7 @@ int desugar_conditional_defs(Compiler *c) {
       /* (an arm in a builtin class's reopening reads and writes the builtin value's instance variables through
          the table, as the reopening's own defs do: the reopening's row passes over a def under a condition) */
       if (!g[k].cm && g[k].cls >= 0 && !class_def_is_module(nt, g[k].cls) && class_def_super(nt, g[k].cls) < 0)
-        desugar_builtin_ivars_def(c, class_def_key(c, g[k].cls), g[k].def);
+        biv_def_in_class(c, g[k].cls, g[k].def);
       cdef_method_name(nt, nt_ref(nt, g[k].def, "parameters"), base);
       cdef_method_name(nt, nt_ref(nt, g[k].def, "body"), base);
       int wk = fwd_new_node_like(nt, g[k].def, "GlobalVariableWriteNode");
@@ -76858,30 +76885,691 @@ static void biv_hosts_build(const Compiler *c, NodeTable *nt, int n0, BivHosts *
 static void biv_hosts_free(BivHosts *h) {
   free(h->mix); free(h->rn); free(h->reads); free(h->owner); free(h->parent); free(h->own); free(h->mf);
 }
+static const char *biv_strip_root_object(const char *s) {
+  while (strncmp(s, "Object::", 8) == 0) s += 8;
+  return s;
+}
+static int biv_path_info(const NodeTable *nt, int cp, char *out, size_t cap, int *rooted) {
+  const char *parts[16];
+  int n = 0, cur = cp, is_root = 0;
+  while (cur >= 0 && n < 16) {
+    NodeKind k = nt_kind(nt, cur);
+    const char *nm = nt_str(nt, cur, "name");
+    if (!nm || !*nm) return 0;
+    if (k == NK_ConstantPathNode || k == NK_ConstantPathTargetNode) {
+      parts[n++] = nm;
+      cur = nt_ref(nt, cur, "parent");
+      if (cur < 0) { is_root = 1; break; }
+    } else if (k == NK_ConstantReadNode) {
+      parts[n++] = nm;
+      cur = -1;
+      break;
+    } else {
+      return 0;
+    }
+  }
+  if (n == 0 || cur >= 0) return 0;
+  while (is_root && n > 1 && sp_streq(parts[n - 1], "Object")) n--;
+  size_t off = 0;
+  out[0] = 0;
+  for (int i = n - 1; i >= 0; i--) {
+    int w = snprintf(out + off, off < cap ? cap - off : 0, "%s%s", i == n - 1 ? "" : "::", parts[i]);
+    if (w < 0 || (size_t)w >= (off < cap ? cap - off : 0)) return 0;
+    off += (size_t)w;
+  }
+  if (rooted) *rooted = is_root;
+  return 1;
+}
+static int biv_lex_frames(const NodeTable *nt, const int *parent, int par_n, int id,
+                          char frames[16][256]) {
+  char segs[16][128];
+  int rooted[16];
+  int n = 0;
+  for (int ch = id, p = (id >= 0 && id < par_n) ? parent[id] : -1;
+       p >= 0 && p < par_n; ch = p, p = parent[p]) {
+    if (nt_kind(nt, p) == NK_SingletonClassNode && ch == class_def_body(nt, p)) return -1;
+    if (!class_def_opens_cref(nt, p) || ch != class_def_body(nt, p)) continue;
+    int cp = nt_ref(nt, p, "constant_path");
+    if (n >= 16 || !biv_path_info(nt, cp, segs[n], sizeof segs[n], &rooted[n])) return -1;
+    n++;
+  }
+  for (int i = n - 1; i >= 0; i--) {
+    if (i == n - 1 || rooted[i]) {
+      const char *s = biv_strip_root_object(segs[i]);
+      if (snprintf(frames[i], 256, "%s", s) >= 256) return -1;
+    } else {
+      if (snprintf(frames[i], 256, "%s::%s", frames[i + 1], segs[i]) >= 256) return -1;
+    }
+  }
+  return n;
+}
+static int biv_scope_prefix(const NodeTable *nt, const int *parent, int par_n, int id, char *out, size_t cap) {
+  char frames[16][256];
+  int n = biv_lex_frames(nt, parent, par_n, id, frames);
+  if (n < 0) return -1;
+  if (n == 0) { if (cap) out[0] = 0; return 0; }
+  if (snprintf(out, cap, "%s", frames[0]) >= (int)cap) return -1;
+  return n;
+}
+enum {
+  BIV_W_NONE   = -1,
+  BIV_W_AMBIG  = -2,
+  BIV_W_SHADOW = -3,
+};
+enum {
+  BIV_K_CW, BIV_K_CPW, BIV_K_CLS, BIV_K_MOD,
+  BIV_K_COR, BIV_K_CAND, BIV_K_COP, BIV_K_CTGT,
+  BIV_K_CPOR, BIV_K_CPAND, BIV_K_CPOP, BIV_K_CPTGT,
+  BIV_K_N
+};
+static const NodeKind g_biv_kinds[BIV_K_N] = {
+  NK_ConstantWriteNode, NK_ConstantPathWriteNode, NK_ClassNode, NK_ModuleNode,
+  NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode, NK_ConstantTargetNode,
+  NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode
+};
+typedef struct {
+  const NodeTable *nt;
+  int cref_init, has_const_ref;
+  unsigned cref_drop_ver, cref_gen[2], cref_jver[2];
+  int cref_len[2];
+  int table_built;
+  unsigned drop_ver, sce_const_ver, gen[BIV_K_N], jver[BIV_K_N];
+  int len[BIV_K_N];
+  char **key;
+  int *wid;
+  int count, cap;
+  int load_built, nf;
+  unsigned load_drop_ver, load_gen, load_jver;
+  int load_len;
+  int *load_parent, *load_site, *load_depth;
+  unsigned char *load_edge_uncond;
+} BivAliasCache;
+static BivAliasCache g_biv_alias;
+static void biv_alias_free(BivAliasCache *ac) {
+  for (int i = 0; i < ac->cap; i++) free(ac->key[i]);
+  free(ac->key); free(ac->wid);
+  free(ac->load_parent); free(ac->load_site); free(ac->load_depth); free(ac->load_edge_uncond);
+  memset(ac, 0, sizeof *ac);
+}
+static int biv_alias_get(const BivAliasCache *ac, const char *qname);
+static int biv_const_write_unconditional(const NodeTable *nt, const int *par, int par_n, int id) {
+  for (int ch = id, p = (id >= 0 && id < par_n) ? par[id] : -1;
+       p >= 0 && p < par_n; ch = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return 1;
+    if (k == NK_StatementsNode) continue;
+    if ((k == NK_ClassNode || k == NK_ModuleNode) && ch == class_def_body(nt, p)) continue;
+    if (k == NK_ParenthesesNode && ch == nt_ref(nt, p, "body")) continue;
+    if (k == NK_EnsureNode && ch == nt_ref(nt, p, "statements")) continue;
+    if (k == NK_BeginNode &&
+        (ch == nt_ref(nt, p, "statements") || ch == nt_ref(nt, p, "ensure_clause")))
+      continue;
+    return 0;
+  }
+  return 0;
+}
+static int biv_load_synchronous(const NodeTable *nt, const int *par, int par_n, int id) {
+  for (int p = (id >= 0 && id < par_n) ? par[id] : -1; p >= 0 && p < par_n; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return 1;
+    if (k == NK_DefNode || k == NK_LambdaNode || k == NK_BlockNode ||
+        k == NK_SingletonClassNode || k == NK_PostExecutionNode)
+      return 0;
+  }
+  return 0;
+}
+static int biv_node_file_idx(const NodeTable *nt, const int *par, int par_n, int id) {
+  if (id < 0 || id >= par_n || !par) return -1;
+  int p = id;
+  while (p >= 0 && p < par_n && par[p] >= 0) p = par[p];
+  if (p >= 0 && p < par_n && nt_kind(nt, p) == NK_ProgramNode)
+    return (int)nt_int(nt, p, "load_file", 0);
+  return -1;
+}
+typedef struct {
+  int src, target, ld, boot;
+  long long line, col;
+} BivLoadEdge;
+static int biv_load_edge_cmp(const void *va, const void *vb) {
+  const BivLoadEdge *a = (const BivLoadEdge *)va, *b = (const BivLoadEdge *)vb;
+  if (a->src != b->src) return a->src < b->src ? -1 : 1;
+  if (a->boot != b->boot) return a->boot > b->boot ? -1 : 1;
+  if (a->line != b->line) return a->line < b->line ? -1 : 1;
+  if (a->col != b->col) return a->col < b->col ? -1 : 1;
+  return a->ld < b->ld ? -1 : (a->ld > b->ld ? 1 : 0);
+}
+static void biv_load_dfs(const BivLoadEdge *edges, const int *off, int f, BivAliasCache *ac) {
+  for (int i = off[f]; i < off[f + 1]; i++) {
+    int t = edges[i].target;
+    if (ac->load_depth[t] >= 0) continue;
+    ac->load_parent[t] = f;
+    ac->load_site[t] = edges[i].ld;
+    ac->load_depth[t] = ac->load_depth[f] + 1;
+    ac->load_edge_uncond[t] = 1;
+    biv_load_dfs(edges, off, t, ac);
+  }
+}
+static void biv_load_tree_sync(BivAliasCache *ac, const NodeTable *nt, const int *par, int par_n) {
+  int nf = nt_nroots(nt);
+  if (nf <= 1) {
+    ac->nf = nf;
+    ac->load_built = 1;
+    return;
+  }
+  int nl = 0;
+  const int *loads = nt_nodes_of_kind(nt, NK_LoadNode, &nl);
+  unsigned lg = nt_kind_gen(nt, NK_LoadNode);
+  unsigned ljv = nt_kind_join_ver(nt, NK_LoadNode);
+  if (ac->load_built && ac->nf == nf && ac->load_drop_ver == nt->kind_drop_ver &&
+      ac->load_gen == lg && ac->load_jver == ljv && ac->load_len == nl)
+    return;
+  free(ac->load_parent); free(ac->load_site); free(ac->load_depth); free(ac->load_edge_uncond);
+  ac->load_parent = sp_xmalloc(sizeof(int) * (size_t)nf);
+  ac->load_site = sp_xmalloc(sizeof(int) * (size_t)nf);
+  ac->load_depth = sp_xmalloc(sizeof(int) * (size_t)nf);
+  ac->load_edge_uncond = sp_xcalloc((size_t)nf, 1);
+  for (int i = 0; i < nf; i++) {
+    ac->load_parent[i] = -1;
+    ac->load_site[i] = -1;
+    ac->load_depth[i] = -1;
+  }
+  ac->load_depth[0] = 0;
+  ac->load_edge_uncond[0] = 1;
+  BivLoadEdge *uedges = NULL, *sedges = NULL;
+  int nu = 0, cu = 0, ns = 0, cs = 0;
+  for (int i = 0; i < nl; i++) {
+    int ld = loads[i];
+    if (ld < 0 || ld >= par_n || par[ld] < 0) continue;
+    if (nt_int(nt, ld, "autoload", 0)) continue;
+    const char *m = nt_str(nt, ld, "method"), *how = nt_str(nt, ld, "how");
+    if (!m || !how || !(sp_streq(m, "require") || sp_streq(m, "require_relative")) || !sp_streq(how, "file")) continue;
+    int t = (int)nt_int(nt, ld, "target_file", -1);
+    if (t <= 0 || t >= nf) continue;
+    int src = biv_node_file_idx(nt, par, par_n, ld);
+    if (src < 0 || src >= nf) continue;
+    BivLoadEdge e = { src, t, ld, nt_int(nt, ld, "boot", 0) != 0,
+                      nt_int(nt, ld, "node_line", -1), nt_int(nt, ld, "node_col", -1) };
+    if (biv_const_write_unconditional(nt, par, par_n, ld)) {
+      if (nu == cu) { cu = cu ? cu * 2 : 16; uedges = sp_xrealloc(uedges, sizeof *uedges * (size_t)cu); }
+      uedges[nu++] = e;
+    } else if (biv_load_synchronous(nt, par, par_n, ld)) {
+      if (ns == cs) { cs = cs ? cs * 2 : 16; sedges = sp_xrealloc(sedges, sizeof *sedges * (size_t)cs); }
+      sedges[ns++] = e;
+    }
+  }
+  if (nu > 1) qsort(uedges, (size_t)nu, sizeof *uedges, biv_load_edge_cmp);
+  int *off = sp_xcalloc((size_t)(nf + 1), sizeof(int));
+  for (int i = 0; i < nu; i++) off[uedges[i].src + 1]++;
+  for (int i = 0; i < nf; i++) off[i + 1] += off[i];
+  biv_load_dfs(uedges, off, 0, ac);
+  if (ns > 0) {
+    if (ns > 1) qsort(sedges, (size_t)ns, sizeof *sedges, biv_load_edge_cmp);
+    for (int progress = 1; progress;) {
+      progress = 0;
+      for (int i = 0; i < ns; i++) {
+        int s = sedges[i].src, t = sedges[i].target;
+        if (ac->load_depth[s] >= 0 && ac->load_depth[t] < 0) {
+          ac->load_parent[t] = s;
+          ac->load_site[t] = sedges[i].ld;
+          ac->load_depth[t] = ac->load_depth[s] + 1;
+          ac->load_edge_uncond[t] = 0;
+          biv_load_dfs(uedges, off, t, ac);
+          progress = 1;
+        }
+      }
+    }
+  }
+  free(off); free(uedges); free(sedges);
+  ac->nf = nf;
+  ac->load_built = 1;
+  ac->load_drop_ver = nt->kind_drop_ver;
+  ac->load_gen = lg;
+  ac->load_jver = ljv;
+  ac->load_len = nl;
+}
+static int biv_same_file_before(const NodeTable *nt, const int *par, int par_n, int a, int b) {
+  if (a < 0 || b < 0 || a == b) return 0;
+  int ba = (nt_kind(nt, a) == NK_LoadNode && nt_int(nt, a, "boot", 0) != 0);
+  int bb = (nt_kind(nt, b) == NK_LoadNode && nt_int(nt, b, "boot", 0) != 0);
+  if (ba != bb) return ba;
+  if (par && a < par_n && b < par_n) {
+    for (int p = par[b]; p >= 0 && p < par_n; p = par[p])
+      if (p == a) return 1;
+    for (int p = par[a]; p >= 0 && p < par_n; p = par[p])
+      if (p == b) return 1;
+  }
+  long long fa = nt_int(nt, a, "node_file", -1);
+  long long fb = nt_int(nt, b, "node_file", -1);
+  long long la = nt_int(nt, a, "node_line", -1);
+  long long lb = nt_int(nt, b, "node_line", -1);
+  int ea = (int)nt_int(nt, a, "node_eval", 0);
+  int eb = (int)nt_int(nt, b, "node_eval", 0);
+  if (!ea && !eb && fa == fb && la >= 0 && lb >= 0) {
+    if (la != lb) return la < lb;
+    long long ca = nt_int(nt, a, "node_col", -1);
+    long long cb = nt_int(nt, b, "node_col", -1);
+    if (ca >= 0 && cb >= 0 && ca != cb) return ca < cb;
+  }
+  if (par && a < par_n && b < par_n) {
+    int chain_a[128], chain_b[128];
+    int da = 0, db = 0;
+    for (int p = a; p >= 0 && p < par_n && da < 128; p = par[p]) chain_a[da++] = p;
+    for (int p = b; p >= 0 && p < par_n && db < 128; p = par[p]) chain_b[db++] = p;
+    if (da > 0 && db > 0 && chain_a[da - 1] == chain_b[db - 1]) {
+      while (da > 1 && db > 1 && chain_a[da - 2] == chain_b[db - 2]) { da--; db--; }
+      int lca = chain_a[da - 1];
+      int ca = (da >= 2) ? chain_a[da - 2] : -1;
+      int cb = (db >= 2) ? chain_b[db - 2] : -1;
+      if (ca >= 0 && cb >= 0 && nt_kind(nt, lca) == NK_StatementsNode) {
+        int bn = 0;
+        const int *body = nt_arr(nt, lca, "body", &bn);
+        for (int i = 0; i < bn; i++) {
+          if (body[i] == ca) return 1;
+          if (body[i] == cb) return 0;
+        }
+      }
+    }
+  }
+  return a < b;
+}
+static int biv_node_before(const NodeTable *nt, BivAliasCache *ac, const int *par, int par_n, int a, int b) {
+  if (a < 0 || b < 0 || a == b) return 0;
+  int fa = biv_node_file_idx(nt, par, par_n, a);
+  int fb = biv_node_file_idx(nt, par, par_n, b);
+  if (fa >= 0 && fb >= 0 && fa != fb) {
+    if (!ac) return 0;
+    biv_load_tree_sync(ac, nt, par, par_n);
+    if (fa >= ac->nf || fb >= ac->nf) return 0;
+    if (ac->load_depth[fb] < 0) return 1;
+    if (ac->load_depth[fa] < 0) {
+      for (int f = fb; f > 0; f = ac->load_parent[f])
+        if (!ac->load_edge_uncond[f]) return 1;
+      return 0;
+    }
+    int b_uncond = 1;
+    while (ac->load_depth[fa] > ac->load_depth[fb]) {
+      a = ac->load_site[fa];
+      fa = ac->load_parent[fa];
+    }
+    while (ac->load_depth[fb] > ac->load_depth[fa]) {
+      if (!ac->load_edge_uncond[fb]) b_uncond = 0;
+      b = ac->load_site[fb];
+      fb = ac->load_parent[fb];
+    }
+    while (fa != fb) {
+      a = ac->load_site[fa];
+      fa = ac->load_parent[fa];
+      if (!ac->load_edge_uncond[fb]) b_uncond = 0;
+      b = ac->load_site[fb];
+      fb = ac->load_parent[fb];
+    }
+    if (!b_uncond) return 1;
+  }
+  return biv_same_file_before(nt, par, par_n, a, b);
+}
+static void biv_alias_put(BivAliasCache *ac, const char *k, int wid) {
+  if (ac->cap == 0 || (ac->count + 1) * 2 >= ac->cap) {
+    int ncap = ac->cap ? ac->cap * 2 : 16;
+    char **nk = sp_xcalloc((size_t)ncap, sizeof *nk);
+    int *nw = sp_xmalloc((size_t)ncap * sizeof *nw);
+    for (int i = 0; i < ac->cap; i++) {
+      if (!ac->key[i]) continue;
+      unsigned h = sp_strhash(ac->key[i]) & (unsigned)(ncap - 1);
+      while (nk[h]) h = (h + 1) & (unsigned)(ncap - 1);
+      nk[h] = ac->key[i];
+      nw[h] = ac->wid[i];
+    }
+    free(ac->key); free(ac->wid);
+    ac->key = nk; ac->wid = nw; ac->cap = ncap;
+  }
+  unsigned h = sp_strhash(k) & (unsigned)(ac->cap - 1);
+  while (ac->key[h] && !sp_streq(ac->key[h], k)) h = (h + 1) & (unsigned)(ac->cap - 1);
+  if (!ac->key[h]) {
+    ac->key[h] = sp_xstrdup(k);
+    ac->wid[h] = wid;
+    ac->count++;
+  } else if (wid == BIV_W_SHADOW) {
+    /* reopening or class/module definition leaves existing binding intact */
+  } else if (wid == BIV_W_AMBIG) {
+    ac->wid[h] = BIV_W_AMBIG;
+  } else if (ac->wid[h] == BIV_W_SHADOW) {
+    ac->wid[h] = wid;
+  } else if (ac->wid[h] != wid) {
+    ac->wid[h] = BIV_W_AMBIG;
+  }
+}
+static int biv_lookup_in_scope_ac(const NodeTable *nt, const BivAliasCache *ac,
+                                  const int *parent, int par_n, int site,
+                                  const char *rel, char *out, size_t cap) {
+  char frames[16][256];
+  int nf = biv_lex_frames(nt, parent, par_n, site, frames);
+  if (nf < 0) return 0;
+  if (nf > 0) {
+    const char *sep0 = strstr(rel, "::");
+    int head_len = sep0 ? (int)(sep0 - rel) : -1;
+    for (int i = 0; i < nf; i++) {
+      char wcand[512];
+      if (snprintf(wcand, sizeof wcand, "%s::*", frames[i]) < (int)sizeof wcand &&
+          biv_alias_get(ac, wcand) != BIV_W_NONE)
+        return 0;
+      char cand[512];
+      if (snprintf(cand, sizeof cand, "%s::%s", frames[i], rel) < (int)sizeof cand) {
+        if (head_len > 0) {
+          char hcand[512];
+          if (snprintf(hcand, sizeof hcand, "%s::%.*s", frames[i], head_len, rel) < (int)sizeof hcand &&
+              biv_alias_get(ac, hcand) != BIV_W_NONE)
+            return snprintf(out, cap, "%s", cand) < (int)cap;
+        } else if (biv_alias_get(ac, cand) != BIV_W_NONE) {
+          return snprintf(out, cap, "%s", cand) < (int)cap;
+        }
+      }
+    }
+  }
+  if (biv_alias_get(ac, "*") != BIV_W_NONE) return 0;
+  rel = biv_strip_root_object(rel);
+  return snprintf(out, cap, "%s", rel) < (int)cap;
+}
+typedef struct { int kind_idx; int id; } BivDefNode;
+static void biv_alias_put_kind(const NodeTable *nt, BivAliasCache *ac, const int *par, int par_n,
+                               int kind_idx, int id, const char *lhs) {
+  if (kind_idx == BIV_K_CLS || kind_idx == BIV_K_MOD) {
+    biv_alias_put(ac, lhs, BIV_W_SHADOW);
+  } else if (kind_idx == BIV_K_CW || kind_idx == BIV_K_CPW) {
+    int val = biv_const_write_unconditional(nt, par, par_n, id) ? id : BIV_W_AMBIG;
+    biv_alias_put(ac, lhs, val);
+  } else {
+    biv_alias_put(ac, lhs, BIV_W_AMBIG);
+  }
+}
+static void biv_alias_add_node(const NodeTable *nt, BivAliasCache *ac, const int *par, int par_n,
+                               int kind_idx, int id, int pass2,
+                               BivDefNode **defv, int *ndef, int *cdef) {
+  if (id < 0 || id >= par_n || par[id] < 0) return;
+  if (kind_idx == BIV_K_CW || kind_idx == BIV_K_COR || kind_idx == BIV_K_CAND ||
+      kind_idx == BIV_K_COP || kind_idx == BIV_K_CTGT) {
+    const char *nm = nt_str(nt, id, "name");
+    char pfx[256], lhs[512];
+    if (!nm || !*nm || biv_scope_prefix(nt, par, par_n, id, pfx, sizeof pfx) < 0) return;
+    if (pfx[0]) { if (snprintf(lhs, sizeof lhs, "%s::%s", pfx, nm) >= (int)sizeof lhs) return; }
+    else { if (snprintf(lhs, sizeof lhs, "%s", nm) >= (int)sizeof lhs) return; }
+    biv_alias_put_kind(nt, ac, par, par_n, kind_idx, id, lhs);
+    return;
+  }
+  int cp = (kind_idx == BIV_K_CLS || kind_idx == BIV_K_MOD) ? nt_ref(nt, id, "constant_path")
+         : (kind_idx == BIV_K_CPTGT) ? id : nt_ref(nt, id, "target");
+  char rel[256], pfx[256], lhs[512];
+  int rooted = 0;
+  if (cp < 0 || !biv_path_info(nt, cp, rel, sizeof rel, &rooted)) return;
+  if (rooted) {
+    if (snprintf(lhs, sizeof lhs, "%s", rel) >= (int)sizeof lhs) return;
+    biv_alias_put_kind(nt, ac, par, par_n, kind_idx, id, lhs);
+    return;
+  }
+  if (strstr(rel, "::") != NULL) {
+    if (!pass2) {
+      int np = biv_scope_prefix(nt, par, par_n, id, pfx, sizeof pfx);
+      if (np < 0) return;
+      if (np > 0) {
+        if (*ndef == *cdef) {
+          *cdef = *cdef ? *cdef * 2 : 16;
+          *defv = sp_xrealloc(*defv, sizeof **defv * (size_t)*cdef);
+        }
+        (*defv)[(*ndef)++] = (BivDefNode){ kind_idx, id };
+        return;
+      }
+      if (snprintf(lhs, sizeof lhs, "%s", biv_strip_root_object(rel)) >= (int)sizeof lhs) return;
+      biv_alias_put_kind(nt, ac, par, par_n, kind_idx, id, lhs);
+      return;
+    }
+    if (!biv_lookup_in_scope_ac(nt, ac, par, par_n, id, rel, lhs, sizeof lhs)) return;
+    biv_alias_put_kind(nt, ac, par, par_n, kind_idx, id, lhs);
+    return;
+  }
+  int np = biv_scope_prefix(nt, par, par_n, id, pfx, sizeof pfx);
+  if (np < 0) return;
+  if (pfx[0]) { if (snprintf(lhs, sizeof lhs, "%s::%s", pfx, rel) >= (int)sizeof lhs) return; }
+  else { if (snprintf(lhs, sizeof lhs, "%s", rel) >= (int)sizeof lhs) return; }
+  biv_alias_put_kind(nt, ac, par, par_n, kind_idx, id, lhs);
+}
+static void biv_alias_sync_cref(BivAliasCache *ac, const NodeTable *nt) {
+  int n[2];
+  const int *nodes[2];
+  unsigned g[2], jv[2];
+  for (int k = 0; k < 2; k++) {
+    nodes[k] = nt_nodes_of_kind(nt, g_biv_kinds[k], &n[k]);
+    g[k] = nt_kind_gen(nt, g_biv_kinds[k]);
+    jv[k] = nt_kind_join_ver(nt, g_biv_kinds[k]);
+  }
+  if (ac->cref_init && ac->cref_drop_ver == nt->kind_drop_ver &&
+      ac->cref_gen[0] == g[0] && ac->cref_gen[1] == g[1] &&
+      ac->cref_jver[0] == jv[0] && ac->cref_jver[1] == jv[1])
+    return;
+  int pure_append = ac->cref_init && ac->cref_drop_ver == nt->kind_drop_ver &&
+                    ac->cref_jver[0] == jv[0] && ac->cref_jver[1] == jv[1] &&
+                    n[0] >= ac->cref_len[0] && n[1] >= ac->cref_len[1] &&
+                    (g[0] - ac->cref_gen[0]) == (unsigned)(n[0] - ac->cref_len[0]) &&
+                    (g[1] - ac->cref_gen[1]) == (unsigned)(n[1] - ac->cref_len[1]);
+  if (!pure_append) {
+    ac->has_const_ref = 0;
+    ac->cref_len[0] = ac->cref_len[1] = 0;
+  }
+  for (int k = 0; k < 2 && !ac->has_const_ref; k++) {
+    for (int i = ac->cref_len[k]; i < n[k] && !ac->has_const_ref; i++) {
+      int id = nodes[k][i];
+      int v = (id >= 0 && id < nt->count) ? nt_ref(nt, id, "value") : -1;
+      if (v >= 0 && nt_is_const_ref_kind(nt_kind(nt, v))) ac->has_const_ref = 1;
+    }
+  }
+  ac->cref_init = 1;
+  ac->cref_drop_ver = nt->kind_drop_ver;
+  for (int k = 0; k < 2; k++) {
+    ac->cref_gen[k] = g[k];
+    ac->cref_jver[k] = jv[k];
+    ac->cref_len[k] = n[k];
+  }
+}
+static BivAliasCache *biv_alias_sync(const NodeTable *nt, int need_table) {
+  BivAliasCache *ac = &g_biv_alias;
+  if (ac->nt != nt) {
+    biv_alias_free(ac);
+    ac->nt = nt;
+  }
+  biv_alias_sync_cref(ac, nt);
+  if (!need_table) return ac;
+  const int *nodes[BIV_K_N];
+  int n[BIV_K_N];
+  unsigned g[BIV_K_N], jv[BIV_K_N];
+  int fresh = ac->table_built && ac->drop_ver == nt->kind_drop_ver &&
+              ac->sce_const_ver == g_sce_const_ver;
+  int pure_append = fresh;
+  for (int k = 0; k < BIV_K_N; k++) {
+    nodes[k] = nt_nodes_of_kind(nt, g_biv_kinds[k], &n[k]);
+    g[k] = nt_kind_gen(nt, g_biv_kinds[k]);
+    jv[k] = nt_kind_join_ver(nt, g_biv_kinds[k]);
+    if (fresh && (ac->gen[k] != g[k] || ac->jver[k] != jv[k])) fresh = 0;
+    if (pure_append && (ac->jver[k] != jv[k] || n[k] < ac->len[k] ||
+                        (g[k] - ac->gen[k]) != (unsigned)(n[k] - ac->len[k])))
+      pure_append = 0;
+  }
+  if (fresh) return ac;
+  if (!pure_append) {
+    for (int i = 0; i < ac->cap; i++) free(ac->key[i]);
+    free(ac->key); free(ac->wid);
+    ac->key = NULL; ac->wid = NULL; ac->count = 0; ac->cap = 0;
+    for (int k = 0; k < BIV_K_N; k++) ac->len[k] = 0;
+  }
+  int need_work = (!pure_append && g_sce_nconst > 0);
+  for (int k = 0; k < BIV_K_N && !need_work; k++) if (ac->len[k] < n[k]) need_work = 1;
+  if (need_work) {
+    const int *par = nt_parents((NodeTable *)nt);
+    int par_n = nt->count;
+    if (!pure_append) {
+      for (int i = 0; i < g_sce_nconst; i++) {
+        int st = g_sce_const[i].stmt;
+        const char *nm = g_sce_const[i].name;
+        int wid = g_sce_const[i].shadow ? BIV_W_SHADOW : BIV_W_AMBIG;
+        if (st < 0 || st >= par_n || par[st] < 0 || !nm || !*nm) continue;
+        char pfx[256], lhs[512];
+        if (nm[0] == ':' && nm[1] == ':') {
+          const char *raw = biv_strip_root_object(nm + 2);
+          if (!*raw || snprintf(lhs, sizeof lhs, "%s", raw) >= (int)sizeof lhs) continue;
+          biv_alias_put(ac, lhs, wid);
+          continue;
+        }
+        if (biv_scope_prefix(nt, par, par_n, st, pfx, sizeof pfx) < 0) continue;
+        if (pfx[0]) { if (snprintf(lhs, sizeof lhs, "%s::%s", pfx, nm) >= (int)sizeof lhs) continue; }
+        else { if (snprintf(lhs, sizeof lhs, "%s", nm) >= (int)sizeof lhs) continue; }
+        biv_alias_put(ac, lhs, wid);
+      }
+    }
+    BivDefNode *defv = NULL;
+    int ndef = 0, cdef = 0;
+    for (int k = 0; k < BIV_K_N; k++)
+      for (int i = ac->len[k]; i < n[k]; i++)
+        biv_alias_add_node(nt, ac, par, par_n, k, nodes[k][i], 0, &defv, &ndef, &cdef);
+    for (int i = 0; i < ndef; i++)
+      biv_alias_add_node(nt, ac, par, par_n, defv[i].kind_idx, defv[i].id, 1, NULL, NULL, NULL);
+    free(defv);
+  }
+  ac->table_built = 1;
+  ac->drop_ver = nt->kind_drop_ver;
+  ac->sce_const_ver = g_sce_const_ver;
+  for (int k = 0; k < BIV_K_N; k++) {
+    ac->gen[k] = g[k];
+    ac->jver[k] = jv[k];
+    ac->len[k] = n[k];
+  }
+  return ac;
+}
+static int biv_alias_get(const BivAliasCache *ac, const char *qname) {
+  if (!qname || !ac->cap) return BIV_W_NONE;
+  for (unsigned h = sp_strhash(qname) & (unsigned)(ac->cap - 1); ac->key[h];
+       h = (h + 1) & (unsigned)(ac->cap - 1))
+    if (sp_streq(ac->key[h], qname)) return ac->wid[h];
+  return BIV_W_NONE;
+}
+static int biv_lookup_in_scope(const NodeTable *nt, const int *parent, int par_n, int site,
+                               const char *rel, char *out, size_t cap) {
+  BivAliasCache *ac = biv_alias_sync(nt, 1);
+  return biv_lookup_in_scope_ac(nt, ac, parent, par_n, site, rel, out, cap);
+}
+static const char *biv_resolve_qname(const NodeTable *nt, const int *parent, int par_n,
+                                     int site, const char *qname, char *out, size_t cap) {
+  if (!qname) return NULL;
+  if (biv_mode(qname) != BIV_NONE) {
+    if (snprintf(out, cap, "%s", qname) >= (int)cap) return NULL;
+    return out;
+  }
+  if (!biv_alias_sync(nt, 0)->has_const_ref) return NULL;
+  BivAliasCache *ac = biv_alias_sync(nt, 1);
+  char cur[256];
+  if (snprintf(cur, sizeof cur, "%s", qname) >= (int)sizeof cur) return NULL;
+  int at = site;
+  for (int d = 0; d < 64; d++) {
+    if (biv_mode(cur) != BIV_NONE) {
+      if (snprintf(out, cap, "%s", cur) >= (int)cap) return NULL;
+      return out;
+    }
+    const char *sep = strrchr(cur, ':');
+    if (sep && sep > cur && sep[-1] == ':') {
+      char wbuf[256];
+      if (snprintf(wbuf, sizeof wbuf, "%.*s::*", (int)(sep - cur - 1), cur) < (int)sizeof wbuf &&
+          biv_alias_get(ac, wbuf) != BIV_W_NONE)
+        return NULL;
+    } else if (biv_alias_get(ac, "*") != BIV_W_NONE) {
+      return NULL;
+    }
+    int wid = biv_alias_get(ac, cur);
+    if (wid < 0) return NULL;
+    if (at >= 0 && biv_node_before(nt, ac, parent, par_n, at, wid)) return NULL;
+    int v = nt_ref(nt, wid, "value");
+    if (v < 0 || !nt_is_const_ref_kind(nt_kind(nt, v))) return NULL;
+    char rel[256], next[256];
+    int rooted = 0;
+    if (!biv_path_info(nt, v, rel, sizeof rel, &rooted)) return NULL;
+    if (rooted) {
+      if (snprintf(next, sizeof next, "%s", rel) >= (int)sizeof next) return NULL;
+    } else if (!biv_lookup_in_scope(nt, parent, par_n, wid, rel, next, sizeof next)) {
+      return NULL;
+    }
+    at = wid;
+    snprintf(cur, sizeof cur, "%s", next);
+  }
+  return NULL;
+}
+static const char *biv_class_builtin(const NodeTable *nt, const int *parent, int par_n, int cls_node,
+                                     char *out, size_t cap) {
+  int cp = nt_ref(nt, cls_node, "constant_path");
+  char rel[256], qn[256];
+  int rooted = 0;
+  if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) return NULL;
+  if (!biv_path_info(nt, cp, rel, sizeof rel, &rooted)) return NULL;
+  if (rooted) return biv_resolve_qname(nt, parent, par_n, cls_node, rel, out, cap);
+  if (strstr(rel, "::") == NULL) {
+    if (!biv_alias_sync(nt, 0)->has_const_ref) {
+      if (biv_mode(rel) == BIV_NONE || biv_nested(nt, parent, cls_node)) return NULL;
+      if (snprintf(out, cap, "%s", rel) >= (int)cap) return NULL;
+      return out;
+    }
+    char pfx[256];
+    int np = biv_scope_prefix(nt, parent, par_n, cls_node, pfx, sizeof pfx);
+    if (np < 0) return NULL;
+    if (pfx[0]) { if (snprintf(qn, sizeof qn, "%s::%s", pfx, rel) >= (int)sizeof qn) return NULL; }
+    else { if (snprintf(qn, sizeof qn, "%s", rel) >= (int)sizeof qn) return NULL; }
+    return biv_resolve_qname(nt, parent, par_n, cls_node, qn, out, cap);
+  }
+  if (!biv_alias_sync(nt, 0)->has_const_ref && strncmp(rel, "Object::", 8) != 0) return NULL;
+  if (!biv_lookup_in_scope(nt, parent, par_n, cls_node, rel, qn, sizeof qn)) return NULL;
+  return biv_resolve_qname(nt, parent, par_n, cls_node, qn, out, cap);
+}
+static const char *biv_resolve_from_node(const NodeTable *nt, const int *parent, int par_n, int site,
+                                         int cp, char *out, size_t cap) {
+  char rel[256], qn[256];
+  int rooted = 0;
+  if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) return NULL;
+  if (!biv_path_info(nt, cp, rel, sizeof rel, &rooted)) return NULL;
+  if (rooted) return biv_resolve_qname(nt, parent, par_n, site, rel, out, cap);
+  if (biv_mode(rel) == BIV_NONE && strncmp(rel, "Object::", 8) != 0 &&
+      !biv_alias_sync(nt, 0)->has_const_ref) return NULL;
+  if (!biv_lookup_in_scope(nt, parent, par_n, site, rel, qn, sizeof qn)) return NULL;
+  return biv_resolve_qname(nt, parent, par_n, site, qn, out, cap);
+}
 /* rbself_module_host_in(c, nt, n0, mod, 1), from the index */
-static const char *biv_host_of(NodeTable *nt, const BivHosts *h, const char *mod) {
+static const char *biv_host_of(NodeTable *nt, const BivHosts *h, int n0, const char *mod,
+                               char *host_out, size_t host_cap) {
   const char **at = mod && h->nr ? bsearch(&mod, h->rn, (size_t)h->nr, sizeof(*h->rn), sp_str_ptr_cmp) : NULL;
   if (!at) return NULL;
   int lo = 0, hi = h->nmix;
   while (lo < hi) { int md = (lo + hi) / 2; if (strcmp(h->mix[md].name, mod) < 0) lo = md + 1; else hi = md; }
-  const char *host = NULL;
-  int used = 0, others = 0;
+  int has_host = 0, used = 0, others = 0;
+  host_out[0] = 0;
   for (int e = lo; e < h->nmix && sp_streq(h->mix[e].name, mod);) {
     int id = h->mix[e].call, names = 0;
     while (e < h->nmix && h->mix[e].call == id && sp_streq(h->mix[e].name, mod)) { names++; e++; }
     used += names;
     const char *nm = nt_str(nt, id, "name");
     if (sp_streq(nm, "extend")) return NULL;
+    char tbuf[256];
     const char *target = NULL;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0) {
-      target = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-      if (target && biv_has(h->own, h->nown, target) && biv_nested(nt, h->parent, id)) return NULL;
+      target = biv_resolve_from_node(nt, h->parent, n0, id, recv, tbuf, sizeof tbuf);
+      if (!target) {
+        const char *raw = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+        if (!raw) return NULL;
+        if (biv_has(h->own, h->nown, raw) && biv_nested(nt, h->parent, id)) return NULL;
+        if (biv_mode(raw) != BIV_NONE) { others = 1; continue; }
+        target = raw;
+      }
     }
     else if (h->owner[id] >= 0) {
       int m = h->owner[id];
-      target = biv_nested(nt, h->parent, m) ? NULL : class_def_name(nt, m);
-      if (!target) return NULL;
+      target = biv_class_builtin(nt, h->parent, n0, m, tbuf, sizeof tbuf);
+      if (!target) {
+        const char *bn = biv_nested(nt, h->parent, m) ? NULL : class_def_bare_name(nt, m);
+        if (!bn || biv_mode(bn) != BIV_NONE) return NULL;
+        target = bn;
+      }
     }
     /* (a top-level `include M` is Object's: main.include is Object.include) */
     else if (sp_streq(nm, "include") && h->parent[id] >= 0 && nt_kind(nt, h->parent[id]) == NK_StatementsNode &&
@@ -76890,27 +77578,33 @@ static const char *biv_host_of(NodeTable *nt, const BivHosts *h, const char *mod
     if (!target) return NULL;
     /* a program class beside Object: Object's methods run with any value as self, and so reach its
        instances too, through the reflective setter that writes each class's own slot */
-    if (!rbself_builtin(target) && !sp_streq(target, "Proc") && !sp_streq(target, "Object")) { others = 1; continue; }
-    if (host && !sp_streq(host, target)) return NULL;
-    host = target;
+    if (!rbself_builtin(target) && !is_builtin_exception_name(target) &&
+        !sp_streq(target, "Proc") && !sp_streq(target, "Object")) { others = 1; continue; }
+    if (has_host && !sp_streq(host_out, target) &&
+        !(is_builtin_exception_name(host_out) && is_builtin_exception_name(target))) return NULL;
+    if (!has_host) { snprintf(host_out, host_cap, "%s", target); has_host = 1; }
   }
   if (h->reads[at - h->rn] != used) return NULL;
-  if (others && (!host || !sp_streq(host, "Object"))) return NULL;
-  return host;
+  if (others && (!has_host || !sp_streq(host_out, "Object"))) return NULL;
+  return has_host ? host_out : NULL;
 }
 
 /* The family (biv_family) of the builtin a program class `m` descends
    from through the program's own classes (`class Stack < Base`, `class
    Base < Array`), BIVF_NONE for none */
 static int biv_sub_family(Compiler *c, NodeTable *nt, int m, const int *sub, int ns) {
-  int sc = class_def_super(nt, m);
+  int sc = class_def_super(nt, m), cur_m = m;
   for (int hop = 0; sc >= 0 && hop < 32; hop++) {
     const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? key_name(c, sc) : NULL;
-    if (!sn) return BIVF_NONE;
     int next = -1;
-    for (int k = 0; k < ns && next < 0; k++)
+    for (int k = 0; sn && k < ns && next < 0; k++)
       if (sp_streq(class_def_name(nt, sub[k]), sn)) next = sub[k];
-    if (next < 0) return biv_family(sn);
+    if (next < 0) {
+      char sbuf[256];
+      const char *res = biv_resolve_from_node(nt, nt_parents(nt), nt->count, cur_m, sc, sbuf, sizeof sbuf);
+      return biv_family(res);
+    }
+    cur_m = next;
     sc = class_def_super(nt, next);
   }
   return BIVF_NONE;
@@ -77126,15 +77820,10 @@ int desugar_builtin_ivars_at(Compiler *c, LowerCtx *lc, int id) {
   int owner = lc->owner;
   if (owner < 0 || !class_def_opens_frame(nt, owner) || class_def_is_module(nt, owner) ||
       class_def_super(nt, owner) >= 0 || class_def_body(nt, owner) != lc->body) return 0;
-  int cp = nt_ref(nt, owner, "constant_path");
-  /* (`class ::Hash` is the builtin wherever it is written) */
-  int rooted = cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") < 0;
-  if (cp < 0 || (nt_kind(nt, cp) != NK_ConstantReadNode && !rooted)) return 0;
-  const char *cn = rooted ? nt_str(nt, cp, "name") : key_name(c, cp);
+  char cnbuf[256];
+  const char *cn = biv_class_builtin(nt, nt_parents(nt), nt->count, owner, cnbuf, sizeof cnbuf);
   int mode = cn ? biv_mode(cn) : BIV_NONE;
   if (mode == BIV_NONE) return 0;
-  /* `module Text; class String` is the program's own class */
-  if (!rooted && biv_nested(nt, lower_parents(c, lc), owner)) return 0;
   int before = nt->count;
   g_biv_collect = mode == BIV_TABLE ? biv_family(cn) : BIVF_NONE;
   biv_stmt_defs(c, nt, id, mode);
@@ -77144,9 +77833,19 @@ int desugar_builtin_ivars_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+static int biv_def_in_class(Compiler *c, int cls_node, int d) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char cnbuf[256];
+  const char *cn = biv_class_builtin(nt, nt_parents(nt), nt->count, cls_node, cnbuf, sizeof cnbuf);
+  return cn ? desugar_builtin_ivars_def(c, cn, d) : 0;
+}
+
 /* See analyze_internal.h. */
 int desugar_builtin_ivars_def(Compiler *c, const char *cn, int d) {
   NodeTable *nt = (NodeTable *)c->nt;
+  char cnbuf[256];
+  if (cn && biv_mode(cn) == BIV_NONE)
+    cn = biv_resolve_qname(nt, nt_parents(nt), nt->count, d, cn, cnbuf, sizeof cnbuf);
   int mode = cn ? biv_mode(cn) : BIV_NONE;
   if (mode == BIV_NONE || d < 0 || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return 0;
   int before = nt->count;
@@ -77245,9 +77944,10 @@ int desugar_builtin_ivars(Compiler *c) {
   for (int m = 0; m < n0; m++) {
     if (!class_def_opens_frame(nt, m) || class_def_super(nt, m) >= 0) continue;
     int cp = nt_ref(nt, m, "constant_path");
-    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
-    const char *fam_of = key_name(c, cp);
-    int mode = biv_mode(fam_of);
+    if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) continue;
+    char fam_buf[256];
+    const char *fam_of = biv_class_builtin(nt, hosts.parent, n0, m, fam_buf, sizeof fam_buf);
+    int mode = fam_of ? biv_mode(fam_of) : BIV_NONE;
     /* a module mixed into one builtin class alone (rbself_module_host):
        its methods and attr_* run with that builtin value as self, so they
        read and write the value's instance variables as a reopening's do
@@ -77255,14 +77955,15 @@ int desugar_builtin_ivars(Compiler *c) {
        Object too, as a reopening of Object's methods do */
     if (class_def_is_module(nt, m) && mode != BIV_OBJECT) {
       const char *mn = class_def_bare_key(c, m);
-      const char *host = mn && !biv_has(hosts.mf, hosts.nmf, mn) ? biv_host_of(nt, &hosts, mn) : NULL;
+      const char *host = mn && !biv_has(hosts.mf, hosts.nmf, mn)
+                         ? biv_host_of(nt, &hosts, n0, mn, fam_buf, sizeof fam_buf) : NULL;
       mode = host ? biv_mode(host) : BIV_NONE;
       fam_of = host;
     }
     int body = class_def_body(nt, m);
     if (mode == BIV_NONE || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
-    /* `module Text; class String` is the program's own class */
-    if (biv_nested(nt, hosts.parent, m)) continue;
+    /* nested modules are not top-level builtin module hosts */
+    if (class_def_is_module(nt, m) && biv_nested(nt, hosts.parent, m)) continue;
     int bn = 0; const int *bs0 = nt_arr(nt, body, "body", &bn);
     /* (an attr_* whose value is assigned, `x = attr_writer :a`, first a statement of its own ahead of the
        assignment, which takes the names' Array: the declaration then becomes the defs below) */
@@ -80201,6 +80902,8 @@ void analyze_desugar_caches_free(Compiler *c) {
   sce_pending_clear();
   free(g_sce_pend); g_sce_pend = NULL; g_sce_cpend = 0;
   free(g_sce_vis); g_sce_vis = NULL; g_sce_cvis = 0;
+  free(g_sce_const); g_sce_const = NULL; g_sce_cconst = 0;
+  biv_alias_free(&g_biv_alias);
   sce_text_names_clear();
   free(g_sce_tn); g_sce_tn = NULL; g_sce_ctn = 0;
   free(g_ena); g_ena = NULL;

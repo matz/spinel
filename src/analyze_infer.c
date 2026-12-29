@@ -12077,9 +12077,13 @@ static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, con
   }
   /* a method a reopening of a builtin exception class defined, reached on a
      base-typed exception or on a user subclass instance whose own chain
-     lacks it (`class Exception; def as_json`) */
-  if (recv >= 0 && (rt == TY_EXCEPTION ||
-                    (ty_is_object(rt) && cplan_exc_object_reopened(c, id, ty_object_class(rt), name)))) {
+     lacks it (`class Exception; def as_json`). Zero-argument #message and
+     #to_s run through sp_user_exc_message_v / sp_user_exc_to_s_v instead,
+     which return the stored String for exception classes outside the
+     reopening. */
+  if (recv >= 0 && !(is_exception_message(name) && argc == 0 && nt_ref(nt, id, "block") < 0) &&
+      (rt == TY_EXCEPTION ||
+       (ty_is_object(rt) && cplan_exc_object_reopened(c, id, ty_object_class(rt), name)))) {
     /* the runtime class picks among several definers, so the call answers
        what they all do, or a boxed value when they disagree */
     int n;
@@ -12111,7 +12115,7 @@ static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, con
     /* On a receiver whose class is only known at run time, any exception in the
        program may be the one answering: when some subclass carries a non-String
        out of #message, the query is a union and rides the boxed dispatcher. */
-    if (rt == TY_EXCEPTION && (is_exception_message(name)) &&
+    if ((rt == TY_EXCEPTION || ty_is_object(rt)) && (is_exception_message(name)) &&
         exc_has_nonstring_msg_override(c))
       { *out = TY_POLY; return 1; }
     if (sp_streq(name, "message") || sp_streq(name, "to_s") ||

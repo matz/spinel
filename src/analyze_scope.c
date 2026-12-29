@@ -8082,7 +8082,7 @@ void register_attr_versions(Compiler *c) {
     /* (a builtin's reopening keeps its value's instance variables apart from
        any class's fields: the def reads and writes them as the reopening's
        own defs do) */
-    else desugar_builtin_ivars_def(c, c->classes[a[i].cls].name, def);
+    else desugar_builtin_ivars_def(c, class_ruby_name(c, a[i].cls), def);
     comp_grow_node_arrays(c);
     walk_scope(c, def, c->nscope[a[i].node], a[i].cls);
     if (e >= c->nscopes || c->scopes[e].def_node != def) continue;

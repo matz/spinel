@@ -7238,15 +7238,21 @@ static SP_O0_INLINE const char *sp_poly_elem_s(sp_RbVal v) {
    to the variant's kind ("z" stored as 0). A typed key or value has no nil:
    a hash that stores one is poly (the analysis widens it). */
 SP_NORETURN SP_COLD void sp_raise_typed_hash_part(sp_RbVal v, const char *part, const char *kind);   /* lib/sp_poly_cold.c */
-static SP_O0_INLINE sp_int sp_poly_hval_i(sp_RbVal v) {
+/* A promoted Integer can still fit a word, including INTPTR_MIN
+   whose magnitude keeps it boxed as a Bignum. */
+static SP_O0_INLINE sp_int sp_poly_hash_integer(sp_RbVal v, const char *part) {
   if (v.tag == SP_TAG_INT) return v.v.i;
-  sp_raise_typed_hash_part(v, "value", "Integer");
+  if (v.tag == SP_TAG_BIGINT && sp_bigint_fits_int((sp_Bigint *)v.v.p))
+    return (sp_int)sp_bigint_to_int((sp_Bigint *)v.v.p);
+  sp_raise_typed_hash_part(v, part, "Integer");
+}
+static SP_O0_INLINE sp_int sp_poly_hval_i(sp_RbVal v) {
+  return sp_poly_hash_integer(v, "value");
 }
 /* ...with its nil, for the store that keeps one (DESIGN.md D3b-ii) */
 static SP_O0_INLINE sp_oint sp_poly_hval_oi(sp_RbVal v) {
-  if (v.tag == SP_TAG_INT) return sp_oint_of(v.v.i);
   if (v.tag == SP_TAG_NIL) return sp_oint_nil();
-  sp_raise_typed_hash_part(v, "value", "Integer");
+  return sp_oint_of(sp_poly_hval_i(v));
 }
 static SP_O0_INLINE sp_float sp_poly_hval_f(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) return v.v.f;
@@ -7259,8 +7265,7 @@ static sp_strelem sp_poly_hval_e(sp_RbVal v) {
   sp_raise_typed_hash_part(v, "value", "String");
 }
 static SP_O0_INLINE sp_int sp_poly_hkey_i(sp_RbVal v) {
-  if (v.tag == SP_TAG_INT) return v.v.i;
-  sp_raise_typed_hash_part(v, "key", "Integer");
+  return sp_poly_hash_integer(v, "key");
 }
 /* An Integer-keyed table's lookup key from a Bignum slot or a boxed value:
    the Integer when an sp_int holds it, else the nil key no entry matches */

@@ -7655,7 +7655,7 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(%s); _t%d++) {\n",
                t, t, k, rb.p ? rb.p : "NULL", t);
   if (p0 && zlv0 && !p1n) {
-    /* SOLO param: the boxed [e1, e2] tuple (two params auto-splat it) */
+    /* SOLO param: the [e1, e2] tuple in the parameter's form (two params auto-splat it) */
     int tpz = ++g_tmp;
     char s1[512], s2[512];
     iter_zip_elem_expr(s1, sizeof s1, recv_poly, 0, rt, k, rb.p, t, tzn);
@@ -7671,7 +7671,11 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
       buf_printf(&bx, "%s(sp_%sArray_oget(%s, _t%d))", oint_box(et2), k2, ob.p, t);
     else emit_boxed_text(c, et2, s2, &bx);
     buf_printf(b, "sp_PolyArray_push(_t%d, %s); ", tpz, bx.p ? bx.p : ""); free(bx.p);
-    buf_printf(b, "sp_box_poly_array(_t%d); });\n", tpz);
+    char row[16]; snprintf(row, sizeof row, "_t%d", tpz);
+    /* (a row just built is never nil: boxed without the test) */
+    if (zlv0->type == TY_POLY) buf_printf(b, "sp_box_poly_array(%s)", row);
+    else emit_zip_block_param(c, zlv0->type, TY_POLY_ARRAY, row, b);
+    buf_puts(b, "; });\n");
   }
   else if (p0 && zlv0) {
     char src[512];

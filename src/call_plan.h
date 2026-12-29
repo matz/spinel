@@ -1070,6 +1070,12 @@ int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cel
 /* The test, a new node, that the method_missing class k's instances fall to has been defined, where call id may run
    ahead of its def (id -1: some call may): -1 where it is there at each, the class has none, or no one cell tells */
 int cplan_late_hook_guard(Compiler *c, int id, int k);
+/* ...and whether there is such a test */
+int cplan_hook_may_be_late(Compiler *c, int id, int k);
+/* ...and the test for class k's own class-side method_missing */
+int cplan_late_class_hook_guard(Compiler *c, int id, int k);
+/* ...the version cell it reads, into cell, and the value it must have reached; 0 where there is no such test */
+int cplan_late_class_hook_cell(Compiler *c, int id, int k, char cell[32]);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);

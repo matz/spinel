@@ -1,0 +1,4 @@
+undefined method 'zork' for class A
+undefined method 'zork' for an instance of Integer
+[:klass, "A", :zork, [0]]
+undefined method 'zork' for an instance of Integer

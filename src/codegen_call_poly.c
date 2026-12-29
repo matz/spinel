@@ -1313,7 +1313,7 @@ static int emit_poly_collection_method(Compiler *c, int id, const char *name, in
 
 int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || repr_of(c, recv).kind != RK_BOXED || !name) return 0;
   /* a block is no bar to a reader that leaves it unused (`public_send(*args, &blk)` reaching to_s) */
@@ -5571,7 +5571,7 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   poly_specials0(c, id, name, &ps);
   /* Open the switch if any candidate matches, any user class owns the name
      (even at a different arity), or any special builtin arm applies. */
-  if (!((ps.ncand > 0 && !cplan_facts_builtin(c, id)) || poly_dispatch_name_taken(c, id, name) || ps.lengthlike || ps.pred ||
+  if (!((ps.ncand > 0 && !cplan_facts_builtin(c, id)) || poly_dispatch_name_taken(c, id, name) || cplan_writer_misses(c, id, name) || ps.lengthlike || ps.pred ||
         ps.class_named || ps.class_reflect || ps.ostruct || ps.io_rewind ||
         ps.poly_to_a || ps.poly_to_h || boxed_stat_reader(name)))
     return 0;
@@ -5909,7 +5909,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
                                        int recv, int argc, const int *argv, Buf *b) {
   PolySpecialsN ps;
   poly_specials_n(c, id, name, argc, argv, &ps);
-  if (!(ps.ncand > 0 || poly_dispatch_name_taken(c, id, name) || ps.index || ps.pdelete ||
+  if (!(ps.ncand > 0 || poly_dispatch_name_taken(c, id, name) || cplan_writer_misses(c, id, name) || ps.index || ps.pdelete ||
         ps.pdig || ps.pvalues_at || ps.pfirstn || ps.include || ps.fetch || ps.push ||
         ps.unshift || ps.pjoin || ps.ppack || ps.pred || ps.strftime || ps.intersect ||
         ps.arr_index || ps.cover || ps.gcdlcm || ps.pmerge || ps.ctryconv || ps.strsetop_n ||
@@ -6057,7 +6057,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
   if (g_arm.pd_skip == id) return 0;
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return 1;
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);

@@ -84,6 +84,9 @@ int method_receiver_lookup(Compiler *c, int recv);   /* the lookup whose receive
 int proc_method_targets_known(Compiler *c, int recv);
 int local_sole_range_shape(Compiler *c, int recv);
 int local_sole_range_scoped(Compiler *c, int recv);  /* ...passing over same-name locals of scopes that cannot reach it */
+int an_range_node_ends(Compiler *c, int n);          /* literal or single-def local Range with finite non-nil ends */
+int an_range_shape_may_be_open(Compiler *c, int recv); /* literal or single-def local Range that may be open or Float-ended */
+int an_range_end_integer(Compiler *c, int n);        /* Range end shown to be Integer/Bignum (or nil), never Float/Object */
 int const_array_elems_all_int_array(Compiler *c, const char *cname);
 int *an_parent_map(const NodeTable *nt);
 /* May the object const_get call `id` answers be changed or handed on to code that changes it (analyze_desugar_sce.c)?
@@ -512,7 +515,7 @@ int an_name_binder_free(Compiler *c, const char *name);
    member make a method `name`, nor a method_missing def take its calls (NB_MM: a method_missing counts)? */
 enum { NB_MM = 1, NB_NO_DEFS = 2 };
 int an_name_maker_free(Compiler *c, const char *name, unsigned how);
-/* Does no object have a method `name`: no core class has it, and the program can make it nowhere? (analyze.c) */
+/* Does no object have a method `name`: no core class has it, and the program can make it nowhere? (analyze_method_obj.c) */
 int an_name_never_made(Compiler *c, const char *name);
 int an_native_defines_method(Compiler *c, const char *name);
 int an_user_recv_defines_method(Compiler *c, const char *name);
@@ -1736,7 +1739,7 @@ void rest_param_copy_name(char *out, size_t cap, const char *rp);   /* the local
 int fwd_fixed_call_arity(const NodeTable *nt, const char *name);   /* the one positional count every call of a `...` forwarder passes, -1 when they differ or pass a splat or keywords, -2 for no call */
 int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, int *hi);   /* the counts the calls of a `...` forwarder pass, *lo..*hi (*lo > *hi for none); with kw_one literal keywords are one Hash; 0 for a splat, a `...`, keywords without kw_one, or a `**` */
 int desugar_dynamic_method(Compiler *c);
-/* analyze.c: `x.method(..)` on a boxed x split on the classes with a `method` of their own (sym NULL: a run-time name) */
+/* analyze_method_obj.c: `x.method(..)` on a boxed x split on the classes with a `method` of their own (sym NULL: a run-time name) */
 int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind rt);
 void bsu_tab_free(void);
 int desugar_method_call_runtime_name(Compiler *c);
@@ -1806,14 +1809,12 @@ int disp_raise_undefined_on(Compiler *c, int cls, const char *name, int recv, co
 int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
-int disp_raise_no_method_args(Compiler *c, const char *name, const char *msg, int args, int ar, int vcall);
 /* The raise of the NoMethodError a call of `name` with no argument meets on class cls's side sg that has no such
    method, its message as CRuby's (call_plan.c) */
 int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_raise_no_method_self_args(Compiler *c, const char *name, const char *head, int inst, int args, int ar, int vcall);
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall);
-int disp_raise_no_method_recv_desc_args(Compiler *c, const char *name, const char *head, int args, int ar, int vcall);
 int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv);
 int disp_rescue_no_method(Compiler *c, int body, int answer);
 int disp_forward_call(NodeTable *nt, const char *callee, int ar, int blk);
@@ -2007,6 +2008,7 @@ int desugar_dead_load_error_rescue(Compiler *c);
 int desugar_readers_over_inherited_defs(Compiler *c);
 int desugar_const_vis_word_locals(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
+int desugar_record_to_h_super(Compiler *c);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
 int desugar_include_math_methods(Compiler *c, HostStep *h);

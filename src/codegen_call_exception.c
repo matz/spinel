@@ -18,7 +18,7 @@
    any other operand "exception class/object expected", as CRuby words them */
 static const char *raise_operand_bad_msg(const NodeTable *nt, int v) {
   v = nt_paren_single(nt, v);
-  return v >= 0 && nt_int(nt, v, "raise_exc_call", 0) ? "exception object expected" : "exception class/object expected";
+  return v >= 0 && nt_pass_flag(nt, v, NT_PF_RAISE_EXC_CALL) ? "exception object expected" : "exception class/object expected";
 }
 static void emit_exc_own_render_raw(Compiler *c, int id, int recv, int xcm, const CallPlan *plan, Buf *b) {
   int own = plan->mi;
@@ -597,16 +597,17 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
   int opt = exc_attr_written(c, name, argc) && repr_opt_producer(c, id);
   ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_POLY);
   int sv_skip = exc_um_skip; exc_um_skip = id;
-  int sn = nt_safe_nav(c->nt, id);
+  int sn = comp_safe_nav(c, id);
   int sv_sn = g_cg.arm.sn_skip;
   TyKind at = repr_as_ty(c, id);
   int so = oint_kind(at) && (sn ? repr_opt_producer(c, id) : opt);
+  int sn_tok = -1;
   if (sn) {
     const char *nv = nil_value(at);
     buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %s : ", tv,
                so ? oint_nil(at) : nv ? nv : default_value_from_compiler(c, at));
     g_cg.arm.sn_skip = id;
-    nt_set_safe_nav((NodeTable *)c->nt, id, 0);
+    sn_tok = view_push_sn_hide(c, id);
   }
   if (is_exception_full_message(name)) {   /* (its keywords' setup reads the boxed receiver) */
     Buf call = {0}, pre = {0};
@@ -619,7 +620,7 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
   }
   else if (so) emit_oint_expr(c, id, at, b);
   else emit_expr(c, id, b);
-  if (sn) nt_set_safe_nav((NodeTable *)c->nt, id, 1);
+  if (sn_tok >= 0) view_pop(c, sn_tok);
   g_cg.arm.sn_skip = sv_sn;
   exc_um_skip = sv_skip;
   view_unwind(vm);
@@ -1555,7 +1556,7 @@ static int nomethod_out_of_line(Compiler *c, int call, int *self, const int **el
   if (call < 0 || !nt_int(nt, call, "disp_nomethod", 0)) return 0;
   int argc = 0;
   const int *argv = call_args(nt, call, &argc);
-  if (argc >= 1 && nt_int(nt, argv[0], "disp_recv_desc", 0)) return 0;
+  if (argc >= 1 && nt_pass_flag(nt, argv[0], NT_PF_DISP_RECV_DESC)) return 0;
   int kn = 0;
   const int *ke = nt_arr(nt, argv[3], "elements", &kn);
   *self = nt_ref(nt, ke[0], "value");
@@ -1614,7 +1615,7 @@ int emit_exc_new_kw(Compiler *c, const char *cn, int argc, const int *argv, Buf 
      takes #private_call? as the fourth positional argument. */
   int named = key < 0 && is_name_error_class(cn);
   int nomethod = named && is_no_method_error_class(cn);
-  int recv_desc = named && argc >= 2 && nt_int(nt, argv[0], "disp_recv_desc", 0);
+  int recv_desc = named && argc >= 2 && nt_pass_flag(nt, argv[0], NT_PF_DISP_RECV_DESC);
   int te = ++g_tmp, tm = argc >= 2 ? ++g_tmp : -1;
   int tn = -1, ta = -1, tp = -1, tr = -1;
   buf_puts(b, "({ ");

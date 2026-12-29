@@ -696,6 +696,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     if (!single && fx_singleton_frozen(rv)) fx_raise_frozen(rv);
     if (!k) k = fx_singleton_of(rv, 1);
     if (!k) sp_raise_cls("TypeError", "can't define singleton");
+    fx_redefines_compiled(k, single, name, &def->base, FX_OVER_ALL);
     FxMethod *sm = fx_method_new(FX_M_DEF, name, def, 0, k);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
@@ -708,6 +709,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     int own_class = f->self.tag == SP_TAG_NIL || f->self.tag == SP_TAG_BOOL;
     FxClass *sk = own_class ? fx_class_of(f->self) : fx_singleton_of(f->self, 1);
     if (!sk) sp_raise_cls("TypeError", "can't define singleton");
+    fx_redefines_compiled(sk, 0, name, &def->base, FX_OVER_ALL);
     FxMethod *sm = fx_method_new(FX_M_DEF, name, def, 0, sk);
     sm->lexical = f->cref;
     sm->nest = fx_frame_nest(f);
@@ -718,6 +720,7 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
   /* in class << obj of a frozen object */
   sp_RbVal of;
   if (k->singleton && !k->attached && fx_singleton_owner(k, &of) && fx_singleton_frozen(of)) fx_raise_frozen(of);
+  fx_redefines_compiled(k, f->singleton_defs == 1 || f->singleton_defs == 4, name, &def->base, FX_OVER_ALL);
   FxMethod *m = fx_method_new(FX_M_DEF, name, def, 0, k);
   m->lexical = f->cref;
   m->nest = fx_frame_nest(f);
@@ -1479,10 +1482,11 @@ static void fx_proc_scan(void *p) {
   /* (and the $~ box of the frame it was written in, which outlives it) */
   if (b->re_home) sp_gc_mark(b->re_home);
   /* the Proc of a Method keeps the Method, the Proc of a block of native
-     code keeps the Proc of the runtime, and the Proc of the block of
-     with_index keeps its context */
+     code keeps the Proc of the runtime, and the Proc of a with_index or
+     slice callback keeps its context */
   if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step ||
-      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step)
+      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step ||
+      b->cfn == fx_slice_step || b->cfn == fx_slice_collect_step)
     sp_gc_mark(b->ctx);
   /* a dup keeps its origin, by which the runtime compares two Procs */
   if (((FxProc *)p)->p.origin) sp_gc_mark(((FxProc *)p)->p.origin);

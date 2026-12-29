@@ -2626,7 +2626,7 @@ static int sn_args_run_late(Compiler *c, int id, int recv) {
 int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   /* Safe navigation &. : nil receiver -> return nil/0; non-nil -> emit conditional */
   {
-    if (recv >= 0 && nt_safe_nav(nt, id)) {
+    if (recv >= 0 && comp_safe_nav(c, id)) {
       int lzsrc = an_lazy_sn_guard_src(c, id);
       if (lzsrc >= 0) recv = lzsrc;
       Repr rrr = repr_of(c, recv);
@@ -4055,20 +4055,21 @@ void emit_exc_user_cls_id(const char *p, Buf *b) {
   buf_printf(b, "sp_exc_user_cls_id(sp_box_obj((void *)%s, SP_BUILTIN_EXCEPTION))", p);
 }
 
-/* A presence flag is read after allocating the result Array, so its receiver
-   must stay live across that allocation. */
+/* A presence test or dynamic ivar lookup reads the receiver after allocating
+   the result Array, so a heap receiver stays rooted across that allocation. */
 int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
   ClassInfo *ivc = &c->classes[ivcid];
   int tia = ++g_tmp;
   /* an ivar nothing has set yet is not listed (ivar_set_kind): its
      slot is read off the receiver, held once */
-  int any1 = 0, tracked = 0;
+  int any1 = 0;
   for (int ji = ivc->is_struct ? ivc->nmembers : 0; ji < ivc->nivars; ji++) {
     if (!comp_ivar_on(ivc, ji, IVS_INST)) continue;
     int kind = ivar_set_kind(c, ivcid, ivc->ivars[ji]);
-    any1 |= kind & 1;
-    tracked |= kind == 3;
+    any1 |= (kind & 1) || poly_ivar_unset_marked(c, ivcid, ji);
   }
+  int ranked = (ivar_order(c, ivcid) == IVAR_ORD_RANKS);
+  if (ranked) any1 = 1;
   /* a computed instance_variable_set can reach the class: the names in the
      object's table follow its declared ones (#8219) */
   int tbl = ivc->computed_ivar_set && !ivc->is_value_type;
@@ -4083,7 +4084,8 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
       if (d != ivcid && (!is_descendant(c, d, ivcid) || !c->classes[d].instantiated)) continue;
       reads |= (ivar_order(c, d) == IVAR_ORD_RANKS) | c->classes[d].computed_ivar_set;
       for (int j = 0; j < c->classes[d].nivars; j++)
-        if (comp_ivar_on(&c->classes[d], j, IVS_INST)) reads |= ivar_set_kind(c, d, c->classes[d].ivars[j]) & 1;
+        if (comp_ivar_on(&c->classes[d], j, IVS_INST))
+          reads |= (ivar_set_kind(c, d, c->classes[d].ivars[j]) & 1) || poly_ivar_unset_marked(c, d, j);
     }
     buf_printf(b, "({ sp_%s *_t%d = ", ivc->c_name, tro); emit_expr(c, recv, b);
     /* (an exception's own class is the one its name keys to) */
@@ -4110,14 +4112,12 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
   if (any1 && ivc->is_value_type && !self_ptr) {
     buf_printf(b, "({ sp_%s _t%dv = ", ivc->c_name, tro); emit_expr(c, recv, b);
     buf_printf(b, "; sp_%s *_t%d = &_t%dv;", ivc->c_name, tro, tro);
-    tracked = 0;
   }
   else if (any1 || tbl) { buf_printf(b, "({ sp_%s *_t%d = ", ivc->c_name, tro); emit_expr(c, recv, b); buf_puts(b, ";"); }
   else { buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, ");"); }
-  if (tracked || tbl) buf_printf(b, " SP_GC_ROOT(_t%d);", tro);
+  if ((any1 || tbl) && !ivc->is_value_type) buf_printf(b, " SP_GC_ROOT(_t%d);", tro);
   buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tia, " ");
   /* a ranked class lists them in the order they were first assigned */
-  int ranked = (ivar_order(c, ivcid) == IVAR_ORD_RANKS);
   if (ranked) {
     char ob[32]; snprintf(ob, sizeof ob, "_t%d", tro);
     emit_ivar_order_open(c, ivcid, ob, b);

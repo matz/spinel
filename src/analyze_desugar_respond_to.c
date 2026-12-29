@@ -111,7 +111,7 @@ static int rto_left_as_written(Compiler *c, int id, int any_user) {
   /* (a splat argument: the lowered call takes one name and one include_all) */
   int argc = 0; const int *argv = nt_call_args(c->nt, id, &argc);
   for (int i = 0; argv && i < argc; i++) if (nt_kind(c->nt, argv[i]) == NK_SplatNode) return 1;
-  return !nt_int(c->nt, id, "rtm_or", 0) && rto_missing_may_reach(c, id);
+  return !nt_pass_flag(c->nt, id, NT_PF_RTM_OR) && rto_missing_may_reach(c, id);
 }
 int desugar_dynamic_respond_to(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -129,7 +129,8 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (sn && sp_streq(sn, "respond_to?")) any_user = 1; }
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 ||
+        nt_int(nt, id, "defined_bare", 0)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "dyn_arm", 0)) continue;
     if (rto_left_as_written(c, id, any_user)) continue;
@@ -159,7 +160,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?")) continue;
-    if (nt_int(nt, id, "dyn_arm", 0)) continue;
+    if (nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "defined_bare", 0)) continue;
     { int dn = 0; nt_arr(nt, id, "dyn_rto_arms", &dn); if (dn > 0) continue; }
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     if (!rto_runtime_name(nt, id) || rto_left_as_written(c, id, any_user)) continue;
@@ -174,7 +175,7 @@ int desugar_dynamic_respond_to(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?")) continue;
-    if (nt_int(nt, id, "dyn_arm", 0)) continue;
+    if (nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "defined_bare", 0)) continue;
     { int dn = 0; nt_arr(nt, id, "dyn_rto_arms", &dn); if (dn > 0) continue; }
     int recv = nt_ref(nt, id, "receiver");
     /* an explicit receiver takes the runtime name check at the call (the
@@ -649,7 +650,7 @@ int desugar_respond_to_missing(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     /* (a send's arm too, `k.__send__(name, :m, true)`, made after the program's own calls were rewritten: it keeps
        the marks the dispatch finds it by, sd_reset_keeping_arm) */
-    if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
+    if (!nm || !sp_streq(nm, "respond_to?") || nt_pass_flag(nt, id, NT_PF_RTM_OR) ||
         nt_ref(nt, id, "block") >= 0) continue;
     if (own_rto && rtm_user_respond_to_runs(c, id)) continue;
     /* (defined?'s ask of an object without Kernel, whose class has no respond_to_missing? of its own: none is run) */
@@ -708,7 +709,7 @@ int desugar_respond_to_missing(Compiler *c) {
     int keep = c->has_cm_builtin_alias ? an_record_alias_pred(c, id, 1) : -1;
     if (keep < 0) {
       keep = nt_clone_subtree(nt, id);
-      nt_node_set_int(nt, keep, "rtm_or", 1);
+      nt_pass_flag_set(nt, keep, NT_PF_RTM_OR);
       if (recv >= 0) nt_node_set_ref(nt, keep, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
       { int ka = nt_new_node(nt, "ArgumentsNode"), kv[2];
         kv[0] = computed ? an_temp_node(nt, comp_scope_of(c, id), ts, -1) : nt_clone_subtree(nt, a0);
@@ -753,7 +754,7 @@ int desugar_respond_to_missing(Compiler *c) {
     int whole = orn;
     if (nks > 0) {
       int own = nt_clone_subtree(nt, id), oa = nt_new_node(nt, "ArgumentsNode"), ov[2];
-      nt_node_set_int(nt, own, "rtm_or", 1);
+      nt_pass_flag_set(nt, own, NT_PF_RTM_OR);
       nt_node_set_ref(nt, own, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
       ov[0] = computed ? rtm_read(c, nt, id, a0, tn, ntemp) : nt_clone_subtree(nt, a0);
       if (a1 >= 0) ov[1] = rtm_read(c, nt, id, a1, ti, itemp);
@@ -812,7 +813,7 @@ int desugar_respond_to_flag(Compiler *c) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
     if (!is_respond_to_name(nt_str(nt, id, "name"))) continue;
-    if (nt_safe_nav(nt, id) || nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "rtm_or", 0)) continue;
+    if (nt_safe_nav(nt, id) || nt_int(nt, id, "dyn_arm", 0) || nt_pass_flag(nt, id, NT_PF_RTM_OR)) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     if (an != 2) continue;
     NodeKind nk = nt_kind(nt, av[0]), fk = nt_kind(nt, av[1]);

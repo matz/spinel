@@ -184,7 +184,7 @@ static void wrn_build(Compiler *c) {
 static void wrn_ensure(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (wrn_nt != nt || wrn_ntc != nt->count || wrn_nscopes != c->nscopes ||
-      !nt_stamp_holds(nt, wrn_st, 0) || wrn_edits != an_nt_net_edits(nt) ||
+      !nt_stamp_holds(nt, wrn_st) || wrn_edits != an_nt_net_edits(nt) ||
       wrn_sgen != comp_scope_index_gen() || wrn_sedit != c->scope_edit_gen ||
       wrn_rewrites != c->nscope_rewrites)
     wrn_build(c);
@@ -931,7 +931,7 @@ static NewCallIndex *an_new_call_idx(Compiler *c) {
   const NodeTable *nt = c->nt;
   NewCallIndex *ix = (NewCallIndex *)c->new_call_idx;
   unsigned csg = comp_class_shape_gen();
-  if (ix && ix->nt == nt && nt_stamp_holds(nt, ix->st, 0) &&
+  if (ix && ix->nt == nt && nt_stamp_holds(nt, ix->st) &&
       ix->nclasses == c->nclasses && ix->nscopes == c->nscopes && ix->nconsts == c->nconsts &&
       ix->scope_edit_gen == c->scope_edit_gen && ix->class_shape_gen == csg &&
       ix->mixin_gen == c->mixin_gen && ix->node_class_gen == c->node_class_gen &&
@@ -3797,7 +3797,7 @@ static void lv_writes_ensure(Compiler *c, LvWrites *ix) {
   int in_probe = an_nt_in_probe();
   unsigned long sedits = (in_probe ? nt->edits : an_nt_net_edits(nt)) - nt->int_edits;
   if (!ix->built || ix->nt != nt || ix->count != nt->count || ix->nscopes != c->nscopes ||
-      !nt_stamp_holds(nt, ix->st, 0) || ix->in_probe != in_probe || ix->edits != sedits ||
+      !nt_stamp_holds(nt, ix->st) || ix->in_probe != in_probe || ix->edits != sedits ||
       ix->sgen != comp_scope_index_gen() || ix->sedit != c->scope_edit_gen ||
       ix->rewrites != c->nscope_rewrites || ix->lgen != comp_locals_gen())
     lv_writes_build(c, ix);
@@ -4168,7 +4168,7 @@ static void alias_idx_ensure(Compiler *c) {
            shape = comp_class_shape_gen(), igen = comp_ivar_gen();
   int kgen = elab_const_keys_gen(c);
   if (g_alias_idx.nt == nt && g_alias_idx.count == nt->count &&
-      nt_stamp_holds(nt, g_alias_idx.st, 0) && g_alias_idx.edits == edits &&
+      nt_stamp_holds(nt, g_alias_idx.st) && g_alias_idx.edits == edits &&
       g_alias_idx.sgen == sgen && g_alias_idx.sedit == c->scope_edit_gen &&
       g_alias_idx.rewrites == c->nscope_rewrites && g_alias_idx.lgen == lgen &&
       g_alias_idx.shape == shape && g_alias_idx.igen == igen &&
@@ -8871,7 +8871,7 @@ static void iwcu_cache_ensure(Compiler *c) {
   unsigned sgen = comp_scope_index_gen(), lgen = comp_locals_gen();
   if (g_iwcu_cache.nt == nt && g_iwcu_cache.count == nt->count &&
       g_iwcu_cache.nscopes == c->nscopes && g_iwcu_cache.has_arysub == c->has_arysub &&
-      nt_stamp_holds(nt, g_iwcu_cache.st, 0) && g_iwcu_cache.edits == edits &&
+      nt_stamp_holds(nt, g_iwcu_cache.st) && g_iwcu_cache.edits == edits &&
       g_iwcu_cache.sgen == sgen && g_iwcu_cache.sedit == c->scope_edit_gen &&
       g_iwcu_cache.rewrites == c->nscope_rewrites && g_iwcu_cache.lgen == lgen)
     return;
@@ -11782,7 +11782,7 @@ static void iwt_append_writes(const NodeTable *nt, int from) {
 
 static void iwt_refresh_node_caches(Compiler *c, unsigned long net_edits, int *out_has_tramp) {
   const NodeTable *nt = c->nt;
-  if (g_iwt_fb.nt != nt || !nt_stamp_holds(nt, g_iwt_fb.st, 0) ||
+  if (g_iwt_fb.nt != nt || !nt_stamp_holds(nt, g_iwt_fb.st) ||
       g_iwt_fb.count != nt->count || g_iwt_fb.net_edits != net_edits) {
     free(g_iwt_fb.blocks);
     g_iwt_fb.blocks = fiber_new_blocks(c, &g_iwt_fb.n);
@@ -11796,7 +11796,7 @@ static void iwt_refresh_node_caches(Compiler *c, unsigned long net_edits, int *o
     ivw_index_build(c, &g_iwt_ivw);
     g_iwt_ivw_nt = nt; g_iwt_ivw_cnt = nt->count; g_iwt_ivw_ver = nt->version;
   }
-  if (g_iwt_cache.nt != nt || !nt_stamp_holds(nt, g_iwt_cache.st, 1) || nt->count < g_iwt_cache.count) {
+  if (g_iwt_cache.nt != nt || !nt_stamp_holds(nt, g_iwt_cache.st) || nt->count < g_iwt_cache.count) {
     g_iwt_cache.n = 0;
     iwt_append_writes(nt, 0);
     iwt_order_inner_first(nt, g_iwt_cache.ids, g_iwt_cache.n);
@@ -11818,7 +11818,7 @@ static void iwt_refresh_node_caches(Compiler *c, unsigned long net_edits, int *o
   }
   *out_has_tramp = has_any_tramp;
   if (g_iwt2_cache.nt != nt || g_iwt2_cache.has_tramp != has_any_tramp ||
-      !nt_stamp_holds(nt, g_iwt2_cache.st, 0) || nt->count < g_iwt2_cache.count ||
+      !nt_stamp_holds(nt, g_iwt2_cache.st) || nt->count < g_iwt2_cache.count ||
       (nt->edits - g_iwt2_cache.edits) != 2u * (unsigned)(nt->count - g_iwt2_cache.count)) {
     g_iwt2_cache.n = 0;
     NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
@@ -11850,7 +11850,7 @@ static void iwt_refresh_node_caches(Compiler *c, unsigned long net_edits, int *o
     g_iwt2_cache.count = nt->count;
     g_iwt2_cache.edits = nt->edits;
   }
-  if (g_iwt_lcase.nt != nt || !nt_stamp_holds(nt, g_iwt_lcase.st, 1) ||
+  if (g_iwt_lcase.nt != nt || !nt_stamp_holds(nt, g_iwt_lcase.st) ||
       nt->count < g_iwt_lcase.count ||
       (nt->edits - g_iwt_lcase.edits) != 2u * (unsigned)(nt->count - g_iwt_lcase.count)) {
     g_iwt_lcase.n = 0;
@@ -12246,7 +12246,7 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
   /* (recorded first: with no record of this tree no scope is isolated, and each is typed afresh) */
   bi_memo_refresh(c);
   int bi_ready = bi_memo_mark_scopes(c, NULL, 0);
-  if (g_iwt_idx.c == c && g_iwt_idx.nt == nt && nt_stamp_holds(nt, g_iwt_idx.st, 0) &&
+  if (g_iwt_idx.c == c && g_iwt_idx.nt == nt && nt_stamp_holds(nt, g_iwt_idx.st) &&
       g_iwt_idx.net_edits == net_edits && g_iwt_idx.sc_flags_sig == sc_flags_sig &&
       g_iwt_idx.count == nt->count &&
       g_iwt_idx.nscopes == ns && g_iwt_idx.nlocals == total_nlocals &&
@@ -13424,8 +13424,12 @@ static int value_handed_on_d(VhoCtx *ctx, int u, int chosen, int depth) {
     /* a condition, a pattern, a `when` or `in` clause's tests */
     if (pk == NK_CaseNode && nt_ref(nt, p, "predicate") == up.node && ctx->is_const &&
         (vho_user_compares(ctx) || !vho_static_when_tests(ctx, p))) return 1;
+    if (pk == NK_WhenNode) {
+      int cs = parent[p];
+      return chosen && cs >= 0 && nt_kind(nt, cs) == NK_CaseNode && nt_ref(nt, cs, "predicate") >= 0;
+    }
     if (pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_CaseNode || pk == NK_CaseMatchNode ||
-        pk == NK_WhenNode || pk == NK_InNode)
+        pk == NK_InNode)
       return 0;
     if (pk == NK_InterpolatedStringNode || pk == NK_InterpolatedSymbolNode ||
         pk == NK_InterpolatedXStringNode || pk == NK_InterpolatedRegularExpressionNode ||
@@ -18061,7 +18065,7 @@ static int call_only_answers_arg(Compiler *c, int call, int arg, int depth) {
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield) return 0;
   int lv[16], n = method_value_leaves_or_nil(c, mi, lv, 16), argc;
   const int *argv = nt_call_args(nt, call, &argc);
-  if (m->def_node >= 0 && nt_int(nt, m->def_node, "cond_raise_els", 0)) {
+  if (m->def_node >= 0 && nt_pass_flag(nt, m->def_node, NT_PF_COND_RAISE_ELS)) {
     int k = 0;
     while (k < m->nparams && call_param_arg(c, m, argv, argc, k) != arg) k++;
     if (k == m->nparams) return 0;
@@ -21760,7 +21764,7 @@ static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, i
       else ch |= fold_slot_evidence(c, ty_ref_lv(cv), 1, 0, 0, TY_UNKNOWN, bk->elem, NULL);
     }
     /* (and what a const_set of a computed name may have kept there) */
-    if (dn > 0 || nt_int(nt, v, "dyn_cbt", 0) > 0)
+    if (dn > 0 || nt_pass_flag(nt, v, NT_PF_DYN_CBT) > 0)
       for (int s = an_calls_named_first(c, "const_set"); s >= 0; s = an_calls_named_next(s)) {
         int an = 0; const int *av = rtconst_call(c, s) ? nt_call_args(nt, s, &an) : NULL;
         if (av) ch |= wbs_walk(c, av[1], bk, depth + 1);
@@ -28424,7 +28428,7 @@ static const int *ipt_sites(const NodeTable *nt, int *nids) {
     NtStamp stamp;
     int count, *ids, n, cap;
   } sites;
-  if (sites.nt != nt || !nt_stamp_holds(nt, sites.stamp, 1) || nt->count < sites.count) {
+  if (sites.nt != nt || !nt_stamp_holds(nt, sites.stamp) || nt->count < sites.count) {
     sites.nt = nt;
     sites.n = sites.count = 0;
   }
@@ -31976,6 +31980,10 @@ int block_rest_unbound_name(const char *nm) {
   for (int k = 0; nm && no_rest[k]; k++) if (sp_streq(nm, no_rest[k])) return 1;
   return 0;
 }
+/* Does the builtin iterator `nm` leave its block unrun beside an argument (`count(x) { }`, `all?(pattern) { }`)? */
+static int block_unrun_beside_arg(const char *nm) {
+  return sp_streq(nm, "count") || sp_streq(nm, "find_index") || sp_streq(nm, "index") || is_quantifier(nm);
+}
 void check_block_rest_support(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -31986,6 +31994,7 @@ void check_block_rest_support(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     if (!block_rest_unbound_name(nm)) continue;
+    if (block_unrun_beside_arg(nm) && nt_ref(nt, id, "arguments") >= 0) continue;
     if (an_adjacent_predicate_mode(c, id)) continue;
     int recv = nt_ref(nt, id, "receiver");
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
@@ -32479,7 +32488,7 @@ int desugar_class_eval_value(Compiler *c) {
     nt_node_set_arr(nt, stmts, "body", items, ni);
     nt_node_set_ref(nt, beg, "body", stmts);
     /* (its body runs with the class as self, not the code around it) */
-    nt_node_set_int(nt, beg, "self_rebound", 1);
+    nt_pass_flag_set(nt, beg, NT_PF_SELF_REBOUND);
     /* (and which class self is there, for a visibility word's names, emit_vis_word_absent) */
     if (rci >= 0) nt_node_set_int(nt, beg, "self_rebound_cls", rci + 1);
     /* the call becomes a transparent alias of the begin's value */
@@ -32691,7 +32700,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
                          (is_cls_recv && ie_class_answers_bare(c, root, nm, rci)) ||
                          (builtin_object_method_known(nm) && !top_obj));
     if (nm && nt_ref(nt, root, "receiver") < 0 &&
-        !nt_int(nt, root, "rself_maker", 0) &&
+        !nt_pass_flag(nt, root, NT_PF_RSELF_MAKER) &&
         (answers || pub_send || (!ie_call_stays_bare(c, root) && !top_obj))) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) return 0;
@@ -32709,7 +32718,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
     /* (`self.m` written so is the same call: the def is private, which a
        self receiver reaches, and the dispatch on the boxed self has no arm
        for Object's methods) */
-    else if (nm && !cls && rci == -2 && top_obj && !nt_int(nt, root, "rself_maker", 0) &&
+    else if (nm && !cls && rci == -2 && top_obj && !nt_pass_flag(nt, root, NT_PF_RSELF_MAKER) &&
              ((nt_ref(nt, root, "receiver") < 0 && ie_poly_may_own(c, nm)) ||
               (nt_kind(nt, nt_ref(nt, root, "receiver")) == NK_SelfNode &&
                nt_ref(nt, root, "receiver") < c->parsed_nodes && !ie_name_is_setter(nm) &&
@@ -38531,7 +38540,7 @@ static struct {
 } ibp_bcalls;
 
 static void ibp_bcalls_sync(const NodeTable *nt) {
-  if (ibp_bcalls.nt != nt || !nt_stamp_holds(nt, ibp_bcalls.st, 0) ||
+  if (ibp_bcalls.nt != nt || !nt_stamp_holds(nt, ibp_bcalls.st) ||
       nt->count < ibp_bcalls.count ||
       (nt->edits - ibp_bcalls.edits) != 2u * (unsigned)(nt->count - ibp_bcalls.count)) {
     ibp_bcalls.n = 0;
@@ -41964,7 +41973,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   if (k0 == NK_CallNode && nm && is_method_missing_method(nm)) {
     int man = 0;
     const int *mav = nt_call_args(nt, id, &man);
-    int a0 = man > 0 ? mav[0] : -1, how = (int)nt_int(nt, id, "dsend_mm", 0) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
+    int a0 = man > 0 ? mav[0] : -1, how = (int)nt_pass_flag(nt, id, NT_PF_DSEND_MM) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
     SP_NAME(adm);
     if (how == 1 || how == 2 || nt_int(nt, id, "dyn_fwd", 0)) ;
     else if (how == 0 && a0 >= 0 && nt_kind(nt, a0) == NK_SymbolNode && nt_str(nt, a0, "value"))

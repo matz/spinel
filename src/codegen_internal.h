@@ -18,6 +18,7 @@
 #include "holder.h"
 #include "repr.h"
 #include "order_plan.h"
+#include "../lib/sp_sym_names.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -608,6 +609,10 @@ static inline CgSelfBind cg_self_bind(const char *self, const char *deref, int c
   g_cg.self.self = self; g_cg.self.self_deref = deref; g_cg.self.emitting_class_id = cls;
   return s;
 }
+/* The caller's side of the current block: its self, and the class of an instance_eval the block was written under */
+typedef struct { CgSelfBind self; int ie; } CgCallerBind;
+CgCallerBind cg_caller_bind(void);
+void cg_caller_unbind(CgCallerBind s);
 static inline void cg_self_unbind(CgSelfBind s) {
   g_cg.self.self = s.self; g_cg.self.self_deref = s.deref; g_cg.self.emitting_class_id = s.cls;
 }
@@ -1429,6 +1434,8 @@ int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, in
 void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b);
 int ne_negates_reopened_eq(Compiler *c, int id, int recv, TyKind rt);
 const char *const_read_name(Compiler *c, int id, SpName *out);   /* the name CRuby shows for the constant node id reads */
+int program_builtin_may_to_str(Compiler *c);   /* a to_str of the program may answer for a builtin value */
+int program_rt_may_to_str(Compiler *c);        /* a builtin element of a boxed match may have the program's to_str */
 int class_is_builtin_reopen(Compiler *c, int ci);   /* is_builtin_reopen of class ci, kept per class table */
 int super_reaches_exc_text(Compiler *c, int id, int reopen);
 int exc_message_super_to_s(Compiler *c, int id, int *out, int cap);
@@ -1499,6 +1506,8 @@ void emit_member_names(const ClassInfo *cls, Buf *b);   /* a Struct's or Data's 
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
 void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
+int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, int recv, TyKind rt, int argc, const int *argv, Buf *b);
+void emit_operands_for_effect_isolated(Compiler *c, int recv, int argc, const int *argv, Buf *b);
 int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *argv, int takes, Buf *b);   /* call id of an attribute's reader (takes 0) or writer (1) written with another count: its operands (recv -1 where the caller has run it), then the ArgumentError. 0 where the count fits, or only the run tells it */
 void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b);
 int scope_def_line(Compiler *c, Scope *s);
@@ -1589,6 +1598,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
 int  emit_call_args_stage(Compiler *c, int id, Buf *ops, Buf *stage);
 /* emit_poly_vis_precheck of a setter, its value held in _t<tval>. */
 void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, Buf *b);
+void emit_setter_vis_precheck_splat(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, int ta, Buf *b);
 void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
 /* The per-class `case` arms that store `src` into each candidate class's
    `base` writer slot through the object pointer text `objp` (codegen_stmt.c).
@@ -3056,6 +3066,7 @@ int emit_ignored_block_arg(Compiler *c, int id, Buf *b);   /* codegen_call.c */
    call's expression, and answer the temp. An inlined body can resolve it to a
    literal, a real proc parameter or no block at all (a NULL temp). */
 int emit_block_proc_temp(Compiler *c, int block, Buf *b);   /* codegen_call.c */
+int call_unchecked_block_arg(Compiler *c, int id);         /* codegen_call.c */
 void emit_block_given_test(Compiler *c, int id, Buf *b);   /* block_given?'s answer as a C condition (codegen_call_kernel.c) */
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
@@ -3294,11 +3305,25 @@ const void *view_conversion(Compiler *c, int *node);
 /* A mark for view_unwind, including the fallback's later argument bindings. */
 ViewMark io_builtin_view_open(Compiler *c, int node);
 /* A delegate keeps the dispatch selected for the original call. A
-   replacement also asks for the method version live at this site. */
-typedef enum { TARGET_DELEGATE, TARGET_REPLACE } ViewTarget;
+   replacement also asks for the method version live at this site. A swap
+   (slice -> []) or index-ctor ([] -> new) stands in for an in-place node
+   name rename during re-entry. */
+typedef enum { TARGET_DELEGATE, TARGET_REPLACE, TARGET_SWAP, TARGET_INDEX_CTOR } ViewTarget;
 int view_push_target(Compiler *c, int node, const char *name, ViewTarget kind);
 const char *view_target(Compiler *c, int node, int replacement_only);
 const char *view_call_name(Compiler *c, int node);
+const char *view_swap_target(Compiler *c, int node, int include_index_ctor);
+const char *view_swap_name(Compiler *c, int node);
+int view_is_index_ctor(Compiler *c, int node);
+static inline int comp_index_ctor(Compiler *c, int id) {
+  return nt_int(c->nt, id, "index_ctor", 0) != 0 || view_is_index_ctor(c, id);
+}
+/* Collector proc parameter-list override (emit_collector_proc), dedit visibility
+   opening (emit_dedit_site), and safe-nav suppression (emit_exc_user_method_reenter). */
+int view_push_proc_params(Compiler *c, int block, int pn);
+int view_proc_params(const Compiler *c, int block);
+int view_push_dedit_open(Compiler *c, int id);
+int view_push_sn_hide(Compiler *c, int id);
 /* A Class-valued receiver that names class ci for this emission; the class,
    or -1 with no such view open (the read marks the entry with what the
    emitter answers from, ELAB_GAIN_*: view_class_is_read) */
@@ -4005,6 +4030,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr, T
 typedef struct BiRen {
   int cs_nren, bi_nren, cnt, parked, ie_exec;
   RenCopy k;
+  int caller;   /* a yield's block: its defaults run on the caller's self */
 } BiRen;
 void bi_block_side(BiRen *r);
 void bi_method_side(BiRen *r);
@@ -4196,7 +4222,7 @@ void defer_mark(Compiler *c, DeferMark *m, Buf *b);
 void defer_rollback(Compiler *c, DeferMark *m, char *msg, size_t msz);
 void defer_done(Compiler *c, DeferMark *m);
 /* an arm emitted under a silent probe (codegen_call.c) */
-typedef struct { jmp_buf jb; Buf *pre; int probe, open_defaults, moves, swaps; ViewMark views; ConvHold *hold; EmitUnitState *state; } ArmProbe;
+typedef struct { jmp_buf jb; Buf *pre; int probe, open_defaults, moves; ViewMark views; ConvHold *hold; EmitUnitState *state; } ArmProbe;
 void arm_probe_begin(Compiler *c, ArmProbe *p, Buf *pre);
 void arm_probe_dropped(ArmProbe *p);
 void arm_probe_end(Compiler *c, ArmProbe *p, int ok);

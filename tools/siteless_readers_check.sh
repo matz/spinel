@@ -51,6 +51,8 @@ cd "$ROOT" || exit 2
 # asks wherever the error is raised (sp_class_user_name_fn); no call names it, so the raise sites ask with no site.
 # comp_proc_method_redefined: whether the program's own `call`, `[]` or `===` answers on a Proc, a survey the passes and emitters ask
 # ahead of any one call (the block splice, a renamed yield, the boxed callable arm).
+# desugar_conv_to_hash_question: whether a class may be without its to_hash and what it is asked then, for the question
+# Hash#== asks an operand, a survey of the program's classes with no call behind it.
 # cycle_size_arm, emit_cycle_size_arm: the size a boxed blockless cycle's is made of (sp_obj_size_hook), one switch for
 # every class with Enumerable, asked when the Enumerator's size is; no call names the object's size.
 # emit_obj_size_dispatch: the size of an object a chain holds (Enumerator::Chain#size), one switch for every class that
@@ -86,10 +88,10 @@ src/analyze.c:synth_state_dumps
 src/analyze.c:synth_struct_each
 src/analyze.c:struct_iter_written
 src/analyze.c:synth_to_enum_generators
-src/analyze.c:bsu_own_method
-src/analyze.c:desugar_builtin_method_obj
-src/analyze.c:bam_desugar_receiverless
-src/analyze.c:bam_make_kernel_wrapper
+src/analyze_method_obj.c:bsu_own_method
+src/analyze_method_obj.c:desugar_builtin_method_obj
+src/analyze_method_obj.c:bam_desugar_receiverless
+src/analyze_method_obj.c:bam_make_kernel_wrapper
 src/analyze_desugar.c:desugar_array_at
 src/analyze_desugar.c:desugar_array_first_last
 src/analyze_desugar.c:desugar_enum_walk_calls
@@ -160,9 +162,10 @@ src/codegen.c:emit_cycle_size_arm
 src/codegen.c:emit_obj_size_dispatch
 src/codegen.c:root_conv_arm_method
 src/codegen.c:root_conv_class_arm
+src/analyze_method_obj.c:desugar_conv_to_hash_question
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
-src/analyze.c:desugar_conv_method_missing
+src/analyze_method_obj.c:desugar_conv_method_missing
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
 . "$ROOT/tools/lib_test.sh"

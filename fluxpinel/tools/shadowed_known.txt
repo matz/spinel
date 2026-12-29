@@ -16,6 +16,7 @@ addrinfo/addrinfo#to_sockaddr/0	the row answers a text String; CRuby answers a b
 complex/complex#==/1	the row answers false for an object of the program; CRuby asks the == of the object
 complex/complex#fdiv/1	tools/bop_gen.c skips the row with an Integer or Float argument ($e of no single kind); the row that fits raises TypeError
 enumerator/enumerator#enum_for/0
+enumerator/enumerator#first/0	the row resumes the generator fiber; a slice Enumerator runs its predicate in the caller context so return exits the enclosing method
 float_range/float_range#first/0	the row raises TypeError (can't iterate from Float); CRuby answers the begin
 float_range/float_range#minmax/0	the row raises TypeError (can't iterate from Float); CRuby answers the begin and the end
 io/io#close/0	the row closes the handle only; the close of an IO of IO.popen waits for the child too, which sets $?

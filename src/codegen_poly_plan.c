@@ -12,7 +12,7 @@
    protected one too */
 static StrOwnVis str_own_vis(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
-  return recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || nt_ignore_visibility(c->nt, id) ? STROWN_ANY : STROWN_PUBLIC;
+  return recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || comp_ignore_visibility(c, id) ? STROWN_ANY : STROWN_PUBLIC;
 }
 
 /* The class an arm's receiver is cast to where it calls proc form `pf`:
@@ -641,7 +641,8 @@ static void emit_poly_user_arm0(Compiler *c, int id, const char *name, TyKind re
       return;
     }
     char am[128];
-    arity_message(am, sizeof am, 0, c->native_methods[nmi].nargs, c->native_methods[nmi].nargs, NULL);
+    int takes = nk >= 0 ? c->native_methods[nmi].nargs : 1;   /* (an attribute's writer takes one) */
+    arity_message(am, sizeof am, 0, takes, takes, NULL);
     buf_printf(b, " case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); break;", k, am);
     if (g_plan_check) pa_observe(PA_ARITY, k, -1, TY_UNKNOWN, PC_VOID);
     return;
@@ -1103,7 +1104,8 @@ static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, con
   }
   if (a->kind == PA_ARITY) {
     char arm_exp[600];
-    poly_arm_count(c, &c->scopes[mi], U->kwh, U->pos_argc, U->splat_a, arm_exp, sizeof arm_exp);
+    if (mi < 0) arity_message(arm_exp, sizeof arm_exp, U->argc, 1, 1, NULL);   /* (an attribute's writer) */
+    else poly_arm_count(c, &c->scopes[mi], U->kwh, U->pos_argc, U->splat_a, arm_exp, sizeof arm_exp);
     buf_printf(b, " case %d: ", k); emit_poly_arity_raise(b, arm_exp); buf_puts(b, " break;");
     if (g_plan_check) pa_observe(PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID);
     return;

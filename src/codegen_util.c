@@ -169,8 +169,8 @@ void ucall_arm_pop(void) { if (g_ucall_arm_depth > 0) g_ucall_arm_depth--; }
 
 void ucall_observe(Compiler *c, int id, int mi, int owner_ci, int add) {
   /* (the call emit_dedit_site makes a public one's runs the method itself, past the entry the plan binds: its
-     other emission is the plan's, g_dedit_open) */
-  if (id >= 0 && id == g_dedit_open) return;
+     other emission is the plan's, dedit_open_node) */
+  if (id >= 0 && id == c->dedit_open_node) return;
   if (g_ucall_arm_depth > 0) add = 1;
   const CallPlan *conversion = view_conversion(c, &id);
   if (conversion) {
@@ -2288,7 +2288,7 @@ int cvar_defined_probed(Compiler *c, const char *nm) {
   if (cvar_may_be_missing(c, nm)) return 1;   /* (one updated in place is among the names asked about) */
   /* (class_variables lists the ones set) */
   if (an_calls_named_first(c, "class_variables") >= 0) return 1;
-  if (k_nt != nt || k_count != nt->count || k_edits != nt->edits || !nt_stamp_holds(nt, k_st, 0)) {
+  if (k_nt != nt || k_count != nt->count || k_edits != nt->edits || !nt_stamp_holds(nt, k_st)) {
     n = any = 0;
     for (int k = 0; k < nt->count; k++) {
       const char *s = cvar_probed_at(nt, k);
@@ -3765,7 +3765,7 @@ void refuse_prepass_at_emit(Compiler *c, int id) {
   /* an attr call whose splat the desugar could not spell out
      (desugar_attr_const_splat): refused where it is emitted, so a deferred
      refusal stands at its own statement */
-  if (nt_int(c->nt, id, "attr_splat", 0) || nt_int(c->nt, id, "attr_name", 0)) diagnose_unsupported_call(c, id);
+  if (nt_pass_flag(c->nt, id, NT_PF_ATTR_SPLAT) || nt_pass_flag(c->nt, id, NT_PF_ATTR_NAME)) diagnose_unsupported_call(c, id);
   if (!defer_refusals_at(c, id)) return;
   refuse_from_plan(c, id, CRF_SEND, "refuse-send");
   refuse_from_plan(c, id, CRF_CONST_GET, "refuse-const-get");
@@ -4467,7 +4467,7 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   int mod = (int)nt_int(nt, id, "cmx_mod", 0) - 1;
   int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   /* (the builtin of the name where the write has not run, cmx_bi with no module: the slot boxed or a Class) */
-  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_pass_flag(nt, id, NT_PF_CMX_BI) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
     buf_printf(b, "(cst_%s__set ? (", lv->name);
     emit_const_slot_value(c, id, lv, key, slot, own, b);
     buf_puts(b, lv->type == TY_POLY ? ") : sp_box_class(" : ") : (");
@@ -4478,7 +4478,7 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   if (!slot && mod >= 0 && cls >= 0 && mod < c->nclasses && cls < c->nclasses) {
     const LocalVar *alt = const_mixin_fallback_slot(c, id);
     /* (the builtin class of the name where the class does not hold the module, cmx_bi: the slot boxed or a Class) */
-    if (!alt && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+    if (!alt && nt_pass_flag(nt, id, NT_PF_CMX_BI) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
       const char *bnm = nt_str(nt, id, "name");
       buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (", cls, mod);
       emit_const_slot_value(c, id, lv, key, slot, own, b);
@@ -5568,7 +5568,7 @@ int call_unanswered_boxed(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || repr_as_ty(c, id) != TY_UNKNOWN) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_safe_nav(nt, id)) return 0;
+  if (recv < 0 || comp_safe_nav(c, id)) return 0;
   Repr rr = repr_of(c, recv);
   return rr.kind == RK_BOXED || rr.as_ty == TY_NIL || call_unanswered_boxed(c, recv);
 }
@@ -5676,7 +5676,7 @@ int boxed_dispatch_no_value(Compiler *c, int id) {
      with no value: `def run = area.tap { }` where only subclasses define
      area) */
   int self_recv = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
-  if (!nm || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0 ||
+  if (!nm || comp_safe_nav(c, id) || nt_ref(nt, id, "block") >= 0 ||
       (!self_recv && repr_of(c, recv).kind != RK_BOXED)) return 0;
   int any = 0;
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -5720,6 +5720,8 @@ void emit_c_escaped_n(Buf *b, const char *s, size_t len) {
   for (size_t i = 0; i < len; i++) {
     unsigned char ch = (unsigned char)s[i];
     if (ch == '\\' || ch == '"') buf_printf(b, "\\%c", ch);
+    /* (`??-` is a trigraph, another character, in strict ISO C) */
+    else if (ch == '?' && b->len && b->p[b->len - 1] == '?') buf_puts(b, "\\?");
     else if (ch == '\n') buf_puts(b, "\\n");
     else if (ch == '\t') buf_puts(b, "\\t");
     else if (ch == '\r') buf_puts(b, "\\r");
@@ -5741,7 +5743,7 @@ static const char *buf_keep(Buf *b) {
 const char *c_lit_text(const char *s) {
   if (!s) return s;
   const unsigned char *p = (const unsigned char *)s;
-  while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f) p++;
+  while (*p && *p != '\\' && *p != '"' && *p >= 0x20 && *p < 0x7f && !(*p == '?' && p[1] == '?')) p++;
   if (!*p) return s;
   Buf b = {0};
   emit_c_escaped(&b, s);
@@ -6334,8 +6336,8 @@ int elem_param_is_handle(Compiler *c, const LocalVar *lv, TyKind et) {
 /* A variable name an ENV snapshot read takes (desugar_env_enum marks it,
    or its splat) raises CRuby's ArgumentError for an embedded NUL, as ENV[]
    does: the check's text around the name. */
-const char *env_key_open(const NodeTable *nt, int n) { return nt_int(nt, n, "env_key", 0) ? "sp_env_chk(" : ""; }
-const char *env_key_close(const NodeTable *nt, int n) { return nt_int(nt, n, "env_key", 0) ? ", 0)" : ""; }
+const char *env_key_open(const NodeTable *nt, int n) { return nt_pass_flag(nt, n, NT_PF_ENV_KEY) ? "sp_env_chk(" : ""; }
+const char *env_key_close(const NodeTable *nt, int n) { return nt_pass_flag(nt, n, NT_PF_ENV_KEY) ? ", 0)" : ""; }
 static void emit_hash_key_value(Compiler *c, int key, TyKind kt, Buf *b);
 void emit_hash_key(Compiler *c, int key, TyKind kt, Buf *b) {
   if (kt != TY_STRING) { emit_hash_key_value(c, key, kt, b); return; }
@@ -6466,7 +6468,7 @@ const char *bigint_arith_fn(const char *op) {
 const char *array_index_bad_class(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int ir = nt_ref(nt, id, "receiver");
-  const char *inm = nt_str(nt, id, "name");
+  const char *inm = view_swap_name(c, id);
   int ic; const int *iv = nt_call_args(nt, id, &ic);
   TyKind irt = ir >= 0 ? repr_as_ty(c, ir) : TY_UNKNOWN;
   if (ir < 0 || !inm || ic < 1 || !iv || iv[0] < 0) return NULL;

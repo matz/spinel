@@ -1577,6 +1577,8 @@ typedef struct RfEnv { int n; int *act; } RfEnv;
 typedef struct {
   const NodeTable *nt;
   int io_builtin_node;  /* only this call sees the builtin instead of its IO reopening, -1 outside */
+  int dedit_open_node;  /* call emit_dedit_site emits with visibility opened, -1 outside */
+  int sn_hide_node;     /* call whose safe-navigation guard was already emitted by an enclosing wrapper, -1 outside */
   int graph_lambda_nested_returns;   /* a required file's lambda has a return in an inner block */
   SP_TY_FIELD TyKind *ntype;    /* [node_cap] node id -> inferred type */
   NodeTypeView *ntype_view;  /* [node_cap] innermost emission view, owned by codegen_view.c */
@@ -1945,8 +1947,8 @@ typedef struct {
     int *rparent;       /* [nodes] the call whose receiver a node is, or -1 */
     int *whead, *wnext; /* [nodes] the local writes whose value a node is, in node order */
     int nbuckets, count, cap, nodes, node_cap, toplevel;
-    unsigned version, base_ver, gen;
-    int built, built_clean;
+    unsigned version, gen;
+    int built;
   } vs;
 
   char **symbols;   /* interned symbol names; index = sp_sym id */
@@ -2402,8 +2404,9 @@ typedef struct {
      cplan_top_def_live), one per call and cell: the history's name,
      its cell, the call; written: its cell's writes are placed; live: reads
      the version cell (`$__spinel_ver_N`) for liveness rather than visibility
-     (call_plan.c, ver_cells_put) */
-  struct VerVisRead { char *name; int cell, call, written, live; } *ver_vis_reads;
+     (call_plan.c, ver_cells_put); cls: the class whose instance history the
+     cell is, -1 main */
+  struct VerVisRead { char *name; int cell, call, written, live, cls; } *ver_vis_reads;
   int nver_vis_reads, ver_vis_read_new;
   /* ...each call's own cell + 1, by node (one cell per call), and each scope's state as a history a guard
      may read: 1 its cell is listed, 2 it has none to list (a version the record proves, or more than one) */
@@ -2696,6 +2699,16 @@ typedef struct {
   struct CgUtilCaches *cg_util;           /* lazy scope-node and block-owner indexes (codegen_util.c) */
   struct CgPolyPlanCaches *cg_poly_plan;  /* lazy struct-layout and poly-specials caches (codegen_poly_plan.c) */
 } Compiler;
+
+static inline int comp_ignore_visibility(const Compiler *c, int id) {
+  return nt_ignore_visibility(c->nt, id) || (id >= 0 && id == c->dedit_open_node);
+}
+static inline int comp_safe_nav(const Compiler *c, int id) {
+  return nt_safe_nav(c->nt, id) && !(id >= 0 && id == c->sn_hide_node);
+}
+static inline int comp_node_plain(const Compiler *c, int id) {
+  return c->io_builtin_node != id && c->dedit_open_node != id && c->sn_hide_node != id;
+}
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */
@@ -3384,8 +3397,6 @@ void kw_error_message(char *out, size_t n, const char *kind, int count, const ch
 void kw_names_add(char *list, size_t n, int *count, const char *inspected);
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n);
-int sym_name_plain(const char *s);
-int sym_ident(const char *s, int suffix);
 /* Bound-method, exception-parent, and define_method queries (call_plan.c). */
 const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt);
 const char *exc_builtin_parent(Compiler *c, int ci);
@@ -3689,6 +3700,7 @@ int        comp_method_vis_in_chain(Compiler *c, int class_id, const char *name)
    call by name through the exported method table (fixed positional
    parameters whose types and whose result cross the boundary). */
 int        ext_class_exported(Compiler *c, int class_id);
+int        ext_class_of_program(Compiler *c, int class_id);   /* a class the program itself opens, listed or not */
 /* The classes ext_class_exported can export that one name of the list,
    item, names: their count, with the first two in *a and *b (-1 for none) */
 int        ext_item_classes(Compiler *c, const char *item, int *a, int *b);

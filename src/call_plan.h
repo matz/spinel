@@ -1849,6 +1849,9 @@ int cplan_recv_user_defines(Compiler *c, const char *name);
 /* Can a boxed setter in value position use the synthesized writer switch?
    On success, base holds the attribute name without the trailing equals. */
 int cplan_boxed_writer(Compiler *c, int id, const char *name, const char **base);
+/* Does call id send an attribute writer's name with a fixed count other than one, which each class whose writer is an
+   attribute's refuses? */
+int cplan_writer_misses(Compiler *c, int id, const char *name);
 /* Conservative guards before choosing a boxed builtin. A class method
    may answer even when a literal block rules out the class-tag switch. */
 int cplan_any_cmethod_at(Compiler *c, int id, const char *name);
@@ -3029,6 +3032,8 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 /* May `self.class.new` at id, whose self.class is class k, answer a value that is no instance of k: 1 where a `new` of the
    program's gives one, 2 where a module brings that `new` and the call may run before the mixin (refused); 0 no. */
 int cplan_self_class_new_kind(Compiler *c, int id, int k);
+/* Can a caller pass a block to this method, including through ... forwarding? */
+int method_may_get_block(Compiler *c, const char *m);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
 /* ...or before an instance of cls can run it? */
@@ -3865,6 +3870,19 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    else arm then the absent fallback (Object's builtin, where no version has run)? */
 int cplan_entry_remade_late(const Compiler *c, int mi);
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* The visibility bit main's top-level def `name` has where call id runs, for a call in a body at every place the body
+   may run: 0 where it has not run there; -1 where only the run tells, or the record does not know. */
+int cplan_main_def_bits(Compiler *c, int id, const char *name);
+/* ...and its versions in out, as cplan_guarded_presence gives a class's: the answer wherever the reader runs. 0 where
+   main's history of the name has no cells. */
+int cplan_main_def_cells(Compiler *c, const char *name, CplanCells *out);
+/* The versions, undefs among them, that class cls (and its superclasses, unless own is non-zero) has of instance method
+   `name`, which one of them undefines, in out in the same way: a live undef answers 0. 0 where a mixin's history has
+   one of them, or one has no cell or no known visibility. A def of main's is not among them. */
+int cplan_undef_cells(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* What class cls answers for that name where call id runs, all the versions of its chain having surely run before it can:
+   1 the undef, -1 a def nearer than it (a prepended module's); 0 where one may not have run. */
+int cplan_undef_settled(Compiler *c, int id, int cls, const char *name);
 /* The module of a conditional include of class k's, one that may not run, whose def of sym is the copy the class
    has of it (`class String; include M if c`); -1 where there is none, or a prepend that may not run defines it too */
 int cplan_guarded_include_module(Compiler *c, int k, const char *sym);
@@ -4581,9 +4599,12 @@ CplanClassHook cplan_write_hook(Compiler *c, int k);
 CplanClassHook cplan_write_missing(Compiler *c, int k);
 /* Does the program take conversion `name` away from an instance of cls (remove_method, undef_method, undef) somewhere? */
 int cplan_conv_taken_away(Compiler *c, int cls, const char *name);
-/* ...and may the conversion of operand op at site meet an instance of cls with no such method then: it stands in a body
-   that runs both before and after? The run-time conversion, which tests the version that stands, answers for it. */
+/* May conversion `name` of operand op at site meet an instance of cls that has no such method then: the site stands in
+   a body that runs both before and after it is made or taken away? The run-time conversion, which tests the version that stands, answers for it. */
 int cplan_conv_may_lack(Compiler *c, int site, int op, int cls, const char *name);
+/* ...or does the program take that method away (remove_method, undef_method, undef) anywhere? Then the runtime's hook converts a cls object: its row knows which
+   version stands, and what answers where none does. */
+int cplan_conv_by_hook(Compiler *c, int site, int op, int cls, const char *name);
 /* The versions of class k's #write, where a program that stores its objects in $stdout or $stderr makes it more than
    once or takes it away: each arm's method and the value its cell has while it stands, oldest first. They may take
    different counts of arguments, which decide how a line is handed over (emit_user_write_dispatch), so no one entry
@@ -4640,20 +4661,11 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
 /* Is method mi of a conversion bridge's hook the one that calls a method_missing of the program for the conversion
    (desugar_conv_method_missing), whose answer :__mmc_none is no conversion? */
 int conv_hook_is_mm(Compiler *c, int mi);
-/* That method of class cls for conversion `name`, or mi -1 */
+/* That method of class cls for conversion `name`, or mi -1. With a `?` at its end, the one that answers
+   respond_to?(`name`) for the class where it has no such method (conv_mm_question) */
 CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name);
-/* The method that asks class i's respond_to_missing? for #to_r (desugar_conv_method_missing), or mi -1 */
-CplanClassHook cplan_conv_asks_to_r(Compiler *c, int i);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
-/* The program's method_missing a class with no to_a answers a to_a call by,
-   callable with the name alone (`(name)` or `(name, *args)`, no block); -1 for none. */
-int cplan_to_a_method_missing(Compiler *c, int cid);
-/* The program's respond_to_missing? that CRuby asks `(:to_a, true)` before
-   that method_missing: -1 for none (Object's own, which does not stop the
-   call), -2 for one of a shape the hook cannot call. *lo and *hi are the
-   arguments it takes (hi -1: any number); two may be too many or too few. */
-int cplan_to_a_respond_to_missing(Compiler *c, int cid, int *lo, int *hi);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
 /* Enumerable's #to_a for class cid, by its __enum_to_a, or mi -1. A class with an #each alone has that helper too, for
    the builtins that walk it, but no #to_a. */
@@ -4687,13 +4699,11 @@ int cplan_class_answers_universal(Compiler *c, int k, const char *name);
    can supply a streaming helper. An undef takes the missing-call path. */
 typedef enum { RANGE_EACH_NATIVE = 1, RANGE_EACH_RUBY, RANGE_EACH_MISSING } RangeEachPlan;
 RangeEachPlan cplan_range_each(Compiler *c, int id);
-/* Each version of the iterator reached by a shared Enumerable helper: of
-   Range's, or of a class of the program that defines its #each again.
+/* Each version of Range's iterator reached by a shared Enumerable helper.
    The caller uses a packed collector when more than one shape can run
    and frees arms after synthesizing the helpers. */
 typedef struct {
   int n, cell;
-  int lacks;   /* 1 + the class whose object a call may meet before the first version is made, or once it is taken away; 0 for none */
   struct { int scope, value; } *arms;
 } RangeEachVersions;
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out);

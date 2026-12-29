@@ -1216,7 +1216,7 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, SpBitset *splat_done, 
   }
   free(av);
   if (!any) { free(out); return 0; }
-  if (!ok) { free(out); if (attr_family(nt_str(nt, st, "name"))) nt_node_set_int(nt, st, "attr_splat", 1); return 0; }
+  if (!ok) { free(out); if (attr_family(nt_str(nt, st, "name"))) nt_pass_flag_set(nt, st, NT_PF_ATTR_SPLAT); return 0; }
   nt_node_set_arr(nt, args, "arguments", out, no);
   free(out);
   return 1;
@@ -4508,7 +4508,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
   while (nt_kind_iter_next(&it)) {
     if (!attr_family(nt_str(nt, it.id, "name"))) continue;
     int an; const int *av = nt_call_args(nt, it.id, &an);
-    if (nt_argv_has_splat(nt, av, an)) { nt_node_set_int(nt, it.id, "attr_splat", 1); continue; }
+    if (nt_argv_has_splat(nt, av, an)) { nt_pass_flag_set(nt, it.id, NT_PF_ATTR_SPLAT); continue; }
     /* a name the program computes (a block's variable, a parameter, a
        local) declares nothing where the call runs: refused where it is
        reachable (attr_name), so a class method the compile-time runner
@@ -4521,7 +4521,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
                (nt_kind(nt, av[1]) == NK_TrueNode || nt_kind(nt, av[1]) == NK_FalseNode);
     for (int a = 0; a < an - flag && !computed; a++)
       computed = nt_kind(nt, av[a]) != NK_SymbolNode && nt_kind(nt, av[a]) != NK_StringNode;
-    if (computed && !attr_name_defined(nt, nt_str(nt, it.id, "name"))) nt_node_set_int(nt, it.id, "attr_name", 1);
+    if (computed && !attr_name_defined(nt, nt_str(nt, it.id, "name"))) nt_pass_flag_set(nt, it.id, NT_PF_ATTR_NAME);
   }
   nt_kind_iter_close(&it);
   sp_bits_free(&splat_done);
@@ -5147,7 +5147,7 @@ static int sce_reflect_may_write(const NodeTable *nt, const char *sn) {
   static NtStamp memo_st;
   static int memo_count = -1, memo_any;
   static SpStrSet memo_names;
-  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st)) {
     sp_strset_clear_owned(&memo_names);
     const int *par = nt_parents((NodeTable *)nt);
     int any = an_const_set_any(nt, par, nt->count);

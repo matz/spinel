@@ -3404,7 +3404,7 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
      nil receiver and raised where CRuby answers nil. Stand down only BEFORE
      the guard runs -- it re-enters this emission on the guarded temp with
      g_sn_skip set, and that pass has to lower normally. */
-  if (nt_safe_nav(nt, ck) && g_cg.arm.sn_skip != ck && prr.kind == RK_BOXED) return -1;
+  if (comp_safe_nav(c, ck) && g_cg.arm.sn_skip != ck && prr.kind == RK_BOXED) return -1;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return -1;
@@ -3669,7 +3669,7 @@ int emit_chunk_family_poly_expr(Compiler *c, int id, Buf *b) {
    Direct .to_a chains have their own emitter at the terminal. */
 int emit_chunk_family_enum_expr(Compiler *c, int id, Buf *b) {
   if (an_adjacent_predicate_mode(c, id)) {
-    if (nt_safe_nav(c->nt, id) && g_cg.arm.sn_skip != id) return 0;
+    if (comp_safe_nav(c, id) && g_cg.arm.sn_skip != id) return 0;
     int recv = nt_ref(c->nt, id, "receiver");
     int source = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
     int proc = hoist_block_proc(c, nt_ref(c->nt, id, "block"));
@@ -7525,7 +7525,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     pblk = nt_ref(nt, block, "expression");
     /* a boxed one (a proc's own &blk) is unwrapped, and a box holding no
        callable raises the TypeError CRuby's `&` conversion does */
-    if (pblk < 0 || (repr_as_ty(c, pblk) != TY_PROC && repr_as_ty(c, pblk) != TY_POLY)) return 0;
+    if (pblk < 0 || (repr_as_ty(c, pblk) != TY_PROC && repr_as_ty(c, pblk) != TY_POLY && repr_as_ty(c, pblk) != TY_METHOD)) return 0;
   }
   else if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
@@ -7568,7 +7568,9 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   }
   int tpr = pblk >= 0 ? ++g_tmp : -1;
   if (pblk >= 0) {
-    Buf pb; memset(&pb, 0, sizeof pb); emit_expr(c, pblk, &pb);
+    Buf pb; memset(&pb, 0, sizeof pb);
+    if (repr_as_ty(c, pblk) == TY_METHOD) emit_block_arg_proc(c, pblk, &pb);
+    else emit_expr(c, pblk, &pb);
     int boxed = repr_as_ty(c, pblk) == TY_POLY;
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_Proc", tpr, "\n", "%s%s%s", boxed ? "sp_poly_to_proc(" : "", pb.p ? pb.p : "NULL", boxed ? ")" : "");
@@ -11899,7 +11901,7 @@ static void emit_positional_count_check(Compiler *c, Scope *m, const char *given
 /* True when `m` is a synthesized receiverless Kernel wrapper
    (`method(:puts)`) whose builtin takes a variable or optional count. The
    wrapper declares as many parameters as its call sites agree on (one when
-   they do not: analyze.c, bam_call_argc), so it cannot express the
+   they do not: analyze_method_obj.c, bam_call_argc), so it cannot express the
    builtin's real arity; a call with more arguments than that is truncated
    rather than raising ArgumentError, matching the behavior before #4395;
    the UB fix (a zero-argument call reads an undefined register) still raises
@@ -14388,7 +14390,8 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
   if (!reader_override_plan(c, id, cid, name, reader_ty, &arms)) return 0;
   int ret_h = native_handle_wanted(c, id);
   TyKind ret = ret_h ? TY_STRING : repr_as_ty(c, id);
-  int argsNode = nt_ref(nt, id, "arguments");
+  int argsNode = nt_ref(nt, id, "arguments"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
   /* the call's block, built once ahead of the switch for the overrides
      that take it as a parameter */
   int want_blk = 0;
@@ -14410,6 +14413,14 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
   for (int i = 0; i < arms.n; i++) {
     CplanAccessorArm arm = arms.arm[i];
     int k = arm.cls, kmi0 = arm.mi, kd = arm.def_class;
+    char msg[512];
+    if (call_static_arity_error(c, &c->scopes[dispatch_arm_scope(c, kmi0)], argc, argv, msg, sizeof msg)) {
+      buf_printf(b, " case %d: { ", k);
+      emit_operands_for_effect_isolated(c, -1, argc, argv, b);
+      emit_poly_arity_raise(b, msg);
+      buf_puts(b, " break; }");
+      continue;
+    }
     nd_callee(c, g_nd.call_id, kmi0, kd, 1);
     buf_printf(b, " case %d: ", k);
     emit_dispatch_arm_call(c, kd, dispatch_arm_scope(c, kmi0), selfptr, argsNode, blk_tmp, NULL,

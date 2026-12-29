@@ -3805,11 +3805,19 @@ static void emit_poly_cases_push(Compiler *c, int id, int cop, const char *name,
   if (emit_poly_root_default_kw(c, id, nt_ref(c->nt, id, "receiver"), name, T, kw, T->tr, b) == 2)
     return;
   /* (a `<<` is more than a push: an Integer's shifts, a String's appends, a Proc's composes) */
-  if (cop == PCN_SHL && T->argc == 1 && splat_a < 0 && T->ret == TY_POLY) {
-    Buf ab = {0};
-    int kb = poly_case_arg_boxed(c, T, kw, 0, &ab, b);
-    buf_printf(b, " _t%d = sp_poly_shl_builtin(_t%d, %s);%s break;", T->tr, T->tv, ab.p ? ab.p : "sp_box_nil()", kb ? " }" : "");
-    free(ab.p);
+  if (cop == PCN_SHL) {
+    if (T->argc == 1 && !poly_case_values_counted_at_run(c, T, kw)) {
+      Buf ab = {0};
+      int kb = poly_case_arg_boxed(c, T, kw, 0, &ab, b);
+      if (T->ret == TY_POLY) buf_printf(b, " _t%d = ", T->tr); else buf_puts(b, " (void)");
+      buf_printf(b, "sp_poly_shl_builtin(_t%d, %s);%s break;", T->tv, ab.p ? ab.p : "sp_box_nil()", kb ? " }" : "");
+      free(ab.p);
+      return;
+    }
+    buf_puts(b, " {");
+    int tl = poly_case_value_list(c, T, kw, b);
+    if (T->ret == TY_POLY) buf_printf(b, " _t%d = ", T->tr); else buf_puts(b, " (void)");
+    buf_printf(b, "sp_poly_shl_builtin_n(_t%d, _t%d->len, _t%d->data); } break;", T->tv, tl, tl);
     return;
   }
   buf_printf(b, " if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE))"
@@ -4891,7 +4899,9 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
                   "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
   else if (!kept && done == 0) {
     buf_puts(b, " default:");
-    if (!(sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)))
+    if (sp_streq(name, "<<"))
+      buf_printf(b, " (void)sp_poly_shl_builtin_n(_t%d, 0, NULL); break;", tv);
+    else if (!(sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)))
       buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
   }
 }

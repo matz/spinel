@@ -2194,6 +2194,14 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_define_method_super_run_late.rb:5: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_define_method_super_run_late.rb [promote] rc=1
 spinel: test/reject/class_macro_define_method_super_run_late.rb:5: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/class_macro_nul_keyword.rb [default] rc=1
+spinel: test/reject/class_macro_nul_keyword.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_nul_keyword.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_nul_keyword.rb [promote] rc=1
+spinel: test/reject/class_macro_nul_keyword.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_nul_keyword.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [default] rc=1
 spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written

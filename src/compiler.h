@@ -2402,8 +2402,9 @@ typedef struct {
      cplan_top_def_live), one per call and cell: the history's name,
      its cell, the call; written: its cell's writes are placed; live: reads
      the version cell (`$__spinel_ver_N`) for liveness rather than visibility
-     (call_plan.c, ver_cells_put) */
-  struct VerVisRead { char *name; int cell, call, written, live; } *ver_vis_reads;
+     (call_plan.c, ver_cells_put); cls: the class whose instance history the
+     cell is, -1 main */
+  struct VerVisRead { char *name; int cell, call, written, live, cls; } *ver_vis_reads;
   int nver_vis_reads, ver_vis_read_new;
   /* ...each call's own cell + 1, by node (one cell per call), and each scope's state as a history a guard
      may read: 1 its cell is listed, 2 it has none to list (a version the record proves, or more than one) */

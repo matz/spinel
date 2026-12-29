@@ -312,6 +312,10 @@ void emit_dedit_late(Compiler *c, Buf *b);
 /* The version cells the method_defined? table's guarded rows read, each
    passed to keep: none where the table is not written (ver_cells_settle) */
 void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
+/* The histories whose version cells rows of the method_defined? table read, class and name (-1: main), each passed to
+   read, for their cells to be written: a top-level def's or an undefined name's that some caller may run before, or
+   that only the run decides */
+void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const char *name));
 void emit_scope_parameters_pushes(Compiler *c, int mi, int tr4, Buf *b);
 int refl_im_params_used(Compiler *c);
 int emit_refl_im_params_call(Compiler *c, int id, Buf *b);

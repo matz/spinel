@@ -2782,7 +2782,7 @@ void comp_node_tag_check(Compiler *c);   /* SPINEL_TAG_CHECK=1: no two nodes sha
 void comp_name_locals(Compiler *c, int from);
 /* Why a def of an object's own tests at its head whether it has run (its "sg_guarded"): the class's method of the name
    takes other parameters, or, where the class has none, Kernel's answers */
-enum { SG_GUARD_PARAMS = 1, SG_GUARD_KERNEL = 2 };
+enum { SG_GUARD_PARAMS = 1, SG_GUARD_KERNEL = 2, SG_GUARD_STRUCT = 4 };
 int comp_import_subtree(Compiler *c, const NodeTable *src, int root);   /* nt_import_subtree, then the locals named */   /* the locals of nodes from `from` on, named by their scope (a slot) */
 int comp_import_subtree_from(Compiler *c, const NodeTable *src, int root, int from, char how, int a);   /* ...the root given its origin first */
 

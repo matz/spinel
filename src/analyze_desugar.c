@@ -40757,14 +40757,41 @@ static int sg_kernel_behind(const char *nm) {
   for (int i = 0; nm && blk[i]; i++) if (sp_streq(nm, blk[i])) return 2;
   return 0;
 }
+/* See analyze.h. (sg_object_default has ==.) */
+int struct_own_method(const char *nm) {
+  static const char *const own[] = { "to_a", "deconstruct", "to_h", "members", "values", "size", "length", "[]", "[]=",
+    "dig", NULL };
+  return nm && str_in(nm, own);
+}
+/* ...or may it stand over a Struct's (SG_GUARD_STRUCT), where the object is one: a method of Struct's own, one of
+   Enumerable's, or a member's reader or writer (a name some Struct.new lists)? A Data is frozen: it takes no method of
+   its own. */
+static int sg_struct_behind(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int any = 0;
+  size_t n = nm ? strlen(nm) : 0;
+  if (n > 1 && nm[n - 1] == '=' && nm[n - 2] != '=' && nm[n - 1] != ']') n--;
+  for (int id = nm ? an_calls_named_first(c, "new") : -1; id >= 0; id = an_calls_named_next(id)) {
+    int an = 0, r = nt_ref(nt, id, "receiver");
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || !sp_streq(nt_str(nt, r, "name"), "Struct")) continue;
+    any = 1;
+    const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {
+      const char *m = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+      if (m && strlen(m) == n && !strncmp(m, nm, n)) return SG_GUARD_STRUCT;
+    }
+  }
+  return any && (struct_own_method(nm) || builtin_owns_instance_method("Enumerable", nm)) ? SG_GUARD_STRUCT : 0;
+}
 /* Guards def d, a method of the object rv reads, where a method behind it needs that. */
 static int sg_guard_def(Compiler *c, int d, int rv, SgClassDefs *defs, int n0) {
   int blk = 0, kernel = sg_kernel_behind(nt_str(c->nt, d, "name"));
-  int why = (sg_params_differ(c, d, rv, defs, n0, &blk) ? SG_GUARD_PARAMS : 0) | (kernel ? SG_GUARD_KERNEL : 0);
+  int why = (sg_params_differ(c, d, rv, defs, n0, &blk) ? SG_GUARD_PARAMS : 0) | (kernel ? SG_GUARD_KERNEL : 0) |
+            sg_struct_behind(c, nt_str(c->nt, d, "name"));
   return why && sg_guard_params(c, d, blk || kernel == 2, why);
 }
 /* Each def of an object's own that takes other parameters than the class's method of the name, or that stands over one
-   of Kernel's, tests at its head whether it has run (sg_guard_params). Where the class's takes the same, its function
+   of Kernel's or Struct's, tests at its head whether it has run (sg_guard_params). Where the class's takes the same, its function
    does at its entry (emit_method). */
 int desugar_singleton_param_guards(Compiler *c) {
   const NodeTable *nt = c->nt;

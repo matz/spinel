@@ -2584,6 +2584,8 @@ int desugared_param_name(const NodeTable *nt, int p, const char **written);
 /* Visit the public parameters of a ParametersNode in Ruby reflection order.
    The name is NULL for a nameless slot. Return the Proc arity for this view. */
 typedef void (*ParamVisitor)(void *data, const char *kind, const char *name);
+/* Is nm one of Struct's own instance methods that a super from an object's own def reaches (sg_guard_params)? */
+int struct_own_method(const char *nm);
 int an_each_parameter(const NodeTable *nt, int pn, int lambda, ParamVisitor visit, void *data);
 
 int ie_kwhash_value(Compiler *c, int kwhash, const char *name);

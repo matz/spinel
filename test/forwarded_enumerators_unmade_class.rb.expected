@@ -1,0 +1,27 @@
+Enumerator
+[[3, 4]]
+{false => [3, 3], true => [4]}
+Enumerator
+[[3, 4]]
+[[4], [3, 3]]
+Enumerator
+[[3, 4]]
+[4, 3, 3]
+Enumerator
+[[3, 4]]
+3
+4
+3
+Enumerator
+[[3, 4]]
+1
+Enumerator
+[[3, 4]]
+1
+Enumerator
+[[3, 4]]
+[3, 3]
+Enumerator
+[[3, 4]]
+[3, 3, 4, 4, 3, 3]
+{true => [3, 3], false => [4]}

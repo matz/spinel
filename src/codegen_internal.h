@@ -4515,6 +4515,14 @@ extern CgTimesubView g_timesub_view;
 /* codegen_call_poly.c: a helper function made once by key (the dispatch functions' table, sp_pd_*): its name after
    `sp_pd_`; on the first ask make fills its prototype and definition */
 const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def), void *ud);
+/* Statements an emitter writes over every class for one site, `r`, whose own names all end in the number tv: `_t<tv>`, and
+   those the parameters ps[0..np) and the result res name by their stems ("_sy" for `_sy<tv>`). Writes to b the
+   declaration of the result (ret its C type, init its value before the statements run; none where ret is NULL) and the
+   statements; or, where they are long, a call of a function holding them, one for all sites whose statements read
+   alike (codegen_call_poly.c). */
+typedef struct { const char *ctype, *stem; } PdParam;
+void pd_emit_shared(Compiler *c, const char *name, const char *ret, const char *res, const char *init, const PdParam *ps, int np,
+                    int tv, const Buf *r, Buf *b);
 /* codegen_call_poly.c: move the switch region b[from..] (see pd_hoist) into a dispatch function shared by every
    site whose region reads the same, its result temp tr declared ret_ctype and its parameters the temps pid,
    declared the C types pct; 1 when moved (the region is now `T _t<tr> = sp_pd_<name>(...);`), 0 when it stays */

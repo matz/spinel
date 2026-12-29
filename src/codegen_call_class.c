@@ -413,11 +413,18 @@ static int emit_respond_arm_switch(Compiler *c, const RespondCells *g, const cha
   int any = 0;
   for (int k = 0; k < c->nclasses && !any; k++) any = g->arms[k].len > 0;
   if (!any) return 0;
-  if (key) buf_printf(b, "(_t%d.tag == SP_TAG_CLASS && (_c%d = ({ int _w%d = -1; switch (%s) {", g->tmp, g->tmp, g->tmp, key);
-  else buf_printf(b, "((_c%d = ({ int _w%d = -1; switch (_k%d) {", g->tmp, g->tmp, g->tmp);
+  Buf sw = {0};
+  if (key) buf_printf(&sw, "switch (%s) {", key);
+  else buf_printf(&sw, "switch (_k%d) {", g->tmp);
   for (int k = 0; k < c->nclasses; k++)
-    if (g->arms[k].len) buf_printf(b, " case %d: %s break;", k, g->arms[k].p);
-  buf_printf(b, " } _w%d; })) >= 0) ? _c%d : ", g->tmp, g->tmp);
+    if (g->arms[k].len) buf_printf(&sw, " case %d: %s break;", k, g->arms[k].p);
+  buf_puts(&sw, " }");
+  static const PdParam ps[] = { { "sp_int", "_k" }, { "const char *", "_q" }, { "sp_bool", "_a" }, { "sp_RbVal", "_t" } };
+  if (key) buf_printf(b, "(_t%d.tag == SP_TAG_CLASS && (_c%d = ({ ", g->tmp, g->tmp);
+  else buf_printf(b, "((_c%d = ({ ", g->tmp);
+  pd_emit_shared(c, "respond_to?", "int", "_w", "-1", ps, 4, g->tmp, &sw, b);
+  buf_printf(b, " _w%d; })) >= 0) ? _c%d : ", g->tmp, g->tmp);
+  free(sw.p);
   return 1;
 }
 /* ...a class method of a class value's class whose versions the cells answer (cplan_respond_runtime_cside_cells):

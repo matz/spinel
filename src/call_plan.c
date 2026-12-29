@@ -9221,6 +9221,7 @@ static struct NewSiteSlot *new_sites_slot(Compiler *c, int id, int ci, const cha
    cannot build it */
 static int new_init_absent(Compiler *c, int id, int ci, const char *name) {
   const LrDef *ds[2];
+  if (elab_in_unplaced_block(c, id)) return 0;   /* (it may be kept, and run after the first def) */
   int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, ci, name, 0, 0), absent = at == ELAB_NO;
   if (at == ELAB_UNKNOWN && !elab_runs_unseen(c))
     absent = elab_call_span(c, id, ci, name, 0, ct_after_point(c, id), NULL, ds, 2) == 1 && !ds[0];
@@ -9382,8 +9383,7 @@ static int cplan_hook_target_ctor(Compiler *c, int id, int ci, const char *name,
            it so ver_late_make adds the else arm) */
         int skip = 0;
         if (nw && !c->ver_entries[ix].absent) {
-          int unplaced = elab_in_unplaced_block(c, id);
-          if (!unplaced && new_init_absent(c, id, ci, name)) skip = 1;
+          if (new_init_absent(c, id, ci, name)) skip = 1;
           else if (new_init_meets_none(c, id, ci)) ver_absent_note(c, ci, 0, name, tm, ar, 0, 0, VF_NONE);
         }
         if (!skip) {
@@ -9404,19 +9404,18 @@ static int cplan_hook_target_ctor(Compiler *c, int id, int ci, const char *name,
   int first = 0, body = 0, late = 0, nv = ver_chain_count(c, ci, 0, name, &first, &body, &late);
   struct NewSiteSlot *e = new_sites_slot(c, id, ci, name);
   if (e->id >= 0) { *m = e->m; return e->vi; }
-  /* (a site in a block the record does not place, kept, assumed or given
-     to a call it cannot read, may run on either side of a reopening: it
-     cannot tell, and keeps the table's; so does one where the record holds
-     no version of the table's method, nv 0, as for a def a method body
-     makes: it may be made before the site runs) */
-  int vi = -1, unplaced = elab_in_unplaced_block(c, id), absent = !unplaced && nv != 0 && new_init_absent(c, id, ci, name);
+  /* (a site in a block meets the versions any call there does, ct_implied_at:
+     those at the block's point, or from it on where the block may run later.
+     One where the record holds no version of the table's method, nv 0, as for
+     a def a method body makes, keeps the table's: it may be made before the
+     site runs) */
+  int vi = -1, absent = nv != 0 && new_init_absent(c, id, ci, name);
   int meets_none = !absent && nv >= 1 && is_init && new_init_meets_none(c, id, ci);
   if (absent) {
     *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
     hook_none_held(c, ci, name, m);
   }
   else if (nv == 1 && !body && !meets_none) vi = tm;
-  else if (unplaced) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_UNPLACED, .def_class = dc };
   else vi = ct_implied_at(c, id, ci, name, 0, m);
   if (!absent && (vi < 0 || m->kind != ML_METHOD)) {
     if (m->kind != ML_TABLE) *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MANY, .def_class = dc };
@@ -9436,7 +9435,7 @@ static int cplan_hook_target_ctor(Compiler *c, int id, int ci, const char *name,
       if (ctor_ar == -3) ctor_ar = ver_ctor_count(c, id);
       if (ctor_ar != -2 && ver_ctor_may_build(c, id, ci)) {
         if (ver_entry_ix(c, VER_ENTRY_CHAIN, 0, ci, 0, name, ctor_ar, VF_NONE) < 0)
-          ver_absent_note(c, ci, 0, name, tm, ctor_ar, 0, !(meets_none || (unplaced && body)), VF_NONE);
+          ver_absent_note(c, ci, 0, name, tm, ctor_ar, 0, !(meets_none || (m->why == MLW_UNPLACED && body)), VF_NONE);
       }
     }
   }

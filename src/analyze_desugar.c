@@ -43498,8 +43498,9 @@ static int enum_class_owns(const char *cls, const char *nm, int blk) {
   if (blk && sp_streq(cls, "Array") && sp_streq(nm, "minmax")) return 0;
   if (blk && sp_streq(cls, "Range") &&
       (sp_streq(nm, "count") || sp_streq(nm, "min") || sp_streq(nm, "max") || sp_streq(nm, "minmax"))) return 0;
-  /* a bounded Range's entries and to_set call super */
-  if (sp_streq(cls, "Range") && (sp_streq(nm, "entries") || sp_streq(nm, "to_set"))) return 0;
+  /* a bounded Range's to_a, entries and to_set call super */
+  if (sp_streq(cls, "Range") &&
+      (sp_streq(nm, "to_a") || sp_streq(nm, "entries") || sp_streq(nm, "to_set"))) return 0;
   return 1;
 }
 static const char *const enum_owner_classes[] = { "Array", "Hash", "Range", "Enumerator", NULL };
@@ -45577,26 +45578,288 @@ static int enum_behind_root(Compiler *c, int k) {
   return 0;
 }
 
-/* Does the program's reopen of builtin core id cn alias call id's name to a
-   method the reopen itself defines? The alias is in front of a program's
-   Enumerable method of the name, as the reopen's own def is. */
-static int enum_reopen_alias_owns(Compiler *c, int id, int cn) {
+typedef struct {
+  int built;
+  int nscopes;
+  int total;
+  int *scope_off;
+  unsigned char *bad;
+  int *whead;
+  int *wval;
+  int *wnext;
+  int nwrites;
+  unsigned char *state[2];
+} EnumDefKindCache;
+
+static void enum_dk_free(EnumDefKindCache *dk) {
+  free(dk->scope_off);
+  free(dk->bad);
+  free(dk->whead);
+  free(dk->wval);
+  free(dk->wnext);
+  free(dk->state[0]);
+  free(dk->state[1]);
+  memset(dk, 0, sizeof(*dk));
+}
+
+static int enum_dk_slot(const EnumDefKindCache *dk, Scope *sc, const char *name) {
+  if (!dk || !sc || !name || sc->idx < 0 || sc->idx >= dk->nscopes) return -1;
+  const LocalVar *lv = scope_local(sc, name);
+  if (!lv || lv < sc->locals || lv >= sc->locals + sc->nlocals) return -1;
+  if (lv->is_param || lv->is_block_param || lv->is_cell || lv->owner != sc->idx) return -1;
+  int slot = dk->scope_off[sc->idx] + (int)(lv - sc->locals);
+  return slot < dk->scope_off[sc->idx + 1] ? slot : -1;
+}
+
+static int enum_dk_build(Compiler *c, EnumDefKindCache *dk) {
+  if (!dk) return 0;
+  if (dk->built) return dk->scope_off != NULL;
+  dk->built = 1;
+  const NodeTable *nt = c->nt;
+  int ns = c->nscopes;
+  dk->nscopes = ns;
+  dk->scope_off = (int *)malloc(sizeof(int) * (size_t)(ns + 1));
+  if (!dk->scope_off) return 0;
+  int tot = 0;
+  for (int s = 0; s < ns; s++) {
+    dk->scope_off[s] = tot;
+    tot += c->scopes[s].nlocals;
+  }
+  dk->scope_off[ns] = tot;
+  dk->total = tot;
+  if (tot == 0) return 1;
+  dk->bad = (unsigned char *)calloc((size_t)tot, 1);
+  dk->whead = (int *)malloc(sizeof(int) * (size_t)tot);
+  dk->state[0] = (unsigned char *)calloc((size_t)tot, 1);
+  dk->state[1] = (unsigned char *)calloc((size_t)tot, 1);
+  if (!dk->bad || !dk->whead || !dk->state[0] || !dk->state[1]) {
+    enum_dk_free(dk);
+    dk->built = 1;
+    return 0;
+  }
+  for (int i = 0; i < tot; i++) dk->whead[i] = -1;
+  for (int s = 0; s < ns; s++) {
+    Scope *sc = &c->scopes[s];
+    int base = dk->scope_off[s];
+    for (int i = 0; i < sc->nlocals; i++)
+      if (sc->locals[i].is_block_param) dk->bad[base + i] = 1;
+    for (int i = 0; i < sc->nparams; i++) {
+      int sl = enum_dk_slot(dk, sc, sc->pnames[i]);
+      if (sl >= 0) dk->bad[sl] = 1;
+    }
+    if (sc->env_host > 0 && sc->env_host <= ns) {
+      Scope *host = &c->scopes[sc->env_host - 1];
+      for (int i = 0; i < sc->nenv_names; i++) {
+        LocalVar *lv = scope_local(host, sc->env_names[i]);
+        if (!lv || lv->owner < 0 || lv->owner >= ns) continue;
+        Scope *own = &c->scopes[lv->owner];
+        if (lv >= own->locals && lv < own->locals + own->nlocals)
+          dk->bad[dk->scope_off[lv->owner] + (int)(lv - own->locals)] = 1;
+      }
+    }
+  }
+  static const NodeKind other_writes[] = {
+    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
+    NK_LocalVariableOperatorWriteNode, NK_LocalVariableTargetNode
+  };
+  for (int q = 0; q < 4; q++) {
+    NT_FOREACH_KIND(nt, other_writes[q], w) {
+      int sl = enum_dk_slot(dk, (Scope *)comp_scope_of(c, w), nt_str(nt, w, "name"));
+      if (sl >= 0) dk->bad[sl] = 1;
+    }
+  }
+  int nw = 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (enum_dk_slot(dk, (Scope *)comp_scope_of(c, w), nt_str(nt, w, "name")) >= 0) nw++;
+  }
+  dk->nwrites = nw;
+  if (nw > 0) {
+    dk->wval = (int *)malloc(sizeof(int) * (size_t)nw);
+    dk->wnext = (int *)malloc(sizeof(int) * (size_t)nw);
+    if (!dk->wval || !dk->wnext) {
+      enum_dk_free(dk);
+      dk->built = 1;
+      return 0;
+    }
+    int wi = 0;
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+      int sl = enum_dk_slot(dk, (Scope *)comp_scope_of(c, w), nt_str(nt, w, "name"));
+      if (sl < 0) continue;
+      dk->wval[wi] = nt_ref(nt, w, "value");
+      dk->wnext[wi] = dk->whead[sl];
+      dk->whead[sl] = wi++;
+    }
+  }
+  return 1;
+}
+
+static int enum_alias_recv_owns(Compiler *c, EnumDefKindCache *dk, int id, TyKind rt, int cn, const char *nm);
+
+/* Does the program's reopen of builtin core id cn alias call id's name
+   (directly or through an alias chain on cn) to a method the reopen defines
+   or to a builtin method the receiver owns ahead of Enumerable? */
+static int enum_reopen_alias_owns(Compiler *c, EnumDefKindCache *dk, int id, TyKind rt, int cn) {
   const char *name = nt_str(c->nt, id, "orig_name") ? nt_str(c->nt, id, "orig_name") : nt_str(c->nt, id, "name");
-  int aci = comp_core_class(c, cn), ai = -1;
+  int aci = comp_core_class(c, cn);
   if (!name || aci < 0) return 0;
   const ClassInfo *ci = &c->classes[aci];
-  for (int i = 0; i < ci->naliases; i++)
-    if (!ci->alias_sg[i] && sp_streq(ci->alias_new[i], name)) ai = i;
-  if (ai < 0 || ci->alias_builtin[ai]) return 0;
-  return an_reopen_owner_named(c, id, cn, ci->alias_old[ai]) >= 0;
+  const char *cur = name;
+  int limit = ci->naliases;
+  for (int hops = 0; cur && hops < 16; hops++) {
+    int ai = -1;
+    for (int i = limit - 1; i >= 0; i--)
+      if (!ci->alias_sg[i] && sp_streq(ci->alias_new[i], cur)) { ai = i; break; }
+    if (ai < 0) return 0;
+    limit = ai;
+    cur = ci->alias_old[ai];
+    if (ci->alias_builtin && ci->alias_builtin[ai]) return cur && enum_alias_recv_owns(c, dk, id, rt, cn, cur);
+    if (cur && an_reopen_owner_named(c, id, cn, cur) >= 0) return 1;
+  }
+  return 0;
+}
+
+static int enum_recv_is_definite_lit(const NodeTable *nt, int node, int cn) {
+  NodeKind k = nt_kind(nt, node);
+  if (cn == CORE_ARRAY && k == NK_ArrayNode) return 1;
+  if (cn == CORE_RANGE && k == NK_RangeNode) return 1;
+  if (k == NK_CallNode && nt_name_is(nt, node, SYM_NEW)) {
+    int cr = nt_ref(nt, node, "receiver");
+    if (cr >= 0 && nt_kind(nt, cr) == NK_ConstantReadNode) {
+      const char *rn = nt_str(nt, cr, "name");
+      if (cn == CORE_ARRAY && rn && sp_streq(rn, "Array")) return 1;
+      if (cn == CORE_RANGE && rn && sp_streq(rn, "Range")) return 1;
+    }
+  }
+  return 0;
+}
+
+/* Iterative 3-state DFS (0 unvisited, 1 visiting, 2 false, 3 true) over
+   local-variable assignment edges; cycles stay conservative (false). */
+static int enum_dk_eval_slot(Compiler *c, EnumDefKindCache *dk, int start_slot, int cn) {
+  const NodeTable *nt = c->nt;
+  unsigned char *st = dk->state[cn == CORE_ARRAY ? 0 : 1];
+  if (st[start_slot] >= 2) return st[start_slot] == 3;
+  if (dk->bad[start_slot] || dk->whead[start_slot] < 0) { st[start_slot] = 2; return 0; }
+  int cap = 32, sp = 0;
+  int *s_slot = (int *)malloc(sizeof(int) * (size_t)cap);
+  int *s_edge = (int *)malloc(sizeof(int) * (size_t)cap);
+  if (!s_slot || !s_edge) { free(s_slot); free(s_edge); return 0; }
+  st[start_slot] = 1;
+  s_slot[sp] = start_slot;
+  s_edge[sp] = dk->whead[start_slot];
+  sp++;
+  while (sp > 0) {
+    int cur = s_slot[sp - 1];
+    int e = s_edge[sp - 1];
+    if (e < 0) {
+      st[cur] = 3;
+      sp--;
+      continue;
+    }
+    s_edge[sp - 1] = dk->wnext[e];
+    int vnode = nt_paren_single(nt, dk->wval[e]);
+    if (vnode >= 0 && enum_recv_is_definite_lit(nt, vnode, cn)) continue;
+    int fail = 1;
+    if (vnode >= 0 && nt_kind(nt, vnode) == NK_LocalVariableReadNode) {
+      int nsl = enum_dk_slot(dk, (Scope *)comp_scope_of(c, vnode), nt_str(nt, vnode, "name"));
+      if (nsl >= 0) {
+        if (st[nsl] == 3) {
+          fail = 0;
+        } else if (st[nsl] == 0 && !dk->bad[nsl] && dk->whead[nsl] >= 0) {
+          if (sp == cap) {
+            int ncap = cap * 2;
+            int *ns1 = (int *)realloc(s_slot, sizeof(int) * (size_t)ncap);
+            if (!ns1) {
+              while (sp > 0) st[s_slot[--sp]] = 2;
+              free(s_slot);
+              free(s_edge);
+              return 0;
+            }
+            s_slot = ns1;
+            int *ns2 = (int *)realloc(s_edge, sizeof(int) * (size_t)ncap);
+            if (!ns2) {
+              while (sp > 0) st[s_slot[--sp]] = 2;
+              free(s_slot);
+              free(s_edge);
+              return 0;
+            }
+            s_edge = ns2;
+            cap = ncap;
+          }
+          st[nsl] = 1;
+          s_slot[sp] = nsl;
+          s_edge[sp] = dk->whead[nsl];
+          sp++;
+          fail = 0;
+        } else if (st[nsl] == 0) {
+          st[nsl] = 2;
+        }
+      }
+    }
+    if (fail) {
+      while (sp > 0) st[s_slot[--sp]] = 2;
+      break;
+    }
+  }
+  free(s_slot);
+  free(s_edge);
+  return st[start_slot] == 3;
+}
+
+/* Is recv guaranteed to evaluate to a real Array (cn == CORE_ARRAY) or Range
+   (cn == CORE_RANGE) at run time, as opposed to an Enumerator such as
+   `(1.0..3.0).step(1.0)` or `3.times` that the analysis types as one? */
+static int enum_recv_is_definite_kind(Compiler *c, EnumDefKindCache *dk, int recv, int cn) {
+  const NodeTable *nt = c->nt;
+  int node = nt_paren_single(nt, recv);
+  if (node < 0) return 0;
+  if (enum_recv_is_definite_lit(nt, node, cn)) return 1;
+  if (nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
+  if (!enum_dk_build(c, dk)) return 0;
+  int sl = enum_dk_slot(dk, (Scope *)comp_scope_of(c, node), nt_str(nt, node, "name"));
+  return sl >= 0 ? enum_dk_eval_slot(c, dk, sl, cn) : 0;
+}
+
+/* Does call id's builtin receiver own method nm ahead of Enumerable?
+   `size` is owned by Array, Hash, Range and Enumerator alike. Hash and
+   Enumerator types are unambiguous; Array and Range receivers check for a
+   literal, constructor, or local bound from those forms. */
+static int enum_alias_recv_owns(Compiler *c, EnumDefKindCache *dk, int id, TyKind rt, int cn, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (!nm) return 0;
+  if (sp_streq(nm, "size")) return 1;
+  int has_blk = nt_ref(nt, id, "block") >= 0;
+  if (cn == CORE_HASH) return enum_class_owns("Hash", nm, has_blk);
+  if (cn == CORE_ENUMERATOR) return enum_class_owns("Enumerator", nm, has_blk);
+  int recv = nt_ref(nt, id, "receiver");
+  if (cn == CORE_ARRAY) {
+    if (!enum_class_owns("Array", nm, has_blk)) return 0;
+    if (rt == TY_POLY || enum_class_owns("Enumerator", nm, has_blk)) return 1;
+    return enum_recv_is_definite_kind(c, dk, recv, CORE_ARRAY);
+  }
+  if (cn == CORE_RANGE) {
+    if (!enum_class_owns("Range", nm, has_blk)) return 0;
+    if (rt == TY_POLY) return 1;
+    if (sp_streq(nm, "count")) {
+      int ac = 0;
+      (void)nt_call_args(nt, id, &ac);
+      if (ac > 0 || rt != TY_RANGE) return 0;
+    }
+    if (sp_streq(nm, "max") && rt != TY_RANGE) return 0;
+    if (sp_streq(nm, "reverse_each") && (rt != TY_RANGE || range_may_end_float(c, recv))) return 0;
+    if ((sp_streq(nm, "include?") || sp_streq(nm, "member?")) &&
+        rt != TY_RANGE && rt != TY_FLOAT_RANGE) return 0;
+    return enum_recv_is_definite_kind(c, dk, recv, CORE_RANGE);
+  }
+  return 0;
 }
 
 /* A call, on an Array, a Hash, a Range or an Enumerator, of a name a
    `module Enumerable` body aliases with no def to copy (enum_alias_bare)
    is refused: the receiver has no method of the name, and CRuby runs the
-   aliased one. A name the receiver's reopen or a def of the reopened
-   Enumerable has is that method's call. */
-static void enum_alias_bare_refuse(Compiler *c) {
+   aliased one. A name the receiver's reopen, a def of the reopened
+   Enumerable, or the receiver's own builtin method supplies is allowed. */
+static void enum_alias_bare_refuse(Compiler *c, EnumDefKindCache *dk) {
   AnDesugarCaches *ad = ad_caches(c);
   NodeTable *nt = (NodeTable *)c->nt;
   for (int k = 0; k < ad->enum_alias_bare.n; k++) {
@@ -45604,12 +45867,15 @@ static void enum_alias_bare_refuse(Compiler *c) {
     if (an_enum_prog_method(c, nm)) continue;
     for (int id = an_calls_named_first(c, nm); id >= 0; id = an_calls_named_next(id)) {
       int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-      if (recv < 0 || nt_int(nt, id, "enum_alias_refused", 0)) continue;
+      if (recv < 0 || nt_int(nt, id, "enum_alias_refused", 0) || nt_pass_flag(nt, id, NT_PF_RT_PROBE) ||
+          nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)) continue;
       TyKind rt = infer_type(c, recv);
       int cn = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH :
                (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) ? CORE_RANGE :
                rt == TY_ENUMERATOR ? CORE_ENUMERATOR : -1;
-      if (cn < 0 || an_reopen_owner(c, id, cn) >= 0 || enum_reopen_alias_owns(c, id, cn)) continue;
+      const char *written = nt_str(nt, id, "orig_name");
+      if (cn < 0 || an_reopen_owner(c, id, cn) >= 0 || enum_reopen_alias_owns(c, dk, id, rt, cn) ||
+          enum_alias_recv_owns(c, dk, id, rt, cn, written ? written : nm)) continue;
       nt_node_set_int(nt, id, "enum_alias_refused", 1);
       unsupported_feature_collect(c, id, "an alias in a reopened Enumerable of a method the same body does not define, "
                                          "called on an Array, a Hash, a Range or an Enumerator, is not supported");
@@ -46006,7 +46272,7 @@ static int bec_prepare_call(Compiler *c, NodeTable *nt, int id, BecSite *s, int 
    Returns 1 if the call should be skipped (`continue`), 0 to proceed. */
 static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
                              const unsigned char *in_default, const unsigned char *chained,
-                             int *fi_own, BecSite *s, int *changed) {
+                             int *fi_own, EnumDefKindCache *dk, BecSite *s, int *changed) {
   const char *name = s->name;
   int recv = s->recv;
   /* Wait for `&cmp` type on sort/min/max/minmax so desugar_value_callable_forwards runs first. */
@@ -46109,7 +46375,7 @@ static int bec_call_declined(Compiler *c, NodeTable *nt, int id, int n0,
   int reopen_cn = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH :
                   (rt == TY_RANGE || rt == TY_OBJ_RANGE) ? CORE_RANGE :
                   rt == TY_ENUMERATOR ? CORE_ENUMERATOR : -1;
-  if (reopen_cn >= 0 && (an_reopen_owner(c, id, reopen_cn) >= 0 || enum_reopen_alias_owns(c, id, reopen_cn))) {
+  if (reopen_cn >= 0 && (an_reopen_owner(c, id, reopen_cn) >= 0 || enum_reopen_alias_owns(c, dk, id, rt, reopen_cn))) {
     if (enum_unrename(nt, id)) *changed = 1;
     return 1;
   }
@@ -46194,7 +46460,7 @@ static const char *bec_wo_class(Compiler *c, int id, const char *nm, int blk, in
   static const int core[] = { CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_ENUMERATOR };
   for (; enum_owner_classes[*k]; ++*k) {
     const char *cls = enum_owner_classes[*k];
-    if (enum_class_owns(cls, nm, blk) || an_builtin_reopen_owner(c, id, core[*k], nm) >= 0 || enum_reopen_alias_owns(c, id, core[*k])) continue;
+    if (enum_class_owns(cls, nm, blk) || an_builtin_reopen_owner(c, id, core[*k], nm) >= 0 || enum_reopen_alias_owns(c, NULL, id, TY_POLY, core[*k])) continue;
     if (core[*k] == CORE_ENUMERATOR && builtin_method_known("Enumerator::Lazy", nm)) continue;   /* (a Lazy is one too) */
     ++*k;
     return cls;
@@ -46539,15 +46805,16 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
   AnDesugarCaches *ad = ad_caches(c);
   NodeTable *nt = (NodeTable *)c->nt;
   int restored = enum_name_alias_checks(c);
-  if (ad->enum_alias_bare.n) enum_alias_bare_refuse(c);
+  EnumDefKindCache dk = { 0 };
+  if (ad->enum_alias_bare.n) enum_alias_bare_refuse(c, &dk);
   int n0 = nt->count;
   int changed = 0;
   bec_cache_sync(c, nt, n0);
-  if (ad->bec.ncalls == 0) return restored;
+  if (ad->bec.ncalls == 0) { enum_dk_free(&dk); return restored; }
   const unsigned char *in_default = ad->bec.in_default;
   const unsigned char *chained = ad->bec.chained;
   int *defcls = (int *)malloc(sizeof(int) * 2 * (size_t)(c->nclasses + 1));
-  if (!defcls) return restored;
+  if (!defcls) { enum_dk_free(&dk); return restored; }
   int *exact = defcls + c->nclasses + 1;
   int fi_own = -1;
   int ncalls = ad->bec.ncalls;
@@ -46563,7 +46830,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     mtab_push_in(c, id);
     BecSite s = { 0 };
     if (!bec_prepare_call(c, nt, id, &s, &changed)) continue;
-    if (bec_call_declined(c, nt, id, n0, in_default, chained, &fi_own, &s, &changed)) continue;
+    if (bec_call_declined(c, nt, id, n0, in_default, chained, &fi_own, &dk, &s, &changed)) continue;
     if (!bec_recv_eligible(c, nt, id, &s, &cm, mt_pass, calls, ncalls, q, n0, chained, &changed)) continue;
     if (!bec_select_copy(c, nt, id, &s, &changed)) continue;
     int base = nt->count;
@@ -46608,6 +46875,7 @@ done:
   for (int i = 0; i < arms.n; i++) { free(arms.e[i].qn); free(arms.e[i].k); }
   free(arms.e);
   free(defcls);
+  enum_dk_free(&dk);
   return changed || restored;
 }
 int desugar_builtin_enum_calls(Compiler *c) {

@@ -52037,7 +52037,7 @@ static int iua_fold_sym(Compiler *c, int stmt, int node, char **out) {
   return ok;
 }
 
-static int iua_replace_sym(Compiler *c, int stmt, int slot) {
+static int iua_replace_sym(Compiler *c, int stmt, int slot, int is_alias) {
   char *name = NULL;
   if (!iua_fold_sym(c, stmt, slot, &name)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -52046,6 +52046,7 @@ static int iua_replace_sym(Compiler *c, int stmt, int slot) {
   nt_node_reset_keep_loc(nt, slot, "SymbolNode");
   nt_node_set_str(nt, slot, "value", name);
   comp_sym_intern(c, name);
+  an_note_meta_symbol(c, name, is_alias);
   free(name);
   return 1;
 }
@@ -52076,12 +52077,12 @@ int desugar_interp_undef_alias_names_at(Compiler *c, LowerCtx *lc, int id) {
   if (k == NK_UndefNode) {
     int nn = 0; const int *ns = nt_arr(nt, id, "names", &nn);
     for (int i = 0; i < nn; i++)
-      if (nt_kind(nt, ns[i]) == NK_InterpolatedSymbolNode) changed |= iua_replace_sym(c, id, ns[i]);
+      if (nt_kind(nt, ns[i]) == NK_InterpolatedSymbolNode) changed |= iua_replace_sym(c, id, ns[i], 0);
   }
   else if (k == NK_AliasMethodNode) {
     int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
-    if (nn >= 0 && nt_kind(nt, nn) == NK_InterpolatedSymbolNode) changed |= iua_replace_sym(c, id, nn);
-    if (on >= 0 && nt_kind(nt, on) == NK_InterpolatedSymbolNode) changed |= iua_replace_sym(c, id, on);
+    if (nn >= 0 && nt_kind(nt, nn) == NK_InterpolatedSymbolNode) changed |= iua_replace_sym(c, id, nn, 1);
+    if (on >= 0 && nt_kind(nt, on) == NK_InterpolatedSymbolNode) changed |= iua_replace_sym(c, id, on, 1);
   }
   return changed;
 }

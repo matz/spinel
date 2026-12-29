@@ -39344,6 +39344,24 @@ int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding 
   LoadRecord *r = c->lrec;
   return r && r->recorded && name ? lr_forwarding_cell(r, lr_hist(r, cls, 0, name, 0), out) : -1;
 }
+/* The visibility the last of class cls's words over name gives, where each is placed ahead of node id and under no
+   condition; -1 otherwise. */
+int elab_word_vis_before(Compiler *c, int cls, const char *name, int id) {
+  LoadRecord *r = c->lrec;
+  LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  LoadPoint up = elab_point_of(c, id);
+  if (!h || !h->n || up.region < 0) return -1;
+  int owner, changes = 0, base = lr_word_inherited_vis_side(c, h, h->v[0].node, &owner, 0);
+  if (base < 0) return -1;
+  for (int i = 0; i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    if (v->kind != LR_VIS || v->may || v->cut || v->absent || v->body || v->unplaced || v->gate) return -1;
+    LoadPoint d = elab_point_of(c, v->node);
+    if (d.region < 0 || elab_point_may(c, v->node) || elab_cmp(d, up) != PROG_BEFORE) return -1;
+    changes |= v->vis != base;
+  }
+  return changes ? h->v[h->n - 1].vis : -1;   /* (a word that keeps the visibility makes no entry) */
+}
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {
   LoadRecord *r = c->lrec;
   return r && r->recorded && name ? lr_forwarding_cell(r, lr_hist(r, cls, 1, name, 0), out) : -1;

@@ -6849,11 +6849,12 @@ static TyKind an_splat_count_join(Compiler *c, int id, TyKind bt) {
 }
 
 /* Does a builtin class the boxed receiver recv may hold have method nm, by the method tables generated from
-   CRuby (builtin_method_answers)? Object's and Kernel's names are every value's, which the rules answer apart. */
+   CRuby (builtin_method_answers)? Object's and Kernel's names are every value's. */
 static int poly_recv_builtin_has(Compiler *c, int recv, const char *nm) {
   static const char *const cls[] = { "Array", "Hash", "String", "Integer", "Float", "Symbol", "Range", "Proc",
                                      "Regexp", "MatchData", "Time", "Enumerator", "Rational", "Complex", "Set", NULL };
-  if (recv < 0 || !nm || builtin_method_answers("Object", nm, 1)) return 0;
+  if (recv < 0 || !nm) return 0;
+  if (builtin_method_answers("Object", nm, 1)) return 1;
   for (int k = 0; cls[k]; k++) {
     int slot = builtin_core_class_slot(cls[k]);
     if (slot >= 0 && builtin_method_answers(cls[k], nm, 1) && cls_fact_may_hold_builtin(c, recv, slot)) return 1;
@@ -11333,7 +11334,12 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     const BuiltinOp *op = an_bop_find(c, id, BOP_IVAR_LESS, name, argc, nt_ref(nt, id, "block") >= 0);
     if (op && !is_bivar_access(name) && op->result == TY_NIL && c->bivar_table && ty_bivar_keyed(rt))
       { *out = TY_POLY; return 1; }
-    if (op) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
+    if (op) {
+      *out = an_bop_result(c, op, rt, id, argc, argv);
+      /* (a set of nil or of an empty literal with no type of its own answers the box it stored, emit_bivar_table_op) */
+      if (ty_is_nil_void_or_unknown(*out) && !g_infer_optimistic && sp_streq(name, "instance_variable_set")) *out = TY_POLY;
+      return 1;
+    }
   }
 
   /* define_singleton_method(:m) { } that register_singleton_defs resolved
@@ -14623,6 +14629,9 @@ static int infer_env_and_late_cmethod_call(Compiler *c, const NodeTable *nt, int
   if (recv >= 0 && ((sp_streq(name, "[]") && argc == 1) || (sp_streq(name, "[]=") && argc == 2)) &&
       fiber_storage_recv(c, nt, recv)) {
     *out = argc == 1 ? TY_POLY : infer_type(c, argv[1]);
+    /* (a store of nil or of an empty literal with no type of its own answers the box it stored,
+       emit_call_store_value_arms: untyped, an arm of a conditional dropped it for nil) */
+    if (ty_is_nil_void_or_unknown(*out) && !g_infer_optimistic) *out = TY_POLY;
     return 1;
   }
   if (!is_env) return 0;

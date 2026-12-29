@@ -427,7 +427,7 @@ build/rbs/%.o: $(RBS_DIR)/src/%.c
 # `spinel` is the single binary: it emits C and then drives cc to link it.
 # (SPINEL itself is defined above, just before the `all` target.)
 
-SPINEL_HDRS = src/cext_bridge.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/well_known_syms.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_buf.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
+SPINEL_HDRS = src/cext_bridge.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/well_known_syms.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/analyze_nullable.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_buf.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
 # These tables are included by a single translation unit in each build.
 SPINEL_OBJ_DIRS := build/csrc build/csrc-work build/csrc-trace build/csrc-san
 $(addsuffix /builtin_names.o,$(SPINEL_OBJ_DIRS)): src/builtin_arity.inc src/builtin_method_tables.inc src/core_class_methods.inc src/core_singleton_methods.inc src/package_facts.inc $(wildcard src/*_method_names.inc)
@@ -440,7 +440,7 @@ SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/sp_buf.o bui
                build/csrc/analyze_narrow_int.o \
                build/csrc/ffi_spec.o build/csrc/ct_value.o build/csrc/ct_eval.o build/csrc/analyze_ct.o build/csrc/analyze_supermaker.o build/csrc/analyze_unused_block.o \
                build/csrc/analyze_narrow.o \
-               build/csrc/analyze.o build/csrc/analyze_obj_array.o build/csrc/analyze_util.o build/csrc/analyze_infer.o build/csrc/analyze_infer_recv.o build/csrc/analyze_desugar_sce.o build/csrc/analyze_capture.o build/csrc/analyze_ie.o \
+               build/csrc/analyze.o build/csrc/analyze_nullable.o build/csrc/analyze_obj_array.o build/csrc/analyze_util.o build/csrc/analyze_infer.o build/csrc/analyze_infer_recv.o build/csrc/analyze_desugar_sce.o build/csrc/analyze_capture.o build/csrc/analyze_ie.o \
                build/csrc/analyze_desugar_masgn.o build/csrc/analyze_core_extend.o \
                build/csrc/analyze_cext.o build/csrc/analyze_scope.o build/csrc/analyze_pass.o build/csrc/analyze_desugar.o build/csrc/analyze_nil.o build/csrc/analyze_presence.o build/csrc/refine.o build/csrc/analyze_raise.o build/csrc/analyze_cls.o build/csrc/analyze_arm.o build/csrc/analyze_const.o build/csrc/analyze_program.o build/csrc/analyze_elab.o build/csrc/analyze_lower.o build/csrc/analyze_rbs.o build/csrc/repr.o build/csrc/holder.o build/csrc/codegen.o build/csrc/codegen_util.o build/csrc/ty_traits_check.o \
                build/csrc/analyze_unset.o \
@@ -466,6 +466,8 @@ SPINEL_OBJ  += build/csrc/analyze_desugar_engine.o
 # Index-assignment, attribute/constant/reopened op-write, rescue `===`, and
 # class-body `unless method_defined?` guard desugaring.
 SPINEL_OBJ  += build/csrc/analyze_desugar_op_write.o build/csrc/analyze_desugar_rescue_eqq.o build/csrc/analyze_desugar_md_guard.o
+# Constant lookup, value-path constant write, and dynamic const_get / const_defined? desugaring.
+SPINEL_OBJ  += build/csrc/analyze_desugar_const.o
 # The operand-order record (order_plan.c; --dump-order).
 SPINEL_HDRS += src/order_plan.h
 SPINEL_OBJ  += build/csrc/order_plan.o
@@ -1185,11 +1187,10 @@ rt-san-check: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $
 	  RT_SAN_SKIP="$(filter-out $(TESTS) $(PKG_TESTS),$(wildcard test/*.rb packages/*/test/*.rb))" \
 	  tools/rt_san_check.sh $(RT_SAN_FILES)
 
-# The .rb files directly in the directories $(1), listed with no glob on a
-# command line: the corpus's names outgrew ARG_MAX on the BSDs, and
-# OpenBSD's sh has no printf builtin to list them. /dev/null keeps a grep
-# that xargs runs on no file from reading its stdin.
-rb_files = find $(1) -maxdepth 1 -name '*.rb' -type f | sort
+# The .rb files directly in the directories $(1), as tools/corpus.sh lists
+# them. /dev/null keeps a grep that xargs runs on no file from reading its
+# stdin.
+rb_files = tools/corpus.sh $(1)
 rb_grep = $(shell $(call rb_files,$(2)) | xargs grep $(1) /dev/null)
 include mk/wasm.mk
 include mk/newlib.mk

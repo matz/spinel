@@ -1489,8 +1489,9 @@ int cplan_yielding_initializers(Compiler *c, int *out, int cap);
 int cplan_new_arm_class(Compiler *c, int recv, int ci);
 /* Every initialize a builtin `new` of class ci may run, wherever it runs:
    the table's method, then each other version of it the record holds (a
-   replaced one, in the history of the class that defines it) that an
-   instance of ci may meet, into out[0..cap). How many: 0 where ci has none
+   replaced one, in the history of the class that defines it, or one of a
+   class above, before that class had its own) that an instance of ci may
+   meet, into out[0..cap). How many: 0 where ci has none
    of the program's. *whole says whether that is every one: it is 0 where
    the record cannot list the versions, a met version is a removal, an
    undef or one the record does not map to a method, or past cap, and
@@ -4263,6 +4264,14 @@ typedef void (*CplanCandFn)(void *ud, const char *name, int vis);
 void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud);
 /* Does class cls give method nm, which it inherits, a visibility word and no definition of its own? */
 int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
+/* Do version cells tell whether class cls's own method list at call id holds name, which a visibility word of cls
+   names over a method it does not define? 1 with the cells in *out, of the visibilities mask counts. */
+/* Does a visibility word of cls name a method cls does not define itself, inherited or a module's? */
+int cplan_word_on_unowned(Compiler *c, int cls, const char *nm);
+/* Each name a visibility word of cls gives. */
+void cplan_word_names_each(Compiler *c, int cls, void (*fn)(void *ud, const char *nm), void *ud);
+/* ...and do cells tell? */
+int cplan_own_word_cells(Compiler *c, int id, int cls, const char *name, int mask, CplanCells *out);
 /* The visibility words on inherited methods that a query on self at id, in a class method of ci, may run before: for
    each class the query may run on, the name and whether the superclass's method answers mask. The caller's to free. */
 typedef struct { int cls; const char *name; int ans; } CplanLaterWord;

@@ -1636,6 +1636,13 @@ static const char *resolve_alias_value_ci(Compiler *c, int v, int *out_ci) {
     }
     int ec = comp_node_explicit_class(c, v);
     if (ec >= 0) { if (out_ci) *out_ci = ec; return c->classes[ec].name; }
+    /* (`Enumerator::Chain`, a path under a builtin that names no class of the program's, is not the program's own
+       Chain, which the last name alone would find below) */
+    char *sep = strstr(path, "::");
+    if (sep) {
+      *sep = 0;
+      if (is_builtin_class_name(path) || is_builtin_module_name(path)) return NULL;
+    }
     const char *kn = key_name(c, v);
     if (kn && comp_class_c_name_exists(c, kn)) {
       if (out_ci) *out_ci = comp_class_at_ruby_path(c, kn);
@@ -21725,8 +21732,9 @@ static void implicit_nil_writes_note(Compiler *c, NilWrites *w) {
   int built = 0;
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
-    if (ci->is_struct) continue;
-    for (int iv = 0; iv < ci->nivars; iv++) {
+    /* (a Struct's or a Data's `new` gives the members their values, nil among them; its other ivars start as any
+       object's do) */
+    for (int iv = ci->is_struct ? ci->nmembers : 0; iv < ci->nivars; iv++) {
       if (nil_write_type(ci->ivar_types[iv]) == ci->ivar_types[iv]) continue;
       if (!ci->ctor_reachable) {
         if (allocated_without(c, k, ci->ivars[iv])) nil_write_note(w, k, ci->ivars[iv]);

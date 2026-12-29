@@ -1764,6 +1764,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT_RANGE, "each_entry", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_frange_enum_named(sp_box_frange($r), \"each_entry\")" },
   { TY_FLOAT_RANGE, "reverse_each", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_frange_enum_named(sp_box_frange($r), \"reverse_each\")" },
   { TY_FLOAT_RANGE, "cycle", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_frange_enum_named(sp_box_frange($r), \"cycle\")" },
+  /* ...and with an argument */
+  { TY_FLOAT_RANGE, "each_slice", 1, 1, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_frange($r); SP_GC_ROOT_RBVAL(_t$y); sp_frange_enum_arg(_t$y, SPL(\"each_slice\"), $b0); })" },
+  { TY_FLOAT_RANGE, "each_cons", 1, 1, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_frange($r); SP_GC_ROOT_RBVAL(_t$y); sp_frange_enum_arg(_t$y, SPL(\"each_cons\"), $b0); })" },
+  { TY_FLOAT_RANGE, "cycle", 1, 1, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_frange($r); SP_GC_ROOT_RBVAL(_t$y); sp_frange_enum_arg(_t$y, SPL(\"cycle\"), $b0); })" },
   { TY_FLOAT_RANGE, "chunk_while", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "({ (void)($r); sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"); sp_box_nil(); })" },
   { TY_FLOAT_RANGE, "slice_when", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "({ (void)($r); sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"); sp_box_nil(); })" },
   { TY_FLOAT_RANGE, "each",             0, 127, BF_ANY,      TY_POLY,        BOPE_TEMPLATE, "({ sp_frange_iter_raise($r, 0); sp_box_nil(); })" },

@@ -79,7 +79,7 @@ src/codegen.c:obj_arm_calls_own_inspect1
 src/codegen.c:pp_prints_by_rt
 src/codegen.c:user_deconstruct_scope
 src/compiler.c:prog_has_cls_user_display
-src/analyze.c:pdn_lookup
+src/analyze_nullable.c:pdn_lookup
 src/analyze.c:synth_enum_to_a
 src/analyze.c:synth_enum_stream
 src/analyze.c:synth_state_dumps
@@ -134,7 +134,7 @@ src/codegen.c:emit_exc_text_tail
 src/codegen.c:sg_delegate_scope
 src/codegen.c:emit_method
 src/analyze_pass.c:sg_override_ret
-src/analyze.c:sg_override_nullable_rets
+src/analyze_nullable.c:sg_override_nullable_rets
 src/analyze_pass.c:sg_override_parent
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text

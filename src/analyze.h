@@ -693,6 +693,8 @@ typedef struct {
   int n, vis, cls, owner;   /* cls for a generated member, < 0 for a builtin */
   int sg;                   /* the class side's (a class method's word: private_class_method) */
 } ElabForwarding;
+/* The visibility cls's words over name give, each placed unconditionally ahead of node id; -1 otherwise. */
+int elab_word_vis_before(Compiler *c, int cls, const char *name, int id);
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 /* ...the class side's (elab_next_forwarding hands both sides) */
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
@@ -2191,6 +2193,7 @@ int poly_blockless_walk_enum_name(const char *name);
    boundary. Valid only after analyze_program has settled the marking. */
 int nn_bigint_can_be_nil(const NodeTable *nt, int v);
 int nullable_int_value(Compiler *c, int id);
+int box_nullable_arg(Compiler *c, int v);
 /* Same as nullable_int_value, except when id == builtin_call the program's
    methods and readers of the name are not targets (used by poly dispatch
    builtin arms re-entering the call node). Pass -1 for normal queries. */
@@ -2548,6 +2551,7 @@ int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, con
 int ie_implicit_self_class(Compiler *c, int id);
 int ie_caller_class_value(Compiler *c, int id);
 int ie_mixed_class_target(Compiler *c, int id);
+int ie_on_main(Compiler *c, int call);   /* an instance_exec or instance_eval whose block runs on main, written at main? */
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
 typedef struct { int *snapshot; int poly_else; } IeBody;

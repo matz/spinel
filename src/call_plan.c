@@ -1327,7 +1327,13 @@ int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name) {
   return 0;
 }
 
-/* Does call id enforce visibility: public_send, or a call with an explicit
+/* Is call id a public_method or public_instance_method lookup, as written or once desugared? Public whatever its
+   receiver, self included. */
+static int cplan_public_lookup(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  return nt_pass_flag(c->nt, id, NT_PF_PUBLIC_CAPTURE) || (nm && is_public_method_lookup(nm));
+}
+/* Does call id enforce visibility: public_send, a public lookup, or a call with an explicit
    receiver that is not self (`send`, a call on self and one that skips
    visibility run the method)? */
 static int cplan_call_enforces_vis(Compiler *c, int id) {
@@ -1336,7 +1342,7 @@ static int cplan_call_enforces_vis(Compiler *c, int id) {
   unsigned short cf = nt_cflags(nt, id);
   if (cf & NT_CF_VIS_ENFORCE) return 1;
   const char *nm = nt_str(nt, id, "name");
-  if (nm && is_public_send(nm)) return 1;
+  if ((nm && is_public_send(nm)) || cplan_public_lookup(c, id)) return 1;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   return !(cf & (NT_CF_IGNORE_VIS | NT_CF_SEND_BLIND | NT_CF_DYN_ARM | NT_CF_SELF_CALL)) &&
@@ -1384,7 +1390,8 @@ static unsigned char ct_enf_byte(Compiler *c, int id) {
     if (nt_send_marks(nt, id, NT_CF_VIS_ENFORCE)) enf = CT_PUBLIC | CT_PROTECTED;
     else {
       const char *nm = nt_str(nt, id, "name");
-      enf = CT_PUBLIC | ((nm && is_public_send(nm)) || !object_protected_open(c, id) ? CT_PROTECTED : 0);
+      enf = CT_PUBLIC | ((nm && is_public_send(nm)) || cplan_public_lookup(c, id) || !object_protected_open(c, id)
+                         ? CT_PROTECTED : 0);
     }
   }
   unsigned char code = (unsigned char)((enf == 0 ? 1u : (enf & CT_PROTECTED) ? 3u : 2u) |
@@ -9774,41 +9781,55 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
   if (framed) elab_plan_leave(c);
   return vi;
 }
-/* The versions of the history that holds the table's method (its class's
-   own), into out[0..VER_MAX_ARMS): with one, the table's is the one; with
-   more, those an instance meets over the load (elab_instance_span), or
-   every one where the record cannot tell them apart. How many; *whole as
+/* Add the method version d stands for to the n of out; 0 where the record maps it to none, or past the cap */
+static int new_inits_add(Compiler *c, int ci, const LrDef *d, int *out, int *n) {
+  int dc;
+  /* (a removal or an undef: what is behind it, or none of the program's) */
+  int vi = d->kind == LR_REMOVE || d->kind == LR_UNDEF ? -1 : ct_def_version(c, ci, "initialize", 0, d, &dc);
+  if (vi < 0) return 0;
+  for (int j = 0; j < *n; j++) if (out[j] == vi) return 1;
+  if (*n == VER_MAX_ARMS) return 0;
+  out[(*n)++] = vi;
+  return 1;
+}
+/* The versions an instance of ci meets over the load (elab_instance_span),
+   into out[0..VER_MAX_ARMS), the table's method first: those of the history
+   that holds it (its class's own), or every one of that history where the
+   record cannot tell them apart, and the ones of a class above, which an
+   instance made before ci had its own ran. How many; *whole as
    cplan_new_initializers says. */
 static int new_inits_list(Compiler *c, int ci, int *out, int *whole) {
-  int n = 0, dc;
+  int n = 0;
   mtab_enter(c);   /* (the plan's own read: the table's method, which the versions of its history then refine) */
   int tm = comp_method_in_chain(c, ci, "initialize", NULL);
+  int own = tm >= 0 ? c->scopes[tm].class_id : -1;
+  int above = own >= 0 && c->classes[own].parent >= 0 && comp_method_in_chain(c, c->classes[own].parent, "initialize", NULL) >= 0;
   mtab_leave(c);
   *whole = 1;
   if (tm < 0) return 0;
   out[n++] = tm;
   ElabVersion hv[VER_MAX_ARMS];
   const LrDef *ds[VER_MAX_ARMS];
-  int nh = elab_history_versions(c, c->scopes[tm].class_id, 0, "initialize", hv, VER_MAX_ARMS);
+  int nh = elab_history_versions(c, own, 0, "initialize", hv, VER_MAX_ARMS);
   if (nh < 0) *whole = 0;
-  if (nh <= 1) return n;
+  if (nh <= 1 && !above) return n;
   int ns = elab_instance_span(c, ci, "initialize", ds, VER_MAX_ARMS), all = ns < 0 || ns > VER_MAX_ARMS;
-  /* (an interval of the span with no version, after a removal: an instance
-     made there runs no initialize of the program's) */
-  for (int j = 0; !all && j < ns; j++)
-    if (!ds[j]) *whole = 0;
-  for (int i = 0; i < nh; i++) {
-    const LrDef *d = hv[i].v;
-    int met = all;
-    for (int j = 0; j < ns && !met; j++) met = ds[j] == d;
-    if (!met) continue;
-    /* (a removal or an undef: what is behind it, or none of the program's) */
-    int vi = d->kind == LR_REMOVE || d->kind == LR_UNDEF ? -1 : ct_def_version(c, ci, "initialize", 0, d, &dc), dup = 0;
-    if (vi < 0) { *whole = 0; continue; }
-    for (int j = 0; j < n; j++) dup |= out[j] == vi;
-    if (dup) continue;
-    if (n == VER_MAX_ARMS) { *whole = 0; break; }
-    out[n++] = vi;
+  if (all) ns = 0;
+  if (nh > 1) {
+    /* (an interval of the span with no version, after a removal: an instance
+       made there runs no initialize of the program's) */
+    for (int j = 0; j < ns; j++)
+      if (!ds[j]) *whole = 0;
+    for (int i = 0; i < nh; i++) {
+      int met = all;
+      for (int j = 0; j < ns && !met; j++) met = ds[j] == hv[i].v;
+      if (met && !new_inits_add(c, ci, hv[i].v, out, &n)) *whole = 0;
+    }
+  }
+  for (int j = 0; j < ns; j++) {
+    int held = !ds[j];
+    for (int i = 0; i < nh && !held; i++) held = hv[i].v == ds[j];
+    if (!held && !new_inits_add(c, ci, ds[j], out, &n)) *whole = 0;
   }
   return n;
 }
@@ -13307,6 +13328,39 @@ static int forwarding_presence_cells(Compiler *c, int id, int k, const char *qm,
   out->val[0] = 1;
   mask_presence_cells(out, mask);
   return 1;
+}
+/* Does class cls name nm in a visibility word over a method it does not define itself: an inherited one, or the copy
+   an include makes of a module's? */
+int cplan_word_on_unowned(Compiler *c, int cls, const char *nm) {
+  if (cplan_word_on_inherited(c, cls, nm)) return 1;
+  const ClassInfo *k = &c->classes[cls];
+  int word = 0;
+  for (int i = 0; i < k->nvis && !word; i++) word = sp_streq(k->vis_names[i], nm);
+  if (!word) return 0;
+  int t = call_target(c, -1, cls, nm, CT_OWN, NULL);
+  return t >= 0 && c->scopes[t].origin_module_ci > 0;
+}
+/* The names class cls's own visibility words give. */
+void cplan_word_names_each(Compiler *c, int cls, void (*fn)(void *ud, const char *nm), void *ud) {
+  const ClassInfo *k = &c->classes[cls];
+  for (int i = 0; i < k->nvis; i++) fn(ud, k->vis_names[i]);
+}
+/* ...and of class cls's own method list: a word of cls's own over an inherited method or a module's makes the name
+   the class's own, listed by the word's visibility once it has run and not before. */
+int cplan_own_word_cells(Compiler *c, int id, int cls, const char *name, int mask, CplanCells *out) {
+  ElabForwarding f;
+  int at = -1, cell = forwarding_vis_entry(c, id, cls, 0, name, &f, &at);
+  if (cell < 0 || at != cls || !cplan_word_on_unowned(c, cls, name)) return 0;
+  /* (a word that keeps the visibility makes no entry of the class's, as CRuby's) */
+  int changes = 0;
+  for (int j = 0; j < f.n; j++) changes |= f.words[j].vis != f.vis;
+  if (!changes) return 0;
+  *out = (CplanCells){ .n = 1 };
+  ver_cell_name(cell, out->cell[0]);
+  ver_vis_cell_name(cell, out->vis[0]);
+  out->val[0] = 1;
+  mask_presence_cells(out, mask);
+  return cplan_cells_testable(c, out);
 }
 /* ...one arm of list l: class k's answer, from cells *cs where some (PRA_CELLS, or the answer they fix) or
    from answer a; 0, adding none, where the cells cannot be read (a boxed receiver's or a class value's class

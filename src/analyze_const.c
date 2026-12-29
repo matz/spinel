@@ -1413,19 +1413,23 @@ static const char *bca_alias_of(Bca *b, int id) {
   return bca_has(&b->bound, buf) && !bca_has(&b->inner, buf) ? a->cls : NULL;
 }
 
-/* Does the program bind nm inside a body or by a path (`File::Stat = x`)? One of the top level is another constant
-   than a nested class of that name. */
-static int bca_bound_in_body(const Bca *b, const char *nm) {
+/* Does the program bind nm in the class outer: in a body of it, or by a path that ends in it (`File::Stat = x`)? A
+   constant of that name anywhere else is another one than the nested class. */
+static int bca_bound_in(const Bca *b, const char *outer, const char *nm) {
   const NodeTable *nt = b->c->nt;
-  if (bca_has(&b->inner, nm)) return 1;
+  const int *par = comp_parent_map(b->c);
   for (int i = ani_first(&b->bound, nm); i < b->bound.n && sp_streq(b->bound.e[i].name, nm); i++) {
-    int id = b->bound.e[i].v, p = nt_ref(nt, id, "constant_path");
-    switch (nt_kind(nt, id)) {
-    case NK_ClassNode: case NK_ModuleNode: if (nt_kind(nt, p) != NK_ConstantReadNode) return 1; break;
-    case NK_ConstantPathTargetNode: case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
-    case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode: return 1;
-    default: break;
+    int id = b->bound.e[i].v, t = nt_kind(nt, id) == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "constant_path");
+    if (t < 0) t = nt_ref(nt, id, "target");
+    int in = t >= 0 && nt_kind(nt, t) != NK_ConstantReadNode ? nt_ref(nt, t, "parent") : -1;
+    if (in < 0) {   /* (a name alone is bound in the body around it) */
+      int p = par[id];
+      while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) p = par[p];
+      in = p >= 0 ? nt_ref(nt, p, "constant_path") : -1;
+      if (in < 0) continue;
     }
+    /* (a parent that is no constant, `x::Stat = 1`, may be any class) */
+    if (!nt_is_const_ref_kind(nt_kind(nt, in)) || bca_has(&b->cand, nt_str(nt, in, "name")) || sp_streq(nt_str(nt, in, "name"), outer)) return 1;
   }
   return 0;
 }
@@ -1439,7 +1443,7 @@ static const char *bca_value_class(Bca *b, int v) {
   const char *in = bca_nested(buf);
   if (in) {
     *strstr(buf, "::") = 0;
-    return bca_has(&b->inner, buf) || bca_bound_in_body(b, nt_str(nt, v, "name")) ? NULL : in;
+    return bca_has(&b->inner, buf) || bca_bound_in(b, buf, nt_str(nt, v, "name")) ? NULL : in;
   }
   return is_builtin_class_name(buf) && !strstr(buf, "::") && !bca_has(&b->inner, buf) ? nt_str(nt, v, "name") : NULL;
 }

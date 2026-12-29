@@ -3314,6 +3314,19 @@ static int poly_cls_reflect_answers(Compiler *c, int id, const char *name, TyKin
   return ret == TY_POLY && g_cgp.gen_cls_answers && nt_ref(c->nt, id, "block") < 0;
 }
 
+/* Does a run-time class value's `!=` need the class-tag dispatch: a class
+   with its own `!=` (its value kept) or its own `==` (BasicObject#!= negates
+   it) answers beside the classes that compare by identity. */
+int class_ne_uses_poly_dispatch(Compiler *c, int id) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!comp_cv_arm_class(c, k) || is_builtin_reopen(c->classes[k].name)) continue;
+    if (id >= 0 && !poly_cls_value_reaches(c, id, k)) continue;
+    if (call_target(c, id, k, "!=", CT_CMETHOD, NULL) >= 0 ||
+        call_target(c, id, k, "==", CT_CMETHOD, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+
 int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const int *htmp,
                                const PolyKw *kw, int tv, int tr, TyKind ret, int blk_tmp, Buf *b) {
@@ -3324,6 +3337,11 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   int ncc8 = 0;
   (void)comp_cmethod_candidates(c, name, &ncc8);
   int an; const int *argv = nt_call_args(nt, id, &an);
+  int eq_sw8 = argc == 1 && an == 1 && atmp && atmp_ty && atmp[0] > 0 &&
+               (sp_streq(name, "==") || sp_streq(name, "!=")) &&
+               !(kw && kw->kwh >= 0) &&
+               !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
+               (ret == TY_BOOL || ret == TY_POLY);
   PolyArgs pargs = { argv, argc, atmp, atmp_ty, atmp_h, kw, htmp };
   /* one arm per candidate class, however many: a binding with hundreds of
      FFI::Struct subclasses reads `klass.layout` on any of them */
@@ -3343,7 +3361,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     csg8 = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     nsg8 = poly_cls_sg_cands(c, id, name, argc, &pargs, csg8);
   }
-  if (nc8 == 0 && nsg8 == 0) { free(ccls8); free(cmi8); free(cexp8); free(csg8); return 0; }
+  if (nc8 == 0 && nsg8 == 0 && !eq_sw8) { free(ccls8); free(cmi8); free(cexp8); free(csg8); return 0; }
   if (wants_blk && blk_tmp < 0) blk_tmp = hoist_call_block_proc(c, id);
   int sg_kw_tmp8 = -1;
   TyKind sg_kw_ty8 = TY_POLY;
@@ -3551,7 +3569,10 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     free(ans.p);
   }
   /* A class value whose class has no own `==`/`!=`/`eql?` answers Module's
-     identity comparison, beside the classes of the program that define one. */
+     identity comparison, beside the classes of the program that define one.
+     `!=` through an own `==` and the identity fallback both go through the
+     generated class equality hook (sp_poly_eq), which passes any argument
+     type to the class's own `==` as that method binds it. */
   else if (!rdef8 && argc == an && an == 1 && atmp && atmp_ty && atmp[0] > 0 &&
            !(kw && kw->kwh >= 0) &&
            !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
@@ -3559,71 +3580,24 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
            (ret == TY_BOOL || ret == TY_POLY)) {
     int teq = ++g_tmp;
     char ar[32]; snprintf(ar, sizeof ar, "_t%d", atmp[0]);
+    buf_puts(b, " default: {");
     Buf fb; memset(&fb, 0, sizeof fb);
     buf_printf(&fb, "({ sp_RbVal _t%d = ", teq);
     emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h ? atmp_h[0] : 0), ar, &fb);
-    buf_printf(&fb, "; %s(_t%d.tag == SP_TAG_CLASS && sp_class_eq(sp_unbox_class(_t%d), sp_unbox_class(_t%d))); })",
-               sp_streq(name, "!=") ? "!" : "", teq, tv, teq);
-    /* `x != y` where x's class defines `==` alone: BasicObject#!= negates it. */
-    int neq_n = 0, *neq_k = NULL, *neq_mi = NULL;
-    if (sp_streq(name, "!=")) {
-      neq_k = sp_xmalloc(sizeof *neq_k * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-      neq_mi = sp_xmalloc(sizeof *neq_mi * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-      for (int k = 0; k < c->nclasses; k++) {
-        if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k) ||
-            is_builtin_reopen(c->classes[k].name)) continue;
-        int outer = 0;
-        for (int j = 0; j < nc8 && !outer; j++) outer = ccls8[j] == k;
-        if (outer) continue;
-        int mi = call_target(c, id, k, "==", CT_CMETHOD, NULL);
-        if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].reachable ||
-            !scope_has_callable_symbol(c, mi) || c->scopes[mi].yields) continue;
-        neq_k[neq_n] = k; neq_mi[neq_n++] = mi;
-      }
+    if (sp_streq(name, "eql?")) {
+      buf_printf(&fb, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_NIL ? sp_unbox_class(_t%d).cls_id == SP_CLASS_NIL_ID "
+                     ": _t%d.tag == SP_TAG_CLASS && sp_class_eq(sp_unbox_class(_t%d), sp_unbox_class(_t%d))); })",
+                 teq, teq, tv, teq, tv, teq);
     }
-    buf_puts(b, " default: {");
-    if (neq_n) {
-      char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
-      buf_puts(b, " switch ("); emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
-      for (int i = 0; i < neq_n; i++) {
-        int mi = neq_mi[i];
-        Scope *ms = &c->scopes[mi];
-        buf_printf(b, " case %d: { ", neq_k[i]);
-        ViewMark mark = view_mark();
-        if (atmp_h && atmp_h[0]) ran_first_bind_read(argv[0], atmp[0]);
-        else view_bind_temp(argv[0], atmp[0]);
-        if (g_plan_check) ucall_observe(c, id, mi, neq_k[i], 0);
-        nd_callee(c, id, mi, neq_k[i], 1);
-        Buf cb; memset(&cb, 0, sizeof cb);
-        emit_cmethod_arm_call(c, id, mi, neq_k[i], NULL, blk_tmp, &cb);
-        const char *call = cb.p ? cb.p : "0";
-        TyKind mret = (TyKind)ms->ret;
-        Buf nb; memset(&nb, 0, sizeof nb);
-        if (method_is_void(ms)) buf_printf(&nb, "((void)(%s), TRUE)", call);
-        else if (mret == TY_BOOL) buf_printf(&nb, "(!%s)", call);
-        else if (mret == TY_POLY) buf_printf(&nb, "(!sp_poly_truthy(%s))", call);
-        else {
-          int qt = ++g_tmp;
-          buf_printf(&nb, "({ sp_RbVal _t%d = ", qt);
-          emit_boxed_ret_call(c, ms, call, &nb);
-          buf_printf(&nb, "; !sp_poly_truthy(_t%d); })", qt);
-        }
-        if (tr < 0) buf_printf(b, "%s;", nb.p ? nb.p : "0");
-        else if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_bool(%s);", tr, nb.p ? nb.p : "0");
-        else buf_printf(b, "_t%d = %s;", tr, nb.p ? nb.p : "0");
-        free(nb.p); free(cb.p);
-        view_unwind(mark);
-        buf_puts(b, " break; }");
-      }
-      buf_puts(b, " default: ");
+    else {
+      buf_printf(&fb, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_eq(_t%d, _t%d); })",
+                 teq, sp_streq(name, "!=") ? "!" : "", tv, teq);
     }
     if (tr < 0) buf_printf(b, "%s;", fb.p ? fb.p : "0");
     else if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_bool(%s);", tr, fb.p ? fb.p : "0");
     else buf_printf(b, "_t%d = %s;", tr, fb.p ? fb.p : "0");
-    if (neq_n) buf_puts(b, " break; }");
     buf_puts(b, " break; }");
     free(fb.p);
-    free(neq_k); free(neq_mi);
   }
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
            emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, blk_tmp, ret, tv, tr, b))
@@ -9750,6 +9724,9 @@ static int emit_eq_nil_arm(Compiler *c, int id, const NodeTable *nt, int recv, i
   else if (ot == TY_CLASS) {
     buf_puts(b, eq ? "sp_class_nil_p(" : "(!sp_class_nil_p("); emit_expr(c, other, b); buf_puts(b, eq ? ")" : "))");
   }
+  else if (ot == TY_SYMBOL && otr.may_nil) {
+    buf_puts(b, "(("); emit_expr(c, other, b); buf_printf(b, ") %s (sp_sym)-1)", eq ? "==" : "!=");
+  }
   else { buf_puts(b, "(("); emit_expr_for_effect(c, other, b); buf_printf(b, "), %d)", eq ? 0 : 1); }
   if (r_niltyped) buf_puts(b, ")");
   else if (a_niltyped) {
@@ -11568,6 +11545,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
   }
   if (res == TY_BIGINT && emit_bigint_arith_call(c, name, recv, argv[0], b)) return 1;
   if (is_pow_op(name) && (rt == TY_INT || (rt == TY_BIGINT && sp_streq(name, "**"))) && rr.kind == RK_BOXED) {
+    if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) return 1;
     buf_puts(b, "sp_poly_pow_recv("); emit_boxed(c, recv, b);
     buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
@@ -21023,8 +21001,8 @@ int subtree_is_plain_value(Compiler *c, int id) {
       int num = (ty_is_int_or_float(rt)) && (ty_is_int_or_float(vt));
       int ok = 0;
       /* `size`, `length` and `abs` as master's own lists of calls with
-         nothing to run take them: hash_new_capacity_pure and nn_pure_call
-         (analyze.c) */
+         nothing to run take them: hash_new_capacity_pure (analyze.c) and
+         nn_pure_call (analyze_nullable.c) */
       if (ac == 0 && (sp_streq(nm, "-@") || sp_streq(nm, "abs"))) ok = num;
       else if (ac == 0 && sp_streq(nm, "!")) ok = rt == TY_BOOL;
       else if (ac == 0 && (is_len_alias(nm)))
@@ -24974,14 +24952,16 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
 }
 
 /* The family a value's static type compares within: two of different families are eql?, equal? and === only as two
-   nils. 0 where the type tells nothing here. */
-static int nil_cmp_family(TyKind t) {
+   nils. A Symbol is one of them where its slot may hold a nil, and a nil beside such a Symbol. 0 where the type tells
+   nothing here. */
+static int nil_cmp_family(Compiler *c, int node, TyKind t) {
   if (t == TY_INT) return 1;
   if (t == TY_FLOAT) return 2;
   if (ty_is_string(t)) return 3;
   if (ty_is_array(t)) return 4;
   if (ty_is_hash(t)) return 5;
-  return 0;
+  if (t == TY_SYMBOL) return repr_of(c, node).may_nil ? 6 : 0;
+  return t == TY_NIL ? 7 : 0;
 }
 /* `x.eql?(y)`, `x.equal?(y)` and `x === y` where each may be nil and the two are held in different types (or, for
    ===, as two numbers): both nil is true */
@@ -24996,13 +24976,19 @@ static int emit_nil_compare(Compiler *c, int id, Buf *b) {
   if (argc != 1 || nt_argv_has_splat(nt, argv, argc) || cplan_targets(c, id, tg, CPT_MAX) != 0) return 0;
   int node[2] = { recv, argv[0] };
   TyKind ty[2] = { comp_recv_type(c, recv), repr_as_ty(c, argv[0]) };
+  /* (a boxed operand has its nil in its tag, and the Symbol's gets one as it is boxed) */
+  if (!same && ty[0] == TY_SYMBOL && ty[1] == TY_POLY && repr_of(c, recv).may_nil) {
+    emit_poly_cmp_ordered(c, "sp_poly_eql", recv, argv[0], b);
+    return 1;
+  }
   int fam[2];
   for (int i = 0; i < 2; i++) {
-    fam[i] = nil_cmp_family(ty[i]);
+    fam[i] = nil_cmp_family(c, node[i], ty[i]);
     if (!fam[i] || (fam[i] <= 2 && !node_may_be_nil(c, node[i]))) return 0;
   }
   int numbers = same && fam[0] <= 2 && fam[1] <= 2;
   if (fam[0] == fam[1] && !numbers) return 0;
+  if (fam[0] == 7 || (fam[1] == 7 && fam[0] != 6)) return 0;   /* (nil's own, and the other types' tests of a nil) */
   int t[2];
   t[0] = ++g_tmp;
   t[1] = ++g_tmp;
@@ -25015,15 +25001,18 @@ static int emit_nil_compare(Compiler *c, int id, Buf *b) {
     cg_pre_restore(saved);
     if (pre.p) buf_puts(b, pre.p);
     if (fam[i] <= 2) buf_printf(b, "%s _t%d = %s; ", oint_ctype(ty[i]), t[i], v.p);
+    else if (fam[i] == 7) buf_printf(b, "(void)(%s); ", v.p);
     else {
       emit_ctype(c, ty[i], b);
-      buf_printf(b, " _t%d = %s; SP_GC_ROOT(_t%d); ", t[i], v.p, t[i]);
+      buf_printf(b, " _t%d = %s; ", t[i], v.p);
+      if (fam[i] != 6) buf_printf(b, "SP_GC_ROOT(_t%d); ", t[i]);
     }
     free(pre.p);
     free(v.p);
   }
   char gone[2][32];
-  for (int i = 0; i < 2; i++) snprintf(gone[i], sizeof gone[i], fam[i] <= 2 ? "_t%d.nil" : "!_t%d", t[i]);
+  for (int i = 0; i < 2; i++)
+    snprintf(gone[i], sizeof gone[i], fam[i] <= 2 ? "_t%d.nil" : fam[i] == 6 ? "_t%d == (sp_sym)-1" : fam[i] == 7 ? "1" : "!_t%d", t[i]);
   if (numbers) {
     char val[2][32];
     for (int i = 0; i < 2; i++) snprintf(val[i], sizeof val[i], "_t%d.v", t[i]);

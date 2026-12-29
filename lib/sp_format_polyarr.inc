@@ -570,7 +570,7 @@ else {
   }
   buf[out] = 0;
   char *r;
-  if (held && cap - out <= out / 4) { r = buf; sp_str_set_len(r, out); }
+  if (held && cap - out <= out / 4) { r = (char *)held; sp_str_set_len(r, out); }   /* (held is buf here; gcc takes buf for sb) */
   else { r = sp_str_alloc(out); if (out) memcpy(r, buf, out); }
   if (anybin) sp_str_mark_binary(r);
   return r;

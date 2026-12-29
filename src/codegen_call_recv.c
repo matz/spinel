@@ -18495,7 +18495,7 @@ static void emit_class_ivar_computed_set(Compiler *c, int tv, const char *syv, c
 static void emit_class_ivar_list_arm(Compiler *c, int tv, Buf *b) {
   if (!c->bivar_table) return;
   char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
-  buf_printf(b, " if (_t%d.tag == SP_TAG_CLASS) { _ivl%d = sp_bivar_list(_t%d); switch (", tv, tv, tv);
+  buf_printf(b, " if (_t%d.tag == SP_TAG_CLASS) { _ivl%d = sp_bivar_list(_t%d); SP_GC_ROOT(_ivl%d); switch (", tv, tv, tv, tv);
   emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
@@ -18578,6 +18578,7 @@ static void emit_main_ivar_list(Compiler *c, const char *obj, const char *out, B
   ClassInfo *ci = &c->classes[c->toplevel_class];
   int n = 0, t = ++g_tmp;
   buf_printf(b, "{ %s = sp_PolyArray_new(); ", out);
+  if (comp_any_computed_ivar_set(c)) buf_printf(b, "SP_GC_ROOT(%s); ", out);
   Buf at = {0}, nm = {0};
   for (int iv = 0; iv < ci->nivars; iv++) {
     const char *sym = ci->ivars[iv];

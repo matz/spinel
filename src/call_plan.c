@@ -23764,6 +23764,9 @@ int cplan_kernel_owned_in_tree(Compiler *c, int id) {
 }
 /* See call_plan.h. */
 int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name) {
+  /* (the arm a bare call's split gives the selves whose own class defines the name, desugar_bare_kernel_split: the
+     static class is the one above them, whose chain does not show the def) */
+  if (nt_int(c->nt, id, "bare_kernel_split", 0) && nt_ref(c->nt, id, "receiver") >= 0) return 0;
   /* (an instance reaches Kernel's past its own chain and the roots every object has, as the bare-call owner finds
      them: a top-level def, not main's singleton method, a reopened Object's or Kernel's method, a module Object
      includes; a blank slate reaches none of them) */

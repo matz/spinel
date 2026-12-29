@@ -564,8 +564,8 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     if (ran_first) { b = &lb; g_pre = &pb; g_indent = din; }
     emit_indent(b, din);
     int pc = 0;
-    { Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
-      pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b); free(rn.p); }
+    Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
+    pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b);
     /* A param past the rest binds by name, never positionally. */
     int provided = L.from[i] == ARG_NODE ? argv2[L.arg[i]] : L.from[i] == ARG_KWH ? kwh : -1;
     /* Only bind from the keyword hash when the param was not already filled
@@ -627,6 +627,8 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
     cg_self_unbind(sv_arg_self);
     ren_unpark(&park);
     buf_puts(b, pc ? ");\n" : ";\n");
+    emit_inlined_rbs_box_check(c, m, m->pnames[i], rn.p, din, b);
+    free(rn.p);
     if (ran_first) {
       b = ob; g_pre = sv_bpre; g_indent = sv_bind;
       buf_puts(b, pb.p ? pb.p : "");

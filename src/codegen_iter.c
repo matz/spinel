@@ -453,8 +453,8 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   for (int i = 0; i < m->nparams; i++) {
     emit_indent(b, din);
     int pc = 0;
-    { Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
-      pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b); free(rn.p); }
+    Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
+    pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b);
     /* hide THIS inline's renames only: args are call-site expressions,
        and the call site may itself be an outer inlined body whose locals
        are renamed (nested yield-method inlines) -- zeroing the whole
@@ -526,6 +526,8 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
     }
     ren_unpark(&park);
     buf_puts(b, pc ? ");\n" : ";\n");
+    emit_inlined_rbs_box_check(c, m, m->pnames[i], rn.p, din, b);
+    free(rn.p);
   }
   view_unbind(argov_saved);
 }

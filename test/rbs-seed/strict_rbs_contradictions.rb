@@ -62,3 +62,25 @@ StrictBadBox.new(StrictBadBar.new)
 c = StrictBadChild.new
 c.assign({ "id" => 1, "name" => "x" })
 p c.id
+
+class StrictBoxStr < String; end
+class StrictBoxSub
+  # @rbs @s: String
+
+  #: (String) -> String
+  def take_s(s) = s.to_s
+
+  #: (bool) -> String
+  def ret_s(flag) = flag ? StrictBoxStr.new("hi") : :sym
+
+  def set_s(flag)
+    @s = StrictBoxStr.new("hi")
+    @s = :sym if flag
+  end
+end
+
+bs = StrictBoxSub.new
+bs.take_s(StrictBoxStr.new("ok"))
+bs.take_s(:sym)
+bs.ret_s(true)
+bs.set_s(false)

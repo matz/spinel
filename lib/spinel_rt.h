@@ -14364,6 +14364,8 @@ sp_RbVal sp_zip_block_row(sp_RbVal recv, sp_PolyArray *ops, sp_int i, sp_int n);
    here down (#3843). */
 sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v);
 sp_PolyArray *sp_yielded_item_args(int pair, sp_RbVal step, sp_RbVal item);
+sp_PolyArray *sp_poly_uniq_steps(sp_RbVal v);   /* uniq's elements, an Enumerator's steps with their marks */
+sp_RbVal sp_yielded_kept(sp_RbVal args);         /* the one value of a step, from the Array of its values */
 /* A fresh run of `e`: the same source with a fiber and cursor of its own,
    so a method that walks it one item at a time leaves e's #next position
    where it was, as CRuby's internal iteration does. */

@@ -25892,6 +25892,17 @@ sp_RbVal sp_zip_block_row(sp_RbVal recv, sp_PolyArray *ops, sp_int i, sp_int n) 
 sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v) {
   return sp_Enumerator_to_a((sp_Enumerator *)v.v.p);
 }
+/* uniq with a block: the steps of an Enumerator, those of several values still marked for sp_yielded_first, and any
+   other receiver's elements */
+sp_PolyArray *sp_poly_uniq_steps(sp_RbVal v) { v = sp_arr_res(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_to_a((sp_Enumerator *)v.v.p, TRUE);
+  return sp_poly_arr_recv(v, "uniq");
+}
+/* The one value of a step whose values are the Array `args`: nil for none, the value itself, or the Array */
+sp_RbVal sp_yielded_kept(sp_RbVal args) {
+  sp_int n = sp_poly_length(args);
+  return n == 0 ? sp_box_nil() : n == 1 ? sp_poly_arr_get(args, 0) : args;
+}
 sp_PolyArray *sp_yielded_item_args(int pair, sp_RbVal step, sp_RbVal item) {
   if (sp_poly_is_empty_step(step)) return sp_PolyArray_new();
   return sp_yielded_args(pair, item);

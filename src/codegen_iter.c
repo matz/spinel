@@ -51,15 +51,6 @@ static uint8_t iter_op_flags(IterOp op) {
   }
 }
 
-static int iter_name_in(const char *s, const char *const *tbl, size_t n) {
-  if (!s) return 0;
-  for (size_t i = 0; i < n; i++)
-    if (sp_streq(s, tbl[i])) return 1;
-  return 0;
-}
-
-#define ITER_NAME_IN(s, tbl)  iter_name_in((s), (tbl), sizeof(tbl) / sizeof((tbl)[0]))
-
 static int iter_is_filter_reject(const char *s) {
   IterOp op = iter_op_of_name(s);
   return op == ITER_OP_DELETE_IF || op == ITER_OP_REJECT_BANG;
@@ -1201,6 +1192,26 @@ void emit_lowered_yield(Compiler *c, int id, Buf *b) {
 }
 
 static TyKind builtin_yield_self_pair(Compiler *c, int arg, int *item_step);
+/* Is `arg` the parameter of a forwarded block that one whole step was bound to (step_param)? */
+static int is_step_param(Compiler *c, int arg) {
+  return g_cg.loop.step_param && nt_kind(c->nt, arg) == NK_LocalVariableReadNode &&
+         sp_streq(nt_str(c->nt, arg, "name"), g_cg.loop.step_param);
+}
+/* Is `arg` a value one whole step was bound to: a forwarded block's own parameter (step_param), or what a builtin's
+   method yields (builtin_yield_self_pair, whose answer and *item_step it is)? `pair`, if given, gets the C that says
+   whether the receiver's steps pack several values. */
+static TyKind yielded_step_pair(Compiler *c, int arg, int *item_step, Buf *pair) {
+  if (item_step) *item_step = 0;
+  if (is_step_param(c, arg)) {
+    if (pair) buf_printf(pair, "_t%d", g_cg.loop.step_tmp);
+    return TY_POLY;
+  }
+  TyKind st = builtin_yield_self_pair(c, arg, item_step);
+  const char *self = st != TY_UNKNOWN && pair ? rename_local("__self") : NULL;
+  if (self && st == TY_POLY) buf_printf(pair, "sp_poly_yields_pair(lv_%s)", self);
+  else if (self) buf_printf(pair, "(lv_%s ? lv_%s->yields_pair : 0)", self, self);
+  return st;
+}
 /* The call of a block proc `ref` with the yielded args. A splat, or a
    trailing `**h` that passes nothing when empty, makes the count dynamic:
    the args are collected into an array and spread at run time. */
@@ -1214,6 +1225,19 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
     char kwp[24];
     int ta = emit_spread_args_kw(c, yargv, yargc, kwp, sizeof kwp);
     buf_printf(b, "sp_proc_yield_spread(%s, sp_box_poly_array(_t%d), %s)", ref, ta, kwp);
+    return;
+  }
+  /* (a forwarded block's `b.call(v)`, v the whole step) */
+  if (yargc == 1 && is_step_param(c, yargv[0])) {
+    Buf vb; memset(&vb, 0, sizeof vb);
+    emit_boxed(c, yargv[0], &vb);
+    buf_printf(b, "(SP_UNLIKELY(_t%d) && sp_proc_yield_packed(%s, _t%d, %s) ? (void)0 : (void)",
+               g_cg.loop.step_tmp, ref, g_cg.loop.step_tmp, vb.p ? vb.p : "sp_box_nil()");
+    free(vb.p);
+    buf_printf(b, "sp_proc_yield(%s, ", ref);
+    c->proc_arg_src = pf_src;
+    emit_proc_call_args(c, -1, yargc, yargv, b, 1);
+    buf_puts(b, ")");
     return;
   }
   /* (a builtin that hands its block every value of a step of a receiver
@@ -2423,9 +2447,10 @@ static void emit_block_binds_prepare_splat(Compiler *c, int blk, const int *yarg
      binds the values themselves, gathered (sp_yielded_args). Spread as
      the one value, `count { |*r| }` over each_with_index bound [[3, 0]]. */
   int step_item = 0;
+  Buf step_pair = {0};
   TyKind step_ty = (ykw < 0 && yc == 1 && yargs && nt_kind(nt, yargs[0]) != NK_SplatNode &&
                     (O > 0 || Q > 0 || block_rest_name(c, blk)))
-                   ? builtin_yield_self_pair(c, yargs[0], &step_item) : TY_UNKNOWN;
+                   ? yielded_step_pair(c, yargs[0], &step_item, &step_pair) : TY_UNKNOWN;
   /* A trailing hash made only of `**h` splats, into a block taking no
      keywords, is a positional only when it is non-empty: `yield(1, **{})`
      yields just 1. The count is known at run time, so the arguments are
@@ -2454,10 +2479,7 @@ static void emit_block_binds_prepare_splat(Compiler *c, int blk, const int *yarg
     }
     else {
       emit_indent(g_pre, g_indent);
-      if (step_ty == TY_POLY)
-        emit_root_ptrf(g_pre, "sp_PolyArray", splat_tmp, "\n", "sp_yielded_args(sp_poly_yields_pair(lv_%s), %s)", rename_local("__self"), pb2.p ? pb2.p : "sp_box_nil()");
-      else
-        emit_root_ptrf(g_pre, "sp_PolyArray", splat_tmp, "\n", "sp_yielded_args(lv_%s ? lv_%s->yields_pair : 0, %s)", rename_local("__self"), rename_local("__self"), pb2.p ? pb2.p : "sp_box_nil()");
+      emit_root_ptrf(g_pre, "sp_PolyArray", splat_tmp, "\n", "sp_yielded_args(%s, %s)", step_pair.p, pb2.p ? pb2.p : "sp_box_nil()");
     }
     free(pb2.p);
     emit_lone_yield_to_ary(c, blk, splat_tmp, g_pre, g_indent);
@@ -2522,7 +2544,7 @@ static void emit_block_binds_prepare_splat(Compiler *c, int blk, const int *yarg
       emit_root_rbval(g_pre, poly_splat_tmp, pb2.p, "\n");
       if (inner == yargs[0]) {
         int as_item = 0;
-        TyKind as_ty = builtin_yield_self_pair(c, yargs[0], &as_item);
+        TyKind as_ty = yielded_step_pair(c, yargs[0], &as_item, NULL);
         if (as_ty != TY_UNKNOWN && as_item) {
           emit_indent(g_pre, g_indent);
           buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil();\n",
@@ -2537,8 +2559,8 @@ static void emit_block_binds_prepare_splat(Compiler *c, int blk, const int *yarg
                  poly_splat_tmp, poly_splat_tmp, poly_splat_tmp);
       free(pb2.p);
     }
-    else if (inner < 0 && P == 1 && !O && !Q && !R &&
-             (self_ty = builtin_yield_self_pair(c, yargs[0], &step_item)) != TY_UNKNOWN) {
+    else if (inner < 0 && P == 1 && !O && !Q && !R && !is_step_param(c, yargs[0]) &&
+             (self_ty = yielded_step_pair(c, yargs[0], &step_item, &step_pair)) != TY_UNKNOWN) {
       /* A builtin whose block CRuby hands the values one step of an
          Enumerator yields, walking a receiver known only at run time: a
          lone parameter takes the first of a step that yielded several (or
@@ -2552,15 +2574,17 @@ static void emit_block_binds_prepare_splat(Compiler *c, int blk, const int *yarg
         buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); int _fs%d = 0;\n",
                    poly_splat_tmp, poly_splat_tmp, poly_splat_tmp);
       }
+      /* (a forwarded block's parameter is the step whole, spread at its inner call) */
+      else if (nt_int(nt, blk, "fwd_step", 0)) {
+        g_cg.loop.step_param = block_param_name(c, blk, 0);
+        g_cg.loop.step_tmp = ++g_tmp;
+        buf_printf(g_pre, "int _t%d = %s, _fs%d = 0;\n", g_cg.loop.step_tmp, step_pair.p, poly_splat_tmp);
+      }
       /* (a step that yielded no value binds the parameter nil) */
-      else if (self_ty == TY_POLY)
-        buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); "
-                          "int _fs%d = sp_yielded_packed(sp_poly_yields_pair(lv_%s), _t%d);\n",
-                   poly_splat_tmp, poly_splat_tmp, poly_splat_tmp, rename_local("__self"), poly_splat_tmp);
       else
         buf_printf(g_pre, "if (SP_UNLIKELY(sp_poly_is_empty_step(_t%d))) _t%d = sp_box_nil(); "
-                          "int _fs%d = sp_yielded_packed(lv_%s ? lv_%s->yields_pair : 0, _t%d);\n",
-                   poly_splat_tmp, poly_splat_tmp, poly_splat_tmp, rename_local("__self"), rename_local("__self"), poly_splat_tmp);
+                          "int _fs%d = sp_yielded_packed(%s, _t%d);\n",
+                   poly_splat_tmp, poly_splat_tmp, poly_splat_tmp, step_pair.p, poly_splat_tmp);
       free(pb2.p);
     }
     else if (ty_is_array(at) || ar.elem == TY_POLY) {
@@ -2589,6 +2613,7 @@ static void emit_block_binds_prepare_splat(Compiler *c, int blk, const int *yarg
         emit_poly_array_autosplat_check(c, splat_tmp, 1, 0, -1);
     }
   }
+  free(step_pair.p);
   *splat_tmp_out = splat_tmp;
   *splat_at_out = splat_at;
   *splat_sure_out = splat_sure;
@@ -2596,8 +2621,11 @@ static void emit_block_binds_prepare_splat(Compiler *c, int blk, const int *yarg
 }
 
 static void emit_block_binds_req(Compiler *c, int blk, Scope *bsc, const int *yargs, int yc,
-                                 int poly_splat_tmp, Buf *b, int indent, int as_expr, BiRen *bi) {
+                                 int poly_splat_tmp, int lone, Buf *b, int indent, int as_expr, BiRen *bi) {
   Buf bprbuf = {0};
+  /* (the block's one parameter, handed a forwarded block's step: the step's
+     first value, or, in a forwarded block again, the step whole) */
+  int step = lone && yc == 1 && yargs && poly_splat_tmp < 0 && is_step_param(c, yargs[0]);
   for (int k = 0; ; k++) {
     const char *bp = block_param_name(c, blk, k);
     if (!bp) break;
@@ -2622,6 +2650,18 @@ static void emit_block_binds_req(Compiler *c, int blk, Scope *bsc, const int *ya
                  poly_splat_tmp, poly_splat_tmp, k);
       if (br.kind == RK_BOXED || br.untyped) buf_puts(b, psrc);
       else emit_unbox_repr(c, br, psrc, b);
+    }
+    else if (step) {
+      int whole = nt_int(c->nt, blk, "fwd_step", 0) != 0;
+      Buf sb = {0};
+      if (!whole) buf_printf(&sb, "sp_yielded_first(_t%d, ", g_cg.loop.step_tmp);
+      emit_boxed(c, yargs[0], &sb);
+      if (!whole) buf_puts(&sb, ")");
+      Repr br = repr_of_slot(c, bl);
+      if (br.kind == RK_BOXED || br.untyped) buf_puts(b, sb.p);
+      else emit_unbox_repr(c, br, sb.p, b);
+      free(sb.p);
+      if (whole) g_cg.loop.step_param = bp;
     }
     else if (k < yc) {
       /* boxed into a poly slot, unboxed into a typed one, and an empty `[]`
@@ -2793,7 +2833,7 @@ void emit_block_binds(Compiler *c, int blk, const int *yargs, int yc,
                               b, indent, as_expr, bi);
     return;
   }
-  emit_block_binds_req(c, blk, bsc, yargs, yc, poly_splat_tmp, b, indent, as_expr, bi);
+  emit_block_binds_req(c, blk, bsc, yargs, yc, poly_splat_tmp, P == 1 && !O && !Q && !R, b, indent, as_expr, bi);
   /* Distribution counts: the yields are direct, so they resolve statically
      from yc (a splat's gather binds by emit_block_binds_gathered). */
   int ot_static = 0, ps_static = 0;
@@ -3006,7 +3046,9 @@ static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn,
   snprintf(nx->var, sizeof nx->var, "_t%d", nx->tmp);
   g_cg.loop.next_var = nx->var;
   int string_result = ty_is_string(bt);
-  g_cg.loop.res_poly = bt == TY_POLY || (want_poly && (string_result || ty_is_object(bt) ||
+  /* (a block that only ever answers by a `next` of nil, its tail a break: the boxed slot's nil) */
+  int nil_nexts = bt == TY_NIL && bn > 0 && nt_is_jump(nt, bd[bn - 1]);
+  g_cg.loop.res_poly = bt == TY_POLY || (want_poly && (string_result || nil_nexts || ty_is_object(bt) ||
                                                        oint_kind(bt) || stmts_diverge(c, bbody) ||
                                                        ((ty_is_array(bt) || ty_is_hash(bt)) && bn > 0 &&
                                                         const_read_raises(c, nt_paren_single(nt, bd[bn - 1])))));
@@ -3293,6 +3335,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
     emit_args_before_match_regs(c, yargs, yc, g_pre);
     buf_puts(b, frame);
   }
+  const char *sv_step = g_cg.loop.step_param; int sv_stept = g_cg.loop.step_tmp;
   emit_block_bind_block_param(c, site, blk, yargs, yc, as_expr, indent, &bi, b);
   emit_block_binds(c, blk, yargs, yc, b, indent, as_expr, &bi);
   if (frame && !frame_first) buf_puts(b, frame);
@@ -3341,6 +3384,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
     else { emit_indent(b, indent); buf_puts(b, "} while(0);\n"); }
   }
   cg_frame_leave(&sv_cg);
+  g_cg.loop.step_param = sv_step; g_cg.loop.step_tmp = sv_stept;
   g_ytgt_cur = sv_ytgt_cur;
   bi_method_side(&bi);
   hcv_alias_drop(hcv_amark);
@@ -3400,122 +3444,6 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr,
    pointer via g_inline_recv_expr. Returns 1 if handled. */
 /* the call whose builtin default arm is being emitted: it must not come
    back here and build the same switch again */
-/* Does a statement-level block call on a poly receiver take the block
-   dispatch (#2448), and through which user classes? Their count into cand
-   (at most max), or 0 when the dispatch does not apply. Shared with the
-   resolver (cplan_poly_block). */
-enum {
-  PSI_CALL_RECV = 1 << 0,
-  PSI_STR_ITER  = 1 << 1,
-  PSI_IO_ITER   = 1 << 2
-};
-
-static uint8_t poly_stream_iter_flags(const char *s) {
-  switch (iter_op_of_name(s)) {
-  case ITER_OP_EACH_CHAR:
-  case ITER_OP_EACH_BYTE:
-  case ITER_OP_EACH_LINE:
-    return PSI_CALL_RECV | PSI_STR_ITER | PSI_IO_ITER;
-  case ITER_OP_EACH_GRAPHEME_CLUSTER:
-    return PSI_CALL_RECV | PSI_STR_ITER;
-  case ITER_OP_EACH_CODEPOINT:
-    return PSI_STR_ITER;
-  default:
-    return 0;
-  }
-}
-
-int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  int block = nt_ref(nt, id, "block");
-  if (!name || recv < 0 || block < 0) return 0;
-  if (nt_kind(nt, block) != NK_BlockNode) return 0;
-  if (repr_of(c, recv).kind != RK_BOXED) return 0;
-  /* Only receivers whose poly value comes out of a BUILTIN container -- an
-     index read (`arr[i]`) or an element accessor (first/last/fetch/...) -- or
-     a plain local/ivar holding such. A constant (its own const-inline path),
-     or a USER method-call receiver (an accessor returning a class/object, with
-     its own direct / Stage-2 dispatch), must not be preempted by this runtime
-     cls_id switch (#2448). */
-  {
-    NodeKind rvk = nt_kind(nt, recv);
-    if (rvk == NK_NONE) return 0;
-    if (nt_is_lvar_or_ivar_read_kind(rvk)) {
-      /* ok: a plain variable holding a poly value */
-    }
-    else if (rvk == NK_CallNode) {
-      const char *rmn = nt_str(nt, recv, "name");
-      static const char *const CONT[] = {"[]", "first", "last", "fetch", "sample",
-        "dig", "shift", "pop", "min", "max", "at", NULL};
-      int ok = 0;
-      for (int i = 0; rmn && CONT[i]; i++) if (sp_streq(rmn, CONT[i])) { ok = 1; break; }
-      /* the receiver of that accessor must itself be a container, not a class */
-      if (ok) {
-        int rr = nt_ref(nt, recv, "receiver");
-        TyKind rrt = rr >= 0 ? repr_as_ty(c, rr) : TY_UNKNOWN;
-        if (!ty_is_array(rrt) && !ty_is_hash(rrt) && rrt != TY_POLY_ARRAY) ok = 0;
-      }
-      /* A String's own iterators take any call's poly answer as well
-         (`x.to_s.each_byte { }` where a user to_s answers it): the default
-         arm below serves the String, and the ordinary poly dispatch has no
-         String arm for a call with a block. The receiver is read once, into
-         the switch's temp. */
-      if (!ok && (poly_stream_iter_flags(name) & PSI_CALL_RECV))
-        ok = 1;
-      if (!ok) return 0;
-    }
-    else return 0;
-  }
-  /* single-param block only: a multi-param block forwarded to a builtin
-     hash `each` (a [k,v] pair) needs its params registered on the poly path,
-     which they are not yet -- gate to |x| so the un-handled multi-param case
-     falls through to the loud unsupported error, not a silent empty body. */
-  {
-    int np = 0; while (block_param_name(c, block, np)) np++;
-    /* A native Ruby target also takes a plain block that binds no values. */
-    if (np == 0) {
-      int npc = 0;
-      const PolyCand *pc = comp_poly_candidates(c, name, &npc);
-      if (!cplan_native_block_possible(c, id, pc, npc)) return 0;
-      if (block_rest_marker(c, block) || block_opt_name(c, block, 0) ||
-          block_post_name(c, block, 0)) return 0;
-    }
-    else if (np != 1 || block_rest_marker(c, block) || block_opt_name(c, block, 0) ||
-             block_post_name(c, block, 0)) return 0;
-  }
-  /* candidate user classes: instantiated, define m, and m yields or forwards a
-     block (a plain method wouldn't consume the block anyway) */
-  int nc = 0;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].instantiated || class_is_builtin_reopen(c, k)) continue;
-    int km = cplan_method_target(c, id, k, name, 0, NULL);
-    if (km < 0) continue;
-    if (cplan_forwarded_yield_target(c, km) < 0) return 0;
-    /* More classes than the switch takes: one left out would reach the
-       default arm, which raises NoMethodError for a method it has. The
-       ordinary poly dispatch serves every class. */
-    if (nc == max) return 0;
-    cand[nc++] = k;
-  }
-  if (nc == 0) return 0;
-  /* a class method of the name: the value may be a Class, which only the
-     ordinary poly dispatch's class-side arms answer */
-  { int ncc = 0; comp_cmethod_candidates(c, name, &ncc); if (ncc > 0) return 0; }
-  /* names that a BUILTIN container also answers (each/map/...) are unsafe: a
-     poly value here can be an Array/Hash at run time, not one of our user
-     classes, and the cls_id switch would miss it silently. Only dispatch names
-     that are exclusively user methods. */
-  static const char *const BUILTIN_BLOCK_NAMES[] = {
-    "each", "each_pair", "each_with_index", "map", "select", "reject",
-    "each_value", "each_key", "find", "detect"
-  };
-  if (is_reduce_alias(name) || ITER_NAME_IN(name, BUILTIN_BLOCK_NAMES))
-    return 0;
-  return nc;
-}
-
 /* Does the builtin arm `text` raise NoMethodError for `name` other than as
    the last branch of a kind test (`if (<an Array>) ... else if (<a Hash>)
    ... else <raise>`, the builtin emission of a boxed receiver)? Then the
@@ -4073,10 +4001,9 @@ int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t,
   return 1;
 }
 
-/* A numeric walk yields one number even when the slot is boxed (a
-   Rational, a wide Integer, or a step with runtime-dependent types). */
-static void emit_scalar_member(Compiler *c, int block, const char *orig, const char *param,
-                               TyKind type, const char *value, Buf *b, int indent) {
+/* See codegen_internal.h. */
+void emit_scalar_member(Compiler *c, int block, const char *orig, const char *param,
+                        TyKind type, const char *value, Buf *b, int indent) {
   const char *rn = block_rest_name(c, block);
   if (block_needs_argument_binding(c, block) || (rn && block_rest_boxed(c, comp_scope_of(c, block), rn))) {
     Buf args = {0};
@@ -7507,6 +7434,25 @@ static int iter_cob_open(Compiler *c, int arr, int oint_slot, TyKind ek, int t, 
 
 /* A native walk keeps a generator's feed and takes each_with_object's
    pair as one item. The proc path would spread the pair into two args. */
+/* The block a forwarded block's literal (fwd_step) hands its step to, as a
+   proc: called itself, it takes every value of the step, where a proc of
+   the literal kept the first. Writes nothing and answers 0 when the
+   literal does more than call it. */
+static int emit_fwd_step_proc(Compiler *c, int block, Buf *pb) {
+  const NodeTable *nt = c->nt;
+  int n = 0; const int *st = nt_arr(nt, nt_ref(nt, block, "body"), "body", &n);
+  if (n != 1) return 0;
+  if (nt_kind(nt, st[0]) == NK_CallNode && nt_int(nt, st[0], "fwd_call", 0)) {
+    int pr = nt_ref(nt, st[0], "receiver");
+    return pr >= 0 && emit_block_arg_proc(c, pr, pb);
+  }
+  if (nt_kind(nt, st[0]) != NK_YieldNode) return 0;
+  if (g_cg.yield.block_id >= 0) emit_proc_literal(c, g_cg.yield.block_id, pb);
+  else if (g_cg.yield.proc_ref) buf_puts(pb, g_cg.yield.proc_ref);
+  else if (g_cg.fn.current_scope_is_lowered) emit_yblk_ref(pb);
+  else return 0;
+  return 1;
+}
 /* The proc of block, which a collector's each calls with each item
    (sp_enum_collector_each), into pb. A block shaped to take a step's
    values as one Array (enum_hop_yield_view's "args" view: `|*r|`, or the
@@ -7515,6 +7461,7 @@ static int iter_cob_open(Compiler *c, int arr, int oint_slot, TyKind ek, int t, 
    the item as that Array. */
 static void emit_collector_proc(Compiler *c, int block, Buf *pb) {
   NodeTable *nt = (NodeTable *)c->nt;
+  if (nt_int(nt, block, "fwd_step", 0) && emit_fwd_step_proc(c, block, pb)) return;
   int rv = (int)nt_int(nt, block, "spa_restv", 0) - 1;
   int bp = rv >= 0 ? nt_ref(nt, block, "parameters") : -1;
   int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
@@ -7708,7 +7655,7 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(%s); _t%d++) {\n",
                t, t, k, rb.p ? rb.p : "NULL", t);
   if (p0 && zlv0 && !p1n) {
-    /* SOLO param: the boxed [e1, e2] tuple (two params auto-splat it) */
+    /* SOLO param: the [e1, e2] tuple in the parameter's form (two params auto-splat it) */
     int tpz = ++g_tmp;
     char s1[512], s2[512];
     iter_zip_elem_expr(s1, sizeof s1, recv_poly, 0, rt, k, rb.p, t, tzn);
@@ -7724,7 +7671,11 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
       buf_printf(&bx, "%s(sp_%sArray_oget(%s, _t%d))", oint_box(et2), k2, ob.p, t);
     else emit_boxed_text(c, et2, s2, &bx);
     buf_printf(b, "sp_PolyArray_push(_t%d, %s); ", tpz, bx.p ? bx.p : ""); free(bx.p);
-    buf_printf(b, "sp_box_poly_array(_t%d); });\n", tpz);
+    char row[16]; snprintf(row, sizeof row, "_t%d", tpz);
+    /* (a row just built is never nil: boxed without the test) */
+    if (zlv0->type == TY_POLY) buf_printf(b, "sp_box_poly_array(%s)", row);
+    else emit_zip_block_param(c, zlv0->type, TY_POLY_ARRAY, row, b);
+    buf_puts(b, "; });\n");
   }
   else if (p0 && zlv0) {
     char src[512];
@@ -7917,7 +7868,12 @@ static int iter_poly_each_bind_params(Compiler *c, int block, const char *p0, in
     else if (tpair || forwarded_pair)
       snprintf(elem, sizeof elem, "sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem)", ta, ti, tpair ? tpair : forwarded_pair);
     int item_empty_tmp = 0;
-    if (tpair) snprintf(src, sizeof src, "sp_yielded_first(_t%d, %s)", tpair, elem);
+    if (tpair && nt_int(c->nt, block, "fwd_step", 0)) {
+      g_cg.loop.step_param = block_param_name(c, block, 0);
+      g_cg.loop.step_tmp = tpair;
+      snprintf(src, sizeof src, "sp_yielded_whole(%s)", elem);
+    }
+    else if (tpair) snprintf(src, sizeof src, "sp_yielded_first(_t%d, %s)", tpair, elem);
     else if (forwarded_pair && forwarded_item) {
       int traw = ++g_tmp;
       item_empty_tmp = ++g_tmp;
@@ -7957,8 +7913,12 @@ static int iter_emit_poly_each_walk(Compiler *c, int id, Buf *b, int indent, con
 
   const char *wn = enum_walk_name(c, id, recv, name);
   int memo_walk = is_with_object_alias(wn);
-  emit_indent(b, indent); emit_poly_iter_obj_reject_as(c, id, ta, name, wn, b);
-  emit_indent(b, indent); emit_poly_iter_obj_normalize(c, id, ta, b);
+  /* (a split's inline arm walks a builtin container its guard has told, emit_penum_kind_test: no object of the
+     program's to refuse or to walk by its own each) */
+  if (g_arm.each_inline != id) {
+    emit_indent(b, indent); emit_poly_iter_obj_reject_as(c, id, ta, name, wn, b);
+    emit_indent(b, indent); emit_poly_iter_obj_normalize(c, id, ta, b);
+  }
   emit_walk_arity_raise(c, id, recv, name, ta, indent, b);
   const char *chk = is_each_name(wn) && an_program_makes_dir(c) && !an_user_recv_defines_method(c, "each")
                     ? "sp_poly_block_iter_check" : "sp_poly_iter_check";
@@ -8116,8 +8076,12 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
   }
   if ((iter_op_flags(op) & ITF_POLY_EACH_WALK) &&
       rt == TY_POLY && block >= 0 && an_poly_builtin_owner(c, id, name) < 0 &&
-      !(is_each_name(name) && an_builtin_reopen_owner(c, id, CORE_RANGE, name) >= 0))
-    return iter_emit_poly_each_walk(c, id, b, indent, nt, block, name, op, recv, body, p0);
+      !(is_each_name(name) && an_builtin_reopen_owner(c, id, CORE_RANGE, name) >= 0)) {
+    const char *sv_step = g_cg.loop.step_param; int sv_stept = g_cg.loop.step_tmp;
+    int r = iter_emit_poly_each_walk(c, id, b, indent, nt, block, name, op, recv, body, p0);
+    g_cg.loop.step_param = sv_step; g_cg.loop.step_tmp = sv_stept;
+    return r;
+  }
   return -1;
 }
 
@@ -8531,50 +8495,6 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    answer is the call's, and the statement form below drops it: at a
    method's tail the value form carries it (emit_stmt_tail_inner), and at a
    block's tail an inlined yield reads (emit_block_invoke). */
-/* Does call id hand a callable it forwards to the driver from a typed
-   Array, one the forward desugar did not reach because its slot was typed
-   after that pass (`@items = other.items` elsewhere, or an empty `[]` no
-   element types, read as an Array only after it: `xs = []; xs.each(&pr)`)?
-   The callable is the method's block parameter or a Proc, Method or Curry
-   value (`&->(x) { }`, `&method(:puts)`). Only where the
-   callable is never nil (an_fwd_block_may_be_nil, a guard such as `return
-   to_enum unless block` included): with none the call answers as written
-   blockless (an Enumerator, a count, a sum), which the driver does not
-   build, and the call stays unrouted. Any other local or instance variable typed as a callable, or boxed,
-   (`def go(v, f) = v.is_a?(Array) ? v.map(&f) : v`, v an Array only under
-   its guard, so the desugar saw a boxed receiver and kept the `&f`) is
-   taken too, and the driver's emitters raise for a nil the desugar's own
-   test left (emit_fwd_proc_nil_check). */
-static int self_method_object(Compiler *c, int ex) {
-  const NodeTable *nt = c->nt;
-  if (nt_kind(nt, ex) != NK_CallNode || nt_ref(nt, ex, "block") >= 0) return 0;
-  const char *nm = nt_str(nt, ex, "name");
-  int recv = nt_ref(nt, ex, "receiver"), argc = 0;
-  const int *argv = nt_call_args(nt, ex, &argc);
-  return nm && sp_streq(nm, "method") && !an_user_defines_method(c, "method") && argc == 1 && nt_kind(nt, argv[0]) == NK_SymbolNode &&
-         (recv < 0 || nt_kind(nt, recv) == NK_SelfNode);
-}
-static int fwd_block_typed_callable(Compiler *c, int id) {
-  int blk = nt_ref(c->nt, id, "block");
-  int ex = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
-  /* (only a read, or self's own `method(:m)`: the driver evaluates its callable before the receiver) */
-  if (ex < 0 || an_fwd_block_is_named_param(c, id) ||
-      (nt_kind(c->nt, ex) != NK_LocalVariableReadNode && nt_kind(c->nt, ex) != NK_InstanceVariableReadNode &&
-       !self_method_object(c, ex)))
-    return 0;
-  Repr xr = repr_of(c, ex);
-  return xr.kind == RK_BOXED || xr.ty == TY_PROC || xr.ty == TY_METHOD || xr.ty == TY_CURRY;   /* (a boxed one is converted as it is for a boxed receiver) */
-}
-int fwd_typed_ary_to_driver(Compiler *c, int id) {
-  int recv = nt_ref(c->nt, id, "receiver");
-  /* (the driver takes no positional argument: `a.each(1, &blk)` is not its call) */
-  if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 ||
-      !ty_is_array(repr_as_ty(c, recv)) ||
-      (!((an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) && !an_fwd_block_may_be_nil(c, id)) &&
-       !fwd_block_typed_callable(c, id)))
-    return 0;
-  return repr_of(c, recv).kind != RK_BOXED;
-}
 int iter_fwd_proc_to_driver(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int rfb = resolve_forwarded_block(c, nt_ref(nt, id, "block"));

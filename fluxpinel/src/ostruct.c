@@ -48,6 +48,12 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
       *out = r;
       return 1;
     }
+    if (FX_IS("to_h") && argc == 0) {
+      sp_RbVal h = fx_box_poly_hash(sp_box_obj(sp_OpenStruct_to_h(o), SP_BUILTIN_SYM_POLY_HASH));
+      SP_GC_ROOT_RBVAL(h);
+      *out = fx_send_b(h, "to_h", 0, NULL, blk);
+      return 1;
+    }
     /* delete_field(name) { default }: the block answers for a member the
        OpenStruct lacks */
     if (FX_IS("delete_field") && argc == 1) {

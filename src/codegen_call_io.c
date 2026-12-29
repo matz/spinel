@@ -1141,28 +1141,6 @@ static int emit_io_timeout_set(Compiler *c, int id, int recv, int value, Buf *b)
   return 1;
 }
 
-/* How many arguments a stream's method `name` is given at call id, a
-   keyword hash counted as the call plan says the method takes it
-   (cplan_builtin_hash_positionals): the full branch of a `**` split is one
-   more argument where the method counts its keywords (`h.winsize(**f)`
-   with io/console required), and none where it takes no keywords. -1
-   where the run time decides: a `*` splat, or a `**` the split left
-   open. */
-static int io_given_count(Compiler *c, int id, const char *name) {
-  const NodeTable *nt = c->nt;
-  int argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  if (nt_argv_has_splat(nt, argv, argc)) return -1;
-  if (nt_argv_kwh(nt, argv, argc) < 0) return argc;
-  int hp = cplan_builtin_hash_positionals(c, id, "File", name, 0);
-  return hp < 0 ? -1 : argc - 1 + hp;
-}
-/* See codegen_internal.h. */
-int io_library_count_refused(Compiler *c, int id, const BuiltinOp *op, const char *name) {
-  if (!op || op->recv != TY_IO || !op->feature) return 0;
-  int given = io_given_count(c, id, name);
-  return given >= 0 && !builtin_arity_admits(bop_spec_class(op->recv), name, given);
-}
 static void emit_winsize_answer(Compiler *c, int id, int ta, int ta_boxed, int tf, int tv, Buf *b);
 /* A library's IO method (io/console's winsize, winsize=) on a boxed handle:
    a row of the library emits the call, or CRuby refuses its count, which

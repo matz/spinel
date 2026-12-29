@@ -5044,7 +5044,7 @@ static sp_int sp_addrinfo_arg_int(sp_RbVal v, sp_int dflt) {
 }
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
   SP_GC_ROOT_RBVAL(sa);
@@ -5069,21 +5069,21 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
     a->pfamily = pf < 0 ? AF_UNSPEC : pf;
   } else {
     sp_int len = sp_poly_length_m(sa);
-    sp_RbVal af = len > 0 ? sp_poly_index_poly(sa, sp_box_int(0)) : sp_box_nil();
+    sp_RbVal af = len > 0 ? sp_poly_index_poly_cold(sa, sp_box_int(0)) : sp_box_nil();
     if (!sp_rbval_is_string(af) && af.tag != SP_TAG_SYM && af.tag != SP_TAG_INT)
       sp_raise_cls("TypeError", "expected array of a sockaddr");
     sp_int afam = sp_sock_addrinfo_hint(af, 1);
     if (afam == AF_UNIX) {
-      sp_RbVal p = len > 1 ? sp_poly_index_poly(sa, sp_box_int(1)) : sp_box_nil();
+      sp_RbVal p = len > 1 ? sp_poly_index_poly_cold(sa, sp_box_int(1)) : sp_box_nil();
       if (!sp_rbval_is_string(p)) sp_raise_cls("TypeError", "no implicit conversion into String");
       const struct sp_String_s *ps = p.v.p;
       /* an array names a stream socket unless told otherwise, as CRuby's */
       a = sp_addrinfo_unix_bytes(ps->data, (size_t)ps->len, stype.tag == SP_TAG_NIL ? SOCK_STREAM : st);
     } else {
       if (len != 4) sp_raise_cls("ArgumentError", sp_sprintf("invalid address representation: %lld elements", (long long)len));
-      sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
-      sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(2));
-      sp_RbVal iv = sp_poly_index_poly(sa, sp_box_int(3));
+      sp_RbVal pv = sp_poly_index_poly_cold(sa, sp_box_int(1));
+      sp_RbVal hv = sp_poly_index_poly_cold(sa, sp_box_int(2));
+      sp_RbVal iv = sp_poly_index_poly_cold(sa, sp_box_int(3));
       if (!sp_rbval_is_string(iv)) sp_raise_cls("TypeError", "no implicit conversion into String");
       sp_int port = sp_addrinfo_arg_int(pv, 0);
       const char *ipraw = sp_rbval_string_bytes(iv);
@@ -5175,11 +5175,11 @@ static void sp_mload_array(sp_RbVal v) {
 sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   SP_GC_ROOT_RBVAL(d);
   sp_mload_array(d);
   sp_RbVal e[7];
-  for (int i = 0; i < 7; i++) e[i] = sp_poly_index_poly(d, sp_box_int(i));
+  for (int i = 0; i < 7; i++) e[i] = sp_poly_index_poly_cold(d, sp_box_int(i));
   /* (d need not go on holding them: a field's own to_str can empty it) */
   SP_GC_ROOT_RBVAL(e[0]); SP_GC_ROOT_RBVAL(e[1]); SP_GC_ROOT_RBVAL(e[2]); SP_GC_ROOT_RBVAL(e[3]);
   SP_GC_ROOT_RBVAL(e[4]); SP_GC_ROOT_RBVAL(e[5]); SP_GC_ROOT_RBVAL(e[6]);
@@ -5201,7 +5201,7 @@ sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
   }
   else {
     sp_mload_array(e[1]);
-    sp_RbVal h = sp_poly_index_poly(e[1], sp_box_int(0)), p = sp_poly_index_poly(e[1], sp_box_int(1));
+    sp_RbVal h = sp_poly_index_poly_cold(e[1], sp_box_int(0)), p = sp_poly_index_poly_cold(e[1], sp_box_int(1));
     SP_GC_ROOT_RBVAL(h); SP_GC_ROOT_RBVAL(p);
     const char *host = sp_poly_arg_str_chk_slow(h);
     SP_GC_ROOT_STR(host);
@@ -6476,14 +6476,14 @@ static unsigned sp_sock_uint_arg(sp_int v) {
 }
 /* Socket.__sp_cmsg([operation, argument...]) */
 sp_RbVal sp_sock_cmsg(sp_RbVal q) {
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
   extern sp_int sp_poly_arg_int_chk_slow(sp_RbVal v);
   SP_GC_ROOT_RBVAL(q);
-  const char *op = sp_rbval_string_bytes(sp_poly_index_poly(q, sp_box_int(0)));
+  const char *op = sp_rbval_string_bytes(sp_poly_index_poly_cold(q, sp_box_int(0)));
   sp_RbVal v[4] = { sp_box_nil(), sp_box_nil(), sp_box_nil(), sp_box_nil() };   /* (q holds them) */
-  for (sp_int i = 1, n = sp_poly_length_m(q); i < n && i <= 4; i++) v[i - 1] = sp_poly_index_poly(q, sp_box_int(i));
+  for (sp_int i = 1, n = sp_poly_length_m(q); i < n && i <= 4; i++) v[i - 1] = sp_poly_index_poly_cold(q, sp_box_int(i));
   int make = strcmp(op, "new") == 0;
   if (strcmp(op, "hook") == 0) { sp_sock_cmsg_set_hook(v[0]); return sp_box_nil(); }
   if (make || strcmp(op, "ids") == 0) {
@@ -6603,7 +6603,7 @@ sp_RbVal sp_sock_cmsg(sp_RbVal q) {
    sock_s_getnameinfo reads them */
 sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags) {
   extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
-  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
   extern sp_int sp_poly_length_m(sp_RbVal v);
   extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
   SP_GC_ROOT_RBVAL(sa);
@@ -6628,11 +6628,11 @@ sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags) {
     sp_int len = sp_poly_length_m(sa);
     if (len != 3 && len != 4)
       sp_raise_cls("ArgumentError", sp_sprintf("array size should be 3 or 4, %lld given", (long long)len));
-    sp_RbVal af = sp_poly_index_poly(sa, sp_box_int(0));
+    sp_RbVal af = sp_poly_index_poly_cold(sa, sp_box_int(0));
     SP_GC_ROOT_RBVAL(af);
-    sp_RbVal pv = sp_poly_index_poly(sa, sp_box_int(1));
+    sp_RbVal pv = sp_poly_index_poly_cold(sa, sp_box_int(1));
     SP_GC_ROOT_RBVAL(pv);
-    sp_RbVal hv = sp_poly_index_poly(sa, sp_box_int(len - 1));
+    sp_RbVal hv = sp_poly_index_poly_cold(sa, sp_box_int(len - 1));
     SP_GC_ROOT_RBVAL(hv);
     sp_int fam = af.tag == SP_TAG_INT ? af.v.i
                : sp_rbval_is_string(af) ? sp_sock_named_const(sp_rbval_string_bytes(af), 1)

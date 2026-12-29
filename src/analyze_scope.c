@@ -16937,6 +16937,8 @@ static int extend_asked_from_body(Compiler *c, int mod, int depth) {
     if (is_method_missing_method(m->name)) return 1;
     for (int id = an_calls_named_first(c, m->name); id >= 0; id = an_calls_named_next(id))
       if (nt_ref(c->nt, id, "receiver") >= 0 && elab_point_of(c, id).region < 0) return 1;
+    if (is_each_name(m->name))   /* (a `for` calls it on what it walks) */
+      NT_FOREACH_KIND(c->nt, NK_ForNode, id) if (elab_point_of(c, id).region < 0) return 1;
   }
   for (int i = 0; i < c->classes[mod].nincluded_mods; i++)
     if (extend_asked_from_body(c, c->classes[mod].included_mods[i], depth + 1)) return 1;

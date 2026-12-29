@@ -928,6 +928,8 @@ extern sp_RbVal (*sp_obj_to_a_fn)(sp_RbVal);
    answers: installed when any instantiated class with an #each reaches
    Enumerable */
 extern sp_RbVal (*sp_obj_each_a_fn)(sp_RbVal);
+/* ... and those of a class with an #each that Enumerable does not reach (it has no to_a) */
+extern sp_RbVal (*sp_obj_elems_fn)(sp_RbVal);
 /* the same #each as a boxed Enumerator that runs it one element at a time,
    for the calls that stop early (first, take, include?, lazy); nil for a
    class without the generator */

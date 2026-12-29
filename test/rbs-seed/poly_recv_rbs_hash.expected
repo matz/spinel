@@ -1,0 +1,33 @@
+made 1 r .
+made 1 1 .
+made 2 r 1.
+made 0  .
+made 1 r .
+made 1 7 .
+made 2 r 2.
+other 1 r
+open 1 r
+open 2 r
+any 1
+any 2
+any 1
+any 1
+arr 2 1
+arr 2 a
+arr 2 10
+oarr 2 1
+kw 1 r .
+kw 2 r 1.
+kw 1 r .
+kwarr 2 1
+kwarr 2 10
+screate 1 r
+screate 1 r
+sother 1 r
+skw 1 r
+TypeError
+TypeError
+TypeError
+NoMethodError
+TypeError
+42

@@ -835,11 +835,11 @@ class Set
   # does not dispatch #each through it (#3619, #3625). An Array is walked as
   # it is and a Set hands over its own members. A program's Enumerable is
   # walked by #each, so a class whose own #to_a answers something else is not
-  # asked it; a Struct, and a class with an #each but no Enumerable, have only
-  # #to_a to answer with.
+  # asked it, and so is a Struct, or a class with an #each but no Enumerable,
+  # which has no #to_a.
   def self.elements(enum)
     return enum if Array === enum
-    return enum.to_a if Set === enum || Struct === enum || !enum.is_a?(Enumerable)
+    return enum.to_a if Set === enum
     r = []
     # (one value a step, so no splat to allocate)
     if Range === enum || Hash === enum

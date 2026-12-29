@@ -55,25 +55,6 @@ void refuse_unfused_lazy(Compiler *c, int id, TyKind rt) {
                      "keep the chain in a local or force it where it is built)");
 }
 
-/* Returns 1 if `id` is a `Float::INFINITY` / `nil` / absent range endpoint. */
-int lazy_endpoint_is_infinite(Compiler *c, int right) {
-  const NodeTable *nt = c->nt;
-  if (right < 0) return 1;
-  NodeKind rk = nt_kind(nt, right);
-  if (rk == NK_NilNode) return 1;
-  if (rk == NK_ConstantPathNode) {
-    const char *cpnm = nt_str(nt, right, "name");
-    if (cpnm && sp_streq(cpnm, "INFINITY")) {
-      int par = nt_ref(nt, right, "parent");
-      const char *parnm = (par >= 0 &&
-                           nt_kind(nt, par) == NK_ConstantReadNode)
-                          ? nt_str(nt, par, "name") : NULL;
-      if (parnm && sp_streq(parnm, "Float")) return 1;
-    }
-  }
-  return 0;
-}
-
 /* The lazy stages emit_lazy_pipeline_expr fuses, as tables. lazy_stage_name
    (analyze_util.c) is the shared NAME authority -- these tables give each
    name its op kind; `adj_only` marks a stage that only works adjacent to the

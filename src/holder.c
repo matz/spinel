@@ -439,3 +439,72 @@ int main_ivars_ordered(Compiler *c) {
   seen_nt = c->nt; seen_count = c->nt->count;
   return ans;
 }
+
+/* Is the write or assignment target `id` a statement of a class or module
+   body that runs when the program loads, under no condition? */
+static int cvar_write_in_body(Compiler *c, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  int in_class = 0;
+  while (par[id] >= 0 && (nt_kind(nt, par[id]) == NK_MultiWriteNode || nt_kind(nt, par[id]) == NK_MultiTargetNode ||
+                          nt_kind(nt, par[id]) == NK_SplatNode))
+    id = par[id];
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return in_class;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) in_class = 1;
+    else if (k != NK_StatementsNode) return 0;
+  }
+  return 0;
+}
+
+/* Is each class variable `nm` of the program set by such a statement? A
+   read of one that is takes no check. The names that are not are listed
+   once, at the first question (all asked while emitting C). */
+static int cvar_surely_set(Compiler *c, const char *nm) {
+  if (!c->cvar_unset.built) {
+    const NodeTable *nt = c->nt;
+    const int *par = comp_parent_map(c);
+    unsigned char **set = sp_xcalloc((size_t)c->nclasses + 1, sizeof *set);
+    for (int i = 0; i < c->nclasses; i++) set[i] = sp_xcalloc((size_t)c->classes[i].ncvars + 1, 1);
+    for (int pass = 0; pass < 2; pass++) {
+      NodeKind wk = pass ? NK_ClassVariableTargetNode : NK_ClassVariableWriteNode;
+      NT_FOREACH_KIND(nt, wk, id) {
+        HolderRef h;
+        if (!cvar_write_in_body(c, par, id) || !holder_of_node(c, id, &h) || h.cid < 0) continue;
+        if (h.idx >= 0) set[h.cid][h.idx] = 1;
+      }
+    }
+    int cap = 0;
+    for (int i = 0; i < c->nclasses; i++) {
+      for (int j = 0; j < c->classes[i].ncvars; j++) {
+        const char *cv = c->classes[i].cvars[j];
+        if (set[i][j] || comp_cvar_owner(c, i, cv) != i) continue;
+        SP_VEC_ENSURE(c->cvar_unset.names, cap, c->cvar_unset.n + 1, 8);
+        c->cvar_unset.names[c->cvar_unset.n++] = cv;
+      }
+      free(set[i]);
+    }
+    free(set);
+    if (c->cvar_unset.n) qsort(c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, sp_str_ptr_cmp);
+    c->cvar_unset.built = 1;
+  }
+  return !c->cvar_unset.n ||
+         !bsearch(&nm, c->cvar_unset.names, (size_t)c->cvar_unset.n, sizeof *c->cvar_unset.names, sp_str_ptr_cmp);
+}
+
+/* May a read of `nm` find it unset: no class body surely assigns it, or a
+   call may remove it? */
+int cvar_may_be_missing(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  if (!nm) return 0;
+  if (!cvar_surely_set(c, nm)) return 1;
+  for (int k = an_calls_named_first(c, "remove_class_variable"); k >= 0; k = an_calls_named_next(k)) {
+    int an = 0; int aa = nt_ref(nt, k, "arguments");
+    const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
+    if (an != 1) continue;
+    NodeKind ak = nt_kind(nt, av[0]);
+    const char *s = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (s && sp_streq(s, nm)) return 1;
+  }
+  return 0;
+}

@@ -4158,7 +4158,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   static const char *const enum_to_a[] = { "each", "to_a", "deconstruct" };
   /* a conversion method_missing answers (desugar_conv_method_missing): as live as the conversion */
   static const char *const mmc_to_int[] = { "to_int" }, *const mmc_to_i[] = { "to_i" }, *const mmc_to_f[] = { "to_f" },
-                           *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" },
+                           *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" }, *const mmc_to_proc[] = { "to_proc" },
                            *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" },
                            *const mmc_to_sym[] = { "to_sym" }, *const mmc_to_a[] = { "to_a" },
                            *const mmc_to_ary[] = { "to_ary" };
@@ -4178,6 +4178,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__mmc to_f",      mmc_to_f,      1 },
     { "__mmc to_str",    mmc_to_str,    1 },
     { "__mmc to_hash",   mmc_to_hash,   1 },
+    { "__mmc to_proc",   mmc_to_proc,   1 },
     { "__mmc to_r",      mmc_to_r,      1 },
     { "__mmc to_r?",     mmc_to_r,      1 },
     { "__mmc to_a",      mmc_to_a,      1 },

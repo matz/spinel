@@ -1,11 +1,13 @@
 #include "analyze_internal.h"
 #include "sp_strtab.h"
 #include "builtin_names.h"
+#include "builtin_ops.h"
 #include "call_plan.h"
 #include "holder.h"
 #include "repr.h"
 #include "implicit_calls.h"
 #include "method_table_check.h"
+#include "repr.h"
 #include "value_origin.h"
 #include "repr.h"
 #include <errno.h>
@@ -14383,6 +14385,252 @@ int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *ou
   return r;
 }
 
+/* Positional arity excludes declared keyword parameters, which are stored in
+   the same pnames[] array as positional parameters. This matters when an
+   anonymous `*` from a forwarding wrapper is expanded into a fixed callee:
+   `def f(x, k:)` has one positional slot, not two. */
+void positional_arity(Compiler *c, Scope *m, int *required, int *total) {
+  int pn = m ? nt_ref(c->nt, m->def_node, "parameters") : -1;
+  if (pn >= 0) {
+    int rn = 0, on = 0, postn = 0;
+    nt_arr(c->nt, pn, "requireds", &rn);
+    nt_arr(c->nt, pn, "optionals", &on);
+    nt_arr(c->nt, pn, "posts", &postn);
+    *required = rn + postn;
+    *total = rn + on + postn;
+    return;
+  }
+  *required = m ? m->nrequired : 0;
+  *total = m ? m->nparams : 0;
+}
+
+/* (one id into v[0..n), once) */
+static void mixin_set_add(int **v, int *n, int *cap, int x) {
+  for (int i = 0; i < *n; i++)
+    if ((*v)[i] == x) return;
+  SP_VEC_ENSURE(*v, *cap, *n + 1, 8);
+  (*v)[(*n)++] = x;
+}
+/* (cid's chain's own includes, as the load record holds them, and its prepends, into out; the program modules it
+   includes or prepends are walked for theirs, each class or module once, seen: modules that share included modules
+   (a diamond, or a cycle) would otherwise be walked once per path, a cost that doubles with each level of the shared
+   chain) */
+static void mixin_set_walk(Compiler *c, int cid, int **out, int *n, int *cap, int **seen, int *ns, int *scap) {
+  if (cid < 0 || cid >= c->nclasses) return;
+  for (int i = 0; i < *ns; i++)
+    if ((*seen)[i] == cid) return;
+  mixin_set_add(seen, ns, scap, cid);
+  for (int cur = cid; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
+    int nm = 0;
+    const LrMixin *mx = elab_class_mixins(c, cur, &nm);
+    for (int i = 0; i < nm; i++) {
+      /* (a core module's id is negative; -1 is none) */
+      int m = (mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond ? elab_mixin_module(c, &mx[i]) : -1;
+      if (m != -1) mixin_set_add(out, n, cap, m);
+    }
+    /* (an object's singleton class holds the modules the object extends as its includes, which no class body
+       states and the load record does not hold: the ancestry table merges them the same way) */
+    for (int m = 0; m < c->classes[cur].nincluded_mods; m++) {
+      if (c->classes[cur].is_singleton_of) mixin_set_add(out, n, cap, c->classes[cur].included_mods[m]);
+      mixin_set_walk(c, c->classes[cur].included_mods[m], out, n, cap, seen, ns, scap);
+    }
+    /* a prepended module brings the modules it includes too */
+    for (int m = 0; m < c->classes[cur].nprepended_mods; m++) {
+      int pm = c->classes[cur].prepended_mods[m];
+      mixin_set_add(out, n, cap, pm);
+      mixin_set_walk(c, pm, out, n, cap, seen, ns, scap);
+    }
+    if (c->classes[cur].parent == cur) break;
+  }
+}
+/* See compiler.h. */
+int class_mixin_set(Compiler *c, int cid, int **out, int *cap) {
+  int n = 0, *seen = NULL, ns = 0, scap = 0;
+  mixin_set_walk(c, cid, out, &n, cap, &seen, &ns, &scap);
+  free(seen);
+  return n;
+}
+/* See compiler.h. */
+int mixin_set_has(const int *v, int n, int x) {
+  for (int i = 0; i < n; i++)
+    if (v[i] == x) return 1;
+  return 0;
+}
+/* See compiler.h. */
+int class_mixes_in(Compiler *c, int cid, int mod, int depth) {
+  (void)depth;
+  int *v = NULL, cap = 0, n = class_mixin_set(c, cid, &v, &cap), r = mixin_set_has(v, n, mod);
+  free(v);
+  return r;
+}
+
+/* Whether an instance of user class k is_a? user class or module `cid`:
+   cid is k, a superclass of it, or a module k or a superclass includes,
+   directly or through another module. The runtime class tests of a boxed
+   value list the classes this answers yes for. */
+int class_isa_user(Compiler *c, int k, int cid) {
+  if (k == cid || is_descendant(c, k, cid)) return 1;
+  return comp_class_is_module(c, &c->classes[cid]) && !comp_class_is_module(c, &c->classes[k]) &&
+         class_mixes_in(c, k, cid, 0);
+}
+
+/* True when an array of kind `vt` is stored into a slot of another scalar
+   array kind (Int, Float or String elements). Inference widens such a slot
+   unless an --rbs seed pins it, so this is where a seeded slot meets an array
+   of the wrong kind; the store converts through emit_unbox_text. */
+int seeded_array_kind_mismatch(TyKind slot, TyKind vt) {
+  if (!ty_is_prim_array(slot)) return 0;
+  return vt != slot && (vt == TY_POLY_ARRAY || vt == TY_INT_ARRAY ||
+                        vt == TY_FLOAT_ARRAY || vt == TY_STR_ARRAY);
+}
+
+/* The static Ruby class name of a scalar/container kind, for TypeError
+   wording -- NULL for kinds a conversion arm already handles (poly, object,
+   unknown) or that are legal in the slot. */
+const char *conv_wrong_cls_name(TyKind t) {
+  if (t == TY_INT || t == TY_BIGINT) return "Integer";
+  if (t == TY_FLOAT) return "Float";
+  if (t == TY_SYMBOL) return "Symbol";
+  if (ty_is_string(t)) return "String";
+  if (t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE) return "Range";
+  if (t == TY_TIME) return "Time";
+  if (t == TY_REGEX) return "Regexp";
+  if (t == TY_PROC) return "Proc";
+  if (ty_is_array(t)) return "Array";
+  if (ty_is_hash(t)) return "Hash";
+  return NULL;
+}
+
+/* A String method's pattern or needle of this type raises TypeError whatever its value: the type is settled and is
+   neither String nor Regexp. Inference and the emitters ask the same question. */
+int ty_no_string_arg(TyKind t) {
+  if (t == TY_REGEX || ty_is_untyped(t)) return 0;
+  if (t == TY_NIL || t == TY_BOOL) return 1;
+  return !ty_is_string(t) && conv_wrong_cls_name(t) != NULL;
+}
+
+/* conv_wrong_cls_name for a slot that takes a String, where a Rational and a Complex are wrong too (a numeric slot
+   converts them, so the name above leaves them out) */
+const char *conv_wrong_str_cls_name(TyKind t) {
+  return t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : conv_wrong_cls_name(t);
+}
+
+/* The Ruby class name a TypeError should name for any settled static kind:
+   the scalar and container names above, "nil" for nil, and a user class by
+   its own name. NULL only where the kind is not settled (poly, unknown). */
+const char *conv_cls_name_of(Compiler *c, TyKind t) {
+  if (t == TY_NIL) return "nil";
+  if (ty_is_object(t)) return class_ruby_name(c, ty_object_class(t));
+  return conv_wrong_cls_name(t);
+}
+
+unsigned char program_bsub_flags(Compiler *c) {
+  if (!c->has_arysub) return 0;
+  unsigned shape = comp_class_shape_gen();
+  if (c->bsub_ncls == c->nclasses + 1 && c->bsub_shape == shape) return c->bsub_flags;
+  unsigned char f = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (c->classes[k].ary_root <= 0) continue;
+    if (c->classes[k].ary_hash) f |= 1;
+    if (c->classes[k].ary_str) f |= 2;
+    if (c->classes[k].ary_time) f |= 4;
+    if (c->classes[k].ary_range) f |= 8;
+  }
+  c->bsub_ncls = c->nclasses + 1;
+  c->bsub_shape = shape;
+  c->bsub_flags = f;
+  return f;
+}
+int program_has_strsub(Compiler *c) { return (program_bsub_flags(c) & 2) != 0; }
+int program_has_timesub(Compiler *c) { return (program_bsub_flags(c) & 4) != 0; }
+int program_has_rangesub(Compiler *c) { return (program_bsub_flags(c) & 8) != 0; }
+
+/* ---- The keyword ArgumentErrors, one builder beside the arity one ----
+   CRuby names the keywords a call gets wrong in one message each way
+   (argument_kw_error, vm_args.c): "missing keyword: :a" / "missing
+   keywords: :a, :b" for the required ones the call leaves out, and then
+   "unknown keyword(s): ..." for the keys naming no parameter, every one as
+   its #inspect writes it. `names` is that list, joined by ", ". The run
+   time spells the same through sp_raise_kw_error. */
+void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names) {
+  snprintf(out, n, "%s keyword%s: %s", kind, count > 1 ? "s" : "", names);
+}
+/* kw_key_again is defined in node_table.c. */
+/* Appends one name, already inspected, to such a list. */
+void kw_names_add(char *list, size_t n, int *count, const char *inspected) {
+  size_t l = strlen(list);
+  if (l < n) snprintf(list + l, n - l, "%s%s", *count ? ", " : "", inspected);
+  (*count)++;
+}
+/* An identifier as a Symbol names one: a letter, `_` or a byte of a
+   non-ASCII character first, then those or digits, and with `suffix` one
+   trailing `?`, `!` or `=`. */
+int sym_ident(const char *s, int suffix) {
+  unsigned char ch = (unsigned char)*s;
+  if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch >= 0x80)) return 0;
+  for (s++; (ch = (unsigned char)*s) != 0; s++)
+    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+          ch == '_' || ch >= 0x80)) break;
+  if (suffix && (*s == '?' || *s == '!' || *s == '=')) s++;
+  return *s == 0;
+}
+
+/* Does Symbol#inspect show `name` bare, as `:name`? The run time's rule
+   (sp_sym_simple_p), which kw_key_inspect's messages have to match: an
+   identifier with an optional trailing `?`, `!` or `=`, a `$`, `@` or `@@`
+   name, or an operator method's name; anything else #inspect quotes. An
+   operator was quoted, so `f(a: 1, "+": 2)` raised `unknown keyword: :"+"`
+   where CRuby says `:+`. */
+int sym_name_plain(const char *s) {
+  if (!s || !*s) return 0;
+  if (*s == '$') return sym_ident(s + 1, 0);
+  if (*s == '@') return sym_ident(s + (s[1] == '@' ? 2 : 1), 0);
+  if (sym_ident(s, 1)) return 1;
+  static const char *const ops[] = {
+    "+", "-", "*", "/", "%", "**", "==", "===", "!=", "=~", "!~",
+    "<", "<=", ">", ">=", "<=>", "<<", ">>", "&", "|", "^", "~",
+    "!", "+@", "-@", "[]", "[]=", "`", NULL };
+  for (int i = 0; ops[i]; i++) if (!strcmp(s, ops[i])) return 1;
+  return 0;
+}
+/* A literal key as #inspect writes it: a Symbol `:name`, quoted where the
+   name is no identifier (`:"a b"`), a String quoted, with the escapes
+   String#inspect makes. */
+void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n) {
+  kw_key_inspect_n(kn, strlen(kn), is_sym, out, n);
+}
+/* ...of `len` bytes: a key with a NUL byte (`:"half\x00x"`) */
+void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n) {
+  size_t o = 0;
+  int quote = !is_sym || strlen(kn) != len || !sym_name_plain(kn);
+  o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
+  const unsigned char *end = (const unsigned char *)kn + len;
+  int unicode = !is_sym;
+  for (size_t i = 0; i < len && !unicode; i++) unicode = (unsigned char)kn[i] >= 0x80;
+  for (const unsigned char *p = (const unsigned char *)kn; p < end && o < n; p++) {
+    const char *esc = NULL; char hx[8];
+    switch (*p) {
+      case '"': esc = quote ? "\\\"" : NULL; break;
+      case '\\': esc = "\\\\"; break;
+      case '\n': esc = "\\n"; break;
+      case '\t': esc = "\\t"; break;
+      case '\r': esc = "\\r"; break;
+      case '\f': esc = "\\f"; break;
+      case '\v': esc = "\\v"; break;
+      case '\b': esc = "\\b"; break;
+      case '\a': esc = "\\a"; break;
+      case 0x1b: esc = "\\e"; break;
+      case '#': esc = (p[1] == '{' || p[1] == '$' || p[1] == '@') ? "\\#" : NULL; break;
+      default:   /* (an all-ASCII Symbol is US-ASCII, a String or any other Symbol Unicode) */
+        if (*p < 0x20 || *p == 0x7f) { snprintf(hx, sizeof hx, unicode ? "\\u%04X" : "\\x%02X", *p); esc = hx; }
+    }
+    if (esc) o += (size_t)snprintf(out + o, n - o, "%s", esc);
+    else out[o++] = (char)*p;
+  }
+  if (o < n) snprintf(out + o, n - o, "%s", quote ? "\"" : "");
+  else out[n - 1] = 0;
+}
+
 /* Is receiver r self: `self`, or the `__self` parameter that stands for it
    in a scalar reopening copy? */
 int an_recv_reads_self(const NodeTable *nt, int r) {
@@ -15295,4 +15543,110 @@ void arg_layout_free(ArgLayout *L) {
   if (L->from != L->from_inline) free(L->from);
   if (L->arg != L->arg_inline) free(L->arg);
   L->from = NULL; L->arg = NULL;
+}
+
+/* Returns 1 if `right` is a `Float::INFINITY` / `nil` / absent range endpoint. */
+int lazy_endpoint_is_infinite(Compiler *c, int right) {
+  const NodeTable *nt = c->nt;
+  if (right < 0) return 1;
+  NodeKind rk = nt_kind(nt, right);
+  if (rk == NK_NilNode) return 1;
+  if (rk == NK_ConstantPathNode) {
+    const char *cpnm = nt_str(nt, right, "name");
+    if (cpnm && sp_streq(cpnm, "INFINITY")) {
+      int par = nt_ref(nt, right, "parent");
+      const char *parnm = (par >= 0 &&
+                           nt_kind(nt, par) == NK_ConstantReadNode)
+                          ? nt_str(nt, par, "name") : NULL;
+      if (parnm && sp_streq(parnm, "Float")) return 1;
+    }
+  }
+  return 0;
+}
+
+/* SPINEL_DSEND at compile time: `table` takes the table for a program of any size, `switch` never. */
+int dsend_env_mode(void) {
+  static int m = -1;
+  if (m < 0) { const char *e = getenv("SPINEL_DSEND"); m = !e ? 0 : sp_streq(e, "table") ? 1 : sp_streq(e, "switch") ? 2 : 0; }
+  return m;
+}
+
+/* Does a builtin answer the name, on some value or on some class value? */
+int dsend_builtin_name(Compiler *c, const char *n) {
+  int lo = 0, hi = -1;
+  if (core_method_name_any(n) || core_class_value_name_any(n) || builtin_every_object_answers(n, 1) ||
+      builtin_name_arity_span(n, 0, &lo, &hi) || builtin_name_arity_span(n, 1, &lo, &hi) || is_send_family(n))
+    return 1;
+  for (int i = 0; kernel_private_method_at(i); i++) if (sp_streq(kernel_private_method_at(i), n)) return 1;
+  for (int i = 0; i < c->n_native_methods; i++) if (sp_streq(c->native_methods[i].name, n)) return 1;
+  return 0;
+}
+
+/* Can `initialize` (scope initm) take this call: the positional count within
+   its required..required+optional range (or any, with a rest), every literal
+   keyword one it names (or a **rest), and every required keyword supplied
+   (or a **splat that might supply it)? Read off the def's own parameter
+   lists, which say which of pnames are keywords. A `*splat` has a run-time
+   length: the positionals beside it only bound the count from above, and the
+   layout checks the rest when the call runs. */
+int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
+  const NodeTable *nt = c->nt;
+  Scope *sc = &c->scopes[initm];
+  ScopeParams sp = repr_scope_params(c, initm);
+  int pn = sc->def_node >= 0 ? nt_ref(nt, sc->def_node, "parameters") : -1;
+  int nreq = sp.nreq, nopt = sp.nopt, npost = sp.npost, nkw = sp.nkw;
+  const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", NULL) : NULL;
+  int has_rest = sp.has_rest, has_kwrest = sp.has_kwrest;
+  int npos = 0, kwsplat = 0, kwh = -1, psplat = 0;
+  for (int a = 0; a < argc; a++) {
+    NodeKind k = nt_kind(nt, argv[a]);
+    if (k == NK_KeywordHashNode) kwh = argv[a];
+    else if (k == NK_BlockArgumentNode) continue;
+    else if (k == NK_SplatNode) psplat = 1;
+    else npos++;
+  }
+  if (kwh >= 0 && nkw == 0 && !has_kwrest) {
+    int ne0 = 0; const int *els0 = nt_arr(nt, kwh, "elements", &ne0);
+    int lit = ne0 > 0;
+    for (int e = 0; e < ne0 && lit; e++) lit = nt_kind(nt, els0[e]) != NK_AssocSplatNode;
+    if (lit) {
+      npos++;
+      if (!psplat && npos < nreq + npost) return 0;
+      return has_rest || npos <= nreq + npost + nopt;
+    }
+    if (kwh_only_spreads(nt, kwh)) {
+      if (!psplat && npos + 1 < nreq + npost) return 0;
+      return has_rest || npos <= nreq + npost + nopt;
+    }
+  }
+  if (!psplat && npos < nreq + npost) return 0;
+  if (!has_rest && npos > nreq + npost + nopt) return 0;
+  int ne = 0;
+  const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &ne) : NULL;
+  for (int e = 0; e < ne; e++) {
+    if (nt_kind(nt, els[e]) == NK_AssocSplatNode) { kwsplat = 1; continue; }
+    int key = nt_ref(nt, els[e], "key");
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (!kn) return 0;
+    int known = has_kwrest;
+    for (int i = 0; i < nkw && !known; i++) {
+      const char *pn2 = nt_str(nt, kws[i], "name");
+      if (pn2 && sp_streq(pn2, kn)) known = 1;
+    }
+    if (!known) return 0;
+  }
+  if (!kwsplat)
+    for (int i = 0; i < nkw; i++) {
+      if (nt_kind(nt, kws[i]) != NK_RequiredKeywordParameterNode) continue;
+      const char *pn2 = nt_str(nt, kws[i], "name");
+      int given = 0;
+      for (int e = 0; e < ne && !given; e++) {
+        int key = nt_ref(nt, els[e], "key");
+        const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
+        if (kn && pn2 && sp_streq(kn, pn2)) given = 1;
+      }
+      if (!given) return 0;
+    }
+  if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
+  return 1;
 }

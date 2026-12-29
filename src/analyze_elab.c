@@ -2024,6 +2024,18 @@ static void elab_superclasses_ran(Compiler *c, const LoadRecord *r, FileAsk *a, 
   for (int i = 0; i < m; i++) elab_superclasses_ran(c, r, a, v[i], f, region, row);
 }
 
+/* Load ld runs from statement `from` of the main region on (-1: not known; INT_MAX: from none yet): the first site of
+   each file it may load is no later. Does that move one? */
+static int elab_site_note(ElabReqCache *rc, const NodeTable *nt, int ld, int from) {
+  int moved = 0;
+  for (int k = -1, nc = prog_load_ncand(nt, ld); k < nc; k++) {
+    int f = k < 0 ? (int)nt_int(nt, ld, "target_file", -1) : prog_load_cand(nt, ld, k);
+    if (f < 0 || f >= rc->nr || from >= rc->first_site[f]) continue;
+    rc->first_site[f] = from;
+    moved = 1;
+  }
+  return moved;
+}
 static void elab_req_cache_ensure(Compiler *c, LoadRecord *r) {
   ElabReqCache *rc = &r->req_cache;
   const NodeTable *nt = c->nt;
@@ -2044,6 +2056,7 @@ static void elab_req_cache_ensure(Compiler *c, LoadRecord *r) {
   free(rc->first_site);
   rc->first_site = sp_xmalloc(sizeof(int) * (size_t)(nr > 0 ? nr : 1));
   for (int f = 0; f < nr; f++) rc->first_site[f] = INT_MAX;
+  int nested = 0;
   NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
     int eld = ld < r->n ? r->at[ld] : -1, here = eld >= 0 && r->st[eld].region == 0 ? eld : -1;
     if (prog_load_open(nt, ld)) {   /* (any file, from the statement it runs no earlier than) */
@@ -2053,14 +2066,21 @@ static void elab_req_cache_ensure(Compiler *c, LoadRecord *r) {
         if (at < rc->first_site[f]) rc->first_site[f] = at;
       continue;
     }
-    int nc = prog_load_ncand(nt, ld), tf = (int)nt_int(nt, ld, "target_file", -1);
-    for (int k = -1; k < nc; k++) {
-      int f = k < 0 ? tf : prog_load_cand(nt, ld, k);
-      if (f < 0 || f >= nr || rc->first_site[f] < 0) continue;
-      if (here < 0) rc->first_site[f] = -1;
-      else if (here < rc->first_site[f]) rc->first_site[f] = here;
-    }
+    if (here < 0 && eld >= 0 && r->st[eld].file > 0) { nested = 1; continue; }
+    elab_site_note(rc, nt, ld, here);
   }
+  /* (a load in a file of another region runs no earlier than that file does, wherever in it the load stands; not known
+     where no load of that file is) */
+  for (int known = 1; nested && known >= 0; known--)
+    for (int moved = 1; moved;) {
+      moved = 0;
+      NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+        int eld = ld < r->n ? r->at[ld] : -1, f = eld >= 0 && r->st[eld].region != 0 ? r->st[eld].file : 0;
+        if (f <= 0 || prog_load_open(nt, ld)) continue;
+        int from = rc->first_site[f];
+        moved |= elab_site_note(rc, nt, ld, from == INT_MAX && !known ? -1 : from);
+      }
+    }
   if (nr < 2) return;
 
   /* 1. Build direct adjacency for ANY LoadNode per file, plus `has_open[f]`. */
@@ -14752,7 +14772,8 @@ static void lr_late_make(Compiler *c) {
     for (int k = 0; k < n && k < 8; k++) {
       int conv = nt_implied_conversion(rows[k].name) != NULL, text = is_to_s_name(rows[k].name) || is_inspect_name(rows[k].name);
       const char *op = conv ? NULL : nt_str(c->nt, id, "binary_operator");   /* (`x op= v` calls op as a call does) */
-      LrVers *x = conv || text || (op && sp_streq(op, rows[k].name)) ? lr_vers(r, rows[k].name) : NULL;
+      int loop = nt_kind(c->nt, id) == NK_ForNode;   /* (a `for` calls each as a call with a block does) */
+      LrVers *x = conv || text || loop || (op && sp_streq(op, rows[k].name)) ? lr_vers(r, rows[k].name) : NULL;
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
         if (y->late != 1) continue;
@@ -38204,6 +38225,42 @@ static int lr_mixed_at_creation(Compiler *c, int k, int mod, const LrDef *v) {
         lr_version_order(c, NULL, v, elab_point_of(c, m->node), 0) == PROG_BEFORE) return 1;
   }
   return 0;
+}
+/* See analyze.h. */
+int elab_own_changes_after(Compiler *c, int cls, const char *name, LoadPoint from) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || cls < 0 || cls >= c->nclasses || from.region < 0) return 1;
+  const LrHist *h = lr_hist(r, cls, 0, name, 0);
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->unplaced || v->body || v->may) return 1;
+    if (elab_cmp(elab_point_of(c, v->node), from) != PROG_BEFORE) return 1;
+  }
+  return 0;
+}
+/* See analyze.h. */
+int elab_own_has(Compiler *c, int cls, const char *name, int sg) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !name || cls < 0 || cls >= c->nclasses) return 1;
+  const LrHist *h = lr_hist(r, cls, sg, name, 0);
+  return h && h->n > 0;
+}
+/* See analyze.h. */
+int elab_own_entries(Compiler *c, int cls, const char *name, LoadPoint from, int *late) {
+  LoadRecord *r = c->lrec;
+  *late = -1;
+  if (!r || !r->recorded || !name || cls < 0 || cls >= c->nclasses || from.region < 0) return -1;
+  const LrHist *h = lr_hist(r, cls, 0, name, 0);
+  int n = 0;
+  for (int j = 0; h && j < h->n; j++) {
+    const LrDef *v = &h->v[j];
+    if (v->unplaced || v->body || v->may || v->node < 0) return -1;
+    int at = elab_cmp(elab_point_of(c, v->node), from);
+    if (at == PROG_UNKNOWN || at == PROG_SAME) return -1;
+    if (at == PROG_AFTER) { if (*late >= 0) return -1; *late = v->node; }
+    n++;
+  }
+  return n;
 }
 /* An aliased constructor can create an object before the first
    construction lr_rta recognizes. Use the statements' run counts as

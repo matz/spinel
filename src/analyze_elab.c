@@ -12354,15 +12354,34 @@ static void lr_check_held(Compiler *c) {
   }
 }
 
+static int lr_sclass_of_body(const NodeTable *nt, const int *par, int s);
+/* The class or module body of the `class << self` that defines the method
+   word node stands in, else -1: that method runs with the class as self, so
+   a word there names the class's instance methods, as one in a `def
+   self.x` does */
+static int lr_sclass_def_class_body(const NodeTable *nt, const int *par, int n, int node) {
+  int d = node < n ? par[node] : -1;
+  while (d >= 0 && d < n && nt_kind(nt, d) != NK_DefNode && nt_kind(nt, d) != NK_SingletonClassNode &&
+         !nt_is_class_or_mod_kind(nt_kind(nt, d)))
+    d = par[d];
+  if (d < 0 || d >= n || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) return -1;
+  int s = lr_sclass_around(nt, par, n, d);
+  if (s < 0 || !lr_sclass_of_body(nt, par, s)) return -1;
+  int p = par[s];
+  while (nt_kind(nt, p) == NK_StatementsNode) p = par[p];
+  return p;
+}
 /* The method table a visibility word names (lr_unplaced_words): its
    receiver's (`Object.send(:private, :m)`), else that of the class or
-   module body it is written in, main's outside every one; below LR_MAIN
-   for a singleton class body's, or a receiver the record holds no class
-   of */
+   module body it is written in, main's outside every one, the class's in a
+   method its `class << self` defines; below LR_MAIN for a singleton class
+   body's own, or a receiver the record holds no class of */
 static int lr_word_table(Compiler *c, const int *par, int n, int node) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, node, "receiver");
   if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return lr_class_ref_at(c, recv, NULL);
+  int body = lr_sclass_def_class_body(nt, par, n, node);
+  if (body >= 0) return elab_header_class(c, body, NULL, NULL);
   for (int p = node < n ? par[node] : -1; p >= 0 && p < n; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (nt_is_class_or_mod_kind(k)) return elab_header_class(c, p, NULL, NULL);

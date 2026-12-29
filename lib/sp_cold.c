@@ -12191,9 +12191,8 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
     sp_raise_cls("ArgumentError", sp_sprintf("replacement string is broken: %s as UTF-8", sp_str_dump(repl)));
   const char *own = sp_str_is_binary(s) ? "ASCII-8BIT" : sp_str_ascii_name(s) ? "US-ASCII" : "UTF-8";
   int dk = 1, sk = 1;
-  /* no destination is the default internal encoding, nil, which keeps the
-     String's own */
-  const char *dn = npos >= 1 ? sp_enc_arg(dst, &dk) : own;
+  /* With no destination, use the default internal encoding if set. */
+  const char *dn = npos >= 1 ? sp_enc_arg(dst, &dk) : sp_enc_default_int ? sp_enc_default_int : own;
   SP_GC_ROOT_STR(dn);
   const char *sn = npos >= 2 && src.tag != SP_TAG_NIL ? sp_enc_arg(src, &sk) : own;
   SP_GC_ROOT_STR(sn);
@@ -12207,6 +12206,7 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
   /* a replace: without invalid: :replace puts the replacement in for an
      undefined character too, as CRuby's option reading does */
   int inv_rep = sp_enc_kw_replace(invalid), undef_rep = sp_enc_kw_replace(undef) || (repl && !inv_rep);
+  if (!npos && strcmp(sn, dn)) inv_rep = undef_rep = 1;
   /* An encoding the model does not have: the bytes are the answer only for
      ASCII between two encodings that hold it as ASCII. Anything else needs
      that encoding's tables, and answering the bytes unchanged (as every
@@ -12290,6 +12290,10 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
   memcpy(res, out, o); res[o] = 0; sp_str_set_len(res, o);
   free(out);
   return sp_str_apply_encoding(res, to);
+}
+const char *sp_str_encode_dflt(const char *s) {
+  if (!sp_enc_default_int) return sp_str_dup(s);
+  return sp_str_encode(s, 0, sp_box_nil(), sp_box_nil(), sp_box_nil(), sp_box_nil(), sp_box_nil());
 }
 /* String#encode! on `s`, given the String encode answered for it (`t`). The
    same bytes retag `s` in place, which every name for the String sees, and

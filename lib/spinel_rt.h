@@ -4954,10 +4954,14 @@ static SP_O0_INLINE sp_RbVal sp_re_encoding_box(void *pat) {
                          : k == 1 ? sp_encoding_utf8()
                          : sp_encoding_us_ascii());
 }
+static inline sp_RbVal sp_str_encoding_box(const char *s) {
+  return sp_box_encoding(sp_str_is_binary(s) ? sp_encoding_binary()
+                         : sp_str_ascii_name(s) ? sp_encoding_us_ascii() : sp_encoding_utf8());
+}
 /* String#encoding / Symbol#encoding / Regexp#encoding on a boxed receiver: a
    Symbol is US-ASCII when its name is all ASCII and UTF-8 otherwise, as the
    typed Symbol arm answers; a Regexp answers its compiled encoding; a String
-   is ASCII-8BIT or UTF-8; anything else raises NoMethodError. */
+   is ASCII-8BIT, US-ASCII or UTF-8; anything else raises NoMethodError. */
 static SP_O0_INLINE sp_RbVal sp_poly_encoding(sp_RbVal v) {
   if (v.tag == SP_TAG_SYM) {
     for (const char *p = sp_sym_to_s((sp_sym)v.v.i); *p; p++)
@@ -4966,7 +4970,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_encoding(sp_RbVal v) {
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)
     return sp_re_encoding_box(v.v.p);
-  return sp_box_encoding(sp_str_is_binary(sp_poly_recv_s(v, "encoding")) ? sp_encoding_binary() : sp_encoding_utf8());
+  return sp_str_encoding_box(sp_poly_recv_s(v, "encoding"));
 }
 
 /* Encoding.compatible?(a, b): the encoding a concatenation of the two would

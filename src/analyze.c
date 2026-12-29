@@ -60937,6 +60937,61 @@ static void vt_data_write_marks(Compiler *c, int id) {
       c->classes[q].freeze_observed = 1;
     }
 }
+/* Can node id create a closure or Hash default block that reads self after
+   the current call returns? */
+static int vt_captures_self_later(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k != NK_LambdaNode && nt_ref(nt, id, "block") < 0) return 0;
+  if (a_proc_create_or_lifted(c, id) || a_block_forwarded_to_proc(c, id)) return 1;
+  if (k != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  return nm && is_new_name(nm) && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+         nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Hash");
+}
+
+/* A closure or Hash default block created during initialize (directly or
+   through a method on self) observes later ivar writes in initialize. A
+   by-value struct boxes a copy at creation time, so use the heap layout
+   when initialize creates or calls such a capture. */
+static void vt_drop_init_self_captures(Compiler *c) {
+  int has_vt = 0;
+  for (int q = 0; q < c->nclasses; q++)
+    if (c->classes[q].is_value_type) { has_vt = 1; break; }
+  if (!has_vt) return;
+  unsigned char *flags = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int id = 0; id < c->nt->count; id++) {
+    NodeKind k = nt_kind(c->nt, id);
+    if (k != NK_CallNode && k != NK_LambdaNode && !nt_is_super_kind(k)) continue;
+    Scope *s = comp_scope_of(c, id);
+    if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses) continue;
+    int q = s->class_id;
+    int is_vt = c->classes[q].is_value_type;
+    if (!is_vt && !comp_class_is_module(c, &c->classes[q])) continue;
+    int in_init = s->name && is_initialize_name(s->name);
+    if (is_vt && in_init &&
+        (nt_is_super_kind(k) ||
+         (k == NK_CallNode &&
+          (nt_ref(c->nt, id, "receiver") < 0 ||
+           nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode))))
+      flags[q] |= 1;
+    if (vt_captures_self_later(c, id)) flags[q] |= in_init ? 4 : 2;
+  }
+  for (int q = 0; q < c->nclasses; q++) {
+    if (!c->classes[q].is_value_type) continue;
+    if ((flags[q] & 4) || ((flags[q] & 3) == 3)) { c->classes[q].is_value_type = 0; continue; }
+    for (int m = 0; m < c->nclasses; m++) {
+      if (!comp_class_is_module(c, &c->classes[m]) || !comp_mixes_in(c, q, m, 1)) continue;
+      if ((flags[m] & 4) || ((flags[q] & 1) && (flags[m] & 2))) {
+        c->classes[q].is_value_type = 0;
+        break;
+      }
+    }
+  }
+  free(flags);
+}
+
 static void an_phase_value_types(Compiler *c) {
   /* The nil fact (analyze_nil.c, #7444): whether each object-typed node and
      slot may hold nil, from the settled types, ahead of the layout choice
@@ -61339,6 +61394,7 @@ static void an_phase_value_types(Compiler *c) {
     if (ty_is_object(lt)) { int q = ty_object_class(lt); if (q >= 0 && q < c->nclasses) c->classes[q].is_value_type = 0; }
     else if (lt == TY_POLY) vt_drop_boxed_fact_classes(c, st[n - 1]);
   }
+  vt_drop_init_self_captures(c);
   /* a class whose ivars' listing order is observed and not proven keeps the
      rank of each first assignment (ivar_order), which a by-value struct
      cannot: it, and the value types of its family, take the pointer layout */

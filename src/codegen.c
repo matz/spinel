@@ -17596,7 +17596,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
    answers. */
 static int obj_each_a_serves(Compiler *c, int cid) {
   /* (a Struct is Enumerable too: with an #each the program writes, its methods walk that and not the members) */
-  return comp_enum_reaches(c, cid) || (c->classes[cid].is_struct && !c->classes[cid].is_data && struct_each_hand_written(c, cid));
+  return comp_enum_reaches(c, cid) || struct_walks_own_each(c, cid);
 }
 static int obj_each_a_any(Compiler *c) {
   char elems[320];
@@ -17656,7 +17656,7 @@ static void emit_obj_elems_dispatch(Compiler *c, Buf *b) {
    0 when the class has none to call. */
 static int obj_each_gen_text(Compiler *c, int cid, const char *v, char *out, size_t cap) {
   if (enum_hook_skips(c, cid)) return 0;
-  if (!comp_enum_reaches(c, cid)) return 0;
+  if (!obj_each_a_serves(c, cid)) return 0;
   /* (the one that knows the class's size, for each_slice's and each_cons's) */
   CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_win_enum#each");
   if (h.mi < 0) h = cplan_enum_helper_hook(c, cid, "__to_enum#each");
@@ -17702,7 +17702,7 @@ static int obj_each_yields_pair(Compiler *c, int i) {
   ClassInfo *ci = &c->classes[i];
   char elems[320];
   if (enum_hook_skips(c, i)) return 0;
-  if (!comp_enum_reaches(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 0;
+  if (!obj_each_a_serves(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 0;
   return ci->enum_yield_arity > 1 && !ci->enum_yield_packed;
 }
 static int obj_yields_pair_any(Compiler *c) {
@@ -29836,7 +29836,8 @@ static void scan_prologue_features(Compiler *c) {
   /* only where a call of one of those names has a boxed receiver: the
      dispatch is unreachable otherwise, and every Struct program would carry it */
   if (g_cgp.gen_obj_struct_values) {
-    int reached = 0;
+    int reached = 0, own_each = 0;
+    for (int k = 0; k < c->nclasses && !own_each; k++) own_each = c->classes[k].instantiated && struct_walks_own_each(c, k);
     for (int id = 0; id < c->nt->count && !reached; id++) {
       NodeKind nk = nt_kind(c->nt, id);
       if (nk != NK_CallNode) continue;
@@ -29860,6 +29861,9 @@ static void scan_prologue_features(Compiler *c) {
       { int argc = 0; call_args(c->nt, id, &argc);
         if (nm && rv >= 0 && (((argc == 0 || argc == 2) && sp_streq(nm, "[]")) || (argc == 3 && sp_streq(nm, "[]="))) &&
             repr_of(c, rv).kind == RK_BOXED) reached = 1; }
+      /* Struct's own select and filter, where the walk of the other names is an #each the program writes */
+      if (own_each && nm && rv >= 0 && is_select_alias(nm) && nt_ref(c->nt, id, "block") >= 0 &&
+          repr_of(c, rv).kind == RK_BOXED) reached = 1;
       /* a block walk a class of the program's takes by name too, a Struct's over its members */
       if (nm && rv >= 0 && nt_ref(c->nt, id, "block") >= 0 && repr_of(c, rv).kind == RK_BOXED)
         for (int k = 0, walks = 0, user = 0; k < c->nclasses && !reached; k++) {

@@ -3952,6 +3952,7 @@ int        comp_comparable_precedes(Compiler *c, int id, int cid, const char *na
 int        comp_comparable_closed(Compiler *c, int cid, const char *name);
 int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
+int        struct_walks_own_each(Compiler *c, int k);   /* do Enumerable's methods on an object of class k walk an #each the program writes, k a Struct? */
 int        struct_each_hand_written(Compiler *c, int ci);   /* is Struct class ci's #each one the program writes, that does not yield the members? */
 int        comp_enum_prepended(Compiler *c, int cid);   /* Enumerable prepended by it or a superclass */
 int        comp_cycle_asks_size(Compiler *c, int id, int typed);   /* a blockless cycle that may ask an object's own size */

@@ -547,40 +547,6 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   return 0;
 }
 
-/* Emit a `fetch`-miss KeyError raise carrying MRI's "key not found: <key>"
-   text. The key node is boxed so sp_raise_key_not_found can inspect any key
-   type; re-evaluating it on the (aborting) miss path is harmless. */
-static void emit_key_not_found(Compiler *c, int key_node, Buf *b) {
-  emit_key_not_found_open(c, key_node, b);
-  emit_boxed(c, key_node, b);
-  buf_puts(b, ")");
-}
-
-/* Emit the else-branch of a poly-Hash `fetch` dispatched through the poly value
-   switch: the caller's default (fetch(k, dflt)) or a KeyError raise (fetch(k)),
-   coerced to the dispatch's result-temp representation (poly, or the scalar
-   `trt`). `dty` is the C type the default's temp atmp[1] was declared with
-   (only read when argc == 2), which boxes it as the switch's default arm
-   does: a default with no type of its own (an empty `[]` or `{}`) is held
-   boxed already, and boxing it again by the node's type ran it for effect
-   and answered nil. `key_node` is the fetched key (argv[0]) for the
-   KeyError message. */
-void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty, int dty_h,
-                            int key_node, TyKind ret, TyKind trt, Buf *b) {
-  if (argc == 2) {
-    char dn[32]; snprintf(dn, sizeof dn, "_t%d", atmp[1]);
-    if (ret == TY_POLY) emit_boxed_repr(c, repr_rendered(c, dty, dty_h), dn, b);
-    else buf_puts(b, dn);
-  }
-  else {
-    buf_puts(b, "(");
-    emit_key_not_found(c, key_node, b);
-    buf_puts(b, ", ");
-    buf_puts(b, ret == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, trt));
-    buf_puts(b, ")");
-  }
-}
-
 /* Can the value of node, held as t, be a nil that t's slot keeps as NULL
    (a Symbol's as its nil id)? A user object's is asked by its own arms. */
 /* (a Time is nil only in a local no write has reached, or one a write of

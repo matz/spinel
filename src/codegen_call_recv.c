@@ -13409,14 +13409,24 @@ static int emit_obj_reader_recv_open(Compiler *c, const NodeTable *nt, int recv,
   return 1;
 }
 
+/* Evaluate recv (when >= 0) and argv[0..argc-1] for side effects in order,
+   keeping each operand's prelude inside b rather than leaking it into g_pre. */
+void emit_operands_for_effect_isolated(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
+  for (int k = recv >= 0 ? -1 : 0; k < argc; k++) {
+    Buf eb = {0}, pre = {0}, *sv_pre = cg_pre_capture(&pre);
+    emit_expr_for_effect(c, k < 0 ? recv : argv[k], &eb);
+    cg_pre_restore(sv_pre);
+    buf_drain_to(&pre, b);
+    buf_puts(b, "(void)("); buf_drain_to(&eb, b); buf_puts(b, "); ");
+  }
+}
+
 /* See codegen_internal.h. */
 int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *argv, int takes, Buf *b) {
   if (argc == takes || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_BLOCK)) return 0;
   if (argc > 0 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode && nt_hash_has_splat(c->nt, argv[argc - 1])) return 0;
   buf_puts(b, "({ ");
-  for (int k = recv >= 0 ? -1 : 0; k < argc; k++) {
-    buf_puts(b, "(void)("); emit_expr_for_effect(c, k < 0 ? recv : argv[k], b); buf_puts(b, "); ");
-  }
+  emit_operands_for_effect_isolated(c, recv, argc, argv, b);
   buf_printf(b, "sp_raise_cls(\"ArgumentError\","
                 " \"wrong number of arguments (given %d, expected %d)\"); %s; })",
              argc, takes, raise_tail_c(c, id, repr_as_ty(c, id)));

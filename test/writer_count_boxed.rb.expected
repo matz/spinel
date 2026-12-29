@@ -25,3 +25,40 @@ y
 [ArgumentError, "wrong number of arguments (given 0, expected 1)"]
 [NoMethodError, "undefined method 'q=' for an instance of Integer"]
 [NoMethodError, "undefined method 'q=' for an instance of Integer"]
+:stored
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+:stored
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+[10, 10]
+[NoMethodError, "undefined method 'z=' for an instance of SubBase"]
+[NoMethodError, "undefined method 'z=' for an instance of SubBase"]
+:stored
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+30
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 1)"]
+:stored
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+15
+[20, 2, 3]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[FrozenError, "can't modify frozen ErrWriter: #<ErrWriter: ErrWriter>"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+[NoMethodError, "undefined method 'q=' for an instance of Integer"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+:stored
+[NoMethodError, "undefined method 'max=' for an instance of Thread::Queue"]
+[NoMethodError, "undefined method 'max=' for an instance of Thread::Queue"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+:stored
+6
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]

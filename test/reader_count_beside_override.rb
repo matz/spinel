@@ -51,3 +51,21 @@ end
   p try { o.v }, try { o.v(2) }, try { o.f }, try { o.f(2) }
 end
 p try { One.new.none }, try { One.new.f }, try { Key.new.key }
+
+# An operand with a setup prelude (array literal) runs once, not once per refusal arm
+$n = 0
+class PreludeBase
+  attr_reader :v
+  def initialize = @v = 1
+  def push_one = self.v([($n += 1)])
+end
+class PreludeSub < PreludeBase
+  def v(x) = [:sub, x]
+end
+class PreludeKey < PreludeBase
+  def v(k: 0) = [:key, k]
+end
+[PreludeBase.new, PreludeSub.new, PreludeKey.new].each do |o|
+  $n = 0
+  p [try { o.push_one }, $n]
+end

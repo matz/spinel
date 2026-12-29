@@ -1511,6 +1511,7 @@ void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
 void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
 int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, int recv, TyKind rt, int argc, const int *argv, Buf *b);
+void emit_operands_for_effect_isolated(Compiler *c, int recv, int argc, const int *argv, Buf *b);
 int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *argv, int takes, Buf *b);   /* call id of an attribute's reader (takes 0) or writer (1) written with another count: its operands (recv -1 where the caller has run it), then the ArgumentError. 0 where the count fits, or only the run tells it */
 void emit_held_receiver_nomethod(Compiler *c, int id, const char *name, int send_sym, int tr, Buf *b);
 int scope_def_line(Compiler *c, Scope *s);
@@ -1602,6 +1603,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
 int  emit_call_args_stage(Compiler *c, int id, Buf *ops, Buf *stage);
 /* emit_poly_vis_precheck of a setter, its value held in _t<tval>. */
 void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, Buf *b);
+void emit_setter_vis_precheck_splat(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, int ta, Buf *b);
 void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
 /* The per-class `case` arms that store `src` into each candidate class's
    `base` writer slot through the object pointer text `objp` (codegen_stmt.c).

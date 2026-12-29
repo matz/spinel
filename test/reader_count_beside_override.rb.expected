@@ -37,3 +37,6 @@ arg
 [ArgumentError, "wrong number of arguments (given 0, expected 1)"]
 [ArgumentError, "wrong number of arguments (given 0, expected 1)"]
 [:key, 3]
+[[ArgumentError, "wrong number of arguments (given 1, expected 0)"], 1]
+[[:sub, [1]], 1]
+[[ArgumentError, "wrong number of arguments (given 1, expected 0)"], 1]

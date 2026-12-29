@@ -17587,25 +17587,40 @@ static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
   return 1;
 }
 /* The statements that list a setter's value, held in _t<tval>, for NoMethodError#args. */
-static void emit_setter_args_stage(Compiler *c, TyKind at, int at_h, int tval, Buf *b) {
+static void emit_setter_args_stage(Compiler *c, TyKind at, int at_h, int tval, int ta, Buf *b) {
   char tn[24]; snprintf(tn, sizeof tn, "_t%d", tval);
-  int t = ++g_tmp;
   if (at_h) { emit_gc_root_tmp_h(c, at, 1, tval, b); buf_puts(b, " "); }
   else if (ty_gc_holds_refs(c, at)) { emit_gc_root_tmp_refs(c, at, tval, b); buf_puts(b, " "); }
+  if (ta >= 0) {
+    int ma = ++g_tmp, tj = ++g_tmp;
+    buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); ", ma);
+    emit_gc_root_tmp(c, TY_POLY_ARRAY, ma, b);
+    buf_printf(b, " sp_PolyArray_push(_t%d, ", ma);
+    if (at == TY_POLY) buf_puts(b, tn);
+    else emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, b);
+    buf_printf(b, "); for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) sp_PolyArray_push(_t%d, _t%d->data[_t%d]); "
+                  "(void)sp_stage_args_msg(NULL, (int)_t%d->len, _t%d->data); ",
+               tj, tj, ta, tj, ma, ta, tj, ma, ma);
+    return;
+  }
+  int t = ++g_tmp;
   buf_printf(b, "sp_RbVal _t%d = ", t);
   if (at == TY_POLY) buf_puts(b, tn);
   else emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, b);
   buf_printf(b, "; (void)sp_stage_args_msg(NULL, 1, &_t%d); ", t);
 }
 /* See codegen_internal.h. */
-void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, Buf *b) {
+void emit_setter_vis_precheck_splat(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, int ta, Buf *b) {
   Buf vc = {0}, vs = {0};
   emit_poly_vis_precheck(c, id, tv, VIS_STAGE_HERE, &vc);
   if (vc.len) {
-    emit_setter_args_stage(c, at, at_h, tval, &vs);
+    emit_setter_args_stage(c, at, at_h, tval, ta, &vs);
     emit_vis_staged(&vc, vs.p, b);
   }
   free(vc.p); free(vs.p);
+}
+void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, Buf *b) {
+  emit_setter_vis_precheck_splat(c, id, tv, at, at_h, tval, -1, b);
 }
 /* (stage: statements that list the call's evaluated arguments for NoMethodError#args, run only where a raise is,
    once the receiver is staged: the staged slot holds a temporary while they allocate) */

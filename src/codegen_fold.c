@@ -15283,10 +15283,10 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
     int k = arm.cls, kmi0 = arm.mi, kd = arm.def_class;
     char msg[512];
     if (call_static_arity_error(c, &c->scopes[dispatch_arm_scope(c, kmi0)], argc, argv, msg, sizeof msg)) {
-      buf_printf(b, " case %d: ", k);
-      for (int j = 0; j < argc; j++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[j], b); buf_puts(b, "); "); }
+      buf_printf(b, " case %d: { ", k);
+      emit_operands_for_effect_isolated(c, -1, argc, argv, b);
       emit_poly_arity_raise(b, msg);
-      buf_puts(b, " break;");
+      buf_puts(b, " break; }");
       continue;
     }
     nd_callee(c, g_nd.call_id, kmi0, kd, 1);

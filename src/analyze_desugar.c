@@ -66905,7 +66905,7 @@ static int mm_switch_hook_may_be(const NodeTable *nt) {
    where a mark after it tells the call at run time which side it runs on (mm_switch_rewrite); -1 where the call has
    no such change. Object, Kernel, BasicObject, Module and Class keep the name as they hold it at that point. */
 static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint from, int module_recv) {
-  if (from.region < 0 || mm_core_may_mix_in(c, m) || mm_hook_may_go(c->nt) || !mm_hooks_ready(c, k, from)) return -1;
+  if (from.region < 0 || mm_core_may_mix_in(c, m) || mm_hook_may_go(c->nt, 1) || !mm_hooks_ready(c, k, from)) return -1;
   /* (a hook the program defines may run inside the change's statement, between the def and its word, `private def`,
      or before the extend is done: the mark after the statement would be late for a call it makes) */
   if (mm_switch_hook_may_be(c->nt)) return -1;

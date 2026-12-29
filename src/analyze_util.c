@@ -6865,7 +6865,7 @@ int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt) {
 
 /* May the program give a method of this name to anything, or take CRuby's away? A def, define_method and its kin,
    alias, attr_*, undef and private of the name; and a definer whose name is not a literal, which may make it. */
-static int prog_touches_method_scan(Compiler *c, const char *name);
+static int prog_touches_method_scan(Compiler *c, const char *name, int own);
 /* Inference asks once per call: the result is kept until the tree or the class table grows. */
 int an_prog_touches_method(Compiler *c, const char *name) {
   if (c->touch_name && sp_streq(c->touch_name, name) && c->touch_nodes == c->nt->count && c->touch_classes == c->nclasses)
@@ -6874,9 +6874,20 @@ int an_prog_touches_method(Compiler *c, const char *name) {
   c->touch_name = strdup(name);
   c->touch_nodes = c->nt->count;
   c->touch_classes = c->nclasses;
-  return c->touch_result = prog_touches_method_scan(c, name);
+  return c->touch_result = prog_touches_method_scan(c, name, 0);
 }
-static int prog_touches_method_scan(Compiler *c, const char *name) {
+/* The same of the program's own code alone: what builtins/ defines (node_bi) is CRuby's, and a Struct or Data class
+   gives only its members' readers and writers (and its name) a method. Kept for each tree and name. */
+int an_prog_own_touches_method(Compiler *c, const char *name) {
+  static const Compiler *memo_c; static int memo_n = -1, memo_k = -1, memo_v; static unsigned memo_ver; static char *memo_name;
+  if (memo_c == c && memo_n == c->nt->count && memo_ver == c->nt->version && memo_k == c->nclasses && memo_name &&
+      sp_streq(memo_name, name)) return memo_v;
+  free(memo_name);
+  memo_name = strdup(name);
+  memo_c = c; memo_n = c->nt->count; memo_ver = c->nt->version; memo_k = c->nclasses;
+  return memo_v = prog_touches_method_scan(c, name, 1);
+}
+static int prog_touches_method_scan(Compiler *c, const char *name, int own) {
   const NodeTable *nt = c->nt;
   /* (`Module.class_eval "..."` and the like may define any method of Class or Module) */
   if (sp_streq(name, "set_temporary_name"))
@@ -6891,12 +6902,15 @@ static int prog_touches_method_scan(Compiler *c, const char *name) {
     }
   /* (a Struct or Data class with no constant keeps its name where the setter does not reach) */
   for (int k = 0; k < c->nclasses; k++)
-    if (c->classes[k].is_anon_struct) return 1;
+    if (c->classes[k].is_anon_struct && (!own || sp_streq(name, "name") || sp_streq(name, "set_temporary_name") ||
+                                         sp_streq(name, "to_s") || sp_streq(name, "inspect"))) return 1;
   NT_FOREACH_KIND(nt, NK_DefNode, id) {
     const char *n = nt_str(nt, id, "name");
+    if (own && nt_int(nt, id, "node_bi", 0)) continue;
     if (n && sp_streq(n, name)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    if (own && nt_int(nt, id, "node_bi", 0)) continue;
     int argc = 0;
     const int *argv = nt_arr(nt, id, "names", &argc);
     for (int i = 0; i < argc; i++) {
@@ -6906,6 +6920,7 @@ static int prog_touches_method_scan(Compiler *c, const char *name) {
   }
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
+    if (own && nt_int(nt, id, "node_bi", 0)) continue;
     if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
       const char *n = nn >= 0 ? an_literal_name(nt, nn) : NULL;
@@ -6920,6 +6935,18 @@ static int prog_touches_method_scan(Compiler *c, const char *name) {
       m = an_literal_name(nt, argv[0]);
       first = 1;
       if (!m) continue;
+    }
+    /* (a Struct's or a Data's members: `Struct.new(:to_a)`) */
+    if (own && (sp_streq(m, "new") || sp_streq(m, "define")) && nt_ref(nt, id, "receiver") >= 0) {
+      int r = nt_ref(nt, id, "receiver");
+      const char *rn = nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      if (rn && (sp_streq(rn, "Struct") || sp_streq(rn, "Data")))
+        for (int i = 0; i < argc; i++) {
+          const char *n = an_literal_name(nt, argv[i]);
+          size_t l = n ? strlen(n) : 0, nl = strlen(name);
+          if (nt_kind(nt, argv[i]) == NK_SplatNode || (n && (sp_streq(n, name) || (nl == l + 1 && name[l] == '=' && !strncmp(n, name, l)))))
+            return 1;
+        }
     }
     int one = sp_streq(m, "define_method") || sp_streq(m, "define_singleton_method") || sp_streq(m, "alias_method");
     int each = strncmp(m, "attr", 4) == 0 || sp_streq(m, "undef_method") || sp_streq(m, "remove_method");

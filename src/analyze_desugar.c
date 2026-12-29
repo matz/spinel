@@ -38998,17 +38998,13 @@ void refuse_conv_hook_sites(Compiler *c) {
                     : md_conversion_touched(c) ? 2 : 0;
   /* ...nor does that of a File, an IO or a Dir, which reads it */
   c->io_array_own = (array_conv_owned("File") ? 1 : 0) | (array_conv_owned("IO") ? 2 : 0) | (array_conv_owned("Dir") ? 4 : 0);
-  /* ...nor that of an Enumerator (or its subclasses), which walks it: its to_a is Enumerable's, ahead of Object's */
-  {
-    static const char *const ecls[] = { "Enumerator", "Enumerable", "Enumerator::ArithmeticSequence", "Enumerator::Chain",
-                                        "Enumerator::Product", NULL };
-    int eown = conv_hook_owner("Enumerator", "to_ary") != NULL;
-    for (int i = 0; ecls[i] && !eown; i++) {
-      const char *o = conv_hook_owner(ecls[i], "to_a");
-      eown = (o && sp_streq(o, ecls[i])) || conv_hook_owner(ecls[i], "to_ary") != NULL;
-    }
-    if (eown) c->io_array_own |= 8;
-  }
+  /* Array() of an Enumerator walks it, as its to_a (Enumerable's) does. Where the program may give any class a to_a,
+     a to_ary or a respond_to? of its own, or changes Enumerator's or Enumerable's methods (an include, an undef, a
+     define_method), it may change that answer: there the Enumerator is wrapped, as before (8). */
+  if (an_prog_own_touches_method(c, "to_a") || an_prog_own_touches_method(c, "to_ary") ||
+      an_prog_own_touches_method(c, "respond_to?") || an_prog_own_touches_method(c, "respond_to_missing?") ||
+      cplan_enum_subs_edited(c))
+    c->io_array_own |= 8;
   refuse_num_eq_operands(c);
   if (!chk_n) { refuse_to_str_takers(c); return; }   /* (an exception class's own to_str) */
   const NodeTable *nt = c->nt;

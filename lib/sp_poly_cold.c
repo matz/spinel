@@ -23897,14 +23897,10 @@ sp_RbVal sp_kernel_array_v(sp_RbVal x) { x = sp_arr_res(x);
       return sp_box_poly_array(sp_enum_items_from(x));
     }
     /* Array(enumerator) is its elements, as Enumerator#to_a reads them: an Enumerator has no #to_ary, and its #to_a
-       walks it (also an ArithmeticSequence, a Chain or a Product, which the same box holds) */
-    if (x.cls_id == SP_BUILTIN_ENUMERATOR && x.v.p) {
-      sp_RbVal own;
-      if (sp_io_array_own & 8)
-        sp_raise_cls("NotImplementedError", sp_sprintf("Array() of an %s does not call the program's to_ary or to_a", sp_poly_class_name(x)));
-      if (sp_kernel_array_own_v(x, &own)) return own;
+       walks it (also an ArithmeticSequence, a Chain or a Product, which the same box holds). A program that may
+       change either (8) has it wrapped, as any other value. */
+    if (x.cls_id == SP_BUILTIN_ENUMERATOR && x.v.p && !(sp_io_array_own & 8))
       return sp_box_poly_array(sp_enum_to_a_boxed(x));
-    }
   }
   /* A USER object is asked for #to_ary, then #to_a, before being wrapped --
      the same order the statically-typed arm uses (#3721). Returning the

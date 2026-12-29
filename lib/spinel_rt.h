@@ -7648,7 +7648,8 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
 extern int sp_io_array_own;   /* the program's own to_ary or to_a, which Array() raises for ahead of
-                                 reading the value: 1 File's, 2 IO's, 4 Dir's, 8 an Enumerator's */
+                                 reading the value: 1 File's, 2 IO's, 4 Dir's; 8: an Enumerator is
+                                 wrapped, not walked (the program may change its to_a or to_ary) */
 extern int sp_md_array_own;   /* Array() of a MatchData: 0 its captures, 1 raise (the program's own
                                  to_ary or to_a), 2 wrap it (the program may change either) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);

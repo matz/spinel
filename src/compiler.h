@@ -2106,7 +2106,7 @@ typedef struct {
   int uses_blk_conv;
   int has_chain;   /* an Enumerator::Chain that holds its sources is made: its size asks a program class's own */
   int md_array_own;
-  int io_array_own;      /* sp_io_array_own (8: an Enumerator's) */
+  int io_array_own;      /* sp_io_array_own (8: an Enumerator is wrapped) */
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */

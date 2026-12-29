@@ -68185,7 +68185,7 @@ int desugar_self_kernel_call(Compiler *c) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
     if (r < 0 || nt_kind(nt, r) != NK_SelfNode || !nm || is_frame_reading_function(nm) ||
-        nt_self_receiver_made(nt, id) || nt_int(nt, id, "self_kfn", 0) || nt_vis_enforce(nt, id)) continue;
+        nt_self_receiver_made(nt, id) || nt_int(nt, id, "self_kfn", 0) || nt_int(nt, id, "bare_kernel_split", 0) || nt_vis_enforce(nt, id)) continue;
     /* (a Kernel function, or a top-level def of the program: Object's private methods, which a bare call and a
        `self.` call reach alike; not a setter or an operator, whose form is its own; only the written `self.`, which the parser marks to
        ignore visibility: `(self).m` is a call on another receiver) */
@@ -68204,7 +68204,15 @@ int desugar_self_kernel_call(Compiler *c) {
       keep = 0;
       ns = cplan_bare_selves(c, id, sel, 64);
       if (ns < 0) keep = an_user_defines_method(c, nm) || cplan_self_may_lack_kernel(c, nm);
-      for (int j = 0; j < ns && !keep; j++) keep = cplan_bare_arm(c, id, sel[j]).kind != BA_ROW;
+      /* (a self whose own class defines the name beside the ones Kernel's function answers: desugar_bare_kernel_split
+         parts them) */
+      int rows = 0;
+      for (int j = 0; j < ns && !keep; j++) {
+        int row = cplan_bare_arm(c, id, sel[j]).kind == BA_ROW;
+        rows += row;
+        keep = !row && !cplan_bare_renders(c, id, sel[j]);
+      }
+      if (ns > 0 && !rows) keep = 1;
     }
     if (keep) continue;
     if (nt_safe_nav(nt, id)) {

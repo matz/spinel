@@ -1,0 +1,46 @@
+C
+z
+b
+s
+"007"
+1
+2
+a-b
+12
+#<ArgumentError: m>
+D
+[:own, "z"]
+[:own, "b"]
+[:own, "s"]
+[:own, ["%03d", 7]]
+[:own, 1]
+[:own, "2"]
+["%s-%s\n", [:a, :b]]
+[:int, "12"]
+[:raised, [ArgumentError, "m"]]
+E
+[:private, "z"]
+[:private, "b"]
+[:private, "s"]
+"007"
+[:private, 1]
+[:private, "2"]
+a-b
+12
+#<ArgumentError: m>
+F
+[:own, "z"]
+[:own, "b"]
+[:own, "s"]
+[:own, ["%03d", 7]]
+[:own, 1]
+[:own, "2"]
+["%s-%s\n", [:a, :b]]
+[:int, "12"]
+[:raised, [ArgumentError, "m"]]
+v
+nil
+"vv"
+in
+m
+[:j, "m\n"]

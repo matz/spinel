@@ -13423,6 +13423,24 @@ int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *
   return 1;
 }
 
+/* A reader of cid's called with a count it does not take. The refusal is the reader's own: where a subclass's def of
+   the name may take the call, it is the default arm of the dispatch on the runtime class. */
+static int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, int recv, TyKind rt,
+                                     int argc, const int *argv, Buf *b) {
+  int own_h = native_handle_wanted(c, id);
+  TyKind ty = own_h ? TY_STRING : repr_as_ty(c, id);
+  const char *al = comp_resolve_alias(c, cid, name);
+  if (comp_ty_value_obj(c, rt) || (al && !sp_streq(al, name)) || !reader_override_arms(c, id, cid, name, ty))
+    return emit_attr_count_refusal(c, id, recv, argc, argv, 0, b);
+  Buf refused = {0}, self = {0};
+  if (!emit_attr_count_refusal(c, id, -1, argc, argv, 0, &refused)) return 0;
+  int wrapped = emit_obj_reader_recv_open(c, c->nt, recv, rt, &self, b);
+  emit_reader_override_dispatch(c, id, cid, name, self.p, refused.p, ty, own_h, 0, b);
+  if (wrapped) buf_puts(b, "; })");
+  free(refused.p); free(self.p);
+  return 1;
+}
+
 /* Emit an attr_reader field access (with arity check, subclass override dispatch, handle/oint handling). */
 static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                    const char *name, int recv, TyKind rt, int cid,
@@ -13430,7 +13448,7 @@ static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable 
   MethodLookup rml = { .def_class = -1 };
   if (!call_attr_target(c, id, cid, name, 0, &rml)) return 0;
   int rdc = rml.def_class;
-  if (emit_attr_count_refusal(c, id, recv, argc, argv, 0, b)) return 1;
+  if (argc && emit_reader_count_refusal(c, id, cid, name, recv, rt, argc, argv, b)) return 1;
   const char *rn2 = comp_resolve_alias(c, cid, name);
   int rcls = rdc >= 0 ? rdc : cid;
   HolderRef rdh;

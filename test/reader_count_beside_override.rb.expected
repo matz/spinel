@@ -1,0 +1,9 @@
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:sub, 1]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:pos, 5]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+"sub1z"
+:done

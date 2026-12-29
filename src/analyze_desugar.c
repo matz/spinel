@@ -66280,7 +66280,9 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none) {
      included module's, takes the name away from the class, whatever the tables still hold: the call that would raise
      NoMethodError for it reaches method_missing, cplan_undef_before) */
   if (cplan_undef_before(c, id, k, nm)) return 0;
-  if (call_target(c, id, k, nm, 0, &ml) >= 0 || ml.kind == ML_ATTR) return vis == SP_VIS_PUBLIC;
+  int t = call_target(c, id, k, nm, 0, &ml);
+  /* (nor one the run closes: the entry's arms call method_missing where the version is closed to the call) */
+  if (t >= 0 || ml.kind == ML_ATTR) return vis == SP_VIS_PUBLIC || cplan_entry_may_open(c, t, k, nm);
   /* (a core module's method of a class that includes it, Comparable's >, or Enumerable's, public ahead of Kernel's
      private one of the name, select) */
   if (mm_core_mixin_answers(c, k, nm)) return !comp_mixin_call_refused(c, id, k, nm);

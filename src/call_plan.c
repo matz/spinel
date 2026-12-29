@@ -10624,6 +10624,10 @@ static int ver_faces_split(Compiler *c, int rcls, int sg, const char *name, int 
   }
   return closed && open;
 }
+/* See call_plan.h. */
+int cplan_entry_may_open(Compiler *c, int t, int k, const char *name) {
+  return ver_scope_faced(c, t) && (ver_vis_runs(c, k, 0, name) || ver_faces_split(c, k, 0, name, VF_PUBLIC));
+}
 /* The face of the entry a call asked with flags binds on rcls's side sg,
    for a call that enforces visibility (CT_PUBLIC) on a root class's
    chain or on a class side; VF_NONE where the call does not, or where its versions are all

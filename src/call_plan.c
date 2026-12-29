@@ -4519,6 +4519,12 @@ static int exc_self_call_method(const char *name) {
   return 0;
 }
 /* See call_plan.h. */
+int exc_own_method_name(const char *name, int ar) {
+  if (sp_streq(name, "exception")) return ar <= 0;
+  if (sp_streq(name, "set_backtrace")) return ar < 0 || ar == 1;
+  return ar <= 0 && !is_eqeq_name(name) && exc_self_call_method(name);
+}
+/* See call_plan.h. */
 int kernel_fn_super_path(const char *uname) {
   return is_kernel_module_function(uname) && !is_frame_reading_function(uname) &&
          (kernel_fn_takes_block(uname) || !iter_row(BOP_KERNEL, uname, -1, 0));
@@ -32643,6 +32649,8 @@ static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
    root, cu_class_root) have an instance method `name` taking ar
    arguments, by CRuby's arity table? */
 static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, int ar) {
+  /* (a program's exception class: Exception's own, which a call on self answers) */
+  if (cls >= 0 && ar >= 0 && class_is_exc_subclass(c, cls) && exc_own_method_name(name, ar)) return 1;
   const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL;
   int a = 0;
   if (!root || is_object_base_name(root)) return 0;

@@ -14398,7 +14398,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
     /* (to_s and inspect of a program class's own: the text of the class above through super() where no version has
        run, Kernel's or Exception's, ver_named_kind's VK_TEXT; not where the first def is made before any code of
        the program's can show an instance, elab_accessor_first: its later versions keep the cells a call reads) */
-    if ((is_to_s_name(x->name) || is_inspect_name(x->name) || (is_exception_message(x->name) && class_is_exc_subclass(c, h->a))) &&
+    if ((is_to_s_name(x->name) || is_inspect_name(x->name) || ((is_exception_message(x->name) || exc_own_method_name(x->name, -1)) && class_is_exc_subclass(c, h->a))) &&
         !c->classes[h->a].is_builtin_const &&
         (fv->may || !elab_accessor_first(c, fv->node, x->name, h->a)))
       return 1;

@@ -55514,8 +55514,8 @@ static void late_undef_bodies(const NodeTable *nt, int id, char *in, int depth) 
    for an entry to tell apart, so every call was one or the other. A def goes ahead of the undef, which takes it away
    before anything can call it:
      class T; def sort(*) = raise; undef_method :sort; end
-   Not where a hook or a Method of the name would see it, nor of a name the compiler asks of the object itself. An exception class's text is
-   read by the runtime from its methods, so it is left as it is. */
+   Not where a hook or a Method of the name would see it, nor of a name the compiler asks of the object itself. Of an exception class's, Exception's
+   own (exc_own_method_name) and its text. */
 int desugar_later_undefs(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const own[] = { "initialize", "method_missing", "respond_to?", "respond_to_missing?", "send", "__send__",
@@ -55551,12 +55551,19 @@ int desugar_later_undefs(Compiler *c) {
         const int *av = cn ? nt_call_args(nt, st[i], &an) : nt_arr(nt, st[i], "names", &an);
         const char *nm = sym_or_str_literal(nt, av[a]);
         const char *root = nm && !str_in(nm, own) ? late_undef_root(nt, leaf, nm) : NULL;
-        if (!root || is_builtin_exception_name(root) || !builtin_instance_method_known(root, nm) ||
+        int exc = root && is_builtin_exception_name(root);
+        int text = exc && is_exception_message(nm);
+        if (!root || !(exc ? text || exc_own_method_name(nm, -1) : builtin_instance_method_known(root, nm)) ||
             late_undef_captured(nt, nm)) continue;
         int def = fwd_new_node_like(nt, st[i], "DefNode"), params = fwd_new_node_like(nt, st[i], "ParametersNode");
-        int rest = fwd_new_node_like(nt, st[i], "RestParameterNode"), gone = fwd_new_node_like(nt, st[i], "CallNode");
-        nt_node_set_str(nt, gone, "name", "raise");
-        nt_node_set_ref(nt, params, "rest", rest);
+        /* (an exception's answers through the runtime by its own shape: its count, and a text's String) */
+        int gone = fwd_new_node_like(nt, st[i], text ? "StringNode" : "CallNode"), one = exc && exc_own_method_name(nm, 1);
+        int with = !exc || one ? fwd_new_node_like(nt, st[i], one ? "RequiredParameterNode" : "RestParameterNode") : -1;
+        if (text) nt_node_set_str(nt, gone, "content", "");
+        else nt_node_set_str(nt, gone, "name", "raise");
+        if (one) nt_node_set_str(nt, with, "name", "__undef_arg");
+        if (one) nt_node_set_arr(nt, params, "requireds", &with, 1);
+        else if (with >= 0) nt_node_set_ref(nt, params, "rest", with);
         nt_node_set_str(nt, def, "name", nm);
         nt_node_set_ref(nt, def, "parameters", params);
         nt_node_set_ref(nt, def, "body", ast_stmts(nt, &gone, 1));

@@ -4649,4 +4649,7 @@ int prog_has_hash_default_block(Compiler *c);
 /* Is Kernel's function uname one a super reaches by its bare call: not one that reads its caller's frame, which the
    method's is not, nor one an emitter of its own iterates but loop and catch, which take the method's block */
 int kernel_fn_super_path(const char *uname);
+/* Is name a method of Exception's own, not its text (message, to_s) nor ==, that a call on self with ar arguments (-1: any
+   count) answers on an instance of a program's exception class? */
+int exc_own_method_name(const char *name, int ar);
 #endif

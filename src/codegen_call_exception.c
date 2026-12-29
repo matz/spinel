@@ -789,6 +789,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     return 1;
   }
   ExcMethod mk = exc_method_kind(name);
+  /* (one the class has undefined where the call runs: no method) */
+  if (rr.exc && rt != TY_EXCEPTION && !cplan_builtin_call(c, id) && cplan_undef_proved(c, id, ty_object_class(rt), name)) return 0;
   if (is_exception_message(name) && (argc || nt_ref(nt, id, "block") >= 0) &&
       rr.exc && exc_has_user_msg_override(c) && emit_exc_bound_send(c, id, recv, b)) return 1;
   if (mk == EXCM_DETAILED_MESSAGE && emit_exc_detailed_options(c, id, recv, argc, argv, b)) return 1;

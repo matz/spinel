@@ -17299,7 +17299,7 @@ static void emit_poly0_strbuf_open(Compiler *c, int recv, const char *name, int 
 /* each_char / each_grapheme_cluster with block on a boxed String (or IO). */
 static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, int recv,
                                      const char *name, int eblk, const char *ebp, const char *ebpn,
-                                     int ebody, int ebn, Buf *b) {
+                                     Buf *b) {
   int graph = node_is_grapheme(nt, id);
   if (graph) name = "each_grapheme_cluster";
   int ts = ++g_tmp, ti = ++g_tmp, th = ++g_tmp, tn = ++g_tmp;
@@ -17321,7 +17321,7 @@ static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, i
       snprintf(element, sizeof element, "_t%d", te);
       emit_str_elem_param(c, eblk, ebp, ebpn, element, b);
     }
-    emit_iter_step_lead(c, ebody, ebn, b, 0);
+    emit_iter_step_body(c, eblk, b, 0);
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);
     else buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
     return;
@@ -17337,14 +17337,13 @@ static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, i
     emit_fresh_str_elem_param(c, eblk, ebp, ebpn, element, b);
   }
   else buf_printf(b, " _t%d += %s(_t%d, _t%d, _t%d);", ti, graph ? "sp_str_gcluster_width" : "sp_str_char_width", ts, tn, ti);
-  emit_iter_step_lead(c, ebody, ebn, b, 0);
+  emit_iter_step_body(c, eblk, b, 0);
   buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
 }
 
 /* each_byte / each_codepoint with block on a boxed String (or IO). */
 static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *name, int bytes,
-                                    int eblk, const char *ebp, const char *ebpn,
-                                    int ebody, int ebn, Buf *b) {
+                                    int eblk, const char *ebp, const char *ebpn, Buf *b) {
   int ta = ++g_tmp, ti = ++g_tmp, th = ++g_tmp;
   char bound[160], elem[160];
   if (bytes) {
@@ -17369,7 +17368,7 @@ static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *n
     else buf_printf(b, " if (_t%d) { const char *_c = sp_File_getc(_t%d); if (!_c) break; _t%d = sp_str_ord(_c); }", tio, tio, te);
     buf_printf(b, " else { if (_t%d >= %s) break; _t%d = %s; }", ti, bound, te, elem);
     if (ebpn) { buf_puts(b, " "); emit_int_block_local(b, eblv, ebpn, te); }
-    emit_iter_step_lead(c, ebody, ebn, b, 0);
+    emit_iter_step_body(c, eblk, b, 0);
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);
     else buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
     return;
@@ -17380,7 +17379,7 @@ static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *n
   if (ebpn) { buf_puts(b, " "); emit_int_block_local_expr(b, eblv, ebpn, elem); }
   /* (with no parameter the element is still read: a broken sequence raises before its turn) */
   else if (!bytes) buf_printf(b, " (void)%s;", elem);
-  emit_iter_step_lead(c, ebody, ebn, b, 0);
+  emit_iter_step_body(c, eblk, b, 0);
   buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
 }
 
@@ -17393,12 +17392,10 @@ static int emit_poly0_each_str(Compiler *c, int id, const NodeTable *nt, const c
     if (arm->flag == 0 && user_defines_or_reads(c, "chars")) return 0;
     const char *ebp = block_param_name(c, eblk, 0);
     const char *ebpn = ebp ? rename_local(ebp) : NULL;
-    int ebody = nt_ref(nt, eblk, "body");
-    int ebn = 0; if (ebody >= 0) nt_arr(nt, ebody, "body", &ebn);
     if (arm->flag == 0)
-      emit_poly0_each_str_char(c, id, nt, recv, name, eblk, ebp, ebpn, ebody, ebn, b);
+      emit_poly0_each_str_char(c, id, nt, recv, name, eblk, ebp, ebpn, b);
     else
-      emit_poly0_each_str_num(c, id, recv, name, arm->flag == 1, eblk, ebp, ebpn, ebody, ebn, b);
+      emit_poly0_each_str_num(c, id, recv, name, arm->flag == 1, eblk, ebp, ebpn, b);
     return 1;
   }
   int boxed = repr_of(c, id).kind == RK_BOXED;
@@ -20046,7 +20043,6 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
                   "with this block is not modeled\"); (const char *)NULL; })");
       return 1;
     }
-    int sbn = 0; if (sbody >= 0) nt_arr(nt, sbody, "body", &sbn);
     int re_i = re_lit_index(c, argv[0]);
     TyKind pat_t = repr_as_ty(c, argv[0]);
     /* Capturing patterns use the typed String emitter's row binding.
@@ -20105,7 +20101,7 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, live ? " const char *lv_%s = %s;"
                            : " const char *lv_%s = sp_strbuf_read(%s);", sp0r, sm);
     }
-    emit_iter_step_lead(c, sbody, sbn, b, 0);
+    emit_iter_step_body(c, sblk, b, 0);
     /* the receiver is the answer: boxed where the call's slot is (a block
        that breaks with a value of another kind made the slot poly, and the
        bytes assigned to it did not build) */

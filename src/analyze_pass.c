@@ -41873,6 +41873,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   }
   if (ty_k == NK_CallNode) {
     nm = nt_str(nt, id, "name");
+    if (cls_side_name(nm)) cr_add_name(out, n, cap, cls_side_name(nm));
     /* a call desugar_builtin_scalar_calls rewrote onto an Integer or Float
        copy still runs nil's method of its name for a receiver that can be
        nil (emit_onum_nil_program_call): NilClass's, or Object's */

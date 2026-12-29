@@ -562,6 +562,7 @@ int a_call_lifts_block(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   if (!name) return 0;
+  if (cls_side_name(name)) return 1;   /* (the dispatch on class methods takes it as a proc) */
   int recv = nt_ref(nt, id, "receiver");
   /* (not left to the program-method checks below: the boxed dispatch makes a forward's block a proc though no class defines the name) */
   { int fb = nt_ref(nt, id, "block");

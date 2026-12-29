@@ -11714,7 +11714,11 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      method_missing is called for its name, as for a name without `?`) */
   /* (nor a respond_to? probe: its type says whether the receiver has the
      method, which the name alone does not, desugar_respond_to_probe) */
-  if (nl > 0 && name[nl - 1] == '?' && !dyn_arm_to_mm(c, id, recv, rt) && !nt_pass_flag(nt, id, NT_PF_RT_PROBE)) { *out = TY_BOOL; return 1; }
+  /* (nor a class method called with a block on a class known only at run time: no builtin has the name, and the
+     method answers what it returns) */
+  int cls_only = recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") >= 0 &&
+                 (cls_side_name(name) || (!builtin_name_answered_any(name) && comp_name_answered(c, name, 1)));
+  if (nl > 0 && name[nl - 1] == '?' && !cls_only && !dyn_arm_to_mm(c, id, recv, rt) && !nt_pass_flag(nt, id, NT_PF_RT_PROBE)) { *out = TY_BOOL; return 1; }
 
   if (sp_streq(name, "to_s") || sp_streq(name, "inspect") ||
       sp_streq(name, "chr") || sp_streq(name, "to_str")) { *out = TY_STRING; return 1; }

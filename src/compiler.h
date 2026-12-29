@@ -2777,6 +2777,19 @@ void comp_stamp_scope_from(Compiler *c, int base, int ref_id);
 void comp_stamp_new_nodes(Compiler *c, int base, int sc, int cbody);
 void comp_stamp_nodes_from(Compiler *c, int base, int ref_id);
 void comp_node_pbases(Compiler *c);   /* the parsed program nodes' bases (comp_new) */
+/* A call named CLS_SIDE_PFX "map" asks for the class method `map` alone (desugar_cls_value_blocks): the lookups of class
+   methods read it as `map`, those of instance methods find none, and no builtin's emitter knows the name. */
+#define CLS_SIDE_PFX "__cls#"
+/* The class method's name such a call asks for, or NULL for any other name. */
+static inline const char *cls_side_name(const char *name) {
+  return name && name[0] == '_' && name[1] == '_' && !strncmp(name, CLS_SIDE_PFX, sizeof CLS_SIDE_PFX - 1)
+           ? name + sizeof CLS_SIDE_PFX - 1 : NULL;
+}
+/* A call's name as the program knows it: such a call's method name, any other as it is. */
+static inline const char *cls_side_plain(const char *name) {
+  const char *side = cls_side_name(name);
+  return side ? side : name;
+}
 const char *comp_node_tag(Compiler *c, int id);
 void comp_node_tag_check(Compiler *c);   /* SPINEL_TAG_CHECK=1: no two nodes share a tag */
 void comp_name_locals(Compiler *c, int from);

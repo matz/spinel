@@ -8662,7 +8662,9 @@ static void cf_seed_scope_params(CF *f) {
     int is_cext_stub = c->n_cext_extensions && s->def_node >= 0 && nt_int(c->nt, s->def_node, "cext_stub", 0);
     if (sd_proto || cf_opaque_name(s->name) || cf_is_dyn(f, s->name) ||
         scope_yields_by_proc(s) ||
-        s->cs_synth || sd_modfn || sd_prelude || s->is_ext_entry || s->is_ext_method || is_cext_stub) {
+        s->cs_synth || sd_modfn || sd_prelude || s->is_ext_entry || s->is_ext_method || is_cext_stub ||
+        /* (a helper a later pass calls: no call of it is here to bind it) */
+        (s->def_node >= 0 && nt_int(c->nt, s->def_node, "called_later", 0))) {
       f->protocol[mi] = 1;
       /* a C extension's method answers whatever VALUE its C returns (a
          stored object handed back by `get`) */

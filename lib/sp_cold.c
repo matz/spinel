@@ -3407,7 +3407,9 @@ static int sp_bt_is_runtime(const char *n) {
     "poly_div_operand_", "poly_typed_hash_store_miss",
     "ivar_name_check", "cvar_name_check", "syserr_", "poly_exc_", "rbs_",
     "obj_clamp", "poly_clamp", "kernel_fork_", "poly_cmp_eq_",
-    "poly_case_eq", "obj_conv", "poly_kernel_rational1", 0
+    "poly_case_eq", "obj_conv", "poly_kernel_rational1",
+    /* the helpers a call in a copied block goes through (desugar_cls_side_helpers) */
+    "__cls_side_", 0
   };
   static const char *exact[] = {
     "File_reopen_poly", "catch_tag_of", "throw", "throw_boxed",

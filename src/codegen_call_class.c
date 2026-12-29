@@ -6737,7 +6737,7 @@ static int builtin_cls_reopen_answers(Compiler *c, int id, int recv, const char 
 }
 const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name) {
   const char *wn = name && nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && is_method_missing_method(name) ? nt_str(nt, id, "written_name") : NULL;
-  return wn ? wn : name;
+  return wn ? wn : cls_side_plain(name);
 }
 /* Keep the class and the arguments on the exception. Evaluate the
    receiver before the ordinary missing-call operand sequence. */

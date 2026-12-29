@@ -6222,7 +6222,7 @@ const char *call_node_own_name(const NodeTable *nt, int id) {
     if (thread) return thread;
     if (nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "index_ctor", 0)) return "[]";
   }
-  return nt_str(nt, id, "name");
+  return cls_side_plain(nt_str(nt, id, "name"));
 }
 int call_node_names(Compiler *c, int id, const char *out[CALL_NAMES_MAX]) {
   const NodeTable *nt = c->nt;
@@ -15761,6 +15761,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   int dc0 = ml->def_class, mi = -1, pin, r;
   MtOrigin unasked_from = MTO_AT;   /* (where an unasked answer comes from, --method-table-check) */
   char setter[300], *long_setter = NULL;
+  if (flags & CT_CMETHOD) name = cls_side_plain(name);
   /* (a writer's name is its attribute's base: the call is the setter) */
   if (flags & CT_WRITER) {
     /* (spelled by hand: snprintf here was a measurable share of the inference passes, asked at every attribute read) */

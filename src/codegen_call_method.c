@@ -5280,7 +5280,7 @@ static void emit_method_self_capture(Compiler *c, int id, const NodeTable *nt, i
        receiver a later pass narrowed to its class, an instance of an anonymous class a local holds, is tested
        too, as the wrapper's plan says it may lack the name) */
     if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION ||
-                 ty_is_object(repr_as_ty(c, recv)) || (repr_as_ty(c, recv) == TY_CLASS && nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE))))
+                 ty_is_object(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_CLASS))
       emit_capture_guard(c, id, mi, bsym, st->tbr, b);
     emit_int_nil_capture_guard(c, id, mi, bsym, st->tbr, b);
     st->desc = hold_method_desc(c, id, mi, bsym, st->tbr, b);

@@ -20684,6 +20684,13 @@ static void dsend_made_names(Compiler *c, ANameHash *set) {
       }
   anh_free(&src);
 }
+static int dsend_capture_class_method(Compiler *c, const char *name) {
+  for (int i = an_scopes_named_first(c, name); i >= 0; i = an_scopes_named_next(c, name, i)) {
+    const Scope *sc = &c->scopes[i];
+    if (sc->is_cmethod && sc->class_id >= 0 && !name_is_synth_method(c, name)) return 1;
+  }
+  return 0;
+}
 static int desugar_dynamic_method_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -20735,16 +20742,19 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     /* (true or false: TrueClass and FalseClass answer the same names) */
     const char *tbcls = cls < 0 && rt != TY_POLY && class_recv < 0 && !ty_is_untyped(rt) ?
                         (rt == TY_BOOL ? "TrueClass" : builtin_class_of_type(rt)) : NULL;
-    if ((cls < 0 && rt != TY_POLY && class_recv < 0 && !tbcls) || (own_method && !bonly)) continue;
+    int dynamic_class = rt == TY_CLASS && class_recv < 0;
+    if ((cls < 0 && rt != TY_POLY && class_recv < 0 && !tbcls && !dynamic_class) || (own_method && !bonly)) continue;
     char **own = NULL;
-    int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) : dsend_receiver_names(c, cls, 1, &own), base = nt->count;
+    int nown = class_recv >= 0 ? dsend_class_names(c, class_recv, &own) :
+               dynamic_class ? 0 : dsend_receiver_names(c, cls, 1, &own);
+    int base = nt->count;
     /* a boxed receiver may be a String or an Array as well as an object of the program: a builtin's method the
        program spells as a literal is an arm too (`r.method(:center)` with the name in a variable), as a send's
        candidates are. Not every builtin method, whose arms ran past what a site can hold. */
     /* (a class receiver's too: Class's own, `Foo.method(name)` for :new or :allocate, as its arms beside the class's
        own class methods) */
     int cls_builtin = class_recv >= 0 && !own_method && !bonly;
-    if (((rt == TY_POLY || tbcls) && class_recv < 0 && !own_method) || cls_builtin) {
+    if (((rt == TY_POLY || tbcls || dynamic_class) && class_recv < 0 && !own_method) || cls_builtin) {
       const char *held[16];
       int nheld = cls_builtin ? (held[0] = "Class", 1) : tbcls ? (held[0] = tbcls, 1) : dsend_poly_builtin_classes(c, held, 16), bcap = 0, nb = 0, cap = nown;
       /* (a true or false receiver: the facts may hold FalseClass alone, `false.method(name)`, which TrueClass's
@@ -20761,8 +20771,14 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       int ncand = 0, ndef = 0;
       char **cand = dsend_candidates_ex(c, &ncand, &ndef);
       ANameHash made; memset(&made, 0, sizeof made);
+      /* A parameter can hold a class whose own methods are absent from
+         the instance list. Use the same names as the computed send. */
+      int classes = dynamic_class || (rt == TY_POLY && dsend_may_hold_class(c, recv));
+      int computed = classes && an_send_computes_name(c, id, nt_arr(nt, args, "arguments", NULL)[0]);
       if (rt == TY_POLY) dsend_made_names(c, &made);
       for (int k = 0; k < ncand; k++) {
+        if (classes && (computed || anh_has(&c->dsn.lits, cand[k])) && dsend_capture_class_method(c, cand[k]))
+          dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
         if (anh_has(&made, cand[k]) && !an_user_defines_method(c, cand[k])) { free(cand[k]); continue; }
         /* (not a top-level def, Object's private: its arms are the receiver's classes' above. A method of the
            program's of the name is one too where a held class has it, and the dedup keeps it once; a module
@@ -20792,6 +20808,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       free(bn);
       anh_free(&bseen); anh_free(&seen);
     }
+    if (dynamic_class && !nown) { free(own); continue; }
     int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(nown > 0 ? nown : 1));
     for (int k = 0; k < nown; k++) {
       int sym = nt_new_node(nt, "SymbolNode"), na = nt_new_node(nt, "ArgumentsNode");

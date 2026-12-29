@@ -17331,6 +17331,10 @@ static int vis_call_operands(Compiler *c, int id, int *ops, int cap) {
     if (n + 2 * en + 1 >= cap) return -1;
     if (k == NK_SplatNode) {
       int e = nt_ref(nt, argv[i], "expression");
+      /* (held, only the Array is: an operand after it that changes it would be seen, where the call as written
+         copies the elements first) */
+      for (int j = i + 1; j < argc; j++)
+        if (vis_operand_may_run(c, argv[j])) return -1;
       if (e >= 0) ops[n++] = e;
     }
     else if (k == NK_KeywordHashNode) {

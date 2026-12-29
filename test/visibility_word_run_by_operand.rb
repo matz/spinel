@@ -63,3 +63,14 @@ class KeyUnder < KeyBase
 end
 p KeyUnder.new.g(KeyUnder.key => 1)
 p KeyUnder.new.h(KeyUnder.open!)
+
+# A splat's elements are taken before a later operand changes the Array.
+class SplatBase
+  private def all(*a) = a
+end
+class SplatUnder < SplatBase
+  def self.open! = public(:all)
+end
+SplatUnder.open!
+xs = [1, 2]
+p SplatUnder.new.all(*xs, xs.pop)

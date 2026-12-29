@@ -9660,6 +9660,8 @@ int desugar_reduce_proc_arg(Compiler *c) {
       /* (so is a local that may hold that block or a nil, `t = b`: the forward tests it where the call runs) */
       if (!own && !reduce && !iterp && !srec && fwd_local_may_nil(c, ex)) continue;
     }
+    /* (and an instance variable or a global that holds one, `@by = by`: a type of Proc carries no nil) */
+    if ((exk == NK_InstanceVariableReadNode || exk == NK_GlobalVariableReadNode) && (is_sort_family(nm) || is_extrema_family(nm))) continue;
 
     int base = nt->count;
     char pn[3][64]; int reqs[3], reads[3];

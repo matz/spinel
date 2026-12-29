@@ -568,6 +568,18 @@ def section_compile_reads(checks, root, _prefix, _sources)
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]
   File.write(File.join(plug, "query.rb"), "p [:query, 2]\n")
+  File.write(File.join(plug, "fd.rb"), <<~CODE)
+    r, w = IO.pipe
+    begin
+      File.new(r.fileno, "w")
+    rescue Errno::EINVAL
+      w.write("still open")
+      w.close
+      puts r.read
+    end
+  CODE
+  out, err, st = run(where, "plug/fd.rb", dir: File.dirname(where))
+  checks << ["compile: a refused mode leaves the pipe open", st.success? && out.lines.last == "still open\n" && err.empty?, out + err]
   out, err, st = run(where, File.join(plug, "query.rb"), dir: File.dirname(where))
   checks << ["compile: a change of that file takes effect with no build",
              st.success? && out.lines.last == "[:query, 2]\n" && err.empty?, out + err]

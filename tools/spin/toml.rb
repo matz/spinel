@@ -8,7 +8,7 @@ class TomlDoc
     @vals = { "" => "" }    # "table\x01key" => plain string value
     @inline = { "" => "" }  # "table\x01key\x01ik" => inline-table member
     @keys = { "" => "" }    # "table" => newline-joined key list
-    @counts = { "" => 0 }   # "[[base]]" occurrence count; entries live at "base.<i>"
+    @counts = { "" => 0 }   # "[[base]]" occurrence count; entries live at array_table(base, i)
   end
 
   def self.parse(text)
@@ -26,7 +26,7 @@ class TomlDoc
         base = line[2..-3].strip
         n = @counts.key?(base) ? @counts[base] : 0
         @counts[base] = n + 1
-        table = base + "." + n.to_s
+        table = array_table(base, n)
         next
       end
       if line.start_with?("[") && line.end_with?("]")
@@ -143,9 +143,21 @@ class TomlDoc
     @inline[k]
   end
 
-  # number of [[base]] entries; each is a table named "base.<i>"
+  # number of [[base]] entries; each lives at array_table(base, i)
   def array_len(base)
     @counts.key?(base) ? @counts[base] : 0
+  end
+
+  # internal key for the i-th [[base]] entry, distinct from plain [base.<i>] tables
+  def array_table(base, i)
+    base + "\x03" + i.to_s
+  end
+
+  # base name when table came from [[base]], "" for a plain [table]
+  def array_base(table)
+    sep = table.index("\x03")
+    return "" if sep.nil? || sep == 0
+    table[0..(sep - 1)]
   end
 
   def table_keys(table)
@@ -156,7 +168,7 @@ class TomlDoc
   end
 
   # the tables that set a key, "" (the keys ahead of the first table)
-  # included; a [[base]] entry is "base.<i>"
+  # included; a [[base]] entry uses array_table(base, i)
   def table_names
     names = []
     @keys.each_key do |table|

@@ -18989,6 +18989,29 @@ static int dtb_helper_of(Compiler *c, int id) {
   for (int i = 0; sc && i < ad->dtb.n; i++) if (ad->dtb.v[i].scope == sc->idx) return i;
   return -1;
 }
+/* Whether the program defines `__send__` at the top level, on an instance,
+   or on a class, outside a pass-through `super`: a helper calling
+   `r.__send__` would dispatch to the override for a site's Kernel#send. */
+static int dtb_dunder_send_defined(Compiler *c) {
+  int tmi = comp_name_responder(c, -1, "__send__", 0);
+  if (tmi >= 0 && c->scopes[tmi].class_id < 0 && !send_def_just_supers(c, tmi)) return 1;
+  for (int side = 0; side < 2; side++) {
+    int n;
+    const int *rs = comp_name_responders(c, "__send__", side, &n);
+    if (rs) {
+      for (int i = 0; i < n; i++)
+        if (!send_def_just_supers(c, rs[2 * i + 1])) return 1;
+    }
+    else {
+      for (int k = 0; k < c->nclasses; k++) {
+        int mi = comp_name_responder(c, k, "__send__", CT_OWN | (side ? CT_CMETHOD : 0));
+        if (mi >= 0 && !send_def_just_supers(c, mi)) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 /* Does send id (of name sn) on recv, whose arms are the names use[0..nuse), go to its receiver class's helper?
    Rewritten into the helper's call where it does. The helper's own send takes every name its sites have arms of
    (desugar_dynamic_send_inner): a site with a name the helper's send, lowered already, has no arm of keeps its
@@ -19019,7 +19042,7 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   int any = computed && rt == TY_POLY && cls_fact_node(c, recv) &&
             (mode == 1 || (nuse >= DTB_ANY_NAMES && cls_fact_unbounded(c, recv)));
   /* (the helper sends with __send__, which one of the receivers may answer itself where the site's `send` is Kernel's) */
-  if (any && !sp_streq(sn, "public_send") && send_family_defined_anywhere(c, "__send__")) return 0;
+  if (any && !sp_streq(sn, "public_send") && dtb_dunder_send_defined(c)) return 0;
   if (!any && (rt == TY_CLASS || ty_is_untyped(rt) || !builtin_class_of_type(rt) || dsend_recv_unsettled(c, recv))) return 0;
   /* (not a name the program defines where a builtin value finds it: a top-level def, a method of a builtin class or
      module it reopens, whose arm on the receiver the helper's send does not make as the site's does) */
@@ -19327,6 +19350,7 @@ static int dtb_top_route(Compiler *c, int id, int recv, const char *sn, const in
   NodeTable *nt = (NodeTable *)c->nt;
   int mode = dsend_env_mode();
   if (mode == 2 || (mode != 1 && *nuse < DTB_AUTO_NAMES) || argc - 1 > DTB_TOP_ARGS) return -1;
+  if (!sp_streq(sn, "public_send") && dtb_dunder_send_defined(c)) return -1;
   char key[160];
   if (recv < 0 || !dtb_top_key(c, id, recv, sn, argv, argc, key, sizeof key)) return -1;
   if (mode != 1 && !dtop_shared(c, key)) return -1;
@@ -20098,7 +20122,20 @@ static void dsend_hoist_recv_and_finalize(Compiler *c, NodeTable *nt, const Dsen
       nt_node_set_ref(nt, pr, "body", sn);
       nt_node_set_int(nt, pr, "dsr_recv", 1);
       scope_local_intern(comp_scope_of(c, id), tname);
-      for (int k = 0; k < narm; k++) nt_node_set_ref(nt, arms[k], "receiver", ta);
+      for (int k = 0; k < narm; k++) {
+        if (nt_int(nt, arms[k], "dsend_top", 0)) {
+          int an = 0, a = nt_ref(nt, arms[k], "arguments");
+          const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+          if (an > 0 && av && an <= 2 + DTB_TOP_ARGS) {
+            int mv[2 + DTB_TOP_ARGS];
+            mv[0] = ta;
+            for (int j = 1; j < an; j++) mv[j] = av[j];
+            nt_node_set_arr(nt, a, "arguments", mv, an);
+          }
+          continue;
+        }
+        nt_node_set_ref(nt, arms[k], "receiver", ta);
+      }
       for (int k = 0; k < nmm_tests; k++) nt_node_set_ref(nt, mm_tests[k], "receiver", ta);
       cls_fact_same(c, ta, st->recv);
       nt_node_set_ref(nt, id, "receiver", pr);
@@ -44022,6 +44059,21 @@ int desugar_builtin_splat_forward(Compiler *c) {
        first, the arms taken in the next round */
     if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
     if (sp_streq(nm, "new") && spl_time_new_one_list(c, id)) changed = 1;
+    /* (a call expand_static_splat_args left whole beside a method of the program's of the name: a receiver typed a
+       builtin that reaches no such method takes the builtin's counts) */
+    if (nt_int(nt, id, "spl_typed_wait", 0) && !g_infer_optimistic) {
+      TyKind wt = infer_type(c, recv);
+      /* (a String's start_with? and end_with? spread a list of any length themselves) */
+      int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
+      if ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
+          !recv_may_reach_program_method(c, id, wt, nm)) {
+        nt_node_set_int(nt, id, "spl_typed_wait", 0);
+        nt_node_set_int(nt, id, "spl_recv_typed", 1);
+        expand_static_splat_args(c, id, id + 1);
+        changed = 1;
+        continue;
+      }
+    }
     int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
     /* (Time.new's keywords after the splat, `Time.new(*fields, in: z)`: the
        arm desugar_builtin_kwsplat makes of `Time.new(*fields, **h)`) */
@@ -59455,17 +59507,61 @@ static void incl_push(int s, int **out, int *no, int *cap) {
   (*out)[(*no)++] = s;
 }
 
+static int incl_blk_no_params(const NodeTable *nt, int blk) {
+  int bp = nt_ref(nt, blk, "parameters");
+  if (bp < 0) return 1;
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  int bln = 0;
+  nt_arr(nt, bp, "locals", &bln);
+  return nt_ref(nt, bp, "parameters") < 0 && bln == 0;
+}
+static int incl_exec_args_plain(const NodeTable *nt, const int *av, int ac) {
+  for (int i = 0; i < ac; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode || k == NK_ForwardingArgumentsNode || k == NK_BlockArgumentNode) return 0;
+    if (k == NK_KeywordHashNode) {
+      int en = 0; const int *es = nt_arr(nt, av[i], "elements", &en);
+      for (int j = 0; j < en; j++)
+        if (nt_kind(nt, es[j]) != NK_AssocNode) return 0;
+    }
+  }
+  return 1;
+}
+/* Evaluate exec-family arguments ahead of the unwrapped block body so side
+   effects run in source order before the body statements. */
+static void incl_emit_exec_args(const NodeTable *nt, const int *av, int ac,
+                                int **out, int *no, int *cap) {
+  for (int i = 0; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+      int en = 0; const int *es = nt_arr(nt, av[i], "elements", &en);
+      for (int j = 0; j < en; j++) {
+        int key = nt_ref(nt, es[j], "key"), val = nt_ref(nt, es[j], "value");
+        if (key >= 0 && nt_kind(nt, key) != NK_SymbolNode) incl_push(key, out, no, cap);
+        if (val >= 0) incl_push(val, out, no, cap);
+      }
+    } else {
+      incl_push(av[i], out, no, cap);
+    }
+  }
+}
+
 void incl_emit_stmt(const NodeTable *nt, int s, int **out, int *no, int *cap, char **frame) {
   if (nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0) {
     const char *nm = nt_str(nt, s, "name");
     int blk = nt_ref(nt, s, "block");
+    int ac = 0;
+    const int *av = nt_call_args(nt, s, &ac);
+    int exec_args_ok = ac == 0 ||
+                       ((is_class_exec_name(nm) || sp_streq(nm, "instance_exec")) &&
+                        incl_exec_args_plain(nt, av, ac));
     /* (a block that takes parameters is not unwrapped: its statements
        read them, and unwrapped they read nothing, `base.class_exec(7) {
        |n| define_method(:seven) { n } }` answering nil. The statement
        stays the call it is, on the includer for self, where the row for a
        class_exec with arguments binds them: desugar_body_class_exec_args_at) */
     if (nm && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
-        is_eval_exec_family(nm) && nt_ref(nt, blk, "parameters") < 0) {
+        is_eval_exec_family(nm) && incl_blk_no_params(nt, blk) && exec_args_ok) {
+      if (ac > 0) incl_emit_exec_args(nt, av, ac, out, no, cap);
       const char *bl = nt_str(nt, blk, "locals");
       if (frame && *frame && bl && *bl) *frame = incl_frame_add(*frame, bl);
       int bb = nt_ref(nt, blk, "body");
@@ -59511,6 +59607,22 @@ void incl_detach_shell(NodeTable *nt, int node, const int *out, int no) {
   if (k == NK_StatementsNode) stmts = node;
   else if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && nt_str(nt, node, "name") &&
            is_eval_exec_family(nt_str(nt, node, "name"))) {
+    int args = nt_ref(nt, node, "arguments");
+    if (args >= 0 && nt_kind(nt, args) == NK_ArgumentsNode) {
+      int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
+      for (int i = 0; i < an; i++) {
+        if (nt_kind(nt, av[i]) == NK_KeywordHashNode) {
+          int en = 0; const int *es = nt_arr(nt, av[i], "elements", &en);
+          for (int j = 0; j < en; j++) {
+            nt_node_set_ref(nt, es[j], "key", -1);
+            nt_node_set_ref(nt, es[j], "value", -1);
+          }
+          nt_node_set_arr(nt, av[i], "elements", NULL, 0);
+        }
+      }
+      nt_node_set_arr(nt, args, "arguments", NULL, 0);
+      nt_node_set_ref(nt, node, "arguments", -1);
+    }
     int blk = nt_ref(nt, node, "block");
     stmts = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
     if (stmts >= 0 && nt_kind(nt, stmts) != NK_StatementsNode) stmts = -1;

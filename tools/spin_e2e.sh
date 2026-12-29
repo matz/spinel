@@ -154,6 +154,14 @@ printf '[package]\nname = "app"\nversion = "0.1.0"\n' >> spin.toml
 [ -z "$("$SPIN" flags 2>&1 >/dev/null)" ] || fail "manifest of keys spin reads: warned"
 printf '\n[build]\nspinel-flags = ["--int-overflow=wrap"]\n' >> spin.toml
 "$SPIN" flags 2>&1 >/dev/null | grep -q '^spin: spin.toml: \[build\] spinel-flags is ignored' || fail "unread manifest key: no warning"
+cp spin.toml.orig spin.toml
+printf '\n[package]\nname = "app"\nversion = "0.1.0"\n\n[build.0]\nworkdir = "native"\ncommand = "make"\n' >> spin.toml
+"$SPIN" flags 2>&1 >/dev/null | grep -q '^spin: spin.toml: \[build\.0\] workdir is ignored' || fail "plain [build.0] table: no workdir warning"
+"$SPIN" flags 2>&1 >/dev/null | grep -q '^spin: spin.toml: \[build\.0\] command is ignored' || fail "plain [build.0] table: no command warning"
+printf '\n[[build]]\nworkdir = "native"\ncommand = "make"\nbogus = "x"\n' >> spin.toml
+"$SPIN" flags 2>&1 >/dev/null | grep -q '^spin: spin.toml: \[build\.0\] workdir is ignored' || fail "plain [build.0] beside [[build]]: lost warning"
+"$SPIN" flags 2>&1 >/dev/null | grep -q '^spin: spin.toml: \[\[build\]\] bogus is ignored' || fail "unknown [[build]] key: no warning"
+! "$SPIN" flags 2>&1 >/dev/null | grep -q '^spin: spin.toml: \[\[build\]\] workdir is ignored' || fail "valid [[build]] key: warned"
 mv spin.toml.orig spin.toml
 
 # --- library package (path dependency) --------------------------------------------

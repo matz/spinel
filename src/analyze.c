@@ -17001,48 +17001,6 @@ static int hash_new_capacity_pure(Compiler *c, int n, int depth) {
   return 0;
 }
 
-/* Queue.new(items) converts items with to_a, as CRuby's Queue#initialize
-   does: written as the call items.to_a, so a program class's own to_a is
-   the method called. An Array or nil literal is left as it is. */
-static int desugar_queue_new_items(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
-  if (!nt_sym_lookup(nt, "Queue", 5)) return 0;
-  int changed = 0, n0 = nt->count;
-  static const char *const new_names[] = { "new", NULL };
-  int *calls, ncalls = an_calls_named_any(c, new_names, n0, &calls);
-  for (int q = 0; q < ncalls; q++) {
-    int id = calls[q];
-    if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_NEW)) continue;
-    int r = nt_ref(nt, id, "receiver");
-    const char *rn = r >= 0 ? key_name(c, r) : NULL;
-    if (!rn || (!sp_streq(rn, "Queue") && !sp_streq(rn, "Thread::Queue")) ||
-        nt_ref(nt, id, "block") >= 0) continue;
-    int ci = const_node_class_index(c, r);
-    if (ci >= 0 && !is_builtin_reopen(c->classes[ci].name)) continue;
-    int argsn = nt_ref(nt, id, "arguments"), an = 0;
-    const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
-    if (an != 1) continue;
-    int arg = av[0];
-    NodeKind ak = nt_kind(nt, arg);
-    const char *an0 = ak == NK_CallNode ? nt_str(nt, arg, "name") : NULL;
-    if (ak == NK_SplatNode || ak == NK_KeywordHashNode || ak == NK_ArrayNode || ak == NK_NilNode ||
-        (an0 && sp_streq(an0, "to_a") && nt_ref(nt, arg, "arguments") < 0)) continue;
-    int call = nt_new_node(nt, "CallNode");
-    if (call < 0) continue;
-    nt_node_set_str(nt, call, "name", "to_a");
-    nt_node_set_int(nt, call, "node_line", nt_int(nt, arg, "node_line", 0));
-    nt_node_set_int(nt, call, "node_file", nt_int(nt, arg, "node_file", 0));
-    nt_replace_child(nt, argsn, arg, call);
-    nt_node_set_ref(nt, call, "receiver", arg);
-    comp_grow_node_arrays(c);
-    c->nscope[call] = c->nscope[id];
-    if (c->node_cbody) c->node_cbody[call] = c->node_cbody[id];
-    changed = 1;
-  }
-  free(calls);
-  return changed;
-}
-
 static int sd_hold(Compiler *c, NodeTable *nt, Scope *sc, int id, const char *pfx, int k, int value, int *pre, int *npre);
 static int blockarg_plain_read(const NodeTable *nt, int e);
 static int kwb_explicit_split(NodeTable *nt, const char *kname, const char *dflt, int h, Scope *sc, int *pre, int copy);
@@ -41179,7 +41137,10 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
 /* Account for one user scope's positional/keyword/rest arity in the dispatch
    range. Returns 0 when the scope cannot be covered by fixed-length arms. */
 static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, SplatDispPlan *P) {
-  if (s->rest_idx >= 0 && (P->odyn || !P->ex_local || (splat_builtin_arity(P->cnm) < 0 && !P->str_any)))
+  /* (a list that is no plain local stays whole for the method, which binds any count, until the receiver is typed a
+     builtin: desugar_builtin_splat_forward) */
+  int typed = nt_int(nt, P->id, "spl_recv_typed", 0) && splat_builtin_arity(P->cnm) >= 0;
+  if (s->rest_idx >= 0 && (P->odyn || (!P->ex_local && !typed) || (splat_builtin_arity(P->cnm) < 0 && !P->str_any)))
     return 0;
   if (s->rest_idx >= 0) P->urest = 1;
   P->nuser++;
@@ -41997,8 +41958,10 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     else {
       /* any other operand's length is the run time's: dispatch on it, or
          leave the call as it stands */
-      if (!keep_splat && !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL))
-        quant_splat_block_split(c, id, argv, argc, ex);
+      if (!keep_splat && !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL) &&
+          !quant_splat_block_split(c, id, argv, argc, ex) && splat_builtin_arity(cnm) >= 0 &&
+          nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0))
+        nt_node_set_int(nt, id, "spl_typed_wait", 1);
       continue;
     }
     if (keep_splat && n < 0) continue;
@@ -50171,9 +50134,9 @@ int desugar_paren_operands_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
-/* `(f; x).m(a)` -> `(f; x.m(a))`, `v = (f; x)` -> `f; v = x`, `p((f; x))`
-   -> `f; p(x)`: a sequence in the place its owner evaluates first. Its
-   statements run before anything else the owner does, so they move out ahead
+/* `(f; x).m(a)` -> `(f; x.m(a))`, `(f; M)::N` -> `(f; M::N)`, `v = (f; x)`
+   -> `f; v = x`, `p((f; x))` -> `f; p(x)`, `class C < (f; x)` -> `f; class C < x`:
+   a sequence in the place its owner evaluates first. Its statements run before anything else the owner does, so they move out ahead
    of the owner and the last expression takes the sequence's place, where
    every shape check and every root decision below reads it as it reads the
    plain form. The move repeats outward, and a sequence that ends up a
@@ -50213,6 +50176,16 @@ static int seq_owner(const NodeTable *nt, const int *par, int id) {
       return nt_ref(nt, up, "value") == id ? up : -1;
     case NK_AndNode: case NK_OrNode:
       return nt_ref(nt, up, "left") == id ? up : -1;
+    case NK_ClassNode:
+      /* (`class (g; M)::C < (f; x)` runs g first) */
+      return nt_ref(nt, up, "superclass") == id && par[up] >= 0 && nt_kind(nt, par[up]) == NK_StatementsNode &&
+             nt_kind(nt, nt_ref(nt, up, "constant_path")) == NK_ConstantReadNode ? up : -1;
+    case NK_ConstantPathNode: {
+      /* (the name a class, a module or a write defines is no value: its parent stays) */
+      int by = par[up];
+      return nt_ref(nt, up, "parent") == id && by >= 0 && nt_ref(nt, by, "constant_path") != up &&
+             nt_ref(nt, by, "target") != up ? up : -1;
+    }
     case NK_CallNode: {
       int r = nt_ref(nt, up, "receiver");
       if (r == id) return up;
@@ -55613,7 +55586,6 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(expand_literal_splat_args, ANPF_NONE),  /* builtin/proc m(*[a,b]) -> m(a, b) */
   FP_MUT(desugar_tail_return, ANPF_NONE),
   FP_MUT(desugar_hash_new_capacity, ANPF_NONE),  /* Hash.new(capacity: n) -> Hash.new */
-  FP_MUT(desugar_queue_new_items, ANPF_NONE),  /* Queue.new(x) -> Queue.new(x.to_a) */
   FP_MUT(desugar_builtin_new_init_args, ANPF_NONE),  /* an empty initialize on a builtin: its `new` is the empty value */
   FP_MUT(pad_unsupplied_params, ANPF_NONE),  /* under-supplied call: placeholder param type */
   FP_MUT(desugar_builtin_super_method, ANPF_NONE),  /* m.super_method behind a builtin -> its capture */

@@ -1906,6 +1906,10 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
   buf_printf(b, "sp_int _k%d = ", tv);
   emit_poly_dispatch_key(c, tv, 1, 1, poly_exc_cand(c, qm), b);
   buf_puts(b, "; ");
+  /* Bignum calls use separate copies of Integer methods, but the
+     presence query uses Integer's visibility and definition order. */
+  int ik = comp_core_class(c, CORE_INTEGER);
+  if (ik >= 0) buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) _k%d = %d; ", tv, tv, ik);
   /* an include_all only the run time knows: read once */
   NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
   int ia_once = argc >= 2 && iak != NK_TrueNode && iak != NK_FalseNode;

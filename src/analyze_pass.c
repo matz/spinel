@@ -11416,6 +11416,7 @@ static void iwt_order_inner_first(const NodeTable *nt, int *ids, int n) {
   free(in);
 }
 static int bi_memo_mark_scopes(const Compiler *c, unsigned char *isol, int ns);
+static void bi_memo_refresh(Compiler *c);
 
 typedef struct {
   int val;
@@ -12203,6 +12204,8 @@ static void iwt_ensure_caches(Compiler *c, int total_nlocals, uint64_t sc_flags_
 
   int ns = c->nscopes;
   unsigned sidx_gen = comp_scope_index_gen(), loc_gen = comp_locals_gen();
+  /* (recorded first: with no record of this tree no scope is isolated, and each is typed afresh) */
+  bi_memo_refresh(c);
   int bi_ready = bi_memo_mark_scopes(c, NULL, 0);
   if (g_iwt_idx.c == c && g_iwt_idx.nt == nt && nt_stamp_holds(nt, g_iwt_idx.st, 0) &&
       g_iwt_idx.net_edits == net_edits && g_iwt_idx.sc_flags_sig == sc_flags_sig &&
@@ -41646,6 +41649,7 @@ static void bi_promote(Compiler *c, int write_id, const char *lname) {
   if (bi_memo.recording) {
     SP_VEC_ENSURE(bi_memo.node, bi_memo.cap, bi_memo.n + 1, 64);
     bi_memo.node[bi_memo.n++] = write_id;
+    return;
   }
   Scope *s = comp_scope_of(c, write_id);
   LocalVar *lv = s ? scope_local(s, lname) : NULL;
@@ -42016,18 +42020,12 @@ static int bi_round(Compiler *c) {
   return 1;
 }
 
-void infer_bigint_loop_locals(Compiler *c) {
-  /* (wrap: Integer arithmetic wraps wherever it stands, a loop's included;
-     --no-bigint: it raises there, as everywhere else) */
-  if (g_wrap_mode || g_no_bigint) return;
+/* Record the writes a round over this tree asks about, promoting none */
+static void bi_memo_refresh(Compiler *c) {
   const NodeTable *nt = c->nt;
-  /* every write asked is a local write whose own name is the local asked */
+  if (g_wrap_mode || g_no_bigint) return;
   if (bi_memo.valid && bi_memo.version == nt->version && bi_memo.count == nt->count &&
-      bi_memo.promote_mode == g_promote_mode) {
-    for (int i = 0; i < bi_memo.n; i++)
-      bi_promote(c, bi_memo.node[i], nt_str(nt, bi_memo.node[i], "name"));
-    return;
-  }
+      bi_memo.promote_mode == g_promote_mode) return;
   bi_memo.n = 0; bi_memo.recording = 1;
   if (!bi_round(c))
     for (int id = 0; id < nt->count; id++) {
@@ -42036,6 +42034,15 @@ void infer_bigint_loop_locals(Compiler *c) {
     }
   bi_memo.recording = 0; bi_memo.valid = 1;
   bi_memo.version = nt->version; bi_memo.count = nt->count; bi_memo.promote_mode = g_promote_mode;
+}
+void infer_bigint_loop_locals(Compiler *c) {
+  /* (wrap: Integer arithmetic wraps wherever it stands, a loop's included;
+     --no-bigint: it raises there, as everywhere else) */
+  if (g_wrap_mode || g_no_bigint) return;
+  /* every write asked is a local write whose own name is the local asked */
+  bi_memo_refresh(c);
+  for (int i = 0; i < bi_memo.n; i++)
+    bi_promote(c, bi_memo.node[i], nt_str(c->nt, bi_memo.node[i], "name"));
 }
 
 /* See analyze_internal.h. A Bignum spreads from where it starts through

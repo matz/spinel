@@ -49575,9 +49575,10 @@ static int rd_call_name_is(const LowerCtx *lc, const char *nm, const char *want)
    for each `X.new` of each pair of defaults was most of the pass. They are
    kept by name, sorted by name and then id, so the bodies of one name are a
    run found by a binary search, in program order. */
-typedef struct { const char *name; int id; } RdClass;
+typedef struct { const char *name; int id; unsigned seen; int depth; } RdClass;
 static RdClass *rd_classes;
 static int rd_nclasses;
+static unsigned rd_query;
 static int rd_class_cmp(const void *a, const void *b) {
   const RdClass *x = a, *y = b;
   int c = strcmp(x->name, y->name);
@@ -49595,11 +49596,24 @@ static int rd_class_first(const char *x) {
 
 /* Does `X.new` run the initialize of class `cls`: X is cls, or a subclass
    that inherits cls's initialize without defining its own? Classes are
-   matched by their last name segment, before any scope exists. */
+   matched by their last name segment before scopes exist. With that
+   match, Document < XML::Document leads back to each reopening of
+   Document. Revisit a name only on a shorter path to the depth limit. */
 static int rd_new_reaches(const NodeTable *nt, const char *x, const char *cls, int depth) {
   if (!x || !cls || depth > 16) return 0;
   if (sp_streq(x, cls)) return 1;
-  for (int q = rd_class_first(x); q < rd_nclasses && sp_streq(rd_classes[q].name, x); q++) {
+  if (!depth && ++rd_query == 0) {
+    for (int i = 0; i < rd_nclasses; i++) rd_classes[i].seen = 0;
+    rd_query++;
+  }
+  int first = rd_class_first(x);
+  if (first < rd_nclasses && sp_streq(rd_classes[first].name, x)) {
+    RdClass *entry = &rd_classes[first];
+    if (entry->seen == rd_query && entry->depth <= depth) return 0;
+    entry->seen = rd_query;
+    entry->depth = depth;
+  }
+  for (int q = first; q < rd_nclasses && sp_streq(rd_classes[q].name, x); q++) {
     int id = rd_classes[q].id;
     int bn = 0; const int *bv = nt_arr(nt, class_def_body(nt, id), "body", &bn);
     for (int k = 0; k < bn; k++)
@@ -49746,7 +49760,7 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
   for (int k = 0; k < n0; k++)
     if (class_def_is_class(nt, k)) {
       const char *cn = class_def_key(c, k);
-      if (cn) rd_classes[rd_nclasses++] = (RdClass){ cn, k };
+      if (cn) rd_classes[rd_nclasses++] = (RdClass){ cn, k, 0, 0 };
     }
   qsort(rd_classes, (size_t)rd_nclasses, sizeof *rd_classes, rd_class_cmp);
   /* default i reaches j when one of the calls in i's value does: the calls

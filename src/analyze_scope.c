@@ -4784,7 +4784,7 @@ static int walk_scope_call(Compiler *c, int id, WalkCtx *wp, int proc, int *chil
   }
   /* a class-body macro the walk runs: what it defines stands in its
      place, walked from the first statement on */
-  if (wp->slot && class_id >= 0 && !dead) {
+  if (wp->slot && class_id >= 0 && !dead && !nt_int(c->nt, id, "attr_module_own", 0)) {
     int first = ct_macro_form(c, id, wp->pos.list, wp->slot - 1);
     if (first >= 0) { walk_scope_in(c, first, *wp); return 1; }
     /* and a table loop that makes no class (#10791) */

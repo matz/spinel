@@ -28979,6 +28979,12 @@ static int fwd_classify_callable(Compiler *c, NodeTable *nt, int id, int blk, in
   return 1;
 }
 
+/* Is call id an Enumerator's find or detect handed the method's own block? It yields one value, a step of several
+   packed as an Array. Run in place of the call's, the caller's block had no target for its break. */
+static int fwd_enum_find(Compiler *c, int id, const FwdCallInfo *fi, TyKind rt, const char *name) {
+  return rt == TY_ENUMERATOR && fi->anon && (sp_streq(name, "find") || sp_streq(name, "detect")) &&
+         !fwd_call_has_splat(c->nt, id) && !recv_may_reach_program_method(c, id, rt, name);
+}
 /* Compute yielded parameter arity and types for a forwarded call. Returns arity
    (>= 0) to proceed with block synthesis, or -1 to leave the call in `&` form
    (performing Float/String Range branch or kept-forward nil test if applicable). */
@@ -29043,6 +29049,10 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
   if (cm_arity > 0) {
     memcpy(pty, cm_pty, sizeof(TyKind) * 4);
     return cm_arity;
+  }
+  if (fwd_enum_find(c, id, fi, rt, name)) {
+    pty[0] = TY_POLY;
+    return 1;
   }
   if (rt == TY_POLY && sp_streq(name, "fill") && !recv_may_reach_program_method(c, id, rt, name)) {
     pty[0] = TY_INT;
@@ -29484,7 +29494,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
                          (rt == TY_RANGE && is_minmax_query(name) && nt_ref(nt, id, "arguments") < 0) ||
-                         cm_arity > 0 || kloop || kcatch;
+                         cm_arity > 0 || kloop || kcatch || fwd_enum_find(c, id, &fi, rt, name);
     if (!blockless_form && (fi.local_nilable || fi.read_nilable) && !fi.anon &&
         (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) && builtin_enum_name_index(name) >= 0)
       blockless_form = 1;
@@ -44727,8 +44737,11 @@ int desugar_builtin_splat_forward(Compiler *c) {
                /* (a reopen of Time leaves Time.new alone unless it defines its own) */
                (comp_core_class(c, CORE_TIME) < 0 || cplan_user_new(c, id, comp_core_class(c, CORE_TIME)) < 0) &&
                sp_streq(nm, "new") && nt_ref(nt, id, "block") < 0 && ms;
-    if (!tnew && !rest) continue;
-    if (!tnew && (tkw >= 0 || !comp_scope_rest_param_is(ms, rest))) continue;
+    /* (an Enumerator's find takes any one splat: no emitter of it reads one) */
+    int efind = !tnew && an == 1 && ms && (sp_streq(nm, "find") || sp_streq(nm, "detect")) &&
+                infer_type(c, recv) == TY_ENUMERATOR && !recv_may_reach_program_method(c, id, TY_ENUMERATOR, nm);
+    if (!tnew && !rest && !efind) continue;
+    if (!tnew && (tkw >= 0 || (!efind && !comp_scope_rest_param_is(ms, rest)))) continue;
     if (tkw >= 0 && (c->nscope[id] < 0 || c->nscope[id] >= c->nscopes)) continue;
     /* the block: none, the method's own (`&block`, or the yielding literal
        a forward of it became), or the caller's own literal */
@@ -44736,9 +44749,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
     if (blk >= 0) {
       if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
         int ex = nt_ref(nt, blk, "expression");
-        if (ex < 0 || nt_kind(nt, ex) != NK_LocalVariableReadNode || !ms->blk_param ||
-            !nt_str(nt, ex, "name") || !sp_streq(nt_str(nt, ex, "name"), ms->blk_param)) continue;
-        own = 1;
+        own = ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && ms->blk_param &&
+              nt_str(nt, ex, "name") && sp_streq(nt_str(nt, ex, "name"), ms->blk_param);
+        if (!own && (!efind || ex < 0)) continue;   /* (one arm runs, so a block argument of any other form runs once) */
       } else own = spl_has_yield(nt, blk);
     }
     TyKind rt = tnew ? TY_CLASS : infer_type(c, recv);
@@ -44750,6 +44763,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
     const char *cls = tnew ? NULL : ty_is_array(rt) || ty_is_obj_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                     : ty_is_string(rt) ? "String" : rt == TY_TIME ? "Time"
                     : rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ? "Range"
+                    /* (its other iterators take no argument and drop the splat, desugar_enum_iter_splat_args) */
+                    : rt == TY_ENUMERATOR && (efind || sp_streq(nm, "count")) &&
+                      !recv_may_reach_program_method(c, id, rt, nm) ? "Enumerator"
                     : ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt)) &&
                       cplan_builtin_call(c, id) ? "Time"
                     /* (an instance of a subclass of Array, Hash or String, of a name it leaves to the builtin, as a
@@ -44814,9 +44830,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
     }
     int pack = -1;
     char packed[64];
-    /* Time.new dispatches on the expanded count. Materialize the
-       splat once when the operand is not already an array local. */
-    if (tnew && (!rest || !ty_is_array(infer_type(c, sv)))) {
+    /* Time.new and an Enumerator's find dispatch on the expanded count.
+       Materialize the splat once when the operand is not already an array local. */
+    if ((tnew || efind) && (!rest || !ty_is_array(infer_type(c, sv)))) {
       snprintf(packed, sizeof packed, "_sptm%s", comp_node_tag(c, id));
       scope_local_intern(ms, packed);
       nt_node_set_int(nt, sv, "splat_value", 1);

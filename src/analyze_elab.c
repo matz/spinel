@@ -32736,6 +32736,7 @@ static Compiler *lr_fq_dnc;
    of an extended module may get one from the super above it, `super(base, &b)`) */
 static int lr_fq_noblk = 1;
 static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d);
+static int lr_prog_may_freeze(Compiler *c);
 static const char *lr_feat_class_param_name(const NodeTable *nt, int dn);
 /* (the value inside parentheses of one expression, `(nil)` or `([base])`: the default holds that value) */
 static int lr_feat_unparen(const NodeTable *nt, int d) {
@@ -32788,7 +32789,11 @@ static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
   if (cp && sp_streq(x, cp)) return 0;
   int r = nt_ref(nt, ps, "rest"), kr = nt_ref(nt, ps, "keyword_rest"), b = nt_ref(nt, ps, "block");
   if (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode && lr_fq_name_is(nt, r, x)) return form == 0;
-  if (kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode && lr_fq_name_is(nt, kr, x)) return form == 1;
+  /* (the mixin passes no keyword, so a keyword rest holds `{}`: `*kw` calls Hash#to_a, which gives `[]` unless the
+     program names its own to_a) */
+  int to_a_plain = lr_fq_dnc && !elab_names_method(lr_fq_dnc, "to_a");
+  if (kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode && lr_fq_name_is(nt, kr, x))
+    return form == 1 || (form == 0 && to_a_plain);
   /* (`*blk` of the block parameter of a hook that gets no block is `*nil`: it passes nothing) */
   if (b >= 0 && lr_fq_name_is(nt, b, x)) return form == 2 || (form == 0 && lr_fq_noblk);
   const char *arrs[] = { "optionals", "keywords" };
@@ -32802,7 +32807,7 @@ static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
       /* (`*nil` and `**nil` pass nothing; `&:sym` passes a block, which Module's hook ignores) */
       if (dk == NK_NilNode) return 1;
       if (form == 0 && dk == NK_ArrayNode) { nt_arr(nt, d, "elements", &dn); return dn == 0 || lr_feat_opt_holds_class(nt, x); }
-      if (form == 1 && dk == NK_HashNode) { nt_arr(nt, d, "elements", &dn); return dn == 0; }
+      if (form <= 1 && dk == NK_HashNode) { nt_arr(nt, d, "elements", &dn); return dn == 0 && (form == 1 || to_a_plain); }
       return form == 2 && lr_fq_dnc && ((dk == NK_SymbolNode && !elab_names_method(lr_fq_dnc, "to_proc")) ||
                                         lr_feat_proc_literal(lr_fq_dnc, nt, d));
     }
@@ -33092,9 +33097,32 @@ static int lr_feat_super_before_return(const NodeTable *nt, int hb) {
 }
 /* (a bare super passes every parameter on: an optional one past the one that takes the class, or a keyword, makes
    Module's hook raise ArgumentError, `def self.append_features(base, x = nil) = super`) */
-static int lr_feat_bare_super_extra(const NodeTable *nt, int hb, int dn) {
+/* (can the rescue clause of begin node b never run: its statements are only plain supers, which reach Module's own
+   hook in a builder's block (lr_feat_builder_super_only checks it), and the program freezes no class, so Module's hook
+   raises nothing: `super(base); rescue; super`) */
+static int lr_feat_rescue_dead(const NodeTable *nt, int b) {
+  int st = nt_ref(nt, b, "statements"), n = 0;
+  if (st < 0 || lr_fq_dn < 0 || !lr_fq_dnc || lr_prog_may_freeze(lr_fq_dnc)) return 0;
+  const int *v = nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &n) : &st;
+  if (nt_kind(nt, st) != NK_StatementsNode) n = 1;
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, v[i]) != NK_SuperNode || !lr_feat_super_plain(nt, v[i])) return 0;
+  return n > 0;
+}
+/* (does node hold a bare super that may run: not one in a rescue clause that never runs, in a builder's hook) */
+static int lr_feat_fwd_super_live(const NodeTable *nt, int node, int builder) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_ForwardingSuperNode) return 1;
+  int skip = builder && k == NK_BeginNode && lr_feat_rescue_dead(nt, node) ? nt_ref(nt, node, "rescue_clause") : -1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ch != skip && lr_feat_fwd_super_live(nt, ch, builder)) return 1;
+  return 0;
+}
+static int lr_feat_bare_super_extra(const NodeTable *nt, int hb, int dn, int builder) {
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
-  if (ps < 0 || !nt_subtree_has_kind(nt, hb, NK_ForwardingSuperNode)) return 0;
+  if (ps < 0 || !lr_feat_fwd_super_live(nt, hb, builder)) return 0;
   int nreq = 0, nopt = 0, nkw = 0;
   nt_arr(nt, ps, "requireds", &nreq);
   nt_arr(nt, ps, "optionals", &nopt);
@@ -33221,10 +33249,10 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
 }
 /* (do def dn's parameters let the hook left unrun keep CRuby's result: no default that runs code, no required
    keyword, and no bare super that passes an extra parameter on) */
-static int lr_feat_params_inert(Compiler *c, const NodeTable *nt, int hb, int dn) {
+static int lr_feat_params_inert(Compiler *c, const NodeTable *nt, int hb, int dn, int builder) {
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
   if (ps < 0) return 1;
-  if (lr_feat_bare_super_extra(nt, hb, dn)) return 0;
+  if (lr_feat_bare_super_extra(nt, hb, dn, builder)) return 0;
   int nreq = 0;
   nt_arr(nt, ps, "requireds", &nreq);
   /* (a constant read runs no code unless the program may load or make the constant: `const_missing`, `autoload`) */
@@ -33247,10 +33275,10 @@ static int lr_feat_params_inert(Compiler *c, const NodeTable *nt, int hb, int dn
   }
   return 1;
 }
-static int lr_feat_hook_forwards(Compiler *c, const NodeTable *nt, int hb, int dn) {
+static int lr_feat_hook_forwards(Compiler *c, const NodeTable *nt, int hb, int dn, int builder) {
   if (!lr_feat_takes_one(nt, dn)) return 0;
   if (!lr_node_has_super(nt, hb) || !lr_feat_super_before_return(nt, hb)) return 0;
-  return lr_feat_params_inert(c, nt, hb, dn);
+  return lr_feat_params_inert(c, nt, hb, dn, builder);
 }
 /* (does the hook def d, of a module xm that the hook's owner extends, only pass the mixin on with its super, as the
    builder's hook does: one plain def that surely ran, in a module with no mixin of its own, whose body is inert and
@@ -33274,7 +33302,7 @@ static int lr_feat_ext_hook_forwards(Compiler *c, int xm, const LrDef *d) {
   int ok = ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) ||
             (!lr_feat_has_kind(nt, hb, NK_RescueModifierNode) && !lr_feat_has_kind(nt, hb, NK_RescueNode) &&
              lr_feat_body_quiet(c, nt, hb, lr_fq_param))) &&
-           !lr_feat_super_block_lit(nt, hb) && lr_feat_hook_forwards(c, nt, hb, d->node);
+           !lr_feat_super_block_lit(nt, hb) && lr_feat_hook_forwards(c, nt, hb, d->node, 0);
   lr_fq_param = was;
   lr_fq_dn = was_dn;
   lr_fq_noblk = was_nb;
@@ -33305,7 +33333,7 @@ static int lr_feat_hist_defs_ok(Compiler *c, const LrEvent *v, int dn, LoadPoint
       lr_fq_param = lr_feat_class_param_name(nt, e->node);
       lr_fq_dn = e->node;
       lr_fq_dnc = c;
-      int ok = lr_feat_hook_forwards(c, nt, hb, e->node) && !lr_feat_super_block_lit(nt, hb) &&
+      int ok = lr_feat_hook_forwards(c, nt, hb, e->node, 1) && !lr_feat_super_block_lit(nt, hb) &&
                ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) || lr_feat_body_quiet(c, nt, hb, lr_fq_param));
       lr_fq_param = was;
       lr_fq_dn = was_dn;
@@ -33347,7 +33375,7 @@ static int lr_prog_may_freeze(Compiler *c) {
   return 0;
 }
 static int lr_feat_builder_super_only(Compiler *c, const NodeTable *nt, const LrEvent *v, int hb, int dn, LoadPoint p) {
-  if (!lr_feat_hook_forwards(c, nt, hb, dn)) return 0;
+  if (!lr_feat_hook_forwards(c, nt, hb, dn, 1)) return 0;
   /* (every def of the hook that may be the one the mixin runs does so too: not a later def under a condition,
      `module M; def self.append_features(b) = (puts "x"; super); end if cond`) */
   if (!lr_feat_hist_defs_ok(c, v, dn, p)) return 0;
@@ -33363,7 +33391,7 @@ static void lr_feat_left_raise(Compiler *c, const LrEvent *v, int node, int hb, 
       lr_prog_may_freeze(c))
     goto feat_raise;
   /* (the hook left unrun skips its parameters' defaults too: one that runs code makes the statement raise) */
-  if (!lr_feat_params_inert(c, nt, hb, dn)) goto feat_raise;
+  if (!lr_feat_params_inert(c, nt, hb, dn, is_builder)) goto feat_raise;
   if (lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) &&
       (!is_builder || lr_feat_builder_super_only(c, nt, v, hb, dn, p))) return;
   /* (in a builder's block too, a hook of only its supers mixes the module in and does nothing else; not a super
@@ -33926,7 +33954,6 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
       lr_fq_dn = dn;
       lr_fq_dnc = c;
       lr_feat_left_raise(c, v, node, hb, dn, is_builder, sole, p, out);
-      lr_fq_param = NULL;
       /* (the module's own hook, `def self.append_features(base)`, that calls a
          top-level method reaching self, which the deps record does not make: its
          body would not run at all, where CRuby runs it, so the statement raises
@@ -33936,8 +33963,9 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
          `base.send(:include, M)`, any other statement) */
       int own_left = mxn && mcn && !(lr_defines(c->lrec, mxn) && an_user_method_reaches(c, mxn, 1)) &&
                      !(lr_defines(c->lrec, mcn) && an_user_method_reaches(c, mcn, 1)) &&
-                     (!lr_feat_body_quiet(c, nt, hb, qparam) || !lr_feat_params_inert(c, nt, hb, dn)) &&
+                     (!lr_feat_body_quiet(c, nt, hb, qparam) || !lr_feat_params_inert(c, nt, hb, dn, is_builder)) &&
                      !lr_feat_concern_marks(nt, hb);
+      lr_fq_param = NULL;
       lr_fq_dn = -1;
       if (out && out->n == spans0 && ((own_left && (self_hook || sclass_hook || (ext_hook && v->cls != v->mod))) || ((self_hook || sclass_hook) && lr_hook_calls_self_toplevel(nt, hb, 0))) &&
           v->mod >= 0 && v->mod < c->nclasses) {

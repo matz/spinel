@@ -3385,8 +3385,6 @@ void kw_error_message(char *out, size_t n, const char *kind, int count, const ch
 void kw_names_add(char *list, size_t n, int *count, const char *inspected);
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n);
-int sym_name_plain(const char *s);
-int sym_ident(const char *s, int suffix);
 /* Bound-method, exception-parent, and define_method queries (call_plan.c). */
 const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt);
 const char *exc_builtin_parent(Compiler *c, int ci);

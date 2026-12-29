@@ -15,6 +15,7 @@
 #include <ctype.h>
 #include <stdint.h>
 #include "sp_str.h"
+#include "sp_sym_names.h"
 #include "sp_re.h"
 extern SP_TLS int sp_re_sub_matched;   /* sp_re.h: the bang forms' "a substitution happened" */
 /* sp_re.h: what gsub / sub / scan with a String pattern leave in `$~`, when
@@ -345,10 +346,6 @@ static const char *sp_str_inspect_x(const char *s, int xctl) {
 const char*sp_str_inspect(const char*s){return sp_str_inspect_x(s,s&&sp_str_is_binary(s));}
 /* A Symbol with an ASCII name is US-ASCII in CRuby: :"a\x00" */
 static const char*sp_sym_name_quote(const char*n){return sp_str_inspect_x(n,n&&(sp_str_is_binary(n)||sp_str_ascii_only(n)));}
-static int sp_ident_continue(unsigned char c) {
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-         (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
-}
 
 /* The name String#to_sym / #intern interns: a UTF-8 String with bytes that
    are no UTF-8 is CRuby's EncodingError, "invalid symbol in encoding UTF-8
@@ -397,20 +394,8 @@ const char *sp_const_path_top(const char *s) {
   return sp_str_byteslice(s, 2, (sp_int)n - 2);
 }
 
-/* A symbol prints without quotes when its name is a plain identifier (an
-   @ivar / @@cvar / $gvar, or a bare name optionally ending in ? ! =) or a
-   known operator method name; otherwise it is quoted like a string: :"a b". */
 sp_bool sp_sym_plain_name_p(const char *p, sp_bool allow_suffix) {
-  /* Identifier classification, locale-independent on purpose (no LC_CTYPE):
-     ASCII letters/digits/underscore by table, and any byte >= 0x80 counts as
-     an identifier character -- CRuby treats non-ASCII codepoints as valid
-     unquoted symbol characters (`:café` inspects without quotes). */
-  unsigned char c = (unsigned char)*p;
-  if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80)) return FALSE;
-  for (p++; (c = (unsigned char)*p) != '\0'; p++)
-    if (!sp_ident_continue(c)) break;
-  if (allow_suffix && (*p == '?' || *p == '!' || *p == '=')) p++;
-  return *p == '\0';
+  return sp_sym_ident_text_p(p, allow_suffix);
 }
 sp_bool sp_sym_simple_p(const char *n) {SP_GC_ROOT_STR(n);
   if (!n || !*n) return FALSE;
@@ -421,30 +406,7 @@ sp_bool sp_sym_simple_p(const char *n) {SP_GC_ROOT_STR(n);
   /* a name with bytes that are no UTF-8 (a binary String's Symbol) is
      quoted, each such byte spelled: CRuby's :"foo\xA4" */
   if (!sp_str_valid_encoding(n)) return FALSE;
-  if (*n == '$') {
-    /* the special globals print bare too, as CRuby's symbol name rule reads
-       them: one punctuation byte ($! $~ $0 ...), $- and one identifier
-       character ($-w), and the numbered match groups ($1 $12) */
-    const char *g = n + 1;
-    if (g[0] && !g[1] && strchr("~*$?!@/\\;,.=:<>\"&`'+0", g[0])) return TRUE;
-    if (g[0] == '-' && g[1] && !g[2]) {
-      unsigned char d = (unsigned char)g[1];
-      return (d >= 'a' && d <= 'z') || (d >= 'A' && d <= 'Z') || (d >= '0' && d <= '9') || d == '_' || d >= 0x80;
-    }
-    if (g[0] >= '1' && g[0] <= '9') {
-      for (g++; *g; g++) if (*g < '0' || *g > '9') return FALSE;
-      return TRUE;
-    }
-    return sp_sym_plain_name_p(n + 1, FALSE);
-  }
-  if (*n == '@') { const char *p = n + 1; if (*p == '@') p++; return sp_sym_plain_name_p(p, FALSE); }
-  if (sp_sym_plain_name_p(n, TRUE)) return TRUE;
-  static const char *const ops[] = {
-    "+", "-", "*", "/", "%", "**", "==", "===", "!=", "=~", "!~",
-    "<", "<=", ">", ">=", "<=>", "<<", ">>", "&", "|", "^", "~",
-    "!", "+@", "-@", "[]", "[]=", "`", NULL };
-  for (int i = 0; ops[i]; i++) if (!strcmp(n, ops[i])) return TRUE;
-  return FALSE;
+  return sp_sym_simple_text_p(n);
 }
 const char *sp_sym_inspect_name(const char *name) {SP_GC_ROOT_STR(name);
   /* Build ":" + body directly rather than sp_str_concat(":", body): a bare

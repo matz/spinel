@@ -15910,7 +15910,7 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
        plain identifier stays bare, `name=`) (#3110) */
     const char *mnm = ci->ivars[i] + 1;
     Buf shown = {0};
-    if (sym_ident(mnm, 0)) buf_puts(&shown, mnm); else buf_kw_key(&shown, mnm, strlen(mnm), 1);
+    if (sp_sym_ident_text_p(mnm, 0)) buf_puts(&shown, mnm); else buf_kw_key(&shown, mnm, strlen(mnm), 1);
     buf_printf(b, "  sp_String_append(s, \"%s%s=\");\n", i ? ", " : " ", c_lit_text(shown.p));
     free(shown.p);
     TyKind mt = ci->ivar_types[i];

@@ -734,8 +734,7 @@ void nt_parents_unpin(const NodeTable *nt) {
 }
 
 int *nt_parents_copy(const NodeTable *nt) {
-  int *parent = malloc(sizeof(int) * ((size_t)nt->count + 1));
-  if (!parent) return NULL;
+  int *parent = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
   const int *par = nt_parents_build((NodeTable *)nt);
   if (nt->count > 0) memcpy(parent, par, sizeof(int) * (size_t)nt->count);
   return parent;
@@ -1007,25 +1006,37 @@ int nt_clone_source(const NodeTable *nt, int id) {
 /* See node_table.h. A held name of a long one: its first bytes, cut at a character's start, then "_h" and 12 hex
    digits of its FNV-1a hash; every one made is kept, the written text beside it, and a second text that comes to
    the same held name stops the compile. */
+/* The slot of bound_slots `held` has, or the free one it would take (a slot is an entry's index + 1, 0 = free) */
+static size_t nt_bound_slot(const NodeTable *nt, const char *held) {
+  size_t mask = nt->bound_cap * 2 - 1;
+  size_t at = (size_t)sp_strnhash(held, (unsigned)strlen(held)) & mask;
+  while (nt->bound_slots[at] && strcmp(nt->bound_names[nt->bound_slots[at] - 1].held, held) != 0) at = (at + 1) & mask;
+  return at;
+}
 static const char *nt_bound_register(NodeTable *nt, const char *held, const char *written, size_t len) {
-  for (size_t i = 0; i < nt->bound_n; i++) {
-    if (strcmp(nt->bound_names[i].held, held) != 0) continue;
-    if (strlen(nt->bound_names[i].written) != len || memcmp(nt->bound_names[i].written, written, len) != 0) {
-      fprintf(stderr, "spinel: internal error: the names `%.*s` and `%s` are both held as `%s`\n",
-              (int)len, written, nt->bound_names[i].written, held);
-      exit(1);
-    }
-    return nt->bound_names[i].held;
-  }
   if (nt->bound_n == nt->bound_cap) {
     nt->bound_cap = nt->bound_cap ? nt->bound_cap * 2 : 16;
     nt->bound_names = sp_xrealloc(nt->bound_names, nt->bound_cap * sizeof *nt->bound_names);
+    free(nt->bound_slots);
+    nt->bound_slots = sp_xcalloc(nt->bound_cap * 2, sizeof *nt->bound_slots);
+    for (size_t i = 0; i < nt->bound_n; i++) nt->bound_slots[nt_bound_slot(nt, nt->bound_names[i].held)] = i + 1;
+  }
+  size_t at = nt_bound_slot(nt, held);
+  if (nt->bound_slots[at]) {
+    const NtBoundName *b = &nt->bound_names[nt->bound_slots[at] - 1];
+    if (strlen(b->written) != len || memcmp(b->written, written, len) != 0) {
+      fprintf(stderr, "spinel: internal error: the names `%.*s` and `%s` are both held as `%s`\n",
+              (int)len, written, b->written, held);
+      exit(1);
+    }
+    return b->held;
   }
   char *w = sp_xmalloc(len + 1);
   memcpy(w, written, len); w[len] = '\0';
   nt->bound_names[nt->bound_n].held = sp_xstrdup(held);
   nt->bound_names[nt->bound_n].written = w;
-  return nt->bound_names[nt->bound_n++].held;
+  nt->bound_slots[at] = ++nt->bound_n;
+  return nt->bound_names[nt->bound_n - 1].held;
 }
 const char *nt_name_bounded(NodeTable *nt, const char *s, size_t len, size_t *olen) {
   if (!nt || len <= NT_NAME_BOUND) { if (olen) *olen = len; return NULL; }
@@ -1042,9 +1053,8 @@ const char *nt_name_bounded(NodeTable *nt, const char *s, size_t len, size_t *ol
 }
 const char *nt_name_written(const NodeTable *nt, const char *held) {
   if (!nt || !held || !nt->bound_n) return held;
-  for (size_t i = 0; i < nt->bound_n; i++)
-    if (strcmp(nt->bound_names[i].held, held) == 0) return nt->bound_names[i].written;
-  return held;
+  size_t e = nt->bound_slots[nt_bound_slot(nt, held)];
+  return e ? nt->bound_names[e - 1].written : held;
 }
 
 NodeTable *nt_new_table(void) {
@@ -2683,6 +2693,7 @@ void nt_free(NodeTable *nt) {
   nt_sym_free(nt->syms);
   for (size_t i = 0; i < nt->bound_n; i++) { free(nt->bound_names[i].held); free(nt->bound_names[i].written); }
   free(nt->bound_names);
+  free(nt->bound_slots);
   free(nt);
 }
 
@@ -3719,13 +3730,22 @@ static int nt_import_rec(NodeTable *dst, const NodeTable *src, int root, int *ma
   if (!src->pm_flags_stale) dst->nodes[id].pm_flags = sn->pm_flags;
   return id;
 }
-int nt_import_subtree(NodeTable *dst, const NodeTable *src, int root) {
-  if (!dst || !src || root < 0 || root >= src->count) return -1;
-  dst->has_cext_decls |= src->has_cext_decls;
-  for (size_t i = 0; i < src->bound_n; i++) {
+/* dst learns the long names of src. A graft imports a text's statements one by one from the same table, and a table
+   only gains names: the ones an earlier import from src brought are not gone through again. */
+static void nt_bound_merge(NodeTable *dst, const NodeTable *src) {
+  if (!src->bound_n) return;
+  size_t from = src->sym_table_id && dst->bound_src == src->sym_table_id ? dst->bound_src_n : 0;
+  for (size_t i = from; i < src->bound_n; i++) {
     const NtBoundName *b = &src->bound_names[i];
     nt_bound_register(dst, b->held, b->written, strlen(b->written));
   }
+  dst->bound_src = src->sym_table_id;
+  dst->bound_src_n = src->bound_n;
+}
+int nt_import_subtree(NodeTable *dst, const NodeTable *src, int root) {
+  if (!dst || !src || root < 0 || root >= src->count) return -1;
+  dst->has_cext_decls |= src->has_cext_decls;
+  nt_bound_merge(dst, src);
   int *map = sp_xmalloc(sizeof(int) * (size_t)src->count);
   for (int i = 0; i < src->count; i++) map[i] = -1;
   int id = nt_import_rec(dst, src, root, map);

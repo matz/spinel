@@ -10283,6 +10283,13 @@ static int minmax_mark_breaks(NodeTable *nt, int blk, const char *flag) {
   return m.n;
 }
 
+static int rr_writes_var(const NodeTable *nt, int n, const char *pfx, const char *name);
+/* Does the code under n write the local or instance variable `read` reads? Its value is then to be held ahead of n. */
+static int read_written_under(const NodeTable *nt, int read, int n) {
+  NodeKind k = nt_kind(nt, read);
+  return nt_is_lvar_or_ivar_read_kind(k) &&
+         rr_writes_var(nt, n, k == NK_LocalVariableReadNode ? "LocalVariable" : "InstanceVariable", nt_str(nt, read, "name"));
+}
 /* max(n) { cmp } / min(n) { cmp }: the n extremes by the comparator --
    sort { cmp } then take from the appropriate end (max descends). A block
    argument read off a local, a constant or a Symbol literal (`&pr`,
@@ -10380,7 +10387,7 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   int rr = nt_ref(nt, ta, "receiver");
   NodeKind rrk = nt_kind(nt, rr);
   if (nt_safe_nav(nt, id)) {
-    if (nt_is_lvar_or_ivar_read_kind(rrk) || rrk == NK_SelfNode) {
+    if ((nt_is_lvar_or_ivar_read_kind(rrk) && !read_written_under(nt, rr, sp)) || rrk == NK_SelfNode) {
       isnil = ast_call(nt, nt_clone_subtree(nt, rr), "nil?", -1);
     }
     else {
@@ -10560,6 +10567,16 @@ static void lower_str_each_with_index(Compiler *c, LowerCtx *lc, int id, int rec
   int srecv = nt_ref(nt, recv, "receiver");
   NodeKind sk = nt_kind(nt, srecv);
   if (nt_ref(nt, id, "block") >= 0 && nt_is_lvar_or_ivar_read_kind(sk)) {
+    /* (a variable the call's own code writes is held first:
+       (h = s; h.chars.each.with_index { s = "x" }; h)) */
+    int hold = -1;
+    if (read_written_under(nt, srecv, nt_ref(nt, id, "arguments")) || read_written_under(nt, srecv, nt_ref(nt, id, "block"))) {
+      char hn[64];
+      snprintf(hn, sizeof hn, "__strw_%s", comp_node_tag(c, id));
+      hold = ast_lvar_write(nt, hn, srecv);
+      srecv = ast_lvar_read(nt, hn);
+      nt_node_set_ref(nt, recv, "receiver", srecv);
+    }
     int inner = nt_new_node(nt, "CallNode");
     int st = nt_new_node(nt, "StatementsNode");
     int tail = nt_clone_subtree(nt, srecv);
@@ -10568,8 +10585,8 @@ static void lower_str_each_with_index(Compiler *c, LowerCtx *lc, int id, int rec
       nt_node_set_ref(nt, inner, "receiver", eachn);
       nt_node_set_ref(nt, inner, "arguments", nt_ref(nt, id, "arguments"));
       nt_node_set_ref(nt, inner, "block", nt_ref(nt, id, "block"));
-      int items[2] = { inner, tail };
-      nt_node_set_arr(nt, st, "body", items, 2);
+      int items[3] = { hold, inner, tail };
+      nt_node_set_arr(nt, st, "body", hold >= 0 ? items : items + 1, hold >= 0 ? 3 : 2);
       nt_node_set_type(nt, id, "ParenthesesNode");
       nt_node_set_ref(nt, id, "body", st);
       nt_node_set_ref(nt, id, "receiver", -1);
@@ -35084,7 +35101,6 @@ int bo_may_act(Compiler *c, int e) {
     return 1;
   }
 }
-static int rr_writes_var(const NodeTable *nt, int n, const char *pfx, const char *name);
 /* Does `e` read a local in its own evaluation (`s`, `[s]`, `{k: s}`)? A
    block, a lambda or a def reads its locals when it runs. */
 static int bo_reads_local(const NodeTable *nt, int e) {

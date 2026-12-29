@@ -23058,12 +23058,20 @@ static int lr_walk_versions(Compiler *c, LoadRecord *r, int k) {
 }
 /* The window of an `each` that a method of Enumerable's calls on its object, where the walk stands nowhere in the
    program: in a helper made for a class (synth_enum_to_a), from the first object of the class on, and in a call's own
-   copy of a method of builtins/enumerable.rb, from the first object of any class with Enumerable. 0 for any other call,
-   and where the #each has one version alone, which needs no window */
+   copy of a method of builtins/enumerable.rb, from the first object of any class with Enumerable. And of the super in
+   the stand-in behind a later include's or prepend's copy (Scope.super_behind), whose def stands nowhere either: it
+   stands for the class's own call, from the first object of the class on. 0 for any other call, and where the #each has
+   one version alone, which needs no window */
 static int lr_enum_walk_window(Compiler *c, LoadRecord *r, int id, ElabWindow *w) {
   if (id < 0) return 0;
   int from = LR_NEVER;
-  if (nt_int(c->nt, id, "enum_walk", 0)) {
+  const Scope *b = nt_is_super_kind(nt_kind(c->nt, id)) ? comp_scope_of(c, id) : NULL;
+  if (b && b->is_proc_form && b->pf_source > 0 && b->pf_source <= c->nscopes) b = &c->scopes[b->pf_source - 1];
+  if (b && b->super_behind && !b->is_cmethod && b->class_id >= 0) {
+    lr_run_points(c);
+    from = r->rinst[b->class_id + 1];
+  }
+  else if (nt_int(c->nt, id, "enum_walk", 0)) {
     const Scope *s = comp_scope_of(c, id);
     if (!s || s->class_id < 0 || !lr_walk_versions(c, r, s->class_id)) return 0;
     lr_run_points(c);
@@ -37812,7 +37820,7 @@ static int lr_mixed_at_creation(Compiler *c, int k, int mod, const LrDef *v) {
 /* An aliased constructor can create an object before the first
    construction lr_rta recognizes. Use the statements' run counts as
    well, including any inherited hook on the header itself. */
-int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
+static int lr_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
   const LrDef *v = ev->v;
   if (v->may || (v->kind != LR_DEF && v->kind != LR_READER && v->kind != LR_ALIAS)) return 0;
   /* (early counts the instances of the classes below too, so a version a superclass's body makes serves them; where
@@ -37836,6 +37844,12 @@ int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
   /* (a later body of the class serves as its first does where it runs whole and no instance exists yet) */
   return (head->node == c->classes[cls].def_node || (v->early && !head->partial)) &&
          nt_kind(c->nt, head->node) == NK_ClassNode && head->nrun == s->nrun;
+}
+int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
+  int framed = elab_plan_enter(c, ev->v->node);   /* (a pass that asks between the methods it makes: one map for all) */
+  int at = lr_version_at_creation(c, cls, ev);
+  if (framed) elab_plan_leave(c);
+  return at;
 }
 /* What code may ask a class about its mixins, for lr_asked_settle: the names of the program's methods that reach such
    a question, by the names they call. One walk of the program makes the calls' edges (called name -> the name of the

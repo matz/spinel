@@ -3984,6 +3984,17 @@ int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCe
    1 and *out where the method can be absent, including before the first to_str definition. The bridge tests
    these cells at the conversion. 0 where the method needs no guard. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out);
+/* May an instance of class cls be without the implicit conversion method `name` its chain has a def of: one a later
+   statement makes, or an undef or a remove takes away? */
+int cplan_conv_may_be_gone(Compiler *c, int cls, const char *name);
+/* The method_missing, respond_to? or respond_to_missing? (`name`) of the program that a conversion of an instance of
+   cls asks, by its chain or Object's: its scope, the last def's, or -1. In *live, where not NULL, a test of the version
+   cells that tells whether there is one when the test runs; -1 where there always is. Asked in the desugaring, as
+   cplan_mm_hidden_vis is */
+int cplan_conv_asked(Compiler *c, int cls, const char *name, int *live);
+/* Does that method (a respond_to?) take one argument alone, so that the conversion gives it no second? Where its
+   versions differ in that, *test tells it of the one that stands when the test runs; -1 where they do not */
+int cplan_conv_takes_one(Compiler *c, int cls, const char *name, int *test);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver
@@ -4604,6 +4615,8 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
 /* Is method mi of a conversion bridge's hook the one that calls a method_missing of the program for the conversion
    (desugar_conv_method_missing), whose answer :__mmc_none is no conversion? */
 int conv_hook_is_mm(Compiler *c, int mi);
+/* That method of class cls for conversion `name`, or mi -1 */
+CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name);
 /* The method that asks class i's respond_to_missing? for #to_r (desugar_conv_method_missing), or mi -1 */
 CplanClassHook cplan_conv_asks_to_r(Compiler *c, int i);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
@@ -4617,6 +4630,9 @@ int cplan_to_a_method_missing(Compiler *c, int cid);
    arguments it takes (hi -1: any number); two may be too many or too few. */
 int cplan_to_a_respond_to_missing(Compiler *c, int cid, int *lo, int *hi);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
+/* Enumerable's #to_a for class cid, by its __enum_to_a, or mi -1. A class with an #each alone has that helper too, for
+   the builtins that walk it, but no #to_a. */
+CplanClassHook cplan_enum_to_a_hook(Compiler *c, int cid);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);
 CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader);

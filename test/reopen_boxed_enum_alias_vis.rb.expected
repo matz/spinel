@@ -1,0 +1,5 @@
+[:before_alias_method, :no_method]
+[:before_alias_kw, :no_method]
+[:before_sg_alias, :no_method]
+[:after_only, 42]
+[:pub_alias, 7]

@@ -17563,6 +17563,49 @@ static void emit_hook_cls_switch(Compiler *c, Buf *b) {
   else buf_puts(b, "  switch (v.cls_id) {\n");
 }
 static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b);
+/* The boxed call of hook h, with no argument, on the switch's value v */
+static void emit_conv_row_call(Compiler *c, CplanClassHook h, Buf *b) {
+  char self[160];
+  if (repr_self_boxed(c, h.mi)) snprintf(self, sizeof self, "v");
+  else snprintf(self, sizeof self, "%s((sp_%s *)v.v.p)", comp_ty_value_obj(c, ty_object(h.def_class)) ? "*" : "",
+                c->classes[h.def_class].c_name);
+  emit_zero_arg_boxed_call(c, h.mi, self, b);
+}
+/* emit_conv_row_live for the switch of #to_a or #to_ary, whose row for a class with no such method asks the program's
+   method_missing (desugar_conv_method_missing). A def that has not run yet, or that a remove took away, leaves the
+   #to_a of Enumerable or of the builtin (the runtime's own, for nil) in its place; an undef leaves none. `asked`
+   answers a value with no payload, the runtime's question whether the class has the method */
+static void emit_conv_row_mm(Compiler *c, int i, const char *name, const char *asked, Buf *b) {
+  CplanCells live, gone;
+  if (!cplan_conv_live_cells(c, i, name, &live)) return;
+  int to_a = sp_streq(name, "to_a"), undef = 0, builtin = to_a && comp_builtin_owner(c, i, "to_a") != NULL;
+  gone = live;
+  for (int j = 0; j < live.n; j++) undef |= gone.ans[j] = !live.ans[j];
+  CplanClassHook below = to_a ? cplan_enum_to_a_hook(c, i) : (CplanClassHook){ -1, -1 };
+  CplanClassHook mm = cplan_conv_mm_helper(c, i, name);
+  buf_puts(b, "if (!");
+  emit_cells_answer(c, &live, b);
+  buf_puts(b, ") { ");
+  if (below.mi >= 0 || builtin) {
+    if (undef) { buf_puts(b, "if (!"); emit_cells_answer(c, &gone, b); buf_puts(b, ") { "); }
+    if (below.mi >= 0) {
+      buf_printf(b, "if (!v.v.p) return %s; return ", asked);
+      emit_conv_row_call(c, below, b);
+      buf_puts(b, "; ");
+    }
+    else buf_puts(b, "return sp_box_nil(); ");
+    if (undef) buf_puts(b, "} ");
+  }
+  if (undef || (below.mi < 0 && !builtin)) {
+    if (mm.mi >= 0) {
+      buf_printf(b, "if (!v.v.p) return %s; sp_RbVal _mr = ", asked);
+      emit_conv_row_call(c, mm, b);
+      buf_printf(b, "; if (_mr.tag == SP_TAG_SYM && _mr.v.i == %d) return sp_box_nil(); return _mr; ", comp_sym_intern(c, "__mmc_none"));
+    }
+    else buf_puts(b, "return sp_box_nil(); ");
+  }
+  buf_puts(b, "} ");
+}
 /* (a value with no payload asks whether its class has an arm: sp_poly_cls_has_to_a) */
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
@@ -17620,7 +17663,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       }
       /* (one the program has taken away is not there for the question either) */
       buf_printf(b, "    case %d: {\n      ", i);
-      emit_conv_row_live(c, i, "to_a", "return sp_box_nil();", b);
+      emit_conv_row_mm(c, i, "to_a", "sp_box_bool(1)", b);
       buf_puts(b, "if (!v.v.p) return sp_box_bool(1);\n");
       char callx[1024];
       /* a value-type class is passed by value, not behind a pointer */
@@ -17852,7 +17895,7 @@ static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
     /* (one the program has taken away is not there for the question either, nor is one made of method_missing a to_ary
        the class is known to have) */
     buf_printf(b, "    case %d: ", i);
-    emit_conv_row_live(c, i, "to_ary", "return sp_box_nil();", b);
+    emit_conv_row_mm(c, i, "to_ary", "sp_box_nil()", b);
     buf_printf(b, "if (!v.v.p) return %s; ", cplan_made_to_ary(c, mi) ? "sp_box_nil()" : "sp_box_bool(1)");
     if (flag >= 0) {
       /* (a to_ary a run-time condition defines: none where its branch did not run, which keeps the object) */

@@ -4655,6 +4655,16 @@ void emit_block_lead(Compiler *c, int body, int n, Buf *b, int indent) {
   emit_lead_stmts(c, body, n, b, indent);
 }
 
+/* The body below is the iterator's own C loop's, so its `next` leaves only
+   the frames opened inside it: unwinding to an enclosing base popped the
+   method's rescue on every turn, or ran its ensure and left the loop. The
+   value of that `next` is dropped, not an enclosing block's answer. */
+static CgLoopState iter_loop_enter(void) {
+  CgLoopState sv = cg_loop_enter();
+  g_cg.loop.next_var = NULL; g_cg.loop.next_ty = TY_UNKNOWN; g_cg.loop.next_handle = 0;
+  return sv;
+}
+
 /* A step's whole body as statements, its answer dropped, inside the
    iterator's own C loop (a `next` is its `continue`): the block's locals
    reset, then the body, with its own redo label after that setup. */
@@ -4662,11 +4672,13 @@ void emit_iter_step_body(Compiler *c, int block, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  CgLoopState sv_loop = iter_loop_enter();
   emit_step_polls(c, body, b, indent);
   emit_block_locals_reset(c, block, b, indent);
   int rd_lbl = emit_iter_step_stmts(c, body, b, indent, NULL);
   if (bn > 0) emit_stmt(c, bb[bn - 1], b, indent);
   if (rd_lbl) g_cg.fn.redo_depth--;
+  cg_loop_leave(sv_loop);
 }
 
 /* A dispatch's builtin arm reads its RECEIVER as no object of the
@@ -4685,6 +4697,7 @@ void step_arm_end(Compiler *c, int tok) {
    locals' reset, the statements), with the body's own redo label after
    that setup (g_redo_pending), where it had none. */
 void emit_iter_loop_stmts(Compiler *c, int body, Buf *b, int indent) {
+  CgLoopState sv_loop = iter_loop_enter();
   emit_step_polls(c, body, b, indent);
   int lbl = (body >= 0 && vp_first_jump(c->nt, body, VJ_REDO) >= 0) ? redo_label_push(body) : 0;
   if (lbl) g_redo.pending = lbl;
@@ -4692,6 +4705,7 @@ void emit_iter_loop_stmts(Compiler *c, int body, Buf *b, int indent) {
   emit_stmts(c, body, b, indent);
   step_arm_end(c, arm);
   if (lbl) g_cg.fn.redo_depth--;
+  cg_loop_leave(sv_loop);
 }
 
 /* Does block `block` need the step's frame: a `next` or a `redo` of its

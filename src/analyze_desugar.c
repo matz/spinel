@@ -46895,8 +46895,10 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     }
     int recv_read = s.recv;
     int generic = id;
-    /* A dynamic send's arms share one receiver node; clone it so mutating arms stay isolated. */
-    if (nt_int(nt, id, "dyn_arm", 0) && s.recv >= 0) {
+    /* A dynamic send's arms share one receiver node; clone it so mutating arms stay isolated. One whose evaluation acts
+       stays the send's own node, which the emitter runs once and holds for the arms (emit_dsend_hold_recv): a copy of it
+       would run again */
+    if (nt_int(nt, id, "dyn_arm", 0) && s.recv >= 0 && !subtree_has_side_effect(c, s.recv)) {
       int rbase = nt->count;
       int rc = nt_clone_subtree(nt, s.recv);
       if (rc < 0) continue;

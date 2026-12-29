@@ -5900,6 +5900,14 @@ spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclas
 spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later_module.rb [promote] rc=1
 spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_constant_path_two_writes.rb [default] rc=1
+spinel: test/reject/superclass_constant_path_two_writes.rb:10: class User < Held: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_path_two_writes.rb [promote] rc=1
+spinel: test/reject/superclass_constant_path_two_writes.rb:10: class User < Held: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_two_writes.rb [default] rc=1
+spinel: test/reject/superclass_constant_two_writes.rb:10: class User < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_two_writes.rb [promote] rc=1
+spinel: test/reject/superclass_constant_two_writes.rb:10: class User < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_from_maker_arg_later.rb [default] rc=1
 spinel: test/reject/superclass_from_maker_arg_later.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_from_maker_arg_later.rb [promote] rc=1

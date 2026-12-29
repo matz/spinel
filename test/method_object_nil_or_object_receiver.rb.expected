@@ -1,0 +1,41 @@
+"base1"
+"kid"
+""
+NilClass
+Base
+Kid
+{n: 4}
+{}
+[:and, 1]
+false
+1
+:mine
+true
+"#<Base 4>"
+"nil"
+[:own, 9]
+NameError: undefined method 'own' for class 'NilClass'
+[5]
+[]
+[]
+UnboundMethod
+nil
+[[7], [8]]
+:plain
+[:object, NilClass]
+Object
+Plain
+[:nil_seen, 1]
+-2
+[[:req, :x], [:opt, :y], [:rest, :r], [:key, :k], [:block, :b]]
+Plain
+:seen
+true
+:seen
+[:plain_seen, 1, 1, [], 2]
+[:plain_seen, 1, 2, [3], 4]
+[:plain_seen, 5, 1, [], 2]
+[[:plain_seen, 6, 1, [], 2]]
+wrong number of arguments (given 0, expected 1+)
+true
+true

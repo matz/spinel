@@ -13352,6 +13352,69 @@ static const char *bam_object_mixin(Compiler *c, int id, int k, const char *sym)
   return hidden ? NULL : en ? "Enumerable" : "Comparable";
 }
 
+static const char *bam_root_owner(Compiler *c, int call, const char *cls, const char *sym);
+static int bam_shows_nil(Compiler *c, int v, int depth);
+/* Is nil what a call hands parameter pi of the method s, or its default? */
+static int bam_param_shows_nil(Compiler *c, const Scope *s, int pi, int depth) {
+  const NodeTable *nt = c->nt;
+  if (s->pdefault && s->pdefault[pi] >= 0 && bam_shows_nil(c, s->pdefault[pi], depth + 1)) return 1;
+  if (!s->name || pi >= s->nparams || pi == s->rest_idx || pi == s->kwrest_idx) return 0;
+  for (int id = an_calls_named_first(c, sp_streq(s->name, "initialize") ? "new" : s->name); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (pi < an && !nt_argv_has(nt, av, pi + 1, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) && bam_shows_nil(c, av[pi], depth + 1)) return 1;
+  }
+  return 0;
+}
+/* Does the program show a nil in the value v: one written there, in an arm of an if, or in what a variable is written
+   or a parameter is handed? A value it does not show one in answers 0, though it may hold one. */
+static int bam_shows_nil(Compiler *c, int v, int depth) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || depth > 4) return 0;
+  switch (nt_kind(nt, v)) {
+  case NK_NilNode: return 1;
+  case NK_IfNode: case NK_UnlessNode: {
+    int el = nt_ref(nt, v, nt_kind(nt, v) == NK_IfNode ? "subsequent" : "else_clause");
+    if (el < 0 && nt_kind(nt, v) == NK_IfNode) el = nt_ref(nt, v, "else_clause");
+    return el < 0 || bam_shows_nil(c, nt_ref(nt, v, "statements"), depth + 1) || bam_shows_nil(c, el, depth + 1);
+  }
+  case NK_ElseNode: return bam_shows_nil(c, nt_ref(nt, v, "statements"), depth);
+  case NK_ParenthesesNode: return bam_shows_nil(c, nt_ref(nt, v, "body"), depth);
+  case NK_StatementsNode: {
+    int n = 0; const int *b = nt_arr(nt, v, "body", &n);
+    return n > 0 && bam_shows_nil(c, b[n - 1], depth);
+  }
+  case NK_LocalVariableReadNode: {
+    const char *nm = nt_str(nt, v, "name");
+    Scope *s = comp_scope_of(c, v);
+    if (!s || !nm) return 0;
+    for (int i = 0; i < s->nparams; i++)
+      if (s->pnames[i] && sp_streq(s->pnames[i], nm) && bam_param_shows_nil(c, s, i, depth)) return 1;
+    NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w)
+      if (sp_streq(nt_str(nt, w, "name"), nm) && comp_scope_of(c, w) == s && bam_shows_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+    return 0;
+  }
+  case NK_InstanceVariableReadNode: {
+    const char *nm = nt_str(nt, v, "name");
+    Scope *s = comp_scope_of(c, v);
+    NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
+      Scope *ws = nm && sp_streq(nt_str(nt, w, "name"), nm) ? comp_scope_of(c, w) : NULL;
+      if (ws && s && ws->class_id == s->class_id && bam_shows_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+    }
+    return 0;
+  }
+  default: return 0;
+  }
+}
+/* Is capture id, `r.method(:sym)`, of an object of a class of the program's that has its own sym, or of nil, whose
+   builtin class has a sym as well? */
+static int bam_nil_answers_too(Compiler *c, int id, int r, TyKind rt) {
+  const char *sym = sp_streq(nt_str(c->nt, id, "name"), "method") ? method_sym_arg(c, id) : NULL;
+  int k = ty_object_class(rt);
+  if (!sym || !sym[0] || sym[0] == '_' || k < 0 || nt_kind(c->nt, r) == NK_SelfNode) return 0;
+  if (!builtin_instance_method_known("NilClass", sym) && !builtin_object_method_known(sym) && !bam_root_owner(c, id, "NilClass", sym) &&
+      cplan_builtin_reopen_def(c, id, "NilClass", sym, NULL) == -1) return 0;
+  return call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0 && bam_shows_nil(c, r, 0);
+}
 /* Pre-compute receiver type and class-value reflection reader id for capture `id`
    before wrapper synthesis adds scopes/nodes. */
 static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out) {
@@ -13367,6 +13430,9 @@ static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out)
       an_store_call_name(method_sym_arg(c, id)) && comp_scope_of(c, r) &&
       local_proc_literal_param_of(c, comp_scope_of(c, r), nt_str(nt, r, "name")) >= 0)
     rt = TY_POLY;
+  /* (an object that may be nil, of a method nil answers too, `def of(l) = l.method(:to_a)` called with a Base and with
+     nil: nil's own method where it is nil, which only the boxed receiver's wrapper tells) */
+  if (ty_is_object(rt) && bam_nil_answers_too(c, id, r, rt)) rt = TY_POLY;
   if (bam_block_param_rewritten(c, r)) rt = TY_POLY;
   if (ty_is_array(rt) && bam_enum_yielder_read(c, r)) rt = TY_POLY;
   if (rt == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method")) {

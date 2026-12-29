@@ -5891,10 +5891,11 @@ static int te_size_block(const NodeTable *nt, int id) {
    dropped as before. */
 static int desugar_to_enum_size_blocks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int changed = 0, n0 = nt->count;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
     const char *nm = nt_str(nt, id, "name");
-    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    int blk = nt_ref(nt, id, "block");
     if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for")) || nt_int(nt, id, "te_size", 0)) continue;
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int bp = nt_ref(nt, blk, "parameters");
@@ -15413,7 +15414,8 @@ static int expand_literal_splat_args(Compiler *c) {
       if (call_target(c, id, -1, nm, CT_TOP | CT_INCLUDED, NULL) >= 0)
         continue;   /* a user method: native splat path */
     }
-    else {
+    /* (a send takes any count, whatever its receiver comes to: its name is among them) */
+    else if (!is_send_family(nm) || send_family_user_answers(c, id, recv, nm)) {
       TyKind rt = infer_type(c, recv);
       /* (a class's exec block binds its parameters from plain positionals,
          desugar_class_eval_value; class_eval's block takes none) */
@@ -20115,6 +20117,8 @@ static int demr_rewrite_find_all(Compiler *c, NodeTable *nt, int id, const char 
       an_reopen_owner(c, id, frt == TY_RANGE ? CORE_RANGE : fa_enum ? CORE_ENUMERATOR : CORE_ARRAY) < 0 &&
       !(fa_enum && an_reopen_owner_named(c, id, CORE_ENUMERATOR, "select") >= 0)) {
     nt_node_set_str(nt, id, "name", "select");
+    /* (on self it is the Array's select, not Kernel's: desugar_self_kernel_call) */
+    if (frc >= 0 && nt_kind(nt, frc) == NK_SelfNode) nt_node_set_int(nt, id, "self_kfn", 1);
     /* a blockless one's Enumerator still says find_all */
     if (nt_ref(nt, id, "block") < 0) nt_node_set_str(nt, id, "enum_label", "find_all");
     else nt_node_set_str(nt, id, "written_name", "find_all");   /* (an_blockless_arm_name) */
@@ -24571,6 +24575,30 @@ static int te_own_class(Compiler *c, int id, int k, const char *nm) {
   if (comp_class_is_module(c, ci) || !(reopen || ci->instantiated || ci->ctor_reachable) || is_object_base_name(ci->name)) return 0;
   return te_own_runs(c, call_target(c, id, k, nm, reopen ? CT_OWN : CT_METHODS, NULL)) && poly_recv_may_be(c, id, k);
 }
+/* Undo desugar_to_enum_size_blocks on call id when the receiver's own
+   to_enum or enum_for answers it: restore the wrapped block from the
+   appended lambda argument back onto id and neutralize the wrapper call. */
+static int te_restore_size_block(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int szb = te_size_block(nt, id);
+  if (szb < 0 || nt_kind(nt, szb) != NK_CallNode) return 0;
+  int blk = nt_ref(nt, szb, "block");
+  if (blk < 0) return 0;
+  int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
+  if (ac < 2 || av0[ac - 1] != szb) return 0;
+  int args = nt_ref(nt, id, "arguments");
+  if (args >= 0) {
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac - 1));
+    for (int j = 0; j < ac - 1; j++) av[j] = av0[j];
+    nt_node_set_arr(nt, args, "arguments", av, ac - 1);
+    free(av);
+  }
+  nt_node_set_ref(nt, szb, "block", -1);
+  nt_node_set_type(nt, szb, "NilNode");
+  nt_node_set_ref(nt, id, "block", blk);
+  nt_node_set_int(nt, id, "te_size", 0);
+  return 1;
+}
 /* `x.to_enum(:m)` on a value whose class the run gives, where some class it can be has a to_enum of its own:
 
      (__tenumr = x; __tenumr.instance_of?(K1) || ... ? __tenumr.to_enum(:m) : __tenumr.to_enum(:m))
@@ -24580,6 +24608,7 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count, cond = -1;
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), args = nt_ref(nt, id, "arguments");
+  int is_sz = nt_int(nt, id, "te_size", 0);
   char rn[64]; snprintf(rn, sizeof rn, "__tenumr_%s", comp_node_tag(c, id));
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].name || !te_own_class(c, id, k, nm)) continue;
@@ -24594,6 +24623,11 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   int kernel = te_call(nt, te_lvread(nt, rn), name, args, blk);
   nt_node_set_int(nt, own, "te_own_arm", 1);
   nt_node_set_int(nt, kernel, "te_own_arm", 2);
+  if (is_sz) {
+    nt_node_set_int(nt, own, "te_size", 1);
+    nt_node_set_int(nt, kernel, "te_size", 1);
+    nt_node_set_int(nt, id, "te_size", 0);
+  }
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, kernel, 1);
   nt_set_safe_nav(nt, id, 0);
   int stmts[2] = { te_lvwrite(nt, rn, recv), disp_choose(nt, cond, own, kernel) };
@@ -24606,6 +24640,7 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   nt_node_set_ref(nt, id, "arguments", -1);
   nt_node_set_ref(nt, id, "block", -1);
   comp_stamp_nodes_from(c, base, id);
+  if (is_sz) te_restore_size_block(c, own);
   Scope *es = comp_scope_of(c, id);
   if (es) scope_local_intern(es, rn);
   return 1;
@@ -24617,6 +24652,24 @@ static int te_own_answers(Compiler *c, int id, TyKind rt) {
   if (!nt_int(c->nt, id, "te_written", 0)) return 0;
   const char *nm = nt_str(c->nt, id, "name");
   if (te_own_runs(c, cplan_root_method(c, id, "Object", nm, NULL))) return 1;
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv))) {
+    int ck = const_node_class_index(c, recv);
+    if (ck >= 0 && te_own_runs(c, call_target(c, id, ck, nm, CT_CMETHOD | CT_METHODS, NULL))) return 1;
+  }
+  if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
+    Scope *es = comp_scope_of(c, id);
+    if (es && es->class_id >= 0 && es->is_cmethod &&
+        te_own_runs(c, call_target(c, id, es->class_id, nm, CT_CMETHOD | CT_METHODS, NULL)))
+      return 1;
+    if (es && es->class_id < 0 && !es->is_cmethod &&
+        te_own_runs(c, call_target(c, id, -1, nm, CT_TOP, NULL)))
+      return 1;
+  }
+  if (rt == TY_CLASS) {
+    for (int ck = 0; ck < c->nclasses; ck++)
+      if (te_own_runs(c, call_target(c, id, ck, nm, CT_CMETHOD | CT_METHODS, NULL))) return 1;
+  }
   if (rt == TY_POLY) return te_own_split(c, id, nm) ? 2 : 0;
   int k = ty_is_object(rt) ? ty_object_class(rt) : core_of_type(rt) >= 0 ? comp_core_class(c, core_of_type(rt)) : -1;
   return k >= 0 && te_own_runs(c, call_target(c, id, k, nm, CT_METHODS, NULL));
@@ -24649,6 +24702,7 @@ static int desugar_to_enum(Compiler *c) {
     else rt = (es && es->class_id >= 0 && !es->is_cmethod) ? ty_object(es->class_id) : TY_UNKNOWN;
     int own = te_own_answers(c, id, rt);
     if (own == 2) changed = 1;
+    if (own == 1 && szb >= 0 && te_restore_size_block(c, id)) changed = 1;
     if (own) continue;
     int self_recv = recv < 0 ||
                     (nt_kind(nt, recv) == NK_SelfNode);
@@ -24668,6 +24722,7 @@ static int desugar_to_enum(Compiler *c) {
       int empty = ast_args(nt, NULL, 0);
       nt_node_set_ref(nt, id, "arguments", empty);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
+      if (szb >= 0) nt_node_set_int(nt, id, "te_size", 0);
       comp_grow_node_arrays(c);
       c->nscope[empty] = c->nscope[id];
       changed = 1;
@@ -24758,6 +24813,7 @@ static int desugar_to_enum(Compiler *c) {
         nt_node_set_arr(nt, empty, "arguments", ac2 > 1 ? av2 + 1 : NULL, ac2 > 1 ? ac2 - 1 : 0); }
       nt_node_set_ref(nt, id, "arguments", empty);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
+      if (szb >= 0) nt_node_set_int(nt, id, "te_size", 0);
       comp_grow_node_arrays(c);
       c->nscope[empty] = c->nscope[id];
       changed = 1;
@@ -24804,6 +24860,7 @@ static int desugar_to_enum(Compiler *c) {
       int newargs = ast_args(nt, rest, ac > 1 ? ac - 1 : 0);
       nt_node_set_ref(nt, id, "arguments", newargs);
       if (has_block) nt_node_set_ref(nt, id, "block", -1);
+      if (szb >= 0) nt_node_set_int(nt, id, "te_size", 0);
       comp_grow_node_arrays(c);
       c->nscope[newargs] = c->nscope[id];
       free(rest);
@@ -33093,6 +33150,25 @@ int kwh_never_empty(const NodeTable *nt, int kwh) {
   }
   return 0;
 }
+
+static int splat_scope_takes_keywords(const NodeTable *nt, const Scope *s) {
+  int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
+  if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+  return kn > 0 || s->kwrest_idx >= 0;
+}
+/* The names a method that call name nm reaches may be written under: nm, and what an alias of nm leads to in the class
+   that has it (`alias collect_concat flat_map` makes no def collect_concat). The caller frees out */
+static void splat_written_names(Compiler *c, const char *nm, ANameHash *out) {
+  anh_add(out, nm);
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    int side = 0;   /* 1: an instance's alias, 2: the class's */
+    for (int i = 0; i < ci->naliases; i++)
+      if (sp_streq(ci->alias_new[i], nm)) side |= ci->alias_sg && ci->alias_sg[i] ? 2 : 1;
+    const char *to[2] = { side & 1 ? comp_resolve_alias(c, k, nm) : NULL, side & 2 ? comp_resolve_cm_alias_ex(c, k, nm, NULL) : NULL };
+    for (int j = 0; j < 2; j++) if (to[j] && !anh_has(out, to[j])) anh_add(out, to[j]);
+  }
+}
 /* Account for one user scope's positional/keyword/rest arity in the dispatch
    range. Returns 0 when the scope cannot be covered by fixed-length arms. */
 static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, SplatDispPlan *P) {
@@ -33103,9 +33179,7 @@ static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, Spl
     return 0;
   if (s->rest_idx >= 0) P->urest = 1;
   P->nuser++;
-  int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
-  if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
-  if (kn > 0 || s->kwrest_idx >= 0) P->ukw = 1;
+  if (splat_scope_takes_keywords(nt, s)) P->ukw = 1;
   /* (a keyword, required or not, and a `**kw` are no positionals: neither count takes them) */
   int req, npos;
   positional_arity(c, s, &req, &npos);
@@ -33114,30 +33188,29 @@ static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, Spl
   if (npos > P->hi) P->hi = npos;
   return 1;
 }
-
-/* Widen P->lo..P->hi to cover any program method of the same name that the
-   receiver may reach. Returns 0 when a matching user method forces the call
-   to keep its splat. */
-static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
+/* ...the methods of the program's called by one of `names` */
+static int splat_widen_named(Compiler *c, SplatDispPlan *P, const ANameHash *names) {
   NodeTable *nt = (NodeTable *)c->nt;
   int id = P->id, recv = P->recv;
   const char *cnm = P->cnm;
-  /* A String's builtins take each argument in a slot of its own and none
-     spreads a splat: past the cap a dynamic send's capped name raises as the
-     listed variadic names do. */
-  if (P->variadic == 2 && P->odyn && infer_type(c, recv) == TY_STRING) P->variadic = 1;
-  P->blo = P->lo;
-  P->bhi = P->hi;
-  P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
-  P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || an_kernel_fn_own_call(c, id, cnm));
-  if (P->variadic == 2 || P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
-      cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
+  /* (any count reaches a method through the kept splat, so there is no count to widen; its keywords stay keywords) */
+  if (P->variadic == 2) {
+    for (int si = 0; si < c->nscopes && !P->ukw; si++) {
+      const Scope *s = &c->scopes[si];
+      P->ukw = s->name && anh_has(names, s->name) && splat_scope_takes_keywords(nt, s);
+    }
     return 1;
-  size_t cl = strlen(cnm);
+  }
   int on_kernel = splat_call_on_kernel(nt, id);
   for (int si = 0; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (!s->name || !sp_streq(s->name, cnm)) continue;
+    if (!s->name || !anh_has(names, s->name)) continue;
+    /* (a builtin takes no splat whole under its own name for the one written: a receiver that may be one keeps its
+       arms, which pass the keywords on) */
+    if ((s->rest_idx >= 0 || s->kwrest_idx >= 0) && !sp_streq(s->name, cnm) && !(recv >= 0 && ty_is_object(infer_type(c, recv)))) {
+      if (splat_scope_takes_keywords(nt, s)) P->ukw = 1;
+      continue;
+    }
     if (on_kernel && !splat_scope_on_kernel(c, s)) continue;
     if (recv >= 0 && !s->is_cmethod && class_is_string_sub(c, s->class_id) &&
         (infer_type(c, recv) == TY_STRING || splat_recv_is_to_str_of_self(nt, recv) ||
@@ -33150,20 +33223,21 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
     if (P->spec && splat_fw_same_scope(nt, s)) continue;
     if (splat_fiber_raise(c, recv, cnm) && !an_fiber_raise_scope(c, si)) continue;
     int cdisp = s->def_node >= 0 && nt_pass_flag(nt, s->def_node, NT_PF_COND_DISPATCH) && s->entry == ENTRY_NONE;
-    int crd = splat_class_reader_entry(s, cnm);
+    int crd = splat_class_reader_entry(s, s->name);
     if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED || cdisp || crd) {
       int to[VER_MAX_ARMS + 1], ntgt = cdisp ? 0 : ver_entry_targets(c, si, to, NULL);
+      size_t nl = strlen(s->name);
       for (int sj = 0; cdisp && sj < c->nscopes && ntgt < VER_MAX_ARMS; sj++) {
         const Scope *a = &c->scopes[sj];
-        if (a->class_id == s->class_id && a->is_cmethod == s->is_cmethod && a->name && !strncmp(a->name, cnm, cl) &&
-            a->name[cl] == '#' && a->def_node >= 0 && nt_pass_flag(nt, a->def_node, NT_PF_COND_ARM))
+        if (a->class_id == s->class_id && a->is_cmethod == s->is_cmethod && a->name && !strncmp(a->name, s->name, nl) &&
+            a->name[nl] == '#' && a->def_node >= 0 && nt_pass_flag(nt, a->def_node, NT_PF_COND_ARM))
           to[ntgt++] = sj;
       }
       for (int ti = 0; ti < ntgt; ti++) {
         int tm = to[ti];
         if (tm < 0 || tm == si) continue;
         Scope *ts = &c->scopes[tm];
-        if (ts->name && sp_streq(ts->name, cnm)) continue;
+        if (ts->name && sp_streq(ts->name, s->name)) continue;
         if (ts->entry != ENTRY_NONE || ts->kwrest_idx >= 0) return 0;
         if (!splat_widen_one_scope(c, nt, ts, P)) return 0;
       }
@@ -33196,6 +33270,33 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
     else if (!P->bxl) return 0;
   }
   return 1;
+}
+
+/* Widen P->lo..P->hi to cover any program method of the same name that the
+   receiver may reach. Returns 0 when a matching user method forces the call
+   to keep its splat. */
+static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int id = P->id, recv = P->recv;
+  const char *cnm = P->cnm;
+  /* A String's builtins take each argument in a slot of its own and none
+     spreads a splat: past the cap a dynamic send's capped name raises as the
+     listed variadic names do. */
+  if (P->variadic == 2 && P->odyn && infer_type(c, recv) == TY_STRING) P->variadic = 1;
+  P->blo = P->lo;
+  P->bhi = P->hi;
+  P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
+  P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || an_kernel_fn_own_call(c, id, cnm));
+  if (P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
+      cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
+    return 1;
+  /* (a method of the program's is reached by the name written: `detect` is find by here, which finds no def detect) */
+  const char *written = nt_str(nt, id, "orig_name");
+  ANameHash names = {0};
+  splat_written_names(c, written ? written : cnm, &names);
+  int ok = splat_widen_named(c, P, &names);
+  anh_free(&names);
+  return ok;
 }
 
 /* Hold the receiver, non-leaf / mutation-sensitive arguments, splat operand,

@@ -18755,6 +18755,44 @@ __attribute__((noinline)) static void infer_recv_chain(Compiler *c, int id) {
   free(links);
 }
 
+/* A change of the node table is a change of the scopes of the nodes it
+   edited (NodeTable.edited): an answer records its own scope and each it
+   reads through a lookup, and moving every owner for each edit ended
+   every kept answer, most of a large program's misses. A node appended
+   since the last look was in no answer, nor is a tree a probe took apart
+   and put back; an edit past the list, of a node in no scope or from
+   outside the table moves every owner as before. An inference notes them on
+   its way in; a pass that counts the owners' moves notes them ahead of its
+   count, so that an edit made before it is not taken for its own. */
+static unsigned long g_nt_seen;   /* NodeTable.edits + version at the last look */
+__attribute__((noinline)) static void infer_take_tree_edits(Compiler *c, NodeTable *ent, unsigned long nt_now) {
+  static int nt_seen_count;
+  g_nt_seen = nt_now;
+  /* (a node a probe has taken apart, or the tree it put back as it was:
+     every owner moves as for any edit, but the move is a transient one) */
+  unsigned long net = ent->edits - g_nt_transient_edits + ent->version;
+  g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
+  if (!g_cver.transient) g_nt_real_seen = net;
+  if (!g_cver.transient) g_imemo_edit_ver = ++comp_ty_edits;
+  int every = g_cver.transient || ent->edited_over;
+  for (int i = 0; i < ent->nedited && !every; i++) {
+    int x = ent->edited[i];
+    if (x >= nt_seen_count) continue;
+    Scope *sc = comp_scope_of(c, x);
+    if (!sc) every = 1;
+    else comp_touch_scope((int)(sc - c->scopes));
+  }
+  if (every) comp_touch_global_r(2);
+  g_cver.transient = 0;
+  nt_edited_reset(ent);
+  nt_seen_count = ent->count;
+}
+void infer_note_tree_edits(Compiler *c) {
+  NodeTable *ent = (NodeTable *)c->nt;
+  unsigned long nt_now = ent->edits + ent->version;
+  if (nt_now != g_nt_seen) infer_take_tree_edits(c, ent, nt_now);
+}
+
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
@@ -18786,38 +18824,7 @@ TyKind infer_type(Compiler *c, int id) {
   /* the node table's version too: an edit that bumps only it (a rename
      added without its `edits`, #9179's temporary one) still ends what the
      memo holds */
-  /* A change of the node table is a change of the scopes of the nodes it
-     edited (NodeTable.edited): an answer records its own scope and each it
-     reads through a lookup, and moving every owner for each edit ended
-     every kept answer, most of a large program's misses. A node appended
-     since the last look was in no answer, nor is a tree a probe took apart
-     and put back; an edit past the list, of a node in no scope or from
-     outside the table moves every owner as before. */
-  static unsigned long nt_seen;
-  static int nt_seen_count;
-  NodeTable *ent = (NodeTable *)c->nt;
-  unsigned long nt_now = ent->edits + ent->version;
-  if (nt_now != nt_seen) {
-    nt_seen = nt_now;
-    /* (a node a probe has taken apart, or the tree it put back as it was:
-       every owner moves as for any edit, but the move is a transient one) */
-    unsigned long net = ent->edits - g_nt_transient_edits + ent->version;
-    g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
-    if (!g_cver.transient) g_nt_real_seen = net;
-    if (!g_cver.transient) g_imemo_edit_ver = ++comp_ty_edits;
-    int every = g_cver.transient || ent->edited_over;
-    for (int i = 0; i < ent->nedited && !every; i++) {
-      int x = ent->edited[i];
-      if (x >= nt_seen_count) continue;
-      Scope *sc = comp_scope_of(c, x);
-      if (!sc) every = 1;
-      else comp_touch_scope((int)(sc - c->scopes));
-    }
-    if (every) comp_touch_global_r(2);
-    g_cver.transient = 0;
-    nt_edited_reset(ent);
-    nt_seen_count = ent->count;
-  }
+  infer_note_tree_edits(c);
   unsigned long edits = infer_memo_edits(c) + (unsigned long)comp_table_gen + (unsigned long)comp_vis_gen +
                         (unsigned long)c->scope_edit_gen + (unsigned long)g_imemo_grp_gen + g_imemo_recursion_cuts;
   int in_probe = g_nt_probe_depth > 0;

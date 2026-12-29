@@ -192,10 +192,13 @@ module Fluxpinel
         wants = []
         refusals.each do |refusal|
           rule = Rules.for(refusal)
-          return [nil, "#{NO_RULE}#{refusal.place}: #{refusal.why}"] if rule.nil?
           file = stage.original(refusal.file)
+          # spinel names a file of the stage that is a link by its real
+          # path: the reason has the file as the user names it
+          place = file && refusal.file.start_with?("/") ? "#{stage.label(file)}:#{refusal.line}" : refusal.place
+          return [nil, "#{NO_RULE}#{place}: #{refusal.why}"] if rule.nil?
           return [nil, "#{refusal.place} is not in a file of the program"] if file.nil?
-          wants << Want.new(rule, file, refusal.line, refusal.place, *rule.target(refusal))
+          wants << Want.new(rule, file, refusal.line, place, *rule.target(refusal))
         end
         rewrite(stage, wants, first)
       end

@@ -4567,6 +4567,8 @@ static void emit_poly_cases_include(Compiler *c, int cop, const char *name, cons
 
   TyKind at = repr_as_ty(c, T->argv[0]);
   if ((oint_kind(at) || ty_is_string(at)) && T->atmp_ty[0] == TY_POLY) at = TY_POLY;
+  /* (keywords are held as a Hash of the dispatch's own, whatever Hash the argument is typed) */
+  if (nt_kind(c->nt, T->argv[0]) == NK_KeywordHashNode) at = T->atmp_ty[0];
   const int open_eq = g_cgp.prim_eq_open && member_alias;
   switch (at) {
   case TY_INT:

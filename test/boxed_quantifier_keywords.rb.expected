@@ -1,0 +1,22 @@
+[true, false, false, true]
+[true, true, false, true]
+[true, true, false, false]
+[false, true, true, false]
+[false, false, true, false]
+[false, false, true, false]
+[[:any?, [], {k: 1}], [:all?, [], {k: 1}], [:none?, [], {k: 1}], [:one?, [], {k: 1}]]
+say s
+[:any?, [], {k: "s", "j" => 2}]
+[:any?, [], {k: 1}]
+[true, false, false, true]
+say s
+false
+true
+[false, false, true, false]
+say s
+true
+false
+[false, false, true, false]
+say s
+false
+false

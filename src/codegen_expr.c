@@ -4263,7 +4263,17 @@ static int emit_const_path_value(Compiler *c, int id, Buf *b, Buf *checks, const
   HolderRef cph;
   LocalVar *cpcv = holder_const(c, id, nm, &cph) ? cph.lv : NULL;
   if (cpcv && !const_path_reaches_leaf_const(c, id)) cpcv = NULL;
-  if (cpcv && const_alias_reads_as_class(c, id)) cpcv = NULL;
+  if (cpcv && const_alias_reads_as_class(c, id)) {
+    /* (a builtin's alias names it, whatever else has the constant's name in another body) */
+    const char *abn = const_node_class_index(c, id) < 0 ? const_node_builtin_name(c, id) : NULL;
+    if (abn) {
+      emit_const_read_open(c, id, NULL, b);
+      emit_builtin_class_value(c, abn, b);
+      emit_const_read_close(c, id, NULL, b);
+      return 1;
+    }
+    cpcv = NULL;
+  }
   if (cptr && (cpcv || const_path_on_class_value(c, id, par_t))) {
     char sref[40]; snprintf(sref, sizeof sref, "(*_p%d)", cptr);
     if (slot) buf_printf(b, "_p%d", cptr);

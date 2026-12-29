@@ -552,12 +552,8 @@ static inline int ty_is_builtin_ptr(TyKind t) {
 /* Kinds whose C representation is a struct passed by value (ty_traits_of). */
 int ty_is_struct_valued(TyKind t);
 
-/* Checked compiler allocators: exit(1) with an OOM message on allocation failure. */
-void *sp_xmalloc(size_t n);
-void *sp_xcalloc(size_t n, size_t sz);
-void *sp_xrealloc(void *ptr, size_t n);
-char *sp_xstrdup(const char *s);
-void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz);
+/* Checked compiler allocators (sp_xalloc.h). */
+#include "sp_xalloc.h"
 
 /* A name composed by a format (`"%s="`, `"@%s"`, `"%s::%s"`): in the
    struct's own bytes when it fits, else on the heap, so a long name (a

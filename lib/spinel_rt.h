@@ -14006,6 +14006,7 @@ static SP_O0_INLINE sp_PolyArray *sp_poly_to_a_arr(sp_RbVal v) { return sp_poly_
    Array) but none of the Enumerable methods, so it is m's NoMethodError, as
    anything else that is no collection is */
 sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok);
+sp_PolyArray *sp_queue_init_items(sp_RbVal v);
 /* A boxed receiver of the Enumerable method `m` that answers an Enumerator
    (each_entry, reverse_each, ...): a value that is no collection is m's
    NoMethodError when the call is made, where the Enumerator walked it as

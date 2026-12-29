@@ -13800,6 +13800,59 @@ sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) { v = s
   return NULL;
 }
 
+/* Queue.new(items): convert items via to_a to an Array, accepting Array
+   instances directly and raising TypeError for non-Array to_a results or
+   values lacking to_a. */
+sp_PolyArray *sp_queue_init_items(sp_RbVal v) {
+  v = sp_arr_res(v);
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_NIL) return sp_PolyArray_new();
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))
+    return sp_poly_to_poly_array(v);
+  if (v.tag == SP_TAG_OBJ && v.v.p) {
+    if ((v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT) &&
+        ((sp_Object *)v.v.p)->singleton_to_a) {
+      sp_RbVal a = ((sp_Object *)v.v.p)->singleton_to_a(v);
+      if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))
+        return sp_poly_to_poly_array(a);
+      const char *cn = v.cls_id == SP_BUILTIN_BASIC_OBJECT ? "BasicObject" : "Object";
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_a gives %s)",
+        cn, cn, sp_poly_class_name(a)));
+    }
+    if (sp_poly_cls_has_to_a(v)) {
+      sp_RbVal a = sp_obj_to_a_fn(v);
+      if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))
+        return sp_poly_to_poly_array(a);
+      const char *cn = sp_poly_class_name(v);
+      sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_a gives %s)",
+        cn, cn, sp_poly_class_name(a)));
+    }
+    if (v.cls_id == SP_BUILTIN_TIME && v.v.p)
+      return sp_poly_to_a_call(v);
+    if (v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p)
+      return sp_MatchData_to_a((sp_MatchData *)v.v.p);
+    if (v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p)
+      sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 1);
+    if (sp_poly_is_hash_kind(v.cls_id) ||
+        v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
+        v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_TIME_RANGE)
+      return sp_enum_items_from(v);
+    if (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
+      return sp_enum_to_a_boxed(v);
+    if (sp_obj_to_h_fn && sp_poly_kind_of_builtin(v, "Struct")) {
+      sp_RbVal h = sp_obj_to_h_fn(v);
+      if (h.tag == SP_TAG_OBJ && h.cls_id == SP_BUILTIN_SYM_POLY_HASH)
+        return sp_SymPolyHash_values((sp_SymPolyHash *)h.v.p);
+    }
+    { sp_PolyArray *hi = sp_poly_handle_items(v);
+      if (hi) return hi; }
+    { sp_PolyArray *ue = sp_poly_user_elems(v);
+      if (ue) return ue; }
+  }
+  sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Array", sp_convert_src_name(v)));
+  return NULL;
+}
+
 /* The walker of a boxed endless Integer Range (sp_poly_range_endless), which its each walks */
 sp_RbVal sp_poly_range_walker(sp_RbVal v) {
   return sp_enum_walker_boxed(sp_box_obj(sp_poly_each_enum(v, "each"), SP_BUILTIN_ENUMERATOR));
@@ -15265,7 +15318,7 @@ sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int ar
     sp_dyn_new_arity(argc, 1);
     sp_queue *q = sp_Queue_new(); SP_GC_ROOT(q);
     if (argc == 1) {
-      sp_PolyArray *items = sp_poly_to_a_arr_as(av[0], "to_a", 1); SP_GC_ROOT(items);
+      sp_PolyArray *items = sp_queue_init_items(av[0]); SP_GC_ROOT(items);
       for (sp_int i = 0; i < sp_PolyArray_length(items); i++) sp_Queue_push(q, sp_PolyArray_get(items, i));
     }
     return sp_box_obj(q, SP_BUILTIN_QUEUE);

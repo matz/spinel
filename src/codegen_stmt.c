@@ -19177,8 +19177,9 @@ static int class_body_name_undefined(Compiler *c, const char *nm) {
 }
 
 /* Does self, the class or module ci, answer no method nm where the statement id of its body runs (one that
-   prog_stmt_call_executable finds no method for), though another class of the program has one: the load record finds none among its class methods there (one of a module it does not
-   extend, or extends only further down), and neither the methods every class has nor a method_missing takes the call? */
+   prog_stmt_call_executable finds no method for), though another class of the program has one: the load record finds
+   none among its class methods there (one of a module it does not extend, or extends only further down), and neither
+   the methods every class has nor a method_missing takes the call? */
 static int class_body_call_unanswered(Compiler *c, int id, int ci, const char *nm) {
   static const char *const every[] = { "Class", "Module", "Object", "Kernel", "BasicObject" };
   if (ci < 0 || !class_body_name_has_no_meaning(nm)) return 0;
@@ -19186,8 +19187,8 @@ static int class_body_call_unanswered(Compiler *c, int id, int ci, const char *n
   int framed = elab_plan_enter(c, id), none = 1;
   LoadPoint p = elab_point_of(c, id);
   for (int q = 0; q < 2 && none; q++) none = elab_method_at(c, ci, ask[q], 1, p, NULL) == ELAB_NO;
-  /* (nor does one of the classes every class answers to, reopened) */
-  for (int k = 0; k < 5 && none; k++) {
+  /* (nor does one of the classes every class answers to, reopened; a module is no Class) */
+  for (int k = comp_class_is_module(c, &c->classes[ci]); k < 5 && none; k++) {
     int b = comp_builtin_class_named(c, every[k]);
     for (int q = 0; q < 2 && none && b >= 0; q++) none = elab_method_at(c, b, ask[q], 0, p, NULL) == ELAB_NO;
   }

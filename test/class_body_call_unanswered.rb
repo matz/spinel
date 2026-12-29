@@ -45,6 +45,21 @@ rescue NameError => e
   puts e.message, e.class
 end
 
+# a method of Class is none of a module's
+class Class
+  def only_classes(name) = puts("#{name} in #{self}")
+end
+class Klass
+  only_classes 1
+end
+begin
+  module Mod
+    only_classes 2
+  end
+rescue NoMethodError => e
+  puts e.message
+end
+
 # answered: extended, inherited, through a hook, by every class, by method_missing
 class Base
   extend Maker

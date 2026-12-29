@@ -56,12 +56,13 @@ require_relative "rules/define_method"
 require_relative "rules/singleton_class"
 require_relative "rules/mixin"
 require_relative "rules/autoload"
+require_relative "rules/erb_binding"
 
 module Fluxpinel
   module Xpin
     module Select
       module Rules
-        ALL = [Load.new, DefineMethod.new, SingletonClass.new, Mixin.new].freeze
+        ALL = [Load.new, DefineMethod.new, SingletonClass.new, Mixin.new, ErbBinding.new].freeze
         # the rule of a place that spinel does not refuse: the build names
         # the lines of such a place (select.rb)
         AUTOLOAD = Autoload.new

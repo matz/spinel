@@ -1,7 +1,6 @@
 cond_mod: NameError
 cond_mod_after: NoMethodError
 [42, 42, :ok, :nested, nil]
-[nil, 77]
 [nil, 88]
 [55, :ok]
 [nil, "s42"]

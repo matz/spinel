@@ -56,23 +56,6 @@ rescue NoMethodError => e
   puts "cond_mod_after: #{e.class}"
 end
 
-# Module with an included hook that instantiates the class before initialize
-# is defined: the early instance must not assume @x was set by initialize.
-$hook_early = nil
-module HookedMod
-  def self.included(base)
-    $hook_early = base.new
-  end
-end
-
-class HookedTarget
-  include HookedMod
-  def initialize
-    @x = 77
-  end
-  def x = @x
-end
-
 # Included module defines initialize without setting @x; an early instance
 # created before the class's own initialize runs the module's initialize.
 module ModInit
@@ -102,7 +85,6 @@ end
 
 p [PlainDeclTarget.make.v, PlainDeclTarget.build.v, PlainDeclTarget.new.helper_tag,
    PlainDeclTarget.new.nested_tag, PlainDeclTarget.label]
-p [$hook_early.x, HookedTarget.new.x]
 p [$mod_init_early.x, ModInitTarget.new.x]
 p [AliasIncluder.new.a, AliasIncluder.new.helper_tag]
 

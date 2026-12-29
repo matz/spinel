@@ -5658,7 +5658,8 @@ void sp_sched_drain(void) {
    `release` is set (ConditionVariable#wait) that mutex is released after the
    thread is on the list and before it switches out: a #signal from whoever
    takes the mutex next finds it there. */
-static void sp_sched_block_wl(sp_waitq *waitq, sp_wlock *wl, int defer_inject, sp_mutex *release) {
+static int sp_sched_block_wl_ex(sp_waitq *waitq, sp_wlock *wl, int defer_inject,
+                                sp_mutex *release, int catch_unwind) {
   sp_thread *self = g_current;
   /* A pending #kill/#raise is checked, and the park published, with the
      thread's inject slot held (sp_fiber_inject_hold). sp_thread_deliver sets
@@ -5679,6 +5680,7 @@ static void sp_sched_block_wl(sp_waitq *waitq, sp_wlock *wl, int defer_inject, s
          let go, what the caller looked at under it could change (a join's
          target die) before the park */
       if (!sp_fiber_inject_deferred()) {
+        if (catch_unwind) return 1;
         wl_unlock(wl);
         sp_fiber_fire_inject_if_pending();   /* raises; does not return */
         wl_lock(wl);
@@ -5701,19 +5703,36 @@ static void sp_sched_block_wl(sp_waitq *waitq, sp_wlock *wl, int defer_inject, s
       if (SP_TH_STATE(self) == SP_TH_RUNNING) break;
       if (sched_main_leave_deadlocked_wait(self)) {
         SCHED_UNLOCK();
+        if (catch_unwind) { wl_lock(wl); return 2; }
         sp_sched_deadlock_raise();
       }
     }
     SCHED_UNLOCK();
     if (defer_inject) sp_fiber_defer_inject();
+    if (catch_unwind) {
+      wl_lock(wl);
+      if ((sp_thread_inject_pending(self) || (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current))) &&
+          !sp_fiber_inject_deferred()) return 1;
+      return 0;
+    }
     sp_fiber_fire_inject_if_pending();   /* a #raise that woke main */
   }
   else {
     if (defer_inject) sp_fiber_defer_inject();
     sp_sched_switch_out();
+    if (catch_unwind) {
+      wl_lock(wl);
+      if ((sp_thread_inject_pending(self) || (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current))) &&
+          !sp_fiber_inject_deferred()) return 1;
+      return 0;
+    }
     sp_fiber_fire_inject_if_pending();
   }
   wl_lock(wl);
+  return 0;
+}
+static void sp_sched_block_wl(sp_waitq *waitq, sp_wlock *wl, int defer_inject, sp_mutex *release) {
+  (void)sp_sched_block_wl_ex(waitq, wl, defer_inject, release, 0);
 }
 
 /* Does the running Fiber of thread self hold m? The thread is owner; of its
@@ -6508,7 +6527,26 @@ static SP_NOINLINE int sp_mutex_lock_contended(sp_mutex *m, sp_thread *self, int
      decides who is offered the mutex next. */
   double mt0 = sched_lat_enabled() ? sp_monotonic_now() : 0;
   for (;;) {
-    sp_sched_block_wl(&m->waiters, &m->wl, 0, NULL);
+    int st = sp_sched_block_wl_ex(&m->waiters, &m->wl, 0, NULL, 1);
+    if (st != 0) {
+      /* Leaving the wait for a #kill, #raise or main deadlock: drop our count
+         and pass the wakeup to the next waiter when the mutex is free. */
+      self->repark_front = 0;
+      SP_ATOMIC_FETCH_SUB(&m->nwaiters, 1, __ATOMIC_SEQ_CST);
+      sp_thread *w = SP_ATOMIC_LOAD(&m->owner, __ATOMIC_SEQ_CST) == NULL
+                   ? wl_take_one(&m->waiters) : NULL;
+      wl_unlock(&m->wl);
+      if (w) sp_release_run(sp_wake_released, w);
+      if (st == 2) sp_sched_deadlock_raise();
+      sp_fiber_fire_inject_if_pending();
+      wl_lock(&m->wl);
+      SP_ATOMIC_FETCH_ADD(&m->nwaiters, 1, __ATOMIC_SEQ_CST);
+      SP_ATOMIC_FENCE(__ATOMIC_SEQ_CST);
+      expect = NULL;
+      if (SP_ATOMIC_CAS(&m->owner, &expect, self, 0,
+                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) break;
+      continue;
+    }
     expect = NULL;
     if (SP_ATOMIC_CAS(&m->owner, &expect, self, 0,
                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) break;

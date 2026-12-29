@@ -4328,11 +4328,29 @@ spinel: test/reject/mixin_block_handed_on.rb:11: include or prepend in a block g
 spinel: test/reject/mixin_block_other_self.rb:13: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
 == test/reject/mixin_block_other_self.rb [promote] rc=1
 spinel: test/reject/mixin_block_other_self.rb:13: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_class_methods_block_branch_break.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_branch_break.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_branch_break.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_branch_break.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_direct_const.rb [default] rc=1
 spinel: test/reject/mixin_class_methods_block_direct_const.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_direct_const.rb [promote] rc=1
 spinel: test/reject/mixin_class_methods_block_direct_const.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_ensure_break.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_ensure_break.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_ensure_break.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_ensure_break.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_lexical_module.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_lexical_module.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_lexical_module.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_lexical_module.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_const_defined.rb [default] rc=1
 spinel: test/reject/mixin_class_methods_block_override_const_defined.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
@@ -4357,6 +4375,24 @@ spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsuppo
 spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_module_eval.rb [promote] rc=1
 spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_override_module_init.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_override_module_init.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_override_module_init.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_override_module_init.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_override_module_new.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_override_module_new.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_override_module_new.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_override_module_new.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_redo.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_redo.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_redo.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_redo.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb:15: a mixin hook that assigns to its parameter ahead of its super

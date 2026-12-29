@@ -55,6 +55,10 @@ map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
 first with &t: ArgumentError: wrong number of arguments (given 2, expected 1)
 map with &t: NoMethodError: undefined method 'map' for an instance of Integer
 first with &t: NoMethodError: undefined method 'first' for an instance of Integer
+fill with &t (blk): ArgumentError: wrong number of arguments (given 4, expected 0..2)
+fill with &t (blk): [:own, 1, 2, 3, 4]
+reduce with &t (blk): ArgumentError: wrong number of arguments (given 3, expected 0..2)
+reduce with &t (blk): ArgumentError: wrong number of arguments (given 3, expected 2)
 map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
 first with &t: ArgumentError: wrong number of arguments (given 2, expected 0..1)
 map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
@@ -63,6 +67,14 @@ map with &t: ArgumentError: wrong number of arguments (given 2, expected 0)
 first with &t: ArgumentError: wrong number of arguments (given 2, expected 1)
 map with &t: NoMethodError: undefined method 'map' for an instance of Integer
 first with &t: NoMethodError: undefined method 'first' for an instance of Integer
+fill with &t (nil): ArgumentError: wrong number of arguments (given 4, expected 1..3)
+fill with &t (nil): [:own, 1, 2, 3, 4]
+reduce with &t (nil): ArgumentError: wrong number of arguments (given 3, expected 1..2)
+reduce with &t (nil): ArgumentError: wrong number of arguments (given 3, expected 2)
+fill with static nil &t: ArgumentError: wrong number of arguments (given 4, expected 1..3)
+fill with static nil &t: [:own, 1, 2, 3, 4]
+fwd fill3: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+fwd fill3: [:own, 1, 2, 3, 0]
 first: [3]
 to_s: ArgumentError: wrong number of arguments (given 1, expected 0)
 slice: [3]

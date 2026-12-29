@@ -146,8 +146,8 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
                           int is_fetch, int blk_tmp2, int is_setter_val, Buf *b);
 int  poly_num_arm(const char *name, int argc);
 void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
-                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, int done,
-                            Buf *b);
+                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
+                            int blk_tmp, int done, Buf *b);
 int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyTemps *T,
                               const PolyKw *kw, int blk_tmp2, Buf *b);
 int emit_poly_aset_default(Compiler *c, const char *name, int argc, const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b);
@@ -281,9 +281,12 @@ int  poly_recv_only_objects(Compiler *c, int id);
 int  poly_recv_held_unrooted(int id);
 int  poly_cmethod_collision(Compiler *c, int id, const char *name);
 int  poly_arm_reads_arg_temp(Compiler *c, int id, int v);
+/* Does emit_poly_count_raises need the runtime block temp for call id (to
+   choose between bare-form and block-form expected ranges when `&t` may be nil)? */
+int  poly_count_needs_blk(Compiler *c, int id, const char *name);
 /* At the head of the default of call id's dispatch, the receiver in _t<tv>: the ArgumentError of each builtin class that
    has the method and refuses the call's count, in that class's range. Nothing where every class takes the count. */
-void emit_poly_count_raises(Compiler *c, int id, const char *name, int tv, Buf *b);
+void emit_poly_count_raises(Compiler *c, int id, const char *name, int tv, int blk_tmp, Buf *b);
 void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, const char *fallback, Buf *b);
 int  emit_range_literal_cover(Compiler *c, int id, Buf *b);
 const char *iof_builtin_class_name(const char *cn, char *buf, size_t n);

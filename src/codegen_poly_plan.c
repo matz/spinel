@@ -1922,6 +1922,8 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
        even when every user arm ignores it. Stage the same Proc for both. */
     if (zero_arg && blk_tmp < 0 && poly_blk_prearm_name(name))
       blk_tmp = hoist_dispatch_blk_proc(c, id, cblk);
+    if (blk_tmp < 0 && nt_call_has_block_arg(nt, id) && poly_count_needs_blk(c, id, name))
+      blk_tmp = hoist_dispatch_blk_proc(c, id, cblk);
   }
   if (callable_shape) blk_tmp = callable_prearm_blk(c, id, name, blk_tmp);
   g_pre = outer;
@@ -4679,7 +4681,7 @@ static void emit_poly_default_generic(Compiler *c, int id, int recv, const char 
   int kwvmark = g_argov.n;
   if (kw->kwtmp && bop_share_named(BOP_ANY_ARRAY, name) != BSH_PACK)
     bind_poly_kw_temps(c, kw);
-  if (!obj_arity && !sum_done && !root_whole && dl_open) emit_poly_count_raises(c, id, name, T->tv, b);
+  if (!obj_arity && !sum_done && !root_whole && dl_open) emit_poly_count_raises(c, id, name, T->tv, blk_tmp2, b);
   if (!obj_arity && !sum_done && !root_whole && (!dl_open ||
       (!(answer = emit_poly_aset_default(c, name, T->argc, T->atmp, T->atmp_ty, T->atmp_h, T->ret, T->tv, T->tr, b) ? 2 : 0) &&
        !(answer = emit_poly_builtin_default(c, id, recv, name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h,
@@ -4887,11 +4889,11 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
    for the zero-argument dispatch (done 0) the raise when it declines; done
    -1 is the dispatch with arguments, which leaves the switch as it is. */
 void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
-                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, int done,
-                            Buf *b) {
+                            const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
+                            int blk_tmp, int done, Buf *b) {
   if (done > 0) return;
   Buf raises = {0};
-  emit_poly_count_raises(c, id, name, tv, &raises);
+  emit_poly_count_raises(c, id, name, tv, blk_tmp, &raises);
   int counted = raises.p != NULL;
   if (counted) buf_printf(b, " default:%s", raises.p);
   free(raises.p);

@@ -5515,7 +5515,7 @@ static long switch_default_end(const char *arms) {
    (cplan_root_split0): the root method for the values it is for, then the builtin default. 0 where the plan has no
    such split or the root method's call does not emit. */
 static int emit_poly_root_split0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps, TyKind ret,
-                                 int tv, int tr, Buf *b) {
+                                 int tv, int tr, int blk_tmp0, Buf *b) {
   if (!cplan_root_split0(c, id, ret)) return 0;
   Buf root = {0}, rest = {0};
   /* (a call with a block: the root method alone was its default, behind the same guard) */
@@ -5526,7 +5526,7 @@ static int emit_poly_root_split0(Compiler *c, int id, int recv, const char *name
     int sv_split = g_arm.root_split;
     g_arm.root_split = id + 1;
     int done = emit_poly_defaults0(c, id, recv, name, ps, ret, tv, tr, 0, &rest);
-    emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, done, &rest);
+    emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, blk_tmp0, done, &rest);
     g_arm.root_split = sv_split;
     long at = switch_default_end(rest.p);
     if (at < 0) buf_printf(b, "%s default:%s break;", rest.p ? rest.p : "", root.p);
@@ -5606,12 +5606,12 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   emit_poly_cases0(c, id, recv, name, &ps, ret, tv, tr, b);
   if (g_plan_check) pa_resume(pa_frame0);
   g_pd_extra = 0;
-  if (!emit_poly_root_split0(c, id, recv, name, &ps, ret, tv, tr, b)) {
+  if (!emit_poly_root_split0(c, id, recv, name, &ps, ret, tv, tr, blk_tmp0, b)) {
     int obj_default_done = emit_poly_obj_default0(c, id, name, argc, ret, tv, tr, &blk_tmp0, b);
     if (g_plan_check) pa_resume(pa_frame0);
     obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, obj_default_done, b);
     if (g_plan_check) pa_resume(pa_frame0);
-    emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, obj_default_done, b);
+    emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, blk_tmp0, obj_default_done, b);
   }
   g_cg.fn.cls_tag_skip = sv_csd0;
   if (g_plan_check) pa_end(c, pa_frame0, cplan_poly(c, id));
@@ -6040,7 +6040,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
                        blk_tmp2, D.is_setter_val, b);
   if (g_plan_check) pa_resume(pa_frame);
   if (!D.is_setter_val && !strstr(b->p + sw_start, " default:"))
-    emit_poly_last_default(c, id, recv, name, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, -1, b);
+    emit_poly_last_default(c, id, recv, name, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, blk_tmp2, -1, b);
   if (g_plan_check) pa_end(c, pa_frame, cplan_poly(c, id));
   int pd_done = !D.is_setter_val ? emit_poly_hoist_n(c, id, name, argc, &ps, &D, pd_from, pd_lm, blk_tmp2, b) : 0;
   emit_poly_close_n(c, id, argv, &rr, &D, pd_done, b);

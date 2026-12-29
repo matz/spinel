@@ -11,6 +11,7 @@ class Own
   def fetch(a) = [:own, a]
   def slice(a) = [:own, a]
   def to_s(a = 1, b = 2) = "own"
+  def fill(a, b, c, d = 0) = [:own, a, b, c, d]
 end
 
 def try(name)
@@ -36,7 +37,23 @@ end
     try("map with &t") { x.map(1, 2, &t) }
     try("first with &t") { x.first(1, 2, &t) }
   end
+  [[3], Own.new].each do |x|
+    try("fill with &t (#{t ? 'blk' : 'nil'})") { x.fill(1, 2, 3, 4, &t) }
+  end
+  [[3], "abc"].each do |x|
+    try("reduce with &t (#{t ? 'blk' : 'nil'})") { x.reduce(1, 2, 3, &t) }
+  end
 end
+t_nil = nil
+[[3], Own.new].each do |x|
+  try("fill with static nil &t") { x.fill(1, 2, 3, 4, &t_nil) }
+end
+
+# forwarded &b resolved to a caller's literal block is never nil
+def fwd_fill3(xs, &b)
+  xs.each { |x| try("fwd fill3") { x.fill(1, 2, 3, &b) } }
+end
+fwd_fill3([[3], Own.new]) { 1 }
 
 # a count the value's own class takes goes through
 [[3, 4], { a: 1 }, 1..3, 255].each do |x|

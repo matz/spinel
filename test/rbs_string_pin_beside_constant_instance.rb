@@ -75,3 +75,32 @@ p r2.path_params, LIMIT, CHUNK, BLANK.frozen?, make_more.to_s.size
 K = Object.const_get(:Name)
 k = K.new("cy")
 p echo(k), echo(k).class, k.shout
+
+# A class-side method answering self answers the class: a constant it gave
+# makes the subclass's instances.
+class Name
+  def self.me = self
+end
+K2 = Name.me
+k2 = K2.new("dd")
+p echo(k2), echo(k2).class, k2.shout
+
+# Two methods answering each other, one of them a class: either asked first
+# answers it.
+def ans_a(flag) = flag ? ans_b(false) : Name
+def ans_b(flag) = ans_a(flag)
+FIRST = ans_a(false)
+K3 = ans_b(false)
+k3 = K3.new("ee")
+p echo(k3), echo(k3).class, FIRST
+
+# Locals written from each other end the read (no class through them).
+def loop_locals
+  x = nil
+  y = nil
+  x = y
+  y = x
+  x
+end
+K4 = loop_locals
+p K4

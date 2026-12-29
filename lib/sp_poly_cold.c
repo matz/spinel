@@ -16103,9 +16103,10 @@ sp_RbVal sp_kernel_rational_obj_step(sp_RbVal v, int step) {
     if (sp_obj_responds_to_r(v) <= 0 && sp_obj_conv(v, 0, 1, &a) == 1 && sp_obj_conv_is_integer(a)) return a;
     return v;
   }
-  if (sp_obj_conv(v, 8, 0, &a) != 1) return v;
+  int soft = step == 2;
+  if (sp_obj_conv(v, 8, soft, &a) != 1) return v;
   if ((sp_poly_is_rational(a) && a.v.p) || sp_poly_is_brat(a)) return a;
-  if (a.tag == SP_TAG_NIL) return v;
+  if (soft || a.tag == SP_TAG_NIL) return v;
   const char *cn = sp_poly_class_name(v);
   sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Rational (%s#to_r gives %s)", cn, cn, sp_poly_class_name(a)));
   return v;
@@ -28716,7 +28717,7 @@ static const char *sp_rstrict_v_scan(const char *p, char *dig, long long *scale,
   if (*p == 'e' || *p == 'E') {
     p++;
     if (*p == '+') p++; else if (*p == '-') { eneg = 1; p++; }
-    for (; *p >= '0' && *p <= '9'; p++) if (ex <= 100000) ex = ex * 10 + (*p - '0');
+    for (; (*p >= '0' && *p <= '9') || *p == '_'; p++) if (*p != '_' && ex <= 100000) ex = ex * 10 + (*p - '0');
   }
   if (!ni) dig[ni++] = '0';
   dig[ni] = 0;

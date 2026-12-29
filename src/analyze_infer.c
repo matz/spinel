@@ -2002,36 +2002,25 @@ int loop_answers_nil(Compiler *c, int v) {
   return v >= 0 && nt_is_while_or_until_kind(nt_kind(nt, v)) && !loop_has_valued_break(c, v);
 }
 
-/* Does the try e of a rescue modifier, typed nil, answer that nil on some
-   path rather than only diverge? A value position of it -- through an if's,
-   unless's or case's arms and a begin's body, rescues and else (never
-   its ensure), so `(x if c)` and `(c ? x : y)` are asked arm by arm -- that is nil by absence (a missing
-   else, `()`), a literal nil, a while or until with no `break v`
-   (loop_answers_nil), a yield (or a `blk.call`) whose block answers nil, a
-   read of an ivar nothing sets (ivar_never_set_in), or a call that reaches
-   a method of the program's (call_reaches_program_method: one answering
-   such a read, or a literal nil), or a `then` or File.open that answers
-   its block's nil (file_open_answer_block). Any other nil-typed position is taken as
-   one that diverges (a raise the folder has turned into a call); a walk
-   that gives up answers yes, the boxed join. */
+/* Return 1 when nil-typed rescue-modifier try expression e can evaluate to
+   nil on some path. Walk value positions through if, unless, case, case/in,
+   and begin (body, rescues, else): a missing branch, a walk that gives up,
+   or a concrete-typed expression where cplan_diverges and
+   loop_never_completes are 0 produces nil. */
 typedef struct { Compiler *c; int hit; } RmodNilWalk;
 static int rmod_nil_leaf(const VpLeaf *l, void *ud) {
   RmodNilWalk *w = (RmodNilWalk *)ud;
-  const NodeTable *nt = w->c->nt;
   int n = l->node;
   if (l->kind == VPK_NIL || l->kind == VPK_GAVE_UP) w->hit = 1;
-  else if (l->kind == VPK_EXPR)
-    w->hit = is_yield_or_blk_param_call(w->c, n) || nt_kind(nt, n) == NK_NilNode || loop_answers_nil(w->c, n) ||
-             nt_kind(nt, n) == NK_InstanceVariableReadNode ||
-             (nt_kind(nt, n) == NK_CallNode && call_reaches_program_method(w->c, n)) ||
-             file_open_answer_block(w->c, n) >= 0 ||
-             (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && is_then_alias(nt_str(nt, n, "name")) &&
-              nt_ref(nt, n, "block") >= 0 && nt_kind(nt, nt_ref(nt, n, "block")) == NK_BlockNode);
+  else if (l->kind == VPK_EXPR) {
+    TyKind t = w->c->repr_sealed ? comp_ntype(w->c, n) : infer_type(w->c, n);
+    w->hit = !cplan_diverges(w->c, n, -1, -1) && !loop_never_completes(w->c, n) && !ty_is_unknown_or_void(t);
+  }
   return w->hit;
 }
 int rescue_try_answers_nil(Compiler *c, int e) {
   RmodNilWalk w = { c, 0 };
-  if (e >= 0) for_each_value_position(c->nt, e, VPS_IF | VPS_UNLESS | VPS_CASE | VPS_BEGIN, rmod_nil_leaf, &w);
+  if (e >= 0) for_each_value_position(c->nt, e, VPS_IF | VPS_UNLESS | VPS_CASE | VPS_CASE_IN | VPS_BEGIN, rmod_nil_leaf, &w);
   return w.hit;
 }
 
@@ -3825,9 +3814,10 @@ static int range_lit_endless_x(Compiler *c, int recv, int inf) {
   const NodeTable *nt = c->nt;
   int rnode = range_lit_node(c, recv);
   int lo = rnode >= 0 ? nt_ref(nt, rnode, "left") : -1;
-  if (lo < 0 || nt_kind(nt, lo) == NK_NilNode) return 0;
+  if (lo < 0 || nt_kind(nt, lo) == NK_NilNode || infer_type(c, lo) == TY_NIL) return 0;
   int hi = nt_ref(nt, rnode, "right");
-  return hi < 0 || (inf && infer_end_is_float_inf(c, hi) && infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT);
+  return hi < 0 || nt_kind(nt, hi) == NK_NilNode || infer_type(c, hi) == TY_NIL ||
+         (inf && infer_end_is_float_inf(c, hi) && infer_type(c, lo) == TY_INT);
 }
 int range_lit_beginless(Compiler *c, int recv) {
   int node = range_lit_node(c, recv);
@@ -3929,6 +3919,8 @@ static int range_each_is_external(Compiler *c, int id) {
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
               sp_streq(m, "lazy") || (sp_streq(m, "sum") && nt_ref(nt, n, "block") >= 0) ||
+              ((sp_streq(m, "slice_before") || sp_streq(m, "slice_after")) && nt_ref(nt, n, "block") < 0 &&
+               an_range_shape_may_be_open(c, nt_ref(nt, id, "receiver"))) ||
               /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
                  Enumerator an Array's blockless each answers does) */
               range_each_array_only(m))) return 1;
@@ -4304,7 +4296,7 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 /* See analyze.h. */
 int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, const int *argv) {
   return name && sp_streq(name, "singleton_methods") && recv >= 0 && argc <= 1 &&
-         nt_kind(c->nt, recv) == NK_ConstantReadNode && nt_int(c->nt, recv, "class_test", 0) &&
+         nt_kind(c->nt, recv) == NK_ConstantReadNode && nt_pass_flag(c->nt, recv, NT_PF_CLASS_TEST) &&
          const_node_class_index(c, recv) >= 0 && !an_class_method_list_foldable(c, name, recv, argc, argv) &&
          comp_name_responder(c, const_node_class_index(c, recv), name, CT_CMETHOD) < 0;
 }
@@ -5586,7 +5578,7 @@ TyKind infer_call(Compiler *c, int id) {
        (fwd_nil_test_kept_forward): the conditional's other arm is the
        blockless call, an Enumerator, and an untyped arm left that the type
        of both, where this one's value is boxed */
-    if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockArgumentNode && nt_int(c->nt, wb, "fwd_nil_tested", 0) &&
+    if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockArgumentNode && nt_pass_flag(c->nt, wb, NT_PF_FWD_NIL_TESTED) &&
         poly_enum_op_for(wn) && wr >= 0 && comp_ntype(c, wr) == TY_POLY)
       return TY_POLY;
   }
@@ -14745,7 +14737,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn); if (dn > 0) return TY_POLY; }
   { int dn = 0; nt_arr(nt, id, "dyn_rto_arms", &dn); if (dn > 0) return TY_BOOL; }
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return TY_POLY; }
-  if (nt_int(nt, id, "dyn_cbt", 0) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
+  if (nt_pass_flag(nt, id, NT_PF_DYN_CBT) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
   if (!name) return TY_UNKNOWN;
 
   int bonly = 0;
@@ -15822,7 +15814,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
 /* The type of builtin constant NM where the path's parent PAR may be the builtin of its name (`IO::RDONLY` with `IO =
    Flags if flag` in the module, cmx_bi), TY_UNKNOWN elsewhere */
 TyKind const_path_maybe_builtin_type(Compiler *c, int par, const char *nm) {
-  if (par < 0 || nt_kind(c->nt, par) != NK_ConstantReadNode || !nt_int(c->nt, par, "cmx_bi", 0)) return TY_UNKNOWN;
+  if (par < 0 || nt_kind(c->nt, par) != NK_ConstantReadNode || !nt_pass_flag(c->nt, par, NT_PF_CMX_BI)) return TY_UNKNOWN;
   return builtin_scoped_const_type(c, -1, nt_str(c->nt, par, "name"), nm);
 }
 
@@ -16054,7 +16046,7 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
      the constant of the builtin v may be (builtin_owners_of_const,
      emit_constant_value) */
   if (nm && par_id >= 0 && ((!nt_kind_is_constant(nt_kind(nt, par_id)) && nt_kind(nt, par_id) != NK_SelfNode) ||
-                            (nt_kind(nt, par_id) == NK_ConstantReadNode && nt_int(nt, par_id, "cmx_bi", 0)))) {
+                            (nt_kind(nt, par_id) == NK_ConstantReadNode && nt_pass_flag(nt, par_id, NT_PF_CMX_BI)))) {
     TyKind pt = infer_type(c, par_id), bt;
     const char *ow[16]; TyKind ot[16];
     int no = (pt == TY_CLASS || pt == TY_POLY) ? builtin_owners_of_const(c, nm, ow, ot, 16, &bt) : 0;
@@ -17086,6 +17078,9 @@ static int range_end_integer_d(Compiler *c, int n, RangeEndInts *in) {
 static int range_end_integer(Compiler *c, int n) {
   RangeEndInts in = { .n = 0 };
   return n < 0 || range_end_integer_d(c, n, &in);
+}
+int an_range_end_integer(Compiler *c, int n) {
+  return n >= 0 && range_end_integer(c, n);
 }
 
 /* The kind of an empty `[]`, or of a bare `Array.new`, which carries no

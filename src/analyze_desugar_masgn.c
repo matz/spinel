@@ -173,7 +173,7 @@ static int masgn_to_ary_call(NodeTable *nt, int v) {
   nt_node_set_str(nt, tp, "name", "to_ary");
   /* (the row's implied call: with no to_ary yet, none made, ct_call_face; a nil answer keeps the value, which the
      destructure reads, NTM_KEEP) */
-  nt_node_set_int(nt, tp, "implied_conv", 1);
+  nt_pass_flag_set(nt, tp, NT_PF_IMPLIED_CONV);
   nt_set_ignore_visibility(nt, tp, 1);
   nt_set_safe_nav(nt, tp, 1);
   nt_node_set_ref(nt, tp, "arguments", -1);

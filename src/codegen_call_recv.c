@@ -13388,6 +13388,20 @@ static int emit_obj_reader_recv_open(Compiler *c, const NodeTable *nt, int recv,
   return 1;
 }
 
+/* See codegen_internal.h. */
+int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *argv, int takes, Buf *b) {
+  if (argc == takes || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_BLOCK)) return 0;
+  if (argc > 0 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode && nt_hash_has_splat(c->nt, argv[argc - 1])) return 0;
+  buf_puts(b, "({ ");
+  for (int k = recv >= 0 ? -1 : 0; k < argc; k++) {
+    buf_puts(b, "(void)("); emit_expr_for_effect(c, k < 0 ? recv : argv[k], b); buf_puts(b, "); ");
+  }
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\","
+                " \"wrong number of arguments (given %d, expected %d)\"); %s; })",
+             argc, takes, raise_tail_c(c, id, repr_as_ty(c, id)));
+  return 1;
+}
+
 /* Emit an attr_reader field access (with arity check, subclass override dispatch, handle/oint handling). */
 static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                    const char *name, int recv, TyKind rt, int cid,
@@ -13395,18 +13409,7 @@ static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable 
   MethodLookup rml = { .def_class = -1 };
   if (!call_attr_target(c, id, cid, name, 0, &rml)) return 0;
   int rdc = rml.def_class;
-  int rdr_dynamic = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING | NT_ARG_BLOCK);
-  if (argc > 0 && !rdr_dynamic) {
-    TyKind rrty2 = repr_as_ty(c, id);
-    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
-    for (int ra = 0; ra < argc; ra++) {
-      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ra], b); buf_puts(b, "); ");
-    }
-    buf_printf(b, "sp_raise_cls(\"ArgumentError\","
-                  " \"wrong number of arguments (given %d, expected 0)\"); %s; })",
-               argc, raise_tail_c(c, id, rrty2));
-    return 1;
-  }
+  if (emit_attr_count_refusal(c, id, recv, argc, argv, 0, b)) return 1;
   const char *rn2 = comp_resolve_alias(c, cid, name);
   int rcls = rdc >= 0 ? rdc : cid;
   HolderRef rdh;

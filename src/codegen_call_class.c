@@ -4159,6 +4159,7 @@ static int emit_cmethod_attr_expr(Compiler *c, int id, const NodeTable *nt, cons
   if (base != local) free(base);
   if (aiv >= 0) {
     if (emit_or_take_back(c, id, b, emit_vis_refusal)) return 1;
+    if (emit_attr_count_refusal(c, id, recv, argc, argv, 1, b)) return 1;
     int atmp = ++g_tmp;
     char aself[32]; snprintf(aself, sizeof aself, "_t%d", atmp);
     buf_printf(b, "({ sp_%s *_t%d = ", c->classes[arc].c_name, atmp); emit_expr(c, recv, b); buf_puts(b, "; ");

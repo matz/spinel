@@ -3019,7 +3019,7 @@ int emit_nilfree_cmp_operand(Compiler *c, int v, const char *op, int left, const
    rhs the marks call nilable is unwrapped as the binary form's operand is.
    The caller has emitted the indent. Answers 1 when it emitted the write. */
 static const char *g_opa_niltest = NULL, *g_opa_clear = NULL;
-int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *op,
+int emit_scalar_op_assign(Compiler *c, int id, const char *lval, TyKind t, const char *op,
                           int v, int capture, int lhs_nil, int lhs_plain, Buf *b) {
   const NodeTable *nt = c->nt;
   if (!op) return 0;
@@ -3030,13 +3030,17 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
   if (bnil) lhs_nil = 0;
   Repr r = repr_of(c, v);
   TyKind vt = r.as_ty;
-  const char *fn = t == TY_INT ? int_arith_fn(op)
+  CplanScalarOp sop = id >= 0 ? cplan_scalar_operator(c, id) : CSOP_NONE;
+  const char *sop_name = sop != CSOP_NONE ? cplan_scalar_op_name(sop) : NULL;
+  const char *fn = t == TY_INT
+                 ? (sop_name ? bop_arith_c_fn(bop_arith_lookup(TY_INT, TY_INT, sop_name))
+                             : int_arith_fn(op))
                  : t == TY_BIGINT ? bigint_arith_fn(op) : NULL;
   int bitop = t == TY_INT && is_int_bit_op(op);
-  int fop = t == TY_FLOAT && is_arith_op(op);
+  int fop = t == TY_FLOAT && (sop != CSOP_NONE || is_arith_op(op));
   /* Float `%` and `**` have no C operator: they take the helpers the binary
      form uses (floored modulo, a raising pow for a Complex result) */
-  const char *ffn = fop ? bop_arith_c_fn(bop_arith_lookup(TY_FLOAT, vt, op)) : NULL;
+  const char *ffn = fop ? bop_arith_c_fn(bop_arith_lookup(TY_FLOAT, vt, sop_name ? sop_name : op)) : NULL;
   /* a Bignum's `<<=` / `>>=`: the binary shift's sp_bigint_shl / shr below */
   int bshift = t == TY_BIGINT && is_shift_op(op), bpow = t == TY_BIGINT && is_pow_op(op);
   if (!fn && !bitop && !fop && !bshift && !bpow) return 0;
@@ -3172,7 +3176,8 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
     else emit_oint_unwrap_ck(c, v, vt, g_ck_opnd, &rb);
   }
   else if (fop && vt == TY_FLOAT && emit_nilfree_operand(c, v, op, 0, NULL, &rb)) { }
-  else if (t == TY_INT && fn && (is_div_or_mod(op))) emit_int_divisor(c, v, &rb);
+  else if (t == TY_INT && fn && (sop != CSOP_NONE ? (sop == CSOP_DIV || sop == CSOP_MOD) : is_div_or_mod(op)))
+    emit_int_divisor(c, v, &rb);
   else if (r.kind == RK_BOXED) {
     buf_puts(&rb, t == TY_FLOAT ? "sp_poly_opnd_f(" : t == TY_BIGINT ? "sp_poly_as_bigint(" : op_assign_int_conv(t, op));
     emit_expr(c, v, &rb); buf_puts(&rb, ")");
@@ -3193,7 +3198,8 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
   /* A Float slot divided by an Integer operand divides by its double, as
      the binary form does: `d /= 0` is Infinity, and C's compiler warns of
      a division by the integer constant zero */
-  if (fop && !ffn && vt == TY_INT && r.kind != RK_BOXED && sp_streq(op, "/") && rb.p) {
+  if (fop && !ffn && vt == TY_INT && r.kind != RK_BOXED &&
+      (sop != CSOP_NONE ? sop == CSOP_DIV : sp_streq(op, "/")) && rb.p) {
     Buf fb; memset(&fb, 0, sizeof fb);
     buf_printf(&fb, "(sp_float)(%s)", rb.p);
     free(rb.p);
@@ -3206,7 +3212,7 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
      Bitwise ops map straight to the C operator (fixed-width wrap, same as the
      binary `x << y` path). */
   /* (a divisor that may be 0 raises with its frame: the line of v, the op-assign's) */
-  if (fn && t == TY_INT && is_div_or_mod(op)) {
+  if (fn && t == TY_INT && (sop != CSOP_NONE ? (sop == CSOP_DIV || sop == CSOP_MOD) : is_div_or_mod(op))) {
     buf_printf(b, "%s = %s", lval, wo);
     emit_int_divmod_open(c, v, op, fn, v, b);
     buf_printf(b, "%s, %s)%s;", src, rhs, wc);
@@ -3316,11 +3322,11 @@ static const char *lv_op_assign_src(Compiler *c, const char *lval, TyKind t,
    global, a constant), through the Array, poly and scalar arms. `oint`:
    the slot is an sp_oint. Answers 0 when none applies; the caller then
    emits its own fallback. */
-static int emit_slot_op_assign(Compiler *c, const char *ref, TyKind t, const char *op,
+static int emit_slot_op_assign(Compiler *c, int id, const char *ref, TyKind t, const char *op,
                                int v, int oint, Buf *b) {
   if (emit_array_op_assign(c, ref, t, op, v, b)) return 1;
   if (t == TY_POLY && emit_poly_op_assign(c, ref, op, v, 1, b)) return 1;
-  return emit_scalar_op_assign(c, ref, t, op, v, 1, oint, 0, b);
+  return emit_scalar_op_assign(c, id, ref, t, op, v, 1, oint, 0, b);
 }
 
 /* The RHS of a String `+=`: a poly RHS (a destructured `[Int, String]`
@@ -3396,7 +3402,7 @@ static void emit_named_update(Compiler *c, int id, const HolderRef *h, const cha
     emit_str_op_assign_concat(c, target, v, b);
     buf_puts(b, ";");
   }
-  else if (!emit_slot_op_assign(c, target, t, op, v, optional, b)) {
+  else if (!emit_slot_op_assign(c, id, target, t, op, v, optional, b)) {
     if (h->kind == HK_CONST && t != TY_INT) unsupported(c, id, "constant op= on this kind of value");
     else {
       buf_printf(b, "%s %s= ", target, op ? op : "+");
@@ -3557,7 +3563,7 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     buf_printf(b, "%s = %s %s ", lval, lval, op); emit_expr(c, v, b); buf_puts(b, ";\n");
     return;
   }
-  if (emit_scalar_op_assign(c, lval, t, op, v, cap, lv && slot_is_oint(lv), 0, b)) return;
+  if (emit_scalar_op_assign(c, id, lval, t, op, v, cap, lv && slot_is_oint(lv), 0, b)) return;
   if (t == TY_COMPLEX && sp_streq(op, "*") &&
       (repr_of(c, v).as_ty == TY_INT || repr_of(c, v).as_ty == TY_FLOAT || repr_of(c, v).as_ty == TY_POLY ||
        repr_of(c, v).as_ty == TY_RATIONAL)) {
@@ -22592,7 +22598,7 @@ static void emit_ivar_op_write_stmt(Compiler *c, int id, Buf *b, int indent, con
       g_opa_clear = NULL;
     }
     int soint = ok == 2 && civ_is_oint(c, ocid, oiv);
-    if (!emit_scalar_op_assign(c, ref, vt, op, ival, 1, armed ? 0 : soint, 0, b)) {
+    if (!emit_scalar_op_assign(c, id, ref, vt, op, ival, 1, armed ? 0 : soint, 0, b)) {
       buf_printf(b, "%s %s= ", ref, op ? op : "+");
       if (ivr.kind == RK_BOXED && (vt == TY_INT || vt == TY_BOOL)) {
         buf_puts(b, op_assign_int_conv(vt, op)); emit_expr(c, ival, b); buf_puts(b, ")");
@@ -23090,7 +23096,7 @@ static int emit_call_op_ivar_store(Compiler *c, int id, int rdcls, const char *r
   snprintf(lval, sizeof lval, "%s%siv_%s", obj, acc, ic);
   snprintf(opf, sizeof opf, "%s%s", obj, acc);
   opa_arm_ivar(c, rdcls, ivx, opf, ont, sizeof ont, ocl, sizeof ocl);
-  if (emit_scalar_op_assign(c, lval, ivt, op, val, !in_switch, 0, 0, b)) {
+  if (emit_scalar_op_assign(c, -1, lval, ivt, op, val, !in_switch, 0, 0, b)) {
     if (in_switch) { emit_indent(b, indent + 1); buf_puts(b, "break; }\n"); }
     return 1;
   }

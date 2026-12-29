@@ -24,6 +24,8 @@ int builtin_ops_arity_check(void);
 /* Driver-configured codegen knobs (codegen.c / codegen_util.c) */
 extern int g_no_root_elision;
 extern int g_no_root_frame;
+extern int g_opt_lir;
+extern int g_lir_dump;
 extern int g_opt_level;
 /* RUBY_DESCRIPTION for the compiled program, in the `ruby -v` shape:
    "spinel <RUBY_VERSION> (<release> revision <rev>)" (codegen appends the

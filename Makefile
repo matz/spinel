@@ -524,6 +524,10 @@ SPINEL_MEMBERS = \
 	holder \
 	implicit_calls \
 	implied_calls \
+	lir \
+	lir_emit \
+	lir_lower \
+	lir_plan \
 	main \
 	method_table_check \
 	node_table \

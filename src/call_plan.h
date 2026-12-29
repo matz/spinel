@@ -3694,7 +3694,9 @@ const char *cplan_scalar_op_name(CplanScalarOp op);
 /* If call `id` is a kept, unguarded builtin arithmetic (`+ - * / %`, `-@`) or
    ordering (`< <= > >=`) operator on plain non-nil non-big Integers/Floats, or
    equality (`==`, `!=`) on two plain non-nil non-big Integers/Floats or two
-   booleans, returns its CplanScalarOp; otherwise CSOP_NONE. */
+   booleans — or if `id` is a local/ivar/gvar operator-write (`+=`, `-=`, `*=`,
+   `/=`, `%=`) whose operator is kept and whose RHS is a plain non-nil non-big
+   Integer/Float — returns its CplanScalarOp; otherwise CSOP_NONE. */
 CplanScalarOp cplan_scalar_operator(Compiler *c, int id);
 /* Which builtin zero-arg object test (`nil?` or `!`) call `id` runs when kept,
    unguarded, not undefined or removed on any class, and (for `nil?`) on a

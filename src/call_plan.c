@@ -20096,7 +20096,19 @@ static int cplan_kept_value_call(Compiler *c, int id, const char *name) {
 /* See call_plan.h. */
 CplanScalarOp cplan_scalar_operator(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return CSOP_NONE;
+  if (id < 0 || id >= nt->count) return CSOP_NONE;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_LocalVariableOperatorWriteNode || k == NK_InstanceVariableOperatorWriteNode ||
+      k == NK_GlobalVariableOperatorWriteNode) {
+    const char *op_name = nt_str(nt, id, "binary_operator");
+    int val = nt_ref(nt, id, "value");
+    if (!op_name || val < 0 || !cplan_plain_scalar(c, val) || !ty_is_int_or_float(repr_as_ty(c, val)))
+      return CSOP_NONE;
+    CplanScalarOp op = cplan_scalar_op_kind(op_name, 1);
+    if (op == CSOP_NONE || op > CSOP_MOD) return CSOP_NONE;
+    return cplan_scalar_name_kept(c, op_name) ? op : CSOP_NONE;
+  }
+  if (k != NK_CallNode) return CSOP_NONE;
   const char *name = view_call_name(c, id);
   int recv = nt_ref(nt, id, "receiver"), argc = 0;
   const int *argv = call_args(nt, id, &argc);

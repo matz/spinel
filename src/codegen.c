@@ -2,6 +2,7 @@
 #include <ctype.h>
 #include "codegen_internal.h"
 #include "order_plan.h"
+#include "lir_lower.h"
 #include "call_plan.h"
 #include "method_table_check.h"
 #include "implied_calls.h"
@@ -7928,6 +7929,8 @@ static void gc_save_take_back(Buf *b, size_t off, size_t save_len, const char *s
 /* Escape hatch: `--no-root-elision` keeps every root, so a suspected
    miscompile can be bisected against the same binary. */
 int g_no_root_elision = 0;
+int g_opt_lir = 0;
+int g_lir_dump = 0;
 int g_inline_hot = 1;   /* --no-inline-hot turns off forcing small leaf methods inline */
 /* "spinel <RUBY_VERSION> (<release> revision <rev>)", set by the driver
    (main.c) from the build stamp; NULL when codegen runs without it, and
@@ -10765,6 +10768,10 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       (s->class_id >= 0 && !s->is_cmethod && s->name && c->classes[s->class_id].is_value_type &&
        comp_trampoline_kind(c, (int)(s - c->scopes)))) {
     emit_raise_stub_body(c, s, sg_refused ? sg_refused : "instance_eval of a proc on a by-value object", b);
+    cg_frame_leave(&sv_cg); free(ypr9.p);
+    return;
+  }
+  if (g_opt_lir && lir_emit_method(c, s, method_in_root_context(c, s, loop_callee), b)) {
     cg_frame_leave(&sv_cg); free(ypr9.p);
     return;
   }

@@ -4660,16 +4660,23 @@ int kernel_fn_super_path(const char *uname) {
   return is_kernel_module_function(uname) && !is_frame_reading_function(uname) &&
          (kernel_fn_takes_block(uname) || !iter_row(BOP_KERNEL, uname, -1, 0));
 }
-/* Does a super in class method s reach Kernel's function uname: no method of the name in the singleton chain (ml), nor
-   one the program gives Class, Module, Object or Kernel, whose instance the class is? */
-static int cplan_super_class_kernel(Compiler *c, const Scope *s, const MethodLookup *ml, const char *uname) {
+/* Does a super in class method s for uname reach past the program: no method of the name in the singleton chain (ml),
+   nor one the program gives Class, Module, Object or Kernel, whose instance the class is? */
+static int cplan_super_class_builtin(Compiler *c, const Scope *s, const MethodLookup *ml, const char *uname) {
   static const int cores[] = { CORE_CLASS, CORE_MODULE, CORE_OBJECT, CORE_KERNEL };
-  if (ml->kind != ML_NONE || ml->why == MLW_UNDEF || s->super_behind || !kernel_fn_super_path(uname)) return 0;
+  if (ml->kind != ML_NONE || ml->why == MLW_UNDEF || s->super_behind) return 0;
   for (int i = 0; i < 4; i++) {
     int k = comp_core_class(c, cores[i]);
     if (k >= 0 && call_target(c, -1, k, uname, CT_METHODS, NULL) >= 0) return 0;
   }
   return 1;
+}
+/* Is uname a method of Module's or Object's that a call on self in a class method answers past the class's own def of
+   the name (builtin_only)? A super there is that call. (Not `!=`, whose own calls the class's ==.) */
+static int class_self_call_method(const char *uname) {
+  static const char *const names[] = { "hash", "frozen?", "respond_to?", "==", "eql?", "nil?", "itself", "freeze",
+    "singleton_class", "method_defined?", "constants", "class_variables", NULL };
+  return str_in(uname, names);
 }
 /* Does a call of the program name uname with an explicit receiver, not self or Kernel, and a block (or does a
    public_send with a block, whose name the run may give)? Read once over the calls for a name, and again when nodes
@@ -4939,7 +4946,7 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
     p->bpath = (unsigned char)cplan_super_path(c, id, s, st, mname, ml.bowner);
   /* (the default text answers ahead of a prepend chain's shadow; a class method's shadow is its own lookup) */
   if (s->is_cmethod && uname && mname && s->class_id != c->toplevel_class && !p->bowner && !cplan_super_defined_operand(c, id) &&
-      cplan_super_class_kernel(c, s, &ml, mname)) {
+      kernel_fn_super_path(mname) && cplan_super_class_builtin(c, s, &ml, mname)) {
     p->bowner = "Kernel";
     p->bpath = BSP_KERNEL;
   }
@@ -4948,6 +4955,10 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
   if (p->bsuper == BSUP_NONE && uname)
     p->bsuper = (unsigned char)(s->is_cmethod ? cplan_super_class_arm(c, id, s, uname, p->bowner, &unread)
                                               : cplan_super_instance_arm(c, id, s, uname, p->bowner, &unread));
+  if (p->bsuper == BSUP_NONE && p->bpath == BSP_NONE && s->is_cmethod && uname && mname && s->class_id != c->toplevel_class &&
+      !cplan_super_defined_operand(c, id) && class_self_call_method(mname) && cplan_super_class_builtin(c, s, &ml, mname) &&
+      cplan_object_args_spelled(c, id, s, mname, "Module"))
+    p->bpath = BSP_OBJECT;
   /* A class override can reach Module's visibility operation. When
      lowering did not consume the forwarding word, there is no runtime
      implementation to update the named methods. A replacement of the

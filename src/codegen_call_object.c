@@ -349,10 +349,9 @@ static int emit_between_arm(Compiler *c, int id, Buf *b, const char *name, int r
       buf_printf(b, "({ const char *_t%d = ", tc[i]);
       emit_str_cmp_conv(c, argv[i], tb[i], b);
       buf_printf(b, "; _t%d ? sp_str_cmp_bytes(_t%d, _t%d) %s 0"
-                    " : (sp_raise_cls(\"ArgumentError\", sp_sprintf("
-                    "\"comparison of String with %%s failed\","
-                    " sp_cmperr_desc(_t%d))), FALSE); })",
-                 tc[i], tv, tc[i], op, tb[i]);
+                    " : sp_str_cmp_other(_t%d, _t%d, %d) %s 0; })",
+                 tc[i], tv, tc[i], op, tv, tb[i],
+                 repr_of(c, argv[i]).kind == RK_BOXED || str_cmp_conv_shape(c, argv[i]), op);
     }
     buf_puts(b, "); })");
     return 1;

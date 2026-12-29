@@ -8981,7 +8981,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     buf_printf(&cb, "({ sp_RbVal _t%d = sp_box_str_new(%s); SP_GC_ROOT_RBVAL(_t%d); sp_poly_clamp_range_box(_t%d, ", tc, r, tc, tc);
     emit_boxed(c, argv[0], &cb); buf_puts(&cb, "); })");
     if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
-    else emit_unbox_text(c, TY_STRING, cb.p, b);
+    else buf_printf(b, "sp_str_clamped(%s)", cb.p);
     free(cb.p);
   }
   /* a bound of run-time type (boxed) is compared by the runtime's <=>: a
@@ -8998,7 +8998,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     buf_printf(&cb, "; SP_GC_ROOT_RBVAL(_t%d); sp_obj_clamp(_t%d, _t%d, ", tlo, tc, tlo);
     emit_boxed(c, argv[1], &cb); buf_puts(&cb, "); })");
     if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
-    else emit_unbox_text(c, TY_STRING, cb.p, b);
+    else buf_printf(b, "sp_str_clamped(%s)", cb.p);
     free(cb.p);
   }
   else if (sp_streq(name, "clamp") && (argc == 2 ||
@@ -9025,7 +9025,7 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
         buf_printf(&cb, "if (_t%d.tag != SP_TAG_NIL) sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\"); ", thi);
       buf_printf(&cb, "sp_obj_clamp(_t%d, _t%d, _t%d); })", tc, tlo, thi);
       if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, cb.p);
-      else emit_unbox_text(c, TY_STRING, cb.p, b);
+      else buf_printf(b, "sp_str_clamped(%s)", cb.p);
       free(cb.p);
       return 1;
     }

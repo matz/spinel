@@ -6367,6 +6367,11 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_spaceship_v(sp_RbVal a, sp_RbVal 
    rb_cmpint normalizes before the negation, so a class answering 7 orders
    the pair rather than negating to -7. */
 sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o);
+/* The order of a pair sp_poly_cmp has none for, for <, <=, > and >=: raises
+   where the other side's own <=> gives none either (sp_poly_cold.c). */
+sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b);
+/* the same for a typed String receiver; tried: the operand's #to_str was asked */
+sp_int sp_str_cmp_other(const char *s, sp_RbVal o, int tried);
 /* nil has no `<`, `<=`, `>`, `>=`, `between?` or `clamp`. CRuby answers
    NoMethodError for those, not Comparable's ArgumentError -- that one is for
    a pair whose `<=>` says nil, which is a different complaint and belongs to
@@ -6589,6 +6594,7 @@ static SP_O0_INLINE sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) {
 sp_RbVal sp_obj_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
 sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r);
 sp_Time *sp_time_clamped(sp_RbVal v);
+const char *sp_str_clamped(sp_RbVal v);
 sp_RbVal sp_obj_clamp_gone(sp_RbVal v, sp_RbVal lo, sp_RbVal hi, const char *m);
 sp_RbVal sp_obj_clamp_range(sp_RbVal v, sp_Range r);
 sp_RbVal sp_obj_clamp_range_gone(sp_RbVal v, sp_Range r, const char *m);

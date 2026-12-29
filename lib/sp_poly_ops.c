@@ -682,7 +682,7 @@ static sp_bool sp_poly_rel_slow(sp_RbVal a, sp_RbVal b, int rel, const char *op)
   if ((sp_poly_num_is_nan(a) || sp_poly_num_is_nan(b)) && sp_poly_tower_p(a) && sp_poly_tower_p(b)) return FALSE;
   sp_bool comparable;
   sp_int cmp = sp_poly_cmp(a, b, &comparable);
-  if (!comparable) sp_poly_cmp_fail(a, b);
+  if (!comparable) cmp = sp_poly_cmp_other(a, b);
   return sp_poly_rel_match(cmp, rel);
 }
 

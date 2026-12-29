@@ -1844,7 +1844,7 @@ static int included_behind_builtin(Compiler *c, int ci, const char *cls, const c
   int mi = call_target(c, -1, ci, name, 0, NULL);
   if (mi < 0 || (!builtin_method_known(cls, name) && !core_method_vis(cls, name, 1, NULL))) return 0;
   const Scope *m = &c->scopes[mi];
-  return m->is_include_copy || (m->class_id != ci && !m->is_prepend_copy);
+  return !m->is_prepend_copy && (m->is_include_copy || m->class_id != ci);
 }
 
 /* The names a reopened Enumerator's or Random's method may be reached by
@@ -1905,6 +1905,175 @@ static int own_cell_write(const NodeTable *nt, int n) {
   const char *gn = nt_kind(nt, n) == NK_GlobalVariableWriteNode ? nt_str(nt, n, "name") : NULL;
   return gn && !strncmp(gn, "$__spinel_", 10);
 }
+static const char *sym_or_str_lit(const NodeTable *nt, int n) {
+  if (n < 0) return NULL;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_SymbolNode) return nt_str(nt, n, "value");
+  if (k == NK_StringNode) return nt_str(nt, n, "content");
+  return NULL;
+}
+
+static int module_defines_name(Compiler *c, int mod, const char *name, char *seen) {
+  if (mod < 0 || mod >= c->nclasses || seen[mod]) return 0;
+  seen[mod] = 1;
+  if (call_target(c, -1, mod, name, 0, NULL) >= 0) return 1;
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins(c, mod, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    int sub = elab_mixin_module(c, &mx[i]);
+    if (sub < 0 || module_defines_name(c, sub, name, seen)) return 1;
+  }
+  return 0;
+}
+
+static int module_may_bring(Compiler *c, int arg, const char *name) {
+  if (!name) return 1;
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, arg) != NK_ConstantReadNode) return 1;
+  const char *mn = nt_str(nt, arg, "name");
+  if (!mn) return 1;
+  int found = -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!comp_class_is_module(c, &c->classes[k]) || !c->classes[k].name || !sp_streq(c->classes[k].name, mn)) continue;
+    if (found >= 0) return 1;
+    found = k;
+  }
+  if (found < 0) return 1;
+  char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
+  int res = module_defines_name(c, found, name, seen);
+  free(seen);
+  return res;
+}
+
+static void reopen_stmt_track(Compiler *c, int stmt, const char *name,
+                              int *defined, int *pub_state, int *body_priv, int *ok) {
+  const NodeTable *nt = c->nt;
+  NodeKind bk = nt_kind(nt, stmt);
+  if (bk == NK_DefNode) {
+    const char *dn = nt_str(nt, stmt, "name");
+    if (dn && (!name || sp_streq(dn, name))) {
+      *defined = 1;
+      *pub_state = !*body_priv;
+    }
+    return;
+  }
+  if (bk == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, stmt, "new_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (!v || !name || sp_streq(v, name)) {
+      *defined = 1;
+      *pub_state = 1;
+    }
+    return;
+  }
+  if (bk == NK_CallNode) {
+    int recv = nt_ref(nt, stmt, "receiver");
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) { *ok = 0; return; }
+    const char *m = nt_str(nt, stmt, "name");
+    if (!m) { *ok = 0; return; }
+    int an = 0; const int *av = nt_call_args(nt, stmt, &an);
+    if (sp_streq(m, "define_method") || sp_streq(m, "alias_method")) {
+      const char *v = an >= 1 ? sym_or_str_lit(nt, av[0]) : NULL;
+      if (!v || !name || sp_streq(v, name)) {
+        *defined = 1;
+        *pub_state = sp_streq(m, "define_method") ? !*body_priv : 1;
+      }
+      return;
+    }
+    if (sp_streq(m, "include") || sp_streq(m, "prepend")) {
+      for (int a = 0; a < an; a++) {
+        if (module_may_bring(c, av[a], name)) {
+          *defined = 1;
+          *pub_state = 1;
+          return;
+        }
+      }
+      return;
+    }
+    if (sp_streq(m, "attr_reader") || sp_streq(m, "attr_writer") ||
+        sp_streq(m, "attr_accessor") || sp_streq(m, "attr")) {
+      int rd = !sp_streq(m, "attr_writer");
+      int wr = !sp_streq(m, "attr_reader") && (!sp_streq(m, "attr") || an >= 2);
+      int nlim = sp_streq(m, "attr") && an >= 1 ? 1 : an;
+      for (int a = 0; a < nlim; a++) {
+        const char *v = sym_or_str_lit(nt, av[a]);
+        if (!v || !name) { *defined = 1; *pub_state = !*body_priv; return; }
+        if (rd && sp_streq(v, name)) { *defined = 1; *pub_state = !*body_priv; return; }
+        if (wr) {
+          size_t vl = strlen(v);
+          if (strlen(name) == vl + 1 && !strncmp(name, v, vl) && name[vl] == '=') {
+            *defined = 1; *pub_state = !*body_priv; return;
+          }
+        }
+      }
+      return;
+    }
+    if (sp_streq(m, "private") || sp_streq(m, "protected") ||
+        sp_streq(m, "public") || sp_streq(m, "module_function")) {
+      int is_pub = sp_streq(m, "public");
+      if (an == 0) {
+        *body_priv = !is_pub;
+        return;
+      }
+      if (an == 1 && nt_kind(nt, av[0]) == NK_DefNode) {
+        const char *dn = nt_str(nt, av[0], "name");
+        if (dn && (!name || sp_streq(dn, name))) {
+          *defined = 1;
+          *pub_state = is_pub;
+        }
+        return;
+      }
+      for (int a = 0; a < an; a++) {
+        const char *v = sym_or_str_lit(nt, av[a]);
+        if (!v) { *ok = 0; return; }
+        if (name && sp_streq(v, name)) {
+          if (!*defined) { *ok = 0; return; }
+          *pub_state = is_pub;
+        }
+      }
+      return;
+    }
+    if (sp_streq(m, "undef_method") || sp_streq(m, "remove_method")) {
+      for (int a = 0; a < an; a++) {
+        const char *v = sym_or_str_lit(nt, av[a]);
+        if (!v || (name && sp_streq(v, name))) { *ok = 0; return; }
+      }
+      return;
+    }
+    *ok = 0;
+    return;
+  }
+  if (!own_cell_write(nt, stmt)) *ok = 0;
+}
+
+static int const_path_is_inert(const NodeTable *nt, int n) {
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ConstantReadNode) return 1;
+  if (k == NK_ConstantPathNode) return const_path_is_inert(nt, nt_ref(nt, n, "parent"));
+  return 0;
+}
+
+static int stmt_is_inert(const NodeTable *nt, int n, int top) {
+  if (n < 0) return 1;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || ext_def_in_builtins(nt, n) || own_cell_write(nt, n)) return 1;
+  if (top && k == NK_LoadNode) return 1;
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    if (k == NK_ClassNode && !const_path_is_inert(nt, nt_ref(nt, n, "superclass"))) return 0;
+    if (!const_path_is_inert(nt, nt_ref(nt, n, "constant_path"))) return 0;
+    int body = nt_ref(nt, n, "body");
+    if (body < 0) return 1;
+    if (nt_kind(nt, body) != NK_StatementsNode) return 0;
+    int nb = 0;
+    const int *bs = nt_arr(nt, body, "body", &nb);
+    for (int i = 0; i < nb; i++)
+      if (!stmt_is_inert(nt, bs[i], 0)) return 0;
+    return 1;
+  }
+  return 0;
+}
+
 /* Is class ci given `name` ahead of each call of it that can run, its
    reopenings plain statements of the program's top level with nothing
    conditional in them? Its boxed values have no record of when a method
@@ -1912,35 +2081,29 @@ static int own_cell_write(const NodeTable *nt, int n) {
 static int reopened_ahead_in(Compiler *c, int ci, const char *name, const int *st, int ns, int all) {
   const NodeTable *nt = c->nt;
   const char *cn = c->classes[ci].name;
-  int last = -1, here = 0;
+  int last = -1, here = 0, defined = 0, pub_state = 0;
   for (int i = 0; i < ns; i++) {
     if (nt_kind(nt, st[i]) != NK_ClassNode || ext_def_in_builtins(nt, st[i])) continue;
     int cp = nt_ref(nt, st[i], "constant_path");
     const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
     if (!kn || !sp_streq(kn, cn)) continue;
     int body = nt_ref(nt, st[i], "body"), nb = 0;
+    if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return 0;
     const int *bs = body >= 0 ? nt_arr(nt, body, "body", &nb) : NULL;
-    int brings = 0;
+    int prev_def = defined, prev_pub = pub_state, body_priv = 0;
     for (int j = 0; j < nb; j++) {
-      NodeKind bk = nt_kind(nt, bs[j]);
-      if (bk == NK_DefNode) {
-        const char *dn = nt_str(nt, bs[j], "name");
-        brings |= dn && (!name || sp_streq(dn, name));
-      }
-      else if (bk == NK_CallNode || bk == NK_AliasMethodNode) brings = 1;   /* (include, define_method) */
-      else if (!own_cell_write(nt, bs[j])) return 0;
+      int ok = 1;
+      reopen_stmt_track(c, bs[j], name, &defined, &pub_state, &body_priv, &ok);
+      if (!ok) return 0;
     }
     here++;
-    if (brings && last < 0) last = i;
+    if (defined && (!prev_def || pub_state != prev_pub)) last = i;
   }
-  if (last < 0 || here != all) return 0;
+  if (!defined || last < 0 || here != all) return 0;
   /* (nothing but definitions ahead of it can ask at all) */
   int inert = 1;
-  for (int i = 0; inert && i < last; i++) {
-    NodeKind k = nt_kind(nt, st[i]);
-    inert = k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || sp_streq(nt_type(nt, st[i]), "LoadNode") ||
-            ext_def_in_builtins(nt, st[i]) || own_cell_write(nt, st[i]);
-  }
+  for (int i = 0; inert && i < last; i++)
+    inert = stmt_is_inert(nt, st[i], 1);
   if (inert) return 1;
   if (name && run_without_a_call(name)) return 0;
   /* the names whose calls reach one of `name`, through the defs holding it */

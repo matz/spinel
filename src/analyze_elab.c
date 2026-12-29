@@ -7046,7 +7046,8 @@ static int lr_body_followed(Compiler *c, const int *par, int n, int node) {
      lr_body_key gives is); unsure: the names called otherwise (on another
      receiver, on self in a method or a block, through a send, a Method, a
      block-pass symbol, an alias, a super in a def of the name); dyn: a
-     send or a Method maker of a name the tree does not spell;
+     send or a Method maker of a name the tree does not spell; dynw: of
+     one it spells only the last `=` of (lr_built_writer);
    - cw: the constant names a write other than a class or module header
      binds (a constant write or target, a const_set, a remove_const or an
      autoload naming it); copen: one that may bind any (a computed name, a
@@ -7070,7 +7071,7 @@ typedef struct LrBodyNames {
   const int *par;
   char **keys;
   unsigned char *kdone;
-  int n, *hid, mm, lists, dyn, anon, copen, subany, subopen, osg;
+  int n, *hid, mm, lists, dyn, dynw, anon, copen, subany, subopen, osg;
 } LrBodyNames;
 /* ...the last segment of the constant cp spells (NULL for no constant) */
 static const char *lr_leaf(const NodeTable *nt, int cp) {
@@ -7230,6 +7231,17 @@ static int lr_body_hook_param(const NodeTable *nt, const int *par, int n, int re
   if (memo[0] != d) memo[0] = d, memo[1] = !lr_local_written(nt, nt_ref(nt, d, "body"), vn);
   return memo[1];
 }
+/* ...is node a name built with a last `=` the tree spells (`"#{option}="`)? Of the methods every object, class or
+   module has only comparisons end so: such a name defines nothing, binds no constant and sends no other name */
+static int lr_built_writer(const NodeTable *nt, int node) {
+  NodeKind k = nt_kind(nt, node);
+  int n = 0;
+  if (k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return 0;
+  const int *parts = nt_arr(nt, node, "parts", &n);
+  const char *t = n && nt_kind(nt, parts[n - 1]) == NK_StringNode ? nt_str(nt, parts[n - 1], "content") : NULL;
+  size_t len = t ? nt_str_len(nt, parts[n - 1], "content") : 0;
+  return len && t[len - 1] == '=';
+}
 static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *x) {
   const NodeTable *nt = c->nt;
   *x = (LrBodyNames){ 0 };
@@ -7286,10 +7298,12 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
     if (rl) ani_add(&x->sites, cn, rv);
     else if (rself && lr_body_header(nt, par, n, id) >= 0) ani_add(&x->sites, cn, lr_body_header(nt, par, n, id));
     else anh_add(&x->unsure, cn);
+    int writer = !a0 && ac >= 1 && lr_built_writer(nt, av[0]);
     if (is_send_family(cn) || is_method_object_maker(cn)) {
       /* (a send on a constant is a call of the name there, lr_opaque_call) */
       if (a0 && rl && is_send_family(cn)) ani_add(&x->sites, a0, rv);
       else if (a0) anh_add(&x->unsure, a0);
+      else if (writer) x->dynw = 1;
       else x->dyn = 1;
     }
     if (rl && ((is_class_new(rl, cn) && ac > 0) || is_object_copy(cn))) x->anon = 1;
@@ -7298,7 +7312,8 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
       if (a0) anh_add(&x->cw, a0);
       else x->copen = 1;
     }
-    if ((is_send_family(cn) || is_method_object_maker(cn)) && (!a0 || is_const_set_name(a0) || is_remove_const_name(a0) || is_autoload_name(a0)))
+    if ((is_send_family(cn) || is_method_object_maker(cn)) &&
+        (a0 ? is_const_set_name(a0) || is_remove_const_name(a0) || is_autoload_name(a0) : !writer))
       x->copen = 1;
     if (is_code_eval_name(cn) && ac > 0) x->copen = 1;
     /* (the readers that read no class-side version) */
@@ -7490,7 +7505,7 @@ static int lr_body_key_apart(Compiler *c, LrBodyNames *x, const char *sk, const 
    a class body that is that class or one d never runs on
    (lr_body_key_apart; a constant some other write may bind,
    one of a name two classes have: lr_body_ref_key), or is one
-   lr_body_names_read cannot place (unsure, dyn). All are facts of the
+   lr_body_names_read cannot place (unsure, dyn, dynw). All are facts of the
    tree, so the walk's first ask answers as the finished record would. A
    word or a non-public def there acts on the class the call runs on,
    which the record does not place a version on, so it bars its names
@@ -7502,7 +7517,7 @@ static int lr_body_self_unsure(Compiler *c, LrBodyNames *x, int d, int cls) {
   if (d < 0) return 0;
   if (cls < 0 || cls >= c->nclasses) return 1;
   if (!lr_body_header_subclassed(c, x, d, &dk)) return 0;
-  if (!dk || !dn || x->dyn || anh_has(&x->unsure, dn)) return 1;
+  if (!dk || !dn || x->dyn || (x->dynw && *dn && dn[strlen(dn) - 1] == '=') || anh_has(&x->unsure, dn)) return 1;
   for (int i = ani_first(&x->sites, dn); i < x->sites.n && sp_streq(x->sites.e[i].name, dn); i++) {
     int v = x->sites.e[i].v;
     const char *sk = nt_kind(nt, v) == NK_ClassNode ? lr_body_key(c, x, v, 0) : lr_body_ref_key(c, x, lr_leaf(nt, v), 0);

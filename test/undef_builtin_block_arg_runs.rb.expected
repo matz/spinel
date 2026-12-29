@@ -18,3 +18,8 @@ in def
 loop 1
 loop 2
 [:caught, :caught]
+tp
+to_proc
+:each
+TypeError
+:each

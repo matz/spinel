@@ -66744,20 +66744,28 @@ int desugar_super_method_missing(Compiler *c) {
   free(defs);
   return changed;
 }
-/* (a block argument, `[1].each(&make_block)`: CRuby runs it after the arguments, before it finds no method. The
-   error's argument list carries it, `[[args], expr].first`, which runs it there and gives the list) */
+/* (a block argument, `[1].each(&make_block)`: CRuby runs it and its to_proc after the arguments, before it finds
+   no method. The error's argument list carries it, `[args].itself(&expr)`, which runs it there and gives the list) */
 static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, const char *name, int args, int blk) {
   NodeTable *nt = (NodeTable *)c->nt;
   int list = fwd_new_node_like(nt, id, "ArrayNode"), n = 0;
   const int *items = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
   nt_node_set_arr(nt, list, "elements", items, n);
-  /* (`[[args], expr].first`: a block argument on a call the passes below lower, `itself(&expr)`, may lose its
-     expression, which they move ahead of the call that stands in the other arm) */
+  /* (the expression in an Array of its own, `itself(&[expr].first)`: a bare `&expr` there may lose the expression,
+     which a later pass moves ahead of the call that stands in the other arm of the split) */
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0) {
-    int pair[2] = { list, nt_ref(nt, blk, "expression") }, outer = fwd_new_node_like(nt, id, "ArrayNode");
-    nt_node_set_arr(nt, outer, "elements", pair, 2);
-    list = fwd_new_call(nt, outer, "first", -1);
-    nt_mark_builtin_call(nt, list);   /* (Array#first the builtin, not a def of the program's) */
+    /* (only a call: a variable, or the method's own block, `&blk`, reads what it holds and stays as written) */
+    int ex = nt_ref(nt, blk, "expression");
+    if (nt_kind(nt, ex) == NK_CallNode) {
+      int one = fwd_new_node_like(nt, id, "ArrayNode");
+      nt_node_set_arr(nt, one, "elements", &ex, 1);
+      int first = fwd_new_call(nt, one, "first", -1);
+      nt_mark_builtin_call(nt, first);   /* (Array#first the builtin, not a def of the program's) */
+      nt_node_set_ref(nt, blk, "expression", first);
+    }
+    list = fwd_new_call(nt, list, "itself", -1);
+    nt_mark_builtin_call(nt, list);   /* (Array#itself the builtin, not a def of the program's) */
+    nt_node_set_ref(nt, list, "block", blk);
   }
   int msg = fwd_new_node_like(nt, id, "StringNode");
   char text[256];

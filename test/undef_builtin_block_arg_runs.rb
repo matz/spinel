@@ -17,3 +17,9 @@ p r
 def m(a) = a.each(&mb("in def"))
 begin; m([4]); rescue NoMethodError => e; p e.receiver; end
 [1, 2].map { |v| begin; [v].each(&mb("loop #{v}")); rescue NoMethodError; :caught; end }.then { p _1 }
+class TP; def to_proc; puts "to_proc"; proc {}; end; end
+def tp; puts "tp"; TP.new; end
+begin; [1].each(&tp); rescue NoMethodError => e; p e.name; end
+begin; [1].each(&Object.new); rescue TypeError => e; p e.class; end
+def fwd(a, &blk) = a.each(&blk)
+begin; fwd([1]) { }; rescue NoMethodError => e; p e.name; end

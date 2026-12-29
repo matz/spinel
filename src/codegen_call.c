@@ -11900,10 +11900,12 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   /* (a lazy chain's fused each answers nil, and its receiver has no value) */
   /* A switch between reopened methods, or between a method and its
      overrides in the subclasses, also produces the selected method's
-     value, even when their return types differ. */
+     value, even when their return types differ. So does one on a boxed
+     receiver, whose each records its answer in the walk (boxed_walk below). */
   int user_result = wp.mi >= 0 && (wp.dispatch == CP_DIRECT ||
                                    (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH) ||
                                    (wp.via == UC_INST && (wp.dispatch == CP_SWITCH || wp.dispatch == CP_PER_ARM)) ||
+                                   (wrecv >= 0 && repr_of(c, wrecv).kind == RK_BOXED && !is_each_name(wname)) ||
                                    cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
                  !cplan_sub_over_builtin(c, id) &&

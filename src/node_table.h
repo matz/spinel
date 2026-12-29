@@ -2041,6 +2041,13 @@ void nt_decl_in(NodeTable *nt, int id, int scope);
    each takes the name the program wrote (nt_wname) and `to` as its decl. */
 void nt_rekey_scope(NodeTable *nt, int id, int from, int to);
 
+/* Is e the read of the temp a boxed `&x`'s conversion is held in ahead of its call (`__tpconv_`): a Proc, or nil for a
+   nil x, which nothing converts again? */
+static inline int nt_held_block_conv(const NodeTable *nt, int e) {
+  const char *n = nt_kind(nt, e) == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
+  return n && strncmp(n, "__tpconv_", 9) == 0;
+}
+
 /* The name a class or module header's constant path is keyed by: the one
    elab_prov_apply gave a colliding header ("qc_name"), else the one the
    program wrote. */

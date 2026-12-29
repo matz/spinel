@@ -1478,7 +1478,7 @@ static int np_unused_boxed_conv(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   if (blk < 0 || recv < 0 || !name || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
   int fe = nt_ref(nt, blk, "expression");
-  if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || repr_of(c, fe).kind != RK_BOXED) return 0;
+  if (fe < 0 || nt_kind(nt, fe) != NK_LocalVariableReadNode || repr_of(c, fe).kind != RK_BOXED || nt_held_block_conv(nt, fe)) return 0;
   if (repr_of(c, recv).kind != RK_BOXED || !builtin_ignores_block_at(c, id, name)) return 0;
   return !comp_name_answered(c, name, 0) && call_block_reaches_no_method_missing(c, id);
 }

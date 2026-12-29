@@ -327,6 +327,7 @@ src/analyze.c lower_super_call comp_method_in_chain survey of a builtin subclass
 src/analyze_desugar.c desugar_unused_block_arg comp_method_in_chain whole-program survey asking whether any user class defines the name, so a dropped block is restored on a boxed receiver
 src/analyze_infer.c infer_poly_op_or_cmp comp_name_responders candidate-class survey for boxed comparison and `==` return typing (falls back to call_target when the responder index is absent)
 src/analyze_pass.c infer_bp_resolve_user_target comp_name_responders candidate-class survey for boxed/untyped receiver block-parameter resolution (falls back to call_target when the responder index is absent)
+src/analyze_pass.c yielding_cmethods comp_name_responders which classes' methods of the name yield, for the block of a call on a class only the run knows (falls back to call_target when the responder index is absent)
 src/analyze_scope.c module_tree_defines comp_method_in_class registration-time walk checking whether a module or its included modules define a name it removes or undefines
 src/analyze_scope.c body_extend_module_removes_in comp_cmethod_in_class registration-time check whether a class defines its own class method shadowing an extended module's removal or undef
 src/call_plan.c behind_reached_from_outside comp_method_in_class call-plan internal checking whether a class holds an own def shadowing a stand-in behind a later include

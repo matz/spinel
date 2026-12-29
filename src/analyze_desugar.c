@@ -15785,6 +15785,8 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_pass_flag(nt, id, NT_PF_OSTRUCT_KEPT)) continue;
+    /* (a call the compiler made, the nil test of a `&.`, asks for the method: a member `nil?` is no answer to it) */
+    if (nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)) continue;
     /* (`o.class!`, `o.to_h!`: the method, whatever the members are) */
     size_t nml = strlen(nm);
     if (nml > 1 && nml < 32 && nm[nml - 1] == '!' && infer_type(c, recv) == TY_OPENSTRUCT) {
@@ -15809,10 +15811,29 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     int rheld = safe || (!nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode);
     char rn[160];
     snprintf(rn, sizeof rn, "__ostm_recv_%s", comp_node_tag(c, id));
-    int rr[4];
-    for (int i = 0; i < 4; i++) {
+    int rr[5];
+    for (int i = 0; i < 5; i++) {
       if (rheld) { rr[i] = ast_lvar_read(nt, rn); nt_node_set_int(nt, rr[i], "depth", 0); }
       else rr[i] = nt_clone_subtree(nt, recv);
+    }
+    /* (`o.each_pair(&expr)`: the operand is evaluated and converted once whether the member answers or the method, so
+       ahead of the test) */
+    int bw = -1, blk = nt_ref(nt, id, "block");
+    int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+    if (bx >= 0) {
+      NodeKind bk = nt_kind(nt, bx);
+      int plain = bk == NK_NilNode || bk == NK_SymbolNode || bk == NK_LambdaNode ||
+                  (bk == NK_LocalVariableReadNode && infer_type(c, bx) == TY_PROC);
+      if (!plain) {
+        char bn[160];
+        snprintf(bn, sizeof bn, "__ostm_blk_%s", comp_node_tag(c, id));
+        int conv = ast_call_args(nt, -1, "__blk_conv", &bx, 1);
+        nt_mark_builtin_call(nt, conv);
+        bw = ast_lvar_write(nt, bn, conv); nt_node_set_int(nt, bw, "depth", 0);
+        scope_local_intern(comp_scope_of(c, id), bn);
+        int br = ast_lvar_read(nt, bn); nt_node_set_int(nt, br, "depth", 0);
+        nt_node_set_ref(nt, blk, "expression", br);
+      }
     }
     /* (the call without its receiver, which the member test holds: the receiver may be all of a chain) */
     nt_node_set_ref(nt, id, "receiver", -1);
@@ -15837,7 +15858,15 @@ int desugar_ostruct_member_shadow(Compiler *c) {
         char msg[96];
         snprintf(msg, sizeof msg, "spinel: OpenStruct#%s without a member of the name", nm);
         int ra[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
-        kept = ast_call_args(nt, -1, "raise", ra, 2);
+        int refuse = ast_call_args(nt, -1, "raise", ra, 2);
+        /* (a boxed value of another class has the method) */
+        if (boxed) {
+          int os = ast_const_read(nt, "OpenStruct");
+          int isos = ast_call_args(nt, rr[4], "is_a?", &os, 1);
+          nt_mark_builtin_call(nt, isos);
+          kept = disp_choose(nt, isos, refuse, kept);
+        }
+        else kept = refuse;
       }
     }
     /* (the member test, on the value whatever its class: an OpenStruct
@@ -15849,6 +15878,10 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     nt_mark_builtin_call(nt, test);
     int member = ast_call_args(nt, rr[2], "[]", &ks2, 1);
     int ifn = disp_choose(nt, test, member, kept);
+    if (bw >= 0) {
+      int bs[2] = { bw, ifn };
+      ifn = ast_paren(nt, ast_stmts(nt, bs, 2));
+    }
     if (safe) {   /* (`o&.class`: nil answers nil, and is asked for no member) */
       int nn = ast_call(nt, rr[3], "nil?", -1);
       nt_node_set_ref(nt, nn, "block", -1);

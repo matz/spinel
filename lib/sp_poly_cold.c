@@ -22132,6 +22132,50 @@ const char *sp_insp_walk_row(const sp_insp_unit *u, const sp_insp_cls *d, int cl
   return _s->data;
 }
 
+sp_RbVal sp_insp_walk_box(const sp_insp_unit *u, const sp_insp_cls *const *tab, int n, int cls_id, void *p) {
+  const sp_insp_cls *d = cls_id >= 0 && cls_id < n ? tab[cls_id] : NULL;
+  return sp_box_str_new(d ? sp_insp_walk_row(u, d, cls_id, p) : SPL("#<Object>"));
+}
+
+/* The ivar kinds' renderers (sp_inspect.h), what a unit wrote as one static
+   function each. One section per function: a program links those it names. */
+SP_INSP_KIND(sp_insp_int) { return nb && *nb ? SPL("nil") : sp_int_to_s(*(sp_int *)s); }
+SP_INSP_KIND(sp_insp_float) { return nb && *nb ? SPL("nil") : sp_float_to_s(*(sp_float *)s); }
+#define SP_INSP_PTR(name, type, render) \
+  SP_INSP_KIND(name) { (void)nb; type v = *(type *)s; return v ? render : SPL("nil"); }
+SP_INSP_PTR(sp_insp_str, sp_String *, sp_str_inspect(sp_String_cstr(v)))
+SP_INSP_KIND(sp_insp_sym) { (void)nb; return sp_sym_inspect(*(sp_sym *)s); }
+SP_INSP_KIND(sp_insp_bool) { (void)nb; return *(sp_bool *)s ? sp_str_frozen_true : sp_str_frozen_false; }
+SP_INSP_KIND(sp_insp_nil) { (void)s; (void)nb; return sp_poly_inspect(sp_box_nil()); }
+SP_INSP_KIND(sp_insp_poly) { (void)nb; return sp_poly_inspect(*(sp_RbVal *)s); }
+SP_INSP_KIND(sp_insp_bigint) {
+  (void)nb; sp_Bigint *v = *(sp_Bigint **)s;
+  return sp_poly_inspect(v ? sp_box_bigint(v) : sp_box_nil());
+}
+SP_INSP_KIND(sp_insp_rational) { (void)nb; return sp_poly_inspect(sp_box_rational(*(sp_Rational *)s)); }
+SP_INSP_KIND(sp_insp_time) {
+  (void)nb; sp_Time *v = *(sp_Time **)s;
+  return sp_poly_inspect(v ? sp_box_time(v) : sp_box_nil());
+}
+SP_INSP_KIND(sp_insp_regex) {
+  (void)nb; mrb_regexp_pattern *v = *(mrb_regexp_pattern **)s;
+  return sp_poly_inspect(v ? sp_box_obj(v, SP_BUILTIN_REGEX) : sp_box_nil());
+}
+SP_INSP_PTR(sp_insp_ints, sp_IntArray *, sp_IntArray_inspect(v))
+SP_INSP_PTR(sp_insp_floats, sp_FloatArray *, sp_FloatArray_inspect(v))
+SP_INSP_PTR(sp_insp_strs, sp_StrArray *, sp_StrArray_inspect(v))
+SP_INSP_PTR(sp_insp_polys, sp_PolyArray *, sp_PolyArray_inspect(v))
+SP_INSP_PTR(sp_insp_int_rows, sp_PtrArray *, sp_IntArrayPtrArray_inspect(v))
+SP_INSP_PTR(sp_insp_float_rows, sp_PtrArray *, sp_FloatArrayPtrArray_inspect(v))
+SP_INSP_PTR(sp_insp_str_int, sp_StrIntHash *, sp_StrIntHash_inspect(v))
+SP_INSP_PTR(sp_insp_str_str, sp_StrStrHash *, sp_StrStrHash_inspect(v))
+SP_INSP_PTR(sp_insp_int_int, sp_IntIntHash *, sp_IntIntHash_inspect(v))
+SP_INSP_PTR(sp_insp_int_str, sp_IntStrHash *, sp_IntStrHash_inspect(v))
+SP_INSP_PTR(sp_insp_sym_poly, sp_SymPolyHash *, sp_SymPolyHash_inspect(v))
+SP_INSP_PTR(sp_insp_str_poly, sp_StrPolyHash *, sp_StrPolyHash_inspect(v))
+SP_INSP_PTR(sp_insp_poly_poly, sp_PolyPolyHash *, sp_PolyPolyHash_inspect(v))
+SP_INSP_KIND(sp_insp_opaque) { (void)s; (void)nb; return SPL("#<?>"); }
+
 sp_RbVal sp_poly_arr_set(sp_RbVal v, sp_int idx, sp_RbVal val) {
   v = sp_arr_for_store(v, val);
   sp_poly_coll_chk(v, "[]=");

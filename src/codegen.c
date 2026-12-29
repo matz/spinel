@@ -19070,7 +19070,7 @@ static int obj_kernel_inspect_used(Compiler *c) {
    a string pool, its field's offset, its nil byte, how its presence is
    read, and how it renders -- an object through its class id, an Array
    of objects through its element class, any other kind through one
-   function per kind (sp_insp_fn_<kind>) shared by every class. The walk,
+   function per kind shared by every class (inspect_kind_rt_fn). The walk,
    compiled once in the runtime (sp_insp_walk_row, lib/sp_poly_cold.c),
    writes what the arm per class wrote: #<Name:0xADDR
    @a=1, @b="x">, an object it is already inside of as #<Name:0xADDR ...>. */
@@ -19080,48 +19080,49 @@ static int obj_array_inspect_cls(Compiler *c, TyKind t) {
   int eci = ty_obj_array_class(t);
   return class_has_subclass(c, eci) && !class_is_exc_subclass(c, eci) ? -1 : eci;
 }
-/* The C expression that renders `expr`, an ivar of kind t (its nil byte's
-   test `nilt`, for an Integer / Float one), as the walk shows it. */
-static void emit_inspect_ivar_value(Compiler *c, TyKind t, const char *expr, const char *nilt, Buf *b) {
-  /* containers have their own typed inspect; scalars box through the
-     marshal helper into sp_poly_inspect; an UNKNOWN (never usefully typed)
-     ivar occupies an int slot in the layout and renders as its nil default */
-  if (ty_is_obj_array(t))
-    buf_printf(b, "(%s ? sp_ObjPtrArray_inspect(%s, %d) : \"nil\")", expr, expr, obj_array_inspect_cls(c, t));
-  else if (t == TY_INT_ARRAY_ARRAY) buf_printf(b, "(%s ? sp_IntArrayPtrArray_inspect(%s) : \"nil\")", expr, expr);
-  else if (t == TY_FLOAT_ARRAY_ARRAY) buf_printf(b, "(%s ? sp_FloatArrayPtrArray_inspect(%s) : \"nil\")", expr, expr);
-  else if (ty_is_array(t) && t != TY_POLY_ARRAY && array_kind(t))
-    buf_printf(b, "(%s ? sp_%sArray_inspect(%s) : \"nil\")", expr, array_kind(t), expr);
-  else if (t == TY_POLY_ARRAY) buf_printf(b, "(%s ? sp_PolyArray_inspect(%s) : \"nil\")", expr, expr);
-  /* (the program's own Hash#inspect renders it: boxed, sp_poly_inspect's hook) */
-  else if (ty_is_hash(t) && ty_hash_cname(t) && cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) {
-    buf_printf(b, "(%s ? sp_poly_inspect(", expr);
-    emit_boxed_text(c, t, expr, b);
-    buf_puts(b, ") : \"nil\")");
+/* The runtime's renderer for an ivar of kind t (lib/sp_poly_cold.c), which
+   the unit only names in sp_insp_fn[]: a scalar renders through its own
+   kind's inspect, as sp_poly_inspect's arm for its box does (through
+   sp_poly_inspect, one Integer ivar linked every kind's inspect into a
+   program that had no other use for them; each renderer is its own section,
+   so a kind no class has links nothing). An UNKNOWN (never usefully typed)
+   ivar occupies an int slot in the layout and has no nil byte. NULL for a
+   Hash or a String the program's own #inspect renders: the unit writes those
+   (emit_inspect_kind_fn). */
+static const char *inspect_kind_rt_fn(Compiler *c, TyKind t) {
+  if (t == TY_INT_ARRAY_ARRAY) return "sp_insp_int_rows";
+  if (t == TY_FLOAT_ARRAY_ARRAY) return "sp_insp_float_rows";
+  if (t == TY_INT_ARRAY) return "sp_insp_ints";
+  if (t == TY_FLOAT_ARRAY) return "sp_insp_floats";
+  if (t == TY_STR_ARRAY) return "sp_insp_strs";
+  if (t == TY_POLY_ARRAY) return "sp_insp_polys";
+  if (ty_is_hash(t) && ty_hash_cname(t)) {
+    if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) return NULL;
+    switch (t) {
+      case TY_STR_INT_HASH: return "sp_insp_str_int";
+      case TY_STR_STR_HASH: return "sp_insp_str_str";
+      case TY_INT_INT_HASH: return "sp_insp_int_int";
+      case TY_INT_STR_HASH: return "sp_insp_int_str";
+      case TY_SYM_POLY_HASH: return "sp_insp_sym_poly";
+      case TY_STR_POLY_HASH: return "sp_insp_str_poly";
+      case TY_POLY_POLY_HASH: return "sp_insp_poly_poly";
+      default: return "sp_insp_opaque";
+    }
   }
-  else if (ty_is_hash(t) && ty_hash_cname(t))
-    buf_printf(b, "(%s ? sp_%sHash_inspect(%s) : \"nil\")", expr, ty_hash_cname(t), expr);
-  /* a scalar renders through its own kind's inspect, as sp_poly_inspect's
-     arm for its box does: through sp_poly_inspect, one Integer ivar linked
-     every kind's inspect (bignums, floats, regexps, times) into a program
-     that had no other use for them */
-  else if (t == TY_INT || t == TY_FLOAT || t == TY_UNKNOWN) {
-    const char *fn = t == TY_FLOAT ? "sp_float_to_s" : "sp_int_to_s";
-    if (nilt && t != TY_UNKNOWN) buf_printf(b, "(%s ? SPL(\"nil\") : %s(%s))", nilt, fn, expr);
-    else buf_printf(b, "%s(%s)", fn, expr);
+  if (t == TY_INT || t == TY_UNKNOWN) return "sp_insp_int";
+  if (t == TY_FLOAT) return "sp_insp_float";
+  if (ty_is_string(t)) return cplan_builtin_inspect_hook(c, CORE_STRING) >= 0 ? NULL : "sp_insp_str";
+  switch (t) {
+    case TY_BOOL: return "sp_insp_bool";
+    case TY_SYMBOL: return "sp_insp_sym";
+    case TY_POLY: return "sp_insp_poly";
+    case TY_NIL: return "sp_insp_nil";
+    case TY_BIGINT: return "sp_insp_bigint";
+    case TY_RATIONAL: return "sp_insp_rational";
+    case TY_TIME: return "sp_insp_time";
+    case TY_REGEX: return "sp_insp_regex";
+    default: return "sp_insp_opaque";
   }
-  /* (the program's own String#inspect renders it: boxed, sp_poly_inspect's hook) */
-  else if (ty_is_string(t) && cplan_builtin_inspect_hook(c, CORE_STRING) >= 0)
-    buf_printf(b, "(%s ? sp_poly_inspect(sp_box_str_new(sp_String_cstr(%s))) : SPL(\"nil\"))", expr, expr);
-  else if (ty_is_string(t)) buf_printf(b, "(%s ? sp_str_inspect(sp_String_cstr(%s)) : SPL(\"nil\"))", expr, expr);
-  else if (t == TY_BOOL) buf_printf(b, "(%s ? sp_str_frozen_true : sp_str_frozen_false)", expr);
-  else if (t == TY_SYMBOL) buf_printf(b, "sp_sym_inspect(%s)", expr);
-  else if (marshal_ivar_type_ok(t) && !marshal_container_type(t) && t != TY_UNKNOWN) {
-    buf_puts(b, "sp_poly_inspect(");
-    emit_marshal_box_ivar(c, t, expr, b);
-    buf_puts(b, ")");
-  }
-  else buf_puts(b, "\"#<?>\"");
 }
 /* Does the walk render an ivar of kind t through its class id? A plain
    object does (emit_inspect_ivar_value's sp_poly_inspect of its box). */
@@ -19129,11 +19130,20 @@ static int inspect_ivar_is_obj(TyKind t) {
   return ty_is_object(t) && !ty_is_obj_array(t) && !ty_is_array(t) && !ty_is_hash(t) &&
          marshal_ivar_type_ok(t) && !marshal_container_type(t);
 }
+/* sp_insp_fn_<k>, for a kind with no renderer in the runtime: a Hash or a
+   String that the program's own #inspect renders, boxed, through
+   sp_poly_inspect's hook */
 static void emit_inspect_kind_fn(Compiler *c, TyKind t, int k, Buf *b) {
   char *ct = ivar_field_ctype(c, t);
   char expr[256]; snprintf(expr, sizeof expr, "(*(%s *)s)", ct);
   buf_printf(b, "static const char *sp_insp_fn_%d(void *s, const uint8_t *nb) { (void)s; (void)nb; return ", k);
-  emit_inspect_ivar_value(c, t, expr, oint_kind(t) ? "(nb && *nb)" : NULL, b);
+  if (ty_is_hash(t)) {
+    buf_printf(b, "(%s ? sp_poly_inspect(", expr);
+    emit_boxed_text(c, t, expr, b);
+    buf_puts(b, ") : \"nil\")");
+  }
+  else
+    buf_printf(b, "(%s ? sp_poly_inspect(sp_box_str_new(sp_String_cstr(%s))) : SPL(\"nil\"))", expr, expr);
   buf_puts(b, "; }\n");
   free(ct);
 }
@@ -19242,8 +19252,8 @@ static void emit_inspect_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   else buf_puts(b, "NULL };\n");
 }
 /* The unit's half of the walk (sp_insp_walk_row, lib/sp_poly_cold.c, does the
-   rest): its pool and kinds' functions as an sp_insp_unit, the name of a class
-   with none, which only the unit knows, and the lookup of a row by class id. */
+   rest): its pool and kinds' functions as an sp_insp_unit, and the name of a
+   class with none, which only the unit knows. */
 static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oarr, int any_computed, int any_kind, Buf *b) {
   /* (a row of the compiler's own ivar is passed over, ivar_compiler_private) */
   int any_priv = 0;
@@ -19258,15 +19268,10 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
      With no kind function every ivar the walk renders is an object; there is
      no table to point at. */
   buf_printf(b,
-    "static const sp_insp_unit sp_insp_u = { sp_insp_pool, %s, %s, %s, %s, %s, %s, %d };\n"
-    "static const char *sp_insp_walk(int cls_id, void *p) {\n"
-    "  const sp_insp_cls *d = cls_id >= 0 && cls_id < %d ? sp_insp_tab[cls_id] : NULL;\n"
-    "  return d ? sp_insp_walk_row(&sp_insp_u, d, cls_id, p) : \"#<Object>\";\n"
-    "}\n",
+    "static const sp_insp_unit sp_insp_u = { sp_insp_pool, %s, %s, %s, %s, %s, %s, %d };\n",
     any_kind ? "sp_insp_fn" : "NULL", any_anon ? "sp_insp_anon_name" : "NULL",
     any_obj ? "sp_poly_inspect" : "NULL", any_oarr ? "sp_ObjPtrArray_inspect" : "NULL",
-    any_computed ? "sp_bivar_inspect_at" : "NULL", any_computed ? "sp_bivar_inspect_into" : "NULL", any_priv,
-    c->nclasses > 0 ? c->nclasses : 1);
+    any_computed ? "sp_bivar_inspect_at" : "NULL", any_computed ? "sp_bivar_inspect_into" : "NULL", any_priv);
 }
 /* The name of a program class by its id, which a class value is asked for too
    (the C extension bridge, pack, a poly value's class): written wherever a
@@ -19709,10 +19714,11 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
       buf_printf(b, "    case %d: return sp_box_str_new(%s_inspect((%s *)p));\n", i, at, at);
       continue;
     }
-    /* the default walk: a row of the table sp_insp_walk reads */
+    /* the default walk: a row of the table sp_insp_walk_box reads */
     iwalk[i] |= 1;
   }
-  buf_puts(b, "    default: return sp_box_str_new(sp_insp_walk(cls_id, p));\n  }\n}\n");
+  buf_printf(b, "    default: return sp_insp_walk_box(&sp_insp_u, sp_insp_tab, %d, cls_id, p);\n  }\n}\n",
+             c->nclasses > 0 ? c->nclasses : 1);
   /* Kernel#inspect itself, which `def inspect = super` reaches: the default
      walk of every class, whatever inspect it defines (emit_super), over the
      rows of a table of its own. Only a program with such a super has it. */
@@ -19750,10 +19756,15 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
   }
   /* the rows, the kinds' functions and the walk go ahead of the switch */
   b = outer;
-  for (int k = 0; k < IR.nk; k++) emit_inspect_kind_fn(c, IR.kinds[k], k, b);
+  for (int k = 0; k < IR.nk; k++)
+    if (!inspect_kind_rt_fn(c, IR.kinds[k])) emit_inspect_kind_fn(c, IR.kinds[k], k, b);
   if (IR.nk) {
     buf_puts(b, "static const char *(*const sp_insp_fn[])(void *, const uint8_t *) = {");
-    for (int k = 0; k < IR.nk; k++) buf_printf(b, "%s sp_insp_fn_%d", k ? "," : "", k);
+    for (int k = 0; k < IR.nk; k++) {
+      const char *fn = inspect_kind_rt_fn(c, IR.kinds[k]);
+      if (fn) buf_printf(b, "%s %s", k ? "," : "", fn);
+      else buf_printf(b, "%s sp_insp_fn_%d", k ? "," : "", k);
+    }
     buf_puts(b, " };\n");
   }
   buf_puts(b, "static const char sp_insp_pool[] =\n");
@@ -33155,8 +33166,8 @@ static void emit_sym_rt(Compiler *c, Buf *b) {
                      ns, ns > 0 ? "sp_sym_names[id]" : "sp_str_empty", ns, ns, ns);
     /* The final static table sets the boundary. Like CRuby, report a
        dynamic name without a method ID through Symbol#name's frozen handle. */
-    buf_printf(b, "static sp_RbVal sp_sym_missing_name(sp_int id){return id < %d ? sp_box_sym(id)"
-                  " : sp_box_nullable_obj(sp_sym_name_handle((sp_sym)id), SP_BUILTIN_STRBUF); }\n", ns);
+    buf_printf(b, "static sp_RbVal sp_sym_missing_name(sp_int id)"
+                  "{return sp_sym_missing_name_in(&sp_sym_name_tab,&sp_fstr_tab,&sp_fzl_lits,id,%d);}\n", ns);
     /* sp_sym_intern keeps strlen semantics for its argument: generated code
        calls it with BARE C literals, which have no marker byte in front, and
        asking sp_str_byte_len for one reads past the object. A caller that HAS

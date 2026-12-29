@@ -4354,7 +4354,7 @@ static int emit_poly_builtin_default_generic(Compiler *c, int id, int recv, cons
 static void emit_poly_route_arg(Compiler *c, int node, TyKind ty, int th, int tn, int ran, Buf *b) {
   Buf pre = {0}, val = {0};
   Buf *sv_pre = g_pre;
-  if (ran && subtree_has_side_effect(c, node)) g_pre = &pre;
+  if (ran) g_pre = &pre;
   emit_strbuf_handle_of(c, node, &val);
   g_pre = sv_pre;
   buf_drain_to(&pre, b);
@@ -4366,7 +4366,7 @@ static void emit_poly_route_arg(Compiler *c, int node, TyKind ty, int th, int tn
 static int emit_poly_arg_temp(Compiler *c, int node, TyKind ty, int ty_h, int boxed, int tn, int ran, Buf *b) {
   Buf pre = {0}, val = {0};
   Buf *sv_pre = g_pre;
-  if (ran && subtree_has_side_effect(c, node)) g_pre = &pre;
+  if (ran) g_pre = &pre;
   Repr nr = repr_of(c, node);
   if (!boxed && ty_h && nr.strbuf_src == RS_HANDLE)
     emit_strbuf_handle_of(c, node, &val);
@@ -5155,7 +5155,7 @@ int poly_kw_any_key(Compiler *c, int kwh) {
 static void poly_kw_held(Compiler *c, int node, int boxed, int ran, Buf *b, Buf *val) {
   Buf pre; memset(&pre, 0, sizeof pre);
   Buf *sv_pre = g_pre;
-  if (ran && subtree_has_side_effect(c, node)) g_pre = &pre;
+  if (ran) g_pre = &pre;
   if (boxed) emit_boxed(c, node, val); else emit_expr(c, node, val);
   g_pre = sv_pre;
   buf_drain_to(&pre, b);
@@ -5653,7 +5653,7 @@ static void emit_poly_eval_pos_args(Compiler *c, const NodeTable *nt, const char
       D->atmp_ty[a] = TY_POLY_ARRAY;
       Buf spre = {0}, sval = {0};
       Buf *sv_pre = g_pre;
-      if (D->ran && subtree_has_side_effect(c, argv[a])) g_pre = &spre;
+      if (D->ran) g_pre = &spre;
       emit_expr(c, argv[a], &sval);
       g_pre = sv_pre;
       buf_drain_to(&spre, b);

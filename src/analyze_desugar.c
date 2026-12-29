@@ -29402,6 +29402,22 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (fwd_step_own_block(c, id, blk, ex)) { changed = 1; continue; }
     if (fwd_order_ignored_block_arg(c, id, blk, ex)) { changed = 1; continue; }
     if (fwd_drop_nil_block_arg(c, nt, id, ex)) { changed = 1; continue; }
+    /* A safe-navigation call whose block operand needs desugar_poly_symbol_block_arg
+       (a non-local/non-literal Symbol expression such as `o&.m(&(h[:late] = 1; :to_s))`
+       or a boxed expression that may hold a Symbol) splits its nil guard here, after
+       desugar_missing_method_calls has seen the receiver, so the next round lowers
+       the non-safe inner call inside the non-nil branch. */
+    if (ex >= 0 && nt_safe_nav(nt, id) && nt_ref(nt, id, "receiver") >= 0 &&
+        !nt_str(nt, id, "dyn_name") && !nt_int(nt, blk, "psb_done", 0) && !nt_int(nt, blk, "psb_none", 0)) {
+      TyKind et = infer_type(c, ex);
+      NodeKind ek = nt_kind(nt, ex);
+      if ((et == TY_SYMBOL && ek != NK_LocalVariableReadNode && ek != NK_SymbolNode) ||
+          (et == TY_POLY && fwm_operand(c, ex, 's', psb_may_be_symbol))) {
+        fwd_split_safe_nav(c, id);
+        changed = 1;
+        continue;
+      }
+    }
 
     FwdCallInfo fi;
     if (!fwd_classify_callable(c, nt, id, blk, ex, &fi, &changed)) continue;

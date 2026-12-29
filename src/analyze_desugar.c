@@ -23617,10 +23617,23 @@ static int ll_names_lastline(const NodeTable *nt, int g) {
 int ll_is_frame_local(const NodeTable *nt, int node) {
   return nt_int(nt, node, "ll_local", 0) != 0;   /* (the pass's own, not a name a program may spell) */
 }
+static int ll_is_thread_or_fiber_call(const NodeTable *nt, int call) {
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, call, "name");
+  int rv = nt_ref(nt, call, "receiver");
+  if (!nm || rv < 0) return 0;
+  const char *rn = nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name")
+                 : nt_kind(nt, rv) == NK_ConstantPathNode && nt_ref(nt, rv, "parent") < 0 ? nt_str(nt, rv, "name")
+                 : NULL;
+  if (!rn) return 0;
+  if (sp_streq(rn, "Thread") && (sp_streq(nm, "new") || sp_streq(nm, "start") || sp_streq(nm, "fork"))) return 1;
+  if (sp_streq(rn, "Fiber") && sp_streq(nm, "new")) return 1;
+  return 0;
+}
 /* The frame whose $_ node is: the def it is in, or the class, module or
-   `class << x` body (each its own frame, as a method is), *depth the blocks
-   between, or -1 at the top level. *in_params: the node is in the def's
-   parameters (a default) */
+   `class << x` body, or a Thread.new/start/fork or Fiber.new block (each its
+   own frame, as a method is), *depth the blocks between, or -1 at the top
+   level. *in_params: the node is in the def's parameters (a default) */
 static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, int *depth, int *in_params) {
   *depth = 0; *in_params = 0;
   for (int prev = node, p = parent[node]; p >= 0; prev = p, p = parent[p]) {
@@ -23629,6 +23642,11 @@ static int ll_enclosing_def(const NodeTable *nt, const int *parent, int node, in
     if (k == NK_DefNode && nt_ref(nt, p, "receiver") == prev) continue;
     if (k == NK_DefNode) return p;
     if (k == NK_ParametersNode) *in_params = 1;
+    if (k == NK_BlockNode && parent[p] >= 0 && nt_ref(nt, parent[p], "block") == p &&
+        ll_is_thread_or_fiber_call(nt, parent[p])) {
+      *in_params = 0;
+      return p;
+    }
     if (k == NK_BlockNode || k == NK_LambdaNode) { (*depth)++; *in_params = 0; }
     else if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) {
       /* (a class's name and superclass, a `class << x`'s x, are read
@@ -23708,7 +23726,8 @@ int desugar_lastline_frame_local(Compiler *c) {
        write left to the global would type the global for nothing) */
     if (!fr) continue;
     char loc[64]; snprintf(loc, sizeof loc, "__ll_%s", comp_node_tag(c, d));
-    scope_local_intern(fr, loc);
+    LocalVar *llv = scope_local_intern(fr, loc);
+    if (nt_kind(nt, d) != NK_BlockNode) llv->is_lastline = 1;
     int mark = nt->count, with;
     if (nt_kind(nt, g) == NK_CallNode) {
       /* ~re -> re =~ __ll */

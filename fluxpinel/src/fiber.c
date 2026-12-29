@@ -1658,6 +1658,14 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = sp_Thread_tvar_set(t, k, argv[1]);
       return 1;
     }
+    /* the group: thread_group.rb of the builtins keeps the threads of each */
+    if (FX_IS("group")) {
+      sp_RbVal groups;
+      if (argc != 0) fx_arity_error(argc, 0, 0, 0);
+      if (!fx_const_lookup(L.object, sp_sym_intern("ThreadGroup"), &groups)) return 0;
+      *out = fx_send(groups, "__of", 1, &r);
+      return 1;
+    }
     if (FX_IS("thread_variables")) {
       if (argc != 0) fx_arity_error(argc, 0, 0, 0);
       *out = sp_box_poly_array(sp_Thread_tvar_keys(t));

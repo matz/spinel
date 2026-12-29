@@ -20557,6 +20557,12 @@ static int demr_finite_walk(Compiler *c, NodeTable *nt, int n, int depth) {
   if (t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY || t == TY_POLY_ARRAY || ty_is_hash(t)) return 1;
   return t == TY_ENUMERATOR && demr_finite_enum_source_at(c, nt, n, depth + 1);
 }
+/* Does the to_a that takes the runs of call id pass arguments? */
+static int demr_runs_to_a_args(Compiler *c, int id) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, w)
+    if (nt_ref(c->nt, w, "receiver") == id && nt_ref(c->nt, w, "arguments") >= 0 && sp_streq(nt_str(c->nt, w, "name"), "to_a")) return 1;
+  return 0;
+}
 static int demr_finite_enum_source(Compiler *c, NodeTable *nt, int recv) {
   return demr_finite_enum_source_at(c, nt, recv, 0);
 }
@@ -20596,6 +20602,9 @@ static int demr_finite_enum_source_at(Compiler *c, NodeTable *nt, int recv, int 
   }
   if (!rn || src < 0 || ra >= 0) return 0;
   TyKind st = infer_type(c, src);
+  /* (only an Array has an each_index, unless the program defines one) */
+  if (sp_streq(rn, "each_index"))
+    return ty_is_array(st) || nt_kind(nt, src) == NK_ArrayNode || (st == TY_POLY && !an_user_defines_method(c, "each_index"));
   if (sp_streq(rn, "each_line") || sp_streq(rn, "each_char") || sp_streq(rn, "each_byte") ||
       sp_streq(rn, "each_codepoint") || sp_streq(rn, "each_grapheme_cluster"))
     return st == TY_STRING;
@@ -22161,11 +22170,11 @@ static int demr_desugar_enumerator(Compiler *c, NodeTable *nt, int id, const cha
       !sp_streq(nm, "to_a") && !sp_streq(nm, "entries")) {
     if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
   }
-  /* (the block forms of the run groupings over [element, index] pairs or indices; runs that a to_a takes at once read
-     their source to its end) */
+  /* (the block forms of the run groupings over [element, index] pairs or indices) */
   if (recv_is_index_enum && !recv_is_slice_enum && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
       !enum_lazy_driven && (is_run_grouping(nm) || sp_streq(nm, "chunk")) &&
-      nt_ref(nt, id, "arguments") < 0 && (demr_finite_enum_source(c, nt, recv) || an_chunk_family_to_a(c, id))) {
+      nt_ref(nt, id, "arguments") < 0 && demr_finite_enum_source(c, nt, recv) &&
+      !(sp_streq(nt_str(nt, recv, "name"), "each_index") && demr_runs_to_a_args(c, id))) {
     if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
   }
   if (recv_is_index_enum && enum_terminal && !enum_lazy_driven &&

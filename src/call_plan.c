@@ -28042,7 +28042,10 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   NodeKind k = nt_kind(c->nt, id);
   if (nt_is_super_kind(k)) {
     Scope *ss = comp_scope_of(c, id);
-    if (ss && elab_scope_is_multi(c, (int)(ss - c->scopes))) {
+    /* (a method nothing reaches makes none: a class body's macro whose every call was expanded) */
+    const Scope *dh = ss && ss->def_node >= 0 && nt_kind(c->nt, ss->def_node) == NK_CallNode ? comp_scope_of(c, ss->def_node) : NULL;
+    int idle = dh && dh->def_node >= 0 && !dh->reachable && !cplan_scope_copy_reached(c, dh);
+    if (ss && !idle && elab_scope_is_multi(c, (int)(ss - c->scopes))) {
       cplan_refuse_set(p, CRF_LIMIT, CR_FEATURE,
                        "super in a method defined on self by an inherited class method is not supported: "
                        "the method's scope belongs to the superclass and would skip it when installed on a subclass "

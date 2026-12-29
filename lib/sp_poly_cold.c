@@ -8044,6 +8044,11 @@ sp_PolyArray *sp_enum_items_from(sp_RbVal v) { v = sp_arr_res(v);
     }
     /* and a boxed IO to its remaining lines, as its each_line walks them */
     if (sp_poly_io_lines_p(v)) return sp_enum_to_a_boxed(sp_poly_io_as_lines(v));
+    /* and ARGF to the lines left in its files */
+    if (v.cls_id == SP_BUILTIN_ARGF && p) {
+      sp_StrArray *l = sp_argf_readlines(); SP_GC_ROOT(l);
+      return sp_PolyArray_from_str_array(l);
+    }
     /* A user object materializes through its own #to_a (or the __enum_to_a
        synthesized for an Enumerable that defines #each), the way sp_poly_arr_recv
        already does. Without the arm every such object fell to the empty array

@@ -34,3 +34,12 @@ NoMethodError
 NoMethodError
 [1, [[:a, 1]]]
 [[:a, 1]]
+[10, 20]
+[10, 20]
+TypeError
+TypeError
+[10, 20]
+1
+[1]
+[2]
+TypeError

@@ -21085,6 +21085,8 @@ static void lr_rta_call(LrRta *t, const char *name, int how) {
   else if (sp_streq(name, "inspect")) lr_rta_call(t, "__noarg inspect", how);
   else if (sp_streq(name, "to_a") || sp_streq(name, "to_ary")) lr_rta_call(t, "__enum_to_a", how);
   else if (sp_streq(name, "to_str")) lr_rta_call(t, MISSING_TO_STR_NAME, how);
+  /* (the set package's methods a later pass makes the call of, demr_rewrite_to_set: their bodies walk the receiver) */
+  else if (sp_streq(name, "to_set")) lr_rta_call(t, "__sp_to_set", RQ_CLASS | RQ_ANY_CLASS), lr_rta_call(t, "__sp_to_set_nav", RQ_CLASS | RQ_ANY_CLASS);
   int x = lr_rta_ix(t, name);
   if (x < 0 || (t->rq[x] & how) == how) return;
   how &= ~t->rq[x];

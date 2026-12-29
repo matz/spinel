@@ -1,0 +1,50 @@
+nil offset: nil
+nil length: nil
+floats: nil
+to_int 0
+to_int 1
+order: nil
+unknown: "NotImplementedError: Unsupported advice: :bogus"
+unknown first: "NotImplementedError: Unsupported advice: :bogus"
+String: "TypeError: advice must be a Symbol"
+nil advice: "TypeError: advice must be a Symbol"
+false offset: "TypeError: no implicit conversion from boolean"
+big offset: "RangeError: bignum too big to convert into 'long long'"
+getfd: 1
+nil: 1
+true: 1
+false: 0
+set: 1
+set nil: 0
+Float: 1
+to_int 1
+to_int 0
+to_int: 1
+frozen String: "FrozenError: can't modify frozen String: \"abcd\""
+to_str: "FrozenError: can't modify frozen String: \"xyz\""
+Object: "TypeError: no implicit conversion of Object into Integer"
+Symbol: "TypeError: no implicit conversion of Symbol into Integer"
+nil command: "TypeError: no implicit conversion from nil to integer"
+big command: "RangeError: integer 1099511627776 too big to convert to 'int'"
+big argument: "RangeError: bignum too big to convert into 'long'"
+no such command: "@ finish_narg"
+buffer: [1, [97, 98, 99, 0]]
+short buffer: [1, [0, 0]]
+long buffer: [1, 300, [113, 0]]
+boxed nil offset: nil
+to_int 0
+to_int 1
+boxed order: nil
+boxed unknown: "NotImplementedError: Unsupported advice: :bogus"
+boxed String: "TypeError: advice must be a Symbol"
+boxed advice: nil
+boxed true: 1
+boxed false: 0
+boxed Integer: 1
+boxed nil: 0
+boxed frozen String: "FrozenError: can't modify frozen String: \"abcd\""
+boxed buffer: [0, [97, 98, 99, 0]]
+closed fcntl: "IOError: closed stream"
+closed, frozen String: "FrozenError: can't modify frozen String: \"a\""
+closed advise: "IOError: closed stream"
+closed, unknown advice: "NotImplementedError: Unsupported advice: :bogus"

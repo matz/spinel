@@ -1575,20 +1575,15 @@ static int emit_poly_io_pre_unbox(Compiler *c, int id, Buf *b, const NodeTable *
    `advise`, `sysseek`, `fcntl`, `ioctl`). */
 static void emit_poly_io_desc_ctrl(Compiler *c, int id, const NodeTable *nt, const DescCtrlArm *dc,
                                    const char *name, int recv, int argc, const int *argv, int tio2, Buf *b) {
-  int first_int = dc->op == DESC_ADVISE ? 1 : 0, tadv = 0, offt = is_io_offset_move(name);
+  int offt = is_io_offset_move(name);
+  int boxed = dc->op == DESC_IOCTL || dc->op == DESC_FCNTL || dc->op == DESC_ADVISE;   /* (the runtime converts) */
   int targ[3] = {0, 0, 0}, theld[3] = {0, 0, 0};
   buf_puts(b, "({ ");
   int trv = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
-  if (first_int) {
-    tadv = ++g_tmp;
-    buf_printf(b, "const char *_t%d = sp_sym_to_s(", tadv);
-    emit_expr(c, argv[0], b);
-    buf_printf(b, "); SP_GC_ROOT_STR(_t%d); ", tadv);
-  }
-  for (int ai = first_int; ai < argc; ai++) {
+  for (int ai = 0; ai < argc; ai++) {
     TyKind ak = repr_as_ty(c, argv[ai]);
     targ[ai] = ++g_tmp;
-    if (ty_is_int_or_float(ak) && dc->op != DESC_IOCTL) {
+    if (ty_is_int_or_float(ak) && !boxed) {
       buf_printf(b, "sp_int _t%d = ", targ[ai]);
       if (ai == 0 && offt) emit_int_expr_offt(c, argv[ai], b);
       else emit_int_expr(c, argv[ai], b);
@@ -1603,7 +1598,7 @@ static void emit_poly_io_desc_ctrl(Compiler *c, int id, const NodeTable *nt, con
   if (dc->op == DESC_FLOCK)
     buf_printf(b, "if (strcmp(sp_io_kind_name(_t%d), \"File\") != 0) "
                   "sp_raise_poly_nomethod(\"flock\", _t%d); ", tio2, trv);
-  for (int ai = first_int; ai < argc && dc->op != DESC_IOCTL; ai++)
+  for (int ai = 0; ai < argc && !boxed; ai++)
     if (theld[ai] && ai == 0 && offt)
       buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk_w(_t%d, 2); ", targ[ai], theld[ai]);
     else if (theld[ai])   /* (sysseek's second may be :SET, :CUR or :END) */
@@ -1630,20 +1625,19 @@ static void emit_poly_io_desc_ctrl(Compiler *c, int id, const NodeTable *nt, con
     buf_printf(b, "sp_File_flock(_t%d, _t%d); })", tio2, targ[0]);
     break;
   case DESC_ADVISE:
-    buf_printf(b, "sp_File_advise(_t%d, _t%d, ", tio2, tadv);
-    if (argc >= 2) buf_printf(b, "_t%d", targ[1]); else buf_puts(b, "0");
-    buf_puts(b, ", ");
-    if (argc >= 3) buf_printf(b, "_t%d", targ[2]); else buf_puts(b, "0");
+    buf_printf(b, "sp_File_advise_v(_t%d, _t%d", tio2, theld[0]);
+    for (int ai = 1; ai < 3; ai++)
+      if (ai < argc) buf_printf(b, ", _t%d", theld[ai]); else buf_puts(b, ", sp_box_nil()");
     buf_puts(b, "); sp_box_nil(); })");
     break;
   case DESC_SYSSEEK:
-  case DESC_FCNTL:
-    buf_printf(b, "sp_File_%s(_t%d, _t%d, ", name, tio2, targ[0]);
+    buf_printf(b, "sp_File_sysseek(_t%d, _t%d, ", tio2, targ[0]);
     if (argc >= 2) buf_printf(b, "_t%d", targ[1]); else buf_puts(b, "0");
     buf_puts(b, "); })");
     break;
+  case DESC_FCNTL:
   case DESC_IOCTL:
-    buf_printf(b, "sp_File_ioctl(_t%d, _t%d, ", tio2, theld[0]);
+    buf_printf(b, "sp_File_%s(_t%d, _t%d, ", dc->op == DESC_FCNTL ? "fcntl_v" : "ioctl", tio2, theld[0]);
     if (argc >= 2) buf_printf(b, "_t%d", theld[1]); else buf_puts(b, "sp_box_nil()");
     buf_puts(b, "); })");
     break;
@@ -2048,7 +2042,6 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         boxed_io_library_call(c, id, name) ||
         poly_io_codepoint_enum(c, id) ||
         (((boxed_desc_control_arity(name, argc) && !nt_argv_has_splat(nt, argv, argc)) || (dc && dc->op == DESC_IOCTL)) &&
-         !(dc && dc->op == DESC_ADVISE && repr_as_ty(c, argv[0]) != TY_SYMBOL) &&
          !comp_name_answered(c, name, 1) && !attr_writer_named(c, id, -1, name)) ||
         (argc == 0 && boxed_stat_name(name) && !comp_name_answered(c, name, 1)) ||
         (is_io_wait(name) && argc <= 1) ||

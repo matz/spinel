@@ -8776,7 +8776,7 @@ static sp_int sp_io_fcntl_nb(sp_File *f, sp_int cmd, sp_int arg, int nb) {SP_GC_
   if (cmd == F_SETFL) sp_io_nb_unlock();
   sp_io_fd_unuse(f);
   errno = fe;
-  if (r < 0) sp_file_raise_errno("fcntl", f->path ? f->path : "");
+  if (r < 0) sp_file_raise_errno("finish_narg", f->path ? f->path : "");
 #if defined(__APPLE__)
   if (so && set) sp_io_stdout_drain(sp_io_stdout());
 #endif

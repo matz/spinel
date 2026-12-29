@@ -5,20 +5,8 @@
 #include "builtin_names.h"
 #include "builtin_ops.h"
 #include "call_plan.h"
-#include "holder.h"
-#include "implicit_calls.h"
 #include "method_table_check.h"
-#include "repr.h"
-#include "value_origin.h"
-#include "value_pos.h"
-#include <ctype.h>
-#include <limits.h>
-#include <stdint.h>
 
-/* Is blk a bound Method wrapper's own `&__bam_b` (bam_blk_fwd), which the
-   `if (__bam_b)` arm it rides in on proves given? */
-static int string_edit_ignores_block(const NodeTable *nt, int id, const char *name);
-int an_block_param_written(Compiler *c, const Scope *s, const char *xn);
 /* Is it raise on a receiver r typed a Fiber or a Thread? */
 static int splat_fiber_raise(Compiler *c, int r, const char *name) {
   if (r < 0 || !sp_streq(name, "raise")) return 0;
@@ -64,6 +52,8 @@ static int splat_class_block(Compiler *c, int id, int blk) {
   return bx >= 0 && nt_kind(c->nt, bx) == NK_LocalVariableReadNode &&
          (splat_recv_builtin_const(c, id) || splat_kernel_fn_block(c, id, blk));
 }
+/* Is blk a bound Method wrapper's own `&__bam_b` (bam_blk_fwd), which the
+   `if (__bam_b)` arm it rides in on proves given? */
 static int splat_bam_block(const NodeTable *nt, int blk) {
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_int(nt, blk, "fwd_non_nil", 0);
 }
@@ -1710,8 +1700,7 @@ void desugar_begin_args(Compiler *c) {
       int p = ast_paren(nt, s);
       comp_grow_node_arrays(c);
       c->nscope[s] = c->nscope[p] = c->nscope[av[i]];
-      int *args = malloc(sizeof(int) * (size_t)n);
-      if (!args) continue;
+      int *args = sp_xmalloc(sizeof(int) * (size_t)n);
       for (int j = 0; j < n; j++) args[j] = j == i ? p : av[j];
       nt_node_set_arr(nt, an, "arguments", args, n);
       free(args);
@@ -1754,8 +1743,7 @@ void desugar_diverging_args(Compiler *c) {
         if (cplan_kernel_diverges(c, av[i], -1, -1)) k = i;
       }
       if (k < 0) continue;
-      int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");
-      if (!st) continue;
+      int *st = sp_xmalloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");
       if (recv >= 0 && an_operand_must_run(c, recv)) st[ns++] = recv;
       /* (the operands run in order) */
       for (int i = 0; i < k; i++) if (an_operand_must_run(c, av[i])) st[ns++] = av[i];
@@ -3260,20 +3248,16 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
    chains, any class (the gate only bounds the cost, so an over-approximation
    is harmless). An alias spelled any other way is left to the call as it
    stands. */
-typedef struct { char **new_, **old_; ANameHash gated; int n, built; } KwAliases;
-static char *kwsplat_dup(const char *s) {
-  char *d = sp_xstrdup(s);
-  return d;
-}
+typedef struct { char **new_, **old_; ANameHash gated; int n, cap, built; } KwAliases;
 static void kwsplat_alias_pair(KwAliases *al, const char *nw, const char *od) {
   if (!nw || !od) return;
-  char **n2 = realloc(al->new_, sizeof(char *) * (size_t)(al->n + 1));
-  if (n2) al->new_ = n2;
-  char **o2 = realloc(al->old_, sizeof(char *) * (size_t)(al->n + 1));
-  if (o2) al->old_ = o2;
-  if (!n2 || !o2) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  al->new_[al->n] = kwsplat_dup(nw);
-  al->old_[al->n++] = kwsplat_dup(od);
+  if (al->n == al->cap) {
+    al->cap = al->cap ? al->cap * 2 : 16;
+    al->new_ = sp_xrealloc(al->new_, sizeof(char *) * (size_t)al->cap);
+    al->old_ = sp_xrealloc(al->old_, sizeof(char *) * (size_t)al->cap);
+  }
+  al->new_[al->n] = sp_xstrdup(nw);
+  al->old_[al->n++] = sp_xstrdup(od);
 }
 static void kwsplat_aliases_build(NodeTable *nt, KwAliases *al) {
   al->built = 1;

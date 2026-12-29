@@ -4984,7 +4984,7 @@ static int sp_pm_row_shape(const pm_parser_t *p, const pm_call_node_t *c, const 
 
 /* Does call `c` end in `**` operands that may all pass nothing (an empty
    operand)? Then the analysis splits it into the call with them and the call
-   without (split_kwsplat_calls in analyze.c, whose rule this one repeats:
+   without (split_kwsplat_calls in analyze_splat.c, whose rule this one repeats:
    not the operand of `defined?` (`defined`, the node the walk is at, or
    NULL where it is not known: that call is never split, so the shape this
    notes for it is never looked for), no splat beside the `**` but a lone

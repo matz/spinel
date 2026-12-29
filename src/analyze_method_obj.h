@@ -1,5 +1,5 @@
-/* analyze_method_obj.h -- private declarations shared between
- * analyze.c and analyze_method_obj.c. */
+/* analyze_method_obj.h -- private declarations shared between analyze.c,
+ * analyze_method_obj.c, and analyze_splat.c. */
 #ifndef SPINEL_ANALYZE_METHOD_OBJ_H
 #define SPINEL_ANALYZE_METHOD_OBJ_H
 

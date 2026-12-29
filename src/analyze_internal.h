@@ -1587,7 +1587,8 @@ LowerFn desugar_top_const_path_write_at, desugar_top_const_path_write_left;  /* 
 LowerFn desugar_const_picked_value_at, desugar_const_picked_value_left;   /* analyze_desugar.c */
 LowerFn desugar_struct_subclass_new_write_at, desugar_struct_subclass_new_write_left;   /* analyze_body_desugar.c */
 LowerFn refuse_superclass_exprs_at;
-LowerFn desugar_sym_to_proc_call_at, desugar_sym_to_proc_lambda_at, desugar_builtin_kwsplat_at;   /* analyze.c */
+LowerFn desugar_sym_to_proc_call_at, desugar_sym_to_proc_lambda_at;          /* analyze.c */
+LowerFn desugar_builtin_kwsplat_at;                                          /* analyze_splat.c */
 LowerGate desugar_user_backtick_gate;
 LowerFn desugar_user_backtick_at;                                            /* analyze.c */
 LowerFn desugar_explicit_initialize_calls_at;                                /* analyze_body_desugar.c */
@@ -1831,7 +1832,7 @@ void cplan_cside_mm_note(Compiler *c, int ci, const char *name);
 int cplan_cside_mm_hook_ok(Compiler *c, int ci);
 int disp_ahead(NodeTable *nt, const int *st, int n, int expr);
 /* The operands of call id that run code held in locals in CRuby's order,
-   their writes into *pre, malloc'd with room for one more (analyze.c): how
+   their writes into *pre, malloc'd with room for one more (analyze_splat.c): how
    many, -1 for a form not held. SD_HOLD_TAIL: the caller runs code of its
    own after the operands, so every read is held; SD_HOLD_LEAF_BLOCK: a
    `&` of a leaf stays on the call */
@@ -2093,7 +2094,7 @@ int desugar_kernel_yield_override(Compiler *c);
 int desugar_self_const_get(Compiler *c);
 int desugar_value_path_write(Compiler *c);   /* analyze_desugar_const.c: m::X = v, m a value */
 int desugar_holder_block_self_const(Compiler *c);
-int an_kernel_fn_own_call(Compiler *c, int id, const char *name);   /* analyze.c: is call id of Kernel function name its own, whatever the program defines */
+int an_kernel_fn_own_call(Compiler *c, int id, const char *name);   /* analyze_splat.c: is call id of Kernel function name its own, whatever the program defines */
 int desugar_dynamic_const_get(Compiler *c);
 TyKind return_node_type(Compiler *c, int id);
 const Scope *sg_override_parent(Compiler *c, const Scope *sc);

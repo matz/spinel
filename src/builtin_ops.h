@@ -868,7 +868,7 @@ int bop_runtime_callback(const char *name);
        (analyze_cls.c cf_builtin_rule, and cf_call for what a builtin
        class's `new` keeps of its arguments, the BOP_CLASS_NEW rows);
      - how many positional arguments such a `new` takes, from the same
-       rows (analyze.c splat_constructor_arity);
+       rows (analyze_splat.c splat_constructor_arity);
      - whether the String a scan block walks has another name
        (analyze.c scan_fresh_leaf_bad, scan_local_reads_unaliased), and
        whether a call in that block is an Array store or a builtin with a

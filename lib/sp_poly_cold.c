@@ -2502,6 +2502,36 @@ sp_sym sp_OpenStruct_key(sp_RbVal v)
   sp_raise_cls("NoMethodError",sp_sprintf("undefined method 'to_sym' for %s",sp_nomethod_recv_desc(v)));
   return (sp_sym)-1;
 }
+sp_RbVal sp_OpenStruct_dig_key(sp_RbVal v, sp_RbVal key)
+{
+  if(key.tag!=SP_TAG_SYM&&!sp_rbval_is_string(key)){
+    SP_GC_ROOT_RBVAL(key);
+    sp_raise_cls("TypeError",sp_sprintf("%s is not a symbol nor a string",sp_poly_to_s(key)));
+  }
+  return sp_OpenStruct_get((sp_OpenStruct *)v.v.p,sp_OpenStruct_key(key));
+}
+static int sp_is_ostruct(sp_RbVal v)
+{
+  return v.tag==SP_TAG_OBJ&&v.cls_id==SP_BUILTIN_OPENSTRUCT&&v.v.p;
+}
+sp_SymPolyHash *sp_ostruct_table(sp_RbVal v, sp_RbVal name)
+{
+  if(SP_UNLIKELY(!sp_is_ostruct(v)))
+    sp_raise_nomethod(sp_nomethod_msg_args(sp_sym_to_s_frozen((sp_sym)name.v.i),v,0,NULL));
+  sp_OpenStruct *o=(sp_OpenStruct *)v.v.p;
+  return o->tbl?o->tbl:sp_SymPolyHash_new();
+}
+sp_RbVal sp_ostruct_walked(sp_RbVal v)
+{
+  if(!sp_is_ostruct(v)) return v;
+  return sp_box_obj(sp_ostruct_table(v,sp_box_nil()),SP_BUILTIN_SYM_POLY_HASH);
+}
+sp_RbVal sp_ostruct_pair_enum(sp_RbVal e, sp_RbVal v)
+{
+  if(sp_is_ostruct(v)&&e.tag==SP_TAG_OBJ&&e.cls_id==SP_BUILTIN_ENUMERATOR&&e.v.p)
+    sp_enum_set_insp((sp_Enumerator *)e.v.p,v,SPL("each_pair"),0,sp_box_nil());
+  return e;
+}
 sp_bool sp_OpenStruct_deletable(sp_OpenStruct *o, sp_sym k)
 {
   if(SP_UNLIKELY(!o)) sp_nil_recv("delete_field");
@@ -22177,7 +22207,7 @@ sp_RbVal sp_poly_dig_step_key(sp_RbVal a, sp_RbVal k) { a = sp_arr_res(a);
   if (a.tag == SP_TAG_NIL) return sp_box_nil();
   { sp_RbVal r; if (sp_poly_user_dig_step(a, 1, &k, &r)) return r; }
   if (a.tag == SP_TAG_OBJ && a.v.p &&
-      (sp_poly_is_array_kind(a.cls_id) || sp_poly_is_hash_kind(a.cls_id) ||
+      (sp_poly_is_array_kind(a.cls_id) || sp_poly_is_hash_kind(a.cls_id) || a.cls_id == SP_BUILTIN_OPENSTRUCT ||
        (a.cls_id >= 0 && sp_obj_to_h_fn &&
         !(sp_obj_is_data_fn && sp_obj_is_data_fn(a.cls_id)))))   /* Data has no #dig (#3919) */
     return sp_poly_dig_index(a, k);
@@ -26780,7 +26810,7 @@ static sp_RbVal sp_penum_call_step(sp_Proc *blk, sp_RbVal step) {
   return _sp_proc_poly_ret;
 }
 sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
-  v = sp_arr_res(v);
+  v = sp_ostruct_walked(sp_arr_res(v));
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
   sp_PolyPolyHash *out = sp_PolyPolyHash_new(); SP_GC_ROOT(out);
   sp_RbVal res = sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
@@ -26823,6 +26853,7 @@ sp_RbVal sp_poly_to_h_blk(sp_RbVal v, sp_Proc *blk) {
   return res;
 }
 sp_RbVal sp_poly_to_h_subject(sp_RbVal v) {
+  v = sp_ostruct_walked(v);
   /* (nil.to_h runs no block: nothing to map) */
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_h_fn) {
@@ -27232,6 +27263,8 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
     return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
   }
   if (op == SP_PENUM_TO_H) {
+    if (recv.tag == SP_TAG_NIL) return sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH);
+    recv = sp_ostruct_walked(recv);
     /* Hash#to_h yields the key and the value as two values, where map
        yields the pair as one: a one-parameter block takes the key */
     if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) {

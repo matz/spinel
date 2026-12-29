@@ -1859,6 +1859,7 @@ int desugar_dynamic_respond_to(Compiler *c);
 int desugar_toplevel_instance_exec(Compiler *c);
 int desugar_ostruct_member_shadow(Compiler *c);
 int desugar_ostruct_boxed_writer(Compiler *c);
+int desugar_ostruct_walk(Compiler *c);
 int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instance_exec(&<stored>) -> self.instance_exec */
 int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);

@@ -15819,7 +15819,7 @@ int desugar_ostruct_member_shadow(Compiler *c) {
          the program at compile time: with a member of the name possible,
          the refusal is the run's, for an OpenStruct without the member) */
       else if (sp_streq(nm, "methods") || sp_streq(nm, "instance_variables") ||
-               (nt_ref(nt, id, "block") < 0 && (sp_streq(nm, "each_pair") || sp_streq(nm, "tap")))) {
+               (nt_ref(nt, id, "block") < 0 && sp_streq(nm, "tap"))) {
         char msg[96];
         snprintf(msg, sizeof msg, "spinel: OpenStruct#%s without a member of the name", nm);
         int ra[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
@@ -69657,6 +69657,100 @@ int desugar_ostruct_delete_field_block(Compiler *c) {
     int ost = ast_stmts(nt, all, 3);
     nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", ost);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  return changed;
+}
+/* OpenStruct#each_pair, and #to_h with a block, walk the member table:
+     os.to_h { b }       ->  __ostruct_table(os, :to_h).to_h { b }
+     os.each_pair { b }  ->  (__o = os; __ostruct_table(__o, :each_pair).each_pair { b }; __o)
+     os.each_pair        ->  (__o = os; __enum_as_call(__ostruct_table(__o, :each_pair).each_pair, __o, :each_pair))
+   A block that breaks answers its value: the walk's own answer is the table,
+   which only stands for the receiver:
+     (__o = os; __t = table; __v = __t.each_pair { b }; __v.equal?(__t) ? __o : __v)
+   and so does each_pair on a boxed receiver an OpenStruct can reach, whose table is
+   __ostruct_walked(__o): any other value itself, for which the call keeps
+   its dispatch and its answer. */
+int desugar_ostruct_walk(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  if (g_infer_optimistic || !sp_feature_required("ostruct")) return 0;
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (!nm || recv < 0 || nt_ref(nt, id, "arguments") >= 0 || nt_int(nt, id, "ostruct_walk", 0)) continue;
+    int pairs = sp_streq(nm, "each_pair");
+    if (!pairs && !(blk >= 0 && sp_streq(nm, "to_h"))) continue;
+    /* (a member of the name answers first: desugar_ostruct_member_shadow's test is ahead of it) */
+    if (!nt_int(nt, id, "ostruct_kept", 0) && !nt_safe_nav(nt, id) && ostruct_member_written(c, nm)) continue;
+    TyKind rt = infer_type(c, recv);
+    int typed = rt == TY_OPENSTRUCT;
+    /* (a boxed value's to_h { } looks through to the table as it runs: sp_poly_to_h_blk) */
+    if (!typed && !(pairs && rt == TY_POLY && cls_fact_may_ostruct(c, recv))) continue;
+    Scope *es = comp_scope_of(c, id);
+    if (!es) continue;
+    int base = nt->count, safe = nt_safe_nav(nt, id);
+    char on[64], tn[64], vn[64];
+    snprintf(on, sizeof on, "__osw_o_%s", comp_node_tag(c, id));
+    snprintf(tn, sizeof tn, "__osw_t_%s", comp_node_tag(c, id));
+    snprintf(vn, sizeof vn, "__osw_v_%s", comp_node_tag(c, id));
+    /* (`os&.each_pair { }`: nil is the answer, and a table of it is never asked) */
+    int hold = pairs || safe;
+    if (hold) {
+      scope_local_intern(es, on);
+      if (!scope_local(es, on)) continue;
+    }
+    int src = hold ? ast_lvar_read(nt, on) : recv;
+    int targs[2] = { src, ast_sym(nt, nm) };
+    int table = ast_call_args(nt, -1, typed ? "__ostruct_table" : "__ostruct_walked", targs, typed ? 2 : 1);
+    nt_mark_builtin_call(nt, table);
+    int answers = pairs && blk >= 0 && (!typed || call_breaks(c, id));
+    /* (the call alone: its block moves to the copy) */
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+    int walk = nt_clone_subtree(nt, id);
+    if (walk < 0) break;
+    nt_node_set_int(nt, walk, "ostruct_walk", 1);
+    nt_set_safe_nav(nt, walk, 0);
+    nt_node_set_ref(nt, walk, "block", blk);
+    int body[5], nb = 0;
+    if (hold) body[nb++] = ast_lvar_write(nt, on, recv);
+    if (answers) {
+      scope_local_intern(es, tn); scope_local_intern(es, vn);
+      body[nb++] = ast_lvar_write(nt, tn, table);
+      nt_node_set_ref(nt, walk, "receiver", ast_lvar_read(nt, tn));
+      body[nb++] = ast_lvar_write(nt, vn, walk);
+      int tr = ast_lvar_read(nt, tn);
+      int same = ast_call_args(nt, ast_lvar_read(nt, vn), "equal?", &tr, 1);
+      nt_mark_builtin_call(nt, same);
+      body[nb++] = disp_choose(nt, same, ast_lvar_read(nt, on), ast_lvar_read(nt, vn));
+    }
+    else {
+      nt_node_set_ref(nt, walk, "receiver", table);
+      if (pairs && blk < 0) {
+        int la[3] = { walk, ast_lvar_read(nt, on), ast_sym(nt, nm) };
+        body[nb] = ast_call_args(nt, -1, typed ? "__enum_as_call" : "__ostruct_pair_enum", la, typed ? 3 : 2);
+        nt_mark_builtin_call(nt, body[nb++]);
+      }
+      else {
+        body[nb++] = walk;
+        if (pairs) body[nb++] = ast_lvar_read(nt, on);
+      }
+    }
+    if (safe) {
+      int nn = ast_call(nt, ast_lvar_read(nt, on), "nil?", -1);
+      nt_node_set_ref(nt, nn, "block", -1);
+      nt_mark_builtin_call(nt, nn);
+      int rest = ast_paren(nt, ast_stmts(nt, body + 1, nb - 1));
+      body[1] = disp_choose(nt, nn, nt_new_node(nt, "NilNode"), rest);
+      nb = 2;
+    }
+    int stmts = ast_stmts(nt, body, nb);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", stmts);
     comp_stamp_scope_from(c, base, id);
     changed = 1;
   }

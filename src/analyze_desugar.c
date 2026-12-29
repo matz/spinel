@@ -40491,6 +40491,266 @@ int desugar_singleton_behinds(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* What a def takes: its parameters node (or -1), and whether it takes a block (a `&b`, or a yield in the body). */
+static int sg_def_takes_block(const NodeTable *nt, int def) {
+  int ps = nt_ref(nt, def, "parameters"), body = nt_ref(nt, def, "body");
+  return (ps >= 0 && nt_ref(nt, ps, "block") >= 0) || (body >= 0 && nt_subtree_yields(nt, body, 1));
+}
+/* Does a call of def a's name mean the same to def b, whatever arguments it passes: the same counts and keywords, each
+   omitted one read as the same value? */
+static int def_params_agree(const NodeTable *nt, int a, int b) {
+  static const char *const refs[] = { "rest", "keyword_rest", NULL };
+  static const char *const arrs[] = { "requireds", "optionals", "posts", "keywords", NULL };
+  int pa = nt_ref(nt, a, "parameters"), pb = nt_ref(nt, b, "parameters");
+  if (sg_def_takes_block(nt, a) != sg_def_takes_block(nt, b)) return 0;
+  for (int i = 0; refs[i]; i++)
+    if ((pa >= 0 && nt_ref(nt, pa, refs[i]) >= 0) != (pb >= 0 && nt_ref(nt, pb, refs[i]) >= 0)) return 0;
+  for (int i = 0; arrs[i]; i++) {
+    int na = 0, nb = 0;
+    const int *va = pa >= 0 ? nt_arr(nt, pa, arrs[i], &na) : NULL, *vb = pb >= 0 ? nt_arr(nt, pb, arrs[i], &nb) : NULL;
+    if (na != nb) return 0;
+    for (int k = 0; k < na; k++) {
+      if (nt_kind(nt, va[k]) != nt_kind(nt, vb[k])) return 0;
+      if (i == 3 && !sp_streq(nt_str(nt, va[k], "name"), nt_str(nt, vb[k], "name"))) return 0;
+      if ((i & 1) && !nt_nodes_equal(nt, nt_ref(nt, va[k], "value"), nt_ref(nt, vb[k], "value"))) return 0;
+    }
+  }
+  return 1;
+}
+/* The defs of the program's class and module bodies by name, each with the class's name (NULL for one with none) */
+typedef struct { const char *name, *cls; int def, in; } SgClassDef;
+typedef struct { SgClassDef *v; int n, cap, made; } SgClassDefs;
+static int sg_class_def_cmp(const void *a, const void *b) {
+  const SgClassDef *x = a, *y = b;
+  int r = strcmp(x->name, y->name);
+  return r ? r : (x->def > y->def) - (x->def < y->def);
+}
+static void sg_class_defs(Compiler *c, SgClassDefs *t, int n0) {
+  const NodeTable *nt = c->nt;
+  const int *up = comp_parent_map(c);
+  t->made = 1;
+  for (int f = comp_kind_first(c, NK_DefNode); f >= 0 && f < n0; f = comp_kind_next(c, f)) {
+    const char *nm = nt_str(nt, f, "name");
+    if (!nm || nt_ref(nt, f, "receiver") >= 0 || ext_def_in_builtins(nt, f)) continue;
+    int p = up[f];
+    while (p >= 0 && !nt_is_module_body_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_SingletonClassNode) p = up[p];
+    if (p >= 0 && nt_kind(nt, p) == NK_SingletonClassNode) continue;
+    SP_VEC_ENSURE(t->v, t->cap, t->n + 1, 64);
+    t->v[t->n++] = (SgClassDef){ nm, p >= 0 ? nt_str(nt, nt_ref(nt, p, "constant_path"), "name") : "Object", f, p };
+  }
+  if (t->n) qsort(t->v, (size_t)t->n, sizeof *t->v, sg_class_def_cmp);
+}
+/* The constant X where every write of the variable rv reads is `X.new`; -1 for any other receiver. */
+static int sg_recv_new_of(Compiler *c, int rv) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, rv, "name");
+  NodeKind k = nt_kind(nt, rv);
+  int local = k == NK_LocalVariableReadNode, cls = -1;
+  NodeKind wk = k == NK_InstanceVariableReadNode ? NK_InstanceVariableWriteNode : NK_ConstantWriteNode;
+  if (!nm || (!local && k != NK_InstanceVariableReadNode && k != NK_ConstantReadNode)) return -1;
+  for (int w = local ? an_local_writes_named_first(c, nm) : comp_kind_first(c, wk); w >= 0;
+       w = local ? an_local_writes_named_next(w) : comp_kind_next(c, w)) {
+    if (!sp_streq(nt_str(nt, w, "name"), nm)) continue;
+    int v = nt_ref(nt, w, "value"), r = v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_NEW) ? nt_ref(nt, v, "receiver") : -1;
+    if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || (cls >= 0 && !sp_streq(nt_str(nt, cls, "name"), nt_str(nt, r, "name")))) return -1;
+    cls = r;
+  }
+  return cls;
+}
+/* Does def d, a method of the object rv reads, stand over a method of its class's that takes other parameters? Where
+   the class is not told, any of the program's. One a class of them defines twice is the version entries' to choose. *takes_block: one of them takes a block. */
+static int sg_params_differ(Compiler *c, int d, int rv, SgClassDefs *t, int n0, int *takes_block) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, d, "name");
+  int lo = 0, differ = 0, cls = -2, seen[32], n = 0;
+  *takes_block = 0;
+  if (!nm) return 0;
+  if (!t->made) sg_class_defs(c, t, n0);
+  for (int hi = t->n; lo < hi;) {
+    int mid = lo + (hi - lo) / 2;
+    if (strcmp(t->v[mid].name, nm) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  for (; lo < t->n && sp_streq(t->v[lo].name, nm); lo++) {
+    const SgClassDef *f = &t->v[lo];
+    if (f->def == d) continue;
+    if (cls == -2) cls = sg_recv_new_of(c, rv);
+    if (cls >= 0 && f->in >= 0 && nt_kind(nt, f->in) == NK_ClassNode && !class_on_named_chain(c, f->in, cls)) continue;
+    if (cls >= 0 && f->in >= 0 && nt_kind(nt, f->in) == NK_ModuleNode && nt_name_is(nt, cls, SYM_OBJECT)) continue;
+    if (!f->cls || n == 32) return 0;
+    for (int i = 0; i < n; i++) if (sp_streq(t->v[seen[i]].cls, f->cls)) return 0;
+    seen[n++] = lo;
+    differ |= !def_params_agree(nt, d, f->def);
+    *takes_block |= sg_def_takes_block(nt, f->def);
+  }
+  return differ;
+}
+typedef struct { char p[1024]; int n; } SgText;
+static void sg_text(SgText *t, const char *fmt, const char *a) {
+  if (t->n < (int)sizeof t->p) t->n += snprintf(t->p + t->n, sizeof t->p - (size_t)t->n, fmt, a);
+}
+/* def d of an object's own, `def o.m(a, b = 7)`, over a class's `def m(a)`: until d has run on the object, and for a
+   dup, a call runs the class's with the arguments it passed. The test goes at the head of the body,
+     __sg_off = false                     (the write that reads it off the object: "sg_off", emit_assign)
+     if __sg_off
+       return super(a) if __sg_no0        (b = (__sg_no0 = true; 7))
+       return super(a, b)
+     end
+   and, where the class's takes a block and d does not (blk), d takes one to hand on. 0 where the parameters cannot be
+   handed on by name. */
+static int sg_guard_params(Compiler *c, int d, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const arrs[] = { "requireds", "optionals", "posts" };
+  SgText head = { "", 0 }, pass = { "", 0 }, tail = { "", 0 }, t = { "", 0 };
+  char cut[4][256];
+  const char *nms[8];
+  int ps = nt_ref(nt, d, "parameters"), body = nt_ref(nt, d, "body"), nopt = 0, k, ln = 0;
+  int opts[4] = { -1, -1, -1, -1 };
+  for (int i = 0; i < 3; i++) {
+    int n = 0;
+    const int *v = ps >= 0 ? nt_arr(nt, ps, arrs[i], &n) : NULL;
+    for (k = 0; k < n; k++) {
+      const char *nm = nt_str(nt, v[k], "name");
+      if (!nm || (i != 1 && nt_kind(nt, v[k]) != NK_RequiredParameterNode)) return 0;
+      if (i == 1) {
+        if (nopt == 3) return 0;
+        snprintf(cut[nopt], sizeof cut[0], "%s", pass.p);
+        if (strlen(pass.p) >= sizeof cut[0]) return 0;
+        opts[nopt++] = v[k];
+      }
+      sg_text(&head, head.n ? ", %s" : "%s", nm);
+      if (i == 1) { char dv[48]; snprintf(dv, sizeof dv, " = (__sg_no%d = true; nil)", nopt - 1); sg_text(&head, "%s", dv); }
+      if (i == 2) sg_text(&tail, ", %s", nm);
+      else sg_text(&pass, pass.n ? ", %s" : "%s", nm);
+    }
+    if (i == 1 && ps >= 0 && nt_ref(nt, ps, "rest") >= 0) {
+      const char *nm = nt_str(nt, nt_ref(nt, ps, "rest"), "name");
+      if (!nm) return 0;
+      sg_text(&head, head.n ? ", *%s" : "*%s", nm);
+      sg_text(&pass, pass.n ? ", *%s" : "*%s", nm);
+    }
+  }
+  int kn = 0, kopt = -1;
+  const int *kv = ps >= 0 ? nt_arr(nt, ps, "keywords", &kn) : NULL;
+  SgText less = { "", 0 };   /* the keywords but the one with a default */
+  for (k = 0; k < kn; k++) {
+    const char *nm = nt_str(nt, kv[k], "name");
+    if (!nm) return 0;
+    int dv = nt_kind(nt, kv[k]) == NK_OptionalKeywordParameterNode;
+    if (dv && (kopt >= 0 || nopt)) return 0;
+    if (dv) kopt = kv[k];
+    sg_text(&head, head.n ? ", %s: " : "%s: ", nm);
+    if (dv) sg_text(&head, "%s", "(__sg_no3 = true; nil)");
+    sg_text(&tail, ", %s: ", nm); sg_text(&tail, "%s", nm);
+    if (!dv) { sg_text(&less, ", %s: ", nm); sg_text(&less, "%s", nm); }
+  }
+  if (ps >= 0 && nt_ref(nt, ps, "keyword_rest") >= 0) {
+    const char *nm = nt_kind(nt, nt_ref(nt, ps, "keyword_rest")) == NK_KeywordRestParameterNode ? nt_str(nt, nt_ref(nt, ps, "keyword_rest"), "name") : NULL;
+    if (!nm) return 0;
+    sg_text(&head, head.n ? ", **%s" : "**%s", nm);
+    sg_text(&tail, ", **%s", nm); sg_text(&less, ", **%s", nm);
+  }
+  blk = blk && !sg_def_takes_block(nt, d);
+  if (blk) {
+    sg_text(&head, "%s", head.n ? ", &__sg_blk" : "&__sg_blk");
+    sg_text(&tail, "%s", ", &__sg_blk"); sg_text(&less, "%s", ", &__sg_blk");
+  }
+  sg_text(&t, "def m(%s)\n  __sg_off = false\n  if __sg_off\n", head.p);
+  for (k = 0; k < nopt; k++) {
+    char a[64]; snprintf(a, sizeof a, "%d", k);
+    const char *tl = cut[k][0] ? tail.p : tail.n > 2 ? tail.p + 2 : "";
+    sg_text(&t, "    return super(%s", cut[k]); sg_text(&t, "%s) if ", tl); sg_text(&t, "__sg_no%s\n", a);
+  }
+  if (kopt >= 0) {
+    sg_text(&t, "    return super(%s", pass.p); sg_text(&t, "%s) if __sg_no3\n", pass.n || less.n < 2 ? less.p : less.p + 2);
+  }
+  sg_text(&t, "    return super(%s", pass.p);
+  sg_text(&t, "%s)\n  end\nend\n", pass.n || tail.n < 2 ? tail.p : tail.p + 2);
+  if (t.n >= (int)sizeof t.p || head.n >= (int)sizeof head.p) return 0;
+  NodeTable *tmp = sp_parse_snippet(t.p);
+  int ts0 = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, tn = 0, first = nt->count;
+  const int *ts = ts0 >= 0 ? nt_arr(tmp, ts0, "body", &tn) : NULL;
+  int def = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  nt_free(tmp);
+  if (def < 0) return 0;
+  for (int id = first; id < nt->count; id++) if (nt_int(nt, id, "decl", -1) == def) nt_node_set_int(nt, id, "decl", d);
+  /* (each default keeps its value, with the mark ahead of it) */
+  int nps = nt_ref(nt, def, "parameters"), on = 0, bn = 0, n = 0;
+  if (kopt >= 0) { opts[3] = kopt; }
+  for (k = 0; k < 4; k++) {
+    if (opts[k] < 0) continue;
+    const int *v = nt_arr(nt, nps, k < 3 ? "optionals" : "keywords", &on);
+    int np = -1;
+    for (int i = 0; i < on; i++) if (sp_streq(nt_str(nt, v[i], "name"), nt_str(nt, opts[k], "name"))) np = v[i];
+    int par = nt_ref(nt, np, "value"), st = nt_ref(nt, par, "body"), sn = 0;
+    const int *sv = nt_arr(nt, st, "body", &sn);
+    if (sn != 2) return 0;
+    int two[2] = { sv[0], nt_ref(nt, opts[k], "value") };
+    nt_node_set_arr(nt, st, "body", two, 2);
+    nt_node_set_ref(nt, opts[k], "value", par);
+  }
+  if (blk && ps < 0) nt_node_set_ref(nt, d, "parameters", nps);
+  else if (blk) nt_node_set_ref(nt, ps, "block", nt_ref(nt, nps, "block"));
+  const char *const *own = nt_scope_locals(nt, d, &ln);
+  const char **ls = sp_xmalloc(sizeof *ls * (size_t)(ln + 8));
+  memcpy(ls, own, sizeof *ls * (size_t)ln);
+  nms[0] = "__sg_off"; nms[1] = "__sg_no0"; nms[2] = "__sg_no1"; nms[3] = "__sg_no2"; nms[4] = "__sg_no3";
+  for (k = 0; k < 5; k++) if (!k || opts[k - 1] >= 0) ls[ln++] = nms[k];
+  if (blk) ls[ln++] = "__sg_blk";
+  nt_scope_locals_set(nt, d, ls, ln);
+  free(ls);
+  int nb = nt_ref(nt, def, "body");
+  const int *bv = nt_arr(nt, nb, "body", &bn);
+  int stmts = body >= 0 && nt_kind(nt, body) == NK_StatementsNode;
+  const int *ov = stmts ? nt_arr(nt, body, "body", &n) : NULL;
+  int *all = sp_xmalloc(sizeof(int) * (size_t)(bn + n + 2)), w = 0;
+  for (k = 0; k < bn; k++) all[w++] = bv[k];
+  for (k = 0; k < n; k++) all[w++] = ov[k];
+  if (!stmts) all[w++] = body >= 0 ? body : nt_new_node(nt, "NilNode");
+  nt_node_set_int(nt, all[0], "sg_off", 1);
+  nt_node_set_arr(nt, nb, "body", all, w);
+  free(all);
+  nt_node_set_ref(nt, d, "body", nb);
+  nt_node_set_int(nt, d, "sg_guarded", 1);
+  return 1;
+}
+/* Each def of an object's own that takes other parameters than the class's method of the name tests at its head
+   whether it has run (sg_guard_params). Where both take the same, its function does at its entry (emit_method). */
+int desugar_singleton_param_guards(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n0 = nt->count, changed = 0, blk = 0;
+  SgClassDefs defs = { 0 };
+  for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d)) {
+    int rv = nt_ref(nt, d, "receiver"), up = rv < 0 ? comp_parent_map(c)[d] : -1;
+    if (rv < 0 && up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = comp_parent_map(c)[up];
+    if (rv < 0 && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode) rv = nt_ref(nt, up, "expression");
+    if (!sg_own_receiver(c, rv) || nt_int(nt, d, "mixin_behind", 0) || nt_int(nt, d, "sg_guarded", 0)) continue;
+    if (sg_params_differ(c, d, rv, &defs, n0, &blk)) changed |= sg_guard_params(c, d, blk);
+  }
+  /* (and each of a module an object is extended with) */
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
+    int an = 0;
+    int rv = nt_name_is(nt, id, SYM_EXTEND) ? nt_ref(nt, id, "receiver") : -1;
+    if (!sg_own_receiver(c, rv)) continue;
+    for (int a = 0; nt_call_args(nt, id, &an) && a < an; a++) {
+      int av = nt_call_args(nt, id, &an)[a];
+      for (int m = nt_kind(nt, av) == NK_ConstantReadNode ? comp_kind_first(c, NK_ModuleNode) : -1; m >= 0 && m < n0; m = comp_kind_next(c, m)) {
+        int body = nt_ref(nt, m, "body"), bn = 0;
+        if (!sp_streq(nt_str(nt, nt_ref(nt, m, "constant_path"), "name"), nt_str(nt, av, "name"))) continue;
+        if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+        nt_arr(nt, body, "body", &bn);
+        for (int i = 0; i < bn; i++) {
+          int d = nt_arr(nt, body, "body", &bn)[i];
+          if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "sg_guarded", 0)) continue;
+          if (sg_params_differ(c, d, rv, &defs, n0, &blk)) changed |= sg_guard_params(c, d, blk);
+        }
+      }
+    }
+  }
+  free(defs.v);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 /* The def that a class body's statement `call` hands to a method of the program's as an argument (`memo def m`,
    `private memo(def m)`), with only literals ahead of it, or -1; *args the list it stands in. A visibility word's own
    def is that word's to read (`private def m`). */

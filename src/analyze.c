@@ -37502,6 +37502,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_mixin_stand_ins", desugar_mixin_stand_ins(c));   /* include Enumerable + a def of its name that may not run -> def name(*a, &b) = super */
   AN_STEP_V("desugar_later_undefs", desugar_later_undefs(c, 0));   /* class T; undef_method :sort; end, a later body -> def sort(*) = raise; undef_method :sort */
   AN_STEP_V("desugar_singleton_behinds", desugar_singleton_behinds(c));   /* include Enumerable + def o.first -> a hidden def with super into first */
+  AN_STEP_V("desugar_singleton_param_guards", desugar_singleton_param_guards(c));   /* def o.m(a, b = 7) over def m(a) -> return super(a) at its head until it has run */
   analyze_cond_def_groups(c);
   AN_STEP_V("desugar_later_undefs", desugar_later_undefs(c, 1));   /* ...and under a condition, past the groups: its def there is no lone one to dispatch */
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
@@ -41867,7 +41868,8 @@ static NtWalkAction reads_implicit_block(const NodeTable *nt, int id, int depth,
    its entry, which runs the class's until the def has run, is in its function and in no call spliced in. */
 static int an_checked_singleton_yielder(Compiler *c, const Scope *s) {
   return s->class_id >= 0 && !s->is_cmethod && !s->is_proc_form && c->classes[s->class_id].is_singleton_of &&
-         !c->classes[s->class_id].is_value_type && (sg_override_parent(c, s) || an_enum_stream_behind(c, s) >= 0);
+         !c->classes[s->class_id].is_value_type &&
+         ((s->def_node >= 0 && nt_int(c->nt, s->def_node, "sg_guarded", 0)) || sg_override_parent(c, s) || an_enum_stream_behind(c, s) >= 0);
 }
 /* The lowering of yielding methods into functions taking their block as a
    proc, out of an_phase_procs so it can run again once the types it reads

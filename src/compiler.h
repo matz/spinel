@@ -3320,10 +3320,12 @@ int ostruct_keeps_method(const char *n);
    which reads the member ahead of the other arms (analyze_infer_recv.c) */
 int ostruct_member_read(Compiler *c, int id, TyKind rt);
 /* OpenStruct#delete_field (1) or its block form's test (2) on a boxed
-   value an OpenStruct can reach (analyze_infer_recv.c) */
-int ostruct_boxed_delete_call(Compiler *c, int id);
+   value (rt, the receiver's type) an OpenStruct can reach (analyze_infer_recv.c).
+   Given and not inferred: codegen asks under a receiver it holds boxed, and
+   inferring the receiver there puts its own type back over the box */
+int ostruct_boxed_delete_call(Compiler *c, int id, TyKind rt);
 /* a member writer `o.k = v` on such a value (analyze_infer_recv.c) */
-int ostruct_boxed_member_write(Compiler *c, int id);
+int ostruct_boxed_member_write(Compiler *c, int id, TyKind rt);
 int chain_is_lazy_valued(Compiler *c, int node);      /* CallNode chain evaluating to a Lazy */
 /* The first call directly on node, or -1. Follows the written stages of
    a lazy chain, without looking through parentheses. */

@@ -50171,9 +50171,9 @@ int desugar_paren_operands_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
-/* `(f; x).m(a)` -> `(f; x.m(a))`, `v = (f; x)` -> `f; v = x`, `p((f; x))`
-   -> `f; p(x)`: a sequence in the place its owner evaluates first. Its
-   statements run before anything else the owner does, so they move out ahead
+/* `(f; x).m(a)` -> `(f; x.m(a))`, `(f; M)::N` -> `(f; M::N)`, `v = (f; x)`
+   -> `f; v = x`, `p((f; x))` -> `f; p(x)`, `class C < (f; x)` -> `f; class C < x`:
+   a sequence in the place its owner evaluates first. Its statements run before anything else the owner does, so they move out ahead
    of the owner and the last expression takes the sequence's place, where
    every shape check and every root decision below reads it as it reads the
    plain form. The move repeats outward, and a sequence that ends up a
@@ -50213,6 +50213,16 @@ static int seq_owner(const NodeTable *nt, const int *par, int id) {
       return nt_ref(nt, up, "value") == id ? up : -1;
     case NK_AndNode: case NK_OrNode:
       return nt_ref(nt, up, "left") == id ? up : -1;
+    case NK_ClassNode:
+      /* (`class (g; M)::C < (f; x)` runs g first) */
+      return nt_ref(nt, up, "superclass") == id && par[up] >= 0 && nt_kind(nt, par[up]) == NK_StatementsNode &&
+             nt_kind(nt, nt_ref(nt, up, "constant_path")) == NK_ConstantReadNode ? up : -1;
+    case NK_ConstantPathNode: {
+      /* (the name a class, a module or a write defines is no value: its parent stays) */
+      int by = par[up];
+      return nt_ref(nt, up, "parent") == id && by >= 0 && nt_ref(nt, by, "constant_path") != up &&
+             nt_ref(nt, by, "target") != up ? up : -1;
+    }
     case NK_CallNode: {
       int r = nt_ref(nt, up, "receiver");
       if (r == id) return up;

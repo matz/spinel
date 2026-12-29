@@ -2696,7 +2696,15 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_boxed_text(c, fvt, tfs, b);
     }
     else buf_printf(b, "_t%d", tf);
-    buf_printf(b, "); _t%d; })", tf);
+    buf_puts(b, "); ");
+    /* (the value in the call's own form: one its slot typed, `[]` beside a typed arm, is not a box there) */
+    Repr ar = repr_of(c, id);
+    if (fval_poly && ar.kind != RK_BOXED && !ty_is_nil_void_or_unknown(ar.as_ty)) {
+      char tfs[32]; snprintf(tfs, sizeof tfs, "_t%d", tf);
+      emit_unbox_repr(c, ar, tfs, b);
+    }
+    else buf_printf(b, "_t%d", tf);
+    buf_puts(b, "; })");
     return 1;
   }
 

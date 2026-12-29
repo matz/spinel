@@ -14605,6 +14605,9 @@ static int infer_env_and_late_cmethod_call(Compiler *c, const NodeTable *nt, int
   if (recv >= 0 && ((sp_streq(name, "[]") && argc == 1) || (sp_streq(name, "[]=") && argc == 2)) &&
       fiber_storage_recv(c, nt, recv)) {
     *out = argc == 1 ? TY_POLY : infer_type(c, argv[1]);
+    /* (a store of nil or of an empty literal with no type of its own answers the box it stored,
+       emit_call_store_value_arms: untyped, an arm of a conditional dropped it for nil) */
+    if (ty_is_nil_void_or_unknown(*out) && !g_infer_optimistic) *out = TY_POLY;
     return 1;
   }
   if (!is_env) return 0;

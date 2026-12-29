@@ -14431,7 +14431,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const int *av = nt_call_args(c->nt, site - 1, &an);
     if (!g_infer_optimistic && r >= 0 && an == 1)
       rebound |= bam_widen_stored_array(c, nt_str(c->nt, av[0], "bam_sym"), r, infer_type(c, r));
-    if (bam_recv_wrapper(c, s)) rebound |= an_bam_repin_capture(c, site - 1);
+    if (bam_recv_wrapper(c, s) || bam_poly_wrapper(c, s)) rebound |= an_bam_repin_capture(c, site - 1);
   }
   static const char *const bnames[] = { "bind", "bind_call" };
   for (int b = 0; b < 2; b++)
@@ -14569,6 +14569,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       continue;
     }
     int def = bam_synth_wrapper(c, id, bsm, wname, reader_of[q], &p);
+    nt_node_set_int(nt, def, "bam_recv_ty", (long long)rt_of[q]);   /* (an_bam_repin_capture asks whether it grew) */
     if (key) {
       nt_node_set_str(nt, def, "bam_share_key", key);
       sp_strint_put_copy(&share, key, comp_scope_of(c, nt_ref(nt, def, "body"))->idx, 1024);

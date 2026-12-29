@@ -9452,6 +9452,17 @@ static int boxed_call_idx_widen(Compiler *c, int id, int recv, int is_push, int 
   return push_widens_arrays(c->nt, id, el) ? widen_boxed_array_sources(c, recv, el, 0) : 0;
 }
 
+/* May recv, the receiver of the Method capture cap, be an object of a class of the program that answers sym with a
+   method or an accessor of the program's? */
+static int capture_recv_may_own(Compiler *c, int cap, int recv, const char *sym) {
+  for (int k = 0; k < c->nclasses; k++) {
+    /* (no class is marked instantiated yet: the class facts tell) */
+    if (is_builtin_reopen(c->classes[k].name) || comp_class_is_module(c, &c->classes[k]) || cls_fact_excludes_instance(c, recv, k)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    if (call_target(c, cap, k, sym, CT_CAPTURE, NULL) >= 0 || call_attr_target(c, cap, k, sym, 0, &ml)) return 1;
+  }
+  return 0;
+}
 /* The receiver parameter of the wrapper a Method capture binds is pinned to the type its receiver had when
    the wrapper was made (desugar_builtin_method_obj). A store through the Method can widen that receiver
    after: the pin follows it, an Array to the Array it widened to, a Hash to the Hash, or the wrapper took the
@@ -9461,27 +9472,34 @@ int an_bam_repin_capture(Compiler *c, int cap) {
   const NodeTable *nt = c->nt;
   int recv = cap >= 0 ? nt_ref(nt, cap, "receiver") : -1;
   int mi = recv >= 0 ? method_obj_target_mi(c, cap) : -1;
-  if (mi < 0 || !bam_recv_wrapper(c, mi)) return 0;
+  if (mi < 0 || !(bam_recv_wrapper(c, mi) || bam_poly_wrapper(c, mi))) return 0;
   TyKind rt = infer_type(c, recv);
   int moved = 0;
   /* A receiver that settled as another kind than the wrapper was made for, a block's parameter guessed an Array
      of Strings from its `s << w.to_s` and then the String its yield hands it: the wrapper takes no such receiver,
      so the capture names the builtin again and the next round makes the wrapper of the kind it is, a boxed
      receiver's for one that settled as any value (a block's parameter over `[Marked, 42]` that a rescue never
-     run pushes onto). Once: a receiver that went on changing keeps the second. */
+     run pushes onto), and for one of any kind that did (a Proc or an Integer a caller hands over, seen ahead of
+     the object the parameter defaults to). Once: a receiver that went on changing keeps the second. */
   LocalVar *rlv = scope_local(&c->scopes[mi], "__bam_r");
   TyKind rpt = rlv && rlv->rbs_seeded ? rlv->type : TY_UNKNOWN;
   int an = 0; const int *av = nt_call_args(nt, cap, &an);
   const char *bsym = an == 1 && av ? nt_str(nt, av[0], "bam_sym") : NULL;
-  if (bsym && rpt != TY_UNKNOWN && rt != rpt && !ty_is_nil_void_or_unknown(rt) &&
+  /* (the kind the wrapper was made for: a Float's or a Range's holds its receiver boxed already. Only where the
+     receiver may be an object with a method of its own of the name: a Range's variable is typed any value too) */
+  TyKind made = (TyKind)nt_int(nt, c->scopes[mi].def_node, "bam_recv_ty", (long long)TY_POLY);
+  int grew = rt == TY_POLY && made != TY_POLY && made != TY_UNKNOWN && !ty_is_object(made) && !ty_is_array(made) && !ty_is_hash(made) &&
+             bsym && capture_recv_may_own(c, cap, recv, bsym);
+  if (bsym && rpt != TY_UNKNOWN && (grew || (rt != rpt && bam_recv_wrapper(c, mi))) && !ty_is_nil_void_or_unknown(rt) &&
       (rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt) || rt == TY_POLY) &&
-      (rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt) || (rt == TY_POLY && ty_is_object(rpt) &&
+      (grew || rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt) || (rt == TY_POLY && ty_is_object(rpt) &&
         !nt_pass_flag(nt, c->scopes[mi].def_node, NT_PF_BAM_ACCESSOR))) &&   /* (an accessor's keeps its class test, its NameError) */
       !((ty_is_array(rt) && ty_is_array(rpt)) || (ty_is_hash(rt) && ty_is_hash(rpt))) && !nt_int(nt, cap, "bam_remade", 0)) {
     nt_node_set_int((NodeTable *)nt, cap, "bam_remade", 1);
     nt_node_set_str((NodeTable *)nt, av[0], "value", bsym);
     return 1;
   }
+  if (!bam_recv_wrapper(c, mi)) return 0;   /* (a boxed receiver's takes every other kind) */
   /* A row a block takes, `rows.each { |r| r.method(:map!).call(&:to_s) }`, whose Arrays the store widened: the
      parameter holds them boxed, and a wrapper of the one typed Array it was made for binds none of them (NameError).
      The next round makes the boxed receiver's. */

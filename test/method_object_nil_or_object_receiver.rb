@@ -80,3 +80,30 @@ end
 p by_key(l: Base.new(1)).call, by_key(l: nil).call
 p after_opt(Base.new(2)).call, after_opt(nil).call, after_opt(1, Base.new(3)).call
 p passed_on(Base.new(4)).call, passed_on(nil).call
+
+# nil before a splat, in a keyword spread, in parentheses, in a local a define_method block reads, at the top level and in a global
+def before_splat(l, *rest) = l.method(:to_a)
+def by_spread(l:) = l.method(:to_a)
+p before_splat(Base.new(5)).call, before_splat(nil, *ARGV).call
+p by_spread(l: Base.new(6)).call, by_spread(**{ l: nil }).call
+def in_parens(k)
+  y = Base.new(7)
+  y = ((((((((((((((((((nil)))))))))))))))))) if k
+  y.method(:to_a)
+end
+p in_parens(false).call, in_parens(true).call
+class Maker
+  x = Base.new(8)
+  define_method(:made) { x.method(:to_a).call }
+  p new.made
+  x = nil
+  p new.made
+end
+@x = Base.new(9)
+p @x.method(:to_a).call
+@x = nil
+p @x.method(:to_a).call
+$g = Base.new(10)
+p $g.method(:to_a).call
+$g = nil
+p $g.method(:to_a).call

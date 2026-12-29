@@ -9873,7 +9873,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
     int nsw = g_aur.nplace - first, *swsite = sp_xmalloc(sizeof(int) * (size_t)(nsw + 1)), *swrank = sp_xmalloc(sizeof(int) * (size_t)(nsw + 1));
     unsigned char *cyc = NULL;
     for (int q = 0; q < nsw; q++) swsite[q] = g_aur.place[first + q].site;
-    for (int moved = 1, round = 0; moved && round < 64; round++) {
+    for (int moved = 1, round = 0; moved && round < 64 + nsw; round++) {   /* (a load moves once, but for those under a condition) */
       moved = 0;
       for (int q = first; q < g_aur.nplace; q++) {
         SpAuPlace *pq = &g_aur.place[q];

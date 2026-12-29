@@ -554,14 +554,54 @@ class Pathname
 
   # The number of a new file descriptor, which the caller closes.
   def sysopen(mode = "r", perm = 0o666)
-    flags = mode
-    if mode.is_a?(String)
-      plus = mode.include?("+")
-      flags = case mode[0]
-              when "r" then plus ? File::RDWR : File::RDONLY
-              when "w" then (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::TRUNC
-              when "a" then (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::APPEND
-              else raise ArgumentError, "invalid access mode #{mode}"
+    mode = "r" if mode.nil?
+    perm = 0o666 if perm.nil?
+    if mode.is_a?(Integer)
+      flags = mode
+    else
+      if mode.is_a?(String)
+        s = mode
+      elsif mode.respond_to?(:to_str)
+        s = mode.to_str
+        raise TypeError, "can't convert #{mode.class} to String (#{mode.class}#to_str gives #{s.class})" unless s.is_a?(String)
+      else
+        name = mode.equal?(true) ? "true" : mode.equal?(false) ? "false" : mode.class.to_s
+        raise TypeError, "no implicit conversion of #{name} into String"
+      end
+      raise ArgumentError, "string contains null byte" if s.include?("\0")
+      m = s.split(":", 2)[0] || ""
+      plus = false
+      bin = false
+      text = false
+      excl = false
+      i = 1
+      while i < m.length
+        ch = m[i]
+        if ch == "+"
+          plus = true
+        elsif ch == "b"
+          bin = true
+        elsif ch == "t"
+          text = true
+        elsif ch == "x"
+          excl = true
+        else
+          raise ArgumentError, "invalid access mode #{s}"
+        end
+        i += 1
+      end
+      raise ArgumentError, "invalid access mode #{s}" if bin && text
+      flags = case m[0]
+              when "r"
+                raise ArgumentError, "invalid access mode #{s}" if excl
+                plus ? File::RDWR : File::RDONLY
+              when "w"
+                (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::TRUNC | (excl ? File::EXCL : 0)
+              when "a"
+                raise ArgumentError, "invalid access mode #{s}" if excl
+                (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::APPEND
+              else
+                raise ArgumentError, "invalid access mode #{s}"
               end
     end
     IO.sysopen(@path, flags, perm)

@@ -8736,6 +8736,9 @@ static int instance_removal_before(Compiler *c, int site, int cls, const char *n
   else if (elab_in_method_body(c, site)) {
     int def = cplan_enclosing_def(c, site);
     LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+    /* (a call's copy of a builtin's def stands where the compiler put it: its walk runs from its window's start) */
+    ElabWindow w;
+    if (nt_int(c->nt, site, "enum_in_copy", -1) >= 0 && nt_name_is(c->nt, site, SYM_EACH) && elab_call_window(c, site, &w) == ELAB_YES) dp = w.from;
     const LrDef *at_def = dp.region >= 0 ? elab_instance_removal_at(c, cls, name, dp) : NULL;
     if (at_def && elab_instance_removal_at(c, cls, name, p) == at_def && !elab_method_recorded_after(c, cls, name, dp))
       stop = at_def;
@@ -10885,8 +10888,9 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     const Scope *site = face == VF_SUPER ? comp_scope_of(c, id) : NULL;
     /* (nor a call that may meet no version of a name a builtin module the class includes has, Comparable's == or
        Enumerable's to_a: the entry's else arm is not that module's method) */
+    int own_arm = comp_enum_ver_arm(c->nt, id, rcls) == EVA_OWN;   /* (behind a test that a version of the program's is live: no mixin answers) */
     int behind_builtin = none && !sg && rcls >= 0 && ct_builtin_mixin_has(c, rcls, name) && !ct_mixin_stand_in(c, rcls, name);
-    if (behind_builtin || (site && ver_open_else_reaches(c, (int)(site - c->scopes)))) {
+    if ((behind_builtin && !own_arm) || (site && ver_open_else_reaches(c, (int)(site - c->scopes)))) {
       ml->kind = ML_TABLE;
       ml->why = MLW_MANY;
       ml->n = 0;
@@ -10901,7 +10905,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
       int any = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, VF_NONE);
       if (any >= 0 && c->ver_entries[any].scope >= 0) ix = any;
     }
-    int settled = at == ELAB_NO || elab_chain_settled(c, rcls, sg, name, w.from);
+    int settled = at == ELAB_NO || own_arm || elab_chain_settled(c, rcls, sg, name, w.from);
     const Scope *in = ask_scope(c, wat);
     /* (an entry only where the call takes it, in a body that may run; a
        Symbol conversion callback can also look up a late history. A body
@@ -15654,6 +15658,7 @@ int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants)
 /* An undef after the method definition may still precede every
    invocation. Ask the same load window used for method binding. */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name) {
+  if (comp_enum_ver_arm(c->nt, id, cls) == EVA_ENUM) return 0;
   if (!cplan_undefined(c, cls, 0, name)) return 0;
   if (cplan_undef_before(c, id, cls, name)) return 1;
   int framed = elab_plan_enter(c, id);
@@ -18367,12 +18372,22 @@ static int cplan_level_window(Compiler *c, int id, int k, const char *name) {
   return d && d->kind == LR_DEF && d->node >= 0 && d->node < c->node_cap && c->node_cbody[d->node] == k;
 }
 /* See call_plan.h. */
+static int def_before_call_runs(Compiler *c, int id, int node);
 int cplan_level_answers(Compiler *c, int id, int k, const char *name) {
   int own = ELAB_UNKNOWN;
   if (id >= 0) {
     int framed = elab_plan_enter(c, id);
     own = elab_call_own_method(c, id, k, name, 0, 0);
     if (own == ELAB_UNKNOWN && cplan_level_window(c, id, k, name)) own = ELAB_YES;
+    /* (a def on an object is recorded as the object's, not as its singleton class's: the tables answer for a call it
+       has run before) */
+    ElabVersion v;
+    if (own == ELAB_NO && c->classes[k].is_singleton_of && elab_history_versions(c, k, 0, name, &v, 1) <= 0) {
+      mtab_enter(c);
+      int sm = comp_method_in_class(c, k, name);
+      mtab_leave(c);
+      if (sm >= 0 && def_before_call_runs(c, id, c->scopes[sm].def_node)) own = ELAB_UNKNOWN;
+    }
     if (framed) elab_plan_leave(c);
   }
   if (own == ELAB_YES) return 1;
@@ -37543,6 +37558,81 @@ int cplan_builtin_undef_guard(Compiler *c, int id, int core, const char *name) {
   if (nc != nv || chain[0].hist != own[0].hist || call_answers(c, id, cls, name, 0, NULL)) return -1;
   ver_need_history_guard(c, cls, 0, name);
   return disp_cell_any((NodeTable *)c->nt, arm, nv);
+}
+/* Does statement st of a class body make no object: a def, an alias, a constant's literal, a call of Module's own that
+   takes no block, or a def written by class_eval's text or define_method, in a walk of a literal array too? */
+static int class_stmt_makes_none(const NodeTable *nt, int st) {
+  static const char *const plain[] = { "include", "attr_reader", "attr_writer", "attr_accessor", "private", "public", "protected",
+                                       "private_constant", "alias_method", "undef_method", "define_method", NULL };
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
+  if (k == NK_ConstantWriteNode || k == NK_GlobalVariableWriteNode) {   /* (a version cell's write too) */
+    NodeKind v = nt_kind(nt, nt_ref(nt, st, "value"));
+    return v == NK_IntegerNode || v == NK_StringNode || v == NK_SymbolNode;
+  }
+  const char *nm = k == NK_CallNode ? nt_str(nt, st, "name") : NULL;
+  if (!nm) return 0;
+  int recv = nt_ref(nt, st, "receiver"), blk = nt_ref(nt, st, "block"), n = 0;
+  if (recv < 0 && (sp_streq(nm, "define_method") || (blk < 0 && (str_in(nm, plain) || is_class_eval_text_name(nm))))) return 1;
+  if (!sp_streq(nm, "each") || nt_kind(nt, recv) != NK_ArrayNode || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int body = nt_ref(nt, blk, "body");
+  const int *in = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (!class_stmt_makes_none(nt, in[i])) return 0;
+  return 1;
+}
+/* Does the def, alias or undef at node stand in the first body of class k, behind such statements alone? No object of k
+   is made before it then, whatever the record's walk by names holds possible. */
+static int def_opens_class(Compiler *c, int k, int node) {
+  int body = c->classes[k].def_node >= 0 ? class_def_body(c->nt, c->classes[k].def_node) : -1, n = 0;
+  const int *st = body >= 0 ? nt_arr(c->nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    if (st[i] == node) return 1;
+    if (!class_stmt_makes_none(c->nt, st[i])) return 0;
+  }
+  return 0;
+}
+/* Has the def at node run before call id may first run? */
+static int def_before_call_runs(Compiler *c, int id, int node) {
+  int framed = elab_plan_enter(c, id);   /* (the window and the def's point are statements of one map) */
+  int before = elab_def_before_call(c, id, node);
+  if (framed) elab_plan_leave(c);
+  return before;
+}
+/* See call_plan.h. */
+int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int how) {
+  if (cls < 0 || cls >= c->nclasses || core_method_vis("Enumerable", name, 0, NULL) <= 0 || !comp_enum_reaches(c, cls)) return -1;
+  VerIds at = {0};
+  DispArm *arm = NULL;
+  char (*sel)[32] = NULL;
+  int n = 0, late = 0, test = -1;
+  for (int k = cls, d = 0; k >= 0 && d < c->nclasses && comp_enum_reaches(c, k); k = c->classes[k].parent, d++) {
+    if (comp_enum_prepended(c, k)) goto done;
+    ElabVersion own[VER_MAX_ARMS];
+    int nv = elab_history_versions(c, k, 0, name, own, VER_MAX_ARMS);
+    if (nv < 0) goto done;
+    if (!nv) continue;
+    arm = sp_xrealloc(arm, sizeof *arm * (size_t)(n + nv));
+    sel = sp_xrealloc(sel, 32 * (size_t)(n + nv));
+    for (int i = 0; i < nv; i++) {
+      const LrDef *v = own[i].v;
+      if (v->body || v->arm1 || v->may == LR_MAY_IN || v->cut || v->gate || v->unplaced ||
+          (v->kind != LR_DEF && v->kind != LR_DEFINE_METHOD && v->kind != LR_ALIAS && v->kind != LR_UNDEF && v->kind != LR_REMOVE)) goto done;
+      if ((how & EVG_UNDEF) && v->kind != LR_UNDEF && v->kind != LR_REMOVE) goto done;
+      late |= (!v->early && !def_opens_class(c, k, v->node) && !def_before_call_runs(c, id, v->node)) || (v->kind == LR_UNDEF && (how & EVG_BOXED));
+      if (v->kind == LR_REMOVE) continue;
+      ver_cell_name(own[i].cell, sel[n]);
+      arm[n++] = (DispArm){ NULL, own[i].n, name, own[i].cell + 1, 0 };
+    }
+    ver_ids_add(&at, k);
+  }
+  if (!late || !n) goto done;
+  if (!(how & EVG_BUILD)) { test = 0; goto done; }
+  for (int i = 0; i < n; i++) arm[i].sel = sel[i];
+  for (int i = 0; i < at.n; i++) ver_need_history_guard(c, at.v[i], 0, name);
+  test = disp_cell_any((NodeTable *)c->nt, arm, n);
+done:
+  free(at.v); free(arm); free(sel);
+  return test;
 }
 int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
   return cplan_builtin_undef_guard(c, id, CORE_STRING, name);

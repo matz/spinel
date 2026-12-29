@@ -3851,6 +3851,12 @@ int        comp_is_own_reader(ClassInfo *ci, const char *name);
    #each, is Enumerable's: no method or reader of the program's comes before
    Enumerable in Ruby's lookup order. 0 when the program's answers first. */
 /* id: the call whose name is asked of cid (-1: none) */
+/* A call's mark enum_ver_arm: behind a test of the versions of its name (cplan_enum_version_guard), the call the
+   program's method answers, or Enumerable's, on an object of the one class the test was made for (a receiver typed
+   anew asks again) */
+enum { EVA_OWN = 1, EVA_ENUM };
+#define EVA_MARK(arm, cls) ((arm) + 3 * ((cls) + 1))
+int         comp_enum_ver_arm(const NodeTable *nt, int id, int cls);   /* the EVA_* of call id for class cls, else 0 */
 int        comp_enum_answers_first(Compiler *c, int id, int cid, const char *name);
 int        comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name);
 /* Does call id of `name`, a method an instance of class cid has from Enumerable or Comparable, raise by the word that

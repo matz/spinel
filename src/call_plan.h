@@ -3504,6 +3504,13 @@ int cplan_enum_missing_each_exact(Compiler *c, int id, int ci);
    when a subclass supplies the iterator. Exclude custom missing hooks. */
 int cplan_enum_builtin_lookup(Compiler *c, int id, int ci);
 int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
+/* The test, over the version cells, that a method of the program's (or its undef) answers `name` ahead of Enumerable's
+   on an object of class cls, for a name whose def, alias or undef on the chain up to the include may run after an object
+   of the class is made and after call id may first run. -1 where every one runs before, there is none, or the cells do not tell;
+   without EVG_BUILD, 0 where there is a test. For a boxed receiver's arm (EVG_BOXED) an undef that runs before every
+   object is one too, as the arm has no other place that raises. With EVG_UNDEF only where every one is an undef. */
+enum { EVG_BUILD = 1, EVG_BOXED = 2, EVG_UNDEF = 4 };
+int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int how);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
 /* Is name one of Enumerable's methods and instance class cls an includer of

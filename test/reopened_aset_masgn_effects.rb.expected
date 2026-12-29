@@ -1,0 +1,20 @@
+{a: 10}
+20
+{a: 1, b: nil}
+{x: 1.5, y: nil}
+{1 => 5, nil => 6}
+{nil => 7, 1 => 8}
+{1.5 => 1, nil => 2}
+{a: 1, nil => 2}
+{"x" => 1, nil => 2}
+{#<struct S x=1> => 1, nil => 2}
+{[1] => 5, nil => 6}
+{true => 1, nil => 2}
+{#<struct S x=2> => 3, nil => 4}
+{"y" => 3, nil => 4}
+{b: 3, nil => 4}
+{[2] => 3, nil => 4}
+[:nkey, :nkey, :nkey, :nkey]
+{3 => 4, nil => 3}
+{s: 1, nil => 2}
+{#<struct S x=4> => 1, nil => 2, #<struct S x=5> => 3, 7 => 4}

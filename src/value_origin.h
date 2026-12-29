@@ -72,6 +72,7 @@ typedef struct {
 
 typedef struct {
   VoKey key;
+  unsigned hash;       /* cached vo_key_hash(key) */
   int depth;           /* visit depth (collect) or best_depth (pred) */
   int levels;          /* 2nd budget dim (collect) or sub_height (pred) */
   int stack_idx;       /* active DFS stack depth when state == VOS_ACTIVE */
@@ -126,6 +127,7 @@ void vo_memo_init_pred(VoMemo *m, int max_depth, int absorb, int capped_val, int
 void vo_memo_free(VoMemo *m);
 
 /* Collect/mark-all mode: returns 1 if dominated (SKIP), 0 if newly recorded (EXPLORE). */
+int vo_seen_2d_h(VoMemo *m, VoKey key, unsigned h, int depth, int levels);
 int vo_seen_2d(VoMemo *m, VoKey key, int depth, int levels);
 /* A key's hash and equality (the names compared as strings), for a table keyed by visits */
 unsigned vo_key_hash(VoKey k);
@@ -182,6 +184,11 @@ int     vo_walk_run(Compiler *c, const VoConfig *cfg, int root, void *ud);
 int     vo_walk_node(VoWalk *w, int node, int depth);
 int     vo_walk_local(VoWalk *w, Scope *sc, const char *name, int depth);
 VoMemo *vo_walk_memo(VoWalk *w);
+
+/* Common VoVpSpecialFn callbacks for VoConfig.on_vp_special. */
+int     vo_special_none(VoWalk *w, const VpLeaf *leaf, int depth, void *ud);
+int     vo_special_gave_up(VoWalk *w, const VpLeaf *leaf, int depth, void *ud);
+int     vo_special_nil(VoWalk *w, const VpLeaf *leaf, int depth, void *ud);
 
 /* Unit self-test invoked by `--check-value-origin` (0 on pass, 1 on fail). */
 int value_origin_check(void);

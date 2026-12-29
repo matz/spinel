@@ -26,7 +26,10 @@ def make2(k, a, b) = k.new(a, b)
 
 p make(File, "/dev/null").path
 p make(Dir, "/").path
-p make(IO, 1).fileno
+# (a collected IO would close standard output)
+out = make(IO, 1)
+out.autoclose = false
+p out.fileno
 p make(StringIO, "text").read
 p make(StringScanner, "scan me").scan(/\w+/)
 p make(Own, 5).a, make(String, "s"), make(Array, 2)

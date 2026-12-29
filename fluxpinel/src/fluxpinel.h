@@ -108,14 +108,30 @@ typedef struct {
   sp_sym name;
   sp_RbVal value;         /* marked by the globals hook */
   const char *autoload;   /* the file that defines it, until a read loads it */
-  int loading;            /* the file runs now: the constant is not defined yet */
-  int internal;           /* preloaded runtime constant: loads without Ruby Kernel#require,
-                             and stays marked once its file defines it */
+  struct FxLoading *loading;   /* while the file of the autoload runs, else NULL */
   const pm_node_t *at;    /* the node that ran when the constant was made, or NULL
                              (Module#const_source_location) */
-  int priv;               /* private_constant */
-  int provided;           /* the feature was provided when the autoload was set: a module of the name is a new one */
+  uint8_t internal;       /* preloaded runtime constant: loads without Ruby Kernel#require,
+                             and stays marked once its file defines it */
+  uint8_t priv;           /* private_constant */
+  uint8_t provided;       /* the feature was provided when the autoload was set: a module of the name is a new one */
 } FxConst;
+
+/* An autoload whose file runs. The loading fiber holds lock, and reads the
+   constant that the file defines here; for another thread the autoload is
+   still pending until the file has run. */
+typedef struct FxLoading {
+  struct FxLoading *next;
+  struct FxClass *of;         /* the class or module of the constant */
+  sp_mutex *lock;
+  unsigned long long fiber;   /* the loading one (fx_load_mine) */
+  const char *path;           /* the autoload's path, for the loading fiber */
+  char *real;                 /* the file that its require found, NULL until then */
+  uint8_t defined;
+  uint8_t again;              /* autoload was called again with the path: none for autoload? */
+  uint8_t copied;             /* a dup or clone copied this loading entry */
+  FxConst c;
+} FxLoading;
 
 /* One place in the ancestors of a class or a module. The entries of a
    class are a list: the class, the modules that it prepends, the class
@@ -238,17 +254,30 @@ static inline int fx_ivar_gone(sp_RbVal v) { return v.tag == SP_TAG_NIL && v.cls
 #define FX_IS_DIR_SEP(c) ((c) == '/')
 #endif
 
-/* The length of the root of an absolute path: 1 for "/", and on Windows 1
-   for "\" (the root of the current drive) and 3 for a drive ("C:/"); 0 for
-   a relative path. */
+/* The length of the root of an absolute path: 1 for "/"; 0 for a relative
+   path. On Windows, the roots of the runtime's File.expand_path (a
+   drive's "C:/", a share's "//server/share/", see sp_file_path_root_len),
+   and 1 for "\" too (the root of the current drive). */
 static inline size_t fx_path_root_len(const char *p) {
-  if (FX_IS_DIR_SEP(p[0])) return 1;
 #ifdef _WIN32
-  if ((p[0] | 32) >= 'a' && (p[0] | 32) <= 'z' && p[1] == ':' && FX_IS_DIR_SEP(p[2])) return 3;
+  size_t n = sp_file_path_root_len(p);
+  return n ? n : p[0] == '\\';
+#else
+  return p[0] == '/';
 #endif
-  return 0;
 }
 #define fx_path_abs(p) (fx_path_root_len(p) > 0)
+/* The length of a root (rl, from fx_path_root_len) as a path that is only
+   the root spells it: "//server/share" with no separator after it, as
+   File.expand_path does. */
+static inline size_t fx_path_root_shown(const char *p, size_t rl) {
+#ifdef _WIN32
+  return sp_file_path_root_shown(p, rl);
+#else
+  (void)p;
+  return rl;
+#endif
+}
 
 /* "./x" or "../x": a path from the working directory, which a require
    does not look for in $LOAD_PATH. ".\x" and "..\x" too on Windows, as in
@@ -310,6 +339,7 @@ typedef struct FxFrameStack {
   int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
   int mm_why;                     /* the current fiber's last miss (FX_MISS_*) */
   int asking;                     /* a to_path of $LOAD_PATH runs (fx_load_path_as) */
+  const FxClass *const_private_ref; /* scope whose const_missing runs for a private constant */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
@@ -447,6 +477,8 @@ typedef struct {
   pm_node_t *root;
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
+  sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
+  unsigned long long fiber;  /* that fiber, while lock is set (fx_load_mine) */
   uint8_t loaded;            /* 1: a require runs it now; 2: a require ran it, and it is loaded
                                 while $LOADED_FEATURES names its real path (fx_source_held).
                                 3: a library CRuby has before the program, loaded while the list
@@ -944,6 +976,7 @@ static int fx_to_c(sp_RbVal r, const char *name, int argc, sp_RbVal *out);
 
 /* encoding.c */
 static int fx_encoding_const(FxClass *enc, sp_sym name, sp_RbVal *out);
+static sp_RbVal fx_unicode_version = { .tag = SP_TAG_NIL };
 static int fx_encoding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_encoding_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
@@ -1041,6 +1074,7 @@ static int fx_kernel_drops_block(const char *name);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */
+static int fx_time_eq_cmp(sp_RbVal r, sp_RbVal v, FxMethod *m);
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 static int fx_enum_helpers_builtin(void);
@@ -1098,6 +1132,8 @@ static const char *fx_dir_path(const char *dir, const char *rel) {
   return p;
 }
 static void fx_autoload_ran(const char *path);
+static int fx_autoload_running_here(const FxLoading *p, const char *path);
+static int fx_autoload_same(const FxLoading *p, const char *path);
 static int fx_autoload_provided(const char *path);
 static int fx_autoload_provided_quiet(const char *path);
 /* The features of --enable and --disable (fx_options of main.c), as ruby

@@ -34,13 +34,13 @@ static void vo_memo_rehash(VoMemo *m, int nbuckets) {
   for (int i = 0; i < nbuckets; i++) m->head[i] = -1;
   unsigned mask = (unsigned)(nbuckets - 1);
   for (int i = 0; i < m->n; i++) {
-    unsigned b = vo_key_hash(m->entries[i].key) & mask;
+    unsigned b = m->entries[i].hash & mask;
     m->entries[i].next = m->head[b];
     m->head[b] = i;
   }
 }
 
-static int vo_memo_append(VoMemo *m, VoKey key, int depth, int levels, unsigned char state) {
+static int vo_memo_append_h(VoMemo *m, VoKey key, unsigned h, int depth, int levels, unsigned char state) {
   if (!m->entries) {
     m->entries = m->small;
     m->cap = VO_SMALL;
@@ -57,12 +57,12 @@ static int vo_memo_append(VoMemo *m, VoKey key, int depth, int levels, unsigned 
     m->cap = ncap;
   }
   int idx = m->n++;
-  m->entries[idx] = (VoEntry){ key, depth, levels, 0, state, -1 };
+  m->entries[idx] = (VoEntry){ key, h, depth, levels, 0, state, -1 };
   if (m->head) {
     if (m->n * 2 >= m->nbuckets) {
       vo_memo_rehash(m, m->nbuckets * 2);
     } else {
-      unsigned b = vo_key_hash(key) & (unsigned)(m->nbuckets - 1);
+      unsigned b = h & (unsigned)(m->nbuckets - 1);
       m->entries[idx].next = m->head[b];
       m->head[b] = idx;
     }
@@ -72,15 +72,15 @@ static int vo_memo_append(VoMemo *m, VoKey key, int depth, int levels, unsigned 
   return idx;
 }
 
-static int vo_memo_find(const VoMemo *m, VoKey key) {
+static int vo_memo_find_h(const VoMemo *m, VoKey key, unsigned h) {
   if (m->head) {
-    unsigned b = vo_key_hash(key) & (unsigned)(m->nbuckets - 1);
+    unsigned b = h & (unsigned)(m->nbuckets - 1);
     for (int i = m->head[b]; i >= 0; i = m->entries[i].next)
-      if (vo_key_eq(m->entries[i].key, key)) return i;
+      if (m->entries[i].hash == h && vo_key_eq(m->entries[i].key, key)) return i;
     return -1;
   }
   for (int i = 0; i < m->n; i++)
-    if (vo_key_eq(m->entries[i].key, key)) return i;
+    if (m->entries[i].hash == h && vo_key_eq(m->entries[i].key, key)) return i;
   return -1;
 }
 
@@ -133,20 +133,20 @@ static void vo_scc_push(VoMemo *m, int slot, unsigned char prev_state, int prev_
   m->scc[m->scc_n++] = (VoSccUndo){ slot, prev_state, prev_depth, prev_sub, prev_stack_idx };
 }
 
-int vo_seen_2d(VoMemo *m, VoKey key, int depth, int levels) {
+int vo_seen_2d_h(VoMemo *m, VoKey key, unsigned h, int depth, int levels) {
   int dom = -1;
   if (m->head) {
-    unsigned b = vo_key_hash(key) & (unsigned)(m->nbuckets - 1);
+    unsigned b = h & (unsigned)(m->nbuckets - 1);
     for (int i = m->head[b]; i >= 0; i = m->entries[i].next) {
       VoEntry *e = &m->entries[i];
-      if (!vo_key_eq(e->key, key)) continue;
+      if (e->hash != h || !vo_key_eq(e->key, key)) continue;
       if (e->depth <= depth && e->levels <= levels) return 1;
       if (dom < 0 && depth <= e->depth && levels <= e->levels) dom = i;
     }
   } else {
     for (int i = 0; i < m->n; i++) {
       VoEntry *e = &m->entries[i];
-      if (!vo_key_eq(e->key, key)) continue;
+      if (e->hash != h || !vo_key_eq(e->key, key)) continue;
       if (e->depth <= depth && e->levels <= levels) return 1;
       if (dom < 0 && depth <= e->depth && levels <= e->levels) dom = i;
     }
@@ -156,8 +156,12 @@ int vo_seen_2d(VoMemo *m, VoKey key, int depth, int levels) {
     m->entries[dom].levels = levels;
     return 0;
   }
-  (void)vo_memo_append(m, key, depth, levels, VOS_NONE);
+  (void)vo_memo_append_h(m, key, h, depth, levels, VOS_NONE);
   return 0;
+}
+
+int vo_seen_2d(VoMemo *m, VoKey key, int depth, int levels) {
+  return vo_seen_2d_h(m, key, vo_key_hash(key), depth, levels);
 }
 
 void vo_pred_note_cap(VoMemo *m) {
@@ -170,7 +174,8 @@ VoProbe vo_pred_enter(VoMemo *m, VoKey key, int depth, VoFrame *fr) {
     if (depth > m->cur_max_depth) m->cur_max_depth = depth;
     return m->capped_val ? VOR_TRUE : VOR_FALSE;
   }
-  int slot = vo_memo_find(m, key);
+  unsigned h = vo_key_hash(key);
+  int slot = vo_memo_find_h(m, key, h);
   if (slot >= 0) {
     VoEntry *e = &m->entries[slot];
     if (e->state == VOS_ACTIVE) {
@@ -204,7 +209,7 @@ VoProbe vo_pred_enter(VoMemo *m, VoKey key, int depth, VoFrame *fr) {
       }
     }
   } else {
-    slot = vo_memo_append(m, key, depth, 0, VOS_NONE);
+    slot = vo_memo_append_h(m, key, h, depth, 0, VOS_NONE);
   }
   VoEntry *e = &m->entries[slot];
   fr->slot = slot;
@@ -313,6 +318,21 @@ struct VoWalk {
 };
 
 VoMemo *vo_walk_memo(VoWalk *w) { return &w->memo; }
+
+int vo_special_none(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)leaf; (void)depth; (void)ud;
+  return 0;
+}
+
+int vo_special_gave_up(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)depth; (void)ud;
+  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
+}
+
+int vo_special_nil(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
+  (void)w; (void)depth; (void)ud;
+  return leaf->kind == VPK_NIL ? 1 : 0;
+}
 
 static int vo_is_vp_container(NodeKind k) {
   switch (k) {

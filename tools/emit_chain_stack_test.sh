@@ -6,10 +6,9 @@
 # took about eleven C frames, some 4 KiB, a link: each overflowed at 1600 to
 # 1900 links on macOS arm64. Run from the Spinel root.
 set -eu
+. "$(dirname "$0")/lib_test.sh"
 SPINEL=${SPINEL:-bin/spinel}
-mkdir -p build
-tmp=$(mktemp -d build/emit-chain-stack.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+sp_mktemp_dir tmp emit-chain-stack build
 
 N=2500
 fail=0
@@ -21,14 +20,8 @@ for k in arr iplus splus meth nest; do
     if (K == "meth")  { print "class C; def f = self; end"; l = "c = C.new"; for (i = 0; i < N; i++) l = l ".f"; print l; print "p c.class" }
     if (K == "nest")  { m = "y"; for (i = 0; i < N; i++) m = m " + " i; l = "x = 0"; for (i = 0; i < N; i++) l = l " + " (i == 150 ? "(" m ")" : i); print "y = 1"; print l; print "puts x" }
   }' > "$tmp/$k.rb"
-  if ! (ulimit -s 8192 && exec "$SPINEL" "$tmp/$k.rb" -c -o "$tmp/$k.c") > "$tmp/$k.log" 2>&1; then
-    tail -5 "$tmp/$k.log"
-    echo "emit-chain-stack-test: FAIL ($k: a $N-link chain did not compile with an 8192 KiB stack)"
-    fail=1
-  elif [ ! -s "$tmp/$k.c" ]; then
-    echo "emit-chain-stack-test: FAIL ($k: no C written)"
-    fail=1
-  fi
+  sp_stack_compile emit-chain-stack-test 8192 "$tmp/$k.rb" "$tmp/$k.c" "$tmp/$k.log" \
+    "$k: a $N-link chain did not compile with an 8192 KiB stack" "$k: no C written" || fail=1
 done
 
 # However long the chain, its last link is emitted as after a short one: the

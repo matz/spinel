@@ -666,6 +666,13 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_b(b, '['); sp_mar_long(b, 2);
         sp_mar_w(b, mk_int(q[0])); sp_mar_w(b, mk_int(q[1]));
       }
+      else if (v.cls_id == SP_BUILTIN_ADDRINFO && sp_marshal_v.addrinfo_dump) {
+        if (sp_mar_seen_obj(b, v)) break;
+        /* (made for this dump: the link table has its Array and Strings by address) */
+        sp_RbVal d = sp_marshal_v.addrinfo_dump(v); sp_mar_keep(b, d);
+        sp_mar_b(b, 'U'); sp_mar_sym(b, "Addrinfo");
+        sp_mar_w(b, d);
+      }
       else if (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
                v.cls_id == SP_BUILTIN_TIME_RANGE) {
         if (sp_mar_seen_obj(b, v)) break;
@@ -1372,7 +1379,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       if (sp_mar_peek(r) == '/') { r->pos++; return sp_mar_r_regexp(r, 1); }
       if (sp_mar_peek(r) == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
       if (sp_mar_peek(r) == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
-      int rec = sp_mar_peek(r) == 'S';
+      int rec = sp_mar_peek(r) == 'S' || sp_mar_peek(r) == 'o';
       sp_RbVal inner = sp_mar_r0(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
       /* (a Struct with instance variables beside its members: set by the class's loader, by name) */
@@ -1468,6 +1475,11 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
           : sp_marshal_v.box_rational(poly_i(a0), poly_i(a1));
         r->objs[id] = v; return v;
       }
+      if (sp_marshal_v.addrinfo_load && !strcmp(cn, "Addrinfo")) {
+        sp_RbVal data = sp_mar_r(r); SP_GC_ROOT_RBVAL(data);
+        sp_RbVal v = sp_marshal_v.addrinfo_load(data);
+        r->objs[id] = v; return v;
+      }
       if (!sp_marshal_v.user_load) {
         mar_raise("ArgumentError", "unsupported user class in Marshal.load");
         return mk_nil();
@@ -1525,7 +1537,8 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar value  */
       }
       if (plain) { if (n) { sp_marshal_v.plain_set(v, iv); sp_mar_ob_note(r, v, iv, NULL, 0); } return v; }
-      if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn, 0); }
+      sp_marshal_v.obj_load(cn, v, iv, &ok);
+      if (n) sp_mar_ob_note(r, v, iv, cn, 0);
       /* an instance of a subclass of Range: the record's ends (excl, begin,
          end, read by name among the instance variables) are its Range's.
          The value the loader made said the Range it had before them, so it

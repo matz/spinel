@@ -38,6 +38,14 @@ static inline unsigned sp_strnhash(const char *s, unsigned n) {
   for (unsigned i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
   return h;
 }
+/* ASCII Ruby identifier word character ([A-Za-z0-9_]). */
+static inline int sp_word_char(char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+         (ch >= '0' && ch <= '9') || ch == '_';
+}
+/* Shared qsort comparators (types.c). */
+int sp_int_cmp(const void *a, const void *b);
+int sp_str_ptr_cmp(const void *a, const void *b);
 
 /* ---- The boxed-receiver face table ----
 
@@ -390,7 +398,7 @@ static inline TyKind ty_poly_handle_face(const char *nm) {
     static const char *const ADDRINFO[] = {
       "ip_address", "unix_path", "afamily", "pfamily", "afamily_name",
       "ip_port", "socktype", "protocol", "ipv4?", "ipv6?", "unix?", "ip?",
-      "to_sockaddr", "inspect_sockaddr", "ip_unpack", "ipv6_to_ipv4", "canonname",
+      "to_sockaddr", "inspect_sockaddr", "ip_unpack", "ipv6_to_ipv4", "canonname", "marshal_dump",
       "ipv4_loopback?", "ipv4_multicast?", "ipv4_private?", "ipv6_loopback?",
       "ipv6_multicast?", "ipv6_linklocal?", "ipv6_sitelocal?", "ipv6_unique_local?",
       "ipv6_unspecified?", "ipv6_v4compat?", "ipv6_v4mapped?", "ipv6_mc_nodelocal?",
@@ -520,6 +528,8 @@ static inline int ty_is_builtin_ptr(TyKind t) {
   int n = 0; while (tr->ctype[n]) n++;
   return n > 0 && tr->ctype[n - 1] == '*';
 }
+/* Kinds whose C representation is a struct passed by value (ty_traits_of). */
+int ty_is_struct_valued(TyKind t);
 
 /* Checked compiler allocators: exit(1) with an OOM message on allocation failure. */
 void *sp_xmalloc(size_t n);

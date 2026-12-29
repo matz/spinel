@@ -752,6 +752,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       else buf_printf(b, "(sp_%s *)(%s)%s)", c->classes[hdef].c_name, hs.p, blk);
       free(hs.p); free(hbox.p);
     }
+    else if (cplan_hash_conv_roots(c, id, av[0], at)) { buf_puts(b, "sp_kernel_hash("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
     else if (at == TY_NIL || empty_arr_lit) {
       /* result type is TY_POLY_POLY_HASH: emit the raw hash pointer */
       buf_puts(b, "((void)("); emit_expr_for_effect(c, av[0], b);
@@ -2260,21 +2261,7 @@ static void emit_env_store_value(Compiler *c, int id, const int *argv, TyKind fa
   buf_printf(b, "sp_env_aset(_t%d, _t%d, %d)%s; })", key, value, nt_attr_write(c->nt, id),
              face == TY_STRING ? ")" : "");
 }
-/* The value ENV.delete(k)'s literal block answers when k is unset: its
-   last statement (codegen_internal.h; repr_call_returns_handle asks it) */
-int env_delete_block_value(Compiler *c, int v) {
-  const NodeTable *nt = c->nt;
-  const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-  int recv = is_delete_name(nm) ? nt_ref(nt, v, "receiver") : -1;
-  int blk = recv >= 0 ? nt_ref(nt, v, "block") : -1, argc = 0;
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || !env_value_recv(c, recv, repr_as_ty(c, recv)))
-    return -1;
-  call_args(nt, v, &argc);
-  if (argc != 1) return -1;
-  int body = nt_ref(nt, blk, "body"), n = 0;
-  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-  return n > 0 ? bb[n - 1] : -1;
-}
+/* env_delete_block_value is defined in analyze_util.c. */
 
 enum {
   ENV_OP_NONE = 0,

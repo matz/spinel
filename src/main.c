@@ -212,26 +212,7 @@ static void make_temp_path(char *out, size_t sz, const char *tag, int n, const c
   snprintf(out, sz, "%s%cspinel_%s_%d_%d%s", sp_driver_temp_dir(), PATH_SEP, tag, proc_id(), n, ext);
 }
 
-/* The file a bare command name runs, found on PATH as the shell finds it:
-   where the system names no executable path of the process (OpenBSD has no
-   /proc), a compiler run from PATH has only that name in argv[0]. */
-static int sp_path_lookup(const char *name, char *out, size_t outsz) {
-  const char *path = getenv("PATH");
-  if (!name || strchr(name, '/') || !path) return 0;
-  for (;;) {
-    const char *end = strchr(path, ':');
-    size_t len = end ? (size_t)(end - path) : strlen(path);
-    struct stat st;
-    /* (an empty entry is the current directory; a candidate must be a
-       regular executable file) */
-    int n = len ? snprintf(out, outsz, "%.*s/%s", (int)len, path, name) : snprintf(out, outsz, "./%s", name);
-    if (n > 0 && n < (int)outsz && stat(out, &st) == 0 && S_ISREG(st.st_mode) && access(out, X_OK) == 0)
-      return 1;
-    if (!end) break;
-    path = end + 1;
-  }
-  return 0;
-}
+/* sp_path_lookup is defined in spinel_parse.c (declared in node_table.h). */
 
 /* Directory containing this executable (no trailing separator). */
 static void exe_dir(const char *argv0, char *out, size_t outsz) {
@@ -1433,14 +1414,23 @@ typedef struct {
   int n_run_args;
 } CliOpts;
 
-/* A Lazy that no loop takes in (codegen_call_lazy.c's refuse_unfused_lazy) needs builtins/enumerator_lazy.rb, which
-   changes the parse. That is known at the end of the compile alone, and the analysis cannot be undone, so a program
-   that calls `lazy` is compiled in a child process, as every program is. Where that child meets such a chain ahead of
-   any other refusal, this process, which still stands behind the parse, has a second child parse again with the class
-   and compile that. The second one's answer is taken when it gets as far as its C; otherwise the first one's is: its
-   refusal, in its words, or, where it had only left a raise at the chain, the compile without the class, which this
-   process then makes. What a child writes to stderr is kept until its code generation is over, and what is left of it
-   when the child ends, however it ends, this process writes. The RBS seed file is this process's to remove. */
+/* A Lazy that no loop takes in (codegen_call_lazy.c's refuse_unfused_lazy) needs builtins/enumerator_lazy.rb.
+   That is known at the end of the compile alone, and the analysis cannot be undone, so a program that calls `lazy`
+   is compiled in a child process, as every program is. Where that child meets such a chain ahead of any other
+   refusal, this process, which still holds the already-parsed NodeTable, has a second child splice the class into
+   that table (sp_splice_lazy_boot) and compile it without re-parsing the program. The second one's answer is taken
+   when it gets as far as its C; otherwise the first one's is: its refusal, in its words, or, where it had only left
+   a raise at the chain, the compile without the class, which this process then makes. What a child writes to stderr
+   is kept until its code generation is over, and what is left of it when the child ends, however it ends, this
+   process writes. The RBS seed file is this process's to remove. */
+static char g_eval_cleanup_path[4096];
+static void cleanup_eval_temp(void) {
+  if (g_eval_cleanup_path[0] &&
+      (remove(g_eval_cleanup_path) == 0 || errno == ENOENT)) {
+    g_eval_cleanup_path[0] = '\0';
+  }
+}
+
 #if defined(_WIN32)
 static int lazy_retry_child(void) { return 0; }
 void lazy_retry_note(int refused, const char *file, int line) { (void)refused; (void)file; (void)line; }
@@ -1520,6 +1510,7 @@ static void lazy_retry_on_signal(int sig) {
 /* End as the child did */
 static void lazy_retry_end(int status) {
   rbs_seed_remove();
+  cleanup_eval_temp();
   int sig = WIFSIGNALED(status) ? WTERMSIG(status) : 0;
   if (sig) { signal(sig, SIG_DFL); raise(sig); }
   _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 1);
@@ -1552,6 +1543,7 @@ static pid_t lazy_retry_fork(int which, int *words, int *told, int *status) {
     prctl(PR_SET_PDEATHSIG, SIGTERM);   /* (SIGKILL reaches no handler) */
 #endif
     if (g_lzr_sig || getppid() != self) _exit(1);
+    g_eval_cleanup_path[0] = '\0';
     close(p[0]);
     g_lzr.child = which;
     g_lzr.tell = p[1];
@@ -1585,7 +1577,7 @@ static pid_t lazy_retry_fork(int which, int *words, int *told, int *status) {
   }
   return pid;
 }
-/* Whether this process, a child, is to parse again with the class */
+/* Whether this process, a child, is to splice the Lazy boot class and recompile */
 static int lazy_retry_begin(const NodeTable *nt, const CliOpts *o) {
   int words, own, met = 0, made = 0, st = 0, st2 = 0;
   if (o->dump_ast || !lazy_program_calls(nt)) return 0;
@@ -2702,14 +2694,6 @@ ready_to_link:;
   return run_rc ? 1 : 0;
 }
 
-static char g_eval_cleanup_path[4096];
-static void cleanup_eval_temp(void) {
-  if (g_eval_cleanup_path[0] &&
-      (remove(g_eval_cleanup_path) == 0 || errno == ENOENT)) {
-    g_eval_cleanup_path[0] = '\0';
-  }
-}
-
 int main(int argc, char **argv) {
 #ifdef SP_WORK_COUNT
   atexit(work_report);
@@ -2734,17 +2718,15 @@ int main(int argc, char **argv) {
 
   /* -e: materialize the inline source as a temp .rb. */
   char eval_path[4096] = {0};
-  char *eval_text = NULL;
   if (o.eval_used) {
     make_temp_path(eval_path, sizeof eval_path, "eval", 0, ".rb");
-    if (!write_text_file(eval_path, o.eval_src.p ? o.eval_src.p : "")) return 1;
-    eval_text = o.eval_src.p;
+    if (!write_text_file(eval_path, o.eval_src.p ? o.eval_src.p : "")) { free(o.eval_src.p); return 1; }
     snprintf(g_eval_cleanup_path, sizeof g_eval_cleanup_path, "%s", eval_path);
     atexit(cleanup_eval_temp);
     o.source = eval_path;
     g_opt_eval_path = eval_path;
   }
-  else free(o.eval_src.p);
+  free(o.eval_src.p);
 
   if (!o.source) { usage(); return 1; }
 #if defined(_WIN32)
@@ -2841,15 +2823,18 @@ int main(int argc, char **argv) {
                                                    &target_i386, &target_apple, &cc_excludes_newlib);
   double tm_front = sp_timing_now();
   NodeTable *nt = sp_parse_file(o.source, argv[0]);
-  cleanup_eval_temp();
   if (nt && lazy_retry_begin(nt, &o)) {
-    nt_free(nt);
-    if (o.eval_used && !write_text_file(eval_path, eval_text ? eval_text : "")) return 1;
-    nt = sp_parse_file(o.source, argv[0]);
-    if (o.eval_used) remove(eval_path);
-    lazy_retry_parsed();
+    int sr = sp_splice_lazy_boot(nt, argv[0]);
+    if (sr < 0) {
+      nt_free(nt);
+      nt = sp_parse_file(o.source, argv[0]);
+      if (nt) lazy_retry_parsed();
+    } else if (sr == 0) {
+      nt_free(nt);
+      nt = NULL;
+    }
   }
-  free(eval_text);
+  cleanup_eval_temp();
   if (!nt) {
     /* an inline RBS error has been reported at the annotation */
     if (!sp_inline_rbs_failed && !sp_parse_reported) fprintf(stderr, "spinel: parse failed for '%s'\n", o.source);

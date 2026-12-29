@@ -131,6 +131,7 @@ extern SP_TLS unsigned char sp_pending_exc_flags;
 extern SP_TLS const char *sp_pending_exc_name;
 extern sp_RbVal (*sp_missing_name_fn)(sp_int);
 void sp_exc_stage_name_id(sp_int id);
+void sp_exc_stage_name_str(const char *nm);   /* NameError#name, a String */
 
 int sp_exc_cls_matches(const char *raised, const char *target);
 /* Does the builtin exception class `cid` descend from the builtin exception
@@ -373,5 +374,13 @@ SP_NORETURN void sp_raise_kw_error(const char *kind, sp_int count, const char *n
 sp_int sp_exc_is_a(volatile sp_Exception *ve, const char *cn);
 /* A fixed-depth handler stack overflowed: CRuby's words on stderr, then exit. */
 SP_NORETURN SP_COLD void sp_stack_too_deep(void);
+
+struct sp_Proc;
+int sp_at_exit_is_armed(void);
+struct sp_Proc *sp_at_exit_push(struct sp_Proc *p);
+SP_COLD int sp_at_exit_run(int status);
+#ifdef SP_THREADS
+void sp_publish_worker_roots(void);
+#endif
 
 #endif

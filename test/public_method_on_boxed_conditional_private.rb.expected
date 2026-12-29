@@ -1,0 +1,12 @@
+sym static: method 'a' for class 'Sym' is private
+sym boxed: method 'a' for class 'Sym' is private
+sym subclass static: method 'a' for class 'SymSub' is private
+sym off boxed: 2
+word boxed: method 'c' for class 'Word' is private
+idef static: method 'd' for class 'Idef' is private
+idef boxed: method 'd' for class 'Idef' is private
+idef off static: undefined method 'e' for class 'IdefOff'
+idef off boxed: undefined method 'e' for class 'IdefOff'
+bare boxed: method 'f' for class 'Bare' is private
+bare off static: undefined method 'g' for class 'BareOff'
+bare off boxed: undefined method 'g' for class 'BareOff'

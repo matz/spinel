@@ -8,11 +8,31 @@
 -include $(dir $(lastword $(MAKEFILE_LIST)))local.mk
 
 CC       ?= cc
+# Pure maintenance / static-check goals that never invoke $(CC) or test rules.
+SP_NON_BUILD_GOALS := clean uninstall hooks \
+  arch-kpi-check arch-kpi-report entry-names-check node-fields-check \
+  boxed-methods-check gen-respond-to-tables-test \
+  value-edges-check value-edges-regen implied-calls-check implied-calls-regen \
+  node-kinds-check node-kinds-regen package-facts-check package-facts-regen \
+  boot-tables-check boot-tables-regen bop-callbacks-check share-spec-check \
+  arity-spec-check builtin-method-tables-check builtin-method-tables-regen
+SP_SKIP_PROBES := $(if $(MAKECMDGOALS),$(if $(filter-out $(SP_NON_BUILD_GOALS),$(MAKECMDGOALS)),,1))
+
+# Host OS and logical CPU count, probed once at the top level and inherited
+# by sub-makes.
+ifeq ($(strip $(HOST_UNAME)),)
+  export HOST_UNAME := $(shell uname -s)
+endif
+ifeq ($(strip $(NPROC)),)
+  export NPROC := $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+endif
+
 # A native Windows build (MinGW-w64 gcc, as MSYS2 and RubyInstaller ship it),
 # or a cross-build for Windows from another host (CC=x86_64-w64-mingw32-gcc),
 # sets its toolchain and the lib/win32 shim up in
 # win32.mk; elsewhere every PLATFORM_ variable is empty.
-ifneq ($(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),)
+IS_WINDOWS := $(if $(filter Windows_NT,$(OS))$(findstring -w64-mingw32-,$(CC)),1,)
+ifneq ($(IS_WINDOWS),)
 include $(dir $(lastword $(MAKEFILE_LIST)))win32.mk
 endif
 # Auto-wrap CC with sccache or ccache when present. Skip when CC is
@@ -21,12 +41,14 @@ endif
 # `CC=sccache <cc>` env stays untouched. NO_CCACHE=1 opts out.
 # `override` is required so that a command-line `make CC=gcc` is also
 # wrapped -- without it the wrap would be silently ignored.
+ifeq (,$(SP_SKIP_PROBES))
 ifeq (,$(findstring ccache,$(CC)))
 ifeq (,$(NO_CCACHE))
   CCACHE_BIN := $(shell command -v sccache 2>/dev/null || command -v ccache 2>/dev/null)
   ifneq (,$(CCACHE_BIN))
     override CC := $(CCACHE_BIN) $(CC)
   endif
+endif
 endif
 endif
 
@@ -50,19 +72,18 @@ OPT     ?= $(COPT)
 # start on a system with another libcrypt soname. --push-state and
 # --pop-state (GNU ld 2.26 and later: RHEL 8 has 2.30) put the linker's own
 # policy back for whatever follows on the line.
-ifeq ($(shell uname -s),Linux)
+ifeq ($(HOST_UNAME),Linux)
 LDFLAGS += -Wl,--push-state,--as-needed -lcrypt -Wl,--pop-state
-else ifneq ($(filter FreeBSD NetBSD,$(shell uname -s)),)
-LDFLAGS += -lcrypt
-endif
-# backtrace(3), which the runtime archive calls, is libexecinfo's on OpenBSD
-ifeq ($(shell uname -s),OpenBSD)
-LDFLAGS += -lexecinfo
-endif
 # Android's libc has backtrace(3) from API 33 and posix_spawn(3), which the
 # compiler calls, from API 28; Termux's libandroid-* have them for older ones
 ifeq ($(shell uname -o 2>/dev/null),Android)
 LDFLAGS += -landroid-execinfo -landroid-spawn
+endif
+else ifneq ($(filter FreeBSD NetBSD,$(HOST_UNAME)),)
+LDFLAGS += -lcrypt
+else ifeq ($(HOST_UNAME),OpenBSD)
+# backtrace(3), which the runtime archive calls, is libexecinfo's on OpenBSD
+LDFLAGS += -lexecinfo
 endif
 # A Float `a * b - c` is two IEEE operations in Ruby, each rounded to
 # double; clang (-ffp-contract=on) and gcc (=fast) fuse the pair written in
@@ -82,19 +103,30 @@ CFLAGS   = $(OPT) -Wno-all -Wno-unknown-warning-option -Wno-alloc-size-larger-th
 # kept, so a read the C compiler drops does not make it take nil for set.
 GEN_FLAGS = -fno-delete-null-pointer-checks $(CC_COLD_FLAGS)
 
+# Single preprocessor probe for compiler family, version, pointer width, and
+# i386 target (replaces 3-4 separate `$(CC) -dM -E -` invocations).
+ifeq (,$(SP_SKIP_PROBES))
+  CC_PROBE := $(shell echo | $(CC) -dM -E - 2>/dev/null | awk '/__clang__/{c=1} /__apple_build_version__/{a=1} /__i386__/{i=1} $$2=="__GNUC__"{g=$$3} $$2=="__SIZEOF_POINTER__"{p=$$3*8} END{printf "%d %d %d %d %d", c+0, g+0, a+0, p+0, i+0}')
+  CC_IS_CLANG := $(word 1,$(CC_PROBE))
+  CC_GNUC := $(word 2,$(CC_PROBE))
+  CC_IS_APPLE_CLANG := $(word 3,$(CC_PROBE))
+  CC_PTR_BITS := $(word 4,$(CC_PROBE))
+  CC_IS_I386 := $(word 5,$(CC_PROBE))
+endif
+
 # gcc 11 and 12 drop the condition of a call that has to run in some functions
 # with a setjmp (a wrong answer, no warning): -ftree-dce does it, on code that
 # -ftree-sra has shaped. gcc 9 and 13 and clang do not. src/main.c gives the
 # generated program the same.
 ifeq ($(origin CC_DCE_FLAGS),undefined)
-  CC_DCE_FLAGS := $(shell echo | $(CC) -dM -E - 2>/dev/null | awk '/__clang__/{c=1} $$2=="__GNUC__"{g=$$3} END{if(!c && (g==11 || g==12)) print "-fno-tree-sra -fno-tree-dce"}')
+  CC_DCE_FLAGS := $(if $(filter 0,$(CC_IS_CLANG)),$(if $(filter 11 12,$(CC_GNUC)),-fno-tree-sra -fno-tree-dce))
 endif
 
 # Apple's clang splits cold paths off into functions the linker places after
 # sp_fiber_text_end, where a fault on nil is not raised. src/main.c gives the
 # generated program the same.
 ifeq ($(origin CC_COLD_FLAGS),undefined)
-  CC_COLD_FLAGS := $(shell echo | $(CC) -dM -E - 2>/dev/null | grep -q __apple_build_version__ && $(CC) -Xclang -fno-split-cold-code -E -x c /dev/null >/dev/null 2>&1 && echo -Xclang -fno-split-cold-code)
+  CC_COLD_FLAGS := $(if $(filter 1,$(CC_IS_APPLE_CLANG)),$(shell $(CC) -Xclang -fno-split-cold-code -E -x c /dev/null >/dev/null 2>&1 && echo -Xclang -fno-split-cold-code))
 endif
 
 # Per-function sections let the linker strip unused bigint/regexp code.
@@ -109,16 +141,16 @@ CROSS_SEC_FLAGS = $(subst -Xclang -fno-split-cold-code,,$(SEC_FLAGS))
 # out 3.8). Tests that assume a 64-bit Integer are filtered by the width
 # (see TESTS in the Makefile).
 ifeq ($(origin SPINEL_INT_BITS),undefined)
-  SPINEL_INT_BITS := $(shell echo | $(CC) -dM -E - 2>/dev/null | awk '/__SIZEOF_POINTER__/{print $$3*8}')
+  SPINEL_INT_BITS := $(if $(filter-out 0,$(CC_PTR_BITS)),$(CC_PTR_BITS))
 endif
 ifeq ($(SPINEL_INT_BITS),32)
   SEC_FLAGS += -D_TIME_BITS=64 -D_FILE_OFFSET_BITS=64
-  ifneq (,$(shell echo | $(CC) -dM -E - 2>/dev/null | grep __i386__))
+  ifeq ($(CC_IS_I386),1)
     SEC_FLAGS += -msse2 -mfpmath=sse
   endif
 endif
 # Apple ld64 spells dead-code stripping --dead_strip; GNU ld --gc-sections.
-ifeq ($(shell uname -s),Darwin)
+ifeq ($(HOST_UNAME),Darwin)
   GC_FLAGS = -Wl,-dead_strip
 else
   GC_FLAGS = -Wl,--gc-sections
@@ -155,10 +187,44 @@ TIMEOUT60 := $(SPINEL_TIMEOUT) 60
 # by the inner guard.
 ifeq ($(MAKELEVEL),0)
 ifeq (,$(filter -j%,$(MAKEFLAGS))$(findstring j,$(firstword -$(MAKEFLAGS))))
-  MAKEFLAGS += -j$(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+  MAKEFLAGS += -j$(NPROC)
 endif
 endif
 
 # Reference Ruby for test/bench output comparison. Override on the command
 # line to use a freshly-built interpreter, e.g. `REF_RUBY=miniruby make test`.
 REF_RUBY ?= ruby
+
+# $(call CROSS_RT_VARIANT,CC_VAR,AR_VAR,SHIM_DIR,SHIM_SRC_VAR,SHIM_HDRS_VAR,DIR,ARCHIVE,FLAGS,EXTRA_MEMBERS)
+# Pattern rules and archive target for one cross-compiled runtime variant
+# (shared by mk/wasm.mk and mk/emscripten.mk).
+define CROSS_RT_VARIANT
+build/$(6)/regexp/%.o: lib/regexp/%.c $$(RE_HDRS)
+	@mkdir -p $$(@D)
+	$$($(1)) -c $$(COPT) $$(CROSS_SEC_FLAGS) $$(RE_CASE_FLAGS) $(8) -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
+
+build/$(6)/$(3)/%.o: lib/$(3)/%.c $$(if $(5),$$($(5)))
+	@mkdir -p $$(@D)
+	$$($(1)) -c $$(COPT) -Wno-all $$(CROSS_SEC_FLAGS) $(8) -Ilib $$< -o $$@
+
+build/$(6)/%.o: lib/%.c $$(RT_HDRS) $$(if $(5),$$($(5)))
+	@mkdir -p $$(@D)
+	$$($(1)) -c $$(COPT) -Wno-all $$(CROSS_SEC_FLAGS) $(8) -Ilib -Ilib/regexp -Ilib/regexp/shim $$< -o $$@
+
+$(7): $$(patsubst lib/regexp/%.c,build/$(6)/regexp/%.o,$$(RE_SRC)) \
+      $$(patsubst lib/$(3)/%.c,build/$(6)/$(3)/%.o,$$($(4))) \
+      $$(addprefix build/$(6)/,$$(addsuffix .o,$$(RT_MEMBERS) $(9)))
+	@mkdir -p $$(@D)
+	rm -f $$@ && $$($(2)) rcs $$@ $$^
+endef
+
+# $(call CROSS_PKG_RULES,SUFFIX,CC_VAR,CFLAGS_VAR,NOEXC_CFLAGS_VAR,EXTRA_HDRS_VAR)
+# Bundled package object rules for cross-compiled targets (normal + noexc).
+CROSS_PKG_BASE_HDRS = lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h lib/sp_setjmp.h
+define CROSS_PKG_RULES
+packages/%_$(1).o: packages/%.c $$(CROSS_PKG_BASE_HDRS) $$(if $(5),$$($(5)))
+	$$($(2)) -c $$(COPT) -Wno-all $$(CROSS_SEC_FLAGS) $$($(3)) -Ilib -I$$(@D) $$< -o $$@
+
+packages/%_$(1)_noexc.o: packages/%.c $$(CROSS_PKG_BASE_HDRS) $$(if $(5),$$($(5)))
+	$$($(2)) -c $$(COPT) -Wno-all $$(CROSS_SEC_FLAGS) $$($(4)) -Ilib -I$$(@D) $$< -o $$@
+endef

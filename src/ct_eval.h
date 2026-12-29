@@ -48,6 +48,7 @@ typedef enum {
   CT_CLASS,      /* the class `cls` the evaluation made (CtEnv.cls) */
   CT_CODE,       /* a value the run does not know, which hidden local `tmp` holds (CT_FX_CODE) */
   CT_PLACE,      /* `caller_locations(1, 1).first` in the frame call `node` runs, read only for a text's file and line */
+  CT_METHOD,     /* `instance_method(name)` of self, name one the run knows: the write that keeps it names it (CtFx.foldv) */
   CT_BLOCK       /* a macro's `&block` parameter: the block literal `node` the
                     class body's call passes (stale: no evaluation reads it;
                     a `&` argument of a statement left as written passes it) */
@@ -102,15 +103,17 @@ typedef struct {
   CtCvarCond cond;
   int vcode;   /* a macro's const_set whose value the run does not know: the value's node + 1 (0: val holds it) */
   /* ...and in that code, the name argument of each send on self the run
-     knows (fold[i], a node of the macro's body), spelled foldv[i] */
+     knows (fold[i], a node of the macro's body), spelled foldv[i]; or the
+     name instance_method takes in a local's write (val CT_METHOD) */
   int *fold; char **foldv; int nfold;
   char **attrs; int nattrs;
   CtVal recv, key, val;
   /* a residual or a local write: the frame's locals as they stood when
      it ran, in the frame's order (names not owned) */
   CtLocal *snap; int nsnap;
-  /* a define_method in the blocks of `loops` loops: the locals there */
+  /* a define_method, or a statement left as written, in the blocks of `loops` loops: the locals there */
   CtRound *round; int nround, loops;
+  int looped;   /* it ran in a loop, of this frame or of one that called it (CtEnv.more) */
 } CtFx;
 
 /* a core method the evaluation ran: on an instance of `cls`, or (a class
@@ -200,6 +203,9 @@ typedef struct {
   /* how many loop blocks the run is inside: a local read that many scopes
      out is the frame's (ct_exec_call's each) */
   int blk;
+  int looping;   /* the loops running, those of the frames that called this one too */
+  /* a `next` (1) or `break` (2) ran in the innermost of them (CtEnv.more) */
+  int leaves;
   /* macro mode: a statement left as written held the Array or Hash `obj`
      (a frame's local's) in self's instance variable or the frame's local
      `into` (direct: as the value itself, not inside an Array or Hash it

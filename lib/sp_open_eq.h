@@ -12,7 +12,6 @@ enum { SP_OPEN_EQ_INT = 1, SP_OPEN_EQ_FLT = 2, SP_OPEN_EQ_SYM = 4, SP_OPEN_EQ_NI
 extern int sp_prim_eq_open;
 sp_bool sp_open_rb_equal(sp_RbVal a, sp_RbVal b);
 int sp_open_container_eq(sp_RbVal a, sp_RbVal b, sp_bool *eq);
-sp_bool sp_open_own_eq(sp_RbVal a, sp_RbVal b);
 sp_bool sp_open_PolyArray_eq(sp_PolyArray *a, sp_PolyArray *b);
 sp_bool sp_open_PolyArray_eq_typed(sp_PolyArray *a, void *tp, int kind);
 sp_bool sp_open_StrPolyHash_eq(sp_StrPolyHash *a, sp_StrPolyHash *b);

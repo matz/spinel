@@ -17,7 +17,8 @@
 # differs fails it too: take it out.
 known=""
 set -u
-jobs=${1:-$(nproc)}
+. "$(dirname "$0")/lib_test.sh"
+jobs=${1:-$(sp_nproc)}
 spinel=${SPINEL:-./bin/spinel}
 out=$(mktemp -d "${TMPDIR:-/tmp}/spinel-imemo-corpus.XXXXXX")
 trap 'rm -rf "${out:?}"' EXIT

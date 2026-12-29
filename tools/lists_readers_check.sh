@@ -41,18 +41,8 @@ src/codegen_call_class.c:emit_class_own_instance_methods
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|is_reader|is_writer|is_sg_reader|is_sg_writer|method_vis_in_chain|method_vis_declared|cmethod_vis_declared|method_vis|cmethod_vis)[(]'
 ARR='(->|[.])(undefs|nundefs|vis_names|vis_kinds|nvis|alias_new|alias_old|naliases|readers|nreaders|writers|nwriters|sg_readers|sg_writers|nsg_readers|nsg_writers)([^a-z_]|$)|c->nscopes|scopes[[]|[=&] *c->scopes *([+;)]|$)|c->scopes *[+]|comp_resolve_member|an_scopes_named_first'
+. "$ROOT/tools/lib_test.sh"
 bad=0
-for ent in $FUNCS; do
-  f=${ent%%:*}; fn=${ent##*:}
-  out=$(awk -v fn="$fn" '
-    !inb && $0 ~ "^[a-z].*[ *]" fn "[(]" && $0 !~ /;$/ { inb = 1 }
-    inb { printf "%d: %s\n", NR, $0 }
-    inb && /^}/ { inb = 0; found = 1 }
-    END { if (!found) print "0: function not found" }' "$f" | grep -E "$PRIM|$ARR|function not found")
-  if [ -n "$out" ]; then
-    printf '%s\n' "$out" | while IFS= read -r l; do echo "lists-readers-check: $f:$fn:$l"; done
-    bad=1
-  fi
-done
+sp_check_c_funcs lists-readers-check "$FUNCS" "$PRIM|$ARR" || bad=1
 [ $bad -eq 0 ] && echo "lists-readers-check: ok"
 exit $bad

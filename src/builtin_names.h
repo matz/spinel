@@ -603,6 +603,10 @@ static inline int is_numbered_param_name(const char *n) { return n && n[0] == '_
 int is_runtime_const_name(const char *n);   /* a constant the runtime defines that is no class (STDERR, ARGV, ENV, RUBY_VERSION) */
 int core_reopen_calls_proc_form(int core);   /* a reopened builtin's yielding method goes through its proc form */
 const char *core_class_name(int k);
+/* Class-gated exception readers answered only on the boxed exception path. */
+int exc_um_only_acc(const char *name);
+/* Runtime reader function for a class-gated exception accessor, or NULL. */
+const char *exc_gated_acc_fn(const char *name);
 static inline int is_builtin_method_host_name(const char *n) { return is_object_root(n) || sp_streq(n, "Comparable") || sp_streq(n, "Enumerable") || sp_streq(n, "Module"); } /* Object BasicObject Kernel Comparable Enumerable Module */
 static inline int is_boolean_class_name(const char *n) { return n && (sp_streq(n, "TrueClass") || sp_streq(n, "FalseClass")); } /* FalseClass TrueClass */
 static inline int is_numeric_literal_tag(const char *n) { return n && (sp_streq(n, "Int") || sp_streq(n, "Float")); } /* Float Int */
@@ -705,7 +709,18 @@ static inline int is_file_constants_name(const char *n) { return n && sp_streq(n
 int builtin_class_known(const char *name);   /* ...a row of the table, with an id or without */
 int builtin_class_val_id(const char *name);   /* ...-1 for none: the cls_id of its class value */
 int builtin_class_id_lowest(void);            /* the lowest cls_id a builtin's class value carries (below zero) */
-static inline int is_comparable_module_method(const char *name) { return bn_has(name, BN_COMPARABLE_MODULE_METHOD); } /* < <= == > >= between? clamp: Comparable's own */
+/* < <= == > >= between? clamp: Comparable's own (inline 1-byte switch to
+   avoid hashing on every call_target hit; kept in sync with BN_COMPARABLE_MODULE_METHOD) */
+static inline int is_comparable_module_method(const char *name) {
+  if (!name) return 0;
+  switch (name[0]) {
+    case '<': case '>': return name[1] == 0 || (name[1] == '=' && name[2] == 0);
+    case '=': return name[1] == '=' && name[2] == 0;
+    case 'b': return sp_streq(name, "between?");
+    case 'c': return sp_streq(name, "clamp");
+    default:  return 0;
+  }
+}
 int builtin_comparable_owns(const char *cls, const char *name); /* Comparable's, on a class including it */
 static inline int builtin_comparable_arity(const char *m) { return sp_streq(m, "between?") ? 2 : sp_streq(m, "clamp") ? -1 : 1; }
 int kernel_fn_takes_block(const char *name); /* a function of Kernel's that calls the block it is given */
@@ -721,6 +736,7 @@ const char *const *gated_exception_accessor_owners(const char *n); /* the builti
 static inline int is_symbol_exception_accessor(const char *n) { return bn_has(n, BN_SYMBOL_EXCEPTION_ACCESSOR); } /* exception accessors that can return a Symbol */
 
 int is_builtin_reopen_name(const char *name);
+int basicobject_own_method(const char *n);
 /* A reopened class whose instance methods take self boxed (`sp_RbVal self`,
    emit_method_signature): Object, Numeric, Array, Hash. */
 int is_boxed_self_class_name(const char *name);

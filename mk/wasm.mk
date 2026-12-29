@@ -14,125 +14,30 @@ WASI_CC = $(WASI_SDK)/bin/clang
 WASI_AR = $(WASI_SDK)/bin/llvm-ar
 WASI_CFLAGS = -Ilib/wasi -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID -D_WASI_EMULATED_MMAN \
               -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false
-SP_RT_WASI_LIB = lib/wasm32-wasi/libspinel_rt.a
+WASI_NOEXC_CFLAGS = $(filter-out -mllvm -wasm-enable-sjlj -wasm-use-legacy-eh=false,$(WASI_CFLAGS)) -DSP_EXC_ABORT
+WASI_NOEXC_REPORT_CFLAGS = $(WASI_NOEXC_CFLAGS) -DSP_EXC_ABORT_REPORT
+WASI_SHIM_SRC = $(wildcard lib/wasi/*.c)
 WASI_SHIM_HDRS = $(wildcard lib/wasi/*.h lib/wasi/sys/*.h)
 
-build/wasm32-wasi/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) $(CROSS_SEC_FLAGS) $(RE_CASE_FLAGS) $(WASI_CFLAGS) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/wasm32-wasi/wasi/%.o: lib/wasi/%.c $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_CFLAGS) -Ilib $< -o $@
-
-build/wasm32-wasi/%.o: lib/%.c $(RT_HDRS) $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_CFLAGS) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-RE_WASI_OBJ = $(patsubst lib/regexp/%.c,build/wasm32-wasi/regexp/%.o,$(RE_SRC))
-WASI_SHIM_OBJ = $(patsubst lib/wasi/%.c,build/wasm32-wasi/wasi/%.o,$(wildcard lib/wasi/*.c))
-
-$(SP_RT_WASI_LIB): $(RE_WASI_OBJ) $(WASI_SHIM_OBJ) $(addprefix build/wasm32-wasi/,$(addsuffix .o,$(RT_MEMBERS)))
-	@mkdir -p $(@D)
-	rm -f $@ && $(WASI_AR) rcs $@ $^
-
-BUNDLED_NATIVE_WASI_OBJS = $(patsubst %.o,%_wasi.o,$(filter-out packages/openssl/% packages/ffi/% packages/pty/%,$(BUNDLED_NATIVE_OBJS)))
-packages/%_wasi.o: packages/%.c lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h $(WASI_SHIM_HDRS)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_CFLAGS) -Ilib -I$(@D) $< -o $@
-
-# --exceptions=abort (#8401): the same archive with no setjmp/longjmp, for a
-# host without the exception-handling proposal -- no sjlj lowering, and the
-# runtime's abort form of the pair (lib/sp_setjmp.h, SP_EXC_ABORT).
-WASI_NOEXC_CFLAGS = $(filter-out -mllvm -wasm-enable-sjlj -wasm-use-legacy-eh=false,$(WASI_CFLAGS)) -DSP_EXC_ABORT
+SP_RT_WASI_LIB = lib/wasm32-wasi/libspinel_rt.a
 SP_RT_WASI_NOEXC_LIB = lib/wasm32-wasi/libspinel_rt_noexc.a
-
-build/wasm32-wasi-noexc/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) $(CROSS_SEC_FLAGS) $(RE_CASE_FLAGS) $(WASI_NOEXC_CFLAGS) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/wasm32-wasi-noexc/wasi/%.o: lib/wasi/%.c $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_NOEXC_CFLAGS) -Ilib $< -o $@
-
-build/wasm32-wasi-noexc/%.o: lib/%.c $(RT_HDRS) $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_NOEXC_CFLAGS) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-$(SP_RT_WASI_NOEXC_LIB): $(patsubst lib/regexp/%.c,build/wasm32-wasi-noexc/regexp/%.o,$(RE_SRC)) \
-                         $(patsubst lib/wasi/%.c,build/wasm32-wasi-noexc/wasi/%.o,$(wildcard lib/wasi/*.c)) \
-                         $(addprefix build/wasm32-wasi-noexc/,$(addsuffix .o,$(RT_MEMBERS)))
-	@mkdir -p $(@D)
-	rm -f $@ && $(WASI_AR) rcs $@ $^
-
-# The same with the full uncaught report (-DSP_EXC_ABORT_REPORT), linked for
-# a --debug or -g build, as the host's libspinel_rt_noexc_report.a.
-WASI_NOEXC_REPORT_CFLAGS = $(WASI_NOEXC_CFLAGS) -DSP_EXC_ABORT_REPORT
 SP_RT_WASI_NOEXC_REPORT_LIB = lib/wasm32-wasi/libspinel_rt_noexc_report.a
-
-build/wasm32-wasi-noexc-report/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) $(CROSS_SEC_FLAGS) $(RE_CASE_FLAGS) $(WASI_NOEXC_REPORT_CFLAGS) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/wasm32-wasi-noexc-report/wasi/%.o: lib/wasi/%.c $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_NOEXC_REPORT_CFLAGS) -Ilib $< -o $@
-
-build/wasm32-wasi-noexc-report/%.o: lib/%.c $(RT_HDRS) $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_NOEXC_REPORT_CFLAGS) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-$(SP_RT_WASI_NOEXC_REPORT_LIB): $(patsubst lib/regexp/%.c,build/wasm32-wasi-noexc-report/regexp/%.o,$(RE_SRC)) \
-                                $(patsubst lib/wasi/%.c,build/wasm32-wasi-noexc-report/wasi/%.o,$(wildcard lib/wasi/*.c)) \
-                                $(addprefix build/wasm32-wasi-noexc-report/,$(addsuffix .o,$(RT_MEMBERS)))
-	@mkdir -p $(@D)
-	rm -f $@ && $(WASI_AR) rcs $@ $^
-
-# --gc=none (#10699): both wasm archives again with -DSP_GC_NONE, as the
-# native pair above (NOGC_DEF); the driver links one when the C carries the
-# SPINEL_GC_NONE marker. The packages' wasm objects are shared with the
-# collecting build: a root they register goes to storage nothing reads.
 SP_RT_WASI_NOGC_LIB = lib/wasm32-wasi/libspinel_rt_nogc.a
 SP_RT_WASI_NOEXC_NOGC_LIB = lib/wasm32-wasi/libspinel_rt_noexc_nogc.a
 
-build/wasm32-wasi-nogc/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) $(CROSS_SEC_FLAGS) $(RE_CASE_FLAGS) $(WASI_CFLAGS) $(NOGC_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
+$(eval $(call CROSS_RT_VARIANT,WASI_CC,WASI_AR,wasi,WASI_SHIM_SRC,WASI_SHIM_HDRS,wasm32-wasi,$(SP_RT_WASI_LIB),$(WASI_CFLAGS),))
+# --exceptions=abort (#8401): no setjmp/longjmp, for a host without the
+# exception-handling proposal (lib/sp_setjmp.h, SP_EXC_ABORT), and its
+# --debug/-g report form (-DSP_EXC_ABORT_REPORT).
+$(eval $(call CROSS_RT_VARIANT,WASI_CC,WASI_AR,wasi,WASI_SHIM_SRC,WASI_SHIM_HDRS,wasm32-wasi-noexc,$(SP_RT_WASI_NOEXC_LIB),$(WASI_NOEXC_CFLAGS),))
+$(eval $(call CROSS_RT_VARIANT,WASI_CC,WASI_AR,wasi,WASI_SHIM_SRC,WASI_SHIM_HDRS,wasm32-wasi-noexc-report,$(SP_RT_WASI_NOEXC_REPORT_LIB),$(WASI_NOEXC_REPORT_CFLAGS),))
+# --gc=none (#10699): both wasm archives again with -DSP_GC_NONE + sp_gc_none.
+$(eval $(call CROSS_RT_VARIANT,WASI_CC,WASI_AR,wasi,WASI_SHIM_SRC,WASI_SHIM_HDRS,wasm32-wasi-nogc,$(SP_RT_WASI_NOGC_LIB),$(WASI_CFLAGS) $(NOGC_DEF),sp_gc_none))
+$(eval $(call CROSS_RT_VARIANT,WASI_CC,WASI_AR,wasi,WASI_SHIM_SRC,WASI_SHIM_HDRS,wasm32-wasi-noexc-nogc,$(SP_RT_WASI_NOEXC_NOGC_LIB),$(WASI_NOEXC_CFLAGS) $(NOGC_DEF),sp_gc_none))
 
-build/wasm32-wasi-nogc/wasi/%.o: lib/wasi/%.c $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_CFLAGS) $(NOGC_DEF) -Ilib $< -o $@
-
-build/wasm32-wasi-nogc/%.o: lib/%.c $(RT_HDRS) $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_CFLAGS) $(NOGC_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-$(SP_RT_WASI_NOGC_LIB): $(patsubst lib/regexp/%.c,build/wasm32-wasi-nogc/regexp/%.o,$(RE_SRC)) \
-                        $(patsubst lib/wasi/%.c,build/wasm32-wasi-nogc/wasi/%.o,$(wildcard lib/wasi/*.c)) \
-                        $(addprefix build/wasm32-wasi-nogc/,$(addsuffix .o,$(RT_MEMBERS) sp_gc_none))
-	@mkdir -p $(@D)
-	rm -f $@ && $(WASI_AR) rcs $@ $^
-
-build/wasm32-wasi-noexc-nogc/regexp/%.o: lib/regexp/%.c $(RE_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) $(CROSS_SEC_FLAGS) $(RE_CASE_FLAGS) $(WASI_NOEXC_CFLAGS) $(NOGC_DEF) -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-build/wasm32-wasi-noexc-nogc/wasi/%.o: lib/wasi/%.c $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_NOEXC_CFLAGS) $(NOGC_DEF) -Ilib $< -o $@
-
-build/wasm32-wasi-noexc-nogc/%.o: lib/%.c $(RT_HDRS) $(WASI_SHIM_HDRS)
-	@mkdir -p $(@D)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_NOEXC_CFLAGS) $(NOGC_DEF) -Ilib -Ilib/regexp -Ilib/regexp/shim $< -o $@
-
-$(SP_RT_WASI_NOEXC_NOGC_LIB): $(patsubst lib/regexp/%.c,build/wasm32-wasi-noexc-nogc/regexp/%.o,$(RE_SRC)) \
-                              $(patsubst lib/wasi/%.c,build/wasm32-wasi-noexc-nogc/wasi/%.o,$(wildcard lib/wasi/*.c)) \
-                              $(addprefix build/wasm32-wasi-noexc-nogc/,$(addsuffix .o,$(RT_MEMBERS) sp_gc_none))
-	@mkdir -p $(@D)
-	rm -f $@ && $(WASI_AR) rcs $@ $^
-
+BUNDLED_NATIVE_WASI_OBJS = $(patsubst %.o,%_wasi.o,$(filter-out packages/openssl/% packages/ffi/% packages/pty/%,$(BUNDLED_NATIVE_OBJS)))
 BUNDLED_NATIVE_WASI_NOEXC_OBJS = $(patsubst %_wasi.o,%_wasi_noexc.o,$(BUNDLED_NATIVE_WASI_OBJS))
-packages/%_wasi_noexc.o: packages/%.c lib/spinel/runtime.h lib/sp_string.h lib/sp_dtoa.h lib/sp_alloc.h lib/sp_gc.h lib/sp_types.h lib/sp_setjmp.h $(WASI_SHIM_HDRS)
-	$(WASI_CC) -c $(COPT) -Wno-all $(CROSS_SEC_FLAGS) $(WASI_NOEXC_CFLAGS) -Ilib -I$(@D) $< -o $@
+$(eval $(call CROSS_PKG_RULES,wasi,WASI_CC,WASI_CFLAGS,WASI_NOEXC_CFLAGS,WASI_SHIM_HDRS))
 
 wasm-rt: $(SP_RT_WASI_LIB) $(BUNDLED_NATIVE_WASI_OBJS) $(SP_RT_WASI_NOEXC_LIB) $(SP_RT_WASI_NOEXC_REPORT_LIB) $(BUNDLED_NATIVE_WASI_NOEXC_OBJS) $(SP_RT_WASI_NOGC_LIB) $(SP_RT_WASI_NOEXC_NOGC_LIB)
 

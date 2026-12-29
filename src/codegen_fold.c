@@ -6792,7 +6792,8 @@ static void emit_collect_typed_filter_body(Compiler *c, int block, const int *bb
   }
   else {
     emit_elem_entry(g_pre, 0, rt, rk, "push", "");
-    buf_printf(g_pre, "(_t%d, sp_%sArray_get%s(_t%d, _t%d));\n", tres, k, typed_elem_store_sfx(rt), trecv, ti);
+    if (range_recv) buf_printf(g_pre, "(_t%d, sp_range_gather_at(_t%d, _t%d));\n", tres, trecv, ti);
+    else buf_printf(g_pre, "(_t%d, sp_%sArray_get%s(_t%d, _t%d));\n", tres, k, typed_elem_store_sfx(rt), trecv, ti);
   }
 }
 
@@ -6879,26 +6880,36 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   if (bn < 1) return 0;
 
   int trecv = ++g_tmp, tres = ++g_tmp, ti = ++g_tmp;
+  int tcount = range_recv ? ++g_tmp : 0;
   Buf rb = {0};
+  emit_expr(c, recv, &rb);
+  emit_indent(g_pre, g_indent);
   if (range_recv) {
-    int tr = ++g_tmp;
+    buf_printf(g_pre, "sp_Range _t%d = %s;\n", trecv, rb.p ? rb.p : "(sp_Range){0}");
     emit_indent(g_pre, g_indent);
-    { Buf rgb = {0}; emit_expr(c, recv, &rgb);
-      buf_printf(g_pre, "sp_Range _t%d = %s;\n", tr, rgb.p ? rgb.p : "(sp_Range){0}");
-      free(rgb.p); }
-    buf_printf(&rb, "sp_range_to_ia(_t%d)", tr);
+    buf_printf(g_pre, "sp_int _t%d = sp_range_gather_count(_t%d);\n", tcount, trecv);
     rt = TY_INT_ARRAY;
     rr.elem = TY_INT;
   }
-  else emit_expr(c, recv, &rb);
-  emit_indent(g_pre, g_indent);
-  emit_ctype(c, rt, g_pre);
-  buf_printf(g_pre, " _t%d = %s;\n", trecv, rb.p ? rb.p : "");
+  else {
+    emit_ctype(c, rt, g_pre);
+    buf_printf(g_pre, " _t%d = %s;\n", trecv, rb.p ? rb.p : "");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", trecv);
+  }
   free(rb.p);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", trecv);
-  emit_indent(g_pre, g_indent);
-  int fresh = is_map && map_fills_fresh(c, block, rk, resr.elem, bb[bn - 1]);
+  /* the member of this pass: of the Array, or of the Range (no copy of it is made, and an endless one has none) */
+  char el[96], oel[96];
+  if (range_recv) {
+    snprintf(el, sizeof el, "sp_range_gather_at(_t%d, _t%d)", trecv, ti);
+    snprintf(oel, sizeof oel, "sp_oint_of(sp_range_gather_at(_t%d, _t%d))", trecv, ti);
+  }
+  else {
+    snprintf(el, sizeof el, "sp_%sArray_get%s(_t%d, _t%d)", k, typed_elem_store_sfx(rt), trecv, ti);
+    snprintf(oel, sizeof oel, "sp_%sArray_oget(_t%d, _t%d)", k, trecv, ti);
+  }
+  int fresh = is_map && !range_recv && map_fills_fresh(c, block, rk, resr.elem, bb[bn - 1]);
   int tfill = fresh ? ++g_tmp : -1;
   if (fresh) {
     char init_f[96]; snprintf(init_f, sizeof init_f, "sp_%sArray_new_fresh(sp_%sArray_length(_t%d))", rk, k, trecv);
@@ -6907,12 +6918,15 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_int _t%d = 0;\n", tfill);
   }
   else if (is_map && array_has_new_cap(rk)) {
-    char init_c[96]; snprintf(init_c, sizeof init_c, "sp_%sArray_new_cap(sp_%sArray_length(_t%d))", rk, k, trecv);
+    char init_c[96];
+    if (range_recv) snprintf(init_c, sizeof init_c, "sp_%sArray_new_cap(sp_range_gather_room(_t%d, _t%d))", rk, trecv, tcount);
+    else snprintf(init_c, sizeof init_c, "sp_%sArray_new_cap(sp_%sArray_length(_t%d))", rk, k, trecv);
     emit_root_ptr_kind(g_pre, rk, "Array", tres, init_c, "\n");
   }
   else emit_root_new_kind(g_pre, rk, "Array", tres, "\n");
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n", ti, ti, k, trecv, ti);
+  if (range_recv) buf_printf(g_pre, "for (sp_int _t%d = sp_range_gather_from(_t%d); _t%d < _t%d; _t%d++) {\n", ti, trecv, ti, tcount, ti);
+  else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n", ti, ti, k, trecv, ti);
 
   TyKind et_elem = rr.elem;
   int np_cl = 0; while (block_param_name(c, block, np_cl)) np_cl++;
@@ -6954,15 +6968,17 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   if (use_shadow) {
     emit_indent(g_pre, bodyIndent); buf_puts(g_pre, "{\n");
     emit_indent(g_pre, innerIndent);
-    if (bp_slot_oint(c, block, BP0(c, block), k)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et_elem), p0, k, trecv, ti);
-    else { emit_repr_ctype(c, repr_rendered(c, et_elem, sh_h), g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", p0, k, typed_elem_store_sfx(rt), trecv, ti); }
+    if (bp_slot_oint(c, block, BP0(c, block), k)) buf_printf(g_pre, "%s lv_%s = %s;\n", oint_ctype(et_elem), p0, oel);
+    else { emit_repr_ctype(c, repr_rendered(c, et_elem, sh_h), g_pre); buf_printf(g_pre, " lv_%s = %s;\n", p0, el); }
     if (sp_streq(k, "Ptr") && ty_gc_rootable(c, et_elem)) {
       char sn[SP_NAMES_BUF]; snprintf(sn, sizeof sn, "lv_%s", p0);
       emit_indent(g_pre, innerIndent); emit_gc_root_var(c, et_elem, sn, g_pre); buf_puts(g_pre, "\n");
     }
   }
   else if (boxed_cell) {
-    char es_b[64]; typed_elem_getf(es_b, sizeof es_b, rt, k, "_t%d, _t%d", trecv, ti);
+    char es_b[96];
+    if (range_recv) snprintf(es_b, sizeof es_b, "%s", el);
+    else typed_elem_getf(es_b, sizeof es_b, rt, k, "_t%d, _t%d", trecv, ti);
     emit_iter_param_assign(c, block, p0, p0, et_elem, es_b, g_pre, bodyIndent);
   }
   else if (as_handle) {
@@ -6977,13 +6993,13 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, bodyIndent);
     int o0 = clv0 && oint_kind(clv0->type) && slot_is_oint(clv0) && !sp_streq(k, "Poly");
     int lift_big = !o0 && clv0 && clv0->type == TY_BIGINT && et_elem == TY_INT;
-    if (o0) buf_printf(g_pre, "lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", p0, k, trecv, ti);
-    else buf_printf(g_pre, "lv_%s = %ssp_%sArray_get%s(_t%d, _t%d)%s;\n", p0, lift_big ? "sp_bigint_new_int(" : "",
-                    k, typed_elem_store_sfx(rt), trecv, ti, lift_big ? ")" : "");
+    if (o0) buf_printf(g_pre, "lv_%s = %s;\n", p0, oel);
+    else buf_printf(g_pre, "lv_%s = %s%s%s;\n", p0, lift_big ? "sp_bigint_new_int(" : "", el, lift_big ? ")" : "");
   }
   if (!splat_bound && block_rest_name(c, block)) {
     char es_r[256];
-    typed_elem_getf(es_r, sizeof es_r, rt, k, "_t%d, _t%d", trecv, ti);
+    if (range_recv) snprintf(es_r, sizeof es_r, "%s", el);
+    else typed_elem_getf(es_r, sizeof es_r, rt, k, "_t%d, _t%d", trecv, ti);
     if (emit_iter_bind_rest(c, block, np_cl, et_elem, es_r, g_pre,
                             use_shadow ? innerIndent : bodyIndent) < 0) {
       unsupported(c, id, "block splat parameter alongside required params over a poly element");
@@ -6998,6 +7014,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   if (use_shadow) { emit_indent(g_pre, bodyIndent); buf_puts(g_pre, "}\n"); }
   if (view >= 0) view_pop(c, view);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (range_recv) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_range_gather_end(_t%d, \"%s\");\n", trecv, name); }
   if (fresh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_end_fresh(_t%d, _t%d);\n", rk, tres, tfill); }
   if (!range_recv && k && rk && sp_streq(rk, k) && is_numeric_literal_tag(k)) {
     emit_indent(g_pre, g_indent);
@@ -8217,81 +8234,7 @@ void emit_obj_upcast_prefix(Compiler *c, TyKind slot, TyKind val, Buf *b) {
     if (k == sc) { buf_printf(b, "(sp_%s *)", c->classes[sc].c_name); return; }
 }
 
-/* Which actual argument fills parameter `idx`, or -1 for its default.
-
-   Ruby funds the required parameters first and spends what is left on the
-   optional ones, so with a leading optional (`def f(x = 1, y)`) the single
-   argument of `f(8)` goes to `y` and `x` takes its default. Reading argv[idx]
-   positionally put it in the wrong slot and left the required parameter at its
-   zero value, and the arity check -- walking the list and raising at the first
-   undefaulted parameter past the argument count -- rejected the call outright.
-
-   Everything here is gated on opt_before_required, which is false for every
-   conventional shape: the rest of the file's reading of a parameter list,
-   including Scope's documented "requireds then optionals" order and
-   nrequired's index-past-the-last-required meaning, is left exactly as it
-   was. Prism files a required parameter after an optional under "posts",
-   so an optional with posts beside it is one Ruby funds late. nrequired --
-   the index past the LAST required parameter -- could not say it: a required
-   KEYWORD counts there too, and `def f(a, b = 0, k:)` read as a leading
-   optional. It is still the answer for a scope with no def's parameter list
-   to read (a synthesized one, a block's). */
-static void scope_param_shape(Compiler *c, Scope *m) {
-  const NodeTable *nt = c->nt;
-  if (m->ps_nt == (const void *)nt && m->ps_edits == nt->edits && m->ps_def == m->def_node) return;
-  m->ps_nt = nt; m->ps_edits = nt->edits; m->ps_def = m->def_node;
-  int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
-  m->ps_pn = pn; m->ps_nkw = 0; m->ps_kws = NULL; m->ps_fwd = 0; m->ps_obr = -1;
-  if (pn >= 0) {
-    m->ps_kws = nt_arr(nt, pn, "keywords", &m->ps_nkw);
-    int kwr = nt_ref(nt, pn, "keyword_rest");
-    NodeKind kwr_type_k = nt_kind(nt, kwr);
-    m->ps_fwd = kwr_type_k == NK_ForwardingParameterNode;
-  }
-  if (pn >= 0 && nt_kind(nt, pn) == NK_ParametersNode) {
-    int on = 0, postn = 0;
-    nt_arr(nt, pn, "optionals", &on);
-    nt_arr(nt, pn, "posts", &postn);
-    m->ps_obr = on > 0 && postn > 0;
-  }
-  else if (pn < 0 && m->def_node >= 0 && nt_kind(nt, m->def_node) == NK_DefNode) m->ps_obr = 0;
-}
-int opt_before_required(Compiler *c, Scope *m) {
-  scope_param_shape(c, m);
-  if (m->ps_obr >= 0) return m->ps_obr;
-  for (int i = 0; i < m->nrequired && i < m->nparams; i++)
-    if (m->pdefault && m->pdefault[i] >= 0) return 1;
-  return 0;
-}
-int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc) {
-  if (idx < 0 || idx >= m->nparams) return -1;
-  if (!opt_before_required(c, m)) return idx < argc ? idx : -1;
-  /* keywords and a **rest sit in pnames too but take no positional
-     argument; map over the positional prefix only. A **kw was mapped by
-     position once, so `def m(a = 1, b, **kw)` given one argument bound it
-     to a and left b nil. */
-  int n = m->nparams;
-  while (n > 0 && (n - 1 == m->kwrest_idx || callee_param_is_declared_kwarg(c, m, m->pnames[n - 1]))) n--;
-  if (idx >= n || idx == m->rest_idx) return -1;
-  int pre = 0;
-  while (pre < n && (!m->pdefault || m->pdefault[pre] < 0)) pre++;
-  int opt_end = pre;
-  while (opt_end < n && m->pdefault && m->pdefault[opt_end] >= 0) opt_end++;
-  /* a *rest sits between the optionals and the trailing requireds and takes
-     only what is left once both are funded: `def r(a = {}, *rest, c)` called
-     `r(5)` binds c and leaves a at its default, where mapping it positionally gave a the 5 too */
-  int post_from = (m->rest_idx >= 0 && m->rest_idx == opt_end) ? opt_end + 1 : opt_end;
-  if (post_from >= n) return idx < argc ? idx : -1;   /* optionals trail after all */
-  int post = n - post_from;
-  if (idx < pre) return idx < argc ? idx : -1;
-  if (idx < opt_end) {
-    int avail = argc - pre - post;      /* optionals this call can fund */
-    int k = idx - pre;
-    return k < avail ? pre + k : -1;
-  }
-  int at = argc - (n - idx);            /* trailing required: count from the end */
-  return at >= pre ? at : -1;
-}
+/* scope_param_shape, opt_before_required, and arg_slot_for_param are defined in compiler.c. */
 
 /* Does scope mi's body mutate the array held by its local `name` in place: a
    receiver-mutating Array method on a plain read of it, or the name passed
@@ -9663,8 +9606,14 @@ static int emit_arg_container_fill(Compiler *c, Scope *m, int idx, LocalVar *p, 
     free(ab.p); free(bx.p);
     return 1;
   }
-  /* Typed hash into a push_widened PolyPolyHash parameter: refuse un-widened copy */
+  /* Typed hash into a push_widened PolyPolyHash parameter: a new one nothing else holds (`f(@h.dup)`) is converted,
+     and a copy of one the caller keeps is refused */
   if (pt == TY_POLY_POLY_HASH && ty_is_hash(at) && at != TY_POLY_POLY_HASH && p && p->push_widened) {
+    if (an_is_fresh_hash_value(c, provided)) {
+      buf_puts(out, "sp_PolyPolyHash_lift(");
+      emit_boxed(c, provided, out); buf_puts(out, ")");
+      return 1;
+    }
     char msg[512];
     snprintf(msg, sizeof msg,
              "a typed Hash is passed to `%s`'s parameter `%s`, which the method stores keys or "
@@ -9959,46 +9908,7 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
 
 /* Emit a comma-separated argument list filling defaults for omitted
    optional params. `lead` is prepended before the first arg. */
-/* Find the value node for keyword param named `kname` in a KeywordHashNode
-   `kwh`: the last one when the key is written twice, as CRuby binds it. */
-int kwh_lookup(const NodeTable *nt, int kwh, const char *kname) {
-  if (kwh < 0 || !kname) return -1;
-  int en = 0, v = -1;
-  const int *elems = nt_arr(nt, kwh, "elements", &en);
-  for (int e = 0; e < en; e++) {
-    int key = nt_ref(nt, elems[e], "key");
-    if (key < 0) continue;
-    NodeKind kk = nt_kind(nt, key);
-    const char *kn = (kk == NK_SymbolNode) ? nt_str(nt, key, "value") : NULL;
-    if (kn && sp_streq(kn, kname)) v = nt_ref(nt, elems[e], "value");
-  }
-  return v;
-}
-
-/* Does MatchData#named_captures(kwh) ask for String keys? Only when the
-   last symbolize_names: written is a literal false or nil (CRuby tests the
-   value with RTEST) and no `**` splat follows it in the hash, since a later
-   value binds the key again and wins: `(**opts, symbolize_names: false)`
-   is String keys, `(symbolize_names: false, **opts)` is read as Symbol keys
-   because opts may say true. A non-literal value is read as true, as it was
-   before the literal false arm (#3640): the key type is fixed at compile
-   time, so the analyzer (infer) and the codegen must agree, and both ask
-   here. */
-int kwh_named_captures_string_keys(const NodeTable *nt, int kwh) {
-  if (kwh < 0) return 0;
-  int en = 0, last = -1, splat_after = 0;
-  const int *elems = nt_arr(nt, kwh, "elements", &en);
-  for (int e = 0; e < en; e++) {
-    if (nt_kind(nt, elems[e]) == NK_AssocSplatNode) { if (last >= 0) splat_after = 1; continue; }
-    int key = nt_ref(nt, elems[e], "key");
-    if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) continue;
-    const char *kn = nt_str(nt, key, "value");
-    if (kn && sp_streq(kn, "symbolize_names")) { last = nt_ref(nt, elems[e], "value"); splat_after = 0; }
-  }
-  if (last < 0 || splat_after) return 0;
-  NodeKind kvk = nt_kind(nt, last);
-  return kvk == NK_FalseNode || kvk == NK_NilNode;
-}
+/* kwh_lookup and kwh_named_captures_string_keys are defined in node_table.c. */
 
 /* Emit a PolyArray expression that collects call args[from..pos_argc-1].
    SplatNode arguments are expanded element-by-element into the array. */
@@ -10147,7 +10057,7 @@ static int arity_recv_slot(Compiler *c, const Scope *m);
 int params_synthesized(Compiler *c, const Scope *m) {
   /* (a def a run-time condition chooses is called through its dispatcher, whose `__cond0, ...` are the callers'
      positionals, passed on to whichever def the condition picked: disp_def_build) */
-  if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_dispatch", 0)) return 0;
+  if (m->def_node >= 0 && nt_pass_flag(c->nt, m->def_node, NT_PF_COND_DISPATCH)) return 0;
   /* (an Enumerable copy's receiver slot is the call's receiver, judged as a
      required positional: arity_recv_slot) */
   int rs = arity_recv_slot(c, m);
@@ -10702,69 +10612,8 @@ static void emit_arg_rooted(Compiler *c, Scope *m, int idx, int provided, int he
   free(ab.p);
 }
 
-/* True if `name` is one of the callee's explicit keyword parameters (`k:` /
-   `k: default`). Only keyword params consume a key from a forwarded `**hash`;
-   positional params with the same name do not. Read from the callee's AST
-   `keywords` array rather than pnames[], which mixes positional and keyword. */
-int callee_has_kwarg(Compiler *c, Scope *m, const char *name) {
-  if (!m || !name || m->def_node < 0) return 0;
-  scope_param_shape(c, m);
-  if (m->ps_pn < 0) return 0;
-  /* A `def m(...)` forwarding method synthesizes a key-NAMED param for every
-     keyword its call sites pass (analyze_scope), so those params are
-     keyword-matchable even though the AST declares no keywords. Positional
-     synthesized params (__fwd_N) can never collide with a real key name. */
-  if (m->ps_fwd) return 1;
-  for (int i = 0; i < m->ps_nkw; i++) {
-    const char *kpn = nt_str(c->nt, m->ps_kws[i], "name");
-    if (kpn && sp_streq(kpn, name)) return 1;
-  }
-  return 0;
-}
-
-/* Like callee_has_kwarg, but for a param that is a REAL declared keyword param
-   (present in the def's keywords list). Unlike callee_has_kwarg it does NOT
-   treat every param of a `...` forwarding method as keyword-matchable, so it
-   answers "can this param be bound by position?" (#3114). */
-int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name) {
-  if (!m || !name || m->def_node < 0) return 0;
-  scope_param_shape(c, m);
-  for (int i = 0; i < m->ps_nkw; i++) {
-    const char *kpn = nt_str(c->nt, m->ps_kws[i], "name");
-    if (kpn && sp_streq(kpn, name)) return 1;
-  }
-  return 0;
-}
-
-/* A *rest method a class-value or boxed dispatch can call by packing the
-   arguments no positional parameter takes into its rest: the rest is the
-   boxed array a splat parameter starts as, and no keyword rides beside it
-   (FFI::Struct.layout, a getter and a DSL in one, read as `klass.layout`). */
-int rest_packable_arm(Compiler *c, Scope *s) {
-  if (!cls_switch_rest_arm(c, s) || s->kwrest_idx >= 0) return 0;
-  for (int a = 0; a < s->nparams; a++)
-    if (callee_param_is_declared_kwarg(c, s, s->pnames[a])) return 0;
-  return 1;
-}
-/* ...and one the switch of a class-valued call can call (cplan_cls_value_arms): each arm binds the
-   call's held operands by the binder a direct call uses (emit_args_filled), which takes keywords
-   beside a rest, so only the rest's own boxed array is asked of it */
-int cls_switch_rest_arm(Compiler *c, Scope *s) {
-  if (!s || s->rest_idx < 0) return 0;
-  LocalVar *rl = scope_local(s, s->pnames[s->rest_idx]);
-  return !rl || rl->type == TY_POLY_ARRAY || rl->type == TY_UNKNOWN;
-}
-
-/* True when the callee declares a keyword parameter (`k:` / `k: 1`). Ruby
-   then takes a braceless `f(a, j: 2)` as keywords whatever its keys, so the
-   hash is never one more positional argument and a key no parameter names is
-   an unknown keyword -- not the options hash it is for a callee without
-   keywords. */
-int callee_declares_kwargs(Compiler *c, Scope *m) {
-  if (!m || m->def_node < 0) return 0;
-  scope_param_shape(c, m);
-  return m->ps_nkw > 0;
-}
+/* callee_has_kwarg, callee_param_is_declared_kwarg, rest_packable_arm,
+   cls_switch_rest_arm, and callee_declares_kwargs are defined in compiler.c. */
 
 /* Materialize the first `**hash` source inside `kwh` (a KeywordHashNode) into
    a typed temp so per-param extraction / kwrest collection can read it -- or,
@@ -12404,20 +12253,7 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
 }
 
 
-/* True if the subtree at `id` reads a local variable named `name`. */
-int subtree_reads_local(const NodeTable *nt, int id, const char *name) {
-  if (id < 0 || !name) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) return 0;
-  if (k == NK_LocalVariableReadNode) {
-    const char *n = nt_str(nt, id, "name");
-    if (n && sp_streq(n, name)) return 1;
-  }
-  int ch;
-  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
-    if (subtree_reads_local(nt, ch, name)) return 1;
-  return 0;
-}
+/* subtree_reads_local is defined in node_table.c. */
 
 /* Parameter i of m bound ahead of the call from `val` (its C text), for a
    method whose default reads an earlier parameter: into `_pd<uid>_<i>`, and
@@ -12789,7 +12625,7 @@ static int method_is_sym_proc(Compiler *c, const Scope *m) {
   if (d < 0) return 0;
   int b = nt_kind(nt, d) == NK_CallNode ? nt_ref(nt, d, "block") : -1;
   return nt_int(nt, d, "sym_proc_method", 0) ||
-         (nt_kind(nt, b) == NK_BlockNode && nt_int(nt, b, "sym_proc_block", 0));
+         (nt_kind(nt, b) == NK_BlockNode && nt_pass_flag(nt, b, NT_PF_SYM_PROC_BLOCK));
 }
 
 /* The positional count a rest-parameter method requires, when a call that
@@ -12830,7 +12666,7 @@ static int rest_required_for(Compiler *c, Scope *m) {
 /* Conditional dispatchers forward real arguments, but can still answer
    no method. */
 static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0);
+  return m && m->def_node >= 0 && nt_pass_flag(c->nt, m->def_node, NT_PF_COND_LONE_DISP);
 }
 
 /* Does m take its call's arguments one for one, its synthesized parameter
@@ -13462,11 +13298,7 @@ void arg_layout_untyped(Compiler *c, Scope *m, const int *argv, int pos_argc, in
   layout_untyped = 0;
 }
 
-void arg_layout_free(ArgLayout *L) {
-  if (L->from != L->from_inline) free(L->from);
-  if (L->arg != L->arg_inline) free(L->arg);
-  L->from = NULL; L->arg = NULL;
-}
+/* arg_layout_free is defined in analyze_util.c. */
 
 static int positional_layout_is_identity(Compiler *c, Scope *m) {
   scope_param_shape(c, m);
@@ -14819,30 +14651,7 @@ else {
   arg_layout_free(&L);
 }
 
-/* Number of distinct implementations of call `call`'s `name` across cid's
-   subtree (cid + all descendants). >1 means a self/obj call needs runtime
-   dispatch. A subclass's alias may name another method of the class that
-   defines `name`, so the methods are told apart, not only their classes. */
-int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
-  int impls[256], mis[256], n = 0;
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  /* cid and its descendants (comp_descendants, less the unreferenced ones
-     is_descendant leaves out), not every class with its parent chain: the
-     count does not depend on the order */
-  int nd = 0;
-  const int *ds = comp_descendants(c, cid, &nd);
-  for (int di = -1; di < nd; di++) {
-    int k = di < 0 ? cid : ds[di];
-    if (di >= 0 && c->classes[k].unreferenced) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int mi = cplan_method_target(c, call, k, name, 0, &ml);
-    if (mi < 0) continue;
-    int seen = 0;
-    for (int j = 0; j < n; j++) if (impls[j] == ml.def_class && mis[j] == mi) seen = 1;
-    if (!seen && n < 256) { impls[n] = ml.def_class; mis[n++] = mi; }
-  }
-  return n;
-}
+/* dispatch_impl_count is defined in call_plan.c. */
 
 /* Append `, <arg>` for dispatch arm `arm`'s parameter `a`, coercing the shared
    pre-evaluated temp `atmp[a]` (of C type `from`) to that arm's declared param
@@ -14882,65 +14691,7 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
    `&blk` used only by `.call`/`.nil?`) has no function of its own, and its
    arm was dropped, so the ancestor's method ran for that class (#3399 made
    the clone for the poly dispatch). -1 when neither exists. */
-static int dispatch_arm_scope(Compiler *c, int kmi) {
-  if (kmi < 0) return -1;
-  if (scope_has_callable_symbol(c, kmi)) return kmi;
-  /* emitted whatever reachability says (codegen.c): nothing names the clone
-     until this arm does */
-  return scope_proc_form_of(c, kmi);
-}
-
-/* Does an arm of a dispatch switch need the call's block as an sp_Proc *? */
-static int arm_takes_blk(Scope *s) {
-  return s->blk_param && s->blk_param[0] && !s->yields;
-}
-
-/* Does an arm's parameter take a String as the shared handle? */
-static int arm_param_is_handle(const Compiler *c, const LocalVar *p) {
-  return p && repr_of_slot(c, p).handle;
-}
-
-/* Do the switch's arms bind call `call`'s arguments differently? The shared path
-   evaluates the arguments once, laid out for the base method, and hands every
-   arm the same temps. That is only right when every arm takes the same plain
-   list: an override with another count, a rest, a keyword or a block slot got
-   a C call with the wrong number of arguments, and one with a default got the
-   base method's default instead of its own (#4866). */
-int dispatch_arms_disagree(Compiler *c, int call, int cid, const char *name) {
-  Scope *first = NULL;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!is_descendant(c, k, cid)) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int kmi = dispatch_arm_scope(c, cplan_method_target(c, call, k, name, 0, &ml));
-    if (kmi < 0) continue;
-    Scope *s = &c->scopes[kmi];
-    /* a clone always takes the block, which the shared path never passes; nor
-       does it pass one to an arm declaring `&blk` (a bare super's forwarding
-       slot included), so `A.new.m(2) { }` with every arm taking it called
-       each with one argument short */
-    if (s->is_proc_form || arm_takes_blk(s)) return 1;
-    if (!first) { first = s; }
-    if (s == first) continue;
-    if (s->nparams != first->nparams || s->rest_idx != first->rest_idx ||
-        s->kwrest_idx != first->kwrest_idx || s->npost_rest != first->npost_rest ||
-        arm_takes_blk(s) != arm_takes_blk(first))
-      return 1;
-    for (int i = 0; i < s->nparams; i++) {
-      if ((s->pdefault && s->pdefault[i] >= 0) || (first->pdefault && first->pdefault[i] >= 0))
-        return 1;
-      if (!s->pnames[i] || !first->pnames[i]) return 1;
-      int kw_s = callee_has_kwarg(c, s, s->pnames[i]);
-      if (kw_s != callee_has_kwarg(c, first, first->pnames[i])) return 1;
-      if (kw_s && !sp_streq(s->pnames[i], first->pnames[i])) return 1;
-      /* a String the arms take in different forms -- the shared handle, the
-         value -- is one no single temp can be: a Sub whose parameter became
-         the handle appended to the base method's copy (#6065) */
-      if (arm_param_is_handle(c, scope_local(s, s->pnames[i])) !=
-          arm_param_is_handle(c, scope_local(first, first->pnames[i]))) return 1;
-    }
-  }
-  return 0;
-}
+/* dispatch_arm_scope, arm_takes_blk, and dispatch_arms_disagree are defined in call_plan.c / call_plan.h. */
 
 /* The method the shared temps of a dispatch on cid are laid out for when
    cid's chain has none: the first arm's, which every arm takes alike
@@ -15448,62 +15199,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   free(splice.p); free(hoist.p);
 }
 
-/* Will a call `id` of `name` on a `cid` whose chain answers it with an attr
-   reader (of type reader_ty) dispatch on the runtime class: some descendant
-   overrides the reader with a def, and the arms agree on the call's type? */
-static int reader_override_plan(Compiler *c, int id, int cid, const char *name, TyKind reader_ty,
-                                CplanAccessorArms *out) {
-  const CallPlan p = cplan_user(c, id);
-  if (p.mi < 0 || p.dispatch < CP_SWITCH) return 0;
-  TyKind ret = native_handle_wanted(c, id) ? TY_STRING : repr_as_ty(c, id);
-  if (ty_is_nil_void_or_unknown(ret) || (ret != reader_ty && ret != TY_POLY)) return 0;
-  int ro = oint_kind(ret) && repr_opt_producer(c, id);
-  CplanAccessorArms a = cplan_reader_overrides(c, id, cid, name);
-  for (int i = 0; i < a.n; i++) {
-    int arm = dispatch_arm_scope(c, a.arm[i].mi);
-    if (arm < 0) { free(a.arm); return 0; }
-    /* A yielding override calls its proc form. The switch can unbox that
-       result into the reader slot, including an optional number's nil. */
-    Repr from = repr_of_ret(c, &c->scopes[arm]);
-    if (ret == TY_POLY || from.as_ty == ret || from.kind == RK_BOXED) continue;
-    if (ro && ty_is_nil_or_void(from.as_ty)) continue;
-    /* (an override answering nil, `def wr = nil`, beside a reader of a pointer: its NULL) */
-    if (ty_is_nil_or_void(from.as_ty) && repr_of(c, id).kind == RK_PTR) continue;
-    free(a.arm);
-    return 0;
-  }
-  if (out) *out = a; else free(a.arm);
-  return 1;
-}
-
-int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty) {
-  return reader_override_plan(c, id, cid, name, reader_ty, NULL);
-}
-
-/* The type of the field read a reader of `name` on `cid` lowers to, when a
-   call `id` of it has to dispatch on the runtime class instead (see
-   reader_override_arms); TY_UNKNOWN otherwise, for an alias of a reader, and
-   for a shared-mutable String slot, whose read is a copy the dispatch's
-   default arm does not make. */
-TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name) {
-  MethodLookup ml = { .def_class = -1 };
-  if (!call_attr_target(c, -1, cid, name, 0, &ml)) return TY_UNKNOWN;
-  int rdc = ml.def_class;
-  /* an alias of a reader: a def of the ORIGINAL name in a subclass does not
-     override the alias, and comp_method_in_chain would follow the alias to it */
-  { const char *al = comp_resolve_alias(c, cid, name);
-    if (al && !sp_streq(al, name)) return TY_UNKNOWN; }
-  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", comp_resolve_alias(c, cid, name));
-  HolderRef h;
-  if (!holder_ivar_named(c, rdc >= 0 ? rdc : cid, ivn, IVS_INST | IVS_CLASS, &h) || h.r.as_ty == TY_UNKNOWN)
-    return TY_UNKNOWN;
-  TyKind ivt = h.r.as_ty;
-  /* a shared String slot too, read as its copy or, where the call answers a
-     box, as its handle's box; a read under the handle demand keeps the slot's
-     route */
-  if (h.r.handle && native_handle_wanted(c, id)) return TY_UNKNOWN;
-  return reader_override_arms(c, id, cid, name, ivt) ? ivt : TY_UNKNOWN;
-}
+/* reader_override_plan, reader_override_arms, and reader_override_ty are defined in call_plan.c. */
 
 /* A call of `name` that cid's chain answers with an attr reader, in a class
    some descendant of which overrides the reader with a def: a switch on the
@@ -16193,6 +15889,25 @@ static void disp_eval_args(Compiler *c, int cid, Scope *pm, const char *selfptr,
   }
 }
 
+static int disp_arm_oint_or_nil(const Scope *s) {
+  return s && (method_ret_is_oint(s) || ty_is_nil_or_void(repr_method_ret_ty(s)));
+}
+
+static int disp_delegated_oint(Compiler *c, int cid, const char *name, int is_virtual,
+                               const Scope *m, TyKind ret, int call_id) {
+  if (!oint_kind(ret)) return 0;
+  if (!is_virtual) return m && method_ret_is_oint(m);
+  if (disp_arm_oint_or_nil(m)) return 1;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  for (int i = 0; i < nd; i++) {
+    if (c->classes[ds[i]].unreferenced) continue;
+    int kmi = call_target(c, call_id, ds[i], name, 0, NULL);
+    if (kmi >= 0 && disp_arm_oint_or_nil(&c->scopes[kmi])) return 1;
+  }
+  return 0;
+}
+
 static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls, const char *selfptr,
                              int blk_node, int blk_tmp, int needs_blk_arg, int result_id,
                              TyKind ret, int ret_is_void, Repr slot, const DispArgs *da, Buf *b) {
@@ -16359,14 +16074,16 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "sp_callee_name = "); emit_str_literal(g_pre, name); buf_puts(g_pre, ";\n");
   }
+  int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, g_nd.call_id, cid, name, m != NULL && !root_m);
+  int virtual = form >= CP_SWITCH;
   TyKind ret = m ? m->ret : TY_UNKNOWN;
   const char *call_name = g_nd.call_id >= 0 ? nt_str(nt, g_nd.call_id, "name") : NULL;
   int result_id = call_name && sp_streq(call_name, name) ? g_nd.call_id : -1;
-  ret = dispatch_ret_over(c, cid, name, 0, mi, ret, result_id);
+  if (virtual || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, result_id);
   /* (a root method that yields runs in its proc form without a block too) */
-  if (m && m->yields && (blk_node >= 0 || root_m) && g_nd.call_id >= 0 &&
-      nt_ref(nt, g_nd.call_id, "block") == blk_node && scope_proc_form_of(c, mi) >= 0) {
-    TyKind ct = repr_as_ty(c, g_nd.call_id);
+  if (m && m->yields && (blk_node >= 0 || root_m) && result_id >= 0 &&
+      nt_ref(nt, result_id, "block") == blk_node && scope_proc_form_of(c, mi) >= 0) {
+    TyKind ct = repr_as_ty(c, result_id);
     if (ct != TY_UNKNOWN) ret = ct;
   }
   {
@@ -16375,12 +16092,16 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   }
   int argc = 0;
   const int *argv = argsNode >= 0 ? nt_arr(nt, argsNode, "arguments", &argc) : NULL;
-  int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, g_nd.call_id, cid, name, m != NULL && !root_m);
   int ret_is_void = !is_scalar_ret(ret);
-  int virtual = form >= CP_SWITCH;
   nd_stamp(g_nd.call_id, virtual ? ND_SWITCH : ND_DIRECT);
   if (!virtual && m) nd_callee(c, g_nd.call_id, mi, defcls, 0);
   Repr slot = repr_dispatch_slot(c, virtual ? result_id : -1, ret, repr_storage_is_handle(ret));
+  if (result_id < 0 && sp_streq(name, "==") &&
+      disp_delegated_oint(c, cid, name, virtual, m, ret, g_nd.call_id)) {
+    slot.kind = RK_OPT;
+    slot.opt_producer = 1;
+    slot.may_nil = 1;
+  }
   if (virtual && form == CP_PER_ARM) {
     unsigned char *held = disp_held_new(c, miss_id, cid, name);
     emit_dispatch_per_arm(c, cid, miss_id, name, selfptr, argsNode, blk_node, mi, defcls, slot, held, b);
@@ -16407,7 +16128,42 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   disp_args_free(&da);
 }
 
-
+/* Return type of a delegated dispatch (`!=` -> `==`, or nil-slot equality) on
+   class `cid` for call `id` (receiver `recv`, delegate name `name`), mirroring
+   emit_delegated_dispatch / emit_dispatch_in so callers agree on direct vs.
+   virtual return types. When `use_conv` is set and `id` is a lowered builtin
+   `super` site, resolves through cplan_conversion as emit_delegated_dispatch
+   does. When `oint_out` is non-NULL, sets *oint_out to 1 if the delegated
+   dispatch returns an optional Integer/Float (`sp_oint` / `sp_ofloat`). */
+TyKind disp_delegated_ret(Compiler *c, int id, int recv, int cid, const char *name,
+                          int use_conv, int *oint_out) {
+  int sv_call_id = g_nd.call_id, sv_pc = g_plan_check;
+  g_nd.call_id = id;
+  g_plan_check = 0;
+  CallPlan conv;
+  int cv = -1;
+  if (use_conv && cplan_builtin_call(c, id)) {
+    conv = cplan_conversion(c, id, recv, cid, name);
+    cv = view_push_conversion(c, id, &conv);
+  }
+  int defcls = cid, mi = -1, miss_id = -1;
+  CallPlan dpc;
+  const CallPlan *dpl = disp_resolve_plan(c, cid, name, &dpc, &mi, &defcls, &miss_id);
+  Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+  int root_oci = comp_core_class(c, CORE_OBJECT);
+  int root_m = m && cid >= 0 && cid != root_oci && (m->class_id < 0 || m->class_id == root_oci) &&
+               !(defcls >= 0 && defcls != m->class_id);
+  int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, id, cid, name, m != NULL && !root_m);
+  TyKind ret = m ? repr_method_ret_ty(m) : TY_UNKNOWN;
+  const char *call_name = id >= 0 ? nt_str(c->nt, id, "name") : NULL;
+  int result_id = call_name && sp_streq(call_name, name) ? id : -1;
+  if (form >= CP_SWITCH || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, result_id);
+  if (oint_out) *oint_out = disp_delegated_oint(c, cid, name, form >= CP_SWITCH, m, ret, id);
+  if (cv >= 0) view_pop(c, cv);
+  g_plan_check = sv_pc;
+  g_nd.call_id = sv_call_id;
+  return ret;
+}
 
 /* True if `recv` names the constant `name` as a bare ConstantReadNode, a
    root-anchored absolute path `::name`, or a constant alias resolving to that

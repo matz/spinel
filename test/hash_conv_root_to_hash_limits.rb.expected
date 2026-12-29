@@ -1,0 +1,13 @@
+can't convert Plain into Hash
+can't convert Plain into Hash
+can't convert String into Hash
+can't convert Integer into Hash
+{ok: 1}
+{ok: 1}
+{ok: 1}
+{ok: 1}
+can't convert BasicObject into Hash
+can't convert BasicObject into Hash
+can't convert BasicObject into Integer
+{ok: 1}
+7

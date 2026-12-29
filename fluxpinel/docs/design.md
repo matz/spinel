@@ -2,6 +2,9 @@
 
 ## 1. Goals
 
+[guidelines/concept.md](guidelines/concept.md) tells what Fluxpinel is
+for. This section describes the uses and the mechanism.
+
 Fluxpinel adds a dynamic layer to an AOT spinel program. The interpreted code
 and the AOT code share one value representation, one heap and one set of
 builtin semantics. Thus a value crosses between them by reference.
@@ -38,12 +41,13 @@ three settings (section 5.4):
 
 ## 2. Constraints
 
-- Fluxpinel does not change the compiler of spinel. The spinel maintainer
-  keeps a VM and `eval` out of the design of the compiler (matz/spinel#41,
-  matz/spinel#36). Fluxpinel is a part of its own in the repository of
-  spinel, in the directory `fluxpinel`. The build of spinel and `make gate`
-  do not read that directory. A change that Fluxpinel needs in spinel goes
-  to the maintainer as an issue, after a demo shows the use.
+- Fluxpinel is a part of the repository of spinel, in the directory
+  `fluxpinel`. A change of the compiler (`src/`) or of the runtime
+  (`lib/`) that Fluxpinel needs goes to spinel as a pull request. It
+  follows the `CONTRIBUTING.md` of spinel. Such a change must not make a
+  program with no interpreter slow
+  ([guidelines/principles.md](guidelines/principles.md), principle 6, and
+  [guidelines/runtime.md](guidelines/runtime.md), rule 9).
 - Fluxpinel is a tool for a host. A microcontroller is not a target of the
   design.
 - Fluxpinel builds on the spinel of the same commit. The runtime API of
@@ -505,6 +509,13 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   functions that park and checks each call of them (`make park-audit`).
   The host build thus keeps the workers of the kernel. The standalone command sets `SPINEL_WORKERS=1`, since the walker
   runs all its Ruby code, one thread at a time.
+- **Files that load.** A `require` holds a mutex on its file while the
+  file runs, and an autoload one on its constant. Another thread locks
+  the mutex to wait and then looks again. Until the file of an autoload
+  has run, the constant that it defines belongs to the loading fiber
+  (and the walk of an Enumerator there), and another thread still finds
+  an autoload. A wait on the loading thread itself, or two threads that
+  wait for each other, raise as a Mutex does.
 - **Blocking calls.** I/O, `sleep`, and a wait on a Queue or a Mutex park
   a green thread in the scheduler. A call that blocks in the OS stops
   every thread until it returns. An example is an `ffi_func` call that
@@ -2404,6 +2415,10 @@ by name. `make host` passes `KERNEL_EXT_CLASS`, which is `all` by default.
   Fluxpinel keeps each hook of the kernel and sets its own. The hook of Fluxpinel
   handles a class of Fluxpinel (`cls_id >= FX_CLS_BASE`) and calls the hook
   of the kernel for a class of the kernel (`0 <= cls_id < FX_CLS_BASE`).
+  The text of a class (`sp_class_display_fn`) and the name of a class that
+  Marshal writes or looks up (`cls_name`, `cls_of_name`) work the same way:
+  the kernel answers for its own classes, those that it makes at run time
+  too, and Fluxpinel for the classes of a script.
   For a comparison and a binary operator on an object of the kernel, the
   hook of Fluxpinel first asks the operator that a script defines on the
   class. It calls the hook of the kernel when the script defines none.
@@ -3055,7 +3070,7 @@ These facts apply to spinel commit `ffac8340d`.
 
 The plan has six parts, in the order of their priority. The steps of a
 part are in order too. A step that needs a change of spinel says so. Such
-a change is proposed with a demo that shows its use.
+a change goes to spinel as a pull request (section 2).
 
 ### 9.1 A server in three settings
 

@@ -42,6 +42,99 @@ static long fx_marshal_slots(const FxClass *c, const FxObject *o) {
   return n < c->nivars ? n : c->nivars;
 }
 
+/* Whether sym is one of the internal representation ivars of packages/set. */
+static int fx_set_internal_ivar(sp_sym sym) {
+  const char *s = sp_sym_to_s(sym);
+  return !strcmp(s, "@data") || !strcmp(s, "@hashes") || !strcmp(s, "@index") ||
+         !strcmp(s, "@ident") || !strcmp(s, "@iter");
+}
+
+/* Dumps a Set (or Set subclass) in CRuby's format: `o` with `@hash` mapping
+   each element to true (default false, and `C:Hash` for compare_by_identity),
+   wrapped in `I` when the Set carries additional user instance variables. */
+static void fx_marshal_set_dump(sp_mar_buf *b, const FxClass *c, sp_RbVal self, const FxObject *o) {
+  SP_GC_ROOT_RBVAL(self);
+  sp_RbVal data = fx_ivar_get(self, sp_sym_intern("@data"));
+  SP_GC_ROOT_RBVAL(data);
+  sp_RbVal ident = fx_ivar_get(self, sp_sym_intern("@ident"));
+  sp_PolyPolyHash *h = sp_PolyPolyHash_new();
+  SP_GC_ROOT(h);
+  sp_gc_wb(h);
+  h->default_v = sp_box_bool(0);
+  if (sp_poly_truthy(ident)) sp_PolyPolyHash_compare_by_identity(h);
+  if (fx_is_array(data)) {
+    sp_int n = sp_poly_length(data);
+    for (sp_int i = 0; i < n; i++) sp_PolyPolyHash_set(h, sp_poly_arr_get(data, i), sp_box_bool(1));
+  }
+  long lim = fx_marshal_slots(c, o), extra = 0;
+  for (long i = 0; i < lim; i++)
+    if (!fx_ivar_gone(o->iv->data[i]) && !fx_set_internal_ivar(c->ivars[i])) extra++;
+  if (extra) sp_mar_b(b, 'I');
+  sp_mar_b(b, 'o');
+  sp_mar_sym(b, c->name);
+  sp_mar_long(b, 1);
+  sp_mar_sym(b, "@hash");
+  sp_mar_w(b, fx_hash_box(h));
+  if (extra) {
+    sp_mar_long(b, extra);
+    if (o->iv && o->iv_order) {
+      for (sp_int j = 0; j < o->iv_order->len; j++) {
+        long i = (long)o->iv_order->data[o->iv_order->start + j];
+        if (i < 0 || i >= lim || fx_ivar_gone(o->iv->data[i]) || fx_set_internal_ivar(c->ivars[i])) continue;
+        sp_mar_sym(b, sp_sym_to_s(c->ivars[i]));
+        sp_mar_w(b, o->iv->data[i]);
+      }
+    } else {
+      for (long i = 0; i < lim; i++) {
+        if (fx_ivar_gone(o->iv->data[i]) || fx_set_internal_ivar(c->ivars[i])) continue;
+        sp_mar_sym(b, sp_sym_to_s(c->ivars[i]));
+        sp_mar_w(b, o->iv->data[i]);
+      }
+    }
+  }
+}
+
+/* The ivars of the `o` record of a Set that Marshal.load made: the elements
+   of its `@hash` join the Set, and other ivars of the `o` record are dropped,
+   same as CRuby 4.0. Missing or non-Hash `@hash` raises TypeError. The
+   elements join through Set's private join_member, and compare_by_identity
+   is written as the three ivars that Set#compare_by_identity sets. */
+static int fx_marshal_set_load(sp_RbVal into, const sp_PolyArray *a) {
+  SP_GC_ROOT_RBVAL(into);
+  sp_sym hsym = sp_sym_intern("@hash");
+  sp_RbVal hv = sp_box_nil();
+  for (sp_int i = 0; i + 1 < a->len; i += 2) {
+    if ((sp_sym)a->data[i].v.i == hsym) { hv = a->data[i + 1]; break; }
+  }
+  SP_GC_ROOT_RBVAL(hv);
+  if (!fx_is_hash(hv)) {
+    const char *tn = hv.tag == SP_TAG_NIL ? "nil"
+                   : hv.tag == SP_TAG_BOOL ? (hv.v.b ? "true" : "false")
+                   : sp_poly_class_name(hv);
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Hash)", tn));
+  }
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(hv);
+  SP_GC_ROOT(h);
+  if (h->ident) {
+    FX_HOOKED({
+      fx_ivar_set(into, sp_sym_intern("@ident"), sp_box_bool(1));
+      fx_ivar_set(into, sp_sym_intern("@index"), sp_box_nil());
+      fx_ivar_set(into, sp_sym_intern("@hashes"), sp_box_poly_array(sp_PolyArray_new()));
+    });
+  }
+  const FxMethod *join = fx_find_method(fx_set_base(fx_class_of(into)), sp_sym_intern("join_member"));
+  if (!join) sp_raise_cls("TypeError", "Set without join_member in Marshal.load");
+  for (sp_int j = 0; j < SP_HLEN(h); j++) {
+    sp_int slot = h->order[j];
+    sp_RbVal k = h->keys[slot], val = h->vals[slot];
+    SP_GC_ROOT_RBVAL(k);
+    if (val.tag != SP_TAG_BOOL || !val.v.b)
+      sp_raise_cls("RuntimeError", sp_sprintf("expect true as Set value: %s", sp_poly_class_name(val)));
+    FX_HOOKED(fx_invoke(join, into, 1, &k));
+  }
+  return 1;
+}
+
 static long fx_marshal_nivars(const FxClass *c, const FxObject *o) {
   long n = 0;
   for (long i = 0; i < fx_marshal_slots(c, o); i++) n += !fx_ivar_gone(o->iv->data[i]);
@@ -247,6 +340,10 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
     return 1;
   }
   const FxObject *o = (const FxObject *)p;
+  if (fx_is_set_class(c)) {
+    fx_marshal_set_dump(b, c, self, o);
+    return 1;
+  }
   long n = fx_marshal_nivars(c, o);
   sp_mar_b(b, 'o');
   sp_mar_sym(b, c->name);
@@ -295,8 +392,12 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
       return sp_box_nil();
     }
     if (fx_is_time_class(k)) FX_HOOKED(fx_marshal_time_hooks(k));
-    sp_RbVal v;
-    FX_HOOKED(v = fx_is_bsub_class(k) ? fx_bsub_new(k) : fx_new_object(k));
+    sp_RbVal v = sp_box_nil();
+    SP_GC_ROOT_RBVAL(v);
+    FX_HOOKED({
+      v = fx_is_bsub_class(k) ? fx_bsub_new(k) : fx_new_object(k);
+      if (fx_is_set_class(k)) fx_set_init(v, 1);
+    });
     if (fx_timesub_of(v)) fx_timesub_of(v)->inited = 1;
     return v;
   }
@@ -325,6 +426,14 @@ static sp_RbVal fx_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv
     if (rk->record == FX_REC_DATA) sp_gc_freeze(into.v.p);
     return into;
   }
+  /* a Set: the first ivars after Marshal.load made it are those of its `o`
+     record (fx_set_fresh); later ones, such as an outer `I` record's, are
+     instance variables of the program, `@hash` among them */
+  if (fx_is_fx_object(into) && fx_is_set_class(fx_class_of(into))) {
+    int fresh = 0;
+    FX_HOOKED(fresh = fx_set_fresh(into));
+    if (fresh && fx_marshal_set_load(into, a)) return into;
+  }
   for (sp_int i = 0; i + 1 < a->len; i += 2)
     FX_HOOKED(fx_ivar_set(into, (sp_sym)a->data[i].v.i, a->data[i + 1]));
   return into;
@@ -341,8 +450,9 @@ static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal d
     FX_HOOKED(k = fx_marshal_class(name));
     if (!k) sp_raise_cls("ArgumentError", sp_sprintf("undefined class/module %s", name));
     if (k->is_module) sp_raise_cls("ArgumentError", sp_sprintf("%s does not refer to class", name));
-    /* CRuby 4.0 loads no exception this way, whether or not it has the method */
-    if (fx_is_exc_class(k))
+    /* CRuby 4.0 loads no exception and no Set this way, whether or not it
+       has the method */
+    if (fx_is_exc_class(k) || fx_is_set_class(k))
       sp_raise_cls("TypeError", sp_sprintf("instance of %s needs to have method 'marshal_load'", k->name));
     if (k != L.object && (k->cls_id < FX_CLS_BASE || k->native))
       sp_raise_cls("ArgumentError", "unsupported user class in Marshal.load");
@@ -362,17 +472,32 @@ static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal d
 /* The name of a class or a module that Marshal.dump writes (`c`, `m`):
    NULL for one with no name of its own, with *shown the text of it. */
 static const char *fx_marshal_cls_name(sp_RbVal v, int *module, const char **shown) {
-  const FxClass *k = fx_class_value(v);
-  if (k->singleton) sp_raise_cls("TypeError", "singleton class can't be dumped");
-  *module = k->is_module;
-  *shown = k->name;
-  return k->anon || k->tmpname ? NULL : k->name;
+  const FxClass *k;
+  const char *name = NULL;
+  int singleton = 0, kernel = 1;
+  FX_HOOKED({
+    k = fx_class_value(v);
+    if (k) {
+      singleton = k->singleton;
+      kernel = fx_kernel_cls(k->cls_id);
+      *module = k->is_module;
+      *shown = k->name;
+      name = k->anon || k->tmpname ? NULL : k->name;
+    }
+  });
+  if (singleton) sp_raise_cls("TypeError", "singleton class can't be dumped");
+  /* the kernel knows which of its classes have no name: the id of one has a text here all the same,
+     or, for one that the kernel made at run time, no class */
+  if (kernel && fx_marshal_kernel.cls_name) return fx_marshal_kernel.cls_name(v, module, shown);
+  if (!k) sp_raise_cls("TypeError", "unsupported value for Marshal.dump");
+  return name;
 }
 
 static int fx_marshal_cls_of_name(const char *name, sp_RbVal *cls, int *module) {
   FxClass *k;
   FX_HOOKED(k = fx_marshal_class(name));
-  if (!k) return 0;
+  /* (the kernel knows a class that it named at run time) */
+  if (!k) return fx_marshal_kernel.cls_of_name ? fx_marshal_kernel.cls_of_name(name, cls, module) : 0;
   *cls = fx_class_box(k);
   *module = k->is_module;
   return 1;
@@ -400,8 +525,9 @@ static void fx_marshal_init(void) {
   if (!sp_marshal_v.raise) sp_marshal_v.raise = sp_marv_raise;
   sp_marshal_v.records = 1;
   sp_marshal_v.exceptions = 1;
-  if (!sp_marshal_v.cls_name) sp_marshal_v.cls_name = fx_marshal_cls_name;
-  if (!sp_marshal_v.cls_of_name) sp_marshal_v.cls_of_name = fx_marshal_cls_of_name;
+  /* (those of a kernel that uses Marshal know its own classes only) */
+  sp_marshal_v.cls_name = fx_marshal_cls_name;
+  sp_marshal_v.cls_of_name = fx_marshal_cls_of_name;
   sp_marshal_v.hash_kwflagged = fx_r2k_flagged;
   sp_marshal_v.hash_kwflag = fx_marshal_kwflag;
   sp_marshal_v.obj_dump = fx_marshal_obj_dump;

@@ -1,0 +1,47 @@
+u/b: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+u/b none: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+u/u: ["é"]
+u/ab: ["a"]
+u/broken: RegexpError: invalid multibyte character: /\xC3/
+b/u: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+b/b: ["\xC3"]
+b/a: ["a"]
+b/broken: RegexpError: invalid multibyte character: /\xC3/
+a/b: []
+a/u: []
+a/broken: RegexpError: invalid multibyte character: /\xC3/
+ab/u: []
+broken/a: ArgumentError: invalid byte sequence in UTF-8
+broken/u: ArgumentError: invalid byte sequence in UTF-8
+broken/broken: RegexpError: invalid multibyte character: /\xC3/
+broken/b: ArgumentError: invalid byte sequence in UTF-8
+empty/b: []
+empty/broken: RegexpError: invalid multibyte character: /\xC3/
+u/empty: ["", "", ""]
+u/empty b: ["", "", ""]
+broken/empty: ArgumentError: invalid byte sequence in UTF-8
+block: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+block ok: ["a"]
+block match: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+block value: Encoding::CompatibilityError: incompatible character encodings: BINARY (ASCII-8BIT) and UTF-8
+boxed: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+boxed block: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+boxed broken block: RegexpError: invalid multibyte character: /\xC3/
+boxed subject: Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
+force literal: [2, #<Encoding:BINARY (ASCII-8BIT)>]
+force read: 2
+force runtime re: 2
+force boxed str: 2
+force back: 1
+force rows: 2
+force same: 1
+text: RegexpError: invalid multibyte character: /a"\/
+	\xC3\u00E9/
+text kinds: RegexpError: invalid multibyte character: /\x01\x1B\xFF#\d\u3042/
+text astral: RegexpError: invalid multibyte character: /\u{1F600}\xC3/
+text overlong: RegexpError: invalid multibyte character: /\xC0\xAF/
+text surrogate: RegexpError: invalid multibyte character: /\xED\xA0\x80/
+text past the last: RegexpError: invalid multibyte character: /\xF4\x90\x80\x80/
+text cut: RegexpError: invalid multibyte character: /\xE3\x81a/
+text after backslash: RegexpError: invalid multibyte character: /\あ\xFF\\\xFF\/
+"invalid multibyte character: /a\\\xFFb\\\xE3\\x81/"

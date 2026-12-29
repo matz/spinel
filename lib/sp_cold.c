@@ -13,6 +13,9 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   /* statx / STATX_BTIME for File.birthtime on Linux */
 #endif
+#if defined(__APPLE__) && !defined(_DARWIN_UNLIMITED_SELECT)
+#define _DARWIN_UNLIMITED_SELECT
+#endif
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -48,6 +51,7 @@
 #include "sp_str.h"
 #include "sp_string.h"
 #include "sp_system.h" /* sp_last_status for backtick */
+#include "sp_sched.h"  /* SP_STACK_ASK */
 #include "sp_format.h" /* sp_float_to_rational for sp_float_denominator/numerator */
 #include <sys/select.h>  /* IO.select and the IO#wait_* readiness family */
 #include <poll.h>        /* POLLIN/POLLOUT for the scheduler park behind them */
@@ -357,6 +361,22 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
 #endif
   if (!home) home = "";
   if (!path) path = "";
+#if defined(_WIN32)
+  /* "C:x" starts at the base when the base is on drive C, else at the
+     working directory of drive C, as in CRuby */
+  if (sp_file_path_drive_rel(path)) {
+    const char *from = NULL;
+    if (base && base[0]) {
+      const char *b = sp_file_expand_path_tilde(base, NULL, tilde);
+      if (sp_file_path_root_len(b) == 3 && (b[0] | 32) == (path[0] | 32)) from = b;
+    }
+    char *dcwd = from ? NULL : sp_w32_drive_cwd(path[0]);
+    char root[4] = { path[0], ':', '/', 0 };
+    const char *r = sp_file_expand_path_tilde(path + 2, from ? from : dcwd ? dcwd : root, 0);
+    free(dcwd); free(hbuf); free(pbuf); free(bbuf);
+    return r;
+  }
+#endif
 
   /* raw, the path made absolute before it is normalized, is the parts
      joined. A ~user is looked up, and may raise, before anything is
@@ -371,7 +391,7 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
     parts[0] = home; parts[1] = path + 1;
   }
 #if defined(_WIN32)
-  else if (sp_file_path_root_len(path)) {   /* "/", or a drive's "C:/" */
+  else if (sp_file_path_root_len(path)) {   /* "/", a drive's "C:/" or a share's "//server/share/" */
 #else
   else if (path[0] == '/') {
 #endif
@@ -408,13 +428,22 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
   free(cwd);
 
 #if defined(_WIN32)
-  /* "/x" is the current drive's: Windows has no root above the drives */
+  /* "/x" is the current drive's (or share's): Windows has no root above
+     them. A path "/x" with a base on a drive or a share is on that one, as
+     in CRuby: a drive's path with no root ("D:base") names its drive too. */
   if (raw[0] == '/' && raw[1] != '/') {
-    char *drv = sp_file_getcwd();
-    if (sp_file_path_root_len(drv) == 3) {
-      char d[3] = { drv[0], ':', 0 };
-      const char *dp[2] = { d, raw };
-      char *t = sp_file_path_cat(dp, 2);
+    int own = path[0] == '/' && base && (sp_file_path_root_len(base) > 1 || sp_file_path_drive_rel(base));
+    char *drv = own ? NULL : sp_file_getcwd();
+    const char *from = own ? base : drv;
+    size_t rn = sp_file_path_root_len(from), k = 0;
+    if (sp_file_path_drive_rel(from)) k = 2;   /* "D:" */
+    else if (rn > 1) k = rn - (SP_FILE_PATH_SEP(from[rn - 1]) ? 1 : 0);   /* "C:", "//server/share" */
+    if (k) {
+      size_t rl = strlen(raw);
+      char *t = (char *)malloc(k + rl + 1);
+      if (!t) sp_oom_die();
+      memcpy(t, from, k);
+      memcpy(t + k, raw, rl + 1);
       free(raw);
       raw = t;
     }
@@ -426,12 +455,14 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
      output back to where the last kept segment began: its '/', or the
      root's end. */
   size_t rawlen = strlen(raw);
-  char *out = sp_str_alloc(rawlen + 1);
+  char *out = sp_str_alloc(rawlen + 2);   /* (+1: the separator after a share's root that raw leaves out) */
   size_t olen = 0;
 #if defined(_WIN32)
-  /* a drive's root ("C:/") as it is, then the segments */
+  /* a drive's root ("C:/") or a share's ("//server/share/") as it is,
+     then the segments */
   size_t rootn = sp_file_path_root_len(raw);
-  if (rootn > 1) { memcpy(out, raw, rootn - 1); olen = rootn - 1; }
+  int share = rootn > 2 && raw[0] == '/' && raw[1] == '/';
+  if (rootn > 1) { olen = rootn - (raw[rootn - 1] == '/' ? 1 : 0); memcpy(out, raw, olen); }
   out[olen++] = '/';
   const char *p = raw + rootn;
 #else
@@ -458,6 +489,9 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
     }
     p = q;
   }
+#if defined(_WIN32)
+  if (share && olen == root_end) olen--;   /* a share's root alone is "//server/share" */
+#endif
   out[olen] = 0;
   sp_str_set_len(out, olen);
   free(raw);
@@ -898,8 +932,9 @@ static int sp_glob_disk_name(const char *path, char *out, size_t cap) { (void)pa
 #endif
 
 static void sp_glob_push(sp_StrArray *a, const char *path) {
-  char *copy = sp_str_alloc(strlen(path));
-  strcpy(copy, path);
+  size_t len = strlen(path);
+  char *copy = sp_str_alloc(len);
+  memcpy(copy, path, len + 1);
   sp_StrArray_push_e(a, sp_String_new_shared(copy));
 }
 
@@ -1083,12 +1118,15 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
     for (int i = first; i < g->ncomp; i++) n += strlen(g->comps[i]) + 1;
     char *rest = (char *)malloc(n);
     if (!rest) sp_oom_die();
-    rest[0] = 0;
+    size_t pos = 0;
     for (int i = first; i < g->ncomp; i++) {
-      if (i > first) strcat(rest, "/");
-      strcat(rest, g->comps[i]);
+      if (i > first) rest[pos++] = '/';
+      size_t clen = strlen(g->comps[i]);
+      memcpy(rest + pos, g->comps[i], clen);
+      pos += clen;
     }
-    if (g->dir_only) strcat(rest, "/");
+    if (g->dir_only) rest[pos++] = '/';
+    rest[pos] = '\0';
     sp_glob_brace_ctx b = { g, fsdir, outpath, skipdot, known };
     (void)sp_brace_expand(rest, 1, 0, sp_glob_brace_each, &b);
     free(rest);
@@ -1297,9 +1335,16 @@ static void sp_dir_glob_one(const char *pattern, const char *base, sp_StrArray *
 #if defined(_WIN32)
   size_t rootn = sp_file_path_root_len(buf);
   int absolute = rootn > 0;
-  /* the root a walk starts from: "/", or a drive's "C:/" */
-  char root[4] = "/";
-  if (rootn > 1) { memcpy(root, buf, rootn); root[rootn] = 0; root[rootn - 1] = '/'; }
+  /* the root a walk starts from: "/", a drive's "C:/", or a share's
+     "//server/share/", with slashes */
+  char root[sizeof buf + 1] = "/";
+  if (rootn > 1) {
+    size_t k = rootn;
+    memcpy(root, buf, k);
+    if (!SP_FILE_PATH_SEP(root[k - 1])) root[k++] = '/';
+    root[k] = 0;
+    for (char *c = root; *c; c++) if (*c == '\\') *c = '/';
+  }
   char *p = buf + rootn;
 #else
   int absolute = (buf[0] == '/');
@@ -2886,6 +2931,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
    "not found" and the answer was "". */
 extern const char *sp_errno_class_name(int e);   /* lib/sp_exc.c: the Errno:: class for a C errno */
 const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
+  SP_STACK_ASK(2048);
   int via_shell = sp_cmdline_shell_p(cmd);
   char **words = NULL;
   if (!via_shell) {
@@ -3030,8 +3076,9 @@ static sp_StrArray *sp_dir_entries_bin(const char *path, int children, int bin) 
     const char *name = e->d_name;
     if (children && name[0] == '.' &&
         (name[1] == 0 || (name[1] == '.' && name[2] == 0))) continue;
-    char *copy = sp_str_alloc(strlen(name));
-    strcpy(copy, name);
+    size_t nlen = strlen(name);
+    char *copy = sp_str_alloc(nlen);
+    memcpy(copy, name, nlen + 1);
     if (bin) sp_str_mark_binary(copy);
     sp_StrArray_push_e(a, sp_String_new_shared(copy));
   }
@@ -3476,6 +3523,7 @@ static void sp_bt_exe_find(const char *name) {
     if (!realpath(name, sp_bt_exe_path)) sp_bt_exe_path[0] = 0;
     return;
   }
+  size_t nlen = strlen(name);
   /* execvp's search: an empty component (leading, trailing or doubled colon) is the current directory, and a
      directory or other non-regular file named name is passed over */
   const char *envpath = getenv("PATH");   /* unset: execvp searches _PATH_DEFPATH */
@@ -3486,10 +3534,10 @@ static void sp_bt_exe_find(const char *name) {
     size_t dlen = len ? len : 1;
     char cand[PATH_MAX];
     struct stat st;
-    if (dlen + 1 + strlen(name) < sizeof cand) {
+    if (dlen + 1 + nlen < sizeof cand) {
       memcpy(cand, dir, dlen);
       cand[dlen] = '/';
-      strcpy(cand + dlen + 1, name);
+      memcpy(cand + dlen + 1, name, nlen + 1);
       if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) && access(cand, X_OK) == 0 && realpath(cand, sp_bt_exe_path)) return;
     }
     path = end ? end + 1 : NULL;
@@ -4354,6 +4402,7 @@ sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
    world while we wait, like a `blocking: true` FFI call, and the GC
    doesn't wait for us. EINTR retries instead of failing. */
 sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
+  SP_STACK_ASK(2048);
   int fd = sp_io_fd_use(f);
   int r;
   if (op & LOCK_NB) {
@@ -4420,6 +4469,7 @@ int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf) {
     return -1;
   }
 #endif
+  SP_STACK_ASK(2048);
   int fd = sp_io_fd_use(f);
   /* a request may wait (TIOCDRAIN), so a GC goes on without this thread, as in flock */
   int others = sp_sched_other_threads_live();
@@ -4538,20 +4588,37 @@ const char *sp_file_realdirpath(const char *path) { sp_file_path_nil(path);
   const char *p = path ? path : "";
   char buf[4096];
   if (realpath(p, buf)) return sp_sprintf("%s", buf);
+  char dir[4096];
+#if defined(_WIN32)
+  /* "\" separates too, and the directory of a name just under a root is
+     the root: that of "C:/x" is "C:/", not "C:" (the working directory of
+     drive C) */
+  size_t rootn = sp_file_path_root_len(p);
+  const char *slash = NULL;
+  for (const char *q = p + rootn; *q; q++) if (*q == '/' || *q == '\\') slash = q;
+  const char *base = slash ? slash + 1 : p + rootn;
+  if (slash) snprintf(dir, sizeof dir, "%.*s", (int)(slash == p ? 1 : slash - p), p);   /* ("\x": "\") */
+  else if (rootn) snprintf(dir, sizeof dir, "%.*s", (int)rootn, p);
+  else snprintf(dir, sizeof dir, ".");
+#else
   const char *slash = strrchr(p, '/');
   const char *base = slash ? slash + 1 : p;
-  char dir[4096];
   if (!slash) snprintf(dir, sizeof dir, ".");
   else if (slash == p) snprintf(dir, sizeof dir, "/");
   else snprintf(dir, sizeof dir, "%.*s", (int)(slash - p), p);
+#endif
   if (!realpath(dir, buf))
     sp_file_raise_errno("realpath_rec", dir);
   if (!*base || strcmp(base, ".") == 0) return sp_sprintf("%s", buf);
-  if (strcmp(buf, "/") == 0) return sp_sprintf("/%s", base);
+  /* a root ("/", or "C:/" on Windows) ends with its separator */
+  size_t bl = strlen(buf);
+  if (bl && buf[bl - 1] == '/') return sp_sprintf("%s%s", buf, base);
   return sp_sprintf("%s/%s", buf, base);
 }
 #if defined(_WIN32)
-sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); return sp_file_path_root_len(path) > 0; }  /* "/", "C:/" */
+/* "C:/" or "//server/share": "/x" is not, as in CRuby, since it names a
+   different file on each drive */
+sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); return sp_file_path_root_len(path) > 1; }
 #else
 sp_bool sp_file_absolute_path_p(const char *path) { sp_file_path_nil(path); return path && path[0] == '/'; }  /* (#2988) */
 #endif
@@ -4723,6 +4790,7 @@ static int sp_fifo_opened(int fd) {
    anyway. With one alive the thread sleeps until the descriptor turns
    readable (below). */
 static int sp_fifo_open_read(const char *path, int fl, int perm) {
+  SP_STACK_ASK(2048);
   if (!sp_sched_other_threads_live()) {
     /* (a trap proc runs while the open waits, and the default SIGINT /
        SIGTERM raises in it: SP_SIG_TRAPWAIT) */
@@ -4815,6 +4883,7 @@ int sp_open_fifo_aware(const char *path, int fl, int perm) {
   if (stat(path, &st) != 0 || !S_ISFIFO(st.st_mode) || (fl & O_NONBLOCK))
     return open(path, fl, (mode_t)perm);
   if ((fl & O_ACCMODE) == O_RDONLY) return sp_fifo_open_read(path, fl, perm);
+  SP_STACK_ASK(2048);
   for (int spans = 0;; spans = 1) {
     int fd = open(path, fl | O_NONBLOCK, (mode_t)perm);
     if (fd >= 0) {
@@ -5390,24 +5459,29 @@ sp_bool sp_file_zero(const char *path) { sp_file_path_nil(path);
 const char *sp_file_dirname(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   size_t len = strlen(path);
   while (len > 1 && SP_DIRNAME_SEP(path[len - 1])) len--;
+#if defined(_WIN32)
+  /* A drive's root ("C:/", "C:/x") or a share's ("//server/share",
+     "//server/share/x") is the dirname of the root and of a name just
+     under it, spelled as File.expand_path spells the root alone. */
+  size_t rn = sp_file_path_root_len(path), rshown = sp_file_path_root_shown(path, rn);
+#define SP_DIRNAME_ROOT() do { char *r = sp_str_alloc((sp_int)rshown); memcpy(r, path, rshown); r[rshown] = 0; return r; } while (0)
+  if (rn > 1 && len <= rn) SP_DIRNAME_ROOT();
+#endif
   const char *s = NULL;
   for (size_t i = len; i > 0; i--) if (SP_DIRNAME_SEP(path[i - 1])) { s = path + i - 1; break; }
   if (!s) {
 #if defined(_WIN32)
-    /* a drive's root ("C:/", "C://") has only the separators the loop above
-       passed over: the dirname is the root itself */
-    size_t rn = sp_file_path_root_len(path);
-    if (rn > 1) { char *r = sp_str_alloc((sp_int)rn); memcpy(r, path, rn); r[rn] = 0; return r; }
+    /* "C:x" is in the working directory of drive C: "C:." */
+    if (sp_file_path_drive_rel(path)) { char *r = sp_str_alloc(3); r[0] = path[0]; r[1] = ':'; r[2] = '.'; r[3] = 0; return r; }
 #endif
     char *r = sp_str_alloc(1); r[0] = '.'; r[1] = 0; return r;
   }
   while (s > path && SP_DIRNAME_SEP(s[-1])) s--;
-  if (s == path) { char *r = sp_str_alloc(1); r[0] = '/'; r[1] = 0; return r; }
 #if defined(_WIN32)
-  /* the separator of a drive's root ("C:/x") stays: the dirname is the root */
-  { size_t rn = sp_file_path_root_len(path);
-    if (rn > 1 && (size_t)(s - path) < rn) { char *r = sp_str_alloc((sp_int)rn); memcpy(r, path, rn); r[rn] = 0; return r; } }
+  if (rn > 1 && (size_t)(s - path) < rn) SP_DIRNAME_ROOT();
+#undef SP_DIRNAME_ROOT
 #endif
+  if (s == path) { char *r = sp_str_alloc(1); r[0] = '/'; r[1] = 0; return r; }
   size_t n = (size_t)(s - path);
   char *buf = sp_str_alloc(n);
   memcpy(buf, path, n); buf[n] = 0;
@@ -5741,6 +5815,14 @@ sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth
   e->insp_nargs = nargs;
   e->insp_meth = meth;
   return e;
+}
+/* e, which a blockless call on v's member Array answered, inspects as the call on v, with the arguments e shows */
+sp_Enumerator *sp_enum_over(sp_Enumerator *e, sp_RbVal v) {
+  if (!e) return e;
+  if (e->insp_meth) { sp_gc_wb((void *)e); e->insp_src = v; return e; }
+  const char *m = e->meth ? e->meth : SPL("each");
+  if (strcmp(m, "each_with_object") == 0) return sp_enum_set_insp(e, v, m, 1, e->gen_result);   /* (its memo, as it is now) */
+  return sp_enum_set_insp(e, v, m, 0, sp_box_nil());
 }
 /* Recognize the annotated materialized walks in the existing return
    dispatch; an inspect label must not turn a supported walk into an error. */
@@ -8031,6 +8113,7 @@ void sp_sig_threads_default(void (*raiser)(int)) {
   }
 }
 sp_RbVal sp_signal_trap(sp_RbVal sig, sp_RbVal handler) {SP_GC_ROOT_RBVAL(sig);SP_GC_ROOT_RBVAL(handler);
+  SP_STACK_ASK(4096);   /* (it can start the trap thread) */
   int no = sp_signal_resolve(sig);
   if (no == SIGKILL || no == SIGSTOP)
     sp_raise_cls("Errno::EINVAL",
@@ -8636,16 +8719,20 @@ void sp_range_fend_max_raise(sp_Range r) {
 const char *sp_range_inspect(sp_Range r) {
   if (r.nobeg && r.noend)
     return r.excl ? (&("\xff" "nil...nil")[1]) : (&("\xff" "nil..nil")[1]);
-  return sp_range_str(r);
+  return sp_range_str_raw(r);
 }
-const char *sp_range_str(sp_Range r) {
+/* Range#to_s by the bounds' own digits (sp_range_str asks a reopened
+   Integer#to_s first); also the text of a RangeError, which CRuby writes
+   by inspect */
+const char *sp_range_str_raw(sp_Range r) {
   if (r.fe) {
     const char *dots = r.fe == 2 ? "..." : "..";
     return r.nobeg ? sp_sprintf("%s%s", dots, sp_float_to_s(r.fend))
                    : sp_sprintf("%lld%s%s", (long long)r.first, dots, sp_float_to_s(r.fend));
   }
   const char *dots = r.excl ? "..." : "..";
-  if (r.nobeg && r.noend) return dots;
+  /* (a marked literal: a caller may read its byte length) */
+  if (r.nobeg && r.noend) return r.excl ? SPL("...") : SPL("..");
   if (r.nobeg) return sp_sprintf("%s%lld", dots, (long long)r.last);
   if (r.noend)  return sp_sprintf("%lld%s", (long long)r.first, dots);
   return sp_sprintf("%lld%s%lld", (long long)r.first, dots, (long long)r.last);
@@ -10647,40 +10734,128 @@ sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind) {SP_GC_ROOT(
     timeout = sp_io_trap_left(timeout, until);
   }
 }
-/* IO#wait's readiness: which of the IO::READABLE (1), PRIORITY (2) and
-   WRITABLE (4) bits hold once one of `events` does or the descriptor has an
-   error or a hang-up, or -1 at the timeout. As CRuby reads poll(2), an error
-   is readable and writable and a hang-up readable, asked for or not. The
-   wait itself is sp_io_wait_events's where that has a kind for the events,
-   and a poll after it reads the bits; when another thread took what was
-   ready meanwhile, the rest of the timeout is waited. */
-int sp_io_wait_mask(sp_File *f, double timeout, int events) {SP_GC_ROOT(f);
-  int kind = events == 1 ? 0 : events == 4 ? 1 : events == 5 ? 3 : -1;
+static int sp_io_wait_mask_once(int fd, int events, double timeout, double *until, int *intr) {
+  *intr = 0;
 #ifdef __APPLE__
-  if (events == 2) return sp_io_wait_events(f, timeout, 2) ? 2 : -1;   /* (POLLPRI: see above) */
+  /* select(2) is used for IO::PRIORITY on macOS because poll(2) sets POLLPRI
+     for ordinary readable pipe bytes. For fd >= FD_SETSIZE, allocate dynamic
+     bitmasks (enabled by _DARWIN_UNLIMITED_SELECT). */
+  if (events & 2) {
+    if (fd < 0) sp_raise_cls("IOError", "select failed");
+    if (fd < FD_SETSIZE) {
+      fd_set rs, ws, es;
+      FD_ZERO(&rs); FD_ZERO(&ws); FD_ZERO(&es);
+      if (events & 1) FD_SET(fd, &rs);
+      if (events & 4) FD_SET(fd, &ws);
+      FD_SET(fd, &es);
+      int n = sp_io_select_timed(fd + 1, &rs, &ws, &es, timeout, until);
+      if (n < 0 && errno == EINTR) { *intr = 1; return -1; }
+      if (n < 0) sp_raise_cls("IOError", "select failed");
+      if (n == 0) return -1;
+      return (FD_ISSET(fd, &rs) ? 1 : 0) | (FD_ISSET(fd, &es) ? 2 : 0) | (FD_ISSET(fd, &ws) ? 4 : 0);
+    }
+    size_t nwords = ((size_t)fd / 32u) + 1u;
+    int32_t *buf = (int32_t *)calloc(3u * nwords, sizeof(int32_t));
+    if (!buf) sp_raise_cls("NoMemoryError", "failed to allocate select set");
+    int32_t *rs = (events & 1) ? buf : NULL;
+    int32_t *ws = (events & 4) ? (buf + nwords) : NULL;
+    int32_t *es = buf + 2u * nwords;
+    size_t word = (size_t)fd / 32u;
+    int32_t bit = (int32_t)((uint32_t)1u << ((unsigned)fd & 31u));
+    double deadline = sp_io_now() + timeout;
+    int n, saved_errno = 0;
+    for (;;) {
+      if (rs) rs[word] = bit;
+      if (ws) ws[word] = bit;
+      es[word] = bit;
+      int capped = 0;
+      struct timeval tv, *tvp;
+      sp_io_sel_timeout(timeout < 0.0 ? -1.0 : sp_io_left(deadline, &capped), &tv, &tvp);
+      n = SP_SIG_BLOCKING(select(fd + 1, (fd_set *)rs, (fd_set *)ws, (fd_set *)es, tvp));
+      saved_errno = errno;
+      if (n == 0 && capped) continue;
+      *until = deadline;
+      break;
+    }
+    int m = n > 0 ? (((rs && (rs[word] & bit)) ? 1 : 0) | ((es[word] & bit) ? 2 : 0) |
+                     ((ws && (ws[word] & bit)) ? 4 : 0))
+                  : -1;
+    free(buf);
+    if (n < 0 && saved_errno == EINTR) { *intr = 1; return -1; }
+    if (n < 0) sp_raise_cls("IOError", "select failed");
+    return m;
+  }
 #endif
+  struct pollfd pf;
+  pf.fd = fd; pf.revents = 0;
+  pf.events = (short)((events & 1 ? POLLIN : 0) | (events & 2 ? POLLPRI : 0) | (events & 4 ? POLLOUT : 0));
+  int n = sp_io_poll_timed(&pf, 1, timeout, until);
+#ifdef __APPLE__
+  /* a write to a pipe or a socket whose other end is closed does not block,
+     and poll(2) returns POLLHUP alone; CRuby uses select(2) here, which marks
+     the descriptor writable for the requested read/write bits. */
+  if (n > 0 && (pf.revents & POLLHUP)) return ((events & 5) | (pf.revents & POLLPRI ? 2 : 0));
+#endif
+  if (n > 0)
+    return (pf.revents & (POLLIN | POLLHUP | POLLERR) ? 1 : 0) | (pf.revents & POLLPRI ? 2 : 0) |
+           (pf.revents & (POLLOUT | POLLERR) ? 4 : 0);
+  if (n < 0 && errno == EINTR) { *intr = 1; return -1; }
+  if (n < 0) sp_raise_cls("IOError", "select failed");
+  return -1;
+}
+/* IO#wait's readiness: returns the bitmask of IO::READABLE (1), PRIORITY (2)
+   and WRITABLE (4) once one of `events`, an error or a hang-up is ready, or
+   -1 at the timeout. Masks covered by sp_io_wait_events wait there first;
+   masks with IO::PRIORITY (or outside read/write) sleep in the scheduler
+   (park) in 10ms slices under SP_THREADS so other green threads can run. */
+int sp_io_wait_mask(sp_File *f, double timeout, int events) {SP_GC_ROOT(f);
+  int rw = events & 5;
+  int kind = !(events & 2) ? (rw == 1 ? 0 : rw == 4 ? 1 : rw == 5 ? 3 : -1) : -1;
   double end = sp_io_now() + timeout, left = timeout;
   for (;;) {
     int waited = kind >= 0 && left != 0.0;
     if (waited && !sp_io_wait_events(f, left, kind)) return -1;
     SP_IO_OPEN(f);
-    struct pollfd pf;
-    pf.fd = sp_io_readiness_fd(f, NULL); pf.revents = 0;
-    pf.events = (short)((events & 1 ? POLLIN : 0) | (events & 2 ? POLLPRI : 0) | (events & 4 ? POLLOUT : 0));
+    int fd = sp_io_readiness_fd(f, NULL);
     double until;
-    int n = sp_io_poll_timed(&pf, 1, waited ? 0.0 : left, &until);
-#ifdef __APPLE__
-    /* a write to a pipe or a socket whose other end is closed does not block,
-       and poll(2) reports the hang-up alone for it; CRuby asks select(2) here,
-       which answers it is writable, and only of the events asked for */
-    if (n > 0 && (pf.revents & POLLHUP)) return ((events & 5) | (pf.revents & POLLPRI ? 2 : 0));
+    int intr = 0;
+#ifdef SP_THREADS
+    if (kind < 0 && left != 0.0) {
+      int m = sp_io_wait_mask_once(fd, events, 0.0, &until, &intr);
+      if (m >= 0) return m;
+      if (intr) {
+        sp_sig_after_wait();
+        if (timeout >= 0.0) { left = end - sp_io_now(); if (left < 0.0) left = 0.0; }
+        continue;
+      }
+      double slice = (left < 0.0 || left > 0.01) ? 0.01 : left;
+      short park_ev = (short)((events & 1 ? POLLIN : 0) | (events & 4 ? POLLOUT : 0));
+      if (park_ev) {
+        extern int sp_sched_wait_io_timeout_unless(int, short, double, const unsigned char *);
+        (void)sp_sched_wait_io_timeout_unless(fd, park_ev, slice, &f->closed);
+      } else {
+        sp_sched_sleep(slice);
+      }
+      if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
+        sp_raise_cls("IOError", "stream closed in another thread");
+      if (timeout >= 0.0) {
+        left = end - sp_io_now();
+        if (left <= 0.0) {
+          SP_IO_OPEN(f);
+          fd = sp_io_readiness_fd(f, NULL);
+          int last = sp_io_wait_mask_once(fd, events, 0.0, &until, &intr);
+          if (last >= 0) return last;
+          if (intr) sp_sig_after_wait();
+          return -1;
+        }
+      }
+      continue;
+    }
 #endif
-    if (n > 0)
-      return (pf.revents & (POLLIN | POLLHUP | POLLERR) ? 1 : 0) | (pf.revents & POLLPRI ? 2 : 0) |
-             (pf.revents & (POLLOUT | POLLERR) ? 4 : 0);
-    if (n < 0 && errno != EINTR) sp_raise_cls("IOError", "select failed");
-    if (n == 0 && !waited) return -1;
-    if (n < 0) sp_sig_after_wait();
+    int m = sp_io_wait_mask_once(fd, events, waited ? 0.0 : left, &until, &intr);
+    if (m >= 0) return m;
+    if (!intr && !waited) return -1;
+    if (intr) sp_sig_after_wait();
     if (timeout >= 0.0) { left = end - sp_io_now(); if (left < 0.0) left = 0.0; }
   }
 }
@@ -10690,6 +10865,7 @@ int sp_io_wait_mask(sp_File *f, double timeout, int events) {SP_GC_ROOT(f);
    "watch nothing", so all three nil is just a sleep. */
 sp_File *(*sp_user_to_io_hook)(sp_RbVal) = NULL;
 sp_bool (*sp_user_write_hook)(sp_RbVal, int, sp_RbVal *) = NULL;
+sp_bool (*sp_native_write_through)(sp_int) = NULL;
 static sp_File *sp_select_io_of(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) return (sp_File *)v.v.p;
   /* A user object that answers #to_io names the handle to wait on -- CRuby
@@ -11804,7 +11980,13 @@ static const char *sp_enc_bytes_desc(const char *p, size_t n) {
                   : c == '\r' ? "\\r" : c == '\f' ? "\\f" : c == '\v' ? "\\v" : c == '\a' ? "\\a"
                   : c == '\b' ? "\\b" : c == 27 ? "\\e" : NULL;
     if (e) { memcpy(out + o, e, 2); o += 2; }
-    else if (c < 0x20 || c >= 0x7F) o += (size_t)sprintf(out + o, "\\x%02X", c);
+    else if (c < 0x20 || c >= 0x7F) {
+      static const char hex[] = "0123456789ABCDEF";
+      out[o++] = '\\';
+      out[o++] = 'x';
+      out[o++] = hex[c >> 4];
+      out[o++] = hex[c & 0xF];
+    }
     else out[o++] = (char)c;
   }
   out[o++] = '"';
@@ -12302,6 +12484,7 @@ static inline uint32_t sp_dsym_hash(const char *s, size_t n) {
    whose hash matched. A static slot holds the name's hash in its high half
    and its id + 1 in its low half (0 is empty); the compiler laid the table
    out at most half full, so every probe ends at an empty slot. */
+int sp_dsym_first = INT_MAX;
 sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
   uint32_t h = sp_dsym_hash(s, n);
   if (t->htab) {
@@ -12317,6 +12500,7 @@ sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
     }
   }
   int f = sp_dsym_find(t, s, n, h);
+  __atomic_store_n(&sp_dsym_first, t->base, __ATOMIC_RELAXED);
   return (sp_sym)(t->base + (f >= 0 ? f : sp_dsym_add(t, s, n, h)));
 }
 

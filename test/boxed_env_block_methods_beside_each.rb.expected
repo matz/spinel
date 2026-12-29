@@ -1,0 +1,31 @@
+["A", "1"]
+["B", "2"]
+true
+5
+["A", "1"]
+["B", "2"]
+true
+["A", "B"]
+true
+true
+true
+["A", "1"]
+["B", "2"]
+true
+5
+["A", "1"]
+["B", "2"]
+true
+["A", "B"]
+true
+true
+true
+[1, nil]
+false
+5
+[3, 4]
+false
+[1]
+true
+true
+false

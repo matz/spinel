@@ -20,7 +20,7 @@ puts LibC.getpid
 Compile and run:
 
 ```sh
-./spinel prog.rb && ./prog
+bin/spinel prog.rb && ./prog
 ```
 
 `libc` and `libm` are always linked; anything else needs `ffi_lib`.
@@ -29,6 +29,8 @@ Compile and run:
 
 All FFI declarations go inside a `module` body. The module name becomes
 the namespace for the functions (`RAY.InitWindow`, `LibC.strlen`, …).
+Inside the module's singleton methods, `strlen(s)` and `self.strlen(s)`
+also work. A Ruby method defined on the module takes precedence.
 
 ### `ffi_lib "name"`
 

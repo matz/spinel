@@ -178,6 +178,7 @@ static int emit_mod_simple_arm(Compiler *c, const ModArm *arm, const int *argv, 
    resolved, so a grouped filename is opened once and the slots share one
    file offset. */
 static void emit_spawn_fd_options(Buf *b, int tkv, int tfd, int tth, int topts, int town) {
+  buf_puts(b, " sp_command_ask(); ");
   for (int i = 0; i < 3; i++) {
     buf_printf(b,
       "{ sp_RbVal _t%d; sp_bool _t%d; int _prior; sp_RbVal _o = _t%d; int *_ow = _t%d; "
@@ -2444,6 +2445,16 @@ static int emit_addrinfo_cmethod(Compiler *c, const char *name, int argc, const 
   if (!arm) return 0;
   switch (arm->op) {
   case AIOP_TCP_UDP:
+    /* (a port that is no Integer: a service's name, digits or nil. The host's bytes are read after the port's
+       expression, which may change the String) */
+    if (repr_as_ty(c, argv[1]) != TY_INT || nt_kind(c->nt, argv[1]) != NK_IntegerNode) {
+      int th = ++g_tmp, tp = ++g_tmp;
+      buf_puts(b, "({ ");
+      emit_root_boxed_node(c, argv[0], th, " ", b);
+      emit_root_boxed_node(c, argv[1], tp, " ", b);
+      buf_printf(b, "sp_addrinfo_resolve_port(sp_poly_arg_str_chk(_t%d), _t%d, sp_sock_const(\"%s\")); })", th, tp, arm->fn);
+      return 1;
+    }
     buf_puts(b, "sp_addrinfo_resolve("); emit_str_expr(c, argv[0], b); buf_puts(b, ", ");
     emit_int_expr(c, argv[1], b);
     buf_printf(b, ", sp_sock_const(\"%s\"))", arm->fn);

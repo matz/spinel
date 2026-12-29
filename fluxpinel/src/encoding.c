@@ -46,12 +46,22 @@ static int fx_encoding_const(FxClass *enc, sp_sym name, sp_RbVal *out) {
   const char *c = sp_sym_to_s(name);
   sp_RbVal v = sp_box_nil();
   /* the Unicode version of the tables of the runtime (lib/regexp/unicase.h) */
-  if (!strcmp(c, "UNICODE_VERSION")) v = fx_frozen_cstr("17.0.0");
+  if (!strcmp(c, "UNICODE_VERSION")) {
+    if (fx_unicode_version.tag == SP_TAG_NIL) fx_unicode_version = fx_frozen_cstr("17.0.0");
+    v = fx_unicode_version;
+  }
   for (int i = 0; v.tag == SP_TAG_NIL && fx_enc_names[i][0]; i++)
     if (fx_enc_const_of(fx_enc_names[i][0], c)) v = sp_encoding_find(sp_box_str_fresh(fx_enc_names[i][0]));
   if (v.tag == SP_TAG_NIL) return 0;
   SP_GC_ROOT_RBVAL(v);
-  fx_const_set(enc, name, v);
+  if (!enc->frozen) {
+    fx_const_set(enc, name, v);
+    FxConst *k = fx_const_own(enc, name);
+    if (k) {
+      k->at = NULL;
+      if (k->loading) k->loading->c.at = NULL;
+    }
+  }
   *out = v;
   return 1;
 }

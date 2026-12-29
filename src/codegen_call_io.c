@@ -1606,8 +1606,9 @@ static void emit_poly_io_desc_ctrl(Compiler *c, int id, const NodeTable *nt, con
   for (int ai = first_int; ai < argc && dc->op != DESC_IOCTL; ai++)
     if (theld[ai] && ai == 0 && offt)
       buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk_w(_t%d, 2); ", targ[ai], theld[ai]);
-    else if (theld[ai])
-      buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); ", targ[ai], theld[ai]);
+    else if (theld[ai])   /* (sysseek's second may be :SET, :CUR or :END) */
+      buf_printf(b, "sp_int _t%d = %s(_t%d); ", targ[ai],
+                 ai == 1 && dc->op == DESC_SYSSEEK ? "sp_io_whence" : "sp_poly_arg_int_chk", theld[ai]);
   switch (dc->op) {
   case DESC_POS_SET: case DESC_LINENO_SET: {
     int po = repr_opt_producer(c, id);

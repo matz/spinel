@@ -505,6 +505,8 @@ static const BuiltinOp bop_rows[] = {
     BOP_K(TY_STR_INT_HASH) | BOP_K(TY_STR_STR_HASH) | BOP_K(TY_INT_INT_HASH) | BOP_K(TY_INT_STR_HASH) |
     BOP_K(TY_SYM_POLY_HASH) | BOP_K(TY_STR_POLY_HASH) | BOP_K(TY_POLY_POLY_HASH), 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, TY_POLY, BOPE_CONV_USER_OK, "sp_poly_blk_conv", 0, 0, BOPF_INTERNAL },
+  /* (p's text for an object of the program's in $stdout: desugar_std_stream_bare_output) */
+  { BOP_KERNEL, "__p_line_to", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_poly_p_line_to($b0, $b1)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__mm_recv_desc", 1, 1, BF_NONE, TY_STRING, BOPE_TEMPLATE, "sp_nomethod_recv_desc($b0)", 0, 0, BOPF_INTERNAL },
   /* (an object with a singleton class, as a NoMethodError names it: `#<K:0x...>`) */
   { BOP_KERNEL, "__mm_obj_desc", 1, 1, BF_NONE, TY_STRING, BOPE_TEMPLATE, "sp_obj_to_s_fallback($b0)", 0, 0, BOPF_INTERNAL },
@@ -718,6 +720,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_ADDRINFO, "family_addrinfo", 3, 3, BF_ANY, TY_ADDRINFO, BOPE_TEMPLATE, "($j2sp_addrinfo_family(($r), $b0, $b1, 3))", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "ip_unpack", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_addrinfo_ip_unpack($r)", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "ipv6_to_ipv4", 0, 0, BF_ANY, TY_POLY, BOPE_TEMPLATE, "sp_addrinfo_ipv6_to_ipv4($r)", 0, 0, 0, 0, "socket" },
+  { TY_ADDRINFO, "marshal_dump", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_addrinfo_mdump($r)", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "canonname", 0, 0, BF_ANY, TY_STRING, BOPE_TEMPLATE, "($r)->canonname", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "getnameinfo", 0, 0, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), sp_box_nil())", 0, 0, 0, 0, "socket" },
   { TY_ADDRINFO, "getnameinfo", 1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE, "sp_sock_getnameinfo(sp_box_addrinfo($r), $b0)", 0, 0, 0, 0, "socket" },
@@ -2206,7 +2209,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "fdatasync",      0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "getbyte",        0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "sysseek",        1,   1, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_sysseek($r, $o0, 0)", TY_UNKNOWN },
-  { TY_IO, "sysseek",        2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_sysseek($r, $o0, $i1)", TY_UNKNOWN },
+  { TY_IO, "sysseek",        2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_sysseek($r, $o0, sp_io_whence($b1))", TY_UNKNOWN },
   { TY_IO, "sysseek",        0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "size",           0,   0, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_oint_arg(sp_stat_size($r))", TY_UNKNOWN },  /* nil only when the stat failed */
   { TY_IO, "size",           0, 127, BF_ANY, TY_INT,      BOPE_NONE },

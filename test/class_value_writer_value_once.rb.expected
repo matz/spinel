@@ -1,0 +1,114 @@
+map a V0
+map b V0
+map a V1
+map b V1
+map a V2
+map b V2
+{a: [1], b: [2]}
+{a: [1], b: [2]}
+{a: [1], b: [2]}
+{a: [1, 9], b: [2]}
+sssllrr
+sssllrr
+sssllrr
+[6, "aaa-bbb", 1.25]
+[7, "aaaa-bbbb", 1.5]
+[8, "aaaaa-bbbbb", 1.75]
+which
+made Integer
+1
+which
+made NilClass
+nil
+which
+made String
+"ab"
+which
+made Float
+4.5
+which
+made Array
+[4, "x"]
+which
+made Hash
+{5 => :v}
+which
+made Range
+1..6
+which
+made Symbol
+:s7
+which
+made Proc
+9
+which
+nil value
+nil
+which
+"t10"
+which
+made Class
+String
+which
+V0
+which
+made TrueClass
+true
+which
+made Integer
+2
+which
+made Cell
+15
+which
+made Rational
+(16/3)
+Rational
+nil
+#<struct Cell a=15>
+which
+made Integer
+which
+which
+made String
+which
+which
+made Integer
+which
+made Integer
+which
+which
+made String
+which
+which
+made Integer
+[5, "N3!", 1.5]
+[8, "N6!", 3.0]
+5
+"N6!"
+which
+which
+["invalid value for Integer(): \"zz\"", (16/3)]
+"no value"
+which
+made Integer
+"can't modify frozen Class: V1"
+nil
+give 1
+give two
+give 3
+1
+:two
+"undefined method 'tag=' for class Plain"
+in
+3
+3
+on
+false
+7
+7
+3
+150
+opt2
+[2]
+[2]

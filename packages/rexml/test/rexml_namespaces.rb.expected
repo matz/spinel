@@ -17,3 +17,6 @@ nil
 "r"
 1
 nil
+1.1
+1.3
+Namespace conflict in adding attribute "b": Prefix "x" = "u" and prefix "y" = "u"

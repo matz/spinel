@@ -1735,6 +1735,45 @@ sp_StrArray*sp_str_split_ws_limit(const char*s,sp_int n){if(!s)sp_nil_recv("spli
   return a;
 }
 #undef SP_SPLIT_WS
+/* A String pattern that is broken UTF-8 makes no Regexp: CRuby's RegexpError, with the pattern as Regexp#inspect
+   writes it */
+static SP_NORETURN SP_COLD void sp_str_scan_bad_pattern(const char *pat) {
+  SP_GC_ROOT_STR(pat);
+  size_t n = sp_str_byte_len(pat), k = 0;
+  char *out = sp_str_alloc_raw(n * 4 + 12);
+  for (size_t i = 0; i < n; ) {
+    unsigned char ch = (unsigned char)pat[i];
+    uint32_t cp = 0;
+    int w = sp_utf8_valid_len((const unsigned char *)pat + i, n - i);   /* (0 for ASCII and for a broken byte) */
+    if (w) sp_utf8_decode(pat + i, &cp);
+    if (ch == '\\' && i + 1 < n && pat[i + 1]) {   /* (a NUL would end the message: it is written \x00) */
+      int e = sp_utf8_valid_len((const unsigned char *)pat + i + 1, n - i - 1);
+      out[k++] = pat[i++];
+      if (!e) e = 1;
+      memcpy(out + k, pat + i, (size_t)e); k += (size_t)e; i += (size_t)e;
+    }
+    else if (ch == '/') { out[k++] = '\\'; out[k++] = '/'; i++; }
+    else if (w > 1) { k += (size_t)snprintf(out + k, 12, cp > 0xffff ? "\\u{%X}" : "\\u%04X", (unsigned)cp); i += (size_t)w; }
+    else if (ch >= 0x7f || (ch < 0x20 && !(ch >= '\t' && ch <= '\r'))) { snprintf(out + k, 5, "\\x%02X", ch); k += 4; i++; }
+    else { out[k++] = (char)ch; i++; }
+  }
+  out[k] = 0;
+  sp_str_set_len(out, k);
+  sp_raise_cls("RegexpError", sp_sprintf("invalid multibyte character: /%s/", out));
+}
+/* What scan asks of a String pattern and of the String ahead of the search */
+void sp_str_scan_check(const char *s, const char *pat) {
+  if (!sp_str_is_binary(pat) && !sp_str_valid_encoding(pat)) sp_str_scan_bad_pattern(pat);
+  sp_str_check_valid(s);
+  sp_str_check_compatible_encoding(s, pat);
+}
+/* ...and of a pattern the block may have changed, ahead of each later search: 0 for one broken since, which is found
+   nowhere */
+sp_bool sp_str_scan_recheck(const char *s, const char *pat) {
+  if (sp_str_is_ascii7(pat)) return 1;
+  sp_str_check_compatible_encoding(s, pat);
+  return sp_str_is_binary(pat) || sp_str_valid_encoding(pat);
+}
 /* String-pattern String#scan. Regexp scans use sp_re_scan; this path handles
    a String argument, returning non-overlapping literal matches. The empty
    pattern matches at every UTF-8 character boundary, including both ends. */
@@ -1742,6 +1781,7 @@ sp_StrArray*sp_str_scan(const char*s,const char*pat){if(!s)sp_nil_recv("scan");
   SP_GC_ROOT_STR(s);SP_GC_ROOT_STR(pat);
   sp_StrArray*a=sp_StrArray_new();SP_GC_ROOT(a);
   if(!pat)sp_raise_cls("TypeError","wrong argument type nil (expected Regexp)");
+  sp_str_scan_check(s,pat);
   size_t pl=sp_str_byte_len(pat);const char*pe=s+sp_str_byte_len(s);
   /* `$~` is the last match, or nil when there was none */
   if(pl==0){
@@ -1754,18 +1794,6 @@ sp_StrArray*sp_str_scan(const char*s,const char*pat){if(!s)sp_nil_recv("scan");
   while((f=sp_bytestr(p,(size_t)(pe-p),pat,pl))!=NULL){sp_str_piece(a,s,f,pl);last=f;p=f+pl;}
   if(sp_re_track_last){if(last)sp_re_set_lit_match(s,(sp_int)(last-s),(sp_int)(last-s+pl));else sp_re_clear_last_match();}
   return a;
-}
-/* One turn of `s.scan(pat) { }` whose block reads `$~`: sp_str_scan builds
-   the rows up front, so each turn finds its own match again from byte `pos`
-   and sets the registers to it (#3601). Answers where the next turn looks. */
-sp_int sp_str_scan_at(const char*s,const char*pat,sp_int pos){SP_GC_ROOT_STR(s);
-  size_t pl=sp_str_byte_len(pat),bl=sp_str_byte_len(s);
-  const char*f=pl?sp_bytestr(s+pos,bl-(size_t)pos,pat,pl):s+pos;
-  if(!f)return pos;
-  sp_int at=(sp_int)(f-s);
-  sp_re_set_lit_match(s,at,at+(sp_int)pl);
-  if(pl)return at+(sp_int)pl;
-  return f<s+bl?at+sp_utf8_advance(f):at+1;
 }
 /* `s.index(sub)` -- leftmost occurrence; returns a codepoint offset (not a
    byte offset), or -1 if not found. */

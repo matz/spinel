@@ -1337,6 +1337,57 @@ end
 # Fetch (or reuse) a git source; returns "dir\nversion\nsha", or
 # "!message\x01git's own text" when the source cannot be had: the caller
 # decides whether that ends the run, so nothing of a failure is printed here.
+# spin names a copy <name>-<version> in vendor/packages, with the commit after
+# it in the cache. A search for "aa-*" finds other packages' copies too, so a
+# found folder has to have that name.
+def cache_copy?(dir, name, sha)
+  File.basename(dir) == name + "-" + gem_version_of(dir) + "-" + sha[0, 12].to_s
+end
+
+# the package name the spin.toml in `dir` gives, "" when it gives none
+def manifest_name(dir)
+  mf = File.join(dir, "spin.toml")
+  File.exist?(mf) ? TomlDoc.parse(File.read(mf)).get("package", "name") : ""
+end
+
+# The vendored copies of `name` under `root` that spin named for it
+def exact_copies(root, name)
+  Dir.glob(File.join(root, "vendor/packages") + "/" + name + "-*").select do |h|
+    File.directory?(h) && File.basename(h) == name + "-" + gem_version_of(h)
+  end
+end
+
+# Folders under vendor/packages matching <name>-* whose spin.toml sets package
+# name to `name`, or whose manifest name is empty and .spin-sha is absent
+def extra_copies(root, name)
+  Dir.glob(File.join(root, "vendor/packages") + "/" + name + "-*").select do |h|
+    next false unless File.directory?(h)
+    said = manifest_name(h)
+    said == name || (said == "" && !File.exist?(File.join(h, ".spin-sha")))
+  end
+end
+
+# ... and those that say they are `name`: the folders spin named whose
+# spin.toml agrees or names none, else the folders that name this package and
+# those made by hand (no stamp and no name)
+def named_copies(root, name)
+  agreed = exact_copies(root, name).select { |h| said = manifest_name(h); said == "" || said == name }
+  return agreed unless agreed.empty?
+  extra_copies(root, name)
+end
+
+# A folder spin named for a package that calls itself otherwise is the last choice
+def vendored_copies(root, name)
+  named = named_copies(root, name)
+  named.empty? ? exact_copies(root, name) : named
+end
+
+# The one copy an emptied path folder is built from, "" when there is none
+def emptied_copy(root, name)
+  copies = vendored_copies(root, name)
+  copies.length == 1 ? copies[0] : ""
+end
+
 def git_fetch(name, url, ref, want_sha)
   url = git_url(url)
   ref = ref.strip
@@ -1352,7 +1403,7 @@ def git_fetch(name, url, ref, want_sha)
     hits.each do |h|
       stamp = File.join(h, ".spin-sha")
       next unless File.exist?(stamp)
-      if File.read(stamp).strip == want_sha
+      if File.read(stamp).strip == want_sha && cache_copy?(h, name, want_sha)
         return h + "\n" + gem_version_of(h) + "\n" + want_sha
       end
     end
@@ -1677,7 +1728,21 @@ class DepResolver
 
   def choose_path(dep, dir, written)
     return fail_dep(dep, "dependency " + dep + ": path not found: " + written) unless File.directory?(dir)
-    dep + "\t" + dir + "\t" + version_at(dir) + "\tpath\t" + written
+    ver = version_at(dir)
+    # an emptied folder (a submodule not checked out) has its version, and is
+    # built, from its copy in vendor/packages when there is just the one
+    if Dir.children(dir).empty?
+      copy = emptied_copy(@root, dep)
+      if copy != ""
+        ver = version_at(copy)
+        said = manifest_name(copy)
+        # (an unversioned one is read as before: the key need not be the name)
+        if said != "" && said != dep && ver != "0.0.0"
+          return fail_dep(dep, "dependency " + dep + ": " + written + " is empty and vendor/packages/" + File.basename(copy) + " is a copy of " + said)
+        end
+      end
+    end
+    dep + "\t" + dir + "\t" + ver + "\tpath\t" + written
   end
 
   # the cached or vendored copy of the commit, "" when there is none
@@ -1695,13 +1760,22 @@ class DepResolver
     hit = ""
     Dir.glob(cache_packages_dir + "/" + dep + "-*").each do |h|
       st = File.join(h, ".spin-sha")
-      hit = h if sha != "" && File.exist?(st) && File.read(st).strip == sha
+      hit = h if sha != "" && File.exist?(st) && File.read(st).strip == sha && cache_copy?(h, dep, sha)
     end
     if hit == ""
-      Dir.glob(File.join(@root, "vendor/packages") + "/" + dep + "-*").each do |h|
+      vendored_copies(@root, dep).each do |h|
         st = File.join(h, ".spin-sha")
         next if !File.exist?(st) && hit != "" && File.exist?(File.join(hit, ".spin-sha"))
         hit = h if sha == "" || !File.exist?(st) || File.read(st).strip == sha
+      end
+    end
+    if hit == "" && sha != ""
+      extra_copies(@root, dep).each do |h|
+        st = File.join(h, ".spin-sha")
+        if File.exist?(st) && File.read(st).strip == sha
+          hit = h
+          break
+        end
       end
     end
     hit
@@ -1969,6 +2043,7 @@ class Project
       @dep_features[dep] = f if f != ""
     end
     @dep_paths = []
+    restore_vendored(root)
     @dep_records = resolve_deps(root, ENV["SPIN_OFFLINE"].to_s.length > 0, writes)
     # tab-packed name\tdir\tversion records (an array of tuples would go
     # poly and poison the string params downstream)
@@ -1983,16 +2058,46 @@ class Project
     end
   end
 
+  # a `spin vendor` stopped between its two renames left the copy set aside
+  def restore_vendored(root)
+    vg = File.join(root, "vendor/packages")
+    return unless File.directory?(vg)
+    begin
+      entries = Dir.children(vg)
+    rescue SystemCallError => err
+      $stderr.puts "spin: warning: cannot read " + vg + ": " + err.message
+      return
+    end
+    entries.each do |e|
+      next unless e.start_with?(".") && e.end_with?(".old")
+      dst = File.join(vg, e[1..-5].to_s)
+      next if File.exist?(dst)
+      begin
+        File.rename(File.join(vg, e), dst)
+      rescue StandardError => err
+        # (a running `spin vendor` may have finished its swap meanwhile)
+        $stderr.puts "spin: warning: cannot restore " + dst + ": " + err.message unless File.exist?(dst)
+      end
+    end
+  end
+
   # The directory a build reads for the record `f`: the vendored copy when
-  # there is one, unless it is stamped with another commit than the resolved.
+  # there is one, unless it is another package's (the resolver's pick then
+  # stands) or is stamped with another commit than the resolved.
   def vendored_dir(root, f)
+    # a path dependency is read live; its copy stands in for an emptied one
+    # (a submodule that is not checked out)
+    return f[1] if f[3] == "path" && !Dir.children(f[1]).empty?
+    if f[3] == "path"
+      copy = emptied_copy(root, f[0])
+      return copy != "" ? copy : f[1]
+    end
     vd = File.join(root, "vendor/packages", f[0] + "-" + f[2])
     return f[1] unless File.directory?(vd)
-    sha = ""
-    if f[3] != "path"
-      us = f[4].split("\x01")
-      sha = us.length > 1 ? us[1] : ""
-    end
+    said = manifest_name(vd)
+    return f[1] unless said == "" || said == f[0] || said == manifest_name(f[1])
+    us = f[4].split("\x01")
+    sha = us.length > 1 ? us[1] : ""
     return vd if sha == ""
     st = File.join(vd, ".spin-sha")
     return File.read(st).strip == sha ? vd : f[1] if File.exist?(st)
@@ -2194,7 +2299,8 @@ class Project
       own = sigs.reject do |p|
         emitted = spinel_emitted_rbs?(p)
         if emitted
-          $stderr.puts "spin: " + p[@root.length + 1..-1].to_s + " is spinel's --emit-rbs output and does NOT seed the build."
+          rel = p.start_with?(@root + "/") ? p[@root.length + 1..-1].to_s : p
+          $stderr.puts "spin: " + rel + " is spinel's --emit-rbs output and does NOT seed the build."
           $stderr.puts "spin:   delete its first line to declare its signatures as this package's."
         end
         emitted
@@ -2227,26 +2333,80 @@ class Project
     f
   end
 
+  # Bundler's installed gems describe the CRuby copies. Packages selected
+  # by spin.toml supply their own signatures.
+  def bundled_gem_dirs(root)
+    paths = ["vendor/bundle", ENV["BUNDLE_PATH"].to_s]
+    config = File.join(root, ".bundle/config")
+    if File.file?(config)
+      File.read(config).split("\n").each do |line|
+        next unless line.start_with?("BUNDLE_PATH:")
+        path = line[12..-1].to_s.strip
+        if (path.start_with?('"') && path.end_with?('"')) || (path.start_with?("'") && path.end_with?("'"))
+          path = path[1...-1].to_s
+        end
+        paths.push(path)
+      end
+    end
+    dirs = []
+    paths.each do |path|
+      next if path == ""
+      dir = File.expand_path(path, root)
+      next unless File.directory?(dir)
+      real = File.realpath(dir)
+      dirs.push(real) if real.start_with?(root + "/")
+    end
+    dirs
+  end
+
+  def add_rbs_skip(skip, path, guard)
+    unless guard == path || guard.start_with?(path + "/")
+      skip.push(path)
+    end
+    return unless File.exist?(path)
+    begin
+      real = File.realpath(path)
+    rescue SystemCallError
+      return
+    end
+    return if real == path || guard == real || guard.start_with?(real + "/")
+    skip.push(real)
+  end
+
+  def rbs_skipped?(real, skip, vpkgs, vpkgs_allow)
+    skip.each do |s|
+      return true if real == s || real.start_with?(s + "/")
+    end
+    if vpkgs_allow != "" && real.start_with?(vpkgs + "/") && real != vpkgs_allow && !real.start_with?(vpkgs_allow + "/")
+      return true
+    end
+    false
+  end
+
   # Match the extractor's directory walk. A recursive glob skips directory
   # symlinks. Track ancestors along this path so a link back up cannot loop.
   # If we prune part of the tree, pass individual files to the extractor.
-  def collect_rbs(dir, ancestors, files)
+  def collect_rbs(dir, ancestors, files, skip, skip_lex, seen, vpkgs, vpkgs_allow)
     begin
       real = File.realpath(dir)
-      build = File.join(ancestors[0], "build")
-      return false if ancestors.include?(real) || real == build || real.start_with?(build + "/")
+      return false if ancestors.include?(real) || seen.key?(real) || rbs_skipped?(real, skip, vpkgs, vpkgs_allow)
       entries = Dir.children(dir)
     rescue SystemCallError
       # Like the extractor, skip directories we cannot open.
       return false
     end
+    seen[real] = true
     ancestors.push(real)
     whole = true
     entries.sort.each do |name|
       next if name.start_with?(".")
       path = File.join(dir, name)
+      if skip_lex.include?(path) && (File.directory?(path) || File.symlink?(path))
+        whole = false
+        next
+      end
       if File.directory?(path)
-        whole = false unless collect_rbs(path, ancestors, files)
+        whole = false unless collect_rbs(path, ancestors, files, skip, skip_lex, seen, vpkgs, vpkgs_allow)
       elsif name.end_with?(".rbs") && File.file?(path)
         files.push(path)
       end
@@ -2255,20 +2415,91 @@ class Project
     whole
   end
 
-  # Only the project's own build/ is disposable. Signatures under test/
-  # and in vendored packages still participate in builds and freshness checks.
+  # Walk the project tree outside build/, vendor/packages/, and Bundler's
+  # installed gems, then each selected dependency tree in @dep_paths so a
+  # live path dependency uses its own signatures and excludes a stale
+  # vendored copy.
   def each_rbs_tree
     root = File.realpath(@root)
+    bundled_dirs = bundled_gem_dirs(root)
+    vpkgs_path = File.join(root, "vendor/packages")
+    vpkgs = vpkgs_path
+    if File.exist?(vpkgs_path)
+      begin
+        vpkgs = File.realpath(vpkgs_path)
+      rescue SystemCallError
+      end
+    end
+    dep_dirs = []
+    dep_reals = []
+    selected_roots = [root]
+    @dep_paths.each do |d|
+      begin
+        real = File.realpath(d)
+      rescue SystemCallError
+        next
+      end
+      dep_dirs.push(d)
+      dep_reals.push(real)
+      selected_roots.push(real) unless selected_roots.include?(real)
+    end
+    seen = { root => true }
+    root_skip = []
+    add_rbs_skip(root_skip, File.join(root, "build"), root)
+    add_rbs_skip(root_skip, vpkgs_path, root)
+    bundled_dirs.each { |bd| add_rbs_skip(root_skip, bd, root) }
+    root_ancestors = [root]
+    selected_roots.each do |r|
+      next if r == root
+      if root.start_with?(r + "/")
+        root_ancestors.push(r)
+      else
+        root_skip.push(r)
+      end
+    end
+    root_skip_lex = [File.join(@root, "build"), File.join(File.join(@root, "vendor"), "packages")]
     Dir.children(@root).sort.each do |name|
       next if name == "build" || name.start_with?(".")
       path = File.join(@root, name)
       if File.directory?(path)
         sigs = []
-        whole = collect_rbs(path, [root], sigs)
+        whole = collect_rbs(path, root_ancestors, sigs, root_skip, root_skip_lex, seen, vpkgs, "")
         yield path, sigs, whole unless sigs.empty?
-      elsif name.end_with?(".rbs")
+      elsif name.end_with?(".rbs") && File.file?(path)
         yield path, [path], true
       end
+    end
+    i = 0
+    while i < dep_dirs.length
+      d = dep_dirs[i]
+      real = dep_reals[i]
+      i += 1
+      next if seen.key?(real)
+      in_vpkgs = real.start_with?(vpkgs + "/")
+      dep_skip = []
+      add_rbs_skip(dep_skip, File.join(real, "build"), real)
+      add_rbs_skip(dep_skip, File.join(real, "vendor/packages"), real)
+      add_rbs_skip(dep_skip, File.join(root, "build"), real)
+      add_rbs_skip(dep_skip, vpkgs_path, real) unless in_vpkgs
+      bundled_dirs.each { |bd| add_rbs_skip(dep_skip, bd, real) }
+      dep_ancestors = []
+      dep_ancestors.push(root) unless root == real
+      dep_ancestors.push(vpkgs) unless vpkgs == real
+      bundled_dirs.each do |bd|
+        dep_ancestors.push(bd) if real.start_with?(bd + "/") && !dep_ancestors.include?(bd)
+      end
+      selected_roots.each do |r|
+        next if r == real
+        if real.start_with?(r + "/")
+          dep_ancestors.push(r) unless dep_ancestors.include?(r)
+        else
+          dep_skip.push(r)
+        end
+      end
+      dep_skip_lex = [File.join(d, "build"), File.join(File.join(d, "vendor"), "packages")]
+      sigs = []
+      whole = collect_rbs(d, dep_ancestors, sigs, dep_skip, dep_skip_lex, seen, vpkgs, in_vpkgs ? real : "")
+      yield d, sigs, whole unless sigs.empty?
     end
   end
 
@@ -3096,6 +3327,10 @@ def cmd_test(prj, files, regen, extra)
   # its own test file and the files it require_relative's: an edit to one
   # test no longer rebuilds every other.
   need = inputs_mtime(prj, tests: false)
+  prj.seed_sigs.each do |p|
+    m = File.mtime(p).to_i
+    need = m if m > need
+  end
   cm = File.exist?(spinel_bin) ? File.mtime(spinel_bin).to_i : 0
   need = cm if cm > need
   td = File.join(prj.root, "test")
@@ -3582,17 +3817,113 @@ def cmd_publish(root, repo_override, ref_override, direct)
   puts entry
 end
 
+# Remove a copy spin made. A package may hold read-only folders, which rm
+# cannot empty, so they are made writable first (find follows no link).
+def remove_copy(path)
+  return unless File.exist?(path) || File.symlink?(path)
+  system("find " + sh_word(path) + " -type d -exec chmod u+w {} +") unless File.symlink?(path)
+  spin_die("cannot remove " + path) unless system("rm -rf " + sh_word(path))
+end
+
+def make_dir(dir)
+  Dir.mkdir(dir) unless Dir.exist?(dir)
+rescue StandardError => e
+  spin_die("cannot create " + dir + ": " + e.message)
+end
+
+def rename_copy(from, to)
+  File.rename(from, to)
+rescue StandardError => e
+  spin_die("cannot rename " + from + " to " + to + ": " + e.message)
+end
+
+# Put the new copy `tmp` in the place of `dst`, which is set aside as `old`.
+# Another spin command takes the gap between the renames for a stopped run
+# and puts `old` back, so the swap is tried again.
+def swap_copy(tmp, dst, old)
+  tries = 0
+  loop do
+    if File.exist?(dst) || File.symlink?(dst)
+      remove_copy(old)
+      rename_copy(dst, old)
+    end
+    begin
+      File.rename(tmp, dst)
+      break
+    rescue StandardError => e
+      tries += 1
+      spin_die("cannot rename " + tmp + " to " + dst + ": " + e.message) unless tries < 3 && File.directory?(dst)
+    end
+  end
+  remove_copy(old)
+end
+
+# Copy a source to `to`, which does not exist. A source that holds the project
+# (a library with examples/ that depend on it) holds vendor/packages too, where
+# the copy goes: its other entries are copied one by one, without that folder.
+def copy_source(from, to, vg)
+  src = File.realpath(from)
+  out = File.realpath(vg)
+  return system("cp -a " + sh_word(src) + " " + sh_word(to)) unless out.start_with?(src + "/")
+  way = out[(src.length + 1)..-1].to_s.split("/")
+  made = []
+  way.each_with_index do |step, i|
+    Dir.mkdir(to)
+    made.push(src + "\t" + to)
+    Dir.children(src).each do |e|
+      next if e == step
+      return false unless system("cp -a " + sh_word(File.join(src, e)) + " " + sh_word(File.join(to, e)))
+    end
+    break if i == way.length - 1
+    src = File.join(src, step)
+    to = File.join(to, step)
+  end
+  # the modes last: a read-only folder takes no more entries
+  made.reverse.each do |pair|
+    a, b = pair.split("\t")
+    File.chmod(File.stat(a).mode & 07777, b)
+  end
+  true
+end
+
 def cmd_vendor(prj)
   vg = File.join(prj.root, "vendor")
-  Dir.mkdir(vg) unless Dir.exist?(vg)
+  make_dir(vg)
   vg = File.join(vg, "packages")
-  Dir.mkdir(vg) unless Dir.exist?(vg)
+  make_dir(vg)
   prj.dep_records.split("\n").each do |rec|
     next if rec == ""
     f = rec.split("\t")
     dst = File.join(vg, f[0] + "-" + f[2])
-    system("rm -rf " + sh_word(dst))
-    system("cp -a " + sh_word(f[1]) + " " + sh_word(dst))
+    # Offline the source can be dst itself. The copy is made first and swapped
+    # in, under names that no search for a copy matches, so a whole one is
+    # there whenever a run stops.
+    tmp = File.join(vg, "." + f[0] + "-" + f[2] + ".new")
+    old = File.join(vg, "." + f[0] + "-" + f[2] + ".old")
+    # an empty path folder is not vendored: its copy, if there is one, stays
+    if f[3] == "path" && Dir.children(f[1]).empty?
+      used = prj.vendored_dir(prj.root, f)
+      kept = used != f[1] && !Dir.children(used).empty?
+      $stderr.puts "spin: warning: " + f[1] + " is empty; " + (kept ? "keeping vendor/packages/" + File.basename(used) : "not vendoring " + f[0])
+      next
+    end
+    remove_copy(tmp)
+    # with no copy in place, `old` is the last whole one and could not be put back
+    if (File.exist?(old) || File.symlink?(old)) && !File.exist?(dst)
+      spin_die("cannot vendor " + f[0] + ": " + old + " is the only copy left; rename it to " + dst)
+    end
+    remove_copy(old)
+    begin
+      copied = copy_source(f[1], tmp, vg)
+    rescue StandardError => e
+      remove_copy(tmp)
+      spin_die("cannot vendor " + f[0] + ": " + e.message)
+    end
+    unless copied
+      remove_copy(tmp)
+      spin_die("cannot vendor " + f[0] + ": copying " + f[1] + " failed")
+    end
+    swap_copy(tmp, dst, old)
     puts "vendored " + f[0] + "-" + f[2]
   end
 end

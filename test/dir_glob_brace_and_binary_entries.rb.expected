@@ -1,0 +1,12 @@
+["a/", "b/"]
+["a/", "b/"]
+["a/nest/", "b/nest/"]
+["a/leaf", "a/nest", "b/nest"]
+["sub/x/", "sub/y/"]
+["sub/x/p/", "sub/y/q/"]
+[".", "..", "a", "b", "f", "sub"]
+true
+[".", "..", "a", "b", "f", "sub"]
+true
+["a", "b", "f", "sub"]
+true

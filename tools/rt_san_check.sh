@@ -43,6 +43,7 @@
 # all).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 
 # One program, under xargs: the runs, and what each left in $LOGS
@@ -156,8 +157,7 @@ else
   for x in "$RT_SAN_LIB" "$RT_SAN_MT_LIB"; do
     [ -f "$x" ] || { echo "rt-san-check: $x is not built (make rt-san-check)" >&2; exit 2; }
   done
-  # the Makefile's NPROC chain, as san_check.sh
-  JOBS=${RT_SAN_CHECK_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+  JOBS=${RT_SAN_CHECK_JOBS:-$(sp_nproc)}
   LOGS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-rt-san-check.XXXXXX")
   # RT_SAN_KEEP=1 keeps the logs (each program's reports, by its place in
   # the list), for --summary or a look at a report

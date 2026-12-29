@@ -1201,6 +1201,28 @@ class BigDecimal < Numeric
   # n of to_s's 0.xxxen form; 0 for a zero, NaN and the infinities.
   def exponent = @kind == 0 && @sign != 0 ? @digits.length + @exp : 0
 
+  # The form of Marshal: the digits that CRuby has room for, a colon and to_s.
+  # CRuby holds 9 digits in a word, and the words start at the decimal point.
+  def _dump(level = 0)
+    words = @kind == 0 && @sign != 0 ? -(-(@digits.length + @exp)).div(9) - @exp.div(9) : 1
+    "#{words * 9}:#{__format([])}".b
+  end
+
+  def self._load(str)
+    s = String.new(str)
+    raise ArgumentError, "string contains null byte" if s.include?("\0")
+    n = s.bytesize
+    i = 0
+    while i < n
+      b = s.getbyte(i)
+      break if b == 58
+      raise TypeError, "load failed: invalid character in the marshaled string" unless __digit?(b)
+      i += 1
+    end
+    rest = i + 1 < n ? s.byteslice(i + 1, n - i - 1) : ""
+    __chk(__parse(rest), false)
+  end
+
   # Digits after the decimal point, trailing zeros not counted.
   def scale = @kind == 0 && @exp < 0 ? -@exp : 0
 

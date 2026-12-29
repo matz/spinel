@@ -1,0 +1,26 @@
+all false: [:b_thing] true
+all A false: [:own_thing, :shared] true
+public false: [:b_thing] true
+flag
+once false: [:b_thing] true
+send false: [:b_thing] true
+all true: [:own_thing, :b_thing, :shared] false
+all A true: [:own_thing, :shared] false
+public true: [:own_thing, :b_thing] false
+flag
+once true: [:own_thing, :b_thing, :shared] false
+send true: [:own_thing, :b_thing, :shared] false
+all nil: [:b_thing] true
+all A nil: [:own_thing, :shared] true
+public nil: [:b_thing] true
+flag
+once nil: [:b_thing] true
+send nil: [:b_thing] true
+all 3: [:own_thing, :b_thing, :shared] false
+all A 3: [:own_thing, :shared] false
+public 3: [:own_thing, :b_thing] false
+flag
+once 3: [:own_thing, :b_thing, :shared] false
+send 3: [:own_thing, :b_thing, :shared] false
+rest: [:b_thing] true
+rest none: [:own_thing, :b_thing, :shared] false

@@ -1,0 +1,66 @@
+#<Enumerator: #<F [5, 6]>:find>
+#<Enumerator: #<F [5, 6]>:detect>
+#<Enumerator: #<F [5, 6]>:select>
+#<Enumerator: #<F [5, 6]>:filter>
+#<Enumerator: #<F [5, 6]>:reject>
+#<Enumerator: #<F [5, 6]>:find_all>
+#<Enumerator: #<F [5, 6]>:map>
+#<Enumerator: #<F [5, 6]>:collect>
+#<Enumerator: #<F [5, 6]>:flat_map>
+#<Enumerator: #<F [5, 6]>:collect_concat>
+#<Enumerator: #<F [5, 6]>:filter_map>
+#<Enumerator: #<F [5, 6]>:group_by>
+#<Enumerator: #<F [5, 6]>:partition>
+#<Enumerator: #<F [5, 6]>:min_by>
+#<Enumerator: #<F [5, 6]>:max_by>
+#<Enumerator: #<F [5, 6]>:minmax_by>
+#<Enumerator: #<F [5, 6]>:sort_by>
+#<Enumerator: #<F [5, 6]>:find_index>
+#<Enumerator: #<F [5, 6]>:take_while>
+#<Enumerator: #<F [5, 6]>:drop_while>
+#<Enumerator: #<F [5, 6]>:each_with_index>
+#<Enumerator: #<F [5, 6]>:each_entry>
+#<Enumerator: #<F [5, 6]>:reverse_each>
+#<Enumerator: #<F [5, 6]>:each_slice(2)>
+#<Enumerator: #<F [5, 6]>:each_cons(2)>
+#<Enumerator: #<F [5, 6]>:each_with_object([1])>
+#<Enumerator: #<F [5, 6]>:cycle>
+#<Enumerator: #<F [5, 6]>:cycle(2)>
+#<Enumerator: #<F [5, 6]>:each>
+#<Enumerator: #<F [5, 6]>:each>
+[#<Enumerator: #<F [5, 6]>:map>, #<Enumerator: #<F [5, 6]>:find>, #<Enumerator: #<F [5, 6]>:each_slice(2)>, #<Enumerator: #<F [5, 6]>:each_with_object([])>, #<Enumerator: #<F [5, 6]>:min_by>]
+#<Enumerator: #<F [5, 6]>:find>
+#<Enumerator: #<F [1]>:map>
+#<Enumerator: #<F [1, 2, 3]>:each_slice(2)>
+#<Enumerator: #<F [5, 6]>:find>
+#<Enumerator: #<Enumerator: #<F [5, 6]>:map>:with_index(1)>
+#<Enumerator: #<Enumerator: #<F [5, 6]>:map>:each_with_index>
+#<Enumerator: #<Enumerator: #<F [5, 6]>:map>:each_slice(2)>
+#<Enumerator::Lazy: #<Enumerator: #<F [5, 6]>:map>>
+#<Enumerator: #<F [1]>:map>
+#<Enumerator: #<F [2]>:find>
+#<Enumerator: #<F [3]>:each_cons(2)>
+#<Enumerator: #<F [4]>:each_slice(2)>
+14
+#<Enumerator: #<F [7]>:map>
+nil
+{a: #<Enumerator: #<F [15]>:select>, b: [#<Enumerator: #<F [16]>:partition>]}
+#<Enumerator: #<F [17]>:find>
+#<Enumerator: #<F [18]>:each_with_object([:z])>
+#<Enumerator: #<F [18]>:each_with_object([:z, 18])>
+#<Enumerator: L(3):find>
+#<Enumerator: L(3):map>
+#<Enumerator: L(3):each_slice(2)>
+#<Enumerator: L(3):each_cons(2)>
+2
+3
+[[0, 1], [2]]
+[[0, 0], [1, 1]]
+#<Enumerator: #<struct S a=1, b=2>:map>
+#<Enumerator: #<struct S a=1, b=2>:find>
+#<Enumerator: #<struct S a=3, b=4>:map>
+#<Enumerator: #<struct S a=3, b=4>:group_by>
+#<Enumerator: #<struct S a=1, b=2>:each_slice(2)>
+#<Enumerator: [1, 2]:map>
+#<Enumerator: [1, 2]:find>
+#<Enumerator: [1, 2]:each_slice(2)>

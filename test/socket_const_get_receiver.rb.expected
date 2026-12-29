@@ -1,0 +1,7 @@
+"uninitialized constant Socket::NO_SUCH_SOCKET_CONST"
+:NO_SUCH_SOCKET_CONST
+Socket
+"uninitialized constant Socket::NO_SUCH_CONST"
+:NO_SUCH_CONST
+Socket
+true

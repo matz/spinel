@@ -1,0 +1,6 @@
+[1, 2, 5, 4]
+8
+8
+16
+[:first, :second, :last]
+[:first, :second, :last, :last]

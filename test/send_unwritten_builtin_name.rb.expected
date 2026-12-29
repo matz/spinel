@@ -1,0 +1,50 @@
+methods true true
+object methods: there
+bare methods: there
+class methods: there
+integer methods: there
+nil methods: there
+boxed methods: there
+blank methods: undefined method 'methods' for an instance of Blank
+singleton_methods true true
+object singleton_methods: there
+bare singleton_methods: there
+class singleton_methods: there
+integer singleton_methods: there
+nil singleton_methods: there
+boxed singleton_methods: there
+blank singleton_methods: undefined method 'singleton_methods' for an instance of Blank
+instance_variables true true
+object instance_variables: there
+bare instance_variables: there
+class instance_variables: there
+integer instance_variables: there
+nil instance_variables: there
+boxed instance_variables: there
+blank instance_variables: undefined method 'instance_variables' for an instance of Blank
+then true true
+object then: there
+bare then: there
+class then: there
+integer then: there
+nil then: there
+boxed then: there
+blank then: undefined method 'then' for an instance of Blank
+to_enum true true
+object to_enum: there
+bare to_enum: there
+class to_enum: there
+integer to_enum: there
+nil to_enum: there
+boxed to_enum: there
+blank to_enum: undefined method 'to_enum' for an instance of Blank
+argument: there
+splat: there
+private by send: there
+private by public_send: private method 'srand' called for an instance of Plain
+nowhere: undefined method 'nowhere' for an instance of Plain
+nowhere integer: undefined method 'nowhere' for an instance of Integer
+undefined: undefined method 'clone' for an instance of Gone
+hook nowhere
+own
+blank

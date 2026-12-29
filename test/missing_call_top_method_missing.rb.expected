@@ -1,0 +1,9 @@
+[:ghost, [1], nil]
+[:twice, [2], 10]
+[:ghost, [0], nil]
+5
+6
+[1, [:ghost, [1], nil], [], [:ghost, [0], nil]]
+[1, 2, [3], 4]
+[[:ghost, [1], nil], [:ghost, [2], nil]]
+[:ghost, [7], nil]

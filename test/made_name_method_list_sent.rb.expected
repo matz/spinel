@@ -1,0 +1,13 @@
+f1
+[:other_thing, :own_thing]
+"own_thing"
+"other_thing"
+"own_thing"
+"other_thing"
+"own_thing"
+["other_thing", "own_thing"]
+[2, 1]
+[2]
+["own_thing"]
+["other_thing", "own_thing"]
+undefined method 'lacking' for an instance of Desk

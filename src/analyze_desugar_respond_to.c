@@ -382,7 +382,7 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
        s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
     const Scope *sc = &c->scopes[s];
     if (sc->def_node < 0 || sc->is_cmethod || sc->entry) continue;   /* (a class's own: asked of no instance; a version entry is no def of the program's) */
-    int held = nt_int(c->nt, sc->def_node, "cond_lone", 0);   /* (a held def's entry tests its cell where the call runs, and its else arm is Kernel's false) */
+    int held = nt_pass_flag(c->nt, sc->def_node, NT_PF_COND_LONE);   /* (a held def's entry tests its cell where the call runs, and its else arm is Kernel's false) */
     if (sc->class_id < 0 || (!held && !elab_def_applied(c, sc->def_node))) return 0;
     if (exc && !rtm_exc_may_reach(c, sc->class_id)) continue;
     exc_reach = 1;
@@ -472,7 +472,7 @@ static int rtm_class_own(Compiler *c, int id, int *hook, int *guard) {
       int own = 0;
       for (int i = 0; i < 6 && sc->class_id >= 0; i++)
         own |= !(is_mod && (owners[i] == CORE_CLASS || owners[i] == CORE_CLASS_REOPEN)) && sc->class_id == comp_core_class(c, owners[i]);
-      if (own && !sc->is_cmethod && (sc->entry || sc->def_node < 0 || nt_int(c->nt, sc->def_node, "cond_lone", 0) ||
+      if (own && !sc->is_cmethod && (sc->entry || sc->def_node < 0 || nt_pass_flag(c->nt, sc->def_node, NT_PF_COND_LONE) ||
                                      !elab_def_applied(c, sc->def_node))) sure = 0;
     }
     if (mi >= 0 && !sure) return 0;
@@ -497,8 +497,8 @@ static int rtm_class_own(Compiler *c, int id, int *hook, int *guard) {
   int d = mi >= 0 && !ml.unsure ? c->scopes[mi].def_node : -1;
   /* (a held def, cond_lone, is asked through its entry, which tests its cell where the call runs and answers Kernel's
      false when the def did not run, as rtm_live_at's; one whose body may not run where the call does, its cell) */
-  if (d < 0 || nt_int(c->nt, d, "cond_dispatch", 0)) return 0;
-  if (!nt_int(c->nt, d, "cond_lone", 0) && !elab_def_applied(c, d)) *guard = 1;
+  if (d < 0 || nt_pass_flag(c->nt, d, NT_PF_COND_DISPATCH)) return 0;
+  if (!nt_pass_flag(c->nt, d, NT_PF_COND_LONE) && !elab_def_applied(c, d)) *guard = 1;
   *hook = mi;
   return 1;
 }
@@ -524,7 +524,7 @@ static int rtm_class_value(Compiler *c, int id) {
     int mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
     if (mi < 0 && !ml.unsure) continue;
     int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
-    if (d < 0 || nt_int(c->nt, d, "cond_lone", 0) || nt_int(c->nt, d, "cond_dispatch", 0) || !elab_def_applied(c, d)) return 0;
+    if (d < 0 || nt_pass_flag(c->nt, d, NT_PF_COND_LONE) || nt_pass_flag(c->nt, d, NT_PF_COND_DISPATCH) || !elab_def_applied(c, d)) return 0;
     ElabMeet m; const LrDef *out[1];
     elab_call_meet(c, id, k, RESPOND_TO_MISSING_NAME, 1, 0, &m, out, 1);
     if (!(m.at == ELAB_YES && m.d) && !(m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n == 1 && out[0]) &&
@@ -929,7 +929,7 @@ int desugar_respond_to_probe(Compiler *c) {
         nt_node_set_ref(nt, probe, "receiver", recv);
         nt_node_set_str(nt, probe, "name", qm);
         nt_node_set_ref(nt, probe, "arguments", na);
-        nt_node_set_int(nt, probe, "rt_probe", 1);
+        nt_pass_flag_set(nt, probe, NT_PF_RT_PROBE);
         probes[np++] = probe;
       }
     }
@@ -945,7 +945,7 @@ int desugar_respond_to_probe(Compiler *c) {
         nt_node_set_str(nt, probe, "name", qm);
         nt_node_set_ref(nt, probe, "arguments", na);
         nt_node_set_ref(nt, probe, "block", blk);
-        nt_node_set_int(nt, probe, "rt_probe", 1);
+        nt_pass_flag_set(nt, probe, NT_PF_RT_PROBE);
         probes[np++] = probe;
       }
     }
@@ -959,7 +959,7 @@ int desugar_respond_to_probe(Compiler *c) {
         nt_node_set_ref(nt, probe, "receiver", recv);
         nt_node_set_str(nt, probe, "name", qm);
         nt_node_set_ref(nt, probe, "arguments", na);
-        nt_node_set_int(nt, probe, "rt_probe", 1);
+        nt_pass_flag_set(nt, probe, NT_PF_RT_PROBE);
         probes[np++] = probe;
       }
     }

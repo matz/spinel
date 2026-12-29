@@ -1,0 +1,68 @@
+[:round, [], {half: :even}]
+[:round, [1], {half: :even}]
+[:round, [-1], {half: :even}]
+[:round, [], {half: :up}]
+[:round, [1], {half: nil}]
+2
+2.5
+0
+3
+2.5
+25
+25
+20
+25
+25
+2
+(3/2)
+0
+2
+(3/2)
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+NoMethodError: undefined method 'round' for an instance of String
+NoMethodError: undefined method 'round' for nil
+[:gets, [], true]
+[:gets, ["-"], true]
+[:gets, [], true]
+[:gets, [], true]
+"a"
+"b"
+"c"
+nil
+[:readlines, [], {chomp: true}]
+["a", "b"]
+[:readlines, ["-"], {chomp: true}]
+["a", "b\n"]
+[:lines, [], {chomp: true}]
+["a", "b"]
+note []
+note :down
+[:round, [], {half: :down}]
+note []
+note :down
+2
+note [1]
+note :down
+[:round, [1], {half: :down}]
+note [1]
+note :down
+2.2
+[:gets, ["-"], true]
+[:gets, ["-", 1], true]
+"a"
+"b"
+ArgumentError: wrong number of arguments (given 3, expected 0..2)
+[:gets, [], true]
+[:gets, [], false]
+[:gets, [1], true]
+"a"
+"b\n"
+"c"
+[:first, [], {k: 1}]
+[:first, [1], {k: 1}]
+TypeError: no implicit conversion of Hash into Integer
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+[:lines, [], {chomp: true}]
+<a>
+<b>
+"a\nb\n"

@@ -1,0 +1,144 @@
+{1 => 1, 2 => 1}
+{3 => 1}
+{4 => 1, 5 => 1}
+{[:a, 1] => 1}
+:tally
+undefined method 'tally' for an instance of Plain
+:tally
+undefined method 'tally' for an instance of Integer
+:tally
+undefined method 'tally' for nil
+:tally
+undefined method 'tally' for an instance of String
+:tally
+undefined method 'tally' for an instance of Symbol
+:tally
+undefined method 'tally' for an instance of Float
+:tally
+undefined method 'tally' for true
+:tally
+undefined method 'tally' for an instance of Integer
+:tally
+undefined method 'tally' for an instance of Rational
+:tally
+undefined method 'tally' for an instance of Time
+:tally
+undefined method 'tally' for class Plain
+:tally
+undefined method 'tally' for module Comparable
+[[1, 0], [2, 1]]
+[[3, 0]]
+[[4, 0], [5, 1]]
+[[[:a, 1], 0]]
+:each_with_index
+undefined method 'each_with_index' for an instance of Plain
+:each_with_index
+undefined method 'each_with_index' for an instance of Integer
+:each_with_index
+undefined method 'each_with_index' for nil
+:each_with_index
+undefined method 'each_with_index' for an instance of String
+:each_with_index
+undefined method 'each_with_index' for an instance of Symbol
+:each_with_index
+undefined method 'each_with_index' for an instance of Float
+:each_with_index
+undefined method 'each_with_index' for true
+:each_with_index
+undefined method 'each_with_index' for an instance of Integer
+:each_with_index
+undefined method 'each_with_index' for an instance of Rational
+:each_with_index
+undefined method 'each_with_index' for an instance of Time
+:each_with_index
+undefined method 'each_with_index' for class Plain
+:each_with_index
+undefined method 'each_with_index' for module Comparable
+{1 => [1], 2 => [2]}
+{3 => [3]}
+{4 => [4], 5 => [5]}
+{[:a, 1] => [[:a, 1]]}
+:group_by
+undefined method 'group_by' for an instance of Plain
+:group_by
+undefined method 'group_by' for an instance of Integer
+:group_by
+undefined method 'group_by' for nil
+:group_by
+undefined method 'group_by' for an instance of String
+:group_by
+undefined method 'group_by' for an instance of Symbol
+:group_by
+undefined method 'group_by' for an instance of Float
+:group_by
+undefined method 'group_by' for true
+:group_by
+undefined method 'group_by' for an instance of Integer
+:group_by
+undefined method 'group_by' for an instance of Rational
+:group_by
+undefined method 'group_by' for an instance of Time
+:group_by
+undefined method 'group_by' for class Plain
+:group_by
+undefined method 'group_by' for module Comparable
+[1, 2]
+[3]
+[4, 5]
+[[:a, 1]]
+:each_with_object
+undefined method 'each_with_object' for an instance of Plain
+:each_with_object
+undefined method 'each_with_object' for an instance of Integer
+:each_with_object
+undefined method 'each_with_object' for nil
+:each_with_object
+undefined method 'each_with_object' for an instance of String
+:each_with_object
+undefined method 'each_with_object' for an instance of Symbol
+:each_with_object
+undefined method 'each_with_object' for an instance of Float
+:each_with_object
+undefined method 'each_with_object' for true
+:each_with_object
+undefined method 'each_with_object' for an instance of Integer
+:each_with_object
+undefined method 'each_with_object' for an instance of Rational
+:each_with_object
+undefined method 'each_with_object' for an instance of Time
+:each_with_object
+undefined method 'each_with_object' for class Plain
+:each_with_object
+undefined method 'each_with_object' for module Comparable
+[1, 2]
+[3]
+[4, 5]
+[[:a, 1]]
+:each
+undefined method 'each' for an instance of Plain
+:each
+undefined method 'each' for an instance of Integer
+:each
+undefined method 'each' for nil
+:each
+undefined method 'each' for an instance of String
+:each
+undefined method 'each' for an instance of Symbol
+:each
+undefined method 'each' for an instance of Float
+:each
+undefined method 'each' for true
+:each
+undefined method 'each' for an instance of Integer
+:each
+undefined method 'each' for an instance of Rational
+:each
+undefined method 'each' for an instance of Time
+:each
+undefined method 'each' for class Plain
+:each
+undefined method 'each' for module Comparable
+:tally
+undefined method 'tally' for an instance of Walks
+:each
+undefined method 'each' for an instance of Integer

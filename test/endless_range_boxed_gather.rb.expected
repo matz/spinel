@@ -1,0 +1,22 @@
+map: 4
+flat_map: [1, 2, 3, 4]
+filter_map: 4
+select: [4]
+reject: [4]
+closed: [2, 4, 6]
+closed select: [1, 3]
+beginless: TypeError: can't iterate from NilClass
+beginless select: TypeError: can't iterate from NilClass
+infinite: 4
+infinite select: 4
+captured: [1, 2, 3]
+nested: [6, 6]
+attribute: [[1, 2, 3], 8]
+attribute select: 8
+find_all: 4
+no param: 5
+rest: [3]
+throw: 7
+raise: ArgumentError: at 4
+twice: [4, 2, 1..]
+long: 50001

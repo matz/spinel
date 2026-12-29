@@ -22459,8 +22459,9 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
   if (nt_kind(nt, r) != NK_CallNode) {
     /* (`rows.select! { } || rows`: each value it may be) */
     int lv[16], n = value_leaves_ex(c, r, lv, 0, 16, VL_NIL);
-    for (int i = 0; i < n && n < 16; i++)
-      if (nt_kind(nt, lv[i]) == NK_CallNode && lv[i] != r) ch |= widen_handed_on_level(c, lv[i], elem, depth + 1, level);
+    for (int i = 0; i < n; i++)
+      if (lv[i] != r && (nt_kind(nt, lv[i]) == NK_CallNode || nt_kind(nt, lv[i]) == NK_LocalVariableReadNode))
+        ch |= widen_handed_on_level(c, lv[i], elem, depth + 1, level);
     return ch;
   }
   char buf[64];
@@ -22477,13 +22478,15 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
       for (int i = 0; i < an; i++) ch |= widen_level_sources(c, av[i], elem, depth + 1, in);
     /* (the elements a store among them puts in: `[[1]].push(a)`) */
     else if (shape == ROWS_ARGS || shape == ROWS_FROM1 || (shape == ROWS_FILL && nt_ref(nt, r, "block") < 0))
-      for (int i = shape == ROWS_FROM1; i < (shape == ROWS_FILL ? an > 0 : an); i++)
-        ch |= widen_level_arg(c, av[i], elem, depth + 1, in - 1);
+      for (int i = shape == ROWS_FROM1; i < (shape == ROWS_FILL ? an > 0 : an); i++) {
+        int splat = nt_kind(nt, av[i]) == NK_SplatNode;
+        ch |= widen_level_arg(c, splat ? nt_ref(nt, av[i], "expression") : av[i], elem, depth + 1, in - 1 + splat);
+      }
     return ch;
   }
   /* (what the block answers: `h.transform_values { |v| a }`) */
   int each = sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat");
-  if (recv >= 0 && (each || sp_streq(nm, "filter_map") || sp_streq(nm, "transform_values") || sp_streq(nm, "transform_values!")) &&
+  if (recv >= 0 && (each || sp_streq(nm, "filter_map") || sp_streq(nm, "transform_values")) &&
       (nm == buf || no_program_method(c, r)))
     return widen_block_answers(c, r, elem, depth + 1, level - !each);
   /* (`[[k, a]].to_h`) */

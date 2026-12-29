@@ -565,3 +565,58 @@ n = [1, 2]
 rows = [n]
 rows.each { |r| r.size }
 p rows[0].sum, n
+
+# a splat among the elements a store puts in, a block's answers put in place of
+# the values, and a local on one side of an `||`
+def splat_push
+  a = [1]
+  b = [2]
+  rows = [[0]].push([9], *[a, b])
+  rows[2] << "s"
+  rows[3] << :t
+  c = [3]
+  front = [[0]].unshift(*[c])
+  front[0] << "u"
+  p a, b, c
+end
+splat_push
+def values_replaced
+  a = [1]
+  h = { a: nil }
+  x = h.transform_values! { a }
+  x[:a] << "s"
+  p a, h
+end
+values_replaced
+def local_leaf
+  a = [1]
+  x = [a].each { }
+  v = nil || x
+  v[0] << "s"
+  p a
+end
+local_leaf
+def sixteen(q)
+  a = [1]
+  v = case q
+      when 1 then [[1]].each { }
+      when 2 then [[2]].each { }
+      when 3 then [[3]].each { }
+      when 4 then [[4]].each { }
+      when 5 then [[5]].each { }
+      when 6 then [[6]].each { }
+      when 7 then [[7]].each { }
+      when 8 then [[8]].each { }
+      when 9 then [[9]].each { }
+      when 10 then [[10]].each { }
+      when 11 then [[11]].each { }
+      when 12 then [[12]].each { }
+      when 13 then [[13]].each { }
+      when 14 then [[14]].each { }
+      when 15 then [[15]].each { }
+      else [a].each { }
+      end
+  v[0] << "s"
+  p a
+end
+sixteen(0)

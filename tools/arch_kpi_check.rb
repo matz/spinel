@@ -572,17 +572,42 @@ def rhs_reads_live_buf_p?(rhs, live_buf)
   false
 end
 
+# Blank out `[...]` subscript interiors (leaving `[]`) so expressions used only
+# as array indices (e.g. `&scratch[b->p[0]]`, `&scratch[(void)b->p, 0]`) do not
+# contribute pointer provenance while `&b->p[idx]` and `bufs[i]->p` keep theirs.
+def strip_subscript_exprs(expr)
+  out = +""
+  bdepth = 0
+  expr.each_char do |ch|
+    if ch == "["
+      out << ch if bdepth == 0
+      bdepth += 1
+    elsif ch == "]"
+      if bdepth > 0
+        bdepth -= 1
+        out << ch if bdepth == 0
+      else
+        out << ch
+      end
+    elsif bdepth == 0
+      out << ch
+    end
+  end
+  out
+end
+
 def rhs_aliases_live_buf?(rhs, live_buf)
   return false if live_buf.empty?
   live_rx = /(?<!\.|->)\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/
-  expr_result_operands(rhs).any? { |v| v.match?(live_rx) }
+  expr_result_operands(rhs).any? { |v| strip_subscript_exprs(v).match?(live_rx) }
 end
 
 def rhs_aliases_live_ptr?(rhs, live_buf, live_ptr, fresh_copy_rx)
   ptr_rx = live_ptr.empty? ? nil : /(?<!\.|->)\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/
   expr_result_operands(rhs).any? do |v|
-    next false if v.match?(fresh_copy_rx)
-    rhs_reads_live_buf_p?(v, live_buf) || (ptr_rx && v.match?(ptr_rx))
+    v_base = strip_subscript_exprs(v)
+    next false if v_base.match?(fresh_copy_rx)
+    rhs_reads_live_buf_p?(v_base, live_buf) || (ptr_rx && v_base.match?(ptr_rx))
   end
 end
 

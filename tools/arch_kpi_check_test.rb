@@ -389,6 +389,28 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
       char *p = ((void)b, &tmp)->p;
       p[0] = 0;
     }
+    static void readonly_subscript_index_decl(Buf *b) {
+      char scratch[256];
+      char *p = &scratch[(unsigned char)b->p[0]];
+      p[0] = 0;
+    }
+    static void readonly_subscript_index_assign(Buf *b) {
+      char scratch[256];
+      char *p = 0;
+      p = &scratch[(unsigned char)b->p[0]];
+      p[0] = 0;
+    }
+    static void readonly_subscript_comma_decl(Buf *b) {
+      char scratch[16];
+      char *p = &scratch[(void)b->p, 0];
+      p[0] = 0;
+    }
+    static void readonly_subscript_comma_assign(Buf *b) {
+      char scratch[16];
+      char *p = 0;
+      p = &scratch[(void)b->p, 0];
+      p[0] = 0;
+    }
     static void readonly_for_shadow_outer_tmp(Buf *b) {
       Buf tmp = {0};
       Buf *out = &tmp;

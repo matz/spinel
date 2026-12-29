@@ -75586,9 +75586,18 @@ static int pdl_absent_guard(BsB *b, const char *pname, int v, long long line) {
   nt_node_set_str(b->nt, sym2, "value", PDL_ABSENT_SYM);
   int rd = bs_read(b, pname);
   int pred = bs_bcall(b, sym2, "==", &rd, 1);   /* the builtin's, not a reopened Symbol#== */
+  /* A default that reads its own parameter (`name = name || "anon"`) sees nil in CRuby, not the marker: the
+     parameter is set to nil first. A default sees no later parameter (it is not a local yet), so only its own
+     name needs this. */
+  const char *self_name[1] = { pname };
+  int clear = pdl_body_reads(b->nt, v, self_name, 1) ? bs_write(b, pname, bs_new(b, "NilNode")) : -1;
   int bind = bs_write(b, pname, v);
-  int guard = bs_if(b, pred, &bind, 1, NULL, 0);
+  int then_ids[2]; int nthen = 0;
+  if (clear >= 0) then_ids[nthen++] = clear;
+  then_ids[nthen++] = bind;
+  int guard = bs_if(b, pred, then_ids, nthen, NULL, 0);
   if (!b->ok || rd < 0 || pred < 0 || bind < 0 || guard < 0) return -1;
+  if (clear >= 0) nt_node_set_int(b->nt, clear, "node_line", line);
   nt_node_set_int(b->nt, pred, "node_line", line);
   nt_node_set_int(b->nt, bind, "node_line", line);
   nt_node_set_int(b->nt, guard, "node_line", line);

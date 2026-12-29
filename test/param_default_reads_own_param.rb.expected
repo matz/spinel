@@ -1,0 +1,15 @@
+hi anon false
+hi bob false
+hi anon true
+2
+11
+[] 0
+[1, 2] 2
+["nil", "nil"]
+[5, 5]
+["nil", false]
+[3, true]
+[true, true]
+[:given, nil]
+[7, :ret]
+[2, 3]

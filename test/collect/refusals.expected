@@ -6398,6 +6398,18 @@ spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is no
 spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/undef_interpolated_ambiguous_const.rb [promote] rc=1
 spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_array_to_s_redefined.rb [default] rc=1
+spinel: test/reject/undef_interpolated_array_to_s_redefined.rb:9: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_array_to_s_redefined.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_array_to_s_redefined.rb:9: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias.rb [default] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias.rb:10: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias.rb:10: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias_call.rb [default] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias_call.rb:8: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_core_class_alias_call.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_core_class_alias_call.rb:8: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/undef_interpolated_dynamic_send_const.rb [default] rc=1
 spinel: test/reject/undef_interpolated_dynamic_send_const.rb:12: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/undef_interpolated_dynamic_send_const.rb [promote] rc=1

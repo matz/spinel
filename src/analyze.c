@@ -616,6 +616,17 @@ static void an_note_written_names(Compiler *c) {
   c->names_by_value = by_value || passes > own_passes || erb > 0;
   if (c->names_by_value || mixes || loads) g_written_by_value = 1;
 }
+void an_note_meta_symbol(Compiler *c, const char *nm, int is_alias) {
+  if (!nm) return;
+  if (is_definition_hook_name(nm)) c->writes_hook_name = 1;
+  if (sp_streq(nm, "default_proc")) c->reads_default_proc = 1;
+  an_written_add(&g_symbol_names, nm);
+  an_written_add(&g_written, nm);
+  an_written_add(&g_written_twice, nm);
+  an_written_add(&g_meta_names, nm);
+  if (is_alias) an_written_add(&g_run_names, nm);
+  if (an_mixes(nm)) g_written_by_value = 1;
+}
 /* Does the program, as written, give no class or module a method named
    `nm`, beyond `defs` (0 or 1) defs of that name? Proved by what it does not
    hold and by nothing cleverer: no other def of that name, no Symbol of that

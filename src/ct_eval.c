@@ -301,11 +301,12 @@ static int ct_parts(const NodeTable *nt, CtEnv *e, int node, MvBuf *b) {
       if (v.k == MV_HASH) return 0;   /* (Hash#to_s is its inspect: not followed) */
       if (v.k == MV_ARR) {
         if (!mv_inspect_exact(v)) return 0;
+        ct_env_ran(e, "Array", "to_s");
         ct_ran_inspect(e, v);
         mv_inspect(v, b);
       }
       else {
-        if (ct_class_of(v)) ct_env_ran(e, ct_class_of(v), "to_s");
+        if (v.k != MV_STR && ct_class_of(v)) ct_env_ran(e, ct_class_of(v), "to_s");
         mv_to_s(v, b);
       }
     }

@@ -24369,6 +24369,14 @@ int desugar_to_h_block(Compiler *c) {
     /* (an Array subclass instance whose to_h is Array's maps as its Array) */
     { TyKind sk = TY_UNKNOWN;
       if (ty_is_object(rt) && !cplan_sub_over_builtin_rt(c, id, rt) && comp_arysub_call(c, id, rt, &sk) && ty_is_array(sk)) rt = sk; }
+    /* (an empty `[]`, or a local only ever given one, has no element type yet, and may never get one) */
+    if (rt == TY_UNKNOWN) {
+      int er = nt_paren_single(nt, recv);
+      Scope *es = er >= 0 && nt_kind(nt, er) == NK_LocalVariableReadNode ? comp_scope_of(c, er) : NULL;
+      LocalVar *el = es ? scope_local(es, nt_str(nt, er, "name")) : NULL;
+      if (is_empty_array_literal(nt, er, nt->count) || (el && !el->is_param && local_all_writes_empty_array(c, es, nt_str(nt, er, "name"))))
+        rt = TY_POLY_ARRAY;
+    }
     if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_ENUMERATOR) continue;
     int base = nt->count;
     /* (a redo or a retry has no loop to go back to in the walk's proc) */

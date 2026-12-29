@@ -31566,6 +31566,11 @@ int ie_kernel_global(const char *n) {
     "block_given?", "at_exit", "caller", "freeze", "frozen?", NULL };
   return str_in(n, K);
 }
+/* Does the receiverless call `call` stay as it is in such a splice: to one of those, or one the compiler made
+   (`__blk_conv` for a block argument), which no method of the receiver's answers, whatever the program defines? */
+int ie_call_stays_bare(Compiler *c, int call) {
+  return ie_kernel_global(nt_str(c->nt, call, "name")) || cplan_builtin_call(c, call);
+}
 
 /* Repoint self and receiverless calls in an instance_eval body at the bound
    receiver temp: SelfNode becomes a read of `tmp`, and a receiverless CallNode
@@ -31648,7 +31653,7 @@ static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const cha
       int block = nt_ref(nt, root, "block");
       if (nt_kind(nt, block) == NK_BlockNode) skip = block;
     }
-    if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_kernel_global(nm) && !ie_bare_top_def(c, root, nm, rcls)) {
+    if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_call_stays_bare(c, root) && !ie_bare_top_def(c, root, nm, rcls)) {
       int rd = ie_receiver_read(c, root, tmp);
       if (rd < 0) return root;
       nt_node_set_ref(nt, root, "receiver", rd);
@@ -31741,7 +31746,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
                          (builtin_object_method_known(nm) && !top_obj));
     if (nm && nt_ref(nt, root, "receiver") < 0 &&
         !nt_int(nt, root, "rself_maker", 0) &&
-        (answers || pub_send || (!ie_kernel_global(nm) && !top_obj))) {
+        (answers || pub_send || (!ie_call_stays_bare(c, root) && !top_obj))) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) return 0;
       nt_pass_flag_set(nt, sn, NT_PF_IE_SELF);

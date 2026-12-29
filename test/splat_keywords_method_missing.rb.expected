@@ -10,7 +10,16 @@
 7
 "8"
 "9"
+[:throw, [], {k: 2}, nil]
+[:throw, [1, 2], {k: 2}, nil]
+[:sprintf, [], {k: 2}, nil]
+[:sprintf, [1, 2], {k: 2}, nil]
+[:fetch, [1, 2], {k: 2}]
+[:fetch, [1, 2], {k: 2}, nil]
+[:fetch, [], {k: 2}]
+[:fetch, [1, 2], {k: 2}]
 2
+20
 20
 20
 [:first, [], {k: 2}, 4]

@@ -27,6 +27,36 @@ p m.bare_fetch(a2)
 p catch(:done) { m.run_throw(value([:done, 7]), {}) }
 p m.run_self_sprintf(value(["%d", 8]), {})
 p m.send(:sprintf, *value(["%d", 9]), **{})
+class UndefThrow < Missing
+  undef_method :throw
+  def go_throw(a) = throw(*a, k: value(2))
+end
+class UndefSprintf
+  def method_missing(name, *args, **opts, &block) = [name, args, opts, block&.call(4)]
+  undef_method :sprintf
+  def go_self_sprintf(a) = self.sprintf(*a, k: value(2))
+end
+p UndefThrow.new.go_throw(a0)
+p UndefThrow.new.go_throw(a2)
+p UndefSprintf.new.go_self_sprintf(a0)
+p UndefSprintf.new.send(:sprintf, *a2, k: value(2))
+module ModUndefFetch
+  def fetch(k) = k
+  undef_method :fetch
+end
+class SubArrModUndef < Array
+  include ModUndefFetch
+  def method_missing(name, *args, **opts) = [name, args, opts]
+end
+p SubArrModUndef.new([10, 20]).fetch(*a2, k: value(2))
+class SubMissing < Missing; end
+p SubMissing.new.fetch(*a2, k: value(2))
+class SubArrUndef < Array
+  def method_missing(name, *args, **opts) = [name, args, opts]
+  undef_method :fetch
+end
+p SubArrUndef.new([10, 20]).fetch(*a0, k: value(2))
+p SubArrUndef.new([10, 20]).fetch(*a2, k: value(2))
 f = value(1.5)
 p f.round(*a0, half: :even)
 class SubArr < Array; end
@@ -35,6 +65,7 @@ a1 = value([1])
 kw = {}
 p s.fetch(*a1, **kw)
 p s.fetch(*value([1]), **kw)
+p SubArr.new([10, 20]).fetch(*a1, **kw)
 p Missing.new.first(*value([]), k: value(2), &BLOCK)
 %w[first last].each do |name|
   p Missing.new.send(name, *value([]), k: value(2))

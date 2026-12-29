@@ -27075,7 +27075,16 @@ static int splat_beside_rest(Compiler *c, int id, const char *name, int *lo, int
    has no method name, a builtin's neither? That takes them as keywords, where a call per count has them as a Hash. */
 static int splat_keywords_missed(Compiler *c, int id, const int *argv, int argc, const char *name) {
   int recv = nt_ref(c->nt, id, "receiver");
-  if (nt_argv_kwh(c->nt, argv, argc) < 0) return 0;
+  if (nt_argv_kwh(c->nt, argv, argc) < 0 || cplan_builtin_call(c, id)) return 0;
+  if (!c->class_structure_done) {
+    if (!nt_int(c->nt, id, "spl_recv_typed", 0) &&
+        (comp_name_answered(c, METHOD_MISSING_NAME, 0) || elab_names_method(c, METHOD_MISSING_NAME))) {
+      if (!nt_int(c->nt, id, "spl_typed_wait", 0))
+        nt_node_set_int((NodeTable *)c->nt, id, "spl_typed_wait", 2);
+      return 1;
+    }
+    return 0;
+  }
   int k = -1;
   if (recv < 0) {
     Scope *s = id < c->node_cap ? comp_scope_of(c, id) : NULL;
@@ -27095,10 +27104,17 @@ static int splat_keywords_missed(Compiler *c, int id, const int *argv, int argc,
   }
   if (k < 0 || call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0 ||
       call_target(c, id, k, name, 0, NULL) >= 0) return 0;
+  if (cplan_undefined(c, k, 0, name)) return 1;
+  const char *root = comp_super_builtin_root(c, k, NULL);
+  if (root && !sp_streq(root, "BasicObject") && !comp_chain_core_answers(c, k, name)) {
+    int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+    if ((oc >= 0 && cplan_undefined(c, oc, 0, name) && !builtin_answers_ahead_of(root, name, "Object")) ||
+        (kc >= 0 && cplan_undefined(c, kc, 0, name) && !builtin_answers_ahead_of(root, name, "Kernel")))
+      return 1;
+  }
   if (comp_chain_builtin_answers(c, k, name)) return 0;
   if (recv < 0 || nt_send_blind(c->nt, id) ||
       (nt_kind(c->nt, recv) == NK_SelfNode && nt_ignore_visibility(c->nt, id))) {
-    const char *root = comp_super_builtin_root(c, k, NULL);
     if (!root || builtin_answers_ahead_of(root, name, NULL)) return 0;
   }
   return 1;
@@ -36561,6 +36577,7 @@ static void an_phase_class_structure(Compiler *c) {
   settle_object_builtin_aliases(c);   /* alias original_dup dup: the builtin's, or an ancestor's */
   AN_STEP_V("settle_mixin_aliases", settle_mixin_aliases(c));            /* include A; alias_method :b, :a; include B: A's a */
   AN_STEP_V("rewrite_builtin_alias_self_calls", rewrite_builtin_alias_self_calls(c, 1));
+  c->class_structure_done = 1;
   /* super into Array, X.new / X[], implicit self, in the class's methods and
      the copies its modules put in (#7449) */
   AN_STEP_V("split_self_calls_undefined_below", split_self_calls_undefined_below(c));   /* sort on self, which a class below undefines */

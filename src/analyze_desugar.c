@@ -46116,36 +46116,38 @@ int desugar_builtin_splat_forward(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
-    if (!nm || recv < 0 || args < 0) continue;
-    /* a `**h` into Time's keyword constructors that a send's fold made
-       after the lowering ran (`Time.public_send(:new, *a, **h)`): split
-       first, the arms taken in the next round */
-    if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
-    if (sp_streq(nm, "new") && spl_time_new_one_list(c, id)) changed = 1;
-    /* (one it left whole for the class a value may be, whose receiver is typed no class, takes the counts it had) */
-    if (nt_int(nt, id, "spl_class_wait", 0) && !g_infer_optimistic) {
-      TyKind wt = infer_type(c, recv);
-      if (wt != TY_UNKNOWN && wt != TY_CLASS) {
-        nt_node_set_int(nt, id, "spl_class_wait", 0);
-        expand_static_splat_args(c, id, id + 1);
-        changed = 1;
-        continue;
+    if (!nm || args < 0) continue;
+    if (recv >= 0) {
+      /* a `**h` into Time's keyword constructors that a send's fold made
+         after the lowering ran (`Time.public_send(:new, *a, **h)`): split
+         first, the arms taken in the next round */
+      if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
+      if (sp_streq(nm, "new") && spl_time_new_one_list(c, id)) changed = 1;
+      /* (one it left whole for the class a value may be, whose receiver is typed no class, takes the counts it had) */
+      if (nt_int(nt, id, "spl_class_wait", 0) && !g_infer_optimistic) {
+        TyKind wt = infer_type(c, recv);
+        if (wt != TY_UNKNOWN && wt != TY_CLASS) {
+          nt_node_set_int(nt, id, "spl_class_wait", 0);
+          expand_static_splat_args(c, id, id + 1);
+          changed = 1;
+          continue;
+        }
       }
     }
     /* (a call expand_static_splat_args left whole beside a method of the program's of the name: a receiver typed a
-       builtin that reaches no such method takes the builtin's counts; wait == 2 is an untyped-receiver deferral from
-       splat_keywords_missed, re-checked for any inferred receiver type once known) */
+       builtin that reaches no such method takes the builtin's counts; wait == 2 is a deferral from
+       splat_keywords_missed until class structure and receiver type are known) */
     int wait = (int)nt_int(nt, id, "spl_typed_wait", 0);
     if (wait && !g_infer_optimistic) {
-      TyKind wt = infer_type(c, recv);
       if (wait == 2) {
-        if (wt != TY_UNKNOWN) {
+        if (recv < 0 || infer_type(c, recv) != TY_UNKNOWN) {
           nt_node_set_int(nt, id, "spl_typed_wait", 0);
           expand_static_splat_args(c, id, id + 1);
           changed = 1;
           continue;
         }
-      } else {
+      } else if (recv >= 0) {
+        TyKind wt = infer_type(c, recv);
         /* (a String's start_with? and end_with? spread a list of any length themselves) */
         int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
         /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the
@@ -46161,6 +46163,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
         }
       }
     }
+    if (recv < 0) continue;
     /* (the whole list past splat_dispatch_on_length's cap, for a method of the program's: a builtin takes no such list) */
     int over = (int)nt_int(nt, id, "spl_over", 0);   /* (the cap and 1) */
     if (over && !g_infer_optimistic) {

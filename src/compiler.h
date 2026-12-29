@@ -2634,6 +2634,8 @@ typedef struct {
   } shadow;
   /* Monotonic flag set once any top-level singleton scope (class_id<0 && is_cmethod && !is_proc_form) exists. */
   unsigned char has_main_sg;
+  /* Set once parents, mixins, undefs, and aliases are registered (an_phase_class_structure). */
+  unsigned char class_structure_done;
   /* Lazy per-scope cache of value-position return leaves (comp_method_leaves,
      analyze_pass.c). Invalidated O(1) via gen bump when AST/scope shape
      changes; each entry also verifies m->body matches. Freed in comp_free. */

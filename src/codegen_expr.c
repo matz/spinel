@@ -7578,6 +7578,12 @@ static void emit_yield_value(Compiler *c, int id, Buf *b) {
     vp_climb(c->nt, codegen_node_parents(c, id), id, VPS_ALL & ~VP_WRITES, &up);
     if (up.kind == VPU_ENDED && up.parent >= 0 && vp_is_value_edge(c->nt, up.parent, up.node, VP_WRITES))
       r = repr_of(c, up.parent);
+    else {
+      /* The right operand supplies the result. The left still goes through the truth test. */
+      int op = codegen_node_parents(c, id)[id];
+      if (op >= 0 && nt_is_logical_op_kind(nt_kind(c->nt, op)) && nt_ref(c->nt, op, "right") == id)
+        r = repr_of(c, op);
+    }
   }
   if (r.kind == RK_BOXED || ty_is_nil_void_or_unknown(r.as_ty)) buf_puts(b, "sp_box_nil()");
   else if (oint_kind(r.as_ty) && repr_opt_producer(c, id)) buf_puts(b, oint_nil(r.as_ty));

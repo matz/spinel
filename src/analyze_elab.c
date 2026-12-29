@@ -1770,7 +1770,11 @@ static int lr_plan_place(Compiler *c, int id, int depth) {
   if (id < r->n && r->at[id] != -2) return 1;
   char how = 0; int a = 0, k = 0; unsigned pass = 0;
   int o = depth < 64 ? nt_origin(c->nt, id, &how, &a, &pass, &k) : -1;
-  int made = o < 0 && depth < 64 && (nt_kind(c->nt, id) == NK_DefNode || nt_kind(c->nt, id) == NK_StatementsNode);
+  int made = o < 0 && depth < 64 &&
+             ((nt_kind(c->nt, id) == NK_DefNode &&
+               !nt_int(c->nt, id, "runs_from", 0) &&
+               !nt_int(c->nt, id, "send_helper", 0)) ||
+              nt_kind(c->nt, id) == NK_StatementsNode);
   if (!made && (o < 0 || !lr_plan_place(c, o, depth + 1))) return 0;
   int cap = r->ncap, n0 = r->n;
   lr_fit(r, id + 1);
@@ -23467,6 +23471,13 @@ static void lr_window_to_run(const LoadRecord *r, ElabWindow *w) {
   while (lo < hi) { int mid = lo + (hi - lo) / 2; if (lr_runs_in(r, w->from.seq, mid) > 0) hi = mid; else lo = mid + 1; }
   w->from.seq = lo - 1;
 }
+static int lr_is_enum_helper(const char *nm) {
+  return nm && (strncmp(nm, "__enum_", 7) == 0 ||
+                strncmp(nm, "__to_enum#", 10) == 0 ||
+                strncmp(nm, "__to_sized_enum#", 16) == 0 ||
+                strncmp(nm, "__to_win_enum#", 14) == 0 ||
+                strncmp(nm, "__to_range_walk#", 16) == 0);
+}
 static int lr_live_from(Compiler *c, int cls, int sg, int region);
 int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
@@ -23488,12 +23499,16 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   if (r->recorded && (p.region < 0 || nt_int(c->nt, id, "enum_in_copy", -1) >= 0) && lr_enum_walk_window(c, r, id, w)) return ELAB_YES;
   if (r->recorded && p.region < 0 && lr_send_helper_window(c, r, par, np, id, w)) return ELAB_YES;
   const Scope *made = p.region < 0 && a >= 0 ? comp_scope_of(c, id) : NULL;
-  if (r->recorded && r->nregion < 2 && made && made->idx > 0 && made->entry != ENTRY_NAMED &&
-      (made->body == a || made->def_node == a)) {
-    /* a method a pass made of nothing the program wrote (an Enumerable helper of a class's #each, a version entry): no
-       statement defines it, so its body may run from where a call may run on its class (lr_live_from) to the end of the
-       load. Not the entry that stands for a conditional def (ENTRY_NAMED): the mark it tests places its arms. */
+  const Scope *msrc = made && made->ts_source > 0 && made->ts_source <= c->nscopes ? &c->scopes[made->ts_source - 1] : made;
+  if (r->recorded && r->nregion < 2 && made && made->idx > 0 && made->entry == ENTRY_NONE &&
+      lr_is_enum_helper(msrc->name) &&
+      (msrc->body == a || msrc->def_node == a)) {
+    /* a synthesized Enumerable or to_enum helper (__enum_*, __to_enum#*, ...):
+       no statement defines it, so its body may run from where a call may run on
+       its class (lr_live_from) to the end of the load. Version entries and
+       prepend guards keep no window here: their guards place their arms. */
     int live = lr_live_from(c, made->class_id, made->is_cmethod, 0);
+    if (r->nst <= 0 || !r->rend || r->rend[0] <= 0) return ELAB_UNKNOWN;
     w->to = (LoadPoint){ 0, r->rend[0], -1 };
     w->from = (LoadPoint){ 0, live < 0 ? 0 : live < w->to.seq ? live : w->to.seq - 1, -1 };
     w->post = r->post;

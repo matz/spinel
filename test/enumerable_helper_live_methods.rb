@@ -24,10 +24,13 @@ class Late
 end
 p((Late.new.map { |v| v } rescue $!.class))
 p((Late.new.select { |v| v } rescue $!.class))
+p((Late.new.first rescue $!.class))
+p((Late.new.find { |v| v > 1 } rescue $!.class))
 class Late
   def each = (yield 1; yield 2)
 end
-p Late.new.map { |v| v + 1 }, Late.new.select { |v| v > 1 }, Late.new.sum { |v| v }
+p Late.new.map { |v| v + 1 }, Late.new.select { |v| v > 1 }, Late.new.sum { |v| v },
+  Late.new.first, Late.new.find { |v| v > 1 }
 
 # an #each taken away
 class Gone

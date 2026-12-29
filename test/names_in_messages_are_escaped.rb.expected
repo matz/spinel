@@ -82,10 +82,11 @@ wrong constant name z
 #<struct :$!=1>
 #<struct :$-w=1>
 #<struct :$12=1>
+#<struct :$\=1>
 #<struct :$abc=1>
 #<struct :"$1a"=1>
 #<struct :@@b=1>
 #<data :$1=1>
 missing keyword: :$1
-unknown keywords: :$1, :$!, :$-w, :"$9x", :""
+unknown keywords: :$1, :$!, :$-w, :$\, :"$9x", :""
 undefined method 'a??-b' for an instance of Lacks

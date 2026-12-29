@@ -14581,7 +14581,7 @@ void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t 
     const char *esc = NULL; char hx[8];
     switch (*p) {
       case '"': esc = quote ? "\\\"" : NULL; break;
-      case '\\': esc = "\\\\"; break;
+      case '\\': esc = quote ? "\\\\" : NULL; break;
       case '\n': esc = "\\n"; break;
       case '\t': esc = "\\t"; break;
       case '\r': esc = "\\r"; break;

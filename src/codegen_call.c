@@ -1531,15 +1531,17 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
     view_unbind(sv_argov);
     return 1;
   }
-  buf_puts(b, "((void)");
-  emit_block_arg_check(c, fe, cn, b);
-  buf_puts(b, ", ");
   int sv = np_block_node;
+  Buf call = {0};
   np_block_node = id;
-  buf_puts(b, "(");
-  emit_call(c, id, b);
-  buf_puts(b, "))");
+  emit_call(c, id, &call);
   np_block_node = sv;
+  /* (a call that only raises stays one that text_diverges sees, for the slot or the arm it stands in) */
+  int raises = text_diverges(call.p ? call.p : "");
+  buf_puts(b, raises ? "({ (void)" : "((void)");
+  emit_block_arg_check(c, fe, cn, b);
+  buf_printf(b, raises ? "; %s; })" : ", (%s))", call.p ? call.p : "");
+  free(call.p);
   return 1;
 }
 /* A mutator written as a statement (emit_array_mutate_stmt) emits no

@@ -5419,7 +5419,8 @@ TyKind infer_call(Compiler *c, int id) {
      (desugar_builtin_scalar_calls' bx_big_call) */
   { static int big_skip = -1;
     int bc = (int)nt_int(c->nt, id, "bx_big_call", -1);
-    if (bc >= 0 && big_skip != id && !an_builtin_only) {
+    int br = bc >= 0 ? nt_ref(c->nt, id, "receiver") : -1;
+    if (bc >= 0 && br >= 0 && comp_ntype(c, br) == TY_POLY && big_skip != id && !an_builtin_only) {
       int sv = big_skip;
       big_skip = id;
       TyKind t = infer_call(c, id);

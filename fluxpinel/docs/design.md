@@ -28,16 +28,15 @@ Fluxpinel serves two uses:
 The oracle needs no change to spinel, and it gives the walker a test
 harness. Use 1 reuses the same walker.
 
-The main program of use 1 is a server whose framework and application
-are written in the Ruby that spinel compiles. The same source runs in
-three settings (section 5.4):
+Section 5.4 describes a server as an example of use 1. The framework and
+the application of the server are written in the Ruby that spinel
+compiles. The same source runs in two settings:
 
 - **Development.** Fluxpinel alone runs the framework and the
   application. A change of a file needs no compile.
 - **Deployment.** spinel compiles the framework and the application, and
   Fluxpinel is in the same binary. The interpreter makes the pages from
-  the components of the user interface, and runs pure Ruby gems.
-- **Test.** The same tests run on Fluxpinel and on the compiled binary.
+  the components of the user interface.
 
 ## 2. Constraints
 
@@ -199,16 +198,6 @@ This gives these risks:
   one, so the linker keeps each wrapper and the runtime functions that it
   calls, whatever the kernel uses. Fluxpinel alone is about 6 MB.
 
-Ways to reduce the risks:
-
-- Ask spinel for a runtime function for each emitter row, or for one
-  entry that calls a builtin method by name. Either removes most of the
-  hand-written methods. It is the same direction as section 5.3.
-- Teach `bop_gen` the rows that it skips now (`$T`, a result of no single
-  kind).
-- Name the spinel row that each hand-written method follows, so that a
-  change of the row shows in the checks.
-
 ### 3.2.2 The builtin layer stays thin
 
 Fluxpinel has two layers. The dynamic layer (the walker, its frames and
@@ -219,14 +208,11 @@ of section 3.2, and `src/prelude.rb`) stands in for what spinel does not
 give the walker yet: a runtime function, a row of `bop_rows[]`, or an
 entry that calls a builtin method by name. It shrinks as spinel grows.
 
-The rules:
+[guidelines/builtins.md](guidelines/builtins.md) has the rules for a
+change of the builtin layer. These checks find a change that does not
+keep some of the rules:
 
-- A hand-written method needs a reason that spinel cannot remove: the
-  method calls the block of the walker, or spinel has no row and no
-  runtime function for it. A method of the second kind is a candidate for
-  a spinel pull request.
-- When a row of spinel comes to cover a hand-written method, the method
-  goes. `make regress` runs the corpus with `FX_TRACE_SHADOW=1`, and
+- `make regress` runs the corpus with `FX_TRACE_SHADOW=1`, and
   `tools/builtin_census.rb` fails on a call that a method written for its
   receiver (sources 1 and 2 of section 3.2) answered while a generated
   wrapper fits it (a shadow). A core method that calls one `sp_poly_*`
@@ -2810,6 +2796,8 @@ owns the socket, and gives each line to the session.
     own reads the table, and sees such an ivar in each of these places.
 - **Redefinition.** A script replaces a method only through a method table.
   AOT code that calls a method directly keeps the old method.
+  [guidelines/boundary.md](guidelines/boundary.md) lists this case under
+  "Not decided".
 
 ### 5.2 eval
 
@@ -2850,7 +2838,7 @@ use `define_method` with a computed name, and the static part of the
 program stays AOT code. A port of a CRuby application can start with the
 dynamic parts in Fluxpinel, and move them to AOT code one by one.
 
-### 5.4 A server in three settings
+### 5.4 A server in two settings
 
 A server has a thread for each connection, over `TCPServer`. Its
 framework and its application are one source, written in the Ruby that
@@ -3059,139 +3047,3 @@ These facts apply to spinel commit `ffac8340d`.
   an order that depends on the sort algorithm. Fluxpinel uses a stable merge
   sort, and CRuby uses its own quicksort. `comparator_block_arity` differs
   for this reason.
-
-## 8. Open questions
-
-- Can a generator map the `sp_poly_*` helpers to method names, as
-  `tools/bop_gen.c` does for `bop_rows[]`? Codegen names the helper that it
-  emits for each method, so the map exists in the codegen source.
-
-## 9. Plan
-
-The plan has six parts, in the order of their priority. The steps of a
-part are in order too. A step that needs a change of spinel says so. Such
-a change goes to spinel as a pull request (section 2).
-
-### 9.1 A server in three settings
-
-The server of section 5.4 is the main use of the dynamic layer. The gaps
-that it meets come first in the parts 9.2 to 9.5.
-
-1. **The gems of pure Ruby.** A gem that the server needs must load and
-   run in the walker. Take the gaps in the order that the gems meet
-   them. The known ones:
-   - rexml stops at its first read (a `StringIO` under its source).
-   - `ObjectSpace::WeakMap` is missing (connection_pool).
-   - tzinfo and concurrent-ruby stop after a warning of their engine
-     check; the cause is not known.
-   - A character property (`\p{Han}`) and a pattern with many capture
-     groups stop in the regexp engine of spinel (kramdown, addressable,
-     rouge). They are issues of spinel.
-2. **The same tests on the two sides.** Run the tests of a framework and
-   an application under Fluxpinel and on the compiled binary, as the
-   oracle does for the tests of spinel (section 4). A difference points
-   to spinel or to Fluxpinel before the server runs.
-3. **Pages from more than one walker.** One page is made at a time
-   (section 5.4.2). Measure a large page. When the time of the pages
-   limits a server, the choices are a cache of pages, more processes, or
-   more than one walker in a process (which the one walker lock of
-   section 3.3.5 does not allow now).
-4. **A raise for a signal in each wait.** With a second thread, a signal
-   that finds the main thread in `accept` ends the process after a
-   second (section 5.4.1). A raise there, as in CRuby, needs the runtime
-   to wake the main thread; its trap thread stops the deadlock check of
-   `Thread#join`. Propose the change to spinel.
-5. **The other files of a program in the binary.** `EMBED_EXTRA` takes
-   Ruby files. A program also has files for the browser. Take them when a
-   program asks for one binary with all its files.
-6. **A client of PostgreSQL.** A server binds SQLite with `ffi_func` now.
-   A client of PostgreSQL over a socket, in the Ruby that spinel
-   compiles, is a later step.
-
-### 9.2 The boundary to AOT code
-
-Each step needs a change of spinel.
-
-1. **A hook at the waits of the runtime.** Fluxpinel gives its lock up
-   around each wait of the runtime by hand (`FX_UNLOCKED`, section 3.3.5).
-   Propose two hooks, which the runtime calls when a public wait starts
-   and when it ends. An embedder then frees its lock in one place.
-   Fluxpinel drops the `FX_UNLOCKED` sites of the waits and the table of
-   the wrappers that park (`tools/bop_gen.c`).
-2. **eval with a binding (section 5.2).** At a call of `binding`, AOT
-   code gives the locals of its method: the name, the type and the address
-   of each one. A Binding of the walker takes such a frame, reads the
-   locals and writes them back.
-3. **Dynamic dispatch (section 5.3).** AOT code hands a call that it
-   cannot resolve to Fluxpinel.
-
-A script does not replace a method that AOT code calls directly (section
-5.1). The plan has no step for that.
-
-### 9.3 IRB and the console
-
-1. **The gems with no change.** Two pull requests remove what Fluxpinel
-   adds to the gems:
-   - `--irb-port` needs a Reline that runs on a socket (ruby/reline#932).
-     When a release of Reline has it, `GEM_DIRS_FIRST` goes from
-     `docs/development.md`, and `make test` runs the case of `--irb-port`
-     with no setting.
-   - `lib/fluxpinel/irb_ri_guard.rb` rescues the LoadError of the ri
-     driver for IRB (ruby/irb#1272). When a release of IRB has it, the
-     file goes.
-2. **The sessions of IRB (section 4.2).** Run a session with more of the
-   commands and the input of a user, and take its first differences from
-   the IRB of CRuby. When a difference goes, its line goes into a session
-   of `test/irb`.
-3. **The differences that the sessions leave out.** Each one needs a
-   decision:
-   - A backtrace has no line for the methods that CRuby calls inside a
-     builtin method (section 3.3.2).
-   - An error in the input of IRB has no mark under its source. The IRB
-     of CRuby 4.1 keeps the lines of its input (`RubyVM.keep_script_lines`)
-     for error_highlight to mark them; Fluxpinel has no RubyVM, and marks
-     an error in a file (`fx_mark_text`), as CRuby does without the lines.
-   - `10 ** 30` is a RangeError in the IRB of a host build in raise mode
-     (`HOST_INT_OVERFLOW=RAISE`, section 4.3).
-
-### 9.4 The builtin layer
-
-The layer shrinks (section 3.2.2).
-
-1. **The known shadows.** Each line of `tools/shadowed_known.txt` has a
-   reason: what the row of spinel lacks for the walker. Report each reason
-   to spinel as an issue or a pull request. When spinel has the row, the
-   hand-written method and the line go.
-2. **A reason for each method.** Each hand-written method names its
-   reason in a comment: the method calls a block of the walker, or spinel
-   has no row and no runtime function. `make census` then lists the
-   methods of the second kind, which are the candidates for spinel.
-3. **The helpers of the runtime.** Answer the question of section 8. A
-   generated map from the `sp_poly_*` helpers to method names replaces the
-   core methods that call one helper by hand.
-
-### 9.5 Compatibility with CRuby
-
-Coverage is not a step of its own. Take first the gaps that a demo or a
-user meets. Then take the largest items of the oracle report
-(`build/oracle/report.md`):
-
-- the reasons of "Unsupported in the walker",
-- the methods of "Missing builtin methods",
-- the tests in which only Fluxpinel differs from CRuby. Group them by
-  cause first.
-
-Each step runs `make agree` and commits `tools/oracle_agree.txt`.
-
-### 9.6 Speed
-
-Speed must not damage the dynamic layer, the oracle or the ease of
-maintenance. [side-table.md](side-table.md) has the stop conditions
-(section 6) and the measures on hold (section 4).
-
-1. **Builtin calls beside the fast path.** A call of a builtin method
-   that `fx_fast_call` does not answer is slower in a program that reopens
-   builtin classes, as a gem does. Measure it under IRB, and cut the
-   lookups that such a call does again each time.
-2. **The measures on hold.** Start one only when its stop condition
-   allows it.

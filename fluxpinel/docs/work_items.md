@@ -118,7 +118,12 @@ IRB connects from outside to a process that runs:
 - [ ] ruby/reline#932 is merged and a release of Reline has it. The
   change lets Reline run the line editor on a socket that is not a
   terminal.
-- [ ] Fluxpinel uses the released Reline.
+- [ ] Fluxpinel uses the released Reline. `GEM_DIRS_FIRST` then goes
+  from `development.md`, and `make test` runs the case of `--irb-port`
+  with no setting.
+- [ ] ruby/irb#1272 is merged and a release of IRB has it. Then remove
+  `lib/fluxpinel/irb_ri_guard.rb`, which rescues the LoadError of the
+  ri driver for IRB.
 
 IRB opens at the place where the app calls `binding.irb`:
 
@@ -165,6 +170,20 @@ IRB opens at the place where the app calls `binding.irb`:
     a time as a pull request.
   - For a moved row, the build of Fluxpinel generates the call. Delete
     the method written by hand.
+- **A map from the helpers of the runtime to method names** (an open
+  question, no check box): some methods written by hand call one
+  `sp_poly_*` helper of the runtime. The codegen of Spinel names the
+  helper that it emits for each method. The question is whether a
+  generator can make the map from that source, as `tools/bop_gen.c`
+  does for `bop_rows[]`. A generated map replaces those methods.
+- **The rows that the generator skips** (no check box): `tools/bop_gen.c`
+  does not expand a row with `$T` or with a result of no single kind
+  (`Array#slice!(i, n)` is an example). The methods of such rows have
+  no generated wrapper.
+- **A reason for each method written by hand** (no check box): most of
+  the present methods have no comment that names the reason
+  ([guidelines/builtins.md](guidelines/builtins.md), rule 3). With the
+  comments, `make census` can list the candidates for spinel.
 
 ## 6. Hooks that tell of a wait
 
@@ -222,6 +241,16 @@ Matz. This list has no check boxes.
   run time. A run with the interpreter alone works, because it reads
   the gem. Decide with Matz how the build learns that such a call must
   go to the interpreter.
+- **The differences of IRB from the IRB of CRuby**: the sessions of
+  `test/irb` leave out 3 differences.
+  - A backtrace has no line for the methods that CRuby calls inside a
+    builtin method.
+  - An error in the input of IRB has no mark under its source. The IRB
+    of CRuby keeps the lines of its input with
+    `RubyVM.keep_script_lines`. Fluxpinel has no RubyVM, and marks an
+    error in a file only.
+  - `10 ** 30` is a RangeError in the IRB of a binary that is built in
+    raise mode (`HOST_INT_OVERFLOW=RAISE`).
 - **The listener for a connection from outside**: the connection has no
   authentication, so the listener accepts connections only from the
   same machine. The open point is whether a UNIX domain socket is added

@@ -412,6 +412,24 @@ static void fx_spawn_opts_known(sp_RbVal opts, int system) {
   }
 }
 
+static void fx_flush_std_io(void) {
+  sp_RbVal vo = fx_gvar_get("$stdout");
+  sp_RbVal ve = fx_gvar_get("$stderr");
+  SP_GC_ROOT_RBVAL(vo);
+  SP_GC_ROOT_RBVAL(ve);
+  if (fx_is_io(vo)) {
+    sp_File *fo = (sp_File *)vo.v.p;
+    if (fo && fo != sp_io_stdout() && fo != sp_io_stderr())
+      FX_UNLOCKED(sp_io_flush_std_file(fo));
+  }
+  if (fx_is_io(ve)) {
+    sp_File *fe = (sp_File *)ve.v.p;
+    if (fe && fe != sp_io_stdout() && fe != sp_io_stderr() &&
+        (!fx_is_io(vo) || fe != (sp_File *)vo.v.p))
+      FX_UNLOCKED(sp_io_flush_std_file(fe));
+  }
+}
+
 /* spawn(env, cmd, *args, opts): the pid of the child. A leading Hash is
    the environment, a trailing one the options; the command is a String (a
    command line when it is alone) or [program, argv0]; an Array of Strings
@@ -455,6 +473,22 @@ static sp_int fx_spawn(int argc, sp_RbVal *argv) {
   SP_GC_ROOT_RBVAL(past);
   sp_PolyArray *o = fx_spawn_opts(opts, env, past);
   SP_GC_ROOT(o);
+  {
+    const int depth = fx_fs()->depth;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      fx_flush_std_io();
+      sp_exc_top--;
+    } else {
+      FX_TRY_LANDED(depth);
+      sp_int own = o->len > 7 ? o->data[7].v.i : 0;
+      for (int i = 0; i < 3; i++)
+        if ((own & (1 << i)) && o->data[i].tag == SP_TAG_INT && o->data[i].v.i >= 0)
+          close((int)o->data[i].v.i);
+      if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+      fx_reraise(fx_caught());
+    }
+  }
   sp_int pid;
   FX_UNLOCKED(pid = sp_process_spawn(cmd, sp_box_poly_array(args), sp_box_poly_array(o)));
   return pid;
@@ -878,6 +912,7 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
   if (FX_IS("`") && argc == 1) {
     const char *cmd = sp_poly_arg_str_chk(argv[0]), *s;
     SP_GC_ROOT_STR(cmd);
+    fx_flush_std_io();
     FX_UNLOCKED_ROOT(s = sp_backtick(cmd), SP_GC_ROOT_STR(s));
     *out = sp_box_str_new(s);
     return 1;

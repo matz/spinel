@@ -90,6 +90,7 @@
 #include "sp_process_status.h"   /* sp_ProcessStatus, sp_box_process_status */
 #include "sp_system.h"   /* sp_last_status: $? */
 #include "sp_io.h"       /* sp_File: the File a $stdout the program assigns holds */
+#include "sp_exc.h"      /* sp_exc_cls_matches */
 
 /* The program's buffered output, ahead of a child's: stdout and stderr, the two
    CRuby flushes. fflush(NULL) takes every stream's lock, and on macOS it could
@@ -130,10 +131,36 @@ static void sp_flush_std_now(FILE *out, FILE *err) {
   fflush(stdout);
   fflush(stderr);
 }
+static void sp_flush_std_pending_run(void *p) {
+  sp_io_flush_pending((sp_File *)p);
+}
+void sp_io_flush_std_file(sp_File *f) {
+  if (!f || sp_File_closed_p(f)) return;
+  SP_GC_ROOT(f);
+  sp_exc_guard_state st;
+  if (sp_exc_call_guarded(sp_flush_std_pending_run, f, &st)) {
+    if (st.uw_kind != 0 || st.stack_overflow || !st.cls ||
+        (!sp_exc_cls_matches(st.cls, "IOError") &&
+         !sp_exc_cls_matches(st.cls, "SystemCallError")))
+      sp_exc_replay(&st);
+  }
+}
+static void sp_flush_std_streams_run(void *p) {
+  (void)p;
+  sp_flush_std_streams();
+}
 void sp_flush_std_streams(void) {
   sp_File *fo = sp_std_slot_file(sp_std_out_slot, sp_std_out_boxed);
   sp_File *fe = sp_std_slot_file(sp_std_err_slot, sp_std_err_boxed);
+  sp_File *so = sp_io_stdout();
+  sp_File *se = sp_io_stderr();
   SP_GC_ROOT(fo); SP_GC_ROOT(fe);
+  /* Drain retained wbuf and parkable stdio output before taking sp_io_hold
+     and leaving the world, where parking is safe. */
+  sp_io_flush_std_file(fo);
+  if (fe && fe != fo) sp_io_flush_std_file(fe);
+  if (so && so != fo && so != fe) sp_io_flush_std_file(so);
+  if (se && se != fo && se != fe && se != so) sp_io_flush_std_file(se);
   FILE *out = sp_io_hold(fo), *err = sp_io_hold(fe);
 #ifdef SP_THREADS
   sp_native_enter();
@@ -1006,6 +1033,15 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
         sp_process_spawn_fail(owned, spawn_errno_class(e), sp_errf_path(e, chdir_to));
       }
     }
+    {
+      sp_exc_guard_state flush_st;
+      if (sp_exc_call_guarded(sp_flush_std_streams_run, NULL, &flush_st)) {
+        free(c.argv);
+        free(c.envp);
+        close_owned(owned);
+        sp_exc_replay(&flush_st);
+      }
+    }
     posix_spawn_file_actions_init(&fa);
     posix_spawnattr_init(&at);
     if (chdir_to) posix_spawn_file_actions_addchdir_np(&fa, chdir_to);
@@ -1026,7 +1062,6 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
       posix_spawnattr_setflags(&at, POSIX_SPAWN_SETPGROUP);
       posix_spawnattr_setpgroup(&at, o.pgroup == 1 ? 0 : (pid_t)o.pgroup);
     }
-    sp_flush_std_streams();
     pid_t pid = 0;
     int rc = posix_spawnp(&pid, c.target, &fa, &at, c.argv, c.envp ? c.envp : environ);
     posix_spawn_file_actions_destroy(&fa);
@@ -1050,6 +1085,17 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
      a dead pid). Both ends are close-on-exec from creation, so a
      successful execvp closes the write end and the parent sees a
      zero-byte read and no raise. */
+  /* what the parent has buffered for its streams is written before the
+     child can write to the same descriptors, as CRuby flushes them */
+  {
+    sp_exc_guard_state flush_st;
+    if (sp_exc_call_guarded(sp_flush_std_streams_run, NULL, &flush_st)) {
+      free(c.argv);
+      free(c.envp);
+      close_owned(owned);
+      sp_exc_replay(&flush_st);
+    }
+  }
   extern int sp_io_make_pipe(int fds[2]);
   extern void sp_fork_exec_lock(void), sp_fork_exec_unlock(void), sp_io_wait_fd_readable(int fd);
   int err_pipe[2];
@@ -1061,9 +1107,6 @@ sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args_box,
     sp_process_spawn_fail(owned, "SystemCallError", sp_errf_errno("pipe failed", pipe_err));
   }
 
-  /* what the parent has buffered for its streams is written before the
-     child can write to the same descriptors, as CRuby flushes them */
-  sp_flush_std_streams();
   sp_process_give_blocking(in_fd, out_fd, err_fd);
   /* (test/process_spawn_raise_in_exec_wait.rb: the child reads a byte from
      this fd before it execs, so a test can act while the parent waits) */

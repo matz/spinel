@@ -223,10 +223,28 @@ static double sp_io_deadline(sp_File *f) {
    the FILE rather than closing the caller's descriptor -- the FILE structure
    leaks, which is the price of libc having no fdclose(3); the for_fd
    autoclose:false path wraps a dup(2) instead and never pays it (#4208). */
+static void sp_io_wbuf_list_del_locked(sp_File *f);
+static void sp_io_wbuf_drain_raw(FILE *fp, const char *wb, size_t wlen, int nonblock_only);
+static sp_File *sp_io_wbuf_exit_cur = NULL;
+
 static void sp_File_fin(void *p) {
   sp_File *f = (sp_File *)p;
   free(f->rbuf); f->rbuf = NULL;   /* still there only on a handle never closed (sp_io_rbuf_release) */
-  free(f->wbuf); f->wbuf = NULL; f->wlen = 0;
+  if (SP_ATOMIC_LOAD(&f->wbuf_listed, __ATOMIC_ACQUIRE))
+    sp_io_wbuf_list_del_locked(f);
+  while (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_io_wbuf_exit_cur, __ATOMIC_ACQUIRE) == f)) {
+#ifdef SP_THREADS
+    sched_yield();
+#endif
+  }
+  if (f->wbuf) {
+    char *wb = f->wbuf;
+    size_t wlen = f->wlen;
+    f->wbuf = NULL; f->wlen = 0;
+    if (wlen && f->fp && !f->closed)
+      sp_io_wbuf_drain_raw(f->fp, wb, wlen, 1);
+    free(wb);
+  }
   if (!f->fp || f->closed) return;   /* closed: the FILE is the shared sentinel */
   if (f->no_autoclose && !f->fno_plus1) { fflush(f->fp); f->fp = NULL; return; }
   fclose(f->fp); f->fp = NULL;
@@ -697,16 +715,20 @@ static FILE *sp_io_use(sp_File *f) {
 }
 static void sp_io_rbuf_release(sp_File *f);
 static void sp_io_wbuf_release(sp_File *f);
+static char *sp_io_wbuf_take(sp_File *f, size_t *len_out);
 /* Release the FILE of a closed handle: from here on the handle carries the
    /dev/null sentinel (see sp_File.closed). */
 static int sp_io_retire(sp_File *f) {
   FILE *fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
   sp_io_rbuf_release(f);
-  sp_io_wbuf_release(f);
+  size_t wlen = 0;
+  char *wb = sp_io_wbuf_take(f, &wlen);
   /* a handle whose stream a failed freopen took already carries the
      sentinel (sp_File_reopen), released last by an accept parked on it:
      there is nothing left to release */
-  if (fp == sp_io_closed_sentinel()) return 0;
+  if (fp == sp_io_closed_sentinel()) { free(wb); return 0; }
+  if (wb && wlen) sp_io_wbuf_drain_raw(fp, wb, wlen, 1);
+  free(wb);
   SP_ATOMIC_STORE(&f->fp, sp_io_closed_sentinel(), __ATOMIC_RELAXED);
   /* autoclose=false on an IO that wraps the fd itself: flush and abandon
      the FILE (see sp_File_fin); a for_fd wrapper holds a dup, so its
@@ -1020,8 +1042,312 @@ static inline void sp_io_wlock(sp_File *f) { (void)f; }
 static inline void sp_io_wunlock(sp_File *f) { (void)f; }
 #endif
 
+static sp_File *sp_io_wbuf_head = NULL;
+static unsigned char sp_io_wbuf_list_lock = 0;
+static int sp_io_wbuf_exit_armed = 0;
+static sp_File *sp_io_wflush_head = NULL;
+static unsigned char sp_io_wflush_list_lock = 0;
+static FILE *sp_io_closed_sentinel_fp = NULL;
+static unsigned int sp_io_wactive_fork_gen = 0;
+
+static inline unsigned int sp_io_wactive_enter(sp_File *f) {
+  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_wactive_fork_gen, __ATOMIC_RELAXED);
+  unsigned long long v = SP_ATOMIC_LOAD(&f->wactive, __ATOMIC_RELAXED);
+  for (;;) {
+    unsigned long long nv = ((unsigned int)(v >> 32) == gen)
+      ? (v + 1ULL)
+      : (((unsigned long long)gen << 32) | 1ULL);
+    if (SP_ATOMIC_CAS(&f->wactive, &v, nv, 1, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+      return gen;
+  }
+}
+static inline void sp_io_wactive_leave(sp_File *f, unsigned int gen) {
+  unsigned long long v = SP_ATOMIC_LOAD(&f->wactive, __ATOMIC_RELAXED);
+  for (;;) {
+    if ((unsigned int)(v >> 32) != gen || (v & 0xffffffffULL) == 0ULL) return;
+    if (SP_ATOMIC_CAS(&f->wactive, &v, v - 1ULL, 1, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+      return;
+  }
+}
+static inline unsigned int sp_io_wactive_count(const sp_File *f) {
+  unsigned long long v = SP_ATOMIC_LOAD(&f->wactive, __ATOMIC_SEQ_CST);
+  unsigned int gen = SP_ATOMIC_LOAD(&sp_io_wactive_fork_gen, __ATOMIC_RELAXED);
+  return (unsigned int)(v >> 32) == gen ? (unsigned int)(v & 0xffffffffULL) : 0u;
+}
+static void sp_io_wactive_wait_run(void *p) {
+  sp_File *f = (sp_File *)p;
+  SP_GC_ROOT(f);
+  int tries = 0;
+  while (sp_io_wactive_count(f) != 0) {
+#ifdef SP_THREADS
+    extern void sp_Thread_pass(void);
+    extern void sp_sched_sleep(double seconds);
+    if (tries < 1) sp_Thread_pass();
+    else sp_sched_sleep(tries < 16 ? 0.00005 * tries : 0.002);
+#else
+    extern void sp_Thread_pass(void);
+    sp_Thread_pass();
+    if (tries >= 1) (void)SP_SIG_BLOCKING(poll(NULL, 0, 1));
+#endif
+    if (tries < 16) tries++;
+  }
+}
+
+static void sp_io_wbuf_list_acquire(void) {
+  unsigned char zero = 0;
+  while (!SP_ATOMIC_CAS(&sp_io_wbuf_list_lock, &zero, 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    zero = 0;
+#ifdef SP_THREADS
+    sched_yield();
+#endif
+  }
+}
+static void sp_io_wbuf_list_release(void) {
+  SP_ATOMIC_STORE(&sp_io_wbuf_list_lock, 0, __ATOMIC_RELEASE);
+}
+static void sp_io_wflush_list_acquire(void) {
+  unsigned char zero = 0;
+  while (!SP_ATOMIC_CAS(&sp_io_wflush_list_lock, &zero, 1, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    zero = 0;
+#ifdef SP_THREADS
+    sched_yield();
+#endif
+  }
+}
+static void sp_io_wflush_list_release(void) {
+  SP_ATOMIC_STORE(&sp_io_wflush_list_lock, 0, __ATOMIC_RELEASE);
+}
+static void sp_io_wbuf_drain_raw(FILE *fp, const char *wb, size_t wlen, int nonblock_only) {
+  FILE *sentinel = SP_ATOMIC_LOAD(&sp_io_closed_sentinel_fp, __ATOMIC_ACQUIRE);
+  if (!fp || !wb || !wlen || (sentinel && fp == sentinel)) return;
+  int fd = fileno(fp);
+  if (fd < 0) return;
+  int direct = !nonblock_only;
+  int is_sock = 0;
+#ifdef __APPLE__
+  int is_named_fifo = 0;
+#endif
+  if (nonblock_only) {
+    struct stat st;
+    int have_stat = fstat(fd, &st) == 0;
+    int fl = fcntl(fd, F_GETFL);
+    if ((have_stat && S_ISREG(st.st_mode)) || (fl >= 0 && (fl & O_NONBLOCK))) {
+      direct = 1;
+    } else if (have_stat) {
+      is_sock = S_ISSOCK(st.st_mode);
+#ifdef __APPLE__
+      is_named_fifo = S_ISFIFO(st.st_mode) && st.st_dev != 0;
+#endif
+    }
+  }
+  size_t off = 0;
+  while (off < wlen) {
+    ssize_t put;
+    if (direct) {
+      put = write(fd, wb + off, wlen - off);
+    } else {
+      struct pollfd pfd;
+      pfd.fd = fd;
+      pfd.events = POLLOUT;
+      pfd.revents = 0;
+      int pr;
+      do { pr = poll(&pfd, 1, 0); } while (pr < 0 && errno == EINTR);
+      if (pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) || !(pfd.revents & POLLOUT))
+        break;
+      size_t chunk = wlen - off;
+      if (is_sock) {
+#if !defined(__linux__)
+        long room = sp_sock_room(fd);
+        if (room == 0) break;
+        if (room > 0 && (size_t)room < chunk) chunk = (size_t)room;
+#endif
+        if (chunk > PIPE_BUF) chunk = PIPE_BUF;
+        put = send(fd, wb + off, chunk, SP_MSG_DONTWAIT);
+      } else {
+#ifdef __APPLE__
+        size_t cap = is_named_fifo ? 1 : (size_t)PIPE_BUF;
+#else
+        size_t cap = (size_t)PIPE_BUF;
+#endif
+        if (chunk > cap) chunk = cap;
+        put = write(fd, wb + off, chunk);
+      }
+    }
+    if (put > 0) { off += (size_t)put; continue; }
+    if (put < 0 && errno == EINTR) continue;
+    break;
+  }
+}
+static void sp_io_wbuf_flush_at_exit(void) {
+  for (;;) {
+    sp_io_wbuf_list_acquire();
+    sp_File *f = sp_io_wbuf_head;
+    if (f) {
+      SP_ATOMIC_STORE(&sp_io_wbuf_exit_cur, f, __ATOMIC_SEQ_CST);
+      sp_io_wbuf_head = f->wbuf_next;
+      if (sp_io_wbuf_head) sp_io_wbuf_head->wbuf_prev = NULL;
+      f->wbuf_prev = f->wbuf_next = NULL;
+      SP_ATOMIC_STORE(&f->wbuf_listed, 0, __ATOMIC_RELEASE);
+    }
+    sp_io_wbuf_list_release();
+    if (!f) break;
+    sp_io_wlock(f);
+    char *wb = f->wbuf;
+    size_t wlen = f->wlen;
+    f->wbuf = NULL;
+    SP_ATOMIC_STORE(&f->wlen, 0, __ATOMIC_RELEASE);
+    sp_io_wunlock(f);
+    if (wb && wlen && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
+      FILE *fp = sp_io_try_use(f);
+      if (fp) {
+        sp_io_wbuf_drain_raw(fp, wb, wlen, 0);
+        sp_io_unuse(f);
+      }
+    }
+    SP_ATOMIC_STORE(&sp_io_wbuf_exit_cur, NULL, __ATOMIC_RELEASE);
+    free(wb);
+  }
+}
+static int sp_io_wbuf_list_add_locked(sp_File *f) {
+  int arm = 0;
+  sp_io_wbuf_list_acquire();
+  if (!SP_ATOMIC_LOAD(&f->wbuf_listed, __ATOMIC_RELAXED)) {
+    f->wbuf_prev = NULL;
+    f->wbuf_next = sp_io_wbuf_head;
+    if (sp_io_wbuf_head) sp_io_wbuf_head->wbuf_prev = f;
+    sp_io_wbuf_head = f;
+    SP_ATOMIC_STORE(&f->wbuf_listed, 1, __ATOMIC_RELEASE);
+    if (!sp_io_wbuf_exit_armed) {
+      sp_io_wbuf_exit_armed = 1;
+      arm = 1;
+    }
+  }
+  sp_io_wbuf_list_release();
+  return arm;
+}
+static void sp_io_wbuf_list_del_locked(sp_File *f) {
+  sp_io_wbuf_list_acquire();
+  if (SP_ATOMIC_LOAD(&f->wbuf_listed, __ATOMIC_RELAXED)) {
+    if (f->wbuf_prev) f->wbuf_prev->wbuf_next = f->wbuf_next;
+    else sp_io_wbuf_head = f->wbuf_next;
+    if (f->wbuf_next) f->wbuf_next->wbuf_prev = f->wbuf_prev;
+    f->wbuf_prev = f->wbuf_next = NULL;
+    SP_ATOMIC_STORE(&f->wbuf_listed, 0, __ATOMIC_RELEASE);
+  }
+  sp_io_wbuf_list_release();
+}
+
+static inline unsigned long long sp_io_cur_owner(void) {
+  return sp_fiber_current_uid() + 1ULL;
+}
+static inline int sp_io_wbuf_has_work(const sp_File *f) {
+  return SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0 ||
+                     SP_ATOMIC_LOAD(&f->wflush_owner, __ATOMIC_ACQUIRE) != 0);
+}
+static inline int sp_io_wbuf_close_needs_flush(const sp_File *f) {
+  return SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0 ||
+                     SP_ATOMIC_LOAD(&f->wflushing, __ATOMIC_ACQUIRE) != 0);
+}
+static void sp_io_wflush_release(sp_File *f);
+static int sp_io_wflush_acquire(sp_File *f) {
+  SP_GC_ROOT(f);
+  unsigned long long me = sp_io_cur_owner();
+  double deadline = -1.0;
+  int have_deadline = 0;
+  int tries = 0;
+  for (;;) {
+    unsigned long long zero = 0;
+    if (SP_ATOMIC_CAS(&f->wflush_owner, &zero, me, 0, __ATOMIC_SEQ_CST, __ATOMIC_ACQUIRE)) {
+      sp_io_wflush_list_acquire();
+      if (!f->wflush_listed) {
+        f->wflush_prev = NULL;
+        f->wflush_next = sp_io_wflush_head;
+        if (sp_io_wflush_head) sp_io_wflush_head->wflush_prev = f;
+        sp_io_wflush_head = f;
+        f->wflush_listed = 1;
+      }
+      sp_io_wflush_list_release();
+      if (SP_UNLIKELY(sp_io_wactive_count(f) != 0)) {
+        sp_exc_guard_state st;
+        if (sp_exc_call_guarded(sp_io_wactive_wait_run, f, &st)) {
+          sp_io_wflush_release(f);
+          sp_exc_replay(&st);
+        }
+      }
+      return 1;
+    }
+    if (zero == me) return 0;   /* re-entrant flush on the same fiber (e.g. signal trap) */
+    if (!have_deadline) {
+      deadline = sp_io_deadline(f);
+      have_deadline = 1;
+    }
+    if (deadline >= 0.0 && sp_io_monotonic() >= deadline)
+      sp_raise_cls("IO::TimeoutError", "Blocking operation timed out!");
+    if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
+      sp_raise_cls("IOError", "stream closed in another thread");
+#ifdef SP_THREADS
+    extern void sp_Thread_pass(void);
+    extern void sp_sched_sleep(double seconds);
+    if (tries < 1) sp_Thread_pass();
+    else sp_sched_sleep(tries < 16 ? 0.00005 * tries : 0.002);
+#else
+    extern void sp_Thread_pass(void);
+    sp_Thread_pass();
+    if (tries >= 1) (void)SP_SIG_BLOCKING(poll(NULL, 0, 1));
+#endif
+    if (tries < 16) tries++;
+  }
+}
+static void sp_io_wflush_release(sp_File *f) {
+  sp_io_wflush_list_acquire();
+  if (f->wflush_listed) {
+    if (f->wflush_prev) f->wflush_prev->wflush_next = f->wflush_next;
+    else sp_io_wflush_head = f->wflush_next;
+    if (f->wflush_next) f->wflush_next->wflush_prev = f->wflush_prev;
+    f->wflush_prev = f->wflush_next = NULL;
+    f->wflush_listed = 0;
+  }
+  SP_ATOMIC_STORE(&f->wflush_owner, 0, __ATOMIC_RELEASE);
+  sp_io_wflush_list_release();
+}
+/* In a fork child, threads other than the forking thread do not survive, so
+   any wflush_owner or wactive count held by an abandoned thread must be
+   cleared before child writes, flushes or closes run on that handle. Output
+   that an abandoned parent flusher had already detached onto its own stack
+   remains owned by the parent flusher alone; the child leaves f->wbuf and
+   the FILE buffer without that copy so the shared descriptor does not
+   receive duplicate bytes. */
+void sp_io_fork_child(void) {
+  unsigned long long me = sp_io_cur_owner();
+  sp_io_wbuf_list_lock = 0;
+  sp_io_wflush_list_lock = 0;
+  SP_ATOMIC_STORE(&sp_io_wbuf_exit_cur, NULL, __ATOMIC_RELEASE);
+  SP_ATOMIC_FETCH_ADD(&sp_io_wactive_fork_gen, 1, __ATOMIC_RELEASE);
+  sp_File *keep = NULL;
+  sp_File *f = sp_io_wflush_head;
+  sp_io_wflush_head = NULL;
+  while (f) {
+    sp_File *nx = f->wflush_next;
+    f->wflush_prev = f->wflush_next = NULL;
+    f->wflush_listed = 0;
+    if (SP_ATOMIC_LOAD(&f->wflush_owner, __ATOMIC_RELAXED) == me) {
+      f->wflush_next = keep;
+      if (keep) keep->wflush_prev = f;
+      keep = f;
+      f->wflush_listed = 1;
+    } else {
+      SP_ATOMIC_STORE(&f->wflushing, 0, __ATOMIC_RELEASE);
+      SP_ATOMIC_STORE(&f->wwhole, 0, __ATOMIC_RELEASE);
+      SP_ATOMIC_STORE(&f->wflush_owner, 0, __ATOMIC_RELEASE);
+    }
+    f = nx;
+  }
+  sp_io_wflush_head = keep;
+}
+
 static void sp_io_wbuf_release(sp_File *f) {
   sp_io_wlock(f);
+  if (f->wbuf_listed) sp_io_wbuf_list_del_locked(f);
   char *wb = f->wbuf;
   f->wbuf = NULL;
   SP_ATOMIC_STORE(&f->wlen, 0, __ATOMIC_RELEASE);
@@ -1032,8 +1358,11 @@ static char *sp_io_wbuf_take(sp_File *f, size_t *len_out) {
   sp_io_wlock(f);
   char *wb = f->wbuf;
   size_t len = f->wlen;
-  f->wbuf = NULL;
-  SP_ATOMIC_STORE(&f->wlen, 0, __ATOMIC_RELEASE);
+  if (wb || f->wbuf_listed) {
+    sp_io_wbuf_list_del_locked(f);
+    f->wbuf = NULL;
+    SP_ATOMIC_STORE(&f->wlen, 0, __ATOMIC_RELEASE);
+  }
   sp_io_wunlock(f);
   *len_out = len;
   return wb;
@@ -1058,8 +1387,76 @@ static void sp_io_wbuf_prepend(sp_File *f, const char *s, size_t n) {
   }
   f->wbuf = nb;
   SP_ATOMIC_STORE(&f->wlen, n + old, __ATOMIC_RELEASE);
+  int arm = sp_io_wbuf_list_add_locked(f);
   sp_io_wunlock(f);
+  if (arm) atexit(sp_io_wbuf_flush_at_exit);
 }
+#if !SP_IO_STDIO_WBUF_READABLE
+static int sp_io_parkable(sp_File *f);
+static int sp_io_write_parks(sp_File *f);
+static int sp_io_mode_allows(sp_File *f, int writing);
+/* Append n bytes to f->wbuf while no flush/reopen or close is active.
+   Returns 1 on append, 0 to retry (busy or mode changed), -1 if closed. */
+static int sp_io_wbuf_append_if_idle(sp_File *f, const char *s, size_t n, size_t *total_out) {
+  unsigned long long me = sp_io_cur_owner();
+  FILE *fp = sp_io_try_use(f);
+  if (!fp) return -1;
+  if (SP_UNLIKELY(f->own_buf || fp == stdout || fp == stderr ||
+                  sp_io_write_parks(f) || !sp_io_parkable(f))) {
+    sp_io_unuse(f);
+    return 0;
+  }
+  sp_io_wlock(f);
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->closed, __ATOMIC_ACQUIRE) ||
+                  SP_ATOMIC_LOAD(&f->wclosing, __ATOMIC_ACQUIRE) ||
+                  (SP_ATOMIC_LOAD(&f->uses, __ATOMIC_ACQUIRE) & SP_IO_CLOSING))) {
+    sp_io_wunlock(f);
+    sp_io_unuse(f);
+    return -1;
+  }
+  unsigned long long owner = SP_ATOMIC_LOAD(&f->wflush_owner, __ATOMIC_ACQUIRE);
+  if (owner != 0 && owner != me) {
+    sp_io_wunlock(f);
+    sp_io_unuse(f);
+    return 0;
+  }
+  if (SP_UNLIKELY(f->own_buf || SP_ATOMIC_LOAD(&f->sync_on, __ATOMIC_ACQUIRE) ||
+                  f->wown || f->is_sock || !sp_io_mode_allows(f, 1) ||   /* (reopened for reading) */
+                  SP_ATOMIC_LOAD(&f->park, __ATOMIC_ACQUIRE) != 2)) {
+    sp_io_wunlock(f);
+    sp_io_unuse(f);
+    return 0;
+  }
+  if (!n) {
+    *total_out = f->wlen;
+    sp_io_wunlock(f);
+    sp_io_unuse(f);
+    return 1;
+  }
+  size_t old = f->wlen;
+  if (n > SIZE_MAX - old) {
+    sp_io_wunlock(f);
+    sp_io_unuse(f);
+    sp_oom_die();
+  }
+  char *nb = (char *)realloc(f->wbuf, old + n);
+  if (!nb) {
+    sp_io_wunlock(f);
+    sp_io_unuse(f);
+    sp_oom_die();
+  }
+  memcpy(nb + old, s, n);
+  f->wbuf = nb;
+  size_t total = old + n;
+  SP_ATOMIC_STORE(&f->wlen, total, __ATOMIC_RELEASE);
+  int arm = sp_io_wbuf_list_add_locked(f);
+  sp_io_wunlock(f);
+  sp_io_unuse(f);
+  if (arm) atexit(sp_io_wbuf_flush_at_exit);
+  *total_out = total;
+  return 1;
+}
+#endif
 
 /* Free rbuf with the handle's stream: the collector does not count it, so
    left to the finalizer the buffers of closed handles pile up between
@@ -2258,21 +2655,114 @@ static void sp_io_write_stopped(sp_File *f) {SP_GC_ROOT(f);
   errno = e;
   sp_file_raise_errno("write", f->path && f->path[0] ? f->path : "pipe");
 }
+#if !SP_IO_STDIO_WBUF_READABLE
+/* A write past f->wbuf, for a large write or a terminal: flush ownership is held for the whole of it, so another
+   thread's write does not come between its chunks. done stays 0 where a reopen changed the kind of descriptor. */
+typedef struct { sp_File *f; const char *s; size_t n; sp_int put; int done; } sp_io_write_whole_ctx;
+static void sp_io_write_whole_run(void *p) {
+  sp_io_write_whole_ctx *c = (sp_io_write_whole_ctx *)p;
+  sp_io_flush_pending(c->f);
+  if (!sp_io_write_parks(c->f) && !sp_io_parkable(c->f)) return;
+  SP_ATOMIC_STORE(&c->f->wwhole, 1, __ATOMIC_RELEASE);
+  c->put = sp_sock_write(c->f, c->s, c->n);
+  c->done = 1;
+}
+static int sp_io_write_whole(sp_File *f, const char *s, size_t n, sp_int *put) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  sp_io_write_whole_ctx c = { f, s, n, 0, 0 };
+  int owned = sp_io_wflush_acquire(f);
+  sp_exc_guard_state st;
+  int raised = sp_exc_call_guarded(sp_io_write_whole_run, &c, &st);
+  if (owned) SP_ATOMIC_STORE(&f->wwhole, 0, __ATOMIC_RELEASE);
+  if (owned) sp_io_wflush_release(f);
+  if (raised) sp_exc_replay(&st);
+  *put = c.put;
+  return c.done;
+}
+#endif
 static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   /* the raw loop is what fwrite would do on an unbuffered stream, and it can
      park between attempts. Flush stdio output buffered before the handle
      switched to the parking path (for example when O_NONBLOCK is set on a
      shared descriptor after an earlier buffered write). Other handles use
-     stdio. */
-  if (sp_io_write_parks(f)) {
-    if (!f->own_buf || SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0))
+     stdio, serialized against concurrent flushes and reopens via wactive. */
+  unsigned int wgen = 0;
+  for (;;) {
+    /* Wait for any in-flight flush or reopen before inspecting descriptor
+       mode, sync or parkability, which reopen may change. */
+    if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wflush_owner, __ATOMIC_ACQUIRE) != 0))
       sp_io_flush_pending(f);
-    return sp_sock_write(f, s, n);
+    if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wclosing, __ATOMIC_ACQUIRE)))
+      sp_raise_cls("IOError", "stream closed in another thread");
+    if (sp_io_write_parks(f)) {
+      if (!f->own_buf || sp_io_wbuf_has_work(f))
+        sp_io_flush_pending(f);
+      return sp_sock_write(f, s, n);
+    }
+#if !SP_IO_STDIO_WBUF_READABLE
+    /* On an opaque-FILE libc (musl), fflush discards buffered bytes on EAGAIN.
+       Keep buffered writes to parkable handles outside FILE in f->wbuf so a
+       parked flush preserves unsent bytes when the descriptor becomes
+       non-blocking or fills. */
+    if (!f->own_buf && SP_ATOMIC_LOAD(&f->fp, __ATOMIC_ACQUIRE) != stdout && sp_io_parkable(f)) {
+      FILE *fp = sp_io_use(f);
+      int tty = isatty(fileno(fp));
+      sp_io_unuse(f);
+      size_t cur = SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE);
+      if (tty || n >= 8192 || (cur > 0 && cur >= 8192 - n)) {
+        if (tty || n >= 8192) {
+          sp_int put;
+          if (sp_io_write_whole(f, s, n, &put)) return put;
+          continue;
+        }
+        if (cur > 0 || sp_io_wbuf_has_work(f)) sp_io_flush_pending(f);
+        if (sp_io_write_parks(f) || f->own_buf ||
+            SP_ATOMIC_LOAD(&f->fp, __ATOMIC_ACQUIRE) == stdout || !sp_io_parkable(f))
+          continue;
+      }
+      size_t wlen = 0;
+      int app = sp_io_wbuf_append_if_idle(f, s, n, &wlen);
+      if (app < 0) sp_raise_cls("IOError", "stream closed in another thread");
+      if (app == 0) {
+        if (!sp_io_mode_allows(f, 1)) sp_raise_cls("IOError", (&("\xff" "not opened for writing")[1]));
+        continue;
+      }
+      if (wlen >= 8192) sp_io_flush_pending(f);
+      return (sp_int)n;
+    }
+#endif
+    if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0)) {
+      sp_io_flush_pending(f);
+      continue;
+    }
+    wgen = sp_io_wactive_enter(f);
+    if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wclosing, __ATOMIC_SEQ_CST))) {
+      sp_io_wactive_leave(f, wgen);
+      sp_raise_cls("IOError", "stream closed in another thread");
+    }
+    unsigned long long owner = SP_ATOMIC_LOAD(&f->wflush_owner, __ATOMIC_SEQ_CST);
+    unsigned long long me = owner ? sp_io_cur_owner() : 0;
+    if (SP_UNLIKELY((owner != 0 && owner != me) ||
+                    SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0 ||
+                    sp_io_write_parks(f))) {
+      sp_io_wactive_leave(f, wgen);
+      continue;
+    }
+#if !SP_IO_STDIO_WBUF_READABLE
+    if (SP_UNLIKELY(!f->own_buf && f->fp != stdout && sp_io_parkable(f))) {
+      sp_io_wactive_leave(f, wgen);
+      continue;
+    }
+#endif
+    break;
   }
-  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0))
-    sp_io_flush_pending(f);
-  size_t put = fwrite(s, 1, n, sp_io_enter(f));
-  sp_io_leave(f);
+  FILE *fp = sp_io_try_use(f);
+  if (!fp) {
+    sp_io_wactive_leave(f, wgen);
+    sp_raise_cls("IOError", "stream closed in another thread");
+  }
+  size_t put = fwrite(s, 1, n, fp);
+  sp_io_unuse(f);
+  sp_io_wactive_leave(f, wgen);
   if (SP_UNLIKELY(put < n)) sp_io_write_stopped(f);
   return (sp_int)put;
 }
@@ -2280,6 +2770,11 @@ static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT
    IOError a closed or read-only stream gives. CRuby writes to the process's
    own stderr with stdio, whether or not STDERR is closed. */
 void sp_File_write_bytes(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  if (f == sp_io_stderr() &&
+      (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_ACQUIRE) || SP_ATOMIC_LOAD(&f->wclosing, __ATOMIC_ACQUIRE))) {
+    if (n && s) (void)fwrite(s, 1, n, stderr);
+    return;
+  }
   if (n && f != sp_io_stderr()) sp_io_check_writable(f);
   sp_File_write_len(f, s, n);
 }
@@ -2330,7 +2825,7 @@ sp_int sp_File_syswrite(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_G
   if (!s) return 0;
   /* (its error is syswrite's, as CRuby names it: an EPIPE of STDOUT here is
      reported, not the silent SIGPIPE exit of IO#write's) */
-  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0))
+  if (sp_io_wbuf_has_work(f))
     sp_io_flush_pending(f);
   if (sp_io_write_parks(f)) return sp_sock_write_op(f, s, n, "rb_io_syswrite");
   return sp_io_write_raw(f, s, n);
@@ -2922,6 +3417,31 @@ sp_File *sp_io_popen_duplex_end(int fds[2], int i) {
 
 static void sp_io_flush_pending_run(void *p) { sp_io_flush_pending((sp_File *)p); }
 
+/* Mark the handle as closing for writes under f->wlock before deciding
+   whether close must drain through the parking flush path. Pairs with
+   sp_io_wbuf_append_if_idle (under f->wlock) and sp_File_write_len's stdio
+   path (seq-cst wclosing/wactive) so each write either finishes before
+   wclosing is set and is drained here, or sees wclosing and raises IOError
+   without appending. */
+static int sp_io_close_begin_wbuf(sp_File *f, FILE *fp) {
+  sp_io_wlock(f);
+  SP_ATOMIC_STORE(&f->wclosing, 1, __ATOMIC_SEQ_CST);
+  int need = f->wlen > 0 ||
+             SP_ATOMIC_LOAD(&f->wflushing, __ATOMIC_ACQUIRE) != 0 ||
+             sp_io_wactive_count(f) != 0;
+  sp_io_wunlock(f);
+  if (!need && !f->own_buf && fp != stdout && fp != stderr && fp != stdin &&
+      sp_io_mode_allows(f, 1) && sp_io_parkable(f)) {
+    FILE *ufp = sp_io_try_use(f);
+    if (ufp) {
+      const char *base;
+      if (sp_io_output(ufp, &base) > 0) need = 1;
+      sp_io_unuse(f);
+    }
+  }
+  return need;
+}
+
 sp_int sp_File_close(sp_File *f) {
   SP_GC_ROOT(f);
   /* The shared stdin/stdout/stderr handles (sp_io_stdout and the others)
@@ -2947,7 +3467,7 @@ sp_int sp_File_close(sp_File *f) {
      number stay its own until it leaves (#4546). */
   FILE *fp = f ? SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED) : NULL;
   if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) &&
-      SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0)) {
+      sp_io_close_begin_wbuf(f, fp)) {
     sp_exc_guard_state flush_st;
     int flush_raised = sp_exc_call_guarded(sp_io_flush_pending_run, f, &flush_st);
     const char *fmsg = flush_raised ? flush_st.msg : NULL;
@@ -2957,9 +3477,10 @@ sp_int sp_File_close(sp_File *f) {
     SP_GC_ROOT_STR(fmsg); SP_GC_ROOT(fobj); SP_GC_ROOT(fcause); SP_GC_ROOT_RBVAL(fuw);
     int r = 0;
     fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
-    if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) && fp != stdout && fp != stderr && fp != stdin)
+    if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED) && fp != stdout && fp != stderr && fp != stdin) {
+      if (flush_raised) sp_io_wbuf_release(f);
       r = sp_io_close_handle(f);
-    else if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
+    } else if (fp && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
       fflush(fp);
       sp_io_wbuf_release(f);
       SP_STACK_TOUCH();
@@ -2978,6 +3499,10 @@ sp_int sp_File_close(sp_File *f) {
        to find it closed, as sp_io_close_handle orders them */
     SP_STACK_TOUCH();
     sp_sched_finish(sp_io_close_std_finish, f);
+    size_t wlen = 0;
+    char *wb = sp_io_wbuf_take(f, &wlen);
+    if (wb && wlen) sp_io_wbuf_drain_raw(fp, wb, wlen, 1);
+    free(wb);
   }
   return 0;
 }
@@ -2986,9 +3511,8 @@ sp_bool sp_File_closed_p(sp_File *f) {
   return !f || !SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED) || SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED);
 }
 FILE *sp_io_closed_sentinel(void) {
-  static FILE *sentinel = NULL;
   /* acquire: a thread that finds the stream another one opened reads it whole */
-  if (!SP_ATOMIC_LOAD(&sentinel, __ATOMIC_ACQUIRE)) {
+  if (!SP_ATOMIC_LOAD(&sp_io_closed_sentinel_fp, __ATOMIC_ACQUIRE)) {
     FILE *s = fopen("/dev/null", "r+");
     if (!s) s = fopen("/dev/null", "r");
 #ifdef __wasi__
@@ -3002,9 +3526,9 @@ FILE *sp_io_closed_sentinel(void) {
 #if !defined(_WIN32) && !defined(__wasi__)
     fcntl(fileno(s), F_SETFD, fcntl(fileno(s), F_GETFD) | FD_CLOEXEC);
 #endif
-    if (!SP_ATOMIC_CAS(&sentinel, &(FILE *){NULL}, s, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) fclose(s);
+    if (!SP_ATOMIC_CAS(&sp_io_closed_sentinel_fp, &(FILE *){NULL}, s, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) fclose(s);
   }
-  return SP_ATOMIC_LOAD(&sentinel, __ATOMIC_ACQUIRE);
+  return SP_ATOMIC_LOAD(&sp_io_closed_sentinel_fp, __ATOMIC_ACQUIRE);
 }
 
 /* The Ruby class a handle presents as, for the NoMethodError texts and #inspect.
@@ -8481,8 +9005,11 @@ void sp_File_print(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
 
 sp_int sp_File_flush(sp_File *f) {
   SP_IO_OPEN(f);
-  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0) ||
-      (!f->own_buf && sp_io_write_parks(f))) {
+#if !SP_IO_STDIO_WBUF_READABLE
+  /* beside another thread's large write (sp_io_write_whole) nothing is held to flush, as in CRuby */
+  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wwhole, __ATOMIC_ACQUIRE)) && SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) == 0) return 0;
+#endif
+  if (sp_io_wbuf_has_work(f) || (!f->own_buf && sp_io_write_parks(f))) {
     sp_io_flush_pending(f);
     return 0;
   }
@@ -8752,37 +9279,29 @@ static void sp_io_flush_opaque(sp_File *f) {
   }
 }
 
-/* A read or write of the descriptor misses what stdio has not written out
-   yet. Only pending output is touched: an fflush of a reading stream can drop
-   what was read ahead or pushed back. On a pipe, a socket or a device the
-   bytes are written here, since an fflush that fails with EAGAIN or EINTR
-   drops them; if sending stops early (for example on IO::TimeoutError), the
-   unsent tail is preserved in f->wbuf for the next write, flush or close. A
-   regular file's write meets neither, and its stream knows where the bytes
-   go. */
-void sp_io_flush_pending(sp_File *f) {
+static void sp_io_flush_pending_owned(void *p) {
+  sp_File *f = (sp_File *)p;
   SP_GC_ROOT(f);
-  if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0)) {
-    size_t wlen = 0;
-    char *wb = sp_io_wbuf_take(f, &wlen);
-    if (wb) {
-      sp_io_flush_send_ctx ctx = { f, wb, wlen, 0 };
-      sp_exc_guard_state st;
-      if (sp_exc_call_guarded(sp_io_flush_send_run, &ctx, &st)) {
-        if (ctx.sent < ctx.n && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
-          sp_io_wbuf_prepend(f, wb + ctx.sent, ctx.n - ctx.sent);
-        free(wb);
-        sp_exc_replay(&st);
-      }
+  size_t wlen = 0;
+  char *wb = sp_io_wbuf_take(f, &wlen);
+  if (wb) {
+    sp_io_flush_send_ctx ctx = { f, wb, wlen, 0 };
+    sp_exc_guard_state st;
+    if (sp_exc_call_guarded(sp_io_flush_send_run, &ctx, &st)) {
+      if (ctx.sent < ctx.n && !SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
+        sp_io_wbuf_prepend(f, wb + ctx.sent, ctx.n - ctx.sent);
       free(wb);
+      sp_exc_replay(&st);
     }
+    free(wb);
   }
   if (f->own_buf) return;
   int regular = !sp_io_parkable(f);
   const char *base;
   /* a use around each look at the stream: a close on another thread cannot
      free it then, and it is dropped before a raise */
-  FILE *fp = sp_io_use(f);
+  FILE *fp = sp_io_try_use(f);
+  if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
   size_t len = sp_io_output(fp, &base);
   if (!len) {
     sp_io_unuse(f);
@@ -8807,7 +9326,8 @@ void sp_io_flush_pending(sp_File *f) {
   char *copy = NULL; SP_GC_ROOT_STR(copy);
   for (int taken = 0; !taken;) {
     copy = sp_str_alloc(len);
-    fp = sp_io_use(f);
+    fp = sp_io_try_use(f);
+    if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
     flockfile(fp);
     size_t now = sp_io_output(fp, &base);
     if (now <= len) {
@@ -8831,6 +9351,28 @@ void sp_io_flush_pending(sp_File *f) {
       sp_io_wbuf_prepend(f, copy + ctx.sent, ctx.n - ctx.sent);
     sp_exc_replay(&st);
   }
+}
+
+void sp_io_flush_pending(sp_File *f) {
+  SP_GC_ROOT(f);
+  /* Fast path when nothing is retained or in flight: avoid taking wflush_owner
+     if stdio also has no pending output. */
+  if (!sp_io_wbuf_has_work(f) && sp_io_wactive_count(f) == 0) {
+    if (f->own_buf) return;
+    const char *base;
+    FILE *fp = sp_io_use(f);
+    size_t len = sp_io_output(fp, &base);
+    sp_io_unuse(f);
+    if (!len && !sp_io_wbuf_has_work(f) && sp_io_wactive_count(f) == 0) return;
+  }
+  int owned = sp_io_wflush_acquire(f);
+  unsigned char prev_flushing = SP_ATOMIC_LOAD(&f->wflushing, __ATOMIC_RELAXED);
+  SP_ATOMIC_STORE(&f->wflushing, 1, __ATOMIC_RELEASE);
+  sp_exc_guard_state st;
+  int raised = sp_exc_call_guarded(sp_io_flush_pending_owned, f, &st);
+  SP_ATOMIC_STORE(&f->wflushing, prev_flushing, __ATOMIC_RELEASE);
+  if (owned) sp_io_wflush_release(f);
+  if (raised) sp_exc_replay(&st);
 }
 
 /* A regular file's stream set where its next byte goes or comes from, which
@@ -8898,11 +9440,29 @@ size_t sp_io_copy_seek(sp_File *f, int when, int took) {
    IO#write is; the rest of a write cut short follows */
 static void sp_io_write_stdio(sp_File *f, const char *s, size_t n) {
   for (size_t off = 0; off < n;) {
-    FILE *fp = sp_io_use(f);
+    unsigned int wgen;
+    for (;;) {
+      if (SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wflush_owner, __ATOMIC_ACQUIRE) != 0))
+        sp_io_flush_pending(f);
+      wgen = sp_io_wactive_enter(f);
+      unsigned long long owner = SP_ATOMIC_LOAD(&f->wflush_owner, __ATOMIC_SEQ_CST);
+      unsigned long long me = owner ? sp_io_cur_owner() : 0;
+      if (SP_UNLIKELY(owner != 0 && owner != me)) {
+        sp_io_wactive_leave(f, wgen);
+        continue;
+      }
+      break;
+    }
+    FILE *fp = sp_io_try_use(f);
+    if (!fp) {
+      sp_io_wactive_leave(f, wgen);
+      sp_raise_cls("IOError", "stream closed in another thread");
+    }
     size_t put = fwrite(s + off, 1, n - off, fp);
     int e = put < n - off ? errno : 0;
     if (e) clearerr(fp);
     sp_io_unuse(f);
+    sp_io_wactive_leave(f, wgen);
     off += put;
     if (e && e != EINTR && e != EAGAIN && e != EWOULDBLOCK) sp_io_raise_write(f, e);
   }
@@ -8910,6 +9470,8 @@ static void sp_io_write_stdio(sp_File *f, const char *s, size_t n) {
 
 sp_int sp_io_copy_write(sp_File *f, const char *s, size_t n) {
   SP_GC_ROOT(f); SP_GC_ROOT_STR(s);
+  if (sp_io_wbuf_has_work(f))
+    sp_io_flush_pending(f);
   if (sp_io_write_parks(f) || sp_io_parkable(f)) sp_io_copy_send(f, s, n);
   else sp_io_write_stdio(f, s, n);
   return (sp_int)n;
@@ -9188,9 +9750,9 @@ sp_int sp_last_lineno;
 sp_int sp_File_lineno(sp_File *f) { sp_io_check_readable(f); return f->lineno; }
 sp_int sp_File_set_lineno(sp_File *f, sp_int n) { SP_IO_OPEN(f); f->lineno = n; return n; }
 sp_bool sp_File_sync_p(sp_File *f) { SP_IO_OPEN(f); return (f->is_sock || f->sync_on) ? 1 : 0; }
-sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
-  SP_IO_OPEN(f);
-  f->sync_on = on ? 1 : 0;
+
+static void sp_io_set_sync_mode(sp_File *f, sp_bool on) {
+  SP_ATOMIC_STORE(&f->sync_on, on ? 1 : 0, __ATOMIC_RELEASE);
   /* A sync handle is unbuffered, as in CRuby: every write reaches the
      descriptor before the call returns. Kernel#puts writes straight through
      stdio, so the flag alone did nothing for a file or a pipe -- a test that
@@ -9223,6 +9785,17 @@ sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
   }
   sp_io_leave(f);
   sp_io_stdout_raw_note(f);
+}
+sp_bool sp_File_set_sync(sp_File *f, sp_bool on) {
+  SP_GC_ROOT(f);
+  SP_IO_OPEN(f);
+  /* (under the lock of an append, which either finishes first and is drained here or sees the new mode) */
+  sp_io_wlock(f);
+  SP_ATOMIC_STORE(&f->sync_on, on ? 1 : 0, __ATOMIC_RELEASE);
+  sp_io_wunlock(f);
+  if (sp_io_wbuf_has_work(f) || (!f->own_buf && sp_io_write_parks(f)))
+    sp_io_flush_pending(f);
+  sp_io_set_sync_mode(f, on);
   return on;
 }
 sp_bool sp_File_autoclose_p(sp_File *f) { SP_IO_OPEN(f); return !f->no_autoclose; }
@@ -9268,12 +9841,20 @@ static void sp_io_std_side_check(sp_File *f, int ofl, int nfl) {
 /* IO#reopen(io): rebind this handle's descriptor onto the other stream. */
 static FILE *sp_io_stream_reside(sp_File *f, const char *path, const char *sm, int fd, int take, const char *what);   /* below, with #reopen(path) */
 static void sp_io_stdout_rebuffer(sp_File *f, int was_tty);   /* below, with #reopen(path) */
-sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT(other); sp_gc_wb((void*)f);
-  if (!f || !other) return f;
-  /* a closed handle on either side is CRuby's IOError, not a quiet no-op */
+typedef struct {
+  sp_File *f;
+  sp_File *other;
+  sp_File *second;
+  int owned2;
+} sp_io_reopen_io_ctx;
+static void sp_File_reopen_io_body(void *p) {
+  sp_io_reopen_io_ctx *ctx = (sp_io_reopen_io_ctx *)p;
+  sp_File *f = ctx->f, *other = ctx->other;
+  SP_GC_ROOT(f); SP_GC_ROOT(other);
   SP_IO_OPEN(f);
   SP_IO_OPEN(other);
   sp_stack_ask(2048);
+  sp_io_flush_pending(f);
   fflush(sp_io_enter(f));
   sp_io_leave(f);
   int was_tty = f->fp == stdout && isatty(fileno(stdout));
@@ -9285,6 +9866,8 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   if (ofl < 0) ofl = O_RDWR;
   if (nfl < 0) nfl = O_RDWR;
   sp_io_std_side_check(f, ofl, nfl);
+  if (other != f)
+    sp_io_flush_pending(other);
   /* the other's descriptor is read under a use of it (sp_io_hold): a close
      from another thread meanwhile would leave its number closed, or given
      to the next open. A close that came first is the IOError of one before
@@ -9347,8 +9930,8 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   }
   sp_io_stdout_raw_note(f);
   { int osync = other->is_sock || other->sync_on;
-    if (osync && !f->sync_on) sp_File_set_sync(f, 1);
-    else if (!osync) sp_File_set_sync(f, 0); }   /* buffered again, unless wown or O_NONBLOCK (wnb_gen) */
+    if (osync && !f->sync_on) sp_io_set_sync_mode(f, 1);
+    else if (!osync) sp_io_set_sync_mode(f, 0); }   /* buffered again, unless wown or O_NONBLOCK (wnb_gen) */
   /* a thread parked on the number waits on the old file, which the event
      set holds, not the number: readied now (sp_sched_ev_forget), it writes
      to the new one, as #reopen(path) does */
@@ -9357,6 +9940,7 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   /* the other's Strings, which it may not outlive: a standard stream
      keeps them with no scan to mark them (sp_io_mark_static_stream) */
   sp_io_static_stream_rooted(f);
+  sp_gc_wb((void*)f);
   f->path = other->path;
   f->mode = other->mode;
   f->bin_flag = other->bin_flag;
@@ -9364,6 +9948,42 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   f->shut = other->shut;        /* the sides the other socket has shut, none for a file */
   f->wstream = 0;
   f->lineno = 0;
+}
+static void sp_File_reopen_io_with_second(void *p) {
+  sp_io_reopen_io_ctx *ctx = (sp_io_reopen_io_ctx *)p;
+  if (ctx->second) {
+    sp_File *second = ctx->second;
+    SP_GC_ROOT(second);
+    ctx->owned2 = sp_io_wflush_acquire(second);
+  }
+  sp_File_reopen_io_body(ctx);
+}
+sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT(other); sp_gc_wb((void*)f);
+  if (!f || !other) return f;
+  /* a closed handle on either side is CRuby's IOError, not a quiet no-op */
+  SP_IO_OPEN(f);
+  SP_IO_OPEN(other);
+  SP_STACK_ASK(2048);
+  sp_File *first = f;
+  sp_File *second = NULL;
+  if (f != other) {
+    if ((uintptr_t)f < (uintptr_t)other) {
+      first = f;
+      second = other;
+    } else {
+      first = other;
+      second = f;
+    }
+  }
+  SP_GC_ROOT(first);
+  SP_GC_ROOT(second);
+  int owned1 = sp_io_wflush_acquire(first);
+  sp_io_reopen_io_ctx ctx = { f, other, second, 0 };
+  sp_exc_guard_state st;
+  int raised = sp_exc_call_guarded(sp_File_reopen_io_with_second, &ctx, &st);
+  if (ctx.owned2) sp_io_wflush_release(second);
+  if (owned1) sp_io_wflush_release(first);
+  if (raised) sp_exc_replay(&st);
   return f;
 }
 /* The fopen mode a descriptor's own access mode answers ("r", "w", "a" or
@@ -9396,6 +10016,8 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
      stream fails with EBADF, whatever the descriptor's own mode. The flush
      comes first: NetBSD's ftello flushes too, and the failed write it made
      left the fflush after it nothing to fail on. */
+  if (sp_io_wbuf_has_work(f) || sp_io_mode_allows(f, 1))
+    sp_io_flush_pending(f);
   FILE *fp = sp_io_enter(f);
   if (fflush(fp) != 0 && f->mode && strpbrk(f->mode, "wa+")) {
     sp_io_leave(f);
@@ -9450,7 +10072,7 @@ sp_File *sp_File_dup(sp_File *f, int keep_frozen) {SP_GC_ROOT(f);
   g->is_file = f->is_file;
   g->frozen = keep_frozen ? f->frozen : 0;
   g->timeout = SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE);
-  if (f->sync_on) sp_File_set_sync(g, 1);
+  if (f->sync_on) sp_io_set_sync_mode(g, 1);
   return g;
 }
 /* IO#close_on_exec? / #close_on_exec= via the FD_CLOEXEC descriptor flag. */
@@ -9614,7 +10236,7 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
      closes it without a shutdown. A failed shutdown (the peer is gone, or
      the side is already down) is not an error here. */
   if (f && f->is_sock && f->fp) {
-    if (!reading && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0)) {
+    if (!reading && sp_io_wbuf_close_needs_flush(f)) {
       sp_exc_guard_state flush_st;
       int flush_raised = sp_exc_call_guarded(sp_io_flush_pending_run, f, &flush_st);
       const char *fmsg = flush_raised ? flush_st.msg : NULL;
@@ -9656,7 +10278,7 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
     sp_raise_cls("IOError", reading ? "closing non-duplex IO for reading"
                                     : "closing non-duplex IO for writing");
   if (f && f->fp && !f->closed) {
-    if (!reading && SP_UNLIKELY(SP_ATOMIC_LOAD(&f->wlen, __ATOMIC_ACQUIRE) > 0)) {
+    if (!reading && sp_io_close_begin_wbuf(f, f->fp)) {
       sp_exc_guard_state flush_st;
       int flush_raised = sp_exc_call_guarded(sp_io_flush_pending_run, f, &flush_st);
       const char *fmsg = flush_raised ? flush_st.msg : NULL;
@@ -9664,7 +10286,10 @@ void sp_File_close_half(sp_File *f, sp_bool reading) {SP_GC_ROOT(f);
       void *fcause = flush_raised ? flush_st.cause : NULL;
       sp_RbVal fuw = flush_raised ? flush_st.uw_value : sp_box_nil();
       SP_GC_ROOT_STR(fmsg); SP_GC_ROOT(fobj); SP_GC_ROOT(fcause); SP_GC_ROOT_RBVAL(fuw);
-      if (!SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_io_close_handle(f);
+      if (!SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) {
+        if (flush_raised) sp_io_wbuf_release(f);
+        sp_io_close_handle(f);
+      }
       if (flush_raised) sp_exc_replay(&flush_st);
       return;
     }
@@ -9835,6 +10460,113 @@ static FILE *sp_io_stream_reside(sp_File *f, const char *path, const char *sm, i
   return nf;
 }
 
+typedef struct {
+  sp_File *f;
+  const char *path;
+  const char *mode;
+  const char *om;
+  const char *km;
+  int fl;
+  int reserved;
+  int open_stream;
+  const char *encoding;
+} sp_io_reopen_ctx;
+
+static void sp_File_reopen_body(void *p) {
+  sp_io_reopen_ctx *ctx = (sp_io_reopen_ctx *)p;
+  sp_File *f = ctx->f;
+  const char *path = ctx->path;
+  const char *mode = ctx->mode;
+  const char *om = ctx->om;
+  const char *km = ctx->km;
+  int fl = ctx->fl;
+  int open_stream = ctx->open_stream;
+  const char *encoding = ctx->encoding;
+  SP_GC_ROOT(f); SP_GC_ROOT_STR(path); SP_GC_ROOT_STR(mode); SP_GC_ROOT_STR(encoding);
+  if (open_stream) {
+    if (!f->closed) sp_io_flush_pending(f);
+    fflush(sp_io_enter(f));
+    sp_io_leave(f);
+  }
+  /* the file is opened first, as CRuby's rb_io_reopen opens before it
+     moves the descriptor: a path that cannot be opened raises and leaves
+     the handle as it was (freopen closes the stream when its own open
+     fails, POSIX, and glibc frees it too, so a handle left holding it was
+     freed a second time by its close or its finalizer). It is the one open
+     of the path, made as File.open makes it: a FIFO's peer is met once,
+     with the other green threads running meanwhile, one descriptor is
+     spent, and it is close-on-exec. The sentinel is made first, so a
+     failure below never has to open it */
+  (void)sp_io_closed_sentinel();
+  int fd = sp_open_fifo_aware(path ? path : "", fl | O_CLOEXEC, 0666);
+  if (fd < 0) {
+    if (ctx->reserved) {
+      SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
+      ctx->reserved = 0;
+    }
+    sp_file_raise_errno("reopen", path ? path : "");
+  }
+  const char *sm = sp_io_fdopen_mode(fl);
+  FILE *nf;
+  int ofl = open_stream && f->mode ? sp_io_mode_open_flags(f->mode) : -1;
+  if (!open_stream) {
+    /* a closed handle: a fresh stream over the descriptor */
+    nf = fdopen(fd, sm);
+    if (!nf) {
+      int e = errno;
+      close(fd);
+      if (ctx->reserved) {
+        SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
+        ctx->reserved = 0;
+      }
+      errno = e;
+      sp_file_raise_errno("reopen", path ? path : "");
+    }
+  } else if (ofl >= 0 && (ofl & O_ACCMODE) == (fl & O_ACCMODE)) {
+    /* the stream keeps its FILE and its number, which take the descriptor
+       (sp_io_stream_take_fd), while the side of the stream stays */
+    int rc = sp_io_stream_take_fd(f, fd);
+    int e = errno;
+    close(fd);
+    if (rc < 0) { errno = e; sp_file_raise_errno("reopen", path ? path : ""); }
+    nf = f->fp;
+  } else {
+    /* the path is opened a second time for the FILE of the new side, with
+       the first open held, so a FIFO's peer stays */
+    nf = sp_io_stream_reside(f, path ? path : "", sm, fd, -1, path ? path : "");
+  }
+  SP_ATOMIC_STORE(&f->fp, nf, __ATOMIC_RELAXED);
+  if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_ACQUIRE)) {
+    sp_io_wlock(f);
+    SP_ATOMIC_STORE(&f->wclosing, 0, __ATOMIC_RELEASE);
+    sp_io_wunlock(f);
+  }
+  SP_ATOMIC_STORE(&f->closed, 0, __ATOMIC_RELEASE);
+  if (nf == stdout) sp_io_stdout_closed = 0;   /* bare output follows the handle again */
+  if (ctx->reserved) {
+    SP_ATOMIC_STORE(&f->uses, 0, __ATOMIC_RELEASE);
+    ctx->reserved = 0;
+  }
+  if (f->own_buf) sp_io_own_buf_reopened(f);
+  sp_io_write_state_reopened(f);   /* the new descriptor is asked again */
+  /* the path and the mode are the handle's now: a standard stream keeps
+     them with no scan to mark them (sp_io_mark_static_stream) */
+  sp_io_static_stream_rooted(f);
+  /* the barrier again: the opens above allocate, and a collection there
+     may have aged f and forgotten it, so an old handle would take a young
+     path (and mode) a minor collection never marks */
+  sp_gc_wb((void*)f);
+  f->path = sp_str_retained(path);
+  /* a mode given replaces the handle's, as CRuby's does: an earlier
+     #binmode or #set_encoding no longer decides what a read answers */
+  if (mode && mode[0]) { f->bin_flag = 0; f->ext_enc = 0; }
+  /* and the sync too: the new mode carries none */
+  if (mode && mode[0] && f->sync_on) sp_io_set_sync_mode(f, 0);
+  if (om != km) f->mode = om;
+  if (encoding) sp_File_with_enc_val(f, sp_box_str_new(encoding));
+  f->lineno = 0;
+}
+
 sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_ROOT(f);SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(mode); sp_gc_wb((void*)f);
   path = sp_str_keep(path);   /* (the File keeps its path, sp_str_keep) */
   if (!f) return f;
@@ -9889,72 +10621,13 @@ sp_File *sp_File_reopen(sp_File *f, const char *path, const char *mode) {SP_GC_R
      opened: a reopen onto the file's own path truncates after it, as
      CRuby's does, which flushes first */
   int open_stream = (!f->closed || std_closed) && f->fp;
-  if (open_stream) {
-    fflush(sp_io_enter(f));
-    sp_io_leave(f);
-  }
-  /* the file is opened first, as CRuby's rb_io_reopen opens before it
-     moves the descriptor: a path that cannot be opened raises and leaves
-     the handle as it was (freopen closes the stream when its own open
-     fails, POSIX, and glibc frees it too, so a handle left holding it was
-     freed a second time by its close or its finalizer). It is the one open
-     of the path, made as File.open makes it: a FIFO's peer is met once,
-     with the other green threads running meanwhile, one descriptor is
-     spent, and it is close-on-exec. The sentinel is made first, so a
-     failure below never has to open it */
-  (void)sp_io_closed_sentinel();
-  int fd = sp_open_fifo_aware(path ? path : "", fl | O_CLOEXEC, 0666);
-  if (fd < 0) {
-    if (reserved) SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
-    sp_file_raise_errno("reopen", path ? path : "");
-  }
-  const char *sm = sp_io_fdopen_mode(fl);
-  FILE *nf;
-  int ofl = open_stream && f->mode ? sp_io_mode_open_flags(f->mode) : -1;
-  if (!open_stream) {
-    /* a closed handle: a fresh stream over the descriptor */
-    nf = fdopen(fd, sm);
-    if (!nf) {
-      int e = errno;
-      close(fd);
-      SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
-      errno = e;
-      sp_file_raise_errno("reopen", path ? path : "");
-    }
-  } else if (ofl >= 0 && (ofl & O_ACCMODE) == (fl & O_ACCMODE)) {
-    /* the stream keeps its FILE and its number, which take the descriptor
-       (sp_io_stream_take_fd), while the side of the stream stays */
-    int rc = sp_io_stream_take_fd(f, fd);
-    int e = errno;
-    close(fd);
-    if (rc < 0) { errno = e; sp_file_raise_errno("reopen", path ? path : ""); }
-    nf = f->fp;
-  } else {
-    /* the path is opened a second time for the FILE of the new side, with
-       the first open held, so a FIFO's peer stays */
-    nf = sp_io_stream_reside(f, path ? path : "", sm, fd, -1, path ? path : "");
-  }
-  SP_ATOMIC_STORE(&f->fp, nf, __ATOMIC_RELAXED);
-  SP_ATOMIC_STORE(&f->closed, 0, __ATOMIC_RELAXED);
-  if (nf == stdout) sp_io_stdout_closed = 0;   /* bare output follows the handle again */
-  if (reserved) SP_ATOMIC_STORE(&f->uses, 0, __ATOMIC_RELEASE);
-  if (f->own_buf) sp_io_own_buf_reopened(f);
-  sp_io_write_state_reopened(f);   /* the new descriptor is asked again */
-  /* the path and the mode are the handle's now: a standard stream keeps
-     them with no scan to mark them (sp_io_mark_static_stream) */
-  sp_io_static_stream_rooted(f);
-  /* the barrier again: the opens above allocate, and a collection there
-     may have aged f and forgotten it, so an old handle would take a young
-     path (and mode) a minor collection never marks */
-  sp_gc_wb((void*)f);
-  f->path = sp_str_retained(path);
-  /* a mode given replaces the handle's, as CRuby's does: an earlier
-     #binmode or #set_encoding no longer decides what a read answers */
-  if (mode && mode[0]) { f->bin_flag = 0; f->ext_enc = 0; }
-  /* and the sync too: the new mode carries none */
-  if (mode && mode[0] && f->sync_on) sp_File_set_sync(f, 0);
-  if (om != km) f->mode = om;
-  if (encoding) sp_File_with_enc_val(f, sp_box_str_new(encoding));
-  f->lineno = 0;
+  int owned = (open_stream && !f->closed) ? sp_io_wflush_acquire(f) : 0;
+  sp_io_reopen_ctx ctx = { f, path, mode, om, km, fl, reserved, open_stream, encoding };
+  sp_exc_guard_state st;
+  int raised = sp_exc_call_guarded(sp_File_reopen_body, &ctx, &st);
+  if (raised && ctx.reserved)
+    SP_ATOMIC_STORE(&f->uses, SP_IO_CLOSING | SP_IO_RETIRED, __ATOMIC_RELEASE);
+  if (owned) sp_io_wflush_release(f);
+  if (raised) sp_exc_replay(&st);
   return f;
 }

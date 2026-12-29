@@ -231,6 +231,7 @@ static int sp_system_run(const char *prog, int argc, const char *const *argv, ch
     sp_last_status = -1;
     return -1;
   }
+  sp_flush_std_streams();
   int via_shell = !prog && argc == 1 && sp_cmdline_shell_p(argv[0]);
   char **words = NULL;
   if (!prog && argc == 1 && !via_shell) {
@@ -244,7 +245,6 @@ static int sp_system_run(const char *prog, int argc, const char *const *argv, ch
       argv = (const char *const *)words;
     }
   }
-  sp_flush_std_streams();
   int exec_errno = 0;
   int pid = sp_system_start(via_shell ? argv[0] : NULL, prog ? prog : argv[0],
                             (char *const *)argv, envp, -1, -1, &exec_errno);

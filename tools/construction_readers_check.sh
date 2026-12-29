@@ -39,8 +39,8 @@ src/analyze_elab.c:lr_sg_makers
 src/analyze_rbs.c:inline_replacing_def
 src/analyze_rbs.c:check_seed_contradictions
 src/codegen_util.c:mc_number_versions
-src/analyze.c:mm_capture_wrapper
-src/analyze.c:missing_cmethod_obj
+src/analyze_method_obj.c:mm_capture_wrapper
+src/analyze_method_obj.c:missing_cmethod_obj
 "
 REFUSALS="
 src/analyze.c:refuse_mixin_after_calls

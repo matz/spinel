@@ -1,34 +1,34 @@
-# A trap runs while IO#fcntl waits for a lock (F_SETLKW), not after the wait.
+# A trap runs while IO#fcntl waits for a lock (F_SETLKW), not after the wait:
+# the process that holds the lock keeps it until the trap has run.
 # (CRuby's wait ends with Errno::EINTR then, so it is started again.)
 require 'tempfile'
 MAC = RUBY_PLATFORM.include?('darwin')
 SETLKW = MAC ? 9 : 7
 LOCK = MAC ? [0, 0, 0, 3, 0].pack('q2ls2') : [1, 0, 0, 0, 0].pack('s2x4q2lx4')
 
-def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-
-$trapped = nil
-trap(:USR1) { $trapped = now }
 file = Tempfile.new('lock')
-r, w = IO.pipe
+locked, lock_out = IO.pipe
+trapped, trap_out = IO.pipe
+trap(:USR1) { trap_out.write 't' }
 holder = fork do
-  File.open(file.path, 'r+') do |f|
+  told = File.open(file.path, 'r+') do |f|
     f.fcntl(SETLKW, LOCK.dup)
-    w.write 'x'
-    sleep 2
+    lock_out.write 'x'
+    IO.select([trapped], nil, nil, 10)
   end
+  exit!(told ? 0 : 1)
 end
-w.close
-p r.read(1)
+p locked.read(1)
 me = $$
-killer = fork { sleep 0.3; Process.kill(:USR1, me) }
+killer = fork do
+  sleep 0.3
+  Process.kill(:USR1, me)
+  exit!(0)
+end
 File.open(file.path, 'r+') do |f|
-  begin
-    p f.fcntl(SETLKW, LOCK.dup)
-  rescue Errno::EINTR
-    retry
-  end
-  p now - $trapped > 0.8
+  p f.fcntl(SETLKW, LOCK.dup)
+rescue Errno::EINTR
+  retry
 end
 Process.wait(killer)
-Process.wait(holder)
+p Process.wait2(holder)[1].exitstatus

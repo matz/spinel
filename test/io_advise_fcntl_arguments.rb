@@ -62,3 +62,9 @@ t("closed fcntl") { f.fcntl(1) }
 t("closed, frozen String") { f.fcntl(1, "a") }
 t("closed advise") { f.advise(:normal) }
 t("closed, unknown advice") { f.advise(:bogus) }
+# (the last byte of a String that is long enough is CRuby's guard, written over)
+f = File.open(__FILE__)
+s = +"abcdefghijklmnop"
+t("long String") { f.fcntl(3, s); s }
+s = +"q" * 300
+t("long String refused") { f.fcntl(9999, s) rescue s[-3..] }

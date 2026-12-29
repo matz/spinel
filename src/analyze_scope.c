@@ -7725,6 +7725,10 @@ void register_singleton_defs(Compiler *c) {
          (`__self`), keeps the class-method filing the walk gave it */
       int class_side = bk == SG_CONST ? sg_const_holds_class(c, rn) : is_reopen_self_name(rn);
       int refused = 0;
+      if (nt_int(nt, id, "mixin_behind", 0)) {   /* (what stands behind a def goes the way of that def) */
+        sg_reattach_scopes(c, id, sg_parked_class(c, id), 0);
+        continue;
+      }
       if (idk == NK_DefNode && !is_extend && !is_dsm && !is_scls) {
         if (sg_def_needs_self(c, id)) {
           nt_node_set_int(nt, id, "sg_needs_self_refused", 1);
@@ -7791,6 +7795,10 @@ void register_singleton_defs(Compiler *c) {
       }
       sg_mark_activation(nt, id, newci);
       if (newci >= 0) sg_number_defs(c, id, newci);
+      continue;
+    }
+    if (nt_int(nt, id, "mixin_behind", 0)) {   /* (it stands behind the def, and defines nothing the program names) */
+      sg_reattach_scopes(c, id, sg_get_or_make(c, &m, wnode, parent_ci), 0);
       continue;
     }
     int curci = sg_map_last(&m, wnode), newci;

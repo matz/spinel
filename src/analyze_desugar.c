@@ -40103,7 +40103,8 @@ static const char *mixin_stand_in_params(const char *mod, const char *name) {
 }
 /* A class whose body includes Enumerable or Comparable, and has a def of one of the mixin's methods that the body may
    not run, or runs later (under a condition, in a loop, a block, a rescued begin or a method's body), or to which, or to a
-   class below which, a method's body gives such a def by class_eval: the mixin's
+   class below which, a method's body gives such a def by class_eval, or to which a later opening gives one that a super
+   or an object's own def stands in front of (later_opening_defs): the mixin's
    method stands as a method of the class from the include on, `def name(*a, &b) = super`, marked mixin_stand_in.
    Where the def has not run, a call reaches the stand-in and through its super the mixin's method, as it reaches a
    module's of the program, whose method is a version the load record holds.
@@ -40168,11 +40169,47 @@ static int *method_body_eval_defs(Compiler *c, int *n) {
   }
   return out;
 }
+static int sg_own_receiver(Compiler *c, int rv);
+/* The names the program asks what stands behind: a super in a def of the name, or an object's own def of it
+   (`def o.first`), which the class's method answers for until that def has run. */
+static void names_asked_behind(Compiler *c, SpStrSet *out) {
+  const NodeTable *nt = c->nt;
+  for (int d = comp_kind_first(c, NK_DefNode); d >= 0; d = comp_kind_next(c, d)) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || (!builtin_owns_instance_method("Enumerable", dn) && !builtin_owns_instance_method("Comparable", dn)) ||
+        sp_strset_has(out, dn) || ext_def_in_builtins(nt, d)) continue;
+    if (sg_own_receiver(c, nt_ref(nt, d, "receiver")) || nt_subtree_has_kind(nt, d, NK_SuperNode) ||
+        nt_subtree_has_kind(nt, d, NK_ForwardingSuperNode)) sp_strset_add_ref(out, dn, 16);
+  }
+}
+/* The defs a later opening of a class makes over its builtin mixin's method, where the program asks what stood behind
+   them: pairs of the def and the opening's constant, onto the n of ev */
+static int *later_opening_defs(Compiler *c, int *ev, int *n) {
+  const NodeTable *nt = c->nt;
+  SpStrSet asked = { 0 }, open = { 0 };
+  names_asked_behind(c, &asked);
+  for (int k = asked.n ? comp_kind_first(c, NK_ClassNode) : -1; k >= 0; k = comp_kind_next(c, k)) {
+    int body = nt_ref(nt, k, "body"), cp = nt_ref(nt, k, "constant_path"), bn = 0;
+    const char *cn = nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    if (!cn) continue;
+    if (!sp_strset_has(&open, cn)) { sp_strset_add_ref(&open, cn, 16); continue; }
+    const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      const char *dn = nt_kind(nt, bs[i]) == NK_DefNode && nt_ref(nt, bs[i], "receiver") < 0 ? nt_str(nt, bs[i], "name") : NULL;
+      if (!dn || !sp_strset_has(&asked, dn)) continue;
+      ev = sp_xrealloc(ev, sizeof(int) * (size_t)(*n + 2));
+      ev[(*n)++] = bs[i]; ev[(*n)++] = cp;
+    }
+  }
+  sp_strset_free_refs(&asked);
+  sp_strset_free_refs(&open);
+  return ev;
+}
 int desugar_mixin_stand_ins(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const mods[] = { "Enumerable", "Comparable", NULL };
   int changed = 0, n0 = nt->count, seen = -1, nev = 0;
-  int *ev = method_body_eval_defs(c, &nev);
+  int *ev = later_opening_defs(c, method_body_eval_defs(c, &nev), &nev);
   for (int ci = comp_kind_first(c, NK_ClassNode); ci >= 0; ci = comp_kind_next(c, ci)) {
     if (ci >= n0) break;
     int body = nt_ref(nt, ci, "body");
@@ -40289,6 +40326,25 @@ static int sg_own_receiver(Compiler *c, int rv) {
       if (sp_streq(nt_str(nt, nt_ref(nt, d, "constant_path"), "name"), nt_str(nt, rv, "name"))) return 0;
   return !is_builtin_class_name(nt_str(nt, rv, "name"));
 }
+/* ...of the methods that statement s, a def with a receiver, a `class << o` or a define_singleton_method, makes. */
+static void sg_own_defs_of(Compiler *c, int s, SgOwnDefs *ds) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_DefNode) sg_own_defs_note(nt, ds, nt_str(nt, s, "name"), nt_ref(nt, s, "parameters"), nt_ref(nt, s, "body"));
+  else if (k == NK_SingletonClassNode) {
+    int body = nt_ref(nt, s, "body"), bn = 0;
+    const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++)
+      if (nt_kind(nt, bs[i]) == NK_DefNode && nt_ref(nt, bs[i], "receiver") < 0)
+        sg_own_defs_note(nt, ds, nt_str(nt, bs[i], "name"), nt_ref(nt, bs[i], "parameters"), nt_ref(nt, bs[i], "body"));
+  }
+  else {
+    int an = 0, blk = nt_ref(nt, s, "block");
+    const int *av = nt_call_args(nt, s, &an);
+    if (an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
+      sg_own_defs_note(nt, ds, nt_str(nt, av[0], "value"), nt_ref(nt, blk, "parameters"), -1);
+  }
+}
 /* Does statement st of a class body, an attr_reader, attr_writer or attr_accessor, make the method that d names? */
 static int sg_attr_makes(const NodeTable *nt, int st, const SgOwnDef *d) {
   const char *w = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
@@ -40302,6 +40358,62 @@ static int sg_attr_makes(const NodeTable *nt, int st, const SgOwnDef *d) {
   }
   return 0;
 }
+/* A hidden def that stands behind method d: `def m(a0) = super(a0)` with the super into d's name, or, for an attr's,
+   one that reads or writes the variable. -1 for none. */
+static int sg_behind_def(Compiler *c, const SgOwnDef *d, int attr) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char ps[64] = "", text[256], name[96];
+  if (strlen(d->name) > 60 || d->n > 4) return -1;
+  for (int a = 0, at = 0; a < d->n + d->blk; a++)
+    at += snprintf(ps + at, sizeof ps - (size_t)at, a == d->n ? "%s&b" : "%sa%d", a ? ", " : "", a);
+  /* (without a block of its own the object's method hands on none) */
+  if (attr && d->n) snprintf(text, sizeof text, "def m(a0)\n  @%.*s = a0\nend\n", (int)strlen(d->name) - 1, d->name);
+  else if (attr) snprintf(text, sizeof text, "def m = @%s\n", d->name);
+  else snprintf(text, sizeof text, "def m(%s) = super(%s%s)\n", ps, ps, d->blk ? "" : d->n ? ", &nil" : "&nil");
+  NodeTable *tmp = sp_parse_snippet(text);
+  int ts0 = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, tn = 0;
+  const int *ts = ts0 >= 0 ? nt_arr(tmp, ts0, "body", &tn) : NULL;
+  int def = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  nt_free(tmp);
+  if (def < 0) return -1;
+  snprintf(name, sizeof name, MIXIN_BEHIND_FMT, d->n, d->blk, d->name);
+  nt_node_set_str(nt, def, "name", name);
+  if (!attr) nt_node_set_str(nt, def, "super_target", d->name);
+  nt_node_set_int(nt, def, "mixin_behind", 1);
+  nt_pass_flag_set(nt, def, NT_PF_PRIVATE_HELPER);
+  return def;
+}
+/* Can a class's method of d's name change while the program runs: does it define the name twice? */
+static int sg_name_redefined(Compiler *c, const SgOwnDef *d, int n0) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  for (int f = comp_kind_first(c, NK_DefNode); f >= 0 && f < n0 && n < 2; f = comp_kind_next(c, f)) {
+    if (nt_ref(nt, f, "receiver") >= 0 || !sp_streq(nt_str(nt, f, "name"), d->name) || ext_def_in_builtins(nt, f)) continue;
+    int p = f;
+    const int *up = comp_parent_map(c);
+    while (p >= 0 && !nt_is_module_body_kind(nt_kind(nt, p)) && nt_kind(nt, p) != NK_SingletonClassNode) p = up[p];
+    n += p < 0 || nt_kind(nt, p) != NK_SingletonClassNode;
+  }
+  return n >= 2;
+}
+/* The hidden defs of the methods in ds, that statement `at` gives the object rv reads, ahead of that statement. */
+static int sg_put_own_behinds(Compiler *c, int at, int rv, const SgOwnDefs *ds, int n0) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NodeKind k = nt_kind(nt, rv);
+  int list = comp_parent_map(c)[at], changed = 0;
+  if ((k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_ClassVariableReadNode && k != NK_ConstantReadNode) ||
+      list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  for (int i = 0; i < ds->n; i++) {
+    int def = sg_name_redefined(c, &ds->v[i], n0) ? sg_behind_def(c, &ds->v[i], 0) : -1, n = 0, ix = 0;
+    if (def < 0) continue;
+    nt_node_set_ref(nt, def, "receiver", nt_clone_subtree(nt, rv));
+    const int *b = nt_arr(nt, list, "body", &n);
+    while (ix < n && b[ix] != at) ix++;
+    nt_arr_insert(nt, list, "body", ix, def);
+    changed = 1;
+  }
+  return changed;
+}
 /* A class whose body includes Enumerable or Comparable, in a program that gives an object a method of its own of one
    of the mixin's names (`def o.first`, `class << o`, `o.extend(M)`): the mixin's method stands under a hidden name,
    `def __sg_behind(a) = super(a)` with the super into the name, for the object's method to run until its def has
@@ -40313,21 +40425,14 @@ int desugar_singleton_behinds(Compiler *c) {
   SgOwnDefs ds = { 0 };
   int n0 = nt->count, changed = 0;
   for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d))
-    if (sg_own_receiver(c, nt_ref(nt, d, "receiver"))) sg_own_defs_note(nt, &ds, nt_str(nt, d, "name"), nt_ref(nt, d, "parameters"), nt_ref(nt, d, "body"));
-  for (int s = comp_kind_first(c, NK_SingletonClassNode); s >= 0 && s < n0; s = comp_kind_next(c, s)) {
-    int body = sg_own_receiver(c, nt_ref(nt, s, "expression")) ? nt_ref(nt, s, "body") : -1, bn = 0;
-    const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-    for (int i = 0; i < bn; i++)
-      if (nt_kind(nt, bs[i]) == NK_DefNode && nt_ref(nt, bs[i], "receiver") < 0)
-        sg_own_defs_note(nt, &ds, nt_str(nt, bs[i], "name"), nt_ref(nt, bs[i], "parameters"), nt_ref(nt, bs[i], "body"));
-  }
+    if (sg_own_receiver(c, nt_ref(nt, d, "receiver"))) sg_own_defs_of(c, d, &ds);
+  for (int s = comp_kind_first(c, NK_SingletonClassNode); s >= 0 && s < n0; s = comp_kind_next(c, s))
+    if (sg_own_receiver(c, nt_ref(nt, s, "expression"))) sg_own_defs_of(c, s, &ds);
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
     int ext = nt_name_is(nt, id, SYM_EXTEND), an = 0;
     if ((!ext && !nt_name_is(nt, id, SYM_DEFINE_SINGLETON_METHOD)) || !sg_own_receiver(c, nt_ref(nt, id, "receiver"))) continue;
     const int *av = nt_call_args(nt, id, &an);
-    int blk = nt_ref(nt, id, "block");
-    if (!ext && an == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode)
-      sg_own_defs_note(nt, &ds, nt_str(nt, av[0], "value"), nt_ref(nt, blk, "parameters"), -1);
+    if (!ext) sg_own_defs_of(c, id, &ds);
     for (int a = 0; ext && a < an; a++)
       for (int m = nt_kind(nt, av[a]) == NK_ConstantReadNode ? comp_kind_first(c, NK_ModuleNode) : -1; m >= 0 && m < n0; m = comp_kind_next(c, m)) {
         if (!sp_streq(nt_str(nt, nt_ref(nt, m, "constant_path"), "name"), nt_str(nt, av[a], "name"))) continue;
@@ -40355,26 +40460,8 @@ int desugar_singleton_behinds(Compiler *c) {
       int attr = 0;
       for (int k = 0; k < bn && !attr; k++) attr = sg_attr_makes(nt, bs[k], d);
       if (!attr && (!mod || !builtin_owns_instance_method(mod, d->name) || !mixin_stand_in_params(mod, d->name) || d->n > 4)) continue;
-      char ps[64] = "", text[256], name[96];
-      if (strlen(d->name) > 60) continue;
-      for (int a = 0, at = 0; a < d->n + d->blk; a++)
-        at += snprintf(ps + at, sizeof ps - (size_t)at, a == d->n ? "%s&b" : "%sa%d", a ? ", " : "", a);
-      /* (without a block of its own the object's method hands on none) */
-      if (attr && d->n) snprintf(text, sizeof text, "def m(a0)\n  @%.*s = a0\nend\n", (int)strlen(d->name) - 1, d->name);
-      else if (attr) snprintf(text, sizeof text, "def m = @%s\n", d->name);
-      else snprintf(text, sizeof text, "def m(%s) = super(%s%s)\n", ps, ps, d->blk ? "" : d->n ? ", &nil" : "&nil");
-      NodeTable *tmp = sp_parse_snippet(text);
-      int ts0 = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, tn = 0;
-      const int *ts = ts0 >= 0 ? nt_arr(tmp, ts0, "body", &tn) : NULL;
-      int def = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
-      nt_free(tmp);
-      if (def < 0) continue;
-      snprintf(name, sizeof name, MIXIN_BEHIND_FMT, d->n, d->blk, d->name);
-      nt_node_set_str(nt, def, "name", name);
-      if (!attr) nt_node_set_str(nt, def, "super_target", d->name);
-      nt_node_set_int(nt, def, "mixin_behind", 1);
-      nt_pass_flag_set(nt, def, NT_PF_PRIVATE_HELPER);
-      nb[n++] = def;
+      int def = sg_behind_def(c, d, attr);
+      if (def >= 0) nb[n++] = def;
     }
     if (n) {
       bs = nt_arr(nt, body, "body", &bn);   /* (the snippets' nodes moved the table) */
@@ -40391,6 +40478,16 @@ int desugar_singleton_behinds(Compiler *c) {
     free(nb);
   }
   free(ds.v);
+  /* (the parent map is the program's as written: each statement's list keeps its node) */
+  for (int k = 0; k < 3; k++)
+    for (int s = comp_kind_first(c, k == 0 ? NK_DefNode : k == 1 ? NK_SingletonClassNode : NK_CallNode); s >= 0 && s < n0; s = comp_kind_next(c, s)) {
+      int rv = nt_ref(nt, s, k == 1 ? "expression" : "receiver");
+      if ((k == 2 && !nt_name_is(nt, s, SYM_DEFINE_SINGLETON_METHOD)) || !sg_own_receiver(c, rv)) continue;
+      SgOwnDefs own = { 0 };
+      sg_own_defs_of(c, s, &own);
+      changed |= own.n && sg_put_own_behinds(c, s, rv, &own, n0);
+      free(own.v);
+    }
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

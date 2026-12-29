@@ -7488,7 +7488,8 @@ static int sg_delegate_scope(Compiler *c, Scope *s) {
      chain of them (one per extended module) and each body stands in front of
      the next, which is what makes `super` stack */
   int par = c->classes[sub].parent;
-  int pm = call_target(c, -1, par, s->name, CT_METHODS | CT_SHARED, NULL);
+  int pm = scope_unspliced_fn(c, an_own_behind(c, s));
+  if (pm < 0 || !scope_written(c, &c->scopes[pm])) pm = call_target(c, -1, par, s->name, CT_METHODS | CT_SHARED, NULL);
   /* (Enumerable's, which its helper runs with the block as a proc) */
   if (pm < 0 && s->blk_param && s->blk_param[0] && !s->yields && (pm = an_enum_stream_behind(c, s)) >= 0) {
     pm = scope_unspliced_fn(c, pm);
@@ -10793,7 +10794,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
      call arriving early takes the parent's method -- emitted before SP_GC_SAVE
      so the early return has no GC state to unwind. */
   if (s->class_id >= 0 && !s->is_cmethod && c->classes[s->class_id].is_singleton_of &&
-      !c->classes[s->class_id].is_value_type) {
+      !c->classes[s->class_id].is_value_type && !(s->def_node >= 0 && nt_int(c->nt, s->def_node, "mixin_behind", 0))) {
     int pm = sg_delegate_scope(c, s);
     int sg_par = c->classes[s->class_id].parent;
     int sg_builtin = s->name && builtin_object_method_known(s->name);

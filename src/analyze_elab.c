@@ -23582,6 +23582,15 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   /* (a method of builtins/, Enumerable#any? or Comparable#<: a later pass binds the program's calls to it, which
      lr_rta does not see, and its def stands where the parser put it, so its body may run anywhere) */
   if (run == LR_NEVER && nt_kind(c->nt, a) == NK_DefNode && ext_def_in_builtins(c->nt, a)) run = w->from.seq = 0;
+  /* (what stands behind an object's own def, an_own_behind, runs from the object's making to that def, and for a #dup
+     after it) */
+  if (nt_kind(c->nt, a) == NK_DefNode && nt_ref(c->nt, a, "receiver") >= 0 && nt_int(c->nt, a, "mixin_behind", 0)) {
+    const Scope *b = comp_scope_of(c, id);
+    int k = b ? b->class_id : -1, live = -1;
+    while (k >= 0 && c->classes[k].is_singleton_of) k = c->classes[k].is_singleton_of - 1;
+    if (k >= 0 && p.region == 0) live = lr_live_from(c, k, 0, 0);
+    run = w->from.seq = live < 0 ? 0 : live < w->to.seq ? live : w->to.seq - 1;
+  }
   w->never = !g_ext_entries && nt_kind(c->nt, a) == NK_DefNode && run == LR_NEVER;
   /* (an exit handler's body, which lr_rta runs once the load is over, and a method body first run there; not that
      method where a handler's Proc may be kept and called during the load, which lr_rta does not follow, and the

@@ -6309,7 +6309,7 @@ static void emit_dsend_mm_fallback(Compiler *c, int id, int recv, int argc, cons
 static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_send_arms", &narm);
-  if (narm <= 0 && !(nt_int(nt, id, "dtb_inner", 0) && nt_int(nt, id, "dyn_send_complete", 0) > 0)) return 0;
+  if (narm <= 0 && !cplan_send_only_raises(nt, id)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || !argv) return 0;
   if (sn_guard_pending(c, id)) return 0;

@@ -26348,6 +26348,11 @@ static int cplan_reachable_or_proc_form(Compiler *c, int id) {
 }
 
 int g_dedit_send_refusal = -1;
+/* See call_plan.h. */
+int cplan_send_only_raises(const NodeTable *nt, int id) {
+  const char *miss = nt_str(nt, id, "dyn_arity_miss");
+  return nt_int(nt, id, "dyn_send_complete", 0) > 0 && (nt_int(nt, id, "dtb_inner", 0) || (miss && *miss));
+}
 static const char *cplan_runtime_send_what(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -26377,8 +26382,7 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
      computed name on a receiver of no known class is the one shape it
      does not cover. */
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn);
-    /* (the shared top-level defs may all refuse the arguments: the function then only raises) */
-    if (dn == 0 && nt_int(nt, id, "dtb_inner", 0) && nt_int(nt, id, "dyn_send_complete", 0) > 0) return NULL;
+    if (dn == 0 && cplan_send_only_raises(nt, id)) return NULL;
     if (dn > 0 && (!an_send_computes_name(c, id, av[0]) || nt_int(nt, id, "dyn_send_complete", 0) > 0)) return NULL; }
   if (!cplan_written_out(c, id)) return NULL;
   /* user-defined: leave to normal dispatch */

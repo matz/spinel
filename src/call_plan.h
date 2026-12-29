@@ -3896,6 +3896,9 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendAr
    hold the node boxed (view_push), and inferring it there puts its own type back
    over the box: the type it holds then, inferred only where it has none. */
 TyKind cplan_held_type(Compiler *c, int node);
+/* Does send id, by a run-time name, with no call it may make, only raise? Its names are known and no method of any takes
+   its count, or it is the inner send of the shared top-level defs' function, which may all refuse the arguments. */
+int cplan_send_only_raises(const NodeTable *nt, int id);
 /* Whether a dynamic send's receiver may be an OpenStruct whose missing-member
    dispatch should run before raising NoMethodError. */
 int cplan_send_may_ostruct(Compiler *c, int recv);

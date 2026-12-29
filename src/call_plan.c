@@ -9807,24 +9807,38 @@ static int new_inits_add(Compiler *c, int ci, const LrDef *d, int *out, int *n) 
    that holds it (its class's own), or every one of that history where the
    record cannot tell them apart, and the ones of a class above, which an
    instance made before ci had its own ran. How many; *whole as
-   cplan_new_initializers says. */
-static int new_inits_list(Compiler *c, int ci, int *out, int *whole) {
+   cplan_new_initializers says, but for *none: an instance may be made where
+   there is no version, or the record cannot tell, and the constructions say
+   whether one is (new_census_none). */
+static int new_inits_list(Compiler *c, int ci, int *out, int *whole, int *none) {
   int n = 0;
   mtab_enter(c);   /* (the plan's own read: the table's method, which the versions of its history then refine) */
   int tm = comp_method_in_chain(c, ci, "initialize", NULL);
   int own = tm >= 0 ? c->scopes[tm].class_id : -1;
   int above = own >= 0 && c->classes[own].parent >= 0 && comp_method_in_chain(c, c->classes[own].parent, "initialize", NULL) >= 0;
   mtab_leave(c);
-  *whole = 1;
+  *whole = *none = 1;
   if (tm < 0) return 0;
   out[n++] = tm;
+  int base = ci;
+  if (own != ci) {
+    for (int h = 0; c->classes[base].is_singleton_of && h <= c->nclasses; h++)
+      base = c->classes[base].is_singleton_of - 1;
+  }
   ElabVersion hv[VER_MAX_ARMS];
   const LrDef *ds[VER_MAX_ARMS];
   int nh = elab_history_versions(c, own, 0, "initialize", hv, VER_MAX_ARMS);
   if (nh < 0) *whole = 0;
-  if (nh <= 1 && !above) return n;
-  int ns = elab_instance_span(c, ci, "initialize", ds, VER_MAX_ARMS), all = ns < 0 || ns > VER_MAX_ARMS;
-  if (all) ns = 0;
+  ElabVersion cv[VER_MAX_ARMS];
+  int ncv = elab_chain_versions(c, base, 0, "initialize", cv, VER_MAX_ARMS);
+  if (ncv < 0) *whole = 0;
+  int other = above || ncv < 0;
+  for (int i = 0; i < ncv && !other; i++)
+    if (cv[i].v && elab_version_owner(c, &cv[i]) != own) other = 1;
+  int ns = elab_instance_span(c, base, "initialize", ds, VER_MAX_ARMS), all = ns < 0 || ns > VER_MAX_ARMS;
+  if (all) { ns = 0; if (other) *whole = 0; }
+  *none = all;
+  for (int j = 0; j < ns; j++) *none |= !ds[j];
   if (nh > 1) {
     /* (an interval of the span with no version, after a removal: an instance
        made there runs no initialize of the program's) */
@@ -9944,8 +9958,8 @@ int cplan_new_initializers(Compiler *c, int ci, int *out, int cap, int *whole) {
     m->ncls = c->nclasses;
   }
   if (m->lo[ci] < 0) {
-    int ms[VER_MAX_ARMS], w, n = new_inits_list(c, ci, ms, &w);
-    if (n > 0 && w && new_census_none(c, m, ci)) w = 0;
+    int ms[VER_MAX_ARMS], w, none, n = new_inits_list(c, ci, ms, &w, &none);
+    if (n > 0 && w && none && new_census_none(c, m, ci)) w = 0;
     if (m->npool + n + 2 > m->cpool) {
       m->cpool = m->npool + n + 2 > 2 * m->cpool ? m->npool + n + 2 : 2 * m->cpool;
       m->pool = sp_xrealloc(m->pool, sizeof(int) * (size_t)m->cpool);

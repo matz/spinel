@@ -38127,40 +38127,40 @@ int desugar_concat_builtin_version(Compiler *c) {
   return 1;
 }
 
-/* the branches of the if / unless chain statement `top` heads, each one's
-   StatementsNode (-1 for an empty one), in order; *closed when the chain ends
-   in an else, so that one branch surely runs */
-static int cdef_chain_branches(const NodeTable *nt, int top, int *out, int cap, int *closed) {
-  int n = 0, node = top;
-  *closed = 0;
-  while (node >= 0 && n < cap) {
+/* Count the group's defs covered by a complete if / unless chain. Each
+   arm must contain one direct def or one complete nested chain. */
+static int cdef_chain_defs(const NodeTable *nt, int node, const CondDef *g, int ng) {
+  int used = 0;
+  while (node >= 0) {
     NodeKind k = nt_kind(nt, node);
-    if (k == NK_IfNode) { out[n++] = nt_ref(nt, node, "statements"); node = nt_ref(nt, node, "subsequent"); }
-    else if (k == NK_UnlessNode) { out[n++] = nt_ref(nt, node, "statements"); node = nt_ref(nt, node, "else_clause"); }
-    else if (k == NK_ElseNode) { out[n++] = nt_ref(nt, node, "statements"); *closed = 1; node = -1; }
-    else break;
+    if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode) return 0;
+    int br = nt_ref(nt, node, "statements"), count = 0;
+    if (br < 0) return 0;
+    for (int i = 0; i < ng; i++) count += g[i].br == br;
+    if (count > 1) return 0;
+    if (!count) {
+      int n = 0;
+      const int *body = nt_arr(nt, br, "body", &n);
+      for (int i = 0; i < n; i++) {
+        if (!nt_is_cond_kind(nt_kind(nt, body[i]))) continue;
+        int nested = cdef_chain_defs(nt, body[i], g, ng);
+        if (nested && count) return 0;
+        count += nested;
+      }
+      if (!count) return 0;
+    }
+    used += count;
+    if (k == NK_ElseNode) return used;
+    node = nt_ref(nt, node, k == NK_IfNode ? "subsequent" : "else_clause");
   }
-  return n;
+  return 0;
 }
-/* Does every branch of one if / unless chain, the else included, hold
-   exactly one of the group's defs as a statement of its own? Then the name
-   is defined whichever way the condition goes once the body has run. */
+
 static int cdef_group_exhaustive(const NodeTable *nt, const CondDef *g, int ng) {
-  int closed = 0;
   if (ng < 2 || g[0].top < 0) return 0;
   for (int k = 0; k < ng; k++)
     if (g[k].top != g[0].top || g[k].br < 0 || g[k].st != g[k].br) return 0;
-  /* (as many branches as the group has defs, and one more to tell a longer chain: no fixed ceiling, which would
-     read a long complete chain as an incomplete one) */
-  int *br = sp_xmalloc(sizeof(int) * (size_t)(ng + 1));
-  int n = cdef_chain_branches(nt, g[0].top, br, ng + 1, &closed), ok = closed && n == ng;
-  for (int i = 0; ok && i < n; i++) {
-    int hits = 0;
-    for (int k = 0; k < ng; k++) hits += g[k].br == br[i];
-    ok = hits == 1;
-  }
-  free(br);
-  return ok;
+  return cdef_chain_defs(nt, g[0].top, g, ng) == ng;
 }
 
 /* Does class body cls reopen a builtin class (a top-level `class Array`)

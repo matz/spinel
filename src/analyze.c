@@ -693,7 +693,7 @@ static int cr_has_super(const NodeTable *nt, int id) {
 static void cr_sup_cache_sync(Compiler *c) {
   AnMainCaches *am = an_main_get(c);
   const NodeTable *nt = c->nt;
-  unsigned ver = nt->version - nt->str_swap_ver;
+  unsigned ver = nt->version;
   unsigned long edits = nt->edits - nt->int_edits;
   if (am->cr_sup.nt == nt && am->cr_sup.ver == ver &&
       am->cr_sup.edits == edits && am->cr_sup.count == nt->count)
@@ -20923,7 +20923,7 @@ static int *demr_candidates(Compiler *c, NodeTable *nt, ANameHash **eun_out, int
                     am->demr_cand.sidx_gen == sidx_gen &&
                     am->demr_cand.scope_edit_gen == c->scope_edit_gen &&
                     am->demr_cand.nscopes == c->nscopes &&
-                    nt_stamp_holds(nt, am->demr_cand.stamp, 0) &&
+                    nt_stamp_holds(nt, am->demr_cand.stamp) &&
                     nt->count >= am->demr_cand.count &&
                     (nt->edits - am->demr_cand.edits) == 2u * (unsigned long)(nt->count - am->demr_cand.count);
   if (append_only) {
@@ -36429,7 +36429,7 @@ static struct PsbIndex *psb_idx(Compiler *c) {
   struct PsbIndex *ix = c->psb_idx;
   unsigned long edits = nt->edits - nt->int_edits;
   unsigned sigen = comp_scope_index_gen();
-  if (ix && ix->nt == nt && nt_stamp_holds(nt, ix->st, 0) &&
+  if (ix && ix->nt == nt && nt_stamp_holds(nt, ix->st) &&
       ix->count == nt->count && ix->edits == edits &&
       ix->nscopes == c->nscopes && ix->nclasses == c->nclasses &&
       ix->scope_edit_gen == c->scope_edit_gen &&

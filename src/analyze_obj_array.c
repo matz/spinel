@@ -6130,7 +6130,7 @@ static LocalVar **oa_written_locals(Compiler *c, int *nout) {
   unsigned lgen = comp_locals_gen();
   if (am->oa_wloc.nt != nt || am->oa_wloc.nscopes != c->nscopes ||
       am->oa_wloc.sc_edit != c->scope_edit_gen || am->oa_wloc.lgen != lgen ||
-      !nt_stamp_holds(nt, am->oa_wloc.st, 0) || nt->count < am->oa_wloc.count ||
+      !nt_stamp_holds(nt, am->oa_wloc.st) || nt->count < am->oa_wloc.count ||
       (nt->edits - am->oa_wloc.edits) != 2u * (unsigned)(nt->count - am->oa_wloc.count)) {
     am->oa_wloc.n = 0;
     const NodeKind wk[5] = {
@@ -7552,7 +7552,7 @@ static void oa_index_reads(Compiler *c, OaCtx *ctx) {
 static const unsigned char *oa_block_nodes(Compiler *c, const NodeTable *nt, int nc) {
   AnMainCaches *am = an_main_get(c);
   SP_VEC_ENSURE(am->oa_ib.in_blk, am->oa_ib.cap, nc, 1024);
-  if (am->oa_ib.nt != nt || !nt_stamp_holds(nt, am->oa_ib.st, 0) ||
+  if (am->oa_ib.nt != nt || !nt_stamp_holds(nt, am->oa_ib.st) ||
       nt->count < am->oa_ib.count ||
       (nt->edits - am->oa_ib.edits) != 2u * (unsigned)(nt->count - am->oa_ib.count)) {
     memset(am->oa_ib.in_blk, 0, (size_t)nc);

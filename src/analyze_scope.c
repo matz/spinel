@@ -42,7 +42,7 @@ typedef struct { NtStamp st; int valid, count; unsigned long edits; int *ids, n,
    (advancing its stamp when only non-matching nodes were appended), 0 if it
    must be rebuilt. */
 static int an_nlist_fresh(const NodeTable *nt, AnNodeListCache *l) {
-  if (!l->valid || !nt_stamp_holds(nt, l->st, 0) ||
+  if (!l->valid || !nt_stamp_holds(nt, l->st) ||
       nt->count < l->count ||
       (nt->edits - l->edits) != 2u * (unsigned)(nt->count - l->count))
     return 0;
@@ -2585,7 +2585,7 @@ static int umk_call(Compiler *c, const NodeTable *nt, const int **par, int k, in
 static void umk_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
   AnScopeCaches *as = an_scope_caches(c);
-  if (as->umk.valid && nt_stamp_holds(nt, as->umk.stamp, 0) &&
+  if (as->umk.valid && nt_stamp_holds(nt, as->umk.stamp) &&
       nt->count >= as->umk.count &&
       nt->edits == as->umk.edits + (unsigned long)(nt->version - as->umk.stamp.version) &&
       nt_appended_only_local_reads(nt, as->umk.count)) {
@@ -2636,7 +2636,7 @@ static int umk_edit_begin(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   AnScopeCaches *as = c->an_scope;
   return as && as->umk.valid && as->umk.count == nt->count && as->umk.stamp.version == nt->version &&
-         as->umk.stamp.renames == nt->rename_version && as->umk.edits == nt->edits && umk_subtree_none(c, nt, call, 0);
+         as->umk.edits == nt->edits && umk_subtree_none(c, nt, call, 0);
 }
 static void umk_edit_end(Compiler *c, int kept) {
   const NodeTable *nt = c->nt;
@@ -2911,7 +2911,7 @@ static int super_reflect_writes(const NodeTable *nt, const int *par) {
   static const NodeTable *memo_nt;
   static NtStamp memo_st;
   static int memo_count = -1, memo_any;
-  if (memo_nt == nt && memo_count == nt->count && nt_stamp_holds(nt, memo_st, 0)) return memo_any;
+  if (memo_nt == nt && memo_count == nt->count && nt_stamp_holds(nt, memo_st)) return memo_any;
   int any = an_const_set_any(nt, par, nt->count);
   if (!any) NT_FOREACH_KIND(nt, NK_CallNode, w) {
     const char *cn = nt_str(nt, w, "name"), *set;
@@ -3062,7 +3062,7 @@ static const SuperEvt *super_events(const NodeTable *nt, int *out_n) {
   static NtStamp memo_st;
   static int memo_count = -1, n, cap;
   static SuperEvt *ev;
-  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st)) {
     n = 0;
     for (int id = 0; id < nt->count; id++) {
       NodeKind k = nt_kind(nt, id);
@@ -3099,7 +3099,7 @@ static int super_reflect_any(const NodeTable *nt, const int *par) {
   static const NodeTable *memo_nt;
   static NtStamp memo_st;
   static int memo_count = -1, memo_any;
-  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st)) {
     memo_any = an_const_set_any(nt, par, nt->count);
     memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count;
   }
@@ -3245,7 +3245,7 @@ static int super_module_may_reach(Compiler *c, int m, int r) {
   static const NodeTable *memo_nt;
   static NtStamp memo_st;
   static int memo_count = -1, memo_top_mix;
-  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st)) {
     memo_top_mix = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, k) {
       const char *cn = nt_str(nt, k, "name");
@@ -3273,7 +3273,7 @@ static int super_late_mixin(Compiler *c, const NodeTable *nt, const int *par) {
   static const NodeTable *memo_nt;
   static NtStamp memo_st;
   static int memo_count = -1, memo_v;
-  if (memo_nt == nt && memo_count == nt->count && nt_stamp_holds(nt, memo_st, 0)) return memo_v;
+  if (memo_nt == nt && memo_count == nt->count && nt_stamp_holds(nt, memo_st)) return memo_v;
   static const char *const names[] = { "include", "prepend", "extend", "require", "require_relative", "load",
                                        "autoload", "class_eval", "module_eval", "instance_eval", "eval", NULL };
   int v = 0;
@@ -19795,7 +19795,6 @@ typedef struct PivsFacts {
   int ix_next_n, ix_next_cap;
   unsigned q_ver[PX_N];
   int q_count[PX_N];
-  NtStamp q_stamp[PX_N];
   int q_hold_ok[PX_N];
   ANameHash names[PX_N];
   int *first[PX_N], *last[PX_N], cap[PX_N];
@@ -19808,7 +19807,6 @@ typedef struct PivsFacts {
   const NodeTable *rv_nt;
   unsigned rv_ver;
   int rv_count, rv_hold_ok;
-  NtStamp rv_stamp;
   int hold_active;
   int *rv_head, rv_nb, *rv_call, *rv_next;
   ANameHash handed;
@@ -19914,14 +19912,6 @@ static int pivs_is_read_of(const NodeTable *nt, int n, const char *vn) {
   const char *r = pivs_read_root(nt, n);
   return r && sp_streq(r, vn);
 }
-/* Does pivs_rv_build read a call of this name differently from another
-   name: a receiver chain's link (pivs_read_root), a printer, or an iterator
-   moved onto its copy (pivs_enum_iter)? */
-static int pivs_rv_reads_name(const char *name) {
-  for (int i = 0; PIVS_SELF[i]; i++) if (sp_streq(name, PIVS_SELF[i])) return 1;
-  return is_print_display_name(name) ||
-         strncmp(name, "__enum_", 7) == 0;
-}
 static void pivs_rv_build(Compiler *c, PivsFacts *f);
 /* Synchronize per-index hold flags with Compiler.an.pivs_hold / pivs_hold_ready. */
 static void pivs_sync_hold(Compiler *c, PivsFacts *f) {
@@ -19990,12 +19980,6 @@ static PivsFacts *pivs_ix_q_ready(Compiler *c, int q) {
     f->q_count[q] = nt->count;
     if (c->an.pivs_hold) f->q_hold_ok[q] = 1;
     return f;
-  }
-  /* A call rename by nt_node_swap_str / nt_node_restore_str changes none of
-     PX_BLOCK_PARAM, PX_BLOCK_WRITE, PX_SUPER, PX_GVAR, or PX_CVAR. */
-  if (f->q_count[q] == nt->count && f->q_ver[q] != nt->version && nt_stamp_holds(nt, f->q_stamp[q], 1)) {
-    f->q_ver[q] = nt->version;
-    f->q_stamp[q] = nt_stamp(nt);
   }
   if (f->q_count[q] != nt->count || f->q_ver[q] != nt->version) {
     pivs_ix_clear_q(f, q);
@@ -20073,7 +20057,6 @@ static PivsFacts *pivs_ix_q_ready(Compiler *c, int q) {
     }
     f->q_ver[q] = nt->version;
     f->q_count[q] = nt->count;
-    f->q_stamp[q] = nt_stamp(nt);
   }
   if (c->an.pivs_hold) f->q_hold_ok[q] = 1;
   return f;
@@ -20084,15 +20067,9 @@ static PivsFacts *pivs_rv_ready(Compiler *c) {
   PivsFacts *f = pivs_facts(c);
   pivs_sync_hold(c, f);
   if (c->an.pivs_hold && f->rv_hold_ok && f->rv_nt == nt && f->rv_count >= 0) return f;
-  if (f->rv_nt == nt && f->rv_count == nt->count && f->rv_ver != nt->version &&
-      nt_renames_spare(nt, f->rv_stamp, pivs_rv_reads_name)) {
-    f->rv_ver = nt->version;
-    f->rv_stamp = nt_stamp(nt);
-  }
   if (f->rv_nt != nt || f->rv_ver != nt->version || f->rv_count != nt->count) {
     pivs_rv_clear(f);
     f->rv_nt = nt; f->rv_ver = nt->version; f->rv_count = nt->count;
-    f->rv_stamp = nt_stamp(nt);
     pivs_rv_build(c, f);
   }
   if (c->an.pivs_hold) f->rv_hold_ok = 1;
@@ -20627,17 +20604,13 @@ static void pivs_local_escapes_build(AnScopeCaches *as, const NodeTable *nt) {
     }
 }
 /* Does a read of a local named vn appear where it is handed on? The names
-   are kept while the table has changed only by calls renamed between names
-   pivs_read_root reads alike and int fields set: the walk reads no int field,
-   and the boxed `[]` re-entry under the name `new` (emit_boxed_class_aref),
-   which renames its call and sets its index_ctor and puts both back, made a
-   walk of the whole table for each `[]` it emitted. */
+   are kept while the table has changed only by int fields set (the walk
+   reads no int field). */
 static int pivs_local_escapes(Compiler *c, const char *vn) {
   const NodeTable *nt = c->nt;
   AnScopeCaches *as = an_scope_caches(c);
-  if (as->esc.cnt == nt->count && nt_renames_spare(nt, as->esc.stamp, pivs_rv_reads_name) &&
+  if (as->esc.cnt == nt->count && nt_stamp_holds(nt, as->esc.stamp) &&
       nt->edits - nt->int_edits == as->esc.edits) {
-    as->esc.stamp = nt_stamp(nt);
     return anh_find(&as->esc.names, vn) >= 0;
   }
   anh_free(&as->esc.names); memset(&as->esc.names, 0, sizeof as->esc.names);

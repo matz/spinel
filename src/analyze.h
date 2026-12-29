@@ -2401,6 +2401,8 @@ int face_active(void);
 /* how many codegen views are open (codegen_view.c): a view pins nodes'
    types while an arm is emitted, 0 outside the emission */
 int view_depth(void);
+const char *view_swap_target(Compiler *c, int node, int include_index_ctor);
+const char *view_swap_name(Compiler *c, int node);
 void an_face_push(int node, TyKind kind);
 void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range subclass instance as its Range) */
 void an_face_pop(void);

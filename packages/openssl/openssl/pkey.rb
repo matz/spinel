@@ -510,6 +510,17 @@ module OpenSSL
       key
     end
 
+    def self.new_raw_public_key(algorithm, bytes)
+      algorithm = OpenSSL.send(:comparison_string, algorithm)
+      raise ArgumentError, "string contains null byte" if algorithm.include?("\0")
+      bytes = OpenSSL.send(:comparison_string, bytes).b
+      raise PKeyError, "unsupported raw public key algorithm" unless algorithm.upcase == "ED25519"
+      raise PKeyError, "Ed25519 public key must be 32 bytes" unless bytes.bytesize == 32
+      key = PKey.allocate
+      key.instance_variable_set(:@public_bytes, bytes)
+      key
+    end
+
     # An Ed25519 key: from a raw seed, which signs and verifies, or from
     # PKey.read, which also reads a public key (SubjectPublicKeyInfo, PEM or
     # DER) that only verifies. Other PKey algorithms use EC or RSA.

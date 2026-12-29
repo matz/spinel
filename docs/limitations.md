@@ -254,8 +254,9 @@ curve metadata only. `PKey.new_raw_private_key("ED25519", seed)` supports
 `sign(nil, data)` with a 32-byte seed on OpenSSL 1.1.1 or later. An Ed25519
 key, from a seed or read, answers `verify(nil, signature, data)`, `oid` and
 `raw_public_key`; one read from a public key only verifies, and its `sign`
-raises `PKeyError` as CRuby's does. `raw_private_key` and import from raw
-public bytes (`new_raw_public_key`) are not supported.
+raises `PKeyError` as CRuby's does. `PKey.new_raw_public_key("ED25519", bytes)`
+imports a 32-byte public key for verification. Other raw public key algorithms
+raise `PKeyError`. `raw_private_key` is not supported.
 EC parameters with no key in them raise too, where CRuby answers a `PKey::EC`
 with neither half, and so does an encrypted PEM, since there is no passphrase
 argument.

@@ -2016,6 +2016,15 @@ static int emit_bool_and_eq_tail_arms(Compiler *c, Buf *b, const NodeTable *nt, 
   return 0;
 }
 
+/* Is argument v a keyword hash that is an operand whatever it holds: one with a key of its own? One of `**h` alone is
+   no argument where h is empty. */
+static int kwh_is_operand(const NodeTable *nt, int v) {
+  int n = 0;
+  const int *el = nt_kind(nt, v) == NK_KeywordHashNode ? nt_arr(nt, v, "elements", &n) : NULL;
+  for (int i = 0; i < n; i++) if (nt_kind(nt, el[i]) == NK_AssocNode) return 1;
+  return 0;
+}
+
 int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (emit_compare_lead_arms(c, id, name, recv, argc, argv, rt, b)) return 1;
   if (emit_builtin_recv_cmp_raise(c, name, recv, argc, argv, rt, b)) return 1;
@@ -2025,7 +2034,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
      count the truthy ones, the way the typed-array arms do (#3967). */
   if (recv >= 0 && nt_ref(nt, id, "block") < 0 && rt == TY_POLY &&
       (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
-                     nt_kind(nt, argv[0]) != NK_KeywordHashNode)) &&
+                     (nt_kind(nt, argv[0]) != NK_KeywordHashNode || kwh_is_operand(nt, argv[0])))) &&
       is_quantifier(name) &&
       !user_defines_or_reads(c, name)) {
     int ta = ++g_tmp, tn = ++g_tmp, tcnt = ++g_tmp, ti = ++g_tmp, tp = ++g_tmp;

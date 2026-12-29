@@ -4932,8 +4932,9 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
      CRuby undefines next, peek, next_values, peek_values and feed there. */
   if (strcmp(cn, "Enumerator::Chain") == 0 || strcmp(cn, "Enumerator::Product") == 0)
     return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_enumerator_chain);
-  /* an arithmetic sequence (a blockless step) is an Enumerator with its own begin, end, step and the like */
-  if (strcmp(cn, "Enumerator::ArithmeticSequence") == 0)
+  /* an arithmetic sequence (a blockless step) is an Enumerator with its own begin, end, step and the like (where
+     the program changes those classes' methods, the call site's arms answer, as before) */
+  if (!sp_enum_sub_edited && strcmp(cn, "Enumerator::ArithmeticSequence") == 0)
     return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_enumerator_arithmeticsequence);
   /* an IO handle in a boxed slot -- a File, a socket, $stderr, a stat --
      by its kind */

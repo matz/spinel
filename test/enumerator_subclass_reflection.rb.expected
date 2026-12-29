@@ -46,3 +46,7 @@ true
 true
 true
 true
+:yes
+:no
+:cond_yes
+:and_yes

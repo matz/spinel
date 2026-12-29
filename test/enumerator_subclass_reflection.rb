@@ -16,3 +16,11 @@ pr = Enumerator.product([1], [2])
 end
 p s.respond_to?(:begin), s.respond_to?(:step), s.respond_to?(:exclude_end?)
 p s.class.method_defined?(:each), s.class.method_defined?(:begin), s.class.method_defined?(:map)
+
+# respond_to? as a condition reads the value's class too.
+def has_begin(e) = e.respond_to?(:begin) ? :yes : :no
+p has_begin((1..9).step(4)), has_begin([1].each)
+e = [1].each
+e = 1.step(3) if ARGV.size == 0
+if e.respond_to?(:begin) then p :cond_yes else p :cond_no end
+p(e.respond_to?(:last) && :and_yes)

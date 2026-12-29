@@ -6366,6 +6366,8 @@ static int emit_pm_cond_const(Compiler *c, PmCx *px, int pat, NodeKind pk, int t
     return 1;
   }
   const char *ra = resolve_class_alias(c, cn2);
+  /* (one that shares its name with another body's, or a path to one, names its class by the node) */
+  if (!ra) ra = const_node_builtin_name(c, pat);
   int aliased = ra && !sp_streq(ra, cn2);
   if (ra) cn2 = ra;
   if (emit_when_class_cmethod_eq(c, pat, t, pt, px ? px->elem_ty : TY_UNKNOWN, b)) return 1;
@@ -6402,6 +6404,9 @@ static int emit_pm_cond_const(Compiler *c, PmCx *px, int pat, NodeKind pk, int t
     buf_printf(b, "(_t%d && %s_t%d->unbound)", t, sp_streq(cn2, "UnboundMethod") ? "" : "!", t);
     return 1;
   }
+  const char *fld = pt == TY_ENUMERATOR && (pcls < 0 || class_is_builtin_class_reopen(c, pcls))
+                      ? builtin_enumerator_flag_field(pcls >= 0 ? class_ruby_name(c, pcls) : cn2) : NULL;
+  if (fld) { buf_printf(b, "(_t%d && _t%d->%s)", t, t, fld); return 1; }
   int yes = ty_matches_class(c, pt, cn2, pcls, 0);
   int nilyes = ty_matches_class(c, TY_NIL, cn2, pcls, 0), asks = nil_class_test_asks(c, cn2, pcls, 0);
   if ((t == g_pm_sentinel_t || ty_null_is_nil(pt) || pt == TY_SYMBOL || pt == TY_TIME) &&

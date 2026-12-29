@@ -1,0 +1,7 @@
+[:write, :flush, :timeout, true, "a"]
+[:write, :close, :timeout, true, "a"]
+[:flush, :flush, :timeout, true, "a"]
+[:flush, :close, :timeout, true, "a"]
+[:epipe_close, :timeout, :epipe, true, :ok, true]
+[:close_write, :timeout, true, true, "HELLO"]
+[:fifo_flush, :timeout, :timeout, true, "FIFO_OK"]

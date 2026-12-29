@@ -138,19 +138,25 @@ def count_type_projections(src)
   reads
 end
 
-# Parse a top-level C function declaration/definition header into
-# [fn_name, param_and_suffix], or nil if it is not a function signature.
-# Strips leading/inline __attribute__((...)) blocks before locating the
-# parameter list so attributed declarations/definitions resolve to the real
-# function name rather than "__attribute__".
-def parse_c_func_sig(raw_sig)
+class UnbalancedBracesError < StandardError; end
+
+def strip_c_attributes(raw_sig)
   s = raw_sig.dup
   loop do
     prev = s
     s = s.gsub(/\b__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)/, " ")
     break if s == prev
   end
-  s = s.gsub(/\s+/, " ").strip
+  s
+end
+
+# Parse a top-level C function definition header into
+# [fn_name, param_and_suffix], or nil if it is not a function signature.
+# Strips leading/inline __attribute__((...)) blocks before locating the
+# parameter list so attributed definitions resolve to the real function name
+# rather than "__attribute__".
+def parse_c_func_sig(raw_sig)
+  s = strip_c_attributes(raw_sig).gsub(/\s+/, " ").strip
   return nil if s.empty? || s =~ /\Atypedef\b/ || s.include?("=") || !s.include?("(")
   prefix, rest = s.split("(", 2)
   return nil unless prefix =~ /\b([A-Za-z_]\w*)\s*\z/
@@ -159,12 +165,54 @@ def parse_c_func_sig(raw_sig)
   [fn, "(" + rest]
 end
 
+def split_top_level_commas(str)
+  parts = []
+  cur = +""
+  pdepth = 0
+  str.each_char do |ch|
+    if ch == "("
+      pdepth += 1
+      cur << ch
+    elsif ch == ")"
+      pdepth -= 1 if pdepth > 0
+      cur << ch
+    elsif ch == "," && pdepth == 0
+      parts << cur
+      cur = +""
+    else
+      cur << ch
+    end
+  end
+  parts << cur
+  parts
+end
+
+# Parse all function declarator names from a top-level C declaration or
+# definition header, including grouped declarations like
+# `int other(void), review_lir_only(int x);`.
+def parse_c_func_decls(raw_sig)
+  s = strip_c_attributes(raw_sig).gsub(/\s+/, " ").strip
+  return [] if s.empty? || s =~ /\Atypedef\b/ || !s.include?("(")
+  names = []
+  split_top_level_commas(s).each do |part|
+    next if part.include?("=") || !part.include?("(")
+    prefix = part.split("(", 2).first
+    next unless prefix =~ /\b([A-Za-z_]\w*)\s*\z/
+    fn = $1
+    names << fn unless C_KEYWORDS.include?(fn)
+  end
+  names.uniq
+end
+
 # Walk top-level C declarations and brace-delimited definitions in a
 # comment/string-stripped, line-spliced C source. Yields:
 #   [:decl, header, nil, start_idx..end_idx]
 #   [:def,  header, body, start_idx..end_idx]
 # Handles multiple items per line (e.g. `int a(void); int b(void);`,
 # `struct S { int x; }; int fn(void);`, `} static void f(Buf *b) {`).
+# Raises UnbalancedBracesError if brace nesting is incomplete (e.g. across
+# conditional #if/#else openings) so callers never report a clean count after
+# an incomplete parse.
 def each_top_level_c_unit(stripped)
   # Blank out preprocessor directives while preserving byte offsets.
   src = stripped.b.gsub(/^[ \t]*#[^\n]*/) { |m| " " * m.bytesize }
@@ -185,44 +233,130 @@ def each_top_level_c_unit(stripped)
       body_start = pos if depth == 0
       depth += 1
     else # '}'
-      if depth > 0
-        depth -= 1
-        if depth == 0
-          header = src.byteslice(unit_start, body_start - unit_start)
-          lead = header[/\A\s*/].bytesize
-          yield :def,
-                header,
-                src.byteslice(body_start + 1, pos - body_start - 1),
-                (unit_start + lead)..pos
-          unit_start = pos + 1
-        end
+      raise UnbalancedBracesError, "unexpected closing brace at byte #{pos}" if depth == 0
+      depth -= 1
+      if depth == 0
+        header = src.byteslice(unit_start, body_start - unit_start)
+        lead = header[/\A\s*/].bytesize
+        yield :def,
+              header,
+              src.byteslice(body_start + 1, pos - body_start - 1),
+              (unit_start + lead)..pos
+        unit_start = pos + 1
       end
     end
     i = pos + 1
   end
+  raise UnbalancedBracesError, "unclosed brace depth #{depth} at EOF" unless depth == 0
+end
+
+# Extract local pointer declarators (including comma-separated lists like
+# `Buf *c, *d = b;` or `char *p, *q = b->p;`) from a function body.
+# Returns [all_declared_names, [[name, init_rhs], ...], body_without_decl_stars],
+# where `body_without_decl_stars` removes the declarator `*` tokens from matched
+# pointer declarations so `, *ob = ...` is never mistaken for a dereference write.
+def collect_local_ptr_decls(body, base_type_rx, skip_const_pointee:)
+  names = []
+  inits = []
+  decl_rx = /\b((?:(?:const|unsigned|signed|volatile|restrict)\s+)*)(?:#{base_type_rx})\b(\s*(?:const\b\s*)?)(?=\*\s*[A-Za-z_])([^;{}]+);/
+  cleaned = body.gsub(decl_rx) do |full|
+    lead_q = Regexp.last_match(1)
+    trail_q = Regexp.last_match(2)
+    rest = Regexp.last_match(3)
+    const_pointee = lead_q.match?(/\bconst\b/) || trail_q.match?(/\bconst\b/)
+    parts = split_top_level_commas(rest)
+    if !(skip_const_pointee && const_pointee)
+      parts.each do |item|
+        next unless item =~ /\A\s*\*\s*(?:(?:const|restrict|volatile)\s+)*([A-Za-z_]\w*)(?:\s*=\s*(.*))?\z/m
+        v = $1
+        rhs = $2
+        names << v
+        inits << [v, rhs] if rhs
+      end
+    end
+    stripped_parts = parts.map { |item| item.sub(/\A(\s*)\*/, '\1 ') }
+    full.sub(rest) { stripped_parts.join(",") }
+  end
+  [names.uniq, inits, cleaned]
 end
 
 # Identify post-emission C-text rewrite functions in a comment/string-stripped
 # C file by behavior rather than function name: any top-level function that
 # calls buf_erase/buf_erase_ranges/buf_insert_at or mutates a Buf* parameter's
-# buffer in place (*b =, b->p =, b->len =/compound/++/--, b->p[...] =,
-# memmove/memcpy/memset into b->p).
+# buffer in place (directly or through local Buf* / mutable data pointer aliases).
 def find_text_rewrite_passes(stripped)
   passes = []
+  assign_op = /(?:(?<![=!<>])=(?!=)|(?:[-+*\/%&|^]|<<|>>)=)/
+  mut_op = /(?:#{assign_op}|\+\+|--)/
+  fresh_copy_rx = /\b(?:sp_x)?strn?dup\s*\(/
   each_top_level_c_unit(stripped) do |kind, header, body, _range|
     next unless kind == :def
     parsed = parse_c_func_sig(header)
     next unless parsed
     fn_name, param_part = parsed
-    buf_params = param_part.scan(/\bBuf\s*\*\s*(?:const\s+)?([A-Za-z_]\w*)/).flatten.uniq
+    buf_vars = param_part.scan(/\bBuf\s*\*\s*(?:const\s+)?([A-Za-z_]\w*)/).flatten.uniq
+    local_buf_decls, buf_inits, body_no_buf_stars = collect_local_ptr_decls(body, "Buf", skip_const_pointee: false)
+    loop do
+      break if buf_vars.empty?
+      alt = buf_vars.map { |v| Regexp.escape(v) }.join("|")
+      rhs_rx = /\b(?:#{alt})\b/
+      added = buf_inits.select { |_, rhs| rhs.match?(rhs_rx) }.map(&:first)
+      unless local_buf_decls.empty?
+        lalt = local_buf_decls.map { |v| Regexp.escape(v) }.join("|")
+        body.scan(/(?<!\.|->)\b(#{lalt})\s*(?<![=!<>])=(?!=)\s*([^;]+)/) do |lhs, rhs|
+          added << lhs if rhs.match?(rhs_rx)
+        end
+      end
+      before = buf_vars.size
+      buf_vars = (buf_vars + added).uniq
+      break if buf_vars.size == before
+    end
+    ptr_vars = []
+    body_no_ptr_stars = body_no_buf_stars
+    unless buf_vars.empty?
+      alt = buf_vars.map { |v| Regexp.escape(v) }.join("|")
+      buf_p_rx = /\b(?:#{alt})\s*->\s*p\b/
+      local_ptr_decls, ptr_inits, body_no_ptr_stars = collect_local_ptr_decls(body_no_buf_stars, "char|uint8_t|void", skip_const_pointee: true)
+      ptr_vars = ptr_inits.select { |_, rhs| rhs.match?(buf_p_rx) && !rhs.match?(fresh_copy_rx) }.map(&:first).uniq
+      unless local_ptr_decls.empty?
+        lalt = local_ptr_decls.map { |v| Regexp.escape(v) }.join("|")
+        body.scan(/(?<!\.|->)\b(#{lalt})\s*(?<![=!<>])=(?!=)\s*([^;]+)/) do |lhs, rhs|
+          ptr_vars << lhs if rhs.match?(buf_p_rx) && !rhs.match?(fresh_copy_rx)
+        end
+        ptr_vars.uniq!
+      end
+      loop do
+        break if ptr_vars.empty?
+        palt = ptr_vars.map { |v| Regexp.escape(v) }.join("|")
+        p_rx = /\b(?:#{palt})\b/
+        added = ptr_inits.select { |_, rhs| rhs.match?(p_rx) && !rhs.match?(fresh_copy_rx) }.map(&:first)
+        unless local_ptr_decls.empty?
+          lalt = local_ptr_decls.map { |v| Regexp.escape(v) }.join("|")
+          body.scan(/(?<!\.|->)\b(#{lalt})\s*(?<![=!<>])=(?!=)\s*([^;]+)/) do |lhs, rhs|
+            added << lhs if rhs.match?(p_rx) && !rhs.match?(fresh_copy_rx)
+          end
+        end
+        before = ptr_vars.size
+        ptr_vars = (ptr_vars + added).uniq
+        break if ptr_vars.size == before
+      end
+    end
     mutates = body.match?(/\b(?:buf_erase|buf_erase_ranges|buf_insert_at)\s*\(/) ||
-      buf_params.any? do |p|
+      buf_vars.any? do |p|
         q = Regexp.escape(p)
-        body.match?(/\*\s*#{q}\s*=(?!=)/) ||
-          body.match?(/\b#{q}\s*->\s*(?:p|len)\s*(?:(?<![=!<>])=(?!=)|(?:[-+*\/%&|^]|<<|>>)=|\+\+|--)/) ||
+        body_no_buf_stars.match?(/(?:\A|\belse\b|[^A-Za-z0-9_\s])\s*\*\s*#{q}\s*=(?!=)/) ||
+          body.match?(/\b#{q}\s*->\s*(?:p|len)\s*#{mut_op}/) ||
           body.match?(/(?:\+\+|--)\s*#{q}\s*->\s*len\b/) ||
-          body.match?(/\b#{q}\s*->\s*p\s*\[[^\]]*\]\s*(?:(?<![=!<>])=(?!=)|(?:[-+*\/%&|^]|<<|>>)=|\+\+|--)/) ||
+          body.match?(/\b#{q}\s*->\s*p\s*\[[^\]]*\]\s*#{mut_op}/) ||
           body.match?(/\b(?:memmove|memcpy|memset)\s*\(\s*[^,;]*\b#{q}\s*->\s*p\b/)
+      end ||
+      ptr_vars.any? do |p|
+        q = Regexp.escape(p)
+        body.match?(/\b#{q}\s*\[[^\]]*\]\s*#{mut_op}/) ||
+          body_no_ptr_stars.match?(/(?:\A|\belse\b|[^A-Za-z0-9_\s])\s*\*\s*(?:\(\s*#{q}(?:\s*[+-][^)=;,]*)?\s*\)|#{q})\s*#{assign_op}/) ||
+          body.match?(/\(\s*\*\s*#{q}\s*\)\s*(?:\+\+|--)/) ||
+          body.match?(/(?:\+\+|--)\s*\*\s*#{q}\b/) ||
+          body.match?(/\b(?:memmove|memcpy|memset)\s*\(\s*[^,;]*\b#{q}\b/)
       end
     passes << fn_name if mutates
   end
@@ -420,7 +554,12 @@ def measure(files, kpis)
               end
     counts = targets.to_h do |f|
       src = k[:keep_strings] ? no_comments[f] : k[:preserve_lines] ? stripped_lines[f] : stripped[f]
-      [f, k[:fn] ? k[:fn].call(src) : src.scan(k[:rx]).size]
+      begin
+        n = k[:fn] ? k[:fn].call(src) : src.scan(k[:rx]).size
+      rescue UnbalancedBracesError => e
+        abort "arch-kpi: FAIL #{k[:key]}: cannot parse #{f} (#{e.message})"
+      end
+      [f, n]
     end
     [k[:key], counts]
   end

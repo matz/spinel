@@ -287,10 +287,47 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     struct Res struct_shift(Buf *body) { memmove((char *)body->p, body->p + 1, body->len); return (struct Res){0}; }
     static int helper_decl; static void after_semi(Buf *body)
     { --body->len; } static void after_brace(Buf *body) { memset(body->p, ' ', 1); }
+    static void alias_buf(Buf *b) { Buf *c = b; c->len = 0; }
+    static void alias_buf_comma(Buf *b) { Buf *c, *d; c = b; d = c; d->len = 0; }
+    static void alias_ptr(Buf *b) { char *p = b->p; p[0] = 120; }
+    static void alias_ptr_comma(Buf *b) { char *p, *q; p = b->p; q = p; q[0] = 0; }
+    static void alias_ptr_after_cast(Buf *b) { char *p = b->p; (void)(char *)p, *p = 0; }
+    static void readonly_aliases(Buf *b) {
+      Buf *hb = NULL, *ob = hb ? hb : b;
+      const char *p = ob->p;
+      const  char *p2 = b->p;
+      const unsigned char *u = (const unsigned char *)b->p;
+      if (p && p2 && u && *p == 120) buf_puts(ob, "ok");
+    }
+    static void readonly_scan_loop(Buf *b) { char *p = b->p; int n = 0; while (p && *p) { if (*p++ == '\\n') n++; } }
+    static void readonly_cmp_and_copy(Buf *b) {
+      Buf tmp = {0}; Buf *c = &tmp;
+      if (c == b) return;
+      c->len = 0;
+      char scratch[16]; char *p = scratch;
+      if (p == b->p) return;
+      p[0] = 0;
+      char *copy = sp_xstrdup(b->p);
+      copy[0] = 'A';
+    }
   C
   _, err, st = run_kpi("--root", dir)
-  ok(!st.success? && err.include?("cg_text_passes: 6 > ceiling 0"),
-     "cg_text_passes detects nonmatching-name, attributed, struct-returning, multi-item, and compound/cast Buf* rewriters (#{err})")
+  ok(!st.success? && err.include?("cg_text_passes: 11 > ceiling 0"),
+     "cg_text_passes detects nonmatching-name, attributed, struct-returning, multi-item, compound/cast, and local-alias Buf* rewriters while ignoring read-only scans, comparisons, and copies (#{err})")
+
+  # Conditional brace layouts that leave unbalanced braces must fail cleanly rather than returning 0.
+  File.binwrite(File.join(dir, "src/codegen.c"), <<~C)
+    #if FEATURE
+    static void review_take_back(Buf *body) {
+    #else
+    static void review_take_back(Buf *body) {
+    #endif
+      body->len = 0;
+    }
+  C
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("FAIL cg_text_passes: cannot parse src/codegen.c"),
+     "cg_text_passes fails explicitly on unbalanced conditional brace layouts (#{err})")
 end
 
 # --base: only what the change adds is judged, and over a ceiling only.

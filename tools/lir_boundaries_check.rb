@@ -124,10 +124,9 @@ DECL_KEYWORDS = (C_KEYWORDS + %w[
 def extract_top_level_decls(stripped)
   names = []
   each_top_level_c_unit(stripped) do |_kind, header, _body, _range|
-    parsed = parse_c_func_sig(header)
-    next unless parsed
-    fn = parsed.first
-    names << fn unless DECL_KEYWORDS.include?(fn)
+    parse_c_func_decls(header).each do |fn|
+      names << fn unless DECL_KEYWORDS.include?(fn)
+    end
   end
   names.uniq
 end
@@ -135,9 +134,16 @@ end
 l1_decls = {}
 LAYER1_HEADERS.each do |hdr|
   path = File.join(root, hdr)
-  next unless File.exist?(path)
-  extract_top_level_decls(strip_c(splice_c(File.binread(path)))).each do |fn|
-    l1_decls[fn] = hdr
+  unless File.exist?(path)
+    errors << "layer1-header: missing #{hdr}"
+    next
+  end
+  begin
+    extract_top_level_decls(strip_c(splice_c(File.binread(path)))).each do |fn|
+      l1_decls[fn] = hdr
+    end
+  rescue UnbalancedBracesError => e
+    errors << "parse-error: #{hdr}: #{e.message}"
   end
 end
 
@@ -156,8 +162,9 @@ end
 def index_top_level_ranges(src)
   by_fn = Hash.new { |h, k| h[k] = [] }
   each_top_level_c_unit(src) do |_kind, header, _body, range|
-    parsed = parse_c_func_sig(header)
-    by_fn[parsed.first] << range if parsed
+    parse_c_func_decls(header).each do |fn|
+      by_fn[fn] << range
+    end
   end
   by_fn
 end
@@ -176,11 +183,18 @@ def strip_ranges(src, ranges)
 end
 
 unit_index = {}
+parse_failed = {}
 l1_called_by_lir.each do |fn|
   call_rx = /\b#{Regexp.escape(fn)}\s*\(/
   has_legacy_caller = other_c.any? do |rel, src|
-    next false unless src.match?(call_rx)
-    by_fn = (unit_index[rel] ||= index_top_level_ranges(src))
+    next false if parse_failed[rel] || !src.match?(call_rx)
+    begin
+      by_fn = (unit_index[rel] ||= index_top_level_ranges(src))
+    rescue UnbalancedBracesError => e
+      errors << "parse-error: #{rel}: #{e.message}"
+      parse_failed[rel] = true
+      next false
+    end
     strip_ranges(src, by_fn[fn]).match?(call_rx)
   end
   unless has_legacy_caller
@@ -200,13 +214,17 @@ if max_text_passes.nil?
   errors << "text-pass-ceiling: cg_text_passes missing from #{BASELINE_PATH}"
 elsif !File.exist?(cg_path)
   errors << "text-pass-ceiling: missing src/codegen.c"
-else
+elsif !parse_failed["src/codegen.c"]
   cg_stripped = strip_c(splice_c(File.binread(cg_path)))
-  passes = find_text_rewrite_passes(cg_stripped)
-  if passes.size > max_text_passes
-    errors << "text-pass-ceiling: #{passes.size} C-text rewrite passes in src/codegen.c > ceiling #{max_text_passes} (#{passes.join(', ')})"
-  elsif passes.size < max_text_passes
-    warn "lir-boundaries-check: C-text rewrite passes improved (#{passes.size} < #{max_text_passes}; tighten cg_text_passes in #{BASELINE_PATH})"
+  begin
+    passes = find_text_rewrite_passes(cg_stripped)
+    if passes.size > max_text_passes
+      errors << "text-pass-ceiling: #{passes.size} C-text rewrite passes in src/codegen.c > ceiling #{max_text_passes} (#{passes.join(', ')})"
+    elsif passes.size < max_text_passes
+      warn "lir-boundaries-check: C-text rewrite passes improved (#{passes.size} < #{max_text_passes}; tighten cg_text_passes in #{BASELINE_PATH})"
+    end
+  rescue UnbalancedBracesError => e
+    errors << "parse-error: src/codegen.c: #{e.message}"
   end
 end
 

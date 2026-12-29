@@ -12304,7 +12304,9 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
      writer) or `[sym]` returns a boxed value; a writer / `[]=` returns the
      assigned value; the rest is a small fixed surface (#3135). */
   if (recv >= 0 && rt == TY_OPENSTRUCT) {
-    if (sp_streq(name, "to_h") && argc == 0) { *out = TY_SYM_POLY_HASH; return 1; }
+    /* (to_h's block and a blockless each_pair are rewritten on the member table, desugar_ostruct_walk, and typed there) */
+    if (sp_streq(name, "to_h") && argc == 0) { *out = nt_ref(nt, id, "block") >= 0 ? TY_UNKNOWN : TY_SYM_POLY_HASH; return 1; }
+    if (sp_streq(name, "each_pair") && argc == 0 && nt_ref(nt, id, "block") < 0) { *out = TY_UNKNOWN; return 1; }
     if (sp_streq(name, "respond_to?")) { *out = TY_BOOL; return 1; }
     if (sp_streq(name, "__ostruct_deletable") && argc == 1) { *out = TY_BOOL; return 1; }
     if (is_kind_query(name)) { *out = TY_BOOL; return 1; }

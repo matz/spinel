@@ -9225,6 +9225,17 @@ static inline sp_bool sp_ostruct_member_p(sp_RbVal v, sp_RbVal k) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OPENSTRUCT && k.tag == SP_TAG_SYM &&
          sp_OpenStruct_has((sp_OpenStruct *)v.v.p, (sp_sym)k.v.i);
 }
+/* A walk of an OpenStruct's members (desugar_ostruct_walk): each_pair and
+   to_h's block walk the member table itself, as CRuby's do. _table is that
+   table for a receiver typed as an OpenStruct (nil raises the call's
+   NoMethodError), _walked the same for a boxed one, any other value itself;
+   _pair_enum gives a blockless each_pair on a boxed one the receiver that its
+   inspect names. */
+sp_SymPolyHash *sp_ostruct_table(sp_RbVal v, sp_RbVal name);
+sp_RbVal sp_ostruct_walked(sp_RbVal v);
+sp_RbVal sp_ostruct_pair_enum(sp_RbVal e, sp_RbVal v);
+/* the first step of #dig: the member a Symbol or a String names */
+sp_RbVal sp_OpenStruct_dig_key(sp_RbVal v, sp_RbVal key);
 /* new(a: 1, b: 2): fill from a keyword/symbol-keyed hash literal built by the
    emit. The hash's ownership transfers -- OpenStruct wraps it directly. */
 sp_OpenStruct *sp_OpenStruct_new_from(sp_SymPolyHash *h);
@@ -10215,6 +10226,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_dig_index(sp_RbVal recv, sp_RbVal key) { re
     SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(key);
     return sp_poly_arr_get(recv, sp_poly_arg_int_chk(key));
   }
+  if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OPENSTRUCT) return sp_OpenStruct_dig_key(recv, key);
   /* a Struct's miss is nil for #dig, where #[] raises */
   { sp_RbVal r; if (sp_poly_struct_member(recv, key, 1, &r)) return r; }
   return sp_poly_index_poly(recv, key);
@@ -10302,13 +10314,14 @@ static SP_O0_INLINE sp_RbVal sp_poly_delete_key_bytes(sp_RbVal recv, sp_RbVal ke
   if (!bytes) return sp_box_nil();
   return sp_StrPolyHash_delete_value((sp_StrPolyHash *)recv.v.p, bytes);
 }
-/* The kinds Ruby's #dig walks through: Array, Hash, Struct and anything the
+/* The kinds Ruby's #dig walks through: Array, Hash, Struct, OpenStruct and anything the
    runtime models as one of those. A String or a number has no #dig. */
 static SP_O0_INLINE int sp_poly_diggable(sp_RbVal v) {
   if (v.tag != SP_TAG_OBJ) return 0;
   if (v.cls_id >= 0 && sp_obj_is_data_fn && sp_obj_is_data_fn(v.cls_id))
     return 0;              /* Data defines no #dig (Struct does) (#3919) */
   return sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_array_kind(v.cls_id) ||
+         v.cls_id == SP_BUILTIN_OPENSTRUCT ||
          v.cls_id >= 0;   /* a user object: its own #dig answers, or NoMethodError does */
 }
 /* Has boxed `v` a #dig the builtin walk answers, as the receiver of the

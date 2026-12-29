@@ -870,9 +870,9 @@ way. Spinel does not read the member:
   the run time makes itself (`p o` and `"#{o}"` print the OpenStruct beside
   a member `inspect` or `to_s`);
 - where a member of the name is possible, `methods`, `instance_variables`
-  and a blockless `each_pair` or `tap` on an OpenStruct without the member
-  raise NotImplementedError when run, where the program without such a
-  member is refused at compile time;
+  and a blockless `tap` on an OpenStruct without the member raise
+  NotImplementedError when run, where the program without such a member is
+  refused at compile time;
 - on a boxed receiver, for a call with a block, a bang name, `enum_for` and
   `to_enum`, which answer as the receiver's other values do (NoMethodError
   where none of them has the method).

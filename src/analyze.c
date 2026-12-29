@@ -56184,6 +56184,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_INF(ver_entries_demand, ANPF_NONE),  /* a deferred history a call names now */
   FP_MUT(desugar_method_missing_why, ANPF_NONE),  /* method_missing(:m) for a call that found none -> (__mm_why_set(k); method_missing(:m)) */
   FP_MUT(desugar_ostruct_member_shadow, ANPF_NONE),  /* os.class -> os.to_h.key?(:class) ? os[:class] : os.class */
+  FP_MUT(desugar_ostruct_walk, ANPF_NONE),  /* os.each_pair { } -> (table(os).each_pair { }; os), os.to_h { } -> table(os).to_h { } */
   FP_MUT(desugar_ostruct_boxed_writer, ANPF_NONE),  /* x.k = v (x boxed) -> x.is_a?(OpenStruct) ? x[:k] = v : x.k = v */
   FP_TREE(desugar_dynamic_respond_to),  /* recv.respond_to?(var) -> static name dispatch */
   FP_TREE(desugar_toplevel_instance_exec),  /* top-level instance_exec(&b) -> b.call */

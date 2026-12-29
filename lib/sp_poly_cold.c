@@ -22113,7 +22113,9 @@ static sp_int sp_io_ctl(sp_File *f, const char *name, sp_RbVal request, sp_RbVal
 sp_int sp_File_ioctl(sp_File *f, sp_RbVal request, sp_RbVal arg) { return sp_io_ctl(f, "ioctl", request, arg); }
 sp_int sp_File_fcntl_v(sp_File *f, sp_RbVal cmd, sp_RbVal arg) { return sp_io_ctl(f, "fcntl", cmd, arg); }
 sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a) {
-  SP_GC_ROOT(a);
+  SP_GC_ROOT(f); SP_GC_ROOT(a);
+  if (!f) sp_nil_recv("ioctl");
+  sp_io_no_stat(f, "ioctl");
   sp_arity_check(a->len, 1, 2, NULL);
   return sp_File_ioctl(f, a->data[0], a->len > 1 ? a->data[1] : sp_box_nil());
 }
@@ -22139,6 +22141,7 @@ void sp_File_advise_v(sp_File *f, sp_RbVal advice, sp_RbVal ov, sp_RbVal lv) {
    the name. A File::Stat has none of them, and flock is File's alone. */
 sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a) {
   SP_GC_ROOT(f); SP_GC_ROOT(a);
+  if (!f) sp_nil_recv(name);
   int lock = strcmp(name, "flock") == 0, adv = strcmp(name, "advise") == 0;
   if ((f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0)) ||
       (lock && strcmp(sp_io_kind_name(f), "File") != 0))

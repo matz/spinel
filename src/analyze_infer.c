@@ -7330,9 +7330,8 @@ static int infer_poly_io_fallback(Compiler *c, int id, const NodeTable *nt,
   };
   static AnPolyRuleTable io_tbl = { .rules = AN_POLY_IO_RULES };
   if (an_poly_rule_match(c, id, &io_tbl, name, nh, argc, argv, has_blk, out)) return 1;
-  if ((((sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) && argc == 1) ||
-       ((sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) && argc >= 1 && argc <= 2) ||
-       (sp_streq(name, "advise") && argc >= 1 && argc <= 3))) {
+  if (((sp_streq(name, "pos=") || sp_streq(name, "lineno=")) && argc == 1) ||
+      is_io_desc_control(name)) {
     int owned = 0;
     char wbase[16] = "";
     if (sp_streq(name, "pos=")) memcpy(wbase, "pos", 4);

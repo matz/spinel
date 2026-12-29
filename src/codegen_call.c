@@ -13810,6 +13810,9 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
             : c->classes[ocid].is_data ? "Data" : "Object";
     }
     if (!bcn) return 0;
+    /* TY_IO covers File, IO, File::Stat and nil; descriptor controls check the
+       handle class and argument count in sp_File_desc_args and sp_File_ioctl_args. */
+    if (rt == TY_IO && !kwh && (is_io_desc_control(name) || sp_streq(name, "ioctl"))) return 0;
     /* a name the class inherits from Object unchanged has Object's row: the
        table keeps a class's own row only where the class defines the name,
        and a forwarding name keeps one that never fires */

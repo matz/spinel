@@ -1473,7 +1473,7 @@ static int an_program_has_struct(Compiler *c) {
 }
 
 /* See call_plan.h. */
-int an_poly_scan_block_builtin(Compiler *c, int id) {
+int an_poly_str_block_builtin(Compiler *c, int id) {
   const char *nm = id >= 0 ? nt_str(c->nt, id, "name") : NULL;
   if (!nm) return 0;
   if (!an_user_defines_or_reads(c, nm)) return 1;
@@ -11334,7 +11334,12 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     const BuiltinOp *op = an_bop_find(c, id, BOP_IVAR_LESS, name, argc, nt_ref(nt, id, "block") >= 0);
     if (op && !is_bivar_access(name) && op->result == TY_NIL && c->bivar_table && ty_bivar_keyed(rt))
       { *out = TY_POLY; return 1; }
-    if (op) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
+    if (op) {
+      *out = an_bop_result(c, op, rt, id, argc, argv);
+      /* (a set of nil or of an empty literal with no type of its own answers the box it stored, emit_bivar_table_op) */
+      if (ty_is_nil_void_or_unknown(*out) && !g_infer_optimistic && sp_streq(name, "instance_variable_set")) *out = TY_POLY;
+      return 1;
+    }
   }
 
   /* define_singleton_method(:m) { } that register_singleton_defs resolved
@@ -11649,7 +11654,8 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if (sp_streq(name, "!~") && argc == 1 && ty_is_string(infer_type(c, recv))) an_bop_find_arg(c, id, TY_STRING, name, argc, argv, 0);   /* (codegen reads the row) */
     *out = TY_BOOL; return 1;
   }
-  if (sp_streq(name, "match") && recv >= 0 && (argc == 1 || argc == 2)) {
+  if (sp_streq(name, "match") && recv >= 0 && match_takes_args(nt, argv, argc) &&
+      !(rt == TY_POLY && cplan_boxed_own_arm(c, name, argc))) {
     NodeKind rrk = nt_kind(nt, recv), ark = argc > 0 ? nt_kind(nt, argv[0]) : NK_NONE;
     if ((rrk == NK_RegularExpressionNode) ||
         (ark == NK_RegularExpressionNode))
@@ -11667,12 +11673,15 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if ((ty_is_string(rt) && a0t != TY_UNKNOWN && !ty_is_string(a0t) && a0t != TY_BOOL) ||
         (rt == TY_SYMBOL && a0t != TY_UNKNOWN)) { *out = TY_POLY; return 1; }
   }
-  if (sp_streq(name, "match") && recv >= 0 && (argc == 1 || argc == 2)) {
+  if (sp_streq(name, "match") && recv >= 0 && match_takes_args(nt, argv, argc) &&
+      !(rt == TY_POLY && cplan_boxed_own_arm(c, name, argc))) {
     TyKind a0t = argc > 0 ? infer_type(c, argv[0]) : TY_UNKNOWN;
     if (rt == TY_REGEX || a0t == TY_REGEX)
       { *out = nt_ref(nt, id, "block") >= 0 ? TY_POLY : TY_MATCHDATA; return 1; }
-    /* String#match with a String pattern (regexp source) -> MatchData */
-    if ((ty_is_string(rt)) && a0t == TY_STRING)
+    /* String#match with a String pattern (regexp source) or splatted args -> MatchData / block value */
+    if (ty_is_string(rt) && argc > 0 &&
+        (a0t == TY_STRING || nt_kind(nt, argv[0]) == NK_SplatNode ||
+         (a0t == TY_POLY && nt_ref(nt, id, "block") >= 0)))
       { *out = nt_ref(nt, id, "block") >= 0 ? TY_POLY : TY_MATCHDATA; return 1; }
     /* ...or an object, whose to_str gives the source or whose class is
        named in the TypeError (str_pattern_always_wrong) */
@@ -12322,7 +12331,9 @@ static int infer_runtime_value_call(Compiler *c, int id, const NodeTable *nt, co
      writer) or `[sym]` returns a boxed value; a writer / `[]=` returns the
      assigned value; the rest is a small fixed surface (#3135). */
   if (recv >= 0 && rt == TY_OPENSTRUCT) {
-    if (sp_streq(name, "to_h") && argc == 0) { *out = TY_SYM_POLY_HASH; return 1; }
+    /* (to_h's block and a blockless each_pair are rewritten on the member table, desugar_ostruct_walk, and typed there) */
+    if (sp_streq(name, "to_h") && argc == 0) { *out = nt_ref(nt, id, "block") >= 0 ? TY_UNKNOWN : TY_SYM_POLY_HASH; return 1; }
+    if (sp_streq(name, "each_pair") && argc == 0 && nt_ref(nt, id, "block") < 0) { *out = TY_UNKNOWN; return 1; }
     if (sp_streq(name, "respond_to?")) { *out = TY_BOOL; return 1; }
     if (sp_streq(name, "__ostruct_deletable") && argc == 1) { *out = TY_BOOL; return 1; }
     if (is_kind_query(name)) { *out = TY_BOOL; return 1; }
@@ -12858,7 +12869,10 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
   if (recv >= 0 && rt == TY_POLY && argc > 0 && is_each_name(name) && nt_int(nt, id, "isp_kept", 0) &&
       nt_ref(nt, id, "block") >= 0)
     { *out = TY_POLY; return 1; }
-  if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) &&
+  /* (... and with splats alone, whose elements the run counts; an argument
+     written out is one too many for the walk) */
+  if (recv >= 0 && rt == TY_POLY && nt_call_has_block_arg(nt, id) &&
+      (argc == 0 || nt_argv_splat_count(nt, nt_call_args(nt, id, NULL), argc) == argc) &&
       (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_answers_boxed(c, id))))
     { *out = TY_POLY; return 1; }
   /* (... and a walk that answers an Enumerator without a block, its block
@@ -13467,7 +13481,7 @@ int an_reopen_owner(Compiler *c, int id, int cn) {
   int mi = reopen_owner_of(c, id, cn, name);
   /* (a Symbol or Range one; an Array or Hash one keeps the answer the
      inference arm above gives it) */
-  if (mi >= 0 && c->scopes[mi].is_include_copy && builtin_method_known(core_class_name(cn), name) &&
+  if (mi >= 0 && c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy && builtin_method_known(core_class_name(cn), name) &&
       (cn == CORE_SYMBOL || cn == CORE_RANGE)) return -1;
   return mi;
 }
@@ -14624,6 +14638,9 @@ static int infer_env_and_late_cmethod_call(Compiler *c, const NodeTable *nt, int
   if (recv >= 0 && ((sp_streq(name, "[]") && argc == 1) || (sp_streq(name, "[]=") && argc == 2)) &&
       fiber_storage_recv(c, nt, recv)) {
     *out = argc == 1 ? TY_POLY : infer_type(c, argv[1]);
+    /* (a store of nil or of an empty literal with no type of its own answers the box it stored,
+       emit_call_store_value_arms: untyped, an arm of a conditional dropped it for nil) */
+    if (ty_is_nil_void_or_unknown(*out) && !g_infer_optimistic) *out = TY_POLY;
     return 1;
   }
   if (!is_env) return 0;
@@ -17499,12 +17516,10 @@ static TyKind infer_splat_node(Compiler *c, const NodeTable *nt, int id) {
   if (inner < 0) return TY_UNKNOWN;
   NodeKind ik = nt_kind(nt, inner);
   if (nt_int(nt, inner, "splat_value", 0)) return TY_POLY_ARRAY;
-  if (ik == NK_RangeNode) {
-    int lo = nt_ref(nt, inner, "left");
-    if (infer_type(c, inner) == TY_POLY) return TY_POLY;   /* (a Range of any kind: infer_range_node) */
-    return (lo >= 0 && infer_type(c, lo) == TY_STRING) ? TY_STRING : TY_INT;
-  }
   TyKind it = infer_type(c, inner);
+  if (ik == NK_RangeNode)
+    return it == TY_STR_RANGE ? TY_STRING : it == TY_RANGE ? TY_INT :
+           it == TY_UNKNOWN ? TY_UNKNOWN : TY_POLY;
   if (ty_is_array(it)) return ty_array_elem(it);
   return TY_POLY;
 }
@@ -18747,6 +18762,44 @@ __attribute__((noinline)) static void infer_recv_chain(Compiler *c, int id) {
   free(links);
 }
 
+/* A change of the node table is a change of the scopes of the nodes it
+   edited (NodeTable.edited): an answer records its own scope and each it
+   reads through a lookup, and moving every owner for each edit ended
+   every kept answer, most of a large program's misses. A node appended
+   since the last look was in no answer, nor is a tree a probe took apart
+   and put back; an edit past the list, of a node in no scope or from
+   outside the table moves every owner as before. An inference notes them on
+   its way in; a pass that counts the owners' moves notes them ahead of its
+   count, so that an edit made before it is not taken for its own. */
+static unsigned long g_nt_seen;   /* NodeTable.edits + version at the last look */
+__attribute__((noinline)) static void infer_take_tree_edits(Compiler *c, NodeTable *ent, unsigned long nt_now) {
+  static int nt_seen_count;
+  g_nt_seen = nt_now;
+  /* (a node a probe has taken apart, or the tree it put back as it was:
+     every owner moves as for any edit, but the move is a transient one) */
+  unsigned long net = ent->edits - g_nt_transient_edits + ent->version;
+  g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
+  if (!g_cver.transient) g_nt_real_seen = net;
+  if (!g_cver.transient) g_imemo_edit_ver = ++comp_ty_edits;
+  int every = g_cver.transient || ent->edited_over;
+  for (int i = 0; i < ent->nedited && !every; i++) {
+    int x = ent->edited[i];
+    if (x >= nt_seen_count) continue;
+    Scope *sc = comp_scope_of(c, x);
+    if (!sc) every = 1;
+    else comp_touch_scope((int)(sc - c->scopes));
+  }
+  if (every) comp_touch_global_r(2);
+  g_cver.transient = 0;
+  nt_edited_reset(ent);
+  nt_seen_count = ent->count;
+}
+void infer_note_tree_edits(Compiler *c) {
+  NodeTable *ent = (NodeTable *)c->nt;
+  unsigned long nt_now = ent->edits + ent->version;
+  if (nt_now != g_nt_seen) infer_take_tree_edits(c, ent, nt_now);
+}
+
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
@@ -18778,38 +18831,7 @@ TyKind infer_type(Compiler *c, int id) {
   /* the node table's version too: an edit that bumps only it (a rename
      added without its `edits`, #9179's temporary one) still ends what the
      memo holds */
-  /* A change of the node table is a change of the scopes of the nodes it
-     edited (NodeTable.edited): an answer records its own scope and each it
-     reads through a lookup, and moving every owner for each edit ended
-     every kept answer, most of a large program's misses. A node appended
-     since the last look was in no answer, nor is a tree a probe took apart
-     and put back; an edit past the list, of a node in no scope or from
-     outside the table moves every owner as before. */
-  static unsigned long nt_seen;
-  static int nt_seen_count;
-  NodeTable *ent = (NodeTable *)c->nt;
-  unsigned long nt_now = ent->edits + ent->version;
-  if (nt_now != nt_seen) {
-    nt_seen = nt_now;
-    /* (a node a probe has taken apart, or the tree it put back as it was:
-       every owner moves as for any edit, but the move is a transient one) */
-    unsigned long net = ent->edits - g_nt_transient_edits + ent->version;
-    g_cver.transient = g_nt_probe_depth > 0 || net == g_nt_real_seen;
-    if (!g_cver.transient) g_nt_real_seen = net;
-    if (!g_cver.transient) g_imemo_edit_ver = ++comp_ty_edits;
-    int every = g_cver.transient || ent->edited_over;
-    for (int i = 0; i < ent->nedited && !every; i++) {
-      int x = ent->edited[i];
-      if (x >= nt_seen_count) continue;
-      Scope *sc = comp_scope_of(c, x);
-      if (!sc) every = 1;
-      else comp_touch_scope((int)(sc - c->scopes));
-    }
-    if (every) comp_touch_global_r(2);
-    g_cver.transient = 0;
-    nt_edited_reset(ent);
-    nt_seen_count = ent->count;
-  }
+  infer_note_tree_edits(c);
   unsigned long edits = infer_memo_edits(c) + (unsigned long)comp_table_gen + (unsigned long)comp_vis_gen +
                         (unsigned long)c->scope_edit_gen + (unsigned long)g_imemo_grp_gen + g_imemo_recursion_cuts;
   int in_probe = g_nt_probe_depth > 0;

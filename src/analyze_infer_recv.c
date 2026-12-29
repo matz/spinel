@@ -1408,11 +1408,12 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     }
     if (sp_streq(name, "fetch") && (argc == 1 || argc == 2)) {
       TyKind et = ty_array_elem(rt);
-      if (argc == 2) {
+      int fblk = nt_ref(nt, id, "block");
+      /* (beside a block, which answers a miss, the default is an argument only) */
+      if (argc == 2 && fblk < 0) {
         TyKind dt = infer_type(c, argv[1]);
         { *out = (dt == TY_UNKNOWN || dt == et) ? et : TY_POLY; return 1; }
       }
-      int fblk = nt_ref(nt, id, "block");
       if (fblk >= 0) {
         int fb = nt_ref(nt, fblk, "body");
         int fn = 0; const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fn) : NULL;
@@ -2172,8 +2173,10 @@ static int infer_poly_match_op(PolyCallCtx *p, TyKind *out) {
   Compiler *c = p->c;
   const char *name = p->name;
   TyKind rt = p->rt;
-  if (p->has_blk) return 0;
-  if (!(p->argc == 1 || (p->argc == 2 && (sp_streq(name, "match") || sp_streq(name, "match?"))))) return 0;
+  int is_match = sp_streq(name, "match");
+  int is_match_p = sp_streq(name, "match?");
+  if (p->has_blk && !is_match) return 0;
+  if (is_match || is_match_p ? !match_takes_args(c->nt, p->argv, p->argc) : p->argc != 1) return 0;
   if (rt == TY_POLY) {
     if (pctx_udr(p)) return 0;
   }
@@ -2181,11 +2184,12 @@ static int infer_poly_match_op(PolyCallCtx *p, TyKind *out) {
     if (!ty_is_string(rt)) return 0;
     int sri = comp_core_class(c, CORE_STRING);
     if (sri >= 0 && call_answers(c, -1, sri, name, 0, NULL)) return 0;
-    if (infer_type(c, p->argv[0]) != TY_POLY) return 0;
+    if (infer_type(c, p->argv[0]) != TY_POLY && nt_kind(c->nt, p->argv[0]) != NK_SplatNode) return 0;
   }
-  if (sp_streq(name, "match?")) { *out = TY_BOOL; return 1; }
-  if (sp_streq(name, "match")) {
-    *out = (rt == TY_POLY && p->argc == 1 && cls_fact_may_hold_builtin(c, p->recv, CORE_MATCHDATA)) ? TY_POLY : TY_MATCHDATA;
+  if (is_match_p) { *out = TY_BOOL; return 1; }
+  if (is_match) {
+    if (p->has_blk) { *out = TY_POLY; return 1; }
+    *out = (rt == TY_POLY && cls_fact_may_hold_builtin(c, p->recv, CORE_MATCHDATA)) ? TY_POLY : TY_MATCHDATA;
     return 1;
   }
   if (sp_streq(name, "=~")) { *out = TY_POLY; return 1; }

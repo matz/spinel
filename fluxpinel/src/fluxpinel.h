@@ -889,6 +889,7 @@ static int fx_record_responds(sp_RbVal r, const char *name);
 static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out);
 static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static double fx_time_interval(sp_RbVal v, int inf_ok);
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
 static void fx_recv_size_attach(sp_Enumerator *e);
 static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized);

@@ -4546,6 +4546,25 @@ static int walk_scope_def(Compiler *c, int id, int class_id) {
   return new_idx;
 }
 
+/* Does the class whose class method (scope si) define_method call id is in hold a def of the name it defines, directly
+   in the class body the class method is in, where the load record can hold the call as no version? */
+static int dm_replaces_own_def(Compiler *c, int id, int si) {
+  const NodeTable *nt = c->nt;
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  const char *mn = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
+  if (!mn) return 0;
+  /* (up from the def, not over every class for each call: the load record is asked last, for a name the body has) */
+  const int *par = comp_parent_map(c);
+  int b = c->scopes[si].def_node >= 0 ? par[c->scopes[si].def_node] : -1, bn = 0;
+  if (b < 0 || nt_kind(nt, b) != NK_StatementsNode || par[b] < 0 || nt_kind(nt, par[b]) != NK_ClassNode) return 0;
+  const int *bb = nt_arr(nt, b, "body", &bn);
+  for (int i = 0; i < bn; i++)
+    if (nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0 && sp_streq(nt_str(nt, bb[i], "name"), mn))
+      return elab_body_call_never_version(c, id);
+  return 0;
+}
+
 static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *child_out) {
   int scope_idx = wp->scope, class_id = wp->cls, dead = wp->dead;
   /* define_method(:literal_name) { ... }: register as a method scope.
@@ -4672,6 +4691,13 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
      --ext-entry's does (method_never_named). */
   if (dm_in_def && !ext_scope_host_callable(c, scope_idx) && method_never_named(c, c->scopes[scope_idx].name))
     dm_ok = 0;
+  /* Nor one in a class method (a class body's macro, its calls expanded) whose class has a def of the name, where the
+     load record can hold no version of it: it would answer that def's calls from the start. It is refused where its
+     method is reached (cplan_body_definer_gap). */
+  if (dm_ok && dm_in_def && c->scopes[scope_idx].is_cmethod && dm_replaces_own_def(c, id, scope_idx)) {
+    nt_node_set_int((NodeTable *)c->nt, id, "dm_left", 1);
+    dm_ok = 0;
+  }
   if (!dm_ok) return;
   int dm_na; const int *dm_argv = nt_call_args(c->nt, id, &dm_na);
   if (dm_na < 1) return;
@@ -16900,6 +16926,25 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
   return v;
 }
 
+/* May a call that stands in a body, whose run the record gives no one point, name a class method that module mod (or one
+   it brings) has, so that an extend by the statement s in list may come after some of its runs? A call that stands at a
+   point has the record's own answer. A hook of the module's (method_missing) is called by no name of its own. */
+static int extend_asked_from_body(Compiler *c, int mod, int depth) {
+  if (mod < 0 || depth > 16) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id != mod || (m->is_cmethod && !m->is_module_function) || !m->name || m->shadow) continue;
+    if (is_method_missing_method(m->name)) return 1;
+    for (int id = an_calls_named_first(c, m->name); id >= 0; id = an_calls_named_next(id))
+      if (nt_ref(c->nt, id, "receiver") >= 0 && elab_point_of(c, id).region < 0) return 1;
+    if (is_each_name(m->name))   /* (a `for` calls it on what it walks) */
+      NT_FOREACH_KIND(c->nt, NK_ForNode, id) if (elab_point_of(c, id).region < 0) return 1;
+  }
+  for (int i = 0; i < c->classes[mod].nincluded_mods; i++)
+    if (extend_asked_from_body(c, c->classes[mod].included_mods[i], depth + 1)) return 1;
+  return 0;
+}
+
 void register_extends(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -17047,6 +17092,13 @@ void register_extends(Compiler *c) {
         /* (one in the body that made the class, behind code that may ask for what it brings) */
         int asked = !is_body && !sprep && has_stmt && nt_int(c->nt, s, "mixin_asked", 0);
         if (asked && jlate < 0) stmt_late = jlate = mixin_body_late_stmt(c, ci, body);
+        /* (one after code that ran, whose methods a call in a body may name from before it on) */
+        int early = !is_body && !cond_stmt && !sprep && !asked && !mod_prepend && has_stmt && !mx[j].conditional &&
+                    comp_class_is_module(c, &c->classes[ci]) == 0 && c->classes[ci].core_slot < 0;
+        if (early && jlate < 0 && own_bi < 0 && !sclass_open)
+          stmt_late = jlate = prepend_late_stmt(c, ci, set_list, s, 1, 0, 1u << LR_EXTEND);
+        asked |= early && jlate >= 0 && extend_asked_from_body(c, mod_id, 0);
+        if (early && !asked && own_bi < 0 && !sclass_open) stmt_late = jlate = -1;
         int guard = jlate >= 0;
         int cond_ext = is_body || cond_stmt || (guard && reopening_may_not_run(c, jlate));
         if (!cond_ext) uncond_seen[nuncond++] = mod_id;
@@ -21732,8 +21784,9 @@ static void implicit_nil_writes_note(Compiler *c, NilWrites *w) {
   int built = 0;
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
-    if (ci->is_struct) continue;
-    for (int iv = 0; iv < ci->nivars; iv++) {
+    /* (a Struct's or a Data's `new` gives the members their values, nil among them; its other ivars start as any
+       object's do) */
+    for (int iv = ci->is_struct ? ci->nmembers : 0; iv < ci->nivars; iv++) {
       if (nil_write_type(ci->ivar_types[iv]) == ci->ivar_types[iv]) continue;
       if (!ci->ctor_reachable) {
         if (allocated_without(c, k, ci->ivars[iv])) nil_write_note(w, k, ci->ivars[iv]);

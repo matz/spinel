@@ -159,11 +159,10 @@ module Fluxpinel
             end
           end
           start = now
-          selection = if select && @raised
-                        Select.none("spinel compiles a place of it to a raise")
-                      elsif select
-                        selected(file, out, rewritten, dry, autoloads)
-                      end
+          # a place that spinel compiles to a raise is a refusal of the
+          # choice, as the others: it has a rule (a `binding` for an
+          # ERB), or it is the reason for no choice
+          selection = select ? selected(file, out, rewritten, dry, autoloads) : nil
           if selection&.native?
             count = selection.parts.size
             places = count == 1 ? "that place" : "those #{count} places"
@@ -306,9 +305,8 @@ module Fluxpinel
         line = [@kit.spinel, *(@dry ? [C_ONLY] : []), *options, *@gems.options, file, "-o", out].shelljoin
         ok = system("cd #{@root.shellescape} && #{line} > #{text.shellescape} 2>&1")
         said = Select::Refusals.new(ok, File.readlines(text, chomp: true))
-        # a place that spinel compiles to a raise: no choice of --select,
-        # and the binary of spinel alone with the raise is not the result
-        @raised ||= said.raised?
+        # a place that spinel compiles to a raise: the binary of spinel
+        # alone with the raise is not the result
         File.delete(out) if said.raised? && File.file?(out)
         said
       end

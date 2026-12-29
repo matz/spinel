@@ -19370,7 +19370,7 @@ static void emit_inspect_walk(Compiler *c, int any_anon, int any_obj, int any_oa
    puts a name, it goes after that many of them in the listings */
 static void emit_bivar_nstatic(Compiler *c, Buf *b) {
   if (!comp_any_computed_ivar_set(c)) return;
-  buf_puts(b, "static int64_t sp_bivar_nstatic(const void *p, int cls_id) {\n  sp_PolyArray *a = NULL;\n  switch (cls_id) {\n");
+  buf_puts(b, "static int64_t sp_bivar_nstatic(const void *p, int cls_id) {\n  SP_GC_SAVE();\n  sp_PolyArray *a = NULL; SP_GC_ROOT(a);\n  switch (cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
     if (!ci->instantiated || !ci->computed_ivar_set || ci->is_value_type || ci->is_native_class || class_is_exc_subclass(c, k))
@@ -19378,7 +19378,7 @@ static void emit_bivar_nstatic(Compiler *c, Buf *b) {
     char ob[96]; snprintf(ob, sizeof ob, "((sp_%s *)p)", ci->c_name);
     buf_printf(b, "  case %d: {", k);
     emit_ivar_list_fill_declared(c, k, ob, "a", 1, b);
-    buf_puts(b, " SP_GC_ROOT(a); return a->len; }\n");
+    buf_puts(b, " return a->len; }\n");
   }
   buf_puts(b, "  default: return -1;\n  }\n}\n");
 }

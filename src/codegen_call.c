@@ -22465,7 +22465,10 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     ArmDflt sv_arm = arm_dflt_enter(self, &c->scopes[mi]);
     emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), ", ", &nb);
     arm_dflt_leave(sv_arm);
-    if (g_bool_side_proc && c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]) buf_printf(&nb, ", _t%d", g_bool_side_proc);
+    if (c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]) {
+      if (g_bool_side_proc) buf_printf(&nb, ", _t%d", g_bool_side_proc);
+      else if (!c->scopes[mi].yields) buf_puts(&nb, ", NULL");
+    }
     buf_puts(&nb, ")");
     /* (boxed, the method's answer is boxed as its own return is: an
        Integer or Float that can be nil keeps its nil) */
@@ -22527,16 +22530,23 @@ static int emit_call_bool_sides(Compiler *c, int id, Buf *b) {
   if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) return 0;
   /* (a call with a block reaches a yielding side's method through its
      proc form, which only a yielding method has: one that keeps its `&b`
-     without yielding takes the block as a proc, made once for both sides) */
+     without yielding takes the block as a proc, made once for both sides,
+     and NULL where the call passes none) */
   const CallPlan pl = cplan_user(c, id);
   if (pl.via != UC_REOPEN || pl.dispatch != CP_SWITCH || !cplan_bool_sides(c, id, &tmi, &fmi)) return 0;
   int bblk = nt_ref(c->nt, id, "block");
   int keeps = (tmi >= 0 && !c->scopes[tmi].yields && c->scopes[tmi].blk_param && c->scopes[tmi].blk_param[0]) ||
               (fmi >= 0 && !c->scopes[fmi].yields && c->scopes[fmi].blk_param && c->scopes[fmi].blk_param[0]);
-  /* (a block argument other than a literal block, `&pr`, stays on the old path) */
-  if (keeps && (bblk < 0 || nt_kind(c->nt, bblk) != NK_BlockNode)) return 0;
   int sv_bsp = g_bool_side_proc;
-  g_bool_side_proc = keeps ? hoist_block_proc(c, bblk) : 0;
+  g_bool_side_proc = 0;
+  if (keeps && bblk >= 0) {
+    if (nt_kind(c->nt, bblk) == NK_BlockNode) g_bool_side_proc = hoist_block_proc(c, bblk);
+    else {   /* (`&pr`, `&:sym`, a forwarded block, which may be nil) */
+      emit_indent(g_pre, g_indent);
+      g_bool_side_proc = emit_held_block_proc(c, bblk, g_pre);
+      buf_puts(g_pre, "\n");
+    }
+  }
   Repr result = repr_of(c, id);
   int handle = result.kind != RK_BOXED && result.as_ty == TY_STRING;
   int boxed = result.kind == RK_BOXED || handle;

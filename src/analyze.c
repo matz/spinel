@@ -18152,10 +18152,7 @@ static int sbo_own_write(Compiler *c) {
 static int sbo_splat_output(Compiler *c, int id, const char *nm, const int *argv, int argc, Scope *sc, int *stm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int may_be_empty = sp_streq(nm, "print");
-  for (int k = 0; k < argc; k++) {
-    if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
-    if (nt_kind(nt, argv[k]) != NK_SplatNode) may_be_empty = 0;
-  }
+  for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) != NK_SplatNode) may_be_empty = 0;
   char tn[64];
   snprintf(tn, sizeof tn, "__sbo_%s_a", comp_node_tag(c, id));
   int arr = nt_new_node(nt, "ArrayNode"), w = nt_new_node(nt, "LocalVariableWriteNode");
@@ -18295,10 +18292,9 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* a putc the program names for itself (an object stored into $stdout may
        answer it) is $stdout's putc */
     int putc_own = is_putc && !an_name_maker_free(c, "putc", 0);
+    /* `puts k: 1` and `p k: 1` print the Hash */
+    if (is_puts || is_print || is_p || putc_own) argv = call_keywords_to_hash(c, id, &argc);
     if ((is_puts || is_print || putc_own) && !listed) {
-      /* `puts k: 1` prints the Hash */
-      for (int k = 0; k < argc; k++)
-        if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
       int gv = sbo_stdout_read(c, id);
       if (gv < 0) continue;
       nt_node_set_ref(nt, id, "receiver", gv);
@@ -18318,8 +18314,6 @@ static int desugar_std_stream_bare_output(Compiler *c) {
         /* every argument is evaluated before anything prints */
         int reads[16], writes[16], texts[16];
         for (int k = 0; k < argc && ok; k++) {
-          /* `p k: 1` prints the Hash */
-          if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
           /* a literal or self is used as it is, twice; anything else is
              held in a temporary, a variable too: the stream's own write
              may assign it */
@@ -18455,8 +18449,8 @@ static int desugar_std_stream_bare_output(Compiler *c) {
       int stmts = nt_new_node(nt, "StatementsNode");
       if (stmts < 0) continue;
       nt_node_set_arr(nt, stmts, "body", stm, ns);
-      /* the node keeps its id, line and file: the parentheses */
-      nt_node_reset(nt, id, "ParenthesesNode");
+      /* the node keeps its id, line and file: the parentheses (and stays the arm of a send by a run-time name) */
+      sd_reset_keeping_arm(nt, id, "ParenthesesNode", 0);
       nt_node_set_int(nt, id, "node_line", line);
       nt_node_set_int(nt, id, "node_file", file);
       nt_node_set_int(nt, id, "node_col", col);
@@ -18563,8 +18557,8 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     if (nil < 0 || stmts < 0) continue;
     int stm[3] = { w, wr, nil };
     nt_node_set_arr(nt, stmts, "body", stm, 3);
-    /* the node keeps its id, line and file: the parentheses */
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    /* the node keeps its id, line and file: the parentheses (and stays the arm of a send by a run-time name) */
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", stmts);
     comp_grow_node_arrays(c);
     int encl = c->nscope[id];

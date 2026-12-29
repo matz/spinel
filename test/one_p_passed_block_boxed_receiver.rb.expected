@@ -1,0 +1,27 @@
+1
+true
+false
+false
+true
+false
+true
+false
+true
+false
+false
+true
+true
+true
+true
+true
+true
+false
+undefined method 'one?' for nil
+undefined method 'one?' for an instance of Integer
+pull 0
+pull 1
+pull 2
+pull 3
+false
+false
+[1, 3]

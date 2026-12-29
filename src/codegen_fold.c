@@ -10063,7 +10063,8 @@ int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
    anonymous `*` and `**` are named `__anon_...` (collect_def_params), and
    they are its parameters, judged as the named ones are. */
 static int param_synthesized(const char *name) {
-  return name[0] == '_' && name[1] == '_' && strncmp(name, "__anon_", 7) != 0;
+  /* (`def m((a, b))`: the list `__destr_N` stands for is one positional of the program's, as a name is) */
+  return name[0] == '_' && name[1] == '_' && strncmp(name, "__anon_", 7) != 0 && strncmp(name, "__destr_", 8) != 0;
 }
 /* Is node id one the parser made, or a copy of one? */
 static int node_from_source(Compiler *c, int id) {

@@ -571,6 +571,9 @@ def section_compile_reads(checks, root, _prefix, _sources)
   out, err, st = run(where, File.join(plug, "query.rb"), dir: File.dirname(where))
   checks << ["compile: a change of that file takes effect with no build",
              st.success? && out.lines.last == "[:query, 2]\n" && err.empty?, out + err]
+  File.write(File.join(plug, "format.rb"), "f = method(:format)\nmodule Kernel; remove_method :format; end\nputs f.call('%03d', 7)\n")
+  out, err, st = run(where, "plug/format.rb", dir: File.dirname(where))
+  checks << ["compile: a saved Kernel method survives removal", st.success? && out.end_with?("007\n") && err.empty?, out + err]
 end
 
 # xpin compile: which lines of spinel are refused places. A warning is not

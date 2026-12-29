@@ -899,6 +899,8 @@ int builtin_method_answers(const char *cls, const char *name, int certain);
    it: 0 where CRuby's tables have the method only with a library and that is not `feature`, 1 otherwise (the --check-bop-features
    check) */
 int builtin_method_lib_ok(const char *cls, const char *name, const char *feature);
+/* Does the builtin method need a library the program has not loaded? */
+int builtin_name_unloaded(const char *m);
 
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */

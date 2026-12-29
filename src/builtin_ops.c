@@ -172,7 +172,7 @@ static const BopCbRow *bop_cb_find(const char *builtin, const char *recv) {
 }
 
 int bop_core_name(const char *name) {
-  return name && bop_cb_find(name, "*") != NULL;
+  return name && bop_cb_find(name, "*") != NULL && !builtin_name_unloaded(name);
 }
 
 int bop_name_callbacks(const char *builtin, const BopCallback **out) {

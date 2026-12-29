@@ -997,10 +997,9 @@ int block_of_body(Compiler *c, int body);
 
 /* When set inside a loop-as-expression, BreakNode assigns its value here. */
 /* Valued-break-from-block state (see codegen_util.c). */
-/* A block operation reached through a boxed Array (emit_face_arm): the
-   receiver node, the temp holding the box, and whether the emitter ran the
-   loop on the box itself (emit_array_filter_loop), so nothing is written
-   back from the poly copy. */
+/* The boxed receiver and its temp in emit_face_arm. Hash fetches keep
+   the original receiver for KeyError. An Array loop that works on the
+   box itself sets used to skip writing back the copy. */
 typedef struct { int recv, box, used; } CgFaceLive;
 extern CgFaceLive g_face_live;
 /* When set, tail positions assign to this var instead of `return`ing

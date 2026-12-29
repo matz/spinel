@@ -5406,9 +5406,12 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     /* did not resolve on this receiver/arity; a method of the program the
        arm reached is kept, whatever its body's value: one that always
        raises (an Array operator given a nil operand) has no type */
-    /* (nor is a Kernel function's bare arm that never answers, throw or
-       raise, unresolved: it is kept as the program's method is) */
-    if (cplan_user(c, arm).mi < 0 && !(nt_int(nt, arm, "kernel_recv", 0) && nt_ref(nt, arm, "receiver") < 0)) return;
+    /* (nor is a Kernel function's arm that never answers, throw or raise,
+       unresolved: it is kept as the program's method is. One with a splat
+       is a call on the switch over its count, whose every branch raises) */
+    int ar = nt_ref(nt, arm, "receiver"), kern = nt_int(nt, arm, "kernel_recv", 0);
+    if (cplan_user(c, arm).mi < 0 && !(kern && ar < 0) && !(kern && block_never_answers(c, ar)) &&
+        !cplan_diverges(c, arm, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return;
     at = TY_NIL;
   }
   /* (a name only self's subclasses define is the subclasses' capture: method_obj_self_family; a name no method of the

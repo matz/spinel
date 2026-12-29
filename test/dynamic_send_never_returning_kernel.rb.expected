@@ -1,0 +1,15 @@
+one: RuntimeError x
+none: RuntimeError 
+list 0: RuntimeError 
+list 1: KeyError KeyError
+list 2: ArgumentError x
+fail: TypeError y
+after: ArgumentError z
+throw: 5
+exit: SystemExit exit
+own: [:own, [1, 2]]
+top: RuntimeError top
+Integer: TypeError int
+nil: UncaughtThrowError uncaught throw :b
+object: RuntimeError obj
+public: NoMethodError private method 'raise' called for an instance of Integer

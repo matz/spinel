@@ -1,0 +1,49 @@
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name 0"]
+[NameError, "wrong constant name 0"]
+[NameError, "uninitialized constant Float::PI"]
+false
+15
+true
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name 0"]
+[NameError, "wrong constant name 0"]
+[NameError, "uninitialized constant PI"]
+false
+[NameError, "uninitialized constant DIG"]
+false
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name DIG0x"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name PI0"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name RUBY_VERSION0Extra"]
+[NameError, "wrong constant name 0"]
+[NameError, "wrong constant name 0"]
+3.141592653589793
+true
+[NameError, "uninitialized constant Math::DIG"]
+false
+"wrong constant name PI0x"
+"PI\u0000x"
+Math
+"wrong constant name DIG0x"
+"DIG\u0000x"
+Float
+"wrong constant name DIG0"
+"DIG\u0000"
+Float
+"wrong constant name PI0x"
+"PI\u0000x"
+Math
+"DYNAMIC\u0000x"

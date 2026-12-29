@@ -6769,10 +6769,11 @@ sp_bool sp_const_name_plain_p(const char *name) {
   return sp_const_initial_p(name) && sp_sym_plain_name_p(name, FALSE) && sp_str_byte_len(name) == strlen(name);
 }
 static void sp_const_wrong_name(const char *name, sp_RbVal in, int kind) {
-  const char *msg = sp_sprintf("wrong constant name %s", name);
+  const char *msg = sp_str_concat(SPL("wrong constant name "), name);
+  if (sp_str_byte_len(name) != strlen(name)) msg = sp_exc_msg_counted(msg, sp_str_byte_len(msg));
   sp_exc_stage_recv(in);
   if (kind == 1) sp_exc_stage_name(name);
-  else if (kind == 2) sp_exc_stage_name_str(name);
+  else if (kind == 2) sp_exc_stage_name_bytes(name);
   sp_raise_cls("NameError", msg);
 }
 /* const_get's NameError for a name known only at run time that the class or module `in` does not have, as CRuby's:
@@ -6787,9 +6788,9 @@ SP_COLD void sp_const_name_miss(const char *name, sp_RbVal in, int kind, int def
   SP_GC_ROOT_RBVAL(scope);
   const char *seg = name;
   SP_GC_ROOT_STR(seg);
-  if (kind != 1 && strstr(name, "::")) {
-    size_t n = strlen(name), at = 0;
-    if (!strcmp(name + n - 2, "::")) sp_const_wrong_name(name, in, kind);
+  size_t n = sp_str_byte_len(name), at = 0;
+  if (kind != 1 && sp_bytestr(name, n, "::", 2)) {
+    if (!memcmp(name + n - 2, "::", 2)) sp_const_wrong_name(name, in, kind);
     /* (`::A` is read from Object. On Object the caller has taken the `::` off (sp_const_path_top), and one still
        there is a Symbol's or has a name missing) */
     if (!strncmp(name, "::", 2)) {
@@ -6798,7 +6799,7 @@ SP_COLD void sp_const_name_miss(const char *name, sp_RbVal in, int kind, int def
       scope = in = sp_box_class_name(SPL("Object"));
     }
     for (;;) {
-      const char *e = strstr(name + at, "::");
+      const char *e = sp_bytestr(name + at, n - at, "::", 2);
       seg = sp_str_byteslice(name, (sp_int)at, (sp_int)((e ? (size_t)(e - name) : n) - at));
       if (!sp_const_name_plain_p(seg)) sp_const_wrong_name(seg, scope, 2);
       if (!e) break;

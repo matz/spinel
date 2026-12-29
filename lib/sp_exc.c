@@ -561,7 +561,7 @@ static sp_Exception *sp_exc_alloc_named(size_t sz, const char *cls_name) {
 }
 /* A method name can already be interned and contain embedded NULs.
    Its numeric id needs no additional GC root. */
-enum { SP_PENDING_SYMBOL_ID = 32 };
+enum { SP_PENDING_SYMBOL_ID = 32, SP_PENDING_NAME_BYTES = 64 };
 sp_RbVal (*sp_missing_name_fn)(sp_int) = NULL;
 static SP_TLS sp_int sp_pending_exc_name_id;
 void sp_exc_stage_name_id(sp_int id) {
@@ -578,6 +578,7 @@ SP_COLD void sp_exc_stage_name(const char *nm) { sp_pending_exc_name = nm; sp_pe
 /* ...and a NameError#name given as a String (`const_set("zz", 1)`), which
    #name answers as that String */
 SP_COLD void sp_exc_stage_name_str(const char *nm) { sp_pending_exc_name = nm; sp_pending_exc_flags |= 16; }
+SP_COLD void sp_exc_stage_name_bytes(const char *nm) { sp_exc_stage_name_str(nm); sp_pending_exc_flags |= SP_PENDING_NAME_BYTES; }
 
 static sp_Exception *sp_exc_new_impl(const char *cls_name, const char *msg,
                                      sp_String *_one_h, int msg_owned);
@@ -886,7 +887,8 @@ void *sp_exc_apply_staged(const char *cls, const char *msg, void *obj) {
   }
   else if (sp_pending_exc_flags & 16) {
     SP_GC_ROOT(e);
-    sp_String *name = sp_String_new(sp_pending_exc_name);
+    const char *nm = sp_pending_exc_name;
+    sp_String *name = (sp_pending_exc_flags & SP_PENDING_NAME_BYTES) ? sp_String_new_len(nm, sp_str_byte_len(nm)) : sp_String_new(nm);
     SP_GC_ROOT(name);
     e->xname = sp_box_nullable_obj(sp_String_freeze(name), SP_BUILTIN_STRBUF);
     sp_gc_wb(e);

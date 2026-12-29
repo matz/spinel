@@ -52,10 +52,6 @@ NT_INLINE unsigned sp_field_disc(const char *k) {
 NT_INLINE int nt_key_eq(const char *a, const char *b) {
   return NT_KEY_EQ(a, b);
 }
-/* A call rename nt_node_swap_str or nt_node_restore_str made: the name it
-   replaced and the one it set, or cut when either did not fit. */
-typedef struct { char from[32], to[32]; unsigned char cut; } NtRename;
-#define NT_RENAME_LOG 64
 typedef struct { char *held, *written; } NtBoundName;
 /* Interned AST symbol identifier owned by a NodeTable (0 = absent/none,
    1..sym_count = arena-backed NUL-terminated strings with exact byte lengths).
@@ -67,22 +63,6 @@ typedef struct { SpSymId from, to; } NtSofRen;
 #define NT_SOF_LIT_MAX 16
 #define NT_SOF_REN_MAX 32
 
-/* An open temporary string swap made by nt_node_swap_str, popped by
-   nt_node_restore_str. Indices that track (version - str_swap_ver) can skip
-   full rebuilds once nstr_swaps returns to 0, or inspect only the open swaps
-   while one is active. */
-typedef struct {
-  int id;
-  const char *key;
-  const char *old_val;
-  const char *new_val;
-  size_t old_val_len;
-  SpSymId old_sym;
-  int old_const_id;
-  unsigned old_const_id_gen;
-  unsigned char old_pooled;
-} NtStrSwap;
-#define NT_STR_SWAPS_MAX 16
 typedef struct { const char *key; unsigned disc; unsigned char pooled; char *val; size_t val_len; } SpStrField;
 typedef struct { const char *key; unsigned disc; long long val; }    SpIntField;
 typedef struct { const char *key; unsigned disc; int ref; }          SpRefField;
@@ -224,9 +204,6 @@ typedef struct {
      or retype). Pure appends of new nodes >= cref_mark leave it unchanged. */
   unsigned par_ver;
   int cref_mark;
-  /* The part of version that a call renamed by nt_node_swap_str or
-     nt_node_restore_str bumped (nt_stamp_holds). */
-  unsigned rename_version;
   /* The count the named-call index covers (low_mark) and whether an ID below
      it was edited since nt_low_watch: NT_LOW_UNCHANGED, the last one edited,
      with each of them in low_ids[0..nlow_ids), or NT_LOW_REBUILD past what
@@ -271,17 +248,6 @@ typedef struct {
   int *elab_ids;
   int nelab_ids;
   unsigned char elab_touched;
-  /* The last NT_RENAME_LOG of the renames rename_version counts, by that
-     count: the name each replaced and the one it set (nt_renames_spare).
-     Lazily allocated on first call rename. */
-  NtRename *rename_log;
-  /* Active nt_node_swap_str / nt_node_restore_str stack and tracked swap
-     version bumps. (version - str_swap_ver) is invariant across paired swaps.
-     Lazily allocated on first string swap. */
-  NtStrSwap *str_swaps;
-  int nstr_swaps;
-  int str_swap_overflow;
-  unsigned str_swap_ver;
   /* Bumped by every edit of a node, an int, ref or array field's included,
      which version leaves out. infer_type keeps an earlier query's answers
      only while neither it nor version has moved (#8852). */
@@ -293,8 +259,7 @@ typedef struct {
   unsigned long int_edits;
   /* The nodes edited since nt_edited_reset, NT_EDITED_MAX at most; past
      that, or an edit no one node of the table names (a version moved from
-     outside, nt_version_bump_unnoted, or a string swapped in for a re-entry
-     and put back, nt_node_swap_str), edited_over. Nodes appended since are
+     outside, nt_version_bump_unnoted), edited_over. Nodes appended since are
      in the list too: the reader leaves out what was not there before.
      Lazily allocated on first noted edit. */
   int *edited;
@@ -391,6 +356,10 @@ typedef struct {
      owned by this NodeTable and freed in nt_free. */
   NtBoundName *bound_names;
   size_t bound_n, bound_cap;
+  size_t *bound_slots;   /* the held names' index, of bound_cap * 2 slots */
+  /* the table the last import took names from (its sym_table_id), and how many it had */
+  uint64_t bound_src;
+  size_t bound_src_n;
 } NodeTable;
 _Static_assert(sizeof(NodeTable) <= 1024, "NodeTable stays compact; scratch buffers are lazily allocated");
 
@@ -889,14 +858,6 @@ void nt_node_reset(NodeTable *nt, int id, const char *type);
 void nt_node_reset_keep_loc(NodeTable *nt, int id, const char *type);
 void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val);
 void nt_node_set_name_sym(NodeTable *nt, int id, SpSymId sym);
-/* A temporary rename (an emitter re-entering under another spelling): the
-   swap sets key to a copy of val and answers the string it held, NULL when
-   the node had none, which the restore puts back. Neither, nor any other
-   edit, frees a string a caller may still hold: the replaced one is kept
-   until the table is freed (NodeTable.str_retired), so a name read before a
-   rename stays valid through it and after. */
-char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val);
-void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held);
 void nt_node_set_int(NodeTable *nt, int id, const char *key, long long val);
 void nt_node_set_ref(NodeTable *nt, int id, const char *key, int child);
 void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int n);
@@ -1003,18 +964,10 @@ void nt_elab_ext_watch(NodeTable *nt);
 int  nt_new_const_path(NodeTable *nt, int like, const char *name, int parent);
 /* ...and a new ConstantReadNode `name`, on the same terms. */
 int  nt_new_const_read(NodeTable *nt, const char *name);
-/* The table's version when an index was built, with its rename count.
-   nt_stamp_holds answers whether every version bump since was, with renames,
-   a call's name swapped or restored: an index that reads no call's name (or
-   no affected name, nt_renames_spare) is then still the index of the table. */
-typedef struct { unsigned version, renames; } NtStamp;
+/* The table's version when an index was built. */
+typedef struct { unsigned version; } NtStamp;
 NtStamp nt_stamp(const NodeTable *nt);
-int  nt_stamp_holds(const NodeTable *nt, NtStamp s, int renames);
-/* nt_stamp_holds with renames, where each rename since also replaced and
-   set names `reads` answers 0 for: an index that reads a call's name only
-   through `reads` is then still the index of the table. 0 as well when the
-   renames since outran the log. */
-int  nt_renames_spare(const NodeTable *nt, NtStamp s, int (*reads)(const char *name));
+int  nt_stamp_holds(const NodeTable *nt, NtStamp s);
 
 /* Accessors. id must be in [0, nt->count). Out-of-range ids return the
    given defaults so callers can walk freely without bounds checks. */

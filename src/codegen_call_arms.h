@@ -292,10 +292,6 @@ int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, in
    none), and whether a call is one CRuby lets reach a private or protected method (self's, a send's) */
 int dedit_site_pending(Compiler *c, int id);
 int emit_dedit_site(Compiler *c, int id, Buf *b);
-/* the call emit_dedit_site emits as a public one's, where the log opened its method (-1 outside that arm): its
-   target is the method itself, which the lookup answers without its visibility, not the plan's entry that tests
-   the declared one */
-extern int g_dedit_open;
 /* may a call of name nm be refused for its visibility on some class (a private or protected declaration, an undef,
    an alias of it)? */
 int dedit_vis_name_closed(Compiler *c, const char *nm);
@@ -312,6 +308,10 @@ void emit_dedit_late(Compiler *c, Buf *b);
 /* The version cells the method_defined? table's guarded rows read, each
    passed to keep: none where the table is not written (ver_cells_settle) */
 void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
+/* The histories whose version cells rows of the method_defined? table read, class and name (-1: main), each passed to
+   read, for their cells to be written: a top-level def's or an undefined name's that some caller may run before, or
+   that only the run decides */
+void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const char *name));
 void emit_scope_parameters_pushes(Compiler *c, int mi, int tr4, Buf *b);
 int refl_im_params_used(Compiler *c);
 int emit_refl_im_params_call(Compiler *c, int id, Buf *b);

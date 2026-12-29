@@ -2102,7 +2102,7 @@ int an_int_step_range_chain(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int p = comp_recv_parent(c, id);
   if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_paren_single(nt, nt_ref(nt, p, "receiver")) != id ||
-      nt_safe_nav(nt, p)) return 0;
+      comp_safe_nav(c, p)) return 0;
   const char *pn = nt_str(nt, p, "name");
   /* the `to_a` hop a desugar puts under an Enumerator's walk (enum_recv)
      is not a reader: the walk answers this receiver */
@@ -2124,7 +2124,7 @@ int an_int_step_range_chain(Compiler *c, int id) {
                                sp_streq(pn, "filter_map"))) {
     int g = comp_recv_parent(c, p);
     if (g < 0 || nt_kind(nt, g) != NK_CallNode || nt_paren_single(nt, nt_ref(nt, g, "receiver")) != p ||
-        nt_safe_nav(nt, g)) return 0;
+        comp_safe_nav(c, g)) return 0;
     const char *gn = nt_str(nt, g, "name");
     int gblk = nt_ref(nt, g, "block");
     if (!gn || range_enum_reopen_defines(c, g, gn)) return 0;
@@ -2173,7 +2173,7 @@ int an_blockless_tuples_kept(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int p = comp_recv_parent(c, id);
   if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_paren_single(nt, nt_ref(nt, p, "receiver")) != id ||
-      nt_safe_nav(nt, p)) return 0;
+      comp_safe_nav(c, p)) return 0;
   const char *pn = nt_str(nt, p, "name");
   /* nor is a `to_a` a desugar puts under a walk (made_to_a): the walk
      reads the Enumerator through it and may answer its source */
@@ -2876,7 +2876,7 @@ static int ivar_array_elems_int_returning(Compiler *c, int cid, const char *ivna
 
 static int poly_double_index_int(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = view_swap_name(c, id);
   if (!nm || !sp_streq(nm, "[]")) return 0;
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1) return 0;
@@ -2908,7 +2908,6 @@ static int poly_double_index_int(Compiler *c, int id) {
    goes. The caller frees it. */
 int *an_parent_map(const NodeTable *nt) {
   int *parent = nt_parents_copy(nt);
-  if (!parent) return NULL;
 #ifdef SP_WORK_COUNT
   g_nt_work += (unsigned long long)nt->count;  /* a copy is still linear */
 #endif
@@ -3528,7 +3527,7 @@ int const_array_elems_all_int_array(Compiler *c, const char *cname) {
 /* `CONST[i]` on a poly-array constant of int arrays yields an int array. */
 static int const_poly_index_int_array(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = view_swap_name(c, id);
   if (!nm || !sp_streq(nm, "[]")) return 0;
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1) return 0;
@@ -3544,7 +3543,7 @@ static int const_poly_index_int_array(Compiler *c, int id) {
 
 static int poly_index_int_array(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = view_swap_name(c, id);
   if (!nm || !sp_streq(nm, "[]")) return 0;
   int an; const int *av = nt_call_args(nt, id, &an);
   if (an != 1) return 0;
@@ -4884,7 +4883,7 @@ TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name) {
      not the method's return; a `&.` call's emitter reads an Integer or Float
      answer through the boxed one's nil) */
   if (an_builtin_only || !name || nt_ref(nt, id, "block") >= 0 ||
-      is_writer_name(name) || nt_safe_nav(nt, id) ||
+      is_writer_name(name) || comp_safe_nav(c, id) ||
       core_method_name_any(name) || object_instance_method_name(name) ||
       nt_str(nt, id, "dyn_name") || nt_int(nt, id, "dyn_arm", 0) ||
       an_user_defines_or_reads(c, "method_missing")) return TY_POLY;
@@ -5391,7 +5390,7 @@ int an_time_sub_has_own(Compiler *c, int cid, const char *name) {
 int an_time_self_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
-  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || comp_safe_nav(c, id)) return 0;
   nt_call_args(nt, id, &ac);
   if (ac) return 0;
   TyKind rt = comp_ntype(c, recv);
@@ -5462,7 +5461,7 @@ TyKind infer_call(Compiler *c, int id) {
       TyKind ort = orv >= 0 ? comp_ntype(c, orv) : TY_UNKNOWN;
       if (ty_is_array(ort) && nt_ref(c->nt, id, "block") >= 0 && !face_active() && view_depth() == 0)
         return infer_call_inner(c, id); }
-    const char *on = nt_str(c->nt, id, "name");
+    const char *on = view_swap_name(c, id);
     TyKind r = TY_UNKNOWN;
     /* A receiver the site types as one immediate kind (a Symbol behind
        `is_a?(Symbol)`, as the json package tests before `obj.as_json`) is
@@ -5504,7 +5503,8 @@ TyKind infer_call(Compiler *c, int id) {
      for the rest (cplan_nil_program_served) */
   if (t == TY_UNKNOWN && !an_builtin_only && comp_core_class(c, CORE_NILCLASS) >= 0) {
     int nr = nt_ref(c->nt, id, "receiver");
-    const char *nn = nr >= 0 ? cplan_call_name(c->nt, id) : NULL;
+    const char *vt = nr >= 0 ? view_swap_target(c, id, 0) : NULL;
+    const char *nn = vt ? vt : (nr >= 0 ? cplan_call_name(c->nt, id) : NULL);
     TyKind nrt = nn && cplan_core_method(c, id, CORE_NILCLASS, nn) >= 0 ? infer_type(c, nr) : TY_UNKNOWN;
     if (ty_is_object(nrt) && !cplan_class_answers_name(c, id, ty_object_class(nrt), nn)) return TY_POLY;
   }
@@ -5516,7 +5516,7 @@ TyKind infer_call(Compiler *c, int id) {
      classes are not known, the call stays as it is and widens no slot. */
   if ((t == TY_VOID || (t == TY_UNKNOWN && !g_infer_optimistic)) && !an_builtin_only) {
     int vr = nt_ref(c->nt, id, "receiver");
-    const char *vn = nt_str(c->nt, id, "name");
+    const char *vn = view_swap_name(c, id);
     const ClsSet *vs = vn && vr >= 0 && comp_ntype(c, vr) == TY_POLY ? cls_fact_node(c, vr) : NULL;
     int never = 0;
     for (int k = vs && !vs->all ? cls_set_next(vs, -1) : -1; k >= 0 && k < c->nclasses && !never; k = cls_set_next(vs, k)) {
@@ -5534,7 +5534,9 @@ TyKind infer_call(Compiler *c, int id) {
      emit_poly_builtin_default_at aligned with the TY_POLY-receiver default. */
   if (!an_builtin_only && !ty_is_untyped(t) && t != TY_VOID) {
     int nrv = nt_ref(c->nt, id, "receiver");
-    if (nrv >= 0 && cplan_nil_scalar_target(c, id, cplan_call_name(c->nt, id), infer_type(c, nrv)) >= 0)
+    const char *vt = nrv >= 0 ? view_swap_target(c, id, 0) : NULL;
+    const char *nn = vt ? vt : cplan_call_name(c->nt, id);
+    if (nrv >= 0 && cplan_nil_scalar_target(c, id, nn, infer_type(c, nrv)) >= 0)
       t = TY_POLY;
   }
   /* a Class value the boxed receiver holds answers by its class method of
@@ -5543,8 +5545,8 @@ TyKind infer_call(Compiler *c, int id) {
   /* (and so for Class's own reflection, `superclass` or `ancestors`, whose
      arms the dispatch gives the classes without a method of the name) */
   if (!an_builtin_only && !ty_is_untyped(t) &&
-      (cplan_cls_value_arm(c, id) || poly_is_cls_reflect_name(nt_str(c->nt, id, "name"))))
-    t = an_class_concrete(c, id, nt_str(c->nt, id, "name"), t);
+      (cplan_cls_value_arm(c, id) || poly_is_cls_reflect_name(view_swap_name(c, id))))
+    t = an_class_concrete(c, id, view_swap_name(c, id), t);
   /* (a call on a bare `binding` raises with it: cplan_late_code_why) */
   if (t == TY_UNKNOWN) {
     int r = nt_ref(c->nt, id, "receiver");
@@ -5571,13 +5573,13 @@ TyKind infer_call(Compiler *c, int id) {
      the call was a NoMethodError, or emitted for its effect and read as nil
      (#12772). */
   if (t == TY_UNKNOWN && !g_infer_optimistic && nt_kind(c->nt, id) == NK_CallNode) {
-    const char *wn = nt_str(c->nt, id, "name");
+    const char *wn = view_swap_name(c, id);
     int wr = nt_ref(c->nt, id, "receiver"), wb = nt_ref(c->nt, id, "block");
     /* (a variable's read: a chain on a blockless call, `kw.transform_values
        .each_with_index { }`, is the Enumerator lowering's) */
     NodeKind wrk = wr >= 0 ? nt_kind(c->nt, nt_paren_single(c->nt, wr)) : NK_NONE;
     int wac = 0; call_args(c->nt, id, &wac);
-    if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockNode && poly_enum_op_for(wn) && wac == 0 && !nt_safe_nav(c->nt, id) &&
+    if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockNode && poly_enum_op_for(wn) && wac == 0 && !comp_safe_nav(c, id) &&
         (nt_is_lvar_or_ivar_read_kind(wrk)) && comp_ntype(c, wr) == TY_POLY)
       return TY_POLY;
     /* the same walk with a callable for its block, as the arm of a nil test
@@ -5665,12 +5667,31 @@ static TyKind kconv_hash_kind(Compiler *c, int id, int arg) {
   /* an object answers through its own #to_hash (#3721) */
   if (ty_is_object(at)) {
     int hci2 = ty_object_class(at), hmi = cplan_implied_target(c, id, arg, hci2, "to_hash", 0, NULL);
-    if (hmi >= 0) return cplan_hash_conv_at_run(c, hmi) ? TY_POLY : (TyKind)c->scopes[hmi].ret;
+    if (hmi >= 0) {
+      if (cplan_hash_conv_at_run(c, hmi) || cplan_conv_by_hook(c, id, arg, hci2, "to_hash")) return TY_POLY;
+      return (TyKind)c->scopes[hmi].ret;
+    }
   }
   if (at == TY_POLY || cplan_hash_conv_roots(c, id, arg, at)) return TY_POLY;   /* nil-or-hash decided at runtime */
   return TY_POLY_POLY_HASH;                      /* Hash(nil) / Hash([]) -> {} */
 }
 
+/* What Kernel#Array answers for a typed object of class aci when it has a
+   #to_ary or #to_a target; TY_UNKNOWN if neither exists. When the hook is
+   guarded (taken away or possibly absent), returns TY_POLY so codegen emits
+   sp_kernel_array_v and preserves typed Array identity while the hook is live;
+   other runtime fallbacks (non-Array return, parameters, conditional def)
+   return TY_POLY_ARRAY for sp_kernel_array. */
+static TyKind kconv_array_obj_kind(Compiler *c, int id, int arg, int aci) {
+  const char *anm = "to_ary";
+  int ami = cplan_implied_target(c, id, arg, aci, anm, 0, NULL);
+  if (ami < 0) { anm = "to_a"; ami = cplan_implied_target(c, id, arg, aci, anm, 0, NULL); }
+  if (ami < 0) return TY_UNKNOWN;
+  if (cplan_conv_by_hook(c, id, arg, aci, anm)) return TY_POLY;
+  TyKind r = (TyKind)c->scopes[ami].ret;
+  int cnd = c->scopes[ami].def_node >= 0 && nt_int(c->nt, c->scopes[ami].def_node, "cond_conv_read", -1) >= 0;
+  return c->scopes[ami].nparams == 0 && ty_is_array(r) && !cnd ? r : TY_POLY_ARRAY;
+}
 
 /* The type of call id where the plan answers the slot of ci's `class <<
    self` accessor (cplan_sg_accessor); 0 for a call that runs a method. An
@@ -6379,7 +6400,7 @@ static VoAction ibx_never_nil_node(VoWalk *w, int e, int depth, void *ud) {
     /* (a safe-navigation call answers nil for a nil receiver, `n&.+(1)`;
        an assignment call answers its value, not what the setter returns,
        `(c[0] = a.index(v)) | 1`) */
-    if (nt_safe_nav(nt, e) || nt_attr_write(nt, e)) return VO_STOP_0;
+    if (comp_safe_nav(c, e) || nt_attr_write(nt, e)) return VO_STOP_0;
     /* (a receiver not typed yet that is itself never nil, `Mod::FLAG | x`,
        answers an Integer's op as well) */
     if (r >= 0 && ibx_int_op(c, nt_str(nt, e, "name")) &&
@@ -6717,8 +6738,8 @@ static int an_prog_reopens_into(Compiler *c, int id, const char *name) {
 int an_bi_generic_splat(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) return 0;
-  if (nt_ref(nt, id, "receiver") < 0 || nt_safe_nav(nt, id)) return 0;
-  const char *name = nt_str(nt, id, "name");
+  if (nt_ref(nt, id, "receiver") < 0 || comp_safe_nav(c, id)) return 0;
+  const char *name = view_swap_name(c, id);
   if (!name) return 0;
   int an = nt_ref(nt, id, "arguments"), n = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
@@ -10570,12 +10591,8 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
           if (kat == TY_STRING) { *out = TY_STR_ARRAY; return 1; }
           /* an object answers through its own to_ary/to_a (#3721) */
           if (ty_is_object(kat)) {
-            int aci = ty_object_class(kat), ami = cplan_implied_target(c, id, argv[0], aci, "to_ary", 0, NULL);
-            if (ami < 0) ami = cplan_implied_target(c, id, argv[0], aci, "to_a", 0, NULL);
-            if (ami >= 0) {
-              *out = c->scopes[ami].def_node >= 0 && nt_int(nt, c->scopes[ami].def_node, "cond_conv_read", -1) >= 0 ? TY_POLY_ARRAY : (TyKind)c->scopes[ami].ret;
-              return 1;
-            }
+            TyKind kr = kconv_array_obj_kind(c, id, argv[0], ty_object_class(kat));
+            if (kr != TY_UNKNOWN) { *out = kr; return 1; }
           }
         }
       }
@@ -10758,17 +10775,8 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
     if (ty_is_array(at)) { *out = at; return 1; }
     /* an object answers through its own to_ary/to_a (#3721) */
     if (ty_is_object(at)) {
-      int aci2 = ty_object_class(at), ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_ary", 0, NULL);
-      if (ami2 < 0) ami2 = cplan_implied_target(c, id, argv[0], aci2, "to_a", 0, NULL);
-      /* an answer that is no Array is the conversion's TypeError (or to_a's
-         turn, for nil): the call is an Array whatever the method's type says.
-         (a method with a parameter is called by the runtime's hook: a poly Array) */
-      if (ami2 >= 0) {
-        TyKind r = (TyKind)c->scopes[ami2].ret;
-        int cnd = c->scopes[ami2].def_node >= 0 && nt_int(nt, c->scopes[ami2].def_node, "cond_conv_read", -1) >= 0;   /* (the hook's, which may keep the object) */
-        *out = c->scopes[ami2].nparams == 0 && ty_is_array(r) && !cnd ? r : TY_POLY_ARRAY;
-        return 1;
-      }
+      TyKind kr = kconv_array_obj_kind(c, id, argv[0], ty_object_class(at));
+      if (kr != TY_UNKNOWN) { *out = kr; return 1; }
     }
     if (at == TY_INT)    { *out = TY_INT_ARRAY; return 1; }    /* Array(int)   -> [int]   */
     if (at == TY_FLOAT)  { *out = TY_FLOAT_ARRAY; return 1; }  /* Array(float) -> [float] */
@@ -12063,7 +12071,7 @@ static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, con
       *out = infer_type(c, sav[0]);
       /* (an empty literal is the boxed dispatch's, the nil of `e&.code = nil` stands beside the guard's, and a Bignum
          beside the Integer `e.code ||= 2**70` reads) */
-      if (an_bare_empty_container(c, sav[0]) || (*out == TY_NIL && nt_safe_nav(nt, id)) || *out == TY_BIGINT) *out = TY_POLY;
+      if (an_bare_empty_container(c, sav[0]) || (*out == TY_NIL && comp_safe_nav(c, id)) || *out == TY_BIGINT) *out = TY_POLY;
       return 1;
     }
     an_face_push(recv, TY_POLY);
@@ -12698,7 +12706,7 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
      link is typed as the chain without `&.` is. Made poly,
      `v&.lazy&.map { }` was an eager map over a boxed value. */
   {
-    if (recv >= 0 && nt_safe_nav(nt, id) && !an_lazy_link_guarded_above(c, id)) { *out = TY_POLY; return 1; }
+    if (recv >= 0 && comp_safe_nav(c, id) && !an_lazy_link_guarded_above(c, id)) { *out = TY_POLY; return 1; }
   }
 
   /* Builtin class reopening: look up user-defined methods on Array/Numeric/Object
@@ -12878,7 +12886,7 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
   /* (... and a walk that answers an Enumerator without a block, its block
      argument one that may be nil: the answer is that Enumerator or the
      walk's, boxed, emit_enum_proc_call) */
-  if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) && !nt_safe_nav(nt, id) &&
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) && !comp_safe_nav(c, id) &&
       enum_proc_blockless_enum(name) && poly_enum_op_for(name) && an_fwd_block_may_be_nil(c, id))
     { *out = TY_POLY; return 1; }
   /* a poly receiver's walk of the iterator a forwarded `&blk` drives hands back the boxed receiver as the literal block's does */
@@ -13476,7 +13484,7 @@ static int array_hash_reopen_owner(Compiler *c, int id, TyKind rt, const char *n
    builtin_only. A rewrite that turns the call into another builtin's asks
    it first. */
 int an_reopen_owner(Compiler *c, int id, int cn) {
-  const char *name = nt_str(c->nt, id, "orig_name") ? nt_str(c->nt, id, "orig_name") : nt_str(c->nt, id, "name");
+  const char *name = nt_str(c->nt, id, "orig_name") ? nt_str(c->nt, id, "orig_name") : view_swap_name(c, id);
   if (!name || cplan_builtin_call(c, id)) return -1;
   int mi = reopen_owner_of(c, id, cn, name);
   /* (a Symbol or Range one; an Array or Hash one keeps the answer the
@@ -13608,7 +13616,7 @@ int an_push_widens_fresh(Compiler *c, int id) {
   int fa = nt_ref(nt, fr, "arguments");
   if (nt_name_is(nt, fr, SYM_FREEZE) &&
       nt_ref(nt, fr, "receiver") >= 0 && fa < 0 && nt_ref(nt, fr, "block") < 0 &&
-      !nt_safe_nav(nt, fr) && cplan_user_fresh(c, fr).mi < 0)
+      !comp_safe_nav(c, fr) && cplan_user_fresh(c, fr).mi < 0)
     recv = nt_ref(nt, fr, "receiver");
   if (!splat_lit && !is_fresh_array(c, recv)) return 0;
   TyKind elem = ty_array_elem(rt);
@@ -13659,9 +13667,9 @@ int an_push_lifts_boxed(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (!nm || recv < 0 || !is_push_alias(nm) || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  if (!nm || recv < 0 || !is_push_alias(nm) || nt_ref(nt, id, "block") >= 0 || comp_safe_nav(c, id)) return 0;
   int r = nt_paren_single(c->nt, recv);
-  if (nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "receiver") < 0 || nt_safe_nav(nt, r)) return 0;
+  if (nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "receiver") < 0 || comp_safe_nav(c, r)) return 0;
   const char *rn = nt_str(nt, r, "name");
   if (!fresh_array_builtin_name(rn) || cplan_held_type(c, recv) != TY_POLY) return 0;
   /* (an Array subclass's `dup` is an instance of that class, boxed as its builtin) */
@@ -14427,7 +14435,7 @@ static int infer_pre_break_recv_call(Compiler *c, const NodeTable *nt, int id, i
     if (nmi >= 0) { *out = an_user_operator_ret(c, id, nmi, ty_object_class(rty)); return 1; }
   }
   /* $~'s MatchData face over the match registers */
-  if (!nt_safe_nav(nt, id) && nt_type(nt, recv) &&
+  if (!comp_safe_nav(c, id) && nt_type(nt, recv) &&
       (nt_kind(nt, recv) == NK_GlobalVariableReadNode || nt_kind(nt, recv) == NK_BackReferenceReadNode) &&
       nt_name_is(nt, recv, SYM_GVAR_TILDE) &&
       (sp_streq(name, "pre_match") || sp_streq(name, "post_match") || sp_streq(name, "to_s")) &&
@@ -14718,7 +14726,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     int sr = nt_int(nt, id, "enum_self_result", -1);
     if (sr >= 0) return !c->an.infer_ignore_brk && call_breaks(c, id) ? TY_POLY : infer_type(c, sr);
   }
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int blk = nt_ref(nt, id, "block");
   /* Runtime edits on self. A send that is no edit has its own result below. */
@@ -14816,7 +14824,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
   if (g_plan_check) an_user_union_record(c, id, recv, rt);
   /* `r&.m` on a nil-only receiver answers nil */
-  if (recv >= 0 && nt_safe_nav(nt, id) &&
+  if (recv >= 0 && comp_safe_nav(c, id) &&
       (rt == TY_NIL || (rt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode))) {
     if (rt == TY_NIL) return TY_NIL;
     const char *rn = nt_str(nt, recv, "name");
@@ -14864,7 +14872,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (rt == TY_POLY) return TY_POLY;
     if ((rt == TY_BOOL || rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL) &&
         nt_kind(nt, argv[0]) != NK_SplatNode &&
-        (nt_ignore_visibility(nt, id) || nt_send_blind(nt, id)))
+        (comp_ignore_visibility(c, id) || nt_send_blind(nt, id)))
       return rt;
   }
   if (recv >= 0 && argc == 1) {
@@ -14918,7 +14926,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   if (nil_object_own_call(c, id)) return TY_POLY;
   if (scalar_nil_only_call(c, id, rt)) return sp_streq(name, "!~") ? TY_BOOL : TY_POLY;
   if (nil_object_match_call(c, id)) return TY_POLY;
-  if (recv >= 0 && nt_safe_nav(nt, id) && rt == TY_NIL) return TY_NIL;
+  if (recv >= 0 && comp_safe_nav(c, id) && rt == TY_NIL) return TY_NIL;
 
   if (recv >= 0 && sp_streq(name, "display") && argc == 0 &&
       !(ty_is_object(rt) && call_answers(c, -1, ty_object_class(rt), name, 0, NULL)) &&
@@ -14965,7 +14973,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     return TY_POLY;
   { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
       if (r != TY_BOOL && r != TY_POLY && ty_is_int_or_float(rt) && is_eq_or_ne(name) && argc == 1 &&
-          !nt_safe_nav(nt, id) && blk < 0 && nullable_int_value(c, recv))
+          !comp_safe_nav(c, id) && blk < 0 && nullable_int_value(c, recv))
         return TY_POLY;
       return r;
     } }
@@ -18587,7 +18595,7 @@ static int an_rat_slot_rewritten(Compiler *c, int local, const char *name, int k
      unchanged, avoiding per-call rebuilds. Key also on active
      instance_eval/exec class context so ivar write keys stay valid. */
   if (!rc->ready || rc->nscopes != c->nscopes || rc->ie_class_id != cur_ie ||
-      rc->ie_cls_ver != c->ie_map.cls_ver || !nt_stamp_holds(nt, rc->stamp, 1)) {
+      rc->ie_cls_ver != c->ie_map.cls_ver || !nt_stamp_holds(nt, rc->stamp)) {
     rc->stamp = nt_stamp(nt); rc->ready = 1; rc->nscopes = c->nscopes;
     rc->ie_class_id = cur_ie; rc->ie_cls_ver = c->ie_map.cls_ver; rc->nn = 0;
     static const NodeKind ks[] = {
@@ -18985,7 +18993,7 @@ TyKind infer_type(Compiler *c, int id) {
      one. */
   if (!an_ty_holds_nil(t) && nt_kind(c->nt, id) == NK_CallNode) {
     int sn_recv = nt_ref(c->nt, id, "receiver");
-    if (nt_safe_nav(c->nt, id) && sn_recv >= 0) t = TY_POLY;
+    if (comp_safe_nav(c, id) && sn_recv >= 0) t = TY_POLY;
   }
   /* Nor is a pure read's answer recorded (an_pure_reads): it is asked after
      the analysis, under whatever view codegen has open. */

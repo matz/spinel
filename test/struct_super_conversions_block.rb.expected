@@ -1,10 +1,10 @@
-NoMethodError: super: no superclass method 'to_h' for an instance of S
-NoMethodError: super: no superclass method 'to_h' for an instance of U
-NoMethodError: super: no superclass method 'to_h' for an instance of V
-NoMethodError: super: no superclass method 'to_h' for an instance of V
-NoMethodError: super: no superclass method 'to_h' for an instance of V
-NoMethodError: super: no superclass method 'to_h' for an instance of V
-NoMethodError: super: no superclass method 'to_h' for an instance of F
-NoMethodError: super: no superclass method 'to_h' for an instance of F
-NoMethodError: super: no superclass method 'to_h' for an instance of F
-NoMethodError: super: no superclass method 'to_h' for an instance of H
+{x: 2}
+{x: 2}
+{x: 2}
+{x: 2}
+{x: 2}
+{x: 2}
+{x: 2}
+{x: 2}
+{x: 2}
+{x: 2}

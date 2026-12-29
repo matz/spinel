@@ -1742,7 +1742,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       /* the value only lands when the result slot can hold it: poly boxes
          it, an exactly matching concrete slot takes it raw, anything else
          keeps the call for its effect and leaves the seed */
-      if (ret == TY_POLY && pop == P0_GETBYTE)
+      if (res == TY_IO && (ret == TY_POLY || ret == TY_IO))
+        buf_printf(b, ret == TY_POLY ? "%s; _t%d = _t%d" : "%s; _t%d = (sp_File *)_t%d.v.p", ioex, tr, tv);
+      else if (ret == TY_POLY && pop == P0_GETBYTE)
         buf_printf(b, "_t%d = sp_box_oint(%s)", tr, ioex);
       else if (ret == TY_POLY && res != TY_VOID) {
         buf_printf(b, "_t%d = ", tr);
@@ -2655,6 +2657,8 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       buf_printf(b, " case SP_BUILTIN_IO: ");
       if (ret == TY_POLY)
         buf_printf(b, "sp_File_flush((sp_File *)_t%d.v.p); _t%d = _t%d;", tv, tr, tv);
+      else if (ret == TY_IO)
+        buf_printf(b, "sp_File_flush((sp_File *)_t%d.v.p); _t%d = (sp_File *)_t%d.v.p;", tv, tr, tv);
       else
         buf_printf(b, "_t%d = sp_File_flush((sp_File *)_t%d.v.p);", tr, tv);
       buf_puts(b, " break;");

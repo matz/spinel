@@ -9766,41 +9766,55 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
   if (framed) elab_plan_leave(c);
   return vi;
 }
-/* The versions of the history that holds the table's method (its class's
-   own), into out[0..VER_MAX_ARMS): with one, the table's is the one; with
-   more, those an instance meets over the load (elab_instance_span), or
-   every one where the record cannot tell them apart. How many; *whole as
+/* Add the method version d stands for to the n of out; 0 where the record maps it to none, or past the cap */
+static int new_inits_add(Compiler *c, int ci, const LrDef *d, int *out, int *n) {
+  int dc;
+  /* (a removal or an undef: what is behind it, or none of the program's) */
+  int vi = d->kind == LR_REMOVE || d->kind == LR_UNDEF ? -1 : ct_def_version(c, ci, "initialize", 0, d, &dc);
+  if (vi < 0) return 0;
+  for (int j = 0; j < *n; j++) if (out[j] == vi) return 1;
+  if (*n == VER_MAX_ARMS) return 0;
+  out[(*n)++] = vi;
+  return 1;
+}
+/* The versions an instance of ci meets over the load (elab_instance_span),
+   into out[0..VER_MAX_ARMS), the table's method first: those of the history
+   that holds it (its class's own), or every one of that history where the
+   record cannot tell them apart, and the ones of a class above, which an
+   instance made before ci had its own ran. How many; *whole as
    cplan_new_initializers says. */
 static int new_inits_list(Compiler *c, int ci, int *out, int *whole) {
-  int n = 0, dc;
+  int n = 0;
   mtab_enter(c);   /* (the plan's own read: the table's method, which the versions of its history then refine) */
   int tm = comp_method_in_chain(c, ci, "initialize", NULL);
+  int own = tm >= 0 ? c->scopes[tm].class_id : -1;
+  int above = own >= 0 && c->classes[own].parent >= 0 && comp_method_in_chain(c, c->classes[own].parent, "initialize", NULL) >= 0;
   mtab_leave(c);
   *whole = 1;
   if (tm < 0) return 0;
   out[n++] = tm;
   ElabVersion hv[VER_MAX_ARMS];
   const LrDef *ds[VER_MAX_ARMS];
-  int nh = elab_history_versions(c, c->scopes[tm].class_id, 0, "initialize", hv, VER_MAX_ARMS);
+  int nh = elab_history_versions(c, own, 0, "initialize", hv, VER_MAX_ARMS);
   if (nh < 0) *whole = 0;
-  if (nh <= 1) return n;
+  if (nh <= 1 && !above) return n;
   int ns = elab_instance_span(c, ci, "initialize", ds, VER_MAX_ARMS), all = ns < 0 || ns > VER_MAX_ARMS;
-  /* (an interval of the span with no version, after a removal: an instance
-     made there runs no initialize of the program's) */
-  for (int j = 0; !all && j < ns; j++)
-    if (!ds[j]) *whole = 0;
-  for (int i = 0; i < nh; i++) {
-    const LrDef *d = hv[i].v;
-    int met = all;
-    for (int j = 0; j < ns && !met; j++) met = ds[j] == d;
-    if (!met) continue;
-    /* (a removal or an undef: what is behind it, or none of the program's) */
-    int vi = d->kind == LR_REMOVE || d->kind == LR_UNDEF ? -1 : ct_def_version(c, ci, "initialize", 0, d, &dc), dup = 0;
-    if (vi < 0) { *whole = 0; continue; }
-    for (int j = 0; j < n; j++) dup |= out[j] == vi;
-    if (dup) continue;
-    if (n == VER_MAX_ARMS) { *whole = 0; break; }
-    out[n++] = vi;
+  if (all) ns = 0;
+  if (nh > 1) {
+    /* (an interval of the span with no version, after a removal: an instance
+       made there runs no initialize of the program's) */
+    for (int j = 0; j < ns; j++)
+      if (!ds[j]) *whole = 0;
+    for (int i = 0; i < nh; i++) {
+      int met = all;
+      for (int j = 0; j < ns && !met; j++) met = ds[j] == hv[i].v;
+      if (met && !new_inits_add(c, ci, hv[i].v, out, &n)) *whole = 0;
+    }
+  }
+  for (int j = 0; j < ns; j++) {
+    int held = !ds[j];
+    for (int i = 0; i < nh && !held; i++) held = hv[i].v == ds[j];
+    if (!held && !new_inits_add(c, ci, ds[j], out, &n)) *whole = 0;
   }
   return n;
 }

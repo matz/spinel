@@ -374,8 +374,7 @@ int new_sets_ivar(Compiler *c, int k, const char *ivn) {
   NF f;
   memset(&f, 0, sizeof f);
   f.c = c; f.nt = c->nt; f.rj = elab_return_jumps(c); f.leaf = k;
-  int mi = call_target(c, -1, k, "initialize", 0, NULL);
-  return mi >= 0 && c->scopes[mi].body >= 0 && nf_ivar_def_list(&f, c->scopes[mi].body, ivn, mi, 0);
+  return nf_init_sets(&f, k, ivn);
 }
 
 /* A write of ivar `ivn` into an instance of class k may store nil: a write

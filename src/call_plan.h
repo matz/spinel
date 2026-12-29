@@ -2344,6 +2344,11 @@ typedef struct PolyPlan_s {
   PolyArm *arm;
 } PolyPlan;
 
+/* Does the program open again, with the name, the builtin class whose own loop a poly dispatch called with a block
+   runs ahead of its switch (Array's each_index, Integer's times, String's each_char and its like)? The switch has the
+   arm of its method then, and that loop is left out. */
+int cplan_iter_arm_reopened(Compiler *c, int id, const char *name);
+
 /* The user-class arms of a call on a poly receiver, with or without
    arguments, the Object reopening's default arm, and how the receiver is
    held and keyed (the plan's slice of emit_poly_method_dispatch so far).

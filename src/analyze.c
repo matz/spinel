@@ -20632,12 +20632,88 @@ static int demr_runs_to_a_args(Compiler *c, int id) {
 static int demr_finite_enum_source(Compiler *c, NodeTable *nt, int recv) {
   return demr_finite_enum_source_at(c, nt, recv, 0);
 }
-/* Is n a Range literal with an end that is no Float (Float::INFINITY among them)? */
-static int demr_range_node_ends(Compiler *c, NodeTable *nt, int n) {
-  while (n >= 0 && nt_kind(nt, n) == NK_ParenthesesNode) { int b = nt_ref(nt, n, "body"), bn = 0; const int *bv = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL; n = bn == 1 ? bv[0] : -1; }
-  if (n < 0 || nt_kind(nt, n) != NK_RangeNode) return 0;
-  int hi = nt_ref(nt, n, "right");
-  return hi >= 0 && !infer_end_is_float_inf(c, hi) && infer_type(c, hi) != TY_FLOAT && infer_type(c, hi) != TY_POLY;
+static int an_range_shape_node(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  n = nt_paren_single(nt, n);
+  if (n >= 0 && nt_kind(nt, n) != NK_RangeNode) n = local_sole_range_scoped(c, n);
+  return (n >= 0 && nt_kind(nt, n) == NK_RangeNode) ? n : -1;
+}
+/* May Range endpoint ep be nil (missing, literal nil, nil/poly/unknown type,
+   nullable int, conditional with a nil branch, or a local with a nil write)? */
+static int demr_range_end_may_be_nil(Compiler *c, const NodeTable *nt, int ep, int depth) {
+  if (ep < 0 || depth > 8) return 1;
+  NodeKind k = nt_kind(nt, ep);
+  if (k == NK_NilNode) return 1;
+  if (k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode) return 0;
+  if (k == NK_ParenthesesNode || k == NK_StatementsNode) {
+    int body = k == NK_StatementsNode ? ep : nt_ref(nt, ep, "body");
+    if (body < 0) return 1;
+    if (nt_kind(nt, body) != NK_StatementsNode) return demr_range_end_may_be_nil(c, nt, body, depth + 1);
+    int n = 0; const int *b = nt_arr(nt, body, "body", &n);
+    return n == 0 || demr_range_end_may_be_nil(c, nt, b[n - 1], depth + 1);
+  }
+  if (k == NK_BeginNode) {
+    int el = nt_ref(nt, ep, "else_clause");
+    if (demr_range_end_may_be_nil(c, nt, el >= 0 ? el : nt_ref(nt, ep, "statements"), depth + 1)) return 1;
+    for (int rc = nt_ref(nt, ep, "rescue_clause"), d = 0; rc >= 0; rc = nt_ref(nt, rc, "subsequent"), d++) {
+      if (d >= 64 || demr_range_end_may_be_nil(c, nt, nt_ref(nt, rc, "statements"), depth + 1)) return 1;
+    }
+    return 0;
+  }
+  if (k == NK_RescueModifierNode) {
+    return demr_range_end_may_be_nil(c, nt, nt_ref(nt, ep, "expression"), depth + 1) ||
+           demr_range_end_may_be_nil(c, nt, nt_ref(nt, ep, "rescue_expression"), depth + 1);
+  }
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    int st = nt_ref(nt, ep, "statements");
+    int el = nt_ref(nt, ep, k == NK_IfNode ? "subsequent" : "else_clause");
+    if (el < 0 && k == NK_IfNode) el = nt_ref(nt, ep, "else_clause");
+    return demr_range_end_may_be_nil(c, nt, st, depth + 1) || demr_range_end_may_be_nil(c, nt, el, depth + 1);
+  }
+  if (k == NK_ElseNode) return demr_range_end_may_be_nil(c, nt, nt_ref(nt, ep, "statements"), depth + 1);
+  TyKind t = infer_type(c, ep);
+  if (t == TY_NIL || t == TY_UNKNOWN || nullable_int_value(c, ep)) return 1;
+  if (k == NK_LocalVariableReadNode) {
+    const char *ln = nt_str(nt, ep, "name");
+    Scope *ls = ln ? comp_scope_of(c, ep) : NULL;
+    LocalVar *lv = ls ? scope_local(ls, ln) : NULL;
+    if (!lv || lv->nullable_int || lv->box_nullable || lv->nil_passed || lv->or_written || lv->maybe_unset) return 1;
+    if (lv->is_param || lv->is_block_param) return t == TY_POLY;
+    int si = (int)(ls - c->scopes), saw = 0;
+    for (int w = comp_lvw_first_sc(c, si, ln); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      NodeKind wk = nt_kind(nt, w);
+      const char *wn = nt_str(nt, w, "name");
+      if (!comp_is_local_write(wk) || !wn || !sp_streq(wn, ln) || comp_scope_of(c, w) != ls) continue;
+      saw = 1;
+      if (wk == NK_LocalVariableOperatorWriteNode) {
+        TyKind wt = infer_type(c, w);
+        int int_op = wt == TY_INT || wt == TY_BIGINT || (wt == TY_POLY && an_range_end_integer(c, ep));
+        if (!int_op || nullable_int_value(c, w)) return 1;
+        if (demr_range_end_may_be_nil(c, nt, nt_ref(nt, w, "value"), depth + 1)) return 1;
+        continue;
+      }
+      if (wk != NK_LocalVariableWriteNode || demr_range_end_may_be_nil(c, nt, nt_ref(nt, w, "value"), depth + 1))
+        return 1;
+    }
+    return !saw || (t == TY_POLY && !an_range_end_integer(c, ep));
+  }
+  return t == TY_POLY;
+}
+/* Is n a Range literal (or a local assigned one) with both ends present and finite (neither nil nor Float / Float::INFINITY)? */
+int an_range_node_ends(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  n = an_range_shape_node(c, n);
+  if (n < 0) return 0;
+  int lo = nt_ref(nt, n, "left"), hi = nt_ref(nt, n, "right");
+  if (demr_range_end_may_be_nil(c, nt, lo, 0) || demr_range_end_may_be_nil(c, nt, hi, 0)) return 0;
+  TyKind ht = infer_type(c, hi);
+  if (infer_end_is_float_inf(c, hi) || ht == TY_FLOAT) return 0;
+  if (ht == TY_POLY && !an_range_end_integer(c, hi)) return 0;
+  return 1;
+}
+int an_range_shape_may_be_open(Compiler *c, int recv) {
+  int rn = an_range_shape_node(c, recv);
+  return rn >= 0 && !an_range_node_ends(c, rn);
 }
 static int demr_finite_enum_source_at(Compiler *c, NodeTable *nt, int recv, int depth) {
   if (depth > 4) return 0;
@@ -20664,19 +20740,27 @@ static int demr_finite_enum_source_at(Compiler *c, NodeTable *nt, int recv, int 
     int wac = 0;
     if (ra >= 0) nt_arr(nt, ra, "arguments", &wac);
     if (wac != (rn[5] == 'w' ? 0 : 1)) return 0;
-    return demr_finite_walk(c, nt, src, depth) || demr_range_node_ends(c, nt, src);
+    return demr_finite_walk(c, nt, src, depth) || an_range_node_ends(c, src);
   }
-  if (!rn || src < 0 || ra >= 0) return 0;
+  if (!rn || src < 0) return 0;
   TyKind st = infer_type(c, src);
+  /* String#each_line with an explicit separator or chomp: ends. */
+  if (sp_streq(rn, "each_line") && st == TY_STRING) {
+    if (ra < 0) return 1;
+    int lac = 0;
+    const int *lav = nt_arr(nt, ra, "arguments", &lac);
+    return string_line_args(c, lac, lav);
+  }
+  if (ra >= 0) return 0;
   /* (only an Array has an each_index, unless the program defines one) */
   if (sp_streq(rn, "each_index"))
     return ty_is_array(st) || nt_kind(nt, src) == NK_ArrayNode || (st == TY_POLY && !an_user_defines_method(c, "each_index"));
-  if (sp_streq(rn, "each_line") || sp_streq(rn, "each_char") || sp_streq(rn, "each_byte") ||
+  if (sp_streq(rn, "each_char") || sp_streq(rn, "each_byte") ||
       sp_streq(rn, "each_codepoint") || sp_streq(rn, "each_grapheme_cluster"))
     return st == TY_STRING;
   if (sp_streq(rn, "each") || sp_streq(rn, "each_entry")) {
-    /* (an end that may be Float::INFINITY, written or held in a Float, is not one that ends) */
-    if (nt_kind(nt, src) == NK_RangeNode) return demr_range_node_ends(c, nt, src);
+    /* (an end that may be nil or Float::INFINITY, or a missing/nil begin, is not a finite range) */
+    if (an_range_node_ends(c, src)) return 1;
     return st == TY_INT_ARRAY || st == TY_FLOAT_ARRAY || st == TY_STR_ARRAY || st == TY_POLY_ARRAY || ty_is_hash(st);
   }
   return 0;

@@ -1006,7 +1006,7 @@ typedef struct {
 } sp_glob_pat;
 static int sp_glob_sorted = 1;   /* sort: false turns the per-directory sort off */
 typedef int (*sp_brace_fn)(const char *pattern, void *ctx);
-static int sp_brace_expand(const char *pattern, int escape, int unclosed_fails, sp_brace_fn each, void *ctx);
+static int sp_brace_expand(const char *pattern, int escape, sp_brace_fn each, void *ctx);
 
 typedef struct { size_t off; unsigned char dtype; } sp_glob_ent;
 static SP_TLS const char *sp_glob_sort_arena = NULL;
@@ -1017,8 +1017,9 @@ static int sp_glob_ent_cmp(const void *x, const void *y) {
 
 /* Whether a component holds a brace an escape does not take */
 static int sp_glob_has_brace(const char *comp) {
+  int escape = !(sp_glob_flags & SP_FNM_NOESCAPE);
   for (const char *p = comp; *p; p++) {
-    if (*p == '\\' && p[1]) { p++; continue; }
+    if (escape && *p == '\\' && p[1]) { p++; continue; }
     if (*p == '{') return 1;
   }
   return 0;
@@ -1030,17 +1031,20 @@ static int sp_glob_has_brace(const char *comp) {
    separator follows is recursive, and recursive stars in a row are one.
    Answers 0 when the pattern has more components than the walk holds. */
 static int sp_glob_parse(char *buf, sp_glob_pat *g) {
+  int escape = !(sp_glob_flags & SP_FNM_NOESCAPE);
   g->ncomp = 0;
   g->dir_only = 0;
   char *p = buf;
   while (*p) {
     char *q = p;
-    int open = 0;
+    int bnest = 0, in_br = 0;
     for (; *q; q++) {
-      if (*q == '\\' && q[1]) { q++; continue; }
-      if (*q == '[' || *q == '{') open = 1;
-      else if (*q == ']' || *q == '}') open = 0;
-      else if (*q == '/' && !open) break;
+      if (escape && *q == '\\' && q[1]) { q++; continue; }
+      if (*q == '{') bnest++;
+      else if (*q == '}' && bnest > 0) bnest--;
+      else if (*q == '[') in_br = 1;
+      else if (*q == ']') in_br = 0;
+      else if (*q == '/' && !bnest && !in_br) break;
     }
     int sep = *q == '/';
     *q = 0;
@@ -1136,7 +1140,7 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
     if (g->dir_only) rest[pos++] = '/';
     rest[pos] = '\0';
     sp_glob_brace_ctx b = { g, fsdir, outpath, skipdot, known };
-    (void)sp_brace_expand(rest, 1, 0, sp_glob_brace_each, &b);
+    (void)sp_brace_expand(rest, !(sp_glob_flags & SP_FNM_NOESCAPE), sp_glob_brace_each, &b);
     free(rest);
     return;
   }
@@ -1246,7 +1250,7 @@ static void sp_glob_helper(const sp_glob_pat *g, const char *fsdir, const char *
         sp_glob_fold = fold;
         if (g->brace[q]) {
           sp_glob_brace_name bn = { name };
-          if (sp_brace_expand(g->comps[q], 1, 0, sp_glob_brace_match, &bn) && !sp_glob_bad) next |= 1ULL << (q + 1);
+          if (sp_brace_expand(g->comps[q], !(sp_glob_flags & SP_FNM_NOESCAPE), sp_glob_brace_match, &bn) && !sp_glob_bad) next |= 1ULL << (q + 1);
         }
         else if (sp_glob_comp_match(g->comps[q], name)) next |= 1ULL << (q + 1);
       }
@@ -1373,11 +1377,10 @@ static void sp_dir_glob_one(const char *pattern, const char *base, sp_StrArray *
    in turn; a nonzero answer from it stops the expansion and is the answer.
    Dir.glob collects from every alternative, File.fnmatch with FNM_EXTGLOB
    stops at the first that matches. */
-/* `escape` is whether a backslash escapes (FNM_NOESCAPE turns it off for
-   File.fnmatch). A "{" that never closes: Dir.glob matches the pattern as
-   it is, File.fnmatch (`unclosed_fails`) answers no match, as CRuby's
-   brace expansion never reaches its matcher then. */
-static int sp_brace_expand(const char *pattern, int escape, int unclosed_fails, sp_brace_fn each, void *ctx) {
+/* `escape` is whether a backslash escapes (FNM_NOESCAPE turns it off).
+   An unclosed "{" returns 0 so Dir.glob and File.fnmatch return no match,
+   matching CRuby's brace expansion. */
+static int sp_brace_expand(const char *pattern, int escape, sp_brace_fn each, void *ctx) {
   const char *open = NULL;
   int nest = 0;
   for (const char *q = pattern; *q; q++) {
@@ -1391,7 +1394,7 @@ static int sp_brace_expand(const char *pattern, int escape, int unclosed_fails, 
     if (*q == '{') nest++;
     else if (*q == '}') { nest--; if (nest == 0) { close = q; break; } }
   }
-  if (!close) return unclosed_fails ? 0 : each(pattern, ctx);
+  if (!close) return 0;
   size_t prelen = (size_t)(open - pattern), postlen = strlen(close + 1);
   const char *alt = open + 1;
   nest = 0;
@@ -1406,7 +1409,7 @@ static int sp_brace_expand(const char *pattern, int escape, int unclosed_fails, 
       memcpy(expanded, pattern, prelen);
       memcpy(expanded + prelen, alt, altlen);
       memcpy(expanded + prelen + altlen, close + 1, postlen + 1);
-      int r = sp_brace_expand(expanded, escape, unclosed_fails, each, ctx);
+      int r = sp_brace_expand(expanded, escape, each, ctx);
       free(expanded);
       if (r) return r;
       alt = q + 1;
@@ -1427,7 +1430,7 @@ static int sp_dir_glob_each(const char *pattern, void *ctx) {
 static void sp_dir_glob_braces(const char *pattern, const char *base, sp_StrArray *a) {
   if (pattern[0] != '{') { sp_dir_glob_one(pattern, base, a); return; }
   sp_glob_ctx g = { base, a };
-  (void)sp_brace_expand(pattern, 1, 0, sp_dir_glob_each, &g);
+  (void)sp_brace_expand(pattern, !(sp_glob_flags & SP_FNM_NOESCAPE), sp_dir_glob_each, &g);
 }
 
 /* Dir.glob(pattern, base: dir) */
@@ -5520,7 +5523,7 @@ sp_bool sp_file_fnmatch(const char *pat, const char *path, sp_int flags) { sp_fi
     sp_fnm_ctx f = { path, fl };
     /* the expansion's buffers are freed before the matcher's error is raised */
     sp_glob_start();
-    int r = sp_brace_expand(pat, !(fl & SP_FNM_NOESCAPE), 1, sp_fnm_each, &f);
+    int r = sp_brace_expand(pat, !(fl & SP_FNM_NOESCAPE), sp_fnm_each, &f);
     sp_glob_finish();
     return r != 0;
   }

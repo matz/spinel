@@ -32881,7 +32881,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   LoadRecord *r = c->lrec;
   const LrDef *d = NULL;
   int feat = v->vis;   /* the feature hook's event (lr_mix_event): spliced, or left alone */
-  if (feat && (v->cls < 0 || v->mod < 0)) return 0;
+  if (feat && ((v->cls < 0 && v->cls != LR_MAIN) || v->mod < 0)) return 0;
   if (v->cls == LR_UNKNOWN_CLASS && v->mod >= 0 && v->mod < c->nclasses) {
     /* Explicit-receiver mixin on an autoloaded receiver not yet walked:
        dispatch `M.__send__(:hook, Recv)` when M's hook is live at p. */
@@ -32957,8 +32957,11 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   int body_site = dm ? (frame >= 0 && dm->recv < 0 &&
                         (nt_kind(nt, frame) == NK_ClassNode || nt_kind(nt, frame) == NK_ModuleNode || lr_frame_builder(nt, frame)))
                      : lr_mixin_body_site(nt, node, frame);
-  int body_splice = !is_main && (is_sclass || body_site);
-  if (body_splice && !is_builder && !is_sclass) {
+  /* (a top-level `extend M`: extend_object's body runs in its place, main its base) */
+  int main_splice = main_ext && feat;
+  int body_splice = main_splice || (!is_main && (is_sclass || body_site));
+  if (main_splice) body_cls_node = lr_made(nt, node, "SelfNode");
+  else if (body_splice && !is_builder && !is_sclass) {
     body_cls_node = class_def_path(nt, frame);
     if (body_cls_node < 0 || !nt_is_const_ref_kind(nt_kind(nt, body_cls_node))) {
       if (feat && hb >= 0 && param && !is_main) lr_feat_scan_unproven_deps(r, nt, hb, v->cls, node, param);

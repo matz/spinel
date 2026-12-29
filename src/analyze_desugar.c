@@ -47399,6 +47399,7 @@ static void bec_collect_poly_arms(Compiler *c, const NodeTable *nt, int id, BecS
     }
     if (k >= c->nclasses) break;
     if (c->classes[k].is_native_class || is_enumerable_module_name(c->classes[k].name)) continue;
+    if (bounded && !in_copy && cls_fact_excludes(c, s->recv, k)) continue;   /* (no object of the class reaches the call) */
     int defines = comp_poly_arm_defines_n(c, k, s->qn, s->an) ||
                   (s->an == 0 && call_attr_target(c, id, k, s->qn, CT_ATTR, NULL));
     if (root_behind && enum_behind_root(c, k)) { s->root_def |= defines; continue; }

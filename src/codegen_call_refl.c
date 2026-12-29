@@ -118,6 +118,20 @@ void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv,
   r->vis_mask = refl_vis_mask(pub, prot, priv);
   mtab_build_enter(c);
   cplan_list_candidates(c, ci, with_modules ? 0 : CT_OWN, refl_cand_note, &n);
+  /* (a word over an inherited method or a module's: the name is the class's own once the word has run, and only its
+     cells tell that, refl_name_cells) */
+  const ClassInfo *k = &c->classes[ci];
+  CplanCells cs;
+  for (int i = 0; !with_modules && r->at && i < k->nvis; i++)
+  {
+    const char *nm = k->vis_names[i];
+    int v;
+    if (cplan_own_word_cells(c, r->at - 1, ci, nm, r->vis_mask, &cs)) refl_note(r, nm, 1);
+    /* (an unconditional word placed ahead of the list has no cell: the record answers) */
+    else if (cplan_word_on_unowned(c, ci, nm) && (v = elab_word_vis_before(c, ci, nm, r->at - 1)) >= 0 &&
+             refl_note(r, nm, refl_vis_wanted(v, pub, prot, priv)))
+      r->show[r->n - 1] |= REFL_OWN;
+  }
   mtab_build_leave(c);
 }
 /* main's defs, Object's methods: private until a word makes them public, as the root lookup has them where the
@@ -363,6 +377,10 @@ void refl_class_private_methods(Compiler *c, int ci, ReflNames *r) {
    visibility, so the table's, which the list shows the name by otherwise, is not asked */
 static int refl_name_cells(Compiler *c, const ReflNames *r, int i, CplanCells *cs, int *guarded) {
   int ac = refl_at_cls(c, r, i);
+  *guarded = 0;
+  if (r->at && r->vis_mask && (r->at_side & CT_OWN) && !(r->at_side & CT_CMETHOD) && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&
+      cplan_own_word_cells(c, r->at - 1, ac, r->v[i], r->vis_mask, cs))
+    return 1;
   *guarded = r->at && r->vis_mask && !(r->at_side & CT_CMETHOD) && !(r->show[i] & REFL_OWN) &&
              cplan_guarded_presence(c, ac, r->v[i], (r->at_side & CT_OWN) != 0, cs);
   if (!r->at || *guarded || (r->show[i] & (REFL_ROW | REFL_OWN))) return 0;

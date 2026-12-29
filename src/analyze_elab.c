@@ -38367,7 +38367,7 @@ static int lr_mixed_at_creation(Compiler *c, int k, int mod, const LrDef *v) {
 /* An aliased constructor can create an object before the first
    construction lr_rta recognizes. Use the statements' run counts as
    well, including any inherited hook on the header itself. */
-int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
+static int lr_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
   const LrDef *v = ev->v;
   if (v->may || (v->kind != LR_DEF && v->kind != LR_READER && v->kind != LR_ALIAS)) return 0;
   /* (early counts the instances of the classes below too, so a version a superclass's body makes serves them; where
@@ -38391,6 +38391,12 @@ int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
   /* (a later body of the class serves as its first does where it runs whole and no instance exists yet) */
   return (head->node == c->classes[cls].def_node || (v->early && !head->partial)) &&
          nt_kind(c->nt, head->node) == NK_ClassNode && head->nrun == s->nrun;
+}
+int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev) {
+  int framed = elab_plan_enter(c, ev->v->node);   /* (a pass that asks between the methods it makes: one map for all) */
+  int at = lr_version_at_creation(c, cls, ev);
+  if (framed) elab_plan_leave(c);
+  return at;
 }
 /* What code may ask a class about its mixins, for lr_asked_settle: the names of the program's methods that reach such
    a question, by the names they call. One walk of the program makes the calls' edges (called name -> the name of the

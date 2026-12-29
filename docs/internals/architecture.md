@@ -479,9 +479,11 @@ already answers, or should:
 
 ## Measuring remaining emission work
 
-`make arch-kpi-report` shows source counts, their ceilings and the files
-with the most occurrences. Run `make arch-kpi-check` to check the ceilings
-in `tools/arch_kpi.baseline`. Both are standalone checks.
+`make arch-kpi-check` runs in `gate-props` and enforces the 17 bypass and
+legacy ceilings in `tools/arch_kpi.baseline`. `make arch-kpi-report` shows
+all 20 source counts, their ceilings and the files with the most occurrences,
+including the three report-only indicators (`cg_repr_as_ty`, `cg_view_push`
+and `cg_view_bind`).
 The following counters cover `src/codegen*.c`.
 
 - `cg_settled` counts direct reads through `comp_ntype_settled`.

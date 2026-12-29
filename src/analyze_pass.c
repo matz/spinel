@@ -9691,6 +9691,31 @@ static int ivar_hash_declared(Compiler *c, int cls, const char *nm, HashDeclWalk
   }
   return 0;
 }
+/* Count expanded elements up to the requested position. An unknown
+   length cannot establish a declaration for any following element.
+   Bound repeated expansion of self-referential or shared arrays. */
+static int hash_decl_element(Compiler *c, const int *ev, int en, int *at, int *budget) {
+  const NodeTable *nt = c->nt;
+  for (int i = 0; i < en && *at >= 0; i++) {
+    if (nt_kind(nt, ev[i]) != NK_SplatNode) {
+      if ((*at)-- == 0) return ev[i];
+      continue;
+    }
+    int expr = nt_ref(nt, ev[i], "expression");
+    if (expr < 0 || --*budget < 0) { *at = -1; break; }
+    ContainerLiterals lits = { .or_writes = 1 };
+    container_literals(c, expr, &lits, 0);
+    int found = -1;
+    if (lits.count == 1 && nt_kind(nt, lits.items[0]) == NK_ArrayNode) {
+      int n = 0;
+      const int *items = nt_arr(nt, lits.items[0], "elements", &n);
+      found = hash_decl_element(c, items, n, at, budget);
+    } else *at = -1;
+    free_container_literals(&lits);
+    if (found >= 0) return found;
+  }
+  return -1;
+}
 /* A splat can supply a declared Hash through an Array held in a local.
    Use the element at the layout's index, or ask the gather which elements
    can reach the parameter after expanding this literal. */
@@ -9709,7 +9734,11 @@ static void hash_decl_splat(Compiler *c, Scope *m, const int *av, const ArgLayou
       if (!en) continue;
       if (!L->gather || (L->from[pi] == ARG_ELEM && !nt_argv_has_splat(nt, av, s))) {
         int at = L->arg[pi] - (L->gather ? s : 0);
-        if (at >= 0 && at < en) hash_decl_add(c, w, ev[at]);
+        if (at >= 0 && nt_argv_has_splat(nt, ev, en)) {
+          int budget = HAND_ON_LEVELS;
+          int item = hash_decl_element(c, ev, en, &at, &budget);
+          if (item >= 0) hash_decl_add(c, w, item);
+        } else if (at >= 0 && at < en) hash_decl_add(c, w, ev[at]);
         continue;
       }
       int n = L->pos_argc - 1 + en;
@@ -9796,6 +9825,11 @@ static int boxed_may_be_word(Compiler *c, int v, TyKind side) {
   int fit = 0, how = side == TY_INT && v >= 0 ? boxed_store_of(c, v, &fit) : BOXED_STORE_NONE;
   return side == TY_INT && (how != BOXED_STORE_KIND || fit == TY_INT);
 }
+static int declared_store_side(Compiler *c, int node, TyKind actual, TyKind side) {
+  if (actual == TY_BIGINT) return side == TY_INT;
+  if (actual == TY_POLY) return boxed_may_be_word(c, node, side);
+  return actual == side;
+}
 /* Record index-write widening on a typed hash method parameter `lv`. */
 static int iwcu_param_hash_store(Compiler *c, Scope *lsc, LocalVar *lv, const IwcuStore *st) {
   TyKind kt = st->kt, vt = st->vt;
@@ -9813,8 +9847,8 @@ static int iwcu_param_hash_store(Compiler *c, Scope *lsc, LocalVar *lv, const Iw
   /* A literal shift can reach the store as a Bignum directly, without
      passing through a boxed slot. Check it at the store as well. */
   if (g_promote_mode && !st->is_merge && !lv->push_widened && (kt == TY_BIGINT || vt == TY_BIGINT) &&
-      (kt == TY_BIGINT ? ty_hash_key(lv->type) == TY_INT : kt == ty_hash_key(lv->type)) &&
-      (vt == TY_BIGINT ? ty_hash_val(lv->type) == TY_INT : vt == ty_hash_val(lv->type)) &&
+      declared_store_side(c, st->knode, kt, ty_hash_key(lv->type)) &&
+      declared_store_side(c, st->vnode, vt, ty_hash_val(lv->type)) &&
       param_may_hold_declared_hash(c, lsc, lv->name)) return 0;
   if (!st->is_merge && (kt == TY_POLY || vt == TY_POLY)) {
     TyKind own = lv->type;
@@ -25875,7 +25909,12 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
            refused in codegen as unemittable. */
         if (at == TY_VOID) at = TY_POLY;
         /* a signature's parameter keeps its type, and still types the
-           empty `{}` it is handed */
+           empty `{}` it is handed; a seeded PolyPolyHash or Array[untyped]
+           widens the caller's container at its source, matching positionals */
+        if (p->rbs_seeded && (p->rbs_type != TY_UNKNOWN ? p->rbs_type : p->type) == TY_POLY_POLY_HASH &&
+            ty_is_hash(at) && at != TY_POLY_POLY_HASH)
+          changed |= widen_arg_hash(c, val);
+        changed |= widen_seeded_array_arg(c, p, val);
         changed |= param_seed_takes_bigint(p, at);
         /* (a keyword a store through it widened takes any Array or Hash argument as the general one, and widens
            the caller's where it is built, as the positional binding does: the store went into a copy, or raised
@@ -38089,7 +38128,7 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       int bdflt = rt0 == TY_POLY &&
                   (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
                    is_hash_merge_bang(name) || sp_streq(name, "merge") ||
-                   (is_scan_name(name) && nt_ref(nt, id, "block") >= 0));
+                   ((is_scan_name(name) || sp_streq(name, "match")) && nt_ref(nt, id, "block") >= 0));
       { TyKind byt[4];
         if (rt0 == TY_POLY && !bdflt && (ty_block_yield(TY_POLY_ARRAY, name, byt, 4) > 0 ||
                                          ty_block_yield(TY_POLY_POLY_HASH, name, byt, 4) > 0))
@@ -38950,7 +38989,7 @@ static TyKind ibp_iter_elem_type(Compiler *c, const NodeTable *nt, int id, int b
     return TY_STRING;
   if (rt == TY_STRING && (sp_streq(name, "each_byte") || sp_streq(name, "bytes") || sp_streq(name, "codepoints")))
     return TY_INT;
-  if (rt == TY_POLY && is_scan_name(name) && an_poly_scan_block_builtin(c, id)) return TY_POLY;
+  if (rt == TY_POLY && is_scan_name(name) && an_poly_str_block_builtin(c, id)) return TY_POLY;
   if (rt == TY_STRING && sp_streq(name, "scan")) {
     TyKind scan_pt = scan_block_param_type(c, id);
     if (scan_pt == TY_POLY_ARRAY && block_param_name(c, block, 1)) {

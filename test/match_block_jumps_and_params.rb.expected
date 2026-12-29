@@ -1,0 +1,28 @@
+1
+"b"
+1
+"b"
+[["a", [], 0], :step, 1, :step, ["a", [], 2], :step]
+[["c", [], 0], :step, 1, :step, ["c", [], 2], :step]
+:early
+nil
+7
+"a"
+"a"
+#<MatchData "a">
+#<MatchData "a">
+#<MatchData "a">
+false
+NoMethodError: undefined method 'match' for nil
+NoMethodError: undefined method 'match' for an instance of Integer
+#<MatchData "a">
+#<MatchData "a">
+TypeError: no implicit conversion of Regexp into String
+["a", "b", "c", "d", "e"]
+["az", "ba", "bb"]
+[1, "a", "b"]
+true
+true
+false
+true
+no implicit conversion of Integer into String

@@ -399,6 +399,8 @@ typedef struct CgLoopState {
      lazy stage's, emit_lazy_pipeline_expr), or -1 */
   int         ljump_block;
   int         enum_item_empty_tmp;
+  const char *step_param;   /* a forwarded block's `|v|` bound to a whole step (fwd_step), and the temp that says */
+  int         step_tmp;     /* whether the walked receiver's steps pack several values (sp_poly_yields_pair) */
 } CgLoopState;
 
 typedef struct {
@@ -1414,7 +1416,6 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
 
 /* ---- forward decls ---- */
 
-int emit_bm_flat_args(Compiler *c, const int *argv, int argc, Buf *b);
 int is_builtin_reopen(const char *name);
 /* the builtin class a top-level reopening continues the superclass chain of, or 0 */
 int reopened_builtin_chain_id(Compiler *c, int ci);
@@ -2769,6 +2770,7 @@ void emit_own_class_alloc(Compiler *c, int id, int base, Buf *b);
 void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out);
 void refuse_copied_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind at);
 void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, TyKind pt);
+void refuse_copied_hash_arg(Compiler *c, Scope *m, int idx, int provided);
 int declare_default_locals(Compiler *c, Scope *m, int dnode);
 int arg_wants_root(Compiler *c, TyKind pt, int provided);
 int boxed_arg_wants_root(Compiler *c, int node);   /* codegen_call_class.c */
@@ -3050,6 +3052,10 @@ void emit_block_arg_check_staged(Compiler *c, int id, Buf *b);   /* codegen_call
    only reads or the arguments run nothing; 0 where both act. Nothing for one checked ahead already
    (emit_call_non_proc_block). */
 int emit_ignored_block_arg(Compiler *c, int id, Buf *b);   /* codegen_call.c */
+/* Hold the `&` argument `block` of a call as a rooted Proc temp inside the
+   call's expression, and answer the temp. An inlined body can resolve it to a
+   literal, a real proc parameter or no block at all (a NULL temp). */
+int emit_block_proc_temp(Compiler *c, int block, Buf *b);   /* codegen_call.c */
 void emit_block_given_test(Compiler *c, int id, Buf *b);   /* block_given?'s answer as a C condition (codegen_call_kernel.c) */
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
@@ -4015,6 +4021,13 @@ int emit_inline_expr(Compiler *c, int id, Buf *b);
 void emit_fresh_str_elem_param(Compiler *c, int block, const char *param, const char *local,
                                const char *bytes, Buf *b);
 void emit_str_elem_param(Compiler *c, int block, const char *param, const char *local, const char *element, Buf *b);
+/* Bind the one value a builtin yields, C text `value` of the given type, to
+   the block's parameters: a first parameter `param` (`orig` as the program
+   spells it), a rest, or whatever else the block takes. A numeric walk's
+   value is one number even when the slot is boxed (a Rational, a wide
+   Integer, or a step with runtime-dependent types). */
+void emit_scalar_member(Compiler *c, int block, const char *orig, const char *param,
+                        TyKind type, const char *value, Buf *b, int indent);
 void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig, const char *p0_ren, TyKind src_type, const char *src_expr, Buf *b, int indent);
 void emit_loop_body(Compiler *c, int body, Buf *b, int indent);
 int emit_iteration_stmt(Compiler *c, int id, Buf *b, int indent);

@@ -28969,6 +28969,200 @@ static const char *body_host_words(const NodeTable *nt, int host) {
   return k == NK_LambdaNode ? "in a lambda" : k == NK_BlockNode ? "in a block" : k == NK_PostExecutionNode ? "in an END block" :
          "in a method body";
 }
+static int body_definer_other_scope(const NodeTable *nt, const Scope *o, const char *name,
+                                    int is_cm, long long fl, long long ln, long long co) {
+  int dn = o->def_node;
+  return name && o->name && sp_streq(o->name, name) && o->is_cmethod == is_cm &&
+         !o->is_proc_form && dn >= 0 &&
+         (nt_int(nt, dn, "node_file", 0) != fl || nt_int(nt, dn, "node_line", 0) != ln ||
+          nt_int(nt, dn, "node_col", -1) != co);
+}
+
+typedef struct {
+  const char **names;
+  unsigned char **vis;
+  int nnames;
+  int cap_names;
+  int nclasses;
+  int *cls_head;
+  int *scope_next;
+} BodyDefModVis;
+
+static void body_def_mod_vis_init(BodyDefModVis *mv, const Compiler *c, int dsm) {
+  memset(mv, 0, sizeof *mv);
+  mv->nclasses = c->nclasses;
+  mv->cls_head = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  for (int i = 0; i < c->nclasses; i++) mv->cls_head[i] = -1;
+  mv->scope_next = sp_xmalloc(sizeof(int) * (size_t)c->nscopes);
+  mv->scope_next[0] = -1;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *o = &c->scopes[s];
+    int cid = o->class_id;
+    if (cid >= 0 && cid < c->nclasses && !o->is_proc_form && o->def_node >= 0 && o->name &&
+        (dsm || o->is_cmethod == 0)) {
+      mv->scope_next[s] = mv->cls_head[cid];
+      mv->cls_head[cid] = s;
+    } else {
+      mv->scope_next[s] = -1;
+    }
+  }
+}
+
+static void body_def_mod_vis_free(BodyDefModVis *mv) {
+  for (int i = 0; i < mv->nnames; i++) free(mv->vis[i]);
+  free(mv->names);
+  free(mv->vis);
+  mv->names = NULL;
+  mv->vis = NULL;
+  mv->nnames = 0;
+  mv->cap_names = 0;
+  free(mv->cls_head);
+  free(mv->scope_next);
+  mv->cls_head = NULL;
+  mv->scope_next = NULL;
+}
+
+static int body_definer_class_has_scope(const Compiler *c, const BodyDefModVis *mv, int cid,
+                                        const char *name, int is_cm, long long fl, long long ln,
+                                        long long co) {
+  if (cid < 0 || cid >= mv->nclasses) return 0;
+  const NodeTable *nt = c->nt;
+  for (int s = mv->cls_head[cid]; s >= 0; s = mv->scope_next[s]) {
+    if (body_definer_other_scope(nt, &c->scopes[s], name, is_cm, fl, ln, co)) return 1;
+  }
+  return 0;
+}
+
+static int body_def_mod_mark(BodyDefModVis *mv, int mod_id, const char *name) {
+  if (mod_id < 0 || mod_id >= mv->nclasses || !name) return 0;
+  int ni = -1;
+  for (int i = 0; i < mv->nnames; i++)
+    if (sp_streq(mv->names[i], name)) { ni = i; break; }
+  if (ni < 0) {
+    if (mv->nnames == mv->cap_names) {
+      mv->cap_names = mv->cap_names ? mv->cap_names * 2 : 16;
+      mv->names = sp_xrealloc(mv->names, sizeof(const char *) * (size_t)mv->cap_names);
+      mv->vis = sp_xrealloc(mv->vis, sizeof(unsigned char *) * (size_t)mv->cap_names);
+    }
+    ni = mv->nnames++;
+    mv->names[ni] = name;
+    mv->vis[ni] = sp_xcalloc((size_t)mv->nclasses, 1);
+  }
+  if (mv->vis[ni][mod_id]) return 0;
+  mv->vis[ni][mod_id] = 1;
+  return 1;
+}
+
+static int body_definer_mod_has_other(Compiler *c, BodyDefModVis *mv, int mod_id, const char *name,
+                                      long long fl, long long ln, long long co) {
+  if (!body_def_mod_mark(mv, mod_id, name)) return 0;
+  int cap = 32, head = 0, tail = 0;
+  int *qm = sp_xmalloc(sizeof(int) * (size_t)cap);
+  const char **qn = sp_xmalloc(sizeof(const char *) * (size_t)cap);
+  qm[tail] = mod_id;
+  qn[tail++] = name;
+  int found = 0;
+  while (head < tail && !found) {
+    int m = qm[head];
+    const char *cur = qn[head++];
+    const char *rn = comp_resolve_alias(c, m, cur);
+    if (!rn) rn = cur;
+    const char *wb = setter_base(cur);
+    const char *rwb = setter_base(rn);
+    if (comp_reader_in_chain(c, m, cur, NULL) || comp_reader_in_chain(c, m, rn, NULL) ||
+        (wb && comp_writer_in_chain(c, m, wb, NULL)) ||
+        (rwb && comp_writer_in_chain(c, m, rwb, NULL)) ||
+        body_definer_class_has_scope(c, mv, m, cur, 0, fl, ln, co) ||
+        (!sp_streq(rn, cur) && body_definer_class_has_scope(c, mv, m, rn, 0, fl, ln, co))) {
+      found = 1;
+      break;
+    }
+    const ClassInfo *mi = &c->classes[m];
+    int diff = !sp_streq(rn, cur);
+    for (int pass = 0; pass < 2; pass++) {
+      const int *mods = pass ? mi->prepended_mods : mi->included_mods;
+      int nmods = pass ? mi->nprepended_mods : mi->nincluded_mods;
+      for (int i = 0; i < nmods; i++) {
+        int sub = mods[i];
+        if (body_def_mod_mark(mv, sub, rn)) {
+          if (tail == cap) {
+            cap *= 2;
+            qm = sp_xrealloc(qm, sizeof(int) * (size_t)cap);
+            qn = sp_xrealloc(qn, sizeof(const char *) * (size_t)cap);
+          }
+          qm[tail] = sub;
+          qn[tail++] = rn;
+        }
+        if (diff && body_def_mod_mark(mv, sub, cur)) {
+          if (tail == cap) {
+            cap *= 2;
+            qm = sp_xrealloc(qm, sizeof(int) * (size_t)cap);
+            qn = sp_xrealloc(qn, sizeof(const char *) * (size_t)cap);
+          }
+          qm[tail] = sub;
+          qn[tail++] = cur;
+        }
+      }
+    }
+  }
+  free(qm);
+  free(qn);
+  return found;
+}
+
+static int body_definer_class_has_other(Compiler *c, BodyDefModVis *mv, int cid, const char *mn, int dsm,
+                                        long long fl, long long ln, long long co) {
+  const char *rn = mn;
+  const char *mwb = setter_base(mn);
+  for (int k = cid, g = 0; k >= 0 && k < c->nclasses && g <= c->nclasses; k = c->classes[k].parent, g++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (dsm) {
+      const char *next = comp_resolve_cm_alias_at(c, k, rn, NULL);
+      if (next) rn = next;
+      const char *rwb = setter_base(rn);
+      if (comp_is_sg_reader(&c->classes[k], rn) || comp_is_sg_reader(&c->classes[k], mn) ||
+          (rwb && comp_is_sg_writer(&c->classes[k], rwb)) ||
+          (mwb && comp_is_sg_writer(&c->classes[k], mwb)) ||
+          comp_sg_writer_reached(c, k, rn, NULL) || comp_sg_writer_reached(c, k, mn, NULL))
+        return 1;
+      if (body_definer_class_has_scope(c, mv, k, mn, 1, fl, ln, co) ||
+          (!sp_streq(rn, mn) && body_definer_class_has_scope(c, mv, k, rn, 1, fl, ln, co)))
+        return 1;
+      for (int e = 0; e < ci->nextended_mods; e++) {
+        int m = ci->extended_mods[e];
+        if (body_definer_mod_has_other(c, mv, m, rn, fl, ln, co) ||
+            (!sp_streq(rn, mn) && body_definer_mod_has_other(c, mv, m, mn, fl, ln, co)))
+          return 1;
+      }
+    } else {
+      const char *next = comp_resolve_alias(c, k, rn);
+      if (next) rn = next;
+      const char *rwb = setter_base(rn);
+      if (comp_reader_in_chain(c, k, rn, NULL) || comp_reader_in_chain(c, k, mn, NULL) ||
+          (rwb && comp_writer_in_chain(c, k, rwb, NULL)) ||
+          (mwb && comp_writer_in_chain(c, k, mwb, NULL)))
+        return 1;
+      if (body_definer_class_has_scope(c, mv, k, mn, 0, fl, ln, co) ||
+          (!sp_streq(rn, mn) && body_definer_class_has_scope(c, mv, k, rn, 0, fl, ln, co)))
+        return 1;
+      for (int i = 0; i < ci->nincluded_mods; i++) {
+        int m = ci->included_mods[i];
+        if (body_definer_mod_has_other(c, mv, m, rn, fl, ln, co) ||
+            (!sp_streq(rn, mn) && body_definer_mod_has_other(c, mv, m, mn, fl, ln, co)))
+          return 1;
+      }
+      for (int i = 0; i < ci->nprepended_mods; i++) {
+        int m = ci->prepended_mods[i];
+        if (body_definer_mod_has_other(c, mv, m, rn, fl, ln, co) ||
+            (!sp_streq(rn, mn) && body_definer_mod_has_other(c, mv, m, mn, fl, ln, co)))
+          return 1;
+      }
+    }
+    if (k == ci->parent) break;
+  }
+  return 0;
+}
+
 static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t cap) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
@@ -29070,15 +29264,19 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
        class method; in an instance method's body a define_singleton_method is the object's, not scanned) */
     int scan = dm || hs->is_cmethod, other = 0;
     long long fl = nt_int(nt, id, "node_file", 0), ln = nt_int(nt, id, "node_line", 0), co = nt_int(nt, id, "node_col", -1);
-    for (int s = 1; scan && !other && s < c->nscopes; s++) {
-      const Scope *o = &c->scopes[s];
-      int dn = o->def_node, own = 0;
-      /* (the class's own method of the name, or one it inherits from a superclass) */
-      for (int k = hs->class_id, g = 0; k >= 0 && k < c->nclasses && !own && g < 64; k = c->classes[k].parent, g++)
-        own = o->class_id == k;
-      other = own && o->name && sp_streq(o->name, mn) && o->is_cmethod == (dsm ? 1 : 0) &&
-              !o->is_proc_form && dn >= 0 && (nt_int(nt, dn, "node_file", 0) != fl || nt_int(nt, dn, "node_line", 0) != ln ||
-              nt_int(nt, dn, "node_col", -1) != co);
+    if (scan && hs->class_id >= 0 && hs->class_id < c->nclasses) {
+      BodyDefModVis mv;
+      body_def_mod_vis_init(&mv, c, dsm);
+      mtab_enter(c);
+      other = body_definer_class_has_other(c, &mv, hs->class_id, mn, dsm, fl, ln, co);
+      if (!other) {
+        int nd = 0;
+        const int *ds = comp_descendants(c, hs->class_id, &nd);
+        for (int i = 0; !other && i < nd; i++)
+          other = body_definer_class_has_other(c, &mv, ds[i], mn, dsm, fl, ln, co);
+      }
+      mtab_leave(c);
+      body_def_mod_vis_free(&mv);
     }
     if (envgap)
       snprintf(buf, cap, "Module#%s in a method body with a block that %s is not supported (see docs/limitations.md)", nm, envgap);
@@ -29701,48 +29899,100 @@ static int cpoly_native_conv(TyKind mret, TyKind ret, int is_setter_val) {
   return cpoly_conv(ret, mret);
 }
 
+/* Last keyword element matching `name`, or -1 when absent. */
+static int poly_kw_elem_last(const NodeTable *nt, const PolyKw *kw, const char *name) {
+  if (!kw || !kw->kwels || !name) return -1;
+  int found = -1;
+  for (int e = 0; e < kw->kwn; e++) {
+    int key = nt_ref(nt, kw->kwels[e], "key");
+    const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
+    if (kn && sp_streq(kn, name)) found = e;
+  }
+  return found;
+}
+
+/* Can parameter `pv` (type `pt0`) take a poly-dispatch argument temp of type
+   `at0`, directly or through emit_poly_temp_as? Declared (--rbs) parameters
+   that cannot hold the argument produce PAF_UNFIT_DECL so the arm raises
+   TypeError instead of dropping the class and raising NoMethodError. */
+static PolyArgFit poly_arg_fit_one(Compiler *c, const LocalVar *pv, TyKind pt0, TyKind at0) {
+  if (pt0 == TY_UNKNOWN) pt0 = TY_POLY;
+  if (pt0 == at0 || ty_is_untyped(pt0) || ty_is_untyped(at0) || at0 == TY_NIL || at0 == TY_VOID)
+    return PAF_FIT;
+  if (ty_is_string(pt0) && ty_is_string(at0)) return PAF_FIT;
+  /* a typed Array into a general Array parameter (an `Array[untyped]`
+     signature) is rebuilt boxed at the arm, as a direct call rebuilds it */
+  if (pt0 == TY_POLY_ARRAY && ty_is_prim_array(at0)) return PAF_FIT;
+  /* an Array of another kind into a parameter an --rbs seed pins to a typed
+     Array is converted at the arm, as a direct call and a store convert it
+     (seeded_array_kind_mismatch): dropping the arm raised NoMethodError */
+  if (pv && pv->rbs_seeded && seeded_array_kind_mismatch(pt0, at0)) return PAF_FIT;
+  /* a typed String-keyed Hash into a StrPolyHash parameter (`Hash[String, untyped]`)
+     is rebuilt with boxed values at the arm, as a direct call rebuilds it */
+  if (pt0 == TY_STR_POLY_HASH && (at0 == TY_STR_STR_HASH || at0 == TY_STR_INT_HASH)) return PAF_FIT;
+  /* any typed Hash into a general PolyPolyHash parameter (`Hash[untyped, untyped]`,
+     `Hash[Integer, untyped]`) is rebuilt boxed at the arm */
+  if (pt0 == TY_POLY_POLY_HASH && ty_is_hash(at0) && at0 != TY_POLY_POLY_HASH) return PAF_FIT;
+  /* a Hash of another kind into a parameter an --rbs seed pins to a Hash
+     variant is converted at the arm, raising TypeError on incompatible entries */
+  if (pv && pv->rbs_seeded && ty_is_hash(pt0) && ty_is_hash(at0)) return PAF_FIT;
+  /* an Integer into an Integer parameter that may hold a Bignum is widened at the arm, as a direct call widens it */
+  if (pt0 == TY_BIGINT && at0 == TY_INT) return PAF_FIT;
+  if (pt0 == TY_FLOAT && at0 == TY_INT) return PAF_FIT;
+  if (ty_is_object(pt0) && ty_is_object(at0) &&
+      !obj_class_unrelated(c, ty_object_class(pt0), ty_object_class(at0)))
+    return PAF_FIT;
+  if (ty_is_ptr_array(pt0) && ty_is_ptr_array(at0)) return PAF_FIT;
+  if (pv && pv->rbs_seeded) return PAF_UNFIT_DECL;
+  if (pt0 == TY_STRING || at0 == TY_STRING || needs_root(pt0) != needs_root(at0) ||
+      ty_is_object(pt0) != ty_is_object(at0) ||
+      (ty_is_object(pt0) && ty_is_object(at0) &&
+       obj_class_unrelated(c, ty_object_class(pt0), ty_object_class(at0))) ||
+      ty_is_struct_valued(pt0) || ty_is_struct_valued(at0) ||
+      (pt0 == TY_BOOL) != (at0 == TY_BOOL) ||
+      (ty_is_builtin_ptr(pt0) || ty_is_builtin_ptr(at0)))
+    return PAF_DROP;
+  return PAF_FIT;
+}
+
 /* Can user arm `ks` take the call's argument types? Two different concrete
    kinds, either of them a builtin pointer kind (a Hash, an Exception, a Proc,
    a Regexp, an Array variant), cannot be passed raw: the other is a different
-   C struct, a scalar, or an `sp_PtrArray *` holding other elements, so the
-   arm is dropped, in either direction. Two object arrays stay (one
-   `sp_PtrArray *`). */
-int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
-                              const TyKind *atmp_ty, int kwall_any) {
+   C struct, a scalar, or an `sp_PtrArray *` holding other elements. A
+   declared (--rbs) parameter that cannot hold the argument yields
+   PAF_UNFIT_DECL (the arm raises TypeError); an unseeded mismatch yields
+   PAF_DROP. */
+PolyArgFit cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
+                              const TyKind *atmp_ty, const PolyKw *kw) {
+  PolyArgFit res = PAF_FIT;
   for (int a = 0; a < ks->nparams; a++) {
-    if (L->from[a] != ARG_NODE || L->arg[a] >= pos_argc) continue;
-    LocalVar *pv0 = (ks->pnames && ks->pnames[a]) ? scope_local(ks, ks->pnames[a]) : NULL;
+    const char *pnm = (ks->pnames && ks->pnames[a]) ? ks->pnames[a] : NULL;
+    LocalVar *pv0 = pnm ? scope_local(ks, pnm) : NULL;
     TyKind pt0 = pv0 ? pv0->type : TY_UNKNOWN;
-    TyKind at0 = atmp_ty[L->arg[a]];
-    if (repr_of_slot(c, pv0).handle && ty_is_string(at0)) continue;
-    /* a typed Array into a general Array parameter (an `Array[untyped]`
-       signature) is rebuilt boxed at the arm, as a direct call rebuilds it */
-    if (pt0 == TY_POLY_ARRAY && ty_is_prim_array(at0)) continue;
-    /* an Array of another kind into a parameter an --rbs seed pins to a typed
-       Array is converted at the arm, as a direct call and a store convert it
-       (seeded_array_kind_mismatch): dropping the arm raised NoMethodError */
-    if (pv0 && pv0->rbs_seeded && seeded_array_kind_mismatch(pt0, at0)) continue;
-    /* an Integer into an Integer parameter that may hold a Bignum is widened at the arm, as a direct call widens it */
-    if (pt0 == TY_BIGINT && at0 == TY_INT) continue;
-    int pc = pt0 != TY_POLY && pt0 != TY_UNKNOWN && pt0 != TY_NIL && pt0 != TY_VOID;
-    int ac = at0 != TY_POLY && at0 != TY_UNKNOWN && at0 != TY_NIL && at0 != TY_VOID;
-    if (pc && ac && pt0 != at0 &&
-        (pt0 == TY_STRING || at0 == TY_STRING || needs_root(pt0) != needs_root(at0) ||
-         ty_is_object(pt0) != ty_is_object(at0) ||
-         (ty_is_object(pt0) && ty_is_object(at0) &&
-          obj_class_unrelated(c, ty_object_class(pt0), ty_object_class(at0))) ||
-         ty_is_struct_valued(pt0) || ty_is_struct_valued(at0) ||
-         (pt0 == TY_BOOL) != (at0 == TY_BOOL) ||
-         (ty_is_builtin_ptr(pt0) || ty_is_builtin_ptr(at0))))
-      return 0;
+    TyKind at0 = TY_UNKNOWN;
+    if (L->from[a] == ARG_NODE && L->arg[a] < pos_argc && atmp_ty) {
+      at0 = atmp_ty[L->arg[a]];
+    }
+    else if (L->from[a] == ARG_BY_NAME && kw && kw->kwh >= 0 && kw->kwall < 0 && kw->kwty &&
+             pnm && callee_param_is_declared_kwarg(c, ks, pnm)) {
+      int e = poly_kw_elem_last(c->nt, kw, pnm);
+      if (e < 0) continue;
+      at0 = kw->kwty[e];
+    }
+    else continue;
+    PolyArgFit f = poly_arg_fit_one(c, pv0, pt0, at0);
+    if (f == PAF_DROP) return PAF_DROP;
+    if (f == PAF_UNFIT_DECL) res = PAF_UNFIT_DECL;
   }
   int kslot = L->kwh_slot;
+  int kwall_any = kw ? kw->kwall_any : 0;
   if (kslot >= 0 && L->from[kslot] != ARG_BY_NAME && ks->pnames && ks->pnames[kslot]) {
     LocalVar *kpv = scope_local(ks, ks->pnames[kslot]);
     TyKind kpt = kpv ? kpv->type : TY_UNKNOWN;
-    if (!kwh_param_fits(kpt, kwall_any)) return 0;
+    if (!kwh_param_fits(kpt, kwall_any))
+      return (kpv && kpv->rbs_seeded) ? PAF_UNFIT_DECL : PAF_DROP;
   }
-  return 1;
+  return res;
 }
 
 /* The builtin cases emit_poly_cases_n writes after the class arms of a
@@ -29936,7 +30186,8 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
     for (int e = 0; e < kwn; e++) {
       int val = nt_ref(nt, kwels[e], "value");
       TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
-      kwty[e] = ty_is_nil_void_or_unknown(at) ? TY_POLY : at;
+      kwty[e] = (ty_is_nil_void_or_unknown(at) || (val >= 0 && oint_kind(at) && repr_has_opt(c, val)))
+                ? TY_POLY : at;
     }
   }
   PolyKw kw = { kwh, kwn, ps.kw_ds ? 0 : -1, kwels, NULL, kwty, kwall_any };
@@ -30081,7 +30332,20 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
              (poly_key_prim(c, id, name, argc, kwh, pos_argc, splat_a) ? PPF_KEY_PRIM : 0) |
              (cpoly_key_clsv(c, id, name) ? PPF_KEY_CLSV : 0) |
              (poly_exc_cand(c, name) ? PPF_KEY_EXC : 0);
-  PolyKw kw = { kwh, 0, kw_ds ? 0 : -1, NULL, NULL, NULL, kwall_any };
+  int kwn = 0;
+  const int *kwels = NULL;
+  TyKind *kwty = NULL;
+  if (kwh >= 0 && !kw_ds) {
+    kwels = nt_arr(nt, kwh, "elements", &kwn);
+    kwty = sp_xmalloc(sizeof(TyKind) * (size_t)(kwn > 0 ? kwn : 1));
+    for (int e = 0; e < kwn; e++) {
+      int val = nt_ref(nt, kwels[e], "value");
+      TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
+      kwty[e] = (ty_is_nil_void_or_unknown(at) || (val >= 0 && oint_kind(at) && repr_has_opt(c, val)))
+                ? TY_POLY : at;
+    }
+  }
+  PolyKw kw = { kwh, kwn, kw_ds ? 0 : -1, kwels, NULL, kwty, kwall_any };
   PolyArgs pargs = { argv, pos_argc, NULL, atmp_ty, NULL, &kw, NULL };
   if (full) cpoly_prearms_n(c, id, name, argc, argv, ret, atmp_ty, kwall_any, is_setter_val, p, &cap);
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
@@ -30159,9 +30423,10 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
     if (splat_a >= 0 && !L.gather) p->splat_refuse = 1;
-    int fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, kwall_any);
+    PolyArgFit fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, &kw);
     arg_layout_free(&L);
-    if (!fits) continue;
+    if (fits == PAF_DROP) continue;
+    if (fits == PAF_UNFIT_DECL) { cpoly_add(p, &cap, PA_UNFIT, k, mi, TY_UNKNOWN, PC_VOID); continue; }
     TyKind mret = repr_method_ret_ty(ks);
     int conv = is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ks) ? PC_VOID
              : mret == TY_STRING && ret == TY_STRING ? PC_COPY
@@ -30169,6 +30434,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     cpoly_add(p, &cap, pfi >= 0 ? PA_PROC_FORM : PA_USER, k, mi, mret, conv);
     p->arm[p->n - 1].def = (short)defcls;
   }
+  free(kwty);
   free(atmp_ty);
   free(ks);
 }
@@ -30298,6 +30564,7 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
     /* (a class method the call may not reach raises NoMethodError, emit_poly_cls_value_prearm) */
     if (!reopen_arm_answers(c, cmi[i], name) && !cplan_cmethod_visible(c, id, ccls[i], name))
       cpoly_add(p, cap, PA_VIS, PA_KEY_CLASS_VALUE + ccls[i], cmi[i], TY_UNKNOWN, PC_VOID);
+    else if (cexp[i][0] == '\x01') cpoly_add(p, cap, PA_UNFIT, PA_KEY_CLASS_VALUE + ccls[i], cmi[i], TY_UNKNOWN, PC_VOID);
     else if (cexp[i][0]) cpoly_add(p, cap, PA_ARITY, PA_KEY_CLASS_VALUE + ccls[i], cmi[i], TY_UNKNOWN, PC_VOID);
     else {
       TyKind result = repr_method_ret_ty(ks);
@@ -33070,7 +33337,7 @@ int cplan_block_arg_value(Compiler *c, int id, const char **cn) {
   int blk = id >= 0 && id < nt->count && (nt_kind(nt, id) == NK_CallNode || nt_kind(nt, id) == NK_SuperNode) ? nt_ref(nt, id, "block") : -1;
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return CB_BINDS;
   int fe = nt_ref(nt, blk, "expression");
-  if (fe < 0) return CB_BINDS;
+  if (fe < 0 || nt_held_block_conv(nt, fe)) return CB_BINDS;
   if (!cplan_block_conv_builtin(c) && (repr_of(c, fe).kind == RK_BOXED || cplan_block_conv_user_reaches(c, blk, fe, repr_as_ty(c, fe))))
     return CB_BINDS;
   *cn = cplan_block_no_proc_class(c, blk, fe);
@@ -43581,7 +43848,21 @@ CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_n
 }
 
 /* See call_plan.h. */
+int cplan_struct_to_a_members(Compiler *c, int cid) {
+  const ClassInfo *ci = &c->classes[cid];
+  if (!ci->is_struct || ci->is_data || cplan_undefined(c, cid, 0, "to_a")) return 0;
+  mtab_enter(c);
+  int own = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, NULL) < 0 && struct_each_hand_written(c, cid);
+  mtab_leave(c);
+  return own;
+}
 CplanClassHook cplan_enum_to_a_hook(Compiler *c, int cid) {
+  CplanCells live;
+  /* (taken away, at a place the cells cannot tell the run of: none) */
+  if (cplan_undefined(c, cid, 0, "to_a") && !cplan_conv_live_cells(c, cid, "to_a", &live)) return (CplanClassHook){ -1, -1 };
+  /* (a Struct's helper walks its members, unless the program writes the #each) */
+  if (c->classes[cid].is_struct && !c->classes[cid].is_data)
+    return cplan_struct_to_a_members(c, cid) ? (CplanClassHook){ -1, -1 } : cplan_enum_helper_hook(c, cid, "__enum_to_a");
   if (!comp_enum_reaches(c, cid)) {
     /* (a builtin's subclass has the #to_a of that, if any: Enumerable's for an IO's, and a Range's walks #each as well,
        but a Time's or a Struct's does not) */
@@ -43623,8 +43904,8 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
       return none;
   }
   if (c->classes[cid].is_data) return none;
-  /* (the elements of a class with an #each alone too: zip and the runtime's walks read them here) */
-  return cplan_enum_helper_hook(c, cid, "__enum_to_a");
+  /* (Enumerable's, where the class has it: an #each alone is no to_a, which sp_obj_elems walks) */
+  return cplan_enum_to_a_hook(c, cid);
 }
 
 /* The program's method_missing a class with no to_a answers a to_a call

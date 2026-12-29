@@ -15910,13 +15910,13 @@ static int emit_face_raise_passthrough(Compiler *c, int id, TyKind outer_ty, con
   /* A typed emitter that declines the call's argument shape answers the
      unresolved gate's raise token, a poly value that never returns: hand it
      on as poly, untouched, rather than bind it into a typed temp. */
-  /* ...and the argument-validation token the numeric arms lower an
-     operand of the wrong class to (`({ (void)(recv); sp_raise_cls(...);
-     sp_box_nil(); })`): its value is the node's own default, boxed here since
-     the node is poly, whatever kind the arm was pinned to (#4779) */
+  /* ...and the argument-validation token an arm lowers an operand of the
+     wrong class to (`({ (void)(recv); sp_raise_cls(...); sp_box_nil(); })`, or
+     a pattern's sp_scan_bad_pattern): its value is the node's own default,
+     boxed here since the node is poly, whatever kind the arm was pinned to
+     (#4779) */
   size_t cl = strlen(call);
-  int val_tok = strncmp(call, "({ (void)(", 10) == 0 && strstr(call, "sp_raise_cls(") != NULL &&
-                cl > 18 && strcmp(call + cl - 18, "; sp_box_nil(); })") == 0;
+  int val_tok = cl > 18 && strcmp(call + cl - 18, "; sp_box_nil(); })") == 0 && text_diverges(call);
   if (emitted_no_method(call) || val_tok) {
     TyKind slot = outer_ty;
     if (slot == TY_POLY || slot == TY_UNKNOWN || slot == TY_VOID) { buf_puts(val, call); slot = TY_POLY; }
@@ -17107,7 +17107,7 @@ static int emit_poly0_to_a(Compiler *c, int id, const NodeTable *nt, const char 
     }
     else emit_expr(c, recv, &rv);
     if (view)
-      buf_printf(b, "sp_poly_to_a_yielded(%s, %d)", rv.p ? rv.p : "sp_box_nil()", sp_streq(view, "args"));
+      buf_printf(b, "sp_poly_to_a_yielded(%s, %d)", rv.p ? rv.p : "sp_box_nil()", !sp_streq(view, "first"));
     else
       buf_printf(b, "sp_poly_to_a_call(%s)", rv.p);
     free(rv.p);
@@ -17299,7 +17299,7 @@ static void emit_poly0_strbuf_open(Compiler *c, int recv, const char *name, int 
 /* each_char / each_grapheme_cluster with block on a boxed String (or IO). */
 static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, int recv,
                                      const char *name, int eblk, const char *ebp, const char *ebpn,
-                                     int ebody, int ebn, Buf *b) {
+                                     Buf *b) {
   int graph = node_is_grapheme(nt, id);
   if (graph) name = "each_grapheme_cluster";
   int ts = ++g_tmp, ti = ++g_tmp, th = ++g_tmp, tn = ++g_tmp;
@@ -17321,7 +17321,7 @@ static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, i
       snprintf(element, sizeof element, "_t%d", te);
       emit_str_elem_param(c, eblk, ebp, ebpn, element, b);
     }
-    emit_iter_step_lead(c, ebody, ebn, b, 0);
+    emit_iter_step_body(c, eblk, b, 0);
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);
     else buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
     return;
@@ -17337,14 +17337,13 @@ static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, i
     emit_fresh_str_elem_param(c, eblk, ebp, ebpn, element, b);
   }
   else buf_printf(b, " _t%d += %s(_t%d, _t%d, _t%d);", ti, graph ? "sp_str_gcluster_width" : "sp_str_char_width", ts, tn, ti);
-  emit_iter_step_lead(c, ebody, ebn, b, 0);
+  emit_iter_step_body(c, eblk, b, 0);
   buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
 }
 
 /* each_byte / each_codepoint with block on a boxed String (or IO). */
 static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *name, int bytes,
-                                    int eblk, const char *ebp, const char *ebpn,
-                                    int ebody, int ebn, Buf *b) {
+                                    int eblk, const char *ebp, const char *ebpn, Buf *b) {
   int ta = ++g_tmp, ti = ++g_tmp, th = ++g_tmp;
   char bound[160], elem[160];
   if (bytes) {
@@ -17369,7 +17368,7 @@ static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *n
     else buf_printf(b, " if (_t%d) { const char *_c = sp_File_getc(_t%d); if (!_c) break; _t%d = sp_str_ord(_c); }", tio, tio, te);
     buf_printf(b, " else { if (_t%d >= %s) break; _t%d = %s; }", ti, bound, te, elem);
     if (ebpn) { buf_puts(b, " "); emit_int_block_local(b, eblv, ebpn, te); }
-    emit_iter_step_lead(c, ebody, ebn, b, 0);
+    emit_iter_step_body(c, eblk, b, 0);
     if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, " } _t%d; })", tv);
     else buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
     return;
@@ -17380,7 +17379,7 @@ static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *n
   if (ebpn) { buf_puts(b, " "); emit_int_block_local_expr(b, eblv, ebpn, elem); }
   /* (with no parameter the element is still read: a broken sequence raises before its turn) */
   else if (!bytes) buf_printf(b, " (void)%s;", elem);
-  emit_iter_step_lead(c, ebody, ebn, b, 0);
+  emit_iter_step_body(c, eblk, b, 0);
   buf_printf(b, " } sp_strbuf_read(_t%d); })", th);
 }
 
@@ -17393,12 +17392,10 @@ static int emit_poly0_each_str(Compiler *c, int id, const NodeTable *nt, const c
     if (arm->flag == 0 && user_defines_or_reads(c, "chars")) return 0;
     const char *ebp = block_param_name(c, eblk, 0);
     const char *ebpn = ebp ? rename_local(ebp) : NULL;
-    int ebody = nt_ref(nt, eblk, "body");
-    int ebn = 0; if (ebody >= 0) nt_arr(nt, ebody, "body", &ebn);
     if (arm->flag == 0)
-      emit_poly0_each_str_char(c, id, nt, recv, name, eblk, ebp, ebpn, ebody, ebn, b);
+      emit_poly0_each_str_char(c, id, nt, recv, name, eblk, ebp, ebpn, b);
     else
-      emit_poly0_each_str_num(c, id, recv, name, arm->flag == 1, eblk, ebp, ebpn, ebody, ebn, b);
+      emit_poly0_each_str_num(c, id, recv, name, arm->flag == 1, eblk, ebp, ebpn, b);
     return 1;
   }
   int boxed = repr_of(c, id).kind == RK_BOXED;
@@ -20031,9 +20028,9 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
      aside as it does the blockless forms: the dispatch has no String arm
      for a call with a block, so a genuine String would raise there. */
   /* (a class of the program's own scan the receiver never holds, a sibling String subclass's, steps nothing aside:
-     an_poly_scan_block_builtin, as the block's parameter and the call's value are typed) */
+     an_poly_str_block_builtin, as the block's parameter and the call's value are typed) */
   if (is_scan_name(name) && argc == 1 && nt_ref(nt, id, "block") >= 0 &&
-      (!user_defines_or_reads(c, "scan") || an_poly_scan_block_builtin(c, id))) {
+      (!user_defines_or_reads(c, "scan") || an_poly_str_block_builtin(c, id))) {
     int sblk = nt_ref(nt, id, "block");
     const char *sp0 = block_param_name(c, sblk, 0);
     const char *sp0r = sp0 ? rename_local(sp0) : NULL;
@@ -20046,7 +20043,6 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
                   "with this block is not modeled\"); (const char *)NULL; })");
       return 1;
     }
-    int sbn = 0; if (sbody >= 0) nt_arr(nt, sbody, "body", &sbn);
     int re_i = re_lit_index(c, argv[0]);
     TyKind pat_t = repr_as_ty(c, argv[0]);
     /* Capturing patterns use the typed String emitter's row binding.
@@ -20105,7 +20101,7 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, live ? " const char *lv_%s = %s;"
                            : " const char *lv_%s = sp_strbuf_read(%s);", sp0r, sm);
     }
-    emit_iter_step_lead(c, sbody, sbn, b, 0);
+    emit_iter_step_body(c, sblk, b, 0);
     /* the receiver is the answer: boxed where the call's slot is (a block
        that breaks with a value of another kind made the slot poly, and the
        bytes assigned to it did not build) */

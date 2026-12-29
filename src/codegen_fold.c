@@ -1833,6 +1833,9 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     int handle = typed_elem_is_handle(rt);
     int kept_box = (numeric || handle) && arm_param_kept_boxed(c, block, &binding);
     int use_shadow = !bare && !gather && np < 2 && binding.changed && et != TY_UNKNOWN && !kept_box;
+    const char *hv = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "enum_yield_view") : NULL;
+    int args_view = hv && !sp_streq(hv, "first") && sp_streq(rk, "Poly") && !numeric;
+    int step = args_view && sp_streq(hv, "step");
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(g_pre, g_indent);
     emit_ctype(c, rt, g_pre);
@@ -1886,6 +1889,7 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
       else if (handle && !use_shadow && clv0 && clv0->type == TY_POLY)
         emit_held_boxed_text(c, et, sel, g_pre);
       else if (handle && !use_shadow) emit_strbuf_param_bind_h(c, clv0, et, handle, sel, g_pre);
+      else if (step) buf_printf(g_pre, "sp_poly_arr_get(%s, 0)", sel);
       else buf_puts(g_pre, sel);
       buf_puts(g_pre, ";\n");
     }
@@ -1896,12 +1900,11 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, din); buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tkey, kb.p ? kb.p : "sp_box_nil()"); free(kb.p);
     emit_indent(g_pre, din);
     buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
-    /* (an Enumerator's step read as the Array of its values, for a `|*r|` or `&:m` block: the element kept is
-       the step, its one value or the values packed, as CRuby's uniq keeps it) */
-    const char *hv = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "enum_yield_view") : NULL;
+    /* (an Enumerator's step read as the Array of its values, for a `|x|`, `|*r|` or `&:m` block: the element kept
+       is the step, its one value or the values packed, as CRuby's uniq keeps it) */
     char unargs[96];
-    if (hv && sp_streq(hv, "args") && sp_streq(rk, "Poly") && !numeric) {
-      snprintf(unargs, sizeof unargs, "(sp_poly_length(%s) == 1 ? sp_poly_arr_get(%s, 0) : %s)", sel, sel, sel);
+    if (args_view) {
+      snprintf(unargs, sizeof unargs, "sp_yielded_kept(%s)", sel);
       emit_uniq_push(g_pre, rt, rk, numeric, tres, unargs);
     }
     else emit_uniq_push(g_pre, rt, rk, numeric, tres, sel);
@@ -1954,7 +1957,8 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     tend = ++g_tmp;
     buf_printf(g_pre, "int _t%d = sp_poly_range_endless(_t%d);\n", tend, trecv);
     emit_indent(g_pre, g_indent);
-    emit_root_ptrf(g_pre, "sp_PolyArray", tarr, "\n", "_t%d ? NULL : sp_poly_arr_recv(_t%d, \"uniq\")", tend, trecv);
+    emit_root_ptrf(g_pre, "sp_PolyArray", tarr, "\n",
+                   tpair ? "_t%d ? NULL : sp_poly_uniq_steps(_t%d)" : "_t%d ? NULL : sp_poly_arr_recv(_t%d, \"uniq\")", tend, trecv);
   }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_EqlSet _t%d = { NULL }; SP_GC_ROOT(_t%d.vals); SP_GC_ROOT(_t%d.tbl); sp_eqlset_init(&_t%d);\n", tseen, tseen, tseen, tseen);
   emit_indent(g_pre, g_indent); emit_root_new(g_pre, "sp_PolyArray", tres, "\n");
@@ -1967,7 +1971,14 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   else emit_root_rbvalf(g_pre, tel, "\n", "_t%d ? sp_poly_each_elem(_t%d, _t%d) : _t%d->data[_t%d]", tend, trecv, ti, tarr, ti);
   char es[64]; snprintf(es, sizeof es, "_t%d", tel);
   char vals[96]; snprintf(vals, sizeof vals, "sp_yielded_args(_t%d, %s)", tpair, es);
+  const char *sv_step = g_cg.loop.step_param; int sv_stept = g_cg.loop.step_tmp;
   if (gather) emit_boxed_step_binds(c, block, vals, g_pre, g_indent + 1, 0);
+  else if (lone && nt_int(nt, block, "fwd_step", 0)) {
+    /* (a forwarded block's own parameter: the step whole, spread at the inner call) */
+    g_cg.loop.step_param = block_param_name(c, block, 0);
+    g_cg.loop.step_tmp = tpair;
+    emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "lv_%s = sp_yielded_whole(%s);\n", p0, es);
+  }
   else if (lone) {
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "lv_%s = sp_yielded_first(_t%d, %s);\n", p0, tpair, es);
   }
@@ -1978,9 +1989,11 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   IterStep st; emit_iter_step_open(c, block, 1, g_indent, &st);
   int tkey = ++g_tmp;
   Buf kb; memset(&kb, 0, sizeof kb); emit_iter_step_tail(c, &st, &kb); g_indent = save;
+  g_cg.loop.step_param = sv_step; g_cg.loop.step_tmp = sv_stept;
   emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tkey, kb.p ? kb.p : "sp_box_nil()"); free(kb.p);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) sp_PolyArray_push(_t%d, %s);\n", tseen, tkey, tres, es);
+  if (tpair && !bang) snprintf(vals, sizeof vals, "sp_enum_step_item(_t%d, %s)", tpair, es);
+  buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) sp_PolyArray_push(_t%d, %s);\n", tseen, tkey, tres, tpair && !bang ? vals : es);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
   if (bang) {
     int tm = ++g_tmp, tn = ++g_tmp;
@@ -4655,6 +4668,16 @@ void emit_block_lead(Compiler *c, int body, int n, Buf *b, int indent) {
   emit_lead_stmts(c, body, n, b, indent);
 }
 
+/* The body below is the iterator's own C loop's, so its `next` leaves only
+   the frames opened inside it: unwinding to an enclosing base popped the
+   method's rescue on every turn, or ran its ensure and left the loop. The
+   value of that `next` is dropped, not an enclosing block's answer. */
+static CgLoopState iter_loop_enter(void) {
+  CgLoopState sv = cg_loop_enter();
+  g_cg.loop.next_var = NULL; g_cg.loop.next_ty = TY_UNKNOWN; g_cg.loop.next_handle = 0;
+  return sv;
+}
+
 /* A step's whole body as statements, its answer dropped, inside the
    iterator's own C loop (a `next` is its `continue`): the block's locals
    reset, then the body, with its own redo label after that setup. */
@@ -4662,11 +4685,13 @@ void emit_iter_step_body(Compiler *c, int block, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  CgLoopState sv_loop = iter_loop_enter();
   emit_step_polls(c, body, b, indent);
   emit_block_locals_reset(c, block, b, indent);
   int rd_lbl = emit_iter_step_stmts(c, body, b, indent, NULL);
   if (bn > 0) emit_stmt(c, bb[bn - 1], b, indent);
   if (rd_lbl) g_cg.fn.redo_depth--;
+  cg_loop_leave(sv_loop);
 }
 
 /* A dispatch's builtin arm reads its RECEIVER as no object of the
@@ -4685,6 +4710,7 @@ void step_arm_end(Compiler *c, int tok) {
    locals' reset, the statements), with the body's own redo label after
    that setup (g_redo_pending), where it had none. */
 void emit_iter_loop_stmts(Compiler *c, int body, Buf *b, int indent) {
+  CgLoopState sv_loop = iter_loop_enter();
   emit_step_polls(c, body, b, indent);
   int lbl = (body >= 0 && vp_first_jump(c->nt, body, VJ_REDO) >= 0) ? redo_label_push(body) : 0;
   if (lbl) g_redo.pending = lbl;
@@ -4692,6 +4718,7 @@ void emit_iter_loop_stmts(Compiler *c, int body, Buf *b, int indent) {
   emit_stmts(c, body, b, indent);
   step_arm_end(c, arm);
   if (lbl) g_cg.fn.redo_depth--;
+  cg_loop_leave(sv_loop);
 }
 
 /* Does block `block` need the step's frame: a `next` or a `redo` of its
@@ -6621,8 +6648,14 @@ static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, cons
   }
   else if (p0p && tpair2) {
     emit_indent(g_pre, g_indent + 2);
-    buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));",
-               p0p, tpair2, trecv2, ti2, tpair2);
+    if (nt_int(nt, block, "fwd_step", 0)) {
+      g_cg.loop.step_param = block_param_name(c, block, 0);
+      g_cg.loop.step_tmp = tpair2;
+      buf_printf(g_pre, "sp_RbVal lv_%s = sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem);", p0p, trecv2, ti2, tpair2);
+    }
+    else
+      buf_printf(g_pre, "sp_RbVal lv_%s = sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));",
+                 p0p, tpair2, trecv2, ti2, tpair2);
     buf_printf(g_pre, root2, p0p);
     buf_puts(g_pre, "\n");
   }
@@ -6894,7 +6927,12 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     return 0;
   }
   int range_recv = (rt == TY_RANGE);
-  if (rr.kind == RK_BOXED) return emit_collect_poly_expr(c, id, recv, block, name, b);
+  if (rr.kind == RK_BOXED) {
+    const char *sv_step = g_cg.loop.step_param; int sv_stept = g_cg.loop.step_tmp;
+    int r = emit_collect_poly_expr(c, id, recv, block, name, b);
+    g_cg.loop.step_param = sv_step; g_cg.loop.step_tmp = sv_stept;
+    return r;
+  }
   if (!ty_is_array(rt) && !ty_is_ptr_array(rt) && !range_recv) return 0;
   const char *k = range_recv ? "Int" : array_iter_kind(rt);
   if (!k) return 0;
@@ -8441,6 +8479,25 @@ void refuse_copied_poly_array_arg(Compiler *c, Scope *m, int idx, int provided, 
   }
 }
 
+/* A typed hash into a parameter the method stores foreign keys or values into
+   (push_widened): the binding widens the caller's hash where it can see how it
+   is built, and a copy would drop the stores, so the rest are refused rather
+   than miscompiled. */
+void refuse_copied_hash_arg(Compiler *c, Scope *m, int idx, int provided) {
+  if (!m || idx < 0 || idx >= m->nparams || !m->pnames[idx]) return;
+  LocalVar *hp = scope_local(m, m->pnames[idx]);
+  if (!hp || !hp->push_widened || (provided >= 0 && an_is_fresh_hash_value(c, provided))) return;
+  char msg[512];
+  snprintf(msg, sizeof msg,
+           "a typed Hash is passed to `%s`'s parameter `%s`, which the method stores keys or "
+           "values of other types into: the caller's hash cannot hold them, and a converted copy "
+           "would not see the stores. Build the argument where the call can follow it (a hash "
+           "literal or `Hash.new`, through locals and method values), so it is widened with the "
+           "parameter.",
+           m->name ? m->name : "?", m->pnames[idx]);
+  unsupported_feature(c, provided, msg);
+}
+
 static void emit_arg_or_default_at(Compiler *c, Scope *m, int idx, int provided, Buf *out);
 
 /* A write to a shared-mutable-string local, `buf = +"abc"`, where the value
@@ -8756,15 +8813,7 @@ static int emit_arg_container_fill(Compiler *c, Scope *m, int idx, LocalVar *p, 
       emit_boxed(c, provided, out); buf_puts(out, ")");
       return 1;
     }
-    char msg[512];
-    snprintf(msg, sizeof msg,
-             "a typed Hash is passed to `%s`'s parameter `%s`, which the method stores keys or "
-             "values of other types into: the caller's hash cannot hold them, and a converted copy "
-             "would not see the stores. Build the argument where the call can follow it (a hash "
-             "literal or `Hash.new`, through locals and method values), so it is widened with the "
-             "parameter.",
-             m->name ? m->name : "?", m->pnames[idx]);
-    unsupported_feature(c, provided, msg);
+    refuse_copied_hash_arg(c, m, idx, provided);
   }
   /* Concrete str-keyed hash into StrPolyHash: rebuild via value-boxing converter */
   if (pt == TY_STR_POLY_HASH && (at == TY_STR_STR_HASH || at == TY_STR_INT_HASH)) {

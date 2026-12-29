@@ -2865,6 +2865,15 @@ static SP_O0_INLINE sp_RbVal sp_obj_walk_a(sp_RbVal v) {
   if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) && sp_obj_to_a_fn) a = sp_obj_to_a_fn(v);
   return a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? a : sp_box_nil();
 }
+/* The same for a caller that needs an #each and no more, as zip's operand and an Enumerator over the object do: also
+   the elements of a class Enumerable does not reach (sp_poly_each_only: is v of one, with an #each?). */
+static SP_O0_INLINE int sp_poly_each_only(sp_RbVal v) {
+  return sp_poly_is_user_obj(v) && sp_obj_elems_fn && sp_obj_elems_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = v.cls_id }).tag == SP_TAG_BOOL;
+}
+static SP_O0_INLINE sp_RbVal sp_obj_walk_each(sp_RbVal v) {
+  sp_RbVal a = sp_obj_elems_fn ? sp_obj_elems_fn(v) : sp_box_nil();
+  return a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? a : sp_obj_walk_a(v);
+}
 /* A program object's #each as an Enumerator that runs it only as far as it
    is read, for first, take, include? and lazy, which stop early: NULL for
    a class without one, which those read through sp_obj_walk_a. The
@@ -3312,21 +3321,6 @@ static SP_INLINE const char *sp_poly_arg_str_chk(sp_RbVal v) {
 static SP_INLINE const char *sp_poly_arg_str_chk_nil(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return NULL;
   return sp_poly_arg_str_chk(v);
-}
-/* The subject of String#match / Symbol#match on a boxed receiver: a
-   String's bytes, a Symbol's name (Symbol#match matches against it); any
-   other value has no match, CRuby's NoMethodError */
-static SP_INLINE const char *sp_poly_match_subject(sp_RbVal v) {
-  if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
-  if (v.tag == SP_TAG_SYM) return sp_sym_to_s((sp_sym)v.v.i);
-  sp_raise_nomethod(sp_nomethod_msg("match", v));
-  return NULL;
-}
-/* ...its miss with the call's arguments staged on the NoMethodError (#args): any value but a String or a Symbol */
-SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
-static SP_INLINE const char *sp_poly_match_miss_args(sp_RbVal v, sp_int n, sp_RbVal *args) {
-  sp_raise_nomethod(sp_nomethod_msg_args("match", v, n, args));
-  return NULL;
 }
 /* The value `$0 = v` stores: a frozen String of its own, as CRuby's $0 is,
    copied from an unfrozen one (a later change to that String shows in the
@@ -7229,15 +7223,21 @@ static SP_O0_INLINE const char *sp_poly_elem_s(sp_RbVal v) {
    to the variant's kind ("z" stored as 0). A typed key or value has no nil:
    a hash that stores one is poly (the analysis widens it). */
 SP_NORETURN SP_COLD void sp_raise_typed_hash_part(sp_RbVal v, const char *part, const char *kind);   /* lib/sp_poly_cold.c */
-static SP_O0_INLINE sp_int sp_poly_hval_i(sp_RbVal v) {
+/* A promoted Integer can still fit a word, including INTPTR_MIN
+   whose magnitude keeps it boxed as a Bignum. */
+static SP_O0_INLINE sp_int sp_poly_hash_integer(sp_RbVal v, const char *part) {
   if (v.tag == SP_TAG_INT) return v.v.i;
-  sp_raise_typed_hash_part(v, "value", "Integer");
+  if (v.tag == SP_TAG_BIGINT && sp_bigint_fits_int((sp_Bigint *)v.v.p))
+    return (sp_int)sp_bigint_to_int((sp_Bigint *)v.v.p);
+  sp_raise_typed_hash_part(v, part, "Integer");
+}
+static SP_O0_INLINE sp_int sp_poly_hval_i(sp_RbVal v) {
+  return sp_poly_hash_integer(v, "value");
 }
 /* ...with its nil, for the store that keeps one (DESIGN.md D3b-ii) */
 static SP_O0_INLINE sp_oint sp_poly_hval_oi(sp_RbVal v) {
-  if (v.tag == SP_TAG_INT) return sp_oint_of(v.v.i);
   if (v.tag == SP_TAG_NIL) return sp_oint_nil();
-  sp_raise_typed_hash_part(v, "value", "Integer");
+  return sp_oint_of(sp_poly_hval_i(v));
 }
 static SP_O0_INLINE sp_float sp_poly_hval_f(sp_RbVal v) {
   if (v.tag == SP_TAG_FLT) return v.v.f;
@@ -7250,8 +7250,7 @@ static sp_strelem sp_poly_hval_e(sp_RbVal v) {
   sp_raise_typed_hash_part(v, "value", "String");
 }
 static SP_O0_INLINE sp_int sp_poly_hkey_i(sp_RbVal v) {
-  if (v.tag == SP_TAG_INT) return v.v.i;
-  sp_raise_typed_hash_part(v, "key", "Integer");
+  return sp_poly_hash_integer(v, "key");
 }
 /* An Integer-keyed table's lookup key from a Bignum slot or a boxed value:
    the Integer when an sp_int holds it, else the nil key no entry matches */
@@ -8181,6 +8180,31 @@ void sp_poly_match_check(sp_RbVal a, const char *m, sp_int n, sp_RbVal *args);
 sp_RbVal sp_poly_match_call(sp_RbVal recv, sp_RbVal arg);
 /* Coercing the position can run Ruby code that changes the subject. */
 sp_bool sp_poly_match_p_at_arg(sp_RbVal subject, mrb_regexp_pattern *pattern, sp_RbVal position);
+sp_MatchData *sp_poly_match_data_at_arg(sp_RbVal subject, mrb_regexp_pattern *pattern, sp_RbVal position);
+sp_MatchData *sp_poly_match_data_splat_arg(sp_RbVal subject, mrb_regexp_pattern *pattern, sp_PolyArray *rest);
+sp_MatchData *sp_re_matchdata_at_arg(mrb_regexp_pattern *pattern, sp_RbVal subject, sp_RbVal pos);
+sp_MatchData *sp_re_matchdata_splat_arg(mrb_regexp_pattern *pattern, sp_PolyArray *args);
+/* match and match? of a boxed receiver with a Regexp, and an Integer
+   position already evaluated: a String's bytes or a Symbol's name are
+   matched here, and any other receiver, or a nil pattern, takes the general
+   form */
+static SP_INLINE const char *sp_poly_match_bytes(sp_RbVal v, mrb_regexp_pattern *pattern) {
+  if (!pattern) return NULL;
+  if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
+  return v.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)v.v.i) : NULL;
+}
+static SP_INLINE sp_MatchData *sp_poly_match_data_re(sp_RbVal v, mrb_regexp_pattern *pattern) {
+  const char *s = sp_poly_match_bytes(v, pattern);
+  return s ? sp_re_matchdata(pattern, s) : sp_poly_match_data_splat_arg(v, pattern, NULL);
+}
+static SP_INLINE sp_MatchData *sp_poly_match_data_at_int(sp_RbVal v, mrb_regexp_pattern *pattern, sp_int pos) {
+  const char *s = sp_poly_match_bytes(v, pattern);
+  return s ? sp_re_matchdata_at(pattern, s, pos) : sp_poly_match_data_at_arg(v, pattern, sp_box_int(pos));
+}
+static SP_INLINE sp_bool sp_poly_match_p_at_int(sp_RbVal v, mrb_regexp_pattern *pattern, sp_int pos) {
+  const char *s = sp_poly_match_bytes(v, pattern);
+  return s ? sp_str_re_match_p_at(pattern, s, pos) : sp_poly_match_p_at_arg(v, pattern, sp_box_int(pos));
+}
 /* start_with? of a candidate known only at run time: a Regexp matches at
    the start of s, anything else is a String prefix or CRuby's TypeError */
 sp_bool sp_str_start_with_boxed(const char *s, sp_RbVal pat);
@@ -8881,7 +8905,6 @@ sp_RbVal sp_marshal_load_src(sp_RbVal v, sp_mar_each_fn each, void *ctx);
 void sp_marshal_proc_arg(sp_RbVal v);
 /* `recv[k: v]` / `recv[**h]` with a boxed receiver: a Proc takes the Hash
    as its keywords; anything else indexes by it as `recv[h]` does. */
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx);
 static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w);
 /* The setter and copies between layouts share these callbacks. Their
@@ -9337,7 +9360,6 @@ static SP_O0_INLINE sp_File *sp_poly_warn_fp(sp_RbVal io) {
   return NULL;
 }
 
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 sp_bool sp_poly_has_key(sp_RbVal recv, sp_RbVal key);
 /* A braceless String-keyed hash argument reaching a parameter the analysis
    typed as a concrete Hash[String, Integer] / Hash[String, String]: the
@@ -9544,6 +9566,15 @@ static SP_INLINE sp_RbVal sp_poly_arr_get_hash(sp_RbVal a, sp_int i) {
 }
 
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i);
+/* recv[idx], both boxed. An Array of boxed values read at an Integer is the
+   common one and is answered here; every other receiver and key goes to the
+   dispatch in lib/sp_poly_cold.c. */
+sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
+static SP_INLINE sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) {
+  if (idx.tag == SP_TAG_INT && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_POLY_ARRAY)
+    return sp_PolyArray_get((sp_PolyArray *)recv.v.p, idx.v.i);
+  return sp_poly_index_poly_cold(recv, idx);
+}
 /* dig chain step: containers index, nil short-circuits, anything else (an
    Integer/String/... intermediate with keys remaining) is CRuby's TypeError
    "<Class> does not have #dig method" (#2983). */
@@ -9559,10 +9590,9 @@ static SP_O0_INLINE sp_RbVal sp_poly_dig_step(sp_RbVal a, sp_int i) { a = sp_arr
 /* The same step with a boxed key, so a Struct member can be named as well as
    offset: a Struct read out of a container is diggable in CRuby and was being
    refused, and a String/Symbol key reached the offset slot as a pointer
-   (#3574/#3575). */
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
-/* A dig into an Array always converts its key as an Integer index, even
-   when the Array and key reached this step through boxed containers. */
+   (#3574/#3575). A dig into an Array always converts its key as an Integer
+   index, even when the Array and key reached this step through boxed
+   containers. */
 int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out);
 void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig, sp_RbVal recv);
 sp_RbVal sp_struct_key_off(sp_RbVal key);
@@ -9602,7 +9632,6 @@ static inline int sp_poly_user_dig_step(sp_RbVal v, sp_int n, const sp_RbVal *ke
 sp_RbVal sp_poly_dig_step_key(sp_RbVal a, sp_RbVal k);
 /* dig(*keys): the key list is a runtime array, so walk it one step at a time.
    A nil at any step stops, as CRuby's #dig does. */
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 static int sp_poly_diggable(sp_RbVal v);   /* defined below */
 static int sp_poly_dig_recv_ok(sp_RbVal v);   /* defined below */
 sp_RbVal sp_poly_dig_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys);
@@ -9623,9 +9652,6 @@ static SP_INLINE sp_bool sp_poly_is_frange(sp_RbVal v) {
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_frange_ix(sp_RbVal v) {
   return sp_poly_is_frange(v) ? sp_box_range(sp_frange_ix(*(sp_FloatRange *)v.v.p)) : v;
 }
-/* poly[poly_key]: dispatch on key tag at runtime. */
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
-
 /* Presence check for a Hash reached through a poly value, keyed by a poly key.
    The dispatch mirrors sp_poly_index_poly's storage kinds so `fetch` can tell a
    present key (return the value) from an absent one (default / KeyError) --
@@ -11884,13 +11910,11 @@ static SP_O0_INLINE sp_Proc *sp_poly_to_block(sp_RbVal v) {
    a block operand: nil, a Proc, a curried Proc and a Method as they are (the
    call turns them into its block, sp_poly_to_block); a Symbol as it is too,
    for the call to convert; a Hash through Hash#to_proc; a program object
-   through its #to_proc, found at run time (the generated bridge's row 6,
-   Compiler.uses_blk_conv), whatever the method's visibility, and an answer
-   that is no Proc is CRuby's TypeError naming both classes. A program
-   object with no #to_proc passes as it is only when `user_ok` (some class
-   defines method_missing, which may answer it); any other value is the
-   TypeError sp_poly_to_block raises (asked here, ahead of the call). */
-sp_RbVal sp_poly_blk_conv(sp_RbVal v, int user_ok);
+   through its #to_proc (or method_missing(:to_proc) via __mmc to_proc), found at
+   run time (the generated bridge's row 6, Compiler.uses_blk_conv), whatever the
+   method's visibility, and an answer that is no Proc is CRuby's TypeError naming
+   both classes. Any other value raises the TypeError sp_poly_to_block raises. */
+sp_RbVal sp_poly_blk_conv(sp_RbVal v);
 
 /* A Method read back out of a container has only its sp_BoundMethod: #owner
    and #source_location come from the facts its bind site stamped, and
@@ -13584,6 +13608,15 @@ static inline sp_RbVal sp_yielded_first(int pair, sp_RbVal v) {
   if (SP_EXPECT(!pair, 1)) return v;
   return sp_yielded_first_packed(pair, v);
 }
+/* A step bound whole. Field by field: the step was just stored as two words,
+   and a copy of the struct reads both at once, which waits for the stores
+   (a third of the time of a loop whose body is one Proc call). */
+static inline sp_RbVal sp_yielded_whole(sp_RbVal v) SP_UNUSED;
+static inline sp_RbVal sp_yielded_whole(sp_RbVal v) {
+  sp_RbVal r;
+  r.tag = v.tag; r.cls_id = v.cls_id; r.v = v.v;
+  return r;
+}
 sp_PolyArray *sp_yielded_args(int pair, sp_RbVal v);
 static int sp_poly_yields_pair(sp_RbVal v) SP_UNUSED;
 static SP_O0_INLINE int sp_poly_yields_pair(sp_RbVal v) {
@@ -13983,6 +14016,8 @@ sp_RbVal sp_zip_block_row(sp_RbVal recv, sp_PolyArray *ops, sp_int i, sp_int n);
    here down (#3843). */
 sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v);
 sp_PolyArray *sp_yielded_item_args(int pair, sp_RbVal step, sp_RbVal item);
+sp_PolyArray *sp_poly_uniq_steps(sp_RbVal v);   /* uniq's elements, an Enumerator's steps with their marks */
+sp_RbVal sp_yielded_kept(sp_RbVal args);         /* the one value of a step, from the Array of its values */
 /* A fresh run of `e`: the same source with a fiber and cursor of its own,
    so a method that walks it one item at a time leaves e's #next position
    where it was, as CRuby's internal iteration does. */
@@ -14936,6 +14971,10 @@ static SP_O0_INLINE void sp_proc_yield_spread(sp_Proc *p, sp_RbVal arr, int kwpo
   }
   sp_proc_call_spread(p, arr, kwpos);
 }
+/* A forwarded block's step `v`, of a receiver whose steps may pack several
+   values (`pair`): yielded spread, and TRUE, when it packs them. Kept out
+   of the loop that asks, as sp_yielded_first_packed is. */
+sp_bool sp_proc_yield_packed(sp_Proc *p, int pair, sp_RbVal v);
 /* Enumerator#size (CRuby's ary2sv-independent size protocol): a materialized
    enumerator reports its snapshot length; a generator reports its stored size --
    calling it (no args) when it is a Proc and publishing through the boxed-return

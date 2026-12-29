@@ -2182,6 +2182,7 @@ typedef enum {
   PA_READER,      /* an attr reader's ivar load */
   PA_NATIVE,      /* a native class's C binding */
   PA_ARITY,       /* the call's count is refused: ArgumentError */
+  PA_UNFIT,       /* a declared parameter cannot hold the argument: TypeError */
   PA_VIS,         /* the target's visibility refuses the explicit receiver: NoMethodError */
   PA_SYNTH_ENUM,  /* a Struct's synthesized each/each_pair: an Enumerator */
   PA_STRUCT_SET,  /* a Struct's builtin member write */
@@ -4455,9 +4456,10 @@ int cplan_reopen_runs_builtin(Compiler *c, int id, int mi);
 int an_poly_builtin_owner(Compiler *c, int id, const char *name);
 /* The same for one builtin class (CORE_ARRAY, CORE_HASH). */
 int an_builtin_reopen_owner(Compiler *c, int id, int core, const char *name);
-/* Does a boxed receiver's scan with a block at call id run String#scan alone: no class of the program has a scan, or
-   none the receiver may hold has one (comp_poly_candidates_at) and no String reopening does (analyze_infer.c)? */
-int an_poly_scan_block_builtin(Compiler *c, int id);
+/* Does a boxed receiver's call with a block at id, of a name String has (scan, match), run the builtin alone: no class
+   of the program has the name, or none the receiver may hold has it (comp_poly_candidates_at) and no String reopening
+   does (analyze_infer.c)? */
+int an_poly_str_block_builtin(Compiler *c, int id);
 /* Does call id run, as the load record proves it, ahead of the def node dn
    at the program's top level (not in a method body, a block or a lambda
    run later)? */
@@ -4656,6 +4658,8 @@ CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_n
 /* Enumerable's #to_a for class cid, by its __enum_to_a, or mi -1. A class with an #each alone has that helper too, for
    the builtins that walk it, but no #to_a. */
 CplanClassHook cplan_enum_to_a_hook(Compiler *c, int cid);
+/* Does class cid have Struct's own #to_a, the members, beside an #each the program writes, which that does not walk? */
+int cplan_struct_to_a_members(Compiler *c, int cid);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);
 CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader);

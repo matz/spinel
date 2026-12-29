@@ -7167,7 +7167,7 @@ static int struct_each_ends_in_super(Compiler *c, int ci) {
   }
   return 1;
 }
-static int struct_each_hand_written(Compiler *c, int ci) {
+int struct_each_hand_written(Compiler *c, int ci) {
   int mi = call_target(c, -1, ci, "each", CT_METHODS, NULL);
   if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return struct_iter_written(c, ci, "each");
   const char *synth = nt_str(c->nt, c->scopes[mi].def_node, "synth");
@@ -15142,6 +15142,40 @@ static int conv_mm_wanted(Compiler *c) {
       if (c->classes[p].name && sp_streq(c->classes[p].name, "Numeric")) return 1;
   return 0;
 }
+/* Is `&ex` the enclosing method's own `&block` parameter, neither written nor shadowed? */
+static int conv_mm_blk_arg_own_param(Compiler *c, int ex, int **parentp) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, ex, "name");
+  Scope *sc = nm ? comp_scope_of(c, ex) : NULL;
+  if (!sc || !sc->blk_param || !sc->blk_param[0] || !sp_streq(sc->blk_param, nm)) return 0;
+  LocalVar *lv = scope_local(sc, nm);
+  if (!lv || sc->has_env_child || lv->body_write != TY_UNKNOWN) return 0;
+  if (an_block_param_written(c, sc, nm)) return 0;
+  if (!*parentp) *parentp = an_parent_map(nt);
+  int *parent = *parentp;
+  for (int anc = parent ? parent[ex] : -1; anc >= 0 && anc != sc->def_node; anc = parent[anc]) {
+    if (nt_is_block_kind(nt_kind(nt, anc)) && nt_scope_has_local(nt, anc, nm)) return 0;
+  }
+  return 1;
+}
+/* Does the program convert a value through #to_proc: by its name, by an emitted `__blk_conv`, or for a `&expr` that is
+   no literal Symbol, lambda or nil and not the method's own block? */
+static int conv_mm_to_proc_wanted(Compiler *c) {
+  if (c->uses_blk_conv || an_calls_named_first(c, "to_proc") >= 0) return 1;
+  int *parent = NULL, wanted = 0;
+  NT_FOREACH_KIND(c->nt, NK_BlockArgumentNode, id) {
+    int ex = nt_ref(c->nt, id, "expression");
+    if (ex < 0) continue;
+    NodeKind ek = nt_kind(c->nt, ex);
+    if (ek == NK_SymbolNode || ek == NK_LambdaNode || ek == NK_NilNode) continue;
+    if (conv_mm_blk_arg_own_param(c, ex, &parent)) continue;
+    wanted = 1;
+    break;
+  }
+  free(parent);
+  return wanted;
+}
 /* An object of a program class k whose own method_missing stands where k has no method of a conversion's name
    (nor an attribute reader of it): CRuby's rb_check_funcall calls method_missing for the conversion, unless a
    respond_to? or respond_to_missing? of the program, asked in that order, answers false (no conversion), and takes a
@@ -15214,8 +15248,10 @@ static int desugar_conv_method_missing(Compiler *c) {
   int changed = 0, nsc = c->nscopes;
   if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0) return 0;
   const char *names[sizeof conv_mm_names / sizeof *conv_mm_names + sizeof conv_mm_gone_names / sizeof *conv_mm_gone_names];
-  int nn = 0, bridge = 0;
-  if (conv_mm_wanted(c)) for (; conv_mm_names[bridge]; bridge++) names[nn++] = conv_mm_names[bridge];
+  int nn = 0;
+  if (conv_mm_wanted(c)) for (; conv_mm_names[nn]; nn++) names[nn] = conv_mm_names[nn];
+  if (conv_mm_to_proc_wanted(c)) names[nn++] = "to_proc";
+  int bridge = nn;
   for (int i = 0; conv_mm_gone_names[i]; i++)
     if (elab_method_versions(c, conv_mm_gone_names[i]) > 0) names[nn++] = conv_mm_gone_names[i];
   if (!nn) return 0;
@@ -16904,7 +16940,6 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
    Proc, a Method) for anything else. The boxed dispatch had arms for a Proc
    and a Method alone and raised NoMethodError for the Symbol (#12823). */
 static void proc_param_syms_intern(Compiler *c, int id);
-static int psb_may_be_symbol(Compiler *c, int node);
 static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
 static int an_program_symbol_in_value(Compiler *c);
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
@@ -24077,8 +24112,11 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
   nt_scope_locals_set(nt, blk, names, ln);
   int call = te_call(nt, coll, "each", -1, blk);
   int line = nt_int(nt, id, "node_line", 0);
-  for (int n = n1; n < nt->count; n++)
+  for (int n = n1; n < nt->count; n++) {
     if (!nt_int(nt, n, "node_line", 0)) nt_node_set_int(nt, n, "node_line", line);
+    /* (runs where the loop stands: the each it calls is the one in force there) */
+    nt_pass_flag_set(nt, n, NT_PF_NODE_IN_PLACE);
+  }
   nt_node_set_int(nt, blk, "for_block", 1);
   if (ndecl) {
     int fn = 0; const int *fb = nt_arr(nt, fstmts, "body", &fn);
@@ -24092,6 +24130,7 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
     nt_node_set_arr(nt, fstmts, "body", nf, fn + ndecl);
     free(nf);
   }
+  nt_origin_set(nt, call, id, 'r', 0);   /* placed by the loop, not by the statements it is linked under */
   an_replace_child(c, parent, id, call);
   comp_grow_node_arrays(c);
   comp_stamp_scope_from(c, n1, id);
@@ -24102,13 +24141,14 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
   return 1;
 }
 
-/* Has the program a class of its own whose instances answer
-   an each a `for` over a boxed value may call? */
+/* Has the program a class of its own that answers an each a `for` over a
+   boxed value may call, by its instances or itself? */
 static int for_poly_may_be_user_each(Compiler *c, int id) {
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ki = &c->classes[k];
-    if (!ki->name || comp_class_is_module(c, ki) || ki->is_native_class || ki->is_struct ||
-        is_builtin_reopen(ki->name) || k == c->toplevel_class) continue;
+    if (!ki->name || ki->is_native_class || k == c->toplevel_class) continue;
+    if (call_target(c, id, k, "each", CT_CMETHOD | CT_METHODS, NULL) >= 0) return 1;   /* (the value may be the class) */
+    if (comp_class_is_module(c, ki) || ki->is_struct || is_builtin_reopen(ki->name)) continue;
     if (call_target(c, id, k, "each", CT_METHODS, NULL) >= 0) return 1;
   }
   return 0;
@@ -24128,6 +24168,10 @@ static int desugar_for_enumerable(Compiler *c) {
        be: the loop is that each's block, whatever the value is, as CRuby's
        `for` calls each; the collected walk reads a builtin's items only) */
     if (rt == TY_POLY && for_poly_may_be_user_each(c, id)) {
+      if (for_each_block(c, id, coll, -1)) changed = 1;
+      continue;
+    }
+    if (rt == TY_CLASS) {   /* (a class or a module: its own each, or the NoMethodError the call raises) */
       if (for_each_block(c, id, coll, -1)) changed = 1;
       continue;
     }
@@ -35977,6 +36021,8 @@ typedef struct {
   VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, spec_call) */
 } PsbSyms;
 
+/* The local that holds a block argument whose Symbols have their procs (desugar_poly_symbol_block_arg) */
+static const char psb_blk_prefix[] = "__psblk_";
 static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
   s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->op = 0; s->wide = 0; s->widened = 0; s->npath = 0; s->part = 0;
@@ -37080,6 +37126,14 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     return;
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
+    /* `__blk_conv(v)`: leaves a Symbol untouched, converts Hash -> Proc */
+    if (!elems && nm && sp_streq(nm, "__blk_conv") && nt_ref(nt, node, "receiver") < 0) {
+      int ac = 0; const int *av = call_args(nt, node, &ac);
+      int saved_hash = s->hash;
+      if (ac == 1) psb_collect(c, av[0], 0, s, depth);
+      s->hash = saved_hash;
+      return;
+    }
     /* `str.to_sym` / `str.intern`: a Symbol no literal names (#12796) */
     if (!elems && nm && (is_symbol_conversion(nm))) { if (!s->spec) s->dyn = 1; return; }
     /* a send by a run-time name: whatever the method the name picks answers, a Symbol a Hash holds
@@ -37169,6 +37223,16 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     return;
   }
   case NK_LocalVariableReadNode:
+    /* (a Symbol has its proc there already: what else the value may be is all that is left to read) */
+    if (!elems && !strncmp(nt_str(nt, node, "name"), psb_blk_prefix, sizeof psb_blk_prefix - 1)) {
+      PsbSyms rest;
+      psb_syms_init(&rest);
+      rest.wide = s->wide;
+      psb_collect_local(c, node, elems, &rest, depth);
+      s->hash |= rest.hash;
+      psb_syms_free(&rest);
+      return;
+    }
     psb_collect_local(c, node, elems, s, depth);
     return;
   case NK_InstanceVariableReadNode: {
@@ -37213,7 +37277,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
 /* Can `node` evaluate to a Symbol: a literal, or one made at run time? 2
    where only literals were found (no Symbol made at run time), 1 where one
    may be made at run time, 0 where none can be one. */
-static int psb_may_be_symbol(Compiler *c, int node) {
+int psb_may_be_symbol(Compiler *c, int node) {
   PsbSyms syms;
   psb_syms_init(&syms);
   psb_collect(c, node, 0, &syms, 0);
@@ -37402,7 +37466,9 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (mk && et == TY_SYMBOL) syms.dyn = 1;   /* (one none of the literals is, too) */
     /* a Symbol from nowhere this reads is still a Symbol: named by a local,
        desugar_symbol_var_block_arg sends it */
-    if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) { psb_syms_free(&syms); continue; }
+    int none = syms.n == 0 && !syms.dyn && et != TY_SYMBOL;
+    if (nt_int(nt, ba, "psb_none", 0) != none) nt_node_set_int(nt, ba, "psb_none", none);   /* (desugar_value_callable_forwards) */
+    if (none) { psb_syms_free(&syms); continue; }
     Scope *sc = comp_scope_of(c, id);
     if (!sc) { psb_syms_free(&syms); continue; }
     int first = nt->count;
@@ -37413,7 +37479,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (nv && et == TY_SYMBOL && !mk) syms.n = 0;
     char vn[128], bn[128];
     snprintf(vn, sizeof vn, "__psym_%s", comp_node_tag(c, id));
-    snprintf(bn, sizeof bn, "__psblk_%s", comp_node_tag(c, id));
+    snprintf(bn, sizeof bn, "%s%s", psb_blk_prefix, comp_node_tag(c, id));
     int stm[3 + 16], ns = 0;
     if (an > 0) {
       int rd[16];

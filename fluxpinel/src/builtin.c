@@ -2291,54 +2291,45 @@ static int fx_kw_exception(sp_RbVal kw) {
   return v.v.b;
 }
 
-/* An argument of Rational(a, b), as codegen converts it (emit_rat_kernel_arg
-   of spinel): a String parses strictly, and any other value converts as
-   sp_poly_kernel_rational_arg converts it. */
-static sp_Rational fx_rational_arg(sp_RbVal v) {
-  if (fx_is_string(v)) return sp_str_to_r_strict(sp_poly_arg_str_chk(v));
-  return sp_poly_kernel_rational_arg(v);
-}
-
-/* The parts of a big Rational: an Integer past sp_int, or one that fits. */
-static sp_Bigint *fx_rational_big(sp_RbVal v) {
-  return v.tag == SP_TAG_BIGINT ? (sp_Bigint *)v.v.p : sp_bigint_new_int(v.v.i);
-}
-
-/* Kernel#Rational. With raise 0 (exception: false), nil, a String that
-   does not parse and a value with no conversion give nil. */
+/* Kernel#Rational. With raise 0 (exception: false), returns nil for nil,
+   an invalid String, a Complex with imaginary part, or an unconvertible
+   value, matching CRuby's Float/String check order before object conversion. */
 static sp_RbVal fx_kernel_rational(int argc, sp_RbVal *argv, int raise) {
   sp_RbVal a = argv[0], b = argc == 2 ? argv[1] : sp_box_int(1);
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
   if (!raise) {
-    if (a.tag == SP_TAG_NIL || b.tag == SP_TAG_NIL || sp_poly_no_rational(a) || sp_poly_no_rational(b))
-      return sp_box_nil();
-    sp_convert_soft = 1;
-    sp_convert_failed = 0;
-    sp_Rational x = fx_rational_arg(a), y = fx_rational_arg(b);
-    sp_convert_soft = 0;
-    return sp_convert_failed ? sp_box_nil() : sp_box_rational(argc == 2 ? sp_rational_div(x, y) : x);
-  }
-  /* an Integer past sp_int makes a big Rational, as a literal of one does */
-  if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) {
-    if ((a.tag != SP_TAG_INT && a.tag != SP_TAG_BIGINT) || (b.tag != SP_TAG_INT && b.tag != SP_TAG_BIGINT))
-      fx_gap("Rational of a big Integer and a value that is not an Integer");
-    if (b.tag == SP_TAG_INT && b.v.i == 0) sp_raise_cls("ZeroDivisionError", "divided by 0");
-    sp_Bigint *n = fx_rational_big(a);
-    SP_GC_ROOT(n);
-    return sp_box_brat(n, fx_rational_big(b));
-  }
-  if (argc == 1) {
+    if (a.tag == SP_TAG_NIL || b.tag == SP_TAG_NIL) return sp_box_nil();
+    for (int i = 0; i < argc; i++) {
+      sp_RbVal *v = i ? &b : &a;
+      if (v->tag == SP_TAG_FLT && !isfinite(v->v.f))
+        sp_raise_cls("FloatDomainError", isnan(v->v.f) ? "NaN" : v->v.f > 0 ? "Infinity" : "-Infinity");
+      if (fx_is_string(*v)) {
+        sp_convert_soft = 1;
+        sp_convert_failed = 0;
 #ifdef SP_INT_OVERFLOW_MODE_PROMOTE
-    /* a part past sp_int makes a big Rational */
-    if (fx_is_string(a)) return sp_str_to_r_strict_v(sp_poly_arg_str_chk(a));
+        *v = sp_str_to_r_strict_v(sp_poly_arg_str_chk(*v));
 #else
-    if (fx_is_string(a)) return sp_box_rational(sp_str_to_r_strict(sp_poly_arg_str_chk(a)));
+        *v = sp_box_rational(sp_str_to_r_strict(sp_poly_arg_str_chk(*v)));
 #endif
-    /* a Rational is the answer itself */
-    if (sp_poly_is_rational(a)) return a;
-    return sp_box_rational(sp_poly_kernel_rational1(a));
+        sp_convert_soft = 0;
+        if (sp_convert_failed) return sp_box_nil();
+      }
+    }
+    for (int i = 0; i < argc; i++) {
+      sp_RbVal *v = i ? &b : &a;
+      if (sp_poly_is_user_obj(*v) && v->v.p) {
+        *v = sp_kernel_rational1_obj_v_m(*v, 2, SP_OV_MODE);
+        if (v->tag == SP_TAG_NIL) return sp_box_nil();
+      } else if (sp_poly_no_rational(*v)) {
+        return sp_box_nil();
+      } else if (v->tag == SP_TAG_OBJ && v->cls_id == SP_BUILTIN_COMPLEX && v->v.p &&
+                 sp_complex_im_f(*(sp_Complex *)v->v.p) != 0.0) {
+        return sp_box_nil();
+      }
+    }
   }
-  sp_Rational x = fx_rational_arg(a);
-  return sp_box_rational(sp_rational_div(x, fx_rational_arg(b)));
+  return sp_poly_kernel_rational_v(a, b, argc, 1);
 }
 
 /* Kernel methods. Answers 1 and sets *out when it handles the call. */

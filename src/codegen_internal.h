@@ -2690,6 +2690,14 @@ int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Bu
 int emit_inject_expr(Compiler *c, int id, Buf *b);
 int emit_reduce_block_expr(Compiler *c, int id, Buf *b);
 int emit_sortby_expr(Compiler *c, int id, Buf *b);
+/* the walk of an endless Range by windows (open_walk_of): the receiver, and the temps of the Range, of the Array and of
+   the place in the walk; ints: a typed Range */
+typedef struct { int recv, box, arr, at, used, ints; } OpenWalk;
+OpenWalk open_range_enter(Compiler *c, int recv, int range, int ta);
+int open_range_box(void);
+void open_range_leave(OpenWalk sv, const char *rng, Buf *out, int indent);
+int open_range_hop(Compiler *c, int id);
+int emit_open_range_hop(Compiler *c, int id, Buf *b);
 int open_walk_of(int recv);
 void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n);
 int emit_sort_cmp_expr(Compiler *c, int id, Buf *b);

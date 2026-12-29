@@ -18414,6 +18414,24 @@ int sp_poly_open_window(sp_RbVal r, sp_int *at, sp_int *i, sp_int step, sp_int n
   return 1;
 }
 
+sp_int sp_range_open_at(sp_Range r) {
+  if (!r.noend) return -1;
+  if (r.nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  return 0;
+}
+int sp_range_open_window(sp_Range r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_IntArray *a) {
+  SP_GC_ROOT(a);
+  a->len = 0;
+  uintptr_t s = (uintptr_t)sp_range_step(r), left = ((uintptr_t)INTPTR_MAX - (uintptr_t)r.first) / s;
+  for (sp_int j = 0; j < n; j++) {
+    uintptr_t k = (uintptr_t)*at + (uintptr_t)j;
+    if (k > left) sp_raise_cls("RangeError", "integer overflow in Range#each");
+    sp_IntArray_push(a, (sp_int)((uintptr_t)r.first + k * s));
+  }
+  *at += step;
+  if (i) *i = 0;
+  return 1;
+}
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
   if (sp_poly_range_endless(v)) return v;

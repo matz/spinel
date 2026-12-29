@@ -2613,9 +2613,12 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
        onto the receiver), says whether the block ran; folded a value at a
        time (sp_sum_step) */
     buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d)", tn, k, ta);
-    buf_printf(b, "; sp_SumState _t%dS; sp_sum_init(&_t%dS, _t%d); SP_GC_ROOT_RBVAL(_t%dS.acc); "
-                  "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) { ",
-               tacc, tacc, tacc, tacc, ti, ti, k, ta, ti);
+    buf_printf(b, "; sp_SumState _t%dS; sp_sum_init(&_t%dS, _t%d); SP_GC_ROOT_RBVAL(_t%dS.acc); for (sp_int _t%d = 0; ",
+               tacc, tacc, tacc, tacc, ti);
+    int walk = sp_streq(k, "Int") ? open_walk_of(recv) : 0;
+    buf_printf(b, "_t%d < sp_%sArray_length(_t%d)", ti, k, ta);
+    emit_open_window(b, walk, ti, "1", "1");
+    buf_printf(b, "; _t%d++) { ", ti);
     /* A 2+-param block over an array of sub-arrays auto-splats each element
        into the params (`sum { |v, i| v }` over [v, i] pairs); a single param
        binds the whole element. Each param is gated on liveness. */
@@ -2723,7 +2726,11 @@ static int emit_sum_block_over(Compiler *c, int id, int recv, int block, Buf *b)
      stops sooner. _t<tn>, the length it started at, says whether the block
      ran at all: read after the seed ran, as the arm above reads it */
   buf_printf(b, "; sp_int _t%d = sp_%sArray_length(_t%d)", tn, k, ta);
-  buf_printf(b, "; for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) { ", ti, ti, k, ta, ti);
+  buf_printf(b, "; for (sp_int _t%d = 0; ", ti);
+  int walk = sp_streq(k, "Int") ? open_walk_of(recv) : 0;
+  buf_printf(b, "_t%d < sp_%sArray_length(_t%d)", ti, k, ta);
+  emit_open_window(b, walk, ti, "1", "1");
+  buf_printf(b, "; _t%d++) { ", ti);
   /* A 2+-param block over an array of sub-arrays auto-splats each element into
      the params -- `sum { |v, i| a[i] }` over the [value, index] pairs an
      each_with_index enumerator answers. The poly-accumulator branch above does
@@ -4339,7 +4346,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      separator are always wanted. The Range arm holds only scalar bounds. */
   if (!range) { emit_gc_root_tmp(c, rt, ta, b); buf_puts(b, " "); }
   int walk = open_walk_of(recv);
-  if (walk && init < 0) { buf_puts(b, "(void)"); emit_open_window(b, walk, 0, "1", "1"); buf_puts(b, "; "); }   /* (the first item is the seed) */
+  if (walk && init < 0) { buf_puts(b, "(void)(0"); emit_open_window(b, walk, 0, "1", "1"); buf_puts(b, ")"); buf_puts(b, "; "); }   /* (the first item is the seed) */
   if (g_promote_mode && ty_is_numeric(acc_ty) && acc_ty != TY_BIGINT)
     acc_ty = fold_probe(c, block, acc_ty, et, 0, bb, bn);
   emit_repr_ctype(c, repr_rendered(c, acc_ty, acc_h), b); buf_printf(b, " _t%d = ", tacc);
@@ -4442,8 +4449,9 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   }
   else {
     buf_printf(b, "for (sp_int _t%d = %d; ", ti, start);
-    if (walk) { emit_open_window(b, walk, ti, "1", "1"); buf_puts(b, " || "); }
-    buf_printf(b, "_t%d < sp_%sArray_length(_t%d); _t%d++) { ", ti, k, ta, ti);
+    buf_printf(b, "_t%d < sp_%sArray_length(_t%d)", ti, k, ta);
+    emit_open_window(b, walk, ti, "1", "1");
+    buf_printf(b, "; _t%d++) { ", ti);
   }
   buf_puts(b, "{ ");
   /* a parameter whose slot holds its nil (a desugared block splat's
@@ -5493,9 +5501,10 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
   else emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; ", ti);
   int walk = is_bang ? 0 : open_walk_of(recv);
-  if (walk) { emit_open_window(g_pre, walk, ti, "1", "1"); buf_puts(g_pre, " || "); }
-  if (tvals) buf_printf(g_pre, "_t%d < sp_%sArray_length(_t%d); _t%d++) {\n", ti, k, trv, ti);
-  else buf_printf(g_pre, "_t%d < _t%d; _t%d++) {\n", ti, tn, ti);
+  if (tvals) buf_printf(g_pre, "_t%d < sp_%sArray_length(_t%d)", ti, k, trv);
+  else buf_printf(g_pre, "_t%d < _t%d", ti, tn);
+  emit_open_window(g_pre, walk, ti, "1", "1");
+  buf_printf(g_pre, "; _t%d++) {\n", ti);
   int onum_v = is_numeric_literal_tag(k);
   if (tvals) {
     emit_indent(g_pre, g_indent + 1);

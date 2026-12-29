@@ -10034,6 +10034,8 @@ int desugar_env_enum(Compiler *c) {
         nt_node_set_ref(nt, id, "receiver", -1);
         nt_node_set_ref(nt, id, "arguments", eargs);
         nt_node_set_ref(nt, id, "block", -1);
+        nt_node_set_int(nt, id, "kernel_recv", 1);
+        nt_mark_builtin_call(nt, id);
         comp_grow_node_arrays(c);
         c->nscope[ecn] = c->nscope[emn] = c->nscope[eargs] = c->nscope[id];
         changed = 1;
@@ -16147,6 +16149,8 @@ int desugar_binding_eval_backref(Compiler *c) {
     nt_node_set_ref(nt, id, "arguments", -1);
     nt_node_set_ref(nt, id, "block", nt_ref(nt, d, "block"));
     nt_node_set_ref(nt, id, "rehome_of", blk);
+    nt_node_set_int(nt, id, "kernel_recv", 1);
+    nt_mark_builtin_call(nt, id);
     changed = 1;
   }
   free(calls);
@@ -16208,6 +16212,8 @@ int desugar_binding_lvget(Compiler *c) {
       nt_node_set_ref(nt, id, "receiver", -1);
       nt_node_set_str(nt, id, "name", "raise");
       nt_node_set_ref(nt, id, "arguments", rargs);
+      nt_node_set_int(nt, id, "kernel_recv", 1);
+      nt_mark_builtin_call(nt, id);
       comp_stamp_new_scope(c, base, sc);
       changed = 1;
       continue;
@@ -36878,6 +36884,8 @@ static void cdef_refuse(NodeTable *nt, int id, const char *flag) {
   if (args < 0 || ex < 0 || msg < 0) return;
   nt_node_reset_keep_loc(nt, id, "CallNode");
   nt_node_set_str(nt, id, "name", "raise");
+  nt_node_set_int(nt, id, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, id);
   nt_node_set_int(nt, id, flag, 1);
   nt_node_set_str(nt, ex, "name", "NotImplementedError");
   nt_node_set_str(nt, msg, "content", "spinel: a method defined under a run-time condition, asked about by name");
@@ -57161,6 +57169,8 @@ static void cn_raise_module_super(NodeTable *nt, int id, int par) {
 static void cn_raise_type_error(NodeTable *nt, int id, int par, const char *text) {
   nt_node_reset(nt, id, "CallNode");
   nt_node_set_str(nt, id, "name", "raise");
+  nt_node_set_int(nt, id, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, id);
   int args = fwd_new_node_like(nt, id, "ArgumentsNode");
   int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
   nt_node_set_str(nt, ex, "name", "TypeError");
@@ -57172,6 +57182,8 @@ static void cn_raise_type_error(NodeTable *nt, int id, int par, const char *text
       nt_ref(nt, par, "value") == id) {
     nt_node_reset(nt, par, "CallNode");
     nt_node_set_str(nt, par, "name", "raise");
+    nt_node_set_int(nt, par, "kernel_recv", 1);
+    nt_mark_builtin_call(nt, par);
     nt_node_set_ref(nt, par, "arguments", args);
   }
 }
@@ -57758,6 +57770,8 @@ static void sc_refuse(NodeTable *nt, int id) {
   nt_node_set_int(nt, id, "node_file", file);
   nt_node_set_int(nt, id, "node_col", col);
   nt_node_set_str(nt, id, "name", "raise");
+  nt_node_set_int(nt, id, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, id);
   nt_node_set_int(nt, id, "sclass_self", 1);
   int args = fwd_new_node_like(nt, id, "ArgumentsNode");
   int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
@@ -58583,6 +58597,8 @@ static void builder_lower_refused(Compiler *c, int call, int par, int kind) {
   cn_neutralize(nt, nt_ref(nt, call, "arguments"));   /* (its superclass's locals are no reads of main's) */
   cn_reset_call(nt, call);
   nt_node_set_str(nt, call, "name", "raise");
+  nt_node_set_int(nt, call, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, call);
   int args = fwd_new_node_like(nt, call, "ArgumentsNode");
   int msg = nt_new_str_like(nt, call, "Class.new with a non-constant superclass is not supported");
   nt_node_set_arr(nt, args, "arguments", &msg, 1);
@@ -58590,6 +58606,8 @@ static void builder_lower_refused(Compiler *c, int call, int par, int kind) {
   if (par >= 0) {
     cn_reset_call(nt, par);
     nt_node_set_str(nt, par, "name", "raise");
+    nt_node_set_int(nt, par, "kernel_recv", 1);
+    nt_mark_builtin_call(nt, par);
     nt_node_set_ref(nt, par, "arguments", args);
   }
 }
@@ -59985,6 +60003,8 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         cn_neutralize(nt, blk);
         nt_node_reset(nt, id, "CallNode");
         nt_node_set_str(nt, id, "name", "raise");
+        nt_node_set_int(nt, id, "kernel_recv", 1);
+        nt_mark_builtin_call(nt, id);
         nt_node_set_int(nt, id, "eval_def_raise", 1);   /* (a feature hook with one is not spliced: lr_feat_jump) */
         int args = fwd_new_node_like(nt, id, "ArgumentsNode");
         int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
@@ -60219,6 +60239,8 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     cn_neutralize(nt, blk);
     cn_reset_call(nt, id);
     nt_node_set_str(nt, id, "name", "raise");
+    nt_node_set_int(nt, id, "kernel_recv", 1);
+    nt_mark_builtin_call(nt, id);
     /* A pruned method need not compile its class-building call. */
     if (capture_refusal) nt_node_set_int(nt, id, "class_new_capture", 1);
     int args = fwd_new_node_like(nt, id, "ArgumentsNode");
@@ -60235,6 +60257,8 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
         nt_ref(nt, par, "value") == id) {
       cn_reset_call(nt, par);
       nt_node_set_str(nt, par, "name", "raise");
+      nt_node_set_int(nt, par, "kernel_recv", 1);
+      nt_mark_builtin_call(nt, par);
       nt_node_set_ref(nt, par, "arguments", args);
       if (capture_refusal) nt_node_set_int(nt, par, "class_new_capture", 1);
     }
@@ -69033,6 +69057,18 @@ static int mm_emit_split(Compiler *c, MmPass *mp, MmSite *s) {
   return 1;
 }
 
+static int mm_program_written_node(const Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id >= 0 && nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)) return 0;
+  for (int hop = 0; id >= 0 && hop < 64; hop++) {
+    if (id < c->parsed_nodes || nt_int(nt, id, "node_eval", 0)) return 1;
+    int src = nt_clone_source(nt, id);
+    if (src < 0 || src == id) break;
+    id = src;
+  }
+  return 0;
+}
+
 int desugar_missing_method_calls(Compiler *c) {
   int renamed = enum_name_alias_checks(c);   /* (method_missing is given the name the program called) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -69094,7 +69130,7 @@ int desugar_missing_method_calls(Compiler *c) {
     if (s.object_answers &&
         (elab_method_may_be_hidden(c, s.nm, !nt_vis_enforce(nt, id) && bare) || cplan_kernel_fn_closed(c, id, -1, s.nm)))
       s.object_answers = 0;
-    if (s.object_answers && bare && !reaches_obj && id < c->parsed_nodes) s.object_answers = 0;
+    if (s.object_answers && bare && !reaches_obj && mm_program_written_node(c, id)) s.object_answers = 0;
     if (s.object_answers && !bare && mp.mm_any && cplan_root_word_closed_x(c, id, 1)) s.object_answers = 0;
     s.top_closed = !s.object_answers && cplan_top_def_closed(c, id, s.nm);
     s.top_told = s.top_closed && cplan_top_def_vis(c, id, s.nm) == SP_VIS_PRIVATE;

@@ -79,6 +79,11 @@ see of each other.
     section to [app_guide.md](../app_guide.md).** The section tells how
     the user writes the code, so that the rewrite rule does not leave
     the place.
+12. **A node that spinel does not refuse and that gives different
+    results in the two parts is a defect.** Make the two results the
+    same, or make the command print the line and the reason. Do not
+    accept a different result that the command does not print. Section
+    3.3.22 of `design.md` names the known nodes of this kind.
 
 ## Reasons
 
@@ -104,13 +109,11 @@ see of each other.
 
 ## Not decided
 
-- A check of the select part for a node that spinel does not refuse and
-  that gives different results in the two parts. Section 3.3.22 of
-  `design.md` names one such node as an open problem.
+- A general check that finds each node of rule 12. A check for one
+  known node is not this item.
 - The mechanism that gives only the method or the file around a left
   place to the interpreter, as an alternative to no choice. `concept.md`
   gives the direction.
-- A request to spinel for the column in the line of a refusal.
 
 A contributor does not decide these items in a pull request. Open an
 issue and ask.

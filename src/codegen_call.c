@@ -5646,9 +5646,11 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
        raises (an Array operator given a nil operand) has no type */
     /* (nor is a Kernel function's arm that never answers, throw or raise,
        unresolved: it is kept as the program's method is. One with a splat
-       is a call on the switch over its count, whose every branch raises) */
+       is a call on the switch over its count, whose every branch raises,
+       with the receiver the send has too) */
     int ar = nt_ref(nt, arm, "receiver"), kern = nt_int(nt, arm, "kernel_recv", 0);
-    if (cplan_user(c, arm).mi < 0 && !(kern && ar < 0) && !(kern && block_never_answers(c, ar)) &&
+    if (cplan_user(c, arm).mi < 0 && !(kern && ar < 0) &&
+        !((kern || (is_diverging_call(nm) && kernel_private_method(nm))) && block_never_answers(c, ar)) &&
         !cplan_diverges(c, arm, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return;
     at = TY_NIL;
   }

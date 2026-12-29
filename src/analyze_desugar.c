@@ -23864,10 +23864,27 @@ static void cow_bind_temp(NodeTable *nt, int tw, int tr1, int tr2, const char *t
   nt_node_set_str(nt, tr2, "name", tname); nt_node_set_int(nt, tr2, "depth", 0);
 }
 
+/* `c = given || Ctx.new; c.a ||= v`, given a variable only nil reaches: it is boxed after the types settle
+   (an_phase_late_widen), and c, which joins it, with it */
+static int cow_leaf_nil_slot(const VpLeaf *leaf, void *ud) {
+  Compiler *c = ud;
+  return leaf->node >= 0 && nt_is_lvar_or_ivar_read_kind(nt_kind(c->nt, leaf->node)) && infer_type(c, leaf->node) == TY_NIL;
+}
+static int cow_local_joins_nil(Compiler *c, int recv) {
+  if (nt_kind(c->nt, recv) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(c->nt, recv, "name");
+  Scope *s = comp_scope_of(c, recv);
+  if (!nm || !s) return 0;
+  for (int w = comp_lvw_first_sc(c, s->idx, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    int v = nt_kind(c->nt, w) == NK_LocalVariableWriteNode ? nt_ref(c->nt, w, "value") : -1;
+    if (v >= 0 && for_each_value_position(c->nt, v, VPS_ALL, cow_leaf_nil_slot, c)) return 1;
+  }
+  return 0;
+}
 /* `@x.a ||= v` where a superclass holds @x too (an attr_reader) and a sibling class puts another kind in
    it: the slot is boxed only once the classes' ivars are joined, after the types settle */
-static int cow_ivar_joins_later(Compiler *c, int recv, TyKind rt) {
-  if (nt_kind(c->nt, recv) != NK_InstanceVariableReadNode) return 0;
+static int cow_recv_joins_later(Compiler *c, int recv, TyKind rt) {
+  if (nt_kind(c->nt, recv) != NK_InstanceVariableReadNode) return cow_local_joins_nil(c, recv);
   const char *iv = nt_str(c->nt, recv, "name");
   Scope *s = comp_scope_of(c, recv);
   if (!iv || !s || s->class_id < 0 || s->is_cmethod) return 0;
@@ -23922,7 +23939,7 @@ int desugar_call_or_write_reopen(Compiler *c, int settled) {
        StringIO#string=), has no member of the
        program's to pair: the two calls are the bindings */
     int native_pair = 0;
-    if (ty_is_object(rt) && !(settled && cow_ivar_joins_later(c, recv, rt))) {
+    if (ty_is_object(rt) && !(settled && cow_recv_joins_later(c, recv, rt))) {
       int nk = comp_native_answer_class(c, ty_object_class(rt), attr);
       int rm = nk >= 0 ? comp_native_method_find(c, nk, attr, 0, 0) : -1;
       int wm = nk >= 0 ? comp_native_method_find(c, nk, wname, 1, 0) : -1;

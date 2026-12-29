@@ -41734,8 +41734,12 @@ static void an_phase_post_fixpoint(Compiler *c) {
 
     if (!AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c)) && !rerun_now &&
         (e2a_asked++ || !(AN_PASS("e2a_wrap_widened", e2a_wrap_widened(c)) |
-                          AN_PASS("enum_recv_typed_late", enum_recv_typed_late(c, untyped, nuntyped)))))
-      break;
+                          AN_PASS("enum_recv_typed_late", enum_recv_typed_late(c, untyped, nuntyped))))) {
+      /* A receiver boxed only after the fixpoint needs the reader and writer calls. */
+      int cow = desugar_call_op_write(c, 1);
+      cow |= desugar_call_or_write_reopen(c, 1);
+      if (!cow) break;
+    }
     do {
       an_fixpoint_pf_rounds(c, 0, rerun_now);
     } while (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c)));

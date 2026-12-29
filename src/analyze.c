@@ -31787,11 +31787,16 @@ static int splat_dyn_arm_range(Compiler *c, int id, const char *name, int with_b
     return 0;
   /* (a receiverless arm of a Kernel function that takes no block, `throw`
      or `exit` behind `send(*args, &b)`, ignores the block as CRuby does:
-     the blockless counts are its counts) */
+     the blockless counts are its counts. With a receiver so are they for
+     `throw` and `abort`, which no builtin class has a method of and which
+     the send reaches as Kernel's: not where the program has the name, or
+     undefines it) */
+  int bare = nt_ref(c->nt, id, "receiver") < 0;
+  int kernels = bare ? with_block : is_diverging_call(name) && kernel_private_method(name) && !an_user_defines_or_reads(c, name) &&
+                                    !elab_name_has_undef(c, name);
   if (!(name[0] >= 'A' && name[0] <= 'Z' && builtin_kernel_fn_span(name, with_block, &l, &h)) &&
       !builtin_name_arity_span(name, with_block, &l, &h) &&
-      !(with_block && nt_ref(c->nt, id, "receiver") < 0 &&
-        (builtin_kernel_fn_span(name, 0, &l, &h) || kernel_fn_few_counts(name, &l, &h)))) return 0;
+      !(kernels && (builtin_kernel_fn_span(name, 0, &l, &h) || kernel_fn_few_counts(name, &l, &h)))) return 0;
   int v = 0;
   /* (a find with no block has an arm for each count: its receiver may be an Array, which raises ArgumentError past one
      argument, or have no find, which raises NoMethodError) */

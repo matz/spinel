@@ -189,6 +189,22 @@ build/lir-unit-test: $(LIR_CORE_OBJS) build/csrc/lir_unit_test.o
 .PHONY: lir-unit-test
 lir-unit-test: build/lir-unit-test
 	@tools/lir_unit_check.sh
+gate-props: lir-unit-test
+
+# Architectural boundary checks for LIR (#20000): core air gap, zero Ruby
+# method-name string compares in lir_lower.c, zero LIR-only Layer 1 decisions,
+# and monotonic C-text rewrite pass ceiling.
+.PHONY: lir-boundaries-check
+lir-boundaries-check:
+	@tools/lir_boundaries_check.rb
+gate-props: lir-boundaries-check
+
+# End-to-end --lir verification against CRuby output, .steps coverage, bisect
+# decision logs, both overflow modes, and GC stress.
+.PHONY: lir-test
+lir-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
+	@tools/lir_test.sh
+gate-props: lir-test
 
 # The scope each local variable node, parameter and block-local is declared in
 # (its `decl`, from Prism's scope nesting): test/decl/NAME.decl, written by

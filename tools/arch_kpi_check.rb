@@ -312,6 +312,16 @@ KPIS = [
     desc: "C functions exceeding 1,000 lines across src/*.c",
     fn: ->(stripped) { count_big_functions(stripped, 1000) }
   },
+  {
+    key: "cg_text_passes",
+    group: "layer2",
+    scope: :codegen_main_c,
+    preserve_lines: true,
+    desc: "post-emission C-text rewrite passes in src/codegen.c",
+    fn: ->(stripped) {
+      stripped.scan(/^static\s+(?:void|int)\s+([A-Za-z_]\w*(?:_take_back|_insert|_strip_marks|_frame_build_with_context|_block_table|_reanchor|_rewrite)|cdefer_finish|gc_wb_cells|poll_pure_split|wrap_root_context)\s*\([^;{]*\bBuf\s*\*[^;{]*\{/).flatten.uniq.size
+    }
+  },
   # #11391 Single String C representation (sp_String *)
   {
     key: "cg_one_held",
@@ -349,9 +359,10 @@ def measure(files, kpis)
   all_c = files.keys.grep(%r{\Asrc/.*\.c\z}).sort
   kpis.to_h do |k|
     targets = case k[:scope]
-              when :codegen_c then codegen_c
-              when :cg_header then files.key?("src/codegen_internal.h") ? ["src/codegen_internal.h"] : []
-              when :all_c     then all_c
+              when :codegen_c      then codegen_c
+              when :codegen_main_c then files.key?("src/codegen.c") ? ["src/codegen.c"] : []
+              when :cg_header      then files.key?("src/codegen_internal.h") ? ["src/codegen_internal.h"] : []
+              when :all_c          then all_c
               end
     counts = targets.to_h do |f|
       src = k[:keep_strings] ? no_comments[f] : k[:preserve_lines] ? stripped_lines[f] : stripped[f]

@@ -55,7 +55,7 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   end
 
   out, err, st = run_kpi("--root", dir)
-  ok(st.success? && out.include?("pass (17 KPIs within ceiling, 3 report-only)"), "passes when all gated KPIs match baseline (#{err})")
+  ok(st.success? && out.include?("pass (18 KPIs within ceiling, 3 report-only)"), "passes when all gated KPIs match baseline (#{err})")
 
   # Regress cg_comp_ntype by adding one more call
   File.binwrite(File.join(dir, "src/codegen_sample.c"),

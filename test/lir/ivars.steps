@@ -1,0 +1,14 @@
+Box#[]=
+Box#bump
+Box#get_nxt
+Box#get_tag
+Box#get_val
+Box#read_across_mutate
+Box#replace_nxt
+Box#scaled
+Box#set_idx_val
+Box#set_tag
+Box#set_w_stmt
+Box#w=
+FrozenBox#get
+Pair#clear

@@ -477,6 +477,29 @@ already answers, or should:
 - a list of names, or a walk over class bodies, collected for a fact the
   load record holds (`elab_names_method`, `elab_defines`, `elab_entries`).
 
+## Methods written through typed LIR steps (`--lir`)
+
+With `--lir`, eligible top-level methods and plain user-class instance methods
+are lowered to typed SSA steps in basic blocks (`src/lir.h`) before any C is
+printed. Every other method goes to the legacy emitters whole, and without
+`--lir` every method does.
+
+The LIR core (`src/lir.c`, `src/lir_plan.c`, `src/lir_emit.c`) is strictly
+compiler-free: it depends only on `sp_buf.h` and `sp_xalloc.h`, enforced at
+build time by linking `make lir-unit-test` without `types.o`, `analyze*.o`, or
+`codegen*.o`. The core owns ordering, temporary home assignment, checked GC
+root frame placement, and an independent post-collection root verifier
+(`lir_check_plan`). It decides nothing about Ruby.
+
+Layer 2 lowering (`src/lir_lower.{h,c}`) asks every Ruby semantic question of
+Layer 1 (`call_plan.h`, `repr.h`, `builtin_ops.h`, `poll_plan.h`, `holder.h`)
+without raw Ruby method-name string comparisons and without Layer 1 queries
+read only by LIR (`make lir-boundaries-check`). Post-verification opaque compiler text
+(frozen String literal handles, integer division raise sites) and `#line`
+directives are attached via callbacks only after verification and planning
+succeed. `--dump-lir` prints each method's LIR and root frame plan, or why it
+was refused.
+
 ## Measuring remaining emission work
 
 `make arch-kpi-check` runs in `gate-props` and enforces the 17 bypass and
@@ -515,6 +538,9 @@ the count it reports.
 | counted setters        | the tables `infer_type` reads are written only through their setters                                                                                                                                                                                                               | `make ty-setter-check`                                                                                                                                                 |
 | `SPINEL_ELAB_CHECK=1`  | the load record's order against `prog_order` and `prog_sort`, the map and the record the walk made against ones made after it, class headers, def owners, the class tables against the record's surface, and each call's version in the call plan's frame against the map as it is | set on any compile: `spinel-elab-check:` lines on stderr, each family's counts last                                                                                    |
 | `SPINEL_ELAB_MOVE=1`   | the call plan's frame moves its parent map at every node it places; a question may hold the map across a placement, so the ones it moved from must stay readable until the frame ends                                                                                              | `make elab-move-san-test`: its programs compiled by `build/spinel-san`, failing on a sanitizer report                                                                  |
+| LIR core unit tests    | the compiler-free LIR representation, verifier, simplifier, planner, checked frame placement, independent root checker, and C printer against valid and deliberately broken graphs                                                                                                 | `make lir-unit-test` (part of `make gate`), linked standalone without compiler objects (includes `nm -u` symbol check)                                                           |
+| LIR boundary checks    | the core header air gap, zero raw Ruby method-name string comparisons in `src/lir_lower.c`, zero LIR-only Layer 1 decisions, and the monotonic C-text rewrite pass ceiling (`cg_text_passes`)                                                                                      | `make lir-boundaries-check` (part of `make gate`)                                                                                                                                |
+| `--lir` end-to-end     | `test/lir/*.rb` against CRuby output, exact `.steps` lowered-method lists, `typed-steps` bisect decision logs, both integer-overflow modes, and GC stress                                                                                                                          | `make lir-test` (part of `make gate`)                                                                                                                                            |
 | load-graph test        | each test/load_graph program's output, and its `--dump-load-record` against its `.load-record`                                                                                                                                                                                    | `make load-graph-test` (part of `make test`)                                                                                                                           |
 | load-record oracle     | the load record's definitions, constant writes, class bodies and mixins against those CRuby's load phase runs, traced                                                                                                                                                              | `ruby tools/load_record_oracle.rb PROGRAM...`                                                                                                                          |
 | `SPINEL_TAG_CHECK=1`   | the tags names are made from (comp_node_tag): each parsed node's and each appended node's, after the C is made, against one another; two nodes with one tag would give two values one name                                                                                                 | set on any compile: a `spinel-tag-check:` line with the counts on stderr, and one per tag given twice                                                                 |

@@ -20177,6 +20177,16 @@ static void dsend_box_class(Compiler *c, NodeTable *nt, int id, int recv) {
   comp_stamp_nodes_from(c, base, id);
 }
 
+static void dsend_add_receiver_names(Compiler *c, DsendSite *st, int k, int *cap, ANameHash *seen) {
+  char **names = NULL;
+  int n = dsend_receiver_names(c, k, 0, &names);
+  for (int j = 0; j < n; j++) {
+    dsend_add_name(&st->own, &st->nown, cap, seen, names[j]);
+    free(names[j]);
+  }
+  free(names);
+}
+
 /* Computed send: gather candidate method names for the receiver's type, add
    reachable Kernel/clone names, apply interpolation prefix/suffix shaping,
    validate class receivers, and cap boxed builtin arms. Returns 1 if ready to
@@ -20230,9 +20240,7 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
     }
     else for (int k = 0; k < c->nclasses; k++) {
       if (comp_class_is_module(c, &c->classes[k]) || cls_fact_excludes(c, recv, k)) continue;
-      char **kn = NULL; int nk = dsend_receiver_names(c, k, 0, &kn);
-      for (int j = 0; j < nk; j++) { dsend_add_name(&st->own, &st->nown, &cap, &seen, kn[j]); free(kn[j]); }
-      free(kn);
+      dsend_add_receiver_names(c, st, k, &cap, &seen);
     }
     int rbound = !cls_fact_unbounded(c, recv);
     /* (the names the program's calls hand the method_missing first: past the limit below, `list.map` of a delegator
@@ -20335,9 +20343,26 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
         for (int j = 0; j < nall; j++) dsend_add_name(&st->own, &st->nown, &cap, &seen, all[j]);
       else for (int k = 0; k < c->nclasses; k++) {
         if (comp_class_is_module(c, &c->classes[k])) continue;
-        char **kn = NULL; int nk = dsend_receiver_names(c, k, 0, &kn);
-        for (int j = 0; j < nk; j++) { dsend_add_name(&st->own, &st->nown, &cap, &seen, kn[j]); free(kn[j]); }
-        free(kn);
+        dsend_add_receiver_names(c, st, k, &cap, &seen);
+      }
+    }
+    else {
+      /* Class facts can include a user object before inference widens a builtin result.
+         Add only the user class chain's own methods, not Object's operators (==, !=, ===)
+         which typed builtin receivers cannot dispatch with arbitrary argument types. */
+      const ClsSet *set = cls_fact_node(c, recv);
+      if (set && !set->all) {
+        for (int k = cls_set_next(set, -1); k >= 0 && k < c->nclasses; k = cls_set_next(set, k)) {
+          if (c->classes[k].core_slot >= 0 || comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name)) continue;
+          for (int p = k; p >= 0 && p < c->nclasses; p = c->classes[p].parent) {
+            char **kn = NULL; int nk = c->dsn.on ? dsend_cplan_names(c, p, &kn) : dsend_class_names_uncached(c, p, &kn);
+            for (int j = 0; j < nk; j++) {
+              if (is_object_method_name(kn[j])) continue;
+              dsend_add_name(&st->own, &st->nown, &cap, &seen, kn[j]);
+            }
+            if (!c->dsn.on) dsn_inames_free(kn, nk);
+          }
+        }
       }
     }
     anh_free(&seen);

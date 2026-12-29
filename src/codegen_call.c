@@ -9573,6 +9573,9 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   TyKind rt = repr_as_ty(c, recv), at = ar.as_ty;
   if (rr.kind != RK_PTR || !rr.may_nil || view_nil_tested(c, recv)) return 0;
   if (repr_as_ty(c, id) != TY_BOOL || nt_ref(nt, id, "block") >= 0) return 0;
+  /* (a list, `x.===(*args)` past the lengths the call is split by, is not the one argument: the count is judged by
+     the method called, or by the raise) */
+  if (nt_kind(nt, arg) == NK_SplatNode) return 0;
   /* A delegated condition reads any return kind through the target view. */
   /* the argument's nil: a literal's, a pointer's NULL, or the box's, which
      says what an Integer / Float's own nil is (RK_OPT: beside the value) */

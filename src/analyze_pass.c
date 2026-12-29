@@ -30472,7 +30472,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       int any5 = ac5 == 1 && ty_is_untyped(at5);
       for (int k = 0; k < c->nclasses && (k5 >= 0 || any5); k++) {
         if (any5 ? !c->classes[k].instantiated : (k != k5 && !is_descendant(c, k, k5))) continue;
-        if (call_target(c, id, k, "to_str", 0, NULL) < 0) continue;
+        if (!cplan_may_answer(c, k, "to_str")) continue;   /* (CRuby asks whether it responds to to_str, and calls none) */
         int mi5 = call_target(c, id, k, "==", (any5 || k == k5) ? 0 : CT_OWN, NULL);
         if (mi5 < 0) continue;
         changed |= widen_comparison_operand(c, mi5, TY_STRING);

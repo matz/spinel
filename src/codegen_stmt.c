@@ -9041,7 +9041,305 @@ static int emit_when_eqq_boxed(Compiler *c, int cond, int t, TyKind pt, Buf *b) 
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, _t%d); })", tc, tc, ts);
   return 1;
 }
+/* Does a to_str of the program's maybe answer for a builtin value? A to_str of no program class, of a reopened
+   builtin or of a module does: `class Integer; def to_str`. */
+int program_builtin_may_to_str(Compiler *c) {
+  for (int s = an_scopes_named_first(c, "to_str"); s >= 0; s = an_scopes_named_next(c, "to_str", s)) {
+    int k = c->scopes[s].class_id;
+    if (k < 0 || k >= c->nclasses || class_is_builtin_reopen(c, k) || comp_class_is_module(c, &c->classes[k])) return 1;
+  }
+  return 0;
+}
+/* May a respond_to? or respond_to_missing? of the program's say yes to to_str for a value? Then String#=== asks
+   that value's ==. A hook made by an alias or a computed name may be anywhere. A hook of a program class answers
+   only for its objects: count it where that class or one below it makes objects. A class method hook answers for
+   the class. */
+static int program_respond_hook_may_answer(Compiler *c, int builtin_only) {
+  static const char *const hooks[] = { "respond_to?", "respond_to_missing?" };
+  for (int h = 0; h < 2; h++) {
+    if (an_prog_names_method(hooks[h])) return 1;
+    for (int s = an_scopes_named_first(c, hooks[h]); s >= 0; s = an_scopes_named_next(c, hooks[h], s)) {
+      int k = c->scopes[s].class_id;
+      if (k < 0 || k >= c->nclasses || class_is_builtin_reopen(c, k) || comp_class_is_module(c, &c->classes[k])) return 1;
+      if (builtin_only) continue;
+      if (c->scopes[s].is_cmethod || c->classes[k].instantiated) return 1;
+      int nd = 0;
+      const int *ds = comp_descendants(c, k, &nd);
+      for (int i = 0; i < nd; i++)
+        if (ds[i] >= 0 && ds[i] < c->nclasses && c->classes[ds[i]].instantiated) return 1;
+    }
+  }
+  return 0;
+}
+/* ...for a Class subject (pt TY_CLASS): a class method hook of any program class; for an object of class k: an
+   instance method hook of k, of a class above k or of one below it. A hook in a builtin or a module, or one made by
+   an alias or a computed name, program_respond_hook_may_answer(c, 1) counts already. */
+/* Does def node d sit in another method's body, a block or a lambda (where its `self.` is not the class)? */
+static int def_inside_method(const NodeTable *nt, int d) {
+  if (d < 0) return 1;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int a = par[d]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return 1;
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  }
+  return 0;
+}
+static int subject_respond_hook_may_answer(Compiler *c, TyKind pt) {
+  static const char *const hooks[] = { "respond_to?", "respond_to_missing?" };
+  int k = ty_is_object(pt) ? ty_object_class(pt) : -1;
+  if (ty_is_object(pt) && (k < 0 || k >= c->nclasses)) return program_respond_hook_may_answer(c, 0);
+  for (int h = 0; h < 2; h++)
+    for (int s = an_scopes_named_first(c, hooks[h]); s >= 0; s = an_scopes_named_next(c, hooks[h], s)) {
+      int kk = c->scopes[s].class_id;
+      if (kk < 0 || kk >= c->nclasses) return 1;
+      if (pt == TY_CLASS) { if (c->scopes[s].is_cmethod) return 1; continue; }
+      /* (a `def self.respond_to_missing?` inside a method body gives the method's self, maybe an object, a hook) */
+      if (c->scopes[s].is_cmethod && !def_inside_method(c->nt, c->scopes[s].def_node)) continue;
+      if (c->scopes[s].is_cmethod) return 1;
+      if (kk == k) return 1;
+      int nd = 0;
+      const int *ds = comp_descendants(c, kk, &nd);
+      for (int i = 0; i < nd; i++) if (ds[i] == k) return 1;
+      ds = comp_descendants(c, k, &nd);
+      for (int i = 0; i < nd; i++) if (ds[i] == kk) return 1;
+    }
+  return 0;
+}
+/* Is a method of this name defined where it may answer for a builtin value: in no program class, in a reopened
+   builtin or in a module? */
+static int program_name_on_builtin_side(Compiler *c, const char *nm) {
+  for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s)) {
+    int k = c->scopes[s].class_id;
+    if (k < 0 || k >= c->nclasses || class_is_builtin_reopen(c, k) || comp_class_is_module(c, &c->classes[k])) return 1;
+  }
+  return 0;
+}
+/* May a rescued exception have a to_str of the program's, or a respond_to? or respond_to_missing? that may say yes
+   to it? Only instance methods of an exception subclass count: a class method answers for the Class value. A
+   `def self.` inside a method body, a block or a lambda may give any object such a method, so it counts. */
+static int program_exc_may_to_str(Compiler *c) {
+  static const char *const names[] = { "to_str", "respond_to?", "respond_to_missing?" };
+  for (int h = 0; h < 3; h++)
+    for (int s = an_scopes_named_first(c, names[h]); s >= 0; s = an_scopes_named_next(c, names[h], s)) {
+      int k = c->scopes[s].class_id;
+      if (k < 0 || k >= c->nclasses || (c->scopes[s].is_cmethod && !def_inside_method(c->nt, c->scopes[s].def_node))) continue;
+      if (class_is_exc_subclass(c, k) || c->scopes[s].is_cmethod) return 1;
+    }
+  return 0;
+}
+/* May a value the runtime holds as a builtin handle get a to_str or a respond_to? yes of the program's? A class
+   method hook answers for a Class value. An exception subclass's own to_str or hook answers for `$!` and other
+   rescued values, which Spinel holds as Exception handles. */
+static int program_handle_may_to_str(Compiler *c) {
+  static const char *const hooks[] = { "respond_to?", "respond_to_missing?" };
+  for (int h = 0; h < 2; h++)
+    for (int s = an_scopes_named_first(c, hooks[h]); s >= 0; s = an_scopes_named_next(c, hooks[h], s)) {
+      int k = c->scopes[s].class_id;
+      if (k >= 0 && k < c->nclasses && c->scopes[s].is_cmethod) return 1;
+    }
+  return program_exc_may_to_str(c);
+}
+/* May a builtin element of a boxed match (`[3, "x"].any?(s)`, `grep`) have a to_str of the program's? Then
+   String#=== asks the element's ==, and Integer#== asks the pattern's. A to_str for a builtin, one made by an
+   alias or a computed name, or one a method_missing or a respond_to? hook answers. Sets sp_builtin_to_str at
+   start. (A Class element with a class method to_str runs its class's ==: Object#==, which is false, unless the
+   program has a class method ==.) */
+int program_rt_may_to_str(Compiler *c) {
+  if (program_builtin_may_to_str(c) || an_prog_names_method("to_str")) return 1;
+  /* (a class method respond_to? hook, or an exception subclass's to_str or hook) */
+  if (program_handle_may_to_str(c)) return 1;
+  /* (a method_missing, respond_to? or respond_to_missing? of a program class answers only for that class's
+     objects, not for a builtin element) */
+  if (program_name_on_builtin_side(c, "method_missing") || program_respond_hook_may_answer(c, 1)) return 1;
+  /* (a Class element with a class method to_str: String#=== asks the element's ==. Where that class, one above
+     it or one below it (which inherits the to_str) has a class method ==, or the program has an == for a builtin,
+     take the equality path, as before) */
+  for (int s = an_scopes_named_first(c, "to_str"); s >= 0; s = an_scopes_named_next(c, "to_str", s)) {
+    if (!c->scopes[s].is_cmethod) continue;
+    int k = c->scopes[s].class_id;
+    if (program_name_on_builtin_side(c, "==") || an_prog_names_method("==")) return 1;
+    for (int e = an_scopes_named_first(c, "=="); e >= 0; e = an_scopes_named_next(c, "==", e)) {
+      int k2 = c->scopes[e].class_id;
+      if (!c->scopes[e].is_cmethod || k2 < 0 || k2 >= c->nclasses) continue;
+      if (k2 == k) return 1;
+      int nd = 0;
+      const int *ds = comp_descendants(c, k2, &nd);
+      for (int i = 0; i < nd; i++) if (ds[i] == k) return 1;
+      ds = comp_descendants(c, k, &nd);
+      for (int i = 0; i < nd; i++) if (ds[i] == k2) return 1;
+    }
+  }
+  return 0;
+}
+/* May a case subject of type pt be an object with a to_str of the program's? A boxed or unknown subject: where the
+   program defines any to_str. An object: where its class or one below it answers to_str. */
+static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
+  /* (a to_str made by an alias or a computed name: any subject that is not a String may have it. A method_missing
+     alone does not count: String#=== asks respond_to?, which a method_missing never answers) */
+  if (an_prog_names_method("to_str")) return 1;
+  /* (a respond_to? hook: a boxed or unknown subject may get its yes; a builtin subject only from a hook for a
+     builtin; a Class subject from a class method hook; an object from a hook of its class, above or below it) */
+  if (program_respond_hook_may_answer(c, 1)) return 1;
+  if ((pt == TY_POLY || pt == TY_UNKNOWN) && program_respond_hook_may_answer(c, 0)) return 1;
+  if ((pt == TY_CLASS || ty_is_object(pt)) && subject_respond_hook_may_answer(c, pt)) return 1;
+  /* (a rescued value is an Exception handle: an exception subclass's to_str or hook may answer) */
+  if (pt == TY_EXCEPTION && program_exc_may_to_str(c)) return 1;
+  if (an_scopes_named_first(c, "to_str") < 0) return 0;
+  if (pt == TY_POLY || pt == TY_UNKNOWN) return 1;
+  if (program_builtin_may_to_str(c)) return 1;
+  /* (a Class value: a class method to_str of the program's, `def self.to_str`, may answer) */
+  if (pt == TY_CLASS) return 1;
+  if (!ty_is_object(pt)) return 0;
+  int k = ty_object_class(pt);
+  if (k < 0 || k >= c->nclasses) return 1;
+  int host = ic_operand_host(c, site), nd = 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = -1; i < nd; i++) {
+    MethodLookup m = { .def_class = -1 };
+    if (cplan_implied_target(c, host, site, i < 0 ? k : ds[i], "to_str", 0, &m) >= 0) return 1;
+  }
+  return 0;
+}
+/* `when s` or a pin of s, where s is an object of a String subclass with no === or == of its own that the
+   plan finds: String#=== runs. It compares the bytes of a String subject (a String subclass's too) and never calls
+   the subclass's own ==. A subject of another kind is not equal, unless it has a to_str (then String#=== asks the
+   subject's ==): refused where the program defines a to_str. A nil s (an unset variable) matches only nil. */
+/* Does local `name` get a write inside a block or a lambda under n (not in a nested def)? Such a block may run
+   from a `when` value. */
+static int local_written_in_closure(const NodeTable *nt, int n, const char *name, int in_cl) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 0;
+  if (k == NK_BlockNode || k == NK_LambdaNode) in_cl = 1;
+  if (in_cl && lr_local_written(nt, n, name)) return 1;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
+    if (local_written_in_closure(nt, nt_ref_at(nt, n, i), name, in_cl)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) if (local_written_in_closure(nt, ids[j], name, in_cl)) return 1;
+  }
+  return 0;
+}
+/* Can the String subject of the case around `when` value (or pinned value) cond be compared as it is at the
+   compare? 1 yes: *fresh is the local to read again, or -1 where the subject's first read still holds (a String
+   literal subject; a pin that is the whole pattern of `x in ^v`). 0 no. */
+static int when_str_subject_now(Compiler *c, int cond, int *fresh) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  *fresh = -1;
+  int w = cond >= 0 ? par[cond] : -1;
+  /* (`x in ^v` and `x => ^v`: the subject, then v, then the compare) */
+  if (w >= 0 && nt_kind(nt, w) == NK_PinnedVariableNode) {
+    int m = par[w];
+    NodeKind mk = m >= 0 ? nt_kind(nt, m) : NK_NONE;
+    return (mk == NK_MatchPredicateNode || mk == NK_MatchRequiredNode) && nt_ref(nt, m, "pattern") == w;
+  }
+  if (w < 0 || nt_kind(nt, w) != NK_WhenNode) return 0;
+  int cs = par[w];
+  if (cs < 0 || nt_kind(nt, cs) != NK_CaseNode) return 0;
+  int sub = nt_ref(nt, cs, "predicate");
+  NodeKind sk = sub >= 0 ? nt_kind(nt, sub) : NK_NONE;
+  if (sk == NK_StringNode || sk == NK_InterpolatedStringNode) return 1;
+  if (sk != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, sub, "name");
+  if (!nm || lr_local_written(nt, cs, nm)) return 0;
+  /* (the scope the local lives in: the def around the case, or the file) */
+  int top = cs;
+  while (par[top] >= 0 && nt_kind(nt, top) != NK_DefNode) top = par[top];
+  if (local_written_in_closure(nt, nt_kind(nt, top) == NK_DefNode ? nt_ref(nt, top, "body") : top, nm, 0)) return 0;
+  *fresh = sub;
+  return 1;
+}
+static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
+  TyKind wpt = repr_of(c, cond).as_ty;
+  if (!ty_is_object(wpt) || repr_of(c, cond).kind == RK_BOXED) return 0;
+  int wcid = ty_object_class(wpt);
+  if (wcid < 0 || wcid >= c->nclasses || !comp_ary_is_str(c, wcid)) return 0;
+  MethodLookup wml;
+  int via_eq = 0;
+  if (cplan_case_eqq_target(c, ic_operand_host(c, cond), cond, wcid, &wml, &via_eq) >= 0 || wml.why == MLW_RECORD) return 0;
+  /* (s may hold an object of a class below its own type with a === of that class's: leave it to the
+     path that asks the value's class at run time. Only a class whose objects the program can make counts, as in
+     when_obj_arm_dispatches: s cannot hold an object of another one) */
+  int nd = 0;
+  const int *ds = comp_descendants(c, wcid, &nd);
+  for (int i = 0; i < nd; i++) {
+    if (!c->classes[ds[i]].ctor_reachable) continue;
+    MethodLookup dm = { .def_class = -1 };
+    if (cplan_eqq_method(c, ic_operand_host(c, cond), cond, ds[i], &dm) >= 0 || dm.why == MLW_RECORD) {
+      /* (where that path cannot call every === of the family, such as one with a rest parameter, nothing
+         here can: refuse) */
+      if (when_obj_arm_dispatches(c, cond, pt, 1)) return 0;
+      unsupported_feature(c, cond, "a String subclass value as a case matcher where a class below it has a === that the boxed match cannot call");
+      buf_puts(b, "0");
+      return 1;
+    }
+  }
+  int str_obj = ty_is_object(pt) && ty_object_class(pt) >= 0 && ty_object_class(pt) < c->nclasses &&
+                comp_ary_is_str(c, ty_object_class(pt));
+  /* (a subject that may have a to_str of the program's: String#=== asks the subject's ==. Where s's class has an
+     == of its own, the path below would call it, so refuse; else that path already answers as CRuby does) */
+  if (!str_obj && pt != TY_STRING && when_subject_may_to_str(c, cond, pt)) {
+    /* (an Integer or Float subject's == asks s's == for a value that is no number: the path below does too) */
+    if (ty_is_numeric(pt)) return 0;
+    MethodLookup em = { .def_class = -1 };
+    if (cplan_implied_target(c, ic_operand_host(c, cond), cond, wcid, "==", 0, &em) < 0) return 0;
+    unsupported_feature(c, cond, "a String subclass value with its own == as a case matcher where the subject may have the program's to_str");
+    buf_puts(b, "0");
+    return 1;
+  }
+  if (pt == TY_UNKNOWN) return 0;
+  /* (a String subject's bytes are read once, before the case runs any code: a `when` value, the === of one before
+     it, a guard or a pattern may change them, `when (s.replace("b"); m)`. Compare the subject's bytes as they are
+     now: a String literal subject (no code can reach it), or a local that nothing in the case or in a block writes
+     (read it again). A pin right after the subject in `x in ^v` runs no code between. Else keep the path before) */
+  int fresh = -1;
+  if (pt == TY_STRING && when_str_subject_now(c, cond, &fresh) == 0) return 0;
+  int ta = ++g_tmp;
+  buf_printf(b, "({ sp_String *_t%d = (sp_String *)(", ta);
+  emit_expr(c, cond, b);
+  buf_printf(b, "); SP_GC_ROOT(_t%d); ", ta);
+  /* (a nil s is NilClass#===: it matches a nil subject) */
+  if (pt == TY_STRING && fresh >= 0) {
+    int tn = ++g_tmp;
+    buf_printf(b, "const char *_t%d = ", tn);
+    emit_expr(c, fresh, b);
+    buf_printf(b, "; (void)_t%d; _t%d ? _t%d && sp_str_eq(sp_strbuf_read(_t%d), _t%d) : _t%d == NULL", t, ta, tn, ta, tn, tn);
+  }
+  else if (pt == TY_STRING)
+    buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read(_t%d), _t%d) : _t%d == NULL", ta, t, ta, t, t);
+  else if (str_obj)
+    buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read(_t%d), sp_strbuf_read((sp_String *)_t%d)) : _t%d == NULL", ta, t, ta, t, t);
+  else if (pt == TY_POLY)
+    buf_printf(b, "_t%d ? sp_rbval_is_string(_t%d) && sp_str_eq(sp_strbuf_read(_t%d), sp_rbval_string_bytes(_t%d)) : _t%d.tag == SP_TAG_NIL",
+               ta, t, ta, t, t);
+  else if (pt == TY_NIL) buf_printf(b, "(void)_t%d, _t%d == NULL", t, ta);
+  /* (an object that Spinel holds by value is never nil) */
+  else if (comp_ty_value_obj(c, pt)) buf_printf(b, "(void)_t%d, 0", t);
+  else if (ty_is_object(pt)) buf_printf(b, "_t%d == NULL && _t%d == NULL", ta, t);
+  else {
+    /* (an Integer or Float subject that can be nil carries its nil flag beside it: a nil s matches it there) */
+    char oref[24];
+    if (case_subject_oint(t, pt, oref, sizeof oref)) buf_printf(b, "(void)_t%d, _t%d == NULL && %s.nil", t, ta, oref);
+    /* (a builtin handle that is NULL for nil, such as a Regexp or `$!`: a nil s matches a nil subject) */
+    else if (ty_null_is_nil(pt)) buf_printf(b, "_t%d == NULL && _t%d == NULL", ta, t);
+    /* (else s matches the subject only where the subject is nil, such as a Symbol's nil: box it to ask) */
+    else {
+      int tb = ++g_tmp;
+      char sref2[24];
+      snprintf(sref2, sizeof sref2, "_t%d", t);
+      buf_printf(b, "_t%d == NULL && ({ sp_RbVal _t%d = ", ta, tb);
+      emit_boxed_text(c, pt, sref2, b);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL; })", tb);
+    }
+  }
+  buf_puts(b, "; })");
+  return 1;
+}
 static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, TyKind ety, Buf *b) {
+  if (emit_when_str_sub(c, cond, t, pt, b)) return 1;
   TyKind wpt = repr_of(c, cond).as_ty;
   int wcid = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
   if (wcid < 0) return 0;
@@ -9203,6 +9501,7 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         emit_boxed_text(c, pt, sref2, b);
         buf_puts(b, ")");
       }
+      else if (ty_is_object(ct) && emit_when_str_sub(c, cond, t, pt, b)) { }
       else if (ty_is_object(pt) || ty_is_object(ct)) {
         /* (a Range subclass instance covers, as a Range does) */
         buf_puts(b, comp_ty_is_rangesub(c, ct) ? "sp_poly_case_eq(" : "sp_poly_eq(");

@@ -66309,7 +66309,57 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
   if (nt_int(nt, id, "dyn_fwd", 0)) nt_node_set_int(nt, call, "dyn_fwd", 1);
   return call;
 }
-/* A super that no method above answers, in an instance method of a class
+static int mm_new_type_pred(NodeTable *nt, int id, int rr, const char *pred_name, const char *cls_name);
+static int mm_or_pred(NodeTable *nt, int id, int acc, int q);
+static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
+/* The method_missing of the program's that answers instances of class k, or k itself (cm), at call id; -1 for none */
+static int mm_side_user(Compiler *c, int id, int k, int cm) {
+  return cm ? call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) : mm_user(c, id, k);
+}
+/* Does a class below k have a class method_missing other than k's own mi? */
+static int mm_class_side_differs(Compiler *c, int sp, int k, int mi) {
+  for (int j = 0; j < c->nclasses; j++)
+    if (j != k && is_descendant(c, j, k) && mm_side_user(c, sp, j, 1) != mi) return 1;
+  return 0;
+}
+/* The classes at k and below it whose chain has a method_missing, into at (16): how many, 0 for none or
+   where the call may not be made: one that yields has no arm in a method of k, one made later has its versions, and a
+   class no constant names has no test. cm: the class side. */
+static int mm_below_classes(Compiler *c, int sp, int k, int cm, int *at) {
+  int n = 0;
+  for (int j = 0; j < c->nclasses; j++) {
+    int mi = j == k || is_descendant(c, j, k) ? mm_side_user(c, sp, j, cm) : -1;
+    if (mi < 0) continue;
+    const char *cn = c->classes[j].name;
+    if (n >= 16 || c->scopes[mi].yields || c->scopes[mi].entry != ENTRY_NONE || !cn || cn[0] < 'A' || cn[0] > 'Z' ||
+        !elab_def_before_call(c, sp, c->scopes[mi].def_node)) return 0;
+    at[n++] = j;
+  }
+  return n;
+}
+/* The super sp of a method of class k, kept for a self of a class with no method_missing, and `call`, its
+   method_missing call, for one of the n classes `at` that have one: `self.instance_of?(S) || .. ? call : super`.
+   A class method's (cm) is a call on each class, `self.equal?(S) ? S.method_missing(..) : ..`: a bare one has no
+   answer on k. */
+static int mm_below_pick(Compiler *c, int sp, int call, const int *at, int n, int cm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int pick = sp, test = -1;
+  nt_node_set_int(nt, sp, "mm_below", 1);
+  for (int i = 0; i < n; i++) {
+    const char *cn = c->classes[at[i]].name;
+    int q = mm_new_type_pred(nt, sp, fwd_new_node_like(nt, sp, "SelfNode"), cm ? "equal?" : "instance_of?", cn);
+    if (!cm) { test = mm_or_pred(nt, sp, test, q); continue; }
+    int own = i ? nt_clone_subtree(nt, call) : call;
+    nt_node_set_ref(nt, own, "receiver", mm_path_node(nt, sp, cn));
+    pick = mm_if_call(nt, sp, q, own, pick, NULL);
+  }
+  if (!cm) pick = mm_if_call(nt, sp, test, call, sp, NULL);
+  int at_node = fwd_new_node_like(nt, sp, "ParenthesesNode"), body = fwd_new_node_like(nt, sp, "StatementsNode");
+  nt_node_set_arr(nt, body, "body", &pick, 1);
+  nt_node_set_ref(nt, at_node, "body", body);
+  return at_node;
+}
+/* A super that no method above answers, in a method of a class or a class method
    whose program method_missing answers: CRuby calls method_missing on the
    object with the method's name, the super's arguments (a bare super's are
    the parameters) and its block (Rack::Events' EventedBodyProxy#each over
@@ -66331,12 +66381,14 @@ int desugar_super_method_missing(Compiler *c) {
   for (int q = 0; q < ndefs; q++) {
     int def = defs[q];
     if (def >= n0) break;
-    if (nt_kind(nt, def) != NK_DefNode || nt_ref(nt, def, "receiver") >= 0) continue;
+    if (nt_kind(nt, def) != NK_DefNode) continue;
+    int drv = nt_ref(nt, def, "receiver");
+    if (drv >= 0 && nt_kind(nt, drv) != NK_SelfNode) continue;
     const char *dn = nt_str(nt, def, "name");
     if (!dn || sp_streq(dn, mm_name)) continue;
     Scope *s = NULL;
     for (int si = comp_def_newest(c, def); si >= 0; si = comp_def_older(c, si)) s = &c->scopes[si];
-    if (!s || s->is_cmethod || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id]) ||
+    if (!s || s->class_id < 0 || comp_class_is_module(c, &c->classes[s->class_id]) ||
         c->classes[s->class_id].nsub_root > 0) continue;   /* (a native class's subclass: its super is the native binding's) */
     int sup[64], dep[64], ns = 0;
     if (!mms_collect(nt, nt_ref(nt, def, "body"), 0, sup, dep, 64, &ns) || ns == 0) continue;
@@ -66351,8 +66403,20 @@ int desugar_super_method_missing(Compiler *c) {
       CallPlan pl = cplan_user(c, sp);
       /* (a builtin arm, a native class's binding or constructor among them,
          answers it, or the plan refuses it) */
-      if (pl.mi >= 0 || pl.bowner || pl.bsuper != BSUP_NONE || pl.dispatch == CP_REFUSE || mm_user(c, sp, s->class_id) < 0) continue;
-      int fwd = nt_kind(nt, sp) == NK_ForwardingSuperNode, args[64], an = 0, mark = nt->count;
+      if (pl.mi >= 0 || pl.bowner || pl.bsuper != BSUP_NONE || pl.dispatch == CP_REFUSE) continue;
+      /* (self may be of a class below, whose method_missing answers where this class has none: those take the call,
+         and the others keep the super) */
+      int below[16], nbelow = 0, mark = nt->count, own_mi = mm_side_user(c, sp, s->class_id, s->is_cmethod);
+      int own_mm = own_mi >= 0;
+      /* (a name CRuby's Class or Object has, `def self.const_missing(n) = super`: the super reaches it) */
+      if ((s->is_cmethod || !own_mm) && core_method_vis(s->is_cmethod ? "Class" : "Object", dn, 1, NULL) > 0) continue;
+      /* (a bare call in a class method is its own class's, where one below may have another) */
+      if (!own_mm || (s->is_cmethod && mm_class_side_differs(c, sp, s->class_id, own_mi))) {
+        int sblk = nt_ref(nt, sp, "block");
+        if (nt_int(nt, sp, "mm_below", 0) || (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode) ||
+            (nbelow = mm_below_classes(c, sp, s->class_id, s->is_cmethod, below)) == 0) continue;
+      }
+      int fwd = nt_kind(nt, sp) == NK_ForwardingSuperNode, args[64], an = 0;
       if (fwd) {
         if (kn > 0 || kwrest >= 0 || rn + on + qn + (rest >= 0) > 63) continue;
         if (rest >= 0 && (nt_kind(nt, rest) != NK_RestParameterNode || !nt_str(nt, rest, "name"))) continue;
@@ -66372,10 +66436,11 @@ int desugar_super_method_missing(Compiler *c) {
         int a = nt_ref(nt, sp, "arguments"), n = 0;
         const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
         if (n > 63) continue;
-        for (int j = 0; j < n; j++) args[an++] = av[j];
+        for (int j = 0; j < n; j++) args[an++] = nbelow ? nt_clone_subtree(nt, av[j]) : av[j];
       }
       /* (a super passes the method's block when it names none, as CRuby's does) */
       int blk = nt_ref(nt, sp, "block");
+      if (blk >= 0 && nbelow) blk = nt_clone_subtree(nt, blk);
       if (blk < 0) {
         if (!s->blk_param) {
           s->blk_param = sp_xstrdup("__sblk__");
@@ -66392,7 +66457,7 @@ int desugar_super_method_missing(Compiler *c) {
       int sp_p = parent[sp];
       nt_parents_unpin(nt);
       if (sp_p < 0) continue;
-      an_replace_child(c, sp_p, sp, call);
+      an_replace_child(c, sp_p, sp, nbelow ? mm_below_pick(c, sp, call, below, nbelow, s->is_cmethod) : call);
       comp_grow_node_arrays(c);
       for (int j = mark; j < nt->count; j++) {
         c->nscope[j] = c->nscope[sp];

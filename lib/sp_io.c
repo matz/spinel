@@ -4368,12 +4368,19 @@ sp_File *sp_sock_unix_socket(const char *path) {SP_GC_ROOT_STR(path);
   f->mode = SPL("socket");
   return f;
 }
+/* What a TCPSocket's failed lookup is called in its message: CRuby has "(3)"
+   there only for a host that is not a numeric address */
+static const char *sp_sock_tcp_gai_name(const char *host) {
+  unsigned char abuf[sizeof(struct in6_addr)];
+  const char *h = sp_net_host_name(host);
+  return h && (inet_pton(AF_INET, h, abuf) == 1 || inet_pton(AF_INET6, h, abuf) == 1) ? "getaddrinfo" : "getaddrinfo(3)";
+}
 sp_File *sp_sock_tcp_socket(const char *host, sp_int port) {SP_GC_ROOT_STR(host);
   extern int sp_net_connect(const char *host, int port);
   extern int sp_net_connect_failed_addr(void *out, int cap);
   int fd = sp_net_connect(host, (int)port);
   if (fd < 0) {
-    sp_sock_raise_if_unresolved("getaddrinfo(3)");
+    sp_sock_raise_if_unresolved("getaddrinfo");
     struct sockaddr_storage ss;
     int len = sp_net_connect_failed_addr(&ss, (int)sizeof ss);
     if (len > 0) sp_sock_raise_errno_sa("connect(2)", (const char *)&ss, len);
@@ -4400,7 +4407,7 @@ sp_File *sp_sock_tcp_client(const char *host, sp_int port) {SP_GC_ROOT_STR(host)
   extern int sp_net_connect(const char *host, int port);
   int fd = sp_net_connect(host, (int)port);
   if (fd < 0) {
-    sp_sock_raise_if_unresolved("getaddrinfo(3)");
+    sp_sock_raise_if_unresolved(sp_sock_tcp_gai_name(host));
     sp_sock_raise_errno_host_port("connect(2)", host, port);
   }
   return sp_io_fdopen_sock(fd, SPL("tcp"));
@@ -4430,7 +4437,7 @@ sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_
   }
   if (fd < 0) {
     int at_local = sp_net_take_local_failed();
-    sp_sock_raise_if_unresolved(at_local ? "getaddrinfo" : "getaddrinfo(3)");
+    sp_sock_raise_if_unresolved(at_local ? "getaddrinfo" : sp_sock_tcp_gai_name(host));
     if (at_local) sp_sock_raise_errno_host_port("bind(2)", lh, lp);
     sp_sock_raise_errno_host_port("connect(2)", host, port);
   }
@@ -4600,20 +4607,25 @@ sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype) {S
   sp_sock_int_arg(port);   /* (a port past an int is CRuby's RangeError) */
   const char *h = sp_net_host_name(host);
   sp_net_addr_row row;
+  row.port = (int)port;
   if (!h && !stype) sp_raise_resolution_error(EAI_NONAME, sp_sprintf("getaddrinfo: %s", gai_strerror(EAI_NONAME)));
-  if (h && inet_pton(AF_INET, h, abuf) == 1) inet_ntop(AF_INET, abuf, row.ip, sizeof row.ip);
-  else if (h && inet_pton(AF_INET6, h, abuf) == 1) inet_ntop(AF_INET6, abuf, row.ip, sizeof row.ip);
+  /* (a port no address has is the system's to refuse or cut to 16 bits) */
+  int is_port = port >= 0 && port <= 65535;
+  if (is_port && h && inet_pton(AF_INET, h, abuf) == 1) inet_ntop(AF_INET, abuf, row.ip, sizeof row.ip);
+  else if (is_port && h && inet_pton(AF_INET6, h, abuf) == 1) inet_ntop(AF_INET6, abuf, row.ip, sizeof row.ip);
   else {
     int n = sp_net_getaddrinfo_all(host, (int)port, 0, (int)stype, &row, 1);
-    if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo(3)");
-    if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo(3): no address for %s", host ? host : ""));
+    if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
+    if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host ? host : ""));
   }
   const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
   SP_GC_ROOT_STR(ip);
-  sp_Addrinfo *a = sp_addrinfo_new(ip, port, stype, 0);
+  sp_Addrinfo *a = sp_addrinfo_new(ip, row.port, stype, 0);
   a->protocol = proto;
   SP_GC_ROOT(a);
-  sp_addrinfo_keep_name(a, host, NULL, ip, port);
+  const char *asked = sp_sprintf("%lld", (long long)port);
+  SP_GC_ROOT_STR(asked);
+  sp_addrinfo_keep_name(a, host, asked, ip, row.port);
   return a;
 }
 
@@ -4693,8 +4705,8 @@ const char *sp_sock_host_arg(sp_RbVal v) {
   return s;
 }
 /* The name an Addrinfo's #inspect shows beside its address, as CRuby keeps
-   it: the host asked for and the port's text, each where it is a String the
-   address does not already say */
+   it: the host asked for and the port's text, each where the address does
+   not already say it */
 static void sp_addrinfo_keep_name(sp_Addrinfo *a, const char *host, const char *service, const char *ip, sp_int port) {
   SP_GC_ROOT(a); SP_GC_ROOT_STR(host); SP_GC_ROOT_STR(service); SP_GC_ROOT_STR(ip);
   char num[24];
@@ -4779,9 +4791,13 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
   if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo: no address for %s", host));
   const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
   SP_GC_ROOT_STR(ip);
-  sp_Addrinfo *r = sp_addrinfo_new(ip, port, a->socktype, 0);
+  sp_Addrinfo *r = sp_addrinfo_new(ip, row.port, a->socktype, 0);
   r->pfamily = a->pfamily;
   r->protocol = a->protocol;
+  SP_GC_ROOT(r);
+  const char *svc = sp_rbval_is_string(y) ? sp_rbval_string_bytes(y) : sp_sprintf("%lld", (long long)port);
+  SP_GC_ROOT_STR(svc);
+  sp_addrinfo_keep_name(r, host, svc, ip, row.port);
   return r;
 }
 
@@ -4809,7 +4825,8 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal se
   /* (the name #inspect shows is made of the first address, for each) */
   const char *first = sp_str_from_bytes(rows[0].ip, strlen(rows[0].ip));
   SP_GC_ROOT_STR(first);
-  const char *svc = sp_rbval_is_string(service) ? sp_rbval_string_bytes(service) : NULL;
+  const char *svc = sp_rbval_is_string(service) ? sp_rbval_string_bytes(service) : sp_sprintf("%lld", (long long)port);
+  SP_GC_ROOT_STR(svc);
   for (int i = 0; i < n; i++) {
     const char *ip = sp_str_from_bytes(rows[i].ip, strlen(rows[i].ip));
     SP_GC_ROOT_STR(ip);

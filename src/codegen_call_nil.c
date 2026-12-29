@@ -951,6 +951,9 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
   Buf vb; memset(&vb, 0, sizeof vb);
   buf_printf(&vb, "(%s) == NULL ? ", rb.p ? rb.p : "0");
   if (rp.kind == RK_BOXED && repr_of(c, id).kind != RK_BOXED) emit_boxed_text(c, repr_as_ty(c, id), ans ? ans : "0", &vb);
+  /* (the method's own Integer or Float can be nil: its nil arm takes the same C type) */
+  else if (rp.kind == RK_OPT && (rp.as_ty == TY_INT || rp.as_ty == TY_FLOAT))
+    buf_printf(&vb, "%s(%s)", rp.as_ty == TY_INT ? "sp_oint_of" : "sp_ofloat_of", ans ? ans : "0");
   else buf_puts(&vb, ans ? ans : "0");
   buf_printf(&vb, " : %s", cb.p ? cb.p : "");
   if (g_pre && g_pre->len > pre0) {

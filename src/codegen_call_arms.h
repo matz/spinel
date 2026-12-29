@@ -194,6 +194,7 @@ void guard_io_builtin_recv(Compiler *c, int id, const char *name, int boxed, Buf
 void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b);
 void emit_io_responds(Compiler *c, int tv, const CplanIOArms *io, const char *all, const char *fallback, Buf *b);
 void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, int exc_cand, Buf *b);
+void emit_poly_dispatch_key_now(Compiler *c, int tv, int cls0_cand, int prim_cand, int exc_cand, Buf *b);
 /* The key the switch of call id's named dispatch of `name` reads off the
    boxed value in _t<tv>, in the plan's key form (PolyPlan.flags, PPF_KEY_*):
    the value takes the arm whose key it equals. A dispatch's switch and the test

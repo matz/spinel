@@ -9907,7 +9907,7 @@ extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 static void (*sp_user_init_copy_hook)(sp_RbVal, sp_RbVal, int) = NULL;
 extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 #endif
-/* dup / clone (keep_frozen) of a builtin subclass instance boxed as its
+/* dup (0) or clone (1, freeze: true 2, false 3) of a subclass boxed as its
    builtin (#7449): the program's own copy of its class, with the class's
    initialize_copy; *handled stays FALSE for anything else. NULL in a
    program with no such class. sp_poly_dup (lib/sp_poly_cold.c) reads

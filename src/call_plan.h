@@ -4555,6 +4555,9 @@ int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls);
    compared, or -1 when the comparison needs another dispatch. */
 typedef enum { CVE_NONE, CVE_EQ, CVE_NE, CVE_STRICT } CplanValueEq;
 CplanValueEq cplan_value_equality(Compiler *c, int id, TyKind rt, const char *name);
+int cplan_bsub_singleton_ne_arg(Compiler *c, int id);
+int cplan_bsub_desc_overrides_ne(Compiler *c, int id, TyKind rt);
+int cplan_time_compares(Compiler *c, int id, int cid, const char *name);
 CplanValueEq cplan_reopen_nil_equality(Compiler *c, int id, CplanReopenArm arm, int recv, const char *name);
 int cplan_struct_equality(Compiler *c, int id, TyKind rt, TyKind at, CplanValueEq op);
 /* Do rt and at name classes of one Struct family, one above the other or the same, with a class below the upper that

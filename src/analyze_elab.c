@@ -23060,12 +23060,20 @@ static int lr_walk_versions(Compiler *c, LoadRecord *r, int k) {
 }
 /* The window of an `each` that a method of Enumerable's calls on its object, where the walk stands nowhere in the
    program: in a helper made for a class (synth_enum_to_a), from the first object of the class on, and in a call's own
-   copy of a method of builtins/enumerable.rb, from the first object of any class with Enumerable. 0 for any other call,
-   and where the #each has one version alone, which needs no window */
+   copy of a method of builtins/enumerable.rb, from the first object of any class with Enumerable. And of the super in
+   the stand-in behind a later include's or prepend's copy (Scope.super_behind), whose def stands nowhere either: it
+   stands for the class's own call, from the first object of the class on. 0 for any other call, and where the #each has
+   one version alone, which needs no window */
 static int lr_enum_walk_window(Compiler *c, LoadRecord *r, int id, ElabWindow *w) {
   if (id < 0) return 0;
   int from = LR_NEVER;
-  if (nt_int(c->nt, id, "enum_walk", 0)) {
+  const Scope *b = nt_is_super_kind(nt_kind(c->nt, id)) ? comp_scope_of(c, id) : NULL;
+  if (b && b->is_proc_form && b->pf_source > 0 && b->pf_source <= c->nscopes) b = &c->scopes[b->pf_source - 1];
+  if (b && b->super_behind && !b->is_cmethod && b->class_id >= 0) {
+    lr_run_points(c);
+    from = r->rinst[b->class_id + 1];
+  }
+  else if (nt_int(c->nt, id, "enum_walk", 0)) {
     const Scope *s = comp_scope_of(c, id);
     if (!s || s->class_id < 0 || !lr_walk_versions(c, r, s->class_id)) return 0;
     lr_run_points(c);

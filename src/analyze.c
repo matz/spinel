@@ -33149,6 +33149,25 @@ int kwh_never_empty(const NodeTable *nt, int kwh) {
   }
   return 0;
 }
+
+static int splat_scope_takes_keywords(const NodeTable *nt, const Scope *s) {
+  int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
+  if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+  return kn > 0 || s->kwrest_idx >= 0;
+}
+/* The names a method that call name nm reaches may be written under: nm, and what an alias of nm leads to in the class
+   that has it (`alias collect_concat flat_map` makes no def collect_concat). The caller frees out */
+static void splat_written_names(Compiler *c, const char *nm, ANameHash *out) {
+  anh_add(out, nm);
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    int side = 0;   /* 1: an instance's alias, 2: the class's */
+    for (int i = 0; i < ci->naliases; i++)
+      if (sp_streq(ci->alias_new[i], nm)) side |= ci->alias_sg && ci->alias_sg[i] ? 2 : 1;
+    const char *to[2] = { side & 1 ? comp_resolve_alias(c, k, nm) : NULL, side & 2 ? comp_resolve_cm_alias_ex(c, k, nm, NULL) : NULL };
+    for (int j = 0; j < 2; j++) if (to[j] && !anh_has(out, to[j])) anh_add(out, to[j]);
+  }
+}
 /* Account for one user scope's positional/keyword/rest arity in the dispatch
    range. Returns 0 when the scope cannot be covered by fixed-length arms. */
 static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, SplatDispPlan *P) {
@@ -33159,9 +33178,7 @@ static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, Spl
     return 0;
   if (s->rest_idx >= 0) P->urest = 1;
   P->nuser++;
-  int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
-  if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
-  if (kn > 0 || s->kwrest_idx >= 0) P->ukw = 1;
+  if (splat_scope_takes_keywords(nt, s)) P->ukw = 1;
   /* (a keyword, required or not, and a `**kw` are no positionals: neither count takes them) */
   int req, npos;
   positional_arity(c, s, &req, &npos);
@@ -33170,30 +33187,29 @@ static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, Spl
   if (npos > P->hi) P->hi = npos;
   return 1;
 }
-
-/* Widen P->lo..P->hi to cover any program method of the same name that the
-   receiver may reach. Returns 0 when a matching user method forces the call
-   to keep its splat. */
-static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
+/* ...the methods of the program's called by one of `names` */
+static int splat_widen_named(Compiler *c, SplatDispPlan *P, const ANameHash *names) {
   NodeTable *nt = (NodeTable *)c->nt;
   int id = P->id, recv = P->recv;
   const char *cnm = P->cnm;
-  /* A String's builtins take each argument in a slot of its own and none
-     spreads a splat: past the cap a dynamic send's capped name raises as the
-     listed variadic names do. */
-  if (P->variadic == 2 && P->odyn && infer_type(c, recv) == TY_STRING) P->variadic = 1;
-  P->blo = P->lo;
-  P->bhi = P->hi;
-  P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
-  P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || an_kernel_fn_own_call(c, id, cnm));
-  if (P->variadic == 2 || P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
-      cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
+  /* (any count reaches a method through the kept splat, so there is no count to widen; its keywords stay keywords) */
+  if (P->variadic == 2) {
+    for (int si = 0; si < c->nscopes && !P->ukw; si++) {
+      const Scope *s = &c->scopes[si];
+      P->ukw = s->name && anh_has(names, s->name) && splat_scope_takes_keywords(nt, s);
+    }
     return 1;
-  size_t cl = strlen(cnm);
+  }
   int on_kernel = splat_call_on_kernel(nt, id);
   for (int si = 0; si < c->nscopes; si++) {
     Scope *s = &c->scopes[si];
-    if (!s->name || !sp_streq(s->name, cnm)) continue;
+    if (!s->name || !anh_has(names, s->name)) continue;
+    /* (a builtin takes no splat whole under its own name for the one written: a receiver that may be one keeps its
+       arms, which pass the keywords on) */
+    if ((s->rest_idx >= 0 || s->kwrest_idx >= 0) && !sp_streq(s->name, cnm) && !(recv >= 0 && ty_is_object(infer_type(c, recv)))) {
+      if (splat_scope_takes_keywords(nt, s)) P->ukw = 1;
+      continue;
+    }
     if (on_kernel && !splat_scope_on_kernel(c, s)) continue;
     if (recv >= 0 && !s->is_cmethod && class_is_string_sub(c, s->class_id) &&
         (infer_type(c, recv) == TY_STRING || splat_recv_is_to_str_of_self(nt, recv) ||
@@ -33206,20 +33222,21 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
     if (P->spec && splat_fw_same_scope(nt, s)) continue;
     if (splat_fiber_raise(c, recv, cnm) && !an_fiber_raise_scope(c, si)) continue;
     int cdisp = s->def_node >= 0 && nt_pass_flag(nt, s->def_node, NT_PF_COND_DISPATCH) && s->entry == ENTRY_NONE;
-    int crd = splat_class_reader_entry(s, cnm);
+    int crd = splat_class_reader_entry(s, s->name);
     if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED || cdisp || crd) {
       int to[VER_MAX_ARMS + 1], ntgt = cdisp ? 0 : ver_entry_targets(c, si, to, NULL);
+      size_t nl = strlen(s->name);
       for (int sj = 0; cdisp && sj < c->nscopes && ntgt < VER_MAX_ARMS; sj++) {
         const Scope *a = &c->scopes[sj];
-        if (a->class_id == s->class_id && a->is_cmethod == s->is_cmethod && a->name && !strncmp(a->name, cnm, cl) &&
-            a->name[cl] == '#' && a->def_node >= 0 && nt_pass_flag(nt, a->def_node, NT_PF_COND_ARM))
+        if (a->class_id == s->class_id && a->is_cmethod == s->is_cmethod && a->name && !strncmp(a->name, s->name, nl) &&
+            a->name[nl] == '#' && a->def_node >= 0 && nt_pass_flag(nt, a->def_node, NT_PF_COND_ARM))
           to[ntgt++] = sj;
       }
       for (int ti = 0; ti < ntgt; ti++) {
         int tm = to[ti];
         if (tm < 0 || tm == si) continue;
         Scope *ts = &c->scopes[tm];
-        if (ts->name && sp_streq(ts->name, cnm)) continue;
+        if (ts->name && sp_streq(ts->name, s->name)) continue;
         if (ts->entry != ENTRY_NONE || ts->kwrest_idx >= 0) return 0;
         if (!splat_widen_one_scope(c, nt, ts, P)) return 0;
       }
@@ -33252,6 +33269,33 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
     else if (!P->bxl) return 0;
   }
   return 1;
+}
+
+/* Widen P->lo..P->hi to cover any program method of the same name that the
+   receiver may reach. Returns 0 when a matching user method forces the call
+   to keep its splat. */
+static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int id = P->id, recv = P->recv;
+  const char *cnm = P->cnm;
+  /* A String's builtins take each argument in a slot of its own and none
+     spreads a splat: past the cap a dynamic send's capped name raises as the
+     listed variadic names do. */
+  if (P->variadic == 2 && P->odyn && infer_type(c, recv) == TY_STRING) P->variadic = 1;
+  P->blo = P->lo;
+  P->bhi = P->hi;
+  P->str_any = P->variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
+  P->const_own = P->spec && !P->has_range && (splat_recv_builtin_const(c, id) || an_kernel_fn_own_call(c, id, cnm));
+  if (P->kfn_own || P->const_own || splat_recv_is_builtin_literal(nt, id) ||
+      cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, cnm))
+    return 1;
+  /* (a method of the program's is reached by the name written: `detect` is find by here, which finds no def detect) */
+  const char *written = nt_str(nt, id, "orig_name");
+  ANameHash names = {0};
+  splat_written_names(c, written ? written : cnm, &names);
+  int ok = splat_widen_named(c, P, &names);
+  anh_free(&names);
+  return ok;
 }
 
 /* Hold the receiver, non-leaf / mutation-sensitive arguments, splat operand,

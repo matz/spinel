@@ -28722,6 +28722,12 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
     return 2;
   }
 
+  /* (a Range's too, two of its elements: with a block it is Enumerable's, which walks it) */
+  if (rt == TY_RANGE && is_minmax_query(name) && nt_ref(nt, id, "arguments") < 0) {
+    pty[0] = pty[1] = TY_INT;
+    return 2;
+  }
+
   arity = ty_block_yield(rt, name, pty, 4);
   if (arity < 1 && ty_is_array(rt)) arity = fwd_array_row_yield(c, id, rt, name, fi->anon, pty);
   if (arity < 1 && sp_streq(name, "step") &&
@@ -29061,6 +29067,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                          (nt_int(nt, id, "dyn_arm", 0) &&
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
+                         (rt == TY_RANGE && is_minmax_query(name) && nt_ref(nt, id, "arguments") < 0) ||
                          cm_arity > 0 || kloop || kcatch;
     if (!blockless_form && (fi.local_nilable || fi.read_nilable) && !fi.anon &&
         (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) && builtin_enum_name_index(name) >= 0)

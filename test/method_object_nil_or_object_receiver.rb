@@ -68,3 +68,15 @@ rescue ArgumentError => e
   puts e.message
 end
 p m == pl.method(:seen), m.hash == seen_of(pl).hash
+
+# nil handed as a keyword, to a parameter after an optional one, or through another variable
+def by_key(l:) = l.method(:to_a)
+def after_opt(unused = 0, l) = l.method(:to_a)
+def passed_on(l)
+  m = l
+  m = m
+  m.method(:to_a)
+end
+p by_key(l: Base.new(1)).call, by_key(l: nil).call
+p after_opt(Base.new(2)).call, after_opt(nil).call, after_opt(1, Base.new(3)).call
+p passed_on(Base.new(4)).call, passed_on(nil).call

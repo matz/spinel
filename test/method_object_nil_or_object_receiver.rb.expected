@@ -39,3 +39,10 @@ true
 wrong number of arguments (given 0, expected 1+)
 true
 true
+[1]
+[]
+[2]
+[]
+[3]
+[4]
+[]

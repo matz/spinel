@@ -13353,52 +13353,68 @@ static const char *bam_object_mixin(Compiler *c, int id, int k, const char *sym)
 }
 
 static const char *bam_root_owner(Compiler *c, int call, const char *cls, const char *sym);
-static int bam_shows_nil(Compiler *c, int v, int depth);
+/* The variables one question of bam_shows_nil has searched, each once: a local by its slot, an ivar by its class and
+   name. Past the room there is, no other is searched. */
+typedef struct { int n; struct { const void *in; const char *name; } var[32]; } BamNilSeen;
+static int bam_nil_seen(BamNilSeen *seen, const void *in, const char *name) {
+  for (int i = 0; i < seen->n; i++)
+    if (seen->var[i].in == in && (!name || sp_streq(seen->var[i].name, name))) return 1;
+  if (seen->n == (int)(sizeof seen->var / sizeof *seen->var)) return 1;
+  seen->var[seen->n].in = in;
+  seen->var[seen->n++].name = name;
+  return 0;
+}
+static int bam_shows_nil(Compiler *c, int v, int depth, BamNilSeen *seen);
 /* Is nil what a call hands parameter pi of the method s, or its default? */
-static int bam_param_shows_nil(Compiler *c, const Scope *s, int pi, int depth) {
+static int bam_param_shows_nil(Compiler *c, Scope *s, int pi, int depth, BamNilSeen *seen) {
   const NodeTable *nt = c->nt;
-  if (s->pdefault && s->pdefault[pi] >= 0 && bam_shows_nil(c, s->pdefault[pi], depth + 1)) return 1;
-  if (!s->name || pi >= s->nparams || pi == s->rest_idx || pi == s->kwrest_idx) return 0;
+  if (s->pdefault && s->pdefault[pi] >= 0 && bam_shows_nil(c, s->pdefault[pi], depth + 1, seen)) return 1;
+  if (!s->name || pi == s->rest_idx || pi == s->kwrest_idx) return 0;
   for (int id = an_calls_named_first(c, sp_streq(s->name, "initialize") ? "new" : s->name); id >= 0; id = an_calls_named_next(id)) {
     int an = 0; const int *av = nt_call_args(nt, id, &an);
-    if (pi < an && !nt_argv_has(nt, av, pi + 1, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) && bam_shows_nil(c, av[pi], depth + 1)) return 1;
+    if (nt_argv_has(nt, av, an, NT_ARG_SPLAT)) continue;
+    int a = call_param_arg(c, s, av, an, pi);
+    if (a < 0 && an > 0 && nt_kind(nt, av[an - 1]) == NK_KeywordHashNode && s->pnames[pi]) a = ie_kwhash_value(c, av[an - 1], s->pnames[pi]);
+    if (bam_shows_nil(c, a, depth + 1, seen)) return 1;
   }
   return 0;
 }
 /* Does the program show a nil in the value v: one written there, in an arm of an if, or in what a variable is written
    or a parameter is handed? A value it does not show one in answers 0, though it may hold one. */
-static int bam_shows_nil(Compiler *c, int v, int depth) {
+static int bam_shows_nil(Compiler *c, int v, int depth, BamNilSeen *seen) {
   const NodeTable *nt = c->nt;
-  if (v < 0 || depth > 4) return 0;
+  if (v < 0 || depth > 32) return 0;
   switch (nt_kind(nt, v)) {
   case NK_NilNode: return 1;
   case NK_IfNode: case NK_UnlessNode: {
     int el = nt_ref(nt, v, nt_kind(nt, v) == NK_IfNode ? "subsequent" : "else_clause");
     if (el < 0 && nt_kind(nt, v) == NK_IfNode) el = nt_ref(nt, v, "else_clause");
-    return el < 0 || bam_shows_nil(c, nt_ref(nt, v, "statements"), depth + 1) || bam_shows_nil(c, el, depth + 1);
+    return el < 0 || bam_shows_nil(c, nt_ref(nt, v, "statements"), depth + 1, seen) || bam_shows_nil(c, el, depth + 1, seen);
   }
-  case NK_ElseNode: return bam_shows_nil(c, nt_ref(nt, v, "statements"), depth);
-  case NK_ParenthesesNode: return bam_shows_nil(c, nt_ref(nt, v, "body"), depth);
+  case NK_ElseNode: return bam_shows_nil(c, nt_ref(nt, v, "statements"), depth + 1, seen);
+  case NK_ParenthesesNode: return bam_shows_nil(c, nt_ref(nt, v, "body"), depth + 1, seen);
   case NK_StatementsNode: {
     int n = 0; const int *b = nt_arr(nt, v, "body", &n);
-    return n > 0 && bam_shows_nil(c, b[n - 1], depth);
+    return n > 0 && bam_shows_nil(c, b[n - 1], depth + 1, seen);
   }
   case NK_LocalVariableReadNode: {
     const char *nm = nt_str(nt, v, "name");
     Scope *s = comp_scope_of(c, v);
-    if (!s || !nm) return 0;
+    const LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
+    if (!lv || bam_nil_seen(seen, lv, NULL)) return 0;
     for (int i = 0; i < s->nparams; i++)
-      if (s->pnames[i] && sp_streq(s->pnames[i], nm) && bam_param_shows_nil(c, s, i, depth)) return 1;
+      if (s->pnames[i] && sp_streq(s->pnames[i], nm) && bam_param_shows_nil(c, s, i, depth, seen)) return 1;
     NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w)
-      if (sp_streq(nt_str(nt, w, "name"), nm) && comp_scope_of(c, w) == s && bam_shows_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+      if (sp_streq(nt_str(nt, w, "name"), nm) && comp_scope_of(c, w) == s && bam_shows_nil(c, nt_ref(nt, w, "value"), depth + 1, seen)) return 1;
     return 0;
   }
   case NK_InstanceVariableReadNode: {
     const char *nm = nt_str(nt, v, "name");
     Scope *s = comp_scope_of(c, v);
+    if (!s || !nm || s->class_id < 0 || bam_nil_seen(seen, &c->classes[s->class_id], nm)) return 0;
     NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, w) {
-      Scope *ws = nm && sp_streq(nt_str(nt, w, "name"), nm) ? comp_scope_of(c, w) : NULL;
-      if (ws && s && ws->class_id == s->class_id && bam_shows_nil(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+      Scope *ws = sp_streq(nt_str(nt, w, "name"), nm) ? comp_scope_of(c, w) : NULL;
+      if (ws && ws->class_id == s->class_id && bam_shows_nil(c, nt_ref(nt, w, "value"), depth + 1, seen)) return 1;
     }
     return 0;
   }
@@ -13413,7 +13429,8 @@ static int bam_nil_answers_too(Compiler *c, int id, int r, TyKind rt) {
   if (!sym || !sym[0] || sym[0] == '_' || k < 0 || nt_kind(c->nt, r) == NK_SelfNode) return 0;
   if (!builtin_instance_method_known("NilClass", sym) && !builtin_object_method_known(sym) && !bam_root_owner(c, id, "NilClass", sym) &&
       cplan_builtin_reopen_def(c, id, "NilClass", sym, NULL) == -1) return 0;
-  return call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0 && bam_shows_nil(c, r, 0);
+  BamNilSeen seen = {0};
+  return call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0 && bam_shows_nil(c, r, 0, &seen);
 }
 /* Pre-compute receiver type and class-value reflection reader id for capture `id`
    before wrapper synthesis adds scopes/nodes. */

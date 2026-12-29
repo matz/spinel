@@ -628,26 +628,85 @@ static int emit_exc_user_method_reenter(Compiler *c, int id, const char *name, i
   return 1;
 }
 
+static void emit_exc_reopen_render_fallback(Compiler *c, int id, ExcMethod mk, int xt,
+                                            int has_kw, int kwnode, Buf *b) {
+  Buf pre = {0}, text = {0};
+  if (mk == EXCM_DETAILED_MESSAGE) {
+    const char *mfn = exc_has_user_msg_override(c) ? "sp_user_exc_message" : "sp_exc_message";
+    if (!has_kw) {
+      buf_printf(&text, "sp_exc_detailed_text(_t%d, %s(_t%d))", xt, mfn, xt);
+    } else {
+      CgPre sv = cg_pre_enter(&pre, 0);
+      int kh = emit_merged_keyword_hash(c, kwnode);
+      cg_pre_leave(sv);
+      int th = ++g_tmp, tm = ++g_tmp;
+      g_cgp.uses_symbols = 1;
+      int sym = comp_sym_intern(c, "highlight");
+      buf_printf(&pre, "sp_bool _found%d; sp_bool _h%d = sp_exc_highlight_check("
+                       "sp_poly_hash_get_pair_val(_t%d, sp_box_sym(%d), &_found%d)); ",
+                 th, th, kh, sym, th);
+      buf_printf(&pre, "const char *_msg%d = %s(_t%d); ", tm, mfn, xt);
+      buf_printf(&text, "(_h%d ? sp_exc_detailed_highlight(_t%d, _msg%d) : sp_exc_detailed_text(_t%d, _msg%d))",
+                 th, xt, tm, xt, tm);
+    }
+  } else {
+    int kh = 0;
+    if (has_kw) {
+      CgPre sv = cg_pre_enter(&pre, 0);
+      kh = emit_full_message_keywords(c, kwnode);
+      cg_pre_leave(sv);
+    }
+    buf_printf(&text, "sp_exc_full_message_kw(_t%d, ", xt);
+    emit_full_message_tail(c, id, kh, &text);
+  }
+  if (pre.len) { buf_puts(b, "({ "); buf_puts(b, pre.p); }
+  Repr r = repr_of(c, id);
+  if (r.kind == RK_BOXED || r.as_ty == TY_STRING)
+    emit_exc_text_answer(c, id, text.p, b);
+  else {
+    Buf bx = {0};
+    buf_printf(&bx, "sp_box_str_new(%s)", text.p);
+    emit_exc_answer(c, id, bx.p, b);
+    free(bx.p);
+  }
+  if (pre.len) buf_puts(b, "; })");
+  free(pre.p);
+  free(text.p);
+}
+
 static int emit_exc_reopened_arms(Compiler *c, int id, const char *name, ExcMethod mk,
                                   int recv, int argc, TyKind rt, Buf *b) {
   if (!cplan_exc_recv_reopened(c, id, rt, name)) return 0;
   int xn;
   CplanExcArm *xr = cplan_exc_arms(c, id, name, EXC_CALL, -1, &xn);
   if (xn <= 0) { free(xr); return 0; }
+  int an = 0; const int *av = nt_call_args(c->nt, id, &an);
+  int has_kw = an > 0 && nt_kind(c->nt, av[an - 1]) == NK_KeywordHashNode;
+  int pos = has_kw ? an - 1 : an;
+  int has_sb = nt_argv_has(c->nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK);
+  int xstate = exc_state_reader(c, id, name, argc);
+  int xrender = !xstate && !has_sb && pos == 0 &&
+                (mk == EXCM_DETAILED_MESSAGE || mk == EXCM_FULL_MESSAGE);
   int xt = ++g_tmp;
   buf_printf(b, "({ sp_Exception *_t%d = (sp_Exception *)(", xt);
   emit_expr(c, recv, b);
   buf_puts(b, "); ");
-  if (operand_may_allocate(c, recv)) { emit_gc_root_tmp(c, TY_EXCEPTION, xt, b); buf_puts(b, " "); }
+  if (operand_may_allocate(c, recv) || xrender) { emit_gc_root_tmp(c, TY_EXCEPTION, xt, b); buf_puts(b, " "); }
   buf_printf(b, "if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_nil())); ", xt, name);
   char xcls[48]; snprintf(xcls, sizeof xcls, "_t%d->cls_name", xt);
   int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
   char xv[32]; snprintf(xv, sizeof xv, "_t%d", xt);
-  int xstate = exc_state_reader(c, id, name, argc);
-  if (!xstate) {
-    buf_printf(b, "if (_xi%d < 0) sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", pk, name);
-    emit_boxed_text(c, TY_EXCEPTION, xv, b);
-    buf_puts(b, ")); ");
+  if (!xstate && !xrender) {
+    char exp[32] = "";
+    if (!has_sb &&
+        builtin_arity_spec_row("Exception", name, 0, nt_ref(c->nt, id, "block") >= 0, pos, exp, sizeof exp) && exp[0]) {
+      buf_printf(b, "if (_xi%d < 0) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); ",
+                 pk, pos, exp);
+    } else {
+      buf_printf(b, "if (_xi%d < 0) sp_raise_nomethod(sp_nomethod_msg(\"%s\", ", pk, name);
+      emit_boxed_text(c, TY_EXCEPTION, xv, b);
+      buf_puts(b, ")); ");
+    }
   }
   int xpoly = repr_of(c, id).kind == RK_BOXED;
   int xread = !xpoly && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id);
@@ -657,6 +716,10 @@ static int emit_exc_reopened_arms(Compiler *c, int id, const char *name, ExcMeth
     if (!xpoly) buf_puts(b, rd);
     else if (mk == EXCM_BACKTRACE) buf_printf(b, "sp_box_nullable_obj((void *)%s, SP_BUILTIN_STR_ARRAY)", rd);
     else buf_printf(b, "sp_box_nullable_obj((void *)%s, SP_BUILTIN_EXCEPTION)", rd);
+    buf_puts(b, " : ");
+  } else if (xrender) {
+    buf_printf(b, "_xi%d < 0 ? ", pk);
+    emit_exc_reopen_render_fallback(c, id, mk, xt, has_kw, has_kw ? av[an - 1] : -1, b);
     buf_puts(b, " : ");
   }
   for (int q = 0; q < xn; q++) {

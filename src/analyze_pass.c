@@ -24550,7 +24550,10 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
      changes before it returns, ends the shared generation
      (widen_boxed_array_sources) */
   if (wbas_shared && wbas_share_changed) wbas_share_step(wbas_share_changed, wbas_share_any);
-  if (call_in_inactive_scope(c, call_id)) return 0;
+  /* (an entry made in the rounds is found reachable only after them. The program's methods its arms call are bound by the
+     entry's own callers; a helper of builtins/, called in the copy an arm holds (cycle's __no_false), by that call alone) */
+  if (call_in_inactive_scope(c, call_id) &&
+      !(comp_scope_is_private_helper(c, mi) && comp_scope_of(c, call_id)->entry != ENTRY_NONE)) return 0;
   /* `callee(...)`: the arg list is a single ForwardingArgumentsNode. Bind the
      callee's params from the enclosing `def foo(...)` method's synthesized
      __fwd_* params, positionally, so the callee's return type resolves (#1288).

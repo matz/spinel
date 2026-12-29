@@ -20116,6 +20116,8 @@ static int demr_rewrite_find_all(Compiler *c, NodeTable *nt, int id, const char 
       an_reopen_owner(c, id, frt == TY_RANGE ? CORE_RANGE : fa_enum ? CORE_ENUMERATOR : CORE_ARRAY) < 0 &&
       !(fa_enum && an_reopen_owner_named(c, id, CORE_ENUMERATOR, "select") >= 0)) {
     nt_node_set_str(nt, id, "name", "select");
+    /* (on self it is the Array's select, not Kernel's: desugar_self_kernel_call) */
+    if (frc >= 0 && nt_kind(nt, frc) == NK_SelfNode) nt_node_set_int(nt, id, "self_kfn", 1);
     /* a blockless one's Enumerator still says find_all */
     if (nt_ref(nt, id, "block") < 0) nt_node_set_str(nt, id, "enum_label", "find_all");
     else nt_node_set_str(nt, id, "written_name", "find_all");   /* (an_blockless_arm_name) */

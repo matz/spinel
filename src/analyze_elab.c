@@ -13995,10 +13995,8 @@ static int lr_core_sub_known(Compiler *c, int a, const char *n) {
   for (int p = lr_super(c, a), d = 0; p >= 0 && !c->classes[p].is_builtin_const && d < lr_chain_bound(c); p = lr_super(c, a), d++) a = p;
   const char *cn = comp_super_builtin_root(c, a, NULL);
   if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "String"))) return 0;
-  /* (names a call the plan makes in the entry's else arm has no lowering for, with a block or none) */
-  static const char *const none[] = { "chunk_while", "slice_when", "cycle", "lazy", "each_line", "unicode_normalize", NULL };
-  if (str_in(n, none) || (sp_streq(cn, "Array") && sp_streq(n, "find_all")) || (sp_streq(cn, "Hash") && sp_streq(n, "to_h"))) return 0;
-  return (builtin_method_known(cn, n) || builtin_enumerable_owns(cn, n)) && !builtin_object_method_known(n);
+  int ar;
+  return (builtin_method_known(cn, n) || (!sp_streq(cn, "String") && builtin_enumerable_call_arity(n, &ar))) && !builtin_object_method_known(n);
 }
 static int lr_runs_in(const LoadRecord *r, int a, int b);
 /* May code of the program run between the first header of class cls and its first `new`, def d, both at sure points? A
@@ -39301,6 +39299,31 @@ static int lr_word_inherited_vis_side(Compiler *c, LrHist *h, int node, int *own
 static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node, int *owner) {
   return lr_word_inherited_vis_side(c, h, node, owner, h->b);
 }
+/* vis, the visibility h's name is inherited with at node, read from the core table for a builtin's method: the one a word
+   in the program's reopening of another core class or module above gives it there (`module Enumerable; private :min_by;
+   end` ahead of `class Array; public :min_by; end`, which then makes an entry of its own); -2 where more than one holds
+   the name, or the record cannot place the word. */
+static int lr_core_word_above(Compiler *c, const LrHist *h, int node, int vis) {
+  if (vis < 0 || h->b || h->a < 0 || h->a >= c->nclasses) return vis;
+  int root = h->a;
+  for (int d = 0; root >= 0 && !lr_core_reopening(c, root) && d <= c->nclasses; d++) root = c->classes[root].parent;
+  const char *rn = root >= 0 ? c->classes[root].name : builtin_class_name_of_id(class_builtin_parent(c, h->a));
+  const char *anc = core_class_ancestors(rn ? rn : "Object");
+  LoadPoint p = elab_point_of(c, node);
+  int found = 0, above = vis;
+  size_t len = 0;
+  for (const char *ap = anc && *anc ? anc : NULL, *nx; ap; ap = nx) {
+    char an[96];
+    nx = core_ancestor_step(ap, &len);
+    snprintf(an, sizeof an, "%.*s", (int)len, ap);
+    int slot = builtin_core_class_slot(an), k = slot >= 0 ? comp_core_class(c, slot) : -1;
+    const LrHist *kh = k >= 0 && k != h->a && lr_core_reopening(c, k) ? lr_hist(c->lrec, k, 0, h->name, 0) : NULL;
+    if (!kh || !kh->n || elab_cmp(elab_point_of(c, kh->v[0].node), p) == PROG_AFTER) continue;
+    above = found++ ? -2 : elab_method_vis_at(c, k, h->name, 0, p);
+    if (above < 0) return -2;
+  }
+  return above;
+}
 static void lr_word_entry(Compiler *c, LrHist *h, int j) {
   LrDef *v = &h->v[j];
   if (j && h->v[j - 1].kind != LR_REMOVE && h->v[j - 1].inherited != ELAB_YES) {
@@ -39308,7 +39331,7 @@ static void lr_word_entry(Compiler *c, LrHist *h, int j) {
     v->inherited = prev->may ? ELAB_UNKNOWN : prev->inherited;
     return;
   }
-  int vis = lr_word_inherited_vis(c, h, v->node, NULL);
+  int vis = lr_core_word_above(c, h, v->node, lr_word_inherited_vis(c, h, v->node, NULL));
   v->inherited = vis == -2 ? ELAB_UNKNOWN : vis == v->vis ? ELAB_YES : ELAB_NO;
 }
 

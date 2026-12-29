@@ -12860,6 +12860,18 @@ void emit_presence_arms(Compiler *c, const CplanPresList *l, const char *key, Bu
     buf_puts(b, " : ");
   }
 }
+/* The class id of the object `_p<t>`, not NULL, one of the n classes ks. An instance of a class over Array, Hash,
+   String and the like is the builtin's own value, whose first word is no class id: the class is read off its scan,
+   which every such class has of its own (sp_bsub_cls_of), -1 for none of them. */
+static void emit_obj_cls_read(Compiler *c, const int *ks, int n, int t, Buf *b) {
+  int embeds = 0;
+  for (int i = 0; i < n; i++) embeds |= ks[i] >= 0 && c->classes[ks[i]].ary_root > 0;
+  if (!embeds) { buf_printf(b, "sp_obj_cls_id_of(_p%d)", t); return; }
+  buf_printf(b, "({ void (*_s%d)(void *) = ((sp_gc_hdr *)((char *)_p%d - sizeof(sp_gc_hdr)))->scan; ", t, t);
+  for (int i = 0; i < n; i++)
+    if (ks[i] >= 0 && c->classes[ks[i]].ary_root > 0) buf_printf(b, "_s%d == sp_%s__gc_scan ? %d : ", t, c->classes[ks[i]].c_name, ks[i]);
+  buf_puts(b, "-1; })");
+}
 /* See codegen_call_arms.h. */
 void emit_presence_object(Compiler *c, const CplanPresList *l, int recv, Buf *b) {
   /* (main's one arm: no class to test) */
@@ -12875,7 +12887,12 @@ void emit_presence_object(Compiler *c, const CplanPresList *l, int recv, Buf *b)
   buf_printf(b, "({ void *_p%d = (void *)(", t);
   if (recv >= 0) emit_expr(c, recv, b);
   else buf_puts(b, g_cg.self.self);
-  buf_printf(b, "); sp_int _k%d = _p%d ? sp_obj_cls_id_of(_p%d) : -1; ", t, t, t);
+  buf_printf(b, "); sp_int _k%d = _p%d ? ", t, t);
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(l->n + 1));
+  for (int i = 0; i < l->n; i++) ks[i] = l->arm[i].cls;
+  emit_obj_cls_read(c, ks, l->n, t, b);
+  free(ks);
+  buf_puts(b, " : -1; ");
   if (l->nil >= 0) buf_printf(b, "_p%d == NULL ? %d : ", t, l->nil);
   emit_presence_arms(c, l, key, b);
   buf_puts(b, "0; })");
@@ -28854,7 +28871,14 @@ int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, 
   int t = ++g_tmp;
   buf_printf(b, "({ void *_p%d = (void *)(", t);
   if (recv >= 0) emit_expr(c, recv, b); else buf_puts(b, g_cg.self.self);
-  buf_printf(b, "); sp_int _t%d = sp_obj_cls_id_of(_p%d); ", t, t);
+  buf_printf(b, "); sp_int _t%d = ", t);
+  int n = 0, *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  for (int k = 0; k < c->nclasses; k++)
+    if (cplan_slot_may_hold(c, k, cid)) ks[n++] = k;
+  if (c->classes[cid].ary_root > 0) buf_printf(b, "!_p%d ? -1 : ", t);
+  emit_obj_cls_read(c, ks, n, t, b);
+  free(ks);
+  buf_puts(b, "; ");
   if (nil_slot) buf_printf(b, "_p%d ? ", t);
   buf_puts(b, "(");
   int any = 0;

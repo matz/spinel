@@ -7567,7 +7567,17 @@ static int sg_delegate_scope(Compiler *c, Scope *s) {
      the next, which is what makes `super` stack */
   int par = c->classes[sub].parent;
   int pm = call_target(c, -1, par, s->name, CT_METHODS | CT_SHARED, NULL);
+  /* (Enumerable's, which its helper runs with the block as a proc) */
+  if (pm < 0 && s->blk_param && s->blk_param[0] && !s->yields && (pm = an_enum_stream_behind(c, s)) >= 0) {
+    pm = scope_unspliced_fn(c, pm);
+    if (pm >= 0 && !scope_written(c, &c->scopes[pm])) pm = -1;
+  }
   if (pm < 0 || pm >= c->nscopes) return -1;
+  /* (a proc form no call runs, as its method takes the block as a proc itself: that method) */
+  if (c->scopes[pm].is_proc_form && !proc_form_live(c, pm)) {
+    int src = proc_form_source(c, pm);
+    if (src >= 0 && c->scopes[src].reachable && !c->scopes[src].yields) pm = src;
+  }
   Scope *ps = &c->scopes[pm];
   if (ps->nparams != s->nparams) return -1;
   if ((ps->blk_param && ps->blk_param[0]) != (s->blk_param && s->blk_param[0])) return -1;
@@ -11060,8 +11070,13 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
      contract: another class raises TypeError at the call */
   for (int pi = 0; pi < s->nparams; pi++) {
     const LocalVar *pl = s->pnames[pi] ? scope_local(s, s->pnames[pi]) : NULL;
-    if (pl && pl->rbs_box && pl->type == TY_POLY)
-      buf_printf(b, "    sp_rbs_need_box(lv_%s, %d);\n", rename_local(s->pnames[pi]), pl->rbs_box);
+    if (pl && pl->rbs_box && pl->type == TY_POLY) {
+      const char *rn = rename_local(s->pnames[pi]);
+      if (pl->is_cell)
+        buf_printf(b, "    (*_cell_%s) = sp_rbs_need_box_val(*_cell_%s, %d);\n", rn, rn, pl->rbs_box);
+      else
+        buf_printf(b, "    lv_%s = sp_rbs_need_box_val(lv_%s, %d);\n", rn, rn, pl->rbs_box);
+    }
   }
   if (is_void) {
     emit_stmts(c, s->body, b, 1);
@@ -13016,6 +13031,18 @@ int emit_inlined_param_target(Compiler *c, Scope *m, const char *pname,
   if (lv && lv->is_cell) buf_printf(b, "(*_cell_%s) = ", rn);
   else buf_printf(b, "lv_%s = ", rn);
   return 0;
+}
+
+void emit_inlined_rbs_box_check(Compiler *c, Scope *m, const char *pname,
+                                const char *rn, int din, Buf *b) {
+  (void)c;
+  const LocalVar *pl = pname ? scope_local(m, pname) : NULL;
+  if (!pl || !pl->rbs_box || pl->type != TY_POLY) return;
+  emit_indent(b, din);
+  if (pl->is_cell)
+    buf_printf(b, "(*_cell_%s) = sp_rbs_need_box_val(*_cell_%s, %d);\n", rn, rn, pl->rbs_box);
+  else
+    buf_printf(b, "lv_%s = sp_rbs_need_box_val(lv_%s, %d);\n", rn, rn, pl->rbs_box);
 }
 
 /* One inlined local's declaration. A local an inner block captures is reached
@@ -21475,10 +21502,12 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   for (int i = 0; is_forwarding && i < m->nparams; i++) {
     emit_indent(b, din);
     int pc = 0;
-    { Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
-      pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b); free(rn.p); }
+    Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
+    pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b);
     emit_zsuper_param(c, s, m, &z, i, saved_nren, g_ren.n, b);
     buf_puts(b, pc ? ");\n" : ";\n");
+    emit_inlined_rbs_box_check(c, m, m->pnames[i], rn.p, din, b);
+    free(rn.p);
   }
   if (is_forwarding) zsuper_end(&z);
   inl_dflt_leave(sv_dflt);
@@ -26144,7 +26173,8 @@ static void emit_time_user_eq(Compiler *c, int mi, Buf *b) {
   Scope *s = &c->scopes[mi];
   int boxed = repr_of_slot(c, scope_local(s, s->pnames[0])).kind == RK_BOXED;
   Buf call; memset(&call, 0, sizeof call);
-  buf_printf(&call, "%s((sp_Time *)a, %s(sp_Time *)b%s)", mc_method(c, s), boxed ? "sp_box_time(" : "", boxed ? ")" : "");
+  buf_printf(&call, "%s((sp_Time *)a, %s(sp_Time *)b%s%s)", mc_method(c, s),
+             boxed ? "sp_box_time(" : "", boxed ? ")" : "", bridge_blk_arg(c, mi));
   buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b) {\n  SP_GC_SAVE();\n"
               "  SP_GC_ROOT(a); SP_GC_ROOT(b);\n  return ");
   emit_eqq_answer_cond(c, s, call.p, b);
@@ -28052,10 +28082,11 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
 /* The text of node `id` from its source file, one line, at most 48 chars. */
 static const char *why_slice(Compiler *c, int id, char *out, size_t cap) {
   const NodeTable *nt = c->nt;
+  if (cap == 0) return out;
   out[0] = '\0';
   int ln = (int)nt_int(nt, id, "node_line", 0), col = (int)nt_int(nt, id, "node_col", 0);
   int eln = (int)nt_int(nt, id, "node_end_line", 0), ecol = (int)nt_int(nt, id, "node_end_col", 0);
-  if (ln <= 0) return out;
+  if (cap < 4 || ln <= 0) return out;
   CodegenCaches *cg = cg_caches(c);
   const char *path = emit_file_path(c, (int)nt_int(nt, id, "node_file", 0));
   if (!cg->why_path || !sp_streq(cg->why_path, path)) {
@@ -28079,7 +28110,7 @@ static const char *why_slice(Compiler *c, int id, char *out, size_t cap) {
   int cut = 0;
   if (len > cap - 4) { len = cap - 4; cut = 1; }
   memcpy(out, p, len); out[len] = '\0';
-  if (cut || eln > ln) strcat(out, "…");
+  if (cut || eln > ln) memcpy(out + len, "…", sizeof("…"));
   return out;
 }
 
@@ -34401,8 +34432,12 @@ static int emit_required_fileless(Buf *b, Buf *t, const char *path, int native) 
   if (!feat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   Buf lit; memset(&lit, 0, sizeof lit);
   emit_str_literal(&lit, feat);
-  char *key = sp_xmalloc(strlen(lit.p) + 16);
-  sprintf(key, "{NULL, %s,", lit.p);
+  size_t llen = strlen(lit.p);
+  char *key = sp_xmalloc(llen + 16);
+  memcpy(key, "{NULL, ", 7);
+  memcpy(key + 7, lit.p, llen);
+  key[7 + llen] = ',';
+  key[8 + llen] = '\0';
   int add = !t->p || !strstr(t->p, key);
   if (add) {
     int own = native && !is_native_lib_at_boot(feat);

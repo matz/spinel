@@ -10,7 +10,7 @@ and of an instance variable. This is measure 1 of
 
 Fluxpinel runs a Ruby script on its own, and mame/optcarrot (an NES
 emulator, a common benchmark of Ruby) is the target program. The target
-of speed is the CRuby interpreter with no JIT (design.md, section 3.3.8).
+of speed is the CRuby interpreter with no JIT.
 
 Most of the cost of the walker is work that each run of a node does
 again: the shape of the arguments, the lookup of the method, the slot of
@@ -149,8 +149,10 @@ section 6. Thus these measures stay on hold.
 
   If this measure goes ahead, it has no change of form. The node keeps
   only a mark of the last result of `fx_fast_call`.
-- **Jumps in the result (measure 4 of design.md).** It changes the return
-  type of `fx_eval`, so it affects the whole walker.
+- **Jumps in the result (measure 4 of design.md).** Each evaluation would
+  return its value and a state (`return`, `break`, `next`) in two words,
+  in place of `L.ctl` in memory. It changes the return type of
+  `fx_eval`, so it affects the whole walker.
 
 ## 5. Invariants
 
@@ -185,6 +187,11 @@ section 6. Thus these measures stay on hold.
 
 The main purposes of Fluxpinel are the dynamic layer of spinel and the
 oracle. Speed must not damage them or the ease of maintenance.
+
+Each measure keeps the semantics: `make test` and `make regress` agree
+after each step. A step also shows its gain on a benchmark: `fib`, and
+`examples/logq/queries/per_row_block.rb`, which calls into the walker
+once for each row of the log.
 
 These conditions stop the work, so that the optimization does not go on
 by itself:

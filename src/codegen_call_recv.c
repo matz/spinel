@@ -4909,7 +4909,7 @@ static int str_bang_chain_var(Compiler *c, int recv) {
 /* The bangs CRuby tests for frozen before it converts an argument
    (rb_str_modify ahead of StringValue): a frozen receiver is their
    FrozenError, whatever the arguments are */
-static int str_bang_frozen_first(const char *n) {
+int str_bang_frozen_first(const char *n) {
   static const char *const N[] = { "strip!", "lstrip!", "rstrip!", "chomp!", "gsub!",
                                    "delete_prefix!", "delete_suffix!", NULL };
   return n && str_in(n, N);
@@ -5241,8 +5241,10 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
              after them (the String group, string_group_at), and the bytes
              the change is told by are the receiver's once it ran */
           int late = 0, sub_arg_code = 0;
-          for (int a = 0; a < argc && hb == b && !late && !sub_blk; a++)
-            late = order_runs_code(c, argv[a]);
+          for (int a = 0; a < argc && hb == b && !late && !sub_blk; a++) {
+            TyKind at = repr_as_ty(c, argv[a]);
+            late = order_runs_code(c, argv[a]) || ty_is_object(at) || at == TY_POLY || ty_is_hash(at);
+          }
           for (int a = 0; a < argc && sub_blk && !sub_arg_code; a++)
             sub_arg_code = order_runs_code(c, argv[a]) || sub_operand_may_raise(c, argv[a]);
           int tsm_l = sub_blk ? ++g_tmp : 0;
@@ -5285,7 +5287,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           if (subm) buf_puts(hb, "sp_re_sub_matched = 0; ");
           Buf nbB = {0};
           int recv_mark = g_argov.n;
-          int bind_recv = (rd_call || sub_blk || arg_mark >= 0) && g_argov.n < MAX_ARG_OVERRIDE;
+          int bind_recv = (rd_call || sub_blk || arg_mark >= 0 || late) && g_argov.n < MAX_ARG_OVERRIDE;
           if (bind_recv) {
             if (late) ran_first_bind_read(recv, tsb);
             else view_bind_temp(recv, tob);
@@ -13192,6 +13194,9 @@ static int emit_object_native_call(Compiler *c, int id, Buf *b, const NodeTable 
 /* Emit NoMethodError for an undef'd method on `cid` (or delegate to unresolved if guarded). */
 static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                    const char *name, int recv, TyKind rt, int cid, int argc) {
+  /* (not a call that binds the builtin's own method, cplan_builtin_call: it never meets the program's undef. A
+     version entry's else arm is one, where no def or undef of the program's has run yet) */
+  if (cplan_builtin_call(c, id)) return 0;
   int und = cplan_undef_at(c, id, cid, name);
   if (!(und > 0 || (und < 0 && cplan_undef_stops(c, id, cid, name)))) return 0;
   /* (a subclass has the name again: the dispatch over those, which raises for the others) */

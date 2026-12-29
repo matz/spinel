@@ -230,6 +230,20 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
        on) and sends names it computes: any callback name, as for a core name
        the table does not cover */
     if (c->ic && c->ic->has_cext && anh_has(&c->ic->cext, name)) return IC_ANY;
+    /* Queue.new(items) converts items through to_a (rb_convert_type). */
+    if (nk == NK_CallNode && sp_streq(name, "new") && (s->roles & BCR_ARG)) {
+      int an; const int *av = nt_call_args(nt, id, &an);
+      if (call_plain_argc(c, id) == 1 || (an == 1 && nt_argv_has_splat(nt, av, an))) {
+        int rv = nt_ref(nt, id, "receiver");
+        if (rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
+          const char *rn = key_name(c, rv);
+          if (rn && (sp_streq(rn, "Queue") || sp_streq(rn, "Thread::Queue")))
+            ic_push(s, "to_a", id, BCR_ARG, 0, NULL);
+        } else if (!ic_plain_receiver(c, id)) {
+          ic_push(s, "to_a", id, BCR_ARG, 0, NULL);
+        }
+      }
+    }
     /* SizedQueue#max= converts its argument with to_int (rb_num2long). The
        rows probe Queue, whose class has no max=, so the table has no row */
     if (nk == NK_CallNode && sp_streq(name, "max=") && (s->roles & BCR_ARG)) {
@@ -335,7 +349,7 @@ int ic_core_callback(const char *name, int class_side) {
 
 int ic_extra_callbacks(const char *name, const char **out, int cap) {
   static const struct { const char *name; const char *cbs[3]; } tbl[] = {
-    { "new",                 { "<=>", "to_path", NULL } },
+    { "new",                 { "<=>", "to_path", "to_a" } },
     { "find",                { "call", NULL, NULL } },
     { "detect",              { "call", NULL, NULL } },
     { "printf",              { "to_int", "to_i", "to_f" } },
@@ -448,11 +462,16 @@ int ic_call_converts_to_str(Compiler *c, int id) {
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   int has_obj = 0;
   for (int a = 0; a < an && !has_obj; a++) {
-    if (nt_kind(nt, av[a]) != NK_KeywordHashNode) { has_obj = ty_is_object(comp_ntype(c, av[a])); continue; }
+    if (nt_kind(nt, av[a]) != NK_KeywordHashNode) {
+      TyKind at = comp_ntype(c, av[a]);
+      has_obj = ty_is_object(at) || at == TY_POLY;
+      continue;
+    }
     int en = 0; const int *el = nt_arr(nt, av[a], "elements", &en);
     for (int e = 0; el && e < en && !has_obj; e++) {
       int val = nt_ref(nt, el[e], "value");
-      has_obj = val >= 0 && ty_is_object(comp_ntype(c, val));
+      TyKind vt = val >= 0 ? comp_ntype(c, val) : TY_UNKNOWN;
+      has_obj = ty_is_object(vt) || vt == TY_POLY;
     }
   }
   if (!has_obj) return 0;
@@ -462,8 +481,10 @@ int ic_call_converts_to_str(Compiler *c, int id) {
               ? comp_native_find(c, const_key_at(c, recv), name) : -1;
   if (nvi >= 0) {
     const NativeFunc *nf = &c->native_funcs[nvi];
-    for (int a = 0; a < an && a < nf->nargs; a++)
-      if (sp_streq(nf->args[a], "string") && ty_is_object(comp_ntype(c, av[a]))) return 1;
+    for (int a = 0; a < an && a < nf->nargs; a++) {
+      TyKind at = comp_ntype(c, av[a]);
+      if (sp_streq(nf->args[a], "string") && (ty_is_object(at) || at == TY_POLY)) return 1;
+    }
   }
   /* (the method the call plan binds, and the parameters the call's layout gives each argument) */
   int mi = cplan_user_fresh(c, id).mi;
@@ -474,19 +495,21 @@ int ic_call_converts_to_str(Compiler *c, int id) {
   int hit = 0;
   for (int i = 0; i < m->nparams && !hit; i++) {
     LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-    if (!lv || lv->type != TY_STRING) continue;
+    if (!lv || !(lv->type == TY_STRING || (lv->type == TY_POLY && lv->rbs_box == 3))) continue;
     if (L.from[i] == ARG_BY_NAME && L.kwh >= 0) {
       /* (a keyword the hash names by a literal symbol binds the parameter of that name) */
       int en = 0; const int *el = nt_arr(nt, L.kwh, "elements", &en);
       for (int e = 0; el && e < en && !hit; e++) {
         int key = nt_ref(nt, el[e], "key"), val = nt_ref(nt, el[e], "value");
+        TyKind vt = val >= 0 ? comp_ntype(c, val) : TY_UNKNOWN;
         hit = key >= 0 && val >= 0 && nt_kind(nt, key) == NK_SymbolNode && nt_str(nt, key, "value") &&
-              sp_streq(nt_str(nt, key, "value"), m->pnames[i]) && ty_is_object(comp_ntype(c, val));
+              sp_streq(nt_str(nt, key, "value"), m->pnames[i]) && (ty_is_object(vt) || vt == TY_POLY);
       }
       continue;
     }
     int a = layout_plain_arg(c, m, av, &L, i);
-    hit = a >= 0 && ty_is_object(comp_ntype(c, a));
+    TyKind at = a >= 0 ? comp_ntype(c, a) : TY_UNKNOWN;
+    hit = a >= 0 && (ty_is_object(at) || at == TY_POLY);
   }
   arg_layout_free(&L);
   return hit;

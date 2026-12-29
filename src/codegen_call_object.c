@@ -868,10 +868,13 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
   int niac; const int *niav = nt_call_args(nt, id, &niac);
   int nbody = nt_ref(nt, nblk, "body");
   int nbn = 0; const int *nbb = nbody >= 0 ? nt_arr(nt, nbody, "body", &nbn) : NULL;
-  /* A class method's own self keeps its ivars; any other non-object has no
-     ivar layout so reads yield nil and writes are refused. */
-  int own_self = nrt == TY_CLASS && nt_kind(nt, recv) == NK_SelfNode &&
+  /* A class method's own self keeps its ivars, and so does main at the top
+     level (`instance_exec { @x }`); any other non-object has no ivar layout
+     so reads yield nil and writes are refused. */
+  int on_main = ie_on_main(c, id);
+  int own_self = (on_main || (nrt == TY_CLASS && nt_kind(nt, recv) == NK_SelfNode)) &&
                  !g_cg.self.ie_nil_ivars && g_cg.self.ie_class_id < 0;
+  int body_cls = on_main ? -1 : -2 - id;   /* (what the ie map says of the body: main's is not rebound) */
   {
     int w = own_self ? -1 : ie_body_ivar_write(nt, nbody);
     if (w < 0 && !own_self) w = ie_body_ivar_write(nt, nt_ref(nt, nblk, "parameters"));
@@ -912,7 +915,7 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
     Buf bb; memset(&bb, 0, sizeof bb);
     char dselfb[32]; snprintf(dselfb, sizeof dselfb, "_t%d", tself);
     CgSelfBind sv_dsb = cg_self_bind(dselfb, is_cls_ie ? NULL : ".", g_cg.self.emitting_class_id);
-    int dsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+    int dsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
     emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
     view_pop(c, dsnap);
     cg_self_unbind(sv_dsb);
@@ -952,7 +955,7 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
     g_cg.yield.block_param_name = g_cg.yield.block_owner_param_name;
     g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
   }
-  int nsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+  int nsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
   if (nbn > 0 && vp_first_jump(nt, nbody, VJ_NEXT) >= 0) {
     int tr = ++g_tmp;
     char trb[24]; snprintf(trb, sizeof trb, "_t%d", tr);

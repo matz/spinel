@@ -17499,6 +17499,12 @@ int sp_poly_enum_find_index_val(sp_RbVal v, sp_RbVal x, sp_oint *out) {
   SP_GC_ROOT_RBVAL(x);
   /* (a File or an IO reads its lines only to the first hit) */
   if (sp_poly_io_lines_p(v)) { *out = sp_enum_find_index_val(sp_poly_io_as_lines(v), x); return 1; }
+  /* (an endless Range has no list of its members) */
+  if (sp_poly_range_endless(v)) {
+    SP_GC_ROOT_RBVAL(v);
+    for (sp_int i = 0; ; i++)
+      if (sp_poly_rb_equal(sp_poly_each_elem(v, i), x)) { *out = sp_oint_of(i); return 1; }
+  }
   sp_PolyArray *items = NULL;
   if (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE ||
       v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_ENUMERATOR)
@@ -18023,6 +18029,12 @@ sp_PolyArray *sp_poly_enum_recv_arr(sp_RbVal v, const char *nm) { v = sp_arr_res
     sp_raise_nomethod(sp_nomethod_msg(nm, v));
   }
   return sp_poly_to_a_arr(v);
+}
+
+sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m) {
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
+  if (sp_poly_range_endless(v)) return v;
+  return sp_box_poly_array(m ? sp_poly_enum_recv_arr(v, m) : sp_poly_to_a_arr(v));
 }
 
 sp_SymPolyHash *sp_seed_sym_hash_arg(sp_RbVal v) {
@@ -25464,14 +25476,19 @@ sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v) {
 sp_RbVal sp_zip_block_arg(sp_RbVal v, sp_int n) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE) return v;
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR)
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR) {
+    if (n == INTPTR_MAX) {   /* (beside an endless receiver, one that has no end is read as it goes) */
+      sp_RbVal w = sp_enum_walker_boxed(v);
+      return w.tag != SP_TAG_NIL ? w : sp_box_poly_array(sp_Enumerator_to_a((sp_Enumerator *)v.v.p));
+    }
     return sp_box_poly_array(sp_Enumerator_take((sp_Enumerator *)v.v.p, n));
+  }
   return sp_box_poly_array(sp_PolyArray_slice(sp_zip_arg(v), 0, n));
 }
 sp_RbVal sp_zip_block_row(sp_RbVal recv, sp_PolyArray *ops, sp_int i, sp_int n) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(ops);
   sp_PolyArray *row = sp_PolyArray_new(); SP_GC_ROOT(row);
-  sp_PolyArray_push(row, sp_poly_arr_get(recv, i));
+  sp_PolyArray_push(row, sp_poly_index_elem(recv, i));
   for (sp_int j = 0; j < ops->len; j++) {
     sp_RbVal v = ops->data[j];
     sp_PolyArray_push(row, i < n && i < sp_poly_arr_len_ex(v) ? sp_poly_each_elem(v, i) : sp_box_nil());

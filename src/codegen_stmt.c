@@ -21120,7 +21120,7 @@ static int emit_call_stmt_attr_writer_direct(Compiler *c, int id, int recv, TyKi
   Buf vb = {0};
   if (emit_buf_stmt(b, indent, NULL, &vb, emit_vis_refusal(c, id, &vb))) return 1;
   if (an < 1) return 0;
-  emit_protected_self_closed_ahead(c, id, b, indent);
+  emit_protected_self_closed_ahead(c, id, g_pre ? g_pre : b, g_pre ? g_indent : indent);
   int rc = ty_object_class(rt);
   const char *ivn = ivar_name_of(base);
   MethodLookup wml = { .def_class = -1 };

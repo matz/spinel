@@ -12964,6 +12964,7 @@ static SP_O0_INLINE const char *sp_file_join_vals(sp_RbVal *vals, int n) {
 }
 /* Issue #892: File.dirname / File.extname / Dir.pwd. */
 const char *sp_file_dirname(const char *path);
+const char *sp_file_dirname_level(const char *path, sp_int level);
 /* sp_file_extname: moved to lib/sp_cold.c */
 const char *sp_file_extname(const char *path);
 const char *sp_dir_pwd(void);

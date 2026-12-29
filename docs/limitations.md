@@ -245,7 +245,10 @@ Ed25519 as the kinds it reads, where CRuby answers a DSA or DH object.
 `PKey::RSA.new` reads the same RSA keys from PEM or DER, and a bare PKCS#1
 public key too, and takes no passphrase. `RSA.new(bits[, exponent])` and
 `RSA.generate(bits[, exponent])` generate a key; the BN readers answer `nil`
-for a private parameter of a public key.
+for a private parameter of a public key. `RSA#to_pem`, `export` and `to_s`
+write an unencrypted PKCS#1 private key or a SubjectPublicKeyInfo public
+key. Passing a cipher or password raises `NotImplementedError`.
+`public_to_der` and `public_to_pem` export the public key in either case.
 EC keys expose `group.curve_name`, SPKI `public_to_der`, PKCS#8
 `private_to_der` / `private_to_pem`, and `dsa_sign_asn1` / `dsa_verify_asn1`
 over an already-computed digest with DER signatures. `sign` / `verify` take the

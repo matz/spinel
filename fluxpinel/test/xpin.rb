@@ -600,6 +600,10 @@ def section_compile_places(checks, root, _prefix, _sources)
   checks << ["compile: a warning of spinel is not a refused place, in a file with : and = in its name",
              st.success? && err.start_with?(refused + "xpin: built #{binary} with the interpreter in ") &&
              err.lines.size == 3, err]
+  unique = "class List < Array; end; List.new([1, 3, 2]).uniq! { |i| i % 2 }"
+  values, errors, status = run(File.join(dir, binary), unique + ".inspect", dir: dir)
+  checks << ["compile: Array subclass inherits uniq! with a block",
+             status.success? && values == "[1, 2]\n" && errors.empty?, values + errors]
   checks << ["compile: the Ruby file with the name of the binary and .tmp stays, and the binary is the one new file",
              File.read(File.join(dir, odd)) == text &&
              Dir.children(File.join(dir, "bin")).sort == (before + [File.basename(binary)]).sort,

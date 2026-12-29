@@ -7654,6 +7654,9 @@ static int tap_param_recv(Compiler *c, int recv) {
   if (!nm || !sc) return -1;
   /* A write rules out the alias before we search for a block that binds it. */
   if (comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
+  /* A wrapper parameter reads the original block argument at the lambda call. */
+  int captured = nt_int(nt, recv, "cap_of", 0);
+  if (captured) return captured - 1;
   /* Not a walk of every tap, then, send and public_send of the program: only the calls listed for the parameter */
   yields_self_index(c);
   int first = g_bpn[block_param_bit((int)(sc - c->scopes), nm)], found = -1;
@@ -32225,7 +32228,7 @@ static void rehome_block_body(Compiler *c, int body, int encl) {
   free(stack);
 }
 
-static void subtree_rename_local(NodeTable *nt, int root, const char *oldn, const char *newn, int model, int depth);
+static void subtree_rename_local(NodeTable *nt, int root, const char *oldn, const char *newn, int model, int captured, int depth);
 /* Does the code under `root` append to local `name` in place or hand it to
    a call? */
 static int exec_subtree_lends_local(const NodeTable *nt, int root, const char *name, int depth) {
@@ -32462,7 +32465,7 @@ int desugar_class_eval_value(Compiler *c) {
     { int rs = splice_reset_marker(nt, blk, body); if (rs >= 0) items[ni++] = rs; }
     for (int k = 0; k < np; k++) {
       if (exec_param_reads_arg(c, body, pnames[k], pvals[k])) {
-        subtree_rename_local(nt, body, pnames[k], nt_str(nt, pvals[k], "name"), pvals[k], 0);
+        subtree_rename_local(nt, body, pnames[k], nt_str(nt, pvals[k], "name"), pvals[k], -1, 0);
         continue;
       }
       int w = nt_new_node(nt, "LocalVariableWriteNode");
@@ -33286,7 +33289,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
         int later = 0;
         for (int j = k + 1; j < np && !later; j++) later = ie_subtree_uses_local(nt, pvals[j], pnames[k], 0);
         if (!pdef[k] && !pnew[k] && !later && exec_param_reads_arg(c, body, pnames[k], pvals[k])) {
-          subtree_rename_local(nt, body, pnames[k], nt_str(nt, pvals[k], "name"), pvals[k], 0);
+          subtree_rename_local(nt, body, pnames[k], nt_str(nt, pvals[k], "name"), pvals[k], -1, 0);
           continue;
         }
         int w = nt_new_node(nt, "LocalVariableWriteNode");
@@ -33302,7 +33305,7 @@ int desugar_instance_eval_builtin(Compiler *c) {
          nothing (#2734). A String receiver the block appends to through the
          param is the caller's variable itself (exec_param_reads_arg). */
       if (exec_param_reads_arg(c, body, pnames[0], recv))
-        subtree_rename_local(nt, body, pnames[0], nt_str(nt, recv, "name"), recv, 0);
+        subtree_rename_local(nt, body, pnames[0], nt_str(nt, recv, "name"), recv, -1, 0);
       else {
         int rd = nt_new_node(nt, "LocalVariableReadNode");
         int w = nt_new_node(nt, "LocalVariableWriteNode");
@@ -33655,21 +33658,22 @@ static int subtree_proc_captures_name(Compiler *c, int root, const char *nm, int
 
 /* Rename every local read/write of `oldn` under `root` to `newn`, the variable that node `model` is one of
    (-1: an invented temporary): they take its written name and decl. */
-static void subtree_rename_local(NodeTable *nt, int root, const char *oldn, const char *newn, int model, int depth) {
+static void subtree_rename_local(NodeTable *nt, int root, const char *oldn, const char *newn, int model, int captured, int depth) {
   if (root < 0 || root >= nt->count || depth > 200) return;
   NodeKind k = nt_kind(nt, root);
   if (nt_is_lvar_kind(k)) {
     const char *nm = nt_str(nt, root, "name");
     if (nm && sp_streq(nm, oldn)) {
       nt_node_set_str(nt, root, "name", newn);
+      if (captured >= 0 && k == NK_LocalVariableReadNode) nt_node_set_int(nt, root, "cap_of", captured + 1);
       if (model >= 0) nt_local_facts_from(nt, root, model);
       else { nt_node_set_str(nt, root, "wname", newn); nt_node_set_int(nt, root, "decl", -1); }
     }
   }
-  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) subtree_rename_local(nt, nt_ref_at(nt, root, i), oldn, newn, model, depth + 1);
+  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) subtree_rename_local(nt, nt_ref_at(nt, root, i), oldn, newn, model, captured, depth + 1);
   for (int i = 0, _na = nt_num_arrs(nt, root); i < _na; i++) {
     int _an = 0; const int *_ids = nt_arr_at(nt, root, i, &_an);
-    for (int j = 0; j < _an; j++) subtree_rename_local(nt, _ids[j], oldn, newn, model, depth + 1);
+    for (int j = 0; j < _an; j++) subtree_rename_local(nt, _ids[j], oldn, newn, model, captured, depth + 1);
   }
 }
 
@@ -33735,7 +33739,7 @@ int desugar_block_capture_wrap(Compiler *c) {
       if (wreqs[k] < 0 || wreads[k] < 0) { ok = 0; break; }
       nt_node_set_str(nt, wreqs[k], "name", wn[k]);
     }
-    if (ok) for (int k = 0; k < rn; k++) subtree_rename_local(nt, body, pn[k], wn[k], -1, 0);
+    if (ok) for (int k = 0; k < rn; k++) subtree_rename_local(nt, body, pn[k], wn[k], -1, wreads[k], 0);
     if (!ok) continue;
     /* The body's uses are the copy's now: a container kind they gave the
        parameter is put back, for the call that binds it to decide. */

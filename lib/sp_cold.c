@@ -10720,7 +10720,9 @@ sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, con
   if (path) path = sp_str_keep(path);   /* (a copy of a live payload, as File.open's) */
   SP_GC_ROOT_STR(path);
   sp_File *f = sp_io_for_fd(fd, mode, autoclose);
-  if (f && path) { f->path = path; f->is_file = 1; }
+  if (!f) return f;
+  if (path) { sp_gc_wb(f); f->path = path; }
+  f->is_file = path && !path[0] ? 2 : 1;   /* 2 preserves an explicit empty path. */
   return f;
 }
 

@@ -4196,10 +4196,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_named_by_string.rb [promote] rc=1
 spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
-== test/reject/macro_not_extended.rb [default] rc=1
-spinel: test/reject/macro_not_extended.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
-== test/reject/macro_not_extended.rb [promote] rc=1
-spinel: test/reject/macro_not_extended.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_prim_override.rb [default] rc=1
 spinel: test/reject/macro_prim_override.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_prim_override.rb [promote] rc=1
@@ -5286,6 +5282,10 @@ spinel: 1 refusal, nothing written
 == test/reject/send_override_super_does_more.rb [promote] rc=1
 spinel: test/reject/send_override_super_does_more.rb:10: Logged.send: unsupported `super` in a program-defined `send`: it reaches Object#send, which a program method cannot call yet (only a `send` that passes its parameters straight to `super` is supported, in a program with no other `send` of its own)
 spinel: 1 refusal, nothing written
+== test/reject/send_unknown_class_method_missing.rb [default] rc=1
+spinel: test/reject/send_unknown_class_method_missing.rb:10: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+== test/reject/send_unknown_class_method_missing.rb [promote] rc=1
+spinel: test/reject/send_unknown_class_method_missing.rb:10: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
 == test/reject/setter_symbol_block_builtin.rb [default] rc=1
 spinel: test/reject/setter_symbol_block_builtin.rb:6: a setter Symbol (`&:name=`) as the block of a builtin method is not supported
 spinel: 1 refusal, nothing written
@@ -5854,6 +5854,30 @@ spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant
 spinel: test/reject/systemcallerror_subclass_errno_const_nested.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const_nested.rb [promote] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const_nested.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
+== test/reject/table_loop_answer_kept.rb [default] rc=1
+spinel: test/reject/table_loop_answer_kept.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_kept.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_kept.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_or_write.rb [default] rc=1
+spinel: test/reject/table_loop_answer_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_or_write.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_pushed.rb [default] rc=1
+spinel: test/reject/table_loop_answer_pushed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_pushed.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_pushed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_stored.rb [default] rc=1
+spinel: test/reject/table_loop_answer_stored.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_stored.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_stored.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_array_class_path_defined.rb [default] rc=1
 spinel: test/reject/table_loop_array_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 1 refusal, nothing written
@@ -6049,6 +6073,12 @@ spinel: test/reject/table_loop_object_enumerator.rb:5: Module#define_method with
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_enumerator.rb [promote] rc=1
 spinel: test/reject/table_loop_object_enumerator.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_or_write.rb [default] rc=1
+spinel: test/reject/table_loop_object_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_or_write.rb [promote] rc=1
+spinel: test/reject/table_loop_object_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_path_target.rb [default] rc=1
 spinel: test/reject/table_loop_object_path_target.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

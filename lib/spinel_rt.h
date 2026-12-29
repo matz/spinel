@@ -1165,10 +1165,12 @@ const char *sp_File_read(sp_File *f);
    naming "ODES" with a nonsense size, and the renderer then drew 1496 pixels
    out of 76800. */
 const char *sp_File_read_n(sp_File *f, sp_int n);
-/* A socket has no path of its own; a UNIX socket's is its bound one */
+/* A socket has no path of its own; a UNIX socket's is its bound one. One
+   that was reopened onto a file has the file's. */
 const char *sp_sock_unix_path_of(sp_File *f);
+static inline int sp_io_socket_kind(sp_File *f) { return f->is_sock && strcmp(sp_io_kind_name(f), "File") != 0; }
 static inline const char *sp_File_path(sp_File *f) {
-  return f && f->path ? f->path : f && f->is_sock ? sp_sock_unix_path_of(f) : sp_str_empty;
+  return !f ? sp_str_empty : sp_io_socket_kind(f) ? sp_sock_unix_path_of(f) : f->path ? f->path : sp_str_empty;
 }
 /* sp_file_join: moved to lib/sp_cold.c */
 const char *sp_file_join(const char **parts, int n);
@@ -1187,8 +1189,8 @@ static inline sp_StrArray *sp_File_readlines(sp_File *f) {
    descriptor, as CRuby answers. */
 static inline const char *sp_IO_path(sp_File *f) {
   if (!f) return NULL;
+  if (sp_io_socket_kind(f)) return strncmp(sp_io_kind_name(f), "UNIX", 4) == 0 ? sp_File_path(f) : NULL;
   if (f->path && (f->path[0] || f->is_file == 2)) return f->path;
-  if (f->is_sock && strncmp(sp_io_kind_name(f), "UNIX", 4) == 0) return sp_File_path(f);
   return NULL;
 }
 /* sp_file_readlines: moved to lib/sp_cold.c */
@@ -9700,6 +9702,8 @@ sp_String *sp_io_read_nonblock_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
                                              const sp_RbVal *exception, sp_bool *eof);
 /* ioctl(2) with an Integer, or with a String that the call reads and writes */
 sp_int sp_File_ioctl(sp_File *f, sp_RbVal request, sp_RbVal arg);
+sp_int sp_File_fcntl_v(sp_File *f, sp_RbVal cmd, sp_RbVal arg);
+void sp_File_advise_v(sp_File *f, sp_RbVal advice, sp_RbVal ov, sp_RbVal lv);
 sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */

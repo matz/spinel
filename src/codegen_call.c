@@ -16750,8 +16750,8 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
     vr.cname = NULL;
     vr.vis = SP_VIS_PRIVATE;
   }
-  else if (id == g_vis_force_call && g_vis_force_cm < 0 && (vr.kind == CVR_NONE || vr.kind == CVR_INSTANCE) && vr.plain &&
-           vr.vcid >= 0 && vr.vnm) {
+  else if (id == g_vis_force_call && g_vis_force_cm < 0 && (vr.kind == CVR_NONE || vr.kind == CVR_INSTANCE) &&
+           (vr.plain || nt_vis_enforce(c->nt, id)) && vr.vcid >= 0 && vr.vnm) {
     vr.kind = CVR_INSTANCE;
     vr.vis = SP_VIS_PRIVATE;
     vr.at_main = 0;
@@ -17278,9 +17278,12 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
                                                          (vr.vis == SP_VIS_PRIVATE || vr.vis == SP_VIS_PROTECTED))))
     return 0;
   int pself = -1;
-  if (!vr.plain || vr.at_main || vr.vcid < 0 || vr.vcid >= c->nclasses || !vr.vnm ||
+  /* (a public_send is no plain call, but one the table answers public meets a private word's cells the same) */
+  int enforced = !vr.plain && vr.kind == CVR_NONE && nt_vis_enforce(c->nt, id);
+  if ((!vr.plain && !enforced) || vr.at_main || vr.vcid < 0 || vr.vcid >= c->nclasses || !vr.vnm ||
       !(cm ? cplan_cforwarding_vis_cond : cplan_forwarding_vis_cond)(c, id, vr.vcid, vr.vnm, cond, sizeof cond, pcond,
                                                                     sizeof pcond, &pself)) return 0;
+  if (enforced && pcond[0]) return 0;
   if (pself >= 0 && !forwarding_self_cond(c, id, pself, vr.vcid, pcond, sizeof pcond)) return 0;
   /* (forced where the table's answer is none: the instance's, or a class method's on cm_cls) */
   int forced = cm ? cm_cls >= 0 : 1;
@@ -22859,17 +22862,22 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
      class: the receiver is the pointer in its slot, an object of the class) */
   if (sg_activates_ci(c, id) >= 0) return 0;
   int is_obj_m = via_send || object_instance_method_name(name);
-  if (!is_obj_m) return 0;
+  /* (a method the program gives Object, Kernel or the top level, which the dispatch's default runs: sp_blank_slate_rt
+     lists the builtin names only, so the test names the classes that lack it, kept in mm_cls) */
+  int root_def = !is_obj_m && cplan_root_method(c, id, "Object", name, NULL) >= 0;
+  if (!is_obj_m && !root_def) return 0;
   int any_miss = 0, *mm_cls = NULL, nmm = 0, cmm = 0;
   for (int k = 0; k < c->nclasses; k++) {
     int mm = 0;
     if (!cplan_blank_slate_lacks(c, id, k, name, &mm) && !mm) continue;
-    if (mm) {
+    if (root_def && (mm || cplan_instance_method(c, id, k, name) >= 0)) continue;
+    if (mm || root_def) {
       if (nmm == cmm) {
         cmm = cmm ? cmm * 2 : 8;
         mm_cls = sp_xrealloc(mm_cls, sizeof(int) * (size_t)cmm);
       }
       mm_cls[nmm++] = k;
+      any_miss |= root_def;
       continue;
     }
     any_miss = 1;
@@ -22908,10 +22916,20 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   }
   if (vr >= 0) view_unbind(vr);
   g_arm.blank_slate_id = sv_bs;
-  if (!any_miss) {
+  if (!any_miss && !root_def) {
     buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_BASIC_OBJECT",
                gpre.p ? gpre.p : "", tr, tr);
-  } else {
+  }
+  else if (root_def) {
+    buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && (", gpre.p ? gpre.p : "", tr);
+    for (int m = 0; m < nmm; m++) buf_printf(b, "%s_t%d.cls_id == %d", m ? " || " : "", tr, mm_cls[m]);
+    if (bo_miss) buf_printf(b, "%s_t%d.cls_id == SP_BUILTIN_BASIC_OBJECT", nmm ? " || " : "", tr);
+    /* (a reopened BasicObject's instance has the class's own id) */
+    if (bo_miss && comp_core_class(c, CORE_BASIC_OBJECT) >= 0)
+      buf_printf(b, " || _t%d.cls_id == %d", tr, comp_core_class(c, CORE_BASIC_OBJECT));
+    buf_puts(b, ")");
+  }
+  else {
     buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && ", gpre.p ? gpre.p : "", tr);
     if (bo_miss) buf_printf(b, "(_t%d.cls_id >= 0 || _t%d.cls_id == SP_BUILTIN_BASIC_OBJECT)", tr, tr);
     else buf_printf(b, "_t%d.cls_id >= 0", tr);

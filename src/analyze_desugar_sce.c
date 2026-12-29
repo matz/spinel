@@ -2145,6 +2145,48 @@ static int dmu_table_handed_on(Compiler *c, DmuConsts *x, const char *cn, int sk
     }
   return 0;
 }
+/* Does the program store into the Array or Hash that node n answers: as the receiver of a call that is no reader
+   (`T.each { }[:b] = 2`) or of an indexed write, through a local n is written to, or through another iteration, which
+   answers it again? (A use that hands it on, as an argument or as a method's value, is not followed.) */
+static int dmu_answer_stored(Compiler *c, DmuConsts *x, const int *par, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  static const char *const SELF[] = { "each", "each_pair", "each_key", "each_value", "each_with_index", "each_entry", "reverse_each", "freeze", "itself", NULL };
+  int p = par[n];
+  while (p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode || nt_kind(nt, p) == NK_StatementsNode)) {
+    int bn = 0;
+    const int *b = nt_arr(nt, p, "body", &bn);
+    if (nt_kind(nt, p) == NK_StatementsNode && (bn < 1 || b[bn - 1] != n)) return 0;
+    n = p;
+    p = par[p];
+  }
+  if (p < 0 || depth > 4) return 0;
+  NodeKind k = nt_kind(nt, p);
+  if (nt_kind_traits(k) & NTK_INDEX_W) return nt_ref(nt, p, "receiver") == n;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, p, "name");
+    if (nt_ref(nt, p, "receiver") != n) return 0;
+    if (str_in(nm, SELF)) return dmu_answer_stored(c, x, par, p, depth + 1);
+    return dmu_bad_reader(nt, x, nm);
+  }
+  if (k != NK_LocalVariableWriteNode || nt_ref(nt, p, "value") != n) return 0;
+  const char *ln = nt_str(nt, p, "name");
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r)
+    if (ln && nt_str_is(nt, r, "name", ln) && par[r] >= 0 && dmu_answer_stored(c, x, par, r, depth + 1)) return 1;
+  return 0;
+}
+/* ...what an iteration of the constant cn, but for the read skip, answers */
+static int dmu_table_answer_stored(Compiler *c, DmuConsts *x, const char *cn, int skip) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  static const char *const ITER[] = { "each", "each_pair", "each_key", "each_value", "each_with_index", "each_entry", "reverse_each", NULL };
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int call = id != skip && nm && sp_streq(nm, cn) && par[id] >= 0 ? dmu_receiver_call(nt, par, id) : -1;
+    if (call >= 0 && par[call] >= 0 && nt_ref(nt, call, "block") >= 0 && str_in(nt_str(nt, call, "name"), ITER) &&
+        dmu_answer_stored(c, x, par, call, 0)) return 1;
+  }
+  return 0;
+}
 static int dmu_is_name(const char *nm, const char *const *names, int nn) {
   for (int i = 0; nm && i < nn; i++) if (sp_streq(nm, names[i])) return 1;
   return 0;
@@ -3805,7 +3847,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, side == DMU_KEYS);
     /* (a Hash of other values too, `{path: %w[. lib]}`, which the copies read where the table holds them: a
        constant of this body, so the name means it in a method's body too, and a loop that sets no constant) */
-    if (tv < 0 && wi >= 0 && (want & DMU_DEFINES) && dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_DEFINES) > 0 &&
+    if (tv < 0 && wi >= 0 && (want & DMU_DEFINES) && dmu_defines(nt, nt_ref(nt, blk, "body"), want & ~DMU_CONST_SETS) > 0 &&
         dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_CONST_SETS) == 0 && !core_method_redefined(nt, "Hash", "[]")) {
       tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, 1);
       held = tv >= 0;
@@ -3856,6 +3898,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     if (!dmu_const_settled(nt, dc, recv_of, n0, wbody, cn, w, r, frozen, comp_parent_map(c), blk, own)) return 0;
     /* (the copies read an entry each time they run, so none may come to hold another object) */
     if (held && !frozen && (!dropped || dmu_table_handed_on(c, dc, cn, r))) return 0;
+    if (!held && !frozen && dmu_table_answer_stored(c, dc, cn, r)) return 0;   /* (they are of the literal's entries) */
     tcn = cn;
     if (wi < 0 && !frozen)   /* (a path's read of the table may change it) */
       NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) { const char *pn = nt_str(nt, id, "name"); if (id != r && pn && sp_streq(pn, cn)) return 0; }

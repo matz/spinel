@@ -1,5 +1,5 @@
 # slice_before and slice_after take a pattern (===) or a block, on an Array, a Hash, a Range, a program
-# Enumerable class and an Enumerator such as String#each_line. They answer an Array here, where CRuby answers an Enumerator.
+# Enumerable class and an Enumerator such as String#each_line.
 class Coll
   include Enumerable
   def each

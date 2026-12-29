@@ -1473,6 +1473,14 @@ int cplan_init_poly_entry(Compiler *c, int ci);
    is opened at no statement the call may run at (its window): no run
    takes that arm, which keeps the constructor's own */
 int cplan_new_arm_initialize(Compiler *c, int id, int ci);
+/* The classes that hold an initialize which yields, a version entry's among
+   them, into out[0..cap): how many, or -1 where the list would not bound the
+   classes whose arm may run one (more than cap, a module's, or an alias
+   named initialize, whose body has another name). cplan_new_arm_initialize
+   answers one that yields, at any call, only for a class listed and those
+   below it. Read off the methods as they are when asked, so a def, include
+   or reopening made since the last ask is in it */
+int cplan_yielding_initializers(Compiler *c, int *out, int cap);
 /* Is class ci one a `new` on a boxed Class value recv dispatches over: a
    class of the program's own (not a reopened builtin, not a class bound to
    C) that recv's class fact does not rule out? The boxed dispatch builds its

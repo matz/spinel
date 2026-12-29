@@ -1,0 +1,23 @@
+peeraddr: Errno::ENOTCONN: getpeername(2)
+peeraddr(true): Errno::ENOTCONN: getpeername(2)
+remote_address: Errno::ENOTCONN: getpeername(2)
+getpeername: Errno::ENOTCONN: getpeername(2)
+local_address: "127.0.0.1"
+peeraddr: Errno::ENOTCONN: getpeername(2)
+peeraddr(true): Errno::ENOTCONN: getpeername(2)
+remote_address: Errno::ENOTCONN: getpeername(2)
+getpeername: Errno::ENOTCONN: getpeername(2)
+local_address: "0.0.0.0"
+connected: ["AF_INET", "127.0.0.1", "127.0.0.1"]
+connected: "127.0.0.1"
+client: true
+accepted: true
+UNIXServer: Errno::ENOTCONN: getpeername(2)
+UNIXSocket: true
+its other end: ""
+pair: true
+default: "AF_INET"
+INET6: "AF_INET6"
+family -1:  - socket(2) - udp
+family 9999:  - socket(2) - udp
+family 2**40: RangeError: integer 1099511627776 too big to convert to 'int'

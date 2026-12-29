@@ -1279,7 +1279,8 @@ static int dmu_freeze_redefined(const NodeTable *nt) {
    none. *frozen: the table was frozen */
 static int dmu_table_literal_ex(const NodeTable *nt, int v, int *frozen, int keys);
 static int dmu_table_literal(const NodeTable *nt, int v, int *frozen) { return dmu_table_literal_ex(nt, v, frozen, 0); }
-/* (keys: a Hash whose keys alone the loop reads, `T.each_key`, so its values are anything) */
+/* (keys: a Hash's values are anything, as the loop reads its keys alone, `T.each_key`, or its copies read
+   such a value where the table holds it, dmu_value_read) */
 static int dmu_table_literal_ex(const NodeTable *nt, int v, int *frozen, int keys) {
   *frozen = 0;
   const char *cn = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
@@ -1496,11 +1497,12 @@ static int dmu_other_body_stmt(const NodeTable *nt, DmuConsts *x, int st, int bo
 /* The name a node writes or reads a constant by (a path write's by its target), else NULL */
 static const char *dmu_const_ref_name(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
-  int t = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : -1;
+  int t = k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+                  k == NK_ConstantPathOperatorWriteNode ? nt_ref(nt, id, "target") : -1;
   return t >= 0 ? nt_str(nt, t, "name")
                 : (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
                    k == NK_ConstantOperatorWriteNode || k == NK_ConstantAndWriteNode ||
-                   k == NK_ConstantReadNode || k == NK_ConstantTargetNode) ? nt_str(nt, id, "name") : NULL;
+                   k == NK_ConstantReadNode || k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode) ? nt_str(nt, id, "name") : NULL;
 }
 /* The nodes below n0 that write or read a constant, filed by the hash of the name as a round of
    dmu_unroll_loops finds them (made at the round's first ask): a loop the round unrolls only blanks
@@ -2021,11 +2023,9 @@ static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *p
   }
   return 0;
 }
-/* Is the read id of an unfrozen table anything but the receiver of a reader the program leaves the builtin's (a reopened
-   Array's `map` that clears its receiver changes the table)? */
-static int dmu_bad_read(const NodeTable *nt, DmuConsts *x, const int *recv_of, int id) {
-  int par = recv_of[id];
-  const char *rn = par >= 0 ? nt_str(nt, par, "name") : NULL;
+/* Is the read id of an unfrozen table anything but the receiver of a reader (rn, NULL for none) the program leaves the
+   builtin's (a reopened Array's `map` that clears its receiver changes the table)? */
+static int dmu_bad_reader(const NodeTable *nt, DmuConsts *x, const char *rn) {
   if (!dmu_reader_name(rn)) return 1;
   int v = sp_strint_get(&x->reader, rn, 0);
   if (!v) {
@@ -2033,6 +2033,9 @@ static int dmu_bad_read(const NodeTable *nt, DmuConsts *x, const int *recv_of, i
     sp_strint_put_copy(&x->reader, rn, v, 64);
   }
   return v == 2;
+}
+static int dmu_bad_read(const NodeTable *nt, DmuConsts *x, const int *recv_of, int id) {
+  return dmu_bad_reader(nt, x, recv_of[id] >= 0 ? nt_str(nt, recv_of[id], "name") : NULL);
 }
 /* What the filed ref id of constant cn adds to the name's counts, `by` 1 or -1 (-1 takes it out of an ask) */
 static void dmu_name_add(const NodeTable *nt, DmuConsts *x, const int *recv_of, int at, const char *cn, int id, int by) {
@@ -2103,6 +2106,40 @@ static int dmu_const_settled(const NodeTable *nt, DmuConsts *x, const int *recv_
     if (dmu_bad_read(nt, x, recv_of, id)) return 0;
   }
   return 1;
+}
+/* The call that node id is the receiver of, or -1 */
+static int dmu_receiver_call(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id ? p : -1;
+}
+static int dmu_dropped(Compiler *c, int n, int depth);
+/* May read id of an unfrozen table hand the table itself to code that puts another value in an entry
+   (`T.each_pair { }[:a] = v`)? One that is no reader's receiver does, and an iteration whose answer, the table, is kept;
+   without a block that is an Enumerator, whose own readers make a new value. */
+static int dmu_read_hands_on(Compiler *c, DmuConsts *x, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  static const char *const SELF[] = { "each", "each_pair", "each_key", "each_value", "each_with_index", NULL };
+  int call = dmu_receiver_call(nt, par, id);
+  const char *nm = call >= 0 ? nt_str(nt, call, "name") : NULL;
+  if (par[id] < 0 || (call >= 0 && par[call] < 0)) return 0;   /* (left over from a loop unrolled ahead) */
+  if (dmu_bad_reader(nt, x, nm)) return 1;
+  if (!str_in(nm, SELF)) return 0;
+  int up = nt_ref(nt, call, "block") < 0 ? dmu_receiver_call(nt, par, call) : -1;
+  const char *un = up >= 0 ? nt_str(nt, up, "name") : NULL;
+  if (dmu_reader_name(un) && !str_in(un, SELF)) return 0;
+  return !dmu_dropped(c, call, 0) && dmu_answer_kept_at(nt, par, call);
+}
+/* ...any read of the constant cn but skip, by its name or by a path (`C::T`) */
+static int dmu_table_handed_on(Compiler *c, DmuConsts *x, const char *cn, int skip) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  static const NodeKind K[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, K[q], id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (id != skip && nm && sp_streq(nm, cn) && dmu_read_hands_on(c, x, par, id)) return 1;
+    }
+  return 0;
 }
 static int dmu_is_name(const char *nm, const char *const *names, int nn) {
   for (int i = 0; nm && i < nn; i++) if (sp_streq(nm, names[i])) return 1;
@@ -3326,6 +3363,18 @@ static int dmu_place_hash(Compiler *c, int r, int e, int p, int h) {
   comp_grow_node_arrays(c);
   return out;
 }
+/* Value v of the Hash the loop's receiver r reads, under key: itself where it is a leaf literal, else `T[key]`,
+   the one object CRuby's block variable holds, for the copies to read (as dmu_place_hash's reads) */
+static int dmu_value_read(Compiler *c, int r, int key, int v) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (dmu_leaf_literal(nt, v)) return v;
+  int head = nt_clone_subtree(nt, r);
+  nt_node_set_int(nt, head, "dmu_path", 1);
+  int rd = dmu_aref(nt, head, nt_clone_subtree(nt, key), (int)nt_int(nt, r, "node_line", 0));
+  nt_node_set_int(nt, rd, "ct_ref", 1);
+  comp_grow_node_arrays(c);
+  return rd;
+}
 /* The locals a table loop's block writes itself (`n = "s_#{m}"`), each by
    one statement of the block; every copy has its own (dmu_own_rename). */
 typedef struct { const char *name[DMU_MAXV]; int n; } DmuOwn;
@@ -3724,6 +3773,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   if (!nm || !(sp_streq(nm, "each") || sp_streq(nm, "each_pair") || windex || side) || nt_ref(nt, st, "arguments") >= 0) return 0;
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || r < 0) return 0;
   int frozen = 0, tv = -1, run_shape = 0, tuple = 0, tbox[DMU_MAXV];
+  int held = 0;   /* (some value of the Hash is read where the table holds it: dmu_value_read) */
   int dropped = dmu_dropped(c, st, 0);   /* (the loop's value, the table, thrown away) */
   if (side && !dropped) return 0;
   const char *tcn = NULL;   /* (the table's constant, when a constant holds it) */
@@ -3741,6 +3791,13 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     }
     run_shape = wi >= 0 && nt_kind(nt, nt_ref(nt, w, "value")) == NK_HashNode;
     tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, side == DMU_KEYS);
+    /* (a Hash of other values too, `{path: %w[. lib]}`, which the copies read where the table holds them: a
+       constant of this body, so the name means it in a method's body too, and a loop that sets no constant) */
+    if (tv < 0 && wi >= 0 && (want & DMU_DEFINES) && dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_DEFINES) > 0 &&
+        dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_CONST_SETS) == 0 && !core_method_redefined(nt, "Hash", "[]")) {
+      tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, 1);
+      held = tv >= 0;
+    }
     const char *own = wi >= 0 ? dmu_frame_name(nt, comp_parent_map(c)[body]) : NULL;
     if (tv < 0 && side) return 0;
     if (tv < 0) {
@@ -3785,6 +3842,8 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     }
     else {
     if (!dmu_const_settled(nt, dc, recv_of, n0, wbody, cn, w, r, frozen, comp_parent_map(c), blk, own)) return 0;
+    /* (the copies read an entry each time they run, so none may come to hold another object) */
+    if (held && !frozen && (!dropped || dmu_table_handed_on(c, dc, cn, r))) return 0;
     tcn = cn;
     if (wi < 0 && !frozen)   /* (a path's read of the table may change it) */
       NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) { const char *pn = nt_str(nt, id, "name"); if (id != r && pn && sp_streq(pn, cn)) return 0; }
@@ -3893,11 +3952,14 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     int lits[DMU_MAXV];
     if (windex) lits[1] = dmu_index_lit(c, st, e);
     if (!dmu_side_lits(nt, tuple ? -1 : hash, side, el, en, e, lits)) { free(el); return 0; }
+    int at_v = side ? 0 : 1, was = held ? lits[at_v] : -1;
+    if (held) lits[at_v] = dmu_value_read(c, r, nt_ref(nt, el[e], "key"), was);
     int copy = nt_clone_subtree(nt, bbody);
     dmu_subst(nt, copy, names, lits, rn, live);
     comp_grow_node_arrays(c);
     int ok = dmu_own_names(c, copy, &own_l);
     nt_subtree_blank(nt, copy);
+    if (held && lits[at_v] != was) nt_subtree_blank(nt, lits[at_v]);
     if (!ok) { free(el); return 0; }
   }
   for (int e = 0; e < en; e++) {
@@ -3907,11 +3969,15 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     int made[DMU_MAXV], nmade = 0;
     for (int p = 0; deep && p < rn; p++)
       if ((tbox[p] & 2) && nt_kind(nt, lits[p]) == NK_HashNode) lits[p] = made[nmade++] = dmu_place_hash(c, r, e, p, lits[p]);
+    if (held) {
+      int at_v = side ? 0 : 1, rd = dmu_value_read(c, r, nt_ref(nt, el[e], "key"), lits[at_v]);
+      if (rd != lits[at_v]) lits[at_v] = made[nmade++] = rd;
+    }
     int copy = nt_clone_subtree(nt, bbody);
     comp_grow_node_arrays(c);
     dmu_subst(nt, copy, names, lits, rn, live);
     comp_grow_node_arrays(c);
-    /* (the Hashes the copy read: no root reaches them, nor should a walk by id) */
+    /* (the Hashes and reads the copy read: no root reaches them, nor should a walk by id) */
     for (int m = 0; m < nmade; m++) nt_subtree_blank(nt, made[m]);
     if (tuple) dmu_inline_kwsplats(nt, copy);
     if (own_l.n) {

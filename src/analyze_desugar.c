@@ -53497,18 +53497,24 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     if (core_class_value_answers("Class#", nw) || (is_struct && core_class_value_answers("Struct", nw))) continue;
     if (sca_nw_defined(nt, nw, is_struct ? sca_rec_name : NULL, n0)) continue;
     const char *nwc = nt_name_hold(nt, nw);
-    /* (an alias again of the same pair, which names the method the first one made: CRuby leaves that alias as it
-       is, visibility and all; the statement's value only) */
-    int again = 0;
-    for (int j = 0; j < nmade && !again; j++) again = (sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) && sp_streq(made[j], nwc) && sp_streq(made_od[j], od);
-    if (again) {
+    /* Only a repeat of the current binding leaves the alias and its visibility alone. */
+    int prior = -1;
+    for (int j = 0; j < nmade; j++) {
+      if (!sp_streq(made[j], nwc)) continue;
+      if (sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) {
+        prior = j;
+        break;
+      }
+    }
+    if (prior >= 0 && sp_streq(made_od[prior], od)) {
       int is_call = nt_kind(nt, s) == NK_CallNode;
       nt_node_reset_keep_loc(nt, s, is_call ? "SymbolNode" : "NilNode");
       if (is_call) nt_node_set_str(nt, s, "value", nwc);
       *changed = 1;
       continue;
     }
-    if (nmade < 64) { sca_made_cls[nmade] = mcls; made[nmade] = nwc; made_od[nmade++] = nt_name_hold(nt, od); sca_nmade = nmade; }
+    if (prior >= 0) made_od[prior] = nt_name_hold(nt, od);
+    else if (nmade < 64) { sca_made_cls[nmade] = mcls; made[nmade] = nwc; made_od[nmade++] = nt_name_hold(nt, od); sca_nmade = nmade; }
     /* (a Struct class's `[]` is its `new`; a reader's forwarder calls the reader) */
     int fd = rd ? alias_forwarder_like(nt, s, nwc, od, 0) : send_forwarder_like(nt, s, nwc, "new");
     if (fd >= 0 && rd) {

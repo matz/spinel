@@ -381,8 +381,8 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     /* a yield no block gives a value to (each raises, `try { M.nope }`): it runs, and raises before the line */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
-  else if (t == TY_UNKNOWN && arg_static_nomethod(c, arg)) {
-    /* a call no method answers (`puts a.zork`): it raises NoMethodError before the line, as CRuby's does */
+  else if (operand_always_raises(c, arg)) {
+    /* a call no method answers (`puts a.zork`, `puts 1 + a.zork`): it raises NoMethodError before the line, as CRuby's does */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
   else if (t == TY_ENUMERATOR) {
@@ -522,7 +522,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
       buf_puts(b, "(void)("); emit_expr_for_effect(c, unresolved_const_root(c, arg), b); buf_puts(b, ");\n");
       return;
     }
-    if (t == TY_UNKNOWN && arg_static_nomethod(c, arg)) {
+    if (operand_always_raises(c, arg)) {
       /* (a call no method answers: it raises NoMethodError, emit_puts_one) */
       buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, ");\n");
       return;

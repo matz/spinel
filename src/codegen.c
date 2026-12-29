@@ -26127,7 +26127,8 @@ static void emit_time_user_eq(Compiler *c, int mi, Buf *b) {
   Scope *s = &c->scopes[mi];
   int boxed = repr_of_slot(c, scope_local(s, s->pnames[0])).kind == RK_BOXED;
   Buf call; memset(&call, 0, sizeof call);
-  buf_printf(&call, "%s((sp_Time *)a, %s(sp_Time *)b%s)", mc_method(c, s), boxed ? "sp_box_time(" : "", boxed ? ")" : "");
+  buf_printf(&call, "%s((sp_Time *)a, %s(sp_Time *)b%s%s)", mc_method(c, s),
+             boxed ? "sp_box_time(" : "", boxed ? ")" : "", bridge_blk_arg(c, mi));
   buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b) {\n  SP_GC_SAVE();\n"
               "  SP_GC_ROOT(a); SP_GC_ROOT(b);\n  return ");
   emit_eqq_answer_cond(c, s, call.p, b);

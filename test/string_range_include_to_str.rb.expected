@@ -1,0 +1,32 @@
+to_str
+include: true
+to_str
+member: true
+to_str
+outside: false
+to_str
+between: false
+to_str
+last excluded: false
+to_str
+long: true
+to_str
+digits: true
+not a String: TypeError: can't convert Num to String (Num#to_str gives Integer)
+nil: false
+no to_str: false
+raises: ArgumentError: no text
+String subclass: true
+endless: TypeError: cannot determine inclusion in beginless/endless ranges
+beginless: TypeError: cannot determine inclusion in beginless/endless ranges
+Symbols: false
+to_str
+to_str
+local: [true, true]
+===, cover?: [false, false]
+to_str
+any kind: [true, true, false, false, false, false, false]
+to_str
+any Range: [true, false]
+to_str
+made there: true

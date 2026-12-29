@@ -51078,8 +51078,20 @@ int desugar_enum_pair_lone_param(Compiler *c) {
         changed = 1;
         continue;
       } }
-    int sym_n = nt_kind(nt, blk) == NK_BlockNode && sym_proc_block_name(nt, blk) ?
-                sym_block_values(c, id) : 0;
+    const char *sym = nt_kind(nt, blk) == NK_BlockNode ? sym_proc_block_name(nt, blk) : NULL;
+    if (sym) {
+      int targets[CPT_MAX], n = cplan_targets(c, id, targets, CPT_MAX);
+      if (n < 0 && cplan_targets_unsettled() && an_scopes_named_first(c, nm) >= 0) continue;
+      if (n > 1) {
+        BvSeen seen = { -1, -1, 0 };
+        for (int i = 0; i < n; i++) method_block_values(c, targets[i], 0, &seen);
+        if (!seen.open && seen.lo > 0 && seen.hi > seen.lo && seen.hi <= 8) {
+          changed |= sym_block_arms(c, id, sym, -1, seen.lo, seen.hi);
+          continue;
+        }
+      }
+    }
+    int sym_n = sym ? sym_block_values(c, id) : 0;
     /* (a reopened exception's method and its overrides, where they pass the block different counts) */
     int most = 0, open = 0;
     int exc_n = nt_kind(nt, blk) == NK_BlockArgumentNode || (!sym_n && sym_proc_block_name(nt, blk)) ?

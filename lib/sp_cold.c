@@ -3343,7 +3343,7 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s) {SP_GC_ROOT_STR(s);
   SP_GC_ROOT(a);
   if (!s) sp_nil_recv("grapheme_clusters");
   int bin = sp_str_is_binary(s);
-  size_t bl = sp_str_byte_len(s);
+  size_t bl = sp_str_gcluster_end(s, sp_str_byte_len(s));
   for (size_t at = 0; at < bl; ) {
     size_t n = sp_str_gcluster_width(s, bl, at);
     sp_String *g = bin ? sp_String_from_cbinstr(s + at, n) : sp_String_new_inline_len(s + at, n);

@@ -13987,7 +13987,7 @@ static int cvb_block_kept(const NodeTable *nt, int id) {
   int blk = nt_ref(nt, id, "block");
   int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   /* (nor a local's Proc, `k.pipe(&pr)`, which each arm reads again, nor a literal block that defines nothing, each
-     arm's copy of it, but a maker's, as above: one with parameters only where one arm takes it, cvb_split) */
+     arm's copy of it, but a maker's, as above: one with parameters not on a reflection, cvb_split) */
   if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode) return 0;
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !nt_name_is(nt, id, SYM_NEW) && !cvb_subtree_has_def(nt, nt_ref(nt, blk, "body")))
     return 0;
@@ -14317,6 +14317,7 @@ static int cvb_self_class(const NodeTable *nt, int recv) {
   return nt_kind(nt, recv) == NK_CallNode && (r < 0 || nt_kind(nt, r) == NK_SelfNode) &&
          sp_streq(nt_str(nt, recv, "name"), "class");
 }
+static int dsend_arm_block(Compiler *c, NodeTable *nt, int blk, Scope *sc);
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -14472,11 +14473,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (!held && !reflect && !nsub && !nnat && !tryc) { free(arms); free(armk); return 0; }
     if (!held) na = nbarm = time_arm = 0;
   }
-  /* (a literal block with parameters goes to one arm: every copy's parameters are the locals of the scope around,
-     which each builtin would hand its own values; cvb_block_kept) */
+  /* (a literal block with parameters goes to the builtins' arms alone, each with a copy of its own, dsend_arm_block) */
   { int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, blk, "parameters") >= 0 && !cvb_mask_call(nt, id) &&
-        (na > 1 || reflect || nsub)) { free(arms); free(armk); return 0; } }
+        (reflect || nsub)) { free(arms); free(armk); return 0; } }
   int was_cls_split = nt_int(nt, id, "cvb_split", 0) == 2;
   /* a reflection's arm per program class whose Class object the value can
      be, a reopened builtin's aside (its arm is the builtin's) */
@@ -14661,7 +14661,16 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       free(pre);
     }
     else {
+      /* (a block written on the call is each arm's own copy, its variables too: File.open yields it a File, and the
+         method of another class the value may be what that one does) */
+      int wblk = nt_ref(nt, id, "block");
+      if (wblk >= 0 && nt_kind(nt, wblk) != NK_BlockNode) wblk = -1;
+      if (wblk >= 0) nt_node_set_ref(nt, id, "block", -1);
       arm = nt_clone_subtree(nt, id);
+      if (wblk >= 0) {
+        nt_node_set_ref(nt, id, "block", wblk);
+        nt_node_set_ref(nt, arm, "block", dsend_arm_block(c, nt, wblk, comp_scope_of(c, id)));
+      }
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
       /* (an arm that is there on the chance, a boxed value's or one beside another receiver that can answer the

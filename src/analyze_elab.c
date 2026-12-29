@@ -39937,7 +39937,9 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     const char *word = vis_word_call(c->nt, w, &skip);
     LoadPoint at = elab_point_of(c, lr_word_placed_node(c, w));
     /* (the method runs after the body ends, so one defined further down answers it too) */
-    if (!word || comp_cmethod_in_chain(c, h->a, word, NULL) >= 0 || lr_word_overridden(c, h->a, word, at, NULL, NULL) != ELAB_NO ||
+    LoadPoint end = { -1, -1, -1 };
+    if (!word || lr_word_overridden(c, h->a, word, end, NULL, NULL) != ELAB_NO ||
+        lr_word_overridden(c, h->a, word, at, NULL, NULL) != ELAB_NO ||
         (skip && lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), at, NULL, NULL) != ELAB_NO)) return;
   }
   h->forward_owner = owner;

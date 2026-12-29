@@ -7,9 +7,6 @@
 
 /* Defined in analyze.c */
 void new_call_conversions(Compiler *c, int id, int *capacity, int *encoding);
-int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
-                             int sp_at, int ex, const int *range);
-void split_kwsplat_calls(Compiler *c, int from);
 int te_args1(NodeTable *nt, int a);
 int te_call(NodeTable *nt, int recv, const char *name, int argsnode, int block);
 int te_class_test(NodeTable *nt, const char *name);

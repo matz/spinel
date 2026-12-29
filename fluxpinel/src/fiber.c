@@ -51,6 +51,8 @@ typedef struct {
   FxFiberData *d;
   sp_PolyArray *cur;
   sp_RbVal prev;
+  FxProc *out_proc;      /* boxed output block for direct caller-context iteration, else NULL */
+  unsigned char direct;  /* 1 for direct caller-context iteration; 0 for generator fiber */
 } FxSliceCtx;
 
 static void fx_slice_ctx_scan(void *p) {
@@ -58,9 +60,17 @@ static void fx_slice_ctx_scan(void *p) {
   if (c->d) sp_gc_mark(c->d);
   if (c->cur) sp_gc_mark(c->cur);
   sp_mark_rbval(c->prev);
+  if (c->out_proc) sp_gc_mark(c->out_proc);
 }
 
-static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv);
+static void fx_slice_emit(FxSliceCtx *c, sp_RbVal chunk) {
+  SP_GC_ROOT_RBVAL(chunk);
+  if (c->direct) {
+    if (c->out_proc) fx_y1(&c->out_proc->b, chunk);
+  } else {
+    FX_YIELD(sp_Fiber_yield(chunk));
+  }
+}
 
 /* The Proc that a fiber runs, from the block of the call. A break in it
    has no call to end. */
@@ -196,13 +206,15 @@ static void fx_fiber_body(sp_Fiber *f) {
       sc->d = d;
       sc->cur = NULL;
       sc->prev = sp_box_nil();
+      sc->out_proc = NULL;
+      sc->direct = 0;
       FxBlock cb = { .cfn = fx_slice_step, .ctx = sc };
       fx_send_b(d->recv, "each", 0, NULL, &cb);
       if (L.ctl == FX_CTL_NONE && sc->cur) {
         sp_RbVal chunk = sp_box_poly_array(sc->cur);
         SP_GC_ROOT_RBVAL(chunk);
         sc->cur = NULL;
-        FX_YIELD(sp_Fiber_yield(chunk));
+        fx_slice_emit(sc, chunk);
       }
       v = sp_box_nil();
     } else {
@@ -396,8 +408,130 @@ static void fx_with_step(sp_RbVal r, sp_int from, const sp_RbVal *memo, const Fx
   if (!fx_toenum_each(r, &wblk, out)) *out = fx_send_b(r, "each", 0, NULL, &wblk);
 }
 
+/* The slice data of r where it is an Enumerator of slice_before, slice_after,
+   slice_when or chunk_while, else NULL */
+static FxFiberData *fx_slice_data(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return NULL;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (e->gen != fx_fiber_body || !e->gen_cap) return NULL;
+  FxFiberData *d = (FxFiberData *)e->gen_cap;
+  return d->kind == FX_FIB_SLICE ? d : NULL;
+}
+
+/* A 0-arg runtime re-enumerator (sp_enum_reenum or sp_enum_reenum_named)
+   over another Enumerator, else NULL. */
+static const sp_Enumerator *fx_reenum_data(sp_RbVal r) {
+  if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_ENUMERATOR || !r.v.p) return NULL;
+  const sp_Enumerator *e = (const sp_Enumerator *)r.v.p;
+  if (!e->gen || e->gen == fx_fiber_body || !e->has_src || !e->meth) return NULL;
+  if (e->source.tag != SP_TAG_OBJ || e->source.cls_id != SP_BUILTIN_ENUMERATOR || !e->source.v.p) return NULL;
+  if (!strcmp(e->meth, "each_with_object") || !strcmp(e->meth, "with_object") ||
+      !strncmp(e->meth, "each_slice", 10) || !strncmp(e->meth, "each_cons", 9) ||
+      !strncmp(e->meth, "cycle", 5) || !strncmp(e->meth, "with_index", 10))
+    return NULL;
+  return e;
+}
+
+/* Whether r is a slice Enumerator or a chain of Enumerators (to_enum or
+   runtime re-enumerator) backed by one. */
+static int fx_is_slice_enum(sp_RbVal r) {
+  for (int depth = 0; depth < 64; depth++) {
+    if (fx_slice_data(r)) return 1;
+    const FxFiberData *td = fx_toenum_data(r);
+    if (td) { r = td->recv; continue; }
+    const sp_Enumerator *re = fx_reenum_data(r);
+    if (re) { r = re->source; continue; }
+    return 0;
+  }
+  return 0;
+}
+
+/* each with a block on a 0-arg runtime re-enumerator (map, select, to_enum,
+   ...) over a slice-backed Enumerator: run the method in caller context. */
+static int fx_reenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
+  const sp_Enumerator *e = fx_reenum_data(r);
+  if (!e || !fx_is_slice_enum(e->source)) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  *out = fx_send_b(e->source, e->meth, 0, NULL, blk);
+  return 1;
+}
+
+/* Whether b (or a with_index wrapper around it) holds a stack-bound
+   FxEnumWalk or FxFor pointer that becomes invalid once fx_slice_each returns. */
+static int fx_block_ephemeral(const FxBlock *b) {
+  while (b) {
+    if (b->cfn == fx_enum_walk_step || b->cfn == fx_for_step) return 1;
+    if (b->cfn == fx_with_index_step) { b = &((const FxWithIndexCtx *)b->ctx)->blk->b; continue; }
+    return 0;
+  }
+  return 0;
+}
+
+/* each with a block on a slice Enumerator: run the predicate and yield each
+   chunk in the caller context instead of the generator fiber so a non-local
+   return in the predicate returns from the enclosing method, while break and
+   early stops (first, take, find) halt d->recv.each lazily. The output block
+   is boxed on the GC heap so a custom each(&b) can save and invoke &b after
+   fx_slice_each returns. Hand-written because the slice predicate is a block
+   of the interpreter (docs/guidelines/builtins.md). */
+static int fx_slice_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out) {
+  FxFiberData *d = fx_slice_data(r);
+  if (!d) return 0;
+  SP_GC_SAVE();
+  SP_GC_ROOT(d);
+  sp_RbVal pv = fx_block_proc(blk);
+  SP_GC_ROOT_RBVAL(pv);
+  FxSliceCtx *sc = (FxSliceCtx *)sp_gc_alloc(sizeof *sc, NULL, fx_slice_ctx_scan);
+  SP_GC_ROOT(sc);
+  sc->d = d;
+  sc->cur = NULL;
+  sc->prev = sp_box_nil();
+  sc->out_proc = (FxProc *)pv.v.p;
+  sc->direct = 1;
+  FxBlock cb = { .cfn = fx_slice_step, .ctx = sc };
+  if (fx_block_ephemeral(blk)) {
+    const int depth = fx_fs()->depth;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      fx_send_b(d->recv, "each", 0, NULL, &cb);
+      if (L.ctl == FX_CTL_NONE && sc->cur) {
+        sp_RbVal chunk = sp_box_poly_array(sc->cur);
+        SP_GC_ROOT_RBVAL(chunk);
+        sc->cur = NULL;
+        fx_slice_emit(sc, chunk);
+      }
+      sp_exc_top--;
+    } else {
+      FX_TRY_LANDED(depth);
+      sc->out_proc = NULL;
+      L.ctl = FX_CTL_NONE;
+      if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+      fx_reraise(fx_caught());
+    }
+    sc->out_proc = NULL;
+  } else {
+    fx_send_b(d->recv, "each", 0, NULL, &cb);
+    if (L.ctl == FX_CTL_NONE && sc->cur) {
+      sp_RbVal chunk = sp_box_poly_array(sc->cur);
+      SP_GC_ROOT_RBVAL(chunk);
+      sc->cur = NULL;
+      fx_slice_emit(sc, chunk);
+    }
+  }
+  *out = sp_box_nil();
+  return 1;
+}
+
+static sp_RbVal fx_slice_collect_step(void *ctx, int argc, sp_RbVal *argv) {
+  sp_PolyArray *acc = (sp_PolyArray *)ctx;
+  SP_GC_ROOT(acc);
+  sp_RbVal v = fx_fiber_pack(argc, argv);
+  sp_PolyArray_push(acc, v);
+  return sp_box_nil();
+}
+
 static int fx_toenum_with_index(sp_RbVal r, sp_int from, const FxBlock *blk, sp_RbVal *out) {
-  if (!fx_toenum_data(r)) return 0;
+  if (!fx_toenum_data(r) && !fx_is_slice_enum(r)) return 0;
   fx_with_step(r, from, NULL, blk, out);
   return 1;
 }
@@ -607,7 +741,7 @@ static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv) {
       sp_PolyArray_push(next, v);
       sp_gc_wb(c);
       c->cur = next;
-      FX_YIELD(sp_Fiber_yield(chunk));
+      fx_slice_emit(c, chunk);
     } else if (c->cur) {
       sp_PolyArray_push(c->cur, v);
     } else {
@@ -632,7 +766,7 @@ static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv) {
       sp_RbVal chunk = sp_box_poly_array(c->cur);
       SP_GC_ROOT_RBVAL(chunk);
       c->cur = NULL;
-      FX_YIELD(sp_Fiber_yield(chunk));
+      fx_slice_emit(c, chunk);
     }
     return sp_box_nil();
   }
@@ -662,7 +796,7 @@ static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv) {
       sp_gc_wb(c);
       c->cur = next;
       c->prev = v;
-      FX_YIELD(sp_Fiber_yield(chunk));
+      fx_slice_emit(c, chunk);
     } else {
       sp_PolyArray_push(c->cur, v);
       sp_gc_wb(c);
@@ -813,17 +947,20 @@ static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
       : !strcmp(name, "with_object") ? argc != 1
       : strcmp(name, "each_with_index") || argc)
     return 0;
-  const FxFiberData *d = fx_toenum_data(r);
-  if (!fx_toenum_chained(d)) return 0;
-  if (argc && !strcmp(name, "with_object")) {
-    while (d && strcmp(d->meth, "each_with_object")) d = fx_toenum_data(d->recv);
-    if (d) return 0;
+  int slice = fx_is_slice_enum(r);
+  if (!slice) {
+    const FxFiberData *d = fx_toenum_data(r);
+    if (!fx_toenum_chained(d)) return 0;
+    if (argc && !strcmp(name, "with_object")) {
+      while (d && strcmp(d->meth, "each_with_object")) d = fx_toenum_data(d->recv);
+      if (d) return 0;
+    }
   }
   SP_GC_ROOT_RBVAL(r);
   sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(name)), argc ? argv[0] : sp_box_nil() };
   SP_GC_ROOT_RBVAL(args[1]);
   *out = fx_to_enum(r, argc + 1, args);
-  fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  if (!slice) fx_recv_size_attach((sp_Enumerator *)out->v.p);
   return 1;
 }
 
@@ -1481,6 +1618,14 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   }
   case SP_BUILTIN_ENUMERATOR:
     if ((FX_IS("to_a") || FX_IS("entries") || FX_IS("force")) && argc == 0 && !blk) {
+      if (fx_is_slice_enum(r)) {
+        sp_PolyArray *acc = sp_PolyArray_new();
+        SP_GC_ROOT(acc);
+        FxBlock cb = { .cfn = fx_slice_collect_step, .ctx = acc };
+        fx_send_b(r, "each", 0, NULL, &cb);
+        *out = L.ctl == FX_CTL_NONE ? sp_box_poly_array(acc) : sp_box_nil();
+        return 1;
+      }
       *out = sp_box_poly_array(fx_seq_array(r));
       return 1;
     }

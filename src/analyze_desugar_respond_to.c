@@ -383,8 +383,8 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     const Scope *sc = &c->scopes[s];
     if (sc->def_node < 0 || sc->is_cmethod || sc->entry) continue;   /* (a class's own: asked of no instance; a version entry is no def of the program's) */
     int held = nt_pass_flag(c->nt, sc->def_node, NT_PF_COND_LONE);   /* (a held def's entry tests its cell where the call runs, and its else arm is Kernel's false) */
+    if (exc && sc->class_id >= 0 && !rtm_exc_may_reach(c, sc->class_id)) continue;
     if (sc->class_id < 0 || (!held && !elab_def_applied(c, sc->def_node))) return 0;
-    if (exc && !rtm_exc_may_reach(c, sc->class_id)) continue;
     exc_reach = 1;
     /* The per-class table can end before Object's reopening. */
     if (sc->class_id != comp_core_class(c, CORE_OBJECT) && !rtm_may_reach(c, cid, sc->class_id)) continue;

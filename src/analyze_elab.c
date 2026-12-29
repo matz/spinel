@@ -7132,11 +7132,18 @@ static const char *lr_body_key(Compiler *c, LrBodyNames *x, int h, int depth) {
   const char *first = lr_leaf(nt, seg[ns - 1]), *fk = lexical && ns > 1 && enc < 0 ? lr_body_ref_key(c, x, first, depth + 1) : NULL;
   const char *pre = lexical && enc >= 0 ? lr_body_key(c, x, enc, depth + 1) : NULL;
   if ((lexical && ns > 1 && (!fk || !sp_streq(fk, first))) || (lexical && enc >= 0 && !pre)) return NULL;
-  size_t len = pre ? strlen(pre) : 0, at = 0;
+  size_t plen = pre ? strlen(pre) : 0, len = plen, at = 0;
   for (int j = 0; j < ns; j++) len += strlen(lr_leaf(nt, seg[j])) + 2;
   char *k = sp_xmalloc(len + 1);
-  if (pre) at += (size_t)sprintf(k, "%s", pre);
-  for (int j = ns - 1; j >= 0; j--) at += (size_t)sprintf(k + at, "%s%s", at ? "::" : "", lr_leaf(nt, seg[j]));
+  if (plen) { memcpy(k, pre, plen); at = plen; }
+  for (int j = ns - 1; j >= 0; j--) {
+    const char *leaf = lr_leaf(nt, seg[j]);
+    size_t ll = strlen(leaf);
+    if (at) { k[at++] = ':'; k[at++] = ':'; }
+    memcpy(k + at, leaf, ll);
+    at += ll;
+  }
+  k[at] = '\0';
   return x->keys[i] = k;
 }
 /* ...does any constant segment of path cp appear in cw (or copen)? */

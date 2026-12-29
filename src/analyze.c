@@ -8613,10 +8613,11 @@ static void synth_to_enum_generators(Compiler *c) {
     /* the size callback's parameter: __sz, or a name none of m's
        parameters, which the helper takes too, has (`def walk(__sz)`) */
     char szp[48] = "__sz";
-    for (int clash = 1; sized && clash && strlen(szp) + 2 < sizeof szp; ) {
+    size_t szlen = 4;
+    for (int clash = 1; sized && clash && szlen + 2 < sizeof szp; ) {
       clash = 0;
       for (int i = 0; i < nreq && !clash; i++) clash = sp_streq(nt_str(nt, reqs[i], "name"), szp);
-      if (clash) strcat(szp, "_");
+      if (clash) { szp[szlen++] = '_'; szp[szlen] = '\0'; }
     }
     int mcall = te_call(nt, -1, m, margs, inner_blk);
     if (sp_streq(m, "each")) self_each_call(c, ci, mcall);
@@ -30493,8 +30494,10 @@ int make_yield_proc_forms(Compiler *c) {
     for (int k = ns0; k < c->nscopes; k++) {
       Scope *ns = &c->scopes[k];
       if (!ns->name || ns->def_node < 0 || nt_kind(nt, ns->def_node) != NK_DefNode || strchr(ns->name, '#')) continue;
-      char *hid = sp_xmalloc(strlen(ns->name) + 7);
-      sprintf(hid, "%s#pfdef", ns->name);
+      size_t nlen = strlen(ns->name);
+      char *hid = sp_xmalloc(nlen + 7);
+      memcpy(hid, ns->name, nlen);
+      memcpy(hid + nlen, "#pfdef", 7);
       comp_scope_set_name(c, k, hid, 1);
     }
     /* The defaults are the clone's own too: one reading an earlier parameter

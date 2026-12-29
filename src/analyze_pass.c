@@ -33903,9 +33903,10 @@ static int bdp_convert_target(NodeTable *nt, int node) {
     const char *nm = nt_str(nt, node, "name");
     char *nmbuf = NULL;  /* copy: nt_new_node may realloc nm's storage */
     if (nm) {
-      nmbuf = malloc(strlen(nm) + 1);
+      size_t nlen = strlen(nm);
+      nmbuf = malloc(nlen + 1);
       if (!nmbuf) return -1;
-      strcpy(nmbuf, nm);
+      memcpy(nmbuf, nm, nlen + 1);
     }
     int t = nt_new_local_of(nt, "LocalVariableTargetNode", node);   /* the parameter's variable */
     free(nmbuf);

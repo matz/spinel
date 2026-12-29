@@ -9527,12 +9527,15 @@ static char *ffi_fold_str(Compiler *c, int nid) {
     }
     char *r = sp_xmalloc(total);
     if (!r) { perror("malloc"); exit(1); }
-    r[0] = 0;
+    size_t pos = 0;
     for (int i = 0; i < pn; i++) {
       const char *p = nt_str(nt, parts[i], "content");
       if (!p) p = nt_str(nt, parts[i], "unescaped");
-      strcat(r, p);
+      size_t pl = strlen(p);
+      memcpy(r + pos, p, pl);
+      pos += pl;
     }
+    r[pos] = '\0';
     return r;
   }
   if (k == NK_CallNode) {
@@ -22906,8 +22909,10 @@ static char *bc_canon(const Bc *b, const char *full) {
     const char *f = b->al[i].from;
     size_t fl = strlen(f);
     if (!b->al[i].to || strncmp(full, f, fl) != 0 || (full[fl] && strncmp(full + fl, "::", 2) != 0)) continue;
-    char *r = sp_xmalloc(strlen(b->al[i].to) + strlen(full + fl) + 1);
-    strcpy(r, b->al[i].to); strcat(r, full + fl);
+    size_t tl = strlen(b->al[i].to), rl = strlen(full + fl);
+    char *r = sp_xmalloc(tl + rl + 1);
+    memcpy(r, b->al[i].to, tl);
+    memcpy(r + tl, full + fl, rl + 1);
     return r;
   }
   return NULL;

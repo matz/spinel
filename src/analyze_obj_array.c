@@ -6488,9 +6488,11 @@ static int oa_local_slot(Compiler *c, OaCtx *ctx, int id) {
 /* Readers share the existing field-name limit with the slot analysis.
    Treating longer accessors as ordinary slot reads changes their layout. */
 static int oa_reader_field(const char *name, char *out, size_t cap) {
-  if (!name || strlen(name) >= cap - 1) return 0;
+  if (!name || cap < 2) return 0;
+  size_t len = strlen(name);
+  if (len >= cap - 1) return 0;
   out[0] = '@';
-  strcpy(out + 1, name);
+  memcpy(out + 1, name, len + 1);
   return 1;
 }
 

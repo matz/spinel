@@ -12172,8 +12172,9 @@ static int cvb_own_maker(const NodeTable *nt, const char *mk) {
   if (!mk) return cvb_own_maker_at(nt, mk, 0);
   for (int i = 0; i < g_cvb_nmaker; i++) if (sp_streq(g_cvb_maker_name[i], mk)) return g_cvb_maker_ans[i];
   int ans = cvb_own_maker_at(nt, mk, 0);
-  if (g_cvb_nmaker < 8 && strlen(mk) < sizeof g_cvb_maker_name[0]) {
-    strcpy(g_cvb_maker_name[g_cvb_nmaker], mk);
+  size_t mlen = strlen(mk);
+  if (g_cvb_nmaker < 8 && mlen < sizeof g_cvb_maker_name[0]) {
+    memcpy(g_cvb_maker_name[g_cvb_nmaker], mk, mlen + 1);
     g_cvb_maker_ans[g_cvb_nmaker++] = ans;
   }
   return ans;
@@ -71590,7 +71591,8 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
   free(cds);
   ad_nt_set(&ad->rbself.stamp, nt);
   ad->rbself.nd = nd;
-  if (strlen(cn) < sizeof ad->rbself.cn) strcpy(ad->rbself.cn, cn);
+  size_t cnlen = strlen(cn);
+  if (cnlen < sizeof ad->rbself.cn) memcpy(ad->rbself.cn, cn, cnlen + 1);
   else ad->rbself.stamp.nt = NULL;
   memcpy(ad->rbself.defs, defs, sizeof(char *) * (size_t)nd);
   rbself_defs(nt, id, defs, nd, &changed, rbself_kind(cn));
@@ -72377,11 +72379,15 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         }
         if (!had) nt_node_set_str(nt, md, "mo_guard", g);
         else {
-          char *joined = sp_xmalloc(strlen(had) + strlen(g) + 2);
-          sprintf(joined, "%s,%s", had, g);
+          size_t hl = strlen(had), gl = strlen(g);
+          char *joined = sp_xmalloc(hl + gl + 2);
+          memcpy(joined, had, hl);
+          joined[hl] = ',';
+          memcpy(joined + hl + 1, g, gl + 1);
           /* (a class listed already, by the whole entry: Date is not DateTime) */
-          char *hay = sp_xmalloc(strlen(had) + 3), *pin = sp_xmalloc(strlen(g) + 3);
-          sprintf(hay, ",%s,", had); sprintf(pin, ",%s,", g);
+          char *hay = sp_xmalloc(hl + 3), *pin = sp_xmalloc(gl + 3);
+          hay[0] = ','; memcpy(hay + 1, had, hl); hay[hl + 1] = ','; hay[hl + 2] = '\0';
+          pin[0] = ','; memcpy(pin + 1, g, gl); pin[gl + 1] = ','; pin[gl + 2] = '\0';
           if (!strstr(hay, pin)) nt_node_set_str(nt, md, "mo_guard", joined);
           free(hay); free(pin);
           free(joined);
@@ -74517,7 +74523,7 @@ int desugar_singleton_body_ivars(Compiler *c) {
   for (int id = 0; id < nt->count; id++) {
     const char *ty = nt_type(nt, id), *nm = ty && !strncmp(ty, "GlobalVariable", 14) ? nt_str(nt, id, "name") : NULL;
     size_t l = strlen(sgiv_pre);
-    if (nm && !strncmp(nm, sgiv_pre, l) && l + 2 < sizeof sgiv_pre) { strcat(sgiv_pre, "g"); id = -1; }
+    if (nm && !strncmp(nm, sgiv_pre, l) && l + 2 < sizeof sgiv_pre) { sgiv_pre[l] = 'g'; sgiv_pre[l + 1] = '\0'; id = -1; }
   }
   SgivConsts t = { 0 };
   static const SgivCref top = { "", NULL };

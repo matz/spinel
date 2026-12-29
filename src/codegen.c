@@ -28045,10 +28045,11 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
 /* The text of node `id` from its source file, one line, at most 48 chars. */
 static const char *why_slice(Compiler *c, int id, char *out, size_t cap) {
   const NodeTable *nt = c->nt;
+  if (cap == 0) return out;
   out[0] = '\0';
   int ln = (int)nt_int(nt, id, "node_line", 0), col = (int)nt_int(nt, id, "node_col", 0);
   int eln = (int)nt_int(nt, id, "node_end_line", 0), ecol = (int)nt_int(nt, id, "node_end_col", 0);
-  if (ln <= 0) return out;
+  if (cap < 4 || ln <= 0) return out;
   CodegenCaches *cg = cg_caches(c);
   const char *path = emit_file_path(c, (int)nt_int(nt, id, "node_file", 0));
   if (!cg->why_path || !sp_streq(cg->why_path, path)) {
@@ -28072,7 +28073,7 @@ static const char *why_slice(Compiler *c, int id, char *out, size_t cap) {
   int cut = 0;
   if (len > cap - 4) { len = cap - 4; cut = 1; }
   memcpy(out, p, len); out[len] = '\0';
-  if (cut || eln > ln) strcat(out, "…");
+  if (cut || eln > ln) memcpy(out + len, "…", sizeof("…"));
   return out;
 }
 
@@ -34370,8 +34371,12 @@ static int emit_required_fileless(Buf *b, Buf *t, const char *path, int native) 
   if (!feat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   Buf lit; memset(&lit, 0, sizeof lit);
   emit_str_literal(&lit, feat);
-  char *key = sp_xmalloc(strlen(lit.p) + 16);
-  sprintf(key, "{NULL, %s,", lit.p);
+  size_t llen = strlen(lit.p);
+  char *key = sp_xmalloc(llen + 16);
+  memcpy(key, "{NULL, ", 7);
+  memcpy(key + 7, lit.p, llen);
+  key[7 + llen] = ',';
+  key[8 + llen] = '\0';
   int add = !t->p || !strstr(t->p, key);
   if (add) {
     int own = native && !is_native_lib_at_boot(feat);

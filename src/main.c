@@ -242,7 +242,7 @@ static void exe_dir(const char *argv0, char *out, size_t outsz) {
   }
   char *slash = strrchr(buf, '/');
   if (slash) *slash = '\0';
-  else strcpy(buf, ".");
+  else memcpy(buf, ".", 2);
   strncpy(out, buf, outsz - 1);
   out[outsz - 1] = '\0';
 }
@@ -2772,7 +2772,7 @@ int main(int argc, char **argv) {
   /* Base name for default output paths. */
   char basename[1024];
   if (o.eval_used) {
-    strcpy(basename, "a");
+    memcpy(basename, "a", 2);
   }
   else {
     const char *b = o.source;

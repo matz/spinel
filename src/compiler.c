@@ -593,9 +593,12 @@ void comp_name_locals(Compiler *c, int from) {
       out[0] = 0;
       for (char *p = dl, *sv = NULL, *nm = strtok_r(p, ",", &sv); nm; nm = strtok_r(NULL, ",", &sv)) {
         const char *slot = nt_slot_written(nt, nm) ? nm : nt_slot_name(nt, nm, tag);
-        size_t need = ol + strlen(slot) + 2;
+        size_t sl = strlen(slot), need = ol + (ol ? 1 : 0) + sl + 1;
         if (need > cap) { cap = need * 2; out = realloc(out, cap); if (!out) exit(1); }
-        ol += (size_t)sprintf(out + ol, "%s%s", ol ? "," : "", slot);
+        if (ol) out[ol++] = ',';
+        memcpy(out + ol, slot, sl);
+        ol += sl;
+        out[ol] = '\0';
       }
       nt_node_set_str(nt, id, "dead_locals", out);
       free(dl); free(out);
@@ -1896,9 +1899,11 @@ static const RangeSrcs *ivar_range_srcs(Compiler *c, const char *iv, int own) {
     cc->iv_rsrcs.lgen = comp_locals_gen(); cc->iv_rsrcs.count = nt->count; cc->iv_rsrcs.nscopes = c->nscopes;
   }
   char key[320], *long_key = NULL;
-  if (snprintf(key, sizeof key, "%d %s", own, iv) >= (int)sizeof key) {
-    long_key = sp_xmalloc(strlen(iv) + 16);
-    sprintf(long_key, "%d %s", own, iv);
+  int need = snprintf(key, sizeof key, "%d %s", own, iv);
+  if (need < 0 || (size_t)need >= sizeof key) {
+    size_t cap = need > 0 ? (size_t)need + 1 : strlen(iv) + 32;
+    long_key = sp_xmalloc(cap);
+    snprintf(long_key, cap, "%d %s", own, iv);
   }
   const char *nm = long_key ? long_key : key;
   int at = anh_find(&cc->iv_rsrcs.names, nm);

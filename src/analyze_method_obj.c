@@ -2,6 +2,7 @@
  * object synthesis and implicit conversion method_missing desugaring,
  * split out of analyze.c. */
 #include "analyze_method_obj.h"
+#include "analyze_enum.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
 #include "call_plan.h"

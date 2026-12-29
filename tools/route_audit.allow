@@ -4,7 +4,7 @@
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
 files: src/analyze_desugar_masgn.c
-files: src/analyze.c src/analyze_body_desugar.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_method_obj.c src/analyze_nullable.c src/analyze_obj_array.c
+files: src/analyze.c src/analyze_body_desugar.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_enum.c src/analyze_ie.c src/analyze_infer.c src/analyze_method_obj.c src/analyze_nullable.c src/analyze_obj_array.c
 files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_narrow.c
@@ -279,7 +279,7 @@ src/compiler.c comp_builtin_kind_reopen_mi a class's method of the name
 src/call_plan.c cplan_check_missing the independent check of resolution
 
 # a helper the compiler synthesizes, by its own name
-src/analyze.c desugar_to_enum a synthesized helper's name
+src/analyze_enum.c desugar_to_enum a synthesized helper's name
 src/analyze_desugar.c desugar_builtin_enum_calls a synthesized helper's name
 src/analyze_desugar.c poly_recv_cmethod_answers which classes have a class method of an Enumerable name a boxed Class value may answer
 src/analyze_desugar.c desugar_builtin_scalar_calls =gn a synthesized helper's name

@@ -9,9 +9,6 @@
 int hash_brackets_desugar(Compiler *c, int id, int late);
 int is_socket_constructor_class(const char *n);
 int literal_splat_spread(const NodeTable *nt, const int *av, int an, int *out, int cap);
-int te_args1(NodeTable *nt, int a);
-int te_call(NodeTable *nt, int recv, const char *name, int argsnode, int block);
-int te_stmts1(NodeTable *nt, int s);
 const char *top_level_const_name(const NodeTable *nt, int n);
 
 /* Defined in analyze_body_desugar.c */

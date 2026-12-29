@@ -459,6 +459,7 @@ SPINEL_MEMBERS = \
 	analyze_elab_const \
 	analyze_elab_md \
 	analyze_empty \
+	analyze_enum \
 	analyze_ie \
 	analyze_infer \
 	analyze_infer_recv \

@@ -46712,6 +46712,15 @@ static int bec_build_scal_pred(Compiler *c, NodeTable *nt, const BecSite *s, con
   return pred < 0 ? notn : bec_or_pred(nt, pred, notn);
 }
 
+/* The call `own` is call id as written, on the same receiver: where id is an arm of a split by the receiver's class
+   (enum_split_build) so is own, and it is not split again, which wrote every class's arm within every class's arm */
+static void bec_keep_split_marks(NodeTable *nt, int id, int own) {
+  static const char *const marks[] = { "enum_stream_split", "enum_ver_arm" };
+  for (int i = 0; i < 2; i++) {
+    int m = (int)nt_int(nt, id, marks[i], 0);
+    if (m) nt_node_set_int(nt, own, marks[i], m);
+  }
+}
 /* Wrap `id` in `(__enumrecv = recv; if pred ... else ...)` when runtime dispatch or safe-nav is needed.
    Returns 1 on success, -1 on allocation failure. */
 static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *s,
@@ -46777,6 +46786,7 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
     if (cpred < 0) return -1;
     nt_node_set_str(nt, own, "name", s->qn);
     nt_node_set_ref(nt, own, "receiver", ownr);
+    bec_keep_split_marks(nt, id, own);
     nt_node_set_int(nt, own, s->wo_arm ? "enum_wo_own" : "enum_own", 1);
     if (s->args >= 0) nt_node_set_ref(nt, own, "arguments", s->args);
     if (s->blk >= 0) nt_node_set_ref(nt, own, "block", s->blk);
@@ -46794,6 +46804,7 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
   } else {
     nt_node_set_str(nt, own, "name", s->qn);
     nt_node_set_ref(nt, own, "receiver", ownr);
+    bec_keep_split_marks(nt, id, own);
     nt_node_set_int(nt, own, s->range_arm ? "enum_range_own" : s->wo_arm ? "enum_wo_own" :
                              s->os_arm ? "enum_os_own" : s->cls_arm ? "enum_cls_own" : "enum_own", 1);
     if (s->args >= 0) nt_node_set_ref(nt, own, "arguments", s->args);

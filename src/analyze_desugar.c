@@ -14404,6 +14404,15 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        definition: Kernel's puts given a block argument is refused where the
        program defines a to_proc (an_output_block_ok) */
     if (bn && cvb_bam_block(nt, id) && !cvb_bam_redefined(c, recv, bn, nm)) continue;
+    /* A bound Method wrapper's arm for Kernel#load: Spinel compiles no
+       Kernel#load (the bare call has no lowering), so a Kernel arm that
+       loses its receiver to one is refused. The wrapper's call is the
+       receiver's own method lookup; leave Kernel out of its class-value
+       arms rather than turn a reflection arm into a compile refusal. */
+    if (bn && sp_streq(bn, "Kernel") && is_load_name(nm)) {
+      const Scope *wsc = comp_scope_of(c, id);
+      if (wsc && wsc->idx > 0 && bam_is_wrapper(c, wsc->idx)) continue;
+    }
     /* (nor a local's Proc, `x.puts(&pr)`, to one of those functions, which ignore it: refused the same) */
     if (bn && sp_streq(bn, "Kernel") && nt_ref(nt, id, "block") >= 0 &&
         nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode &&

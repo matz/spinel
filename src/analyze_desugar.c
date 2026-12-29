@@ -46618,6 +46618,8 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
       else nt_subtree_blank(nt, T->gdef[bx][bi]);
     }
     T->gdef[bx][bi] = clone;
+    /* (`module Comparable; def clamp`: a method of the program's, as its `def >` is, for every value Comparable is in) */
+    if (bx == SP_BX_COMPARABLE) nt_node_set_int(nt, clone, "bx_own", 1);
   } else {
     /* a method the program adds, not one builtins/ defines (bx_recv_takes) */
     nt_node_set_int(nt, clone, "bx_own", 1);
@@ -46822,6 +46824,9 @@ static void bx_instantiate_call_sites(Compiler *c, BxAnchor *A, const BxTables *
         else snprintf(cn, sizeof cn, "%s__n%s", base, comp_node_tag(c, id));   /* past the table: the node id, still unique */
         entry = bx_clone_site_copy(nt, ver, in_copy, cn, nb, nbn, cap);
         if (entry < 0) break;
+        /* (a call that may run ahead of the program's clamp or between? keeps a boxed or a String receiver's builtin) */
+        if (closure && bx == SP_BX_COMPARABLE && nt_int(nt, gd, "bx_own", 0) && sp_builtin_extra_name_index(bx, cn0) >= 0 &&
+            (id >= n0 || !bx_closure_settled(c, A, site_closure[id] - 1, gd))) nt_node_set_int(nt, entry, "bx_unsettled", 1);
         if (ver != gd) nt_node_set_int(nt, entry, "bx_earlier", 1);   /* (a later version follows it) */
       }
       if (ord) nt_node_set_int(nt, entry, "bx_ord", ord[vk] + 10);
@@ -47317,7 +47322,7 @@ static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, int r
   const NodeTable *nt = c->nt;
   if (bx != SP_BX_COMPARABLE || copy < 0 || !name) return NULL;
   if (rt == TY_POLY && bx_boxed_rat_recv(c, id, recv)) rt = TY_RATIONAL;
-  if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0)) return NULL;
+  if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0) || nt_int(nt, copy, "bx_unsettled", 0)) return NULL;
   const char *cls = ty_is_string(rt) ? "String" : rt == TY_SYMBOL ? "Symbol"
                   : rt == TY_TIME ? "Time" : rt == TY_RATIONAL ? "Rational" : rt == TY_COMPLEX ? "Complex" : NULL;
   if (!cls || core_method_vis(cls, name, 0, NULL) > 0) return NULL;
@@ -47462,7 +47467,7 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
 static int bx_cmp_boxed_split(Compiler *c, int id, int copy, int recv, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!name || nt_ref(nt, id, "block") >= 0) return 0;
-  if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0)) return 0;
+  if (!nt_int(nt, (int)nt_int(nt, copy, "bx_def", -1), "bx_own", 0) || nt_int(nt, copy, "bx_unsettled", 0)) return 0;
   const char *gn = nt_str(nt, copy, "name");
   if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) return 0;
   { int od = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;

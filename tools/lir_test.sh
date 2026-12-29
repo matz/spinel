@@ -5,6 +5,7 @@
 # carrying a bisect decision key (src/decide.c) that an empty allow-list denies.
 # UPDATE=1 refreshes the .steps files.
 cd "$(dirname "$0")/.." || exit 1
+unset SPINEL_DECISIONS SPINEL_DECISIONS_LOG
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-lir.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT
 bad=0 n=0
@@ -35,7 +36,7 @@ for rb in test/lir/*.rb; do
     else
       fail "$rb $mode: non-zero exit"
     fi
-    if SPINEL_GC_OBJ_BUDGET=1 SPINEL_GC_HEADROOM_KB=1 "$tmp/p" > "$tmp/out" 2>&1; then
+    if SPINEL_GC_STRESS=2 "$tmp/p" > "$tmp/out" 2>&1; then
       diff -u "$rb.expected" "$tmp/out" || fail "$rb $mode, collecting often"
     else
       fail "$rb $mode, collecting often: non-zero exit"

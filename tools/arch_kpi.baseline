@@ -16,7 +16,7 @@ cg_name_streq          1580  # sp_streq(name/nm/..., ...) dispatch chains in cod
 cg_gc_root             1353  # manual SP_GC_ROOT*() sites emitted by codegen
 cg_globals               33  # g_* emission globals declared in src/codegen_internal.h
 src_big_funcs             0  # C functions exceeding 1,000 lines across src/*.c
-cg_text_passes           13  # post-emission C-text rewrite passes in src/codegen.c
+cg_text_passes           23  # post-emission C-text rewrite passes in src/codegen.c
 cg_one_held               0  # g_one_held references in codegen
 cg_sp_str_to              0  # SP_STR_TO / one_str_to_open sites in codegen
 cg_dual_face_h            0  # emit_ctype_h / emit_unbox_text_h / emit_coerce_text_h dual-face helpers in codegen

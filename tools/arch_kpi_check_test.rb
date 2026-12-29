@@ -259,6 +259,38 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
      out.match?(/^cg_globals\s+2\s+2\s+0\s+codegen_internal\.h:2$/) &&
      out.match?(/^src_big_funcs\s+2\s+2\s+0\s+/),
      "--rev HEAD --report reports exact counts across codegen and non-codegen files (#{err})")
+
+  # Behavioral cg_text_passes detection: plain emitters do not count, while
+  # nonmatching-name Buf* rewriters and split-signature buffer swaps do.
+  File.binwrite(File.join(dir, "src/codegen.c"), <<~C)
+    static void emit_plain(Buf *b) {
+      buf_puts(b, "hello");
+    }
+  C
+  _, err, st = run_kpi("--root", dir)
+  ok(st.success? && !err.include?("cg_text_passes"), "plain Buf* emitter does not trip cg_text_passes (#{err})")
+
+  File.binwrite(File.join(dir, "src/codegen.c"), <<~C)
+    static void new_text_cleanup(Buf *body) {
+      buf_erase(body, 0, 1);
+    }
+    static int
+    rebuild_output(
+      Buf *body
+    )
+    {
+      Buf out = {0};
+      *body = out;
+      return 1;
+    }
+    __attribute__((noinline)) static void attr_trim(Buf *body) { body->len -= 1; }
+    struct Res struct_shift(Buf *body) { memmove((char *)body->p, body->p + 1, body->len); return (struct Res){0}; }
+    static int helper_decl; static void after_semi(Buf *body)
+    { --body->len; } static void after_brace(Buf *body) { memset(body->p, ' ', 1); }
+  C
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("cg_text_passes: 6 > ceiling 0"),
+     "cg_text_passes detects nonmatching-name, attributed, struct-returning, multi-item, and compound/cast Buf* rewriters (#{err})")
 end
 
 # --base: only what the change adds is judged, and over a ceiling only.

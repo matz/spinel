@@ -13,18 +13,23 @@
 #      legacy call site outside src/lir_lower.c (excluding its own definition
 #      and any forward declarations).
 #   4. Monotonic C-text rewrite pass ceiling: post-emission Buf* text rewrite
-#      pass definitions in src/codegen.c may only decrease (ceiling = MAX_TEXT_PASSES).
+#      pass definitions in src/codegen.c may only decrease (ceiling read from
+#      cg_text_passes in tools/arch_kpi.baseline).
 
-ROOT = File.expand_path("..", __dir__)
+require_relative "arch_kpi_check"
 
-STRING_OR_COMMENT_RX = %r{"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|//[^\n]*}
-
-def strip_comments(src)
-  src.b.gsub(/\\\r?\n/, "").gsub(STRING_OR_COMMENT_RX) { |t| t.start_with?("/") ? t.gsub(/[^\n]/, " ") : t }
-end
-
-def strip_c(src)
-  src.b.gsub(/\\\r?\n/, "").gsub(STRING_OR_COMMENT_RX) { |t| t.gsub(/[^\n]/, " ") }
+root = ROOT
+i = 0
+while i < ARGV.size
+  case ARGV[i]
+  when "--root"
+    i += 1
+    root = ARGV[i]
+    abort "lir-boundaries-check: --root needs a directory" if root.nil? || root.empty?
+  else
+    abort "usage: lir_boundaries_check.rb [--root DIR]"
+  end
+  i += 1
 end
 
 errors = []
@@ -59,12 +64,12 @@ ALLOWED_SYS_INCLUDES = %w[
 ].freeze
 
 CORE_FILES.each do |rel|
-  path = File.join(ROOT, rel)
+  path = File.join(root, rel)
   unless File.exist?(path)
     errors << "air-gap: missing core file #{rel}"
     next
   end
-  strip_comments(File.read(path)).each_line.with_index(1) do |line, lineno|
+  strip_comments(splice_c(File.binread(path))).each_line.with_index(1) do |line, lineno|
     if line =~ /\A\s*#\s*include\s*"([^"]+)"/
       inc = $1
       unless ALLOWED_LOCAL_INCLUDES.include?(inc)
@@ -80,8 +85,13 @@ CORE_FILES.each do |rel|
 end
 
 # ---- 2. No Ruby method-name string comparisons in src/lir_lower.c ----
-lower_path = File.join(ROOT, "src/lir_lower.c")
-lower_stripped = strip_c(File.read(lower_path))
+lower_path = File.join(root, "src/lir_lower.c")
+if File.exist?(lower_path)
+  lower_stripped = strip_c(splice_c(File.binread(lower_path)))
+else
+  errors << "no-name-match: missing src/lir_lower.c"
+  lower_stripped = ""
+end
 
 FORBIDDEN_LOWER_CALLS = /\b(?:sp_streq|sp_str_eq|strcmp|strncmp|memcmp|strcasecmp|strncasecmp|nt_name_is[23]?|nt_name_has)\s*\(/
 lower_stripped.each_line.with_index(1) do |line, lineno|
@@ -104,51 +114,29 @@ LAYER1_HEADERS = %w[
   src/codegen_internal.h
 ].freeze
 
-C_KEYWORDS = %w[
-  if else while for switch return sizeof do case typedef struct enum union
+DECL_KEYWORDS = (C_KEYWORDS + %w[
   static inline extern const void int char short long unsigned signed float double
-].freeze
+]).uniq.freeze
 
 # Extract ONLY top-level (outside braces) function declarations and static inline
 # definitions from a stripped header so statements inside inline bodies (like
 # free(...), nt_kind(...)) are never misclassified as Layer 1 declarations.
 def extract_top_level_decls(stripped)
   names = []
-  depth = 0
-  buf = +""
-  stripped.each_line do |line|
-    trimmed = line.strip
-    if depth == 0 && trimmed.start_with?("#")
-      buf.clear
-      next
-    end
-    prev_depth = depth
-    opens = line.count("{")
-    closes = line.count("}")
-    if prev_depth == 0
-      # Keep only the portion before the first '{' if a definition opens on this line.
-      head = opens > 0 ? line.split("{", 2).first : line
-      buf << " " << head
-      if head.include?(";") || opens > 0
-        stmt = buf.gsub(/\s+/, " ").strip
-        buf.clear
-        # Match function prototype or definition header (allowing trailing __attribute__(...)).
-        if stmt !~ /\Atypedef\b/ && stmt !~ /=/ &&
-           stmt =~ /\b([A-Za-z_]\w*)\s*\([^()]*\)\s*(?:__attribute__\s*\(\(.*?\)\)\s*)?(?:;|\z)/
-          fn = $1
-          names << fn unless C_KEYWORDS.include?(fn)
-        end
-      end
-    end
-    depth += opens - closes
-    depth = 0 if depth < 0
+  each_top_level_c_unit(stripped) do |_kind, header, _body, _range|
+    parsed = parse_c_func_sig(header)
+    next unless parsed
+    fn = parsed.first
+    names << fn unless DECL_KEYWORDS.include?(fn)
   end
   names.uniq
 end
 
 l1_decls = {}
 LAYER1_HEADERS.each do |hdr|
-  extract_top_level_decls(strip_c(File.read(File.join(ROOT, hdr)))).each do |fn|
+  path = File.join(root, hdr)
+  next unless File.exist?(path)
+  extract_top_level_decls(strip_c(splice_c(File.binread(path)))).each do |fn|
     l1_decls[fn] = hdr
   end
 end
@@ -157,63 +145,43 @@ lower_called = lower_stripped.scan(/\b([A-Za-z_]\w*)\s*\(/).flatten.uniq
 l1_called_by_lir = lower_called.select { |fn| l1_decls.key?(fn) }.sort
 
 other_c = {}
-Dir[File.join(ROOT, "src/*.c")].sort.each do |p|
+Dir[File.join(root, "src/*.c")].sort.each do |p|
   rel = "src/#{File.basename(p)}"
   next if rel.start_with?("src/lir")
-  other_c[rel] = strip_c(File.read(p))
+  other_c[rel] = strip_c(splice_c(File.binread(p)))
 end
 
-# Strip every top-level declaration and full column-0 definition body of `fn`
-# from `src` (across all non-LIR files, so neither prototypes nor self-recursion
-# nor unowned definitions can masquerade as a legacy caller).
-def strip_decls_and_def(src, fn)
-  lines = src.lines
-  out = []
-  def_rx = /\A[A-Za-z_][^;=\n]*\b#{Regexp.escape(fn)}\s*\(/
-  depth = 0
-  skipping_body = false
-  pending_sig = false
-  lines.each do |line|
-    if skipping_body
-      depth += line.count("{") - line.count("}")
-      skipping_body = false if depth <= 0
-      depth = 0 if depth < 0
-      next
-    end
-    if pending_sig
-      if line.include?("{")
-        pending_sig = false
-        depth = line.count("{") - line.count("}")
-        skipping_body = true if depth > 0
-      elsif line.include?(";")
-        pending_sig = false
-      end
-      next
-    end
-    if depth == 0 && line =~ def_rx
-      if line.include?("{")
-        depth = line.count("{") - line.count("}")
-        skipping_body = true if depth > 0
-        next
-      elsif line.include?(";")
-        next
-      else
-        pending_sig = true
-        next
-      end
-    end
-    depth += line.count("{") - line.count("}")
-    depth = 0 if depth < 0
-    out << line
+# Index top-level declarations and definitions in `src` by function name once
+# per file so each non-LIR translation unit is walked at most once.
+def index_top_level_ranges(src)
+  by_fn = Hash.new { |h, k| h[k] = [] }
+  each_top_level_c_unit(src) do |_kind, header, _body, range|
+    parsed = parse_c_func_sig(header)
+    by_fn[parsed.first] << range if parsed
   end
-  out.join
+  by_fn
 end
 
+def strip_ranges(src, ranges)
+  return src if ranges.nil? || ranges.empty?
+  out = +""
+  pos = 0
+  ranges.each do |r|
+    out << src.byteslice(pos, r.begin - pos) if r.begin > pos
+    out << " "
+    pos = r.end + 1
+  end
+  out << src.byteslice(pos, src.bytesize - pos) if pos < src.bytesize
+  out
+end
+
+unit_index = {}
 l1_called_by_lir.each do |fn|
   call_rx = /\b#{Regexp.escape(fn)}\s*\(/
-  has_legacy_caller = other_c.any? do |_rel, src|
+  has_legacy_caller = other_c.any? do |rel, src|
     next false unless src.match?(call_rx)
-    strip_decls_and_def(src, fn).match?(call_rx)
+    by_fn = (unit_index[rel] ||= index_top_level_ranges(src))
+    strip_ranges(src, by_fn[fn]).match?(call_rx)
   end
   unless has_legacy_caller
     errors << "no-lir-only-decision: `#{fn}` (declared in #{l1_decls[fn]}) has no legacy caller outside src/lir_lower.c"
@@ -221,18 +189,29 @@ l1_called_by_lir.each do |fn|
 end
 
 # ---- 4. C-text rewrite pass ceiling in src/codegen.c ----
-MAX_TEXT_PASSES = 13
-cg_stripped = strip_c(File.read(File.join(ROOT, "src/codegen.c")))
-text_pass_rx = /^static\s+(?:void|int)\s+([A-Za-z_]\w*(?:_take_back|_insert|_strip_marks|_frame_build_with_context|_block_table|_reanchor|_rewrite)|cdefer_finish|gc_wb_cells|poll_pure_split|wrap_root_context)\s*\([^;{]*\bBuf\s*\*[^;{]*\{/
-passes = cg_stripped.scan(text_pass_rx).flatten.uniq.sort
-if passes.size > MAX_TEXT_PASSES
-  errors << "text-pass-ceiling: #{passes.size} C-text rewrite passes in src/codegen.c > ceiling #{MAX_TEXT_PASSES} (#{passes.join(', ')})"
-elsif passes.size < MAX_TEXT_PASSES
-  warn "lir-boundaries-check: C-text rewrite passes improved (#{passes.size} < #{MAX_TEXT_PASSES}; tighten MAX_TEXT_PASSES in tools/lir_boundaries_check.rb)"
+baseline_file = File.join(root, BASELINE_PATH)
+max_text_passes = nil
+if File.exist?(baseline_file)
+  max_text_passes = parse_arch_kpi_baseline(File.binread(baseline_file), BASELINE_PATH)["cg_text_passes"]
+end
+passes = []
+cg_path = File.join(root, "src/codegen.c")
+if max_text_passes.nil?
+  errors << "text-pass-ceiling: cg_text_passes missing from #{BASELINE_PATH}"
+elsif !File.exist?(cg_path)
+  errors << "text-pass-ceiling: missing src/codegen.c"
+else
+  cg_stripped = strip_c(splice_c(File.binread(cg_path)))
+  passes = find_text_rewrite_passes(cg_stripped)
+  if passes.size > max_text_passes
+    errors << "text-pass-ceiling: #{passes.size} C-text rewrite passes in src/codegen.c > ceiling #{max_text_passes} (#{passes.join(', ')})"
+  elsif passes.size < max_text_passes
+    warn "lir-boundaries-check: C-text rewrite passes improved (#{passes.size} < #{max_text_passes}; tighten cg_text_passes in #{BASELINE_PATH})"
+  end
 end
 
 if errors.empty?
-  puts "lir-boundaries-check: pass (air-gap clean, 0 name compares in lir_lower.c, #{l1_called_by_lir.size} shared Layer 1 queries, #{passes.size}/#{MAX_TEXT_PASSES} text passes)"
+  puts "lir-boundaries-check: pass (air-gap clean, 0 name compares in lir_lower.c, #{l1_called_by_lir.size} shared Layer 1 queries, #{passes.size}/#{max_text_passes} text passes)"
   exit 0
 else
   errors.each { |e| warn "lir-boundaries-check: FAIL #{e}" }

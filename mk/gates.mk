@@ -196,7 +196,8 @@ gate-props: lir-unit-test
 # and monotonic C-text rewrite pass ceiling.
 .PHONY: lir-boundaries-check
 lir-boundaries-check:
-	@tools/lir_boundaries_check.rb
+	@ruby tools/lir_boundaries_check.rb
+	@ruby tools/lir_boundaries_check_test.rb >/dev/null
 gate-props: lir-boundaries-check
 
 # End-to-end --lir verification against CRuby output, .steps coverage, bisect

@@ -11622,6 +11622,15 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
     if (lbk == NK_BlockNode) {
       an_pure_read_begin();
       lifted = a_block_is_lifted(c, create) || a_block_taken_by_class_switch(c, create);
+      /* A computed send owns the literal block shared by its arms. An
+         arm that lifts the block needs the enclosing method's return frame. */
+      int n = 0;
+      const int *arms = nt_arr(c->nt, create, "dyn_send_arms", &n);
+      for (int i = 0; !lifted && i < n; i++) {
+        int arm = arms[i];
+        if (nt_ref(c->nt, arm, "block") == lblk)
+          lifted = a_block_is_lifted(c, arm) || a_block_taken_by_class_switch(c, arm);
+      }
       an_pure_read_end();
     }
     if (lifted)

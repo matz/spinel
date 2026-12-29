@@ -27,3 +27,27 @@ C = proc { |x| x }
 %i[one].each { |n| p Taker.new.send(n, 1.5, &C) }
 D = ->(x) { x }
 %i[two].each { |n| p Taker.new.public_send(n, &D) }
+
+# a constant written by its path
+module Mod; end
+Mod::A = proc { |x| x }
+def give(x) = yield(x)
+held = Mod::A
+p give("hello", &held), give("hello", &Mod::A)
+module Mod; module In; end; end
+Mod::In::F = ->(x) { x }
+Mod::In::G = Mod::In::F
+def run(callable, x) = callable.call(x)
+p run(Mod::In::G, [1, 2])
+
+# a name copied to itself, and one ivar through another and back
+class Holder
+  def initialize
+    @one = proc { |x| x }
+    @two = @one
+    @one = @two
+  end
+  def go(x) = hand(x, &@two)
+  def hand(x) = yield(x)
+end
+p Holder.new.go("s")

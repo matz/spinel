@@ -56,3 +56,17 @@ end
 x = Attrs.new
 x.a << 3
 p x.a, x.b, Attrs::T
+
+# a local of the class body keeps its own value, whatever the class method's parameter is named
+class Outer
+  def self.opt(n, v)
+    (@reg ||= {})[n] = v
+    define_method(n) { v }
+  end
+  v = [0]
+  T = { a: [1], b: [2] }.freeze
+  T.each { |n, w| opt(n, w) }
+  v << 5
+  p v, @reg
+end
+p Outer.new.a, Outer.new.b

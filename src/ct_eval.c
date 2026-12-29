@@ -1667,6 +1667,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
     const char *nm = nt_str(nt, n, "name");
     CtVal *l = e->more && nm && nt_int(nt, n, "depth", 0) == 0 && !e->blk ? ct_lookup(e, nm) : NULL, v;
     if (!l || (l->k == CT_VALUE && l->stale) || (l->k != CT_VALUE && l->k != CT_PLACE)) return 0;
+    if (l->k == CT_VALUE && l->mv.k == MV_REF) return 0;   /* (an object of a table, which may be nil or false) */
     if (l->k == CT_PLACE || mv_truthy(l->mv)) return 1;
     if (!ct_eval(nt, e, nt_ref(nt, n, "value"), &v) || (v.k != CT_PLACE && (v.k != CT_VALUE || v.mv.k == MV_STR || v.mv.k == MV_ARR || v.mv.k == MV_HASH)))
       return 0;

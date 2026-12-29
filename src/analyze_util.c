@@ -11667,6 +11667,14 @@ static int list_block_keeps_self(const NodeTable *nt, const int *par, int call, 
   }
   return 1;
 }
+/* See analyze_internal.h. A Proc maker's block is left out: the Proc can leave the method and be run with
+   another self by a way list_block_keeps_self does not follow (a send of instance_exec). */
+int an_iter_block_keeps_self(const NodeTable *nt, const int *par, int block) {
+  int call = block >= 0 ? par[block] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != block) return 0;
+  const char *bn = nt_str(nt, call, "name");
+  return bn && iter_row_named(bn) && list_block_keeps_self(nt, par, call, bn);
+}
 static int list_self_at(Compiler *c, int id, int *head) {
   int cm = 0;
   return list_self_cm_at(c, id, head, &cm) && !cm;

@@ -39281,15 +39281,15 @@ static int lr_word_placed_node(Compiler *c, int node) {
   while (node >= 0 && node < np && elab_point_of(c, node).region < 0) node = par[node];
   return node >= 0 && node < np ? node : -1;
 }
-/* Is word node w a statement of a class method of class cls, outside any block, so it runs with cls or a subclass as
-   self? */
+/* Is word node w in a class method of class cls, outside any block or only in iterator blocks that keep self
+   (an_iter_block_keeps_self), so it runs with cls or a subclass as self? */
 static int lr_word_in_class_method(Compiler *c, const int *par, int np, int cls, int w) {
   const Scope *s = comp_scope_of(c, w);
   if (!s || !s->is_cmethod || s->class_id != cls) return 0;
   for (int a = w; a >= 0 && a < np; a = par[a]) {
     NodeKind k = nt_kind(c->nt, a);
     if (k == NK_DefNode) return a == s->def_node;
-    if (k == NK_BlockNode || k == NK_LambdaNode) return 0;
+    if (k == NK_LambdaNode || (k == NK_BlockNode && !an_iter_block_keeps_self(c->nt, par, a))) return 0;
   }
   return 0;
 }

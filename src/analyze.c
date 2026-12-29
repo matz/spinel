@@ -19262,7 +19262,7 @@ static int to_set_own_class(Compiler *c, int id, int k) {
    The first call is the class's, and the second, marked, the set package's (demr_rewrite_to_set). 1 if split. */
 static int to_set_split(Compiler *c, int id, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int base = nt->count, encl = c->nscope[id], cond = -1;
+  int base = nt->count, cond = -1;
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), over = ty_is_object(rt) ? ty_object_class(rt) : -1;
   char rn[64]; snprintf(rn, sizeof rn, "__tosetr_%s", comp_node_tag(c, id));
   for (int k = 0; k < c->nclasses; k++) {
@@ -19289,7 +19289,7 @@ static int to_set_split(Compiler *c, int id, TyKind rt) {
   nt_node_set_ref(nt, id, "arguments", -1);
   nt_node_set_ref(nt, id, "block", -1);
   comp_grow_node_arrays(c);
-  comp_stamp_new_scope(c, base, encl);
+  comp_stamp_nodes_from(c, base, id);
   Scope *es = comp_scope_of(c, id);
   if (es) scope_local_intern(es, rn);
   return 1;
@@ -20988,7 +20988,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   nt_node_set_ref(nt, id, "arguments", -1);
   nt_node_set_ref(nt, id, "block", -1);
   comp_grow_node_arrays(c);
-  comp_stamp_new_scope(c, base, encl);
+  comp_stamp_nodes_from(c, base, id);
   Scope *es = comp_scope_of(c, id);
   if (es) scope_local_intern(es, rn);
   for (int a = 0; takes == EW_RAW && a < narms; a++) enum_raw_bind(c, nt_ref(nt, hcalls[a], "block"), enum_each_owner(c, id, arms[a]));
@@ -21046,7 +21046,7 @@ static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
       nt_set_ignore_visibility(nt, on, 1);
       nt_node_set_ref(nt, id, "receiver", on);
       comp_grow_node_arrays(c);
-      comp_stamp_new_scope(c, base, encl);
+      comp_stamp_nodes_from(c, base, id);
       nt_node_set_int(nt, id, "enum_stream_split", 1);
       return 1;
     }
@@ -21075,7 +21075,7 @@ static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
     if (nt_kind(nt, j) == NK_LocalVariableReadNode || nt_kind(nt, j) == NK_LocalVariableWriteNode) nt_node_set_int(nt, j, "depth", 0);
   nt_node_set_int(nt, id, "enum_stream_split", 1);
   comp_grow_node_arrays(c);
-  comp_stamp_new_scope(c, base, encl);
+  comp_stamp_nodes_from(c, base, id);
   Scope *es = comp_scope_of(c, id);
   if (es) scope_local_intern(es, rn);
   return 1;

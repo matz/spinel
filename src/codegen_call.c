@@ -17325,7 +17325,8 @@ static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
     return 0;
   int pself = -1;
   /* (a public_send is no plain call, but one the table answers public meets a private word's cells the same) */
-  int enforced = !vr.plain && vr.kind == CVR_NONE && nt_vis_enforce(c->nt, id);
+  int enforced = !vr.plain && (vr.kind == CVR_NONE || (vr.kind == CVR_INSTANCE && vr.vis == SP_VIS_PRIVATE)) &&
+                 nt_vis_enforce(c->nt, id);
   if ((!vr.plain && !enforced) || vr.at_main || vr.vcid < 0 || vr.vcid >= c->nclasses || !vr.vnm ||
       !(cm ? cplan_cforwarding_vis_cond : cplan_forwarding_vis_cond)(c, id, vr.vcid, vr.vnm, cond, sizeof cond, pcond,
                                                                     sizeof pcond, &pself)) return 0;

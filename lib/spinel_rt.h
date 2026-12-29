@@ -2865,6 +2865,15 @@ static SP_O0_INLINE sp_RbVal sp_obj_walk_a(sp_RbVal v) {
   if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) && sp_obj_to_a_fn) a = sp_obj_to_a_fn(v);
   return a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? a : sp_box_nil();
 }
+/* The same for a caller that needs an #each and no more, as zip's operand and an Enumerator over the object do: also
+   the elements of a class Enumerable does not reach (sp_poly_each_only: is v of one, with an #each?). */
+static SP_O0_INLINE int sp_poly_each_only(sp_RbVal v) {
+  return sp_poly_is_user_obj(v) && sp_obj_elems_fn && sp_obj_elems_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = v.cls_id }).tag == SP_TAG_BOOL;
+}
+static SP_O0_INLINE sp_RbVal sp_obj_walk_each(sp_RbVal v) {
+  sp_RbVal a = sp_obj_elems_fn ? sp_obj_elems_fn(v) : sp_box_nil();
+  return a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) ? a : sp_obj_walk_a(v);
+}
 /* A program object's #each as an Enumerator that runs it only as far as it
    is read, for first, take, include? and lazy, which stop early: NULL for
    a class without one, which those read through sp_obj_walk_a. The

@@ -247,6 +247,9 @@ xpin: built plug with the interpreter for those 2 places in 29.3 s
   - a call on `singleton_class`
   - an `include` or a `prepend` in a method body, of a module that the
     program gives when it runs
+  - an `ERB.new(...).result(binding)`: the compiled part makes the Ruby
+    source of the template, and the interpreter runs it
+    ([docs/app_guide.md](docs/app_guide.md), section 3.15)
 - The interpreter alone has a method that such a `define_method` or
   such a module gives. Code that the interpreter runs calls the method.
   The compiled part does not see it, and the command tells that limit

@@ -12,6 +12,20 @@
 #include "call_plan.h"
 #include "builtin_ops.h"
 
+/* Whether class `cid` or a class below it answers nil from its class method
+   `nm`, the name of call `call`: one with no value, or an Integer one that
+   can be nil. */
+static int cmethod_sibling_answers_nil(Compiler *c, int call, int cid, const char *nm) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k != cid && !is_descendant(c, k, cid)) continue;
+    int smi = cplan_method_target(c, call, k, nm, CT_CMETHOD, NULL);
+    if (smi < 0) continue;
+    Scope *ss = &c->scopes[smi];
+    if (method_is_void(ss) || ss->ret == TY_NIL || method_ret_is_oint(ss)) return 1;
+  }
+  return 0;
+}
+
 TyKind repr_class_switch_ret(Compiler *c, const CplanClassSwitch *p, int *oint) {
   *oint = 0;
   if (!p->n) return TY_UNKNOWN;
@@ -123,7 +137,7 @@ static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
 
 static int repr_cg_ctx_is_plain(const Compiler *c, int node) {
   return g_cg.self.ie_class_id < 0 && !g_cg.self.ie_nil_ivars && g_cg.self.class_body_id < 0 &&
-         g_cg.arm.sn_skip < 0 && c->io_builtin_node != node && !g_arm.builtin_arm && !g_arm.arm_cls;
+         g_cg.arm.sn_skip < 0 && comp_node_plain(c, node) && !g_arm.builtin_arm && !g_arm.arm_cls;
 }
 
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx);
@@ -462,7 +476,7 @@ static int node_is_oint_call_builtin(Compiler *c, const NodeTable *nt, int node,
   if (r >= 0 && ty_is_hash(rt) && sp_streq(nm, "dig") && an >= 1) return 1;
   if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(nm, "fetch") && an == 2 && av &&
       (nt_kind(nt, av[1]) == NK_NilNode || node_is_oint_ctx(c, av[1], ctx))) return 1;
-  if (r >= 0 && sp_streq(nm, "sum") && nt_safe_nav(nt, node) && ctx.sn_skip == node && ty_is_num_array(rt)) return 0;
+  if (r >= 0 && sp_streq(nm, "sum") && comp_safe_nav(c, node) && ctx.sn_skip == node && ty_is_num_array(rt)) return 0;
   if (r >= 0 && sp_streq(nm, "sum") && blk < 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) {
     if (!(av && an == 1 && nullable_int_value(c, av[0]))) return 0;
   }
@@ -545,7 +559,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   case NK_CallAndWriteNode:
     return node_is_oint_call_op_write(c, nt, node, k, ctx);
   case NK_CallNode: {
-    if (nt_safe_nav(nt, node) && ctx.sn_skip != node) {
+    if (comp_safe_nav(c, node) && ctx.sn_skip != node) {
       if (sn_guard_pending(c, node)) return 1;
       /* a yield is typed nil where this site's block answers nil: the call is
          nil there with no guard, in the form the other sites' answers take */
@@ -1398,7 +1412,6 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
 static int repr_cache_eligible(const Compiler *c, int node) {
   return c->repr_sealed && c->node_repr && node >= 0 && node < c->node_repr_cap &&
          g_cg.yield.block_id < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
-         c->nt->nstr_swaps == 0 && c->nt->str_swap_overflow == 0 &&
          !imemo_dep_on && !ivs_in_flight(c) && comp_ty_edits != 0;
 }
 
@@ -2117,6 +2130,127 @@ Repr repr_of_ivar(const Compiler *c, int cid, int iv) {
   if (repr_may_nil(r.as_ty, nil_fact_ivar(c, cid, ci->ivars[iv]))) r.may_nil = 1;
   repr_set_class_facts(c, &r, r.ty);
   return r;
+}
+
+/* The ivar slot of an attribute assignment `obj.x = v` of one plain value
+   that an attr writer makes: its holder in *out, or 0 for any other call.
+   The assignment's value is v itself (the slot's String too:
+   repr_write_share). */
+int attr_assign_slot(Compiler *c, int id, HolderRef *out) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (recv < 0 || argc != 1 || nt_ref(nt, id, "block") >= 0 || !call_is_setter_assign(nt, id) ||
+      nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])))
+    return 0;
+  TyKind rt = repr_as_ty(c, recv);
+  size_t ln = strlen(name);
+  const char *ivn = NULL;
+  char base[256];
+  if (ln - 1 >= sizeof base) return 0;
+  memcpy(base, name, ln - 1);
+  base[ln - 1] = '\0';
+  /* a boxed receiver is dispatched on its class
+     (emit_boxed_writer_arms); where one class has the writer, an attr
+     writer or a Struct member, the slot is that class's */
+  if ((ty_is_untyped(rt))) {
+    int wmi, wcls;
+    if (cplan_boxed_writer_defs(c, id, name, base, &wmi, &wcls) != 1 || wmi >= 0) return 0;
+    ivn = ivar_name_of(base);
+    return holder_ivar_named(c, wcls, ivn, IVS_INST | IVS_CLASS, out);
+  }
+  if (!ty_is_object(rt)) return 0;
+  int defc;
+  if (!cplan_attr_writer_field(c, id, ty_object_class(rt), base, name, &defc)) return 0;
+  ivn = ivar_name_of(base);
+  return holder_ivar_named(c, defc < 0 ? ty_object_class(rt) : defc, ivn, IVS_INST | IVS_CLASS, out);
+}
+
+/* Is call id an attribute assignment of one plain String to an explicit
+   `def x=(v)` (one required parameter, the one method the call reaches)?
+   Its value is the String the writer was handed, as the handle it is a
+   name of, whatever the writer returns (call_is_setter_assign). */
+int user_assign_handle(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (recv < 0 || argc != 1 || argv[0] < 0 || nt_ref(nt, id, "block") >= 0 || !call_is_setter_assign(nt, id) ||
+      repr_of(c, argv[0]).kind == RK_BOXED ||
+      repr_as_ty(c, argv[0]) != TY_STRING)
+    return 0;
+  /* a boxed receiver is dispatched on its class, and its arms answer the
+     handle the call was given (a safe-navigation link answers nil for a nil
+     receiver) */
+  TyKind rty = repr_as_ty(c, recv);
+  if (ty_is_untyped(rty)) {
+    /* ...when user classes have the writer, through a safe-navigation
+       link or a plain one: each arm stores the handle the call holds (an
+       explicit writer's parameter takes it, or its bytes; an attr writer's
+       field, emit_boxed_writer_arms), every explicit writer of one plain
+       parameter. One attr writer or Struct member alone is
+       attr_assign_slot's. */
+    const char *wn = nt_str(nt, id, "name");
+    size_t wl = wn ? strlen(wn) : 0;
+    char base[256];
+    int mi, wcls;
+    if (wl < 2 || wl - 1 >= sizeof base) return 0;
+    memcpy(base, wn, wl - 1);
+    base[wl - 1] = '\0';
+    int found = cplan_boxed_writer_defs(c, id, wn, base, &mi, &wcls);
+    if (found == 0 || (found == 1 && mi < 0)) return 0;
+    return cplan_boxed_writer_plain_one_param(c, id, wn);
+  }
+  if (!ty_is_object(rty)) return 0;
+  const CallPlan p = cplan_user(c, id);
+  if (p.dispatch != CP_DIRECT || p.mi < 0) return 0;
+  const Scope *m = &c->scopes[p.mi];
+  return m->nparams == 1 && m->rest_idx < 0 && m->kwrest_idx < 0 && !m->blk_param;
+}
+
+/* Is call id an attribute assignment of one plain String to a native class's
+   binding that keeps its argument (`native_share ... "keeps"`: StringIO#string=),
+   where handle-backed String representation shares the String the object keeps? Its value
+   is the String the binding was handed, as the handle it is a name of (the
+   binding's handle form answers that handle). The binding, or NULL. */
+const NativeMethod *native_assign_keeps(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (recv < 0 || argc != 1 || nt_ref(nt, id, "block") >= 0 || !call_is_setter_assign(nt, id) ||
+      repr_of(c, argv[0]).kind == RK_BOXED || repr_as_ty(c, argv[0]) != TY_STRING)
+    return NULL;
+  TyKind rty = repr_as_ty(c, recv), at = repr_as_ty(c, argv[0]);
+  if (!ty_is_object(rty)) return NULL;
+  /* (a class that has no binding that keeps its argument is the common answer) */
+  int nk = comp_native_answer_class(c, ty_object_class(rty), nt_str(nt, id, "name"));
+  if (nk < 0 || !c->classes[nk].native_share_keeps) return NULL;
+  int nm = comp_native_method_find_typed(c, nk, nt_str(nt, id, "name"), 1, 0, &at);
+  const NativeMethod *m = nm >= 0 ? &c->native_methods[nm] : NULL;
+  return m && m->kind == 0 && (m->share & NSH_KEEPS) && m->share_csym && !m->rest && m->nargs == 1 ? m : NULL;
+}
+
+/* The ivar an InstanceVariableReadNode / write names, by holder_ivar_side:
+   the object's field of class `*cid` (kind 1), or the class-level /
+   top-level static civ_C_x (kind 2); 0 when the class has no such slot. */
+int ivar_node_slot(Compiler *c, int node, int *cid, int *iv) {
+  *cid = *iv = -1;
+  const char *nm = nt_str(c->nt, node, "name");
+  int k, side = nm ? holder_ivar_side(c, node, &k) : 0;
+  if (!side) return 0;
+  /* an object's field: its class's own, or, for an instance_eval
+     receiver, the nearest class above it that lays the name out */
+  if (side == IVS_INST) {
+    for (; k >= 0; k = c->classes[k].parent) {
+      HolderRef h;
+      if (holder_ivar_slot(c, k, nm, IVS_INST, &h)) { *cid = k; *iv = h.idx; return 1; }
+    }
+    return 0;
+  }
+  HolderRef h;
+  if (!holder_ivar_slot(c, k, nm, IVS_CLASS, &h)) return 0;
+  *cid = k; *iv = h.idx;
+  return 2;
 }
 
 /* a class variable's slot, as an ivar's: an Integer or Float one some

@@ -1,0 +1,6 @@
+[:ivar, [2]]
+[:method, [2]]
+[:same_level, [7]]
+[:inner_terminal, [1, 2]]
+[:three_levels, [11]]
+[:cmethod, [3]]

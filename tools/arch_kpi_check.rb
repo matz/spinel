@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 # arch_kpi_check.rb -- track and ratchet #7100 Layer 1 and #11391 architectural KPIs.
 #
-#   tools/arch_kpi_check.rb [--staged | --rev REV] [--report] [--update]
+#   tools/arch_kpi_check.rb [--root DIR] [--staged | --rev REV] [--report] [--update] [--quiet]
 #
 # Layer 1 (#7100) establishes the rule "analysis decides, codegen prints"
 # through shared tables (Repr, CallPlan, HolderRef, builtin_ops, CP_REFUSE),
@@ -18,11 +18,15 @@
 # unwind path. The count need not be even.
 #
 # This check measures each KPI outside C comments and string literals and
-# compares it against tools/arch_kpi.baseline:
-# - Any KPI exceeding its baseline fails (exit 1), preventing architectural
-#   regression.
-# - Any KPI below its baseline prints a tightening reminder so cleanup PRs
-#   ratchet the ceiling downward monotonically.
+# compares the gated bypass/legacy KPIs against tools/arch_kpi.baseline:
+# - Any gated KPI exceeding its baseline fails (exit 1), preventing
+#   architectural regression.
+# - Any gated KPI below its baseline prints a tightening reminder so cleanup
+#   PRs ratchet the ceiling downward monotonically.
+# - Report-only KPIs (cg_repr_as_ty, cg_view_push, cg_view_bind) are tracked
+#   as --report indicators without hard ceilings, because Layer 1 conversions
+#   legitimately move code onto Repr/view mechanisms while lowering legacy
+#   bypass counters.
 # - --report prints the full scorecard with per-file top offenders.
 # - --update rewrites tools/arch_kpi.baseline from the working tree.
 #
@@ -70,6 +74,7 @@ while i < ARGV.size
 end
 
 abort "arch-kpi: --update only applies to the working tree" if update && mode
+abort "arch-kpi: --update cannot be combined with --report" if update && report
 
 def git_show(root, spec)
   out, st = Open3.capture2("git", "-C", root, "show", spec, binmode: true)
@@ -84,14 +89,16 @@ def read_sources(root, mode, rev)
     list = mode == "--staged" ? ["ls-files", "--", "src"] : ["ls-tree", "-r", "--name-only", rev, "--", "src"]
     names, st = Open3.capture2("git", "-C", root, *list)
     abort "arch-kpi: git #{list.first} failed" unless st.success?
-    names.split("\n").grep(%r{\Asrc/[^/]+\.[ch]\z}).sort.each do |f|
+    names.split("\n").grep(%r{\Asrc/(?:[^/]+\.c|codegen_internal\.h)\z}).sort.each do |f|
       files[f] = git_show(root, "#{ref}#{f}") or abort "arch-kpi: cannot read #{ref}#{f}"
     end
     baseline = git_show(root, "#{ref}#{BASELINE_PATH}")
   else
-    Dir[File.join(root, "src/*.{c,h}")].sort.each do |p|
+    Dir[File.join(root, "src/*.c")].sort.each do |p|
       files["src/#{File.basename(p)}"] = File.binread(p)
     end
+    cg_h = File.join(root, "src/codegen_internal.h")
+    files["src/codegen_internal.h"] = File.binread(cg_h) if File.exist?(cg_h)
     bp = File.join(root, BASELINE_PATH)
     baseline = File.exist?(bp) ? File.binread(bp) : nil
   end
@@ -189,6 +196,7 @@ KPIS = [
     key: "cg_repr_as_ty",
     group: "layer1",
     scope: :codegen_c,
+    report_only: true,
     desc: "storage type reads via repr_as_ty() or the as_ty field",
     fn: method(:count_type_projections)
   },
@@ -242,6 +250,7 @@ KPIS = [
     key: "cg_view_push",
     group: "layer1",
     scope: :codegen_c,
+    report_only: true,
     desc: "view_push*() overrides in codegen",
     rx: /\bview_push[a-z_]*\s*\(/
   },
@@ -249,6 +258,7 @@ KPIS = [
     key: "cg_view_bind",
     group: "layer1",
     scope: :codegen_c,
+    report_only: true,
     desc: "view_bind*() text overrides in codegen",
     rx: /\bview_bind[a-z_]*\s*\(/
   },
@@ -315,15 +325,10 @@ KPIS = [
 ].freeze
 
 files, baseline_text = read_sources(root, mode, rev)
-stripped = {}
-stripped_lines = {}
-no_comments = {}
-files.each do |f, txt|
-  spliced = splice_c(txt)
-  stripped[f] = strip_c(spliced)
-  stripped_lines[f] = strip_c(txt) if f.end_with?(".c")
-  no_comments[f] = strip_comments(spliced) if f =~ %r{\Asrc/codegen.*\.c\z}
-end
+spliced = Hash.new { |h, f| h[f] = splice_c(files[f]) }
+stripped = Hash.new { |h, f| h[f] = strip_c(spliced[f]) }
+stripped_lines = Hash.new { |h, f| h[f] = strip_c(files[f]) }
+no_comments = Hash.new { |h, f| h[f] = strip_comments(spliced[f]) }
 
 codegen_c = files.keys.select { |f| f =~ %r{\Asrc/codegen.*\.c\z} }.sort
 all_c = files.keys.select { |f| f =~ %r{\Asrc/.*\.c\z} }.sort
@@ -332,6 +337,7 @@ measured = {}
 per_file = {}
 
 KPIS.each do |k|
+  next if k[:report_only] && !report
   targets = case k[:scope]
             when :codegen_c then codegen_c
             when :cg_header then files.key?("src/codegen_internal.h") ? ["src/codegen_internal.h"] : []
@@ -350,15 +356,21 @@ KPIS.each do |k|
   per_file[k[:key]] = pf.sort_by { |name, n| [-n, name] }
 end
 
+gated_kpis = KPIS.reject { |k| k[:report_only] }
+report_only_keys = KPIS.select { |k| k[:report_only] }.map { |k| k[:key] }
+
 if update
   out = +"# tools/arch_kpi.baseline -- monotonic ceilings for #7100 Layer 1 and #11391 KPIs.\n"
-  out << "# Checked by `tools/arch_kpi_check.rb` (`make arch-kpi-check`).\n"
+  out << "# Checked by `tools/arch_kpi_check.rb` (`make arch-kpi-check`, part of `gate-props`).\n"
   out << "# Only lower these numbers; never raise them without explicit architectural justification.\n"
-  KPIS.each do |k|
+  out << "# Report-only indicators (not gated): #{report_only_keys.join(', ')}.\n"
+  gated_kpis.each do |k|
     out << format("%-20s %6d  # %s\n", k[:key], measured[k[:key]], k[:desc])
   end
-  File.binwrite(File.join(root, BASELINE_PATH), out)
-  puts "arch-kpi: updated #{BASELINE_PATH}"
+  dst = File.join(root, BASELINE_PATH)
+  abort "arch-kpi: missing directory #{File.dirname(dst)}" unless Dir.exist?(File.dirname(dst))
+  File.binwrite(dst, out)
+  puts "arch-kpi: updated #{BASELINE_PATH}" unless quiet
   exit 0
 end
 
@@ -369,14 +381,14 @@ baseline_text.each_line.with_index(1) do |line, lineno|
   l = line.sub(/#.*/, "").strip
   next if l.empty?
   key, val = l.split(/\s+/, 2)
-  abort "arch-kpi: invalid baseline line #{lineno} in #{BASELINE_PATH}: #{line.strip}" if val.nil?
-  baseline[key] = Integer(val)
+  abort "arch-kpi: invalid baseline line #{lineno} in #{BASELINE_PATH}: #{line.strip}" if val.nil? || !val.match?(/\A\d+\z/)
+  baseline[key] = val.to_i
 end
 
 regressions = []
 improvements = []
 
-KPIS.each do |k|
+gated_kpis.each do |k|
   key = k[:key]
   cur = measured[key]
   base = baseline[key]
@@ -395,11 +407,17 @@ if report
   KPIS.each do |k|
     key = k[:key]
     cur = measured[key]
-    base = baseline[key] || 0
-    delta = cur - base
-    ds = delta.zero? ? "0" : format("%+d", delta)
     top = per_file[key].first(3).map { |f, n| "#{f}:#{n}" }.join(", ")
-    puts format("%-18s %7d %7d %7s  %s", key, cur, base, ds, top)
+    if k[:report_only]
+      puts format("%-18s %7d %7s %7s  %s", key, cur, "report", "-", top)
+    elsif baseline[key].nil?
+      puts format("%-18s %7d %7s %7s  %s", key, cur, "missing", "-", top)
+    else
+      base = baseline[key]
+      delta = cur - base
+      ds = delta.zero? ? "0" : format("%+d", delta)
+      puts format("%-18s %7d %7d %7s  %s", key, cur, base, ds, top)
+    end
   end
 end
 
@@ -407,7 +425,7 @@ improvements.each { |m| warn "arch-kpi: improved #{m} (tighten #{BASELINE_PATH})
 regressions.each { |m| warn "arch-kpi: FAIL #{m}" }
 
 if regressions.empty?
-  puts "arch-kpi-check: pass (#{KPIS.size} KPIs within ceiling)" unless report || quiet
+  puts "arch-kpi-check: pass (#{gated_kpis.size} KPIs within ceiling, #{report_only_keys.size} report-only)" unless report || quiet
   exit 0
 else
   exit 1

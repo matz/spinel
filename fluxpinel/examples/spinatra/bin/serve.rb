@@ -7,7 +7,10 @@
 # build.
 
 require_relative "../lib/spinatra/main"
+require_relative "../lib/spinatra/erb"
 
+# the templates are in the directory views beside the app
+Spinatra::Base.views = File.join(File.dirname(ARGV[0]), "views")
 load ARGV[0]
 
 File.foreach(ARGV[1]) do |line|

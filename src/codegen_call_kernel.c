@@ -186,6 +186,7 @@ static int emit_kconv_obj_nil(Compiler *c, int arg, int ci, const char *m1, cons
   int mi = cplan_implied_target(c, host, arg, ci, m1, 0, &ml), d = ml.def_class;
   if (mi < 0 && m2) { m1 = m2; mi = cplan_implied_target(c, host, arg, ci, m2, 0, &ml); d = ml.def_class; }
   if (mi < 0 || !repr_of(c, arg).may_nil) return 0;
+  if (cplan_conv_by_hook(c, host, arg, ci, m1)) return 0;
   /* a method with a parameter is called by the runtime's hook, which fills its
      defaults or raises; the shortcut would call it with none */
   if (c->scopes[mi].nparams != 0 || kconv_cond_made(c, mi)) return 0;
@@ -672,7 +673,8 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
          for an answer that is no Array and tries to_a for nil; and a method
          with a parameter is called by the runtime's hook, which fills its
          defaults or raises CRuby's ArgumentError for one it cannot fill */
-      if (!ty_is_array((TyKind)c->scopes[ami].ret) || c->scopes[ami].nparams != 0 || kconv_cond_made(c, ami)) {
+      if (!ty_is_array((TyKind)c->scopes[ami].ret) || c->scopes[ami].nparams != 0 || kconv_cond_made(c, ami) ||
+          cplan_conv_by_hook(c, id, av[0], acid, anm)) {
         buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")");
         return 1;
       }
@@ -737,7 +739,7 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
       int hci = ty_object_class(at);
       MethodLookup hml = { .def_class = -1 };
       int hmi = cplan_implied_target(c, id, av[0], hci, "to_hash", 0, &hml), hdef = hml.def_class;
-      if (cplan_hash_conv_at_run(c, hmi)) {
+      if (cplan_hash_conv_at_run(c, hmi) || cplan_conv_by_hook(c, id, av[0], hci, "to_hash")) {
         buf_puts(b, "sp_kernel_hash("); emit_boxed(c, av[0], b); buf_puts(b, ")");
         return 1;
       }

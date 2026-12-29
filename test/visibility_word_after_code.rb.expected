@@ -1,0 +1,6 @@
+[1, 2, 3, 4]
+"NoMethodError: private method 'm' called for an instance of Hooked"
+"NoMethodError: private method 'm' called for an instance of Named"
+"NoMethodError: private method 'm' called for an instance of Built"
+"NoMethodError: private method 'm' called for an instance of Split"
+"NoMethodError: private method 'm' called for an instance of Quiet"

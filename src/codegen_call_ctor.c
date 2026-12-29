@@ -1531,83 +1531,6 @@ static int emit_struct_mixed_splat_new(Compiler *c, ClassInfo *cls, const int *a
   return 1;
 }
 
-/* Can `initialize` (scope initm) take this call: the positional count within
-   its required..required+optional range (or any, with a rest), every literal
-   keyword one it names (or a **rest), and every required keyword supplied
-   (or a **splat that might supply it)? Read off the def's own parameter
-   lists, which say which of pnames are keywords. A `*splat` has a run-time
-   length: the positionals beside it only bound the count from above, and the
-   layout checks the rest when the call runs. */
-int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
-  const NodeTable *nt = c->nt;
-  Scope *sc = &c->scopes[initm];
-  ScopeParams sp = repr_scope_params(c, initm);
-  int pn = sc->def_node >= 0 ? nt_ref(nt, sc->def_node, "parameters") : -1;
-  int nreq = sp.nreq, nopt = sp.nopt, npost = sp.npost, nkw = sp.nkw;
-  const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", NULL) : NULL;
-  int has_rest = sp.has_rest, has_kwrest = sp.has_kwrest;
-  int npos = 0, kwsplat = 0, kwh = -1, psplat = 0;
-  for (int a = 0; a < argc; a++) {
-    NodeKind k = nt_kind(nt, argv[a]);
-    if (k == NK_KeywordHashNode) kwh = argv[a];
-    else if (k == NK_BlockArgumentNode) continue;
-    else if (k == NK_SplatNode) psplat = 1;
-    else npos++;
-  }
-  /* No keywords taken: literal keywords are one more positional, a Hash */
-  if (kwh >= 0 && nkw == 0 && !has_kwrest) {
-    int ne0 = 0; const int *els0 = nt_arr(nt, kwh, "elements", &ne0);
-    int lit = ne0 > 0;
-    for (int e = 0; e < ne0 && lit; e++) lit = nt_kind(nt, els0[e]) != NK_AssocSplatNode;
-    if (lit) {
-      npos++;
-      if (!psplat && npos < nreq + npost) return 0;
-      return has_rest || npos <= nreq + npost + nopt;
-    }
-    /* Only `**` spreads: a non-empty hash is one more positional, a Hash
-       (`k.new(**h)` into `def initialize(opts)`), an empty one none, as a
-       direct call binds it; the layout gathers the count at run time
-       (kwh_gathers) and raises for the count that does not fit. */
-    if (kwh_only_spreads(nt, kwh)) {
-      if (!psplat && npos + 1 < nreq + npost) return 0;
-      return has_rest || npos <= nreq + npost + nopt;
-    }
-  }
-  if (!psplat && npos < nreq + npost) return 0;
-  if (!has_rest && npos > nreq + npost + nopt) return 0;
-  int ne = 0;
-  const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &ne) : NULL;
-  for (int e = 0; e < ne; e++) {
-    if (nt_kind(nt, els[e]) == NK_AssocSplatNode) { kwsplat = 1; continue; }
-    int key = nt_ref(nt, els[e], "key");
-    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-    if (!kn) return 0;
-    int known = has_kwrest;
-    for (int i = 0; i < nkw && !known; i++) {
-      const char *pn2 = nt_str(nt, kws[i], "name");
-      if (pn2 && sp_streq(pn2, kn)) known = 1;
-    }
-    if (!known) return 0;
-  }
-  if (!kwsplat)
-    for (int i = 0; i < nkw; i++) {
-      if (nt_kind(nt, kws[i]) != NK_RequiredKeywordParameterNode) continue;
-      const char *pn2 = nt_str(nt, kws[i], "name");
-      int given = 0;
-      for (int e = 0; e < ne && !given; e++) {
-        int key = nt_ref(nt, els[e], "key");
-        const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
-        if (kn && pn2 && sp_streq(kn, pn2)) given = 1;
-      }
-      if (!given) return 0;
-    }
-  /* No keywords taken: only a `**h` that turns out empty can reach it, which
-     the static layout already handles (an empty splat adds nothing). A
-     literal keyword there was rejected above as unknown (#4849). */
-  if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
-  return 1;
-}
-
 /* `klass.new(..., k: v)` on a class known only at run time, the receiver a
    Class value (boxed = 0) or a boxed value (boxed = 1). One arm per class
    whose initialize takes this call's shape, the arguments laid out as a call
@@ -3203,7 +3126,7 @@ static void emit_ctor_arg_push(Compiler *c, int arg, int tsa, Buf *b) {
 }
 
 int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
-  const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";
+  const char *nm = comp_index_ctor(c, id) ? "[]" : "new";
   if (comp_class_is_module(c, &c->classes[ci])) return 0;
   int missing = comp_ary_root(c, ci) >= 0 && cplan_sg_cm_absent_at(c, id, ci, nm, 0) == 2;
   if (!missing && cplan_cmethod_visible(c, id, ci, nm)) return 0;
@@ -4149,7 +4072,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
                nt_str_len(nt, k2, "value") == klen && !memcmp(nt_str(nt, k2, "value"), kn, klen);
       }
       if (seen) continue;
-      if (data_words && (nul || !sym_name_plain(kn))) plain = 0;
+      if (data_words && (nul || !sp_sym_simple_text_p(kn))) plain = 0;
       unames[nunk] = kn;
       ulens[nunk] = klen;
       /* (a Struct's message is a C string in CRuby: it ends at the NUL) */
@@ -4795,45 +4718,6 @@ void emit_spliced_block_fresh_locals(Compiler *c, int blk, Buf *b, int indent) {
   for (int li = 0; li < nloc; li++)
     if (subtree_has_param_named_pub(c, params, locs[li])) emit_param_cell_fresh(c, blk, locs[li], b, indent);
   emit_block_fresh_locals(c, blk, b, indent);
-}
-
-/* The reopening of builtin exception class ci (`class KeyError; def
-   initialize(msg = "no key") super("wrapped: " + msg) end`) defining its
-   own initialize that call id runs: the index of that method, or -1. */
-int exc_reopen_initialize(Compiler *c, int id, int ci) {
-  if (!class_is_exc_reopen(c, ci)) return -1;
-  int mi = cplan_hook_target(c, id, ci, "initialize", NULL);
-  return (mi >= 0 && c->scopes[mi].class_id == ci && c->scopes[mi].reachable) ? mi : -1;
-}
-
-/* The initialize a program's reopening gives an exception built as the
-   builtin class named cn: its own reopening's, else the nearest one above it
-   (ArgumentError.new under a reopened StandardError#initialize), or -1. */
-int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv) {
-  int rci = comp_builtin_class_named(c, cn);
-  int rim = rci >= 0 ? exc_reopen_initialize(c, id, rci) : -1;
-  if (rim >= 0) return rim;
-  /* the SystemCallError family builds its errno message first and runs the
-     reopening above on that (syserr_reinit_initialize) */
-  if (is_syserr_family_name(cn)) return -1;
-  /* The reopening above gets the arguments as its own initialize takes them,
-     which is the message alone. A class whose own initialize takes more
-     (NameError's name, KeyError's key: and receiver:, SystemExit's status)
-     reads them natively and then calls super with the message: with more than
-     a message, or a splat or keywords, the native arms keep the call and the
-     reopening is left out, as before it was looked for. */
-  const NodeTable *nt = c->nt;
-  if (argc > 1 || exc_init_takes_own_args(cn)) return -1;
-  for (int i = 0; i < argc; i++) {
-    NodeKind k = nt_kind(nt, argv[i]);
-    if (k == NK_KeywordHashNode || k == NK_SplatNode) return -1;
-  }
-  int mi = exc_reopen_initialize_above(c, cn, 0, -1);
-  /* a yielding initialize has no function of its own: emit_exc_reopen_construct_as
-     calls its proc-form clone. One without a clone would name a function that
-     is not emitted: such a call keeps the native construction, as before the
-     reopening was looked for */
-  return mi >= 0 && (!c->scopes[mi].yields || scope_proc_form_of(c, mi) >= 0) ? mi : -1;
 }
 
 /* Shared lookup for a reopened ancestor `initialize` wrapped around a native
@@ -6923,7 +6807,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
 
 int emit_class_new_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);

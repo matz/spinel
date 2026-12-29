@@ -1,0 +1,8 @@
+{field: "gloss"}
+{x: 1, y: 2, z: 0}
+{a: 1}
+{b: 2}
+{"field" => "gloss"}
+{x: 10, y: 20, z: 0}
+{1 => :a}
+[{field: "a", sense: 1}, {x: 3, y: 4, z: 0}]

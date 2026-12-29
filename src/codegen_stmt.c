@@ -329,7 +329,8 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_puts(b, "));\n");
   }
   else if (ty_is_object(t) && (obj_root_display_reached(c, arg, ty_object_class(t), 0) >= 0 ||
-                               class_is_blank_slate(c, ty_object_class(t)))) {
+                               class_is_blank_slate(c, ty_object_class(t)) ||
+                               display_builtin_owner_above(c, ty_object_class(t), 0))) {
     /* a reopened Object's to_s: the boxed render, whose arm calls it (or a
        builtin parent's to_s ahead of it, `class E < StandardError`), and
        which raises for a blank slate without one */
@@ -695,23 +696,8 @@ static void emit_p_matchdata(Compiler *c, int call_id, int arg, Buf *b, int inde
   free(md_pre.p); free(md_expr.p); free(nil_pre.p); free(nil_expr.p);
 }
 
-/* `p` of a Range (including string-endpoint range literals). */
+/* `p` of an Integer Range (one with String ends is a TY_STR_RANGE: emit_p_direct_or_handle). */
 static void emit_p_range(Compiler *c, int arg, Buf *b) {
-  /* A string-endpoint range has no int sp_Range value; inspect its literal
-     endpoints directly (each String quoted), e.g. `"a".."c"`. */
-  int rn = nt_paren_single(c->nt, arg);
-  if (rn >= 0 && nt_kind(c->nt, rn) == NK_RangeNode) {
-    int lo = nt_ref(c->nt, rn, "left"), hi = nt_ref(c->nt, rn, "right");
-    if (lo >= 0 && hi >= 0 && repr_of(c, lo).as_ty == TY_STRING && repr_of(c, hi).as_ty == TY_STRING) {
-      int excl = nt_range_excl(c->nt, rn);
-      buf_puts(b, "sp_puts_line(sp_sprintf(\"%s");
-      buf_puts(b, excl ? "..." : "..");
-      buf_puts(b, "%s\", sp_str_inspect("); emit_expr(c, lo, b);
-      buf_puts(b, "), sp_str_inspect("); emit_expr(c, hi, b);
-      buf_puts(b, ")));\n");
-      return;
-    }
-  }
   int tv = ++g_tmp;
   buf_printf(b, "{ sp_Range _t%d = ", tv); emit_expr(c, arg, b);
   buf_printf(b, "; sp_puts_line(sp_Range_inspect(&_t%d)); }\n", tv);
@@ -5755,7 +5741,10 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
   int tcid = pk;
   int is_mod = tcid >= 0 ? comp_class_is_module(c, &c->classes[tcid]) : is_builtin_module_name(cn);
   int mod_id = is_mod ? (tcid >= 0 ? tcid : elab_module_named(c, cn)) : -1;
-  if (tcid >= 0 && (cid == tcid || is_descendant(c, cid, tcid))) {
+  if (tcid >= 0 && (cid == tcid || is_descendant(c, cid, tcid) ||
+                    /* (a Lazy is an Enumerator, which is no parent of it in the class table) */
+                    (reopened_builtin_chain_id(c, tcid) == builtin_class_id("Enumerator") &&
+                     nested_enumerator_class_super(c, class_chain_root(c, cid))))) {
     emit_obj_live(c, pt, t, b);
     return 1;
   }
@@ -6362,6 +6351,8 @@ static int emit_pm_cond_const(Compiler *c, PmCx *px, int pat, NodeKind pk, int t
     return 1;
   }
   const char *ra = resolve_class_alias(c, cn2);
+  /* (one that shares its name with another body's, or a path to one, names its class by the node) */
+  if (!ra) ra = const_node_builtin_name(c, pat);
   int aliased = ra && !sp_streq(ra, cn2);
   if (ra) cn2 = ra;
   if (emit_when_class_cmethod_eq(c, pat, t, pt, px ? px->elem_ty : TY_UNKNOWN, b)) return 1;
@@ -6398,6 +6389,9 @@ static int emit_pm_cond_const(Compiler *c, PmCx *px, int pat, NodeKind pk, int t
     buf_printf(b, "(_t%d && %s_t%d->unbound)", t, sp_streq(cn2, "UnboundMethod") ? "" : "!", t);
     return 1;
   }
+  const char *fld = pt == TY_ENUMERATOR && (pcls < 0 || class_is_builtin_class_reopen(c, pcls))
+                      ? builtin_enumerator_flag_field(pcls >= 0 ? class_ruby_name(c, pcls) : cn2) : NULL;
+  if (fld) { buf_printf(b, "(_t%d && _t%d->%s)", t, t, fld); return 1; }
   int yes = ty_matches_class(c, pt, cn2, pcls, 0);
   int nilyes = ty_matches_class(c, TY_NIL, cn2, pcls, 0), asks = nil_class_test_asks(c, cn2, pcls, 0);
   if ((t == g_pm_sentinel_t || ty_null_is_nil(pt) || pt == TY_SYMBOL || pt == TY_TIME) &&
@@ -18318,7 +18312,7 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
      typed as the Struct was rewritten to (`t[:x]` -> `t.x =`) */
   if (recv < 0 || an < 1 || an > 2) return 0;
   if (vis_only) {
-    if (nt_ignore_visibility(nt, call)) return 0;
+    if (comp_ignore_visibility(c, call)) return 0;
     int ci = cplan_visibility_class(c, call, -1);
     if (ci < 0 || cplan_has_method_missing(c, call, ci, 0)) return 0;
   }
@@ -21068,7 +21062,7 @@ static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, con
     int mbx = mbk >= 0 && nt_kind(nt, mbk) == NK_BlockArgumentNode ? nt_ref(nt, mbk, "expression") : -1;
     if (mbx >= 0) {
       emit_indent(b, indent); buf_puts(b, "(void)sp_poly_blk_conv("); emit_boxed(c, mbx, b);
-      buf_printf(b, ", %d);\n", kw_splat_user_may_convert(c));
+      buf_puts(b, ");\n");
     }
     emit_indent(b, indent);
     if (is_prepend_name(nm) && nt_int(nt, id, "mixin_on_main", 0))
@@ -21147,7 +21141,7 @@ static int emit_call_stmt_nil_guard(Compiler *c, int id, Buf *b, int indent, con
 static int emit_call_stmt_attr_writer_direct(Compiler *c, int id, int recv, TyKind rt, const char *base,
                                              int an, const int *argv, Buf *b, int indent, const NodeTable *nt) {
   Buf vb = {0};
-  if (emit_buf_stmt(b, indent, NULL, &vb, emit_vis_refusal(c, id, &vb))) return 1;
+  if (emit_buf_stmt(b, indent, NULL, &vb, emit_vis_refusal(c, id, &vb) || emit_attr_count_refusal(c, id, recv, an, argv, 1, &vb))) return 1;
   if (an < 1) return 0;
   emit_protected_self_closed_ahead(c, id, g_pre ? g_pre : b, g_pre ? g_indent : indent);
   int rc = ty_object_class(rt);

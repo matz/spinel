@@ -879,6 +879,7 @@ static int fx_record_responds(sp_RbVal r, const char *name);
 static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out);
 static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static double fx_time_interval(sp_RbVal v, int inf_ok);
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
 static void fx_recv_size_attach(sp_Enumerator *e);
 static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized);
@@ -891,6 +892,11 @@ static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, 
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
 static int fx_slice_enum(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);
+static int fx_is_slice_enum(sp_RbVal r);
+static int fx_slice_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
+static int fx_reenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
+static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv);
+static sp_RbVal fx_slice_collect_step(void *ctx, int argc, sp_RbVal *argv);
 static int fx_toenum_size(sp_RbVal r, sp_RbVal *out);
 static void fx_regroup_size_attach(sp_Enumerator *res, sp_Enumerator *src, sp_int n, int cons);
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
@@ -1084,6 +1090,7 @@ static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal
                                 sp_RbVal *out);
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out, int bound);
+static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv);
 static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;
@@ -1293,6 +1300,7 @@ static int fx_range_class(const FxClass *k, const char *name, int argc, sp_RbVal
 static const char *fx_eval_source_name(const FxFrame *f);   /* walk.c */
 static const char *fx_eval_source_name_top(void);
 static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
+static sp_RbVal fx_for_step(void *ctx, int argc, sp_RbVal *argv);   /* walk.c */
 static sp_RbVal fx_eval_string(FxFrame *f, int argc, sp_RbVal *argv);   /* load.c */
 /* refinements (walk.c) */
 static int fx_refine(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,

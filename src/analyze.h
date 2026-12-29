@@ -339,6 +339,7 @@ extern int g_dump_load_record;   /* --dump-load-record */
    end of the load phase. */
 enum { ELAB_NO, ELAB_YES, ELAB_UNKNOWN };
 int elab_const_may_fall_out(Compiler *c, int node, int *inner, int *outer, int *inner_w, int *outer_w);
+const ANameHash *elab_const_fallout_names(Compiler *c);
 /* (an answer of the method lookups that read an undef: the lookup stops
    there, the name is undefined: elab_main_singleton_at) */
 enum { ELAB_STOP = 3 };
@@ -609,9 +610,6 @@ int elab_name_has_multi(const Compiler *c, const char *name);
 /* Is a version of `name`, on any class, an alias (yes where nothing is recorded)? */
 int elab_name_aliased(Compiler *c, const char *name);
 int elab_chain_has_unplaced(Compiler *c, int cls, const char *name);
-int elab_class_has_explicit_super(const Compiler *c, int cls);
-int elab_class_super_resolved(Compiler *c, int cls);
-int elab_super_is_unreopened_core(Compiler *c, int cls);
 typedef struct { char **v; int n, cap; char **cb; int ncb, ccb; } ElabMade;   /* the names class-body macros made, sorted */
 void elab_made_add(ElabMade *m, const char *name);
 int elab_made_has(const ElabMade *m, const char *name);
@@ -699,7 +697,7 @@ int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding 
 /* ...the class side's (elab_next_forwarding hands both sides) */
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out);
-int elab_only_inherited_words(Compiler *c, int cls, const char *name);
+int elab_only_inherited_words(Compiler *c, int cls, int sg, const char *name);
 /* ...and whether a word that always runs, in the body that makes the class (no query comes before it), and changes
    the inherited visibility left cls an entry of its own for the
    name (`private :m` in a subclass), which no later remove or undef took away: ELAB_YES or ELAB_NO; ELAB_UNKNOWN where
@@ -857,6 +855,9 @@ int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint
 /* ...or may a mixin after p bring one? stop: the removal in force at p */
 int elab_mixin_brings_after(Compiler *c, int cls, const char *name, const LrDef *stop, LoadPoint p);
 int elab_instance_has(Compiler *c, int cls, const char *name);   /* has cls the instance method, for certain, from the first statement an instance of it may exist? */
+/* Is there one answer to the lookup of instance method `name` on cls, a method (has) or none (!has), with one visibility,
+   from the first statement an instance of cls may exist at on? 0 where the record cannot tell */
+int elab_instance_settled(Compiler *c, int cls, const char *name, int has);
 /* May a visibility word, an undef or a remove_method change instance method `name`: on every class (ELAB_RESTRICTED), on
    some, which elab_method_restricted answers by class (ELAB_RESTRICTED_SOME), or on none (0)? *cond (*ncond of them, the
    caller's to free) lists the calls that do on every class where their receiver may be a class or a module
@@ -1064,6 +1065,9 @@ int elab_body_def(Compiler *c, int node);
    class and side it defines on in *cls and *sg; -1 where the record holds it
    as no version */
 int elab_body_call_version(Compiler *c, int call, int *cls, int *sg);
+/* Does the tree bar definer call `call` in a method body from ever being a version (lr_bform_bars)? A walk's answer is
+   the finished record's, unlike elab_body_call_version's, which holds none until the walk has recorded the call. */
+int elab_body_call_never_version(Compiler *c, int call);
 /* All target classes (in tgts[0..cap)) where method-body definer/remove/undef
    `call` holds a recorded body version; sets *sg and returns target count. */
 int elab_body_call_targets(Compiler *c, int call, int *tgts, int cap, int *sg);
@@ -1375,6 +1379,11 @@ int elab_version_met(Compiler *c, int cls, int sg, const char *name, int def);
    them? Then the chain the record holds at
    the load's end (elab_chain_versions) is the one a call after p meets. */
 int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint p);
+/* Is v, the one version of cls's chain for `name`, live there from the first
+   statement an object of cls may exist at, with the chain still from then on?
+   No call on an object meets the chain without it. 0 where the record cannot
+   tell. */
+int elab_version_before_objects(Compiler *c, int cls, const char *name, const LrDef *v);
 /* the versions of cls's method `name` (singleton when sg) in the histories
    of cls's chain as the record holds it at the load's end, nearest history
    first (prepends, own, includes, then the superclass's; where a
@@ -1436,6 +1445,16 @@ int elab_closed_early(Compiler *c, int cls, const char *name);
    of cls, or of a class below it, or the class object of one, may already exist? 1 too where the record places one
    nowhere. */
 int elab_closing_words_late(Compiler *c, int k, const char *name, int cls);
+/* Does class or module cls's own history of `name` (a def, a word, an undef, a removal) hold an entry that may run at
+   or after point from, or one the record places nowhere? 1 too where the record cannot answer. */
+int elab_own_changes_after(Compiler *c, int cls, const char *name, LoadPoint from);
+/* Does class or module cls's own history of `name`, its singleton side's for sg, hold an entry (1 too where the record
+   cannot answer)? */
+int elab_own_has(Compiler *c, int cls, const char *name, int sg);
+/* The number of entries of class or module cls's own history of `name`, each placed, under no condition and not in a
+   body; *late the node of the one that runs after point from (-1 for none). -1 where the record cannot answer, an
+   entry is not so, or more than one runs after from. */
+int elab_own_entries(Compiler *c, int cls, const char *name, LoadPoint from, int *late);
 /* Is stmt a statement of the body that made class cls, with none ahead of it there that runs a call? */
 int class_body_starts_to(Compiler *c, int cls, int stmt);
 /* A direct definition in the class's original body, before the header
@@ -2188,6 +2207,7 @@ int poly_blockless_walk_enum_name(const char *name);
    boundary. Valid only after analyze_program has settled the marking. */
 int nn_bigint_can_be_nil(const NodeTable *nt, int v);
 int nullable_int_value(Compiler *c, int id);
+int box_nullable_arg(Compiler *c, int v);
 /* Same as nullable_int_value, except when id == builtin_call the program's
    methods and readers of the name are not targets (used by poly dispatch
    builtin arms re-entering the call node). Pass -1 for normal queries. */
@@ -2381,6 +2401,8 @@ int face_active(void);
 /* how many codegen views are open (codegen_view.c): a view pins nodes'
    types while an arm is emitted, 0 outside the emission */
 int view_depth(void);
+const char *view_swap_target(Compiler *c, int node, int include_index_ctor);
+const char *view_swap_name(Compiler *c, int node);
 void an_face_push(int node, TyKind kind);
 void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range subclass instance as its Range) */
 void an_face_pop(void);
@@ -2545,6 +2567,7 @@ int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, con
 int ie_implicit_self_class(Compiler *c, int id);
 int ie_caller_class_value(Compiler *c, int id);
 int ie_mixed_class_target(Compiler *c, int id);
+int ie_on_main(Compiler *c, int call);   /* an instance_exec or instance_eval whose block runs on main, written at main? */
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
 typedef struct { int *snapshot; int poly_else; } IeBody;
@@ -2651,6 +2674,7 @@ int class_value_escapes(Compiler *c, int cid);
 int class_value_escapes_used_infer(void);
 
 int a_block_is_lifted(Compiler *c, int id);
+int a_block_taken_by_class_switch(Compiler *c, int id);   /* (analyze_capture.c) */
 int an_adjacent_predicate_mode(Compiler *c, int id);
 
 /* The parameter of Struct/Data initialize scope `s` that a bare `super`
@@ -2766,6 +2790,7 @@ int oa_args_plain(const NodeTable *nt, int id);
 int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth);
 int file_stat_nil_call(Compiler *c, int v);
 int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc);
+int dsend_env_mode(void);
 
 /* Analyzer queries shared with codegen (analyze*.c) */
 const int *comp_parent_map(Compiler *c);

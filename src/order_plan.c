@@ -177,7 +177,7 @@ static int oplist_of(const Compiler *c, int owner, OpList *l) {
     case NK_CallNode:
       l->kind = OPL_CALL;
       oplist_push(l, nt_ref(nt, owner, "receiver"));
-      if (nt_safe_nav(nt, owner)) l->guard = OPG_AFTER_RECV;
+      if (comp_safe_nav(c, owner)) l->guard = OPG_AFTER_RECV;
       oplist_args(nt, nt_ref(nt, owner, "arguments"), l);
       oplist_block_pass(nt, owner, l);
       return 1;

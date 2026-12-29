@@ -1,0 +1,6 @@
+class Object; def blorp = "obj"; end
+module Q; private def blorp = 1; end
+class K; def self.method_missing(n, *a) = "mm:#{n}"; end
+class Object; extend Q if ARGV.empty?; end
+def f = K.blorp
+p 1

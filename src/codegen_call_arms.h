@@ -292,10 +292,6 @@ int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, in
    none), and whether a call is one CRuby lets reach a private or protected method (self's, a send's) */
 int dedit_site_pending(Compiler *c, int id);
 int emit_dedit_site(Compiler *c, int id, Buf *b);
-/* the call emit_dedit_site emits as a public one's, where the log opened its method (-1 outside that arm): its
-   target is the method itself, which the lookup answers without its visibility, not the plan's entry that tests
-   the declared one */
-extern int g_dedit_open;
 /* may a call of name nm be refused for its visibility on some class (a private or protected declaration, an undef,
    an alias of it)? */
 int dedit_vis_name_closed(Compiler *c, const char *nm);
@@ -312,6 +308,10 @@ void emit_dedit_late(Compiler *c, Buf *b);
 /* The version cells the method_defined? table's guarded rows read, each
    passed to keep: none where the table is not written (ver_cells_settle) */
 void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
+/* The histories whose version cells rows of the method_defined? table read, class and name (-1: main), each passed to
+   read, for their cells to be written: a top-level def's or an undefined name's that some caller may run before, or
+   that only the run decides */
+void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const char *name));
 void emit_scope_parameters_pushes(Compiler *c, int mi, int tr4, Buf *b);
 int refl_im_params_used(Compiler *c);
 int emit_refl_im_params_call(Compiler *c, int id, Buf *b);
@@ -324,8 +324,8 @@ int emit_or_take_back(Compiler *c, int id, Buf *b, int (*fn)(Compiler *, int, Bu
 void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b);
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name, int argc, const int *argv, Buf *b);
 /* Does a value of class k answer call `call`'s `name` by a `class << self`
-   accessor ahead of any class method of the name? And the arms of those
-   classes in the class-tag ternary over the boxed value in _t<tv>. */
+   accessor ahead of any class method of the name? (call_plan.c) And the arms
+   of those classes in the class-tag ternary over the boxed value in _t<tv>. */
 int cls_sg_accessor_owns(Compiler *c, int call, int k, const char *name);
 int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int argc);
 void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int argc, const int *argv, int tv, Buf *b);
@@ -334,12 +334,12 @@ void emit_boxed_cls_sg_first_arms(Compiler *c, int id, const char *name, int arg
 void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h,
                                int blk_tmp, int tr, TyKind ret, int slot_o, Buf *b);
-int cls_value_sg_accessor_any(Compiler *c, const char *name);
+int cls_value_sg_accessor_any(Compiler *c, const char *name);   /* call_plan.c */
 int cls_sg_accessor_name_held(Compiler *c, const char *name);
 int cls_sg_accessor_any_kept(const Compiler *c, const char *name);
 void cls_sg_accessor_any_keep(Compiler *c, const char *name, int ans);
-int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);
-int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);
+int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc);   /* call_plan.c */
+int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv);   /* call_plan.c */
 int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *ktext, const char *name, int argc,
                                   const int *argv, Buf *b);
 void ffi_check_buffer_bounds(Compiler *c, int id, int arg, const char *kind, int off, const char *dir);
@@ -584,7 +584,6 @@ void emit_wrong_count_value(Compiler *c, int id, const char *exp, int given, con
 const char *forwarded_real_proc(int blk0, int blk);
 int is_proc_create(Compiler *c, int id);
 void abi_sig_token(TyKind t, char *out);
-const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt);
 const char *bind_owner_name(Compiler *c, int target);
 int bind_owner_mismatch(Compiler *c, int target, int arg, TyKind ot);
 const char *bind_runtime_check_owner(Compiler *c, int target, int arg, TyKind ot);
@@ -617,6 +616,8 @@ const char *emit_method_thunk(Compiler *c, int mi, int recv_bound, int self_cls,
 int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname, int boxed_src, int self_cls, int *out_min, int *out_max);
 const char *emit_method_dsend_entry(Compiler *c, int mi, int *out_min, int *out_max);
 const char *emit_method_dsend_entry_cls(Compiler *c, int mi, int cls, int *out_min, int *out_max);
+void codegen_call_bind_caches_free(void);
+int method_defaults_yield(Compiler *c, int mi);
 int method_legacy_int_abi(Compiler *c, int mi, int recv_bound, char *out_sig, size_t sigcap, int *out_fixed, int *out_rest, int *out_ret);
 int method_node_recv_class(Compiler *c, int recv, int dflt);
 int method_poly_abi(Compiler *c, int mi, int recv_bound, int *out_fixed, int *out_ret);

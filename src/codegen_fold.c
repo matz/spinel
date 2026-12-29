@@ -6853,7 +6853,8 @@ static void emit_collect_typed_filter_body(Compiler *c, int block, const int *bb
     emit_elem_entry(g_pre, 0, array_kind_ty(rk), rk, "push", "_o");
     buf_printf(g_pre, "(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", tres, k, trecv, ti);
   }
-  else if (p0 && !boxed_cell && !splat_bound) {
+  /* A range yields its original element even if the block reassigns p0. */
+  else if (!range_recv && p0 && !boxed_cell && !splat_bound) {
     if (rk && typed_elem_is_handle(array_kind_ty(rk))) {
       int p0_h = use_shadow ? sh_h : (as_handle || (clv0 && repr_of_slot(c, clv0).handle));
       int p0_poly = !use_shadow && !as_handle && clv0 && clv0->type == TY_POLY;

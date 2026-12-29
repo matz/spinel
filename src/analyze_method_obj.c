@@ -2360,6 +2360,7 @@ static int bam_dyn_class_cmethod(Compiler *c, int id, int recv) {
   /* (an instance variable every store gives one class binds that class's method, method_obj_lookup) */
   int ik = class_ivar_static_ci(c, recv);
   if (ik >= 0 && call_target(c, id, ik, sym, CT_CAPTURE | CT_CMETHOD, NULL) >= 0) return 0;
+  if (is_new_name(sym)) return 1;
   return cplan_any_cmethod_at(c, -1, sym);
 }
 
@@ -3192,6 +3193,8 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     nfwd = BAM_VARIADIC;
   if (p->poly_self && !p->binop && !p->passed && untraced) {
     nfwd = BAM_VARIADIC;
+    /* Class#new forwards the caller's keywords to initialize. */
+    if (!p->imcap && is_new_name(sym)) p->sites_kw = 1;
     /* (a run-time name's arm splats into each candidate of the name, and no splat binds a `...` list's __fwd slots: such
        a name's arm is sized by the sites, keywords too, or the whole program is refused) */
     int arm = !p->imcap && nt_int(nt, id, "dyn_of", -1) >= 0;

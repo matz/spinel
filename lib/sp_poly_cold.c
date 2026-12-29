@@ -11676,8 +11676,9 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
       sp_EnumRunStep step = sp_enum_run_pull(run, &fiber, &cursor, feed, &out);
       if (step != SP_ENUM_RUN_YIELD) { if (step == SP_ENUM_RUN_RETURN) r = out; break; }
       /* a step of several values: a one-parameter block takes the first,
-         any other takes them spread, as a block's parameters bind a yield */
-      if (sp_yielded_packed(pair, out) && blk->arity != 1) {
+         any other takes them spread, as a block's parameters bind a yield
+         (`|x, y = 9|` has arity 1 too; a lambda counts what it is given) */
+      if (sp_yielded_packed(pair, out) && (blk->arity != 1 || blk->lambda_p || blk->param_count > 1)) {
         _sp_proc_poly_ret = sp_box_nil();
         sp_proc_call_spread(blk, sp_poly_is_empty_step(out) ? sp_box_poly_array(sp_PolyArray_new()) : out, 0);
         feed = _sp_proc_poly_ret;
@@ -25437,6 +25438,11 @@ sp_Enumerator *sp_enum_chain_new(sp_RbVal arr) {
 SP_COLD SP_NOINLINE sp_RbVal sp_yielded_first_packed(int pair, sp_RbVal v) {
   if (!sp_yielded_packed(pair, v)) return v;
   return sp_poly_arr_get(v, 0);   /* nil for an empty step */
+}
+SP_COLD SP_NOINLINE sp_bool sp_proc_yield_packed(sp_Proc *p, int pair, sp_RbVal v) {
+  if (!sp_yielded_packed(pair, v)) return FALSE;
+  sp_proc_yield_spread(p, sp_box_poly_array(sp_yielded_args(pair, v)), 1);
+  return TRUE;
 }
 sp_Enumerator *sp_enum_pairs_new(sp_RbVal arr) {
   sp_Enumerator *e = sp_Enumerator_new_from(arr);

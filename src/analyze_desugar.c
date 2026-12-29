@@ -29050,6 +29050,9 @@ static int fwd_build_and_attach_block(Compiler *c, NodeTable *nt, int id, int n0
   nt_node_set_ref(nt, blocknode, "body", body);
   if (anon) nt_node_set_int(nt, blocknode, "fwd_yield", 1);
   else nt_node_set_int(nt, blocknode, "fwd_made", 1);
+  /* (a boxed receiver's step may hold several values, which only the run time knows: `|v|` binds it whole, and the
+     inner call spreads it where the receiver says so) */
+  if (rt == TY_POLY && arity == 1 && !wrap_pair && enum_pair_spread_iter(name)) nt_node_set_int(nt, blocknode, "fwd_step", 1);
   if (!anon && ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode) {
     int sv = nt_clone_subtree(nt, ex);
     if (sv >= 0) nt_node_set_ref(nt, blocknode, "fwd_shape", sv);

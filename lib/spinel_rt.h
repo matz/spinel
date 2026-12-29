@@ -13956,6 +13956,15 @@ static inline sp_RbVal sp_yielded_first(int pair, sp_RbVal v) {
   if (SP_EXPECT(!pair, 1)) return v;
   return sp_yielded_first_packed(pair, v);
 }
+/* A step bound whole. Field by field: the step was just stored as two words,
+   and a copy of the struct reads both at once, which waits for the stores
+   (a third of the time of a loop whose body is one Proc call). */
+static inline sp_RbVal sp_yielded_whole(sp_RbVal v) SP_UNUSED;
+static inline sp_RbVal sp_yielded_whole(sp_RbVal v) {
+  sp_RbVal r;
+  r.tag = v.tag; r.cls_id = v.cls_id; r.v = v.v;
+  return r;
+}
 sp_PolyArray *sp_yielded_args(int pair, sp_RbVal v);
 static int sp_poly_yields_pair(sp_RbVal v) SP_UNUSED;
 static SP_O0_INLINE int sp_poly_yields_pair(sp_RbVal v) {
@@ -15324,6 +15333,10 @@ static SP_O0_INLINE void sp_proc_yield_spread(sp_Proc *p, sp_RbVal arr, int kwpo
   }
   sp_proc_call_spread(p, arr, kwpos);
 }
+/* A forwarded block's step `v`, of a receiver whose steps may pack several
+   values (`pair`): yielded spread, and TRUE, when it packs them. Kept out
+   of the loop that asks, as sp_yielded_first_packed is. */
+sp_bool sp_proc_yield_packed(sp_Proc *p, int pair, sp_RbVal v);
 /* Enumerator#size (CRuby's ary2sv-independent size protocol): a materialized
    enumerator reports its snapshot length; a generator reports its stored size --
    calling it (no args) when it is a Proc and publishing through the boxed-return

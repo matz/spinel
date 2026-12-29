@@ -17107,7 +17107,7 @@ static int emit_poly0_to_a(Compiler *c, int id, const NodeTable *nt, const char 
     }
     else emit_expr(c, recv, &rv);
     if (view)
-      buf_printf(b, "sp_poly_to_a_yielded(%s, %d)", rv.p ? rv.p : "sp_box_nil()", sp_streq(view, "args"));
+      buf_printf(b, "sp_poly_to_a_yielded(%s, %d)", rv.p ? rv.p : "sp_box_nil()", !sp_streq(view, "first"));
     else
       buf_printf(b, "sp_poly_to_a_call(%s)", rv.p);
     free(rv.p);

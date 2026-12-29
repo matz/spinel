@@ -51059,7 +51059,9 @@ void enum_hop_yield_view(Compiler *c, int id, int hop) {
     nt_node_set_ref(nt, pn, "rest", -1);
   }
   else if (lone_req) {
-    nt_node_set_str(nt, hop, "enum_yield_view", "first");
+    /* (uniq keeps the step whole beside the first value its block takes: "step", the values as one Array to the
+       hop, and the emitter binds the first) */
+    nt_node_set_str(nt, hop, "enum_yield_view", sp_streq(nm, "uniq") ? "step" : "first");
     return;
   }
   else return;

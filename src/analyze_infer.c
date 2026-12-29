@@ -14765,9 +14765,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       an_record_poly_builtin(c, id, name);
       return TY_POLY;
     }
-    int odk = ostruct_boxed_delete_call(c, id);
+    int odk = ostruct_boxed_delete_call(c, id, infer_type(c, recv));
     if (odk) return odk == 1 ? TY_POLY : TY_BOOL;
-    if (ostruct_boxed_member_write(c, id)) return TY_POLY;
+    if (ostruct_boxed_member_write(c, id, infer_type(c, recv))) return TY_POLY;
   }
   { TyKind r; if (infer_poly_raw_scalar_call(c, id, recv, blk, name, argc, &r)) return r; }
   { TyKind bt; if (an_bare_type(c, id, name, &bt)) return bt; }

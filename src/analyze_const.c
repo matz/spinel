@@ -1119,7 +1119,7 @@ static int class_presence_at(Compiler *c, int id, int ci, int plain, int program
 }
 static int const_class_presence(Compiler *c, int id, int program) {
   /* (a class test a split made: no instance of a class not yet defined exists) */
-  if (nt_int(c->nt, id, "class_test", 0)) return 0;
+  if (nt_pass_flag(c->nt, id, NT_PF_CLASS_TEST)) return 0;
   NodeKind ik = nt_kind(c->nt, id);
   int ci = nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : -1;
   int plain = 0;
@@ -1629,7 +1629,7 @@ static void bca_walk(Bca *b, int id, int plain) {
   const char *rc = bca_alias_of(b, nt_ref(nt, id, "receiver"));
   if (cn && rc && !str_in(cn, as_written) && !(called && str_in(called, as_written)) && bca_takes(b, id, rc, stmt)) {
     bca_retarget(b, nt_ref(nt, id, "receiver"));
-    if (nt_ref(nt, id, "block") < 0) nt_node_set_int(nt, id, "alias_recv", 1);
+    if (nt_ref(nt, id, "block") < 0) nt_pass_flag_set(nt, id, NT_PF_ALIAS_RECV);
   }
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   if (an == 1 && is_kind_query(cn)) {

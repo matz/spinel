@@ -4134,7 +4134,7 @@ static void emit_const_path_undefined(Compiler *c, int id, Buf *b, Buf *checks, 
       }
     }
   }
-  int pbi = par_idc >= 0 && par_tyc_k == NK_ConstantReadNode && nt_int(nt, par_idc, "cmx_bi", 0);
+  int pbi = par_idc >= 0 && par_tyc_k == NK_ConstantReadNode && nt_pass_flag(nt, par_idc, NT_PF_CMX_BI);
   if (!pbi && !const_ref_is_rescued(c, id) && !const_ref_is_guarded(c, id))
     warn_undefined_constant(c, id, fullname);
   if (nm && par_idc >= 0 && ((!par_nmc && !nt_kind_is_constant(par_tyc_k)) || pbi) &&
@@ -7072,7 +7072,7 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
     Repr rr2 = repr_of(c, right);
     TyKind rt2 = rr2.as_ty;
     /* Range.new through a constant alias: ends a Range cannot hold raise where the call runs, as on a class value */
-    if (nt_int(nt, id, "alias_recv", 0) && (range_end_unheld(c, left) || range_end_unheld(c, right))) {
+    if (nt_pass_flag(nt, id, NT_PF_ALIAS_RECV) && (range_end_unheld(c, left) || range_end_unheld(c, right))) {
       buf_puts(b, "({ ");
       if (left >= 0) { emit_expr_for_effect(c, left, b); buf_puts(b, "; "); }
       if (right >= 0) { emit_expr_for_effect(c, right, b); buf_puts(b, "; "); }

@@ -1,0 +1,7 @@
+[:exit, SystemExit, "exit"]
+[:raise, RuntimeError, ""]
+[:fail, RuntimeError, ""]
+[:abort, SystemExit, "exit"]
+[:throw, ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+"m"
+undefined method 'nothing' for an instance of R

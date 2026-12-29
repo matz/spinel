@@ -988,7 +988,7 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   int r = nt_ref(nt, id, "receiver");
   int nilcls = 0;
   /* (the non-nil arm of a nil split: no choice on the receiver, whose two == may differ in type) */
-  if (nt_int(nt, id, "nil_split_kept", 0) && sp_streq(cplan_call_name(nt, id), "==")) return 0;
+  if (nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT) && sp_streq(cplan_call_name(nt, id), "==")) return 0;
   /* a private or protected method of nil's that is closed to the call (one
      at the top level, on Kernel or on BasicObject too) is no answer for a
      call with an explicit receiver (this one has a variable's): CRuby's
@@ -1145,7 +1145,7 @@ static int onum_nil_program_method(Compiler *c, int id, int *rn, const char **nm
   }
   if (r < 0 || !name || nt_kind(nt, r) != NK_LocalVariableReadNode) return -1;
   /* (the non-nil arm of a nil split, desugar_nilable_object_nil_methods: its receiver is not nil) */
-  if (nt_int(nt, id, "nil_split_kept", 0)) return -1;
+  if (nt_pass_flag(nt, id, NT_PF_NIL_SPLIT_KEPT)) return -1;
   TyKind rt = repr_as_ty(c, r);
   /* (a rewritten call's boxed receiver can have widened past the number
      the copy serves: the copy's container says which it is) */

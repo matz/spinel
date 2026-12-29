@@ -2568,6 +2568,10 @@ spinel: test/reject/class_method_missing_object_extend_prepend_later.rb:8: a cla
 spinel: test/reject/class_method_missing_object_extend_prepend_repeat.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
 == test/reject/class_method_missing_object_extend_prepend_repeat.rb [promote] rc=1
 spinel: test/reject/class_method_missing_object_extend_prepend_repeat.rb:10: a class-side call of `x` with a class-side method_missing, where the `x` of module R, which an extend, where the record cannot tell its order or the method's state at the call, places on the class object's lookup path, may answer first
+== test/reject/class_method_missing_object_extend_private_meets_uncertain.rb [default] rc=1
+spinel: test/reject/class_method_missing_object_extend_private_meets_uncertain.rb:17: a class-side call of `x` with a class-side method_missing, where an extended module's private `x` meets another extended module whose `x` the record cannot tell at the call
+== test/reject/class_method_missing_object_extend_private_meets_uncertain.rb [promote] rc=1
+spinel: test/reject/class_method_missing_object_extend_private_meets_uncertain.rb:17: a class-side call of `x` with a class-side method_missing, where an extended module's private `x` meets another extended module whose `x` the record cannot tell at the call
 == test/reject/class_method_missing_object_extend_protected.rb [default] rc=1
 spinel: test/reject/class_method_missing_object_extend_protected.rb:8: a class-side call of `blorp` with a class-side method_missing, where the protected `blorp` of module Q, which an extend places on the class object's lookup path, may answer first
 == test/reject/class_method_missing_object_extend_protected.rb [promote] rc=1

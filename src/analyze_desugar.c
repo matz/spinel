@@ -67132,6 +67132,16 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
           return 1;
         }
     }
+    /* (a module an extend may place, or whose method may change at the call, may answer before a private one: the
+       record does not read the order of the two extends, so the private one cannot decide the call alone. `extend R;
+       extend Q` with a private R and a Q whose `x` turns public for a while: refused) */
+    if (ext_first < 0 && ext_hides && nmaybe) {
+      char msg[320];
+      snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where an extended module's "
+               "private `%s` meets another extended module whose `%s` the record cannot tell at the call", nm, nm, nm);
+      unsupported_feature_collect(c, id, msg);
+      return 1;
+    }
     if (ext_first < 0 && ext_hides) {
       stop = 1;
       /* (the extend's module sends the call to the hook: the hook must be there at the call, else CRuby raises
@@ -67285,7 +67295,7 @@ static int mm_switch_rewrite(Compiler *c, NodeTable *nt, int id, const int *pare
   cls_fact_same(c, mr, r);
   int mm = mm_call(c, nt, id, mr, nt_str(nt, id, "name"), mm_copy(c, nt, nt_ref(nt, id, "arguments")),
                    mm_copy(c, nt, nt_ref(nt, id, "block")), MM_WHY_NONE);
-  nt_node_set_int(nt, mm, "mm_split", 1);
+  nt_pass_flag_set(nt, mm, NT_PF_MM_SPLIT);
   int p = parent[id];
   /* (the mark is nil until the change runs: `$__spinel_mmswN.equal?(true)`, a bool) */
   int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode"), t = nt_new_node(nt, "TrueNode");
@@ -67296,7 +67306,7 @@ static int mm_switch_rewrite(Compiler *c, NodeTable *nt, int id, const int *pare
   nt_mark_builtin_call(nt, q);
   int ifn = mm_if_call(nt, id, q, mm, id, NULL);
   nt_replace_child(nt, p, id, ifn);
-  nt_node_set_int(nt, id, "mm_split", 1);
+  nt_pass_flag_set(nt, id, NT_PF_MM_SPLIT);
   comp_grow_node_arrays(c);
   comp_stamp_scope_from(c, mark, id);
   return 1;

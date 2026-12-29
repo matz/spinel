@@ -37219,10 +37219,66 @@ static void psb_collect_mapped(Compiler *c, int node, const char *nm, int elems,
   }
   free(jv);
 }
+/* When psb_collect stops at the depth cap on node, return 1 if node can
+   evaluate to a Symbol (or a container of Symbols when elems is nonzero).
+   Literal leaves (lambdas, numbers, strings, booleans, nil) return 0 so deep
+   non-Symbol expressions leave dyn unset. */
+static int psb_cap_may_hold_symbol(Compiler *c, int node, int elems) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, node);
+  if (elems) {
+    if (k == NK_ArrayNode || k == NK_HashNode || k == NK_KeywordHashNode) return 1;
+    TyKind t = node < c->node_cap ? infer_type(c, node) : TY_UNKNOWN;
+    if (ty_is_object(t)) {
+      int ci = ty_object_class(t);
+      while (ci >= 0 && ci < c->nclasses && !c->classes[ci].is_struct) ci = c->classes[ci].parent;
+      if (ci >= 0 && ci < c->nclasses) return 1;
+    }
+  }
+  switch (k) {
+  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode:
+  case NK_GlobalVariableWriteNode: case NK_ClassVariableWriteNode: case NK_ConstantWriteNode:
+  case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
+  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+  case NK_GlobalVariableOrWriteNode: case NK_GlobalVariableAndWriteNode: case NK_GlobalVariableReadNode:
+  case NK_ClassVariableOrWriteNode: case NK_ClassVariableAndWriteNode: case NK_ClassVariableReadNode:
+  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: case NK_ConstantReadNode:
+  case NK_IfNode: case NK_UnlessNode: case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode:
+  case NK_RescueModifierNode: case NK_ElseNode: case NK_ParenthesesNode: case NK_StatementsNode:
+  case NK_OrNode: case NK_AndNode:
+    return 1;
+  case NK_CallNode: {
+    if (elems) return 1;
+    TyKind t = node < c->node_cap ? infer_type(c, node) : TY_UNKNOWN;
+    return t == TY_POLY || t == TY_SYMBOL || t == TY_UNKNOWN;
+  }
+  default:
+    return 0;
+  }
+}
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
-  if (node < 0 || elems < 0 || depth > 12) return;
+  if (node < 0) return;
+  if (elems < 0) { psb_unread(s); return; }
+  NodeKind nk = nt_kind(nt, node);
+  if (nk == NK_SymbolNode) {
+    if (!elems || elems == PS_AT0) psb_add(s, nt_str(nt, node, "value"));   /* (what is no Array, taken apart, is the first part) */
+    return;
+  }
+  if (nk == NK_InterpolatedSymbolNode) {
+    if (!elems && !s->spec) s->dyn = 1;
+    return;
+  }
+  if (nk == NK_YieldNode) {
+    if (!elems) psb_unread(s);
+    return;
+  }
+  if (!elems && (nk == NK_HashNode || nk == NK_KeywordHashNode)) { s->hash = 1; return; }
   if (vo_seen(&s->memo, vo_key_node_sub(node, psb_visit_mode(s, elems)), depth)) return;
+  if (depth > 12) {
+    if (psb_cap_may_hold_symbol(c, node, elems)) psb_unread(s);
+    return;
+  }
   /* a Struct's members, by its to_a, a splat and an index (its each and each_pair yield them) */
   if (elems) {
     TyKind t = infer_type(c, node);
@@ -37236,10 +37292,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
       return;
     }
   }
-  switch (nt_kind(nt, node)) {
-  case NK_SymbolNode:
-    if (!elems || elems == PS_AT0) psb_add(s, nt_str(nt, node, "value"));   /* (what is no Array, taken apart, is the first part) */
-    return;
+  switch (nk) {
   /* a write answers the value it writes: `def m(a) = (x = a.first)` */
   case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode:
   case NK_GlobalVariableWriteNode: case NK_ClassVariableWriteNode: case NK_ConstantWriteNode:
@@ -37263,15 +37316,6 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     return;
   case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode:
     if (elems) psb_collect_literal(c, node, elems, s, depth);
-    else if (nt_kind(nt, node) != NK_ArrayNode) s->hash = 1;
-    return;
-  case NK_InterpolatedSymbolNode:
-    if (!elems && !s->spec) s->dyn = 1;
-    return;
-  /* a method's yield answers what its caller's block does, which the walk does not follow: a Symbol it may
-     hand back is one no literal here names, `def y(v) = yield(v)` of `y(:upcase) { |v| v }` */
-  case NK_YieldNode:
-    if (!elems) psb_unread(s);
     return;
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");

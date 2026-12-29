@@ -13424,8 +13424,12 @@ static int value_handed_on_d(VhoCtx *ctx, int u, int chosen, int depth) {
     /* a condition, a pattern, a `when` or `in` clause's tests */
     if (pk == NK_CaseNode && nt_ref(nt, p, "predicate") == up.node && ctx->is_const &&
         (vho_user_compares(ctx) || !vho_static_when_tests(ctx, p))) return 1;
+    if (pk == NK_WhenNode) {
+      int cs = parent[p];
+      return chosen && cs >= 0 && nt_kind(nt, cs) == NK_CaseNode && nt_ref(nt, cs, "predicate") >= 0;
+    }
     if (pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_CaseNode || pk == NK_CaseMatchNode ||
-        pk == NK_WhenNode || pk == NK_InNode)
+        pk == NK_InNode)
       return 0;
     if (pk == NK_InterpolatedStringNode || pk == NK_InterpolatedSymbolNode ||
         pk == NK_InterpolatedXStringNode || pk == NK_InterpolatedRegularExpressionNode ||

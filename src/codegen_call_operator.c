@@ -2601,6 +2601,8 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       rt != TY_TIME && rt != TY_STR_RANGE &&
       !(rt == TY_STRING && is_add_or_mul(name)) &&
       !((ty_is_array(rt) || rt == TY_POLY_ARRAY) && (is_mul_op(name) || is_minus_op(name)))) {
+    if (rt == TY_POLY && sp_streq(name, "!=") && class_ne_uses_poly_dispatch(c, id) &&
+        emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && poly_binop_reopened_elsewhere(c, id, name) && emit_poly_method_dispatch(c, id, b)) return 1;
     if (rt == TY_POLY && emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) return 1;
     const PolyBinOp *po = find_poly_binop(name);

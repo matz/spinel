@@ -2363,7 +2363,7 @@ int comp_cycle_object(Compiler *c, int recv) {
   if (t == TY_UNKNOWN && obj >= 0) t = infer_type(c, obj);
   if (!ty_is_object(t)) return -1;
   int cid = ty_object_class(t);
-  return comp_ary_root(c, cid) < 0 && comp_enum_reaches(c, cid) ? obj : -1;
+  return comp_ary_root(c, cid) < 0 && (comp_enum_reaches(c, cid) || struct_walks_own_each(c, cid)) ? obj : -1;
 }
 
 void compute_reachable(Compiler *c, int typed) {
@@ -8551,6 +8551,7 @@ static void synth_to_enum_generators(Compiler *c) {
     if (!hit) continue;
     if (each_seeded_only && sp_streq(m->name, "each") &&
         (m->class_id < 0 || (m->class_id != comp_core_class(c, CORE_RANGE) && !an_enum_reaches(c, m->class_id) &&
+                              !struct_walks_own_each(c, m->class_id) &&
                               !an_builtin_root_enum_each(c, m->class_id, "first") &&
                               !(lazy && an_builtin_root_enum_each(c, m->class_id, "lazy"))))) continue;
     char hname[160]; snprintf(hname, sizeof hname, "__to_enum#%s", m->name);
@@ -8583,8 +8584,9 @@ static void synth_to_enum_generators(Compiler *c) {
        which the windows are counted from (enum_source_helper). to_enum(:each)
        itself has no size. */
     if (win) {
-      int sz = windows && ci >= 0 && sp_streq(m, "each") && !c->classes[ci].is_struct ? call_target(c, -1, ci, "size", CT_METHODS, NULL) : -1;
-      if (sz < 0 || c->scopes[sz].nrequired > 0) continue;
+      if (!windows || ci < 0 || !sp_streq(m, "each") || struct_walks_members(c, ci)) continue;
+      int sz = call_target(c, -1, ci, "size", CT_METHODS, NULL);
+      if (sz < 0 ? !c->classes[ci].is_struct : c->scopes[sz].nrequired > 0) continue;   /* (a Struct has one) */
     }
     char hname[160]; snprintf(hname, sizeof hname, range_walk ? "__to_range_walk#%s" :
                               sized ? "__to_sized_enum#%s" : win ? "__to_win_enum#%s" : "__to_enum#%s", m);
@@ -21738,17 +21740,6 @@ static int enum_name_has_versions(Compiler *c, const DemrPass *ctx, const char *
   comp_name_responders_nodep(c, name, 0, &n);
   return n != 0 || ctx->any_undef_or_remove;
 }
-/* May the boxed receiver of call id be an object of class k, a Struct whose #each the program writes, for a method qn that
-   class takes from Enumerable? */
-static int struct_split_arm(Compiler *c, int id, int k, const char *qn, int to_each) {
-  const ClassInfo *ci = &c->classes[k];
-  /* (each_with_index with a block walks the #each itself, in its copy) */
-  if (sp_streq(qn, "each_with_index") && nt_ref(c->nt, id, "block") >= 0) return 0;
-  return ci->is_struct && (ci->instantiated || ci->ctor_reachable) && struct_walks_own_each(c, k) &&
-         (!struct_answers_enum(c, k, qn) || (!to_each && struct_selects_members(c, k, qn))) &&
-         call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) >= 0 &&
-         enum_split_answers(c, id, k, qn) && poly_recv_may_be(c, id, k);
-}
 static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_int(nt, id, "enum_stream_split", 0) || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) ||
@@ -21770,12 +21761,8 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   int subs = demr_root_classes(c, ctx) && (to_each || !enum_copy_takes(nt, id, nm, an));
   /* (to_set is lowered to a Set built from its receiver, which keeps no mark of a test) */
   int late = !sp_streq(qn, "to_set") && core_method_vis("Enumerable", qn, 0, NULL) == 1 && enum_name_has_versions(c, ctx, qn);
-  /* (a Struct whose #each the program writes: the run time reads a boxed one by its members) */
-  int nrec = 0;
-  for (int k = 0; core_method_vis("Enumerable", qn, 0, NULL) == 1 && k < c->nclasses; k++) nrec += struct_split_arm(c, id, k, qn, to_each);
-  if (!range && !subs && !late && !nrec) return 0;
-  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + nrec + 1)), narms = 0;
-  for (int k = 0; nrec && k < c->nclasses; k++) if (struct_split_arm(c, id, k, qn, to_each)) arms[narms++] = k;
+  if (!range && !subs && !late) return 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + 1)), narms = 0;
   /* (a class of the program with a version of the name that may run after its objects are made) */
   for (int k = 0; late && k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];

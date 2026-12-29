@@ -5591,13 +5591,14 @@ static bool sp_entry_visit(const pm_node_t *n, void *data) {
       snprintf(full, sizeof full, "%s%s%s", w->ns, w->ns[0] ? "::" : "", own);
       if (!is_native_class_name(full)) {
         /* builtins/queue.rb's classes stand above a program's own subclass of
-           Queue or SizedQueue: they are reached by the u: fact of its header */
+           Queue or SizedQueue: they are reached by the u: fact of its header
+           (builtins/ostruct.rb's above one of OpenStruct) */
         const char *qb = queue_base_builtin(full);
         if (qb) {
           char thr[64];
           snprintf(thr, sizeof thr, "Thread::%s", qb);
           sp_names_add(w->s, "u:", qb, strlen(qb));
-          sp_names_add(w->s, "u:", thr, strlen(thr));
+          if (strcmp(qb, "OpenStruct")) sp_names_add(w->s, "u:", thr, strlen(thr));
           return false;
         }
         sp_names_add(w->s, "c:", full, strlen(full));   /* created: reached by its constant */
@@ -8096,8 +8097,11 @@ static int sp_graph_boot_load(SpLoadGraph *g, const SpBootLib *b) {
   sp_feature_mark(b->lib);
   int to = sp_load_file(g, b->path);
   *sp_load_flags(g, to) |= SP_FILE_BOOT;
-  if (b->tier == SP_LIB_BUILTIN) *sp_load_flags(g, to) |= SP_FILE_BUILTIN;
-  sp_load_set_tier(g, to, b->tier);
+  /* (builtins/ostruct.rb's class is Ruby as a library's: its method_missing answers calls on the program's objects,
+     which the analysis does not ask a builtin's) */
+  int tier = b->tier == SP_LIB_BUILTIN && !strcmp(b->lib, "builtins/ostruct") ? SP_LIB_LIB : b->tier;
+  if (tier == SP_LIB_BUILTIN) *sp_load_flags(g, to) |= SP_FILE_BUILTIN;
+  sp_load_set_tier(g, to, tier);
   sp_load_edge(&g->edge, &g->nedge, &g->edgecap, 0, 0, 1, b->lib, SP_LOAD_FILE, to);
   g->edge[g->nedge - 1].top = 1;
   return g->nedge - 1;

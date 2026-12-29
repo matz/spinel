@@ -26872,6 +26872,7 @@ static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f
         c->uses_rat_conv || c->uses_c_conv || c->uses_sym_conv)
       buf_puts(b, "  sp_obj_conv_fn = sp_obj_conv_sw;\n");
   }
+  if (comp_queue_base(c, "OpenStruct") >= 0) buf_puts(b, "  sp_ostruct_sub_fn = sp_ostruct_sub_rt;\n");
   if (c->nclasses > 0)            buf_puts(b, "  sp_obj_cls_name_fn = sp_obj_cls_name_rt;\n");
   if (program_has_blank_slate(c)) buf_puts(b, "  sp_blank_slate_fn = sp_blank_slate_rt;\n");   /* #12789 */
   if (f->arysub)                  buf_puts(b, "  sp_bsub_cls_fn = sp_bsub_cls_of;\n");         /* #7449 */
@@ -33616,7 +33617,27 @@ static void emit_program_layouts(Compiler *c, Buf *b) {
   if (c->nclasses > 0) buf_puts(b, "\n");
 }
 
+/* sp_ostruct_sub_fn: the @table of builtins/ostruct.rb's class in an object of a class below it */
+static void emit_ostruct_sub(Compiler *c, Buf *b) {
+  int base = comp_queue_base(c, "OpenStruct");
+  if (base < 0) return;
+  buf_puts(b, "static sp_RbVal sp_ostruct_sub_rt(int cls_id, void *p) {\n  switch (cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k != base && !is_descendant(c, k, base)) continue;
+    int iv = c->classes[k].nivars - 1;
+    while (iv >= 0 && !(comp_ivar_on(&c->classes[k], iv, IVS_INST) && sp_streq(c->classes[k].ivars[iv], "@table"))) iv--;
+    if (iv < 0 || c->classes[k].ivar_types[iv] == TY_UNKNOWN) continue;
+    char fld[320];
+    snprintf(fld, sizeof fld, "((sp_%s *)p)->iv_%s", c->classes[k].c_name, iv_c("table"));
+    buf_printf(b, "    case %d: return ", k);
+    emit_boxed_text(c, c->classes[k].ivar_types[iv], fld, b);
+    buf_puts(b, ";\n");
+  }
+  buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
+}
+
 static void emit_object_prototypes(Compiler *c, Buf *b) {
+  if (comp_queue_base(c, "OpenStruct") >= 0) buf_puts(b, "static sp_RbVal sp_ostruct_sub_rt(int cls_id, void *p);\n");
   /* default-inspect dispatch prototype: bodies call it, the switch itself is
      emitted with the marshal dispatch near the end of the TU. Only user-class
      instances route through it, so a classless program emits neither. */
@@ -33681,6 +33702,7 @@ static void emit_late_hooks(Compiler *c, Buf *hooks) {
   if (!g_ext_init_name) emit_builtin_display_hook(c, hooks);
   emit_super_nomethod_text(c, hooks);
   emit_exc_text_tail(c, hooks);
+  emit_ostruct_sub(c, hooks);
   emit_exc_inspect_tail(c, hooks);
   emit_exc_reinit_dispatch(c, hooks);
   emit_exc_new_dispatch(c, hooks);

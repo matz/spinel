@@ -3419,10 +3419,18 @@ int lr_class_ref_at(Compiler *c, int node, int *core) {
   return ci;
 }
 /* The class superclass reference sc names for class cls: under Queue or SizedQueue, the class of
-   builtins/queue.rb that stands between them */
+   builtins/queue.rb that stands between them; under OpenStruct, which is no core class, that of builtins/ostruct.rb */
 static int lr_super_at(Compiler *c, int cls, int sc) {
   int core = -1, ci = lr_class_ref_at(c, sc, &core);
-  if (ci != LR_UNKNOWN_CLASS || core < 0) return ci;
+  if (ci != LR_UNKNOWN_CLASS) return ci;
+  if (core < 0) {
+    const NodeTable *nt = c->nt;
+    const char *name = nt_is_const_ref_kind(nt_kind(nt, sc)) ? nt_str(nt, sc, "name") : NULL;
+    if (!name || !sp_streq(name, "OpenStruct") || !sp_feature_required("ostruct") ||
+        (nt_kind(nt, sc) == NK_ConstantPathNode && nt_ref(nt, sc, "parent") >= 0)) return ci;
+    int os = comp_queue_base(c, "OpenStruct");
+    return os >= 0 && os != cls ? os : ci;
+  }
   int q = comp_queue_base(c, core_class_name(core));
   return q >= 0 && q != cls ? q : ci;
 }

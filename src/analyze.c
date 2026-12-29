@@ -15373,7 +15373,8 @@ static int pad_unsupplied_params(Compiler *c) {
 }
 
 /* The arguments with a literal `*[a, b]` spread into `a, b` (the first splat
-   only, and not one with a splat inside), written to out[0..cap): the new
+   only, and not one with a splat inside, a `**h` among them, which adds
+   nothing for an empty h), written to out[0..cap): the new
    count, or -1 when nothing spreads. expand_literal_splat_args rewrites a
    call by it, and the class-body class_exec reads its arguments through it,
    so the two bind the same list. */
@@ -15387,11 +15388,15 @@ int literal_splat_spread(const NodeTable *nt, const int *av, int an, int *out, i
   int en = 0;
   const int *ev = nt_arr(nt, inner, "elements", &en);
   for (int j = 0; j < en; j++)
-    if (nt_kind(nt, ev[j]) == NK_SplatNode) return -1;
+    if (nt_kind(nt, ev[j]) == NK_SplatNode || (nt_kind(nt, ev[j]) == NK_KeywordHashNode && nt_hash_has_splat(nt, ev[j]))) return -1;
   if (en > 32 || an - 1 + en > 64 || an - 1 + en > cap) return -1;
   int m = 0;
   for (int j = 0; j < sp_at; j++) out[m++] = av[j];
-  for (int j = 0; j < en; j++) out[m++] = ev[j];
+  /* (a list's own `k: v` is a Hash in it, no keyword of the call: `m(*[k: 1])` is `m({ k: 1 })`) */
+  for (int j = 0; j < en; j++) {
+    if (nt_kind(nt, ev[j]) == NK_KeywordHashNode) nt_node_set_type((NodeTable *)nt, ev[j], "HashNode");
+    out[m++] = ev[j];
+  }
   for (int j = sp_at + 1; j < an; j++) out[m++] = av[j];
   return m;
 }

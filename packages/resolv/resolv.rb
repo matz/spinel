@@ -18,8 +18,7 @@
 #
 # Absent, and so failing to compile when named: reverse lookup (getname,
 # getnames, each_name), DNS record queries (getresource and
-# the Resource classes), Resolv::MDNS, and Resolv::IPv4 / Resolv::IPv6 as
-# objects -- every address here is a String, as Resolv.getaddress answers it.
+# the Resource classes) and Resolv::MDNS. Address lookups return Strings.
 require "socket"
 require "resolv/name"
 
@@ -141,3 +140,5 @@ class Resolv
     end
   end
 end
+
+require "resolv/address"

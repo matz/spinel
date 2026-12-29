@@ -719,7 +719,9 @@ as the positional Hash CRuby hands it. Three forms differ:
 ### Resolv
 
 `require "resolv"` provides `Resolv::DNS::Name` for parsing and comparing
-domain names. Address lookups use the hosts file and the system resolver.
+domain names. `Resolv::IPv4` and `Resolv::IPv6` parse numeric addresses and
+return the reverse DNS name from `to_name`. Address lookups use the hosts
+file and the system resolver.
 DNS record queries such as `getresource` are unsupported.
 
 ### Sockets

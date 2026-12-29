@@ -990,6 +990,7 @@ int respond_to_missing_reaches(Compiler *c, int cls);
    the split keeps (rtm_or, desugar_respond_to_missing), and one reaches cls */
 int respond_to_missing_answers(Compiler *c, int id, int cls);
 int exc_has_nonstring_msg_override(Compiler *c);                 /* call_plan.c */
+int exc_has_nonstring_inspect_override(Compiler *c);             /* call_plan.c */
 int is_fresh_array(Compiler *c, int v);                          /* analyze_pass.c */
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
 int an_is_fresh_array_value(Compiler *c, int node);              /* analyze_pass.c */

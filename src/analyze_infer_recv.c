@@ -1983,7 +1983,11 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       }
       return 1;
     }
-    if (is_text_conversion(name)) { *out = TY_STRING; return 1; }
+    if (is_text_conversion(name)) {
+      /* (a reopened builtin exception's #inspect answers for a subclass, which may be no String) */
+      *out = is_inspect_name(name) && class_is_exc_subclass(c, cid) && exc_has_nonstring_inspect_override(c) ? TY_POLY : TY_STRING;
+      return 1;
+    }
   }
   return 0;
 }

@@ -12127,6 +12127,9 @@ static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, con
       free(a);
       /* (an exception none of the reopenings is above answers the runtime's) */
       if (exc_state_reader(c, id, name, argc) && xt != (sp_streq(name, "cause") ? TY_EXCEPTION : TY_STR_ARRAY)) xt = TY_POLY;
+      if (sp_streq(name, "inspect") && argc == 0 && nt_ref(nt, id, "block") < 0 &&
+          xt != TY_UNKNOWN && (xt != TY_STRING || exc_has_nonstring_inspect_override(c)))
+        xt = TY_POLY;
       *out = xt;
       return 1;
     }
@@ -12149,6 +12152,8 @@ static int infer_exception_call_as(Compiler *c, int id, const NodeTable *nt, con
        out of #message, the query is a union and rides the boxed dispatcher. */
     if ((rt == TY_EXCEPTION || ty_is_object(rt)) && (is_exception_message(name)) &&
         exc_has_nonstring_msg_override(c))
+      { *out = TY_POLY; return 1; }
+    if (sp_streq(name, "inspect") && exc_has_nonstring_inspect_override(c))
       { *out = TY_POLY; return 1; }
     if (sp_streq(name, "message") || sp_streq(name, "to_s") ||
         sp_streq(name, "to_str") || sp_streq(name, "inspect") ||
@@ -17303,7 +17308,7 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
      program's answers no String; a reopening above picked at run time answers either a Ruby override's value or
      that text, kept boxed */
   case BSUP_EXC_TEXT: return super_reaches_exc_text(c, id, 0) ? TY_STRING : TY_UNKNOWN;
-  case BSUP_EXC_REOPEN: return is_exception_message(uname) ? TY_POLY : TY_UNKNOWN;
+  case BSUP_EXC_REOPEN: return (is_exception_message(uname) || is_inspect_name(uname)) ? TY_POLY : TY_UNKNOWN;
   default: return TY_UNKNOWN;
   }
 }

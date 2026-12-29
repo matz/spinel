@@ -19639,6 +19639,12 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
          object is shown leaves the text above it there, the entry's else arm) */
       {
         CplanClassHook lh = cplan_live_hook(c, k, inspect ? "inspect" : "to_s", (CplanClassHook){ mi, def });
+        if (class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, def)) {
+          /* (an exception's own, past the definitions that are never in force) */
+          lh = inspect ? cplan_exc_inspect_hook(c, k) : cplan_exc_text_hook(c, k, 0);
+          if (lh.mi < 0 || class_is_exc_reopen(c, lh.def_class)) continue;
+          if (comp_class_is_module(c, &c->classes[lh.def_class])) lh.def_class = k;
+        }
         if (lh.mi != mi && !c->scopes[lh.mi].yields) { mi = lh.mi; def = lh.def_class; }
       }
       snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", display_self_struct(c, def));
@@ -22798,7 +22804,8 @@ static const char *super_exception_reader(Compiler *c, int id, const char *uname
    nearest builtin ancestor, including any reopening on that class. */
 static void emit_super_exception(Compiler *c, int id, Scope *s, const char *uname, BsuperArm arm, Buf *b) {
   int reopen = arm == BSUP_EXC_REOPEN;
-  int text = !reopen || is_exception_message(uname);
+  int insp = is_inspect_name(uname);
+  int text = !reopen || is_exception_message(uname) || insp;
   int unbox = text && repr_of(c, id).kind != RK_BOXED;
   int xn = 0, pk = -1;
   CplanExcArm *xr = NULL;
@@ -22818,7 +22825,10 @@ static void emit_super_exception(Compiler *c, int id, Scope *s, const char *unam
       buf_puts(b, handle ? "sp_poly_as_strbuf(" : "sp_poly_unbox_s(");
     }
     if (reopen) buf_printf(b, "_xi%d < 0 ? ", pk);
-    buf_printf(b, "%s((sp_Exception *)%s)", super_exception_reader(c, id, uname), g_cg.self.self);
+    if (insp)
+      buf_printf(b, "sp_box_str_new(sp_exc_inspect((void *)%s))", g_cg.self.self);
+    else
+      buf_printf(b, "%s((sp_Exception *)%s)", super_exception_reader(c, id, uname), g_cg.self.self);
     if (reopen) buf_puts(b, " : ");
   }
   else {
@@ -27944,6 +27954,7 @@ static void scan_prologue_features(Compiler *c) {
     for (int k = 0; k < c->nclasses && !polyish; k++)
       if (!c->classes[k].no_instance && comp_ary_root(c, k) >= 0 &&
           !comp_ary_is_str(c, k) && !comp_ary_is_time(c, k) && !comp_ary_is_range(c, k)) polyish = 1;
+    if (!polyish && exc_has_user_inspect(c) && exc_has_nonstring_inspect_override(c)) polyish = 1;
 #undef SP_TT
     g_cgp.tu_poly_values = polyish;
     if (polyish) { g_cgp.emit_sym_rt = 1; g_cgp.emit_class_names = 1; }
@@ -32167,17 +32178,20 @@ static void emit_exc_text_tail(Compiler *c, Buf *b) {
 
 /* sp_user_exc_inspect: the program's #inspect for an exception the runtime or
    a site typed as any exception shows, by the class it carries: a class of the
-   program's own first, then the nearest reopening of a builtin one. An answer
-   that is no String leaves the runtime's text. */
+   program's own first, then the nearest reopening of a builtin one. A value
+   other than String converts through sp_poly_to_s for display while direct
+   #inspect calls return the boxed value through sp_user_exc_inspect_v. */
 static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
   if (!exc_has_user_inspect(c)) return;
   /* (the bytes with their count, for a reader of a NUL among them) */
   buf_puts(b, "static const char *sp_user_exc_inspect_text(sp_RbVal v) {\n"
-              "  const char *s = sp_strface_b_box(v);\n"
-              "  if (!s || !memchr(s, 0, ((sp_String *)v.v.p)->len)) return s;\n"
               "  SP_GC_ROOT_RBVAL(v);\n"
+              "  const char *s = sp_strface_b_box(v);\n"
+              "  if (!s) return sp_poly_to_s(v);\n"
+              "  if (!memchr(s, 0, ((sp_String *)v.v.p)->len)) return s;\n"
               "  return sp_str_from_bytes(s, ((sp_String *)v.v.p)->len);\n}\n"
-              "static const char *sp_user_exc_inspect(sp_Exception *e) {\n"
+              "static int sp_user_exc_inspect_try(sp_Exception *e, sp_RbVal *out) {\n"
+              "  if (!e) return 0;\n"
               "  SP_GC_ROOT(e); const char *cls = e->cls_name;\n");
   for (int i = 0; i < c->nclasses; i++) {
     if (!class_is_exc_subclass(c, i)) continue;
@@ -32189,9 +32203,9 @@ static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
     if (!qn) continue;
     char self[480];
     snprintf(self, sizeof self, "((sp_%s *)e)", c->classes[def].c_name);
-    buf_printf(b, "  if (!strcmp(cls, \"%s\")) return sp_user_exc_inspect_text(", qn);
+    buf_printf(b, "  if (!strcmp(cls, \"%s\")) { *out = ", qn);
     emit_exc_text_call(c, h.mi, self, b);
-    buf_puts(b, ");\n");
+    buf_puts(b, "; return 1; }\n");
   }
   int kept;
   CplanExcArm *xr = cplan_exc_arms(c, -1, "inspect", EXC_TEXT, -1, &kept);
@@ -32199,14 +32213,22 @@ static void emit_exc_inspect_tail(Compiler *c, Buf *b) {
     buf_puts(b, "  { ");
     int pk = emit_exc_reopen_pick_head(c, xr, kept, "cls", b);
     for (int q = 0; q < kept; q++) {
-      buf_printf(b, " if (_xi%d == %d) return sp_user_exc_inspect_text(", pk, q);
+      buf_printf(b, " if (_xi%d == %d) { *out = ", pk, q);
       emit_exc_text_call(c, xr[q].mi, "e", b);
-      buf_puts(b, ");");
+      buf_puts(b, "; return 1; }");
     }
     buf_puts(b, " }\n");
   }
   free(xr);
-  buf_puts(b, "  return NULL;\n}\n");
+  buf_puts(b, "  return 0;\n}\n"
+              "static sp_RbVal sp_user_exc_inspect_v(sp_Exception *e) {\n"
+              "  sp_RbVal v;\n"
+              "  if (sp_user_exc_inspect_try(e, &v)) return v;\n"
+              "  return sp_box_str_new(sp_exc_inspect((void *)e));\n}\n"
+              "static const char *sp_user_exc_inspect(sp_Exception *e) {\n"
+              "  sp_RbVal v;\n"
+              "  if (!sp_user_exc_inspect_try(e, &v)) return NULL;\n"
+              "  return sp_user_exc_inspect_text(v);\n}\n");
 }
 
 /* User exception classes: the class-name to index map a poly dispatch keys them by, and the #message / #to_s override dispatchers (const char * and boxed) (codegen_program's steps, in their order) */
@@ -32336,7 +32358,9 @@ static void emit_user_exc_dispatch(Compiler *c, Buf *b) {
                 "static const char *sp_user_exc_message(sp_Exception *);\n"
                 "static const char *sp_user_exc_to_s(sp_Exception *);\n");
   }
-  if (exc_has_user_inspect(c)) buf_puts(b, "static const char *sp_user_exc_inspect(sp_Exception *);\n");
+  if (exc_has_user_inspect(c))
+    buf_puts(b, "static sp_RbVal sp_user_exc_inspect_v(sp_Exception *);\n"
+                "static const char *sp_user_exc_inspect(sp_Exception *);\n");
   if (exc_has_reopen_initialize(c))
     buf_puts(b, "static void *sp_user_exc_reinit(const char *, const char *, void *);\n"
                 "static void *sp_user_exc_new(const char *, sp_int, const sp_RbVal *);\n");

@@ -1538,6 +1538,8 @@ int elab_main_object_one_entry(Compiler *c, const char *name);
    calls, which the arm reads of the version's visibility cell. Asked once
    per version (LrDef.arm_vis). */
 int elab_version_vis(Compiler *c, const ElabVersion *ev);
+/* Does another version, an undef or a removal end the version of cls's method `name` that node makes? *end is its point. */
+int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 /* The visibility method `name` (a class method when sg) has for call id on class cls by a word of a subclass
    (`public :m`, `public_class_method :m`) that changed the one it inherits: the nearest class on cls's chain with an
    entry of the name holds words alone, which surely run, ahead of the call. That class then has an entry of its own,

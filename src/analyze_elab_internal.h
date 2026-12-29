@@ -664,7 +664,6 @@ int lr_walk(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int depth
 int lr_word_gated(Compiler *c, const LrDef *d);
 int lr_ready(Compiler *c, LoadPoint p);
 int lr_may_not_have_run(Compiler *c, const LrDef *v, LoadPoint p);
-int elab_version_end(Compiler *c, int cls, const char *name, int sg, int node, LoadPoint *end);
 void lr_run_points(Compiler *c);
 int lr_span(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w, const LrDef **out, int cap, int *idle, int every);
 int lr_record_class(Compiler *c, int cls);

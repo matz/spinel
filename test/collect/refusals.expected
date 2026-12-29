@@ -1191,11 +1191,9 @@ spinel: test/reject/class_eval_proc_own_module_new.rb:10: a class_eval given a P
 == test/reject/class_eval_proc_own_module_new.rb [promote] rc=1
 spinel: test/reject/class_eval_proc_own_module_new.rb:10: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_respond_guard_alias_receiver.rb [default] rc=1
-spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:4: warning: uninitialized constant Box::S: defined nowhere in the program (raises NameError when reached)
 spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_respond_guard_alias_receiver.rb [promote] rc=1
-spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:4: warning: uninitialized constant Box::S: defined nowhere in the program (raises NameError when reached)
 spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_respond_guard_attr_receiver.rb [default] rc=1

@@ -4898,10 +4898,17 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
     buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
                   "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
   else if (!kept && done == 0) {
+    enum { LD_NONE = 0, LD_SHL, LD_EACH };
+    static const PolyNameArm k_last_def[] = {
+      {"<<",   LD_SHL,  NULL, 0},
+      {"each", LD_EACH, NULL, 0},
+    };
+    const PolyNameArm *la = POLY_NAME_FIND(k_last_def, name);
+    int lop = la ? la->op : LD_NONE;
     buf_puts(b, " default:");
-    if (sp_streq(name, "<<"))
+    if (lop == LD_SHL)
       buf_printf(b, " (void)sp_poly_shl_builtin_n(_t%d, 0, NULL); break;", tv);
-    else if (!(sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)))
+    else if (!(lop == LD_EACH && emit_enum_copy_miss_raise(c, id, name, tv, b)))
       buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
   }
 }

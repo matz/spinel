@@ -18554,16 +18554,22 @@ static const char *cu_class_root(Compiler *c, int ci) {
   int depth = 0;
   for (int k = ci; k >= 0 && depth++ <= c->nclasses; k = c->classes[k].parent)
     if (c->classes[k].is_native_class) return NULL;
-  /* (the nearest builtin the program reopens: the class itself, or one above it, which class_builtin_parent, asked of
-     the reopening, reads as Object) */
-  depth = 0;
-  for (int k = ci; k >= 0 && depth++ <= c->nclasses; k = c->classes[k].parent)
-    if (c->classes[k].is_builtin_const && c->classes[k].enclosing_class < 0) return c->classes[k].name;
+  const ClassInfo *ri = &c->classes[ci];
+  if (ri->is_builtin_const && ri->enclosing_class < 0) return ri->name;
   /* the builtin class the whole chain stands on (class_builtin_parent), by its row */
   int bid = class_builtin_parent(c, ci), i = 0;
   const BuiltinClass *r = NULL;
   while ((r = builtin_class_at(i++)) && r->id != bid) {}
   return r ? r->name : NULL;
+}
+/* The builtin an instance of ci is under for a version entry's else arm: the nearest one the program reopens, the class
+   itself or one above it, which class_builtin_parent, asked of the reopening, reads as Object; else cu_class_root's. */
+static const char *cu_instance_root(Compiler *c, int ci) {
+  const char *root = cu_class_root(c, ci);
+  if (!root) return NULL;
+  for (int k = ci, depth = 0; k >= 0 && depth++ <= c->nclasses; k = c->classes[k].parent)
+    if (c->classes[k].is_builtin_const && c->classes[k].enclosing_class < 0) return c->classes[k].name;
+  return root;
 }
 /* Does CRuby's arity table hold a row for `name` of the class that owns it
    (Kernel's and BasicObject's public methods are Object's rows; Kernel's
@@ -28101,7 +28107,7 @@ static int cplan_mm_unread(Compiler *c, int id, int cls, int sg, const char *nm)
   return 0;
 }
 static int ver_object_builtin_name_ok(Compiler *c, int cls, const char *name) {
-  const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
+  const char *root = cls >= 0 ? cu_instance_root(c, cls) : NULL, *le, *he;
   int lo, hi;
   if (!name || !root || !is_object_base_name(root) || class_is_blank_slate(c, cls)) return 0;
   if (method_name_implicitly_invoked(name) || !builtin_object_method_known(name) ||
@@ -33075,10 +33081,10 @@ static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
    inheriting from it (elab_record_class_of): its builtin's class methods
    are the ones elab_record_cmethod names, and Class's. */
 /* Does the builtin class a reopened class stands for (its chain's builtin
-   root, cu_class_root) have an instance method `name` taking ar
+   root, cu_instance_root) have an instance method `name` taking ar
    arguments, by CRuby's arity table? */
 static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, int ar) {
-  const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL;
+  const char *root = cls >= 0 ? cu_instance_root(c, cls) : NULL;
   int a = 0;
   if (!root || is_object_base_name(root)) return 0;
   /* (...or Enumerable's, for a class over Array or Hash) */
@@ -33094,7 +33100,7 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
    entry takes none (blk 0: tap, whose block the call would not hand on), but then, whose call without one answers
    an Enumerator, the builtin's own form. (A Kernel row's name, private, is the row's: ver_kernel_row_behind) */
 static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar, int blk) {
-  const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
+  const char *root = cls >= 0 ? cu_instance_root(c, cls) : NULL, *le, *he;
   int lo, hi;
   /* (...or the reopened core class itself, String's tap where String has no method of its own: Object's on self, as
      the value the reopening's self is answers it) */

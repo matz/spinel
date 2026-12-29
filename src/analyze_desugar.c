@@ -71029,6 +71029,10 @@ int desugar_missing_method_calls(Compiler *c) {
       while (d >= 0 && d < mp.n0 && (nt_kind(nt, d) == NK_StatementsNode || nt_kind(nt, d) == NK_ParenthesesNode)) d = mp.parent[d];
       if (d >= 0 && d < mp.n0 && nt_kind(nt, d) == NK_DefinedNode) continue; }
     { int arm0; if (nt_int(nt, id, "dyn_arm", 0) && mp.parent && dsend_arm_owner(c, mp.parent, mp.pmax, id, &arm0) == -2) continue; }
+    /* (an arm of a const_get or const_defined? of a run-time name: that call is split, and its default finds the arm by
+       the arm's own argument) */
+    if (nt_int(nt, id, "dyn_arm", 0) && !nt_str(nt, id, "dyn_name") &&
+        (sp_streq(s.nm, "const_defined?") || sp_streq(s.nm, "const_get"))) continue;
     /* a name every object answers: no class the receiver can be misses it,
        so there is nothing to split. Asked once here: asked of each class in
        turn below (mm_answers), after that class's own lookup, it was a fifth

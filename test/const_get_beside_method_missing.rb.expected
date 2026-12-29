@@ -1,0 +1,26 @@
+1
+[:Range, Class, true, Range]
+[:Range, Module, true, Range]
+[:Range, Class, true, Range]
+[:Range, Catcher, [:const_defined?, [:Range]], [:const_get, [:Range]]]
+[:Miss, Class, true, Miss]
+[:Miss, Module, true, Miss]
+[:Miss, Class, true, Miss]
+[:Miss, Catcher, [:const_defined?, [:Miss]], [:const_get, [:Miss]]]
+[:LIMIT, Class, false, NameError]
+[:LIMIT, Module, false, NameError]
+[:LIMIT, Class, true, 3]
+[:LIMIT, Catcher, [:const_defined?, [:LIMIT]], [:const_get, [:LIMIT]]]
+[:MAX, Class, false, NameError]
+[:MAX, Module, true, 4]
+[:MAX, Class, false, NameError]
+[:MAX, Catcher, [:const_defined?, [:MAX]], [:const_get, [:MAX]]]
+[:Never, Class, false, NameError]
+[:Never, Module, false, NameError]
+[:Never, Class, false, NameError]
+[:Never, Catcher, [:const_defined?, [:Never]], [:const_get, [:Never]]]
+NoMethodError
+7
+NoMethodError
+true
+false

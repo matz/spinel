@@ -5917,9 +5917,9 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendAr
     buf_puts(b, "{ ");
     buf_drain_to(&pre, b);
     int tk = ++g_tmp;
-    buf_printf(b, "sp_RbVal _t%d = %s; int _ck0 = _t%d.tag == SP_TAG_OBJ ? (int)_t%d.cls_id : -1, "
-                  "_ck1 = _t%d.tag == SP_TAG_CLASS ? (int)_t%d.cls_id : -1; (void)_ck0; (void)_ck1; ",
-               tk, rb.p ? rb.p : "sp_box_nil()", tk, tk, tk, tk);
+    buf_printf(b, "sp_RbVal _t%d = %s; int _ck0 = ", tk, rb.p ? rb.p : "sp_box_nil()");
+    emit_obj_switch_key(c, tk, b);
+    buf_printf(b, ", _ck1 = _t%d.tag == SP_TAG_CLASS ? (int)_t%d.cls_id : -1; (void)_ck0; (void)_ck1; ", tk, tk);
     /* Evaluate the supplied arguments once, only on the selected
        rejection. A miss below evaluates its own operands. */
     const char *fn = pd_helper(c, tests.p, dsend_arity_make, tests.p);
@@ -6478,7 +6478,7 @@ static void emit_dsend_mm_fallback(Compiler *c, int id, int recv, int argc, cons
 static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_send_arms", &narm);
-  if (narm <= 0 && !(nt_int(nt, id, "dtb_inner", 0) && nt_int(nt, id, "dyn_send_complete", 0) > 0)) return 0;
+  if (narm <= 0 && !cplan_send_only_raises(nt, id)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || !argv) return 0;
   if (sn_guard_pending(c, id)) return 0;

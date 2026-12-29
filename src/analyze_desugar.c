@@ -44225,8 +44225,11 @@ int desugar_builtin_splat_forward(Compiler *c) {
       TyKind wt = infer_type(c, recv);
       /* (a String's start_with? and end_with? spread a list of any length themselves) */
       int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
-      if ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
-          !recv_may_reach_program_method(c, id, wt, nm)) {
+      /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the
+         splat's had no builtin arm) */
+      if (wt == TY_POLY ||
+          ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
+           !recv_may_reach_program_method(c, id, wt, nm))) {
         nt_node_set_int(nt, id, "spl_typed_wait", 0);
         nt_node_set_int(nt, id, "spl_recv_typed", 1);
         expand_static_splat_args(c, id, id + 1);

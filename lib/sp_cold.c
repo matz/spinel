@@ -344,6 +344,14 @@ static char *sp_file_slashes(const char *s) {
 }
 #endif
 
+/* A path made from binary text that is not ASCII is binary text, as CRuby's:
+   without the label, == with the same bytes answers false. */
+static int sp_path_is_bytes(const char *s) { return s && sp_str_is_binary(s) && !sp_str_ascii_only(s); }
+static const char *sp_path_label(const char *r, int bytes) {
+  if (bytes && r && !sp_str_is_binary(r) && !sp_str_ascii_only(r)) sp_str_mark_binary((char *)r);
+  return r;
+}
+
 /* File.expand_path(path[, base]): absolute, `.`/`..`/`//`-normalized path.
    Depends only on sp_alloc.h + libc; no program-generated symbols.
    File.absolute_path (tilde 0) keeps a leading "~" as a name. */
@@ -500,8 +508,8 @@ static const char *sp_file_expand_path_tilde(const char *path, const char *base,
 #endif
   return out;
 }
-const char *sp_file_expand_path(const char *path, const char *base) { return sp_file_expand_path_tilde(path, base, 1); }
-const char *sp_file_absolute_path(const char *path, const char *base) { return sp_file_expand_path_tilde(path, base, 0); }
+const char *sp_file_expand_path(const char *path, const char *base) { int bytes = sp_path_is_bytes(path) || sp_path_is_bytes(base); return sp_path_label(sp_file_expand_path_tilde(path, base, 1), bytes); }
+const char *sp_file_absolute_path(const char *path, const char *base) { int bytes = sp_path_is_bytes(path) || sp_path_is_bytes(base); return sp_path_label(sp_file_expand_path_tilde(path, base, 0), bytes); }
 
 /* File.readlink(path): the symlink target as a fresh spinel string (#3005) */
 const char *sp_file_readlink(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
@@ -1470,6 +1478,8 @@ sp_StrArray *sp_dir_glob(const char *pattern) { return sp_dir_glob_base(pattern,
 /* ---- File.read/size/mtime/join/readlines + Math.lgamma (cold) ---- */
 
 const char *sp_file_join(const char **parts, int n) {
+  int bytes = 0;
+  for (int i = 0; i < n; i++) bytes |= sp_path_is_bytes(parts[i]);
   /* CRuby boundary rule (#2785): exactly one separator joins adjacent
      components -- when the accumulated path already ends with '/', the next
      component's leading '/'s are dropped; otherwise one is inserted. */
@@ -1501,7 +1511,7 @@ const char *sp_file_join(const char **parts, int n) {
   memcpy(r, tmp, off);
   if (tmp != sb) free(tmp);
   r[off] = 0;
-  return r;
+  return sp_path_label(r, bytes);
 }
 
 sp_StrArray *sp_file_readlines_sep(const char *path, const char *sep, sp_bool chomp);
@@ -2992,7 +3002,9 @@ const char *sp_backtick(const char *cmd) {SP_GC_ROOT_STR(cmd);
   return r;
 }
 
-const char *sp_file_basename(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+static const char *sp_file_basename_raw(const char *path);
+const char *sp_file_basename(const char *path) { int bytes = sp_path_is_bytes(path); return sp_path_label(sp_file_basename_raw(path), bytes); }
+static const char *sp_file_basename_raw(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   /* CRuby: trailing separators are ignored ("/a/b/" -> "b"); an all-separator
      path is "/" (#2784). */
   size_t end = strlen(path);
@@ -3022,7 +3034,9 @@ static size_t sp_file_ext_at(const char *base, size_t n) {
 }
 /* File.basename(path, suffix): ".*" strips the (non-leading) last extension,
    any other suffix strips a literal tail match (#2774). */
-const char *sp_file_basename2(const char *path, const char *suffix) {
+static const char *sp_file_basename2_raw(const char *path, const char *suffix);
+const char *sp_file_basename2(const char *path, const char *suffix) { int bytes = sp_path_is_bytes(path); return sp_path_label(sp_file_basename2_raw(path, suffix), bytes); }
+static const char *sp_file_basename2_raw(const char *path, const char *suffix) {
   SP_GC_ROOT_STR(path); SP_GC_ROOT_STR(suffix); sp_file_path_nil(path);
   size_t end = strlen(path);
   while (end > 0 && path[end - 1] == '/') end--;
@@ -3045,7 +3059,9 @@ const char *sp_file_basename2(const char *path, const char *suffix) {
   return r;
 }
 
-const char *sp_file_extname(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+static const char *sp_file_extname_raw(const char *path);
+const char *sp_file_extname(const char *path) { int bytes = sp_path_is_bytes(path); return sp_path_label(sp_file_extname_raw(path), bytes); }
+static const char *sp_file_extname_raw(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   /* (the extension is copied out of the path after the copy allocates)
      CRuby: leading-dot files (".bashrc") return "". Trailing-dot
      paths ("foo.") keep the dot since Ruby 2.7. Trailing slashes are
@@ -3327,7 +3343,7 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s) {SP_GC_ROOT_STR(s);
   SP_GC_ROOT(a);
   if (!s) sp_nil_recv("grapheme_clusters");
   int bin = sp_str_is_binary(s);
-  size_t bl = sp_str_byte_len(s);
+  size_t bl = sp_str_gcluster_end(s, sp_str_byte_len(s));
   for (size_t at = 0; at < bl; ) {
     size_t n = sp_str_gcluster_width(s, bl, at);
     sp_String *g = bin ? sp_String_from_cbinstr(s + at, n) : sp_String_new_inline_len(s + at, n);
@@ -4429,6 +4445,59 @@ sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
   if ((op & LOCK_NB) && (errno == EWOULDBLOCK || errno == EAGAIN)) return sp_box_bool(0);
   sp_file_raise_errno("rb_file_flock", f->path);
 }
+/* The length CRuby takes for a command: what fcntl(2) reads or writes there, 256 for one it does not know */
+size_t sp_io_fcntl_len(sp_int cmd) {
+  switch (cmd) {
+#ifdef F_GETFD
+  case F_GETFD: case F_GETFL: return 1;
+  case F_DUPFD: case F_SETFD: case F_SETFL:
+#if defined(__linux__)
+    return sizeof(long);
+#else
+    return sizeof(int);
+#endif
+#endif
+#ifdef F_GETOWN
+  case F_GETOWN: return 1;
+#endif
+#if defined(F_GETLK) && !defined(_WIN32)
+  case F_GETLK: case F_SETLK: case F_SETLKW: return sizeof(struct flock);
+#endif
+  default: return 256;
+  }
+}
+int sp_io_fcntl_buf(sp_File *f, sp_int cmd, char *buf) {
+  SP_GC_ROOT(f);
+  SP_IO_OPEN(f);
+#if defined(F_GETFD) && !defined(_WIN32)
+  /* (the flags are a number, the address here as in CRuby: what the handle knows of O_NONBLOCK follows them) */
+  if (cmd == F_SETFL) return (int)sp_File_fcntl(f, cmd, (sp_int)(intptr_t)buf);
+  SP_STACK_ASK(2048);
+  /* (a trap that is due runs first, and may close the handle) */
+  if (!sp_sched_other_threads_live()) {
+    (void)SP_SIG_TRAPWAIT(0);
+    SP_IO_OPEN(f);
+  }
+  int fd = sp_io_fd_use(f), r;
+  /* F_SETLKW waits. With one thread a trap proc runs meanwhile, and no use of the handle is held, as in flock: the
+     wait goes on after it (CRuby's ends with Errno::EINTR). With others a GC goes on without this thread. */
+  if (!sp_sched_other_threads_live()) {
+    sp_io_fd_unuse(f);
+    return SP_SIG_TRAPWAIT(fcntl(fd, (int)cmd, buf));
+  }
+  sp_native_enter();
+  r = fcntl(fd, (int)cmd, buf);
+  int e = errno;
+  sp_native_leave();
+  sp_io_fd_unuse(f);
+  errno = e;
+  return r;
+#else
+  (void)cmd; (void)buf;
+  errno = EINVAL;
+  return -1;
+#endif
+}
 /* The length CRuby takes for a request: the one that the request encodes. The old requests of Linux (TIOCGWINSZ is
    0x5413) encode none, and a driver may write more than it says, so 256 is the least there. */
 size_t sp_io_ioctl_len(sp_int req) {
@@ -4576,7 +4645,9 @@ sp_bool sp_file_identical(const char *a, const char *b) { sp_file_path_nil(a); s
   if (stat(a ? a : "", &sa) != 0 || stat(b ? b : "", &sb) != 0) return 0;
   return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
 }
-const char *sp_file_realpath(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+static const char *sp_file_realpath_raw(const char *path);
+const char *sp_file_realpath(const char *path) { int bytes = sp_path_is_bytes(path); return sp_path_label(sp_file_realpath_raw(path), bytes); }
+static const char *sp_file_realpath_raw(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   char buf[4096];
   if (!realpath(path ? path : "", buf))
     sp_file_raise_errno(errno == ENOENT ? "rb_check_realpath_internal" : "realpath_rec", path ? path : "");
@@ -5456,7 +5527,9 @@ sp_bool sp_file_zero(const char *path) { sp_file_path_nil(path);
 #else
 #define SP_DIRNAME_SEP(c) ((c) == '/')
 #endif
-const char *sp_file_dirname(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
+static const char *sp_file_dirname_raw(const char *path);
+const char *sp_file_dirname(const char *path) { int bytes = sp_path_is_bytes(path); return sp_path_label(sp_file_dirname_raw(path), bytes); }
+static const char *sp_file_dirname_raw(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);
   size_t len = strlen(path);
   while (len > 1 && SP_DIRNAME_SEP(path[len - 1])) len--;
 #if defined(_WIN32)
@@ -5731,6 +5804,13 @@ sp_Enumerator *sp_Enumerator_dup(sp_Enumerator *e) {SP_GC_ROOT(e);
    fiber, so it raises as CRuby's does (until #rewind); one of a walk that has
    ended starts over */
 sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
+  /* (the walk of a chain that holds its sources answers the chain walked: the copy's, the copy) */
+  if (e && e->is_chain && e->gen && !e->fib) {
+    extern sp_Enumerator *sp_enum_chain_live(sp_RbVal sources);   /* lib/sp_poly_cold.c */
+    sp_Enumerator *d = sp_enum_chain_live(e->source);
+    d->frozen = e->frozen;
+    return d;
+  }
   if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
   if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
   sp_Enumerator *d = sp_Enumerator_dup(e);
@@ -9041,13 +9121,13 @@ int sp_load_failed(const int *loaded) {
 int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const char *dir, int rel, int unplaced,
                       int (*require)(const char *, int *, void (*)(void))) {
   SP_GC_ROOT_STR(path);   /* (a temporary no frame roots, and the expansion allocates) */
-  char p[4096];
+  char p[4096];   /* no String header: sp_file_expand_path would look for one before it */
   snprintf(p, sizeof p, "%s", path ? path : "");
   size_t pl = strlen(p);
   if (pl > 3 && strcmp(p + pl - 3, ".rb") == 0) p[pl -= 3] = 0;
   const sp_LoadCand *c = NULL;
   if (p[0] == '/' || rel || (p[0] == '.' && (p[1] == '/' || (p[1] == '.' && p[2] == '/')))) {
-    c = sp_require_cand(sp_file_expand_path(p, p[0] == '/' ? NULL : rel ? dir : NULL), cands, n);
+    c = sp_require_cand(sp_file_expand_path_tilde(p, p[0] == '/' ? NULL : rel ? dir : NULL, 1), cands, n);
   }
   else {
     /* the entries of $LOAD_PATH as the program has left them, in order: each
@@ -9057,7 +9137,7 @@ int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const c
     for (sp_int k = 0; !c && k < sp_StrArray_length(lp); k++) {
       const char *entry = sp_StrArray_get(lp, k);
       if (!entry) continue;
-      c = sp_require_cand(sp_file_expand_path(p, entry), cands, n);
+      c = sp_require_cand(sp_file_expand_path_tilde(p, entry, 1), cands, n);
       if (!c && sp_load_seed_root && strcmp(entry, sp_load_seed_root) == 0)
         for (int i = 0; i < n && !c; i++)
           if (cands[i].bare && sp_require_has(cands[i].bare, p)) c = &cands[i];

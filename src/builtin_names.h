@@ -850,6 +850,16 @@ int is_respond_to_name(const char *n); /* respond_to?: does the receiver itself 
 extern const char *const struct_names[];   /* the names a Struct's instance answers from Struct (not a Data's), NULL-terminated */
 extern const char *const struct_core_names[];   /* the names a Struct and a Data answer from their core classes: members, to_h, deconstruct, deconstruct_keys, and Data's with */
 int is_struct_core_name(const char *n, int kind);   /* a name a Struct (kind 1) or a Data (kind 2) instance answers from its core class: members, to_h, deconstruct, deconstruct_keys, and Data#with or Struct's struct_names */
+extern const char *const enumerable_names[];   /* Enumerable's public instance methods, NULL-terminated */
+extern const char *const comparable_names[];   /* Comparable's instance methods, NULL-terminated */
+int name_is_enumerable_module_method(const char *m);
+extern const char *const respond_universal[];   /* Object's public instance methods, NULL-terminated */
+extern const char *const respond_universal_all[];   /* Object's instance methods, public and private, NULL-terminated */
+int core_method_name(const char *n);   /* a core class's public instance method */
+int object_public_method_name(const char *n);   /* one of Object's public instance methods */
+int object_instance_method_name(const char *n);   /* one of Object's instance methods, public or private */
+const char *const *object_private_method_names(void);   /* Object's private instance methods, NULL-terminated */
+int object_private_method_name(const char *qm);
 int is_method_presence_query(const char *n); /* 1: respond_to? *method_defined? (public_)instance_method (public_)method; 2: (public_)instance_methods (public_)methods, answered for the whole program; 3: private_/protected_instance_methods, private_/protected_methods, singleton_methods, answered by the receiver's chain */
 static inline int is_instance_method_list(const char *n) { return bn_has(n, BN_INSTANCE_METHOD_LIST); } /* (public_|private_|protected_)instance_methods */
 int method_list_vis_mask(const char *n); /* the visibilities a method list shows, 1 << SP_VIS_* each: public and protected for instance_methods, methods, singleton_methods; the prefixed forms one; 0 for no list */

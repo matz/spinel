@@ -98,16 +98,22 @@ int ct_in_walk_loop_block(const NodeTable *nt, const int *parent, int call) {
 static int ct_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted) {
   NodeKind k = p >= 0 ? nt_kind(nt, p) : NK_UnsupportedNode;
   const char *nm = nt_str(nt, p, "name");
-  if (!nm || (!nt_is_const_ref_kind(k))) return 0;
+  if (!nm || (!nt_is_const_ref_kind(k)) || cap == 0) return 0;
   buf[0] = '\0';
+  size_t len = 0, sep = 0;
   if (k == NK_ConstantPathNode) {
     int par = nt_ref(nt, p, "parent");
     if (par < 0) *rooted = 1;
-    else if (!ct_path_text(nt, par, buf, cap, rooted)) return 0;
-    if (par >= 0 && strlen(buf) + 2 < cap) strcat(buf, "::");
+    else {
+      if (!ct_path_text(nt, par, buf, cap, rooted)) return 0;
+      len = strlen(buf);
+      sep = 2;
+    }
   }
-  if (strlen(buf) + strlen(nm) + 1 > cap) return 0;
-  strcat(buf, nm);
+  size_t nlen = strlen(nm);
+  if (len + sep + nlen + 1 > cap) return 0;
+  if (sep) { buf[len++] = ':'; buf[len++] = ':'; }
+  memcpy(buf + len, nm, nlen + 1);
   return 1;
 }
 
@@ -121,10 +127,11 @@ static int ct_lexical_path(const NodeTable *nt, const int *parent, int node, cha
     if (!nt_is_class_or_mod_kind(k)) continue;
     char seg[512]; int rooted = 0;
     if (!ct_path_text(nt, nt_ref(nt, a, "constant_path"), seg, sizeof seg, &rooted)) return 0;
-    if (strlen(seg) + strlen(buf) + 3 > cap) return 0;
-    char t[1024];
-    snprintf(t, sizeof t, "%s%s%s", seg, buf[0] ? "::" : "", buf);
-    strcpy(buf, t);
+    size_t slen = strlen(seg), blen = strlen(buf), sep = blen ? 2 : 0;
+    if (slen + sep + blen + 1 > cap) return 0;
+    memmove(buf + slen + sep, buf, blen + 1);
+    memcpy(buf, seg, slen);
+    if (sep) { buf[slen] = ':'; buf[slen + 1] = ':'; }
     if (rooted) break;
   }
   return 1;
@@ -2622,7 +2629,7 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
      no one else holds: the call's statements write it once, as a literal of
      its values (ct_param_holder) */
   if (!top && l->wr < 0 && l->v.k == CT_VALUE &&
-      (((l->v.mv.k == MV_ARR || l->v.mv.k == MV_HASH) && ct_spellable(b->e, NULL, l->v)) || (l->v.mv.k == MV_STR && !l->v.mv.frozen)))
+      (l->v.mv.k == MV_REF || ((l->v.mv.k == MV_ARR || l->v.mv.k == MV_HASH) && ct_spellable(b->e, NULL, l->v)) || (l->v.mv.k == MV_STR && !l->v.mv.frozen)))
     for (int i = 0; i < b->e->nfx && !top; i++)
       top = b->e->fx[i].k == CT_FX_LOCAL && b->e->fx[i].frame == b->frame && sp_streq(b->e->fx[i].name, nm) &&
             nt_kind(b->nt, b->e->fx[i].site) != NK_LocalVariableWriteNode;
@@ -3358,6 +3365,13 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     if (v->wr != l->wr || v->v.mv.a != l->v.mv.a || (b->residual && ct_container_read_after(b, nm, &mv, 0, &(int){CT_HOLDS_BUDGET})) ||
         !ct_promote(b, l, nm))
       return 0;
+    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    return 1;
+  }
+  /* (an object the run knows only by the read that answers it: the local, which the call's statements write that
+     read to once) */
+  if (mv.k == MV_REF) {
+    if (v->wr != l->wr || l->v.k != CT_VALUE || l->v.mv.k != MV_REF || mv.i != l->v.mv.i || !ct_promote(b, l, nm)) return 0;
     if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
     return 1;
   }

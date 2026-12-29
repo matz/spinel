@@ -6,7 +6,7 @@ h int Integer
 a to_ary TypeError: wrong argument type TA (expected Array)
 a nil NilClass
 a other TypeError: wrong argument type Other (expected Array)
-s to_str TypeError: no implicit conversion of TS into String
+s to_str String
 s sym TypeError: no implicit conversion of Symbol into String
 s nil NilClass
 nh nil NilClass

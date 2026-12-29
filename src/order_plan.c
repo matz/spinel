@@ -1090,13 +1090,8 @@ int subtree_may_reassign_state(Compiler *c, int id) {
    receiver being scalar, so a user class's own `+` and `Array#<<` are
    effects as before. */
 int call_is_scalar_op(Compiler *c, int id) {
-  static const char *const OPS[] = {
-    "+","-","*","/","%","**","<",">","<=",">=","==","!=","<=>","&","|","^","<<",">>", NULL };
   const char *nm = nt_str(c->nt, id, "name");
-  if (!nm) return 0;
-  int hit = 0;
-  for (int i = 0; OPS[i] && !hit; i++) if (sp_streq(nm, OPS[i])) hit = 1;
-  if (!hit) return 0;
+  if (cplan_scalar_op_kind(nm, 1) == CSOP_NONE) return 0;
   if (nt_ref(c->nt, id, "block") >= 0) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0) return 0;
@@ -1411,4 +1406,35 @@ int scalar_op_over_numbers(Compiler *c, int id) {
    walk take. */
 int scalar_op_runs_no_code(Compiler *c, int id) {
   return call_is_scalar_op(c, id) && !ic_node_may_call_program(c, id);
+}
+
+/* See order_plan.h. */
+int subtree_may_run_proc(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  switch (nt_kind(nt, id)) {
+    case NK_YieldNode: case NK_SuperNode: case NK_ForwardingSuperNode:
+    case NK_BlockNode: case NK_LambdaNode: case NK_BlockArgumentNode:
+      return 1;
+    case NK_CallNode: {
+      if (call_is_scalar_op(c, id)) break;
+      const char *nm = nt_str(nt, id, "name");
+      int recv = nt_ref(nt, id, "receiver");
+      if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 ||
+          !ty_runs_no_code(repr_as_ty(c, recv)) ||
+          call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || any_class_defines(c, nm)) return 1;
+      int a = nt_ref(nt, id, "arguments"); int ac = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+      for (int i = 0; i < ac; i++) {
+        NodeKind ak = nt_kind(nt, av[i]);
+        if (ak == NK_SplatNode || ak == NK_KeywordHashNode || !ty_runs_no_code(repr_as_ty(c, av[i])))
+          return 1;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (subtree_may_run_proc(c, _ch)) return 1; }
+  return 0;
 }

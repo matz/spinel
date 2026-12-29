@@ -1,0 +1,22 @@
+sum: 6
+sum seed: 21
+sum rest: [6]
+sum attr: 5
+sum raise: ArgumentError: at 4
+uniq: 6
+uniq two: [6, nil]
+uniq rest: [6]
+find_index: [6, 4, 0, 3]
+zip one: [2, 20]
+zip past: [4, nil]
+zip two: [2, 20]
+zip many: [[3, 1, "a"], [4, nil, "b"], [5, nil, nil]]
+zip range: [5, 9]
+zip boxed: [5, 7]
+zip enum: [2, 8]
+zip endless enum: [5, 10]
+zip hash: [1, [:a, 1]]
+arrays: [10, [1, 2], 1, nil]
+closed: [12, [1, 2], nil, [[1, 4], [2, nil], [3, nil]]]
+hash: [3, [[:a, 1]], [[[:a, 1], 4], [[:b, 2], nil]]]
+no zip: NoMethodError: undefined method 'zip' for an instance of Integer

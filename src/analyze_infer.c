@@ -3929,7 +3929,7 @@ static int range_each_is_external(Compiler *c, int id) {
                  long to list is pulled only as far as they read) */
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
-              sp_streq(m, "lazy") ||
+              sp_streq(m, "lazy") || (sp_streq(m, "sum") && nt_ref(nt, n, "block") >= 0) ||
               /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
                  Enumerator an Array's blockless each answers does) */
               range_each_array_only(m))) return 1;
@@ -5183,7 +5183,7 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   int y = yield_recv_chain_root(c, call);
   if (y < 0 || y == call) return 0;
   Scope *ys = comp_scope_of(c, y);
-  if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
+  if (!ys || scope_yields_by_proc(ys)) return 0;
   int ymi = (int)(ys - c->scopes);
   int few[32], *tails = few, any = 0, every = 1;
   YieldAsk ask;
@@ -13631,7 +13631,7 @@ int an_push_lifts_boxed(Compiler *c, int id) {
   int r = nt_paren_single(c->nt, recv);
   if (nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "receiver") < 0 || nt_safe_nav(nt, r)) return 0;
   const char *rn = nt_str(nt, r, "name");
-  if (!fresh_array_builtin_name(rn) || infer_type(c, recv) != TY_POLY) return 0;
+  if (!fresh_array_builtin_name(rn) || cplan_held_type(c, recv) != TY_POLY) return 0;
   /* (an Array subclass's `dup` is an instance of that class, boxed as its builtin) */
   if (c->has_arysub) return 0;
   /* a program's own Array#push (or <<) answers what it answers */
@@ -14766,9 +14766,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       an_record_poly_builtin(c, id, name);
       return TY_POLY;
     }
-    int odk = ostruct_boxed_delete_call(c, id);
+    int odk = ostruct_boxed_delete_call(c, id, infer_type(c, recv));
     if (odk) return odk == 1 ? TY_POLY : TY_BOOL;
-    if (ostruct_boxed_member_write(c, id)) return TY_POLY;
+    if (ostruct_boxed_member_write(c, id, infer_type(c, recv))) return TY_POLY;
   }
   { TyKind r; if (infer_poly_raw_scalar_call(c, id, recv, blk, name, argc, &r)) return r; }
   { TyKind bt; if (an_bare_type(c, id, name, &bt)) return bt; }
@@ -14925,7 +14925,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, ksend, argc, argv, &r)) return r; }
   { TyKind r; if (!ksend && infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_int(nt, id, "tf_wait", 0) == 2 &&
-      sp_streq(name, "transform_keys") && blk < 0)
+      (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!")))
     return TY_POLY;
   { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
       if (r != TY_BOOL && r != TY_POLY && ty_is_int_or_float(rt) && is_eq_or_ne(name) && argc == 1 &&

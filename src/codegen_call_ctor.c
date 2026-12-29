@@ -1763,10 +1763,18 @@ static int ctor_block_inline_entry(Compiler *c, int id, int im) {
 static int ctor_block_by_proc(Compiler *c, int id, int ci);
 
 int ctor_block_splices(Compiler *c, int id) {
+  /* (asked at every boxed `x[i]` a Struct class may reach: the plan is asked of the classes that may answer yes) */
+  int held[32], nheld = cplan_yielding_initializers(c, held, 32);
+  if (!nheld) return 0;
   int spliceable = ctor_block_spliceable(c, id);
   for (int k = 0; k < c->nclasses; k++) {
+    int may = nheld < 0;
+    /* (the parents themselves: is_descendant leaves out a class no reached code names, which the plan answers for) */
+    for (int x = k; x >= 0 && !may; x = c->classes[x].parent)
+      for (int i = 0; i < nheld && !may; i++) may = x == held[i];
+    if (!may || c->classes[k].is_struct) continue;
     int im = cplan_new_arm_initialize(c, id, k);
-    if (im < 0 || !c->scopes[im].yields || c->classes[k].is_struct) continue;
+    if (im < 0 || !c->scopes[im].yields) continue;
     if (spliceable || ctor_block_inline_entry(c, id, im) ||
         (c->scopes[im].entry != ENTRY_NONE && ctor_block_by_proc(c, id, k)))
       return 1;
@@ -5558,7 +5566,7 @@ static int emit_socket_constructor(Compiler *c, const char *cn, int argc, const 
   /* UDPSocket.new / UDPSocket.new(Socket::AF_INET6) */
   if (sp_streq(cn, "UDPSocket") && argc <= 1) {
     buf_puts(b, "sp_sock_udp_new(");
-    if (argc == 1) emit_sock_family_arg(c, argv[0], 1, b); else buf_puts(b, "0");
+    if (argc == 1) emit_sock_family_arg(c, argv[0], 1, b); else buf_puts(b, "sp_sock_const(\"AF_INET\")");
     buf_puts(b, ")");
     return 1;
   }
@@ -6468,9 +6476,29 @@ static void emit_hash_default_body(Compiler *c, int hblk, Buf *pb) {
   free(vexpr.p);
 }
 
+/* Does emitting class emcls inherit or mix in scope owner dcls? */
+static int dproc_self_class_ok(Compiler *c, int emcls, int dcls) {
+  if (emcls < 0 || dcls < 0) return 0;
+  if (emcls == dcls || is_descendant(c, emcls, dcls) || class_includes_module(c, emcls, dcls)) return 1;
+  for (int cur = emcls, d = 0; cur >= 0 && cur < c->nclasses && d < 64; cur = c->classes[cur].parent, d++) {
+    if (comp_mixes_in(c, cur, dcls, 1)) return 1;
+    if (c->classes[cur].parent == cur) break;
+  }
+  return 0;
+}
+
 static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  int hblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
+  int raw_blk = nt_ref(nt, id, "block");
+  int hblk = resolve_forwarded_block(c, raw_blk);
+  int fwd_self = (hblk >= 0 && hblk != raw_blk && hblk == g_cg.yield.block_id);
+  CgSelfBind sv_fwd = {0};
+  RenHide fwd_bh;
+  int fwd_hid = 0, sv_nren = g_ren.n;
+  if (fwd_self) {
+    sv_fwd = cg_self_bind(g_cg.yield.self_fallback, g_cg.yield.self_deref_fallback, g_cg.yield.emitting_class_fallback);
+    if (g_cg.yield.block_nren < g_ren.n) { ren_hide(&fwd_bh, g_cg.yield.block_nren); fwd_hid = 1; }
+  }
   const char *hp = block_param_name(c, hblk, 0);
   const char *kp = block_param_name(c, hblk, 1);
   const char *dn = uid_new();
@@ -6480,33 +6508,30 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   Buf dproc_buf; memset(&dproc_buf, 0, sizeof dproc_buf);
   int literals = fzl_mark();
   Buf *pb = &dproc_buf;
-  /* An initialize inlined at its `new` (a `super() { |h, k| @x[k] }`
-     in a Hash subclass's) has its self in a temporary of the caller's
-     function (`_t3`): the call passes that pointer, and the body reads
-     it as `self`, as for a method's own. */
-  /* (the method's own self, or the temporary of an inlined initialize
-     for a block that initialize, or one above it, writes: a caller's
-     block that the initialize forwards (`super(&b)`) reads the self of
-     the code that wrote it, even a method of the same class, not the
-     temporary) */
+  /* An inlined initialize or method puts its self in a caller temporary
+     (_t3): pass that value and read it as self inside the default
+     function. A forwarded caller block (super(&b), Hash.new(&b)) was
+     rebound above to the caller's self and renames. */
   Scope *dps = comp_scope_of(c, hblk);
   int dp_reopen_ok = g_cg.self.emitting_class_id >= 0 &&
                      (!class_is_builtin_reopen(c, g_cg.self.emitting_class_id) ||
                       (c->classes[g_cg.self.emitting_class_id].name &&
                        (sp_streq(c->classes[g_cg.self.emitting_class_id].name, "Time") ||
                         sp_streq(c->classes[g_cg.self.emitting_class_id].name, "Fiber"))));
-  int dp_self = (dp_reopen_ok && g_cg.self.self && g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->") &&
-                 dproc_self_is_ident(g_cg.self.self) && dps && !dps->is_cmethod &&
-                 (dps->class_id == g_cg.self.emitting_class_id || is_descendant(c, g_cg.self.emitting_class_id, dps->class_id)) &&
-                 (sp_streq(g_cg.self.self, "self") || (dps->name && is_initialize_name(dps->name))));
-  char *dp_self_at = dp_self ? sp_xstrdup(g_cg.self.self) : NULL;
+  int dp_cls_ok = dps && !dps->is_cmethod && dproc_self_class_ok(c, g_cg.self.emitting_class_id, dps->class_id);
+  int dp_self = (dp_reopen_ok && dp_cls_ok && g_cg.self.self && g_cg.self.self_deref &&
+                 sp_streq(g_cg.self.self_deref, "->") && dproc_self_is_ident(g_cg.self.self));
   /* (the struct is named by the class's C name: a long name is hashed) */
   const char *dp_cls = dp_self ? c->classes[g_cg.self.emitting_class_id].c_name : NULL;
-  /* A value-typed class's method holds self by value: the hash takes a
+  /* A value-typed class's method takes self by value: the hash takes a
      heap copy (its box's), which the function reads back by value, as
      the method's own `self` */
-  const char *dp_val = !dp_self && g_cg.self.emitting_class_id >= 0 && g_cg.self.self && sp_streq(g_cg.self.self, "self") &&
-                       comp_ty_value_obj(c, ty_object(g_cg.self.emitting_class_id)) ? c->classes[g_cg.self.emitting_class_id].c_name : NULL;
+  const char *dp_val = (!dp_self && dp_cls_ok && g_cg.self.emitting_class_id >= 0 && g_cg.self.self &&
+                        g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, ".") &&
+                        dproc_self_is_ident(g_cg.self.self) &&
+                        comp_ty_value_obj(c, ty_object(g_cg.self.emitting_class_id)))
+                       ? c->classes[g_cg.self.emitting_class_id].c_name : NULL;
+  char *dp_self_at = (dp_self || dp_val) ? sp_xstrdup(g_cg.self.self) : NULL;
   buf_printf(pb, "static sp_RbVal _sp_hash_dproc_%s(sp_PolyPolyHash *_self_h, sp_RbVal _key, void *_dproc_self) {\n", dn);
   if (dp_self) buf_printf(pb, "  sp_%s *self = (sp_%s *)_dproc_self; (void)self;\n", dp_cls, dp_cls);
   else if (dp_val) buf_printf(pb, "  sp_%s self = *(sp_%s *)_dproc_self; (void)self;\n", dp_val, dp_val);
@@ -6520,9 +6545,9 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
     else buf_printf(pb, "  sp_PolyPolyHash *lv_%s = _self_h; (void)lv_%s;\n", rename_local(hp), rename_local(hp));
   }
   if (kp) buf_printf(pb, "  sp_RbVal lv_%s = _key; (void)lv_%s;\n", rename_local(kp), rename_local(kp));
-  if (hblk != nt_ref(nt, id, "block")) emit_dproc_block_locals(c, hblk, hp, kp, pb);
+  if (hblk != raw_blk) emit_dproc_block_locals(c, hblk, hp, kp, pb);
   const char *sv_self = g_cg.self.self;
-  if (dp_self) g_cg.self.self = "self";
+  if (dp_self || dp_val) g_cg.self.self = "self";
   CgPre sv_pre = cg_pre_enter(pb, 1);
   /* This is a separate C function returning sp_RbVal. A deferred exit
      through ensure must use its own return slot and unwind stack, even
@@ -6556,13 +6581,15 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
     /* (the copy is rooted across the hash's own allocation, which runs
        before the constructor stores it) */
     int tv = ++g_tmp;
-    buf_printf(b, "({ void *_t%d = sp_box_vobj_%s(self).v.p; SP_GC_ROOT(_t%d); "
-                  "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, _t%d); })", tv, dp_val, tv, dn, tv);
+    buf_printf(b, "({ void *_t%d = sp_box_vobj_%s(%s).v.p; SP_GC_ROOT(_t%d); "
+                  "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, _t%d); })", tv, dp_val, dp_self_at, tv, dn, tv);
   }
   else if (dp_self && sp_streq(dp_self_at, "self")) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)self)", dn);
   else if (dp_self) buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, (void *)(%s))", dn, dp_self_at);
   else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
   free(dp_self_at);
+  if (fwd_hid) ren_unhide(&fwd_bh);
+  if (fwd_self) { cg_self_unbind(sv_fwd); g_ren.n = sv_nren; }
 }
 
 static int emit_hash_new(Compiler *c, int id, int argc, const int *argv, Buf *b) {

@@ -1,0 +1,19 @@
+bare: [K, :zzz, [], nil]
+args: [K, :zzz, [1, "x"], nil]
+self: [K, :zzz, [], nil]
+self args: [K, :zzz, [2], nil]
+block: [K, :zzz, [], 5]
+in block: [[K, :zzz, [1], nil], [K, :zzz, [2], nil]]
+kw: [K, :zzz, [{a: 1}], nil]
+nested: [K, :other, [[K, :yyy, [], nil]], nil]
+cond: [K, :zzz, [], nil]
+class << self: [K, :zzz, [], nil]
+after: "after zzz"
+sub: "P zzz Q"
+sub own hook: "R zzz"
+super hit: "S zzz"
+super miss: NameError: undefined local variable or method 'yyy' for class S
+super miss args: NoMethodError: undefined method 'yyy' for class S
+super miss self: NoMethodError: undefined method 'yyy' for class S
+module: "M zzz"
+underscores: ["U __zzz []", "U __zzz []", "U __zzz [1]", "U _zzz []"]

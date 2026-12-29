@@ -95,11 +95,14 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->walk = 0;
   s->hash = NULL;
   if (fx_is_array(r)) return 1;
-  /* an endless String Range: the Enumerator of the runtime that follows
-     succ, one element at a time */
-  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STR_RANGE && r.v.p && ((const sp_StrRange *)r.v.p)->first &&
-      !((const sp_StrRange *)r.v.p)->last)
-    r = s->src = sp_box_obj(sp_srange_endless_enum(r, 1), SP_BUILTIN_ENUMERATOR);
+  /* a String or Symbol Range: the Enumerator of the runtime that steps one
+     element at a time (sp_srange_endless_enum for an endless one,
+     sp_srange_each for a bounded one; beginless raises TypeError) */
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STR_RANGE && r.v.p) {
+    const sp_StrRange *g = (const sp_StrRange *)r.v.p;
+    if (!g->first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    r = s->src = sp_box_obj(g->last ? sp_srange_each(r) : sp_srange_endless_enum(r, 1), SP_BUILTIN_ENUMERATOR);
+  }
   /* an Enumerator: its items, or one item at a time from a generator, so
      that an endless one stops where the block breaks */
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p) {
@@ -116,12 +119,6 @@ static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   }
   if (fx_is_hash(r)) {
     s->hash = sp_poly_as_poly_poly_hash(r);
-    return 1;
-  }
-  /* a String Range walks its Array of Strings (or of Symbols); a Float
-     Range does not walk, as in CRuby */
-  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_STR_RANGE && r.v.p) {
-    s->src = fx_send(r, "to_a", 0, NULL);
     return 1;
   }
   if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_FLOAT_RANGE && r.v.p) {
@@ -1839,6 +1836,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
     }
   }
   if (!blk && !bound && argc == 0 && fx_enum_over(r, name, out)) return 1;
+  if (fx_slice_enum(r, name, argc, argv, blk, out)) return 1;
   if (fx_enum_streams(name, argc, blk) && fx_enum_helpers_builtin() &&
       fx_prelude_enum_call(r, name, argc, argv, blk, out))
     return 1;
@@ -2279,7 +2277,7 @@ static int fx_orange_enumerable(const char *name) {
     "each_with_index", "each_with_object", "each_slice", "each_cons", "each_entry", "take_while", "drop",
     "drop_while", "count", "find", "detect", "find_index", "find_all", "any?", "all?", "none?", "one?", "minmax",
     "min_by", "max_by", "minmax_by", "reduce", "inject", "sum", "sort", "sort_by", "zip", "group_by", "partition",
-    "chunk_while", "slice_when", "tally", "uniq", "to_h", "to_set", "include?", "member?", "reverse_each", "cycle",
+    "tally", "uniq", "to_h", "to_set", "include?", "member?", "reverse_each", "cycle",
     "lazy", NULL
   };
   for (int i = 0; names[i]; i++)

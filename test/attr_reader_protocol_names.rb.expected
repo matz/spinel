@@ -1,0 +1,45 @@
+[1, 2]
+{b: 2}
+{}
+{1 => 2}
+3
+4
+3
+1
+conv
+conv
+conv-1
+<conv>
+[<conv>]
+["conv", 7, [8, 9], 1.5, :sy, (2/1), (0+3i)]
+["3", 3, 0, 3.0, 0, (3/1), (3+0i)]
+["4", 4, 0, 4.0, :"4", (4/1), (4+0i)]
+["sorted", 5]
+[[1, 1, 2], [2, 1]]
+[8, 9]
+again
+nil
+2
+2
+[:a, :a=, :b, :b=, :inspect, :sort, :to_a, :to_c, :to_f, :to_i, :to_i=, :to_r, :to_s, :to_s=, :to_sym, :uniq]
+true
+[8, 9]
+1.5
+wrong number of arguments (given 1, expected 0)
+"astr"
+1
+2
+6
+{k: 3}
+[[:pr, 1]]
+"file"
+[2, 3]
+[:initialize, :to_h, :to_s]
+1
+private method 'to_h' called
+uses
+uses!
+ph
+single
+single
+(3+4i)

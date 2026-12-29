@@ -22650,17 +22650,22 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   int is_obj_m = via_send;
   for (int u = 0; !is_obj_m && respond_universal_all[u]; u++)
     if (sp_streq(respond_universal_all[u], name)) { is_obj_m = 1; break; }
-  if (!is_obj_m) return 0;
+  /* (a method the program gives Object, Kernel or the top level, which the dispatch's default runs: sp_blank_slate_rt
+     lists the builtin names only, so the test names the classes that lack it, kept in mm_cls) */
+  int root_def = !is_obj_m && cplan_root_method(c, id, "Object", name, NULL) >= 0;
+  if (!is_obj_m && !root_def) return 0;
   int any_miss = 0, *mm_cls = NULL, nmm = 0, cmm = 0;
   for (int k = 0; k < c->nclasses; k++) {
     int mm = 0;
     if (!cplan_blank_slate_lacks(c, id, k, name, &mm) && !mm) continue;
-    if (mm) {
+    if (root_def && (mm || cplan_instance_method(c, id, k, name) >= 0)) continue;
+    if (mm || root_def) {
       if (nmm == cmm) {
         cmm = cmm ? cmm * 2 : 8;
         mm_cls = sp_xrealloc(mm_cls, sizeof(int) * (size_t)cmm);
       }
       mm_cls[nmm++] = k;
+      any_miss |= root_def;
       continue;
     }
     any_miss = 1;
@@ -22699,10 +22704,20 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   }
   if (vr >= 0) view_unbind(vr);
   g_arm.blank_slate_id = sv_bs;
-  if (!any_miss) {
+  if (!any_miss && !root_def) {
     buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_BASIC_OBJECT",
                gpre.p ? gpre.p : "", tr, tr);
-  } else {
+  }
+  else if (root_def) {
+    buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && (", gpre.p ? gpre.p : "", tr);
+    for (int m = 0; m < nmm; m++) buf_printf(b, "%s_t%d.cls_id == %d", m ? " || " : "", tr, mm_cls[m]);
+    if (bo_miss) buf_printf(b, "%s_t%d.cls_id == SP_BUILTIN_BASIC_OBJECT", nmm ? " || " : "", tr);
+    /* (a reopened BasicObject's instance has the class's own id) */
+    if (bo_miss && comp_core_class(c, CORE_BASIC_OBJECT) >= 0)
+      buf_printf(b, " || _t%d.cls_id == %d", tr, comp_core_class(c, CORE_BASIC_OBJECT));
+    buf_puts(b, ")");
+  }
+  else {
     buf_printf(b, "({ %sif (_t%d.tag == SP_TAG_OBJ && ", gpre.p ? gpre.p : "", tr);
     if (bo_miss) buf_printf(b, "(_t%d.cls_id >= 0 || _t%d.cls_id == SP_BUILTIN_BASIC_OBJECT)", tr, tr);
     else buf_printf(b, "_t%d.cls_id >= 0", tr);

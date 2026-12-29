@@ -67189,8 +67189,16 @@ static int mm_site_reaches_object(Compiler *c, int id) {
   /* (a set with no bound, every class of the program by construction, is no evidence of a blank slate, as
      mm_split_declines has it of a computed receiver with none: a blank slate that arrives there takes the
      codegen's guard (emit_boxed_blank_slate_guard), or Object's arm where it has a method_missing, as every
-     value from anywhere did before #13335; a bounded set that holds one keeps the split below) */
-  if (!set || set->all || cls_fact_unbounded(c, r)) return 1;
+     value from anywhere did before #13335; a bounded set that holds one keeps the split below. A method that the
+     program gives Object itself is the exception: its def would run on a blank slate, whose method_missing takes it) */
+  if (!set || set->all || cls_fact_unbounded(c, r)) {
+    const char *nm = nt_str(c->nt, id, "name");
+    if (!nm || mm_object_builtin_answers(nm) || cplan_root_method(c, id, "Object", nm, NULL) < 0) return 1;
+    for (int k = 0; k < c->nclasses; k++)
+      if ((c->classes[k].instantiated || c->classes[k].ctor_reachable) && class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k]) &&
+          mm_user(c, id, k) >= 0) return 0;
+    return 1;
+  }
   for (int k = cls_set_next(set, -1); k >= 0; k = cls_set_next(set, k))
     if (!cplan_self_reaches_object(c, k)) return 0;
   return 1;

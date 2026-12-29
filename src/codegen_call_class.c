@@ -7408,6 +7408,8 @@ static int emit_cls_const_superclass(Compiler *c, const NodeTable *nt, int recv,
   int rbid = reopened_builtin_chain_id(c, ci);
   if (rbid) { emit_cv_canon(c, b, "sp_builtin_superclass(((sp_Class){%d}))", rbid); return 1; }
   if (class_is_exc_reopen(c, ci)) { buf_printf(b, "sp_class_superclass(((sp_Class){-1,\"%s\"}))", c->classes[ci].name); return 1; }
+  int esup = nested_enumerator_class_super(c, ci);
+  if (esup) { emit_cv_canon(c, b, "((sp_Class){%d})", esup); return 1; }
   const char *bpn = class_builtin_superclass_name(c, ci);
   if (bpn) emit_builtin_class_value(c, bpn, b);
   else buf_printf(b, "((sp_Class){%d})", class_builtin_superclass(c, par >= 0 ? par : ci));

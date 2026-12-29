@@ -572,6 +572,15 @@ def section_compile_reads(checks, root, _prefix, _sources)
   FileUtils.rm_rf(dir)
   out, err, st = run(scope, "x", dir: File.dirname(scope))
   checks << ["compile: the binary of that program gives the output of CRuby", st.success? && out == want_scope && err.empty?, out + err]
+  File.write(File.join(File.dirname(where), "convert.rb"), <<~CODE)
+    class Count
+      def respond_to_missing?(name, priv = false) = name == :to_int
+      def method_missing(name, *) = name == :to_int ? 2 : super
+    end
+    p [1, 2, 3].first(Count.new)
+  CODE
+  out, err, st = run(where, "convert.rb", dir: File.dirname(where))
+  checks << ["compile: implicit to_int by method_missing", st.success? && out.lines.last == "[1, 2]\n" && err.empty?, out + err]
   out, err, st = run(where, dir: File.dirname(where))
   checks << ["compile: each file that the binary reads is in the binary",
              st.success? && out == "\"/@fluxpinel/app/bin\"\n[]\n[]\n\"hello, 1\"\n" && err.empty?, out + err]

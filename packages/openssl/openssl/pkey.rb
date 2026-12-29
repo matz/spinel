@@ -739,6 +739,22 @@ module OpenSSL
         der
       end
 
+      def to_pem(cipher = nil, password = nil)
+        raise NotImplementedError, "encrypted RSA export" unless cipher.nil? && password.nil?
+        pem(private? ? "RSA PRIVATE KEY" : "PUBLIC KEY", to_der)
+      end
+
+      def export(cipher = nil, password = nil) = to_pem(cipher, password)
+      def to_s = to_pem
+      def public_to_der = public_key.to_der
+      def public_to_pem = pem("PUBLIC KEY", public_to_der)
+
+      def pem(label, der)
+        # 48 bytes per line give 64 Base64 characters.
+        "-----BEGIN #{label}-----\n#{[der].pack("m48")}-----END #{label}-----\n".b
+      end
+      private :pem
+
       # PKCS#1 v1.5 over the named digest of the data, as CRuby's PKey#sign:
       # ArgumentError without the private half, and DigestError for an
       # algorithm OpenSSL does not know.

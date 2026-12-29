@@ -3806,6 +3806,22 @@ static void emit_poly_cases_push(Compiler *c, int id, int cop, const char *name,
   buf_puts(b, " default:");
   if (emit_poly_root_default_kw(c, id, nt_ref(c->nt, id, "receiver"), name, T, kw, T->tr, b) == 2)
     return;
+  /* (a `<<` is more than a push: an Integer's shifts, a String's appends, a Proc's composes) */
+  if (cop == PCN_SHL) {
+    if (T->argc == 1 && !poly_case_values_counted_at_run(c, T, kw)) {
+      Buf ab = {0};
+      int kb = poly_case_arg_boxed(c, T, kw, 0, &ab, b);
+      if (T->ret == TY_POLY) buf_printf(b, " _t%d = ", T->tr); else buf_puts(b, " (void)");
+      buf_printf(b, "sp_poly_shl_builtin(_t%d, %s);%s break;", T->tv, ab.p ? ab.p : "sp_box_nil()", kb ? " }" : "");
+      free(ab.p);
+      return;
+    }
+    buf_puts(b, " {");
+    int tl = poly_case_value_list(c, T, kw, b);
+    if (T->ret == TY_POLY) buf_printf(b, " _t%d = ", T->tr); else buf_puts(b, " (void)");
+    buf_printf(b, "sp_poly_shl_builtin_n(_t%d, _t%d->len, _t%d->data); } break;", T->tv, tl, tl);
+    return;
+  }
   buf_printf(b, " if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE))"
                 " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", T->tv, T->tv, name, T->tv);
   if (cop == PCN_PUSH && T->argc != 1 && splat_a < 0) {
@@ -4334,6 +4350,20 @@ static int emit_enum_copy_miss_raise(Compiler *c, int id, const char *name, int 
 static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const PolyTemps *T, int tv, Buf *b) {
   const char *wn = cls_value_raise_name(c->nt, id, name);
   int argc = T->argc, from = wn != name;
+  if (wn == name && !nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) {
+    int pos = argc;
+    if (pos > 0 && T->argv && nt_kind(c->nt, T->argv[pos - 1]) == NK_KeywordHashNode) pos--;
+    char exp[32] = "";
+    if (builtin_arity_spec_row("Exception", name, 0, nt_ref(c->nt, id, "block") >= 0, pos, exp, sizeof exp) && exp[0]) {
+      if (exc_um_reentered(id))
+        buf_printf(b, " if (_t%d.tag != SP_TAG_NIL) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\");",
+                   tv, pos, exp);
+      else
+        buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
+                      " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\");",
+                   tv, tv, tv, tv, pos, exp);
+    }
+  }
   if (argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
       nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
     if (sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)) return;
@@ -4884,8 +4914,17 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
     buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
                   "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
   else if (!kept && done == 0) {
+    enum { LD_NONE = 0, LD_SHL, LD_EACH };
+    static const PolyNameArm k_last_def[] = {
+      {"<<",   LD_SHL,  NULL, 0},
+      {"each", LD_EACH, NULL, 0},
+    };
+    const PolyNameArm *la = POLY_NAME_FIND(k_last_def, name);
+    int lop = la ? la->op : LD_NONE;
     buf_puts(b, " default:");
-    if (!(sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)))
+    if (lop == LD_SHL)
+      buf_printf(b, " (void)sp_poly_shl_builtin_n(_t%d, 0, NULL); break;", tv);
+    else if (!(lop == LD_EACH && emit_enum_copy_miss_raise(c, id, name, tv, b)))
       buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), tv);
   }
 }

@@ -215,6 +215,8 @@ const char *forwarded_real_proc(int blk0, int blk) {
 int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b) {
   const NodeTable *nt = c->nt;
   if (blk_node < 0) return 0;
+  /* (the literal a `&b` was made into, of a walk whose steps may be several values: b itself, which takes them all) */
+  if (nt_int(nt, blk_node, "fwd_step", 0) && emit_fwd_step_proc(c, blk_node, b)) return 1;
   NodeKind k = nt_kind(nt, blk_node);
   if (k != NK_BlockArgumentNode) return 0;
   int fe = nt_ref(nt, blk_node, "expression");
@@ -10662,16 +10664,22 @@ int emit_args_before_binding(Compiler *c, Scope *m, const int *argv, int argc, B
 }
 
 /* See codegen_internal.h. */
-void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b) {
+static void emit_args_before_ex(Compiler *c, const int *argv, int argc, const int *after, int nafter, int raising, Buf *b) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
   Buf *sv_pre = g_pre; g_pre = b;
   for (int i = 0; i < nv; i++) {
-    int rb = value_rebound(c, vals, ds, nv, i, after, nafter);
+    int rb = raising && arg_may_raise(c, vals[i]) ? 2 : value_rebound(c, vals, ds, nv, i, after, nafter);
     emit_arg_first(c, vals[i], rb, b);
   }
   g_pre = sv_pre;
   free(vals); free(ds);
+}
+void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b) {
+  emit_args_before_ex(c, argv, argc, after, nafter, 0, b);
+}
+void emit_args_before_raising(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b) {
+  emit_args_before_ex(c, argv, argc, after, nafter, 1, b);
 }
 
 /* See codegen_internal.h. */
@@ -11547,10 +11555,10 @@ void emit_kw_arg_first(Compiler *c, int elem, int snapshot) {
   const NodeTable *nt = c->nt;
   int v = nt_ref(nt, elem, "value");
   int key = kw_operand_key(nt, elem);
-  if (key >= 0) emit_arg_first(c, key, 1, g_pre);
+  if (key >= 0) emit_arg_first(c, key, arg_may_raise(c, key) ? 2 : 1, g_pre);
   if (v < 0) return;
   int start = g_argov.n;
-  emit_arg_first(c, v, 1, g_pre);
+  emit_arg_first(c, v, arg_may_raise(c, v) ? 2 : 1, g_pre);
   if (nt_kind(nt, elem) != NK_AssocSplatNode) return;
   if (view_copied(v)) return;
   emit_arg_spread(c, v);
@@ -11579,7 +11587,7 @@ void emit_keyword_operands(Compiler *c, int kwh, int followed_by_block) {
 }
 
 void emit_args_run_before(Compiler *c, const int *argv, int argc, int block) {
-  for (int i = 0; i < argc - 1; i++) emit_arg_first(c, argv[i], 1, g_pre);
+  for (int i = 0; i < argc - 1; i++) emit_arg_first(c, argv[i], arg_may_raise(c, argv[i]) ? 2 : 1, g_pre);
   emit_held_keyword_hash(c, argv[argc - 1], block);
 }
 

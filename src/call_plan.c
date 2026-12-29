@@ -3250,8 +3250,7 @@ int cplan_exc_missing_name(Compiler *c, const char *name) {
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;
   if (exc_own_eq_call(c, id, name, argc) || exc_own_object_call(c, id, name)) return 1;
-  /* (their one argument is the keywords) */
-  if (is_exception_full_message(name) && argc <= 1)
+  if (is_exception_full_message(name))
     return !(id >= 0 && cplan_builtin_call(c, id)) && exc_subclass_defines(c, name);
   if (exc_surface_name(name))
     return exc_state_reader(c, id, name, argc) &&
@@ -15742,6 +15741,21 @@ int cplan_builtin_removed(Compiler *c, int id, int cls, const char *name) {
   if (framed) elab_plan_leave(c);
   return gone;
 }
+/* The class whose methods answer `name` on an object of class cls: where cls is an object's singleton class and
+   neither it nor a link behind it says anything of the name, the class the object was made from. The load record
+   keeps that class's versions, and none for the singleton class. */
+static int sg_answering_class(Compiler *c, int cls, const char *name) {
+  int k = cls;
+  while (k >= 0 && c->classes[k].is_singleton_of && c->classes[k].parent >= 0) {
+    ClassInfo *ci = &c->classes[k];
+    /* (an attr of the class is copied onto the link: one the parent has not is the object's own) */
+    if (ci->nundefs || comp_method_in_class(c, k, name) >= 0 ||
+        (comp_is_reader(ci, name) && !comp_is_reader(&c->classes[ci->parent], name)) || ci->nwriters > c->classes[ci->parent].nwriters ||
+        comp_method_vis_declared(c, k, name, NULL) != comp_method_vis_declared(c, ci->parent, name, NULL)) return cls;
+    k = ci->parent;
+  }
+  return k >= 0 ? k : cls;
+}
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out) {
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
   int dc0 = ml->def_class, mi = -1, pin, r;
@@ -15769,6 +15783,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     int parent = record_alias_parent(c, cls);
     if (parent >= 0) cls = parent;
   }
+  if (id >= 0 && cls >= 0 && c->classes[cls].is_singleton_of && !(flags & (CT_CMETHOD | CT_OWN))) cls = sg_answering_class(c, cls, name);
   /* Only ct_version and ct_guard consume CT_PUBLIC/CT_PROTECTED; defer
      ct_vis_flags so the common non-versioned and miss paths skip ct_enf_byte
      and elab_method_vis_varies completely. */

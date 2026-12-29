@@ -1954,7 +1954,8 @@ int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b);
 int sg_def_bits(Compiler *c, int ci);
-void emit_sg_not_yet(Compiler *c, const Scope *s, Buf *b);
+int sg_body_guards(Compiler *c, const Scope *s);
+void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);
 int subtree_has_param_named_pub(const Compiler *c, int id, const char *nm);
 const char *past_open_parens(const char *s);
@@ -2636,6 +2637,7 @@ int  ctor_init_proc_form(Compiler *c, int cid);
 int  ctor_struct_proc_block(Compiler *c, int id, int ci);
 int scope_has_callable_symbol(Compiler *c, int s);   /* call_plan.c */
 /* scope_uses_ivars is declared in compiler.h. */
+int emit_fwd_step_proc(Compiler *c, int block, Buf *pb);
 int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b);
 const char *forwarded_real_proc(int blk0, int blk);
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b);
@@ -2889,6 +2891,7 @@ void emit_args_off_self(Compiler *c, const int *argv, int argc, Buf *b);
    binding reading the values -- a block's defaults -- and so can change what
    a read among them reads. */
 void emit_args_before(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b);
+void emit_args_before_raising(Compiler *c, const int *argv, int argc, const int *after, int nafter, Buf *b);
 /* A yield's values ahead of the block's `$~` frame: where one matches or reads the registers, those that do
    something or read them run first, and so does each ahead of one that does something */
 void emit_args_before_match_regs(Compiler *c, const int *argv, int argc, Buf *b);

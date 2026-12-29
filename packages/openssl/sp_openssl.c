@@ -466,6 +466,18 @@ const char *sp_openssl_library_version(void) {
   return sp_str_dup_external(OpenSSL_version(OPENSSL_VERSION));
 }
 
+/* OpenSSL::X509's DEFAULT_* constants: where the library looks for
+   certificates and keys, and the variables that name another place. */
+const char *sp_x509_default(sp_int which) {
+  const char *v = which == 0 ? X509_get_default_cert_area() :
+                  which == 1 ? X509_get_default_cert_dir() :
+                  which == 2 ? X509_get_default_cert_file() :
+                  which == 3 ? X509_get_default_cert_dir_env() :
+                  which == 4 ? X509_get_default_cert_file_env() :
+                               X509_get_default_private_dir();
+  return sp_str_dup_external(v);
+}
+
 /* OpenSSL::OPENSSL_VERSION and OPENSSL_VERSION_NUMBER: those of the headers
    the package was compiled with. */
 const char *sp_openssl_header_version(void) {

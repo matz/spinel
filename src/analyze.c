@@ -1395,7 +1395,8 @@ static void cr_live_reach_as(CrLive *lv, int t, int bound) {
      run, sg_delegate_scope: one no call names, a conditional include's dispatcher) */
   if (!sc->is_cmethod && sc->name && k >= 0 && k < c->nclasses && c->classes[k].is_singleton_of &&
       !c->classes[k].is_value_type && c->classes[k].parent >= 0) {
-    int pm = call_target(c, -1, c->classes[k].parent, sc->name, CT_METHODS | CT_SHARED, NULL);
+    int pm = an_own_behind(c, sc);
+    if (pm < 0) pm = call_target(c, -1, c->classes[k].parent, sc->name, CT_METHODS | CT_SHARED, NULL);
     if (pm < 0) pm = an_enum_stream_behind(c, sc);
     if (pm < 0) pm = an_mixin_behind(c, sc);
     if (pm >= 0 && pm < c->nscopes && pm != t) cr_live_reach_as(lv, pm, 1);
@@ -7664,15 +7665,26 @@ int an_enum_stream_behind(Compiler *c, const Scope *s) {
   if (kind < 0 || !comp_enum_reaches(c, par) || !comp_enum_answers_first(c, -1, par, s->name)) return -1;
   return call_target(c, -1, par, enum_stream_helper_names[kind], CT_METHODS | CT_SHARED, NULL);
 }
-/* See analyze_internal.h. */
-int an_mixin_behind(Compiler *c, const Scope *s) {
+static int an_behind_on(Compiler *c, const Scope *s, int own) {
   int k = s->class_id;
   if (k < 0 || s->is_cmethod || !s->name || !c->classes[k].is_singleton_of || c->classes[k].parent < 0) return -1;
   int blk = s->is_proc_form || (s->blk_param && s->blk_param[0]);
   if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) s = &c->scopes[s->pf_source - 1];
   char name[96];
   int n = snprintf(name, sizeof name, MIXIN_BEHIND_FMT, s->nparams, blk || s->yields, s->name);
-  return n < (int)sizeof name ? call_target(c, -1, c->classes[k].parent, name, CT_METHODS | CT_SHARED, NULL) : -1;
+  return n >= (int)sizeof name ? -1
+       : own ? call_target(c, -1, k, name, CT_OWN | CT_SHARED, NULL)
+       : call_target(c, -1, c->classes[k].parent, name, CT_METHODS | CT_SHARED, NULL);
+}
+/* See analyze_internal.h. */
+int an_mixin_behind(Compiler *c, const Scope *s) {
+  int pm = an_own_behind(c, s);
+  return pm >= 0 ? pm : an_behind_on(c, s, 0);
+}
+/* See analyze_internal.h. */
+int an_own_behind(Compiler *c, const Scope *s) {
+  int pm = an_behind_on(c, s, 1);
+  return pm >= 0 && call_target(c, -1, c->classes[s->class_id].parent, s->name, CT_METHODS | CT_SHARED, NULL) >= 0 ? pm : -1;
 }
 /* The methods builtins/enumerable.rb walks #each for, and what each takes of
    a yield of several values: the Array of them as one element (EW_ONE), or
@@ -37491,6 +37503,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_mixin_stand_ins", desugar_mixin_stand_ins(c));   /* include Enumerable + a def of its name that may not run -> def name(*a, &b) = super */
   AN_STEP_V("desugar_later_undefs", desugar_later_undefs(c, 0));   /* class T; undef_method :sort; end, a later body -> def sort(*) = raise; undef_method :sort */
   AN_STEP_V("desugar_singleton_behinds", desugar_singleton_behinds(c));   /* include Enumerable + def o.first -> a hidden def with super into first */
+  AN_STEP_V("desugar_singleton_param_guards", desugar_singleton_param_guards(c));   /* def o.m(a, b = 7) over def m(a) -> return super(a) at its head until it has run */
   analyze_cond_def_groups(c);
   AN_STEP_V("desugar_later_undefs", desugar_later_undefs(c, 1));   /* ...and under a condition, past the groups: its def there is no lone one to dispatch */
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
@@ -41852,6 +41865,13 @@ static NtWalkAction reads_implicit_block(const NodeTable *nt, int id, int depth,
   return an_reads_implicit_block(nt, id) ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 
+/* Is yielding method s an object's own that its class's method stands behind (`def o.each` over Bag#each)? The check at
+   its entry, which runs the class's until the def has run, is in its function and in no call spliced in. */
+static int an_checked_singleton_yielder(Compiler *c, const Scope *s) {
+  return s->class_id >= 0 && !s->is_cmethod && !s->is_proc_form && c->classes[s->class_id].is_singleton_of &&
+         !c->classes[s->class_id].is_value_type &&
+         ((s->def_node >= 0 && nt_int(c->nt, s->def_node, "sg_guarded", 0)) || sg_override_parent(c, s) || an_enum_stream_behind(c, s) >= 0);
+}
 /* The lowering of yielding methods into functions taking their block as a
    proc, out of an_phase_procs so it can run again once the types it reads
    have settled (an_phase_method_backstops can still widen a receiver to
@@ -41944,7 +41964,7 @@ static int an_lower_yielders(Compiler *c) {
        have: the splice named the frame's `_h` where none was declared. As a
        function of its own it has one. */
     int ret_proc = !self_rec && !thread_yld && !blk_value_use && scope_creates_returning_proc(c, mi);
-    if (!self_rec && !thread_yld && !blk_value_use && !ret_proc) continue;
+    if (!self_rec && !thread_yld && !blk_value_use && !ret_proc && !an_checked_singleton_yielder(c, m)) continue;
     m->is_lowered_yield = 1;
     m->lowered_lifted_yield = thread_yld;
     int ret_untyped = ty_is_unknown_or_void(m->ret);

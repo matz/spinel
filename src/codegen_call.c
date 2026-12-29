@@ -1868,6 +1868,13 @@ static int included_behind_builtin(Compiler *c, int ci, const char *cls, const c
   return !m->is_prepend_copy && (m->is_include_copy || m->class_id != ci);
 }
 
+/* The arm of nil, true or false: its class, or -1 where the class's own method answers ahead of an included module's. */
+static int singleton_key(Compiler *c, int core, const char *name) {
+  int ci = comp_core_class(c, core);
+  const char *cls = core_class_name(core);
+  return ci >= 0 && name && builtin_answers_ahead_of(cls, name, "Object") && included_behind_builtin(c, ci, cls, name) ? -1 : ci;
+}
+
 /* The names a reopened Enumerator's or Random's method may be reached by
    though no call writes them: a construction, a conversion, a comparison. */
 static int run_without_a_call(const char *name) {
@@ -2852,19 +2859,15 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
   buf_printf(b, "(_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id", tv, tv);
   const struct { const char *tag; int key; } scalars[] = {
     {"SP_TAG_INT", keys.integer}, {"SP_TAG_BIGINT", keys.bigint}, {"SP_TAG_FLT", keys.floating},
-    {"SP_TAG_SYM", comp_core_class(c, CORE_SYMBOL)}, {"SP_TAG_NIL", comp_core_class(c, CORE_NILCLASS)}
+    {"SP_TAG_SYM", comp_core_class(c, CORE_SYMBOL)}, {"SP_TAG_NIL", singleton_key(c, CORE_NILCLASS, pick_name)}
   };
   for (unsigned i = 0; i < sizeof scalars / sizeof scalars[0]; i++)
     if (scalars[i].key >= 0) buf_printf(b, " : _t%d.tag == %s ? %d", tv, scalars[i].tag, scalars[i].key);
-  { int ti = comp_core_class(c, CORE_TRUECLASS), fi = comp_core_class(c, CORE_FALSECLASS);
-    if (ti >= 0 || fi >= 0)
-      buf_printf(b, " : _t%d.tag == SP_TAG_BOOL ? (_t%d.v.b ? %d : %d)", tv, tv,
-                 ti >= 0 ? ti : 0x7fffffff, fi >= 0 ? fi : 0x7fffffff); }
   /* a boxed bool is one of two classes, by its value (blank.rb reopens both) */
   {
-    int ti = comp_core_class(c, CORE_TRUECLASS), fi = comp_core_class(c, CORE_FALSECLASS);
+    int ti = singleton_key(c, CORE_TRUECLASS, pick_name), fi = singleton_key(c, CORE_FALSECLASS, pick_name);
     if (ti >= 0 || fi >= 0)
-      buf_printf(b, " : _t%d.tag == SP_TAG_BOOL ? (_t%d.v.i ? %d : %d)", tv, tv,
+      buf_printf(b, " : _t%d.tag == SP_TAG_BOOL ? (_t%d.v.b ? %d : %d)", tv, tv,
                  ti >= 0 ? ti : 0x7fffffff, fi >= 0 ? fi : 0x7fffffff);
   }
   buf_puts(b, " : 0x7fffffff)");
@@ -8354,16 +8357,25 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
         buf_printf(b, "; sp_Enumerator_with_object_enum(_t%d, _t%d); })", ts, tm);
         return 1;
       }
+      /* a boxed receiver that is an Enumerator is not walked for pairs either: it hands out its steps whole, as it is pulled */
+      if (repr_of(c, argv[1]).kind == RK_BOXED) {
+        buf_puts(b, "({ "); emit_root_boxed_node(c, argv[1], ts, " ", b);
+        emit_root_boxed_node(c, argv[2], tm, " ", b);
+        buf_printf(b, "sp_Enumerator *_t%d; "
+                      "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p) "
+                      "_t%d = sp_Enumerator_with_object_enum((sp_Enumerator *)_t%d.v.p, _t%d); else { ", tp, ts, ts, ts, tp, ts, tm);
+        int sv = g_indent; Buf *pre = g_pre; Buf lead = {0}, v = {0};
+        g_pre = &lead; emit_boxed(c, argv[0], &v); g_pre = pre; g_indent = sv;
+        buf_printf(b, "%s_t%d = sp_enum_pairs_ewo(%s, _t%d, _t%d); ", lead.p ? lead.p : "", tp, v.p, ts, tm);
+        free(lead.p); free(v.p);
+        if (some_class_sizeless(c, id)) emit_user_nosize_mark(c, id, NULL, ts, tp, b);
+        buf_printf(b, "} _t%d; })", tp);
+        return 1;
+      }
       buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tp, ts); emit_boxed(c, argv[1], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
-      if (repr_of(c, argv[1]).kind == RK_BOXED && some_class_sizeless(c, id)) {
-        int te = ++g_tmp;
-        buf_printf(b, "; sp_Enumerator *_t%d = sp_enum_pairs_ewo(_t%d, _t%d, _t%d); ", te, tp, ts, tm);
-        emit_user_nosize_mark(c, id, NULL, ts, te, b);
-        buf_printf(b, "_t%d; })", te);
-      }
-      else buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
+      buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
       return 1;
     }
     if (argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) {
@@ -9490,6 +9502,9 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   TyKind rt = repr_as_ty(c, recv), at = ar.as_ty;
   if (rr.kind != RK_PTR || !rr.may_nil || view_nil_tested(c, recv)) return 0;
   if (repr_as_ty(c, id) != TY_BOOL || nt_ref(nt, id, "block") >= 0) return 0;
+  /* (a list, `x.===(*args)` past the lengths the call is split by, is not the one argument: the count is judged by
+     the method called, or by the raise) */
+  if (nt_kind(nt, arg) == NK_SplatNode) return 0;
   /* A delegated condition reads any return kind through the target view. */
   /* the argument's nil: a literal's, a pointer's NULL, or the box's, which
      says what an Integer / Float's own nil is (RK_OPT: beside the value) */
@@ -13811,6 +13826,8 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
     if (!(rt == TY_IO && c->io_builtin_node == id) &&
         (reopened_owns(c, id, bcn, name) || reopened_owns(c, id, owner, name) ||
          (twin && reopened_owns(c, id, twin, name)) ||
+         (rt == TY_EXCEPTION && !cplan_builtin_call(c, id) && is_exception_full_message(name) &&
+          (exc_subclass_defines(c, name) || cplan_exc_reopened(c, name, -1))) ||
          (is_object_class_name(owner) && toplevel_def(c, id, name)))) return 0;
   }
   *given = argc;

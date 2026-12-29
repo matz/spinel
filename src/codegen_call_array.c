@@ -2467,6 +2467,40 @@ void emit_array_push_arg(Compiler *c, Buf *b, TyKind rt, const char *recv, int a
   free(v.p);
 }
 
+/* `x & y` (or | ^ << >>) on a boxed x where the program gives a builtin's class the operator: the class dispatch, which
+   finds it. Two Integers whose class keeps its own take the runtime's helper fn (`tail` ends its arguments) first, as
+   in a program that redefines nothing. Answers 0 where the dispatch takes no such call, having written nothing. */
+static int emit_reopened_bit_op(Compiler *c, int id, const char *name, int recv, int arg, const char *fn, const char *tail, Buf *b) {
+  Repr ar = repr_of(c, arg);
+  int boxed = ar.kind == RK_BOXED;
+  if (nt_kind(c->nt, arg) == NK_SplatNode || repr_of(c, id).kind != RK_BOXED || !(boxed || (ar.as_ty == TY_INT && ar.kind != RK_OPT && !repr_has_opt(c, arg))) ||
+      cplan_core_method(c, id, CORE_INTEGER, name) >= 0) return emit_poly_method_dispatch(c, id, b);
+  /* (what the operands hoist goes ahead of the statement only once the dispatch has taken the call) */
+  Buf opre = {0}, pre = {0}, call = {0}, ops = {0};
+  int ta = ++g_tmp, tb = ++g_tmp;
+  Buf *sv = g_pre;
+  g_pre = &opre;
+  emit_root_boxed_node(c, recv, ta, " ", &ops);
+  if (boxed) emit_root_boxed_node(c, arg, tb, " ", &ops);
+  else { buf_printf(&ops, "sp_int _t%d = ", tb); emit_expr(c, arg, &ops); buf_puts(&ops, "; "); }
+  g_pre = &pre;
+  int mark = view_bind_temp(recv, ta);
+  view_bind_temp(arg, tb);
+  int done = emit_poly_method_dispatch(c, id, &call);
+  view_unbind(mark);
+  g_pre = sv;
+  if (done) {
+    if (opre.p && sv) buf_puts(sv, opre.p);
+    buf_printf(b, "({ %ssp_RbVal _t%d; if (SP_LIKELY(_t%d.tag == SP_TAG_INT", ops.p ? ops.p : "", ++g_tmp, ta);
+    int tr = g_tmp;
+    if (boxed) buf_printf(b, " && _t%d.tag == SP_TAG_INT", tb);
+    buf_printf(b, ")) _t%d = %s(_t%d, %s_t%d%s%s); else { %s_t%d = %s; } _t%d; })", tr, fn, ta, boxed ? "" : "sp_box_int(", tb,
+               boxed ? "" : ")", tail, pre.p ? pre.p : "", tr, call.p ? call.p : "sp_box_nil()", tr);
+  }
+  free(opre.p); free(pre.p); free(call.p); free(ops.p);
+  return done;
+}
+
 /* << and push on a poly or array receiver, a splat into an Array mutator, and their poly element stores */
 int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   enum { PAPP_SHL = 1, PAPP_BITOP, PAPP_SETOP, PAPP_SHR };
@@ -2482,6 +2516,13 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   };
   if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED) {
     const CallArmRow *arm = CALL_ARM_FIND(k_poly_append_arms, name, argc);
+    /* (an operator the program gives a builtin's class, Integer's or true's, is the class dispatch's to find: the
+       runtime's helpers ask the program's own classes alone) */
+    if (arm && arm->op != PAPP_SETOP && !g_arm.builtin_arm && !cplan_builtin_call(c, id) && cplan_builtin_reopened_defines(c, name)) {
+      static const char *const tails[] = { ", 0", ", 1", ", 2" };
+      const char *fn = arm->op == PAPP_SHL ? "sp_poly_shl" : arm->op == PAPP_SHR ? "sp_poly_shr" : "sp_poly_bitop";
+      if (emit_reopened_bit_op(c, id, name, recv, argv[0], fn, arm->op == PAPP_BITOP ? tails[arm->flag] : "", b)) return 1;
+    }
     if (arm) {
       switch (arm->op) {
       case PAPP_SHL: {

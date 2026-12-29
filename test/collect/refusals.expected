@@ -4708,6 +4708,10 @@ spinel: test/reject/nested_define_method_replaces_module_alias_attr.rb:12: Modul
 spinel: test/reject/nested_define_method_replaces_subclass_attr.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_define_method_replaces_subclass_attr.rb [promote] rc=1
 spinel: test/reject/nested_define_method_replaces_subclass_attr.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_module_bfs_past_64_names.rb [default] rc=1
+spinel: test/reject/nested_definer_module_bfs_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_module_bfs_past_64_names.rb [promote] rc=1
+spinel: test/reject/nested_definer_module_bfs_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_class_reader.rb [default] rc=1
 spinel: test/reject/nested_definer_replaces_class_reader.rb:7: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_class_reader.rb [promote] rc=1
@@ -5900,6 +5904,14 @@ spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclas
 spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later_module.rb [promote] rc=1
 spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_constant_path_two_writes.rb [default] rc=1
+spinel: test/reject/superclass_constant_path_two_writes.rb:10: class User < Held: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_path_two_writes.rb [promote] rc=1
+spinel: test/reject/superclass_constant_path_two_writes.rb:10: class User < Held: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_two_writes.rb [default] rc=1
+spinel: test/reject/superclass_constant_two_writes.rb:10: class User < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_two_writes.rb [promote] rc=1
+spinel: test/reject/superclass_constant_two_writes.rb:10: class User < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_from_maker_arg_later.rb [default] rc=1
 spinel: test/reject/superclass_from_maker_arg_later.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_from_maker_arg_later.rb [promote] rc=1

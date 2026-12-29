@@ -1,0 +1,51 @@
+1002
+[1, 2]
+"ab"
+1001
+12
+2001
+["a", 1]
+2001
+"undefined method '<<' for an instance of Float"
+"undefined method '>>' for an instance of Float"
+1002
+2001
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[NoMethodError, "undefined method '<<' for an instance of Float"]
+[NoMethodError, "undefined method '<<' for an instance of Float"]
+[NoMethodError, "undefined method '<<' for an instance of Float"]
+[TypeError, "no implicit conversion of Hash into String"]
+"az"
+[NoMethodError, "undefined method '<<' for an instance of Float"]
+[NoMethodError, "undefined method '<<' for an instance of Float"]
+42
+"ab"
+"ab"
+[ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1..2)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 1..2)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]
+[ArgumentError, "wrong number of arguments (given 3, expected 1)"]
+[ThreadError, "queue full"]
+[ArgumentError, "wrong number of arguments (given 2, expected 1)"]
+[NoMethodError, "undefined method '<<' for an instance of File::Stat"]
+[NoMethodError, "undefined method '<<' for an instance of File::Stat"]
+"x"
+[ArgumentError, "wrong number of arguments (given 0, expected 1)"]

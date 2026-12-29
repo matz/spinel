@@ -1,0 +1,18 @@
+true
+[:shifted, 1]
+true
+[:shifted, 1]
+[:mine, 2]
+[:shifted, 1]
+6
+2
+[]
+[:mine]
+[[:nil, [1]], NoMethodError, false]
+[NoMethodError, [:push, [1]], [:and, [1]]]
+[5, 8, 0]
+[:nil, [1, 2]]
+[[:push, [1, 2]], [:and, [1, 2]]]
+[:nil, [1]]
+[:push, [1]]
+[:and, [1]]

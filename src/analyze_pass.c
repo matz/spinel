@@ -34018,12 +34018,14 @@ int desugar_instance_eval_builtin(Compiler *c) {
        so it takes a `self` receiver and dispatches on the rebound self rather
        than main */
     if (rt == TY_POLY || rt == TY_NIL) {
+      if (cplan_ie_recv(c, id, recv, rt) == IE_RUN_OWN) continue;
       int blk = nt_ref(nt, id, "block");
       int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
       if (body >= 0 && !nt_subtree_has_kind(nt, body, NK_DefNode))
         changed |= ie_block_self_calls(c, blk, body, rt == TY_NIL ? "NilClass" : NULL);
       continue;
     }
+    if (!ty_is_object(rt) && !cplan_ie_plain(c, id) && cplan_ie_recv(c, id, recv, rt) == IE_RUN_OWN) continue;
     /* builtin value receivers only; user objects ride ie_direct, and an
        unresolved receiver may still become one */
     if (!(rt == TY_STRING || rt == TY_INT || rt == TY_FLOAT || rt == TY_SYMBOL ||
@@ -34047,6 +34049,11 @@ int desugar_instance_eval_builtin(Compiler *c) {
     }
     if (an_subtree_has_ivar(nt, nt_ref(nt, blk, "parameters"), 0) || an_subtree_has_ivar(nt, body, 0)) {
       changed |= ie_block_self_calls(c, blk, body, NULL);
+      continue;
+    }
+    /* (a call split by class keeps its block) */
+    if (cplan_ie_recv(c, id, recv, rt) == IE_RUN_SPLIT) {
+      changed |= ie_block_self_calls(c, blk, body, builtin_class_of_type(rt));
       continue;
     }
     const char *ie_rcls = NULL;
@@ -38998,6 +39005,20 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
     if (mi < 0) mi = comp_self_call_mi(c, id, name);
   } else if (mi < 0) {
     TyKind rt0 = infer_type(c, recv);
+    /* (true's method and false's: one block for the yields of both) */
+    int bt = -1, bf = -1;
+    int plain = is_instance_eval_family(name) && cplan_ie_plain(c, id);
+    if (rt0 == TY_BOOL && !plain && cplan_bool_sides(c, id, &bt, &bf) && bt >= 0 && bf >= 0 && bt != bf) {
+      *out_changed |= block_params_box(c, block);
+      return 1;
+    }
+    /* (the arguments of the builtin's instance_exec and the yields of the program's own) */
+    int takes = 0;
+    if (is_instance_eval_family(name) && !plain && (rt0 == TY_POLY || rt0 == TY_NIL || (rt0 == TY_INT && g_promote_mode) || cplan_ie_typed_split(c, id, name, recv, rt0)) &&
+        cplan_ie_own_any(c, id, &takes) && takes) {
+      *out_changed |= block_params_box(c, block);
+      return 1;
+    }
     /* a builtin's name a class below the receiver's overrides: one proc
        for the override's yields and the builtin's (cplan_sub_over_builtin) */
     if (cplan_sub_over_builtin_rt(c, id, rt0)) {
@@ -39666,10 +39687,17 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       if (user_tap_plan(c, id, &p)) continue;
       if (p.mi >= 0 && c->scopes[p.mi].entry) ver_tap_entry = 1;
     }
-    int intern_only = 0;
+    int intern_only = 0, widen_only = 0;
     if (yields_self) {
       if (rt == TY_UNKNOWN) intern_only = 1;
       if (ty_is_nil_or_void(rt)) rt = TY_POLY;
+    } else if (sp_streq(cname, "instance_eval") && !cplan_ie_plain(c, id) &&
+               ((rt == TY_POLY && cplan_ie_has_own(c, cname) && cplan_ie_recv(c, id, recv, rt) != IE_RUN_OWN) ||
+                cplan_ie_typed_split(c, id, cname, recv, rt))) {
+      /* a call whose builtin arm yields the boxed receiver while a method of
+         the program's yields another value: widen with TY_POLY */
+      rt = TY_POLY;
+      widen_only = 1;
     } else {
       if (!ty_is_object(rt)) continue;
       int mi = call_target(c, id, ty_object_class(rt), cname, 0, NULL);
@@ -39678,8 +39706,9 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       }
       else {
         /* a program's own instance_eval that forwards no block is typed by what it yields */
-        int oc = mi < 0 ? comp_core_class(c, CORE_OBJECT) : -1;
-        if (oc >= 0) mi = call_target(c, id, oc, cname, 0, NULL);
+        int oc = mi < 0 && (cplan_ie_plain(c, id) || !class_is_blank_slate(c, ty_object_class(rt))) ? comp_core_class(c, CORE_OBJECT) : -1;
+        if (oc >= 0) mi = cplan_ie_target(c, id, oc, cname, 0, NULL);
+        if (mi < 0 && !cplan_ie_plain(c, id)) mi = cplan_ie_bo_mi(c, id, cname);
         if (mi >= 0 && comp_trampoline_kind(c, mi) != 1) continue;
       }
     }
@@ -39703,7 +39732,7 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (!intern_only && !lv_is_handle_of(c, lv, rt)) {
-        if (ver_tap_entry) { if (bp_widen(bs, p, rt)) changed = 1; }
+        if (ver_tap_entry || widen_only) { if (bp_widen(bs, p, rt)) changed = 1; }
         /* (a method that hands its block to instance_eval: what else the block may be handed to has boxed the slot,
            block_params_widen, which would box it again each round) */
         else if (lv->type != rt && !(!yields_self && lv->type == TY_POLY && !sp_streq(cname, "instance_eval"))) { lv_set_type(lv, rt); changed = 1; }
@@ -39737,6 +39766,15 @@ static int ibp_instance_exec_blocks(Compiler *c, const NodeTable *nt, int has_tr
       TyKind xrt = infer_type(c, xrecv);
       if (!ty_is_object(xrt) ||
           comp_trampoline_kind(c, call_target(c, id, ty_object_class(xrt), cname, 0, NULL)) != 2) continue;
+    } else if (!cplan_ie_plain(c, id)) {
+      TyKind xrt = infer_type(c, xrecv);
+      if (ty_is_object(xrt)) {
+        int oc = ty_object_class(xrt);
+        int mi = call_target(c, id, oc, cname, 0, NULL);
+        if (mi >= 0 ? comp_trampoline_kind(c, mi) != 2 : cplan_ie_own_class(c, id, oc)) continue;
+      } else if (cplan_ie_recv(c, id, xrecv, xrt) == IE_RUN_OWN) {
+        continue;
+      }
     }
     int iargs = nt_ref(nt, id, "arguments");
     int iac = 0; const int *iav = iargs >= 0 ? nt_arr(nt, iargs, "arguments", &iac) : NULL;

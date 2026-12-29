@@ -1162,10 +1162,13 @@ static int splice_jump_ty(const NodeTable *nt, int jump, void *ud) {
   if (s != TY_UNKNOWN) st->ty = st->ty == TY_UNKNOWN ? s : ty_unify(st->ty, s);
   return 0;
 }
-TyKind ie_splice_value_ty(Compiler *c, int node) {
+TyKind ie_splice_value_ty_flags(Compiler *c, int node, unsigned flags) {
   SpliceTy st = { c, TY_UNKNOWN };
-  vp_each_jump(c->nt, node, VJ_BREAK | VJ_NEXT, splice_jump_ty, &st);
+  vp_each_jump(c->nt, node, flags, splice_jump_ty, &st);
   return st.ty;
+}
+TyKind ie_splice_value_ty(Compiler *c, int node) {
+  return ie_splice_value_ty_flags(c, node, VJ_BREAK | VJ_NEXT);
 }
 
 /* Emit a valid assignment rvalue for an instance_exec block param the caller
@@ -12015,6 +12018,8 @@ int brk_wrapper_light(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
+  /* a split instance_eval/exec lifts the block as a Proc whose break throws */
+  if (nt_int(nt, blk, "ie_own_proc", 0) && !cplan_ie_plain(c, id)) return 0;
   if (!brk_block_direct_only(c, nt, nt_ref(nt, blk, "body"), 0)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   /* a builtin class's reopened yielding method is called through its proc
@@ -19851,6 +19856,26 @@ static void emit_self_miss_text(Compiler *c, int id, const char *name, int argc,
   buf_printf(b, ", %s)", raise_slot_value(c, id, uret));
 }
 
+/* Is call id, of a name nothing has (ie_call_unknown), in the block of an instance_eval or instance_exec that runs a
+   method of the program's in a builtin class? The block runs on its own self there. */
+static int ie_own_block_unknown(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!ie_call_unknown(c, id)) return 0;
+  for (int n = par[id]; n >= 0 && nt_kind(nt, n) != NK_DefNode; n = par[n]) {
+    int call = nt_kind(nt, n) == NK_BlockNode ? par[n] : -1, recv = call >= 0 ? nt_ref(nt, call, "receiver") : -1;
+    if (recv >= 0 && is_instance_eval_family(nt_str(nt, call, "name")) && !cplan_ie_plain(c, call) &&
+        cplan_ie_recv(c, call, recv, repr_as_ty(c, recv)) == IE_RUN_OWN) return 1;
+  }
+  return 0;
+}
+/* Is node n in the block of such a call that is plain (cplan_ie_plain)? */
+static int ie_block_call_plain(Compiler *c, int n) {
+  const int *par = comp_parent_map(c);
+  for (; n >= 0; n = par[n])
+    if (nt_kind(c->nt, n) == NK_BlockNode && par[n] >= 0 && cplan_ie_plain(c, par[n])) return 1;
+  return 0;
+}
 static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, TyKind rt, Buf *b) {
   const NodeTable *nt = c->nt;
   /* A reopened Hash's boxed self can still take the hash arms below. */
@@ -19900,7 +19925,17 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
     if (kw && !cplan_bare_misses(c, id)) return 0;
     how = cplan_bare_fallback(c, id, g_cg.self.emitting_class_id, g_cg.self.ie_class_id >= 0,
                               recv >= 0 && ty_is_untyped(repr_as_ty(c, recv)));
-    if (how == BARE_FALL_NONE) return 0;
+    if (how == BARE_FALL_NONE) {
+      if (recv >= 0 || !ie_own_block_unknown(c, id)) return 0;
+      emit_missing_raise(c, id, CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
+      return 1;
+    }
+  }
+  /* (the self a rebinding gives a literal is named as it runs: a NameError for a name written bare) */
+  if (recv >= 0 && nt_int(nt, recv, "ie_rself", 0) && !ie_block_call_plain(c, id)) {
+    int bare = argc == 0 && blk < 0 && nt_pass_flag(nt, id, NT_PF_RSELF_VCALL);
+    emit_missing_raise(c, id, bare ? CM_NAMEERROR : CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
+    return 1;
   }
   if (emit_bare_self_raise(c, id, CM_NOMETHOD_SELF, b)) return 1;
   if (kw) {
@@ -22468,7 +22503,8 @@ static void emit_reopen_primitive_call_o(Compiler *c, int id, CplanReopenArm arm
   Repr result = repr_of(c, id);
   TyKind rk = result.as_ty;
   Scope *m = &c->scopes[arm.mi];
-  int wo = oint_kind(rk) && repr_opt_producer(c, id) && !method_ret_is_oint(m) && m->ret == rk;
+  /* (a yielding one's result is put in the call's form with it: emit_reopen_pf_result) */
+  int wo = oint_kind(rk) && repr_opt_producer(c, id) && !method_ret_is_oint(m) && m->ret == rk && !(m->yields && scope_proc_form_of(c, arm.mi) >= 0);
   if (wo) buf_printf(b, "%s(", oint_of(rk));
   CplanValueEq op = cplan_reopen_nil_equality(c, id, arm, recv, nm);
   if (op == CVE_NONE) emit_reopen_primitive_call(c, id, arm.ci, arm.mi, recv, b);
@@ -23067,20 +23103,30 @@ static int emit_call_bool_sides(Compiler *c, int id, Buf *b) {
   int boxed = result.kind == RK_BOXED || handle;
   int ow = !boxed && repr_opt_producer(c, id);
   int tb = ++g_tmp;
+  NodeKind rk = nt_kind(c->nt, recv);
+  int lit_bool = (is_instance_eval_family(nt_str(c->nt, id, "name")) && !cplan_ie_plain(c, id) && (tmi < 0 || fmi < 0))
+               ? (rk == NK_TrueNode ? 1 : rk == NK_FalseNode ? 0 : -1) : -1;
   Buf pre; memset(&pre, 0, sizeof pre);
   Buf *sv = g_pre; g_pre = &pre;
   Buf tv = {0}, fv = {0};
-  emit_bool_side(c, id, recv, tb, tmi, boxed, ow, &tv);
+  if (lit_bool != 0) emit_bool_side(c, id, recv, tb, tmi, boxed, ow, &tv);
   Buf fpre; memset(&fpre, 0, sizeof fpre); g_pre = &fpre;
-  emit_bool_side(c, id, recv, tb, fmi, boxed, ow, &fv);
+  if (lit_bool != 1) emit_bool_side(c, id, recv, tb, fmi, boxed, ow, &fv);
   g_pre = sv;
   g_bool_side_proc = sv_bsp;
   /* each side's own hoisted lines run inside its branch */
   if (handle) buf_puts(b, "sp_poly_as_strbuf(");
-  buf_printf(b, "({ int _t%d = ", tb);
-  emit_expr(c, recv, b);
-  buf_printf(b, "; _t%d ? ({ %s%s; }) : ({ %s%s; }); })", tb,
-             pre.p ? pre.p : "", tv.p ? tv.p : "0", fpre.p ? fpre.p : "", fv.p ? fv.p : "0");
+  if (lit_bool >= 0) {
+    Buf *sp = lit_bool ? &pre : &fpre, *sv2 = lit_bool ? &tv : &fv;
+    buf_printf(b, "({ int _t%d = %d; %s%s; })", tb, lit_bool,
+               sp->p ? sp->p : "", sv2->p ? sv2->p : "0");
+  }
+  else {
+    buf_printf(b, "({ int _t%d = ", tb);
+    emit_expr(c, recv, b);
+    buf_printf(b, "; _t%d ? ({ %s%s; }) : ({ %s%s; }); })", tb,
+               pre.p ? pre.p : "", tv.p ? tv.p : "0", fpre.p ? fpre.p : "", fv.p ? fv.p : "0");
+  }
   if (handle) buf_puts(b, ")");
   free(pre.p); free(fpre.p); free(tv.p); free(fv.p);
   return 1;
@@ -24728,7 +24774,9 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (nrv >= 0 && g_argov.n < MAX_ARG_OVERRIDE && g_subdispatch_id != id &&
       !(id != g_cg.loop.brk_skip_id && call_breaks(c, id)) &&
       (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id) ||
-       (cplan_sub_over_builtin(c, id) && !(g_arm.builtin_arm && repr_as_ty(c, nrv) == TY_CLASS)))) {
+       ((g_cg.arm.ie_poly_node != id || cplan_ie_plain(c, id)) &&
+        ((cplan_sub_over_builtin(c, id) && !(g_arm.builtin_arm && repr_as_ty(c, nrv) == TY_CLASS)) ||
+         cplan_ie_typed_split(c, id, view_swap_name(c, id), nrv, repr_as_ty(c, nrv)))))) {
     emit_call_reboxed(c, id, nrv, b);
     return;
   }
@@ -26461,6 +26509,8 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(nt, id, "receiver");
   int blk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || g_argov.n >= MAX_ARG_OVERRIDE) return 0;
+  /* (a value whose class may have the method itself: the split's first) */
+  if (recv >= 0 && !cplan_ie_plain(c, id) && !ie_split_builtin_side(id) && cplan_ie_recv(c, id, recv, TY_POLY) != IE_RUN_BUILTIN) return 0;
   int body = nt_ref(nt, blk, "body");
   int cand[64];
   const char *need = NULL;
@@ -26485,6 +26535,7 @@ int emit_ie_poly(Compiler *c, int id, Buf *b) {
   for (int i = 0; i < nc; i++) {
     int k = cand[i];
     if (!c->classes[k].instantiated) continue;
+    if (ie_split_builtin_side(id) && !cplan_ie_plain(c, id) && cplan_ie_own_class(c, id, k)) continue;   /* (the split's other side) */
     const char *cn = c->classes[k].c_name;
     int val = c->classes[k].is_value_type, ts = ++g_tmp;
     Buf ab; memset(&ab, 0, sizeof ab);

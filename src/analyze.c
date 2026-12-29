@@ -47140,6 +47140,7 @@ void analyze_program(Compiler *c) {
   drop_define_method_block_beside_body(c);
   /* Capture source IDs before a Symbol block becomes a named call. */
   elab_note_method_ids(c);
+  cplan_ie_note_defs(c);
   an_note_sent_names(c);
   exc_order_note(c);   /* (the class bodies and the queries as written) */
   mark_self_accessors(c);   /* (before the ivars it writes are renamed) */

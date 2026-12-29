@@ -1,0 +1,52 @@
+:user
+[1, :user]
+:user
+[1, :user]
+NameError: undefined local variable or method 'nowhere' for an instance of User
+NoMethodError: undefined method 'nowhere' for an instance of User
+NameError: undefined local variable or method 'nowhere' for an instance of User
+NoMethodError: undefined method 'nowhere' for an instance of User
+:main
+[1, :main]
+:main
+[1, :main]
+NameError: undefined local variable or method 'nowhere' for an instance of String
+NoMethodError: undefined method 'nowhere' for an instance of String
+NameError: undefined local variable or method 'nowhere' for an instance of String
+NoMethodError: undefined method 'nowhere' for an instance of String
+:main
+[1, :main]
+:main
+[1, :main]
+NameError: undefined local variable or method 'nowhere' for an instance of Integer
+NoMethodError: undefined method 'nowhere' for an instance of Integer
+NameError: undefined local variable or method 'nowhere' for an instance of Integer
+NoMethodError: undefined method 'nowhere' for an instance of Integer
+:main
+[1, :main]
+:main
+[1, :main]
+NameError: undefined local variable or method 'nowhere' for nil
+NoMethodError: undefined method 'nowhere' for nil
+NameError: undefined local variable or method 'nowhere' for nil
+NoMethodError: undefined method 'nowhere' for nil
+[:yield, :main]
+[:block, false]
+[:yield, :host]
+[:block, false]
+NameError: undefined local variable or method 'nowhere' for main
+[:block, false]
+NameError: undefined local variable or method 'nowhere' for an instance of Host
+[:block, false]
+[:yield, :main]
+[:yield, [1, :main]]
+[:yield, :host]
+[:yield, [1, :host]]
+NameError: undefined local variable or method 'nowhere' for main
+NoMethodError: undefined method 'nowhere' for main
+NameError: undefined local variable or method 'nowhere' for an instance of Host
+NoMethodError: undefined method 'nowhere' for an instance of Host
+NameError: undefined local variable or method 'nowhere' for an instance of String
+NameError: undefined local variable or method 'nowhere' for main
+NoMethodError: undefined method 'nowhere' for main
+NoMethodError: undefined method 'nowhere' for main

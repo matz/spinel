@@ -2411,22 +2411,24 @@ static int cf_local_proc_body(CF *f, int x, int *out) {
    instances run the block of `x.instance_exec { }` through that method,
    which may yield to it on its maker's self (ie_own_split_blocks), so the
    block's self is not bounded by x. Asked once per name. */
-static int cf_own_runner(CF *f, const char *pn) {
+static int cf_own_runner(CF *f, int call) {
+  const char *pn = nt_str(f->nt, call, "name");
   int *slot = &f->own_runner[sp_streq(pn, "instance_exec")];
   if (!*slot) {
     const Compiler *c = f->c;
     *slot = 1;
-    for (int s = an_scopes_named_first(f->c, pn); s >= 0 && *slot == 1; s = an_scopes_named_next(f->c, pn, s)) {
+    for (int s = an_scopes_named_first(f->c, pn); s >= 0 && *slot != 2; s = an_scopes_named_next(f->c, pn, s)) {
       const Scope *sc = &c->scopes[s];
-      if (sc->class_id >= 0 && !sc->is_cmethod && sc->def_node >= 0 && (sc->blk_param || sc->yields) &&
-          !is_builtin_reopen(c->classes[sc->class_id].name)) *slot = 2;
+      if (sc->class_id >= 0 && !sc->is_cmethod && sc->def_node >= 0 && (sc->blk_param || sc->yields))
+        *slot = is_builtin_reopen(c->classes[sc->class_id].name) ? 3 : 2;
     }
     /* (... or has the name as an alias of another method: cplan_ie_own_cands) */
-    int nk = 0; const int *ks = *slot == 1 ? cplan_ie_own_cands((Compiler *)c, pn, &nk) : NULL;
-    for (int q = 0; q < nk && *slot == 1; q++)
-      if (!is_builtin_reopen(c->classes[ks[q]].name) && !sp_streq(comp_resolve_alias((Compiler *)c, ks[q], pn), pn)) *slot = 2;
+    int nk = 0; const int *ks = *slot != 2 ? cplan_ie_own_cands((Compiler *)c, pn, &nk) : NULL;
+    for (int q = 0; q < nk && *slot != 2; q++)
+      if (!sp_streq(comp_resolve_alias((Compiler *)c, ks[q], pn), pn)) *slot = is_builtin_reopen(c->classes[ks[q]].name) ? 3 : 2;
   }
-  return *slot == 2;
+  /* (3: a builtin class alone does) */
+  return *slot == 2 || (*slot == 3 && !cplan_ie_plain(f->c, call));
 }
 static int cf_exec_self_recv_ex(CF *f, int v, int *own) {
   const NodeTable *nt = f->nt;
@@ -2436,16 +2438,17 @@ static int cf_exec_self_recv_ex(CF *f, int v, int *own) {
     int pr = nt_ref(nt, p, "receiver");
     const char *pn = nt_str(nt, p, "name");
     if (pr < 0 || nt_kind(nt, pr) == NK_SelfNode) return -1;
-    if (cf_own_runner(f, pn)) {
+    if (cf_own_runner(f, p)) {
+      /* (a builtin value's own method yields with the block's self) */
+      int takes = 0;
+      if (own && !cplan_ie_plain(f->c, p) && !ty_is_object(comp_ntype(f->c, pr)) && cplan_ie_own_any(f->c, p, &takes) && takes) *own = 1;
       int ps = cf_set_of(f, pr);
       if (ps == CF_ALL) return -1;
       Compiler *c = f->c;
       for (int k = cls_set_next(&f->pool[ps], -1); k >= 0 && k < c->nclasses; k = cls_set_next(&f->pool[ps], k)) {
         if (is_builtin_reopen(c->classes[k].name) || comp_class_is_module(c, &c->classes[k])) continue;
-        MethodLookup ml = { .def_class = -1 };
-        int mi = call_target(f->c, p, k, pn, 0, &ml);
-        if (mi >= 0 && ml.def_class >= 0 && !is_builtin_reopen(c->classes[ml.def_class].name) &&
-            (c->scopes[mi].blk_param || c->scopes[mi].yields)) {
+        int mi = cplan_ie_own_mi(f->c, p, k, pn);
+        if (mi >= 0 && (c->scopes[mi].blk_param || c->scopes[mi].yields)) {
           if (own) *own = 1;
           break;
         }
@@ -2467,7 +2470,7 @@ static int cf_exec_self_recv_ex(CF *f, int v, int *own) {
       int traced[16], tn = cf_local_proc_body(f, nt_ref(nt, ba, "expression"), traced);
       if (tn < 0) tn = ie_trace_bodies(f->c, nt_ref(nt, ba, "expression"), traced, 16, 0);
       /* (an own runner may call the block on its maker's self: not bounded by the receiver, cf_own_runner) */
-      int known = pr >= 0 && nt_kind(nt, pr) != NK_SelfNode && !cf_own_runner(f, nt_str(nt, id, "name"));
+      int known = pr >= 0 && nt_kind(nt, pr) != NK_SelfNode && !cf_own_runner(f, id);
       for (int t = 0; t < tn; t++) {
         int tb = traced[t];
         if (tb < 0 || tb >= f->nnodes) continue;

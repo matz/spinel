@@ -159,12 +159,14 @@ TyKind user_cmp_invalid_ret(Compiler *c, int id, int op, int cid);
 int user_cmp_needs_check(Compiler *c, int id, int op, int cid);
 void emit_ie_param_default(Compiler *c, TyKind t, Buf *b);
 int emit_ie_poly(Compiler *c, int id, Buf *b);
+int ie_split_builtin_side(int id);
 int emit_ie_proc(Compiler *c, int id, int recv, int self_cls, int blk, int tramp, Buf *b);
 int emit_ie_untraced(Compiler *c, int id, int recv, int blk, Buf *b);
 const char *ie_bind_fn(const NodeTable *nt, int id);
 int emit_ie_non_proc_block(Compiler *c, int id, int recv, int blk, Buf *b);
 int ie_body_ivar_write(const NodeTable *nt, int node);
 TyKind ie_splice_value_ty(Compiler *c, int node);
+TyKind ie_splice_value_ty_flags(Compiler *c, int node, unsigned flags);
 /* basicobject_own_method is declared in builtin_names.h. */
 void emit_poly_call2_ordered(Compiler *c, const char *fn, const char *lead, int recv, int arg, Buf *b);
 void emit_poly_cmp_ordered(Compiler *c, const char *fn, int recv, int arg, Buf *b);

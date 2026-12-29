@@ -1483,8 +1483,14 @@ int cplan_bool_sides(Compiler *c, int id, int *tmi, int *fmi) {
   static const int CN[2] = { CORE_TRUECLASS, CORE_FALSECLASS };
   for (int k = 0; k < 2; k++) {
     int ci = comp_core_class(c, CN[k]);
-    int mi = ci >= 0 ? call_target(c, id, ci, name, 0, NULL) : -1;
+    int mi = ci < 0 ? -1 : is_instance_eval_family(name) ? cplan_ie_target(c, id, ci, name, 0, NULL)
+             : call_target(c, id, ci, name, 0, NULL);
     if (mi >= 0 && c->scopes[mi].class_id == ci) *(k ? fmi : tmi) = mi;
+  }
+  if (is_instance_eval_family(name) && !cplan_ie_plain(c, id)) {
+    int recv = nt_ref(c->nt, id, "receiver");
+    if (recv >= 0 && nt_kind(c->nt, recv) == NK_TrueNode && *tmi < 0) return 0;
+    if (recv >= 0 && nt_kind(c->nt, recv) == NK_FalseNode && *fmi < 0) return 0;
   }
   return *tmi >= 0 || *fmi >= 0;
 }
@@ -17743,17 +17749,333 @@ int cplan_class_row(Compiler *c, int id, int recv, const char *name) {
   return !((fl & BOPF_PRIVATE) && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !comp_ignore_visibility(c, id) && !nt_send_blind(nt, id));
 }
 
+static int ver_cond_scope(Compiler *c, const Scope *s);
+/* Does the method at scope s have no use for its block: no yield, no block parameter, no super or `...` that hands it on,
+   no block_given? */
+static int ie_ignores_block(const NodeTable *nt, int n) {
+  switch (nt_kind(nt, n)) {
+  case NK_YieldNode: case NK_SuperNode: case NK_ForwardingSuperNode: case NK_BlockParameterNode: case NK_ForwardingParameterNode: return 0;
+  case NK_CallNode: if (nt_name_is(nt, n, SYM_BLOCK_GIVEN_P)) return 0; break;
+  default: break;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (ch >= 0 && !ie_ignores_block(nt, ch)) return 0;
+  return 1;
+}
+/* Has the def at node d a parameter that takes its argument apart (`def m((a, c))`)? */
+static int ie_def_destructures(const NodeTable *nt, int d) {
+  static const char *const lists[] = { "requireds", "posts" };
+  int pn = nt_ref(nt, d, "parameters");
+  for (int l = 0; pn >= 0 && l < 2; l++) {
+    int n = 0;
+    const int *ps = nt_arr(nt, pn, lists[l], &n);
+    for (int i = 0; i < n; i++) if (nt_kind(nt, ps[i]) == NK_MultiTargetNode) return 1;
+  }
+  return 0;
+}
+/* Is value v, as written, a number, a String, a Symbol, true, false, nil or self, arithmetic on them, or a local plus
+   or minus a number? */
+static int ie_plain_scalar(const NodeTable *nt, int v) {
+  static const char *const ops[] = { "+", "-", "*", "/", "%", NULL };
+  switch (nt_kind(nt, v)) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode: case NK_TrueNode: case NK_FalseNode:
+  case NK_NilNode: case NK_SelfNode: return 1;
+  case NK_CallNode: {
+    int n = 0;
+    const int *av = nt_call_args(nt, v, &n);
+    int r = nt_ref(nt, v, "receiver");
+    const char *nm = nt_str(nt, v, "name");
+    if (n != 1 || r < 0 || !str_in(nm, ops) || !ie_plain_scalar(nt, av[0])) return 0;
+    /* (an Array or a Hash takes no number after + or -) */
+    return ie_plain_scalar(nt, r) || (nt_kind(nt, r) == NK_LocalVariableReadNode && (nm[0] == '+' || nm[0] == '-') &&
+                                      (nt_kind(nt, av[0]) == NK_IntegerNode || nt_kind(nt, av[0]) == NK_FloatNode));
+  }
+  default: return 0;
+  }
+}
+/* May a yield at or under node n, or a call on a local there (the block parameter's), hand on another value? */
+static int ie_hands_other(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_YieldNode || (k == NK_CallNode && nt_kind(nt, nt_ref(nt, n, "receiver")) == NK_LocalVariableReadNode)) {
+    int an = 0;
+    const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; i < an; i++) if (!ie_plain_scalar(nt, av[i])) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (ch >= 0 && ie_hands_other(nt, ch)) return 1;
+  return 0;
+}
+static void ie_note_body(Compiler *c, int stmts, int in) {
+  static const char *const evals[] = { "class_eval", "module_eval", "class_exec", "module_exec", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0;
+  const int *st = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    if (k == NK_ClassNode || k == NK_ModuleNode) ie_note_body(c, nt_ref(nt, st[i], "body"), 1);
+    else if (k == NK_CallNode && str_in(nt_str(nt, st[i], "name"), evals)) {
+      int recv = nt_ref(nt, st[i], "receiver"), bl = nt_ref(nt, st[i], "block");
+      if (recv >= 0 && (nt_kind(nt, recv) == NK_ConstantReadNode || nt_kind(nt, recv) == NK_ConstantPathNode) && nt_kind(nt, bl) == NK_BlockNode)
+        ie_note_body(c, nt_ref(nt, bl, "body"), 1);
+    }
+    else if (in && k == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0 && is_instance_eval_family(nt_str(nt, st[i], "name")) &&
+             !ie_def_destructures(nt, st[i]))
+      nt_node_set_int(nt, st[i], "ie_plain_def", ie_hands_other(nt, st[i]) ? 2 : 1);
+  }
+}
+static int ie_block_keywords(const NodeTable *nt, int bl) {
+  int bp = nt_kind(nt, bl) == NK_BlockNode ? nt_ref(nt, bl, "parameters") : -1, n = 0;
+  int pn = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  if (pn < 0) return 0;
+  nt_arr(nt, pn, "keywords", &n);
+  return n > 0 || nt_ref(nt, pn, "keyword_rest") >= 0;
+}
+/* See call_plan.h. */
+void cplan_ie_note_defs(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_DefNode, d) {
+    if (!is_instance_eval_family(nt_str(c->nt, d, "name"))) continue;
+    for (int r = 0; r < nt_nroots(c->nt); r++) ie_note_body(c, nt_ref(c->nt, nt_root(c->nt, r), "statements"), 0);
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id)
+      if (is_instance_eval_family(nt_str(c->nt, id, "name")) && ie_block_keywords(c->nt, nt_ref(c->nt, id, "block")))
+        nt_node_set_int((NodeTable *)c->nt, id, "ie_plain_call", 1);
+    return;
+  }
+}
+/* Is class k a builtin one whose self is no boxed value in a yielding method, which hands its block no Array or Hash there
+   (emit_reopen_block_call)? */
+static int ie_raw_self(Compiler *c, int k) {
+  static const int cores[] = { CORE_INTEGER, CORE_FLOAT, CORE_SYMBOL, CORE_NILCLASS, CORE_TRUECLASS, CORE_FALSECLASS, CORE_RANGE, CORE_TIME,
+                               CORE_RANDOM, CORE_FIBER, CORE_THREAD, CORE_MATCHDATA, CORE_ENUMERATOR, CORE_REGEXP };
+  for (size_t i = 0; i < sizeof cores / sizeof *cores; i++) if (k == comp_core_class(c, cores[i])) return 1;
+  return 0;
+}
+static int ie_has_super(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) == NK_SuperNode || nt_kind(nt, n) == NK_ForwardingSuperNode) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (ch >= 0 && ie_has_super(nt, ch)) return 1;
+  return 0;
+}
+/* Is method mi, an instance_eval or instance_exec of the program's, one whose calls keep the rules of a program without
+   an override (cplan_ie_plain)? */
+static int ie_plain_method(Compiler *c, int mi) {
+  const Scope *s = &c->scopes[mi];
+  int k = s->class_id, n = 0;
+  if (s->def_node >= 0 && !s->blk_param && !s->yields && ie_ignores_block(c->nt, s->def_node)) return 1;
+  if (k < 0 || k >= c->nclasses) return 0;
+  int how = s->def_node >= 0 ? (int)nt_int(c->nt, s->def_node, "ie_plain_def", 0) : 0;
+  if (!how || (how == 2 && ie_raw_self(c, k))) return 1;
+  if (ie_has_super(c->nt, s->def_node) && cplan_super_target(c, -1, s, NULL) < 0) return 1;
+  if (k == comp_builtin_class_named(c, "Comparable") || k == comp_builtin_class_named(c, "Enumerable")) return 1;
+  return class_is_exc_subclass(c, k) || (class_is_exc_reopen(c, k) && comp_exc_subclasses(c, &n) && n > 0);
+}
+/* The classes of the methods of each name that are such, a class method's as -2 - k */
+static struct { const Compiler *c; int ns, nc; unsigned long gen; int *ks[2], n[2]; } g_ie_plain;
+static void ie_plain_add(int w, int k) {
+  g_ie_plain.ks[w] = sp_xrealloc(g_ie_plain.ks[w], sizeof(int) * (size_t)(g_ie_plain.n[w] + 1));
+  g_ie_plain.ks[w][g_ie_plain.n[w]++] = k;
+}
+static int ie_plain_sync(Compiler *c, const char *name) {
+  static const char *const names[2] = { "instance_eval", "instance_exec" };
+  int at = sp_streq(name, names[1]);
+  if (g_ie_plain.c == c && g_ie_plain.ns == c->nscopes && g_ie_plain.nc == c->nclasses && g_ie_plain.gen == comp_class_shape_gen()) return at;
+  g_ie_plain.c = c; g_ie_plain.ns = c->nscopes; g_ie_plain.nc = c->nclasses; g_ie_plain.gen = comp_class_shape_gen();
+  for (int w = 0; w < 2; w++) {
+    g_ie_plain.n[w] = 0;
+    for (int s = an_scopes_named_first(c, names[w]); s >= 0; s = an_scopes_named_next(c, names[w], s))
+      if (ie_plain_method(c, s)) ie_plain_add(w, c->scopes[s].is_cmethod ? -2 - c->scopes[s].class_id : c->scopes[s].class_id);
+    for (int k = 0; k < c->nclasses; k++) {
+      if (sp_streq(comp_resolve_alias(c, k, names[w]), names[w])) continue;
+      int mi = call_target(c, -1, k, names[w], CT_METHODS, NULL);
+      if (mi >= 0 && ie_plain_method(c, mi)) ie_plain_add(w, k);
+    }
+  }
+  return at;
+}
+/* May a value of type rt (not a boxed one) take a method from class k, or from a class below its own? */
+static int ie_plain_related(Compiler *c, int k, TyKind rt) {
+  if (k <= -2) return rt == TY_CLASS;
+  if (k < 0 || k >= c->nclasses) return 1;
+  const char *kn = c->classes[k].name;
+  int root = k == comp_core_class(c, CORE_OBJECT) || k == comp_core_class(c, CORE_BASIC_OBJECT);
+  if (root || comp_class_is_module(c, &c->classes[k])) return 1;
+  if (ty_is_object(rt)) {
+    int r = ty_object_class(rt);
+    return r < 0 || r >= c->nclasses || is_descendant(c, r, k) || is_descendant(c, k, r) || class_is_exc_subclass(c, r) ||
+           (is_builtin_reopen(kn) && class_builtin_parent(c, r) >= 0);
+  }
+  if (rt == TY_BOOL) return !is_builtin_reopen(kn) ? 0 : sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass");
+  if (!is_builtin_reopen(kn)) return class_builtin_parent(c, k) >= 0 || c->classes[k].ary_root > 0 || class_is_exc_subclass(c, k);
+  const char *bn = rt == TY_EXCEPTION ? "Exception" : builtin_class_of_type(rt);
+  return !bn || builtin_class_below(bn, kn) || builtin_class_below(kn, bn);
+}
+/* See call_plan.h. */
+int cplan_ie_plain(Compiler *c, int id) {
+  const char *name = id >= 0 ? nt_str(c->nt, id, "name") : NULL;
+  if (!name || !is_instance_eval_family(name)) return 0;
+  if (nt_int(c->nt, id, "ie_plain_call", 0)) return 1;
+  int w = ie_plain_sync(c, name), n = g_ie_plain.n[w];
+  if (!n) return 0;
+  int recv = nt_ref(c->nt, id, "receiver");
+  TyKind rt = recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode ? cplan_held_type(c, recv) : TY_UNKNOWN;
+  /* (a local that has held nil alone so far may be boxed yet) */
+  if (rt == TY_UNKNOWN || rt == TY_POLY || (rt == TY_NIL && nt_kind(c->nt, recv) == NK_LocalVariableReadNode)) return 1;
+  w = ie_plain_sync(c, name);
+  for (int i = 0; i < g_ie_plain.n[w]; i++) if (ie_plain_related(c, g_ie_plain.ks[w][i], rt)) return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_ie_plain_name(Compiler *c, const char *name) {
+  return name && is_instance_eval_family(name) && g_ie_plain.n[ie_plain_sync(c, name)] > 0;
+}
+/* A super in n that hands on the method's block without naming it. */
+static int ie_bare_super_in(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && nt_ref(nt, n, "block") < 0) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (ch >= 0 && ie_bare_super_in(nt, ch)) return 1;
+  return 0;
+}
+/* Would method s lose the block it is called with: one that hands it on by a bare super or `...` and has no
+   parameter for it? */
+static int ie_loses_block(Compiler *c, const Scope *s) {
+  return !s->blk_param && !s->yields && s->def_node >= 0 &&
+         (scope_local((Scope *)s, "__fwd_0") || ie_bare_super_in(c->nt, s->def_node));
+}
+/* Does the public method s only hand call id's arguments and block on to its super? */
+static int ie_only_forwards(Compiler *c, int id, const Scope *s) {
+  const NodeTable *nt = c->nt;
+  if (s->def_node < 0 || id < 0 || nt_kind(nt, s->def_node) != NK_DefNode ||
+      cplan_method_vis(c, id, s->class_id, s->name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  int body = nt_ref(nt, s->def_node, "body"), n = 0, an = 0, sn = 0;
+  const int *bs = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  while (n == 1 && nt_kind(nt, bs[0]) == NK_ParenthesesNode) {
+    body = nt_ref(nt, bs[0], "body");
+    n = 0;
+    bs = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  }
+  if (n != 1 || (nt_kind(nt, bs[0]) != NK_SuperNode && nt_kind(nt, bs[0]) != NK_ForwardingSuperNode)) return 0;
+  int pn = nt_ref(nt, s->def_node, "parameters"), rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1;
+  int rn = 0;
+  const int *rs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  for (int l = 1; pn >= 0 && l < 4; l++) {
+    int k = 0;
+    nt_arr(nt, pn, param_list_fields[l], &k);
+    if (k) return 0;
+  }
+  const char *pb = pn >= 0 && nt_ref(nt, pn, "block") >= 0 ? nt_str(nt, nt_ref(nt, pn, "block"), "name") : NULL;
+  int sb = nt_ref(nt, bs[0], "block");
+  if (sb >= 0) {
+    int e = nt_kind(nt, sb) == NK_BlockArgumentNode ? nt_ref(nt, sb, "expression") : -1;
+    const char *en = e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
+    if (nt_kind(nt, sb) != NK_BlockArgumentNode || (e >= 0 && (!en || !pb || !sp_streq(en, pb)))) return 0;
+  }
+  const int *av = call_args(nt, id, &an), *sv = call_args(nt, bs[0], &sn);
+  if (rn) {
+    if (rest >= 0 || an != rn || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING)) return 0;
+    if (nt_kind(nt, bs[0]) == NK_ForwardingSuperNode) return 1;
+    for (int i = 0; i < rn; i++) {
+      const char *p = nt_kind(nt, rs[i]) == NK_RequiredParameterNode ? nt_str(nt, rs[i], "name") : NULL;
+      const char *r = sn == rn && nt_kind(nt, sv[i]) == NK_LocalVariableReadNode ? nt_str(nt, sv[i], "name") : NULL;
+      if (!p || !r || !sp_streq(p, r)) return 0;
+    }
+    return 1;
+  }
+  if (!an && !sn) return 1;
+  if (rest < 0 || nt_argv_has(nt, av, an, NT_ARG_KEYWORDS)) return 0;
+  if (nt_kind(nt, bs[0]) == NK_ForwardingSuperNode) return 1;
+  if (sn != 1 || nt_kind(nt, sv[0]) != NK_SplatNode) return 0;
+  int e = nt_ref(nt, sv[0], "expression");
+  const char *rnm = nt_str(nt, rest, "name"), *en = e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
+  return e < 0 || (rnm && en && sp_streq(rnm, en));
+}
+/* May call id run while class k has no method `name` yet, or has lost it? */
+static int ie_target_late(Compiler *c, int id, int k, const char *name) {
+  const LrDef *ds[VER_MAX_ARMS];
+  int framed = elab_plan_enter(c, id), at = elab_call_method(c, id, k, name, 0, 0), late = at == ELAB_NO;
+  if (at == ELAB_UNKNOWN) {
+    int n = elab_call_span(c, id, k, name, 0, ct_after_point(c, id), NULL, ds, VER_MAX_ARMS);
+    for (int i = 0; i < n && i < VER_MAX_ARMS; i++) late |= !ds[i] || ds[i]->kind == LR_UNDEF || ds[i]->kind == LR_REMOVE;
+    if (n < 0) {
+      ElabVersion vs[VER_MAX_ARMS];
+      int nv = elab_chain_versions(c, k, 0, name, vs, VER_MAX_ARMS), sure = 0;
+      for (int i = 0; i < nv && i < VER_MAX_ARMS; i++) {
+        if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) late = 1;
+        else if (!vs[i].v->body && !vs[i].v->may && !vs[i].v->unplaced) sure = 1;
+      }
+      late |= nv > 0 && !sure;
+    }
+  }
+  if (framed) elab_plan_leave(c);
+  return late;
+}
+/* The method a call of instance_eval / instance_exec is proven to run on
+   class k: -1 where only a run-time condition says whether a method of a
+   builtin class, Object or BasicObject is there, or the call may run before
+   it is (ie_target_late), or that method would lose
+   the block or only hands the call on to the builtin's, which keeps it.
+   One that hands it on to another of the program's: that one. A class of the program's own answers as call_target does. */
+int cplan_ie_target(Compiler *c, int id, int k, const char *name, unsigned flags, MethodLookup *out) {
+  MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
+  int mi = call_target(c, id, k, name, flags, ml);
+  if (mi < 0) return -1;
+  if (id >= 0 ? cplan_ie_plain(c, id) : cplan_ie_plain_name(c, name)) return mi;
+  const Scope *s = &c->scopes[mi];
+  if (!class_is_builtin_reopen(c, s->class_id >= 0 ? s->class_id : k)) return mi;
+  if (ml->kind == ML_ENTRY || ver_cond_scope(c, s) || (s->def_node >= 0 && nt_pass_flag(c->nt, s->def_node, NT_PF_COND_ARM))) return -1;
+  if (id >= 0 && ie_target_late(c, id, s->class_id >= 0 ? s->class_id : k, name)) return -1;
+  if (id < 0 || nt_ref(c->nt, id, "block") < 0) return mi;
+  for (int n = 0; ie_only_forwards(c, id, s); n++) {
+    int to = cplan_super_target(c, -1, s, NULL);
+    if (to < 0 || to == mi || n == c->nscopes) return -1;
+    int up = c->scopes[to].class_id;
+    if (up >= 0 && up != k) return cplan_ie_target(c, id, up, name, flags, out);
+    s = &c->scopes[mi = to];
+  }
+  return ie_loses_block(c, s) ? -1 : mi;
+}
+
+/* Program-defined instance_eval / instance_exec on BasicObject that sits
+   ahead of BasicObject's builtin (defined directly on BasicObject or
+   prepended to it; a module included into BasicObject sits behind the
+   builtin in Ruby's ancestor chain). */
+int cplan_ie_bo_mi(Compiler *c, int id, const char *name) {
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  if (bo < 0) return -1;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = cplan_ie_target(c, id, bo, name, 0, &ml);
+  if (mi >= 0 && ml.def_class == bo && c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy)
+    return -1;
+  return mi;
+}
+/* Method scope for a program-defined instance_eval / instance_exec on user
+   class k (checking k's chain, Object unless k is a blank slate or hidden by
+   a root guard, and BasicObject). */
+int cplan_ie_own_mi(Compiler *c, int id, int k, const char *name) {
+  int bo = comp_core_class(c, CORE_BASIC_OBJECT);
+  MethodLookup ml = { .def_class = -1 };
+  int mi = cplan_ie_target(c, id, k, name, 0, &ml);
+  if (cplan_ie_plain(c, id)) return mi >= 0 && ml.def_class >= 0 && !is_builtin_reopen(c->classes[ml.def_class].name) ? mi : -1;
+  if (mi >= 0 && ml.def_class >= 0 &&
+      !(ml.def_class == bo && c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy) &&
+      !root_guard_hides(c, k, name)) return mi;
+  if (!class_is_blank_slate(c, k)) {
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (oc >= 0 && !root_guard_hides(c, k, name)) {
+      mi = cplan_ie_target(c, id, oc, name, 0, NULL);
+      if (mi >= 0) return mi;
+    }
+  }
+  return cplan_ie_bo_mi(c, id, name);
+}
 /* See call_plan.h. */
 int cplan_ie_own_class(Compiler *c, int id, int k) {
   const char *name = nt_str(c->nt, id, "name");
-  if (!name || !is_instance_eval_family(name) || k < 0 || k >= c->nclasses ||
+  if (!name || !is_instance_eval_family(name) || (!cplan_ie_plain(c, id) && cplan_builtin_call(c, id)) || k < 0 || k >= c->nclasses ||
       is_builtin_reopen(c->classes[k].name) || comp_class_is_module(c, &c->classes[k])) return 0;
   /* (a class the receiver's value cannot be an instance of has no arm) */
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && cls_fact_excludes(c, recv, k)) return 0;
-  MethodLookup ml = { .def_class = -1 };
-  return call_target(c, id, k, name, 0, &ml) >= 0 && ml.def_class >= 0 &&
-         !is_builtin_reopen(c->classes[ml.def_class].name);
+  return cplan_ie_own_mi(c, id, k, name) >= 0;
 }
 /* The classes that can have an instance_eval or instance_exec of their own
    (cplan_ie_own_cands): per name, made from the scopes of the name and the
@@ -17786,8 +18108,9 @@ const int *cplan_ie_own_cands(Compiler *c, const char *name, int *n) {
         for (; !all && (pass ? s < c->nclasses : s >= 0); s = pass ? s + 1 : an_scopes_named_next(c, names[w], s)) {
           int k = pass ? s : c->scopes[s].is_cmethod ? -1 : c->scopes[s].class_id;
           if (k < 0 || k >= c->nclasses || (pass && sp_streq(comp_resolve_alias(c, k, names[w]), names[w]))) continue;
-          /* (a module's is its includers', which the parent links do not show: every class is asked) */
-          if (comp_class_is_module(c, &c->classes[k])) { all = 1; break; }
+          /* (a module's or Object/BasicObject's method applies to classes outside the parent links) */
+          if (comp_class_is_module(c, &c->classes[k]) ||
+              k == comp_core_class(c, CORE_OBJECT) || k == comp_core_class(c, CORE_BASIC_OBJECT)) { all = 1; break; }
           int nd = 0; const int *ds = comp_descendants(c, k, &nd);
           mark[k] = 1;
           for (int i = 0; i < nd; i++) mark[ds[i]] = 1;
@@ -17808,19 +18131,39 @@ const int *cplan_ie_own_cands(Compiler *c, const char *name, int *n) {
   return cm->ie_own.ks[w];
 }
 /* See call_plan.h. */
+int cplan_ie_has_own(Compiler *c, const char *name) {
+  int n = 0;
+  cplan_ie_own_cands(c, name, &n);
+  return n > 0;
+}
+/* See call_plan.h. */
 int cplan_ie_own_any(Compiler *c, int id, int *takes_block) {
   int any = 0, nk = 0;
-  const int *ks = cplan_ie_own_cands(c, nt_str(c->nt, id, "name"), &nk);
+  const char *name = nt_str(c->nt, id, "name");
+  const int *ks = cplan_ie_own_cands(c, name, &nk);
   if (takes_block) *takes_block = 0;
   for (int q = 0; q < nk; q++) {
     int k = ks[q];
-    if (!cplan_ie_own_class(c, id, k)) continue;
+    int mi = -1;
+    if (k == comp_core_class(c, CORE_MODULE)) continue;   /* (a class value's: no instance carries its id) */
+    if (cplan_ie_own_class(c, id, k))
+      mi = cplan_ie_own_mi(c, id, k, name);
+    else if (cplan_ie_plain(c, id)) continue;
+    else if (k >= 0 && k < c->nclasses && is_builtin_reopen(c->classes[k].name) &&
+             !comp_class_is_module(c, &c->classes[k])) {
+      if (k == comp_core_class(c, CORE_BASIC_OBJECT))
+        mi = cplan_ie_bo_mi(c, id, name);
+      else
+        mi = cplan_ie_target(c, id, k, name, 0, NULL);
+    }
+    else
+      continue;
+    if (mi < 0) continue;
     any = 1;
-    int mi = call_target(c, id, k, nt_str(c->nt, id, "name"), 0, NULL);
-    if (takes_block && mi >= 0 && (c->scopes[mi].blk_param || c->scopes[mi].yields)) *takes_block |= 1;
+    if (takes_block && (c->scopes[mi].blk_param || c->scopes[mi].yields)) *takes_block |= 1;
     /* (a method that forwards all its arguments, or calls super, and has no
        block parameter to be handed the block through: 2) */
-    else if (takes_block && mi >= 0 && c->scopes[mi].def_node >= 0 &&
+    else if (takes_block && c->scopes[mi].def_node >= 0 && !is_builtin_reopen(c->classes[k].name) &&
              (scope_local(&c->scopes[mi], "__fwd_0") || nt_subtree_has_kind(c->nt, c->scopes[mi].def_node, NK_SuperNode) ||
               nt_subtree_has_kind(c->nt, c->scopes[mi].def_node, NK_ForwardingSuperNode))) *takes_block |= 2;
   }
@@ -17830,6 +18173,134 @@ int cplan_ie_own_any(Compiler *c, int id, int *takes_block) {
 int cplan_ie_poly_own(Compiler *c, int id) {
   int takes = 0;
   return nt_int(c->nt, id, "ie_own_split", 0) != 2 && cplan_ie_own_any(c, id, &takes) && !(takes & 2);
+}
+/* See call_plan.h. */
+int cplan_ie_poly_all_own(Compiler *c, int id) {
+  const char *name = nt_str(c->nt, id, "name");
+  if (!name || !is_instance_eval_family(name) || cplan_ie_plain(c, id) || cplan_builtin_call(c, id)) return 0;
+  if (cplan_ie_bo_mi(c, id, name) >= 0) return 1;
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || cplan_ie_target(c, id, oc, name, 0, NULL) < 0) return 0;
+  if (root_guard_marked(c, name) && !root_name_both(c, name)) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k]) &&
+        cplan_ie_target(c, id, k, name, 0, NULL) < 0)
+      return 0;
+  return 1;
+}
+/* Record whether TrueClass (*has_t) and FalseClass (*has_f) resolve name to a
+   program-defined instance_eval or instance_exec (via Object or the class itself). */
+static void cplan_ie_bool_own_sides(Compiler *c, int id, const char *name, int *has_t, int *has_f) {
+  int tc = comp_core_class(c, CORE_TRUECLASS), fc = comp_core_class(c, CORE_FALSECLASS);
+  *has_t = tc >= 0 && cplan_ie_target(c, id, tc, name, 0, NULL) >= 0;
+  *has_f = fc >= 0 && cplan_ie_target(c, id, fc, name, 0, NULL) >= 0;
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc >= 0 && cplan_ie_target(c, id, oc, name, 0, NULL) >= 0) {
+    if (root_guard_admits(c, oc, name, "TrueClass")) *has_t = 1;
+    if (root_guard_admits(c, oc, name, "FalseClass")) *has_f = 1;
+  }
+}
+/* See call_plan.h. */
+int cplan_ie_nonobj_own(Compiler *c, int id, const char *name, int recv, TyKind rt) {
+  if (!name || !is_instance_eval_family(name) || cplan_builtin_call(c, id) ||
+      ty_is_object(rt) || rt == TY_POLY || rt == TY_UNKNOWN) return 0;
+  if (rt == TY_CLASS) {
+    int rci = recv >= 0 ? class_recv_static_ci(c, recv) : -1;
+    if (rci < 0 && recv >= 0) rci = self_class_static_ci(c, recv);
+    if (rci >= 0 && cplan_ie_target(c, id, rci, name, CT_CMETHOD, NULL) >= 0) return 1;
+  }
+  if (cplan_ie_plain(c, id)) return 0;
+  int nk = 0;
+  cplan_ie_own_cands(c, name, &nk);
+  if (!nk) return 0;
+  if (cplan_ie_bo_mi(c, id, name) >= 0) return 1;
+  if (rt == TY_BOOL) {
+    int has_t = 0, has_f = 0;
+    cplan_ie_bool_own_sides(c, id, name, &has_t, &has_f);
+    if (recv >= 0 && nt_kind(c->nt, recv) == NK_TrueNode) return has_t;
+    if (recv >= 0 && nt_kind(c->nt, recv) == NK_FalseNode) return has_f;
+    return has_t && has_f;
+  }
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc >= 0 && cplan_ie_target(c, id, oc, name, 0, NULL) >= 0) {
+    int bcls = object_fallback_class_of_type(rt);
+    const char *bn = bcls >= 0 ? core_class_name(bcls) : NULL;
+    if (!bn || root_guard_admits(c, oc, name, bn)) return 1;
+  }
+  if (rt == TY_CLASS) {
+    int cc = comp_core_class(c, CORE_CLASS), mc = comp_core_class(c, CORE_MODULE);
+    return (cc >= 0 && cplan_ie_target(c, id, cc, name, 0, NULL) >= 0) ||
+           (mc >= 0 && cplan_ie_target(c, id, mc, name, 0, NULL) >= 0);
+  }
+  if (rt == TY_NIL) {
+    int nc = comp_core_class(c, CORE_NILCLASS);
+    return nc >= 0 && cplan_ie_target(c, id, nc, name, 0, NULL) >= 0;
+  }
+  if (rt == TY_INT || rt == TY_BIGINT || rt == TY_FLOAT || rt == TY_RATIONAL || rt == TY_COMPLEX) {
+    int rc = rt == TY_BIGINT ? CORE_INTEGER : core_of_type(rt);
+    int rci = rc >= 0 ? comp_core_class(c, rc) : -1;
+    if (rci >= 0 && cplan_ie_target(c, id, rci, name, 0, NULL) >= 0) return 1;
+    int num = comp_core_class(c, CORE_NUMERIC);
+    return num >= 0 && cplan_ie_target(c, id, num, name, 0, NULL) >= 0;
+  }
+  if (ty_is_array(rt)) {
+    int ac = comp_core_class(c, CORE_ARRAY);
+    return ac >= 0 && cplan_ie_target(c, id, ac, name, 0, NULL) >= 0;
+  }
+  if (ty_is_hash(rt)) {
+    int hc = comp_core_class(c, CORE_HASH);
+    return hc >= 0 && cplan_ie_target(c, id, hc, name, 0, NULL) >= 0;
+  }
+  if (rt == TY_IO) {
+    int ic = io_reopen_class(c, id, name);
+    return ic >= 0 && cplan_ie_target(c, id, ic, name, 0, NULL) >= 0;
+  }
+  if (rt == TY_CURRY) {
+    int pc = comp_core_class(c, CORE_PROC);
+    return pc >= 0 && cplan_ie_target(c, id, pc, name, 0, NULL) >= 0;
+  }
+  if (ty_is_range(rt)) {
+    int rc = comp_core_class(c, CORE_RANGE);
+    return rc >= 0 && cplan_ie_target(c, id, rc, name, 0, NULL) >= 0;
+  }
+  int rc = core_of_type(rt);
+  int rci = rc >= 0 ? comp_core_class(c, rc) : -1;
+  return rci >= 0 && cplan_ie_target(c, id, rci, name, 0, NULL) >= 0;
+}
+/* See call_plan.h. */
+int cplan_ie_typed_split(Compiler *c, int id, const char *name, int recv, TyKind rt) {
+  if (!name || !is_instance_eval_family(name) || cplan_ie_plain(c, id) || cplan_builtin_call(c, id) ||
+      (rt != TY_BOOL && rt != TY_EXCEPTION)) return 0;
+  if (recv >= 0 && (nt_kind(c->nt, recv) == NK_TrueNode || nt_kind(c->nt, recv) == NK_FalseNode)) return 0;
+  int nk = 0;
+  cplan_ie_own_cands(c, name, &nk);
+  if (!nk) return 0;
+  if (cplan_ie_bo_mi(c, id, name) >= 0) return 0;
+  if (!cplan_ie_poly_own(c, id)) return 0;
+  if (rt == TY_EXCEPTION) {
+    if (cplan_ie_nonobj_own(c, id, name, recv, rt)) return 0;
+    const int *ks = cplan_ie_own_cands(c, name, &nk);
+    for (int q = 0; q < nk; q++)
+      if ((class_is_exc_subclass(c, ks[q]) || class_is_exc_reopen(c, ks[q])) && cplan_ie_target(c, id, ks[q], name, 0, NULL) >= 0) return 1;
+    return 0;
+  }
+  int has_t = 0, has_f = 0;
+  cplan_ie_bool_own_sides(c, id, name, &has_t, &has_f);
+  return has_t != has_f;
+}
+/* See call_plan.h. */
+int cplan_ie_recv(Compiler *c, int id, int recv, TyKind rt) {
+  const char *name = nt_str(c->nt, id, "name");
+  if (!name || !is_instance_eval_family(name) || rt == TY_UNKNOWN) return IE_RUN_BUILTIN;
+  if (ty_is_object(rt)) {
+    if (cplan_ie_plain(c, id)) return call_target(c, id, ty_object_class(rt), name, 0, NULL) >= 0 ? IE_RUN_OWN : IE_RUN_BUILTIN;
+    if (cplan_ie_own_class(c, id, ty_object_class(rt))) return IE_RUN_OWN;
+    return cplan_sub_over_builtin_rt(c, id, rt) ? IE_RUN_SPLIT : IE_RUN_BUILTIN;
+  }
+  if (rt == TY_POLY)
+    return !cplan_ie_poly_own(c, id) ? IE_RUN_BUILTIN : cplan_ie_poly_all_own(c, id) ? IE_RUN_OWN : IE_RUN_SPLIT;
+  if (cplan_ie_nonobj_own(c, id, name, recv, rt)) return IE_RUN_OWN;
+  return cplan_ie_typed_split(c, id, name, recv, rt) ? IE_RUN_SPLIT : IE_RUN_BUILTIN;
 }
 /* (the class of a `self.class` without subclasses is known, and `new` on it has its own arms: `[]` has none) */
 static int cv_ctor_known_self_class(Compiler *c, int recv, int aref) {
@@ -30838,7 +31309,36 @@ static int numeric_object_key(Compiler *c, int numeric, int mi, const char *cls,
   return numeric;
 }
 
+/* Does the tree at n read self, by name or by a call without a receiver? */
+static int ie_reads_self(const NodeTable *nt, int n) {
+  switch (nt_kind(nt, n)) {
+  case NK_SelfNode: case NK_SuperNode: case NK_ForwardingSuperNode: case NK_DefNode:
+  case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode:
+  case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode: return 1;
+  case NK_CallNode: if (nt_ref(nt, n, "receiver") < 0) return 1; break;
+  default: break;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (ch >= 0 && ie_reads_self(nt, ch)) return 1;
+  return 0;
+}
+/* See call_plan.h. */
+int cplan_ie_big(Compiler *c, int id, const char *name) {
+  int k = comp_core_class(c, CORE_INTEGER);
+  /* (not one that is not there yet at call id, or that only a run-time condition puts there: no arm runs it) */
+  int mi = k >= 0 && name && is_instance_eval_family(name) && !cplan_ie_plain_name(c, name) ? cplan_ie_target(c, id, k, name, id >= 0 ? 0 : CT_METHODS, NULL) : -1;
+  if (mi < 0 || c->scopes[mi].class_id != k || c->scopes[mi].def_node < 0) return IE_BIG_NONE;
+  int d = c->scopes[mi].def_node, body = nt_ref(c->nt, d, "body"), prm = nt_ref(c->nt, d, "parameters");
+  return (body >= 0 && ie_reads_self(c->nt, body)) || (prm >= 0 && ie_reads_self(c->nt, prm)) ? IE_BIG_SELF : IE_BIG_FREE;
+}
+static CplanNumericKeys numeric_keys(Compiler *c, const char *name);
 CplanNumericKeys cplan_numeric_keys(Compiler *c, const char *name) {
+  CplanNumericKeys keys = numeric_keys(c, name);
+  /* (Integer's arm takes self as a machine Integer: a Bignum may take it where the method does not read self) */
+  if (keys.bigint < 0 && cplan_ie_big(c, -1, name) == IE_BIG_FREE) keys.bigint = keys.integer;
+  return keys;
+}
+static CplanNumericKeys numeric_keys(Compiler *c, const char *name) {
   CplanNumericKeys keys = { comp_core_class(c, CORE_INTEGER), comp_core_class(c, CORE_FLOAT), -1, -1, -1 };
   int numeric = comp_builtin_class_named(c, "Numeric");
   if (numeric < 0 || !class_is_prim_reopen(c, numeric)) return keys;
@@ -33249,7 +33749,8 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
   const char *name = view_swap_name(c, id);
   int recv = nt_ref(c->nt, id, "receiver");
   if (!name || recv < 0) return cpoly_keep(c, sp);
-  if (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id)) {
+  if (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id) ||
+      cplan_ie_typed_split(c, id, name, recv, comp_ntype(c, recv))) {
     cpoly_family(&sp, &cap, PB_SUBDISPATCH);
     return cpoly_keep(c, sp);
   }

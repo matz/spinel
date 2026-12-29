@@ -1,0 +1,6 @@
+NameError: undefined local variable or method 'zzz' for an instance of Object
+NameError: undefined local variable or method 'zzz' for an instance of Integer
+NameError: undefined local variable or method 'zzz' for class A
+NameError: undefined local variable or method 'zzz' for class B
+C else zzz
+NameError: undefined local variable or method 'zzz' for class D

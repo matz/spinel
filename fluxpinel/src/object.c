@@ -3561,10 +3561,13 @@ static sp_RbVal fx_ivar_remove(sp_RbVal self, sp_RbVal namev) {
   SP_GC_ROOT_STR(name);
   sp_RbVal h = fx_ivar_holder(self);
   FxObject *o = fx_is_fx_object(h) && !fx_is_native_obj(h) ? (FxObject *)h.v.p : NULL;
-  /* an immediate value is frozen; a builtin object has no variables */
-  if (fx_is_fx_object(self) || fx_timesub_of(self) ? sp_gc_is_frozen(self.v.p)
-                                                   : self.tag != SP_TAG_OBJ && self.tag != SP_TAG_CLASS)
+  /* an immediate value or a frozen object raises FrozenError */
+  if (self.tag == SP_TAG_CLASS) {
+    const FxClass *k = fx_class_value(self);
+    if (k && k->frozen) fx_raise_frozen(self);
+  } else if (fx_is_fx_object(self) || fx_timesub_of(self) ? sp_gc_is_frozen(self.v.p) : sp_poly_frozen(self)) {
     fx_raise_frozen(self);
+  }
   /* a builtin value: its variable is in the map of the runtime */
   if (fx_ivar_in_map(self, h)) {
     if (!sp_bivar_defined(self, sp_sym_intern(name)))

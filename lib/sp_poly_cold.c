@@ -30252,11 +30252,14 @@ const char *sp_ivar_name_check(sp_RbVal value, sp_RbVal recv) {
     sp_raise_cls("EncodingError", sp_sprintf("invalid symbol in encoding UTF-8 :%s", sp_str_inspect(name)));
   if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) || sp_str_byte_len(name) != strlen(name)) {
     /* NameError#name is the name as passed, a Symbol or a String */
-    const char *msg = sp_sprintf("'%s' is not allowed as an instance variable name", name);
+    const char *pre = sp_str_concat(&("\xff" "'")[1], name);
+    SP_GC_ROOT_STR(pre);
+    const char *msg = sp_str_concat(pre, &("\xff" "' is not allowed as an instance variable name")[1]);
+    SP_GC_ROOT_STR(msg);
     sp_exc_stage_recv(recv);
     if (value.tag == SP_TAG_SYM) sp_exc_stage_name(name);
     else sp_exc_stage_name_str(name);
-    sp_raise_cls("NameError", msg);
+    sp_raise_cls("NameError", sp_exc_msg_given(msg));
   }
   return name;
 }

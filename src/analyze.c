@@ -21890,8 +21890,8 @@ static int enum_stream_unrename(Compiler *c) {
 
 /* An each_entry the rename in desugar_enum_named_call made each, whose
    receiver a later round widened to a boxed value, while the program
-   defines each_entry on a builtin class that value can be (`class Array;
-   def each_entry`): the boxed walk the name each takes never reaches that
+   defines each_entry on a class that value can be, a builtin's reopening
+   (`class Array; def each_entry`) or one of its own: the boxed walk the name each takes never reaches that
    method, so the call takes back the name it was written with and the
    dispatch picks the program's method or the builtin by the value's class.
    1 if any did. */
@@ -21903,7 +21903,7 @@ static int each_entry_unrename(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (!wn || !sp_streq(wn, "each_entry") || recv < 0) continue;
     if (infer_type(c, recv) != TY_POLY) continue;
-    if (own < 0) own = an_poly_builtin_owner(c, id, "each_entry") >= 0;
+    if (own < 0) own = an_poly_builtin_owner(c, id, "each_entry") >= 0 || an_user_defines_method(c, "each_entry");
     if (!own) return changed;
     nt_node_set_str(nt, id, "name", "each_entry");
     changed = 1;

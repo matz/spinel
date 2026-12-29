@@ -39411,7 +39411,7 @@ int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding 
    condition; -1 otherwise. */
 int elab_word_vis_before(Compiler *c, int cls, const char *name, int id) {
   LoadRecord *r = c->lrec;
-  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
   LoadPoint up = elab_point_of(c, id);
   if (!h || !h->n || up.region < 0) return -1;
   int owner, changes = 0, base = lr_word_inherited_vis_side(c, h, h->v[0].node, &owner, 0);

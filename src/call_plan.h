@@ -4132,6 +4132,8 @@ int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
    names over a method it does not define? 1 with the cells in *out, of the visibilities mask counts. */
 /* Does a visibility word of cls name a method cls does not define itself, inherited or a module's? */
 int cplan_word_on_unowned(Compiler *c, int cls, const char *nm);
+/* Each name a visibility word of cls gives. */
+void cplan_word_names_each(Compiler *c, int cls, void (*fn)(void *ud, const char *nm), void *ud);
 /* ...and do cells tell? */
 int cplan_own_word_cells(Compiler *c, int id, int cls, const char *name, int mask, CplanCells *out);
 /* The visibility words on inherited methods that a query on self at id, in a class method of ci, may run before: for

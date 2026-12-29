@@ -5041,7 +5041,7 @@ int elab_text_names(const NodeTable *t, void (*add)(void *ud, const char *name),
     if (is_send_family(nm) || (is_code_eval_name(nm) && nt_ref(t, n, "block") < 0)) {
       int sent_args = 0;
       const char *fn = call_sent_name(t, n, &sent_args);
-      if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) return 0;
+      if (is_code_eval_name(nm) || (fn && (is_method_naming_call(fn) || (is_code_eval_name(fn) && ac > sent_args)))) return 0;
       if (fn && (is_undef_method_name(fn) || is_remove_method_name(fn) || visibility_of_name(fn) || class_method_vis_of_name(fn)))
         for (int i = sent_args; i < ac; i++) lr_text_loader_arg(t, av[i], add, ud);
       else if (fn && !lr_text_call_args(t, fn, av + sent_args, ac - sent_args, add, ud)) return 0;
@@ -5282,10 +5282,11 @@ static void lr_names_take(Compiler *c) {
          record now, and the walk grafts the text (or refuses it), so the
          call names nothing the record cannot read */
       int text_read = (sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval")) && lr_text_names(c, n);
+      int eval_text = is_code_eval_name(nm) || (fn && is_code_eval_name(fn) && ac > sent_args);
       if (text_read) {
       }
-      else if (is_code_eval_name(nm) && lr_eval_uncalled(c, n)) dead_evals++;
-      else if (is_code_eval_name(nm) || (fn && is_method_naming_call(fn))) {
+      else if (eval_text && lr_eval_uncalled(c, n)) dead_evals++;
+      else if (eval_text || (fn && is_method_naming_call(fn))) {
         r->names_any = r->names_def_any = 1;
         *(is_class_eval_text_name(nm) ? &r->names_text_any : &r->names_else_any) = 1;
         if (!is_class_eval_text_name(nm)) r->names_def_else = 1;

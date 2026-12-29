@@ -1187,11 +1187,10 @@ rt-san-check: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $
 	  RT_SAN_SKIP="$(filter-out $(TESTS) $(PKG_TESTS),$(wildcard test/*.rb packages/*/test/*.rb))" \
 	  tools/rt_san_check.sh $(RT_SAN_FILES)
 
-# The .rb files directly in the directories $(1), listed with no glob on a
-# command line: the corpus's names outgrew ARG_MAX on the BSDs, and
-# OpenBSD's sh has no printf builtin to list them. /dev/null keeps a grep
-# that xargs runs on no file from reading its stdin.
-rb_files = find $(1) -maxdepth 1 -name '*.rb' -type f | sort
+# The .rb files directly in the directories $(1), as tools/corpus.sh lists
+# them. /dev/null keeps a grep that xargs runs on no file from reading its
+# stdin.
+rb_files = tools/corpus.sh $(1)
 rb_grep = $(shell $(call rb_files,$(2)) | xargs grep $(1) /dev/null)
 include mk/wasm.mk
 include mk/newlib.mk

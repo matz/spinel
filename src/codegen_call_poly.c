@@ -2325,8 +2325,9 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
      type-correct wherever the emission reads it -- except for the boxed
      fallback a nil/void/unresolved argument takes, whose temp is an sp_RbVal
      the node's type does not describe. Decline those; one held boxed for
-     its nil alone is read as its oint (bind_poly_arg_temp). */
-  if (!poly_prearm_args_fit(c, id, argc, argv, atmp_ty, atmp_h)) return 0;
+     its nil alone is read as its oint (bind_poly_arg_temp), and a String
+     held as its handle as the handle's bytes (ran_first_bind_read). */
+  if (!poly_prearm_args_fit(c, id, argc, argv, atmp_ty, NULL)) return 0;
   /* The emitters read the node's own type to pick their shape, and this node
      was widened to poly to hold both answers. Restore the builtin-only type
      analyze recorded (`lstrip` lowers to a boxed value, `sub` to a raw
@@ -2356,7 +2357,9 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   int nov = 0;
   for (int a = 0; a < argc; a++) {
     if (!poly_arm_reads_arg_temp(c, id, argv[a])) continue;
-    bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]); nov++;
+    if (atmp_h && atmp_h[a]) ran_first_bind_read(argv[a], atmp[a]);
+    else bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
+    nov++;
   }
   /* the result slot's form, as the dispatch seeded it: an Integer / Float
      answer that can be nil is held as the oint */

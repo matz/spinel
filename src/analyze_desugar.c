@@ -17711,6 +17711,16 @@ static int dsend_defined_arity_excludes(Compiler *c, const char *name, int argc)
    every such call, -1 where none was made */
 static int *g_enum_send_copy = NULL;
 static int g_enum_send_copy_n = 0;
+/* ...and the one a sent `index` takes where it is given a block alone: find_index's, whose walk raises with index */
+static int g_enum_send_index = -1;
+
+/* Is the call given a block and no argument, or a splat that may hand it none? find_index's definition answers an
+   Array#index called so. */
+static int enum_block_alone(const NodeTable *nt, int call) {
+  if (nt_ref(nt, call, "block") < 0 || nt_ref(nt, call, "receiver") < 0) return 0;
+  int ac; const int *av = nt_call_args(nt, call, &ac);
+  return ac == 0 || (ac == 1 && nt_kind(nt, av[0]) == NK_SplatNode);
+}
 
 /* A call written after desugar_builtins -- a dynamic send's arm, a Symbol's
    to_proc made into its call -- of a builtin Enumerable method's name, or
@@ -17719,6 +17729,10 @@ static int g_enum_send_copy_n = 0;
    onto the copy once the receiver's type says the builtin serves it). */
 void enum_send_copy_take(NodeTable *nt, int call) {
   if (nt_int(nt, call, "enum_copy", -1) >= 0) return;
+  if (g_enum_send_index >= 0 && nt_name_is(nt, call, SYM_INDEX) && enum_block_alone(nt, call)) {
+    nt_node_set_int(nt, call, "enum_copy", g_enum_send_index);
+    return;
+  }
   const char *nm = nt_str(nt, call, "name");
   int bi = builtin_enum_name_index(nm);
   /* collect_concat is flat_map under another name, and detect find
@@ -42350,10 +42364,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
        the fixpoint once the receiver is an Array (desugar_builtin_enum_calls);
        so is the block-only arm a delegator's `index(*args, &block)` splits
        into (desugar_builtin_splat_forward), which keeps this site's copy */
-    if (cn0 && sp_streq(cn0, "index") && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0) {
-      int iac; const int *iav = nt_call_args(nt, id, &iac);
-      if (iac == 0 || (iac == 1 && nt_kind(nt, iav[0]) == NK_SplatNode)) { cn0 = "find_index"; walk_as = "index"; }
-    }
+    if (cn0 && sp_streq(cn0, "index") && enum_block_alone(nt, id)) { cn0 = "find_index"; walk_as = "index"; }
     /* `recv.send(:tally)` / public_send / __send__ with a literal name is
        retargeted onto `recv.tally` inside the fixpoint
        (desugar_public_send_recv), after this pass: give it its copy under
@@ -42898,20 +42909,25 @@ int desugar_builtins(Compiler *c) {
       if (al) v = al->target;   /* `:collect_concat` is flat_map's (enum_send_copy_take) */
       /* (and `:with_object` an Enumerator's blockless each_with_object, a Method's wrapper's: bam_block_lanes) */
       else if (v && sp_streq(v, "with_object")) v = "each_with_object";
-      if (v && builtin_enum_name_index(v) >= 0 && !anh_has(&spelled, v)) anh_add(&spelled, v);
+      if (v && (builtin_enum_name_index(v) >= 0 || sp_streq(v, "index")) && !anh_has(&spelled, v)) anh_add(&spelled, v);
     }
   /* (and a name a class of the program defines as it is reopened, where one stands on Array or Hash: until that def
      has run, its version entry's else arm is the builtin's, a call the plan makes, ver_named_else) */
   int reopened = bi_reopened_defs(c, own_lo, in_generic, &spelled);
+  int find_ix = builtin_enum_name_index("find_index");
   if (late || reopened)
-    for (int bi = 0; bi < sp_builtin_enum_names_n; bi++) {
-      if (gdef[bi] < 0 || g_enum_send_copy[bi] >= 0) continue;
-      if (late <= 1 && (bi < nbuiltin || !late) && !anh_has(&spelled, sp_builtin_enum_names[bi])) continue;
+    for (int k = 0; k <= sp_builtin_enum_names_n; k++) {
+      /* (the last one is find_index's for a sent `index`) */
+      int as_index = k == sp_builtin_enum_names_n, bi = as_index ? find_ix : k;
+      int *slot = as_index ? &g_enum_send_index : &g_enum_send_copy[bi];
+      if (bi < 0 || gdef[bi] < 0 || *slot >= 0) continue;
+      if (late <= 1 && (as_index || bi < nbuiltin || !late) && !anh_has(&spelled, as_index ? "index" : sp_builtin_enum_names[bi])) continue;
       int cbase = nt->count;
       int copy = nt_clone_subtree(nt, gdef[bi]);
       if (copy < 0) break;
-      char cn[256]; snprintf(cn, sizeof cn, "__enum_%s__send", sp_builtin_enum_names[bi]);
+      char cn[256]; snprintf(cn, sizeof cn, "__enum_%s%s__send", sp_builtin_enum_names[bi], as_index ? "_as_index" : "");
       nt_node_set_str(nt, copy, "name", cn);
+      if (as_index) nt_node_set_str(nt, copy, "enum_walk_as", "index");   /* (enum_walk_name) */
       nt_pass_flag_set(nt, copy, NT_PF_PRIVATE_HELPER);
       nt_node_set_int(nt, copy, "enum_bi", bi);
       nt_node_set_int(nt, copy, "enum_in_copy", -1);
@@ -42923,7 +42939,7 @@ int desugar_builtins(Compiler *c) {
       }
       if (nbn >= cap) { cap *= 2; int *g = (int *)realloc(nb, sizeof(int) * (size_t)cap); if (!g) break; nb = g; }
       nb[nbn++] = copy;
-      g_enum_send_copy[bi] = copy;
+      *slot = copy;
     }
   anh_free(&spelled);
   /* A super in an instance method named as a builtin is a site too: where no method of the program answers it and
@@ -79897,7 +79913,7 @@ void analyze_desugar_caches_free(Compiler *c) {
   free(g_sce_tn); g_sce_tn = NULL; g_sce_ctn = 0;
   free(g_ena); g_ena = NULL;
   g_ena_n = g_ena_lazy = g_ena_mm = g_ena_ncalls = g_ena_n0 = 0;
-  free(g_enum_send_copy); g_enum_send_copy = NULL; g_enum_send_copy_n = 0;
+  free(g_enum_send_copy); g_enum_send_copy = NULL; g_enum_send_copy_n = 0; g_enum_send_index = -1;
   AnDesugarCaches *ad = c->an_desugar;
   if (!ad) return;
   for (int i = 0; i < ad->cg_bi.n; i++) free(ad->cg_bi.memo[i]);

@@ -7479,26 +7479,35 @@ static void forwarding_cell_eq(Compiler *c, const char *cell, int v, char *out, 
   if (g && repr_slot_kind(c, g) == RK_BOXED) snprintf(out, cap, "sp_poly_eq(gv_%s, sp_box_int(%dLL))", cell + 1, v);
   else snprintf(out, cap, "gv_%s == %dLL", cell + 1, v);
 }
+/* The forwarding entry that a visibility word over an inherited method, or a module's, makes, as class cls's lookup
+   of name meets it: its cell with *f the entry and *at the word's class, -1 where there is none or the method cls
+   reaches is not the one the word forwards to. */
+static int forwarding_vis_entry(Compiler *c, int id, int cls, int sg, const char *name, ElabForwarding *f, int *at) {
+  int cell = -1, k = cls;
+  /* (the word's class, or the nearest class above cls that has one: its entry is what cls's lookup meets first, where
+     the method cls reaches is the inherited one the word forwards to) */
+  for (int g = 0; name && c->ver_built && cell < 0 && k >= 0 && k < c->nclasses && g <= c->nclasses; g++) {
+    cell = sg ? elab_cforwarding_cell(c, k, name, f) : elab_forwarding_cell(c, k, name, f);
+    if (cell < 0) k = c->classes[k].parent;
+  }
+  if (cell < 0 || f->owner < 0 || f->owner == k || (f->vis != SP_VIS_PUBLIC && f->vis != SP_VIS_PRIVATE)) return -1;
+  int t = call_target(c, id, cls, name, sg ? CT_CMETHOD : 0, NULL);
+  if (t < 0) return -1;
+  /* (a module's method is reached as the class's copy of it: the same def) */
+  if (c->scopes[t].class_id != f->owner) {
+    int o = comp_class_is_module(c, &c->classes[f->owner]) ? call_target(c, -1, f->owner, name, 0, NULL) : -1;
+    if (o < 0 || c->scopes[o].def_node != c->scopes[t].def_node) return -1;
+  }
+  *at = k;
+  return cell;
+}
 static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char *name, char *cond, size_t cap,
                                char *pcond, size_t pcap, int *pself) {
   cond[0] = pcond[0] = 0;
   *pself = -1;
   ElabForwarding f;
-  int cell = -1, at = cls;
-  /* (the word's class, or the nearest class above cls that has one: its entry is what cls's lookup meets first, where
-     the method cls reaches is the inherited one the word forwards to) */
-  for (int g = 0; name && c->ver_built && cell < 0 && at >= 0 && at < c->nclasses && g <= c->nclasses; g++) {
-    cell = sg ? elab_cforwarding_cell(c, at, name, &f) : elab_forwarding_cell(c, at, name, &f);
-    if (cell < 0) at = c->classes[at].parent;
-  }
-  if (cell < 0 || f.owner < 0 || f.owner == at || (f.vis != SP_VIS_PUBLIC && f.vis != SP_VIS_PRIVATE)) return 0;
-  int t = call_target(c, id, cls, name, sg ? CT_CMETHOD : 0, NULL);
-  if (t < 0) return 0;
-  /* (a module's method is reached as the class's copy of it: the same def) */
-  if (c->scopes[t].class_id != f.owner) {
-    int o = comp_class_is_module(c, &c->classes[f.owner]) ? call_target(c, -1, f.owner, name, 0, NULL) : -1;
-    if (o < 0 || c->scopes[o].def_node != c->scopes[t].def_node) return 0;
-  }
+  int at = -1, cell = forwarding_vis_entry(c, id, cls, sg, name, &f, &at);
+  if (cell < 0) return 0;
   int priv = 0, prot = 0;
   for (int j = 0; j < f.n; j++) {
     priv |= f.words[j].vis == SP_VIS_PRIVATE;
@@ -13241,6 +13250,22 @@ int cplan_class_guarded_cells(Compiler *c, int cls, const char *name, int mask, 
   for (int i = 0; i < out->n; i++) if (cplan_cell_dropped(c, comp_gvar(c, out->cell[i] + 1))) return 0;
   return 1;
 }
+/* ...the same of instance class k where a word over an inherited or a module's method makes the entry: the word's
+   visibility once its cells say it ran, the inherited method's until then. 0 where no such entry is met, or the
+   method's own liveness is also the run's (left to the chain's cells). */
+static int forwarding_presence_cells(Compiler *c, int id, int k, const char *qm, int mask, CplanCells *out) {
+  ElabForwarding f;
+  int at = -1, cell = forwarding_vis_entry(c, id, k, 0, qm, &f, &at);
+  if (cell < 0) return 0;
+  CplanCells chain;
+  if (cplan_presence_cells(c, id, k, CT_REACH, qm, 7, &chain) && !cplan_cells_fixed(&chain)) return 0;
+  *out = (CplanCells){ .n = 1, .els = core_bit_of_vis(f.vis) };
+  ver_cell_name(cell, out->cell[0]);
+  ver_vis_cell_name(cell, out->vis[0]);
+  out->val[0] = 1;
+  mask_presence_cells(out, mask);
+  return 1;
+}
 /* ...one arm of list l: class k's answer, from cells *cs where some (PRA_CELLS, or the answer they fix) or
    from answer a; 0, adding none, where the cells cannot be read (a boxed receiver's or a class value's class
    then answers as the reader does without cells) */
@@ -13512,6 +13537,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
          bare defined?(m) on a class with respond_to_missing? falls back) */
       if ((!dm && call_target(c, at, k, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) ||
           (dm && respond_to_missing_answers(c, id, k))) ok = 0;
+      else if (forwarding_presence_cells(c, at, k, qm, mask, &cs)) ok = presence_arm(c, out, k, &cs, -1), cells = 1;
       else if (cplan_presence_cells(c, at, k, CT_REACH, qm, mask, &cs)) ok = presence_arm(c, out, k, &cs, -1), cells = 1;
       /* (counting the private ones, a top-level def the class reaches from Object only, which the run may not have
          made yet where the reader runs: its cells, as main's reader reads them) */

@@ -17328,13 +17328,15 @@ static int vis_call_operands(Compiler *c, int id, int *ops, int cap) {
     NodeKind k = nt_kind(nt, argv[i]);
     int en = 0;
     const int *els = k == NK_KeywordHashNode ? nt_arr(nt, argv[i], "elements", &en) : NULL;
-    if (n + en + 1 >= cap) return -1;
+    if (n + 2 * en + 1 >= cap) return -1;
     if (k == NK_SplatNode) {
       int e = nt_ref(nt, argv[i], "expression");
       if (e >= 0) ops[n++] = e;
     }
     else if (k == NK_KeywordHashNode) {
       for (int j = 0; j < en; j++) {
+        int key = nt_ref(nt, els[j], "key");
+        if (key >= 0 && vis_operand_may_run(c, key)) ops[n++] = key;
         int v = nt_ref(nt, els[j], "value");
         if (v >= 0) ops[n++] = v;
       }
@@ -17354,8 +17356,16 @@ static int vis_stage_operands(Compiler *c, int id, Buf *out) {
   Buf pre = {0};
   CgPre sv_p = cg_pre_enter(&pre, g_indent);
   for (int i = 0; i < n; i++)
-    if (view_slot_for(ops[i]) < 0 && !ty_is_nil_void_or_unknown(repr_of(c, ops[i]).as_ty))
-      hold_and_bind_pre(c, ops[i], 1);
+    if (view_slot_for(ops[i]) >= 0) continue;
+    else if (!ty_is_nil_void_or_unknown(repr_of(c, ops[i]).as_ty)) hold_and_bind_pre(c, ops[i], 1);
+    else if (vis_operand_may_run(c, ops[i])) {   /* (no value to hold: run it, and read nil after) */
+      Buf e = {0};
+      emit_expr(c, ops[i], &e);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "(void)(%s);\n", e.p ? e.p : "0");
+      free(e.p);
+      view_bind(ops[i], "0");
+    }
   cg_pre_leave(sv_p);
   buf_drain_to(&pre, out);
   return sv_argov;

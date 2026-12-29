@@ -28800,6 +28800,8 @@ sp_RbVal sp_poly_kernel_rational_v_m(sp_RbVal a, sp_RbVal b, int argc, int stric
   if (argc == 1) {
     if (a.tag == SP_TAG_BIGINT) return sp_brat_box_m((sp_Bigint *)a.v.p, sp_bigint_new_int(1), ov);
     if (sp_poly_is_brat(a)) return a;
+    if (sp_poly_is_rational(a) && a.v.p) return a;
+    if (a.tag == SP_TAG_FLT && ov == SP_OV_PROMOTE) return sp_float_to_r_v(a.v.f);
     if (sp_poly_is_user_obj(a) && a.v.p) return sp_kernel_rational1_obj_v_m(a, 0, ov);
     return sp_box_rational(strict1 ? sp_poly_kernel_rational1(a) : sp_poly_kernel_rational1_conv(a));
   }
@@ -28811,6 +28813,10 @@ sp_RbVal sp_poly_kernel_rational_v_m(sp_RbVal a, sp_RbVal b, int argc, int stric
         sp_raise_cls("FloatDomainError", isnan(v.v.f) ? "NaN" : v.v.f > 0 ? "Infinity" : "-Infinity");
     }
     sp_raise_cls("TypeError", "not an integer");
+  }
+  if (ov == SP_OV_PROMOTE) {
+    if (a.tag == SP_TAG_FLT) a = sp_float_to_r_v(a.v.f);
+    if (b.tag == SP_TAG_FLT) b = sp_float_to_r_v(b.v.f);
   }
   if (a.tag == SP_TAG_BIGINT || sp_poly_is_brat(a) || b.tag == SP_TAG_BIGINT || sp_poly_is_brat(b)) {
     if (a.tag != SP_TAG_BIGINT && !sp_poly_is_brat(a)) a = sp_box_rational(sp_poly_kernel_rational_arg(a));

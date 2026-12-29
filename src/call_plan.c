@@ -20959,9 +20959,12 @@ static int md_class_answer(Compiler *c, int id, int ci, const char *qm, int inhe
   if (pr.undef || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm) ||
       (!inherit && scope_is_kernel_standin(c, call_target(c, id, ci, qm, CT_METHODS, NULL)))) *bits = 0;
   else if (is_initialize_hook_name(qm)) {
-    /* A class inherits private initialization hooks, but need not define its own. */
+    /* A class inherits private initialization hooks, but need not define its own. (A module has none above it but
+       what it includes, a blank slate BasicObject's initialize alone.) */
+    int under = inherit && !comp_class_is_module(c, &c->classes[ci]) && !class_is_blank_slate(c, ci);
     *bits = found ? core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit))
-                  : inherit ? 4 : cplan_builtin_method_vis(c, id, ci, NULL, qm, 0, 1);
+                  : under ? 4 : cplan_builtin_method_vis(c, id, ci, NULL, qm, inherit, 1);
+    if (!found && inherit && *bits <= 0 && elab_class_includes_kernel(c, ci)) *bits = core_method_vis("Kernel", qm, 0, NULL);
     if (*bits < 0) *bits = 0;
   } else if (!pr.table && inherit && cplan_mixin_name(c, ci, qm)) {
     int mv = mixin_name_vis(c, id, ci, qm);

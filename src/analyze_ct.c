@@ -3533,10 +3533,10 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
     return 0;
   case NK_CallNode:   /* block_given? there asks of the macro call, not of the defined method */
     if (nt_name_has(nt, id, BN_LOCAL_REFLECTION) || nt_name_is(nt, id, SYM_BLOCK_GIVEN_P)) return 0;
-    /* a local's value calls self's name, to_s or inspect: in a class body
+    /* a local's value or a statement calls self's name, to_s or inspect: in a class body
        they are written on self, as cb_walk_give_self writes
        the body's own */
-    if (b->value && b->apply && nt_ref(nt, id, "receiver") < 0) {
+    if ((b->value || (b->residual && ct_bind_self_name(b, id))) && b->apply && nt_ref(nt, id, "receiver") < 0) {
       nt_set_self_receiver(nt, id, ct_node(nt, "SelfNode"));
       nt_set_vcall(nt, id, 0);
     }

@@ -1875,10 +1875,18 @@ static int ct_store_call(const char *nm) {
   for (int i = 0; nm && S[i]; i++) if (strcmp(S[i], nm) == 0) return 1;
   return 0;
 }
-/* the instance variable or frame local node id reads, by name; NULL for another node */
+/* ...one that copies what its argument holds, not the argument itself */
+static int ct_copy_call(const char *nm) {
+  static const char *const S[] = { "concat", "replace", "merge!", "update", NULL };
+  for (int i = 0; nm && S[i]; i++) if (strcmp(S[i], nm) == 0) return 1;
+  return 0;
+}
+static int ct_literal_kind(NodeKind k);
+/* the instance variable or frame local node id reads, by name (`(@names ||= [])`, too); NULL for another node */
 static const char *ct_holder(const NodeTable *nt, int id) {
   if (id < 0) return NULL;
   NodeKind k = nt_kind(nt, id);
+  if (k == NK_InstanceVariableOrWriteNode) return ct_literal_kind(nt_kind(nt, nt_ref(nt, id, "value"))) ? nt_str(nt, id, "name") : NULL;
   return k == NK_InstanceVariableReadNode || k == NK_LocalVariableReadNode ? nt_str(nt, id, "name") : NULL;
 }
 static int ct_literal_kind(NodeKind k) {
@@ -1979,6 +1987,28 @@ static void ct_escape(CtEnv *e, Mv obj, const char *into, int direct) {
   e->esc[e->nesc].into = ct_strdup(into);
   e->esc[e->nesc++].direct = direct;
 }
+/* the methods that show value m, its own and those of what it holds, ran */
+static void ct_shown(CtEnv *e, Mv m, int depth) {
+  const char *cn = ct_class_of(m);
+  if (cn) { ct_env_ran(e, cn, "to_s"); ct_env_ran(e, cn, "inspect"); }
+  if ((m.k != MV_ARR && m.k != MV_HASH) || depth > 16) return;
+  for (int i = 0, n = (m.k == MV_HASH ? 2 : 1) * m.n; i < n; i++) ct_shown(e, m.a[i], depth + 1);
+}
+/* Does node id write values the run knows with Kernel's puts, print or p (`puts "#{name} #{names}"`)? It changes
+   and keeps nothing. */
+static int ct_prints_known(const NodeTable *nt, CtEnv *e, int id) {
+  int an = 0;
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!nm || !is_stmt_output_name(nm) || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  const int *av = ct_args(nt, id, &an);
+  if (an < 0 || !ct_self_core(nt, e, id, nm)) return 0;
+  for (int i = 0; i < an; i++) {
+    Mv m;
+    if (!ct_value(nt, e, av[i], &m) || mv_holds_ref(m)) return 0;
+    ct_shown(e, m, 0);
+  }
+  return 1;
+}
 /* Phase one of a statement left as written: may it change an object that
    escaped from an earlier one? A call of a method that is not read-only
    on self (a method of the program's: anything), on a value the run does
@@ -1992,7 +2022,8 @@ static void ct_escape(CtEnv *e, Mv obj, const char *into, int direct) {
 static void ct_residual_mutates(const NodeTable *nt, CtEnv *e, int id) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+      (e->nesc && ct_prints_known(nt, e, id))) return;
   if (k == NK_CallNode && e->nesc && (!ct_readonly_call(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0)) {
     int rv = nt_ref(nt, id, "receiver");
     const char *h = ct_holder(nt, rv);
@@ -2143,12 +2174,12 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
   case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
   case NK_InstanceVariableAndWriteNode:
     ct_ivar_forget(e, nt_str(nt, id, "name"));
-    in = top; in.into = nt_str(nt, id, "name"); in.direct = 1;
+    in = top; in.into = x.mut ? NULL : nt_str(nt, id, "name"); in.direct = 1;   /* (`(@a = names) << x` changes the value) */
     ct_residual_takes(nt, e, nt_ref(nt, id, "value"), in);
     return;
   case NK_InstanceVariableTargetNode: ct_ivar_forget(e, nt_str(nt, id, "name")); return;
   case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode: case NK_LocalVariableAndWriteNode:
-    in = top; in.into = nt_str(nt, id, "name"); in.direct = 1;
+    in = top; in.into = x.mut ? NULL : nt_str(nt, id, "name"); in.direct = 1;
     ct_residual_takes(nt, e, nt_ref(nt, id, "value"), in);
     return;
   case NK_LocalVariableReadNode: {
@@ -2174,6 +2205,7 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
     return;
   }
   case NK_CallNode: {
+    if (!x.into && !x.arg && !x.mut && ct_prints_known(nt, e, id)) return;
     int rv = nt_ref(nt, id, "receiver"), an = 0, blk = nt_ref(nt, id, "block");
     const char *nm = nt_str(nt, id, "name"), *h = ct_holder(nt, rv);
     const int *av = nt_call_args(nt, id, &an);
@@ -2187,7 +2219,14 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
       else { r = x; r.direct = x.into ? 1 : x.direct; }   /* the answer may be the receiver: it goes where the answer goes */
     }
     ct_residual_takes(nt, e, rv, r);
-    for (int i = 0; i < an; i++) ct_residual_takes(nt, e, av[i], a);
+    for (int i = 0; i < an; i++) {
+      Mv m;
+      if (h && ct_copy_call(nm) && ct_value(nt, e, av[i], &m) && (m.k == MV_ARR || m.k == MV_HASH) && !mv_holds_container(m)) {
+        int budget = 4096;   /* (its Strings are handed on, as a splat's are) */
+        ct_rstr_add(e, m, 0, &budget);
+      }
+      else ct_residual_takes(nt, e, av[i], a);
+    }
     if (blk >= 0) ct_residual_takes(nt, e, nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : blk, top);
     return;
   }
@@ -2223,6 +2262,14 @@ static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x)
     return;
   }
   case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_AssocNode: in.direct = 0; break;
+  case NK_EmbeddedStatementsNode: {
+    /* (`"#{names}"`: the bytes of an Array or Hash of values the run knows, which its own to_s reads) */
+    int one = ct_single(nt, nt_ref(nt, id, "statements"));
+    Mv m;
+    if (nt_kind(nt, one) != NK_LocalVariableReadNode || !ct_value(nt, e, one, &m) || mv_holds_ref(m)) break;
+    ct_shown(e, m, 0);
+    return;
+  }
   default: break;
   }
   for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) ct_residual_takes(nt, e, nt_ref_at(nt, id, i), in);

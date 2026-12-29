@@ -1203,6 +1203,7 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_with_object_index(Compiler *c);
 int lazy_chain_held(const NodeTable *nt, int id, int *indexed);
+int lazy_source_known(const NodeTable *nt, int id);   /* is its source surely asked for Enumerable's lazy? */
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
 int desugar_catch_without_block(Compiler *c);
@@ -1866,6 +1867,7 @@ int desugar_mixin_above(Compiler *c);
 int desugar_mixin_brought_order(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
+int note_lazy_indexed_chains(Compiler *c);   /* a held Lazy with an indexed stage: a second compile */
 int desugar_lazy_values(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);

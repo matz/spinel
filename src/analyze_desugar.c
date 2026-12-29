@@ -12392,6 +12392,167 @@ int desugar_called_class_lambda(Compiler *c) {
   }
   return changed;
 }
+/* ---- a def on a BasicObject.new ----
+   `NONE = BasicObject.new; def NONE.inspect = "none"`: a singleton def needs a class of the program under the object
+   (sg_single_new_write), and BasicObject is none, so the object is made of an empty class below it. The object answers
+   as before: such a class adds no method, and shows as BasicObject (comp_basic_standin). */
+static int bob_is_new(const NodeTable *nt, int v) {
+  int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+  if (r < 0 || !nt_str(nt, v, "name") || !sp_streq(nt_str(nt, v, "name"), "new") || nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0) return 0;
+  return (nt_kind(nt, r) == NK_ConstantReadNode || (nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") < 0)) &&
+         nt_str(nt, r, "name") && sp_streq(nt_str(nt, r, "name"), "BasicObject");
+}
+static int bob_enclosing_ns(const NodeTable *nt, const int *par, int id) {
+  for (int p = id >= 0 ? par[id] : -1; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return p;
+  }
+  return -1;
+}
+static int bob_ref_is_top_root(const NodeTable *nt, int r) {
+  for (int d = 0; d < 64 && r >= 0; d++) {
+    NodeKind k = nt_kind(nt, r);
+    if (!nt_is_const_ref_kind(k)) return 1;
+    const char *nm = nt_str(nt, r, "name");
+    if (!nm || (!sp_streq(nm, "Object") && !sp_streq(nm, "BasicObject"))) return 0;
+    if (k == NK_ConstantReadNode) return 1;
+    r = nt_ref(nt, r, "parent");
+  }
+  return 1;
+}
+static int bob_path_is_top(const NodeTable *nt, int cp) {
+  int p = nt_ref(nt, cp, "parent");
+  return p < 0 || bob_ref_is_top_root(nt, p);
+}
+static int bob_is_top_ns(const NodeTable *nt, const int *par, int ns) {
+  if (ns < 0) return 1;
+  if (nt_kind(nt, ns) != NK_ClassNode) return 0;
+  int cp = nt_ref(nt, ns, "constant_path");
+  const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  if (!nm || (!sp_streq(nm, "Object") && !sp_streq(nm, "BasicObject"))) return 0;
+  if (nt_kind(nt, cp) == NK_ConstantPathNode) return bob_path_is_top(nt, cp);
+  return bob_is_top_ns(nt, par, bob_enclosing_ns(nt, par, ns));
+}
+/* Scan for constant bindings of BasicObject: bit 1 = top-level (reopen or reassign ::BasicObject),
+   bit 2 = nested (class, module, or constant under another namespace). */
+static int bob_const_bindings(Compiler *c, int n0) {
+  const NodeTable *nt = c->nt;
+  const int *par = NULL;
+  int flags = 0;
+  for (int id = 0; id < n0 && !(flags & 1); id++) {
+    NodeKind k = nt_kind(nt, id);
+    switch (k) {
+    case NK_ClassNode: case NK_ModuleNode: {
+      int cp = nt_ref(nt, id, "constant_path");
+      const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (!nm || !sp_streq(nm, "BasicObject")) break;
+      if (nt_kind(nt, cp) == NK_ConstantPathNode) flags |= bob_path_is_top(nt, cp) ? 1 : 2;
+      else {
+        if (!par) par = comp_parent_map(c);
+        flags |= bob_is_top_ns(nt, par, bob_enclosing_ns(nt, par, id)) ? 1 : 2;
+      }
+      break;
+    }
+    case NK_ConstantWriteNode: case NK_ConstantOrWriteNode:
+    case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
+    case NK_ConstantTargetNode: {
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm || !sp_streq(nm, "BasicObject")) break;
+      if (!par) par = comp_parent_map(c);
+      flags |= bob_is_top_ns(nt, par, bob_enclosing_ns(nt, par, id)) ? 1 : 2;
+      break;
+    }
+    case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
+    case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode:
+    case NK_ConstantPathTargetNode: {
+      int t = k == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target");
+      const char *nm = t >= 0 ? nt_str(nt, t, "name") : NULL;
+      if (!nm || !sp_streq(nm, "BasicObject")) break;
+      flags |= bob_path_is_top(nt, t) ? 1 : 2;
+      break;
+    }
+    case NK_CallNode: {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn) break;
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      int arg0 = 0;
+      if (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) {
+        if (an < 2) break;
+        cn = an_literal_name(nt, av[0]);
+        if (!cn) break;
+        arg0 = 1;
+      }
+      if (!sp_streq(cn, "const_set") && !sp_streq(cn, "autoload")) break;
+      if (an <= arg0) break;
+      const char *bn = an_literal_name(nt, av[arg0]);
+      if (!bn || !sp_streq(bn, "BasicObject")) break;
+      int r = nt_ref(nt, id, "receiver");
+      if (r < 0) {
+        if (!par) par = comp_parent_map(c);
+        flags |= bob_is_top_ns(nt, par, bob_enclosing_ns(nt, par, id)) ? 1 : 2;
+      } else {
+        flags |= bob_ref_is_top_root(nt, r) ? 1 : 2;
+      }
+      break;
+    }
+    default: break;
+    }
+  }
+  return flags;
+}
+int desugar_basic_object_defs(Compiler *c) {
+  char blank[64] = "BasicObject__blank";
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!nt_sym_lookup(nt, "BasicObject", 11)) return 0;
+  int n0 = nt->count, made = 0;
+  int bound = bob_const_bindings(c, n0);
+  if (bound & 1) return 0;
+  for (int serial = 1; nt_sym_lookup(nt, blank, strlen(blank)) != SP_SYM_NONE; serial++)
+    snprintf(blank, sizeof blank, "BasicObject__blank_%d", serial);
+  ANameHash defs = {0}, to_a = {0};
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    int r = nt_ref(nt, d, "receiver");
+    const char *name = r >= 0 ? nt_str(nt, r, "name") : NULL;
+    if (name) anh_add(nt_name_is(nt, d, SYM_TO_A) ? &to_a : &defs, name);
+  }
+  const int *par = (bound & 2) ? nt_parents_pin(nt) : NULL;
+  for (int id = 0; id < n0; id++) {
+    static const NodeKind WK[] = { NK_ConstantWriteNode, NK_LocalVariableWriteNode, NK_InstanceVariableWriteNode, NK_GlobalVariableWriteNode };
+    int w = 0;
+    for (int k = 0; k < 4 && !w; k++) w = nt_kind(nt, id) == WK[k];
+    if (!w || !bob_is_new(nt, nt_ref(nt, id, "value"))) continue;
+    const char *name = nt_str(nt, id, "name");
+    if (!name || !anh_has(&defs, name) || anh_has(&to_a, name)) continue;   /* sg_basic_to_a handles splats */
+    int r = nt_ref(nt, nt_ref(nt, id, "value"), "receiver");
+    if (par && nt_kind(nt, r) == NK_ConstantReadNode && bob_enclosing_ns(nt, par, id) >= 0) continue;
+    nt_node_reset(nt, r, "ConstantPathNode");
+    nt_node_set_str(nt, r, "name", blank);
+    nt_node_set_ref(nt, r, "parent", -1);
+    made = 1;
+  }
+  if (par) nt_parents_unpin(nt);
+  anh_free(&defs); anh_free(&to_a);
+  int top = made ? nt_ref(nt, nt_root(nt, 0), "statements") : -1, n = 0;
+  if (top < 0) return 0;
+  const int *st = nt_arr(nt, top, "body", &n);
+  int *nb = sp_xmalloc(sizeof(int) * ((size_t)n + 1)), first = n ? st[0] : -1, at = nt->count;
+  memcpy(nb + 1, st, sizeof(int) * (size_t)n);
+  int cls = nt_new_node(nt, "ClassNode"), cp = nt_new_node(nt, "ConstantReadNode"), sup = nt_new_node(nt, "ConstantPathNode");
+  nt_node_set_int(nt, cls, "node_line", nt_int(nt, first, "node_line", 0));
+  nt_node_set_int(nt, cls, "node_file", nt_int(nt, first, "node_file", 0));
+  nt_node_set_str(nt, cp, "name", blank);
+  c->basic_standin_def = cls + 1;
+  nt_node_set_str(nt, sup, "name", "BasicObject");
+  nt_node_set_ref(nt, sup, "parent", -1);
+  nt_node_set_ref(nt, cls, "constant_path", cp);
+  nt_node_set_ref(nt, cls, "superclass", sup);
+  nt_node_set_ref(nt, cls, "body", -1);
+  nb[0] = cls;
+  nt_node_set_arr(nt, top, "body", nb, n + 1);
+  for (int j = at; j < nt->count; j++) nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+  free(nb);
+  return 1;
+}
 /* Is the body statement s of a literal a bare visibility word with no argument (`private`)? */
 static int g_cvb_word_own;   /* bit 2v: worked out in this pass for the word v, bit 2v+1: the program has its own */
 static int cvb_bare_word_stmt(const NodeTable *nt, int s) {

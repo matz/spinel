@@ -1712,6 +1712,7 @@ int desugar_cond_visibility_attrs(Compiler *c);
 int desugar_exc_text_readers(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);
+int desugar_basic_object_defs(Compiler *c);
 int desugar_guarded_mixins(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
 int desugar_sclass_self_calls(Compiler *c);

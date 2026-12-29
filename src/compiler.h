@@ -1972,6 +1972,7 @@ typedef struct {
   int *class_def_head, *class_def_next;   /* def node -> class index (comp_class_of_def), same buckets */
   int *class_cname_slots, class_cname_cap, class_cname_n; /* c_name -> class index + 1 (comp_class_mangled_name_exists) */
   unsigned char class_hash_check;   /* SPINEL_ELAB_CHECK: each lookup also scans the classes */
+  int basic_standin_def;  /* node id + 1 of the hidden subclass for BasicObject.new, or zero */
   int object_standin;   /* +1-based index (0 = none) of the empty root class an
                           `o = Object.new` binding's singleton subclass stands
                           on: Object has no user class to subclass. It answers
@@ -3251,6 +3252,9 @@ static inline int singleton_visible_ci(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return ci;
   return c->classes[ci].is_singleton_of ? c->classes[ci].is_singleton_of - 1 : ci;
 }
+/* Is k the empty class below BasicObject that a BasicObject.new with methods of its own is made of
+   (desugar_basic_object_defs)? As object_standin, it answers as the builtin wherever Ruby can see it. */
+int        comp_basic_standin(const Compiler *c, int k);
 int        comp_class_anonymous(Compiler *c, int ci);
 int        comp_has_sclass_values(Compiler *c);
 const char *comp_class_display_fn(Compiler *c);

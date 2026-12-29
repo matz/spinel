@@ -7199,10 +7199,12 @@ static int ctor_cls_id(Compiler *c, int cid) {
 
 /* The class id Ruby sees for user class `k`: a synthesized singleton class
    answers as the class it hides behind, and the stand-in an Object.new's
-   singleton class stands on answers as the builtin Object. */
+   singleton class stands on answers as the builtin Object, a BasicObject.new's
+   as BasicObject. */
 int visible_cls_id(Compiler *c, int k) {
   int v = singleton_visible_ci(c, k);
   if (c->object_standin && v == c->object_standin - 1) return builtin_class_id("Object");
+  if (comp_basic_standin(c, v)) return builtin_class_id("BasicObject");
   return v;
 }
 
@@ -27833,7 +27835,7 @@ static char *build_rbs_text(Compiler *c) {
        of one: a leaf two modules share is keyed `A__Item`, and a program may
        name a class `Http__Client`. */
     if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || ci == c->object_standin - 1 ||
-        ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
+        comp_basic_standin(c, ci) || ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
     const char *rn = rbs_class_name(c, ci);
     if (!rbs_class_path_ok(rn)) continue;
     /* a class Spinel's own Ruby defines is the program's where the program
@@ -32735,6 +32737,13 @@ static void emit_class_ancestors_machinery(Compiler *c, Buf *b, char **isa_ext, 
               "static SP_UNUSED sp_bool sp_poly_instance_of(sp_RbVal v, sp_Class k) {\n"
               "  return (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION && v.v.p) ? strcmp(((sp_Exception *)v.v.p)->cls_name, sp_class_to_s(k)) == 0\n"
               "                                                                           : sp_class_eq(sp_poly_get_class(v), k);\n}\n"
+              "static SP_UNUSED sp_bool sp_poly_instance_of_vis(sp_RbVal v, sp_Class k) {\n"
+              "  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION && v.v.p)\n"
+              "    return strcmp(((sp_Exception *)v.v.p)->cls_name, sp_class_to_s(k)) == 0;\n"
+              "  sp_Class vc = sp_poly_get_class(v);\n"
+              "  if (sp_cls_visible_fn && vc.cls_id >= 0 && (k.cls_id < 0 || sp_cls_visible_fn(k.cls_id) == k.cls_id))\n"
+              "    vc.cls_id = sp_cls_visible_fn(vc.cls_id);\n"
+              "  return sp_class_eq(vc, k);\n}\n"
               "static sp_Class sp_user_exc_class(const char *cls) SP_UNUSED;\n"
               "static int sp_poly_is_a(sp_RbVal obj,sp_Class klass){\n");
   int any_exc = 0;

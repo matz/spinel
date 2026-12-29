@@ -6239,7 +6239,7 @@ static int rescue_mod_expr_diverges(Compiler *c, int id, int e, TyKind rt, Repr 
        missing else) is one too, as its inference judged it, and so is a
        begin with clauses whose body, rescue or else answers nil */
     if (!e_nil && (nt_kind(nt, one) == NK_IfNode || nt_kind(nt, one) == NK_UnlessNode || nt_kind(nt, one) == NK_CaseNode ||
-                   nt_kind(nt, one) == NK_BeginNode))
+                   nt_kind(nt, one) == NK_CaseMatchNode || nt_kind(nt, one) == NK_BeginNode))
       e_nil = rescue_try_answers_nil(c, one);
     e_val = one;
     break;

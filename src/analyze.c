@@ -29701,6 +29701,9 @@ static char *pf_top_receiver_versions(Compiler *c, int n0, ANameHash *over) {
     }
     int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
     if (tm < 0 || !c->scopes[tm].name || (nt_ref(nt, id, "block") < 0 && !anh_has(&yielding, c->scopes[tm].name))) continue;
+    /* (a boxed receiver's dispatch, which binds no def, runs it where no class answers) */
+    int rd = self ? -1 : cplan_root_top_default(c, id, name);
+    if (rd >= 0 && rd < n0 && c->scopes[rd].yields) mark[rd] = 1;
     const CallPlan p = cplan_user_fresh(c, id);
     if (p.mi < 0 || p.mi >= n0 || c->scopes[p.mi].class_id >= 0) continue;
     if (p.via == UC_INST && cplan_plan_root_switch(c, &p, p.owner_ci)) {

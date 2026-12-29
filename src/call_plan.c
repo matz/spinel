@@ -29484,48 +29484,100 @@ static int cpoly_native_conv(TyKind mret, TyKind ret, int is_setter_val) {
   return cpoly_conv(ret, mret);
 }
 
+/* Last keyword element matching `name`, or -1 when absent. */
+static int poly_kw_elem_last(const NodeTable *nt, const PolyKw *kw, const char *name) {
+  if (!kw || !kw->kwels || !name) return -1;
+  int found = -1;
+  for (int e = 0; e < kw->kwn; e++) {
+    int key = nt_ref(nt, kw->kwels[e], "key");
+    const char *kn = key >= 0 ? nt_str(nt, key, "value") : NULL;
+    if (kn && sp_streq(kn, name)) found = e;
+  }
+  return found;
+}
+
+/* Can parameter `pv` (type `pt0`) take a poly-dispatch argument temp of type
+   `at0`, directly or through emit_poly_temp_as? Declared (--rbs) parameters
+   that cannot hold the argument produce PAF_UNFIT_DECL so the arm raises
+   TypeError instead of dropping the class and raising NoMethodError. */
+static PolyArgFit poly_arg_fit_one(Compiler *c, const LocalVar *pv, TyKind pt0, TyKind at0) {
+  if (pt0 == TY_UNKNOWN) pt0 = TY_POLY;
+  if (pt0 == at0 || ty_is_untyped(pt0) || ty_is_untyped(at0) || at0 == TY_NIL || at0 == TY_VOID)
+    return PAF_FIT;
+  if (ty_is_string(pt0) && ty_is_string(at0)) return PAF_FIT;
+  /* a typed Array into a general Array parameter (an `Array[untyped]`
+     signature) is rebuilt boxed at the arm, as a direct call rebuilds it */
+  if (pt0 == TY_POLY_ARRAY && ty_is_prim_array(at0)) return PAF_FIT;
+  /* an Array of another kind into a parameter an --rbs seed pins to a typed
+     Array is converted at the arm, as a direct call and a store convert it
+     (seeded_array_kind_mismatch): dropping the arm raised NoMethodError */
+  if (pv && pv->rbs_seeded && seeded_array_kind_mismatch(pt0, at0)) return PAF_FIT;
+  /* a typed String-keyed Hash into a StrPolyHash parameter (`Hash[String, untyped]`)
+     is rebuilt with boxed values at the arm, as a direct call rebuilds it */
+  if (pt0 == TY_STR_POLY_HASH && (at0 == TY_STR_STR_HASH || at0 == TY_STR_INT_HASH)) return PAF_FIT;
+  /* any typed Hash into a general PolyPolyHash parameter (`Hash[untyped, untyped]`,
+     `Hash[Integer, untyped]`) is rebuilt boxed at the arm */
+  if (pt0 == TY_POLY_POLY_HASH && ty_is_hash(at0) && at0 != TY_POLY_POLY_HASH) return PAF_FIT;
+  /* a Hash of another kind into a parameter an --rbs seed pins to a Hash
+     variant is converted at the arm, raising TypeError on incompatible entries */
+  if (pv && pv->rbs_seeded && ty_is_hash(pt0) && ty_is_hash(at0)) return PAF_FIT;
+  /* an Integer into an Integer parameter that may hold a Bignum is widened at the arm, as a direct call widens it */
+  if (pt0 == TY_BIGINT && at0 == TY_INT) return PAF_FIT;
+  if (pt0 == TY_FLOAT && at0 == TY_INT) return PAF_FIT;
+  if (ty_is_object(pt0) && ty_is_object(at0) &&
+      !obj_class_unrelated(c, ty_object_class(pt0), ty_object_class(at0)))
+    return PAF_FIT;
+  if (ty_is_ptr_array(pt0) && ty_is_ptr_array(at0)) return PAF_FIT;
+  if (pv && pv->rbs_seeded) return PAF_UNFIT_DECL;
+  if (pt0 == TY_STRING || at0 == TY_STRING || needs_root(pt0) != needs_root(at0) ||
+      ty_is_object(pt0) != ty_is_object(at0) ||
+      (ty_is_object(pt0) && ty_is_object(at0) &&
+       obj_class_unrelated(c, ty_object_class(pt0), ty_object_class(at0))) ||
+      ty_is_struct_valued(pt0) || ty_is_struct_valued(at0) ||
+      (pt0 == TY_BOOL) != (at0 == TY_BOOL) ||
+      (ty_is_builtin_ptr(pt0) || ty_is_builtin_ptr(at0)))
+    return PAF_DROP;
+  return PAF_FIT;
+}
+
 /* Can user arm `ks` take the call's argument types? Two different concrete
    kinds, either of them a builtin pointer kind (a Hash, an Exception, a Proc,
    a Regexp, an Array variant), cannot be passed raw: the other is a different
-   C struct, a scalar, or an `sp_PtrArray *` holding other elements, so the
-   arm is dropped, in either direction. Two object arrays stay (one
-   `sp_PtrArray *`). */
-int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
-                              const TyKind *atmp_ty, int kwall_any) {
+   C struct, a scalar, or an `sp_PtrArray *` holding other elements. A
+   declared (--rbs) parameter that cannot hold the argument yields
+   PAF_UNFIT_DECL (the arm raises TypeError); an unseeded mismatch yields
+   PAF_DROP. */
+PolyArgFit cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
+                              const TyKind *atmp_ty, const PolyKw *kw) {
+  PolyArgFit res = PAF_FIT;
   for (int a = 0; a < ks->nparams; a++) {
-    if (L->from[a] != ARG_NODE || L->arg[a] >= pos_argc) continue;
-    LocalVar *pv0 = (ks->pnames && ks->pnames[a]) ? scope_local(ks, ks->pnames[a]) : NULL;
+    const char *pnm = (ks->pnames && ks->pnames[a]) ? ks->pnames[a] : NULL;
+    LocalVar *pv0 = pnm ? scope_local(ks, pnm) : NULL;
     TyKind pt0 = pv0 ? pv0->type : TY_UNKNOWN;
-    TyKind at0 = atmp_ty[L->arg[a]];
-    if (repr_of_slot(c, pv0).handle && ty_is_string(at0)) continue;
-    /* a typed Array into a general Array parameter (an `Array[untyped]`
-       signature) is rebuilt boxed at the arm, as a direct call rebuilds it */
-    if (pt0 == TY_POLY_ARRAY && ty_is_prim_array(at0)) continue;
-    /* an Array of another kind into a parameter an --rbs seed pins to a typed
-       Array is converted at the arm, as a direct call and a store convert it
-       (seeded_array_kind_mismatch): dropping the arm raised NoMethodError */
-    if (pv0 && pv0->rbs_seeded && seeded_array_kind_mismatch(pt0, at0)) continue;
-    /* an Integer into an Integer parameter that may hold a Bignum is widened at the arm, as a direct call widens it */
-    if (pt0 == TY_BIGINT && at0 == TY_INT) continue;
-    int pc = pt0 != TY_POLY && pt0 != TY_UNKNOWN && pt0 != TY_NIL && pt0 != TY_VOID;
-    int ac = at0 != TY_POLY && at0 != TY_UNKNOWN && at0 != TY_NIL && at0 != TY_VOID;
-    if (pc && ac && pt0 != at0 &&
-        (pt0 == TY_STRING || at0 == TY_STRING || needs_root(pt0) != needs_root(at0) ||
-         ty_is_object(pt0) != ty_is_object(at0) ||
-         (ty_is_object(pt0) && ty_is_object(at0) &&
-          obj_class_unrelated(c, ty_object_class(pt0), ty_object_class(at0))) ||
-         ty_is_struct_valued(pt0) || ty_is_struct_valued(at0) ||
-         (pt0 == TY_BOOL) != (at0 == TY_BOOL) ||
-         (ty_is_builtin_ptr(pt0) || ty_is_builtin_ptr(at0))))
-      return 0;
+    TyKind at0 = TY_UNKNOWN;
+    if (L->from[a] == ARG_NODE && L->arg[a] < pos_argc && atmp_ty) {
+      at0 = atmp_ty[L->arg[a]];
+    }
+    else if (L->from[a] == ARG_BY_NAME && kw && kw->kwh >= 0 && kw->kwall < 0 && kw->kwty &&
+             pnm && callee_param_is_declared_kwarg(c, ks, pnm)) {
+      int e = poly_kw_elem_last(c->nt, kw, pnm);
+      if (e < 0) continue;
+      at0 = kw->kwty[e];
+    }
+    else continue;
+    PolyArgFit f = poly_arg_fit_one(c, pv0, pt0, at0);
+    if (f == PAF_DROP) return PAF_DROP;
+    if (f == PAF_UNFIT_DECL) res = PAF_UNFIT_DECL;
   }
   int kslot = L->kwh_slot;
+  int kwall_any = kw ? kw->kwall_any : 0;
   if (kslot >= 0 && L->from[kslot] != ARG_BY_NAME && ks->pnames && ks->pnames[kslot]) {
     LocalVar *kpv = scope_local(ks, ks->pnames[kslot]);
     TyKind kpt = kpv ? kpv->type : TY_UNKNOWN;
-    if (!kwh_param_fits(kpt, kwall_any)) return 0;
+    if (!kwh_param_fits(kpt, kwall_any))
+      return (kpv && kpv->rbs_seeded) ? PAF_UNFIT_DECL : PAF_DROP;
   }
-  return 1;
+  return res;
 }
 
 /* The builtin cases emit_poly_cases_n writes after the class arms of a
@@ -29719,7 +29771,8 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
     for (int e = 0; e < kwn; e++) {
       int val = nt_ref(nt, kwels[e], "value");
       TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
-      kwty[e] = ty_is_nil_void_or_unknown(at) ? TY_POLY : at;
+      kwty[e] = (ty_is_nil_void_or_unknown(at) || (val >= 0 && oint_kind(at) && repr_has_opt(c, val)))
+                ? TY_POLY : at;
     }
   }
   PolyKw kw = { kwh, kwn, ps.kw_ds ? 0 : -1, kwels, NULL, kwty, kwall_any };
@@ -29864,7 +29917,20 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
              (poly_key_prim(c, id, name, argc, kwh, pos_argc, splat_a) ? PPF_KEY_PRIM : 0) |
              (cpoly_key_clsv(c, id, name) ? PPF_KEY_CLSV : 0) |
              (poly_exc_cand(c, name) ? PPF_KEY_EXC : 0);
-  PolyKw kw = { kwh, 0, kw_ds ? 0 : -1, NULL, NULL, NULL, kwall_any };
+  int kwn = 0;
+  const int *kwels = NULL;
+  TyKind *kwty = NULL;
+  if (kwh >= 0 && !kw_ds) {
+    kwels = nt_arr(nt, kwh, "elements", &kwn);
+    kwty = sp_xmalloc(sizeof(TyKind) * (size_t)(kwn > 0 ? kwn : 1));
+    for (int e = 0; e < kwn; e++) {
+      int val = nt_ref(nt, kwels[e], "value");
+      TyKind at = val >= 0 ? repr_as_ty(c, val) : TY_NIL;
+      kwty[e] = (ty_is_nil_void_or_unknown(at) || (val >= 0 && oint_kind(at) && repr_has_opt(c, val)))
+                ? TY_POLY : at;
+    }
+  }
+  PolyKw kw = { kwh, kwn, kw_ds ? 0 : -1, kwels, NULL, kwty, kwall_any };
   PolyArgs pargs = { argv, pos_argc, NULL, atmp_ty, NULL, &kw, NULL };
   if (full) cpoly_prearms_n(c, id, name, argc, argv, ret, atmp_ty, kwall_any, is_setter_val, p, &cap);
   int *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
@@ -29942,9 +30008,10 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
     if (splat_a >= 0 && !L.gather) p->splat_refuse = 1;
-    int fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, kwall_any);
+    PolyArgFit fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, &kw);
     arg_layout_free(&L);
-    if (!fits) continue;
+    if (fits == PAF_DROP) continue;
+    if (fits == PAF_UNFIT_DECL) { cpoly_add(p, &cap, PA_UNFIT, k, mi, TY_UNKNOWN, PC_VOID); continue; }
     TyKind mret = repr_method_ret_ty(ks);
     int conv = is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ks) ? PC_VOID
              : mret == TY_STRING && ret == TY_STRING ? PC_COPY
@@ -29952,6 +30019,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     cpoly_add(p, &cap, pfi >= 0 ? PA_PROC_FORM : PA_USER, k, mi, mret, conv);
     p->arm[p->n - 1].def = (short)defcls;
   }
+  free(kwty);
   free(atmp_ty);
   free(ks);
 }
@@ -30081,6 +30149,7 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
     /* (a class method the call may not reach raises NoMethodError, emit_poly_cls_value_prearm) */
     if (!reopen_arm_answers(c, cmi[i], name) && !cplan_cmethod_visible(c, id, ccls[i], name))
       cpoly_add(p, cap, PA_VIS, PA_KEY_CLASS_VALUE + ccls[i], cmi[i], TY_UNKNOWN, PC_VOID);
+    else if (cexp[i][0] == '\x01') cpoly_add(p, cap, PA_UNFIT, PA_KEY_CLASS_VALUE + ccls[i], cmi[i], TY_UNKNOWN, PC_VOID);
     else if (cexp[i][0]) cpoly_add(p, cap, PA_ARITY, PA_KEY_CLASS_VALUE + ccls[i], cmi[i], TY_UNKNOWN, PC_VOID);
     else {
       TyKind result = repr_method_ret_ty(ks);

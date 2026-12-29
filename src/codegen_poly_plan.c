@@ -213,8 +213,8 @@ void pa_observe_at(int id, int kind, int key, int mi, TyKind vty, int conv) {
 }
 
 static const char *pa_kind_name(int k) {
-  static const char *const nm[] = { "user", "proc-form", "reader", "native", "arity", "visibility", "synth-enum",
-                                    "struct-set", "builtin", "trial", "no-send" };
+  static const char *const nm[] = { "user", "proc-form", "reader", "native", "arity", "unfit", "visibility",
+                                    "synth-enum", "struct-set", "builtin", "trial", "no-send" };
   return k >= 0 && k < (int)(sizeof nm / sizeof nm[0]) ? nm[k] : "?";
 }
 
@@ -1100,7 +1100,7 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
 }
 
 /* The plan's arm (a PolyArm of cplan_poly) in a poly dispatch with
-   arguments: a struct writer, a native binding, an arity refusal, or the
+   arguments: a struct writer, a native binding, an arity or type refusal, or the
    method / its proc form (mi, its defining class def). */
 static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, const PolyUserArgs *U,
                                       const PolyArm *a, Buf *b) {
@@ -1135,6 +1135,17 @@ static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, con
     if (g_plan_check) pa_observe(PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID);
     return;
   }
+  if (a->kind == PA_UNFIT) {
+    const char *cn = class_ruby_name(c, k);
+    char msg[400];
+    snprintf(msg, sizeof msg, "an argument of %s#%s has another type than the one declared",
+             cn ? cn : c->classes[k].name, name);
+    buf_printf(b, " case %d: sp_raise_cls(\"TypeError\", \"", k);
+    emit_c_escaped(b, msg);
+    buf_puts(b, "\"); break;");
+    if (g_plan_check) pa_observe(PA_UNFIT, k, mi, TY_UNKNOWN, PC_VOID);
+    return;
+  }
   int defcls = a->def;
   nd_callee(c, id, mi, defcls, 1);   /* one switch arm (#4557) */
   /* The arm calls the proc form when the method has one, and the proc
@@ -1147,7 +1158,7 @@ static void emit_poly_user_arm_n_plan(Compiler *c, int id, const char *name, con
   int proc = scope_proc_form_of(c, mi);
   Scope *ks = &c->scopes[proc >= 0 ? proc : mi];
   /* which argument each parameter takes, decided once for this arm
-     (arg_layout): the type test below and the binding read the same */
+     (arg_layout) */
   PolyArgs pargs = { U->argv, U->pos_argc, U->atmp, U->atmp_ty, U->atmp_h, U->kw, U->htmp };
   ArgLayout L;
   poly_arm_layout(c, ks, &pargs, &L);

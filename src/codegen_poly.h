@@ -42,9 +42,12 @@ typedef struct {
   const int *htmp;
 } PolyArgs;
 void poly_arm_layout(Compiler *c, Scope *ms, const PolyArgs *A, ArgLayout *L);
-/* can user arm ks take the argument temps' types (call_plan.c)? */
-int  cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc, const TyKind *atmp_ty,
-                        int kwall_any);
+/* Whether a user-class or class-value arm can take the call's evaluated
+   argument temps: fit directly or by conversion, unfit for a declared
+   (--rbs) parameter (arm raises TypeError), or dropped (unseeded mismatch). */
+typedef enum { PAF_FIT = 0, PAF_UNFIT_DECL, PAF_DROP } PolyArgFit;
+PolyArgFit cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
+                              const TyKind *atmp_ty, const PolyKw *kw);
 /* a poly dispatch with arguments, as its user-class arms read it */
 typedef struct {
   int argc, pos_argc, kwh, kwall, kwall_any, kw_pos, has_splat_arg, splat_a, stk;

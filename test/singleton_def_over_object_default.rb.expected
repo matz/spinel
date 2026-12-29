@@ -1,0 +1,27 @@
+one
+#<struct S a=1, b=2>
+true
+one
+50
+2
+mine
+7
+true
+true
+"kk"
+"kk"
+true
+false
+1
+2
+[false, false, false, String, Integer, false]
+[7, false, false, String, Integer, false]
+[7, "nil", 1, String, Integer, false]
+[false, false, false, String, Integer, false]
+[false, false, false, String, Integer, false]
+[7, "nil", 1, String, Integer, :not]
+[false, false, false, String, Integer, false]
+#<data D x=1>
+true
+"#<data D x=1>"
+FrozenError

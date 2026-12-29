@@ -66962,14 +66962,29 @@ static int mm_late_switch(Compiler *c, int k, int m, const char *nm, LoadPoint f
   if (late_ext < 0 && late_def >= 0 && ne == 1 && next >= 1) return mm_plain_statement(c, late_def, 0);
   return -1;
 }
+/* (does a class on k's class object path have an extend: the module it places may hold the name) */
+static int mm_path_has_extend(Compiler *c, int k) {
+  if (k < 0 || k >= c->nclasses) return 1;
+  int path[64], np = mm_path_classes(c, k, comp_class_is_module(c, &c->classes[k]), path, 64);
+  if (np >= 64) return 1;
+  for (int i = 0; i < np; i++) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, path[i], &nmx);
+    for (int j = 0; j < nmx; j++) if (mx[j].kind == LR_EXTEND) return 1;
+  }
+  return 0;
+}
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
   mm_cur_parent = parent;
   mm_cur_call = id;
-  /* (a call under defined? is asked, not made: the rewrite would answer "method" or "expression" for it, so it keeps
-     the plain call's answer) */
-  for (int u = parent[id], n = 0; u >= 0 && n < nt->count; u = parent[u], n++)
-    if (nt_kind(nt, u) == NK_DefinedNode) return 0;
+  /* (a call under defined? is asked, not made: where an extend on the class object's path is in question, the
+     rewrite would answer "method" or "expression" for it, so the call keeps the plain call's answer. With no extend
+     there, the rewrite stays as on master, `defined?(K.foo.size)` with a `respond_to_missing?`) */
+  int under_defined = 0;
+  for (int u = parent[id], n = 0; u >= 0 && n < nt->count && !under_defined; u = parent[u], n++)
+    under_defined = nt_kind(nt, u) == NK_DefinedNode;
+  if (under_defined && mm_path_has_extend(c, k)) return 0;
   int pubsend = nt_vis_enforce(nt, id);
   int outside = (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || pubsend;
   if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && !pubsend) {

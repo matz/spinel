@@ -15176,6 +15176,26 @@ static int conv_mm_to_proc_wanted(Compiler *c) {
   free(parent);
   return wanted;
 }
+/* Does ex read the rest parameter of its method, scope s, which the body never assigns: an Array as it is? */
+static int an_reads_own_rest(Compiler *c, const Scope *s, int ex) {
+  const char *nm = ex >= 0 && nt_kind(c->nt, ex) == NK_LocalVariableReadNode ? nt_str(c->nt, ex, "name") : NULL;
+  return nm && comp_scope_rest_param_is(s, nm) && !comp_lvw_any_sc(c, (int)(s - c->scopes), nm);
+}
+/* May the program ask an object for a #to_a by its switch (sp_obj_to_a): Kernel#Array, Queue.new, or a splat of more
+   than an Array the program writes there or the method's own rest? */
+static int conv_to_a_wanted(Compiler *c) {
+  static const char *const calls[] = { "to_a", "Array", "__splat_items", "__splat_list", NULL };
+  static const NodeKind consts[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  const NodeTable *nt = c->nt;
+  for (int i = 0; calls[i]; i++) if (an_calls_named_first(c, calls[i]) >= 0) return 1;
+  for (int i = 0; i < 2; i++)
+    NT_FOREACH_KIND(nt, consts[i], id) if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Queue")) return 1;
+  NT_FOREACH_KIND(nt, NK_SplatNode, id) {
+    int ex = nt_ref(nt, id, "expression");
+    if (ex >= 0 && nt_kind(nt, ex) != NK_ArrayNode && !an_reads_own_rest(c, comp_scope_of(c, id), ex)) return 1;
+  }
+  return 0;
+}
 /* An object of a program class k whose own method_missing stands where k has no method of a conversion's name
    (nor an attribute reader of it): CRuby's rb_check_funcall calls method_missing for the conversion, unless a
    respond_to? or respond_to_missing? of the program, asked in that order, answers false (no conversion), and takes a
@@ -15292,7 +15312,9 @@ static int desugar_conv_method_missing(Compiler *c) {
   if (conv_mm_to_proc_wanted(c)) names[nn++] = "to_proc";
   int bridge = nn;
   for (int i = 0; conv_mm_gone_names[i]; i++)
-    if (sp_streq(conv_mm_gone_names[i], "to_a") || elab_method_versions(c, conv_mm_gone_names[i]) > 0) names[nn++] = conv_mm_gone_names[i];
+    if (elab_method_versions(c, conv_mm_gone_names[i]) > 0 || (sp_streq(conv_mm_gone_names[i], "to_a") && conv_to_a_wanted(c)))
+      names[nn++] = conv_mm_gone_names[i];
+  if (!nn) return changed;
   int sym = warn_category_may_convert(c);   /* (#to_sym's is warn's alone) */
   for (int s = 0; s < nsc; s++) {
     const Scope *mm = &c->scopes[s];
@@ -33186,9 +33208,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   /* insert(i, *objs) spreads at run time (emit_array_splat_mutator) */
   if (sp_streq(cnm, "insert") && sp_at > 0) return 0;
   if (nt_safe_nav(nt, id) && (nt_ref(nt, id, "receiver") < 0 || nt_attr_write(nt, id))) return 0;
-  int own_rest = P->spec && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
-                 comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, ex, "name")) &&
-                 !comp_lvw_any_sc(c, (int)(comp_scope_of(c, id) - c->scopes), nt_str(nt, ex, "name"));
+  int own_rest = P->spec && an_reads_own_rest(c, comp_scope_of(c, id), ex);
   P->ex_local = (!P->spec || own_rest) && nt_kind(nt, ex) == NK_LocalVariableReadNode;
   if (P->ex_local && !own_rest && splat_local_written_param(c, ex)) P->ex_local = 0;
   P->anm = P->ex_local ? nt_str(nt, ex, "name") : NULL;
@@ -33834,10 +33854,7 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
   int frecv = nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
   if (!splat_leaf_node(nt, recv) || nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)))
     recv = sd_hold(c, nt, sc, id, "sqr", -1, recv, pre, &npre);
-  /* (the method's own rest, which its body never assigns, is an Array read as it is) */
-  int own_rest = ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
-                 comp_scope_rest_param_is(sc, nt_str(nt, ex, "name")) &&
-                 !comp_lvw_any_sc(c, (int)(sc - c->scopes), nt_str(nt, ex, "name"));
+  int own_rest = an_reads_own_rest(c, sc, ex);
   int lst = own_rest ? ex : sd_hold(c, nt, sc, id, "sqa", -1, ast_array(nt, &argv[0], 1), pre, &npre);
   int empty = sd_bcall(nt, "empty?", nt_clone_subtree(nt, lst), NULL, 0);
   int fwd_own = (nt_kind(nt, blk) == NK_BlockNode && nt_int(nt, blk, "fwd_yield", 0)) || an_call_blk_is_own_param(c, id);

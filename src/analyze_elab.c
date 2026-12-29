@@ -14312,10 +14312,8 @@ static int lr_core_sub_known(Compiler *c, int a, const char *n) {
   for (int p = lr_super(c, a), d = 0; p >= 0 && !c->classes[p].is_builtin_const && d < lr_chain_bound(c); p = lr_super(c, a), d++) a = p;
   const char *cn = comp_super_builtin_root(c, a, NULL);
   if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "String"))) return 0;
-  /* (names a call the plan makes in the entry's else arm has no lowering for, with a block or none) */
-  static const char *const none[] = { "chunk_while", "slice_when", "cycle", "lazy", "each_line", "unicode_normalize", NULL };
-  if (str_in(n, none) || (sp_streq(cn, "Array") && sp_streq(n, "find_all")) || (sp_streq(cn, "Hash") && sp_streq(n, "to_h"))) return 0;
-  return (builtin_method_known(cn, n) || builtin_enumerable_owns(cn, n)) && !builtin_object_method_known(n);
+  int ar;
+  return (builtin_method_known(cn, n) || (!sp_streq(cn, "String") && builtin_enumerable_call_arity(n, &ar))) && !builtin_object_method_known(n);
 }
 static int lr_runs_in(const LoadRecord *r, int a, int b);
 /* May code of the program run between the first header of class cls and its first `new`, def d, both at sure points? A

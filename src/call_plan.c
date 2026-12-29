@@ -6090,7 +6090,12 @@ int call_node_names(Compiler *c, int id, const char *out[CALL_NAMES_MAX]) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   int n = 0;
-  if (k == NK_CallNode || k == NK_CallTargetNode) out[n++] = call_node_own_name(nt, id);
+  if (k == NK_CallNode || k == NK_CallTargetNode) {
+    out[n++] = call_node_own_name(nt, id);
+    /* (a call written under a builtin's alias, detect, that the desugar renamed to find: a class's own detect answers it) */
+    const char *written = k == NK_CallNode ? nt_str(nt, id, "orig_name") : NULL;
+    if (written && out[0] && !sp_streq(written, out[0])) out[n++] = written;
+  }
   else if (k == NK_CallOperatorWriteNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) {
     /* (the node table keeps Prism's `read_name` as `name`) */
     out[n++] = nt_str(nt, id, "name");
@@ -32649,7 +32654,7 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
   if (!root || is_object_base_name(root)) return 0;
   /* (...or Enumerable's, for a class over Array or Hash) */
   int en = !c->classes[cls].is_builtin_const && (sp_streq(root, "Array") || sp_streq(root, "Hash"));
-  if (!builtin_method_arity(root, name, &a) && !(en && builtin_enumerable_arity(name, &a))) return 0;
+  if (!builtin_method_arity(root, name, &a) && !(en && builtin_enumerable_call_arity(name, &a))) return 0;
   return a == ar || (a < 0 && ar >= -a - 1);
 }
 /* ...or, for a class whose chain's builtin root is Object (no builtin class of its own above it) and has Kernel,

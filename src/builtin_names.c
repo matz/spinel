@@ -1146,6 +1146,14 @@ int builtin_enumerable_arity(const char *m, int *out) {
     if (sp_streq(sp_enumerable_arity_tbl[i].m, m)) { *out = sp_enumerable_arity_tbl[i].a; return 1; }
   return 0;
 }
+/* ...of any of them, for a call on an object: the ones a Method's wrapper does not serve too */
+int builtin_enumerable_call_arity(const char *m, int *out) {
+  static const struct { const char *m; int a; } rest[] = {
+    { "chunk", 0 }, { "collect_concat", 0 }, { "cycle", -1 }, { "drop_while", 0 }, { "lazy", 0 }, { "minmax_by", 0 },
+    { "take_while", 0 }, { NULL, 0 } };
+  for (int i = 0; m && rest[i].m; i++) if (sp_streq(rest[i].m, m)) { *out = rest[i].a; return 1; }
+  return builtin_enumerable_arity(m, out);
+}
 const char *builtin_enumerable_arity_name(int i) {
   int n = (int)(sizeof(sp_enumerable_arity_tbl) / sizeof(sp_enumerable_arity_tbl[0])) - 1;
   return (i >= 0 && i < n) ? sp_enumerable_arity_tbl[i].m : NULL;

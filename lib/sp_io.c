@@ -4264,10 +4264,11 @@ sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit) {
 /* UDPSocket.new / UNIXSocket.new / UNIXServer.new -- each wraps its fd in the
    same handle every other stream uses; the kind label is what tells them
    apart. A UDP handle keeps its own datagram path, so it is not fdopen'd. */
+static int sp_sock_int_arg(sp_int v);
 sp_File *sp_sock_udp_new(sp_int family) {
   extern int sp_net_udp_open(int family);
-  int fd = sp_net_udp_open((int)family);
-  if (fd < 0) sp_raise_cls("SocketError", "cannot create UDP socket");
+  int fd = sp_net_udp_open(sp_sock_int_arg(family));
+  if (fd < 0) sp_sock_raise_errno("socket(2) - udp");
   sp_File *f = (sp_File *)sp_gc_alloc(sizeof(sp_File), sp_File_fin, sp_File_scan);
   f->fp = fdopen(fd, "r+");
   if (!f->fp) { close(fd); sp_raise_cls("IOError", "fdopen failed"); return NULL; }
@@ -4346,6 +4347,10 @@ sp_File *sp_sock_unix_server(const char *path) {SP_GC_ROOT_STR(path);
   int fd = sp_net_unix_listen(path, 0);   /* 0: SOMAXCONN, as CRuby */
   if (fd < 0) sp_sock_raise_errno_path("connect(2)", path);
   sp_File *f = sp_io_fdopen_sock(fd, SPL("unixserver"));
+  /* a server keeps the path it was given, also once it is closed */
+  SP_GC_ROOT(f);
+  const char *kept = sp_str_retained(sp_sprintf("%s", path ? path : ""));
+  sp_gc_wb((void *)f); f->path = kept;
   return f;
 }
 sp_File *sp_sock_unix_connect(const char *path) {SP_GC_ROOT_STR(path);
@@ -5319,6 +5324,7 @@ const char *sp_sock_unix_path_of(sp_File *f) {SP_GC_ROOT(f);
   const char *k = sp_io_kind_name(f);
   if (strcmp(k, "UNIXSocket") != 0 && strcmp(k, "UNIXServer") != 0) return sp_str_empty;
   SP_IO_OPEN(f);
+  if (f->path) return f->path;   /* a server's, as it was given */
   char buf[256];
   buf[0] = '\0';
   int fd = sp_io_fd_use(f);
@@ -5345,6 +5351,12 @@ sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer) {SP_GC_ROOT(f);
   const char *k = sp_io_kind_name(f);
   int conn = peer == 2;
   if (conn) peer = 0;
+  if (peer) {   /* (no peer: ENOTCONN) */
+    struct sockaddr_storage to;
+    int n = sp_net_sock_name(sp_io_fd_use(f), 1, &to, (int)sizeof to), e = errno;
+    sp_io_fd_unuse(f);
+    if (n < 0) { errno = e; sp_sock_raise_errno("getpeername(2)"); }
+  }
   /* The address goes to sp_addrinfo_new as a String: it roots its argument
      across its allocation, and a root on this stack buffer had the
      collector read the byte before the array for a tag. */
@@ -5727,7 +5739,9 @@ static sp_RbVal sp_sock_sender_addrinfo(int fam, const char *addr, int alen, int
    what recvfrom(2) reports: an IP sender is the 4-element row, a UNIX one
    ["AF_UNIX", path] (an unbound or unreported sender's path is empty), and
    an IP socket's stream, which reports none, answers nil. `sock_fam` is the
-   receiving socket's own family, for when no sender is reported. A
+   receiving socket's own family, for when no sender is reported. The host is
+   the name the address reverse-resolves to where the socket's
+   do_not_reverse_lookup is false, and else the address, as #addr has it. A
    Socket answers an Addrinfo of the receiving socket's type instead (an
    empty-sockaddr one for no sender), as CRuby's Socket#recvfrom does. */
 static sp_RbVal sp_sock_from_row(sp_File *f, int fam, const char *addr, int alen, int port,
@@ -5749,7 +5763,10 @@ static sp_RbVal sp_sock_from_row(sp_File *f, int fam, const char *addr, int alen
   sp_PolyArray_push(from, sp_box_int(port));
   sp_RbVal address = sp_box_obj(sp_String_from_cstr(addr), SP_BUILTIN_STRBUF);
   SP_GC_ROOT_RBVAL(address);
-  sp_PolyArray_push(from, address);
+  char name[NI_MAXHOST];
+  if (f->rev_lookup && sp_sock_ip_name(addr, fam, name, (int)sizeof name) == 0)
+    sp_PolyArray_push(from, sp_box_obj(sp_String_from_cstr(name), SP_BUILTIN_STRBUF));
+  else sp_PolyArray_push(from, address);
   sp_PolyArray_push(from, address);
   return sp_box_poly_array(from);
 }
@@ -7808,9 +7825,18 @@ sp_RbVal sp_sock_sysaccept_answer(sp_File *f) {SP_GC_ROOT(f);
   return sp_box_poly_array(r.pair);
 }
 
+/* A TCP or UDP socket's #inspect with its own end's address, as CRuby's
+   IPSocket#inspect: "#<TCPSocket:fd 5, AF_INET, 127.0.0.1, 80>" */
+static const char *sp_sock_ip_inspect(const char *cls, int fd) {
+  extern int sp_net_sock_ip(int fd, int peer, char *ipbuf, int cap);
+  char ip[128];
+  int port = sp_net_sock_ip(fd, 0, ip, (int)sizeof ip);
+  if (port < 0) return sp_sprintf("#<%s:fd %d>", cls, fd);
+  return sp_sprintf("#<%s:fd %d, %s, %s, %d>", cls, fd, strchr(ip, ':') ? "AF_INET6" : "AF_INET", ip, port);
+}
 /* `#<File:/etc/passwd>` for a path-backed handle, `#<IO:<STDOUT>>` for a
    standard stream. The path is what tells the two apart, the same way #class
-   renders them (a stream's path is bracketed). */
+   renders them (a stream's path is bracketed). A socket has its own class. */
 const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
   /* A NULL handle IS nil -- the readiness family answers one on timeout -- so
      it inspects as nil, the way sp_io_kind_name already names it NilClass. It
@@ -7821,7 +7847,7 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
   const char *stat = sp_stat_inspect(f);
   if (stat) return stat;
   const char *p = f->path ? f->path : "";
-  const char *cls = f->is_file || (p[0] && p[0] != '<') ? "File" : "IO";
+  const char *cls = sp_io_kind_name(f);
   const int named = p[0] || f->is_file == 2;
   if (!f->fp || f->closed) return named ? sp_sprintf("#<%s:%s (closed)>", cls, p)
                           : sp_sprintf("#<%s:(closed)>", cls);
@@ -7831,8 +7857,10 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
     FILE *fp = sp_io_try_use(f);
     if (!fp) return sp_sprintf("#<%s:(closed)>", cls);
     int fd = fileno(fp);
+    const char *s = f->is_sock && (strncmp(cls, "TCP", 3) == 0 || strncmp(cls, "UDP", 3) == 0)
+                  ? sp_sock_ip_inspect(cls, fd) : sp_sprintf("#<%s:fd %d>", cls, fd);
     sp_io_unuse(f);
-    return sp_sprintf("#<%s:fd %d>", cls, fd);
+    return s;
   }
   return sp_sprintf("#<%s:%s>", cls, p);
 }
@@ -8776,7 +8804,7 @@ static sp_int sp_io_fcntl_nb(sp_File *f, sp_int cmd, sp_int arg, int nb) {SP_GC_
   if (cmd == F_SETFL) sp_io_nb_unlock();
   sp_io_fd_unuse(f);
   errno = fe;
-  if (r < 0) sp_file_raise_errno("fcntl", f->path ? f->path : "");
+  if (r < 0) sp_file_raise_errno("finish_narg", f->path ? f->path : "");
 #if defined(__APPLE__)
   if (so && set) sp_io_stdout_drain(sp_io_stdout());
 #endif

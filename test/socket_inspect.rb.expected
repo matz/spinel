@@ -1,0 +1,31 @@
+server: #<TCPServer:fd N, AF_INET, 127.0.0.1, PORT>
+client: #<TCPSocket:fd N, AF_INET, 127.0.0.1, PORT>
+accepted: #<TCPSocket:fd N, AF_INET, 127.0.0.1, PORT>
+true
+unbound: #<UDPSocket:fd N, AF_INET, 0.0.0.0, 0>
+bound: #<UDPSocket:fd N, AF_INET, 127.0.0.1, PORT>
+IPv6: #<UDPSocket:fd N, AF_INET6, ::, 0>
+Socket: #<Socket:fd N>
+pair: #<UNIXSocket:fd N>
+#<UNIXSocket:fd N>
+[#<Socket:fd N>]
+{"a" => #<UDPSocket:fd N, AF_INET, 127.0.0.1, PORT>}
+true
+UNIXServer: #<UNIXServer:a.sock>
+UNIXSocket: #<UNIXSocket:fd N>
+its other end: #<UNIXSocket:fd N>
+"a.sock"
+closed UNIXServer: #<UNIXServer:a.sock (closed)>
+closed UNIXSocket: #<UNIXSocket:(closed)>
+IOError
+#<TCPServer:(closed)>
+#<TCPSocket:(closed)>
+#<TCPSocket:(closed)>
+#<UDPSocket:(closed)>
+#<UDPSocket:(closed)>
+#<Socket:(closed)>
+#<UNIXSocket:(closed)>
+#<UNIXSocket:(closed)>
+a pipe: #<IO:fd N>
+#<IO:(closed)>
+#<IO:<STDOUT>>

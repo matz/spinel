@@ -1166,10 +1166,12 @@ const char *sp_File_read(sp_File *f);
    naming "ODES" with a nonsense size, and the renderer then drew 1496 pixels
    out of 76800. */
 const char *sp_File_read_n(sp_File *f, sp_int n);
-/* A socket has no path of its own; a UNIX socket's is its bound one */
+/* A socket has no path of its own; a UNIX socket's is its bound one. One
+   that was reopened onto a file has the file's. */
 const char *sp_sock_unix_path_of(sp_File *f);
+static inline int sp_io_socket_kind(sp_File *f) { return f->is_sock && strcmp(sp_io_kind_name(f), "File") != 0; }
 static inline const char *sp_File_path(sp_File *f) {
-  return f && f->path ? f->path : f && f->is_sock ? sp_sock_unix_path_of(f) : sp_str_empty;
+  return !f ? sp_str_empty : sp_io_socket_kind(f) ? sp_sock_unix_path_of(f) : f->path ? f->path : sp_str_empty;
 }
 /* sp_file_join: moved to lib/sp_cold.c */
 const char *sp_file_join(const char **parts, int n);
@@ -1188,8 +1190,8 @@ static inline sp_StrArray *sp_File_readlines(sp_File *f) {
    descriptor, as CRuby answers. */
 static inline const char *sp_IO_path(sp_File *f) {
   if (!f) return NULL;
+  if (sp_io_socket_kind(f)) return strncmp(sp_io_kind_name(f), "UNIX", 4) == 0 ? sp_File_path(f) : NULL;
   if (f->path && (f->path[0] || f->is_file == 2)) return f->path;
-  if (f->is_sock && strncmp(sp_io_kind_name(f), "UNIX", 4) == 0) return sp_File_path(f);
   return NULL;
 }
 /* sp_file_readlines: moved to lib/sp_cold.c */
@@ -9701,6 +9703,8 @@ sp_String *sp_io_read_nonblock_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
                                              const sp_RbVal *exception, sp_bool *eof);
 /* ioctl(2) with an Integer, or with a String that the call reads and writes */
 sp_int sp_File_ioctl(sp_File *f, sp_RbVal request, sp_RbVal arg);
+sp_int sp_File_fcntl_v(sp_File *f, sp_RbVal cmd, sp_RbVal arg);
+void sp_File_advise_v(sp_File *f, sp_RbVal advice, sp_RbVal ov, sp_RbVal lv);
 sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
@@ -9838,6 +9842,8 @@ static SP_O0_INLINE sp_bool sp_poly_range_endless(sp_RbVal v) {
 sp_RbVal sp_poly_range_walker(sp_RbVal v);
 /* What sum and zip walk by index: an Array or an endless Integer Range as it is, else its members as an Array */
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
+/* A turn of a walk of the endless Range r by windows: a holds its n items from the one at *at, which moves on by step */
+int sp_poly_open_window(sp_RbVal r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_PolyArray *a);
 /* The walker of a generator or endless Enumerator; nil for anything else
    (the boxed select's walk, whose other receivers it renders as an Array) */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
@@ -13796,6 +13802,8 @@ void sp_poly_puts_to(sp_RbVal recv, sp_RbVal v);
    an object of the program's stored in $stdout, as sp_poly_write_through
    hands puts's line. FALSE, nothing written, for any other $stdout. */
 sp_bool sp_poly_p_line_to(sp_RbVal recv, sp_RbVal text);
+/* The one text of putc, printf, display or warn, the same way */
+sp_bool sp_poly_text_to(sp_RbVal recv, sp_RbVal text);
 /* puts with no argument: the newline alone */
 static SP_O0_INLINE void sp_poly_puts_nl_to(sp_RbVal recv) {
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_IO && recv.v.p) { sp_File_write((sp_File *)recv.v.p, "\n"); return; }
@@ -14676,7 +14684,7 @@ sp_Enumerator *sp_enum_chain_new(sp_RbVal arr);
    #to_a reads it, and reports as Enumerator::Chain. */
 sp_Enumerator *sp_enum_chain_of(sp_RbVal sources);
 sp_Enumerator *sp_enum_chain_live(sp_RbVal sources);
-extern int sp_chain_own_size;
+sp_Enumerator *sp_enum_chain_call(sp_RbVal sources);   /* x.chain(*ops): the first source is x */
 /* What a block of map and its kin binds from one step of an Enumerator,
    given as the item its materialized form holds: `pair` is the Enumerator's
    yields_pair, which says which items pack the values of a step that
@@ -15840,7 +15848,7 @@ sp_ofloat sp_poly_Float_ex(sp_RbVal v, int raise);
 enum {
   SP_PENUM_EACH, SP_PENUM_MAP, SP_PENUM_SELECT, SP_PENUM_REJECT,
   SP_PENUM_FIND, SP_PENUM_SORT_BY, SP_PENUM_COUNT, SP_PENUM_SUM,
-  SP_PENUM_ANY, SP_PENUM_ALL, SP_PENUM_NONE,
+  SP_PENUM_ANY, SP_PENUM_ALL, SP_PENUM_NONE, SP_PENUM_ONE,
   SP_PENUM_FIND_INDEX,
   SP_PENUM_EACH_WITH_INDEX,
   /* the Hash-only walks and the reversed one: a user class owning one of

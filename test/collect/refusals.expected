@@ -5278,6 +5278,10 @@ spinel: 1 refusal, nothing written
 == test/reject/send_override_super_does_more.rb [promote] rc=1
 spinel: test/reject/send_override_super_does_more.rb:10: Logged.send: unsupported `super` in a program-defined `send`: it reaches Object#send, which a program method cannot call yet (only a `send` that passes its parameters straight to `super` is supported, in a program with no other `send` of its own)
 spinel: 1 refusal, nothing written
+== test/reject/send_unknown_class_method_missing.rb [default] rc=1
+spinel: test/reject/send_unknown_class_method_missing.rb:10: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+== test/reject/send_unknown_class_method_missing.rb [promote] rc=1
+spinel: test/reject/send_unknown_class_method_missing.rb:10: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
 == test/reject/setter_symbol_block_builtin.rb [default] rc=1
 spinel: test/reject/setter_symbol_block_builtin.rb:6: a setter Symbol (`&:name=`) as the block of a builtin method is not supported
 spinel: 1 refusal, nothing written
@@ -5846,6 +5850,30 @@ spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant
 spinel: test/reject/systemcallerror_subclass_errno_const_nested.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const_nested.rb [promote] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const_nested.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
+== test/reject/table_loop_answer_kept.rb [default] rc=1
+spinel: test/reject/table_loop_answer_kept.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_kept.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_kept.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_or_write.rb [default] rc=1
+spinel: test/reject/table_loop_answer_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_or_write.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_pushed.rb [default] rc=1
+spinel: test/reject/table_loop_answer_pushed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_pushed.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_pushed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_stored.rb [default] rc=1
+spinel: test/reject/table_loop_answer_stored.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_answer_stored.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_stored.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_intersection.rb [default] rc=1
 spinel: test/reject/table_loop_class_intersection.rb:7: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -5987,6 +6015,12 @@ spinel: test/reject/table_loop_object_enumerator.rb:5: Module#define_method with
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_enumerator.rb [promote] rc=1
 spinel: test/reject/table_loop_object_enumerator.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_or_write.rb [default] rc=1
+spinel: test/reject/table_loop_object_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_or_write.rb [promote] rc=1
+spinel: test/reject/table_loop_object_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_path_target.rb [default] rc=1
 spinel: test/reject/table_loop_object_path_target.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

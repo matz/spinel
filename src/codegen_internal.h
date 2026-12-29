@@ -665,7 +665,7 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
                                         const int *argv, Buf *b);
 int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const char *name, int all,
                                    int arg, Buf *b);
-int scope_reads_callee(Compiler *c, int si);
+void emit_callee_name(Compiler *c, int mi, const char *name);
 int sp_yield_site_type(const Compiler *c, int id, TyKind *out);
 int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
 /* Argument-hoist overrides (see emit_args_filled): node id -> rooted temp
@@ -1321,6 +1321,36 @@ static inline int poll_in_pure(Compiler *c, int n) {
   Scope *sc = n >= 0 ? comp_scope_of(c, n) : NULL;
   return sc && poll_pure_method(c, (int)(sc - c->scopes));
 }
+/* How the while or until loop id, inside nest loops of its function, takes a
+   delivered signal (#9222):
+     WHILE_REGION  a pure loop (poll_pure_loop) outside a pure region: marked
+                   around, a signal is raised where it lands, and it carries no
+                   poll
+     WHILE_RUNS    one that also stores where a rescue can read it, or whose
+                   method reads its locals after an Interrupt
+                   (loop_rescue_sees_interrupt): it polls once per run of
+                   passes. Not a counted loop another loop encloses, which
+                   polls nowhere, but for the second kind (loop_body_polls_alone)
+     WHILE_STEPS   one that counts by a fixed step to a bound its body leaves
+                   as it is, in a region that runs no code (while_run_step): once
+                   per run of passes too, whose length the step tells
+     WHILE_PASSES  any other: at each pass where loop_pass_polls */
+typedef enum { WHILE_PASSES, WHILE_RUNS, WHILE_STEPS, WHILE_REGION } WhilePolls;
+WhilePolls while_polls(Compiler *c, int id, int nest);
+/* Does loop id count to its bound, so that a loop around it can poll for it? */
+int while_counted(Compiler *c, int id);
+/* Does a loop of this body, the nest'th from its function's body inward, poll
+   for a signal at each pass? uncounted: nothing shows that it ends. */
+int loop_pass_polls(Compiler *c, int body, int uncounted, int nest);
+/* ...a while or until loop id, inside nest others */
+int while_pass_polls(Compiler *c, int id, int nest);
+/* How the key of a decision about method s names it (decide.h). */
+const char *decide_method_site(Compiler *c, Scope *s);
+/* Does method si poll for a signal at its entry? */
+int method_entry_polls(Compiler *c, int si);
+/* Does method s, an inspect, to_s or message, run as outside a pp that prints
+   by the runtime? */
+int method_leaves_pp(Compiler *c, const Scope *s);
 /* the loop being emitted polls for a delivered signal at its latch: the end
    of its body, and each jump to its next pass (next, redo) */
 void emit_loop_latch_poll(Buf *b, const char *end);
@@ -1847,6 +1877,11 @@ void emit_boxed_elem_read(Compiler *c, TyKind et, const char *src, Buf *b);
 int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb);
 int emit_yielder_call(Compiler *c, int id, int value, Buf *b);
 int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t, const char *elem_src, Buf *b, int indent);
+/* Does an ivar store on class cid require a runtime frozen check (either cid
+   or a descendant has freeze_observed, and cid is not a value-type class)?
+   When has_descendants is non-NULL, sets *has_descendants to whether cid has
+   any proper descendant. */
+int class_ivar_needs_frozen_check(Compiler *c, int cid, int *has_descendants);
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b);
 int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b);
 void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, int receiver,
@@ -2666,6 +2701,8 @@ int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Bu
 int emit_inject_expr(Compiler *c, int id, Buf *b);
 int emit_reduce_block_expr(Compiler *c, int id, Buf *b);
 int emit_sortby_expr(Compiler *c, int id, Buf *b);
+int open_walk_of(int recv);
+void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n);
 int emit_sort_cmp_expr(Compiler *c, int id, Buf *b);
 int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b);
 void refuse_unfused_lazy(Compiler *c, int id, TyKind rt);
@@ -3744,6 +3781,7 @@ int emit_raise_site(Compiler *c, int id, const char *label, Buf *b);
 int emit_source_site(Compiler *c, int id, const char *label, Buf *b);
 void emit_key_not_found_open(Compiler *c, int id, Buf *b);   /* Hash#fetch's KeyError, with its frame */
 void emit_int_divmod_open(Compiler *c, int id, const char *op, const char *fn, int divisor, Buf *b);   /* Integer#/, #%, #div, #modulo, #divmod (sp_idiv / sp_imod), with their frame */
+int emit_int_div_site(Compiler *c, int id, const char *op, int divisor, Buf *b);
 int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b);
 /* The emitter of Kernel's function `name` (a row of bop_kernel_fn) that renders at `stage` of the emission chain,
    over call id with receiver recv (-1: none): the row bop_kernel_fn answers for the call's count and block. 0 and nothing written when no row has the call or its

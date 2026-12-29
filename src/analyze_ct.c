@@ -2629,7 +2629,7 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
      no one else holds: the call's statements write it once, as a literal of
      its values (ct_param_holder) */
   if (!top && l->wr < 0 && l->v.k == CT_VALUE &&
-      (((l->v.mv.k == MV_ARR || l->v.mv.k == MV_HASH) && ct_spellable(b->e, NULL, l->v)) || (l->v.mv.k == MV_STR && !l->v.mv.frozen)))
+      (l->v.mv.k == MV_REF || ((l->v.mv.k == MV_ARR || l->v.mv.k == MV_HASH) && ct_spellable(b->e, NULL, l->v)) || (l->v.mv.k == MV_STR && !l->v.mv.frozen)))
     for (int i = 0; i < b->e->nfx && !top; i++)
       top = b->e->fx[i].k == CT_FX_LOCAL && b->e->fx[i].frame == b->frame && sp_streq(b->e->fx[i].name, nm) &&
             nt_kind(b->nt, b->e->fx[i].site) != NK_LocalVariableWriteNode;
@@ -3365,6 +3365,13 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     if (v->wr != l->wr || v->v.mv.a != l->v.mv.a || (b->residual && ct_container_read_after(b, nm, &mv, 0, &(int){CT_HOLDS_BUDGET})) ||
         !ct_promote(b, l, nm))
       return 0;
+    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    return 1;
+  }
+  /* (an object the run knows only by the read that answers it: the local, which the call's statements write that
+     read to once) */
+  if (mv.k == MV_REF) {
+    if (v->wr != l->wr || l->v.k != CT_VALUE || l->v.mv.k != MV_REF || mv.i != l->v.mv.i || !ct_promote(b, l, nm)) return 0;
     if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
     return 1;
   }

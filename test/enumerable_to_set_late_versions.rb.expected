@@ -1,0 +1,75 @@
+Set[1, 2]
+Set[3, 4]
+Set[5, 6]
+Set[7, 8]
+Set[9]
+Set[10]
+Set[11]
+2
+Set[5, 6]
+nil
+Set[14, 16]
+Set[2, 4]
+2
+Set[5]
+Set[7, 8]
+Set[1, 2]
+[1, 2, 3]
+Set[5, 6]
+Set[7, 8]
+Set[9]
+Set[10]
+Set[11]
+3
+Set[5, 6]
+nil
+Set[14, 16]
+Set[2, 4]
+3
+Set[5]
+Set[7, 8]
+Set[1, 2]
+[1, 2, 3]
+"undefined method 'to_set' for an instance of Cut"
+Set[7, 8]
+Set[9]
+[:missing, :to_set, []]
+Set[11]
+3
+"undefined method 'to_set' for an instance of Cut"
+nil
+Set[14, 16]
+Set[2, 4]
+3
+"undefined method 'to_set' for an instance of Cut"
+Set[7, 8]
+Set[1, 2]
+[1, 2, 3]
+"undefined method 'to_set' for an instance of Cut"
+Set[70]
+:other
+[:missing, :to_set, []]
+Set[11]
+3
+"undefined method 'to_set' for an instance of Cut"
+nil
+Set[140]
+Set[2, 4]
+3
+"undefined method 'to_set' for an instance of Cut"
+Set[70]
+Set[1, 2]
+Set[3, 4]
+"undefined method 'to_set' for an instance of Cut"
+Set[70]
+:other
+[:missing, :to_set, []]
+Set[11]
+2
+"undefined method 'to_set' for an instance of Cut"
+nil
+Set[140]
+Set[2, 4]
+2
+"undefined method 'to_set' for an instance of Cut"
+Set[70]

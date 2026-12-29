@@ -1,0 +1,14 @@
+a
+b
+lone
+lone
+[:only, 1]
+c
+[:only, 2]
+d
+[:deep, "d"]
+[:deep, "d"]
+["a", "d"]
+[:deep, "d"]
+[:deep, "d"]
+2

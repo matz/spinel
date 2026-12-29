@@ -458,6 +458,9 @@ SPINEL_HDRS += src/method_table_check.h
 SPINEL_OBJ  += build/csrc/method_table_check.o
 # Lowering of respond_to? calls and probes.
 SPINEL_OBJ  += build/csrc/analyze_desugar_respond_to.o
+# Load-record verification/dump, constant keys, and method_defined?/super queries.
+SPINEL_HDRS += src/analyze_elab_internal.h
+SPINEL_OBJ  += build/csrc/analyze_elab_check.o build/csrc/analyze_elab_const.o build/csrc/analyze_elab_md.o
 # Compile-time engine, platform, constant-pick, and visibility-section branch folding.
 SPINEL_OBJ  += build/csrc/analyze_desugar_engine.o
 # Index-assignment, attribute/constant/reopened op-write, rescue `===`, and

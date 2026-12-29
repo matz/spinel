@@ -7820,17 +7820,21 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
           buf_puts(b, " break;");
           continue;
         }
+        int call_mi9 = kmi, pf9 = scope_proc_form_of(c, kmi);
+        if (pf9 >= 0 && proc_form_live(c, pf9)) call_mi9 = pf9;
+        Scope *call_s9 = &c->scopes[call_mi9];
         Buf cb9; memset(&cb9, 0, sizeof cb9);
-        buf_puts(&cb9, mc_method(c, &c->scopes[kmi]));
+        buf_puts(&cb9, mc_method(c, call_s9));
         buf_printf(&cb9, "(");
-        const char *lead9 = rarm9 ? emit_cmethod_class_value_arg(c, kmi, rcls9, &cb9) : emit_cmethod_self_cls_arg(c, kmi, k, rcls9, &cb9);
+        const char *lead9 = rarm9 ? emit_cmethod_class_value_arg(c, call_mi9, rcls9, &cb9) : emit_cmethod_self_cls_arg(c, call_mi9, k, rcls9, &cb9);
         Buf apre9; memset(&apre9, 0, sizeof apre9);
         Buf *sv_apre9 = g_pre; g_pre = &apre9;
-        emit_args_filled(c, kmi, argsN9, lead9, &cb9);
+        emit_args_filled(c, call_mi9, argsN9, lead9, &cb9);
+        emit_cmethod_block_arg(c, id, call_s9, -1, &cb9);
         g_pre = sv_apre9;
         buf_puts(&cb9, ")");
         if (apre9.p && apre9.p[0]) { buf_puts(b, "{ "); buf_puts(b, apre9.p); }
-        emit_class_arm_result(c, &c->scopes[kmi], cb9.p, tr9, slot9, slot9_h, onil9, b);
+        emit_class_arm_result(c, call_s9, cb9.p, tr9, slot9, slot9_h, onil9, b);
         if (apre9.p && apre9.p[0]) buf_puts(b, "; }");
         free(apre9.p);
         free(cb9.p);

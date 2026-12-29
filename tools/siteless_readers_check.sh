@@ -71,7 +71,7 @@ src/compiler.c:cls_names_itself
 src/analyze.c:an_enum_stream_behind
 src/analyze.c:an_behind_on
 src/analyze.c:an_own_behind
-src/analyze.c:cr_live_reach_as
+src/analyze_reach.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
 src/codegen.c:emit_class_user_dispatch

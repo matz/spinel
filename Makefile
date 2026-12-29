@@ -474,6 +474,7 @@ SPINEL_MEMBERS = \
 	analyze_program \
 	analyze_raise \
 	analyze_rbs \
+	analyze_reach \
 	analyze_scope \
 	analyze_strict \
 	analyze_supermaker \

@@ -13250,7 +13250,8 @@ static const char *send_split_target(const NodeTable *nt, int id) {
   return name && *name && !is_send_family(name) ? name : NULL;
 }
 
-static int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
+/* See analyze_internal.h. */
+int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
   /* (a public_method capture's call, made a public_send here, is never the program's own) */
   if (nt_int(c->nt, id, "public_method_call", 0) && sp_streq(name, "public_send")) return 0;
   if (nt_int(c->nt, id, "vis_send_source", 0) || send_top_answers(c, id, name)) return 1;

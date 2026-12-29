@@ -116,3 +116,42 @@ end
   putc "c"
   $stdout = STDOUT
 end
+
+# The stream is chosen before the text is made
+class Log
+  attr_reader :log
+  def initialize = @log = []
+  def method_missing(name, *args) = (@log << args; 1)
+  def respond_to_missing?(*) = true
+end
+$first, $second = Log.new, Log.new
+class Moves
+  def to_s = ($stdout = $second; "c")
+  def to_int = ($stdout = $second; 65)
+end
+$stdout = $first
+printf("%s", Moves.new)
+$stdout = $first
+putc Moves.new
+$stdout = STDOUT
+p $first.log, $second.log
+
+# An optional parameter before the required ones, and a required keyword
+class Opt
+  attr_reader :log
+  def initialize = @log = []
+  def method_missing(kind = :none, name, text) = (@log << [kind, name, text]; 1)
+  def respond_to_missing?(*) = true
+end
+o = Opt.new
+into(o) { print "a"; puts "b" }
+p o.log
+class Key
+  def method_missing(name, *args, required:) = 1
+  def respond_to_missing?(*) = true
+end
+class KeyWrite
+  def write(*args, required:) = 1
+end
+into(Key.new) { puts "a" }
+into(KeyWrite.new) { puts "a" }

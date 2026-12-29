@@ -71,3 +71,8 @@ NoMethodError: undefined method 'write' for an instance of None
 [3, :write, ["a", "\n"]]
 [3, :write, [1]]
 [3, :write, ["c"]]
+[["c"], ["A"]]
+[]
+[[:none, :write, "a"], [:write, "b", "\n"]]
+ArgumentError: missing keyword: :required
+ArgumentError: missing keyword: :required

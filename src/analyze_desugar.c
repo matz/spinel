@@ -44592,7 +44592,7 @@ int desugar_display_port(Compiler *c) {
     int wargs = nt_new_node(nt, "ArgumentsNode");
     nt_node_set_arr(nt, wargs, "arguments", &recv, 1);
     int write = ast_call(nt, port, "write", wargs);
-    if (!argc) write = sbo_text_first(c, id, "$stdout", recv, write);
+    if (!argc) write = sbo_text_first(c, id, port, recv, write);
     if (write < 0) continue;
     if (guard) {
       write = display_port_split(c, id, recv, argc ? port : -1, write);

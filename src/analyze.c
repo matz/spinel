@@ -28016,7 +28016,9 @@ static int sd_hold_call_prefix(Compiler *c, int id, int **prep, int discard) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = nt_ref(nt, id, "receiver"), an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), n = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
-  int quiet = !discard && (r < 0 || splat_leaf_node(nt, r));
+  /* (a class the compiler named as the receiver, mm_below_pick: no lookup of the program's) */
+  int made = r >= 0 && nt_int(nt, r, "made_class", 0);
+  int quiet = !discard && (r < 0 || made || splat_leaf_node(nt, r));
   for (int k = 0; k < n && quiet; k++) quiet = sd_quiet_operand(nt, av[k]);
   if (quiet && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) quiet = sd_quiet_operand(nt, blk);
   if (quiet) {
@@ -28024,7 +28026,7 @@ static int sd_hold_call_prefix(Compiler *c, int id, int **prep, int discard) {
     return 0;
   }
   int np = sd_hold_call_operands(c, id, prep, discard ? SD_HOLD_TAIL : SD_HOLD_LEAF_BLOCK);
-  if (np < 0 || r < 0 || nt_kind(nt, r) == NK_SelfNode) return np;
+  if (np < 0 || r < 0 || made || nt_kind(nt, r) == NK_SelfNode) return np;
   int *pre = sp_xrealloc(*prep, sizeof(int) * (size_t)(np + 2)), one = 0;
   memmove(pre + 1, pre, sizeof(int) * (size_t)np);
   nt_node_set_ref(nt, id, "receiver", sd_hold(c, nt, comp_scope_of(c, id), id, "ugr", -1, r, pre, &one));

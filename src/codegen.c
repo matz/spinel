@@ -23758,7 +23758,7 @@ static int object_cmp_ops_dispatched(Compiler *c, int k) {
       call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0) return 0;
   for (int u = 0; cmp_lack_ops[u]; u++) {
     if (call_target(c, -1, k, cmp_lack_ops[u], CT_METHODS | CT_SHARED, NULL) < 0) continue;
-    if (cmp_lack_ops[u][0] != '<' && cmp_lack_ops[u][0] != '>') return 0;   /* between?, clamp */
+    if (cmp_lack_ops[u][0] != '<' && cmp_lack_ops[u][0] != '>') continue;   /* (between?, clamp: the call's own dispatch, cplan_root_default) */
     if (user_op_arm_scope(c, k, cmp_lack_ops[u], 1, 0, NULL) < 0) return 0;
   }
   return 1;
@@ -23769,6 +23769,8 @@ static int program_opens_builtin_cmp(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     if (!kn || !(is_builtin_reopen(kn) || is_object_root(kn) || is_builtin_module_const_name(kn))) continue;
+    /* (Comparable, or a class that has it: no value without a comparison gets one) */
+    if (sp_streq(kn, "Comparable") || core_ancestry_contains(core_class_ancestors(kn), "Comparable")) continue;
     if (cplan_class_opens_cmp(c, k) && !object_cmp_ops_dispatched(c, k)) return 1;
   }
   for (int s = 0; s < c->nscopes; s++) {

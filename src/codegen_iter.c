@@ -4250,6 +4250,20 @@ static void emit_iteration_arm_body(Compiler *c, int block, TyKind kind, Buf *b,
   view_pop(c, tok);
 }
 
+/* The window sp_<k>Array_slice(_t<ta>, _t<ti>, _t<tn>) of each_slice or
+   each_cons into the block's one parameter. A parameter in a cell, whose slot
+   holds any value, takes it boxed: the cell is declared for the slot's type,
+   where a shadow of the Array's own type would be stored in it. */
+static int window_param_boxed(const LocalVar *lv) { return lv && lv->is_cell && lv->type == TY_POLY; }
+static void emit_window_param(Compiler *c, const char *p0, const LocalVar *lv, TyKind rt, const char *k,
+                              int ta, int ti, int tn, Buf *b) {
+  char win[120];
+  snprintf(win, sizeof win, "sp_%sArray_slice(_t%d, _t%d, _t%d)", k, ta, ti, tn);
+  buf_printf(b, "lv_%s = ", p0);
+  if (window_param_boxed(lv)) emit_boxed_text(c, rt, win, b); else buf_puts(b, win);
+  buf_puts(b, ";\n");
+}
+
 /* `recv.tap { |x| body }` / `recv.then { |x| body }` (alias yield_self) in
    expression position. tap runs the block for its side effect and yields the
    (unchanged) receiver; then yields the block's value. The loop body emits into
@@ -5950,7 +5964,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
        the slice was stored raw into a boxed slot) */
     const char *es_p0_orig = p0 ? block_param_name(c, block, 0) : NULL;
     LocalVar *clv0 = (csc && es_p0_orig) ? scope_local(csc, es_p0_orig) : NULL;
-    int use_shadow_es = np_es == 1 && clv0 && clv0->type != rt && rt != TY_UNKNOWN;
+    int use_shadow_es = np_es == 1 && clv0 && clv0->type != rt && rt != TY_UNKNOWN && !window_param_boxed(clv0);
     int ta = ++g_tmp, ts = ++g_tmp, ti = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     emit_indent(b, indent); emit_ctype(c, rt, b);
@@ -5993,7 +6007,7 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       emit_indent(b, bodyIndent); buf_puts(b, "}\n");
     }
     else {
-      if (p0) { emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", p0, k, ta, ti, ts); }
+      if (p0) { emit_indent(b, bodyIndent); emit_window_param(c, p0, clv0, rt, k, ta, ti, ts, b); }
       emit_loop_body(c, body, b, bodyIndent);
     }
     emit_indent(b, indent); buf_puts(b, "}\n");
@@ -6902,7 +6916,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
       const char *rpn = rename_local(pn);
       Scope *csc_ec = comp_scope_of(c, block);
       LocalVar *clv_ec = csc_ec ? scope_local(csc_ec, pn) : NULL;
-      int use_shadow_ec = clv_ec && clv_ec->type != rt && rt != TY_UNKNOWN;
+      int use_shadow_ec = clv_ec && clv_ec->type != rt && rt != TY_UNKNOWN && !window_param_boxed(clv_ec);
       if (use_shadow_ec) {
         emit_indent(b, indent + 1); buf_puts(b, "{\n");
         emit_indent(b, indent + 2); emit_ctype(c, rt, b);
@@ -6915,7 +6929,7 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
       }
       else {
         emit_indent(b, indent + 1);
-        buf_printf(b, "lv_%s = sp_%sArray_slice(_t%d, _t%d, _t%d);\n", rpn, k, ta, ti, tnn);
+        emit_window_param(c, rpn, clv_ec, rt, k, ta, ti, tnn, b);
         emit_loop_body(c, body, b, indent + 1);
       }
     }

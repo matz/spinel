@@ -1,0 +1,28 @@
+[ArgumentError, "exceed depth limit"]
+[ArgumentError, "exceed depth limit"]
+"\x04\b[\ai\x06[\x06i\a"
+[ArgumentError, "exceed depth limit"]
+"\x04\bi\x06"
+"\x04\b[\x06i\x06"
+[TypeError, "instance of IO needed"]
+[TypeError, "instance of IO needed"]
+true
+"\x04\b[\x06i\x06"
+StringIO
+[ArgumentError, "exceed depth limit"]
+[TypeError, "instance of IO needed"]
+[TypeError, "instance of IO needed"]
+[ArgumentError, "exceed depth limit"]
+"\x04\b{\x06:\x06a[\x06i\x06"
+[ArgumentError, "exceed depth limit"]
+"\x04\bI\"\x06s\x06:\x06ET"
+"\x04\b[\x00"
+[ArgumentError, "exceed depth limit"]
+true
+"\x04\b{\x06:\x06bi\a"
+[ArgumentError, "exceed depth limit"]
+"\x04\b[\x06i\x06"
+[TypeError, "instance of IO needed"]
+[TypeError, "instance of IO needed"]
+[7]
+"k"

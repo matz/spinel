@@ -11,6 +11,7 @@
 lib English
 lib delegate
 lib erb
+lib erb/compiler
 lib erb/escape
 lib forwardable	the file of the package is almost empty (the first exception of rule 4)
 lib io/nonblock

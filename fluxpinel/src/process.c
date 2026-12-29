@@ -1163,9 +1163,28 @@ static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
     *out = sp_box_nil();
     return 1;
   }
-  if (FX_IS("stat") && argc == 0) { *out = fx_box_poly_hash(sp_box_obj(sp_gc_stat(), SP_BUILTIN_STR_INT_HASH)); return 1; }
+  /* GC.stat, GC.stat(nil) and GC.stat(hash): a Hash of the statistics with
+     Spinel's String keys, written into hash when one is given. GC.stat(foo: 1)
+     writes them into a new Hash of the keywords. */
+  if (FX_IS("stat") && argc > 1) fx_arity_error(argc, 0, 1, 0);
+  if (FX_IS("stat") && (argc == 0 || argv[0].tag == SP_TAG_NIL || fx_is_hash(argv[0]))) {
+    int kw = argc == 1 && argv[0].tag != SP_TAG_NIL && argv[0].v.p == L.kwhash;
+    sp_PolyPolyHash *h = argc == 0 || argv[0].tag == SP_TAG_NIL ? sp_PolyPolyHash_new()
+                         : kw ? fx_hash_dup(sp_poly_as_poly_poly_hash(argv[0])) : fx_hash_mut(argv[0], "stat");
+    SP_GC_ROOT(h);
+    sp_StrIntHash *s = sp_gc_stat();
+    SP_GC_ROOT(s);
+    sp_RbVal k = sp_box_nil();
+    SP_GC_ROOT_RBVAL(k);
+    for (sp_int i = 0; i < SP_HLEN(s); i++) {
+      k = sp_box_str_new(s->order[i]);
+      sp_PolyPolyHash_set(h, k, sp_box_int(sp_StrIntHash_get(s, s->order[i])));
+    }
+    *out = argc == 1 && !kw && argv[0].tag != SP_TAG_NIL ? argv[0] : fx_hash_box(h);
+    return 1;
+  }
   /* GC.stat(key): the one statistic, ArgumentError for a key not kept */
-  if (FX_IS("stat") && argc == 1 && !(fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash)) {
+  if (FX_IS("stat") && argc == 1) {
     *out = sp_box_int(sp_gc_stat_key(argv[0]));
     return 1;
   }

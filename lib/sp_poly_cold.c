@@ -12018,9 +12018,15 @@ sp_PolyArray *sp_sock_addr_rl(sp_File *f, int peer, int rl) {
     return a;
   }
   char ip[64], host[1025];
-  int port = sp_net_sock_ip(sp_io_fd_use(f), peer, ip, (int)sizeof ip);
+  errno = 0;
+  int port = sp_net_sock_ip(sp_io_fd_use(f), peer, ip, (int)sizeof ip), err = errno;
   sp_io_fd_unuse(f);
-  if (port < 0) { ip[0] = '\0'; port = 0; }
+  if (port < 0) {
+    /* a peeraddr with no peer: ENOTCONN */
+    if (err) sp_raise_cls(sp_errno_class_name(err), sp_sprintf("%s - %s", strerror(err),
+                                                              peer ? "getpeername(2)" : "getsockname(2)"));
+    ip[0] = '\0'; port = 0;
+  }
   const char *fam = strchr(ip, ':') ? "AF_INET6" : "AF_INET";
   sp_PolyArray_push(a, sp_box_str_new(sp_sprintf("%s", fam)));
   sp_PolyArray_push(a, sp_box_int((sp_int)port));
@@ -14169,6 +14175,8 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v) { v = sp_arr_res(v);
   }
   sp_RbVal eh = sp_obj_each_to_h(v);
   if (eh.tag == SP_TAG_OBJ) return eh;
+  /* (a Range's or an Enumerator's elements are its pairs) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id < 0) return sp_poly_to_h_m(v);
   sp_raise_nomethod(sp_nomethod_msg("to_h", v));
   return sp_box_nil();
 }
@@ -18683,8 +18691,30 @@ void sp_enum_bang_map_put(sp_Enumerator *e, sp_int i, sp_RbVal v) {
     default: break;
   }
 }
+/* A Hash's blockless transform_values or transform_keys driven by `.with_index { }`: the block's answers are the values,
+   or the keys, of a new Hash. 0 where the source no longer holds what was walked, the pairs it had when the Enumerator was
+   made: the answers are not CRuby's then, which walks the source as it is. */
+static int sp_enum_transform_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyArray *mapped, sp_RbVal *out) {
+  sp_RbVal src = e->source; SP_GC_ROOT_RBVAL(src);
+  int keys = !strcmp(e->meth, "transform_keys");
+  if (src.tag != SP_TAG_OBJ || !src.v.p || !sp_poly_is_hash_kind(src.cls_id)) return 0;
+  if (sp_poly_length(src) != items->len || mapped->len != items->len) return 0;
+  sp_PolyPolyHash *r = sp_PolyPolyHash_new(); SP_GC_ROOT(r);
+  if (!keys && sp_poly_hash_ident(src)) sp_PolyPolyHash_compare_by_identity(r);
+  for (sp_int i = 0; i < mapped->len; i++) {
+    sp_RbVal k, v;
+    sp_poly_hash_pair(src, i, &k, &v);
+    SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
+    if (!sp_poly_equal(keys ? k : v, items->data[i])) return 0;
+    if (keys) sp_PolyPolyHash_set(r, mapped->data[i], v);
+    else sp_PolyPolyHash_set(r, k, mapped->data[i]);
+  }
+  *out = sp_box_obj(r, SP_BUILTIN_POLY_POLY_HASH);
+  return 1;
+}
 sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyArray *mapped) {
   SP_GC_ROOT(e); SP_GC_ROOT(items); SP_GC_ROOT(mapped);
+  sp_RbVal hash = sp_box_nil();
   const char *m = e ? e->meth : NULL;
   if (m) {
     int done = 0;
@@ -18705,6 +18735,7 @@ sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyA
             !strcmp(m, "partition") || !strcmp(m, "group_by") ||
             !strcmp(m, "min_by") || !strcmp(m, "max_by") || !strcmp(m, "minmax_by") || !strcmp(m, "find_index")))
     return sp_enum_with_index_by_method(m, items, mapped);
+  if (m && (!strcmp(m, "transform_values") || !strcmp(m, "transform_keys")) && sp_enum_transform_kept(e, items, mapped, &hash)) return hash;
   if (!keep && !drop) return sp_enum_with_index_result(e, mapped);
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
   for (sp_int i = 0; i < items->len && i < mapped->len; i++)
@@ -21799,33 +21830,40 @@ static void sp_ioctl_set_buf(sp_String *s, const char *buf, size_t n) {
   sp_String_set_bin(s, sp_str_from_bytes(buf, n));
   if ((size_t)s->len != n) sp_raise_cls("NoMemoryError", "failed to allocate memory");
 }
-/* IO#ioctl(request, arg = 0). A String is the request's argument in place: it grows to the length of the request
-   and one byte more, as in CRuby, and a call that wrote over that last byte wrote past the String. The call works
-   on a copy, which another thread cannot resize meanwhile. */
-sp_int sp_File_ioctl(sp_File *f, sp_RbVal request, sp_RbVal arg) {
+static void sp_io_no_stat(sp_File *f, const char *name) {
+  if (f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0))
+    sp_raise_poly_nomethod(name, sp_box_obj(f, SP_BUILTIN_IO));
+}
+/* IO#ioctl(request, arg = 0) and IO#fcntl(command, arg = 0). A String is the request's argument in place: it grows to
+   the length of the request and one byte more, as in CRuby, and a call that wrote over that last byte wrote past the
+   String. The call works on a copy, which another thread cannot resize meanwhile, and which has room behind that byte
+   for a command of no known length (macOS's F_GETPATH writes up to PATH_MAX bytes). */
+#define SP_IOCTL_SLACK 4096
+static sp_int sp_io_ctl(sp_File *f, const char *name, sp_RbVal request, sp_RbVal arg) {
+  int fc = name[0] == 'f';
   SP_GC_ROOT(f);
   SP_GC_ROOT_RBVAL(arg);
-  if (f && f->mode && (strcmp(f->mode, "stat") == 0 || strcmp(f->mode, "lstat") == 0))
-    sp_raise_poly_nomethod("ioctl", sp_box_obj(f, SP_BUILTIN_IO));
-  sp_int req = sp_poly_arg_int_chk_w(request, 1), n = 0, r;
+  sp_io_no_stat(f, name);
+  sp_int req = fc ? sp_int_to_cint(sp_poly_arg_int_chk(request)) : sp_poly_arg_int_chk_w(request, 1), n = 0, r;
   sp_String *s = NULL;
   SP_GC_ROOT(s);
   if (sp_rbval_is_string(arg)) s = (sp_String *)arg.v.p;
   else if (sp_poly_is_user_obj(arg) && arg.v.p && sp_obj_to_str_fn) s = sp_obj_to_str_handle((int)arg.cls_id, arg.v.p);
   if (!s) {
     if (sp_poly_truthy(arg)) n = arg.tag == SP_TAG_BOOL ? 1 : sp_poly_arg_int_chk(arg);
+    if (fc) return sp_File_fcntl(f, req, n);
     r = sp_io_ioctl(f, req, n, NULL);
   }
   else {
     if (sp_String_is_immutable(s)) sp_raise_frozen_str(s->data);
-    size_t len = (size_t)s->len, need = sp_io_ioctl_len(req) + 1, total = len < need ? need : len;
-    char *buf = sp_str_alloc(total);
+    size_t len = (size_t)s->len, need = (fc ? sp_io_fcntl_len(req) : sp_io_ioctl_len(req)) + 1, total = len < need ? need : len;
+    char *buf = sp_str_alloc(total + SP_IOCTL_SLACK);
     SP_GC_ROOT_STR(buf);
-    memset(buf, 0, total + 1);
+    memset(buf, 0, total + SP_IOCTL_SLACK + 1);
     memcpy(buf, s->data, len);
     buf[total - 1] = 17;
     sp_ioctl_set_buf(s, buf, total);
-    r = sp_io_ioctl(f, req, 0, buf);
+    r = fc ? sp_io_fcntl_buf(f, req, buf) : sp_io_ioctl(f, req, 0, buf);
     int e = errno, over = buf[total - 1] != 17;
     if (r >= 0 && !over) buf[total - 1] = 0;
     sp_ioctl_set_buf(s, buf, total);
@@ -21835,10 +21873,28 @@ sp_int sp_File_ioctl(sp_File *f, sp_RbVal request, sp_RbVal arg) {
   if (r < 0) sp_io_raise_path_errno(f, "finish_narg");
   return r;
 }
+sp_int sp_File_ioctl(sp_File *f, sp_RbVal request, sp_RbVal arg) { return sp_io_ctl(f, "ioctl", request, arg); }
+sp_int sp_File_fcntl_v(sp_File *f, sp_RbVal cmd, sp_RbVal arg) { return sp_io_ctl(f, "fcntl", cmd, arg); }
 sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a) {
   SP_GC_ROOT(a);
   sp_arity_check(a->len, 1, 2, NULL);
   return sp_File_ioctl(f, a->data[0], a->len > 1 ? a->data[1] : sp_box_nil());
+}
+
+/* An offset or length of advise: nil is 0 */
+static sp_int sp_advise_num(sp_RbVal v) { return v.tag == SP_TAG_NIL ? 0 : sp_poly_arg_int_chk(v); }
+/* IO#advise(advice, offset = nil, length = nil): the advice is checked first, a nil offset or length is 0 */
+void sp_File_advise_v(sp_File *f, sp_RbVal advice, sp_RbVal ov, sp_RbVal lv) {
+  SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(ov); SP_GC_ROOT_RBVAL(lv);
+  sp_io_no_stat(f, "advise");
+  if (advice.tag != SP_TAG_SYM) sp_raise_cls("TypeError", "advice must be a Symbol");
+  static const char *const kinds[] = { "normal", "sequential", "random", "willneed", "dontneed", "noreuse" };
+  const char *kind = sp_sym_to_s((sp_sym)advice.v.i);
+  int k = 0;
+  while (k < 6 && strcmp(kind, kinds[k]) != 0) k++;
+  if (k == 6) sp_raise_cls("NotImplementedError", sp_sprintf("Unsupported advice: %s", sp_poly_inspect(advice)));
+  sp_int off = sp_advise_num(ov), len = sp_advise_num(lv);
+  sp_File_advise(f, kinds[k], off, len);
 }
 
 /* fcntl, sysseek, flock or advise (`name`) of a boxed handle with its
@@ -21853,25 +21909,16 @@ sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a) {
   sp_arity_check(a->len, 1, lock ? 1 : adv ? 3 : 2, NULL);
   sp_RbVal first = sp_PolyArray_get(a, 0);
   if (adv) {
-    if (first.tag != SP_TAG_SYM) sp_raise_cls("TypeError", "advice must be a Symbol");
-    static const char *const kinds[] = { "normal", "sequential", "random", "willneed", "dontneed", "noreuse" };
-    const char *kind = sp_sym_to_s((sp_sym)first.v.i);
-    int k = 0;
-    while (k < 6 && strcmp(kind, kinds[k]) != 0) k++;
-    if (k == 6) sp_raise_cls("NotImplementedError", sp_sprintf("Unsupported advice: %s", sp_poly_inspect(first)));
-    sp_RbVal ov = a->len > 1 ? sp_PolyArray_get(a, 1) : sp_box_nil(), lv = a->len > 2 ? sp_PolyArray_get(a, 2) : sp_box_nil();
-    SP_GC_ROOT_RBVAL(lv);
-    sp_int off = sp_poly_nil_p(ov) ? 0 : sp_poly_arg_int_chk(ov), len = sp_poly_nil_p(lv) ? 0 : sp_poly_arg_int_chk(lv);
-    sp_File_advise(f, kind, off, len);
+    sp_File_advise_v(f, first, a->len > 1 ? sp_PolyArray_get(a, 1) : sp_box_nil(), a->len > 2 ? sp_PolyArray_get(a, 2) : sp_box_nil());
     return sp_box_nil();
   }
-  sp_int n = sp_poly_arg_int_chk(first);
-  if (lock) return sp_File_flock(f, n);
+  if (lock) return sp_File_flock(f, sp_poly_arg_int_chk(first));
   sp_RbVal second = a->len > 1 ? sp_PolyArray_get(a, 1) : sp_box_int(0);
-  if (name[0] == 's') return sp_box_int(sp_File_sysseek(f, n, sp_io_whence(second)));
-  /* (true is 1, and false and nil are 0) */
-  sp_int m = !sp_poly_truthy(second) ? 0 : second.tag == SP_TAG_BOOL ? 1 : sp_poly_arg_int_chk(second);
-  return sp_box_int(sp_File_fcntl(f, n, m));
+  if (name[0] == 's') {
+    sp_int n = sp_poly_arg_int_chk(first);
+    return sp_box_int(sp_File_sysseek(f, n, sp_io_whence(second)));
+  }
+  return sp_box_int(sp_File_fcntl_v(f, first, second));
 }
 
 /* recvfrom_nonblock with its positional arguments gathered in `a` (a splat's

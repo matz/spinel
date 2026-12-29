@@ -381,8 +381,8 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     /* a yield no block gives a value to (each raises, `try { M.nope }`): it runs, and raises before the line */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
-  else if (t == TY_UNKNOWN && arg_static_nomethod(c, arg)) {
-    /* a call no method answers (`puts a.zork`): it raises NoMethodError before the line, as CRuby's does */
+  else if (operand_always_raises(c, arg)) {
+    /* a call no method answers (`puts a.zork`, `puts 1 + a.zork`): it raises NoMethodError before the line, as CRuby's does */
     buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); putchar('\\n');\n");
   }
   else if (t == TY_ENUMERATOR) {
@@ -522,7 +522,7 @@ void emit_print_one(Compiler *c, int arg, Buf *b, int indent) {
       buf_puts(b, "(void)("); emit_expr_for_effect(c, unresolved_const_root(c, arg), b); buf_puts(b, ");\n");
       return;
     }
-    if (t == TY_UNKNOWN && arg_static_nomethod(c, arg)) {
+    if (operand_always_raises(c, arg)) {
       /* (a call no method answers: it raises NoMethodError, emit_puts_one) */
       buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, ");\n");
       return;
@@ -19163,9 +19163,8 @@ static int emit_next_leaving_body(Compiler *c, int id, Buf *b, int indent) {
    (top-to-bottom, like CRuby), with g_class_body_id set to `ci`. Method/attr/
    alias declarations are handled elsewhere; everything else (puts, constant
    writes, nested class/module bodies) executes inline here. */
-/* Does no part of the program, the runtime or the analysis give `nm` a
-   meaning as a call in a class body? */
-static int class_body_name_undefined(Compiler *c, const char *nm) {
+/* Do neither the runtime nor the analysis give `nm` a meaning as a call in a class body? */
+static int class_body_name_has_no_meaning(const char *nm) {
   static const char *const decls[] = { "private", "protected", "public", "module_function",
     "private_class_method", "public_class_method", "private_constant", "public_constant",
     "deprecate_constant",
@@ -19185,7 +19184,11 @@ static int class_body_name_undefined(Compiler *c, const char *nm) {
   /* the native-binding directives (ffi_func, ffi_struct, native_method, ...),
      read by the analysis (analyze_scope.c) */
   if (strncmp(nm, "ffi_", 4) == 0 || strncmp(nm, "native_", 7) == 0) return 0;
-  if (builtin_object_method_known(nm)) return 0;
+  return !builtin_object_method_known(nm);
+}
+/* ...nor any part of the program? */
+static int class_body_name_undefined(Compiler *c, const char *nm) {
+  if (!class_body_name_has_no_meaning(nm)) return 0;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && sp_streq(c->scopes[s].name, nm)) return 0;
   int defined = 0;
@@ -19194,6 +19197,26 @@ static int class_body_name_undefined(Compiler *c, const char *nm) {
     defined = comp_method_in_chain(c, k, nm, NULL) >= 0 || comp_cmethod_in_chain(c, k, nm, NULL) >= 0;
   mtab_leave(c);
   return !defined;
+}
+
+/* Does self, the class or module ci, answer no method nm where the statement id of its body runs (one that
+   prog_stmt_call_executable finds no method for), though another class of the program has one: the load record finds
+   none among its class methods there (one of a module it does not extend, or extends only further down), and neither
+   the methods every class has nor a method_missing takes the call? */
+static int class_body_call_unanswered(Compiler *c, int id, int ci, const char *nm) {
+  static const char *const every[] = { "Class", "Module", "Object", "Kernel", "BasicObject" };
+  if (ci < 0 || !class_body_name_has_no_meaning(nm)) return 0;
+  const char *const ask[] = { nm, "method_missing" };
+  int framed = elab_plan_enter(c, id), none = 1;
+  LoadPoint p = elab_point_of(c, id);
+  for (int q = 0; q < 2 && none; q++) none = elab_method_at(c, ci, ask[q], 1, p, NULL) == ELAB_NO;
+  /* (nor does one of the classes every class answers to, reopened; a module is no Class) */
+  for (int k = comp_class_is_module(c, &c->classes[ci]); k < 5 && none; k++) {
+    int b = comp_builtin_class_named(c, every[k]);
+    for (int q = 0; q < 2 && none && b >= 0; q++) none = elab_method_at(c, b, ask[q], 0, p, NULL) == ELAB_NO;
+  }
+  if (framed) elab_plan_leave(c);
+  return none;
 }
 
 /* See codegen_internal.h. */
@@ -19367,15 +19390,16 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
          under --defer-refusals), not skipped as a declaration that set it */
       if (cn && is_const_set_name(cn) && nt_ref(nt, stmts[k], "receiver") < 0) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       int executable = prog_stmt_call_executable(c, stmts[k], ci);
-      /* A name nothing defines -- no method of any class or module in the
+      /* A name self does not answer there, or nothing defines -- no method of any class or module in the
          program, no Module or Object method, no declaration the analysis
          reads -- is CRuby's NoMethodError at that point of the body, not a
          declaration to skip silently. */
-      if (!executable && cn && class_body_name_undefined(c, cn)) {
+      if (!executable && cn && (class_body_name_undefined(c, cn) || class_body_call_unanswered(c, stmts[k], ci, cn))) {
         const char *rn = ci >= 0 ? class_ruby_name(c, ci) : NULL;
         emit_indent(b, indent);
-        buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method '%s' for %s %s\");\n",
-                   c_lit_text(cn), ci >= 0 && comp_class_is_module(c, &c->classes[ci]) ? "module" : "class", rn ? rn : "Object");
+        int bare = nt_vcall(nt, stmts[k]);
+        buf_printf(b, "sp_raise_cls(\"%s\", \"undefined %s '%s' for %s %s\");\n", bare ? "NameError" : "NoMethodError",
+                   bare ? "local variable or method" : "method", c_lit_text(cn), ci >= 0 && comp_class_is_module(c, &c->classes[ci]) ? "module" : "class", rn ? rn : "Object");
         continue;
       }
       if (!executable) {

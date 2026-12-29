@@ -2343,6 +2343,8 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     {"each_byte", PB0_EACH_BYTE, "sp_str_bytes", 2}, {"each_codepoint", PB0_EACH_CODEPOINT, "sp_str_codepoints", 0xff},
   };
   const PolyNameArm *ba = blk_tmp0 >= 0 ? POLY_NAME_FIND(k_pre0_blk, name) : NULL;
+  /* (not the class the program opens again with the name: the switch below has an arm for its method) */
+  if (ba && cplan_iter_arm_reopened(c, id, name)) ba = NULL;
   if (ba) {
     switch (ba->op) {
     case PB0_SYNC: {

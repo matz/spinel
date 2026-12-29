@@ -69414,6 +69414,9 @@ int desugar_missing_method_calls(Compiler *c) {
        level, which a bare call in a blank slate's method does not reach by Object's chain, so a class below
        BasicObject took it to its method_missing) */
     if (s.r < 0 && strncmp(s.nm, "__enum_", 7) == 0) continue;
+    /* (nor is an arm's call pinned to its version: the arm runs that method, also a top-level one, which no lookup on
+       the class's chain finds, whatever the class undefines or hands to method_missing later) */
+    if (cplan_pin_scope(c, id) >= 0 && !nt_int(nt, id, "bam_cls_pins", 0)) continue;
     /* (nor a helper such a copy calls on its self, take_while's `__take_while_enum`) */
     if (strncmp(s.nm, "__", 2) == 0 && nt_int(nt, id, "enum_in_copy", -1) >= 0 && builtin_enum_name_index(s.nm) >= 0) continue;
     /* (no method_missing of the program's: only a String call that an undef

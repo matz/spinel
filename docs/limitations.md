@@ -730,6 +730,8 @@ the socket after it. A host, here and in the methods below, is a String, `nil`,
 or an IPv4 address as an Integer, with `""` and `"<any>"` for the wildcard
 address and `"<broadcast>"` for the broadcast one; a port is an Integer, a
 String of digits, a service's name, or `nil`.
+`TCPSocket.new(host, port, local_host, local_port)` binds the local address
+before it connects.
 `TCPSocket.new(host, port, connect_timeout: seconds)` gives up on a connect
 nothing answers after that long and raises `IO::TimeoutError`, as CRuby does;
 `nil` is no limit. The seconds are one deadline for every address the name
@@ -843,8 +845,7 @@ before each `read(2)`.
   compile time), `Socket.getservbyname`.
 - `TCPSocket.gethostbyname`, `Socket.gethostbyname` and `Socket.gethostbyaddr`
   do not print the deprecation warning CRuby writes to stderr at each call.
-- `TCPServer.new` takes no backlog argument (the listen backlog is fixed);
-  `TCPSocket.new` has no four-argument local-address form.
+- `TCPServer.new` takes no backlog argument (the listen backlog is fixed).
 - A class Spinel recognizes but has not implemented reports the missing
   **method** (`undefined method 'new' for class ...`), not a missing constant.
 

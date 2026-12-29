@@ -4405,16 +4405,23 @@ sp_File *sp_sock_tcp_client(const char *host, sp_int port) {SP_GC_ROOT_STR(host)
   }
   return sp_io_fdopen_sock(fd, SPL("tcp"));
 }
-/* TCPSocket.new(host, port, connect_timeout: seconds): a connect nothing
-   answers within the seconds raises CRuby's IO::TimeoutError, which names
-   the address it was waiting on. A refusal or a failed lookup raises what
-   TCPSocket.new(host, port) raises for it. A negative timeout_s is
-   connect_timeout: nil, no limit. */
-sp_File *sp_sock_tcp_connect_timeout(const char *host, sp_int port, double timeout_s) {SP_GC_ROOT_STR(host);
-  extern int sp_net_connect_timeout(const char *host, int port, double timeout_s);
+const char *sp_sock_host_arg(sp_RbVal v);
+sp_int sp_sock_port_arg(sp_RbVal v);
+/* TCPSocket.new(host, port, local_host, local_port, connect_timeout:
+   seconds): a connect nothing answers within the seconds raises CRuby's
+   IO::TimeoutError, which names the address it was waiting on. A refusal or
+   a failed lookup raises what TCPSocket.new(host, port) raises for it. A
+   negative timeout_s is connect_timeout: nil, no limit. A local host or port
+   that is not nil is bound first. */
+sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
+                                  double timeout_s) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);
   extern int sp_net_take_connect_timeout(void);
   extern int sp_net_connect_timeout_ip(char *ipbuf, int cap);
-  int fd = sp_net_connect_timeout(host, (int)port, timeout_s);
+  const char *lh = sp_sock_host_arg(local_host);
+  SP_GC_ROOT_STR(lh);
+  int bound = local_host.tag != SP_TAG_NIL || local_port.tag != SP_TAG_NIL;
+  sp_int lp = bound ? sp_sock_port_arg(local_port) : 0;
+  int fd = sp_net_connect_from(host, (int)port, lh, bound ? sp_sock_int_arg(lp) : SP_NET_NO_LOCAL, timeout_s);
   if (fd < 0 && sp_net_take_connect_timeout()) {
     char ip[64] = "";
     int p = sp_net_connect_timeout_ip(ip, (int)sizeof ip);
@@ -4422,7 +4429,9 @@ sp_File *sp_sock_tcp_connect_timeout(const char *host, sp_int port, double timeo
                                                                : "user specified timeout for %s:%d", ip, p));
   }
   if (fd < 0) {
-    sp_sock_raise_if_unresolved("getaddrinfo(3)");
+    int at_local = sp_net_take_local_failed();
+    sp_sock_raise_if_unresolved(at_local ? "getaddrinfo" : "getaddrinfo(3)");
+    if (at_local) sp_sock_raise_errno_host_port("bind(2)", lh, lp);
     sp_sock_raise_errno_host_port("connect(2)", host, port);
   }
   return sp_io_fdopen_sock(fd, SPL("tcp"));

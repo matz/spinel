@@ -1548,7 +1548,31 @@ static void sp_net_connect_gave_up(const struct addrinfo *ai) {
 
 static int sp_net_connect_until(int fd, const struct sockaddr *sa, socklen_t len, double deadline);
 
-static int sp_net_connect_impl(const char *host, int port, int has_timeout, double timeout_s) {
+/* Whether this worker's last connect failed at its local address, which the
+   caller's error then names (sp_net_take_local_failed). */
+static SP_TLS int sp_net_local_failed;
+int sp_net_take_local_failed(void) {
+    int f = sp_net_local_failed;
+    sp_net_local_failed = 0;
+    return f;
+}
+
+/* Bind a socket about to connect to `to` to the address of its family among
+   `local`, as CRuby's TCPSocket.new does with a local host or port. With
+   none, the first there is, so bind(2) tells what is wrong. */
+static int sp_net_bind_local(int fd, const struct addrinfo *local, const struct addrinfo *to) {
+    const struct addrinfo *l = local;
+    while (l && l->ai_family != to->ai_family) l = l->ai_next;
+    if (!l) l = local;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    return bind(fd, l->ai_addr, l->ai_addrlen);
+}
+
+/* `local_port` is the local address's port, or SP_NET_NO_LOCAL for a connect
+   from wherever the system picks, which has no `local_host` either. */
+static int sp_net_connect_impl(const char *host, int port, const char *local_host, int local_port,
+                               int has_timeout, double timeout_s) {
     SP_STACK_ASK(6144);
     sp_net_connect_failed_len = 0;
     if (has_timeout) sp_net_connect_timed_out = 0;
@@ -1560,21 +1584,30 @@ static int sp_net_connect_impl(const char *host, int port, int has_timeout, doub
 
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
+    sp_net_local_failed = 0;
     if (sp_net_resolve(sp_net_host_name(host), portbuf, &hints, &res) != 0) return -1;
 
+    /* A Thread#raise or #kill wakes a parked connect, but is held back
+       until the socket and the address lists are freed. */
+    sp_fiber_defer_inject();
+    struct addrinfo *local = NULL;
+    int at_local = 0;
+    if (local_port != SP_NET_NO_LOCAL) {
+        snprintf(portbuf, sizeof(portbuf), "%d", local_port);
+        at_local = sp_net_resolve(sp_net_host_name(local_host), portbuf, &hints, &local) != 0;
+    }
     /* One deadline for every address the name resolves to, started after
        the lookup, so a host with several addresses still answers in time. */
     double deadline = has_timeout ? sp_net_now() + timeout_s : 0.0;
-    /* A Thread#raise or #kill wakes a parked connect, but is held back
-       until the socket and the address list are freed. */
-    sp_fiber_defer_inject();
     int fd = -1, err = 0;
-    for (struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next) {
+    for (struct addrinfo *ai = at_local ? NULL : res; ai != NULL; ai = ai->ai_next) {
         if (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current)) break;
         if (has_timeout && sp_net_now() >= deadline) { sp_net_connect_gave_up(ai); break; }
         fd = sp_net_socket_cloexec(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) { err = errno; sp_net_connect_failed_len = 0; continue; }
-        int rc = has_timeout ? sp_net_connect_until(fd, ai->ai_addr, ai->ai_addrlen, deadline)
+        at_local = local && sp_net_bind_local(fd, local, ai) != 0;
+        int rc = at_local ? -1
+               : has_timeout ? sp_net_connect_until(fd, ai->ai_addr, ai->ai_addrlen, deadline)
                              : sp_net_connect_wait(fd, ai->ai_addr, ai->ai_addrlen);
         if (rc == 0) break;
         err = errno;
@@ -1587,6 +1620,8 @@ static int sp_net_connect_impl(const char *host, int port, int has_timeout, doub
         if (rc == -2) { sp_net_connect_gave_up(ai); break; }
     }
     freeaddrinfo(res);
+    if (local) freeaddrinfo(local);
+    sp_net_local_failed = at_local;
     sp_fiber_undefer_inject();
     if (sp_fiber_current && sp_fiber_inject_pending(sp_fiber_current)) {
         if (fd >= 0) { close(fd); fd = -1; }   /* even if it connected */
@@ -1603,7 +1638,7 @@ static int sp_net_connect_impl(const char *host, int port, int has_timeout, doub
 }
 
 int sp_net_connect(const char *host, int port) {
-    return sp_net_connect_impl(host, port, 0, 0.0);
+    return sp_net_connect_impl(host, port, NULL, SP_NET_NO_LOCAL, 0, 0.0);
 }
 
 /* The address of sp_net_connect's last failed connect, packed into out;
@@ -1652,10 +1687,14 @@ int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s)
     return sp_net_connect_until(fd, (const struct sockaddr *)sa, (socklen_t)len, sp_net_now() + timeout_s);
 }
 
-/* sp_net_connect with a deadline of timeout_s seconds (see sp_net.h). */
-int sp_net_connect_timeout(const char *host, int port, double timeout_s) {
+/* sp_net_connect with a deadline of timeout_s seconds, from a local address
+   (see sp_net.h). */
+int sp_net_connect_from(const char *host, int port, const char *local_host, int local_port, double timeout_s) {
     sp_net_connect_timed_out = 0;
-    return sp_net_connect_impl(host, port, timeout_s >= 0, timeout_s);
+    return sp_net_connect_impl(host, port, local_host, local_port, timeout_s >= 0, timeout_s);
+}
+int sp_net_connect_timeout(const char *host, int port, double timeout_s) {
+    return sp_net_connect_from(host, port, NULL, SP_NET_NO_LOCAL, timeout_s);
 }
 
 /* Whether this worker's last timed connect gave up on its deadline; clears it. */

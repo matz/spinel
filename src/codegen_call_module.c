@@ -2302,21 +2302,32 @@ static void emit_sock_pair(Compiler *c, int dom, int type, int proto, int is_uni
              tf, ta, tf, is_unix, ta, tb, tf, is_unix, tb, tp, tp, tp, ta, tp, tb, tp);
 }
 
-/* TCPSocket.new(host, port, connect_timeout: t): the connect that gives up
-   after t seconds. Host, port and t are evaluated once each, in the order
-   CRuby evaluates the arguments. t goes through its box: nil is no limit,
-   and anything else converts as a time interval does (a negative number,
-   or a value that is not a number, raises as CRuby's does). Returns 0 for
-   a call without the keyword, which emits nothing. */
-int emit_tcp_connect_timeout(Compiler *c, int argc, const int *argv, Buf *b) {
+/* TCPSocket.new(host, port[, local_host[, local_port]], connect_timeout: t):
+   the connect that gives up after t seconds, or starts from a local address.
+   The arguments are evaluated once each, in order. t goes through its box:
+   nil is no limit, and anything else converts as a time interval does (a
+   negative number, or a value that is not a number, raises as CRuby's does).
+   Returns 0 for a call with neither, which emits nothing. */
+int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b) {
   int kwh = argc >= 3 ? nt_argv_kwh(c->nt, argv, argc) : -1;
   int tv = kwh >= 0 ? struct_kwarg_value(c, kwh, "connect_timeout") : -1;
-  if (tv < 0) return 0;
-  int th, tp, tt = ++g_tmp;
-  buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], &th, &tp, b);
-  buf_printf(b, "sp_RbVal _t%d = ", tt); emit_boxed(c, tv, b);
-  buf_printf(b, "; sp_sock_tcp_connect_timeout(_t%d, _t%d, _t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(_t%d)); })",
-             th, tp, tt, tt);
+  int npos = argc - (kwh >= 0);
+  if (tv < 0 && npos < 3) return 0;
+  int th = ++g_tmp, tp = ++g_tmp, tn = ++g_tmp, tt = ++g_tmp, tl[2];
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, argv[0], th, " ", b);
+  emit_root_boxed_node(c, argv[1], tp, " ", b);
+  for (int k = 0; k < 2; k++) {
+    tl[k] = ++g_tmp;
+    if (npos > 2 + k) emit_root_boxed_node(c, argv[2 + k], tl[k], " ", b);
+    else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tl[k]);
+  }
+  buf_printf(b, "sp_RbVal _t%d = ", tt);
+  if (tv >= 0) emit_boxed(c, tv, b); else buf_puts(b, "sp_box_nil()");
+  buf_printf(b, "; const char *_t%d = sp_sock_host_arg(_t%d); SP_GC_ROOT_STR(_t%d); "
+                "sp_sock_tcp_connect_from(_t%d, sp_sock_port_arg(_t%d), _t%d, _t%d, "
+                "_t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(_t%d)); })",
+             tn, th, tn, tn, tp, tl[0], tl[1], tt, tt);
   return 1;
 }
 

@@ -5555,7 +5555,7 @@ static int emit_socket_constructor(Compiler *c, const char *cn, int argc, const 
     return 1;
   }
   if (sp_streq(cn, "TCPSocket") && argc >= 2) {
-    if (emit_tcp_connect_timeout(c, argc, argv, b)) return 1;
+    if (emit_tcp_connect_from(c, argc, argv, b)) return 1;
     int th, tp;
     buf_puts(b, "({ "); emit_sock_host_port(c, argv[0], argv[1], &th, &tp, b);
     buf_printf(b, "sp_sock_tcp_client(_t%d, _t%d); })", th, tp);

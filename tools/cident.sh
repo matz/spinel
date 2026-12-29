@@ -164,7 +164,9 @@ if [ ! -f "$REFDIR/.done" ]; then
         for part in $(dirname "$ch" | tr '/' ' '); do
           case $part in test|benchmark|packages|.) ;; *) set -- "$@" "$part";; esac
         done
-        for w in "$@"; do grep -lF -- "$w" $(cat "$ONLY.all") 2>/dev/null; done
+        for w in "$@"; do
+          [ -s "$ONLY.all" ] && tr '\n' '\0' < "$ONLY.all" | xargs -0 grep -lF -- "$w" /dev/null 2>/dev/null
+        done
       done
       rm -f "$ONLY.all"
     } | LC_ALL=C sort -u > "$ONLY"

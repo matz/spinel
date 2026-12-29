@@ -4601,7 +4601,7 @@ static int emit_class_value_new_args_arms(Compiler *c, int id, Buf *b, const Nod
 static int emit_class_value_new_zero_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv) {
   if (!nt_type(nt, recv) ||
       (nt_is_const_ref_kind(nt_kind(nt, recv)) && !class_recv_is_dynamic(c, recv)) ||
-      class_var_static_ci(c, recv) >= 0 || self_class_static_ci(c, recv) >= 0)
+      (!nt_int(nt, id, "bcv_kept", 0) && class_var_static_ci(c, recv) >= 0) || self_class_static_ci(c, recv) >= 0)
     return 0;
   int kt = ++g_tmp, rt2 = ++g_tmp;
   buf_printf(b, "({ sp_Class _t%d = ", kt); emit_expr(c, recv, b); buf_puts(b, "; ");

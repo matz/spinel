@@ -4888,7 +4888,7 @@ int emit_try_convert_boxed(Compiler *c, const char *cname, int arg, Buf *b) {
 /* A user exception subclass with no initialize: the generated constructor,
    its first argument the message. Klass.new(...) and a bare new(...) in a
    class method both build with it. */
-void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b) {
+static void emit_exc_new_no_init_body(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b) {
   if (class_is_sysexit(c, ci)) { emit_sysexit_new(c, id, ci, argc, argv, b); return; }
   /* a splat's count is the run time's: sp_exc_attrs_super reads the
      gathered arguments as the class's initialize does, and a class of none
@@ -4941,6 +4941,28 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
   if (hm) buf_printf(b, ", %s))", mh.p);
   if (hm) exc_msg_release(b, mk);
   free(mh.p);
+}
+
+void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b) {
+  int fe = call_unchecked_block_arg(c, id);
+  if (fe >= 0) {
+    ViewMark operands = view_mark();
+    Buf val = {0};
+    buf_puts(b, "({ ");
+    CgPre pre = cg_pre_enter(b, 0);
+    if (argc > 0) {
+      if (nt_argv_kwh(c->nt, argv, argc) >= 0) emit_args_run_before(c, argv, argc, nt_ref(c->nt, id, "block"));
+      else emit_args_before(c, argv, argc, &fe, 1, b);
+    }
+    emit_block_arg_operand(c, id, fe, b);
+    emit_exc_new_no_init_body(c, id, ci, argc, argv, &val);
+    cg_pre_leave(pre);
+    buf_drain_to(&val, b);
+    buf_puts(b, "; })");
+    view_unwind(operands);
+    return;
+  }
+  emit_exc_new_no_init_body(c, id, ci, argc, argv, b);
 }
 
 static void emit_creation_site(Compiler *c, int id, Buf *b) {
@@ -6593,29 +6615,62 @@ static int emit_planned_constructor(Compiler *c, int id, int ci, CtorPlan cp, in
   char rcb[256];
   const char *rcls = ctor_recv_rtid(c, ci, recv, rcb, sizeof rcb);
   if (cp.is_native && emit_native_ctor(c, id, ci, argc, argv, b)) return 1;
-  if (nt_kind(c->nt, recv) == NK_LocalVariableReadNode && !cp.is_struct) {
-    emit_local_constructor(c, id, ci, cp, rcls, argc, argv, b);
-    return 1;
-  }
+  int local_box = nt_kind(c->nt, recv) == NK_LocalVariableReadNode && !cp.is_struct &&
+                  repr_of(c, id).kind == RK_BOXED;
   if (cp.is_struct) refuse_from_plan(c, id, CRF_RECORD_NEW, "refuse-record-new");
   switch (cp.kind) {
   case CK_RECORD: return emit_struct_new_call(c, id, ci, argc, argv, b);
   case CK_EXC:
+    if (local_box) buf_puts(b, "sp_box_obj(");
     emit_exception_sub_constructor(c, id, ci, cp, argc, argv, b);
+    if (local_box) { buf_puts(b, ", "); arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")"); }
     return 1;
-  case CK_USER_NEW:
+  case CK_USER_NEW: {
     /* user-defined def self.new takes precedence over the constructor:
        the receiving class rides in when the body reads it (#4217) */
-    buf_puts(b, mc_method(c, &c->scopes[cp.user_new]));
-    buf_puts(b, "(");
-    { const char *ld = emit_cmethod_self_cls_arg(c, cp.user_new, ci, rcls, b);
-      emit_ctor_bound_args(c, id, cp.user_new, ld, b); }
-    buf_puts(b, ")");
+    int umi = cp.user_new;
+    if (c->scopes[umi].yields) {
+      int pfi = scope_unspliced_fn(c, umi);
+      if (pfi >= 0) umi = pfi;
+    }
+    Buf cb = {0};
+    Buf *dst = local_box ? &cb : b;
+    buf_puts(dst, mc_method(c, &c->scopes[umi]));
+    buf_puts(dst, "(");
+    { const char *ld = emit_cmethod_self_cls_arg(c, umi, ci, rcls, dst);
+      emit_ctor_bound_args(c, id, umi, ld, dst); }
+    buf_puts(dst, ")");
+    if (local_box) {
+      Scope *ks = &c->scopes[umi];
+      TyKind kr = (TyKind)ks->ret;
+      if (ty_is_nil_or_void(kr) || method_is_void(ks))
+        buf_printf(b, "(%s, sp_box_nil())", cb.p ? cb.p : "0");
+      else if (ty_is_untyped(kr))
+        buf_puts(b, cb.p ? cb.p : "sp_box_nil()");
+      else
+        emit_boxed_ret_call(c, ks, cb.p ? cb.p : "", b);
+      free(cb.p);
+    }
     return 1;
+  }
   case CK_NATIVE_SUB:
-    if (emit_native_sub_constructor(c, id, ci, argc, argv, b)) return 1;
+    if (local_box) {
+      Buf nb = {0};
+      if (emit_native_sub_constructor(c, id, ci, argc, argv, &nb)) {
+        buf_puts(b, "sp_box_obj("); buf_puts(b, nb.p); buf_puts(b, ", ");
+        arysub_box_id(c, ty_object(ci), b); buf_puts(b, ")");
+        free(nb.p);
+        return 1;
+      }
+      free(nb.p);
+    }
+    else if (emit_native_sub_constructor(c, id, ci, argc, argv, b)) return 1;
     /* fall through when no native overload matches */
   case CK_OBJECT:
+    if (local_box) {
+      emit_local_constructor(c, id, ci, cp, rcls, argc, argv, b);
+      return 1;
+    }
     if (emit_ctor_yield_inline(c, id, ci, rcls, b) || emit_ctor_new_with_proc(c, id, ci, rcls, b)) return 1;
     emit_new_arity_check(c, id, ci, argc, argv, g_pre);
     emit_object_constructor(c, id, ci, cp, rcls, argc, argv, b);

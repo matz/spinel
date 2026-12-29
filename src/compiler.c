@@ -9383,7 +9383,8 @@ int comp_super_is_class_new(Compiler *c, int id) {
   if (!nt_is_super_kind(k)) return 0;
   Scope *s = comp_scope_of(c, id);
   if (!s || !s->is_cmethod || s->class_id < 0 || !s->name) return 0;
-  if (!sp_streq(comp_scope_user_name(s), "new")) return 0;
+  const char *u = comp_scope_user_name(s);
+  if (!sp_streq(u, "new") && !(s->is_proc_form && sp_streq(u, "new#pf"))) return 0;
   if (comp_super_shadow(c, s)) return 0;
   return cplan_super_target(c, id, s, NULL) < 0;
 }

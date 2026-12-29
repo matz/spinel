@@ -54573,6 +54573,107 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
   return changed;
 }
 
+/* Is a method that `id` (a def, an alias or a receiverless word that makes one) gives the self around it one for the
+   instances of a class: does it stand in a class body or a class_eval of a constant, Object's and the like aside? */
+static int ceg_for_instances(const NodeTable *nt, const int *par, int id) {
+  static const char *const roots[] = { "Object", "Kernel", "BasicObject", "Module", "Class", NULL };
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    const char *pn = pk == NK_CallNode ? nt_str(nt, p, "name") : NULL;
+    if (pk == NK_SingletonClassNode || pk == NK_ModuleNode || pk == NK_DefNode || is_instance_eval_family(pn)) return 0;
+    int on = pk == NK_ClassNode ? nt_ref(nt, p, "constant_path") : pn && is_class_eval_family(pn) ? nt_ref(nt, p, "receiver") : -1;
+    if (on >= 0) return nt_is_const_ref_kind(nt_kind(nt, on)) && !str_in(nt_str(nt, on, "name"), roots);
+  }
+  return 0;
+}
+/* Collect names a class object may answer. A computed name leaves the guards in place. */
+static int ceg_collect_names(NodeTable *nt, ANameHash *names) {
+  const int *par = nt_parents(nt);
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_AliasMethodNode || k == NK_CallNode) {
+      const char *cn = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+      if (cn && !(sp_streq(cn, "alias_method") || !strncmp(cn, "attr", 4) || !strncmp(cn, "define_", 7))) continue;
+      int own = !cn || (nt_ref(nt, id, "receiver") < 0 && !sp_streq(cn, "define_singleton_method"));
+      if (own && ceg_for_instances(nt, par, id)) continue;
+      const char *nw = NULL, *od = NULL;
+      alias_pair_names(nt, id, &nw, &od);
+      if (nw) anh_add(names, nw);
+      int ac = 0; const int *av = cn ? nt_call_args(nt, id, &ac) : NULL;
+      for (int i = 0; i < ac; i++) {
+        const char *v = sym_or_str_literal(nt, av[i]);
+        if (!v) return 0;
+        anh_add(names, v);
+      }
+      continue;
+    }
+    if (k == NK_DefNode && nt_str(nt, id, "name") &&
+        (nt_ref(nt, id, "receiver") >= 0 || !ceg_for_instances(nt, par, id)))
+      anh_add(names, nt_str(nt, id, "name"));
+  }
+  return 1;
+}
+/* `X.class_eval do unless defined?(self.m); def m ... end; end end`: self is the class there, so the guard asks for a
+   class method, which no class has here. The definitions stand as the block's own statements then
+   (class_eval_reopen_class). */
+int desugar_class_eval_undefined_guards(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, collected = 0;
+  ANameHash names = {0};
+  int count = 0;
+  nt_nodes_of_kind(nt, NK_DefinedNode, &count);
+  if (!count) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int blk = class_eval_block(nt, id);
+    if (blk < 0) continue;
+    int r = nt_ref(nt, id, "receiver");
+    const char *owner = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+    if (!owner) continue;
+    int body = nt_ref(nt, blk, "body");
+    int n = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, st[i]) != NK_UnlessNode || nt_ref(nt, st[i], "else_clause") >= 0) continue;
+      int q = nt_ref(nt, st[i], "predicate"), v = q >= 0 && nt_kind(nt, q) == NK_DefinedNode ? nt_ref(nt, q, "value") : -1;
+      while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+        int bn = 0, pb = nt_ref(nt, v, "body");
+        const int *bs = pb >= 0 ? nt_arr(nt, pb, "body", &bn) : NULL;
+        v = bn == 1 ? bs[0] : -1;
+      }
+      if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_kind(nt, nt_ref(nt, v, "receiver")) != NK_SelfNode ||
+          nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0 || !nt_str(nt, v, "name")) continue;
+      int in = nt_ref(nt, st[i], "statements"), sn = 0;
+      const int *ss = in >= 0 ? nt_arr(nt, in, "body", &sn) : NULL;
+      int defs = sn > 0;
+      for (int k = 0; k < sn && defs; k++) defs = nt_kind(nt, ss[k]) == NK_DefNode;
+      if (!defs) continue;
+      const char *name = nt_str(nt, v, "name");
+      if (builtin_every_object_answers(name, 1) || builtin_cmethod_name_any(name) ||
+          core_class_value_answers("Class#", name) || core_class_value_answers("Module#", name) ||
+          core_class_value_answers(owner, name)) continue;
+      if (!collected) {
+        if (!ceg_collect_names(nt, &names)) { anh_free(&names); return 0; }
+        collected = 1;
+      }
+      if (anh_has(&names, name) || anh_has(&names, "respond_to_missing?")) continue;
+      int *out = sp_xmalloc(sizeof(int) * (size_t)(n + sn)), o = 0;
+      for (int k = 0; k < n; k++) {
+        if (k != i) { out[o++] = st[k]; continue; }
+        for (int j = 0; j < sn; j++) out[o++] = ss[j];
+      }
+      nt_node_set_arr(nt, in, "body", NULL, 0);   /* (the defs have one parent) */
+      nt_node_reset_keep_loc(nt, st[i], "NilNode");
+      nt_node_set_arr(nt, body, "body", out, o);
+      free(out);
+      changed = 1;
+      i += sn - 1;
+      st = nt_arr(nt, body, "body", &n);
+    }
+  }
+  anh_free(&names);
+  return changed;
+}
+
 /* --ext-class: the table of a class holds methods of fixed positional
    parameters only (ext_method_shape). A method with optional or rest
    parameters gets forwarders of that shape beside it, one for each count

@@ -30150,6 +30150,10 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
     splat_dispatch_on_length(c, other, oa, on, sp_at, nt_ref(nt, oa[sp_at], "expression"), range);
     return 1;
   }
+  /* A send of a name shared by builtin and user methods still needs
+     receiver lookup outside the fixed counts. Keep the splat there so
+     an object without the method reaches method_missing. */
+  if (P.odyn && P.nuser && !P.variadic && P.recv >= 0) P.variadic = 2;
   P.idx = is_string_index(P.cnm) && call_target(c, id, -1, P.cnm, CT_TOP, NULL) < 0;
   for (int si = 0; P.idx && si < c->nscopes; si++)
     if (c->scopes[si].name && sp_streq(c->scopes[si].name, P.cnm)) P.idx = 0;

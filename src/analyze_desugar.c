@@ -25032,10 +25032,16 @@ int desugar_to_proc_block_arg(Compiler *c) {
   int changed = to_proc_gives_no_proc(c);
   int n0 = nt->count;
   int *calls, ncalls = an_calls_with_block_arg(c, n0, &calls);
+  int nsup = 0; const int *sids = nt_nodes_of_kind(nt, NK_SuperNode, &nsup);
+  if (nsup > 0) {
+    calls = (int *)sp_xrealloc(calls, sizeof(int) * (size_t)(ncalls + nsup));
+    for (int i = 0; i < nsup; i++) if (sids[i] < n0) calls[ncalls++] = sids[i];
+  }
   int class_conv = ncalls > 0 && any_class_to_proc(c), may_act = ncalls > 0 && block_conversion_may_act(c, TY_POLY);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+    NodeKind idk = nt_kind(nt, id);
+    if (idk != NK_CallNode && idk != NK_SuperNode) continue;
     int blk = nt_call_block_arg(nt, id);
     if (blk < 0) continue;
     int ex = nt_ref(nt, blk, "expression");
@@ -26189,7 +26195,7 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix,
        the call's expression, which would read the temps of a receiver's
        parentheses before they are assigned: the temps go ahead of the whole
        call (fwd_wrap_call) */
-    nt_node_set_ref(nt, owner, "receiver", last);
+    if (last >= 0) nt_node_set_ref(nt, owner, "receiver", last);
     if (nt_int(nt, id, "enum_self_result", -1) == recv) nt_node_set_int(nt, id, "enum_self_result", last);
     *ahead = stm; *nahead = ns;
     return;

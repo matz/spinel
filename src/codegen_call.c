@@ -18041,6 +18041,15 @@ void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b) {
   buf_drain_to(&ap, b);
   buf_drain_to(&ae, b);
 }
+/* The explicit `&expr` operand of call or super `id` when it awaits evaluation
+   and conversion, or -1 if already checked or forwarded from the enclosing block. */
+int call_unchecked_block_arg(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || np_block_node == id) return -1;
+  int blk = nt_call_block_arg(nt, id);
+  if (blk < 0 || resolve_forwarded_block(c, blk) != blk) return -1;
+  return nt_ref(nt, blk, "expression");
+}
 /* See codegen_internal.h. */
 int emit_ignored_block_arg(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;

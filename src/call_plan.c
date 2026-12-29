@@ -32398,8 +32398,9 @@ int cplan_kernel_lacking_classes(Compiler *c, int recv, const char *name, int *o
   }
   return n;
 }
-/* See call_plan.h. */
-int cplan_send_kernel_io_split(Compiler *c, int id) {
+/* cplan_send_kernel_io_split's, for a function that the builtin classes base and base2 (NULL: none) and those below
+   them have a method of */
+static int send_kernel_split(Compiler *c, int id, const char *base, const char *base2) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = name ? nt_ref(nt, id, "receiver") : -1, argc = 0;
@@ -32408,12 +32409,15 @@ int cplan_send_kernel_io_split(Compiler *c, int id) {
       is_frame_reading_function(name) || comp_ntype(c, recv) != TY_POLY)
     return 0;
   call_args(nt, id, &argc);
-  if (!bop_kernel_fn(name, argc, 0, -1) || !builtin_answering_classes_under(name, "Object", "IO")) return 0;
-  /* (no class of the program below IO, whose instances box as their own class; and the rest as a boxed receiver's
+  if (!bop_kernel_fn(name, argc, 0, -1) || !builtin_answering_classes_under(name, "Object", base, base2)) return 0;
+  /* (no class of the program below them, whose instances box as their own class; and the rest as a boxed receiver's
      Kernel function asks, send_kernel_fn_of) */
-  int io = comp_builtin_class_named(c, "IO");
-  for (int k = 0; io >= 0 && k < c->nclasses; k++)
-    if (k != io && is_descendant(c, k, io)) return 0;
+  const char *const bases[2] = { base, base2 };
+  for (int i = 0; i < 2; i++) {
+    int bk = bases[i] ? comp_builtin_class_named(c, bases[i]) : -1;
+    for (int k = 0; bk >= 0 && k < c->nclasses; k++)
+      if (k != bk && is_descendant(c, k, bk)) return 0;
+  }
   /* (a class of the program's own method of the name takes the receivers it answers, except in a dispatch's
      default arm, which they have arms of their own ahead of: `t.__send__(:puts, *a)` beside a class's own puts
      raised NoMethodError for every other receiver, where CRuby's send runs Kernel's) */
@@ -32424,6 +32428,9 @@ int cplan_send_kernel_io_split(Compiler *c, int id) {
          cplan_kernel_lacking_classes(c, recv, name, lack, 16) >= 0 &&
          !cplan_root_answers(c, id, BARE_SELF_ANY, name, NULL);
 }
+/* See call_plan.h. */
+int cplan_send_kernel_io_split(Compiler *c, int id) { return send_kernel_split(c, id, "IO", NULL); }
+int cplan_send_kernel_fiber_split(Compiler *c, int id) { return send_kernel_split(c, id, "Thread", "Fiber"); }
 
 /* See call_plan.h. */
 int cplan_send_kernel_nil(Compiler *c, int id) {

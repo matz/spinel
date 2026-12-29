@@ -2193,7 +2193,7 @@ int builtin_alias_answers_differ(const char *m, int lazy) {
   return 0;
 }
 /* See builtin_names.h. */
-int builtin_answering_classes_under(const char *m, const char *root, const char *base) {
+int builtin_answering_classes_under(const char *m, const char *root, const char *base, const char *base2) {
   if (!bmt_ht_built) bmt_tables_init();
   size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
   int any = 0;
@@ -2201,7 +2201,7 @@ int builtin_answering_classes_under(const char *m, const char *root, const char 
     const BuiltinMethodTable *t = &BUILTIN_METHOD_TABLES[i];
     if (t->module || !builtin_answers_ahead_of(t->name, m, root)) continue;
     int under = 0;
-    for (int j = 0; j < t->nanc && !under; j++) under = !strcmp(t->ancestors[j], base);
+    for (int j = 0; j < t->nanc && !under; j++) under = !strcmp(t->ancestors[j], base) || (base2 && !strcmp(t->ancestors[j], base2));
     if (!under) return 0;
     any = 1;
   }

@@ -28833,6 +28833,12 @@ static int fwd_classify_callable(Compiler *c, NodeTable *nt, int id, int blk, in
   return 1;
 }
 
+/* Is call id an Enumerator's find or detect handed the method's own block? It yields one value, a step of several
+   packed as an Array. Run in place of the call's, the caller's block had no target for its break. */
+static int fwd_enum_find(Compiler *c, int id, const FwdCallInfo *fi, TyKind rt, const char *name) {
+  return rt == TY_ENUMERATOR && fi->anon && (sp_streq(name, "find") || sp_streq(name, "detect")) &&
+         !fwd_call_has_splat(c->nt, id) && !recv_may_reach_program_method(c, id, rt, name);
+}
 /* Compute yielded parameter arity and types for a forwarded call. Returns arity
    (>= 0) to proceed with block synthesis, or -1 to leave the call in `&` form
    (performing Float/String Range branch or kept-forward nil test if applicable). */
@@ -28890,6 +28896,10 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
   if (cm_arity > 0) {
     memcpy(pty, cm_pty, sizeof(TyKind) * 4);
     return cm_arity;
+  }
+  if (fwd_enum_find(c, id, fi, rt, name)) {
+    pty[0] = TY_POLY;
+    return 1;
   }
   if (rt == TY_POLY && sp_streq(name, "fill") && !recv_may_reach_program_method(c, id, rt, name)) {
     pty[0] = TY_INT;
@@ -29318,7 +29328,7 @@ int desugar_value_callable_forwards(Compiler *c) {
                           (sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?")) &&
                           (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_POLY)) ||
                          (rt == TY_RANGE && is_minmax_query(name) && nt_ref(nt, id, "arguments") < 0) ||
-                         cm_arity > 0 || kloop || kcatch;
+                         cm_arity > 0 || kloop || kcatch || fwd_enum_find(c, id, &fi, rt, name);
     if (!blockless_form && (fi.local_nilable || fi.read_nilable) && !fi.anon &&
         (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) && builtin_enum_name_index(name) >= 0)
       blockless_form = 1;

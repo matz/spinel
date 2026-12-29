@@ -8045,7 +8045,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, unsig
     }
     else if (kind == ES_EACH_WITH_INDEX) st[nst++] = te_lvwrite(nt, "__enum_i", nt_new_int(nt, 0));
     else if (enum_stream_asks(kind))
-      st[nst++] = te_lvwrite(nt, "__enum_acc", nt_new_node(nt, asks == ES_ALL || asks == ES_NONE ? "TrueNode" : "FalseNode"));
+      st[nst++] = te_lvwrite(nt, "__enum_acc", asks == ES_ONE ? nt_new_int(nt, 0) : nt_new_node(nt, asks == ES_ALL || asks == ES_NONE ? "TrueNode" : "FalseNode"));
     else if (kind != ES_EACH_ENTRY && kind != ES_EACH_RAW && kind != ES_EACH_ONE) st[nst++] = te_lvwrite(nt, "__enum_acc", ast_array(nt, NULL, 0));
     if (kind == ES_SORT_BY) st[nst++] = te_lvwrite(nt, "__enum_k", ast_array(nt, NULL, 0));
     if (kind == ES_UNIQ) st[nst++] = te_lvwrite(nt, "__enum_h", nt_new_node(nt, "HashNode"));
@@ -8162,11 +8162,14 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, unsig
       if (takes_n) test = te_call(nt, te_lvread(nt, "__enum_n"), "===", te_args1(nt, test), -1);
       int settled[2] = { te_lvwrite(nt, "__enum_acc", nt_new_node(nt, asks == ES_ANY ? "TrueNode" : "FalseNode")),
                          nt_new_node(nt, "BreakNode") };
-      int nil = nt_new_node(nt, "NilNode"), seen = te_lvwrite(nt, "__enum_acc", nt_new_node(nt, "TrueNode"));
+      int nil = nt_new_node(nt, "NilNode");
       if (asks == ES_ALL) bst[nbst++] = es_if_else(nt, test, &nil, 1, settled, 2);
       else if (asks == ES_ONE) {
-        int again = es_if_else(nt, te_lvread(nt, "__enum_acc"), settled, 2, &seen, 1);
-        bst[nbst++] = es_if(nt, test, &again, 1);
+        /* (counted, and left at the second alone: an #each that yields again from an ensure keeps the answer) */
+        int more[2] = { te_lvwrite(nt, "__enum_acc", es_own(nt, te_lvread(nt, "__enum_acc"), "+", te_args1(nt, nt_new_int(nt, 1)))) };
+        int second = es_own(nt, te_lvread(nt, "__enum_acc"), "==", te_args1(nt, nt_new_int(nt, 2)));
+        more[1] = es_if(nt, second, &settled[1], 1);
+        bst[nbst++] = es_if(nt, test, more, 2);
       }
       else bst[nbst++] = es_if(nt, test, settled, 2);
     }
@@ -8223,6 +8226,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, unsig
       st[nst] = te_call(nt, sorted, "map", -1, es_block1(nt, "__enum_j", val));
       nt_mark_builtin_call(nt, st[nst++]);
     }
+    else if (asks == ES_ONE) st[nst++] = es_own(nt, te_lvread(nt, "__enum_acc"), "==", te_args1(nt, nt_new_int(nt, 1)));
     else st[nst++] = te_lvread(nt, "__enum_acc");
     int body = ast_stmts(nt, st, nst);
     int def = nt_new_node(nt, "DefNode");

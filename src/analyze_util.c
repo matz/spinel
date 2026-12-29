@@ -11124,13 +11124,18 @@ static int lower_const_is(const NodeTable *nt, int n, const char *name) {
 }
 /* The row of `family` whose shape call `id` has, or NULL: the desugar that
    lowers the family asks it before its own value, type and program tests. */
-/* Does a write of local `rd`'s name give it a blockless call's Enumerator whose name is none of `srcs` (the sources
-   a row walks): `h = %w[a b].collect`? */
+/* Does a write of local `rd` give it a blockless call's Enumerator whose name is none of `srcs` (the sources a row
+   walks): `h = %w[a b].collect`? (A write of the name in another method or class body is another local's; for a read
+   no slot holds, whose method is not known, each write of the name counts.) */
 static int lower_local_other_source(const NodeTable *nt, int rd, const char *const *srcs) {
   const char *vn = nt_str(nt, rd, "name");
   if (!vn) return 0;
+  const int *par = nt_parents_pin(nt);
+  int own = par && par[rd] >= 0, frame = own ? ll_frame_def(nt, par, rd) : -1, other = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    if (other) break;
     if (!sp_streq(nt_str(nt, w, "name"), vn)) continue;
+    if (own && ll_frame_def(nt, par, w) != frame) continue;
     int v = nt_ref(nt, w, "value");
     while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
       int b = nt_ref(nt, v, "body"), n = 0;
@@ -11141,9 +11146,10 @@ static int lower_local_other_source(const NodeTable *nt, int rd, const char *con
     const char *m = nt_str(nt, v, "name");
     int k = 0;
     while (m && srcs[k] && !sp_streq(m, srcs[k])) k++;
-    if (m && !srcs[k]) return 1;
+    other = m && !srcs[k];
   }
-  return 0;
+  nt_parents_unpin(nt);
+  return other;
 }
 const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
   if (id < 0 || nt_kind(nt, id) != NK_CallNode) return NULL;

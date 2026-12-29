@@ -1261,7 +1261,7 @@ int bigl_shift_text(Compiler *c, int call, char *out, size_t cap);
    unused runtime machinery (symbol table, class names, object dispatch, regex,
    Marshal, threading, finalizers, signal traps, sp_tu_init). */
 typedef struct {
-  int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
+  int uses_symbols, uses_marshal, uses_rtconst, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
   int match_method;       /* 1 + does the program hold a Method of a builtin that matches (program_has_match_method) */
@@ -3233,6 +3233,9 @@ void emit_call(Compiler *c, int id, Buf *b);
 /* The class value of builtin class `name` (codegen_call_class.c): its
    reopening's index when the program reopens it, else its id and name */
 void emit_builtin_class_value(Compiler *c, const char *name, Buf *b);
+const char *rtconst_prog_fn(Compiler *c);     /* the function answering the program's sp_RtConstProg (lib/sp_rtconst.h) */
+const char *cg_boot_name_fn(Compiler *c);     /* ...whether a name is a top-level constant CRuby defines at boot */
+void emit_rtconst_list(Compiler *c, int ta, const char *cls, int inherit, Buf *b);
 void emit_builtin_class_init(Compiler *c, const char *name, Buf *b);
 int  emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b);
 /* codegen_expr.c: the function, made once, that looks a builtin class's constant up by a name known at run time:

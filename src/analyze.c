@@ -63214,6 +63214,7 @@ void analyze_program(Compiler *c) {
   g_an_nsh = 0;
   g_an_tree_nt = NULL;
   g_join_c = c;
+  rtconst_note_reads(c);   /* (before a pass folds a const_defined? or binds a read) */
   drop_define_method_block_beside_body(c);
   /* Capture source IDs before a Symbol block becomes a named call. */
   elab_note_method_ids(c);

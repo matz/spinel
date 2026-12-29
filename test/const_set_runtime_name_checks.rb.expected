@@ -1,0 +1,28 @@
+["foo", NameError, "wrong constant name foo", Reg]
+["foo", NameError, "wrong constant name foo", Reg]
+["A b", NameError, "wrong constant name A b", Reg]
+["A b", NameError, "wrong constant name A b", Reg]
+["", NameError, "wrong constant name ", Reg]
+["", NameError, "wrong constant name ", Reg]
+["A::B", NameError, "wrong constant name A::B", Reg]
+["A::B", NameError, "wrong constant name A::B", Reg]
+["::A", NameError, "wrong constant name ::A", Reg]
+["::A", NameError, "wrong constant name ::A", Reg]
+["9A", NameError, "wrong constant name 9A", Reg]
+["9A", NameError, "wrong constant name 9A", Reg]
+["A\n", NameError, "wrong constant name A\n", Reg]
+["A\n", NameError, "wrong constant name A\n", Reg]
+["a?", NameError, "wrong constant name a?", Reg]
+["a?", NameError, "wrong constant name a?", Reg]
+["A=", NameError, "wrong constant name A=", Reg]
+["A=", NameError, "wrong constant name A=", Reg]
+["_A", NameError, "wrong constant name _A", Reg]
+["_A", NameError, "wrong constant name _A", Reg]
+"1 is not a symbol nor a string"
+"nil is not a symbol nor a string"
+"2.5 is not a symbol nor a string"
+"[:A] is not a symbol nor a string"
+FrozenError
+"can't modify frozen Module: Reg"
+"can't modify frozen Class: Kls"
+Kls

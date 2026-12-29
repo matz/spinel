@@ -29650,6 +29650,8 @@ static void scan_prologue_features(Compiler *c) {
        runs at the safe points below (sp_sig_run_pending, lib/sp_cold.c) */
     if (ty_k == NK_CallNode && nt_str(nt, i, "name") && sp_streq(nt_str(nt, i, "name"), "trap"))
       g_cgp.uses_traps = 1;
+    /* a const_set of a computed name: its table names classes and lists Symbols */
+    if (ty_k == NK_CallNode && rtconst_call(c, i)) { g_cgp.uses_rtconst = 1; g_cgp.uses_symbols = 1; g_cgp.needs_class_machinery = 1; }
     if (ty_k == NK_RegularExpressionNode || ty_k == NK_InterpolatedRegularExpressionNode)
       g_cgp.uses_regex = 1;
     else if ((ty_k == NK_SymbolNode || ty_k == NK_InterpolatedSymbolNode) && !(dsl_args && dsl_args[i]))
@@ -34801,7 +34803,7 @@ static void emit_global_marker(Compiler *c, Buf *b, Buf *mk) {
   emit_env_globals(c, b, mk);
   /* --gc=none: no collector marks globals, so emit neither the marker nor
      the sp_tu_init hook override (#10699). */
-  g_cgp.has_user_global_marks = !g_gc_none && (mk->len > 0);
+  g_cgp.has_user_global_marks = !g_gc_none && (mk->len > 0 || g_cgp.uses_rtconst);
   if (g_cgp.has_user_global_marks) {
     buf_puts(b, "static void sp_mark_user_globals(void) {\n");
     buf_puts(b, "  sp_re_mark_globals();\n");
@@ -34809,6 +34811,7 @@ static void emit_global_marker(Compiler *c, Buf *b, Buf *mk) {
        Marshal runs one, and the call keeps sp_marshal.o, with Bignum
        behind it, in every other program's link (#8401) */
     if (g_cgp.uses_marshal) buf_puts(b, "  sp_marshal_mark_active();\n");
+    if (g_cgp.uses_rtconst) buf_puts(b, "  sp_rtconst_mark();\n");
     buf_puts(b, mk->p);
     buf_puts(b, "}\n\n");
   }

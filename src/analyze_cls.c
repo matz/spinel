@@ -6017,6 +6017,11 @@ static void cf_opaque_answer(CF *f, int v, int r, const char *nm, const int *arg
   if (sp_streq(nm, "const_get")) {
     cf_add_set(f, v, every);
     for (int i = 0; i < f->ent_cap; i++) if (f->ent[i].name && f->ent[i].cls == CF_K_CONST) cf_flow(f, f->ent[i].el, v);
+    /* (and a value a const_set of a computed name keeps) */
+    for (int s = an_calls_named_first(f->c, "const_set"); s >= 0; s = an_calls_named_next(s)) {
+      int an = 0; const int *av = rtconst_call(f->c, s) ? nt_call_args(nt, s, &an) : NULL;
+      if (av) cf_flow(f, av[1], v);
+    }
     return;
   }
   if (sp_streq(nm, "instance_variable_get")) {

@@ -2331,6 +2331,119 @@ static const char *const_get_wrong_segment(Compiler *c, int cls, const char *nm)
   return has ? last + 2 : NULL;
 }
 
+/* The program's side of the constants set under a computed name, sp_RtConstProg: what the source says of each
+   constant name (the rows, by name), and the class tests */
+typedef struct { const char *name; int kind, cls; } RtcRow;
+static int rtc_row_cmp(const void *a, const void *b) {
+  const RtcRow *x = a, *y = b;
+  int d = strcmp(x->name, y->name);
+  if (d) return d;
+  return x->kind != y->kind ? (x->kind < y->kind ? -1 : 1) : (x->cls > y->cls) - (x->cls < y->cls);
+}
+enum { RTC_OWN, RTC_SCOPE, RTC_BELOW, RTC_OBJECT, RTC_META, RTC_ANY };
+typedef struct { RtcRow *v; int n, cap; } RtcRows;
+static void rtc_row(RtcRows *r, const char *name, int kind, int cls) {
+  if (r->n == r->cap) r->v = sp_xrealloc(r->v, sizeof *r->v * (size_t)(r->cap = r->cap ? r->cap * 2 : 256));
+  r->v[r->n++] = (RtcRow){ name, kind, cls };
+}
+/* the class or module constant node cn names, a builtin's id where the program opens none; 0 with *no where unknown */
+static int rtc_class_of(Compiler *c, int cn, int *no) {
+  *no = 0;
+  if (cn >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, cn))) {
+    int k = const_node_class_index(c, cn);
+    if (k >= 0) return k;
+    const char *bn = const_node_builtin_name(c, cn);
+    if (bn && builtin_class_id(bn)) return builtin_class_id(bn);
+  }
+  *no = 1;
+  return 0;
+}
+static void rtc_rows_fill(Compiler *c, RtcRows *r) {
+  const NodeTable *nt = c->nt;
+  int object = builtin_class_id("Object"), core = comp_core_class(c, CORE_OBJECT);
+  if (core >= 0) object = core;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *rn = class_ruby_name(c, k), *leaf = rn ? strrchr(rn, ':') : NULL;
+    if (!rn || c->classes[k].is_builtin_const) continue;
+    int in = leaf ? c->classes[k].enclosing_class : object;
+    if (leaf && in < 0) rtc_row(r, leaf + 1, RTC_ANY, 0);   /* (under a class the table lacks) */
+    else rtc_row(r, leaf ? leaf + 1 : rn, RTC_OWN, in);
+  }
+  int nk = 0;
+  const NodeKind *kinds = elab_const_write_kinds(&nk);
+  for (int i = 0; i < nk; i++)
+    NT_FOREACH_KIND(nt, kinds[i], w) {
+      int t = nt_ref(nt, w, "target");
+      if (nt_is_class_or_mod_kind(kinds[i])) t = nt_ref(nt, w, "constant_path");
+      const char *nm = nt_str(nt, t >= 0 ? t : w, "name");
+      if (!nm) continue;
+      int own = elab_const_write_owner(c, w);
+      if (own < 0 && t >= 0) own = elab_const_write_owner(c, t);
+      const char *leaf = strrchr(nm, ':');
+      if (leaf) nm = leaf + 1;
+      if (own >= 0) rtc_row(r, nm, RTC_OWN, own);
+      else if (const_name_resolves_top_level(c, nm)) rtc_row(r, nm, RTC_OWN, object);
+      else if (!nt_is_class_or_mod_kind(kinds[i])) rtc_row(r, nm, RTC_ANY, 0);
+    }
+  for (int i = 0; i < c->n_rtc_reads; i++) {
+    const struct RtConstRead *d = &c->rtc_reads[i];
+    int no = 0;
+    if (d->parent == -3) { rtc_row(r, d->name, RTC_ANY, 0); continue; }
+    if (d->parent == -1) { rtc_row(r, d->name, RTC_BELOW, object); continue; }
+    if (d->parent >= 0) {
+      int k = rtc_class_of(c, d->parent, &no);
+      rtc_row(r, d->name, no ? RTC_ANY : RTC_BELOW, k);
+      continue;
+    }
+    rtc_row(r, d->name, RTC_OBJECT, 0);
+    if (d->parent == -4) rtc_row(r, d->name, RTC_META, 0);
+    int first = 1;
+    for (int h = d->body; h >= 0 && h < c->rtc_nup; h = c->rtc_up[h], first = 0) {
+      int k = rtc_class_of(c, nt_ref(nt, h, "constant_path"), &no);
+      rtc_row(r, d->name, no ? RTC_ANY : first ? RTC_BELOW : RTC_SCOPE, k);
+    }
+  }
+}
+static void rtc_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)ud;
+  static const char *const KIND[] = { "OWN", "SCOPE", "BELOW", "OBJECT", "META", "ANY" };
+  RtcRows r = {0};
+  rtc_rows_fill(c, &r);
+  if (r.n) qsort(r.v, (size_t)r.n, sizeof *r.v, rtc_row_cmp);
+  buf_printf(proto, "static SP_UNUSED const sp_RtConstProg *sp_pd_%s(void);\n", fname);
+  buf_puts(def, "/* the constants set under a computed name: what the source says of each name (lib/sp_rtconst.h) */\n"
+                "static const sp_RtConstRow sp_rtconst_row[] = {\n");
+  int n = 0;
+  for (int i = 0; i < r.n; i++) {
+    if (i && !rtc_row_cmp(&r.v[i - 1], &r.v[i])) continue;
+    buf_puts(def, " {\""); emit_c_escaped(def, r.v[i].name);
+    buf_printf(def, "\", SP_RTC_%s, %d},%s", KIND[r.v[i].kind], r.v[i].cls, ++n % 4 ? "" : "\n");
+  }
+  free(r.v);
+  buf_puts(def, " {\"\", SP_RTC_ANY, 0} };\n");
+  Buf ob = {0, 0, 0};
+  emit_builtin_class_value(c, "Object", &ob);
+  buf_printf(def, "static sp_bool sp_rtconst_p_eq(sp_Class a, sp_Class b) { return sp_class_eq(a, b); }\n"
+                  "static sp_bool sp_rtconst_p_object(sp_Class k) { return sp_class_eq(k, %s); }\n"
+                  "static sp_bool sp_rtconst_p_module(sp_Class k) { return sp_class_is_module_val(k) != 0; }\n"
+                  "static sp_bool sp_rtconst_p_boot(const char *n) { return sp_pd_%s(n) != 0; }\n", ob.p, cg_boot_name_fn(c));
+  free(ob.p);
+  buf_printf(def, "static sp_bool sp_rtconst_p_builtin(sp_Class k, const char *n) { sp_RbVal v; return sp_pd_%s(k, n, 0, 1, &v) != 0; }\n",
+             builtin_const_table_fn(c));
+  buf_printf(def, "static sp_bool sp_rtconst_p_lacks(sp_Class k) { return %s; }\n",
+             c->has_anonymous_classes ? "sp_class_lacks_name(k) != 0" : "!sp_class_name_or_nil(k)");
+  buf_printf(def, "static const sp_RtConstProg *sp_pd_%s(void) {\n"
+                  "  static const sp_RtConstProg pg = { sp_rtconst_row, %d, sp_rtconst_p_eq, sp_rtconst_p_object,\n"
+                  "    sp_rtconst_p_module, sp_class_ancestors, sp_rtconst_p_boot, sp_rtconst_p_builtin, sp_rtconst_p_lacks, %s };\n"
+                  "  return &pg;\n}\n", fname, n, c->has_anonymous_classes ? "sp_class_assign_name" : "NULL");
+}
+const char *rtconst_prog_fn(Compiler *c) { return pd_helper(c, "rtconst", rtc_make, NULL); }
+/* Module#constants: the names set on class cls (C text) at run time, after the static ones in _t<ta> */
+void emit_rtconst_list(Compiler *c, int ta, const char *cls, int inherit, Buf *b) {
+  if (g_cgp.uses_rtconst)
+    buf_printf(b, " sp_rtconst_list(sp_pd_%s(), _t%d, %s, %d);", rtconst_prog_fn(c), ta, cls, inherit != 0);
+}
+
 static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, const int *argv) {
   if (recv >= 0 && argc == 2) {
     const char *cs_qm = vis_arg_name(c->nt, argv[0]);
@@ -2414,8 +2527,7 @@ static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, 
     }
     TyKind crt = repr_as_ty(c, recv);
     if (!cs_qm && nt_kind(c->nt, argv[0]) != NK_SplatNode && (crt == TY_CLASS || nt_is_const_ref_kind(nt_kind(c->nt, recv)))) {
-      /* a name only the run gives, on a class or module: NotImplementedError where the call runs, after its operands,
-         naming the name (one with no leading capital is CRuby's NameError first) */
+      /* a name only the run gives, on a class or module: the run time's table takes it (lib/sp_rtconst.h) */
       int r = ++g_tmp, n = ++g_tmp, v = ++g_tmp;
       int boxed = repr_of(c, id).kind == RK_BOXED;
       buf_puts(b, "({ ");
@@ -2424,11 +2536,15 @@ static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       emit_boxed(c, argv[0], b);
       buf_printf(b, "; __auto_type _t%d = ", v);
       if (boxed) emit_boxed(c, argv[1], b); else emit_expr(c, argv[1], b);
-      buf_printf(b, "; const char *_s%d = sp_poly_to_s(_t%d); if (!(_s%d[0] >= 'A' && _s%d[0] <= 'Z')) "
-                    "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _s%d)); "
-                    "char _m%d[320]; snprintf(_m%d, sizeof _m%d, \"spinel: const_set of a name known only at run time "
-                    "(%%s) is not supported; see docs/limitations.md\", _s%d); "
-                    "sp_raise_cls(\"NotImplementedError\", _m%d); _t%d; })", n, n, n, n, n, n, n, n, n, n, v);
+      if (!g_cgp.uses_rtconst || !rtconst_call(c, id)) {
+        buf_printf(b, "; sp_raise_cls(\"NotImplementedError\", \"spinel: const_set of a name known only at run time on a class value, "
+                      "beside a const_set the program defines, is not supported; see docs/limitations.md\"); _t%d; })", v);
+        return 1;
+      }
+      buf_printf(b, "; sp_rtconst_set(sp_pd_%s(), _t%d, _t%d, ", rtconst_prog_fn(c), r, n);
+      char vt[24]; snprintf(vt, sizeof vt, "_t%d", v);
+      if (boxed) buf_puts(b, vt); else emit_boxed_text(c, repr_as_ty(c, argv[1]), vt, b);
+      buf_printf(b, "); _t%d; })", v);
       return 1;
     }
   }
@@ -5657,6 +5773,7 @@ static void cvc_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
     buf_puts(def, " break;");
   }
   buf_puts(def, " default: sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"Module#constants of %s: a builtin class's constants are not listed\", sp_class_val_name(sp_box_class(_cv)))); }");
+  emit_rtconst_list(c, ta, "_cv", inherit, def);
   buf_printf(def, " _t%d; });\n}\n", ta);
 }
 void emit_class_value_constants(Compiler *c, const char *cv, int inherit, Buf *b) {
@@ -7490,8 +7607,10 @@ static int emit_cls_value_constants_call(Compiler *c, int id, const NodeTable *n
   if (rci >= 0 || self_ci >= 0) {
     int ta = ++g_tmp;
     buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", ta, "");
+    Buf lk = {0, 0, 0};
     if (self_ci >= 0) {
       Buf rv = expr_buf(c, recv), rp; memset(&rp, 0, sizeof rp);
+      buf_printf(&lk, "(%s)", rv.p ? rv.p : "");
       buf_printf(&rp, "(%s)", rv.p ? rv.p : "");
       buf_puts(b, " switch ("); emit_class_value_key(c, recv, rp.p, b); buf_puts(b, ") {");
       free(rv.p); free(rp.p);
@@ -7505,7 +7624,12 @@ static int emit_cls_value_constants_call(Compiler *c, int id, const NodeTable *n
       emit_class_constants_push(c, self_ci, inherit, ta, b);
       buf_puts(b, " break; }");
     }
-    else emit_class_constants_push(c, rci, inherit, ta, b);
+    else {
+      emit_class_constants_push(c, rci, inherit, ta, b);
+      buf_printf(&lk, "((sp_Class){%d})", rci);
+    }
+    emit_rtconst_list(c, ta, lk.p, inherit, b);
+    free(lk.p);
     buf_printf(b, " _t%d; })", ta);
     return 1;
   }

@@ -42,6 +42,7 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v);
    takes sp_str_setbyte_cow's route. Answers the value. */
 sp_int sp_String_setbyte(sp_String *s, sp_int i, sp_int v);
 #include "sp_random.h"  /* shared Kernel-level PRNG stream (lib/sp_random.c) */
+#include "sp_rtconst.h" /* the constants set by a name only the run gives (lib/sp_rtconst.c) */
 #include "sp_dsend.h"   /* the run-time method table of a send by a run-time name (lib/sp_dsend.c) */
 
 #include <stdio.h>

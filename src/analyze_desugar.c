@@ -68755,6 +68755,10 @@ static int mm_or_pred(NodeTable *nt, int id, int acc, int q) {
 /* Check one builtin core class bk for method_missing candidacy; returns 0 on miss[] overflow. */
 static int mm_try_add_builtin_miss(Compiler *c, MmSite *s, int *mm_cls_cache, int bk, int set_others) {
   if (s->str_arm && bk == s->str_class) return 1;
+  if (nt_safe_nav(c->nt, s->id) && bk == comp_core_class(c, CORE_NILCLASS)) {
+    if (set_others) s->others = 1;
+    return 1;
+  }
   int mu = mm_user_cached(c, s->id, bk, mm_cls_cache);
   if ((!s->top_closed && mu < 0) || mm_answers(c, s->id, bk, s->nm, 0)) { if (set_others) s->others = 1; return 1; }
   if (s->top_closed) {
@@ -68889,8 +68893,10 @@ static int mm_collect_set_misses(Compiler *c, MmPass *mp, MmSite *s, const ClsSe
     if (ncm > 0 || builtin_cmethod_name_any(nm) || builtin_method_answers("Module", nm, 0) ||
         builtin_method_answers("Class", nm, 0) || mm_class_value_answers(c, id, nm)) s->cls_arm = 0;
   }
+  int nk = nt_safe_nav(c->nt, id) ? comp_core_class(c, CORE_NILCLASS) : -1;
   for (int k = mm_set_next_bit(set, mp->mm_bits, mp->mm_nwords, -1); k >= 0; k = mm_set_next_bit(set, mp->mm_bits, mp->mm_nwords, k)) {
     if (s->str_arm && k == s->str_class) continue;
+    if (k == nk) { s->others = 1; continue; }
     if (k >= c->nclasses) { s->others = 1; continue; }
     int mu = mm_user_cached(c, id, k, mp->mm_cls_cache);
     if (!s->top_closed && mu < 0) { s->others = 1; continue; }
@@ -68924,6 +68930,7 @@ static int mm_collect_set_misses(Compiler *c, MmPass *mp, MmSite *s, const ClsSe
     else {
       for (int cs = 0; cs < CORE_N && !s->others; cs++) {
         if (!cls_bk_has(set, cs)) continue;
+        if (cs == CORE_NILCLASS && nt_safe_nav(c->nt, id)) { s->others = 1; break; }
         int bk = comp_core_class(c, cs);
         int mu = mm_user_cached(c, id, bk, mp->mm_cls_cache);
         if (bk < 0 || bk >= c->nclasses || mu < 0 || mm_answers(c, id, bk, nm, 0) ||
@@ -69048,7 +69055,7 @@ static int mm_collect_recv_misses(Compiler *c, MmPass *mp, MmSite *s) {
      where nil answers no method of the name, an arm of its own on nil itself (nil_arm); the class's part keeps
      its own dispatch */
   int nk = comp_core_class(c, CORE_NILCLASS);
-  if (!s->object_answers && rt != TY_POLY && rt != TY_NIL && !s->non_nil_lit && s->nmiss >= 0 && s->nmiss < 16 &&
+  if (!s->object_answers && !nt_safe_nav(nt, id) && rt != TY_POLY && rt != TY_NIL && !s->non_nil_lit && s->nmiss >= 0 && s->nmiss < 16 &&
       nk >= 0 && nk < c->nclasses && !s->str_arm &&
       ((rt == TY_INT || rt == TY_FLOAT) ? nullable_int_value(c, r)
        : ty_is_object(rt) ? nil_split_may_nil(c, r, 0) : mm_value_may_be_nil(c, r))) {
@@ -69077,6 +69084,7 @@ static int mm_rewrite_whole(Compiler *c, MmPass *mp, MmSite *s) {
   /* (a public_send's call is replaced: its vis_enforce would hold the method_missing call to a public one) */
   if (nt_vis_enforce(nt, id) && mp->parent[id] >= 0) {
     int mm = mm_call(c, nt, id, s->r, s->nm, a, s->blk, s->why);
+    if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, mm, 1);
     /* (an arm of a send by a run-time name stays the arm of its name: without the mark the send was found to have
        none for it, and was lowered again each round) */
     if (nt_int(nt, id, "dyn_arm", 0) && nt_str(nt, id, "dyn_name")) {
@@ -69238,14 +69246,13 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
     clones[(*ncl)++] = saved;
     nt_node_set_ref(nt, id, "receiver", saved);
     if (npre > 0) replacement = disp_ahead(nt, pre, npre, replacement);
-    if (nt_safe_nav(nt, id)) {
-      int nr = local_read_like(nt, id, held);
-      clones[(*ncl)++] = nr;
-      int nil = fwd_nil_test(nt, nr);
-      replacement = mm_if_call(nt, id, nil, fwd_new_node_like(nt, id, "NilNode"), replacement, NULL);
-    }
-    replacement = disp_ahead(nt, &hold, 1, replacement);
   }
+  if (nt_safe_nav(nt, id) && r >= 0) {
+    int nr = mm_recv_clone(nt, id, r, hold, held, clones, ncl);
+    int nil = fwd_nil_test(nt, nr);
+    replacement = mm_if_call(nt, id, nil, fwd_new_node_like(nt, id, "NilNode"), replacement, NULL);
+  }
+  if (hold >= 0) replacement = disp_ahead(nt, &hold, 1, replacement);
   /* (a dynamic send's arm is found by its marks: the split that replaces it carries them) */
   if (s->dyn && replacement != id) {
     nt_node_set_int(nt, replacement, "dyn_arm", s->dyn);

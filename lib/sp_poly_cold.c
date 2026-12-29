@@ -10416,10 +10416,13 @@ sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) { v = sp_arr_res(v);
   if (strcmp(cn, "Comparable") == 0) return is_int || is_flt || is_rat ||
                                              sp_rbval_is_string(v) || v.tag == SP_TAG_SYM ||
                                              (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p);
-  /* an Enumerator (lazy ones too) and a Dir handle include Enumerable */
+  /* an Enumerator (lazy ones too), a Dir handle, a Process::Tms (a Struct)
+     and ARGF include Enumerable */
   if (strcmp(cn, "Enumerable") == 0)
     return is_arr || is_range || is_hash ||
-           (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_ENUMERATOR || v.cls_id == SP_BUILTIN_DIR) && v.v.p);
+           (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_ENUMERATOR || v.cls_id == SP_BUILTIN_DIR ||
+                                    v.cls_id == SP_BUILTIN_TMS || v.cls_id == SP_BUILTIN_ARGF) && v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TMS && strcmp(cn, "Struct") == 0) return v.v.p != NULL;
   /* a boxed exception (e.g. rescued into a poly-union local) walks the
      exception hierarchy: StopIteration is_a? StandardError etc. (#3096) */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION && v.v.p)

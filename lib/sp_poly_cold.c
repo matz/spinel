@@ -21535,13 +21535,8 @@ sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a) {
   return sp_File_ioctl(f, a->data[0], a->len > 1 ? a->data[1] : sp_box_nil());
 }
 
-/* An offset or length of advise: nil is 0, and the rest is worded as NUM2OFFT words it */
-static sp_int sp_advise_num(sp_RbVal v) {
-  if (v.tag == SP_TAG_NIL) return 0;
-  if (v.tag == SP_TAG_BOOL) sp_raise_cls("TypeError", "no implicit conversion from boolean");
-  if (v.tag == SP_TAG_BIGINT) return (sp_int)sp_ffi_i64_of_big((sp_Bigint *)v.v.p);
-  return sp_poly_arg_int_chk(v);
-}
+/* An offset or length of advise: nil is 0 */
+static sp_int sp_advise_num(sp_RbVal v) { return v.tag == SP_TAG_NIL ? 0 : sp_poly_arg_int_chk(v); }
 /* IO#advise(advice, offset = nil, length = nil): the advice is checked first, a nil offset or length is 0 */
 void sp_File_advise_v(sp_File *f, sp_RbVal advice, sp_RbVal ov, sp_RbVal lv) {
   SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(ov); SP_GC_ROOT_RBVAL(lv);

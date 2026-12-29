@@ -2044,7 +2044,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         (is_printf_name(name) && boxed_printf_list_ok(c, argv, argc)) ||
         boxed_io_library_call(c, id, name) ||
         poly_io_codepoint_enum(c, id) ||
-        (((boxed_desc_control_arity(name, argc) && (!nt_argv_has_splat(nt, argv, argc) || (dc && !call_is_setter_assign(nt, id)))) ||
+        (((boxed_desc_control_arity(name, argc) && (!nt_argv_has_splat(nt, argv, argc) || (dc && dc->op != DESC_POS_SET && dc->op != DESC_LINENO_SET))) ||
           (dc && dc->op == DESC_IOCTL)) &&
          !comp_name_answered(c, name, 1) && !attr_writer_named(c, id, -1, name)) ||
         (argc == 0 && boxed_stat_name(name) && !comp_name_answered(c, name, 1)) ||
@@ -2058,7 +2058,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   char tio[32]; snprintf(tio, sizeof tio, "_t%d", tio2);
   const BuiltinOp *lop = cplan_builtin_op_row(c, id, TY_IO, name, 0, NULL);
   if (emit_poly_io_pre_unbox(c, id, b, nt, name, recv, argc, argv, pa, sa, lop, tio2)) return 1;
-  if (dc && (nt_argv_has_splat(nt, argv, argc) || (dc->op == DESC_IOCTL && !boxed_desc_control_arity(name, argc)))) return emit_io_ioctl_list(c, id, recv, NULL, b);
+  if (dc && ((nt_argv_has_splat(nt, argv, argc) && dc->op != DESC_POS_SET && dc->op != DESC_LINENO_SET) || (dc->op == DESC_IOCTL && !boxed_desc_control_arity(name, argc)))) return emit_io_ioctl_list(c, id, recv, NULL, b);
   if (boxed_desc_control_arity(name, argc) && dc) {
     emit_poly_io_desc_ctrl(c, id, nt, dc, name, recv, argc, argv, tio2, b);
     return 1;

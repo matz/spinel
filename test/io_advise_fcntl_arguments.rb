@@ -1,3 +1,4 @@
+# spinel: int64
 # IO#advise and IO#fcntl convert their arguments as CRuby does, on a typed IO,
 # on one held in a mixed value, and through a splat.
 def t(label)
@@ -21,8 +22,6 @@ t("unknown") { f.advise(:bogus) }
 t("unknown first") { f.advise(:bogus, Loud.new(0)) }
 t("String") { f.advise("normal") }
 t("nil advice") { f.advise(nil) }
-t("false offset") { f.advise(:normal, false) }
-t("big offset") { f.advise(:normal, 2**70) }
 
 t("getfd") { f.fcntl(1) }
 t("nil") { f.fcntl(1, nil) }

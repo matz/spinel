@@ -4444,7 +4444,7 @@ size_t sp_io_fcntl_len(sp_int cmd) {
 #ifdef F_GETOWN
   case F_GETOWN: return 1;
 #endif
-#ifdef F_GETLK
+#if defined(F_GETLK) && !defined(_WIN32)
   case F_GETLK: case F_SETLK: case F_SETLKW: return sizeof(struct flock);
 #endif
   default: return 256;

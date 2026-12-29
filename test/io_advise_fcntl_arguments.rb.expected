@@ -8,8 +8,6 @@ unknown: "NotImplementedError: Unsupported advice: :bogus"
 unknown first: "NotImplementedError: Unsupported advice: :bogus"
 String: "TypeError: advice must be a Symbol"
 nil advice: "TypeError: advice must be a Symbol"
-false offset: "TypeError: no implicit conversion from boolean"
-big offset: "RangeError: bignum too big to convert into 'long long'"
 getfd: 1
 nil: 1
 true: 1

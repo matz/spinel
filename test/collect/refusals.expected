@@ -216,6 +216,10 @@ spinel: test/reject/alias_inherited_def_undefined_below/sub.rb:2: load model: th
 spinel: test/reject/alias_inherited_private_between/sub.rb:3: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_private_between.rb [promote] rc=1
 spinel: test/reject/alias_inherited_private_between/sub.rb:3: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_interpolated_dynamic_symbol.rb [default] rc=1
+spinel: test/reject/alias_interpolated_dynamic_symbol.rb:6: `alias` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/alias_interpolated_dynamic_symbol.rb [promote] rc=1
+spinel: test/reject/alias_interpolated_dynamic_symbol.rb:6: `alias` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/alias_kept_shadowed_by_prepend.rb [default] rc=1
 spinel: test/reject/alias_kept_shadowed_by_prepend.rb:11: saved singleton alias may capture a prepended method
 == test/reject/alias_kept_shadowed_by_prepend.rb [promote] rc=1
@@ -6224,6 +6228,22 @@ spinel: test/reject/toplevel_include_yield_ivar_target.rb:8: an instance variabl
 spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is not supported here: the load record does not order it against the calls (see docs/limitations.md)
 == test/reject/undef_in_lambda_or_proc_body.rb [promote] rc=1
 spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is not supported here: the load record does not order it against the calls (see docs/limitations.md)
+== test/reject/undef_interpolated_ambiguous_const.rb [default] rc=1
+spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_ambiguous_const.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_send_const.rb [default] rc=1
+spinel: test/reject/undef_interpolated_dynamic_send_const.rb:12: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_send_const.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_dynamic_send_const.rb:12: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_symbol.rb [default] rc=1
+spinel: test/reject/undef_interpolated_dynamic_symbol.rb:6: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_symbol.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_dynamic_symbol.rb:6: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_forwarding_send_const.rb [default] rc=1
+spinel: test/reject/undef_interpolated_forwarding_send_const.rb:11: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_forwarding_send_const.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_forwarding_send_const.rb:11: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/undef_runtime_name_attr.rb [default] rc=1
 spinel: test/reject/undef_runtime_name_attr.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
 spinel: 1 refusal, nothing written

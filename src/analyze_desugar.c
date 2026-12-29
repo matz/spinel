@@ -51527,6 +51527,337 @@ int desugar_alias_method_string_names_at(Compiler *c, LowerCtx *lc, int id) {
   return changed;
 }
 
+/* Fold constant-foldable interpolated symbol names in `undef :"ab#{"cd"}"` and
+   `alias :"ef#{"gh"}" :"ab#{"cd"}"` into SymbolNode so the load record and
+   method tables resolve them identically to literal names. */
+typedef struct {
+  const NodeTable *nt;
+  const int *par;
+  int body[16];
+  int owner[16];
+  int at[16];
+  int n;
+  int deferred;
+  int depth;
+} IuaConstCtx;
+
+static int iua_immutable_scalar(Mv v) {
+  return v.k == MV_NIL || v.k == MV_TRUE || v.k == MV_FALSE || v.k == MV_INT || v.k == MV_SYM ||
+         (v.k == MV_STR && v.frozen);
+}
+
+static int iua_ran_redefined(const NodeTable *nt, const CtEnv *e) {
+  for (int i = 0; i < e->nran; i++) {
+    const char *rc = e->ran[i].cls, *rm = e->ran[i].meth;
+    if (!rc || !rm || an_core_class_defines(nt, rc, rm) ||
+        (sp_streq(rc, "Kernel") && an_core_class_defines(nt, "Object", rm)))
+      return 1;
+  }
+  return 0;
+}
+
+static int iua_const_write_name_match(const NodeTable *nt, int node, const char *cname) {
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode || k == NK_ConstantAndWriteNode ||
+      k == NK_ConstantOperatorWriteNode || k == NK_ConstantTargetNode || k == NK_ConstantPathTargetNode)
+    return sp_streq(nt_str(nt, node, "name"), cname);
+  if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode ||
+      k == NK_ConstantPathAndWriteNode || k == NK_ConstantPathOperatorWriteNode) {
+    int t = nt_ref(nt, node, "target");
+    return t >= 0 && sp_streq(nt_str(nt, t, "name"), cname);
+  }
+  return 0;
+}
+
+static int iua_const_written(const NodeTable *nt, int node, const char *cname) {
+  if (node < 0) return 0;
+  if (iua_const_write_name_match(nt, node, cname)) return 1;
+  if (nt_kind(nt, node) == NK_CallNode) {
+    const char *mn = nt_str(nt, node, "name");
+    if (mn && (sp_streq(mn, "const_set") || sp_streq(mn, "remove_const") || sp_streq(mn, "autoload")))
+      return 1;
+  }
+  int skip_body = (nt_kind(nt, node) == NK_ClassNode || nt_kind(nt, node) == NK_ModuleNode ||
+                   nt_kind(nt, node) == NK_SingletonClassNode) ? nt_ref(nt, node, "body") : -1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ch != skip_body && iua_const_written(nt, ch, cname)) return 1;
+  return 0;
+}
+
+static int iua_const_owner(const NodeTable *nt, const int *par, int node) {
+  for (int p = par ? par[node] : -1; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ClassNode || pk == NK_ModuleNode || pk == NK_SingletonClassNode || pk == NK_ProgramNode)
+      return p;
+  }
+  return -1;
+}
+
+static const char *iua_owner_leaf(const NodeTable *nt, int owner) {
+  NodeKind k = nt_kind(nt, owner);
+  if (k != NK_ClassNode && k != NK_ModuleNode) return NULL;
+  int cp = nt_ref(nt, owner, "constant_path");
+  return cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+}
+
+static int iua_prog_has_const_write(const NodeTable *nt, const char *cname) {
+  static const NodeKind wks[] = {
+    NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+    NK_ConstantOperatorWriteNode, NK_ConstantTargetNode,
+    NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+    NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode
+  };
+  for (size_t i = 0; i < sizeof(wks) / sizeof(wks[0]); i++) {
+    NT_FOREACH_KIND(nt, wks[i], id) {
+      if (iua_const_write_name_match(nt, id, cname)) return 1;
+    }
+  }
+  return 0;
+}
+
+static int iua_call_sends_name(const NodeTable *nt, int call, const char *a, const char *b, const char *c) {
+  const char *mn = nt_str(nt, call, "name");
+  if (!mn) return 0;
+  if ((a && sp_streq(mn, a)) || (b && sp_streq(mn, b)) || (c && sp_streq(mn, c))) return 1;
+  if (sp_streq(mn, "send") || sp_streq(mn, "public_send") || sp_streq(mn, "__send__")) {
+    int ac = 0; const int *av = nt_call_args(nt, call, &ac);
+    if (ac < 1) return 1;
+    const char *s = sym_or_str_literal(nt, av[0]);
+    if (!s) return ac >= 2 || (ac >= 1 && (nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_ForwardingArgumentsNode));
+    if ((a && sp_streq(s, a)) || (b && sp_streq(s, b)) || (c && sp_streq(s, c))) return 1;
+  }
+  return 0;
+}
+
+static int iua_prog_const_safe(const NodeTable *nt, const int *par, const char *cname,
+                               int only_w, int only_one_global, const char *owner_leaf) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (iua_call_sends_name(nt, id, "const_set", "remove_const", "autoload")) return 0;
+  }
+  static const NodeKind pwks[] = {
+    NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+    NK_ConstantPathOperatorWriteNode, NK_ConstantPathTargetNode
+  };
+  for (size_t i = 0; i < sizeof(pwks) / sizeof(pwks[0]); i++) {
+    NT_FOREACH_KIND(nt, pwks[i], id) {
+      if (iua_const_write_name_match(nt, id, cname)) return 0;
+    }
+  }
+  static const NodeKind wks[] = {
+    NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+    NK_ConstantOperatorWriteNode, NK_ConstantTargetNode
+  };
+  for (size_t i = 0; i < sizeof(wks) / sizeof(wks[0]); i++) {
+    NT_FOREACH_KIND(nt, wks[i], id) {
+      if (id == only_w || !iua_const_write_name_match(nt, id, cname)) continue;
+      if (only_one_global) return 0;
+      int o = iua_const_owner(nt, par, id);
+      NodeKind ok = o >= 0 ? nt_kind(nt, o) : NK_NONE;
+      if (ok == NK_ClassNode || ok == NK_ModuleNode) {
+        const char *ol = iua_owner_leaf(nt, o);
+        if (!owner_leaf || !ol || sp_streq(ol, owner_leaf)) return 0;
+      }
+    }
+  }
+  return 1;
+}
+
+static int iua_can_skip_owner(const NodeTable *nt, int owner) {
+  NodeKind k = nt_kind(nt, owner);
+  if (k != NK_ClassNode && k != NK_ModuleNode) return 0;
+  int cp = nt_ref(nt, owner, "constant_path");
+  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
+  const char *leaf = nt_str(nt, cp, "name");
+  if (!leaf || is_toplevel_const_name(leaf)) return 0;
+  if (iua_prog_has_const_write(nt, leaf)) return 0;
+  return 1;
+}
+
+static int iua_program_scope_reachable(const NodeTable *nt, int owner0) {
+  const char *leaf0 = iua_owner_leaf(nt, owner0);
+  if (!leaf0) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, id) {
+    const char *l = iua_owner_leaf(nt, id);
+    if (l && sp_streq(l, leaf0) && nt_ref(nt, id, "superclass") >= 0) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (iua_call_sends_name(nt, id, "include", "prepend", NULL)) return 0;
+  }
+  return 1;
+}
+
+static int iua_const_lookup(void *host, int cnode, Mv *out) {
+  IuaConstCtx *ctx = (IuaConstCtx *)host;
+  const NodeTable *nt = ctx->nt;
+  if (ctx->depth >= 8 || nt_kind(nt, cnode) != NK_ConstantReadNode) return 0;
+  const char *cname = nt_str(nt, cnode, "name");
+  if (!cname) return 0;
+  for (int f = 0; f < ctx->n; f++) {
+    int bn = 0;
+    const int *bs = nt_arr(nt, ctx->body[f], "body", &bn);
+    int w = -1, bad = 0;
+    for (int j = 0; j < bn; j++) {
+      if (j < ctx->at[f] && nt_kind(nt, bs[j]) == NK_ConstantWriteNode &&
+          sp_streq(nt_str(nt, bs[j], "name"), cname) && w < 0) {
+        if (iua_const_written(nt, nt_ref(nt, bs[j], "value"), cname)) { bad = 1; break; }
+        w = j;
+        continue;
+      }
+      if (iua_const_written(nt, bs[j], cname)) { bad = 1; break; }
+    }
+    if (bad) return 0;
+    if (w < 0) {
+      if (!iua_can_skip_owner(nt, ctx->owner[f])) return 0;
+      continue;
+    }
+    NodeKind okind = nt_kind(nt, ctx->owner[f]);
+    int only_one = f > 0 || ctx->deferred || okind == NK_ProgramNode || okind == NK_SingletonClassNode;
+    if (!iua_prog_const_safe(nt, ctx->par, cname, bs[w], only_one, iua_owner_leaf(nt, ctx->owner[f])))
+      return 0;
+    if (f > 0 && okind == NK_ProgramNode && !iua_program_scope_reachable(nt, ctx->owner[0]))
+      return 0;
+    IuaConstCtx sub; memset(&sub, 0, sizeof sub);
+    sub.nt = nt;
+    sub.par = ctx->par;
+    sub.n = ctx->n - f;
+    for (int k = 0; k < sub.n; k++) {
+      sub.body[k] = ctx->body[f + k];
+      sub.owner[k] = ctx->owner[f + k];
+      sub.at[k] = k == 0 ? w : ctx->at[f + k];
+    }
+    sub.depth = ctx->depth + 1;
+    CtEnv ce; memset(&ce, 0, sizeof ce);
+    ce.self_const = iua_const_lookup;
+    ce.host = &sub;
+    CtVal cv;
+    int ok = ct_eval(nt, &ce, nt_ref(nt, bs[w], "value"), &cv) &&
+             cv.k == CT_VALUE && iua_immutable_scalar(cv.mv) && !iua_ran_redefined(nt, &ce);
+    ct_env_free(&ce);
+    if (!ok) return 0;
+    *out = cv.mv;
+    return 1;
+  }
+  return 0;
+}
+
+static int iua_fold_sym(Compiler *c, int stmt, int node, char **out) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || nt_kind(nt, node) != NK_InterpolatedSymbolNode) return 0;
+  const int *par = comp_parent_map(c);
+  IuaConstCtx ctx; memset(&ctx, 0, sizeof ctx);
+  ctx.nt = nt;
+  ctx.par = par;
+  int loc_body = -1, loc_at = -1, loc_stop = 0;
+  for (int cur = stmt, p = par ? par[stmt] : -1; p >= 0; cur = p, p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_StatementsNode) {
+      int bn = 0; const int *bs = nt_arr(nt, p, "body", &bn);
+      int idx = -1;
+      for (int j = 0; j < bn; j++) if (bs[j] == cur) { idx = j; break; }
+      if (idx >= 0) {
+        int gp = par[p];
+        NodeKind gpk = gp >= 0 ? nt_kind(nt, gp) : NK_NONE;
+        if (!loc_stop && loc_body < 0 &&
+            (gpk == NK_ClassNode || gpk == NK_ModuleNode || gpk == NK_SingletonClassNode ||
+             gpk == NK_ProgramNode || gpk == NK_DefNode || gpk == NK_BlockNode || gpk == NK_LambdaNode)) {
+          loc_body = p; loc_at = idx;
+        }
+        if (ctx.n < 16 && (gpk == NK_ClassNode || gpk == NK_ModuleNode || gpk == NK_SingletonClassNode ||
+                           gpk == NK_ProgramNode)) {
+          ctx.body[ctx.n] = p;
+          ctx.owner[ctx.n] = gp;
+          ctx.at[ctx.n] = idx;
+          ctx.n++;
+        }
+      }
+    }
+    if (pk == NK_DefNode || pk == NK_BlockNode || pk == NK_LambdaNode)
+      ctx.deferred = 1;
+    if (pk == NK_ClassNode || pk == NK_ModuleNode || pk == NK_SingletonClassNode ||
+        pk == NK_DefNode || pk == NK_BlockNode || pk == NK_LambdaNode)
+      loc_stop = 1;
+  }
+  CtEnv e; memset(&e, 0, sizeof e);
+  e.self_const = iua_const_lookup;
+  e.host = &ctx;
+  if (loc_body >= 0) {
+    int bn = 0; const int *bs = nt_arr(nt, loc_body, "body", &bn);
+    int same_body = ctx.n > 0 && loc_body == ctx.body[0];
+    int saved_at = same_body ? ctx.at[0] : -1;
+    for (int j = 0; j < loc_at; j++) {
+      if (nt_kind(nt, bs[j]) != NK_LocalVariableWriteNode) continue;
+      const char *nm = nt_str(nt, bs[j], "name");
+      if (!nm) continue;
+      int other = 0;
+      for (int k = 0; k < bn && !other; k++)
+        if (k != j && lr_local_written(nt, bs[k], nm)) other = 1;
+      if (other) continue;
+      if (same_body) ctx.at[0] = j;
+      CtVal cv;
+      if (ct_eval(nt, &e, nt_ref(nt, bs[j], "value"), &cv) &&
+          cv.k == CT_VALUE && iua_immutable_scalar(cv.mv))
+        ct_env_set(&e, nm, cv);
+    }
+    if (same_body) ctx.at[0] = saved_at;
+  }
+  CtVal v;
+  int ok = ct_eval(nt, &e, node, &v) && v.k == CT_VALUE && v.mv.k == MV_SYM &&
+           v.mv.s && strlen(v.mv.s) == v.mv.slen && !iua_ran_redefined(nt, &e);
+  if (ok && out) *out = sp_xstrdup(v.mv.s);
+  ct_env_free(&e);
+  return ok;
+}
+
+static int iua_replace_sym(Compiler *c, int stmt, int slot) {
+  char *name = NULL;
+  if (!iua_fold_sym(c, stmt, slot, &name)) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int pn = 0; const int *parts = nt_arr(nt, slot, "parts", &pn);
+  for (int i = 0; i < pn; i++) nt_subtree_blank(nt, parts[i]);
+  nt_node_reset_keep_loc(nt, slot, "SymbolNode");
+  nt_node_set_str(nt, slot, "value", name);
+  comp_sym_intern(c, name);
+  free(name);
+  return 1;
+}
+
+int desugar_interp_undef_alias_names_left(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_UndefNode) {
+    int nn = 0; const int *ns = nt_arr(nt, id, "names", &nn);
+    for (int i = 0; i < nn; i++)
+      if (nt_kind(nt, ns[i]) == NK_InterpolatedSymbolNode && iua_fold_sym(c, id, ns[i], NULL)) return 1;
+    return 0;
+  }
+  if (k == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
+    return (nn >= 0 && nt_kind(nt, nn) == NK_InterpolatedSymbolNode && iua_fold_sym(c, id, nn, NULL)) ||
+           (on >= 0 && nt_kind(nt, on) == NK_InterpolatedSymbolNode && iua_fold_sym(c, id, on, NULL));
+  }
+  return 0;
+}
+
+int desugar_interp_undef_alias_names_at(Compiler *c, LowerCtx *lc, int id) {
+  (void)lc;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  int changed = 0;
+  if (k == NK_UndefNode) {
+    int nn = 0; const int *ns = nt_arr(nt, id, "names", &nn);
+    for (int i = 0; i < nn; i++)
+      if (nt_kind(nt, ns[i]) == NK_InterpolatedSymbolNode) changed |= iua_replace_sym(c, id, ns[i]);
+  }
+  else if (k == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
+    if (nn >= 0 && nt_kind(nt, nn) == NK_InterpolatedSymbolNode) changed |= iua_replace_sym(c, id, nn);
+    if (on >= 0 && nt_kind(nt, on) == NK_InterpolatedSymbolNode) changed |= iua_replace_sym(c, id, on);
+  }
+  return changed;
+}
+
 /* `alias_method m, m`, the new name the old, both a read of one local: a library silences CRuby's "method redefined"
    warning so (`silence_redefinition_of_method`), and of a method the class has itself it gives no method a definition
    it did not have. With a name the run time gives, no pass could read it, and the call was refused. It becomes what

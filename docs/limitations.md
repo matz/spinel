@@ -928,7 +928,9 @@ ahead-of-time model:
 - **`undef_method` / `remove_method` / `undef` on a class held in a variable,
   on a module, or outside the versioned method-body subset** (`k.send(:undef_method, :m)`,
   `K.class_eval { remove_method :m }`) -- rejected at compile time. The call
-  is reported rather than silently ignored. `remove_class_variable` with a
+  is reported rather than silently ignored. Interpolated symbol names in `undef`
+  and `alias` (`undef :"ab#{"cd"}"`, `alias :"ef#{"gh"}" :abcd`) are folded when
+  their value is known at compile time and rejected at compile time when dynamic. `remove_class_variable` with a
   literal name answers the value and leaves the variable unset (a read after
   it raises NameError, as does removing an unset one). (A class that defines its own method by one of these
   names keeps it.) `undef_method`, `undef` and `remove_method` in a class

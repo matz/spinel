@@ -5652,6 +5652,12 @@ spinel: 1 refusal, nothing written
 == test/reject/super_value_object_yielding_method.rb [promote] rc=1
 spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
 spinel: 1 refusal, nothing written
+== test/reject/superclass_alias_after_const_set_hook.rb [default] rc=1
+spinel: test/reject/superclass_alias_after_const_set_hook.rb:11: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/superclass_alias_after_const_set_hook.rb [promote] rc=1
+spinel: test/reject/superclass_alias_after_const_set_hook.rb:11: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/superclass_class_new_block_later.rb [default] rc=1
 spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later.rb [promote] rc=1
@@ -5728,6 +5734,44 @@ spinel: test/reject/superclass_from_maker_reopened.rb:12: unsupported superclass
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_lexical_cond_header.rb [promote] rc=1
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_mismatch_alias_in_conditional_module.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_alias_in_conditional_module.rb:14: superclass mismatch for class C (T here, S at line 13)
+== test/reject/superclass_mismatch_alias_in_conditional_module.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_alias_in_conditional_module.rb:14: superclass mismatch for class C (T here, S at line 13)
+== test/reject/superclass_mismatch_class_between_reads.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_class_between_reads.rb:8: superclass mismatch for class C (M__Base here, Base at line 6)
+== test/reject/superclass_mismatch_class_between_reads.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_class_between_reads.rb:8: superclass mismatch for class C (M__Base here, Base at line 6)
+== test/reject/superclass_mismatch_conditional_alias.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_conditional_alias.rb:11: superclass mismatch for class C (T here, S at line 10)
+== test/reject/superclass_mismatch_conditional_alias.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_conditional_alias.rb:11: superclass mismatch for class C (T here, S at line 10)
+== test/reject/superclass_mismatch_path_header_const_set_between.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_path_header_const_set_between.rb:8: const_set(:T, ...) can only re-assign a constant the program already defines: a name never written has no storage to set, because constants are compile-time globals. Declare `T = ...` first (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/superclass_mismatch_path_header_const_set_between.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_path_header_const_set_between.rb:8: const_set(:T, ...) can only re-assign a constant the program already defines: a name never written has no storage to set, because constants are compile-time globals. Declare `T = ...` first (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/superclass_mismatch_path_header_run_time_constant.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_path_header_run_time_constant.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
+== test/reject/superclass_mismatch_path_header_run_time_constant.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_path_header_run_time_constant.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
+== test/reject/superclass_mismatch_path_namespace_rebound.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_path_namespace_rebound.rb:9: superclass mismatch for class C (B__Base here, A__Base at line 7)
+== test/reject/superclass_mismatch_path_namespace_rebound.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_path_namespace_rebound.rb:9: superclass mismatch for class C (B__Base here, A__Base at line 7)
+== test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb:12: superclass mismatch for class C (Base here, A__Base at line 8)
+== test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb:12: superclass mismatch for class C (Base here, A__Base at line 8)
+== test/reject/superclass_mismatch_run_time_constant.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass mismatch for class E (X here, S at line 7)
+== test/reject/superclass_mismatch_run_time_constant.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass mismatch for class E (X here, S at line 7)
+== test/reject/superclass_mismatch_send_const_set.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
+== test/reject/superclass_mismatch_send_const_set.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
 == test/reject/systemcallerror_subclass_errno_const.rb [default] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const.rb [promote] rc=1

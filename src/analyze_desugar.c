@@ -68973,18 +68973,28 @@ static int mm_class_value_misses(Compiler *c, int id, int r, const char *nm, con
   }
   return own ? n : 0;
 }
-/* ...rewritten: `k.equal?(Other) ? k.method_missing(:saved, 3) : k.saved(3)`, the receiver a local read */
+/* ...rewritten: `k.equal?(Other) ? k.method_missing(:saved, 3) : k.saved(3)`, the receiver a local read; any other
+   receiver is run once, by the first test, into a local the rest reads (`(h = pick(1)).equal?(Other) ? ...`) */
 static int mm_class_value_split(Compiler *c, NodeTable *nt, int id, const int *miss, int nmiss) {
   int r = nt_ref(nt, id, "receiver"), mark = nt->count, pred = -1;
   const int *par = nt_parents_pin(nt);
   int p = par[id];
   nt_parents_unpin(nt);
   if (p < 0) return 0;
+  int held = -1;
   for (int i = 0; i < nmiss; i++) {
     int kp = mm_path_node(nt, id, c->classes[miss[i]].name);
     if (kp < 0) return 0;
+    if (i == 0 && nt_kind(nt, r) != NK_LocalVariableReadNode) {
+      int rd;
+      held = mms_hold(c, nt, id, "k", r, &rd);
+      cls_fact_same(c, held, r);
+      cls_fact_same(c, rd, r);
+      nt_node_set_ref(nt, id, "receiver", rd);
+      r = rd;
+    }
     int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode");
-    int rr = nt_clone_subtree(nt, r);
+    int rr = i == 0 && held >= 0 ? held : nt_clone_subtree(nt, r);
     nt_node_set_arr(nt, qa, "arguments", &kp, 1);
     nt_node_set_str(nt, q, "name", "equal?");
     nt_node_set_ref(nt, q, "receiver", rr);
@@ -69167,8 +69177,8 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
-    /* (a local holding class values, some of which miss the name into a hook of their own: split, below) */
-    if (nm && r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && !is_method_missing_method(nm) &&
+    /* (a receiver that holds class values, some of which miss the name into a hook of their own: split, below) */
+    if (nm && r >= 0 && nt_kind(nt, r) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, r)) && !is_method_missing_method(nm) &&
         !nt_pass_flag(nt, id, NT_PF_MM_SPLIT) && !nt_int(nt, id, "defined_ask", 0) && !nt_int(nt, id, "dyn_arm", 0) &&
         !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0) && !nt_send_blind(nt, id) && nvhit < 64) {
       if (!hooks) hooks = mm_class_hook_classes(c, &nhooks);

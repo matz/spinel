@@ -676,6 +676,13 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
   if (emit_scalar_class_test(c, argv[0], at2, cn, rci, 0, b)) return 1;
   NodeKind ak = nt_kind(nt, argv[0]);
   int is_builtin_open = rci < 0 || class_is_builtin_class_reopen(c, rci);
+  /* An IO's handle tells its class (IO, File, a socket, a File::Stat, or nil
+     when it is NULL) at run time, so it is asked, as is_a? asks it. */
+  if (at2 == TY_IO && at2r.kind != RK_BOXED &&
+      (rci < 0 || class_is_builtin_class_reopen(c, rci) || class_is_builtin_module_reopen(c, rci))) {
+    buf_puts(b, "sp_io_is_a("); emit_expr(c, argv[0], b); buf_printf(b, ", \"%s\")", cn);
+    return 1;
+  }
   if (is_immediate_class_name(cn) && is_builtin_open) {
     int yn = -1, cslot = builtin_core_class_slot(cn);
     if (cslot == CORE_NILCLASS && at2 == TY_CLASS && !nt_is_const_ref_kind(ak)) {

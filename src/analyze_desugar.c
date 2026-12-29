@@ -36004,7 +36004,7 @@ static int visit_parameter(const NodeTable *nt, int p, const char *kind, const c
   /* (a long name as written, not as held: nt_name_bounded) */
   default: name = nt_str(nt, p, "name") ? nt_name_written(nt, nt_wname(nt, p)) : anon; break;
   }
-  visit(data, kind, name);
+  if (visit) visit(data, kind, name);
   return 1;
 }
 

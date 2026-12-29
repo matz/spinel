@@ -27,8 +27,7 @@ typedef struct FxMarActive {
 
 static SP_TLS FxMarActive *fx_mar_active;
 
-/* _dump and _load are not run for a class of the program: of a subclass of
-   Time, whose own record is _dump's, the plain form would be the wrong data. */
+/* A Time subclass needs the Time record. Refuse custom hooks here. */
 static void fx_marshal_time_hooks(const FxClass *k) {
   if (fx_find_method(k, sp_sym_intern("_dump")) || fx_find_smethod(k, sp_sym_intern("_load")))
     fx_gap(sp_sprintf("Marshal of %s, a Time subclass with _dump or _load", k->name));
@@ -283,6 +282,21 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
     sp_mar_w(b, data);
     return 1;
   }
+  if (!fx_timesub_of(self)) {
+    /* `u`: the class and the String that _dump answers (its own ivars are
+       not written). The argument is the limit of dump, which is not modeled. */
+    int has_ud = 0;
+    FX_HOOKED(has_ud = fx_responds(self, "_dump"));
+    if (has_ud) {
+      sp_RbVal limit = sp_box_int(-1), str = sp_box_nil();
+      SP_GC_ROOT_RBVAL(str);
+      FX_HOOKED(str = fx_send_v(self, "_dump", 1, &limit, NULL, 0, NULL));
+      if (!fx_is_string(str)) sp_raise_cls("TypeError", "_dump() must return string");
+      sp_mar_w_userdef(b, c->name, str);
+      sp_mar_w_link(b, p);
+      return 1;
+    }
+  }
   fx_marshal_no_singleton(self);
   if (exc) {
     fx_marshal_exc(b, c, self);
@@ -469,6 +483,34 @@ static sp_RbVal fx_marshal_user_load(const char *name, sp_RbVal into, sp_RbVal d
   return into;
 }
 
+/* A `u` record of a class of the program's: the class method _load answers
+   the object for the String. A subclass of Time has the record of Time. */
+static FxClass *fx_marshal_userdef_class(const char *name) {
+  FxClass *k;
+  FX_HOOKED(k = fx_marshal_class(name));
+  return k && !k->is_module && k->cls_id >= FX_CLS_BASE && !k->native && !fx_is_time_class(k) ? k : NULL;
+}
+
+static int fx_marshal_userdef_has(const char *name) {
+  if (fx_marshal_userdef_class(name)) return 1;
+  return fx_marshal_kernel.userdef_has && fx_marshal_kernel.userdef_has(name);
+}
+
+static sp_RbVal fx_marshal_userdef_load(const char *name, sp_RbVal str) {
+  SP_GC_ROOT_RBVAL(str);
+  FxClass *k = fx_marshal_userdef_class(name);
+  if (!k) {
+    if (fx_marshal_kernel.userdef_load) return fx_marshal_kernel.userdef_load(name, str);
+    sp_raise_cls("ArgumentError", sp_sprintf("undefined class/module %s", name));
+  }
+  sp_RbVal cls = fx_class_box(k), v = sp_box_nil();
+  int has = 0;
+  FX_HOOKED(has = fx_responds(cls, "_load"));
+  if (!has) sp_raise_cls("TypeError", sp_sprintf("class %s needs to have method '_load'", k->name));
+  FX_HOOKED(v = fx_send_v(cls, "_load", 1, &str, NULL, 0, NULL));
+  return v;
+}
+
 /* The name of a class or a module that Marshal.dump writes (`c`, `m`):
    NULL for one with no name of its own, with *shown the text of it. */
 static const char *fx_marshal_cls_name(sp_RbVal v, int *module, const char **shown) {
@@ -533,6 +575,8 @@ static void fx_marshal_init(void) {
   sp_marshal_v.obj_dump = fx_marshal_obj_dump;
   sp_marshal_v.obj_load = fx_marshal_obj_load;
   sp_marshal_v.user_load = fx_marshal_user_load;
+  sp_marshal_v.userdef_has = fx_marshal_userdef_has;
+  sp_marshal_v.userdef_load = fx_marshal_userdef_load;
 }
 
 /* Whether v is the keyword Hash of the call. */

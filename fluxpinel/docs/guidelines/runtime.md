@@ -3,7 +3,7 @@
 This document gives the rules for the C code in `src` of Fluxpinel that
 uses the runtime of spinel. The rules also apply to a change of the
 runtime that Fluxpinel needs. [design.md](../design.md), sections 3.3.5
-and 7, and [development.md](../development.md), "When a change of spinel
+and 6, and [development.md](../development.md), "When a change of spinel
 breaks a check", describe how the parts work.
 
 ## Terms

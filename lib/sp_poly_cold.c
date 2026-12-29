@@ -13453,21 +13453,21 @@ sp_RbVal sp_poly_str_setop_n(sp_RbVal v, sp_int op, sp_int n, sp_RbVal *args) {
     SP_GC_ROOT_RBVAL(v);
     sp_RbVal sv = v;
     const char *s = sp_rbval_string_bytes(sv) ? sp_rbval_string_bytes(sv) : sp_str_empty;
-    const char **sets = (const char **)malloc(sizeof(char *) * (size_t)(n > 0 ? n : 1));
+    /* (the set reader raises for a range out of order or broken UTF-8, which would leak a malloc'd list) */
+    const char *few[8], **many = n <= 8 ? NULL : (const char **)sp_gc_alloc(sizeof(char *) * (size_t)n, NULL, NULL);
+    SP_GC_ROOT(many);
+    const char **sets = many ? many : few;
     for (sp_int i = 0; i < n; i++) {
       sp_RbVal a = args[i];
-      if (!sp_rbval_is_string(a)) {
-        free(sets);
+      if (!sp_rbval_is_string(a))
         sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
                                              sp_poly_class_name(args[i])));
-      }
       sets[i] = sp_rbval_string_bytes(a) ? sp_rbval_string_bytes(a) : sp_str_empty;
     }
     sp_RbVal r;
     if (op == 0) r = sp_box_int(sp_str_count_n(s, sets, n));
     else if (op == 1) r = sp_box_str_new(sp_str_delete_n(s, sets, n));
     else r = sp_box_str_new(sp_str_squeeze_n(s, sets, n));
-    free(sets);
     return r;
   }
   sp_raise_nomethod(sp_nomethod_msg_args(nm, v, n, args));

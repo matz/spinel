@@ -96,3 +96,8 @@ boxed count: ArgumentError: invalid byte sequence in UTF-8
 boxed delete: ArgumentError: invalid byte sequence in UTF-8
 boxed count: 0
 boxed delete: nil
+"invalid byte sequence in UTF-8"
+4
+"cc"
+"invalid range \"c-a\" in string transliteration"
+"no implicit conversion of Integer into String"

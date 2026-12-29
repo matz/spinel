@@ -40,3 +40,11 @@ end
   try("boxed count") { v.count("a") }
   try("boxed delete") { v.delete("a") }
 end
+
+# a boxed receiver, a long list of sets, and a set the reader refuses
+bx = ["a\xE3", "abcabc", 1]
+p (bx[0].count("a", "a-z") rescue $!.message)
+p bx[1].count("a-z", "a-y", "a-x", "a-w", "a-v", "a-u", "a-t", "a-s", "a-r", "ab")
+p bx[1].delete("a-z", "a-y", "a-x", "a-w", "a-v", "a-u", "a-t", "a-s", "a-r", "ab")
+p (bx[1].count("c-a", "a") rescue $!.message)
+p (bx[1].delete("a", 1) rescue $!.message)

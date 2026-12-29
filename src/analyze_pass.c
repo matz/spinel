@@ -19714,7 +19714,8 @@ static int widen_call_recv_hash(Compiler *c, int recv, TyKind kt, TyKind vt) {
    (`a = join(r, "x")` answering `h[k] ||= {name: k}`), and a boxed
    parameter records the store for its own callers. Returns 1 on a change. */
 /* How iterator call `call` binds block parameter `bi` to its receiver `*recv_out`:
-   2 for `tap` (the receiver), 1 for element/value iterators, 0 otherwise. */
+   2 for `tap` (the receiver), 3 for `each_value` (a value directly, not a pair),
+   1 for other element/value iterators, 0 otherwise. */
 static int iter_param_hash_mode(Compiler *c, int call, int bi, int *recv_out, int *used_ty) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, call, "receiver");
@@ -19736,7 +19737,7 @@ static int iter_param_hash_mode(Compiler *c, int call, int bi, int *recv_out, in
   *recv_out = r;
   if (!cn) return 0;
   if (bi == 0 && is_tap_name(cn)) return 2;
-  if (bi == 0 && sp_streq(cn, "each_value")) return 1;
+  if (bi == 0 && sp_streq(cn, "each_value")) return 3;
   if (is_each_or_pair(cn)) {
     if (r >= 0 && used_ty) *used_ty = 1;
     TyKind rt = r >= 0 ? infer_type(c, r) : TY_POLY;
@@ -19775,13 +19776,19 @@ static int iter_pair_param_hash(Compiler *c, Scope *sc, const char *nm, int *use
   for (int e = bp_ix_first(c, nm, si); e >= 0; e = bp_ix.next[e]) {
     if (bp_ix.scope[e] != si || bp_ix.idx[e] != 0 || !sp_streq(bp_ix.name[e], nm)) continue;
     int r = -1, call = bp_ix.call[e];
-    if (iter_param_hash_mode(c, call, 0, &r, used_ty) == 1 && r >= 0) {
-      if (used_ty) *used_ty = 1;
-      if (ty_is_hash(infer_type(c, r))) return r;
-    }
-    /* (a Hash's each with one parameter binds it the pair) */
     const char *cn = nt_str(c->nt, call, "name");
     int blk = nt_ref(c->nt, call, "block");
+    char ibuf[64];
+    const char *ecn = (nt_ref(c->nt, call, "receiver") < 0 && cn && pivs_enum_iter(cn, ibuf, sizeof ibuf)) ? ibuf : cn;
+    if (iter_param_hash_mode(c, call, 0, &r, used_ty) == 1 && r >= 0) {
+      int pair_param = (ecn && (sp_streq(ecn, "each_with_index") || sp_streq(ecn, "each_with_object"))) ||
+                       blk < 0 || !block_param_name(c, blk, 1);
+      if (pair_param) {
+        if (used_ty) *used_ty = 1;
+        if (ty_is_hash(infer_type(c, r))) return r;
+      }
+    }
+    /* (a Hash's each with one parameter binds it the pair) */
     r = nt_ref(c->nt, call, "receiver");
     if (is_each_or_pair(cn) && r >= 0 && blk >= 0 && !block_param_name(c, blk, 1) &&
         ty_is_hash(infer_type(c, r))) {
@@ -19811,7 +19818,7 @@ static void container_block_param_iter_literals(Compiler *c, Scope *sc, const ch
     if (mode == 2) {
       if (r >= 0) container_literals(c, r, out, depth + 1);
       else container_reopen_self_literals(c, comp_scope_of(c, pairs[2 * i]), out, depth + 1);
-    } else if (mode == 1) {
+    } else if (mode == 1 || mode == 3) {
       if (r >= 0) container_elem_literals(c, r, out, depth + 1);
       else {
         ContainerLiterals outer = cl_sub_open(out, 1, 0);
@@ -19979,7 +19986,7 @@ static int widen_iter_param_hashes(Compiler *c, Scope *sc, const char *nm, TyKin
                    : widen_reopen_self_hashes(c, comp_scope_of(c, pairs[2 * i]), hk, hv, depth + 1);
       continue;
     }
-    if (mode != 1) continue;
+    if (mode != 1 && mode != 3) continue;
     ContainerLiterals lits = { .builders = 1, .or_writes = 1 };
     int used_self = 0;
     if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "block") < 0) {

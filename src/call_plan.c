@@ -13897,10 +13897,11 @@ static int class_value_vis_counts(Compiler *c, int id, int k, const char *qm, co
   LoadPoint p = elab_point_of(c, id);
   int vis = p.region >= 0 ? elab_method_vis_at(c, k, qm, 1, p) : -1;
   if (vis < 0 && !elab_method_vis_varies(c, qm)) vis = pr->vis;
-  /* (a subclass's own word is no version: the visibility over the whole of the window the reader runs in) */
+  /* (a subclass's own word, in a class with no def of the name, is no version: the visibility over the whole of the
+     window the reader runs in) */
   ElabWindow w;
   if (vis < 0 && elab_call_window(c, id, &w) == ELAB_YES) vis = elab_cmethod_vis_over(c, k, qm, &w);
-  for (int i = 0, nv = vis < 0 && !elab_vis_word_on_chain(c, k, 1, qm) ? elab_chain_versions(c, k, 1, qm, vs, VER_MAX_ARMS) : 0, v; i < nv; i++) {
+  for (int i = 0, nv = vis < 0 && !elab_vis_word_on_chain(c, k, 1, qm, 1) ? elab_chain_versions(c, k, 1, qm, vs, VER_MAX_ARMS) : 0, v; i < nv; i++) {
     v = vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE ? -1 : elab_version_vis(c, &vs[i]);
     if (v < 0 || (i && v != vis)) { vis = -1; break; }
     vis = v;
@@ -31509,7 +31510,7 @@ int cplan_module_call_on_class(Compiler *c, int id) {
    asked of every class of the program meets mostly such classes. */
 static int one_visibility_on_chain(Compiler *c, int ci, int sg, const char *name) {
   int first = 0, body = 0, late = 0;
-  if (elab_method_vis_unplaced(c, name) || elab_vis_word_on_chain(c, ci, sg, name)) return 0;
+  if (elab_method_vis_unplaced(c, name) || elab_vis_word_on_chain(c, ci, sg, name, 0)) return 0;
   int n = ver_chain_count(c, ci, sg, name, &first, &body, &late);
   return n == 0 || (n == 1 && first && !body && late != 2);
 }

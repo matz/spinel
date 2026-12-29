@@ -15089,18 +15089,26 @@ int elab_method_vis_varies(Compiler *c, const char *name) {
 
 static int lr_ancestry_owners(Compiler *c, int cls, int *out, int cap, int mod);
 /* See analyze.h. */
-int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name) {
+int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name, int inherited_only) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded) return 1;
   const LrVers *x = lr_vers(r, name);
   int owners[64], no = -2;
   for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
     const LrHist *h = &r->hist[i];
-    int word = 0;
-    for (int j = 0; j < h->n && !word; j++) word = h->v[j].kind == LR_VIS;
-    if (!word || (h->b && !sg)) continue;
+    int word = 0, def = 0;
+    for (int j = 0; j < h->n; j++) {
+      if (h->v[j].kind == LR_VIS) word = 1;
+      else if (h->v[j].kind <= LR_COPY) def = 1;
+      if (inherited_only ? def : word) break;
+    }
+    if (!word || (inherited_only && def) || (h->b && !sg)) continue;
     if (no == -2) no = lr_ancestry_owners(c, cls, owners, 64, 0);
-    if (no < 0 || !h->b != !sg) return 1;   /* (a module's instance word, which a class it extends has on its own side) */
+    /* (a module's instance word, which a class it extends has on its own side; no class value is an instance of a
+       plain class of the program) */
+    if (inherited_only && sg && !h->b && h->a >= 0 && h->a < c->nclasses && !comp_class_is_module(c, &c->classes[h->a]) &&
+        !is_builtin_class_name(c->classes[h->a].name)) continue;
+    if (no < 0 || !h->b != !sg) return 1;
     for (int k = 0; k < no; k++) if (owners[k] == h->a) return 1;
   }
   return 0;

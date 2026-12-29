@@ -1454,6 +1454,7 @@ void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s) {
    of the arm's statement; nothing for a name Module does not have. */
 void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b) {
   if (!cplan_class_value_answers(c, id, nt_ref(c->nt, id, "receiver"), name) || poly_class_reflect_arm(c, id, name, NULL)) return;
+  if (sp_streq(name, "freeze") && nt_ref(c->nt, id, "arguments") < 0) return;   /* (emit_poly_obj_default_own_guard serves it) */
   /* (a record class's own members or keyword_init? is no Module method: the
      class arm ahead took a record class, and any other class value answers
      the program's method, as in CRuby) */
@@ -1758,8 +1759,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   int is_lengthlike = ps->lengthlike, is_empty = ps->empty, is_class_named = ps->class_named;
   int is_class_reflect = ps->class_reflect, is_ostruct = ps->ostruct, is_poly_to_a = ps->poly_to_a;
   int is_io_rewind = ps->io_rewind;
-  int sci = comp_core_class(c, CORE_STRING);
+  int sci = comp_core_class(c, CORE_STRING), yci = comp_core_class(c, CORE_SYMBOL);
   int str_reopen_owns = sci >= 0 && cplan_has_method(c, id, sci, name, 0);
+  int sym_reopen_owns = yci >= 0 && cplan_has_method(c, id, yci, name, 0);
   /* When the dispatch result feeds a poly context, tr is sp_RbVal, so the
      length-like answer is boxed */
   /* ...and an oint result slot (plan_slot_oint) takes it lifted */
@@ -1768,7 +1770,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   const char *bclose = (ret == TY_POLY || lso) ? ")" : "";
   const char *ebopen = (ret == TY_POLY) ? "sp_box_bool(" : "";
   const char *ebclose = (ret == TY_POLY) ? ")" : "";
-  /* string/symbol-tagged poly values answer length/size directly */
+  /* string/symbol-tagged poly values answer length/size directly, one whose
+     reopening has the name in its arm below */
   if (is_lengthlike) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_LEN, -1, TY_UNKNOWN, PC_SAME);
     if (pop == P0_COUNT) {
@@ -1786,7 +1789,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
         buf_printf(b, ") _t%d = %ssp_poly_count(_t%d)%s; else ", tr, bopen, tv, bclose);
       }
     } else {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %ssp_str_length(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ", tv, tr, bopen, tv, bclose);
+      if (!sym_reopen_owns)
+        buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %ssp_str_length(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ", tv, tr, bopen, tv, bclose);
       if (!str_reopen_owns) {
         buf_puts(b, "if (");
         emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
@@ -1823,7 +1827,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
       buf_printf(b, ") _t%d = %ssp_str_length(sp_rbval_string_bytes(_t%d)) == 0%s; else ", tr, ebopen, tv, ebclose);
     }
-    buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %sstrlen(sp_sym_to_s((sp_sym)_t%d.v.i)) == 0%s; else ", tv, tr, ebopen, tv, ebclose);
+    if (!sym_reopen_owns)
+      buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %sstrlen(sp_sym_to_s((sp_sym)_t%d.v.i)) == 0%s; else ", tv, tr, ebopen, tv, ebclose);
   }
   /* a class-tagged poly value answers its name: `Base.subclasses` and
      `#ancestors` hand back boxed classes, so `.map { |c| c.name }` reaches
@@ -3923,7 +3928,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
     char kwpos[40] = "1";
     if (stk >= 0) {
       if (kwall >= 0) snprintf(kwpos, sizeof kwpos, "(_t%d->len > 0 ? 2 : 3)", kwall);
-      else strcpy(kwpos, "2");
+      else memcpy(kwpos, "2", 2);
     }
     called = emit_poly_callable_spread_prearm(c, id, name, splat_a, atmp, atmp_ty, T->atmp_h,
                                               stk >= 0 ? stk : atmp[splat_a], kwpos, blk_tmp2, tv, tr, ret, b);
@@ -4788,11 +4793,13 @@ static void emit_poly_cases_strftime(Compiler *c, const PolySpecialsN *ps,
 
 static void emit_poly_cases_pred(Compiler *c, int id, const PolyTemps *T, const PolyKw *kw, Buf *b) {
   poly_obs_builtin(PB_PRED_N);
+  buf_puts(b, " default:");
+  if (emit_poly_root_default_kw(c, id, nt_ref(c->nt, id, "receiver"), nt_str(c->nt, id, "name"), T, kw, T->tr, b) == 2) return;
   char tvref[24]; snprintf(tvref, sizeof tvref, "_t%d", T->tv);
   Buf ab = {0}, hb = {0};
   int held = poly_case_arg_boxed(c, T, kw, 0, &ab, &hb);
   const char *argref = ab.p ? ab.p : "sp_box_nil()";
-  buf_printf(b, " default:%s _t%d = ", hb.p ? hb.p : "", T->tr);
+  buf_printf(b, "%s _t%d = ", hb.p ? hb.p : "", T->tr);
   if (T->ret == TY_POLY) { buf_puts(b, "sp_box_bool("); emit_poly_pred_value(c, id, tvref, argref, b); buf_puts(b, ")"); }
   else emit_poly_pred_value(c, id, tvref, argref, b);
   buf_puts(b, held ? "; } break;" : "; break;");
@@ -5566,10 +5573,11 @@ int poly_redispatch_kind(Compiler *c, int id, const char *name, int argc) {
     PRD_NOBLK1   = 1 << 2, /* each_cons..repeated_permutation: block < 0, argc == 1, !user */
     PRD_BLK1     = 1 << 3, /* zip, each_cons, each_slice, repeated_*: block >= 0, argc == 1, !user */
     PRD_RET_RECV = 1 << 4, /* block >= 0 returns receiver (kind 2) */
+    PRD_BLKN     = 1 << 5, /* zip: block >= 0, any argc, !user */
   };
   static const PolyNameArm k_redispatch[] = {
     {"sort_by", 0, NULL, PRD_BLK_ANY}, {"sort", 0, NULL, PRD_BLK0}, {"min", 0, NULL, PRD_BLK0},
-    {"max", 0, NULL, PRD_BLK0}, {"zip", 0, NULL, PRD_BLK1},
+    {"max", 0, NULL, PRD_BLK0}, {"zip", 0, NULL, PRD_BLKN},
     {"combination", 0, NULL, PRD_NOBLK1}, {"permutation", 0, NULL, PRD_NOBLK1},
     {"each_cons", 0, NULL, PRD_NOBLK1 | PRD_BLK1 | PRD_RET_RECV},
     {"each_slice", 0, NULL, PRD_NOBLK1 | PRD_BLK1 | PRD_RET_RECV},
@@ -5581,7 +5589,7 @@ int poly_redispatch_kind(Compiler *c, int id, const char *name, int argc) {
   uint8_t f = ra->flag;
   int need_no_user = (blk >= 0 && argc == 0 && (f & PRD_BLK0)) ||
                      (blk < 0 && argc == 1 && (f & PRD_NOBLK1)) ||
-                     (blk >= 0 && argc == 1 && (f & PRD_BLK1));
+                     (blk >= 0 && argc == 1 && (f & PRD_BLK1)) || (blk >= 0 && (f & PRD_BLKN));
   if (!(blk >= 0 && (f & PRD_BLK_ANY)) && !(need_no_user && !user_defines_or_reads(c, name)))
     return 0;
   return (blk >= 0 && (f & PRD_RET_RECV)) ? 2 : 1;

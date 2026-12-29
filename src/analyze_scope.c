@@ -8041,16 +8041,27 @@ static int alias_mixin_may_bind(const NodeTable *nt, const int *par, int id) {
     if (nt_kind(nt, p) == NK_SingletonClassNode) return 1;
   return 0;
 }
+/* Does undef statement id remove method nw or a computed symbol? */
+static int alias_undef_matches(const NodeTable *nt, int id, const char *nw) {
+  int un = 0;
+  const int *uv = nt_arr(nt, id, "names", &un);
+  for (int i = 0; i < un; i++) {
+    const char *nm = an_literal_name(nt, uv[i]);
+    if (!nm || sp_streq(nm, nw)) return 1;
+  }
+  return 0;
+}
 /* Is statement s other than the one event that may bind the class method nw?
-   A def, an alias or a definer of the name (or of a name the scan can't
-   read) anywhere, an undef, or a mixin that may bring the name. */
+   A def, an alias, a definer or an undef of the name (or of a computed name)
+   anywhere, or a mixin that may bring the name. */
 static int alias_other_binding(Compiler *c, int s, const char *nw) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
   for (int id = 0; id < nt->count; id++) {
     if (id == s || ext_def_in_builtins(nt, id)) continue;
     NodeKind k = nt_kind(nt, id);
-    if (k == NK_UndefNode || ct_node_binds(nt, id, nw) || (k == NK_CallNode && alias_mixin_may_bind(nt, par, id))) return 1;
+    if ((k == NK_UndefNode && alias_undef_matches(nt, id, nw)) || ct_node_binds(nt, id, nw) ||
+        (k == NK_CallNode && alias_mixin_may_bind(nt, par, id))) return 1;
   }
   return 0;
 }
@@ -9516,12 +9527,15 @@ static char *ffi_fold_str(Compiler *c, int nid) {
     }
     char *r = sp_xmalloc(total);
     if (!r) { perror("malloc"); exit(1); }
-    r[0] = 0;
+    size_t pos = 0;
     for (int i = 0; i < pn; i++) {
       const char *p = nt_str(nt, parts[i], "content");
       if (!p) p = nt_str(nt, parts[i], "unescaped");
-      strcat(r, p);
+      size_t pl = strlen(p);
+      memcpy(r + pos, p, pl);
+      pos += pl;
     }
+    r[pos] = '\0';
     return r;
   }
   if (k == NK_CallNode) {
@@ -22895,8 +22909,10 @@ static char *bc_canon(const Bc *b, const char *full) {
     const char *f = b->al[i].from;
     size_t fl = strlen(f);
     if (!b->al[i].to || strncmp(full, f, fl) != 0 || (full[fl] && strncmp(full + fl, "::", 2) != 0)) continue;
-    char *r = sp_xmalloc(strlen(b->al[i].to) + strlen(full + fl) + 1);
-    strcpy(r, b->al[i].to); strcat(r, full + fl);
+    size_t tl = strlen(b->al[i].to), rl = strlen(full + fl);
+    char *r = sp_xmalloc(tl + rl + 1);
+    memcpy(r, b->al[i].to, tl);
+    memcpy(r + tl, full + fl, rl + 1);
     return r;
   }
   return NULL;

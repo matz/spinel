@@ -774,7 +774,7 @@ static void emit_float(int id, double val) {
   for (char *p = buf; *p; p++) if (*p == ',') *p = '.';
   if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E')) {
     size_t l = strlen(buf);
-    if (l + 3 < sizeof(buf)) strcat(buf, ".0");
+    if (l + 3 < sizeof(buf)) memcpy(buf + l, ".0", 3);
   }
   nt_put_content(out_nt, id, buf);
 }
@@ -4676,7 +4676,7 @@ static int sp_load_find(SpLoadGraph *g, int from, int rel, const char *path, cha
   if (rel) {
     sp_load_rel_path(g, from, path, found, cap);
     size_t fl = strlen(found);
-    if (fl < cap - 4 && (fl < 3 || strcmp(found + fl - 3, ".rb") != 0)) strcat(found, ".rb");
+    if (cap >= 4 && fl < cap - 4 && (fl < 3 || strcmp(found + fl - 3, ".rb") != 0)) memcpy(found + fl, ".rb", 4);
     return sp_lib_file(found);
   }
   char lib_name[256];
@@ -6054,7 +6054,7 @@ static int sp_beside_file(SpLoadGraph *g, int from, const char *path) {
   char found[1024];
   sp_load_rel_path(g, from, path, found, sizeof found);
   size_t fl = strlen(found);
-  if (fl < sizeof found - 4 && (fl < 3 || strcmp(found + fl - 3, ".rb") != 0)) strcat(found, ".rb");
+  if (fl < sizeof found - 4 && (fl < 3 || strcmp(found + fl - 3, ".rb") != 0)) memcpy(found + fl, ".rb", 4);
   return sp_lib_file(found);
 }
 
@@ -7556,6 +7556,157 @@ static void sp_entry_data_attach(SpGraphFile *r, size_t n, const char *path) {
   r->has_data_src = 1;
 }
 
+/* ---- the files a glob of the source tree requires ----
+ *
+ * `Dir[File.expand_path("versions/*.rb", __dir__)].sort.each { |f| require_relative f }`
+ * as a statement of a file's top level: a program loads the files that are
+ * there when it is compiled, so the statement is read as their requires, in
+ * the order of their names, which is the order both Dir and sort give them.
+ * A glob of one `*`, in the last segment of a path under the file's own
+ * directory (`__dir__`, `__FILE__`) that the evaluator knows; any other, or
+ * one that names no file, is left to the run. */
+
+/* The file's directory while such a path is evaluated: a path that does not
+   begin with it is a place of the machine, which the compiler does not read */
+#define SP_GLOB_DIR "/\001"
+
+/* The one plain argument of `n`, which has no block, else NULL */
+static pm_node_t *sp_one_arg(const pm_call_node_t *n) {
+  if (n->block || !n->arguments || n->arguments->arguments.size != 1) return NULL;
+  pm_node_t *a = n->arguments->arguments.nodes[0];
+  return PM_NODE_TYPE(a) == PM_SPLAT_NODE || PM_NODE_TYPE(a) == PM_KEYWORD_HASH_NODE ? NULL : a;
+}
+
+/* The glob of statement `stmt` when it is such a loop, and in *req the
+   require of its block; else NULL */
+static pm_node_t *sp_glob_loop(const pm_parser_t *pp, const pm_node_t *stmt, const pm_call_node_t **req) {
+  if (PM_NODE_TYPE(stmt) != PM_CALL_NODE) return NULL;
+  const pm_call_node_t *each = (const pm_call_node_t *)stmt;
+  if (!sp_pm_name_is(pp, each->name, "each") || each->arguments || !each->block || !each->receiver ||
+      PM_NODE_TYPE(each->block) != PM_BLOCK_NODE || PM_NODE_TYPE(each->receiver) != PM_CALL_NODE) return NULL;
+  const pm_call_node_t *l = (const pm_call_node_t *)each->receiver;
+  if (sp_pm_name_is(pp, l->name, "sort") && !l->arguments && !l->block && l->receiver && PM_NODE_TYPE(l->receiver) == PM_CALL_NODE)
+    l = (const pm_call_node_t *)l->receiver;
+  const pm_node_t *d = l->receiver;
+  if (!d || !(sp_pm_name_is(pp, l->name, "[]") || sp_pm_name_is(pp, l->name, "glob"))) return NULL;
+  pm_constant_id_t did = PM_NODE_TYPE(d) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)d)->name
+                       : PM_NODE_TYPE(d) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)d)->parent
+                         ? ((const pm_constant_path_node_t *)d)->name : 0;
+  if (!did || !sp_pm_name_is(pp, did, "Dir")) return NULL;
+  /* the block: one parameter, and the require of it alone */
+  const pm_block_node_t *bk = (const pm_block_node_t *)each->block;
+  if (!bk->parameters || PM_NODE_TYPE(bk->parameters) != PM_BLOCK_PARAMETERS_NODE || !bk->body ||
+      PM_NODE_TYPE(bk->body) != PM_STATEMENTS_NODE || ((const pm_statements_node_t *)bk->body)->body.size != 1) return NULL;
+  const pm_block_parameters_node_t *bp = (const pm_block_parameters_node_t *)bk->parameters;
+  const pm_parameters_node_t *pa = bp->parameters;
+  const pm_node_t *r = ((const pm_statements_node_t *)bk->body)->body.nodes[0];
+  if (!pa || bp->locals.size || pa->requireds.size != 1 || pa->optionals.size || pa->rest || pa->posts.size ||
+      pa->keywords.size || pa->keyword_rest || pa->block || PM_NODE_TYPE(pa->requireds.nodes[0]) != PM_REQUIRED_PARAMETER_NODE ||
+      PM_NODE_TYPE(r) != PM_CALL_NODE) return NULL;
+  const pm_call_node_t *q = (const pm_call_node_t *)r;
+  const pm_node_t *a = sp_one_arg(q);
+  if (q->receiver || !a || PM_NODE_TYPE(a) != PM_LOCAL_VARIABLE_READ_NODE ||
+      ((const pm_local_variable_read_node_t *)a)->name != ((const pm_required_parameter_node_t *)pa->requireds.nodes[0])->name ||
+      !(sp_pm_name_is(pp, q->name, "require") || sp_pm_name_is(pp, q->name, "require_relative"))) return NULL;
+  *req = q;
+  return sp_one_arg(l);
+}
+
+/* The files the glob `pat` (an absolute path) names, sorted; 0 for none or
+   a glob of another form */
+static int sp_glob_files(char *pat, char ***out) {
+  char *seg = strrchr(pat, '/'), *star = strchr(pat, '*');
+  if (pat[0] != '/' || !star || star < seg || strchr(star + 1, '*') || strpbrk(pat, "?[]{}\\")) return 0;
+  *seg++ = 0;
+  *star++ = 0;
+  size_t pl = strlen(seg), sl = strlen(star);
+  if (sl < 3 || strcmp(star + sl - 3, ".rb") != 0) return 0;
+  DIR *d = opendir(*pat ? pat : "/");
+  struct dirent *de;
+  int n = 0, cap = 0;
+  char **v = NULL;
+  while (d && (de = readdir(d)) != NULL) {
+    size_t l = strlen(de->d_name);
+    if ((!pl && de->d_name[0] == '.') || l < pl + sl || strncmp(de->d_name, seg, pl) != 0 || strcmp(de->d_name + l - sl, star) != 0) continue;
+    size_t need = strlen(pat) + l + 2;
+    char *p = sp_xmalloc(need);
+    snprintf(p, need, "%s/%s", pat, de->d_name);
+    if (!sp_lib_file(p)) { free(p); continue; }
+    v = sp_grow_strs(v, n, &cap, 16);
+    v[n++] = p;
+  }
+  if (d) closedir(d);
+  if (n) qsort(v, (size_t)n, sizeof *v, sp_names_cmp);
+  *out = v;
+  return n;
+}
+
+/* Call `q` of the string `path`, at `loc` */
+static pm_node_t *sp_syn_require(pm_parser_t *pp, const pm_call_node_t *q, pm_location_t loc, const char *path) {
+  pm_arguments_node_t *a = sp_xcalloc(1, sizeof *a);
+  a->base.type = PM_ARGUMENTS_NODE;
+  a->base.node_id = ++pp->node_id;
+  a->base.location = loc;
+  pm_node_list_append(&a->arguments, sp_syn_str(pp, loc, path, strlen(path)));
+  pm_call_node_t *n = sp_xcalloc(1, sizeof *n);
+  n->base.type = PM_CALL_NODE;
+  n->base.flags = q->base.flags;
+  n->base.node_id = ++pp->node_id;
+  n->base.location = loc;
+  n->message_loc = q->message_loc;
+  n->name = q->name;
+  n->arguments = a;
+  return (pm_node_t *)n;
+}
+
+/* The top level of file `f`, just parsed, with each such loop replaced */
+static void sp_expand_glob_requires(const SpLoadGraph *g, int f, SpSrcFile *src) {
+  pm_statements_node_t *top = src->root ? ((pm_program_node_t *)src->root)->statements : NULL;
+  for (size_t i = 0; top && i < top->body.size; i++) {
+    const pm_call_node_t *q = NULL;
+    pm_node_t *stmt = top->body.nodes[i], *glob = sp_glob_loop(&src->parser, stmt, &q);
+    if (!glob) continue;
+    char *dir = sp_req_dir(g, f), pat[1024], **v = NULL;
+    const size_t mark = strlen(SP_GLOB_DIR);
+    PevCtx ev;
+    memset(&ev, 0, sizeof ev);
+    ev.parser = &src->parser;
+    ev.dir = SP_GLOB_DIR;
+    Mv p;
+    int n = 0;
+    if (pev_eval(&ev, glob, &p) && p.k == MV_STR && strncmp(p.s, SP_GLOB_DIR "/", mark + 1) == 0 &&
+        strlen(dir) + strlen(p.s + mark) < sizeof pat) {
+      snprintf(pat, sizeof pat, "%s%s", dir, p.s + mark);
+      sp_normalize_dots(pat);
+      n = sp_glob_files(pat, &v);
+    }
+    free(dir);
+    /* (the entry file is no feature yet: the loop would run it again) */
+    int entry = 0;
+    for (int k = 0; k < n && !entry; k++) {
+      char *real = sp_canonical_path(v[k]);
+      entry = real && strcmp(real, g->file[0]) == 0;
+      free(real);
+    }
+    if (n && !entry) {
+      pm_location_t loc = stmt->location;
+      for (int k = 0; k < n; k++) pm_node_list_append(&top->body, sp_syn_require(&src->parser, q, loc, v[k]));
+      /* the new ones, at the end, to the loop's place */
+      size_t old = top->body.size - (size_t)n;
+      pm_node_t **made = sp_xmalloc(sizeof *made * (size_t)n);
+      memcpy(made, top->body.nodes + old, sizeof *made * (size_t)n);
+      memmove(top->body.nodes + i + (size_t)n, top->body.nodes + i + 1, sizeof *made * (old - i - 1));
+      memcpy(top->body.nodes + i, made, sizeof *made * (size_t)n);
+      top->body.size--;
+      free(made);
+      pm_node_destroy(&src->parser, stmt);
+      i += (size_t)n - 1;
+    }
+    for (int k = 0; k < n; k++) free(v[k]);
+    free(v);
+  }
+}
+
 /* file `f` of graph `g` read and parsed, before any
    file is flattened: its requires resolved (each target file a file of the
    graph, read in its turn) and the names it uses added to `facts`. 0 when it
@@ -7595,6 +7746,7 @@ static int sp_graph_read(SpLoadGraph *g, int f, const char *source_file, SpNames
     sp_report_parse_errors(&r->src.parser, r->src.shown ? r->src.shown : path);
     return 0;
   }
+  if (tier == SP_LIB_NONE || tier == SP_LIB_ROOT) sp_expand_glob_requires(g, f, &r->src);
   if (!f && r->src.parser.data_loc.start) sp_entry_data_attach(r, tlen, path);
   sp_src_file_fsl(&r->src);   /* (its pragma's warning; every literal is frozen) */
   if (sp_load_tier(g, f) == SP_LIB_NONE && !(*sp_load_flags(g, f) & SP_FILE_BUILTIN))
@@ -8239,13 +8391,19 @@ static char *sp_au_reg_name(const SpGraphSite *st) {
     if (!abs && *full && PM_NODE_TYPE(path) == PM_CONSTANT_PATH_NODE) { free(full); return NULL; }
     char *t = sp_const_path_text(path);
     if (!t) { free(full); return NULL; }
-    char *nx = sp_xmalloc(strlen(full) + strlen(t) + 3);
-    sprintf(nx, "%s%s%s", abs ? "" : full, !abs && *full ? "::" : "", t);
+    size_t fl = abs ? 0 : strlen(full), sl = fl ? 2 : 0, tl = strlen(t);
+    char *nx = sp_xmalloc(fl + sl + tl + 1);
+    if (fl) memcpy(nx, full, fl);
+    if (sl) { nx[fl] = ':'; nx[fl + 1] = ':'; }
+    memcpy(nx + fl + sl, t, tl + 1);
     free(full); free(t);
     full = nx;
   }
-  char *nx = sp_xmalloc(strlen(full) + strlen(st->au_name) + 3);
-  sprintf(nx, "%s%s%s", full, *full ? "::" : "", st->au_name);
+  size_t fl = strlen(full), sl = fl ? 2 : 0, al = strlen(st->au_name);
+  char *nx = sp_xmalloc(fl + sl + al + 1);
+  if (fl) memcpy(nx, full, fl);
+  if (sl) { nx[fl] = ':'; nx[fl + 1] = ':'; }
+  memcpy(nx + fl + sl, st->au_name, al + 1);
   free(full);
   return nx;
 }

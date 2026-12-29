@@ -1655,6 +1655,7 @@ typedef struct {
   struct CplanMemo *cplan_memo;   /* the call plans kept per node where the node is read as itself, and the storage the plans handed out point into (call_plan.c), made on first use */
   struct SendOwners *send_owners; int nsend_owners, csend_owners;   /* per send name, the builtin classes the tables give as answering it (cplan_send_split_owners) */
   void *both_names;   /* the names defined in a builtin class or a module and in Object or Kernel too (root_name_both) */
+  void *guard_names;  /* the names a guard class's reopening defines (mo_guard_class: Regexp, Rational and the like), which Object's method may hold */
   struct RootKinds *root_kinds; int nroot_kinds, croot_kinds;   /* per name, the kinds of value a split default gives the root method (root_kinds_at) */
   struct RootAhead *root_ahead; int nroot_ahead, croot_ahead;   /* per name, the classes a builtin answers it for ahead of Object's (cplan_root_default) */
   unsigned long long (*cls_bk_sub)[CLS_BK_WORDS]; unsigned char *cls_bk_sub_ok;   /* per builtin class, the mask of it and the classes below it, made on first ask (cls_bk_subtree) */
@@ -2789,7 +2790,7 @@ int comp_lvw_first_valued(Compiler *c, int scope_idx, const char *name);
 int comp_lvw_next_valued(Compiler *c, int w, int scope_idx, const char *name);
 /* Can the subtree at id write ivar `iv` of class cls's object: a write of
    it, a self call whose method may, or anything else that runs code
-   (codegen_util.c) */
+   (order_plan.c) */
 int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth);
 /* Every instance variable a node or subtree may write: each name
    the node (subtree) may write is handed to `add`, which answers nonzero to
@@ -3850,6 +3851,12 @@ int        comp_is_own_reader(ClassInfo *ci, const char *name);
    #each, is Enumerable's: no method or reader of the program's comes before
    Enumerable in Ruby's lookup order. 0 when the program's answers first. */
 /* id: the call whose name is asked of cid (-1: none) */
+/* A call's mark enum_ver_arm: behind a test of the versions of its name (cplan_enum_version_guard), the call the
+   program's method answers, or Enumerable's, on an object of the one class the test was made for (a receiver typed
+   anew asks again) */
+enum { EVA_OWN = 1, EVA_ENUM };
+#define EVA_MARK(arm, cls) ((arm) + 3 * ((cls) + 1))
+int         comp_enum_ver_arm(const NodeTable *nt, int id, int cls);   /* the EVA_* of call id for class cls, else 0 */
 int        comp_enum_answers_first(Compiler *c, int id, int cid, const char *name);
 int        comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name);
 /* Does call id of `name`, a method an instance of class cid has from Enumerable or Comparable, raise by the word that
@@ -4052,8 +4059,18 @@ int scope_proc_form_of(Compiler *c, int s);
 int scope_uses_ivars(Compiler *c, int mi);
 int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze.c) */
 int an_dead_const_write(int id);   /* the write of one */
-int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (codegen_util.c) */
-int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (codegen_util.c) */
+int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (analyze_util.c) */
+int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (analyze_util.c) */
+int cg_scope_unemitted(Compiler *c, int id);   /* node lies in a def scope that codegen does not emit (analyze_util.c) */
+int cg_static_class_path_pure(Compiler *c, int p);   /* static, already-defined class/module path (analyze_util.c) */
+const char *sp_re_literal_error(const char *src, int len, int flags);   /* re_lit_check.c */
+/* Compile-time builtin/module class-match & ENV.delete block queries (analyze_util.c) */
+int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
+int builtin_reopen_includes_module(Compiler *c, int mod);
+int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv);
+int class_is_builtin_module_reopen(Compiler *c, int cid);
+int class_is_builtin_class_reopen(Compiler *c, int cid);
+int env_delete_block_value(Compiler *c, int v);
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (call_plan.c) */
 int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (call_plan.c) */
 int comp_super_is_class_new(Compiler *c, int id);

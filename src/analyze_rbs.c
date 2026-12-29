@@ -694,9 +694,10 @@ static int class_leaf_check(const VpLeaf *leaf, void *ud) {
       (nt_is_const_ref_kind(nt_kind(nt, leaf->node)))) {
     const char *nm = nt_str(nt, leaf->node, "name");
     if (nm && const_node_class_index(k->c, leaf->node) >= 0) {
-      if (!strstr(k->names, nm) && strlen(k->names) + strlen(nm) + 3 < k->cap) {
-        if (*k->names) strcat(k->names, ", ");
-        strcat(k->names, nm);
+      size_t cur = strlen(k->names), nlen = strlen(nm);
+      if (!strstr(k->names, nm) && cur + nlen + 3 < k->cap) {
+        if (cur) { k->names[cur++] = ','; k->names[cur++] = ' '; }
+        memcpy(k->names + cur, nm, nlen + 1);
       }
       return 0;
     }

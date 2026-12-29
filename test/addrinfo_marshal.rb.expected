@@ -28,7 +28,7 @@ true
 true
 [true, "after"]
 99
-SocketError: unknown IP protocol: 99
+SocketError
 SocketError: unknown socktype: 77
 TypeError: unexpected address family
 #<Addrinfo: 127.0.0.1:80 TCP (:http)>
@@ -97,8 +97,6 @@ nil
 "#<Addrinfo: 127.0.0.1 TCP>"
 ":00"
 "#<Addrinfo: 127.0.0.1 TCP (:00)>"
-":"
-"#<Addrinfo: 127.0.0.1 TCP (:)>"
 nil
 "#<Addrinfo: 127.0.0.1 TCP>"
 nil

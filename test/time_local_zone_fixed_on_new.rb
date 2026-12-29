@@ -3,7 +3,7 @@
 # when the Time was constructed (matching CRuby).
 require "time"
 
-ENV["TZ"] = "US/Eastern"
+ENV["TZ"] = "America/New_York"
 t_local   = Time.local(1999, 12, 31, 19)
 t_mktime  = Time.mktime(1999, 12, 31, 19)
 t_new     = Time.new(1999, 12, 31, 19)

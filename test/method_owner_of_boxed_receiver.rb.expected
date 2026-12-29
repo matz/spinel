@@ -1,0 +1,13 @@
+[Own, Own, :size]
+[Own, Own, :size]
+[Sized, Sized, :size]
+[Reader, Reader, :size]
+[Reader, Reader, :size]
+[Pair, Pair, :size]
+[String, String, :size]
+[Array, Array, :size]
+[Hash, Hash, :size]
+Shown
+Kernel
+String
+NilClass

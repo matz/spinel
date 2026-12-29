@@ -18372,6 +18372,7 @@ static int emit_boxed_hash_face(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   if (!ty_poly_hash_face_name(name) || g_argov.n >= MAX_ARG_OVERRIDE || cls_value_owns_name(c, id, name)) return 0;
+  if (argc > 0 && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"))) return 0;
   /* (the program's == may change the Hash: the walk is over the Hash itself, no general copy) */
   int key = sp_streq(name, "key"), boxed = repr_of(c, id).kind == RK_BOXED;
   if (g_cgp.prim_eq_open && argc == 1 && (key ? boxed : sp_streq(name, "value?") || sp_streq(name, "has_value?")) && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
@@ -18422,7 +18423,10 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;
-  if (literal && (argc || rt != TY_POLY || nt_safe_nav(nt, id))) return 0;
+  int tk_map = argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+               (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"));
+  if (literal && ((argc && !tk_map) || rt != TY_POLY || nt_safe_nav(nt, id))) return 0;
+  if (!literal && argc && !tk_map && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"))) return 0;
   int window = !literal && rt == TY_POLY && argc == 1 && is_each_window(name) &&
                !user_defines_or_reads(c, name) && !cls_value_owns_name(c, id, name);
   const char *op = window ? NULL : poly_enum_op_for(name);
@@ -18446,18 +18450,24 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   }
   const char *value = rb.p ? rb.p : "sp_box_nil()";
   if (window) emit_enum_window_proc(c, name, value, argv[0], proc, &expr);
-  else if (g_spread_blk_arm && argc == 1 && sp_streq(name, "transform_keys")) {
-    buf_printf(&expr, "sp_poly_transform_keys_mapping(%s, ", value);
+  else if (tk_map) {
+    buf_printf(&expr, "sp_poly_transform_keys%s_mapping(%s, ",
+               sp_streq(name, "transform_keys!") ? "_bang" : "", value);
     emit_boxed(c, argv[0], &expr);
     buf_printf(&expr, ", _t%d)", proc);
   }
   /* (a forwarded block that is nil answers the Enumerator the call makes
      without one, `def fa(t, &b) = t.find_all(&b)` called with none) */
   else if (!literal && rt == TY_POLY && !nt_safe_nav(nt, id) && enum_proc_blockless_enum(name) &&
-           an_fwd_block_may_be_nil(c, id))
-    buf_printf(&expr, "_t%d ? sp_poly_enum_proc(%s, %s, _t%d) : ({ sp_Enumerator *_be = sp_poly_blockless_enum(%s, \"%s\", 1); "
-                      "_be->meth = SPL(\"%s\"); sp_box_nullable_obj((void *)_be, SP_BUILTIN_ENUMERATOR); })",
-               proc, value, op, proc, value, name, name);
+           an_fwd_block_may_be_nil(c, id)) {
+    if (an_blockless_bang_enum_name(name))
+      buf_printf(&expr, "_t%d ? sp_poly_enum_proc(%s, %s, _t%d) : sp_box_nullable_obj((void *)sp_enum_bang_new(%s, SPL(\"%s\")), SP_BUILTIN_ENUMERATOR)",
+                 proc, value, op, proc, value, name);
+    else
+      buf_printf(&expr, "_t%d ? sp_poly_enum_proc(%s, %s, _t%d) : ({ sp_Enumerator *_be = sp_poly_blockless_enum(%s, \"%s\", 1); "
+                        "_be->meth = SPL(\"%s\"); sp_box_nullable_obj((void *)_be, SP_BUILTIN_ENUMERATOR); })",
+                 proc, value, op, proc, value, name, name);
+  }
   else buf_printf(&expr, "sp_poly_enum_proc(%s, %s, _t%d)", value, op, proc);
   buf_puts(&expr, "; })");
   free(rb.p);
@@ -19883,9 +19893,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     int value_gap = cplan_missing_value_method(c, id, grt, name);
     /* (a Random asked for a method its reopening adds later has none here) */
     int random_later = grt == TY_RANDOM && name && !builtin_method_known("Random", name) && !builtin_object_method_known(name) &&
-                       comp_core_class(c, CORE_RANDOM) >= 0 && runs_before_each_def(c, id, comp_core_class(c, CORE_RANDOM), name) &&
-                       /* (a splat or keywords beside a block operand are not staged ahead of it below) */
-                       (nt_call_block_arg(nt, id) < 0 || !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS));
+                       comp_core_class(c, CORE_RANDOM) >= 0 && runs_before_each_def(c, id, comp_core_class(c, CORE_RANDOM), name);
     if (random_later || grt == TY_POLY || grt == TY_NIL || grt == TY_INT || grt == TY_UNKNOWN || value_gap ||
         /* (a call of a method that only raises: this one is never made) */
         grt == TY_VOID ||
@@ -19988,7 +19996,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       else if (g_gate_raise) {
         Buf bo = {0};
         /* (a block argument that runs code, `x.nothing(2, &made)`, runs ahead of the raise) */
-        if (random_later || (nm && recv >= 0 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)))
+        if (nm && recv >= 0 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING))
           gap_block_arg(c, id, &bo);
         if (bo.p && !random_later) emit_miss_after_block_arg(c, recv, nm, argc, argv, bo.p, dflt, b);
         else if (bo.p) emit_miss_after_block(c, id, recv, nm, argc, argv, bo.p, dflt, b);
@@ -20432,35 +20440,7 @@ static int text_is_raise_token(const char *txt) {
   return emitted_no_method(txt) || strncmp(txt, "sp_raise_cls(", 13) == 0;
 }
 
-/* Is this call a reader the emitter lowers to a plain field read -- an
-   attr_reader or Struct member on a statically typed user object, with no
-   `def` of the name winning over it? The same test the reader arm makes, so a
-   call this answers for really is `(recv)->iv_x`. */
-int call_is_field_read(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
-  TyKind rt = repr_as_ty(c, recv);
-  if (!ty_is_object(rt)) return 0;
-  int cid = ty_object_class(rt);
-  if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_native_class) return 0;
-  MethodLookup ml = { .def_class = -1 };
-  if (!call_attr_target(c, id, cid, nm, 0, &ml)) return 0;
-  /* a read that dispatches on the runtime class is a call */
-  if (!comp_ty_value_obj(c, rt) && reader_override_ty(c, id, cid, nm) != TY_UNKNOWN) return 0;
-  return 1;
-}
-
-/* Emission can also read a node from a previously bound temp. */
-int subtree_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = { .ran = view_ran_first };
-  return order_pure_walk(c, id, &w);
-}
-int subtree_code_is_pure_read(Compiler *c, int id) {
-  OrderWalk w = {0};
-  return order_pure_walk(c, id, &w);
-}
+/* call_is_field_read, subtree_is_pure_read, and subtree_code_is_pure_read are defined in order_plan.c. */
 static int plain_is_attr_call(const char *nm) {
   return is_attr_name(nm);
 }

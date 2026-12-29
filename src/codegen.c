@@ -7497,6 +7497,11 @@ static int sg_delegate_scope(Compiler *c, Scope *s) {
   }
   if (pm < 0 && (pm = scope_unspliced_fn(c, an_mixin_behind(c, s))) >= 0 && !scope_written(c, &c->scopes[pm])) pm = -1;
   if (pm < 0 || pm >= c->nscopes) return -1;
+  /* (a yielding method of the class's behind one that takes its block as a proc: that method's proc form) */
+  if (c->scopes[pm].yields && s->blk_param && s->blk_param[0] && !s->yields) {
+    int pf = scope_unspliced_fn(c, pm);
+    if (pf >= 0 && scope_written(c, &c->scopes[pf])) pm = pf;
+  }
   /* (a proc form no call runs, as its method takes the block as a proc itself: that method) */
   if (c->scopes[pm].is_proc_form && !proc_form_live(c, pm)) {
     int src = proc_form_source(c, pm);

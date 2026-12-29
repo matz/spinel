@@ -46193,6 +46193,12 @@ static NtWalkAction reads_implicit_block(const NodeTable *nt, int id, int depth,
   return an_reads_implicit_block(nt, id) ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 
+/* Is yielding method s an object's own that its class's method stands behind (`def o.each` over Bag#each)? The check at
+   its entry, which runs the class's until the def has run, is in its function and in no call spliced in. */
+static int an_checked_singleton_yielder(Compiler *c, const Scope *s) {
+  return s->class_id >= 0 && !s->is_cmethod && !s->is_proc_form && c->classes[s->class_id].is_singleton_of &&
+         !c->classes[s->class_id].is_value_type && (sg_override_parent(c, s) || an_enum_stream_behind(c, s) >= 0);
+}
 /* The lowering of yielding methods into functions taking their block as a
    proc, out of an_phase_procs so it can run again once the types it reads
    have settled (an_phase_method_backstops can still widen a receiver to
@@ -46285,7 +46291,7 @@ static int an_lower_yielders(Compiler *c) {
        have: the splice named the frame's `_h` where none was declared. As a
        function of its own it has one. */
     int ret_proc = !self_rec && !thread_yld && !blk_value_use && scope_creates_returning_proc(c, mi);
-    if (!self_rec && !thread_yld && !blk_value_use && !ret_proc) continue;
+    if (!self_rec && !thread_yld && !blk_value_use && !ret_proc && !an_checked_singleton_yielder(c, m)) continue;
     m->is_lowered_yield = 1;
     m->lowered_lifted_yield = thread_yld;
     int ret_untyped = ty_is_unknown_or_void(m->ret);

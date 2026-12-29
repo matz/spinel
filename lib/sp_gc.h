@@ -391,6 +391,7 @@ extern unsigned sp_gc_mark_gen;
 extern void (*sp_gc_obj_retune_hook)(size_t before);
 extern size_t sp_gc_bytes;
 extern size_t sp_gc_old_bytes;
+extern size_t sp_gc_alloc_full_count;
 extern int sp_gc_cycle;
 /* SPINEL_GC_STATS=1 (report in sp_alloc.c): how many collections ran and what
    they cost. A program whose GC share of CPU climbs with concurrency looks
@@ -636,6 +637,7 @@ static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*
 static inline void *sp_slab_alloc_obj_off(size_t need, void (*fin)(void *), void (*scn)(void *)) {
   sp_gc_hdr *h = (sp_gc_hdr *)sp_slab_alloc_off(need);
   h->finalize = fin; h->scan = scn; h->size = need;
+  SP_GC_CTR_ADD(sp_gc_alloc_full_count, 1);
   return h;
 }
 static inline void sp_slab_epoch_flip_off(void) { sp_slab_epoch = sp_slab_epoch + 1; }
@@ -726,6 +728,7 @@ extern SP_TLS int sp_sig_fault_unsafe;
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
 long long sp_gc_live_objects(void);   /* GC.stat's heap_live_slots: the objects the heap holds (sp_gc.c) */   /* GC.start's: the next collection is a full one (sp_alloc.c) */
+long long sp_gc_total_allocated_objects(void);   /* GC.stat's total_allocated_objects: cumulative GC allocations (sp_slab.c) */
 #ifdef SP_THREADS
 /* Sweep one worker's young list on that worker (see sp_gc.c). Survivors come
    back as a local list for the collector to splice into the old heap. */

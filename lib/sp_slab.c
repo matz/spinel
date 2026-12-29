@@ -196,7 +196,17 @@ typedef struct sp_slab_arena {
   sp_slab_chunk ch[SP_SLAB_NCHUNK];   /* ch[0] is this table itself, never carved */
 } sp_slab_arena;
 
+/* The allocation count of a worker (GC.stat's total_allocated_objects),
+   8-aligned for the threaded build's 64-bit atomics: on 32-bit x86 the ABI
+   aligns a uint64_t in a struct to 4, as for sp_bm_aword below. */
+#if defined(SP_THREADS) && SP_ATOMICS_BUILTIN
+typedef uint64_t sp_slab_count __attribute__((aligned(8)));
+#else
+typedef uint64_t sp_slab_count;
+#endif
+
 typedef struct {
+  sp_slab_count alloc_count;   /* objects this worker allocated, since start-up (first, so 8-aligned) */
   sp_slab_chunk *cur[SP_SLAB_NCLS];
   sp_slab_chunk *avail[SP_SLAB_NCLS];
   /* The allocation cache, per class: a word of the current chunk with its
@@ -225,8 +235,10 @@ typedef struct {
   long taken;        /* chunks this worker started allocating into since the last release */
   int taken_cls[SP_SLAB_NCLS];   /* the same, per class: what each class will need again next cycle */
   int sweeping;      /* a sweep of this worker's chunks is running (the release waits it out) */
-  char _pad[64 - ((19 * SP_SLAB_NCLS * sizeof(void *) + SP_SLAB_NCLS * (sizeof(uint64_t) + sizeof(int)) + sizeof(void *) + sizeof(long) + sizeof(int)) % 64)];
+  char _pad[64 - ((16 * SP_SLAB_NCLS * sizeof(void *) + SP_SLAB_NCLS * (sizeof(uint64_t) + sizeof(int)) + sizeof(void *) + sizeof(long) + sizeof(int) + sizeof(sp_slab_count)) % 64)];
 } sp_slab_worker;
+_Static_assert(offsetof(sp_slab_worker, alloc_count) == 0, "alloc_count must be first in sp_slab_worker");
+_Static_assert(sizeof(sp_slab_worker) % 64 == 0, "sp_slab_worker must be a multiple of 64 bytes");
 
 static sp_slab_worker sp_slab_wk[SP_SLAB_NWK];
 /* the workers that cut a run since the last sp_slab_runs_release, the only
@@ -982,6 +994,34 @@ static SP_INLINE void *sp_slab_alloc_body(size_t need, int payload, int fin, int
 static SP_INLINE void *sp_slab_alloc_in(size_t need, int payload, int fin, int zero) {
   return sp_slab_alloc_body(need, payload, fin, zero, 0);
 }
+/* GC.stat's total_allocated_objects: the objects of sp_gc_alloc_full,
+   pool hits and SP_NO_SLAB sp_slab_alloc_obj_off in sp_gc_alloc_full_count,
+   and those of the fast paths and slab sp_slab_alloc_obj counted per worker. A
+   worker stores its own count, relaxed, and the sum reads each one. */
+size_t sp_gc_alloc_full_count = 0;
+
+static SP_INLINE void sp_slab_wk_count_alloc(sp_slab_worker *wk) {
+#ifdef SP_THREADS
+  SP_ATOMIC_STORE(&wk->alloc_count, wk->alloc_count + 1, __ATOMIC_RELAXED);
+#else
+  wk->alloc_count++;
+#endif
+}
+
+long long sp_gc_total_allocated_objects(void) {
+  unsigned long long n = (unsigned long long)SP_GC_CTR_GET(sp_gc_alloc_full_count);
+#ifndef SP_NO_SLAB
+  for (int i = 0; i < SP_SLAB_NWK; i++) {
+#ifdef SP_THREADS
+    n += (unsigned long long)SP_ATOMIC_LOAD(&sp_slab_wk[i].alloc_count, __ATOMIC_RELAXED);
+#else
+    n += (unsigned long long)sp_slab_wk[i].alloc_count;
+#endif
+  }
+#endif
+  return (long long)n;
+}
+
 /* An object with its header written, in one call: the fast path above, the
    zeroing, and the three header fields the collector reads (the flags are
    zero already). What sp_gc_alloc used to do in two calls and a memset. */
@@ -989,6 +1029,11 @@ void *sp_slab_alloc_obj(size_t need, void (*fin)(void *), void (*scn)(void *)) {
   void *p = sp_slab_alloc_in(need, 0, fin != NULL, 1);
   sp_gc_hdr *h = (sp_gc_hdr *)p;
   h->finalize = fin; h->scan = scn; h->size = need;
+#ifdef SP_NO_SLAB
+  SP_GC_CTR_ADD(sp_gc_alloc_full_count, 1);
+#else
+  sp_slab_wk_count_alloc(&sp_slab_wk[SP_SLAB_WID()]);
+#endif
   if (SP_EXPECT(sp_slab_verify_on, 0)) sp_slab_note(p, 1);
   return p;
 }
@@ -1030,6 +1075,7 @@ void *sp_gc_alloc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
   sp_slab_zero_small(p, csize);
   sp_gc_hdr *h = (sp_gc_hdr *)p;
   h->finalize = fin; h->scan = scn; h->size = need;
+  sp_slab_wk_count_alloc(wk);
   sp_gc_bytes_add(need);
   return p + sizeof(sp_gc_hdr);
 }
@@ -1053,6 +1099,7 @@ void *sp_gc_alloc_born(size_t sz) {
   wk->rnext[0][cls] = p + sp_slab_csize[cls];
   memset(p, 0, sizeof(sp_gc_hdr));
   ((sp_gc_hdr *)p)->size = need;
+  sp_slab_wk_count_alloc(wk);
   sp_gc_bytes_add(need);
   return p + sizeof(sp_gc_hdr);
 }
@@ -1076,6 +1123,7 @@ static SP_INLINE void *sp_gc_alloc_lean(size_t need, void (*scn)(void *), unsign
   sp_slab_zero_small(p, csize);
   sp_gc_hdr *h = (sp_gc_hdr *)p;
   h->scan = scn; h->size = need;
+  sp_slab_wk_count_alloc(wk);
   sp_gc_bytes_add(need);
   return p + sizeof(sp_gc_hdr);
 }
@@ -1131,7 +1179,7 @@ static SP_NOINLINE void *sp_gc_alloc_full(size_t sz, void (*fin)(void *), void (
   sp_gc_hdr *h = sp_gc_alloc_or_collect(need, fin);
   h->finalize = fin; h->scan = scn; h->size = need;
   if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_report_count((void *)scn, sz);
-  SP_GC_HEAP_PUSH(h); sp_gc_bytes_add(need);
+  SP_GC_HEAP_PUSH(h); SP_GC_CTR_ADD(sp_gc_alloc_full_count, 1); sp_gc_bytes_add(need);
   if (SP_EXPECT(sp_slab_verify_on, 0)) sp_slab_note(h, 1);
   /* Stored only when it changes, which is once. Every lean allocation on
      every worker reads the flag, and the line it sits on holds the slab's other
@@ -1158,7 +1206,7 @@ static SP_NOINLINE void *sp_gc_alloc_full(size_t sz, void (*fin)(void *), void (
   sp_gc_hdr *h = sp_gc_alloc_or_collect(need, fin);
   h->finalize = fin; h->scan = scn; h->size = need;
   if (SP_EXPECT(sp_alloc_report_on, 0)) sp_alloc_report_count((void *)scn, sz);
-  SP_GC_HEAP_PUSH(h); sp_gc_bytes_add(need);
+  SP_GC_HEAP_PUSH(h); SP_GC_CTR_ADD(sp_gc_alloc_full_count, 1); sp_gc_bytes_add(need);
   if (SP_EXPECT(sp_slab_verify_on, 0)) sp_slab_note(h, 1);
   SP_GC_CTR_SET(sp_gc_alloc_fast_ok, sp_gc_stress_checked && SP_SLAB_LIVE && !sp_slab_verify_on && !sp_alloc_report_on);
   SP_HEAP_UNLOCK();

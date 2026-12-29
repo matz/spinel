@@ -1,0 +1,10 @@
+n [:arr, [:each]]
+n [[:a, 1]]
+n [1, 2]
+n [1]
+n [:hsh, [:each]]
+n [1, 2]
+d [:arr, [:each]]
+d [:hsh, []]
+d 1
+d [0, 6]

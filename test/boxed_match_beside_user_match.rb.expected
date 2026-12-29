@@ -1,0 +1,45 @@
+m ["bc", "b", "c", "a"]
+m ["b", "b", nil, "z"]
+m [:no, nil]
+m [:no, nil]
+m [nil, nil, nil, nil]
+m ["b", "b", nil, "x"]
+n ["c", "bc"]
+n ["z", "bz"]
+n :no
+n :no
+n :no
+e NoMethodError: undefined method '=~' for an instance of Baz
+e NoMethodError: undefined method '=~' for an instance of Integer
+e NoMethodError: undefined method '=~' for an instance of Array
+e NoMethodError: undefined method '=~' for an instance of Hash
+e NoMethodError: undefined method '=~' for an instance of Baz
+e NoMethodError: undefined method '=~' for an instance of Integer
+e NoMethodError: undefined method '=~' for an instance of Array
+e NoMethodError: undefined method '=~' for an instance of Hash
+c 2
+w ["x"]
+r TypeError: no implicit conversion of Regexp into String
+d 5
+d 1
+d 5
+d 2
+d false
+d false
+n false
+n true
+n false
+n true
+n false
+n true
+n true
+n TypeError: no implicit conversion of Regexp into String
+m NoMethodError: undefined method '=~' for an instance of Baz
+m NoMethodError: undefined method '=~' for an instance of Integer
+m NoMethodError: undefined method '=~' for an instance of Float
+m NoMethodError: undefined method '=~' for an instance of Array
+m NoMethodError: undefined method '=~' for an instance of Hash
+s true
+s true
+s TypeError: type mismatch: String given
+s TypeError: type mismatch: String given

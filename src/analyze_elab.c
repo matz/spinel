@@ -32822,6 +32822,11 @@ static int lr_feat_local_known_empty(const NodeTable *nt, const char *x) {
   if (ps < 0 || !x) return 0;
   int b = nt_ref(nt, ps, "block");
   if (b >= 0 && lr_fq_name_is(nt, b, x)) return lr_fq_noblk;
+  /* (the mixin passes no keyword: a keyword rest holds `{}`, and `*{}` passes nothing where Hash#to_a is the
+     builtin's, `super(*args, *kw)`) */
+  int to_a_plain = lr_fq_dnc && !elab_names_method(lr_fq_dnc, "to_a") && !elab_name_has_undef(lr_fq_dnc, "to_a");
+  int kr = nt_ref(nt, ps, "keyword_rest");
+  if (kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode && lr_fq_name_is(nt, kr, x)) return to_a_plain;
   const char *arrs[] = { "optionals", "keywords" };
   for (int a = 0; a < 2; a++) {
     int n = 0;
@@ -32832,6 +32837,7 @@ static int lr_feat_local_known_empty(const NodeTable *nt, const char *x) {
       if (d < 0) return 0;
       if (nt_kind(nt, d) == NK_NilNode) return 1;
       if (nt_kind(nt, d) == NK_ArrayNode) { nt_arr(nt, d, "elements", &dn); return dn == 0; }
+      if (nt_kind(nt, d) == NK_HashNode) { nt_arr(nt, d, "elements", &dn); return dn == 0 && to_a_plain; }
       return 0;
     }
   }
@@ -33209,7 +33215,8 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
   /* (a Range compares its ends: only two literals of one kind, or one left out, `1.0..2.0`; `1.."b"` raises
      ArgumentError) */
   if (k == NK_RangeNode) {
-    int l = nt_ref(nt, d, "left"), r = nt_ref(nt, d, "right");
+    /* (an end in parentheses of one value is that value, `(1)..(2)`) */
+    int l = lr_feat_unparen(nt, nt_ref(nt, d, "left")), r = lr_feat_unparen(nt, nt_ref(nt, d, "right"));
     NodeKind lk = l >= 0 ? nt_kind(nt, l) : NK_NONE, rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
     if (lk == NK_NilNode) lk = NK_NONE;
     if (rk == NK_NilNode) rk = NK_NONE;

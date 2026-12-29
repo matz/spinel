@@ -2462,11 +2462,36 @@ static void ie_self_recv_untraced(Compiler *c, int id) {
   nt_copy_loc(nt, sn, id);
   nt_set_self_receiver(nt, id, sn);
 }
+
+/* A builder can yield to its block or run it on self, depending on
+   state kept from an earlier call. The block's self is then dynamic. */
+static int ie_own_block_both_ways(Compiler *c, int id, const unsigned char *yields) {
+  const NodeTable *nt = c->nt;
+  if (!nt_name_is(nt, id, SYM_INSTANCE_EVAL)) return 0;
+  int blk = nt_ref(nt, id, "block"), r = nt_ref(nt, id, "receiver");
+  if ((r >= 0 && nt_kind(nt, r) != NK_SelfNode) || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+  int x = nt_ref(nt, blk, "expression");
+  Scope *sc = comp_scope_of(c, id);
+  return sc && sc->class_id >= 0 && !sc->is_cmethod && yields[sc - c->scopes] && sc->blk_param &&
+         x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode && sp_streq(sc->blk_param, nt_str(nt, x, "name"));
+}
+
 void mark_ie_rebindable_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int any = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) ie_self_recv_untraced(c, id);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) if (ie_untraced_site(c, id)) { if (!nt_pass_flag(nt, id, NT_PF_IE_USITE)) { nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE); an_ie_usite_ver++; } any = 1; }
+  /* A forwarded block also sets Scope.yields. Count explicit yields only. */
+  unsigned char *yields = sp_xcalloc((size_t)c->nscopes + 1, 1);
+  NT_FOREACH_KIND(nt, NK_YieldNode, y) yields[comp_scope_of(c, y) - c->scopes] = 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!ie_untraced_site(c, id) && !ie_own_block_both_ways(c, id, yields)) continue;
+    if (!nt_pass_flag(nt, id, NT_PF_IE_USITE)) {
+      nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE);
+      an_ie_usite_ver++;
+    }
+    any = 1;
+  }
+  free(yields);
   if (any) ie_rself_mark_literals(c);
 }
 

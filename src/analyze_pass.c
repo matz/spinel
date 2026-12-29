@@ -22595,14 +22595,27 @@ static int widen_answer_stores(Compiler *c, int v, TyKind elem, int depth) {
   int up = par ? written_from(nt, par, v) : -1, o = up >= 0 ? first_read_of(c, up) : -1;
   return o >= 0 ? ch | widen_stored_elem_sources(c, o, elem, depth + 1) : ch;
 }
+/* The values that expression e, or with e < 0 method mi, may be, a nil adding none: in `few` where they fit, else in
+   memory of their own, which the caller frees. *n: how many, 0 where they are not known. */
+static int *all_value_leaves(Compiler *c, int e, int mi, int *few, int cap, int *n) {
+  int *lv = few;
+  for (int big = 0; big < 2; big++) {
+    if (big) lv = sp_xmalloc(sizeof(int) * (size_t)(cap = c->nt->count + 1));
+    *n = e >= 0 ? value_leaves_ex(c, e, lv, 0, cap, VL_NIL) : method_value_leaves_or_nil(c, mi, lv, cap);
+    if (*n >= 0) return lv;
+  }
+  *n = 0;
+  return lv;
+}
 /* ...of each call that runs the method around `x`, a value of an instance variable that the method answers
    (`def rows = @rows ||= {}`). */
 static int widen_answered_ivar_stores(Compiler *c, int x, TyKind elem, int depth) {
   Scope *m = comp_scope_of(c, x);
-  int lv[16], ch = 0, is = 0;
+  int few[16], n = 0, ch = 0, is = 0;
   if (!m || !m->name || m->def_node < 0) return 0;
-  int mi = (int)(m - c->scopes), n = method_value_leaves_or_nil(c, mi, lv, 16);
+  int mi = (int)(m - c->scopes), *lv = all_value_leaves(c, -1, mi, few, 16, &n);
   for (int i = 0; i < n && !is; i++) is = nt_paren_single(c->nt, lv[i]) == x;
+  if (lv != few) free(lv);
   if (!is) return 0;
   for (int call = an_calls_named_first(c, clp_call_name(m)); call >= 0; call = an_calls_named_next(call))
     if (cplan_targets_has(c, call, mi) > 0) ch |= widen_answer_stores(c, call, elem, depth);
@@ -22649,12 +22662,14 @@ static int widen_attribute_stores(Compiler *c, int v, TyKind elem, int depth) {
 }
 /* The Arrays stored in the container call `v` answers, under the variables its method answers. */
 static int widen_method_answer_stores(Compiler *c, int v, TyKind elem, int depth) {
-  int mi = backprop_call_target(c, v), lv[16], ch = 0;
-  int n = mi >= 0 ? method_value_leaves_or_nil(c, mi, lv, 16) : 0;
+  int mi = backprop_call_target(c, v), few[16], n = 0, ch = 0;
+  if (mi < 0) return 0;
+  int *lv = all_value_leaves(c, -1, mi, few, 16, &n);
   for (int i = 0; i < n; i++) {
     int l = nt_paren_single(c->nt, lv[i]);
     if (variable_read(c->nt, l) || ivar_value_node(c->nt, l)) ch |= widen_stored_elem_sources(c, l, elem, depth + 1);
   }
+  if (lv != few) free(lv);
   return ch;
 }
 static int widen_call_answer_stores(Compiler *c, int v, TyKind elem, int depth) {
@@ -22662,14 +22677,15 @@ static int widen_call_answer_stores(Compiler *c, int v, TyKind elem, int depth) 
 }
 /* (each variable that value v can be) */
 static int widen_value_names_stores(Compiler *c, int v, TyKind elem, int depth) {
-  int leaves[16], ch = 0;
-  int n = value_leaves_ex(c, v, leaves, 0, 16, VL_NIL);
+  int few[16], n = 0, ch = 0;
+  int *leaves = all_value_leaves(c, v, -1, few, 16, &n);
   for (int i = 0; i < n; i++) {
     int l = nt_paren_single(c->nt, leaves[i]);
     int o = variable_read(c->nt, l) || variable_write(c->nt, l) ? first_read_of(c, l) : -1;
     if (o < 0 && l >= 0 && (nt_kind(c->nt, l) == NK_CallNode || ivar_value_node(c->nt, l))) o = l;
     if (o >= 0) ch |= widen_stored_elem_sources(c, o, elem, depth + 1);
   }
+  if (leaves != few) free(leaves);
   return ch;
 }
 static int widen_other_names_stores(Compiler *c, int r, TyKind elem, int depth) {

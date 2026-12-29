@@ -13076,27 +13076,65 @@ int loop_body_polls_alone(Compiler *c, int body) {
   int pure = nt_is_while_or_until_kind(k) ? poll_pure_loop(c, own) : k == NK_CallNode && poll_pure_iter(c, own);
   return pure && loop_rescue_sees_interrupt(c, own);
 }
-/* A pure loop (poll_pure_loop) outside a pure region is marked around: a
-   signal while it runs is raised where it lands, and it carries no poll
-   (#9222). One that also stores where a rescue can read it, or whose
-   method reads its locals after an Interrupt (loop_rescue_sees_interrupt),
-   is chunked instead, where it would poll at each pass (a counted loop
-   another loop of its function encloses polls nowhere, but for the second
-   kind: loop_body_polls_alone). */
+/* See codegen_internal.h. */
+int while_counted(Compiler *c, int id) {
+  return sig_polls() && nt_kind(c->nt, id) == NK_WhileNode &&
+         poll_while_counted(c, nt_ref(c->nt, id, "predicate"), nt_ref(c->nt, id, "statements"));
+}
+/* May the while loop id, in a region that runs no code (hc_node_ok), take its
+   polls once per run of up to SP_SIG_CHUNK passes, not at each pass? A
+   `next` or a `redo` (which may skip the step, so the run would neither end
+   nor poll), a `break` (a C break would leave the run only), a loop in the
+   body and a yield (a loop of the block spliced in may leave its polls to
+   this one) keep the polls at each pass, and so does a body whose pass costs
+   what a String or a number holds (hc_subtree_slow): 1024 of them would hold
+   a collection or a signal for that long. */
+static int while_takes_runs(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, id, "statements");
+  return nt_kind(nt, id) == NK_WhileNode && vp_first_jump(nt, body, VJ_LOOP) < 0 && !hc_subtree_loops(nt, body) &&
+         !proc_body_has_yield(c, body) && !hc_subtree_slow(c, body);
+}
+/* The step such a loop counts by to a bound its body leaves as it is, or 0:
+   the run's length follows from it. */
+static long long while_run_step(Compiler *c, int id) {
+  if (!while_takes_runs(c, id)) return 0;
+  long long step = chunk_counted_step(c, nt_ref(c->nt, id, "predicate"), nt_ref(c->nt, id, "statements"));
+  return step > (1 << 20) ? 0 : step;   /* the run's span stays an Integer of any width */
+}
+/* Is loop id in a region that runs no code, or would it open one? */
+static int while_in_region(Compiler *c, int id) {
+  if (g_hc) return 1;
+  HcRegion r; memset(&r, 0, sizeof r);
+  r.inl = hc_in_splice_or_expr();
+  int ok = hc_node_ok(c, nt_ref(c->nt, id, "predicate"), 0, &r) && hc_node_ok(c, nt_ref(c->nt, id, "statements"), 1, &r);
+  hc_region_free(&r);
+  return ok;
+}
+int while_pass_polls(Compiler *c, int id, int nest) {
+  return loop_pass_polls(c, nt_ref(c->nt, id, "statements"), !while_counted(c, id), nest + 1);
+}
+/* Does an unproved loop id, were it in a region, take its polls once per run
+   of the passes its step tells (while_run_step)? Those of threads and of
+   finalizers, which no loop's place spares, as the signals'. */
+static int while_takes_steps(Compiler *c, int id, int nest) {
+  return (g_cgp.uses_threads || g_cgp.uses_finalizers || while_pass_polls(c, id, nest)) &&
+         !nt_loop_post(c->nt, id) && while_run_step(c, id);
+}
+WhilePolls while_polls(Compiler *c, int id, int nest) {
+  if (!poll_in_pure(c, id)) {
+    int pure = poll_pure_loop(c, id), sees = pure && loop_rescue_sees_interrupt(c, id);
+    if (pure && !sees) return WHILE_REGION;
+    if (poll_chunk_loop(c, id) && (sees || nest == 0 || !while_counted(c, id))) return WHILE_RUNS;
+  }
+  return while_takes_steps(c, id, nest) && while_in_region(c, id) ? WHILE_STEPS : WHILE_PASSES;
+}
 static void emit_while(Compiler *c, int id, Buf *b, int indent, int is_until) {
-  Scope *sc = comp_scope_of(c, id);
-  int si = sc ? (int)(sc - c->scopes) : -1;
-  int in_pure = g_loop_poll.pure_region > 0 || (si >= 0 && poll_pure_method(c, si));
-  int pure = !in_pure && poll_pure_loop(c, id), sees = pure && loop_rescue_sees_interrupt(c, id);
-  int wrap = pure && !sees;
-  if (!wrap && !in_pure && poll_chunk_loop(c, id) &&
-      (sees || g_loop_poll.poll_nest == 0 || is_until ||
-       !poll_while_counted(c, nt_ref(c->nt, id, "predicate"), nt_ref(c->nt, id, "statements"))) &&
-      emit_while_chunked(c, id, b, indent, is_until))
-    return;
-  if (wrap) { emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok++;\n"); g_loop_poll.pure_region++; }
+  WhilePolls polls = while_polls(c, id, g_loop_poll.poll_nest);
+  if (polls == WHILE_RUNS && emit_while_chunked(c, id, b, indent, is_until)) return;
+  if (polls == WHILE_REGION) { emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok++;\n"); g_loop_poll.pure_region++; }
   emit_while_loop(c, id, b, indent, is_until);
-  if (wrap) { g_loop_poll.pure_region--; emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok--;\n"); }
+  if (polls == WHILE_REGION) { g_loop_poll.pure_region--; emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok--;\n"); }
 }
 static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_until) {
   const NodeTable *nt = c->nt;
@@ -13248,32 +13286,21 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
        length or bound, and the run that follows ends where the index may
        reach in SP_SIG_CHUNK passes, or at that length or bound when it is
        nearer. Nothing in the run shrinks an array or changes the bound,
-       and the index steps once a pass toward it, so the run ends there. A
-       `next` or a `redo` (which may skip the step, so the run would neither
-       end nor poll), a `break` (a C break would leave the run only), a loop
-       in the body and a yield (a loop of the block spliced in may leave its
-       polls to this one) keep the polls at each pass, and so does a body
-       whose pass costs what a String or a number holds (hc_subtree_slow):
-       1024 of them would hold a collection or a signal for that long. */
-    int chunkable = pr && !is_until && (g_cgp.uses_threads || g_cgp.uses_finalizers || sig_polls()) &&
-                    vp_first_jump(nt, body, VJ_LOOP) < 0 &&
-                    !hc_subtree_loops(nt, body) && !proc_body_has_yield(c, body) &&
-                    !hc_subtree_slow(c, body);
+       and the index steps once a pass toward it, so the run ends there.
+       Which bodies keep the polls at each pass: while_takes_runs. */
+    int chunkable = pr && (g_cgp.uses_threads || g_cgp.uses_finalizers || sig_polls()) && while_takes_runs(c, id);
     long long cstep = 0;
     Buf cv = {0}, cb = {0};
-    if (chunkable && !proved) {
-      cstep = chunk_counted_step(c, pred, body);
-      if (cstep > (1 << 20)) cstep = 0;   /* the run's span stays an Integer of any width */
-      if (cstep) {
-        Buf cpre2; memset(&cpre2, 0, sizeof cpre2);
-        CgPre sv_pre2 = cg_pre_enter(&cpre2, indent + 1);
-        int a = nt_ref(nt, pred, "arguments"), ac = 0; const int *av = nt_arr(nt, a, "arguments", &ac);
-        emit_expr(c, nt_ref(nt, pred, "receiver"), &cv);
-        emit_expr(c, av[0], &cb);
-        cg_pre_leave(sv_pre2);
-        if ((cpre2.p && cpre2.p[0]) || !cv.p || !cb.p) cstep = 0;
-        free(cpre2.p);
-      }
+    if (pr && !proved && while_takes_steps(c, id, g_loop_poll.poll_nest)) {
+      cstep = while_run_step(c, id);
+      Buf cpre2; memset(&cpre2, 0, sizeof cpre2);
+      CgPre sv_pre2 = cg_pre_enter(&cpre2, indent + 1);
+      int a = nt_ref(nt, pred, "arguments"), ac = 0; const int *av = nt_arr(nt, a, "arguments", &ac);
+      emit_expr(c, nt_ref(nt, pred, "receiver"), &cv);
+      emit_expr(c, av[0], &cb);
+      cg_pre_leave(sv_pre2);
+      if ((cpre2.p && cpre2.p[0]) || !cv.p || !cb.p) cstep = 0;
+      free(cpre2.p);
     }
     /* (a quiet loop has none left there; its body takes none either) */
     int cond_polls = (polls_in_cond && !quiet) || cstep;
@@ -13331,7 +13358,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
       emit_indent(b, indent + 1); buf_puts(b, "do {\n");
     }
     g_loop_poll.polls_in_cond = polls_in_cond || chunk;
-    g_loop_poll.uncounted = !proved && !(sig_polls() && !is_until && poll_while_counted(c, pred, body));
+    g_loop_poll.uncounted = !proved && !while_counted(c, id);
     emit_loop_body(c, body, b, indent + 1 + (chunk != 0));
     /* (a loop the run finished leaves without polling again) */
     if (chunk) {

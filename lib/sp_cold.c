@@ -9061,13 +9061,13 @@ int sp_load_failed(const int *loaded) {
 int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const char *dir, int rel, int unplaced,
                       int (*require)(const char *, int *, void (*)(void))) {
   SP_GC_ROOT_STR(path);   /* (a temporary no frame roots, and the expansion allocates) */
-  char p[4096];
+  char p[4096];   /* no String header: sp_file_expand_path would look for one before it */
   snprintf(p, sizeof p, "%s", path ? path : "");
   size_t pl = strlen(p);
   if (pl > 3 && strcmp(p + pl - 3, ".rb") == 0) p[pl -= 3] = 0;
   const sp_LoadCand *c = NULL;
   if (p[0] == '/' || rel || (p[0] == '.' && (p[1] == '/' || (p[1] == '.' && p[2] == '/')))) {
-    c = sp_require_cand(sp_file_expand_path(p, p[0] == '/' ? NULL : rel ? dir : NULL), cands, n);
+    c = sp_require_cand(sp_file_expand_path_tilde(p, p[0] == '/' ? NULL : rel ? dir : NULL, 1), cands, n);
   }
   else {
     /* the entries of $LOAD_PATH as the program has left them, in order: each
@@ -9077,7 +9077,7 @@ int sp_require_search(const char *path, const sp_LoadCand *cands, int n, const c
     for (sp_int k = 0; !c && k < sp_StrArray_length(lp); k++) {
       const char *entry = sp_StrArray_get(lp, k);
       if (!entry) continue;
-      c = sp_require_cand(sp_file_expand_path(p, entry), cands, n);
+      c = sp_require_cand(sp_file_expand_path_tilde(p, entry, 1), cands, n);
       if (!c && sp_load_seed_root && strcmp(entry, sp_load_seed_root) == 0)
         for (int i = 0; i < n && !c; i++)
           if (cands[i].bare && sp_require_has(cands[i].bare, p)) c = &cands[i];

@@ -198,14 +198,14 @@ nodes:
   IndexAndWriteNode:       {calls: [{name: "[]", operand: receiver, side: inst, absent: self, planned: true},
                                     {name: "[]=", operand: receiver, side: inst, absent: self, planned: true}]}
   # `x += 1` calls + on the variable's value
-  LocalVariableOperatorWriteNode:    {calls: [{name_field: binary_operator, operand: node, side: inst}]}
-  InstanceVariableOperatorWriteNode: {calls: [{name_field: binary_operator, operand: node, side: inst}]}
-  ClassVariableOperatorWriteNode:    {calls: [{name_field: binary_operator, operand: node, side: inst}]}
-  GlobalVariableOperatorWriteNode:   {calls: [{name_field: binary_operator, operand: node, side: inst},
+  LocalVariableOperatorWriteNode:    {calls: [{name_field: binary_operator, operand: node, side: inst, planned: true}]}
+  InstanceVariableOperatorWriteNode: {calls: [{name_field: binary_operator, operand: node, side: inst, planned: true}]}
+  ClassVariableOperatorWriteNode:    {calls: [{name_field: binary_operator, operand: node, side: inst, planned: true}]}
+  GlobalVariableOperatorWriteNode:   {calls: [{name_field: binary_operator, operand: node, side: inst, planned: true},
                                               {name: write, operand: value, side: inst, when: gvar_port}]}
-  ConstantOperatorWriteNode:         {calls: [{name_field: binary_operator, operand: node, side: inst},
+  ConstantOperatorWriteNode:         {calls: [{name_field: binary_operator, operand: node, side: inst, planned: true},
                                               {name: const_added, operand: none, side: class}]}
-  ConstantPathOperatorWriteNode:     {calls: [{name_field: binary_operator, operand: node, side: inst},
+  ConstantPathOperatorWriteNode:     {calls: [{name_field: binary_operator, operand: node, side: inst, planned: true},
                                               {name: const_added, operand: none, side: class}]}
 
   # ---- $stdout and $stderr: assigning an object asks it for write ----

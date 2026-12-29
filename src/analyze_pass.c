@@ -13424,8 +13424,12 @@ static int value_handed_on_d(VhoCtx *ctx, int u, int chosen, int depth) {
     /* a condition, a pattern, a `when` or `in` clause's tests */
     if (pk == NK_CaseNode && nt_ref(nt, p, "predicate") == up.node && ctx->is_const &&
         (vho_user_compares(ctx) || !vho_static_when_tests(ctx, p))) return 1;
+    if (pk == NK_WhenNode) {
+      int cs = parent[p];
+      return chosen && cs >= 0 && nt_kind(nt, cs) == NK_CaseNode && nt_ref(nt, cs, "predicate") >= 0;
+    }
     if (pk == NK_IfNode || pk == NK_UnlessNode || pk == NK_CaseNode || pk == NK_CaseMatchNode ||
-        pk == NK_WhenNode || pk == NK_InNode)
+        pk == NK_InNode)
       return 0;
     if (pk == NK_InterpolatedStringNode || pk == NK_InterpolatedSymbolNode ||
         pk == NK_InterpolatedXStringNode || pk == NK_InterpolatedRegularExpressionNode ||
@@ -18061,7 +18065,7 @@ static int call_only_answers_arg(Compiler *c, int call, int arg, int depth) {
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield) return 0;
   int lv[16], n = method_value_leaves_or_nil(c, mi, lv, 16), argc;
   const int *argv = nt_call_args(nt, call, &argc);
-  if (m->def_node >= 0 && nt_int(nt, m->def_node, "cond_raise_els", 0)) {
+  if (m->def_node >= 0 && nt_pass_flag(nt, m->def_node, NT_PF_COND_RAISE_ELS)) {
     int k = 0;
     while (k < m->nparams && call_param_arg(c, m, argv, argc, k) != arg) k++;
     if (k == m->nparams) return 0;
@@ -21760,7 +21764,7 @@ static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, i
       else ch |= fold_slot_evidence(c, ty_ref_lv(cv), 1, 0, 0, TY_UNKNOWN, bk->elem, NULL);
     }
     /* (and what a const_set of a computed name may have kept there) */
-    if (dn > 0 || nt_int(nt, v, "dyn_cbt", 0) > 0)
+    if (dn > 0 || nt_pass_flag(nt, v, NT_PF_DYN_CBT) > 0)
       for (int s = an_calls_named_first(c, "const_set"); s >= 0; s = an_calls_named_next(s)) {
         int an = 0; const int *av = rtconst_call(c, s) ? nt_call_args(nt, s, &an) : NULL;
         if (av) ch |= wbs_walk(c, av[1], bk, depth + 1);
@@ -31976,6 +31980,10 @@ int block_rest_unbound_name(const char *nm) {
   for (int k = 0; nm && no_rest[k]; k++) if (sp_streq(nm, no_rest[k])) return 1;
   return 0;
 }
+/* Does the builtin iterator `nm` leave its block unrun beside an argument (`count(x) { }`, `all?(pattern) { }`)? */
+static int block_unrun_beside_arg(const char *nm) {
+  return sp_streq(nm, "count") || sp_streq(nm, "find_index") || sp_streq(nm, "index") || is_quantifier(nm);
+}
 void check_block_rest_support(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -31986,6 +31994,7 @@ void check_block_rest_support(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     if (!block_rest_unbound_name(nm)) continue;
+    if (block_unrun_beside_arg(nm) && nt_ref(nt, id, "arguments") >= 0) continue;
     if (an_adjacent_predicate_mode(c, id)) continue;
     int recv = nt_ref(nt, id, "receiver");
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;
@@ -32479,7 +32488,7 @@ int desugar_class_eval_value(Compiler *c) {
     nt_node_set_arr(nt, stmts, "body", items, ni);
     nt_node_set_ref(nt, beg, "body", stmts);
     /* (its body runs with the class as self, not the code around it) */
-    nt_node_set_int(nt, beg, "self_rebound", 1);
+    nt_pass_flag_set(nt, beg, NT_PF_SELF_REBOUND);
     /* (and which class self is there, for a visibility word's names, emit_vis_word_absent) */
     if (rci >= 0) nt_node_set_int(nt, beg, "self_rebound_cls", rci + 1);
     /* the call becomes a transparent alias of the begin's value */
@@ -32691,7 +32700,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
                          (is_cls_recv && ie_class_answers_bare(c, root, nm, rci)) ||
                          (builtin_object_method_known(nm) && !top_obj));
     if (nm && nt_ref(nt, root, "receiver") < 0 &&
-        !nt_int(nt, root, "rself_maker", 0) &&
+        !nt_pass_flag(nt, root, NT_PF_RSELF_MAKER) &&
         (answers || pub_send || (!ie_call_stays_bare(c, root) && !top_obj))) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) return 0;
@@ -32709,7 +32718,7 @@ static int ie_subtree_self_calls_cls(Compiler *c, int root, const char *cls, int
     /* (`self.m` written so is the same call: the def is private, which a
        self receiver reaches, and the dispatch on the boxed self has no arm
        for Object's methods) */
-    else if (nm && !cls && rci == -2 && top_obj && !nt_int(nt, root, "rself_maker", 0) &&
+    else if (nm && !cls && rci == -2 && top_obj && !nt_pass_flag(nt, root, NT_PF_RSELF_MAKER) &&
              ((nt_ref(nt, root, "receiver") < 0 && ie_poly_may_own(c, nm)) ||
               (nt_kind(nt, nt_ref(nt, root, "receiver")) == NK_SelfNode &&
                nt_ref(nt, root, "receiver") < c->parsed_nodes && !ie_name_is_setter(nm) &&
@@ -41964,7 +41973,7 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
   if (k0 == NK_CallNode && nm && is_method_missing_method(nm)) {
     int man = 0;
     const int *mav = nt_call_args(nt, id, &man);
-    int a0 = man > 0 ? mav[0] : -1, how = (int)nt_int(nt, id, "dsend_mm", 0) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
+    int a0 = man > 0 ? mav[0] : -1, how = (int)nt_pass_flag(nt, id, NT_PF_DSEND_MM) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
     SP_NAME(adm);
     if (how == 1 || how == 2 || nt_int(nt, id, "dyn_fwd", 0)) ;
     else if (how == 0 && a0 >= 0 && nt_kind(nt, a0) == NK_SymbolNode && nt_str(nt, a0, "value"))

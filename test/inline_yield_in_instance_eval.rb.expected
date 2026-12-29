@@ -1,0 +1,16 @@
+["host host", "src a 1"]
+["host host", "other b 1"]
+["host host", "alone c 1"]
+["host host", :host, "src a 1"]
+"host host"
+["host host", :host, "other b 1"]
+"host host"
+["host host", :host, "alone c 1"]
+"host host"
+["Src", "host host"]
+["Src", :host]
+[[2, "src a 1", "host host"], [2, "other b 1", "host host"], [2, "alone c 1", "host host"]]
+["alone c 1", :host]
+"host host"
+["src a 1", :host]
+"host host"

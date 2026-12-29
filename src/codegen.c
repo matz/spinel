@@ -13434,14 +13434,14 @@ void emit_proc_literal(Compiler *c, int create, Buf *b) {
     emit_proc_literal_here(c, create, b);
     return;
   }
-  CgSelfBind sv_sb = cg_self_bind(g_cg.yield.self_fallback, g_cg.yield.self_deref_fallback, g_cg.yield.emitting_class_fallback);
+  CgCallerBind sv_sb = cg_caller_bind();
   int sv_nren = g_ren.n;
   RenHide bh;
   int hid = g_cg.yield.block_nren < g_ren.n;
   if (hid) ren_hide(&bh, g_cg.yield.block_nren);
   emit_proc_literal_here(c, create, b);
   if (hid) ren_unhide(&bh);
-  cg_self_unbind(sv_sb);
+  cg_caller_unbind(sv_sb);
   g_ren.n = sv_nren;
 }
 
@@ -18532,7 +18532,7 @@ static void conv_bridge_self(Compiler *c, int tmi, int callee, char *out, size_t
 static int root_conv_cond_disp_if(Compiler *c, int rm) {
   const NodeTable *nt = c->nt;
   int k = c->scopes[rm].class_id, dn = k < 0 || k == comp_core_class(c, CORE_OBJECT) ? c->scopes[rm].def_node : -1;
-  if (dn < 0 || !nt_int(nt, dn, "cond_raise_els", 0) || nt_int(nt, dn, "cond_first_arm", 0) <= 0) return -1;
+  if (dn < 0 || !nt_pass_flag(nt, dn, NT_PF_COND_RAISE_ELS) || nt_int(nt, dn, "cond_first_arm", 0) <= 0) return -1;
   int bd = nt_ref(nt, dn, "body"), n = 0;
   const int *st = bd >= 0 && nt_kind(nt, bd) == NK_StatementsNode ? nt_arr(nt, bd, "body", &n) : NULL;
   return n == 1 && nt_kind(nt, st[0]) == NK_IfNode ? st[0] : -1;
@@ -26708,6 +26708,8 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
     buf_puts(b, "  sp_time_user_eq_fn = sp_time_user_eq;\n");
   if (f->own_cmethod_eqq)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_cmeth_eqq_hook, sp_cmeth_eqq_dispatch);\n");
+  if (program_rt_may_to_str(c))
+    buf_puts(b, "  sp_builtin_to_str = 1; sp_builtin_to_str_lib = 1;\n");
   if (exc_has_user_msg_override(c))
     buf_puts(b, "  sp_user_exc_to_s_fn = sp_user_exc_to_s;\n  sp_user_exc_message_fn = sp_user_exc_message;\n");
   if (exc_has_user_inspect(c))
@@ -29418,7 +29420,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (p < 0 || nt_kind(nt, p) != NK_StatementsNode) continue;
     int gp = par[p];
     if (gp < 0 || !nt_is_module_body_kind(nt_kind(nt, gp)) || nt_ref(nt, gp, "body") != p) continue;
-    if (nt_int(nt, id, "attr_splat", 0) || nt_int(nt, id, "attr_name", 0) ||
+    if (nt_pass_flag(nt, id, NT_PF_ATTR_SPLAT) || nt_pass_flag(nt, id, NT_PF_ATTR_NAME) ||
         nt_str(nt, id, "alias_absent")) continue;
     if (dk == 2 && (nt_str(nt, id, "mixin_bad_arg") ||
                     nt_int(nt, id, "mixin_const_later", 0) || mixin_reads_maybe_absent(c, id))) continue;
@@ -30311,7 +30313,7 @@ static void reject_range_rational_bound(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_RangeNode, id) {
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
-    if (nt_int(nt, id, "alias_recv", 0)) continue;   /* (raises where it runs: emit_range_literal) */
+    if (nt_pass_flag(nt, id, NT_PF_ALIAS_RECV)) continue;   /* (raises where it runs: emit_range_literal) */
     int ends[2] = { nt_ref(nt, id, "left"), nt_ref(nt, id, "right") };
     for (int k = 0; k < 2; k++) {
       TyKind t = ends[k] >= 0 ? repr_as_ty(c, ends[k]) : TY_UNKNOWN;
@@ -30814,6 +30816,7 @@ static void ext_emit_method_typedef(Buf *b) {
               "typedef struct { const char *name; int argc; int owner; int singleton; sp_ext_thunk fn; int block; int kw; } sp_ext_method;\n"
               "typedef struct { const char *name; sp_ext_thunk get; sp_ext_thunk set; } sp_ext_member;\n"
               "typedef struct { int data; int nmembers; const sp_ext_member *members; sp_ext_thunk with; } sp_ext_record;\n"
+              "typedef struct { const char *name; int owner; int singleton; } sp_ext_name;\n"
               "#endif\n");
 }
 /* The --ext-class part of the contract header: the row type and the two
@@ -30853,9 +30856,21 @@ static void ext_emit_contract_decls(Buf *hb) {
                "   whatever reader the program defines, and set stores argv[0] in it\n"
                "   (NULL for a Data). with answers a copy of a Data with the members of\n"
                "   the Hash argv[0] in place of its own; it is NULL for a Struct, and\n"
-               "   for a Data whose initialize or with the program defines. */\n");
+               "   for a Data whose initialize or with the program defines.\n"
+               "   sp_ext_names answers every method the program itself wrote that the\n"
+               "   class or module of the id has, private ones, initialize and a\n"
+               "   module's instance methods too, each with the id of the class or\n"
+               "   module that has it and whether it is a singleton method; a row of\n"
+               "   NULL ends it, and NULL is a class with none. No row can be called:\n"
+               "   compiled code runs these, whatever a host defines of the name. A\n"
+               "   class or module the list leaves out has its names here too, and the\n"
+               "   methods of the top level are the ones of the id -1.\n"
+               "   sp_ext_compiled_source answers whether the n bytes at src are the\n"
+               "   text of a file the program was compiled from. */\n");
   ext_emit_method_typedef(hb);
   buf_puts(hb, "const sp_ext_method *sp_ext_methods(int cls_id);\n"
+               "const sp_ext_name *sp_ext_names(int cls_id);\n"
+               "int sp_ext_compiled_source(const void *src, size_t n);\n"
                "const sp_ext_record *sp_ext_record_of(int cls_id);\n"
                "int sp_ext_send(sp_RbVal recv, const char *name, int argc, const sp_RbVal *argv, sp_RbVal *out);\n"
                "int sp_ext_send_block(sp_RbVal recv, const char *name, int argc, const sp_RbVal *argv, sp_RbVal block, sp_RbVal *out);\n"
@@ -31223,6 +31238,96 @@ static int ext_row_seen(Buf *keys, const char *name, int argc, int singleton, in
   buf_puts(keys, key + 1);
   return 0;
 }
+/* The rows of sp_ext_names for the names r holds, of one side of class ci: those a def, an attr or a define_method of the
+   program made, not a builtins/ file or a forwarder of a host's call, and not one it has undefined or removed by its end.
+   The owner is the class the chain finds it in, or the module it was copied from. */
+static void ext_emit_name_rows(Compiler *c, int ci, int side, const ReflNames *r, Buf *rows) {
+  const LoadPoint end = { 0, INT_MAX, -1 };
+  for (int i = 0; i < r->n; i++) {
+    const char *nm = r->v[i];
+    if (ext_fwd_orig(nm, NULL, NULL, NULL)) continue;
+    int def = -1, si = side ? comp_cmethod_in_chain(c, ci, nm, &def) : comp_method_in_chain(c, ci, nm, &def);
+    if (si < 0 && !side) comp_reader_in_chain(c, ci, nm, &def);
+    int own = def < 0 ? ci : def;
+    if (!side && (elab_own_removed_at(c, own, nm, end) || elab_own_undef_at(c, own, nm, end))) continue;
+    if (si >= 0) {
+      const Scope *sc = &c->scopes[si];
+      if (sc->def_node >= 0 && ext_def_in_builtins(c->nt, sc->def_node)) continue;
+      if (sc->origin_module_ci > 0) own = sc->origin_module_ci - 1;
+      /* (a class method a subclass has a copy of is its superclass's) */
+      for (int p = sc->is_cmethod_copy ? c->classes[own].parent : -1; p >= 0; p = c->classes[p].parent) {
+        int ps = comp_cmethod_in_chain(c, p, nm, NULL);
+        if (ps < 0 || c->scopes[ps].def_node != sc->def_node) break;
+        own = p;
+      }
+    }
+    buf_puts(rows, "  { ");
+    emit_str_literal(rows, nm);
+    buf_printf(rows, ", %d, %d },\n", own, side);
+  }
+}
+/* sp_ext_compiled_source: the length and the FNV-1a hash of each file of the program, as it is now. The path is not
+   told: a file moved with the binary, or a copy of it, defines the same methods. */
+static void ext_emit_source_test(Compiler *c, Buf *b) {
+  const NodeTable *nt = c->nt;
+  buf_puts(b, "int sp_ext_compiled_source(const void *src, size_t n) {\n"
+              "  static const struct { size_t n; uint64_t h; } files[] = {\n");
+  for (int f = 0; f < nt->nfiles; f++) {
+    const char *path = nt_file_path(nt, f);
+    FILE *fp = path && *path && nt_file_tier(nt, f) != SP_LIB_BUILTIN ? fopen(path, "rb") : NULL;
+    if (!fp) continue;
+    unsigned long long h = 14695981039346656037ULL, n = 0;
+    for (int ch; (ch = getc(fp)) != EOF; n++) h = (h ^ (unsigned)ch) * 1099511628211ULL;
+    fclose(fp);
+    if (n) buf_printf(b, "    { %llu, %lluULL },\n", n, h);
+  }
+  buf_puts(b, "    { 0, 0 }\n  };\n"
+              "  uint64_t h = 14695981039346656037ULL;\n"
+              "  for (size_t i = 0; i < n; i++) h = (h ^ ((const unsigned char *)src)[i]) * 1099511628211ULL;\n"
+              "  for (int i = 0; files[i].n; i++) if (files[i].n == n && files[i].h == h) return 1;\n"
+              "  return 0;\n}\n");
+}
+static void ext_emit_name_tables(Compiler *c, Buf *b) {
+  Buf cases = {0};
+  for (int ci = 0; ci < c->nclasses; ci++) {
+    if (!ext_class_of_program(c, ci)) continue;
+    ReflNames inst = {0}, own = {0};
+    Buf rows = {0};
+    if (comp_class_is_module(c, &c->classes[ci])) refl_module_own_methods(c, ci, 1, 1, 1, &inst);
+    else
+      /* (the superclasses' too, but Object's: the top level's methods are no class's) */
+      for (int k = ci; k >= 0 && (k == ci || k != comp_core_class(c, CORE_OBJECT)); k = c->classes[k].parent)
+        refl_own_instance_methods(c, k, 1, 1, 1, 1, &inst);
+    refl_class_singleton_methods(c, ci, 1, &own);
+    ext_emit_name_rows(c, ci, 0, &inst, &rows);
+    ext_emit_name_rows(c, ci, 1, &own, &rows);
+    if (rows.p) {
+      buf_printf(b, "static const sp_ext_name sp_extn_%d[] = {\n%s  { 0, 0, 0 }\n};\n", ci, rows.p);
+      buf_printf(&cases, "  case %d: return sp_extn_%d;\n", ci, ci);
+    }
+    free(rows.p);
+    refl_free(&inst);
+    refl_free(&own);
+  }
+  Buf top = {0};
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (sc->class_id >= 0 || sc->is_cmethod || sc->entry != ENTRY_NONE || sc->def_node < 0 || sc->is_proc_form || !sc->name ||
+        sc->shadow || name_is_synth_method(c, sc->name) || ext_fwd_orig(sc->name, NULL, NULL, NULL) ||
+        ext_def_in_builtins(c->nt, sc->def_node)) continue;
+    buf_puts(&top, "  { ");
+    emit_str_literal(&top, sc->name);
+    buf_puts(&top, ", -1, 0 },\n");
+  }
+  if (top.p) {
+    buf_printf(b, "static const sp_ext_name sp_extn_top[] = {\n%s  { 0, 0, 0 }\n};\n", top.p);
+    buf_puts(&cases, "  case -1: return sp_extn_top;\n");
+  }
+  free(top.p);
+  buf_printf(b, "const sp_ext_name *sp_ext_names(int cls_id) {\n  switch (cls_id) {\n%s  default: return 0;\n  }\n}\n",
+             cases.p ? cases.p : "");
+  free(cases.p);
+}
 static void ext_emit_method_tables(Compiler *c, Buf *b) {
   if (!g_ext_classes || !*g_ext_classes) return;
   ext_emit_method_typedef(b);
@@ -31288,6 +31393,8 @@ static void ext_emit_method_tables(Compiler *c, Buf *b) {
   buf_printf(b, "const sp_ext_record *sp_ext_record_of(int cls_id) {\n  switch (cls_id) {\n%s"
                 "  default: return 0;\n  }\n}\n", recs.p ? recs.p : "");
   free(recs.p);
+  ext_emit_name_tables(c, b);
+  ext_emit_source_test(c, b);
   buf_puts(b, "const sp_ext_method *sp_ext_methods(int cls_id) {\n  switch (cls_id) {\n");
   for (int ci = 0; ci < c->nclasses; ci++)
     if (ext_class_exported(c, ci)) buf_printf(b, "  case %d: return sp_extm_tab_%d;\n", ci, ci);

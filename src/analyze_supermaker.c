@@ -638,7 +638,7 @@ static int sm_build(Sm *s, int e, const int *rest, int nr, int at) {
   nt_node_set_arr(nt, body, "body", out, n);
   nt_node_set_ref(nt, cls, "body", body);
   nt_node_set_int(nt, cls, "class_new_anonymous", 2);
-  nt_node_set_int(nt, cls, "block_made_body", 1);
+  nt_pass_flag_set(nt, cls, NT_PF_BLOCK_MADE_BODY);
   free(out);
   return cls;
 }

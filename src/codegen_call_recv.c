@@ -7659,7 +7659,7 @@ int emit_op_hash_subset(Compiler *c, const BopCtx *x, Buf *b) {
     break;
   case TY_STRING:
     buf_puts(b, "if (!sp_rbval_is_string(_key)) continue; ");
-    key = argc && nt_int(c->nt, argv[0], "env_key", 0)
+    key = argc && nt_pass_flag(c->nt, argv[0], NT_PF_ENV_KEY)
           ? "sp_env_chk(sp_rbval_string_bytes(_key), 0)" : "sp_rbval_string_bytes(_key)";
     break;
   default: break;

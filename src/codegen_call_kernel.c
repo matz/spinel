@@ -21,7 +21,7 @@ void emit_block_given_test(Compiler *c, int id, Buf *b) {
      (g_block_id >= 0) statically has a block, so fold to 1 even when the
      enclosing method is lowered; only a genuinely lowered scope inspects its
      runtime __yblk__ parameter. */
-  if (g_cg.yield.block_id >= 0 && nt_int(nt, g_cg.yield.block_id, "fwd_yield", 0)) {
+  if (g_cg.yield.block_id >= 0 && nt_pass_flag(nt, g_cg.yield.block_id, NT_PF_FWD_YIELD)) {
     /* the literal a forwarded `&b` became: ask about the enclosing
        method's block (see static_block_given_cond) */
     /* a proc form's own block, NULL where its caller gave none

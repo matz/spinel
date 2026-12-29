@@ -2493,7 +2493,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
   if (mn >= 0) buf_printf(b, "%s_t%d, _t%d); })", raise_fn("sp_raise_poly_msg_h"), kt, mt);
   /* (the answer of the `exception` call a raise of an object made, the desugar's mark: only an exception object
      raises, anything else, a class too, is CRuby's "exception object expected") */
-  else if (nt_int(c->nt, nt_paren_single(c->nt, kn), "raise_exc_call", 0))
+  else if (nt_pass_flag(c->nt, nt_paren_single(c->nt, kn), NT_PF_RAISE_EXC_CALL))
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) "
                   "%s_t%d); sp_raise_cls(\"TypeError\", \"exception object expected\"); })", kt, kt, kt, kt, raise_fn("sp_raise_poly"), kt);
   else buf_printf(b, "%s_t%d); })", raise_fn("sp_raise_poly"), kt);
@@ -6290,7 +6290,7 @@ static void emit_native_exception_new(Compiler *c, int id, const char *cn, int a
     emit_sysexit_new(c, id, -1, argc, argv, b);
     return;
   }
-  if (argc >= 2 && is_name_error_class(cn) && !nt_int(nt, argv[0], "disp_recv_desc", 0)) {
+  if (argc >= 2 && is_name_error_class(cn) && !nt_pass_flag(nt, argv[0], NT_PF_DISP_RECV_DESC)) {
     if (argc <= 4 && nt_argv_kwh(nt, argv, argc) < 0)
       emit_named_exception_new(c, cn, argc, argv, b);
     else
@@ -6398,11 +6398,11 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   int raw_blk = nt_ref(nt, id, "block");
   int hblk = resolve_forwarded_block(c, raw_blk);
   int fwd_self = (hblk >= 0 && hblk != raw_blk && hblk == g_cg.yield.block_id);
-  CgSelfBind sv_fwd = {0};
+  CgCallerBind sv_fwd = {0};
   RenHide fwd_bh;
   int fwd_hid = 0, sv_nren = g_ren.n;
   if (fwd_self) {
-    sv_fwd = cg_self_bind(g_cg.yield.self_fallback, g_cg.yield.self_deref_fallback, g_cg.yield.emitting_class_fallback);
+    sv_fwd = cg_caller_bind();
     if (g_cg.yield.block_nren < g_ren.n) { ren_hide(&fwd_bh, g_cg.yield.block_nren); fwd_hid = 1; }
   }
   const char *hp = block_param_name(c, hblk, 0);
@@ -6495,7 +6495,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
   free(dp_self_at);
   if (fwd_hid) ren_unhide(&fwd_bh);
-  if (fwd_self) { cg_self_unbind(sv_fwd); g_ren.n = sv_nren; }
+  if (fwd_self) { cg_caller_unbind(sv_fwd); g_ren.n = sv_nren; }
 }
 
 static int emit_hash_new(Compiler *c, int id, int argc, const int *argv, Buf *b) {

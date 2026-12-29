@@ -13455,14 +13455,14 @@ void emit_proc_literal(Compiler *c, int create, Buf *b) {
     emit_proc_literal_here(c, create, b);
     return;
   }
-  CgSelfBind sv_sb = cg_self_bind(g_cg.yield.self_fallback, g_cg.yield.self_deref_fallback, g_cg.yield.emitting_class_fallback);
+  CgCallerBind sv_sb = cg_caller_bind();
   int sv_nren = g_ren.n;
   RenHide bh;
   int hid = g_cg.yield.block_nren < g_ren.n;
   if (hid) ren_hide(&bh, g_cg.yield.block_nren);
   emit_proc_literal_here(c, create, b);
   if (hid) ren_unhide(&bh);
-  cg_self_unbind(sv_sb);
+  cg_caller_unbind(sv_sb);
   g_ren.n = sv_nren;
 }
 
@@ -18555,7 +18555,7 @@ static void conv_bridge_self(Compiler *c, int tmi, int callee, char *out, size_t
 static int root_conv_cond_disp_if(Compiler *c, int rm) {
   const NodeTable *nt = c->nt;
   int k = c->scopes[rm].class_id, dn = k < 0 || k == comp_core_class(c, CORE_OBJECT) ? c->scopes[rm].def_node : -1;
-  if (dn < 0 || !nt_int(nt, dn, "cond_raise_els", 0) || nt_int(nt, dn, "cond_first_arm", 0) <= 0) return -1;
+  if (dn < 0 || !nt_pass_flag(nt, dn, NT_PF_COND_RAISE_ELS) || nt_int(nt, dn, "cond_first_arm", 0) <= 0) return -1;
   int bd = nt_ref(nt, dn, "body"), n = 0;
   const int *st = bd >= 0 && nt_kind(nt, bd) == NK_StatementsNode ? nt_arr(nt, bd, "body", &n) : NULL;
   return n == 1 && nt_kind(nt, st[0]) == NK_IfNode ? st[0] : -1;
@@ -29443,7 +29443,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (p < 0 || nt_kind(nt, p) != NK_StatementsNode) continue;
     int gp = par[p];
     if (gp < 0 || !nt_is_module_body_kind(nt_kind(nt, gp)) || nt_ref(nt, gp, "body") != p) continue;
-    if (nt_int(nt, id, "attr_splat", 0) || nt_int(nt, id, "attr_name", 0) ||
+    if (nt_pass_flag(nt, id, NT_PF_ATTR_SPLAT) || nt_pass_flag(nt, id, NT_PF_ATTR_NAME) ||
         nt_str(nt, id, "alias_absent")) continue;
     if (dk == 2 && (nt_str(nt, id, "mixin_bad_arg") ||
                     nt_int(nt, id, "mixin_const_later", 0) || mixin_reads_maybe_absent(c, id))) continue;
@@ -30336,7 +30336,7 @@ static void reject_range_rational_bound(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_RangeNode, id) {
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
-    if (nt_int(nt, id, "alias_recv", 0)) continue;   /* (raises where it runs: emit_range_literal) */
+    if (nt_pass_flag(nt, id, NT_PF_ALIAS_RECV)) continue;   /* (raises where it runs: emit_range_literal) */
     int ends[2] = { nt_ref(nt, id, "left"), nt_ref(nt, id, "right") };
     for (int k = 0; k < 2; k++) {
       TyKind t = ends[k] >= 0 ? repr_as_ty(c, ends[k]) : TY_UNKNOWN;

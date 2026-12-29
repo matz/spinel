@@ -18,7 +18,7 @@
    any other operand "exception class/object expected", as CRuby words them */
 static const char *raise_operand_bad_msg(const NodeTable *nt, int v) {
   v = nt_paren_single(nt, v);
-  return v >= 0 && nt_int(nt, v, "raise_exc_call", 0) ? "exception object expected" : "exception class/object expected";
+  return v >= 0 && nt_pass_flag(nt, v, NT_PF_RAISE_EXC_CALL) ? "exception object expected" : "exception class/object expected";
 }
 static void emit_exc_own_render_raw(Compiler *c, int id, int recv, int xcm, const CallPlan *plan, Buf *b) {
   int own = plan->mi;
@@ -1556,7 +1556,7 @@ static int nomethod_out_of_line(Compiler *c, int call, int *self, const int **el
   if (call < 0 || !nt_int(nt, call, "disp_nomethod", 0)) return 0;
   int argc = 0;
   const int *argv = call_args(nt, call, &argc);
-  if (argc >= 1 && nt_int(nt, argv[0], "disp_recv_desc", 0)) return 0;
+  if (argc >= 1 && nt_pass_flag(nt, argv[0], NT_PF_DISP_RECV_DESC)) return 0;
   int kn = 0;
   const int *ke = nt_arr(nt, argv[3], "elements", &kn);
   *self = nt_ref(nt, ke[0], "value");
@@ -1615,7 +1615,7 @@ int emit_exc_new_kw(Compiler *c, const char *cn, int argc, const int *argv, Buf 
      takes #private_call? as the fourth positional argument. */
   int named = key < 0 && is_name_error_class(cn);
   int nomethod = named && is_no_method_error_class(cn);
-  int recv_desc = named && argc >= 2 && nt_int(nt, argv[0], "disp_recv_desc", 0);
+  int recv_desc = named && argc >= 2 && nt_pass_flag(nt, argv[0], NT_PF_DISP_RECV_DESC);
   int te = ++g_tmp, tm = argc >= 2 ? ++g_tmp : -1;
   int tn = -1, ta = -1, tp = -1, tr = -1;
   buf_puts(b, "({ ");

@@ -762,6 +762,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   env = ENV_OF_RUN.merge("GEM_HOME" => away, "GEM_PATH" => away)
   out, err, st = Open3.capture3(env, binary, "Ruby", expr, chdir: away)
   checks << ["compile: gem ignores host specifications", st.success? && out == "hello, Ruby\nmissing\n" && err.empty?, out + err]
+  expr = 'Ractor[:answer] = 42; Ractor.main[:answer]'
+  out, err, st = run(binary, "Ruby", expr, dir: away)
+  checks << ["compile: the main Ractor shares locals", st.success? && out == "hello, Ruby\n42\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "Process.warmup", dir: away)

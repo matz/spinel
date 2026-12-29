@@ -1283,8 +1283,13 @@ emit:;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d->ie_cls != -1 && ", tp);
   if (rs) buf_printf(g_pre, "_t%d->ie_cls != -3 && ", tp);
-  buf_printf(g_pre, "!sp_class_le_ids(%d, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
-             "\"instance_eval of a proc spinel could not trace to %s\");\n", rc, tp, class_ruby_name(c, rc));
+  /* (the object's own class: a method a subclass inherits runs the block its caller made for the subclass;
+     an exception's struct holds no class id) */
+  char oc[64];
+  if (class_has_subclass(c, rc) && !class_is_exc_subclass(c, rc)) snprintf(oc, sizeof oc, "_t%d ? (int)_t%d->cls_id : %d", ts, ts, rc);
+  else snprintf(oc, sizeof oc, "%d", rc);
+  buf_printf(g_pre, "!sp_class_le_ids(%s, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
+             "\"instance_eval of a proc spinel could not trace to %s\");\n", oc, tp, class_ruby_name(c, rc));
   char self[24];
   snprintf(self, sizeof self, "_t%d", ts);
   /* (a literal that reads its self at run time takes the receiver boxed:

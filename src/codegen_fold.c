@@ -7487,7 +7487,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     pblk = nt_ref(nt, block, "expression");
     /* a boxed one (a proc's own &blk) is unwrapped, and a box holding no
        callable raises the TypeError CRuby's `&` conversion does */
-    if (pblk < 0 || (repr_as_ty(c, pblk) != TY_PROC && repr_as_ty(c, pblk) != TY_POLY)) return 0;
+    if (pblk < 0 || (repr_as_ty(c, pblk) != TY_PROC && repr_as_ty(c, pblk) != TY_POLY && repr_as_ty(c, pblk) != TY_METHOD)) return 0;
   }
   else if (block < 0 || nt_kind(nt, block) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
@@ -7530,7 +7530,9 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   }
   int tpr = pblk >= 0 ? ++g_tmp : -1;
   if (pblk >= 0) {
-    Buf pb; memset(&pb, 0, sizeof pb); emit_expr(c, pblk, &pb);
+    Buf pb; memset(&pb, 0, sizeof pb);
+    if (repr_as_ty(c, pblk) == TY_METHOD) emit_block_arg_proc(c, pblk, &pb);
+    else emit_expr(c, pblk, &pb);
     int boxed = repr_as_ty(c, pblk) == TY_POLY;
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_Proc", tpr, "\n", "%s%s%s", boxed ? "sp_poly_to_proc(" : "", pb.p ? pb.p : "NULL", boxed ? ")" : "");

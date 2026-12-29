@@ -14553,6 +14553,11 @@ static void sp_chain_gen(sp_Fiber *f) {
       while (sp_enum_run_pull(run, &fib, &cursor, feed, &out) == SP_ENUM_RUN_YIELD) feed = sp_Fiber_yield(out);
       continue;
     }
+    /* ARGF's lines are read one by one, each as the chain calls for it */
+    if (src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_ARGF) {
+      for (const char *l; (l = sp_argf_gets()); ) sp_Fiber_yield(sp_box_str_new(l));
+      continue;
+    }
     part = sp_enum_items_from(src);
     for (sp_int j = 0; j < part->len; j++) sp_Fiber_yield(part->data[j]);
   }

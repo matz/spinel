@@ -4126,14 +4126,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_hidden_alias.rb [promote] rc=1
 spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
-== test/reject/macro_hidden_define.rb [default] rc=1
-spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
-spinel: test/reject/macro_hidden_define.rb:13: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
-spinel: 1 refusal, nothing written
-== test/reject/macro_hidden_define.rb [promote] rc=1
-spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
-spinel: test/reject/macro_hidden_define.rb:13: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
-spinel: 1 refusal, nothing written
 == test/reject/macro_lambda_assign.rb [default] rc=1
 spinel: test/reject/macro_lambda_assign.rb:5: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/macro_lambda_assign.rb:11: a call of the class method 'k' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
@@ -5732,53 +5724,17 @@ spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant
 spinel: test/reject/systemcallerror_subclass_errno_const_nested.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const_nested.rb [promote] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const_nested.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
-== test/reject/table_loop_array_class_path_defined.rb [default] rc=1
-spinel: test/reject/table_loop_array_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_class_path_defined.rb [promote] rc=1
-spinel: test/reject/table_loop_array_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_computed_name.rb [default] rc=1
-spinel: test/reject/table_loop_array_computed_name.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_computed_name.rb [promote] rc=1
-spinel: test/reject/table_loop_array_computed_name.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_class_eval.rb [default] rc=1
-spinel: test/reject/table_loop_array_each_class_eval.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_class_eval.rb [promote] rc=1
-spinel: test/reject/table_loop_array_each_class_eval.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_prepended.rb [default] rc=1
-spinel: test/reject/table_loop_array_each_prepended.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_prepended.rb [promote] rc=1
-spinel: test/reject/table_loop_array_each_prepended.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_redefined.rb [default] rc=1
-spinel: test/reject/table_loop_array_each_redefined.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_redefined.rb [promote] rc=1
-spinel: test/reject/table_loop_array_each_redefined.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_entry_changed.rb [default] rc=1
-spinel: test/reject/table_loop_array_entry_changed.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_entry_changed.rb [promote] rc=1
-spinel: test/reject/table_loop_array_entry_changed.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_intersection.rb [default] rc=1
-spinel: test/reject/table_loop_class_intersection.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_class_intersection.rb:7: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_intersection.rb [promote] rc=1
-spinel: test/reject/table_loop_class_intersection.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_class_intersection.rb:7: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_path_defined.rb [default] rc=1
-spinel: test/reject/table_loop_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_class_path_defined.rb:9: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_path_defined.rb [promote] rc=1
-spinel: test/reject/table_loop_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_class_path_defined.rb:9: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_asked_a_mixed_in_self.rb [default] rc=1
 spinel: test/reject/table_loop_const_get_asked_a_mixed_in_self.rb:11: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
@@ -5859,74 +5815,56 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/table_loop_error_class_takes_the_receiver.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hash_each_redefined.rb [default] rc=1
-spinel: test/reject/table_loop_hash_each_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hash_each_redefined.rb:11: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hash_each_redefined.rb [promote] rc=1
-spinel: test/reject/table_loop_hash_each_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hash_each_redefined.rb:11: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_name_unread.rb [default] rc=1
-spinel: test/reject/table_loop_hook_name_unread.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hook_name_unread.rb:12: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_name_unread.rb [promote] rc=1
-spinel: test/reject/table_loop_hook_name_unread.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hook_name_unread.rb:12: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_through_send.rb [default] rc=1
-spinel: test/reject/table_loop_hook_through_send.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_through_send.rb [promote] rc=1
-spinel: test/reject/table_loop_hook_through_send.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_inherited_hook.rb [default] rc=1
-spinel: test/reject/table_loop_inherited_hook.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_inherited_hook.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_inherited_hook.rb [promote] rc=1
-spinel: test/reject/table_loop_inherited_hook.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_array_written_twice.rb [default] rc=1
-spinel: test/reject/table_loop_made_array_written_twice.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_array_written_twice.rb [promote] rc=1
-spinel: test/reject/table_loop_made_array_written_twice.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_string_frozen.rb [default] rc=1
-spinel: test/reject/table_loop_made_string_frozen.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_string_frozen.rb [promote] rc=1
-spinel: test/reject/table_loop_made_string_frozen.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_string_written_twice.rb [default] rc=1
-spinel: test/reject/table_loop_made_string_written_twice.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_string_written_twice.rb [promote] rc=1
-spinel: test/reject/table_loop_made_string_written_twice.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_inherited_hook.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_method_missing_called_with_a_computed_name.rb [default] rc=1
 spinel: test/reject/table_loop_method_missing_called_with_a_computed_name.rb:6: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=InstanceVariableReadNode/ty17 argc=2 arg0ty6
 == test/reject/table_loop_method_missing_called_with_a_computed_name.rb [promote] rc=1
 spinel: test/reject/table_loop_method_missing_called_with_a_computed_name.rb:6: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=InstanceVariableReadNode/ty17 argc=2 arg0ty6
 == test/reject/table_loop_name_defined_elsewhere.rb [default] rc=1
-spinel: test/reject/table_loop_name_defined_elsewhere.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_name_defined_elsewhere.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_name_defined_elsewhere.rb [promote] rc=1
-spinel: test/reject/table_loop_name_defined_elsewhere.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_name_defined_elsewhere.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_string_method_redefined.rb [default] rc=1
-spinel: test/reject/table_loop_string_method_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_string_method_redefined.rb:11: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_string_method_redefined.rb [promote] rc=1
-spinel: test/reject/table_loop_string_method_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_string_method_redefined.rb:11: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_table_through_to_h.rb [default] rc=1
-spinel: test/reject/table_loop_table_through_to_h.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_table_through_to_h.rb:8: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_table_through_to_h.rb [promote] rc=1
-spinel: test/reject/table_loop_table_through_to_h.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_table_through_to_h.rb:8: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_two_loops_one_name.rb [default] rc=1
-spinel: test/reject/table_loop_two_loops_one_name.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_two_loops_one_name.rb:13: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_two_loops_one_name.rb [promote] rc=1
-spinel: test/reject/table_loop_two_loops_one_name.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_two_loops_one_name.rb:13: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/time_parse_no_require.rb [default] rc=1
 spinel: test/reject/time_parse_no_require.rb:7: Time.parse is not supported without `require "time"`, which defines it in CRuby (see docs/limitations.md)

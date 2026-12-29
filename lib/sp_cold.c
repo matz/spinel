@@ -4445,6 +4445,59 @@ sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
   if ((op & LOCK_NB) && (errno == EWOULDBLOCK || errno == EAGAIN)) return sp_box_bool(0);
   sp_file_raise_errno("rb_file_flock", f->path);
 }
+/* The length CRuby takes for a command: what fcntl(2) reads or writes there, 256 for one it does not know */
+size_t sp_io_fcntl_len(sp_int cmd) {
+  switch (cmd) {
+#ifdef F_GETFD
+  case F_GETFD: case F_GETFL: return 1;
+  case F_DUPFD: case F_SETFD: case F_SETFL:
+#if defined(__linux__)
+    return sizeof(long);
+#else
+    return sizeof(int);
+#endif
+#endif
+#ifdef F_GETOWN
+  case F_GETOWN: return 1;
+#endif
+#if defined(F_GETLK) && !defined(_WIN32)
+  case F_GETLK: case F_SETLK: case F_SETLKW: return sizeof(struct flock);
+#endif
+  default: return 256;
+  }
+}
+int sp_io_fcntl_buf(sp_File *f, sp_int cmd, char *buf) {
+  SP_GC_ROOT(f);
+  SP_IO_OPEN(f);
+#if defined(F_GETFD) && !defined(_WIN32)
+  /* (the flags are a number, the address here as in CRuby: what the handle knows of O_NONBLOCK follows them) */
+  if (cmd == F_SETFL) return (int)sp_File_fcntl(f, cmd, (sp_int)(intptr_t)buf);
+  SP_STACK_ASK(2048);
+  /* (a trap that is due runs first, and may close the handle) */
+  if (!sp_sched_other_threads_live()) {
+    (void)SP_SIG_TRAPWAIT(0);
+    SP_IO_OPEN(f);
+  }
+  int fd = sp_io_fd_use(f), r;
+  /* F_SETLKW waits. With one thread a trap proc runs meanwhile, and no use of the handle is held, as in flock: the
+     wait goes on after it (CRuby's ends with Errno::EINTR). With others a GC goes on without this thread. */
+  if (!sp_sched_other_threads_live()) {
+    sp_io_fd_unuse(f);
+    return SP_SIG_TRAPWAIT(fcntl(fd, (int)cmd, buf));
+  }
+  sp_native_enter();
+  r = fcntl(fd, (int)cmd, buf);
+  int e = errno;
+  sp_native_leave();
+  sp_io_fd_unuse(f);
+  errno = e;
+  return r;
+#else
+  (void)cmd; (void)buf;
+  errno = EINVAL;
+  return -1;
+#endif
+}
 /* The length CRuby takes for a request: the one that the request encodes. The old requests of Linux (TIOCGWINSZ is
    0x5413) encode none, and a driver may write more than it says, so 256 is the least there. */
 size_t sp_io_ioctl_len(sp_int req) {

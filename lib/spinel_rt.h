@@ -8890,7 +8890,6 @@ sp_RbVal sp_marshal_load_src(sp_RbVal v, sp_mar_each_fn each, void *ctx);
 void sp_marshal_proc_arg(sp_RbVal v);
 /* `recv[k: v]` / `recv[**h]` with a boxed receiver: a Proc takes the Hash
    as its keywords; anything else indexes by it as `recv[h]` does. */
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx);
 static sp_RbVal sp_penum_call2(sp_Proc *blk, sp_RbVal v, sp_RbVal w);
 /* The setter and copies between layouts share these callbacks. Their
@@ -9346,7 +9345,6 @@ static SP_O0_INLINE sp_File *sp_poly_warn_fp(sp_RbVal io) {
   return NULL;
 }
 
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 sp_bool sp_poly_has_key(sp_RbVal recv, sp_RbVal key);
 /* A braceless String-keyed hash argument reaching a parameter the analysis
    typed as a concrete Hash[String, Integer] / Hash[String, String]: the
@@ -9553,6 +9551,15 @@ static SP_INLINE sp_RbVal sp_poly_arr_get_hash(sp_RbVal a, sp_int i) {
 }
 
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i);
+/* recv[idx], both boxed. An Array of boxed values read at an Integer is the
+   common one and is answered here; every other receiver and key goes to the
+   dispatch in lib/sp_poly_cold.c. */
+sp_RbVal sp_poly_index_poly_cold(sp_RbVal recv, sp_RbVal idx);
+static SP_INLINE sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) {
+  if (idx.tag == SP_TAG_INT && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_POLY_ARRAY)
+    return sp_PolyArray_get((sp_PolyArray *)recv.v.p, idx.v.i);
+  return sp_poly_index_poly_cold(recv, idx);
+}
 /* dig chain step: containers index, nil short-circuits, anything else (an
    Integer/String/... intermediate with keys remaining) is CRuby's TypeError
    "<Class> does not have #dig method" (#2983). */
@@ -9568,10 +9575,9 @@ static SP_O0_INLINE sp_RbVal sp_poly_dig_step(sp_RbVal a, sp_int i) { a = sp_arr
 /* The same step with a boxed key, so a Struct member can be named as well as
    offset: a Struct read out of a container is diggable in CRuby and was being
    refused, and a String/Symbol key reached the offset slot as a pointer
-   (#3574/#3575). */
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
-/* A dig into an Array always converts its key as an Integer index, even
-   when the Array and key reached this step through boxed containers. */
+   (#3574/#3575). A dig into an Array always converts its key as an Integer
+   index, even when the Array and key reached this step through boxed
+   containers. */
 int sp_poly_struct_member(sp_RbVal recv, sp_RbVal idx, int dig, sp_RbVal *out);
 void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig, sp_RbVal recv);
 sp_RbVal sp_struct_key_off(sp_RbVal key);
@@ -9611,7 +9617,6 @@ static inline int sp_poly_user_dig_step(sp_RbVal v, sp_int n, const sp_RbVal *ke
 sp_RbVal sp_poly_dig_step_key(sp_RbVal a, sp_RbVal k);
 /* dig(*keys): the key list is a runtime array, so walk it one step at a time.
    A nil at any step stops, as CRuby's #dig does. */
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
 static int sp_poly_diggable(sp_RbVal v);   /* defined below */
 static int sp_poly_dig_recv_ok(sp_RbVal v);   /* defined below */
 sp_RbVal sp_poly_dig_n(sp_RbVal recv, sp_int n, const sp_RbVal *keys);
@@ -9632,9 +9637,6 @@ static SP_INLINE sp_bool sp_poly_is_frange(sp_RbVal v) {
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_frange_ix(sp_RbVal v) {
   return sp_poly_is_frange(v) ? sp_box_range(sp_frange_ix(*(sp_FloatRange *)v.v.p)) : v;
 }
-/* poly[poly_key]: dispatch on key tag at runtime. */
-sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
-
 /* Presence check for a Hash reached through a poly value, keyed by a poly key.
    The dispatch mirrors sp_poly_index_poly's storage kinds so `fetch` can tell a
    present key (return the value) from an absent one (default / KeyError) --

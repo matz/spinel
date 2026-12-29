@@ -11844,7 +11844,7 @@ static void iwt_mark_non_isolated_scopes(Compiler *c, int ns, int bi_ready, unsi
   for (int s = 0; s < ns; s++) {
     const Scope *sc = &c->scopes[s];
     int ok = bi_ready && !sc->has_env_child && sc->env_host <= 0 &&
-             !sc->yields && !sc->blk_param && !sc->is_lowered_yield && !sc->is_proc_form;
+             !sc->yields && !sc->blk_param && !scope_yields_by_proc(sc);
     for (int i = 0; ok && i < sc->nlocals; i++)
       if (sc->locals[i].owner != s) ok = 0;
     isol[s] = (unsigned char)ok;
@@ -23218,7 +23218,7 @@ static int spliced_rest_read_ok(const NodeTable *nt, int n, int parent, int gpar
 /* Whether m is a spliced yielding method whose rest may take a typed array */
 static int spliced_rest_scope_ok(Compiler *c, int mi) {
   Scope *m = &c->scopes[mi];
-  if (!m->yields || m->is_proc_form || m->is_lowered_yield || m->lowered_lifted_yield || m->ctor_cycle ||
+  if (!m->yields || scope_yields_by_proc(m) || m->lowered_lifted_yield || m->ctor_cycle ||
       m->rest_idx < 0 || m->npost_rest > 0 || m->def_node < 0 || !m->pnames[m->rest_idx] || cext_scope(c, mi) ||
       (m->name && sp_streq(m->name, "initialize")))
     return 0;

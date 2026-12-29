@@ -5183,7 +5183,7 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   int y = yield_recv_chain_root(c, call);
   if (y < 0 || y == call) return 0;
   Scope *ys = comp_scope_of(c, y);
-  if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
+  if (!ys || scope_yields_by_proc(ys)) return 0;
   int ymi = (int)(ys - c->scopes);
   int few[32], *tails = few, any = 0, every = 1;
   YieldAsk ask;

@@ -3154,13 +3154,13 @@ static int is_rescuing_yield_call(Compiler *c, int id) {
   int mi = call_user_yield_mi(c, id);
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
-  if (m->is_proc_form || m->is_lowered_yield) return 0;
+  if (scope_yields_by_proc(m)) return 0;
   if (scope_emits_setjmp(c, mi)) return 1;
   /* (a conditional def's dispatcher passes the block on to its arms, `name#__condN`, inlined here as well) */
   const NodeTable *nt = c->nt;
   for (int a = m->def_node >= 0 ? (int)nt_int(nt, m->def_node, "cond_first_arm", 0) : 0; a > 0; a = (int)nt_int(nt, a, "cond_next_arm", 0))
     for (int s = 1; s < c->nscopes; s++)
-      if (c->scopes[s].def_node == a && !c->scopes[s].is_proc_form && !c->scopes[s].is_lowered_yield && scope_emits_setjmp(c, s)) return 1;
+      if (c->scopes[s].def_node == a && !scope_yields_by_proc(&c->scopes[s]) && scope_emits_setjmp(c, s)) return 1;
   return 0;
 }
 
@@ -3422,18 +3422,15 @@ static int proc_local_needs_volatile(Compiler *c, int create, LocalVar *lv) {
    registers `$~` / `$1`.. read? Such a method needs a frame of its own, since
    those registers are frame-local in Ruby (#3629). A block is part of the
    method it is spliced into, so this asks about the method scope as a whole. */
-/* Does this scope read `__callee__`? Only such a method needs the called-name
-   channel (#3729). */
-int scope_reads_callee(Compiler *c, int si) {
-  const NodeTable *nt = c->nt;
-  int nids = 0; const int *ids = cg_scope_nodes(c, si, &nids);
-  for (int k = 0; k < nids; k++) {
-    int id = ids[k];
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (nm && sp_streq(nm, "__callee__")) return 1;
-  }
-  return 0;
+/* A call `name` of method mi hands it the name for its __callee__, where the method goes by another: an alias
+   shares the definition's one function (#3729). */
+void emit_callee_name(Compiler *c, int mi, const char *name) {
+  const char *handed = cplan_callee_name(c, mi, name);
+  if (!handed) return;
+  emit_indent(g_pre, g_indent);
+  buf_puts(g_pre, "sp_callee_name = ");
+  emit_str_literal(g_pre, handed);
+  buf_puts(g_pre, ";\n");
 }
 
 /* Does pattern `id` (a `case/in` branch's, or a part of one) hold a Regexp,
@@ -4630,7 +4627,7 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
   }
   /* Take the name this call spelled, and clear the channel so a call that did
      not write it (or a later nested one) cannot be mistaken for ours (#3729). */
-  if (s->name && s->def_node >= 0 && scope_reads_callee(c, si))
+  if (s->name && s->def_node >= 0 && cplan_callee(c, si).takes_name)
     buf_puts(b, "    const char *_sp_cal = sp_callee_name; sp_callee_name = NULL; (void)_sp_cal;\n");
   /* A real (non-yield-inlined) &blk param is an sp_Proc * C parameter; root it
      so the proc box survives a GC fired by an allocation in the block body (or
@@ -10957,7 +10954,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   /* A proc form holds its block as a real parameter and lowers `yield` to a
      call on it, exactly as a lowered yield method does -- so a nested lifted
      proc containing a `yield` has to capture that parameter the same way. */
-  int scope_blk_is_param = s->is_lowered_yield || s->is_proc_form;
+  int scope_blk_is_param = scope_yields_by_proc(s);
   g_cg.fn.ret_seeded = s->ret_rbs_seeded;
   g_cg.fn.current_scope_is_lowered = scope_blk_is_param;
   g_cg.fn.lowered_blk_name = scope_blk_is_param ? s->blk_param : NULL;
@@ -11373,7 +11370,7 @@ void proc_collect_used(Compiler *c, int id, NameSet *out) {
       (nt_kind(c->nt, id) == NK_CallNode && nt_name_is(c->nt, id, SYM_BLOCK_GIVEN_P) &&
        (nt_ref(c->nt, id, "receiver") < 0 || nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) == NK_SelfNode))) {
     Scope *ys = comp_scope_of(c, id);
-    if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
+    if (ys && scope_yields_by_proc(ys) && ys->blk_param && ys->blk_param[0])
       nameset_add(out, ys->blk_param);
   }
   /* a `def` opens a scope of its own: its parameters and locals are not the

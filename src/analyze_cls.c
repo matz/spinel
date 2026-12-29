@@ -2749,7 +2749,7 @@ static void cf_bind_block(CF *f, int mi, int blk) {
     }
   }
   if (!plain || (m->blk_param && m->blk_param[0] && !(f->blk_local && f->blk_local[mi])) || f->has_super[mi] ||
-      m->is_proc_form || m->is_lowered_yield) {
+      scope_yields_by_proc(m)) {
     cf_all_block_params(f, blk);
     cf_yields_handed_on(f, mi);
     return;
@@ -8637,7 +8637,7 @@ static void cf_seed_scope_params(CF *f) {
     int sd_modfn = !CF_CLOSED(f) && s->is_module_function;
     int is_cext_stub = c->n_cext_extensions && s->def_node >= 0 && nt_int(c->nt, s->def_node, "cext_stub", 0);
     if (sd_proto || cf_opaque_name(s->name) || cf_is_dyn(f, s->name) ||
-        s->is_proc_form || s->is_lowered_yield ||
+        scope_yields_by_proc(s) ||
         s->cs_synth || sd_modfn || sd_prelude || s->is_ext_entry || s->is_ext_method || is_cext_stub) {
       f->protocol[mi] = 1;
       /* a C extension's method answers whatever VALUE its C returns (a
@@ -8684,7 +8684,7 @@ static void cf_seed_scope_params(CF *f) {
       int sd_host = s->is_ext_entry || s->is_ext_method || is_cext_stub;
       int why = sd_proto ? 90001 : sd_prelude ? 90002 : sd_modfn ? 90003 : sd_host ? 90006 :
                 (cf_opaque_name(s->name) || cf_is_dyn(f, s->name)) ? 90004 :
-                (s->is_proc_form || s->is_lowered_yield || s->cs_synth) ? 90005 : 90006;
+                (scope_yields_by_proc(s) || s->cs_synth) ? 90005 : 90006;
       if (why == 90001 && f->rvis >= 0) {
         /* the runtime calls a protocol method back with what it has seen,
            once it has seen an object the method answers for (cf_proto_wake).

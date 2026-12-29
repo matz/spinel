@@ -13742,11 +13742,12 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
     if (!fl) buf_puts(out, ")");
     return 1;
   }
-  if (!call_is_scalar_op(c, id) && !sp_streq(nm, "-@")) return 0;
+  CplanScalarOp sop = cplan_scalar_op_kind(nm, ac);
+  if (sop == CSOP_NONE || (sop != CSOP_NEG && !call_is_scalar_op(c, id))) return 0;
   Buf ra; memset(&ra, 0, sizeof ra);
   HvVal rv;
   if (!hv_expr(x, recv, &rv, &ra, depth + 1)) { free(ra.p); return 0; }
-  if (sp_streq(nm, "-@") && ac == 0) {
+  if (sop == CSOP_NEG) {
     if (!rv.fl && rv.lo == INT64_MIN) { free(ra.p); return 0; }
     *v = rv;
     if (!rv.fl) { v->lo = -rv.hi; v->hi = -rv.lo; }
@@ -13754,14 +13755,12 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
     free(ra.p);
     return (rv.fl ? TY_FLOAT : TY_INT) == t;
   }
-  if (ac != 1) { free(ra.p); return 0; }
   /* a shift by a literal count */
-  int sh = sp_streq(nm, "<<") ? 1 : sp_streq(nm, ">>") ? 2 : 0;
-  if (sh) {
+  if (sop == CSOP_SHL || sop == CSOP_SHR) {
     int an = nt_paren_single(nt, av[0]);
     long long n = nt_kind(nt, an) == NK_IntegerNode && !nt_str(nt, an, "bigval") ? nt_int(nt, an, "value", 0) : -1;
-    int ok = !rv.fl && t == TY_INT && n >= 0 && n <= (sh == 1 ? 62 : 63);
-    if (ok && sh == 1) {
+    int ok = !rv.fl && t == TY_INT && n >= 0 && n <= (sop == CSOP_SHL ? 62 : 63);
+    if (ok && sop == CSOP_SHL) {
       ok = !__builtin_mul_overflow(rv.lo, (int64_t)1 << n, &v->lo) && !__builtin_mul_overflow(rv.hi, (int64_t)1 << n, &v->hi);
       buf_printf(out, "((int64_t)((uint64_t)%s << %lld))", ra.p, n);
     }
@@ -13777,15 +13776,16 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
   HvVal bv;
   if (!hv_expr(x, av[0], &bv, &rb, depth + 1)) { free(ra.p); free(rb.p); return 0; }
   int ok = 1, fl = rv.fl || bv.fl;
-  int bitop = sp_streq(nm, "&") || sp_streq(nm, "|") || sp_streq(nm, "^");
+  int bitop = sop == CSOP_BAND || sop == CSOP_BOR || sop == CSOP_BXOR;
+  const char *op_s = cplan_scalar_op_name(sop);
   if (fl) {
     /* a Float operation, an Integer operand taken as its Float */
-    ok = !bitop && t == TY_FLOAT && strchr("+-*/", nm[0]) && !nm[1];
-    if (ok) buf_printf(out, "(%s%s %s %s%s)", rv.fl ? "" : "(double)", ra.p, nm, bv.fl ? "" : "(double)", rb.p);
+    ok = t == TY_FLOAT && (sop == CSOP_ADD || sop == CSOP_SUB || sop == CSOP_MUL || sop == CSOP_DIV);
+    if (ok) buf_printf(out, "(%s%s %s %s%s)", rv.fl ? "" : "(double)", ra.p, op_s, bv.fl ? "" : "(double)", rb.p);
   }
   else if (t != TY_INT) ok = 0;
   else if (bitop) {
-    if (nm[0] == '&' && (rv.lo >= 0 || bv.lo >= 0)) {
+    if (sop == CSOP_BAND && (rv.lo >= 0 || bv.lo >= 0)) {
       v->lo = 0;
       v->hi = rv.lo >= 0 && bv.lo >= 0 ? (rv.hi < bv.hi ? rv.hi : bv.hi) : rv.lo >= 0 ? rv.hi : bv.hi;
     }
@@ -13798,12 +13798,12 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
       v->lo = neg ? (b == 63 ? INT64_MIN : -((int64_t)1 << b)) : 0;
       v->hi = b == 63 ? INT64_MAX : ((int64_t)1 << b) - 1;
     }
-    buf_printf(out, "(%s %s %s)", ra.p, nm, rb.p);
+    buf_printf(out, "(%s %s %s)", ra.p, op_s, rb.p);
   }
-  else if ((nm[0] == '+' || nm[0] == '-' || nm[0] == '*') && !nm[1]) {
-    if (nm[0] == '+')
+  else if (sop == CSOP_ADD || sop == CSOP_SUB || sop == CSOP_MUL) {
+    if (sop == CSOP_ADD)
       ok = !__builtin_add_overflow(rv.lo, bv.lo, &v->lo) && !__builtin_add_overflow(rv.hi, bv.hi, &v->hi);
-    else if (nm[0] == '-')
+    else if (sop == CSOP_SUB)
       ok = !__builtin_sub_overflow(rv.lo, bv.hi, &v->lo) && !__builtin_sub_overflow(rv.hi, bv.lo, &v->hi);
     else {
       int64_t p[4];
@@ -13814,7 +13814,7 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
         for (int i = 1; i < 4; i++) { if (p[i] < v->lo) v->lo = p[i]; if (p[i] > v->hi) v->hi = p[i]; }
       }
     }
-    buf_printf(out, "(%s %s %s)", ra.p, nm, rb.p);
+    buf_printf(out, "(%s %s %s)", ra.p, op_s, rb.p);
   }
   else ok = 0;   /* an Integer's / and % round toward -inf, C's toward 0 */
   v->fl = fl;

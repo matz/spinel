@@ -128,6 +128,12 @@ struct CplanMemo {
   SpStrIdxSet root_names;
   struct RootNm { int e, ni, n, nc, nr; int *v, *cv; } *root_nm;
   int nroot_nm, croot_nm;
+  /* per scope, does it read __callee__, of the nodes below callee_read (scope_reads_callee) */
+  const NodeTable *callee_nt;
+  unsigned char *reads_callee;
+  int ncallee, callee_read;
+  unsigned callee_rewrites, callee_ver;
+  unsigned char callee_settled;
   /* cplan_boxed_own_arm name+arity cache */
   struct {
     char **key; unsigned char *ans; int cap, n;
@@ -210,6 +216,7 @@ static struct CplanMemo *cplan_memo(Compiler *c) {
     m->mcv.n = -1;
     m->maker_alias.n = -1;
     m->ivar_memo.built_for = -1;
+    m->ncallee = -1;
     c->cplan_memo = m;
   }
   return c->cplan_memo;
@@ -369,7 +376,7 @@ void cplan_memo_free(Compiler *c) {
   root_memo_clear(m);
   free(m->root_sc); free(m->root_at); free(m->root_base); free(m->root_bi); free(m->root_cside); free(m->root_cscope);
   free(m->recv_ro);
-  free(m->root_plain); free(m->root_cstat); free(m->root_mark); free(m->root_nm); free(m->root_scr);
+  free(m->root_plain); free(m->root_cstat); free(m->root_mark); free(m->root_nm); free(m->root_scr); free(m->reads_callee);
   free(m);
   c->cplan_memo = NULL;
 }
@@ -19457,6 +19464,221 @@ int scope_is_emitted(Compiler *c, int s) {
   const Scope *sc = &c->scopes[s];
   return !(prog_is_top_scope(c, sc) || sc->yields || !scope_written(c, sc) ||
            scope_is_shadowed(c, s) || comp_scope_copied_away(c, s));
+}
+
+/* Does method mi read `__callee__` (#3729)? Invalidates on AST edits or
+   scope rewrites and scans only nodes within c->node_cap so newly appended
+   nodes are never permanently skipped before comp_grow_node_arrays runs. */
+static int scope_reads_callee(Compiler *c, int mi) {
+  if (mi < 0 || mi >= c->nscopes) return 0;
+  struct CplanMemo *m = cplan_memo(c);
+  const NodeTable *nt = c->nt;
+  unsigned ver = nt->version - nt->str_swap_ver;
+  int lim = c->nscope ? (nt->count < c->node_cap ? nt->count : c->node_cap) : 0;
+  if (m->callee_nt != nt || m->ncallee != c->nscopes || m->callee_rewrites != c->nscope_rewrites ||
+      (!g_scopes_settled && (m->callee_settled || m->callee_ver != ver)) ||
+      (g_scopes_settled && !m->callee_settled && m->callee_ver != ver) || m->callee_read > lim) {
+    free(m->reads_callee);
+    m->reads_callee = sp_xcalloc((size_t)c->nscopes + 1, 1);
+    m->callee_nt = nt; m->ncallee = c->nscopes; m->callee_read = 0;
+    m->callee_rewrites = c->nscope_rewrites; m->callee_ver = ver;
+    m->callee_settled = g_scopes_settled != 0;
+  } else if (g_scopes_settled && !m->callee_settled) {
+    m->callee_settled = 1;
+  }
+  for (; m->callee_read < lim; m->callee_read++) {
+    int id = m->callee_read, s = c->nscope[id];
+    if (s < 0 || s >= m->ncallee || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "__callee__")) m->reads_callee[s] = 1;
+  }
+  return m->reads_callee[mi];
+}
+/* See call_plan.h. */
+CplanCallee cplan_callee(Compiler *c, int mi) {
+  CplanCallee k;
+  memset(&k, 0, sizeof k);
+  k.abi = repr_scope_abi(c, mi);
+  if (mi < 0 || mi >= c->nscopes) return k;
+  const Scope *s = &c->scopes[mi];
+  int pn = s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_DefNode ? nt_ref(c->nt, s->def_node, "parameters") : -1;
+  int kw = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
+  k.has_function = scope_is_emitted(c, mi) != 0;
+  k.yields_by_proc = scope_yields_by_proc(s) != 0;
+  k.forwards = s->fwd_target1 != 0 || (kw >= 0 && nt_kind(c->nt, kw) == NK_ForwardingParameterNode);
+  k.by_entry = s->entry != ENTRY_NONE;
+  k.takes_name = scope_reads_callee(c, mi) != 0;
+  k.plain = k.has_function && k.abi.params.plain_positional && !k.abi.takes_self_cls &&
+            !k.abi.has_blk_param && !s->blk_param && !k.yields_by_proc && !k.forwards && !k.by_entry && !k.takes_name;
+  return k;
+}
+/* See call_plan.h. */
+const char *cplan_callee_name(Compiler *c, int mi, const char *name) {
+  const Scope *s = mi >= 0 && mi < c->nscopes ? &c->scopes[mi] : NULL;
+  return s && s->name && name && !sp_streq(s->name, name) && scope_reads_callee(c, mi) ? name : NULL;
+}
+/* See call_plan.h. */
+int cplan_call_unguarded(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return 0;
+  if (nt_safe_nav(nt, id) || nt_send_marks(nt, id, NT_CF_VIS_ENFORCE | NT_CF_SEND_BLIND) ||
+      nt_int(nt, id, "dyn_arm", 0))
+    return 0;
+  char self[160];
+  if (cplan_missing(c, id, self, sizeof self, NULL) != CM_NONE || cplan_refuse(c, id).dispatch == CP_REFUSE) return 0;
+  int bcls = -1;
+  if (cplan_builtin_new_guard(c, id, &bcls)) return 0;
+  CallPlan pl = cplan_user(c, id);
+  if (pl.dispatch == CP_SWITCH || pl.dispatch == CP_PER_ARM || pl.dispatch == CP_REFUSE ||
+      pl.vis_cell || pl.closed || pl.absent || pl.by_name)
+    return 0;
+  if (pl.mi >= 0 && pl.mi < c->nscopes) {
+    const Scope *ms = &c->scopes[pl.mi];
+    if (ms->entry != ENTRY_NONE || ms->mixin_guarded || ms->guard_behind || ms->mixin_conditional) return 0;
+    const char *cn = call_node_own_name(nt, id);
+    if (pl.owner_ci >= 0 && cn && cplan_undef_stops(c, id, pl.owner_ci, cn)) return 0;
+  }
+  CplanVisRefusal vis;
+  cplan_call_vis(c, id, 0, &vis);
+  if (vis.kind != CVR_NONE || vis.protected_guard >= 0) return 0;
+  if (vis.plain && !vis.at_main && vis.vnm) {
+    char cond[256], pcond[512];
+    int pself = -1;
+    if (vis.vcid >= 0 && vis.vcid < c->nclasses &&
+        cplan_forwarding_vis_cond(c, id, vis.vcid, vis.vnm, cond, sizeof cond, pcond, sizeof pcond, &pself))
+      return 0;
+    if (vis.vrecv >= 0 && vis.vcid < 0) {
+      int cm_cls = class_recv_static_ci(c, vis.vrecv);
+      if (cm_cls >= 0 && cm_cls < c->nclasses &&
+          cplan_cforwarding_vis_cond(c, id, cm_cls, vis.vnm, cond, sizeof cond, pcond, sizeof pcond, &pself))
+        return 0;
+    }
+  }
+  return 1;
+}
+/* See call_plan.h. */
+CplanScalarOp cplan_scalar_op_kind(const char *name, int argc) {
+  if (!name) return CSOP_NONE;
+  if (argc == 0) return sp_streq(name, "-@") ? CSOP_NEG : CSOP_NONE;
+  if (argc != 1) return CSOP_NONE;
+  static const struct { const char *name; CplanScalarOp op; } T[] = {
+    { "+",   CSOP_ADD  }, { "-",   CSOP_SUB  }, { "*",   CSOP_MUL  }, { "/",   CSOP_DIV  }, { "%",   CSOP_MOD  },
+    { "==",  CSOP_EQ   }, { "!=",  CSOP_NE   }, { "<",   CSOP_LT   }, { "<=",  CSOP_LE   }, { ">",   CSOP_GT   },
+    { ">=",  CSOP_GE   }, { "**",  CSOP_POW  }, { "<=>", CSOP_CMP  }, { "&",   CSOP_BAND }, { "|",   CSOP_BOR  },
+    { "^",   CSOP_BXOR }, { "<<",  CSOP_SHL  }, { ">>",  CSOP_SHR  },
+  };
+  for (size_t i = 0; i < sizeof T / sizeof T[0]; i++)
+    if (sp_streq(T[i].name, name)) return T[i].op;
+  return CSOP_NONE;
+}
+/* See call_plan.h. */
+const char *cplan_scalar_op_name(CplanScalarOp op) {
+  static const char *const N[] = {
+    [CSOP_NONE] = NULL,
+    [CSOP_ADD] = "+", [CSOP_SUB] = "-", [CSOP_MUL] = "*", [CSOP_DIV] = "/", [CSOP_MOD] = "%",
+    [CSOP_EQ] = "==", [CSOP_NE] = "!=", [CSOP_LT] = "<", [CSOP_LE] = "<=", [CSOP_GT] = ">", [CSOP_GE] = ">=",
+    [CSOP_NEG] = "-@",
+    [CSOP_POW] = "**", [CSOP_CMP] = "<=>", [CSOP_BAND] = "&", [CSOP_BOR] = "|", [CSOP_BXOR] = "^",
+    [CSOP_SHL] = "<<", [CSOP_SHR] = ">>",
+  };
+  return (unsigned)op < (unsigned)(sizeof N / sizeof N[0]) ? N[op] : NULL;
+}
+/* Does the program leave method `name` of Integer, Float, true, false, and nil
+   as the builtin: nothing defines, binds, undefines, or removes it on those
+   classes or their core ancestors (nor `==` for `!=`), and no method_missing
+   can intercept it? */
+static int cplan_scalar_name_kept(Compiler *c, const char *name) {
+  static const int cores[] = {
+    CORE_INTEGER, CORE_FLOAT, CORE_TRUECLASS, CORE_FALSECLASS, CORE_NILCLASS,
+    CORE_NUMERIC, CORE_COMPARABLE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT
+  };
+  if (!name || !an_name_binder_free(c, name) || (sp_streq(name, "!=") && !cplan_scalar_name_kept(c, "=="))) return 0;
+  for (size_t i = 0; i < sizeof cores / sizeof *cores; i++) {
+    int k = comp_core_class(c, cores[i]);
+    if (k < 0) continue;
+    const ClassInfo *ci = &c->classes[k];
+    if (cplan_undefined(c, k, 0, name) || elab_own_has_undef(c, k, name) ||
+        (ci->nundefs && name_list_has(ci->undefs, ci->nundefs, name)) ||
+        (ci->nremoves && name_list_has(ci->removes, ci->nremoves, name)))
+      return 0;
+  }
+  return 1;
+}
+/* A non-nullable, non-big scalar of the kinds builtin scalar operators take. */
+static int cplan_plain_scalar(Compiler *c, int n) {
+  Repr r = repr_of(c, n);
+  if (r.kind != RK_SCALAR || r.big) return 0;
+  if (r.as_ty == TY_INT || r.as_ty == TY_FLOAT) return !nullable_int_value(c, n);
+  return r.as_ty == TY_BOOL;
+}
+/* Is call `id` a method of a builtin value with a receiver whose name is kept and unguarded? */
+static int cplan_kept_value_call(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  return name && nt_ref(nt, id, "receiver") >= 0 && nt_ref(nt, id, "block") < 0 && !nt_safe_nav(nt, id) &&
+         cplan_scalar_name_kept(c, name) && cplan_call_unguarded(c, id);
+}
+/* See call_plan.h. */
+CplanScalarOp cplan_scalar_operator(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return CSOP_NONE;
+  const char *name = view_call_name(c, id);
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (!name || recv < 0 || argc > 1 || !cplan_plain_scalar(c, recv)) return CSOP_NONE;
+  CplanScalarOp op = cplan_scalar_op_kind(name, argc);
+  if (op == CSOP_NONE || op > CSOP_BASIC_LAST) return CSOP_NONE;
+  TyKind rt = repr_as_ty(c, recv);
+  if (op == CSOP_NEG) {
+    if (!ty_is_int_or_float(rt)) return CSOP_NONE;
+  } else {
+    if (nt_arg_shape(nt_kind(nt, argv[0])) != 0 || !cplan_plain_scalar(c, argv[0])) return CSOP_NONE;
+    TyKind at = repr_as_ty(c, argv[0]);
+    if (op == CSOP_EQ || op == CSOP_NE) {
+      if ((rt == TY_BOOL) != (at == TY_BOOL)) return CSOP_NONE;
+    } else if (!ty_is_int_or_float(rt) || !ty_is_int_or_float(at)) {
+      return CSOP_NONE;
+    }
+  }
+  return cplan_kept_value_call(c, id, name) ? op : CSOP_NONE;
+}
+/* See call_plan.h. */
+CplanObjectTest cplan_object_test(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || id >= nt->count || nt_kind(nt, id) != NK_CallNode) return COT_NONE;
+  const char *name = view_call_name(c, id);
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  (void)call_args(nt, id, &argc);
+  if (!name || recv < 0 || argc != 0) return COT_NONE;
+  CplanObjectTest t = COT_NONE;
+  if (name == nt_str(nt, id, "name")) {
+    if (nt_name_is(nt, id, SYM_NIL_P)) t = COT_NIL_P;
+    else if (nt_name_is(nt, id, SYM_NOT_OP)) t = COT_NOT;
+  } else {
+    if (is_nil_query(name)) t = COT_NIL_P;
+    else if (sp_streq(name, "!")) t = COT_NOT;
+  }
+  if (t == COT_NONE || !cplan_kept_value_call(c, id, name)) return COT_NONE;
+  if (elab_name_has_undef(c, name)) return COT_NONE;
+  if (c->has_removes || !c->ver_built) {
+    for (int k = 0; k < c->nclasses; k++) {
+      const ClassInfo *ci = &c->classes[k];
+      if ((!c->ver_built && ci->nundefs && name_list_has(ci->undefs, ci->nundefs, name)) ||
+          (ci->nremoves && name_list_has(ci->removes, ci->nremoves, name)))
+        return COT_NONE;
+    }
+  }
+  if (t == COT_NIL_P) {
+    TyKind rt = repr_as_ty(c, recv);
+    if (ty_is_object(rt)) {
+      int cid = ty_object_class(rt);
+      if (cid < 0 || cid >= c->nclasses || class_is_blank_slate(c, cid) ||
+          c->classes[cid].core_slot == CORE_BASIC_OBJECT)
+        return COT_NONE;
+    } else if (rt == TY_POLY || rt == TY_UNKNOWN) {
+      if (program_has_blank_slate(c)) return COT_NONE;
+    }
+  }
+  return t;
 }
 
 static int singleton_bind_target(Compiler *c, int mn, int mi, const char *name, CplanHeldMethod *out);

@@ -968,6 +968,9 @@ typedef struct {
   const NodeTable *lidx_nt; /* NodeTable whose SpSymIds are cached in locals[].name_sym and lidx[].sym */
   int lidx_cap;     /* a power of two, at least 4 * nlocals */
 } Scope;
+/* Does s's yield call a block it holds as a Proc, in its block parameter? A method that yields is written into its
+   caller otherwise, and has no function of its own. */
+static inline int scope_yields_by_proc(const Scope *s) { return s->is_proc_form || s->is_lowered_yield; }
 
 /* Is s a method of its class's side cm (1 the class side): a module function
    is both, the module's own method and its private instance method */

@@ -20918,17 +20918,71 @@ static int bare_word_runs_own_def(Compiler *c, int id, const char *nm) {
   }
   return 0;
 }
+/* True when statement/expression `id` ends in (or has a branch/rescue/else
+   tail ending in) a guarded method-body include/prepend/extend call, so
+   spliced `self_rebound` `class_eval` and parenthesized wrappers emit as
+   statements rather than expressions. Skips trailing synthetic version-cell
+   writes appended after body mixins, and shares CPLAN_BODY_MIXIN_MAX_DEPTH
+   with `cplan_definer_value_used`. */
+static int stmt_tail_has_body_mixin(Compiler *c, int id, int depth) {
+  if (id < 0 || depth > CPLAN_BODY_MIXIN_MAX_DEPTH) return 0;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_CallNode) {
+    if (elab_body_mixin_guarded(c, id) || elab_body_extend_guarded(c, id)) return 1;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (nm && is_itself_name(nm) && recv >= 0 && nt_kind(nt, recv) == NK_ParenthesesNode &&
+        nt_int(nt, recv, "self_rebound", 0) && nt_ref(nt, id, "arguments") < 0 &&
+        nt_ref(nt, id, "block") < 0)
+      return stmt_tail_has_body_mixin(c, nt_ref(nt, recv, "body"), depth + 1);
+    return 0;
+  }
+  if (k == NK_StatementsNode) {
+    int n = 0;
+    const int *st = nt_arr(nt, id, "body", &n);
+    while (n > 0 && cplan_is_ver_cell_write(nt, st[n - 1])) n--;
+    return n > 0 && stmt_tail_has_body_mixin(c, st[n - 1], depth);
+  }
+  if (k == NK_ParenthesesNode)
+    return stmt_tail_has_body_mixin(c, nt_ref(nt, id, "body"), depth + 1);
+  if (k == NK_BeginNode) {
+    if (stmt_tail_has_body_mixin(c, nt_ref(nt, id, "statements"), depth + 1)) return 1;
+    for (int rc = nt_ref(nt, id, "rescue_clause"); rc >= 0; rc = nt_ref(nt, rc, "subsequent"))
+      if (stmt_tail_has_body_mixin(c, nt_ref(nt, rc, "statements"), depth + 1)) return 1;
+    int ec = nt_ref(nt, id, "else_clause");
+    return ec >= 0 && stmt_tail_has_body_mixin(c, nt_ref(nt, ec, "statements"), depth + 1);
+  }
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode) {
+    if (stmt_tail_has_body_mixin(c, nt_ref(nt, id, "statements"), depth + 1)) return 1;
+    int alt = k == NK_IfNode ? nt_ref(nt, id, "subsequent")
+            : k == NK_UnlessNode ? nt_ref(nt, id, "else_clause") : -1;
+    return alt >= 0 && stmt_tail_has_body_mixin(c, alt, depth + 1);
+  }
+  if (k == NK_RescueModifierNode)
+    return stmt_tail_has_body_mixin(c, nt_ref(nt, id, "expression"), depth + 1) ||
+           stmt_tail_has_body_mixin(c, nt_ref(nt, id, "rescue_expression"), depth + 1);
+  if (k == NK_CaseNode || k == NK_CaseMatchNode) {
+    int wn = 0;
+    const int *wv = nt_arr(nt, id, "conditions", &wn);
+    for (int i = 0; i < wn; i++)
+      if (stmt_tail_has_body_mixin(c, nt_ref(nt, wv[i], "statements"), depth + 1)) return 1;
+    int ec = nt_ref(nt, id, "else_clause");
+    return ec >= 0 && stmt_tail_has_body_mixin(c, nt_ref(nt, ec, "statements"), depth + 1);
+  }
+  return 0;
+}
 static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  /* a spliced K.class_eval { ...; include M } statement ending in a guarded
-     body mixin: run every statement as a statement so the mixin skips cleanly
-     after its link-cell write. */
+  /* a spliced K.class_eval { ...; include/extend M } statement ending in a
+     guarded body mixin or extend: run every statement as a statement so the
+     mixin skips cleanly after its link-cell write. */
   if (nm && is_itself_name(nm) && recv >= 0 && nt_kind(nt, recv) == NK_ParenthesesNode &&
       nt_int(nt, recv, "self_rebound", 0) && nt_ref(nt, id, "arguments") < 0 && nt_ref(nt, id, "block") < 0) {
     int pb = nt_ref(nt, recv, "body"), pn = 0;
     const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-    if (pn > 0 && nt_kind(nt, ps[pn - 1]) == NK_CallNode && elab_body_mixin_guarded(c, ps[pn - 1])) {
+    if (pn > 0 && stmt_tail_has_body_mixin(c, pb, 0)) {
       for (int i = 0; i < pn; i++) emit_stmt(c, ps[i], b, indent);
       return 1;
     }
@@ -20940,7 +20994,8 @@ static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, con
     int acls = -1, asg = 0;
     if (nm && is_alias_method_name(nm) && elab_body_call_version(c, id, &acls, &asg) >= 0) return 1;
   }
-  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode || elab_body_mixin_guarded(c, id)) && nm &&
+  if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode ||
+       elab_body_mixin_guarded(c, id) || elab_body_extend_guarded(c, id)) && nm &&
       (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) &&
       call_in_def_body(nt, id) && diagnose_unsupported_call(c, id)) return 1;
   if (!((recv < 0 || sc_attr) && nm && !nt_int(nt, id, "mixin_own_call", 0) && !nt_int(nt, id, "attr_own_call", 0) &&
@@ -21065,7 +21120,7 @@ static int emit_call_stmt_attr_writer_direct(Compiler *c, int id, int recv, TyKi
   Buf vb = {0};
   if (emit_buf_stmt(b, indent, NULL, &vb, emit_vis_refusal(c, id, &vb))) return 1;
   if (an < 1) return 0;
-  emit_protected_self_closed_ahead(c, id, b, indent);
+  emit_protected_self_closed_ahead(c, id, g_pre ? g_pre : b, g_pre ? g_indent : indent);
   int rc = ty_object_class(rt);
   const char *ivn = ivar_name_of(base);
   MethodLookup wml = { .def_class = -1 };
@@ -23945,10 +24000,10 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
         emit_stmts(c, pb, b, indent);
         return;
       }
-      /* (nor does a define_method in parentheses, `(define_method(:m) { })`, or a conditional there one of
-         whose branches is one, a statement whose value goes unread like the bare call's: the statement
-         form makes the method) */
-      if (paren_holds_definer(nt, id, 0)) {
+      /* (nor does a define_method or guarded body mixin/extend in parentheses,
+         `(define_method(:m) { })` / `(extend M)`, or a conditional/begin there
+         ending in one, a statement whose value goes unread like the bare call's) */
+      if (paren_holds_definer(nt, id, 0) || stmt_tail_has_body_mixin(c, id, 0)) {
         emit_stmts(c, pb, b, indent);
         return;
       } }
@@ -26068,15 +26123,14 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
          and replacement share, which the receiver takes with the bytes;
          delete! leaves it the receiver's) */
       int enc = (ty_str_typed_bang_flags(name) & PF_ENC) != 0;
-      buf_printf(b, "{ sp_String *_t%d = %s; ", tbA, srefA.p);
-      if (str_bang_args_staged(c, id)) buf_printf(b, "SP_GC_ROOT(_t%d); ", tbA);
+      buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", tbA, srefA.p, tbA);
       int mark = str_bang_args_then_freeze(c, id, tbA, !recv_never_nil(c, recv), b, indent);
       free(srefA.p);
       int recv_mark = g_argov.n;
-      int bind_recv = mark >= 0 && g_argov.n < MAX_ARG_OVERRIDE;
+      int bind_recv = g_argov.n < MAX_ARG_OVERRIDE;
       if (bind_recv) {
         ran_first_bind_read(recv, tbA);
-        transform.nil_tested = 1;
+        if (mark >= 0 || str_bang_frozen_first(name)) transform.nil_tested = 1;
       }
       Buf tx = {0};
       emit_str_bang_transform(c, id, name, &transform, mark, b, indent, &tx);

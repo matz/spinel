@@ -1394,6 +1394,7 @@ static void cr_live_reach_as(CrLive *lv, int t, int bound) {
   if (!sc->is_cmethod && sc->name && k >= 0 && k < c->nclasses && c->classes[k].is_singleton_of &&
       !c->classes[k].is_value_type && c->classes[k].parent >= 0) {
     int pm = call_target(c, -1, c->classes[k].parent, sc->name, CT_METHODS | CT_SHARED, NULL);
+    if (pm < 0) pm = an_enum_stream_behind(c, sc);
     if (pm >= 0 && pm < c->nscopes && pm != t) cr_live_reach_as(lv, pm, 1);
   }
 }
@@ -2967,7 +2968,7 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
     else if (sp_streq(nm, "Float")) has_kflt = 1;
     else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
              sp_streq(nm, "replace") ||
-             (sp_streq(nm, "transform_keys") && nt_args_has_splat(nt, nt_ref(nt, id, "arguments"))) ||
+             ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!")) && nt_ref(nt, id, "arguments") >= 0) ||
              sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;
     else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
     else if (sp_streq(nm, "Complex")) has_kcpx = 1;
@@ -7461,18 +7462,24 @@ int an_array_sub_answers(Compiler *c, int ci, const char *name) {
   return owner && (sp_streq(owner, "Array") || sp_streq(owner, "Enumerable"));
 }
 
-typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH } EnumGuard;
+typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH, EG_VERSION } EnumGuard;
 static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   NodeTable *nt = (NodeTable *)c->nt;
   int sc = id >= 0 && id < c->node_cap ? c->nscope[id] : -1;
   int k0 = nt->count;
-  int native = -1;
+  int native = -1, vcls = -1;
   RangeEachPlan live = RANGE_EACH_NATIVE;
   int cond = test == EG_RANGE_EACH ? cplan_range_each_guards(c, id, 0, &native, &live) : -1;
   if (test == EG_RANGE_EACH && cond < 0 && native < 0) return -1;
+  if (test == EG_VERSION) {
+    const char *on = nt_str(nt, id, "orig_name");
+    vcls = ty_object_class(infer_type(c, recv));
+    cond = comp_enum_ver_arm(nt, id, vcls) ? -1 : cplan_enum_version_guard(c, id, vcls, on ? on : nt_str(nt, id, "name"), EVG_BUILD);
+    if (cond < 0) return -1;
+  }
   /* Dispatch sees the iterator after receiver and argument evaluation.
      A count argument can itself install or remove Range#each. */
-  int *pre = NULL, np = test == EG_RANGE_EACH ? sd_hold_call_operands(c, id, &pre, 0) : 0;
+  int *pre = NULL, np = test == EG_RANGE_EACH || test == EG_VERSION ? sd_hold_call_operands(c, id, &pre, 0) : 0;
   if (np < 0) { free(pre); return -1; }
   int ac = 0;
   const int *av = nt_call_args(nt, id, &ac);
@@ -7496,7 +7503,10 @@ static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
     nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
   }
-  if (test == EG_RANGE_EACH) {
+  if (test == EG_VERSION) {
+    nt_node_set_int(nt, lowered, "enum_ver_arm", EVA_MARK(EVA_OWN, vcls));
+    nt_node_set_int(nt, kept, "enum_ver_arm", EVA_MARK(EVA_ENUM, vcls));
+  } else if (test == EG_RANGE_EACH) {
     nt_node_set_int(nt, lowered, "range_each_arm", cond < 0 ? RANGE_EACH_NATIVE : RANGE_EACH_MISSING);
     nt_node_set_int(nt, kept, "range_each_arm", live);
     if (cond < 0) cond = native;
@@ -7626,6 +7636,15 @@ static int enum_stream_kind(const char *nm, int argc) {
     if (sp_streq(nm, enum_stream_rows[i].name) && enum_stream_nargs[enum_stream_rows[i].kind] == argc)
       return enum_stream_rows[i].kind;
   return -1;
+}
+/* See analyze_internal.h. */
+int an_enum_stream_behind(Compiler *c, const Scope *s) {
+  int k = s->class_id;
+  if (k < 0 || s->is_cmethod || !c->classes[k].is_singleton_of || c->classes[k].parent < 0) return -1;
+  if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) s = &c->scopes[s->pf_source - 1];
+  int par = c->classes[k].parent, kind = s->name ? enum_stream_kind(s->name, s->nparams) : -1;
+  if (kind < 0 || !comp_enum_reaches(c, par) || !comp_enum_answers_first(c, -1, par, s->name)) return -1;
+  return call_target(c, -1, par, enum_stream_helper_names[kind], CT_METHODS | CT_SHARED, NULL);
 }
 /* The methods builtins/enumerable.rb walks #each for, and what each takes of
    a yield of several values: the Array of them as one element (EW_ONE), or
@@ -7916,6 +7935,7 @@ static int reopen_sub_each(Compiler *c, int ci) {
   return 0;
 }
 static int self_each_call(Compiler *c, int ci, int call) {
+  nt_node_set_int((NodeTable *)c->nt, call, "enum_walk", 1);   /* (it runs whenever a method of Enumerable does, elab_call_window) */
   if (reopen_sub_each(c, ci)) nt_set_self_receiver((NodeTable *)c->nt, call, nt_new_node((NodeTable *)c->nt, "SelfNode"));
   return call;
 }
@@ -8593,10 +8613,11 @@ static void synth_to_enum_generators(Compiler *c) {
     /* the size callback's parameter: __sz, or a name none of m's
        parameters, which the helper takes too, has (`def walk(__sz)`) */
     char szp[48] = "__sz";
-    for (int clash = 1; sized && clash && strlen(szp) + 2 < sizeof szp; ) {
+    size_t szlen = 4;
+    for (int clash = 1; sized && clash && szlen + 2 < sizeof szp; ) {
       clash = 0;
       for (int i = 0; i < nreq && !clash; i++) clash = sp_streq(nt_str(nt, reqs[i], "name"), szp);
-      if (clash) strcat(szp, "_");
+      if (clash) { szp[szlen++] = '_'; szp[szlen] = '\0'; }
     }
     int mcall = te_call(nt, -1, m, margs, inner_blk);
     if (sp_streq(m, "each")) self_each_call(c, ci, mcall);
@@ -8952,9 +8973,10 @@ static int desugar_transform_wait(Compiler *c) {
     else if (ty_is_hash(t)) own = comp_builtin_kind_reopen_mi(c, id, t, nm) >= 0;
     /* (a boxed receiver may be the program's object whose method of the name it waited for: a blockless
        transform_keys(mapping) dispatches, a Hash's arm taking the mapping, emit_poly_builtin_default) */
-    else if (t == TY_POLY && sp_streq(nm, "transform_keys") && nt_ref(nt, id, "block") < 0) {
+    else if (t == TY_POLY && (sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!"))) {
       int an; const int *av = nt_call_args(nt, id, &an);
-      own = an == 1 && nt_kind(nt, av[0]) != NK_SplatNode;
+      own = (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode) ||
+            nt_args_has_splat(nt, nt_ref(nt, id, "arguments"));
     }
     /* (a dynamic send's arm lowers only on a receiver typed a Hash: on any
        other, the name may be another class's method) */
@@ -14409,7 +14431,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const int *av = nt_call_args(c->nt, site - 1, &an);
     if (!g_infer_optimistic && r >= 0 && an == 1)
       rebound |= bam_widen_stored_array(c, nt_str(c->nt, av[0], "bam_sym"), r, infer_type(c, r));
-    if (bam_recv_wrapper(c, s)) rebound |= an_bam_repin_capture(c, site - 1);
+    if (bam_recv_wrapper(c, s) || bam_poly_wrapper(c, s)) rebound |= an_bam_repin_capture(c, site - 1);
   }
   static const char *const bnames[] = { "bind", "bind_call" };
   for (int b = 0; b < 2; b++)
@@ -14547,6 +14569,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       continue;
     }
     int def = bam_synth_wrapper(c, id, bsm, wname, reader_of[q], &p);
+    nt_node_set_int(nt, def, "bam_recv_ty", (long long)rt_of[q]);   /* (an_bam_repin_capture asks whether it grew) */
     if (key) {
       nt_node_set_str(nt, def, "bam_share_key", key);
       sp_strint_put_copy(&share, key, comp_scope_of(c, nt_ref(nt, def, "body"))->idx, 1024);
@@ -20721,6 +20744,26 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
   return 1;
 }
 static int enum_split_build(Compiler *c, int id, const char *hname, int takes, const int *arms, int narms);
+/* Does Enumerable's `name` answer split call id on an object of class k, now or until a version of the program's runs
+   (enum_split_build tells the two apart)? */
+static int enum_split_answers(Compiler *c, int id, int k, const char *name) {
+  return comp_enum_answers_first(c, id, k, name) || cplan_enum_version_guard(c, id, k, name, EVG_BOXED) >= 0;
+}
+/* Does k take an arm of its own for the call as written: a singleton class with a def of the name on its object, which
+   the arm of the class it is made from would take (`instance_of?`)? */
+static int enum_split_own_arm(Compiler *c, int id, int k, const char *name) {
+  ElabVersion v;
+  return c->classes[k].is_singleton_of && call_target(c, id, k, name, CT_OWN, NULL) >= 0 &&
+         elab_history_versions(c, k, 0, name, &v, 1) <= 0;
+}
+/* The singleton classes of arms ahead of the rest, whose tests take their objects too */
+static void enum_split_order(Compiler *c, int *arms, int n) {
+  for (int i = 1; i < n; i++)
+    for (int j = i, k = arms[i]; j > 0 && c->classes[k].is_singleton_of && !c->classes[arms[j - 1]].is_singleton_of; j--) {
+      arms[j] = arms[j - 1];
+      arms[j - 1] = k;
+    }
+}
 /* A block form of select, map and their kin on a value known only at run
    time (a mixed Array's element, a parameter also given an Array): each
    class of the program the value can be whose streaming helper serves the
@@ -20799,11 +20842,12 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   int *arms = sp_xmalloc(sizeof(int) * (size_t)ctx->stream_kind_n[kind]), narms = 0;
   for (int si = 0; si < ctx->stream_kind_n[kind]; si++) {
     int k = ctx->stream_kind_cids[kind][si];
-    if (!enum_stream_serves(c, id, k, hname) || (takes ? enum_each_yields_one(c, id, k) : !comp_enum_answers_first(c, id, k, qn))) continue;
+    if (!enum_stream_serves(c, id, k, hname) || (takes ? enum_each_yields_one(c, id, k) : !enum_split_answers(c, id, k, qn) && !enum_split_own_arm(c, id, k, qn))) continue;
     if (!takes && !comp_enum_reaches(c, k) && !an_builtin_root_enum(c, k, qn)) continue;   /* (a Hash's own select) */
     if (!poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;
   }
+  enum_split_order(c, arms, narms);
   int split = narms && enum_split_build(c, id, hname, takes, arms, narms);
   free(arms);
   return split;
@@ -20866,7 +20910,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   int *first = sp_xmalloc(sizeof(int) * (size_t)narms * 2);
   for (int a = 0; a < narms; a++) first[a] = enum_arm_first(c, id, hname, takes, arms, a, first + narms);
   int an = 0; const int *av = call_args(nt, id, &an);
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = nt_str(nt, id, "name"), *qn = nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : nm;
   int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
   int to_each = !hname && an > 0 && enum_each_args_name(nm);
   int self_result = !hname && blk >= 0 && (is_each_window(nm) || sp_streq(nm, "each_entry") || sp_streq(nm, "reverse_each") ||
@@ -20885,7 +20929,11 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     if (as) scope_local_intern(as, an0);
   }
   /* the call as written, on the bound receiver: the last arm */
-  int gen = te_call(nt, te_lvread(nt, rn), nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+  int grecv = te_lvread(nt, rn);
+  /* (the local has no class facts of its own yet: the receiver's, or a delegator among its values was taken for a value
+     that answers the name, and `map` on it walked nothing) */
+  nt_node_set_int(nt, grecv, "fact_like", nt_int(nt, recv, "fact_like", 0) ? nt_int(nt, recv, "fact_like", 0) : recv + 1);
+  int gen = te_call(nt, grecv, nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
   nt_node_set_int(nt, gen, "enum_stream_split", 1);
   if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, gen, "enum_copy", nt_int(nt, id, "enum_copy", -1));
   if (takes) nt_node_set_int(nt, gen, "enum_in_copy", (int)nt_int(nt, id, "enum_in_copy", -1));
@@ -20897,12 +20945,13 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     hcalls[a] = -1;
     if (first[a] != a) continue;
     int on = te_lvread(nt, rn), aargs = args >= 0 ? (last ? args : nt_clone_subtree(nt, args)) : -1;
+    int written = !takes && enum_split_own_arm(c, id, arms[a], qn);
     /* (a Range's first(n) walks #each even for none, as on a typed Range: Range's own helper, enum_stream_rename) */
-    const char *ahn = hname;
+    const char *ahn = written ? NULL : hname;
     if (!hname && an == 1 && sp_streq(nm, "first") && blk < 0 && arms[a] == comp_core_class(c, CORE_RANGE) &&
         enum_stream_serves(c, id, arms[a], enum_stream_helper_names[ES_RANGE_FIRST]))
       ahn = enum_stream_helper_names[ES_RANGE_FIRST];
-    if (!ahn) {
+    if (!ahn && !written) {
       on = te_call(nt, on, to_each ? "__enum_to_a_args" : enum_source_helper(c, id, arms[a], nm), to_each ? aargs : -1, -1);
       nt_set_ignore_visibility(nt, on, 1);
     }
@@ -20960,6 +21009,32 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
         }
         arm = disp_choose(nt, native, nb, hc);
       }
+    }
+    /* (a def, alias or undef of the name that may run after the object is made: the call as written where it has) */
+    int own = takes || written ? -1 : cplan_enum_version_guard(c, id, arms[a], qn, EVG_BOXED | EVG_BUILD);
+    if (own >= 0) {
+      int oc;
+      if (cplan_enum_version_guard(c, id, arms[a], qn, EVG_BOXED | EVG_UNDEF) >= 0) {
+        int arg = an == 1 ? nt_clone_subtree(nt, nt_arr(nt, args, "arguments", &(int){0})[0]) : -1;
+        int mm = call_target(c, -1, arms[a], METHOD_MISSING_NAME, CT_METHODS, NULL);
+        oc = disp_raise_undefined_on(c, arms[a], qn, te_lvread(nt, rn), &arg, an == 1);
+        if (mm >= 0) {   /* (the program's method_missing answers it, once its def has run) */
+          int mv[2] = { nt_new_node(nt, "SymbolNode"), an == 1 ? nt_clone_subtree(nt, arg) : -1 };
+          nt_node_set_str(nt, mv[0], "value", qn);
+          int to_mm = te_call(nt, te_lvread(nt, rn), METHOD_MISSING_NAME, ast_args(nt, mv, 1 + (an == 1)), blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+          nt_set_ignore_visibility(nt, to_mm, 1);
+          char cell[32];
+          int val = cplan_hook_definition_cell(c, id, mm, 1, cell);
+          DispArm ran = { cell, val, METHOD_MISSING_NAME, 0, 0 };
+          oc = val ? disp_choose(nt, disp_cell_any(nt, &ran, 1), to_mm, oc) : to_mm;
+        }
+      }
+      else {
+        oc = nt_clone_subtree(nt, gen);
+        nt_node_set_int(nt, oc, "enum_ver_arm", EVA_MARK(EVA_OWN, arms[a]));
+      }
+      nt_node_set_int(nt, hc, "enum_ver_arm", EVA_MARK(EVA_ENUM, arms[a]));
+      arm = disp_choose(nt, own, oc, arm);
     }
     int ifn = es_if(nt, test, &arm, 1);
     int els = nt_new_node(nt, "ElseNode");
@@ -21109,6 +21184,12 @@ static int enum_range_poly_arm(Compiler *c, int id, const char *qn, int rcid) {
   if (call_target(c, id, rcid, enum_source_helper(c, id, rcid, nm), CT_METHODS, NULL) < 0) return 0;
   return poly_recv_may_be(c, id, rcid);
 }
+/* Does a class of the program write or take away `name`, so that a version of it may run late (cplan_enum_version_guard)? */
+static int enum_name_has_versions(Compiler *c, const DemrPass *ctx, const char *name) {
+  int n = 0;
+  comp_name_responders_nodep(c, name, 0, &n);
+  return n != 0 || ctx->any_undef_or_remove;
+}
 static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_int(nt, id, "enum_stream_split", 0) || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) ||
@@ -21128,8 +21209,23 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   int rcid = comp_core_class(c, CORE_RANGE);
   int range = rcid >= 0 && !to_each && enum_range_poly_arm(c, id, qn, rcid);
   int subs = demr_root_classes(c, ctx) && (to_each || !enum_copy_takes(nt, id, nm, an));
-  if (!range && !subs) return 0;
-  int *arms = sp_xmalloc(sizeof(int) * (size_t)(ctx->root_n + 1)), narms = 0;
+  /* (to_set is lowered to a Set built from its receiver, which keeps no mark of a test) */
+  int late = !sp_streq(qn, "to_set") && core_method_vis("Enumerable", qn, 0, NULL) == 1 && enum_name_has_versions(c, ctx, qn);
+  if (!range && !subs && !late) return 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + 1)), narms = 0;
+  /* (a class of the program with a version of the name that may run after its objects are made) */
+  for (int k = 0; late && k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) || !(ci->instantiated || ci->ctor_reachable) ||
+        cplan_enum_version_guard(c, id, k, qn, EVG_BOXED) < 0 || call_target(c, id, k, "each", CT_METHODS, NULL) < 0 ||
+        call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 || !poly_recv_may_be(c, id, k)) continue;
+    arms[narms++] = k;
+  }
+  /* (and their objects with a method of the name of their own) */
+  for (int k = 0, n = narms; n && k < c->nclasses; k++)
+    for (int a = 0; a < n; a++)
+      if (c->classes[k].is_singleton_of == arms[a] + 1 && enum_split_own_arm(c, id, k, qn)) { arms[narms++] = k; break; }
+  enum_split_order(c, arms, narms);
   for (int i = 0; subs && i < ctx->root_n; i++) {
     int k = ctx->root_cids[i];
     /* (a Range subclass's first with no count is its begin, and an Enumerator one makes is sized and shown by the
@@ -21137,7 +21233,7 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
     if (!an_builtin_root_enum_each(c, k, qn) ||
         (blk < 0 && an_range_sub_own_each(c, k) && an == 0 && sp_streq(qn, "first")) ||
         call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 ||
-        !comp_enum_answers_first(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
+        !enum_split_answers(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;
   }
   if (range) arms[narms++] = rcid;
@@ -21922,6 +22018,8 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
   /* each_with_index keeps its own object-receiver clone (builtins/enumerable.rb)
      unless method_missing answers #each (synth_enum_to_a) or args are forwarded. */
   if (sp_streq(nm, "each_with_index") && qargc == 0) {
+    if (cid >= 0 && !nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) && call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0 &&
+        an_guard_enum_call(c, id, recv, EG_VERSION) >= 0) return 1;
     if (cid < 0 || cid >= c->nclasses || call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0 ||
         call_target(c, id, cid, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0) return 0;
     ewi_mm = 1;
@@ -21945,6 +22043,8 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
   }
   if (sp_streq(nm, "each") && call_target(c, id, cid, "each", CT_METHODS, NULL) < 0) return 0;
   int enum_super = nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) && cplan_builtin_call(c, id);
+  /* (a def, alias or undef of the name that may run after the object is made: the call as written where it has) */
+  if (!enum_super && an_guard_enum_call(c, id, recv, EG_VERSION) >= 0) return 1;
   if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) return enum_unrename(nt, id);
   if (!enum_super && cplan_enum_undefined(c, id, cid, qn) &&
       !(nt_kind(nt, recv) == NK_SelfNode && enum_sub_defines(c, cid, qn)))
@@ -30400,8 +30500,10 @@ int make_yield_proc_forms(Compiler *c) {
     for (int k = ns0; k < c->nscopes; k++) {
       Scope *ns = &c->scopes[k];
       if (!ns->name || ns->def_node < 0 || nt_kind(nt, ns->def_node) != NK_DefNode || strchr(ns->name, '#')) continue;
-      char *hid = sp_xmalloc(strlen(ns->name) + 7);
-      sprintf(hid, "%s#pfdef", ns->name);
+      size_t nlen = strlen(ns->name);
+      char *hid = sp_xmalloc(nlen + 7);
+      memcpy(hid, ns->name, nlen);
+      memcpy(hid + nlen, "#pfdef", 7);
       comp_scope_set_name(c, k, hid, 1);
     }
     /* The defaults are the clone's own too: one reading an earlier parameter
@@ -52375,6 +52477,28 @@ int desugar_self_superclass_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(ntc, id, "superclass", cr);
   return 1;
 }
+/* Classify the root of a constant reference or definition path:
+   1 for a top-level anchored path (`::A`, `::A::B`, `Object::A`),
+   0 for a relative path (`A`, `A::B`, or a plain ConstantWriteNode),
+   -1 for an expression parent (`expr::A`) or an invalid node. */
+static int const_path_root_kind(const NodeTable *nt, int id) {
+  if (id < 0) return -1;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ConstantReadNode || k == NK_ConstantWriteNode) return 0;
+  if (k != NK_ConstantPathNode) return -1;
+  int cur = id;
+  while (cur >= 0 && nt_kind(nt, cur) == NK_ConstantPathNode) {
+    int p = nt_ref(nt, cur, "parent");
+    if (p < 0) return 1;
+    cur = p;
+  }
+  if (cur >= 0 && nt_kind(nt, cur) == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, cur, "name");
+    return nm && sp_streq(nm, "Object") ? 1 : 0;
+  }
+  return -1;
+}
+
 /* The class or module headers that enclose node at, nearest first, as the
    qualified paths they write (`module Faraday; module Retry`: "Faraday::Retry",
    then "Faraday"), and the header nodes in encl when it is not NULL. The
@@ -52382,20 +52506,25 @@ int desugar_self_superclass_at(Compiler *c, LowerCtx *lc, int id) {
    count, at most cap, or -1 for a header it cannot read. */
 int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap) {
   int n = 0, prev = at;
+  unsigned char is_abs[32];
+  if (cap > 32) cap = 32;
   for (int a = par[at]; a >= 0 && n < cap; prev = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);
     if (k != NK_ClassNode && k != NK_ModuleNode) continue;
     if (k == NK_ClassNode && nt_ref(nt, a, "superclass") == prev) continue;
     int cp = nt_ref(nt, a, "constant_path");
+    int rk = const_path_root_kind(nt, cp);
     char hdr[256] = "";
-    if (cp >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
+    if (rk >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
     if (!hdr[0]) return -1;
     snprintf(out[n], 256, "%s", hdr);
+    is_abs[n] = (unsigned char)(rk > 0);
     if (encl) encl[n] = a;
     n++;
   }
-  /* each entry is qualified by the ones after it */
+  /* each entry is qualified by the ones after it, unless rooted at top level */
   for (int i = n - 2; i >= 0; i--) {
+    if (is_abs[i]) continue;
     char q[256];
     if (snprintf(q, sizeof q, "%s::%s", out[i + 1], out[i]) >= (int)sizeof q) return -1;
     snprintf(out[i], 256, "%s", q);
@@ -52403,67 +52532,284 @@ int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256
   return n;
 }
 
-/* The qualified path class definition id writes, in q; 0 if unreadable */
+/* The qualified path class or constant definition id writes, in q; 0 if unreadable */
 int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap) {
   int cp = class_def_path(nt, id);
+  if (cp < 0 && nt_kind(nt, id) == NK_ConstantWriteNode) cp = id;
+  else if (cp < 0 && nt_kind(nt, id) == NK_ConstantPathWriteNode) cp = nt_ref(nt, id, "target");
+  int rk = const_path_root_kind(nt, cp);
   char hdr[256] = "", ep[16][256];
-  if (cp >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
+  if (rk >= 0) {
+    if (nt_kind(nt, cp) == NK_ConstantWriteNode) {
+      const char *nm = nt_str(nt, cp, "name");
+      if (nm) snprintf(hdr, sizeof hdr, "%s", nm);
+    }
+    else const_path_written(nt, cp, hdr, sizeof hdr);
+  }
   if (!hdr[0]) return 0;
+  if (rk > 0) return snprintf(q, cap, "%s", hdr) < (int)cap;
   int ne = lexical_prefixes(nt, par, id, ep, NULL, 16);
   if (ne < 0) return 0;
   return snprintf(q, cap, ne > 0 ? "%s::%s" : "%.0s%s", ne > 0 ? ep[0] : "", hdr) < (int)cap;
 }
 
-static int def_with_qualified(const NodeTable *nt, const int *par, const char *want) {
+static int def_find_qualified(const NodeTable *nt, const int *par, const char *want) {
   int ndk = 0;
   const NodeKind *dk = class_def_kinds(&ndk);
   for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
     char q[600];
-    if (class_def_is_class(nt, id) && def_qualified(nt, par, id, q, sizeof q) && sp_streq(q, want)) return id;
+    if (def_qualified(nt, par, id, q, sizeof q) && sp_streq(q, want)) return id;
   }
   return -1;
 }
 
-/* The class definition a constant written as `path` at node at names, by
-   lexical lookup (the innermost enclosing namespace that holds it, then the
-   superclasses of the enclosing classes), or -1 when no definition of the
-   program is found that way. */
-static int lexical_class_def_depth(const NodeTable *nt, const int *par, int at, const char *path, int depth) {
-  char pre[16][256];
-  int encl[16];
-  int np = lexical_prefixes(nt, par, at, pre, encl, 16);
-  if (np < 0 || depth > 8) return -1;
-  for (int i = 0; i < np; i++) {
-    char want[600];
-    snprintf(want, sizeof want, "%s::%s", pre[i], path);
-    int d = def_with_qualified(nt, par, want);
+typedef struct {
+  char **v;
+  int n, cap;
+} LexSeen;
+
+static int lex_seen_has(const LexSeen *s, const char *q) {
+  for (int i = 0; i < s->n; i++)
+    if (sp_streq(s->v[i], q)) return 1;
+  return 0;
+}
+
+static void lex_seen_add(LexSeen *s, const char *q) {
+  if (s->n >= s->cap) {
+    s->cap = s->cap ? s->cap * 2 : 16;
+    s->v = sp_xrealloc(s->v, (size_t)s->cap * sizeof *s->v);
+  }
+  s->v[s->n++] = sp_xstrdup(q);
+}
+
+static void lex_seen_free(LexSeen *s) {
+  for (int i = 0; i < s->n; i++) free(s->v[i]);
+  free(s->v);
+  s->v = NULL; s->n = s->cap = 0;
+}
+
+static int lexical_def_depth(const NodeTable *nt, const int *par, int at, const char *path,
+                             int is_abs, int depth, const LexSeen *avoid);
+
+/* Walk the mixins (prepends, then includes in Ruby lookup order) and
+   superclasses of qualified class/module cur_q, visiting each qualified name
+   once, to find a constant definition matching `<ancestor>::<path>`. */
+static int ancestor_const_dfs(const NodeTable *nt, const int *par, const char *cur_q,
+                              const char *path, int depth,
+                              LexSeen *seen, const LexSeen *avoid) {
+  if (!cur_q || !cur_q[0] || lex_seen_has(seen, cur_q) || (avoid && lex_seen_has(avoid, cur_q))) return -1;
+  lex_seen_add(seen, cur_q);
+
+  int *mix_refs = NULL, nmix = 0, cmix = 0;
+  int *sup_defs = NULL, *sup_scs = NULL, nsup = 0, csup = 0;
+  int ndk = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int pass = 0; pass < 2; pass++) {
+    /* pass 0: prepends (higher precedence); pass 1: includes and superclasses */
+    for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
+      int is_cls = class_def_is_class(nt, id);
+      int is_mod = !is_cls && class_def_is_module(nt, id);
+      if (!is_cls && !is_mod) continue;
+      char q[600];
+      if (!def_qualified(nt, par, id, q, sizeof q) || !sp_streq(q, cur_q)) continue;
+      int body = class_def_body(nt, id), bn = 0;
+      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      for (int j = bn - 1; j >= 0; j--) {
+        int prep = 0;
+        const int *av = NULL;
+        int an = mixin_stmt_args(nt, bb[j], &prep, &av);
+        if (an <= 0 || (pass == 0 ? !prep : prep)) continue;
+        for (int a = 0; a < an; a++) {
+          if (av[a] < 0 || !nt_is_const_ref_kind(nt_kind(nt, av[a]))) continue;
+          if (nmix >= cmix) {
+            cmix = cmix ? cmix * 2 : 8;
+            mix_refs = sp_xrealloc(mix_refs, (size_t)cmix * sizeof *mix_refs);
+          }
+          mix_refs[nmix++] = av[a];
+        }
+      }
+      if (pass == 1 && is_cls) {
+        int sc = class_def_super(nt, id);
+        if (sc >= 0 && nt_is_const_ref_kind(nt_kind(nt, sc))) {
+          if (nsup >= csup) {
+            csup = csup ? csup * 2 : 4;
+            sup_defs = sp_xrealloc(sup_defs, (size_t)csup * sizeof *sup_defs);
+            sup_scs = sp_xrealloc(sup_scs, (size_t)csup * sizeof *sup_scs);
+          }
+          sup_defs[nsup] = id;
+          sup_scs[nsup] = sc;
+          nsup++;
+        }
+      }
+    }
+  }
+
+  int found = -1;
+  for (int i = 0; i < nmix && found < 0; i++) {
+    int ref = mix_refs[i];
+    int mrk = const_path_root_kind(nt, ref);
+    if (mrk < 0) continue;
+    char mp[512] = "";
+    const_path_written(nt, ref, mp, sizeof mp);
+    int md = mp[0] ? lexical_def_depth(nt, par, ref, mp, mrk > 0, depth + 1, seen) : -1;
+    if (md < 0 || !(class_def_is_class(nt, md) || class_def_is_module(nt, md))) continue;
+    char mq[600];
+    if (!def_qualified(nt, par, md, mq, sizeof mq) || lex_seen_has(seen, mq)) continue;
+    char want[1200];
+    if (snprintf(want, sizeof want, "%s::%s", mq, path) < (int)sizeof want) {
+      int d = def_find_qualified(nt, par, want);
+      if (d >= 0) { found = d; break; }
+    }
+    found = ancestor_const_dfs(nt, par, mq, path, depth, seen, avoid);
+  }
+  for (int i = 0; i < nsup && found < 0; i++) {
+    int sc = sup_scs[i];
+    int srk = const_path_root_kind(nt, sc);
+    if (srk < 0) continue;
+    char sp[512] = "";
+    const_path_written(nt, sc, sp, sizeof sp);
+    int sd = sp[0] ? lexical_def_depth(nt, par, sup_defs[i], sp, srk > 0, depth + 1, seen) : -1;
+    if (sd < 0 || !class_def_is_class(nt, sd)) continue;
+    char sq[600];
+    if (!def_qualified(nt, par, sd, sq, sizeof sq) || lex_seen_has(seen, sq)) continue;
+    char want[1200];
+    if (snprintf(want, sizeof want, "%s::%s", sq, path) < (int)sizeof want) {
+      int d = def_find_qualified(nt, par, want);
+      if (d >= 0) { found = d; break; }
+    }
+    found = ancestor_const_dfs(nt, par, sq, path, depth, seen, avoid);
+  }
+  free(mix_refs);
+  free(sup_defs);
+  free(sup_scs);
+  return found;
+}
+
+static int ancestor_const_def(const NodeTable *nt, const int *par, const char *start_q,
+                              const char *path, int depth, const LexSeen *avoid) {
+  LexSeen seen = { 0 };
+  int d = ancestor_const_dfs(nt, par, start_q, path, depth, &seen, avoid);
+  lex_seen_free(&seen);
+  return d;
+}
+
+static int member_const_def(const NodeTable *nt, const int *par, const char *owner_q,
+                            const char *rest, int depth, const LexSeen *avoid) {
+  if (!owner_q || !owner_q[0] || !rest || !rest[0] || depth > 16) return -1;
+  char direct[600];
+  if (snprintf(direct, sizeof direct, "%s::%s", owner_q, rest) < (int)sizeof direct) {
+    int d = def_find_qualified(nt, par, direct);
     if (d >= 0) return d;
   }
-  /* the top level */
-  int d = def_with_qualified(nt, par, path[0] == ':' ? path + 2 : path);
-  if (d >= 0) return d;
-  /* a constant an enclosing class inherits: Base::Opts for `Opts` in `class Sub < Base` */
+  const char *sep = strstr(rest, "::");
+  if (sep) {
+    char seg[256];
+    size_t sl = (size_t)(sep - rest);
+    if (sl > 0 && sl < sizeof seg) {
+      memcpy(seg, rest, sl);
+      seg[sl] = 0;
+      int md = member_const_def(nt, par, owner_q, seg, depth + 1, avoid);
+      if (md == -2) return -2;
+      if (md >= 0) {
+        if (!(class_def_is_class(nt, md) || class_def_is_module(nt, md))) return -2;
+        char mq[600];
+        if (def_qualified(nt, par, md, mq, sizeof mq)) {
+          int sub = member_const_def(nt, par, mq, sep + 2, depth + 1, avoid);
+          return sub >= 0 ? sub : -2;
+        }
+      }
+    }
+  }
+  if (avoid && lex_seen_has(avoid, owner_q)) return -1;
+  return ancestor_const_def(nt, par, owner_q, rest, depth, avoid);
+}
+
+/* The constant binding written as `path` (with `is_abs` marking a top-level
+   anchor) at node `at`: for an absolute path, top-level lookup; for a relative
+   path, enclosing lexical scopes first, then ancestors of the innermost
+   enclosing class or module, then top-level fallback. Returns -2 when a
+   multi-segment path's prefix resolves to a binding whose remaining segment is
+   absent or unreachable. */
+static int lexical_def_depth(const NodeTable *nt, const int *par, int at, const char *path,
+                             int is_abs, int depth, const LexSeen *avoid) {
+  if (!path || !path[0] || depth > 16) return -1;
+  const char *sep = strstr(path, "::");
+  if (is_abs) {
+    int d = def_find_qualified(nt, par, path);
+    if (d >= 0) return d;
+    if (sep) {
+      char head[256];
+      size_t hl = (size_t)(sep - path);
+      if (hl > 0 && hl < sizeof head) {
+        memcpy(head, path, hl);
+        head[hl] = 0;
+        int hd = def_find_qualified(nt, par, head);
+        if (hd >= 0) {
+          if (!(class_def_is_class(nt, hd) || class_def_is_module(nt, hd))) return -2;
+          char hq[600];
+          if (def_qualified(nt, par, hd, hq, sizeof hq)) {
+            int md = member_const_def(nt, par, hq, sep + 2, depth + 1, avoid);
+            return md >= 0 ? md : -2;
+          }
+        }
+      }
+    }
+    return -1;
+  }
+  if (sep) {
+    char head[256];
+    size_t hl = (size_t)(sep - path);
+    if (hl > 0 && hl < sizeof head) {
+      memcpy(head, path, hl);
+      head[hl] = 0;
+      int hd = lexical_def_depth(nt, par, at, head, 0, depth + 1, avoid);
+      if (hd == -2) return -2;
+      if (hd >= 0) {
+        if (!(class_def_is_class(nt, hd) || class_def_is_module(nt, hd))) return -2;
+        char hq[600];
+        if (def_qualified(nt, par, hd, hq, sizeof hq)) {
+          int md = member_const_def(nt, par, hq, sep + 2, depth + 1, avoid);
+          return md >= 0 ? md : -2;
+        }
+      }
+    }
+  }
+  char pre[16][256];
+  int np = lexical_prefixes(nt, par, at, pre, NULL, 16);
+  if (np < 0) return -1;
   for (int i = 0; i < np; i++) {
-    if (nt_kind(nt, encl[i]) != NK_ClassNode) continue;
-    int sup = encl[i];
-    for (int hop = 0; hop < 8; hop++) {
-      int sc = class_def_super(nt, sup);
-      if (sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) break;
-      char sp[512] = "";
-      const_path_written(nt, sc, sp, sizeof sp);
-      sup = sp[0] ? lexical_class_def_depth(nt, par, sup, sp, depth + 1) : -1;
-      if (sup < 0) break;
-      char q[600], want[1200];
-      if (!def_qualified(nt, par, sup, q, sizeof q)) break;
-      snprintf(want, sizeof want, "%s::%s", q, path);
-      d = def_with_qualified(nt, par, want);
+    char want[600];
+    if (snprintf(want, sizeof want, "%s::%s", pre[i], path) < (int)sizeof want) {
+      int d = def_find_qualified(nt, par, want);
       if (d >= 0) return d;
     }
   }
-  return -1;
+  if (np > 0 && !(avoid && lex_seen_has(avoid, pre[0]))) {
+    int d = ancestor_const_def(nt, par, pre[0], path, depth, avoid);
+    if (d >= 0 || d == -2) return d;
+  }
+  return def_find_qualified(nt, par, path);
 }
-static int lexical_class_def(const NodeTable *nt, const int *par, int at, const char *path) {
-  return lexical_class_def_depth(nt, par, at, path, 0);
+
+static int lexical_class_def(const NodeTable *nt, const int *par, int at, const char *path, int is_abs) {
+  return lexical_def_depth(nt, par, at, path, is_abs, 0, NULL);
+}
+
+static int class_qualified_super(const NodeTable *nt, const int *par, int def, int *owner_out) {
+  int sc = class_def_super(nt, def);
+  if (sc >= 0) { *owner_out = def; return sc; }
+  char q[600];
+  if (!def_qualified(nt, par, def, q, sizeof q)) return -1;
+  int ndk = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
+    char q2[600];
+    if (class_def_is_class(nt, id) && def_qualified(nt, par, id, q2, sizeof q2) && sp_streq(q, q2)) {
+      sc = class_def_super(nt, id);
+      if (sc >= 0) { *owner_out = id; return sc; }
+    }
+  }
+  return -1;
 }
 
 /* Does any definition of the class that `def` is one of (a reopening
@@ -52481,35 +52827,51 @@ static int struct_class_defines_new(const NodeTable *nt, const int *par, int def
   return 0;
 }
 
-/* Does the constant node rv, resolved lexically where it stands (not by its
-   last name), name a program class whose chain of superclass constants
-   reaches Struct? A name no definition of the program answers lexically is
-   left to struct_subclass_maker's by-name answer, as before. */
+/* Does the constant node rv, resolved where it stands (by absolute lookup for
+   `::` paths, or lexical, ancestor and top-level lookup for relative paths),
+   resolve to a program class whose superclass chain is rooted at Struct? */
 static int struct_maker_const(Compiler *c, int rv) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *name = nt_str(nt, rv, "name");
   if (!name) return 0;
+  int rk = const_path_root_kind(nt, rv);
+  if (rk < 0) return 0;
   const int *par = nt_parents(nt);
   char path[512] = "";
   const_path_written(nt, rv, path, sizeof path);
-  int def = path[0] ? lexical_class_def(nt, par, rv, path) : -1;
-  if (def < 0) return struct_subclass_maker(nt, name, 0, 1);
-  /* the class and its superclass constants, each by its own definition: a
-     class of the same last name elsewhere in the program does not count */
-  for (int depth = 0; depth < 16; depth++) {
-    if (struct_class_defines_new(nt, par, def)) return 0;
+  int def = path[0] ? lexical_class_def(nt, par, rv, path, rk > 0) : -1;
+  if (def == -2) return 0;
+  if (def < 0) return rk > 0 ? 0 : struct_subclass_maker(nt, name, 0, 1);
+  int *seen = NULL, nseen = 0, cseen = 0, res = 0;
+  for (;;) {
+    int dup = 0;
+    for (int i = 0; i < nseen; i++) if (seen[i] == def) { dup = 1; break; }
+    if (dup) break;
+    if (nseen >= cseen) {
+      cseen = cseen ? cseen * 2 : 16;
+      seen = sp_xrealloc(seen, (size_t)cseen * sizeof *seen);
+    }
+    seen[nseen++] = def;
+    if (!class_def_is_class(nt, def)) break;
+    if (struct_class_defines_new(nt, par, def)) break;
     const char *dn = class_def_name(nt, def);
-    if (dn && struct_new_defined_on(nt, dn)) return 0;
-    int sc = class_def_super(nt, def);
-    if (sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) return 0;
+    if (dn && struct_new_defined_on(nt, dn)) break;
+    int sc_owner = def;
+    int sc = class_qualified_super(nt, par, def, &sc_owner);
+    if (sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) break;
+    int srk = const_path_root_kind(nt, sc);
+    if (srk < 0) break;
     char sp[512] = "";
     const_path_written(nt, sc, sp, sizeof sp);
-    int nd = sp[0] ? lexical_class_def(nt, par, def, sp) : -1;
-    if (nd < 0) return sp_streq(sp, "Struct") || sp_streq(sp, "::Struct");
-    if (nd == def) return 0;
+    int nd = sp[0] ? lexical_class_def(nt, par, sc_owner, sp, srk > 0) : -1;
+    if (nd < 0) {
+      res = nd == -1 && sp_streq(sp, "Struct");
+      break;
+    }
     def = nd;
   }
-  return 0;
+  free(seen);
+  return res;
 }
 /* `RetryOptions = Options.new(:max, :interval)` where Options < Struct:
    the Struct.new class below Options, as in superclass position below */

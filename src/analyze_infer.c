@@ -14925,7 +14925,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, ksend, argc, argv, &r)) return r; }
   { TyKind r; if (!ksend && infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_int(nt, id, "tf_wait", 0) == 2 &&
-      sp_streq(name, "transform_keys") && blk < 0)
+      (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!")))
     return TY_POLY;
   { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
       if (r != TY_BOOL && r != TY_POLY && ty_is_int_or_float(rt) && is_eq_or_ne(name) && argc == 1 &&

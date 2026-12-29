@@ -7567,7 +7567,17 @@ static int sg_delegate_scope(Compiler *c, Scope *s) {
      the next, which is what makes `super` stack */
   int par = c->classes[sub].parent;
   int pm = call_target(c, -1, par, s->name, CT_METHODS | CT_SHARED, NULL);
+  /* (Enumerable's, which its helper runs with the block as a proc) */
+  if (pm < 0 && s->blk_param && s->blk_param[0] && !s->yields && (pm = an_enum_stream_behind(c, s)) >= 0) {
+    pm = scope_unspliced_fn(c, pm);
+    if (pm >= 0 && !scope_written(c, &c->scopes[pm])) pm = -1;
+  }
   if (pm < 0 || pm >= c->nscopes) return -1;
+  /* (a proc form no call runs, as its method takes the block as a proc itself: that method) */
+  if (c->scopes[pm].is_proc_form && !proc_form_live(c, pm)) {
+    int src = proc_form_source(c, pm);
+    if (src >= 0 && c->scopes[src].reachable && !c->scopes[src].yields) pm = src;
+  }
   Scope *ps = &c->scopes[pm];
   if (ps->nparams != s->nparams) return -1;
   if ((ps->blk_param && ps->blk_param[0]) != (s->blk_param && s->blk_param[0])) return -1;
@@ -11060,8 +11070,13 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
      contract: another class raises TypeError at the call */
   for (int pi = 0; pi < s->nparams; pi++) {
     const LocalVar *pl = s->pnames[pi] ? scope_local(s, s->pnames[pi]) : NULL;
-    if (pl && pl->rbs_box && pl->type == TY_POLY)
-      buf_printf(b, "    sp_rbs_need_box(lv_%s, %d);\n", rename_local(s->pnames[pi]), pl->rbs_box);
+    if (pl && pl->rbs_box && pl->type == TY_POLY) {
+      const char *rn = rename_local(s->pnames[pi]);
+      if (pl->is_cell)
+        buf_printf(b, "    (*_cell_%s) = sp_rbs_need_box_val(*_cell_%s, %d);\n", rn, rn, pl->rbs_box);
+      else
+        buf_printf(b, "    lv_%s = sp_rbs_need_box_val(lv_%s, %d);\n", rn, rn, pl->rbs_box);
+    }
   }
   if (is_void) {
     emit_stmts(c, s->body, b, 1);
@@ -13016,6 +13031,18 @@ int emit_inlined_param_target(Compiler *c, Scope *m, const char *pname,
   if (lv && lv->is_cell) buf_printf(b, "(*_cell_%s) = ", rn);
   else buf_printf(b, "lv_%s = ", rn);
   return 0;
+}
+
+void emit_inlined_rbs_box_check(Compiler *c, Scope *m, const char *pname,
+                                const char *rn, int din, Buf *b) {
+  (void)c;
+  const LocalVar *pl = pname ? scope_local(m, pname) : NULL;
+  if (!pl || !pl->rbs_box || pl->type != TY_POLY) return;
+  emit_indent(b, din);
+  if (pl->is_cell)
+    buf_printf(b, "(*_cell_%s) = sp_rbs_need_box_val(*_cell_%s, %d);\n", rn, rn, pl->rbs_box);
+  else
+    buf_printf(b, "lv_%s = sp_rbs_need_box_val(lv_%s, %d);\n", rn, rn, pl->rbs_box);
 }
 
 /* One inlined local's declaration. A local an inner block captures is reached
@@ -19514,12 +19541,19 @@ int obj_root_display_scope(Compiler *c, int site, int k, int inspect) {
   if (k >= 0 && builtin_id_below_object_answers(class_builtin_parent(c, k), inspect ? "inspect" : "to_s")) return -1;
   return obj_root_display_reached(c, site, k, inspect);
 }
+static int obj_own_display_scope(Compiler *c, int site, int inspect);
 /* See codegen_internal.h. */
 int obj_root_display_reached(Compiler *c, int site, int k, int inspect) {
-  int oc = comp_core_class(c, CORE_OBJECT);
-  if (oc < 0 || k == oc || k < 0 || comp_ty_value_obj(c, ty_object(k))) return -1;
+  if (k < 0 || k == comp_core_class(c, CORE_OBJECT) || comp_ty_value_obj(c, ty_object(k))) return -1;
+  if (class_is_blank_slate(c, k) && cplan_class_kernel(c, k) == KERN_LACKS) return -1;   /* (no Object below it) */
   int def = -1;
   if (display_method_scope(c, site, k, inspect, &def) >= 0) return -1;
+  return obj_own_display_scope(c, site, inspect);
+}
+/* The to_s or inspect of a reopened Object, which takes its self boxed, or -1 */
+static int obj_own_display_scope(Compiler *c, int site, int inspect) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0) return -1;
   MethodLookup ml = { .def_class = -1 };
   int om = call_target(c, site, oc, inspect ? "inspect" : "to_s", 0, &ml);
   return om >= 0 && c->scopes[om].class_id == oc && !c->scopes[om].yields && c->scopes[om].nparams == 0 &&
@@ -19530,9 +19564,13 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
   for (int inspect = 0; inspect < 2; inspect++) {
     buf_printf(b, "  if (inspect == %d) switch (k) {\n", inspect);
     for (int k = 0; k < c->nclasses; k++) {
-      if (!class_has_obj_arm(c, k) || c->classes[k].is_native_class) continue;
+      if (!class_has_obj_arm(c, k)) continue;
+      /* (a native class takes Object's where it binds none) */
+      if (c->classes[k].is_native_class &&
+          (!c->classes[k].c_struct || comp_native_method_find(c, k, inspect ? "inspect" : "to_s", 0, 0) >= 0)) continue;
       int def = -1;
       int mi = display_method_scope(c, -1, k, inspect, &def);
+      if (mi >= 0 && c->classes[k].is_native_class) continue;
       char self[480];
       /* (none on the class's chain: a reopened Object's, which CRuby's lookup
          reaches ahead of Kernel's, on the boxed object, as a call of it
@@ -21464,10 +21502,12 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   for (int i = 0; is_forwarding && i < m->nparams; i++) {
     emit_indent(b, din);
     int pc = 0;
-    { Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
-      pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b); free(rn.p); }
+    Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
+    pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b);
     emit_zsuper_param(c, s, m, &z, i, saved_nren, g_ren.n, b);
     buf_puts(b, pc ? ");\n" : ";\n");
+    emit_inlined_rbs_box_check(c, m, m->pnames[i], rn.p, din, b);
+    free(rn.p);
   }
   if (is_forwarding) zsuper_end(&z);
   inl_dflt_leave(sv_dflt);
@@ -22780,10 +22820,14 @@ static void emit_super_class_predicate(Compiler *c, int id, Scope *s, BsuperArm 
   if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
   buf_printf(&rb, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", \"class or module required\"); ", tk);
   Buf ob = {0};
-  if (c->classes[s->class_id].is_value_type) buf_printf(&ob, "%d", s->class_id);
+  int boxed = repr_self_boxed(c, (int)(s - c->scopes));   /* (Object's, whose self is any value) */
+  if (boxed) emit_reopen_self_boxed(c, s, &ob);
+  else if (c->classes[s->class_id].is_value_type) buf_printf(&ob, "%d", s->class_id);
   else if (cplan_rt_family(c, s->class_id)) emit_obj_class_id(c, s->class_id, g_cg.self.self, &ob);
   else buf_printf(&ob, "%s->cls_id", g_cg.self.self);
-  if (barm == BSUP_INSTANCE_OF)
+  if (boxed && barm == BSUP_INSTANCE_OF) buf_printf(&rb, "(sp_bool)sp_poly_is_a_dyn(%s, _t%d, 1); })", ob.p, tk);
+  else if (boxed) buf_printf(&rb, "(sp_bool)sp_poly_is_a(%s, sp_unbox_class(_t%d)); })", ob.p, tk);
+  else if (barm == BSUP_INSTANCE_OF)
     buf_printf(&rb, "(sp_bool)(sp_unbox_class(_t%d).cls_id == %s); })", tk, ob.p);
   else
     buf_printf(&rb, "(sp_bool)sp_class_le((sp_Class){%s}, sp_unbox_class(_t%d)); })", ob.p, tk);
@@ -26299,6 +26343,7 @@ static int emit_bt_loc_frame(Compiler *c, Buf *b) {
   }
   return 0;
 }
+static int builtin_display_hooked(Compiler *c);
 
 typedef struct {
   int builtin_cmp_reopens;
@@ -26348,7 +26393,7 @@ static TuInitFlags tu_init_flags_build(Compiler *c) {
   f.arr_inspect         = cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0;
   f.str_inspect         = cplan_builtin_inspect_hook(c, CORE_STRING) >= 0;
   f.hash_inspect        = cplan_builtin_inspect_hook(c, CORE_HASH) >= 0;
-  f.builtin_display     = builtin_display_any(c);
+  f.builtin_display     = builtin_display_hooked(c);
   f.dsend_table         = dsend_table_used(c);
   f.any_computed_ivar   = comp_any_computed_ivar_set(c);
   return f;
@@ -28036,10 +28081,11 @@ static void each_widened_slot(Compiler *c, void (*fn)(Compiler *, const WidenedS
 /* The text of node `id` from its source file, one line, at most 48 chars. */
 static const char *why_slice(Compiler *c, int id, char *out, size_t cap) {
   const NodeTable *nt = c->nt;
+  if (cap == 0) return out;
   out[0] = '\0';
   int ln = (int)nt_int(nt, id, "node_line", 0), col = (int)nt_int(nt, id, "node_col", 0);
   int eln = (int)nt_int(nt, id, "node_end_line", 0), ecol = (int)nt_int(nt, id, "node_end_col", 0);
-  if (ln <= 0) return out;
+  if (cap < 4 || ln <= 0) return out;
   CodegenCaches *cg = cg_caches(c);
   const char *path = emit_file_path(c, (int)nt_int(nt, id, "node_file", 0));
   if (!cg->why_path || !sp_streq(cg->why_path, path)) {
@@ -28063,7 +28109,7 @@ static const char *why_slice(Compiler *c, int id, char *out, size_t cap) {
   int cut = 0;
   if (len > cap - 4) { len = cap - 4; cut = 1; }
   memcpy(out, p, len); out[len] = '\0';
-  if (cut || eln > ln) strcat(out, "…");
+  if (cut || eln > ln) memcpy(out + len, "…", sizeof("…"));
   return out;
 }
 
@@ -33487,13 +33533,23 @@ static const struct { const char *cls; const char *test; const char *self; int t
   { "Proc", "v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY)", "v", 0, 1 },
   { NULL, NULL, NULL, 0, 0 },
 };
+/* The to_s or inspect of a reopened Object, for the values of the builtin classes that have none of their own (an
+   Object.new, a Mutex, an Enumerator's to_s), or -1 */
+static int root_display_mi(Compiler *c, int inspect) {
+  const char *nm = inspect ? "inspect" : "to_s";
+  if (comp_core_class(c, CORE_OBJECT) < 0 || (root_guard_marked(c, nm) && !root_name_both(c, nm))) return -1;
+  mtab_enter(c);
+  int mi = obj_own_display_scope(c, -1, inspect);
+  mtab_leave(c);
+  return mi;
+}
 static int builtin_display_mi(Compiler *c, int row, int inspect) {
   if (inspect && builtin_display_rows[row].to_s_only) return -1;
   const char *cls = builtin_display_rows[row].cls, *nm = inspect ? "inspect" : "to_s";
   if (builtin_display_rows[row].guarded) {
     /* Object's method, where its guard admits the class */
     int oc = comp_builtin_class_named(c, "Object");
-    if (oc < 0 || !root_guard_marked(c, nm) || !root_guard_admits(c, oc, nm, cls)) return -1;
+    if (oc < 0 || !root_guard_serves(c, oc, nm, cls)) return -1;
     mtab_enter(c);
     int mi = call_target(c, -1, oc, nm, CT_METHODS | CT_SHARED, NULL);
     mtab_leave(c);
@@ -33531,8 +33587,11 @@ int builtin_display_any(Compiler *c) {
   cg->bi_disp_val = val;
   return val;
 }
+static int builtin_display_hooked(Compiler *c) {
+  return builtin_display_any(c) || root_display_mi(c, 0) >= 0 || root_display_mi(c, 1) >= 0;
+}
 static void emit_builtin_display_hook(Compiler *c, Buf *b) {
-  if (!builtin_display_any(c)) return;
+  if (!builtin_display_hooked(c)) return;
   buf_puts(b, "static sp_RbVal sp_builtin_display(sp_RbVal v, int inspect, int *found){\n  *found = 1;\n");
   for (int inspect = 0; inspect < 2; inspect++) {
     buf_printf(b, "  if (inspect == %d) {\n", inspect);
@@ -33546,6 +33605,15 @@ static void emit_builtin_display_hook(Compiler *c, Buf *b) {
       emit_zero_arg_boxed_call(c, mi, self, b);
       buf_printf(b, "%s;\n", ppu_close(c));
     }
+    int root = root_display_mi(c, inspect);
+    Buf t = {0};
+    if (root >= 0 && emit_root_builtin_test(c, inspect ? "inspect" : "to_s", root, "v", &t)) {
+      /* (main has its own) */
+      buf_printf(b, "    if (%s && v.v.p != sp_main_obj) return %s", t.p, ppu_open(c));
+      emit_zero_arg_boxed_call(c, root, "v", b);
+      buf_printf(b, "%s;\n", ppu_close(c));
+    }
+    free(t.p);
     buf_puts(b, "  }\n");
   }
   buf_puts(b, "  *found = 0; return sp_box_nil();\n}\n");
@@ -34361,8 +34429,12 @@ static int emit_required_fileless(Buf *b, Buf *t, const char *path, int native) 
   if (!feat) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   Buf lit; memset(&lit, 0, sizeof lit);
   emit_str_literal(&lit, feat);
-  char *key = sp_xmalloc(strlen(lit.p) + 16);
-  sprintf(key, "{NULL, %s,", lit.p);
+  size_t llen = strlen(lit.p);
+  char *key = sp_xmalloc(llen + 16);
+  memcpy(key, "{NULL, ", 7);
+  memcpy(key + 7, lit.p, llen);
+  key[7 + llen] = ',';
+  key[8 + llen] = '\0';
   int add = !t->p || !strstr(t->p, key);
   if (add) {
     int own = native && !is_native_lib_at_boot(feat);

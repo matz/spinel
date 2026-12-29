@@ -1777,6 +1777,10 @@ void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc)
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
+/* The streaming helper (synth_enum_stream) of the Enumerable method that method s of an object's singleton class stands in
+   front of, where the object's class has the name from Enumerable alone; -1 for none (analyze.c) */
+int an_enum_stream_behind(Compiler *c, const Scope *s);
+int disp_raise_undefined_on(Compiler *c, int cls, const char *name, int recv, const int *args, int n);
 int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
@@ -2487,4 +2491,11 @@ void settle_returned_tables(Compiler *c);
 int narrow_object_arrays_framed(Compiler *c);
 int narrow_object_arrays_post_fixpoint(Compiler *c);
 void analyze_obj_array_caches_free(void);
+
+/* Shared helpers between analyze_desugar.c and analyze_desugar_{op_write,md_guard}.c. */
+int sce_pending_stmt_has_vis(int s);
+int ary_operand_has_to_ary(Compiler *c, int id, int op);
+int ix_store_call(NodeTable *nt, int call);
+int ixw_read(NodeTable *nt, const char *name);
+int ix_held_store(NodeTable *nt, const char *vname, int value, int set, int into);
 #endif

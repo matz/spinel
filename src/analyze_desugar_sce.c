@@ -1008,6 +1008,7 @@ static int sce_fold_symbol_map(NodeTable *nt, SceConsts *x, int body, int i, int
   int ok = 1;
   for (int j = 0; j < en && ok; j++) {
     char text[512] = "", piece[256];
+    size_t tlen = 0;
     for (int p = 0; p < pn && ok; p++) {
       const char *add = NULL;
       if (nt_kind(nt, parts[p]) == NK_StringNode) add = nt_str(nt, parts[p], "content");
@@ -1020,8 +1021,11 @@ static int sce_fold_symbol_map(NodeTable *nt, SceConsts *x, int body, int i, int
           add = piece;
         }
       }
-      if (!ok || !add || strlen(text) + strlen(add) + 1 > sizeof text) { ok = 0; break; }
-      strcat(text, add);
+      if (!ok || !add) { ok = 0; break; }
+      size_t alen = strlen(add);
+      if (tlen + alen + 1 > sizeof text) { ok = 0; break; }
+      memcpy(text + tlen, add, alen + 1);
+      tlen += alen;
     }
     if (!ok) break;
     int node = nt_new_node(nt, symbol ? "SymbolNode" : "StringNode");
@@ -2655,18 +2659,24 @@ static void dmu_wide_build(Compiler *c, DmuWide *x) {
 /* a constant path's text (`A::B`), rooted or not: 1, or 0 where it is no
    path of constants alone */
 static int dmu_path_text(const NodeTable *nt, int p, char *buf, size_t cap) {
-  if (p < 0) return 0;
+  if (p < 0 || cap == 0) return 0;
   NodeKind k = nt_kind(nt, p);
   const char *nm = nt_str(nt, p, "name");
   if (!nm) return 0;
-  if (k == NK_ConstantReadNode) { if (strlen(nm) + 1 > cap) return 0; strcpy(buf, nm); return 1; }
+  size_t nlen = strlen(nm);
+  if (k == NK_ConstantReadNode) {
+    if (nlen + 1 > cap) return 0;
+    memcpy(buf, nm, nlen + 1);
+    return 1;
+  }
   if (k != NK_ConstantPathNode) return 0;
   int par = nt_ref(nt, p, "parent");
   buf[0] = '\0';
   if (par >= 0 && !dmu_path_text(nt, par, buf, cap)) return 0;
-  if (strlen(buf) + strlen(nm) + 3 > cap) return 0;
-  if (par >= 0) strcat(buf, "::");
-  strcat(buf, nm);
+  size_t blen = strlen(buf), sep = par >= 0 ? 2 : 0;
+  if (blen + sep + nlen + 1 > cap) return 0;
+  if (sep) { buf[blen++] = ':'; buf[blen++] = ':'; }
+  memcpy(buf + blen, nm, nlen + 1);
   return 1;
 }
 /* the full name of class or module definition k ("A::B"): 1, or 0 where a
@@ -2677,12 +2687,14 @@ static int dmu_class_path(const NodeTable *nt, const int *par, int k, char *buf,
     NodeKind ak = nt_kind(nt, a);
     if (ak == NK_SingletonClassNode) return 0;
     if (!nt_is_class_or_mod_kind(ak)) continue;
-    char seg[512], t[1024];
+    char seg[512];
     int cp = nt_ref(nt, a, "constant_path");
     if (!dmu_path_text(nt, cp, seg, sizeof seg)) return 0;
-    if (strlen(seg) + strlen(buf) + 3 > sizeof t || strlen(seg) + strlen(buf) + 3 > cap) return 0;
-    snprintf(t, sizeof t, "%s%s%s", seg, buf[0] ? "::" : "", buf);
-    strcpy(buf, t);
+    size_t slen = strlen(seg), blen = strlen(buf), sep = blen ? 2 : 0;
+    if (slen + sep + blen + 1 > cap) return 0;
+    memmove(buf + slen + sep, buf, blen + 1);
+    memcpy(buf, seg, slen);
+    if (sep) { buf[slen] = ':'; buf[slen + 1] = ':'; }
     if (nt_kind(nt, cp) == NK_ConstantPathNode) {   /* (`class ::A`: rooted) */
       int r = cp;
       while (nt_kind(nt, r) == NK_ConstantPathNode && nt_ref(nt, r, "parent") >= 0) r = nt_ref(nt, r, "parent");
@@ -6452,22 +6464,28 @@ static int sce_graft_text_run(Compiler *c, HostStep *h, int owner, const char *t
 /* A constant path's text as the program spells it (`A::B`, `::C` with
    *rooted set): a path it can't spell is 0. */
 int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted) {
-  if (p < 0) return 0;
+  if (p < 0 || cap == 0) return 0;
   NodeKind k = nt_kind(nt, p);
   const char *nm = nt_str(nt, p, "name");
   /* (a builder's write is its own name, its path target a path) */
   if (k == NK_ConstantWriteNode) k = NK_ConstantReadNode;
   if (k == NK_ConstantPathTargetNode) k = NK_ConstantPathNode;
   if (!nm || (!nt_is_const_ref_kind(k))) return 0;
+  size_t len = 0, sep = 0;
   if (k == NK_ConstantPathNode) {
     int par = nt_ref(nt, p, "parent");
     if (par < 0) { *rooted = 1; buf[0] = '\0'; }
-    else if (!cbs_path_text(nt, par, buf, cap, rooted)) return 0;
-    if (par >= 0 && strlen(buf) + 2 < cap) strcat(buf, "::");
+    else {
+      if (!cbs_path_text(nt, par, buf, cap, rooted)) return 0;
+      len = strlen(buf);
+      sep = 2;
+    }
   }
   else buf[0] = '\0';
-  if (strlen(buf) + strlen(nm) + 1 > cap) return 0;
-  strcat(buf, nm);
+  size_t nlen = strlen(nm);
+  if (len + sep + nlen + 1 > cap) return 0;
+  if (sep) { buf[len++] = ':'; buf[len++] = ':'; }
+  memcpy(buf + len, nm, nlen + 1);
   return 1;
 }
 

@@ -12346,6 +12346,11 @@ sp_bool sp_range_cover_frange(sp_Range r, sp_FloatRange a) {
 static SP_NOINLINE sp_RbVal sp_rand_own(sp_Random *g, sp_RbVal v, int kernel) {
   if (v.tag == SP_TAG_OBJ && (sp_poly_is_rat_kind(v) || v.cls_id == SP_BUILTIN_COMPLEX))
     return sp_rand_poly(g, sp_num_int_arg(v), kernel);
+  /* an object of the program is its to_int, or the TypeError for one with none */
+  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p) {
+    SP_GC_ROOT(g);
+    return sp_rand_poly(g, sp_box_int(sp_poly_arg_int_obj(v)), kernel);
+  }
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_convert_src_name(v)));
   return sp_box_nil();
 }

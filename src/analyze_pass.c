@@ -5179,16 +5179,19 @@ static int widen_boxed_array_sources(Compiler *c, int v, TyKind elem, int depth)
 static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind hv, int depth);
 static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth);
 
-/* Widens the parameters class `cls` assigns `inm` (`@c = a`) to the
+/* Widens the parameters class `cls` assigns `inm` (`@c = a`, `@c ||= a`) to the
    general Array, as a push through the parameter itself would, with its
    callers' arrays. */
 static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int cls, const char *inm) {
   const NodeTable *nt = c->nt;
-  int changed = 0;
-  for (int r = ivw_index_first(ivw, inm); r >= 0; r = ivw->next[r]) {
-    int wi = ivw->node[r];
+  int changed = 0, na = 0;
+  /* (the index has the `=` and the `||=`) */
+  const int *ands = nt_nodes_of_kind(nt, NK_InstanceVariableAndWriteNode, &na);
+  for (int r = ivw_index_first(ivw, inm), i = 0; r >= 0 || i < na; ) {
+    int wi = r >= 0 ? ivw->node[r] : ands[i++];
+    if (r >= 0) r = ivw->next[r];
     const char *wnm = nt_str(nt, wi, "name");
-    if (!wnm || !sp_streq(wnm, inm) || nt_kind(nt, wi) != NK_InstanceVariableWriteNode) continue;
+    if (!wnm || !sp_streq(wnm, inm) || !nt_is_ivar_write_kind(nt_kind(nt, wi))) continue;
     Scope *ws = comp_scope_of(c, wi);
     if (!ws || ws->class_id != cls) continue;
     int wv = nt_ref(nt, wi, "value");
@@ -5232,7 +5235,8 @@ static int param_from_rbs_caller(Compiler *c, Scope *s, const char *pn, int dept
 static int widen_general_ivar_params(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, wi) {
+  static const NodeKind kinds[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode };
+  for (int q = 0; q < 3; q++) NT_FOREACH_KIND(nt, kinds[q], wi) {
     Scope *ws = comp_scope_of(c, wi);
     int wv = nt_ref(nt, wi, "value"), cls = ivar_node_class(c, wi);
     if (!ws || cls < 0 || unassigned_param_read(c, ws, wv) < 0) continue;
@@ -5288,8 +5292,9 @@ static int widen_general_slot_rows(Compiler *c) {
 static int widen_named_array_params(Compiler *c, TyRef slot) {
   const NodeTable *nt = c->nt;
   int changed = 0;
-  static const NodeKind kinds[] = { NK_GlobalVariableWriteNode, NK_ClassVariableWriteNode };
-  for (int q = 0; q < 2; q++) {
+  static const NodeKind kinds[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
+                                    NK_ClassVariableWriteNode, NK_ClassVariableOrWriteNode, NK_ClassVariableAndWriteNode };
+  for (int q = 0; q < 6; q++) {
     NT_FOREACH_KIND(nt, kinds[q], wi) {
       Scope *ws = comp_scope_of(c, wi);
       int wv = nt_ref(nt, wi, "value");
@@ -7729,6 +7734,14 @@ static int identity_call_arg(Compiler *c, int call) {
       return nt_kind(nt, av[k]) == NK_LocalVariableReadNode || nt_kind(nt, av[k]) == NK_InstanceVariableReadNode ? av[k] : -1;
   return -1;
 }
+/* The kind of the read of the variable that write kind k assigns, whose value is what the variable then holds
+   (`(@b ||= a) << x`); any other kind is itself */
+static NodeKind store_recv_kind(NodeKind k) {
+  if (!nt_is_var_write_kind(k)) return k;
+  return nt_is_lvar_kind(k) ? NK_LocalVariableReadNode : nt_is_ivar_kind(k) ? NK_InstanceVariableReadNode
+       : nt_is_cvar_kind(k) ? NK_ClassVariableReadNode : k == NK_GlobalVariableWriteNode || k == NK_GlobalVariableOrWriteNode ||
+         k == NK_GlobalVariableAndWriteNode ? NK_GlobalVariableReadNode : k;
+}
 static int store_recv_target(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   /* (a sequence's leaf is read again: a tap's block parameter there, `(0; x).push(:b)`, names the receiver too) */
@@ -7757,8 +7770,7 @@ static int store_recv_target(Compiler *c, int recv) {
     }
   }
   else if (recv1 != recv && (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv1)) ||
-                             nt_kind(nt, recv1) == NK_LocalVariableWriteNode ||
-                             nt_kind(nt, recv1) == NK_InstanceVariableWriteNode))
+                             store_recv_kind(nt_kind(nt, recv1)) != nt_kind(nt, recv1)))
     return recv1;
   return recv;
   }
@@ -10257,9 +10269,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     int wnl_lv = wnl_sc >= 0 ? ent->lv_idx : -1;
     unsigned char wnl_flags = wnl_sc >= 0 ? ent->lv_flags : 0;
     recv = (wnl_sc >= 0 && (wnl_flags & LVF_HAS_VAL_WRITE)) ? recv : store_recv_target(c, recv);
-    NodeKind rk = nt_kind(nt, recv);
-    if (rk == NK_LocalVariableWriteNode) rk = NK_LocalVariableReadNode;
-    else if (rk == NK_InstanceVariableWriteNode) rk = NK_InstanceVariableReadNode;
+    NodeKind rk = store_recv_kind(nt_kind(nt, recv));
     if (st.is_merge && rk == NK_CallNode && st.kt != TY_UNKNOWN && st.vt != TY_UNKNOWN && !g_infer_optimistic)
       changed |= widen_boxed_store_hash_sources(c, recv, st.kt, st.vt, 0);
     if (st.elem_splat_index && rk != NK_LocalVariableReadNode) continue;

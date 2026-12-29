@@ -25795,6 +25795,12 @@ int infer_params_from_ivar_hash_ops(Compiler *c) {
 
 enum { PH_HASH = 0, PH_ARRAY = 1, PH_STRING = 2 };
 
+/* An operator of an instance that a builtin calls with an operand of its own (Array#include? its ==, inject its +):
+   any object may be the operand, whatever the body does with it */
+static int scope_operand_from_builtin(const Scope *sc) {
+  return sc->class_id >= 0 && !sc->is_cmethod && sc->nparams == 1 && cplan_hook_op_arity(sc->name) == 1;
+}
+
 /* Mark scopes that hold at least one parameter eligible for a body-hint pass
    (including define_method blocks whose env_host holds one). Returns NULL when
    no scope is eligible so callers can skip the pass without allocating; when
@@ -25806,6 +25812,7 @@ static unsigned char *param_hint_elig_scopes(const Compiler *c, int mode) {
   for (int s = 0; s < ns; s++) {
     const Scope *sc = &c->scopes[s];
     int ok = 0;
+    if (scope_operand_from_builtin(sc)) continue;
     for (int i = 0; i < sc->nlocals; i++) {
       const LocalVar *lv = &sc->locals[i];
       if (!lv->is_param) continue;

@@ -18964,13 +18964,17 @@ static int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char 
   if (n < 2 || name[n - 1] != '=' || !(name[0] == '_' || isalpha((unsigned char)name[0]) || (name[0] & 0x80))) return 0;
   return dsend_block_is_sound(c, id, blk) && !dsend_name_has_def(c, name, 0);
 }
+static int dsend_writer_has_class_mm(Compiler *c, int id, int recv) {
+  if (ty_is_object(infer_type(c, recv))) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 && !cls_fact_excludes_class_value(c, recv, k)) return 1;
+  return 0;
+}
 static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, const char *name) {
   if (!dsend_writer_takes_no_block(c, id, blk, name)) return 0;
   /* (a method_missing the receiver may have, a class's own among them, is given the block of the call it misses) */
   int mm, guard;
-  if (!ty_is_object(infer_type(c, recv)))
-    for (int k = 0; k < c->nclasses; k++)
-      if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 && !cls_fact_excludes_class_value(c, recv, k)) return 0;
+  if (dsend_writer_has_class_mm(c, id, recv)) return 0;
   return dsend_recv_mm_classes(c, id, recv, &mm, 1, &guard) == 0;
 }
 
@@ -69466,7 +69470,8 @@ static int dsend_miss_defer(Compiler *c, const int *parent, int pmax, int id, in
   nt_node_set_str(nt, p, dsend_miss_names_key[g], all);
   free(all);
   /* (the default hands its method_missing the block: the arm kept it for those classes alone, dsend_writer_drops_block) */
-  if (ab >= 0 && dsend_writer_takes_no_block(c, id, ab, nm)) nt_node_set_ref(nt, id, "block", -1);
+  if (ab >= 0 && dsend_writer_takes_no_block(c, id, ab, nm) && !dsend_writer_has_class_mm(c, id, r))
+    nt_node_set_ref(nt, id, "block", -1);
   nt_pass_flag_set(nt, id, NT_PF_MM_SPLIT);
   return 1;
 }

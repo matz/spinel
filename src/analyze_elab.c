@@ -926,6 +926,7 @@ static int lr_defers(Compiler *c, const int *par, int p) {
 
 static void lr_chain_bump_gen(LoadRecord *r);
 static int lr_const_set_names(const NodeTable *nt, const char *name);
+static const char *lr_const_written(const NodeTable *nt, int id);
 static int elab_static_req_target(const NodeTable *nt, int ld);
 /* stamp, stack: the files a question walks; head: the file whose leading requires brought in the libraries its constants
    may come from, or 0 */
@@ -1180,10 +1181,14 @@ static int elab_superclass_stmt(Compiler *c, int k, int *mod) {
   const char *leaf = sup[ns - 1];
   if (is_builtin_toplevel_const(leaf)) return -1;
   for (int i = 0; i < ns; i++) {   /* (no name of the path is assigned: a class or a module statement makes each) */
-    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) if (sp_streq(nt_str(nt, id, "name"), sup[i])) return -1;
-    NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
-      int tg = nt_ref(nt, id, "target");
-      if (tg < 0 || sp_streq(nt_str(nt, tg, "name"), sup[i])) return -1;
+    int nk = 0;
+    const NodeKind *wk = elab_const_write_kinds(&nk);
+    for (int q = 0; q < nk; q++) {
+      if (nt_is_class_or_mod_kind(wk[q])) continue;
+      NT_FOREACH_KIND(nt, wk[q], id) {
+        const char *w = lr_const_written(nt, id);
+        if (!w || sp_streq(w, sup[i])) return -1;
+      }
     }
     if (i < ns - 1 && lr_const_set_names(nt, sup[i])) return -1;
   }
@@ -2554,7 +2559,6 @@ const char *lr_written_name(const NodeTable *nt, int cp) {
 static int lr_cref(Compiler *c, int e);
 static int lr_search(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth);
 static int lr_named(Compiler *c, const char *name);
-static const char *lr_const_written(const NodeTable *nt, int id);
 
 /* Per-lookup memo / visited table keyed by module id (and optional phase).
    Stack-allocated per top-level lookup so re-entrant queries stay isolated;

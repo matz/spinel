@@ -7739,7 +7739,7 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
   }
   narm9 = kept9;
   if (ncand9 > 0 || nwrong9 > 0 || eqsw9) {
-    if (eqsw9) low9 |= CLS_LOWER_SWITCH;
+    if (eqsw9 && (narm9 == 0 || nt_ref(nt, id, "block") < 0)) low9 |= CLS_LOWER_SWITCH;
     int simple9 = (low9 & CLS_LOWER_SWITCH) != 0;
     if (repr_of(c, id).kind == RK_BOXED && g_argov.n < MAX_ARG_OVERRIDE && (low9 & CLS_LOWER_PROC)) {
       int tsd = ++g_tmp;

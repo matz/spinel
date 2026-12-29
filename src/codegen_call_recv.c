@@ -2067,6 +2067,16 @@ static int emit_poly_array_quant_or_count(Compiler *c, int id, const char *name,
   return 0;
 }
 
+static void emit_fetch_ignored_default(Compiler *c, int key, int dflt, Buf *b);
+/* The default beside a block handed in as a proc, an argument that runs on a hit too, held boxed: the answer to a miss
+   where the proc is nil. The temp's number. */
+static int emit_fetch_default_held(Compiler *c, int dflt, Buf *b) {
+  int td = ++g_tmp;
+  buf_printf(b, " sp_RbVal _t%d = ", td);
+  emit_boxed(c, dflt, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", td);
+  return td;
+}
 static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
   if (argc != 1 && argc != 2) return 0;
   const NodeTable *nt = c->nt;
@@ -2075,16 +2085,20 @@ static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const 
   Buf ra = expr_buf(c, recv);
   /* rooted across the index argument, as the typed-array arm is */
   buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, ra.p, ""); free(ra.p);
+  int proc_arg = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode, saved = g_argov.n;
+  if (argc == 2 && blk >= 0 && !proc_arg) emit_fetch_ignored_default(c, argv[0], argv[1], b);
   buf_printf(b, " sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, ";");
+  view_unbind(saved);
+  int td = argc == 2 && proc_arg ? emit_fetch_default_held(c, argv[1], b) : -1;
   buf_printf(b, " sp_int _t%d = sp_PolyArray_length(_t%d);", tn, ta);
   buf_printf(b, " sp_int _t%d = _t%d < 0 ? _t%d + _t%d : _t%d;", tnorm, ti, ti, tn, ti);
   buf_printf(b, " (_t%d >= 0 && _t%d < _t%d) ? sp_PolyArray_get(_t%d, _t%d) :", tnorm, tnorm, tn, ta, tnorm);
   if (argc == 2 && blk < 0) {
     buf_puts(b, " "); emit_boxed(c, argv[1], b); buf_puts(b, "; })");
   }
-  else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+  else if (proc_arg) {
     /* a proc handed in (`&b` holding one, or nil): called with the missing index, where a nil one leaves
-       the IndexError */
+       the default or the IndexError */
     Buf pp = {0};
     int pb = resolve_forwarded_block(c, blk);
     const char *fwd = forwarded_real_proc(blk, pb);
@@ -2092,12 +2106,13 @@ static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const 
     else buf_puts(&pp, fwd ? fwd : "NULL");
     int tpa = ++g_tmp;
     buf_puts(b, " ({ "); emit_root_ptr(b, "sp_Proc", tpa, pp.p, " ");
-    buf_printf(b, "if (!_t%d) sp_raise_cls(\"IndexError\","
-                  " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
-                  " (long long)_t%d, (long long)-_t%d, (long long)_t%d));"
-                  " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
-                  " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); }); })",
-               tpa, ti, tn, tn, ti, ti, tpa);
+    if (td >= 0) buf_printf(b, "!_t%d ? _t%d : ({", tpa, td);
+    else buf_printf(b, "if (!_t%d) sp_raise_cls(\"IndexError\","
+                       " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
+                       " (long long)_t%d, (long long)-_t%d, (long long)_t%d));", tpa, ti, tn, tn);
+    buf_printf(b, " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                  " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); %s}); })",
+               ti, ti, tpa, td >= 0 ? "}); " : "");
     free(pp.p);
   }
   else if (blk >= 0) {
@@ -2988,7 +3003,11 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
   int held = argc == 1 && blk < 0 && !fwd_proc && fetch_recv_in_slot(c, recv, argv[0], ra.p);
   buf_printf(b, "({ sp_%sArray *_t%d = %s;", k, ta, ra.p ? ra.p : "NULL"); free(ra.p);
   if (!held) buf_printf(b, " SP_GC_ROOT(_t%d);", ta);
+  int saved = g_argov.n;
+  if (argc == 2 && blk >= 0) emit_fetch_ignored_default(c, argv[0], argv[1], b);
   buf_printf(b, " sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, ";");
+  view_unbind(saved);
+  int td = argc == 2 && fwd_proc ? emit_fetch_default_held(c, argv[1], b) : -1;
   buf_printf(b, " sp_int _t%d = sp_%sArray_length(_t%d);", tn, k, ta);
   buf_printf(b, " sp_int _t%d = _t%d < 0 ? _t%d + _t%d : _t%d;", tnorm, ti, ti, tn, ti);
   buf_printf(b, " (_t%d >= 0 && _t%d < _t%d) ? ", tnorm, tnorm, tn);
@@ -3015,7 +3034,7 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
     if (rd) buf_puts(b, ")");
   }
   buf_puts(b, " :");
-  if (argc == 2) {
+  if (argc == 2 && blk < 0 && !fwd_proc) {
     buf_puts(b, " ");
     if (boxed && repr_of(c, argv[1]).kind != RK_BOXED) emit_boxed(c, argv[1], b);
     else if (fo) emit_oint_expr(c, argv[1], et, b);
@@ -3037,15 +3056,17 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
   }
   else if (fwd_proc) {
     /* the proc called with the missing index, its answer in the element's
-       form; a nil one (no block after all) leaves the IndexError */
+       form; a nil one (no block after all) leaves the default or the IndexError */
     int tp = ++g_tmp;
     Buf pc; memset(&pc, 0, sizeof pc);
-    buf_printf(&pc, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); if (!_t%d) sp_raise_cls(\"IndexError\","
-                    " sp_sprintf(\"index %%lld outside of array bounds: -%%lld...%%lld\","
-                    " (long long)_t%d, (long long)_t%d, (long long)_t%d));"
-                    " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
-                    " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); })",
-               tp, fwd_proc, tp, tp, ti, tn, tn, ti, ti, tp);
+    buf_printf(&pc, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tp, fwd_proc, tp);
+    if (td >= 0) buf_printf(&pc, "!_t%d ? _t%d : ({", tp, td);
+    else buf_printf(&pc, "if (!_t%d) sp_raise_cls(\"IndexError\","
+                         " sp_sprintf(\"index %%lld outside of array bounds: -%%lld...%%lld\","
+                         " (long long)_t%d, (long long)_t%d, (long long)_t%d));", tp, ti, tn, tn);
+    buf_printf(&pc, " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                    " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); %s})",
+               ti, ti, tp, td >= 0 ? "}); " : "");
     buf_puts(b, " ");
     if (boxed) buf_puts(b, pc.p);
     else if (fo) buf_printf(b, "%s(%s)", et == TY_FLOAT ? "sp_unbox_ofloat" : "sp_unbox_oint", pc.p);

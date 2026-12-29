@@ -1408,11 +1408,12 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     }
     if (sp_streq(name, "fetch") && (argc == 1 || argc == 2)) {
       TyKind et = ty_array_elem(rt);
-      if (argc == 2) {
+      int fblk = nt_ref(nt, id, "block");
+      /* (beside a block, which answers a miss, the default is an argument only) */
+      if (argc == 2 && fblk < 0) {
         TyKind dt = infer_type(c, argv[1]);
         { *out = (dt == TY_UNKNOWN || dt == et) ? et : TY_POLY; return 1; }
       }
-      int fblk = nt_ref(nt, id, "block");
       if (fblk >= 0) {
         int fb = nt_ref(nt, fblk, "body");
         int fn = 0; const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fn) : NULL;

@@ -330,6 +330,48 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
       char *out = b->p;
       for (out = scratch; out == scratch; ) { out[0] = 'x'; break; }
     }
+    static void alias_for_shadow_buf(Buf *b) {
+      Buf tmp = {0};
+      for (Buf *b = &tmp; b->len;) { break; }
+      b->len = 0;
+    }
+    static void alias_for_shadow_ptr(Buf *b) {
+      char scratch[16];
+      char *p = b->p;
+      for (char *p = scratch; *p; p++) { *p = 'x'; }
+      p[0] = 'y';
+    }
+    static void alias_for_shadow_braceless(Buf *b) {
+      Buf tmp = {0};
+      for (Buf *b = &tmp; b->len;) ;
+      b->len = 0;
+    }
+    static void readonly_embed_assign_boundary(Buf *b) {
+      Buf tmp = {0};
+      Buf *out = &tmp;
+      char *p = (out = &tmp, b->p);
+      (void)p;
+      out->len = 0;
+    }
+    static void readonly_embed_ptr_boundary(Buf *b) {
+      char scratch[16];
+      char *p = scratch;
+      Buf *out = (p = scratch, b);
+      (void)out;
+      p[0] = 0;
+    }
+    static void readonly_comma_discarded_buf_p(Buf *b) {
+      char scratch[16];
+      Buf tmp = {.p = scratch};
+      char *p = ((void)b, &tmp)->p;
+      p[0] = 0;
+    }
+    static void readonly_for_shadow_outer_tmp(Buf *b) {
+      Buf tmp = {0};
+      Buf *out = &tmp;
+      for (Buf *out = b; out->len;) { break; }
+      out->len = 0;
+    }
     static void readonly_reassigned_aliases(Buf *b) {
       Buf tmp = {0};
       Buf *out = b;
@@ -360,8 +402,8 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     }
   C
   _, err, st = run_kpi("--root", dir)
-  ok(!st.success? && err.include?("cg_text_passes: 32 > ceiling 0"),
-     "cg_text_passes detects live-alias, chained, comma, cond-comma, write-then-kill, decl-init-alias, loop-backedge, for-header-cycle, for-step, #ifdef, and goto rewrites while ignoring for-init scratch, reassigned scratch aliases, read-only scans, comparisons, and copies (#{err})")
+  ok(!st.success? && err.include?("cg_text_passes: 35 > ceiling 0"),
+     "cg_text_passes detects live-alias, chained, comma, cond-comma, write-then-kill, decl-init-alias, loop-backedge, for-header-cycle, for-step, for-shadow, #ifdef, and goto rewrites while ignoring for-init scratch, embedded-assign boundaries, discarded comma operands, reassigned scratch aliases, read-only scans, comparisons, and copies (#{err})")
 
   # Conditional brace layouts that leave unbalanced braces must fail cleanly rather than returning 0.
   File.binwrite(File.join(dir, "src/codegen.c"), <<~C)

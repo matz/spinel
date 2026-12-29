@@ -353,29 +353,266 @@ def body_stmt_segments(body)
   segs
 end
 
+# Extract the assignment-expression RHS starting at byte offset `pos` in byte
+# string `expr_b`, stopping at an enclosing comma/semicolon, unmatched closing
+# delimiter, or enclosing ternary `:` at nesting depth 0.
+def extract_assign_rhs(expr_b, pos)
+  pdepth = 0
+  bdepth = 0
+  cdepth = 0
+  qdepth = 0
+  i = pos
+  n = expr_b.bytesize
+  while i < n
+    ch = expr_b.getbyte(i)
+    case ch
+    when 40 then pdepth += 1 # '('
+    when 41 # ')'
+      break if pdepth == 0
+      pdepth -= 1
+    when 91 then bdepth += 1 # '['
+    when 93 # ']'
+      break if bdepth == 0
+      bdepth -= 1
+    when 123 then cdepth += 1 # '{'
+    when 125 # '}'
+      break if cdepth == 0
+      cdepth -= 1
+    when 44, 59 # ',' or ';'
+      break if pdepth == 0 && bdepth == 0 && cdepth == 0
+    when 63 # '?'
+      qdepth += 1 if pdepth == 0 && bdepth == 0 && cdepth == 0
+    when 58 # ':'
+      if pdepth == 0 && bdepth == 0 && cdepth == 0
+        break if qdepth == 0
+        qdepth -= 1
+      end
+    end
+    i += 1
+  end
+  expr_b.byteslice(pos, i - pos)
+end
+
+# Yield each `[lhs, rhs]` embedded plain assignment to any variable in `var_alt`,
+# with `rhs` bounded to its own assignment expression (never crossing commas).
+def each_embedded_assign(expr, var_alt)
+  return if var_alt.nil? || var_alt.empty?
+  expr_b = expr.b
+  rx = /(?<!\.|->)\b(#{var_alt})\s*(?<![=!<>])=(?!=)/
+  pos = 0
+  while (m = rx.match(expr_b, pos))
+    lhs = m[1]
+    rhs_start = m.end(0)
+    yield lhs, extract_assign_rhs(expr_b, rhs_start)
+    pos = rhs_start
+  end
+end
+
+# Reduce an expression to its value-producing operand(s) by repeatedly unwrapping
+# outer parentheses, taking the final operand of top-level comma expressions,
+# stripping leading C pointer casts, taking the RHS of a top-level plain
+# assignment, and splitting top-level ternary `cond ? t : f` into `[t, f]`.
+def expr_result_operands(expr)
+  s = expr.b.strip
+  loop do
+    parts = split_top_level_commas(s)
+    if parts.size > 1
+      s = parts.last.strip
+      next
+    end
+    if s.start_with?("(") && s.end_with?(")")
+      pdepth = 0
+      wraps_all = true
+      (0...(s.bytesize - 1)).each do |k|
+        ch = s.getbyte(k)
+        pdepth += 1 if ch == 40
+        pdepth -= 1 if ch == 41
+        if pdepth == 0
+          wraps_all = false
+          break
+        end
+      end
+      if wraps_all
+        s = s.byteslice(1, s.bytesize - 2).strip
+        next
+      end
+    end
+    if s =~ /\A\(\s*[A-Za-z_][A-Za-z0-9_\s]*\*(?:\s*(?:const|volatile|restrict|\*))*\s*\)\s*(.+)\z/m
+      s = $1.strip
+      next
+    end
+    if s =~ /\A[A-Za-z_]\w*\s*(?<![=!<>])=(?!=)\s*(.+)\z/m
+      s = $1.strip
+      next
+    end
+    # Split top-level ternary `cond ? then_expr : else_expr` into its value arms.
+    pdepth = 0
+    bdepth = 0
+    cdepth = 0
+    q_pos = nil
+    c_pos = nil
+    qdepth = 0
+    (0...s.bytesize).each do |k|
+      ch = s.getbyte(k)
+      case ch
+      when 40 then pdepth += 1
+      when 41 then pdepth -= 1 if pdepth > 0
+      when 91 then bdepth += 1
+      when 93 then bdepth -= 1 if bdepth > 0
+      when 123 then cdepth += 1
+      when 125 then cdepth -= 1 if cdepth > 0
+      when 63 # '?'
+        if pdepth == 0 && bdepth == 0 && cdepth == 0
+          if q_pos.nil?
+            q_pos = k
+          else
+            qdepth += 1
+          end
+        end
+      when 58 # ':'
+        if pdepth == 0 && bdepth == 0 && cdepth == 0 && q_pos
+          if qdepth == 0
+            c_pos = k
+            break
+          else
+            qdepth -= 1
+          end
+        end
+      end
+    end
+    if q_pos && c_pos
+      t_arm = s.byteslice(q_pos + 1, c_pos - q_pos - 1)
+      f_arm = s.byteslice(c_pos + 1, s.bytesize - c_pos - 1)
+      return expr_result_operands(t_arm) + expr_result_operands(f_arm)
+    end
+    break
+  end
+  [s]
+end
+
+# Return true if `rhs` evaluates `->p` on an operand whose value resolves to a live Buf*.
+def rhs_reads_live_buf_p?(rhs, live_buf)
+  return false if live_buf.empty?
+  live_rx = /(?<!\.|->)\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/
+  s = rhs.b
+  pos = 0
+  while (m = /->\s*p\b/.match(s, pos))
+    arrow = m.begin(0)
+    pos = m.end(0)
+    j = arrow - 1
+    j -= 1 while j >= 0 && [32, 9, 10, 13].include?(s.getbyte(j))
+    next if j < 0
+    ch = s.getbyte(j)
+    if ch == 41 # ')'
+      pdepth = 1
+      k = j - 1
+      while k >= 0 && pdepth > 0
+        c = s.getbyte(k)
+        pdepth += 1 if c == 41
+        pdepth -= 1 if c == 40
+        k -= 1
+      end
+      next unless pdepth == 0
+      open_paren = k + 1
+      prev = open_paren - 1
+      prev -= 1 while prev >= 0 && [32, 9, 10, 13].include?(s.getbyte(prev))
+      if prev >= 0 && s.getbyte(prev).chr =~ /[A-Za-z0-9_]/
+        args = s.byteslice(open_paren + 1, j - open_paren - 1)
+        return true if args.match?(live_rx)
+      else
+        vals = expr_result_operands(s.byteslice(open_paren, j - open_paren + 1))
+        return true if vals.any? { |v| v.match?(live_rx) }
+      end
+    elsif ch == 93 # ']'
+      bdepth = 1
+      k = j - 1
+      while k >= 0 && bdepth > 0
+        c = s.getbyte(k)
+        bdepth += 1 if c == 93
+        bdepth -= 1 if c == 91
+        k -= 1
+      end
+      next unless bdepth == 0
+      base_end = k
+      base_end -= 1 while base_end >= 0 && [32, 9, 10, 13].include?(s.getbyte(base_end))
+      prefix = base_end >= 0 ? s.byteslice(0, base_end + 1) : ""
+      return true if prefix =~ /(?<!\.|->)\b([A-Za-z_]\w*)\z/ && live_buf.include?($1)
+    else
+      prefix = s.byteslice(0, j + 1)
+      return true if prefix =~ /(?<!\.|->)\b([A-Za-z_]\w*)\z/ && live_buf.include?($1)
+    end
+  end
+  false
+end
+
+def rhs_aliases_live_buf?(rhs, live_buf)
+  return false if live_buf.empty?
+  live_rx = /(?<!\.|->)\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/
+  expr_result_operands(rhs).any? { |v| v.match?(live_rx) }
+end
+
+def rhs_aliases_live_ptr?(rhs, live_buf, live_ptr, fresh_copy_rx)
+  ptr_rx = live_ptr.empty? ? nil : /(?<!\.|->)\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/
+  expr_result_operands(rhs).any? do |v|
+    next false if v.match?(fresh_copy_rx)
+    rhs_reads_live_buf_p?(v, live_buf) || (ptr_rx && v.match?(ptr_rx))
+  end
+end
+
 # Conservatively add any embedded alias assignments inside `expr` (e.g.
 # `(out = b)->p`, `(p = b->p, b)`, or chained `c = d = b`) to `live_buf` / `live_ptr`.
 def scan_embedded_aliases(expr, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
   loop do
     before_b = live_buf.size
     before_p = live_ptr.size
-    unless lbuf_alt.empty?
-      expr.scan(/(?<!\.|->)\b(#{lbuf_alt})\s*(?<![=!<>])=(?!=)(?=\s*([^;]+))/) do |lhs, rhs|
-        if !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/)
-          live_buf << lhs unless live_buf.include?(lhs)
-        end
+    each_embedded_assign(expr, lbuf_alt) do |lhs, rhs|
+      if rhs_aliases_live_buf?(rhs, live_buf)
+        live_buf << lhs unless live_buf.include?(lhs)
       end
     end
-    if lptr_alt
-      expr.scan(/(?<!\.|->)\b(#{lptr_alt})\s*(?<![=!<>])=(?!=)(?=\s*([^;]+))/) do |lhs, rhs|
-        buf_p_hit = !live_buf.empty? && rhs.match?(/(?:\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})|\([^;]*\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b[^;]*\))\s*->\s*p\b/)
-        ptr_hit = !live_ptr.empty? && rhs.match?(/\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/)
-        if (buf_p_hit || ptr_hit) && !rhs.match?(fresh_copy_rx)
-          live_ptr << lhs unless live_ptr.include?(lhs)
-        end
+    each_embedded_assign(expr, lptr_alt) do |lhs, rhs|
+      if rhs_aliases_live_ptr?(rhs, live_buf, live_ptr, fresh_copy_rx)
+        live_ptr << lhs unless live_ptr.include?(lhs)
       end
     end
     break if live_buf.size == before_b && live_ptr.size == before_p
+  end
+end
+
+# Capture loop-scoped pointer declarations in a `for (init; ...)` header along
+# with their outer live-alias membership so outer bindings are restored on exit.
+def for_init_decl_scope(stmt, live_buf, live_ptr)
+  fh = extract_for_header(stmt)
+  return nil unless fh
+  init_cl = fh[0][0]
+  return nil unless init_cl && !init_cl.strip.empty?
+  init_buf_decls, = collect_local_ptr_decls(init_cl + ";", "Buf", skip_const_pointee: false)
+  init_ptr_decls, = collect_local_ptr_decls(init_cl + ";", "char|uint8_t|void", skip_const_pointee: true)
+  return nil if init_buf_decls.empty? && init_ptr_decls.empty?
+  [
+    init_buf_decls,
+    init_buf_decls.select { |v| live_buf.include?(v) },
+    init_ptr_decls,
+    init_ptr_decls.select { |v| live_ptr.include?(v) }
+  ]
+end
+
+def restore_for_decl_scope(scope, live_buf, live_ptr)
+  return unless scope
+  init_buf_decls, saved_buf, init_ptr_decls, saved_ptr = scope
+  init_buf_decls.each do |v|
+    if saved_buf.include?(v)
+      live_buf << v unless live_buf.include?(v)
+    else
+      live_buf.delete(v)
+    end
+  end
+  init_ptr_decls.each do |v|
+    if saved_ptr.include?(v)
+      live_ptr << v unless live_ptr.include?(v)
+    else
+      live_ptr.delete(v)
+    end
   end
 end
 
@@ -425,6 +662,7 @@ def eval_stmt_segment(stmt, stmt_clean, depth, can_kill, lbuf_alt, lptr_alt, liv
     init_cl, cond_cl, step_cl = clauses[0], clauses[1], clauses[2]
     cinit_cl, ccond_cl, cstep_cl = clean_clauses[0], clean_clauses[1], clean_clauses[2]
     if for_phase == :entry || for_phase == :all
+      self_scope = (for_phase == :all && can_kill && depth == 0) ? for_init_decl_scope(stmt, live_buf, live_ptr) : nil
       if init_cl && !init_cl.strip.empty?
         return true if eval_stmt_segment(init_cl + ";", (cinit_cl || init_cl) + ";", depth, can_kill && depth == 0, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
       end
@@ -451,6 +689,7 @@ def eval_stmt_segment(stmt, stmt_clean, depth, can_kill, lbuf_alt, lptr_alt, liv
           break if live_buf.size == before_b && live_ptr.size == before_p
         end
       end
+      restore_for_decl_scope(self_scope, live_buf, live_ptr)
     else
       if step_cl && !step_cl.strip.empty?
         return true if eval_stmt_segment(step_cl + ";", (cstep_cl || step_cl) + ";", depth, false, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
@@ -474,7 +713,7 @@ def eval_stmt_segment(stmt, stmt_clean, depth, can_kill, lbuf_alt, lptr_alt, liv
   if !stmt_buf_inits.empty? || !stmt_ptr_inits.empty?
     stmt_buf_inits.each do |lhs, rhs|
       scan_embedded_aliases(rhs, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
-      if !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/)
+      if rhs_aliases_live_buf?(rhs, live_buf)
         live_buf << lhs unless live_buf.include?(lhs)
       elsif enclosing_uncond
         live_buf.delete(lhs)
@@ -482,9 +721,7 @@ def eval_stmt_segment(stmt, stmt_clean, depth, can_kill, lbuf_alt, lptr_alt, liv
     end
     stmt_ptr_inits.each do |lhs, rhs|
       scan_embedded_aliases(rhs, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
-      buf_p_hit = !live_buf.empty? && rhs.match?(/(?:\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})|\([^;]*\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b[^;]*\))\s*->\s*p\b/)
-      ptr_hit = !live_ptr.empty? && rhs.match?(/\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/)
-      if (buf_p_hit || ptr_hit) && !rhs.match?(fresh_copy_rx)
+      if rhs_aliases_live_ptr?(rhs, live_buf, live_ptr, fresh_copy_rx)
         live_ptr << lhs unless live_ptr.include?(lhs)
       elsif enclosing_uncond
         live_ptr.delete(lhs)
@@ -507,7 +744,7 @@ def eval_stmt_segment(stmt, stmt_clean, depth, can_kill, lbuf_alt, lptr_alt, liv
        item =~ /\A\s*(#{lbuf_alt})\s*(?<![=!<>])=(?!=)\s*(.+)\z/m &&
        !$2.match?(/(?<![=!<>])=(?!=)/)
       lhs, rhs = $1, $2
-      if !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/)
+      if rhs_aliases_live_buf?(rhs, live_buf)
         live_buf << lhs unless live_buf.include?(lhs)
       else
         live_buf.delete(lhs)
@@ -516,9 +753,7 @@ def eval_stmt_segment(stmt, stmt_clean, depth, can_kill, lbuf_alt, lptr_alt, liv
           item =~ /\A\s*(#{lptr_alt})\s*(?<![=!<>])=(?!=)\s*(.+)\z/m &&
           !$2.match?(/(?<![=!<>])=(?!=)/)
       lhs, rhs = $1, $2
-      buf_p_hit = !live_buf.empty? && rhs.match?(/(?:\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})|\([^;]*\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b[^;]*\))\s*->\s*p\b/)
-      ptr_hit = !live_ptr.empty? && rhs.match?(/\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/)
-      if (buf_p_hit || ptr_hit) && !rhs.match?(fresh_copy_rx)
+      if rhs_aliases_live_ptr?(rhs, live_buf, live_ptr, fresh_copy_rx)
         live_ptr << lhs unless live_ptr.include?(lhs)
       else
         live_ptr.delete(lhs)
@@ -585,11 +820,13 @@ def find_text_rewrite_passes(stripped)
       end
     else
       idx = 0
+      pending_for_scope = nil
       while idx < segs.size && !mutates
         depth, stmt = segs[idx]
         if depth == 0
           stmt_clean = clean_segs[idx] ? clean_segs[idx][1] : stmt
           has_following_block = (idx + 1 < segs.size && segs[idx + 1][0] > 0) && !stmt.match?(/;\s*\z/)
+          pending_for_scope = (can_kill && has_following_block) ? for_init_decl_scope(stmt, live_buf, live_ptr) : nil
           phase = has_following_block ? :entry : :all
           mutates = true if eval_stmt_segment(stmt, stmt_clean, 0, can_kill, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx, for_phase: phase)
           idx += 1
@@ -635,6 +872,8 @@ def find_text_rewrite_passes(stripped)
             end
             break if live_buf.size == before_b && live_ptr.size == before_p
           end
+          restore_for_decl_scope(pending_for_scope, live_buf, live_ptr)
+          pending_for_scope = nil
         end
       end
     end

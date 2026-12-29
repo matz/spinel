@@ -1367,6 +1367,34 @@ static int ct_defines_named(const NodeTable *nt, int node) {
   return nm && (is_define_method_name(nm) || is_attr_reader_family(nm) || is_attr_writer_family(nm));
 }
 
+/* The names the arguments of `call`, an attr_* call (attr) or a visibility word, give, a splat's Array
+   (`attr_reader(*names)`) spelled out: an array of *n of them, NULL where one is not known. */
+static char **ct_word_names(const NodeTable *nt, CtEnv *e, int call, int attr, int *n) {
+  int ok = 1, cap = 4, argc = 0;
+  char **v = sp_xcalloc((size_t)cap, sizeof *v);
+  const int *av = nt_call_args(nt, call, &argc);
+  *n = 0;
+  for (int i = 0; i < argc && ok; i++) {
+    int splat = nt_kind(nt, av[i]) == NK_SplatNode;
+    Mv m;
+    ok = (splat || !nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) &&
+         ct_value(nt, e, splat ? nt_ref(nt, av[i], "expression") : av[i], &m) && (!splat || m.k == MV_ARR);
+    int cnt = !ok ? 0 : splat ? m.n : 1;
+    for (int j = 0; j < cnt && ok; j++) {
+      Mv x = splat ? m.a[j] : m;
+      ok = (x.k == MV_SYM || x.k == MV_STR) && (attr ? ct_attr_name(x.s) : x.s[0] != 0);
+      if (!ok) break;
+      SP_VEC_ENSURE(v, cap, *n + 1, 8);
+      v[(*n)++] = ct_strdup(x.s);
+    }
+  }
+  if (ok) return v;
+  for (int i = 0; i < *n; i++) free(v[i]);
+  free(v);
+  *n = 0;
+  return NULL;
+}
+
 /* the statement call `call`: one of the effects the evaluator follows */
 static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
   const char *name = nt_str(nt, call, "name");
@@ -1519,32 +1547,24 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     return ok;
   }
   /* attr_* of self or of its singleton class, by names the frame computes */
-  if (e->self_name && name && argc > 0 && blk < 0 && (is_attr_reader_family(name) || is_attr_writer_family(name))) {
+  if (e->self_name && name && argc && blk < 0 && (is_attr_reader_family(name) || is_attr_writer_family(name))) {
     sg = rv >= 0 && nt_kind(nt, rv) != NK_SelfNode;
     if (sg ? !ct_self_singleton(nt, e, rv) : !ct_self_core(nt, e, call, name)) return 0;
-    char **v = sp_xcalloc((size_t)argc, sizeof *v);
-    int ok = 1;
-    for (int i = 0; i < argc && ok; i++) {
-      Mv mn;
-      ok = ct_value(nt, e, av[i], &mn) && (mn.k == MV_SYM || mn.k == MV_STR) && ct_attr_name(mn.s);
-      if (ok) v[i] = ct_strdup(mn.s);
-    }
-    if (!ok) {
-      for (int i = 0; i < argc; i++) free(v[i]);
-      free(v);
-      return 0;
-    }
+    int nn;
+    char **v = ct_word_names(nt, e, call, 1, &nn);
+    if (!v) return 0;
+    if (!nn) { free(v); return 1; }   /* (`attr_reader(*[])` declares nothing) */
     if (sg) ct_env_ran(e, "Class", name);   /* the singleton class's own: a Class's */
     CtFx *f = ct_fx(e, CT_FX_ATTR, call);
     f->name = ct_strdup(name);
     f->attrs = v;
-    f->nattrs = argc;
+    f->nattrs = nn;
     f->sg = sg;
     return 1;
   }
   /* `private name`, `private define_method(name) { }`, `private attr_reader(name)` and their kin: the word
      is written back with the names it gives a visibility, after what its argument defines */
-  if (e->self_macro && argc > 0 && blk < 0 && visibility_of_name(name) > BVIS_MODULE_FUNCTION && ct_self_core(nt, e, call, name)) {
+  if (e->self_macro && argc && blk < 0 && visibility_of_name(name) > BVIS_MODULE_FUNCTION && ct_self_core(nt, e, call, name)) {
     int nfx0 = e->nfx, n = 0, ok = 1;
     char **v = NULL;
     if (argc == 1 && ct_defines_named(nt, av[0])) {
@@ -1564,12 +1584,8 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
       }
     }
     else {
-      v = sp_xcalloc((size_t)argc, sizeof *v);
-      for (int i = 0; i < argc && ok; i++) {
-        Mv mn;
-        ok = ct_value(nt, e, av[i], &mn) && (mn.k == MV_SYM || mn.k == MV_STR) && mn.s[0];
-        if (ok) v[n++] = ct_strdup(mn.s);
-      }
+      v = ct_word_names(nt, e, call, 0, &n);
+      ok = v && n > 0;
     }
     if (!ok) {
       while (n > 0) free(v[--n]);

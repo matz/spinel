@@ -5164,10 +5164,11 @@ static int ct_ffi_decl_note(Compiler *c, HostStep *h, int call, int cls, LoadPoi
 
 /* Does tree `id` hold a define_method of a computed name that the scope
    walk made a refusal (define_method_name 1), or an attr_* call of one
-   (attr_name)? */
+   (attr_name) or of a splat? */
 static NtWalkAction ct_holds_dm_refusal_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth; (void)ud;
-  return (nt_kind(nt, id) == NK_CallNode && (nt_int(nt, id, "define_method_name", 0) == 1 || nt_pass_flag(nt, id, NT_PF_ATTR_NAME)))
+  return (nt_kind(nt, id) == NK_CallNode && (nt_int(nt, id, "define_method_name", 0) == 1 || nt_pass_flag(nt, id, NT_PF_ATTR_NAME) ||
+                                              nt_pass_flag(nt, id, NT_PF_ATTR_SPLAT)))
          ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 static int ct_holds_dm_refusal(const NodeTable *nt, int id) {
@@ -5378,7 +5379,7 @@ static int ct_may_write_text(const NodeTable *nt) {
   return 0;
 }
 /* Does the program make a method by a name it computes, in a method (define_method_name 1: refused unless a run of
-   the macro takes it), or an accessor by a block's variable? */
+   the macro takes it), or an accessor by a block's variable or a splat of a local (`attr_reader(*names)`)? */
 static int ct_may_define_computed(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     if (nt_int(nt, n, "define_method_name", 0) == 1) return 1;
@@ -5386,7 +5387,9 @@ static int ct_may_define_computed(const NodeTable *nt) {
     if (!nm || strncmp(nm, "attr", 4)) continue;
     int an = 0;
     const int *av = nt_call_args(nt, n, &an);
-    if (an > 0 && nt_kind(nt, av[0]) == NK_LocalVariableReadNode) return 1;
+    int x = an > 0 ? av[0] : -1;
+    if (x >= 0 && nt_kind(nt, x) == NK_SplatNode) x = nt_ref(nt, x, "expression");
+    if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode) return 1;
   }
   return 0;
 }
@@ -5409,11 +5412,12 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
 }
 /* Does the run that CtEnv.more widened do what the call cannot do when the
    program runs: a text, a class variable by a computed name, or a method
-   or an accessor made in a loop by one? Another call stays as it is without the second try. */
-static int ct_more_needed(const CtEnv *e) {
+   or an accessor made in a loop by one or of a splat? Another call stays as it is without the second try. */
+static int ct_more_needed(const NodeTable *nt, const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++)
     if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET ||
-        ((e->fx[f].k == CT_FX_DEFINE_METHOD || e->fx[f].k == CT_FX_ATTR) && e->fx[f].looped)) return 1;
+        ((e->fx[f].k == CT_FX_DEFINE_METHOD || e->fx[f].k == CT_FX_ATTR) && e->fx[f].looped) ||
+        (e->fx[f].k == CT_FX_ATTR && nt_pass_flag(nt, e->fx[f].site, NT_PF_ATTR_SPLAT))) return 1;
   return 0;
 }
 /* ...with raise_plain, a raise the run reaches does not end it (CtEnv);
@@ -5469,7 +5473,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   int *seed_nw = sp_xmalloc(sizeof(int) * ((size_t)seeded + 1));
   for (int i = 0; i < seeded; i++) seed_nw[i] = e.ivar[i].nw;
   ct_ivs_free(&st);
-  int ran = ct_macro_call(nt, &e, call), ok = ran && (!more || (!e.dead && ct_more_needed(&e))), defs = 0;
+  int ran = ct_macro_call(nt, &e, call), ok = ran && (!more || (!e.dead && ct_more_needed(nt, &e))), defs = 0;
   /* (a raise the run reached and left as written, raise_plain, ends the call where it runs: what the run followed
      past it, a define_method after a check that raises, is not made) */
   int raises = ran && ct_env_drop_past_raise(&e);

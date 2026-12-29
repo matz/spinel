@@ -1326,6 +1326,7 @@ static bool sp_pre_pm_op_visit(const pm_node_t *node, void *data) {
   }
   if (t == PM_ALIAS_METHOD_NODE) {
     const pm_node_t *nn = ((const pm_alias_method_node_t *)node)->new_name;
+    if (nn && PM_NODE_TYPE(nn) == PM_INTERPOLATED_SYMBOL_NODE) { s->hit = 1; return false; }
     if (nn && PM_NODE_TYPE(nn) == PM_SYMBOL_NODE) {
       const pm_string_t *u = &((const pm_symbol_node_t *)nn)->unescaped;
       char buf[32];
@@ -1339,6 +1340,7 @@ static bool sp_pre_pm_op_visit(const pm_node_t *node, void *data) {
   if (t == PM_UNDEF_NODE) {
     const pm_node_list_t *nl = &((const pm_undef_node_t *)node)->names;
     for (size_t i = 0; i < nl->size; i++) {
+      if (PM_NODE_TYPE(nl->nodes[i]) == PM_INTERPOLATED_SYMBOL_NODE) { s->hit = 1; return false; }
       if (PM_NODE_TYPE(nl->nodes[i]) == PM_SYMBOL_NODE) {
         const pm_string_t *u = &((const pm_symbol_node_t *)nl->nodes[i])->unescaped;
         char buf[32];

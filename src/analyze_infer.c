@@ -7049,7 +7049,7 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
     if (argc == 0 && poly_numeric_read_p(name) && nt_ref(nt, id, "block") < 0)
       return an_poly_concrete(c, id, name, TY_POLY);
   }
-  if (argc == 1 && (is_arith_op(name) || is_int_bit_op(name)))
+  if ((argc == 1 || (sp_streq(name, "<<") && argc >= 1)) && (is_arith_op(name) || is_int_bit_op(name)))
     return an_poly_concrete(c, id, name, TY_POLY);
   if (!an_builtin_only && recv >= 0 && (nat_found || an_user_defines_or_reads(c, name))) {
     if (r == TY_POLY && an_poly_builtin_unset(c, id)) {

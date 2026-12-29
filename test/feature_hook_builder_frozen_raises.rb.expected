@@ -1,0 +1,2 @@
+Fz.append_features is not run for a mixin in a block of Class.new or Struct.new; mix Fz in a class body
+:pl

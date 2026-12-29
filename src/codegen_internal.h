@@ -1952,6 +1952,9 @@ int emit_nil_object_match(Compiler *c, int id, Buf *b);
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent);
 int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
+void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b);
+int sg_def_bits(Compiler *c, int ci);
+void emit_sg_not_yet(Compiler *c, const Scope *s, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);
 int subtree_has_param_named_pub(const Compiler *c, int id, const char *nm);
 const char *past_open_parens(const char *s);
@@ -2633,6 +2636,7 @@ int  ctor_init_proc_form(Compiler *c, int cid);
 int  ctor_struct_proc_block(Compiler *c, int id, int ci);
 int scope_has_callable_symbol(Compiler *c, int s);   /* call_plan.c */
 /* scope_uses_ivars is declared in compiler.h. */
+int emit_fwd_step_proc(Compiler *c, int block, Buf *pb);
 int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b);
 const char *forwarded_real_proc(int blk0, int blk);
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b);

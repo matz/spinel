@@ -13771,7 +13771,9 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
       /* (nor one whose builtin method a remove_method has taken by then: the builtin's answer leaves it out) */
       if (cplan_builtin_removed(c, id, k, qm)) continue;
       PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
-      if (pk == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
+      if (forwarding_presence_cells(c, id, k, qm, mask, &cs))
+        presence_arm(c, out, k, &cs, -1);
+      else if (pk == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
         presence_arm(c, out, k, &cs, -1);
       else if (!pr.table && !pr.undef && !pr.implied && c->classes[k].instantiated) {
         int word = inherited_visibility_word(c, id, k, qm);
@@ -15740,6 +15742,21 @@ int cplan_builtin_removed(Compiler *c, int id, int cls, const char *name) {
   if (framed) elab_plan_leave(c);
   return gone;
 }
+/* The class whose methods answer `name` on an object of class cls: where cls is an object's singleton class and
+   neither it nor a link behind it says anything of the name, the class the object was made from. The load record
+   keeps that class's versions, and none for the singleton class. */
+static int sg_answering_class(Compiler *c, int cls, const char *name) {
+  int k = cls;
+  while (k >= 0 && c->classes[k].is_singleton_of && c->classes[k].parent >= 0) {
+    ClassInfo *ci = &c->classes[k];
+    /* (an attr of the class is copied onto the link: one the parent has not is the object's own) */
+    if (ci->nundefs || comp_method_in_class(c, k, name) >= 0 ||
+        (comp_is_reader(ci, name) && !comp_is_reader(&c->classes[ci->parent], name)) || ci->nwriters > c->classes[ci->parent].nwriters ||
+        comp_method_vis_declared(c, k, name, NULL) != comp_method_vis_declared(c, ci->parent, name, NULL)) return cls;
+    k = ci->parent;
+  }
+  return k >= 0 ? k : cls;
+}
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out) {
   MethodLookup own = { .def_class = -1 }, *ml = out ? out : &own;
   int dc0 = ml->def_class, mi = -1, pin, r;
@@ -15767,6 +15784,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     int parent = record_alias_parent(c, cls);
     if (parent >= 0) cls = parent;
   }
+  if (id >= 0 && cls >= 0 && c->classes[cls].is_singleton_of && !(flags & (CT_CMETHOD | CT_OWN))) cls = sg_answering_class(c, cls, name);
   /* Only ct_version and ct_guard consume CT_PUBLIC/CT_PROTECTED; defer
      ct_vis_flags so the common non-versioned and miss paths skip ct_enf_byte
      and elab_method_vis_varies completely. */
@@ -29273,6 +29291,22 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   int host = elab_body_call_version(c, id, &cls, &sg);
   /* (a method of a module classes extend runs as its copies, one per class: the call runs where one of them does) */
   if (!run && host >= 0) run = cplan_scope_copy_reached(c, hs);
+  if (kw_undef && run) {
+    for (int i = 0; i < ac; i++)
+      if (nt_kind(nt, av[i]) != NK_SymbolNode) {
+        snprintf(buf, cap, "`undef` with a dynamic interpolated symbol name is not supported by AOT compilation: "
+                 "method names must be known at compile time (see docs/limitations.md)");
+        return buf;
+      }
+  }
+  if (kw_al && run) {
+    int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
+    if ((nn >= 0 && nt_kind(nt, nn) != NK_SymbolNode) || (on >= 0 && nt_kind(nt, on) != NK_SymbolNode)) {
+      snprintf(buf, cap, "`alias` with a dynamic interpolated symbol name is not supported by AOT compilation: "
+               "method names must be known at compile time (see docs/limitations.md)");
+      return buf;
+    }
+  }
   if (kw_undef && host < 0 && run && (def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_CallNode))) {
     snprintf(buf, cap, "`undef` in a method body is not supported here: the load record does not order it against "
              "the calls (see docs/limitations.md)");
@@ -40874,8 +40908,10 @@ static void ver_forwarding_cells(Compiler *c, int keep) {
     ver_integer_cell(c, vis);
     for (int j = 0; j < f.n; j++) {
       const LrDef *w = &f.words[j];
-      if (w->vis != f.vis) ver_vis_after_add(c, w->node, cell, 1, -1, -1, 1);
-      ver_vis_after_add(c, w->node, cell, w->vis, -1, -1, 0);
+      /* (a class method's word, run on a subclass, gives that class an entry of its own, not this one) */
+      int only = w->unplaced ? f.cls : -1;
+      if (w->vis != f.vis) ver_vis_after_add(c, w->node, cell, 1, -1, only, 1);
+      ver_vis_after_add(c, w->node, cell, w->vis, -1, only, 0);
     }
   }
 }
@@ -43339,6 +43375,68 @@ static int cplan_nil_prepends(Compiler *c, const char *name) {
   mtab_leave(c);
   return mi >= 0 && c->scopes[mi].is_prepend_copy;
 }
+/* Does the program change the methods of Enumerator, Enumerable or one of Enumerator's own subclasses
+   (ArithmeticSequence, Chain, Product): a class or module body that reopens one, or a call on one that adds, takes
+   away or hides methods (include, undef_method, private, class_eval, send, ...)? The runtime's tables of those
+   subclasses do not see such a change. Kept for each tree. */
+static int enum_sub_edit_name(const char *n) {
+  return n && (sp_streq(n, "Enumerator") || sp_streq(n, "Enumerable") || sp_streq(n, "Enumerator::ArithmeticSequence") ||
+               sp_streq(n, "Enumerator::Chain") || sp_streq(n, "Enumerator::Product"));
+}
+static const char *enum_sub_const_name(Compiler *c, int n) {
+  NodeKind k = nt_kind(c->nt, n);
+  if (k == NK_ConstantReadNode) return nt_str(c->nt, n, "name");
+  return k == NK_ConstantPathNode ? const_path_builtin_name(c, n) : NULL;
+}
+int cplan_enum_subs_edited(Compiler *c) {
+  static const char *const edits[] = { "include", "prepend", "extend", "undef_method", "remove_method", "define_method",
+    "alias_method", "private", "public", "protected", "module_function", "private_class_method", "class_eval",
+    "class_exec", "module_eval", "module_exec", "instance_eval", "instance_exec", "send", "__send__", "public_send",
+    "attr_reader", "attr_writer", "attr_accessor", "attr", NULL };
+  const NodeTable *nt = c->nt;
+  static const Compiler *memo_c; static int memo_n = -1, memo_v; static unsigned memo_ver;
+  if (memo_c == c && memo_n == nt->count && memo_ver == nt->version) return memo_v;
+  int v = 0;
+  for (int id = 0; id < nt->count && !v; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ClassNode || k == NK_ModuleNode) v = enum_sub_edit_name(enum_sub_const_name(c, nt_ref(nt, id, "constant_path")));
+    else if (k == NK_CallNode) {
+      int r = nt_ref(nt, id, "receiver");
+      const char *m = nt_str(nt, id, "name");
+      if (r < 0 || !m || !enum_sub_edit_name(enum_sub_const_name(c, r))) continue;
+      for (int i = 0; edits[i] && !v; i++) v = sp_streq(m, edits[i]);
+    }
+  }
+  memo_c = c; memo_n = nt->count; memo_ver = nt->version; memo_v = v;
+  return v;
+}
+/* respond_to?(qm) on an Enumerator slot, whose value may be one of Enumerator's own subclasses, which the value's
+   flags tell apart (as #class reads them): where one of them answers qm (a public method of its own, such as
+   ArithmeticSequence#begin) and Enumerator does not, the answer is the flags'. ans[] gets the answers for a nil
+   slot, an ArithmeticSequence, a Chain, a Product and a plain Enumerator. base is Enumerator's static answer.
+   A program that gives any method the name, has its own respond_to? or respond_to_missing?, or changes those
+   classes' methods keeps the static answer. */
+int cplan_respond_to_enum_split(Compiler *c, TyKind rt, const char *qm, int argc, int base, int ans[5]) {
+  static const char *const subs[] = { "Enumerator::ArithmeticSequence", "Enumerator::Chain", "Enumerator::Product" };
+  if (rt != TY_ENUMERATOR || argc != 1 || base < 0 || !qm) return 0;
+  if (an_prog_touches_method(c, qm) || an_prog_touches_method(c, "respond_to?") ||
+      an_prog_touches_method(c, "respond_to_missing?") || cplan_enum_subs_edited(c))
+    return 0;
+  int ev = core_method_vis("Enumerator", qm, 1, NULL), nv = core_method_vis("NilClass", qm, 1, NULL);
+  if (ev < 0 || nv < 0 || (ev == 1) != (base != 0)) return 0;
+  int differs = 0;
+  ans[0] = nv == 1;
+  ans[4] = ev == 1;
+  /* (CRuby's table of each: Enumerator's methods, its own, and its undefs, as Chain's next) */
+  for (int i = 0; i < 3; i++) {
+    int sv = core_method_vis(subs[i], qm, 1, NULL);
+    if (sv < 0) return 0;
+    ans[i + 1] = sv == 1;
+    differs |= ans[i + 1] != ans[4];
+  }
+  return differs;
+}
+
 int cplan_static_respond_to_cond(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
@@ -43366,6 +43464,10 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
     return -1;
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
   CplanRespondTo rto = cplan_respond_to_static(c, pred, recv, rt, qm, ac, av, -1);
+  /* (a value of one of Enumerator's own subclasses answers by its flags, read at run time) */
+  int esplit[5];
+  if (recv >= 0 && !rto.nil_obj && rto.by_cls < 0 && !rto.exc && cplan_respond_to_enum_split(c, rt, qm, ac, rto.ans, esplit))
+    return -1;
   int nil_prog = 0, nil_too = cplan_nil_responds_static(c, pred, qm, ac, av, &nil_prog);
   /* (an exception's class is the run's: a method the program gives some exception classes is asked of the value) */
   if (rto.ans > 0 && rt == TY_EXCEPTION && exc_respond_cond_runs(c, pred, qm)) return -1;

@@ -9711,7 +9711,7 @@ const char *poly_enum_op_for(const char *name) {
        receiver reaching a user class's yielding method of the name was folded
        to the builtin walk, which reads the object as an empty container and
        never runs the method. */
-    {"each_entry","SP_PENUM_EACH"}, {"each_pair","SP_PENUM_EACH_PAIR"},
+    {"each_entry","SP_PENUM_EACH_ENTRY"}, {"each_pair","SP_PENUM_EACH_PAIR"},
     {"each_key","SP_PENUM_EACH_KEY"}, {"each_value","SP_PENUM_EACH_VALUE"},
     {"reverse_each","SP_PENUM_REVERSE_EACH"}, {"uniq","SP_PENUM_UNIQ"},
     {"to_h","SP_PENUM_TO_H"},

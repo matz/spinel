@@ -45,6 +45,9 @@ static inline sp_RbVal sp_enum_step_item(int pair, sp_RbVal v) {
   if (pair == SP_PAIR_PACKED) return sp_yield_one(v);
   return pair == SP_PAIR_EACH ? sp_yield_array_item(v) : v;
 }
+/* How a walk hands a step of several values to its block: as the block's parameters bind a yield of them, or as the one
+   Array each_entry passes. */
+enum { SP_STEP_YIELD, SP_STEP_ITEM };
 
 typedef struct {
   sp_PolyArray *items; sp_int cursor;   /* materialized mode (items != NULL) */

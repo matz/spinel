@@ -216,6 +216,10 @@ spinel: test/reject/alias_inherited_def_undefined_below/sub.rb:2: load model: th
 spinel: test/reject/alias_inherited_private_between/sub.rb:3: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/alias_inherited_private_between.rb [promote] rc=1
 spinel: test/reject/alias_inherited_private_between/sub.rb:3: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
+== test/reject/alias_interpolated_dynamic_symbol.rb [default] rc=1
+spinel: test/reject/alias_interpolated_dynamic_symbol.rb:6: `alias` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/alias_interpolated_dynamic_symbol.rb [promote] rc=1
+spinel: test/reject/alias_interpolated_dynamic_symbol.rb:6: `alias` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/alias_kept_shadowed_by_prepend.rb [default] rc=1
 spinel: test/reject/alias_kept_shadowed_by_prepend.rb:11: saved singleton alias may capture a prepended method
 == test/reject/alias_kept_shadowed_by_prepend.rb [promote] rc=1
@@ -4704,6 +4708,10 @@ spinel: test/reject/nested_define_method_replaces_module_alias_attr.rb:12: Modul
 spinel: test/reject/nested_define_method_replaces_subclass_attr.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_define_method_replaces_subclass_attr.rb [promote] rc=1
 spinel: test/reject/nested_define_method_replaces_subclass_attr.rb:4: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_module_bfs_past_64_names.rb [default] rc=1
+spinel: test/reject/nested_definer_module_bfs_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/nested_definer_module_bfs_past_64_names.rb [promote] rc=1
+spinel: test/reject/nested_definer_module_bfs_past_64_names.rb:79: Module#define_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_class_reader.rb [default] rc=1
 spinel: test/reject/nested_definer_replaces_class_reader.rb:7: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_class_reader.rb [promote] rc=1
@@ -5884,6 +5892,14 @@ spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclas
 spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later_module.rb [promote] rc=1
 spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_constant_path_two_writes.rb [default] rc=1
+spinel: test/reject/superclass_constant_path_two_writes.rb:10: class User < Held: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_path_two_writes.rb [promote] rc=1
+spinel: test/reject/superclass_constant_path_two_writes.rb:10: class User < Held: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_two_writes.rb [default] rc=1
+spinel: test/reject/superclass_constant_two_writes.rb:10: class User < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_constant_two_writes.rb [promote] rc=1
+spinel: test/reject/superclass_constant_two_writes.rb:10: class User < Impl: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_from_maker_arg_later.rb [default] rc=1
 spinel: test/reject/superclass_from_maker_arg_later.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_from_maker_arg_later.rb [promote] rc=1
@@ -6378,6 +6394,22 @@ spinel: test/reject/toplevel_include_yield_ivar_target.rb:8: an instance variabl
 spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is not supported here: the load record does not order it against the calls (see docs/limitations.md)
 == test/reject/undef_in_lambda_or_proc_body.rb [promote] rc=1
 spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is not supported here: the load record does not order it against the calls (see docs/limitations.md)
+== test/reject/undef_interpolated_ambiguous_const.rb [default] rc=1
+spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_ambiguous_const.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_ambiguous_const.rb:7: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_send_const.rb [default] rc=1
+spinel: test/reject/undef_interpolated_dynamic_send_const.rb:12: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_send_const.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_dynamic_send_const.rb:12: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_symbol.rb [default] rc=1
+spinel: test/reject/undef_interpolated_dynamic_symbol.rb:6: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_dynamic_symbol.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_dynamic_symbol.rb:6: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_forwarding_send_const.rb [default] rc=1
+spinel: test/reject/undef_interpolated_forwarding_send_const.rb:11: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
+== test/reject/undef_interpolated_forwarding_send_const.rb [promote] rc=1
+spinel: test/reject/undef_interpolated_forwarding_send_const.rb:11: `undef` with a dynamic interpolated symbol name is not supported by AOT compilation: method names must be known at compile time (see docs/limitations.md)
 == test/reject/undef_runtime_name_attr.rb [default] rc=1
 spinel: test/reject/undef_runtime_name_attr.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
 spinel: 1 refusal, nothing written

@@ -5938,6 +5938,9 @@ static int rsl_own_method(const NodeTable *nt, const char *cls, const char *name
   }
   return 0;
 }
+int an_core_class_defines(const NodeTable *nt, const char *cls, const char *name) {
+  return rsl_own_method(nt, cls, name);
+}
 /* Can the program change the Array a member-list local or constant holds,
    so that the list its one write made is not the list a later
    `Struct.new(*keys)` reads? Each read of it (by name: `name`, a local of
@@ -7117,6 +7120,13 @@ static void sg_mark_activation(NodeTable *nt, int id, int newci) {
   snprintf(buf, sizeof buf, "%d", newci);
   nt_node_set_str(nt, id, "sg_activates", buf);
 }
+/* Number singleton node id among the statements that put methods on class ci, and the methods it put there. */
+static void sg_number_defs(Compiler *c, int id, int ci) {
+  int k = ++c->classes[ci].sg_ndefs;
+  nt_node_set_int((NodeTable *)c->nt, id, "sg_def", k);
+  for (int s = 1; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == ci && !c->scopes[s].is_cmethod && !c->scopes[s].sg_def) c->scopes[s].sg_def = k;
+}
 
 /* Does this `def <recv>.m` body need a `self` -- an ivar of its own, or the
    receiver itself? Without a synthesized subclass the def falls through to the
@@ -7715,6 +7725,10 @@ void register_singleton_defs(Compiler *c) {
          (`__self`), keeps the class-method filing the walk gave it */
       int class_side = bk == SG_CONST ? sg_const_holds_class(c, rn) : is_reopen_self_name(rn);
       int refused = 0;
+      if (nt_int(nt, id, "mixin_behind", 0)) {   /* (what stands behind a def goes the way of that def) */
+        sg_reattach_scopes(c, id, sg_parked_class(c, id), 0);
+        continue;
+      }
       if (idk == NK_DefNode && !is_extend && !is_dsm && !is_scls) {
         if (sg_def_needs_self(c, id)) {
           nt_node_set_int(nt, id, "sg_needs_self_refused", 1);
@@ -7780,6 +7794,11 @@ void register_singleton_defs(Compiler *c) {
         free(anc);
       }
       sg_mark_activation(nt, id, newci);
+      if (newci >= 0) sg_number_defs(c, id, newci);
+      continue;
+    }
+    if (nt_int(nt, id, "mixin_behind", 0)) {   /* (it stands behind the def, and defines nothing the program names) */
+      sg_reattach_scopes(c, id, sg_get_or_make(c, &m, wnode, parent_ci), 0);
       continue;
     }
     int curci = sg_map_last(&m, wnode), newci;
@@ -7793,6 +7812,7 @@ void register_singleton_defs(Compiler *c) {
        or a dsm. The generic walk already created each as a (receiverless)
        scope; only class_id/is_cmethod need flipping, exactly like def obj.m. */
     sg_reattach_scopes(c, id, newci, is_scls);
+    sg_number_defs(c, id, newci);
     if (is_scls) continue;
     /* Mark the dsm CALL as compile-time resolved. The emitter cannot re-derive
        this from the receiver's type: a local that also carries a `def obj.m`
@@ -12250,6 +12270,8 @@ int class_super_index(Compiler *c, int i, int *wr) {
   int p = elab_class_super(c, i);
   /* (a name whose class the run picks, `class Foo < Foo` where an enclosing module's Foo is opened under an if) */
   if (p < 0 && elab_class_super_by_run(c, i)) { *wr = -1; return -2; }
+  /* (a constant two writes give a value, `if x; Err = A; else; Err = B; end`: by name it is the class of one of them) */
+  if (p < 0 && elab_class_super_two_writes(c, i) && !builtin_value_superclass(c, sc) && !superclass_builtin_exc_name(c, nt, sc)) return -2;
   if (p < 0) p = const_node_class_index(c, sc);
   if (p < 0 && !builtin_value_superclass(c, sc)) p = superclass_alias_target(c, nt_str(nt, sc, "name"), 0, wr);
   return p;

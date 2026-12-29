@@ -3385,8 +3385,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           int dsm_sym = repr_as_ty(c, id) == TY_SYMBOL;   /* its name, as the analysis typed it */
           if (dsm_sym) buf_puts(b, "(");
           buf_puts(b, "((void)"); emit_sg_frozen_check(c, sgci, id, crecv, b);
-          buf_puts(b, ", (void)(("); emit_sg_recv(c, id, crecv, b);
-          buf_printf(b, ")->cls_id = %d))", sgci);
+          buf_puts(b, ", (void)("); emit_sg_mark(c, sgci, id, crecv, b);
+          buf_puts(b, "))");
           if (dsm_sym) {
             /* a String name answers as its Symbol */
             int na = 0; const int *av = call_args(nt, id, &na);
@@ -3754,9 +3754,12 @@ static int bivar_plain_name(const char *n) {
    (sp_ivar_name_check: NameError for no ivar's name, TypeError for neither
    a Symbol nor a String), then interned. */
 static void emit_bivar_name(Compiler *c, int arg, int tr, Buf *b) {
-  if (nt_kind(c->nt, arg) == NK_SymbolNode && bivar_plain_name(nt_str(c->nt, arg, "value"))) {
-    emit_expr(c, arg, b);
-    return;
+  if (nt_kind(c->nt, arg) == NK_SymbolNode) {
+    const char *s = nt_str(c->nt, arg, "value");
+    if (s && strlen(s) == nt_str_len(c->nt, arg, "value") && bivar_plain_name(s)) {
+      emit_expr(c, arg, b);
+      return;
+    }
   }
   int tn = ++g_tmp;
   buf_puts(b, "({ "); tn = hold_operand(c, arg, TY_POLY, 1, tn, 1, " ", b);
@@ -3795,7 +3798,7 @@ static int emit_bivar_table_op(Compiler *c, const BopCtx *x, char op, Buf *b) {
   else {
     buf_printf(b, "sp_sym _k%d = ", tv); emit_bivar_name(c, argv[0], tv, b); buf_puts(b, "; ");
     if (op == 'd') { buf_printf(b, "sp_bivar_defined(_t%d, _k%d); })", tv, tv); return 1; }
-    snprintf(res, sizeof res, "sp_bivar_get(_t%d, _k%d)", tv, tv);
+    snprintf(res, sizeof res, op == 'r' ? "sp_bivar_remove(_t%d, _k%d)" : "sp_bivar_get(_t%d, _k%d)", tv, tv);
   }
   Repr rp = repr_of(c, id);
   if (rp.kind != RK_BOXED && rp.kind != RK_NONE) emit_unbox_text(c, rp.as_ty, res, b);
@@ -3851,14 +3854,16 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
   /* A set raises on a frozen kind, or is refused where no ivar slot exists.
      The receiver and arguments run first, including before a bad name. */
   int is_set = x->op->arg[0] == 's';
+  int is_rem = x->op->arg[0] == 'r';
   int frozen_kind = rt == TY_INT || rt == TY_FLOAT || rt == TY_BOOL || rt == TY_NIL || rt == TY_SYMBOL ||
                     rt == TY_BIGINT || rt == TY_RANGE;
   if (is_set && !frozen_kind)
     unsupported_feature(c, id, "instance_variable_set on a String, an Array or a Hash: Spinel lays out no "
                                "instance variables for a builtin value, so the variable has no slot to live in");
   NodeKind a0k = argc >= 1 ? nt_kind(nt, argv[0]) : NK_NONE;
-  const char *sym = a0k == NK_SymbolNode ? nt_str(nt, argv[0], "value")
-                  : a0k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+  const char *sym_key = a0k == NK_SymbolNode ? "value" : a0k == NK_StringNode ? "content" : NULL;
+  const char *sym = sym_key ? nt_str(nt, argv[0], sym_key) : NULL;
+  if (sym && strlen(sym) != nt_str_len(nt, argv[0], sym_key)) sym = NULL;
   int tv = ++g_tmp;
   buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, 1, tv, 1, " ", b);
   int tn = -1;
@@ -3874,6 +3879,7 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
     snprintf(syv, sizeof syv, "_sy%d", tn);
     emit_bivar_set_name(c, id, argv[0], tn, tv, syv, b);
   }
+  else if (tn >= 0 && is_rem) buf_printf(b, "sp_sym _k%d = sp_sym_intern(sp_ivar_name_check(_t%d, _t%d)); ", tv, tn, tv);
   else if (tn >= 0) buf_printf(b, "sp_ivar_name_check(_t%d, _t%d); ", tn, tv);
   /* a literal name that is no ivar name is NameError before anything else */
   if (argc >= 1 && sym && !ivar_name_ok(sym)) {
@@ -3887,8 +3893,14 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, "const char *_w%d = sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]), "
                   "sp_poly_class_name(_t%d)); SP_GC_ROOT_STR(_w%d); sp_raise_frozen_obj(_t%d, _w%d); ",
                tv, tv, tv, tv, tv);
+  else if (is_rem) {
+    buf_printf(b, "sp_bivar_frozen_check(_t%d); ", tv);
+    if (tn >= 0) buf_printf(b, "sp_ivar_not_defined(_k%d, _t%d); ", tv, tv);
+    else if (sym && ivar_name_ok(sym)) buf_printf(b, "sp_ivar_not_defined(sp_sym_intern(\"%s\"), _t%d); ", c_lit_text(sym), tv);
+  }
   if (x->op->arg[0] == 'l') buf_puts(b, "sp_PolyArray_new(); })");
   else if (x->op->arg[0] == 'd') buf_puts(b, "(sp_bool)0; })");
+  else if (is_rem) buf_printf(b, "%s; })", ivar_raise_tail(c, id));
   else {
     /* A raising set still needs the settled result's C representation. */
     Repr rp = repr_of(c, id);

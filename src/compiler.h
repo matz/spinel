@@ -650,6 +650,10 @@ typedef struct {
      its name to a later one in its class (comp_scope_pf_clone) */
   int pf_clone;
   int pf_source;
+  /* a method of an object's singleton class: 1 + which of the class's statements (`def o.m`, `class << o`,
+     `o.extend(M)`) makes it, 0 for none known. Where a class has several, an object keeps which of them have run
+     (sg_def_bits). */
+  int sg_def;
   int pf_by_name;
   /* a proc-form clone made only because a block of the body reads the `&b`,
      of a method no other path reaches the clone of (pf_blk_cell_only_ok):
@@ -1242,6 +1246,7 @@ typedef struct {
                           masquerade as its parent everywhere Ruby-visible
                           (#class, inspect, name), like CRuby's hidden
                           singleton class. See singleton_visible_ci. */
+  int sg_ndefs;        /* of an is_singleton_of class, the statements that put methods on it (Scope.sg_def) */
   int kw_init;         /* Struct#keyword_init?: 0 unspecified (nil), 1 true,
                           -1 explicit false. */
   /* Native-bound class (Path B typed object): C-backed, declared by a package
@@ -3997,6 +4002,7 @@ int        core_ancestry_contains(const char *ancestors, const char *name);   /*
 int        core_vis_of_bit(int bit);   /* builtin_names.c: SP_VIS_* of a core_method_vis bit */
 int        core_bit_of_vis(int vis);   /* ...and the bit of an SP_VIS_* */
 int        core_method_undefined(const char *cls, const char *m);   /* builtin_names.c: does core class cls undefine an ancestor's m itself (Complex#round)? */
+void       core_enum_subs_hide(int on);   /* builtin_names.c: hide the Enumerator subclasses' rows (a program that changes their methods) */
 int        comp_is_writer(ClassInfo *ci, const char *name);
 int        comp_any_class_accessor(Compiler *c, const char *name);   /* any class declares a reader or writer of the name */
 int        name_is_plain_setter(const char *name);

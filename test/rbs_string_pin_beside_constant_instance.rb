@@ -51,3 +51,27 @@ def echo(s) = s
 
 n = Name.new("ada")
 p echo(n), echo(n).class, n.shout
+
+# Constants made by values the pass reads (a conversion, an operator, a
+# frozen literal, a method whose answer is a Hash) are no classes either.
+class Table
+  def self.empty
+    t = { "" => "" }
+    t.delete("")
+    t
+  end
+end
+NONE = Table.empty
+LIMIT = (ENV["NO_SUCH_LIMIT"] || "8").to_i
+CHUNK = 16 * 1024
+BLANK = "".freeze
+def make_more = Label.new([NONE, LIMIT, CHUNK, BLANK])
+r2 = Request.new
+Router.new.match("/34", r2)
+p r2.path_params, LIMIT, CHUNK, BLANK.frozen?, make_more.to_s.size
+
+# A constant a reflective call made may be the subclass: its instances
+# still go through a String pin as themselves.
+K = Object.const_get(:Name)
+k = K.new("cy")
+p echo(k), echo(k).class, k.shout

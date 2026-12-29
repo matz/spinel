@@ -8,3 +8,5 @@
 "#coding:UTF-8\n_erbout = +''; _erbout.<< \"no tags\\n\".freeze\n; _erbout"
 true
 true
+"#coding:UTF-8\n@buf = +''; @buf.<<(( 1 ).to_s); @buf"
+"#coding:UTF-8\n@sym = +''; @sym.<<(( 1 ).to_s); @sym"

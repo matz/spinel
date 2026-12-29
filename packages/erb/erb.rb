@@ -26,7 +26,9 @@ class ERB
       raise NotImplementedError, "ERB trim_mode #{trim_mode.inspect}: only \"-\" is supported"
     end
     @trim = trim_mode == "-"
-    @eoutvar = eoutvar
+    # A copy, as the template: src compiles at its first call, and CRuby
+    # has read the name by then.
+    @eoutvar = eoutvar.to_s.dup
     @src = nil
     @encoding = input.encoding
     @filename = nil

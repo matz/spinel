@@ -14,3 +14,9 @@ p ERB.new("").src
 p ERB.new("no tags\n").src
 erb = ERB.new("<%= 1 %>")
 p erb.src.equal?(erb.src), erb.src.frozen?
+# a later change of the caller's name does not reach the source
+name = +"@buf"
+erb = ERB.new("<%= 1 %>", eoutvar: name)
+name << "x"
+p erb.src
+p ERB.new("<%= 1 %>", eoutvar: :@sym).src

@@ -38128,7 +38128,7 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       int bdflt = rt0 == TY_POLY &&
                   (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
                    is_hash_merge_bang(name) || sp_streq(name, "merge") ||
-                   (is_scan_name(name) && nt_ref(nt, id, "block") >= 0));
+                   ((is_scan_name(name) || sp_streq(name, "match")) && nt_ref(nt, id, "block") >= 0));
       { TyKind byt[4];
         if (rt0 == TY_POLY && !bdflt && (ty_block_yield(TY_POLY_ARRAY, name, byt, 4) > 0 ||
                                          ty_block_yield(TY_POLY_POLY_HASH, name, byt, 4) > 0))
@@ -38989,7 +38989,7 @@ static TyKind ibp_iter_elem_type(Compiler *c, const NodeTable *nt, int id, int b
     return TY_STRING;
   if (rt == TY_STRING && (sp_streq(name, "each_byte") || sp_streq(name, "bytes") || sp_streq(name, "codepoints")))
     return TY_INT;
-  if (rt == TY_POLY && is_scan_name(name) && an_poly_scan_block_builtin(c, id)) return TY_POLY;
+  if (rt == TY_POLY && is_scan_name(name) && an_poly_str_block_builtin(c, id)) return TY_POLY;
   if (rt == TY_STRING && sp_streq(name, "scan")) {
     TyKind scan_pt = scan_block_param_type(c, id);
     if (scan_pt == TY_POLY_ARRAY && block_param_name(c, block, 1)) {

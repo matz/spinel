@@ -480,9 +480,17 @@ int exc_super_reopen_initialize(Compiler *c, int ci);   /* call_plan.c */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */
 int an_rational_operand_own_conv(Compiler *c, TyKind t);   /* a Kernel#Rational operand that converts through its own to_r or to_int (analyze_infer.c) */
 int an_rational_operand_conv_free(Compiler *c, TyKind t);   /* a Kernel#Rational operand no number that no program #to_r or #to_int reaches (analyze_infer.c) */
+/* May a call with these arguments be match(pattern) or match(pattern, position), as far as their count says: a splat or
+   keywords leave it to the run */
+static inline int match_takes_args(const NodeTable *nt, const int *argv, int argc) {
+  int open = nt_argv_has_splat(nt, argv, argc);
+  for (int k = 0; k < argc && !open; k++) open = nt_kind(nt, argv[k]) == NK_KeywordHashNode;
+  return argc == 1 || argc == 2 || (argc > 2 && open);
+}
 /* Can the value of `node` be a Hash literal (a local's, a parameter's, a
    program method's, followed as a block argument's Symbols are)? */
 int psb_may_be_hash(Compiler *c, int node);
+int psb_may_be_symbol(Compiler *c, int node);   /* ... a Symbol: 1 where one may be made at run time, 2 where only literals are found */
 int an_complex_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Complex operand that is no number (analyze_infer.c) */
 int an_complex_operand_object(Compiler *c, TyKind t);      /* a Kernel#Complex operand that is a program object (analyze_infer.c) */
 int an_rational_conv_maybe(Compiler *c);   /* the program may give an object a to_r or to_int Kernel#Rational calls (analyze_infer.c) */

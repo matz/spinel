@@ -810,6 +810,11 @@ void nt_free(NodeTable *nt);
    Appends nodes and grows nt->count -- parallel per-node arrays must be
    resized to match afterward. */
 int nt_clone_subtree(NodeTable *nt, int root);
+/* The same for the nodes of root's own scope: a block, lambda, def or class body written under it is not copied, the
+   copy holds the written one (root itself, where it is one). */
+int nt_clone_outer(NodeTable *nt, int root);
+/* The one node, whose copy holds the children it has: for a change to a node that another parent may hold too. */
+int nt_clone_node(NodeTable *nt, int id);
 /* Does any node under `root` have kind `k`? (descends every ref and array field) */
 int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k);
 /* Does any node under `root` have a kind in ks[0..nk)? */
@@ -2037,6 +2042,13 @@ void nt_decl_in(NodeTable *nt, int id, int scope);
    block whose parameters and body a pass makes a def's (define_method's) holds plain names there, so
    each takes the name the program wrote (nt_wname) and `to` as its decl. */
 void nt_rekey_scope(NodeTable *nt, int id, int from, int to);
+
+/* Is e the read of the temp a boxed `&x`'s conversion is held in ahead of its call (`__tpconv_`): a Proc, or nil for a
+   nil x, which nothing converts again? */
+static inline int nt_held_block_conv(const NodeTable *nt, int e) {
+  const char *n = nt_kind(nt, e) == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
+  return n && strncmp(n, "__tpconv_", 9) == 0;
+}
 
 /* The name a class or module header's constant path is keyed by: the one
    elab_prov_apply gave a colliding header ("qc_name"), else the one the

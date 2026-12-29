@@ -20028,9 +20028,9 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
      aside as it does the blockless forms: the dispatch has no String arm
      for a call with a block, so a genuine String would raise there. */
   /* (a class of the program's own scan the receiver never holds, a sibling String subclass's, steps nothing aside:
-     an_poly_scan_block_builtin, as the block's parameter and the call's value are typed) */
+     an_poly_str_block_builtin, as the block's parameter and the call's value are typed) */
   if (is_scan_name(name) && argc == 1 && nt_ref(nt, id, "block") >= 0 &&
-      (!user_defines_or_reads(c, "scan") || an_poly_scan_block_builtin(c, id))) {
+      (!user_defines_or_reads(c, "scan") || an_poly_str_block_builtin(c, id))) {
     int sblk = nt_ref(nt, id, "block");
     const char *sp0 = block_param_name(c, sblk, 0);
     const char *sp0r = sp0 ? rename_local(sp0) : NULL;

@@ -9437,11 +9437,15 @@ sp_float sp_frange_max(sp_FloatRange r) {
   if (r.excl) sp_raise_cls("TypeError", "cannot exclude end value with non Integer begin value");
   return r.last;
 }
+/* The members of a String Range by its two ends, NULL for a nil one */
+sp_StrArray *sp_srange_members(const char *first, const char *last, sp_int excl) {
+  if (!first) sp_raise_cls("TypeError", "can't iterate from NilClass");
+  if (!last) sp_raise_cls("RangeError", "cannot convert endless range to an array");
+  return sp_StrArray_from_string_range(first, last, excl);
+}
 sp_StrArray *sp_srange_to_a(sp_StrRange r) {
   SP_GC_ROOT_SRANGE(r);
-  if (!r.first) sp_raise_cls("TypeError", "can't iterate from NilClass");
-  if (!r.last) sp_raise_cls("RangeError", "cannot convert endless range to an array");
-  return sp_StrArray_from_string_range(sp_srange_first(r), sp_srange_last(r), r.excl);
+  return sp_srange_members(r.first ? sp_srange_first(r) : NULL, r.last ? sp_srange_last(r) : NULL, r.excl);
 }
 /* Range#first(n) and Range#take(n) on a String Range: the first n members,
    walked by succ and stopped at n, so an endless range (last NULL) answers

@@ -1641,7 +1641,13 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
   if (library_slot && const_has_flag(library_slot)) buf_printf(b, "_ok%d &= cst_%s__set; ", t, key);
   buf_printf(b, "if (!_ok%d", t);
   if (root) buf_printf(b, " && !_root%d", t);
-  buf_printf(b, ") { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
+  /* A matching name on another class still misses on this receiver.
+     The enclosing const_get has the receiver's const_missing dispatch. */
+  if (g_cg.arm.cget_miss) {
+    buf_printf(b, ") goto _cgmiss%d; ", g_cg.arm.cget_miss);
+    g_cg.arm.cget_miss = 0;   /* tell emit_dynamic_const_get to write the label */
+  }
+  else buf_printf(b, ") { const char *_cn%d = sp_class_val_display(sp_box_class(_cr%d)); "
                 "sp_exc_stage_recv(sp_box_class(_cr%d)); "
                 "if (strcmp(_cn%d, \"Object\") == 0) sp_raise_cls(\"NameError\", \"uninitialized constant %s\"); "
                 "else sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", _cn%d)); } ",

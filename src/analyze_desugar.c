@@ -47593,7 +47593,7 @@ static int bec_finish_rewrite(Compiler *c, NodeTable *nt, int id, const BecSite 
                               int recv_read, int generic, int own_stmts, int base, int encl) {
   int *na = (int *)malloc(sizeof(int) * (size_t)(s->an + 1));
   if (!na) return -1;
-  /* (undone where the receiver's type widens to a boxed one: bec_undo_direct) */
+  /* (undone where the receiver's type widens to a boxed one: undo_enum_direct_calls) */
   if (generic == id && s->rt != TY_POLY && !s->bi_marked && !nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) &&
       !nt_str(nt, id, "enum_direct")) {
     AnDesugarCaches *ad = ad_caches(c);
@@ -47644,8 +47644,9 @@ static int bec_finish_rewrite(Compiler *c, NodeTable *nt, int id, const BecSite 
 /* A call on a receiver of a known class is made one of the copy alone (bec_finish_rewrite), with no test of a class
    that has its own method of the name. "enum_direct" keeps the name it had, and where the receiver's type has widened
    to a boxed one since, as a parameter's does when another call passes an object, the call is as it was before, to be
-   rewritten with those tests in the next round: once, so that the rounds end. 1 if any was. */
-static int bec_undo_direct(Compiler *c) {
+   rewritten with those tests: once, so that the rounds end. It runs once the round has bound the parameters and ahead
+   of the splits by the receiver's class, so that they and the rewrite take the call in the same round. 1 if any was. */
+int undo_enum_direct_calls(Compiler *c) {
   AnDesugarCaches *ad = ad_caches(c);
   NodeTable *nt = (NodeTable *)c->nt;
   int undone = 0;
@@ -47785,9 +47786,9 @@ int desugar_builtin_enum_calls(Compiler *c) {
   c->an.pivs_hold = 1;
   c->an.pivs_hold_ready = 0;
   unsigned long long work = nt_work_now();
-  int changed = desugar_builtin_enum_calls_held(c);
-  /* (last: the splits by the receiver's class, which run ahead of this pass, look at such a call first) */
-  changed |= bec_undo_direct(c);
+  /* (in the fixpoint this is a pass of its own, ahead of the splits by the receiver's class) */
+  int changed = g_enum_late ? undo_enum_direct_calls(c) : 0;
+  changed |= desugar_builtin_enum_calls_held(c);
   nt_work_step("desugar_builtin_enum_calls", work);
   c->an.vsite_hold = hold;
   c->an.vsite_hold_ready = 0;

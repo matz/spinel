@@ -2291,6 +2291,7 @@ int fw_classify_exact_const(const NodeTable *nt, const int *par, int par_n, cons
 void xc_push(int **arr, int *n, int v);
 void sce_pending_add(int stmt, const char *name);
 void sce_pending_vis_add(int stmt);
+void sce_pending_const_add(int stmt, const char *name, int shadow);
 void sce_text_names_clear(void);
 void sce_text_names_note(const NodeTable *tmp, int stmt);
 void sce_text_names_fail(int stmt);

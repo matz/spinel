@@ -1586,6 +1586,21 @@ static int fx_kernel_drops_block(const char *name) {
   return 0;
 }
 
+/* The public methods of Object that take no block and ignore one: a bare
+   super hands on the block of its method (def dup; super.tap { ... }; end). */
+static int fx_object_no_block(const char *name) {
+  static const char *const names[] = {
+    "!", "!=", "!~", "<=>", "==", "===", "__id__", "class", "clone", "display", "dup", "eql?", "equal?", "extend",
+    "freeze", "frozen?", "hash", "inspect", "instance_of?", "instance_variable_defined?", "instance_variable_get",
+    "instance_variable_set", "instance_variables", "is_a?", "itself", "kind_of?", "method", "methods", "nil?",
+    "object_id", "private_methods", "protected_methods", "public_method", "public_methods",
+    "remove_instance_variable", "respond_to?", "singleton_class", "singleton_method", "singleton_methods", "to_s", NULL
+  };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
 /* The private methods of BasicObject. */
 static const char *const fx_basic_private_names[] = { "initialize", "method_missing", "singleton_method_added",
                                                       "singleton_method_removed", "singleton_method_undefined",

@@ -526,6 +526,10 @@ def section_compile(checks, root, _prefix, _sources)
   out, err, st = run(passed, dir: File.dirname(passed))
   checks << ["compile: the binary of that program gives its output", st.success? && out == "1\n" && err.empty?, out + err]
   FileUtils.rm_rf(dir)
+  copy = "class Copy; def dup = super; end; Copy.new.dup { raise }.class == Copy"
+  out, err, st = run(calc, "Ruby", copy, dir: File.dirname(calc))
+  checks << ["compile: super forwards a block to Object#dup",
+             st.success? && out.lines.include?("#{copy} = true\n") && err.empty?, out + err]
   out, err, st = run(plain, "x", dir: File.dirname(plain))
   checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
   out, err, st = run(calc, *args, dir: File.dirname(calc))

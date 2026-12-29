@@ -305,6 +305,12 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     static void alias_buf_goto_backedge(Buf *b, int n) { Buf tmp = {0}; Buf *out = &tmp; again: out->len = 0; out = b; if (--n > 0) goto again; }
     static void alias_buf_for_header_cycle(Buf *b) { Buf tmp = {0}; Buf *out = &tmp, *next = &tmp; for (int i = 0; i < 2; out = next, ++i) { out->len = 0; next = b; } }
     static void alias_buf_for_decl_header_cycle(Buf *b) { Buf tmp = {0}; Buf *next = &tmp; for (Buf *out = &tmp; 1; out = next) { out->len = 0; next = b; } }
+    static void alias_ptr_for_init_then_body_reacquire(Buf *b) { char scratch[16]; char *out = b->p; for (out = scratch; out != NULL; ) { out[0] = 'x'; out = b->p; } }
+    static void alias_buf_in_decl_init(Buf *b) { Buf tmp = {0}; Buf *out = &tmp; char *p = (out = b)->p; (void)p; out->len = 0; }
+    static void alias_ptr_in_decl_init(Buf *b) { char scratch[16]; char *p = scratch; Buf *out = (p = b->p, b); (void)out; p[0] = 0; }
+    static void alias_nested_for_step(Buf *b, int flag) { Buf tmp = {0}; Buf *out = &tmp, *next = &tmp; if (flag) { for (int i = 0; i < 2; out = next) { out->len = 0; next = b; } } }
+    static void alias_goto_and_for_step(Buf *b) { Buf tmp = {0}; Buf *out = &tmp; for (int i = 0; i < 2; out = b) { out->len = 0; } if (0) goto done; done:; }
+    static void alias_goto_braceless_for(Buf *b, int n) { Buf tmp = {0}; Buf *out = &tmp; again:; for (int i = 0; i < 1; i++) out->len = 0; out = b; if (--n > 0) goto again; }
     static void alias_buf_ifdef_kill(Buf *b) {
       Buf tmp = {0}; Buf *out = b;
     #ifdef FOO
@@ -318,6 +324,11 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
       out = &tmp;
     skip:
       out->len = 0;
+    }
+    static void readonly_for_init_scratch(Buf *b) {
+      char scratch[16];
+      char *out = b->p;
+      for (out = scratch; out == scratch; ) { out[0] = 'x'; break; }
     }
     static void readonly_reassigned_aliases(Buf *b) {
       Buf tmp = {0};
@@ -349,8 +360,8 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     }
   C
   _, err, st = run_kpi("--root", dir)
-  ok(!st.success? && err.include?("cg_text_passes: 26 > ceiling 0"),
-     "cg_text_passes detects live-alias, chained, comma, cond-comma, write-then-kill, loop-backedge, for-header-cycle, for-step, #ifdef, and goto rewrites while ignoring reassigned scratch aliases, read-only scans, comparisons, and copies (#{err})")
+  ok(!st.success? && err.include?("cg_text_passes: 32 > ceiling 0"),
+     "cg_text_passes detects live-alias, chained, comma, cond-comma, write-then-kill, decl-init-alias, loop-backedge, for-header-cycle, for-step, #ifdef, and goto rewrites while ignoring for-init scratch, reassigned scratch aliases, read-only scans, comparisons, and copies (#{err})")
 
   # Conditional brace layouts that leave unbalanced braces must fail cleanly rather than returning 0.
   File.binwrite(File.join(dir, "src/codegen.c"), <<~C)

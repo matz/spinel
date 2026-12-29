@@ -3006,6 +3006,15 @@ static void prog_walk_hook(ProgWalk *w, const char *hook, const int *av, int an)
     if (hit) prog_walk_reach(w, i);
   }
 }
+/* ...of those the mixin call m of the modules args name runs; every module's with no args */
+static void prog_walk_mixin(ProgWalk *w, const char *m, const int *av, int an) {
+  static const char *const H[][2] = { { "included", "append_features" }, { "extended", "extend_object" }, { "prepended", "prepend_features" } };
+  const char *const *h = H[sp_streq(m, "include") ? 0 : sp_streq(m, "extend") ? 1 : 2];
+  for (int i = 0; i < 2; i++) {
+    if (an) prog_walk_hook(w, h[i], av, an);
+    else prog_walk_name(w, h[i]);
+  }
+}
 /* The callbacks only a library that stores objects runs */
 static const char *const PROG_WALK_STORED[] = { "_load", "_dump", "marshal_load", "marshal_dump", "init_with", "encode_with", "to_json",
   "json_create", NULL };
@@ -3069,18 +3078,16 @@ static void prog_walk_call(ProgWalk *w, int id, int def, int owner, int in_block
     int rk_self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
     int self_class = recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_CLASS) &&
                      (nt_ref(nt, recv, "receiver") < 0 || nt_kind(nt, nt_ref(nt, recv, "receiver")) == NK_SelfNode);
-    if (rl && is_class_const_name(rl)) prog_walk_hook(w, "inherited", av, an);
-    else if (rl) prog_walk_const(w, rl);
+    /* (the receiver may be Class where it is no class the program names, nor self's) */
+    if (rl ? is_class_const_name(rl) || anh_has(&w->written, rl) : !rk_self && !self_class) prog_walk_hook(w, "inherited", av, an);
+    if (rl) prog_walk_const(w, rl);
     else if ((rk_self || self_class) && !in_block) prog_walk_make_self(w, owner);
     else prog_walk_make_all(w);
   }
   else if (rl && (anh_has(&w->written, rl) || !prog_walk_own_class_method(w, anh_find(&w->classes, rl), m))) prog_walk_const(w, rl);
   /* (a module's own functions: `module_function`, `extend self`) */
   if (sp_streq(m, "module_function") || (sp_streq(m, "extend") && an > 0 && nt_kind(nt, av[0]) == NK_SelfNode)) prog_walk_make(w, owner);
-  if (is_mixin_call(m)) {
-    static const char *const H[][2] = { { "included", "append_features" }, { "extended", "extend_object" }, { "prepended", "prepend_features" } };
-    for (int i = 0; i < 2; i++) prog_walk_hook(w, H[sp_streq(m, "include") ? 0 : sp_streq(m, "extend") ? 1 : 2][i], av, an);
-  }
+  if (is_mixin_call(m)) prog_walk_mixin(w, m, av, an);
   if (is_constant_or_object_reflection(m) || sp_streq(m, "subclasses") || sp_streq(m, "descendants")) prog_walk_reflects(w);
   if (sp_streq(m, "binding") || (prog_walk_evals(m) && an > 0)) w->all = 1;
   if (is_symbol_conversion(m) || prog_walk_lists_names(m)) w->made_name = 1;
@@ -3111,6 +3118,7 @@ static void prog_walk_node(ProgWalk *w, int id, int def, int owner, int in_block
   NodeKind k = nt_kind(nt, id);
   if (k == NK_NilNode) return;   /* (code dropped in place keeps its fields) */
   if (k == NK_DefNode) {
+    if (nt_kind(nt, nt_ref(nt, id, "receiver")) != NK_SelfNode) prog_walk_node(w, nt_ref(nt, id, "receiver"), def, owner, in_block);
     /* (a callback of an object that may exist already: main, a builtin's, one of a class the tree does not name) */
     for (int n = anh_find(&w->names, nt_str(nt, id, "name")), i = n >= 0 ? w->first[n] : -1; i >= 0; i = w->d[i].next)
       if (w->d[i].node == id && w->d[i].cb && (w->d[i].owner < 0 || (w->d[i].inst && w->made[w->d[i].owner]))) prog_walk_reach(w, i);
@@ -3171,7 +3179,8 @@ static void prog_walk_node(ProgWalk *w, int id, int def, int owner, int in_block
     const char *s = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
     if (prog_walk_calls_by_name(s) || prog_walk_evals(s) || (s && sp_streq(s, "binding"))) w->all = 1;
     if (prog_walk_lists_names(s) || is_symbol_conversion(s)) w->made_name = 1;
-    if (s && (sp_streq(s, "new") || sp_streq(s, "allocate"))) prog_walk_make_all(w);
+    if (s && (sp_streq(s, "new") || sp_streq(s, "allocate"))) { prog_walk_make_all(w); prog_walk_name(w, "inherited"); }
+    if (s && is_mixin_call(s)) prog_walk_mixin(w, s, NULL, 0);
   }
   if (k == NK_BlockArgumentNode) {
     int e = nt_ref(nt, id, "expression");

@@ -23767,9 +23767,14 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     emit_super_blockarg_effect(c, id, b);
     Buf sb; memset(&sb, 0, sizeof sb);
     emit_call_self_boxed(c, id, &sb);
-    buf_printf(b, "sp_raise_nomethod_obj(\"%s'%s' for an instance of %s\", sp_box_sym(sp_sym_intern(\"%s\")), %s, _t%d); "
-                  "(const char *)0; })), %s)",
-               fwd_only ? "undefined method " : "super: no superclass method ", c_lit_text(uname), scn, c_lit_text(uname), sb.p, args,
+    /* (the message names self's class, which may be one below the method's) */
+    int nd = 0;
+    comp_descendants(c, s->class_id, &nd);
+    const char *what = fwd_only ? "undefined method " : "super: no superclass method ";
+    if (nd)
+      buf_printf(b, "sp_raise_nomethod_obj(sp_sprintf(\"%s'%s' for %%s\", sp_nomethod_recv_desc(%s)), ", what, c_lit_text(uname), sb.p);
+    else buf_printf(b, "sp_raise_nomethod_obj(\"%s'%s' for an instance of %s\", ", what, c_lit_text(uname), scn);
+    buf_printf(b, "sp_box_sym(sp_sym_intern(\"%s\")), %s, _t%d); (const char *)0; })), %s)", c_lit_text(uname), sb.p, args,
                raise_tail_value_node(c, id));
     free(sb.p);
     return;

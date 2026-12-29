@@ -38686,7 +38686,7 @@ int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cel
    module's: how many, as elab_history_versions counts them */
 static int mm_hook_versions(Compiler *c, int hook, ElabVersion *v, int cap) {
   const Scope *s = &c->scopes[hook];
-  int n = elab_history_versions(c, s->class_id, 0, s->name, v, cap);
+  int n = elab_history_versions(c, s->class_id, s->is_cmethod != 0, s->name, v, cap);
   return !n && s->origin_module_ci > 0 ? elab_history_versions(c, s->origin_module_ci - 1, 0, s->name, v, cap) : n;
 }
 /* Does the program undefine or remove that hook somewhere? */
@@ -38706,6 +38706,26 @@ static int mm_late_cell(Compiler *c, int id, int k, char cell[32]) {
   ElabVersion v[2];
   if (id < 0 && mm_hook_versions(c, o.hook, v, 2) == 1 && v[0].v->early) return 0;
   return cplan_hook_definition_cell(c, id, o.hook, 1, cell);
+}
+/* See call_plan.h. */
+int cplan_late_class_hook_cell(Compiler *c, int id, int k, char cell[32]) {
+  MmOwner o = cplan_mm_owner_run(c, id, k, 1);
+  /* (one taken out later: the call's own versions tell it) */
+  if (o.hook < 0 || o.run == MM_RAN || c->scopes[o.hook].entry != ENTRY_NONE || mm_hook_taken_out(c, o.hook)) return 0;
+  return cplan_hook_definition_cell(c, id, o.hook, 1, cell);
+}
+/* See call_plan.h. */
+int cplan_late_class_hook_guard(Compiler *c, int id, int k) {
+  char cell[32];
+  int val = cplan_late_class_hook_cell(c, id, k, cell);
+  DispArm ran = { cell, val, METHOD_MISSING_NAME, 0, 0 };
+  return val ? disp_cell_any((NodeTable *)c->nt, &ran, 1) : -1;
+}
+/* See call_plan.h. */
+int cplan_hook_may_be_late(Compiler *c, int id, int k) {
+  char cell[32];
+  MmOwner o = cplan_mm_owner(c, id, k, 0);
+  return o.hook >= 0 && !mm_hook_taken_out(c, o.hook) && mm_late_cell(c, id, k, cell) != 0;
 }
 /* See call_plan.h. */
 int cplan_late_hook_guard(Compiler *c, int id, int k) {

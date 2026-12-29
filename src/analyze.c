@@ -19552,7 +19552,8 @@ static int to_set_late_class(Compiler *c, int id, int k) {
   return !ci->is_native_class && !ci->is_struct && !is_builtin_reopen(ci->name) && !comp_class_is_module(c, ci) &&
          (ci->instantiated || ci->ctor_reachable) && cplan_enum_version_guard(c, id, k, "to_set", EVG_BOXED) >= 0;
 }
-/* Does class k of the program answer to_set by a method of its own, a def or a reader? */
+/* Does class k of the program answer to_set by a method of its own: 1 for a def or a reader, 2 for the method_missing
+   of a class with no Enumerable behind it? */
 static int to_set_own_class(Compiler *c, int id, int k) {
   const ClassInfo *ci = &c->classes[k];
   int reopen = is_builtin_reopen(ci->name);
@@ -19561,7 +19562,8 @@ static int to_set_own_class(Compiler *c, int id, int k) {
     return 0;
   MethodLookup ml = { .def_class = -1 };
   if (reopen) return call_target(c, id, k, "to_set", CT_OWN, NULL) >= 0;
-  return call_target(c, id, k, "to_set", CT_METHODS, NULL) >= 0 || call_attr_target(c, id, k, "to_set", 0, &ml) != 0;
+  if (call_target(c, id, k, "to_set", CT_METHODS, NULL) >= 0 || call_attr_target(c, id, k, "to_set", 0, &ml) != 0) return 1;
+  return !comp_enum_behind(c, k) && call_target(c, id, k, "method_missing", CT_METHODS, NULL) >= 0 ? 2 : 0;
 }
 static int enum_name_has_versions(Compiler *c, const DemrPass *ctx, const char *name);
 /* What call id of `name` answers on the object in local rn, of class k, once an undef has taken the name away: the
@@ -19584,25 +19586,27 @@ static int enum_undef_answer(Compiler *c, int id, int k, const char *name, const
 
      (__tosetr = x; __tosetr.instance_of?(K1) || ... ? __tosetr.to_set { blk } : __tosetr.to_set { blk' })
 
-   The first call is the class's, and the second, marked, the set package's (demr_rewrite_to_set). A class whose def,
+   The first call is the class's, and the second, marked, the set package's (demr_rewrite_to_set). The classes whose
+   method_missing answers have an arm of their own, `__tosetr.method_missing(:to_set) { blk }`. A class whose def,
    alias or undef of to_set may run late has an arm of its own ahead of them, tested with the cells of its versions
    (cplan_enum_version_guard): the class's call, or an undef's NoMethodError. 1 if split. */
 static int to_set_split(Compiler *c, int id, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int base = nt->count, cond = -1, *late = NULL, nlate = 0;
+  int base = nt->count, conds[3] = { -1, -1, -1 };   /* (by to_set_own_class's answer) */
+  int *late = NULL, nlate = 0;
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), over = ty_is_object(rt) ? ty_object_class(rt) : -1;
   char rn[64]; snprintf(rn, sizeof rn, "__tosetr_%s", comp_node_tag(c, id));
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].name || (over >= 0 && !is_descendant(c, k, over)) || !poly_recv_may_be(c, id, k)) continue;
     if (to_set_late_class(c, id, k)) { late = sp_xrealloc(late, sizeof(int) * (size_t)(nlate + 1)); late[nlate++] = k; continue; }
-    if (!to_set_own_class(c, id, k)) continue;
+    int how = to_set_own_class(c, id, k);
+    if (!how || (how == 2 && over >= 0)) continue;
     const char *tm = is_builtin_reopen(c->classes[k].name) ? "is_a?" : "instance_of?";
     int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[k].name)), -1);
     nt_mark_builtin_call(nt, test);
-    cond = cond < 0 ? test : disp_choose(nt, cond, nt_new_node(nt, "TrueNode"), test);
+    conds[how] = conds[how] < 0 ? test : disp_choose(nt, conds[how], nt_new_node(nt, "TrueNode"), test);
   }
-  if (cond < 0 && !nlate) return 0;
-  int own = cond >= 0 ? te_call(nt, te_lvread(nt, rn), "to_set", -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1) : -1;
+  if (conds[1] < 0 && conds[2] < 0 && !nlate) return 0;
   int *late_own = sp_xmalloc(sizeof(int) * (size_t)(nlate + 1));
   for (int i = 0; i < nlate; i++) {
     if (cplan_enum_version_guard(c, id, late[i], "to_set", EVG_BOXED | EVG_UNDEF) >= 0) {
@@ -19613,13 +19617,22 @@ static int to_set_split(Compiler *c, int id, TyKind rt) {
     nt_node_set_int(nt, late_own[i], "to_set_arm", 1);
     nt_node_set_int(nt, late_own[i], "enum_ver_arm", EVA_MARK(EVA_OWN, late[i]));
   }
-  int set = te_call(nt, te_lvread(nt, rn), "to_set", -1, blk);
-  if (own >= 0) nt_node_set_int(nt, own, "to_set_arm", 1);
+  int set = te_call(nt, te_lvread(nt, rn), "to_set", -1, blk), pick = set;
   nt_node_set_int(nt, set, "to_set_arm", 2);
   if (nlate && over >= 0) nt_node_set_int(nt, set, "enum_ver_arm", EVA_MARK(EVA_ENUM, over));   /* (its versions are told apart here) */
+  for (int how = 2; how > 0; how--) {
+    if (conds[how] < 0) continue;
+    int own = te_call(nt, te_lvread(nt, rn), how == 1 ? "to_set" : "method_missing", how == 1 ? -1 : te_args1(nt, ast_sym(nt, "to_set")),
+                      blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+    if (how == 1) nt_node_set_int(nt, own, "to_set_arm", 1);
+    else {
+      comp_sym_intern(c, "to_set");
+      nt_set_ignore_visibility(nt, own, 1);
+    }
+    pick = disp_choose(nt, conds[how], own, pick);
+  }
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, set, 1);
   nt_set_safe_nav(nt, id, 0);
-  int pick = own >= 0 ? disp_choose(nt, cond, own, set) : set;
   for (int i = nlate - 1; i >= 0; i--) {
     int is = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, te_class_test(nt, c->classes[late[i]].name)), -1);
     nt_mark_builtin_call(nt, is);
@@ -19683,7 +19696,8 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
   /* (a class of the program with a to_set of its own takes the call where the value is of it) */
   int arm = (int)nt_int(nt, id, "to_set_arm", 0);
   if (arm == 1) return 0;
-  if (!arm && (an_user_defines_or_reads(c, "to_set") || enum_name_has_versions(c, ctx, "to_set")) &&
+  if (!arm && (an_user_defines_or_reads(c, "to_set") || enum_name_has_versions(c, ctx, "to_set") ||
+               (rt == TY_POLY && an_user_defines_method(c, "method_missing"))) &&
       (rt == TY_POLY || (ty_is_object(rt) && (call_target(c, id, ty_object_class(rt), "to_set", CT_METHODS, NULL) < 0 ||
                                               to_set_late_class(c, id, ty_object_class(rt))))) &&
       to_set_split(c, id, rt)) {
@@ -48429,6 +48443,34 @@ static int lbs_named(const NodeTable *nt, int n, const char *mn) {
   const char *nm = nt_str(nt, n, "name"), *on = nt_str(nt, n, "orig_name");
   return (nm && sp_streq(nm, mn)) || (on && sp_streq(on, mn));
 }
+/* The arguments of a super into a builtin whose one keyword a `**` may bring (kwb_rows: a line method's chomp), at node
+   id of method s: the `**` as the keyword it holds, with the check of the others, as the lowering writes it in a call
+   (desugar_builtin_kwsplat_at), which ran before the super became one. The method's anonymous `**` is read by its slot. */
+static int super_one_keyword(Compiler *c, int id, const Scope *s, const char *mname, int args) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int row = kwb_row(mname), n = 0, en = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
+  if (row < 0 || n < 1 || n > 16 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode) return args;
+  int kh = av[n - 1], splat = 0, base = nt->count;
+  nt_arr(nt, kh, "elements", &en);
+  for (int i = 0; i < en; i++) {
+    int e = nt_arr(nt, kh, "elements", &en)[i];
+    if (nt_kind(nt, e) != NK_AssocSplatNode) continue;
+    splat = 1;
+    if (nt_ref(nt, e, "value") >= 0) continue;
+    if (s->kwrest_idx < 0 || !s->pnames || !s->pnames[s->kwrest_idx]) return args;
+    nt_node_set_ref(nt, e, "value", zsuper_read(c, id, s->pnames[s->kwrest_idx]));
+  }
+  if (!splat) return args;
+  int h = en == 1 ? nt_ref(nt, nt_arr(nt, kh, "elements", &en)[0], "value") : nt_new_node(nt, "HashNode");
+  if (en > 1) nt_node_set_arr(nt, h, "elements", nt_arr(nt, kh, "elements", &en), en);
+  int keep[16];
+  av = nt_arr(nt, args, "arguments", &n);
+  for (int i = 0; i + 1 < n; i++) keep[i] = av[i];
+  keep[n - 1] = kwb_explicit(nt, kwb_rows[row][1], kwb_rows[row][2], h, comp_scope_of(c, id));
+  comp_stamp_scope_from(c, base, id);
+  return arysub_args(c, id, keep, n);
+}
 static void lower_builtin_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -48516,8 +48558,9 @@ static void lower_builtin_supers(Compiler *c) {
     int prep_init = path == BSP_PREPENDED && is_initialize_name(mname) && builtin_init_mutable(rname);
     if (path == BSP_PREPENDED && is_initialize_name(mname) && !prep_init) continue;
     /* (String's line methods take their chomp written out, not from a `**k`) */
-    if (!prep_init && !kfn && (sh & SAS_KW) && bare &&
-        (!builtin_method_hands_keywords(sp.bowner, mname) || (is_str_line_method(mname) && s->kwrest_idx >= 0))) {
+    if (path == BSP_ARRAY && (sh & SAS_KW) && is_str_line_method(mname) && sp.bowner && sp_streq(sp.bowner, "String"))
+      args = super_one_keyword(c, id, s, mname, args);
+    if (!prep_init && !kfn && (sh & SAS_KW) && bare && !builtin_method_hands_keywords(sp.bowner, mname)) {
       assert(path != BSP_OBJECT);
       if (path == BSP_ARRAY)
         unsupported_feature(c, id, "a bare `super` from a method with keyword or `**` parameters into a builtin whose keyword "

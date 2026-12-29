@@ -4473,6 +4473,7 @@ static void sp_process_past_std_push(sp_PolyArray *a, int dst, int kind, sp_int 
    no such key. */
 sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
   SP_GC_ROOT_RBVAL(opts);
+  sp_process_spawn_redir_clear();
   sp_process_dup_floor = 3;
   sp_process_nnamed = 0;
   if (sp_json_kind(opts) != 2) return sp_box_nil();

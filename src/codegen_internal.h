@@ -3132,7 +3132,7 @@ int class_builtin_ancestor_public(Compiler *c, int k, const char *qm);   /* code
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_chain_root(Compiler *c, int cid);   /* codegen.c: the topmost program class above cid */
 int class_includes_module(Compiler *c, int cid, int mod);   /* call_plan.c */
-int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze.c */
+int an_class_includes_enumerable(Compiler *c, int ci);   /* analyze_enum.c */
 int class_is_user_numeric(Compiler *c, int cid);  /* codegen.c */
 void emit_numeric_subclass_arms(Compiler *c, const char *v, int exact, Buf *b);  /* codegen_call.c */
 void emit_exc_box_isa_arms(Compiler *c, int cid, const char *v, int exact, int *first, Buf *b);  /* codegen_call.c */

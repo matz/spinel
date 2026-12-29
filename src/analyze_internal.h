@@ -1236,9 +1236,9 @@ int desugar_builtin_enum_calls(Compiler *c);
 int undo_enum_direct_calls(Compiler *c);
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name);
 int an_builtin_root_enum_super(Compiler *c, int ci, const char *name);
-int an_container_own_walk(Compiler *c, int id, TyKind rt, const char *name);   /* a reopened #each on Array or Hash, and a method of the class's own (analyze.c) */
-int an_builtin_sub_own_call(Compiler *c, int id, int ci, const char *name);   /* ...at call id (analyze.c) */
-int an_builtin_sub_own_each(Compiler *c, int ci, const char *name);   /* a Hash or Array subclass with a program #each, whose builtin defines name itself (analyze.c) */
+int an_container_own_walk(Compiler *c, int id, TyKind rt, const char *name);   /* a reopened #each on Array or Hash, and a method of the class's own (analyze_enum.c) */
+int an_builtin_sub_own_call(Compiler *c, int id, int ci, const char *name);   /* ...at call id (analyze_enum.c) */
+int an_builtin_sub_own_each(Compiler *c, int ci, const char *name);   /* a Hash or Array subclass with a program #each, whose builtin defines name itself (analyze_enum.c) */
 int an_array_sub_answers(Compiler *c, int ci, const char *name);
 int bam_boxed_reopen_clone(Compiler *c, int def_node, const char *name);
 int desugar_builtin_scalar_defs(Compiler *c);
@@ -1258,7 +1258,7 @@ int builtin_enum_name_index(const char *name);
 void enum_send_copy_take(NodeTable *nt, int call);
 void enum_send_copy_take_own(NodeTable *nt, int call);
 int an_class_includes_enumerable(Compiler *c, int ci);
-int an_enum_reaches(Compiler *c, int ci);   /* analyze.c: ...through a superclass or a mixin too; -1 where it may */
+int an_enum_reaches(Compiler *c, int ci);   /* analyze_enum.c: ...through a superclass or a mixin too; -1 where it may */
 int method_body_next_to_return(NodeTable *nt, int id);
 int desugar_enumerable_via_to_a(Compiler *c);
 int desugar_public_method(Compiler *c);
@@ -1658,7 +1658,7 @@ LowerFn desugar_block_destructure_params_at, desugar_block_destructure_params_le
 LowerFn desugar_cmp_block_rest_at, desugar_cmp_block_rest_left;  /* analyze_pass.c */
 LowerFn desugar_for_nonlocal_index_at, desugar_for_nonlocal_index_left;
 LowerFn desugar_rescue_nonlocal_ref_at, desugar_rescue_nonlocal_ref_left;
-LowerFn desugar_enum_for_with_args_at;                                       /* analyze.c */
+LowerFn desugar_enum_for_with_args_at;                                       /* analyze_enum.c */
 LowerFn desugar_enumerator_produce_at, desugar_enumerator_produce_left;
 LowerFn desugar_param_default_assigns_local_at;                              /* analyze_desugar.c */
 int desugar_compose_method_operand(Compiler *c);
@@ -1833,7 +1833,7 @@ int sd_hold_call_all(Compiler *c, int id, int **pre);
 int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);
 /* The streaming helper (synth_enum_stream) of the Enumerable method that method s of an object's singleton class stands in
-   front of, where the object's class has the name from Enumerable alone; -1 for none (analyze.c) */
+   front of, where the object's class has the name from Enumerable alone; -1 for none (analyze_enum.c) */
 int an_enum_stream_behind(Compiler *c, const Scope *s);
 int disp_raise_undefined_on(Compiler *c, int cls, const char *name, int recv, const int *args, int n);
 int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned);

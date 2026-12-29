@@ -1,23 +1,8 @@
 /* analyze_enum.c -- Enumerator, Enumerable stream synthesis, to_enum,
  * and Enumerable receiver desugaring extracted from analyze.c. */
 #include "analyze_enum.h"
-#include "builtin_names.h"
-#include "builtin_ops.h"
 #include "call_plan.h"
-#include "codegen.h"
-#include "decide.h"
-#include "holder.h"
-#include "implicit_calls.h"
 #include "method_table_check.h"
-#include "order_plan.h"
-#include "repr.h"
-#include "sp_strtab.h"
-#include "value_origin.h"
-#include "value_pos.h"
-#include <assert.h>
-#include <ctype.h>
-#include <limits.h>
-#include <stdint.h>
 
 static int struct_walks_members(Compiler *c, int k) { return c->classes[k].is_struct && !struct_walks_own_each(c, k); }
 /* Does a call of nm run Struct's own select or filter on an object of class k, whose Enumerable methods walk
@@ -865,8 +850,7 @@ static int an_enum_reaches_v(Compiler *c, int ci, unsigned char *seen, int allow
 /* Tri-state Enumerable reachability: 1 definite, -1 conditional only, 0 never. */
 int an_enum_reaches(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
-  unsigned char *seen = calloc((size_t)c->nclasses, 1);
-  if (!seen) return 0;
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
   int r = an_enum_reaches_v(c, ci, seen, 0);
   if (!r) {
     memset(seen, 0, (size_t)c->nclasses);
@@ -2066,10 +2050,7 @@ void synth_to_enum_generators(Compiler *c) {
     int dup = 0;
     for (int k = 0; k < nnames; k++) if (sp_streq(names[k], buf)) { dup = 1; break; }
     if (dup) continue;
-    if (nnames >= cnames) {
-      cnames *= 2;
-      names = sp_xrealloc(names, sizeof(char *) * (size_t)cnames);
-    }
+    SP_VEC_ENSURE(names, cnames, nnames + 1, 8);
     names[nnames++] = sp_xstrdup(buf);
   }
   if (nnames == 0 && range < 0) { free(names); free(szn); return; }
@@ -2983,12 +2964,12 @@ static int enum_undef_answer(Compiler *c, int id, int k, const char *name, const
 static int to_set_split(Compiler *c, int id, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count, conds[3] = { -1, -1, -1 };   /* (by to_set_own_class's answer) */
-  int *late = NULL, nlate = 0;
+  int *late = NULL, nlate = 0, clate = 0;
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), over = ty_is_object(rt) ? ty_object_class(rt) : -1;
   char rn[64]; snprintf(rn, sizeof rn, "__tosetr_%s", comp_node_tag(c, id));
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].name || (over >= 0 && !is_descendant(c, k, over)) || !poly_recv_may_be(c, id, k)) continue;
-    if (to_set_late_class(c, id, k)) { late = sp_xrealloc(late, sizeof(int) * (size_t)(nlate + 1)); late[nlate++] = k; continue; }
+    if (to_set_late_class(c, id, k)) { SP_VEC_ENSURE(late, clate, nlate + 1, 8); late[nlate++] = k; continue; }
     int how = to_set_own_class(c, id, k);
     if (!how || (how == 2 && over >= 0)) continue;
     /* (an object with a def of its own is an instance of its class to instance_of?, and is_a? of its own) */
@@ -4991,7 +4972,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   int to_each = !hname && an > 0 && enum_each_args_name(nm);
   int self_result = !hname && blk >= 0 && (is_each_window(nm) || sp_streq(nm, "each_entry") || sp_streq(nm, "reverse_each") ||
                                            sp_streq(nm, "each_with_index"));
-  int base = nt->count, encl = c->nscope[id];
+  int base = nt->count;
   char rn[64]; snprintf(rn, sizeof rn, "__enumsr_%s", comp_node_tag(c, id));
   int args = nt_ref(nt, id, "arguments");
   /* the argument (a helper takes one at most) is evaluated once, after the
@@ -5186,7 +5167,7 @@ static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
     int cid = ty_is_object(it) ? ty_object_class(it) : -1;
     if (cid >= 0 && an_builtin_root_enum_each(c, cid, "lazy") && comp_enum_answers_first(c, id, cid, "lazy") &&
         call_target(c, id, cid, gen, CT_METHODS, NULL) >= 0) {
-      int base = nt->count, encl = c->nscope[recv];
+      int base = nt->count;
       int on = te_call(nt, src, gen, -1, -1);
       nt_set_ignore_visibility(nt, on, 1);
       nt_node_set_ref(nt, id, "receiver", on);
@@ -5198,7 +5179,7 @@ static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
     if (op) nt_node_set_int(nt, src, "ary_operand", op);
   }
   if (infer_type(c, recv) != TY_POLY) return 0;
-  int base = nt->count, encl = c->nscope[id], tail = -1;
+  int base = nt->count, tail = -1;
   char rn[64]; snprintf(rn, sizeof rn, "__enumsr_%s", comp_node_tag(c, id));
   for (int i = 0; i < ctx->root_n; i++) {
     int k = ctx->root_cids[i];
@@ -5655,7 +5636,7 @@ static int noe_block_lets_out(Compiler *c, int blk) {
     if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && str_in(nt_str(nt, id, "name"), reach_locals)) { out = 1; continue; }
     int ch;
     for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch);) {
-      if (sn == scap) { scap *= 2; st = sp_xrealloc(st, sizeof(int) * (size_t)scap); }
+      SP_VEC_ENSURE(st, scap, sn + 1, 64);
       st[sn++] = ch;
     }
   }
@@ -5673,7 +5654,7 @@ int desugar_native_open_none(Compiler *c) {
   int changed = 0, n = 0, cap = 0, *ids = NULL;
   /* (the renames after the walk of the name's calls) */
   for (int id = an_calls_named_first(c, "open"); id >= 0; id = an_calls_named_next(id)) {
-    if (n == cap) { cap = cap ? 2 * cap : 8; ids = sp_xrealloc(ids, sizeof(int) * (size_t)cap); }
+    SP_VEC_ENSURE(ids, cap, n + 1, 8);
     ids[n++] = id;
   }
   for (int i = 0; i < n; i++) {
@@ -6027,8 +6008,7 @@ static int demr_desugar_zip_args(Compiler *c, NodeTable *nt, int id, const char 
     nt_node_set_ref(nt, zwrap, "arguments", -1);
     nt_node_set_ref(nt, zwrap, "block", -1);
     int stack_args[8];
-    int *newargs = zn <= 8 ? stack_args : (int *)malloc((size_t)zn * sizeof(int));
-    if (!newargs) break;
+    int *newargs = zn <= 8 ? stack_args : (int *)sp_xmalloc((size_t)zn * sizeof(int));
     for (int k = 0; k < zn; k++) newargs[k] = (k == zi) ? zwrap : zav[k];
     nt_node_set_arr(nt, zargs, "arguments", newargs, zn);
     if (newargs != stack_args) free(newargs);

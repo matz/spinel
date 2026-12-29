@@ -3598,7 +3598,7 @@ static int cf_identity_any(CF *f, int x) {
   return s == CF_EMPTY || s == CF_ALL || cf_set_covers_every(f, s);
 }
 /* enum.to_set is Set.new(enum.to_a) once the program has the set package's
-   Set (analyze.c, LR_TO_SET, which runs after these facts): its answer is
+   Set (analyze_enum.c, LR_TO_SET, which runs after these facts): its answer is
    one of Set's instances, so a poly call on it keeps Set's arms. Read as
    only a builtin value, `[[1, 1]].map { |a| a.to_set }[0].size` left Set
    out of the receiver's classes (cls_fact_excludes) and answered NoMethodError

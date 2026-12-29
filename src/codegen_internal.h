@@ -1421,6 +1421,7 @@ int emit_bm_flat_args(Compiler *c, const int *argv, int argc, Buf *b);
 int is_builtin_reopen(const char *name);
 /* the builtin class a top-level reopening continues the superclass chain of, or 0 */
 int reopened_builtin_chain_id(Compiler *c, int ci);
+int nested_enumerator_class_super(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);

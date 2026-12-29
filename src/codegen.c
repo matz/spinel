@@ -31414,6 +31414,16 @@ int reopened_builtin_chain_id(Compiler *c, int ci) {
   return reopened_builtin_class_id(c, ci);
 }
 
+/* The builtin id of the superclass of a class nested in Enumerator that the
+   program (or a file of builtins/ spliced into it) opens, Enumerator::Lazy:
+   the class has no id of its own, so its row names what stands above it. 0
+   for any other. */
+int nested_enumerator_class_super(Compiler *c, int ci) {
+  if (!class_is_builtin_class_reopen(c, ci)) return 0;
+  const char *qn = class_ruby_name(c, ci);
+  return qn && !strncmp(qn, "Enumerator::", 12) ? builtin_class_id("Enumerator") : 0;
+}
+
 static int program_reopens_builtin_class(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) if (reopened_builtin_class_id(c, i)) return 1;
   return 0;
@@ -31626,6 +31636,12 @@ static int anc_builtin_super_id(int bid) {
   }
 }
 
+/* The builtin class above the user chain of ci: Enumerator for one that ends in its Lazy */
+static int anc_builtin_parent(Compiler *c, int ci) {
+  int es = nested_enumerator_class_super(c, class_chain_root(c, ci));
+  return es ? es : class_builtin_parent(c, ci);
+}
+
 /* Nearest user or reopened-builtin superclass class index for ci (-1 if none). */
 static int anc_super_ci(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses || comp_class_is_module(c, &c->classes[ci])) return -1;
@@ -31636,7 +31652,7 @@ static int anc_super_ci(Compiler *c, int ci) {
   } else {
     int p = c->classes[ci].parent;
     if (p >= 0 && p < c->nclasses && p != ci) return p;
-    bid = class_builtin_parent(c, ci);
+    bid = anc_builtin_parent(c, ci);
     if (reopened_builtin_class_id(c, class_chain_root(c, ci)) == -117) bid = -117;
   }
   for (int step = 0; bid < 0 && step < 16; step++) {
@@ -31672,7 +31688,7 @@ static int anc_st_sup_has(Compiler *c, const AncVec *st, const unsigned char *ha
     int bid = reopened_builtin_class_id(c, u);
     if (bid >= 0)
       bid = (root != u && reopened_builtin_chain_id(c, root)) ? reopened_builtin_class_id(c, root)
-                                                               : class_builtin_parent(c, u);
+                                                               : anc_builtin_parent(c, u);
     if (root == u && reopened_builtin_class_id(c, u) == -117) bid = -117;
     if (bid < 0 && builtin_chain_has_module(bid, mb)) return 1;
   }
@@ -31898,7 +31914,7 @@ static void emit_anc_dyn_replay(Compiler *c, const unsigned char *has_guard, con
       int root = class_chain_root(c, ci);
       if (reopened_builtin_class_id(c, ci) < 0) bid = reopened_builtin_class_id(c, ci);
       else if (root != ci && reopened_builtin_chain_id(c, root)) bid = reopened_builtin_class_id(c, root);
-      else bid = class_builtin_parent(c, ci);
+      else bid = anc_builtin_parent(c, ci);
       if (root == ci && reopened_builtin_class_id(c, ci) == -117) bid = -117;
     }
     if (d) buf_puts(b, ",");
@@ -32071,6 +32087,8 @@ static void emit_class_superclass_row(Compiler *c, Buf *b, int i) {
   /* (an exception with no id, Errno::ENOENT: by its name) */
   if (class_is_exc_reopen(c, i)) { buf_printf(b, "{SP_CLASS_REOPENS_NAMED,\"%s\"}", c->classes[i].name); return; }
   if (is_builtin_reopen(c->classes[i].name)) { buf_puts(b, "{-116}"); return; }
+  int esup = nested_enumerator_class_super(c, i);
+  if (esup) { buf_printf(b, "{%d}", esup); return; }
   /* (a class under builtins/queue.rb's goes on to the Queue or SizedQueue that one stands under) */
   int par = c->classes[i].parent;
   if (par >= 0 && !comp_queue_wrapper(c, par)) { buf_printf(b, "{%d}", par); return; }

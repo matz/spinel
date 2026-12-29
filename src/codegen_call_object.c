@@ -1106,82 +1106,37 @@ static void emit_ie_obj_binds(Compiler *c, int id, const NodeTable *nt, int blk,
   int iac; const int *iav = nt_call_args(nt, id, &iac);
   int ie_kwhash = ie_call_kwhash(c, id);
   if (ie_kwhash >= 0) iac -= 1;
-  if (is_exec && (ie_tramp ? ie_tramp_effective_argc(c, id) : -1) < 0) {
+  if (is_exec) {
+    /* (a trampoline's own arguments, a parameter's read as what the caller passed for it: none is a splat) */
+    int tac = ie_tramp ? ie_tramp_effective_argc(c, id) : -1, yc = 0;
+    int *tav = tac >= 0 ? sp_xmalloc(sizeof(int) * (size_t)(tac + 1)) : NULL;
+    for (int a; yc < tac && (a = ie_tramp_effective_arg(c, id, yc)) >= 0; yc++) tav[yc] = a;
     int sv_nargov = g_argov.n;
     Buf bb; memset(&bb, 0, sizeof bb);
-    emit_block_binds(c, blk, iav, iac + (ie_kwhash >= 0), &bb, g_indent, 0, NULL);
+    emit_block_binds(c, blk, tav ? tav : iav, tav ? yc : iac + (ie_kwhash >= 0), &bb, g_indent, 0, NULL);
     buf_drain_to(&bb, g_pre);
     view_unbind(sv_nargov);
+    free(tav);
     return;
   }
-  if (bpk == NK_NumberedParametersNode) {
-    int maxn = (int)nt_int(nt, bp_node, "maximum", 0);
-    for (int p = 0; p < maxn; p++) {
-      const char *pn = numbered_param_name(c, bp_node, p);
-      if (!pn) continue;
-      LocalVar *plv = scope_local(comp_scope_of(c, id), pn);
-      int ppoly = plv && plv->type == TY_POLY;
-      int pdecl = plv && plv->type != TY_UNKNOWN;   /* #2734 */
-      emit_indent(g_pre, g_indent);
-      if (!pdecl) buf_puts(g_pre, "(void)(");
-      else buf_printf(g_pre, "lv_%s = ", rename_local(pn));
-      if (is_exec) {
-        if (p < iac) {
-          int ve = !pdecl ? effect_view_open(c, iav[p]) : -1;
-          if (ppoly) emit_boxed(c, iav[p], g_pre);
-          else if (pdecl && repr_of_slot(c, plv).handle) emit_strbuf_handle_of(c, iav[p], g_pre);
-          else emit_expr(c, iav[p], g_pre);
-          effect_view_close(c, ve);
-        }
-        else emit_ie_param_default(c, plv ? plv->type : TY_POLY, g_pre);
-      }
-      else buf_printf(g_pre, "_t%d", tr);
-      buf_puts(g_pre, pdecl ? ";\n" : ");\n");
-    }
-    return;
-  }
-  int inner = bp_node >= 0 ? nt_ref(nt, bp_node, "parameters") : -1;
+  /* instance_eval's: the first parameter is the receiver */
+  char selfsrc[32]; snprintf(selfsrc, sizeof selfsrc, "_t%d", tr);
+  int numbered = bpk == NK_NumberedParametersNode;
+  int inner = bp_node >= 0 && !numbered ? nt_ref(nt, bp_node, "parameters") : -1;
   int pnode = inner >= 0 ? inner : bp_node;
-  int npar = 0; const int *reqs = pnode >= 0 ? nt_arr(nt, pnode, "requireds", &npar) : NULL;
-  int tramp_argc = ie_tramp ? ie_tramp_effective_argc(c, id) : -1;
+  int npar = 0; const int *reqs = pnode >= 0 && !numbered ? nt_arr(nt, pnode, "requireds", &npar) : NULL;
+  if (numbered) npar = (int)nt_int(nt, bp_node, "maximum", 0);
   for (int p = 0; p < npar; p++) {
-    const char *pn = nt_str(nt, reqs[p], "name");
+    const char *pn = numbered ? numbered_param_name(c, bp_node, p) : nt_str(nt, reqs[p], "name");
     if (!pn) continue;
     /* Resolve against the param's own block scope (important for forwarded &b). */
-    LocalVar *plv = scope_local(comp_scope_of(c, reqs[p]), pn);
-    int ppoly = plv && plv->type == TY_POLY;
-    int pscalar = plv && !ty_is_untyped(plv->type);
+    LocalVar *plv = scope_local(comp_scope_of(c, numbered ? id : reqs[p]), pn);
     int pdecl = plv && plv->type != TY_UNKNOWN;   /* #2734 */
     emit_indent(g_pre, g_indent);
     if (!pdecl) buf_puts(g_pre, "(void)(");
     else buf_printf(g_pre, "lv_%s = ", rename_local(pn));
-    if (tramp_argc >= 0) {
-      int an = ie_tramp_effective_arg(c, id, p);
-      Buf eb; memset(&eb, 0, sizeof eb);
-      Repr plvr = plv ? repr_of_slot(c, plv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
-      int str_an = an >= 0 && pdecl && !ppoly && ty_is_string(plvr.as_ty) && repr_of(c, an).kind != RK_BOXED;
-      int oint_p = pdecl && !ppoly && oint_kind(plv->type) && slot_is_oint(plv);
-      if (an >= 0) {
-        int ve = !pdecl ? effect_view_open(c, an) : -1;
-        if (ppoly) emit_boxed(c, an, &eb);
-        else if (oint_p) emit_oint_expr(c, an, plv->type, &eb);
-        else if (str_an) { if (plvr.handle) emit_strbuf_handle_of(c, an, &eb); else emit_str_expr(c, an, &eb); }
-        else emit_expr(c, an, &eb);
-        effect_view_close(c, ve);
-      }
-      else if (oint_p) buf_puts(&eb, oint_nil(plv->type));
-      else if (pdecl) emit_ie_param_default(c, plv->type, &eb);
-      else buf_puts(&eb, "0");
-      if (an >= 0 && pscalar && !oint_p && repr_of(c, an).kind == RK_BOXED)
-        emit_unbox_repr(c, plvr, eb.p ? eb.p : "", g_pre);
-      else buf_puts(g_pre, eb.p ? eb.p : "0");
-      free(eb.p);
-    }
-    else if (ppoly) {
-      char selfsrc[32]; snprintf(selfsrc, sizeof selfsrc, "_t%d", tr);
-      emit_boxed_text(c, ty_object(cls_id), selfsrc, g_pre);
-    }
-    else buf_printf(g_pre, "_t%d", tr);
+    if (plv && plv->type == TY_POLY) emit_boxed_text(c, ty_object(cls_id), selfsrc, g_pre);
+    else buf_puts(g_pre, selfsrc);
     buf_puts(g_pre, pdecl ? ";\n" : ");\n");
   }
   if (block_keyword_name(c, blk, 0) || block_kwrest_name(c, blk))

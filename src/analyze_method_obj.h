@@ -19,6 +19,7 @@ int ts_arg_may_nil(Compiler *c, int a);
 int warn_category_may_convert(Compiler *c);
 
 /* Defined in analyze_method_obj.c */
+int an_reads_own_rest(Compiler *c, const Scope *s, int ex);
 void analyze_method_obj_caches_free(void);
 void bam_unbound_settle(Compiler *c);
 int desugar_builtin_method_obj(Compiler *c);

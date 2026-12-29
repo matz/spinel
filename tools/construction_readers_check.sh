@@ -64,7 +64,7 @@ for ent in $FUNCS $REFUSALS; do
   if [ -n "$res" ]; then echo "construction-readers-check: $f:$fn: $res"; bad=1; fi
 done
 # the other direction: every function carrying the comment is on the list
-for f in src/analyze_scope.c src/analyze.c src/analyze_body_desugar.c src/analyze_elab.c src/codegen_util.c; do
+for f in src/analyze_scope.c src/analyze.c src/analyze_body_desugar.c src/analyze_elab.c src/analyze_method_obj.c src/codegen_util.c; do
   awk -v f="$f" '
     /^(static )?[a-z][^;]*[(]/ && !/;$/ && /[{]$/ { fn = $0; sub(/[(].*/, "", fn); n = split(fn, w, /[ *]+/); fn = w[n] }
     /[(]construction:/ { print "c " f ":" fn }

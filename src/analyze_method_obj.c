@@ -4178,7 +4178,7 @@ static int conv_mm_to_proc_wanted(Compiler *c) {
   return wanted;
 }
 /* Does ex read the rest parameter of its method, scope s, which the body never assigns: an Array as it is? */
-static int an_reads_own_rest(Compiler *c, const Scope *s, int ex) {
+int an_reads_own_rest(Compiler *c, const Scope *s, int ex) {
   const char *nm = ex >= 0 && nt_kind(c->nt, ex) == NK_LocalVariableReadNode ? nt_str(c->nt, ex, "name") : NULL;
   return nm && comp_scope_rest_param_is(s, nm) && !comp_lvw_any_sc(c, (int)(s - c->scopes), nm);
 }

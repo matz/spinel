@@ -162,7 +162,7 @@ src/codegen.c:emit_cycle_size_arm
 src/codegen.c:emit_obj_size_dispatch
 src/codegen.c:root_conv_arm_method
 src/codegen.c:root_conv_class_arm
-src/analyze.c:desugar_conv_to_hash_question
+src/analyze_method_obj.c:desugar_conv_to_hash_question
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
 src/analyze_method_obj.c:desugar_conv_method_missing

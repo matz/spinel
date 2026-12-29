@@ -3607,8 +3607,6 @@ static int class_leaf_count(Compiler *c, const char *nm, int *nested) {
   return n;
 }
 
-static int te_const(NodeTable *nt, const char *name);
-static int te_class_test(NodeTable *nt, const char *name);
 /* A fresh copy of the parent of `m::Foo` when reading it again is the same
    as reading it once: a local (a parameter, a block parameter), self, or
    `.class` of one of those; -1 for any other parent. */

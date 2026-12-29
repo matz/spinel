@@ -1480,8 +1480,9 @@ int cplan_new_arm_initialize(Compiler *c, int id, int ci);
 int cplan_new_arm_class(Compiler *c, int recv, int ci);
 /* Every initialize a builtin `new` of class ci may run, wherever it runs:
    the table's method, then each other version of it the record holds (a
-   replaced one, in the history of the class that defines it) that an
-   instance of ci may meet, into out[0..cap). How many: 0 where ci has none
+   replaced one, in the history of the class that defines it, or one of a
+   class above, before that class had its own) that an instance of ci may
+   meet, into out[0..cap). How many: 0 where ci has none
    of the program's. *whole says whether that is every one: it is 0 where
    the record cannot list the versions, a met version is a removal, an
    undef or one the record does not map to a method, or past cap, and

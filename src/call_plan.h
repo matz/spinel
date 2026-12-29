@@ -2818,6 +2818,9 @@ int cplan_send_kernel_fn(Compiler *c, int id);
    of a boxed receiver split it by the value's class, and emit the Kernel arm with g_kernel_send_arm naming the call,
    which cplan_send_kernel_fn answers there. */
 int cplan_send_kernel_io_split(Compiler *c, int id);
+/* The same of a function that Thread and Fiber have a method of, `v.send(:raise, KeyError)`: one of those takes its
+   own, every other value Kernel's. */
+int cplan_send_kernel_fiber_split(Compiler *c, int id);
 /* The classes of the program the boxed receiver recv may be an instance of that lack Kernel's `name`: blank slates
    (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap or not
    all classes of the program's (a BasicObject made directly). */

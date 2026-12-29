@@ -101,6 +101,37 @@ Dir.mktmpdir("spinel-lir-boundaries-") do |dir|
   ok(!st.success? && err.include?("no-lir-only-decision: `review_lir_only`"),
      "rejects header-defined inline wrapper when no legacy C code calls the wrapper (#{err})")
 
+  # Negative fixture: mutual q -> w -> q cycle where only q's own definition
+  # calls header inline wrapper w must NOT count as a legacy caller of q.
+  write_fixture(
+    dir,
+    call_plan_h: "int review_lir_only(int x);\nstatic inline int cycle_wrapper(int x) { return review_lir_only(x); }\n",
+    codegen_c: "static void emit_plain(Buf *b) { buf_puts(b, \"ok\"); }\n",
+    call_plan_c: "int review_lir_only(int x) { return x > 0 ? cycle_wrapper(x - 1) : 0; }\n",
+    lir_lower_c: "static int lower(int x) { return review_lir_only(x); }\n",
+    cg_text_passes: 0
+  )
+  _, err, st = run_check("--root", dir)
+  ok(!st.success? && err.include?("no-lir-only-decision: `review_lir_only`"),
+     "rejects mutual q -> w -> q cycle when only q calls header inline wrapper w (#{err})")
+
+  # Negative fixture: non-literal include directives in core files fail closed.
+  write_fixture(
+    dir,
+    codegen_c: "static int use_legacy(int x) { return review_lir_only(x); }\n",
+    call_plan_c: "int review_lir_only(int x) { return x; }\n",
+    lir_lower_c: "static int lower(int x) { return review_lir_only(x); }\n",
+    cg_text_passes: 0
+  )
+  ["#define H \"codegen_internal.h\"\n#include H\n",
+   "%:include \"codegen_internal.h\"\n",
+   "#include_next \"codegen_internal.h\"\n"].each do |snippet|
+    File.binwrite(File.join(dir, "src/lir.c"), snippet)
+    _, err, st = run_check("--root", dir)
+    ok(!st.success? && err.include?("air-gap: src/lir.c:"),
+       "rejects non-literal include directive in core file (#{snippet.lines.last.strip})")
+  end
+
   # Negative fixture 1: split-signature, attributed, grouped-decl, and
   # multi-item-line declarations/definitions with no legacy caller must all fail.
   write_fixture(

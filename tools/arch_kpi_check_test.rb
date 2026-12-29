@@ -299,6 +299,12 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     static void alias_buf_comma_assign(Buf *b) { Buf tmp = {0}; Buf *out = &tmp, *other = &tmp; other = &tmp, out = b; out->len = 0; }
     static void alias_buf_loop_backedge(Buf *b) { Buf tmp = {0}; Buf *out = &tmp; for (int i = 0; i < 2; i++) { out->len = 0; out = b; } }
     static void alias_buf_for_step_kill(Buf *b) { Buf tmp = {0}; Buf *out = b; for (int i = 0; i < 2; out = &tmp) { out->len = 0; } }
+    static void alias_buf_cond_comma_kill(Buf *b, int flag) { Buf tmp = {0}; Buf *out = b; if (flag) (void)0, out = &tmp; out->len = 0; }
+    static void alias_buf_comma_write_then_kill(Buf *b) { Buf tmp = {0}; Buf *out = b; out->len = 0, out = &tmp; }
+    static void alias_ptr_comma_write_then_kill(Buf *b) { char scratch[16]; char *p = b->p; p[0] = 0, p = scratch; }
+    static void alias_buf_goto_backedge(Buf *b, int n) { Buf tmp = {0}; Buf *out = &tmp; again: out->len = 0; out = b; if (--n > 0) goto again; }
+    static void alias_buf_for_header_cycle(Buf *b) { Buf tmp = {0}; Buf *out = &tmp, *next = &tmp; for (int i = 0; i < 2; out = next, ++i) { out->len = 0; next = b; } }
+    static void alias_buf_for_decl_header_cycle(Buf *b) { Buf tmp = {0}; Buf *next = &tmp; for (Buf *out = &tmp; 1; out = next) { out->len = 0; next = b; } }
     static void alias_buf_ifdef_kill(Buf *b) {
       Buf tmp = {0}; Buf *out = b;
     #ifdef FOO
@@ -343,8 +349,8 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
     }
   C
   _, err, st = run_kpi("--root", dir)
-  ok(!st.success? && err.include?("cg_text_passes: 20 > ceiling 0"),
-     "cg_text_passes detects live-alias, chained, comma, loop-backedge, for-step, #ifdef, and goto rewrites while ignoring reassigned scratch aliases, read-only scans, comparisons, and copies (#{err})")
+  ok(!st.success? && err.include?("cg_text_passes: 26 > ceiling 0"),
+     "cg_text_passes detects live-alias, chained, comma, cond-comma, write-then-kill, loop-backedge, for-header-cycle, for-step, #ifdef, and goto rewrites while ignoring reassigned scratch aliases, read-only scans, comparisons, and copies (#{err})")
 
   # Conditional brace layouts that leave unbalanced braces must fail cleanly rather than returning 0.
   File.binwrite(File.join(dir, "src/codegen.c"), <<~C)

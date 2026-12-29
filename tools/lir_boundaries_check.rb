@@ -80,6 +80,8 @@ CORE_FILES.each do |rel|
       unless ALLOWED_SYS_INCLUDES.include?(inc)
         errors << "air-gap: #{rel}:#{lineno}: core file includes forbidden header <#{inc}>"
       end
+    elsif line =~ /\A\s*(?:#|%:)\s*(?:include|include_next|import)\b/
+      errors << "air-gap: #{rel}:#{lineno}: core file uses an include form the check cannot verify"
     end
   end
 end
@@ -189,11 +191,26 @@ def index_top_level_ranges(src)
   by_fn
 end
 
+def merge_ranges(ranges)
+  return [] if ranges.empty?
+  sorted = ranges.sort_by(&:begin)
+  merged = [sorted.first]
+  sorted[1..].each do |r|
+    last = merged.last
+    if r.begin <= last.end + 1
+      merged[-1] = last.begin..[last.end, r.end].max
+    else
+      merged << r
+    end
+  end
+  merged
+end
+
 def strip_ranges(src, ranges)
   return src if ranges.nil? || ranges.empty?
   out = +""
   pos = 0
-  ranges.each do |r|
+  merge_ranges(ranges).each do |r|
     out << src.byteslice(pos, r.begin - pos) if r.begin > pos
     out << " "
     pos = r.end + 1
@@ -206,7 +223,11 @@ unit_index = {}
 parse_failed = {}
 legacy_cache = {}
 
-has_direct_legacy_caller = lambda do |fn|
+# Check whether `fn` has a direct legacy caller in `other_c`, excluding both
+# `fn`'s own declarations/definitions and `orig_fn`'s (so a mutual `q -> w -> q`
+# cycle through a header inline wrapper cannot count `q`'s own body as a legacy
+# caller of `q`).
+has_direct_legacy_caller = lambda do |fn, orig_fn|
   call_rx = /\b#{Regexp.escape(fn)}\s*\(/
   other_c.any? do |rel, src|
     next false if parse_failed[rel] || !src.match?(call_rx)
@@ -217,24 +238,26 @@ has_direct_legacy_caller = lambda do |fn|
       parse_failed[rel] = true
       next false
     end
-    strip_ranges(src, by_fn[fn]).match?(call_rx)
+    excl = orig_fn == fn ? by_fn[fn] : (by_fn[fn] + by_fn[orig_fn])
+    strip_ranges(src, excl).match?(call_rx)
   end
 end
 
-has_legacy_caller = lambda do |fn, visited = {}|
-  return legacy_cache[fn] if legacy_cache.key?(fn)
+has_legacy_caller = lambda do |fn, orig_fn = fn, visited = {}|
+  cache_key = [orig_fn, fn]
+  return legacy_cache[cache_key] if legacy_cache.key?(cache_key)
   return false if visited[fn]
   root_call = visited.empty?
   visited[fn] = true
-  if has_direct_legacy_caller.call(fn)
-    legacy_cache[fn] = true
+  if has_direct_legacy_caller.call(fn, orig_fn)
+    legacy_cache[cache_key] = true
     return true
   end
   call_rx = /\b#{Regexp.escape(fn)}\s*\(/
   found = header_inlines.any? do |wrapper, body|
-    wrapper != fn && body.match?(call_rx) && has_legacy_caller.call(wrapper, visited)
+    wrapper != fn && wrapper != orig_fn && body.match?(call_rx) && has_legacy_caller.call(wrapper, orig_fn, visited)
   end
-  legacy_cache[fn] = found if root_call || found
+  legacy_cache[cache_key] = found if root_call || found
   found
 end
 

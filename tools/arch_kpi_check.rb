@@ -165,7 +165,7 @@ def parse_c_func_sig(raw_sig)
   [fn, "(" + rest]
 end
 
-def split_top_level_commas(str)
+def split_top_level_delim(str, delim)
   parts = []
   cur = +""
   pdepth = 0
@@ -176,7 +176,7 @@ def split_top_level_commas(str)
     elsif ch == ")"
       pdepth -= 1 if pdepth > 0
       cur << ch
-    elsif ch == "," && pdepth == 0
+    elsif ch == delim && pdepth == 0
       parts << cur
       cur = +""
     else
@@ -185,6 +185,14 @@ def split_top_level_commas(str)
   end
   parts << cur
   parts
+end
+
+def split_top_level_commas(str)
+  split_top_level_delim(str, ",")
+end
+
+def split_top_level_semis(str)
+  split_top_level_delim(str, ";")
 end
 
 # Parse all function declarator names from a top-level C declaration or
@@ -345,37 +353,97 @@ def body_stmt_segments(body)
   segs
 end
 
-# Update `live_buf` and `live_ptr` from one statement segment.
-# Allows unconditional kills only when `can_kill` is true and `depth == 0` on
-# a plain, non-chained assignment (`lhs = rhs`).
-def update_stmt_aliases(stmt, depth, can_kill, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+# Evaluate one statement segment (in execution order across comma-separated
+# expressions): check mutations against the live alias state at each point and
+# update `live_buf` / `live_ptr`. Returns true if any expression mutates a live
+# Buf* or derived data pointer.
+# Unconditional alias kills are permitted only when `can_kill` is true, `depth == 0`,
+# the statement ends with ';', has no enclosing control-flow prefix/label, and the
+# comma item itself is a plain non-chained assignment without short-circuit/ternary ops.
+# Split a `for (init; cond; step)[ tail]` statement into [inner_clauses, tail_or_nil].
+def extract_for_header(stmt)
+  return nil unless stmt =~ /\A\s*for\s*\(/
+  lp = stmt.index("(")
+  pdepth = 0
+  rp = nil
+  (lp...stmt.bytesize).each do |k|
+    ch = stmt.getbyte(k)
+    if ch == 40 # '('
+      pdepth += 1
+    elsif ch == 41 # ')'
+      pdepth -= 1
+      if pdepth == 0
+        rp = k
+        break
+      end
+    end
+  end
+  return nil unless rp
+  inner = stmt.byteslice(lp + 1, rp - lp - 1)
+  tail = stmt.byteslice(rp + 1, stmt.bytesize - rp - 1)
+  [split_top_level_semis(inner), tail.strip.empty? ? nil : tail]
+end
+
+def eval_stmt_segment(stmt, stmt_clean, depth, can_kill, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+  if (fh = extract_for_header(stmt))
+    clauses, tail = fh
+    fh_clean = extract_for_header(stmt_clean)
+    clean_clauses = fh_clean ? fh_clean[0] : clauses
+    clean_tail = fh_clean ? fh_clean[1] : tail
+    loop do
+      before_b = live_buf.size
+      before_p = live_ptr.size
+      clauses.each_with_index do |cl, ci|
+        next if cl.strip.empty?
+        ccl = clean_clauses[ci] || cl
+        return true if eval_stmt_segment(cl + ";", ccl + ";", depth, false, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+      end
+      if tail
+        return true if eval_stmt_segment(tail, clean_tail || tail, depth, false, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+      end
+      break if !tail || (live_buf.size == before_b && live_ptr.size == before_p)
+    end
+    return false
+  end
+
   _, stmt_buf_inits, = collect_local_ptr_decls(stmt, "Buf", skip_const_pointee: false)
-  stmt_buf_inits.each do |lhs, rhs|
-    if !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/)
-      live_buf << lhs unless live_buf.include?(lhs)
-    elsif can_kill && depth == 0
-      live_buf.delete(lhs)
-    end
-  end
   _, stmt_ptr_inits, = collect_local_ptr_decls(stmt, "char|uint8_t|void", skip_const_pointee: true)
-  stmt_ptr_inits.each do |lhs, rhs|
-    buf_p_hit = !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\s*->\s*p\b/)
-    ptr_hit = !live_ptr.empty? && rhs.match?(/\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/)
-    if (buf_p_hit || ptr_hit) && !rhs.match?(fresh_copy_rx)
-      live_ptr << lhs unless live_ptr.include?(lhs)
-    elsif can_kill && depth == 0
-      live_ptr.delete(lhs)
+  ends_with_semi = stmt.match?(/;\s*\z/)
+  enclosing_uncond = can_kill && depth == 0 && ends_with_semi &&
+                     !stmt.match?(/\A\s*(?:(?:if|else|while|for|do|switch|case|default)\b|[A-Za-z_]\w*\s*:)/)
+
+  if !stmt_buf_inits.empty? || !stmt_ptr_inits.empty?
+    stmt_buf_inits.each do |lhs, rhs|
+      if !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/)
+        live_buf << lhs unless live_buf.include?(lhs)
+      elsif enclosing_uncond
+        live_buf.delete(lhs)
+      end
     end
+    stmt_ptr_inits.each do |lhs, rhs|
+      buf_p_hit = !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\s*->\s*p\b/)
+      ptr_hit = !live_ptr.empty? && rhs.match?(/\b(?:#{live_ptr.map { |v| Regexp.escape(v) }.join('|')})\b/)
+      if (buf_p_hit || ptr_hit) && !rhs.match?(fresh_copy_rx)
+        live_ptr << lhs unless live_ptr.include?(lhs)
+      elsif enclosing_uncond
+        live_ptr.delete(lhs)
+      end
+    end
+    return stmt_mutates_buf?(stmt, stmt_clean, live_buf, live_ptr)
   end
 
-  ends_with_semi = stmt.match?(/;\s*\z/)
-  allow_kill = can_kill && depth == 0 && ends_with_semi
   stmt_no_semi = stmt.sub(/;\s*\z/, "")
+  clean_no_semi = stmt_clean.sub(/;\s*\z/, "")
   comma_items = split_top_level_commas(stmt_no_semi)
+  clean_items = split_top_level_commas(clean_no_semi)
 
-  if stmt_buf_inits.empty? && !lbuf_alt.empty?
-    comma_items.each do |item|
-      if allow_kill && item =~ /\A\s*(#{lbuf_alt})\s*(?<![=!<>])=(?!=)\s*(.+)\z/m &&
+  comma_items.each_with_index do |item, ci|
+    item_clean = clean_items[ci] || item
+    return true if stmt_mutates_buf?(item, item_clean, live_buf, live_ptr)
+
+    item_can_kill = enclosing_uncond && !item.match?(/&&|\|\||\?/)
+    if !lbuf_alt.empty?
+      if item_can_kill && item =~ /\A\s*(#{lbuf_alt})\s*(?<![=!<>])=(?!=)\s*(.+)\z/m &&
          !$2.match?(/(?<![=!<>])=(?!=)/)
         lhs, rhs = $1, $2
         if !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\b/)
@@ -395,11 +463,9 @@ def update_stmt_aliases(stmt, depth, can_kill, lbuf_alt, lptr_alt, live_buf, liv
         end
       end
     end
-  end
 
-  if stmt_ptr_inits.empty? && lptr_alt
-    comma_items.each do |item|
-      if allow_kill && item =~ /\A\s*(#{lptr_alt})\s*(?<![=!<>])=(?!=)\s*(.+)\z/m &&
+    if lptr_alt
+      if item_can_kill && item =~ /\A\s*(#{lptr_alt})\s*(?<![=!<>])=(?!=)\s*(.+)\z/m &&
          !$2.match?(/(?<![=!<>])=(?!=)/)
         lhs, rhs = $1, $2
         buf_p_hit = !live_buf.empty? && rhs.match?(/\b(?:#{live_buf.map { |v| Regexp.escape(v) }.join('|')})\s*->\s*p\b/)
@@ -423,7 +489,10 @@ def update_stmt_aliases(stmt, depth, can_kill, lbuf_alt, lptr_alt, live_buf, liv
         end
       end
     end
+
+    return true if stmt_mutates_buf?(item, item_clean, live_buf, live_ptr)
   end
+  false
 end
 
 # Identify post-emission C-text rewrite functions in a comment/string-stripped
@@ -452,10 +521,11 @@ def find_text_rewrite_passes(stripped)
     lptr_alt = local_ptr_decls.empty? ? nil : local_ptr_decls.map { |v| Regexp.escape(v) }.join("|")
 
     # Disable unconditional depth-0 kills when preprocessor conditionals or
-    # goto jumps could bypass a reassignment.
+    # goto jumps could bypass a reassignment; with goto, also run the whole
+    # body to fixed point so backward jumps revisit earlier writes.
     raw_unit = raw_b.byteslice(range)
-    can_kill = !raw_unit.match?(/^[ \t]*#\s*(?:if|ifdef|ifndef|elif|else|endif)\b/) &&
-               !body.match?(/\bgoto\b/)
+    has_goto = body.match?(/\bgoto\b/)
+    can_kill = !raw_unit.match?(/^[ \t]*#\s*(?:if|ifdef|ifndef|elif|else|endif)\b/) && !has_goto
 
     live_buf = buf_params.dup
     live_ptr = []
@@ -463,33 +533,51 @@ def find_text_rewrite_passes(stripped)
     clean_segs = body_stmt_segments(body_clean)
     mutates = false
 
-    idx = 0
-    while idx < segs.size && !mutates
-      depth, stmt = segs[idx]
-      if depth == 0
-        stmt_clean = clean_segs[idx] ? clean_segs[idx][1] : stmt
-        update_stmt_aliases(stmt, 0, can_kill, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
-        mutates = true if stmt_mutates_buf?(stmt, stmt_clean, live_buf, live_ptr)
-        idx += 1
-      else
-        # Run contiguous nested block(s) to fixed point so loop backedges see
-        # aliases acquired later in the loop body.
-        blk_start = idx
-        idx += 1 while idx < segs.size && segs[idx][0] > 0
-        blk_end = idx
-        loop do
-          before_b = live_buf.size
-          before_p = live_ptr.size
-          (blk_start...blk_end).each do |j|
-            d_j, s_j = segs[j]
-            sc_j = clean_segs[j] ? clean_segs[j][1] : s_j
-            update_stmt_aliases(s_j, d_j, false, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
-            if stmt_mutates_buf?(s_j, sc_j, live_buf, live_ptr)
-              mutates = true
-              break
-            end
+    if has_goto
+      loop do
+        before_b = live_buf.size
+        before_p = live_ptr.size
+        segs.each_with_index do |(d_j, s_j), j|
+          sc_j = clean_segs[j] ? clean_segs[j][1] : s_j
+          if eval_stmt_segment(s_j, sc_j, d_j, false, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+            mutates = true
+            break
           end
-          break if mutates || (live_buf.size == before_b && live_ptr.size == before_p)
+        end
+        break if mutates || (live_buf.size == before_b && live_ptr.size == before_p)
+      end
+    else
+      idx = 0
+      while idx < segs.size && !mutates
+        depth, stmt = segs[idx]
+        if depth == 0
+          stmt_clean = clean_segs[idx] ? clean_segs[idx][1] : stmt
+          mutates = true if eval_stmt_segment(stmt, stmt_clean, 0, can_kill, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+          idx += 1
+        else
+          # Include an immediately preceding depth-0 `for`/`while` header and/or
+          # trailing `do { ... } while (...)` condition in the loop fixed point
+          # so header step expressions propagate aliases across iterations.
+          blk_start = idx
+          idx += 1 while idx < segs.size && segs[idx][0] > 0
+          blk_end = idx
+          cycle_start = (blk_start > 0 && segs[blk_start - 1][0] == 0 &&
+                         segs[blk_start - 1][1].match?(/\b(?:for|while)\s*\(/)) ? blk_start - 1 : blk_start
+          cycle_end = (blk_end < segs.size && segs[blk_end][0] == 0 &&
+                       segs[blk_end][1].match?(/\A\s*while\s*\(/)) ? blk_end + 1 : blk_end
+          loop do
+            before_b = live_buf.size
+            before_p = live_ptr.size
+            (cycle_start...cycle_end).each do |j|
+              d_j, s_j = segs[j]
+              sc_j = clean_segs[j] ? clean_segs[j][1] : s_j
+              if eval_stmt_segment(s_j, sc_j, d_j, false, lbuf_alt, lptr_alt, live_buf, live_ptr, fresh_copy_rx)
+                mutates = true
+                break
+              end
+            end
+            break if mutates || (live_buf.size == before_b && live_ptr.size == before_p)
+          end
         end
       end
     end

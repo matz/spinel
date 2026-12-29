@@ -3814,9 +3814,10 @@ static int range_lit_endless_x(Compiler *c, int recv, int inf) {
   const NodeTable *nt = c->nt;
   int rnode = range_lit_node(c, recv);
   int lo = rnode >= 0 ? nt_ref(nt, rnode, "left") : -1;
-  if (lo < 0 || nt_kind(nt, lo) == NK_NilNode) return 0;
+  if (lo < 0 || nt_kind(nt, lo) == NK_NilNode || infer_type(c, lo) == TY_NIL) return 0;
   int hi = nt_ref(nt, rnode, "right");
-  return hi < 0 || (inf && infer_end_is_float_inf(c, hi) && infer_type(c, nt_ref(nt, rnode, "left")) == TY_INT);
+  return hi < 0 || nt_kind(nt, hi) == NK_NilNode || infer_type(c, hi) == TY_NIL ||
+         (inf && infer_end_is_float_inf(c, hi) && infer_type(c, lo) == TY_INT);
 }
 int range_lit_beginless(Compiler *c, int recv) {
   int node = range_lit_node(c, recv);
@@ -3918,6 +3919,8 @@ static int range_each_is_external(Compiler *c, int id) {
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
               sp_streq(m, "lazy") || (sp_streq(m, "sum") && nt_ref(nt, n, "block") >= 0) ||
+              ((sp_streq(m, "slice_before") || sp_streq(m, "slice_after")) && nt_ref(nt, n, "block") < 0 &&
+               an_range_shape_may_be_open(c, nt_ref(nt, id, "receiver"))) ||
               /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
                  Enumerator an Array's blockless each answers does) */
               range_each_array_only(m))) return 1;
@@ -17075,6 +17078,9 @@ static int range_end_integer_d(Compiler *c, int n, RangeEndInts *in) {
 static int range_end_integer(Compiler *c, int n) {
   RangeEndInts in = { .n = 0 };
   return n < 0 || range_end_integer_d(c, n, &in);
+}
+int an_range_end_integer(Compiler *c, int n) {
+  return n >= 0 && range_end_integer(c, n);
 }
 
 /* The kind of an empty `[]`, or of a bare `Array.new`, which carries no

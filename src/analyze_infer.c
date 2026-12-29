@@ -17223,7 +17223,12 @@ static TyKind super_builtin_type(Compiler *c, int id, Scope *s, const char *unam
     return TY_POLY;
   case BSUP_SELF: return repr_self_boxed(c, (int)(s - c->scopes)) ? TY_POLY : ty_object(s->class_id);
   case BSUP_KERNEL_ROW: return bop_result(comp_super_kernel_row(c, s, uname, id), BOP_KERNEL);
-  case BSUP_NATIVE_CTOR: return TY_NIL;
+  case BSUP_NATIVE_CTOR: {
+    int root = c->classes[s->class_id].nsub_root - 1;
+    if (sp_streq(c->classes[root].name, "StringIO") && !repr_self_boxed(c, (int)(s - c->scopes)))
+      return ty_object(s->class_id);
+    return TY_NIL;
+  }
   /* Exception#initialize answers the exception (one of a reopening above runs that one's instead) */
   case BSUP_EXC_INIT:
     {

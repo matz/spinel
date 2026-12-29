@@ -21004,7 +21004,7 @@ static int interp_reopened_to_s_owners(Compiler *c, int *own) {
     int oc = comp_core_class(c, CORE_OBJECT);
     if (!own[k] && oc >= 0 && (interp_names[k] == CORE_REGEXP || interp_names[k] == CORE_RATIONAL || interp_names[k] == CORE_COMPLEX ||
                               interp_names[k] == CORE_PROC))
-      own[k] = root_guard_marked(c, "to_s") && root_guard_admits(c, oc, "to_s", core_class_name(interp_names[k]));
+      own[k] = root_guard_serves(c, oc, "to_s", core_class_name(interp_names[k]));
     any |= own[k];
   }
   return any;
@@ -45277,6 +45277,7 @@ typedef struct {
   const char *name;
   const char *bname;
   const char *wo_cls;
+  int wo_more;   /* wo_arm takes, beside wo_cls, the classes from this index of enum_owner_classes on that have no method of the name (bec_wo_class); -1 for none */
   const char *gn;
   const char *qn;
   const int *av;
@@ -45419,6 +45420,7 @@ static int bec_prepare_call(Compiler *c, NodeTable *nt, int id, BecSite *s, int 
   s->bname = NULL;
   s->wo_arm = 0;
   s->wo_cls = "Enumerator";
+  s->wo_more = -1;
   /* Restore an unrenamed Enumerable alias once the receiver types to one with Enumerable
      (excluding TY_POLY and TY_IO, which may hold a Rational or File::Stat at run time). */
   if (nt_int(nt, id, "enum_scalar_unrenamed", 0)) {
@@ -45658,6 +45660,29 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
   return 1;
 }
 
+/* The next builtin class, from index *k of enum_owner_classes on, a boxed value of which runs a reopened Enumerable's
+   method nm where another of them has its own (Hash for `first`, which Array and Range have): neither the class nor a
+   reopening of it has the name. NULL past the last. */
+static const char *bec_wo_class(Compiler *c, int id, const char *nm, int blk, int *k) {
+  static const int core[] = { CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_ENUMERATOR };
+  for (; enum_owner_classes[*k]; ++*k) {
+    const char *cls = enum_owner_classes[*k];
+    if (enum_class_owns(cls, nm, blk) || an_builtin_reopen_owner(c, id, core[*k], nm) >= 0 || enum_reopen_alias_owns(c, id, core[*k])) continue;
+    if (core[*k] == CORE_ENUMERATOR && builtin_method_known("Enumerator::Lazy", nm)) continue;   /* (a Lazy is one too) */
+    ++*k;
+    return cls;
+  }
+  return NULL;
+}
+/* wo_arm's test of the receiver in rn */
+static int bec_wo_pred(Compiler *c, int id, const char *rn, const BecSite *s, const int *defcls, const int *exact) {
+  int pred = enum_array_not_own(c, rn, s->wo_cls, defcls, exact, s->wo_nd);
+  int k = s->wo_more;
+  for (const char *cls; pred >= 0 && k >= 0 && (cls = bec_wo_class(c, id, s->qn, s->blk >= 0, &k)); )
+    pred = bec_or_pred((NodeTable *)c->nt, pred, enum_array_not_own(c, rn, cls, defcls, exact, s->wo_nd));
+  return pred;
+}
+
 /* Select the target Enumerable copy, optional builtin `own_arm` copy, and check arity. */
 static int bec_select_copy(Compiler *c, NodeTable *nt, int id, BecSite *s, int *changed) {
   int copy = (int)nt_int(nt, id, "enum_copy", -1);
@@ -45683,8 +45708,17 @@ static int bec_select_copy(Compiler *c, NodeTable *nt, int id, BecSite *s, int *
         call_target(c, id, -1, nt_str(nt, own_copy, "name"), CT_TOP, NULL) >= 0)
       s->own_arm = 1;
     if ((own_copy < 0 || own_copy >= nt->count) && bi_enum_receivers_answer(oq) &&
-        (own_any || !an_enum_prog_method(c, oq)))
-      return 0;
+        (own_any || !an_enum_prog_method(c, oq))) {
+      /* (a Hash's `first` is the reopening's where Array and Range have their own: the call stays as written for all
+         but the classes with none, once the reopening has run) */
+      int k = 0;
+      const char *cls = own_any && !s->wo_arm && !s->cls_arm && nt_int(nt, id, "enum_reopen_ran", 0) == 1 && an_enum_reopen_ran(c, id)
+                      ? bec_wo_class(c, id, oq, has_blk, &k) : NULL;
+      if (!cls) return 0;
+      s->wo_arm = 1;
+      s->wo_cls = cls;
+      s->wo_more = k;
+    }
   }
   const char *gn = nt_str(nt, copy, "name");
   if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) return 0;
@@ -45740,7 +45774,7 @@ static void bec_collect_poly_arms(Compiler *c, const NodeTable *nt, int id, BecS
   const char *iwa = nt_str(nt, s->copy, "enum_walk_as");
   int is_str_idx = iwa && is_string_index(iwa);
   const EnumArmClasses *may = cplan_pinned(c, id) || is_str_idx ? NULL : enum_arm_classes(c, arms, s->qn, s->an);
-  const int root_behind = !s->cls_arm && !nt_safe_nav(nt, id);
+  const int root_behind = !s->cls_arm && (!nt_safe_nav(nt, id) || s->wo_more >= 0);
   for (int k = -1, kq = 0;;) {
     if (!may) k++;
     else {
@@ -45844,7 +45878,7 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
   int own_only = s->own_arm && s->ndef == 0 && !s->safe_nav && !s->range_arm;
   if (own_only) pred = enum_owner_chain(c, rn, s->qn, s->blk >= 0);
   else if (!s->safe_nav) pred = s->range_arm ? enum_is_a_named(c, rn, "Range")
-                              : s->wo_arm ? enum_array_not_own(c, rn, s->wo_cls, defcls, exact, s->wo_nd)
+                              : s->wo_arm ? bec_wo_pred(c, id, rn, s, defcls, exact)
                               : s->os_arm ? enum_is_a_named(c, rn, "OpenStruct")
                               : s->cls_arm ? enum_is_a_named(c, rn, "Module")
                               : enum_is_a_chain(c, rn, defcls, exact, s->ndef);
@@ -45867,7 +45901,7 @@ static int bec_wrap_dispatch(Compiler *c, NodeTable *nt, int id, const BecSite *
     int ces = nt_new_node(nt, "StatementsNode");
     int celse = nt_new_node(nt, "ElseNode");
     if (nil_n < 0 || ifc < 0 || cts < 0 || ces < 0 || celse < 0) return -1;
-    int cpred = s->wo_arm ? enum_array_not_own(c, rn, s->wo_cls, defcls, exact, s->wo_nd)
+    int cpred = s->wo_arm ? bec_wo_pred(c, id, rn, s, defcls, exact)
                           : enum_is_a_chain(c, rn, defcls, exact, s->ndef);
     if (cpred < 0) return -1;
     nt_node_set_str(nt, own, "name", s->qn);
@@ -75852,12 +75886,12 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
       char osig[1024];
       if (!mo_params_sig(nt, odef, osig, sizeof osig)) continue;
       /* the overrides */
-      int ovr[32], ovc[32]; const char *ocls[32]; int no = 0, bad = 0;
+      int ovr[32], ovc[32]; const char *ocls[32]; int no = 0, bad = 0, left = 0;
       int lo = 0, hi = x.novr;
       while (lo < hi) { int mid = lo + (hi - lo) / 2; if (strcmp(x.ovr[mid].name, mname) < 0) lo = mid + 1; else hi = mid; }
       for (int e = lo; e < x.novr && sp_streq(x.ovr[e].name, mname); e++) {
         const MoOvr *o = &x.ovr[e];
-        if (sp_streq(o->g, "Proc") && mo_proc_aliases_builtin(nt, n0)) continue;
+        if (sp_streq(o->g, "Proc") && mo_proc_aliases_builtin(nt, n0)) { left = 1; continue; }
         if (mo_dispatch_arm(o->g) && !mo_vis_changed(&x, o->cn, mname)) continue;
         char sig[1024];
         if (!mo_params_sig(nt, o->def, sig, sizeof sig) || strcmp(sig, osig) != 0 ||
@@ -75866,6 +75900,17 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
       }
       if (bad || no == 0) continue;
       nt_node_set_int(nt, odef, "fold_own", 1);   /* (cplan_root_split0) */
+      /* the classes whose def it holds, for the split default to send their values here (root_guard_classes) */
+      if (!left) {
+        char held[256];
+        size_t o = 0;
+        for (int q = 0; q < no; q++) {
+          int dup = 0;
+          for (int r = 0; r < q; r++) if (sp_streq(ocls[r], ocls[q])) dup = 1;
+          if (!dup) o += (size_t)snprintf(held + o, sizeof held - o, "%s%s", o ? "," : "", ocls[q]);
+        }
+        nt_node_set_str(nt, odef, "fold_classes", held);
+      }
       mo_fold_defaults(c, nt, odef, ovr, ocls, no);
       /* if is_a?(A) then A's body elsif ... else Object's body end */
       int obody = nt_ref(nt, odef, "body");

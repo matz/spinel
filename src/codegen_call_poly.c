@@ -3357,7 +3357,7 @@ struct RootKinds {
   int mi, nahead, nclasses, ntab, odd_root;
   unsigned cis, shape, tags, may_tags;
   unsigned long long kinds, may_kinds;
-  unsigned need;   /* the classes a value of the unsure kinds may be of: a bit for each guard class, then each one ahead */
+  unsigned long long need;   /* the classes a value of the unsure kinds may be of: a bit for each guard class, then each one ahead */
 };
 static size_t g_root_body = 0;   /* the length of the last root method's call emit_poly_root_default wrote */
 static const char *rk_leaf(const char *n) { return strncmp(n, "Thread::", 8) ? n : n + 8; }
@@ -3377,6 +3377,7 @@ static const char *rk_above(Compiler *c, int k) {
 /* 1: a value of builtin class n takes the root method; 0: the builtin's; -1: one of a class below n may differ */
 static int rk_takes_root(Compiler *c, const char *n, int below, const char *const *guard, int ng,
                          const char *const *ahead, const int *ahead_ci, int nahead) {
+  if (sp_streq(n, "BasicObject")) return 0;
   for (int i = 0; i < ng; i++) if (rk_is_a(n, guard[i])) return 1;
   for (int i = 0; i < nahead; i++) if (ahead_ci[i] < 0 && rk_is_a(n, ahead[i])) return 0;
   for (int i = 0; i < nahead; i++) {
@@ -3385,11 +3386,11 @@ static int rk_takes_root(Compiler *c, const char *n, int below, const char *cons
   return 1;
 }
 /* the bits of RootKinds.need for a value of class n, or of one below it */
-static unsigned rk_need(const char *n, const char *const *guard, int ng, const char *const *ahead, const int *ahead_ci, int nahead) {
-  unsigned m = 0;
+static unsigned long long rk_need(const char *n, const char *const *guard, int ng, const char *const *ahead, const int *ahead_ci, int nahead) {
+  unsigned long long m = 0;
   for (int i = 0; n && i < ng + nahead; i++) {
     const char *a = i < ng ? guard[i] : ahead[i - ng];
-    if ((i >= ng && ahead_ci[i - ng] >= 0) || rk_is_a(n, a) || rk_is_a(a, n)) m |= 1u << i;
+    if ((i >= ng && ahead_ci[i - ng] >= 0) || rk_is_a(n, a) || rk_is_a(a, n)) m |= 1ull << i;
   }
   return m;
 }
@@ -3438,6 +3439,7 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
   e->may_kinds = 0;
   for (size_t i = 0; i < sizeof K / sizeof K[0]; i++) {
     int r = rk_takes_root(c, K[i].cls, K[i].below, guard, ng, ahead, ahead_ci, nahead);
+    if (K[i].id == 51 && (sp_streq(name, "to_s") || sp_streq(name, "inspect"))) r = 0;   /* (ARGF's own, which no table lists) */
     if (K[i].also && rk_takes_root(c, K[i].also, 0, guard, ng, ahead, ahead_ci, nahead) != r) r = -1;
     if (r < 0) {
       e->may_kinds |= 1ULL << K[i].id;
@@ -3474,7 +3476,7 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
   e->odd_root = n[1] < n[0];
   if (n[e->odd_root] > 8) {
     e->may_tags |= 1u << 5;
-    e->need = ~0u;
+    e->need = ~0ull;
   }
   else {
     if (!e->odd_root) e->tags |= 1u << 5;
@@ -3507,6 +3509,20 @@ static void emit_root_kind_test(const struct RootKinds *e, const char *v, const 
   }
   if (e->may_tags || e->may_kinds)
     buf_printf(b, " || (sp_poly_kind_in(%s, 0x%xu, 0x%llxull) && (%s))", v, e->may_tags, e->may_kinds, full);
+}
+
+/* See codegen_internal.h. */
+int emit_root_builtin_test(Compiler *c, const char *name, int mi, const char *v, Buf *b) {
+  const char *ahead[CPLAN_ROOT_AHEAD];
+  int ci[CPLAN_ROOT_AHEAD], n = cplan_root_rows(c, name, ahead, CPLAN_ROOT_AHEAD);
+  if (n < 0) return 0;
+  for (int i = 0; i < n; i++) ci[i] = -1;
+  /* (a method that holds a builtin class's def as a branch, Rational's to_s, is that class's too) */
+  const char *guard[8];
+  int ng = root_guard_classes(c, name, guard);
+  const struct RootKinds *e = root_kinds_at(c, name, mi, guard, ng, ahead, ci, n);
+  buf_printf(b, "sp_poly_kind_in(%s, 0x%xu, 0x%llxull)", v, e->tags & ~(1u << 5), e->kinds);
+  return 1;
 }
 
 /* The root default of a boxed receiver's dispatch with arguments, as the
@@ -3542,7 +3558,7 @@ int emit_poly_root_default(Compiler *c, int id, int recv, const char *name, int 
   const char *guard[8];
   int ng = nahead ? root_guard_classes(c, name, guard) : 0;
   const struct RootKinds *rk = nahead && !argc ? root_kinds_at(c, name, mi, guard, ng, ahead, ahead_ci, nahead) : NULL;
-  unsigned need = rk ? rk->need : ~0u;
+  unsigned long long need = rk ? rk->need : ~0ull;
   Buf full = {0};
   int na = 0;
   for (int i = 0; i < ng; i++) {

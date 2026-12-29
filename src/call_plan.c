@@ -425,7 +425,7 @@ int cplan_builtin_overridden(Compiler *c, const char *cls, const char *name) {
     ClassInfo *ci = &c->classes[p[i].cls];
     if (ci->name && sp_streq(ci->name, cls)) return 1;
     /* a guard class's reopening moved onto Object (desugar_builtin_reopen_methods) stands for the class's own */
-    if (p[i].cls == comp_core_class(c, CORE_OBJECT) && root_guard_marked(c, name) && root_guard_admits(c, p[i].cls, name, cls)) return 1;
+    if (p[i].cls == comp_core_class(c, CORE_OBJECT) && root_guard_serves(c, p[i].cls, name, cls)) return 1;
     if (comp_class_is_module(c, ci) && cplan_module_put_ahead(c, p[i].cls)) return 1;
   }
   return 0;
@@ -1726,8 +1726,7 @@ static void cplan_root_reopen(Compiler *c, int call, const char *name, const cha
   /* (a call made of a yield or a `&x` runs the Proc, whatever `call` the program gives Proc) */
   if (call >= 0 && cls && sp_streq(cls, "Proc") && is_call_or_yield(name) && !nt_int(c->nt, call, "wr_call", 0)) return;
   /* (a guard class's own method, moved onto Object by desugar_builtin_reopen_methods, answers ahead of the builtin's) */
-  int guard_own = cls && root == CORE_OBJECT && comp_core_class(c, root) >= 0 && root_guard_marked(c, name) &&
-                  root_guard_admits(c, comp_core_class(c, root), name, cls);
+  int guard_own = cls && root == CORE_OBJECT && comp_core_class(c, root) >= 0 && root_guard_serves(c, comp_core_class(c, root), name, cls);
   if (!cls || (!guard_own && builtin_answers_ahead_of(cls, name, core_class_name(root)))) return;
   /* A call in a closure the record does not place has no place in the
      load: before the program's def it reaches the builtin's method, which
@@ -2079,6 +2078,16 @@ void cplan_root_ahead_free(Compiler *c) {
 int cplan_builtin_row_ahead(Compiler *c, int id, const char *name) {
   return cplan_root_ahead(c, id, name)->nbi > 0;
 }
+static int name_is_object_predicate1(const char *n) {
+  return sp_streq(n, "equal?") || sp_streq(n, "eql?") || sp_streq(n, "is_a?") || sp_streq(n, "kind_of?") || sp_streq(n, "instance_of?");
+}
+/* See call_plan.h. */
+int cplan_root_rows(Compiler *c, const char *name, const char **ahead, int cap) {
+  const struct RootAhead *e = cplan_root_ahead(c, -1, name);
+  if (e->nbi > cap) return -1;
+  for (int i = 0; i < e->nbi; i++) ahead[i] = e->bi[i];
+  return e->nbi;
+}
 /* See call_plan.h. */
 int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, int cap, int *nahead) {
   const NodeTable *nt = c->nt;
@@ -2096,10 +2105,9 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   /* (a top-level def is in no class's method table: allow it as root default when open and cell-free) */
   if (p.mi < 0 || p.vis_cell || !cplan_root_reopen_call(c, id, &p)) return -1;
   const struct RootAhead *e = cplan_root_ahead(c, id, name);
-  /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
-  if (e->blank) return -1;
   /* (a guard class's method of a name every Object has, `class Rational; def to_s`: any other value has the builtin's) */
   if (is_object_method_name(name) && root_guard_marked(c, name) && !root_name_both(c, name)) {
+    if (e->blank) return -1;
     if (ahead_ci) ahead_ci[0] = -1;
     ahead[(*nahead)++] = obj;
     return p.mi;
@@ -2127,7 +2135,21 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   /* (a name nothing answers ahead of Object's own method is the dispatch's own default's: the builtin trial lands on it;
      a top-level def has no Object class method, so it still takes the root default) */
   /* (a writer, `o.name = v`, has no builtin trial to land on: the root default takes it) */
-  if (!*nahead && !e->any_below && c->scopes[p.mi].class_id >= 0 && !name_is_plain_setter(name)) return -1;
+  /* (nor has a predicate of every object's: its default is the builtin's answer, with no trial of Object's method) */
+  if (!*nahead && !e->any_below && c->scopes[p.mi].class_id >= 0 && !name_is_plain_setter(name) &&
+      !(argc == 1 && name_is_object_predicate1(name))) return -1;
+  if (!e->blank) return p.mi;
+  /* (a blank slate's instance reaches no Object method: its raise is the dispatch's, or the builtin default's that the
+     listed classes go on to) */
+  if (!*nahead && !(argc == 1 && name_is_object_predicate1(name))) return -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_is_blank_slate(c, k)) continue;
+    if (cplan_class_kernel(c, k) != KERN_LACKS && cplan_kernel_def(c, name)) return -1;   /* (Kernel's method may be one of its own) */
+    if (c->classes[k].parent >= 0 && class_is_blank_slate(c, c->classes[k].parent)) continue;
+    if (*nahead >= cap) return -1;
+    if (ahead_ci) ahead_ci[*nahead] = k;
+    ahead[(*nahead)++] = c->classes[k].name;
+  }
   return p.mi;
 }
 
@@ -2138,8 +2160,11 @@ int cplan_root_split0(Compiler *c, int id, TyKind ret) {
   if (!name || sp_streq(name, "freeze")) return 0;
   int mi = cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
   /* (a method that holds a builtin class's def of the name as a branch, Rational's to_i, answers that class's values too) */
-  if (mi >= 0 && root_name_both(c, name) && ((c->guard_names && sp_strset_has((const SpStrSet *)c->guard_names, name)) || nt_int(c->nt, c->scopes[mi].def_node, "fold_own", 0)))
-    return 0;
+  if (mi >= 0 && root_name_both(c, name) && ((c->guard_names && sp_strset_has((const SpStrSet *)c->guard_names, name)) || nt_int(c->nt, c->scopes[mi].def_node, "fold_own", 0))) {
+    /* (the default sends the values of the classes it holds there, where it knows them all) */
+    const char *held[8];
+    if (!root_guard_classes(c, name, held)) return 0;
+  }
   /* (a method that yields, or one with no value for a typed slot, stays with the plain default) */
   return mi >= 0 && nahead > 0 && !c->scopes[mi].yields && (ret == TY_POLY || !method_is_void(&c->scopes[mi]));
 }
@@ -5464,7 +5489,7 @@ int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name) {
   int own = comp_core_class(c, core_of_type(rt));
   if (own >= 0 && call_target(c, id, own, name, CT_OWN, NULL) >= 0) return 0;
   if (numeric_behind_object_fold(c, name, rt == TY_RATIONAL)) return 0;
-  if (nc < 0 || (oc >= 0 && root_guard_marked(c, name) && root_guard_admits(c, oc, name, cls))) return 0;
+  if (nc < 0 || (oc >= 0 && root_guard_serves(c, oc, name, cls))) return 0;
   if (core_method_vis("Numeric", name, 1, NULL) > 0 && core_method_vis(cls, name, 1, NULL) == 0) return 0;
   if (numeric_builtin_ahead(c, name)) return 0;
   return !cplan_call_enforces_vis(c, id) || cplan_method_vis(c, id, nc, name, 0, NULL) == SP_VIS_PUBLIC;
@@ -12778,12 +12803,41 @@ int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls) {
 int root_guard_classes(Compiler *c, const char *qm, const char **out) {
   static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
   int n = 0, oc = comp_core_class(c, CORE_OBJECT);
+  /* (Object's own def, which took those classes' as branches: desugar_object_method_builtin_overrides) */
+  int mi = oc >= 0 ? call_target(c, -1, oc, qm, CT_OWN, NULL) : -1;
+  const char *held = mi >= 0 ? nt_str(c->nt, c->scopes[mi].def_node, "fold_classes") : NULL;
+  if (held) {
+    static const char *const H[] = { "Hash", "Array", "TrueClass", "FalseClass", "Time", "Range",
+      "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", "Exception", NULL };   /* (mo_override_class's) */
+    for (const char *e = held; *e;) {
+      size_t l = strcspn(e, ",");
+      for (int g = 0; H[g]; g++) {
+        if (strlen(H[g]) != l || strncmp(H[g], e, l)) continue;
+        if (n >= 8) return 0;
+        out[n++] = H[g];
+      }
+      e += l + (e[l] == ',');
+    }
+    return n;
+  }
   if (!root_guard_marked(c, qm) || root_name_both(c, qm)) return 0;
   for (int g = 0; G[g]; g++) if (root_guard_admits(c, oc, qm, G[g])) out[n++] = G[g];
   return n;
 }
 /* See call_plan.h. */
 int root_name_both(Compiler *c, const char *qm) { return c->both_names && sp_strset_has((const SpStrSet *)c->both_names, qm); }
+int root_guard_serves(Compiler *c, int oc, const char *qm, const char *cls) {
+  if (root_guard_marked(c, qm) && root_guard_admits(c, oc, qm, cls)) return 1;
+  /* (the other classes whose defs it may hold, Range, Hash, have rows of their own) */
+  static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
+  int g = 0;
+  while (G[g] && !sp_streq(G[g], cls)) g++;
+  if (!G[g]) return 0;
+  const char *held[8];
+  int n = root_name_both(c, qm) ? root_guard_classes(c, qm, held) : 0;
+  for (int i = 0; i < n; i++) if (sp_streq(held[i], cls)) return 1;
+  return 0;
+}
 /* Is the method qm that program class cid's chain reaches Object's, moved from a guard class's reopening, so that an
    instance of cid is not one of its receivers? */
 int root_guard_hides(Compiler *c, int cid, const char *qm) {
@@ -28808,7 +28862,7 @@ static int numeric_object_key(Compiler *c, int numeric, int mi, const char *cls,
     if (p[i].mi < 0 && p[i].rdcls < 0) continue;
     const char *cn = c->classes[p[i].cls].name;
     if ((cn && sp_streq(cn, cls)) ||
-        (p[i].cls == obj && root_guard_marked(c, name) && root_guard_admits(c, obj, name, cls))) return -1;
+        (p[i].cls == obj && root_guard_serves(c, obj, name, cls))) return -1;
   }
   return numeric;
 }
@@ -29244,7 +29298,7 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
      first(n), delete, dig, values_at and merge, and a push's, but a Queue's timed one */
   if (cplan_poly_has_family(p, PB_ND_AREF2) || cplan_poly_has_family(p, PB_ND_AREF) ||
       cplan_poly_has_family(p, PB_ND_FIRSTN) || cplan_poly_has_family(p, PB_ND_KEYS) ||
-      cplan_poly_has_family(p, PB_ND_MERGE) || (ps.push && !q_timed))
+      cplan_poly_has_family(p, PB_ND_MERGE) || cplan_poly_has_family(p, PB_PRED_N) || (ps.push && !q_timed))
     (void)cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
   if (cplan_poly_has_family(p, PB_ND_GENERIC) && !root_whole && !cplan_poly_has_family(p, PB_ND_REPLACE) &&
       !cplan_poly_has_family(p, PB_ND_UPTO) &&

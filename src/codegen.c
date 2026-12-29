@@ -19524,12 +19524,19 @@ int obj_root_display_scope(Compiler *c, int site, int k, int inspect) {
   if (k >= 0 && builtin_id_below_object_answers(class_builtin_parent(c, k), inspect ? "inspect" : "to_s")) return -1;
   return obj_root_display_reached(c, site, k, inspect);
 }
+static int obj_own_display_scope(Compiler *c, int site, int inspect);
 /* See codegen_internal.h. */
 int obj_root_display_reached(Compiler *c, int site, int k, int inspect) {
-  int oc = comp_core_class(c, CORE_OBJECT);
-  if (oc < 0 || k == oc || k < 0 || comp_ty_value_obj(c, ty_object(k))) return -1;
+  if (k < 0 || k == comp_core_class(c, CORE_OBJECT) || comp_ty_value_obj(c, ty_object(k))) return -1;
+  if (class_is_blank_slate(c, k) && cplan_class_kernel(c, k) == KERN_LACKS) return -1;   /* (no Object below it) */
   int def = -1;
   if (display_method_scope(c, site, k, inspect, &def) >= 0) return -1;
+  return obj_own_display_scope(c, site, inspect);
+}
+/* The to_s or inspect of a reopened Object, which takes its self boxed, or -1 */
+static int obj_own_display_scope(Compiler *c, int site, int inspect) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0) return -1;
   MethodLookup ml = { .def_class = -1 };
   int om = call_target(c, site, oc, inspect ? "inspect" : "to_s", 0, &ml);
   return om >= 0 && c->scopes[om].class_id == oc && !c->scopes[om].yields && c->scopes[om].nparams == 0 &&
@@ -19540,9 +19547,13 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
   for (int inspect = 0; inspect < 2; inspect++) {
     buf_printf(b, "  if (inspect == %d) switch (k) {\n", inspect);
     for (int k = 0; k < c->nclasses; k++) {
-      if (!class_has_obj_arm(c, k) || c->classes[k].is_native_class) continue;
+      if (!class_has_obj_arm(c, k)) continue;
+      /* (a native class takes Object's where it binds none) */
+      if (c->classes[k].is_native_class &&
+          (!c->classes[k].c_struct || comp_native_method_find(c, k, inspect ? "inspect" : "to_s", 0, 0) >= 0)) continue;
       int def = -1;
       int mi = display_method_scope(c, -1, k, inspect, &def);
+      if (mi >= 0 && c->classes[k].is_native_class) continue;
       char self[480];
       /* (none on the class's chain: a reopened Object's, which CRuby's lookup
          reaches ahead of Kernel's, on the boxed object, as a call of it
@@ -22790,10 +22801,14 @@ static void emit_super_class_predicate(Compiler *c, int id, Scope *s, BsuperArm 
   if (ga == -1) emit_super_blockarg_effect(c, id, &rb);
   buf_printf(&rb, "if (_t%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", \"class or module required\"); ", tk);
   Buf ob = {0};
-  if (c->classes[s->class_id].is_value_type) buf_printf(&ob, "%d", s->class_id);
+  int boxed = repr_self_boxed(c, (int)(s - c->scopes));   /* (Object's, whose self is any value) */
+  if (boxed) emit_reopen_self_boxed(c, s, &ob);
+  else if (c->classes[s->class_id].is_value_type) buf_printf(&ob, "%d", s->class_id);
   else if (cplan_rt_family(c, s->class_id)) emit_obj_class_id(c, s->class_id, g_cg.self.self, &ob);
   else buf_printf(&ob, "%s->cls_id", g_cg.self.self);
-  if (barm == BSUP_INSTANCE_OF)
+  if (boxed && barm == BSUP_INSTANCE_OF) buf_printf(&rb, "(sp_bool)sp_poly_is_a_dyn(%s, _t%d, 1); })", ob.p, tk);
+  else if (boxed) buf_printf(&rb, "(sp_bool)sp_poly_is_a(%s, sp_unbox_class(_t%d)); })", ob.p, tk);
+  else if (barm == BSUP_INSTANCE_OF)
     buf_printf(&rb, "(sp_bool)(sp_unbox_class(_t%d).cls_id == %s); })", tk, ob.p);
   else
     buf_printf(&rb, "(sp_bool)sp_class_le((sp_Class){%s}, sp_unbox_class(_t%d)); })", ob.p, tk);
@@ -26308,6 +26323,7 @@ static int emit_bt_loc_frame(Compiler *c, Buf *b) {
   }
   return 0;
 }
+static int builtin_display_hooked(Compiler *c);
 
 typedef struct {
   int builtin_cmp_reopens;
@@ -26357,7 +26373,7 @@ static TuInitFlags tu_init_flags_build(Compiler *c) {
   f.arr_inspect         = cplan_builtin_inspect_hook(c, CORE_ARRAY) >= 0;
   f.str_inspect         = cplan_builtin_inspect_hook(c, CORE_STRING) >= 0;
   f.hash_inspect        = cplan_builtin_inspect_hook(c, CORE_HASH) >= 0;
-  f.builtin_display     = builtin_display_any(c);
+  f.builtin_display     = builtin_display_hooked(c);
   f.dsend_table         = dsend_table_used(c);
   f.any_computed_ivar   = comp_any_computed_ivar_set(c);
   return f;
@@ -33497,13 +33513,23 @@ static const struct { const char *cls; const char *test; const char *self; int t
   { "Proc", "v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY)", "v", 0, 1 },
   { NULL, NULL, NULL, 0, 0 },
 };
+/* The to_s or inspect of a reopened Object, for the values of the builtin classes that have none of their own (an
+   Object.new, a Mutex, an Enumerator's to_s), or -1 */
+static int root_display_mi(Compiler *c, int inspect) {
+  const char *nm = inspect ? "inspect" : "to_s";
+  if (comp_core_class(c, CORE_OBJECT) < 0 || (root_guard_marked(c, nm) && !root_name_both(c, nm))) return -1;
+  mtab_enter(c);
+  int mi = obj_own_display_scope(c, -1, inspect);
+  mtab_leave(c);
+  return mi;
+}
 static int builtin_display_mi(Compiler *c, int row, int inspect) {
   if (inspect && builtin_display_rows[row].to_s_only) return -1;
   const char *cls = builtin_display_rows[row].cls, *nm = inspect ? "inspect" : "to_s";
   if (builtin_display_rows[row].guarded) {
     /* Object's method, where its guard admits the class */
     int oc = comp_builtin_class_named(c, "Object");
-    if (oc < 0 || !root_guard_marked(c, nm) || !root_guard_admits(c, oc, nm, cls)) return -1;
+    if (oc < 0 || !root_guard_serves(c, oc, nm, cls)) return -1;
     mtab_enter(c);
     int mi = call_target(c, -1, oc, nm, CT_METHODS | CT_SHARED, NULL);
     mtab_leave(c);
@@ -33541,8 +33567,11 @@ int builtin_display_any(Compiler *c) {
   cg->bi_disp_val = val;
   return val;
 }
+static int builtin_display_hooked(Compiler *c) {
+  return builtin_display_any(c) || root_display_mi(c, 0) >= 0 || root_display_mi(c, 1) >= 0;
+}
 static void emit_builtin_display_hook(Compiler *c, Buf *b) {
-  if (!builtin_display_any(c)) return;
+  if (!builtin_display_hooked(c)) return;
   buf_puts(b, "static sp_RbVal sp_builtin_display(sp_RbVal v, int inspect, int *found){\n  *found = 1;\n");
   for (int inspect = 0; inspect < 2; inspect++) {
     buf_printf(b, "  if (inspect == %d) {\n", inspect);
@@ -33556,6 +33585,15 @@ static void emit_builtin_display_hook(Compiler *c, Buf *b) {
       emit_zero_arg_boxed_call(c, mi, self, b);
       buf_printf(b, "%s;\n", ppu_close(c));
     }
+    int root = root_display_mi(c, inspect);
+    Buf t = {0};
+    if (root >= 0 && emit_root_builtin_test(c, inspect ? "inspect" : "to_s", root, "v", &t)) {
+      /* (main has its own) */
+      buf_printf(b, "    if (%s && v.v.p != sp_main_obj) return %s", t.p, ppu_open(c));
+      emit_zero_arg_boxed_call(c, root, "v", b);
+      buf_printf(b, "%s;\n", ppu_close(c));
+    }
+    free(t.p);
     buf_puts(b, "  }\n");
   }
   buf_puts(b, "  *found = 0; return sp_box_nil();\n}\n");

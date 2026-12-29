@@ -68013,6 +68013,8 @@ static int cmethod_chain_has_record_cmethod(Compiler *c, int k, const char *nm) 
    calling the hook. A pinned target belongs to the original name. */
 static void mm_retarget_class_call(Compiler *c, NodeTable *nt, int id, int args, int mark) {
   const char *nm = nt_str(nt, id, "name");
+  /* (a hook's super names a bare call as CRuby does: "undefined local variable or method") */
+  int vcall = args < 0 && nt_ref(nt, id, "receiver") < 0 && nt_int(nt, id, "vcall", 0);
   int sym = fwd_new_node_like(nt, id, "SymbolNode");
   nt_node_set_str(nt, sym, "value", nm);
   comp_sym_intern(c, nm);
@@ -68022,7 +68024,7 @@ static void mm_retarget_class_call(Compiler *c, NodeTable *nt, int id, int args,
   nt_node_set_str(nt, id, "written_name", nm);
   nt_node_set_str(nt, id, "name", "method_missing");
   nt_set_ignore_visibility(nt, id, 1);
-  mm_why_mark(nt, id, MM_WHY_NONE);
+  mm_why_mark(nt, id, vcall ? MM_WHY_VCALL : MM_WHY_NONE);
   nt_pass_flag_set(nt, id, NT_PF_MM_SPLIT);
   comp_stamp_nodes_from(c, mark, id);
 }
@@ -68153,14 +68155,62 @@ static int mm_cside_hook_sure(Compiler *c, int k, const char *nm) {
   }
   return 1;
 }
+/* Does the hook's def d stand in the same class body as the def of the method that id is in, with nothing but defs
+   between the two? No call can come between them, so it is as good as defined first. */
+static int mm_defs_side_by_side(const NodeTable *nt, const int *parent, int def, int d) {
+  int list = def >= 0 ? parent[def] : -1, n = 0, in = 0;
+  if (list < 0 || parent[d] != list || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  const int *st = nt_arr(nt, list, "body", &n);
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, st[i]) != NK_DefNode) { if (in) return 0; continue; }
+    if (st[i] == def || st[i] == d) { if (in) return 1; in = 1; }
+  }
+  return 0;
+}
+/* Is id, a call on self in a class method of class k, one that k's method_missing takes: a name no method of Object's,
+   Kernel's or Module's has, nor a class method of a class below k (self may be that class), and a hook that is there
+   from the first time the method can run? */
+static int mm_cmethod_hook_call(Compiler *c, int id, int k, const char *nm, const int *parent) {
+  const NodeTable *nt = c->nt;
+  const Scope *cm = NULL;
+  if (k == c->toplevel_class || cplan_site_self_class(c, id, &cm) != k || !cm || !cm->is_cmethod) return 0;
+  /* (a block an instance_eval or instance_exec may run has another self: self_class_body's test) */
+  if (!c->ie_map.cls || id >= c->ie_map.cap || ie_class_of(c, id) != -1 || ie_rebound_node(c, id) || ie_nonobj_node(c, id) ||
+      ie_pending_node(c, id)) return 0;
+  /* (nor a call of the compiler's own) */
+  if (bop_kernel_internal(nm) || is_codegen_intrinsic_name(nm) || (id >= c->parsed_nodes && strncmp(nm, "__", 2) == 0)) return 0;
+  const char *own = NULL;
+  if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || builtin_object_method_known(nm) || is_kernel_module_function(nm) ||
+      core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own))
+    return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = 0; i < nd; i++)
+    if (ds[i] != k && (call_target(c, id, ds[i], nm, CT_CMETHOD, NULL) >= 0 || cmethod_chain_has_accessor(c, ds[i], nm))) return 0;
+  int mi = call_target(c, id, k, "method_missing", CT_CMETHOD, NULL);
+  int d = mi >= 0 ? c->scopes[mi].def_node : -1;
+  if (d < 0 || nt_kind(nt, d) != NK_DefNode || mm_hook_may_go(nt, 0)) return 0;
+  /* (a subclass's copy of the method, too: a hook that is there where the method was written answers until the
+     subclass's own replaces it, as any override does) */
+  LoadPoint from = elab_point_from(c, cm->def_node);
+  for (int q = k, hops = 0; q >= 0 && q < c->nclasses && hops < 64; q = c->classes[q].parent, hops++) {
+    int qi = call_target(c, id, q, "method_missing", CT_CMETHOD, NULL);
+    int qd = qi >= 0 ? c->scopes[qi].def_node : -1;
+    if (qd < 0) return 0;
+    if (mm_defs_side_by_side(nt, parent, cm->def_node, qd)) return 1;
+    if (from.region >= 0 && elab_method_at(c, q, "method_missing", 1, from, NULL) == ELAB_YES) return 1;
+  }
+  return 0;
+}
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
   int pubsend = nt_vis_enforce(nt, id);
   int outside = (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || pubsend;
   if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && !pubsend) {
-    if (!mm_body_hook_call(c, id, k, nm, parent)) return 0;
+    if (!mm_body_hook_call(c, id, k, nm, parent) && !mm_cmethod_hook_call(c, id, k, nm, parent)) return 0;
   }
-  else if (!outside && !cplan_cmethod_undef_at(c, id, k, nm) && !mm_body_hook_call(c, id, k, nm, parent)) return 0;
+  else if (!outside && !cplan_cmethod_undef_at(c, id, k, nm) && !mm_body_hook_call(c, id, k, nm, parent) &&
+           !mm_cmethod_hook_call(c, id, k, nm, parent)) return 0;
   /* a public name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a
      module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
      the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
@@ -68412,7 +68462,10 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     /* (and a public_send's on self, `public_send(:m)` in a class method, vis_enforce: a call from outside, which a
        method the class closes misses) */
     int pub_self = r >= 0 && nt_kind(nt, r) == NK_SelfNode && nt_vis_enforce(nt, id);
-    if (!nm || (r >= 0 && !self_cls && !pub_self && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
+    /* (and a call on self in a class method: mm_cmethod_hook_call) */
+    const Scope *in = comp_scope_of(c, id);
+    int cm_self = in && in->is_cmethod && (r < 0 || nt_kind(nt, r) == NK_SelfNode) && !nt_vis_enforce(nt, id);
+    if (!nm || (r >= 0 && !self_cls && !pub_self && !cm_self && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
     if (nt_pass_flag(nt, id, NT_PF_MM_SPLIT) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_safe_nav(nt, id)) continue;
     /* (an assignment `K.x = v` answers v, not the hook: its value is held where it is evaluated and read
@@ -68429,6 +68482,8 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     int k = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? const_node_class_index(c, r) : cplan_self_class(c, id);
     /* (a block of a Class builder call the plan places no self for: the class the block writes its ivars to) */
     if (k < 0 && (self_cls || r < 0) && side_cls >= 0) k = side_cls;
+    const Scope *cms = NULL;
+    if (k < 0 && cm_self) k = cplan_site_self_class(c, id, &cms);
     /* (a public_send's in a class method: the class the method runs for, cplan_site_self_class) */
     if (k < 0 && nt_vis_enforce(nt, id) && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) {
       const Scope *cm = NULL;

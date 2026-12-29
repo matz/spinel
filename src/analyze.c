@@ -21048,7 +21048,7 @@ static void mark_empty_literal_tails(Compiler *c) {
      `{}` is the wide hash: its value goes where the literal's key sites
      cannot follow (a map's element, a fetch default, a yield's value), and
      the String-keyed default refused a later `h[:k] = v`. */
-  #define MARK_EMPTY_TAIL(stmts, wide_hash) do { \
+  #define MARK_EMPTY_TAIL(stmts, wide_hash, named_by_symbol) do { \
     int bn_ = 0; const int *bb_ = nt_arr(nt, (stmts), "body", &bn_); \
     if (bn_ > 0) { \
       int last_ = nt_paren_single(nt, bb_[bn_ - 1]); \
@@ -21060,7 +21060,7 @@ static void mark_empty_literal_tails(Compiler *c) {
       } \
       else if (nt_is_hash_kind(lk_)) { \
         nt_arr(nt, last_, "elements", &en_); \
-        if (en_ == 0) { if (wide_hash) comp_set_empty_hash_arg(c, last_, 1); else comp_set_empty_hash_recv(c, last_, 1); } \
+        if (en_ == 0) { if ((wide_hash) || (named_by_symbol)) comp_set_empty_hash_arg(c, last_, 1); else comp_set_empty_hash_recv(c, last_, 1); } \
       } \
       else if ((wide_hash) && lk_ == NK_CallNode && an_bare_empty_container(c, last_)) { \
         if (an_empty_container_kind(c, last_) == 1) comp_set_empty_arr_recv(c, last_, 1); else comp_set_empty_hash_arg(c, last_, 1); \
@@ -21071,7 +21071,8 @@ static void mark_empty_literal_tails(Compiler *c) {
     Scope *sc = &c->scopes[s];
     if (sc->body < 0 || (has_ret && has_ret[s])) continue;
     if (nt_kind(nt, sc->body) != NK_StatementsNode) continue;
-    MARK_EMPTY_TAIL(sc->body, 0);
+    /* A Method or computed send can carry the hash past the stores visible at a direct call. */
+    MARK_EMPTY_TAIL(sc->body, 0, sc->name && anh_has(&g_symbol_names, sc->name));
   }
   /* A block's value is its tail the same way a method's is, but only a DEF
      scope carries a body, so a block was never reached here: `x.then { [] }`
@@ -21083,7 +21084,7 @@ static void mark_empty_literal_tails(Compiler *c) {
     int bs = nt_ref(nt, blk, "body");
     if (bs < 0 || nt_kind(nt, bs) != NK_StatementsNode) continue;
     if (subtree_has_return(nt, bs, -1)) continue;
-    MARK_EMPTY_TAIL(bs, 1);
+    MARK_EMPTY_TAIL(bs, 1, 0);
   }
   /* A block whose tail is `next v` hands back v as its value, so an empty
      `[]` / `{}` there is the value just as a tail one is: left unmarked it

@@ -5959,7 +5959,7 @@ int sp_enum_returns_nil(sp_Enumerator *e) {
 sp_RbVal sp_enum_with_index_value(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
-    return e->source;
+    return sp_enum_source_answer(e);
   sp_raise_cls("NotImplementedError",
                sp_sprintf("Enumerator#with_index return value for a stored %s enumerator",
                           e->meth ? e->meth : "generator"));
@@ -5998,7 +5998,7 @@ sp_RbVal sp_enum_with_index_result(sp_Enumerator *e, sp_PolyArray *mapped) {SP_G
   if (e->is_aseq) return sp_aseq_receiver(e);
   if (sp_enum_returns_nil(e)) return sp_box_nil();
   if (sp_enum_returns_source(e))
-    return e->source;
+    return sp_enum_source_answer(e);
   sp_raise_cls("NotImplementedError",
                sp_sprintf("Enumerator#with_index return value for a stored %s enumerator",
                           e->meth ? e->meth : "generator"));
@@ -7527,7 +7527,7 @@ static sp_RbVal sp_enum_each_value(sp_Enumerator *e) {
     src = sp_enum_fed_source(e, src);
     return sp_enum_each_value(src);
   }
-  return e->source;
+  return sp_enum_source_answer(e);
 }
 sp_RbVal sp_enum_next_item(sp_Enumerator *e) {SP_GC_ROOT(e);
   /* (an each or reverse_each over an Array reads it a step at a time) */

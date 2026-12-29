@@ -15798,15 +15798,15 @@ int desugar_ostruct_member_shadow(Compiler *c) {
       continue;
     }
     if (!ostruct_keeps_method(nm)) continue;
-    if (nt_ref(nt, id, "arguments") >= 0 || nt_safe_nav(nt, id)) continue;
+    if (nt_ref(nt, id, "arguments") >= 0) continue;
     if (!ostruct_member_written(c, nm)) continue;
     TyKind rt = infer_type(c, recv);
     int boxed = rt == TY_POLY && cls_fact_may_ostruct(c, recv);
     if (rt != TY_OPENSTRUCT && !boxed) continue;
-    int base = nt->count, sc = c->nscope[id];
+    int base = nt->count, sc = c->nscope[id], safe = nt_safe_nav(nt, id);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     NodeKind rk = nt_kind(nt, recv);
-    int rheld = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
+    int rheld = safe || (!nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode);
     char rn[160];
     snprintf(rn, sizeof rn, "__ostm_recv_%s", comp_node_tag(c, id));
     int rr[4];
@@ -15819,6 +15819,7 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     int kept = nt_clone_subtree(nt, id);
     if (kept < 0) break;
     nt_pass_flag_set(nt, kept, NT_PF_OSTRUCT_KEPT);
+    nt_set_safe_nav(nt, kept, 0);
     nt_node_set_ref(nt, kept, "receiver", rr[0]);
     /* (send and is_a? take an argument: without the member, CRuby's ArgumentError) */
     {
@@ -15846,9 +15847,14 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     int test = ast_call_args(nt, -1, "__ostruct_member_p", targs, 2);
     nt_pass_flag_set(nt, test, NT_PF_OSTRUCT_KEPT);
     nt_mark_builtin_call(nt, test);
-    (void)rr[3]; (void)boxed;
     int member = ast_call_args(nt, rr[2], "[]", &ks2, 1);
     int ifn = disp_choose(nt, test, member, kept);
+    if (safe) {   /* (`o&.class`: nil answers nil, and is asked for no member) */
+      int nn = ast_call(nt, rr[3], "nil?", -1);
+      nt_node_set_ref(nt, nn, "block", -1);
+      nt_mark_builtin_call(nt, nn);
+      ifn = disp_choose(nt, nn, nt_new_node(nt, "NilNode"), ifn);
+    }
     int body[2], nb = 0;
     if (rheld) {
       int w = ast_lvar_write(nt, rn, recv); nt_node_set_int(nt, w, "depth", 0);
@@ -71220,6 +71226,52 @@ int desugar_ostruct_delete_field_block(Compiler *c) {
   }
   return changed;
 }
+/* `os.each_pair(&b)` whose b may be nil, which is no block (desugar_ostruct_walk):
+     (__o = os; __b = b; __b.nil? ? __o.each_pair : __o.each_pair(&__b))
+   The pass then rewrites either call as the one with a block or without. */
+static int ostruct_walk_block_test(Compiler *c, int id, Scope *es) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || nt_int(nt, id, "ostruct_blk", 0)) return 0;
+  int e = nt_ref(nt, blk, "expression");
+  NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NilNode;
+  if (ek == NK_NilNode || ek == NK_SymbolNode || ek == NK_LambdaNode) return 0;
+  int base = nt->count, safe = nt_safe_nav(nt, id), lv = ek == NK_LocalVariableReadNode;
+  char on[64], bn[64];
+  snprintf(on, sizeof on, "__osb_o_%s", comp_node_tag(c, id));
+  snprintf(bn, sizeof bn, "__osb_b_%s", comp_node_tag(c, id));
+  scope_local_intern(es, on);
+  if (!lv) scope_local_intern(es, bn);
+  if (!scope_local(es, on) || (!lv && !scope_local(es, bn))) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+  int bare = nt_clone_subtree(nt, id), with = nt_clone_subtree(nt, id);
+  if (bare < 0 || with < 0) return 0;
+  nt_set_safe_nav(nt, bare, 0); nt_set_safe_nav(nt, with, 0);
+  nt_node_set_ref(nt, bare, "receiver", ast_lvar_read(nt, on));
+  nt_node_set_ref(nt, with, "receiver", ast_lvar_read(nt, on));
+  nt_node_set_ref(nt, with, "block", blk);
+  nt_node_set_int(nt, with, "ostruct_blk", 1);
+  int isnil = ast_call(nt, lv ? nt_clone_subtree(nt, e) : ast_lvar_read(nt, bn), "nil?", -1);
+  nt_node_set_ref(nt, isnil, "block", -1);
+  nt_mark_builtin_call(nt, isnil);
+  int in[2], n = 0;
+  if (!lv) { in[n++] = ast_lvar_write(nt, bn, e); nt_node_set_ref(nt, blk, "expression", ast_lvar_read(nt, bn)); }
+  in[n++] = disp_choose(nt, isnil, bare, with);
+  int body[2] = { ast_lvar_write(nt, on, recv), n == 1 ? in[0] : ast_paren(nt, ast_stmts(nt, in, n)) };
+  if (safe) {
+    int nn = ast_call(nt, ast_lvar_read(nt, on), "nil?", -1);
+    nt_node_set_ref(nt, nn, "block", -1);
+    nt_mark_builtin_call(nt, nn);
+    body[1] = disp_choose(nt, nn, nt_new_node(nt, "NilNode"), body[1]);
+  }
+  int stmts = ast_stmts(nt, body, 2);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", stmts);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 /* OpenStruct#each_pair, and #to_h with a block, walk the member table:
      os.to_h { b }       ->  __ostruct_table(os, :to_h).to_h { b }
      os.each_pair { b }  ->  (__o = os; __ostruct_table(__o, :each_pair).each_pair { b }; __o)
@@ -71243,13 +71295,14 @@ int desugar_ostruct_walk(Compiler *c) {
     int pairs = sp_streq(nm, "each_pair");
     if (!pairs && !(blk >= 0 && sp_streq(nm, "to_h"))) continue;
     /* (a member of the name answers first: desugar_ostruct_member_shadow's test is ahead of it) */
-    if (!nt_pass_flag(nt, id, NT_PF_OSTRUCT_KEPT) && !nt_safe_nav(nt, id) && ostruct_member_written(c, nm)) continue;
+    if (!nt_pass_flag(nt, id, NT_PF_OSTRUCT_KEPT) && ostruct_member_written(c, nm)) continue;
     TyKind rt = infer_type(c, recv);
     int typed = rt == TY_OPENSTRUCT;
     /* (a boxed value's to_h { } looks through to the table as it runs: sp_poly_to_h_blk) */
     if (!typed && !(pairs && rt == TY_POLY && cls_fact_may_ostruct(c, recv))) continue;
     Scope *es = comp_scope_of(c, id);
     if (!es) continue;
+    if (pairs && ostruct_walk_block_test(c, id, es)) { changed = 1; continue; }
     int base = nt->count, safe = nt_safe_nav(nt, id);
     char on[64], tn[64], vn[64];
     snprintf(on, sizeof on, "__osw_o_%s", comp_node_tag(c, id));

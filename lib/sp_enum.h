@@ -410,4 +410,12 @@ static inline sp_Enumerator *sp_enum_inherit_size(sp_Enumerator *r, const sp_Enu
   return r;
 }
 
+/* What a whole walk of e's source answers: the source, but for an OpenStruct's
+   each_pair, which walks the member table and answers the OpenStruct its
+   label names (sp_enum_set_insp). */
+static inline sp_RbVal sp_enum_source_answer(const sp_Enumerator *e) {
+  if (e->insp_meth && e->insp_src.tag == SP_TAG_OBJ && e->insp_src.cls_id == SP_BUILTIN_OPENSTRUCT) return e->insp_src;
+  return e->source;
+}
+
 #endif

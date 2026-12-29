@@ -13293,6 +13293,39 @@ static int forwarding_presence_cells(Compiler *c, int id, int k, const char *qm,
   mask_presence_cells(out, mask);
   return 1;
 }
+/* Does class cls name nm in a visibility word over a method it does not define itself: an inherited one, or the copy
+   an include makes of a module's? */
+int cplan_word_on_unowned(Compiler *c, int cls, const char *nm) {
+  if (cplan_word_on_inherited(c, cls, nm)) return 1;
+  const ClassInfo *k = &c->classes[cls];
+  int word = 0;
+  for (int i = 0; i < k->nvis && !word; i++) word = sp_streq(k->vis_names[i], nm);
+  if (!word) return 0;
+  int t = call_target(c, -1, cls, nm, CT_OWN, NULL);
+  return t >= 0 && c->scopes[t].origin_module_ci > 0;
+}
+/* The names class cls's own visibility words give. */
+void cplan_word_names_each(Compiler *c, int cls, void (*fn)(void *ud, const char *nm), void *ud) {
+  const ClassInfo *k = &c->classes[cls];
+  for (int i = 0; i < k->nvis; i++) fn(ud, k->vis_names[i]);
+}
+/* ...and of class cls's own method list: a word of cls's own over an inherited method or a module's makes the name
+   the class's own, listed by the word's visibility once it has run and not before. */
+int cplan_own_word_cells(Compiler *c, int id, int cls, const char *name, int mask, CplanCells *out) {
+  ElabForwarding f;
+  int at = -1, cell = forwarding_vis_entry(c, id, cls, 0, name, &f, &at);
+  if (cell < 0 || at != cls || !cplan_word_on_unowned(c, cls, name)) return 0;
+  /* (a word that keeps the visibility makes no entry of the class's, as CRuby's) */
+  int changes = 0;
+  for (int j = 0; j < f.n; j++) changes |= f.words[j].vis != f.vis;
+  if (!changes) return 0;
+  *out = (CplanCells){ .n = 1 };
+  ver_cell_name(cell, out->cell[0]);
+  ver_vis_cell_name(cell, out->vis[0]);
+  out->val[0] = 1;
+  mask_presence_cells(out, mask);
+  return cplan_cells_testable(c, out);
+}
 /* ...one arm of list l: class k's answer, from cells *cs where some (PRA_CELLS, or the answer they fix) or
    from answer a; 0, adding none, where the cells cannot be read (a boxed receiver's or a class value's class
    then answers as the reader does without cells) */

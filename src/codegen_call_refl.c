@@ -98,12 +98,29 @@ static void refl_cand_note(void *ud, const char *nm, int vis) {
    included module belongs to the module, and a `class T < Struct.new(:a)`
    member accessor to the anonymous superclass, so both are listed only with
    `with_modules` (the whole-chain walk of Object#methods). */
+/* Note the name a word of class ci gives over a method ci does not define: told by the word's cells, or, for an
+   unconditional word placed ahead of the list, by the record, which has no cell for it. */
+typedef struct { Compiler *c; ReflNames *r; int ci, pub, prot, priv; } ReflWordCtx;
+static void refl_note_word(void *ud, const char *nm) {
+  ReflWordCtx *w = ud;
+  CplanCells cs;
+  int v;
+  if (cplan_own_word_cells(w->c, w->r->at - 1, w->ci, nm, w->r->vis_mask, &cs)) refl_note(w->r, nm, 1);
+  else if (cplan_word_on_unowned(w->c, w->ci, nm) && (v = elab_word_vis_before(w->c, w->ci, nm, w->r->at - 1)) >= 0 &&
+           refl_note(w->r, nm, refl_vis_wanted(v, w->pub, w->prot, w->priv)))
+    w->r->show[w->r->n - 1] |= REFL_OWN;
+}
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv,
                                       int with_modules, ReflNames *r) {
   ReflCand n = { c, r, pub, prot, priv };
   r->vis_mask = refl_vis_mask(pub, prot, priv);
   mtab_build_enter(c);
   cplan_list_candidates(c, ci, with_modules ? 0 : CT_OWN, refl_cand_note, &n);
+  /* (a word over an inherited method or a module's: the name is the class's own once the word has run) */
+  if (!with_modules && r->at) {
+    ReflWordCtx w = { c, r, ci, pub, prot, priv };
+    cplan_word_names_each(c, ci, refl_note_word, &w);
+  }
   mtab_build_leave(c);
 }
 /* main's defs, Object's methods: private until a word makes them public, as the root lookup has them where the
@@ -349,6 +366,10 @@ void refl_class_private_methods(Compiler *c, int ci, ReflNames *r) {
    visibility, so the table's, which the list shows the name by otherwise, is not asked */
 static int refl_name_cells(Compiler *c, const ReflNames *r, int i, CplanCells *cs, int *guarded) {
   int ac = refl_at_cls(c, r, i);
+  *guarded = 0;
+  if (r->at && r->vis_mask && (r->at_side & CT_OWN) && !(r->at_side & CT_CMETHOD) && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&
+      cplan_own_word_cells(c, r->at - 1, ac, r->v[i], r->vis_mask, cs))
+    return 1;
   *guarded = r->at && r->vis_mask && !(r->at_side & CT_CMETHOD) && !(r->show[i] & REFL_OWN) &&
              cplan_guarded_presence(c, ac, r->v[i], (r->at_side & CT_OWN) != 0, cs);
   if (!r->at || *guarded || (r->show[i] & (REFL_ROW | REFL_OWN))) return 0;

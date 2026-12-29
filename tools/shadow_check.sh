@@ -10,7 +10,7 @@ SPINEL=${SPINEL:-bin/spinel}
 JOBS=${JOBS:-$(sp_nproc)}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/spinel-shadow.XXXXXX") || exit 2
 trap 'rm -rf "$tmp"' EXIT
-{ ls benchmark/*.rb; ls test/*.rb | awk 'NR % 8 == 0'; } > "$tmp/list"
+{ tools/corpus.sh benchmark; tools/corpus.sh test | awk 'NR % 8 == 0'; } > "$tmp/list"
 xargs -P "$JOBS" -I{} sh -c 'f="$1"; k=$(printf "%s" "$f" | tr / _);
   SP_SHADOW_GEN=1 timeout 120 "$2" -c --no-line-map "$f" -o "$3/$k.c" >/dev/null 2>"$3/$k.err"; rm -f "$3/$k.c"' \
   _ {} "$SPINEL" "$tmp" < "$tmp/list"

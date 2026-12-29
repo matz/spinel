@@ -2545,6 +2545,7 @@ int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, con
 int ie_implicit_self_class(Compiler *c, int id);
 int ie_caller_class_value(Compiler *c, int id);
 int ie_mixed_class_target(Compiler *c, int id);
+int ie_on_main(Compiler *c, int call);   /* an instance_exec or instance_eval whose block runs on main, written at main? */
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need);
 typedef struct { int *snapshot; int poly_else; } IeBody;

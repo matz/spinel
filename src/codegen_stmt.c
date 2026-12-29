@@ -17919,12 +17919,16 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
 }
 /* The condition, in singleton method s, that the statement making it has not run on self, the C expression (nor on what self is a #dup
    of): the class id says it, or the bits of the statements that define the name. */
-/* Does the head of singleton method s's body test whether s has run (sg_guard_params), with a method of its class's to
-   run until then? */
+/* Does the head of singleton method s's body test whether s has run (sg_guard_params), with a method of its class's or
+   Kernel's to run until then? */
 int sg_body_guards(Compiler *c, const Scope *s) {
-  return s->def_node >= 0 && nt_int(c->nt, s->def_node, "sg_guarded", 0) && s->class_id >= 0 &&
-         c->classes[s->class_id].is_singleton_of && !c->classes[s->class_id].is_value_type && c->classes[s->class_id].parent >= 0 &&
-         call_target(c, -1, c->classes[s->class_id].parent, s->name, CT_METHODS | CT_SHARED, NULL) >= 0;
+  int why = s->def_node >= 0 ? (int)nt_int(c->nt, s->def_node, "sg_guarded", 0) : 0;
+  if (!why || s->class_id < 0 || !c->classes[s->class_id].is_singleton_of || c->classes[s->class_id].is_value_type ||
+      c->classes[s->class_id].parent < 0) return 0;
+  mtab_enter(c);   /* (asked of the def itself, in whichever call it is spliced) */
+  int own = call_target(c, -1, c->classes[s->class_id].parent, s->name, CT_METHODS | CT_SHARED, NULL) >= 0;
+  mtab_leave(c);
+  return why & (own ? SG_GUARD_PARAMS : SG_GUARD_KERNEL);
 }
 void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
   if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) s = &c->scopes[s->pf_source - 1];

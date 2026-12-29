@@ -40598,7 +40598,7 @@ static void sg_text(SgText *t, const char *fmt, const char *a) {
      end
    and, where the class's takes a block and d does not (blk), d takes one to hand on. 0 where the parameters cannot be
    handed on by name. */
-static int sg_guard_params(Compiler *c, int d, int blk) {
+static int sg_guard_params(Compiler *c, int d, int blk, int why) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const arrs[] = { "requireds", "optionals", "posts" };
   SgText head = { "", 0 }, pass = { "", 0 }, tail = { "", 0 }, t = { "", 0 };
@@ -40711,21 +40711,39 @@ static int sg_guard_params(Compiler *c, int d, int blk) {
   nt_node_set_arr(nt, nb, "body", all, w);
   free(all);
   nt_node_set_ref(nt, d, "body", nb);
-  nt_node_set_int(nt, d, "sg_guarded", 1);
+  nt_node_set_int(nt, d, "sg_guarded", why);
   return 1;
 }
-/* Each def of an object's own that takes other parameters than the class's method of the name tests at its head
-   whether it has run (sg_guard_params). Where both take the same, its function does at its entry (emit_method). */
+/* Is nm a method of Kernel's that a super from an object's own def reaches, and that nothing else answers until the
+   def has run (sg_object_default has the others)? 2 where it takes a block. */
+static int sg_kernel_behind(const char *nm) {
+  static const char *const plain[] = { "itself", "is_a?", "kind_of?", "instance_of?", "respond_to?", "instance_variables",
+    "instance_variable_defined?", "instance_variable_get", "instance_variable_set", "class", "eql?", "equal?",
+    "singleton_methods", "object_id", "dup", "clone", "freeze", "<=>", NULL };
+  static const char *const blk[] = { "then", "yield_self", "tap", "instance_eval", "instance_exec", NULL };
+  for (int i = 0; nm && plain[i]; i++) if (sp_streq(nm, plain[i])) return 1;
+  for (int i = 0; nm && blk[i]; i++) if (sp_streq(nm, blk[i])) return 2;
+  return 0;
+}
+/* Guards def d, a method of the object rv reads, where a method behind it needs that. */
+static int sg_guard_def(Compiler *c, int d, int rv, SgClassDefs *defs, int n0) {
+  int blk = 0, kernel = sg_kernel_behind(nt_str(c->nt, d, "name"));
+  int why = (sg_params_differ(c, d, rv, defs, n0, &blk) ? SG_GUARD_PARAMS : 0) | (kernel ? SG_GUARD_KERNEL : 0);
+  return why && sg_guard_params(c, d, blk || kernel == 2, why);
+}
+/* Each def of an object's own that takes other parameters than the class's method of the name, or that stands over one
+   of Kernel's, tests at its head whether it has run (sg_guard_params). Where the class's takes the same, its function
+   does at its entry (emit_method). */
 int desugar_singleton_param_guards(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int n0 = nt->count, changed = 0, blk = 0;
+  int n0 = nt->count, changed = 0;
   SgClassDefs defs = { 0 };
   for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d)) {
     int rv = nt_ref(nt, d, "receiver"), up = rv < 0 ? comp_parent_map(c)[d] : -1;
     if (rv < 0 && up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = comp_parent_map(c)[up];
     if (rv < 0 && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode) rv = nt_ref(nt, up, "expression");
     if (!sg_own_receiver(c, rv) || nt_int(nt, d, "mixin_behind", 0) || nt_int(nt, d, "sg_guarded", 0)) continue;
-    if (sg_params_differ(c, d, rv, &defs, n0, &blk)) changed |= sg_guard_params(c, d, blk);
+    changed |= sg_guard_def(c, d, rv, &defs, n0);
   }
   /* (and each of a module an object is extended with) */
   for (int id = comp_kind_first(c, NK_CallNode); id >= 0 && id < n0; id = comp_kind_next(c, id)) {
@@ -40742,7 +40760,7 @@ int desugar_singleton_param_guards(Compiler *c) {
         for (int i = 0; i < bn; i++) {
           int d = nt_arr(nt, body, "body", &bn)[i];
           if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0 || nt_int(nt, d, "sg_guarded", 0)) continue;
-          if (sg_params_differ(c, d, rv, &defs, n0, &blk)) changed |= sg_guard_params(c, d, blk);
+          changed |= sg_guard_def(c, d, rv, &defs, n0);
         }
       }
     }

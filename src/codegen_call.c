@@ -13827,6 +13827,8 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
     if (!(rt == TY_IO && c->io_builtin_node == id) &&
         (reopened_owns(c, id, bcn, name) || reopened_owns(c, id, owner, name) ||
          (twin && reopened_owns(c, id, twin, name)) ||
+         (rt == TY_EXCEPTION && !cplan_builtin_call(c, id) && is_exception_full_message(name) &&
+          (exc_subclass_defines(c, name) || cplan_exc_reopened(c, name, -1))) ||
          (is_object_class_name(owner) && toplevel_def(c, id, name)))) return 0;
   }
   *given = argc;

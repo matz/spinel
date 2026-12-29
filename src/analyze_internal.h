@@ -1341,6 +1341,7 @@ int desugar_define_method_numbered_params(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
 int desugar_alias_runtime_names(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
+int desugar_protocol_readers(Compiler *c);
 int desugar_constant_path_self_alias(Compiler *c);
 void desugar_builtin_subclasses_include(Compiler *c);
 void desugar_missing_to_hash(Compiler *c);

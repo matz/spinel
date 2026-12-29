@@ -13185,6 +13185,18 @@ int elab_body_call_version(Compiler *c, int call, int *cls, int *sg) {
   return body;
 }
 /* See analyze.h */
+int elab_body_call_never_version(Compiler *c, int call) {
+  LoadRecord *r = elab_fresh(c);
+  const int *par = call >= 0 && call < r->n && lr_body_call(c, call) >= 0 ? lr_par(c, 1) : NULL;
+  char b[ELAB_FORM_NAME_CAP];
+  const char *nm = par ? elab_call_form_name(c->nt, call, 0, b, sizeof b, NULL) : NULL;
+  if (!nm) return 0;
+  lr_body_forms(c, par, r->n);
+  for (struct LrBodyForm *f = (struct LrBodyForm *)lr_bform_first(r, nm, strlen(nm)); f && f < r->bform + r->nbform && sp_streq(f->name, nm); f++)
+    if (f->node == call) return lr_bform_live(c, par, r->n, f, 0) && f->hdr < 0;   /* (one still pending on its header may be one yet) */
+  return 0;
+}
+/* See analyze.h */
 int elab_body_mixin_guarded(Compiler *c, int call) {
   return call >= 0 && nt_int(c->nt, call, "body_mixin_recorded", 0) &&
          nt_int(c->nt, call, "body_mixin_guarded", 0) &&

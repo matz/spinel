@@ -28914,7 +28914,7 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   if (!lit && run && !define_method_param_body_refusal(c, id))
     snprintf(buf, cap, "Module#define_method in a method body with a Proc or a Method for its body is not supported (see "
              "docs/limitations.md)");
-  else if (lit && cplan_define_method_early(c, (int)(hs - c->scopes), elab_def_scope_of(c, id), av[0]))
+  else if (lit && ((run && nt_int(nt, id, "dm_left", 0)) || cplan_define_method_early(c, (int)(hs - c->scopes), elab_def_scope_of(c, id), av[0])))
     snprintf(buf, cap, "Module#define_method in a method body is supported only for a method the class does not answer "
              "yet, where the load record does not order it against the calls: it is defined from the start, not when "
              "that method runs (see docs/limitations.md)");

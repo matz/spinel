@@ -4546,6 +4546,28 @@ static int walk_scope_def(Compiler *c, int id, int class_id) {
   return new_idx;
 }
 
+/* Does the class whose class method (scope si) define_method call id is in hold a def of the name it defines, directly
+   in the class body the class method is in, where the load record can hold the call as no version? */
+static int dm_replaces_own_def(Compiler *c, int id, int si) {
+  const NodeTable *nt = c->nt;
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  const char *mn = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
+  int dn = c->scopes[si].def_node;
+  if (!mn || !elab_body_call_never_version(c, id)) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, h) {
+    int bn = 0, holds = 0, has = 0;
+    int b = nt_ref(nt, h, "body");
+    const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++) {
+      if (bb[i] == dn) holds = 1;
+      if (nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0 && sp_streq(nt_str(nt, bb[i], "name"), mn)) has = 1;
+    }
+    if (holds) return has;
+  }
+  return 0;
+}
+
 static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *child_out) {
   int scope_idx = wp->scope, class_id = wp->cls, dead = wp->dead;
   /* define_method(:literal_name) { ... }: register as a method scope.
@@ -4672,6 +4694,13 @@ static void walk_scope_define_method(Compiler *c, int id, WalkCtx *wp, int *chil
      --ext-entry's does (method_never_named). */
   if (dm_in_def && !ext_scope_host_callable(c, scope_idx) && method_never_named(c, c->scopes[scope_idx].name))
     dm_ok = 0;
+  /* Nor one in a class method (a class body's macro, its calls expanded) whose class has a def of the name, where the
+     load record can hold no version of it: it would answer that def's calls from the start. It is refused where its
+     method is reached (cplan_body_definer_gap). */
+  if (dm_ok && dm_in_def && c->scopes[scope_idx].is_cmethod && dm_replaces_own_def(c, id, scope_idx)) {
+    nt_node_set_int((NodeTable *)c->nt, id, "dm_left", 1);
+    dm_ok = 0;
+  }
   if (!dm_ok) return;
   int dm_na; const int *dm_argv = nt_call_args(c->nt, id, &dm_na);
   if (dm_na < 1) return;

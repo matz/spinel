@@ -42,6 +42,7 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v);
    takes sp_str_setbyte_cow's route. Answers the value. */
 sp_int sp_String_setbyte(sp_String *s, sp_int i, sp_int v);
 #include "sp_random.h"  /* shared Kernel-level PRNG stream (lib/sp_random.c) */
+#include "sp_rtconst.h" /* the constants set by a name only the run gives (lib/sp_rtconst.c) */
 #include "sp_dsend.h"   /* the run-time method table of a send by a run-time name (lib/sp_dsend.c) */
 
 #include <stdio.h>
@@ -4289,11 +4290,18 @@ static SP_UNUSED sp_Range sp_for_range(sp_RbVal lo, sp_RbVal hi, sp_int excl) {
   if (SP_UNLIKELY(lo.tag == SP_TAG_FLT)) sp_raise_cls("TypeError", "can't iterate from Float");
   return sp_range_new_pend_walk(sp_range_lo_bound(lo), hi, excl);
 }
-/* Range#include? / #member? of a boxed String Range: a String (a Symbol in
-   a Range of Symbols) is a member by succession, anything else is not one
-   (CRuby's false), and an open Range raises its TypeError first either way
-   (sp_srange_include). */
+/* Range#include? / #member? of a boxed String Range: a String, or an object by
+   its to_str (a Symbol in a Range of Symbols), is a member by succession,
+   anything else is not one (CRuby's false), and an open Range raises its
+   TypeError first either way (sp_srange_include). */
 static SP_O0_INLINE SP_UNUSED sp_bool sp_srange_include_poly(sp_StrRange r, sp_RbVal x) {
+  if (!r.sym && r.first && r.last && x.tag == SP_TAG_OBJ && !sp_rbval_is_string(x)) {
+    SP_GC_ROOT_SRANGE(r);
+    x = sp_poly_check_str_box(x);
+    SP_GC_ROOT_RBVAL(x);
+    const char *t = sp_strface_b_box(x);
+    return t ? sp_srange_include(r, t) : 0;
+  }
   const char *s = r.sym ? (x.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)x.v.i) : NULL)
                 : sp_rbval_is_string(x) ? (sp_rbval_string_bytes(x) ? sp_rbval_string_bytes(x) : sp_str_empty)
                 : NULL;

@@ -1,0 +1,11 @@
+true string true true true ArgumentError ArgumentError false NoMethodError NoMethodError NoMethodError NoMethodError
+true ArgumentError false false false ArgumentError ArgumentError true object object object object
+true
+:object
+true
+[:cmp, Integer, 1, 2] [:cmp, String, 1, 2] [:cmp, Float, 1, 2] [:cmp, Integer, 1, 2] [:cmp, Rational, 1, 2] [:cmp, Symbol, 1, 2] [:cmp, Time, 1, 2] [:cmp, C, 1, 2] NoMethodError NoMethodError NoMethodError NoMethodError
+[:cmp, Integer, 1, 2]
+[:cmp, String, "a", "b"]
+[:cmp, Symbol, :a, :b]
+[:cmp, Rational, 1, 2]
+[:cmp, Float, 1, 2]

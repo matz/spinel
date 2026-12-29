@@ -2208,7 +2208,8 @@ static int infer_poly_merge_or_to_json(PolyCallCtx *p, TyKind *out) {
       (!ty_is_object(rt) ||
        (ty_object_class(rt) >= 0 &&
         call_target(c, p->id, ty_object_class(rt), "to_json", CT_METHODS, NULL) < 0))) {
-    *out = TY_STRING;
+    *out = (rt == TY_POLY && !an_builtin_only_p() && an_user_ret_disagrees(c, p->id, "to_json", TY_STRING))
+             ? TY_POLY : TY_STRING;
     return 1;
   }
   return 0;

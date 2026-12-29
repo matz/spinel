@@ -13459,21 +13459,21 @@ sp_RbVal sp_poly_str_setop_n(sp_RbVal v, sp_int op, sp_int n, sp_RbVal *args) {
     SP_GC_ROOT_RBVAL(v);
     sp_RbVal sv = v;
     const char *s = sp_rbval_string_bytes(sv) ? sp_rbval_string_bytes(sv) : sp_str_empty;
-    const char **sets = (const char **)malloc(sizeof(char *) * (size_t)(n > 0 ? n : 1));
+    /* (the set reader raises for a range out of order or broken UTF-8, which would leak a malloc'd list) */
+    const char *few[8], **many = n <= 8 ? NULL : (const char **)sp_gc_alloc(sizeof(char *) * (size_t)n, NULL, NULL);
+    SP_GC_ROOT(many);
+    const char **sets = many ? many : few;
     for (sp_int i = 0; i < n; i++) {
       sp_RbVal a = args[i];
-      if (!sp_rbval_is_string(a)) {
-        free(sets);
+      if (!sp_rbval_is_string(a))
         sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
                                              sp_poly_class_name(args[i])));
-      }
       sets[i] = sp_rbval_string_bytes(a) ? sp_rbval_string_bytes(a) : sp_str_empty;
     }
     sp_RbVal r;
     if (op == 0) r = sp_box_int(sp_str_count_n(s, sets, n));
     else if (op == 1) r = sp_box_str_new(sp_str_delete_n(s, sets, n));
     else r = sp_box_str_new(sp_str_squeeze_n(s, sets, n));
-    free(sets);
     return r;
   }
   sp_raise_nomethod(sp_nomethod_msg_args(nm, v, n, args));
@@ -14175,6 +14175,8 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v) { v = sp_arr_res(v);
   }
   sp_RbVal eh = sp_obj_each_to_h(v);
   if (eh.tag == SP_TAG_OBJ) return eh;
+  /* (a Range's or an Enumerator's elements are its pairs) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id < 0) return sp_poly_to_h_m(v);
   sp_raise_nomethod(sp_nomethod_msg("to_h", v));
   return sp_box_nil();
 }
@@ -18689,8 +18691,30 @@ void sp_enum_bang_map_put(sp_Enumerator *e, sp_int i, sp_RbVal v) {
     default: break;
   }
 }
+/* A Hash's blockless transform_values or transform_keys driven by `.with_index { }`: the block's answers are the values,
+   or the keys, of a new Hash. 0 where the source no longer holds what was walked, the pairs it had when the Enumerator was
+   made: the answers are not CRuby's then, which walks the source as it is. */
+static int sp_enum_transform_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyArray *mapped, sp_RbVal *out) {
+  sp_RbVal src = e->source; SP_GC_ROOT_RBVAL(src);
+  int keys = !strcmp(e->meth, "transform_keys");
+  if (src.tag != SP_TAG_OBJ || !src.v.p || !sp_poly_is_hash_kind(src.cls_id)) return 0;
+  if (sp_poly_length(src) != items->len || mapped->len != items->len) return 0;
+  sp_PolyPolyHash *r = sp_PolyPolyHash_new(); SP_GC_ROOT(r);
+  if (!keys && sp_poly_hash_ident(src)) sp_PolyPolyHash_compare_by_identity(r);
+  for (sp_int i = 0; i < mapped->len; i++) {
+    sp_RbVal k, v;
+    sp_poly_hash_pair(src, i, &k, &v);
+    SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
+    if (!sp_poly_equal(keys ? k : v, items->data[i])) return 0;
+    if (keys) sp_PolyPolyHash_set(r, mapped->data[i], v);
+    else sp_PolyPolyHash_set(r, k, mapped->data[i]);
+  }
+  *out = sp_box_obj(r, SP_BUILTIN_POLY_POLY_HASH);
+  return 1;
+}
 sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyArray *mapped) {
   SP_GC_ROOT(e); SP_GC_ROOT(items); SP_GC_ROOT(mapped);
+  sp_RbVal hash = sp_box_nil();
   const char *m = e ? e->meth : NULL;
   if (m) {
     int done = 0;
@@ -18711,6 +18735,7 @@ sp_RbVal sp_enum_with_index_kept(sp_Enumerator *e, sp_PolyArray *items, sp_PolyA
             !strcmp(m, "partition") || !strcmp(m, "group_by") ||
             !strcmp(m, "min_by") || !strcmp(m, "max_by") || !strcmp(m, "minmax_by") || !strcmp(m, "find_index")))
     return sp_enum_with_index_by_method(m, items, mapped);
+  if (m && (!strcmp(m, "transform_values") || !strcmp(m, "transform_keys")) && sp_enum_transform_kept(e, items, mapped, &hash)) return hash;
   if (!keep && !drop) return sp_enum_with_index_result(e, mapped);
   sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
   for (sp_int i = 0; i < items->len && i < mapped->len; i++)

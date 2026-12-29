@@ -1,0 +1,20 @@
+true
+false
+[:cmp, "a"]
+[:cmp, "a"]
+[:cmp, "a"]
+[:cmp, "a"]
+[:cmp, "a"]
+[:clamped, [:cmp, 1]]
+[:clamped, [:cmp, 1]]
+[:cmp, 1]
+[:cmp, 1]
+[:cmp, 1]
+[:cmp, 1]
+[:cmp, 1]
+[:cmp, 1]
+undefined method 'between?' for nil
+undefined method 'between?' for an instance of Array
+[:cmp, 1]
+[:cmp, "a"]
+:clamped

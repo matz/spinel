@@ -1689,3 +1689,128 @@ int desugar_builtin_class_alias_reads(Compiler *c) {
   ani_free(&b.bound); ani_free(&b.inner); ani_free(&b.cand);
   return b.changed;
 }
+
+/* ---- constants set under a name only the run gives ----
+   `mod.const_set(name, v)` with a computed name puts v in a table the run
+   time keeps (lib/sp_rtconst.c), which a const_get, const_defined? or
+   constants asks beside the static constants. A read the source spells is
+   bound at compile time and does not ask it, so the const_set raises where
+   such a read could find the name: the reads are noted here as written. */
+/* (where the program defines a const_set of its own, only a call on a class or module written as one is taken for
+   Module#const_set; the emitter leaves one on another class value raising NotImplementedError) */
+int rtconst_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || !is_const_set_name(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (c->rtc_own_def && (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  return ac == 2 && !nt_argv_has_splat(nt, av, ac) && nt_argv_kwh(nt, av, ac) < 0 && !an_literal_name(nt, av[0]);
+}
+/* Is call id one whose name only the run gives, whatever a later pass expands: it stands in a def, in no block of it (a
+   loop over literals unrolls), and no class body or top level calls that def (a class macro's call is expanded there)? */
+int rtconst_stays(Compiler *c, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  if (!rtconst_call(c, id)) return 0;
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    NodeKind k = nt_kind(nt, d);
+    if (nt_is_block_kind(k) || k == NK_LambdaNode || k == NK_ForNode || k == NK_WhileNode || k == NK_UntilNode) return 0;
+    d = par[d];
+  }
+  const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
+  if (!dn) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+    int used = 0;
+    const char *sn = call_sent_name(nt, u, &used);
+    if (!sn || !sp_streq(sn, dn)) continue;
+    int a = par[u];
+    while (a >= 0 && nt_kind(nt, a) != NK_DefNode) a = par[a];
+    if (a < 0) return 0;
+  }
+  return 1;
+}
+int rtconst_calls(Compiler *c) {
+  for (int id = an_calls_named_first(c, "const_set"); id >= 0; id = an_calls_named_next(id))
+    if (rtconst_call(c, id)) return 1;
+  return 0;
+}
+static void rtc_read_add(Compiler *c, const char *nm, size_t len, int parent, int body) {
+  if (c->n_rtc_reads == c->rtc_cap)
+    c->rtc_reads = sp_xrealloc(c->rtc_reads, sizeof *c->rtc_reads * (size_t)(c->rtc_cap = c->rtc_cap ? c->rtc_cap * 2 : 256));
+  char *s = sp_xmalloc(len + 1);
+  memcpy(s, nm, len);
+  s[len] = 0;
+  c->rtc_reads[c->n_rtc_reads++] = (struct RtConstRead){ s, parent, body };
+}
+/* The names a reflective call spells: in a class this does not resolve */
+static void rtc_note_naming(Compiler *c, const NodeTable *nt, int id) {
+  static const char *const NAMING[] = { "const_get", "const_defined?", "const_source_location", "remove_const",
+                                        "private_constant", "public_constant", "deprecate_constant", "autoload?" };
+  if (nt_kind(nt, id) != NK_CallNode) return;
+  int used = 0, ac = 0, names = 0;
+  const char *sn = call_sent_name(nt, id, &used);
+  for (size_t i = 0; sn && i < sizeof NAMING / sizeof *NAMING && !names; i++) names = sp_streq(sn, NAMING[i]);
+  const int *av = names ? nt_call_args(nt, id, &ac) : NULL;
+  for (int i = used; i < ac; i++) {
+    const char *s = an_literal_name(nt, av[i]);
+    while (s && *s) {
+      const char *e = strstr(s, "::");
+      size_t n = e ? (size_t)(e - s) : strlen(s);
+      if (n) rtc_read_add(c, s, n, -3, -1);
+      s = e ? e + 2 : NULL;
+    }
+  }
+}
+/* Does a `class << x` body, inside any class or module body, hold node id? */
+static int rtc_in_sclass(const NodeTable *nt, const int *par, int id) {
+  for (int k = id, a = par[id]; a >= 0; k = a, a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (ak == NK_SingletonClassNode && nt_ref(nt, a, "body") == k) return 1;
+    if (nt_is_class_or_mod_kind(ak) && nt_ref(nt, a, "body") == k) return 0;
+  }
+  return 0;
+}
+void rtconst_note_text(Compiler *c, const NodeTable *text) {
+  if (!c->rtc_up) return;
+  for (int id = 0; id < text->count; id++) {
+    const char *nm = nt_is_const_ref_kind(nt_kind(text, id)) ? nt_str(text, id, "name") : NULL;
+    if (nm) rtc_read_add(c, nm, strlen(nm), -3, -1);
+    rtc_note_naming(c, text, id);
+  }
+}
+/* The class or module header whose body holds node id, or -1 (a header's own path is outside it) */
+static int rtc_body_of(const NodeTable *nt, const int *par, int id) {
+  for (int k = id, a = par[id]; a >= 0; k = a, a = par[a])
+    if (nt_is_class_or_mod_kind(nt_kind(nt, a)) && nt_ref(nt, a, "body") == k) return a;
+  return -1;
+}
+void rtconst_note_reads(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  /* (a computed name sent, too: `send(:const_set, n, v)`) */
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int used = 0, ac = 0;
+    if (any || !is_const_set_name(call_sent_name(nt, id, &used))) continue;
+    const int *av = nt_call_args(nt, id, &ac);
+    any = ac > used && !an_literal_name(nt, av[used]);
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_const_set_name(nt_str(nt, d, "name"))) c->rtc_own_def = 1;
+  if (!any) return;
+  const int *par = nt_parents_pin(nt);
+  c->rtc_nup = nt->count;
+  c->rtc_up = sp_xmalloc(sizeof *c->rtc_up * (size_t)(nt->count + 1));
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    c->rtc_up[id] = nt_is_class_or_mod_kind(k) ? rtc_body_of(nt, par, id) : -1;
+    if (nt_is_const_ref_kind(k)) {
+      /* (a header's own name is its write) */
+      if (par[id] >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, par[id])) && nt_ref(nt, par[id], "constant_path") == id) continue;
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm) continue;
+      int path = k == NK_ConstantPathNode;
+      rtc_read_add(c, nm, strlen(nm), path ? nt_ref(nt, id, "parent") : rtc_in_sclass(nt, par, id) ? -4 : -2,
+                   path ? -1 : rtc_body_of(nt, par, id));
+    }
+    else rtc_note_naming(c, nt, id);
+  }
+}

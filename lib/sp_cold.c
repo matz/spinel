@@ -3343,7 +3343,7 @@ sp_PolyArray *sp_str_gclusters_poly(const char *s) {SP_GC_ROOT_STR(s);
   SP_GC_ROOT(a);
   if (!s) sp_nil_recv("grapheme_clusters");
   int bin = sp_str_is_binary(s);
-  size_t bl = sp_str_byte_len(s);
+  size_t bl = sp_str_gcluster_end(s, sp_str_byte_len(s));
   for (size_t at = 0; at < bl; ) {
     size_t n = sp_str_gcluster_width(s, bl, at);
     sp_String *g = bin ? sp_String_from_cbinstr(s + at, n) : sp_String_new_inline_len(s + at, n);
@@ -8352,7 +8352,9 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_ary_cycle_pull) return sp_ary_cycle_size(e);
   { extern sp_bool sp_enum_ewo_size(sp_Enumerator *e, sp_int *n);   /* sp_poly_cold.c */
     sp_int n;
-    if (e->gen == sp_enum_direct_generate && sp_enum_ewo_size(e, &n)) return sp_box_int(n); }
+    if (e->gen == sp_enum_direct_generate && sp_enum_ewo_size(e, &n)) return sp_box_int(n);
+    extern sp_bool sp_enum_codepoint_size(sp_Enumerator *e, sp_int *n);   /* sp_enum_str.c */
+    if (e->gen == sp_enum_direct_generate && sp_enum_codepoint_size(e, &n)) return sp_box_int(n); }
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();
@@ -8528,6 +8530,7 @@ sp_StrIntHash *sp_gc_stat(void) {
   SP_GC_ROOT(stats);
   sp_StrIntHash_set(stats, SPL("bytes"), (sp_int)SP_GC_CTR_GET(sp_gc_bytes));
   sp_StrIntHash_set(stats, SPL("heap_live_slots"), (sp_int)live_objs);
+  sp_StrIntHash_set(stats, SPL("total_allocated_objects"), (sp_int)sp_gc_total_allocated_objects());
   sp_StrIntHash_set(stats, SPL("old_bytes"), (sp_int)sp_gc_old_bytes);
   sp_StrIntHash_set(stats, SPL("threshold"), (sp_int)sp_gc_threshold);
   sp_StrIntHash_set(stats, SPL("cycle"), (sp_int)sp_gc_cycle);

@@ -1,0 +1,22 @@
+K each: ["K", :zzz, [], nil]
+L each: ["K", :zzz, [], nil]
+M each: ["M", :zzz, []]
+Mod each: ["Mod", :zzz, []]
+K: ["K", :zzz, [], nil]
+K args: ["K", :zzz, [1, "x"], nil]
+K self: ["K", :zzz, [], nil]
+K block: ["K", :zzz, [], 5]
+K in block: [["K", :zzz, [1], nil], ["K", :zzz, [2], nil]]
+K kernel: ["K", :zzz, [], nil]
+L: ["K", :zzz, [], nil]
+M: ["M", :zzz, [1, "x"]]
+Mod: ["Mod", :zzz, []]
+inst: ["inst", :zzz, []]
+inst args: ["inst", :zzz, [1, "x"]]
+None: NameError: undefined local variable or method 'zzz' for class None
+None.new: NameError: undefined local variable or method 'zzz' for an instance of None
+Sup: NameError: undefined local variable or method 'zzz' for class Sup
+Sup args: NoMethodError: undefined method 'zzz' for class Sup
+5: NameError: undefined local variable or method 'zzz' for an instance of Integer
+underscores: [["K", :__zzz, [], nil], ["K", :__zzz, [], nil], ["K", :__zzz, [1], nil]]
+instance underscores: [["inst", :__zzz, []], ["inst", :__zzz, []], ["inst", :__zzz, [1]]]

@@ -4302,6 +4302,14 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
   return !priv || (ci >= 0 && !comp_class_is_module(c, &c->classes[ci]));
 }
 
+/* See analyze.h. */
+int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, const int *argv) {
+  return name && sp_streq(name, "singleton_methods") && recv >= 0 && argc <= 1 &&
+         nt_kind(c->nt, recv) == NK_ConstantReadNode && nt_int(c->nt, recv, "class_test", 0) &&
+         const_node_class_index(c, recv) >= 0 && !an_class_method_list_foldable(c, name, recv, argc, argv) &&
+         comp_name_responder(c, const_node_class_index(c, recv), name, CT_CMETHOD) < 0;
+}
+
 /* Does the program build Method objects (`method(:x)` / `instance_method(:x)`)?
    Only then can a boxed value answering #name be a Method (#3692). */
 int an_program_builds_methods(Compiler *c) {
@@ -7405,6 +7413,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   }
   return 0;
 }
+/* May `~recv` on a boxed recv answer what is no Integer: a Regexp's match, a native class's own ~, or one of the
+   program's? */
+static int tilde_may_answer_other(Compiler *c, int recv) {
+  return cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, "~") || an_user_defines_method(c, "~");
+}
 
 /* Operators, comparisons, and `include?` when either receiver or first operand is TY_POLY. */
 static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv, int argc, TyKind rt, TyKind *out) {
@@ -7424,9 +7437,9 @@ static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv,
      happens to define one (e.g. `-@cents` with @cents widened to poly must
      not infer the enclosing Money type). */
   if (argc == 0 && is_unary_sign(name)) { *out = TY_POLY; return 1; }
-  /* (a native class's own `~`, IO::Buffer's, answers its object) */
+  /* (a native class's own `~`, IO::Buffer's, answers its object, as one of the program's does) */
   if (argc == 0 && sp_streq(name, "~")) {
-    *out = (rt == TY_POLY && (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, name)))
+    *out = (rt == TY_POLY && tilde_may_answer_other(c, recv))
            ? TY_POLY : TY_INT;
     return 1;
   }
@@ -8523,6 +8536,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     if (bcore == CORE_DIR && is_dir_blockless_iter(name) && !has_blk &&
         (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0))
       { *out = TY_ENUMERATOR; return 1; }
+    if (bcore == CORE_MARSHAL && nt_int(nt, id, "dump_limit", 0)) { *out = TY_STRING; return 1; }
     if (bcore >= 0) {
 #define CM0(cc, nm, ty)   { cc, nm, 0, APR_AC_ANY, 0, ty }
 #define CMF(nm, ty)       { CORE_FILE, nm, 0, APR_AC_ANY, ACM_FILE_TEST, ty }
@@ -10254,7 +10268,10 @@ static int infer_class_recv_call(Compiler *c, int id, const NodeTable *nt, const
   if (sp_streq(name, "class_variable_get") || sp_streq(name, "class_variable_set") ||
       is_cvar_remove_name(name)) { *out = TY_POLY; return 1; }
   if (argc <= 1 && is_instance_method_list(name)) { *out = TY_POLY; return 1; }
-  if (an_class_method_list_foldable(c, name, recv, argc, argv)) { *out = TY_POLY; return 1; }
+  if (an_class_method_list_foldable(c, name, recv, argc, argv) || an_class_arm_unlisted(c, name, recv, argc, argv)) {
+    *out = TY_POLY;
+    return 1;
+  }
   if (infer_class_value_cmethod_call(c, id, nt, name, recv, argc, argv, out)) return 1;
   if (argc == 1 && is_ivar_access(name) && !is_ivar_set_name(name)) {
     int ci = class_recv_static_ci(c, recv);
@@ -11566,9 +11583,9 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if (rt == TY_STRING) { *out = TY_STRING; return 1; }  /* +str = mutable copy; -str = frozen self */
     { *out = ty_is_numeric(rt) ? rt : rt == TY_POLY ? TY_POLY : TY_UNKNOWN; return 1; }
   }
-  /* unary ~: ~int -> int; ~poly -> poly when receiver may hold Regexp (Regexp#~ -> int|nil) */
+  /* unary ~: ~int -> int; ~poly -> poly when receiver may hold Regexp (Regexp#~ -> int|nil) or a class has its own */
   if (sp_streq(name, "~") && recv >= 0 && argc == 0 && (rt == TY_INT || rt == TY_POLY))
-    { *out = (rt == TY_POLY && (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, name))) ? TY_POLY : TY_INT; return 1; }
+    { *out = (rt == TY_POLY && tilde_may_answer_other(c, recv)) ? TY_POLY : TY_INT; return 1; }
   if (sp_streq(name, "!")) { *out = TY_BOOL; return 1; }
   if (sp_streq(name, "respond_to?") && recv >= 0) { *out = TY_BOOL; return 1; }
   if ((sp_streq(name, "method_defined?") || sp_streq(name, "const_defined?") ||
@@ -13691,7 +13708,8 @@ int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int a
       cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
   int nk = 0;
   const int *ks = poly_recv_classes(c, id, &nk);
-  int n = ks ? nk : c->nclasses, any = 0;
+  /* (a singleton list is empty for every builtin value, so one is made whatever classes the receiver can hold) */
+  int n = ks ? nk : c->nclasses, any = sp_streq(name, "singleton_methods");
   for (int i = 0; i < n; i++) {
     int k = ks ? ks[i] : i;
     if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) continue;

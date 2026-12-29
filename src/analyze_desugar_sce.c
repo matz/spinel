@@ -634,6 +634,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
     nt_node_set_int(tmp, i, "node_eval", 1);
     if (path) nt_node_set_str(tmp, i, "node_eval_file", path);
   }
+  rtconst_note_text(c, tmp);
   w.path = tmp->source_file; w.line = sf.line; w.base = base;
   if (sce_where == SCE_STEP && sce_names_only) {   /* (a later text of a loop: its names alone) */
     sce_text_names_note(tmp, sce_step_stmt);
@@ -923,6 +924,15 @@ static int sce_write_aliased(const NodeTable *nt, int w) {
   return k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode ||
          k == NK_ClassVariableWriteNode || k == NK_GlobalVariableWriteNode || k == NK_ConstantPathWriteNode;
 }
+static int dmu_table_literal(const NodeTable *nt, int v, int *frozen);
+/* Is the list write w gives constant `name` what an each sees: a frozen one of literals, whatever reads it (another
+   class's constant of the name, which the program changes, among them), or one no read changes or hands on? */
+static int sce_const_list_kept(const NodeTable *nt, SceConsts *x, int w, const char *name, int excused, int no_alias) {
+  int frozen = 0;
+  int tv = dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen);
+  if (tv >= 0 && frozen && nt_kind(nt, tv) == NK_ArrayNode) return 1;
+  return sce_const_unmutated(nt, x, name, excused, no_alias) && !sce_const_list_escapes(nt, x, name);
+}
 static int sce_const_elems(
 const NodeTable *nt, SceConsts *x, int body, int before, const char *name, int excused,
                               const char ***out) {
@@ -934,8 +944,7 @@ const NodeTable *nt, SceConsts *x, int body, int before, const char *name, int e
       w = bb[i];
     }
   /* the attr splat (the only caller with excused reads) takes no alias */
-  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_unmutated(nt, x, name, excused, excused > 0) ||
-      sce_const_list_escapes(nt, x, name)) return -1;
+  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_list_kept(nt, x, w, name, excused, excused > 0)) return -1;
   /* (a list written `[..].freeze` is the literal only under the builtin's freeze) */
   int wv = nt_ref(nt, w, "value");
   if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode && nt_name_is(nt, wv, SYM_FREEZE) && core_method_redefined(nt, "Array", "freeze")) return -1;
@@ -951,8 +960,7 @@ static int sce_const_array(const NodeTable *nt, SceConsts *x, int body, int befo
       if (w >= 0 || i >= before) return -1;
       w = bb[i];
     }
-  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_unmutated(nt, x, name, 0, 0) || sce_const_list_escapes(nt, x, name))
-    return -1;
+  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_list_kept(nt, x, w, name, 0, 0)) return -1;
   int wv = nt_ref(nt, w, "value");
   if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode && nt_name_is(nt, wv, SYM_FREEZE) && core_method_redefined(nt, "Array", "freeze")) return -1;
   int v = lsp_write_value(nt, w, NULL);

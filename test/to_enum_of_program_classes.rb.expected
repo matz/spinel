@@ -1,0 +1,25 @@
+e0 [:foo, [:each]]
+e1 [:foo, [:each]]
+e2 [7, 8]
+e3 [1, 2]
+e4 [[:a, 1]]
+e5 [1, 2]
+n0 [:foo, []]
+n1 [:foo, []]
+n2 [7, 8]
+n3 [1, 2]
+n4 [[:a, 1]]
+n5 [1, 2]
+f0 [:each, [], nil]
+f1 [1, 2]
+f2 [7, 8]
+m0 Array
+m1 Enumerator
+d [:foo, [:x, 2]]
+d 3
+d [[3], [4]]
+s nil
+[Array, Enumerator]
+a [1, 2]
+b 1
+c [:own, :each]

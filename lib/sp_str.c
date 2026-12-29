@@ -2064,10 +2064,18 @@ const char *sp_str_reverse(const char *s) {
   }
   return r;
 }
+/* CRuby's count, delete, squeeze and tr refuse a UTF-8 receiver or character set whose bytes are invalid; `nothing`: a
+   method that answers an empty receiver without a look at its sets. (A BINARY receiver's characters are its bytes.) */
+static void sp_str_sets_check(const char *s, const char **sets, sp_int n, int nothing) {
+  if (sp_str_is_binary(s) || (nothing && sp_str_byte_len(s) == 0)) return;
+  sp_str_check_valid(s);
+  for (sp_int i = 0; i < n; i++) if (sets[i] && !sp_str_is_binary(sets[i])) sp_str_check_valid(sets[i]);
+}
 sp_int sp_str_count_n(const char *s, const char **chars, sp_int n) {
   SP_GC_ROOT_STR(s);
   if (!s) sp_nil_recv("count");
   if (n <= 0) return 0;
+  sp_str_sets_check(s, chars, n, 0);
   int bin = sp_str_is_binary(s);
   sp_cset_multi cm;
   sp_cset_multi_init(&cm, bin, chars, n);
@@ -2441,6 +2449,8 @@ static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, con
   int tobin = !sbin && sp_str_is_binary(to) && !sp_str_ascii_only(to);
   if (tobin && !sp_str_ascii_only(s))
     sp_raise_cls("Encoding::CompatibilityError", "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
+  const char *sets[2] = { from, to };
+  sp_str_sets_check(s, sets, tobin ? 0 : 2, 1);
   size_t bl = sp_str_byte_len(s);
   int from_a7 = !tobin || sp_str_ascii_only(from);
   if (!from_a7 && bl > 0 && !sp_str_is_binary(from))
@@ -2574,6 +2584,7 @@ const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
   SP_GC_ROOT_STR(s);
   if (SP_UNLIKELY(!s)) sp_nil_recv("delete");
   if (n <= 0) return sp_str_one_answer(s);
+  sp_str_sets_check(s, chars, n, 1);
   int bin = sp_str_is_binary(s);
   sp_cset_multi cm;
   sp_cset_multi_init(&cm, bin, chars, n);
@@ -2615,6 +2626,7 @@ const char *sp_str_delete(const char *s, const char *chars) {
 const char *sp_str_squeeze(const char *s) {
   SP_GC_ROOT_STR(s);
   if (!s) sp_nil_recv("squeeze");
+  sp_str_sets_check(s, NULL, 0, 1);
   size_t bl = sp_str_byte_len(s);
   int bin = sp_str_is_binary(s);
   int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
@@ -2692,6 +2704,7 @@ const char *sp_str_squeeze_n(const char *s, const char **chars, sp_int n) {
   SP_GC_ROOT_STR(s);
   if (SP_UNLIKELY(!s)) sp_nil_recv("squeeze");
   if (n <= 0) return sp_str_squeeze(s);
+  sp_str_sets_check(s, chars, n, 0);
   int bin = sp_str_is_binary(s);
   sp_cset_multi cm;
   sp_cset_multi_init(&cm, bin, chars, n);

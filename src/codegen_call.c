@@ -20160,7 +20160,8 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     Repr grtr = repr_of(c, recv);
     TyKind grt = grtr.as_ty;
     if (name && sp_streq(name, "initialize") && emit_range_initialize(c, id, recv, grt, argc, argv, b)) return 1;
-    if (ty_is_untyped(grt)) {
+    int cls_view = recv == g_cg.arm.cls_value_recv;   /* (a Class value viewed boxed is no Hash) */
+    if (ty_is_untyped(grt) && !cls_view) {
       if (nt_kind(nt, recv) != NK_SelfNode && emit_merge_bang_blk_boxed(c, id, recv, b)) return 1;
       if (emit_boxed_hash_call(c, id, recv, name, argc, b)) return 1;
     }
@@ -20172,7 +20173,7 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
     int grt_builtin_cls = call_on_builtin_class_missing(c, id);
     if (emit_enum_proc_call(c, id, recv, grt, name, argc, argv, 0, b)) return 1;
     if (grtr.kind == RK_BOXED && emit_handle_face(c, id, recv, name, argc, b)) return 1;
-    if (grt == TY_POLY && name && emit_boxed_hash_face(c, id, recv, name, argc, argv, b)) return 1;
+    if (grt == TY_POLY && !cls_view && name && emit_boxed_hash_face(c, id, recv, name, argc, argv, b)) return 1;
     if (emit_enum_proc_call(c, id, recv, grt, name, argc, argv, 1, b)) return 1;
     /* Every builtin container and scalar has a closed method table, so an
        unresolved call on one is a real NoMethodError rather than a typo worth

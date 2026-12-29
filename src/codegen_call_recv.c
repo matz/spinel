@@ -21693,9 +21693,20 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
         /* a program that spawns threads types this call poly (the receiver may
            be a Thread, whose join answers the thread): the boxed form waits on a
            Thread and joins anything else */
-        const char *jfn = repr_of(c, id).kind == RK_BOXED ? "sp_poly_join_v" : "sp_poly_join";
+        int may_thread = repr_of(c, id).kind == RK_BOXED;
+        const char *jfn = may_thread ? "sp_poly_join_v" : "sp_poly_join";
+        if (!may_thread && argc == 1 && repr_of(c, argv[0]).kind == RK_BOXED) {
+          /* a boxed separator converts as a String slot's (TypeError for an
+             Integer), after the receiver check inside sp_poly_join_boxed */
+          buf_puts(b, "sp_poly_join_boxed("); emit_expr(c, recv, b);
+          buf_puts(b, ", "); emit_expr(c, argv[0], b);
+          buf_puts(b, ")");
+          return 1;
+        }
         buf_printf(b, "%s(sp_poly_ary_chk(", jfn); emit_expr(c, recv, b);
-        buf_puts(b, ", \"join\", 0), "); if (argc >= 1) emit_str_expr_nilable(c, argv[0], b); else buf_puts(b, "sp_str_empty");
+        buf_puts(b, ", \"join\", 0), ");
+        if (argc >= 1) emit_str_expr_nilable(c, argv[0], b);
+        else buf_puts(b, "sp_str_empty");
         buf_puts(b, ")"); return 1;
       }
       break;

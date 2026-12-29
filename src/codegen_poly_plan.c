@@ -3804,6 +3804,14 @@ static void emit_poly_cases_push(Compiler *c, int id, int cop, const char *name,
   buf_puts(b, " default:");
   if (emit_poly_root_default_kw(c, id, nt_ref(c->nt, id, "receiver"), name, T, kw, T->tr, b) == 2)
     return;
+  /* (a `<<` is more than a push: an Integer's shifts, a String's appends, a Proc's composes) */
+  if (cop == PCN_SHL && T->argc == 1 && splat_a < 0 && T->ret == TY_POLY) {
+    Buf ab = {0};
+    int kb = poly_case_arg_boxed(c, T, kw, 0, &ab, b);
+    buf_printf(b, " _t%d = sp_poly_shl_builtin(_t%d, %s);%s break;", T->tr, T->tv, ab.p ? ab.p : "sp_box_nil()", kb ? " }" : "");
+    free(ab.p);
+    return;
+  }
   buf_printf(b, " if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE))"
                 " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", T->tv, T->tv, name, T->tv);
   if (cop == PCN_PUSH && T->argc != 1 && splat_a < 0) {

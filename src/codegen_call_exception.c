@@ -1060,6 +1060,13 @@ int emit_op_kernel_raise(Compiler *c, const BopCtx *x, Buf *b) {
 static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv;
+  /* (a method hosted on Object, run on a value of another class: the runtime's error, which names the value) */
+  if (nt_str(nt, id, "miss_name")) {
+    buf_printf(b, "sp_raise_poly_nomethod(\"%s\", ", c_lit_text(nt_str(nt, id, "miss_name")));
+    emit_boxed(c, nt_ref(nt, id, "miss_self"), b);
+    buf_puts(b, ")");
+    return 1;
+  }
   /* `fail` is an exact alias of `Kernel#raise`. */
   if (recv < 0) {
     int args = nt_ref(nt, id, "arguments");

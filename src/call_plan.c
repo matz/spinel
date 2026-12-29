@@ -29935,6 +29935,12 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
   return n + poly_cls_sg_cands(c, id, name, argc, A, NULL);
 }
 
+/* See call_plan.h. */
+int cplan_iter_arm_reopened(Compiler *c, int id, const char *name) {
+  int core = sp_streq(name, "each_index") ? CORE_ARRAY : sp_streq(name, "times") ? CORE_INTEGER :
+             is_str_each_iter(name) ? CORE_STRING : -1;
+  return core >= 0 && !oa_name_may_be_removed(c, name) && an_builtin_reopen_owner(c, id, core, name) >= 0;
+}
 /* The pre-arms emit_poly_prearms0_blk writes: a builtin container or a
    Mutex driving the call's block as a proc, a callable value, a class
    value's class-side arms, or else a Struct class's members. */
@@ -29943,9 +29949,8 @@ static void cpoly_prearms0_blk(Compiler *c, int id, const char *name, const Poly
   int blk = nt_ref(c->nt, id, "block");
   int live_blk = blk >= 0 && (resolve_forwarded_block(c, blk) >= 0 || g_cg.yield.proc_ref);
   if (live_blk && poly_enum_op_for(name)) cpoly_family(p, cap, PB_ENUM_PROC);
-  if (live_blk && sp_streq(name, "each_index")) cpoly_family(p, cap, PB_ENUM_PROC);
-  if (live_blk && sp_streq(name, "times")) cpoly_family(p, cap, PB_ENUM_PROC);
-  if (live_blk && (is_str_each_iter(name)))
+  if (live_blk && (sp_streq(name, "each_index") || sp_streq(name, "times") || is_str_each_iter(name)) &&
+      !cplan_iter_arm_reopened(c, id, name))
     cpoly_family(p, cap, PB_ENUM_PROC);
   /* an IO's (a File's) each walking its lines, where no arm of the dispatch is IO's own */
   if (live_blk && sp_streq(name, "each")) {

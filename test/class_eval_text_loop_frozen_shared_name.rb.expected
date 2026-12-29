@@ -1,0 +1,7 @@
+7
+false
+true
+true
+[:greedy, :lazy]
+true
+can't modify frozen Array: [:greedy, :lazy]

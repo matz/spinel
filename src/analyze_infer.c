@@ -7429,7 +7429,7 @@ static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv,
      happens to define one (e.g. `-@cents` with @cents widened to poly must
      not infer the enclosing Money type). */
   if (argc == 0 && is_unary_sign(name)) { *out = TY_POLY; return 1; }
-  /* (a native class's own `~`, IO::Buffer's, answers its object) */
+  /* (a native class's own `~`, IO::Buffer's, answers its object, as one of the program's does) */
   if (argc == 0 && sp_streq(name, "~")) {
     *out = (rt == TY_POLY && tilde_may_answer_other(c, recv))
            ? TY_POLY : TY_INT;
@@ -8528,6 +8528,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     if (bcore == CORE_DIR && is_dir_blockless_iter(name) && !has_blk &&
         (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0))
       { *out = TY_ENUMERATOR; return 1; }
+    if (bcore == CORE_MARSHAL && nt_int(nt, id, "dump_limit", 0)) { *out = TY_STRING; return 1; }
     if (bcore >= 0) {
 #define CM0(cc, nm, ty)   { cc, nm, 0, APR_AC_ANY, 0, ty }
 #define CMF(nm, ty)       { CORE_FILE, nm, 0, APR_AC_ANY, ACM_FILE_TEST, ty }
@@ -11571,7 +11572,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if (rt == TY_STRING) { *out = TY_STRING; return 1; }  /* +str = mutable copy; -str = frozen self */
     { *out = ty_is_numeric(rt) ? rt : rt == TY_POLY ? TY_POLY : TY_UNKNOWN; return 1; }
   }
-  /* unary ~: ~int -> int; ~poly -> poly when receiver may hold Regexp (Regexp#~ -> int|nil) */
+  /* unary ~: ~int -> int; ~poly -> poly when receiver may hold Regexp (Regexp#~ -> int|nil) or a class has its own */
   if (sp_streq(name, "~") && recv >= 0 && argc == 0 && (rt == TY_INT || rt == TY_POLY))
     { *out = (rt == TY_POLY && tilde_may_answer_other(c, recv)) ? TY_POLY : TY_INT; return 1; }
   if (sp_streq(name, "!")) { *out = TY_BOOL; return 1; }

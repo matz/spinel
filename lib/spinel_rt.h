@@ -8568,7 +8568,7 @@ int sp_fmt_binary(const char *spec, size_t sl, char conv, long long val,
 int sp_fmt_binary_big(const char *spec, size_t sl, char conv, const char *mag,
                       char *out, size_t osz);
 
-sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, char *own);  /* defined after the hash structs */
+sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose);  /* defined after the hash structs */
 /* Splat arguments into the print builtins: puts(*a) / print(*a) / p(*a)
    expand each element of the (any-kind) array as its own argument. puts
    recurses into array elements, as CRuby does. */
@@ -9611,7 +9611,7 @@ sp_bool sp_fmt_hash_lookup(sp_RbVal h, sp_sym name, sp_RbVal *value);
    the raise would otherwise leak it (a plain malloc, not a GC string).
    `nclose` spells the message the way the directive was written -- CRuby says
    `key<a>` for %<a> and `key{a}` for %{a}. */
-sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, char *own);
+sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose);
 static SP_O0_INLINE sp_int sp_PolyPolyHash_length(sp_PolyPolyHash*h){return h->len;}
 void sp_PolyPolyHash_clear(sp_PolyPolyHash*h);
 /* `#clear` on a poly value (a mixed Array/Hash collection element reached via

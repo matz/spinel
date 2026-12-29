@@ -20866,12 +20866,12 @@ static int block_conversion_may_act(Compiler *c, TyKind t) {
 }
 
 /* Is the block argument &ex of send id of one kind whatever the types come to: its method's own `&b`, or a local whose
-   every write stores a Proc, a Method or nil, or every one a Symbol, which each call sends by itself? */
+   every write stores a Proc, a Method or nil (never a Symbol, so no conversion or Symbol snapshot is needed)? */
 static int dsend_block_one_kind(Compiler *c, int id, int blk, int ex) {
   const NodeTable *nt = c->nt;
   if (dsend_own_block(c, id, blk)) return 1;
   if (nt_kind(nt, ex) != NK_LocalVariableReadNode) return 0;
-  return !fwd_local_may_nil_d(c, ex, 0, 1) && (infer_type(c, ex) == TY_SYMBOL || !psb_may_be_symbol(c, ex));
+  return !fwd_local_may_nil_d(c, ex, 0, 1) && infer_type(c, ex) != TY_SYMBOL && !psb_may_be_symbol(c, ex);
 }
 /* Does the block argument of send id go through a slot (dsend_hold_block), which it has not yet? Not what is of one kind,
    nor a Proc made in place, nor in a defined?, which runs nothing. */
@@ -46133,21 +46133,32 @@ int desugar_builtin_splat_forward(Compiler *c) {
       }
     }
     /* (a call expand_static_splat_args left whole beside a method of the program's of the name: a receiver typed a
-       builtin that reaches no such method takes the builtin's counts) */
-    if (nt_int(nt, id, "spl_typed_wait", 0) && !g_infer_optimistic) {
+       builtin that reaches no such method takes the builtin's counts; wait == 2 is an untyped-receiver deferral from
+       splat_keywords_missed, re-checked for any inferred receiver type once known) */
+    int wait = (int)nt_int(nt, id, "spl_typed_wait", 0);
+    if (wait && !g_infer_optimistic) {
       TyKind wt = infer_type(c, recv);
-      /* (a String's start_with? and end_with? spread a list of any length themselves) */
-      int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
-      /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the
-         splat's had no builtin arm) */
-      if (wt == TY_POLY ||
-          ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
-           !recv_may_reach_program_method(c, id, wt, nm))) {
-        nt_node_set_int(nt, id, "spl_typed_wait", 0);
-        nt_node_set_int(nt, id, "spl_recv_typed", 1);
-        expand_static_splat_args(c, id, id + 1);
-        changed = 1;
-        continue;
+      if (wait == 2) {
+        if (wt != TY_UNKNOWN) {
+          nt_node_set_int(nt, id, "spl_typed_wait", 0);
+          expand_static_splat_args(c, id, id + 1);
+          changed = 1;
+          continue;
+        }
+      } else {
+        /* (a String's start_with? and end_with? spread a list of any length themselves) */
+        int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
+        /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the
+           splat's had no builtin arm) */
+        if (wt == TY_POLY ||
+            ((ty_is_array(wt) || ty_is_obj_array(wt) || ty_is_hash(wt) || (ty_is_string(wt) && !affix)) &&
+             !recv_may_reach_program_method(c, id, wt, nm))) {
+          nt_node_set_int(nt, id, "spl_typed_wait", 0);
+          nt_node_set_int(nt, id, "spl_recv_typed", 1);
+          expand_static_splat_args(c, id, id + 1);
+          changed = 1;
+          continue;
+        }
       }
     }
     /* (the whole list past splat_dispatch_on_length's cap, for a method of the program's: a builtin takes no such list) */

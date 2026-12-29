@@ -27076,13 +27076,25 @@ static int splat_beside_rest(Compiler *c, int id, const char *name, int *lo, int
 static int splat_keywords_missed(Compiler *c, int id, const int *argv, int argc, const char *name) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (nt_argv_kwh(c->nt, argv, argc) < 0) return 0;
-  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
-  int held = rt == TY_UNKNOWN && recv >= 0 ? (int)nt_int(c->nt, recv, "held_recv", 0) - 1 : -1;
-  if (held >= 0) rt = infer_type(c, held);   /* (a temp not typed yet) */
-  if (!ty_is_object(rt)) return 0;
-  int k = ty_object_class(rt);
-  return call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 && call_target(c, id, k, name, 0, NULL) < 0 &&
-         !comp_chain_builtin_answers(c, k, name);
+  int k = -1;
+  if (recv < 0) {
+    Scope *s = id < c->node_cap ? comp_scope_of(c, id) : NULL;
+    if (s && s->name && !s->is_cmethod && s->class_id >= 0 && !comp_class_is_module(c, &c->classes[s->class_id]))
+      k = s->class_id;
+  } else {
+    TyKind rt = infer_type(c, recv);
+    int held = rt == TY_UNKNOWN ? (int)nt_int(c->nt, recv, "held_recv", 0) - 1 : -1;
+    if (held >= 0) rt = infer_type(c, held);   /* (a temp not typed yet) */
+    if (ty_is_object(rt)) k = ty_object_class(rt);
+    else if (rt == TY_UNKNOWN && !nt_int(c->nt, id, "spl_recv_typed", 0) &&
+             comp_name_answered(c, METHOD_MISSING_NAME, 0)) {
+      if (!nt_int(c->nt, id, "spl_typed_wait", 0))
+        nt_node_set_int((NodeTable *)c->nt, id, "spl_typed_wait", 2);
+      return 1;
+    }
+  }
+  return k >= 0 && call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 &&
+         call_target(c, id, k, name, 0, NULL) < 0 && !comp_chain_builtin_answers(c, k, name);
 }
 /* Resolve the builtin/constructor/dynamic-send count range, block-forwarding
    mode, splat-operand locality, and receiverless Kernel eligibility for
@@ -28316,13 +28328,15 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
          leave the call as it stands */
       if (!keep_splat && !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL) &&
           !quant_splat_block_split(c, id, argv, argc, ex) && splat_builtin_arity(cnm) >= 0 &&
-          nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0))
+          nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0) &&
+          !nt_int(nt, id, "spl_typed_wait", 0))
         nt_node_set_int(nt, id, "spl_typed_wait", 1);
       continue;
     }
     if (keep_splat && n < 0) continue;
     int n_static = n >= 0;
     if (n < 0 && splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL)) continue;
+    if (n < 0 && splat_keywords_missed(c, id, argv, argc, cnm)) continue;
     if (n < 0 && quant_splat_block_split(c, id, argv, argc, ex)) continue;
     /* (told apart by the receiver's class, once its type is known: desugar_builtin_splat_forward) */
     if (n < 0 && splat_beside_rest(c, id, cnm, NULL, NULL, NULL)) {

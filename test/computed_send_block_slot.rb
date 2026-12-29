@@ -38,4 +38,7 @@ def rebound(x, n, t)
 end
 p rebound(k, :keep, :abs), rebound(k, :one, :succ), k.run
 [:abs, Conv].each { p k.send(%i[keep one][0], 7, &_1) }
+s = :to_s
+p k.send(%i[keep one][0], 8, &s)
+s = :abs
 p k.run

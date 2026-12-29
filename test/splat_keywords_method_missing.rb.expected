@@ -1,5 +1,15 @@
 [:first, [], {k: 2}, nil]
 [:fetch, [1], {k: 2}, nil]
+[:fetch, [], {k: 2}, nil]
+[:fetch, [1, 2], {k: 2}, nil]
+[:fetch, [], {k: 2}, nil]
+[:fetch, [1, 2], {k: 2}, nil]
+[:first, [], {k: 2}, nil]
+[:fetch, [], {k: 2}, nil]
+[:fetch, [1, 2], {k: 2}, nil]
+2
+20
+20
 [:first, [], {k: 2}, 4]
 [:first, [], {k: 2}, nil]
 [:first, [1, 2], {k: 3}, 4]

@@ -5,12 +5,31 @@ def value(x) = x
 class Missing
   def method_missing(name, *args, **opts, &block) = [name, args, opts, block&.call(4)]
   def respond_to_missing?(*) = true
+  def bare_fetch(a) = fetch(*a, k: value(2))
 end
 
 BLOCK = proc { |x| x }
 
 p Missing.new.first(*value([]), k: value(2))
 p Missing.new.fetch(*value([1]), k: value(2))
+a0 = value([])
+a2 = value([1, 2])
+p Missing.new.fetch(*a0, k: value(2))
+p Missing.new.fetch(*a2, k: value(2))
+m = Missing.new
+p m.fetch(*a0, k: value(2))
+p m.fetch(*a2, k: value(2))
+p m.first(*value([]), k: value(2))
+p m.bare_fetch(a0)
+p m.bare_fetch(a2)
+f = value(1.5)
+p f.round(*a0, half: :even)
+class SubArr < Array; end
+s = SubArr.new([10, 20])
+a1 = value([1])
+kw = {}
+p s.fetch(*a1, **kw)
+p s.fetch(*value([1]), **kw)
 p Missing.new.first(*value([]), k: value(2), &BLOCK)
 %w[first last].each do |name|
   p Missing.new.send(name, *value([]), k: value(2))

@@ -1756,6 +1756,7 @@ int desugar_def_call_args(Compiler *c);
 int desugar_root_instance_method(Compiler *c);
 int desugar_mixin_stand_ins(Compiler *c);
 int desugar_singleton_behinds(Compiler *c);
+int desugar_singleton_param_guards(Compiler *c);
 /* the hidden name of the mixin's method of a name, for one of n required parameters and a block or none */
 #define MIXIN_BEHIND_FMT "__sg_behind%d%d_%s"
 /* The hidden method that runs Enumerable's or Comparable's method of s's name (desugar_singleton_behinds), where s is

@@ -17917,9 +17917,20 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
   buf_printf(b, ", ((sp_%s *)(", c->classes[last].c_name); emit_sg_recv(c, at, recv, b);
   buf_printf(b, "))->_sp_sgdefs |= 0x%xu", 1u << bit);
 }
-/* The condition, in singleton method s, that the statement making it has not run on self (nor on what self is a #dup
+/* The condition, in singleton method s, that the statement making it has not run on self, the C expression (nor on what self is a #dup
    of): the class id says it, or the bits of the statements that define the name. */
-void emit_sg_not_yet(Compiler *c, const Scope *s, Buf *b) {
+/* Does the head of singleton method s's body test whether s has run (sg_guard_params), with a method of its class's or
+   Kernel's to run until then? */
+int sg_body_guards(Compiler *c, const Scope *s) {
+  int why = s->def_node >= 0 ? (int)nt_int(c->nt, s->def_node, "sg_guarded", 0) : 0;
+  if (!why || s->class_id < 0 || !c->classes[s->class_id].is_singleton_of || c->classes[s->class_id].is_value_type ||
+      c->classes[s->class_id].parent < 0) return 0;
+  mtab_enter(c);   /* (asked of the def itself, in whichever call it is spliced) */
+  int own = call_target(c, -1, c->classes[s->class_id].parent, s->name, CT_METHODS | CT_SHARED, NULL) >= 0;
+  mtab_leave(c);
+  return why & (own ? SG_GUARD_PARAMS : SG_GUARD_KERNEL);
+}
+void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
   if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) s = &c->scopes[s->pf_source - 1];
   int last = -1;
   unsigned mask = 0;
@@ -17930,8 +17941,8 @@ void emit_sg_not_yet(Compiler *c, const Scope *s, Buf *b) {
     if (bit >= 0) mask |= 1u << bit;
   }
   if (sg_def_bit(c, s->class_id, s->sg_def, &last) < 0) mask = 0;
-  buf_printf(b, "!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})", s->class_id);
-  if (mask) buf_printf(b, " || !(((sp_%s *)self)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, mask);
+  buf_printf(b, "!sp_class_le((sp_Class){%s->cls_id}, (sp_Class){%d})", self, s->class_id);
+  if (mask) buf_printf(b, " || !(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
 }
 
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent) {
@@ -23931,6 +23942,15 @@ static void emit_local_write_stmt(Compiler *c, int id, Buf *b, int indent, NodeK
           emit_breaking_builder_write(c, id, sci, slot, b, indent)) return;
       emit_assign(c, id, b, indent);
       if (sci >= 0) emit_class_body_stmts(c, sci, class_def_body(nt, id), b, indent);
+      return;
+    }
+    Scope *ms = nt_int(nt, id, "sg_off", 0) ? comp_scope_of(c, id) : NULL;
+    if (ms && sg_body_guards(c, ms)) {
+      LocalVar *lv = scope_local(ms, nt_str(nt, id, "name"));
+      emit_indent(b, indent);
+      buf_printf(b, "lv_%s = %s", rename_local(nt_str(nt, id, "name")), lv && lv->type == TY_POLY ? "sp_box_bool(" : "(");
+      emit_sg_not_yet(c, ms, g_cg.self.self, b);
+      buf_puts(b, ");\n");
       return;
     }
     emit_assign(c, id, b, indent);

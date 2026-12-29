@@ -1888,16 +1888,16 @@ static int emit_kind_query_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_printf(b, "sp_poly_is_a_dyn(_t%d, sp_box_class(_t%d), %d); })",
                  t, k, inst_of);
     else if (inst_of) {
-      buf_printf(b, "sp_poly_instance_of(_t%d, _t%d)", t, k);
+      int target = (int)nt_int(nt, id, "iof_rebound", 0) - 1;
+      const char *skip = nt_str(nt, id, "iof_skip");
+      buf_printf(b, "%s(_t%d, _t%d)", (target >= 0 || skip) ? "sp_poly_instance_of" : "sp_poly_instance_of_vis", t, k);
       NodeKind ak = nt_kind(nt, argv[0]);
       int kc = ak == NK_ConstantReadNode || ak == NK_ConstantPathNode ? const_node_class_index(c, argv[0]) : -1;
       if (kc >= 0 && cplan_rt_site(c, kc) && sp_streq(nt_str(nt, argv[0], "name"), c->classes[kc].name))
         buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", t, t, kc);
       /* A boxed receiver keeps its singleton class id. Count it with
          its visible class unless the singleton itself answers the call. */
-      int target = (int)nt_int(nt, id, "iof_rebound", 0) - 1;
       if (target >= 0) {
-        const char *skip = nt_str(nt, id, "iof_skip");
         for (int ci = 0; ci < c->nclasses; ci++)
           if (c->classes[ci].is_singleton_of == target + 1 && !iof_skip_has(skip, ci))
             buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", t, t, ci);

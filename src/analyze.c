@@ -37429,6 +37429,7 @@ static void an_phase_desugar_register(Compiler *c) {
      hide the expression from every shape check below */
   lower_run(c, &lc, LW_PAREN_BLOCK_ARG);
   lower_run(c, &lc, LW_PAREN_OPERANDS);
+  AN_STEP_V("desugar_basic_object_defs", desugar_basic_object_defs(c));   /* N = BasicObject.new; def N.m -> N = BasicObject__blank.new, a class below it */
   LOWER_BATCH(c, &lc, LW_OWN_METHODS_LIST, LW_SEND_CLASS_MAKERS);
   lower_run(c, &lc, LW_SOCKET_OPEN);               /* TCPSocket.send(:open, h, p), made an open just above */
   AN_STEP_V("desugar_computed_record_const", desugar_computed_record_const(c)); /* S = f(Struct).new(:x); class << S -> S = Struct.new(:x), behind a test of f(Struct) */

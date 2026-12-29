@@ -20929,7 +20929,11 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     if (as) scope_local_intern(as, an0);
   }
   /* the call as written, on the bound receiver: the last arm */
-  int gen = te_call(nt, te_lvread(nt, rn), nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+  int grecv = te_lvread(nt, rn);
+  /* (the local has no class facts of its own yet: the receiver's, or a delegator among its values was taken for a value
+     that answers the name, and `map` on it walked nothing) */
+  nt_node_set_int(nt, grecv, "fact_like", nt_int(nt, recv, "fact_like", 0) ? nt_int(nt, recv, "fact_like", 0) : recv + 1);
+  int gen = te_call(nt, grecv, nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
   nt_node_set_int(nt, gen, "enum_stream_split", 1);
   if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, gen, "enum_copy", nt_int(nt, id, "enum_copy", -1));
   if (takes) nt_node_set_int(nt, gen, "enum_in_copy", (int)nt_int(nt, id, "enum_in_copy", -1));

@@ -11303,6 +11303,7 @@ sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m) {
   return sp_enum_src_size(e, v);
 }
 
+static sp_Enumerator *sp_range_long_enum(sp_RbVal arr, int rev);
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
   if (SP_UNLIKELY(arr.tag == SP_TAG_NIL)) sp_nil_recv("each_with_index");
   /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
@@ -11329,6 +11330,16 @@ sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
     r->meth = SPL("each_with_index");
     return sp_enum_set_insp(r, arr, r->meth, 0, sp_box_nil());   /* it inspects as the receiver's */
   }
+  /* a Float Range raises once it is walked, as its each does */
+  if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_FLOAT_RANGE && arr.v.p) return sp_frange_enum_named(arr, SPL("each_with_index"));
+  /* a long Integer Range's pairs are made as they are pulled too: listing them ran out of memory */
+  { sp_Enumerator *lr = sp_range_long_enum(arr, 0);
+    if (lr) {
+      SP_GC_ROOT_RBVAL(arr); SP_GC_ROOT(lr);
+      sp_Enumerator *r = sp_enum_with_src(sp_Enumerator_with_index(lr, off), arr, SPL("each_with_index"));
+      SP_GC_ROOT(r);
+      return sp_enum_set_insp(sp_enum_src_size(r, arr), arr, SPL("each_with_index"), 0, sp_box_nil());
+    } }
   /* ...and so is a program Enumerable, whose #each runs only as far as the
      pairs are read */
   { sp_RbVal g = sp_poly_user_gen(arr);
@@ -24980,7 +24991,11 @@ sp_Enumerator *sp_poly_enum_named(sp_RbVal v, const char *m) {
   return w;
 }
 sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_filter) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_reenum_named((sp_Enumerator *)v.v.p, m);
+  /* (each_with_index's items are the pairs, not the elements: a block forwarded as nil walked `[3, 4]` for
+     `[[3, 0], [4, 1]]`) */
+  int ewi = strcmp(m, "each_with_index") == 0;
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
+    return ewi ? sp_Enumerator_ewi((sp_Enumerator *)v.v.p) : sp_enum_reenum_named((sp_Enumerator *)v.v.p, m);
   if (v.tag != SP_TAG_OBJ || !v.v.p || v.cls_id == SP_BUILTIN_STRBUF)
     sp_raise_cls("NoMethodError", sp_nomethod_msg(m, v));
   /* a user object with no #each answers the NoMethodError of the call (it
@@ -24988,11 +25003,13 @@ sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_fi
   if (v.cls_id >= 0) {
     SP_GC_ROOT_RBVAL(v);
     sp_RbVal a = sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0));
-    sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(a) : sp_Enumerator_new_from(a);
+    sp_Enumerator *e = strcmp(m, "reverse_each") == 0 ? sp_Enumerator_new_from_rev(a)
+                     : ewi ? sp_Enumerator_new_ewi(a, 0) : sp_Enumerator_new_from(a);
     return sp_enum_set_insp(e, v, m, 0, sp_box_nil());
   }
   /* (reverse_each walks from the end) */
   if (strcmp(m, "reverse_each") == 0) return sp_poly_each_enum(v, m);
+  if (ewi) return sp_Enumerator_new_ewi(v, 0);
   if (hash_filter && sp_poly_is_hash_kind(v.cls_id)) return sp_enum_pairs_new(v);
   return sp_Enumerator_new_from(v);
 }

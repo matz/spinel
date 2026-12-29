@@ -14525,7 +14525,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      (and of any constant search on a boxed value), which take every class
      the value can be, the value is no module: NoMethodError too, but for
      an object whose own method of the name the dispatch finds */
-  int keep;
+  int keep, copy = -1;   /* (the copy of the call as written, where one is made) */
   /* (a class with a try_convert of its own beside those: its call is the dispatch's) */
   int answered = tryc && !cvb_class_unanswered(c, nm);
   if ((cls_typed && !carg && !beside && !answered) || (const_own && (cls_typed || !cvb_name_written(nt, nm)))) {
@@ -14543,7 +14543,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        the value may turn out to be another kind's, a ConditionVariable whose `wait` answers. The raise is held
        with the call as written, which takes its place should the local widen to a boxed value, cvb_redo_raises) */
     if (cls_typed && !carg && !const_own && g_infer_optimistic && nt_kind(nt, recv) == NK_LocalVariableReadNode) {
-      int alt = nt_clone_subtree(nt, id), held = nt_new_node(nt, "ParenthesesNode");
+      int alt = copy = nt_clone_subtree(nt, id), held = nt_new_node(nt, "ParenthesesNode");
       nt_node_set_int(nt, alt, "cvb_split", 1);
       nt_node_set_ref(nt, held, "body", ast_stmts(nt, &keep, 1));
       nt_node_set_int(nt, held, "cvb_redo", alt + 1);
@@ -14559,7 +14559,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     nt_node_set_int(nt, keep, "cvb_split", cls_typed ? 2 : 1);
   }
   else {
-    keep = nt_clone_subtree(nt, id);
+    keep = copy = nt_clone_subtree(nt, id);
     nt_node_set_int(nt, keep, "cvb_split", cls_typed ? 2 : 1);
   }
   /* (nil, which a value of a Class or of several kinds may be, has a singleton list, empty, that the dispatch past
@@ -14675,9 +14675,13 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   }
   /* each read of the local the receiver is held in holds what the receiver
      held: the call left to the dispatch is resolved by its class set, as
-     the call as written was (ascending, as cls_fact_same extends the facts) */
-  for (int j = base; hoist >= 0 && j < nt->count; j++)
-    if (nt_kind(nt, j) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, j, "name"), tname))
+     the call as written was (ascending, as cls_fact_same extends the facts).
+     A local's read is not held, and its copy in that call is resolved by the
+     read's own set: with none, a delegator's `t.select` went to the private
+     Kernel#select, no missing method */
+  int crecv = copy >= 0 ? nt_ref(nt, copy, "receiver") : -1;
+  for (int j = base; (hoist >= 0 || crecv >= 0) && j < nt->count; j++)
+    if (j == crecv || (hoist >= 0 && nt_kind(nt, j) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, j, "name"), tname)))
       cls_fact_same(c, j, held_recv);
   for (int i = 0; i < nnest; i++) an_lower_module_nesting(c, nest[i]);
   /* (a splat's arm, `Math.sqrt(*a)`, is spread by its count as the constant's call written out is: the pass that
@@ -17279,6 +17283,38 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
   return 1;
 }
 
+/* The names a method_missing is handed as literals, whatever else may reach it: by the calls the missing-method splits
+   made (`list.map`, list a delegator), and those a send leaves to its default. Where a computed name reaches it too,
+   dsend_mm_param_names answers none, and the forwarding send must still have an arm of each of these. */
+static void dsend_mm_literal_names(Compiler *c, char ***names, int *n) {
+  const NodeTable *nt = c->nt;
+  int cap = 0;
+  ANameHash seen; memset(&seen, 0, sizeof seen);
+  *names = NULL; *n = 0;
+  for (int id = an_calls_named_first(c, "method_missing"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_METHOD_MISSING)) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || !av) continue;
+    NodeKind xk = nt_kind(nt, av[0]);
+    const char *v = xk == NK_SymbolNode ? nt_str(nt, av[0], "value") : xk == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (v && *v && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v);
+  }
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    if (!is_send_family(nt_str(nt, id, "name"))) continue;
+    for (int g = 0; g < DSEND_MISS_MAX; g++)
+      for (const char *q = nt_str(nt, id, dsend_miss_names_key[g]); q && *q; ) {
+        const char *e = strchr(q, '\n');
+        size_t len = e ? (size_t)(e - q) : strlen(q);
+        char *v = sp_xmalloc(len + 1);
+        memcpy(v, q, len); v[len] = 0;
+        if (len && dsend_method_name_shaped(v)) dsend_add_name(names, n, &cap, &seen, v);
+        free(v);
+        q = e ? e + 1 : NULL;
+      }
+  }
+  anh_free(&seen);
+}
+
 /* The class a Class-valued send receiver names: `self` in a class method,
    or a constant naming one of the program's classes. -1 when unknown. */
 /* Does a class below cls (not cls itself) define class method nm? */
@@ -19509,7 +19545,9 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
   if ((rt == TY_UNKNOWN || rt == TY_VOID || rt == TY_NIL) && g_infer_optimistic) return 0;
   if (g_infer_optimistic && rt != TY_POLY && !ty_is_object(rt) && recv_from_block_call(nt, recv)) return 0;
   if (g_infer_optimistic && ty_is_object(rt) && dsend_param_arg_untyped(c, recv)) return 0;
-  st->no_lit_relower = (!(ty_is_untyped(rt) || rt == TY_VOID) || ndef >= 256);
+  /* (a method_missing's forwarding send is lowered again at any size: a name a split hands it later has no arm else) */
+  int mm_fwd = dsend_is_mm_name_param(c, dsend_name_local(c, argv[0]));
+  st->no_lit_relower = (!(ty_is_untyped(rt) || rt == TY_VOID) || (ndef >= 256 && !mm_fwd));
 
   if (ty_is_object(rt)) {
     st->obj_recv = ty_object_class(rt);
@@ -19546,6 +19584,18 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
       free(kn);
     }
     int rbound = !cls_fact_unbounded(c, recv);
+    /* (the names the program's calls hand the method_missing first: past the limit below, `list.map` of a delegator
+       found no arm and raised NoMethodError for an Array) */
+    if (mm_fwd) {
+      char **mn = NULL; int nmn = 0;
+      dsend_mm_literal_names(c, &mn, &nmn);
+      for (int k = 0; k < nmn; k++) {
+        if (!(rbound && !anh_has(&seen, mn[k]) && dsend_name_only_outside(c, id, recv, mn[k])))
+          dsend_add_name(&st->own, &st->nown, &cap, &seen, mn[k]);
+        free(mn[k]);
+      }
+      free(mn);
+    }
     for (int k = 0; k < ncand && k < 256; k++) {
       if (rbound && !anh_has(&seen, cand[k]) && dsend_name_only_outside(c, id, recv, cand[k])) continue;
       dsend_add_name(&st->own, &st->nown, &cap, &seen, cand[k]);

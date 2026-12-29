@@ -1063,7 +1063,7 @@ enum {
   LR_BLOCK = 1,          /* a block, literal or `&arg` */
   LR_BLOCK_LITERAL = 2,  /* a literal block */
   LR_NO_BLOCK = 4,
-  LR_BREAKS = 8,         /* the literal block's body breaks out of it */
+  LR_BREAKS = 8,         /* the literal block's body breaks out of it, or returns from the method around it */
   LR_KWHASH = 16,        /* an argument is a keyword hash */
   LR_NO_SPLAT = 32,      /* no argument is a splat */
   LR_PLAIN_ARGS = 64,    /* no argument is a splat, a keyword hash or a block argument */

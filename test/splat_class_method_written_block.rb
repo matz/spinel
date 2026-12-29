@@ -28,26 +28,32 @@ def upto_break(*a) = IO.foreach(*a) { |l| break l }
 p upto_break(PATH)
 File.delete(PATH)
 
-def in_dir(*a) = Dir.chdir(*a) { |d| [d, a.size] }
-p in_dir("/")
+DIR = "splat_written_block_dir"
+Dir.mkdir(DIR)
+File.write("#{DIR}/one.txt", "1")
+File.write("#{DIR}/three.txt", "3")
+def in_dir(*a) = Dir.chdir(*a) { |d| [d, a.size, File.exist?("one.txt")] }
+p in_dir(DIR)
 def globbed(*a) = Dir.glob(*a) { |x| puts x }
-globbed("/et[c]")
+globbed("#{DIR}/*ne.txt")
 def children(m, *a)
   r = []
   Dir.each_child(*a) { |x| r << x.size * m }
-  r.sum > 0
+  r.sort
 end
-p children(2, "/")
+p children(2, DIR)
 begin
-  children(2, "/", "/")
+  children(2, DIR, DIR)
 rescue ArgumentError => e
   puts e.message
 end
 def entries(*a)
   r = []
   Dir.foreach(*a) { |x| r << x }
-  r.include?("..")
+  r.sort
 end
-p entries("/")
+p entries(DIR)
+File.delete("#{DIR}/one.txt", "#{DIR}/three.txt")
+Dir.rmdir(DIR)
 def counted(*a) = Hash.new(*a) { |h, k| h[k] = k.size }
 p counted["abc"]

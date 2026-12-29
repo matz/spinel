@@ -167,9 +167,10 @@ PROBE_ANYWAY = { "StringIO" => %w[gets readline], "Mutex" => %w[sleep] }
 CLASS_TARGETS = {
   "File"    => %w[open new read write binread binwrite readlines delete unlink
                   rename exist? size basename dirname extname join split expand_path
-                  chmod utime umask truncate symlink link readlink realpath stat lstat
+                  chmod utime umask truncate symlink link readlink realpath realdirpath stat lstat
                   ftype mtime atime ctime empty? zero? identical? absolute_path
                   file? directory? readable? writable? executable? symlink? size?
+                  readable_real? writable_real? executable_real?
                   fnmatch fnmatch? owned? grpowned? setuid? setgid? sticky? pipe?
                   socket? blockdev? chardev? world_readable? world_writable? path
                   absolute_path? birthtime chown lchmod lchown mkfifo],
@@ -194,6 +195,7 @@ CLASS_TARGETS = {
                   exec last_status],
   "Module"  => %w[nesting],
   "Regexp"  => %w[new compile escape quote try_convert last_match union linear_time? timeout],
+  "Encoding" => %w[find compatible? list name_list aliases],
   "Random"  => %w[new rand srand bytes new_seed urandom random_number],
   "ENV"     => %w[fetch key? has_key? include? member? assoc rassoc values_at],
   "Kernel"  => %w[format sprintf Integer Float String Array Hash Rational Complex

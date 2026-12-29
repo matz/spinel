@@ -4679,6 +4679,7 @@ static void emit_poly_default_generic(Compiler *c, int id, int recv, const char 
   int kwvmark = g_argov.n;
   if (kw->kwtmp && bop_share_named(BOP_ANY_ARRAY, name) != BSH_PACK)
     bind_poly_kw_temps(c, kw);
+  if (!obj_arity && !sum_done && !root_whole && dl_open) emit_poly_count_raises(c, id, name, T->tv, b);
   if (!obj_arity && !sum_done && !root_whole && (!dl_open ||
       (!(answer = emit_poly_aset_default(c, name, T->argc, T->atmp, T->atmp_ty, T->atmp_h, T->ret, T->tv, T->tr, b) ? 2 : 0) &&
        !(answer = emit_poly_builtin_default(c, id, recv, name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h,
@@ -4889,7 +4890,13 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
                             const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, int done,
                             Buf *b) {
   if (done > 0) return;
-  int kept = emit_poly_builtin_default(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, 1, b);
+  Buf raises = {0};
+  emit_poly_count_raises(c, id, name, tv, &raises);
+  int counted = raises.p != NULL;
+  if (counted) buf_printf(b, " default:%s", raises.p);
+  free(raises.p);
+  int kept = emit_poly_builtin_default(c, id, recv, name, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, !counted, b);
+  if (!kept && counted && done < 0) buf_puts(b, " break;");
   if (g_plan_check)
     pa_observe(PA_TRIAL, PA_KEY_TRIAL + (done < 0 ? PT_DEFAULT_N : PT_DEFAULT0), -1, TY_UNKNOWN, kept);
   /* (a vcall on a boxed self that no class's arm takes, where the owner gives the undefined raise on every self
@@ -4897,8 +4904,8 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   /* (so is one on the self a Proc's body runs with, which a rebinding gave it: no arm took that self) */
   int rself_vcall = recv >= 0 && nt_pass_flag(c->nt, id, NT_PF_RSELF_VCALL);
   if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && (rself_vcall || cplan_bare_default_nameerror(c, id)))
-    buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
-                  "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
+    buf_printf(b, "%s sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
+                  "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", counted ? "" : " default:", name, tv, tv);
   else if (!kept && done == 0) {
     enum { LD_NONE = 0, LD_SHL, LD_EACH };
     static const PolyNameArm k_last_def[] = {
@@ -4907,7 +4914,7 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
     };
     const PolyNameArm *la = POLY_NAME_FIND(k_last_def, name);
     int lop = la ? la->op : LD_NONE;
-    buf_puts(b, " default:");
+    if (!counted) buf_puts(b, " default:");
     if (lop == LD_SHL)
       buf_printf(b, " (void)sp_poly_shl_builtin_n(_t%d, 0, NULL); break;", tv);
     else if (!(lop == LD_EACH && emit_enum_copy_miss_raise(c, id, name, tv, b)))

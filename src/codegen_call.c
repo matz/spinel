@@ -13594,6 +13594,7 @@ static int toplevel_def(Compiler *c, int id, const char *name) {
   return mi >= 0 && !c->scopes[mi].is_cmethod;
 }
 
+static int arity_call_args(Compiler *c, int id, int *argc, int *kwh);
 static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kwh) {
   const NodeTable *nt = c->nt;
   *kwh = 0;
@@ -13614,7 +13615,13 @@ static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kw
     if (nt_call_has_block_arg(nt, id)) { if (!block_arg_typed_nil(c, id)) return -1; }
     else with_block = 1;
   }
+  return arity_call_args(c, id, argc, kwh) ? with_block : -1;
+}
+/* The count of call id's arguments, a trailing keyword hash among them. 0 where only the run knows it. */
+static int arity_call_args(Compiler *c, int id, int *argc, int *kwh) {
+  const NodeTable *nt = c->nt;
   int anode = nt_ref(nt, id, "arguments");
+  *kwh = 0;
   const int *argv = anode >= 0 ? nt_arr(nt, anode, "arguments", argc) : NULL;
   for (int i = 0; i < *argc; i++) {
     const char *at = nt_type(nt, argv[i]);
@@ -13630,9 +13637,9 @@ static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kw
     if (at && (ak == NK_SplatNode || ak == NK_KeywordHashNode ||
                nt_kind(nt, argv[i]) == NK_ForwardingArgumentsNode ||
                ak == NK_BlockArgumentNode))
-      return -1;
+      return 0;
   }
-  return with_block;
+  return 1;
 }
 
 /* The guard's decision: a builtin call whose positional count CRuby rejects.
@@ -14284,7 +14291,7 @@ static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int p
    with its runtime test and CRuby's range, when every one of them refuses
    `argc` arguments: how many, or 0 where one takes the count or a reopened
    class may. `partial`: the classes that refuse it, beside others that
-   take it. */
+   take it, and beside a reopened class, whose values the dispatch takes. */
 static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block, int argc, int kwh, int partial,
                            const char **tests, char exps[][32]) {
   static const char *const CLS[POLY_ARITY_BUILTINS] = {
@@ -14340,7 +14347,7 @@ static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block
        captures. Other singleton-side calls can have class-specific
        counts and cannot use this shared tag test. */
     if (sp_streq(CLS[q], "Module") && !is_instance_method_name(name)) continue;
-    if (!is_obj && reopened_owns(c, id, CLS[q], name)) return 0;
+    if (!is_obj && reopened_owns(c, id, CLS[q], name)) { if (partial) continue; return 0; }
     char exp[32]; exp[0] = 0;
     int row = !is_obj && builtin_arity_spec_row(CLS[q], name, 0, with_block, argc, exp, sizeof exp);
     if (!row && obj_row) {
@@ -14434,6 +14441,31 @@ void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, cons
   if (fallback) buf_printf(b, "%s%s", nr ? " else " : " ", fallback);
 }
 
+/* Is call id emitted under another name than the program called it by? */
+static int call_renamed(Compiler *c, int id) {
+  return view_swap_target(c, id, 1) != NULL;
+}
+/* See codegen_poly.h. */
+void emit_poly_count_raises(Compiler *c, int id, const char *name, int tv, Buf *b) {
+  const char *tests[POLY_ARITY_MAX]; char exps[POLY_ARITY_MAX][32];
+  int argc = 0, kwh, with_block = nt_ref(c->nt, id, "block") >= 0;
+  if (!arity_call_args(c, id, &argc, &kwh) || call_renamed(c, id) || (kwh && cplan_hash_positionals(c, id, 1) != 1)) return;
+  /* (`&t` may be nil, the bare call: the classes that refuse the count either way) */
+  const char *bare[POLY_ARITY_MAX]; char bexps[POLY_ARITY_MAX][32];
+  int may_be_bare = with_block && nt_call_has_block_arg(c->nt, id);
+  int nb = may_be_bare ? poly_arity_rows(c, id, name, 0, argc, kwh, 1, bare, bexps) : 0;
+  int n = poly_arity_rows(c, id, name, with_block, argc, kwh, 1, tests, exps);
+  for (int q = 0; q < n; q++) {
+    int both = !may_be_bare;
+    for (int k = 0; k < nb && !both; k++) both = sp_streq(bare[k], tests[q]);
+    if (!both) continue;
+    char msg[96]; arity_exp_message(msg, sizeof msg, argc, exps[q]);
+    buf_puts(b, " if (");
+    buf_printf(b, tests[q], tv, tv, tv);
+    buf_printf(b, ") sp_raise_cls(\"ArgumentError\", \"%s\");", msg);
+  }
+}
+
 /* The raise is only for the classes the plan names: a boxed value of any
    other kind -- an exception answering its own `key` or `result`, an IO, a
    native object, a class that takes the count (String#count's two arguments
@@ -14444,9 +14476,6 @@ void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, cons
    counted the name the program called, kept the classes that take it, and
    holds the receiver in a temp of its own statement, which this guard, run
    ahead in g_pre, would read before it is set. */
-static int call_renamed(Compiler *c, int id) {
-  return view_swap_target(c, id, 1) != NULL;
-}
 static int g_poly_arity_node = -1;
 static int emit_poly_arity_guard(Compiler *c, int id, Buf *b) {
   if (g_poly_arity_node == id || g_argov.n >= MAX_ARG_OVERRIDE) return 0;

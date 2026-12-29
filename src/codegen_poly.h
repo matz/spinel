@@ -281,6 +281,9 @@ int  poly_recv_only_objects(Compiler *c, int id);
 int  poly_recv_held_unrooted(int id);
 int  poly_cmethod_collision(Compiler *c, int id, const char *name);
 int  poly_arm_reads_arg_temp(Compiler *c, int id, int v);
+/* At the head of the default of call id's dispatch, the receiver in _t<tv>: the ArgumentError of each builtin class that
+   has the method and refuses the call's count, in that class's range. Nothing where every class takes the count. */
+void emit_poly_count_raises(Compiler *c, int id, const char *name, int tv, Buf *b);
 void bi_generic_arity_raise(Compiler *c, const char *name, int rep, int tv, const char *fallback, Buf *b);
 int  emit_range_literal_cover(Compiler *c, int id, Buf *b);
 const char *iof_builtin_class_name(const char *cn, char *buf, size_t n);

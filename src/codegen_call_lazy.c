@@ -1310,7 +1310,8 @@ static void lazy_pipe_emit_stage_body(LazyPipeCtx *P, const LazyOp *op, const ch
     return;
   }
 
-  emit_lazy_item_binds(c, blk, P->vbuf, op->kind == OP_FILTER ? "0" : *pair, g_indent + 1);
+  /* (a filter's and a uniq's block takes the values of a step as the one Array) */
+  emit_lazy_item_binds(c, blk, P->vbuf, op->kind == OP_FILTER || op->kind == OP_UNIQ ? "0" : *pair, g_indent + 1);
   int bn = 0; const int *bb = NULL;
   int carrier = lazy_pipe_run_stage_lead(c, blk, g_indent + 1, &bn, &bb);
   if (bn < 1) return;

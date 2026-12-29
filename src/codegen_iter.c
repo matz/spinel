@@ -7438,7 +7438,7 @@ static int iter_cob_open(Compiler *c, int arr, int oint_slot, TyKind ek, int t, 
    proc: called itself, it takes every value of the step, where a proc of
    the literal kept the first. Writes nothing and answers 0 when the
    literal does more than call it. */
-static int emit_fwd_step_proc(Compiler *c, int block, Buf *pb) {
+int emit_fwd_step_proc(Compiler *c, int block, Buf *pb) {
   const NodeTable *nt = c->nt;
   int n = 0; const int *st = nt_arr(nt, nt_ref(nt, block, "body"), "body", &n);
   if (n != 1) return 0;
@@ -8784,7 +8784,9 @@ void emit_fwd_proc_nil_check(int proc, const char *name, Buf *b) {
    class that owns the name gets first refusal in the caller. */
 static int emit_forwarded_iteration(Compiler *c, int id, int irecv, const char *inm, int rfb, Buf *b, int indent) {
   if (!iter_fwd_proc_to_driver(c, id)) return 0;
-  const char *pen = poly_enum_op_for(inm);
+  /* (each_entry, renamed to each, passes a step's values as the one Array: enum_hop_yield_view) */
+  const char *wn = nt_str(c->nt, id, "written_name");
+  const char *pen = poly_enum_op_for(wn && sp_streq(wn, "each_entry") ? wn : inm);
   Buf pb0; memset(&pb0, 0, sizeof pb0);
   if (!emit_forwarded_proc_arg(c, rfb, &pb0)) { free(pb0.p); return 0; }
   int tp0 = ++g_tmp;

@@ -8349,16 +8349,25 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
         buf_printf(b, "; sp_Enumerator_with_object_enum(_t%d, _t%d); })", ts, tm);
         return 1;
       }
+      /* a boxed receiver that is an Enumerator is not walked for pairs either: it hands out its steps whole, as it is pulled */
+      if (repr_of(c, argv[1]).kind == RK_BOXED) {
+        buf_puts(b, "({ "); emit_root_boxed_node(c, argv[1], ts, " ", b);
+        buf_printf(b, "sp_RbVal _t%d = ", tm); emit_boxed(c, argv[2], b);
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d; "
+                      "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p) "
+                      "_t%d = sp_Enumerator_with_object_enum((sp_Enumerator *)_t%d.v.p, _t%d); else { ", tm, tp, ts, ts, ts, tp, ts, tm);
+        int sv = g_indent; Buf *pre = g_pre; Buf lead = {0}, v = {0};
+        g_pre = &lead; emit_boxed(c, argv[0], &v); g_pre = pre; g_indent = sv;
+        buf_printf(b, "%s_t%d = sp_enum_pairs_ewo(%s, _t%d, _t%d); ", lead.p ? lead.p : "", tp, v.p, ts, tm);
+        free(lead.p); free(v.p);
+        if (some_class_sizeless(c, id)) emit_user_nosize_mark(c, id, NULL, ts, tp, b);
+        buf_printf(b, "} _t%d; })", tp);
+        return 1;
+      }
       buf_printf(b, "({ sp_RbVal _t%d = ", tp); emit_boxed(c, argv[0], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tp, ts); emit_boxed(c, argv[1], b);
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tm); emit_boxed(c, argv[2], b);
-      if (repr_of(c, argv[1]).kind == RK_BOXED && some_class_sizeless(c, id)) {
-        int te = ++g_tmp;
-        buf_printf(b, "; sp_Enumerator *_t%d = sp_enum_pairs_ewo(_t%d, _t%d, _t%d); ", te, tp, ts, tm);
-        emit_user_nosize_mark(c, id, NULL, ts, te, b);
-        buf_printf(b, "_t%d; })", te);
-      }
-      else buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
+      buf_printf(b, "; sp_enum_pairs_ewo(_t%d, _t%d, _t%d); })", tp, ts, tm);
       return 1;
     }
     if (argc == 1 && sp_streq(name, "__rtm_method_name") && cplan_builtin_call(c, id)) {

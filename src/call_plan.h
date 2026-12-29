@@ -1066,6 +1066,9 @@ void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
    Zero when there is no single-definition guard to add. */
 int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cell[32]);
+/* The test, a new node, that the method_missing class k's instances fall to has been defined, where call id may run
+   ahead of its def (id -1: some call may): -1 where it is there at each, the class has none, or no one cell tells */
+int cplan_late_hook_guard(Compiler *c, int id, int k);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);

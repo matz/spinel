@@ -32741,7 +32741,8 @@ int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
    (method_added, inherited and the like: a private no-op, nil after its
    arguments); VK_BASIC_MM BasicObject#method_missing's raise; VK_INIT
    BasicObject's initialize (private, of no parameter: nil, or ArgumentError
-   for any argument); VK_NOMETHOD NoMethodError; VK_KEEP
+   for any argument); VK_NOMETHOD NoMethodError; VK_MM_SOME method_missing or
+   NoMethodError, as the cell of the hook's def tells; VK_KEEP
    no entry, where none of these is CRuby's answer: the history keeps the
    handling it had (its last version taken as run); a version entry's
    else arm the same, VK_KEEP its last version (ver_entry_make);
@@ -32749,10 +32750,12 @@ int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
    finds no method: what the conversion answers then (NtConversion.missing),
    the value kept or CRuby's TypeError; VK_MM_UNMADE its method_missing of
    the program's, whose NoMethodError is that answer (check_funcall_failed) */
-enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT, VK_UNMADE, VK_MM_UNMADE };
+enum { VK_SUPER, VK_IVAR, VK_MM, VK_TEXT, VK_BUILTIN, VK_NOMETHOD, VK_KEEP, VK_CELL, VK_NOOP, VK_BASIC_MM, VK_INIT, VK_UNMADE, VK_MM_UNMADE, VK_MM_SOME };
 struct VerNamedAsks;
 static int ver_named_kind(Compiler *c, const struct VerNamedAsks *q, int cls, int sg, const char *name, const int *to, int nv, int hist, int vis, int ar, int blk, int mm);
 static int ver_mm_answers(Compiler *c, int cls, int sg, int mm);
+static int mm_late_cell(Compiler *c, int id, int k, char cell[32]);
+static int mm_hook_taken_out(Compiler *c, int hook);
 static int ver_absent_else(Compiler *c, int els, int rcls, int sg, const char *name, const int *to, int na, int ar, int vcall, int *blk, int *spliced);
 static int ver_else_finds(Compiler *c, int els, int cls, int sg, const char *name, int vis, int last);
 static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
@@ -33020,6 +33023,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (!late && capture) kind = VK_NOMETHOD;
   /* (an implied conversion's call that finds no method makes none: CRuby asks for the method before it calls it,
      rb_check_funcall, and calls only a method_missing of the program's) */
+  if (face == VF_IMPLIED && kind == VK_MM_SOME) kind = VK_KEEP;
   if (face == VF_IMPLIED && (kind == VK_NOMETHOD || kind == VK_BASIC_MM || kind == VK_MM)) kind = kind == VK_MM ? VK_MM_UNMADE : VK_UNMADE;
   int priv_else = 0;
   if ((kind == VK_NOOP || kind == VK_INIT) && ver_closed_to(SP_VIS_PRIVATE, face)) kind = VK_NOMETHOD;   /* (the core's hook is private, so is BasicObject's initialize) */
@@ -33049,7 +33053,13 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   forms &= !undef_kept;
   if (anyform) *anyform = forms;
   if (late && ver_face_raise(face) && forms) return -2;
+  int some = kind == VK_MM_SOME;
+  if (some) kind = VK_NOMETHOD;
   if (kind != VK_KEEP) els = ver_absent_else(c, kind, rcls, sg, name, dto, nd, ar, priv_else ? priv_else : ver_face_raise(face), &blk, &spliced);
+  if (some) {
+    int hook = ver_absent_else(c, VK_MM, rcls, sg, name, dto, nd, ar, ver_face_raise(face), &blk, &spliced);
+    els = disp_choose((NodeTable *)c->nt, cplan_late_hook_guard(c, -1, rcls), hook, els);
+  }
   /* (no method yet, and no hook of rcls's: a class object's own class-side hook takes the call) */
   if (kind == VK_NOMETHOD && !priv_else && els >= 0) els = ver_end_cside_mm_arms(c, rcls, sg, name, ar, blk, 1, -1, els, ver_face_raise(face));
   if (absent) *absent = els >= 0 || undef_kept;
@@ -33060,9 +33070,17 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   int mc = mm_cls >= 0 ? mm_cls : into;
   if (ver_face_closes(face))
     ver_wire_face_mm(c, mc, sg, name, dto, nd, &blk, &spliced, to, avis, na, 0);
+  /* (a method_missing some of the calls run ahead of: a closed arm asks its cell) */
+  int asks = !sg && (late ? mm & MM_NOT_RUN : 1), ran;
+  for (int k = 0; k < na; k++) if (avis[k].missing == 1 && asks) avis[k].missing = 3;
   for (int k = 0; k < na; k++)
     if (to[k] < 0 && arm[k].stmt <= 0) {
-      if (nd > 0 && cplan_mm_owner(c, -1, mc, sg).hook >= 0 && mm == 1)
+      /* (a method_missing there at some of the calls only: its cell tells) */
+      if (nd > 0 && asks && face != VF_IMPLIED && (mm & MM_RAN) && (ran = cplan_late_hook_guard(c, -1, mc)) >= 0) {
+        int made = ver_absent_else(c, VK_MM, mc, sg, name, dto, nd, ar, ver_face_raise(face), &blk, &spliced);
+        arm[k].stmt = 1 + disp_choose((NodeTable *)c->nt, ran, made, ver_no_method_raise(c, into, sg, name, ar, ver_face_raise(face)));
+      }
+      else if (nd > 0 && ver_mm_answers(c, mc, sg, mm) > 0)
         arm[k].stmt = 1 + ver_absent_else(c, face == VF_IMPLIED ? VK_MM_UNMADE : VK_MM, mc, sg, name, dto, nd, ar, ver_face_raise(face), &blk, &spliced);
       /* (an implied conversion's undef: no method found, the conversion's answer) */
       else if (face == VF_IMPLIED && nd > 0)
@@ -33096,21 +33114,27 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
   if (e >= 0 && els >= 0 && (kind == VK_SUPER || kind == VK_TEXT)) c->scopes[e].super_of = dto[nd - 1] + 1;
   return e;
 }
-/* Build one closed branch for a face arm: fresh VK_MM (missing == 1), a pinned
+/* A closed arm's call of the chain's method_missing (missing 1), its block and spliced form the arm's own; or, where
+   some of the entry's calls run ahead of the hook's def (missing 3), that call once the hook's cell tells it has run,
+   and else the pinned visibility-raise call, in *raise (-1: none) */
+static int ver_closed_hook(Compiler *c, int rcls, int sg, const char *name, int to_ref, const char *callee, int ar, int blk,
+                           int spliced, int missing, int *raise) {
+  int hook = ver_absent_else(c, VK_MM, rcls, sg, name, &to_ref, 1, ar, 0, &blk, &spliced);
+  int ran = missing == 3 ? cplan_late_hook_guard(c, -1, rcls) : -1;
+  *raise = ran >= 0 ? disp_forward_call((NodeTable *)c->nt, callee, ar, blk) : -1;
+  return ran >= 0 ? disp_choose((NodeTable *)c->nt, ran, hook, *raise) : hook;
+}
+/* Build one closed branch for a face arm: the hook's call (missing == 1 or 3, ver_closed_hook), a pinned
    visibility-raise call wrapped in ver_end_mm_arms (missing == 2), or a plain
    pinned visibility-raise call (missing == 0). */
 static int ver_closed_branch(Compiler *c, int rcls, int sg, const char *name, int to_ref,
                              const char *callee, int ar, int blk, int missing, int raise_vis,
                              int *pin_call, int *pin_vis) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (missing == 1) {
-    int bt = blk, st = 1;
-    *pin_call = -1;
-    return ver_absent_else(c, VK_MM, rcls, sg, name, &to_ref, 1, ar, 0, &bt, &st);
-  }
+  *pin_vis = raise_vis;
+  if (missing == 1 || missing == 3) return ver_closed_hook(c, rcls, sg, name, to_ref, callee, ar, blk, 1, missing, pin_call);
   int rcall = disp_forward_call(nt, callee, ar, blk);
   *pin_call = rcall;
-  *pin_vis = raise_vis;
   if (missing == 2) {
     int bt = blk, st = 1;
     return ver_end_mm_arms(c, rcls, sg, name, ar, &bt, &st, 1, to_ref, -1, rcall, 0);
@@ -33160,10 +33184,10 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
   if (pin) els = disp_forward_call(nt, c->scopes[els_to].name, ar, blk);
   if (pin && ev.cell_face)
     vn[na] = ver_vis_arm(c, rcls, sg, name, els_to, ecell, ev.cell_face, els, c->scopes[els_to].name, ar, blk, ev.missing, &els, vc[na], vv[na]);
-  else if (pin && ev.raise && ev.missing == 1) {
-    int bt = blk, st2 = spliced;
-    els = ver_absent_else(c, VK_MM, rcls, sg, name, &els_to, 1, ar, 0, &bt, &st2);
-    vn[na] = -1;
+  else if (pin && ev.raise && (ev.missing == 1 || ev.missing == 3)) {
+    els = ver_closed_hook(c, rcls, sg, name, els_to, c->scopes[els_to].name, ar, blk, spliced, ev.missing, &vc[na][0]);
+    vv[na][0] = ev.raise;
+    vn[na] = vc[na][0] >= 0 ? 1 : -1;
   } else if (pin && ev.raise && ev.missing == 2) {
     int rcall = els, bt = blk, st2 = spliced;
     els = ver_end_mm_arms(c, rcls, sg, name, ar, &bt, &st2, 1, els_to, -1, rcall, 0);
@@ -33177,11 +33201,11 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
     if (avis[k].cell_face) {
       vn[k] = ver_vis_arm(c, rcls, sg, name, to[k], arm[k].hist - 1, avis[k].cell_face, ver_first_stmt(nt, st), arm[k].callee, ar, blk, avis[k].missing, &node, vc[k], vv[k]);
       nt_node_set_arr(nt, st, "body", &node, 1);
-    } else if (avis[k].raise && avis[k].missing == 1) {
-      int bt = blk, st2 = spliced;
-      node = ver_absent_else(c, VK_MM, rcls, sg, name, &to[k], 1, ar, 0, &bt, &st2);
+    } else if (avis[k].raise && (avis[k].missing == 1 || avis[k].missing == 3)) {
+      node = ver_closed_hook(c, rcls, sg, name, to[k], arm[k].callee, ar, blk, spliced, avis[k].missing, &vc[k][0]);
       nt_node_set_arr(nt, st, "body", &node, 1);
-      vn[k] = -1;
+      vv[k][0] = avis[k].raise;
+      vn[k] = vc[k][0] >= 0 ? 1 : -1;
     } else if (avis[k].raise && avis[k].missing == 2) {
       int rcall = ver_first_stmt(nt, st), bt = blk, st2 = spliced;
       node = ver_end_mm_arms(c, rcls, sg, name, ar, &bt, &st2, 1, to[k], -1, rcall, 0);
@@ -35323,6 +35347,8 @@ static int ver_named_else(Compiler *c, const VerNamed *w) {
       int me = ver_chain_absent_entry(c, cls, sg, METHOD_MISSING_NAME, mm_mi, w->ar >= 0 ? w->ar + 1 : -1);
       if (me >= 0) ver_pin(c, call, me, 0);
     }
+    /* (one a later undef or removal takes out of the table: the arm's cell tells the calls it answers) */
+    else if (mm_mi >= 0 && !sg && c->scopes[mm_mi].entry == ENTRY_NONE && mm_hook_taken_out(c, mm_mi)) ver_pin(c, call, mm_mi, 0);
     return call;
   }
   case VK_CELL: {
@@ -35697,12 +35723,16 @@ static int ver_basic_mm_eligible(Compiler *c, int cls, int sg) {
          cls != comp_core_class(c, CORE_BASIC_OBJECT) &&
          (!sg || !ver_cmethod_core_mm_override(c));
 }
+/* Does cls's chain (side sg) hold a method_missing only the run's cells place: one under a condition or in a method's
+   body, or, on the instance side, one of several where a call may run between two */
 static int ver_chain_has_open_mm(Compiler *c, int cls, int sg) {
   ElabVersion vs[VER_MAX_ARMS];
-  int nv = elab_chain_versions(c, cls, sg, METHOD_MISSING_NAME, vs, VER_MAX_ARMS);
-  for (int i = 0; i < nv; i++)
+  int nv = elab_chain_versions(c, cls, sg, METHOD_MISSING_NAME, vs, VER_MAX_ARMS), late = 0;
+  for (int i = 0; i < nv; i++) {
     if (vs[i].v->body || vs[i].v->may || vs[i].v->unplaced) return 1;
-  return 0;
+    late |= !vs[i].v->early;
+  }
+  return !sg && nv > 1 && late;
 }
 static int ver_descendant_has_mm(Compiler *c, int cls, int sg) {
   if (cls < 0) return 0;
@@ -35848,8 +35878,11 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (farther) return VK_KEEP;
   /* (method_missing where the calls run: there at some and not at
      others, the history keeps its handling unless method_missing itself is
-     versioned and handles both states; at none, NoMethodError) */
+     versioned and handles both states, or its def's cell tells the two apart
+     (VK_MM_SOME); at none, NoMethodError) */
   int mmk = ver_mm_answers(c, cls, sg, mm);
+  char cell[32];
+  if (mmk < 0 && !q && !sg && cls >= 0 && mm_late_cell(c, -1, cls, cell)) return VK_MM_SOME;
   if (mmk) return mmk > 0 ? VK_MM : VK_KEEP;
   /* (an accessor's under a run-time condition: a bare call takes the entry's twin, whose else arm raises NameError,
      ver_vcall_twins) */
@@ -37488,6 +37521,38 @@ int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cel
   ver_need_history_guard(c, cls, sg, s->name);
   ver_cell_name(v[at].cell, cell);
   return v[at].n;
+}
+/* The versions of the history that holds the instance method_missing hook, a class's own copy of a module's by the
+   module's: how many, as elab_history_versions counts them */
+static int mm_hook_versions(Compiler *c, int hook, ElabVersion *v, int cap) {
+  const Scope *s = &c->scopes[hook];
+  int n = elab_history_versions(c, s->class_id, 0, s->name, v, cap);
+  return !n && s->origin_module_ci > 0 ? elab_history_versions(c, s->origin_module_ci - 1, 0, s->name, v, cap) : n;
+}
+/* Does the program undefine or remove that hook somewhere? */
+static int mm_hook_taken_out(Compiler *c, int hook) {
+  ElabVersion v[8];
+  int n = mm_hook_versions(c, hook, v, 8), out = 0;
+  for (int i = 0; i < n; i++) out |= v[i].v->kind == LR_UNDEF || v[i].v->kind == LR_REMOVE;
+  return out;
+}
+/* The version cell of the method_missing class k's instances fall to, whose def call id (-1: some call) may run ahead
+   of, and the version it then holds: 0 where the hook is there at each, there is none, or no one cell tells (a hook
+   with an entry reads its cells there) */
+static int mm_late_cell(Compiler *c, int id, int k, char cell[32]) {
+  MmOwner o = id >= 0 ? cplan_mm_owner_run(c, id, k, 0) : cplan_mm_owner(c, -1, k, 0);
+  if (o.hook < 0 || o.run == MM_RAN || c->scopes[o.hook].entry != ENTRY_NONE) return 0;
+  /* (one its class body makes before any object of the class is there at each call) */
+  ElabVersion v[2];
+  if (id < 0 && mm_hook_versions(c, o.hook, v, 2) == 1 && v[0].v->early) return 0;
+  return cplan_hook_definition_cell(c, id, o.hook, 1, cell);
+}
+/* See call_plan.h. */
+int cplan_late_hook_guard(Compiler *c, int id, int k) {
+  char cell[32];
+  int val = mm_late_cell(c, id, k, cell);
+  DispArm ran = { cell, val, METHOD_MISSING_NAME, 0, 0 };
+  return val ? disp_cell_any((NodeTable *)c->nt, &ran, 1) : -1;
 }
 /* ...and one whose versions' visibility cells a presence reader reads too (VerGuard.vis): a module's own instance
    side's, or a builtin's class side's (sg) */

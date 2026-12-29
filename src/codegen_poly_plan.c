@@ -141,6 +141,9 @@ static long g_pa_trial_kept, g_pa_trial_dropped;
    which it answers with the TypeError a walk of one raises (without it the
    Range fell to the user-class switch's NoMethodError) */
 void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv) {
+  /* (nil.to_h { } runs no block and answers {}) */
+  int nil_to_h = name && sp_streq(name, "to_h") && an_builtin_reopen_owner(c, id, CORE_NILCLASS, name) < 0;
+  if (nil_to_h) buf_printf(b, "(_t%d.tag == SP_TAG_NIL || (", tv);
   buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(_t%d.cls_id) || sp_poly_is_hash_kind(_t%d.cls_id) || ", tv, tv, tv);
   /* (an Integer Range, unless the program's Range has the method itself (`class Range; def each`): the dispatch's
      Range arm takes it, as the key maps it to the reopening) */
@@ -153,7 +156,15 @@ void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv)
   if ((!name || !sp_streq(name, "index")) && an_builtin_reopen_owner(c, id, CORE_IO, name) < 0 &&
       an_builtin_reopen_owner(c, id, CORE_FILE, name) < 0)
     buf_printf(b, " || sp_poly_io_lines_p(_t%d)", tv);
-  buf_puts(b, ")");
+  /* to_h's block walks a Struct's or Data's members too, where its class
+     has no to_h of its own, and an OpenStruct's */
+  if (name && sp_streq(name, "to_h")) {
+    if (sp_feature_required("ostruct")) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_OPENSTRUCT", tv);
+    for (int k = 0; k < c->nclasses; k++)
+      if ((c->classes[k].is_struct || c->classes[k].is_data) && call_target(c, id, k, name, CT_METHODS, NULL) < 0)
+        buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+  }
+  buf_puts(b, nil_to_h ? ")))" : ")");
 }
 /* (codegen_internal.h) an Array (or Hash) subclass instance is boxed as its
    Array (or Hash): one whose class answers `name` itself keys the dispatch

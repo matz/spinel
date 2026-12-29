@@ -666,7 +666,8 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
     char prq[192];
     const char *prn = const_node_builtin_name(c, recv);
     if (!prn) prn = isa_const_qualname(nt, recv, prq, sizeof prq);
-    ok = prn && (builtin_class_id(prn) != 0 || is_builtin_exception_name(prn));
+    /* (Enumerator::Chain has no id, only a name) */
+    ok = prn && (builtin_class_id(prn) != 0 || is_builtin_exception_name(prn) || builtin_enumerator_flag_field(prn));
   }
   if (!ok) return 0;
   char rq[192];
@@ -719,6 +720,15 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
       buf_printf(b, ", %d)", sp_streq(qn, "Queue") ? -1 : 1);
       return 1;
     }
+  }
+  /* a Chain, a Product and an ArithmeticSequence are Enumerators told apart by a flag, as is_a? asks it */
+  const char *fld = at2 == TY_ENUMERATOR && at2r.kind != RK_BOXED && is_builtin_open
+                      ? builtin_enumerator_flag_field(rci >= 0 ? class_ruby_name(c, rci) : cn) : NULL;
+  if (fld) {
+    int te = ++g_tmp;
+    buf_printf(b, "({ sp_Enumerator *_t%d = ", te); emit_expr(c, argv[0], b);
+    buf_printf(b, "; (sp_bool)(_t%d && _t%d->%s); })", te, te, fld);
+    return 1;
   }
   int yes = ty_matches_class(c, at2, cn, rci, 0);
   if (yes >= 0) {

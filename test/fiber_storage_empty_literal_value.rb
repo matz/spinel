@@ -40,3 +40,12 @@ p store({}, "a")
 xs = [{}, Opt.new, Fiber]
 p store(xs[ARGV.size], "b")
 p store(xs[ARGV.size + 2], :c), Fiber[:c]
+
+# So is the value of an instance_variable_set on a builtin value.
+s = +"s"
+p(ARGV.empty? ? s.instance_variable_set(:@k, []) : [1])
+p(ARGV.empty? ? s.instance_variable_set(:@k, {}) : { a: 1 })
+p(ARGV.empty? ? s.instance_variable_set(:@k, nil) : 5)
+list = ARGV.empty? ? s.instance_variable_set(:@list, []) : [1]
+list << 2
+p s.instance_variable_get(:@list)

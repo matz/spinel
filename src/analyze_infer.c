@@ -11316,7 +11316,12 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     const BuiltinOp *op = an_bop_find(c, id, BOP_IVAR_LESS, name, argc, nt_ref(nt, id, "block") >= 0);
     if (op && !is_bivar_access(name) && op->result == TY_NIL && c->bivar_table && ty_bivar_keyed(rt))
       { *out = TY_POLY; return 1; }
-    if (op) { *out = an_bop_result(c, op, rt, id, argc, argv); return 1; }
+    if (op) {
+      *out = an_bop_result(c, op, rt, id, argc, argv);
+      /* (a set of nil or of an empty literal with no type of its own answers the box it stored, emit_bivar_table_op) */
+      if (ty_is_nil_void_or_unknown(*out) && !g_infer_optimistic && sp_streq(name, "instance_variable_set")) *out = TY_POLY;
+      return 1;
+    }
   }
 
   /* define_singleton_method(:m) { } that register_singleton_defs resolved

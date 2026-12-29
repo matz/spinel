@@ -12777,6 +12777,19 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
 static void proc_param_syms_intern(Compiler *c, int id);
 static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
 static int an_program_symbol_in_value(Compiler *c);
+enum { STP_WEAK_MAX = 16 };
+/* The parameters of the lambda made of a Symbol, as the Symbol local's lambda has them */
+static void stp_lambda_params(Compiler *c, Scope *sc, int lam) {
+  char pa[64], pr[64];
+  snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
+  snprintf(pr, sizeof pr, "__svp_r_%s", comp_node_tag(c, lam));
+  /* (its receiver is boxed: left untyped, a proc no call of which is seen took an Integer, `s.to_proc >> g`, and a
+     send by the run's name had an Integer's methods alone) */
+  LocalVar *la = scope_local_intern(sc, pa); if (la) { la->is_block_param = 1; lv_set_type(la, TY_POLY); }
+  LocalVar *lr = scope_local_intern(sc, pr); if (lr) lr->is_block_param = 1;
+  proc_param_syms_intern(c, lam);
+}
+static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, int max);
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
@@ -12795,6 +12808,12 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   if (!may_sym) return 0;
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
+  /* (read under a key that no code stores a Symbol under: the names the walk found came with a value of another
+     key, each one's own lambda, `__svq_N == :queued ? lambda { |r, *a| r.queued(*a) } : ...`. The send of the
+     literals' names below has an arm of each on every class: json's `opts[:as_json]` beside one
+     `{ status: :queued }` made 3,290 of them, more than half of a large program's C) */
+  const char *weak[STP_WEAK_MAX];
+  int nweak = may_sym == 2 ? psb_unstored_key_symbols(c, ex, weak, STP_WEAK_MAX) : 0;
   char vn[48];
   snprintf(vn, sizeof vn, "__svq_%s", comp_node_tag(c, id));
   long long line = nt_int(nt, id, "node_line", 0);
@@ -12806,8 +12825,10 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
     nt_node_set_str(nt, rds[k], "name", vn);
   }
   int w = nt_new_node(nt, "LocalVariableWriteNode");
-  int lam = nt_new_node(nt, "CallNode");
-  if (w < 0 || lam < 0) return 0;
+  /* (the send over the literals' names; not made where each name has a lambda of its own: a node no code holds is
+     split and typed all the same) */
+  int lam = nweak ? -1 : nt_new_node(nt, "CallNode");
+  if (w < 0 || (lam < 0 && !nweak)) return 0;
   nt_node_set_str(nt, w, "name", vn);
   nt_node_set_ref(nt, w, "value", ex);
   /* (a Symbol it holds is one of the program's literals, where no Symbol made
@@ -12817,24 +12838,41 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
      names, `SSLContext#alpn_select_cb=` from json's `as_json` beside a `def []`
      answering a Symbol) */
   if (may_sym == 2) nt_node_set_int(nt, w, "svq_literal_names", 1);
-  nt_node_set_str(nt, lam, "name", "to_proc");
-  nt_node_set_ref(nt, lam, "receiver", rds[0]);
-  if (line) nt_node_set_int(nt, lam, "node_line", line);
+  if (!nweak) {
+    nt_node_set_str(nt, lam, "name", "to_proc");
+    nt_node_set_ref(nt, lam, "receiver", rds[0]);
+    if (line) nt_node_set_int(nt, lam, "node_line", line);
+  }
   comp_stamp_scope_from(c, base, id);
-  sym_proc_lambda(c, lam, "public_send", rds[1]);
+  if (!nweak) sym_proc_lambda(c, lam, "public_send", rds[1]);
   int tp = te_call(nt, rds[2], "to_proc", -1, -1);
   nt_node_set_int(nt, tp, "stp_poly_else", 1);
   if (blind) nt_set_send_blind(nt, tp, 1);
   int els = nt_new_node(nt, "ElseNode");
   nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tp));
-  int ifn = nt_new_node(nt, "IfNode");
-  int symbol = te_const(nt, "Symbol");
-  nt_node_set_int(nt, symbol, "root_anchored", 1);
-  int check = te_call(nt, rds[3], "is_a?", te_args1(nt, symbol), -1);
-  nt_mark_builtin_call(nt, check);
-  nt_node_set_ref(nt, ifn, "predicate", check);
-  nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, lam));
-  nt_node_set_ref(nt, ifn, "subsequent", els);
+  int ifn = els;
+  if (!nweak) {
+    ifn = nt_new_node(nt, "IfNode");
+    int symbol = te_const(nt, "Symbol");
+    nt_node_set_int(nt, symbol, "root_anchored", 1);
+    int check = te_call(nt, rds[3], "is_a?", te_args1(nt, symbol), -1);
+    nt_mark_builtin_call(nt, check);
+    nt_node_set_ref(nt, ifn, "predicate", check);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, lam));
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+  }
+  int wlam[STP_WEAK_MAX];
+  for (int k = nweak - 1; k >= 0; k--) {
+    wlam[k] = ast_call(nt, ast_lvar_read(nt, vn), "to_proc", -1);
+    if (line) nt_node_set_int(nt, wlam[k], "node_line", line);
+    int eq = te_call(nt, ast_sym(nt, weak[k]), "==", te_args1(nt, ast_lvar_read(nt, vn)), -1);
+    nt_mark_builtin_call(nt, eq);
+    int arm = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, arm, "predicate", eq);
+    nt_node_set_ref(nt, arm, "statements", te_stmts1(nt, wlam[k]));
+    nt_node_set_ref(nt, arm, "subsequent", ifn);
+    ifn = arm;
+  }
   int body = nt_new_node(nt, "StatementsNode");
   int stm[2] = { w, ifn };
   nt_node_set_arr(nt, body, "body", stm, 2);
@@ -12843,15 +12881,16 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   for (int j = base; line && j < nt->count; j++)
     if (nt_int(nt, j, "node_line", 0) == 0) nt_node_set_int(nt, j, "node_line", line);
   comp_stamp_scope_from(c, base, id);
-  /* the lambda's parameters, as the Symbol local's lambda has them */
-  char pa[64], pr[64];
-  snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
-  snprintf(pr, sizeof pr, "__svp_r_%s", comp_node_tag(c, lam));
-  /* (its receiver is boxed: left untyped, a proc no call of which is seen took an Integer, `s.to_proc >> g`, and a
-     send by the run's name had an Integer's methods alone) */
-  LocalVar *la = scope_local_intern(sc, pa); if (la) { la->is_block_param = 1; lv_set_type(la, TY_POLY); }
-  LocalVar *lr = scope_local_intern(sc, pr); if (lr) lr->is_block_param = 1;
-  proc_param_syms_intern(c, lam);
+  if (!nweak) stp_lambda_params(c, sc, lam);
+  for (int k = 0; k < nweak; k++) {
+    int b0 = nt->count;
+    sym_proc_lambda(c, wlam[k], weak[k], -1);
+    nt_node_set_int(nt, wlam[k], "stp_block_arity", 0);   /* (called with a block, it takes the arguments it takes without) */
+    for (int j = b0; line && j < nt->count; j++)
+      if (nt_int(nt, j, "node_line", 0) == 0) nt_node_set_int(nt, j, "node_line", line);
+    comp_stamp_scope_from(c, b0, id);
+    stp_lambda_params(c, sc, wlam[k]);
+  }
   scope_local_intern(sc, vn);
   /* (fresh in each run of an enclosing block, as the Symbol local's is: two
      procs made in one walk keep their own Symbols) */
@@ -33655,6 +33694,294 @@ int psb_may_be_hash(Compiler *c, int node) {
   int r = syms.hash;
   psb_syms_free(&syms);
   return r;
+}
+
+/* The text of a Symbol or String literal; NULL for any other node */
+static const char *psb_literal_text(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+/* `Dir.glob(x)`, which the split of a boxed receiver's `[]` writes for Dir's: an Array of Strings */
+static int psb_dir_glob(const NodeTable *nt, int call) {
+  int r = nt_ref(nt, call, "receiver");
+  const char *nm = nt_str(nt, call, "name"), *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  return nm && rn && sp_streq(nm, "glob") && sp_streq(rn, "Dir");
+}
+/* One value of what psb_read_key reads: `x[:cb]`, of the key the others read */
+static int psb_read_key_arm(const VpLeaf *leaf, void *ud) {
+  struct { const NodeTable *nt; const char *key; } *a = ud;
+  const NodeTable *nt = a->nt;
+  int an = 0;
+  if (leaf->kind == VPK_NIL) return 0;
+  const char *rd = leaf->kind == VPK_EXPR && nt_kind(nt, leaf->node) == NK_CallNode ? nt_str(nt, leaf->node, "name") : NULL;
+  if (!rd || nt_ref(nt, leaf->node, "receiver") < 0 || (!sp_streq(rd, "[]") && !psb_dir_glob(nt, leaf->node))) return 1;
+  const int *av = nt_call_args(nt, leaf->node, &an);
+  const char *key = an == 1 ? psb_literal_text(nt, av[0]) : NULL;
+  if (!key || (a->key && !sp_streq(a->key, key))) return 1;
+  a->key = key;
+  return 0;
+}
+/* The literal key node reads its value under: `opts[:cb]`, or a local whose one write is such a read; else NULL */
+static const char *psb_read_key(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node >= 0 && nt_kind(nt, node) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int sc = psb_node_scope(c, node), only = -1;
+    if (!nm || sc < 0) return NULL;
+    LocalVar *lv = scope_local(&c->scopes[sc], nm);
+    if (!lv || lv->is_param || lv->is_block_param) return NULL;
+    for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, nm)) continue;
+      if (only >= 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode) return NULL;
+      only = w;
+    }
+    node = only >= 0 ? nt_ref(nt, only, "value") : -1;
+  }
+  if (node < 0) return NULL;
+  /* (a read an earlier pass split by its receiver is several of one key) */
+  struct { const NodeTable *nt; const char *key; } a = { nt, NULL };
+  return for_each_value_position(nt, node, VP_AND_LEFT | VPS_ALL, psb_read_key_arm, &a) ? NULL : a.key;
+}
+/* Is text the name of key's writer or of its instance variable (`send(:cb=, v)`, `instance_variable_set(:@cb, v)`)? */
+static int psb_key_writer_text(const char *text, const char *key) {
+  size_t n = strlen(key);
+  return text[0] == '@' ? sp_streq(text + 1, key) : strncmp(text, key, n) == 0 && strcmp(text + n, "=") == 0;
+}
+/* Is node, by its form alone, no Symbol and nothing a Symbol is made of (a String)? Any form not named here may be */
+static int psb_never_symbol(Compiler *c, int node, int depth);
+typedef struct { Compiler *c; int depth; } PsbNever;
+static int psb_never_arm(const VpLeaf *leaf, void *ud) {
+  PsbNever *a = ud;
+  return leaf->kind != VPK_NIL && (leaf->kind != VPK_EXPR || !psb_never_symbol(a->c, leaf->node, a->depth + 1));
+}
+/* Does every call of the writer of `name` (`x.name = v`) pass what is never a Symbol? */
+static int psb_writer_never_symbol(Compiler *c, const char *name, int depth) {
+  static const NodeKind ops[] = { NK_CallOrWriteNode, NK_CallAndWriteNode, NK_CallTargetNode };
+  const NodeTable *nt = c->nt;
+  size_t n = strlen(name);
+  /* (its name written, `%i[cb=].each { |m| x.send(m, v) }`) */
+  static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, lits[k], q) {
+      const char *t = psb_literal_text(nt, q);
+      if (t && strncmp(t, name, n) == 0 && strcmp(t + n, "=") == 0) return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    const char *nm = nt_str(nt, q, "name");
+    if (!nm || strncmp(nm, name, n) != 0 || strcmp(nm + n, "=") != 0) continue;
+    int an = 0; const int *av = nt_call_args(nt, q, &an);
+    if (an != 1 || !psb_never_symbol(c, av[0], depth + 1)) return 0;
+  }
+  for (int k = 0; k < 3; k++)
+    NT_FOREACH_KIND(nt, ops[k], q) {
+      static const char *const keys[] = { "name", "read_name", "write_name" };
+      for (int f = 0; f < 3; f++) {
+        const char *nm = nt_str(nt, q, keys[f]);
+        if (nm && strncmp(nm, name, n) == 0 && (!nm[n] || strcmp(nm + n, "=") == 0)) return 0;
+      }
+    }
+  return 1;
+}
+/* Is node a read of its method's parameter, which the method never assigns? */
+static int psb_unwritten_param(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const char *nm = node >= 0 && nt_kind(nt, node) == NK_LocalVariableReadNode ? nt_str(nt, node, "name") : NULL;
+  int sc = nm ? psb_node_scope(c, node) : -1;
+  LocalVar *lv = sc >= 0 ? scope_local(&c->scopes[sc], nm) : NULL;
+  if (!lv || !lv->is_param) return 0;
+  for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && sp_streq(wn, nm)) return 0;
+  }
+  return 1;
+}
+static int psb_never_symbol(Compiler *c, int node, int depth) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || depth > 8) return 0;
+  switch (nt_kind(nt, node)) {
+  case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode: case NK_LambdaNode: return 1;
+  case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_ParenthesesNode: case NK_StatementsNode: case NK_OrNode:
+  case NK_AndNode: {
+    PsbNever a = { c, depth };
+    return !for_each_value_position(nt, node, VP_AND_LEFT | VPS_ALL, psb_never_arm, &a);
+  }
+  case NK_CallNode: {
+    const char *nm = nt_str(nt, node, "name");
+    if (!nm || !(sp_streq(nm, "to_proc") || (nt_ref(nt, node, "receiver") < 0 && is_proc_constructor(nm)))) return 0;
+    return !an_user_defines_or_reads(c, nm) || !psb_may_be_symbol(c, node);   /* (a program's own to_proc: what it answers) */
+  }
+  case NK_LocalVariableReadNode: {
+    const char *nm = nt_str(nt, node, "name");
+    int sc = psb_node_scope(c, node), writes = 0;
+    if (!nm || sc < 0) return 0;
+    const char *bp = c->scopes[sc].blk_param;
+    LocalVar *lv = scope_local(&c->scopes[sc], nm);
+    if (!bp || !sp_streq(bp, nm)) {
+      if (!lv || lv->is_param || lv->is_block_param) return 0;
+    }
+    else writes = 1;
+    for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0; w = comp_lvw_next_sc(c, w), writes++) {
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, nm)) continue;
+      if (nt_kind(nt, w) != NK_LocalVariableWriteNode || !psb_never_symbol(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
+    }
+    return writes > 0;
+  }
+  case NK_InstanceVariableReadNode: {
+    /* (the writes of the name in every class, and its attribute's writer) */
+    const char *vn = nt_str(nt, node, "name");
+    struct PsbIndex *ix = psb_untraced_index(c);
+    if (!vn || vn[0] != '@' || anh_has(&ix->untraced_ivars, vn)) return 0;
+    for (int r = ivw_shared_first(c, vn); r >= 0; r = ivw_shared_next(r)) {
+      int w = ivw_shared_node(r);
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, vn)) continue;
+      /* (its writer spelled as a def, `def cb=(v) = @cb = v`: what the calls pass is asked of them below) */
+      int ws = psb_node_scope(c, w), wv = nt_ref(nt, w, "value");
+      if (ws >= 0 && c->scopes[ws].name && c->scopes[ws].name[0] != '@' &&
+          psb_key_writer_text(c->scopes[ws].name, vn + 1) && psb_unwritten_param(c, wv)) continue;
+      if (nt_kind(nt, w) != NK_InstanceVariableWriteNode || !psb_never_symbol(c, nt_ref(nt, w, "value"), depth + 1)) return 0;
+    }
+    return psb_writer_never_symbol(c, vn + 1, depth);
+  }
+  default: return 0;
+  }
+}
+/* Is a value of node a Symbol written there, or in a write of the local it reads? */
+static int psb_spells_symbol(Compiler *c, int node, int depth);
+static int psb_spells_arm(const VpLeaf *leaf, void *ud) {
+  PsbNever *a = ud;
+  return leaf->kind == VPK_EXPR && psb_spells_symbol(a->c, leaf->node, a->depth + 1);
+}
+static int psb_spells_symbol(Compiler *c, int node, int depth) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || depth > 4) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_SymbolNode || k == NK_InterpolatedSymbolNode) return 1;
+  if (k == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(nt, node, "name");
+    int sc = psb_node_scope(c, node);
+    for (int w = nm && sc >= 0 ? comp_lvw_first_sc(c, sc, nm) : -1; w >= 0; w = comp_lvw_next_sc(c, w)) {
+      const char *wn = nt_str(nt, w, "name");
+      if (wn && sp_streq(wn, nm) && psb_spells_symbol(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+    }
+    return 0;
+  }
+  /* (a method's own answer, `default_cb`, as the walk reads it; not one made of what it is given, `convert(v)`) */
+  if (k == NK_CallNode)
+    return is_symbol_conversion(nt_str(nt, node, "name")) ||
+           (nt_ref(nt, node, "receiver") < 0 && nt_ref(nt, node, "arguments") < 0 && psb_may_be_symbol(c, node));
+  PsbNever a = { c, depth };
+  return k != NK_StringNode && for_each_value_position(nt, node, VP_AND_LEFT | VPS_ALL, psb_spells_arm, &a);
+}
+/* May the literal block or lambda blk answer a Symbol, as far as the walk reads it? Anything else may */
+static int psb_block_answers_symbol(Compiler *c, int blk) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, blk);
+  /* (a `next` answers beside the last value, which the walk alone reads) */
+  if ((k != NK_BlockNode && k != NK_LambdaNode) || nt_subtree_has_kind(nt, blk, NK_NextNode)) return 1;
+  return psb_may_be_symbol(c, nt_ref(nt, blk, "body"));
+}
+/* ...of a Hash's default proc: nil, a lambda or a block given to proc or lambda */
+static int psb_default_proc_symbol(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, v) == NK_NilNode) return 0;
+  if (nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") < 0 && is_proc_constructor(nt_str(nt, v, "name"))) v = nt_ref(nt, v, "block");
+  return v < 0 || psb_block_answers_symbol(c, v);
+}
+/* Does literal n, written in the program and spelled as a key, let a value into a container under that key? Not where
+   it reads one (`h[:cb]`, `h.key?(:cb)`), names a method (`respond_to?(:cb)`), or stores what is never a Symbol */
+static int psb_key_use_stores(Compiler *c, const int *par, int n) {
+  static const char *const reads[] = { "[]", "key?", "has_key?", "include?", "member?", "fetch", "dig", "delete", "slice",
+    "except", "values_at", NULL };
+  static const char *const names[] = { "respond_to?", "attr_reader", "attr_writer", "attr_accessor", "method", "instance_method",
+    "public_method", "public_instance_method", "define_method", "alias_method", "undef_method", "remove_method", "method_defined?",
+    "public_method_defined?", "private_method_defined?", "instance_methods", "private", "public", "protected", "module_function",
+    "private_class_method", "public_class_method", NULL };
+  const NodeTable *nt = c->nt;
+  int p = par[n];
+  switch (p >= 0 ? nt_kind(nt, p) : NK_NilNode) {
+  case NK_AssocNode: return nt_ref(nt, p, "key") != n || !psb_never_symbol(c, nt_ref(nt, p, "value"), 0);
+  case NK_AliasMethodNode: case NK_UndefNode: case NK_BlockArgumentNode: return 0;
+  case NK_ArgumentsNode: break;
+  default: return 1;
+  }
+  int call = par[p], an = 0;
+  if (call < 0) return 0;   /* (the arguments of a call a pass replaced: no code) */
+  const char *nm = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+  if (!nm) return 1;
+  /* (`h.fetch(:cb) { |k| h[k] = v }`: the block is handed the key) */
+  if (str_in(nm, reads)) return nt_kind(nt, nt_ref(nt, call, "block")) == NK_BlockNode && nt_ref(nt, nt_ref(nt, call, "block"), "parameters") >= 0;
+  if (str_in(nm, names) || psb_dir_glob(nt, call)) return 0;
+  const int *av = nt_call_args(nt, call, &an);
+  if (sp_streq(nm, "send") || is_public_send(nm) || sp_streq(nm, "__send__")) return an < 1 || av[0] != n;
+  return !((sp_streq(nm, "[]=") || sp_streq(nm, "store")) && an == 2 && av[0] == n && psb_never_symbol(c, av[1], 0));
+}
+/* Is node a pair made of a key the run gives and a value that may be a Symbol written there: `k => v || :name`, or
+   `[k, v || :name]` a block answers? */
+static int psb_pair_spells_symbol(Compiler *c, const int *par, int node) {
+  const NodeTable *nt = c->nt;
+  int key = -1, value = -1;
+  if (nt_kind(nt, node) == NK_AssocNode) { key = nt_ref(nt, node, "key"); value = nt_ref(nt, node, "value"); }
+  else {
+    int en = 0; const int *els = nt_arr(nt, node, "elements", &en), p = par[node];
+    NodeKind pk = en == 2 && p >= 0 && par[p] >= 0 ? nt_kind(nt, p) : NK_NONE, gk = pk == NK_NONE ? NK_NONE : nt_kind(nt, par[p]);
+    if (!(pk == NK_StatementsNode && gk == NK_BlockNode) && !(pk == NK_ArgumentsNode && gk == NK_NextNode)) return 0;
+    key = els[0]; value = els[1];
+  }
+  return key >= 0 && !psb_literal_text(nt, key) && infer_type(c, key) != TY_INT && psb_spells_symbol(c, value, 0);
+}
+/* The literals node may be, where it is read under a key no code of the program lets a Symbol in under, by its own
+   name or by what gives a value to a key it does not name (a default, a block over the values); their count, or 0:
+   any Symbol of the program may be there */
+static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, int max) {
+  static const char *const over[] = { "merge", "merge!", "update", "transform_values", "transform_values!", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *key = psb_read_key(c, node);
+  if (!key) return 0;
+  PsbSyms s;
+  psb_syms_init(&s);
+  psb_collect(c, node, 0, &s, 0);
+  int n = s.dyn || s.op || s.n > max ? 0 : s.n;
+  for (int i = 0; i < n; i++) names[i] = s.v[i];
+  psb_syms_free(&s);
+  if (!n || !psb_writer_never_symbol(c, key, 0)) return 0;   /* (`os.cb = :upcase` of an OpenStruct) */
+  const int *par = nt_parents_pin(nt);
+  static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
+  for (int k = 0; k < 2 && n; k++)
+    NT_FOREACH_KIND(nt, lits[k], q) {
+      const char *t = n ? psb_literal_text(nt, q) : NULL;
+      if (t && (sp_streq(t, key) ? psb_key_use_stores(c, par, q) : psb_key_writer_text(t, key))) n = 0;
+    }
+  static const NodeKind pairs[] = { NK_AssocNode, NK_ArrayNode };
+  for (int k = 0; k < 2 && n; k++)
+    NT_FOREACH_KIND(nt, pairs[k], q)
+      if (n && psb_pair_spells_symbol(c, par, q)) n = 0;
+  if (n)
+    NT_FOREACH_KIND(nt, NK_CallNode, q) {
+      const char *nm = n ? nt_str(nt, q, "name") : NULL;
+      if (!nm) continue;
+      int an = 0, blk = nt_ref(nt, q, "block"); const int *av = nt_call_args(nt, q, &an);
+      /* (`cb :upcase`, a setting method_missing keeps under its name) */
+      if (sp_streq(nm, key))
+        for (int i = 0; i < an; i++) if (psb_spells_symbol(c, av[i], 0)) n = 0;
+      /* (`k.new(v)` split by the class k may be has an arm Hash.new(v), which the program does not write) */
+      if (sp_streq(nm, "default=") || (sp_streq(nm, "new") && an_written_call(c, q) && nt_ref(nt, q, "receiver") >= 0 &&
+           nt_str(nt, nt_ref(nt, q, "receiver"), "name") && sp_streq(nt_str(nt, nt_ref(nt, q, "receiver"), "name"), "Hash"))) {
+        /* (a call with arguments, `Hash.new(copy(h.default))`, hands on a default another Hash was given) */
+        int an2 = 0, call = an > 0 && nt_kind(nt, av[0]) == NK_CallNode;
+        if (call) nt_call_args(nt, av[0], &an2);
+        if ((an > 0 && (psb_spells_symbol(c, av[0], 0) || (!an2 && psb_may_be_symbol(c, av[0])))) || (blk >= 0 && psb_block_answers_symbol(c, blk))) n = 0;
+      }
+      /* (`h[k] = :name` for a key the run gives, one of h.keys; no Array's index is one) */
+      else if ((sp_streq(nm, "[]=") || sp_streq(nm, "store")) && an == 2 && !psb_literal_text(nt, av[0]) &&
+               infer_type(c, av[0]) != TY_INT && psb_spells_symbol(c, av[1], 0)) n = 0;
+      else if (sp_streq(nm, "default_proc=") ? an != 1 || psb_default_proc_symbol(c, av[0]) :
+               blk >= 0 && str_in(nm, over) && psb_block_answers_symbol(c, blk)) n = 0;
+    }
+  nt_parents_unpin(nt);
+  return n;
 }
 
 static int psb_local(NodeTable *nt, const char *type, const char *name) {

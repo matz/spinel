@@ -2073,6 +2073,7 @@ void cplan_root_ahead_free(Compiler *c) {
     free(c->root_ahead[i].name); free(c->root_ahead[i].bi); free(c->root_ahead[i].cls); free(c->root_ahead[i].listed);
   }
   if (c->both_names) { sp_strset_free_owned((SpStrSet *)c->both_names); free(c->both_names); c->both_names = NULL; }
+  if (c->guard_names) { sp_strset_free_owned((SpStrSet *)c->guard_names); free(c->guard_names); c->guard_names = NULL; }
   free(c->root_ahead); c->root_ahead = NULL; c->nroot_ahead = c->croot_ahead = 0;
 }
 /* See call_plan.h. */
@@ -2135,8 +2136,11 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
 int cplan_root_split0(Compiler *c, int id, TyKind ret) {
   const char *ahead[CPLAN_ROOT_AHEAD], *name = nt_str(c->nt, id, "name");
   int nahead = 0;
-  if (!name || sp_streq(name, "freeze") || root_name_both(c, name)) return 0;
+  if (!name || sp_streq(name, "freeze")) return 0;
   int mi = cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead);
+  /* (a method that holds a builtin class's def of the name as a branch, Rational's to_i, answers that class's values too) */
+  if (mi >= 0 && root_name_both(c, name) && ((c->guard_names && sp_strset_has((const SpStrSet *)c->guard_names, name)) || nt_int(c->nt, c->scopes[mi].def_node, "fold_own", 0)))
+    return 0;
   /* (a method that yields, or one with no value for a typed slot, stays with the plain default) */
   return mi >= 0 && nahead > 0 && !c->scopes[mi].yields && (ret == TY_POLY || !method_is_void(&c->scopes[mi]));
 }
@@ -13933,6 +13937,249 @@ int scope_has_callable_symbol(Compiler *c, int s) {
   if (s < 0 || s >= c->nscopes) return 0;
   Scope *sc = &c->scopes[s];
   return comp_scope_may_run(c, s) && !sc->yields && !scope_is_shadowed(c, s);
+}
+
+/* The scope whose function a dispatch arm calls for kmi: kmi itself when
+   callable directly, else its proc-form clone; -1 when neither exists. */
+int dispatch_arm_scope(Compiler *c, int kmi) {
+  if (kmi < 0) return -1;
+  if (scope_has_callable_symbol(c, kmi)) return kmi;
+  /* emitted whatever reachability says (codegen.c): nothing names the clone
+     until this arm does */
+  return scope_proc_form_of(c, kmi);
+}
+
+/* Does an arm's parameter take a String as the shared handle? */
+static int arm_param_is_handle(const Compiler *c, const LocalVar *p) {
+  return p && repr_of_slot(c, p).handle;
+}
+
+/* Do the switch's arms bind call `call`'s arguments differently? The shared path
+   evaluates the arguments once, laid out for the base method, and hands every
+   arm the same temps. That is only right when every arm takes the same plain
+   list: an override with another count, a rest, a keyword or a block slot got
+   a C call with the wrong number of arguments, and one with a default got the
+   base method's default instead of its own (#4866). */
+int dispatch_arms_disagree(Compiler *c, int call, int cid, const char *name) {
+  Scope *first = NULL;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!is_descendant(c, k, cid)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int kmi = dispatch_arm_scope(c, cplan_method_target(c, call, k, name, 0, &ml));
+    if (kmi < 0) continue;
+    Scope *s = &c->scopes[kmi];
+    /* a clone always takes the block, which the shared path never passes; nor
+       does it pass one to an arm declaring `&blk` (a bare super's forwarding
+       slot included), so `A.new.m(2) { }` with every arm taking it called
+       each with one argument short */
+    if (s->is_proc_form || arm_takes_blk(s)) return 1;
+    if (!first) { first = s; }
+    if (s == first) continue;
+    if (s->nparams != first->nparams || s->rest_idx != first->rest_idx ||
+        s->kwrest_idx != first->kwrest_idx || s->npost_rest != first->npost_rest ||
+        arm_takes_blk(s) != arm_takes_blk(first))
+      return 1;
+    for (int i = 0; i < s->nparams; i++) {
+      if ((s->pdefault && s->pdefault[i] >= 0) || (first->pdefault && first->pdefault[i] >= 0))
+        return 1;
+      if (!s->pnames[i] || !first->pnames[i]) return 1;
+      int kw_s = callee_has_kwarg(c, s, s->pnames[i]);
+      if (kw_s != callee_has_kwarg(c, first, first->pnames[i])) return 1;
+      if (kw_s && !sp_streq(s->pnames[i], first->pnames[i])) return 1;
+      /* a String the arms take in different forms -- the shared handle, the
+         value -- is one no single temp can be: a Sub whose parameter became
+         the handle appended to the base method's copy (#6065) */
+      if (arm_param_is_handle(c, scope_local(s, s->pnames[i])) !=
+          arm_param_is_handle(c, scope_local(first, first->pnames[i]))) return 1;
+    }
+  }
+  return 0;
+}
+
+/* Will a call `id` of `name` on a `cid` whose chain answers it with an attr
+   reader (of type reader_ty) dispatch on the runtime class: some descendant
+   overrides the reader with a def, and the arms agree on the call's type? */
+int reader_override_plan(Compiler *c, int id, int cid, const char *name, TyKind reader_ty,
+                         CplanAccessorArms *out) {
+  const CallPlan p = cplan_user(c, id);
+  if (p.mi < 0 || p.dispatch < CP_SWITCH) return 0;
+  TyKind ret = native_handle_wanted(c, id) ? TY_STRING : repr_as_ty(c, id);
+  if (ty_is_nil_void_or_unknown(ret) || (ret != reader_ty && ret != TY_POLY)) return 0;
+  int ro = oint_kind(ret) && repr_opt_producer(c, id);
+  CplanAccessorArms a = cplan_reader_overrides(c, id, cid, name);
+  for (int i = 0; i < a.n; i++) {
+    int arm = dispatch_arm_scope(c, a.arm[i].mi);
+    if (arm < 0) { free(a.arm); return 0; }
+    /* A yielding override calls its proc form. The switch can unbox that
+       result into the reader slot, including an optional number's nil. */
+    Repr from = repr_of_ret(c, &c->scopes[arm]);
+    if (ret == TY_POLY || from.as_ty == ret || from.kind == RK_BOXED) continue;
+    if (ro && ty_is_nil_or_void(from.as_ty)) continue;
+    /* (an override answering nil, `def wr = nil`, beside a reader of a pointer: its NULL) */
+    if (ty_is_nil_or_void(from.as_ty) && repr_of(c, id).kind == RK_PTR) continue;
+    free(a.arm);
+    return 0;
+  }
+  if (out) *out = a; else free(a.arm);
+  return 1;
+}
+
+int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty) {
+  return reader_override_plan(c, id, cid, name, reader_ty, NULL);
+}
+
+/* The type of the field read a reader of `name` on `cid` lowers to, when a
+   call `id` of it has to dispatch on the runtime class instead (see
+   reader_override_arms); TY_UNKNOWN otherwise, for an alias of a reader, and
+   for a shared-mutable String slot, whose read is a copy the dispatch's
+   default arm does not make. */
+TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name) {
+  MethodLookup ml = { .def_class = -1 };
+  if (!call_attr_target(c, -1, cid, name, 0, &ml)) return TY_UNKNOWN;
+  int rdc = ml.def_class;
+  /* an alias of a reader: a def of the ORIGINAL name in a subclass does not
+     override the alias, and comp_method_in_chain would follow the alias to it */
+  { const char *al = comp_resolve_alias(c, cid, name);
+    if (al && !sp_streq(al, name)) return TY_UNKNOWN; }
+  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", comp_resolve_alias(c, cid, name));
+  HolderRef h;
+  if (!holder_ivar_named(c, rdc >= 0 ? rdc : cid, ivn, IVS_INST | IVS_CLASS, &h) || h.r.as_ty == TY_UNKNOWN)
+    return TY_UNKNOWN;
+  TyKind ivt = h.r.as_ty;
+  /* a shared String slot too, read as its copy or, where the call answers a
+     box, as its handle's box; a read under the handle demand keeps the slot's
+     route */
+  if (h.r.handle && native_handle_wanted(c, id)) return TY_UNKNOWN;
+  return reader_override_arms(c, id, cid, name, ivt) ? ivt : TY_UNKNOWN;
+}
+
+/* True for a builtin type that certainly has no #to_ary, so an Array method
+   taking "something Array-like" can say so at compile time rather than reach
+   an arm that cannot serve it. Deliberately excludes TY_POLY / TY_UNKNOWN (may
+   be an array at run time) and every OBJECT type (a user class may define
+   #to_ary, which CRuby honours). */
+int conv_to_ary_impossible(TyKind t) {
+  return t == TY_STRING || t == TY_INT || t == TY_BIGINT ||
+         t == TY_FLOAT || t == TY_SYMBOL || t == TY_PROC || t == TY_TIME ||
+         t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
+         t == TY_COMPLEX || t == TY_RATIONAL || t == TY_REGEX || ty_is_hash(t);
+}
+/* Whether `name` is written as a Symbol or a String literal anywhere in
+   the program: a reflective definer (define_method, alias_method, send,
+   an included hook) may give some class that method, out of the class
+   table's view. */
+static int name_is_literal(Compiler *c, const char *name) {
+  NT_FOREACH_KIND(c->nt, NK_SymbolNode, id) {
+    const char *v = nt_str(c->nt, id, "value");
+    if (v && sp_streq(v, name)) return 1;
+  }
+  NT_FOREACH_KIND(c->nt, NK_StringNode, id) {
+    const char *v = nt_str(c->nt, id, "content");
+    if (v && sp_streq(v, name)) return 1;
+  }
+  return 0;
+}
+/* Whether a value of class cid can answer `name`: its chain or a subclass
+   defines it (a method or a reader), or every object does (a reopened
+   Object, Kernel or BasicObject, a top-level def or include), or a
+   literal of the name may define it reflectively. */
+static int obj_may_answer(Compiler *c, int cid, const char *name) {
+  if (call_answers(c, -1, cid, name, 0, NULL) ||
+      comp_subclass_answers(c, cid, name) || root_reopen_defines(c, -1, name) ||
+      comp_name_responder(c, -1, name, 0) >= 0)
+    return 1;
+  for (int i = 0; i < c->ntoplevel_includes; i++) {
+    int mk = c->toplevel_includes[i];
+    if (mk >= 0 && (comp_name_responder(c, mk, name, 0) >= 0 || call_attr_target(c, -1, mk, name, CT_ATTR, NULL)))
+      return 1;
+  }
+  return name_is_literal(c, name);
+}
+/* An object String#== asks nothing: nothing can answer #to_str for it,
+   nor method_missing or respond_to_missing? in its place, so a String
+   is never == to it (it hands the compare to the object's == otherwise). */
+int obj_no_to_str(Compiler *c, TyKind t) {
+  if (!ty_is_object(t)) return 0;
+  int cid = ty_object_class(t);
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  static const char *const answers[] = { "to_str", "method_missing", "respond_to_missing?", NULL };
+  for (int i = 0; answers[i]; i++)
+    if (obj_may_answer(c, cid, answers[i])) return 0;
+  return 1;
+}
+/* An object no Array conversion takes: nothing can answer #to_ary for it,
+   nor method_missing or respond_to_missing? in its place. */
+static int obj_to_ary_misfit(Compiler *c, TyKind t) {
+  if (!ty_is_object(t)) return 0;
+  int cid = ty_object_class(t);
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  /* an Array, Hash or String subclass instance keeps the arms of its root */
+  if (comp_ty_ary_root(c, t) >= 0) return 0;
+  static const char *const answers[] = { "to_ary", "method_missing", "respond_to_missing?", NULL };
+  for (int i = 0; answers[i]; i++)
+    if (obj_may_answer(c, cid, answers[i])) return 0;
+  return 1;
+}
+/* An operand to the Array-expecting methods (concat, replace, +, ...) that
+   is CRuby's TypeError "no implicit conversion of X into Array": nil, a
+   boolean, a builtin with no #to_ary, or such an object. Read as an Array,
+   an object or a Regexp stopped the C build. */
+int conv_to_ary_misfit(Compiler *c, TyKind t) {
+  return t == TY_NIL || t == TY_BOOL || conv_to_ary_impossible(t) || obj_to_ary_misfit(c, t);
+}
+
+int nil_answers_name(const char *n) {
+  static const char *const names[] = {
+    "to_s", "inspect", "to_i", "to_f", "to_r", "to_c", "to_a", "to_h",
+    "nil?", "hash", "class", "object_id", "frozen?", "dup", "clone", "freeze",
+    "itself", "tap", "then", "yield_self", "display",
+    "==", "!=", "===", "eql?", "equal?", "=~", "!",
+    "is_a?", "kind_of?", "instance_of?", "respond_to?",
+    "&", "|", "^",
+    "send", "__send__", "public_send", "method", "methods",
+    "instance_variables", "instance_variable_get", "instance_variable_set",
+    "instance_variable_defined?", "singleton_class", "define_singleton_method",
+    "extend", "enum_for", "to_enum", "pretty_print",
+  };
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+    if (sp_streq(n, names[i])) return 1;
+  return 0;
+}
+
+/* Has the inference typed the argument as some other kind than the owner's
+   own? A poly or unknown one may still be of the owner's kind at run time;
+   any other kind cannot be, whether or not it has a class name of its own (a
+   Boolean is true or false only at run time), so the noun CRuby's TypeError
+   names is spelled from the value when the arm runs. */
+int face_arg_misfit(Compiler *c, unsigned kind, int arg) {
+  TyKind at = repr_as_ty(c, arg);
+  if (ty_is_untyped(at)) return 0;
+  if (kind == PF_STRING && (at == TY_STRING || at == TY_INT || at == TY_BIGINT)) return 0;  /* a codepoint concatenates too */
+  /* a String subclass instance is its String */
+  if (kind == PF_STRING && ty_is_object(at) && comp_ary_is_str(c, ty_object_class(at))) return 0;
+  if (kind == PF_ARRAY && (ty_is_array(at) || at == TY_POLY_ARRAY)) return 0;
+  /* an object whose to_ary may answer an Array: the arm converts it */
+  if (kind == PF_ARRAY && ty_is_object(at) && !obj_to_ary_misfit(c, at)) return 0;
+  /* a Hash, or an object whose to_hash may answer one */
+  if (kind == PF_HASH && (ty_is_hash(at) || ty_is_object(at))) return 0;
+  return 1;
+}
+
+/* Does an argument rule the owner `kind` out of this call: the name takes
+   arguments of the owner's own kind (PF_ARGS_OWN) and one is typed as
+   another? The call is then the owner's TypeError, raised by
+   emit_face_switch's misfit arm, for one owner as for several. */
+int face_args_misfit(Compiler *c, int id, unsigned kind) {
+  const NodeTable *nt = c->nt;
+  int argc;
+  const int *argv = call_args(nt, id, &argc);
+  if (!nt_call_args_plain(nt, id)) return 0;
+  unsigned fl = ty_poly_face_owner_flags(nt_str(nt, id, "name"), argc, nt_ref(nt, id, "block") >= 0, 1, kind);
+  if (!(fl & PF_ARGS_OWN)) return 0;
+  if (kind == PF_ARRAY && nt_name_is(nt, id, SYM_CONCAT)) return 0;
+  for (int i = 0; i < argc; i++)
+    if (face_arg_misfit(c, kind, argv[i])) return 1;
+  return 0;
 }
 /* See call_plan.h. */
 int cplan_has_method(Compiler *c, int id, int cls, const char *name, unsigned flags) {

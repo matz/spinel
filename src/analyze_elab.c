@@ -20675,6 +20675,7 @@ typedef struct {
   LrRtaName *cname, *cleaf;
   int *core_reopens;
   int *kid, *kids;   /* the classes by superclass: kids[kid[p + 1] .. kid[p + 2]) are p's (main's at p = LR_MAIN) */
+  struct LrRtaNms *nms;   /* the names asked of (lr_rta_nm) */
   int *vfirst, *vlate;   /* the versions made at each statement of region 0, as pairs of a history and an index: vlate[2 * k], vlate[2 * k + 1] for k in vfirst[s] .. vfirst[s + 1] */
 } LrRta;
 
@@ -20682,6 +20683,30 @@ typedef struct {
 static int lr_name_ix(const LoadRecord *r, const char *nm) {
   char **p = nm ? bsearch(&nm, r->names, (size_t)r->nnames, sizeof *r->names, sp_str_ptr_cmp) : NULL;
   return p ? (int)(p - r->names) : -1;
+}
+/* The names lr_rta asks of, each kept once: its lr_name_ix, and whether lr_rta_bop_cb was done for it on a receiver
+   of no known class. lr_rta asks of the same few names at every node. */
+typedef struct LrRtaNms {
+  struct LrRtaNm { char *name; unsigned hash; int ix, next; unsigned char bop; } *v;
+  int n, cap, head[1024];
+} LrRtaNms;
+static int lr_rta_nm(const LrRta *t, const char *nm) {
+  LrRtaNms *m = t->nms;
+  unsigned h = lr_hash_raw(0, 0, nm);
+  int *b = &m->head[h % (sizeof m->head / sizeof m->head[0])];
+  for (int i = *b; i >= 0; i = m->v[i].next) if (m->v[i].hash == h && sp_streq(m->v[i].name, nm)) return i;
+  m->v = lr_grow(m->v, &m->cap, m->n, sizeof *m->v);
+  m->v[m->n] = (struct LrRtaNm){ sp_xstrdup(nm), h, lr_name_ix(t->r, nm), *b, 0 };
+  return *b = m->n++;
+}
+static int lr_rta_ix(const LrRta *t, const char *nm) {
+  int e = nm ? lr_rta_nm(t, nm) : -1;
+  return e >= 0 ? t->nms->v[e].ix : -1;
+}
+static void lr_rta_nms_free(LrRtaNms *m) {
+  for (int i = 0; i < m->n; i++) free(m->v[i].name);
+  free(m->v);
+  free(m);
 }
 static void lr_rta_reach(LrRta *t, int hi);
 static void lr_rta_add(LrRta *t, int k);
@@ -20702,7 +20727,7 @@ static void lr_rta_cext_mod(LrRta *t, int m, int d) {
   if (m < 0 || m >= t->c->nclasses || t->cext_mod[m + 1] || d > 64) return;
   t->cext_mod[m + 1] = 1;
   for (int h = t->hfirst[m + 1]; h >= 0; h = t->hnext[h]) {
-    int x = lr_name_ix(t->r, t->r->hist[h].name);
+    int x = lr_rta_ix(t, t->r->hist[h].name);
     if (t->allcls || (x >= 0 && (t->rq[x] & (RQ_CLASS | RQ_ANY_CLASS)))) lr_rta_reach(t, h);
   }
   for (int j = 0; mc && j < mc->nmix; j++)
@@ -20718,7 +20743,7 @@ static void lr_rta_cval_one(LrRta *t, int a) {
   if (a < LR_MAIN || a >= t->c->nclasses || t->cval[a + 1]) return;
   t->cval[a + 1] = 1;
   for (int h = t->chfirst[a + 1]; h >= 0; h = t->chnext[h]) {
-    int x = lr_name_ix(r, r->hist[h].name);
+    int x = lr_rta_ix(t, r->hist[h].name);
     if (t->allcls || (x >= 0 && (t->rq[x] & (RQ_CLASS | RQ_ANY_CLASS)))) lr_rta_reach(t, h);
   }
   for (int j = 0; kc && j < kc->nmix; j++)
@@ -20744,7 +20769,7 @@ static void lr_rta_recv(LrRta *t, int a) {   /* an object with a among its ances
   if (a < LR_MAIN || a >= t->c->nclasses || r->rinst[a + 1] != LR_NEVER) return;
   r->rinst[a + 1] = t->s;
   for (int h = t->hfirst[a + 1]; h >= 0; h = t->hnext[h]) {
-    int x = lr_name_ix(r, r->hist[h].name);
+    int x = lr_rta_ix(t, r->hist[h].name);
     if (t->allinst || (x >= 0 && (t->rq[x] & RQ_INST))) lr_rta_reach(t, h);
   }
   if (t->cls_called && a >= 0) lr_rta_cval(t, a);
@@ -20812,7 +20837,7 @@ static void lr_rta_call(LrRta *t, const char *name, int how) {
   else if (sp_streq(name, "inspect")) lr_rta_call(t, "__noarg inspect", how);
   else if (sp_streq(name, "to_a") || sp_streq(name, "to_ary")) lr_rta_call(t, "__enum_to_a", how);
   else if (sp_streq(name, "to_str")) lr_rta_call(t, MISSING_TO_STR_NAME, how);
-  int x = lr_name_ix(r, name);
+  int x = lr_rta_ix(t, name);
   if (x < 0 || (t->rq[x] & how) == how) return;
   how &= ~t->rq[x];
   t->rq[x] |= (unsigned char)how;
@@ -21081,11 +21106,19 @@ static int lr_rta_cext_allocates(Compiler *c, int k) {
   }
   return 0;
 }
+static void lr_rta_bop_cb1(LrRta *t, const char *name, int x, int rc);
 static void lr_rta_bop_cb(LrRta *t, int id, const char *name, int rc) {
   if (!name) return;
+  int e = lr_rta_nm(t, name);
+  /* (on no known class it reaches by the name alone, and nothing a phase reached is taken back: once is enough) */
+  if (rc >= LR_MAIN || !t->nms->v[e].bop) lr_rta_bop_cb1(t, name, t->nms->v[e].ix, rc);
+  if (rc < LR_MAIN) t->nms->v[e].bop = 1;
+  const char *from = id >= 0 && !t->cb ? nt_str(t->c->nt, id, "enum_stream_from") : NULL;
+  if (from && sp_streq(from, "first")) lr_rta_bop_cb(t, -1, "first", LR_UNKNOWN_CLASS);
+}
+static void lr_rta_bop_cb1(LrRta *t, const char *name, int x, int rc) {
   if (rc >= LR_MAIN && (is_new_name(name) || sp_streq(name, "allocate")) && lr_rta_cext_allocates(t->c, rc))
     lr_rta_cval(t, rc);
-  int x = lr_name_ix(t->r, name);
   if (x >= 0 && (t->nflags[x] & LR_NF_CEXT)) {
     lr_rta_all(t, 1);
     if (rc >= LR_MAIN) lr_rta_cval(t, rc);
@@ -21107,7 +21140,7 @@ static void lr_rta_bop_cb(LrRta *t, int id, const char *name, int rc) {
       lr_rta_call(t, cb[i].name, RQ_INST | RQ_CLASS | (hook_any ? RQ_ANY_CLASS : 0));
     }
     if (rc >= LR_MAIN && (roles & (BCR_HOOK | BCR_ASKED | BCR_CLASS))) {
-      int cx = lr_name_ix(t->r, cb[i].name);
+      int cx = lr_rta_ix(t, cb[i].name);
       if (lr_rta_chain(t, cb[i].name, rc, 0) || (cx >= 0 && (t->nflags[cx] & LR_NF_CLS_ANC)))
         lr_rta_cval(t, rc);
     }
@@ -21128,8 +21161,6 @@ static void lr_rta_bop_cb(LrRta *t, int id, const char *name, int rc) {
           if (sp_streq(nf->args[a], "string")) { lr_rta_call(t, "to_str", RQ_INST | RQ_CLASS); break; }
       }
     }
-    const char *from = id >= 0 ? nt_str(t->c->nt, id, "enum_stream_from") : NULL;
-    if (from && sp_streq(from, "first")) lr_rta_bop_cb(t, -1, "first", LR_UNKNOWN_CLASS);
     lr_rta_call(t, "method_missing", RQ_INST | RQ_CLASS);
     lr_rta_call(t, "inspect", RQ_INST | RQ_CLASS);
     lr_rta_call(t, "to_s", RQ_INST | RQ_CLASS);
@@ -21507,7 +21538,7 @@ static void lr_rta_mark_cls_anc(LrRta *t, int k, unsigned char *vis, int d) {
   if (k < LR_MAIN || k >= t->c->nclasses || vis[k + 1] || d > 64) return;
   vis[k + 1] = 1;
   for (int h = t->hfirst[k + 1]; h >= 0; h = t->hnext[h]) {
-    int x = lr_name_ix(r, r->hist[h].name);
+    int x = lr_rta_ix(t, r->hist[h].name);
     if (x >= 0) t->nflags[x] |= LR_NF_CLS_ANC;
     if (sp_streq(r->hist[h].name, "method_missing")) t->cls_anc_mm = 1;
   }
@@ -21555,7 +21586,7 @@ static int lr_rta_cls_call_may_escape(const LrRta *t, const char *nm, int val_us
     "initialize_dup", "initialize_clone", NULL
   };
   if (!nm || t->cls_anc_mm) return 1;
-  int x = lr_name_ix(t->r, nm);
+  int x = lr_rta_ix(t, nm);
   if (x >= 0 && (t->nflags[x] & LR_NF_CLS_ANC)) return 1;
   if (is_tap_alias(nm) || is_self_rebinding_call(nm) || is_code_eval_name(nm) ||
       is_send_family(nm) || str_in(nm, side_esc) ||
@@ -21895,7 +21926,7 @@ static void lr_rta_node(LrRta *t, int id) {
       if (lr_rta_ctor(t, nm)) {   /* `&:new`: objects of whatever classes are yielded */
         is_new_name(nm) || is_allocate_name(nm) ? lr_rta_any(t) : lr_rta_any_core(t);
         lr_rta_call(t, "initialize", RQ_INST);
-        int ix = lr_name_ix(t->r, "initialize");
+        int ix = lr_rta_ix(t, "initialize");
         if (ix >= 0) {
           if (t->nflags[ix] & LR_NF_CEXT) lr_rta_all(t, 1);
           if (t->nflags[ix] & LR_NF_STR_CONV) lr_rta_call(t, "to_str", RQ_INST | RQ_CLASS);
@@ -22034,7 +22065,7 @@ static void lr_rta_by(LrRta *t, int id, const char *nm, const char *by, const in
   if (lr_rta_ctor(t, by)) {
     lr_rta_made(t, id, recv, by);
     lr_rta_call(t, "initialize", RQ_INST);
-    int ix = lr_name_ix(t->r, "initialize");
+    int ix = lr_rta_ix(t, "initialize");
     if (ix >= 0) {
       if (t->nflags[ix] & LR_NF_CEXT) lr_rta_all(t, 1);
       if (t->nflags[ix] & LR_NF_STR_CONV) lr_rta_call(t, "to_str", RQ_INST | RQ_CLASS);
@@ -22139,12 +22170,12 @@ static void lr_rta_extents(LrRta *t) {
         if (k != NK_CallNode && !nt_is_op_write_kind(k)) continue;
         const char *nm[CALL_NAMES_MAX];
         for (int q = call_node_names(t->c, id, nm) - 1; q >= 0; q--) {
-          int x = nm[q] ? lr_name_ix(r, nm[q]) : -1;
+          int x = nm[q] ? lr_rta_ix(t, nm[q]) : -1;
           if (x >= 0) ncall[x]++;
         }
       }
     }
-    int x = lr_name_ix(r, r->hist[e->hist].name);
+    int x = lr_rta_ix(t, r->hist[e->hist].name);
     if (x >= 0 && ncall[x] == 1) e->count = LR_CNT_ONCE;
   }
   free(ncall);
@@ -22418,6 +22449,8 @@ static void lr_rta(Compiler *c) {
      `r->plan_par`, which callers above lr_rta may still hold via `par`. */
   int n = r->plan_depth ? c->nt->count : rn;
   LrRta t = { .c = c, .r = r, .n = n, .allreg = r->nregion < 2 };
+  t.nms = sp_xcalloc(1, sizeof *t.nms);
+  memset(t.nms->head, -1, sizeof t.nms->head);
   int ncl = c->nclasses + 1, nk = r->nst + 2 * n;   /* (a unit for each def, and for each exit handler's block: n + the block) */
   t.key = sp_xmalloc(sizeof(int) * (size_t)(7 * n + r->nst + 2 + 2 * r->nhist + 2 * ncl + r->nregion));
   t.hreach = sp_xcalloc((size_t)(2 * r->nhist + 2 * r->nnames + 4 * ncl + 2 * n + r->nregion) + 1, 1);
@@ -22426,7 +22459,7 @@ static void lr_rta(Compiler *c) {
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
     const char *sn = comp_scope_user_name(sc);
-    int x = sn ? lr_name_ix(r, sn) : -1;
+    int x = sn ? lr_rta_ix(&t, sn) : -1;
     if (x < 0) continue;
     if (cext_scope(c, s)) t.nflags[x] |= LR_NF_CEXT;
     for (int i = 0; i < sc->nparams; i++) {
@@ -22438,16 +22471,16 @@ static void lr_rta(Compiler *c) {
     }
   }
   NT_FOREACH_KIND(c->nt, NK_DefNode, cid)
-    if (nt_int(c->nt, cid, "cext_stub", 0)) { int x = lr_name_ix(r, nt_str(c->nt, cid, "name")); if (x >= 0) t.nflags[x] |= LR_NF_CEXT; }
+    if (nt_int(c->nt, cid, "cext_stub", 0)) { int x = lr_rta_ix(&t, nt_str(c->nt, cid, "name")); if (x >= 0) t.nflags[x] |= LR_NF_CEXT; }
   for (int more = 1; more;) {
     more = 0;
     for (int i = 0; i < r->nhist; i++) {
       const LrHist *h = &r->hist[i];
-      int hx = h->name ? lr_name_ix(r, h->name) : -1;
+      int hx = h->name ? lr_rta_ix(&t, h->name) : -1;
       if (hx < 0) continue;
       for (int j = 0; j < h->n; j++) {
         if (h->v[j].kind != LR_ALIAS || !h->v[j].target) continue;
-        int ox = lr_name_ix(r, h->v[j].target);
+        int ox = lr_rta_ix(&t, h->v[j].target);
         unsigned char fl = ox >= 0 ? (t.nflags[ox] & (LR_NF_CEXT | LR_NF_STR_CONV)) : 0;
         if (fl && (t.nflags[hx] & fl) != fl) { t.nflags[hx] |= fl; more = 1; }
       }
@@ -22581,6 +22614,7 @@ static void lr_rta(Compiler *c) {
   memset(t.seen, 0, (size_t)n);   /* (the defs' marks; the handlers' stay) */
   memset(t.hreach, 0, (size_t)r->nhist);
   memset(t.rq, 0, (size_t)r->nnames);
+  for (int i = 0; i < t.nms->n; i++) t.nms->v[i].bop = 0;
   t.allinst = t.cb = t.allcls = 0;
   ext_entries_each(lr_rta_entry, &t);
   lr_rta_drain(&t);
@@ -22590,6 +22624,7 @@ static void lr_rta(Compiler *c) {
   }
   lr_rta_extents(&t);
   lr_rta_past_decls(c);
+  lr_rta_nms_free(t.nms);
   free(t.key); free(t.hreach); free(t.cname); free(t.cleaf); free(t.core_reopens); free(t.kid); free(t.vfirst); free(t.vlate); free(t.thr);
 }
 

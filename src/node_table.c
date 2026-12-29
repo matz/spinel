@@ -2422,6 +2422,37 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
 }
 
 /* See node_table.h. */
+void nt_arr_splice(NodeTable *nt, int id, const char *key, int pos, int del, const int *ins, int nins) {
+  if (!nt || id < 0 || id >= nt->count) return;
+  int bn = 0;
+  const int *bb = nt_arr(nt, id, key, &bn);
+  if (!bb) bn = 0;
+  if (pos < 0 || pos > bn) pos = bn;
+  if (del < 0) del = 0;
+  if (del > bn - pos) del = bn - pos;
+  if (nins < 0 || !ins) nins = 0;
+  if (del == 0 && nins == 0) return;
+  int nn = bn - del + nins;
+  int sbuf[64];
+  int *nb = nn <= 64 ? sbuf : sp_xmalloc(sizeof(int) * (size_t)nn);
+  if (pos > 0) memcpy(nb, bb, sizeof(int) * (size_t)pos);
+  if (nins > 0) memcpy(nb + pos, ins, sizeof(int) * (size_t)nins);
+  int tail = bn - (pos + del);
+  if (tail > 0) memcpy(nb + pos + nins, bb + pos + del, sizeof(int) * (size_t)tail);
+  nt_node_set_arr(nt, id, key, nb, nn);
+  if (nb != sbuf) free(nb);
+}
+
+/* See node_table.h. */
+void nt_arr_replace(NodeTable *nt, int id, const char *key, int pos, int elem) {
+  if (!nt || id < 0 || id >= nt->count || pos < 0) return;
+  int bn = 0;
+  (void)nt_arr(nt, id, key, &bn);
+  if (pos >= bn) return;
+  nt_arr_splice(nt, id, key, pos, 1, &elem, 1);
+}
+
+/* See node_table.h. */
 int nt_paren_peel(NodeTable *nt, int n) {
   int un = nt_paren_single(nt, n);
   while (n != un) {
@@ -3415,6 +3446,56 @@ void nt_copy_arrs(NodeTable *nt, int dst_id, int src_id) {
     nt_node_set_arr(nt, dst_id, k, ids, n);
   }
 }
+/* Flatten nested InterpolatedStringNode parts into a flat leaf list. */
+void nt_interp_flatten(const NodeTable *nt, int id, int **out, int *n, int *cap) {
+  int pn = 0;
+  const int *parts = nt_arr(nt, id, "parts", &pn);
+  for (int k = 0; k < pn; k++) {
+    int part = parts[k];
+    if (nt_kind(nt, part) == NK_InterpolatedStringNode) {
+      nt_interp_flatten(nt, part, out, n, cap);
+      continue;
+    }
+    if (*n >= *cap) {
+      int ncap = *cap ? *cap * 2 : 8;
+      *out = sp_xrealloc(*out, (size_t)ncap * sizeof(int));
+      *cap = ncap;
+    }
+    (*out)[(*n)++] = part;
+  }
+}
+
+/* Does the InterpolatedStringNode id fold to one literal: every leaf part of
+   its flattened tree a StringNode (`"a" "b"`, a squiggly heredoc whose lines
+   indent differently)? That is the condition emit_interp folds on
+   (ndyn_or_scalar == 0), asked of the node alone. */
+int interp_is_literal_fold(const NodeTable *nt, int id) {
+  int hint = nt_istr_literal_fold_hint(nt, id);
+  if (hint >= 0) return hint;
+  int *flat = NULL, n = 0, cap = 0, fold = 1;
+  nt_interp_flatten(nt, id, &flat, &n, &cap);
+  for (int k = 0; k < n && fold; k++)
+    if (nt_kind(nt, flat[k]) != NK_StringNode) fold = 0;
+  free(flat);
+  return fold;
+}
+
+/* Are the bytes literal id spells, a StringNode or a tree interp_is_literal_fold
+   folds, all ASCII? Such a literal is read as written in any ASCII-compatible
+   encoding, so a text it is appended to keeps its own. */
+int str_literal_ascii(const NodeTable *nt, int id) {
+  int *flat = &id, n = 1, cap = 0, ok = 1;
+  if (nt_kind(nt, id) == NK_InterpolatedStringNode) { flat = NULL; n = 0; nt_interp_flatten(nt, id, &flat, &n, &cap); }
+  for (int k = 0; k < n && ok; k++) {
+    const unsigned char *s = (const unsigned char *)nt_str(nt, flat[k], "content");
+    size_t len = s ? nt_str_len(nt, flat[k], "content") : 0;
+    ok = nt_kind(nt, flat[k]) == NK_StringNode;
+    for (size_t i = 0; i < len && ok; i++) ok = s[i] < 0x80;
+  }
+  if (flat != &id) free(flat);
+  return ok;
+}
+
 void nt_replace_arr_in_place(NodeTable *nt, int parent, int old_child, int new_child) {
   SpNode *nd = (SpNode *)node_at(nt, parent);
   if (!nd || old_child == new_child) return;

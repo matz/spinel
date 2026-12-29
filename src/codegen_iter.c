@@ -7557,7 +7557,8 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
   const char *k = recv_poly ? "Poly" : array_iter_kind(rt);
   if (!k) return -1;
   int zsplat = nt_argv_has_splat(nt, zargv, zargc);
-  if (zargc != 1 || zsplat) {
+  /* (a block with a rest or a default takes its values from the whole row) */
+  if (zargc != 1 || zsplat || block_lone_rest(c, block) || block_binds_gathered(c, block) || block_rest_marker(c, block)) {
     emit_zip_many_block(c, recv, block, body, zargv, zargc, p0, b, indent);
     return 1;
   }
@@ -7608,7 +7609,8 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
     free(ob.p); ob = (Buf){0};
     buf_printf(&ob, "_t%d", tz);
   }
-  Scope *zs = comp_scope_of(c, id);
+  /* (the block's own scope: one handed on through a spliced method, `def g(&b) = v.zip(a, &b)`, is its caller's) */
+  Scope *zs = comp_scope_of(c, block);
   LocalVar *zlv0 = (p0_orig && zs) ? scope_local(zs, p0_orig) : NULL;
   LocalVar *zlv1 = (p1n_orig && zs) ? scope_local(zs, p1n_orig) : NULL;
   int zs0 = (p0 && zlv0) ? emit_shadow_save(c, zlv0, p0, b, indent) : 0;

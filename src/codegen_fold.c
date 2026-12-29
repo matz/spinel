@@ -8024,8 +8024,10 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
   Repr bvr = repr_of(c, bb[bn - 1]);
   TyKind bvt = bvr.as_ty;
   int pred_kind;
+  int jump = vp_value_jump(nt, bb[bn - 1]);
   if (bvt == TY_BOOL) pred_kind = PRED_BOOL;
-  else if (ty_is_nil_or_void(bvt)) pred_kind = PRED_NEVER;
+  /* (a `break` or a `return` leaves the walk, with no value to test) */
+  else if (ty_is_nil_or_void(bvt) || (jump >= 0 && nt_kind(nt, jump) != NK_NextNode)) pred_kind = PRED_NEVER;
   else if (bvr.kind == RK_BOXED || bvt == TY_UNKNOWN) pred_kind = PRED_POLY;
   else pred_kind = PRED_ALWAYS;   /* int/float/string/sym/object/... : always truthy */
 

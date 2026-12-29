@@ -7414,8 +7414,7 @@ static int range_sub_enum_name(Compiler *c, int ci, const char *name) {
          an_range_sub_own_each(c, ci);
 }
 static int an_builtin_root_enum(Compiler *c, int ci, const char *name) {
-  const char *root = comp_super_builtin_root(c, ci, NULL);
-  const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
+  const char *owner = comp_builtin_owner(c, ci, name);
   return (owner && sp_streq(owner, "Enumerable")) || range_sub_enum_name(c, ci, name);
 }
 /* Is class k a subclass of Range (not a reopening of it) with an #each written below Range, which the Enumerable
@@ -7461,8 +7460,7 @@ int an_builtin_root_enum_super(Compiler *c, int ci, const char *name) {
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name) {
   /* (a prepended Enumerable answers ahead of the builtin: its method walks the subclass's #each) */
   if (!an_builtin_sub_each(c, ci) || comp_enum_prepended(c, ci)) return 0;
-  const char *root = comp_super_builtin_root(c, ci, NULL);
-  const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
+  const char *owner = comp_builtin_owner(c, ci, name);
   return owner && !sp_streq(owner, "Enumerable");
 }
 
@@ -15141,19 +15139,81 @@ static int conv_mm_wanted(Compiler *c) {
 }
 /* An object of a program class k whose own method_missing stands where k has no method of a conversion's name
    (nor an attribute reader of it): CRuby's rb_check_funcall calls method_missing for the conversion, unless a
-   respond_to_missing? of the program answers false (no conversion), and takes a NoMethodError out of it as no
-   conversion where the program has no respond_to_missing?. A method of k stands for that call, whose answer
-   :__mmc_none is no conversion, the bridge's row for none:
+   respond_to? or respond_to_missing? of the program, asked in that order, answers false (no conversion), and takes a
+   NoMethodError out of it as no conversion where the program has neither. A method of k stands for that call, whose
+   answer :__mmc_none is no conversion, the bridge's row for none:
      def `__mmc to_int` = respond_to_missing?(:to_int, true) ? method_missing(:to_int) : :__mmc_none
      def `__mmc to_int` = begin; method_missing(:to_int); rescue NoMethodError; :__mmc_none; end
    It is as live as the conversion's name is (synth_stands_for); the bridge calls it where the class has no
    method of the name (cplan_conv_bridge_hook). Kernel#Rational asks respond_to?(:to_r) before it calls #to_int, so
    with a respond_to_missing? or a respond_to? of the program there is also
-     def `__mmc to_r?` = respond_to_missing?(:to_r, false)   # or respond_to?(:to_r) */
+     def `__mmc to_r?` = respond_to_missing?(:to_r, false)   # or respond_to?(:to_r)
+   A class that has a #to_a or #to_ary for a part of the run alone gets one too, which the switches of those two call
+   where the def has not run yet or is taken away (emit_conv_row_mm). Where a method the helper asks may have no def
+   when a value converts, a test of its version cell stands around the question (conv_mm_body). */
+static const char *const conv_mm_gone_names[] = { "to_a", "to_ary", NULL };
+/* May an instance of class k, or of a class below it, be without the `name` its chain has a def of? */
+static int conv_mm_gone(Compiler *c, int k, const char *name) {
+  for (int i = 0; i < c->nclasses; i++)
+    if ((i == k || is_descendant(c, i, k)) && cplan_conv_may_be_gone(c, i, name)) return 1;
+  return 0;
+}
+/* The call of `ask`, a respond_to? or respond_to_missing?, for name x. all: with the true that asks for private methods
+   too, which CRuby leaves out for a respond_to? of one parameter */
+static int conv_mm_ask(NodeTable *nt, const char *ask, const char *x, int all) {
+  int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
+  nt_node_set_str(nt, qs, "value", x);
+  int qv[2] = { qs, all ? nt_new_node(nt, "TrueNode") : -1 };
+  nt_node_set_arr(nt, qa, "arguments", qv, all ? 2 : 1);
+  return te_call(nt, -1, ask, qa, -1);
+}
+static int conv_mm_none(NodeTable *nt) {
+  int n = nt_new_node(nt, "SymbolNode");
+  nt_node_set_str(nt, n, "value", "__mmc_none");
+  return n;
+}
+/* The body of class k's helper for x: the questions conv_mm_asks lists from q on, then method_missing. Each is asked
+   where the program has the method when a value converts (cplan_conv_asked), a no being no conversion; where none was
+   asked, neither is a NoMethodError */
+static int conv_mm_body(Compiler *c, int k, const char *x, int q, int asked) {
+  static const char *const conv_mm_asks[] = { "respond_to?", RESPOND_TO_MISSING_NAME, NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *ask = conv_mm_asks[q];
+  if (!ask) {
+    int call = disp_method_missing_call(nt, x, 0, 0, MM_WHY_NONE);
+    /* (called, not spliced: one helper for each conversion, each a copy of the whole method_missing, made a
+       class with one cost seven times its method_missing in C. It passes no block, so the proc form runs it) */
+    nt_node_set_int(nt, call, "no_splice", 1);
+    if (!asked) call = disp_rescue_no_method(c, call, conv_mm_none(nt));
+    /* (looked up once the others have answered) */
+    int stands;
+    cplan_conv_asked(c, k, METHOD_MISSING_NAME, &stands);
+    return stands < 0 ? call : disp_choose(nt, stands, call, conv_mm_none(nt));
+  }
+  int live, mi = cplan_conv_asked(c, k, ask, &live);
+  if (mi < 0) return conv_mm_body(c, k, x, q + 1, asked);
+  int test = -1, one = q == 0 && cplan_conv_takes_one(c, k, ask, &test);
+  int answer = test < 0 ? conv_mm_ask(nt, ask, x, !one) : disp_choose(nt, test, conv_mm_ask(nt, ask, x, 0), conv_mm_ask(nt, ask, x, 1));
+  int yes = disp_choose(nt, answer, conv_mm_body(c, k, x, q + 1, 1), conv_mm_none(nt));
+  return live < 0 ? yes : disp_choose(nt, live, yes, conv_mm_body(c, k, x, q + 1, asked));
+}
+/* The node that makes class k: its first header, which is not the def_node of a class opened bare and reopened with a
+   superclass (elab_rec_open), or the builder it is made by */
+static int conv_mm_class_made(Compiler *c, int k) {
+  int def = c->classes[k].def_node, first = -1;
+  if (def >= 0 && class_def_builder(c->nt, def) < 0) elab_class_opening_body(c, k, 0, &first);
+  return first >= 0 ? first : def;
+}
 static int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, nsc = c->nscopes;
-  if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0 || !conv_mm_wanted(c)) return 0;
+  if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0) return 0;
+  const char *names[sizeof conv_mm_names / sizeof *conv_mm_names + sizeof conv_mm_gone_names / sizeof *conv_mm_gone_names];
+  int nn = 0, bridge = 0;
+  if (conv_mm_wanted(c)) for (; conv_mm_names[bridge]; bridge++) names[nn++] = conv_mm_names[bridge];
+  for (int i = 0; conv_mm_gone_names[i]; i++)
+    if (elab_method_versions(c, conv_mm_gone_names[i]) > 0) names[nn++] = conv_mm_gone_names[i];
+  if (!nn) return 0;
   int sym = warn_category_may_convert(c);   /* (#to_sym's is warn's alone) */
   for (int s = 0; s < nsc; s++) {
     const Scope *mm = &c->scopes[s];
@@ -15163,45 +15223,26 @@ static int desugar_conv_method_missing(Compiler *c) {
     if (!sp_streq(mm->name, METHOD_MISSING_NAME) &&
         ((!sp_streq(mm->name, RESPOND_TO_MISSING_NAME) && !sp_streq(mm->name, "respond_to?")) || call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) < 0)) continue;
     ClassInfo *ci = &c->classes[k];
-    if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || comp_class_is_module(c, ci)) continue;
-    /* (a reopened Object is a class's root, not a builtin it is a kind of) */
-    int builtin = 0;
-    for (int r = k; r >= 0 && !builtin; r = c->classes[r].parent)
-      builtin = is_builtin_reopen(c->classes[r].name) && (r == k || r != comp_core_class(c, CORE_OBJECT));
-    if (builtin) continue;
-    int rtm = call_target(c, -1, k, RESPOND_TO_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0;
-    int rt = call_target(c, -1, k, "respond_to?", CT_METHODS | CT_SHARED, NULL) >= 0;
-    for (int w = 0; conv_mm_names[w]; w++) {
-      const char *x = conv_mm_names[w];
+    if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || comp_class_is_module(c, ci) || is_builtin_reopen(ci->name)) continue;
+    int rtm = cplan_conv_asked(c, k, RESPOND_TO_MISSING_NAME, NULL) >= 0, rt = cplan_conv_asked(c, k, "respond_to?", NULL) >= 0;
+    for (int w = 0; w < nn; w++) {
+      const char *x = names[w];
       if (!sym && sp_streq(x, "to_sym")) continue;
       char hname[64];
       snprintf(hname, sizeof hname, "__mmc %s", x);
       MethodLookup attr = { .def_class = -1 };
-      if (call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr)) continue;
+      if (w >= bridge ? !conv_mm_gone(c, k, x)
+                      : call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr) ||
+                        comp_builtin_owner(c, k, x)) continue;
       /* (the helper this pass made in an earlier round) */
       if (call_target(c, -1, k, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
       comp_sym_intern(c, x);
       comp_sym_intern(c, "__mmc_none");
-      int call = disp_method_missing_call(nt, x, 0, 0, MM_WHY_NONE), none = nt_new_node(nt, "SymbolNode");
-      /* (called, not spliced: one helper for each conversion, each a copy of the whole method_missing, made a
-         class with one cost seven times its method_missing in C. It passes no block, so the proc form runs it) */
-      nt_node_set_int(nt, call, "no_splice", 1);
-      nt_node_set_str(nt, none, "value", "__mmc_none");
-      int body;
-      if (rtm) {
-        int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
-        nt_node_set_str(nt, qs, "value", x);
-        int qv[2] = { qs, nt_new_node(nt, "TrueNode") };
-        nt_node_set_arr(nt, qa, "arguments", qv, 2);
-        int ask = te_call(nt, -1, RESPOND_TO_MISSING_NAME, qa, -1), el = nt_new_node(nt, "ElseNode");
-        body = nt_new_node(nt, "IfNode");
-        nt_node_set_ref(nt, body, "predicate", ask);
-        nt_node_set_ref(nt, body, "statements", te_stmts1(nt, call));
-        nt_node_set_ref(nt, el, "statements", te_stmts1(nt, none));
-        nt_node_set_ref(nt, body, "subsequent", el);
-      }
-      else body = disp_rescue_no_method(c, call, none);
+      int body = conv_mm_body(c, k, x, 0, 0);
+      mm = &c->scopes[s];
       int def = disp_def_build(nt, mm->def_node, hname, 0, 0, 0, NULL, 0, body);
+      int made = conv_mm_class_made(c, k);
+      if (made >= 0) nt_node_set_int(nt, def, "runs_from", made + 1);   /* (its calls meet the versions that stand once there may be an instance) */
       synth_def_scope(c, k, hname, def, 0);
       c->has_conv_mm = 1;
       if ((rtm || rt) && sp_streq(x, "to_r")) {

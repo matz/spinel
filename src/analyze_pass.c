@@ -38221,6 +38221,19 @@ static int infer_bp_bind_user_target(Compiler *c, int id, int block, int mi,
   return 0;
 }
 
+/* A call that reaches an object's own method mi (`def o.each`) runs the class's behind it until that def has run, with
+   the same block: its parameters hold what that method yields too. */
+static void infer_bp_bind_behind(Compiler *c, int id, int block, int mi, int *out_changed) {
+  for (int hop = 0; mi >= 0 && hop < 64; hop++) {
+    const Scope *s = &c->scopes[mi];
+    if (s->class_id < 0 || !c->classes[s->class_id].is_singleton_of) return;
+    if (an_enum_stream_behind(c, s) >= 0) { *out_changed |= block_params_box(c, block); return; }
+    const Scope *ps = sg_override_parent(c, s);
+    mi = ps ? (int)(ps - c->scopes) : -1;
+    if (mi >= 0) infer_bp_bind_user_target(c, id, block, mi, TY_UNKNOWN, out_changed);
+  }
+}
+
 static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id, int block, const char *name, int recv) {
   int changed = 0;
   if (infer_bp_env_arm(c, block, name, recv, &changed)) return changed | 2;
@@ -38230,8 +38243,10 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
   TyKind pre_ty = TY_UNKNOWN;
   if (infer_bp_resolve_user_target(c, nt, id, block, name, recv, &mi, &pre_ty, &changed))
     return changed | 2;
-  if (infer_bp_bind_user_target(c, id, block, mi, pre_ty, &changed))
+  if (infer_bp_bind_user_target(c, id, block, mi, pre_ty, &changed)) {
+    infer_bp_bind_behind(c, id, block, mi, &changed);
     return changed | 2;
+  }
   return changed;
 }
 

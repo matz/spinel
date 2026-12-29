@@ -2314,13 +2314,20 @@ static sp_RbVal fx_kernel_rational(int argc, sp_RbVal *argv, int raise) {
 #endif
         sp_convert_soft = 0;
         if (sp_convert_failed) return sp_box_nil();
+      } else if (argc == 2 && sp_poly_is_user_obj(*v) && v->v.p) {
+        *v = sp_kernel_rational_obj_step(*v, 0);
       }
     }
     for (int i = 0; i < argc; i++) {
       sp_RbVal *v = i ? &b : &a;
       if (sp_poly_is_user_obj(*v) && v->v.p) {
-        *v = sp_kernel_rational1_obj_v_m(*v, 2, SP_OV_MODE);
-        if (v->tag == SP_TAG_NIL) return sp_box_nil();
+        if (argc == 2) {
+          *v = sp_kernel_rational_obj_step(*v, 2);
+          if (sp_poly_is_user_obj(*v)) return sp_box_nil();
+        } else {
+          *v = sp_kernel_rational1_obj_v_m(*v, 2, SP_OV_MODE);
+          if (v->tag == SP_TAG_NIL) return sp_box_nil();
+        }
       } else if (sp_poly_no_rational(*v)) {
         return sp_box_nil();
       } else if (v->tag == SP_TAG_OBJ && v->cls_id == SP_BUILTIN_COMPLEX && v->v.p &&

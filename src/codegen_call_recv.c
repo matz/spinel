@@ -18595,8 +18595,8 @@ static void emit_main_ivar_list(Compiler *c, const char *obj, const char *out, B
                   "if (_k%d < 0) break; _at%d[_k%d] = 0; sp_PolyArray_push(%s, sp_box_sym(sp_sym_intern(_nm%d[_k%d]))); } ",
                t, at.p, t, nm.p, t, t, t, n, t, t, t, t, t, t, t, t, t, t, t, t, t, out, t, t);
   if (comp_any_computed_ivar_set(c))
-    buf_printf(b, "sp_PolyArray *_o%d = sp_Object_ivars((sp_Object *)%s.v.p); for (sp_int _j%d = 0; _j%d < _o%d->len; _j%d++) sp_PolyArray_push(%s, _o%d->data[_j%d]); ",
-               t, obj, t, t, t, t, out, t, t);
+    buf_printf(b, "sp_PolyArray *_o%d = sp_Object_ivars((sp_Object *)%s.v.p); SP_GC_ROOT(_o%d); for (sp_int _j%d = 0; _j%d < _o%d->len; _j%d++) sp_PolyArray_push(%s, _o%d->data[_j%d]); ",
+               t, obj, t, t, t, t, t, out, t, t);
   buf_puts(b, "} ");
   free(at.p); free(nm.p);
 }
@@ -19671,7 +19671,7 @@ static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
   buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
   Buf rg = {0}, *site = b;
   b = &rg;
-  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
+  buf_printf(b, "SP_GC_ROOT(_ivl%d); if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {

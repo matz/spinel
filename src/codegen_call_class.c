@@ -9590,13 +9590,15 @@ static int refl_md_asked_names(Compiler *c, ReflNames *out) {
 static int refl_names_has(const ReflNames *r, const char *m) {
   return refl_find(r, m) >= 0;
 }
-/* The names class k's chain answers for the table: its methods', and those a word of the chain alone gives an entry of
-   its own (`private :inspect`, the builtin's) */
+/* The names class k's chain answers for the table: its methods', those a word of the chain alone gives an entry of
+   its own (`private :inspect`, the builtin's), and those the chain undefines */
 static void refl_md_chain_names(Compiler *c, int k, CplanNameFn fn, void *ud) {
   cplan_chain_names(c, k, fn, ud);
   for (int p = k; p >= 0; p = c->classes[p].parent)
     for (int j = 0; j < c->classes[p].nvis; j++)
       if (elab_own_word_entry(c, p, c->classes[p].vis_names[j]) != ELAB_NO) fn(ud, c->classes[p].vis_names[j]);
+  for (int p = k; p >= 0; p = c->classes[p].parent)
+    for (int j = 0; j < c->classes[p].nundefs; j++) fn(ud, c->classes[p].undefs[j]);
 }
 /* The names the table holds rows for (emit_refl_method_defined), into rn; the names its callers ask, into asked,
    where every caller names its method by a literal (the return is 1), which the caller frees */
@@ -9666,33 +9668,6 @@ static void md_chain_class(Compiler *c, MdChain *m, int k) {
 }
 static int md_chain_has(Compiler *c, const MdChain *m, int k, int i) {
   return c->classes[k].is_native_class || m->mark[i] == k + 1;
-}
-/* See codegen_call_arms.h. */
-void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
-  if (!refl_md_dynamic_used(c)) return;
-  ReflNames rn, asked;
-  memset(&rn, 0, sizeof rn);
-  memset(&asked, 0, sizeof asked);
-  refl_md_table_names(c, &rn, &asked);
-  refl_free(&asked);
-  MdChain mc;
-  md_chain_index(&mc, rn.v, rn.n);
-  for (int k = 0; k < c->nclasses; k++) {
-    md_chain_class(c, &mc, k);
-    for (int i = 0; i < rn.n; i++) {
-      if (!md_chain_has(c, &mc, k, i)) continue;
-      for (int own = 0; own < 2; own++) {
-        CplanCells cs;
-        if (!cplan_guarded_presence(c, k, rn.v[i], own, &cs)) continue;
-        for (int j = 0; j < cs.n; j++) {
-          if (cs.cell[j][0]) keep(c, cs.cell[j]);
-          if (cs.vis[j][0]) keep(c, cs.vis[j]);
-        }
-      }
-    }
-  }
-  md_chain_free(&mc);
-  refl_free(&rn);
 }
 /* The rows of Kernel's functions for class k: private methods of every class under Object (a module has none),
    except where a word on k's chain undefines one or opens it (`public :putc`), which answers as it says. A
@@ -9780,6 +9755,9 @@ static int refl_md_kernel_module_rows(Compiler *c, int kci, char **names, int nn
   }
   return n;
 }
+/* (a name of main's whose row reads the def's version cells: its callers run before the def and after it, or where
+   only the run tells) */
+enum { MD_TOP_CELLS = 8 };
 /* main's defs (a top-level def, Object's own method) the family's callers name by a literal, with the visibility
    main's record gives each where its callers run (in td's show), where they all agree on one; with kernel, a
    reopened Kernel's defs instead (desugar_kernel_reopen hoists them to main), Kernel's methods, at the visibility
@@ -9794,7 +9772,8 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
   int oc = comp_core_class(c, CORE_OBJECT);
   const NodeTable *nt = c->nt;
   memset(td, 0, sizeof *td);
-  ReflNames off = {0};   /* (names whose callers disagree, that the record cannot tell, or that are none of main's) */
+  ReflNames off = {0};   /* (names whose callers disagree or that the record cannot tell, with no cells to read, or
+                            that are none of main's, or that are the compiler's own) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!method_defined_vis_mask(nm ? nm : "")) continue;
@@ -9806,16 +9785,20 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
     const char *qm = lit ? nt_str(nt, av[0], "value") : ni < nn ? names[ni] :
                      c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
     if (!qm || refl_names_has(&off, qm)) continue;
-    if (!cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) { refl_note(&off, qm, 0); continue; }
+    if (name_is_synth_method(c, qm) || !cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) { refl_note(&off, qm, 0); continue; }
     int v = -1;
-    if (!kernel) v = elab_main_method_vis_at(c, id, qm);
+    CplanCells cs;
+    if (!kernel) v = cplan_main_def_bits(c, id, qm);
     else {
       int kv = elab_kernel_def_vis_at(c, id, qm);
       if (kv < 0 && oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0) kv = cplan_program_method_vis(c, id, oc, qm, 0);
       v = kv >= 0 ? core_bit_of_vis(kv) : -1;
     }
     int i = refl_find(td, qm);
-    if (v <= 0 || (i >= 0 && td->show[i] != v)) {
+    if (i >= 0 && td->show[i] == MD_TOP_CELLS) continue;
+    if ((v < 0 || (i >= 0 && td->show[i] != v)) && !kernel && cplan_main_def_cells(c, qm, &cs)) v = MD_TOP_CELLS;
+    if (i >= 0 && v == MD_TOP_CELLS) { td->show[i] = MD_TOP_CELLS; continue; }
+    if (v < 0 || (i >= 0 && td->show[i] != v)) {
       refl_note(&off, qm, 0);
       if (i >= 0) td->show[i] = 0;
       continue;
@@ -9825,12 +9808,101 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
   }
   refl_free(&off);
 }
-/* ...their rows: where yes, each inherited at its visibility (the tail every class below Object reaches); else
+/* The calls the table answers, *n of them, the caller's to free */
+static int *refl_md_callers(Compiler *c, int *n) {
+  const NodeTable *nt = c->nt;
+  int *ids = NULL, cap = 0;
+  *n = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (!nm || !is_method_defined_query(nm) || an < 1 || !av || refl_md_literal_call(nt, nt_ref(nt, id, "receiver"), av[0])) continue;
+    SP_VEC_ENSURE(ids, cap, *n + 1, 8);
+    ids[(*n)++] = id;
+  }
+  return ids;
+}
+/* What class k, whose chain undefines qm, answers every one of them: 1 the undef, -1 a def nearer than it; 0 where one
+   may run before a version (cplan_undef_settled) */
+static int refl_md_undef_settled(Compiler *c, int k, const char *qm, const int *ids, int n) {
+  int ans = 0;
+  for (int i = 0; i < n; i++) if (!(ans = cplan_undef_settled(c, ids[i], k, qm))) return 0;
+  return ans;
+}
+static void md_cells_keep(Compiler *c, const CplanCells *cs, void (*keep)(Compiler *, const char *)) {
+  for (int j = 0; j < cs->n; j++) {
+    if (cs->cell[j][0]) keep(c, cs->cell[j]);
+    if (cs->vis[j][0]) keep(c, cs->vis[j]);
+  }
+}
+/* See codegen_call_arms.h. */
+void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
+  if (!refl_md_dynamic_used(c)) return;
+  ReflNames rn, asked;
+  memset(&rn, 0, sizeof rn);
+  memset(&asked, 0, sizeof asked);
+  refl_md_table_names(c, &rn, &asked);
+  refl_free(&asked);
+  int ncallers;
+  int *callers = refl_md_callers(c, &ncallers);
+  MdChain mc;
+  md_chain_index(&mc, rn.v, rn.n);
+  for (int k = 0; k < c->nclasses; k++) {
+    md_chain_class(c, &mc, k);
+    for (int i = 0; i < rn.n; i++) {
+      if (!md_chain_has(c, &mc, k, i)) continue;
+      for (int own = 0; own < 2; own++) {
+        CplanCells cs;
+        if (cplan_guarded_presence(c, k, rn.v[i], own, &cs)) md_cells_keep(c, &cs, keep);
+        else if (!own && cplan_undefined(c, k, 0, rn.v[i]) && !refl_md_undef_settled(c, k, rn.v[i], callers, ncallers) &&
+                 cplan_undef_cells(c, k, rn.v[i], &cs)) md_cells_keep(c, &cs, keep);
+      }
+    }
+  }
+  md_chain_free(&mc);
+  free(callers);
+  ReflNames td;
+  refl_md_top_defs(c, 0, &td, rn.v, rn.n);
+  for (int i = 0; i < td.n; i++) {
+    CplanCells cs;
+    if (td.show[i] == MD_TOP_CELLS && cplan_main_def_cells(c, td.v[i], &cs)) md_cells_keep(c, &cs, keep);
+  }
+  refl_free(&td);
+  refl_free(&rn);
+}
+/* See codegen_call_arms.h. */
+void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const char *name)) {
+  if (!refl_md_dynamic_used(c)) return;
+  ReflNames td;
+  refl_md_top_defs(c, 0, &td, NULL, 0);
+  for (int i = 0; i < td.n; i++) if (td.show[i] == MD_TOP_CELLS) read(c, -1, td.v[i]);
+  refl_free(&td);
+  int ncallers;
+  int *callers = refl_md_callers(c, &ncallers);
+  for (int k = 0; k < c->nclasses; k++)
+    for (int p = k; p >= 0; p = c->classes[p].parent)
+      for (int j = 0; j < c->classes[p].nundefs; j++) {
+        const char *qm = c->classes[p].undefs[j];
+        CplanCells cs;
+        if (refl_md_undef_settled(c, k, qm, callers, ncallers) || !cplan_undef_cells(c, k, qm, &cs)) continue;
+        for (int o = k; o >= 0; o = c->classes[o].parent) read(c, o, qm);
+      }
+  free(callers);
+}
+/* The end of a row its versions' cells answer; with none live, the rows past it do */
+static void emit_md_version_row(Compiler *c, CplanCells *cs, Buf *rows) {
+  cs->els = -1;
+  buf_puts(rows, "\")) { int _v = ");
+  emit_guarded_presence(c, cs, rows);
+  buf_puts(rows, "; if (_v >= 0) return (_v & mask) != 0; }\n");
+}
+/* main's defs' rows (refl_md_top_defs): where yes, each inherited at its visibility (the tail every class below Object reaches); else
    each false (a module's case, a blank slate's). The count of rows. */
 static int refl_md_top_def_rows(Compiler *c, const ReflNames *td, int yes, Buf *rows) {
   int n = 0;
   for (int i = 0; i < td->n; i++) {
-    if (!td->show[i]) continue;
+    CplanCells cs;
+    if (!td->show[i] || (td->show[i] == MD_TOP_CELLS && (!cplan_main_def_cells(c, td->v[i], &cs) || !cplan_cells_testable(c, &cs)))) continue;
     n++;
     /* (the tail: a builtin module's value reaches it too, which has no Object above it;
        main's defs are Object's own, so Object answers them without inherit too: yes == 2) */
@@ -9840,7 +9912,8 @@ static int refl_md_top_def_rows(Compiler *c, const ReflNames *td, int yes, Buf *
     else
       buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
     emit_c_escaped(rows, td->v[i]);
-    if (yes) {
+    if (yes && td->show[i] == MD_TOP_CELLS) emit_md_version_row(c, &cs, rows);
+    else if (yes) {
       buf_puts(rows, "\")) return (");
       refl_vis_bits(c, comp_core_class(c, CORE_OBJECT), td->v[i], td->show[i], rows);
       buf_puts(rows, " & mask) != 0;\n");
@@ -9971,6 +10044,8 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   ReflNames td, kd;
   refl_md_top_defs(c, 0, &td, names, nn);
   refl_md_top_defs(c, 1, &kd, names, nn);
+  int ncallers;
+  int *callers = refl_md_callers(c, &ncallers);
   MdChain mc;
   md_chain_index(&mc, names, nn);
   buf_puts(b, "  switch ("); emit_class_value_key(c, -1, "k", b); buf_puts(b, ") {\n");
@@ -10014,14 +10089,20 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         if (hidx >= 0) init_emitted |= (1u << hidx);
         continue;
       }
-      if (cplan_undefined(c, k, 0, qm)) {
-        if (hidx >= 0) {
-          buf_puts(&rows, "      if (!strcmp(name, \"");
-          emit_c_escaped(&rows, qm);
-          buf_puts(&rows, "\")) return 0;\n");
-          nrows++;
-          init_emitted |= (1u << hidx);
-        }
+      int settled = cplan_undefined(c, k, 0, qm) ? refl_md_undef_settled(c, k, qm, callers, ncallers) : -1;
+      if (settled >= 0) {
+        /* (its row: the tail would go on to main's def or a builtin's method of the name. Where the undef may not have
+           run, its versions' cells tell; with none to read, a main's def of the name does not answer) */
+        CplanCells cs;
+        int top = refl_find(&td, qm);
+        int cells = !settled && cplan_undef_cells(c, k, qm, &cs) && cplan_cells_testable(c, &cs);
+        if (!settled && !cells && hidx < 0 && (top < 0 || !td.show[top])) continue;
+        buf_puts(&rows, "      if (!strcmp(name, \"");
+        emit_c_escaped(&rows, qm);
+        if (cells) emit_md_version_row(c, &cs, &rows);
+        else buf_puts(&rows, "\")) return 0;\n");
+        nrows++;
+        if (hidx >= 0) init_emitted |= (1u << hidx);
         continue;
       }
       CplanPresence pr, ow;
@@ -10119,6 +10200,7 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     }
     free(rows.p);
   }
+  free(callers);
   md_chain_free(&mc);
   /* (the Kernel module where the program gives it no class: the builtin's value) */
   if (kci < 0 && builtin_class_id("Kernel")) {

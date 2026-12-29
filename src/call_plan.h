@@ -3847,6 +3847,19 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    else arm then the absent fallback (Object's builtin, where no version has run)? */
 int cplan_entry_remade_late(const Compiler *c, int mi);
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* The visibility bit main's top-level def `name` has where call id runs, for a call in a body at every place the body
+   may run: 0 where it has not run there; -1 where only the run tells, or the record does not know. */
+int cplan_main_def_bits(Compiler *c, int id, const char *name);
+/* ...and its versions in out, as cplan_guarded_presence gives a class's: the answer wherever the reader runs. 0 where
+   main's history of the name has no cells. */
+int cplan_main_def_cells(Compiler *c, const char *name, CplanCells *out);
+/* The versions, undefs among them, that class cls and its superclasses have of instance method `name`, which one of them
+   undefines, in out in the same way: a live undef answers 0. 0 where a mixin's history has one of them, or one has no
+   cell or no known visibility. A def of main's is not among them. */
+int cplan_undef_cells(Compiler *c, int cls, const char *name, CplanCells *out);
+/* What class cls answers for that name where call id runs, all the versions of its chain having surely run before it can:
+   1 the undef, -1 a def nearer than it (a prepended module's); 0 where one may not have run. */
+int cplan_undef_settled(Compiler *c, int id, int cls, const char *name);
 /* The module of a conditional include of class k's, one that may not run, whose def of sym is the copy the class
    has of it (`class String; include M if c`); -1 where there is none, or a prepend that may not run defines it too */
 int cplan_guarded_include_module(Compiler *c, int k, const char *sym);

@@ -6,7 +6,7 @@
 	gate gate-bench gate-costs gate-full gate-legs gate-optcarrot gate-rubyboy gate-test gate-tool-test \
 	hooks imemo-shadow-corpus imemo-shadow-test implied-calls-test incremental-bench incremental-test \
 	line-map-check lower-rows-check magic-comment-test method-table-check node-fields-check \
-	plan-check-test poly-cold-test repr-check-test repr-diff route-audit run-scale-test runtime-gvar-check \
+	plan-check-test poly-cold-test repr-check-test repr-diff route-audit run-scale-test c-scale-test runtime-gvar-check \
 	scale-test shadow-check share-spec-check signal-default-test source-marker-test spin-check \
 	test-run timing-test traits-check-test ty-setter-check unit-stability-test value-origin-test value-pos-test
 .PHONY: cext-header-test
@@ -224,6 +224,13 @@ arm-check-test: $(SPINEL)
 # calls). It runs programs, so it is not part of `make gate`.
 run-scale-test: $(SPINEL) $(SP_RT_LIB)
 	@tools/run_scale.sh $(SPINEL)
+
+# c-scale: each shape under test/c_scale/ is compiled to C with and without
+# its lines marked `#+`, and the C may grow by no more than its first line
+# allows: a Symbol no code calls doubled an application's C while every
+# program still gave its answers. Compiles only, a few seconds.
+c-scale-test: $(SPINEL)
+	@tools/c_scale.sh $(SPINEL)
 
 # The sharing verifier has its own focused corpus and conflict ratchet.
 .PHONY: share-verify-test
@@ -629,7 +636,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 # on them (a cost is explained in the pull request). gate-costs runs in
 # gate-nightly, not in every gate: it judges nothing and took about seven
 # minutes of each one (matz, 2026-12-03).
-gate-props: run-scale-test
+gate-props: run-scale-test c-scale-test
 gate-nightly-legs: gate-costs
 gate-costs: $(SPINEL)
 	@tools/gate_costs.sh

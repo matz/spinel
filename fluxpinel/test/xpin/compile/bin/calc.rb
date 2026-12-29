@@ -5,6 +5,11 @@ require_relative "../lib/greet"
 require_relative "../lib/formula"
 require "json"
 
+class GreetPath
+  def to_path = "../lib/greet"
+end
+raise "loaded twice" if require_relative GreetPath.new
+
 puts Greet.hello(ARGV.first || "world")
 ARGV.drop(1).each { |src| puts "#{src} = #{Formula.value(src)}" }
 puts JSON.generate({ "args" => ARGV.size })

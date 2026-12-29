@@ -13771,7 +13771,9 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
       /* (nor one whose builtin method a remove_method has taken by then: the builtin's answer leaves it out) */
       if (cplan_builtin_removed(c, id, k, qm)) continue;
       PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
-      if (pk == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
+      if (forwarding_presence_cells(c, id, k, qm, mask, &cs))
+        presence_arm(c, out, k, &cs, -1);
+      else if (pk == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
         presence_arm(c, out, k, &cs, -1);
       else if (!pr.table && !pr.undef && !pr.implied && c->classes[k].instantiated) {
         int word = inherited_visibility_word(c, id, k, qm);
@@ -40874,8 +40876,10 @@ static void ver_forwarding_cells(Compiler *c, int keep) {
     ver_integer_cell(c, vis);
     for (int j = 0; j < f.n; j++) {
       const LrDef *w = &f.words[j];
-      if (w->vis != f.vis) ver_vis_after_add(c, w->node, cell, 1, -1, -1, 1);
-      ver_vis_after_add(c, w->node, cell, w->vis, -1, -1, 0);
+      /* (a class method's word, run on a subclass, gives that class an entry of its own, not this one) */
+      int only = w->unplaced ? f.cls : -1;
+      if (w->vis != f.vis) ver_vis_after_add(c, w->node, cell, 1, -1, only, 1);
+      ver_vis_after_add(c, w->node, cell, w->vis, -1, only, 0);
     }
   }
 }

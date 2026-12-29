@@ -18643,17 +18643,21 @@ static int lr_word_stmt_cell(Compiler *c, const int *par, int np, int node) {
    (vis_decl_call) writes the cell as it runs (cplan_vis_cell_after).
    Where one has none (a word in a method body or a builder's block), the
    def's, as the arms took it before. */
-static int lr_vis_cellable(Compiler *c, const LrHist *h, const LrHist *t) {
+static int lr_vis_cellable_x(Compiler *c, const LrHist *h, const LrHist *t, int later) {
   int np = 0;
   const int *par = elab_node_parents(c, &np);
   for (int k = 0; k < 2; k++)
     for (int i = 0, n = k ? (t ? t->n : 0) : h->n; i < n; i++) {
       const LrDef *w = k ? &t->v[i] : &h->v[i];
       if (w->kind != LR_VIS) continue;
-      if (w->unplaced || (!w->body && elab_point_of(c, w->node).region < 0) || !lr_word_stmt_cell(c, par, np, w->node)) return 0;
+      if (later && w->unplaced == LR_UNPLACED_LATER) {
+        if (!lr_word_stmt_cell(c, par, np, w->node)) return 0;
+      }
+      else if (w->unplaced || (!w->body && elab_point_of(c, w->node).region < 0) || !lr_word_stmt_cell(c, par, np, w->node)) return 0;
     }
   return 1;
 }
+static int lr_vis_cellable(Compiler *c, const LrHist *h, const LrHist *t) { return lr_vis_cellable_x(c, h, t, 0); }
 /* The entry, in Object's history of v's name, of the copy a reopened
    Kernel's def v in main's history has in Object's reopening
    (desugar_kernel_reopen, kernel_copy): the one that carries Kernel's
@@ -39829,6 +39833,48 @@ static int lr_words_private_read(Compiler *c, const LrHist *h, int words, int bo
   }
   return 0;
 }
+/* Word node, or for one the load does not place (a class method's) the nearest node above it that the load does,
+   where the inherited visibility is read */
+static int lr_word_placed_node(Compiler *c, int node) {
+  int np;
+  const int *par = elab_node_parents(c, &np);
+  while (node >= 0 && node < np && elab_point_of(c, node).region < 0) node = par[node];
+  return node >= 0 && node < np ? node : -1;
+}
+/* Is word node w a statement of a class method of class cls, outside any block, so it runs with cls or a subclass as
+   self? */
+static int lr_word_in_class_method(Compiler *c, const int *par, int np, int cls, int w) {
+  const Scope *s = comp_scope_of(c, w);
+  if (!s || !s->is_cmethod || s->class_id != cls) return 0;
+  for (int a = w; a >= 0 && a < np; a = par[a]) {
+    NodeKind k = nt_kind(c->nt, a);
+    if (k == NK_DefNode) return a == s->def_node;
+    if (k == NK_BlockNode || k == NK_LambdaNode) return 0;
+  }
+  return 0;
+}
+/* Does the superclass's (or module's) definition of h's name stand as its first body left it, so what a class reads
+   from it is the same wherever a class method's word runs? */
+static int lr_inherited_stands(Compiler *c, const LrHist *h, int owner) {
+  const LrHist *o = lr_hist(c->lrec, owner, h->b, h->name, 0);
+  if (!o) return 0;
+  int np;
+  const int *par = elab_node_parents(c, &np);
+  int first = c->classes[owner].def_node;
+  /* (a class written inside that body reads it before the body's later words ran) */
+  for (int a = c->classes[h->a].def_node; a >= 0 && a < np; a = par[a])
+    if (a != c->classes[h->a].def_node && a == first) return 0;
+  for (int i = 0; i < o->n; i++) {
+    const LrDef *v = &o->v[i];
+    if (v->unplaced || v->body || v->may || v->node < 0 || v->node >= np) return 0;
+    int a = par[v->node];
+    while (a >= 0 && a < np && nt_kind(c->nt, a) != NK_ClassNode && nt_kind(c->nt, a) != NK_ModuleNode &&
+           nt_kind(c->nt, a) != NK_SingletonClassNode && nt_kind(c->nt, a) != NK_DefNode)
+      a = par[a];
+    if (a != first) return 0;
+  }
+  return 1;
+}
 /* A conditional change can leave a local forwarding entry even after
    a later word restores the inherited visibility. Track that distinction
    for visibility words on a stable inherited method, up to a removal,
@@ -39843,7 +39889,7 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
   int conditional = 0;
   for (int i = 0; i < words; i++) {
     const LrDef *v = &h->v[i];
-    if (v->kind != LR_VIS || v->cut || v->absent || v->body || v->unplaced || v->gate) return;
+    if (v->kind != LR_VIS || v->cut || v->absent || v->body || (v->unplaced && v->unplaced != LR_UNPLACED_LATER) || v->gate) return;
     conditional |= v->may;
   }
   /* A generated member is present and public before its first word.
@@ -39859,14 +39905,15 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
   if (later && !lr_words_after_first_body(c, h, words)) return;
   /* (one only a call may read: an unconditional word's, a class side's) */
   if ((later || h->b) && !lr_words_private_read(c, h, words, later)) return;
-  if (!lr_vis_cellable(c, h, NULL)) return;
+  /* (a word a class method makes, which the load does not place, writes the entry's cell where it runs) */
+  if (!lr_vis_cellable_x(c, h, NULL, 1)) return;
   if (member) {
     h->forward_owner = h->a;
     h->forwarding = SP_VIS_PUBLIC + 1;
     return;
   }
   int owner = -1;
-  int base = lr_word_inherited_vis_side(c, h, h->v[0].node, &owner, h->b);
+  int base = lr_word_inherited_vis_side(c, h, lr_word_placed_node(c, h->v[0].node), &owner, h->b);
   if (base < 0) return;
   /* (do not bake a reopened core ancestor's visibility into a static forwarding fallback) */
   if (owner < 0 && !h->b && lr_core_word_above(c, h, -1, base) != base) return;
@@ -39875,7 +39922,25 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     return;
   for (int i = 1; i < words; i++) {
     int next = -1;
-    if (lr_word_inherited_vis_side(c, h, h->v[i].node, &next, h->b) != base || next != owner) return;
+    if (lr_word_inherited_vis_side(c, h, lr_word_placed_node(c, h->v[i].node), &next, h->b) != base || next != owner) return;
+  }
+  /* (a class method's word runs at no point the load places: only over a definition that stands) */
+  int np;
+  const int *par = elab_node_parents(c, &np);
+  for (int i = 0; i < words; i++) {
+    int w = h->v[i].node, skip = 0;
+    if (!h->v[i].unplaced) continue;
+    /* (a call the entry refuses reaches no method_missing hook: keep the table's answer where one stands) */
+    if (an_user_defines_method(c, "method_missing")) return;
+    if (h->b || !lr_word_in_class_method(c, par, np, h->a, w) || !lr_inherited_stands(c, h, owner)) return;
+    /* (and the call the word itself, not a method of the class's own by that name) */
+    const char *word = vis_word_call(c->nt, w, &skip);
+    LoadPoint at = elab_point_of(c, lr_word_placed_node(c, w));
+    /* (the method runs after the body ends, so one defined further down answers it too) */
+    LoadPoint end = { -1, -1, -1 };
+    if (!word || lr_word_overridden(c, h->a, word, end, NULL, NULL) != ELAB_NO ||
+        lr_word_overridden(c, h->a, word, at, NULL, NULL) != ELAB_NO ||
+        (skip && lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), at, NULL, NULL) != ELAB_NO)) return;
   }
   h->forward_owner = owner;
   int inherited = ELAB_YES;

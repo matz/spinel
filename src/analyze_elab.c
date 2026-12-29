@@ -11508,7 +11508,10 @@ static void lr_record_stmt(ElabRec *x, int e) {
      file's root holds its statements, each one of its own) */
   int own = k == NK_ProgramNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
             k == NK_AliasMethodNode || k == NK_UndefNode ||
-            (k == NK_CallNode && lr_nested_form(nt_str(nt, node, "name")) && !lr_form_never_runs(x, node, fc, fs));
+            (k == NK_CallNode &&
+             (lr_nested_form(nt_str(nt, node, "name")) ||
+              (is_send_family(nt_str(nt, node, "name")) && vis_word_call(nt, node, NULL) != NULL)) &&
+             !lr_form_never_runs(x, node, fc, fs));
   if (!own) {
     ElabPos at = { .e = e, .file = s->file, .top = s->top, .frame = f, .depth = s->depth, .rep = s->rep, .list = -1,
                    .may = 0, .partial = s->partial, .fmay = s->fmay, .fpartial = s->fpartial, .blk = s->blk,
@@ -13718,7 +13721,9 @@ static void lr_def_owners(Compiler *c, int check) {
     const LrHist *h = &r->hist[i];
     int cls = h->a == LR_MAIN ? -1 : h->a;
     for (int j = 0; j < h->n; j++) {
-      const LrDef *v = &h->v[j];
+      LrDef *v = &h->v[j];
+      if ((v->kind == LR_DEF || v->kind == LR_DEFINE_METHOD) && !v->scope && v->node >= 0)
+        v->scope = lr_def_scope(r, v->node);
       if ((v->kind != LR_DEF && v->kind != LR_DEFINE_METHOD) || !v->scope || v->scope >= c->nscopes) continue;
       if (v->multi > 1) continue;
       if (held) held[v->scope] = h->a < LR_MAIN ? 2 : 1;

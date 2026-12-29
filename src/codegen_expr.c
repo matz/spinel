@@ -1957,14 +1957,19 @@ static void emit_def_expr(Compiler *c, int id, Buf *b) {
   const char *name = nt_str(c->nt, id, "name");
   int ci = sg_activates_ci(c, id), recv = nt_ref(c->nt, id, "receiver");
   sg_refused_def(c, id);
+  Buf wb = {0};
+  int cw = emit_vis_cell_write(c, id, &wb);
   int activate = ci >= 0 && recv >= 0;
+  if (activate || cw) buf_puts(b, "(");
   if (activate) {
-    buf_puts(b, "((void)"); emit_sg_frozen_check(c, ci, id, recv, b);
+    buf_puts(b, "(void)"); emit_sg_frozen_check(c, ci, id, recv, b);
     buf_puts(b, ", ((void)("); emit_sg_mark(c, ci, id, recv, b);
     buf_puts(b, ")), ");
   }
+  if (cw) buf_printf(b, "%s, ", wb.p);
+  free(wb.p);
   buf_printf(b, "(sp_sym)%d", comp_sym_intern(c, name ? name : ""));
-  if (activate) buf_puts(b, ")");
+  if (activate || cw) buf_puts(b, ")");
 }
 
 /* How many expressions enclose the one being emitted: a call nested in an

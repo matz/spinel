@@ -3589,10 +3589,12 @@ int vis_decl_call(Compiler *c, int id) {
       if (nt_kind(nt, ev[i]) != NK_SymbolNode && !(cm && nt_kind(nt, ev[i]) == NK_StringNode)) return 0;
     return cm ? VIS_DECL_SELF : VIS_DECL_ARRAY;
   }
+  if (an == 1 && !cm && attr_decl_call(c, av[0])) return VIS_DECL_ARRAY;
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if (nt_is_str_or_sym_kind(k)) continue;
     if (k == NK_DefNode && (nt_ref(nt, av[i], "receiver") >= 0) == cm) continue;
+    if (!cm && dm_decl_call(c, av[i])) continue;
     return 0;
   }
   return cm ? VIS_DECL_SELF : an == 1 ? (nt_kind(nt, av[0]) == NK_StringNode ? VIS_DECL_STR : VIS_DECL_SYM) : VIS_DECL_ARRAY;
@@ -3617,6 +3619,40 @@ int attr_decl_call(Compiler *c, int id) {
     if (nt_kind(nt, av[i]) != NK_SymbolNode) return 0;
   }
   return self_class_body(c, id) >= 0;
+}
+
+/* A registered define_method call whose value is read (e.g.
+   `c && define_method(:m) { }`, `x = define_method(:m) { }`): returns
+   the defined method's name, or NULL. */
+const char *dm_decl_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return NULL;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !is_define_method_name(nm)) return NULL;
+  if (nt_int(nt, id, "define_method_name", 0) || nt_str(nt, id, "dm_name")) return NULL;
+  if (c->ie_map.cls && id < c->ie_map.cap && c->ie_map.cls[id] != -1) return NULL;
+  int si = elab_def_scope_of(c, id);
+  if (si <= 0 || cplan_main_singleton_call(c, id) || call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return NULL;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return NULL;
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (an < 1) return NULL;
+  const char *mname = an_literal_name(nt, av[0]);
+  if (!mname) return NULL;
+  /* (a user override on the enclosing class runs instead, matching
+     emit_invocation_stmt) */
+  int cls = self_class_body(c, id);
+  const Scope *sc = cls < 0 ? comp_scope_of(c, id) : NULL;
+  if (recv >= 0 && (c->scopes[si].class_id < 0 || (cls < 0 && !(sc && sc->is_cmethod)))) return NULL;
+  int dcls = cls >= 0 ? cls : (sc ? sc->class_id : -1);
+  int is_inst = cls < 0 && sc && !sc->is_cmethod;
+  if (dcls >= 0 && call_target(c, id, dcls, "define_method", is_inst ? CT_METHODS : CT_CMETHOD, NULL) >= 0) return NULL;
+  if (dcls >= 0 && sc && sc->is_cmethod) {
+    int nd = 0; const int *ds = comp_descendants(c, dcls, &nd);
+    for (int i = 0; i < nd; i++)
+      if (call_target(c, id, ds[i], "define_method", CT_CMETHOD, NULL) >= 0) return NULL;
+  }
+  return mname;
 }
 
 /* Register an ivar first assigned inside an instance_exec/instance_eval block on

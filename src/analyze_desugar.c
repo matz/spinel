@@ -7493,7 +7493,8 @@ static int cg_class_below(Compiler *c, int k, int a) {
    classes below RK that hold candidate i themselves or through a module
    they include are (*bk)[(*bstart)[i] .. (*bstart)[i + 1]), the deepest
    first, and *ATRK[i] says whether RK's own lookup reaches it. A receiver
-   not known here takes them all. Answers the count. */
+   known only at runtime (VALUE) also gets a separate arm for each owner
+   of a shared name. Answers the count. */
 typedef struct { int *v; int n, cap; } CgBelow;
 
 static void cg_below_add(CgBelow *l, int k) {
@@ -7515,7 +7516,106 @@ static int cg_class_depth(Compiler *c, int k) {
   return d;
 }
 
-static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, char ***out,
+/* Reverse ancestor graph (parent, included_mods, prepended_mods) for checking
+   whether any class or module reaches two owners of a shared constant. */
+typedef struct {
+  int *off, *to, *wl;
+  unsigned int *seen, *hit;
+  unsigned int cand_gen, own_gen;
+  int n;
+} CgRevGraph;
+
+static void cg_rev_init(Compiler *c, CgRevGraph *g) {
+  int n = c->nclasses;
+  g->n = n;
+  g->off = sp_xcalloc((size_t)n + 2, sizeof(int));
+  for (int u = 0; u < n; u++) {
+    int p = c->classes[u].parent;
+    if (p >= 0 && p < n) g->off[p + 1]++;
+    for (int i = 0; i < c->classes[u].nincluded_mods; i++) {
+      int m = c->classes[u].included_mods[i];
+      if (m >= 0 && m < n) g->off[m + 1]++;
+    }
+    for (int i = 0; i < c->classes[u].nprepended_mods; i++) {
+      int m = c->classes[u].prepended_mods[i];
+      if (m >= 0 && m < n) g->off[m + 1]++;
+    }
+  }
+  for (int i = 1; i <= n; i++) g->off[i] += g->off[i - 1];
+  g->to = sp_xmalloc(sizeof(int) * (size_t)(g->off[n] > 0 ? g->off[n] : 1));
+  int *cur = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  memcpy(cur, g->off, sizeof(int) * (size_t)(n + 1));
+  for (int u = 0; u < n; u++) {
+    int p = c->classes[u].parent;
+    if (p >= 0 && p < n) g->to[cur[p]++] = u;
+    for (int i = 0; i < c->classes[u].nincluded_mods; i++) {
+      int m = c->classes[u].included_mods[i];
+      if (m >= 0 && m < n) g->to[cur[m]++] = u;
+    }
+    for (int i = 0; i < c->classes[u].nprepended_mods; i++) {
+      int m = c->classes[u].prepended_mods[i];
+      if (m >= 0 && m < n) g->to[cur[m]++] = u;
+    }
+  }
+  free(cur);
+  g->wl = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  g->seen = sp_xcalloc((size_t)n + 1, sizeof(unsigned int));
+  g->hit = sp_xcalloc((size_t)n + 1, sizeof(unsigned int));
+  g->cand_gen = g->own_gen = 0;
+}
+
+static void cg_rev_free(CgRevGraph *g) {
+  free(g->off); free(g->to); free(g->wl); free(g->seen); free(g->hit);
+}
+
+/* Dispatch a shared name on the most specific class first. Leave the
+   existing lookup in place when competing ancestors need mixin order. */
+static void cg_owners_of_value(Compiler *c, const CgCand *cd, CgRevGraph *rev, CgBelow *l, int *top) {
+  int nk = 0, nm = 0, maxd = 0;
+  *top = 0;
+  if (cd->nown < 2) return;
+  for (int j = 0; j < cd->nown; j++) {
+    int o = cd->own[j];
+    if (o == -1) { *top = 1; continue; }
+    if (o < 0 || o >= c->nclasses || !class_ruby_name(c, o)) return;
+    if (comp_class_is_module(c, &c->classes[o])) nm++; else nk++;
+    int d = cg_class_depth(c, o);
+    if (d > maxd) maxd = d;
+  }
+  if (nm > 0 && nk + nm > 1) {
+    if (!rev->off) cg_rev_init(c, rev);
+    unsigned int cg = ++rev->cand_gen;
+    if (!cg) { memset(rev->hit, 0, sizeof(unsigned int) * (size_t)rev->n); cg = ++rev->cand_gen; }
+    for (int j = 0; j < cd->nown; j++) {
+      int o = cd->own[j];
+      if (o < 0 || o >= rev->n) continue;
+      unsigned int og = ++rev->own_gen;
+      if (!og) { memset(rev->seen, 0, sizeof(unsigned int) * (size_t)rev->n); og = ++rev->own_gen; }
+      int head = 0, tail = 0;
+      rev->seen[o] = og;
+      rev->wl[tail++] = o;
+      while (head < tail) {
+        int u = rev->wl[head++];
+        if (u != o || comp_class_is_module(c, &c->classes[u])) {
+          if (rev->hit[u] == cg) return;
+          rev->hit[u] = cg;
+        }
+        for (int e = rev->off[u]; e < rev->off[u + 1]; e++) {
+          int v = rev->to[e];
+          if (rev->seen[v] != og) { rev->seen[v] = og; rev->wl[tail++] = v; }
+        }
+      }
+    }
+  }
+  for (int mod = 0; mod < 2; mod++)
+    for (int d = maxd; d > 0; d--)
+      for (int j = 0; j < cd->nown; j++) {
+        int o = cd->own[j];
+        if (o >= 0 && !!comp_class_is_module(c, &c->classes[o]) == mod && cg_class_depth(c, o) == d) cg_below_add(l, o);
+      }
+}
+
+static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, int value, CgRevGraph *rev, char ***out,
                              int **bstart, int **bk, unsigned char **atrk) {
   *out = sp_xmalloc(sizeof(char *) * (size_t)(cs->n > 0 ? cs->n : 1));
   int known = rk >= 0 || rk == CG_OBJECT;
@@ -7531,6 +7631,11 @@ static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, c
     /* (or one a module RK includes under a condition brings: the arm's literal read asks where the include ran,
        as `K::NAME` does) */
     if (!ok[i] && rk >= 0 && rk < c->nclasses && class_const_by_may_mixin(c, rk, cd->name) >= 0) ok0[i] = ok[i] = 1;
+    if (value) {
+      int top = 0;
+      cg_owners_of_value(c, cd, rev, &bl[i], &top);
+      if (bl[i].n > 0) ok0[i] = top;
+    }
   }
   /* the classes below RK, the deepest first: a constant a class holds
      again below another answers by the nearer one */
@@ -7937,6 +8042,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   CgPlain pl;
   cg_plain_init(c, &cs, n0, &pl);
   CgShares sh = {0};
+  CgRevGraph rev = {0};
   char **cand = NULL;
   int *bstart = NULL, *bk = NULL;
   unsigned char *atrk = NULL;
@@ -7991,7 +8097,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (sp_streq(nm, "const_defined?") && argc != 1 && !sock && !flagged) {
       if (cbt && own_only && !nt_pass_flag(nt, id, NT_PF_DYN_CBT)) {
         free(cand); free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
-        if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, &cand, &bstart, &bk, &atrk) == 0) {
+        if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, 0, NULL, &cand, &bstart, &bk, &atrk) == 0) {
           nt_pass_flag_set(nt, id, NT_PF_DYN_CBT);
           changed = 1;
         }
@@ -8012,7 +8118,8 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     int rest[8]; for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];
     free(cand);
     free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
-    int ncand = cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), nt_kind(nt, recv) == NK_SelfNode, &cand,
+    int value = rk1 == CG_NONE && nrest == 0 && !nt_is_const_ref_kind(rvk0) && rvk0 != NK_SelfNode && sp_streq(nm, "const_get");
+    int ncand = cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), nt_kind(nt, recv) == NK_SelfNode, value, &rev, &cand,
                                   &bstart, &bk, &atrk);
     int nbase = ncand;   /* the const_defined? names appended below have no class to be under */
     /* const_defined? also knows the builtin top-level names (String,
@@ -8196,6 +8303,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   free(cand);
   free(bstart); free(bk); free(atrk);
   for (int i = 0; i < sh.n; i++) free(sh.v[i].arms);
+  cg_rev_free(&rev);
   free(pl.holds);
   free(sh.v);
   cg_cands_free(&cs);

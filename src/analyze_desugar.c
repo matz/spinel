@@ -14415,6 +14415,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      constant's call, `Math.sqrt(*a)`, checks as CRuby does. On a Class value not a maker's nor a private one's) */
   int splat = nt_argv_has_splat(nt, argv, argc);
   if (splat && (kwh >= 0 || reflect || carg || (cls_typed && (prv || tryc || is_new_name(nm))))) return 0;
+  int dynamic_load = is_load_name(nm) && !splat && argc >= 1 && nt_kind(nt, argv[0]) != NK_StringNode;
   if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && nt_kwh_spreads(nt, kwh) &&
                     (!cls_typed || reflect || carg || is_new_name(nm))) ||
       (!splat && bop_class_answers(nm, argc, 0))) return 0;
@@ -14679,6 +14680,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
          (sp_streq(arms[i], "Process") &&
           (sp_streq(nm, "fork") || sp_streq(nm, "exit") || sp_streq(nm, "exit!") || sp_streq(nm, "abort")))))
       arm = arm_after_args(c, nt_ref(nt, id, "arguments"), cvb_argument_error(c, argc, kernel_count));
+    /* Only Kernel.load needs a literal path. A program's own load can take an IO. */
+    else if (dynamic_load && armk[i] < 0 && sp_streq(arms[i], "Kernel"))
+      arm = arm_after_args(c, nt_ref(nt, id, "arguments"),
+                           cvb_raise(c, "NotImplementedError", "spinel: Kernel.load with a dynamic path is not supported"));
     else if (kwh >= 0 && armk[i] < 0 && cvb_keywords_unsupported(nt, arms[i], nm, kwh, cls_typed)) {
       char msg[160];
       snprintf(msg, sizeof msg, "spinel: %s.%s with these keywords is not supported", arms[i], nm);

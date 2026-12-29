@@ -2058,6 +2058,20 @@ static int sp_rlimit_lookup(const char *name, int *id) {
   return 0;
 }
 
+/* Does `rlimit_<lower>`, an option key of spawn, name a resource of this machine (lower case only, as CRuby reads it)? */
+int sp_rlimit_option_known(const char *lower) {
+  char up[32];
+  size_t n = strlen(lower);
+  if (n == 0 || n >= sizeof up) return 0;
+  for (size_t i = 0; i < n; i++) {
+    if (lower[i] < 'a' || lower[i] > 'z') return 0;
+    up[i] = (char)(lower[i] - 'a' + 'A');
+  }
+  up[n] = 0;
+  int id;
+  return sp_rlimit_lookup(up, &id);
+}
+
 /* Process::RLIMIT_<name>, and defined?(Process::RLIMIT_<name>) */
 sp_int sp_process_rlimit_id(const char *name) {
   int id;

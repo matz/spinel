@@ -568,6 +568,9 @@ static inline sp_float sp_math_gamma(sp_float x){if(x<0.0&&x==floor(x))sp_raise_
 sp_int sp_process_spawn(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);
 sp_RbVal sp_process_redirect_value(sp_RbVal opts, int slot, sp_bool *found, int *prior);   /* lib/sp_poly_cold.c: needs this header's Hash walk */
 sp_RbVal sp_process_redirect_past_std(sp_RbVal opts);   /* lib/sp_poly_cold.c: the descriptors past 2, slot 10 of the options array */
+void sp_process_option_keys_check(sp_RbVal opts);   /* lib/sp_poly_cold.c: CRuby's ArgumentError for a key of spawn's options that names no option */
+sp_bool sp_process_spawn_option_p(sp_RbVal key);   /* lib/sp_poly_cold.c: Process.__sp_spawn_option? */
+int sp_rlimit_option_known(const char *lower);   /* lib/sp_cold.c: does rlimit_<lower> name a resource here? */
 int sp_process_open_redirect_array(sp_RbVal v, int slot, int *owned);   /* lib/sp_poly_cold.c: `out: [path, mode, perm]` */
 int sp_process_open_redirect_flags(const char *path, int flags, int perm, int slot, int *owned);
 void sp_system_env_check(sp_RbVal env);   /* raises as system would, before argv is built */

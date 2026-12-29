@@ -4282,20 +4282,6 @@ static int sp_process_redirect_slot(sp_RbVal key) {
   return strcmp(name, "in") == 0 ? 0 : strcmp(name, "out") == 0 ? 1 :
          strcmp(name, "err") == 0 ? 2 : -1;
 }
-/* CRuby's ArgumentError for a Symbol key of spawn's options that names no option (rb_execarg_addopt): `bogus:`,
-   `rlimit_foo:`, `new_pgroup:` (Windows only), and `exception:`, which only system takes. */
-static void sp_process_option_sym_check(sp_RbVal key) {
-  static const char *const names[] = { "in", "out", "err", "pgroup", "unsetenv_others", "chdir", "umask", "close_others", NULL };
-  static const char *const rlimits[] = { "as", "core", "cpu", "data", "fsize", "memlock", "msgqueue", "nice", "nofile",
-                                         "nproc", "rss", "rtprio", "rttime", "sigpending", "stack", NULL };
-  if (!sp_sym_name_fn) return;
-  const char *name = sp_sym_name_fn((sp_sym)key.v.i);
-  for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return;
-  if (strncmp(name, "rlimit_", 7) == 0)
-    for (int i = 0; rlimits[i]; i++) if (strcmp(name + 7, rlimits[i]) == 0) return;
-  if (strcmp(name, "exception") == 0) sp_raise_cls("ArgumentError", "exception option is not allowed");
-  sp_raise_cls("ArgumentError", sp_sprintf("wrong exec option symbol: %s", name));
-}
 /* Does the key of an option name descriptors to redirect (`:out`, 2, an IO, an Array of them)? The others (`:umask`,
    `:pgroup`, `:rlimit_cpu`) take values of their own. */
 static int sp_process_redirect_key(sp_RbVal key) {
@@ -4479,6 +4465,40 @@ static void sp_process_past_std_push(sp_PolyArray *a, int dst, int kind, sp_int 
   sp_PolyArray_push(a, sp_box_int(flags));
   sp_PolyArray_push(a, sp_box_int(perm));
 }
+/* The kind of a key of spawn's options, as CRuby's rb_execarg_addopt reads it: 0 a key it takes (an option Symbol, a
+   descriptor, an IO, an Array of them; a program's object, which may convert to an IO, too), 1 a Symbol that names no
+   option (`bogus:`, `rlimit_foo:`, `new_pgroup:`, which only Windows has), 2 `exception:`, which only system takes,
+   3 another value (true, false, nil, a Float, a String). */
+static int sp_process_option_key_kind(sp_RbVal key) {
+  static const char *const names[] = { "in", "out", "err", "pgroup", "unsetenv_others", "chdir", "umask", "close_others",
+                                       "uid", "gid", NULL };
+  if (key.tag == SP_TAG_NIL || key.tag == SP_TAG_FLT || key.tag == SP_TAG_BOOL || sp_rbval_is_string(key)) return 3;
+  if (key.tag != SP_TAG_SYM || !sp_sym_name_fn) return 0;
+  const char *name = sp_sym_name_fn((sp_sym)key.v.i);
+  for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return 0;
+  if (strncmp(name, "rlimit_", 7) == 0 && sp_rlimit_option_known(name + 7)) return 0;
+  return strcmp(name, "exception") == 0 ? 2 : 1;
+}
+/* Process.__sp_spawn_option?(key): does spawn take the key (IO.popen passes on only those)? */
+sp_bool sp_process_spawn_option_p(sp_RbVal key) {
+  return sp_process_option_key_kind(key) == 0;
+}
+/* CRuby's ArgumentError for the first key of spawn's options that names no option. It runs after the checks of the
+   redirections' values, ahead of the fork. */
+void sp_process_option_keys_check(sp_RbVal opts) {
+  SP_GC_ROOT_RBVAL(opts);
+  if (sp_json_kind(opts) != 2) return;
+  for (sp_int j = 0, n = sp_poly_length(opts); j < n; j++) {
+    sp_RbVal key, value;
+    sp_poly_hash_pair(opts, j, &key, &value);
+    switch (sp_process_option_key_kind(key)) {
+    case 1: sp_raise_cls("ArgumentError", sp_sprintf("wrong exec option symbol: %s", sp_sym_name_fn((sp_sym)key.v.i)));
+    case 2: sp_raise_cls("ArgumentError", "exception option is not allowed");
+    case 3: sp_raise_cls("ArgumentError", "wrong exec option");
+    default: break;
+    }
+  }
+}
 /* Process.spawn's redirections of the descriptors past 2, as slot 10 of the
    options array of lib/sp_process.c reads them: six values for each
    (the kinds are its SP_SPAWN_X_*: 0 a dup of a descriptor of this
@@ -4507,9 +4527,8 @@ sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
     int group = sp_rbval_is_array(key);
     sp_int members = group ? sp_poly_length(key) : 1;
     /* CRuby's errors for a key that names nothing and for a redirect with no action */
-    if (key.tag == SP_TAG_NIL || key.tag == SP_TAG_FLT || key.tag == SP_TAG_BOOL || sp_rbval_is_string(key))
+    if (key.tag == SP_TAG_NIL || key.tag == SP_TAG_FLT || sp_rbval_is_string(key))
       sp_raise_cls("ArgumentError", "wrong exec option");
-    if (key.tag == SP_TAG_SYM) sp_process_option_sym_check(key);
     if (value.tag == SP_TAG_NIL && (group || key.tag != SP_TAG_SYM || sp_process_redirect_slot(key) >= 0))
       sp_raise_cls("ArgumentError", "wrong exec redirect action");
     /* (CRuby converts a redirect's key and value as it reads the options, ahead of opening or copying a descriptor) */

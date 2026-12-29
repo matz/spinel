@@ -31,6 +31,9 @@ class IO
     cmd = a[0]
     mode = a[1] || "r"
     mode = opts.delete(:mode) if opts.key?(:mode)
+    # (the keys that are no spawn option, such as external_encoding: or binmode:, are IO.popen's own, or nothing,
+    # which CRuby ignores: spawn would refuse them)
+    opts.delete_if { |k, _| !Process.__sp_spawn_option?(k) }
     if mode.is_a?(Integer)
       # File::RDONLY / WRONLY / RDWR flags, as CRuby's popen takes them
       # (File::BINARY, where the platform has one, is the "b")

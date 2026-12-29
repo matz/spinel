@@ -2804,6 +2804,7 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
       buf_printf(b, " { sp_bool _t%d; sp_PolyArray_push(_t%d, sp_poly_hash_get_pair_val(_t%d, "
                     "sp_box_sym(sp_sym_intern(\"%s\")), &_t%d)); }", found, topts, tlast, tail_keys[i], found);
   }
+  if (last_is_opts) buf_printf(b, " sp_process_option_keys_check(_t%d);", tlast);
   if (is_exec)
     buf_printf(b, " sp_process_exec(_t%d, sp_box_poly_array(_t%d), sp_box_poly_array(_t%d)); sp_int _r = 0;", tcmd, targs, topts);
   else

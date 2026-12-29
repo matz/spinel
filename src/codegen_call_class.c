@@ -3228,41 +3228,6 @@ static void ffi_arg_hold(Buf *call, size_t at, Buf *pre, int tb, int ai) {
   free(arg.p);
 }
 
-/* The ivar slot of an attribute assignment `obj.x = v` of one plain value
-   that an attr writer makes: its holder in *out, or 0 for any other call.
-   The assignment's value is v itself (the slot's String too:
-   repr_write_share). */
-int attr_assign_slot(Compiler *c, int id, HolderRef *out) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver"), argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  if (recv < 0 || argc != 1 || nt_ref(nt, id, "block") >= 0 || !call_is_setter_assign(nt, id) ||
-      nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])))
-    return 0;
-  TyKind rt = repr_as_ty(c, recv);
-  size_t ln = strlen(name);
-  const char *ivn = NULL;
-  char base[256];
-  if (ln - 1 >= sizeof base) return 0;
-  memcpy(base, name, ln - 1);
-  base[ln - 1] = '\0';
-  /* a boxed receiver is dispatched on its class
-     (emit_boxed_writer_arms); where one class has the writer, an attr
-     writer or a Struct member, the slot is that class's */
-  if ((ty_is_untyped(rt))) {
-    int wmi, wcls;
-    if (cplan_boxed_writer_defs(c, id, name, base, &wmi, &wcls) != 1 || wmi >= 0) return 0;
-    ivn = ivar_name_of(base);
-    return holder_ivar_named(c, wcls, ivn, IVS_INST | IVS_CLASS, out);
-  }
-  if (!ty_is_object(rt)) return 0;
-  int defc;
-  if (!cplan_attr_writer_field(c, id, ty_object_class(rt), base, name, &defc)) return 0;
-  ivn = ivar_name_of(base);
-  return holder_ivar_named(c, defc < 0 ? ty_object_class(rt) : defc, ivn, IVS_INST | IVS_CLASS, out);
-}
-
 /* The ivar slot of an attribute's `obj.x ||= v` or `obj.x &&= v` (node id)
    that reads and stores the field itself: the reader and the writer are
    both attr accessors the caller may call. Its holder in *out, or 0 for
@@ -3293,69 +3258,6 @@ int attr_orw_slot(Compiler *c, int id, HolderRef *out) {
     return 0;
   ivn = ivar_name_of(attr);
   return holder_ivar_named(c, rc, ivn, IVS_INST | IVS_CLASS, out);
-}
-
-/* Is call id an attribute assignment of one plain String to an explicit
-   `def x=(v)` (one required parameter, the one method the call reaches)?
-   Its value is the String the writer was handed, as the handle it is a
-   name of, whatever the writer returns (call_is_setter_assign). */
-int user_assign_handle(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  int recv = nt_ref(nt, id, "receiver"), argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  if (recv < 0 || argc != 1 || argv[0] < 0 || nt_ref(nt, id, "block") >= 0 || !call_is_setter_assign(nt, id) ||
-      repr_of(c, argv[0]).kind == RK_BOXED ||
-      repr_as_ty(c, argv[0]) != TY_STRING)
-    return 0;
-  /* a boxed receiver is dispatched on its class, and its arms answer the
-     handle the call was given (a safe-navigation link answers nil for a nil
-     receiver) */
-  TyKind rty = repr_as_ty(c, recv);
-  if (ty_is_untyped(rty)) {
-    /* ...when user classes have the writer, through a safe-navigation
-       link or a plain one: each arm stores the handle the call holds (an
-       explicit writer's parameter takes it, or its bytes; an attr writer's
-       field, emit_boxed_writer_arms), every explicit writer of one plain
-       parameter. One attr writer or Struct member alone is
-       attr_assign_slot's. */
-    const char *wn = nt_str(nt, id, "name");
-    size_t wl = wn ? strlen(wn) : 0;
-    char base[256];
-    int mi, wcls;
-    if (wl < 2 || wl - 1 >= sizeof base) return 0;
-    memcpy(base, wn, wl - 1);
-    base[wl - 1] = '\0';
-    int found = cplan_boxed_writer_defs(c, id, wn, base, &mi, &wcls);
-    if (found == 0 || (found == 1 && mi < 0)) return 0;
-    return cplan_boxed_writer_plain_one_param(c, id, wn);
-  }
-  if (!ty_is_object(rty)) return 0;
-  const CallPlan p = cplan_user(c, id);
-  if (p.dispatch != CP_DIRECT || p.mi < 0) return 0;
-  const Scope *m = &c->scopes[p.mi];
-  return m->nparams == 1 && m->rest_idx < 0 && m->kwrest_idx < 0 && !m->blk_param;
-}
-
-/* Is call id an attribute assignment of one plain String to a native class's
-   binding that keeps its argument (`native_share ... "keeps"`: StringIO#string=),
-   where handle-backed String representation shares the String the object keeps? Its value
-   is the String the binding was handed, as the handle it is a name of (the
-   binding's handle form answers that handle). The binding, or NULL. */
-const NativeMethod *native_assign_keeps(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  int recv = nt_ref(nt, id, "receiver"), argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  if (recv < 0 || argc != 1 || nt_ref(nt, id, "block") >= 0 || !call_is_setter_assign(nt, id) ||
-      repr_of(c, argv[0]).kind == RK_BOXED || repr_as_ty(c, argv[0]) != TY_STRING)
-    return NULL;
-  TyKind rty = repr_as_ty(c, recv), at = repr_as_ty(c, argv[0]);
-  if (!ty_is_object(rty)) return NULL;
-  /* (a class that has no binding that keeps its argument is the common answer) */
-  int nk = comp_native_answer_class(c, ty_object_class(rty), nt_str(nt, id, "name"));
-  if (nk < 0 || !c->classes[nk].native_share_keeps) return NULL;
-  int nm = comp_native_method_find_typed(c, nk, nt_str(nt, id, "name"), 1, 0, &at);
-  const NativeMethod *m = nm >= 0 ? &c->native_methods[nm] : NULL;
-  return m && m->kind == 0 && (m->share & NSH_KEEPS) && m->share_csym && !m->rest && m->nargs == 1 ? m : NULL;
 }
 
 /* Does the subtree at n change local `name` in place (a mutator called on
@@ -5285,53 +5187,6 @@ static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
    boxed; a setter answers what it stored. NoMethodError for a class without
    it. 0 when no class has the accessor. The class is the sp_Class `ktext`,
    or the receiver's value when that is NULL. */
-/* Does some class have a `class << self` accessor `name` (`x`, or `x=`),
-   regardless of argument count? */
-int cls_value_sg_accessor_any(Compiler *c, const char *name) {
-  if (!name) return 0;
-  /* (not a walk of the classes per ask: the analysis asks this of every boxed call, so the answer is kept by
-     name while the analysis's accessor index holds, as its own argc-checked ask keeps it) */
-  if (!cls_sg_accessor_name_held(c, name)) return 0;
-  /* (not kept while a scope is moved for an instance_exec block: the move changes what blocks a lookup, as
-     call_plan's memos skip it) */
-  int moving = comp_scope_moving();
-  int kept = moving ? -1 : cls_sg_accessor_any_kept(c, name);
-  if (kept >= 0) return kept;
-  const char *base = setter_base(name);
-  int setter = base != NULL;
-  int ans = 0;
-  for (int k = 0; k < c->nclasses && !ans; k++) {
-    if (is_builtin_reopen(c->classes[k].name)) continue;
-    const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
-    if (setter ? comp_sg_writer_reached(c, k, name, NULL) : comp_is_sg_reader(&c->classes[k], rn ? rn : name))
-      ans = 1;
-  }
-  if (!moving) cls_sg_accessor_any_keep(c, name, ans);
-  return ans;
-}
-/* Does some class have a `class << self` accessor `name` (`x`, or `x=`) at
-   exact argument count `argc`? */
-int cls_value_sg_accessor_named(Compiler *c, const char *name, int argc) {
-  if (!name) return 0;
-  const char *base = NULL;
-  int setter = (base = setter_base(name)) != NULL;
-  if (setter ? argc != 1 : argc != 0) return 0;
-  return cls_value_sg_accessor_any(c, name);
-}
-int cls_sg_args_ok(const NodeTable *nt, const char *name, int argc, const int *argv) {
-  (void)name;
-  for (int a = 0; argv && a < argc; a++) {
-    NodeKind ak = nt_kind(nt, argv[a]);
-    if (ak == NK_SplatNode) return 0;
-    if (ak == NK_KeywordHashNode) {
-      int en = 0;
-      const int *el = nt_arr(nt, argv[a], "elements", &en);
-      for (int e = 0; e < en; e++)
-        if (nt_kind(nt, el[e]) != NK_AssocNode) return 0;
-    }
-  }
-  return 1;
-}
 /* The value of `klass.x = v` runs once, after the receiver and ahead of the class's test, held in its own type for
    the arm that stores it: written in each arm, its block's setup, which goes ahead of the arms, ran once per class,
    and a class without the writer raised before the value ran. A read or a literal stays in the arms; what a splat
@@ -5427,50 +5282,6 @@ int emit_cls_value_sg_accessor_of(Compiler *c, int id, int recv, const char *kte
 static int emit_cls_value_sg_accessor(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                                       Buf *b) {
   return emit_cls_value_sg_accessor_of(c, id, recv, NULL, name, argc, argv, b);
-}
-
-/* See codegen_call_arms.h. The lookup walks k's singleton class and then its
-   superclasses': the first class that declares an accessor of the name or
-   defines a class method of it answers. A `def self.label` in a superclass
-   is behind a subclass's own `class << self; attr_accessor :label`, and
-   one defined below the accessor's class is ahead of it. Within one class
-   the later of the two answers, as the later definition replaces the
-   earlier. */
-int cls_sg_accessor_owns(Compiler *c, int call, int k, const char *name) {
-  if (!name || is_builtin_reopen(c->classes[k].name)) return 0;
-  const char *base = setter_base(name);
-  int setter = base != NULL;
-  const char *rn = comp_resolve_cm_alias_at(c, k, name, NULL);
-  if (!rn) rn = name;
-  if (setter ? !comp_sg_writer_reached(c, k, name, &base) : !comp_is_sg_reader(&c->classes[k], rn))
-    return 0;
-  if (cplan_sg_accessor_gone_at(c, call, k, name)) return 0;
-  /* where a later def replaces the accessor, the plan's answer: the slot
-     where the call binds to the accessor's own version, the def or entry
-     where it binds to one (cplan_sg_version) */
-  int v = cplan_sg_version(c, call, k, name);
-  if (v == CP_SG_SLOT || v == CP_SG_METHOD) return v == CP_SG_SLOT;
-  for (int p = k, guard = 0; p >= 0 && guard < 256; p = c->classes[p].parent, guard++) {
-    int pmi = call_target(c, call, p, name, CT_OWN | CT_CMETHOD, NULL);
-    if (pmi >= 0 && cplan_cmethod_is_inherited_copy(c, pmi, p)) pmi = -1;
-    int own = comp_sg_accessor_own(c, p, name) || comp_sg_accessor_own(c, p, rn);
-    if (pmi >= 0 && own) {
-      int dn = comp_sg_accessor_decl_node(c, p, name), dr = comp_sg_accessor_decl_node(c, p, rn);
-      if (dr > dn) dn = dr;
-      return dn > c->scopes[pmi].def_node;
-    }
-    if (pmi >= 0) return 0;
-    if (own) return 1;
-    if (p == c->classes[p].parent) break;
-  }
-  return call_target(c, call, k, name, CT_CMETHOD, NULL) < 0;
-}
-int cls_sg_accessor_first(Compiler *c, int call, int k, const char *name, int argc) {
-  if (!name) return 0;
-  const char *base = NULL;
-  int setter = (base = setter_base(name)) != NULL;
-  if (setter ? argc != 1 : argc != 0) return 0;
-  return cls_sg_accessor_owns(c, call, k, name);
 }
 
 /* See codegen_call_arms.h. Each arm reads, or writes and reads, the class's

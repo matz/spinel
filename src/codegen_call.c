@@ -12157,65 +12157,6 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
    class object inherits (`new` answered by classes, not modules). Shared
    by the explicit `Const.respond_to?(:m)` fold and the receiverless form
    inside a `def self.x` method (implicit self = the class object). */
-/* (one id into v[0..n), once) */
-static void mixin_set_add(int **v, int *n, int *cap, int x) {
-  for (int i = 0; i < *n; i++)
-    if ((*v)[i] == x) return;
-  SP_VEC_ENSURE(*v, *cap, *n + 1, 8);
-  (*v)[(*n)++] = x;
-}
-/* (cid's chain's own includes, as the load record holds them, and its prepends, into out; the program modules it
-   includes or prepends are walked for theirs, each class or module once, seen: modules that share included modules
-   (a diamond, or a cycle) would otherwise be walked once per path, a cost that doubles with each level of the shared
-   chain) */
-static void mixin_set_walk(Compiler *c, int cid, int **out, int *n, int *cap, int **seen, int *ns, int *scap) {
-  if (cid < 0 || cid >= c->nclasses) return;
-  for (int i = 0; i < *ns; i++)
-    if ((*seen)[i] == cid) return;
-  mixin_set_add(seen, ns, scap, cid);
-  for (int cur = cid; cur >= 0 && cur < c->nclasses; cur = c->classes[cur].parent) {
-    int nm = 0;
-    const LrMixin *mx = elab_class_mixins(c, cur, &nm);
-    for (int i = 0; i < nm; i++) {
-      /* (a core module's id is negative; -1 is none) */
-      int m = (mx[i].kind == LR_INCLUDE || mx[i].kind == LR_PREPEND) && !mx[i].cond ? elab_mixin_module(c, &mx[i]) : -1;
-      if (m != -1) mixin_set_add(out, n, cap, m);
-    }
-    /* (an object's singleton class holds the modules the object extends as its includes, which no class body
-       states and the load record does not hold: the ancestry table merges them the same way) */
-    for (int m = 0; m < c->classes[cur].nincluded_mods; m++) {
-      if (c->classes[cur].is_singleton_of) mixin_set_add(out, n, cap, c->classes[cur].included_mods[m]);
-      mixin_set_walk(c, c->classes[cur].included_mods[m], out, n, cap, seen, ns, scap);
-    }
-    /* a prepended module brings the modules it includes too */
-    for (int m = 0; m < c->classes[cur].nprepended_mods; m++) {
-      int pm = c->classes[cur].prepended_mods[m];
-      mixin_set_add(out, n, cap, pm);
-      mixin_set_walk(c, pm, out, n, cap, seen, ns, scap);
-    }
-    if (c->classes[cur].parent == cur) break;
-  }
-}
-/* See codegen_internal.h. */
-int class_mixin_set(Compiler *c, int cid, int **out, int *cap) {
-  int n = 0, *seen = NULL, ns = 0, scap = 0;
-  mixin_set_walk(c, cid, out, &n, cap, &seen, &ns, &scap);
-  free(seen);
-  return n;
-}
-/* See codegen_internal.h. */
-int mixin_set_has(const int *v, int n, int x) {
-  for (int i = 0; i < n; i++)
-    if (v[i] == x) return 1;
-  return 0;
-}
-/* See codegen_internal.h. */
-int class_mixes_in(Compiler *c, int cid, int mod, int depth) {
-  (void)depth;
-  int *v = NULL, cap = 0, n = class_mixin_set(c, cid, &v, &cap), r = mixin_set_has(v, n, mod);
-  free(v);
-  return r;
-}
 /* Does an instance of the class answer Comparable's methods (<, <=, >, >=,
    ==, between?, clamp) through its `<=>`? Only with Comparable among its
    ancestors: an include in its chain, a builtin superclass that has it
@@ -14832,14 +14773,6 @@ int emit_builtin_arity_guard(Compiler *c, int id, Buf *b) {
   emit_wrong_count(c, id, exp, eval_recv, given, eb.p, b);
   free(eb.p);
   return 1;
-}
-
-/* The builtin a bound builtin's wrapper `__bam_N` calls, as the Method
-   names it (desugar_builtin_method_obj records it on the def), or dflt. */
-const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt) {
-  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-  const char *s = dn >= 0 ? nt_str(c->nt, dn, "bam_sym") : NULL;
-  return s ? s : dflt;
 }
 
 static void emit_call_unwrapped(Compiler *c, int id, Buf *b);
@@ -20377,16 +20310,6 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   return 0;
 }
 
-
-/* Whether an instance of user class k is_a? user class or module `cid`:
-   cid is k, a superclass of it, or a module k or a superclass includes,
-   directly or through another module. The runtime class tests of a boxed
-   value list the classes this answers yes for. */
-int class_isa_user(Compiler *c, int k, int cid) {
-  if (k == cid || is_descendant(c, k, cid)) return 1;
-  return comp_class_is_module(c, &c->classes[cid]) && !comp_class_is_module(c, &c->classes[k]) &&
-         class_mixes_in(c, k, cid, 0);
-}
 
 /* The arms of a poly is_a? test that match a rescued exception. Such an
    exception boxes under SP_BUILTIN_EXCEPTION, not its class's index (see

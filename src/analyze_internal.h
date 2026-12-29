@@ -907,9 +907,6 @@ int param_rest_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int 
 int arg_layout_plain_arg(Compiler *c, Scope *m, int pos_argc, int i); /* codegen_fold.c */
 int arg_layout_param_node(Compiler *c, Scope *m, int call, int i, int *spread); /* codegen_fold.c */
 int zsuper_param_source(Compiler *c, Scope *s, Scope *pm, int j);         /* codegen_fold.c */
-int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided); /* codegen_fold.c */
-int ivar_fill_reads_safe(Compiler *c, int cid, const char *ivname);              /* codegen_fold.c */
-void fill_check_kind(TyKind k);   /* codegen_fold.c: the kind the fill under check gives */
 int ty_runs_no_code(TyKind t);  /* order_plan.c: a builtin reading such a value runs no program code */
 int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* analyze_scope.c */
 int reopen_arm_answers(Compiler *c, int kmi, const char *name);            /* analyze_scope.c */
@@ -1050,10 +1047,7 @@ TyKind infer_map_block_elem_ty(Compiler *c, int block);
 void step_kw_positional(Compiler *c, NodeTable *nt, int id, int args, int to_v, int by_v, int by_first);
 int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args);
 int step_kw_own_method(Compiler *c, int id);
-void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names);
-void kw_names_add(char *list, size_t n, int *count, const char *inspected);
-/* kw_key_again is declared in node_table.h. */
-void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
+/* kw_error_message, kw_names_add, kw_key_inspect are declared in compiler.h; kw_key_again in node_table.h. */
 /* A range endpoint that is the infinite Float constant (analyze_infer.c). */
 int infer_end_is_float_inf(Compiler *c, int right);
 int propagate_prep_params(Compiler *c);
@@ -2278,7 +2272,6 @@ int scope_refuses_keywords(Compiler *c, const Scope *m);
 const char *proc_param_name(Compiler *c, int create, int idx);
 int proc_opt_count(Compiler *c, int create);
 int proc_post_count(Compiler *c, int create);
-void positional_arity(Compiler *c, Scope *m, int *required, int *total);
 int proc_has_rest(Compiler *c, int create);
 const char *proc_rest_name(Compiler *c, int create);
 /* shared by analyze_desugar.c and analyze_desugar_sce.c (a class body elaborated at compile time) */

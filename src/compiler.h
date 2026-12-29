@@ -1652,7 +1652,7 @@ typedef struct {
   struct {
     const char **names;
     int n, built;
-  } cvar_unset;   /* the class variables no body statement sets (codegen_util.c, cvar_surely_set) */
+  } cvar_unset;   /* the class variables no body statement sets (holder.c, cvar_surely_set) */
   struct {
     const char **names;
     int n, built;
@@ -3358,6 +3358,38 @@ int recv_is_lazy_chain(Compiler *c, int recv);
 int lazy_method_chain(Compiler *c, int call);      /* parameterless method whose body is a lazy chain -> chain node, else -1 */
 int lazy_resolve_chain(Compiler *c, int n);
 int local_is_handle(Compiler *c, int a);
+/* Array parameter safety & return-aliasing queries shared with codegen_fold.c (analyze_pass.c). */
+int param_reads_safe(Compiler *c, int root, const char *name);
+int param_answered(Compiler *c, Scope *m, const char *name, int provided);
+/* Positional arity, class mixin/hierarchy, keyword-error, and builtin-subclass queries (analyze_util.c). */
+void positional_arity(Compiler *c, Scope *m, int *required, int *total);
+/* Does the class, an ancestor, or a module one of them includes include
+   module mod? class_mixin_set's modules: the load record's includes along the
+   parent chain, and the prepends; the user modules a class includes or
+   prepends are followed through the table, since a bare `include Enumerable`
+   inside a module is recorded on the module alone. */
+int class_mixes_in(Compiler *c, int cid, int mod, int depth);
+int class_mixin_set(Compiler *c, int cid, int **out, int *cap);
+int mixin_set_has(const int *v, int n, int x);
+int class_isa_user(Compiler *c, int k, int cid);
+int seeded_array_kind_mismatch(TyKind slot, TyKind vt);
+const char *conv_wrong_cls_name(TyKind t);
+const char *conv_wrong_str_cls_name(TyKind t);
+const char *conv_cls_name_of(Compiler *c, TyKind t);
+unsigned char program_bsub_flags(Compiler *c);
+int program_has_strsub(Compiler *c);
+int program_has_timesub(Compiler *c);
+int program_has_rangesub(Compiler *c);
+void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names);
+void kw_names_add(char *list, size_t n, int *count, const char *inspected);
+void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
+void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n);
+int sym_name_plain(const char *s);
+int sym_ident(const char *s, int suffix);
+/* Bound-method, exception-parent, and define_method queries (call_plan.c). */
+const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt);
+const char *exc_builtin_parent(Compiler *c, int ci);
+const char *define_method_param_body_refusal(Compiler *c, int id);
 int        hash_new_direct_default_arg(Compiler *c, int recv); /* direct Hash.new(d) only: d node or -1 */
 int        hash_new_default_arg(Compiler *c, int recv); /* type evidence, also through a local */
 int        recv_hash_new_default_arg(Compiler *c, int recv); /* the same through a local or ivar READ node */

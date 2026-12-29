@@ -439,6 +439,7 @@ struct LoadRecord {
   struct LrCRead { const char *name; int node; unsigned char opens; } *cread; int ncread;   /* ...the program's constant reads by name, where a closure's invoking calls are read (lr_const_reads), and */
   signed char creach;                                  /* ...whether the program reaches a constant past them (lr_const_reached, -1 not asked) */
   unsigned char ext_building;                          /* ...while the statements' run bits, lr_rta and lr_extents build them: a method body's version is not ordered yet (lr_version_order), and nothing reads a run point or an extent until they are done (lr_run_points) */
+  signed char *walks; int walks_ncls; unsigned long walks_hgen;   /* ...by class + 1, whether #each has several versions on a chain it is on, [0] for a class with Enumerable (lr_walk_versions) */
   int *rentry;               /* ...and each region's load (all three statements of region 0) */
   int *rmade;                /* ...by class + 1, the region that makes the class, 0 for none (lr_region_classes; NULL with one region) */
   unsigned char post;        /* ...whether anything may run after the load: the program has an exit handler (an at_exit call or an END, anywhere) or --ext-entry (lr_rta) */
@@ -23342,6 +23343,56 @@ static int lr_may_suspend(Compiler *c, LoadRecord *r) {
   return r->suspends == 2;
 }
 
+/* Has the #each a walk of class k's objects calls several versions: on k's chain, or on one below it? With k -1, on any
+   chain with Enumerable, unless a builtin has an #each of the program's (its objects are there from the start). */
+static int lr_walk_versions(Compiler *c, LoadRecord *r, int k) {
+  if (!r->walks || r->walks_ncls != c->nclasses || r->walks_hgen != r->hgen) {
+    free(r->walks);
+    r->walks = sp_xcalloc((size_t)c->nclasses + 1, 1);
+    r->walks_ncls = c->nclasses;
+    r->walks_hgen = r->hgen;
+    int builtin = 0;
+    for (int i = 0; i < c->nclasses; i++) {
+      int n = 0;
+      for (int a = i, d = 0; a >= 0 && n < 2 && d < c->nclasses; a = c->classes[a].parent, d++) {
+        ElabVersion v[2];
+        int nv = elab_history_versions(c, a, 0, "each", v, 2);
+        n += nv < 0 ? 2 : nv;
+        builtin |= a == i && nv && is_builtin_reopen(c->classes[a].name);
+      }
+      if (n < 2) continue;
+      if (comp_enum_reaches(c, i)) r->walks[0] = 1;
+      for (int a = i, d = 0; a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++) r->walks[a + 1] = 1;
+    }
+    if (builtin) r->walks[0] = 0;
+  }
+  return r->walks[k + 1];
+}
+/* The window of an `each` that a method of Enumerable's calls on its object, where the walk stands nowhere in the
+   program: in a helper made for a class (synth_enum_to_a), from the first object of the class on, and in a call's own
+   copy of a method of builtins/enumerable.rb, from the first object of any class with Enumerable. 0 for any other call,
+   and where the #each has one version alone, which needs no window */
+static int lr_enum_walk_window(Compiler *c, LoadRecord *r, int id, ElabWindow *w) {
+  if (id < 0) return 0;
+  int from = LR_NEVER;
+  if (nt_int(c->nt, id, "enum_walk", 0)) {
+    const Scope *s = comp_scope_of(c, id);
+    if (!s || s->class_id < 0 || !lr_walk_versions(c, r, s->class_id)) return 0;
+    lr_run_points(c);
+    from = r->rinst[s->class_id + 1];
+  }
+  else {
+    if (nt_int(c->nt, id, "enum_in_copy", -1) < 0 || !nt_name_is(c->nt, id, SYM_EACH) || !lr_walk_versions(c, r, -1)) return 0;
+    lr_run_points(c);
+    for (int k = 0; k < c->nclasses; k++)
+      if (r->rinst[k + 1] < from && comp_enum_reaches(c, k)) from = r->rinst[k + 1];
+  }
+  if (from >= r->rend[0]) from = r->rend[0] - 1;   /* (none is made in the load: what a call after it meets) */
+  w->from = (LoadPoint){ 0, from < 0 ? 0 : from };
+  w->to = (LoadPoint){ 0, r->rend[0] };
+  w->post = r->post;
+  return 1;
+}
 int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
   int np;
@@ -23357,6 +23408,7 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
     a = lr_climb_up(c, par, a);
   }
   LoadPoint p = elab_point_of(c, a), end;
+  if (r->recorded && (p.region < 0 || nt_int(c->nt, id, "enum_in_copy", -1) >= 0) && lr_enum_walk_window(c, r, id, w)) return ELAB_YES;
   if (!r->recorded || p.region < 0) return ELAB_UNKNOWN;
   lr_run_points(c);
   w->from = p;
@@ -38010,7 +38062,7 @@ void elab_free(Compiler *c) {
   free(r->ver_mixed.edge);
   g_nprov = 0;
   elab_prov_free_leaves();
-  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r->own_seen); anh_free(&r->own_defs); free(r);
+  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->walks); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r->own_seen); anh_free(&r->own_defs); free(r);
   c->lrec = NULL;
 }
 

@@ -6423,7 +6423,14 @@ int comp_mixin_call_refused(Compiler *c, int id, int cid, const char *name) {
   cplan_call_vis(c, id, 0, &vr);
   return vr.kind == CVR_INSTANCE;
 }
+/* See compiler.h. */
+int comp_enum_ver_arm(const NodeTable *nt, int id, int cls) {
+  int m = id >= 0 ? (int)nt_int(nt, id, "enum_ver_arm", 0) : 0;
+  return m / 3 == cls + 1 ? m % 3 : 0;
+}
 int comp_enum_answers_first(Compiler *c, int id, int cid, const char *name) {
+  int arm = comp_enum_ver_arm(c->nt, id, cid);   /* (a test of the name's versions chose) */
+  if (arm) return arm == EVA_ENUM;
   if (comp_mixin_call_refused(c, id, cid, name)) return 0;
   return mixin_answers_first(c, id, cid, name, 0);
 }

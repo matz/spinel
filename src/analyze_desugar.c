@@ -36936,6 +36936,17 @@ int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n) {
   snprintf(msg, sizeof msg, "undefined method '%s' for nil", name);
   return disp_raise_parts(c, name, ast_str(nt, msg), nt_new_node(nt, "NilNode"), ast_array(nt, args, n), 0, 0);
 }
+/* The NoMethodError of a call of `name` with the n arguments args on recv, an instance of class cls with no such method */
+int disp_raise_undefined_on(Compiler *c, int cls, const char *name, int recv, const int *args, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *cn = class_ruby_name(c, cls);
+  size_t len = strlen(name) + strlen(cn) + 48;
+  char *msg = sp_xmalloc(len);
+  snprintf(msg, len, "undefined method '%s' for an instance of %s", name, cn);
+  int fail = disp_raise_parts(c, name, ast_str(nt, msg), recv, ast_array(nt, args, n), 0, 0);
+  free(msg);
+  return fail;
+}
 int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned) {
   NodeTable *nt = (NodeTable *)c->nt;
   int args[] = { ast_int(nt, cls), ast_int(nt, sg), ast_str(nt, name), ast_str(nt, class_ruby_name(c, cls)),

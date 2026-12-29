@@ -5426,6 +5426,7 @@ TyKind infer_call(Compiler *c, int id) {
       big_skip = id;
       TyKind t = infer_call(c, id);
       big_skip = sv;
+      if (nt_int(c->nt, bc, "bx_big_block", 0)) return t == TY_UNKNOWN ? t : TY_POLY;
       TyKind bt = infer_type(c, bc);
       /* (boxed where they differ: the arms assign one slot) */
       return t == TY_UNKNOWN || bt == TY_UNKNOWN || t == bt ? t : TY_POLY;

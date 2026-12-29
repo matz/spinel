@@ -16581,7 +16581,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   if (nat == TY_POLY && has_blk &&
       (kind == PF_INT || kind == PF_FLOAT || kind == PF_RANGE || kind == PF_FRANGE || kind == PF_SRANGE || kind == PF_TRANGE ||
        kind == PF_ORANGE || kind == PF_RATIONAL) &&
-      is_integer_iteration(name))
+      is_integer_iteration(name) && cplan_user(c, id).via != UC_REOPEN)
     nat = as;
   /* ...and so does a written-back mutator its row says always answers the
      receiver (delete_if, keep_if, sort!, merge!): inside the break wrapper

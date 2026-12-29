@@ -2406,6 +2406,50 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   return 1;
 }
 
+/* Pass the dispatch's block proc and evaluated arguments to the copy,
+   with the receiver in its first positional slot. */
+static int emit_poly_bigint_block(Compiler *c, int id, int bc, int argc, const PolyArgs *A, int blk_tmp,
+                                  TyKind ret, int tv, int tr, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int ban = 0; const int *bav = nt_call_args(nt, bc, &ban);
+  int mi = call_target(c, bc, -1, nt_str(nt, bc, "name"), CT_TOP, NULL);
+  if (mi < 0 || !bav || ban != argc + 1 || tr < 0) return 0;
+  if (c->scopes[mi].yields && (mi = scope_proc_form_of(c, mi)) < 0) return 0;
+  Scope *ks = &c->scopes[mi];
+  TyKind kr = repr_method_ret_ty(ks);
+  int slot_o = oint_kind(ret) && repr_opt_producer(c, id);
+  if (!method_is_void(ks) && ret != TY_POLY && (kr != ret || slot_o || method_ret_is_oint(ks))) return 0;
+  int n = A->pos_argc + 1;
+  int *tmps = sp_xcalloc((size_t)n * 2, sizeof *tmps), *htmps = tmps + n;
+  TyKind *tys = sp_xmalloc(sizeof *tys * (size_t)n);
+  unsigned char *hs = sp_xcalloc((size_t)n, 1);
+  tmps[0] = ++g_tmp; tys[0] = TY_BIGINT;
+  for (int a = 1; a < n; a++) {
+    tmps[a] = A->atmp[a - 1]; tys[a] = A->atmp_ty[a - 1];
+    hs[a] = A->atmp_h && A->atmp_h[a - 1]; htmps[a] = A->htmp ? A->htmp[a - 1] : 0;
+  }
+  PolyArgs args = { bav, n, tmps, tys, hs, A->kw, htmps };
+  Buf cb = {0}, pre = {0};
+  buf_puts(&cb, mc_method(c, ks));
+  buf_puts(&cb, "(");
+  ArgLayout L;
+  poly_arm_layout(c, ks, &args, &L);
+  emit_poly_arm_args(c, ks, ks, &L, &args, NULL, "", &pre, &cb);
+  arg_layout_free(&L);
+  emit_cmethod_block_arg(c, id, ks, blk_tmp, &cb);
+  buf_puts(&cb, ")");
+  buf_printf(b, "if (_t%d.tag == SP_TAG_BIGINT) { sp_Bigint *_t%d = (sp_Bigint *)_t%d.v.p; %s ", tv, tmps[0], tv, pre.p ? pre.p : "");
+  if (method_is_void(ks)) buf_puts(b, cb.p);
+  else {
+    buf_printf(b, "_t%d = ", tr);
+    if (ret == TY_POLY && kr != TY_POLY) emit_boxed_ret_call(c, ks, cb.p, b);
+    else buf_puts(b, cb.p);
+  }
+  buf_puts(b, "; }\nelse ");
+  free(cb.p); free(pre.p); free(tmps); free(tys); free(hs);
+  return 1;
+}
+
 /* A Bignum reaching a dispatch of a method the program's Integer reopening
    defines. The switch's Integer arm is the class's method over a machine
    Integer, and a Bignum's tag keyed to no arm, so the builtin of the name
@@ -2413,11 +2457,16 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
    call of its copy typed for a Bignum self (bx_big_call,
    desugar_builtin_scalar_calls): emitted with the box's Bignum in the
    receiver's place and the arguments' temps, it is the Bignum's arm. */
-static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
-                                     const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
+static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const PolyArgs *A, int blk_tmp,
+                                     TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
   int bc = (int)nt_int(nt, id, "bx_big_call", -1);
   if (bc < 0 || g_arm.pd_skip == id) return 0;
+  if (nt_int(nt, bc, "bx_big_block", 0))
+    return emit_poly_bigint_block(c, id, bc, argc, A, blk_tmp, ret, tv, tr, b);
+  const int *argv = A->argv, *atmp = A->atmp;
+  const TyKind *atmp_ty = A->atmp_ty;
+  const unsigned char *atmp_h = A->atmp_h;
   int ban = 0; const int *bav = nt_call_args(nt, bc, &ban);
   if (!bav || ban != argc + 1 || g_argov.n + argc + 1 > MAX_ARG_OVERRIDE) return 0;
   if (argc > 0 && (!atmp || !atmp_ty)) return 0;
@@ -2446,10 +2495,13 @@ static int emit_poly_bigint_copy_arm(Compiler *c, int id, int argc, const int *a
   return 1;
 }
 /* C methods on Integer can take the boxed Bignum directly. */
-static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *argv, const int *atmp,
-                                   const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr, Buf *b) {
+static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const PolyArgs *A, int blk_tmp,
+                                   TyKind ret, int tv, int tr, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (emit_poly_bigint_copy_arm(c, id, argc, argv, atmp, atmp_ty, atmp_h, ret, tv, tr, b)) return 1;
+  if (emit_poly_bigint_copy_arm(c, id, argc, A, blk_tmp, ret, tv, tr, b)) return 1;
+  const int *argv = A->argv, *atmp = A->atmp;
+  const TyKind *atmp_ty = A->atmp_ty;
+  const unsigned char *atmp_h = A->atmp_h;
   if (!c->n_cext_extensions || ret != TY_POLY || g_arm.pd_skip == id || nt_ref(nt, id, "block") >= 0 ||
       (argc > 0 && (!atmp || !atmp_ty))) return 0;
   int k = comp_core_class(c, CORE_INTEGER);
@@ -5734,7 +5786,7 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   emit_poly_prearms0(c, id, name, &ps, ret, tv, tr, b);
   emit_poly_prearms0_blk(c, id, name, &ps, ret, tv, tr, blk_tmp0, b);
   emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
-  emit_poly_bigint_prearm(c, id, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
+  emit_poly_bigint_prearm(c, id, 0, &(PolyArgs){0}, blk_tmp0, ret, tv, tr, b);
   buf_puts(b, "switch ("); emit_poly_method_key(c, id, &pform, tv, name, b); buf_puts(b, ") {");
   if (g_plan_check) { pa_resume(pa_frame0); pa_flags(form); }
   emit_poly_user_arms0(c, id, name, argc, ret, tv, tr, blk_tmp0, &pform, b);
@@ -6139,7 +6191,8 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
     if (!cplan_poly_has_family(&prearms, PB_STR_SETOP) && !cplan_poly_has_family(&prearms, PB_STR_ENCODE))
       emit_poly_str_prearm(c, id, recv, name, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, b);
   }
-  emit_poly_bigint_prearm(c, id, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, b);
+  PolyArgs big_args = { argv, ps.pos_argc, D.atmp, D.atmp_ty, D.atmp_h, &D.kw, D.htmp };
+  emit_poly_bigint_prearm(c, id, argc, &big_args, blk_tmp2, D.ret, D.tv, D.tr, b);
   buf_puts(b, "switch (");
   size_t sw_start = b->len;
   emit_poly_method_key(c, id, &pform, D.tv, name, b);

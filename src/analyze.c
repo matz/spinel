@@ -24550,6 +24550,12 @@ static char *pf_top_receiver_versions(Compiler *c, int n0, ANameHash *over) {
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!name) continue;
+    /* (the arm of a boxed receiver's dispatch that runs a method the program gives Integer on a Bignum) */
+    if (recv < 0 && nt_int(nt, id, "bx_big_block", 0)) {
+      int cm = call_target(c, id, -1, name, CT_TOP, NULL);
+      if (cm >= 0 && cm < n0 && c->scopes[cm].yields) mark[cm] = 1;
+      continue;
+    }
     /* (a bare call's def is spliced in, but where a class below self's overrides it: cplan_self_root_override) */
     int self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
     if (!self && anh_has(&of_object, name) && ty_is_object(infer_type(c, recv))) {
@@ -25278,7 +25284,7 @@ int make_yield_proc_forms(Compiler *c) {
       if (keep_clone) c->scopes[src->pf_clone - 1].pf_blk_cell_only = 0;
       continue;
     }
-    int nb = cplan_clone_proc_body(c, src->body);
+    int nb_from = nt->count, nb = cplan_clone_proc_body(c, src->body);
     if (nb < 0) continue;
     comp_scope_new(c, pfname, src->def_node);
     int di = c->nscopes - 1;
@@ -25326,6 +25332,7 @@ int make_yield_proc_forms(Compiler *c) {
        is typed against the clone's, which arrive boxed, where sharing the
        original's nodes read them as the original's sp_int. */
     scope_own_defaults(c, di);
+    if (nt_int(nt, c->scopes[di].def_node, "bx_own", 0)) unrewrite_cloned_scalar_calls(c, nb_from);
     made = 1;
   }
   if (made) {

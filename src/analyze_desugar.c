@@ -51221,6 +51221,25 @@ static const char *bx_cmp_own_class(Compiler *c, int id, int bx, int copy, int r
   return bx_copy_self_free(c, copy) ? cls : NULL;
 }
 
+/* A proc form takes boxed parameters. Resolve calls on them again, using
+   the clone's own arguments, since bx_args still names the original's. */
+void unrewrite_cloned_scalar_calls(Compiler *c, int base) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int id = base, n = nt->count; id < n; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    if (nt_int(nt, id, "bx_big_call", -1) >= 0) nt_node_set_int(nt, id, "bx_big_call", -1);
+    if (!nt_pass_flag(nt, id, NT_PF_BX_DONE)) continue;
+    int rn; const int *rv = nt_call_args(nt, id, &rn);
+    if (!rv || rn < 1) continue;
+    int recv = rv[0], args = nt_ref(nt, id, "arguments");
+    if (rn > 1) nt_node_set_arr(nt, args, "arguments", rv + 1, rn - 1);
+    else nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "receiver", recv);
+    nt_node_set_str(nt, id, "name", nt_str(nt, id, "bx_name"));
+    nt_pass_flag_clear(nt, id, NT_PF_BX_DONE);
+  }
+}
+
 /* Call `id`, rewritten in an earlier round while its receiver was
    concrete. A parameter is typed by the calls the rounds have reached so
    far, so it can widen after (`def f(m) = m.bit_length` called with 255,
@@ -51300,13 +51319,15 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
   NodeTable *nt = (NodeTable *)c->nt;
   if (bx != SP_BX_INTEGER || rt != TY_POLY || cplan_builtin_call(c, id) || (int)nt_int(nt, id, "bx_big_call", -1) >= 0) return 0;
   int od = (int)nt_int(nt, copy, "bx_orig_def", 0) - 1;
-  if (od < 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  int block = nt_ref(nt, id, "block");
+  if (od < 0 || (block >= 0 && !nt_int(nt, copy, "bx_own", 0))) return 0;
   const char *gn = nt_str(nt, copy, "name");
   if (!gn || call_target(c, id, -1, gn, CT_TOP, NULL) < 0) return 0;
   /* (ahead of the def the builtin's method answers, as in CRuby) */
   if (cplan_runs_before_def_node(c, id, od)) return 0;
   int args = nt_ref(nt, id, "arguments");
   int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (block >= 0 && av && nt_argv_has_splat(nt, av, an)) return 0;
   if (!bx_args_fit_copy(nt, copy, av, an)) return 0;
   int *na = (int *)malloc(sizeof(int) * (size_t)(an + 1));
   if (!na) return 0;
@@ -51324,6 +51345,7 @@ static int bx_bignum_arm_call(Compiler *c, int id, int bx, int copy, TyKind rt) 
   nt_node_set_str(nt, call, "name", gn);
   nt_node_set_ref(nt, call, "arguments", nargs);
   nt_node_set_int(nt, call, "node_line", nt_int(nt, id, "node_line", 0));
+  if (block >= 0) nt_node_set_int(nt, call, "bx_big_block", 1);
   nt_node_set_int(nt, id, "bx_big_call", call);
   comp_stamp_new_scope(c, base, c->nscope[id]);
   return 1;

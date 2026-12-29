@@ -46621,6 +46621,8 @@ static int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max) {
   if (!name || recv < 0 || block < 0) return 0;
   if (nt_kind(nt, block) != NK_BlockNode) return 0;
   if (repr_of(c, recv).kind != RK_BOXED) return 0;
+  /* The Bignum copy shares the dispatch's block proc. */
+  if (nt_int(nt, id, "bx_big_call", -1) >= 0) return 0;
   {
     NodeKind rvk = nt_kind(nt, recv);
     if (rvk == NK_NONE) return 0;

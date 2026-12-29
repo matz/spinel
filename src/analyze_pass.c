@@ -39014,6 +39014,8 @@ static void infer_bp_bind_behind(Compiler *c, int id, int block, int mi, int *ou
 }
 
 static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id, int block, const char *name, int recv) {
+  /* The Bignum copy can yield a wider value to the same block. */
+  if (nt_int(nt, id, "bx_big_call", -1) >= 0) return block_params_box(c, block) | 2;
   int changed = 0;
   if (infer_bp_env_arm(c, block, name, recv, &changed)) return changed | 2;
   if (infer_bp_method_arg_arm(c, nt, id, block, name, recv, &changed)) return changed | 2;

@@ -2,7 +2,7 @@
 #
 # The address half of Ruby's resolv library: Resolv.getaddress,
 # Resolv.getaddresses and Resolv.each_address, with Resolv::ResolvError and
-# Resolv::Hosts.
+# Resolv::Hosts and Resolv::DNS::Name.
 #
 # The order is CRuby's. An IPv4 or IPv6 literal answers itself. Otherwise
 # the hosts file is read first, and only a name it does not list goes on to
@@ -17,10 +17,11 @@
 # the addresses come in the system's order.
 #
 # Absent, and so failing to compile when named: reverse lookup (getname,
-# getnames, each_name), Resolv::DNS and its record queries (getresource and
+# getnames, each_name), DNS record queries (getresource and
 # the Resource classes), Resolv::MDNS, and Resolv::IPv4 / Resolv::IPv6 as
 # objects -- every address here is a String, as Resolv.getaddress answers it.
 require "socket"
+require "resolv/name"
 
 class Resolv
   class ResolvError < StandardError

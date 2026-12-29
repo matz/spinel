@@ -2235,16 +2235,8 @@ void emit_tail_lead(Buf *b) {
   if (g_cg.fn.res.var) buf_printf(b, "%s = ", g_cg.fn.res.var);
   else buf_puts(b, "return ");
 }
-/* The C representation of Ruby `nil` for a concretely-typed slot (vs
-   default_value's zero-value): a fresh block-local starts nil, and several
-   types have a nil of their own (NULL string, the oint's flag for a number,
-   (sp_sym)-1). Types with none fall back to the zero value. */
-const char *nil_value(TyKind t) {
-  /* a builtin kind's nil is its ty_traits row's (types.c): a String, an
-     Integer, a Float and a boxed value have one; any other kind, none */
-  const TyTraits *tr = ty_traits_of(t);
-  return tr ? tr->nil : NULL;
-}
+
+/* nil_value is defined in types.c. */
 
 /* Conditional and operator writes read the slot. A previous assignment
    may not have run or its frozen check may have raised. */
@@ -3215,18 +3207,7 @@ void emit_hash_new_with_default(Compiler *c, TyKind ht, int d, Buf *b) {
   buf_puts(b, ")");
 }
 
-/* emit_poly_rhs_coerced's conversion of a boxed value into a scalar or a
-   String slot (a String slot takes sp_poly_arg_str instead where the
-   program defines a #to_str); NULL for any other slot */
-const char *poly_rhs_unbox_fn(TyKind slot) {
-  const TyTraits *tr = ty_traits_of(slot);   /* the unbox_rhs column (types.c) */
-  return tr ? tr->unbox_rhs : NULL;
-}
-/* emit_typed_sink_text's conversion of a boxed value into a typed element */
-const char *poly_sink_unbox_fn(TyKind slot) {
-  const TyTraits *tr = ty_traits_of(slot);   /* the unbox_sink column (types.c) */
-  return tr ? tr->unbox_sink : NULL;
-}
+/* poly_rhs_unbox_fn and poly_sink_unbox_fn are defined in types.c. */
 
 int emit_poly_rhs_coerced(Compiler *c, TyKind slot, int v, Buf *b) {
   /* yield_site_type, not comp_ntype: a `yield` carries the union over every
@@ -3877,13 +3858,7 @@ __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what
   unsup_leave(file, ln, msg);
 }
 
-const char *c_type_name(TyKind t) {
-  /* a builtin kind's C type is its ty_traits row's (types.c); an object
-     array is the pointer array, a user object has none here */
-  if (ty_is_obj_array(t)) return "sp_PtrArray *";
-  const TyTraits *tr = ty_traits_of(t);
-  return tr ? tr->ctype : NULL;
-}
+/* c_type_name is defined in types.c. */
 void emit_const_flag_set(const LocalVar *lv, const char *key, Buf *b, int indent) {
   if (!const_has_flag(lv)) return;
   emit_indent(b, indent);
@@ -5224,16 +5199,8 @@ int local_nil_test(Compiler *c, LocalVar *lv, const char *ref, Buf *out) {
   if (is_scalar_ret(t)) { buf_printf(out, "!%s", ref); return 1; }
   return 0;
 }
-/* The dead value closing a `({ ...; sp_raise_cls(...); V; })` arm. The raise
-   never returns, so V only has to type-check in the slot: an UNKNOWN result
-   flows as poly (default_value's "0" would not assign to sp_RbVal), and a
-   Range wants its brace form. */
-const char *raise_tail_value(TyKind t) {
-  /* a builtin kind's ty_traits row's zero_tail (types.c): its zero, and a
-     boxed nil for an untyped value; a user object's zero otherwise */
-  const TyTraits *tr = ty_traits_of(t);
-  return tr ? tr->zero_tail : default_value(t);
-}
+
+/* raise_tail_value is defined in types.c. */
 
 /* Write a ty_traits rendering (types.h) with `expr` for $e and, for $t, the
    one fresh temp the form takes, numbered on its first use. */
@@ -5298,13 +5265,7 @@ const char *default_value_from_compiler(Compiler *c, TyKind t) {
   return default_value(t);
 }
 
-const char *default_value(TyKind t) {
-  /* a builtin kind's zero is its ty_traits row's (types.c); a Hash, a user
-     object and an object array are pointers, NULL */
-  const TyTraits *tr = ty_traits_of(t);
-  if (tr) return tr->zero;
-  return (ty_is_hash(t) || ty_is_object(t) || ty_is_obj_array(t)) ? "NULL" : "0";
-}
+/* default_value is defined in types.c. */
 /* An Integer node that can never hold nil, by its shape alone: no
    analysis is trusted (the nil analysis misses some sources, and the nil
    tests the emitters used to make unconditionally were what hid
@@ -8211,7 +8172,7 @@ void emit_into_pre_line(Compiler *c, void (*fn)(Compiler *, int, Buf *), int nod
 
 /* ---- nil out of band: sp_oint / sp_ofloat (codegen_internal.h) ---- */
 
-int oint_kind(TyKind t) { return ty_is_int_or_float(t); }
+/* oint_kind is defined in types.c. */
 const char *oint_ctype(TyKind t) { return t == TY_FLOAT ? "sp_ofloat" : "sp_oint"; }
 const char *oint_nil(TyKind t)   { return t == TY_FLOAT ? "sp_ofloat_nil()" : "sp_oint_nil()"; }
 const char *oint_of(TyKind t)    { return t == TY_FLOAT ? "sp_ofloat_of" : "sp_oint_of"; }
@@ -8535,25 +8496,7 @@ int ivar_read_slot_is_oint(Compiler *c, int node) {
   return 0;
 }
 
-/* A global starts nil and keeps it until its first write: its static is an
-   sp_oint when a read can see that nil (not seeded before every read) or a
-   write leaves nil in it. A class-level or top-level ivar static starts
-   nil too, and nothing seeds it: always an oint. A class variable read
-   before its write is a NameError in Ruby, so only a nil write makes one. */
-int gvar_is_oint(Compiler *c, const LocalVar *g) {
-  if (!g || !oint_kind(g->type)) return 0;
-  if (g->nullable_int) return 1;
-  return !gvar_seeded_before_read(c, g->name);
-}
-int civ_is_oint(Compiler *c, int cid, int iv) {
-  if (cid < 0 || cid >= c->nclasses || iv < 0 || iv >= c->classes[cid].nivars) return 0;
-  return oint_kind(c->classes[cid].ivar_types[iv]);
-}
-int cvar_is_oint(Compiler *c, int cid, int idx) {
-  if (cid < 0 || cid >= c->nclasses || idx < 0 || idx >= c->classes[cid].ncvars) return 0;
-  ClassInfo *ci = &c->classes[cid];
-  return oint_kind(ci->cvar_types[idx]) && ci->cvar_nullable_int && ci->cvar_nullable_int[idx];
-}
+/* gvar_is_oint is defined in analyze_scope.c; civ_is_oint and cvar_is_oint in compiler.c. */
 
 /* The type the analysis would give node `id` with no view open: what an
    emitter asks while a view, or a hoisted argument's temp, overrides the

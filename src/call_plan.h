@@ -258,7 +258,7 @@ int cplan_root_top_default(Compiler *c, int id, const char *name);
    default: a builtin answers the name ahead of Object? (freeze has a guard of its own: emit_poly_obj_default_own_guard) */
 int cplan_root_split0(Compiler *c, int id, TyKind ret);
 /* the most classes cplan_root_default lists ahead, the cap its callers pass */
-#define CPLAN_ROOT_AHEAD 16
+#define CPLAN_ROOT_AHEAD 56
 /* The method of the program's that p binds directly to a call on a builtin
    value (a root class's or a reopened builtin class's), -1 where p binds
    none: its answer is the call's. */
@@ -1066,6 +1066,9 @@ void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
    Zero when there is no single-definition guard to add. */
 int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cell[32]);
+/* The test, a new node, that the method_missing class k's instances fall to has been defined, where call id may run
+   ahead of its def (id -1: some call may): -1 where it is there at each, the class has none, or no one cell tells */
+int cplan_late_hook_guard(Compiler *c, int id, int k);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);
@@ -1193,6 +1196,7 @@ CplanStringValue cplan_string_value(Compiler *c, int id);
    builtin super bypasses the program method. Returns its scope or -1. */
 int cplan_object_default(Compiler *c, int id, const char *name);
 /* Does a builtin class with a row of its own, one a boxed value can be of, answer name ahead of Object? */
+int cplan_root_rows(Compiler *c, const char *name, const char **ahead, int cap);
 int cplan_builtin_row_ahead(Compiler *c, int id, const char *name);
 /* Whether a reopening on Object or Kernel supplies a fallback for
    values outside the boxed builtin's domain. */
@@ -3504,6 +3508,13 @@ int cplan_enum_missing_each_exact(Compiler *c, int id, int ci);
    when a subclass supplies the iterator. Exclude custom missing hooks. */
 int cplan_enum_builtin_lookup(Compiler *c, int id, int ci);
 int cplan_enum_may_undef(Compiler *c, int ci, const char *name, int descendants);
+/* The test, over the version cells, that a method of the program's (or its undef) answers `name` ahead of Enumerable's
+   on an object of class cls, for a name whose def, alias or undef on the chain up to the include may run after an object
+   of the class is made and after call id may first run. -1 where every one runs before, there is none, or the cells do not tell;
+   without EVG_BUILD, 0 where there is a test. For a boxed receiver's arm (EVG_BOXED) an undef that runs before every
+   object is one too, as the arm has no other place that raises. With EVG_UNDEF only where every one is an undef. */
+enum { EVG_BUILD = 1, EVG_BOXED = 2, EVG_UNDEF = 4 };
+int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int how);
 /* Is the Enumerable name itself undefined when this call runs? */
 int cplan_enum_undefined(Compiler *c, int id, int cls, const char *name);
 /* Is name one of Enumerable's methods and instance class cls an includer of
@@ -4086,9 +4097,10 @@ int root_reopen_defines(Compiler *c, int id, const char *qm);
    (root_reopen_defines is 0 for every call where they do not) */
 int root_reopen_holds(Compiler *c, const char *qm);
 PresenceKind presence_at(Compiler *c, int id, int cls, unsigned side, const char *qm, CplanPresence *pr);   /* what class cls holds of qm where call id runs (the call plan: cplan_presence; the final tables alone for a super or no id) */
-int root_guard_classes(Compiler *c, const char *qm, const char **out);   /* the guard classes Object's marked method qm is for, into out (6 at most) */
+int root_guard_classes(Compiler *c, const char *qm, const char **out);   /* the guard classes Object's marked method qm is for, or those whose own def it holds as a branch, into out (8 at most) */
 int root_name_both(Compiler *c, const char *qm);   /* the program defines qm in a builtin class or a module and in Object, Kernel or BasicObject too: a boxed call of it keeps to the plain default where Object's method holds the class's def (cplan_root_split0) */
 int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls);   /* may a value of builtin class bcls (NULL: a program object) call Object's method qm, which a guard class's reopening gave Object */
+int root_guard_serves(Compiler *c, int oc, const char *qm, const char *cls);   /* Object's method qm is guard class cls's: moved from its reopening, or holding its def as a branch */
 int root_guard_marked(Compiler *c, const char *qm);   /* Object's method qm was moved from a guard class's reopening */
 int root_guard_hides(Compiler *c, int cid, const char *qm);   /* the name program class cid reaches is Object's method moved from a guard class: no instance of cid is a receiver of it */
 int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const char *bcls);   /* an Object, Kernel or BasicObject reopening's method qm: its visibility, or -1 */
@@ -4652,4 +4664,10 @@ int kernel_fn_super_path(const char *uname);
 /* Is name a method of Exception's own, not its text (message, to_s) nor ==, that a call on self with ar arguments (-1: any
    count) answers on an instance of a program's exception class? */
 int exc_own_method_name(const char *name, int ar);
+
+/* Shared wrapper depth bound and synthetic `$__spinel_ver_* = <int>` write
+   predicate for guarded method-body mixin/extend tail checks across call_plan
+   and codegen_stmt. */
+enum { CPLAN_BODY_MIXIN_MAX_DEPTH = 256 };
+int cplan_is_ver_cell_write(const NodeTable *nt, int st);
 #endif

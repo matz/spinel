@@ -1,0 +1,28 @@
+nil width: TypeError: no implicit conversion from nil to integer, steady
+to_int: TypeError: can't convert NoInt into Integer, steady
+width to_int: IOError: no int, steady
+to_s: IOError: no str, steady
+char: IOError: no int, steady
+strict: ArgumentError: invalid value for Integer(): "abc", steady
+float: ArgumentError: invalid value for Float(): "abc", steady
+few: ArgumentError: too few arguments, steady
+key: KeyError: key<a> not found, steady
+8303
+10303
+"aa|ééé"
+"|zz"
+33054
+#<Encoding:BINARY (ASCII-8BIT)>
+602
+true
+1
+true
+702
+"k-5"
+1103
+1104
+"-5éxx"
+"kk"
+702
+703
+701

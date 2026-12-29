@@ -165,7 +165,7 @@ typedef struct {
   void (*free_fn)(void *);
 } NtCache;
 
-enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128 };
+enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128, NT_ELAB_MAX = 256 };
 
 #define NT_EDITED_MAX 4096
 typedef struct {
@@ -260,14 +260,17 @@ typedef struct {
   NtSofRen *sof_ren;
   int nsof_ren;
   unsigned char pm_flags_stale;   /* NT_PMF_STALE_* bits: invalidated when a retype occurs without nt->par */
-  /* The count the load record's points were last placed over in full
-     (elab_mark, set by nt_elab_watch), and whether since then a node below
-     it was edited (elab_touched) or became the child of a node at or above
-     it (elab_adopted): without either, the record places only the nodes
-     appended since (lr_points_extend). */
+  /* The count the load record's points were last placed over (elab_mark, set
+     by nt_elab_watch), a version bumped only on elab-relevant mutations
+     (elab_ver), and a bounded log of edited/unlinked/adopted node ids below
+     elab_mark (elab_ids[0..nelab_ids)); overflow or non-local edits set
+     elab_touched = 1, forcing a full elab_points_walk. */
   int elab_mark;
   int elab_low_edit;   /* lowest id >= elab_mark edited since last build/extend, or INT_MAX */
-  unsigned char elab_touched, elab_adopted;
+  unsigned elab_ver;
+  int *elab_ids;
+  int nelab_ids;
+  unsigned char elab_touched;
   /* The last NT_RENAME_LOG of the renames rename_version counts, by that
      count: the name each replaced and the one it set (nt_renames_spare).
      Lazily allocated on first call rename. */
@@ -533,6 +536,7 @@ static inline int nt_is_const_ref_kind(NodeKind k) {
   uint32_t t = nt_kind_traits(k);
   return (t & NTK_CONST_SLOT) != 0 && (t & NTK_READ) != 0;
 }
+int sp_is_fiber_storage_recv(const NodeTable *nt, int recv);
 static inline int nt_is_super_kind(NodeKind k) {
   return (nt_kind_traits(k) & NTK_SUPER) != 0;
 }

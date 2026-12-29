@@ -42,7 +42,7 @@ cd "$ROOT" || exit 2
 # (user_deconstruct_scope). Hash patterns call deconstruct_keys at their own site with the requested keys.
 # cr_live_reach_as: the liveness survey's reach of the parent method a singleton class's method delegates to, the
 # same no-site ask sg_delegate_scope makes (the singleton-override readers above), so that the delegate it names is
-# emitted.
+# emitted. an_enum_stream_behind is both readers' ask where that parent method is Enumerable's, by its helper.
 # root_conv_arm_method: the roots' conversion method (top-level or Object's) an implicit-conversion bridge's arm calls
 # for a class whose chain has none, asked once per class of the bridge's switch with no call behind it.
 # root_conv_class_arm: the same for the #to_int and #to_path bridges' class arms, a top-level def under a condition among them
@@ -55,12 +55,15 @@ cd "$ROOT" || exit 2
 # desugar_conv_method_missing: whether a class with a method_missing defines a conversion (to_int, to_str, ...), its
 # respond_to_missing?, or the helper it synthesized in an earlier round, a survey of the program's classes for the
 # conversion bridges' switch, which no call names.
+# root_display_mi: Object's to_s or inspect for the builtin values that have none of their own, the last arm of the
+# boxed display hook (sp_builtin_display), beside builtin_display_mi's arms; no call names the conversion.
 # class_eq_arm_scope: the scope of a class's own class method `==`, one arm of the boxed class-value equality
 # switch (sp_class_eq_dispatch), asked once for every class of the program with no call behind it; no call names the
 # class's `==`.
 FUNCS="
 src/call_plan.c:comp_proc_method_redefined
 src/compiler.c:cls_names_itself
+src/analyze.c:an_enum_stream_behind
 src/analyze.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
@@ -133,6 +136,7 @@ src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
 src/analyze_obj_array.c:oa_copy_name
 src/codegen.c:builtin_display_mi
+src/codegen.c:root_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
 src/call_plan.c:cplan_bind_attr_helper

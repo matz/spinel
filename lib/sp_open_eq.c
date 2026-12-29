@@ -412,6 +412,12 @@ sp_bool sp_open_hash_subset(sp_RbVal a, sp_RbVal b, int strict) {
 int sp_open_enum_find_index_val(sp_RbVal v, sp_RbVal x, sp_oint *out) {
   if (v.tag != SP_TAG_OBJ || sp_poly_io_lines_p(v)) return sp_poly_enum_find_index_val(v, x, out);
   SP_GC_ROOT_RBVAL(x);
+  /* (an endless Range has no list of its members) */
+  if (sp_poly_range_endless(v)) {
+    SP_GC_ROOT_RBVAL(v);
+    for (sp_int i = 0; ; i++)
+      if (sp_open_rb_equal(sp_poly_each_elem(v, i), x)) { *out = sp_oint_of(i); return 1; }
+  }
   sp_PolyArray *items = NULL;
   if (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
       v.cls_id == SP_BUILTIN_OBJ_RANGE || v.cls_id == SP_BUILTIN_ENUMERATOR)

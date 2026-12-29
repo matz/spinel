@@ -4,8 +4,9 @@
 #                              [--fluxpinel BIN] [--ruby CMD] [--runs N]
 #                              [--timeout SEC]
 #
-# The goal is one binary for a whole Ruby program (docs/design.md, section
-# 9.1). The tool takes three measures of each program of FILE:
+# The goal is one binary for a whole Ruby program
+# (docs/guidelines/concept.md). The tool takes three measures of each
+# program of FILE:
 #
 #   - the whole program runs: the binary gives the answer of CRuby
 #   - the binary is fast and small: its time and its memory beside CRuby

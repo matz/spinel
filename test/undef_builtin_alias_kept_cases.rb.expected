@@ -1,0 +1,5 @@
+undefined method 'abs' for an instance of Integer
+NoMethodError
+NoMethodError
+"raised"
+NoMethodError

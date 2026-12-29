@@ -132,8 +132,8 @@ static void mv_quote(const char *s, MvBuf *b) {
     char e[8];
     unsigned char ch = (unsigned char)*p;
     if (ch == '"' || ch == '\\' || ch == '#') { e[0] = '\\'; e[1] = (char)ch; e[2] = 0; }
-    else if (ch == '\n') strcpy(e, "\\n");
-    else if (ch == '\t') strcpy(e, "\\t");
+    else if (ch == '\n') memcpy(e, "\\n", 3);
+    else if (ch == '\t') memcpy(e, "\\t", 3);
     else if (ch < 0x20) snprintf(e, sizeof e, "\\x%02x", ch);
     else { e[0] = (char)ch; e[1] = 0; }
     mvb_puts(b, e);

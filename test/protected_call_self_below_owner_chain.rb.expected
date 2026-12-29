@@ -1,0 +1,6 @@
+chain20 Base: [NoMethodError, "protected method 'kid' called for an instance of Lazy"]
+chain20 Lazy: 7
+ychain12 Base: [NoMethodError, "protected method 'ykid' called for an instance of Lazy"]
+ychain12 Lazy: 8
+step Base: [NoMethodError, [1]] count=1
+step Lazy: 123 count=3

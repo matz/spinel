@@ -458,7 +458,8 @@ end
 # is gone.
 def section_compile(checks, root, _prefix, _sources)
   dir = project(root, "compile")
-  args = ["Ruby", "1 + 2", "[3, 4].sum"]
+  args = ["Ruby", "1 + 2", "[3, 4].sum",
+          "Class.new { alias_method :add, :define_singleton_method }.new.tap { |x| x.add(:two) { 2 } }.two"]
   want, = Open3.capture2("ruby", "bin/calc.rb", *args, chdir: dir)
   want_plain, = Open3.capture2("ruby", "bin/plain.rb", "x", chdir: dir)
   out, err, st = run(XPIN, "compile", dir: dir)

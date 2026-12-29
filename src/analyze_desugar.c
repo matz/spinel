@@ -67203,10 +67203,15 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
 }
 static int mm_new_type_pred(NodeTable *nt, int id, int rr, const char *pred_name, const char *cls_name);
 static int mm_or_pred(NodeTable *nt, int id, int acc, int q);
+static int mm_bin_node(NodeTable *nt, int id, const char *kind, int l, int r);
 static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 /* The method_missing of the program's that answers instances of class k, or k itself (cm), at call id; -1 for none */
 static int mm_side_user(Compiler *c, int id, int k, int cm) {
   return cm ? call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) : mm_user(c, id, k);
+}
+/* The test that that method_missing's def has run, where it may run after call id; -1 for none */
+static int mm_side_late_guard(Compiler *c, int id, int k, int cm) {
+  return cm ? cplan_late_class_hook_guard(c, id, k) : cplan_late_hook_guard(c, id, k);
 }
 /* Does a class below k have a class method_missing other than k's own mi? */
 static int mm_class_side_differs(Compiler *c, int sp, int k, int mi) {
@@ -67224,7 +67229,7 @@ static int mm_below_classes(Compiler *c, int sp, int k, int cm, int *at) {
     if (mi < 0) continue;
     const char *cn = c->classes[j].name;
     if (n >= 16 || c->scopes[mi].yields || c->scopes[mi].entry != ENTRY_NONE || !cn || cn[0] < 'A' || cn[0] > 'Z' ||
-        !elab_def_before_call(c, sp, c->scopes[mi].def_node)) return 0;
+        (!elab_def_before_call(c, sp, c->scopes[mi].def_node) && mm_side_late_guard(c, sp, j, cm) < 0)) return 0;
     at[n++] = j;
   }
   return n;
@@ -67240,9 +67245,13 @@ static int mm_below_pick(Compiler *c, int sp, int call, const int *at, int n, in
   for (int i = 0; i < n; i++) {
     const char *cn = c->classes[at[i]].name;
     int q = mm_new_type_pred(nt, sp, fwd_new_node_like(nt, sp, "SelfNode"), cm ? "equal?" : "instance_of?", cn);
+    int ran = mm_side_late_guard(c, sp, at[i], cm);
+    if (ran >= 0) q = mm_bin_node(nt, sp, "AndNode", q, ran);
     if (!cm) { test = mm_or_pred(nt, sp, test, q); continue; }
     int own = i ? nt_clone_subtree(nt, call) : call;
-    nt_node_set_ref(nt, own, "receiver", mm_path_node(nt, sp, cn));
+    int cr = mm_path_node(nt, sp, cn);
+    nt_node_set_int(nt, cr, "made_class", 1);
+    nt_node_set_ref(nt, own, "receiver", cr);
     pick = mm_if_call(nt, sp, q, own, pick, NULL);
   }
   if (!cm) pick = mm_if_call(nt, sp, test, call, sp, NULL);
@@ -67314,7 +67323,7 @@ int desugar_super_method_missing(Compiler *c) {
         int sblk = nt_ref(nt, sp, "block");
         if (nt_int(nt, sp, "mm_below", 0)) continue;
         if (sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode)
-          ran = s->is_cmethod ? cplan_late_class_hook_guard(c, sp, s->class_id) : cplan_late_hook_guard(c, sp, s->class_id);
+          ran = mm_side_late_guard(c, sp, s->class_id, s->is_cmethod);
       }
       int copy = nbelow || ran >= 0;
       int fwd = nt_kind(nt, sp) == NK_ForwardingSuperNode, args[64], an = 0;
@@ -70818,8 +70827,10 @@ typedef struct {
 } MmPass;
 
 /* The classes of a receiver's set whose class-side method_missing may be defined after call id (k, n of them), and
-   whether one test tells it for every class of the set that has one */
-typedef struct { int k[16], n, one; } MmLateClasses;
+   whether one test tells it for every class of the set that has one. root: one of them whose hook is Class's, Module's
+   or Object's own, which each class value without a hook of its own has, one the set does not name too (a builtin
+   class); -1 for none. own: then the classes of the set with a hook of their own */
+typedef struct { int k[16], n, one, root, own[16], nown; } MmLateClasses;
 typedef struct {
   int id, r, a, blk, had_block, mark, revisit, dyn, rself, ie_self, vcall_site, why;
   int object_answers, top_closed, top_told, vsite, others, reread, str_mi, bk_only;
@@ -70836,12 +70847,21 @@ typedef struct {
 static int mm_late_classes(Compiler *c, int id, const ClsSet *set, MmLateClasses *l) {
   char first[32] = "", cell[32];
   int val0 = 0, nc = c->cls_fact_ncls;
-  l->n = 0;
+  l->n = l->nown = 0;
   l->one = 1;
+  l->root = -1;
   for (int m = cls_set_next(set, nc - 1); m >= 0; m = cls_set_next(set, m)) {
     int k = m - nc;
     if (k >= c->nclasses || !cplan_has_method_missing(c, id, k, 1)) continue;
-    int val = cplan_late_class_hook_cell(c, id, k, cell);
+    int val = cplan_late_class_hook_cell(c, id, k, cell), h = cplan_mm_owner(c, id, k, 1).hook;
+    /* (a class holds Class's as a copy of its own) */
+    if (h >= 0 && c->scopes[h].is_cmethod_copy) h = comp_def_oldest(c, c->scopes[h].def_node);
+    int root = h >= 0 && mm_class_root(c, c->scopes[h].class_id);
+    if (!root) {
+      if (l->nown == (int)(sizeof l->own / sizeof *l->own)) return 0;
+      l->own[l->nown++] = k;
+    }
+    else if (val && l->root < 0) l->root = k;
     if (!val || !c->classes[k].name) { l->one = 0; continue; }
     if (l->n == (int)(sizeof l->k / sizeof *l->k)) return 0;
     if (!l->n) { val0 = val; memcpy(first, cell, sizeof first); }
@@ -71461,7 +71481,16 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
     int rr = mm_recv_clone(nt, id, r, hold, held, clones, ncl);
     int q = mm_new_type_pred(nt, id, rr, "is_a?", "Module");
     /* (a class whose hook's def has not run raises for the call as written too) */
-    for (int i = 0; i < (s->late.one && s->late.n ? 1 : s->late.n); i++) {
+    if (s->late.root >= 0 && !s->late.one) {
+      int ran = cplan_late_class_hook_guard(c, id, s->late.root);
+      for (int i = 0; i < s->late.nown; i++) {
+        int k = s->late.own[i], own = cplan_late_class_hook_guard(c, id, k);
+        int is = mm_new_type_pred(nt, id, mm_recv_clone(nt, id, r, hold, held, clones, ncl), "equal?", c->classes[k].name);
+        ran = mm_or_pred(nt, id, ran, own >= 0 ? mm_bin_node(nt, id, "AndNode", is, own) : is);
+      }
+      q = mm_bin_node(nt, id, "AndNode", q, ran);
+    }
+    else for (int i = 0; i < (s->late.one && s->late.n ? 1 : s->late.n); i++) {
       int ran = cplan_late_class_hook_guard(c, id, s->late.k[i]);
       if (ran < 0) continue;
       if (!s->late.one) {

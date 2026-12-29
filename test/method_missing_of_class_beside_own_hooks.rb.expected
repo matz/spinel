@@ -1,0 +1,18 @@
+undefined method 'zork' for class A
+undefined method 'zork' for an instance of Integer
+[:inst, :zork, [2]]
+undefined method 'zork' for class String
+undefined method 'zork' for module Mo
+[:own, :zork, [5]]
+undefined method 'zork' for an instance of String
+undefined method 'zork' for nil
+undefined method 'zork' for class StandardError
+[:klass, "A", :zork, [0]]
+undefined method 'zork' for an instance of Integer
+[:inst, :zork, [2]]
+[:klass, "String", :zork, [3]]
+undefined method 'zork' for module Mo
+[:own, :zork, [5]]
+undefined method 'zork' for an instance of String
+undefined method 'zork' for nil
+[:klass, "StandardError", :zork, [8]]

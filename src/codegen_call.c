@@ -29910,8 +29910,9 @@ static int emit_call_unknown_const_kind_query(Compiler *c, const char *name, int
   for (int ki = 0; CRUBY_KNOWN[ki]; ki++)
     if (sp_streq(tcn, CRUBY_KNOWN[ki])) return 0;
   if (sp_streq(tcn, "Addrinfo") && sp_feature_required("socket")) return 0;
+  /* (one of two constants of the name, each in a body of its own, has a key of its own) */
   if (const_node_class_index(c, argv[0]) >= 0 || is_builtin_class_name(tcn) ||
-      is_builtin_exception_name(tcn) || holder_const(c, -1, tcn, NULL))
+      is_builtin_exception_name(tcn) || holder_const(c, -1, tcn, NULL) || elab_const_node_key(c, argv[0]))
     return 0;
   buf_puts(b, "((void)(");
   emit_expr_for_effect(c, recv, b);

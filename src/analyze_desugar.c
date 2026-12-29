@@ -36363,6 +36363,12 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
        that also uses the block needs the explicit & for the splice. */
     int implicit_block = self_new && only_super && !fwd_subtree_uses_yield_or_block(nt, def);
     int fwd_block = !implicit_block && ((shape & 4) || fwd_caller_channels(fx, dname, 4, 0));
+    /* A target that yields (including a record's to_h) needs no explicit
+       block where none can arrive. Splicing a block at every call doubles
+       the code per level of a chain that forwards twice in each method. */
+    if (fwd_block && !fwd_caller_channels(fx, dname, 4, 0) && !fwd_uncalled_rest(dname) && !fwd_takes_anything_name(dname) &&
+        !sp_streq(dname, "new") && !is_initialize_name(dname) && !is_method_missing_name(dname) &&
+        !fwd_subtree_uses_yield_or_block(nt, def) && !method_may_get_block(c, dname)) fwd_block = 0;
     int base = nt->count;
     /* def m(a, ...) -> def m(a, __fwdb_0, __fwdb_1) for the two arguments
        its callers pass on, after any optionals, which they then fill */
@@ -58157,6 +58163,131 @@ int desugar_inline_struct_blocks(Compiler *c) {
     changed = 1;
   }
   free(parent);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* ---- the caller's block at a bare super in a record's to_h ----
+ *
+ * Struct#to_h and Data#to_h run the block they are given, and a bare super
+ * hands on its caller's. The conversion a super is lowered to reads the
+ * members alone (BSUP_STRUCT_CONV), so a `super` or `super()` in the to_h of a
+ * record class becomes
+ *
+ *     (block_given? ? super.to_h { |k, v| yield(k, v) } : super)
+ *
+ * whose supers are marked record_conv: the member Hash, whatever block the
+ * method was given. Made only where the program may give a to_h a block, by
+ * its name, by a name the run decides or along `...`. A record with a mixin
+ * keeps its super, which may reach the module's to_h; so does a super in a
+ * block or a nested definition. */
+typedef struct { int *ids; int n, cap; } RecordSupers;
+
+static NtWalkAction record_super_visit(const NodeTable *nt, int id, int depth, void *ud) {
+  RecordSupers *rs = ud;
+  NodeKind k = nt_kind(nt, id);
+  if (depth > 0 && (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_ClassNode ||
+                    k == NK_ModuleNode || k == NK_SingletonClassNode)) return NT_WALK_SKIP;
+  if (!nt_is_super_kind(k) || nt_ref(nt, id, "block") >= 0) return NT_WALK_CONTINUE;
+  int argc = 0, args = nt_ref(nt, id, "arguments");
+  if (args >= 0) nt_arr(nt, args, "arguments", &argc);
+  if (argc == 0) {
+    SP_VEC_ENSURE(rs->ids, rs->cap, rs->n + 1, 4);
+    rs->ids[rs->n++] = id;
+  }
+  return NT_WALK_CONTINUE;
+}
+
+static int to_h_may_get_block(const NodeTable *nt) {
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ForwardingArgumentsNode) return 1;
+    if (k == NK_SymbolNode && sp_streq(nt_str(nt, id, "value"), "to_h")) return 1;
+    if (k == NK_StringNode && sp_streq(nt_str(nt, id, "content"), "to_h")) return 1;
+    if (k == NK_CallNode && nt_ref(nt, id, "block") >= 0) {
+      const char *nm = nt_str(nt, id, "name");
+      if (sp_streq(nm, "to_h") || sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) return 1;
+    }
+    if (nt_is_super_kind(k) && nt_ref(nt, id, "block") >= 0) return 1;
+  }
+  return 0;
+}
+
+static int record_conv_super(NodeTable *nt, int like) {
+  int s = fwd_new_node_like(nt, like, "SuperNode");
+  if (s >= 0) nt_node_set_int(nt, s, "record_conv", 1);
+  return s;
+}
+
+static int record_to_h_with_block(NodeTable *nt, int id) {
+  int with = record_conv_super(nt, id), without = record_conv_super(nt, id);
+  const char *names[2] = { "__record_k", "__record_v" };
+  int reqs[2], reads[2];
+  for (int i = 0; i < 2; i++) {
+    reqs[i] = fwd_new_node_like(nt, id, "RequiredParameterNode");
+    reads[i] = fwd_new_node_like(nt, id, "LocalVariableReadNode");
+    if (reqs[i] < 0 || reads[i] < 0) return 0;
+    nt_node_set_str(nt, reqs[i], "name", names[i]);
+    nt_node_set_str(nt, reads[i], "name", names[i]);
+    nt_node_set_int(nt, reads[i], "depth", 0);
+  }
+  int params = fwd_new_node_like(nt, id, "ParametersNode"), bparams = fwd_new_node_like(nt, id, "BlockParametersNode");
+  int yield = fwd_new_node_like(nt, id, "YieldNode"), blk = fwd_new_node_like(nt, id, "BlockNode");
+  int given = fwd_new_node_like(nt, id, "CallNode"), conv = fwd_new_node_like(nt, id, "CallNode");
+  int ifn = fwd_new_node_like(nt, id, "IfNode"), els = fwd_new_node_like(nt, id, "ElseNode");
+  if (with < 0 || without < 0 || params < 0 || bparams < 0 || yield < 0 || blk < 0 || given < 0 || conv < 0 ||
+      ifn < 0 || els < 0) return 0;
+  nt_node_set_arr(nt, params, "requireds", reqs, 2);
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  nt_node_set_ref(nt, yield, "arguments", ast_args(nt, reads, 2));
+  nt_node_set_ref(nt, blk, "parameters", bparams);
+  nt_node_set_ref(nt, blk, "body", ast_stmts(nt, &yield, 1));
+  nt_node_set_str(nt, given, "name", "block_given?");
+  nt_node_set_str(nt, conv, "name", "to_h");
+  nt_node_set_ref(nt, conv, "receiver", with);
+  nt_node_set_ref(nt, conv, "block", blk);
+  nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &without, 1));
+  nt_node_set_ref(nt, ifn, "predicate", given);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &conv, 1));
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  int body = ast_stmts(nt, &ifn, 1);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  return 1;
+}
+
+int desugar_record_to_h_super(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, may = -1;
+  for (int id = 0; id < n0; id++) {
+    int body = -1;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_CallNode && class_def_is_record_call(nt, id)) {
+      int blk = nt_ref(nt, id, "block");
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) body = nt_ref(nt, blk, "body");
+    }
+    else if (k == NK_ClassNode && class_def_is_record_call(nt, nt_ref(nt, id, "superclass")) &&
+             nt_ref(nt, nt_ref(nt, id, "superclass"), "block") < 0)
+      body = nt_ref(nt, id, "body");
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    int bn = 0, def = -1, mixes = 0;
+    const int *bv = nt_arr(nt, body, "body", &bn);
+    for (int i = 0; i < bn && !mixes; i++) {
+      int prepend;
+      const int *av;
+      mixes = mixin_stmt_args(nt, bv[i], &prepend, &av) >= 0;
+      int d = fwd_body_def(nt, bv[i]);
+      if (d >= 0 && nt_ref(nt, d, "receiver") < 0 && nt_ref(nt, d, "parameters") < 0 &&
+          sp_streq(nt_str(nt, d, "name"), "to_h")) def = d;
+    }
+    if (def < 0 || mixes) continue;
+    if (may < 0) may = to_h_may_get_block(nt);
+    if (!may) return changed;
+    RecordSupers rs = { .n = 0 };
+    nt_walk_preorder(nt, def, record_super_visit, &rs);
+    for (int i = 0; i < rs.n; i++) changed |= record_to_h_with_block(nt, rs.ids[i]);
+    free(rs.ids);
+  }
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

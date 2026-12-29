@@ -4319,7 +4319,7 @@ static int calls_method_by_another_name(const NodeTable *nt, int id, const char 
    chain with no block at its entry gives m none. The methods the chain reaches are searched once each, nearest
    first (a cycle adds nothing); one more than the bound of forwarding calls away counts as given a block, as master
    answers. */
-static int method_may_get_block(Compiler *c, const char *m) {
+int method_may_get_block(Compiler *c, const char *m) {
   const NodeTable *nt = c->nt;
   const char **names = NULL;
   int *depth = NULL, nn = 0, cap_names = 0, cap_depth = 0, found = 0;
@@ -4463,6 +4463,7 @@ static int cplan_struct_conv_super(Compiler *c, int id, const Scope *s, const ch
              (!is_data && (sp_streq(uname, "to_a") || sp_streq(uname, "values") || is_len_alias(uname)));
   if (!conv || cplan_super_argc(c, id, s) != 0) return 0;
   if (!super_forwards_caller_block(c, id)) return 0;
+  if (nt_int(c->nt, id, "record_conv", 0)) return 1;   /* desugar_record_to_h_super runs the block */
   return !sp_streq(uname, "to_h") || struct_conv_to_h_taken(c, id, s->class_id);
 }
 

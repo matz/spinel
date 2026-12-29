@@ -3029,6 +3029,8 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 /* May `self.class.new` at id, whose self.class is class k, answer a value that is no instance of k: 1 where a `new` of the
    program's gives one, 2 where a module brings that `new` and the call may run before the mixin (refused); 0 no. */
 int cplan_self_class_new_kind(Compiler *c, int id, int k);
+/* Can a caller pass a block to this method, including through ... forwarding? */
+int method_may_get_block(Compiler *c, const char *m);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
 /* ...or before an instance of cls can run it? */

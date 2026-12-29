@@ -23601,9 +23601,10 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
      deconstruct or members: the builtin's conversion of the members */
   if (barm == BSUP_STRUCT_CONV) {
     int cid = s->class_id;
-    char obj[96];
-    snprintf(obj, sizeof obj, "%s%s", comp_ty_value_obj(c, ty_object(cid)) ? "&" : "", g_cg.self.self);
-    emit_struct_conv(c, &c->classes[cid], comp_scope_def_name(c, s), obj, b);
+    char obj[300];
+    snprintf(obj, sizeof obj, "(sp_%s *)%s%s", c->classes[cid].c_name, comp_ty_value_obj(c, ty_object(cid)) ? "&" : "", g_cg.self.self);
+    /* A to_h that yields is compiled under a name of its own. */
+    emit_struct_conv(c, &c->classes[cid], nt_int(c->nt, id, "record_conv", 0) ? "to_h" : comp_scope_def_name(c, s), obj, b);
     return;
   }
   /* Struct#[], #[]=, #== and #eql?: the arguments boxed, then the builtin's answer

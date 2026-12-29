@@ -52477,6 +52477,28 @@ int desugar_self_superclass_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_ref(ntc, id, "superclass", cr);
   return 1;
 }
+/* Classify the root of a constant reference or definition path:
+   1 for a top-level anchored path (`::A`, `::A::B`, `Object::A`),
+   0 for a relative path (`A`, `A::B`, or a plain ConstantWriteNode),
+   -1 for an expression parent (`expr::A`) or an invalid node. */
+static int const_path_root_kind(const NodeTable *nt, int id) {
+  if (id < 0) return -1;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ConstantReadNode || k == NK_ConstantWriteNode) return 0;
+  if (k != NK_ConstantPathNode) return -1;
+  int cur = id;
+  while (cur >= 0 && nt_kind(nt, cur) == NK_ConstantPathNode) {
+    int p = nt_ref(nt, cur, "parent");
+    if (p < 0) return 1;
+    cur = p;
+  }
+  if (cur >= 0 && nt_kind(nt, cur) == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, cur, "name");
+    return nm && sp_streq(nm, "Object") ? 1 : 0;
+  }
+  return -1;
+}
+
 /* The class or module headers that enclose node at, nearest first, as the
    qualified paths they write (`module Faraday; module Retry`: "Faraday::Retry",
    then "Faraday"), and the header nodes in encl when it is not NULL. The
@@ -52484,20 +52506,25 @@ int desugar_self_superclass_at(Compiler *c, LowerCtx *lc, int id) {
    count, at most cap, or -1 for a header it cannot read. */
 int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap) {
   int n = 0, prev = at;
+  unsigned char is_abs[32];
+  if (cap > 32) cap = 32;
   for (int a = par[at]; a >= 0 && n < cap; prev = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);
     if (k != NK_ClassNode && k != NK_ModuleNode) continue;
     if (k == NK_ClassNode && nt_ref(nt, a, "superclass") == prev) continue;
     int cp = nt_ref(nt, a, "constant_path");
+    int rk = const_path_root_kind(nt, cp);
     char hdr[256] = "";
-    if (cp >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
+    if (rk >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
     if (!hdr[0]) return -1;
     snprintf(out[n], 256, "%s", hdr);
+    is_abs[n] = (unsigned char)(rk > 0);
     if (encl) encl[n] = a;
     n++;
   }
-  /* each entry is qualified by the ones after it */
+  /* each entry is qualified by the ones after it, unless rooted at top level */
   for (int i = n - 2; i >= 0; i--) {
+    if (is_abs[i]) continue;
     char q[256];
     if (snprintf(q, sizeof q, "%s::%s", out[i + 1], out[i]) >= (int)sizeof q) return -1;
     snprintf(out[i], 256, "%s", q);
@@ -52505,67 +52532,284 @@ int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256
   return n;
 }
 
-/* The qualified path class definition id writes, in q; 0 if unreadable */
+/* The qualified path class or constant definition id writes, in q; 0 if unreadable */
 int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap) {
   int cp = class_def_path(nt, id);
+  if (cp < 0 && nt_kind(nt, id) == NK_ConstantWriteNode) cp = id;
+  else if (cp < 0 && nt_kind(nt, id) == NK_ConstantPathWriteNode) cp = nt_ref(nt, id, "target");
+  int rk = const_path_root_kind(nt, cp);
   char hdr[256] = "", ep[16][256];
-  if (cp >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
+  if (rk >= 0) {
+    if (nt_kind(nt, cp) == NK_ConstantWriteNode) {
+      const char *nm = nt_str(nt, cp, "name");
+      if (nm) snprintf(hdr, sizeof hdr, "%s", nm);
+    }
+    else const_path_written(nt, cp, hdr, sizeof hdr);
+  }
   if (!hdr[0]) return 0;
+  if (rk > 0) return snprintf(q, cap, "%s", hdr) < (int)cap;
   int ne = lexical_prefixes(nt, par, id, ep, NULL, 16);
   if (ne < 0) return 0;
   return snprintf(q, cap, ne > 0 ? "%s::%s" : "%.0s%s", ne > 0 ? ep[0] : "", hdr) < (int)cap;
 }
 
-static int def_with_qualified(const NodeTable *nt, const int *par, const char *want) {
+static int def_find_qualified(const NodeTable *nt, const int *par, const char *want) {
   int ndk = 0;
   const NodeKind *dk = class_def_kinds(&ndk);
   for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
     char q[600];
-    if (class_def_is_class(nt, id) && def_qualified(nt, par, id, q, sizeof q) && sp_streq(q, want)) return id;
+    if (def_qualified(nt, par, id, q, sizeof q) && sp_streq(q, want)) return id;
   }
   return -1;
 }
 
-/* The class definition a constant written as `path` at node at names, by
-   lexical lookup (the innermost enclosing namespace that holds it, then the
-   superclasses of the enclosing classes), or -1 when no definition of the
-   program is found that way. */
-static int lexical_class_def_depth(const NodeTable *nt, const int *par, int at, const char *path, int depth) {
-  char pre[16][256];
-  int encl[16];
-  int np = lexical_prefixes(nt, par, at, pre, encl, 16);
-  if (np < 0 || depth > 8) return -1;
-  for (int i = 0; i < np; i++) {
-    char want[600];
-    snprintf(want, sizeof want, "%s::%s", pre[i], path);
-    int d = def_with_qualified(nt, par, want);
+typedef struct {
+  char **v;
+  int n, cap;
+} LexSeen;
+
+static int lex_seen_has(const LexSeen *s, const char *q) {
+  for (int i = 0; i < s->n; i++)
+    if (sp_streq(s->v[i], q)) return 1;
+  return 0;
+}
+
+static void lex_seen_add(LexSeen *s, const char *q) {
+  if (s->n >= s->cap) {
+    s->cap = s->cap ? s->cap * 2 : 16;
+    s->v = sp_xrealloc(s->v, (size_t)s->cap * sizeof *s->v);
+  }
+  s->v[s->n++] = sp_xstrdup(q);
+}
+
+static void lex_seen_free(LexSeen *s) {
+  for (int i = 0; i < s->n; i++) free(s->v[i]);
+  free(s->v);
+  s->v = NULL; s->n = s->cap = 0;
+}
+
+static int lexical_def_depth(const NodeTable *nt, const int *par, int at, const char *path,
+                             int is_abs, int depth, const LexSeen *avoid);
+
+/* Walk the mixins (prepends, then includes in Ruby lookup order) and
+   superclasses of qualified class/module cur_q, visiting each qualified name
+   once, to find a constant definition matching `<ancestor>::<path>`. */
+static int ancestor_const_dfs(const NodeTable *nt, const int *par, const char *cur_q,
+                              const char *path, int depth,
+                              LexSeen *seen, const LexSeen *avoid) {
+  if (!cur_q || !cur_q[0] || lex_seen_has(seen, cur_q) || (avoid && lex_seen_has(avoid, cur_q))) return -1;
+  lex_seen_add(seen, cur_q);
+
+  int *mix_refs = NULL, nmix = 0, cmix = 0;
+  int *sup_defs = NULL, *sup_scs = NULL, nsup = 0, csup = 0;
+  int ndk = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int pass = 0; pass < 2; pass++) {
+    /* pass 0: prepends (higher precedence); pass 1: includes and superclasses */
+    for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
+      int is_cls = class_def_is_class(nt, id);
+      int is_mod = !is_cls && class_def_is_module(nt, id);
+      if (!is_cls && !is_mod) continue;
+      char q[600];
+      if (!def_qualified(nt, par, id, q, sizeof q) || !sp_streq(q, cur_q)) continue;
+      int body = class_def_body(nt, id), bn = 0;
+      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      for (int j = bn - 1; j >= 0; j--) {
+        int prep = 0;
+        const int *av = NULL;
+        int an = mixin_stmt_args(nt, bb[j], &prep, &av);
+        if (an <= 0 || (pass == 0 ? !prep : prep)) continue;
+        for (int a = 0; a < an; a++) {
+          if (av[a] < 0 || !nt_is_const_ref_kind(nt_kind(nt, av[a]))) continue;
+          if (nmix >= cmix) {
+            cmix = cmix ? cmix * 2 : 8;
+            mix_refs = sp_xrealloc(mix_refs, (size_t)cmix * sizeof *mix_refs);
+          }
+          mix_refs[nmix++] = av[a];
+        }
+      }
+      if (pass == 1 && is_cls) {
+        int sc = class_def_super(nt, id);
+        if (sc >= 0 && nt_is_const_ref_kind(nt_kind(nt, sc))) {
+          if (nsup >= csup) {
+            csup = csup ? csup * 2 : 4;
+            sup_defs = sp_xrealloc(sup_defs, (size_t)csup * sizeof *sup_defs);
+            sup_scs = sp_xrealloc(sup_scs, (size_t)csup * sizeof *sup_scs);
+          }
+          sup_defs[nsup] = id;
+          sup_scs[nsup] = sc;
+          nsup++;
+        }
+      }
+    }
+  }
+
+  int found = -1;
+  for (int i = 0; i < nmix && found < 0; i++) {
+    int ref = mix_refs[i];
+    int mrk = const_path_root_kind(nt, ref);
+    if (mrk < 0) continue;
+    char mp[512] = "";
+    const_path_written(nt, ref, mp, sizeof mp);
+    int md = mp[0] ? lexical_def_depth(nt, par, ref, mp, mrk > 0, depth + 1, seen) : -1;
+    if (md < 0 || !(class_def_is_class(nt, md) || class_def_is_module(nt, md))) continue;
+    char mq[600];
+    if (!def_qualified(nt, par, md, mq, sizeof mq) || lex_seen_has(seen, mq)) continue;
+    char want[1200];
+    if (snprintf(want, sizeof want, "%s::%s", mq, path) < (int)sizeof want) {
+      int d = def_find_qualified(nt, par, want);
+      if (d >= 0) { found = d; break; }
+    }
+    found = ancestor_const_dfs(nt, par, mq, path, depth, seen, avoid);
+  }
+  for (int i = 0; i < nsup && found < 0; i++) {
+    int sc = sup_scs[i];
+    int srk = const_path_root_kind(nt, sc);
+    if (srk < 0) continue;
+    char sp[512] = "";
+    const_path_written(nt, sc, sp, sizeof sp);
+    int sd = sp[0] ? lexical_def_depth(nt, par, sup_defs[i], sp, srk > 0, depth + 1, seen) : -1;
+    if (sd < 0 || !class_def_is_class(nt, sd)) continue;
+    char sq[600];
+    if (!def_qualified(nt, par, sd, sq, sizeof sq) || lex_seen_has(seen, sq)) continue;
+    char want[1200];
+    if (snprintf(want, sizeof want, "%s::%s", sq, path) < (int)sizeof want) {
+      int d = def_find_qualified(nt, par, want);
+      if (d >= 0) { found = d; break; }
+    }
+    found = ancestor_const_dfs(nt, par, sq, path, depth, seen, avoid);
+  }
+  free(mix_refs);
+  free(sup_defs);
+  free(sup_scs);
+  return found;
+}
+
+static int ancestor_const_def(const NodeTable *nt, const int *par, const char *start_q,
+                              const char *path, int depth, const LexSeen *avoid) {
+  LexSeen seen = { 0 };
+  int d = ancestor_const_dfs(nt, par, start_q, path, depth, &seen, avoid);
+  lex_seen_free(&seen);
+  return d;
+}
+
+static int member_const_def(const NodeTable *nt, const int *par, const char *owner_q,
+                            const char *rest, int depth, const LexSeen *avoid) {
+  if (!owner_q || !owner_q[0] || !rest || !rest[0] || depth > 16) return -1;
+  char direct[600];
+  if (snprintf(direct, sizeof direct, "%s::%s", owner_q, rest) < (int)sizeof direct) {
+    int d = def_find_qualified(nt, par, direct);
     if (d >= 0) return d;
   }
-  /* the top level */
-  int d = def_with_qualified(nt, par, path[0] == ':' ? path + 2 : path);
-  if (d >= 0) return d;
-  /* a constant an enclosing class inherits: Base::Opts for `Opts` in `class Sub < Base` */
+  const char *sep = strstr(rest, "::");
+  if (sep) {
+    char seg[256];
+    size_t sl = (size_t)(sep - rest);
+    if (sl > 0 && sl < sizeof seg) {
+      memcpy(seg, rest, sl);
+      seg[sl] = 0;
+      int md = member_const_def(nt, par, owner_q, seg, depth + 1, avoid);
+      if (md == -2) return -2;
+      if (md >= 0) {
+        if (!(class_def_is_class(nt, md) || class_def_is_module(nt, md))) return -2;
+        char mq[600];
+        if (def_qualified(nt, par, md, mq, sizeof mq)) {
+          int sub = member_const_def(nt, par, mq, sep + 2, depth + 1, avoid);
+          return sub >= 0 ? sub : -2;
+        }
+      }
+    }
+  }
+  if (avoid && lex_seen_has(avoid, owner_q)) return -1;
+  return ancestor_const_def(nt, par, owner_q, rest, depth, avoid);
+}
+
+/* The constant binding written as `path` (with `is_abs` marking a top-level
+   anchor) at node `at`: for an absolute path, top-level lookup; for a relative
+   path, enclosing lexical scopes first, then ancestors of the innermost
+   enclosing class or module, then top-level fallback. Returns -2 when a
+   multi-segment path's prefix resolves to a binding whose remaining segment is
+   absent or unreachable. */
+static int lexical_def_depth(const NodeTable *nt, const int *par, int at, const char *path,
+                             int is_abs, int depth, const LexSeen *avoid) {
+  if (!path || !path[0] || depth > 16) return -1;
+  const char *sep = strstr(path, "::");
+  if (is_abs) {
+    int d = def_find_qualified(nt, par, path);
+    if (d >= 0) return d;
+    if (sep) {
+      char head[256];
+      size_t hl = (size_t)(sep - path);
+      if (hl > 0 && hl < sizeof head) {
+        memcpy(head, path, hl);
+        head[hl] = 0;
+        int hd = def_find_qualified(nt, par, head);
+        if (hd >= 0) {
+          if (!(class_def_is_class(nt, hd) || class_def_is_module(nt, hd))) return -2;
+          char hq[600];
+          if (def_qualified(nt, par, hd, hq, sizeof hq)) {
+            int md = member_const_def(nt, par, hq, sep + 2, depth + 1, avoid);
+            return md >= 0 ? md : -2;
+          }
+        }
+      }
+    }
+    return -1;
+  }
+  if (sep) {
+    char head[256];
+    size_t hl = (size_t)(sep - path);
+    if (hl > 0 && hl < sizeof head) {
+      memcpy(head, path, hl);
+      head[hl] = 0;
+      int hd = lexical_def_depth(nt, par, at, head, 0, depth + 1, avoid);
+      if (hd == -2) return -2;
+      if (hd >= 0) {
+        if (!(class_def_is_class(nt, hd) || class_def_is_module(nt, hd))) return -2;
+        char hq[600];
+        if (def_qualified(nt, par, hd, hq, sizeof hq)) {
+          int md = member_const_def(nt, par, hq, sep + 2, depth + 1, avoid);
+          return md >= 0 ? md : -2;
+        }
+      }
+    }
+  }
+  char pre[16][256];
+  int np = lexical_prefixes(nt, par, at, pre, NULL, 16);
+  if (np < 0) return -1;
   for (int i = 0; i < np; i++) {
-    if (nt_kind(nt, encl[i]) != NK_ClassNode) continue;
-    int sup = encl[i];
-    for (int hop = 0; hop < 8; hop++) {
-      int sc = class_def_super(nt, sup);
-      if (sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) break;
-      char sp[512] = "";
-      const_path_written(nt, sc, sp, sizeof sp);
-      sup = sp[0] ? lexical_class_def_depth(nt, par, sup, sp, depth + 1) : -1;
-      if (sup < 0) break;
-      char q[600], want[1200];
-      if (!def_qualified(nt, par, sup, q, sizeof q)) break;
-      snprintf(want, sizeof want, "%s::%s", q, path);
-      d = def_with_qualified(nt, par, want);
+    char want[600];
+    if (snprintf(want, sizeof want, "%s::%s", pre[i], path) < (int)sizeof want) {
+      int d = def_find_qualified(nt, par, want);
       if (d >= 0) return d;
     }
   }
-  return -1;
+  if (np > 0 && !(avoid && lex_seen_has(avoid, pre[0]))) {
+    int d = ancestor_const_def(nt, par, pre[0], path, depth, avoid);
+    if (d >= 0 || d == -2) return d;
+  }
+  return def_find_qualified(nt, par, path);
 }
-static int lexical_class_def(const NodeTable *nt, const int *par, int at, const char *path) {
-  return lexical_class_def_depth(nt, par, at, path, 0);
+
+static int lexical_class_def(const NodeTable *nt, const int *par, int at, const char *path, int is_abs) {
+  return lexical_def_depth(nt, par, at, path, is_abs, 0, NULL);
+}
+
+static int class_qualified_super(const NodeTable *nt, const int *par, int def, int *owner_out) {
+  int sc = class_def_super(nt, def);
+  if (sc >= 0) { *owner_out = def; return sc; }
+  char q[600];
+  if (!def_qualified(nt, par, def, q, sizeof q)) return -1;
+  int ndk = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], id) {
+    char q2[600];
+    if (class_def_is_class(nt, id) && def_qualified(nt, par, id, q2, sizeof q2) && sp_streq(q, q2)) {
+      sc = class_def_super(nt, id);
+      if (sc >= 0) { *owner_out = id; return sc; }
+    }
+  }
+  return -1;
 }
 
 /* Does any definition of the class that `def` is one of (a reopening
@@ -52583,35 +52827,51 @@ static int struct_class_defines_new(const NodeTable *nt, const int *par, int def
   return 0;
 }
 
-/* Does the constant node rv, resolved lexically where it stands (not by its
-   last name), name a program class whose chain of superclass constants
-   reaches Struct? A name no definition of the program answers lexically is
-   left to struct_subclass_maker's by-name answer, as before. */
+/* Does the constant node rv, resolved where it stands (by absolute lookup for
+   `::` paths, or lexical, ancestor and top-level lookup for relative paths),
+   resolve to a program class whose superclass chain is rooted at Struct? */
 static int struct_maker_const(Compiler *c, int rv) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *name = nt_str(nt, rv, "name");
   if (!name) return 0;
+  int rk = const_path_root_kind(nt, rv);
+  if (rk < 0) return 0;
   const int *par = nt_parents(nt);
   char path[512] = "";
   const_path_written(nt, rv, path, sizeof path);
-  int def = path[0] ? lexical_class_def(nt, par, rv, path) : -1;
-  if (def < 0) return struct_subclass_maker(nt, name, 0, 1);
-  /* the class and its superclass constants, each by its own definition: a
-     class of the same last name elsewhere in the program does not count */
-  for (int depth = 0; depth < 16; depth++) {
-    if (struct_class_defines_new(nt, par, def)) return 0;
+  int def = path[0] ? lexical_class_def(nt, par, rv, path, rk > 0) : -1;
+  if (def == -2) return 0;
+  if (def < 0) return rk > 0 ? 0 : struct_subclass_maker(nt, name, 0, 1);
+  int *seen = NULL, nseen = 0, cseen = 0, res = 0;
+  for (;;) {
+    int dup = 0;
+    for (int i = 0; i < nseen; i++) if (seen[i] == def) { dup = 1; break; }
+    if (dup) break;
+    if (nseen >= cseen) {
+      cseen = cseen ? cseen * 2 : 16;
+      seen = sp_xrealloc(seen, (size_t)cseen * sizeof *seen);
+    }
+    seen[nseen++] = def;
+    if (!class_def_is_class(nt, def)) break;
+    if (struct_class_defines_new(nt, par, def)) break;
     const char *dn = class_def_name(nt, def);
-    if (dn && struct_new_defined_on(nt, dn)) return 0;
-    int sc = class_def_super(nt, def);
-    if (sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) return 0;
+    if (dn && struct_new_defined_on(nt, dn)) break;
+    int sc_owner = def;
+    int sc = class_qualified_super(nt, par, def, &sc_owner);
+    if (sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) break;
+    int srk = const_path_root_kind(nt, sc);
+    if (srk < 0) break;
     char sp[512] = "";
     const_path_written(nt, sc, sp, sizeof sp);
-    int nd = sp[0] ? lexical_class_def(nt, par, def, sp) : -1;
-    if (nd < 0) return sp_streq(sp, "Struct") || sp_streq(sp, "::Struct");
-    if (nd == def) return 0;
+    int nd = sp[0] ? lexical_class_def(nt, par, sc_owner, sp, srk > 0) : -1;
+    if (nd < 0) {
+      res = nd == -1 && sp_streq(sp, "Struct");
+      break;
+    }
     def = nd;
   }
-  return 0;
+  free(seen);
+  return res;
 }
 /* `RetryOptions = Options.new(:max, :interval)` where Options < Struct:
    the Struct.new class below Options, as in superclass position below */

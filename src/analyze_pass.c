@@ -19787,7 +19787,10 @@ int proc_lit_carrier(Compiler *c, int v, int lit) {
    went into a String-keyed Hash as a NULL String. Returns 1 on a change. */
 static int widen_call_recv_hash(Compiler *c, int recv, TyKind kt, TyKind vt) {
   TyKind rt = infer_type(c, recv);
-  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH || kt == TY_UNKNOWN || vt == TY_UNKNOWN) return 0;
+  if (kt == TY_UNKNOWN || vt == TY_UNKNOWN) return 0;
+  /* (a boxed answer, `def cache(k) = k::CACHE` over Hashes of several kinds: each that cannot hold the store) */
+  if (rt == TY_POLY) return widen_boxed_store_hash_sources(c, recv, kt, vt, 0);
+  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH) return 0;
   /* (a boxed value is exempt, as for an ivar's Hash: the typed setter
      converts it at run time, #651) */
   if (vt == TY_POLY) vt = ty_hash_val(rt);

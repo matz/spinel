@@ -1406,7 +1406,8 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
          the i-th character counted the string from its start every turn once
          a multibyte character made it not fixed width, quadratic in its length */
       int tn = ++g_tmp;
-      buf_printf(b, "size_t _t%d = sp_str_byte_len(_t%d); ", tn, ts);
+      if (graph) buf_printf(b, "size_t _t%d = sp_str_gcluster_end(_t%d, sp_str_byte_len(_t%d)); ", tn, ts, ts);
+      else buf_printf(b, "size_t _t%d = sp_str_byte_len(_t%d); ", tn, ts);
       buf_printf(b, "for (size_t _t%d = 0; _t%d < _t%d; ) { ", ti, ti, tn);
       if (p0) {
         char step[96];

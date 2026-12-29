@@ -298,6 +298,7 @@ sp_IntArray*sp_str_codepoints_to_broken(const char*s);
 sp_StrArray*sp_str_chars(const char*s);
 sp_StrArray*sp_str_gclusters(const char*s);
 size_t sp_str_gcluster_width(const char*s,size_t blen,size_t at);
+size_t sp_str_gcluster_end(const char*s,size_t blen);
 const char*sp_str_gcluster_step(const char*s,size_t blen,size_t*at);
 const char*sp_str_tr(const char*s,const char*from,const char*to);
 const char*sp_str_tr_s(const char*s,const char*from,const char*to);

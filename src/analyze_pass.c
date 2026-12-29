@@ -7778,11 +7778,12 @@ static int store_recv_target(Compiler *c, int recv) {
 }
 /* Is `recv`, a store's receiver, an expression that hands on an Array it
    is given rather than one it builds: a tap or a then with a literal block
-   (the block's own value for then), or a conditional or a sequence? */
+   (the block's own value for then), a conditional or a sequence, or `h[k] ||= a`? */
 static int store_recv_passes_value(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, recv);
-  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_ParenthesesNode) return 1;
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_ParenthesesNode || k == NK_IndexOrWriteNode ||
+      k == NK_IndexAndWriteNode) return 1;
   if (k != NK_CallNode) return 0;
   int blk = nt_ref(nt, recv, "block");
   const char *nm = nt_str(nt, recv, "name");
@@ -7869,9 +7870,13 @@ static int push_escape_widen(Compiler *c, int id, int recv, int is_push, TyKind 
     return local_table_row(c, recv, 0) && push_widens_arrays(c->nt, id, vt) ? widen_boxed_array_sources(c, recv, vt, 0) : 0;
   if (el == vt || !push_widens_arrays(c->nt, id, vt)) return 0;
   if (widen_arg_array(c, recv)) return 1;
-  /* (a row of a table: where the rows a method was handed are built, `keep(rows, a); rows[0] << "s"`) */
+  /* (a row of a table: where the rows a method was handed are built, `keep(rows, a); rows[0] << "s"`; and each value of
+     a conditional, `(h[k] ||= a) << "s"`, where one of them is such a row) */
   recv = nt_paren_single(c->nt, recv);
-  return local_table_row(c, recv, 0) ? widen_boxed_array_sources(c, recv, vt, 0) : 0;
+  NodeKind k = nt_kind(c->nt, recv);
+  int cond = k == NK_OrNode || k == NK_AndNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_BeginNode ||
+             k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode;
+  return cond || local_table_row(c, recv, 0) ? widen_boxed_array_sources(c, recv, vt, 0) : 0;
 }
 
 /* The levels a value is handed on through, a parameter's callers' or a
@@ -21908,7 +21913,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
     yield_ask_leave(&ask);
     return ch;
   }
-  if (ty_is_array(vt) && !cond) {
+  int orw = vk == NK_IndexOrWriteNode || vk == NK_IndexAndWriteNode;
+  if (ty_is_array(vt) && !cond && !orw) {
     if (vt == TY_POLY_ARRAY || ty_is_ptr_array(vt) || elem == ty_array_elem(vt)) return 0;
     /* a new Array a builtin answers (`{a: s.bytes}`) is held by its box
        alone: boxed as the general Array (box_lift_arr) */
@@ -21930,7 +21936,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   }
   /* (a conditional of typed arms, `m > 5 ? Array.new(3, 0.0) : Array.new(2, 0.0)` written to a boxed slot, is
      each arm, as a boxed one is below) */
-  if (!(cond && ty_is_array(vt)) && (vt != TY_POLY || !cls_fact_may_hold_builtin(c, v, CORE_ARRAY))) return 0;
+  if (!((cond || orw) && ty_is_array(vt)) && (vt != TY_POLY || !cls_fact_may_hold_builtin(c, v, CORE_ARRAY))) return 0;
   NodeKind k = vk;
   if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode)
     return widen_boxed_array_sources(c, nt_ref(nt, v, "value"), elem, depth + 1);
@@ -21984,7 +21990,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   { int done = 0, ch = widen_boxed_slot_ways(c, v, &bk, depth, &done);
     if (done) return ch; }
   /* `h[k] ||= v` answers the element or v */
-  if (k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode)
+  if (orw)
     return widen_boxed_array_sources(c, nt_ref(nt, v, "value"), elem, depth + 1) |
            widen_boxed_elem_sources(c, nt_ref(nt, v, "receiver"), elem, depth + 1);
   if (k != NK_CallNode) return 0;
@@ -40827,9 +40833,9 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
        leave unreached) */
     int r_arm = nt_ref(nt, id, "receiver");
     TyKind rt_arm = r_arm >= 0 ? comp_ntype(c, r_arm) : TY_UNKNOWN;
-    int inst_arm = g_cr_typed && r_arm >= 0 &&
+    int inst_arm = on_self || (g_cr_typed && r_arm >= 0 &&
                    (cr_ty_builtin_value(c, rt_arm) ||
-                    (ty_is_object(rt_arm) && cr_recv_holds_no_answering_class(c, id, nm)));
+                    (ty_is_object(rt_arm) && cr_recv_holds_no_answering_class(c, id, nm))));
     names[0] = sp_namef(&arm_name, "%c%s", inst_arm ? '\x03' : '\x02', nm);
   }
   /* The names a method_missing is handed by a call written out, beside the

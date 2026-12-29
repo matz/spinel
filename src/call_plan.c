@@ -7479,25 +7479,45 @@ static void forwarding_cell_eq(Compiler *c, const char *cell, int v, char *out, 
   if (g && repr_slot_kind(c, g) == RK_BOXED) snprintf(out, cap, "sp_poly_eq(gv_%s, sp_box_int(%dLL))", cell + 1, v);
   else snprintf(out, cap, "gv_%s == %dLL", cell + 1, v);
 }
+/* The forwarding entry that a visibility word over an inherited method, or a module's, makes, as class cls's lookup
+   of name meets it: its cell with *f the entry and *at the word's class, -1 where there is none or the method cls
+   reaches is not the one the word forwards to. */
+static int forwarding_vis_entry(Compiler *c, int id, int cls, int sg, const char *name, ElabForwarding *f, int *at) {
+  int cell = -1, k = cls;
+  /* (the word's class, or the nearest class above cls that has one: its entry is what cls's lookup meets first, where
+     the method cls reaches is the inherited one the word forwards to) */
+  for (int g = 0; name && c->ver_built && cell < 0 && k >= 0 && k < c->nclasses && g <= c->nclasses; g++) {
+    cell = sg ? elab_cforwarding_cell(c, k, name, f) : elab_forwarding_cell(c, k, name, f);
+    if (cell < 0) k = c->classes[k].parent;
+  }
+  if (cell < 0 || f->owner < 0 || f->owner == k || (f->vis != SP_VIS_PUBLIC && f->vis != SP_VIS_PRIVATE)) return -1;
+  int t = call_target(c, id, cls, name, sg ? CT_CMETHOD : 0, NULL);
+  if (t < 0) return -1;
+  /* (a module's method is reached as the class's copy of it: the same def) */
+  if (c->scopes[t].class_id != f->owner) {
+    int o = comp_class_is_module(c, &c->classes[f->owner]) ? call_target(c, -1, f->owner, name, 0, NULL) : -1;
+    if (o < 0 || c->scopes[o].def_node != c->scopes[t].def_node) return -1;
+  }
+  *at = k;
+  return cell;
+}
 static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char *name, char *cond, size_t cap,
                                char *pcond, size_t pcap, int *pself) {
   cond[0] = pcond[0] = 0;
   *pself = -1;
   ElabForwarding f;
-  int cell = -1, at = cls;
-  /* (the word's class, or the nearest class above cls that has one: its entry is what cls's lookup meets first, where
-     the method cls reaches is the inherited one the word forwards to) */
-  for (int g = 0; name && c->ver_built && cell < 0 && at >= 0 && at < c->nclasses && g <= c->nclasses; g++) {
-    cell = sg ? elab_cforwarding_cell(c, at, name, &f) : elab_forwarding_cell(c, at, name, &f);
-    if (cell < 0) at = c->classes[at].parent;
-  }
-  if (cell < 0 || f.owner < 0 || f.owner == at || f.vis != SP_VIS_PUBLIC) return 0;
-  int t = call_target(c, id, cls, name, sg ? CT_CMETHOD : 0, NULL);
-  if (t < 0 || c->scopes[t].class_id != f.owner) return 0;
+  int at = -1, cell = forwarding_vis_entry(c, id, cls, sg, name, &f, &at);
+  if (cell < 0) return 0;
   int priv = 0, prot = 0;
   for (int j = 0; j < f.n; j++) {
     priv |= f.words[j].vis == SP_VIS_PRIVATE;
     prot |= f.words[j].vis == SP_VIS_PROTECTED;
+  }
+  /* (an inherited private method stays private until a `public` has run; a protected word over one is left to the
+     table) */
+  if (f.vis == SP_VIS_PRIVATE) {
+    if (prot) return 0;
+    priv = 1;
   }
   /* (a protected word: open to a caller whose self is kind_of the word's class, a refusal to any other) */
   if (prot) {
@@ -7525,7 +7545,12 @@ static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char 
   forwarding_cell_eq(c, ver, 1, made, sizeof made);
   forwarding_cell_eq(c, vis, SP_VIS_PRIVATE, vpriv, sizeof vpriv);
   forwarding_cell_eq(c, vis, SP_VIS_PROTECTED, vprot, sizeof vprot);
-  if (priv) snprintf(cond, cap, "(%s && %s)", made, vpriv);
+  if (f.vis == SP_VIS_PRIVATE) {
+    char vpub[96];
+    forwarding_cell_eq(c, vis, SP_VIS_PUBLIC, vpub, sizeof vpub);
+    snprintf(cond, cap, "(!(%s && %s))", made, vpub);
+  }
+  else if (priv) snprintf(cond, cap, "(%s && %s)", made, vpriv);
   if (prot) snprintf(pcond, pcap, "(%s && %s)", made, vprot);
   return 1;
 }
@@ -9574,6 +9599,20 @@ int cplan_new_arm_initialize(Compiler *c, int id, int ci) {
   return cplan_hook_target(c, class_live_at_call(c, id, ci) ? id : -1, ci, "initialize", NULL);
 }
 /* See call_plan.h. */
+int cplan_yielding_initializers(Compiler *c, int *out, int cap) {
+  if (elab_name_aliased(c, "initialize")) return -1;   /* (a version whose body is a method of another name) */
+  int n = 0;
+  for (int s = 0; s < c->nscopes + c->nver_entries; s++) {
+    const struct VerEntry *e = s < c->nscopes ? NULL : &c->ver_entries[s - c->nscopes];
+    const Scope *m = !e ? &c->scopes[s] : e->scope >= 0 && !e->sg && is_initialize_name(e->name) ? &c->scopes[e->scope] : NULL;
+    if (!m || !m->yields || m->is_cmethod || (!e && !is_initialize_name(comp_scope_user_name(m)))) continue;
+    int k = e ? e->cls : m->class_id;
+    if (n == cap || k < 0 || comp_class_is_module(c, &c->classes[k])) return -1;
+    out[n++] = k;
+  }
+  return n;
+}
+/* See call_plan.h. */
 int cplan_new_arm_class(Compiler *c, int recv, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   const ClassInfo *k = &c->classes[ci];
@@ -10871,9 +10910,13 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     vi = ct_def_version(c, rcls, name, sg, d, &dc);
     if (vi < 0 && (flags & CT_CAPTURE) && d && d->kind == LR_DEF && rcls >= 0) vi = comp_shadowed_body(c, rcls, sg, d->node, &dc);
   }
-  /* (not an undef's, unless a body's remove/undef that ran before p; nor on a class no call can run on yet) */
+  /* (not an undef's, unless a body's remove/undef that ran before p; nor on a class no call can run on yet. A
+     remove_method at load that ran before p is none too, where no builtin class has a method of the name that the
+     lookup could find past it: `class Object; def foo; remove_method :foo; end`, then a later def) */
   else if (at == ELAB_NO)
-    none = ((late && (!d || (d->body && (d->kind == LR_UNDEF || d->kind == LR_REMOVE)))) || (removed && (!d || d->kind == LR_REMOVE))) &&
+    none = ((late && (!d || (d->body && (d->kind == LR_UNDEF || d->kind == LR_REMOVE)) ||
+                      (!sg && d->kind == LR_REMOVE && !builtin_instance_name_known(name)))) ||
+            (removed && (!d || d->kind == LR_REMOVE))) &&
            elab_class_live_at(c, rcls, on_class, p);
   else if (m.win == ELAB_YES) {
     n = m.n;
@@ -13225,6 +13268,22 @@ int cplan_class_guarded_cells(Compiler *c, int cls, const char *name, int mask, 
   for (int i = 0; i < out->n; i++) if (cplan_cell_dropped(c, comp_gvar(c, out->cell[i] + 1))) return 0;
   return 1;
 }
+/* ...the same of instance class k where a word over an inherited or a module's method makes the entry: the word's
+   visibility once its cells say it ran, the inherited method's until then. 0 where no such entry is met, or the
+   method's own liveness is also the run's (left to the chain's cells). */
+static int forwarding_presence_cells(Compiler *c, int id, int k, const char *qm, int mask, CplanCells *out) {
+  ElabForwarding f;
+  int at = -1, cell = forwarding_vis_entry(c, id, k, 0, qm, &f, &at);
+  if (cell < 0) return 0;
+  CplanCells chain;
+  if (cplan_presence_cells(c, id, k, CT_REACH, qm, 7, &chain) && !cplan_cells_fixed(&chain)) return 0;
+  *out = (CplanCells){ .n = 1, .els = core_bit_of_vis(f.vis) };
+  ver_cell_name(cell, out->cell[0]);
+  ver_vis_cell_name(cell, out->vis[0]);
+  out->val[0] = 1;
+  mask_presence_cells(out, mask);
+  return 1;
+}
 /* ...one arm of list l: class k's answer, from cells *cs where some (PRA_CELLS, or the answer they fix) or
    from answer a; 0, adding none, where the cells cannot be read (a boxed receiver's or a class value's class
    then answers as the reader does without cells) */
@@ -13496,6 +13555,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
          bare defined?(m) on a class with respond_to_missing? falls back) */
       if ((!dm && call_target(c, at, k, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) ||
           (dm && respond_to_missing_answers(c, id, k))) ok = 0;
+      else if (forwarding_presence_cells(c, at, k, qm, mask, &cs)) ok = presence_arm(c, out, k, &cs, -1), cells = 1;
       else if (cplan_presence_cells(c, at, k, CT_REACH, qm, mask, &cs)) ok = presence_arm(c, out, k, &cs, -1), cells = 1;
       /* (counting the private ones, a top-level def the class reaches from Object only, which the run may not have
          made yet where the reader runs: its cells, as main's reader reads them) */

@@ -3061,8 +3061,11 @@ static int cr_alias_side_live(const CrReachCtx *R, const char *nm, int ci, int a
 
 static int cr_alias_propagate_one(CrReachCtx *R, const ClassInfo *cls, int ci, int i,
                                   const char *nm, int is_new, int named) {
+  /* (a class's instance alias names no class method: one of its name may be the macro that made the alias) */
+  int inst = nm && !(cls->alias_sg && cls->alias_sg[i]) && !comp_class_is_module(R->c, cls);
+  SP_NAME(ib);
   int prev_qtail = R->qtail, prev_cn = R->cn_n;
-  if (!cr_alias_mark_own(&R->lv, cls, ci, i, nm, is_new, named)) cr_mark_name(R, nm);
+  if (!cr_alias_mark_own(&R->lv, cls, ci, i, nm, is_new, named)) cr_mark_name(R, inst ? sp_namef(&ib, "\x03%s", nm) : nm);
   int grew = (R->qtail > prev_qtail || R->cn_n > prev_cn);
   cr_drain_bfs(R);
   return grew;
@@ -30039,6 +30042,9 @@ static char *pf_top_receiver_versions(Compiler *c, int n0, ANameHash *over) {
     }
     int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
     if (tm < 0 || !c->scopes[tm].name || (nt_ref(nt, id, "block") < 0 && !anh_has(&yielding, c->scopes[tm].name))) continue;
+    /* (a boxed receiver's dispatch, which binds no def, runs it where no class answers) */
+    int rd = self ? -1 : cplan_root_top_default(c, id, name);
+    if (rd >= 0 && rd < n0 && c->scopes[rd].yields) mark[rd] = 1;
     const CallPlan p = cplan_user_fresh(c, id);
     if (p.mi < 0 || p.mi >= n0 || c->scopes[p.mi].class_id >= 0) continue;
     if (p.via == UC_INST && cplan_plan_root_switch(c, &p, p.owner_ci)) {

@@ -3079,7 +3079,8 @@ static void prog_walk_call(ProgWalk *w, int id, int def, int owner, int in_block
     int self_class = recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_CLASS) &&
                      (nt_ref(nt, recv, "receiver") < 0 || nt_kind(nt, nt_ref(nt, recv, "receiver")) == NK_SelfNode);
     /* (the receiver may be Class where it is no class the program names, nor self's) */
-    if (rl ? is_class_const_name(rl) || anh_has(&w->written, rl) : !rk_self && !self_class) prog_walk_hook(w, "inherited", av, an);
+    int known = rl && !anh_has(&w->written, rl) && !is_class_const_name(rl) && (anh_find(&w->classes, rl) >= 0 || is_builtin_class_name(rl));
+    if (rl ? !known : !rk_self && !self_class) prog_walk_hook(w, "inherited", av, an);
     if (rl) prog_walk_const(w, rl);
     else if ((rk_self || self_class) && !in_block) prog_walk_make_self(w, owner);
     else prog_walk_make_all(w);

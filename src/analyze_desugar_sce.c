@@ -7136,6 +7136,7 @@ static int tsc_walk(NodeTable *nt, int n, const TscNames *t) {
       int r = nt_new_node(nt, "ConstantReadNode");
       if (r >= 0) {
         nt_node_set_str(nt, r, "name", "Time");
+        nt_node_set_int(nt, r, "root_anchored", 1);
         nt_node_set_ref(nt, n, "receiver", r);
         if (!sp_streq(tg, nm)) {
           nt_node_set_str(nt, n, "name", tg);
@@ -7197,12 +7198,32 @@ static void tsc_rewrite(NodeTable *nt, int body, int in_sg, const TscNames *t, i
     else if (sk == NK_SingletonClassNode) tsc_rewrite(nt, nt_ref(nt, st, "body"), 1, t, changed);
   }
 }
+/* The body of the block a call gives Time's class_eval or module_eval, or -1:
+   `def self.x` there is Time's class method too, wherever the call stands. */
+static int tsc_class_eval_body(const NodeTable *nt, int id, int nested) {
+  if (!nt_name_is2(nt, id, SYM_CLASS_EVAL, SYM_MODULE_EVAL)) return -1;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+  NodeKind rk = nt_kind(nt, recv);
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
+  if (rk == NK_ConstantReadNode) {
+    if (nested && !nt_int(nt, recv, "root_anchored", 0)) return -1;
+  } else if (rk != NK_ConstantPathNode || nt_ref(nt, recv, "parent") >= 0) return -1;
+  const char *rn = nt_str(nt, recv, "name");
+  return rn && sp_streq(rn, "Time") ? nt_ref(nt, blk, "body") : -1;
+}
 int desugar_time_singleton_bare_ctor(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, n0 = nt->count;
+  int changed = 0, n0 = nt->count, nested = 0;
   char *top = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
   for (int r = 0; r < nt_nroots(nt); r++) bsc_mark_toplevel(nt, nt_root(nt, r), top);   /* each file's tree */
   TscNames t; memset(&t, 0, sizeof t);
+  /* desugar_root_scoped_constants records names shadowed in a class or module. */
+  for (int k = 0; k < c->n_rsc_names && !nested; k++) nested = sp_streq(c->rsc_names[k], "Time");
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    if (n >= n0) break;
+    int body = tsc_class_eval_body(nt, n, nested);
+    if (body >= 0) tsc_collect(nt, body, 0, &t);
+  }
   for (int n = 0; n < n0; n++) {
     if (nt_kind(nt, n) != NK_ClassNode || !top[n]) continue;
     int cp = nt_ref(nt, n, "constant_path");
@@ -7216,6 +7237,11 @@ int desugar_time_singleton_bare_ctor(Compiler *c) {
     if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !key_name(c, cp) ||
         !sp_streq(key_name(c, cp), "Time")) continue;
     tsc_rewrite(nt, nt_ref(nt, n, "body"), 0, &t, &changed);
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    if (n >= n0) break;
+    int body = tsc_class_eval_body(nt, n, nested);
+    if (body >= 0) tsc_rewrite(nt, body, 0, &t, &changed);
   }
   free(top);
   return changed;

@@ -1749,7 +1749,7 @@ static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls, int follo
     const char *nm = calls[i];
     if (nm && nm[0] == '\x08') nm++;
     if (!nm || nm[0] == '\x01' || nm[0] == '\x09' || nm[0] == '\x0b') continue;
-    if (nm[0] == '\x02' || nm[0] == '\x03') nm++;
+    if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x0c') nm++;
     else if (nm[0] == '\x04') { nm = strchr(nm, ' ') + 1; nm += nm[0] == '\x03'; }
     for (int f = 0; finders[f]; f++) if (sp_streq(nm, finders[f])) { cr_live_all(lv); break; }
   }
@@ -2122,7 +2122,7 @@ static const char *cr_fwd_base(const char *nm) {
     nm++;
     if (nm[0] >= '0' && nm[0] <= '9') { const char *sp = strchr(nm, ' '); if (sp) nm = sp + 1; }
   }
-  if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x05' || nm[0] == '\x07') nm++;
+  if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x05' || nm[0] == '\x07' || nm[0] == '\x0c') nm++;
   return *nm ? nm : NULL;
 }
 /* ---- Constants whose value nothing reads ----
@@ -2461,7 +2461,8 @@ static void cr_reach_bound_with_super(CrReachCtx *R, int t) {
 
 /* "\x02<name>" is a runtime-name send's arm: the method of that name in every
    class's chain, a top-level def of it (a private method of Object every
-   receiver has), main's singleton method, and every class's class method. */
+   receiver has), main's singleton method, and every class's class method.
+   "\x0c<name>" leaves the last out: the arm marks the ones it may run itself. */
 static void cr_mark_dyn(CrReachCtx *R, const char *dn) {
   Compiler *c = R->c;
   if (anh_has(&R->cn_set, dn)) return;
@@ -2479,7 +2480,7 @@ static void cr_mark_dyn(CrReachCtx *R, const char *dn) {
       cr_live_reach(&R->lv, t); /* (main's singleton method too, `def self.m` at the top level) */
   int r = class_reopen_cmethod(c, -1, -1, name);
   if (r >= 0 && !c->scopes[r].replaced && !cr_reach_settled(c, r)) cr_live_reach(&R->lv, r);
-  for (int k = 0; k < c->nclasses; k++) {
+  for (int k = 0; k < c->nclasses && dn[0] != '\x0c'; k++) {
     int t = comp_cmethod_in_chain(c, k, name, NULL);
     if (t >= 0 && t != r && !c->scopes[t].replaced && !cr_reach_settled(c, t)) cr_live_reach(&R->lv, t);
   }
@@ -2488,7 +2489,8 @@ static void cr_mark_dyn(CrReachCtx *R, const char *dn) {
 /* Mark one reachability token:
    "\x01<scope>" marks one resolved scope; "\x09<scope>" one only miscalled
    (comp_scope_only_miscalled); "\x0b<scope>" one only guessed at by send
-   (comp_scope_only_sent). "\x02<name>" is a runtime-name send's arm.
+   (comp_scope_only_sent). "\x02<name>" is a runtime-name send's arm,
+   "\x0c<name>" one that marks the class methods it may run itself.
    "\x03<name>" is a call on a known instance (excluding class methods).
    "\x05<name>" is a call on a class or module (class-side scopes only).
    "\x04<count> [\x03]<name>" restricts by known positional argument count,
@@ -2521,7 +2523,7 @@ static void cr_mark_name1(CrReachCtx *R, const char *mn) {
     }
     break;
   }
-  case '\x02':
+  case '\x02': case '\x0c':
     g_cr_by = CR_BY_SEND;
     cr_mark_dyn(R, mn);
     g_cr_by = CR_BY_CALL;

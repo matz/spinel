@@ -4225,7 +4225,17 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_all_block_params(f, blk);
 }
 
+/* May `x.new` run class x's own method_missing: a class of its chain hides `new`, or an undef of the name is about? */
+static int cf_new_missing(Compiler *c, int x) {
+  if (x < 0 || x >= c->nclasses || comp_cmethod_in_chain(c, x, "method_missing", NULL) < 0) return 0;
+  if (elab_name_has_undef(c, "new")) return 1;
+  for (int k = x, d = 0; k >= 0 && k < c->nclasses && d <= c->nclasses; k = c->classes[k].parent, d++)
+    if (elab_history_vis_word(c, k, 1, "new")) return 1;
+  return 0;
+}
 static void cf_construct(CF *f, int v, int x, const int *argv, int argc, int blk, const char *nm) {
+  /* (the call is rewritten to the hook's once these facts are solved, and keeps the fact: its value is what that gives) */
+  if (v >= 0 && is_new_name(nm) && cf_new_missing(f->c, x)) cf_all(f, v);
   cf_construct_ut(f, v, x, argv, argc, blk, nm, NULL, NULL, NULL, NULL, NULL);
 }
 

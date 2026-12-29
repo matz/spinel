@@ -57631,12 +57631,14 @@ static int cn_has_ancestors(const NodeTable *nt, const char *own) {
   return 0;
 }
 
-/* Is the class `leaf` of namespace `ns` defined before node `id`? */
+/* Is the class `leaf` of namespace `ns` defined before node `id`? One of another file is: the ids of a file the program
+   requires come after those of the file that does, whenever it runs. */
 static int cn_class_before(const NodeTable *nt, const char *ns, const char *leaf, int id) {
   char key[512];
   int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
   for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], c) {
-    const char *cn = c < id && class_def_is_class(nt, c) ? class_def_name(nt, c) : NULL;
+    const char *cn = (c < id || nt_int(nt, c, "node_file", -1) != nt_int(nt, id, "node_file", -1)) &&
+                     class_def_is_class(nt, c) ? class_def_name(nt, c) : NULL;
     if (!cn || !sp_streq(cn, leaf)) continue;
     key[0] = '\0';
     fwd_ns_key(nt, c, key, sizeof key);
@@ -57690,6 +57692,109 @@ static int cn_cref_def(const NodeTable *nt, const int *parent, int id, const cha
     if (p < 0) return 0;
   }
 }
+/* The last name of namespace key `key` (`A::B::`), into out */
+static const char *cn_leaf(const char *key, char *out, size_t cap) {
+  size_t e = strlen(key);
+  while (e && key[e - 1] == ':') e--;
+  size_t b = e;
+  while (b && key[b - 1] != ':') b--;
+  snprintf(out, cap, "%.*s", (int)(e - b), key + b);
+  return out;
+}
+/* The last names of namespace `ctx` and of what its ancestors may be: the superclasses, includes and prepends of every
+   class or module of a name in the set. 0 where one is no constant, which may be any. */
+static int cn_ancestor_names(const NodeTable *nt, const char *ctx, SpStrSet *set) {
+  char leaf[512];
+  cn_leaf(ctx, leaf, sizeof leaf);
+  sp_strset_add_copy(set, leaf, 16);
+  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
+  /* Index reopenings together so each ancestor name is visited once. */
+  SpStrIntMap first = {0};
+  int n = 0, cap = 0, known = 1;
+  struct CnDef { int node, next; } *defs = NULL;
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], d) {
+    const char *dn = class_def_name(nt, d);
+    if (!dn) continue;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 16;
+      defs = sp_xrealloc(defs, sizeof *defs * (size_t)cap);
+    }
+    defs[n] = (struct CnDef){ d, sp_strint_get(&first, dn, -1) };
+    sp_strint_put_ref(&first, dn, n++, 16);
+  }
+  int *pending = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), count = 0;
+  pending[count++] = sp_strint_get(&first, leaf, -1);
+  while (count) {
+    for (int i = pending[--count]; i >= 0; i = defs[i].next) {
+      int d = defs[i].node;
+      int bn = 0; const int *bv = nt_arr(nt, class_def_body(nt, d), "body", &bn);
+      for (int k = -1; k < bn; k++) {
+        int one = class_def_super(nt, d), an = one >= 0;
+        const int *av = &one;
+        if (k >= 0) {
+          const char *cn = nt_kind(nt, bv[k]) == NK_CallNode ? nt_str(nt, bv[k], "name") : NULL;
+          if (!xs_is_include(nt, bv[k]) && !(cn && is_prepend_alias(cn))) continue;
+          av = nt_call_args(nt, bv[k], &an);
+        }
+        for (int q = 0; q < an; q++) {
+          const char *nm = nt_is_const_ref_kind(nt_kind(nt, av[q])) ? nt_str(nt, av[q], "name") : NULL;
+          if (!nm) { known = 0; goto done; }
+          if (sp_strset_has(set, nm)) continue;
+          sp_strset_add_copy(set, nm, 16);
+          int j = sp_strint_get(&first, nm, -1);
+          if (j >= 0) pending[count++] = j;
+        }
+      }
+    }
+  }
+done:
+  free(pending); free(defs);
+  sp_strint_free_refs(&first);
+  return known;
+}
+/* Does the program define or write constant `head` in a namespace whose last name is in the set? */
+static int cn_held_in(const NodeTable *nt, const int *parent, const char *head, SpStrSet *set) {
+  char key[512], leaf[512];
+  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
+  for (int dh = 0; dh < ndk; dh++) NT_FOREACH_KIND(nt, dk[dh], d) {
+    const char *cn = class_def_is_module(nt, d) || class_def_is_class(nt, d) ? class_def_name(nt, d) : NULL;
+    if (!cn || !sp_streq(cn, head)) continue;
+    key[0] = '\0';
+    fwd_ns_key(nt, d, key, sizeof key);
+    if (key[0] && sp_strset_has(set, cn_leaf(key, leaf, sizeof leaf))) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    if (!sp_streq(nt_str(nt, w, "name"), head)) continue;
+    int p = parent[w];
+    while (p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = parent[p];
+    const char *in = p >= 0 ? class_def_name(nt, p) : NULL;
+    if (in && sp_strset_has(set, in)) return 1;
+  }
+  static const NodeKind pw[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode,
+                                 NK_ConstantPathOperatorWriteNode };
+  for (int q = 0; q < 4; q++) NT_FOREACH_KIND(nt, pw[q], w) {
+    int t = nt_ref(nt, w, "target"), at = t >= 0 ? nt_ref(nt, t, "parent") : -1;
+    if (at < 0 || !sp_streq(nt_str(nt, t, "name"), head)) continue;   /* (`::X = v`: the top level's) */
+    const char *in = nt_is_const_ref_kind(nt_kind(nt, at)) ? nt_str(nt, at, "name") : NULL;
+    if (!in || sp_strset_has(set, in)) return 1;
+  }
+  return 0;
+}
+/* Lexical scopes take precedence. An ancestor can shadow the top-level
+    head of Lib::XML::Node only if it may define Lib. */
+static int cn_ancestor_may_hold(const NodeTable *nt, const int *parent, int id, int k, const char *ctx) {
+  if (!cn_has_ancestors(nt, ctx)) return 0;
+  while (nt_kind(nt, k) == NK_ConstantPathNode && nt_ref(nt, k, "parent") >= 0) k = nt_ref(nt, k, "parent");
+  const char *head = nt_kind(nt, k) == NK_ConstantReadNode ? nt_str(nt, k, "name") : NULL;
+  char at[512];
+  int is_module = 0;
+  if (!head || !cn_cref_def(nt, parent, id, head, "", at, sizeof at, &is_module)) return 1;
+  if (at[0]) return 0;
+  SpStrSet set = {0};
+  int held = !cn_ancestor_names(nt, ctx, &set) || cn_held_in(nt, parent, head, &set);
+  sp_strset_free_owned(&set);
+  return held;
+}
 static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k) {
   NodeKind kk = nt_kind(nt, k);
   const char *nm = nt_is_const_ref_kind(kk) ? nt_str(nt, k, "name") : NULL;
@@ -57732,7 +57837,7 @@ static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k
     if (!cn_cref_def(nt, parent, id, nm, qual, cref, sizeof cref, &cref_mod) || cref_mod || !sp_streq(cref, found))
       return 1;
   }
-  return cn_has_ancestors(nt, ctx) || !cn_class_before(nt, found, nm, id);
+  return cn_ancestor_may_hold(nt, parent, id, k, ctx) || !cn_class_before(nt, found, nm, id);
 }
 
 /* `Class.new(M)` with M a module: CRuby raises this TypeError as the call

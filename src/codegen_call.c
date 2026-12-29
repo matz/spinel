@@ -23885,6 +23885,28 @@ static int emit_regexp_mixin_raise(Compiler *c, int id, Buf *b) {
   free(rb.p);
   return 1;
 }
+/* `x.is_a?(Ch)`, kind_of? or instance_of? with Ch a constant that may be unset (`Ch = String if cond`): the test names
+   the class Ch would hold and reads no constant, so the read's NameError is raised here, after x ran. */
+static int emit_kind_query_const_read(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int argc;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (!nm || argc != 1 || !is_kind_query(nm) || nt_ref(nt, id, "receiver") < 0 || an_user_defines_method(c, nm)) return 0;
+  /* (`x&.is_a?(Ch)` reads no constant where x is nil, and only then answers nil) */
+  int recv = nt_ref(nt, id, "receiver"), nav = nt_safe_nav(nt, id), skips = nav && !recv_never_nil(c, recv);
+  if ((nav && repr_as_ty(c, recv) == TY_NIL) || (skips && repr_of(c, id).kind != RK_BOXED)) return 0;
+  Buf pre = {0};
+  if (!emit_const_read_prefix(c, argv[0], &pre)) { free(pre.p); return 0; }
+  int view = view_push_const_read(c, argv[0]), t = ++g_tmp;
+  buf_printf(b, "({ __auto_type _t%d = ", t);
+  emit_call(c, id, b);
+  if (skips) buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) (void)%s0); _t%d; })", t, pre.p, t);
+  else buf_printf(b, "; (void)%s0); _t%d; })", pre.p, t);
+  view_pop(c, view);
+  free(pre.p);
+  return 1;
+}
 
 void emit_call(Compiler *c, int id, Buf *b) {
   if (emit_regexp_mixin_raise(c, id, b)) return;
@@ -24270,6 +24292,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_env_box_read(c, id, b)) return;
   if (nt_name_is(c->nt, id, SYM_CASE_EQ) &&
       emit_undefined_const_test(c, nt_ref(c->nt, id, "receiver"), repr_as_ty(c, id), b)) return;
+  if (emit_kind_query_const_read(c, id, b)) return;
   /* a String, Integer or Float that may be nil, for a name the program's
      NilClass has (cplan_nil_scalar_reach): boxed, the poly dispatch runs
      NilClass's method for nil, and for the rest Object's public method of

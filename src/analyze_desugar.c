@@ -67415,10 +67415,34 @@ static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, cons
   int list = fwd_new_node_like(nt, id, "ArrayNode"), n = 0;
   const int *items = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
   nt_node_set_arr(nt, list, "elements", items, n);
+  /* (a call there is written to a local of its own first, `[[args], (t = expr), [].itself(&t)].first`: a bare `&expr`
+     may lose the expression, which a later pass moves ahead of the call that stands in the other arm of the
+     split; the local keeps the value's type for the block argument's conversion, `&make_class` of a class with
+     its own to_proc. A variable or the method's own block, `&blk`, reads what it holds and stays as written) */
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0) {
-    list = fwd_new_call(nt, list, "itself", -1);
-    nt_mark_builtin_call(nt, list);   /* (Array#itself the builtin, not a def of the program's) */
-    nt_node_set_ref(nt, list, "block", blk);
+    int ex = nt_ref(nt, blk, "expression");
+    if (nt_kind(nt, ex) == NK_CallNode) {
+      char tn[64];
+      snprintf(tn, sizeof tn, "__mm_blk%s", comp_node_tag(c, id));
+      scope_local_intern(comp_scope_of(c, id), tn);
+      int w = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
+      nt_node_set_str(nt, w, "name", tn);
+      nt_node_set_int(nt, w, "depth", 0);
+      nt_node_set_ref(nt, w, "value", ex);
+      nt_node_set_ref(nt, blk, "expression", local_read_like(nt, id, tn));
+      int conv = fwd_new_call(nt, fwd_new_node_like(nt, id, "ArrayNode"), "itself", -1);
+      nt_mark_builtin_call(nt, conv);   /* (Array#itself the builtin, not a def of the program's) */
+      nt_node_set_ref(nt, conv, "block", blk);
+      /* (in the order CRuby runs them: the arguments, the expression, then its conversion) */
+      int three[3] = { list, w, conv }, outer = fwd_new_node_like(nt, id, "ArrayNode");
+      nt_node_set_arr(nt, outer, "elements", three, 3);
+      list = fwd_new_call(nt, outer, "first", -1);
+      nt_mark_builtin_call(nt, list);   /* (Array#first the builtin, not a def of the program's) */
+    } else {
+      list = fwd_new_call(nt, list, "itself", -1);
+      nt_mark_builtin_call(nt, list);   /* (Array#itself the builtin, not a def of the program's) */
+      nt_node_set_ref(nt, list, "block", blk);
+    }
   }
   int msg = fwd_new_node_like(nt, id, "StringNode");
   char text[256];

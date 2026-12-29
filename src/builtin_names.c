@@ -2193,7 +2193,7 @@ int builtin_alias_answers_differ(const char *m, int lazy) {
   return 0;
 }
 /* See builtin_names.h. */
-int builtin_answering_classes_under(const char *m, const char *root, const char *base) {
+int builtin_answering_classes_under(const char *m, const char *root, const char *base, const char *base2) {
   if (!bmt_ht_built) bmt_tables_init();
   size_t n = sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES;
   int any = 0;
@@ -2201,7 +2201,7 @@ int builtin_answering_classes_under(const char *m, const char *root, const char 
     const BuiltinMethodTable *t = &BUILTIN_METHOD_TABLES[i];
     if (t->module || !builtin_answers_ahead_of(t->name, m, root)) continue;
     int under = 0;
-    for (int j = 0; j < t->nanc && !under; j++) under = !strcmp(t->ancestors[j], base);
+    for (int j = 0; j < t->nanc && !under; j++) under = !strcmp(t->ancestors[j], base) || (base2 && !strcmp(t->ancestors[j], base2));
     if (!under) return 0;
     any = 1;
   }
@@ -3367,13 +3367,13 @@ int builtin_method_names(const char *cls, const char **out, int cap) {
   return n;
 }
 /* The counts a builtin class or module's own class method cls.name takes
-   (Math.sqrt, Integer.sqrt), blockless: 1 where the table proves a bounded
-   range */
-int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi) {
+   (Math.sqrt, Integer.sqrt), blockless or with a block (Dir.each_child's
+   are proved with one only): 1 where the table proves a bounded range */
+int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi) {
   const SpAritySpec *r = bi_cspec_core(cls, name);
   if (!r) return 0;
-  *lo = r->min; *hi = r->max;
-  return r->min >= 0 && r->max >= 0;
+  *lo = with_block ? r->blk_min : r->min; *hi = with_block ? r->blk_max : r->max;
+  return *lo >= 0 && *hi >= 0;
 }
 /* See builtin_names.h. (cls's own row where the probe called cls.name itself, else the row of the class on
    its singleton chain that has the method) */
@@ -4152,7 +4152,8 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   static const char *const mmc_to_int[] = { "to_int" }, *const mmc_to_i[] = { "to_i" }, *const mmc_to_f[] = { "to_f" },
                            *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" },
                            *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" },
-                           *const mmc_to_sym[] = { "to_sym" };
+                           *const mmc_to_sym[] = { "to_sym" }, *const mmc_to_a[] = { "to_a" },
+                           *const mmc_to_ary[] = { "to_ary" };
   static const char *const missing_to_str[] = { "to_ary" };
   static const char *const to_enum_each[] = {
     "first", "take", "include?", "member?", "lazy",
@@ -4171,6 +4172,8 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__mmc to_hash",   mmc_to_hash,   1 },
     { "__mmc to_r",      mmc_to_r,      1 },
     { "__mmc to_r?",     mmc_to_r,      1 },
+    { "__mmc to_a",      mmc_to_a,      1 },
+    { "__mmc to_ary",    mmc_to_ary,    1 },
     { "__mmc to_c",      mmc_to_c,      1 },
     { "__mmc to_sym",    mmc_to_sym,    1 },
     { "__to_win_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },

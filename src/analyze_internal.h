@@ -197,7 +197,7 @@ int builtin_recv_owner_classes(const char *name, const char **out, int cap);
 int poly_splat_keyed(const char *name);
 int an_bi_generic_splat(Compiler *c, int id);
 int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
-int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi);
+int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi);
 int builtin_arity_violation(Compiler *c, int id, int non_nil);
 int builtin_count_refused_boxed(Compiler *c, int id);
 int io_library_count_refused(Compiler *c, int id, const struct BuiltinOp *op, const char *name);
@@ -292,7 +292,7 @@ int an_or_empty_hash_fallback(Compiler *c, int node);
 int an_chunk_family_to_a(Compiler *c, int id);
 const char *an_regex_lit_src(Compiler *c, int nid);
 /* str_in is declared in types.h. */
-/* array element facts analyze.c's Integer/Float Array marks and the nil
+/* array element facts analyze_nullable.c's Integer/Float Array marks and the nil
    fact's pointer Array marks (analyze_nil.c) share */
 int slice_read_call(Compiler *c, int call);
 int mutated_array(Compiler *c, int recv);
@@ -611,7 +611,7 @@ int subtree_may_raise(Compiler *c, int id);
 int an_operand_must_run(Compiler *c, int id);
 int call_unused_block(Compiler *c, int id);   /* order_plan.c */
 
-/* Nil narrowing (analyze.c): the facts for a round of the nullable marking,
+/* Nil narrowing (analyze_nullable.c): the facts for a round of the nullable marking,
    and the start of a type-inference round, whose facts are computed when
    first asked. */
 void nn_compute(Compiler *c, int round);
@@ -979,8 +979,8 @@ int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 /* Does class k's initialize write ivar ivn on every path, through both arms of an `if` or a `case`, `super` and self's
    own methods (analyze_nil.c)? Asked while the types are inferred, so it finds the methods by name alone. */
 int new_sets_ivar(Compiler *c, int k, const char *ivn);
-/* May an `allocate` make an object of class k with ivn unset (analyze.c)? */
-int allocated_without(Compiler *c, int k, const char *ivn);  /* analyze.c */
+/* May an `allocate` make an object of class k with ivn unset (analyze_nullable.c)? */
+int allocated_without(Compiler *c, int k, const char *ivn);  /* analyze_nullable.c */
 /* kwh_lookup and kwh_named_captures_string_keys are declared in node_table.h. */
 int lazy_endpoint_is_infinite(Compiler *c, int right);           /* codegen_call.c */
 int scope_is_shadowed(Compiler *c, int s);                       /* codegen_util.c */
@@ -1789,6 +1789,7 @@ enum { SD_HOLD_TAIL = 1, SD_HOLD_LEAF_BLOCK = 2 };
 int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
 int sd_hold_discarded_call(Compiler *c, int id, int **prep);
 void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc);
+const int *call_keywords_to_hash(Compiler *c, int id, int *argc);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);

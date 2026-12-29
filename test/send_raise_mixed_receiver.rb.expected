@@ -1,0 +1,84 @@
+RuntimeError  nil
+RuntimeError text nil
+KeyError KeyError nil
+KeyError k nil
+KeyError k nil
+MyErr my none 2
+MyErr my z 2
+MyErr my q 3
+KeyError k #<ArgumentError: c>
+KeyError picked nil
+KeyError 2-4 nil
+TypeError exception class/object expected nil
+RuntimeError  nil
+RuntimeError text nil
+KeyError KeyError nil
+KeyError k nil
+KeyError k nil
+MyErr my none 2
+MyErr my z 2
+MyErr my q 3
+KeyError k #<ArgumentError: c>
+KeyError picked nil
+KeyError 2-4 nil
+TypeError exception class/object expected nil
+RuntimeError  nil
+RuntimeError text nil
+KeyError KeyError nil
+KeyError k nil
+KeyError k nil
+MyErr my none 2
+MyErr my z 2
+MyErr my q 3
+KeyError k #<ArgumentError: c>
+KeyError picked nil
+KeyError 2-4 nil
+TypeError exception class/object expected nil
+RuntimeError  nil
+RuntimeError text nil
+KeyError KeyError nil
+KeyError k nil
+KeyError k nil
+MyErr my none 2
+MyErr my z 2
+MyErr my q 3
+KeyError k #<ArgumentError: c>
+IndexError picked nil
+KeyError 2-4 nil
+TypeError exception class/object expected nil
+RuntimeError  nil
+RuntimeError text nil
+KeyError KeyError nil
+KeyError k nil
+KeyError k nil
+MyErr my none 2
+MyErr my z 2
+MyErr my q 3
+KeyError k #<ArgumentError: c>
+KeyError picked nil
+KeyError 2-4 nil
+TypeError exception class/object expected nil
+[:own, [KeyError, "k"]]
+KeyError k nil
+NoMethodError private method 'raise' called for an instance of Integer nil
+NoMethodError private method 'raise' called for an instance of String nil
+k
+no method
+receiver
+class
+message
+KeyError m nil
+receiver
+class
+message
+KeyError m nil
+KeyError last nil
+KeyError statement nil
+KeyError last nil
+:after
+in the fiber: f
+:answer
+KeyError f nil
+nil
+in the thread: t
+KeyError t nil

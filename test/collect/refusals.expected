@@ -5250,12 +5250,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/sclass_prepend_module_new_nesting.rb [promote] rc=1
 spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
-== test/reject/self_class_new_before_extend.rb [default] rc=1
-spinel: test/reject/self_class_new_before_extend.rb:5: self.class.new that may run before a module with another `new` is mixed into the class
-spinel: 1 refusal, nothing written
-== test/reject/self_class_new_before_extend.rb [promote] rc=1
-spinel: test/reject/self_class_new_before_extend.rb:5: self.class.new that may run before a module with another `new` is mixed into the class
-spinel: 1 refusal, nothing written
 == test/reject/send_class_side_super_does_more.rb [default] rc=1
 spinel: test/reject/send_class_side_super_does_more.rb:9: Logged.send: unsupported `super` in a program-defined `send`: it reaches Object#send, which a program method cannot call yet (only a `send` that passes its parameters straight to `super` is supported, in a program with no other `send` of its own)
 spinel: 1 refusal, nothing written

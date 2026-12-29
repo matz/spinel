@@ -241,6 +241,25 @@ static int dt_parent(Compiler *c, int k) {
   return p >= 0 && p < c->nclasses ? p : -1;
 }
 
+/* May the answer to name n change as the program runs: some class's method of it is defined again, undefined, removed or
+   given another visibility, or is defined where a call may run ahead of it? */
+static int dt_name_varies(Compiler *c, const char *n) {
+  return elab_method_replaced(c, n) || elab_method_late(c, n) || elab_method_vis_varies(c, n) || elab_name_has_undef(c, n);
+}
+/* Does the row a of such a name on class k (its class object, side 1) hold no longer than some call may run? A row holds
+   one method for good, where the call a case makes asks which is in force. Where the record cannot tell k's whole chain
+   (a mixin in a method body, whose methods' rows are guarded ones), a name no more than late is there from the start
+   where the class its method is of has it from its first instance on, with none of the name above to run till then. */
+static int dt_row_moves(Compiler *c, int k, const char *n, int side, const DtAns *a) {
+  if (side) return a->kind != DT_NONE;
+  if (elab_instance_settled(c, k, n, a->kind != DT_NONE)) return 0;
+  if (elab_method_replaced(c, n) || elab_method_vis_varies(c, n) || elab_name_has_undef(c, n)) return 1;
+  if (a->kind == DT_NONE) return 0;
+  int of = a->mi >= 0 ? c->scopes[a->mi].class_id : k, up = of >= 0 ? dt_parent(c, of) : -1;
+  CplanSendRow above;
+  return of < 0 || !elab_instance_has(c, of, n) || (up >= 0 && cplan_send_row(c, up, n, 0, &above));
+}
+
 static void dt_build(Compiler *c) {
   if (g_dt.built) return;
   g_dt.built = 1;
@@ -299,6 +318,7 @@ static void dt_build(Compiler *c) {
       continue;
     }
     DtAns *as = sp_xcalloc((size_t)ncls * 2 + 1, sizeof *as);
+    int varies = dt_name_varies(c, n);
     for (int k = 0; k < ncls; k++)
       for (int side = 0; side < 2; side++) {
         int ok = dt_class_ok(c, k, side);
@@ -310,7 +330,7 @@ static void dt_build(Compiler *c) {
           continue;
         }
         as[k * 2 + side] = dt_answer(c, k, n, side);
-        if (as[k * 2 + side].kind == DT_SITE) site = 1;
+        if (as[k * 2 + side].kind == DT_SITE || (varies && !site && dt_row_moves(c, k, n, side, &as[k * 2 + side]))) site = 1;
       }
     g_dt.ans[i] = as;
     g_dt.status[i] = site ? DTS_SITE : DTS_TABLE;

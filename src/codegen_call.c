@@ -1933,56 +1933,147 @@ static const char *sym_or_str_lit(const NodeTable *nt, int n) {
   return NULL;
 }
 
-static int module_defines_name(Compiler *c, int mod, const char *name, char *seen) {
+/* Returns: 0 = not defined, 1 = public, 2 = non-public, -1 = unknown/varying. */
+static int module_defines_vis(Compiler *c, int stmt, int mod, const char *name, char *seen) {
   if (mod < 0 || mod >= c->nclasses || seen[mod]) return 0;
   seen[mod] = 1;
-  if (call_target(c, -1, mod, name, 0, NULL) >= 0) return 1;
+  if (call_answers(c, -1, mod, name, 0, NULL)) {
+    int v0 = cplan_method_vis(c, stmt, mod, name, 0, NULL);
+    int v1 = cplan_method_vis(c, -1, mod, name, 0, NULL);
+    if (v0 != v1) return -1;
+    return v0 == SP_VIS_PUBLIC ? 1 : 2;
+  }
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, mod, &nmx);
   for (int i = 0; i < nmx; i++) {
     int sub = elab_mixin_module(c, &mx[i]);
-    if (sub < 0 || module_defines_name(c, sub, name, seen)) return 1;
+    if (sub < 0) return -1;
+    int r = module_defines_vis(c, stmt, sub, name, seen);
+    if (r != 0) return r;
   }
   return 0;
 }
 
-static int module_may_bring(Compiler *c, int arg, const char *name) {
+static int module_may_bring_vis(Compiler *c, int stmt, int arg, const char *name) {
   if (!name) return 1;
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, arg) != NK_ConstantReadNode) return 1;
+  if (nt_kind(nt, arg) != NK_ConstantReadNode) return -1;
   const char *mn = nt_str(nt, arg, "name");
-  if (!mn) return 1;
+  if (!mn) return -1;
   int found = -1;
   for (int k = 0; k < c->nclasses; k++) {
     if (!comp_class_is_module(c, &c->classes[k]) || !c->classes[k].name || !sp_streq(c->classes[k].name, mn)) continue;
-    if (found >= 0) return 1;
+    if (found >= 0) return -1;
     found = k;
   }
-  if (found < 0) return 1;
+  if (found < 0) return -1;
   char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
-  int res = module_defines_name(c, found, name, seen);
+  int res = module_defines_vis(c, stmt, found, name, seen);
   free(seen);
   return res;
 }
 
-static void reopen_stmt_track(Compiler *c, int stmt, const char *name,
-                              int *defined, int *pub_state, int *body_priv, int *ok) {
+typedef struct {
+  char **names;
+  signed char *vis;   /* 1 = public, 0 = non-public, -1 = unknown */
+  int n, cap;
+  int has_mixin;
+} ReopenVis;
+
+static void rvis_free(ReopenVis *rv) {
+  for (int i = 0; i < rv->n; i++) free(rv->names[i]);
+  free(rv->names);
+  free(rv->vis);
+  rv->names = NULL;
+  rv->vis = NULL;
+  rv->n = rv->cap = 0;
+}
+
+static void rvis_set(ReopenVis *rv, const char *nm, int pub) {
+  if (!nm) return;
+  for (int i = 0; i < rv->n; i++) {
+    if (sp_streq(rv->names[i], nm)) { rv->vis[i] = (signed char)pub; return; }
+  }
+  if (rv->n >= rv->cap) {
+    int ncap = rv->cap ? rv->cap * 2 : 16;
+    rv->names = sp_xrealloc(rv->names, (size_t)ncap * sizeof(rv->names[0]));
+    rv->vis = sp_xrealloc(rv->vis, (size_t)ncap * sizeof(rv->vis[0]));
+    rv->cap = ncap;
+  }
+  rv->names[rv->n] = sp_xstrdup(nm);
+  rv->vis[rv->n] = (signed char)pub;
+  rv->n++;
+}
+
+static int rvis_get(const ReopenVis *rv, const char *cls_name, const char *nm) {
+  if (!nm) return -1;
+  for (int i = 0; i < rv->n; i++)
+    if (sp_streq(rv->names[i], nm)) return rv->vis[i];
+  if (!rv->has_mixin && cls_name) {
+    int bv = core_method_vis(cls_name, nm, 1, NULL);
+    if (bv > 0) return bv == 1 ? 1 : 0;
+  }
+  return -1;
+}
+
+static int lit_scalar_node(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  return k == NK_StringNode || k == NK_IntegerNode || k == NK_FloatNode ||
+         k == NK_SymbolNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode;
+}
+
+static int reopen_call_is_harmless(Compiler *c, int ci, int stmt) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, stmt, "receiver") >= 0 || nt_ref(nt, stmt, "block") >= 0) return 0;
+  const char *m = nt_str(nt, stmt, "name");
+  if (!m) return 0;
+  int is_warn = sp_streq(m, "warn"), is_p = sp_streq(m, "p");
+  if (!is_warn && !is_p && !sp_streq(m, "puts") && !sp_streq(m, "print")) return 0;
+  if (std_stream_assigned(c, is_warn ? "$stderr" : "$stdout")) return 0;
+  if (an_user_defines_or_reads(c, m) || an_scopes_named_first(c, m) >= 0 ||
+      call_answers(c, -1, ci, m, CT_CMETHOD, NULL)) return 0;
+  int an = 0; const int *av = nt_call_args(nt, stmt, &an);
+  int need_tos = 0;
+  for (int a = 0; a < an; a++) {
+    if (!lit_scalar_node(nt, av[a])) return 0;
+    if (nt_kind(nt, av[a]) != NK_StringNode) need_tos = 1;
+  }
+  if (is_p && an > 0 && (an_user_defines_or_reads(c, "inspect") || an_scopes_named_first(c, "inspect") >= 0)) return 0;
+  if (!is_p && need_tos && (an_user_defines_or_reads(c, "to_s") || an_scopes_named_first(c, "to_s") >= 0)) return 0;
+  return 1;
+}
+
+static void reopen_stmt_track(Compiler *c, int ci, const char *cls_name, int stmt, const char *name,
+                              ReopenVis *rv, int *defined, int *pub_state, int *body_priv, int *ok) {
   const NodeTable *nt = c->nt;
   NodeKind bk = nt_kind(nt, stmt);
   if (bk == NK_DefNode) {
+    int drecv = nt_ref(nt, stmt, "receiver");
+    if (drecv >= 0) {
+      if (nt_kind(nt, drecv) != NK_SelfNode) *ok = 0;
+      return;
+    }
     const char *dn = nt_str(nt, stmt, "name");
+    rvis_set(rv, dn, !*body_priv);
     if (dn && (!name || sp_streq(dn, name))) {
-      *defined = 1;
+      *defined = 2;
       *pub_state = !*body_priv;
     }
     return;
   }
   if (bk == NK_AliasMethodNode) {
     int nn = nt_ref(nt, stmt, "new_name");
+    int on = nt_ref(nt, stmt, "old_name");
     const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
-    if (!v || !name || sp_streq(v, name)) {
-      *defined = 1;
-      *pub_state = 1;
+    const char *old = on >= 0 ? nt_str(nt, on, "value") : NULL;
+    if (!v || !old) { *ok = 0; return; }
+    int src_pub = rvis_get(rv, cls_name, old);
+    rvis_set(rv, v, src_pub);
+    if (!name || sp_streq(v, name)) {
+      if (src_pub < 0) { *ok = 0; return; }
+      *defined = 2;
+      *pub_state = src_pub;
     }
     return;
   }
@@ -1992,53 +2083,101 @@ static void reopen_stmt_track(Compiler *c, int stmt, const char *name,
     const char *m = nt_str(nt, stmt, "name");
     if (!m) { *ok = 0; return; }
     int an = 0; const int *av = nt_call_args(nt, stmt, &an);
-    if (sp_streq(m, "define_method") || sp_streq(m, "alias_method")) {
+    if (sp_streq(m, "define_method")) {
       const char *v = an >= 1 ? sym_or_str_lit(nt, av[0]) : NULL;
-      if (!v || !name || sp_streq(v, name)) {
-        *defined = 1;
-        *pub_state = sp_streq(m, "define_method") ? !*body_priv : 1;
+      if (!v) { *ok = 0; return; }
+      rvis_set(rv, v, !*body_priv);
+      if (!name || sp_streq(v, name)) {
+        *defined = 2;
+        *pub_state = !*body_priv;
+      }
+      return;
+    }
+    if (sp_streq(m, "alias_method")) {
+      const char *v = an >= 1 ? sym_or_str_lit(nt, av[0]) : NULL;
+      const char *old = an >= 2 ? sym_or_str_lit(nt, av[1]) : NULL;
+      if (!v || !old) { *ok = 0; return; }
+      int src_pub = rvis_get(rv, cls_name, old);
+      rvis_set(rv, v, src_pub);
+      if (!name || sp_streq(v, name)) {
+        if (src_pub < 0) { *ok = 0; return; }
+        *defined = 2;
+        *pub_state = src_pub;
       }
       return;
     }
     if (sp_streq(m, "include") || sp_streq(m, "prepend")) {
+      int is_prep = sp_streq(m, "prepend");
+      rv->has_mixin = 1;
+      int chosen = 0;
       for (int a = 0; a < an; a++) {
-        if (module_may_bring(c, av[a], name)) {
-          *defined = 1;
-          *pub_state = 1;
-          return;
-        }
+        int mv = module_may_bring_vis(c, stmt, av[a], name);
+        if (mv < 0) { *ok = 0; return; }
+        if (mv > 0 && !chosen) chosen = mv;
+      }
+      if (chosen > 0 && (is_prep || *defined != 2)) {
+        *defined = is_prep ? 2 : 1;
+        *pub_state = (chosen == 1);
+        if (name) rvis_set(rv, name, *pub_state);
       }
       return;
     }
     if (sp_streq(m, "attr_reader") || sp_streq(m, "attr_writer") ||
         sp_streq(m, "attr_accessor") || sp_streq(m, "attr")) {
       int rd = !sp_streq(m, "attr_writer");
-      int wr = !sp_streq(m, "attr_reader") && (!sp_streq(m, "attr") || an >= 2);
-      int nlim = sp_streq(m, "attr") && an >= 1 ? 1 : an;
+      int wr = !sp_streq(m, "attr_reader");
+      if (sp_streq(m, "attr")) {
+        if (an < 1) { *ok = 0; return; }
+        if (an == 1) wr = 0;
+        else if (nt_kind(nt, av[1]) == NK_TrueNode) wr = 1;
+        else if (nt_kind(nt, av[1]) == NK_FalseNode || nt_kind(nt, av[1]) == NK_NilNode) wr = 0;
+        else { *ok = 0; return; }
+      }
+      int nlim = sp_streq(m, "attr") ? 1 : an;
       for (int a = 0; a < nlim; a++) {
         const char *v = sym_or_str_lit(nt, av[a]);
-        if (!v || !name) { *defined = 1; *pub_state = !*body_priv; return; }
-        if (rd && sp_streq(v, name)) { *defined = 1; *pub_state = !*body_priv; return; }
+        if (!v) { *ok = 0; return; }
+        if (rd) rvis_set(rv, v, !*body_priv);
         if (wr) {
           size_t vl = strlen(v);
+          char wb[256];
+          if (vl + 2 <= sizeof(wb)) {
+            memcpy(wb, v, vl);
+            wb[vl] = '=';
+            wb[vl + 1] = '\0';
+            rvis_set(rv, wb, !*body_priv);
+          } else {
+            char *hb = sp_xmalloc(vl + 2);
+            memcpy(hb, v, vl);
+            hb[vl] = '=';
+            hb[vl + 1] = '\0';
+            rvis_set(rv, hb, !*body_priv);
+            free(hb);
+          }
+        }
+        if (!name) { *defined = 2; *pub_state = !*body_priv; continue; }
+        if (rd && sp_streq(v, name)) { *defined = 2; *pub_state = !*body_priv; }
+        else if (wr) {
+          size_t vl = strlen(v);
           if (strlen(name) == vl + 1 && !strncmp(name, v, vl) && name[vl] == '=') {
-            *defined = 1; *pub_state = !*body_priv; return;
+            *defined = 2; *pub_state = !*body_priv;
           }
         }
       }
       return;
     }
-    if (sp_streq(m, "private") || sp_streq(m, "protected") ||
-        sp_streq(m, "public") || sp_streq(m, "module_function")) {
+    if (sp_streq(m, "private") || sp_streq(m, "protected") || sp_streq(m, "public")) {
       int is_pub = sp_streq(m, "public");
       if (an == 0) {
         *body_priv = !is_pub;
         return;
       }
       if (an == 1 && nt_kind(nt, av[0]) == NK_DefNode) {
+        if (nt_ref(nt, av[0], "receiver") >= 0) { *ok = 0; return; }
         const char *dn = nt_str(nt, av[0], "name");
+        rvis_set(rv, dn, is_pub);
         if (dn && (!name || sp_streq(dn, name))) {
-          *defined = 1;
+          *defined = 2;
           *pub_state = is_pub;
         }
         return;
@@ -2046,8 +2185,10 @@ static void reopen_stmt_track(Compiler *c, int stmt, const char *name,
       for (int a = 0; a < an; a++) {
         const char *v = sym_or_str_lit(nt, av[a]);
         if (!v) { *ok = 0; return; }
+        int core_known = cls_name && core_method_vis(cls_name, v, 1, NULL) > 0;
+        rvis_set(rv, v, is_pub);
         if (name && sp_streq(v, name)) {
-          if (!*defined) { *ok = 0; return; }
+          if (!*defined && !core_known) { *ok = 0; return; }
           *pub_state = is_pub;
         }
       }
@@ -2057,9 +2198,11 @@ static void reopen_stmt_track(Compiler *c, int stmt, const char *name,
       for (int a = 0; a < an; a++) {
         const char *v = sym_or_str_lit(nt, av[a]);
         if (!v || (name && sp_streq(v, name))) { *ok = 0; return; }
+        rvis_set(rv, v, -1);
       }
       return;
     }
+    if (reopen_call_is_harmless(c, ci, stmt)) return;
     *ok = 0;
     return;
   }
@@ -2074,21 +2217,69 @@ static int const_path_is_inert(const NodeTable *nt, int n) {
   return 0;
 }
 
-static int stmt_is_inert(const NodeTable *nt, int n, int top) {
+static int vis_call_is_inert(Compiler *c, int n, int is_mod, const char *kname, const char **local_defs, int *nld) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, n, "receiver");
+  if ((recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) || nt_ref(nt, n, "block") >= 0) return 0;
+  const char *m = nt_str(nt, n, "name");
+  if (!m || !(sp_streq(m, "private") || sp_streq(m, "protected") ||
+              sp_streq(m, "public") || (is_mod && sp_streq(m, "module_function")))) return 0;
+  if (an_user_defines_or_reads(c, m) || an_scopes_named_first(c, m) >= 0) return 0;
+  int an = 0; const int *av = nt_call_args(nt, n, &an);
+  if (an == 0) return 1;
+  if (an == 1 && nt_kind(nt, av[0]) == NK_DefNode) {
+    if (nt_ref(nt, av[0], "receiver") >= 0) return 0;
+    const char *dn = nt_str(nt, av[0], "name");
+    if (dn && *nld < 64) local_defs[(*nld)++] = dn;
+    return 1;
+  }
+  for (int a = 0; a < an; a++) {
+    const char *v = sym_or_str_lit(nt, av[a]);
+    if (!v) return 0;
+    int known = 0;
+    for (int j = 0; j < *nld && !known; j++) known = sp_streq(local_defs[j], v);
+    if (!known && kname && core_method_vis(kname, v, 1, NULL) > 0) known = 1;
+    if (!known) return 0;
+  }
+  return 1;
+}
+
+static int stmt_is_inert(Compiler *c, int n, int top) {
+  const NodeTable *nt = c->nt;
   if (n < 0) return 1;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_DefNode || ext_def_in_builtins(nt, n) || own_cell_write(nt, n)) return 1;
   if (top && k == NK_LoadNode) return 1;
   if (k == NK_ClassNode || k == NK_ModuleNode) {
     if (k == NK_ClassNode && !const_path_is_inert(nt, nt_ref(nt, n, "superclass"))) return 0;
-    if (!const_path_is_inert(nt, nt_ref(nt, n, "constant_path"))) return 0;
+    int cp = nt_ref(nt, n, "constant_path");
+    if (!const_path_is_inert(nt, cp)) return 0;
+    const char *kname = (top && nt_ref(nt, n, "superclass") < 0 && cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode)
+                        ? nt_str(nt, cp, "name") : NULL;
     int body = nt_ref(nt, n, "body");
     if (body < 0) return 1;
     if (nt_kind(nt, body) != NK_StatementsNode) return 0;
-    int nb = 0;
+    int nb = 0, nld = 0;
+    const char *local_defs[64];
     const int *bs = nt_arr(nt, body, "body", &nb);
-    for (int i = 0; i < nb; i++)
-      if (!stmt_is_inert(nt, bs[i], 0)) return 0;
+    for (int i = 0; i < nb; i++) {
+      NodeKind bk = nt_kind(nt, bs[i]);
+      if (bk == NK_DefNode) {
+        int drecv = nt_ref(nt, bs[i], "receiver");
+        if (drecv < 0) {
+          const char *dn = nt_str(nt, bs[i], "name");
+          if (dn && nld < 64) local_defs[nld++] = dn;
+        } else if (nt_kind(nt, drecv) != NK_SelfNode) {
+          return 0;
+        }
+        continue;
+      }
+      if (bk == NK_CallNode) {
+        if (!vis_call_is_inert(c, bs[i], k == NK_ModuleNode, kname, local_defs, &nld)) return 0;
+        continue;
+      }
+      if (!stmt_is_inert(c, bs[i], 0)) return 0;
+    }
     return 1;
   }
   return 0;
@@ -2102,28 +2293,30 @@ static int reopened_ahead_in(Compiler *c, int ci, const char *name, const int *s
   const NodeTable *nt = c->nt;
   const char *cn = c->classes[ci].name;
   int last = -1, here = 0, defined = 0, pub_state = 0;
+  ReopenVis rv = {0};
   for (int i = 0; i < ns; i++) {
     if (nt_kind(nt, st[i]) != NK_ClassNode || ext_def_in_builtins(nt, st[i])) continue;
     int cp = nt_ref(nt, st[i], "constant_path");
     const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
     if (!kn || !sp_streq(kn, cn)) continue;
     int body = nt_ref(nt, st[i], "body"), nb = 0;
-    if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return 0;
+    if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) { rvis_free(&rv); return 0; }
     const int *bs = body >= 0 ? nt_arr(nt, body, "body", &nb) : NULL;
     int prev_def = defined, prev_pub = pub_state, body_priv = 0;
     for (int j = 0; j < nb; j++) {
       int ok = 1;
-      reopen_stmt_track(c, bs[j], name, &defined, &pub_state, &body_priv, &ok);
-      if (!ok) return 0;
+      reopen_stmt_track(c, ci, cn, bs[j], name, &rv, &defined, &pub_state, &body_priv, &ok);
+      if (!ok) { rvis_free(&rv); return 0; }
     }
     here++;
-    if (defined && (!prev_def || pub_state != prev_pub)) last = i;
+    if (defined && (defined != prev_def || pub_state != prev_pub)) last = i;
   }
+  rvis_free(&rv);
   if (!defined || last < 0 || here != all) return 0;
   /* (nothing but definitions ahead of it can ask at all) */
   int inert = 1;
   for (int i = 0; inert && i < last; i++)
-    inert = stmt_is_inert(nt, st[i], 1);
+    inert = stmt_is_inert(c, st[i], 1);
   if (inert) return 1;
   if (name && run_without_a_call(name)) return 0;
   /* the names whose calls reach one of `name`, through the defs holding it */
@@ -3314,6 +3507,19 @@ static int poly_cls_reflect_answers(Compiler *c, int id, const char *name, TyKin
   return ret == TY_POLY && g_cgp.gen_cls_answers && nt_ref(c->nt, id, "block") < 0;
 }
 
+/* Does a run-time class value's `!=` need the class-tag dispatch: a class
+   with its own `!=` (its value kept) or its own `==` (BasicObject#!= negates
+   it) answers beside the classes that compare by identity. */
+int class_ne_uses_poly_dispatch(Compiler *c, int id) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!comp_cv_arm_class(c, k) || is_builtin_reopen(c->classes[k].name)) continue;
+    if (id >= 0 && !poly_cls_value_reaches(c, id, k)) continue;
+    if (call_target(c, id, k, "!=", CT_CMETHOD, NULL) >= 0 ||
+        call_target(c, id, k, "==", CT_CMETHOD, NULL) >= 0) return 1;
+  }
+  return 0;
+}
+
 int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const int *htmp,
                                const PolyKw *kw, int tv, int tr, TyKind ret, int blk_tmp, Buf *b) {
@@ -3324,6 +3530,11 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   int ncc8 = 0;
   (void)comp_cmethod_candidates(c, name, &ncc8);
   int an; const int *argv = nt_call_args(nt, id, &an);
+  int eq_sw8 = argc == 1 && an == 1 && atmp && atmp_ty && atmp[0] > 0 &&
+               (sp_streq(name, "==") || sp_streq(name, "!=")) &&
+               !(kw && kw->kwh >= 0) &&
+               !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
+               (ret == TY_BOOL || ret == TY_POLY);
   PolyArgs pargs = { argv, argc, atmp, atmp_ty, atmp_h, kw, htmp };
   /* one arm per candidate class, however many: a binding with hundreds of
      FFI::Struct subclasses reads `klass.layout` on any of them */
@@ -3343,7 +3554,7 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     csg8 = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     nsg8 = poly_cls_sg_cands(c, id, name, argc, &pargs, csg8);
   }
-  if (nc8 == 0 && nsg8 == 0) { free(ccls8); free(cmi8); free(cexp8); free(csg8); return 0; }
+  if (nc8 == 0 && nsg8 == 0 && !eq_sw8) { free(ccls8); free(cmi8); free(cexp8); free(csg8); return 0; }
   if (wants_blk && blk_tmp < 0) blk_tmp = hoist_call_block_proc(c, id);
   int sg_kw_tmp8 = -1;
   TyKind sg_kw_ty8 = TY_POLY;
@@ -3551,7 +3762,10 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     free(ans.p);
   }
   /* A class value whose class has no own `==`/`!=`/`eql?` answers Module's
-     identity comparison, beside the classes of the program that define one. */
+     identity comparison, beside the classes of the program that define one.
+     `!=` through an own `==` and the identity fallback both go through the
+     generated class equality hook (sp_poly_eq), which passes any argument
+     type to the class's own `==` as that method binds it. */
   else if (!rdef8 && argc == an && an == 1 && atmp && atmp_ty && atmp[0] > 0 &&
            !(kw && kw->kwh >= 0) &&
            !nt_argv_has(nt, argv, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) &&
@@ -3559,71 +3773,24 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
            (ret == TY_BOOL || ret == TY_POLY)) {
     int teq = ++g_tmp;
     char ar[32]; snprintf(ar, sizeof ar, "_t%d", atmp[0]);
+    buf_puts(b, " default: {");
     Buf fb; memset(&fb, 0, sizeof fb);
     buf_printf(&fb, "({ sp_RbVal _t%d = ", teq);
     emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h ? atmp_h[0] : 0), ar, &fb);
-    buf_printf(&fb, "; %s(_t%d.tag == SP_TAG_CLASS && sp_class_eq(sp_unbox_class(_t%d), sp_unbox_class(_t%d))); })",
-               sp_streq(name, "!=") ? "!" : "", teq, tv, teq);
-    /* `x != y` where x's class defines `==` alone: BasicObject#!= negates it. */
-    int neq_n = 0, *neq_k = NULL, *neq_mi = NULL;
-    if (sp_streq(name, "!=")) {
-      neq_k = sp_xmalloc(sizeof *neq_k * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-      neq_mi = sp_xmalloc(sizeof *neq_mi * (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-      for (int k = 0; k < c->nclasses; k++) {
-        if (!comp_cv_arm_class(c, k) || !poly_cls_value_reaches(c, id, k) ||
-            is_builtin_reopen(c->classes[k].name)) continue;
-        int outer = 0;
-        for (int j = 0; j < nc8 && !outer; j++) outer = ccls8[j] == k;
-        if (outer) continue;
-        int mi = call_target(c, id, k, "==", CT_CMETHOD, NULL);
-        if (mi < 0 || mi >= c->nscopes || !c->scopes[mi].reachable ||
-            !scope_has_callable_symbol(c, mi) || c->scopes[mi].yields) continue;
-        neq_k[neq_n] = k; neq_mi[neq_n++] = mi;
-      }
+    if (sp_streq(name, "eql?")) {
+      buf_printf(&fb, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_NIL ? sp_unbox_class(_t%d).cls_id == SP_CLASS_NIL_ID "
+                     ": _t%d.tag == SP_TAG_CLASS && sp_class_eq(sp_unbox_class(_t%d), sp_unbox_class(_t%d))); })",
+                 teq, teq, tv, teq, tv, teq);
     }
-    buf_puts(b, " default: {");
-    if (neq_n) {
-      char tvn[24]; snprintf(tvn, sizeof tvn, "_t%d", tv);
-      buf_puts(b, " switch ("); emit_class_value_key(c, -1, tvn, b); buf_puts(b, ") {");
-      for (int i = 0; i < neq_n; i++) {
-        int mi = neq_mi[i];
-        Scope *ms = &c->scopes[mi];
-        buf_printf(b, " case %d: { ", neq_k[i]);
-        ViewMark mark = view_mark();
-        if (atmp_h && atmp_h[0]) ran_first_bind_read(argv[0], atmp[0]);
-        else view_bind_temp(argv[0], atmp[0]);
-        if (g_plan_check) ucall_observe(c, id, mi, neq_k[i], 0);
-        nd_callee(c, id, mi, neq_k[i], 1);
-        Buf cb; memset(&cb, 0, sizeof cb);
-        emit_cmethod_arm_call(c, id, mi, neq_k[i], NULL, blk_tmp, &cb);
-        const char *call = cb.p ? cb.p : "0";
-        TyKind mret = (TyKind)ms->ret;
-        Buf nb; memset(&nb, 0, sizeof nb);
-        if (method_is_void(ms)) buf_printf(&nb, "((void)(%s), TRUE)", call);
-        else if (mret == TY_BOOL) buf_printf(&nb, "(!%s)", call);
-        else if (mret == TY_POLY) buf_printf(&nb, "(!sp_poly_truthy(%s))", call);
-        else {
-          int qt = ++g_tmp;
-          buf_printf(&nb, "({ sp_RbVal _t%d = ", qt);
-          emit_boxed_ret_call(c, ms, call, &nb);
-          buf_printf(&nb, "; !sp_poly_truthy(_t%d); })", qt);
-        }
-        if (tr < 0) buf_printf(b, "%s;", nb.p ? nb.p : "0");
-        else if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_bool(%s);", tr, nb.p ? nb.p : "0");
-        else buf_printf(b, "_t%d = %s;", tr, nb.p ? nb.p : "0");
-        free(nb.p); free(cb.p);
-        view_unwind(mark);
-        buf_puts(b, " break; }");
-      }
-      buf_puts(b, " default: ");
+    else {
+      buf_printf(&fb, "; SP_GC_ROOT_RBVAL(_t%d); %ssp_poly_eq(_t%d, _t%d); })",
+                 teq, sp_streq(name, "!=") ? "!" : "", tv, teq);
     }
     if (tr < 0) buf_printf(b, "%s;", fb.p ? fb.p : "0");
     else if (ret == TY_POLY) buf_printf(b, "_t%d = sp_box_bool(%s);", tr, fb.p ? fb.p : "0");
     else buf_printf(b, "_t%d = %s;", tr, fb.p ? fb.p : "0");
-    if (neq_n) buf_puts(b, " break; }");
     buf_puts(b, " break; }");
     free(fb.p);
-    free(neq_k); free(neq_mi);
   }
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
            emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, blk_tmp, ret, tv, tr, b))
@@ -9750,6 +9917,9 @@ static int emit_eq_nil_arm(Compiler *c, int id, const NodeTable *nt, int recv, i
   else if (ot == TY_CLASS) {
     buf_puts(b, eq ? "sp_class_nil_p(" : "(!sp_class_nil_p("); emit_expr(c, other, b); buf_puts(b, eq ? ")" : "))");
   }
+  else if (ot == TY_SYMBOL && otr.may_nil) {
+    buf_puts(b, "(("); emit_expr(c, other, b); buf_printf(b, ") %s (sp_sym)-1)", eq ? "==" : "!=");
+  }
   else { buf_puts(b, "(("); emit_expr_for_effect(c, other, b); buf_printf(b, "), %d)", eq ? 0 : 1); }
   if (r_niltyped) buf_puts(b, ")");
   else if (a_niltyped) {
@@ -11568,6 +11738,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
   }
   if (res == TY_BIGINT && emit_bigint_arith_call(c, name, recv, argv[0], b)) return 1;
   if (is_pow_op(name) && (rt == TY_INT || (rt == TY_BIGINT && sp_streq(name, "**"))) && rr.kind == RK_BOXED) {
+    if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) return 1;
     buf_puts(b, "sp_poly_pow_recv("); emit_boxed(c, recv, b);
     buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
@@ -21023,8 +21194,8 @@ int subtree_is_plain_value(Compiler *c, int id) {
       int num = (ty_is_int_or_float(rt)) && (ty_is_int_or_float(vt));
       int ok = 0;
       /* `size`, `length` and `abs` as master's own lists of calls with
-         nothing to run take them: hash_new_capacity_pure and nn_pure_call
-         (analyze.c) */
+         nothing to run take them: hash_new_capacity_pure (analyze.c) and
+         nn_pure_call (analyze_nullable.c) */
       if (ac == 0 && (sp_streq(nm, "-@") || sp_streq(nm, "abs"))) ok = num;
       else if (ac == 0 && sp_streq(nm, "!")) ok = rt == TY_BOOL;
       else if (ac == 0 && (is_len_alias(nm)))
@@ -24974,14 +25145,16 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
 }
 
 /* The family a value's static type compares within: two of different families are eql?, equal? and === only as two
-   nils. 0 where the type tells nothing here. */
-static int nil_cmp_family(TyKind t) {
+   nils. A Symbol is one of them where its slot may hold a nil, and a nil beside such a Symbol. 0 where the type tells
+   nothing here. */
+static int nil_cmp_family(Compiler *c, int node, TyKind t) {
   if (t == TY_INT) return 1;
   if (t == TY_FLOAT) return 2;
   if (ty_is_string(t)) return 3;
   if (ty_is_array(t)) return 4;
   if (ty_is_hash(t)) return 5;
-  return 0;
+  if (t == TY_SYMBOL) return repr_of(c, node).may_nil ? 6 : 0;
+  return t == TY_NIL ? 7 : 0;
 }
 /* `x.eql?(y)`, `x.equal?(y)` and `x === y` where each may be nil and the two are held in different types (or, for
    ===, as two numbers): both nil is true */
@@ -24996,13 +25169,19 @@ static int emit_nil_compare(Compiler *c, int id, Buf *b) {
   if (argc != 1 || nt_argv_has_splat(nt, argv, argc) || cplan_targets(c, id, tg, CPT_MAX) != 0) return 0;
   int node[2] = { recv, argv[0] };
   TyKind ty[2] = { comp_recv_type(c, recv), repr_as_ty(c, argv[0]) };
+  /* (a boxed operand has its nil in its tag, and the Symbol's gets one as it is boxed) */
+  if (!same && ty[0] == TY_SYMBOL && ty[1] == TY_POLY && repr_of(c, recv).may_nil) {
+    emit_poly_cmp_ordered(c, "sp_poly_eql", recv, argv[0], b);
+    return 1;
+  }
   int fam[2];
   for (int i = 0; i < 2; i++) {
-    fam[i] = nil_cmp_family(ty[i]);
+    fam[i] = nil_cmp_family(c, node[i], ty[i]);
     if (!fam[i] || (fam[i] <= 2 && !node_may_be_nil(c, node[i]))) return 0;
   }
   int numbers = same && fam[0] <= 2 && fam[1] <= 2;
   if (fam[0] == fam[1] && !numbers) return 0;
+  if (fam[0] == 7 || (fam[1] == 7 && fam[0] != 6)) return 0;   /* (nil's own, and the other types' tests of a nil) */
   int t[2];
   t[0] = ++g_tmp;
   t[1] = ++g_tmp;
@@ -25015,15 +25194,18 @@ static int emit_nil_compare(Compiler *c, int id, Buf *b) {
     cg_pre_restore(saved);
     if (pre.p) buf_puts(b, pre.p);
     if (fam[i] <= 2) buf_printf(b, "%s _t%d = %s; ", oint_ctype(ty[i]), t[i], v.p);
+    else if (fam[i] == 7) buf_printf(b, "(void)(%s); ", v.p);
     else {
       emit_ctype(c, ty[i], b);
-      buf_printf(b, " _t%d = %s; SP_GC_ROOT(_t%d); ", t[i], v.p, t[i]);
+      buf_printf(b, " _t%d = %s; ", t[i], v.p);
+      if (fam[i] != 6) buf_printf(b, "SP_GC_ROOT(_t%d); ", t[i]);
     }
     free(pre.p);
     free(v.p);
   }
   char gone[2][32];
-  for (int i = 0; i < 2; i++) snprintf(gone[i], sizeof gone[i], fam[i] <= 2 ? "_t%d.nil" : "!_t%d", t[i]);
+  for (int i = 0; i < 2; i++)
+    snprintf(gone[i], sizeof gone[i], fam[i] <= 2 ? "_t%d.nil" : fam[i] == 6 ? "_t%d == (sp_sym)-1" : fam[i] == 7 ? "1" : "!_t%d", t[i]);
   if (numbers) {
     char val[2][32];
     for (int i = 0; i < 2; i++) snprintf(val[i], sizeof val[i], "_t%d.v", t[i]);

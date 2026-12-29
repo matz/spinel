@@ -196,6 +196,63 @@ static void emit_poly_sync_ret(Compiler *c, int id, const char *expr, int is_boo
   else emit_unbox_text(c, wr.as_ty, expr, b);
 }
 
+/* raise on a boxed Fiber (or a boxed Thread read back out of a Hash's keys):
+   raised in that thread answering nil, or forwarded to sp_Fiber_raise */
+static int emit_poly_fiber_raise(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  if (argc > 3) return 0;
+  Buf fv; memset(&fv, 0, sizeof fv);
+  int tv = ++g_tmp, tf = ++g_tmp, tr = ++g_tmp;
+  buf_puts(&fv, "({ "); emit_root_boxed_node(c, recv, tv, " ", &fv);
+  buf_printf(&fv, "sp_RbVal _t%d; if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) { (void)(", tr, tv, tv);
+  char tt[48]; snprintf(tt, sizeof tt, "((sp_thread *)_t%d.v.p)", tv);
+  emit_concurrency_raise(c, tt, argc, argv, "sp_thread", 't', "sp_Thread_raise", &fv);
+  buf_printf(&fv, "); _t%d = sp_box_nil(); } else { sp_Fiber *_t%d = sp_poly_as_fiber(_t%d, \"raise\"); "
+                  "SP_GC_ROOT(_t%d); _t%d = ", tr, tf, tv, tf, tr);
+  char ft[32]; snprintf(ft, sizeof ft, "_t%d", tf);
+  emit_concurrency_raise(c, ft, argc, argv, "sp_Fiber", 'f', "sp_Fiber_raise", &fv);
+  buf_printf(&fv, "; } _t%d; })", tr);
+  emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
+  free(fv.p);
+  return 1;
+}
+
+/* The send of Kernel's raise on a boxed receiver (cplan_send_kernel_fiber_split): the receiver held, a Thread's or a
+   Fiber's own raise where the value is one, Kernel's for every other value. One arm runs, so each emits the arguments,
+   with what they hoist ahead of it. 0 and nothing written where either arm declines. */
+static int emit_kernel_fiber_split(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (!cplan_send_kernel_fiber_split(c, id) || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) return 0;
+  Buf hb = {0}, pre[2] = {{0}, {0}}, arm[2] = {{0}, {0}};
+  Buf *saved_pre = g_pre;
+  ViewMark vmark = view_mark();
+  g_pre = &hb;
+  int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", &hb);
+  ViewMark bindings = view_bind_typed_temp(c, recv, tr, TY_POLY);
+  g_pre = &pre[0];
+  int ok = emit_poly_fiber_raise(c, id, recv, argc, argv, &arm[0]);
+  g_pre = &pre[1];
+  int sk = g_kernel_send_arm; g_kernel_send_arm = id;
+  if (ok) ok = emit_call_raise_arms(c, id, &arm[1], nt, name, recv);
+  g_kernel_send_arm = sk;
+  g_pre = saved_pre;
+  view_unwind(ok ? bindings : vmark);
+  if (ok) {
+    buf_printf(b, "({ %s", hb.p ? hb.p : "");
+    /* (an instance of a class without Kernel's function raises NoMethodError, as in emit_kernel_io_split) */
+    int lack[16], nl = cplan_kernel_lacking_classes(c, recv, name, lack, 16);
+    for (int k = 0; k < nl; k++)
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); else ",
+                 tr, tr, lack[k], name, tr);
+    /* (Kernel's does not return, so the value is the other's) */
+    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || (_t%d.cls_id != SP_BUILTIN_THREAD && _t%d.cls_id != SP_BUILTIN_FIBER)) "
+                  "{ %s (void)(%s); } %s %s; })", tr, tr, tr, pre[1].p ? pre[1].p : "", arm[1].p,
+               pre[0].p ? pre[0].p : "", arm[0].p);
+  }
+  free(hb.p);
+  for (int k = 0; k < 2; k++) { free(pre[k].p); free(arm[k].p); }
+  return ok;
+}
+
 static int emit_poly_zero_direct(Compiler *c, int id, int recv, int argc, const PolyBuiltinRow *row, Buf *b) {
   if (argc != 0 || poly_ostruct_member_call(c, id)) return 0;
   Repr wr = repr_of(c, id);
@@ -444,25 +501,9 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     free(fv.p);
     return 1;
   }
-  case PBM_FIBER_RAISE: {
-    /* raise on a boxed Fiber (or a boxed Thread read back out of a Hash's keys):
-       raised in that thread answering nil, or forwarded to sp_Fiber_raise */
-    if (argc > 3) return 0;
-    Buf fv; memset(&fv, 0, sizeof fv);
-    int tv = ++g_tmp, tf = ++g_tmp, tr = ++g_tmp;
-    buf_puts(&fv, "({ "); emit_root_boxed_node(c, recv, tv, " ", &fv);
-    buf_printf(&fv, "sp_RbVal _t%d; if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) { (void)(", tr, tv, tv);
-    char tt[48]; snprintf(tt, sizeof tt, "((sp_thread *)_t%d.v.p)", tv);
-    emit_concurrency_raise(c, tt, argc, argv, "sp_thread", 't', "sp_Thread_raise", &fv);
-    buf_printf(&fv, "); _t%d = sp_box_nil(); } else { sp_Fiber *_t%d = sp_poly_as_fiber(_t%d, \"raise\"); "
-                    "SP_GC_ROOT(_t%d); _t%d = ", tr, tf, tv, tf, tr);
-    char ft[32]; snprintf(ft, sizeof ft, "_t%d", tf);
-    emit_concurrency_raise(c, ft, argc, argv, "sp_Fiber", 'f', "sp_Fiber_raise", &fv);
-    buf_printf(&fv, "; } _t%d; })", tr);
-    emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
-    free(fv.p);
-    return 1;
-  }
+  case PBM_FIBER_RAISE:
+    if (argc <= 3 && emit_kernel_fiber_split(c, id, recv, name, argc, argv, b)) return 1;
+    return emit_poly_fiber_raise(c, id, recv, argc, argv, b);
   case PBM_FIBER_PASS: {
     /* resume / transfer on a boxed Fiber (one read out of an Array, or a local
        that was nil first). Anything else in the slot raises NoMethodError. */
@@ -5771,7 +5812,8 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   if (!(ps.ncand > 0 || poly_dispatch_name_taken(c, id, name) || ps.index || ps.pdelete ||
         ps.pdig || ps.pvalues_at || ps.pfirstn || ps.include || ps.fetch || ps.push ||
         ps.unshift || ps.pjoin || ps.ppack || ps.pred || ps.strftime || ps.intersect ||
-        ps.arr_index || ps.cover || ps.gcdlcm || ps.pmerge || ps.ctryconv || ps.strsetop_n))
+        ps.arr_index || ps.cover || ps.gcdlcm || ps.pmerge || ps.ctryconv || ps.strsetop_n ||
+        (sp_streq(name, "!=") && class_ne_uses_poly_dispatch(c, id))))
     return 0;
   PolyDispatchN D = { .stk = -1, .splat_a = -1, .takes_handle = -1, .arm_runs = -1 };
   poly_specials_n_splat(c, argv, &ps, &D.splat_a, &D.splat_last);

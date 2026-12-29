@@ -1,0 +1,6 @@
+[Enumerator::Lazy, N, Enumerator, N, M, Enumerable]
+[Enumerator, N, M, Enumerable]
+true
+true
+true
+Enumerator

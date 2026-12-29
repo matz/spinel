@@ -633,6 +633,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   checks << ["compile: --with-irb makes the binary with the interpreter and IRB",
              st.success? && err.lines.last.start_with?("xpin: built shell with the interpreter and IRB in "), err]
   FileUtils.rm_rf(dir)
+  reversed = "class ::Time; def <=>(other) = other.to_i <=> to_i; end; [Time.at(1), Time.at(2)].min.to_i"
+  out, err, st = run(binary, "Ruby", reversed, dir: away)
+  checks << ["compile: min calls a reopened Time comparison", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "2", "--irb", dir: away)

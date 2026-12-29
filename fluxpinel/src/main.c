@@ -612,6 +612,7 @@ static void fx_start_steps(void) {
   fx_host_init();
   fx_hash_init();
   fx_array_init();
+  sp_builtin_cmp_fn = fx_hook_builtin_cmp;
   fx_exc_hooks();
   fx_re_init();
   fx_global_init();

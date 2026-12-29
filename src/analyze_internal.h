@@ -197,7 +197,7 @@ int builtin_recv_owner_classes(const char *name, const char **out, int cap);
 int poly_splat_keyed(const char *name);
 int an_bi_generic_splat(Compiler *c, int id);
 int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
-int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi);
+int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi);
 int builtin_arity_violation(Compiler *c, int id, int non_nil);
 int builtin_count_refused_boxed(Compiler *c, int id);
 int io_library_count_refused(Compiler *c, int id, const struct BuiltinOp *op, const char *name);
@@ -1131,6 +1131,7 @@ int desugar_boxed_lazy_ignored_block(Compiler *c);
 int desugar_marshal_dump_to(Compiler *c);
 int desugar_scrub_bang_block(Compiler *c);
 int desugar_match_block(Compiler *c);
+void an_blockless_answer(NodeTable *nt, int id);   /* a call that lost its block no longer answers as the block form does */
 void an_blockless_arm_name(NodeTable *nt, int arm, int id);   /* a renamed call's blockless arm takes the written name */
 int an_fiber_raise_scope(Compiler *c, int si);
 int an_fiber_raise_defined(Compiler *c);
@@ -1788,6 +1789,7 @@ enum { SD_HOLD_TAIL = 1, SD_HOLD_LEAF_BLOCK = 2 };
 int sd_hold_call_operands(Compiler *c, int id, int **pre, int flags);
 int sd_hold_discarded_call(Compiler *c, int id, int **prep);
 void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc);
+const int *call_keywords_to_hash(Compiler *c, int id, int *argc);
 int sd_hold_call_all(Compiler *c, int id, int **pre);
 int sd_reject_excess_args(Compiler *c, int id, int max, const char *expected);
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n);

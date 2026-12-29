@@ -10986,8 +10986,11 @@ static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
          (sp_streq(name, "step") || sp_streq(name, "upto") || sp_streq(name, "downto"));
 }
 static int splat_recv_builtin_const(Compiler *c, int id);
-/* `File.open(*args, &b)`, b a local: the class method takes its counts with the block as without, and each count's call
-   takes the one read of b */
+/* Is a block written on the call (`m(*a) { }`, never nil as a `&b` may be)? */
+static int splat_written_block(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode;
+}
 /* `raise(*args, &b)`, `Kernel.loop(*args, &b)`, b the method's own block: a Kernel function that leaves a block unused,
    or loop or catch, takes the same counts with it as without */
 static int splat_kernel_fn_block(Compiler *c, int id, int blk) {
@@ -10998,7 +11001,10 @@ static int splat_kernel_fn_block(Compiler *c, int id, int blk) {
   if (r >= 0 && (!nt_is_const_ref_kind(nt_kind(nt, r)) || !nt_name_is(nt, r, SYM_KERNEL))) return 0;
   return str_in(nt_str(nt, id, "name"), names) && !splat_blk_other_local(c, id, blk);
 }
+/* `File.open(*args, &b)`, b a local, and `File.open(*args) { |f| ... }`: the class method takes its counts with the
+   block as without, and each count's call takes a read of b or a copy of the block */
 static int splat_class_block(Compiler *c, int id, int blk) {
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode) return splat_recv_builtin_const(c, id);
   int bx = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
   return bx >= 0 && nt_kind(c->nt, bx) == NK_LocalVariableReadNode &&
          (splat_recv_builtin_const(c, id) || splat_kernel_fn_block(c, id, blk));
@@ -18146,10 +18152,7 @@ static int sbo_own_write(Compiler *c) {
 static int sbo_splat_output(Compiler *c, int id, const char *nm, const int *argv, int argc, Scope *sc, int *stm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int may_be_empty = sp_streq(nm, "print");
-  for (int k = 0; k < argc; k++) {
-    if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
-    if (nt_kind(nt, argv[k]) != NK_SplatNode) may_be_empty = 0;
-  }
+  for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) != NK_SplatNode) may_be_empty = 0;
   char tn[64];
   snprintf(tn, sizeof tn, "__sbo_%s_a", comp_node_tag(c, id));
   int arr = nt_new_node(nt, "ArrayNode"), w = nt_new_node(nt, "LocalVariableWriteNode");
@@ -18289,10 +18292,9 @@ static int desugar_std_stream_bare_output(Compiler *c) {
     /* a putc the program names for itself (an object stored into $stdout may
        answer it) is $stdout's putc */
     int putc_own = is_putc && !an_name_maker_free(c, "putc", 0);
+    /* `puts k: 1` and `p k: 1` print the Hash */
+    if (is_puts || is_print || is_p || putc_own) argv = call_keywords_to_hash(c, id, &argc);
     if ((is_puts || is_print || putc_own) && !listed) {
-      /* `puts k: 1` prints the Hash */
-      for (int k = 0; k < argc; k++)
-        if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
       int gv = sbo_stdout_read(c, id);
       if (gv < 0) continue;
       nt_node_set_ref(nt, id, "receiver", gv);
@@ -18312,8 +18314,6 @@ static int desugar_std_stream_bare_output(Compiler *c) {
         /* every argument is evaluated before anything prints */
         int reads[16], writes[16], texts[16];
         for (int k = 0; k < argc && ok; k++) {
-          /* `p k: 1` prints the Hash */
-          if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
           /* a literal or self is used as it is, twice; anything else is
              held in a temporary, a variable too: the stream's own write
              may assign it */
@@ -18449,8 +18449,8 @@ static int desugar_std_stream_bare_output(Compiler *c) {
       int stmts = nt_new_node(nt, "StatementsNode");
       if (stmts < 0) continue;
       nt_node_set_arr(nt, stmts, "body", stm, ns);
-      /* the node keeps its id, line and file: the parentheses */
-      nt_node_reset(nt, id, "ParenthesesNode");
+      /* the node keeps its id, line and file: the parentheses (and stays the arm of a send by a run-time name) */
+      sd_reset_keeping_arm(nt, id, "ParenthesesNode", 0);
       nt_node_set_int(nt, id, "node_line", line);
       nt_node_set_int(nt, id, "node_file", file);
       nt_node_set_int(nt, id, "node_col", col);
@@ -18557,8 +18557,8 @@ static int desugar_std_stream_bare_warn(Compiler *c) {
     if (nil < 0 || stmts < 0) continue;
     int stm[3] = { w, wr, nil };
     nt_node_set_arr(nt, stmts, "body", stm, 3);
-    /* the node keeps its id, line and file: the parentheses */
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    /* the node keeps its id, line and file: the parentheses (and stays the arm of a send by a run-time name) */
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", stmts);
     comp_grow_node_arrays(c);
     int encl = c->nscope[id];
@@ -20622,6 +20622,12 @@ static int demr_finite_walk(Compiler *c, NodeTable *nt, int n, int depth) {
   if (t == TY_INT_ARRAY || t == TY_FLOAT_ARRAY || t == TY_STR_ARRAY || t == TY_POLY_ARRAY || ty_is_hash(t)) return 1;
   return t == TY_ENUMERATOR && demr_finite_enum_source_at(c, nt, n, depth + 1);
 }
+/* Does the to_a that takes the runs of call id pass arguments? */
+static int demr_runs_to_a_args(Compiler *c, int id) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, w)
+    if (nt_ref(c->nt, w, "receiver") == id && nt_ref(c->nt, w, "arguments") >= 0 && sp_streq(nt_str(c->nt, w, "name"), "to_a")) return 1;
+  return 0;
+}
 static int demr_finite_enum_source(Compiler *c, NodeTable *nt, int recv) {
   return demr_finite_enum_source_at(c, nt, recv, 0);
 }
@@ -20661,6 +20667,9 @@ static int demr_finite_enum_source_at(Compiler *c, NodeTable *nt, int recv, int 
   }
   if (!rn || src < 0 || ra >= 0) return 0;
   TyKind st = infer_type(c, src);
+  /* (only an Array has an each_index, unless the program defines one) */
+  if (sp_streq(rn, "each_index"))
+    return ty_is_array(st) || nt_kind(nt, src) == NK_ArrayNode || (st == TY_POLY && !an_user_defines_method(c, "each_index"));
   if (sp_streq(rn, "each_line") || sp_streq(rn, "each_char") || sp_streq(rn, "each_byte") ||
       sp_streq(rn, "each_codepoint") || sp_streq(rn, "each_grapheme_cluster"))
     return st == TY_STRING;
@@ -22226,10 +22235,11 @@ static int demr_desugar_enumerator(Compiler *c, NodeTable *nt, int id, const cha
       !sp_streq(nm, "to_a") && !sp_streq(nm, "entries")) {
     if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
   }
-  /* (the block forms of the run groupings over [element, index] pairs) */
+  /* (the block forms of the run groupings over [element, index] pairs or indices) */
   if (recv_is_index_enum && !recv_is_slice_enum && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode &&
       !enum_lazy_driven && (is_run_grouping(nm) || sp_streq(nm, "chunk")) &&
-      nt_ref(nt, id, "arguments") < 0 && demr_finite_enum_source(c, nt, recv)) {
+      nt_ref(nt, id, "arguments") < 0 && demr_finite_enum_source(c, nt, recv) &&
+      !(sp_streq(nt_str(nt, recv, "name"), "each_index") && demr_runs_to_a_args(c, id))) {
     if (demr_interpose_to_a(c, nt, id, 0, changed)) return 1;
   }
   if (recv_is_index_enum && enum_terminal && !enum_lazy_driven &&
@@ -31404,7 +31414,7 @@ static int splat_builtin_ctor_other_cnew(Compiler *c, const Scope *s, int id) {
   if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) return 0;
   const char *cn = nt_str(nt, r, "name");
   int l, h;
-  return cn && const_node_class_index(c, r) < 0 && builtin_cmethod_span(cn, "new", &l, &h);
+  return cn && const_node_class_index(c, r) < 0 && builtin_cmethod_span(cn, "new", 0, &l, &h);
 }
 /* A literal receiver is the builtin's own, whatever user classes share the
    method name. */
@@ -31625,7 +31635,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     int ci = cn ? const_node_class_index(c, r) : -1;
     if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
                   call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
-    if (!cn || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
+    if (!cn || !builtin_cmethod_span(cn, name, splat_written_block(nt, id), &l, &h) || h > l + 3) return 0;
     /* (no method of the name the program defines elsewhere, nor a reader of it, is asked: the constant is the builtin,
        and `def open` in some class left `File.open(*a)` its Array for the path) */
     if (lo) *lo = l;
@@ -31718,7 +31728,7 @@ static int splat_dyn_arm_range(Compiler *c, int id, const char *name, int with_b
   int l, h;
   /* (an arm split again for a builtin class the value may be, `File.open(*a)`: the class method's counts are its own,
      splat_builtin_spec_range; by an instance's method of the name its last arm handed the Array over as the path) */
-  if (splat_recv_builtin_const(c, id) && builtin_cmethod_span(const_recv_builtin_name(c, nt_ref(c->nt, id, "receiver")), name, &l, &h))
+  if (splat_recv_builtin_const(c, id) && builtin_cmethod_span(const_recv_builtin_name(c, nt_ref(c->nt, id, "receiver")), name, splat_written_block(c->nt, id), &l, &h))
     return 0;
   /* (a receiverless arm of a Kernel function that takes no block, `throw`
      or `exit` behind `send(*args, &b)`, ignores the block as CRuby does:

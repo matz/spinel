@@ -14244,6 +14244,32 @@ static int kwh_hash_copy(NodeTable *nt, int kwh) {
   free(ev);
   return hash;
 }
+/* The keywords of call id, a call that takes none, become its last argument, a Hash. The arms of a send by a run-time
+   name share their arguments, and one's puts or raise is another's method with keywords: an arm gets arguments and a
+   Hash of its own. The call's arguments, *argc of them. */
+const int *call_keywords_to_hash(Compiler *c, int id, int *argc) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *av = nt_call_args(nt, id, argc);
+  int n = *argc, en = 0;
+  if (n < 1 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode) return av;
+  if (!nt_int(nt, id, "dyn_arm", 0)) {
+    nt_node_set_type(nt, av[n - 1], "HashNode");
+    return av;
+  }
+  int base = nt->count, *own = sp_xmalloc(sizeof(int) * (size_t)n);
+  memcpy(own, av, sizeof(int) * (size_t)n);
+  int an = fwd_new_node_like(nt, id, "ArgumentsNode"), h = fwd_new_node_like(nt, own[n - 1], "HashNode");
+  const int *el = nt_arr(nt, own[n - 1], "elements", &en);
+  int *ev = sp_xmalloc(sizeof(int) * (size_t)(en + 1));
+  if (en) memcpy(ev, el, sizeof(int) * (size_t)en);
+  nt_node_set_arr(nt, h, "elements", ev, en);
+  own[n - 1] = h;
+  nt_node_set_arr(nt, an, "arguments", own, n);
+  nt_node_set_ref(nt, id, "arguments", an);
+  comp_stamp_nodes_from(c, base, id);
+  free(ev); free(own);
+  return nt_call_args(nt, id, argc);
+}
 /* Can running node n be seen: an effect, a call, which may raise (`1 / 0`), a keyword Hash that converts a `**`
    operand, or a read of a class variable or constant that may not be set? */
 static int arg_runs_seen(Compiler *c, int n) {
@@ -19010,6 +19036,7 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int
   nt_node_set_ref(nt, def, "receiver", -1);
   nt_node_set_ref(nt, def, "parameters", params);
   nt_node_set_ref(nt, def, "body", cdef_stmts(nt, call));
+  nt_node_set_int(nt, def, "send_helper", 1);
   int scope = synth_def_scope(c, -1, hn, def, run);
   SP_VEC_ENSURE(ad->dtb.v, ad->dtb.cap, ad->dtb.n + 1, 8);
   memset(&ad->dtb.v[ad->dtb.n], 0, sizeof ad->dtb.v[ad->dtb.n]);
@@ -19044,6 +19071,20 @@ static int dtb_dunder_send_defined(Compiler *c) {
         if (mi >= 0 && !send_def_just_supers(c, mi)) return 1;
       }
     }
+  }
+  return 0;
+}
+
+/* Does a module define the name again, or does the program undefine a method of it? A call the helper
+   makes, lowered after the entries over a module's versions are built and at no point of the load, takes the last of the
+   definitions and the undef as made, where the site's own arm asks which is in force. */
+static int dtb_name_unshared(Compiler *c, const char *n) {
+  int si = an_scopes_named_first(c, n);
+  if (si >= 0 && elab_name_has_undef(c, n)) return 1;
+  if (!elab_method_replaced(c, n)) return 0;
+  for (; si >= 0; si = an_scopes_named_next(c, n, si)) {
+    int k = c->scopes[si].class_id;
+    if (k >= 0 && k < c->nclasses && comp_class_is_module(c, &c->classes[k])) return 1;
   }
   return 0;
 }
@@ -19091,6 +19132,7 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
       if (k2 < 0 || k2 >= c->nclasses || is_builtin_reopen(c->classes[k2].name) || core_class_ancestors(c->classes[k2].name))
         return 0;
     }
+  for (int k = 0; k < nuse && any; k++) if (dtb_name_unshared(c, use[k])) return 0;
   const char *bcls = !any ? builtin_class_of_type(rt) : blk >= 0 ? dtb_any_cls : dtb_any_nb_cls;
   AnDesugarCaches *ad = ad_caches(c);
   int pub = sp_streq(sn, "public_send");
@@ -25631,7 +25673,7 @@ static void fwd_keywords_positional(Compiler *c, int id, TyKind rt, const char *
   NodeTable *nt = (NodeTable *)c->nt;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   if (ac == 1 && av && nt_kind(nt, av[0]) == NK_KeywordHashNode && kwh_never_empty(nt, av[0]) &&
-      !recv_may_reach_program_method(c, id, rt, name)) nt_node_set_type(nt, av[0], "HashNode");
+      !recv_may_reach_program_method(c, id, rt, name)) call_keywords_to_hash(c, id, &ac);
 }
 /* Is each argument of call id, if it has one, positional and no splat? */
 static int fwd_plain_args(const NodeTable *nt, int id) {
@@ -26321,6 +26363,11 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
   if (noblk < 0) return;
   nt_node_set_ref(nt, noblk, "block", -1);
   an_blockless_arm_name(nt, noblk, id);
+  /* (the to_a put in front of an Enumerator's walk is for the block, whose values it gathers: with none the call is the
+     Enumerator's own, and answers one over it) */
+  { int hop = nt_ref(nt, noblk, "receiver");
+    if (hop >= 0 && nt_kind(nt, hop) == NK_CallNode && nt_str(nt, hop, "enum_hop"))
+      nt_node_set_ref(nt, noblk, "receiver", nt_ref(nt, hop, "receiver")); }
   /* (the blockless call's receiver is a copy of the call's: the classes it may be are that one's, which the
      missing-method split asks. With none, the copy was any class's, the split left the call whole, and a
      wrapper in a wrapper reached the builtin's count(v) where its method_missing was due) */
@@ -27289,13 +27336,8 @@ int desugar_raise_own_exception(Compiler *c) {
        `raise "m", k: v` is `raise "m", {k: v}`, a String as the class) */
     int kwpos = kw && npos <= 2 && raise_kw_all_pairs(nt, av[ac - 1]) && !raise_kw_cause_only(nt, av[ac - 1]);
     if (kwpos && !own) {
-      int kh = av[ac - 1], kn = 0;
-      const int *ke = nt_arr(nt, kh, "elements", &kn);
-      int *kc = kn > 0 ? sp_xmalloc(sizeof(int) * kn) : NULL;
-      for (int j = 0; j < kn; j++) kc[j] = ke[j];
-      nt_node_reset(nt, kh, "HashNode");
-      nt_node_set_arr(nt, kh, "elements", kc, kn);
-      free(kc);
+      av = call_keywords_to_hash(c, id, &ac);
+      args = nt_ref(nt, id, "arguments");
       kw = 0; npos++;
     }
     if (npos == 3) {
@@ -28662,10 +28704,7 @@ static int fwd_drop_nil_block_arg(Compiler *c, NodeTable *nt, int id, int ex) {
         (sp_streq(nt_str(nt, id, "name"), "catch") && cplan_bare_kernel(c, id))))
     return 0;
   nt_node_set_ref(nt, id, "block", -1);
-  if (nt_int(nt, id, "enum_self_result", -1) >= 0)
-    nt_node_set_int(nt, id, "enum_self_result", -1);
-  /* (nor is its answer the nil past a block, `Enumerator.product(a, &nil)`) */
-  if (nt_int(nt, id, "foreach_nil_result", 0)) nt_node_set_int(nt, id, "foreach_nil_result", 0);
+  an_blockless_answer(nt, id);
   int hop = nt_ref(nt, id, "receiver");
   if (fwd_is_enum_to_a_hop(c, nt, hop))
     nt_node_set_ref(nt, id, "receiver", nt_ref(nt, hop, "receiver"));
@@ -28975,7 +29014,7 @@ static int fwd_build_and_attach_block(Compiler *c, NodeTable *nt, int id, int n0
                                       int fill_nilable, int blk_nilable, int fill_test,
                                       const char *cmp_safe_recv, int *ahead, int nahead) {
   int rest_fwd = anon && hash_two_value_iter(name) && (ty_is_array(rt) || rt == TY_POLY) && !wrap_pair;
-  int hop_rest = !rest_fwd && !wrap_pair && !anon && arity == 1 && recv >= 0 && enum_pair_spread_iter(name) &&
+  int hop_rest = !rest_fwd && !wrap_pair && arity == 1 && recv >= 0 && enum_pair_spread_iter(name) &&
                  nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_hop") &&
                  sp_streq(nt_str(nt, recv, "name"), "to_a") && !enum_pair_source_call(nt, recv);
   if (hop_rest) rest_fwd = 1;
@@ -43929,6 +43968,12 @@ int desugar_match_block(Compiler *c) {
   free(calls);
   return changed;
 }
+/* Call id has lost its block: what it answers past one, its receiver or a nil (`Enumerator.product(a, &nil)`), is not
+   its answer now. */
+void an_blockless_answer(NodeTable *nt, int id) {
+  if (nt_int(nt, id, "enum_self_result", -1) >= 0) nt_node_set_int(nt, id, "enum_self_result", -1);
+  if (nt_int(nt, id, "foreach_nil_result", 0)) nt_node_set_int(nt, id, "foreach_nil_result", 0);
+}
 /* The blockless arm `arm` made of call id, which had a block: a name the
    block form was renamed to (find_all to select, each_entry to each) goes
    back to the one written, whose blockless Enumerator says it. */
@@ -43937,8 +43982,7 @@ void an_blockless_arm_name(NodeTable *nt, int arm, int id) {
   const EnumNameAlias *a = nt_int(nt, id, "enum_name_alias", 0) ? ena_find(w) : NULL;   /* (written as an alias's) */
   if (a) w = a->od;
   if (w && arm >= 0) nt_node_set_str(nt, arm, "name", w);
-  if (arm >= 0 && nt_int(nt, arm, "enum_self_result", -1) >= 0)
-    nt_node_set_int(nt, arm, "enum_self_result", -1);
+  if (arm >= 0) an_blockless_answer(nt, arm);
 }
 /* Is call id's block `&block`, the enclosing method's own block parameter
    (nil where the method's caller gave none)? */
@@ -46851,8 +46895,10 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     }
     int recv_read = s.recv;
     int generic = id;
-    /* A dynamic send's arms share one receiver node; clone it so mutating arms stay isolated. */
-    if (nt_int(nt, id, "dyn_arm", 0) && s.recv >= 0) {
+    /* A dynamic send's arms share one receiver node; clone it so mutating arms stay isolated. One whose evaluation acts
+       stays the send's own node, which the emitter runs once and holds for the arms (emit_dsend_hold_recv): a copy of it
+       would run again */
+    if (nt_int(nt, id, "dyn_arm", 0) && s.recv >= 0 && !subtree_has_side_effect(c, s.recv)) {
       int rbase = nt->count;
       int rc = nt_clone_subtree(nt, s.recv);
       if (rc < 0) continue;
@@ -69377,6 +69423,9 @@ int desugar_missing_method_calls(Compiler *c) {
        level, which a bare call in a blank slate's method does not reach by Object's chain, so a class below
        BasicObject took it to its method_missing) */
     if (s.r < 0 && strncmp(s.nm, "__enum_", 7) == 0) continue;
+    /* (nor is an arm's call pinned to its version: the arm runs that method, also a top-level one, which no lookup on
+       the class's chain finds, whatever the class undefines or hands to method_missing later) */
+    if (cplan_pin_scope(c, id) >= 0 && !nt_int(nt, id, "bam_cls_pins", 0)) continue;
     /* (nor a helper such a copy calls on its self, take_while's `__take_while_enum`) */
     if (strncmp(s.nm, "__", 2) == 0 && nt_int(nt, id, "enum_in_copy", -1) >= 0 && builtin_enum_name_index(s.nm) >= 0) continue;
     /* (no method_missing of the program's: only a String call that an undef

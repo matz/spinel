@@ -23041,7 +23041,7 @@ static int lr_walk_versions(Compiler *c, LoadRecord *r, int k) {
     r->walks_hgen = r->hgen;
     int builtin = 0;
     for (int i = 0; i < c->nclasses; i++) {
-      int n = 0;
+      int n = 0, core = 0;
       for (int a = i, d = 0; a >= 0 && n < 2 && d < c->nclasses; a = c->classes[a].parent, d++) {
         ElabVersion v[2];
         int nv = elab_history_versions(c, a, 0, "each", v, 2);
@@ -23049,7 +23049,16 @@ static int lr_walk_versions(Compiler *c, LoadRecord *r, int k) {
         builtin |= a == i && nv && is_builtin_reopen(c->classes[a].name);
       }
       if (n < 2) continue;
-      if (comp_enum_reaches(c, i)) r->walks[0] = 1;
+      /* (a builtin below Object has its Enumerable with no include of the program's, which comp_enum_reaches reads) */
+      for (int a = i, d = 0; a >= 0 && !core && d < c->nclasses; a = c->classes[a].parent, d++) {
+        const char *an = c->classes[a].name;
+        core = an && !sp_streq(an, "Object") && !sp_streq(an, "BasicObject") && (c->classes[a].core_slot >= 0 || is_builtin_reopen(an));
+      }
+      int reached = comp_enum_reaches(c, i);
+      if (reached) r->walks[0] = 1;
+      /* (no method of Enumerable's walks an object of a class it does not reach: marked all the same, a class with two
+         defs of #each and no Enumerable gave every walk of an ancestor's helper a window, and each round its run points) */
+      if (!reached && !core) continue;
       for (int a = i, d = 0; a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++) r->walks[a + 1] = 1;
     }
     if (builtin) r->walks[0] = 0;
@@ -23089,6 +23098,29 @@ static int lr_enum_walk_window(Compiler *c, LoadRecord *r, int id, ElabWindow *w
   w->post = r->post;
   return 1;
 }
+/* The window of call id in the helper several sends share (dtb_helper, analyze_desugar.c), which a pass made at no point
+   the record holds: from the first of its sends' windows on. 0 for a call that stands in none. */
+static int lr_send_helper_window(Compiler *c, LoadRecord *r, const int *par, int np, int id, ElabWindow *w) {
+  int a = id, from = -1;
+  while (a >= 0 && a < np && nt_kind(c->nt, a) != NK_DefNode) a = par[a];
+  if (a < 0 || a >= np || !nt_int(c->nt, a, "send_helper", 0)) return 0;
+  static int within;   /* (a helper whose own arms send through a helper: from the load's start) */
+  const char *hn = nt_str(c->nt, a, "name");
+  if (within) from = 0;
+  for (int s = hn && !within ? an_calls_named_first(c, hn) : -1; s >= 0 && from; s = an_calls_named_next(s)) {
+    ElabWindow sw;
+    within = 1;
+    int known = elab_call_window(c, s, &sw) == ELAB_YES && sw.from.region == 0;
+    within = 0;
+    if (known && sw.never) continue;
+    if (!known) from = 0;
+    else if (from < 0 || sw.from.seq < from) from = sw.from.seq;
+  }
+  w->from = (LoadPoint){ 0, from < 0 ? 0 : from };
+  w->to = (LoadPoint){ 0, r->rend[0] };
+  w->post = r->post;
+  return 1;
+}
 int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
   int np;
@@ -23105,6 +23137,7 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   }
   LoadPoint p = elab_point_of(c, a), end;
   if (r->recorded && (p.region < 0 || nt_int(c->nt, id, "enum_in_copy", -1) >= 0) && lr_enum_walk_window(c, r, id, w)) return ELAB_YES;
+  if (r->recorded && p.region < 0 && lr_send_helper_window(c, r, par, np, id, w)) return ELAB_YES;
   if (!r->recorded || p.region < 0) return ELAB_UNKNOWN;
   lr_run_points(c);
   w->from = p;
@@ -23835,6 +23868,14 @@ static int lr_live_from(Compiler *c, int cls, int sg, int region) {
   int inst = b.seq + (b.region >= 0 && class_def_record(c->nt, d) >= 0 && elab_point_of(c, d).seq == b.seq && !lr_class_hook(c, "inherited", 1));
   return b.region != region ? -1 : sg ? b.seq : r->rinst[cls + 1] < inst ? inst : r->rinst[cls + 1];
 }
+/* See analyze.h. */
+int elab_version_before_objects(Compiler *c, int cls, const char *name, const LrDef *v) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || r->nregion != 1 || cls < 0 || v->may || v->body) return 0;
+  LoadPoint p = { 0, lr_live_from(c, cls, 0, 0) };
+  const LrDef *d = NULL;
+  return p.seq >= 0 && elab_method_at(c, cls, name, 0, p, &d) == ELAB_YES && d == v && elab_chain_settled(c, cls, 0, name, p);
+}
 int elab_class_live_at(Compiler *c, int cls, int sg, LoadPoint p) {
   LoadRecord *r = elab_fresh(c);
   return !r->recorded || p.region < 0 || p.seq >= lr_live_from(c, cls, sg, p.region);
@@ -23974,11 +24015,9 @@ int elab_cside_undef_at(Compiler *c, int id, int cls, const char *name) {
   if (!lr_side_may_undef(c, cls, name)) return ELAB_UNDEF_NONE;
   return id >= 0 && !lr_body_words(c, c->lrec, name) && lr_undef_before_call(c, id, cls, name) ? ELAB_UNDEF_RAN : ELAB_UNDEF_MAY;
 }
-/* See analyze.h. */
-int elab_instance_has(Compiler *c, int cls, const char *name) {
-  LoadRecord *r = c->lrec;
-  if (!r || !r->recorded || cls < 0) return 0;
-  int unsure = 0, from = lr_live_from(c, cls, 0, 0);
+/* The first statement of the load an instance of cls may exist at */
+static int lr_instance_from(Compiler *c, LoadRecord *r, int cls) {
+  int from = lr_live_from(c, cls, 0, 0);
   const LrClass *kc = lr_class(r, cls);
   int head = kc && kc->nopen ? kc->open[0].node : -1;
   /* (from the header, where a class only the run knows is made an instance of: no instance is made in the declarations
@@ -23989,8 +24028,27 @@ int elab_instance_has(Compiler *c, int cls, const char *name) {
     const int *st = bn >= 0 ? nt_arr(c->nt, bn, "body", &n) : NULL;
     for (int i = 0; i < n && lr_plain_decl(c, cls, st[i]) && elab_point_of(c, st[i]).region == 0; i++) from = elab_point_of(c, st[i]).seq + 1;
   }
-  if (from >= r->rend[0]) from = r->rend[0] - 1;
+  return from >= r->rend[0] ? r->rend[0] - 1 : from;
+}
+/* See analyze.h. */
+int elab_instance_has(Compiler *c, int cls, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || cls < 0) return 0;
+  int unsure = 0, from = lr_instance_from(c, r, cls);
   return from >= 0 && lr_search_found(c, cls, 0, name, -1, (LoadPoint){ 0, from, -1 }, 0, 0, NULL, 0, &unsure, 0) == ELAB_YES && !unsure;
+}
+/* See analyze.h. */
+int elab_instance_settled(Compiler *c, int cls, const char *name, int has) {
+  LoadRecord *r = elab_fresh(c);
+  if (!r->recorded || cls < 0) return 0;
+  lr_run_points(c);
+  const LrDef *d = NULL;
+  int from = lr_instance_from(c, r, cls);
+  if (from < 0) return 0;
+  ElabWindow w = { { 0, from, -1 }, { 0, r->rend[0], -1 }, 0, 0, 0 };
+  if (lr_span(c, cls, name, 0, &w, &d, 1, NULL, 0) != 1) return 0;
+  int there = d && d->kind != LR_UNDEF && d->kind != LR_REMOVE;
+  return there == !!has && (!there || elab_method_vis_over(c, cls, name, &w) != -1);
 }
 int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out, int cap) {
   LoadRecord *r = elab_fresh(c);
@@ -32887,7 +32945,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   LoadRecord *r = c->lrec;
   const LrDef *d = NULL;
   int feat = v->vis;   /* the feature hook's event (lr_mix_event): spliced, or left alone */
-  if (feat && (v->cls < 0 || v->mod < 0)) return 0;
+  if (feat && ((v->cls < 0 && v->cls != LR_MAIN) || v->mod < 0)) return 0;
   if (v->cls == LR_UNKNOWN_CLASS && v->mod >= 0 && v->mod < c->nclasses) {
     /* Explicit-receiver mixin on an autoloaded receiver not yet walked:
        dispatch `M.__send__(:hook, Recv)` when M's hook is live at p. */
@@ -32963,8 +33021,11 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   int body_site = dm ? (frame >= 0 && dm->recv < 0 &&
                         (nt_kind(nt, frame) == NK_ClassNode || nt_kind(nt, frame) == NK_ModuleNode || lr_frame_builder(nt, frame)))
                      : lr_mixin_body_site(nt, node, frame);
-  int body_splice = !is_main && (is_sclass || body_site);
-  if (body_splice && !is_builder && !is_sclass) {
+  /* (a top-level `extend M`: extend_object's body runs in its place, main its base) */
+  int main_splice = main_ext && feat;
+  int body_splice = main_splice || (!is_main && (is_sclass || body_site));
+  if (main_splice) body_cls_node = lr_made(nt, node, "SelfNode");
+  else if (body_splice && !is_builder && !is_sclass) {
     body_cls_node = class_def_path(nt, frame);
     if (body_cls_node < 0 || !nt_is_const_ref_kind(nt_kind(nt, body_cls_node))) {
       if (feat && hb >= 0 && param && !is_main) lr_feat_scan_unproven_deps(r, nt, hb, v->cls, node, param);

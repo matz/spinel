@@ -1,0 +1,26 @@
+word k 3
+rest k {arg: 3}
+wrong number of arguments (given 2, expected 1)
+only 4
+k
+{arg: 3}
+"k"
+{arg: 3}
+{arg: 3}
+{arg: 3}
+TypeError
+"word in 5\nin\n{arg: 5}\n"
+zip
+3
+3
+3
+k
+3
+k3
+"k"
+3
+x3
+zip
+E:x
+E:x
+y

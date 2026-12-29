@@ -5755,7 +5755,10 @@ static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, 
   int tcid = pk;
   int is_mod = tcid >= 0 ? comp_class_is_module(c, &c->classes[tcid]) : is_builtin_module_name(cn);
   int mod_id = is_mod ? (tcid >= 0 ? tcid : elab_module_named(c, cn)) : -1;
-  if (tcid >= 0 && (cid == tcid || is_descendant(c, cid, tcid))) {
+  if (tcid >= 0 && (cid == tcid || is_descendant(c, cid, tcid) ||
+                    /* (a Lazy is an Enumerator, which is no parent of it in the class table) */
+                    (reopened_builtin_chain_id(c, tcid) == builtin_class_id("Enumerator") &&
+                     nested_enumerator_class_super(c, class_chain_root(c, cid))))) {
     emit_obj_live(c, pt, t, b);
     return 1;
   }

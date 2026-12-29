@@ -15,6 +15,7 @@ wrong number of arguments (given 9, expected 1)
 wrong number of arguments (given 9, expected 1..2)
 wrong number of arguments (given 9, expected 1)
 wrong number of arguments (given 10, expected 1..2)
+wrong number of arguments (given 16, expected 1..2)
 wrong number of arguments (given 9, expected 0..1)
 [:include?, 9]
 [:fetch, 10]

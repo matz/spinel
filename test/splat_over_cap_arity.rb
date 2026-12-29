@@ -38,6 +38,7 @@ try { str.index(*many) }
 try { (1..3).include?(*many) }
 # fixed arguments count too, and a block may move the counts
 try { ary.fetch(0, *many) }
+try { ary.fetch(0, 0, 0, 0, 0, 0, 0, *many) }
 try { ary.count(*many) { true } }
 o = Own.new
 p o.include?(*many), o.fetch(0, *many), o.count(*many(20)), o[*many], o.delete(*many)

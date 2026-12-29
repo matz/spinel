@@ -44232,7 +44232,7 @@ static int spl_time_new_one_list(Compiler *c, int id) {
   comp_stamp_nodes_from(c, base, id);
   return 1;
 }
-/* `ary.fetch(*list)` given over - 1 arguments and more, of a receiver typed t whose builtin takes fewer: CRuby's
+/* `ary.fetch(0, *list)` with a list of `over` elements or more, on a receiver typed t whose builtin takes fewer: CRuby's
    ArgumentError for its counts, as the arguments of the raise; -1 for a method of any count, which would need the call
    itself. */
 static int spl_over_cap_arity(Compiler *c, int id, TyKind t, int over) {
@@ -44241,11 +44241,11 @@ static int spl_over_cap_arity(Compiler *c, int id, TyKind t, int over) {
   const char *cls = ty_is_array(t) || ty_is_obj_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : ty_is_string(t) ? "String"
                   : t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE ? "Range" : NULL;
   int lo = 0, hi = 0, an = 0; const char *lo_exp = NULL, *hi_exp = NULL;
+  const int *av = nt_call_args(nt, id, &an);   /* (the splat, and the fixed arguments, which count too) */
   if (!cls || !(nt_ref(nt, id, "block") >= 0 ? builtin_class_arity_spec_blk(cls, nm, &lo, &hi, &lo_exp, &hi_exp)
                                              : builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp)) ||
-      hi >= over || !hi_exp) return -1;
+      hi >= over + an - 1 || !hi_exp) return -1;
   int list = nt_new_node(nt, "ArrayNode");
-  const int *av = nt_call_args(nt, id, &an);
   nt_node_set_arr(nt, list, "elements", av, an);
   int size = spl_call(nt, list, "size", NULL, 0, -1);
   nt_mark_builtin_call(nt, size);

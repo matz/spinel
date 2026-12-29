@@ -28050,7 +28050,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     int ci = cn ? const_node_class_index(c, r) : -1;
     if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
                   call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
-    if (!cn || !builtin_cmethod_span(cn, name, splat_written_block(nt, id), &l, &h) || h > l + 3) return 0;
+    /* (Process.exit, exit! and abort are Kernel's functions, whose counts no class method's row holds) */
+    int kfn_too = cn && sp_streq(cn, "Process") && (is_exit_name(name) || sp_streq(name, "abort")) && kernel_fn_few_counts(name, &l, &h);
+    if (!cn || (!kfn_too && !builtin_cmethod_span(cn, name, splat_written_block(nt, id), &l, &h)) || h > l + 3) return 0;
     /* (no method of the name the program defines elsewhere, nor a reader of it, is asked: the constant is the builtin,
        and `def open` in some class left `File.open(*a)` its Array for the path) */
     if (lo) *lo = l;

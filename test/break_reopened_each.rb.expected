@@ -1,0 +1,11 @@
+2
+4
+Range
+[false, false, true, 2, false, 1, [1], [1, 2, 3], nil, false]
+[[1, 1], [2, 1], [2, 2]]
+42
+84
+Symbol
+[true, true, true, 42, false, 1, [42], [42], 1, true]
+[[42, 42], [43, 42], [43, 43]]
+[1]

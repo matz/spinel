@@ -50,9 +50,12 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   ok(base.include?("cg_gc_root                1"), "counts SP_GC_ROOT inside string literals, ignores comments")
   ok(base.include?("cg_sp_str_to              1"), "counts SP_STR_TO inside string literals")
   ok(base.include?("cg_globals                2"), "counts g_* macros and externs in codegen_internal.h")
+  %w[cg_repr_as_ty cg_view_push cg_view_bind].each do |rk|
+    ok(!base.match?(/^#{rk}\b/), "--update omits report-only indicator #{rk} from baseline")
+  end
 
   out, err, st = run_kpi("--root", dir)
-  ok(st.success? && out.include?("pass"), "passes when all KPIs match baseline (#{err})")
+  ok(st.success? && out.include?("pass (17 KPIs within ceiling, 3 report-only)"), "passes when all gated KPIs match baseline (#{err})")
 
   # Regress cg_comp_ntype by adding one more call
   File.binwrite(File.join(dir, "src/codegen_sample.c"),
@@ -129,10 +132,58 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   C
   out, err, st = run_kpi("--root", dir, "--report")
   ok(!st.success?, "type reads and node edits exceed zero ceilings")
-  {cg_settled: 1, cg_repr_as_ty: 9, cg_node_mut: 23, cg_node_create: 6}.each do |key, count|
+  {cg_settled: 1, cg_node_mut: 23, cg_node_create: 6}.each do |key, count|
     ok(err.include?("#{key}: #{count} > ceiling 0") && out.match?(/^#{key}\s+#{count}\s+0\s+\+#{count}\s+codegen_sample.c:#{count}$/),
        "reports #{key} separately with its file count")
   end
+  ok(!err.include?("cg_repr_as_ty") && out.match?(/^cg_repr_as_ty\s+9\s+report\s+-\s+codegen_sample.c:9$/),
+     "reports cg_repr_as_ty as report-only without failing")
+
+  # Report-only indicators (cg_repr_as_ty, cg_view_push, cg_view_bind) never
+  # fail default check or --report, even when their counts grow or when a
+  # legacy baseline file still carries numeric entries for them.
+  File.binwrite(File.join(dir, "src/codegen_sample.c"), <<~'C')
+    void f(void) {
+      TyKind t = repr_as_ty(c, x);
+      view_push(c, x, t);
+      view_push_val(c, y, t);
+      view_bind(c, x, "v");
+    }
+  C
+  out, err, st = run_kpi("--root", dir)
+  ok(st.success? && !err.include?("FAIL") && !err.match?(/cg_(?:repr_as_ty|view_push|view_bind)/),
+     "report-only indicators do not fail default check (#{err})")
+  out, err, st = run_kpi("--root", dir, "--report")
+  ok(st.success? && err.empty?, "report-only indicators do not fail --report (#{err})")
+  {cg_repr_as_ty: 1, cg_view_push: 2, cg_view_bind: 1}.each do |key, count|
+    ok(out.match?(/^#{key}\s+#{count}\s+report\s+-\s+codegen_sample.c:#{count}$/),
+       "--report shows #{key} count #{count} as report-only")
+  end
+  saved_base = File.binread(File.join(dir, "tools/arch_kpi.baseline"))
+  File.binwrite(File.join(dir, "tools/arch_kpi.baseline"),
+                saved_base + "cg_repr_as_ty 0\ncg_view_push 0\ncg_view_bind 99\n")
+  _, err, st = run_kpi("--root", dir)
+  ok(st.success? && !err.include?("FAIL") && !err.match?(/cg_(?:repr_as_ty|view_push|view_bind)/),
+     "legacy baseline entries for report-only KPIs neither fail nor warn (#{err})")
+  out, err, st = run_kpi("--root", dir, "--report")
+  ok(st.success? && err.empty? &&
+     out.match?(/^cg_repr_as_ty\s+1\s+report\s+-\s+codegen_sample.c:1$/) &&
+     out.match?(/^cg_view_push\s+2\s+report\s+-\s+codegen_sample.c:2$/) &&
+     out.match?(/^cg_view_bind\s+1\s+report\s+-\s+codegen_sample.c:1$/),
+     "--report ignores legacy baseline entries for report-only KPIs (#{err})")
+  File.binwrite(File.join(dir, "tools/arch_kpi.baseline"), saved_base + "cg_settled report\n")
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("invalid baseline line"), "non-integer baseline value aborts cleanly (#{err})")
+  File.binwrite(File.join(dir, "tools/arch_kpi.baseline"), saved_base + "cg_settled -1\n")
+  _, err, st = run_kpi("--root", dir)
+  ok(!st.success? && err.include?("invalid baseline line"), "negative baseline value aborts cleanly (#{err})")
+  File.binwrite(File.join(dir, "tools/arch_kpi.baseline"), saved_base.sub(/^cg_settled\b.*\n/, ""))
+  out, err, st = run_kpi("--root", dir, "--report")
+  ok(!st.success? && err.include?("cg_settled: missing") && out.match?(/^cg_settled\s+0\s+missing\s+-/),
+     "--report labels missing gated baseline as missing (#{err})")
+  File.binwrite(File.join(dir, "tools/arch_kpi.baseline"), saved_base)
+  _, err, st = run_kpi("--root", dir, "--update", "--report")
+  ok(!st.success? && err.include?("cannot be combined with --report"), "--update --report aborts cleanly (#{err})")
 
   # Each retired String helper must independently trip the zero ceiling.
   %w[emit_ctype_h emit_unbox_text_h emit_coerce_text_h].each do |helper|
@@ -152,12 +203,13 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
 
   # Verify git --staged and --rev modes
   system("git", "-C", dir, "init", "-q") or raise "git init failed"
-  system("git", "-C", dir, "config", "user.email", "test@example.com")
-  system("git", "-C", dir, "config", "user.name", "Test")
-  system("git", "-C", dir, "add", ".")
+  system("git", "-C", dir, "config", "user.email", "test@example.com") or raise "git config email failed"
+  system("git", "-C", dir, "config", "user.name", "Test") or raise "git config name failed"
+  system("git", "-C", dir, "config", "commit.gpgsign", "false") or raise "git config gpgsign failed"
+  system("git", "-C", dir, "add", ".") or raise "git add failed"
   _, err, st = run_kpi("--root", dir, "--staged")
   ok(st.success?, "--staged mode passes (#{err})")
-  system("git", "-C", dir, "commit", "-q", "-m", "init")
+  system("git", "-C", dir, "-c", "commit.gpgsign=false", "commit", "-q", "--no-gpg-sign", "-m", "init") or raise "git commit failed"
   _, err, st = run_kpi("--root", dir, "--rev", "HEAD")
   ok(st.success?, "--rev HEAD mode passes (#{err})")
   # Verify C backslash-newline line splicing and function-size edge cases
@@ -180,11 +232,33 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
                 "static int\n" \
                 "split_big(int a)\n" \
                 "{\n" + ("  a++;\n" * 1000) + "}\n")
+  File.binwrite(File.join(dir, "src/other.h"), "#define g_ignored 1\n")
+  File.binwrite(File.join(dir, "src/other.c"),
+                "static int\nother_big(int a)\n{\n" + ("  a++;\n" * 1000) + "}\n")
   out, err, st = run_kpi("--root", dir, "--update")
-  ok(st.success?, "--update handles spliced tokens and split signatures (#{err})")
+  ok(st.success?, "--update handles spliced tokens, split signatures, and non-codegen files (#{err})")
   base2 = File.binread(File.join(dir, "tools/arch_kpi.baseline"))
   ok(base2.include?("cg_comp_ntype             1"), "detects spliced call and ignores spliced comment/string")
-  ok(base2.include?("src_big_funcs             1"), "counts split-signature big function and excludes exact 1000-line body")
+  ok(base2.include?("cg_globals                2"), "ignores unused headers like src/other.h")
+  ok(base2.include?("src_big_funcs             2"), "counts split-signature big functions across codegen and non-codegen .c files")
+  system("git", "-C", dir, "add", ".") or raise "git add failed"
+  _, err, st = run_kpi("--root", dir, "--staged")
+  ok(st.success? && err.empty?, "--staged mode matches exact baseline with unused headers and non-codegen .c files (#{err})")
+  out, err, st = run_kpi("--root", dir, "--staged", "--report")
+  ok(st.success? && err.empty? &&
+     out.match?(/^cg_comp_ntype\s+1\s+1\s+0\s+codegen_splice\.c:1$/) &&
+     out.match?(/^cg_globals\s+2\s+2\s+0\s+codegen_internal\.h:2$/) &&
+     out.match?(/^src_big_funcs\s+2\s+2\s+0\s+/),
+     "--staged --report reports exact counts across codegen and non-codegen files (#{err})")
+  system("git", "-C", dir, "-c", "commit.gpgsign=false", "commit", "-q", "--no-gpg-sign", "-m", "other files") or raise "git commit failed"
+  _, err, st = run_kpi("--root", dir, "--rev", "HEAD")
+  ok(st.success? && err.empty?, "--rev HEAD mode matches exact baseline with unused headers and non-codegen .c files (#{err})")
+  out, err, st = run_kpi("--root", dir, "--rev", "HEAD", "--report")
+  ok(st.success? && err.empty? &&
+     out.match?(/^cg_comp_ntype\s+1\s+1\s+0\s+codegen_splice\.c:1$/) &&
+     out.match?(/^cg_globals\s+2\s+2\s+0\s+codegen_internal\.h:2$/) &&
+     out.match?(/^src_big_funcs\s+2\s+2\s+0\s+/),
+     "--rev HEAD --report reports exact counts across codegen and non-codegen files (#{err})")
 end
 
 exit($failed ? 1 : 0)

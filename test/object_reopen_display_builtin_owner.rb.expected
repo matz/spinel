@@ -1,0 +1,19 @@
+LOUD
+loud
+#<struct S y=1>
+#<data D x=1>
+#<struct Sub y=2>
+#<struct S y=1>
+#<data D x=1>
+#<Err: m>
+m
+d
+i
+[#<Err: a>, #<struct S y=3>]
+LOUD
+loud
+loud
+[LOUD]
+main
+main
+main

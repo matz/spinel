@@ -1489,8 +1489,9 @@ int cplan_yielding_initializers(Compiler *c, int *out, int cap);
 int cplan_new_arm_class(Compiler *c, int recv, int ci);
 /* Every initialize a builtin `new` of class ci may run, wherever it runs:
    the table's method, then each other version of it the record holds (a
-   replaced one, in the history of the class that defines it) that an
-   instance of ci may meet, into out[0..cap). How many: 0 where ci has none
+   replaced one, in the history of the class that defines it, or one of a
+   class above, before that class had its own) that an instance of ci may
+   meet, into out[0..cap). How many: 0 where ci has none
    of the program's. *whole says whether that is every one: it is 0 where
    the record cannot list the versions, a met version is a removal, an
    undef or one the record does not map to a method, or past cap, and
@@ -1959,6 +1960,10 @@ int exc_user_method_name(Compiler *c, int id, const char *name, int argc);
 int exc_state_reader(Compiler *c, int id, const char *name, int argc);   /* backtrace or cause, called with nothing */
 int exc_class_defines(Compiler *c, int id, const char *name);
 int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci);
+int exc_init_takes_own_args(const char *name);
+const char *exc_init_own_args_name(int i);
+int exc_reopen_initialize(Compiler *c, int id, int ci);
+int exc_builtin_reopen_initialize(Compiler *c, int id, const char *cn, int argc, const int *argv);
 
 /* ---- CP_REFUSE: a call the compiler refuses ----
    Whether codegen refuses the call node id, and in which words, decided
@@ -2177,6 +2182,7 @@ typedef enum {
   PA_READER,      /* an attr reader's ivar load */
   PA_NATIVE,      /* a native class's C binding */
   PA_ARITY,       /* the call's count is refused: ArgumentError */
+  PA_UNFIT,       /* a declared parameter cannot hold the argument: TypeError */
   PA_VIS,         /* the target's visibility refuses the explicit receiver: NoMethodError */
   PA_SYNTH_ENUM,  /* a Struct's synthesized each/each_pair: an Enumerator */
   PA_STRUCT_SET,  /* a Struct's builtin member write */
@@ -2818,6 +2824,12 @@ int cplan_send_kernel_fn(Compiler *c, int id);
    of a boxed receiver split it by the value's class, and emit the Kernel arm with g_kernel_send_arm naming the call,
    which cplan_send_kernel_fn answers there. */
 int cplan_send_kernel_io_split(Compiler *c, int id);
+/* The same of a function that Thread and Fiber have a method of, `v.send(:raise, KeyError)`: one of those takes its
+   own, every other value Kernel's. */
+int cplan_send_kernel_fiber_split(Compiler *c, int id);
+/* Do the builtin cases of a boxed call of name read its keywords, the last of argc arguments, as a Hash operand
+   (`x.include?(k: 1)` on an Array)? The dispatch then holds that Hash beside the keyword values. */
+int cplan_poly_kwh_operand(const char *name, int argc);
 /* The classes of the program the boxed receiver recv may be an instance of that lack Kernel's `name`: blank slates
    (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap or not
    all classes of the program's (a BasicObject made directly). */
@@ -2923,7 +2935,17 @@ int cplan_root_word_closed_cells(Compiler *c, int id, const LocalVar **ver, cons
 int cplan_guard_closed(Compiler *c, int id, int *vis);
 /* Does call id's slot take what nil's method mi (NilClass's or Object's) answers, as its arm writes it? */
 int cplan_nil_object_answer_fits(Compiler *c, int id, int mi);
-int cplan_nil_program_served(Compiler *c, int id);  /* codegen_call.c: nil's method's answer has the call's type */
+int cplan_nil_program_served(Compiler *c, int id);
+int io_given_count(Compiler *c, int id, const char *name);
+int io_library_count_refused(Compiler *c, int id, const struct BuiltinOp *op, const char *name);
+enum {
+  PSI_CALL_RECV = 1 << 0,
+  PSI_STR_ITER  = 1 << 1,
+  PSI_IO_ITER   = 1 << 2
+};
+uint8_t poly_stream_iter_flags(const char *s);
+int poly_block_dispatch_cands(Compiler *c, int id, int *cand, int max);
+int fwd_typed_ary_to_driver(Compiler *c, int id);
 /* Is a nil fact's source `why` (nil_fact_why) a nil the program writes --
    a literal, a missing else, a safe navigation, a slot read before its
    write, an element of an Array the program stores nil into -- which a
@@ -3007,6 +3029,8 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 /* May `self.class.new` at id, whose self.class is class k, answer a value that is no instance of k: 1 where a `new` of the
    program's gives one, 2 where a module brings that `new` and the call may run before the mixin (refused); 0 no. */
 int cplan_self_class_new_kind(Compiler *c, int id, int k);
+/* Can a caller pass a block to this method, including through ... forwarding? */
+int method_may_get_block(Compiler *c, const char *m);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
 /* ...or before an instance of cls can run it? */
@@ -3843,6 +3867,19 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    else arm then the absent fallback (Object's builtin, where no version has run)? */
 int cplan_entry_remade_late(const Compiler *c, int mi);
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* The visibility bit main's top-level def `name` has where call id runs, for a call in a body at every place the body
+   may run: 0 where it has not run there; -1 where only the run tells, or the record does not know. */
+int cplan_main_def_bits(Compiler *c, int id, const char *name);
+/* ...and its versions in out, as cplan_guarded_presence gives a class's: the answer wherever the reader runs. 0 where
+   main's history of the name has no cells. */
+int cplan_main_def_cells(Compiler *c, const char *name, CplanCells *out);
+/* The versions, undefs among them, that class cls (and its superclasses, unless own is non-zero) has of instance method
+   `name`, which one of them undefines, in out in the same way: a live undef answers 0. 0 where a mixin's history has
+   one of them, or one has no cell or no known visibility. A def of main's is not among them. */
+int cplan_undef_cells(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* What class cls answers for that name where call id runs, all the versions of its chain having surely run before it can:
+   1 the undef, -1 a def nearer than it (a prepended module's); 0 where one may not have run. */
+int cplan_undef_settled(Compiler *c, int id, int cls, const char *name);
 /* The module of a conditional include of class k's, one that may not run, whose def of sym is the copy the class
    has of it (`class String; include M if c`); -1 where there is none, or a prepend that may not run defines it too */
 int cplan_guarded_include_module(Compiler *c, int k, const char *sym);
@@ -3896,6 +3933,9 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendAr
    hold the node boxed (view_push), and inferring it there puts its own type back
    over the box: the type it holds then, inferred only where it has none. */
 TyKind cplan_held_type(Compiler *c, int node);
+/* Does send id, by a run-time name, with no call it may make, only raise? Its names are known and no method of any takes
+   its count, or it is the inner send of the shared top-level defs' function, which may all refuse the arguments. */
+int cplan_send_only_raises(const NodeTable *nt, int id);
 /* Whether a dynamic send's receiver may be an OpenStruct whose missing-member
    dispatch should run before raising NoMethodError. */
 int cplan_send_may_ostruct(Compiler *c, int recv);
@@ -3983,6 +4023,17 @@ int cplan_hook_live_cells(Compiler *c, int ci, const char *name, int ar, CplanCe
    1 and *out where the method can be absent, including before the first to_str definition. The bridge tests
    these cells at the conversion. 0 where the method needs no guard. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out);
+/* May an instance of class cls be without the implicit conversion method `name` its chain has a def of: one a later
+   statement makes, or an undef or a remove takes away? */
+int cplan_conv_may_be_gone(Compiler *c, int cls, const char *name);
+/* The method_missing, respond_to? or respond_to_missing? (`name`) of the program that a conversion of an instance of
+   cls asks, by its chain or Object's: its scope, the last def's, or -1. In *live, where not NULL, a test of the version
+   cells that tells whether there is one when the test runs; -1 where there always is. Asked in the desugaring, as
+   cplan_mm_hidden_vis is */
+int cplan_conv_asked(Compiler *c, int cls, const char *name, int *live);
+/* Does that method (a respond_to?) take one argument alone, so that the conversion gives it no second? Where its
+   versions differ in that, *test tells it of the one that stands when the test runs; -1 where they do not */
+int cplan_conv_takes_one(Compiler *c, int cls, const char *name, int *test);
 /* The answers of presence reader id by the classes its receiver may be,
    where the version cells answer for one of them: a respond_to? of a
    literal Symbol with a literal include_all on an instance (receiver
@@ -4420,9 +4471,10 @@ int cplan_reopen_runs_builtin(Compiler *c, int id, int mi);
 int an_poly_builtin_owner(Compiler *c, int id, const char *name);
 /* The same for one builtin class (CORE_ARRAY, CORE_HASH). */
 int an_builtin_reopen_owner(Compiler *c, int id, int core, const char *name);
-/* Does a boxed receiver's scan with a block at call id run String#scan alone: no class of the program has a scan, or
-   none the receiver may hold has one (comp_poly_candidates_at) and no String reopening does (analyze_infer.c)? */
-int an_poly_scan_block_builtin(Compiler *c, int id);
+/* Does a boxed receiver's call with a block at id, of a name String has (scan, match), run the builtin alone: no class
+   of the program has the name, or none the receiver may hold has it (comp_poly_candidates_at) and no String reopening
+   does (analyze_infer.c)? */
+int an_poly_str_block_builtin(Compiler *c, int id);
 /* Does call id run, as the load record proves it, ahead of the def node dn
    at the program's top level (not in a method body, a block or a lambda
    run later)? */
@@ -4544,9 +4596,12 @@ CplanClassHook cplan_write_hook(Compiler *c, int k);
 CplanClassHook cplan_write_missing(Compiler *c, int k);
 /* Does the program take conversion `name` away from an instance of cls (remove_method, undef_method, undef) somewhere? */
 int cplan_conv_taken_away(Compiler *c, int cls, const char *name);
-/* ...and may the conversion of operand op at site meet an instance of cls with no such method then: it stands in a body
-   that runs both before and after? The run-time conversion, which tests the version that stands, answers for it. */
+/* May conversion `name` of operand op at site meet an instance of cls that has no such method then: the site stands in
+   a body that runs both before and after it is made or taken away? The run-time conversion, which tests the version that stands, answers for it. */
 int cplan_conv_may_lack(Compiler *c, int site, int op, int cls, const char *name);
+/* ...or does the program take that method away (remove_method, undef_method, undef) anywhere? Then the runtime's hook converts a cls object: its row knows which
+   version stands, and what answers where none does. */
+int cplan_conv_by_hook(Compiler *c, int site, int op, int cls, const char *name);
 /* The versions of class k's #write, where a program that stores its objects in $stdout or $stderr makes it more than
    once or takes it away: each arm's method and the value its cell has while it stands, oldest first. They may take
    different counts of arguments, which decide how a line is handed over (emit_user_write_dispatch), so no one entry
@@ -4603,19 +4658,17 @@ CplanClassHook cplan_conv_bridge_hook(Compiler *c, int i, const char *mname, TyK
 /* Is method mi of a conversion bridge's hook the one that calls a method_missing of the program for the conversion
    (desugar_conv_method_missing), whose answer :__mmc_none is no conversion? */
 int conv_hook_is_mm(Compiler *c, int mi);
-/* The method that asks class i's respond_to_missing? for #to_r (desugar_conv_method_missing), or mi -1 */
-CplanClassHook cplan_conv_asks_to_r(Compiler *c, int i);
+/* That method of class cls for conversion `name`, or mi -1. With a `?` at its end, the one that answers
+   respond_to?(`name`) for the class where it has no such method (conv_mm_question) */
+CplanClassHook cplan_conv_mm_helper(Compiler *c, int cls, const char *name);
 CplanClassHook cplan_to_ary_hook(Compiler *c, int cid, char *err_msg, size_t err_cap);
 CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err_msg, size_t err_cap);
-/* The program's method_missing a class with no to_a answers a to_a call by,
-   callable with the name alone (`(name)` or `(name, *args)`, no block); -1 for none. */
-int cplan_to_a_method_missing(Compiler *c, int cid);
-/* The program's respond_to_missing? that CRuby asks `(:to_a, true)` before
-   that method_missing: -1 for none (Object's own, which does not stop the
-   call), -2 for one of a shape the hook cannot call. *lo and *hi are the
-   arguments it takes (hi -1: any number); two may be too many or too few. */
-int cplan_to_a_respond_to_missing(Compiler *c, int cid, int *lo, int *hi);
 CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_name);
+/* Enumerable's #to_a for class cid, by its __enum_to_a, or mi -1. A class with an #each alone has that helper too, for
+   the builtins that walk it, but no #to_a. */
+CplanClassHook cplan_enum_to_a_hook(Compiler *c, int cid);
+/* Does class cid have Struct's own #to_a, the members, beside an #each the program writes, which that does not walk? */
+int cplan_struct_to_a_members(Compiler *c, int cid);
 CplanClassHook cplan_dig_hook(Compiler *c, int cid, int *out_nfixed);
 void cplan_to_str_probe(Compiler *c, int ci, CplanCells *out);
 CplanClassHook cplan_to_str_hook(Compiler *c, int k, int *probe_only, CplanConvReader *reader);
@@ -4643,13 +4696,11 @@ int cplan_class_answers_universal(Compiler *c, int k, const char *name);
    can supply a streaming helper. An undef takes the missing-call path. */
 typedef enum { RANGE_EACH_NATIVE = 1, RANGE_EACH_RUBY, RANGE_EACH_MISSING } RangeEachPlan;
 RangeEachPlan cplan_range_each(Compiler *c, int id);
-/* Each version of the iterator reached by a shared Enumerable helper: of
-   Range's, or of a class of the program that defines its #each again.
+/* Each version of Range's iterator reached by a shared Enumerable helper.
    The caller uses a packed collector when more than one shape can run
    and frees arms after synthesizing the helpers. */
 typedef struct {
   int n, cell;
-  int lacks;   /* 1 + the class whose object a call may meet before the first version is made, or once it is taken away; 0 for none */
   struct { int scope, value; } *arms;
 } RangeEachVersions;
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out);

@@ -124,6 +124,7 @@ sp_bool sp_open_own_eq(sp_RbVal a, sp_RbVal b) {
   sp_RbVal u;
   if (sp_open_container_eq_by(a, b, &r, 1)) return r;
   if (a.tag != SP_TAG_OBJ || !sp_poly_is_user_obj(b) || !b.v.p) return FALSE;
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
   int conv = sp_poly_is_array_kind(a.cls_id)
     ? sp_obj_to_ary_fn && sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = b.cls_id }).tag == SP_TAG_BOOL
     : sp_obj_conv_fn && sp_obj_conv_fn((int)b.cls_id, b.v.p, 10, NULL);

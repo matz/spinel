@@ -42,9 +42,12 @@ typedef struct {
   const int *htmp;
 } PolyArgs;
 void poly_arm_layout(Compiler *c, Scope *ms, const PolyArgs *A, ArgLayout *L);
-/* can user arm ks take the argument temps' types (call_plan.c)? */
-int  cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc, const TyKind *atmp_ty,
-                        int kwall_any);
+/* Whether a user-class or class-value arm can take the call's evaluated
+   argument temps: fit directly or by conversion, unfit for a declared
+   (--rbs) parameter (arm raises TypeError), or dropped (unseeded mismatch). */
+typedef enum { PAF_FIT = 0, PAF_UNFIT_DECL, PAF_DROP } PolyArgFit;
+PolyArgFit cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
+                              const TyKind *atmp_ty, const PolyKw *kw);
 /* a poly dispatch with arguments, as its user-class arms read it */
 typedef struct {
   int argc, pos_argc, kwh, kwall, kwall_any, kw_pos, has_splat_arg, splat_a, stk;
@@ -189,6 +192,34 @@ int  poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const
                           int *ccls8, int *cmi8, char (*cexp8)[600], int *wants_blk);
 int  poly_cls_sg_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int *csg);
 int  poly_is_cls_reflect_name(const char *name);
+/* Table-driven method-name dispatch for poly dispatch helpers. */
+typedef struct {
+  const char *method;
+  uint8_t op;
+  const char *fn;
+  uint8_t flag;
+} PolyNameArm;
+static inline const PolyNameArm *poly_name_arm_find(const PolyNameArm *tbl, size_t n, const char *s) {
+  for (size_t i = 0; i < n; i++)
+    if (sp_streq(s, tbl[i].method)) return &tbl[i];
+  return NULL;
+}
+static inline int poly_name_in(const char *const *tbl, size_t n, const char *s) {
+  for (size_t i = 0; i < n; i++)
+    if (sp_streq(s, tbl[i])) return 1;
+  return 0;
+}
+#define POLY_NAME_FIND(tbl, s) poly_name_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s))
+#define POLY_NAME_IN(tbl, s)   poly_name_in((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s))
+enum {
+  PCR_CLS_ONLY  = 1 << 0, /* Class-only (superclass, subclasses, allocate) */
+  PCR_GEN_ANS   = 1 << 1, /* requires g_gen_cls_answers && blockless */
+  PCR_BOXED     = 1 << 2, /* helper returns sp_RbVal directly */
+  PCR_REC_TEST  = 1 << 3, /* keyword_init?: guarded with emit_cls_record_test */
+  PCR_UNBOX_CLS = 1 << 4, /* helper takes sp_unbox_class(_t<tv>) */
+  PCR_BOOL      = 1 << 5, /* helper answers a bool, not an Array */
+};
+const PolyNameArm *poly_cls_reflect_find(const char *s);
 int  poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 int  poly_key_prim(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b);
@@ -212,20 +243,13 @@ typedef struct CodegenCallCaches {
   /* bi_generic_fn table */
   BiGenericEntry *bi_tab;
   int bi_n, bi_cap;
-  /* user_defines_or_reads memo */
-  char **udrc_name;
-  unsigned char *udrc_ans;
-  int udrc_cap, udrc_n;
-  unsigned udrc_gen, udrc_shape;
-  int udrc_nscopes, udrc_nclasses;
   /* singleton_def_of index */
   SingletonDef *sdefs;
   int nsdefs, csdefs;
   int *sdefs_head, sdefs_nb;
   const NodeTable *sdefs_nt;
   int sdefs_count;
-  unsigned sdefs_version, sdefs_base_ver;
-  int sdefs_built_clean;
+  unsigned sdefs_version;
   /* vis_words_always_run and vis_name_may_refuse caches */
   int vis_words_seen, vis_words_always;
   const char **pvr_name;

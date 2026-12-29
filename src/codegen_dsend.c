@@ -63,13 +63,6 @@ static struct {
    compiler cannot split (4000 names: 1.6 MB, and gigabytes to compile at 16000). Three programs of the test
    corpus are past it. */
 enum { DT_AUTO_NAMES = 1000 };
-/* SPINEL_DSEND at compile time: `table` takes the table for a program of any size, `switch` never. */
-static int dt_env_mode(void) {
-  static int m = -1;
-  if (m < 0) { const char *e = getenv("SPINEL_DSEND"); m = !e ? 0 : sp_streq(e, "table") ? 1 : sp_streq(e, "switch") ? 2 : 0; }
-  return m;
-}
-int dsend_env_mode(void) { return dt_env_mode(); }
 /* Below that, the table where its C is the smaller. A name a builtin
    answers keeps its case at every send either way; for each other name, a
    send's switch holds about 360 bytes, the table about 840, and the table
@@ -77,18 +70,17 @@ int dsend_env_mode(void) { return dt_env_mode(); }
    to 10 sites): the table is the smaller from 3 sites on, with enough
    names. The C compiler's memory is no larger with the table at any of
    those points. */
-static int dt_builtin_name(Compiler *c, const char *n);
 static int dt_cases_favor_table(Compiler *c) {
   long names = 0, cases = 0;
   for (int i = 0; i < c->dt_names.n; i++) {
-    if (dt_builtin_name(c, c->dt_names.key[i])) continue;
+    if (dsend_builtin_name(c, c->dt_names.key[i])) continue;
     names++;
     cases += c->dt_name_sites ? c->dt_name_sites[i] : 0;
   }
   return 3 * cases - 7 * names > 420;
 }
 static int dt_wanted(Compiler *c) {
-  int m = dt_env_mode();
+  int m = dsend_env_mode();
   return m == 1 || (m == 0 && (c->dt_names.n >= DT_AUTO_NAMES || dt_cases_favor_table(c)));
 }
 
@@ -122,18 +114,6 @@ static int dt_def_ok(Compiler *c, int k, int side) {
   if (side == 0 && comp_class_is_module(c, ci))
     return !dt_builtin_class(ci) && !ci->is_native_class && !ci->rt_family;
   return dt_class_ok(c, k, side);
-}
-
-/* Does a builtin answer the name, on some value or on some class value? */
-int dsend_builtin_name(Compiler *c, const char *n) { return dt_builtin_name(c, n); }
-static int dt_builtin_name(Compiler *c, const char *n) {
-  int lo = 0, hi = -1;
-  if (core_method_name_any(n) || core_class_value_name_any(n) || builtin_every_object_answers(n, 1) ||
-      builtin_name_arity_span(n, 0, &lo, &hi) || builtin_name_arity_span(n, 1, &lo, &hi) || is_send_family(n))
-    return 1;
-  for (int i = 0; kernel_private_method_at(i); i++) if (sp_streq(kernel_private_method_at(i), n)) return 1;
-  for (int i = 0; i < c->n_native_methods; i++) if (sp_streq(c->native_methods[i].name, n)) return 1;
-  return 0;
 }
 
 static int dt_program_ok(Compiler *c);
@@ -241,6 +221,25 @@ static int dt_parent(Compiler *c, int k) {
   return p >= 0 && p < c->nclasses ? p : -1;
 }
 
+/* May the answer to name n change as the program runs: some class's method of it is defined again, undefined, removed or
+   given another visibility, or is defined where a call may run ahead of it? */
+static int dt_name_varies(Compiler *c, const char *n) {
+  return elab_method_replaced(c, n) || elab_method_late(c, n) || elab_method_vis_varies(c, n) || elab_name_has_undef(c, n);
+}
+/* Does the row a of such a name on class k (its class object, side 1) hold no longer than some call may run? A row holds
+   one method for good, where the call a case makes asks which is in force. Where the record cannot tell k's whole chain
+   (a mixin in a method body, whose methods' rows are guarded ones), a name no more than late is there from the start
+   where the class its method is of has it from its first instance on, with none of the name above to run till then. */
+static int dt_row_moves(Compiler *c, int k, const char *n, int side, const DtAns *a) {
+  if (side) return a->kind != DT_NONE;
+  if (elab_instance_settled(c, k, n, a->kind != DT_NONE)) return 0;
+  if (elab_method_replaced(c, n) || elab_method_vis_varies(c, n) || elab_name_has_undef(c, n)) return 1;
+  if (a->kind == DT_NONE) return 0;
+  int of = a->mi >= 0 ? c->scopes[a->mi].class_id : k, up = of >= 0 ? dt_parent(c, of) : -1;
+  CplanSendRow above;
+  return of < 0 || !elab_instance_has(c, of, n) || (up >= 0 && cplan_send_row(c, up, n, 0, &above));
+}
+
 static void dt_build(Compiler *c) {
   if (g_dt.built) return;
   g_dt.built = 1;
@@ -292,13 +291,14 @@ static void dt_build(Compiler *c) {
     /* (no send calls initialize: desugar_dynamic_send makes no arm of it) */
     if (sp_streq(n, "initialize") || sp_streq(n, "initialize_copy")) { g_dt.status[i] = DTS_EXCLUDED; continue; }
     /* (a name the compiler made, or a prepend's hidden copy, keeps the case a literal of it has) */
-    int site = def[i] == 2 || (i != g_dt.mm && dt_builtin_name(c, n)) ||
+    int site = def[i] == 2 || (i != g_dt.mm && dsend_builtin_name(c, n)) ||
                name_is_synth_method(c, n) || comp_name_is_shadow_copy(c, n, SHADOW_PREP);
     if (!def[i] || site) {
       g_dt.status[i] = site ? DTS_SITE : DTS_TABLE;
       continue;
     }
     DtAns *as = sp_xcalloc((size_t)ncls * 2 + 1, sizeof *as);
+    int varies = dt_name_varies(c, n);
     for (int k = 0; k < ncls; k++)
       for (int side = 0; side < 2; side++) {
         int ok = dt_class_ok(c, k, side);
@@ -310,7 +310,7 @@ static void dt_build(Compiler *c) {
           continue;
         }
         as[k * 2 + side] = dt_answer(c, k, n, side);
-        if (as[k * 2 + side].kind == DT_SITE) site = 1;
+        if (as[k * 2 + side].kind == DT_SITE || (varies && !site && dt_row_moves(c, k, n, side, &as[k * 2 + side]))) site = 1;
       }
     g_dt.ans[i] = as;
     g_dt.status[i] = site ? DTS_SITE : DTS_TABLE;

@@ -257,6 +257,10 @@ ScopeParams repr_scope_params(const Compiler *c, int si);
 ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi);
 /* Settled C-ABI contract for method scope `si` (0 <= si < c->nscopes). */
 ScopeAbi repr_scope_abi(Compiler *c, int si);
+/* Attribute/native-assignment handle queries and ivar node slot lookup (repr.c). */
+int user_assign_handle(Compiler *c, int id);
+const NativeMethod *native_assign_keeps(Compiler *c, int id);
+int ivar_node_slot(Compiler *c, int node, int *cid, int *iv);
 /* repr_of_slot(c, lv).kind alone, without the rest (dyn_cls scans the
    classes): what inference asks of a global's or constant's slot on every
    read. */
@@ -294,6 +298,7 @@ TyKind comp_recv_type(Compiler *c, int recv);
 int one_str_elem_call(Compiler *c, int v, TyKind rt);
 /* Can this element handle be read like a variable slot? */
 int repr_string_element_slot(Compiler *c, int v);
+int nil_method_result_fits(Scope *s, Repr want);
 
 /* R1 (--repr-check): the form a boxer gave a value, recorded at each of
    emit_boxed's and emit_boxed_text's returns, and the form repr_of predicts

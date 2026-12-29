@@ -1,0 +1,20 @@
+[0, 2, 3]
+[2, 3]
+[2, 3, 1]
+[[0, 2]]
+[2, 3]
+[2, 3]
+"no implicit conversion of Child into Array"
+[Child, 1]
+"no implicit conversion of Never into Array"
+[Never, 1]
+[0, 6]
+"no implicit conversion of Pair into Array"
+[:self, nil]
+[Pair, 1]
+"wrong argument type Pair (must respond to :each)"
+"no implicit conversion of Again into Array"
+[0, 5]
+[5, 1]
+"no implicit conversion of Pair into Array"
+"no implicit conversion of Child into Array"

@@ -1577,6 +1577,8 @@ typedef struct RfEnv { int n; int *act; } RfEnv;
 typedef struct {
   const NodeTable *nt;
   int io_builtin_node;  /* only this call sees the builtin instead of its IO reopening, -1 outside */
+  int dedit_open_node;  /* call emit_dedit_site emits with visibility opened, -1 outside */
+  int sn_hide_node;     /* call whose safe-navigation guard was already emitted by an enclosing wrapper, -1 outside */
   int graph_lambda_nested_returns;   /* a required file's lambda has a return in an inner block */
   SP_TY_FIELD TyKind *ntype;    /* [node_cap] node id -> inferred type */
   NodeTypeView *ntype_view;  /* [node_cap] innermost emission view, owned by codegen_view.c */
@@ -1652,7 +1654,7 @@ typedef struct {
   struct {
     const char **names;
     int n, built;
-  } cvar_unset;   /* the class variables no body statement sets (codegen_util.c, cvar_surely_set) */
+  } cvar_unset;   /* the class variables no body statement sets (holder.c, cvar_surely_set) */
   struct {
     const char **names;
     int n, built;
@@ -1945,8 +1947,8 @@ typedef struct {
     int *rparent;       /* [nodes] the call whose receiver a node is, or -1 */
     int *whead, *wnext; /* [nodes] the local writes whose value a node is, in node order */
     int nbuckets, count, cap, nodes, node_cap, toplevel;
-    unsigned version, base_ver, gen;
-    int built, built_clean;
+    unsigned version, gen;
+    int built;
   } vs;
 
   char **symbols;   /* interned symbol names; index = sp_sym id */
@@ -2402,8 +2404,9 @@ typedef struct {
      cplan_top_def_live), one per call and cell: the history's name,
      its cell, the call; written: its cell's writes are placed; live: reads
      the version cell (`$__spinel_ver_N`) for liveness rather than visibility
-     (call_plan.c, ver_cells_put) */
-  struct VerVisRead { char *name; int cell, call, written, live; } *ver_vis_reads;
+     (call_plan.c, ver_cells_put); cls: the class whose instance history the
+     cell is, -1 main */
+  struct VerVisRead { char *name; int cell, call, written, live, cls; } *ver_vis_reads;
   int nver_vis_reads, ver_vis_read_new;
   /* ...each call's own cell + 1, by node (one cell per call), and each scope's state as a history a guard
      may read: 1 its cell is listed, 2 it has none to list (a version the record proves, or more than one) */
@@ -2696,6 +2699,16 @@ typedef struct {
   struct CgUtilCaches *cg_util;           /* lazy scope-node and block-owner indexes (codegen_util.c) */
   struct CgPolyPlanCaches *cg_poly_plan;  /* lazy struct-layout and poly-specials caches (codegen_poly_plan.c) */
 } Compiler;
+
+static inline int comp_ignore_visibility(const Compiler *c, int id) {
+  return nt_ignore_visibility(c->nt, id) || (id >= 0 && id == c->dedit_open_node);
+}
+static inline int comp_safe_nav(const Compiler *c, int id) {
+  return nt_safe_nav(c->nt, id) && !(id >= 0 && id == c->sn_hide_node);
+}
+static inline int comp_node_plain(const Compiler *c, int id) {
+  return c->io_builtin_node != id && c->dedit_open_node != id && c->sn_hide_node != id;
+}
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */
@@ -3358,6 +3371,36 @@ int recv_is_lazy_chain(Compiler *c, int recv);
 int lazy_method_chain(Compiler *c, int call);      /* parameterless method whose body is a lazy chain -> chain node, else -1 */
 int lazy_resolve_chain(Compiler *c, int n);
 int local_is_handle(Compiler *c, int a);
+/* Array parameter safety & return-aliasing queries shared with codegen_fold.c (analyze_pass.c). */
+int param_reads_safe(Compiler *c, int root, const char *name);
+int param_answered(Compiler *c, Scope *m, const char *name, int provided);
+/* Positional arity, class mixin/hierarchy, keyword-error, and builtin-subclass queries (analyze_util.c). */
+void positional_arity(Compiler *c, Scope *m, int *required, int *total);
+/* Does the class, an ancestor, or a module one of them includes include
+   module mod? class_mixin_set's modules: the load record's includes along the
+   parent chain, and the prepends; the user modules a class includes or
+   prepends are followed through the table, since a bare `include Enumerable`
+   inside a module is recorded on the module alone. */
+int class_mixes_in(Compiler *c, int cid, int mod, int depth);
+int class_mixin_set(Compiler *c, int cid, int **out, int *cap);
+int mixin_set_has(const int *v, int n, int x);
+int class_isa_user(Compiler *c, int k, int cid);
+int seeded_array_kind_mismatch(TyKind slot, TyKind vt);
+const char *conv_wrong_cls_name(TyKind t);
+const char *conv_wrong_str_cls_name(TyKind t);
+const char *conv_cls_name_of(Compiler *c, TyKind t);
+unsigned char program_bsub_flags(Compiler *c);
+int program_has_strsub(Compiler *c);
+int program_has_timesub(Compiler *c);
+int program_has_rangesub(Compiler *c);
+void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names);
+void kw_names_add(char *list, size_t n, int *count, const char *inspected);
+void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
+void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n);
+/* Bound-method, exception-parent, and define_method queries (call_plan.c). */
+const char *bam_builtin_sym(Compiler *c, int mi, const char *dflt);
+const char *exc_builtin_parent(Compiler *c, int ci);
+const char *define_method_param_body_refusal(Compiler *c, int id);
 int        hash_new_direct_default_arg(Compiler *c, int recv); /* direct Hash.new(d) only: d node or -1 */
 int        hash_new_default_arg(Compiler *c, int recv); /* type evidence, also through a local */
 int        recv_hash_new_default_arg(Compiler *c, int recv); /* the same through a local or ivar READ node */
@@ -3900,6 +3943,7 @@ int        comp_comparable_precedes(Compiler *c, int id, int cid, const char *na
 int        comp_comparable_closed(Compiler *c, int cid, const char *name);
 int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
+int        struct_each_hand_written(Compiler *c, int ci);   /* is Struct class ci's #each one the program writes, that does not yield the members? */
 int        comp_enum_prepended(Compiler *c, int cid);   /* Enumerable prepended by it or a superclass */
 int        comp_cycle_asks_size(Compiler *c, int id, int typed);   /* a blockless cycle that may ask an object's own size */
 int        comp_product_asks_size(Compiler *c, int id, int typed);   /* a product over an object that may have a size */
@@ -4103,6 +4147,7 @@ int comp_new_receivers(Compiler *c, int own);
 int method_answers_receiver(Compiler *c, int mi);
 int comp_super_parent(Compiler *c, int class_id, int is_cmethod); /* super in `self.new` is Class#new */
 const char *comp_super_builtin_root(Compiler *c, int cid, int *self);   /* the builtin at the top of class cid's chain ("Array", "Struct", "Object"); *self: cid is that reopening */
+const char *comp_builtin_owner(Compiler *c, int cid, const char *name);   /* the builtin class or module that method name of cid comes from below the program's own, or NULL */
 const char *comp_super_bowner(Compiler *c, const Scope *s, const char *uname);   /* the builtin a super in instance method scope s reaches when no program method answers: the call plan's bowner */
 const Scope *comp_super_site(Compiler *c, const Scope *s);   /* the method scope a super in s resolves as: its class starts the parent chain, its def names the method asked for; a copy of an alias (Scope.super_of) is the owner's, a version entry its farthest version's */
 enum { SUPER_OBJ_SAME = 1, SUPER_OBJ_FALSE, SUPER_OBJ_FROZEN, SUPER_OBJ_SELF, SUPER_OBJ_ROW, SUPER_OBJ_HASH, SUPER_OBJ_DUP };

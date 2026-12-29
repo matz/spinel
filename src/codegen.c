@@ -17452,7 +17452,7 @@ int obj_to_a_any(Compiler *c, int host, int op) {
     if (obj_to_a_builtin_reopen(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_a_hook(c, host, op, i, msg, sizeof msg);
-    if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0 || obj_to_a_mm(c, i) >= 0) return 1;
+    if (h.mi >= 0 || msg[0] || obj_to_a_reader(c, i) >= 0 || cplan_struct_to_a_members(c, i) || obj_to_a_mm(c, i) >= 0) return 1;
   }
   return 0;
 }
@@ -17529,6 +17529,24 @@ static void emit_conv_row_mm(Compiler *c, int i, const char *name, const char *a
   }
   buf_puts(b, "} ");
 }
+/* Class i's arm of a hook's switch that answers its members, a Struct's or a Data's, as an Array; `ask` runs first */
+static void emit_members_arm(Compiler *c, int i, const char *ask, Buf *b) {
+  ClassInfo *ci = &c->classes[i];
+  buf_printf(b, "    case %d: {\n", i);
+  buf_puts(b, ask);
+  buf_printf(b, "      sp_%s *o = (sp_%s *)v.v.p; (void)o;\n", ci->c_name, ci->c_name);
+  buf_puts(b, "      sp_PolyArray *_a = sp_PolyArray_new(); SP_GC_ROOT(_a);\n");
+  for (int j = 0; j < ci->nmembers; j++) {
+    char fld[300];
+    snprintf(fld, sizeof fld, "o->iv_%s", iv_c(ci->ivars[j] + 1));
+    buf_puts(b, "      sp_PolyArray_push(_a, ");
+    Buf bx; memset(&bx, 0, sizeof bx);
+    emit_member_boxed_text(c, ci, j, "o->", fld, &bx);
+    buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p);
+    buf_puts(b, ");\n");
+  }
+  buf_puts(b, "      return sp_box_poly_array(_a);\n    }\n");
+}
 /* (a value with no payload asks whether its class has an arm: sp_poly_cls_has_to_a) */
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
@@ -17538,7 +17556,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       if (enum_hook_skips(c, i) || obj_to_a_builtin_reopen(c, i)) continue;
       char msg[512];
       CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
-      int mm = h.mi < 0 && obj_to_a_reader(c, i) < 0 && !msg[0] ? obj_to_a_mm(c, i) : -1;
+      int mm = h.mi < 0 && obj_to_a_reader(c, i) < 0 && !msg[0] && !cplan_struct_to_a_members(c, i) ? obj_to_a_mm(c, i) : -1;
       if (mm < 0) continue;
       buf_printf(b, "static void sp_obj_to_a_mm_%d(void *ctx) {\n  sp_RbVal *r = (sp_RbVal *)ctx;\n  *r = ", i);
       obj_to_a_mm_call(c, mm, "r->v.p", b);
@@ -17555,6 +17573,10 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
       int mi = h.mi, defc = h.def_class;
       if (mi < 0) {
+        if (cplan_struct_to_a_members(c, i)) {
+          emit_members_arm(c, i, "      if (!v.v.p) return sp_box_bool(1);\n", b);
+          continue;
+        }
         int j = obj_to_a_reader(c, i);
         int mm = j < 0 && !msg[0] ? obj_to_a_mm(c, i) : -1;
         if (mm >= 0) {
@@ -17616,12 +17638,16 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
    synthesized __enum_to_a. The runtime's Enumerable methods walk these on a
    boxed receiver, as an includer's arm does, not what the class's own #to_a
    answers. */
+static int obj_each_a_serves(Compiler *c, int cid) {
+  /* (a Struct is Enumerable too: with an #each the program writes, its methods walk that and not the members) */
+  return comp_enum_reaches(c, cid) || (c->classes[cid].is_struct && !c->classes[cid].is_data && struct_each_hand_written(c, cid));
+}
 static int obj_each_a_any(Compiler *c) {
   char elems[320];
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     if (enum_hook_skips(c, i)) continue;
-    if (comp_enum_reaches(c, i) && obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 1;
+    if (obj_each_a_serves(c, i) && obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 1;
   }
   return 0;
 }
@@ -17634,8 +17660,36 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
     ClassInfo *ci = &c->classes[i];
     char elems[320];
     if (enum_hook_skips(c, i)) continue;
-    if (!comp_enum_reaches(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) continue;
+    if (!obj_each_a_serves(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) continue;
     buf_printf(b, "    case %d: return %s;\n", i, elems);
+  }
+  buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
+}
+
+/* The elements of a class with an #each that Enumerable does not reach, so it has no #to_a: installed as
+   sp_obj_elems_fn, for a caller that needs an #each and no more (sp_obj_walk_each); a value with no payload asks
+   whether its class has an arm (sp_poly_each_only) */
+static int obj_each_only(Compiler *c, int cid) {
+  if (enum_hook_skips(c, cid) || obj_each_a_serves(c, cid) || obj_to_a_builtin_reopen(c, cid)) return 0;
+  /* (a Range's or an IO's subclass is Enumerable by that) */
+  const char *owner = comp_builtin_owner(c, cid, "to_a");
+  return !owner || (!sp_streq(owner, "Enumerable") && !sp_streq(owner, "Range"));
+}
+static int obj_elems_any(Compiler *c) {
+  char elems[320];
+  for (int i = 0; i < c->nclasses; i++)
+    if (obj_each_only(c, i) && obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 1;
+  return 0;
+}
+static void emit_obj_elems_dispatch(Compiler *c, Buf *b) {
+  if (!obj_elems_any(c)) return;
+  buf_puts(b, "static sp_RbVal sp_obj_elems(sp_RbVal v) {\n");
+  emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
+  buf_puts(b, "  switch (v.cls_id) {\n");
+  for (int i = 0; i < c->nclasses; i++) {
+    char elems[320];
+    if (obj_each_only(c, i) && obj_each_elems_text(c, i, "v", elems, sizeof elems))
+      buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); return %s;\n", i, elems);
   }
   buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
 }
@@ -18183,19 +18237,7 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
       continue;
     }
     if (!ci->is_data || !ci->instantiated || ci->is_native_class) continue;
-    buf_printf(b, "    case %d: {\n", i);
-    buf_printf(b, "      sp_%s *o = (sp_%s *)v.v.p; (void)o;\n", ci->c_name, ci->c_name);
-    buf_puts(b, "      sp_PolyArray *_a = sp_PolyArray_new(); SP_GC_ROOT(_a);\n");
-    for (int j = 0; j < ci->nmembers; j++) {
-      char fld[300];
-      snprintf(fld, sizeof fld, "o->iv_%s", iv_c(ci->ivars[j] + 1));
-      buf_puts(b, "      sp_PolyArray_push(_a, ");
-      Buf bx; memset(&bx, 0, sizeof bx);
-      emit_member_boxed_text(c, ci, j, "o->", fld, &bx);
-      buf_puts(b, bx.p ? bx.p : "sp_box_nil()"); free(bx.p);
-      buf_puts(b, ");\n");
-    }
-    buf_puts(b, "      return sp_box_poly_array(_a);\n    }\n");
+    emit_members_arm(c, i, "", b);
   }
   buf_puts(b, "    default: return sp_obj_to_a_fn ? sp_obj_to_a_fn(v) : sp_box_nil();\n  }\n}\n");
   /* ...and an array pattern's: a class's own #deconstruct must answer an
@@ -26396,6 +26438,7 @@ typedef struct {
   int own_cmethod_eqq;
   int obj_to_a;
   int obj_each_a;
+  int obj_elems;
   int obj_each_gen;
   int obj_yields_pair;
   int obj_to_ary;
@@ -26423,6 +26466,7 @@ static TuInitFlags tu_init_flags_build(Compiler *c) {
   f.own_cmethod_eqq     = program_has_own_cmethod_eqq(c);
   f.obj_to_a            = obj_to_a_any(c, -1, -1);
   f.obj_each_a          = obj_each_a_any(c);
+  f.obj_elems           = obj_elems_any(c);
   f.obj_each_gen        = obj_each_gen_any(c);
   f.obj_yields_pair     = obj_yields_pair_any(c);
   f.obj_to_ary          = obj_to_ary_any(c);
@@ -26526,6 +26570,7 @@ static void emit_tu_init_fwd_decls(Compiler *c, const TuInitFlags *f, Buf *b) {
   if (g_cgp.gen_obj_struct_values) buf_puts(b, "static sp_RbVal sp_obj_struct_values(sp_RbVal v);\n");
   if (f->obj_to_a)              buf_puts(b, "static sp_RbVal sp_obj_to_a(sp_RbVal v);\n");
   if (f->obj_each_a)            buf_puts(b, "static sp_RbVal sp_obj_each_a(sp_RbVal v);\n");
+  if (f->obj_elems)             buf_puts(b, "static sp_RbVal sp_obj_elems(sp_RbVal v);\n");
   if (f->obj_each_gen)          buf_puts(b, "static sp_RbVal sp_obj_each_gen(sp_RbVal v);\n");
   if (f->obj_yields_pair)       buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v);\n");
   if (f->obj_to_ary)            buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
@@ -26855,6 +26900,7 @@ static void emit_tu_init_obj_and_marshal_hooks(Compiler *c, const TuInitFlags *f
   if (c->io_array_own)    buf_printf(b, "  sp_io_array_own = %d;\n", c->io_array_own);
   if (f->obj_to_a)        buf_puts(b, "  sp_obj_to_a_fn = sp_obj_to_a;\n");
   if (f->obj_each_a)      buf_puts(b, "  sp_obj_each_a_fn = sp_obj_each_a;\n");
+  if (f->obj_elems)       buf_puts(b, "  sp_obj_elems_fn = sp_obj_elems;\n");
   if (f->obj_each_gen)    buf_puts(b, "  sp_obj_each_gen_fn = sp_obj_each_gen;\n");
   if (f->obj_yields_pair) buf_puts(b, "  sp_obj_yields_pair_fn = sp_obj_yields_pair;\n");
   if (f->obj_to_ary)      buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
@@ -34380,6 +34426,7 @@ static void emit_obj_dispatchers(Compiler *c, Buf *body) {
   emit_obj_is_data(c, body);
   emit_obj_to_a_dispatch(c, body);
   emit_obj_each_a_dispatch(c, body);
+  emit_obj_elems_dispatch(c, body);
   emit_obj_each_gen_dispatch(c, body);
   emit_obj_yields_pair_dispatch(c, body);
   emit_obj_to_ary_dispatch(c, body);

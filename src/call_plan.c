@@ -43581,7 +43581,21 @@ CplanClassHook cplan_enum_helper_hook(Compiler *c, int cid, const char *helper_n
 }
 
 /* See call_plan.h. */
+int cplan_struct_to_a_members(Compiler *c, int cid) {
+  const ClassInfo *ci = &c->classes[cid];
+  if (!ci->is_struct || ci->is_data || cplan_undefined(c, cid, 0, "to_a")) return 0;
+  mtab_enter(c);
+  int own = call_target(c, -1, cid, "to_a", CT_METHODS | CT_SHARED, NULL) < 0 && struct_each_hand_written(c, cid);
+  mtab_leave(c);
+  return own;
+}
 CplanClassHook cplan_enum_to_a_hook(Compiler *c, int cid) {
+  CplanCells live;
+  /* (taken away, at a place the cells cannot tell the run of: none) */
+  if (cplan_undefined(c, cid, 0, "to_a") && !cplan_conv_live_cells(c, cid, "to_a", &live)) return (CplanClassHook){ -1, -1 };
+  /* (a Struct's helper walks its members, unless the program writes the #each) */
+  if (c->classes[cid].is_struct && !c->classes[cid].is_data)
+    return cplan_struct_to_a_members(c, cid) ? (CplanClassHook){ -1, -1 } : cplan_enum_helper_hook(c, cid, "__enum_to_a");
   if (!comp_enum_reaches(c, cid)) {
     /* (a builtin's subclass has the #to_a of that, if any: Enumerable's for an IO's, and a Range's walks #each as well,
        but a Time's or a Struct's does not) */
@@ -43623,8 +43637,8 @@ CplanClassHook cplan_to_a_hook(Compiler *c, int host, int op, int cid, char *err
       return none;
   }
   if (c->classes[cid].is_data) return none;
-  /* (the elements of a class with an #each alone too: zip and the runtime's walks read them here) */
-  return cplan_enum_helper_hook(c, cid, "__enum_to_a");
+  /* (Enumerable's, where the class has it: an #each alone is no to_a, which sp_obj_elems walks) */
+  return cplan_enum_to_a_hook(c, cid);
 }
 
 /* The program's method_missing a class with no to_a answers a to_a call

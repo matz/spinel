@@ -8122,7 +8122,7 @@ sp_PolyArray *sp_enum_items_from(sp_RbVal v) { v = sp_arr_res(v);
        already does. Without the arm every such object fell to the empty array
        below, so an external enumerator over one yielded nothing (#4022). */
     if (v.cls_id >= 0) {
-      sp_RbVal a = sp_obj_walk_a(v);
+      sp_RbVal a = sp_obj_walk_each(v);
       /* A #to_a answer that already is a poly array is copied through the
          poly-array arm above rather than handed back as is: a user's own
          #to_a may answer the array it keeps, and the reverse_each constructor
@@ -14545,7 +14545,7 @@ sp_Enumerator *sp_enum_chain_of(sp_RbVal sources) {
     sp_RbVal src = srcs->data[i];
     if (src.tag == SP_TAG_NIL)
       sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'each' for nil"));
-    if (!sp_poly_kind_of_builtin(src, "Enumerable"))
+    if (!sp_poly_kind_of_builtin(src, "Enumerable") && !sp_poly_each_only(src))
       sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'each' for an instance of %s",
                                                sp_poly_class_name(src)));
     /* a Range of Times is Enumerable and has an #each, which raises */
@@ -14600,7 +14600,7 @@ static void sp_chain_gen(sp_Fiber *f) {
   for (sp_int i = 0; i < cap->srcs->len; i++) {
     src = cap->srcs->data[i];
     if (src.tag == SP_TAG_NIL) sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'each' for nil"));
-    if (!sp_poly_kind_of_builtin(src, "Enumerable"))
+    if (!sp_poly_kind_of_builtin(src, "Enumerable") && !sp_poly_each_only(src))
       sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'each' for an instance of %s",
                                                sp_poly_class_name(src)));
     if (src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_TIME_RANGE && src.v.p) sp_trange_iterate_raise();
@@ -23320,6 +23320,7 @@ sp_bool sp_poly_range_is_endless(sp_RbVal v) {
 sp_Enumerator *sp_lazy_zip_src(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag != SP_TAG_OBJ || !v.v.p)
     sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(v)));
+  if (sp_poly_each_only(v)) return sp_Enumerator_new_from(v);
   return sp_poly_lazy_src(v);
 }
 sp_Enumerator *sp_poly_lazy_src(sp_RbVal v) { v = sp_arr_res(v);
@@ -23455,7 +23456,7 @@ static sp_PolyArray *sp_zip_arg_each(sp_RbVal v) {
     sp_raise_cls("TypeError", "can't iterate from Float");
   if (sp_poly_is_user_obj(v) && v.v.p) {
     SP_GC_ROOT_RBVAL(v);
-    sp_RbVal a = sp_obj_walk_a(v);
+    sp_RbVal a = sp_obj_walk_each(v);
     if (a.tag == SP_TAG_OBJ) return sp_poly_to_poly_array(a);
     sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(v)));
   }

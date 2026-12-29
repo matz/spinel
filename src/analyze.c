@@ -7167,7 +7167,7 @@ static int struct_each_ends_in_super(Compiler *c, int ci) {
   }
   return 1;
 }
-static int struct_each_hand_written(Compiler *c, int ci) {
+int struct_each_hand_written(Compiler *c, int ci) {
   int mi = call_target(c, -1, ci, "each", CT_METHODS, NULL);
   if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return struct_iter_written(c, ci, "each");
   const char *synth = nt_str(c->nt, c->scopes[mi].def_node, "synth");

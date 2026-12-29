@@ -4675,7 +4675,8 @@ static int cplan_super_class_builtin(Compiler *c, const Scope *s, const MethodLo
    the name (builtin_only)? A super there is that call. (Not `!=`, whose own calls the class's ==.) */
 static int class_self_call_method(const char *uname) {
   static const char *const names[] = { "hash", "frozen?", "respond_to?", "==", "eql?", "nil?", "itself", "freeze",
-    "singleton_class", "method_defined?", "constants", "class_variables", NULL };
+    "singleton_class", "method_defined?", "constants", "class_variables", "is_a?", "kind_of?", "instance_of?", "equal?",
+    "class", "class_variable_get", NULL };
   return str_in(uname, names);
 }
 /* Does a call of the program name uname with an explicit receiver, not self or Kernel, and a block (or does a
@@ -5639,9 +5640,21 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {
   }
 }
 
+/* A method of every object's or of Module's that the compiler answers for a class ahead of the program's methods. */
+static int class_answered(const char *name) {
+  static const char *const names[] = { "is_a?", "kind_of?", "instance_of?", "equal?", "class", "then", "yield_self", "tap",
+    "instance_method", "class_variable_get", "const_get", NULL };
+  return name && str_in(name, names);
+}
+/* ...does the class's own method mi of such a name run? Not a const_get or instance_method that calls super, which no
+   super reaches with a name the method is given: the builtin answers the call itself. */
+static int class_answered_own(Compiler *c, int mi, const char *name) {
+  return mi >= 0 && !((sp_streq(name, "const_get") || sp_streq(name, "instance_method")) && scope_calls_super(c, mi));
+}
 /* A constant call's user singleton target, shared by inference, rewrites
    and builtin emitters. Class reopenings can also supply constructors.
-   Ordinary user classes never need this precedence decision; native package
+   Ordinary user classes need this precedence decision for the names of
+   class_answered only; native package
    bindings supply their own builtin names. The caller supplies the receiver
    node; a receiver that is not a constant has no target. */
 CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
@@ -5658,12 +5671,22 @@ CallPlan cplan_const_user(Compiler *c, int id, int recv, int fresh) {
   int inherited = nm && sp_streq(nm, "new") && comp_core_class(c, CORE_CLASS_REOPEN) >= 0 &&
                   const_reopen_builtin_name(c, recv);
   if (!inherited && ci < 0) return none;
-  if (!inherited && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
+  if (!inherited && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const && !class_answered(nm) &&
       (c->n_native_funcs == 0 || comp_native_find(c, cn, nm) < 0) &&
       (c->n_ffi_funcs == 0 || ffi_find_func(c, cn, nm) < 0)) return none;
   if (cplan_builtin_call(c, id)) return none;
   const CallPlan p = fresh ? cplan_user_fresh(c, id) : cplan_user(c, id);
+  if (p.mi >= 0 && !inherited && class_answered(nm) && !c->classes[ci].is_native_class && !c->classes[ci].is_builtin_const &&
+      !class_answered_own(c, p.mi, nm)) return none;
   return p.mi >= 0 && p.via == UC_CMETH && p.dispatch == CP_DIRECT ? p : none;
+}
+
+/* See call_plan.h. */
+int cplan_self_user(Compiler *c, int id, int recv) {
+  if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return -1;
+  const char *nm = view_swap_name(c, id);
+  int mi = class_answered(nm) ? class_self_user_cmethod(c, id, recv, nm) : -1;
+  return class_answered_own(c, mi, nm) ? mi : -1;
 }
 
 /* Does class ci take `new` from Class, whose own is the only one of the program? A word on ci's `new` then finds no def

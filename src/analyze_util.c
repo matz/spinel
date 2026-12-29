@@ -3378,6 +3378,13 @@ int class_recv_user_cmethod(Compiler *c, int call, int node, const char *name) {
   return ci >= 0 ? call_target(c, call, ci, name, CT_CMETHOD, NULL) : -1;
 }
 
+int class_self_user_cmethod(Compiler *c, int call, int node, const char *name) {
+  int mi = class_recv_user_cmethod(c, call, node, name);
+  if (mi >= 0 || cplan_builtin_call(c, call) || (node >= 0 && nt_kind(c->nt, node) != NK_SelfNode)) return mi;
+  const Scope *s = comp_scope_of(c, call);
+  return s && s->is_cmethod && s->class_id >= 0 ? call_target(c, call, s->class_id, name, CT_CMETHOD, NULL) : -1;
+}
+
 /* See the header. */
 int class_relatives_own(Compiler *c, int call, int node, const char *name) {
   static const char *const names[] = { "superclass", "ancestors", "subclasses", "included_modules" };

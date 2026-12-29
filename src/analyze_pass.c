@@ -38465,6 +38465,10 @@ static TyKind scan_block_param_type(Compiler *c, int id) {
 static int user_tap_plan(Compiler *c, int id, const CallPlan *p) {
   if (cplan_root_reopen_call(c, id, p)) return 1;
   if (p->mi >= 0 && p->via == UC_INST && p->chain) return !c->scopes[p->mi].entry;
+  if (p->mi >= 0 && p->via == UC_CMETH) {   /* (the class's own, `def self.tap`, on a constant or a class method's self) */
+    int r = nt_ref(c->nt, id, "receiver");
+    return cplan_self_user(c, id, r) >= 0 || (r >= 0 && cplan_const_user(c, id, r, 1).mi >= 0);
+  }
   if (p->mi < 0 || p->via != UC_REOPEN || cplan_root_reopen_owner(c, p)) return 0;
   /* An IO receiver runs only a non-yielding reopen (reopen_override_block_ok). */
   int recv = nt_ref(c->nt, id, "receiver");

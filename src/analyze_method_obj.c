@@ -3721,6 +3721,7 @@ int desugar_builtin_method_obj(Compiler *c) {
       if (bam_desugar_receiverless(c, id, nm, kst_of[q])) changed = 1;
       continue;
     }
+    if (imcap && (cplan_self_user(c, id, recv) >= 0 || (recv >= 0 && cplan_const_user(c, id, recv, 1).mi >= 0))) continue;   /* (the class's own instance_method) */
     const char *sym = method_sym_arg(c, id);
     if (nt_int(nt, id, "bam_shares", 0)) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);

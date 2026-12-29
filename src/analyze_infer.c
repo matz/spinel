@@ -14739,6 +14739,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return TY_POLY; }
   if (nt_pass_flag(nt, id, NT_PF_DYN_CBT) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
   if (!name) return TY_UNKNOWN;
+  /* a class method's self, for a name the compiler answers for every class: the class's own method */
+  const int smi = an_builtin_only ? -1 : cplan_self_user(c, id, recv);
+  if (smi >= 0) return an_user_call(c, id, smi, UC_CMETH, c->scopes[smi].class_id);
 
   int bonly = 0;
   int args = nt_ref(nt, id, "arguments");

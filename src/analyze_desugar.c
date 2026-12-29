@@ -18232,6 +18232,7 @@ int desugar_kind_query_nonclass(Compiler *c) {
       /* (a module's ffi_func of the name is its singleton method) */
       if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
           ffi_find_func_over_builtin(c, const_key_at(c, recv), names[q]) >= 0) continue;
+      if (class_self_user_cmethod(c, id, recv, names[q]) >= 0) continue;   /* (the class's own method takes any value) */
       TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
       if (recv >= 0 && (rt == TY_POLY || rt == TY_UNKNOWN)) {
         if (basic < 0) {

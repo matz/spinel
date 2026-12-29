@@ -27486,15 +27486,16 @@ void emit_narrowed_box_mutator(Compiler *c, int id, Buf *b) {
   view_pop(c, vc);
 }
 
-/* Emit a selected user call on a constant receiver. */
+/* Emit a selected user call on a constant receiver, or on a class method's self. */
 static int emit_const_user_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   NodeKind rk = nt_kind(nt, recv);
-  if (!nt_is_const_ref_kind(rk)) return 0;
-  const CallPlan pl = cplan_const_user(c, id, recv, 0);
-  if (pl.mi < 0) return 0;
-  int yields = c->scopes[pl.mi].yields;
+  int own = nt_is_const_ref_kind(rk) ? -1 : cplan_self_user(c, id, recv);
+  if (!nt_is_const_ref_kind(rk) && own < 0) return 0;
+  int mi = own >= 0 ? own : cplan_const_user(c, id, recv, 0).mi;
+  if (mi < 0) return 0;
+  int yields = c->scopes[mi].yields;
   if (emit_vis_refusal(c, id, b) || emit_operands_in_order(c, id, b)) return 1;
   /* Yielding wrappers, including blockless calls, use the inline path below;
      they have no standalone C function. */
@@ -27503,6 +27504,11 @@ static int emit_const_user_call(Compiler *c, int id, Buf *b) {
     return 1;
   }
   if (yields) return emit_inline_expr(c, id, b);
+  if (own >= 0) {
+    int argc;
+    const int *argv = call_args(nt, id, &argc);
+    return emit_bare_sibling_cmethod_arm(c, id, nt, view_swap_name(c, id), argc, argv, b);
+  }
   return emit_call_const_cmethod_arms(c, id, b, nt, view_swap_name(c, id),
                                     recv);
 }

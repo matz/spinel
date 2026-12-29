@@ -31037,6 +31037,10 @@ int block_rest_unbound_name(const char *nm) {
   for (int k = 0; nm && no_rest[k]; k++) if (sp_streq(nm, no_rest[k])) return 1;
   return 0;
 }
+/* Does the builtin iterator `nm` leave its block unrun beside an argument (`count(x) { }`, `all?(pattern) { }`)? */
+static int block_unrun_beside_arg(const char *nm) {
+  return sp_streq(nm, "count") || sp_streq(nm, "find_index") || sp_streq(nm, "index") || is_quantifier(nm);
+}
 void check_block_rest_support(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -31047,6 +31051,7 @@ void check_block_rest_support(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     if (!block_rest_unbound_name(nm)) continue;
+    if (block_unrun_beside_arg(nm) && nt_ref(nt, id, "arguments") >= 0) continue;
     if (an_adjacent_predicate_mode(c, id)) continue;
     int recv = nt_ref(nt, id, "receiver");
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;

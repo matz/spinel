@@ -530,6 +530,10 @@ def section_compile(checks, root, _prefix, _sources)
   checks << ["compile: the binary of spinel gives the output of CRuby", st.success? && out == want_plain && err.empty?, out + err]
   out, err, st = run(calc, *args, dir: File.dirname(calc))
   checks << ["compile: the binary with the interpreter gives the output of CRuby", st.success? && out == want && err.empty?, out + err]
+  writer = "require 'ostruct'; OpenStruct.new(a: 1).respond_to?(:a=)"
+  out, err, st = run(calc, "Ruby", writer, dir: File.dirname(calc))
+  checks << ["compile: OpenStruct reports the writer of a member",
+             st.success? && out.lines.include?("#{writer} = true\n") && err.empty?, out + err]
   out, err, st = run(calc, "--irb", "2", dir: File.dirname(calc))
   checks << ["compile: the binary has no option, each argument is in ARGV",
              st.success? && out.start_with?("hello, --irb\n2 = 2\n{\"args\":2}\n") && err.empty?, out + err]

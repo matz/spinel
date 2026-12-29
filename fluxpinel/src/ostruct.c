@@ -123,6 +123,11 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   return 0;
 }
 
+static int fx_ostruct_writer(const char *name, size_t n) {
+  return n > 1 && name[n - 1] == '=' && name[n - 2] != '=' && name[n - 2] != '!' && name[n - 2] != '<' &&
+         name[n - 2] != '>';
+}
+
 /* A name that is not a method of Object: a member read (o.k) or write
    (o.k = v), ahead of the methods of the runtime for a boxed value (sum,
    empty?), which an OpenStruct does not have. A read of a member the
@@ -131,8 +136,7 @@ static int fx_ostruct_member(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   if (!fx_is_ostruct(r) || fx_object_method_name(name)) return 0;
   sp_OpenStruct *o = (sp_OpenStruct *)r.v.p;
   size_t n = strlen(name);
-  if (argc == 1 && n > 1 && name[n - 1] == '=' && name[n - 2] != '=' && name[n - 2] != '!' && name[n - 2] != '<' &&
-      name[n - 2] != '>') {
+  if (argc == 1 && fx_ostruct_writer(name, n)) {
     const char *mem = sp_str_from_bytes(name, n - 1);
     sp_OpenStruct_set(o, sp_sym_intern(mem), argv[0]);
     *out = argv[0];
@@ -145,13 +149,19 @@ static int fx_ostruct_member(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   return 0;
 }
 
-/* respond_to?: a member of the OpenStruct, or a method of it */
+/* respond_to? includes the reader and writer of a present member, even when frozen. */
 static int fx_ostruct_responds(sp_RbVal r, const char *name) {
   static const char *const names[] = { "to_h", "[]", "[]=", "dig", "each_pair", "delete_field", "respond_to?",
                                        "==", "eql?", "dup", "clone", "freeze", "frozen?", "inspect", "to_s", "hash",
                                        NULL };
   if (!fx_is_ostruct(r)) return 0;
+  SP_GC_ROOT_RBVAL(r);
   if (sp_OpenStruct_has((sp_OpenStruct *)r.v.p, sp_sym_intern(name))) return 1;
+  size_t n = strlen(name);
+  if (fx_ostruct_writer(name, n)) {
+    sp_sym key = sp_sym_intern(sp_str_from_bytes(name, n - 1));
+    if (sp_OpenStruct_has((sp_OpenStruct *)r.v.p, key)) return 1;
+  }
   for (int i = 0; names[i]; i++)
     if (!strcmp(names[i], name)) return 1;
   return 0;

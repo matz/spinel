@@ -3805,6 +3805,10 @@ void cplan_send_arity_free(CplanSendArity *p);
    SP_VIS_PUBLIC. Caller frees. */
 typedef struct { int cls, singleton, mi, expected, vis; } CplanSendTarget;
 CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendArity *p, const char *name, int *n);
+/* The type of `node`, for a rule both the analysis and codegen ask. Codegen may
+   hold the node boxed (view_push), and inferring it there puts its own type back
+   over the box: the type it holds then, inferred only where it has none. */
+TyKind cplan_held_type(Compiler *c, int node);
 /* Whether a dynamic send's receiver may be an OpenStruct whose missing-member
    dispatch should run before raising NoMethodError. */
 int cplan_send_may_ostruct(Compiler *c, int recv);

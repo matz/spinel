@@ -13631,7 +13631,7 @@ int an_push_lifts_boxed(Compiler *c, int id) {
   int r = nt_paren_single(c->nt, recv);
   if (nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "receiver") < 0 || nt_safe_nav(nt, r)) return 0;
   const char *rn = nt_str(nt, r, "name");
-  if (!fresh_array_builtin_name(rn) || infer_type(c, recv) != TY_POLY) return 0;
+  if (!fresh_array_builtin_name(rn) || cplan_held_type(c, recv) != TY_POLY) return 0;
   /* (an Array subclass's `dup` is an instance of that class, boxed as its builtin) */
   if (c->has_arysub) return 0;
   /* a program's own Array#push (or <<) answers what it answers */

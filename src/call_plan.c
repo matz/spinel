@@ -25701,7 +25701,7 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
   /* a socket's send(data, flags) is the datagram write, not Object#send
      (#7193): the IO arm emits it, whatever holds the payload */
   { int rr = nt_ref(nt, id, "receiver");
-    if (rr >= 0 && sp_streq(nm, "send") && infer_type(c, rr) == TY_IO && sp_feature_required("socket")) return NULL; }
+    if (rr >= 0 && sp_streq(nm, "send") && sp_feature_required("socket") && cplan_held_type(c, rr) == TY_IO) return NULL; }
   if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) return NULL;  /* analysis-only respond_to? probe */
   /* a visibility the run picks (`send(visibility, name)` in a class method): the run's edit log (dedit_edit_call) */
   if (dedit_edit_call(c, id) == DEDIT_VIS) return NULL;
@@ -34363,19 +34363,20 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendAr
 }
 
 /* See call_plan.h. */
+TyKind cplan_held_type(Compiler *c, int node) {
+  if (!c->repr_sealed) return infer_type(c, node);
+  TyKind t = comp_ntype(c, node);
+  if (t != TY_UNKNOWN) return t;
+  an_pure_read_begin();
+  t = infer_type(c, node);
+  an_pure_read_end();
+  return t;
+}
+
+/* See call_plan.h. */
 int cplan_send_may_ostruct(Compiler *c, int recv) {
   if (!sp_feature_required("ostruct") || recv < 0) return 0;
-  TyKind rt;
-  if (c->repr_sealed) {
-    rt = comp_ntype(c, recv);
-    if (rt == TY_UNKNOWN) {
-      an_pure_read_begin();
-      rt = infer_type(c, recv);
-      an_pure_read_end();
-    }
-  } else {
-    rt = infer_type(c, recv);
-  }
+  TyKind rt = cplan_held_type(c, recv);
   return rt == TY_OPENSTRUCT || (rt == TY_POLY && cls_fact_may_ostruct(c, recv));
 }
 

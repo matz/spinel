@@ -18436,9 +18436,11 @@ int cplan_level_answers(Compiler *c, int id, int k, const char *name) {
     ElabVersion v;
     if (own == ELAB_NO && c->classes[k].is_singleton_of && elab_history_versions(c, k, 0, name, &v, 1) <= 0) {
       mtab_enter(c);
-      int sm = comp_method_in_class(c, k, name);
+      int sm = comp_method_in_class(c, k, name), behind = sm >= 0 ? an_mixin_behind(c, &c->scopes[sm]) : -1;
       mtab_leave(c);
       if (sm >= 0 && def_before_call_runs(c, id, c->scopes[sm].def_node)) own = ELAB_UNKNOWN;
+      /* (and for one it may have run before, where the object's method runs the mixin's until its def has) */
+      else if (behind >= 0 && !elab_def_after_call(c, id, c->scopes[sm].def_node)) own = ELAB_UNKNOWN;
     }
     if (framed) elab_plan_leave(c);
   }

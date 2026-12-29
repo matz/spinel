@@ -38785,6 +38785,7 @@ const Scope *sg_override_parent(Compiler *c, const Scope *sc) {
   const ClassInfo *k = &c->classes[sc->class_id];
   if (!k->is_singleton_of || k->parent < 0) return NULL;
   int pm = call_target(c, -1, k->parent, sc->name, CT_METHODS | CT_SHARED, NULL);
+  if (pm < 0) pm = an_mixin_behind(c, sc);
   if (pm < 0 || pm >= c->nscopes || &c->scopes[pm] == sc) return NULL;
   const Scope *ps = &c->scopes[pm];
   return ps->nparams == sc->nparams ? ps : NULL;

@@ -3506,6 +3506,17 @@ static int lr_write_off_path(Compiler *c, int w, int pc) {
   }
   else if (wk == NK_ConstantWriteNode) own = elab_const_write_owner(c, w);
   else return 0;
+  /* Recover the lexical owner before the load record has seen the write. */
+  if (own < -1) {
+    const int *par = nt_parents((NodeTable *)nt);
+    int h = par[w];
+    for (; h >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, h)); h = par[h]) {
+      NodeKind k = nt_kind(nt, h);
+      if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_SingletonClassNode) return 0;
+    }
+    if (h < 0) return 1;
+    own = elab_header_class(c, h, NULL, NULL);
+  }
   if (own == -1 || own == comp_core_class(c, CORE_OBJECT) || own == lr_core(c->lrec, CORE_OBJECT)) return 1;
   if (own < 0 || own >= c->nclasses || own == pc) return 0;
   LoadPoint none = { -1, -1, -1 };

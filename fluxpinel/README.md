@@ -536,6 +536,21 @@ Fluxpinel does not load: the require of the extension is a LoadError.
 `require "racc/parser"` then runs the parser of racc in Ruby, and
 `require "sqlite3"` fails.
 
+These libraries give different results in the interpreter and in
+compiled code. The interpreter has features that the package lacks.
+Compiled code raises `NotImplementedError` for such a feature.
+
+- `erb`: the interpreter has all of ERB. The only Ruby code that
+  compiled code runs in a tag is a name (`<%= name %>`), with
+  `result_with_hash`.
+- `yaml` (`psych`): the interpreter loads and dumps values that need a
+  tag, such as an object of the program, a Regexp or a Range. Compiled
+  code does not. It loads a Time and a Date, and does not dump them.
+
+`xpin compile` does not tell this difference. This is a defect of
+Fluxpinel. [docs/work_items.md](docs/work_items.md), section 7, tells
+what is not decided.
+
 A name that none of them has is the file of a gem of RubyGems.
 `GEM_HOME` and `GEM_PATH` name the directories of the gems. With
 neither, the `ruby` of `PATH` tells its directories. Fluxpinel takes the

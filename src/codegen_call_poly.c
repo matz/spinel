@@ -2628,12 +2628,14 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
   /* (a predicate's list that is not empty, quant_splat_block_split: the
      pattern's form at every count, where the block goes unused) */
   int pat_only = pred && nt_int(nt, id, "qsplat_nonempty", 0);
+  int fwd_absent = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+                   resolve_forwarded_block(c, blk) < 0 && !forwarded_real_proc(blk, -1);
   /* (a block the method reads, a literal or a forwarded `&`, goes on with
      each count's call: `def each_pair(*, &) = h.each_pair(*, &)` beside a
      program class's own each_pair answered without running it, and a named
      or literal block raised NoMethodError) */
-  int keep_blk = blk >= 0 && !pat_only && !blk_unused && !builtin_read_ignores_block(name);
-  if (blk >= 0 && !pat_only && !keep_blk && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
+  int keep_blk = blk >= 0 && !pat_only && !blk_unused && !fwd_absent && !builtin_read_ignores_block(name);
+  if (blk >= 0 && !pat_only && !keep_blk && !fwd_absent && (nt_kind(nt, blk) != NK_BlockArgumentNode || (!anon_forward_ref(nt, bx) && !blk_unused))) return 0;
   int sargs = nt_ref(nt, id, "arguments");
   const BuiltinSpread *prepared = cplan_spread(c, id);
   /* A call synthesized after analysis has no source entry. Keep its
@@ -2651,6 +2653,38 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
         (ret == TY_POLY || ret == TY_STRING)) {
       buf_printf(&arms, " if (_t%d->len == 0) { _t%d = sp_poly_%s%s(_t%d); break; }", atmp[0], tr,
                  name, ret == TY_POLY ? "_box" : "", tv);
+      any = 1;
+      continue;
+    }
+    if (n == 0 && kw < 0 && !keep_blk && sp_streq(name, "transform_keys!") && (ret == TY_POLY || ret == TY_ENUMERATOR)) {
+      buf_printf(&arms, " if (_t%d->len == 0) { _t%d = %ssp_enum_bang_new(_t%d, SPL(\"transform_keys!\"))%s; break; }",
+                 atmp[0], tr, ret == TY_POLY ? "sp_box_nullable_obj((void *)(" : "", tv,
+                 ret == TY_POLY ? "), SP_BUILTIN_ENUMERATOR)" : "");
+      any = 1;
+      continue;
+    }
+    if (((n == 1 && kw < 0) || (n == 0 && kw >= 0)) && !keep_blk &&
+        (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!")) &&
+        (ret == TY_POLY || ty_is_hash(ret))) {
+      int bang = sp_streq(name, "transform_keys!");
+      Buf mb = {0}, cb = {0};
+      if (kw >= 0) {
+        Buf kpre = {0}, kv = {0};
+        Buf *sv = cg_pre_capture(&kpre);
+        emit_boxed(c, kw, &kv);
+        cg_pre_restore(sv);
+        buf_puts(&mb, "({ "); buf_drain_to(&kpre, &mb);
+        buf_printf(&mb, "%s; })", kv.p ? kv.p : "sp_box_nil()");
+        free(kv.p);
+      } else {
+        buf_printf(&mb, "sp_PolyArray_get(_t%d, 0)", atmp[0]);
+      }
+      buf_printf(&cb, "sp_poly_transform_keys%s_mapping(_t%d, %s, NULL)",
+                 bang ? "_bang" : "", tv, mb.p ? mb.p : "sp_box_nil()");
+      buf_printf(&arms, " if (_t%d->len == %d) { _t%d = ", atmp[0], n, tr);
+      if (ret == TY_POLY) buf_puts(&arms, cb.p); else emit_unbox_text(c, ret, cb.p, &arms);
+      buf_puts(&arms, "; break; }");
+      free(mb.p); free(cb.p);
       any = 1;
       continue;
     }
@@ -2739,10 +2773,21 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   free(rb.p);
+  /* Blockless transform_keys! / transform_values! on a boxed Hash returns a
+     mutating Enumerator holding the receiver (sp_enum_bang_new). */
+  if (recv >= 0 && name && (sp_streq(name, "transform_keys!") || sp_streq(name, "transform_values!")) &&
+      argc == 0 && nt_ref(c->nt, id, "block") < 0 && (ret == TY_POLY || ret == TY_ENUMERATOR)) {
+    buf_printf(b, "%s _t%d = %ssp_enum_bang_new(_t%d, SPL(\"%s\"))%s; break;",
+               label ? " default:" : "", tr,
+               ret == TY_POLY ? "sp_box_nullable_obj((void *)(" : "", tv, name,
+               ret == TY_POLY ? "), SP_BUILTIN_ENUMERATOR)" : "");
+    return 1;
+  }
   /* Hash#transform_keys(mapping) with no block, left to the dispatch for the program's own method of the name
      (desugar_transform_wait): a Hash's new keys from the mapping, a key it leaves out kept; any other value's
      NoMethodError (sp_poly_transform_keys_mapping) */
-  if (recv >= 0 && name && sp_streq(name, "transform_keys") && argc == 1 && atmp && atmp_ty &&
+  if (recv >= 0 && name && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!")) &&
+      argc == 1 && atmp && atmp_ty &&
       nt_ref(c->nt, id, "block") < 0 && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
       (ret == TY_POLY || ty_is_hash(ret))) {
     char at[24]; snprintf(at, sizeof at, "_t%d", atmp[0]);
@@ -2760,7 +2805,8 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
     }
     else if (atmp_ty[0] == TY_POLY) buf_puts(&mb, at);
     else emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h ? atmp_h[0] : 0), at, &mb);
-    buf_printf(&cb, "sp_poly_transform_keys_mapping(_t%d, %s, NULL)", tv, mb.p ? mb.p : "sp_box_nil()");
+    buf_printf(&cb, "sp_poly_transform_keys%s_mapping(_t%d, %s, NULL)",
+               sp_streq(name, "transform_keys!") ? "_bang" : "", tv, mb.p ? mb.p : "sp_box_nil()");
     buf_printf(b, "%s _t%d = ", label ? " default:" : "", tr);
     if (ret == TY_POLY) buf_puts(b, cb.p); else emit_unbox_text(c, ret, cb.p, b);
     buf_puts(b, "; break;");
@@ -2775,6 +2821,14 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
     if (label) buf_puts(b, " default: ");
     emit_at_owner_check(b, tv);
     buf_printf(b, "sp_raise_arity(%d, 1, 1, NULL); break;", argc);
+    return 1;
+  }
+  if (recv >= 0 && name && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!")) &&
+      argc > 1 && !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT)) {
+    if (label) buf_puts(b, " default: ");
+    buf_printf(b, "if (SP_UNLIKELY(!(_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)))) "
+                  "sp_raise_poly_nomethod(\"%s\", _t%d); sp_raise_arity(%d, 0, 1, NULL); break;",
+               tv, tv, name, tv, argc);
     return 1;
   }
   int spl = recv >= 0 && name && argc > 0 && atmp && nt_kind(c->nt, argv[0]) == NK_SplatNode;
@@ -3199,6 +3253,9 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
      argument's temp: the synthesized writers take the argument as it is,
      whatever the analysis recorded for an answer nothing reads */
   if (bt == TY_UNKNOWN && tr < 0 && argc == 1 && call_is_setter_assign(nt, id)) bt = atmp_ty[0];
+  if (bt == TY_UNKNOWN && ((argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) || (g_spread_blk_arm && argc == 0)) &&
+      (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!")))
+    bt = TY_POLY;
   if (bt == TY_UNKNOWN) return 0;
   /* a String the program reopens with the name under a run-time condition: the re-entered call is the
      reopen's entry, which answers boxed whichever version runs, not the builtin row's type (json's to_json is the

@@ -1,0 +1,6 @@
+spinel: Time.now: rebinding a builtin singleton method captured by an alias is not supported
+Time
+Time
+:no_x
+:no_y
+:no_z

@@ -995,10 +995,12 @@ int an_program_makes_collector_enum(Compiler *c) {
     int send_copy = nml > 13 && strncmp(nm, "__enum_", 7) == 0 && sp_streq(nm + nml - 6, "__send");
     int sblk = nt_ref(nt, id, "block");
     int fwd_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_int(nt, sblk, "fwd_yield", 0);
+    int ba_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockArgumentNode;
     /* (a dynamic send's arm, one per name a send may reach, makes none the program spelled) */
-    if (!send_copy && (sblk >= 0 || nt_int(nt, id, "dyn_arm", 0))) continue;
+    if (!send_copy && ((sblk >= 0 && !ba_blk) || nt_int(nt, id, "dyn_arm", 0))) continue;
     if (send_copy && sblk >= 0 && !fwd_blk) continue;
-    int argc = 0; call_args(nt, id, &argc);
+    int argc = 0; const int *argv = call_args(nt, id, &argc);
+    int splat_only = argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode;
     /* (gsub and gsub! take their pattern, find its ifnone) */
     if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!") || sp_streq(nm, "find") || sp_streq(nm, "detect"))) { memo = 1; break; }
     /* (a call of an Enumerable method builtins/ defines is renamed to its
@@ -1010,10 +1012,11 @@ int an_program_makes_collector_enum(Compiler *c) {
       if (!n || n >= sizeof base || argc < 1) continue;
       memcpy(base, nm + 7, n); base[n] = 0;
       nm = base; argc--;
+      splat_only = argc == 1 && nt_kind(nt, argv[1]) == NK_SplatNode;
     }
     /* (each_with_object takes its memo) */
     if (nm && argc == 1 && (sp_streq(nm, "each_with_object") || sp_streq(nm, "find"))) { memo = 1; break; }
-    if (argc) continue;
+    if (argc && !splat_only) continue;
     if (an_blockless_bang_enum_name(nm)) { memo = 1; break; }
     for (int i = 0; nm && names[i]; i++)
       if (sp_streq(nm, names[i])) { memo = 1; break; }

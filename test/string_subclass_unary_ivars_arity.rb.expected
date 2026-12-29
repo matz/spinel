@@ -1,0 +1,18 @@
+seen
+[:dedup_arg, [ArgumentError, "wrong number of arguments (given 1, expected 0)"]]
+a1
+a2
+[:dedup_2args, [ArgumentError, "wrong number of arguments (given 2, expected 0)"]]
+seen2
+[:uminus_arg, [ArgumentError, "wrong number of arguments (given 1, expected 0)"]]
+seen3
+[:uplus_arg, [ArgumentError, "wrong number of arguments (given 1, expected 0)"]]
+[:n_orig, N, 7, 7, 2.5, true, :ok, false]
+[:n_uminus, N, nil, nil, nil, nil, nil, true, false]
+[:n_uminus_ivdef, false]
+[:n_dedup, N, nil, nil, nil, nil, nil, true, false]
+[:nf_uminus, N, 7, 7, 2.5, true, :ok, true, true]
+[:n_uplus, N, 7, 7, 2.5, true, :ok, false, true]
+[:nf_uplus, N, nil, nil, nil, nil, nil, false, false]
+[:n_encode, N, nil, nil, nil, nil, nil]
+[:subn_uminus, SubN, nil, nil, nil, nil, nil, true]

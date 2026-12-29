@@ -774,7 +774,7 @@ static void emit_float(int id, double val) {
   for (char *p = buf; *p; p++) if (*p == ',') *p = '.';
   if (!strchr(buf, '.') && !strchr(buf, 'e') && !strchr(buf, 'E')) {
     size_t l = strlen(buf);
-    if (l + 3 < sizeof(buf)) strcat(buf, ".0");
+    if (l + 3 < sizeof(buf)) memcpy(buf + l, ".0", 3);
   }
   nt_put_content(out_nt, id, buf);
 }
@@ -4676,7 +4676,7 @@ static int sp_load_find(SpLoadGraph *g, int from, int rel, const char *path, cha
   if (rel) {
     sp_load_rel_path(g, from, path, found, cap);
     size_t fl = strlen(found);
-    if (fl < cap - 4 && (fl < 3 || strcmp(found + fl - 3, ".rb") != 0)) strcat(found, ".rb");
+    if (cap >= 4 && fl < cap - 4 && (fl < 3 || strcmp(found + fl - 3, ".rb") != 0)) memcpy(found + fl, ".rb", 4);
     return sp_lib_file(found);
   }
   char lib_name[256];
@@ -6054,7 +6054,7 @@ static int sp_beside_file(SpLoadGraph *g, int from, const char *path) {
   char found[1024];
   sp_load_rel_path(g, from, path, found, sizeof found);
   size_t fl = strlen(found);
-  if (fl < sizeof found - 4 && (fl < 3 || strcmp(found + fl - 3, ".rb") != 0)) strcat(found, ".rb");
+  if (fl < sizeof found - 4 && (fl < 3 || strcmp(found + fl - 3, ".rb") != 0)) memcpy(found + fl, ".rb", 4);
   return sp_lib_file(found);
 }
 
@@ -8391,13 +8391,19 @@ static char *sp_au_reg_name(const SpGraphSite *st) {
     if (!abs && *full && PM_NODE_TYPE(path) == PM_CONSTANT_PATH_NODE) { free(full); return NULL; }
     char *t = sp_const_path_text(path);
     if (!t) { free(full); return NULL; }
-    char *nx = sp_xmalloc(strlen(full) + strlen(t) + 3);
-    sprintf(nx, "%s%s%s", abs ? "" : full, !abs && *full ? "::" : "", t);
+    size_t fl = abs ? 0 : strlen(full), sl = fl ? 2 : 0, tl = strlen(t);
+    char *nx = sp_xmalloc(fl + sl + tl + 1);
+    if (fl) memcpy(nx, full, fl);
+    if (sl) { nx[fl] = ':'; nx[fl + 1] = ':'; }
+    memcpy(nx + fl + sl, t, tl + 1);
     free(full); free(t);
     full = nx;
   }
-  char *nx = sp_xmalloc(strlen(full) + strlen(st->au_name) + 3);
-  sprintf(nx, "%s%s%s", full, *full ? "::" : "", st->au_name);
+  size_t fl = strlen(full), sl = fl ? 2 : 0, al = strlen(st->au_name);
+  char *nx = sp_xmalloc(fl + sl + al + 1);
+  if (fl) memcpy(nx, full, fl);
+  if (sl) { nx[fl] = ':'; nx[fl + 1] = ':'; }
+  memcpy(nx + fl + sl, st->au_name, al + 1);
   free(full);
   return nx;
 }

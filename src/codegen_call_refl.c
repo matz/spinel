@@ -77,21 +77,7 @@ static int refl_vis_wanted(int v, int pub, int prot, int priv) {
          (v == SP_VIS_PRIVATE && priv);
 }
 
-/* `class T < Struct.new(:a)` is registered as the struct itself, but its
-   member accessors belong to the anonymous superclass. */
-int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m) {
-  const NodeTable *nt = c->nt;
-  int dn = c->classes[ci].def_node;
-  if (!c->classes[ci].is_struct || !class_def_is_class(nt, dn)) return 0;
-  int sup = class_def_super(nt, dn);
-  int args = sup >= 0 && nt_kind(nt, sup) == NK_CallNode ? nt_ref(nt, sup, "arguments") : -1;
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  for (int i = 0; i < an; i++)
-    if (nt_kind(nt, av[i]) == NK_SymbolNode && nt_str(nt, av[i], "value") &&
-        sp_streq(nt_str(nt, av[i], "value"), m)) return 1;
-  return 0;
-}
+/* refl_member_of_struct_superclass is defined in analyze_scope.c. */
 
 /* A candidate of a method list (cplan_list_candidates), noted shown where
    its visibility is one the form asks. A list leaves out the helpers the

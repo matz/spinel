@@ -3677,7 +3677,8 @@ static void arysub_view_close(Compiler *c, ArysubView *v) {
    ivars, as CRuby's), by the class the instance carries. */
 static int emit_strsub_self_class(Compiler *c, int id, int recv, TyKind rt, Buf *b) {
   TyKind k = TY_UNKNOWN;
-  if (recv < 0 || !ty_is_object(rt) || !comp_ary_is_str(c, ty_object_class(rt)) ||
+  int an = 0; nt_call_args(c->nt, id, &an);
+  if (recv < 0 || an != 0 || !ty_is_object(rt) || !comp_ary_is_str(c, ty_object_class(rt)) ||
       !comp_arysub_call(c, id, rt, &k) || !(comp_arysub_answer(c, id, 2) & BOPF_SELF_CLASS)) return 0;
   /* a method of the program the call reaches (a String reopening's) is its own */
   if (cplan_user(c, id).mi >= 0) return 0;

@@ -203,12 +203,13 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
 
   # Verify git --staged and --rev modes
   system("git", "-C", dir, "init", "-q") or raise "git init failed"
-  system("git", "-C", dir, "config", "user.email", "test@example.com")
-  system("git", "-C", dir, "config", "user.name", "Test")
-  system("git", "-C", dir, "add", ".")
+  system("git", "-C", dir, "config", "user.email", "test@example.com") or raise "git config email failed"
+  system("git", "-C", dir, "config", "user.name", "Test") or raise "git config name failed"
+  system("git", "-C", dir, "config", "commit.gpgsign", "false") or raise "git config gpgsign failed"
+  system("git", "-C", dir, "add", ".") or raise "git add failed"
   _, err, st = run_kpi("--root", dir, "--staged")
   ok(st.success?, "--staged mode passes (#{err})")
-  system("git", "-C", dir, "commit", "-q", "-m", "init")
+  system("git", "-C", dir, "-c", "commit.gpgsign=false", "commit", "-q", "--no-gpg-sign", "-m", "init") or raise "git commit failed"
   _, err, st = run_kpi("--root", dir, "--rev", "HEAD")
   ok(st.success?, "--rev HEAD mode passes (#{err})")
   # Verify C backslash-newline line splicing and function-size edge cases
@@ -242,10 +243,22 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   ok(base2.include?("src_big_funcs             2"), "counts split-signature big functions across codegen and non-codegen .c files")
   system("git", "-C", dir, "add", ".") or raise "git add failed"
   _, err, st = run_kpi("--root", dir, "--staged")
-  ok(st.success?, "--staged mode handles unused headers and non-codegen .c files (#{err})")
-  system("git", "-C", dir, "commit", "-q", "-m", "other files") or raise "git commit failed"
+  ok(st.success? && err.empty?, "--staged mode matches exact baseline with unused headers and non-codegen .c files (#{err})")
+  out, err, st = run_kpi("--root", dir, "--staged", "--report")
+  ok(st.success? && err.empty? &&
+     out.match?(/^cg_comp_ntype\s+1\s+1\s+0\s+codegen_splice\.c:1$/) &&
+     out.match?(/^cg_globals\s+2\s+2\s+0\s+codegen_internal\.h:2$/) &&
+     out.match?(/^src_big_funcs\s+2\s+2\s+0\s+/),
+     "--staged --report reports exact counts across codegen and non-codegen files (#{err})")
+  system("git", "-C", dir, "-c", "commit.gpgsign=false", "commit", "-q", "--no-gpg-sign", "-m", "other files") or raise "git commit failed"
   _, err, st = run_kpi("--root", dir, "--rev", "HEAD")
-  ok(st.success?, "--rev HEAD mode handles unused headers and non-codegen .c files (#{err})")
+  ok(st.success? && err.empty?, "--rev HEAD mode matches exact baseline with unused headers and non-codegen .c files (#{err})")
+  out, err, st = run_kpi("--root", dir, "--rev", "HEAD", "--report")
+  ok(st.success? && err.empty? &&
+     out.match?(/^cg_comp_ntype\s+1\s+1\s+0\s+codegen_splice\.c:1$/) &&
+     out.match?(/^cg_globals\s+2\s+2\s+0\s+codegen_internal\.h:2$/) &&
+     out.match?(/^src_big_funcs\s+2\s+2\s+0\s+/),
+     "--rev HEAD --report reports exact counts across codegen and non-codegen files (#{err})")
 end
 
 exit($failed ? 1 : 0)

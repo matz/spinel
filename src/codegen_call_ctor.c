@@ -4952,7 +4952,7 @@ void emit_exc_new_no_init(Compiler *c, int id, int ci, int argc, const int *argv
     CgPre pre = cg_pre_enter(b, 0);
     if (argc > 0) {
       if (nt_argv_kwh(c->nt, argv, argc) >= 0) emit_args_run_before(c, argv, argc, nt_ref(c->nt, id, "block"));
-      else emit_args_before(c, argv, argc, &fe, 1, b);
+      else emit_args_before_raising(c, argv, argc, &fe, 1, b);
     }
     emit_block_arg_operand(c, id, fe, b);
     emit_exc_new_no_init_body(c, id, ci, argc, argv, &val);

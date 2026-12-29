@@ -18311,7 +18311,7 @@ static int dsend_drop_vis_block(Compiler *c) {
 }
 static int fwd_hoist_temp(Compiler *c, int id, int k, int e, int *stm, int *ns);
 static int fwd_arg_slots(const NodeTable *nt, int a);
-static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int expands, int *stm, int *ns);
+static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int after, int expands, int *stm, int *ns);
 static int fwd_splat_expands(const NodeTable *nt, const int *av, int ac, int k);
 static int fwd_stable_operand(Compiler *c, int e);
 static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside);
@@ -18367,9 +18367,9 @@ static void dsend_hold_operands(Compiler *c, int id, int last) {
   }
   if (nt_kind(nt, av[0]) != NK_SplatNode) av[0] = dsend_hold_ahead(c, id, DSA_TEMP + 1, av[0], stm, &ns);
   /* (a splat ahead of a held operand is copied, which may change its Array; an anonymous `*` has no name to change) */
-  else if (nt_ref(nt, av[0], "expression") >= 0) av[0] = fwd_arg_hoist(c, id, DSA_TEMP + 1, av[0], INT_MAX, 0, 1, stm, &ns);
+  else if (nt_ref(nt, av[0], "expression") >= 0) av[0] = fwd_arg_hoist(c, id, DSA_TEMP + 1, av[0], INT_MAX, 0, -1, 1, stm, &ns);
   for (int k = 1; k < argc && k <= last; k++)
-    av[k] = fwd_arg_hoist(c, id, DSA_TEMP + 1 + k, av[k], INT_MAX, 0, k < last || fwd_splat_expands(nt, av, argc, k), stm, &ns);
+    av[k] = fwd_arg_hoist(c, id, DSA_TEMP + 1 + k, av[k], INT_MAX, 0, -1, k < last || fwd_splat_expands(nt, av, argc, k), stm, &ns);
   if (last == argc) {
     int blk = nt_ref(nt, id, "block");
     nt_node_set_ref(nt, blk, "expression", fwd_hoist_temp(c, id, DSA_TEMP + 1 + argc, nt_ref(nt, blk, "expression"), stm, &ns));
@@ -24983,6 +24983,46 @@ static int fwd_operands_act(Compiler *c, int id) {
   free(calls);
   return acts;
 }
+static int fwd_part_needs_stage(Compiler *c, int x, int after) {
+  if (x < 0) return 0;
+  if (bo_may_act(c, x) || !fwd_stable_operand(c, x)) return 1;
+  if (after >= 0 && nt_kind(c->nt, x) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(c->nt, x, "name");
+    if (nm && fwd_subtree_writes(c->nt, after, nm, 0, 0)) return 1;
+  }
+  return 0;
+}
+static int fwd_arg_needs_stage(Compiler *c, int a, int after) {
+  const NodeTable *nt = c->nt;
+  NodeKind ak = nt_kind(nt, a);
+  if (ak == NK_SplatNode) return fwd_part_needs_stage(c, nt_ref(nt, a, "expression"), after);
+  if (ak == NK_KeywordHashNode) {
+    int en = 0; const int *el = nt_arr(nt, a, "elements", &en);
+    for (int e = 0; e < en; e++) {
+      if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
+        if (fwd_part_needs_stage(c, nt_ref(nt, el[e], "value"), after)) return 1;
+      } else if (nt_kind(nt, el[e]) == NK_AssocNode) {
+        if (fwd_part_needs_stage(c, nt_ref(nt, el[e], "key"), after) ||
+            fwd_part_needs_stage(c, nt_ref(nt, el[e], "value"), after)) return 1;
+      } else return 1;
+    }
+    return 0;
+  }
+  return fwd_part_needs_stage(c, a, after);
+}
+static int fwd_operands_stage_before(Compiler *c, int id, int after) {
+  int n, recv;
+  int *calls = fwd_iter_chain(c, id, &n, &recv);
+  int stage = recv >= 0 && !fwd_enum_maker(c, recv) && fwd_part_needs_stage(c, recv, after);
+  for (int q = 0; q < n && !stage; q++) {
+    int ac = 0;
+    const int *av = call_args(c->nt, calls[q], &ac);
+    for (int k = 0; k < ac && !stage; k++)
+      stage = fwd_call_arg_acts(c, av, k) || fwd_arg_needs_stage(c, av[k], after);
+  }
+  free(calls);
+  return stage;
+}
 /* `recv.iter(&obj)` where obj is a user object defining `to_proc`: Ruby calls
    obj.to_proc exactly ONCE to obtain the block. `__tproc_N = obj.to_proc` runs
    ahead of the call, in parentheses that take the call's place
@@ -25016,7 +25056,7 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
       return 1;
     }
   }
-  if (order && fwd_operands_act(c, id)) {
+  if (order && fwd_operands_stage_before(c, id, val_node)) {
     int *ahead = NULL, nahead = 0;
     fwd_hoist_callable(c, id, blk, prefix, &val_node, lty, 1, 1, &ahead, &nahead);
     comp_stamp_new_scope(c, base, encl);
@@ -25210,8 +25250,10 @@ int desugar_to_proc_block_arg(Compiler *c) {
       int objk = comp_core_class(c, CORE_OBJECT);
       /* (a class or a module, through its own `def self.to_proc`: by its name, or any that a local may hold, whose
          respond_to? is asked first, below) */
-      if (ct == TY_CLASS && (nt_kind_is_constant(exk) || exk == NK_LocalVariableReadNode)) {
-        int kc = nt_kind_is_constant(exk) ? const_node_class_index(c, ex) : -1;
+      if (ct == TY_CLASS && (nt_kind_is_constant(exk) || exk == NK_LocalVariableReadNode || exk == NK_SelfNode)) {
+        int kc = nt_kind_is_constant(exk) ? const_node_class_index(c, ex)
+               : exk == NK_SelfNode && c->nscope[ex] >= 0 && c->scopes[c->nscope[ex]].is_cmethod
+                 ? c->scopes[c->nscope[ex]].class_id : -1;
         own = kc >= 0 ? call_target(c, -1, kc, "to_proc", CT_CMETHOD, NULL) >= 0 : exk == NK_LocalVariableReadNode && class_conv;
       }
       if (!own &&
@@ -26145,8 +26187,15 @@ static int fwd_call_arg_acts(Compiler *c, const int *av, int k) {
    (`a.fill((x = 1; 0), @count, &obj)` reads @count ahead of to_proc). Where
    no operand acts (0), only a part that acts: the conversion keeps its
    place ahead of the call. */
-static int fwd_part_hoists(Compiler *c, int x, int read) {
-  return bo_may_act(c, x) || (read > 0 && !fwd_stable_operand(c, x)) || (read > 1 && nt_kind(c->nt, x) == NK_LocalVariableReadNode);
+static int fwd_part_hoists(Compiler *c, int x, int read, int after) {
+  if (bo_may_act(c, x) || (read > 0 && !fwd_stable_operand(c, x)) ||
+      (read > 1 && nt_kind(c->nt, x) == NK_LocalVariableReadNode))
+    return 1;
+  if (after >= 0 && nt_kind(c->nt, x) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(c->nt, x, "name");
+    if (nm && fwd_subtree_writes(c->nt, after, nm, 0, 0)) return 1;
+  }
+  return 0;
 }
 /* ...its temps: the argument itself, a splat's expression (the argument
    becomes `*tmp`), a keyword argument's keys and values and a double
@@ -26164,12 +26213,12 @@ static int fwd_arg_slots(const NodeTable *nt, int a) {
   if (nt_kind(nt, a) == NK_KeywordHashNode) nt_arr(nt, a, "elements", &en);
   return 1 + 2 * en;
 }
-static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int expands, int *stm, int *ns) {
+static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int after, int expands, int *stm, int *ns) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind ak = nt_kind(nt, a);
   if (ak == NK_SplatNode) {
     int ex = nt_ref(nt, a, "expression");
-    if (!expands && !fwd_part_hoists(c, ex, early > 0 ? 2 : late)) return a;
+    if (!expands && !fwd_part_hoists(c, ex, early > 0 ? 2 : late, after)) return a;
     if (expands == 2) {
       ex = fwd_new_call(nt, -1, "__splat_list", ex);
       nt_mark_builtin_call(nt, ex);
@@ -26187,18 +26236,18 @@ static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late,
     for (int e = 0; e < en; e++) {
       if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {   /* `**opts`: its hash */
         int v = nt_ref(nt, el[e], "value");
-        if (fwd_part_hoists(c, v, e < early ? 2 : late)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e, v, stm, ns));
+        if (fwd_part_hoists(c, v, e < early ? 2 : late, after)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e, v, stm, ns));
         continue;
       }
       if (nt_kind(nt, el[e]) != NK_AssocNode) continue;
       int key = nt_ref(nt, el[e], "key"), val = nt_ref(nt, el[e], "value");
-      if (fwd_part_hoists(c, key, e < early || (e == early && bo_may_act(c, val)) ? 2 : late))
+      if (fwd_part_hoists(c, key, e < early || (e == early && bo_may_act(c, val)) ? 2 : late, after))
         nt_node_set_ref(nt, el[e], "key", fwd_hoist_temp(c, id, k * 64 + 2 * e, key, stm, ns));
-      if (fwd_part_hoists(c, val, e < early ? 2 : late)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e + 1, val, stm, ns));
+      if (fwd_part_hoists(c, val, e < early ? 2 : late, after)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e + 1, val, stm, ns));
     }
     return a;
   }
-  return fwd_part_hoists(c, a, early > 0 ? 2 : late) ? fwd_hoist_temp(c, id, k, a, stm, ns) : a;
+  return fwd_part_hoists(c, a, early > 0 ? 2 : late, after) ? fwd_hoist_temp(c, id, k, a, stm, ns) : a;
 }
 /* The arms of a computed send hold its arguments between them. An arm that holds one in a temp of its own, which the
    others do not write, takes its own argument list, and its own splats and pairs, which fwd_arg_hoist rewrites; the
@@ -26236,6 +26285,7 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix,
   NodeTable *nt = (NodeTable *)c->nt;
   char tn[128];
   snprintf(tn, sizeof tn, "%s_%s", prefix, comp_node_tag(c, id));
+  int orig_ex = *ex;
   int w = ast_lvar_write(nt, tn, *ex);
   scope_local_intern(comp_scope_of(c, id), tn);
   int r = ast_lvar_read(nt, tn);
@@ -26279,8 +26329,12 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix,
     arg_acts |= acts[k];
     recv_written |= rn && fwd_subtree_writes(nt, av[k], rn, 0, 0);
   }
-  int last = recv, late = arg_acts || bo_may_act(c, recv);
-  if (order && (bo_may_act(c, recv) || (arg_acts && (recv_written || !fwd_stable_operand(c, recv))))) last = fwd_hoist_temp(c, id, 0, recv, stm, &ns);
+  int ex_acts = order && orig_ex >= 0 && bo_may_act(c, orig_ex);
+  if (ex_acts && rn && fwd_subtree_writes(nt, orig_ex, rn, 0, 0)) recv_written = 1;
+  int last = recv, late = arg_acts || bo_may_act(c, recv) || ex_acts;
+  if (order && recv >= 0 &&
+      (bo_may_act(c, recv) || ((arg_acts || ex_acts) && (recv_written || !fwd_stable_operand(c, recv)))))
+    last = fwd_hoist_temp(c, id, 0, recv, stm, &ns);
   int kw_acts = 0;
   for (int k = 0; k < ac; k++) kw_acts |= nt_kind(nt, av[k]) == NK_KeywordHashNode && fwd_arg_acts(c, av[k]);
   /* with the temps ahead of the call, what an argument reads ahead of the
@@ -26292,7 +26346,7 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix,
   for (int k = 0; k < ac; k++)
     if (acts[k]) { lk = k; le = nt_kind(nt, av[k]) == NK_KeywordHashNode ? fwd_kw_last_acting(c, av[k]) : 0; }
   for (int k = 0; k < ac; k++)
-    nav[k] = fwd_arg_hoist(c, acall[k], aidx[k] + 1, av[k], k < lk ? INT_MAX : k == lk ? le : 0, late, expands[k], stm, &ns);
+    nav[k] = fwd_arg_hoist(c, acall[k], aidx[k] + 1, av[k], k < lk ? INT_MAX : k == lk ? le : 0, late, ex_acts ? orig_ex : -1, expands[k], stm, &ns);
   free(acts); free(expands);
   for (int k = 0; k < ac; k++)
     if (aidx[k] == 0) {   /* (a call's arguments sit together) */

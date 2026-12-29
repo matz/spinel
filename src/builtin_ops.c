@@ -1639,6 +1639,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_STR_RANGE, "drop_while", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_srange_enum_named(sp_box_srange($r), \"drop_while\")" },
   { TY_STR_RANGE, "reverse_each", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_srange_enum_named(sp_box_srange($r), \"reverse_each\")" },
   { TY_STR_RANGE, "cycle", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_srange_enum_named(sp_box_srange($r), \"cycle\")" },
+  { TY_STR_RANGE, "cycle", 1, 1, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_enum_size_nil(sp_poly_cycle_arg(_t$y, $b0)); })" },
   { TY_STR_RANGE, "find_index", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_srange_enum_named(sp_box_srange($r), \"find_index\")" },
   { TY_STR_RANGE, "each_slice",   1,   1, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_int _t$u = $i0; sp_srange_regroup(_t$y, _t$u, 0); })" },
   { TY_STR_RANGE, "each_cons",    1,   1, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "({ sp_RbVal _t$y = sp_box_srange($r); SP_GC_ROOT_RBVAL(_t$y); sp_int _t$u = $i0; sp_srange_regroup(_t$y, _t$u, 1); })" },

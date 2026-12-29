@@ -25737,6 +25737,11 @@ sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n) {
   SP_GC_ROOT_RBVAL(v);
   if (sp_frange_box_p(v)) return sp_frange_enum_arg(v, SPL("cycle"), sp_box_int(n));
   sp_poly_cycle_recv_chk(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && sp_srange_value(v.v.p).last) {
+    /* (its members once, repeated as they are pulled: the rounds are not written out) */
+    sp_RbVal members = sp_box_poly_array(sp_enum_items_from(v)); SP_GC_ROOT_RBVAL(members);
+    return sp_enum_size_nil(sp_enum_set_insp(sp_enum_ary_cycle(members, n, FALSE), v, SPL("cycle"), 1, sp_box_int(n)));
+  }
   return sp_poly_is_user_obj(sp_arr_res(v)) ? sp_poly_cycle_obj(v, sp_box_int(n)) : sp_Enumerator_new_cycle(v, n);
 }
 /* ...with a count of any class, nil for none */

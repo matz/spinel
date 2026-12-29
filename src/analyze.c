@@ -55447,6 +55447,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_builtin_splat_forward, ANPF_NONE),  /* @a.m(*args, &blk) on a builtin -> one fixed arity per args.size */
   FP_MUT(desugar_callable_index_splat, ANPF_NONE),  /* pr[*a] split by a's length, pr a Proc or a Method -> pr.call(*a) */
   FP_MUT(desugar_boxed_splat_arity_raise, ANPF_NONE),  /* a splat's count no arm takes, on a boxed receiver -> its class's raise */
+  FP_MUT(desugar_marshal_dump_to, ANPF_NONE),  /* Marshal.dump(o, t), t no IO by its type -> t.write(Marshal.dump(o)), a depth limit, or the TypeError */
   FP_MUT(desugar_boxed_lazy_ignored_block, ANPF_NONE),  /* t.lazy(&b) on a boxed t, b a Proc or nil -> t.lazy */
   FP_MUT(desugar_scrub_bang_block, ANPF_NONE),  /* s.scrub!(r) { } -> (t = s; t.replace(t.scrub(r) { })) */
   FP_MUT(desugar_match_block, ANPF_NONE),  /* s.match(p) { |m| } -> (t = s.match(p)) && t.then { |m| } */

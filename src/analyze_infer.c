@@ -8524,6 +8524,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     if (bcore == CORE_DIR && is_dir_blockless_iter(name) && !has_blk &&
         (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0))
       { *out = TY_ENUMERATOR; return 1; }
+    if (bcore == CORE_MARSHAL && nt_int(nt, id, "dump_limit", 0)) { *out = TY_STRING; return 1; }
     if (bcore >= 0) {
 #define CM0(cc, nm, ty)   { cc, nm, 0, APR_AC_ANY, 0, ty }
 #define CMF(nm, ty)       { CORE_FILE, nm, 0, APR_AC_ANY, ACM_FILE_TEST, ty }

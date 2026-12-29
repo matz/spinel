@@ -22701,6 +22701,8 @@ static int emit_call_on_missing_builtin_path(Compiler *c, int id, Buf *b) {
    expression, not the prelude, which would run it ahead of an `&&` or an
    `if` around the call. The names that ask the object itself keep it. */
 static int g_env_read_skip = -1;
+int env_read_skip_mark(void) { return g_env_read_skip; }
+void env_read_skip_reset(int id) { g_env_read_skip = id; }
 static int env_box_keeps_name(const char *n) {
   static const char *const K[] = { "equal?", "eql?", "==", "!=", "===", "object_id", "__id__", "class",
                                    "frozen?", "nil?", "is_a?", "kind_of?", "instance_of?", "to_s", "hash",

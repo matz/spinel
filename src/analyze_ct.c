@@ -2354,6 +2354,13 @@ static int ct_macro_def(void *host, const char *meth) {
   return d->node;
 }
 
+/* Does a super in def, the method of the class's that a call finds, reach Module's own: no other method of the name in
+   the chain so far, one that may not have run included? */
+static int ct_macro_super_core(void *host, int def) {
+  const CtMacroHost *m = host;
+  return elab_only_cmethod_yet(m->c, m->cls, nt_str(m->c->nt, def, "name"), def);
+}
+
 /* A method whose answer tells nothing of its receiver's object: the
    receiver is read, not handed on */
 static int ct_const_scalar_call(const char *m) {
@@ -3995,6 +4002,7 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
   if (f->k == CT_FX_ATTR) {
     nt_node_set_str(nt, dm, "name", f->name);
     nt_node_set_ref(nt, dm, "block", -1);
+    if (nt_is_super_kind(nt_kind(nt, f->site))) nt_node_set_int(nt, dm, "attr_module_own", 1);
     if (!f->sg) return dm;
     int sc = ct_node_at(nt, "SingletonClassNode", call), body = ct_node_at(nt, "StatementsNode", call);
     nt_node_set_arr(nt, body, "body", &dm, 1);
@@ -5186,6 +5194,17 @@ static int ct_ran_dm_refusal(const NodeTable *nt, const CtEnv *e) {
   return 0;
 }
 
+/* Did the run follow the class's own attr_* method, one that may call Module's (super)? What the run defines, nothing
+   too, is what the call does: left as written, it would declare its arguments and run no method. */
+static NtWalkAction ct_super_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return nt_is_super_kind(nt_kind(nt, id)) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static int ct_ran_own_attr(const NodeTable *nt, const CtEnv *e) {
+  return e->nframes && is_attr_name(nt_str(nt, e->frames[0].def, "name")) &&
+         nt_walk_preorder(nt, nt_ref(nt, e->frames[0].def, "body"), ct_super_cb, NULL);
+}
+
 /* Is class or module body frame's value thrown away? As an_value_dropped
    tells, or, where the frame is the last statement of an enclosing class or
    module body, its value that body's, as that body's is (`module Outer;
@@ -5379,8 +5398,10 @@ static int ct_may_write_text(const NodeTable *nt) {
   return 0;
 }
 /* Does the program make a method by a name it computes, in a method (define_method_name 1: refused unless a run of
-   the macro takes it), or an accessor by a block's variable or a splat of a local (`attr_reader(*names)`)? */
+   the macro takes it), or an accessor by a block's variable or a splat of a local (`attr_reader(*names)`), or has it
+   an attr_* method of its own, whose super declares? */
 static int ct_may_define_computed(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, n) if (is_attr_name(nt_str(nt, n, "name"))) return 1;
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     if (nt_int(nt, n, "define_method_name", 0) == 1) return 1;
     const char *nm = nt_str(nt, n, "name");
@@ -5412,12 +5433,12 @@ int ct_macro_form(Compiler *c, int call, int list, int j) {
 }
 /* Does the run that CtEnv.more widened do what the call cannot do when the
    program runs: a text, a class variable by a computed name, or a method
-   or an accessor made in a loop by one or of a splat? Another call stays as it is without the second try. */
+   or an accessor made in a loop by one, of a splat or by a super? Another call stays as it is without the second try. */
 static int ct_more_needed(const NodeTable *nt, const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++)
     if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET ||
         ((e->fx[f].k == CT_FX_DEFINE_METHOD || e->fx[f].k == CT_FX_ATTR) && e->fx[f].looped) ||
-        (e->fx[f].k == CT_FX_ATTR && nt_pass_flag(nt, e->fx[f].site, NT_PF_ATTR_SPLAT))) return 1;
+        (e->fx[f].k == CT_FX_ATTR && (nt_pass_flag(nt, e->fx[f].site, NT_PF_ATTR_SPLAT) || nt_is_super_kind(nt_kind(nt, e->fx[f].site))))) return 1;
   return 0;
 }
 /* ...with raise_plain, a raise the run reaches does not end it (CtEnv);
@@ -5452,7 +5473,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   }
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
-  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_responds = ct_macro_responds; e.self_const = ct_macro_const;
+  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super_core = ct_macro_super_core; e.self_responds = ct_macro_responds; e.self_const = ct_macro_const;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
   e.raise_plain = raise_plain;
@@ -5473,7 +5494,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   int *seed_nw = sp_xmalloc(sizeof(int) * ((size_t)seeded + 1));
   for (int i = 0; i < seeded; i++) seed_nw[i] = e.ivar[i].nw;
   ct_ivs_free(&st);
-  int ran = ct_macro_call(nt, &e, call), ok = ran && (!more || (!e.dead && ct_more_needed(nt, &e))), defs = 0;
+  int ran = ct_macro_call(nt, &e, call), ok = ran && (!more || (!e.dead && (ct_more_needed(nt, &e) || ct_ran_own_attr(nt, &e)))), defs = 0;
   /* (a raise the run reached and left as written, raise_plain, ends the call where it runs: what the run followed
      past it, a define_method after a check that raises, is not made) */
   int raises = ran && ct_env_drop_past_raise(&e);
@@ -5492,7 +5513,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_target_there(c, &e, f, e.fx[f].attrs[1], cls, p);
     if (ok && ct_fx_takes_method(&e.fx[f])) ok = ct_target_there(c, &e, f, e.fx[f].foldv[0], cls, p);
     }
-  if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
+  if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e) || ct_ran_own_attr(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&
                !ct_ivar_outrun(c, &e);
   if (ok && e.raised) ok = ct_followed_to_raise(&e) && ct_raise_skips_none(c, call, e.raised - 1);
   /* the code each effect carries must run where the call stands; a local

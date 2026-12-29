@@ -1367,25 +1367,48 @@ static int ct_defines_named(const NodeTable *nt, int node) {
   return nm && (is_define_method_name(nm) || is_attr_reader_family(nm) || is_attr_writer_family(nm));
 }
 
+/* Adds the names value m gives, an Array's where it is a splat's, to list *v (*n of them, room for *cap): 0 where it is
+   no name (attr: of an attribute). */
+static int ct_names_add(Mv m, int splat, int attr, char ***v, int *n, int *cap) {
+  if (splat && m.k != MV_ARR) return 0;
+  int cnt = splat ? m.n : 1;
+  for (int j = 0; j < cnt; j++) {
+    Mv x = splat ? m.a[j] : m;
+    if ((x.k != MV_SYM && x.k != MV_STR) || !(attr ? ct_attr_name(x.s) : x.s[0] != 0)) return 0;
+    SP_VEC_ENSURE(*v, *cap, *n + 1, 8);
+    (*v)[(*n)++] = ct_strdup(x.s);
+  }
+  return 1;
+}
 /* The names the arguments of `call`, an attr_* call (attr) or a visibility word, give, a splat's Array
-   (`attr_reader(*names)`) spelled out: an array of *n of them, NULL where one is not known. */
+   (`attr_reader(*names)`) spelled out: an array of *n of them, NULL where one is not known. A bare super gives the
+   parameters of the def that runs, as they stand. */
 static char **ct_word_names(const NodeTable *nt, CtEnv *e, int call, int attr, int *n) {
   int ok = 1, cap = 4, argc = 0;
   char **v = sp_xcalloc((size_t)cap, sizeof *v);
-  const int *av = nt_call_args(nt, call, &argc);
   *n = 0;
-  for (int i = 0; i < argc && ok; i++) {
-    int splat = nt_kind(nt, av[i]) == NK_SplatNode;
-    Mv m;
-    ok = (splat || !nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) &&
-         ct_value(nt, e, splat ? nt_ref(nt, av[i], "expression") : av[i], &m) && (!splat || m.k == MV_ARR);
-    int cnt = !ok ? 0 : splat ? m.n : 1;
-    for (int j = 0; j < cnt && ok; j++) {
-      Mv x = splat ? m.a[j] : m;
-      ok = (x.k == MV_SYM || x.k == MV_STR) && (attr ? ct_attr_name(x.s) : x.s[0] != 0);
-      if (!ok) break;
-      SP_VEC_ENSURE(v, cap, *n + 1, 8);
-      v[(*n)++] = ct_strdup(x.s);
+  if (nt_kind(nt, call) == NK_ForwardingSuperNode) {
+    static const char *const arrs[] = { "requireds", "optionals", "posts", "keywords" };
+    int ps = nt_ref(nt, e->frames[e->frame].def, "parameters"), rest = ps >= 0 ? nt_ref(nt, ps, "rest") : -1;
+    ok = ps < 0 || nt_ref(nt, ps, "keyword_rest") < 0;
+    for (int a = 0; a < 4 && ok && ps >= 0; a++) {
+      int pn = 0;
+      const int *pv = nt_arr(nt, ps, arrs[a], &pn);
+      ok = a < 2 || !pn;
+      for (int i = 0; i < pn + (a == 1 && rest >= 0) && ok; i++) {
+        const char *nm = nt_str(nt, i < pn ? pv[i] : rest, "name");
+        const CtVal *x = nm ? ct_lookup(e, nm) : NULL;
+        ok = x && x->k == CT_VALUE && !x->stale && ct_names_add(x->mv, i == pn, attr, &v, n, &cap);
+      }
+    }
+  }
+  else {
+    const int *av = nt_call_args(nt, call, &argc);
+    for (int i = 0; i < argc && ok; i++) {
+      int splat = nt_kind(nt, av[i]) == NK_SplatNode;
+      Mv m;
+      ok = (splat || !nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) &&
+           ct_value(nt, e, splat ? nt_ref(nt, av[i], "expression") : av[i], &m) && ct_names_add(m, splat, attr, &v, n, &cap);
     }
   }
   if (ok) return v;
@@ -1393,6 +1416,21 @@ static char **ct_word_names(const NodeTable *nt, CtEnv *e, int call, int attr, i
   free(v);
   *n = 0;
   return NULL;
+}
+/* A super in the program's method of an attr_* name (`def self.attr_accessor(*names) ... super`) that reaches Module's
+   own, which declares the names it is given. */
+static int ct_exec_super(const NodeTable *nt, CtEnv *e, int call) {
+  const char *name = e->self_macro && e->depth ? nt_str(nt, e->frames[e->frame].def, "name") : NULL;
+  int blk = nt_ref(nt, call, "block"), n = 0;
+  if (!name || blk >= 0 || !is_attr_name(name) || !e->self_super_core || !e->self_super_core(e->host, e->frames[e->frame].def)) return 0;
+  char **v = ct_word_names(nt, e, call, 1, &n);
+  if (!v) return 0;
+  if (!n) { free(v); return 1; }
+  CtFx *f = ct_fx(e, CT_FX_ATTR, call);
+  f->name = ct_strdup(name);
+  f->attrs = v;
+  f->nattrs = n;
+  return 1;
 }
 
 /* the statement call `call`: one of the effects the evaluator follows */
@@ -1802,6 +1840,7 @@ static int ct_exec_one(const NodeTable *nt, CtEnv *e, int n) {
     int el = nt_ref(nt, n, "else_clause");
     return el >= 0 ? ct_exec(nt, e, nt_ref(nt, el, "statements")) : 1;
   }
+  case NK_SuperNode: case NK_ForwardingSuperNode: return ct_exec_super(nt, e, n);
   case NK_CallNode: {
     if (ct_exec_call(nt, e, n)) return 1;
     /* a core method's answer on a value (`[..].join("_")`, a body's value

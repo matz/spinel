@@ -10454,7 +10454,7 @@ static int lr_attr_runs_own(ElabRec *x, int call, int cls, int sg) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver");
-  if (sg || cls < 0 || nt_int(nt, call, "vis_arg", 0) || !(is_attr_reader_family(nm) || is_attr_writer_family(nm) || sp_streq(nm, "attr")) ||
+  if (sg || cls < 0 || nt_int(nt, call, "vis_arg", 0) || nt_int(nt, call, "attr_module_own", 0) || !(is_attr_reader_family(nm) || is_attr_writer_family(nm) || sp_streq(nm, "attr")) ||
       (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return 0;
   int dn = lr_sg_own_def(x, call, cls, nm);
   if (dn < 0) return 0;
@@ -19113,6 +19113,10 @@ int elab_stamp_same(ElabStamp a, ElabStamp b) {
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap) {
   LoadRecord *r = c->lrec;
   return r && r->recorded && name && cls >= LR_MAIN ? lr_chain_versions(c, cls, sg, name, out, cap) : -1;
+}
+int elab_only_cmethod_yet(Compiler *c, int cls, const char *name, int node) {
+  ElabVersion v[2];
+  return c->lrec && name && cls >= 0 && lr_chain_versions(c, cls, 1, name, v, 2) == 1 && v[0].v->node == node;
 }
 int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node, ElabVersion *out, int cap) {
   int n = elab_chain_versions(c, cls, sg, name, out, cap), near;

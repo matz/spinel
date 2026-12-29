@@ -1,0 +1,49 @@
+[:succ, 1]
+13
+0
+[:floor, 2]
+1
+0
+[:length, 3]
+2
+0
+[:sum, 4]
+6
+0
+[:to_s, 5]
+"true"
+0
+[:year, 6]
+1970
+0
+[:message, 7]
+"x"
+0
+[:size, 8]
+3
+0
+[:size, 9]
+1
+0
+[:arity, 10]
+1
+0
+[:numerator, 11]
+3
+0
+[:source, 12]
+"ab"
+0
+[:name, 13]
+:succ
+0
+[:upcase, 14]
+"UP"
+0
+[:own, 1]
+1
+[1, 2]
+[:own, 2]
+5
+[[:req, :e]]
+[[:opt, :a], [:opt, :b]]

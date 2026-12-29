@@ -909,6 +909,8 @@ typedef struct {
   TyKind ret_rbs_type; /* original return type declared by an --rbs / inline RBS
                           signature, preserved if ret_seed_holds drops the pin
                           or infer_return_types widens it (for --strict-rbs) */
+  TyKind ret_rbs_parsed_type; /* return type as parsed before seed_slot_type
+                          boxes a container or String for a subclass value */
   unsigned char ret_rbs_type_nilable; /* ret_rbs_type was written nilable
                           (`Integer?`), kept likewise when the pin is dropped
                           (ret_rbs_nilable goes with the pin) */
@@ -966,6 +968,9 @@ typedef struct {
   const NodeTable *lidx_nt; /* NodeTable whose SpSymIds are cached in locals[].name_sym and lidx[].sym */
   int lidx_cap;     /* a power of two, at least 4 * nlocals */
 } Scope;
+/* Does s's yield call a block it holds as a Proc, in its block parameter? A method that yields is written into its
+   caller otherwise, and has no function of its own. */
+static inline int scope_yields_by_proc(const Scope *s) { return s->is_proc_form || s->is_lowered_yield; }
 
 /* Is s a method of its class's side cm (1 the class side): a module function
    is both, the module's own method and its private instance method */
@@ -2086,7 +2091,7 @@ typedef struct {
   int uses_to_hash_eq;   /* a program with to_hash that calls ==, != or eql?: Hash#== calls the operand's (row 10) */
   /* the program converts a `&` operand ahead of its call (__blk_conv): the bridge carries the #to_proc row. */
   int uses_blk_conv;
-  int chain_own_size;   /* a chain(*ops) in a program with a #size of its own */
+  int has_chain;   /* an Enumerator::Chain that holds its sources is made: its size asks a program class's own */
   int md_array_own;
   int io_array_own;      /* sp_io_array_own */
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
@@ -2942,6 +2947,12 @@ int    comp_included_method_index(Compiler *c, const char *name, int call_id);
    takes its self boxed, repr_self_boxed); -1 where none does */
 int    comp_object_include_method(Compiler *c, const char *name);
 int    class_is_blank_slate(Compiler *c, int ci);   /* explicit `< BasicObject` descent */
+int    program_has_basic_object(Compiler *c);
+int    program_has_blank_slate(Compiler *c);
+int    gvar_is_oint(Compiler *c, const LocalVar *g);   /* analyze_scope.c */
+int    civ_is_oint(Compiler *c, int cid, int iv);
+int    cvar_is_oint(Compiler *c, int cid, int idx);
+int    subtree_reads_match_globals(Compiler *c, int root);
 int    comp_toplevel_mod_defines(Compiler *c, int id, const char *name, int extend);
 
 /* Locals within a scope. */
@@ -3312,10 +3323,12 @@ int ostruct_keeps_method(const char *n);
    which reads the member ahead of the other arms (analyze_infer_recv.c) */
 int ostruct_member_read(Compiler *c, int id, TyKind rt);
 /* OpenStruct#delete_field (1) or its block form's test (2) on a boxed
-   value an OpenStruct can reach (analyze_infer_recv.c) */
-int ostruct_boxed_delete_call(Compiler *c, int id);
+   value (rt, the receiver's type) an OpenStruct can reach (analyze_infer_recv.c).
+   Given and not inferred: codegen asks under a receiver it holds boxed, and
+   inferring the receiver there puts its own type back over the box */
+int ostruct_boxed_delete_call(Compiler *c, int id, TyKind rt);
 /* a member writer `o.k = v` on such a value (analyze_infer_recv.c) */
-int ostruct_boxed_member_write(Compiler *c, int id);
+int ostruct_boxed_member_write(Compiler *c, int id, TyKind rt);
 int chain_is_lazy_valued(Compiler *c, int node);      /* CallNode chain evaluating to a Lazy */
 /* The first call directly on node, or -1. Follows the written stages of
    a lazy chain, without looking through parentheses. */
@@ -3359,6 +3372,7 @@ int        const_get_recv_class_for(Compiler *c, int call, int recv, const char 
 enum { CS_NONE, CS_SLOT, CS_AMBIG };            /* const_set_slot's answers */
 int        const_set_slot(Compiler *c, int call, const char *n, const char **key);
 int        const_set_owner_to_check(Compiler *c, int call, const char *n, const char *key);
+int        const_get_recv_below_object(Compiler *c, int rk);
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit);
 const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
@@ -3851,6 +3865,12 @@ int        comp_is_own_reader(ClassInfo *ci, const char *name);
    #each, is Enumerable's: no method or reader of the program's comes before
    Enumerable in Ruby's lookup order. 0 when the program's answers first. */
 /* id: the call whose name is asked of cid (-1: none) */
+/* A call's mark enum_ver_arm: behind a test of the versions of its name (cplan_enum_version_guard), the call the
+   program's method answers, or Enumerable's, on an object of the one class the test was made for (a receiver typed
+   anew asks again) */
+enum { EVA_OWN = 1, EVA_ENUM };
+#define EVA_MARK(arm, cls) ((arm) + 3 * ((cls) + 1))
+int         comp_enum_ver_arm(const NodeTable *nt, int id, int cls);   /* the EVA_* of call id for class cls, else 0 */
 int        comp_enum_answers_first(Compiler *c, int id, int cid, const char *name);
 int        comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name);
 /* Does call id of `name`, a method an instance of class cid has from Enumerable or Comparable, raise by the word that

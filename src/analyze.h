@@ -690,6 +690,11 @@ int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding 
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out);
 int elab_only_inherited_words(Compiler *c, int cls, const char *name);
+/* ...and whether a word that always runs, in the body that makes the class (no query comes before it), and changes
+   the inherited visibility left cls an entry of its own for the
+   name (`private :m` in a subclass), which no later remove or undef took away: ELAB_YES or ELAB_NO; ELAB_UNKNOWN where
+   the record does not tell the inherited visibility */
+int elab_own_word_entry(Compiler *c, int cls, const char *name);
 /* Visibility of BasicObject#method_missing on cls's chain (side sg) before any
    open/body definition of method_missing runs: the nearest applied non-body
    visibility declaration on method_missing along the chain, defaulting to
@@ -1226,6 +1231,8 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w);
 /* is the def (a DefNode) made before call id can first run, in the order the load phase runs, so that every run of the call
    finds it? 0 where the record cannot say (a call in a closure that may run ahead of it, a def under a condition's window) */
 int elab_def_before_call(Compiler *c, int id, int def);
+/* ...and is it made after every run of the call, during the load? */
+int elab_def_after_call(Compiler *c, int id, int def);
 /* ...the same against a window elab_call_window gave for the call: a caller that asks of many defs takes it once */
 int elab_def_before_window(Compiler *c, const ElabWindow *w, int def);
 /* Does cls's own history of `name` hold a visibility word that may run after window w opens? */
@@ -2735,6 +2742,7 @@ int zsuper_kw_positional(Compiler *c, Scope *s, Scope *pm);
 int std_stream_boxed(Compiler *c, const char *nm);   /* $stdout/$stderr may hold a non-IO */
 int gvar_has_write(Compiler *c, const char *name);   /* is global name (no `$`) assigned anywhere */
 int std_stream_assigned(Compiler *c, const char *nm);   /* ... or is assigned at all */
+int sbo_text_first(Compiler *c, int id, int port, int t, int wr);   /* a write to port, after a method_missing's (desugar_std_stream_bare_output) */
 int std_stream_value_classes(Compiler *c, char *set);   /* classes the streams' stores hold; 0: unbounded */
 int std_stream_foreign_writer(Compiler *c);   /* an object warn cannot write to */
 int std_stream_bare_call_own(Compiler *c, int id, const char *nm);   /* bare nm reaches the program's own */

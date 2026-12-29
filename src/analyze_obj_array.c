@@ -1795,7 +1795,7 @@ static int bw_implicit_name(const char *n) {
 /* ... of the method `sc`, or one the runtime enters by no name: an
    extension's entry, a proc form, a lowered yield (oa_entered_unseen) */
 static int bw_entered_unseen(const Scope *sc) {
-  return sc->is_ext_entry || sc->is_ext_method || sc->is_proc_form || sc->is_lowered_yield || bw_implicit_name(sc->name);
+  return sc->is_ext_entry || sc->is_ext_method || scope_yields_by_proc(sc) || bw_implicit_name(sc->name);
 }
 /* May a call the program does not show by this name reach a method of
    it: the program names methods by a computed name or runs code the record
@@ -4706,7 +4706,7 @@ static void oa_byname_free(OaByName *b) { anh_free(&b->names); free(b->first); f
    and a lowered yield. sh_settle_reads counts the same methods as read. */
 static int oa_entered_unseen(const Scope *sc) {
   const char *nm = sc->name;
-  if (sc->is_ext_entry || sc->is_ext_method || sc->is_proc_form || sc->is_lowered_yield) return 1;
+  if (sc->is_ext_entry || sc->is_ext_method || scope_yields_by_proc(sc)) return 1;
   if (method_name_implicitly_invoked(nm) || sp_streq(nm, "method_missing") ||
       sp_streq(nm, "deconstruct") || sp_streq(nm, "deconstruct_keys")) return 1;
   if (!(nm[0] == '_' || (nm[0] >= 'a' && nm[0] <= 'z') || (nm[0] >= 'A' && nm[0] <= 'Z'))) return 1;
@@ -6488,9 +6488,11 @@ static int oa_local_slot(Compiler *c, OaCtx *ctx, int id) {
 /* Readers share the existing field-name limit with the slot analysis.
    Treating longer accessors as ordinary slot reads changes their layout. */
 static int oa_reader_field(const char *name, char *out, size_t cap) {
-  if (!name || strlen(name) >= cap - 1) return 0;
+  if (!name || cap < 2) return 0;
+  size_t len = strlen(name);
+  if (len >= cap - 1) return 0;
   out[0] = '@';
-  strcpy(out + 1, name);
+  memcpy(out + 1, name, len + 1);
   return 1;
 }
 
@@ -8550,7 +8552,7 @@ static OaSlots oa_candidates(Compiler *c) {
        ending in `@items << x` has no return slot to keep alive, and one that
        joined the ivar's component through that push would only sink it */
     if (is_initialize_name(sc->name)) continue;
-    if (sc->yields || sc->is_proc_form || sc->is_lowered_yield ||
+    if (sc->yields || scope_yields_by_proc(sc) ||
         sc->cs_synth || sc->is_transplanted_source) continue;
     /* a runtime protocol enters the method with no call node to vet, and the
        emitted protocol call reads the boxed array back (`5 + money` asks

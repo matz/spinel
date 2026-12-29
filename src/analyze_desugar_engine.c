@@ -2162,12 +2162,13 @@ static int pre_nt_enclosing_scope(NodeTable *nt, int id, int uncond_only, char *
 }
 
 static int pre_nt_join_path(const char *scope, const char *rel, int rooted, char *buf, size_t cap) {
+  size_t rl = strlen(rel);
   if (rooted || !scope || !*scope) {
-    if (strlen(rel) + 1 > cap) return 0;
-    strcpy(buf, rel);
+    if (rl + 1 > cap) return 0;
+    memcpy(buf, rel, rl + 1);
     return 1;
   }
-  size_t sl = strlen(scope), rl = strlen(rel);
+  size_t sl = strlen(scope);
   if (sl + 2 + rl + 1 > cap) return 0;
   memcpy(buf, scope, sl);
   buf[sl] = ':'; buf[sl + 1] = ':';

@@ -156,3 +156,36 @@ try { early("shared_late".reverse) }
 try { Early.new.go }
 try { early("again".reverse) }
 try { early_class("again".reverse) }
+
+# a yielding receiver hoisted once for the shared top-level helper arm and class arms
+def via_yield(n) = (yield).send(n.reverse)
+def via_yield_arg(n, a) = (yield).send(n.reverse, a)
+def via_yield_bare(n) = (yield).send(n.reverse)
+def bare_no_args(n) = Bare.new.send(n.reverse)
+def via_yield_both(n) = (yield).send(n.reverse, yield)
+class Box
+  def own(a = 0) = [:box_own, a]
+end
+def box_no_args(n) = Box.new.send(n.reverse)
+def box_one_arg(n, a) = Box.new.send(n.reverse, a)
+yn = 0
+try { via_yield("f3".reverse) { yn += 1; Box.new } }
+p yn
+try { via_yield("own".reverse) { yn += 1; Box.new } }
+p yn
+try { box_no_args("f4".reverse) }
+ym = 0
+try { via_yield_arg("f5".reverse, 10) { ym += 1; Box.new } }
+p ym
+try { via_yield_arg("own".reverse, 20) { ym += 1; Box.new } }
+p ym
+try { via_yield_arg("pair".reverse, 7) { ym += 1; Box.new } }
+p ym
+try { box_one_arg("f6".reverse, 10) }
+yb = 0
+try { via_yield_bare("f9".reverse) { yb += 1; Bare.new } }
+p yb
+try { bare_no_args("f10".reverse) }
+yc = 0
+try { via_yield_both("f11".reverse) { yc += 1; yc == 1 ? Box.new : 100 } }
+p yc

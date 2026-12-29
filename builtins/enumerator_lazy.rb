@@ -342,13 +342,18 @@ class Enumerator
       i = -1
       return @__sp_src.each { |*a| b.call(a.size > 1 ? a : a[0], i += 1) } unless @__sp_up
       __sp_run(proc { |x, m| b.call(x, i += 1) })
+      __sp_walked
     end
 
     def each(&b)
       return self unless b
       return @__sp_src.each(&b) unless @__sp_up
       __sp_run(proc { |x, m| m == true ? b.call(*x) : b.call(x) })
+      __sp_walked
     end
+
+    # What a walk of every value answers: the object of an each_with_object that is the last stage
+    def __sp_walked = @__sp_name == "each_with_object" || @__sp_name == "with_object" ? @__sp_n : nil
 
     def lazy = self
 

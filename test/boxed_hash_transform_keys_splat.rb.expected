@@ -1,0 +1,64 @@
+{x: 1, z: 2}
+[{x: 1, z: 2}, true]
+{x: 1, b: 2}
+[{x: 1, b: 2}, true]
+{x: 1, b: 2}
+[{x: 1, b: 2}, true]
+{x: 1, z: 2}
+[{x: 1, z: 2}, true]
+{x: 1, z: 2}
+{x: 1, z: 2}
+[{x: 1, b: 2}, true]
+[{x: 1, z: 2}, true]
+{x: 1, f_b: 2}
+{x: 1, b: 2}
+{x: 1, f_b: 2}
+{x: 1, b: 2}
+{e_a: 1, e_b: 2}
+[Enumerator, {e_a: 1, e_b: 2}]
+{e_a: 1, e_b: 2}
+[Enumerator, {e_a: 1, e_b: 2}, {e_a: 1, e_b: 2}]
+{x: 1, b: 2}
+[Enumerator, {e_a: 1, e_b: 2}]
+{x: 1, b: 2}
+[Enumerator, {e_a: 1, e_b: 2}, {e_a: 1, e_b: 2}]
+{x: 1, p_b: 2}
+{p_a: 1, p_b: 2}
+{x: 1, p_b: 2}
+{p_a: 1, p_b: 2}
+{b: 1, c: 2, d: 3}
+{x: 1, b: 2}
+{x: 1, b: 2}
+{"str" => 1, "z_b" => 2}
+[{"a_0" => 1, "b_1" => 2}, true]
+[{b: 1, c: 2, a: 3}, true]
+[{x: 2}, true]
+[{a_10: 1, b_11: 2}, true]
+[{a: 10, b: 21}, true]
+[:frozen_wi, 0, FrozenError, false]
+[:frozen_wi, 1, FrozenError, false]
+[:other_tk, [{a: :x}], true]
+[:other_tk, [{a: :x}], false]
+[:other_tkb, [{a: :x}], true]
+[:other_tkb, [{a: :x}], false]
+[:other_tk, [{a: :x}], true]
+[:other_tkb, [{a: :x}], true]
+[0, ArgumentError]
+[1, ArgumentError]
+[2, ArgumentError]
+[3, ArgumentError]
+[4, ArgumentError]
+[5, ArgumentError]
+[6, ArgumentError]
+[7, ArgumentError]
+[8, TypeError]
+[9, TypeError]
+[10, TypeError]
+[11, TypeError]
+[12, TypeError]
+[13, FrozenError]
+[14, FrozenError]
+[15, NoMethodError]
+[16, NoMethodError]
+[17, NoMethodError]
+[18, NoMethodError]

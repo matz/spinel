@@ -1,0 +1,6 @@
+[false, [:hi]]
+[false, [:added, :existing]]
+[false, [:early]]
+[false, :module_tag, [:ping]]
+[[:via_alias], [:via_chain]]
+:unrelated_new

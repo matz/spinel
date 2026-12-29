@@ -26,18 +26,20 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
   char *buf = sb;
   size_t cap = sizeof(sb);
   size_t out = 0; const char *p = fmt;
-#define SP_FMT_FREE() do { if (buf != sb) free(buf); } while (0)
+  /* past sb the output is a String the GC holds: a raise from here, or from a method an argument's conversion runs,
+     leaves nothing to free */
+  const char *held = NULL; SP_GC_ROOT_STR(held);
 #define SP_FMT_ENSURE(need) do { \
     size_t _need = (size_t)(need); \
     if (_need >= cap - out) { \
-      if (_need > SIZE_MAX - out - 1) { SP_FMT_FREE(); perror("malloc"); exit(1); } \
+      if (_need > SIZE_MAX - out - 1) { perror("malloc"); exit(1); } \
       size_t _min = out + _need + 1; \
-      size_t _nc = _min < (SIZE_MAX / 2 - 64) ? (_min * 2 + 64) : _min; \
-      if (cap <= SIZE_MAX / 2 && _nc < cap * 2) _nc = cap * 2; \
-      char *_nb = (buf == sb) ? (char *)malloc(_nc) : (char *)realloc(buf, _nc); \
-      if (!_nb) { SP_FMT_FREE(); perror("malloc"); exit(1); } \
-      if (buf == sb && out) memcpy(_nb, sb, out); \
-      buf = _nb; cap = _nc; \
+      /* (the first String is about as long as the result, which it then can be; one outgrown doubles) */ \
+      size_t _more = held ? _min : (size_t)(pend - p) + 32; \
+      size_t _nc = _min < SIZE_MAX - _more ? _min + _more : _min; \
+      char *_nb = sp_str_alloc_nogc(_nc - 1);   /* (the text to copy may be held by nothing else) */ \
+      if (out) memcpy(_nb, buf, out); \
+      held = buf = _nb; cap = _nc; \
     } \
   } while (0)
   int anybin = 0;   /* a BINARY %s argument makes the result BINARY, as CRuby's format does */
@@ -46,7 +48,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
      argument taken, -1 after a numbered one and -2 after a named one, and
      `next` the next sequential one. Both count from 1. */
   sp_int used = 0, next = 1;
-#define SP_FMT_FAIL(msg) do { const char *_m = (msg); SP_FMT_FREE(); sp_raise_cls("ArgumentError", _m); } while (0)
+#define SP_FMT_FAIL(msg) do { sp_raise_cls("ArgumentError", (msg)); } while (0)
 #define SP_FMT_NEXT_ARG(dst) do { \
     if (used < 0) SP_FMT_FAIL(sp_sprintf("unnumbered(%lld) mixed with %s", (long long)next, used == -1 ? "numbered" : "named")); \
     used = next++; \
@@ -136,7 +138,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
           if (*p == '$') { SP_FMT_NTH_ARG(wv, n); p++; }
           else { SP_FMT_NEXT_ARG(wv); p = q; }
           if (wv.tag == SP_TAG_FLT && !(wv.v.f >= (sp_float)INTPTR_MIN && wv.v.f < -(sp_float)INTPTR_MIN)) {
-            SP_FMT_FREE(); sp_float_arg_check(wv.v.f);
+            sp_float_arg_check(wv.v.f);
           }
           if (wv.tag == SP_TAG_INT) n = (long long)wv.v.i;
           else if (wv.tag == SP_TAG_FLT) n = (long long)wv.v.f;
@@ -145,7 +147,6 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
           else n = (long long)sp_poly_arg_int_chk(wv);
           /* a number past what a C int holds is CRuby's RangeError, not a size */
           if (n > INT32_MAX || n < INT32_MIN) {
-            SP_FMT_FREE();
             sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", n, n < 0 ? "small" : "big"));
           }
           /* a negative width left-justifies, and a negative precision is none */
@@ -184,7 +185,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         name = p + 1; name_len = len - 2;
         const char *nm = sp_str_from_bytes(name, (size_t)name_len);
         SP_GC_ROOT_STR(nm);
-        v = sp_fmt_named_ref(a, nm, close, buf == sb ? NULL : buf);
+        v = sp_fmt_named_ref(a, nm, close);
         have_value = 1;
         p = e + 1;
         if (c == '{') conv = 's';
@@ -239,13 +240,12 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         }
         if (wn < 0) {
           free(wide);
-          SP_FMT_FREE();
           sp_raise_cls("ArgumentError", wn == -2 ? "precision too big" : "width too big");
         }
       }
       else {
       if (v.tag == SP_TAG_FLT && !(v.v.f >= (sp_float)INTPTR_MIN && v.v.f < -(sp_float)INTPTR_MIN)) {
-        SP_FMT_FREE(); (void)sp_float_to_i_checked(v.v.f);
+        (void)sp_float_to_i_checked(v.v.f);
       }
       if (v.tag == SP_TAG_INT) lv = (long long)v.v.i;
       else if (v.tag == SP_TAG_FLT) lv = (long long)v.v.f;
@@ -260,7 +260,7 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
       /* Anything else is not a number at all, and formatting it as 0 was a
          quiet wrong answer where CRuby refuses (#4010). Same wording and same
          value spelling as Integer() uses. */
-      else { SP_FMT_FREE(); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Integer", sp_convert_src_name(v))); }
+      else { sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Integer", sp_convert_src_name(v))); }
       /* the non-decimal bases go through our own formatter: C's printf drops
          the '+' and ' ' flags on them and has no two's-complement form */
       if (conv == 'd' || conv == 'i') {
@@ -329,7 +329,6 @@ SP_FMT_LINKAGE const char *SP_FMT_FN(const char *fmt, sp_PolyArray *a) {
         }
         if (wn < 0) {
           free(wide);
-          SP_FMT_FREE();
           sp_raise_cls("ArgumentError", wn == -2 ? "precision too big" : "width too big");
         }
       }
@@ -356,7 +355,6 @@ else if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G'
           else if (fc >= '0' && fc <= '9') {
             int *np = in_prec ? &prec : &width;
             if (*np > (INT32_MAX - (fc - '0')) / 10) {
-              SP_FMT_FREE();
               sp_raise_cls("ArgumentError", in_prec ? "precision too big" : "width too big");
             }
             *np = *np * 10 + (fc - '0');
@@ -404,7 +402,7 @@ else if (conv == 'f' || conv == 'e' || conv == 'E' || conv == 'g' || conv == 'G'
         SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
         dv = sp_poly_Float_ex(v, 1).v;
       }
-      else { SP_FMT_FREE(); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float", sp_convert_src_name(v))); }
+      else { sp_raise_cls("TypeError", sp_sprintf("can't convert %s into Float", sp_convert_src_name(v))); }
       /* Ruby prints non-finite floats as Inf/-Inf/NaN (C printf lowercases) */
       if (!isfinite(dv)) {
         /* the spec's flags and width apply as CRuby's do: `+` or a space signs
@@ -472,7 +470,6 @@ else if (conv == 's' || conv == 'p') {
         else if (fc >= '0' && fc <= '9') {
           int *np = in_prec ? &prec : &width;
           if (*np > (INT32_MAX - (fc - '0')) / 10) {
-            SP_FMT_FREE();
             sp_raise_cls("ArgumentError", in_prec ? "precision too big" : "width too big");
           }
           *np = *np * 10 + (fc - '0');
@@ -516,12 +513,12 @@ else if (conv == 'c') {
            codepoint UTF-8 has no character for is CRuby's "invalid character" */
         long long cp = 0;
         if (v.tag == SP_TAG_FLT && !(v.v.f >= (sp_float)INTPTR_MIN && v.v.f < -(sp_float)INTPTR_MIN)) {
-          SP_FMT_FREE(); sp_float_arg_check(v.v.f);
+          sp_float_arg_check(v.v.f);
         }
         if (v.tag == SP_TAG_INT) cp = (long long)v.v.i;
         else if (v.tag == SP_TAG_FLT) cp = (long long)v.v.f;
-        else if (v.tag == SP_TAG_NIL) { SP_FMT_FREE(); sp_raise_nil_to_int(0); }
-        else if (v.tag == SP_TAG_BIGINT) { SP_FMT_FREE(); sp_raise_cls("RangeError", "bignum too big to convert into 'long'"); }
+        else if (v.tag == SP_TAG_NIL) { sp_raise_nil_to_int(0); }
+        else if (v.tag == SP_TAG_BIGINT) { sp_raise_cls("RangeError", "bignum too big to convert into 'long'"); }
         /* a Rational truncates, as NUM2INT reads it */
         else if (sp_poly_is_rational(v) || sp_poly_is_brat(v)) {
           SP_GC_ROOT(a); SP_GC_ROOT_STR(fmt);
@@ -533,14 +530,12 @@ else if (conv == 'c') {
           cp = (long long)sp_poly_arg_int_chk(v);
         }
         else {
-          SP_FMT_FREE();
           sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Integer", sp_convert_src_name(v)));
         }
         if (cp < INT32_MIN || cp > INT32_MAX) {
-          SP_FMT_FREE();
           sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", cp, cp < 0 ? "small" : "big"));
         }
-        if (cp < 0 || cp > 0x10FFFF) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "invalid character"); }
+        if (cp < 0 || cp > 0x10FFFF) { sp_raise_cls("ArgumentError", "invalid character"); }
         clen = sp_utf8_encode((uint32_t)cp, cbuf);
       }
       /* the character occupies one column; honor a width and the '-' flag */
@@ -549,7 +544,7 @@ else if (conv == 'c') {
         char fc = spec[fi];
         if (fc == '-') left = 1;
         else if (fc >= '0' && fc <= '9') {
-          if (width > (INT32_MAX - (fc - '0')) / 10) { SP_FMT_FREE(); sp_raise_cls("ArgumentError", "width too big"); }
+          if (width > (INT32_MAX - (fc - '0')) / 10) { sp_raise_cls("ArgumentError", "width too big"); }
           width = width * 10 + (fc - '0');
         }
       }
@@ -562,7 +557,6 @@ else if (conv == 'c') {
     }
 else {
       /* CRuby: an unknown / truncated conversion is a hard error */
-      SP_FMT_FREE();
       if (conv)
         sp_raise_cls("ArgumentError", sp_sprintf("malformed format string - %%%c", conv));
       else
@@ -575,10 +569,13 @@ else {
     free(wide);
   }
   buf[out] = 0;
-  char *r = sp_str_alloc(out); if (out) memcpy(r, buf, out); SP_FMT_FREE(); if (anybin) sp_str_mark_binary(r); return r;
+  char *r;
+  if (held && cap - out <= out / 4) { r = buf; sp_str_set_len(r, out); }
+  else { r = sp_str_alloc(out); if (out) memcpy(r, buf, out); }
+  if (anybin) sp_str_mark_binary(r);
+  return r;
 #undef SP_FMT_ENSURE
 #undef SP_FMT_FAIL
 #undef SP_FMT_NEXT_ARG
 #undef SP_FMT_NTH_ARG
-#undef SP_FMT_FREE
 }

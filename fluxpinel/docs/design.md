@@ -1,9 +1,14 @@
 # Fluxpinel design
 
-## 1. Goals
+This document describes what the implementation of Fluxpinel does. The
+name of the file is older than this role. A new rule or a plan does not
+go into this document. [guidelines/concept.md](guidelines/concept.md)
+tells what Fluxpinel is for, the directory [guidelines](guidelines) has
+the rules, and [work_items.md](work_items.md) has the work items. When
+this document and the code do not agree, follow procedure 8 of
+[guidelines/principles.md](guidelines/principles.md).
 
-[guidelines/concept.md](guidelines/concept.md) tells what Fluxpinel is
-for. This section describes the uses and the mechanism.
+## 1. Uses
 
 Fluxpinel adds a dynamic layer to an AOT spinel program. The interpreted code
 and the AOT code share one value representation, one heap and one set of
@@ -828,15 +833,13 @@ on hold ([side-table.md](side-table.md), section 4):
 8. **Frames.** The slots of a frame are one root frame of the runtime
    (`SP_GC_ROOT_FRAME`), with one push (`FX_FRAME`).
 
-Two parts of the work stay as they are:
+Two costs stay:
 
 - **Calls into the runtime.** A builtin method is a function of the spinel
-  runtime, and the walker does not make it faster. abruby of ASTro
-  (section 6) has the same limit: the functions of CRuby take about 30%
-  of its profile.
-- **Code generation.** ASTro gets most of its speed from C code that it
-  generates for each node and compiles. A part of a program that needs
-  that speed moves to AOT code in Fluxpinel, and spinel compiles it.
+  runtime, and the walker does not make it faster.
+- **Code generation.** The walker generates no code. A part of a program
+  that needs the speed of native code moves to AOT code, and spinel
+  compiles it.
 
 ### 3.3.9 The names of the command
 
@@ -2690,7 +2693,7 @@ Requirements for all forms:
 - **One walker lock.** The walker is not shared between OS threads
   (section 3.3.5). AOT code on more than one thread calls Fluxpinel under one
   lock, which Fluxpinel takes itself.
-- **Speed.** The walker is slower than CRuby (sections 3.3.8 and 7).
+- **Speed.** The walker is slower than CRuby (sections 3.3.8 and 6).
   Fluxpinel is for the glue of a program, not for its hot paths.
 - **The same semantics.** A value has the same builtin methods in Fluxpinel and
   in AOT code. A generated wrapper calls the runtime function of the AOT
@@ -2882,32 +2885,7 @@ the code that stays Ruby at run time.
 - **What does not change at run time.** A file that `Fluxpinel.load` runs
   again changes the code of the walker. Compiled code does not change.
 
-## 6. Prior art
-
-- **suppify** (bash0C7/suppify). It wraps spinel output as a C library, a
-  CRuby gem or a PicoRuby mrbgem. Each library has its own spinel heap.
-  Values cross by copy (scalars, or MessagePack). Fluxpinel differs: one heap,
-  values cross by reference.
-- **R2P2-darwin PR #13** (bash0C7/R2P2-darwin). It calls a spinel kernel
-  from the PicoRuby REPL through suppify.
-- **`crystal i`.** Crystal keeps its semantic analysis and replaces LLVM
-  codegen with a bytecode interpreter. The interpreter cannot run inside a
-  compiled program: its type ids do not match the type ids of the compiled
-  code, so objects cannot cross. (See the forum topic "Will it be possible
-  to embed the upcoming Crystal interpreter?".) Fluxpinel avoids this: the
-  host build gives each class of the kernel its id from the kernel
-  (section 3.6).
-- **nicht.** Iced (AOT) and naked (walker) code meet at the method table
-  and share one value word. Fluxpinel applies the same idea to spinel.
-- **ASTro** (ko1/astro). A framework for AST interpreters. It generates
-  the evaluator of each node from one definition, and it specializes a
-  tree into C code that a C compiler makes fast. Its sample abruby walks a
-  tree on the runtime of CRuby, as Fluxpinel does on the runtime of
-  spinel. The measures of section 3.3.8 come from abruby: a tree made
-  from the prism AST, a method cache keyed by a serial, specialized
-  operators and jumps in the result.
-
-## 7. Facts about the spinel runtime
+## 6. Facts about the spinel runtime
 
 These facts apply to spinel commit `ffac8340d`.
 

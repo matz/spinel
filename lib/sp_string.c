@@ -431,6 +431,11 @@ sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const c
   SP_HEAP_UNLOCK();
   return f;
 }
+sp_RbVal sp_sym_missing_name_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits,
+                                sp_int id, sp_int nstatic) {
+  if (id < nstatic) return sp_box_sym(id);
+  return sp_box_nullable_obj(sp_sym_name_handle_in(c, t, lits, (sp_sym)id), SP_BUILTIN_STRBUF);
+}
 void sp_sym_name_cache_mark(sp_sym_name_cache *c) {
   sp_String **tab = c->tab;
   sp_int cap = c->cap;

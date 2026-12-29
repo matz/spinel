@@ -292,6 +292,7 @@ int boxed_operand_allocates_beside(Compiler *c, int v);
 int string_slot_read(Compiler *c, int v);
 int sb_shadowed_reader(const Compiler *c, int node);
 int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent);
+int str_bang_frozen_first(const char *n);
 int str_bang_args_staged(Compiler *c, int id);
 int str_bang_args_then_freeze(Compiler *c, int id, int tsb, int nil_due, Buf *pre, int indent);
 int strbuf_recv_handle_due(Compiler *c, int id, int recv, int *nil_due, Buf *out);
@@ -660,12 +661,11 @@ int builtin_count_refused_boxed(Compiler *c, int id);
    ArgumentError, and inference types the call by the row's answer. */
 int io_library_count_refused(Compiler *c, int id, const BuiltinOp *op, const char *name);
 int builtin_object_method_known(const char *m);
-int name_is_enumerable_module_method(const char *m);
 int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, int recv, int argc,
                                         const int *argv, Buf *b);
 int emit_object_methods_reflection(Compiler *c, int id, int recv, int cid, const char *name, int all,
                                    int arg, Buf *b);
-int scope_reads_callee(Compiler *c, int si);
+void emit_callee_name(Compiler *c, int mi, const char *name);
 int sp_yield_site_type(const Compiler *c, int id, TyKind *out);
 int call_targets_yielding_method(Compiler *c, int id);   /* codegen_iter.c */
 /* Argument-hoist overrides (see emit_args_filled): node id -> rooted temp
@@ -733,12 +733,6 @@ void emit_index_write_operands(Compiler *c, int id, int recv, int key, int value
                                int ta, int tb, IndexWriteKey *hash_key, Buf *b);
 /* The root of that receiver's temp ta, written into b where the answer is yes. */
 void emit_index_recv_root(Compiler *c, TyKind irt, int node, int ir, const int *ops, int nops, int ta, int held_ok, Buf *b);
-/* Can evaluating the subtree run a proc or block of the program's? A
-   yield, a super, a block, a call of a method the program defines (or of a
-   name it defines on any class), and a builtin handed anything but numbers,
-   Strings, Symbols, their ranges and typed Arrays can; a builtin over those
-   alone, with no block, cannot: `total + i.to_s` (codegen_call.c). */
-int subtree_may_run_proc(Compiler *c, int id);
 /* the match a gsub or a scan with a block leaves in the registers
    (codegen_iter.c) */
 void emit_kept_match(int t, Buf *b);
@@ -1327,6 +1321,36 @@ static inline int poll_in_pure(Compiler *c, int n) {
   Scope *sc = n >= 0 ? comp_scope_of(c, n) : NULL;
   return sc && poll_pure_method(c, (int)(sc - c->scopes));
 }
+/* How the while or until loop id, inside nest loops of its function, takes a
+   delivered signal (#9222):
+     WHILE_REGION  a pure loop (poll_pure_loop) outside a pure region: marked
+                   around, a signal is raised where it lands, and it carries no
+                   poll
+     WHILE_RUNS    one that also stores where a rescue can read it, or whose
+                   method reads its locals after an Interrupt
+                   (loop_rescue_sees_interrupt): it polls once per run of
+                   passes. Not a counted loop another loop encloses, which
+                   polls nowhere, but for the second kind (loop_body_polls_alone)
+     WHILE_STEPS   one that counts by a fixed step to a bound its body leaves
+                   as it is, in a region that runs no code (while_run_step): once
+                   per run of passes too, whose length the step tells
+     WHILE_PASSES  any other: at each pass where loop_pass_polls */
+typedef enum { WHILE_PASSES, WHILE_RUNS, WHILE_STEPS, WHILE_REGION } WhilePolls;
+WhilePolls while_polls(Compiler *c, int id, int nest);
+/* Does loop id count to its bound, so that a loop around it can poll for it? */
+int while_counted(Compiler *c, int id);
+/* Does a loop of this body, the nest'th from its function's body inward, poll
+   for a signal at each pass? uncounted: nothing shows that it ends. */
+int loop_pass_polls(Compiler *c, int body, int uncounted, int nest);
+/* ...a while or until loop id, inside nest others */
+int while_pass_polls(Compiler *c, int id, int nest);
+/* How the key of a decision about method s names it (decide.h). */
+const char *decide_method_site(Compiler *c, Scope *s);
+/* Does method si poll for a signal at its entry? */
+int method_entry_polls(Compiler *c, int si);
+/* Does method s, an inspect, to_s or message, run as outside a pp that prints
+   by the runtime? */
+int method_leaves_pp(Compiler *c, const Scope *s);
 /* the loop being emitted polls for a delivered signal at its latch: the end
    of its body, and each jump to its next pass (next, redo) */
 void emit_loop_latch_poll(Buf *b, const char *end);
@@ -1559,7 +1583,6 @@ void emit_cond(Compiler *c, int id, Buf *b);
    `!`'s one list */
 int cond_ty_null_is_nil(TyKind t);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node);
-int  needs_root(TyKind t);
 void emit_kw_flag(Compiler *c, int node, Buf *out);
 int emit_constructor_refusal(Compiler *c, int id, TyKind slot, Buf *b);
 int  emit_vis_refusal(Compiler *c, int id, Buf *b);
@@ -1854,6 +1877,11 @@ void emit_boxed_elem_read(Compiler *c, TyKind et, const char *src, Buf *b);
 int hold_recv_open(Compiler *c, int recv, TyKind type, Buf *b, Buf *rb);
 int emit_yielder_call(Compiler *c, int id, int value, Buf *b);
 int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t, const char *elem_src, Buf *b, int indent);
+/* Does an ivar store on class cid require a runtime frozen check (either cid
+   or a descendant has freeze_observed, and cid is not a value-type class)?
+   When has_descendants is non-NULL, sets *has_descendants to whether cid has
+   any proper descendant. */
+int class_ivar_needs_frozen_check(Compiler *c, int cid, int *has_descendants);
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b);
 int emit_write_pre(Compiler *c, int id, NodeKind k, Buf *b);
 void emit_attr_store_value(Compiler *c, int id, const HolderRef *h, int owner, int receiver,
@@ -1865,20 +1893,10 @@ void emit_attr_store_pre(Compiler *c, int cid, const char *self, int v, TyKind s
 int emit_class_write_guard(Compiler *c, int cid, Buf *b);
 void emit_frozen_class_guard(Compiler *c, int cid, Buf *b);
 int program_freezes_class(Compiler *c);
-/* For a reference-backed builtin type (a genuinely nilable C pointer that can
-   be NULL), return the name of its SP_BUILTIN_* class-id constant; else NULL.
-   Such a value must box via sp_box_nullable_obj so a NULL becomes SP_TAG_NIL. */
-const char *ty_nullable_builtin_id(TyKind t);
-/* 1 iff a value of type t is a C pointer whose NULL is nil. */
-int ty_null_is_nil(TyKind t);
+/* ty_nullable_builtin_id, ty_null_is_nil, ty_box_fn, ty_box_nil_fn,
+   poly_rhs_unbox_fn, poly_sink_unbox_fn, token_unbox_fmt are declared in types.h. */
 void ty_traits_dump(Compiler *c);
 int ty_traits_check(Compiler *c);
-/* the per-kind spellings the boxers and the unboxers write (see ty_traits) */
-const char *ty_box_fn(TyKind t);
-const char *ty_box_nil_fn(TyKind t);
-const char *poly_rhs_unbox_fn(TyKind slot);
-const char *poly_sink_unbox_fn(TyKind slot);
-const char *token_unbox_fmt(TyKind target);
 /* A node of such a type may hold NULL: not a literal, not self. */
 int node_may_be_null_nil(Compiler *c, int node);
 int nil_class_test_asks(Compiler *c, const char *cn, int mod, int exact);
@@ -1916,7 +1934,6 @@ void emit_rbs_checked_text_nil(Compiler *c, TyKind slot, const char *slotname,
 void emit_boxed_param_arg(Compiler *c, const LocalVar *p, Repr param, const char *pname, const char *boxed, Buf *out);
 int emit_boxed_param_root(Compiler *c, LocalVar *lv, const char *name, Buf *pb);
 void emit_proc_literal(Compiler *c, int create, Buf *b);
-int proc_slot_is_direct(TyKind t);
 const char *proc_rest_name(Compiler *c, int create);
 int proc_post_count(Compiler *c, int create);
 int proc_opt_count(Compiler *c, int create);
@@ -1932,7 +1949,6 @@ void emit_hash_key_boxed(Compiler *c, TyKind kt, const char *key, Buf *b);
 /* Push the boxed key of entry _t<ti> of hash _t<th> onto _t<dest>. */
 void emit_push_hash_key(Compiler *c, TyKind rt, int dest, int th, int ti, Buf *b);
 int is_empty_array_lit(const NodeTable *nt, int id);
-int proc_slot_is_ptr(TyKind t);
 int proc_slot_via_poly(Compiler *c, TyKind t);
 int cell_is_typed_ptr(Compiler *c, LocalVar *lv);
 int box_nullable_arg(Compiler *c, int v);
@@ -1979,12 +1995,13 @@ void emit_main_exit(Buf *b);
    rule that declared it (a cell-promoted one is `(*_cell_x)`). See codegen.c. */
 int emit_inlined_param_target(Compiler *c, Scope *m, const char *pname,
                               const char *rn, Buf *b);
+void emit_inlined_rbs_box_check(Compiler *c, Scope *m, const char *pname,
+                                const char *rn, int din, Buf *b);
 /* A Proc local held in a cell or a capture field: its raw int slot as the
    target, opening the `(sp_int)(uintptr_t)(` re-encoding (codegen_stmt.c). */
 int emit_proc_cell_lvalue(Compiler *c, int scope_node, const char *nm, Buf *b);
 const char *cell_scan_fn(TyKind t);
 const char *cell_scan_fn_h(TyKind t, int handle);
-const char *cell_value_struct(TyKind t);
 const char *cell_value_struct_empty(TyKind t);
 const char *cell_value_struct_scan(TyKind t);
 void emit_cell_elem_type(Compiler *c, LocalVar *lv, Buf *b);
@@ -2044,6 +2061,9 @@ static inline int cg_is_captured(const char *nm) {
   return g_cg.fn.cap_struct && g_cg.fn.cap_names && nm && nameset_has(g_cg.fn.cap_names, nm);
 }
 int builtin_display_any(Compiler *c);
+/* Write the test that the boxed v is of a builtin class that reaches Object's method mi of the name, no builtin's
+   method being ahead of it; 0, writing nothing, where the classes are too many to list. */
+int emit_root_builtin_test(Compiler *c, const char *name, int mi, const char *v, Buf *b);
 int builtin_display_has_to_s(Compiler *c, const char *cls);
 int builtin_display_has(Compiler *c, const char *cls, int inspect);
 /* does pp print a record of class cid by its layout, not by the class's
@@ -2349,7 +2369,6 @@ static inline const char *isa_match_key(Compiler *c, int arg, char *buf, size_t 
 /* The name an exception's is_a? compares with for constant argument `arg`
    (codegen_call_exception.c), or NULL for no constant */
 const char *isa_exc_class_name(Compiler *c, int arg, char *buf, size_t bufsz);
-const char *c_type_name(TyKind t);
 /* Typed Hash keys, raw expression results and byte-oriented runtime
    entry points borrow the bytes of a String. Storage uses the trait. */
 static inline const char *c_bytes_type_name(TyKind t) {
@@ -2391,7 +2410,6 @@ void ffi_extern_name(Compiler *c, int fi, Buf *out);
 void ffi_fp_slot_name(Compiler *c, int fi, Buf *out);   /* a via_fp entry's pointer (#11362) */
 /* ty_is_struct_valued is declared in types.h. */
 const char *native_c_type(const char *spec);
-const char *default_value(TyKind t);
 const char *default_value_from_compiler(Compiler *c, TyKind t);
 void emit_slot_truthy(TyKind t, const char *ref, Buf *b);
 void emit_sentinel_bind(Compiler *c, TyKind t, int node, char *ref, size_t cap, Buf *b);
@@ -2402,7 +2420,6 @@ const char *nomethod_head(const char *name);
 int kernel_private_method(const char *name);
 void emit_walk_arity_raise(Compiler *c, int id, int recv, const char *name, int t, int indent, Buf *b);
 int typed_array_lit_flag_free(Compiler *c, int node);
-const char *raise_tail_value(TyKind t);
 /* A builtin type that certainly has no #to_ary, and its class name for the
    "no implicit conversion of X into Array" TypeError (codegen_call_recv.c). */
 int conv_to_ary_impossible(TyKind t);
@@ -2421,7 +2438,6 @@ void emit_int_big_call_held(Compiler *c, const char *open, const char *r, int ar
 int emit_bigint_rational_cmp(Compiler *c, int recv, int arg, const char *op, Buf *b);   /* a Bignum against a Rational, either side */
 void emit_bigint_rational_cmp_tail(const char *big, const char *q, int big_left, const char *op, int may_nil, Buf *b);
 int bigint_rational_cmp_may_nil(Compiler *c, int recv, int arg);
-const char *nil_value(TyKind t);
 int cvar_defined_probed(Compiler *c, const char *nm);
 void emit_cvar_set_flag(Compiler *c, int cid, const char *nm, int as_expr, Buf *b);
 void emit_cvar_set_flag_after(Compiler *c, int cid, const char *nm, Buf *b);
@@ -2673,7 +2689,6 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b);
 int emit_bsearch_expr(Compiler *c, int id, Buf *b);
 int emit_poly_uniq_block(Compiler *c, int id, Buf *b);
 int emit_gsub_block_expr(Compiler *c, int id, Buf *b);
-int subtree_reads_match_globals(Compiler *c, int root);
 int emit_sum_block_expr(Compiler *c, int id, Buf *b);
 int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b);
 int emit_sum_of_map_expr(Compiler *c, int id, Buf *b);
@@ -2686,6 +2701,8 @@ int emit_range_rat_step_for(Compiler *c, int recv, int step, int materialize, Bu
 int emit_inject_expr(Compiler *c, int id, Buf *b);
 int emit_reduce_block_expr(Compiler *c, int id, Buf *b);
 int emit_sortby_expr(Compiler *c, int id, Buf *b);
+int open_walk_of(int recv);
+void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n);
 int emit_sort_cmp_expr(Compiler *c, int id, Buf *b);
 int emit_minmax_cmp_expr(Compiler *c, int id, Buf *b);
 void refuse_unfused_lazy(Compiler *c, int id, TyKind rt);
@@ -3042,7 +3059,6 @@ int sclass_value_call(Compiler *c, int id);
 void refuse_sclass_reflect_call(Compiler *c, int id);
 int scope_body_last(Compiler *c, int mi);
 int yield_in_result_position(Compiler *c, int id);
-int str_in(const char *s, const char *const *set);
 TyKind an_self_node_type(Compiler *c, int id);
 int return_in_lambda(Compiler *c, int rid);
 int method_user_override_recv(Compiler *c, int node);
@@ -3098,8 +3114,6 @@ const char *arysub_array_ctype(Compiler *c, int cid);   /* codegen.c: an Array s
 void arysub_box_id(Compiler *c, TyKind t, Buf *b);   /* the cls_id an object's box carries */
 int program_has_arysub(Compiler *c);
 int class_puts_to_ary(Compiler *c, int site, int op, int cls);   /* codegen.c: an instance of cls or a class below it answers the to_ary puts node site asks of op */
-int program_has_basic_object(Compiler *c);
-int program_has_blank_slate(Compiler *c);
 /* a call of a === or == method of scope ws, tested as `if` tests its answer */
 void emit_eqq_answer_cond(Compiler *c, Scope *ws, const char *call, Buf *b);
 int program_has_timesub(Compiler *c);   /* codegen.c: some class is a Time subclass (sp_timesub_copy) */
@@ -3212,7 +3226,6 @@ int emit_reader_override_handle(Compiler *c, int id, int cid, const char *name, 
 TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name);
 int emit_tap_then_expr(Compiler *c, int id, Buf *b);
 int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *name);
-int sp_is_fiber_storage_recv(const NodeTable *nt, int recv);
 int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b);
 int emit_env_args_before(Compiler *c, int id);
 /* env_delete_block_value is declared in compiler.h (defined in analyze_util.c). */
@@ -3765,6 +3778,7 @@ int emit_raise_site(Compiler *c, int id, const char *label, Buf *b);
 int emit_source_site(Compiler *c, int id, const char *label, Buf *b);
 void emit_key_not_found_open(Compiler *c, int id, Buf *b);   /* Hash#fetch's KeyError, with its frame */
 void emit_int_divmod_open(Compiler *c, int id, const char *op, const char *fn, int divisor, Buf *b);   /* Integer#/, #%, #div, #modulo, #divmod (sp_idiv / sp_imod), with their frame */
+int emit_int_div_site(Compiler *c, int id, const char *op, int divisor, Buf *b);
 int emit_op_kernel_require(Compiler *c, const BopCtx *x, Buf *b);
 /* The emitter of Kernel's function `name` (a row of bop_kernel_fn) that renders at `stage` of the emission chain,
    over call id with receiver recv (-1: none): the row bop_kernel_fn answers for the call's count and block. 0 and nothing written when no row has the call or its
@@ -4093,7 +4107,6 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent);
 void emit_stmts(Compiler *c, int id, Buf *b, int indent);
 void emit_stmts_tail(Compiler *c, int id, Buf *b, int indent);
 int emit_top_stmts(Compiler *c, int id, Buf *b, int indent, size_t *cuts);
-int needs_root(TyKind t);
 /* Whether a variable of an inferred type takes a root, and the root itself,
    picking the rbval macro for boxed poly and the string one for a String. */
 int ty_gc_rootable(Compiler *c, TyKind t);
@@ -4152,7 +4165,6 @@ int box_copies_struct(Compiler *c, int node);   /* boxing node copies a Rational
 int hash_key_box_beside_alloc(Compiler *c, TyKind kt, int key, int value);
 TyKind hold_hash_store_key(Compiler *c, int key, TyKind rt, int temp, Buf *b);
 void emit_held_hash_store_key(TyKind rt, TyKind held, int temp, Buf *b);
-const char *hash_box_cls(TyKind t);
 const char *hash_order_key(TyKind t, int tr, int ti);
 const char *hash_order_val(TyKind t, int tr, int ti);
 const char *hash_order_oval(TyKind t, int tr, int ti);
@@ -4291,8 +4303,6 @@ int proc_params_node(Compiler *c, int create);
 const char *proc_param_name(Compiler *c, int create, int idx);
 int proc_numbered_params_node(Compiler *c, int create); /* -1 unless numbered */
 int proc_body_node(Compiler *c, int create);
-int proc_slot_is_direct(TyKind t);
-int proc_slot_is_ptr(TyKind t);
 int proc_body_has_yield(Compiler *c, int id);
 int proc_body_calls_block(Compiler *c, int id);   /* a yield, or a call of the method's own &blk */
 int scope_creates_returning_proc(Compiler *c, int si);
@@ -4330,8 +4340,6 @@ const char *oint_val(TyKind t);     /* "sp_oint_val" / "sp_ofloat_val" (NoMethod
 const char *oint_arg(TyKind t);     /* "sp_oint_arg" / "sp_ofloat_arg" (TypeError for nil) */
 const char *oint_box(TyKind t);     /* "sp_box_oint" / "sp_box_ofloat" */
 const char *oint_unbox(TyKind t);   /* "sp_unbox_oint" / "sp_unbox_ofloat" */
-/* is t an Integer or a Float kind */
-int oint_kind(TyKind t);
 /* a local's / parameter's slot is an sp_oint / sp_ofloat */
 int slot_is_oint(const LocalVar *lv);
 /* Bind a yielded Integer temp or C expression in the block parameter's storage. */
@@ -4388,10 +4396,6 @@ int emit_range_walk_head_at(Buf *b, int indent, const char *var, int decl, const
 /* ...and of one that counts its passes, which a block loop takes in runs */
 void emit_int_count_walk_head(Buf *b, int indent, const char *count, const char *from, const char *first,
                               const char *step, char *val, size_t vn);
-/* a global's / class-level ivar's / cvar's static is an sp_oint */
-int gvar_is_oint(Compiler *c, const LocalVar *g);
-int civ_is_oint(Compiler *c, int cid, int iv);
-int cvar_is_oint(Compiler *c, int cid, int idx);
 /* Wrap an sp_oint / sp_ofloat emitter to unwrap when id is not an opt producer
    (oint_open/close) or lift a plain scalar when id is one (oint_lift_open/close). */
 static inline void oint_open(Compiler *c, int id, TyKind t, Buf *b) { if (!repr_opt_producer(c, id)) buf_printf(b, "%s(", oint_arg(t)); }
@@ -4450,6 +4454,7 @@ void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b);
 /* codegen_call.c: the raise of a call open when self is an instance of a protected method's owner, under the run-time
    test of self, as a statement ahead of the open form a path ahead of emit_call writes; 1 when written */
 int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent);
+int emit_protected_self_closed_ahead_staged(Compiler *c, int id, Buf *out, int indent, int *sv_argov);
 void emit_call_self_boxed(Compiler *c, int id, Buf *b);   /* codegen_call_class.c: the self call id runs on, boxed */
 int runs_before_each_def(Compiler *c, int id, int ci, const char *name);
 int ie_arm_self_is_object(Compiler *c);   /* codegen_call_class.c */

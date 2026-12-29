@@ -1,0 +1,68 @@
+o | o | i | [i] | o | o i | o
+o | o | i | [i] | o | o i | o
+o | o | #<Enumerator: [1]:each> | [#<Enumerator: [1]:each>] | o | o #<Enumerator: [1]:each> | o
+o | o | i | [i] | o | o i | o
+o | o | i | [i] | o | o i | o
+o | o | i | [i] | o | o i | o
+1 | 1 | 1 | [1] | 1 | 1 1 | 1
+2.5 | 2.5 | 2.5 | [2.5] | 2.5 | 2.5 2.5 | 2.5
+1180591620717411303424 | 1180591620717411303424 | 1180591620717411303424 | [1180591620717411303424] | 1180591620717411303424 | 1180591620717411303424 1180591620717411303424 | 1180591620717411303424
+a | a | :a | [:a] | a | a :a | a
+ |  | nil | [nil] |  |  nil | 
+true | true | true | [true] | true | true true | true
+s | s | "s" | ["s"] | s | s "s" | s
+[1] | [1] | [1] | [[1]] | 1 | [1] [1] | [1]
+{a: 1} | {a: 1} | {a: 1} | [{a: 1}] | {a: 1} | {a: 1} {a: 1} | {a: 1}
+1..2 | 1..2 | 1..2 | [1..2] | 1..2 | 1..2 1..2 | 1..2
+3/1 | 3/1 | (3/1) | [(3/1)] | 3/1 | 3/1 (3/1) | 3/1
+0+2i | 0+2i | (0+2i) | [(0+2i)] | 0+2i | 0+2i (0+2i) | 0+2i
+(?-mix:x) | (?-mix:x) | /x/ | [/x/] | (?-mix:x) | (?-mix:x) /x/ | (?-mix:x)
+#<struct S a=1> | #<struct S a=1> | #<struct S a=1> | [#<struct S a=1>] | #<struct S a=1> | #<struct S a=1> #<struct S a=1> | #<struct S a=1>
+m | m | #<RuntimeError: m> | [#<RuntimeError: m>] | m | m #<RuntimeError: m> | m
+a | a | #<MatchData "a"> | [#<MatchData "a">] | a | a #<MatchData "a"> | a
+1970-01-01 00:00:00 UTC | 1970-01-01 00:00:00 UTC | 1970-01-01 00:00:00 UTC | [1970-01-01 00:00:00 UTC] | 1970-01-01 00:00:00 UTC | 1970-01-01 00:00:00 UTC 1970-01-01 00:00:00 UTC | 1970-01-01 00:00:00 UTC
+Comparable | Comparable | Comparable | [Comparable] | Comparable | Comparable Comparable | Comparable
+K | K | K | [K] | K | K K | K
+o
+i
+o
+o
+o
+i
+o
+o
+o
+#<Enumerator: [1]:each>
+o
+o
+o
+i
+o
+o
+o
+i
+o
+o
+o
+i
+o
+o
+o
+o
+o,o
+{i => [i]}
+main
+main
+main
+to_s
+o own o o own own own own own o o o o o
+false false false o false false false false true false o false o o
+false false o o false false false false false o o o o o
+o o o o o o o o o o o o o o
+o true true o true true true true true true o true o o
+o o o o o o o o o o o o o o
+true false false false false false false false false false false false false false
+o o o o o o o o o o o o o o
+false false false false false false false false false false false false true false
+o o nil nil 0 o o o o o o o o o
+o o o o own own own o o o o own o o

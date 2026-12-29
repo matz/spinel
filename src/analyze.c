@@ -41179,7 +41179,10 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
 /* Account for one user scope's positional/keyword/rest arity in the dispatch
    range. Returns 0 when the scope cannot be covered by fixed-length arms. */
 static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, SplatDispPlan *P) {
-  if (s->rest_idx >= 0 && (P->odyn || !P->ex_local || (splat_builtin_arity(P->cnm) < 0 && !P->str_any)))
+  /* (a list that is no plain local stays whole for the method, which binds any count, until the receiver is typed a
+     builtin: desugar_builtin_splat_forward) */
+  int typed = nt_int(nt, P->id, "spl_recv_typed", 0) && splat_builtin_arity(P->cnm) >= 0;
+  if (s->rest_idx >= 0 && (P->odyn || (!P->ex_local && !typed) || (splat_builtin_arity(P->cnm) < 0 && !P->str_any)))
     return 0;
   if (s->rest_idx >= 0) P->urest = 1;
   P->nuser++;
@@ -41997,8 +42000,10 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     else {
       /* any other operand's length is the run time's: dispatch on it, or
          leave the call as it stands */
-      if (!keep_splat && !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL))
-        quant_splat_block_split(c, id, argv, argc, ex);
+      if (!keep_splat && !splat_dispatch_on_length(c, id, argv, argc, sp_at, ex, NULL) &&
+          !quant_splat_block_split(c, id, argv, argc, ex) && splat_builtin_arity(cnm) >= 0 &&
+          nt_ref(nt, id, "receiver") >= 0 && !nt_int(nt, id, "spl_recv_typed", 0))
+        nt_node_set_int(nt, id, "spl_typed_wait", 1);
       continue;
     }
     if (keep_splat && n < 0) continue;

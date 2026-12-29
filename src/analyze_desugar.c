@@ -40090,8 +40090,8 @@ static int and_or_def(const NodeTable *nt, int s) {
    lowering takes to the mixin's method for every count CRuby's takes; NULL for a name no such form answers, which has
    no stand-in (lazy, whose Enumerator::Lazy is fused into the call that forces it, and no method answers one) */
 static const char *mixin_stand_in_params(const char *mod, const char *name) {
-  static const char *const blk_only[] = { "detect", "find", "each_entry", "each_with_index", "reverse_each", "to_h", NULL };
-  static const char *const none[] = { "entries", "to_a", "to_set", NULL };
+  static const char *const blk_only[] = { "detect", "find", "each_entry", "each_with_index", "reverse_each", "to_h", "to_set", NULL };
+  static const char *const none[] = { "entries", "to_a", NULL };
   static const char *const skip[] = { "lazy", NULL };
   if (sp_streq(mod, "Comparable"))
     return sp_streq(name, "<") || sp_streq(name, "<=") || sp_streq(name, ">") || sp_streq(name, ">=") || sp_streq(name, "==") ? "(__sp_mixin_o)"
@@ -40326,6 +40326,13 @@ static int sg_own_receiver(Compiler *c, int rv) {
       if (sp_streq(nt_str(nt, nt_ref(nt, d, "constant_path"), "name"), nt_str(nt, rv, "name"))) return 0;
   return !is_builtin_class_name(nt_str(nt, rv, "name"));
 }
+/* What def d gives its method to: its receiver, or the object of the `class << o` it stands in; -1 for a class's. */
+static int sg_def_receiver(Compiler *c, int d) {
+  const NodeTable *nt = c->nt;
+  int rv = nt_ref(nt, d, "receiver"), up = rv < 0 ? comp_parent_map(c)[d] : -1;
+  if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = comp_parent_map(c)[up];
+  return rv < 0 && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode ? nt_ref(nt, up, "expression") : rv;
+}
 /* ...of the methods that statement s, a def with a receiver, a `class << o` or a define_singleton_method, makes. */
 static void sg_own_defs_of(Compiler *c, int s, SgOwnDefs *ds) {
   const NodeTable *nt = c->nt;
@@ -40414,6 +40421,28 @@ static int sg_put_own_behinds(Compiler *c, int at, int rv, const SgOwnDefs *ds, 
   }
   return changed;
 }
+/* Def d of an object's own takes no block (`def o.to_h = 1`), where the mixin's method of its name takes one and the
+   program passes one: d takes it as well, for the mixin's to have until d has run. */
+static int sg_take_block(Compiler *c, int d) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, d, "name"), *ps = nm && builtin_owns_instance_method("Enumerable", nm) ? mixin_stand_in_params("Enumerable", nm) : NULL;
+  int pn = nt_ref(nt, d, "parameters"), body = nt_ref(nt, d, "body"), ln = 0, call;
+  if (!ps || !strchr(ps, '&') || (pn >= 0 && nt_ref(nt, pn, "block") >= 0) || (body >= 0 && nt_subtree_yields(nt, body, 1))) return 0;
+  for (call = an_calls_named_first(c, nm); call >= 0 && nt_ref(nt, call, "block") < 0;) call = an_calls_named_next(call);
+  if (call < 0) return 0;
+  if (pn < 0) nt_node_set_ref(nt, d, "parameters", pn = nt_new_node(nt, "ParametersNode"));
+  int b = nt_new_node(nt, "BlockParameterNode");
+  nt_node_set_str(nt, b, "name", "__sg_blk");
+  nt_node_set_int(nt, b, "decl", d);
+  nt_node_set_ref(nt, pn, "block", b);
+  const char *const *own = nt_scope_locals(nt, d, &ln);
+  const char **ls = sp_xmalloc(sizeof *ls * (size_t)(ln + 1));
+  if (ln) memcpy(ls, own, sizeof *ls * (size_t)ln);
+  ls[ln++] = "__sg_blk";
+  nt_scope_locals_set(nt, d, ls, ln);
+  free(ls);
+  return 1;
+}
 /* A class whose body includes Enumerable or Comparable, in a program that gives an object a method of its own of one
    of the mixin's names (`def o.first`, `class << o`, `o.extend(M)`): the mixin's method stands under a hidden name,
    `def __sg_behind(a) = super(a)` with the super into the name, for the object's method to run until its def has
@@ -40424,6 +40453,8 @@ int desugar_singleton_behinds(Compiler *c) {
   static const char *const mods[] = { "Enumerable", "Comparable", NULL };
   SgOwnDefs ds = { 0 };
   int n0 = nt->count, changed = 0;
+  for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d))
+    if (sg_own_receiver(c, sg_def_receiver(c, d))) changed |= sg_take_block(c, d);
   for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d))
     if (sg_own_receiver(c, nt_ref(nt, d, "receiver"))) sg_own_defs_of(c, d, &ds);
   for (int s = comp_kind_first(c, NK_SingletonClassNode); s >= 0 && s < n0; s = comp_kind_next(c, s))
@@ -40739,9 +40770,7 @@ int desugar_singleton_param_guards(Compiler *c) {
   int n0 = nt->count, changed = 0;
   SgClassDefs defs = { 0 };
   for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d)) {
-    int rv = nt_ref(nt, d, "receiver"), up = rv < 0 ? comp_parent_map(c)[d] : -1;
-    if (rv < 0 && up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = comp_parent_map(c)[up];
-    if (rv < 0 && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode) rv = nt_ref(nt, up, "expression");
+    int rv = sg_def_receiver(c, d);
     if (!sg_own_receiver(c, rv) || nt_int(nt, d, "mixin_behind", 0) || nt_int(nt, d, "sg_guarded", 0)) continue;
     changed |= sg_guard_def(c, d, rv, &defs, n0);
   }

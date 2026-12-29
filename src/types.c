@@ -1,10 +1,8 @@
 #include "types.h"
 #include "builtin_ops.h"
 #include "builtin_names.h"
-#include <limits.h>
 #include <stdarg.h>
 #include <stddef.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1433,32 +1431,6 @@ int is_scalar_ret(TyKind t) {
   return tr ? tr->scalar_ret : (ty_is_object(t) || ty_is_obj_array(t));
 }
 
-void *sp_xmalloc(size_t n) {
-  void *p = malloc(n ? n : 1);
-  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  return p;
-}
-
-void *sp_xcalloc(size_t n, size_t sz) {
-  void *p = (n == 0 || sz == 0) ? calloc(1, 1) : calloc(n, sz);
-  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  return p;
-}
-
-void *sp_xrealloc(void *ptr, size_t n) {
-  void *p = realloc(ptr, n ? n : 1);
-  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  return p;
-}
-
-char *sp_xstrdup(const char *s) {
-  size_t len = strlen(s) + 1;
-  char *p = malloc(len);
-  if (!p) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  memcpy(p, s, len);
-  return p;
-}
-
 void sp_name_drop(SpName *n) {
   free(n->heap);
   n->heap = NULL;
@@ -1535,18 +1507,6 @@ const char *sp_name_keep(const char *s) {
   tab[j] = sp_xstrdup(s);
   n++;
   return tab[j];
-}
-
-void *sp_vec_grow(void *ptr, int *cap, int need, int init, size_t elem_sz) {
-  int nc = *cap > 0 ? *cap : (init > 0 ? init : 8);
-  while (nc < need) nc = nc <= INT_MAX / 2 ? nc * 2 : need;
-  if (elem_sz > 0 && (size_t)nc > SIZE_MAX / elem_sz) {
-    fprintf(stderr, "spinel: out of memory\n");
-    exit(1);
-  }
-  void *p = sp_xrealloc(ptr, (size_t)nc * elem_sz);
-  *cap = nc;
-  return p;
 }
 
 /* Kinds whose C representation is a struct passed BY VALUE (see c_type_name).

@@ -4,7 +4,7 @@
    ty_traits[] of the spinel checkout directly. Build:
 
      cc -std=gnu11 -I$SPINEL/src -o bop_gen bop_gen.c \
-        $SPINEL/src/types.c $SPINEL/src/builtin_names.c
+        $SPINEL/src/types.c $SPINEL/src/sp_xalloc.c $SPINEL/src/builtin_names.c
 
    Usage: bop_gen OUT.c MANIFEST.tsv
 

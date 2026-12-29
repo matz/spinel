@@ -10591,6 +10591,7 @@ static void lower_str_each_with_index(Compiler *c, LowerCtx *lc, int id, int rec
   if (cp) return;
   /* (each_line's, which an IO answers as well: desugar_lines_wait) */
   int el = sp_streq(rn, "each_line");
+  if (el || sp_streq(rn, "each_char")) nt_node_set_str(nt, recv, "written_name", rn);
   nt_node_set_str(nt, recv, "name", sp_streq(rn, "each_char") ? "chars" : el ? "lines" : "bytes");
   if (el) nt_node_set_int(nt, recv, "el_wait", 1);
   int eachn = an_interpose_recv_call(c, id, "each", -1);
@@ -10776,6 +10777,7 @@ static void lower_chained_call_recv(Compiler *c, LowerCtx *lc, int id, const cha
             sp_streq(nm, "sum") || sp_streq(nm, "each_with_index") ||
             sp_streq(nm, "partition") || sp_streq(nm, "group_by"))) {
     int el = sp_streq(rn, "each_line");
+    nt_node_set_str(nt, recv, "written_name", rn);
     nt_node_set_str(nt, recv, "name", el ? "lines" : "chars");
     if (el) nt_node_set_int(nt, recv, "el_wait", 1);   /* (desugar_lines_wait) */
   }

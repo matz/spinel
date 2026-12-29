@@ -5771,7 +5771,8 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   if (!(ps.ncand > 0 || poly_dispatch_name_taken(c, id, name) || ps.index || ps.pdelete ||
         ps.pdig || ps.pvalues_at || ps.pfirstn || ps.include || ps.fetch || ps.push ||
         ps.unshift || ps.pjoin || ps.ppack || ps.pred || ps.strftime || ps.intersect ||
-        ps.arr_index || ps.cover || ps.gcdlcm || ps.pmerge || ps.ctryconv || ps.strsetop_n))
+        ps.arr_index || ps.cover || ps.gcdlcm || ps.pmerge || ps.ctryconv || ps.strsetop_n ||
+        (sp_streq(name, "!=") && class_ne_uses_poly_dispatch(c, id))))
     return 0;
   PolyDispatchN D = { .stk = -1, .splat_a = -1, .takes_handle = -1, .arm_runs = -1 };
   poly_specials_n_splat(c, argv, &ps, &D.splat_a, &D.splat_last);

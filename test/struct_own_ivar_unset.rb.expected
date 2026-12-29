@@ -1,0 +1,11 @@
+[nil, nil, nil, true]
+#<struct Point x=1, on=false>
+[true, 1.5, :marked, false]
+#<struct Point x=1, on=false>
+[nil, nil]
+[nil, false]
+[true, false]
+nil
+1
+true
+nil

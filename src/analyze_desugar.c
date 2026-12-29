@@ -78910,91 +78910,233 @@ static int protocol_reader_name(const char *nm) {
     "rationalize", "sort", "split", "uniq", "chr", "grapheme_clusters", NULL };
   return str_in(nm, names);
 }
-/* Does the list of statements body run as the body of a class or module: one written out, or the block of a call that
-   makes or opens one? */
-static int statements_of_class_body(const NodeTable *nt, const int *par, int body) {
+enum {
+  PR_ATTR_READER   = 1u << 0,
+  PR_ATTR_ACCESSOR = 1u << 1,
+  PR_ATTR          = 1u << 2,
+  PR_ATTR_WRITER   = 1u << 3,
+  PR_PUBLIC        = 1u << 4,
+  PR_PRIVATE       = 1u << 5,
+  PR_PROTECTED     = 1u << 6,
+  PR_CLASS_EVAL    = 1u << 7,
+  PR_CLASS_EXEC    = 1u << 8,
+  PR_MODULE_EVAL   = 1u << 9,
+  PR_MODULE_EXEC   = 1u << 10,
+  PR_ALL_MASK      = (1u << 11) - 1u
+};
+static unsigned protocol_word_bit(const char *nm) {
+  if (!nm) return 0;
+  if (sp_streq(nm, "attr_reader"))   return PR_ATTR_READER;
+  if (sp_streq(nm, "attr_accessor")) return PR_ATTR_ACCESSOR;
+  if (sp_streq(nm, "attr"))          return PR_ATTR;
+  if (sp_streq(nm, "attr_writer"))   return PR_ATTR_WRITER;
+  if (sp_streq(nm, "public"))        return PR_PUBLIC;
+  if (sp_streq(nm, "private"))       return PR_PRIVATE;
+  if (sp_streq(nm, "protected"))     return PR_PROTECTED;
+  if (sp_streq(nm, "class_eval"))    return PR_CLASS_EVAL;
+  if (sp_streq(nm, "class_exec"))    return PR_CLASS_EXEC;
+  if (sp_streq(nm, "module_eval"))   return PR_MODULE_EVAL;
+  if (sp_streq(nm, "module_exec"))   return PR_MODULE_EXEC;
+  return 0;
+}
+/* Single AST scan for user definitions, aliases or undefs of the attribute,
+   visibility or eval words (instance and singleton). Runs before scope
+   collection, so it inspects the NodeTable directly. */
+static unsigned protocol_user_defined_words(const NodeTable *nt, int n0) {
+  unsigned mask = 0;
+  for (int id = 0; id < n0 && mask != PR_ALL_MASK; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      mask |= protocol_word_bit(nt_str(nt, id, "name"));
+    }
+    else if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, id, "new_name");
+      const char *v = sym_or_str_literal(nt, nn);
+      if (v) mask |= protocol_word_bit(v);
+      else if (nn >= 0) mask = PR_ALL_MASK;
+    }
+    else if (k == NK_UndefNode) {
+      int un = 0;
+      const int *names = nt_arr(nt, id, "names", &un);
+      for (int i = 0; i < un; i++) {
+        const char *v = sym_or_str_literal(nt, names[i]);
+        if (v) mask |= protocol_word_bit(v);
+        else mask = PR_ALL_MASK;
+      }
+    }
+    else if (k == NK_CallNode) {
+      int used = 0, an = 0;
+      const char *m = call_sent_name(nt, id, &used);
+      if (!m) continue;
+      const int *av = nt_call_args(nt, id, &an);
+      if (sp_streq(m, "define_method") || sp_streq(m, "define_singleton_method") || is_alias_method_name(m)) {
+        if (an > used) {
+          const char *v = sym_or_str_literal(nt, av[used]);
+          if (v) mask |= protocol_word_bit(v);
+          else mask = PR_ALL_MASK;
+        }
+      }
+      else if (sp_streq(m, "undef_method") || sp_streq(m, "remove_method")) {
+        for (int i = used; i < an; i++) {
+          const char *v = sym_or_str_literal(nt, av[i]);
+          if (v) mask |= protocol_word_bit(v);
+          else mask = PR_ALL_MASK;
+        }
+      }
+      else if (sp_streq(m, "attr_reader") || sp_streq(m, "attr_accessor") || sp_streq(m, "attr")) {
+        for (int i = used; i < an; i++) {
+          const char *v = sym_or_str_literal(nt, av[i]);
+          if (v) mask |= protocol_word_bit(v);
+        }
+      }
+    }
+  }
+  return mask;
+}
+/* Classifies statement list `body`:
+   0: another statement list
+   1: class, module or singleton-class body
+   2: Class.new, Module.new, Struct.new or Data.define block (result discarded)
+   3: class_eval, class_exec, module_eval or module_exec block */
+static int statements_of_class_body(const NodeTable *nt, const int *par, int body, unsigned own_mask) {
   int p = par[body];
   if (p < 0) return 0;
-  if (nt_is_module_body_kind(nt_kind(nt, p))) return nt_ref(nt, p, "body") == body;
+  if (nt_is_module_body_kind(nt_kind(nt, p))) return nt_ref(nt, p, "body") == body ? 1 : 0;
   if (nt_kind(nt, p) != NK_BlockNode || par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode) return 0;
   int call = par[p], recv = nt_ref(nt, call, "receiver");
   const char *nm = nt_str(nt, call, "name");
-  if (!nm || recv < 0) return 0;
-  if (sp_streq(nm, "class_eval") || sp_streq(nm, "class_exec")) return 1;
-  const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+  if (!nm) return 0;
+  if (sp_streq(nm, "class_eval") || sp_streq(nm, "class_exec") ||
+      sp_streq(nm, "module_eval") || sp_streq(nm, "module_exec"))
+    return (own_mask & protocol_word_bit(nm)) ? 0 : 3;
+  if (recv < 0) return 0;
+  const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ||
+                   (nt_kind(nt, recv) == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)
+                   ? nt_str(nt, recv, "name") : NULL;
   return rn && ((sp_streq(nm, "new") && (sp_streq(rn, "Class") || sp_streq(rn, "Module") || sp_streq(rn, "Struct"))) ||
-                (sp_streq(nm, "define") && sp_streq(rn, "Data")));
+                (sp_streq(nm, "define") && sp_streq(rn, "Data"))) ? 2 : 0;
 }
-/* The attribute word of st for the one name, the Symbol sym */
-static int attr_word_of_one(NodeTable *nt, int st, const char *word, int sym) {
+/* Unwraps a bare one-argument public/private/protected call around an attribute word. */
+static int protocol_attr_unwrap_vis(const NodeTable *nt, int st, const char **vis) {
+  *vis = NULL;
+  if (st < 0 || nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return st;
+  const char *nm = nt_str(nt, st, "name");
+  int v = nm ? visibility_of_name(nm) : 0;
+  if (!v || v == BVIS_MODULE_FUNCTION) return st;
+  int an = 0;
+  const int *av = nt_call_args(nt, st, &an);
+  if (an != 1) return st;
+  *vis = nm;
+  return av[0];
+}
+/* Whether st is a bare attr_reader, attr_accessor or attr call with literal Symbol or String
+   names (including two-argument `attr :name, true/false`) and a protocol reader name. */
+static int protocol_attr_check(const NodeTable *nt, int st, int *nnames, int *writes) {
+  if (st < 0 || nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *w = nt_str(nt, st, "name");
+  if (!w || !(sp_streq(w, "attr_reader") || sp_streq(w, "attr_accessor") || sp_streq(w, "attr"))) return 0;
+  int an = 0;
+  const int *av = nt_call_args(nt, st, &an);
+  if (an == 0) return 0;
+  int nn = an, wr = sp_streq(w, "attr_accessor");
+  if (sp_streq(w, "attr") && an == 2 && (nt_kind(nt, av[1]) == NK_TrueNode || nt_kind(nt, av[1]) == NK_FalseNode)) {
+    nn = 1;
+    wr = nt_kind(nt, av[1]) == NK_TrueNode;
+  }
+  int any = 0;
+  for (int a = 0; a < nn; a++) {
+    const char *t = sym_or_str_no_nul(nt, av[a]);
+    if (!t || strlen(t) > 200 || !sca_attr_name(t)) return 0;
+    any |= protocol_reader_name(t);
+  }
+  if (!any) return 0;
+  if (nnames) *nnames = nn;
+  if (writes) *writes = wr;
+  return 1;
+}
+/* A bare one-argument call `word(arg)` with location from `st`. */
+static int attr_word_of_one(NodeTable *nt, int st, const char *word, int arg) {
   int call = fwd_new_node_like(nt, st, "CallNode"), args = fwd_new_node_like(nt, st, "ArgumentsNode");
   nt_node_set_str(nt, call, "name", word);
   nt_node_set_ref(nt, call, "receiver", -1);
   nt_node_set_ref(nt, call, "block", -1);
-  nt_node_set_arr(nt, args, "arguments", &sym, 1);
+  nt_node_set_arr(nt, args, "arguments", &arg, 1);
   nt_node_set_ref(nt, call, "arguments", args);
   return call;
 }
-/* The attribute word st with its readers of protocol names as defs, a statement per name in their order, pushed on the
-   list out. 0 where it has no such name, or is not a word with each name written out. */
-static int protocol_readers_split(NodeTable *nt, int st, int **out, int *nout) {
-  int an = 0, any = 0;
-  if (!cvb_attr_word_value(nt, st) || sp_streq(nt_str(nt, st, "name"), "attr_writer")) return 0;
-  const int *av0 = nt_call_args(nt, st, &an);
-  for (int a = 0; a < an; a++) {
-    const char *t = nt_str(nt, av0[a], "value");
-    if (!sca_attr_name(t)) return 0;
-    any |= protocol_reader_name(t);
-  }
-  if (!any) return 0;
-  int *av = sp_xmalloc(sizeof(int) * (size_t)an);
-  memcpy(av, av0, sizeof(int) * (size_t)an);
-  long long line = nt_int(nt, st, "node_line", 0);
-  for (int a = 0; a < an; a++) {
-    if (!protocol_reader_name(nt_str(nt, av[a], "value"))) {
-      xc_push(out, nout, attr_word_of_one(nt, st, nt_str(nt, st, "name"), av[a]));
+/* The attribute word st (optionally wrapped in public/private/protected) with its readers of
+   protocol names as defs, a statement per name in order, pushed on `out`. */
+static int protocol_readers_split(NodeTable *nt, int st, unsigned own_mask, int **out, int *nout) {
+  const char *vis0 = NULL;
+  int call = protocol_attr_unwrap_vis(nt, st, &vis0);
+  int nn = 0, wr = 0;
+  if (!protocol_attr_check(nt, call, &nn, &wr)) return 0;
+  const char *w0 = nt_str(nt, call, "name");
+  if (own_mask & protocol_word_bit(w0)) return 0;
+  if (vis0 && (own_mask & protocol_word_bit(vis0))) return 0;
+  if (wr && (own_mask & PR_ATTR_WRITER)) return 0;
+  char word[32], vis[16];
+  snprintf(word, sizeof word, "%s", w0);
+  vis[0] = 0;
+  if (vis0) snprintf(vis, sizeof vis, "%s", vis0);
+  int an = 0;
+  const int *av0 = nt_call_args(nt, call, &an);
+  int *av = sp_xmalloc(sizeof(int) * (size_t)nn);
+  memcpy(av, av0, sizeof(int) * (size_t)nn);
+  long long line = nt_int(nt, call, "node_line", 0);
+  for (int a = 0; a < nn; a++) {
+    char t[256];
+    snprintf(t, sizeof t, "%s", sym_or_str_no_nul(nt, av[a]));
+    int sym = av[a];
+    if (nt_kind(nt, sym) != NK_SymbolNode) {
+      sym = fwd_new_node_like(nt, call, "SymbolNode");
+      nt_node_set_str(nt, sym, "value", t);
+    }
+    if (!protocol_reader_name(t)) {
+      int one = attr_word_of_one(nt, call, word, sym);
+      xc_push(out, nout, vis[0] ? attr_word_of_one(nt, st, vis, one) : one);
       continue;
     }
     int rd = nt_new_node(nt, "InstanceVariableReadNode");
-    nt_node_set_str(nt, rd, "name", ivar_name_of(nt_str(nt, av[a], "value")));
-    xc_push(out, nout, ma_def(nt, nt_str(nt, av[a], "value"), 0, 0, rd, line));
-    if (sp_streq(nt_str(nt, st, "name"), "attr_accessor")) xc_push(out, nout, attr_word_of_one(nt, st, "attr_writer", av[a]));
+    nt_node_set_str(nt, rd, "name", ivar_name_of(t));
+    int def = ma_def(nt, t, 0, 0, rd, line);
+    xc_push(out, nout, vis[0] ? attr_word_of_one(nt, st, vis, def) : def);
+    if (wr) {
+      int wcall = attr_word_of_one(nt, call, "attr_writer", sym);
+      xc_push(out, nout, vis[0] ? attr_word_of_one(nt, st, vis, wcall) : wcall);
+    }
   }
   free(av);
   return 1;
 }
 int desugar_protocol_readers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const char *const words[] = { "attr_reader", "attr_accessor", "attr", NULL };
   int n0 = nt->count, changed = 0;
+  unsigned own_mask = 0;
   int *par = NULL;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_StatementsNode) continue;
     int bn = 0, any = 0;
     const int *bb0 = nt_arr(nt, id, "body", &bn);
     for (int i = 0; i < bn && !any; i++) {
-      const char *w = nt_kind(nt, bb0[i]) == NK_CallNode ? nt_str(nt, bb0[i], "name") : NULL;
-      int an = 0;
-      const int *av = w && str_in(w, words) ? nt_call_args(nt, bb0[i], &an) : NULL;
-      for (int a = 0; a < an && !any; a++) {
-        const char *t = nt_kind(nt, av[a]) == NK_SymbolNode ? nt_str(nt, av[a], "value") : NULL;
-        any = t && protocol_reader_name(t);
-      }
+      const char *vis = NULL;
+      any = protocol_attr_check(nt, protocol_attr_unwrap_vis(nt, bb0[i], &vis), NULL, NULL);
     }
     if (!any) continue;
     if (!par) {
-      /* a program with an attribute word of its own keeps the call as written */
-      for (int w = 0; words[w]; w++) if (an_user_defines_method(c, words[w])) return 0;
+      own_mask = protocol_user_defined_words(nt, n0);
       par = an_build_parent_index(nt, n0);
     }
-    if (!statements_of_class_body(nt, par, id)) continue;
+    int kind = statements_of_class_body(nt, par, id, own_mask);
+    if (!kind) continue;
+    int last_used = kind == 2 ? 0 : kind == 3 ? an_def_value_used(nt, par, par[par[id]]) : an_def_value_used(nt, par, bb0[bn - 1]);
     int *bb = sp_xmalloc(sizeof(int) * (size_t)bn), *nb = NULL, nbn = 0;
     memcpy(bb, bb0, sizeof(int) * (size_t)bn);
     any = 0;
     for (int i = 0; i < bn; i++) {
       /* (the last statement's value may be the class's, the Array of the names) */
-      int kept = nt_kind(nt, bb[i]) != NK_CallNode || (i == bn - 1 && an_def_value_used(nt, par, bb[i]));
-      if (!kept && protocol_readers_split(nt, bb[i], &nb, &nbn)) any = 1;
+      int kept = nt_kind(nt, bb[i]) != NK_CallNode || (i == bn - 1 && last_used);
+      if (!kept && protocol_readers_split(nt, bb[i], own_mask, &nb, &nbn)) any = 1;
       else xc_push(&nb, &nbn, bb[i]);
     }
     if (any) { nt_node_set_arr(nt, id, "body", nb, nbn); changed = 1; }

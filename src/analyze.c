@@ -10229,6 +10229,13 @@ static int minmax_bare_self(Compiler *c, LowerCtx *lc, int id, const char *nm) {
 static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *nm, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!is_minmax_query(nm) || nt_ref(nt, id, "block") < 0) return 0;
+  /* (an anonymous `&` is named first, as LW_ANON_BLOCK_PARAM, a later row, names it) */
+  if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode && nt_ref(nt, nt_ref(nt, id, "block"), "expression") < 0) {
+    const int *up = lower_parents(c, lc);
+    int def = up && id < lc->parent_n ? up[id] : -1;
+    while (def >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, def))) def = def < lc->parent_n ? up[def] : -1;
+    if (def >= 0 && nt_kind(nt, def) == NK_DefNode) desugar_anon_block_param_at(c, lc, def);
+  }
   int margs = nt_ref(nt, id, "arguments");
   int man = 0;
   if (margs >= 0) nt_arr(nt, margs, "arguments", &man);

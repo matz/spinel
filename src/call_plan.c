@@ -33235,6 +33235,15 @@ static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
    or to_s. Nor the class side of a class a record builder made, or of one
    inheriting from it (elab_record_class_of): its builtin's class methods
    are the ones elab_record_cmethod names, and Class's. */
+/* Does the builtin's method `name` that an instance of cls (a class under a builtin the program reopens) falls to walk
+   the #each the program gives that builtin: Enumerable's, and Range#to_a. The builtin's own form, which an else arm
+   calls, reads the value itself. */
+static int ver_builtin_walks_own_each(Compiler *c, int cls, const char *name) {
+  if (c->classes[cls].is_builtin_const) return 0;
+  const char *owner = comp_builtin_owner(c, cls, name);
+  if (!owner || !(sp_streq(owner, "Enumerable") || (sp_streq(owner, "Range") && (sp_streq(name, "to_a") || sp_streq(name, "entries"))))) return 0;
+  return call_target(c, -1, cls, "each", CT_METHODS | CT_SHARED, NULL) >= 0;
+}
 /* Does the builtin class a reopened class stands for (its chain's builtin
    root, cu_instance_root) have an instance method `name` taking ar
    arguments, by CRuby's arity table? */
@@ -33243,7 +33252,7 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
   if (cls >= 0 && ar >= 0 && class_is_exc_subclass(c, cls) && exc_own_method_name(name, ar)) return 1;
   const char *root = cls >= 0 ? cu_instance_root(c, cls) : NULL;
   int a = 0;
-  if (!root || is_object_base_name(root)) return 0;
+  if (!root || is_object_base_name(root) || ver_builtin_walks_own_each(c, cls, name)) return 0;
   /* (...or Enumerable's, for a class over Array or Hash) */
   int en = !c->classes[cls].is_builtin_const && (sp_streq(root, "Array") || sp_streq(root, "Hash"));
   if (!builtin_method_arity(root, name, &a) && !(en && builtin_enumerable_call_arity(name, &a))) return 0;

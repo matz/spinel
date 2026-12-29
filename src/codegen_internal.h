@@ -1426,6 +1426,8 @@ int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
 int next_value_emitted_boxed(Compiler *c, int id);
 int poly_binop_answers_boxed(const char *op);
+int emit_poly_reopened_binop(Compiler *c, int id, const char *name, int recv, int arg, Buf *b);
+void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b);
 int ne_negates_reopened_eq(Compiler *c, int id, int recv, TyKind rt);
 const char *const_read_name(Compiler *c, int id, SpName *out);   /* the name CRuby shows for the constant node id reads */
 int class_is_builtin_reopen(Compiler *c, int ci);   /* is_builtin_reopen of class ci, kept per class table */

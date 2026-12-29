@@ -11522,6 +11522,7 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
   }
   if (res == TY_BIGINT && emit_bigint_arith_call(c, name, recv, argv[0], b)) return 1;
   if (is_pow_op(name) && (rt == TY_INT || (rt == TY_BIGINT && sp_streq(name, "**"))) && rr.kind == RK_BOXED) {
+    if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) return 1;
     buf_puts(b, "sp_poly_pow_recv("); emit_boxed(c, recv, b);
     buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;

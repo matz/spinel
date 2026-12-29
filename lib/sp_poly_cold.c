@@ -8034,6 +8034,14 @@ sp_PolyArray *sp_enum_items_from(sp_RbVal v) { v = sp_arr_res(v);
        sp_poly_to_a_arr does; it fell to the empty array below, so a blockless
        each or reverse_each over one yielded nothing. */
     if (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_to_a_boxed(v);
+    /* (a Process::Tms, a Struct, walks its four times) */
+    if (v.cls_id == SP_BUILTIN_TMS && p) {
+      const sp_Tms *t = (const sp_Tms *)p;
+      const sp_float f[] = { t->utime, t->stime, t->cutime, t->cstime };
+      sp_PolyArray *r = sp_PolyArray_new_cap(4);
+      for (int i = 0; i < 4; i++) sp_PolyArray_push(r, sp_box_float(f[i]));
+      return r;
+    }
     /* and a boxed IO to its remaining lines, as its each_line walks them */
     if (sp_poly_io_lines_p(v)) return sp_enum_to_a_boxed(sp_poly_io_as_lines(v));
     /* A user object materializes through its own #to_a (or the __enum_to_a

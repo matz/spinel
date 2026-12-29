@@ -39,3 +39,11 @@ p t.is_a?(Sm), t.is_a?(Struct), t.is_a?(Mine)
   p [v.is_a?(Sm), v.is_a?(Struct), v.is_a?(Enumerable), v.is_a?(Mine), Sm === v, Struct === v, Process::Tms === v]
   p [Sm, Struct, Enumerable, Process::Tms, Object, Comparable].map { |k| k === v }
 end
+# (Enumerable, so a chain takes it: its members, not an empty list)
+p Enumerator::Chain.new(t).to_a == [t.utime, t.stime, t.cutime, t.cstime]
+p Enumerator::Chain.new([t, nil][ARGV.size], [1]).to_a.map(&:class)
+begin
+  Enumerator::Chain.new(5).to_a
+rescue NoMethodError => e
+  puts e.message
+end

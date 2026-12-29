@@ -13404,16 +13404,22 @@ static int bam_shows_nil(Compiler *c, int v) {
     case NK_IfNode: case NK_UnlessNode: {
       int el = nt_ref(nt, e, nt_kind(nt, e) == NK_IfNode ? "subsequent" : "else_clause");
       if (el < 0 && nt_kind(nt, e) == NK_IfNode) el = nt_ref(nt, e, "else_clause");
-      if (el < 0) found = 1;
+      /* (an arm left out or with nothing in it is a nil) */
+      if (el < 0 || nt_ref(nt, e, "statements") < 0) found = 1;
       bam_nil_push(&w, el);
       bam_nil_push(&w, nt_ref(nt, e, "statements"));
       break;
     }
-    case NK_ElseNode: bam_nil_push(&w, nt_ref(nt, e, "statements")); break;
-    case NK_ParenthesesNode: bam_nil_push(&w, nt_ref(nt, e, "body")); break;
+    case NK_ElseNode: case NK_ParenthesesNode: {
+      int body = nt_ref(nt, e, nt_kind(nt, e) == NK_ElseNode ? "statements" : "body");
+      if (body < 0) found = 1;
+      bam_nil_push(&w, body);
+      break;
+    }
     case NK_StatementsNode: {
       int n = 0; const int *b = nt_arr(nt, e, "body", &n);
       if (n > 0) bam_nil_push(&w, b[n - 1]);
+      else found = 1;
       break;
     }
     case NK_LocalVariableReadNode: {
@@ -13444,9 +13450,12 @@ static int bam_shows_nil(Compiler *c, int v) {
     /* (a define_method block's variable of the class body is one too, by now) */
     case NK_GlobalVariableReadNode: {
       const char *nm = nt_str(nt, e, "name");
+      if (nm) nm = comp_resolve_gvar(c, nm + (nm[0] == '$'));
       if (!nm || !bam_nil_first_visit(&w, NULL, -2, nm)) break;
-      NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, x)
-        if (sp_streq(nt_str(nt, x, "name"), nm)) bam_nil_push(&w, nt_ref(nt, x, "value"));
+      NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, x) {
+        const char *xn = nt_str(nt, x, "name");
+        if (xn && sp_streq(comp_resolve_gvar(c, xn + (xn[0] == '$')), nm)) bam_nil_push(&w, nt_ref(nt, x, "value"));
+      }
       break;
     }
     default: break;

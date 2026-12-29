@@ -107,3 +107,18 @@ $g = Base.new(10)
 p $g.method(:to_a).call
 $g = nil
 p $g.method(:to_a).call
+
+# an arm of an if with nothing in it, and a global written by its alias
+def empty_arm(k)
+  z = if k
+  else
+    Base.new(11)
+  end
+  z.method(:to_a)
+end
+p empty_arm(false).call, empty_arm(true).call
+$h = Base.new(12)
+alias $copy $h
+p $h.method(:to_a).call
+$copy = nil
+p $h.method(:to_a).call

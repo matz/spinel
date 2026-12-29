@@ -5748,9 +5748,9 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendAr
     buf_puts(b, "{ ");
     buf_drain_to(&pre, b);
     int tk = ++g_tmp;
-    buf_printf(b, "sp_RbVal _t%d = %s; int _ck0 = _t%d.tag == SP_TAG_OBJ ? (int)_t%d.cls_id : -1, "
-                  "_ck1 = _t%d.tag == SP_TAG_CLASS ? (int)_t%d.cls_id : -1; (void)_ck0; (void)_ck1; ",
-               tk, rb.p ? rb.p : "sp_box_nil()", tk, tk, tk, tk);
+    buf_printf(b, "sp_RbVal _t%d = %s; int _ck0 = ", tk, rb.p ? rb.p : "sp_box_nil()");
+    emit_obj_switch_key(c, tk, b);
+    buf_printf(b, ", _ck1 = _t%d.tag == SP_TAG_CLASS ? (int)_t%d.cls_id : -1; (void)_ck0; (void)_ck1; ", tk, tk);
     /* Evaluate the supplied arguments once, only on the selected
        rejection. A miss below evaluates its own operands. */
     const char *fn = pd_helper(c, tests.p, dsend_arity_make, tests.p);

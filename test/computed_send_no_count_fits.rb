@@ -20,3 +20,16 @@ try { one.send([:c0, :c9][i]) }
 try { one.send([:c0, :c9][i + 1], 5) }
 [one, Two.new].each { |r| try { r.send(name) } }
 [one, Two.new].each { |r| try { r.send(name, 1, 2) } }
+
+# an Array's, Hash's or String's subclass, whose object is the builtin's: its own method counts too
+class List < Array; def one(x) = x; end
+class Sub < List; end
+class Table < Hash; def one(x, y) = x; end
+class Text < String; def one(x) = x; end
+[List.new, Sub.new, Table.new, Text.new("q"), [], {}, "s"].each do |recv|
+  begin
+    recv.send([:one][ARGV.size])
+  rescue ArgumentError, NoMethodError => e
+    puts "#{e.class}: #{e.message}"
+  end
+end

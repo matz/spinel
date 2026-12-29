@@ -9,3 +9,10 @@
 [ArgumentError, "wrong number of arguments (given 0, expected 2)"]
 [ArgumentError, "wrong number of arguments (given 2, expected 1)"]
 3
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 2)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+NoMethodError: undefined method 'one' for an instance of Array
+NoMethodError: undefined method 'one' for an instance of Hash
+NoMethodError: undefined method 'one' for an instance of String

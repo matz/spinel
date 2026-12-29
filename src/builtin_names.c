@@ -1520,6 +1520,91 @@ int is_struct_core_name(const char *n, int kind) {
   const BnTraits *t = bn_lookup(n);
   return t && (BN_TEST(*t, BN_STRUCT_CORE_NAMES) || (kind == 1 && BN_TEST(*t, BN_STRUCT_NAMES)));
 }
+
+/* Enumerable's public instance methods, for respond_to? on a user class
+   that includes the module (served through the __enum_to_a redirect). */
+const char *const enumerable_names[] = {
+    "each", "map", "collect", "select", "filter", "reject", "find",
+    "detect", "find_all", "find_index", "reduce", "inject", "to_a",
+    "entries", "sort", "sort_by", "min", "max", "min_by", "max_by",
+    "minmax", "minmax_by", "sum", "count", "include?", "member?",
+    "first", "take", "drop", "take_while", "drop_while", "tally",
+    "each_with_index", "each_with_object", "each_slice", "each_cons",
+    "each_entry", "flat_map", "collect_concat", "group_by", "partition",
+    "zip", "any?", "all?", "none?", "one?", "chunk", "chunk_while",
+    "slice_when", "slice_before", "slice_after", "filter_map", "uniq",
+    "to_h", "lazy", "cycle", "reverse_each", "to_set", NULL };
+int name_is_enumerable_module_method(const char *m) {
+  return str_in(m, enumerable_names);
+}
+
+/* Comparable's instance methods, for respond_to? on a user class that mixes it
+   in (spinel keys the mixin off the presence of a user `<=>`). */
+const char *const comparable_names[] = {
+    "<", ">", "<=", ">=", "==", "between?", "clamp", NULL };
+
+static const char *const core_method_names[] = {
+#include "core_method_names.inc"
+  NULL };
+/* The names every object answers respond_to? true for: Object's public
+   instance methods, as CRuby lists them. */
+const char *const respond_universal[] = {
+#include "object_public_method_names.inc"
+  NULL };
+/* Object's instance methods, public and private (Kernel's puts, exit,
+   raise, ...). */
+const char *const respond_universal_all[] = {
+#include "object_method_names.inc"
+  NULL };
+
+int core_method_name(const char *n) {
+  /* the table is sorted */
+  int lo = 0, hi = (int)(sizeof core_method_names / sizeof core_method_names[0]) - 2;
+  while (lo <= hi) {
+    int mid = (lo + hi) / 2;
+    int r = strcmp(n, core_method_names[mid]);
+    if (r == 0) return 1;
+    if (r < 0) hi = mid - 1; else lo = mid + 1;
+  }
+  return 0;
+}
+
+/* Is `n` one of Object's public instance methods, the face every object
+   answers about itself (respond_universal)? */
+int object_public_method_name(const char *n) {
+  return str_in(n, respond_universal);
+}
+
+/* Is `n` one of Object's instance methods, public or private (Kernel's puts,
+   raise, format ...)? The names an object of a plain class answers
+   (respond_universal_all). */
+int object_instance_method_name(const char *n) {
+  return str_in(n, respond_universal_all);
+}
+
+/* Object's private instance methods (entries of respond_universal_all not
+   in respond_universal), NULL-terminated. */
+const char *const *object_private_method_names(void) {
+  static const char *priv[sizeof respond_universal_all / sizeof respond_universal_all[0]];
+  static int built = 0;
+  if (!built) {
+    int n = 0;
+    for (int u = 0; respond_universal_all[u]; u++) {
+      if (!object_public_method_name(respond_universal_all[u]))
+        priv[n++] = respond_universal_all[u];
+    }
+    priv[n] = NULL;
+    built = 1;
+  }
+  return priv;
+}
+
+/* Is `qm` one of Object's private instance methods? Every object but a
+   BasicObject one has them, so they answer respond_to?(qm, true). */
+int object_private_method_name(const char *qm) {
+  return str_in(qm, object_private_method_names());
+}
+
 /* The calls that may set an ivar by a name they are handed: the send
    family, which can call a writer, and instance_variable_set */
 const char *const dyn_ivar_set_names[] = { "send", "__send__", "public_send", "instance_variable_set", NULL };

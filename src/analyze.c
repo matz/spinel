@@ -10245,10 +10245,37 @@ static int minmax_bare_self(Compiler *c, LowerCtx *lc, int id, const char *nm) {
   return self;
 }
 
+/* Each `break v` of the block of max(n) or min(n) marks the answer as its own, `break (flag = true; v)`: the value is the
+   whole call's, not the sort's below it, which reverse and first would go on from. */
+typedef struct { int id[64]; int n; } MinmaxBreaks;
+static int minmax_break_note(const NodeTable *nt, int jump, void *ud) {
+  (void)nt;
+  MinmaxBreaks *m = ud;
+  if (m->n == 64) return 1;
+  m->id[m->n++] = jump;
+  return 0;
+}
+static int minmax_mark_breaks(NodeTable *nt, int blk, const char *flag) {
+  MinmaxBreaks m = { { 0 }, 0 };
+  int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  if (body < 0 || vp_each_jump(nt, body, VJ_BREAK, minmax_break_note, &m)) return 0;
+  for (int i = 0; i < m.n; i++) {
+    int an = 0;
+    const int *av = nt_call_args(nt, m.id[i], &an);
+    int v = an == 0 ? nt_new_node(nt, "NilNode")
+          : an == 1 && nt_kind(nt, av[0]) != NK_SplatNode ? av[0] : ast_array(nt, av, an);
+    int two[2] = { ast_lvar_write(nt, flag, nt_new_node(nt, "TrueNode")), v };
+    int one = ast_paren(nt, ast_stmts(nt, two, 2));
+    nt_node_set_ref(nt, m.id[i], "arguments", ast_args(nt, &one, 1));
+  }
+  return m.n;
+}
+
 /* max(n) { cmp } / min(n) { cmp }: the n extremes by the comparator --
    sort { cmp } then take from the appropriate end (max descends). A block
    argument read off a local, a constant or a Symbol literal (`&pr`,
-   `&:<=>`) goes to the sort the same way, which serves it as its own. */
+   `&:<=>`) goes to the sort the same way, which serves it as its own; any
+   other expression (`&method(:c)`, `&@pr`) is read into a local first. */
 static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *nm, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!is_minmax_query(nm) || nt_ref(nt, id, "block") < 0) return 0;
@@ -10266,13 +10293,11 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
      answered the reverse of an Integer. The sort runs over the elements
      reversed, so with nothing a bare max's answer is the first of those
      that compare equal, as CRuby's is: `[1, 2].max(*[]) { 0 }` is 1. (to_a
-     first: a Range or a Hash has no reverse. CRuby's order among equal
-     elements in max(n)'s answer is its selection's, and not followed.)
+     first: a Range or a Hash has no reverse.)
      A count written as itself, `max(n)`, is read the same way, as `[n]`:
      `[1, 2].max(0) { raise }` is [] and max(nil) is a bare max too. */
   if (man != 1 || !mbty ||
-      !(mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
-        mek == NK_ConstantReadNode || mek == NK_SymbolNode) ||
+      !(mbk == NK_BlockNode || (mbk == NK_BlockArgumentNode && nt_ref(nt, mblk, "expression") >= 0)) ||
       nt_int(nt, id, "minmax_kept", 0) || (recv < 0 && (recv = minmax_bare_self(c, lc, id, nm)) < 0))
     return 0;
   int own = minmax_n_branch(c, lc, id, recv, nm);
@@ -10282,6 +10307,15 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   if (sortc < 0) return 1;
   nt_node_set_ref(nt, sortc, "block", mblk);
   int ismin = sp_streq(nm, "min");
+  /* (read once, after the count, as CRuby reads a call's block argument) */
+  int phold = -1;
+  if (mbk == NK_BlockArgumentNode && mek != NK_LocalVariableReadNode && mek != NK_ConstantReadNode && mek != NK_SymbolNode) {
+    char pn[128];
+    snprintf(pn, sizeof pn, "__minmax_p_%s", comp_node_tag(c, id));
+    phold = ast_lvar_write(nt, pn, nt_ref(nt, mblk, "expression"));
+    nt_node_set_ref(nt, mblk, "expression", ast_lvar_read(nt, pn));
+    mek = NK_LocalVariableReadNode;
+  }
   /* (the splat is read first, into a local, as CRuby reads a call's
      arguments before the block runs: a comparator that empties it
      does not change the count. A lone nil is no count -- `max(nil)`
@@ -10300,6 +10334,9 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   snprintf(kn, sizeof kn, "__minmax_n_%s", comp_node_tag(c, id));
   snprintf(rn, sizeof rn, "__minmax_r_%s", comp_node_tag(c, id));
   int hold = ast_lvar_write(nt, kn, ast_array(nt, &sp, 1));
+  /* (the sort keeps the n alone, taken as CRuby takes them: emit_sort_cmp_expr) */
+  nt_node_set_ref(nt, sortc, "nmin_count", ast_lvar_read(nt, kn));
+  nt_node_set_int(nt, sortc, "nmin_rev", !ismin);
   /* (nil itself, by identity, asked of nil: a count object whose == or
      nil? answers true is a count) */
   int n0 = ast_call(nt, ast_lvar_read(nt, kn), "first", -1);
@@ -10344,6 +10381,17 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   int fin = ast_call(nt, nt_ref(nt, id, "receiver"), "first", ast_args(nt, &ks, 1));
   nt_node_set_ref(nt, fin, "block", -1);
   minmax_copy_call_flags(nt, fin, id);
+  char bn[128], sn[128];
+  snprintf(bn, sizeof bn, "__minmax_b_%s", comp_node_tag(c, id));
+  snprintf(sn, sizeof sn, "__minmax_s_%s", comp_node_tag(c, id));
+  int flag = -1, sorted = -1;
+  if (minmax_mark_breaks(nt, mblk, bn)) {
+    int from = ismin ? fin : nt_ref(nt, fin, "receiver");
+    flag = ast_lvar_write(nt, bn, nt_new_node(nt, "FalseNode"));
+    sorted = ast_lvar_write(nt, sn, nt_ref(nt, from, "receiver"));
+    nt_node_set_ref(nt, from, "receiver", ast_lvar_read(nt, sn));
+    fin = minmax_if(nt, ast_lvar_read(nt, bn), ast_lvar_read(nt, sn), fin);
+  }
   int negchk = build_minmax_neg_check(nt, kn, rhold, rn, rr);
   /* (a block argument that is nil at run time, `r.max(*a, &b)` with none given, leaves the blockless call,
      which reads an open Range from its other end and has its own answer to a negative count) */
@@ -10359,11 +10407,13 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
     fin = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), direct, fin);
     negchk = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), nt_new_node(nt, "NilNode"), negchk);
   }
-  int body[5], nb = 0;
+  int body[8], nb = 0;
   if (isnil < 0 && rhold >= 0) body[nb++] = rhold;
   body[nb++] = hold;
+  if (phold >= 0) body[nb++] = phold;
   body[nb++] = unnil;
   body[nb++] = negchk;
+  if (flag >= 0) { body[nb++] = flag; body[nb++] = sorted; }
   body[nb++] = fin;
   int run = ast_stmts(nt, body, nb);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
@@ -11525,7 +11575,6 @@ int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind
    a respond_to_missing?, or a required library, which adds methods to
    builtins the runtime tables do not list (json's to_json). A Kernel
    private name (puts) is every object's. */
-const char *const *object_private_method_names(void);   /* codegen_call.c */
 /* Can a def of sym the program writes be a builtin value's method: one at
    the top level or in Object, Kernel or BasicObject, in a module (which a
    builtin may include), in a reopened builtin class or a subclass of one,
@@ -16478,6 +16527,42 @@ static int desugar_empty_block_body(Compiler *c) {
   return changed;
 }
 
+/* `a.sort(&h)` with a Hash h: its to_proc is a lambda of one argument, which a method that hands its block two values
+   calls to CRuby's ArgumentError. The block becomes one that raises it, so a call that compares nothing answers. 1
+   where it is made, -1 to wait for the receiver's type, 0 for any other call. */
+static int hash_block_of_two(Compiler *c, int id) {
+  static const char *const two[] = { "sort", "sort!", "min", "max", "minmax", "inject", "reduce", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || !name || !str_in(name, two)) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (ty_is_unknown_or_void(rt)) return -1;
+  int core = ty_is_array(rt) || ty_is_obj_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : rt == TY_RANGE ? CORE_RANGE : -1;
+  if (core < 0 || an_reopen_owner(c, id, core) >= 0 || elab_reopen_answers(c, "Hash", "to_proc")) return 0;
+  int base = nt->count, reqs[2];
+  for (int k = 0; k < 2; k++) {
+    char pn[64];
+    snprintf(pn, sizeof pn, "__bhp_%s_%d", comp_node_tag(c, id), k);
+    reqs[k] = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, reqs[k], "name", pn);
+  }
+  int params = nt_new_node(nt, "ParametersNode"), bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_arr(nt, params, "requireds", reqs, 2);
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int ea[2] = { ast_const_read(nt, "ArgumentError"), ast_str(nt, "wrong number of arguments (given 2, expected 1)") };
+  int rz = ast_call(nt, -1, "raise", ast_args(nt, ea, 2));
+  nt_node_set_int(nt, rz, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, rz);
+  int own = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, own, "parameters", bparams);
+  nt_node_set_ref(nt, own, "body", ast_stmts(nt, &rz, 1));
+  nt_node_set_ref(nt, id, "block", own);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
 static int desugar_hash_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16507,6 +16592,10 @@ static int desugar_hash_block_arg(Compiler *c) {
       comp_stamp_scope_from(c, base, id);
     }
     else {
+      /* (a literal whose elements run something stays the one-value block, which reads it) */
+      int of_two = ex_is_lit && subtree_has_side_effect(c, ex) ? 0 : hash_block_of_two(c, id);
+      if (of_two < 0) continue;
+      if (of_two) { changed = 1; continue; }
       wrap_one_param_block(c, id, "__bhp", ex, "[]");
       if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) nt_node_set_int(nt, nt_ref(nt, id, "block"), "hash_proc", 1);   /* (made a Proc, a lambda) */
     }
@@ -32873,6 +32962,33 @@ static void alloc_sites_build(Compiler *c) {
     if (g_nalloc_sites == cap) { cap = cap ? cap * 2 : 16; g_alloc_sites = sp_xrealloc(g_alloc_sites, sizeof *g_alloc_sites * (size_t)cap); }
     g_alloc_sites[g_nalloc_sites++] = st;
   }
+  /* String subclass +@, -@, dedup and encode create a fresh instance via
+     sp_X__dup modes 4 and 5, bypassing initialize. */
+  if (c->has_arysub) {
+    NT_FOREACH_KIND(nt, NK_CallNode, u) {
+      const char *nm = nt_str(nt, u, "name");
+      if (!nm || !(is_unary_plus(nm) || is_unary_minus(nm) || sp_streq(nm, "dedup") || sp_streq(nm, "encode"))) continue;
+      int r = nt_ref(nt, u, "receiver");
+      if (r < 0) continue;
+      TyKind rt = infer_type(c, r);
+      int cid = -1;
+      if (ty_is_object(rt)) {
+        cid = ty_object_class(rt);
+        if (!comp_ary_is_str(c, cid)) continue;
+      }
+      else if (rt != TY_POLY && rt != TY_UNKNOWN) continue;
+      AllocSite st = { u, -1, cid, 0, 1, NULL, NULL, -1, -1, 0 };
+      if (cid < 0) {
+        int hit = 0;
+        st.own = sp_xcalloc((size_t)(mn > 0 ? mn : 1), 1);
+        for (int j = 0; j < mn; j++)
+          if (comp_ary_is_str(c, j)) { st.own[j] = 1; hit = 1; }
+        if (!hit) { free(st.own); continue; }
+      }
+      if (g_nalloc_sites == cap) { cap = cap ? cap * 2 : 16; g_alloc_sites = sp_xrealloc(g_alloc_sites, sizeof *g_alloc_sites * (size_t)cap); }
+      g_alloc_sites[g_nalloc_sites++] = st;
+    }
+  }
   if (!g_nalloc_sites) return;
   /* what can run a via's def past lookup (allocated_without) */
   int *site_by_node = sp_xcalloc((size_t)nt->count, sizeof *site_by_node);
@@ -38106,6 +38222,13 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     }
   }
   changed |= ivar_nullable_across_parents(c);
+  for (int k = 0; c->has_arysub && k < c->nclasses; k++) {
+    if (!comp_ary_is_str(c, k)) continue;
+    ClassInfo *ci = &c->classes[k];
+    for (int iv = 0; iv < ci->nivars; iv++)
+      if (ty_is_int_or_float(ci->ivar_types[iv]) && allocated_without(c, k, ci->ivars[iv]))
+        changed |= ivar_slot_mark_nullable(ci, iv);
+  }
   /* an ivar remove_instance_variable names reads nil after the removal */
   ANameHash removed = {0};
   for (int i = 0; i < c->pres.n; i++)
@@ -41134,6 +41257,19 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   return 1;
 }
 
+/* Does the keyword hash `kwh` with a `**` operand always hold a key: a written pair beside it, a `**{k: v}`, or the
+   branch split_kwsplat_calls runs for a hash that is not empty? */
+int kwh_never_empty(const NodeTable *nt, int kwh) {
+  if (nt_int(nt, kwh, "kwsplit_full", 0)) return 1;
+  int ne = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &ne);
+  for (int e = 0; e < ne; e++) {
+    if (nt_kind(nt, el[e]) != NK_AssocSplatNode) return 1;
+    int v = nt_ref(nt, el[e], "value"), vn = 0;
+    if (v >= 0 && nt_kind(nt, v) == NK_HashNode && nt_arr(nt, v, "elements", &vn) && vn > 0 && !nt_hash_has_splat(nt, v)) return 1;
+  }
+  return 0;
+}
 /* Account for one user scope's positional/keyword/rest arity in the dispatch
    range. Returns 0 when the scope cannot be covered by fixed-length arms. */
 static int splat_widen_one_scope(Compiler *c, const NodeTable *nt, Scope *s, SplatDispPlan *P) {
@@ -41219,13 +41355,13 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
         continue;
       }
       /* (a name of splat_builtin_arity's is read to the builtin's count where the dispatch declines: the
-         method would get a nil for an element there is not, or lose one there is. A call with a `**` operand
-         is left to the `**` split.) */
+         method would get a nil for an element there is not, or lose one there is. A `**` operand that may be
+         empty is left to the `**` split, whose branches come back here.) */
       int cn = 0;
       const int *cv = nt_call_args(nt, id, &cn);
       int kwh = nt_argv_kwh(nt, cv, cn);
       if (!sp_streq(cnm, "[]") &&
-          (splat_builtin_arity(cnm) < 0 || P->odyn || (kwh >= 0 && nt_hash_has_splat(nt, kwh)))) return 0;
+          (splat_builtin_arity(cnm) < 0 || P->odyn || (kwh >= 0 && nt_hash_has_splat(nt, kwh) && !kwh_never_empty(nt, kwh)))) return 0;
     }
     if (!splat_widen_one_scope(c, nt, s, P)) return 0;
   }
@@ -41323,9 +41459,11 @@ static void splat_disp_hold_operands(Compiler *c, SplatDispPlan *P, const int *a
       fargs[k] = kwb_explicit(nt, kwb_rows[P->krow][1], kwb_rows[P->krow][2], fargs[k], sc);
       continue;
     }
+    int never_empty = kwh_never_empty(nt, argv[k]);
     int as = nt_new_node(nt, "AssocSplatNode");
     nt_node_set_ref(nt, as, "value", fargs[k]);
     fargs[k] = nt_new_node(nt, "KeywordHashNode");
+    if (never_empty) nt_node_set_int(nt, fargs[k], "kwsplit_full", 1);
     nt_node_set_arr(nt, fargs[k], "elements", &as, 1);
   }
 }
@@ -41451,8 +41589,9 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
   nt_node_set_ref(nt, cl, "block",
                   P->fwd_blk && !(P->del_blk && m != 1 && !P->nuser) ? nt_clone_subtree(nt, P->blk) :
                   P->vob ? (m == 0 ? P->blk : P->vob_test && P->bxl ? nt_clone_subtree(nt, P->blk) : -1) :
-                  P->blk >= 0 && (m == 1 || P->odyn || P->dyn_blk || P->ctor >= 0) ?
-                  (P->bxh >= 0 || P->dyn_blk || P->ctor_convert ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);
+                  /* (a method of the program's takes the block with any count) */
+                  P->blk >= 0 && (m == 1 || P->odyn || P->dyn_blk || P->ctor >= 0 || P->nuser) ?
+                  (P->bxh >= 0 || P->dyn_blk || P->ctor_convert || P->nuser ? nt_clone_subtree(nt, P->blk) : P->blk) : -1);
   if (nt_int(nt, id, "tf_wait", 0) == 1 && nt_ref(nt, cl, "block") >= 0) nt_node_set_int(nt, cl, "tf_wait", 1);
   nt_node_set_ref(nt, cl, "arguments", m > 0 ? ast_args(nt, args, m) : -1);
   if (m == 1 && nt_ref(nt, cl, "block") < 0 && !nt_int(nt, cl, "dyn_arm", 0) &&
@@ -42387,6 +42526,13 @@ static void split_kwsplat_calls(Compiler *c, int from) {
         ok &= nt_kind(nt, bk) == NK_BlockArgumentNode &&
               kwsplit_own_param(nt, par, n0, bk, nt_ref(nt, bk, "expression"), "block", NK_BlockParameterNode);
     }
+    /* (any other list of a name the splat dispatch reads to a builtin's count (splat_builtin_arity): held as `[*a]`
+       ahead of the hash, so both branches dispatch on its length. The splat is the last positional, as CRuby reads
+       one after the positionals that follow it.) */
+    int hold_list = !ok && own_splat && nspl0 == 1 && from == 0 && nt_kind(nt, args[n - 2]) == NK_SplatNode &&
+                    nt_ref(nt, args[n - 2], "expression") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
+                    anh_has(&kwrest, cnm) && splat_builtin_arity(cnm) >= 0;
+    if (hold_list) ok = 1;
     int ne = 0, el[16], dyn[16], ndyn = 0, full = 0, pairs = 0, splats = 0;
     const int *ev = nt_arr(nt, kh, "elements", &ne);
     if (!ev || ne < 1 || ne > 16) continue;
@@ -42471,6 +42617,15 @@ static void split_kwsplat_calls(Compiler *c, int from) {
       nt_node_set_ref(nt, call, "receiver", rhold);
       nt_node_set_int(nt, rhold, "held_recv", recv + 1);   /* (what the hold reads: its receiver's own type and shape) */
     }
+    /* (the method's own block parameter beside a splat is a Proc or nil,
+       passed as it is) */
+    int own_blk = bexp >= 0 && blk >= 0 &&
+                  kwsplit_own_param(nt, par, n0, blk, bexp, "block", NK_BlockParameterNode);
+    int simple = (hold_list ? !own_blk : !own_splat && !(lvar_splat && own_blk)) && ne == 1 && ndyn == 1 &&
+                 nt_kind(nt, dyn[0]) == NK_AssocSplatNode &&
+                 nt_ref(nt, dyn[0], "value") >= 0 && blockarg_plain_read(nt, bexp);
+    /* (the list too is read after such a block is converted, where it is a variable: `[*a]` is built then) */
+    int list_late = hold_list && simple && splat_leaf_node(nt, nt_ref(nt, args[n - 2], "expression"));
     int hargs[24];
     /* (the last positional operand that runs code: with two splats or
        more, a splat of the rest parameter ahead of it is expanded where it
@@ -42481,11 +42636,12 @@ static void split_kwsplat_calls(Compiler *c, int from) {
     for (int i = 0; i < n - 1; i++)
       if (nt_kind(nt, args[i]) == NK_SplatNode) nspl++;
       else if (!splat_leaf_node(nt, args[i])) last_run = i;
-    if (nspl < 2) last_run = -1;   /* (CRuby 4.0 reads a call's one splat beside keywords after the positionals that follow it) */
+    if (hold_list) last_run = n;
+    else if (nspl < 2) last_run = -1;   /* (CRuby 4.0 reads a call's one splat beside keywords after the positionals that follow it) */
     for (int i = 0; i < n - 1; i++) {
       NodeKind ak = nt_kind(nt, args[i]);
       /* (the rest parameter, which no code reassigns: LW_REST_PARAM_WRITES) */
-      if (ak == NK_SplatNode && i < last_run) {
+      if (ak == NK_SplatNode && i < last_run && !list_late) {
         int ary = nt_new_node(nt, "ArrayNode");
         nt_node_set_arr(nt, ary, "elements", &args[i], 1);
         int sp = nt_new_node(nt, "SplatNode");
@@ -42503,12 +42659,14 @@ static void split_kwsplat_calls(Compiler *c, int from) {
        its to_proc adds is passed: the conversion runs, then the copy is built
        and tested. With any other `&` operand, or with two `**`, the Hash is
        built first. */
-    /* (the method's own block parameter beside a splat is a Proc or nil,
-       passed as it is) */
-    int own_blk = bexp >= 0 && blk >= 0 &&
-                  kwsplit_own_param(nt, par, n0, blk, bexp, "block", NK_BlockParameterNode);
-    int simple = !own_splat && !(lvar_splat && own_blk) && ne == 1 && ndyn == 1 && nt_kind(nt, dyn[0]) == NK_AssocSplatNode &&
-                 nt_ref(nt, dyn[0], "value") >= 0 && blockarg_plain_read(nt, bexp);
+    /* (the splat converts ahead of the block all the same: only an Array's elements are read after it) */
+    int late = -1;
+    if (list_late) {
+      int src = sd_hold(c, nt, hsc, id, "kwl", -1, nt_ref(nt, args[n - 2], "expression"), pre, &npre);
+      int kc = ast_const_read(nt, "Array"), rd = nt_clone_subtree(nt, src);
+      int is = sd_bcall(nt, "is_a?", nt_clone_subtree(nt, src), &kc, 1), conv = sd_bcall(nt, "__splat_list", -1, &rd, 1);
+      late = sd_hold(c, nt, hsc, id, "kwa", -1, sd_if(nt, is, src, conv), pre, &npre);
+    }
     if (simple) {
       int hc = sd_hold(c, nt, hsc, id, "kwh", -1, sd_bcall(nt, "__kw_hash", -1, (int[]){ nt_ref(nt, dyn[0], "value") }, 1), pre, &npre);
       nt_node_set_ref(nt, dyn[0], "value", hc);
@@ -42516,6 +42674,13 @@ static void split_kwsplat_calls(Compiler *c, int from) {
                       sd_bcall(nt, "__blk_conv", -1, (int[]){ nt_clone_subtree(nt, bexp) }, 1), pre, &npre));
       nt_subtree_blank(nt, bexp);
       c->uses_blk_conv = 1;
+    }
+    if (list_late) {
+      int ary = nt_new_node(nt, "ArrayNode"), sp = nt_new_node(nt, "SplatNode"), el = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, el, "expression", late);
+      nt_node_set_arr(nt, ary, "elements", &el, 1);
+      nt_node_set_ref(nt, sp, "expression", sd_hold(c, nt, hsc, id, "kws", n - 2, ary, pre, &npre));
+      hargs[n - 2] = sp;
     }
     /* `{**e1, **e2}` converts as the call would (nil, to_hash, TypeError) */
     int hash = nt_new_node(nt, "HashNode");
@@ -47485,14 +47650,17 @@ static void zsuper_refuse(Compiler *c, int id, Scope *s) {
    `{ |x| yield x }` for each, each_pair, each_key and each_value, which yield one value, and `{ |k, v| yield k, v }`
    for select, reject and their like. The yield gives its values to the caller's block beside the method's other
    yields, and is the method's block where it is written as a function. -1 for another method. */
-static int hash_walk_super_block(Compiler *c, int id, const Scope *s, const char *mname) {
+static int hash_walk_super_block(Compiler *c, int id, Scope *s, const char *mname) {
   static const char *const one[] = { "each", "each_pair", "each_key", "each_value", NULL };
   static const char *const two[] = { "select", "filter", "reject", "select!", "filter!", "reject!", "keep_if", "delete_if", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
-  if (s->class_id < 0 || s->blk_param || comp_arysub_builtin(c, s->class_id) != CORE_HASH) return -1;
+  if (s->class_id < 0 || s->blk_param) return -1;
   int n = 0;
-  for (int i = 0; one[i]; i++) if (sp_streq(mname, one[i])) n = 1;
-  for (int i = 0; two[i]; i++) if (sp_streq(mname, two[i])) n = 2;
+  if (comp_arysub_builtin(c, s->class_id) == CORE_HASH && scope_has_yield_node(c, s)) {
+    for (int i = 0; one[i]; i++) if (sp_streq(mname, one[i])) n = 1;
+    for (int i = 0; two[i]; i++) if (sp_streq(mname, two[i])) n = 2;
+  }
+  else if (s->class_id == comp_core_class(c, CORE_RANGE) && sp_streq(mname, "sum")) n = 1;
   if (!n) return -1;
   int blk = arysub_node(c, "BlockNode", id), bp = arysub_node(c, "BlockParametersNode", id);
   int pn = arysub_node(c, "ParametersNode", id), args = arysub_node(c, "ArgumentsNode", id);
@@ -47631,14 +47799,14 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
      `block_given?`. A method that names no block takes a synthetic `&blk`
      to hold it, as a bare super into a parent's `&blk` does
      (an_phase_class_structure). */
-  if (!s->blk_param && !scope_has_yield_node(c, s)) {
+  int fwd = hash_walk_super_block(c, id, s, mname);
+  int own = fwd >= 0;
+  if (!own && !s->blk_param && !scope_has_yield_node(c, s)) {
     s->blk_param = sp_xstrdup("__sblk__");
     LocalVar *sblk = scope_local_intern(s, s->blk_param);
     if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }
   }
   NodeTable *wnt = (NodeTable *)nt;
-  int fwd = hash_walk_super_block(c, id, s, mname);
-  int own = fwd >= 0;
   if (!own) fwd = arysub_node(c, "BlockArgumentNode", id);
   if (fwd < 0) return;
   if (!own && s->blk_param && s->blk_param[0]) {
@@ -48023,7 +48191,9 @@ static void lower_builtin_supers(Compiler *c) {
     for (int n = id; elems && n < m0; n = n == id ? pre : n + 1) {
       if (nt_kind(nt, n) != NK_CallNode || !nt_str(nt, n, "name") || !sp_streq(nt_str(nt, n, "name"), mn)) continue;
       if (n != id && (!sp_streq(mn, "sum") || !cplan_builtin_call(c, n))) continue;
-      int toa = an_interpose_recv_call(c, n, "to_a", -1);
+      int nb = nt_ref(nt, n, "block");
+      int lazy_sum = sp_streq(mn, "sum") && nb >= 0 && nt_kind(nt, nb) == NK_BlockNode && !nt_str(nt, nb, "sym_proc");
+      int toa = an_interpose_recv_call(c, n, lazy_sum ? "each" : "to_a", -1);
       if (toa >= 0) nt_mark_builtin_call(nt, toa);
       if (!sp_streq(mn, "sum")) nt_node_set_str(nt, n, "name", "include?");
     }

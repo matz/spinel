@@ -25135,22 +25135,7 @@ void emit_stmts_tail(Compiler *c, int id, Buf *b, int indent) {
 
 /* ---- declarations ---- */
 
-/* Heap-managed types need a GC root for their local slot. */
-int needs_root(TyKind t) {
-  /* a builtin kind's slot is a GC root when its ty_traits row says so
-     (types.c); a user object and an object array always are */
-  const TyTraits *tr = ty_traits_of(t);
-  return tr ? tr->needs_root : (ty_is_object(t) || ty_is_obj_array(t));
-}
-
-/* Emit `node` boxed into an sp_RbVal. Idempotent: an already-poly value is
-   passed through unboxed (double-boxing is a classic silent-corruption bug). */
-/* Box a C-text expression `expr` of static type `t` into an sp_RbVal. */
-const char *hash_box_cls(TyKind t) {
-  /* a Hash variant's boxed class id is its ty_traits row's (types.c) */
-  const TyTraits *tr = ty_traits_of(t);
-  return tr ? tr->hash_id : NULL;
-}
+/* needs_root and hash_box_cls are defined in types.c. */
 
 /* The key and the value at position `_t<ti>` of the iteration order of the
    hash `_t<tr>`, as C text: a typed variant keeps the key itself in order[],

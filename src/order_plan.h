@@ -122,5 +122,11 @@ int call_is_scalar_op(Compiler *c, int id);
 int scalar_op_over_scalars(Compiler *c, int id);
 int scalar_op_over_numbers(Compiler *c, int id);
 int scalar_op_runs_no_code(Compiler *c, int id);
+/* Can evaluating the subtree run a proc or block of the program's? A
+   yield, a super, a block, a call of a method the program defines (or of a
+   name it defines on any class), and a builtin handed anything but numbers,
+   Strings, Symbols, their ranges and typed Arrays can; a builtin over those
+   alone, with no block, cannot: `total + i.to_s`. */
+int subtree_may_run_proc(Compiler *c, int id);
 
 #endif

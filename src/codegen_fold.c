@@ -5748,6 +5748,9 @@ else {
      seconds.) The scratch buffer only ever holds elements the array still
      holds too, so a collection during the comparator cannot lose one. */
   int tw = ++g_tmp, tlo = ++g_tmp, tmid = ++g_tmp, thi = ++g_tmp, to = ++g_tmp, tbuf = ++g_tmp, tc = ++g_tmp;
+  /* min(n)'s and max(n)'s (lower_minmax_n_block): the pairs to compare are named by the runtime, as CRuby's selection
+     meets them, and the array is cut to the elements kept */
+  int ncount = nt_ref(nt, id, "nmin_count"), tsel = 0;
   Buf ect; memset(&ect, 0, sizeof ect);
   /* a String Array's elements go through the merge as the handles it holds (the scratch buffer and
      the write-back), the bytes only where the comparator compares them */
@@ -5757,20 +5760,33 @@ else {
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = sp_%sArray_length(_t%d);\n", tn, k, tr);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "%s *_t%d = _t%d > 1 ? (%s *)malloc(sizeof(%s) * (size_t)_t%d) : NULL;\n", ecs, tbuf, tn, ecs, ecs, tn);
-  emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 1; _t%d && _t%d < _t%d; _t%d *= 2)\n", tw, tbuf, tw, tn, tw);
-  emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d += 2 * _t%d) {\n", tlo, tlo, tn, tlo, tw);
-  emit_indent(g_pre, g_indent + 2);
-  buf_printf(g_pre, "sp_int _t%d = _t%d + _t%d; if (_t%d > _t%d) _t%d = _t%d;\n", tmid, tlo, tw, tmid, tn, tmid, tn);
-  emit_indent(g_pre, g_indent + 2);
-  buf_printf(g_pre, "sp_int _t%d = _t%d + 2 * _t%d; if (_t%d > _t%d) _t%d = _t%d;\n", thi, tlo, tw, thi, tn, thi, tn);
-  emit_indent(g_pre, g_indent + 2);
-  buf_printf(g_pre, "if (_t%d >= _t%d) continue;\n", tmid, thi);
-  emit_indent(g_pre, g_indent + 2);
-  buf_printf(g_pre, "sp_int _t%d = _t%d, _t%d = _t%d, _t%d = _t%d;\n", ti, tlo, tj, tmid, to, tlo);
-  emit_indent(g_pre, g_indent + 2);
-  buf_printf(g_pre, "while (_t%d < _t%d && _t%d < _t%d) {\n", ti, tmid, tj, thi);
+  if (ncount >= 0) {
+    tsel = ++g_tmp;
+    Buf nb; memset(&nb, 0, sizeof nb); emit_boxed(c, ncount, &nb);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_nmin_walk *_t%d = sp_nmin_walk_new(_t%d, %s, %d); SP_GC_ROOT(_t%d);\n", tsel, tn, nb.p ? nb.p : "sp_box_nil()",
+               (int)nt_int(nt, id, "nmin_rev", 0), tsel);
+    free(nb.p);
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "{\n");
+    emit_indent(g_pre, g_indent + 2); buf_printf(g_pre, "sp_int _t%d, _t%d;\n", ti, tj);
+    emit_indent(g_pre, g_indent + 2); buf_printf(g_pre, "while (sp_nmin_next(_t%d, &_t%d, &_t%d)) {\n", tsel, ti, tj);
+  }
+  else {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "for (sp_int _t%d = 1; _t%d && _t%d < _t%d; _t%d *= 2)\n", tw, tbuf, tw, tn, tw);
+    emit_indent(g_pre, g_indent + 1);
+    buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d += 2 * _t%d) {\n", tlo, tlo, tn, tlo, tw);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "sp_int _t%d = _t%d + _t%d; if (_t%d > _t%d) _t%d = _t%d;\n", tmid, tlo, tw, tmid, tn, tmid, tn);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "sp_int _t%d = _t%d + 2 * _t%d; if (_t%d > _t%d) _t%d = _t%d;\n", thi, tlo, tw, thi, tn, thi, tn);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "if (_t%d >= _t%d) continue;\n", tmid, thi);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "sp_int _t%d = _t%d, _t%d = _t%d, _t%d = _t%d;\n", ti, tlo, tj, tmid, to, tlo);
+    emit_indent(g_pre, g_indent + 2);
+    buf_printf(g_pre, "while (_t%d < _t%d && _t%d < _t%d) {\n", ti, tmid, tj, thi);
+  }
   { char rd[96];
     fold_elem_getf(rd, sizeof rd, ono, hold, rt, k, tr, "_t%d", ti);
     emit_indent(g_pre, g_indent + 3); buf_printf(g_pre, "%s _t%d = %s;\n", ecs, ta, rd);
@@ -5829,13 +5845,31 @@ else {
   free(sg.p);
   free(cb.p);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "if (_t%d > 0) { _t%d[_t%d++] = _t%d; _t%d++; }\nelse { _t%d[_t%d++] = _t%d; _t%d++; }\n",
-             tc, tbuf, to, tb, tj, tbuf, to, ta, ti);
+  if (ncount >= 0) buf_printf(g_pre, "_t%d->c = _t%d;\n", tsel, tc);
+  else buf_printf(g_pre, "if (_t%d > 0) { _t%d[_t%d++] = _t%d; _t%d++; }\nelse { _t%d[_t%d++] = _t%d; _t%d++; }\n",
+                  tc, tbuf, to, tb, tj, tbuf, to, ta, ti);
   g_indent--; g_indent = save;
   emit_indent(g_pre, g_indent + 3); buf_puts(g_pre, "}\n");
   /* A forwarded block can also be emitted for another iteration (#12853). */
   if (fold_view >= 0) view_pop(c, fold_view);
   emit_indent(g_pre, g_indent + 2); buf_puts(g_pre, "}\n");   /* while merge */
+  if (ncount >= 0) {
+    char rd[96], at[48];
+    snprintf(at, sizeof at, "_t%d->ix[_q]", tsel);
+    fold_elem_getf(rd, sizeof rd, ono, hold, rt, k, tr, "%s", at);
+    emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "for (sp_int _q = 0; _t%d && _q < _t%d->cur; _q++) _t%d[_q] = %s;\n", tbuf, tsel, tbuf, rd);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "for (sp_int _q = 0; _t%d && _q < _t%d->cur; _q++) ", tbuf, tsel);
+    emit_elem_entry(g_pre, 0, hold ? rt : TY_UNKNOWN, k, sf, "");
+    buf_printf(g_pre, "(_t%d, _q, _t%d[_q]);\n", tr, tbuf);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "free(_t%d); _t%d = sp_%sArray_slice(_t%d, 0, _t%d->cur);\n", tbuf, tr, k, tr, tsel);
+    free(ect.p);
+    buf_printf(b, "_t%d", tr);
+    return 1;
+  }
   emit_indent(g_pre, g_indent + 2);
   { char rd[96];
     fold_elem_getf(rd, sizeof rd, ono, hold, rt, k, tr, "_t%d++", ti);
@@ -16171,46 +16205,7 @@ TyKind disp_delegated_ret(Compiler *c, int id, int recv, int cid, const char *na
   return ret;
 }
 
-/* True if `recv` names the constant `name` as a bare ConstantReadNode, a
-   root-anchored absolute path `::name`, or a constant alias resolving to that
-   builtin class/module. */
-int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *name) {
-  if (recv < 0) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_NONE) return 0;
-  if (nt_is_const_ref_kind(rk)) {
-    const char *bn = const_node_builtin_name((Compiler *)c, recv);
-    if (bn) return sp_streq(bn, name);
-    int rci = const_node_class_index((Compiler *)c, recv);
-    if (rci >= 0 && comp_class_in_namespace(c, rci)) return 0;
-  }
-  if (rk == NK_ConstantReadNode ||
-      (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) {
-    const char *n = key_name(c, recv);
-    return n && sp_streq(n, name);
-  }
-  return 0;
-}
-
-int sp_is_fiber_storage_recv(const NodeTable *nt, int recv) {
-  if (recv < 0) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  if (rk == NK_NONE) return 0;
-  if (rk == NK_ConstantReadNode ||
-      (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) {
-    const char *rn = nt_str(nt, recv, "name");
-    return rn && sp_streq(rn, "Fiber");
-  }
-  if (rk == NK_CallNode) {
-    const char *rn = nt_str(nt, recv, "name");
-    int rr = nt_ref(nt, recv, "receiver");
-    if (!rn || !sp_streq(rn, "current") || rr < 0) return 0;
-    NodeKind rrk = nt_kind(nt, rr);
-    const char *rrn = nt_str(nt, rr, "name");
-    return rrk == NK_ConstantReadNode && rrn && sp_streq(rrn, "Fiber");
-  }
-  return 0;
-}
+/* recv_is_const is defined in analyze_elab.c; sp_is_fiber_storage_recv in node_table.c. */
 
 void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
   const NodeTable *nt = c->nt;

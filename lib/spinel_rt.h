@@ -8927,6 +8927,21 @@ sp_FloatArray *sp_FloatArray_nil_lit_ck(sp_FloatArray *a, int want_max);
 sp_int sp_nmin_cmp(sp_RbVal a, sp_RbVal b, int rev);
 sp_RbVal sp_nmin_filter(sp_PolyArray *buf, sp_int n, int rev);
 sp_PolyArray *sp_PolyArray_nmin(sp_PolyArray *a, sp_int n, int rev);
+/* min(n) { } and max(n) { }: the same selection by a comparison the caller runs. sp_nmin_next names the next two
+   elements of the array to compare, and the caller leaves the block's answer in c; when it answers FALSE, ix holds
+   the cur elements kept, in order. The array of max's is read from its end (the receiver reversed), its elements
+   kept least first. */
+typedef struct {
+  sp_int c, cur;                                    /* the last answer; the elements kept */
+  sp_int len, n;                                    /* the array's length; the count (0: none given, one element by one scan) */
+  int rev, at, limited, sp;
+  sp_int w, limit, left, right, store, npiv, i;     /* the walk, and the cut's quickselect */
+  sp_int a, ae, b, be, k;                           /* the merge */
+  struct { sp_int lo, n; int done; } st[64];
+  sp_int ix[];                                      /* the elements by their positions, then the merge's buffer */
+} sp_nmin_walk;
+sp_nmin_walk *sp_nmin_walk_new(sp_int len, sp_RbVal count, int rev);
+sp_bool sp_nmin_next(sp_nmin_walk *s, sp_int *a, sp_int *b);
 /* Object-array (sp_PtrArray of one user class, TY_OBJ_ARRAY) comparison
    family: box the elements with the statically-known cls_id (tag assembly,
    no allocation) and reuse the PolyArray comparator machinery -- the user

@@ -7932,6 +7932,22 @@ static int emit_hash_value_query(Compiler *c, int id, int recv, int arg, TyKind 
 
 static int emit_hash_delete_block(Compiler *c, int id, int recv, int key, int block,
                                   TyKind rt, const char *hn, Buf *b) {
+  /* (a key no entry has, `{1 => 2}.delete("a", &b)`: the block runs with it, where its parameter holds any value.
+     An object of the program's may answer `eql?`) */
+  const char *dp0 = nt_kind(c->nt, block) == NK_BlockNode ? block_param_name(c, block, 0) : NULL;
+  if (dp0 && hash_key_misses(c, key, ty_hash_key(rt)) && !ty_is_object(repr_as_ty(c, key)) &&
+      block_param_is_boxed(c, block, id, dp0) &&
+      (recv_never_nil(c, recv) || nt_safe_nav(c->nt, id))) {
+    buf_puts(b, "({ ");
+    int th = hold_operand(c, recv, rt, 0, ++g_tmp, subtree_may_allocate(c, key), " ", b);
+    Buf bind = {0};
+    buf_printf(&bind, "lv_%s = ", rename_local(dp0)); emit_boxed(c, key, &bind);
+    buf_printf(&bind, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s); ", th, th, hash_box_cls(rt));
+    emit_fallback_block_value(c, block, bind.p, 1, TY_POLY, b);
+    free(bind.p);
+    buf_puts(b, "; })");
+    return 1;
+  }
   if (!hash_block_key_supported(c, id, key, rt,
         "Hash#delete with a block and a key of another class than the hash's keys")) return 0;
   int tk = ++g_tmp, tb;
@@ -8047,34 +8063,7 @@ static int same_sefree_lvalue(Compiler *c, int a, int b) {
   return na && nb && sp_streq(na, nb);
 }
 
-/* Does this subtree read the regexp match globals ($~, $1..$9, $&, $`, $')?
-   A scan block that does needs the match registers refreshed per iteration,
-   which the pre-computed rows alone do not do (#3601). */
-int subtree_reads_match_globals(Compiler *c, int root) {
-  if (root < 0) return 0;
-  const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, root);
-  NodeKind k = nt_kind(nt, root);
-  if (ty) {
-    if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode)
-      return 1;
-    if (k == NK_GlobalVariableReadNode) {
-      const char *gn = nt_str(nt, root, "name");
-      if (gn && (sp_streq(gn, "$~") || sp_streq(gn, "$&") || sp_streq(gn, "$`") ||
-                 sp_streq(gn, "$'") || sp_streq(gn, "$+")))
-        return 1;
-    }
-    /* `Regexp.last_match` (and `Regexp.last_match(n)`) reads $~ too */
-    if (k == NK_CallNode && nt_str(nt, root, "name") && sp_streq(nt_str(nt, root, "name"), "last_match")) {
-      int rv = nt_ref(nt, root, "receiver");
-      const char *rn = rv >= 0 && (nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode)
-                       ? nt_str(nt, rv, "name") : NULL;
-      if (rn && sp_streq(rn, "Regexp")) return 1;
-    }
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_reads_match_globals(c, _ch)) return 1; }
-  return 0;
-}
+/* subtree_reads_match_globals is defined in compiler.c. */
 
 /* A byte-offset search takes a String needle. A poly one is a String at run
    time, or the conversion protocol's TypeError -- either way emit_str_expr

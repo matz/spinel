@@ -536,6 +536,7 @@ static inline int nt_is_const_ref_kind(NodeKind k) {
   uint32_t t = nt_kind_traits(k);
   return (t & NTK_CONST_SLOT) != 0 && (t & NTK_READ) != 0;
 }
+int sp_is_fiber_storage_recv(const NodeTable *nt, int recv);
 static inline int nt_is_super_kind(NodeKind k) {
   return (nt_kind_traits(k) & NTK_SUPER) != 0;
 }

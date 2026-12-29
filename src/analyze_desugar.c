@@ -14788,7 +14788,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   int splat = nt_argv_has_splat(nt, argv, argc);
   if (splat && (kwh >= 0 || reflect || carg || (cls_typed && (tryc || is_new_name(nm))))) return 0;
   if (splat && prv && cvb_kernel_splat_unserved(c, nm, bval, nb)) return 0;
-  int dynamic_load = is_load_name(nm) && !splat && argc >= 1 && nt_kind(nt, argv[0]) != NK_StringNode;
+  int dynamic_load = is_load_name(nm) && argc >= 1 && nt_kind(nt, argv[0]) != NK_StringNode;
   if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && nt_kwh_spreads(nt, kwh) &&
                     (!cls_typed || reflect || carg || is_new_name(nm))) ||
       (!splat && bop_class_answers(nm, argc, 0))) return 0;

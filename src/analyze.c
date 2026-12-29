@@ -37356,6 +37356,7 @@ static void an_phase_desugar_register(Compiler *c) {
   host_begin(&hs, &lc);
   AN_STEP_V("declare_class_eval_texts", declare_class_eval_texts(c, &hs));
   host_end(c, &hs);
+  lower_run(c, &lc, LW_INTERP_UNDEF_ALIAS_NAMES);   /* undef :"ab#{"cd"}" -> undef :abcd */
   AN_STEP_V("desugar_unused_literal_blocks", desugar_unused_literal_blocks(c));   /* xs.take(2) { } -> xs.take(2) */
   AN_STEP_V("desugar_kernel_body_frames", desugar_kernel_body_frames(c));   /* module Kernel; prepend N; rescue; end -> module Kernel; prepend N; end */
   AN_STEP_V("desugar_kernel_fn_aliases", desugar_kernel_fn_aliases(c));   /* alias pp2 puts; pp2 x -> puts x, after the alias */

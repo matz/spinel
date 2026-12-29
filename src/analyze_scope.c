@@ -5938,6 +5938,9 @@ static int rsl_own_method(const NodeTable *nt, const char *cls, const char *name
   }
   return 0;
 }
+int an_core_class_defines(const NodeTable *nt, const char *cls, const char *name) {
+  return rsl_own_method(nt, cls, name);
+}
 /* Can the program change the Array a member-list local or constant holds,
    so that the list its one write made is not the list a later
    `Struct.new(*keys)` reads? Each read of it (by name: `name`, a local of

@@ -29275,6 +29275,22 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   int host = elab_body_call_version(c, id, &cls, &sg);
   /* (a method of a module classes extend runs as its copies, one per class: the call runs where one of them does) */
   if (!run && host >= 0) run = cplan_scope_copy_reached(c, hs);
+  if (kw_undef && run) {
+    for (int i = 0; i < ac; i++)
+      if (nt_kind(nt, av[i]) != NK_SymbolNode) {
+        snprintf(buf, cap, "`undef` with a dynamic interpolated symbol name is not supported by AOT compilation: "
+                 "method names must be known at compile time (see docs/limitations.md)");
+        return buf;
+      }
+  }
+  if (kw_al && run) {
+    int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
+    if ((nn >= 0 && nt_kind(nt, nn) != NK_SymbolNode) || (on >= 0 && nt_kind(nt, on) != NK_SymbolNode)) {
+      snprintf(buf, cap, "`alias` with a dynamic interpolated symbol name is not supported by AOT compilation: "
+               "method names must be known at compile time (see docs/limitations.md)");
+      return buf;
+    }
+  }
   if (kw_undef && host < 0 && run && (def || (hs->def_node >= 0 && nt_kind(nt, hs->def_node) == NK_CallNode))) {
     snprintf(buf, cap, "`undef` in a method body is not supported here: the load record does not order it against "
              "the calls (see docs/limitations.md)");

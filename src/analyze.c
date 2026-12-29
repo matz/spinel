@@ -7774,6 +7774,13 @@ static int es_block_params(NodeTable *nt, int yarity, int packed) {
   nt_node_set_ref(nt, bparams, "parameters", params);
   return bparams;
 }
+/* A call a helper makes for its own bookkeeping (its accumulator's <<, an index's +), which CRuby's C does without a
+   method call: never a method the program defines */
+static int es_own(NodeTable *nt, int recv, const char *name, int args) {
+  int call = te_call(nt, recv, name, args, -1);
+  nt_mark_builtin_call(nt, call);
+  return call;
+}
 /* What #each yielded as the one element Enumerable sees (as __enum_to_a
    pushes it), or (raw) the arguments of a yield that hands the values on as
    yielded */
@@ -7785,9 +7792,9 @@ static int es_elem(NodeTable *nt, int yarity, int packed, int raw) {
     return te_args1(nt, sp);
   }
   if (packed) {
-    int len = te_call(nt, te_lvread(nt, "__enum_e"), "length", -1, -1);
-    int cmp = te_call(nt, len, "<=", te_args1(nt, nt_new_int(nt, 1)), -1);
-    int first = te_call(nt, te_lvread(nt, "__enum_e"), "[]", te_args1(nt, nt_new_int(nt, 0)), -1);
+    int len = es_own(nt, te_lvread(nt, "__enum_e"), "length", -1);
+    int cmp = es_own(nt, len, "<=", te_args1(nt, nt_new_int(nt, 1)));
+    int first = es_own(nt, te_lvread(nt, "__enum_e"), "[]", te_args1(nt, nt_new_int(nt, 0)));
     int els = nt_new_node(nt, "ElseNode");
     nt_node_set_ref(nt, els, "statements", te_stmts1(nt, te_lvread(nt, "__enum_e")));
     int v = nt_new_node(nt, "IfNode");
@@ -7843,13 +7850,13 @@ static int es_if(NodeTable *nt, int pred, const int *then, int nthen) {
   return n;
 }
 static int es_acc_size_is(NodeTable *nt, const char *op, int rhs) {
-  int sz = te_call(nt, te_lvread(nt, "__enum_acc"), "size", -1, -1);
-  return te_call(nt, sz, op, te_args1(nt, rhs), -1);
+  int sz = es_own(nt, te_lvread(nt, "__enum_acc"), "size", -1);
+  return es_own(nt, sz, op, te_args1(nt, rhs));
 }
 /* `raise ArgumentError, msg if __enum_n <= 0`: CRuby checks the size before
    it calls #each */
 static int es_size_check(NodeTable *nt, const char *op, const char *msg) {
-  int le = te_call(nt, te_lvread(nt, "__enum_n"), op, te_args1(nt, nt_new_int(nt, 0)), -1);
+  int le = es_own(nt, te_lvread(nt, "__enum_n"), op, te_args1(nt, nt_new_int(nt, 0)));
   int ra[2] = { te_const(nt, "ArgumentError"), nt_new_str_like(nt, -1, msg) };
   int rargs = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, rargs, "arguments", ra, 2);
@@ -7916,7 +7923,7 @@ static int es_block1(NodeTable *nt, const char *pname, int body) {
   return blk;
 }
 static int es_push(NodeTable *nt, const char *acc, int v) {
-  return te_call(nt, te_lvread(nt, acc), "<<", te_args1(nt, v), -1);
+  return es_own(nt, te_lvread(nt, acc), "<<", te_args1(nt, v));
 }
 /* `acc = __enum_v if yield(__enum_v, acc) <op> 0`, into out, and the number
    of statements. The answer is held first: a nil one raises as the Array's
@@ -8020,14 +8027,14 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       bst[nbst++] = es_if(nt, es_acc_size_is(nt, ">=", te_lvread(nt, "__enum_limit")), &stop, 1);
       /* Range's callback takes only the first value of a multi-yield. */
       int first = te_lvread(nt, "__enum_e");
-      if (packed) first = te_call(nt, first, "[]", te_args1(nt, nt_new_int(nt, 0)), -1);
+      if (packed) first = es_own(nt, first, "[]", te_args1(nt, nt_new_int(nt, 0)));
       bst[nbst++] = es_push(nt, "__enum_acc", first);
     }
     else if (kind == ES_SELECT || kind == ES_REJECT) {
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));
       int test = es_yield(nt, te_args1(nt, te_lvread(nt, "__enum_v")));
-      if (kind == ES_REJECT) test = te_call(nt, test, "!", -1, -1);
-      int push = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, te_lvread(nt, "__enum_v")), -1);
+      if (kind == ES_REJECT) test = es_own(nt, test, "!", -1);
+      int push = es_push(nt, "__enum_acc", te_lvread(nt, "__enum_v"));
       bst[nbst++] = es_if(nt, test, &push, 1);
     }
     else if (kind == ES_TO_H) {
@@ -8037,14 +8044,14 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       int chk = te_call(nt, -1, "__enum_pair_chk", te_args1(nt, te_lvread(nt, "__enum_v")), -1);
       nt_mark_builtin_call(nt, chk);
       bst[nbst++] = chk;
-      bst[nbst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, te_lvread(nt, "__enum_v")), -1);
+      bst[nbst++] = es_push(nt, "__enum_acc", te_lvread(nt, "__enum_v"));
     }
     else if (kind == ES_MAP) {
       int y = es_yield(nt, es_elem(nt, yarity, packed, 1));
-      bst[nbst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, y), -1);
+      bst[nbst++] = es_push(nt, "__enum_acc", y);
     }
     else if (kind == ES_EACH_SLICE) {
-      bst[nbst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, es_elem(nt, yarity, packed, 0)), -1);
+      bst[nbst++] = es_push(nt, "__enum_acc", es_elem(nt, yarity, packed, 0));
       int full[3];
       full[0] = te_lvwrite(nt, "__enum_s", te_lvread(nt, "__enum_acc"));
       full[1] = te_lvwrite(nt, "__enum_acc", ast_array(nt, NULL, 0));
@@ -8054,10 +8061,10 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       bst[nbst++] = te_lvread(nt, "__enum_v");
     }
     else if (kind == ES_EACH_CONS) {
-      int sh = te_call(nt, te_lvread(nt, "__enum_acc"), "shift", -1, -1);
+      int sh = es_own(nt, te_lvread(nt, "__enum_acc"), "shift", -1);
       bst[nbst++] = es_if(nt, es_acc_size_is(nt, "==", te_lvread(nt, "__enum_n")), &sh, 1);
-      bst[nbst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, es_elem(nt, yarity, packed, 0)), -1);
-      int y = te_lvwrite(nt, "__enum_v", es_yield(nt, te_args1(nt, te_call(nt, te_lvread(nt, "__enum_acc"), "dup", -1, -1))));
+      bst[nbst++] = es_push(nt, "__enum_acc", es_elem(nt, yarity, packed, 0));
+      int y = te_lvwrite(nt, "__enum_v", es_yield(nt, te_args1(nt, es_own(nt, te_lvread(nt, "__enum_acc"), "dup", -1))));
       bst[nbst++] = te_lvwrite(nt, "__enum_v", nt_new_node(nt, "NilNode"));
       bst[nbst++] = es_if(nt, es_acc_size_is(nt, "==", te_lvread(nt, "__enum_n")), &y, 1);
       bst[nbst++] = te_lvread(nt, "__enum_v");
@@ -8089,7 +8096,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     else if (kind == ES_EACH_WITH_INDEX) {
       int ya[2] = { es_elem(nt, yarity, packed, 0), te_lvread(nt, "__enum_i") };
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_yield(nt, ast_args(nt, ya, 2)));
-      bst[nbst++] = te_lvwrite(nt, "__enum_i", te_call(nt, te_lvread(nt, "__enum_i"), "+", te_args1(nt, nt_new_int(nt, 1)), -1));
+      bst[nbst++] = te_lvwrite(nt, "__enum_i", es_own(nt, te_lvread(nt, "__enum_i"), "+", te_args1(nt, nt_new_int(nt, 1))));
       bst[nbst++] = te_lvread(nt, "__enum_v");
     }
     else if (kind == ES_EACH_RAW)
@@ -8097,18 +8104,18 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     else if (kind == ES_UNIQ) {
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));
       bst[nbst++] = te_lvwrite(nt, "__enum_k", es_yield(nt, es_elem(nt, yarity, packed, 1)));
-      int has = te_call(nt, te_lvread(nt, "__enum_h"), "key?", te_args1(nt, te_lvread(nt, "__enum_k")), -1);
+      int has = es_own(nt, te_lvread(nt, "__enum_h"), "key?", te_args1(nt, te_lvread(nt, "__enum_k")));
       int sa[2] = { te_lvread(nt, "__enum_k"), nt_new_node(nt, "TrueNode") };
-      int add[2] = { te_call(nt, te_lvread(nt, "__enum_h"), "[]=", ast_args(nt, sa, 2), -1),
+      int add[2] = { es_own(nt, te_lvread(nt, "__enum_h"), "[]=", ast_args(nt, sa, 2)),
                      es_push(nt, "__enum_acc", te_lvread(nt, "__enum_v")) };
-      bst[nbst++] = es_if(nt, te_call(nt, has, "!", -1, -1), add, 2);
+      bst[nbst++] = es_if(nt, es_own(nt, has, "!", -1), add, 2);
     }
     else if (kind == ES_ZIP) {
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));
-      int za = te_call(nt, te_lvread(nt, "__enum_z"), "[]", te_args1(nt, te_lvread(nt, "__enum_i")), -1);
+      int za = es_own(nt, te_lvread(nt, "__enum_z"), "[]", te_args1(nt, te_lvread(nt, "__enum_i")));
       int pair[2] = { te_lvread(nt, "__enum_v"), za };
       bst[nbst++] = es_yield(nt, te_args1(nt, ast_array(nt, pair, 2)));
-      bst[nbst++] = te_lvwrite(nt, "__enum_i", te_call(nt, te_lvread(nt, "__enum_i"), "+", te_args1(nt, nt_new_int(nt, 1)), -1));
+      bst[nbst++] = te_lvwrite(nt, "__enum_i", es_own(nt, te_lvread(nt, "__enum_i"), "+", te_args1(nt, nt_new_int(nt, 1))));
     }
     else {   /* ES_MIN, ES_MAX, ES_MINMAX */
       bst[nbst++] = te_lvwrite(nt, "__enum_v", es_elem(nt, yarity, packed, 0));
@@ -8147,7 +8154,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       st[nst++] = result;
     }
     else if (kind == ES_TO_H) {
-      st[nst] = te_call(nt, te_lvread(nt, "__enum_acc"), "to_h", -1, -1);
+      st[nst] = es_own(nt, te_lvread(nt, "__enum_acc"), "to_h", -1);
       nt_pass_flag_set(nt, st[nst++], NT_PF_TO_H_PAIRS);   /* (its errors are Enumerable#to_h's) */
     }
     else if (kind == ES_ZIP) st[nst++] = nt_new_node(nt, "NilNode");
@@ -8158,13 +8165,14 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     else if (kind == ES_SORT_BY) {
       int rng = nt_new_node(nt, "RangeNode");
       nt_node_set_ref(nt, rng, "left", nt_new_int(nt, 0));
-      nt_node_set_ref(nt, rng, "right", te_call(nt, te_lvread(nt, "__enum_acc"), "size", -1, -1));
+      nt_node_set_ref(nt, rng, "right", es_own(nt, te_lvread(nt, "__enum_acc"), "size", -1));
       nt_range_set_excl(nt, rng, 1);
-      int key = te_call(nt, te_lvread(nt, "__enum_k"), "[]", te_args1(nt, te_lvread(nt, "__enum_j")), -1);
+      int key = es_own(nt, te_lvread(nt, "__enum_k"), "[]", te_args1(nt, te_lvread(nt, "__enum_j")));
       int sorted = te_call(nt, ast_paren(nt, te_stmts1(nt, rng)), "sort_by", -1, es_block1(nt, "__enum_j", key));
       nt_mark_builtin_call(nt, sorted);   /* internal index range sort: never dispatch to a reopened Range#each */
-      int val = te_call(nt, te_lvread(nt, "__enum_acc"), "[]", te_args1(nt, te_lvread(nt, "__enum_j")), -1);
-      st[nst++] = te_call(nt, sorted, "map", -1, es_block1(nt, "__enum_j", val));
+      int val = es_own(nt, te_lvread(nt, "__enum_acc"), "[]", te_args1(nt, te_lvread(nt, "__enum_j")));
+      st[nst] = te_call(nt, sorted, "map", -1, es_block1(nt, "__enum_j", val));
+      nt_mark_builtin_call(nt, st[nst++]);
     }
     else st[nst++] = te_lvread(nt, "__enum_acc");
     int body = ast_stmts(nt, st, nst);
@@ -8367,7 +8375,6 @@ static void synth_enum_to_a(Compiler *c) {
       }
       int params = nt_new_node(nt, "ParametersNode");
       int accr1 = ast_lvar_read(nt, "__enum_acc");
-      int eread;
       if (packed) {
         /* |*__enum_e|, pushed as __enum_e.length <= 1 ? __enum_e[0] : __enum_e:
            nothing yielded is nil, one value itself, several an Array; the raw
@@ -8376,35 +8383,12 @@ static void synth_enum_to_a(Compiler *c) {
         nt_node_set_str(nt, rest, "name", "__enum_e");
         nt_node_set_ref(nt, params, "rest", rest);
       }
-      if (packed && raw) eread = te_lvread(nt, "__enum_e");
-      else if (packed) {
-        int len = te_call(nt, te_lvread(nt, "__enum_e"), "length", -1, -1);
-        int cmp = te_call(nt, len, "<=", te_args1(nt, nt_new_int(nt, 1)), -1);
-        int first = te_call(nt, te_lvread(nt, "__enum_e"), "[]", te_args1(nt, nt_new_int(nt, 0)), -1);
-        int els = nt_new_node(nt, "ElseNode");
-        nt_node_set_ref(nt, els, "statements", te_stmts1(nt, te_lvread(nt, "__enum_e")));
-        eread = nt_new_node(nt, "IfNode");
-        nt_node_set_ref(nt, eread, "predicate", cmp);
-        nt_node_set_ref(nt, eread, "statements", te_stmts1(nt, first));
-        nt_node_set_ref(nt, eread, "subsequent", els);
-      }
-      else {
-        nt_node_set_arr(nt, params, "requireds", eps, yarity);
-        int ereads[8];
-        for (int q = 0; q < yarity; q++) {
-          ereads[q] = nt_new_node(nt, "LocalVariableReadNode");
-          nt_node_set_str(nt, ereads[q], "name", enames[q]);
-        }
-        if (yarity == 1) eread = ereads[0];
-        else {
-          eread = nt_new_node(nt, "ArrayNode");
-          nt_node_set_arr(nt, eread, "elements", ereads, yarity);
-        }
-      }
+      else nt_node_set_arr(nt, params, "requireds", eps, yarity);
+      int eread = packed && raw ? te_lvread(nt, "__enum_e") : es_elem(nt, yarity, packed, 0);
       int bparams = nt_new_node(nt, "BlockParametersNode");
       nt_node_set_ref(nt, bparams, "parameters", params);
       int pushargs = ast_args(nt, &eread, 1);
-      int push = ast_call(nt, accr1, "<<", pushargs);
+      int push = es_own(nt, accr1, "<<", pushargs);
       /* (#each's yield is answered nil, and not the Array being filled) */
       int bs[2] = { push, nt_new_node(nt, "NilNode") };
       int blkbody = ast_stmts(nt, bs, 2);
@@ -8641,7 +8625,7 @@ static void synth_to_enum_generators(Compiler *c) {
     }
     int mcall = te_call(nt, -1, m, margs, inner_blk);
     if (sp_streq(m, "each")) self_each_call(c, ci, mcall);
-    if (range_walk || (nreq == 0 && sp_streq(m, "each"))) {
+    if (range_walk) {
       RangeEachVersions versions;
       cplan_range_each_versions(c, ci, &versions);
       mcall = cplan_range_each_call(c, &versions, mcall);
@@ -22518,6 +22502,36 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
   return 1;
 }
 
+/* The helpers a call that may run names (__enum_to_a, __enum_s_map), reached: the calls were renamed to them after
+   compute_reachable, and what a helper calls is planned (ver_absent_note) only in a body that may run. 1 if any was. */
+static int enum_helpers_reach(Compiler *c) {
+  static const char *const collectors[] = { "__enum_to_a", "__enum_to_a_raw", "__enum_to_a_args" };
+  const int nc = (int)(sizeof collectors / sizeof *collectors);
+  int changed = 0;
+  for (int k = 0; k < nc + 2 * ES_N; k++) {
+    char args_name[64];
+    const char *hn = k < nc ? collectors[k] : enum_stream_helper_names[(k - nc) % ES_N];
+    if (k >= nc + ES_N) { snprintf(args_name, sizeof args_name, "%s_args", hn); hn = args_name; }
+    int first = an_scopes_named_first(c, hn);
+    if (first < 0) continue;
+    for (int id = an_calls_named_first(c, hn); id >= 0; id = an_calls_named_next(id)) {
+      const Scope *in = comp_scope_of(c, id);
+      if (in && in->idx > 0 && !comp_scope_may_run(c, in->idx)) continue;
+      /* (a receiver of no known class may be of any that has the helper) */
+      int recv = nt_ref(c->nt, id, "receiver");
+      TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+      int only = ty_is_object(rt) ? call_target(c, id, ty_object_class(rt), hn, CT_METHODS, NULL) : -1;
+      for (int s = first; s >= 0; s = an_scopes_named_next(c, hn, s)) {
+        if (c->scopes[s].reachable || (only >= 0 && s != only)) continue;
+        c->scopes[s].reachable = 1;
+        comp_touch_scope(s);
+        changed = 1;
+      }
+    }
+  }
+  return changed;
+}
+
 static int desugar_enum_method_recv(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = enum_stream_unrename(c) | each_entry_unrename(c) | enum_copy_each_bind(c);
@@ -22623,7 +22637,7 @@ static int desugar_enum_method_recv(Compiler *c) {
   }
   mtab_pop(c, mt_pass);
   demr_pass_free(&ctx);
-  return changed;
+  return changed | enum_helpers_reach(c);
 }
 
 /* `for x in obj` over a user Enumerable (a class with an #each, hence a
@@ -30855,13 +30869,6 @@ static int pf_cmethod_super_wanted(Compiler *c, int t) {
   return 0;
 }
 
-/* Does a method of m's name call super? Its proc form's may run m. */
-static int pf_super_named(Compiler *c, const Scope *m) {
-  for (int k = an_scopes_named_first(c, m->name); k >= 0; k = an_scopes_named_next(c, m->name, k))
-    if (cr_scope_has_super(c, k)) return 1;
-  return 0;
-}
-
 int make_yield_proc_forms(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -30985,12 +30992,13 @@ int make_yield_proc_forms(Compiler *c) {
     /* (a top-level version a Method object may take while it is the live
        one, before a later def replaces it: the object calls its clone) */
     int obj_version = src->class_id < 0 && src->replaced && pf_method_obj(c, src->name);
-    /* A version entry that yields where a super may run it, or whose
-       parameters are the versions' own (no `*r, **k` of ver_call_arity),
-       has a clone of its own: a call reaching it unspliced (a proc form's
-       super, a boxed receiver's dispatch arm) passes its block on to the
-       version current at the call, as the spliced entry does */
-    int own_entry = src->entry == ENTRY_DISPATCH && ((src->yields && pf_super_named(c, src)) || pf_entry_plain_params(nt, src->def_node));
+    /* A version entry that yields, or whose parameters are the versions'
+       own (no `*r, **k` of ver_call_arity), has a clone of its own: a call
+       reaching it unspliced (a proc form's super, a boxed receiver's
+       dispatch arm, a self whose subclasses run another method) passes its
+       block on to the version current at the call, as the spliced entry
+       does. The clone of the name is the last version's */
+    int own_entry = src->entry == ENTRY_DISPATCH && (src->yields || pf_entry_plain_params(nt, src->def_node));
     /* (and a version a later def replaces, which a call bound by its version runs: a boxed receiver's arm passes it the
        block as a proc, and the clone of the name is another version's; an initialize's are init_version's) */
     int bound_version = src->replaced && other_caller && src->class_id >= 0 && !is_initialize_name(src->name);

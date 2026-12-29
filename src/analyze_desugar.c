@@ -37316,13 +37316,10 @@ int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name) {
   nt_mark_builtin_call(nt, fail);
   return fail;
 }
-int disp_raise_no_method_args(Compiler *c, const char *name, const char *msg, int args, int ar, int vcall) {
+int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
   int em = ast_str(nt, msg);
-  return disp_raise_parts(c, name, em, -1, args, ar, vcall);
-}
-int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall) {
-  return disp_raise_no_method_args(c, name, msg, -1, ar, vcall);
+  return disp_raise_parts(c, name, em, -1, -1, ar, vcall);
 }
 int disp_raise_no_method_self_args(Compiler *c, const char *name, const char *head, int inst, int args, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -37352,14 +37349,11 @@ int disp_rescue_no_method(Compiler *c, int body, int answer) {
   nt_node_set_ref(nt, bg, "rescue_clause", rs);
   return bg;
 }
-int disp_raise_no_method_recv_desc_args(Compiler *c, const char *name, const char *head, int args, int ar, int vcall) {
+int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
   int em = ast_str(nt, head);
   nt_node_set_int(nt, em, "disp_recv_desc", 1);
-  return disp_raise_parts(c, name, em, -1, args, ar, vcall);
-}
-int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall) {
-  return disp_raise_no_method_recv_desc_args(c, name, head, -1, ar, vcall);
+  return disp_raise_parts(c, name, em, -1, -1, ar, vcall);
 }
 
 /* `callee(<args>)`, a dispatcher arm's call: the dispatcher's ar required

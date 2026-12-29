@@ -1761,18 +1761,29 @@ static void lr_plan_par_fit(LoadRecord *r, int n0) {
   r->plan_par = p;
 }
 /* Inside the frame: node id, appended since the copy, placed where it was
-   first linked, or where the node it copies is; past a chain of 64 such
-   links the map as it is answers */
+   first linked, or where the node it copies is; a def or a body linked
+   nowhere (a method a pass made of nothing the program wrote) at no
+   statement, as the map as it is has it. Past a chain of 64 such links that
+   map answers */
 static int lr_plan_place(Compiler *c, int id, int depth) {
   LoadRecord *r = c->lrec;
   if (id < r->n && r->at[id] != -2) return 1;
   char how = 0; int a = 0, k = 0; unsigned pass = 0;
   int o = depth < 64 ? nt_origin(c->nt, id, &how, &a, &pass, &k) : -1;
-  if (o < 0 || !lr_plan_place(c, o, depth + 1)) return 0;
+  int made = o < 0 && depth < 64 &&
+             ((nt_kind(c->nt, id) == NK_DefNode &&
+               !nt_int(c->nt, id, "runs_from", 0) &&
+               !nt_int(c->nt, id, "send_helper", 0)) ||
+              nt_kind(c->nt, id) == NK_StatementsNode);
+  if (!made && (o < 0 || !lr_plan_place(c, o, depth + 1))) return 0;
   int cap = r->ncap, n0 = r->n;
   lr_fit(r, id + 1);
   if (r->ncap != cap || r->plan_par_move) lr_plan_par_fit(r, n0);
   for (int i = n0; i < r->n; i++) r->plan_par[i] = -1;
+  if (made) {
+    r->at[id] = r->plan_par[id] = -1; r->bits[id] = 0;
+    return 1;
+  }
   if (how == 'c') {   /* a clone stands where the node it copies stands */
     r->at[id] = r->at[o]; r->bits[id] = r->bits[o]; r->plan_par[id] = r->plan_par[o];
     return 1;
@@ -18459,16 +18470,12 @@ int elab_history_unplaced(Compiler *c, int cls, int sg, const char *name, int re
   }
   return 0;
 }
-int elab_class_has_explicit_super(const Compiler *c, int cls) {
+static int elab_class_has_explicit_super(const Compiler *c, int cls) {
   if (cls < 0 || cls >= c->nclasses) return 0;
   const ClassInfo *kc = &c->classes[cls];
   if (kc->def_node >= 0 && class_def_super(c->nt, kc->def_node) >= 0) return 1;
   const LrClass *lk = c->lrec ? lr_class(c->lrec, cls) : NULL;
   return lk && lk->has_sup;
-}
-int elab_class_super_resolved(Compiler *c, int cls) {
-  int s = lr_super(c, cls);
-  return s >= 0 && s < c->nclasses ? s : -1;
 }
 static int lr_builtin_const_clean(Compiler *c, const char *name) {
   const LoadRecord *r = c->lrec;
@@ -18520,19 +18527,6 @@ static int lr_plain_builtin_mixin(Compiler *c, int cls, int ref) {
     return lr_builtin_const_clean(c, nm);
   }
   return 0;
-}
-int elab_super_is_unreopened_core(Compiler *c, int cls) {
-  const NodeTable *nt = c->nt;
-  if (cls < 0 || cls >= c->nclasses || c->classes[cls].def_node < 0) return 0;
-  int sc = class_def_super(nt, c->classes[cls].def_node);
-  if (sc < 0) return 0;
-  NodeKind k = nt_kind(nt, sc);
-  if (k != NK_ConstantReadNode && !(k == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0)) return 0;
-  const char *nm = nt_str(nt, sc, "name");
-  int slot = nm ? builtin_core_class_slot(nm) : -1;
-  if (slot < 0 || slot == CORE_CLASS_REOPEN || builtin_core_is_module(slot) || comp_core_class(c, slot) >= 0) return 0;
-  if (const_node_class_index(c, sc) >= 0) return 0;
-  return lr_builtin_const_clean(c, nm);
 }
 typedef struct { Compiler *c; const char *name; int found; } LrUnplaced_;
 static int lr_unp_own(void *ud, int cls, int sg) {
@@ -23475,6 +23469,22 @@ static int lr_send_helper_window(Compiler *c, LoadRecord *r, const int *par, int
   w->post = r->post;
   return 1;
 }
+/* A method's body runs at no statement that runs no code of the program's (lr_run_points): its window w from the first
+   that may, w's last when none does */
+static void lr_window_to_run(const LoadRecord *r, ElabWindow *w) {
+  if (lr_runs_in(r, w->from.seq, w->from.seq + 1)) return;
+  int lo = w->from.seq + 1, hi = w->to.seq;
+  while (lo < hi) { int mid = lo + (hi - lo) / 2; if (lr_runs_in(r, w->from.seq, mid) > 0) hi = mid; else lo = mid + 1; }
+  w->from.seq = lo - 1;
+}
+static int lr_is_enum_helper(const char *nm) {
+  return nm && (strncmp(nm, "__enum_", 7) == 0 ||
+                strncmp(nm, "__to_enum#", 10) == 0 ||
+                strncmp(nm, "__to_sized_enum#", 16) == 0 ||
+                strncmp(nm, "__to_win_enum#", 14) == 0 ||
+                strncmp(nm, "__to_range_walk#", 16) == 0);
+}
+static int lr_live_from(Compiler *c, int cls, int sg, int region);
 int elab_call_window(Compiler *c, int id, ElabWindow *w) {
   LoadRecord *r = elab_fresh(c);
   int np;
@@ -23487,11 +23497,30 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
     handler |= a >= 0 && a < np && lr_handler_body(c, par, np, a) &&
                (nt_kind(c->nt, a) == NK_PostExecutionNode || !an_def_value_used(c->nt, par, par[a]));
     if (!(a >= 0 && a < r->n && elab_point_of(c, a).region < 0)) break;
-    a = lr_climb_up(c, par, a);
+    int up = lr_climb_up(c, par, a);
+    if (up < 0) break;
+    a = up;
   }
   LoadPoint p = elab_point_of(c, a), end;
   if (r->recorded && (p.region < 0 || nt_int(c->nt, id, "enum_in_copy", -1) >= 0) && lr_enum_walk_window(c, r, id, w)) return ELAB_YES;
   if (r->recorded && p.region < 0 && lr_send_helper_window(c, r, par, np, id, w)) return ELAB_YES;
+  const Scope *made = p.region < 0 && a >= 0 ? comp_scope_of(c, id) : NULL;
+  const Scope *msrc = made && made->ts_source > 0 && made->ts_source <= c->nscopes ? &c->scopes[made->ts_source - 1] : made;
+  if (r->recorded && r->nregion < 2 && made && made->idx > 0 && made->entry == ENTRY_NONE &&
+      lr_is_enum_helper(msrc->name) &&
+      (msrc->body == a || msrc->def_node == a)) {
+    /* a synthesized Enumerable or to_enum helper (__enum_*, __to_enum#*, ...):
+       no statement defines it, so its body may run from where a call may run on
+       its class (lr_live_from) to the end of the load. Version entries and
+       prepend guards keep no window here: their guards place their arms. */
+    int live = lr_live_from(c, made->class_id, made->is_cmethod, 0);
+    if (r->nst <= 0 || !r->rend || r->rend[0] <= 0) return ELAB_UNKNOWN;
+    w->to = (LoadPoint){ 0, r->rend[0], -1 };
+    w->from = (LoadPoint){ 0, live < 0 ? 0 : live < w->to.seq ? live : w->to.seq - 1, -1 };
+    w->post = r->post;
+    lr_window_to_run(r, w);
+    return ELAB_YES;
+  }
   if (!r->recorded || p.region < 0) return ELAB_UNKNOWN;
   lr_run_points(c);
   w->from = p;
@@ -23534,13 +23563,7 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
              !lr_exit_in_load(c, r);
   if (nt_kind(c->nt, a) == NK_DefNode && run > w->from.seq)   /* nor before the body may first run (lr_rta) */
     w->from.seq = run < w->to.seq ? run : w->to.seq - 1;
-  if (nt_kind(c->nt, a) == NK_DefNode && !lr_runs_in(r, w->from.seq, w->from.seq + 1)) {
-    /* nor at a statement that runs no code of the program's (lr_run_points):
-       from the first that may, w's last when none does */
-    int lo = w->from.seq + 1, hi = w->to.seq;
-    while (lo < hi) { int mid = lo + (hi - lo) / 2; if (lr_runs_in(r, w->from.seq, mid) > 0) hi = mid; else lo = mid + 1; }
-    w->from.seq = lo - 1;
-  }
+  if (nt_kind(c->nt, a) == NK_DefNode) lr_window_to_run(r, w);
   return ELAB_YES;
 }
 
@@ -25876,10 +25899,13 @@ unsigned elab_return_jumps(Compiler *c) {
 /* A method the compiler makes for the program after the record took its
    names (a synthesized helper a rewritten call names, such as
    __enum_to_a, which calls the program's #each) joins the set, kept
-   sorted. */
+   sorted. Its body calls the program's methods too, maybe ahead of their
+   first version: that is asked again (lr_late_make). */
 void elab_names_add(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
-  if (!r || !name || lr_named(c, name)) return;
+  if (!r || !name) return;
+  if (r->lated >= 0) { r->lated = -1; r->hgen++; }
+  if (lr_named(c, name)) return;
   lr_name(r, name, "");
   char *d = r->names[r->nnames - 1];
   int i = r->nnames - 1;

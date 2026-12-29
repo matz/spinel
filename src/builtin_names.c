@@ -4164,7 +4164,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
                            *const mmc_to_ary[] = { "to_ary" };
   static const char *const missing_to_str[] = { "to_ary" };
   static const char *const to_enum_each[] = {
-    "first", "take", "include?", "member?", "lazy",
+    "first", "take", "find", "detect", "take_while", "include?", "member?", "lazy",
     "each_slice", "each_cons", "each_with_index", "find_index",
   };
   static const struct { const char *name; const char *const *protos; int n; } tbl[] = {

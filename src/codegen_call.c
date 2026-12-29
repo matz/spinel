@@ -18874,6 +18874,8 @@ static void emit_enum_window_proc(Compiler *c, const char *name, const char *rec
    had a chance to splice the block into their own walk (#12772). */
 static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const char *name,
                                int argc, const int *argv, int literal, Buf *b) {
+  /* (a Class value viewed boxed: its class method's, no walk of a collection) */
+  if (recv >= 0 && recv == g_cg.arm.cls_value_recv) return 0;
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;

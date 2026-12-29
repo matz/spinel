@@ -798,6 +798,310 @@ static void lir_test_plan_and_roots(LirTally *t) {
   lir_func_free(fn);
 }
 
+static void lir_expect_dump(LirTally *t, const char *what, const LirFunc *fn, const LirPlan *plan, const char *want) {
+  Buf got = { NULL, 0, 0 };
+  lir_dump(fn, plan, &got);
+  lir_expect(t, what, got.p, want);
+  free(got.p);
+}
+
+static void lir_set_texts(LirFunc *fn) {
+  for (int b = 0; b < fn->nblocks; b++)
+    for (int i = 0; i < fn->blocks[b].nsteps; i++)
+      if (fn->blocks[b].steps[i].op == LIR_CONST_STR) lir_set_text(fn, &fn->blocks[b].steps[i], "(&_lit)");
+}
+
+static void lir_note_line(void *context, int node, Buf *out) {
+  buf_printf(out, "%s%d\n", (const char *)context, node);
+}
+
+static void lir_expect_c(LirTally *t, const char *what, LirFunc *fn, LirLineFn *line, const char *want) {
+  lir_expect(t, what, lir_verify(fn), NULL);
+  LirPlan *plan = lir_plan(fn);
+  lir_expect(t, what, lir_check_plan(fn, plan), NULL);
+  Buf got = { NULL, 0, 0 };
+  lir_expect(t, what, lir_print(fn, plan, line, "#", &got), NULL);
+  lir_expect(t, what, got.p, want);
+  free(got.p);
+  lir_plan_free(plan);
+}
+
+static void lir_test_print_and_dump(LirTally *t) {
+  /* 1. Missing literal text error, spurious text error, and full loop C output with #line callback. */
+  LirFunc *fn = lir_whole_method();
+  LirPlan *plan = lir_plan(fn);
+  Buf got = { NULL, 0, 0 };
+  lir_expect(t, "literal without text", lir_print(fn, plan, NULL, NULL, &got), "a String literal has no text");
+  free(got.p);
+  lir_set_text(fn, &fn->blocks[0].steps[0], "bad");
+  got = (Buf){ NULL, 0, 0 };
+  lir_expect(t, "step taking no text has one", lir_print(fn, plan, NULL, NULL, &got), "a step that takes no text has one");
+  free(got.p);
+  fn->blocks[0].steps[0].text = NULL;
+  lir_set_text(fn, &fn->blocks[3].steps[0], "");
+  got = (Buf){ NULL, 0, 0 };
+  lir_expect(t, "step with empty text", lir_print(fn, plan, NULL, NULL, &got), "a step has empty text");
+  free(got.p);
+  fn->blocks[3].steps[0].text = NULL;
+  lir_expect_dump(t, "whole loop plan dump", fn, plan,
+    "walk: sp_Node *\n"
+    "  param lv_n: sp_int\n"
+    "  param lv_node: sp_Node *\n"
+    "  local lv_half: sp_float\n"
+    "  frame: _lt2\n"
+    "  b0:\n"
+    "    v2: sp_int = int 0 inline\n"
+    "    v3: sp_Node * = load lv_node in _lt0\n"
+    "    jump b1 with v2, v3\n"
+    "  b1:\n"
+    "    v0: sp_int = param in _lt1\n"
+    "    v1: sp_Node * = param in _lt2\n"
+    "    v4: sp_int = load lv_n inline\n"
+    "    v5: sp_bool = binop lt v0, v4 inline\n"
+    "    branch v5 b2 else b4\n"
+    "  b2:\n"
+    "    poll collects\n"
+    "    v6: sp_int = int 1 inline\n"
+    "    v7: sp_int = binop add v0, v6 in _lt3\n"
+    "    v8: sp_bool = is_nil v1 inline\n"
+    "    v9: sp_bool = unop not v8 inline\n"
+    "    branch v9 b3 else b5\n"
+    "  b3:\n"
+    "    v10: sp_String * = str \"a\\x0a\\x22\" inline\n"
+    "    v11: sp_Node * = call sp_make v1, v10 in _lt0 collects\n"
+    "    call sp_note v11\n"
+    "    jump b1 with v7, v11\n"
+    "  b4:\n"
+    "    v12: sp_float = int_to_float v0 inline\n"
+    "    v13: sp_float = float 0.5 inline\n"
+    "    v14: sp_float = binop mul v12, v13 inline\n"
+    "    store lv_half v14\n"
+    "    return v1\n"
+    "  b5:\n"
+    "    v15: sp_Node * = nil inline\n"
+    "    return v15\n");
+  lir_plan_free(plan);
+  lir_set_texts(fn);
+  lir_expect_c(t, "whole loop C", fn, lir_note_line,
+    " {\n"
+    "    SP_GC_SAVE();\n"
+    "    struct { sp_gc_frame_hdr h; void **p[1]; } _gcf;\n"
+    "    sp_float lv_half = SP_FLT(0.0);\n"
+    "    sp_Node * _lt0 = NULL;\n"
+    "    sp_int _lt1 = 0;\n"
+    "    sp_Node * _lt2;\n"
+    "    sp_int _lt3 = 0;\n"
+    "    _gcf.h = (sp_gc_frame_hdr){0, 1};\n"
+    "    _lt2 = NULL;\n"
+    "    _gcf.p[0] = SP_GC_ENTRY_PTR(_lt2);\n"
+    "    SP_GC_ROOT_FRAME(_gcf);\n"
+    "#1\n"
+    "    _lt0 = lv_node;\n"
+    "    _lt2 = _lt0;\n"
+    "    _lt1 = 0LL;\n"
+    "  _lb1:;\n"
+    "#2\n"
+    "    if (!((_lt1 < lv_n))) goto _lb4;\n"
+    "#2\n"
+    "    sp_poll();\n"
+    "#3\n"
+    "    _lt3 = sp_int_add(_lt1, 1LL);\n"
+    "#4\n"
+    "    if (!((!(_lt2 == NULL)))) goto _lb5;\n"
+    "#5\n"
+    "    _lt0 = sp_make(_lt2, (&_lit));\n"
+    "#6\n"
+    "    sp_note(_lt0);\n"
+    "    _lt2 = _lt0;\n"
+    "    _lt1 = _lt3;\n"
+    "    goto _lb1;\n"
+    "  _lb4:;\n"
+    "#7\n"
+    "    lv_half = (((sp_float)_lt1) * SP_FLT(0.5));\n"
+    "#8\n"
+    "    return _lt2;\n"
+    "  _lb5:;\n"
+    "#9\n"
+    "    return NULL;\n"
+    "}\n");
+  lir_func_free(fn);
+
+  /* 2. Parallel-copy swap ring with outside reader. */
+  fn = lir_func_new("swap");
+  lir_set_ret_type(fn, LIR_INT);
+  int again = lir_callee(fn, "sp_again", LIR_BOOL, (int[]){ LIR_INT }, 1, 1);
+  lir_block(fn, NULL, 0);
+  lir_block(fn, (int[]){ LIR_INT, LIR_INT, LIR_INT, LIR_INT }, 4);
+  lir_block(fn, NULL, 0);
+  lir_block(fn, NULL, 0);
+  int one = lir_const_int(fn, 0, 1, -1), two = lir_const_int(fn, 0, 2, -1);
+  int a = lir_block_param(fn, 1, 0), b = lir_block_param(fn, 1, 1);
+  int c = lir_block_param(fn, 1, 2), d = lir_block_param(fn, 1, 3);
+  lir_jump(fn, 0, 1, (int[]){ one, two, one, two }, 4);
+  lir_branch(fn, 1, lir_call(fn, 1, again, &c, 1, -1), 2, 3, -1);
+  lir_jump(fn, 2, 1, (int[]){ b, a, a, d }, 4);
+  lir_return(fn, 3, lir_binop(fn, 3, LIR_SUB, "sp_int_sub", a, d, -1), -1);
+  lir_simplify(fn);
+  lir_expect_c(t, "parallel edge copy swap", fn, NULL,
+    " {\n"
+    "    sp_int _lt0 = 0;\n"
+    "    sp_int _lt1 = 0;\n"
+    "    sp_int _lt2 = 0;\n"
+    "    sp_int _lt3 = 0;\n"
+    "    sp_bool _lt4 = false;\n"
+    "    sp_int _lt5 = 0;\n"
+    "    _lt0 = 1LL;\n"
+    "    _lt1 = 2LL;\n"
+    "    _lt2 = 1LL;\n"
+    "    _lt3 = 2LL;\n"
+    "  _lb1:;\n"
+    "    _lt4 = sp_again(_lt2);\n"
+    "    if (_lt4) {\n"
+    "    _lt2 = _lt0;\n"
+    "    { sp_int _lc = _lt0;\n"
+    "    _lt0 = _lt1;\n"
+    "    _lt1 = _lc; }\n"
+    "    goto _lb1;\n"
+    "    }\n"
+    "    _lt5 = sp_int_sub(_lt0, _lt3);\n"
+    "    return _lt5;\n"
+    "}\n");
+  lir_func_free(fn);
+
+  /* 3. Operator & constant spelling (LLONG_MIN/MAX, -0.0, Inf, NaN, div_at, sp_fmod). */
+  fn = lir_func_new("spelling");
+  int i = lir_local(fn, LIR_INT, "lv_i", 1), f = lir_local(fn, LIR_FLOAT, "lv_f", 1), bl = lir_local(fn, LIR_BOOL, "lv_b", 1);
+  static const long long ints[] = { -5, LLONG_MAX, LLONG_MIN };
+  static const double floats[] = { 0.0, -0.0, 0.1, 1e100, -3.0, INFINITY, -INFINITY, NAN };
+  static const char *const int_fns[] = { "sp_int_add", "sp_int_sub", "sp_int_mul", "sp_idiv", "sp_imod" };
+  lir_block(fn, NULL, 0);
+  for (int k = 0; k < 3; k++) lir_store(fn, 0, i, lir_const_int(fn, 0, ints[k], -1), -1);
+  for (int k = 0; k < 8; k++) lir_store(fn, 0, f, lir_const_float(fn, 0, floats[k], -1), -1);
+  for (int op = LIR_ADD; op <= LIR_MOD; op++) {
+    lir_store(fn, 0, i, lir_binop(fn, 0, (LirBinop)op, int_fns[op], lir_load(fn, 0, i, -1), lir_const_int(fn, 0, 3, -1), -1), -1);
+    lir_store(fn, 0, f, lir_binop(fn, 0, (LirBinop)op, op == LIR_MOD ? "sp_fmod" : NULL,
+                                  lir_load(fn, 0, f, -1), lir_const_float(fn, 0, 3, -1), -1), -1);
+  }
+  int x = lir_load(fn, 0, i, -1);
+  int divided = lir_binop(fn, 0, LIR_DIV, "sp_idiv", x, lir_load(fn, 0, i, -1), -1);
+  lir_set_text(fn, &fn->blocks[0].steps[fn->blocks[0].nsteps - 1], "&_site");
+  lir_store(fn, 0, i, lir_unop(fn, 0, LIR_NEG, "sp_int_neg", divided, -1), -1);
+  lir_store(fn, 0, f, lir_unop(fn, 0, LIR_NEG, NULL, lir_load(fn, 0, f, -1), -1), -1);
+  for (int op = LIR_EQ; op <= LIR_GE; op++)
+    lir_store(fn, 0, bl, lir_binop(fn, 0, (LirBinop)op, NULL, lir_load(fn, 0, i, -1), lir_const_int(fn, 0, 0, -1), -1), -1);
+  lir_store(fn, 0, bl, lir_binop(fn, 0, LIR_NE, NULL, lir_load(fn, 0, bl, -1), lir_const_bool(fn, 0, 0, -1), -1), -1);
+  lir_return_void(fn, 0, -1);
+  lir_expect_c(t, "operator and constant spelling", fn, NULL,
+    " {\n"
+    "    sp_int _lt0 = 0;\n"
+    "    sp_float _lt1 = SP_FLT(0.0);\n"
+    "    lv_i = (-5LL);\n"
+    "    lv_i = 9223372036854775807LL;\n"
+    "    lv_i = (-9223372036854775807LL - 1);\n"
+    "    lv_f = SP_FLT(0.0);\n"
+    "    lv_f = (-SP_FLT(0.0));\n"
+    "    lv_f = SP_FLT(0.1);\n"
+    "    lv_f = SP_FLT(1e+100);\n"
+    "    lv_f = (-SP_FLT(3.0));\n"
+    "    lv_f = SP_FLT_INFINITY;\n"
+    "    lv_f = (-SP_FLT_INFINITY);\n"
+    "    lv_f = ((sp_float)NAN);\n"
+    "    _lt0 = sp_int_add(lv_i, 3LL);\n"
+    "    lv_i = _lt0;\n"
+    "    lv_f = (lv_f + SP_FLT(3.0));\n"
+    "    _lt0 = sp_int_sub(lv_i, 3LL);\n"
+    "    lv_i = _lt0;\n"
+    "    lv_f = (lv_f - SP_FLT(3.0));\n"
+    "    _lt0 = sp_int_mul(lv_i, 3LL);\n"
+    "    lv_i = _lt0;\n"
+    "    lv_f = (lv_f * SP_FLT(3.0));\n"
+    "    _lt0 = sp_idiv(lv_i, 3LL);\n"
+    "    lv_i = _lt0;\n"
+    "    lv_f = (lv_f / SP_FLT(3.0));\n"
+    "    _lt0 = sp_imod(lv_i, 3LL);\n"
+    "    lv_i = _lt0;\n"
+    "    _lt1 = sp_fmod(lv_f, SP_FLT(3.0));\n"
+    "    lv_f = _lt1;\n"
+    "    _lt0 = sp_idiv_at(&_site, lv_i, lv_i);\n"
+    "    _lt0 = sp_int_neg(_lt0);\n"
+    "    lv_i = _lt0;\n"
+    "    lv_f = (-lv_f);\n"
+    "    lv_b = (lv_i == 0LL);\n"
+    "    lv_b = (lv_i != 0LL);\n"
+    "    lv_b = (lv_i < 0LL);\n"
+    "    lv_b = (lv_i <= 0LL);\n"
+    "    lv_b = (lv_i > 0LL);\n"
+    "    lv_b = (lv_i >= 0LL);\n"
+    "    lv_b = (lv_b != false);\n"
+    "    return;\n"
+    "}\n");
+  lir_func_free(fn);
+
+  /* 4. Ivar & gvar C emission + dump: old = @x; replace(self); @x = $g; $g = old; return old. */
+  fn = lir_new_method();
+  int self_loc = lir_local(fn, POINTER, "self", 1);
+  int iv_x = lir_ivar(fn, POINTER, POINTER, "iv_x");
+  int gv_g = lir_gvar(fn, POINTER, "gv_g", "gvdef_g");
+  int replace = lir_callee(fn, "sp_replace", LIR_VOID, (int[]){ POINTER }, 1, 0);
+  lir_block(fn, NULL, 0);
+  int old = lir_load_ivar(fn, 0, iv_x, lir_load(fn, 0, self_loc, -1), -1);
+  int s1 = lir_load(fn, 0, self_loc, -1);
+  lir_call(fn, 0, replace, &s1, 1, -1);
+  int g = lir_load_gvar(fn, 0, gv_g, -1);
+  lir_store_ivar(fn, 0, iv_x, lir_load(fn, 0, self_loc, -1), g, -1);
+  lir_store_gvar(fn, 0, gv_g, old, -1);
+  lir_return(fn, 0, old, -1);
+  lir_expect_c(t, "ivar and gvar C emission", fn, NULL,
+    " {\n"
+    "    SP_GC_SAVE();\n"
+    "    struct { sp_gc_frame_hdr h; void **p[2]; } _gcf;\n"
+    "    sp_Node * _lt0;\n"
+    "    sp_Node * _lt1 = NULL;\n"
+    "    _gcf.h = (sp_gc_frame_hdr){0, 2};\n"
+    "    _gcf.p[0] = SP_GC_ENTRY_PTR(self);\n"
+    "    _lt0 = NULL;\n"
+    "    _gcf.p[1] = SP_GC_ENTRY_PTR(_lt0);\n"
+    "    SP_GC_ROOT_FRAME(_gcf);\n"
+    "    _lt0 = self->iv_x;\n"
+    "    sp_replace(self);\n"
+    "    _lt1 = gv_g;\n"
+    "    self->iv_x = _lt1;\n"
+    "    gv_g = _lt0; gvdef_g = 1;\n"
+    "    return _lt0;\n"
+    "}\n");
+  lir_func_free(fn);
+
+  /* 5. Spurious text on LIR_STORE rejected in lir_print, plus nil/str ivar receivers. */
+  fn = lir_new_method();
+  int loc_x = lir_local(fn, LIR_INT, "lv_x", 0);
+  int iv_nil = lir_ivar(fn, POINTER, LIR_INT, "iv_k");
+  int iv_str = lir_ivar(fn, STRING, LIR_INT, "iv_s");
+  lir_block(fn, NULL, 0);
+  int nilv = lir_const_nil(fn, 0, POINTER, -1);
+  int strv = lir_const_str(fn, 0, STRING, "x", 1, -1);
+  lir_set_text(fn, &fn->blocks[0].steps[1], "&lit_s");
+  int r1 = lir_load_ivar(fn, 0, iv_nil, nilv, -1);
+  lir_store_ivar(fn, 0, iv_str, strv, r1, -1);
+  lir_store(fn, 0, loc_x, r1, -1);
+  lir_return(fn, 0, nilv, -1);
+  lir_expect_c(t, "nil and str ivar receivers", fn, NULL,
+    " {\n"
+    "    sp_int lv_x = 0;\n"
+    "    sp_int _lt0 = 0;\n"
+    "    _lt0 = ((sp_Node *)NULL)->iv_k;\n"
+    "    (&lit_s)->iv_s = _lt0;\n"
+    "    lv_x = _lt0;\n"
+    "    return NULL;\n"
+    "}\n");
+  plan = lir_plan(fn);
+  lir_set_text(fn, &fn->blocks[0].steps[4], "bad");
+  got = (Buf){ NULL, 0, 0 };
+  lir_expect(t, "spurious text on store in lir_print", lir_print(fn, plan, NULL, NULL, &got),
+             "a step that takes no text has one");
+  free(got.p);
+  lir_plan_free(plan);
+  lir_func_free(fn);
+}
 
 int main(void) {
   LirTally t = { 0, 0 };
@@ -807,6 +1111,7 @@ int main(void) {
   lir_test_two_entries(&t);
   lir_test_simplify(&t);
   lir_test_plan_and_roots(&t);
+  lir_test_print_and_dump(&t);
   printf("lir-unit-test: %d checks, %d failed\n", t.nchecks, t.nfailed);
   return t.nfailed ? 1 : 0;
 }

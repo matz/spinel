@@ -1393,6 +1393,7 @@ SP_NO_TEST_MK_GOALS := $(SP_NON_BUILD_GOALS) all deps regexp $(SPINEL) $(SPINEL_
     process-clock-test process-fork-fail-test thread-exit-status-test imemo-shadow-test imemo-shadow-corpus \
     runtime-gvar-check line-map-check unit-stability-test exceptions-abort-test incremental-test incremental-bench \
     doctor-test bisect-test reduce-test diff-test run-test \
+    build/lir-unit-test lir-unit-test \
     $(SPINEL_DEP_OBJS) build/csrc/re_lit_check.o
 ifneq ($(filter-out $(SP_NO_TEST_MK_GOALS),$(MAKECMDGOALS)),)
 include mk/test.mk

@@ -174,6 +174,22 @@ test-run: parse-errors-test
 parse-errors-test: $(SPINEL)
 	@tools/parse_errors_check.sh
 
+# Standalone compiler-free LIR core unit test: links ONLY lir.o, lir_plan.o,
+# lir_emit.o, sp_buf.o, sp_xalloc.o, and lir_unit_test.o (zero types.o,
+# builtin_ops.o, analyze*.o, or codegen*.o) to enforce the air-gap boundary.
+LIR_CORE_OBJS = build/csrc/lir.o build/csrc/lir_plan.o build/csrc/lir_emit.o build/csrc/sp_buf.o build/csrc/sp_xalloc.o
+LIR_STRICT_CFLAGS = $(CFLAGS) $(SPINEL_DEPFLAGS) -Isrc -Wall -Wextra -Wshadow -Wmissing-prototypes -Werror=return-type -Werror=implicit-function-declaration
+$(filter build/csrc/lir%.o,$(LIR_CORE_OBJS)): build/csrc/%.o: src/%.c src/lir.h src/sp_buf.h src/sp_xalloc.h | build/csrc
+	$(CC) $(LIR_STRICT_CFLAGS) -c $< -o $@
+build/csrc/lir.o build/csrc/lir_plan.o: src/lir_internal.h
+build/csrc/lir_unit_test.o: tools/lir_unit_test.c src/lir.h src/sp_buf.h src/sp_xalloc.h | build/csrc
+	$(CC) $(LIR_STRICT_CFLAGS) -c $< -o $@
+build/lir-unit-test: $(LIR_CORE_OBJS) build/csrc/lir_unit_test.o
+	$(CC) $(CFLAGS) $^ -lm -o $@
+.PHONY: lir-unit-test
+lir-unit-test: build/lir-unit-test
+	@tools/lir_unit_check.sh
+
 # The scope each local variable node, parameter and block-local is declared in
 # (its `decl`, from Prism's scope nesting): test/decl/NAME.decl, written by
 # tools/decl_check.sh --write. make test runs it.

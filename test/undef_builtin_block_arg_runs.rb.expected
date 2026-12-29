@@ -23,3 +23,9 @@ to_proc
 :each
 TypeError
 :each
+:each
+pick1
+to_proc
+pick2
+pick3
+[:each, :each, :each]

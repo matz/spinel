@@ -23,3 +23,8 @@ begin; [1].each(&tp); rescue NoMethodError => e; p e.name; end
 begin; [1].each(&Object.new); rescue TypeError => e; p e.class; end
 def fwd(a, &blk) = a.each(&blk)
 begin; fwd([1]) { }; rescue NoMethodError => e; p e.name; end
+class K; def self.to_proc = proc {}; end
+def mk = K
+begin; [1].each(&mk); rescue NoMethodError => e; p e.name; end
+def pick(k); puts "pick#{k}"; k == 1 ? TP.new : (k == 2 ? :to_s : proc {}); end
+p([1, 2, 3].map { |k| begin; [1].each(&pick(k)); rescue NoMethodError => e; e.name; end })

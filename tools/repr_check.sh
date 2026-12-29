@@ -31,8 +31,7 @@ OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-repr-check.XXXXXX")
 PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-repr-check-parts.XXXXXX")
 # one file per program: the parallel jobs' lines must not interleave. Each
 # program is compiled with and without the flag, and the two C files compared.
-{ ls test/*.rb benchmark/*.rb packages/*/test/*.rb 2>/dev/null
-  [ -f build/optcarrot-single.rb ] && echo build/optcarrot-single.rb; } |
+tools/corpus.sh |
   xargs -P "$JOBS" -I{} sh -c '
     k=$(printf %s "$1" | tr / _)
     "$2" -c --no-line-map --repr-check "$1" -o "$3/$k.on.c" 2>"$3/$k.err" >/dev/null

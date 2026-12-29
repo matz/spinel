@@ -7242,11 +7242,13 @@ static int lr_built_writer(const NodeTable *nt, int node) {
   size_t len = t ? nt_str_len(nt, parts[n - 1], "content") : 0;
   return len && t[len - 1] == '=';
 }
-/* ...may a class of the program descend from Module, whose instances are modules? The program reads the constant
-   elsewhere than as a call's receiver (`Module.new`) or a type test's argument */
+/* ...is cn a builtin class whose instances are modules, and that a program class may have as its superclass? */
+static int lr_module_class_name(const char *cn) { return is_module_const_name(cn) || (cn && sp_streq(cn, "Refinement")); }
+/* ...may a class of the program descend from Module or Refinement, whose instances are modules? The program reads the
+   constant elsewhere than as a call's receiver (`Module.new`) or a type test's argument */
 static int lr_body_module_subclassed(const NodeTable *nt, const int *par, int n) {
   for (int id = 0; id < n; id++) {
-    if (!nt_is_const_ref_kind(nt_kind(nt, id)) || !is_module_const_name(lr_leaf(nt, id))) continue;
+    if (!nt_is_const_ref_kind(nt_kind(nt, id)) || !lr_module_class_name(lr_leaf(nt, id))) continue;
     int p = par[id], q = p >= 0 && p < n && nt_kind(nt, p) == NK_ArgumentsNode ? par[p] : -1;
     if (p >= 0 && p < n && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id) continue;
     const char *tn = q >= 0 && q < n && nt_kind(nt, q) == NK_CallNode ? nt_str(nt, q, "name") : NULL;
@@ -7259,7 +7261,7 @@ static int lr_body_module_subclassed(const NodeTable *nt, const int *par, int n)
 /* ...is self at node an instance of a program class, whatever class of the program the walk has reached: in a def
    directly in a class's body, in no block (which may run with another self)? A computed send there runs no class
    method and binds no constant (const_set is Module's). In a reopening of Object, Kernel or BasicObject, or of
-   Module or Class, self may be a class; so where a class descends from Module (lr_body_module_subclassed). */
+   Module, Refinement or Class, self may be a module; so where a class descends from one (lr_body_module_subclassed). */
 static int lr_body_self_instance(const NodeTable *nt, const int *par, int n, int node) {
   int d = par[node];
   while (d >= 0 && d < n && nt_kind(nt, d) != NK_DefNode) {
@@ -7275,7 +7277,7 @@ static int lr_body_self_instance(const NodeTable *nt, const int *par, int n, int
     h = par[h];
   }
   const char *cn = h >= 0 && h < n && nt_kind(nt, h) == NK_ClassNode ? lr_leaf(nt, nt_ref(nt, h, "constant_path")) : NULL;
-  return cn && !is_object_root(cn) && !is_module_const_name(cn) && !is_class_const_name(cn);
+  return cn && !is_object_root(cn) && !lr_module_class_name(cn) && !is_class_const_name(cn);
 }
 static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *x) {
   const NodeTable *nt = c->nt;

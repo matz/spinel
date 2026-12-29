@@ -609,6 +609,10 @@ static inline CgSelfBind cg_self_bind(const char *self, const char *deref, int c
   g_cg.self.self = self; g_cg.self.self_deref = deref; g_cg.self.emitting_class_id = cls;
   return s;
 }
+/* The caller's side of the current block: its self, and the class of an instance_eval the block was written under */
+typedef struct { CgSelfBind self; int ie; } CgCallerBind;
+CgCallerBind cg_caller_bind(void);
+void cg_caller_unbind(CgCallerBind s);
 static inline void cg_self_unbind(CgSelfBind s) {
   g_cg.self.self = s.self; g_cg.self.self_deref = s.deref; g_cg.self.emitting_class_id = s.cls;
 }
@@ -4037,6 +4041,7 @@ void emit_block_invoke(Compiler *c, int site, Buf *b, int indent, int as_expr, T
 typedef struct BiRen {
   int cs_nren, bi_nren, cnt, parked, ie_exec;
   RenCopy k;
+  int caller;   /* a yield's block: its defaults run on the caller's self */
 } BiRen;
 void bi_block_side(BiRen *r);
 void bi_method_side(BiRen *r);

@@ -6492,11 +6492,11 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   int raw_blk = nt_ref(nt, id, "block");
   int hblk = resolve_forwarded_block(c, raw_blk);
   int fwd_self = (hblk >= 0 && hblk != raw_blk && hblk == g_cg.yield.block_id);
-  CgSelfBind sv_fwd = {0};
+  CgCallerBind sv_fwd = {0};
   RenHide fwd_bh;
   int fwd_hid = 0, sv_nren = g_ren.n;
   if (fwd_self) {
-    sv_fwd = cg_self_bind(g_cg.yield.self_fallback, g_cg.yield.self_deref_fallback, g_cg.yield.emitting_class_fallback);
+    sv_fwd = cg_caller_bind();
     if (g_cg.yield.block_nren < g_ren.n) { ren_hide(&fwd_bh, g_cg.yield.block_nren); fwd_hid = 1; }
   }
   const char *hp = block_param_name(c, hblk, 0);
@@ -6589,7 +6589,7 @@ static void emit_hash_default_function(Compiler *c, int id, Buf *b) {
   else buf_printf(b, "sp_PolyPolyHash_new_dproc(_sp_hash_dproc_%s, NULL)", dn);
   free(dp_self_at);
   if (fwd_hid) ren_unhide(&fwd_bh);
-  if (fwd_self) { cg_self_unbind(sv_fwd); g_ren.n = sv_nren; }
+  if (fwd_self) { cg_caller_unbind(sv_fwd); g_ren.n = sv_nren; }
 }
 
 static int emit_hash_new(Compiler *c, int id, int argc, const int *argv, Buf *b) {

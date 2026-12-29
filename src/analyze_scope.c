@@ -17992,6 +17992,19 @@ static int raise_class_operand(const NodeTable *nt, int id) {
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   return ac >= 1 && av ? av[0] : -1;
 }
+static int cm_eqq_is_nonclass_literal(NodeKind k) {
+  switch (k) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
+  case NK_SymbolNode: case NK_InterpolatedSymbolNode:
+  case NK_StringNode: case NK_InterpolatedStringNode:
+  case NK_RegularExpressionNode: case NK_InterpolatedRegularExpressionNode:
+  case NK_RangeNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
 /* Is the class method mi called anywhere, on one of the classes `from`, with
    a receiver that is neither a constant nor self, one that may hold a Class
    value known only at run time? By its name, an alias's, or a send's (or
@@ -18004,8 +18017,43 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
   signed char *memo = cm_names_memo(an);
   int found = 0;
   int is_exception = c->scopes[mi].name && sp_streq(c->scopes[mi].name, "exception");
+  int is_eqq = c->scopes[mi].name && cm_call_names(c, "===", mi, from, nfrom, an, memo);
   for (int id = 0; id < node_count && !found; id++) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+    NodeKind nk = nt_kind(nt, id);
+    if (is_eqq) {
+      if (nk == NK_CaseNode && nt_ref(nt, id, "predicate") >= 0) {
+        int nw = 0; const int *wv = nt_arr(nt, id, "conditions", &nw);
+        for (int w = 0; w < nw && !found; w++) {
+          if (nt_kind(nt, wv[w]) != NK_WhenNode) continue;
+          int cn = 0; const int *cv = nt_arr(nt, wv[w], "conditions", &cn);
+          for (int i = 0; i < cn; i++) {
+            int cond = nt_paren_single(nt, cv[i]);
+            NodeKind ck = cond >= 0 ? nt_kind(nt, cond) : NK_NONE;
+            if (cond >= 0 && !nt_is_const_ref_kind(ck) && !cm_eqq_is_nonclass_literal(ck)) {
+              found = 1;
+              break;
+            }
+          }
+        }
+        continue;
+      }
+      if (nk == NK_PinnedVariableNode) { found = 1; break; }
+      if (nk == NK_PinnedExpressionNode) {
+        int e = nt_ref(nt, id, "expression");
+        if (e >= 0 && nt_kind(nt, e) == NK_StatementsNode) {
+          int bn = 0; const int *bv = nt_arr(nt, e, "body", &bn);
+          e = bn == 1 ? bv[0] : -1;
+        }
+        e = e >= 0 ? nt_paren_single(nt, e) : -1;
+        NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
+        if (e < 0 || (!nt_is_const_ref_kind(ek) && !cm_eqq_is_nonclass_literal(ek))) {
+          found = 1;
+          break;
+        }
+        continue;
+      }
+    }
+    if (nk != NK_CallNode) continue;
     /* (`raise k` asks k.exception: an operand that is no constant and no
        message may hold any class) */
     if (is_exception) {
@@ -18145,6 +18193,129 @@ static int body_nest_builder(const NodeTable *nt, int u) {
   NodeKind k = nt_kind(nt, u);
   if (k != NK_ConstantWriteNode && k != NK_LocalVariableWriteNode && k != NK_ConstantPathWriteNode) return 0;
   return class_def_body(nt, u) >= 0;
+}
+
+typedef struct { int node, ci; } CmethodEqqSite;
+
+static void cm_eqq_push(CmethodEqqSite **arr, int *n, int *cap, int node, int ci) {
+  if (ci < 0) return;
+  if (*n == *cap) {
+    *cap = *cap ? *cap * 2 : 16;
+    *arr = sp_xrealloc(*arr, (size_t)(*cap) * sizeof **arr);
+  }
+  (*arr)[(*n)++] = (CmethodEqqSite){ node, ci };
+}
+
+static void cm_eqq_walk_pat(Compiler *c, int node, CmethodEqqSite **arr, int *n, int *cap) {
+  const NodeTable *nt = c->nt;
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_const_ref_kind(k)) {
+    cm_eqq_push(arr, n, cap, node, const_node_class_index(c, node));
+    return;
+  }
+  switch (k) {
+  case NK_ParenthesesNode: {
+    int one = nt_paren_single(nt, node);
+    if (one >= 0 && one != node) cm_eqq_walk_pat(c, one, arr, n, cap);
+    return;
+  }
+  case NK_IfNode: case NK_UnlessNode:
+    cm_eqq_walk_pat(c, nt_ref(nt, node, "statements"), arr, n, cap);
+    return;
+  case NK_StatementsNode: {
+    int bn = 0; const int *bv = nt_arr(nt, node, "body", &bn);
+    if (bn == 1) cm_eqq_walk_pat(c, bv[0], arr, n, cap);
+    return;
+  }
+  case NK_CapturePatternNode:
+    cm_eqq_walk_pat(c, nt_ref(nt, node, "value"), arr, n, cap);
+    return;
+  case NK_AlternationPatternNode:
+    cm_eqq_walk_pat(c, nt_ref(nt, node, "left"), arr, n, cap);
+    cm_eqq_walk_pat(c, nt_ref(nt, node, "right"), arr, n, cap);
+    return;
+  case NK_PinnedExpressionNode:
+    cm_eqq_walk_pat(c, nt_ref(nt, node, "expression"), arr, n, cap);
+    return;
+  case NK_ArrayPatternNode:
+  case NK_FindPatternNode: {
+    cm_eqq_walk_pat(c, nt_ref(nt, node, "constant"), arr, n, cap);
+    int rn = 0; const int *rv = nt_arr(nt, node, "requireds", &rn);
+    for (int i = 0; i < rn; i++) cm_eqq_walk_pat(c, rv[i], arr, n, cap);
+    if (k == NK_ArrayPatternNode) {
+      int pn = 0; const int *pv = nt_arr(nt, node, "posts", &pn);
+      for (int i = 0; i < pn; i++) cm_eqq_walk_pat(c, pv[i], arr, n, cap);
+    }
+    return;
+  }
+  case NK_HashPatternNode: {
+    cm_eqq_walk_pat(c, nt_ref(nt, node, "constant"), arr, n, cap);
+    int en = 0; const int *ev = nt_arr(nt, node, "elements", &en);
+    for (int i = 0; i < en; i++)
+      if (nt_kind(nt, ev[i]) == NK_AssocNode) cm_eqq_walk_pat(c, nt_ref(nt, ev[i], "value"), arr, n, cap);
+    return;
+  }
+  default:
+    return;
+  }
+}
+
+static CmethodEqqSite *cm_collect_eqq_sites(Compiler *c, int node_count, int *out_n) {
+  const NodeTable *nt = c->nt;
+  CmethodEqqSite *arr = NULL;
+  int n = 0, cap = 0;
+  NT_FOREACH_KIND(nt, NK_WhenNode, id) {
+    if (id >= node_count) break;
+    int cn = 0; const int *cv = nt_arr(nt, id, "conditions", &cn);
+    for (int i = 0; i < cn; i++) {
+      int cond = nt_paren_single(nt, cv[i]);
+      if (cond >= 0 && nt_is_const_ref_kind(nt_kind(nt, cond)))
+        cm_eqq_push(&arr, &n, &cap, cond, const_node_class_index(c, cond));
+    }
+  }
+  static const NodeKind pm_kinds[] = { NK_InNode, NK_MatchPredicateNode, NK_MatchRequiredNode };
+  for (int k = 0; k < 3; k++)
+    NT_FOREACH_KIND(nt, pm_kinds[k], id) {
+      if (id >= node_count) break;
+      cm_eqq_walk_pat(c, nt_ref(nt, id, "pattern"), &arr, &n, &cap);
+    }
+  *out_n = n;
+  return arr;
+}
+
+static void specialize_cmethod_at(Compiler *c, int id, int ci, const char *mname, int snap) {
+  if (sp_streq(mname, "new")) return;
+  if (call_target(c, id, ci, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) return;  /* defined on ci */
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, ci, mname, CT_CMETHOD, &ml), def_cls = ml.def_class, ext = -1;
+  /* (a copy an extend of ci makes, which the ask of ci's own above found the call ahead of: the method ci
+     inherits answers the call, as the parent's ask at the call tells) */
+  if (mi >= 0 && def_cls == ci && c->scopes[mi].is_extend_copy && !c->scopes[mi].mixin_guarded &&
+      c->classes[ci].parent >= 0) {
+    ext = mi;
+    ml = (MethodLookup){ .def_class = -1 };
+    mi = call_target(c, id, c->classes[ci].parent, mname, CT_CMETHOD, &ml); def_cls = ml.def_class;
+  }
+  if (mi < 0 || def_cls == ci) return;                   /* not inherited */
+  /* The nearest inherited copy may itself be a fresh specialization built
+     this pass for an INTERMEDIATE subclass (index >= snap); specializing
+     from it would re-attribute that intermediate's storage. Remap to the
+     ORIGINAL (same def_node, index < snap) so ci binds its own civ_. */
+  if (mi >= snap) {
+    int orig = -1;
+    for (int o = 1; o < snap; o++)
+      if (c->scopes[o].def_node == c->scopes[mi].def_node && c->scopes[o].is_cmethod) { orig = o; break; }
+    if (orig < 0) return;
+    mi = orig; def_cls = c->scopes[orig].class_id;
+    if (def_cls == ci) return;
+  }
+  int has_new = 0;
+  if (!cmethod_needs_specialization(c, mi, ci, def_cls, &has_new)) return;
+  /* Clone mi for ci and, transitively, the inherited intermediates it reaches
+     (#1451). nscopes growth below stands in for the old did_clone flag. */
+  if (ext >= 0) cmethod_copy_behind_extend(c, mi, def_cls, ci, c->scopes[ext].name);
+  else specialize_cmethod_for(c, mi, NULL, def_cls, ci, 0, -1);
 }
 
 void specialize_inherited_cls_new(Compiler *c) {
@@ -18288,40 +18459,18 @@ void specialize_inherited_cls_new(Compiler *c) {
       if (ci < 0) continue;
     }
     int it = 0;
-    for (const char *mname; (mname = raise_ci >= 0 ? (it++ ? NULL : "exception") : cm_call_next_name(c, id, ci, &it, 0)); ) {
-      if (sp_streq(mname, "new")) continue;
-      if (call_target(c, id, ci, mname, CT_OWN | CT_CMETHOD, NULL) >= 0) continue;  /* defined on ci */
-      MethodLookup ml = { .def_class = -1 };
-      int mi = call_target(c, id, ci, mname, CT_CMETHOD, &ml), def_cls = ml.def_class, ext = -1;
-      /* (a copy an extend of ci makes, which the ask of ci's own above found the call ahead of: the method ci
-         inherits answers the call, as the parent's ask at the call tells) */
-      if (mi >= 0 && def_cls == ci && c->scopes[mi].is_extend_copy && !c->scopes[mi].mixin_guarded &&
-          c->classes[ci].parent >= 0) {
-        ext = mi;
-        ml = (MethodLookup){ .def_class = -1 };
-        mi = call_target(c, id, c->classes[ci].parent, mname, CT_CMETHOD, &ml); def_cls = ml.def_class;
-      }
-      if (mi < 0 || def_cls == ci) continue;                   /* not inherited */
-      /* The nearest inherited copy may itself be a fresh specialization built
-         this pass for an INTERMEDIATE subclass (index >= snap); specializing
-         from it would re-attribute that intermediate's storage. Remap to the
-         ORIGINAL (same def_node, index < snap) so ci binds its own civ_. */
-      if (mi >= snap) {
-        int orig = -1;
-        for (int o = 1; o < snap; o++)
-          if (c->scopes[o].def_node == c->scopes[mi].def_node && c->scopes[o].is_cmethod) { orig = o; break; }
-        if (orig < 0) continue;
-        mi = orig; def_cls = c->scopes[orig].class_id;
-        if (def_cls == ci) continue;
-      }
-      int has_new = 0;
-      if (!cmethod_needs_specialization(c, mi, ci, def_cls, &has_new)) continue;
-      /* Clone mi for ci and, transitively, the inherited intermediates it reaches
-         (#1451). nscopes growth below stands in for the old did_clone flag. */
-      if (ext >= 0) cmethod_copy_behind_extend(c, mi, def_cls, ci, c->scopes[ext].name);
-      else specialize_cmethod_for(c, mi, NULL, def_cls, ci, 0, -1);
-    }
+    for (const char *mname; (mname = raise_ci >= 0 ? (it++ ? NULL : "exception") : cm_call_next_name(c, id, ci, &it, 0)); )
+      specialize_cmethod_at(c, id, ci, mname, snap);
   }
+  /* Implicit `K.===` from `case/when K`, `case/in K`, `x in K`, and `x => K`. */
+  int has_eqq = 0, neqq = 0;
+  for (int j = 0; j < an.n && !has_eqq; j++)
+    if (sp_streq(an.nm[j], "===")) has_eqq = 1;
+  for (int mi = 1; mi < snap && !has_eqq; mi++)
+    if (c->scopes[mi].is_cmethod && c->scopes[mi].name && sp_streq(c->scopes[mi].name, "===")) has_eqq = 1;
+  CmethodEqqSite *eqq_sites = has_eqq ? cm_collect_eqq_sites(c, node_count, &neqq) : NULL;
+  for (int i = 0; i < neqq; i++)
+    specialize_cmethod_at(c, eqq_sites[i].node, eqq_sites[i].ci, "===", snap);
   /* A Class value the analysis cannot pin (`CONTAINERS.fetch(ext).open`)
      runs an inherited class method on whichever class it holds, so its bare
      `new` must construct that class. Each class escaping as a value gets its
@@ -18543,6 +18692,13 @@ void specialize_inherited_cls_new(Compiler *c) {
         int rci = ro >= 0 && nt_is_const_ref_kind(nt_kind(nt, ro)) ? const_node_class_index(c, ro) : -1;
         if (rci >= 0 && call_target(c, id, rci, "exception", CT_CMETHOD, NULL) == s) called_direct = 1;
       }
+    /* ... or if `===` on this class resolves to this source (emitted into
+       sp_cmeth_eqq_dispatch), or a `when K` or pattern `K` resolves `===` here */
+    if (!called_direct && cm_call_names(c, "===", s, &src->class_id, 1, &an, cmemo)) {
+      if (call_target(c, -1, src->class_id, "===", CT_CMETHOD, NULL) == s) called_direct = 1;
+      for (int i = 0; i < neqq && !called_direct; i++)
+        if (call_target(c, eqq_sites[i].node, eqq_sites[i].ci, "===", CT_CMETHOD, NULL) == s) called_direct = 1;
+    }
     /* ... or if the defining class itself escapes as a value a dynamic
        receiver's call can reach */
     if (!called_direct && class_value_escapes(c, src->class_id) &&
@@ -18556,6 +18712,7 @@ void specialize_inherited_cls_new(Compiler *c) {
     if (!called_direct) src->is_transplanted_source = 1;
   }
   free(ccall); free(ccrc); free(ccres); free(ccnm);
+  free(eqq_sites);
   free(body_cls);
   free(body_nest);
   free(an.nm);

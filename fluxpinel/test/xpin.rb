@@ -604,6 +604,9 @@ def section_compile_places(checks, root, _prefix, _sources)
              File.read(File.join(dir, odd)) == text &&
              Dir.children(File.join(dir, "bin")).sort == (before + [File.basename(binary)]).sort,
              Dir.children(File.join(dir, "bin")).sort.inspect]
+  code = "Thread.new { Fiber.new { Thread.current.kill }.resume; :later }.value.nil?"
+  out, err, st = run(File.join(dir, binary), code, dir: dir)
+  checks << ["compile: a thread ends inside a fiber", st.success? && out == "true\n" && err.empty?, out + err]
   out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
   checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
 end

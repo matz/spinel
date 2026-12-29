@@ -40170,35 +40170,39 @@ static int *method_body_eval_defs(Compiler *c, int *n) {
   return out;
 }
 static int sg_own_receiver(Compiler *c, int rv);
-/* Does the program ask what stands behind a class's method of this name: a super in another def of the name, or an
-   object's own def of it (`def o.first`), which the class's method answers for until that def has run? */
-static int name_asked_behind(Compiler *c, const char *name) {
+/* The names the program asks what stands behind: a super in a def of the name, or an object's own def of it
+   (`def o.first`), which the class's method answers for until that def has run. */
+static void names_asked_behind(Compiler *c, SpStrSet *out) {
   const NodeTable *nt = c->nt;
   for (int d = comp_kind_first(c, NK_DefNode); d >= 0; d = comp_kind_next(c, d)) {
-    if (!sp_streq(nt_str(nt, d, "name"), name) || ext_def_in_builtins(nt, d)) continue;
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || (!builtin_owns_instance_method("Enumerable", dn) && !builtin_owns_instance_method("Comparable", dn)) ||
+        sp_strset_has(out, dn) || ext_def_in_builtins(nt, d)) continue;
     if (sg_own_receiver(c, nt_ref(nt, d, "receiver")) || nt_subtree_has_kind(nt, d, NK_SuperNode) ||
-        nt_subtree_has_kind(nt, d, NK_ForwardingSuperNode)) return 1;
+        nt_subtree_has_kind(nt, d, NK_ForwardingSuperNode)) sp_strset_add_ref(out, dn, 16);
   }
-  return 0;
 }
 /* The defs a later opening of a class makes over its builtin mixin's method, where the program asks what stood behind
    them: pairs of the def and the opening's constant, onto the n of ev */
 static int *later_opening_defs(Compiler *c, int *ev, int *n) {
   const NodeTable *nt = c->nt;
-  for (int k = comp_kind_first(c, NK_ClassNode); k >= 0; k = comp_kind_next(c, k)) {
-    int body = nt_ref(nt, k, "body"), cp = nt_ref(nt, k, "constant_path"), bn = 0, again = 0;
+  SpStrSet asked = { 0 }, open = { 0 };
+  names_asked_behind(c, &asked);
+  for (int k = asked.n ? comp_kind_first(c, NK_ClassNode) : -1; k >= 0; k = comp_kind_next(c, k)) {
+    int body = nt_ref(nt, k, "body"), cp = nt_ref(nt, k, "constant_path"), bn = 0;
+    const char *cn = nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    if (!cn) continue;
+    if (!sp_strset_has(&open, cn)) { sp_strset_add_ref(&open, cn, 16); continue; }
     const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-    if (!bn || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
-    for (int f = comp_kind_first(c, NK_ClassNode); f >= 0 && f != k && !again; f = comp_kind_next(c, f))
-      again = sp_streq(nt_str(nt, nt_ref(nt, f, "constant_path"), "name"), nt_str(nt, cp, "name"));
-    for (int i = 0; again && i < bn; i++) {
+    for (int i = 0; i < bn; i++) {
       const char *dn = nt_kind(nt, bs[i]) == NK_DefNode && nt_ref(nt, bs[i], "receiver") < 0 ? nt_str(nt, bs[i], "name") : NULL;
-      if (!dn || (!builtin_owns_instance_method("Enumerable", dn) && !builtin_owns_instance_method("Comparable", dn)) ||
-          !name_asked_behind(c, dn)) continue;
+      if (!dn || !sp_strset_has(&asked, dn)) continue;
       ev = sp_xrealloc(ev, sizeof(int) * (size_t)(*n + 2));
       ev[(*n)++] = bs[i]; ev[(*n)++] = cp;
     }
   }
+  sp_strset_free_refs(&asked);
+  sp_strset_free_refs(&open);
   return ev;
 }
 int desugar_mixin_stand_ins(Compiler *c) {

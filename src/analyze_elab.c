@@ -39320,6 +39320,9 @@ static int lr_inherited_stands(Compiler *c, const LrHist *h, int owner) {
   int np;
   const int *par = elab_node_parents(c, &np);
   int first = c->classes[owner].def_node;
+  /* (a class written inside that body reads it before the body's later words ran) */
+  for (int a = c->classes[h->a].def_node; a >= 0 && a < np; a = par[a])
+    if (a != c->classes[h->a].def_node && a == first) return 0;
   for (int i = 0; i < o->n; i++) {
     const LrDef *v = &o->v[i];
     if (v->unplaced || v->body || v->may || v->node < 0 || v->node >= np) return 0;
@@ -39390,7 +39393,8 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     /* (and the call the word itself, not a method of the class's own by that name) */
     const char *word = vis_word_call(c->nt, w, &skip);
     LoadPoint at = elab_point_of(c, lr_word_placed_node(c, w));
-    if (!word || lr_word_overridden(c, h->a, word, at, NULL, NULL) != ELAB_NO ||
+    /* (the method runs after the body ends, so one defined further down answers it too) */
+    if (!word || comp_cmethod_in_chain(c, h->a, word, NULL) >= 0 || lr_word_overridden(c, h->a, word, at, NULL, NULL) != ELAB_NO ||
         (skip && lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), at, NULL, NULL) != ELAB_NO)) return;
   }
   h->forward_owner = owner;

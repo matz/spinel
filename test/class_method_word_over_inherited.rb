@@ -47,3 +47,34 @@ class Root; public :c; end
 p Leaf.new.c
 Leaf.open!
 p Leaf.new.c
+
+# A class written inside its superclass's body reads the method as it stands
+# there, before a later word of that body.
+class Outer
+  def b = 8
+  class Inner < Outer
+    def self.shut! = private(:b)
+  end
+  private :b
+end
+inner = Outer::Inner.new
+p inner.respond_to?(:b)
+Outer::Inner.shut!
+p inner.respond_to?(:b)
+
+# A `def self.public` further down answers the word the method runs.
+class Base
+  private def z = 26
+end
+class Quiet < Base
+  def self.open! = public(:z)
+  def self.public(*names) = nil
+end
+quiet = Quiet.new
+Quiet.open!
+p quiet.respond_to?(:z)
+begin
+  p quiet.z
+rescue NoMethodError => e
+  p e.class
+end

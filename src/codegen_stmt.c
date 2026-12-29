@@ -8769,13 +8769,21 @@ static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int
     int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
     for (int k = 0; k < wc; k++) {
       if (subtree_allocates(c, conds[k])) return 1;
+      /* A boxed or exception subject is compared with the operand's box,
+         which can be a new copy (repr_box_allocates). A numeric Range is
+         asked unboxed, a splat has its own test below, and a frozen
+         literal's box is its static handle. */
+      Repr cr = repr_of(c, conds[k]);
+      TyKind ct = cr.as_ty;
+      if ((pt == TY_POLY || pt == TY_EXCEPTION) && repr_box_allocates(c, cr) &&
+          ct != TY_RANGE && ct != TY_FLOAT_RANGE &&
+          nt_kind(nt, conds[k]) != NK_SplatNode && !repr_frozen_literal(c, conds[k])) return 1;
       /* A boxed, Method or Proc operand is called with the subject. The call
          can run any code (emit_when_boxed_test); so is an object one that
          takes the boxed test (when_obj_arm_dispatches), whose #=== may drop
          its parameter before it collects */
-      if (repr_of(c, conds[k]).kind == RK_BOXED || repr_of(c, conds[k]).as_ty == TY_METHOD ||
-          repr_of(c, conds[k]).as_ty == TY_PROC || when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
-          (repr_of(c, conds[k]).as_ty == TY_MATCHDATA && cplan_matchdata_target(c, conds[k], "===") >= 0) ||
+      if (cr.kind == RK_BOXED || ct == TY_METHOD || ct == TY_PROC || when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
+          (ct == TY_MATCHDATA && cplan_matchdata_target(c, conds[k], "===") >= 0) ||
           (repr_as_ty(c, conds[k]) == TY_EXCEPTION && exc_own_eq_name(c, "==="))) return 1;   /* (an exception's own === or == too) */
       /* `when *x` of anything but a typed Array boxes x and spreads it at
          run time (sp_case_splat_match), which allocates */
@@ -9525,15 +9533,26 @@ static void emit_case_obj_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
         emit_expr(c, cond, b);
         buf_printf(b, ", %s)", sref2);
       }
-      else if (cr.kind != RK_BOXED &&
-               ((pt == TY_RATIONAL && ty_is_int_or_float(ct)) ||
-                (ct == TY_RATIONAL && ty_is_int_or_float(pt)) ||
-                (ct == TY_COMPLEX && pt == TY_BIGINT))) {
-        buf_puts(b, "sp_poly_eq(");
-        emit_boxed(c, cond, b);
-        buf_puts(b, ", ");
-        emit_boxed_text(c, pt, sref2, b);
-        buf_puts(b, ")");
+      /* A box that is a new copy (repr_box_allocates; a frozen literal's is
+         its static handle) allocates. As two arguments of one call, the
+         first box was collected while the second was made: both are rooted
+         here, the subject's first, as the case may leave its temporary
+         unrooted. */
+      else if ((cr.kind != RK_BOXED &&
+                ((pt == TY_RATIONAL && ty_is_int_or_float(ct)) ||
+                 (ct == TY_RATIONAL && ty_is_int_or_float(pt)) ||
+                 (ct == TY_COMPLEX && pt == TY_BIGINT))) ||
+               ((ty_is_object(pt) || ty_is_object(ct)) &&
+                ((repr_box_allocates(c, cr) && !repr_frozen_literal(c, cond)) ||
+                 repr_box_allocates(c, repr_rendered(c, pt, 0))))) {
+        int ts = ++g_tmp, tc = ++g_tmp;
+        Buf sb = {0};
+        emit_boxed_text(c, pt, sref2, &sb);
+        buf_puts(b, "({ ");
+        emit_root_rbval(b, ts, sb.p, " ");
+        emit_root_boxed_node(c, cond, tc, " ", b);
+        buf_printf(b, "%s(_t%d, _t%d); })", comp_ty_is_rangesub(c, ct) ? "sp_poly_case_eq" : "sp_poly_eq", tc, ts);
+        free(sb.p);
       }
       else if (ty_is_object(ct) && emit_when_str_sub(c, cond, t, pt, b)) { }
       else if (ty_is_object(pt) || ty_is_object(ct)) {

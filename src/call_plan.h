@@ -1473,6 +1473,14 @@ int cplan_init_poly_entry(Compiler *c, int ci);
    is opened at no statement the call may run at (its window): no run
    takes that arm, which keeps the constructor's own */
 int cplan_new_arm_initialize(Compiler *c, int id, int ci);
+/* The classes that hold an initialize which yields, a version entry's among
+   them, into out[0..cap): how many, or -1 where the list would not bound the
+   classes whose arm may run one (more than cap, a module's, or an alias
+   named initialize, whose body has another name). cplan_new_arm_initialize
+   answers one that yields, at any call, only for a class listed and those
+   below it. Read off the methods as they are when asked, so a def, include
+   or reopening made since the last ask is in it */
+int cplan_yielding_initializers(Compiler *c, int *out, int cap);
 /* Is class ci one a `new` on a boxed Class value recv dispatches over: a
    class of the program's own (not a reopened builtin, not a class bound to
    C) that recv's class fact does not rule out? The boxed dispatch builds its
@@ -2343,6 +2351,11 @@ typedef struct PolyPlan_s {
   int n;
   PolyArm *arm;
 } PolyPlan;
+
+/* Does the program open again, with the name, the builtin class whose own loop a poly dispatch called with a block
+   runs ahead of its switch (Array's each_index, Integer's times, String's each_char and its like)? The switch has the
+   arm of its method then, and that loop is left out. */
+int cplan_iter_arm_reopened(Compiler *c, int id, const char *name);
 
 /* The user-class arms of a call on a poly receiver, with or without
    arguments, the Object reopening's default arm, and how the receiver is
@@ -4250,6 +4263,14 @@ typedef void (*CplanCandFn)(void *ud, const char *name, int vis);
 void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud);
 /* Does class cls give method nm, which it inherits, a visibility word and no definition of its own? */
 int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
+/* Do version cells tell whether class cls's own method list at call id holds name, which a visibility word of cls
+   names over a method it does not define? 1 with the cells in *out, of the visibilities mask counts. */
+/* Does a visibility word of cls name a method cls does not define itself, inherited or a module's? */
+int cplan_word_on_unowned(Compiler *c, int cls, const char *nm);
+/* Each name a visibility word of cls gives. */
+void cplan_word_names_each(Compiler *c, int cls, void (*fn)(void *ud, const char *nm), void *ud);
+/* ...and do cells tell? */
+int cplan_own_word_cells(Compiler *c, int id, int cls, const char *name, int mask, CplanCells *out);
 /* The visibility words on inherited methods that a query on self at id, in a class method of ci, may run before: for
    each class the query may run on, the name and whether the superclass's method answers mask. The caller's to free. */
 typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
@@ -4723,6 +4744,9 @@ int prog_has_hash_default_block(Compiler *c);
 /* Is Kernel's function uname one a super reaches by its bare call: not one that reads its caller's frame, which the
    method's is not, nor one an emitter of its own iterates but loop and catch, which take the method's block */
 int kernel_fn_super_path(const char *uname);
+/* Is name a method of Exception's own, not its text (message, to_s) nor ==, that a call on self with ar arguments (-1: any
+   count) answers on an instance of a program's exception class? */
+int exc_own_method_name(const char *name, int ar);
 
 /* Shared wrapper depth bound and synthetic `$__spinel_ver_* = <int>` write
    predicate for guarded method-body mixin/extend tail checks across call_plan

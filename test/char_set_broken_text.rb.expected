@@ -1,0 +1,103 @@
+-- cut
+count: ArgumentError: invalid byte sequence in UTF-8
+count two: ArgumentError: invalid byte sequence in UTF-8
+delete: ArgumentError: invalid byte sequence in UTF-8
+delete none: ArgumentError: invalid byte sequence in UTF-8
+delete two: ArgumentError: invalid byte sequence in UTF-8
+squeeze: ArgumentError: invalid byte sequence in UTF-8
+squeeze set: ArgumentError: invalid byte sequence in UTF-8
+tr: ArgumentError: invalid byte sequence in UTF-8
+tr none: ArgumentError: invalid byte sequence in UTF-8
+tr to nothing: ArgumentError: invalid byte sequence in UTF-8
+tr_s: ArgumentError: invalid byte sequence in UTF-8
+delete!: ArgumentError: invalid byte sequence in UTF-8
+squeeze!: ArgumentError: invalid byte sequence in UTF-8
+tr!: ArgumentError: invalid byte sequence in UTF-8
+tr_s!: ArgumentError: invalid byte sequence in UTF-8
+-- inside
+count: ArgumentError: invalid byte sequence in UTF-8
+count two: ArgumentError: invalid byte sequence in UTF-8
+delete: ArgumentError: invalid byte sequence in UTF-8
+delete none: ArgumentError: invalid byte sequence in UTF-8
+delete two: ArgumentError: invalid byte sequence in UTF-8
+squeeze: ArgumentError: invalid byte sequence in UTF-8
+squeeze set: ArgumentError: invalid byte sequence in UTF-8
+tr: ArgumentError: invalid byte sequence in UTF-8
+tr none: ArgumentError: invalid byte sequence in UTF-8
+tr to nothing: ArgumentError: invalid byte sequence in UTF-8
+tr_s: ArgumentError: invalid byte sequence in UTF-8
+delete!: ArgumentError: invalid byte sequence in UTF-8
+squeeze!: ArgumentError: invalid byte sequence in UTF-8
+tr!: ArgumentError: invalid byte sequence in UTF-8
+tr_s!: ArgumentError: invalid byte sequence in UTF-8
+-- valid
+count: 2
+count two: 2
+delete: "あ"
+delete none: "aaあ"
+delete two: "あ"
+squeeze: "aあ"
+squeeze set: "aあ"
+tr: "bbあ"
+tr none: "aaあ"
+tr to nothing: "あ"
+tr_s: "bあ"
+delete!: "あ"
+squeeze!: "aあ"
+tr!: "bbあ"
+tr_s!: "bあ"
+-- empty
+count: 0
+count two: 0
+delete: ""
+delete none: ""
+delete two: ""
+squeeze: ""
+squeeze set: ""
+tr: ""
+tr none: ""
+tr to nothing: ""
+tr_s: ""
+delete!: nil
+squeeze!: nil
+tr!: nil
+tr_s!: nil
+-- binary
+count: 2
+count two: 2
+delete: "\xE3"
+delete none: "aa\xE3"
+delete two: "\xE3"
+squeeze: "a\xE3"
+squeeze set: "a\xE3"
+tr: "bb\xE3"
+tr none: "aa\xE3"
+tr to nothing: "\xE3"
+tr_s: "b\xE3"
+delete!: "\xE3"
+squeeze!: "a\xE3"
+tr!: "bb\xE3"
+tr_s!: "b\xE3"
+-- a broken set on "aaあ"
+count: ArgumentError: invalid byte sequence in UTF-8
+delete: ArgumentError: invalid byte sequence in UTF-8
+squeeze: ArgumentError: invalid byte sequence in UTF-8
+tr from: ArgumentError: invalid byte sequence in UTF-8
+tr to: ArgumentError: invalid byte sequence in UTF-8
+tr_s to: ArgumentError: invalid byte sequence in UTF-8
+-- a broken set on ""
+count: ArgumentError: invalid byte sequence in UTF-8
+delete: ""
+squeeze: ArgumentError: invalid byte sequence in UTF-8
+tr from: ""
+tr to: ""
+tr_s to: ""
+boxed count: ArgumentError: invalid byte sequence in UTF-8
+boxed delete: ArgumentError: invalid byte sequence in UTF-8
+boxed count: 0
+boxed delete: nil
+"invalid byte sequence in UTF-8"
+4
+"cc"
+"invalid range \"c-a\" in string transliteration"
+"no implicit conversion of Integer into String"

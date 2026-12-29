@@ -1829,6 +1829,12 @@ typedef struct {
      text it evaluates -- as an_note_written_names reads the tree; a module
      mixed in and a file loaded are not counted (elab_runs_unseen) */
   int names_by_value;
+  /* the constant reads the program writes, where it has a const_set of a computed name (rtconst_note_reads); a read's
+     body is its innermost class or module header, whose own is rtc_up[]. parent is the node a path reads it through,
+     -1 for `::X`, -2 for a bare name, -3 where the class is not known, -4 for a bare name in a `class << x` body */
+  struct RtConstRead { char *name; int parent, body; } *rtc_reads;
+  int n_rtc_reads, rtc_cap, *rtc_up, rtc_nup;
+  int rtc_own_def;         /* the program defines a const_set of its own */
   /* the program writes a definition hook's name (is_definition_hook_name)
      as a def's, a Symbol's or a String's, as an_note_written_names reads
      the tree */

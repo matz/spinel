@@ -1,0 +1,82 @@
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+"AB"
+"AB"
+"AB"
+"cd"
+"cd"
+"cd"
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+"AB"
+"AB"
+"AB"
+"cd"
+"cd"
+"cd"
+0
+0
+0
+0
+NameError
+undefined local variable or method 'length' for an instance of Gone
+NoMethodError
+undefined method 'length' for an instance of Gone
+NameError
+undefined local variable or method 'length' for an instance of GoneBelow
+NoMethodError
+undefined method 'length' for an instance of GoneBelow
+0
+NoMethodError
+undefined method 'length' for an instance of Gone
+"AB"
+"AB"
+"AB"
+"cd"
+"cd"
+"cd"
+0
+0
+0
+0
+NameError
+undefined local variable or method 'length' for an instance of Gone
+NoMethodError
+undefined method 'length' for an instance of Gone
+NameError
+undefined local variable or method 'length' for an instance of GoneBelow
+NoMethodError
+undefined method 'length' for an instance of GoneBelow
+0
+NoMethodError
+undefined method 'length' for an instance of Gone
+NameError
+undefined local variable or method 'upcase' for an instance of Text
+NoMethodError
+undefined method 'upcase' for an instance of Text
+NoMethodError
+undefined method 'upcase' for an instance of Text
+NameError
+undefined local variable or method 'message' for an instance of Oops
+NoMethodError
+undefined method 'message' for an instance of Oops
+NoMethodError
+undefined method 'message' for an instance of Oops
+1
+"ab"

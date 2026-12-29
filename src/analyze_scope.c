@@ -1636,6 +1636,13 @@ static const char *resolve_alias_value_ci(Compiler *c, int v, int *out_ci) {
     }
     int ec = comp_node_explicit_class(c, v);
     if (ec >= 0) { if (out_ci) *out_ci = ec; return c->classes[ec].name; }
+    /* (`Enumerator::Chain`, a path under a builtin that names no class of the program's, is not the program's own
+       Chain, which the last name alone would find below) */
+    char *sep = strstr(path, "::");
+    if (sep) {
+      *sep = 0;
+      if (is_builtin_class_name(path) || is_builtin_module_name(path)) return NULL;
+    }
     const char *kn = key_name(c, v);
     if (kn && comp_class_c_name_exists(c, kn)) {
       if (out_ci) *out_ci = comp_class_at_ruby_path(c, kn);

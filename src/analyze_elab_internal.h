@@ -161,6 +161,7 @@ struct LoadRecord {
   unsigned char *nbf; int nnbf, cnbf;
   struct HostStep *host;     /* ...and the host a walk-time form splices through (elab_walk_host) */
   struct LrEvent *ev; int nev, cev;   /* the hook events of the statements recorded and not yet left by the scope walk */
+  struct LrDeferredMix *dmix; int ndmix, cdmix;   /* post-feature mixin hooks deferred until the spliced feature body finishes */
   /* Calls spliced by the walk survive a rebuild of the histories. */
   struct LrEditHook { int cls, sg, node, call; char *name; LrKind kind; } *edit_hooks;
   int nedit_hooks, cedit_hooks;

@@ -6850,7 +6850,7 @@ typedef struct {
   pm_constant_id_t owner;       /* the name of the method's class or module, in `pp`'s pool; 0 at the top */
   int next;                     /* the next one in the name's chain, plus one */
 } SpReqWrap;
-enum { SP_REQ_ON_CONST = 1, SP_REQ_ON_NEW = 2, SP_REQ_MIXIN = 4, SP_REQ_NAMES = 1024 };
+enum { SP_REQ_ON_CONST = 1, SP_REQ_ON_NEW = 2, SP_REQ_MIXIN = 4, SP_REQ_OWNED = 8, SP_REQ_NAMES = 1024 };
 /* (of a method that calls itself with another path each time; an argument may be longer than the path made of it) */
 enum { SP_REQ_WRAP_PATHS = 1024, SP_REQ_WRAP_LONGEST = 65536, SP_REQ_FILE_LONGEST = 1023 };
 static struct { SpReqWrap *v; int n, cap, fresh, head[SP_REQ_NAMES], tail[SP_REQ_NAMES]; } g_rw;   /* (a chain for each name, oldest first) */
@@ -6912,6 +6912,23 @@ static pm_constant_id_t sp_req_const_name(const pm_node_t *n) {
   return 0;
 }
 
+/* 1 for `Class.new { ... }`, 2 for `Module.new { ... }`, 0 otherwise */
+static int sp_req_builder_call(const pm_parser_t *p, const pm_node_t *n, const pm_node_t *blk) {
+  if (!n || PM_NODE_TYPE(n) != PM_CALL_NODE) return 0;
+  const pm_call_node_t *c = (const pm_call_node_t *)n;
+  if (c->block != blk || !c->receiver || !sp_pm_name_is(p, c->name, "new")) return 0;
+  pm_constant_id_t cid = sp_req_const_name(c->receiver);
+  if (!cid) return 0;
+  if (PM_NODE_TYPE(c->receiver) == PM_CONSTANT_PATH_NODE &&
+      ((const pm_constant_path_node_t *)c->receiver)->parent != NULL) {
+    pm_constant_id_t pid = sp_req_const_name(((const pm_constant_path_node_t *)c->receiver)->parent);
+    if (!pid || !sp_pm_name_is(p, pid, "Object")) return 0;
+  }
+  if (sp_pm_name_is(p, cid, "Class")) return 1;
+  if (sp_pm_name_is(p, cid, "Module")) return 2;
+  return 0;
+}
+
 /* Notes the method around `x` as a wrapper, where `arg` reads one local and
    that is a required parameter the method assigns nowhere: of the require of
    edge `edge`, or (-1) of method `to`, given `arg` as its argument to_pos */
@@ -6939,12 +6956,36 @@ static void sp_req_wrap_note(const SpReqCtx *x, int f, const pm_node_t *arg, int
   SP_VEC_ENSURE(g_rw.v, g_rw.cap, g_rw.n + 1, 8);
   SpReqWrap *q = &g_rw.v[g_rw.n++];
   /* (a constant reaches a `def self.` and a module's method; `Const.new` an instance's; either, of whatever name, a mixin's) */
-  int reach = d->receiver ? SP_REQ_ON_CONST : SP_REQ_ON_NEW;
+  int reach = d->receiver ? (SP_REQ_ON_CONST | SP_REQ_OWNED) : SP_REQ_ON_NEW;
   pm_constant_id_t owner = d->receiver ? sp_req_const_name(d->receiver) : 0;
-  for (int i = x->depth - 1; i >= 0; i--) {
+  int walk = !d->receiver || PM_NODE_TYPE(d->receiver) == PM_SELF_NODE;
+  for (int i = x->depth - 1; walk && i >= 0; i--) {
     pm_node_type_t t = PM_NODE_TYPE(x->stack[i]);
-    if (t == PM_SINGLETON_CLASS_NODE) { reach = SP_REQ_ON_CONST; continue; }
+    if (t == PM_SINGLETON_CLASS_NODE) {
+      const pm_node_t *expr = ((const pm_singleton_class_node_t *)x->stack[i])->expression;
+      reach = SP_REQ_ON_CONST | SP_REQ_OWNED;
+      if (!owner) owner = sp_req_const_name(expr);
+      if (owner || !expr || PM_NODE_TYPE(expr) != PM_SELF_NODE) break;
+      continue;
+    }
+    if (t == PM_BLOCK_NODE && i > 0) {
+      int b = sp_req_builder_call(x->pp, x->stack[i - 1], x->stack[i]);
+      if (!b) continue;
+      reach |= SP_REQ_OWNED;
+      if (b == 2) reach |= SP_REQ_ON_CONST | (reach & SP_REQ_ON_NEW ? SP_REQ_MIXIN : 0);
+      if (!owner && i >= 2) {
+        const pm_node_t *p = x->stack[i - 2];
+        if (PM_NODE_TYPE(p) == PM_CONSTANT_WRITE_NODE &&
+            ((const pm_constant_write_node_t *)p)->value == x->stack[i - 1])
+          owner = ((const pm_constant_write_node_t *)p)->name;
+        else if (PM_NODE_TYPE(p) == PM_CONSTANT_PATH_WRITE_NODE &&
+                 ((const pm_constant_path_write_node_t *)p)->value == x->stack[i - 1])
+          owner = sp_req_const_name((const pm_node_t *)((const pm_constant_path_write_node_t *)p)->target);
+      }
+      break;
+    }
     if (t != PM_CLASS_NODE && t != PM_MODULE_NODE) continue;
+    reach |= SP_REQ_OWNED;
     if (t == PM_MODULE_NODE) reach |= SP_REQ_ON_CONST | (reach & SP_REQ_ON_NEW ? SP_REQ_MIXIN : 0);
     if (!owner) owner = sp_req_const_name(t == PM_MODULE_NODE ? ((const pm_module_node_t *)x->stack[i])->constant_path
                                                              : ((const pm_class_node_t *)x->stack[i])->constant_path);
@@ -7125,7 +7166,7 @@ static void sp_req_wrap_pass(SpLoadGraph *g, const char *name, int pos, const ch
    name alone, `parse` and the like would take in the whole program. A
    module's instance method may be mixed into what any constant names */
 static int sp_req_recv_reaches(const pm_parser_t *p, const pm_node_t *r, const SpReqWrap *q) {
-  if (!r || PM_NODE_TYPE(r) == PM_SELF_NODE || (q->edge >= 0 && q->owner)) return 1;
+  if (!r || PM_NODE_TYPE(r) == PM_SELF_NODE || (q->edge >= 0 && (q->reach & SP_REQ_OWNED))) return 1;
   int need = SP_REQ_ON_CONST;
   if (PM_NODE_TYPE(r) == PM_CALL_NODE) {
     const pm_call_node_t *c = (const pm_call_node_t *)r;

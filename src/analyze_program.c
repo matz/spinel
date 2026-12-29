@@ -2825,7 +2825,10 @@ static int prog_walk_class(ProgWalk *w, const char *leaf, int mod) {
    whether d is a singleton method */
 static int prog_walk_owner(ProgWalk *w, int d, int *single) {
   const NodeTable *nt = w->c->nt;
-  *single = nt_ref(nt, d, "receiver") >= 0;
+  int recv = nt_ref(nt, d, "receiver");
+  *single = recv >= 0;
+  /* (`def Loader.file` may stand in any body) */
+  if (nt_kind(nt, d) == NK_DefNode && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return -1;
   for (int p = w->parent[d]; p >= 0; p = w->parent[p]) {
     NodeKind k = nt_kind(nt, p);
     if (nt_is_block_kind(k) || k == NK_DefNode) return -1;
@@ -3164,8 +3167,8 @@ static void prog_walk_node(ProgWalk *w, int id, int def, int owner, int in_block
     if (rl) prog_walk_const(w, rl);
   }
   if (k == NK_InterpolatedSymbolNode) w->made_name = 1;
-  if (k == NK_SymbolNode) {
-    const char *s = nt_str(nt, id, "value");
+  if (k == NK_SymbolNode || (k == NK_StringNode && prog_walk_literal_names(w, id))) {
+    const char *s = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
     if (prog_walk_calls_by_name(s) || prog_walk_evals(s) || (s && sp_streq(s, "binding"))) w->all = 1;
     if (prog_walk_lists_names(s) || is_symbol_conversion(s)) w->made_name = 1;
     if (s && (sp_streq(s, "new") || sp_streq(s, "allocate"))) prog_walk_make_all(w);

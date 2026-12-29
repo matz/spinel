@@ -173,7 +173,8 @@ CLASS_TARGETS = {
                   readable_real? writable_real? executable_real?
                   fnmatch fnmatch? owned? grpowned? setuid? setgid? sticky? pipe?
                   socket? blockdev? chardev? world_readable? world_writable? path
-                  absolute_path? birthtime chown lchmod lchown mkfifo],
+                  absolute_path? birthtime chown lchmod lchown mkfifo
+                  sysopen select copy_stream foreach],
   # IO.select probes slowly (a nil-args call waits for the 2 s timeout) but
   # the row it yields is real: a missing-argument call is CRuby's
   # ArgumentError, and the probe never passes an actual IO to wait on.
@@ -437,6 +438,7 @@ BLOCK_UNPROBED = {
   # (single methods)
   "IO" => [%w[popen select console], "popen runs its argument as a command; select waits; console opens " \
                                      "the terminal and sends it its first argument as a method name"],
+  "File" => [%w[select], "select waits"],
   "Thread" => [%w[stop start fork], "stop halts the probing thread; start and fork spawn threads"],
 }
 # names never called on any class, whatever BLOCK_UNPROBED lists: a class

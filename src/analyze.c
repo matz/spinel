@@ -5977,12 +5977,21 @@ static int te_req_param(NodeTable *nt, const char *name) {
 static int desugar_to_enum_run_time_names(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count, own = -1;
+  /* the calls the source writes, which a to_enum of the program's own may take (te_own_answers): one a pass makes is
+     Kernel's */
+  static const char *const makers[] = { "to_enum", "enum_for" };
+  for (int k = 0; k < 2; k++) {
+    if (!program_makes_method(nt, n0, makers[k])) continue;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) if (id < n0 && sp_streq(nt_str(nt, id, "name"), makers[k])) nt_node_set_int(nt, id, "te_written", 1);
+    NT_FOREACH_KIND(nt, NK_DefNode, d)
+      if (sp_streq(nt_str(nt, d, "name"), makers[k]) && cr_has_super(nt, nt_ref(nt, d, "body"))) nt_node_set_int(nt, d, "te_super", 1);
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= n0) break;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for")) || !te_name_at_run_time(nt, id)) continue;
     if (own < 0) own = program_makes_method(nt, n0, "to_enum") || program_makes_method(nt, n0, "enum_for");
-    if (own) return changed;
+    if (own) break;
     int blk = nt_ref(nt, id, "block"), size = -1, line = nt_int(nt, id, "node_line", 0), base = nt->count;
     if (blk >= 0) {
       if (nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 ||
@@ -24075,6 +24084,66 @@ static int guard_return_of(const NodeTable *nt, int call) {
   }
   return -1;
 }
+/* Is method mi one a to_enum call may run? One whose super would be Kernel's keeps the call Kernel's: no such super is
+   compiled. */
+static int te_own_runs(Compiler *c, int mi) { return mi >= 0 && !nt_int(c->nt, c->scopes[mi].def_node, "te_super", 0); }
+/* Does class k of the program answer a boxed value's to_enum or enum_for (nm) by a method of its own? */
+static int te_own_class(Compiler *c, int id, int k, const char *nm) {
+  const ClassInfo *ci = &c->classes[k];
+  int reopen = is_builtin_reopen(ci->name);
+  if (comp_class_is_module(c, ci) || !(reopen || ci->instantiated || ci->ctor_reachable) || is_object_base_name(ci->name)) return 0;
+  return te_own_runs(c, call_target(c, id, k, nm, reopen ? CT_OWN : CT_METHODS, NULL)) && poly_recv_may_be(c, id, k);
+}
+/* `x.to_enum(:m)` on a value whose class the run gives, where some class it can be has a to_enum of its own:
+
+     (__tenumr = x; __tenumr.instance_of?(K1) || ... ? __tenumr.to_enum(:m) : __tenumr.to_enum(:m))
+
+   The first call is the class's, and the second, marked, Kernel's. 1 if split. */
+static int te_own_split(Compiler *c, int id, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, cond = -1;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), args = nt_ref(nt, id, "arguments");
+  char rn[64]; snprintf(rn, sizeof rn, "__tenumr_%s", comp_node_tag(c, id));
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].name || !te_own_class(c, id, k, nm)) continue;
+    const char *tm = is_builtin_reopen(c->classes[k].name) ? "is_a?" : "instance_of?";
+    int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[k].name)), -1);
+    nt_mark_builtin_call(nt, test);
+    cond = cond < 0 ? test : disp_choose(nt, cond, nt_new_node(nt, "TrueNode"), test);
+  }
+  if (cond < 0) return 0;
+  char name[16]; snprintf(name, sizeof name, "%s", nm);
+  int own = te_call(nt, te_lvread(nt, rn), name, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+  int kernel = te_call(nt, te_lvread(nt, rn), name, args, blk);
+  nt_node_set_int(nt, own, "te_own_arm", 1);
+  nt_node_set_int(nt, kernel, "te_own_arm", 2);
+  if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, kernel, 1);
+  nt_set_safe_nav(nt, id, 0);
+  int stmts[2] = { te_lvwrite(nt, rn, recv), disp_choose(nt, cond, own, kernel) };
+  for (int j = base; j < nt->count; j++)
+    if ((nt_kind(nt, j) == NK_LocalVariableReadNode || nt_kind(nt, j) == NK_LocalVariableWriteNode) &&
+        strncmp(nt_str(nt, j, "name"), "__tenumr", 8) == 0) nt_node_set_int(nt, j, "depth", 0);
+  nt_node_set_type(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, stmts, 2));
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+  comp_stamp_nodes_from(c, base, id);
+  Scope *es = comp_scope_of(c, id);
+  if (es) scope_local_intern(es, rn);
+  return 1;
+}
+/* Does a to_enum or enum_for of the program's own answer call id, on a receiver of type rt? 2 where it was split in two
+   calls, one of them Kernel's. */
+static int te_own_answers(Compiler *c, int id, TyKind rt) {
+  if (nt_int(c->nt, id, "te_own_arm", 0) == 1) return 1;
+  if (!nt_int(c->nt, id, "te_written", 0)) return 0;
+  const char *nm = nt_str(c->nt, id, "name");
+  if (te_own_runs(c, cplan_root_method(c, id, "Object", nm, NULL))) return 1;
+  if (rt == TY_POLY) return te_own_split(c, id, nm) ? 2 : 0;
+  int k = ty_is_object(rt) ? ty_object_class(rt) : core_of_type(rt) >= 0 ? comp_core_class(c, core_of_type(rt)) : -1;
+  return k >= 0 && te_own_runs(c, call_target(c, id, k, nm, CT_METHODS, NULL));
+}
 static int desugar_to_enum(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -24101,6 +24170,9 @@ static int desugar_to_enum(Compiler *c) {
     TyKind rt;
     if (recv >= 0) rt = infer_type(c, recv);
     else rt = (es && es->class_id >= 0 && !es->is_cmethod) ? ty_object(es->class_id) : TY_UNKNOWN;
+    int own = te_own_answers(c, id, rt);
+    if (own == 2) changed = 1;
+    if (own) continue;
     int self_recv = recv < 0 ||
                     (nt_kind(nt, recv) == NK_SelfNode);
     /* self is main in a top-level method or the program body: m and its
@@ -24235,7 +24307,7 @@ static int desugar_to_enum(Compiler *c) {
        boxed value: an_live_user_defines_or_reads) */
     if (rt == TY_POLY && !an_user_defines_or_reads(c, m)) {
       const char *tn = nt_str(nt, id, "name");
-      int made = program_makes_method(nt, n0, tn);
+      int made = nt_int(nt, id, "te_own_arm", 0) != 2 && program_makes_method(nt, n0, tn);
       if (made && an_user_defines_or_reads(c, tn) && !an_live_user_defines_or_reads(c, tn)) made = 0;
       if (!made) is_builtin = 1;
     }

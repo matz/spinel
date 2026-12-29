@@ -3339,6 +3339,14 @@ int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi) 
 int builtin_recv_arity_span(const char *name, int *lo, int *hi) {
   return builtin_arity_span_rows(name, 0, 1, lo, hi);
 }
+/* A blockless span lo..hi widened to the counts `name` takes with a block (inject takes 1..2 without one and 0..2
+   with one). A span with a block past two counts, or none proved, leaves it. */
+void builtin_span_join_block(const char *name, int *lo, int *hi) {
+  int l, h;
+  if (!builtin_name_arity_span(name, 1, &l, &h) || h < 0 || h > 2 || l > h) return;
+  if (l < *lo) *lo = l;
+  if (h > *hi) *hi = h;
+}
 /* The classes with a row for `name` that a call with a receiver reaches
    (Kernel's aside), each once, into out (up to cap): how many, or -1 where
    Object or BasicObject has one, which every value answers. */

@@ -17019,9 +17019,14 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
            switch instead, as CRuby dispatches it) */
         buf_puts(b, "  if ((v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))");
         for (int k = 0; k < c->nclasses; k++) {
-          if (k == i || comp_class_is_module(c, &c->classes[k]) || class_is_builtin_reopen(c, k) || !class_is_exc_subclass(c, k)) continue;
+          if (k == i || comp_class_is_module(c, &c->classes[k]) || class_is_builtin_reopen(c, k) ||
+              !class_is_exc_subclass(c, k) || !c->classes[k].instantiated) continue;
           CplanClassHook kh = cplan_to_json_hook(c, k);
-          if (kh.mi < 0 || kh.def_class == i || kh.def_class < 0) continue;
+          int excl = (kh.mi >= 0 && kh.def_class != i) ||
+                     (kh.mi < 0 && cplan_to_json_in_chain(c, k)) ||
+                     cplan_undefined(c, k, 0, "to_json") ||
+                     cplan_method_vis(c, -1, k, "to_json", 0, NULL) != SP_VIS_PUBLIC;
+          if (!excl) continue;
           buf_printf(b, " && v.cls_id != %d", k);
         }
         buf_puts(b, ") { ");

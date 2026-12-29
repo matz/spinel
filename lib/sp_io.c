@@ -2157,6 +2157,24 @@ void sp_io_fd_unuse(sp_File *f) {
   sp_io_unuse(f);
   errno = e;
 }
+int sp_io_fd_park_use(sp_File *f, int *parked) {
+  SP_IO_OPEN(f);
+  int fd = fileno(sp_io_use(f));
+  *parked = 0;
+  for (unsigned int u = SP_ATOMIC_LOAD(&f->uses, __ATOMIC_RELAXED);
+       (u & SP_IO_PARKED_MASK) != SP_IO_PARKED_MASK;)
+    if (SP_ATOMIC_CAS(&f->uses, &u, u + SP_IO_PARKED_ONE, 1, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      *parked = 1;
+      break;
+    }
+  return fd;
+}
+void sp_io_fd_park_unuse(sp_File *f, int parked) {
+  int e = errno;
+  if (parked) SP_ATOMIC_SUB_FETCH(&f->uses, SP_IO_PARKED_ONE, __ATOMIC_ACQ_REL);
+  sp_io_unuse(f);
+  errno = e;
+}
 /* File#size: the buffered output written first, as CRuby flushes before it
    asks; output that cannot be written raises as a write does. Only a
    writable stream is checked: BSD stdio's fflush on a read-only stream

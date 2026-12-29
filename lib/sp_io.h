@@ -207,6 +207,8 @@ int sp_io_seek(sp_File *f, off_t off, int whence);   /* fseeko that leaves no bu
 void sp_io_write_settle(sp_File *f);   /* before a read or a seek: nothing left to write */
 int sp_io_fd_use(sp_File *f);         /* the descriptor, with a use of the handle held */
 void sp_io_fd_unuse(sp_File *f);      /* drop it; errno is kept */
+int sp_io_fd_park_use(sp_File *f, int *parked);   /* descriptor use that #reopen does not wait on */
+void sp_io_fd_park_unuse(sp_File *f, int parked); /* drop it; errno is kept */
 void sp_io_flush_for_size(sp_File *f); /* File#size's flush, raising as a write does */
 void sp_io_stdout_check_frozen(void);
 extern int sp_io_stdout_raw;   /* bare output leaves stdio out (sp_io_stdout_put_raw) */

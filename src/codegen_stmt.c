@@ -23495,6 +23495,11 @@ static void emit_const_path_write_stmt(Compiler *c, int id, Buf *b, int indent, 
       buf_printf(b, "(cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\"));\n", alias.lv->name, disp);
     }
   }
+  if (cv->type == TY_VOID && v >= 0) {   /* a value that never comes: `M::X = raise(..)` */
+    emit_indent(b, indent);
+    buf_puts(b, "(void)("); emit_expr(c, v, b); buf_puts(b, ");\n");
+    return;
+  }
   int val_t = recv_t >= 0 ? ++g_tmp : -1;
   emit_indent(b, indent);
   TyKind cvt = ch.r.as_ty;

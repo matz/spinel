@@ -26123,15 +26123,14 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
          and replacement share, which the receiver takes with the bytes;
          delete! leaves it the receiver's) */
       int enc = (ty_str_typed_bang_flags(name) & PF_ENC) != 0;
-      buf_printf(b, "{ sp_String *_t%d = %s; ", tbA, srefA.p);
-      if (str_bang_args_staged(c, id)) buf_printf(b, "SP_GC_ROOT(_t%d); ", tbA);
+      buf_printf(b, "{ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", tbA, srefA.p, tbA);
       int mark = str_bang_args_then_freeze(c, id, tbA, !recv_never_nil(c, recv), b, indent);
       free(srefA.p);
       int recv_mark = g_argov.n;
-      int bind_recv = mark >= 0 && g_argov.n < MAX_ARG_OVERRIDE;
+      int bind_recv = g_argov.n < MAX_ARG_OVERRIDE;
       if (bind_recv) {
         ran_first_bind_read(recv, tbA);
-        transform.nil_tested = 1;
+        if (mark >= 0 || str_bang_frozen_first(name)) transform.nil_tested = 1;
       }
       Buf tx = {0};
       emit_str_bang_transform(c, id, name, &transform, mark, b, indent, &tx);

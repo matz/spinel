@@ -1,0 +1,7 @@
+module IntShelf
+  def items: (Integer) -> Array[Integer]
+end
+
+class D
+  def self.items: () -> Array[String]
+end

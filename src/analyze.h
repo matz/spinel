@@ -313,6 +313,12 @@ void elab_note_conditional_defs(Compiler *c);   /* fills g_cond_defs, in source 
 void elab_free(Compiler *c);
 void elab_note_method_ids(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */
+/* The constants set under a name only the run gives (analyze_const.c, lib/sp_rtconst.h) */
+int rtconst_call(Compiler *c, int id);             /* is call id Module#const_set with a computed name? */
+int rtconst_stays(Compiler *c, const int *par, int id);   /* ...one no expansion gives a literal name later */
+int rtconst_calls(Compiler *c);                    /* does the program hold one? */
+void rtconst_note_reads(Compiler *c);              /* the constant reads the program writes, before any pass */
+void rtconst_note_text(Compiler *c, const NodeTable *text);   /* ...and those of an evaluated text, as it is parsed */
 void elab_note_spliced_const_write(Compiler *c, int node);   /* ...and one a form of the walk splices in (#10791) */
 int elab_source_writes_const(Compiler *c, const char *name, int top);   /* ...one of them writes `name` (top: where the top level finds it) */
 int elab_source_values_const(Compiler *c, const char *name);   /* ...one of them gives `name` a value (`K = e.class`), not a class or module header */
@@ -687,6 +693,8 @@ typedef struct {
   int n, vis, cls, owner;   /* cls for a generated member, < 0 for a builtin */
   int sg;                   /* the class side's (a class method's word: private_class_method) */
 } ElabForwarding;
+/* The visibility cls's words over name give, each placed unconditionally ahead of node id; -1 otherwise. */
+int elab_word_vis_before(Compiler *c, int cls, const char *name, int id);
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 /* ...the class side's (elab_next_forwarding hands both sides) */
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
@@ -2531,6 +2539,7 @@ const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char 
 const char *an_value_methods_class_at(Compiler *c, int id, int recv, TyKind rt, const char *name, int argc,
                                       const int *argv);
 int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int argc, const int *argv);
+int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, const int *argv);   /* singleton_methods of a class whose list is not made, in the arm a value of any kind takes when it is that class: raised there, where the call of the constant itself is refused */
 
 /* Class index when a receiverless instance_eval/exec resolves to self, else -1. */
 int ie_implicit_self_class(Compiler *c, int id);

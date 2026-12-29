@@ -634,6 +634,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
     nt_node_set_int(tmp, i, "node_eval", 1);
     if (path) nt_node_set_str(tmp, i, "node_eval_file", path);
   }
+  rtconst_note_text(c, tmp);
   w.path = tmp->source_file; w.line = sf.line; w.base = base;
   if (sce_where == SCE_STEP && sce_names_only) {   /* (a later text of a loop: its names alone) */
     sce_text_names_note(tmp, sce_step_stmt);

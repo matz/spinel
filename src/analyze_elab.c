@@ -14078,7 +14078,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
     /* (to_s and inspect of a program class's own: the text of the class above through super() where no version has
        run, Kernel's or Exception's, ver_named_kind's VK_TEXT; not where the first def is made before any code of
        the program's can show an instance, elab_accessor_first: its later versions keep the cells a call reads) */
-    if ((is_to_s_name(x->name) || is_inspect_name(x->name) || (is_exception_message(x->name) && class_is_exc_subclass(c, h->a))) &&
+    if ((is_to_s_name(x->name) || is_inspect_name(x->name) || ((is_exception_message(x->name) || exc_own_method_name(x->name, -1)) && class_is_exc_subclass(c, h->a))) &&
         !c->classes[h->a].is_builtin_const &&
         (fv->may || !elab_accessor_first(c, fv->node, x->name, h->a)))
       return 1;
@@ -33268,7 +33268,11 @@ static int lr_undef_presence(Compiler *c, int cls, int sg, const char *name, Loa
   if (!sg && comp_class_is_module(c, &c->classes[cls]))
     return builtin_owns_instance_method(class_ruby_name(c, cls), name);
   if (!sg && !lr_object_chain(c, cls)) return builtin_owns_instance_method("BasicObject", name);
-  return cplan_other_answers(c, cls, sg, name, 0);
+  /* (each superclass asked in turn: while the record is made, the question finds the builtin above cls's own header
+     alone, `class S < T` over `class T < Array`) */
+  for (int k = cls, n = 0; k >= 0 && k < c->nclasses && n < lr_chain_bound(c); k = lr_super(c, k), n++)
+    if (cplan_other_answers(c, k, sg, name, 0)) return 1;
+  return 0;
 }
 
 /* The body of a class method as it was captured, including a hook
@@ -39354,6 +39358,24 @@ static int lr_forwarding_cell(const LoadRecord *r, const LrHist *h, ElabForwardi
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {
   LoadRecord *r = c->lrec;
   return r && r->recorded && name ? lr_forwarding_cell(r, lr_hist(r, cls, 0, name, 0), out) : -1;
+}
+/* The visibility the last of class cls's words over name gives, where each is placed ahead of node id and under no
+   condition; -1 otherwise. */
+int elab_word_vis_before(Compiler *c, int cls, const char *name, int id) {
+  LoadRecord *r = c->lrec;
+  LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  LoadPoint up = elab_point_of(c, id);
+  if (!h || !h->n || up.region < 0) return -1;
+  int owner, changes = 0, base = lr_word_inherited_vis_side(c, h, h->v[0].node, &owner, 0);
+  if (base < 0) return -1;
+  for (int i = 0; i < h->n; i++) {
+    const LrDef *v = &h->v[i];
+    if (v->kind != LR_VIS || v->may || v->cut || v->absent || v->body || v->unplaced || v->gate) return -1;
+    LoadPoint d = elab_point_of(c, v->node);
+    if (d.region < 0 || elab_point_may(c, v->node) || elab_cmp(d, up) != PROG_BEFORE) return -1;
+    changes |= v->vis != base;
+  }
+  return changes ? h->v[h->n - 1].vis : -1;   /* (a word that keeps the visibility makes no entry) */
 }
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out) {
   LoadRecord *r = c->lrec;

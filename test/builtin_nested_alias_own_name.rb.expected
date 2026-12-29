@@ -1,0 +1,29 @@
+Enumerator::Chain
+"Enumerator::Chain"
+true
+false
+true
+true
+true
+true
+false
+false
+"chain"
+"mine 1"
+"other"
+[1, 2]
+[[1, 2]]
+File::Stat
+true
+File::Stat
+true
+false
+false
+3
+5
+false
+false
+"W::Chain"
+[[2], false, true]
+Enumerator::Chain
+[3]

@@ -1,0 +1,44 @@
+[:sym, 2, "s"]
+{a: 1}
+[:List, [:sym, 2, "s"]]
+[:Map, {a: 1}]
+["List", "Map"]
+true
+false
+2
+3
+"aaab"
+true
+8
+8
+nil
+true
+3
+20000
+true
+["s1", "s2"]
+["Sub1", "Sub2"]
+"auto_Lazy"
+"auto_Lazy"
+[:Lazy]
+"s1"
+["one"]
+true
+false
+"AA"
+2
+[:KA, :KB, :N1, :N2]
+202
+"349"
+3
+3
+1
+true
+Rig::Made1
+"Rig::Made1"
+"hi"
+"hi"
+"Rig::Made2"
+false
+true
+"Rig::Made3"

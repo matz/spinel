@@ -3392,11 +3392,31 @@ static int sp_bt_is_runtime(const char *n) {
        method keeps (spinel_rt.h, sp_Kernel_require) */
     "load_file",
     /* the at_exit drain (lib/sp_exc.c), below a hook's frame */
-    "at_exit_", 0
+    "at_exit_",
+    /* cold raising/conversion/reflection helpers exported from lib/sp_exc.c
+       and lib/sp_poly_cold.c (previously static in spinel_rt.h) */
+    "exit_raise", "abort_raise", "ffi_nil_", "poly_nil_nomethod",
+    "complex_", "method_unbound_desc", "poly_arg_", "poly_check_str_obj",
+    "obj_to_", "file_identical_boxed",
+    "bm_arg_mismatch", "slot_store_mismatch", "unbox_big_i", "frange_",
+    "stage_recv_", "spaceship_answer", "sort_cmp_failed",
+    "poly_div_operand_", "poly_typed_hash_store_miss",
+    "ivar_name_check", "cvar_name_check", "syserr_", "poly_exc_", "rbs_",
+    "obj_clamp", "poly_clamp", "kernel_fork_", "poly_cmp_eq_",
+    "poly_case_eq", "obj_conv", "poly_kernel_rational1", 0
+  };
+  static const char *exact[] = {
+    "File_reopen_poly", "catch_tag_of", "throw", "throw_boxed",
+    "brk_stack_init", "brk_throw", "proc_return", "cmperr_desc",
+    "time_clamped", "cmp_eq_outer", "poly_slice_groups", "poly_Integer_big",
+    "srange_cover_poly", 0
   };
   for (int i = 0; pfx[i]; i++) {
     size_t l = strlen(pfx[i]);
     if (strncmp(n, pfx[i], l) == 0) return 1;
+  }
+  for (int i = 0; exact[i]; i++) {
+    if (strcmp(n, exact[i]) == 0) return 1;
   }
   return 0;
 }
@@ -8352,7 +8372,9 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_ary_cycle_pull) return sp_ary_cycle_size(e);
   { extern sp_bool sp_enum_ewo_size(sp_Enumerator *e, sp_int *n);   /* sp_poly_cold.c */
     sp_int n;
-    if (e->gen == sp_enum_direct_generate && sp_enum_ewo_size(e, &n)) return sp_box_int(n); }
+    if (e->gen == sp_enum_direct_generate && sp_enum_ewo_size(e, &n)) return sp_box_int(n);
+    extern sp_bool sp_enum_codepoint_size(sp_Enumerator *e, sp_int *n);   /* sp_enum_str.c */
+    if (e->gen == sp_enum_direct_generate && sp_enum_codepoint_size(e, &n)) return sp_box_int(n); }
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();

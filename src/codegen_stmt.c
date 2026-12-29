@@ -1511,7 +1511,6 @@ static void emit_output_warn(Compiler *c, int id, const int *argv, int argc, Buf
     snprintf(guard + gl, sizeof guard - gl, "%s!sp_poly_nil_p(gv_VERBOSE)", gl ? " && " : "");
   }
   Buf up_pre = {0};
-  int up_held = 0;
   if (w.up0 && !w.bad_cat[0]) {
     int first = -1;
     for (int k = 0; k < argc && first < 0; k++) if (k != w.kw_idx) first = argv[k];
@@ -1520,22 +1519,6 @@ static void emit_output_warn(Compiler *c, int id, const int *argv, int argc, Buf
     else if (first >= 0 && nt_kind(c->nt, first) == NK_SplatNode)
       unsupported(c, first, "warn(*msgs, uplevel:) (an empty splat prints no prefix)");
     emit_warn_upl_prefix(c, id, w.upn, &up_pre);
-    Repr fr = repr_of(c, first);
-    TyKind ft = fr.as_ty;
-    if (first >= 0 && !w.to_text && !w.msgs_held && g_argov.n < MAX_ARG_OVERRIDE && subtree_has_side_effect(c, first) &&
-        !ty_is_nil_void_or_unknown(ft) && fr.kind != RK_STRUCT && fr.kind != RK_VOBJ) {
-      Buf fb = {0};
-      emit_expr(c, first, &fb);
-      int t = ++g_tmp;
-      emit_indent(b, indent);
-      emit_ctype(c, ft, b);
-      buf_printf(b, " _t%d = %s; ", t, fb.p ? fb.p : "");
-      emit_gc_root_tmp(c, ft, t, b);
-      buf_puts(b, "\n");
-      free(fb.p);
-      view_bind_temp(first, t);
-      up_held = 1;
-    }
   }
   if (w.to_text && !w.bad_cat[0]) {
     if (w.text_msgs) {
@@ -1624,7 +1607,6 @@ static void emit_output_warn(Compiler *c, int id, const int *argv, int argc, Buf
     emit_str_literal(b, w.bad_cat);
     buf_puts(b, "));\n");
   }
-  if (up_held) view_unbind(g_argov.n - 1);
   free(up_pre.p);
 }
 

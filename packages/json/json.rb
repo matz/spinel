@@ -559,7 +559,7 @@ module JSON
     unless obj.instance_of?(Hash) || obj.instance_of?(Array) || obj.instance_of?(String) || obj.is_a?(Integer) ||
            obj.is_a?(Float) || obj.nil? || obj == true || obj == false || obj.is_a?(Symbol) || obj.is_a?(Regexp)
       if obj.respond_to?(:to_json)
-        return kw.empty? ? obj.to_json(*args).to_s : obj.to_json(*args, **kw).to_s
+        return kw.empty? ? obj.to_json(*args) : obj.to_json(*args, **kw)
       end
     end
     args = args + [kw] unless kw.empty?

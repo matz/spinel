@@ -33261,8 +33261,9 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
     /* (a key in parentheses of one value is that value, `{(1) => nil}`) */
     int ky = lr_feat_unparen(nt, nt_ref(nt, d, "key"));
     NodeKind kk = ky >= 0 ? nt_kind(nt, ky) : NK_NONE;
-    /* (CRuby calls `hash` and `eql?` on a Rational or Complex key when it makes the Hash at run time) */
-    if ((kk == NK_RationalNode || kk == NK_ImaginaryNode) &&
+    /* (CRuby calls `hash` and `eql?` on a Rational or Complex key, and `eql?` on two equal Integer keys past a Fixnum,
+       when it makes the Hash at run time) */
+    if ((kk == NK_RationalNode || kk == NK_ImaginaryNode || kk == NK_IntegerNode) &&
         (!lr_fd_c || elab_names_method(lr_fd_c, "hash") || elab_names_method(lr_fd_c, "eql?")))
       return 1;
     if (kk != NK_NilNode && kk != NK_TrueNode && kk != NK_FalseNode && kk != NK_IntegerNode && kk != NK_FloatNode &&

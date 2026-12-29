@@ -4098,6 +4098,12 @@ void const_get_leaves_end(void) {
   g_cgl_first = g_cgl_next = NULL;
   g_cgl_c = NULL;
 }
+/* begin, unless a caller further out has it up: 1 where the asker ends it */
+int const_get_leaves_open(Compiler *c) {
+  if (g_cgl_c == c) return 0;
+  const_get_leaves_begin(c);
+  return 1;
+}
 /* The first class of leaf LEAF, -1 for none, while the index is up. */
 static int cgl_first(const char *leaf) {
   int h = anh_find(&g_cgl_leaves, leaf);
@@ -4489,15 +4495,17 @@ int const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn, const 
   TyKind rt = infer_type(c, recv);
   if (rt != TY_CLASS && rt != TY_POLY) return 0;
   if (const_name_resolves_top_level(c, cgn) || cg_flat_seen(c, CG_UNTABLED, cgn)) return 0;
-  int miss = 0;
-  for (int k = 0; k < c->nclasses; k++) {
+  /* (every class is asked: the class leaves by an index, not by the names of each one's nested classes) */
+  int own = const_get_leaves_open(c), miss = 0, sees = 1;
+  for (int k = 0; k < c->nclasses && sees; k++) {
     if (!c->classes[k].name) continue;
     int kc = -1;
     const char *kk = const_get_resolve(c, k, cgn, &kc);
-    if (kk ? !sp_streq(kk, key) : kc >= 0) return 0;
+    if (kk ? !sp_streq(kk, key) : kc >= 0) sees = 0;
     if (!kk) miss = 1;
   }
-  return miss;
+  if (own) const_get_leaves_end();
+  return sees && miss;
 }
 /* const_get_resolve for the call id: R's mixins come before its superclass
    only where the record proves each ran before the call (no

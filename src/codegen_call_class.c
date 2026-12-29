@@ -1626,6 +1626,7 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
     buf_printf(b, "int _root%d = _cr%d.cls_id != %d; ", t, t, builtin_class_id("BasicObject"));
   buf_puts(b, "switch (");
   emit_class_value_key(c, recv, crv, b); buf_puts(b, ") {");
+  int own = key ? const_get_leaves_open(c) : 0;
   for (int k = 0; k < c->nclasses; k++) {
     int kc = -1;
     const char *kk = key && c->classes[k].name ? const_get_resolve(c, k, name, &kc) : NULL;
@@ -1637,6 +1638,7 @@ static void emit_const_get_guard(Compiler *c, int recv, const char *name, const 
     if (match) buf_printf(b, " _ok%d = 1;", t);
     buf_puts(b, " break;");
   }
+  if (own) const_get_leaves_end();
   buf_puts(b, " default: break; } ");
   if (library_slot && const_has_flag(library_slot)) buf_printf(b, "_ok%d &= cst_%s__set; ", t, key);
   buf_printf(b, "if (!_ok%d", t);

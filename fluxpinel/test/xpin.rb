@@ -523,6 +523,9 @@ def section_compile(checks, root, _prefix, _sources)
            "(raises NotImplementedError when reached)\nbin/passed.rb -> passed\n"
   checks << ["compile: a raise of spinel with another name is a warning, and spinel makes the binary",
              st.success? && err == warned, err]
+  stop = "Thread.new { Thread.exit; :later }.value.nil?"
+  out, err, st = run(calc, "Ruby", stop, dir: File.dirname(calc))
+  checks << ["compile: Thread.exit ends the calling thread", st.success? && out.lines.include?("#{stop} = true\n") && err.empty?, out + err]
   out, err, st = run(passed, dir: File.dirname(passed))
   checks << ["compile: the binary of that program gives its output", st.success? && out == "1\n" && err.empty?, out + err]
   FileUtils.rm_rf(dir)

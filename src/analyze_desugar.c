@@ -68033,19 +68033,25 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   return 1;
 }
 
+/* The classes whose instance methods every class object has */
+static const int mm_class_roots[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL };
+static int mm_class_root(Compiler *c, int k) {
+  for (size_t i = 0; i < sizeof mm_class_roots / sizeof *mm_class_roots; i++)
+    if (k >= 0 && comp_core_class(c, mm_class_roots[i]) == k) return 1;
+  return 0;
+}
 /* The classes a class-side method_missing may answer for, ascending, *n of them (the caller's to free): those whose
    class chain has one, or holds a version of one. Every class where a class object's own chain, Class's, Module's,
    Object's or Kernel's, has a hook, which answers for each. A survey of every class, with no call behind it: its reads
    stand in a bracket */
 static int *mm_class_hook_classes(Compiler *c, int *n) {
-  static const int roots[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL };
   int *out = sp_xmalloc(sizeof *out * (size_t)(c->nclasses + 1)), nr = -1, all = 0;
   mtab_enter(c);
   const int *resp = comp_name_responders_nodep(c, METHOD_MISSING_NAME, 1, &nr);
   int ver = ct_version_named(c, METHOD_MISSING_NAME);
   ElabVersion vs[VER_MAX_ARMS];
-  for (size_t i = 0; i < sizeof roots / sizeof *roots && !all; i++) {
-    int k = comp_core_class(c, roots[i]);
+  for (size_t i = 0; i < sizeof mm_class_roots / sizeof *mm_class_roots && !all; i++) {
+    int k = comp_core_class(c, mm_class_roots[i]);
     all = k >= 0 && k < c->nclasses &&
           (comp_method_in_chain(c, k, METHOD_MISSING_NAME, NULL) >= 0 || elab_chain_versions(c, k, 0, METHOD_MISSING_NAME, vs, VER_MAX_ARMS) != 0);
   }
@@ -69838,15 +69844,30 @@ static int mm_split_covered(const char *list, int k) {
 }
 /* Does a Class or Module value answer nm by a method every one has (Object's, Kernel's, a reopened Class's or
    Module's) or by one a builtin class's reopening adds, or reach a class-side hook of a builtin's reopening? */
+/* Is hook h one that every class object has, a def of Class's, Module's or Object's own that has run wherever call id runs? */
+static int mm_class_root_hook(Compiler *c, int id, int h) {
+  int def = c->scopes[h].def_node, res = 0;
+  if (def < 0 || !mm_class_root(c, c->scopes[h].class_id) || elab_body_def(c, def) >= 0) return 0;
+  int framed = elab_plan_enter(c, id);
+  ElabWindow w;
+  LoadPoint d = elab_point_of(c, def);
+  res = d.region >= 0 && !elab_point_may(c, def) && !elab_point_partial(c, def) && elab_call_window(c, id, &w) == ELAB_YES &&
+        (w.never || elab_cmp(d, w.from) == PROG_BEFORE);
+  if (framed) elab_plan_leave(c);
+  return res;
+}
 static int mm_class_value_answers(Compiler *c, int id, const char *nm) {
   if (builtin_object_method_known(nm) || builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) ||
       cplan_object_method_named(c, nm)) return 1;
   for (int k = 0; k < c->nclasses; k++) {
     const char *kn = c->classes[k].name;
     if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, k, nm, 0, NULL) >= 0) return 1;
-    if ((c->classes[k].is_builtin_const || c->classes[k].core_slot >= 0) &&
-        (call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0 || call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0))
-      return 1;
+    if (!c->classes[k].is_builtin_const && c->classes[k].core_slot < 0) continue;
+    if (call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) return 1;
+    /* (a hook of Class's, Module's or Object's own answers for every class value alike, where no call runs ahead of it:
+       the arm asks no cell of it) */
+    int h = call_target(c, id, k, "method_missing", CT_CMETHOD, NULL);
+    if (h >= 0 && !mm_class_root_hook(c, id, h)) return 1;
   }
   return 0;
 }

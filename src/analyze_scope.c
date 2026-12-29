@@ -16945,6 +16945,16 @@ static int extend_asked_from_body(Compiler *c, int mod, int depth) {
   return 0;
 }
 
+/* Has a class below ci a class-side method_missing of its own? The stand-in behind a late prepend's copy raises for each
+   receiver, where the lookup of a call on that class ends at the hook. */
+static int class_below_has_hook(Compiler *c, int ci) {
+  int n = 0;
+  const int *ds = comp_descendants(c, ci, &n);
+  for (int i = 0; i < n; i++)
+    if (comp_cmethod_in_class(c, ds[i], METHOD_MISSING_NAME) >= 0) return 1;
+  return 0;
+}
+
 void register_extends(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -17093,12 +17103,13 @@ void register_extends(Compiler *c) {
         int asked = !is_body && !sprep && has_stmt && nt_int(c->nt, s, "mixin_asked", 0);
         if (asked && jlate < 0) stmt_late = jlate = mixin_body_late_stmt(c, ci, body);
         /* (one after code that ran, whose methods a call in a body may name from before it on) */
-        int early = !is_body && !cond_stmt && !sprep && !asked && !mod_prepend && has_stmt && !mx[j].conditional &&
+        int early = !is_body && !cond_stmt && !asked && !mod_prepend && has_stmt && !mx[j].conditional &&
                     comp_class_is_module(c, &c->classes[ci]) == 0 && c->classes[ci].core_slot < 0;
-        if (early && jlate < 0 && own_bi < 0 && !sclass_open)
-          stmt_late = jlate = prepend_late_stmt(c, ci, set_list, s, 1, 0, 1u << LR_EXTEND);
-        asked |= early && jlate >= 0 && extend_asked_from_body(c, mod_id, 0);
-        if (early && !asked && own_bi < 0 && !sclass_open) stmt_late = jlate = -1;
+        int placed = early && (sprep ? jlate < 0 : own_bi < 0 && !sclass_open);
+        if (placed && jlate < 0)
+          stmt_late = jlate = prepend_late_stmt(c, ci, set_list, s, 1, 0, sprep ? (1u << LR_EXTEND) | (1u << LR_SG_PREPEND) : 1u << LR_EXTEND);
+        asked |= early && jlate >= 0 && (!sprep || !class_below_has_hook(c, ci)) && extend_asked_from_body(c, mod_id, 0);
+        if (placed && !asked) stmt_late = jlate = -1;
         int guard = jlate >= 0;
         int cond_ext = is_body || cond_stmt || (guard && reopening_may_not_run(c, jlate));
         if (!cond_ext) uncond_seen[nuncond++] = mod_id;

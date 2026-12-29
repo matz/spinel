@@ -19399,6 +19399,13 @@ static int demr_rewrite_each_entry_and_chain(Compiler *c, NodeTable *nt, int id,
   return 0;
 }
 
+/* Has class k, an Enumerable of the program's, a def, alias or undef of to_set that may run after its objects are made
+   and after call id may first run (cplan_enum_version_guard)? */
+static int to_set_late_class(Compiler *c, int id, int k) {
+  const ClassInfo *ci = &c->classes[k];
+  return !ci->is_native_class && !ci->is_struct && !is_builtin_reopen(ci->name) && !comp_class_is_module(c, ci) &&
+         (ci->instantiated || ci->ctor_reachable) && cplan_enum_version_guard(c, id, k, "to_set", EVG_BOXED) >= 0;
+}
 /* Does class k of the program answer to_set by a method of its own, a def or a reader? */
 static int to_set_own_class(Compiler *c, int id, int k) {
   const ClassInfo *ci = &c->classes[k];
@@ -19410,31 +19417,71 @@ static int to_set_own_class(Compiler *c, int id, int k) {
   if (reopen) return call_target(c, id, k, "to_set", CT_OWN, NULL) >= 0;
   return call_target(c, id, k, "to_set", CT_METHODS, NULL) >= 0 || call_attr_target(c, id, k, "to_set", 0, &ml) != 0;
 }
+static int enum_name_has_versions(Compiler *c, const DemrPass *ctx, const char *name);
+/* What call id of `name` answers on the object in local rn, of class k, once an undef has taken the name away: the
+   NoMethodError, or the program's method_missing once its def has run. arg: the call's one argument, or -1 */
+static int enum_undef_answer(Compiler *c, int id, int k, const char *name, const char *rn, int arg, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int one = arg >= 0, held = one ? nt_clone_subtree(nt, arg) : -1, mm = call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS, NULL);
+  int none = disp_raise_undefined_on(c, k, name, te_lvread(nt, rn), &held, one);
+  if (mm < 0) return none;
+  int mv[2] = { nt_new_node(nt, "SymbolNode"), one ? nt_clone_subtree(nt, held) : -1 };
+  nt_node_set_str(nt, mv[0], "value", name);
+  int to_mm = te_call(nt, te_lvread(nt, rn), METHOD_MISSING_NAME, ast_args(nt, mv, 1 + one), blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+  nt_set_ignore_visibility(nt, to_mm, 1);
+  char cell[32];
+  int val = cplan_hook_definition_cell(c, id, mm, 1, cell);
+  DispArm ran = { cell, val, METHOD_MISSING_NAME, 0, 0 };
+  return val ? disp_choose(nt, disp_cell_any(nt, &ran, 1), to_mm, none) : to_mm;
+}
 /* `x.to_set` on a value whose class the run gives, where some class it can be has a to_set of its own:
 
      (__tosetr = x; __tosetr.instance_of?(K1) || ... ? __tosetr.to_set { blk } : __tosetr.to_set { blk' })
 
-   The first call is the class's, and the second, marked, the set package's (demr_rewrite_to_set). 1 if split. */
+   The first call is the class's, and the second, marked, the set package's (demr_rewrite_to_set). A class whose def,
+   alias or undef of to_set may run late has an arm of its own ahead of them, tested with the cells of its versions
+   (cplan_enum_version_guard): the class's call, or an undef's NoMethodError. 1 if split. */
 static int to_set_split(Compiler *c, int id, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int base = nt->count, encl = c->nscope[id], cond = -1;
+  int base = nt->count, encl = c->nscope[id], cond = -1, *late = NULL, nlate = 0;
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), over = ty_is_object(rt) ? ty_object_class(rt) : -1;
   char rn[64]; snprintf(rn, sizeof rn, "__tosetr_%s", comp_node_tag(c, id));
   for (int k = 0; k < c->nclasses; k++) {
-    if (!c->classes[k].name || (over >= 0 && !is_descendant(c, k, over)) || !to_set_own_class(c, id, k) || !poly_recv_may_be(c, id, k)) continue;
+    if (!c->classes[k].name || (over >= 0 && !is_descendant(c, k, over)) || !poly_recv_may_be(c, id, k)) continue;
+    if (to_set_late_class(c, id, k)) { late = sp_xrealloc(late, sizeof(int) * (size_t)(nlate + 1)); late[nlate++] = k; continue; }
+    if (!to_set_own_class(c, id, k)) continue;
     const char *tm = is_builtin_reopen(c->classes[k].name) ? "is_a?" : "instance_of?";
     int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[k].name)), -1);
     nt_mark_builtin_call(nt, test);
     cond = cond < 0 ? test : disp_choose(nt, cond, nt_new_node(nt, "TrueNode"), test);
   }
-  if (cond < 0) return 0;
-  int own = te_call(nt, te_lvread(nt, rn), "to_set", -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+  if (cond < 0 && !nlate) return 0;
+  int own = cond >= 0 ? te_call(nt, te_lvread(nt, rn), "to_set", -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1) : -1;
+  int *late_own = sp_xmalloc(sizeof(int) * (size_t)(nlate + 1));
+  for (int i = 0; i < nlate; i++) {
+    if (cplan_enum_version_guard(c, id, late[i], "to_set", EVG_BOXED | EVG_UNDEF) >= 0) {
+      late_own[i] = enum_undef_answer(c, id, late[i], "to_set", rn, -1, blk);
+      continue;
+    }
+    late_own[i] = te_call(nt, te_lvread(nt, rn), "to_set", -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+    nt_node_set_int(nt, late_own[i], "to_set_arm", 1);
+    nt_node_set_int(nt, late_own[i], "enum_ver_arm", EVA_MARK(EVA_OWN, late[i]));
+  }
   int set = te_call(nt, te_lvread(nt, rn), "to_set", -1, blk);
-  nt_node_set_int(nt, own, "to_set_arm", 1);
+  if (own >= 0) nt_node_set_int(nt, own, "to_set_arm", 1);
   nt_node_set_int(nt, set, "to_set_arm", 2);
+  if (nlate && over >= 0) nt_node_set_int(nt, set, "enum_ver_arm", EVA_MARK(EVA_ENUM, over));   /* (its versions are told apart here) */
   if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, set, 1);
   nt_set_safe_nav(nt, id, 0);
-  int stmts[2] = { te_lvwrite(nt, rn, recv), disp_choose(nt, cond, own, set) };
+  int pick = own >= 0 ? disp_choose(nt, cond, own, set) : set;
+  for (int i = nlate - 1; i >= 0; i--) {
+    int is = te_call(nt, te_lvread(nt, rn), "instance_of?", te_args1(nt, te_class_test(nt, c->classes[late[i]].name)), -1);
+    nt_mark_builtin_call(nt, is);
+    int live = cplan_enum_version_guard(c, id, late[i], "to_set", EVG_BOXED | EVG_BUILD);
+    pick = disp_choose(nt, disp_choose(nt, is, live, nt_new_node(nt, "FalseNode")), late_own[i], pick);
+  }
+  free(late); free(late_own);
+  int stmts[2] = { te_lvwrite(nt, rn, recv), pick };
   for (int j = base; j < nt->count; j++)
     if ((nt_kind(nt, j) == NK_LocalVariableReadNode || nt_kind(nt, j) == NK_LocalVariableWriteNode) &&
         strncmp(nt_str(nt, j, "name"), "__tosetr", 8) == 0) nt_node_set_int(nt, j, "depth", 0);
@@ -19477,6 +19524,9 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
   if (!tsr || recv < 0) return 0;
   TyKind rt = demr_recv_ty(c, rty);
   if (rt == TY_UNKNOWN && g_infer_optimistic) return 0;   /* not yet known */
+  /* (only a nil has reached it so far, `nav(nil)`: an object with a to_set of its own may yet) */
+  if (rt == TY_NIL && g_infer_optimistic && !nt_int(nt, id, "to_set_arm", 0) &&
+      (an_user_defines_or_reads(c, "to_set") || enum_name_has_versions(c, ctx, "to_set"))) return 0;
   /* (a program's reopened Array or Hash with a to_set of its own answers the call) */
   if (comp_builtin_kind_reopen_mi(c, id, rt, "to_set") >= 0) return 0;
   /* a program's Enumerable#to_set answers every receiver but a Set */
@@ -19487,7 +19537,9 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
   /* (a class of the program with a to_set of its own takes the call where the value is of it) */
   int arm = (int)nt_int(nt, id, "to_set_arm", 0);
   if (arm == 1) return 0;
-  if (!arm && an_user_defines_or_reads(c, "to_set") && (rt == TY_POLY || (ty_is_object(rt) && call_target(c, id, ty_object_class(rt), "to_set", CT_METHODS, NULL) < 0)) &&
+  if (!arm && (an_user_defines_or_reads(c, "to_set") || enum_name_has_versions(c, ctx, "to_set")) &&
+      (rt == TY_POLY || (ty_is_object(rt) && (call_target(c, id, ty_object_class(rt), "to_set", CT_METHODS, NULL) < 0 ||
+                                              to_set_late_class(c, id, ty_object_class(rt))))) &&
       to_set_split(c, id, rt)) {
     *changed = 1;
     return 1;
@@ -21139,21 +21191,8 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     int own = takes || written ? -1 : cplan_enum_version_guard(c, id, arms[a], qn, EVG_BOXED | EVG_BUILD);
     if (own >= 0) {
       int oc;
-      if (cplan_enum_version_guard(c, id, arms[a], qn, EVG_BOXED | EVG_UNDEF) >= 0) {
-        int arg = an == 1 ? nt_clone_subtree(nt, nt_arr(nt, args, "arguments", &(int){0})[0]) : -1;
-        int mm = call_target(c, -1, arms[a], METHOD_MISSING_NAME, CT_METHODS, NULL);
-        oc = disp_raise_undefined_on(c, arms[a], qn, te_lvread(nt, rn), &arg, an == 1);
-        if (mm >= 0) {   /* (the program's method_missing answers it, once its def has run) */
-          int mv[2] = { nt_new_node(nt, "SymbolNode"), an == 1 ? nt_clone_subtree(nt, arg) : -1 };
-          nt_node_set_str(nt, mv[0], "value", qn);
-          int to_mm = te_call(nt, te_lvread(nt, rn), METHOD_MISSING_NAME, ast_args(nt, mv, 1 + (an == 1)), blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
-          nt_set_ignore_visibility(nt, to_mm, 1);
-          char cell[32];
-          int val = cplan_hook_definition_cell(c, id, mm, 1, cell);
-          DispArm ran = { cell, val, METHOD_MISSING_NAME, 0, 0 };
-          oc = val ? disp_choose(nt, disp_cell_any(nt, &ran, 1), to_mm, oc) : to_mm;
-        }
-      }
+      if (cplan_enum_version_guard(c, id, arms[a], qn, EVG_BOXED | EVG_UNDEF) >= 0)
+        oc = enum_undef_answer(c, id, arms[a], qn, rn, an == 1 ? nt_arr(nt, args, "arguments", &(int){0})[0] : -1, blk);
       else {
         oc = nt_clone_subtree(nt, gen);
         nt_node_set_int(nt, oc, "enum_ver_arm", EVA_MARK(EVA_OWN, arms[a]));

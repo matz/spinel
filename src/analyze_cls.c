@@ -3598,6 +3598,20 @@ static int cf_identity_any(CF *f, int x) {
   int s = x >= 0 ? cf_set_of(f, x) : CF_EMPTY;
   return s == CF_EMPTY || s == CF_ALL || cf_set_covers_every(f, s);
 }
+/* enum.to_set is Set.new(enum.to_a) once the program has the set package's
+   Set (analyze.c, LR_TO_SET, which runs after these facts): its answer is
+   one of Set's instances, so a poly call on it keeps Set's arms. Read as
+   only a builtin value, `[[1, 1]].map { |a| a.to_set }[0].size` left Set
+   out of the receiver's classes (cls_fact_excludes) and answered NoMethodError
+   (Kilau K-044). So is a call a to_set of the program's answers, which may be
+   made after the call has run. A superset is safe: it only adds a class a poly
+   receiver may hold, and where the rewrite declines the call stays the
+   builtin's. */
+static void cf_to_set_value(CF *f, int v, const char *nm, int argc) {
+  if (v < 0 || !nm || argc || !sp_streq(nm, "to_set")) return;
+  int sk = comp_builtin_class_named(f->c, "Set");
+  if (sk >= 0 && sk < f->c->nclasses) cf_add_set(f, v, f->desc[sk]);
+}
 static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc, int blk, const char *nm) {
   const NodeTable *nt = f->nt;
   unsigned char nf = nm ? cf_byname_slot(f, nm)->nflags : 0;
@@ -3638,17 +3652,7 @@ static void cf_builtin_rule(CF *f, int v, int recv_el, const int *argv, int argc
       cf_store(f, v, el);
     }
   }
-  /* enum.to_set is Set.new(enum.to_a) once the program has the set package's
-     Set (analyze.c, LR_TO_SET, which runs after these facts): its answer is
-     one of Set's instances, so a poly call on it keeps Set's arms. Read as
-     only a builtin value, `[[1, 1]].map { |a| a.to_set }[0].size` left Set
-     out of the receiver's classes (cls_fact_excludes) and answered NoMethodError
-     (Kilau K-044). A superset is safe: it only adds a class a poly receiver may
-     hold, and where the rewrite declines the call stays the builtin's. */
-  if (nm && sp_streq(nm, "to_set") && argc == 0) {
-    int sk = comp_builtin_class_named(f->c, "Set");
-    if (sk >= 0 && sk < f->c->nclasses) cf_add_set(f, v, f->desc[sk]);
-  }
+  cf_to_set_value(f, v, nm, argc);
   /* (directed) Thread#value is what the thread's block answered, which was
      handed to the runtime (cf_poison_class_call) */
   if (nm && sp_streq(nm, "value") && argc == 0 && CF_CLOSED(f) && f->rtc >= 0) cf_edge(f, f->rtc, v);
@@ -6521,7 +6525,7 @@ static int cf_call(CF *f, int v) {
   int args_dyn = cf_call_args_dynamic(nt, argv, argc, blk);
   if (f->round == 0 && ((nf & CF_NF_SETTER) || is_index_assign(nm))) cf_add_set(f, v, cf_bk_any(f));
   if (f->round == 0 || args_dyn) cf_scal_bind(f, v, nm, r, argv, argc, blk);
-  if (f->round == 0) cf_anon_struct_value(f, v);
+  if (f->round == 0) cf_anon_struct_value(f, v), cf_to_set_value(f, v, nm, argc);
   { int site; if (cplan_class_new(c, v, &site) != CNEW_NONE) { cf_add_set(f, v, cf_classval(f, site)); return args_dyn; } }
   if (f->round == 0 || args_dyn) cf_modfn_bind(f, v, nm, argv, argc, blk);
   if (cf_blk_call(f, v, r, nm, argv, argc)) return args_dyn;

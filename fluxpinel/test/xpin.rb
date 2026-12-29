@@ -1283,9 +1283,39 @@ end
 # The sections in threads, and their checks in the order of the list.
 # XPIN_TEST_SERIAL in the environment runs them one after another, to read
 # the load of one section alone.
+# A script that the program loads defines a compiled method again: an error.
+# The compiled file itself, loaded again, is none, until its content
+# changes.
+def section_redefine(checks, root, _prefix, _sources)
+  dir = project(root, "redefine")
+  _, err, st = run(XPIN, "compile", "--select", "bin/acc.rb", "-o", "acc", dir: dir)
+  checks << ["redefine: compile --select makes the binary", st.success?, err]
+  acc = File.join(dir, "acc")
+  ["lib/acc.rb", "plugins/fresh.rb", "plugins/sort.rb"].each do |file|
+    want, = Open3.capture2("ruby", "bin/acc.rb", file, chdir: dir)
+    out, err, st = run(acc, file, dir: dir)
+    checks << ["redefine: #{file} runs as under CRuby", st.success? && out == want && err.empty?, out + err]
+  end
+  ["plugins/twice.rb", "plugins/hidden.rb"].each do |file|
+    out, err, st = run(acc, file, dir: dir)
+    name = File.basename(file, ".rb")
+    checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
+               err.include?("cannot redefine Acc##{name}: Acc is compiled, and compiled code keeps the old method"), out + err]
+  end
+  { "top" => "Object#label: it", "top_object" => "Object#label: it", "top_class" => "Acc#label: Acc" }.each do |file, what|
+    out, err, st = run(acc, "plugins/#{file}.rb", dir: dir)
+    checks << ["redefine: #{file} is an error", !st.success? && out == "4\n" &&
+               err.include?("cannot redefine #{what} is compiled, and compiled code keeps the old method"), out + err]
+  end
+  File.write(File.join(dir, "lib/acc.rb"), File.read(File.join(dir, "lib/acc.rb")).sub("* 2", "* 3"))
+  out, err, st = run(acc, "lib/acc.rb", dir: dir)
+  checks << ["redefine: the compiled file with another content is an error",
+             !st.success? && out == "4\n" && err.include?("cannot redefine Acc#"), out + err]
+end
+
 SECTIONS = %i[section_aot section_main section_packages section_background section_failed section_failures
               section_executables section_commands section_compile section_compile_reads section_compile_places
-              section_compile_irb section_compile_gems section_select].freeze
+              section_compile_irb section_compile_gems section_select section_redefine].freeze
 checks = []
 Dir.mktmpdir do |root|
   root = File.realpath(root)

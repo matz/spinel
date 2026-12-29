@@ -1,0 +1,70 @@
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#body: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#foot: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#initialize: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#pages: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#title: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#date: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Dated#date: FxKernel::Dated is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report.size: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Paper.size: FxKernel::Paper is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Paper.size: FxKernel::Paper is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Paper.size: FxKernel::Paper is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Paper.size: FxKernel::Paper is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#body: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#to_s: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#==: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#method_missing: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report.name: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report.new: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#pages: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#title: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#date: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#title: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#to_s: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Paper.size: FxKernel::Paper is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#to_s: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#title: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#body: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#title: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#==: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report.size: FxKernel::Report is compiled, and compiled code keeps the old method
+defined
+cannot redefine FxKernel::Report#head: FxKernel::Report is compiled, and compiled code keeps the old method
+defined
+cannot redefine FxKernel::Report#title: FxKernel::Report is compiled, and compiled code keeps the old method
+cannot redefine FxKernel::Report#to_s: FxKernel::Report is compiled, and compiled code keeps the old method
+["paper", "today", 3, "body", "foot"]
+["paper", "today", 3, "body", "foot"]
+defined
+defined
+["tail2", 5]
+defined
+"made"
+"made"
+"late"
+defined
+defined
+defined
+defined
+defined
+["paper", "today", 1, "body", "foot"]
+["paper", "today", 1, "body", "foot"]
+"more"
+"single"
+7
+false
+defined
+under Report: Letter
+[Letter, 5]
+[:date, :title]

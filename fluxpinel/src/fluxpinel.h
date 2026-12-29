@@ -475,6 +475,9 @@ typedef struct {
   pm_options_t options;      /* the parser reads its filepath from here */
   pm_parser_t parser;
   pm_node_t *root;
+  uint8_t of_kernel;         /* its defs are the kernel's own (fx_redefines_compiled): 1 a text the kernel
+                                handed over with Fluxpinel.eval_with, 2 a file the kernel was compiled
+                                from, 3 neither, 0 not asked yet */
   uint8_t file;              /* the text is a file's: an error in it has the mark under its
                                 source (fx_mark_text), as error_highlight reads a file back */
   sp_mutex *lock;            /* held by the fiber whose require runs the file, else NULL */
@@ -710,6 +713,13 @@ static inline void fx_load_path_landed(const void *at) {
 }
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
 static int fx_library_class(const FxClass *k);        /* load.c */
+static int fx_library_code(const pm_node_t *n);
+/* The code at is about to give class k (its class side for singleton) a method of the name, or to take it away:
+   NotImplementedError where a compiled class has the method (host.c). fx_mixes_compiled: to put the module m in k. */
+enum { FX_OVER_ALL, FX_OVER_BEHIND, FX_OVER_OWN };
+static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const pm_node_t *at, int over);
+static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const pm_node_t *at, int over);
+static const pm_node_t *fx_const_here(void);   /* object.c */
 static void fx_source_index(FxSource *s);
 static int fx_line(const pm_node_t *n);
 static void fx_bt_land(sp_Exception *e, const char *cls);

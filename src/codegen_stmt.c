@@ -17920,7 +17920,7 @@ void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b) {
 /* The condition, in singleton method s, that the statement making it has not run on self, the C expression (nor on what self is a #dup
    of): the class id says it, or the bits of the statements that define the name. */
 /* Does the head of singleton method s's body test whether s has run (sg_guard_params), with a method of its class's or
-   Kernel's to run until then? */
+   Kernel's or Struct's to run until then? */
 int sg_body_guards(Compiler *c, const Scope *s) {
   int why = s->def_node >= 0 ? (int)nt_int(c->nt, s->def_node, "sg_guarded", 0) : 0;
   if (!why || s->class_id < 0 || !c->classes[s->class_id].is_singleton_of || c->classes[s->class_id].is_value_type ||
@@ -17928,7 +17928,19 @@ int sg_body_guards(Compiler *c, const Scope *s) {
   mtab_enter(c);   /* (asked of the def itself, in whichever call it is spliced) */
   int own = call_target(c, -1, c->classes[s->class_id].parent, s->name, CT_METHODS | CT_SHARED, NULL) >= 0;
   mtab_leave(c);
-  return why & (own ? SG_GUARD_PARAMS : SG_GUARD_KERNEL);
+  if (own) return why & SG_GUARD_PARAMS;
+  int rec = 0, up = c->classes[s->class_id].parent;
+  for (int k = c->classes[s->class_id].is_singleton_of - 1, n = 0; k >= 0 && !rec && n < c->nclasses; k = c->classes[k].parent, n++)
+    rec = c->classes[k].is_struct && !c->classes[k].is_data;
+  if (rec && !struct_own_method(s->name) && !builtin_owns_instance_method("Enumerable", s->name)) {
+    char m[256];
+    snprintf(m, sizeof m, "%s", s->name);
+    size_t n = strlen(m);
+    int w = n > 1 && m[n - 1] == '=';
+    if (w) m[n - 1] = 0;
+    rec = call_attr_target(c, -1, up, m, (w ? CT_ATTR | CT_WRITER : CT_ATTR) | CT_SHARED, NULL) != 0;
+  }
+  return why & (SG_GUARD_KERNEL | (rec ? SG_GUARD_STRUCT : 0));
 }
 void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
   if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) s = &c->scopes[s->pf_source - 1];
@@ -17943,6 +17955,25 @@ void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
   if (sg_def_bit(c, s->class_id, s->sg_def, &last) < 0) mask = 0;
   buf_printf(b, "!sp_class_le((sp_Class){%s->cls_id}, (sp_Class){%d})", self, s->class_id);
   if (mask) buf_printf(b, " || !(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
+}
+
+/* See codegen_internal.h. */
+int emit_sg_name_run(Compiler *c, int k, const char *name, const char *obj, Buf *b) {
+  if (k < 0 || !c->classes[k].is_singleton_of || c->classes[k].is_value_type) return 0;
+  int last = -1;
+  unsigned mask = 0;
+  for (int si = an_scopes_named_first(c, name); si >= 0; si = an_scopes_named_next(c, name, si)) {
+    const Scope *o = &c->scopes[si];
+    int q = o->is_cmethod ? -1 : k;
+    while (q >= 0 && q != o->class_id) q = c->classes[q].is_singleton_of ? c->classes[q].parent : -1;
+    if (q < 0 || !c->classes[q].is_singleton_of) continue;
+    int bit = sg_def_bit(c, q, o->sg_def, &last);
+    if (bit < 0) return 0;
+    mask |= 1u << bit;
+  }
+  if (!mask) return 0;
+  buf_printf(b, "(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, obj, mask);
+  return 1;
 }
 
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent) {

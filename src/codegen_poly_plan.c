@@ -4354,6 +4354,20 @@ static int emit_enum_copy_miss_raise(Compiler *c, int id, const char *name, int 
 static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const PolyTemps *T, int tv, Buf *b) {
   const char *wn = cls_value_raise_name(c->nt, id, name);
   int argc = T->argc, from = wn != name;
+  if (wn == name && !nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) {
+    int pos = argc;
+    if (pos > 0 && T->argv && nt_kind(c->nt, T->argv[pos - 1]) == NK_KeywordHashNode) pos--;
+    char exp[32] = "";
+    if (builtin_arity_spec_row("Exception", name, 0, nt_ref(c->nt, id, "block") >= 0, pos, exp, sizeof exp) && exp[0]) {
+      if (exc_um_reentered(id))
+        buf_printf(b, " if (_t%d.tag != SP_TAG_NIL) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\");",
+                   tv, pos, exp);
+      else
+        buf_printf(b, " if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
+                      " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\");",
+                   tv, tv, tv, tv, pos, exp);
+    }
+  }
   if (argc < 1 || T->pos_argc != argc || !T->atmp || !T->atmp_ty ||
       nt_argv_has(c->nt, T->argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) {
     if (sp_streq(name, "each") && emit_enum_copy_miss_raise(c, id, name, tv, b)) return;

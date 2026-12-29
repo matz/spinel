@@ -15517,7 +15517,8 @@ static int to_set_split(Compiler *c, int id, TyKind rt) {
     if (to_set_late_class(c, id, k)) { late = sp_xrealloc(late, sizeof(int) * (size_t)(nlate + 1)); late[nlate++] = k; continue; }
     int how = to_set_own_class(c, id, k);
     if (!how || (how == 2 && over >= 0)) continue;
-    const char *tm = is_builtin_reopen(c->classes[k].name) ? "is_a?" : "instance_of?";
+    /* (an object with a def of its own is an instance of its class to instance_of?, and is_a? of its own) */
+    const char *tm = is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of ? "is_a?" : "instance_of?";
     int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[k].name)), -1);
     nt_mark_builtin_call(nt, test);
     conds[how] = conds[how] < 0 ? test : disp_choose(nt, conds[how], nt_new_node(nt, "TrueNode"), test);
@@ -15805,12 +15806,16 @@ static int demr_rewrite_brackets(Compiler *c, NodeTable *nt, int id, const char 
           if (wmi < 0) wmi = struct_member_idx_float(c, wsc, wav[0]);
           if (wmi >= 0) {
             char wn[300]; snprintf(wn, sizeof wn, "%s=", wsc->ivars[wmi] + 1);
+            /* (Struct#[]= stores the member itself: a writer the program gives it, `def n=(v) = self[:n] = v * 10`, is
+               not run) */
+            if (an_user_defines_method(c, wn)) return 1;
             int one = nt_new_node(nt, "ArgumentsNode");
             if (one >= 0) {
               int varg = wav[1];
               nt_node_set_arr(nt, one, "arguments", &varg, 1);
               nt_node_set_str(nt, id, "name", wn);
               nt_node_set_ref(nt, id, "arguments", one);
+              nt_set_ignore_visibility(nt, id, 1);   /* (whatever the writer's visibility: `private :n=`) */
               comp_grow_node_arrays(c);
               c->nscope[one] = c->nscope[id];
               *changed = 1;
@@ -20708,7 +20713,8 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   char rn[64]; snprintf(rn, sizeof rn, "__tenumr_%s", comp_node_tag(c, id));
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].name || !te_own_class(c, id, k, nm)) continue;
-    const char *tm = is_builtin_reopen(c->classes[k].name) ? "is_a?" : "instance_of?";
+    /* (an object with a def of its own is an instance of its class to instance_of?, and is_a? of its own) */
+    const char *tm = is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of ? "is_a?" : "instance_of?";
     int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[k].name)), -1);
     nt_mark_builtin_call(nt, test);
     cond = cond < 0 ? test : disp_choose(nt, cond, nt_new_node(nt, "TrueNode"), test);
@@ -28148,7 +28154,9 @@ static int sd_hold_call_prefix(Compiler *c, int id, int **prep, int discard) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = nt_ref(nt, id, "receiver"), an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), n = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
-  int quiet = !discard && (r < 0 || splat_leaf_node(nt, r));
+  /* (a class the compiler named as the receiver, mm_below_pick: no lookup of the program's) */
+  int made = r >= 0 && nt_int(nt, r, "made_class", 0);
+  int quiet = !discard && (r < 0 || made || splat_leaf_node(nt, r));
   for (int k = 0; k < n && quiet; k++) quiet = sd_quiet_operand(nt, av[k]);
   if (quiet && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) quiet = sd_quiet_operand(nt, blk);
   if (quiet) {
@@ -28156,7 +28164,7 @@ static int sd_hold_call_prefix(Compiler *c, int id, int **prep, int discard) {
     return 0;
   }
   int np = sd_hold_call_operands(c, id, prep, discard ? SD_HOLD_TAIL : SD_HOLD_LEAF_BLOCK);
-  if (np < 0 || r < 0 || nt_kind(nt, r) == NK_SelfNode) return np;
+  if (np < 0 || r < 0 || made || nt_kind(nt, r) == NK_SelfNode) return np;
   int *pre = sp_xrealloc(*prep, sizeof(int) * (size_t)(np + 2)), one = 0;
   memmove(pre + 1, pre, sizeof(int) * (size_t)np);
   nt_node_set_ref(nt, id, "receiver", sd_hold(c, nt, comp_scope_of(c, id), id, "ugr", -1, r, pre, &one));
@@ -32154,7 +32162,8 @@ typedef struct {
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth);
 static int psb_arm(const VpLeaf *leaf, void *ud) {
   PsbArms *a = ud;
-  if (leaf->kind == VPK_EXPR) psb_collect(a->c, leaf->node, a->elems, a->s, a->depth + 1);
+  /* (an arm is no read or call followed: it is below the conditional in the tree, and takes none of the depth) */
+  if (leaf->kind == VPK_EXPR) psb_collect(a->c, leaf->node, a->elems, a->s, a->depth);
   return 0;
 }
 /* Per-Compiler cached indexes for psb_collect, rebuilt once per AST/scope
@@ -33154,6 +33163,31 @@ static int psb_cap_may_hold_symbol(Compiler *c, int node, int elems) {
     return 0;
   }
 }
+/* The Symbols the program's methods of the name answer call with, of whichever class: where the call's receiver says
+   nothing of its class. Followed on a guess (PsbSyms.spec): a Symbol made at run time that one of them may answer
+   would have the site send by the run's name, which reaches the whole program */
+static void psb_collect_by_name(Compiler *c, const char *nm, int call, int elems, PsbSyms *s, int depth) {
+  int argc = 0, np = 0, outer_call = s->spec_call;
+  s->spec_call = call;
+  s->spec++;
+  int mmode = psb_visit_mode(s, elems);
+  const int *argv = nt_call_args(c->nt, call, &argc);
+  for (int k = 0; k < argc && argc >= 0; k++)
+    if (nt_is_nonpos_arg_kind(nt_kind(c->nt, argv[k])) || nt_kind(c->nt, argv[k]) == NK_SplatNode) argc = -1;
+  const PolyCand *pc = nm ? comp_poly_candidates(c, nm, &np) : NULL;
+  int *mis = np > 0 ? sp_xmalloc(sizeof(int) * (size_t)np) : NULL;   /* (the list is the lookups' own, which the walk below asks again) */
+  for (int i = 0; i < np; i++) mis[i] = pc[i].mi;
+  for (int i = 0; i < np; i++) {
+    int mi = mis[i];
+    if (mi < 0 || (argc >= 0 && !cplan_def_takes_argc(c, mi, argc))) continue;
+    if (vo_seen(&s->memo, (VoKey){ VOK_METHOD, mi, mmode, NULL }, depth)) continue;
+    int lv[64], nl = method_value_leaves_or_nil(c, mi, lv, 64);
+    for (int l = 0; l < nl; l++) psb_collect(c, lv[l], elems, s, depth + 1);
+  }
+  free(mis);
+  s->spec--;
+  s->spec_call = outer_call;
+}
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0) return;
@@ -33233,10 +33267,19 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (nm) psb_collect_container(c, node, nm, elems, s, depth);
     if (nm) psb_collect_mapped(c, node, nm, elems, s, depth);
     if (nm && psb_builtin_symbol(c, node, nm, elems)) { if (!s->spec) s->dyn = 1; return; }
-    /* a Proc's or a Method's call (`b ? b.call : :swapcase`): what its body answers, which the walk does not follow */
-    if (!elems && nm && is_call_alias(nm)) {
-      TyKind pt = infer_type(c, nt_ref(nt, node, "receiver"));
-      if (pt == TY_PROC || pt == TY_METHOD) { psb_unread(s); return; }
+    /* a Proc's or a Method's call (`b ? b.call : :swapcase`): what its body answers, which the walk does not follow,
+       but of a Method made in place (`o.method(:pick).call(1)`) */
+    if (nm && is_call_alias(nm)) {
+      int mr = nt_ref(nt, node, "receiver"), mn = 0;
+      TyKind pt = infer_type(c, mr);
+      const char *mc = nt_kind(nt, mr) == NK_CallNode ? nt_str(nt, mr, "name") : NULL;
+      const int *mv = mc && (sp_streq(mc, "method") || sp_streq(mc, "public_method")) ? nt_call_args(nt, mr, &mn) : NULL;
+      if (mv && (pt == TY_METHOD || (pt == TY_UNKNOWN && !an_user_defines_or_reads(c, mc))) && mn == 1 && nt_kind(nt, mv[0]) == NK_SymbolNode) {
+        const char *mb = nt_str(nt, mv[0], "bam_sym");   /* (the name as written, where a wrapper's stands for it) */
+        psb_collect_by_name(c, mb ? mb : nt_str(nt, mv[0], "value"), node, elems, s, depth);
+        return;
+      }
+      if (!elems && (pt == TY_PROC || pt == TY_METHOD)) { psb_unread(s); return; }
     }
     /* `v.then { |s| ... }`: what its literal block answers, its last value and each `next`'s. `h.fetch(k) { ... }` and
        `h.delete(k) { ... }` answer that beside what they hold */
@@ -33284,6 +33327,8 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     }
     s->spec -= on_guess;
     s->spec_call = outer_call;
+    /* (`o&.pick(1)` of a receiver not typed yet: no target is told, and any class's method of the name may answer) */
+    if (ntg < 0 && nm && rv >= 0 && nt_safe_nav(nt, node)) psb_collect_by_name(c, nm, node, elems, s, depth);
     /* a wide query reads an attribute reader of each class a boxed receiver may be, beside the methods of the name
        too. Not through `&.`, nor while the call's targets are not known: the read would stand for the whole value */
     if (s->wide && !nt_safe_nav(nt, node) && nm && rv >= 0 && nt_ref(nt, node, "arguments") < 0) {

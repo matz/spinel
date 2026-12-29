@@ -18312,7 +18312,7 @@ static int dsend_drop_vis_block(Compiler *c) {
 }
 static int fwd_hoist_temp(Compiler *c, int id, int k, int e, int *stm, int *ns);
 static int fwd_arg_slots(const NodeTable *nt, int a);
-static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int expands, int *stm, int *ns);
+static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int after, int expands, int *stm, int *ns);
 static int fwd_splat_expands(const NodeTable *nt, const int *av, int ac, int k);
 static int fwd_stable_operand(Compiler *c, int e);
 static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside);
@@ -18368,9 +18368,9 @@ static void dsend_hold_operands(Compiler *c, int id, int last) {
   }
   if (nt_kind(nt, av[0]) != NK_SplatNode) av[0] = dsend_hold_ahead(c, id, DSA_TEMP + 1, av[0], stm, &ns);
   /* (a splat ahead of a held operand is copied, which may change its Array; an anonymous `*` has no name to change) */
-  else if (nt_ref(nt, av[0], "expression") >= 0) av[0] = fwd_arg_hoist(c, id, DSA_TEMP + 1, av[0], INT_MAX, 0, 1, stm, &ns);
+  else if (nt_ref(nt, av[0], "expression") >= 0) av[0] = fwd_arg_hoist(c, id, DSA_TEMP + 1, av[0], INT_MAX, 0, -1, 1, stm, &ns);
   for (int k = 1; k < argc && k <= last; k++)
-    av[k] = fwd_arg_hoist(c, id, DSA_TEMP + 1 + k, av[k], INT_MAX, 0, k < last || fwd_splat_expands(nt, av, argc, k), stm, &ns);
+    av[k] = fwd_arg_hoist(c, id, DSA_TEMP + 1 + k, av[k], INT_MAX, 0, -1, k < last || fwd_splat_expands(nt, av, argc, k), stm, &ns);
   if (last == argc) {
     int blk = nt_ref(nt, id, "block");
     nt_node_set_ref(nt, blk, "expression", fwd_hoist_temp(c, id, DSA_TEMP + 1 + argc, nt_ref(nt, blk, "expression"), stm, &ns));
@@ -24984,6 +24984,46 @@ static int fwd_operands_act(Compiler *c, int id) {
   free(calls);
   return acts;
 }
+static int fwd_part_needs_stage(Compiler *c, int x, int after) {
+  if (x < 0) return 0;
+  if (bo_may_act(c, x) || !fwd_stable_operand(c, x)) return 1;
+  if (after >= 0 && nt_kind(c->nt, x) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(c->nt, x, "name");
+    if (nm && fwd_subtree_writes(c->nt, after, nm, 0, 0)) return 1;
+  }
+  return 0;
+}
+static int fwd_arg_needs_stage(Compiler *c, int a, int after) {
+  const NodeTable *nt = c->nt;
+  NodeKind ak = nt_kind(nt, a);
+  if (ak == NK_SplatNode) return fwd_part_needs_stage(c, nt_ref(nt, a, "expression"), after);
+  if (ak == NK_KeywordHashNode) {
+    int en = 0; const int *el = nt_arr(nt, a, "elements", &en);
+    for (int e = 0; e < en; e++) {
+      if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {
+        if (fwd_part_needs_stage(c, nt_ref(nt, el[e], "value"), after)) return 1;
+      } else if (nt_kind(nt, el[e]) == NK_AssocNode) {
+        if (fwd_part_needs_stage(c, nt_ref(nt, el[e], "key"), after) ||
+            fwd_part_needs_stage(c, nt_ref(nt, el[e], "value"), after)) return 1;
+      } else return 1;
+    }
+    return 0;
+  }
+  return fwd_part_needs_stage(c, a, after);
+}
+static int fwd_operands_stage_before(Compiler *c, int id, int after) {
+  int n, recv;
+  int *calls = fwd_iter_chain(c, id, &n, &recv);
+  int stage = recv >= 0 && !fwd_enum_maker(c, recv) && fwd_part_needs_stage(c, recv, after);
+  for (int q = 0; q < n && !stage; q++) {
+    int ac = 0;
+    const int *av = call_args(c->nt, calls[q], &ac);
+    for (int k = 0; k < ac && !stage; k++)
+      stage = fwd_call_arg_acts(c, av, k) || fwd_arg_needs_stage(c, av[k], after);
+  }
+  free(calls);
+  return stage;
+}
 /* `recv.iter(&obj)` where obj is a user object defining `to_proc`: Ruby calls
    obj.to_proc exactly ONCE to obtain the block. `__tproc_N = obj.to_proc` runs
    ahead of the call, in parentheses that take the call's place
@@ -25017,7 +25057,7 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
       return 1;
     }
   }
-  if (order && fwd_operands_act(c, id)) {
+  if (order && fwd_operands_stage_before(c, id, val_node)) {
     int *ahead = NULL, nahead = 0;
     fwd_hoist_callable(c, id, blk, prefix, &val_node, lty, 1, 1, &ahead, &nahead);
     comp_stamp_new_scope(c, base, encl);
@@ -25211,8 +25251,10 @@ int desugar_to_proc_block_arg(Compiler *c) {
       int objk = comp_core_class(c, CORE_OBJECT);
       /* (a class or a module, through its own `def self.to_proc`: by its name, or any that a local may hold, whose
          respond_to? is asked first, below) */
-      if (ct == TY_CLASS && (nt_kind_is_constant(exk) || exk == NK_LocalVariableReadNode)) {
-        int kc = nt_kind_is_constant(exk) ? const_node_class_index(c, ex) : -1;
+      if (ct == TY_CLASS && (nt_kind_is_constant(exk) || exk == NK_LocalVariableReadNode || exk == NK_SelfNode)) {
+        int kc = nt_kind_is_constant(exk) ? const_node_class_index(c, ex)
+               : exk == NK_SelfNode && c->nscope[ex] >= 0 && c->scopes[c->nscope[ex]].is_cmethod
+                 ? c->scopes[c->nscope[ex]].class_id : -1;
         own = kc >= 0 ? call_target(c, -1, kc, "to_proc", CT_CMETHOD, NULL) >= 0 : exk == NK_LocalVariableReadNode && class_conv;
       }
       if (!own &&
@@ -26146,8 +26188,15 @@ static int fwd_call_arg_acts(Compiler *c, const int *av, int k) {
    (`a.fill((x = 1; 0), @count, &obj)` reads @count ahead of to_proc). Where
    no operand acts (0), only a part that acts: the conversion keeps its
    place ahead of the call. */
-static int fwd_part_hoists(Compiler *c, int x, int read) {
-  return bo_may_act(c, x) || (read > 0 && !fwd_stable_operand(c, x)) || (read > 1 && nt_kind(c->nt, x) == NK_LocalVariableReadNode);
+static int fwd_part_hoists(Compiler *c, int x, int read, int after) {
+  if (bo_may_act(c, x) || (read > 0 && !fwd_stable_operand(c, x)) ||
+      (read > 1 && nt_kind(c->nt, x) == NK_LocalVariableReadNode))
+    return 1;
+  if (after >= 0 && nt_kind(c->nt, x) == NK_LocalVariableReadNode) {
+    const char *nm = nt_str(c->nt, x, "name");
+    if (nm && fwd_subtree_writes(c->nt, after, nm, 0, 0)) return 1;
+  }
+  return 0;
 }
 /* ...its temps: the argument itself, a splat's expression (the argument
    becomes `*tmp`), a keyword argument's keys and values and a double
@@ -26165,12 +26214,12 @@ static int fwd_arg_slots(const NodeTable *nt, int a) {
   if (nt_kind(nt, a) == NK_KeywordHashNode) nt_arr(nt, a, "elements", &en);
   return 1 + 2 * en;
 }
-static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int expands, int *stm, int *ns) {
+static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int after, int expands, int *stm, int *ns) {
   NodeTable *nt = (NodeTable *)c->nt;
   NodeKind ak = nt_kind(nt, a);
   if (ak == NK_SplatNode) {
     int ex = nt_ref(nt, a, "expression");
-    if (!expands && !fwd_part_hoists(c, ex, early > 0 ? 2 : late)) return a;
+    if (!expands && !fwd_part_hoists(c, ex, early > 0 ? 2 : late, after)) return a;
     if (expands == 2) {
       ex = fwd_new_call(nt, -1, "__splat_list", ex);
       nt_mark_builtin_call(nt, ex);
@@ -26188,18 +26237,18 @@ static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late,
     for (int e = 0; e < en; e++) {
       if (nt_kind(nt, el[e]) == NK_AssocSplatNode) {   /* `**opts`: its hash */
         int v = nt_ref(nt, el[e], "value");
-        if (fwd_part_hoists(c, v, e < early ? 2 : late)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e, v, stm, ns));
+        if (fwd_part_hoists(c, v, e < early ? 2 : late, after)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e, v, stm, ns));
         continue;
       }
       if (nt_kind(nt, el[e]) != NK_AssocNode) continue;
       int key = nt_ref(nt, el[e], "key"), val = nt_ref(nt, el[e], "value");
-      if (fwd_part_hoists(c, key, e < early || (e == early && bo_may_act(c, val)) ? 2 : late))
+      if (fwd_part_hoists(c, key, e < early || (e == early && bo_may_act(c, val)) ? 2 : late, after))
         nt_node_set_ref(nt, el[e], "key", fwd_hoist_temp(c, id, k * 64 + 2 * e, key, stm, ns));
-      if (fwd_part_hoists(c, val, e < early ? 2 : late)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e + 1, val, stm, ns));
+      if (fwd_part_hoists(c, val, e < early ? 2 : late, after)) nt_node_set_ref(nt, el[e], "value", fwd_hoist_temp(c, id, k * 64 + 2 * e + 1, val, stm, ns));
     }
     return a;
   }
-  return fwd_part_hoists(c, a, early > 0 ? 2 : late) ? fwd_hoist_temp(c, id, k, a, stm, ns) : a;
+  return fwd_part_hoists(c, a, early > 0 ? 2 : late, after) ? fwd_hoist_temp(c, id, k, a, stm, ns) : a;
 }
 /* The arms of a computed send hold its arguments between them. An arm that holds one in a temp of its own, which the
    others do not write, takes its own argument list, and its own splats and pairs, which fwd_arg_hoist rewrites; the
@@ -26237,6 +26286,7 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix,
   NodeTable *nt = (NodeTable *)c->nt;
   char tn[128];
   snprintf(tn, sizeof tn, "%s_%s", prefix, comp_node_tag(c, id));
+  int orig_ex = *ex;
   int w = ast_lvar_write(nt, tn, *ex);
   scope_local_intern(comp_scope_of(c, id), tn);
   int r = ast_lvar_read(nt, tn);
@@ -26280,8 +26330,12 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix,
     arg_acts |= acts[k];
     recv_written |= rn && fwd_subtree_writes(nt, av[k], rn, 0, 0);
   }
-  int last = recv, late = arg_acts || bo_may_act(c, recv);
-  if (order && (bo_may_act(c, recv) || (arg_acts && (recv_written || !fwd_stable_operand(c, recv))))) last = fwd_hoist_temp(c, id, 0, recv, stm, &ns);
+  int ex_acts = order && orig_ex >= 0 && bo_may_act(c, orig_ex);
+  if (ex_acts && rn && fwd_subtree_writes(nt, orig_ex, rn, 0, 0)) recv_written = 1;
+  int last = recv, late = arg_acts || bo_may_act(c, recv) || ex_acts;
+  if (order && recv >= 0 &&
+      (bo_may_act(c, recv) || ((arg_acts || ex_acts) && (recv_written || !fwd_stable_operand(c, recv)))))
+    last = fwd_hoist_temp(c, id, 0, recv, stm, &ns);
   int kw_acts = 0;
   for (int k = 0; k < ac; k++) kw_acts |= nt_kind(nt, av[k]) == NK_KeywordHashNode && fwd_arg_acts(c, av[k]);
   /* with the temps ahead of the call, what an argument reads ahead of the
@@ -26293,7 +26347,7 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix,
   for (int k = 0; k < ac; k++)
     if (acts[k]) { lk = k; le = nt_kind(nt, av[k]) == NK_KeywordHashNode ? fwd_kw_last_acting(c, av[k]) : 0; }
   for (int k = 0; k < ac; k++)
-    nav[k] = fwd_arg_hoist(c, acall[k], aidx[k] + 1, av[k], k < lk ? INT_MAX : k == lk ? le : 0, late, expands[k], stm, &ns);
+    nav[k] = fwd_arg_hoist(c, acall[k], aidx[k] + 1, av[k], k < lk ? INT_MAX : k == lk ? le : 0, late, ex_acts ? orig_ex : -1, expands[k], stm, &ns);
   free(acts); free(expands);
   for (int k = 0; k < ac; k++)
     if (aidx[k] == 0) {   /* (a call's arguments sit together) */
@@ -40091,8 +40145,8 @@ static int and_or_def(const NodeTable *nt, int s) {
    lowering takes to the mixin's method for every count CRuby's takes; NULL for a name no such form answers, which has
    no stand-in (lazy, whose Enumerator::Lazy is fused into the call that forces it, and no method answers one) */
 static const char *mixin_stand_in_params(const char *mod, const char *name) {
-  static const char *const blk_only[] = { "detect", "find", "each_entry", "each_with_index", "reverse_each", "to_h", NULL };
-  static const char *const none[] = { "entries", "to_a", "to_set", NULL };
+  static const char *const blk_only[] = { "detect", "find", "each_entry", "each_with_index", "reverse_each", "to_h", "to_set", NULL };
+  static const char *const none[] = { "entries", "to_a", NULL };
   static const char *const skip[] = { "lazy", NULL };
   if (sp_streq(mod, "Comparable"))
     return sp_streq(name, "<") || sp_streq(name, "<=") || sp_streq(name, ">") || sp_streq(name, ">=") || sp_streq(name, "==") ? "(__sp_mixin_o)"
@@ -40327,6 +40381,13 @@ static int sg_own_receiver(Compiler *c, int rv) {
       if (sp_streq(nt_str(nt, nt_ref(nt, d, "constant_path"), "name"), nt_str(nt, rv, "name"))) return 0;
   return !is_builtin_class_name(nt_str(nt, rv, "name"));
 }
+/* What def d gives its method to: its receiver, or the object of the `class << o` it stands in; -1 for a class's. */
+static int sg_def_receiver(Compiler *c, int d) {
+  const NodeTable *nt = c->nt;
+  int rv = nt_ref(nt, d, "receiver"), up = rv < 0 ? comp_parent_map(c)[d] : -1;
+  if (up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = comp_parent_map(c)[up];
+  return rv < 0 && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode ? nt_ref(nt, up, "expression") : rv;
+}
 /* ...of the methods that statement s, a def with a receiver, a `class << o` or a define_singleton_method, makes. */
 static void sg_own_defs_of(Compiler *c, int s, SgOwnDefs *ds) {
   const NodeTable *nt = c->nt;
@@ -40415,6 +40476,29 @@ static int sg_put_own_behinds(Compiler *c, int at, int rv, const SgOwnDefs *ds, 
   }
   return changed;
 }
+/* Def d of an object's own takes no block (`def o.to_h = 1`), where the mixin's method of its name takes one and the
+   program passes one: d takes it as well, for the mixin's to have until d has run. */
+static int sg_take_block(Compiler *c, int d) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, d, "name"), *ps = nm && builtin_owns_instance_method("Enumerable", nm) ? mixin_stand_in_params("Enumerable", nm) : NULL;
+  int pn = nt_ref(nt, d, "parameters"), body = nt_ref(nt, d, "body"), ln = 0, call;
+  if (!ps || !strchr(ps, '&') || (pn >= 0 && nt_ref(nt, pn, "block") >= 0) || (body >= 0 && nt_subtree_yields(nt, body, 1))) return 0;
+  for (call = an_calls_named_first(c, nm); call >= 0 && nt_ref(nt, call, "block") < 0;) call = an_calls_named_next(call);
+  if (call < 0) return 0;
+  if (pn < 0) nt_node_set_ref(nt, d, "parameters", pn = nt_new_node(nt, "ParametersNode"));
+  int b = nt_new_node(nt, "BlockParameterNode");
+  nt_node_set_str(nt, b, "name", "__sg_blk");
+  nt_node_set_int(nt, b, "decl", d);
+  nt_node_set_int(nt, b, "desugared_param", DPN_NONE);   /* (no parameter of the program's: #parameters leaves it out) */
+  nt_node_set_ref(nt, pn, "block", b);
+  const char *const *own = nt_scope_locals(nt, d, &ln);
+  const char **ls = sp_xmalloc(sizeof *ls * (size_t)(ln + 1));
+  if (ln) memcpy(ls, own, sizeof *ls * (size_t)ln);
+  ls[ln++] = "__sg_blk";
+  nt_scope_locals_set(nt, d, ls, ln);
+  free(ls);
+  return 1;
+}
 /* A class whose body includes Enumerable or Comparable, in a program that gives an object a method of its own of one
    of the mixin's names (`def o.first`, `class << o`, `o.extend(M)`): the mixin's method stands under a hidden name,
    `def __sg_behind(a) = super(a)` with the super into the name, for the object's method to run until its def has
@@ -40425,6 +40509,8 @@ int desugar_singleton_behinds(Compiler *c) {
   static const char *const mods[] = { "Enumerable", "Comparable", NULL };
   SgOwnDefs ds = { 0 };
   int n0 = nt->count, changed = 0;
+  for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d))
+    if (sg_own_receiver(c, sg_def_receiver(c, d))) changed |= sg_take_block(c, d);
   for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d))
     if (sg_own_receiver(c, nt_ref(nt, d, "receiver"))) sg_own_defs_of(c, d, &ds);
   for (int s = comp_kind_first(c, NK_SingletonClassNode); s >= 0 && s < n0; s = comp_kind_next(c, s))
@@ -40726,23 +40812,48 @@ static int sg_kernel_behind(const char *nm) {
   for (int i = 0; nm && blk[i]; i++) if (sp_streq(nm, blk[i])) return 2;
   return 0;
 }
+/* See analyze.h. (sg_object_default has ==.) */
+int struct_own_method(const char *nm) {
+  static const char *const own[] = { "to_a", "deconstruct", "to_h", "members", "values", "size", "length", "[]", "[]=",
+    "dig", NULL };
+  return nm && str_in(nm, own);
+}
+/* ...or may it stand over a Struct's (SG_GUARD_STRUCT), where the object is one: a method of Struct's own, one of
+   Enumerable's, or a member's reader or writer (a name some Struct.new lists)? A Data is frozen: it takes no method of
+   its own. */
+static int sg_struct_behind(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int any = 0;
+  size_t n = nm ? strlen(nm) : 0;
+  if (n > 1 && nm[n - 1] == '=' && nm[n - 2] != '=' && nm[n - 1] != ']') n--;
+  for (int id = nm ? an_calls_named_first(c, "new") : -1; id >= 0; id = an_calls_named_next(id)) {
+    int an = 0, r = nt_ref(nt, id, "receiver");
+    if (r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || !sp_streq(nt_str(nt, r, "name"), "Struct")) continue;
+    any = 1;
+    const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {
+      const char *m = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+      if (m && strlen(m) == n && !strncmp(m, nm, n)) return SG_GUARD_STRUCT;
+    }
+  }
+  return any && (struct_own_method(nm) || builtin_owns_instance_method("Enumerable", nm)) ? SG_GUARD_STRUCT : 0;
+}
 /* Guards def d, a method of the object rv reads, where a method behind it needs that. */
 static int sg_guard_def(Compiler *c, int d, int rv, SgClassDefs *defs, int n0) {
   int blk = 0, kernel = sg_kernel_behind(nt_str(c->nt, d, "name"));
-  int why = (sg_params_differ(c, d, rv, defs, n0, &blk) ? SG_GUARD_PARAMS : 0) | (kernel ? SG_GUARD_KERNEL : 0);
+  int why = (sg_params_differ(c, d, rv, defs, n0, &blk) ? SG_GUARD_PARAMS : 0) | (kernel ? SG_GUARD_KERNEL : 0) |
+            sg_struct_behind(c, nt_str(c->nt, d, "name"));
   return why && sg_guard_params(c, d, blk || kernel == 2, why);
 }
 /* Each def of an object's own that takes other parameters than the class's method of the name, or that stands over one
-   of Kernel's, tests at its head whether it has run (sg_guard_params). Where the class's takes the same, its function
+   of Kernel's or Struct's, tests at its head whether it has run (sg_guard_params). Where the class's takes the same, its function
    does at its entry (emit_method). */
 int desugar_singleton_param_guards(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n0 = nt->count, changed = 0;
   SgClassDefs defs = { 0 };
   for (int d = comp_kind_first(c, NK_DefNode); d >= 0 && d < n0; d = comp_kind_next(c, d)) {
-    int rv = nt_ref(nt, d, "receiver"), up = rv < 0 ? comp_parent_map(c)[d] : -1;
-    if (rv < 0 && up >= 0 && nt_kind(nt, up) == NK_StatementsNode) up = comp_parent_map(c)[up];
-    if (rv < 0 && up >= 0 && nt_kind(nt, up) == NK_SingletonClassNode) rv = nt_ref(nt, up, "expression");
+    int rv = sg_def_receiver(c, d);
     if (!sg_own_receiver(c, rv) || nt_int(nt, d, "mixin_behind", 0) || nt_int(nt, d, "sg_guarded", 0)) continue;
     changed |= sg_guard_def(c, d, rv, &defs, n0);
   }
@@ -53500,18 +53611,24 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     if (core_class_value_answers("Class#", nw) || (is_struct && core_class_value_answers("Struct", nw))) continue;
     if (sca_nw_defined(nt, nw, is_struct ? sca_rec_name : NULL, n0)) continue;
     const char *nwc = nt_name_hold(nt, nw);
-    /* (an alias again of the same pair, which names the method the first one made: CRuby leaves that alias as it
-       is, visibility and all; the statement's value only) */
-    int again = 0;
-    for (int j = 0; j < nmade && !again; j++) again = (sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) && sp_streq(made[j], nwc) && sp_streq(made_od[j], od);
-    if (again) {
+    /* Only a repeat of the current binding leaves the alias and its visibility alone. */
+    int prior = -1;
+    for (int j = 0; j < nmade; j++) {
+      if (!sp_streq(made[j], nwc)) continue;
+      if (sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) {
+        prior = j;
+        break;
+      }
+    }
+    if (prior >= 0 && sp_streq(made_od[prior], od)) {
       int is_call = nt_kind(nt, s) == NK_CallNode;
       nt_node_reset_keep_loc(nt, s, is_call ? "SymbolNode" : "NilNode");
       if (is_call) nt_node_set_str(nt, s, "value", nwc);
       *changed = 1;
       continue;
     }
-    if (nmade < 64) { sca_made_cls[nmade] = mcls; made[nmade] = nwc; made_od[nmade++] = nt_name_hold(nt, od); sca_nmade = nmade; }
+    if (prior >= 0) made_od[prior] = nt_name_hold(nt, od);
+    else if (nmade < 64) { sca_made_cls[nmade] = mcls; made[nmade] = nwc; made_od[nmade++] = nt_name_hold(nt, od); sca_nmade = nmade; }
     /* (a Struct class's `[]` is its `new`; a reader's forwarder calls the reader) */
     int fd = rd ? alias_forwarder_like(nt, s, nwc, od, 0) : send_forwarder_like(nt, s, nwc, "new");
     if (fd >= 0 && rd) {
@@ -67116,10 +67233,15 @@ static int mm_call(Compiler *c, NodeTable *nt, int id, int r, const char *nm, in
 }
 static int mm_new_type_pred(NodeTable *nt, int id, int rr, const char *pred_name, const char *cls_name);
 static int mm_or_pred(NodeTable *nt, int id, int acc, int q);
+static int mm_bin_node(NodeTable *nt, int id, const char *kind, int l, int r);
 static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
 /* The method_missing of the program's that answers instances of class k, or k itself (cm), at call id; -1 for none */
 static int mm_side_user(Compiler *c, int id, int k, int cm) {
   return cm ? call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) : mm_user(c, id, k);
+}
+/* The test that that method_missing's def has run, where it may run after call id; -1 for none */
+static int mm_side_late_guard(Compiler *c, int id, int k, int cm) {
+  return cm ? cplan_late_class_hook_guard(c, id, k) : cplan_late_hook_guard(c, id, k);
 }
 /* Does a class below k have a class method_missing other than k's own mi? */
 static int mm_class_side_differs(Compiler *c, int sp, int k, int mi) {
@@ -67137,7 +67259,7 @@ static int mm_below_classes(Compiler *c, int sp, int k, int cm, int *at) {
     if (mi < 0) continue;
     const char *cn = c->classes[j].name;
     if (n >= 16 || c->scopes[mi].yields || c->scopes[mi].entry != ENTRY_NONE || !cn || cn[0] < 'A' || cn[0] > 'Z' ||
-        !elab_def_before_call(c, sp, c->scopes[mi].def_node)) return 0;
+        (!elab_def_before_call(c, sp, c->scopes[mi].def_node) && mm_side_late_guard(c, sp, j, cm) < 0)) return 0;
     at[n++] = j;
   }
   return n;
@@ -67153,9 +67275,13 @@ static int mm_below_pick(Compiler *c, int sp, int call, const int *at, int n, in
   for (int i = 0; i < n; i++) {
     const char *cn = c->classes[at[i]].name;
     int q = mm_new_type_pred(nt, sp, fwd_new_node_like(nt, sp, "SelfNode"), cm ? "equal?" : "instance_of?", cn);
+    int ran = mm_side_late_guard(c, sp, at[i], cm);
+    if (ran >= 0) q = mm_bin_node(nt, sp, "AndNode", q, ran);
     if (!cm) { test = mm_or_pred(nt, sp, test, q); continue; }
     int own = i ? nt_clone_subtree(nt, call) : call;
-    nt_node_set_ref(nt, own, "receiver", mm_path_node(nt, sp, cn));
+    int cr = mm_path_node(nt, sp, cn);
+    nt_node_set_int(nt, cr, "made_class", 1);
+    nt_node_set_ref(nt, own, "receiver", cr);
     pick = mm_if_call(nt, sp, q, own, pick, NULL);
   }
   if (!cm) pick = mm_if_call(nt, sp, test, call, sp, NULL);
@@ -67221,6 +67347,15 @@ int desugar_super_method_missing(Compiler *c) {
         if (nt_int(nt, sp, "mm_below", 0) || (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode) ||
             (nbelow = mm_below_classes(c, sp, s->class_id, s->is_cmethod, below)) == 0) continue;
       }
+      /* (a hook whose def may run after the call takes it once it has: the super stays the other arm, which raises) */
+      int ran = -1;
+      if (!nbelow) {
+        int sblk = nt_ref(nt, sp, "block");
+        if (nt_int(nt, sp, "mm_below", 0)) continue;
+        if (sblk < 0 || nt_kind(nt, sblk) != NK_BlockNode)
+          ran = mm_side_late_guard(c, sp, s->class_id, s->is_cmethod);
+      }
+      int copy = nbelow || ran >= 0;
       int fwd = nt_kind(nt, sp) == NK_ForwardingSuperNode, args[64], an = 0;
       if (fwd) {
         if (kn > 0 || kwrest >= 0 || rn + on + qn + (rest >= 0) > 63) continue;
@@ -67241,11 +67376,11 @@ int desugar_super_method_missing(Compiler *c) {
         int a = nt_ref(nt, sp, "arguments"), n = 0;
         const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;
         if (n > 63) continue;
-        for (int j = 0; j < n; j++) args[an++] = nbelow ? nt_clone_subtree(nt, av[j]) : av[j];
+        for (int j = 0; j < n; j++) args[an++] = copy ? nt_clone_subtree(nt, av[j]) : av[j];
       }
       /* (a super passes the method's block when it names none, as CRuby's does) */
       int blk = nt_ref(nt, sp, "block");
-      if (blk >= 0 && nbelow) blk = nt_clone_subtree(nt, blk);
+      if (blk >= 0 && copy) blk = nt_clone_subtree(nt, blk);
       if (blk < 0) {
         if (!s->blk_param) {
           s->blk_param = sp_xstrdup("__sblk__");
@@ -67262,6 +67397,13 @@ int desugar_super_method_missing(Compiler *c) {
       int sp_p = parent[sp];
       nt_parents_unpin(nt);
       if (sp_p < 0) continue;
+      if (ran >= 0) {
+        nt_node_set_int(nt, sp, "mm_below", 1);
+        int body = fwd_new_node_like(nt, sp, "StatementsNode"), pick = mm_if_call(nt, sp, ran, call, sp, NULL);
+        nt_node_set_arr(nt, body, "body", &pick, 1);
+        call = fwd_new_node_like(nt, sp, "ParenthesesNode");
+        nt_node_set_ref(nt, call, "body", body);
+      }
       an_replace_child(c, sp_p, sp, nbelow ? mm_below_pick(c, sp, call, below, nbelow, s->is_cmethod) : call);
       comp_grow_node_arrays(c);
       for (int j = mark; j < nt->count; j++) {
@@ -67276,7 +67418,7 @@ int desugar_super_method_missing(Compiler *c) {
 }
 /* (a block argument, `[1].each(&make_block)`: CRuby runs it and its to_proc after the arguments, before it finds
    no method. The error's argument list carries it, `[args].itself(&expr)`, which runs it there and gives the list) */
-static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, const char *name, int args, int blk) {
+static int mm_missing_raise(Compiler *c, int id, int recv, const char *what, const char *cls, const char *name, int args, int blk) {
   NodeTable *nt = (NodeTable *)c->nt;
   int list = fwd_new_node_like(nt, id, "ArrayNode"), n = 0;
   const int *items = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
@@ -67311,11 +67453,16 @@ static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, cons
     }
   }
   int msg = fwd_new_node_like(nt, id, "StringNode");
-  char text[256];
-  snprintf(text, sizeof text, "undefined method '%s' for an instance of %s", name, cls);
+  size_t len = strlen(name) + strlen(what) + strlen(cls) + 32;
+  char *text = sp_xmalloc(len);
+  snprintf(text, len, "undefined method '%s' for %s %s", name, what, cls);
   nt_node_set_str(nt, msg, "content", text);
+  free(text);
   comp_sym_intern(c, name);
   return disp_raise_parts(c, name, msg, recv, list, 0, 0);
+}
+static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, const char *name, int args, int blk) {
+  return mm_missing_raise(c, id, recv, "an instance of", cls, name, args, blk);
 }
 static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts) {
   int ts = fwd_new_node_like(nt, id, "StatementsNode"), es = fwd_new_node_like(nt, id, "StatementsNode");
@@ -68930,6 +69077,32 @@ static int mm_switch_rewrite(Compiler *c, NodeTable *nt, int id, const int *pare
   comp_stamp_scope_from(c, mark, id);
   return 1;
 }
+/* `A.zork(1)`, a miss that class k's own method_missing answers, where its def may run after the call: `<its version
+   cell tells it has run> ? A.method_missing(:zork, 1) : raise(NoMethodError, ...)`; the call as written stays the
+   other arm where a class has a method of the name, one the call may not make. 0 where the hook is there at each, or
+   the call is not one to copy. */
+static int mm_late_class_rewrite(Compiler *c, NodeTable *nt, int id, int k, const int *parent) {
+  int r = nt_ref(nt, id, "receiver"), mark = nt->count, p = parent ? parent[id] : -1;
+  if (p < 0 || r < 0 || !nt_is_const_ref_kind(nt_kind(nt, r)) || nt_int(nt, id, "attr_write", 0) || nt_safe_nav(nt, id) ||
+      nt_int(nt, id, "dyn_arm", 0)) return 0;
+  int q = cplan_late_class_hook_guard(c, id, k);
+  if (q < 0) return 0;
+  int mr = nt_clone_subtree(nt, r);
+  cls_fact_same(c, mr, r);
+  int mm = mm_call(c, nt, id, mr, nt_str(nt, id, "name"), mm_copy(c, nt, nt_ref(nt, id, "arguments")),
+                   mm_copy(c, nt, nt_ref(nt, id, "block")), MM_WHY_NONE);
+  nt_pass_flag_set(nt, mm, NT_PF_MM_SPLIT);
+  int no = id, ncc = 0;
+  comp_cmethod_candidates(c, nt_str(nt, id, "name"), &ncc);
+  if (!ncc && !an_user_defines_method(c, nt_str(nt, id, "name")))
+    no = mm_missing_raise(c, id, r, comp_class_is_module(c, &c->classes[k]) ? "module" : "class", class_ruby_name(c, k),
+                          nt_str(nt, id, "name"), nt_ref(nt, id, "arguments"), nt_ref(nt, id, "block"));
+  nt_replace_child(nt, p, id, mm_if_call(nt, id, q, mm, no, NULL));
+  nt_pass_flag_set(nt, id, NT_PF_MM_SPLIT);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, mark, id);
+  return 1;
+}
 /* A call on a local holding class values (`def call(k) = k.saved(3)`, k A or Other), of a name some of those
    classes lack but answer by a class-side method_missing of their own: the classes that miss into miss[], their
    number (up to cap). The call's other classes keep the call as it is. */
@@ -69157,7 +69330,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   int n_cm_mm = -1;
   comp_name_responders_nodep(c, "method_missing", 1, &n_cm_mm);
   if (n_cm_mm == 0 && !ct_version_named(c, "method_missing")) return 0;
-  int n = 0, changed = 0, nhit = 0, *hit = NULL, n0 = nt->count;
+  int n = 0, changed = 0, nhit = 0, *hit = NULL, *hitk = NULL, n0 = nt->count;
   const int *parent = NULL;
   int vhit[64], vmiss[64][8], vnmiss[64], nvhit = 0, ohit[64], omiss[64][8], onmiss[64], nohit = 0, *hooks = NULL, nhooks = 0;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
@@ -69257,6 +69430,8 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     }
     else if (self_cls) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
+    hitk = sp_xrealloc(hitk, sizeof *hitk * (size_t)(nhit + 1));
+    hitk[nhit] = k;
     hit[nhit++] = id;
   }
   free(hooks);
@@ -69291,6 +69466,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
   for (int i = 0; i < nhit; i++) {
     int id = hit[i], mark = nt->count;
     if (nt_int(nt, id, "mm_switch", 0)) { changed |= mm_switch_rewrite(c, nt, id, parent); continue; }
+    if (mm_late_class_rewrite(c, nt, id, hitk[i], parent)) { changed = 1; continue; }
     int args = nt_ref(nt, id, "arguments");
     /* (the assignment's value first: the hold wraps the call and replaces its last argument) */
     if (nt_int(nt, id, "attr_write", 0) && !nt_send_blind(nt, id)) {
@@ -69300,7 +69476,7 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     mm_retarget_class_call(c, nt, id, args, mark);
     changed = 1;
   }
-  free(wparent);
+  free(wparent); free(hitk);
   /* (the map stays pinned through the rewrites, which read it: a nested parent walk must not free it) */
   if (parent) nt_parents_unpin(nt);
   /* (a call that read a marked extend as not run: `$__spinel_mmc<m>.equal?(true) ? raise(NotImplementedError, ...) :
@@ -70664,9 +70840,10 @@ static int mm_class_value_answers(Compiler *c, int id, const char *nm) {
     if (!c->classes[k].is_builtin_const && c->classes[k].core_slot < 0) continue;
     if (call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) return 1;
     /* (a hook of Class's, Module's or Object's own answers for every class value alike, where no call runs ahead of it:
-       the arm asks no cell of it) */
+       or its version cell tells whether it has run) */
     int h = call_target(c, id, k, "method_missing", CT_CMETHOD, NULL);
-    if (h >= 0 && !mm_class_root_hook(c, id, h)) return 1;
+    char cell[32];
+    if (h >= 0 && !mm_class_root_hook(c, id, h) && !cplan_late_class_hook_cell(c, id, k, cell)) return 1;
   }
   return 0;
 }
@@ -70674,19 +70851,55 @@ typedef struct {
   int *mm_cls_cache, mm_nwords, mm_any, mm_any_builtin, any_blank_slate, vis_rt;
   int str_class0, str_missing, n0, pmax, *parent, *rsel, rcap;
   unsigned long long *mm_bits;
+  int mm_any_class;   /* some class-side method_missing */
   int *cm_hooks, ncm_hooks, cm_nscopes, cm_ncls;   /* (mm_pass_class_hooks) */
   unsigned long cm_gen, cm_shape;
 } MmPass;
 
+/* The classes of a receiver's set whose class-side method_missing may be defined after call id (k, n of them), and
+   whether one test tells it for every class of the set that has one. root: one of them whose hook is Class's, Module's
+   or Object's own, which each class value without a hook of its own has, one the set does not name too (a builtin
+   class); -1 for none. own: then the classes of the set with a hook of their own */
+typedef struct { int k[16], n, one, root, own[16], nown; } MmLateClasses;
 typedef struct {
   int id, r, a, blk, had_block, mark, revisit, dyn, rself, ie_self, vcall_site, why;
   int object_answers, top_closed, top_told, vsite, others, reread, str_mi, bk_only;
   int own_vis, typed_builtin, non_nil_lit, root_split, nil_arm, nil_own, cls_arm;
   int str_arm, str_guard, hook_guard, str_class, ucore, top_only_nil, hold_value;
+  int no_class_test;   /* (mm_late_split) */
   int miss[64], nmiss, vmiss[16], nvmiss, ansg[64], nansg;
+  MmLateClasses late;   /* (with cls_arm) */
   const char *nm, *covered;
   char covered_buf[256];
 } MmSite;
+
+/* MmLateClasses of call id, whose receiver's set is set; 0 where there are too many of them */
+static int mm_late_classes(Compiler *c, int id, const ClsSet *set, MmLateClasses *l) {
+  char first[32] = "", cell[32];
+  int val0 = 0, nc = c->cls_fact_ncls;
+  l->n = l->nown = 0;
+  l->one = 1;
+  l->root = -1;
+  for (int m = cls_set_next(set, nc - 1); m >= 0; m = cls_set_next(set, m)) {
+    int k = m - nc;
+    if (k >= c->nclasses || !cplan_has_method_missing(c, id, k, 1)) continue;
+    int val = cplan_late_class_hook_cell(c, id, k, cell), h = cplan_mm_owner(c, id, k, 1).hook;
+    /* (a class holds Class's as a copy of its own) */
+    if (h >= 0 && c->scopes[h].is_cmethod_copy) h = comp_def_oldest(c, c->scopes[h].def_node);
+    int root = h >= 0 && mm_class_root(c, c->scopes[h].class_id);
+    if (!root) {
+      if (l->nown == (int)(sizeof l->own / sizeof *l->own)) return 0;
+      l->own[l->nown++] = k;
+    }
+    else if (val && l->root < 0) l->root = k;
+    if (!val || !c->classes[k].name) { l->one = 0; continue; }
+    if (l->n == (int)(sizeof l->k / sizeof *l->k)) return 0;
+    if (!l->n) { val0 = val; memcpy(first, cell, sizeof first); }
+    else if (val != val0 || !sp_streq(first, cell)) l->one = 0;
+    l->k[l->n++] = k;
+  }
+  return 1;
+}
 
 /* The classes to ask for a class-side method_missing at call id, *n of them: mm_class_hook_classes', listed again where
    the methods or the classes moved since. NULL where any class may answer: a hook of main's own singleton, or a call
@@ -70752,7 +70965,10 @@ static int mm_pass_init(Compiler *c, MmPass *mp) {
     if (c->classes[k].core_slot >= 0 && c->classes[k].core_slot != CORE_OBJECT && c->classes[k].core_slot != CORE_BASIC_OBJECT &&
         !c->classes[k].is_singleton_of) mp->str_missing = 1;
   }
-  if (!mp->mm_any && !mp->str_missing) {
+  int ncm = -1;
+  comp_name_responders_nodep(c, METHOD_MISSING_NAME, 1, &ncm);
+  mp->mm_any_class = ncm != 0;
+  if (!mp->mm_any && !mp->str_missing && !mp->mm_any_class) {
     free(mp->mm_cls_cache);
     free(mp->mm_bits);
     return 0;
@@ -70949,7 +71165,8 @@ static int mm_collect_set_misses(Compiler *c, MmPass *mp, MmSite *s, const ClsSe
   int id = s->id;
   const char *nm = s->nm;
   /* fast path: if no class in set (and no builtin class) has method_missing, nothing can land in miss[] */
-  if (!s->str_arm && !mp->mm_any_builtin && !mm_set_intersects_bits(set, mp->mm_bits, mp->mm_nwords)) return 0;
+  if (!s->str_arm && !mp->mm_any_builtin && !mm_set_intersects_bits(set, mp->mm_bits, mp->mm_nwords) &&
+      !(mp->mm_any_class && cls_set_next(set, c->cls_fact_ncls - 1) >= 0)) return 0;
   /* (a class of no method_missing, mu -1, lands in no arm: it only tells others and, under top_closed, own_vis.
      Asked class by class, a receiver of every class made this loop most of the pass; others is read off the
      set's words, and own_vis asked below only where the call is rewritten) */
@@ -70978,7 +71195,7 @@ static int mm_collect_set_misses(Compiler *c, MmPass *mp, MmSite *s, const ClsSe
     int ncm = 0;
     (void)comp_cmethod_candidates(c, nm, &ncm);
     if (ncm > 0 || builtin_cmethod_name_any(nm) || builtin_method_answers("Module", nm, 0) ||
-        builtin_method_answers("Class", nm, 0) || mm_class_value_answers(c, id, nm)) s->cls_arm = 0;
+        builtin_method_answers("Class", nm, 0) || mm_class_value_answers(c, id, nm) || !mm_late_classes(c, id, set, &s->late)) s->cls_arm = 0;
   }
   int nk = nt_safe_nav(c->nt, id) ? comp_core_class(c, CORE_NILCLASS) : -1;
   for (int k = mm_set_next_bit(set, mp->mm_bits, mp->mm_nwords, -1); k >= 0; k = mm_set_next_bit(set, mp->mm_bits, mp->mm_nwords, k)) {
@@ -71205,6 +71422,19 @@ static int mm_rewrite_whole(Compiler *c, MmPass *mp, MmSite *s) {
   return 1;
 }
 
+/* A call every class of the receiver misses, where a hook of theirs may be defined after it: split, its arm asking
+   whether the hook's def has run. One class needs no test of the value's class; of several, each needs one, which a
+   singleton class or one with no name has not: the call stays method_missing's then. */
+static void mm_late_split(Compiler *c, MmSite *s) {
+  int late = 0;
+  for (int i = 0; i < s->nmiss; i++) {
+    const ClassInfo *k = &c->classes[s->miss[i]];
+    if (s->nmiss > 1 && (k->is_singleton_of || !k->name || comp_class_anonymous(c, s->miss[i]))) return;
+    late |= cplan_hook_may_be_late(c, s->id, s->miss[i]);
+  }
+  s->others = late;
+  s->no_class_test = late && s->nmiss == 1;
+}
 /* Build the nested if-chain for a split method_missing dispatch and stamp split metadata. */
 static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, const char *held,
                                int *pre, int npre, int *clones, int *ncl, int *es_out) {
@@ -71213,6 +71443,9 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
   const char *nm = s->nm;
   int pred = -1, str_pred = -1;
   for (int i = 0; i < s->nmiss; i++) {
+    /* (the call as written, which finds no method, where the hook's def has not run yet) */
+    int ran = r >= 0 && !s->top_only_nil && !(s->str_arm && s->miss[i] == s->str_class) ? cplan_late_hook_guard(c, id, s->miss[i]) : -1;
+    if (ran >= 0 && s->no_class_test) { pred = ran; continue; }
     /* (`instance_of?`, not `===`: a subclass that answers the name is no miss) */
     int rr = mm_recv_clone(nt, id, r, hold, held, clones, ncl);
     /* (Kernel's, not a class's own `instance_of?`) */
@@ -71224,8 +71457,6 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
       str_pred = q;
       continue;
     }
-    /* (the call as written, which finds no method, where the hook's def has not run yet) */
-    int ran = r >= 0 && !s->top_only_nil ? cplan_late_hook_guard(c, id, s->miss[i]) : -1;
     if (ran >= 0) q = mm_bin_node(nt, id, "AndNode", q, ran);
     pred = mm_or_pred(nt, id, pred, q);
   }
@@ -71279,6 +71510,29 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
   if (s->cls_arm) {
     int rr = mm_recv_clone(nt, id, r, hold, held, clones, ncl);
     int q = mm_new_type_pred(nt, id, rr, "is_a?", "Module");
+    /* (a class whose hook's def has not run raises for the call as written too) */
+    if (s->late.root >= 0 && !s->late.one) {
+      int ran = cplan_late_class_hook_guard(c, id, s->late.root);
+      for (int i = 0; i < s->late.nown; i++) {
+        int k = s->late.own[i], own = cplan_late_class_hook_guard(c, id, k);
+        int is = mm_new_type_pred(nt, id, mm_recv_clone(nt, id, r, hold, held, clones, ncl), "equal?", c->classes[k].name);
+        ran = mm_or_pred(nt, id, ran, own >= 0 ? mm_bin_node(nt, id, "AndNode", is, own) : is);
+      }
+      q = mm_bin_node(nt, id, "AndNode", q, ran);
+    }
+    else for (int i = 0; i < (s->late.one && s->late.n ? 1 : s->late.n); i++) {
+      int ran = cplan_late_class_hook_guard(c, id, s->late.k[i]);
+      if (ran < 0) continue;
+      if (!s->late.one) {
+        int no = fwd_new_node_like(nt, id, "CallNode");
+        nt_node_set_str(nt, no, "name", "!");
+        nt_node_set_ref(nt, no, "receiver", mm_new_type_pred(nt, id, mm_recv_clone(nt, id, r, hold, held, clones, ncl), "equal?",
+                                                             c->classes[s->late.k[i]].name));
+        nt_mark_builtin_call(nt, no);
+        ran = mm_bin_node(nt, id, "OrNode", no, ran);
+      }
+      q = mm_bin_node(nt, id, "AndNode", q, ran);
+    }
     int mr = mm_recv_clone(nt, id, r, hold, held, clones, ncl);
     int mm = mm_call(c, nt, id, mr, nm, mm_copy(c, nt, a), mm_copy(c, nt, blk), s->why);
     /* (a class with no hook raises for the call as written, cls_value_raise_name, as mm_retarget_class_call's) */
@@ -71471,8 +71725,10 @@ int desugar_missing_method_calls(Compiler *c) {
     if (strncmp(s.nm, "__", 2) == 0 && nt_int(nt, id, "enum_in_copy", -1) >= 0 && builtin_enum_name_index(s.nm) >= 0) continue;
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
-       pass's early return had it before String's misses were planned) */
-    if (!mp.mm_any && !cplan_string_may_undef(c, s.nm) && !elab_name_has_undef(c, s.nm) && !cplan_builtin_may_remove(c, s.nm)) continue;
+       pass's early return had it before String's misses were planned; and a call on what may be a class value, where
+       only a class side has one) */
+    const ClsSet *vals = mp.mm_any_class && !mp.mm_any && s.r >= 0 ? cls_fact_node(c, s.r) : NULL;
+    if (!mp.mm_any && !(vals && !vals->all && cls_set_next(vals, c->cls_fact_ncls - 1) >= 0) && !cplan_string_may_undef(c, s.nm) && !elab_name_has_undef(c, s.nm) && !cplan_builtin_may_remove(c, s.nm)) continue;
     /* (a defined? operand is not run: it answers for the name as written) */
     if (!mp.parent) mp.parent = an_parent_map(nt);
     { int d = mp.parent ? mp.parent[id] : -1;
@@ -71590,6 +71846,8 @@ int desugar_missing_method_calls(Compiler *c) {
         continue;
       }
     }
+    /* (a hook whose def may run after the call: an arm of its own, which asks whether it has) */
+    if (!s.others && s.r >= 0 && !s.top_only_nil && mp.parent[id] >= 0) mm_late_split(c, &s);
     if (!s.others) {
       if (mm_rewrite_whole(c, &mp, &s)) changed = 1;
       continue;
@@ -71924,6 +72182,10 @@ int desugar_missing_cvalue_calls(Compiler *c) {
       if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, k, nm, 0, NULL) >= 0) ok = 0;
     }
     if (!ok || !hook) continue;
+    /* (a hook that may be defined after the call: the split's class arm asks whether it has run,
+       desugar_missing_method_calls) */
+    MmLateClasses late;
+    if (fr == r && comp_scope_of(c, id) && mm_late_classes(c, id, rs, &late) && late.n) continue;
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;
   }

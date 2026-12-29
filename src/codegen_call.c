@@ -9502,6 +9502,9 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   TyKind rt = repr_as_ty(c, recv), at = ar.as_ty;
   if (rr.kind != RK_PTR || !rr.may_nil || view_nil_tested(c, recv)) return 0;
   if (repr_as_ty(c, id) != TY_BOOL || nt_ref(nt, id, "block") >= 0) return 0;
+  /* (a list, `x.===(*args)` past the lengths the call is split by, is not the one argument: the count is judged by
+     the method called, or by the raise) */
+  if (nt_kind(nt, arg) == NK_SplatNode) return 0;
   /* A delegated condition reads any return kind through the target view. */
   /* the argument's nil: a literal's, a pointer's NULL, or the box's, which
      says what an Integer / Float's own nil is (RK_OPT: beside the value) */
@@ -13823,6 +13826,8 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
     if (!(rt == TY_IO && c->io_builtin_node == id) &&
         (reopened_owns(c, id, bcn, name) || reopened_owns(c, id, owner, name) ||
          (twin && reopened_owns(c, id, twin, name)) ||
+         (rt == TY_EXCEPTION && !cplan_builtin_call(c, id) && is_exception_full_message(name) &&
+          (exc_subclass_defines(c, name) || cplan_exc_reopened(c, name, -1))) ||
          (is_object_class_name(owner) && toplevel_def(c, id, name)))) return 0;
   }
   *given = argc;
@@ -27005,7 +27010,15 @@ int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, 
   for (int k = 0; k < c->nclasses; k++) {
     if (!cplan_slot_may_hold(c, k, cid)) continue;
     if (cplan_respond_to_exact_class(c, k, qm, include_all, 1, id) != 1) continue;
-    buf_printf(b, "%s_t%d == %d", any ? " || " : "", t, k);
+    /* (a method of the object's own its class does not answer: once its statement has run) */
+    char obj[24];
+    Buf run = {0};
+    snprintf(obj, sizeof obj, "_p%d", t);
+    if (c->classes[k].is_singleton_of && cplan_respond_to_exact_class(c, c->classes[k].is_singleton_of - 1, qm, include_all, 1, id) != 1 &&
+        emit_sg_name_run(c, k, qm, obj, &run))
+      buf_printf(b, "%s(_t%d == %d && %s)", any ? " || " : "", t, k, run.p);
+    else buf_printf(b, "%s_t%d == %d", any ? " || " : "", t, k);
+    free(run.p);
     any = 1;
   }
   if (!any) buf_puts(b, "0");

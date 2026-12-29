@@ -10734,7 +10734,10 @@ sp_File *sp_File_for_fd_path(sp_int fd, const char *mode, sp_bool autoclose, con
 static void sp_io_sel_timeout(double timeout, struct timeval *tv, struct timeval **tvp) {
   if (timeout < 0) { *tvp = NULL; return; }
   tv->tv_sec = (time_t)timeout;
-  tv->tv_usec = (suseconds_t)((timeout - (double)tv->tv_sec) * 1000000.0);
+  double rem = (timeout - (double)tv->tv_sec) * 1000000.0;
+  suseconds_t usec = rem > 0.0 ? (suseconds_t)ceil(rem) : 0;
+  if (usec >= 1000000) { tv->tv_sec++; usec = 0; }
+  tv->tv_usec = usec;
   *tvp = tv;
 }
 static double sp_io_now(void) {
@@ -10755,29 +10758,38 @@ static double sp_io_trap_left(double timeout, double until) {
   double rest = until - sp_io_now();
   return rest > 0.0 ? rest : 0.0;
 }
+/* Milliseconds for poll(2): negative blocks, 0 peeks, and a positive fraction
+   rounds up to at least 1 ms. */
+static int sp_io_poll_ms(double t) {
+  if (t < 0.0) return -1;
+  if (t == 0.0) return 0;
+  int ms = (int)ceil(t * 1000.0);
+  return ms < 1 ? 1 : ms;
+}
 /* poll(2) and select(2) for at most `timeout` seconds (negative: no limit),
    a day at a time. After EINTR each returns -1 with errno EINTR and stores
    the deadline, on the monotonic clock, in *until. The caller then waits
    again for sp_io_trap_left, as sp_sleep_plain does; a trap proc can raise,
    or close the IO. */
 static int sp_io_poll_timed(struct pollfd *pfs, nfds_t n, double timeout, double *until_out) {
-  double until = sp_io_now() + timeout;
+  double until = timeout > 0.0 ? sp_io_now() + timeout : 0.0;
   for (;;) {
     int capped = 0;
-    double t = timeout < 0.0 ? -1.0 : sp_io_left(until, &capped);
-    int r = SP_SIG_BLOCKING(poll(pfs, n, t < 0.0 ? -1 : (int)(t * 1000.0 + 0.5)));
+    double t = timeout < 0.0 ? -1.0 : timeout == 0.0 ? 0.0 : sp_io_left(until, &capped);
+    int r = SP_SIG_BLOCKING(poll(pfs, n, sp_io_poll_ms(t)));
     if (r == 0 && capped) continue;
     *until_out = until;
     return r;
   }
 }
 static int sp_io_select_timed(int nfds, fd_set *rs, fd_set *ws, fd_set *es, double timeout, double *until_out) {
-  double until = sp_io_now() + timeout;
+  double until = timeout > 0.0 ? sp_io_now() + timeout : 0.0;
   fd_set r0 = *rs, w0 = *ws, e0 = *es;
   for (;;) {
     int capped = 0;
     struct timeval tv, *tvp;
-    sp_io_sel_timeout(timeout < 0.0 ? -1.0 : sp_io_left(until, &capped), &tv, &tvp);
+    double t = timeout < 0.0 ? -1.0 : timeout == 0.0 ? 0.0 : sp_io_left(until, &capped);
+    sp_io_sel_timeout(t, &tv, &tvp);
     int r = SP_SIG_BLOCKING(select(nfds, rs, ws, es, tvp));
     if (r == 0 && capped) { *rs = r0; *ws = w0; *es = e0; continue; }
     *until_out = until;
@@ -10873,7 +10885,7 @@ static int sp_io_wait_mask_once(int fd, int events, double timeout, double *unti
     int32_t *es = buf + 2u * nwords;
     size_t word = (size_t)fd / 32u;
     int32_t bit = (int32_t)((uint32_t)1u << ((unsigned)fd & 31u));
-    double deadline = sp_io_now() + timeout;
+    double deadline = timeout > 0.0 ? sp_io_now() + timeout : 0.0;
     int n, saved_errno = 0;
     for (;;) {
       if (rs) rs[word] = bit;
@@ -10881,7 +10893,8 @@ static int sp_io_wait_mask_once(int fd, int events, double timeout, double *unti
       es[word] = bit;
       int capped = 0;
       struct timeval tv, *tvp;
-      sp_io_sel_timeout(timeout < 0.0 ? -1.0 : sp_io_left(deadline, &capped), &tv, &tvp);
+      double t = timeout < 0.0 ? -1.0 : timeout == 0.0 ? 0.0 : sp_io_left(deadline, &capped);
+      sp_io_sel_timeout(t, &tv, &tvp);
       n = SP_SIG_BLOCKING(select(fd + 1, (fd_set *)rs, (fd_set *)ws, (fd_set *)es, tvp));
       saved_errno = errno;
       if (n == 0 && capped) continue;
@@ -11082,7 +11095,6 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
     }
     int pn;
 #ifdef SP_THREADS
-    int ms = timeout < 0.0 ? -1 : (int)(timeout * 1000.0 + 0.5);
     /* Several handles park the same way one does: the thread waits through
        the scheduler for any of them and its OS worker runs other threads
        meanwhile. A poll here sat in the kernel on the worker, which capped a
@@ -11090,7 +11102,7 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
        never reaches a safepoint, held up every collection for as long as the
        wait lasted -- forever, on two quiet sockets (#4528). First try a
        zero-timeout poll so already-ready sets avoid parking altogether. */
-    if (nfd > 1 && ms != 0) {
+    if (nfd > 1 && timeout != 0.0) {
       extern int sp_sched_wait_io_set(struct pollfd *set, int n, double timeout_s);
       do { pn = SP_SIG_BLOCKING(poll(pfs, (nfds_t)nfd, 0)); } while (pn < 0 && errno == EINTR);
       if (pn == 0) {

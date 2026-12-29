@@ -245,7 +245,10 @@ Ed25519 as the kinds it reads, where CRuby answers a DSA or DH object.
 `PKey::RSA.new` reads the same RSA keys from PEM or DER, and a bare PKCS#1
 public key too, and takes no passphrase. `RSA.new(bits[, exponent])` and
 `RSA.generate(bits[, exponent])` generate a key; the BN readers answer `nil`
-for a private parameter of a public key.
+for a private parameter of a public key. `RSA#to_pem`, `export` and `to_s`
+write an unencrypted PKCS#1 private key or a SubjectPublicKeyInfo public
+key. Passing a cipher or password raises `NotImplementedError`.
+`public_to_der` and `public_to_pem` export the public key in either case.
 EC keys expose `group.curve_name`, SPKI `public_to_der`, PKCS#8
 `private_to_der` / `private_to_pem`, and `dsa_sign_asn1` / `dsa_verify_asn1`
 over an already-computed digest with DER signatures. `sign` / `verify` take the
@@ -260,6 +263,10 @@ public bytes (`new_raw_public_key`) are not supported.
 EC parameters with no key in them raise too, where CRuby answers a `PKey::EC`
 with neither half, and so does an encrypted PEM, since there is no passphrase
 argument.
+`X509::DEFAULT_CERT_AREA`, `DEFAULT_CERT_DIR`, `DEFAULT_CERT_FILE` and
+`DEFAULT_PRIVATE_DIR` are the linked library's default paths.
+`DEFAULT_CERT_DIR_ENV` and `DEFAULT_CERT_FILE_ENV` are the names of the
+environment variables for the certificate directory and file.
 `X509::Certificate` reads a certificate from PEM or DER (`new`, and `load`
 for every certificate in a chain file) and writes it back (`to_der`,
 `to_pem`), and builds one: `new` with no argument, `version=`, `serial=`,

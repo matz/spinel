@@ -9327,7 +9327,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
           st == TY_POLY_ARRAY || st == TY_STR_ARRAY || st == TY_FLOAT_ARRAY) { *out = res; return 1; }
       /* a source only known at run time streams as an Enumerator over it
          (sp_poly_lazy_src), unless the program defines a lazy of its own */
-      if (st == TY_POLY && !an_lazy_user_live(c)) { *out = res; return 1; }
+      if (st == TY_POLY && !an_lazy_user_live_at(c, lazy_src)) { *out = res; return 1; }
       /* an empty array literal has no element type and so types UNKNOWN, but
          the pipeline over it is still well defined -- it yields [] (#2996) */
       if (st == TY_UNKNOWN &&

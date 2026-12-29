@@ -21955,6 +21955,35 @@ sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_
   return sp_sock_recvfrom_nb(f, len, flags, out, sp_nonblock_exc(exc, 0), wait);
 }
 
+/* bind, connect and listen (m) with `argc` arguments, none or one, on a value
+   known only at run time: an Addrinfo's open a socket, and a Socket's take
+   the address or the backlog and answer 0. */
+sp_RbVal sp_sock_or_addrinfo_call(sp_RbVal v, const char *m, int argc, sp_RbVal arg) {
+  SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(arg);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ADDRINFO && v.v.p) {
+    sp_Addrinfo *a = (sp_Addrinfo *)v.v.p;
+    int kw = argc && arg.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(arg.cls_id);
+    if (m[0] != 'l' && argc && !(kw && m[0] == 'c')) sp_arity_check(argc, 0, 0, NULL);
+    sp_File *made = m[0] == 'l' ? sp_addrinfo_listen(a, arg)
+                  : m[0] == 'c' ? sp_addrinfo_connect(a, arg) : sp_addrinfo_bind(a);
+    return sp_box_obj(made, SP_BUILTIN_IO);
+  }
+  sp_File *f = sp_poly_as_io(v, m);
+  SP_GC_ROOT(f);
+  if (!argc) {
+    const char *k = sp_io_kind_name(f);
+    int any = strcmp(k, "Socket") == 0, udp = strcmp(k, "UDPSocket") == 0;
+    int server = strcmp(k, "TCPServer") == 0 || strcmp(k, "UNIXServer") == 0;
+    if (any || (m[0] == 'l' ? server : udp)) sp_arity_check(0, udp ? 2 : 1, udp ? 2 : 1, NULL);
+    sp_raise_nomethod(sp_nomethod_msg(m, v));
+  }
+  if (m[0] == 'l') return sp_box_int(sp_sock_listen(f, sp_int_to_cint(sp_poly_arg_int_chk(arg))));
+  const char *sa = sp_sock_addr_arg(arg);
+  SP_GC_ROOT_STR(sa);
+  sp_int len = (sp_int)sp_str_byte_len(sa);
+  return sp_box_int(m[0] == 'b' ? sp_sock_bind_sa(f, sa, len) : sp_sock_connect_sa(f, sa, len));
+}
+
 /* builtins/socket_ancillary_data.rb's lambda, which makes a
    Socket::AncillaryData ("recv") and reads one's parts ("send"). The class
    keeps it in an ivar, so nothing here has to mark it. (The variable is

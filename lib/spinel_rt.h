@@ -9710,6 +9710,8 @@ sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a);
 sp_RbVal sp_sock_recv_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_sock_recvfrom_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_sock_recv_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
+/* a boxed Addrinfo's or Socket's bind, connect and listen, of one argument or none */
+sp_RbVal sp_sock_or_addrinfo_call(sp_RbVal v, const char *m, int argc, sp_RbVal arg);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
 sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */

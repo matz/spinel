@@ -929,9 +929,17 @@ static void emit_io_socket_list_call(Compiler *c, const NodeTable *nt, const Soc
   buf_printf(b, may_wait && send ? "sp_box_int(_t%d); })" : "_t%d; })", tv);
 }
 
+/* bind, connect and listen with one argument or none on a boxed receiver: an
+   Addrinfo's or a Socket's, which the value tells (sp_sock_or_addrinfo_call) */
+static int boxed_socket_open(const NodeTable *nt, const SockArm *sa, int argc, const int *argv) {
+  return sa && (sa->op == SOCK_OP_BIND || sa->op == SOCK_OP_CONNECT || sa->op == SOCK_OP_LISTEN) &&
+         argc <= 1 && !nt_argv_has_splat(nt, argv, argc);
+}
+
 /* Does a boxed socket call match the poly IO arm's guard? */
 static int sock_poly_matches(const NodeTable *nt, const SockArm *sa, int argc, const int *argv) {
   if (!sa || !sp_feature_required("socket")) return 0;
+  if (boxed_socket_open(nt, sa, argc, argv)) return 1;
   int nosplat = !nt_argv_has_splat(nt, argv, argc);
   switch (sa->op) {
   case SOCK_OP_CONNECT_NB:
@@ -1560,6 +1568,15 @@ static int emit_poly_io_pre_unbox(Compiler *c, int id, Buf *b, const NodeTable *
     buf_printf(b, "if (_t%d->len != 1) sp_io_check_writable(_t%d); sp_int _t%d = 0; "
                   "for (sp_int _i = 0; _i < _t%d->len; _i++) _t%d += sp_File_write_poly(_t%d, _t%d->data[_i]); _t%d; })",
                tpa, tio3, tn, tpa, tn, tio3, tpa, tn);
+    c->args_in_call = recv;
+    return 1;
+  }
+  if (boxed_socket_open(nt, sa, argc, argv)) {
+    buf_puts(b, "({ ");
+    int trv = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
+    int ta = argc ? hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b) : -1;
+    buf_printf(b, "sp_sock_or_addrinfo_call(_t%d, \"%s\", %d, ", trv, name, argc);
+    if (argc) buf_printf(b, "_t%d); })", ta); else buf_puts(b, "sp_box_nil()); })");
     c->args_in_call = recv;
     return 1;
   }

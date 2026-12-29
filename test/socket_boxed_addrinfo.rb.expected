@@ -1,0 +1,31 @@
+connect: [Socket, true, nil]
+connect, timed: [Socket, nil]
+connect_from: ["127.0.0.1", nil]
+connect_from, timed: [Socket, nil]
+family_addrinfo: ["127.0.0.1", 80]
+family_addrinfo, itself: ArgumentError: no address specified
+getnameinfo: true
+bind, an argument: ArgumentError: wrong number of arguments (given 1, expected 0)
+connect, an argument: ArgumentError: wrong number of arguments (given 1, expected 0)
+connect_to: [true, nil]
+bind: [Socket, "127.0.0.1", nil]
+listen: [Socket, true, nil]
+listen, a backlog: [Socket, nil]
+connect_to: NoMethodError: undefined method 'connect_to' for an instance of Integer
+bind: NoMethodError: undefined method 'bind' for an instance of Integer
+listen: NoMethodError: undefined method 'listen' for an instance of Integer
+listen, a backlog: NoMethodError: undefined method 'listen' for an instance of Integer
+Socket#bind: 0
+Socket#listen: 0
+Socket#bind: NoMethodError: undefined method 'bind' for an instance of Integer
+Socket#listen: NoMethodError: undefined method 'listen' for an instance of Integer
+Socket#connect: [0, true]
+Socket#connect: [0, true]
+bind, none: ArgumentError: wrong number of arguments (given 0, expected 1)
+connect, none: ArgumentError: wrong number of arguments (given 0, expected 1)
+bind, none: ArgumentError: wrong number of arguments (given 0, expected 2)
+connect, none: ArgumentError: wrong number of arguments (given 0, expected 2)
+bind, one: ArgumentError: wrong number of arguments (given 1, expected 2)
+listen, none: ArgumentError: wrong number of arguments (given 0, expected 1)
+TCPServer#listen: 0
+TCPServer#bind: NoMethodError: undefined method 'bind' for an instance of TCPServer

@@ -404,7 +404,8 @@ static inline TyKind ty_poly_handle_face(const char *nm) {
       "ipv4_loopback?", "ipv4_multicast?", "ipv4_private?", "ipv6_loopback?",
       "ipv6_multicast?", "ipv6_linklocal?", "ipv6_sitelocal?", "ipv6_unique_local?",
       "ipv6_unspecified?", "ipv6_v4compat?", "ipv6_v4mapped?", "ipv6_mc_nodelocal?",
-      "ipv6_mc_linklocal?", "ipv6_mc_sitelocal?", "ipv6_mc_orglocal?", "ipv6_mc_global?", 0 };
+      "ipv6_mc_linklocal?", "ipv6_mc_sitelocal?", "ipv6_mc_orglocal?", "ipv6_mc_global?",
+      "family_addrinfo", "getnameinfo", "connect_from", "connect_to", 0 };
     for (int i = 0; ADDRINFO[i]; i++) if (sp_streq(nm, ADDRINFO[i])) return TY_ADDRINFO;
   }
   {
@@ -444,6 +445,8 @@ static inline TyKind ty_poly_handle_face_args(const char *nm, int argc) {
     { "named_captures", TY_MATCHDATA, 1, 1 },
     { "with_index", TY_ENUMERATOR, 1, 1 },
     { "feed", TY_ENUMERATOR, 1, 1 },
+    { "family_addrinfo", TY_ADDRINFO, 1, 3 }, { "getnameinfo", TY_ADDRINFO, 1, 1 },
+    { "connect_from", TY_ADDRINFO, 1, 3 }, { "connect_to", TY_ADDRINFO, 1, 3 },
     { 0, TY_UNKNOWN, 0, 0 } };
   for (int i = 0; ARGS[i].nm; i++)
     if (sp_streq(nm, ARGS[i].nm) && argc >= ARGS[i].lo && argc <= ARGS[i].hi) return ARGS[i].k;

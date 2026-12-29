@@ -17002,6 +17002,11 @@ int elab_name_has_undef(const Compiler *c, const char *name) {
   if (!r || (!r->recorded && !r->walk) || !r->undef_names.n || !name) return 0;
   return anh_has(&r->undef_names, name);
 }
+int elab_name_aliased(Compiler *c, const char *name) {
+  LoadRecord *r = c->lrec;
+  const LrVers *x = r && r->recorded ? lr_vers(r, name) : NULL;
+  return !r || !r->recorded || (x && x->alias >= 0);
+}
 int elab_name_has_multi(const Compiler *c, const char *name) {
   LoadRecord *r = c ? c->lrec : NULL;
   if (!r || (!r->recorded && !r->walk) || !name) return 0;

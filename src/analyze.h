@@ -600,6 +600,8 @@ int elab_word_meets_builtin(Compiler *c, int cls, const char *name, int node, in
    queries skip LoadPoint / chain work when `name` is never undefined in the program. */
 int elab_name_has_undef(const Compiler *c, const char *name);
 int elab_name_has_multi(const Compiler *c, const char *name);
+/* Is a version of `name`, on any class, an alias (yes where nothing is recorded)? */
+int elab_name_aliased(Compiler *c, const char *name);
 int elab_chain_has_unplaced(Compiler *c, int cls, const char *name);
 int elab_class_has_explicit_super(const Compiler *c, int cls);
 int elab_class_super_resolved(Compiler *c, int cls);

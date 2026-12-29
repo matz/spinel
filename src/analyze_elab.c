@@ -7142,8 +7142,6 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
     if (rn && is_method_presence_query(rn) >= 2 && !is_instance_method_list(rn)) x->lists = 1;
     if (rn && (is_respond_to_name(rn) || is_public_method_lookup(rn)) && ac >= 2 && vis_arg_name(nt, av[1]))
       anh_add(&x->cread, vis_arg_name(nt, av[1]));
-    /* (a call with a block binds no face entry: ct_vis_flags) */
-    if (nt_ref(nt, id, "block") >= 0) anh_add(&x->cread, rn ? rn : cn);
   }
   /* (an object's singleton method or module: register_singleton_defs makes a class of it under the object's class
      once the record is made, whose arms do not read that class's body versions) */

@@ -19161,10 +19161,11 @@ static int dsend_slice_as_element(Compiler *c, int id, int name) {
   nt_node_set_int((NodeTable *)c->nt, id, "dsend_slice_element", 0);
   return 0;
 }
-/* Is send id's computed name a slice, which may be read as an element? */
-static int dsend_name_is_slice(Compiler *c, int name) {
+/* Is send id's computed name a slice, which may be read as an element? With strict, a name from outside the program's
+   text (ARGV, a list a block walks) is none: its literals hold it only by chance. */
+static int dsend_name_is_slice(Compiler *c, int name, int strict) {
   int held = c->send_slices_read;
-  c->send_slices_read = 1;
+  c->send_slices_read = strict ? 2 : 1;
   int slice = !an_send_name_is_computed(c, name);
   c->send_slices_read = held;
   return slice;
@@ -19882,7 +19883,7 @@ static int dsend_pick_computed_candidates(Compiler *c, NodeTable *nt, DsendSite 
     }
   }
   if (st->nown == 0) { free(st->own); st->own = NULL; return -1; }
-  if (dsend_name_is_slice(c, argv[0]) &&
+  if (dsend_name_is_slice(c, argv[0], 1) &&
       (dsend_cmethod_arity_hidden(c, id, st->own, st->nprog, st->nrest) ||
        dsend_splat_unfit(c, id, st->obj_recv, st->own, st->nown))) {
     dsend_free_names(st->own, st->nown);
@@ -20296,7 +20297,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     unsigned waits = c->send_name_waits;
     st.computed = an_send_computes_name(c, id, argv[0]) || nt_int(nt, id, "dtb_any", 0);
     int late = !st.computed && waits != c->send_name_waits;
-    if (!nt_int(nt, id, "dsend_first_type", 0) && (late || (st.computed && dsend_name_is_slice(c, argv[0]))))
+    if (!nt_int(nt, id, "dsend_first_type", 0) && (late || (st.computed && dsend_name_is_slice(c, argv[0], 0))))
       nt_node_set_int(nt, id, "dsend_first_type", 1 + (int)infer_type(c, recv));
     if (late) continue;
     st.fwd_name = !st.computed && st.splat_src < 0 && an_missing_name_param(c, argv[0]);

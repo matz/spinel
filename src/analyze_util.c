@@ -10219,6 +10219,8 @@ static int boxed_slice_may_be_element(Compiler *c, int two) {
    arguments (a boxed value only where the program makes nothing else such a
    read finds an element of)? `s["lit"]` is the literal. A receiver or an index not typed yet
    counts in send_name_waits (an_send_name_is_computed). */
+static int list_names_from_outside(Compiler *c, int n, int depth);
+static int list_hands_outside_name(Compiler *c, int n);
 static int read_makes_string(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, n, "receiver"), an = 0;
@@ -10238,6 +10240,175 @@ static int read_makes_string(Compiler *c, int n) {
   if (an == 1 && (nt_kind(nt, av[0]) == NK_RangeNode || at == TY_RANGE || at == TY_REGEX)) return untyped || !boxed_slice_may_be_element(c, 0);
   if (at == TY_UNKNOWN && g_infer_optimistic) c->send_name_waits++;
   return 0;
+}
+/* ---- names an iteration hands its block, and names from outside the program ---- */
+static int name_eq(const NodeTable *nt, int n, const char *s) {
+  const char *nm = nt_str(nt, n, "name");
+  return nm && sp_streq(nm, s);
+}
+/* The value of block (or def) n's last statement, or -1 */
+static int body_tail_value(const NodeTable *nt, int n) {
+  int b = n >= 0 ? nt_ref(nt, n, "body") : -1, bn = 0;
+  if (b < 0) return -1;
+  if (nt_kind(nt, b) != NK_StatementsNode) return an_paren_tail(nt, b);
+  const int *bv = nt_arr(nt, b, "body", &bn);
+  return bn > 0 ? an_paren_tail(nt, bv[bn - 1]) : -1;
+}
+/* A call that answers its receiver's elements, or some of them, under the names they have */
+static int list_call_keeps_names(const char *cn) {
+  static const char *const K[] = {
+    "select", "filter", "reject", "sort", "sort_by", "uniq", "compact", "reverse", "to_a", "entries", "to_ary", "dup",
+    "clone", "freeze", "itself", "take", "drop", "take_while", "drop_while", "shuffle", "rotate", "grep", "grep_v",
+    "each_with_index", "with_index", "each", "each_entry", "each_pair", "lazy", "to_set", "sample", "slice", "first",
+    "last", "min", "max", "-", "&", "|", "+", "concat", "partition", "each_slice", "each_cons", "flatten", "values_at",
+    "tap", "find_all", "push", "append", "unshift", "prepend", "[]", NULL };
+  return str_in(cn, K);
+}
+/* A conversion that keeps a name's spelling */
+static int name_call_keeps_spelling(const char *cn) {
+  static const char *const K[] = { "to_sym", "intern", "to_s", "to_str", "itself", "freeze", "dup", "clone", "id2name", "name", NULL };
+  return str_in(cn, K);
+}
+/* The containers one question has looked into: a name read again (`a = a.sort`, two methods that hand each other a
+   list) holds nothing the first look did not find */
+static ANameHash g_ino_seen;
+static int g_ino_open;
+static int ino_enter(Compiler *c, int r, int idx) {
+  int o = nt_kind(c->nt, r) == NK_LocalVariableReadNode ? (int)(comp_scope_of(c, r) - c->scopes)
+        : nt_kind(c->nt, r) == NK_InstanceVariableReadNode ? comp_ivar_owner(c, r) : -1;
+  char *k = g_crh_key(nt_kind(c->nt, r), nt_str(c->nt, r, "name"), o, idx + 8);
+  if (anh_has(&g_ino_seen, k)) { free(k); return 0; }
+  anh_add(&g_ino_seen, k);
+  return 1;
+}
+static void ino_close(void) {
+  for (int i = 0; i < g_ino_seen.n; i++) free((char *)g_ino_seen.key[i]);
+  anh_free(&g_ino_seen);
+  memset(&g_ino_seen, 0, sizeof g_ino_seen);
+}
+/* The argument index of the method parameter local read r reads (with no write of it), or -1; *sc its scope */
+static int read_param_index(Compiler *c, int r, Scope **sc) {
+  const char *vn = nt_str(c->nt, r, "name");
+  Scope *s = comp_scope_of(c, r);
+  *sc = s;
+  if (!vn || !s || !s->name || s->def_node < 0) return -1;
+  LocalVar *lv = scope_local(s, vn);
+  if (!lv || !lv->is_param) return -1;
+  for (int k = 0; k < s->nparams; k++)
+    if (s->pnames[k] && sp_streq(s->pnames[k], vn))
+      return (s->rest_idx >= 0 && k >= s->rest_idx) || (s->kwrest_idx >= 0 && k >= s->kwrest_idx) ? -1 : k;
+  return -1;
+}
+/* Does list n hold names from outside the program's text: ARGV, the pieces of a String (`split`, `readlines`, `scan`),
+   or a list of methods (`o.methods`, whose names a def or an attr_* gives and no literal need spell)? Read through
+   the calls that keep the names, a variable's writes, a parameter's callers and a program method's answer. */
+static int list_names_from_outside(Compiler *c, int n, int depth) {
+  static const char *const OUT[] = {
+    "split", "lines", "each_line", "readlines", "chars", "each_char", "scan", "foreach",
+    "methods", "public_methods", "singleton_methods", "instance_methods", "public_instance_methods", NULL };
+  const NodeTable *nt = c->nt;
+  n = n >= 0 ? an_paren_tail(nt, n) : -1;
+  if (n < 0 || depth > 8) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_GlobalVariableReadNode) return name_eq(nt, n, "$*");
+  if (k == NK_ArrayNode) {   /* (`[*ARGV]`) */
+    int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++)
+      if (nt_kind(nt, ev[i]) == NK_SplatNode && list_names_from_outside(c, nt_ref(nt, ev[i], "expression"), depth + 1)) return 1;
+    return 0;
+  }
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, n, &an);
+    if (!cn) return 0;
+    if (program_has_def_named(nt, cn)) {
+      NT_FOREACH_KIND(nt, NK_DefNode, d)
+        if (name_eq(nt, d, cn) && list_names_from_outside(c, body_tail_value(nt, d), depth + 2)) return 1;
+      return 0;
+    }
+    if (str_in(cn, OUT)) return 1;
+    int blk = nt_ref(nt, n, "block");
+    if ((sp_streq(cn, "map") || sp_streq(cn, "collect")) && blk >= 0) {
+      /* (`map(&:to_sym)`; the block of a map is asked by iter_hands_computed) */
+      int e = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+      return e >= 0 && nt_kind(nt, e) == NK_SymbolNode && list_names_from_outside(c, r, depth + 1);
+    }
+    if (!list_call_keeps_names(cn) || r < 0) return 0;
+    if (list_names_from_outside(c, r, depth + 1)) return 1;
+    if (sp_streq(cn, "+") || sp_streq(cn, "|") || sp_streq(cn, "concat"))
+      for (int i = 0; i < an; i++) if (list_names_from_outside(c, av[i], depth + 1)) return 1;
+    return 0;
+  }
+  if (nt_is_const_ref_kind(k) && (name_eq(nt, n, "ARGV") || name_eq(nt, n, "ENV"))) return 1;
+  if (!nt_is_const_ref_kind(k) && !nt_is_lvar_or_ivar_read_kind(k)) return 0;
+  if (!nt_str(nt, n, "name") || !ino_enter(c, n, -3)) return 0;
+  if (k == NK_LocalVariableReadNode) {
+    int nw = 0;
+    for (int w = an_local_writes_named_first(c, nt_str(nt, n, "name")); w >= 0; w = an_local_writes_named_next(w)) {
+      if (!container_same(c, n, w)) continue;
+      nw++;
+      if (list_names_from_outside(c, nt_ref(nt, w, "value"), depth + 1)) return 1;
+    }
+    /* (`cmd, *names = ARGV`) */
+    NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
+      int rest = nt_ref(nt, mw, "rest"), e = rest >= 0 && nt_kind(nt, rest) == NK_SplatNode ? nt_ref(nt, rest, "expression") : -1;
+      if (e >= 0 && name_eq(nt, e, nt_str(nt, n, "name")) && comp_scope_of(c, mw) == comp_scope_of(c, n) &&
+          list_names_from_outside(c, nt_ref(nt, mw, "value"), depth + 1)) return 1;
+    }
+    Scope *sc; int pi = nw ? -1 : read_param_index(c, n, &sc);
+    if (pi < 0) return 0;
+    const char *cs[2] = { sc->name, sp_streq(sc->name, "initialize") ? "new" : NULL };
+    for (int ci = 0; ci < 2 && cs[ci]; ci++)
+      for (int id = an_calls_named_first(c, cs[ci]); id >= 0; id = an_calls_named_next(id)) {
+        if (nt_kind(nt, id) != NK_CallNode || !name_eq(nt, id, cs[ci])) continue;
+        int an = 0; const int *av = nt_call_args(nt, id, &an);
+        if (pi < an && !nt_is_nonpos_arg_kind(nt_kind(nt, av[pi])) && list_names_from_outside(c, av[pi], depth + 2)) return 1;
+      }
+    return 0;
+  }
+  int nw = 0;
+  const int *ws = nt_nodes_of_kind(nt, k == NK_InstanceVariableReadNode ? NK_InstanceVariableWriteNode : NK_ConstantWriteNode, &nw);
+  for (int i = 0; i < nw; i++)
+    if (container_same(c, n, ws[i]) && list_names_from_outside(c, nt_ref(nt, ws[i], "value"), depth + 1)) return 1;
+  return 0;
+}
+/* list_names_from_outside as a question of its own. (A send with no table for its receiver reads such a name as one of
+   the program's literals, as it does a capture's: dsend_slice_as_element) */
+static int list_hands_outside_name(Compiler *c, int n) {
+  if (c->send_slices_read == 1) return 0;
+  int open = g_ino_open++;
+  int r = list_names_from_outside(c, n, 0);
+  g_ino_open = open;
+  if (!open) ino_close();
+  return r;
+}
+/* Is stored value n, or an element of the literal n, a name from outside (`{ cmd: ARGV[0] }`,
+   `opts[:cmd] = ARGV.shift`, `opts[:cmd] = gets.chomp`)? */
+static int stores_outside_name(Compiler *c, int n, int depth) {
+  static const char *const LINE[] = { "gets", "readline", "getenv", NULL };
+  static const char *const TRIM[] = { "chomp", "strip", "downcase", "tr", NULL };
+  static const char *const TAKE[] = { "shift", "pop", "delete_at", "dig", "at", "sample", NULL };
+  if (c->send_slices_read == 1) return 0;
+  const NodeTable *nt = c->nt;
+  n = n >= 0 ? an_paren_tail(nt, n) : -1;
+  if (n < 0 || depth > 4) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ArrayNode || k == NK_HashNode) {
+    int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++)
+      if (stores_outside_name(c, nt_kind(nt, ev[i]) == NK_AssocNode ? nt_ref(nt, ev[i], "value") : ev[i], depth + 1)) return 1;
+    return 0;
+  }
+  if (k == NK_OrNode || k == NK_AndNode)
+    return stores_outside_name(c, nt_ref(nt, n, "left"), depth + 1) || stores_outside_name(c, nt_ref(nt, n, "right"), depth + 1);
+  const char *cn = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  if (!cn || program_has_def_named(nt, cn)) return 0;
+  if (str_in(cn, LINE)) return 1;
+  int r = nt_ref(nt, n, "receiver");
+  if (r < 0) return 0;
+  if (name_call_keeps_spelling(cn) || str_in(cn, TRIM)) return stores_outside_name(c, r, depth + 1);
+  return (node_is_container_read(nt, n) || str_in(cn, TAKE)) && list_hands_outside_name(c, r);
 }
 static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
   const NodeTable *nt = c->nt;
@@ -10273,7 +10444,7 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
     else { if (wi >= nw) break; wn = ws[wi++]; }
     if (container_same(c, r, wn)) {
       int wv = nt_ref(nt, wn, "value");
-      if (subtree_builds_name(nt, wv, 0)) return 1;
+      if (subtree_builds_name(nt, wv, 0) || stores_outside_name(c, wv, 0)) return 1;
       /* a local read out of a method's result (`pr = self.class.table[key]`, `pr = tbl(key)`,
          `pr = [M.tbl(key)].first`): the names are whatever that method's tables hold, built where this walk does
          not look */
@@ -10300,11 +10471,14 @@ static int container_read_holds_computed_at(Compiler *c, int arg, int depth) {
          this container, handed out where this walk does not follow it) */
       if (wr < 0 || (!container_same(c, r, wr) && nt_kind(nt, wr) != NK_CallNode)) continue;
       int an; const int *av = nt_call_args(nt, sc, &an);
-      if (an >= 1 && subtree_builds_name(nt, av[an - 1], 0)) return 1;
+      if (an >= 1 && (subtree_builds_name(nt, av[an - 1], 0) || stores_outside_name(c, av[an - 1], 0))) return 1;
     }
   return 0;
 }
 static int container_read_holds_computed(Compiler *c, int arg) {
+  /* (`ARGV[0]`, `words = line.split; words.first`: no literal need spell it) */
+  int r = nt_ref(c->nt, arg, "receiver");
+  if (r >= 0 && list_hands_outside_name(c, r)) return 1;
   g_crh_seen_reset();
   int res = container_read_holds_computed_at(c, arg, 0);
   g_crh_seen_reset();
@@ -10381,7 +10555,10 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
     int a = nt_ref(nt, id, "arguments");
     int an = 0;
     const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-    if (pi >= an) continue;
+    /* (`run(*ARGV)`: the parameter takes a piece of the list) */
+    for (int i = 0; i <= pi && i < an && !res; i++)
+      if (nt_kind(nt, av[i]) == NK_SplatNode && list_hands_outside_name(c, nt_ref(nt, av[i], "expression"))) res = 1;
+    if (pi >= an || res) continue;
     int x = av[pi];
     /* A dynamic send's method_missing arm (`recv.method_missing(name.to_sym,
        *rest)`, dsend_mm) hands the method_missing of the classes its receiver
@@ -10421,6 +10598,244 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
   return r;
 }
 
+/* Is a name an element of list or Hash n gives a block one no literal spells? idx is the block parameter's place in
+   the element: -1 the element itself, 0 a Hash's key or a pair's first, 1 the value or the second. */
+static int iter_hands_computed(VoWalk *w, Compiler *c, int n, int idx, int depth) {
+  const NodeTable *nt = c->nt;
+  n = n >= 0 ? an_paren_tail(nt, n) : -1;
+  if (n < 0 || depth > 10) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ArrayNode) {
+    int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      int e = ev[i];
+      if (nt_kind(nt, e) == NK_SplatNode) {
+        if (iter_hands_computed(w, c, nt_ref(nt, e, "expression"), idx, depth + 1)) return 1;
+        continue;
+      }
+      if (nt_kind(nt, e) == NK_ArrayNode) {
+        int pn = 0; const int *pv = nt_arr(nt, e, "elements", &pn);
+        if (idx < 0 || idx >= pn) continue;
+        e = pv[idx];
+      }
+      else if (idx > 0) continue;
+      if (vo_walk_node(w, e, depth + 1)) return 1;
+    }
+    return 0;
+  }
+  if (k == NK_HashNode) {
+    int en = 0; const int *ev = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en && idx >= 0; i++) {
+      if (nt_kind(nt, ev[i]) == NK_AssocNode && idx < 2 &&
+          vo_walk_node(w, nt_ref(nt, ev[i], idx ? "value" : "key"), depth + 1)) return 1;
+      if (nt_kind(nt, ev[i]) == NK_AssocSplatNode &&
+          iter_hands_computed(w, c, nt_ref(nt, ev[i], "value"), idx, depth + 1)) return 1;
+    }
+    return 0;
+  }
+  if (idx <= 0 && list_names_from_outside(c, n, 0)) return 1;
+  if (k == NK_CallNode) {
+    const char *cn = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver"), an = 0, blk = nt_ref(nt, n, "block");
+    const int *av = nt_call_args(nt, n, &an);
+    if (!cn) return 0;
+    if (program_has_def_named(nt, cn)) {
+      NT_FOREACH_KIND(nt, NK_DefNode, d)
+        if (name_eq(nt, d, cn) && iter_hands_computed(w, c, body_tail_value(nt, d), idx, depth + 2)) return 1;
+      return 0;
+    }
+    if (r < 0) return 0;
+    int maps = sp_streq(cn, "map") || sp_streq(cn, "collect") || sp_streq(cn, "filter_map") || sp_streq(cn, "flat_map") ||
+               sp_streq(cn, "to_h");
+    int keys = sp_streq(cn, "transform_keys"), vals = sp_streq(cn, "transform_values");
+    if (blk >= 0 && (maps || (keys && idx == 0) || (vals && idx == 1))) {
+      if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
+        int e = nt_ref(nt, blk, "expression");
+        const char *sn = e >= 0 && nt_kind(nt, e) == NK_SymbolNode ? nt_str(nt, e, "value") : NULL;
+        return sn && (!name_call_keeps_spelling(sn) || iter_hands_computed(w, c, r, idx, depth + 1));
+      }
+      int t = body_tail_value(nt, blk);
+      if (t >= 0 && nt_kind(nt, t) == NK_ArrayNode && !keys && !vals) {
+        int pn = 0; const int *pv = nt_arr(nt, t, "elements", &pn);
+        if (sp_streq(cn, "flat_map")) return iter_hands_computed(w, c, t, idx, depth + 1);
+        if (idx < 0 || idx >= pn) return 0;
+        t = an_paren_tail(nt, pv[idx]);
+      }
+      else if (!keys && !vals && idx > 0) return 0;
+      /* (`map { |x| x.to_sym }`: the names the block was handed) */
+      while (t >= 0 && nt_kind(nt, t) == NK_CallNode && nt_ref(nt, t, "receiver") >= 0 && nt_str(nt, t, "name") &&
+             name_call_keeps_spelling(nt_str(nt, t, "name")))
+        t = an_paren_tail(nt, nt_ref(nt, t, "receiver"));
+      return t >= 0 && vo_walk_node(w, t, depth + 1);
+    }
+    if (sp_streq(cn, "keys")) return iter_hands_computed(w, c, r, 0, depth + 1);
+    if (sp_streq(cn, "values")) return iter_hands_computed(w, c, r, 1, depth + 1);
+    if (sp_streq(cn, "zip")) return idx <= 0 ? iter_hands_computed(w, c, r, -1, depth + 1)
+                                             : idx <= an && iter_hands_computed(w, c, av[idx - 1], -1, depth + 1);
+    if (!maps && !keys && !vals && !list_call_keeps_names(cn)) return 0;
+    if (iter_hands_computed(w, c, r, idx, depth + 1)) return 1;
+    if (sp_streq(cn, "+") || sp_streq(cn, "|") || sp_streq(cn, "concat"))
+      for (int i = 0; i < an; i++) if (iter_hands_computed(w, c, av[i], idx, depth + 1)) return 1;
+    return 0;
+  }
+  if ((!nt_is_const_ref_kind(k) && !nt_is_lvar_or_ivar_read_kind(k)) || !nt_str(nt, n, "name") || !ino_enter(c, n, idx)) return 0;
+  if (k == NK_LocalVariableReadNode) {
+    for (int x = an_local_writes_named_first(c, nt_str(nt, n, "name")); x >= 0; x = an_local_writes_named_next(x))
+      if (container_same(c, n, x) && iter_hands_computed(w, c, nt_ref(nt, x, "value"), idx, depth + 1)) return 1;
+  }
+  else {
+    int nw = 0;
+    const int *ws = nt_nodes_of_kind(nt, k == NK_InstanceVariableReadNode ? NK_InstanceVariableWriteNode : NK_ConstantWriteNode, &nw);
+    for (int i = 0; i < nw; i++)
+      if (container_same(c, n, ws[i]) && iter_hands_computed(w, c, nt_ref(nt, ws[i], "value"), idx, depth + 1)) return 1;
+  }
+  /* what is stored into it: `names << "#{x}="`, `h["#{k}="] = v` */
+  static const char *const stores[] = { "[]=", "store", "<<", "push", "append", "unshift", "prepend" };
+  for (int si = 0; si < 7; si++)
+    for (int s = an_calls_named_first(c, stores[si]); s >= 0; s = an_calls_named_next(s)) {
+      if (nt_kind(nt, s) != NK_CallNode || !name_eq(nt, s, stores[si])) continue;
+      int r = nt_ref(nt, s, "receiver"), an = 0;
+      if (r < 0 || !container_same(c, n, r)) continue;
+      const int *av = nt_call_args(nt, s, &an);
+      if (si < 2) {
+        if (an == 2 && idx >= 0 && idx < 2 && vo_walk_node(w, av[idx], depth + 1)) return 1;
+        continue;
+      }
+      for (int i = 0; i < an; i++) {
+        int e = av[i];
+        if (nt_kind(nt, e) == NK_ArrayNode) {
+          int pn = 0; const int *pv = nt_arr(nt, e, "elements", &pn);
+          if (idx < 0 || idx >= pn) continue;
+          e = pv[idx];
+        }
+        else if (idx > 0 || nt_is_nonpos_arg_kind(nt_kind(nt, e))) continue;
+        if (vo_walk_node(w, e, depth + 1)) return 1;
+      }
+    }
+  return 0;
+}
+/* Block parameter vn's place among the parameters of block blk: *idx 0 on, *sub its place inside a `(a, b)` or -1,
+   *of the number of parameters. 0 when the block does not bind it. */
+static int block_binds_at(Compiler *c, int blk, const char *vn, int *idx, int *sub, int *of) {
+  const NodeTable *nt = c->nt;
+  int p = nt_ref(nt, blk, "parameters");
+  *sub = -1;
+  if (p < 0) return 0;
+  NodeKind pk = nt_kind(nt, p);
+  if (pk == NK_NumberedParametersNode) {
+    *of = (int)nt_int(nt, p, "maximum", 1);
+    for (int i = 0; i < 9; i++) {
+      const char *pn = numbered_param_name(c, p, i);
+      if (pn && sp_streq(pn, vn)) { *idx = i; return 1; }
+    }
+    return 0;
+  }
+  if (pk == NK_ItParametersNode) { *idx = 0; *of = 1; return sp_streq(vn, "it"); }
+  if (pk == NK_BlockParametersNode) p = nt_ref(nt, p, "parameters");
+  if (p < 0) return 0;
+  int rn = 0, on = 0; const int *rq = nt_arr(nt, p, "requireds", &rn);
+  nt_arr(nt, p, "optionals", &on);
+  *of = rn + on + (nt_ref(nt, p, "rest") >= 0);
+  for (int i = 0; i < rn; i++) {
+    if (name_eq(nt, rq[i], vn)) { *idx = i; return 1; }
+    if (nt_kind(nt, rq[i]) != NK_MultiTargetNode) continue;
+    int ln = 0; const int *lv = nt_arr(nt, rq[i], "lefts", &ln);
+    for (int j = 0; j < ln; j++) if (name_eq(nt, lv[j], vn)) { *idx = i; *sub = j; return 1; }
+  }
+  return 0;
+}
+/* Is block parameter `vn`, read at `arg`, handed a name no literal spells? `names.each { |m| o.send(m) }` with names
+   built by a map, cut out of a String, or listed by `methods` reaches methods the send's literals do not name, as a
+   method's parameter handed such a name does (param_handed_computed_name). A block of a program's own iterator, and
+   what this walk does not know, answer 0: the literals. */
+static int block_param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const char *vn, int depth) {
+  static const char *const ELEM[] = {
+    "each", "each_pair", "each_entry", "reverse_each", "map", "collect", "flat_map", "filter_map", "select", "filter",
+    "reject", "find", "detect", "find_all", "any?", "all?", "none?", "sum", "count", "to_h", "each_with_index",
+    "with_index", "each_with_object", "with_object", "partition", "group_by", "sort_by", "min_by", "max_by",
+    "take_while", "drop_while", "uniq", "to_set", "cycle", "delete_if", "keep_if", NULL };
+  static const char *const PIECE[] = { "each_line", "each_char", "foreach", "gsub", "gsub!", "sub", "sub!", NULL };
+  static const char *const SELF[] = { "tap", "then", "yield_self", NULL };
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par || depth > 10 || c->send_slices_read == 1) return 0;   /* (list_hands_outside_name) */
+  int idx = 0, sub = -1, of = 0, call = -1;
+  for (int p = par[arg]; p >= 0 && nt_kind(nt, p) != NK_DefNode; p = par[p]) {
+    if (nt_kind(nt, p) != NK_BlockNode || !block_binds_at(c, p, vn, &idx, &sub, &of)) continue;
+    call = par[p];
+    break;
+  }
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  const char *cn = nt_str(nt, call, "name");
+  int r = nt_ref(nt, call, "receiver");
+  if (!cn || r < 0 || program_has_def_named(nt, cn)) return 0;
+  if (sp_streq(cn, "scan")) return 1;
+  if (str_in(cn, PIECE)) return idx == 0;
+  if (str_in(cn, SELF)) return idx == 0 && vo_walk_node(w, r, depth + 1);
+  int at;
+  if (sp_streq(cn, "each_key")) at = 0;
+  else if (sp_streq(cn, "each_value")) at = 1;
+  else if (sp_streq(cn, "inject") || sp_streq(cn, "reduce")) { if (idx != 1) return 0; at = sub; }
+  else if (!str_in(cn, ELEM)) return 0;
+  else if (strstr(cn, "with_")) { if (idx != 0) return 0; at = sub; }
+  else at = sub >= 0 ? sub : of > 1 ? idx : -1;
+  int open = g_ino_open++;
+  int res = iter_hands_computed(w, c, r, at, depth + 1);
+  g_ino_open = open;
+  if (!open) ino_close();
+  return res;
+}
+/* Is local `vn`, read at `arg`, bound by a multiple assignment, a for loop or a pattern that hands it a name no
+   literal spells (`cmd, arg = ARGV`, `cmd, *rest = line.split`)? */
+static int binding_hands_computed_name(VoWalk *w, Compiler *c, int arg, const char *vn, int depth) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, arg);
+  if (depth > 10 || c->send_slices_read == 1) return 0;   /* (list_hands_outside_name) */
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, mw) {
+    if (comp_scope_of(c, mw) != s) continue;
+    int ln = 0, rn = 0, at = -1;
+    const int *lv = nt_arr(nt, mw, "lefts", &ln), *rv = nt_arr(nt, mw, "rights", &rn);
+    int v = nt_ref(nt, mw, "value");
+    v = v >= 0 ? an_paren_tail(nt, v) : -1;
+    for (int i = 0; i < ln && at < 0; i++) if (name_eq(nt, lv[i], vn)) at = i;
+    if (v >= 0 && at >= 0 && nt_kind(nt, v) == NK_ArrayNode) {
+      int en = 0, splat = 0; const int *ev = nt_arr(nt, v, "elements", &en);
+      for (int i = 0; i <= at && i < en; i++) splat |= nt_kind(nt, ev[i]) == NK_SplatNode;
+      if (!splat) {
+        if (at < en && vo_walk_node(w, ev[at], depth + 1)) return 1;
+        continue;
+      }
+    }
+    for (int i = 0; i < rn && at < 0; i++) if (name_eq(nt, rv[i], vn)) at = i;
+    if (v < 0 || at < 0) continue;
+    int open = g_ino_open++;
+    int res = iter_hands_computed(w, c, v, -1, depth + 1);
+    g_ino_open = open;
+    if (!open) ino_close();
+    if (res) return 1;
+  }
+  /* (`for cmd in ARGV`) */
+  NT_FOREACH_KIND(nt, NK_ForNode, f) {
+    if (comp_scope_of(c, f) != s || !name_eq(nt, nt_ref(nt, f, "index"), vn)) continue;
+    int open = g_ino_open++;
+    int res = iter_hands_computed(w, c, nt_ref(nt, f, "collection"), -1, depth + 1);
+    g_ino_open = open;
+    if (!open) ino_close();
+    if (res) return 1;
+  }
+  /* (`case ARGV in [cmd, *rest]`) */
+  const int *par = comp_parent_map(c);
+  if (par) NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
+    if (!name_eq(nt, t, vn) || comp_scope_of(c, t) != s) continue;
+    int p = par[t];
+    while (p >= 0 && nt_kind(nt, p) != NK_CaseMatchNode && nt_kind(nt, p) != NK_MatchRequiredNode &&
+           nt_kind(nt, p) != NK_MatchPredicateNode && nt_kind(nt, p) != NK_StatementsNode && nt_kind(nt, p) != NK_DefNode) p = par[p];
+    NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_DefNode;
+    if (pk == NK_StatementsNode || pk == NK_DefNode) continue;
+    if (list_hands_outside_name(c, nt_ref(nt, p, pk == NK_CaseMatchNode ? "predicate" : "value"))) return 1;
+  }
+  return 0;
+}
 static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -10446,6 +10861,8 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
     }
     return vo_pred_leave(vo_walk_memo(w), &fr, res) ? VO_STOP_1 : VO_STOP_0;
   }
+  if (k == NK_ItLocalVariableReadNode)
+    return block_param_handed_computed_name(w, c, node, "it", depth) ? VO_STOP_1 : VO_STOP_0;
   if (k == NK_LocalVariableReadNode || k == NK_LocalVariableOrWriteNode ||
       k == NK_LocalVariableAndWriteNode) {
     if (k != NK_LocalVariableReadNode &&
@@ -10461,8 +10878,11 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
       const char *wn = nt_str(nt, id, "name");
       if (wn && sp_streq(wn, vn)) { first_w = id; break; }
     }
-    /* a parameter no statement of the method rebinds: the names its callers hand it */
-    if (first_w < 0) return param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
+    /* a parameter no statement of the method rebinds: the names its callers hand it, or a block's: its iterator */
+    if (binding_hands_computed_name(w, c, node, vn, depth)) return VO_STOP_1;
+    if (first_w < 0)
+      return param_handed_computed_name(w, c, node, vn, depth) ||
+             block_param_handed_computed_name(w, c, node, vn, depth) ? VO_STOP_1 : VO_STOP_0;
     VoFrame fr;
     VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_local(si, vn), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;

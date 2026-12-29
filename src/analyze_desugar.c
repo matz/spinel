@@ -9795,8 +9795,6 @@ int desugar_user_not_match(Compiler *c) {
       }
       if (own < 0) own = an_user_defines_method(c, "!~");
       if (own) continue;
-      /* (a boxed receiver's own =~ is not reached by every operand: left as it was) */
-      if (cid < 0 && rt == TY_POLY && an_user_defines_method(c, "=~")) continue;
     }
     if (an_interpose_recv_call(c, id, "=~", nt_ref(nt, id, "arguments")) < 0) continue;
     nt_node_set_str(nt, id, "name", "!");
@@ -44154,6 +44152,79 @@ int desugar_boxed_splat_arity_raise(Compiler *c) {
     nt_node_set_int(nt, disp, "sdl_disp", 0);
     changed = 1;
   }
+  return changed;
+}
+/* `Marshal.dump(o, t)`, t not an IO by its type: an Integer is the depth limit (dump_limit, a String), and a
+   value with a write (put in binary mode, where it has one) is handed the dump and answered; any other raises CRuby's TypeError, before the dump. A third
+   argument is the limit beside a value with a write. */
+int desugar_marshal_dump_to(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  static const char *const names[] = { "dump", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, *calls, ncalls = an_calls_named_any(c, names, nt->count, &calls);
+  int mk = comp_core_class(c, CORE_MARSHAL);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], recv = nt_ref(nt, id, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (recv < 0 || (an != 2 && an != 3) || nt_kind(nt, recv) != NK_ConstantReadNode || nt_int(nt, id, "dump_limit", 0) ||
+        !sp_streq(nt_str(nt, recv, "name"), "Marshal") || nt_ref(nt, id, "block") >= 0 ||
+        nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
+        (mk >= 0 && call_target(c, id, mk, "dump", CT_CMETHOD, NULL) >= 0)) continue;
+    int obj = av[0], to = av[1], most = an == 3 ? av[2] : -1, encl = c->nscope[id];
+    TyKind tt = infer_type(c, to);
+    if (tt == TY_UNKNOWN || (tt == TY_IO && most < 0) || encl < 0 || encl >= c->nscopes) continue;
+    if (most < 0 && tt == TY_INT) { nt_node_set_int(nt, id, "dump_limit", 1); changed = 1; continue; }
+    int base = nt->count;
+    char on[64], tn[64], ln[64];
+    snprintf(ln, sizeof ln, "__mdl%s", comp_node_tag(c, id));
+    snprintf(on, sizeof on, "__mdo%s", comp_node_tag(c, id));
+    snprintf(tn, sizeof tn, "__mdt%s", comp_node_tag(c, id));
+    int st[4], ns = 0;
+    st[ns++] = hwi_lwrite(nt, on, obj, -1);
+    st[ns++] = hwi_lwrite(nt, tn, to, -1);
+    if (most >= 0) st[ns++] = hwi_lwrite(nt, ln, most, -1);
+    int rargs[2] = { ast_const_read(nt, "TypeError"), nt_new_frozen_str_like(nt, -1, "instance of IO needed") };
+    int out = spl_kernel_raise(nt, spl_call(nt, -1, "raise", rargs, 2, -1));
+    if (tt == TY_POLY || tt == TY_IO || ty_is_object(tt)) {
+      int ov[2] = { hwi_lread(nt, on), most >= 0 ? hwi_lread(nt, ln) : -1 };
+      int text = spl_call(nt, ast_const_read(nt, "Marshal"), "dump", ov, most >= 0 ? 2 : 1, -1);
+      if (most >= 0) nt_node_set_int(nt, text, "dump_limit", 1);
+      int bsym = ast_sym(nt, "binmode");
+      int bin = disp_choose(nt, spl_call(nt, hwi_lread(nt, tn), "respond_to?", &bsym, 1, -1),
+                            spl_call(nt, hwi_lread(nt, tn), "binmode", NULL, 0, -1), nt_new_node(nt, "NilNode"));
+      int ws[3] = { bin, spl_call(nt, hwi_lread(nt, tn), "write", &text, 1, -1), hwi_lread(nt, tn) };
+      int wb = nt_new_node(nt, "ParenthesesNode"), wbody = ast_stmts(nt, ws, 3);
+      nt_node_set_ref(nt, wb, "body", wbody);
+      int sym = ast_sym(nt, "write");
+      out = disp_choose(nt, spl_call(nt, hwi_lread(nt, tn), "respond_to?", &sym, 1, -1), wb, out);
+    }
+    if (tt == TY_POLY && most < 0) {
+      int two[2] = { hwi_lread(nt, on), hwi_lread(nt, tn) };
+      int lim = spl_call(nt, ast_const_read(nt, "Marshal"), "dump", two, 2, -1);
+      nt_node_set_int(nt, lim, "dump_limit", 1);
+      int ic = ast_const_read(nt, "Integer");
+      int isi = spl_call(nt, hwi_lread(nt, tn), "is_a?", &ic, 1, -1);
+      nt_mark_builtin_call(nt, isi);
+      out = disp_choose(nt, isi, lim, out);
+    }
+    st[ns++] = out;
+    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    scope_local_intern(&c->scopes[encl], on);
+    scope_local_intern(&c->scopes[encl], tn);
+    if (most >= 0) scope_local_intern(&c->scopes[encl], ln);
+    int body = ast_stmts(nt, st, ns);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    comp_grow_node_arrays(c);
+    for (int j = base; j < nt->count; j++) {
+      c->nscope[j] = encl;
+      nt_node_set_int(nt, j, "node_line", line);
+      nt_node_set_int(nt, j, "node_file", file);
+      nt_pass_flag_set(nt, j, NT_PF_NODE_IN_PLACE);
+    }
+    changed = 1;
+  }
+  free(calls);
   return changed;
 }
 /* `t.lazy(&b)` / `t.chain(&b)` on a boxed receiver, where the block is one

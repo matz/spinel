@@ -4282,6 +4282,20 @@ static int sp_process_redirect_slot(sp_RbVal key) {
   return strcmp(name, "in") == 0 ? 0 : strcmp(name, "out") == 0 ? 1 :
          strcmp(name, "err") == 0 ? 2 : -1;
 }
+/* CRuby's ArgumentError for a Symbol key of spawn's options that names no option (rb_execarg_addopt): `bogus:`,
+   `rlimit_foo:`, `new_pgroup:` (Windows only), and `exception:`, which only system takes. */
+static void sp_process_option_sym_check(sp_RbVal key) {
+  static const char *const names[] = { "in", "out", "err", "pgroup", "unsetenv_others", "chdir", "umask", "close_others", NULL };
+  static const char *const rlimits[] = { "as", "core", "cpu", "data", "fsize", "memlock", "msgqueue", "nice", "nofile",
+                                         "nproc", "rss", "rtprio", "rttime", "sigpending", "stack", NULL };
+  if (!sp_sym_name_fn) return;
+  const char *name = sp_sym_name_fn((sp_sym)key.v.i);
+  for (int i = 0; names[i]; i++) if (strcmp(name, names[i]) == 0) return;
+  if (strncmp(name, "rlimit_", 7) == 0)
+    for (int i = 0; rlimits[i]; i++) if (strcmp(name + 7, rlimits[i]) == 0) return;
+  if (strcmp(name, "exception") == 0) sp_raise_cls("ArgumentError", "exception option is not allowed");
+  sp_raise_cls("ArgumentError", sp_sprintf("wrong exec option symbol: %s", name));
+}
 /* Does the key of an option name descriptors to redirect (`:out`, 2, an IO, an Array of them)? The others (`:umask`,
    `:pgroup`, `:rlimit_cpu`) take values of their own. */
 static int sp_process_redirect_key(sp_RbVal key) {
@@ -4493,8 +4507,9 @@ sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
     int group = sp_rbval_is_array(key);
     sp_int members = group ? sp_poly_length(key) : 1;
     /* CRuby's errors for a key that names nothing and for a redirect with no action */
-    if (key.tag == SP_TAG_NIL || key.tag == SP_TAG_FLT || sp_rbval_is_string(key))
+    if (key.tag == SP_TAG_NIL || key.tag == SP_TAG_FLT || key.tag == SP_TAG_BOOL || sp_rbval_is_string(key))
       sp_raise_cls("ArgumentError", "wrong exec option");
+    if (key.tag == SP_TAG_SYM) sp_process_option_sym_check(key);
     if (value.tag == SP_TAG_NIL && (group || key.tag != SP_TAG_SYM || sp_process_redirect_slot(key) >= 0))
       sp_raise_cls("ArgumentError", "wrong exec redirect action");
     /* (CRuby converts a redirect's key and value as it reads the options, ahead of opening or copying a descriptor) */

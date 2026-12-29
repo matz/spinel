@@ -1030,9 +1030,12 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   inline_emit_prologue(c, nt, id, m, &it, &fb, recv, tag, saved_nren, din, &callee_bc,
                        selfbuf, sizeof selfbuf, &recv_self_deref, b);
 
+  /* (the receiver is self here, so none of an instance_eval the call sits in: a bare call looked its method up on
+     that block's class, StringIO's each_char its own enumerator. The block it yields to takes the caller's back) */
   if (recv_self_deref) {
     g_cg.self.self = selfbuf;
     g_cg.self.self_deref = recv_self_deref;
+    g_cg.self.ie_class_id = -1;
   }
   if (it.recv_class >= 0) g_cg.self.emitting_class_id = it.recv_class;
   else if (it.cm_class >= 0) {
@@ -1040,6 +1043,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     snprintf(cm_selfbuf, sizeof cm_selfbuf, "((sp_Class){%d})", it.cm_self_id ? it.cm_self_id : it.cm_class);
     g_cg.self.self = cm_selfbuf;
     g_cg.self.self_deref = NULL;
+    g_cg.self.ie_class_id = -1;
   }
 
   int m_has_ret = scope_has_return(c, it.mi);
@@ -1720,6 +1724,16 @@ void bi_method_side(BiRen *r) {
    handle a default reads off a variable (`|v = s|`, `|v: s|`), as it takes
    a yielded one: coerced, the default bound a copy of s. The default build
    coerces it as before. */
+CgCallerBind cg_caller_bind(void) {
+  CgCallerBind s = { cg_self_bind(g_cg.yield.self_fallback, g_cg.yield.self_deref_fallback, g_cg.yield.emitting_class_fallback),
+                     g_cg.self.ie_class_id };
+  g_cg.self.ie_class_id = g_cg.yield.ie_class_fallback;
+  return s;
+}
+void cg_caller_unbind(CgCallerBind s) {
+  g_cg.self.ie_class_id = s.ie;
+  cg_self_unbind(s.self);
+}
 static void emit_block_default(Compiler *c, LocalVar *pl, int dv, TyKind pt, BiRen *bi, Buf *b) {
   int sv_es = g_cg.loop.enum_item_empty_tmp;
   g_cg.loop.enum_item_empty_tmp = 0;
@@ -1732,10 +1746,15 @@ static void emit_block_default(Compiler *c, LocalVar *pl, int dv, TyKind pt, BiR
 
 /* Keep setup for both positional and keyword defaults inside the
    branch that binds a missing argument. */
-static void emit_block_default_arm(Compiler *c, LocalVar *pl, int dv, TyKind pt, BiRen *bi, int indent, Buf *b) {
+static void emit_block_default_arm(Compiler *c, int blk, LocalVar *pl, int dv, TyKind pt, BiRen *bi, int indent, Buf *b) {
   Buf pre = {0}, val = {0};
   CgPre sv = cg_pre_enter(&pre, indent);
+  /* (the default is the caller's code, as the block's body is: its self is not the spliced method's) */
+  int caller = bi && bi->caller && blk == g_cg.yield.block_id && g_cg.yield.self_fallback != NULL;
+  CgCallerBind cb = {0};
+  if (caller) cb = cg_caller_bind();
   emit_block_default(c, pl, dv, pt, bi, &val);
+  if (caller) cg_caller_unbind(cb);
   cg_pre_leave(sv);
   int wrapped = pre.len != 0;
   if (wrapped) buf_puts(b, "({ ");
@@ -1834,7 +1853,7 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
       if (dv >= 0) {
         if (!as_expr) emit_indent(b, indent);
         buf_puts(b, "(void)(");
-        emit_block_default_arm(c, kl, dv, TY_POLY, bi, indent, b);
+        emit_block_default_arm(c, blk, kl, dv, TY_POLY, bi, indent, b);
         buf_puts(b, as_expr ? "); " : ");\n");
       }
       continue;
@@ -1863,12 +1882,12 @@ void emit_block_kw_binds(Compiler *c, int blk, int ykw, Scope *bsc, Buf *b, int 
       else if (ko) buf_printf(b, "%s(_v)", oint_unbox(kt));
       else emit_unbox_repr(c, repr_rendered(c, kt, kh), "_v", b);
       buf_puts(b, " : ");
-      if (dv >= 0) emit_block_default_arm(c, kl, dv, kt, bi, indent, b);
+      if (dv >= 0) emit_block_default_arm(c, blk, kl, dv, kt, bi, indent, b);
       else buf_puts(b, ko ? oint_nil(kt) : kt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, kt));
       buf_puts(b, "; })");
     }
     else if (vn >= 0) emit_block_arg_coerced_lv(c, vn, kl, kt, b);
-    else if (dv >= 0) emit_block_default_arm(c, kl, dv, kt, bi, indent, b);
+    else if (dv >= 0) emit_block_default_arm(c, blk, kl, dv, kt, bi, indent, b);
     else buf_puts(b, ko ? oint_nil(kt) : kt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, kt));
     buf_puts(b, as_expr ? "; " : ";\n");
   }
@@ -2157,7 +2176,7 @@ static void emit_block_binds_gathered(Compiler *c, int blk, int t, TyKind at, in
     else if (oint_kind(et) && slot_is_oint(ol)) buf_printf(b, "%s(%s)", oint_of(ot), eb.p ? eb.p : "0");
     else buf_puts(b, eb.p ? eb.p : "");
     buf_puts(b, " : ");
-    if (dv >= 0) emit_block_default_arm(c, ol, dv, ot, bi, indent, b);
+    if (dv >= 0) emit_block_default_arm(c, blk, ol, dv, ot, bi, indent, b);
     else buf_puts(b, odflt);
     buf_puts(b, ")");
     free(eb.p);
@@ -2714,7 +2733,7 @@ static void emit_block_binds_opt(Compiler *c, int blk, Scope *bsc, const int *ya
         emit_block_arg_coerced_lv(c, yargs[yi], ol, ot, b);
     }
     else if (dv >= 0) {
-      emit_block_default_arm(c, ol, dv, ot, bi, indent, b);
+      emit_block_default_arm(c, blk, ol, dv, ot, bi, indent, b);
     }
     else {
       buf_puts(b, odflt);
@@ -3327,7 +3346,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
   int bbody = nt_ref(nt, blk, "body");
   int yc; const int *yargs = nt_call_args(nt, site, &yc);
   int argov_saved = g_argov.n;
-  BiRen bi = { .cs_nren = g_ren.n };
+  BiRen bi = { .cs_nren = g_ren.n, .caller = 1 };
   bi.bi_nren = g_cg.yield.block_nren < bi.cs_nren ? g_cg.yield.block_nren : bi.cs_nren;
   bi.cnt = bi.cs_nren - bi.bi_nren;
   if (as_expr) buf_puts(b, "({ ");
@@ -5123,7 +5142,7 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   /* a block the desugar lowered to one boxed value it takes apart at run
      time (bs_lowered, over a receiver that may be an Array or a Hash) takes
      the pair here, as the Array arm's element */
-  int pair1 = kp && !vp && nt_int(nt, block, "bs_lowered", 0) && klv && klv->type == TY_POLY;
+  int pair1 = kp && !vp && nt_pass_flag(nt, block, NT_PF_BS_LOWERED) && klv && klv->type == TY_POLY;
   if (pair1 || block_binds_gathered(c, block)) {
     int tp = ++g_tmp;
     char ks[32]; snprintf(ks, sizeof ks, "_t%d", tkey);

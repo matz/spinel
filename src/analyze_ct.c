@@ -5167,7 +5167,7 @@ static int ct_ffi_decl_note(Compiler *c, HostStep *h, int call, int cls, LoadPoi
    (attr_name)? */
 static NtWalkAction ct_holds_dm_refusal_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth; (void)ud;
-  return (nt_kind(nt, id) == NK_CallNode && (nt_int(nt, id, "define_method_name", 0) == 1 || nt_int(nt, id, "attr_name", 0)))
+  return (nt_kind(nt, id) == NK_CallNode && (nt_int(nt, id, "define_method_name", 0) == 1 || nt_pass_flag(nt, id, NT_PF_ATTR_NAME)))
          ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 static int ct_holds_dm_refusal(const NodeTable *nt, int id) {
@@ -5481,7 +5481,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     tn[f] = k != CT_FX_EVAL;
     if (k == CT_FX_EVAL) ok = ct_text_stmts(c, h, frame, cls, p, &e, tid, tn, f, &tid[f], &tn[f]);
     defs += k == CT_FX_DEFINE_METHOD || (k == CT_FX_ATTR && !visibility_of_name(e.fx[f].name)) || (k == CT_FX_EVAL && tn[f] > 0) || k == CT_FX_CONST_SET || k == CT_FX_CVAR_SET;
-    ok = ok && ((k == CT_FX_CVAR_SET && class_def_opens_cref(nt, frame) && !nt_int(nt, frame, "block_made_body", 0)) ||
+    ok = ok && ((k == CT_FX_CVAR_SET && class_def_opens_cref(nt, frame) && !nt_pass_flag(nt, frame, NT_PF_BLOCK_MADE_BODY)) ||
                 (k == CT_FX_CODE && ct_code_expr(nt, &e.fx[f]) >= 0) || k == CT_FX_DEFINE_METHOD || k == CT_FX_ATTR || k == CT_FX_LOCAL || k == CT_FX_RESIDUAL || k == CT_FX_EVAL ||
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);

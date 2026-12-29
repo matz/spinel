@@ -1,0 +1,8 @@
+tick
+tick
+tick
+[[:s, :i, [2]]]
+[:s, :side, [1]]
+[:v, [2]]
+"super: no superclass method 'i' for an i"
+"super: no superclass method 'side' for a"

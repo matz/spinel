@@ -1,0 +1,26 @@
+[[1, 2], {}]
+[[1], {a: 2}]
+[1, "bye"]
+[1, "kw"]
+5
+nil
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 2, expected 0..1)
+[1, "bye"]
+[1, "kw"]
+5
+nil
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 2, expected 0..1)
+[1, "bye"]
+[1, "kw"]
+5
+nil
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 2, expected 0..1)
+[1, "bye"]
+[1, "kw"]
+5
+nil
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 2, expected 0..1)

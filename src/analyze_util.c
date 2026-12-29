@@ -1318,7 +1318,7 @@ int const_alias_reads_as_class(Compiler *c, int id) {
   if (id < 0 || !nt_is_const_ref_kind(nt_kind(nt, id))) return 0;
   /* A conditional mixin can supply a different class on each run.
      Keep the Class value in its slot until the ancestry is known. */
-  if (nt_int(nt, id, "cmx_mod", 0) || nt_int(nt, id, "cmx_bi", 0)) return 0;
+  if (nt_int(nt, id, "cmx_mod", 0) || nt_pass_flag(nt, id, NT_PF_CMX_BI)) return 0;
   const char *key = const_key_at(c, id);
   if (!key || comp_class_c_name_exists(c, key)) return 0;
   const char *real = resolve_class_alias(c, key);
@@ -7161,7 +7161,7 @@ static int bp_site(Compiler *c, int id, int blk, int implicit, int self, int *cu
   NodeKind bk = blk >= 0 ? nt_kind(nt, blk) : NK_NilNode;
   int ex = bk == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -2;
   if (blk < 0 && !implicit && !yvt_call_forwards_block(nt, id)) return BP_WITHOUT;
-  if (bk == NK_BlockNode && !nt_int(nt, blk, "fwd_yield", 0)) return BP_WITH;
+  if (bk == NK_BlockNode && !nt_pass_flag(nt, blk, NT_PF_FWD_YIELD)) return BP_WITH;
   if (ei < 0) return BP_ANY;
   if (blk < 0 || ex == -1 || bk == NK_BlockNode) return bp_is_self(c, ei, self) ? 0 : bp_method(c, ei, cut);
   if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode) return bp_local(c, encl, nt_str(nt, ex, "name"), self, cut);
@@ -7943,7 +7943,7 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
      a block of its own answers what the rest of its body does */
   if (c->scopes[mi].ret_pin_guard >= 0) {
     int blk = nt_ref(c->nt, call_id, "block");
-    if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !nt_int(c->nt, blk, "fwd_yield", 0)) {
+    if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !nt_pass_flag(c->nt, blk, NT_PF_FWD_YIELD)) {
       TyKind t;
       if (pinned_block_form_ret(c, mi, &t)) return t;
     }
@@ -7982,7 +7982,7 @@ TyKind method_call_ret(Compiler *c, int mi, int call_id) {
      than settling on the block arm's. */
   if (c->scopes[mi].yields) {
     int blk = nt_ref(c->nt, call_id, "block");
-    if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && nt_int(c->nt, blk, "fwd_yield", 0)) {
+    if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && nt_pass_flag(c->nt, blk, NT_PF_FWD_YIELD)) {
       Scope *encl = comp_scope_of(c, call_id);
       int up = encl ? bp_method(c, (int)(encl - c->scopes), NULL) : BP_ANY;
       if (up != BP_WITH) {
@@ -10439,7 +10439,7 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
        name made every forwarding method_missing's send computed, and one on
        a receiver of no known class passed the arm cap and was refused. */
     int mm_hop = 0;   /* x is the send's own name, read at this depth: the hop costs none */
-    if (nt_int(nt, id, "dsend_mm", 0)) {
+    if (nt_pass_flag(nt, id, NT_PF_DSEND_MM)) {
       int ts = av[0], reaches = 0;
       for (const char *p = nt_str(nt, ts, "dsend_mm_classes"); p && *p && !reaches; p = strchr(p, ',') ? strchr(p, ',') + 1 : "") {
         int k = atoi(p);
@@ -11884,7 +11884,7 @@ int respond_to_missing_reaches(Compiler *c, int cls) {
 int respond_to_missing_answers(Compiler *c, int id, int cls) {
   if (!respond_to_missing_defined(c)) return 0;
   if (id >= 0 && nt_kind(c->nt, id) == NK_CallNode) {
-    if (nt_int(c->nt, id, "rtm_or", 0)) return 0;
+    if (nt_pass_flag(c->nt, id, NT_PF_RTM_OR)) return 0;
     const char *nm = nt_str(c->nt, id, "name");
     if (nm && (is_method_defined_query(nm) || is_instance_method_list(nm) || is_chain_method_list(nm))) return 0;
   }
@@ -12032,6 +12032,12 @@ static int ext_class_exportable(Compiler *c, int class_id) {
   ClassInfo *ci = &c->classes[class_id];
   return ci->name && !is_builtin_reopen(ci->name) && !ci->is_native_class &&
          !ext_class_only_builtins(c, ci);
+}
+
+/* ...or a builtin the program reopens too: a class whose methods sp_ext_names tells */
+int ext_class_of_program(Compiler *c, int class_id) {
+  ClassInfo *ci = &c->classes[class_id];
+  return ci->name && !ci->is_native_class && !ext_class_only_builtins(c, ci);
 }
 
 int ext_item_classes(Compiler *c, const char *item, int *a, int *b) {

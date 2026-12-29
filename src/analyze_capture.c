@@ -1053,7 +1053,7 @@ int an_program_makes_collector_enum(Compiler *c) {
     size_t nml = nm ? strlen(nm) : 0;
     int send_copy = nml > 13 && strncmp(nm, "__enum_", 7) == 0 && sp_streq(nm + nml - 6, "__send");
     int sblk = nt_ref(nt, id, "block");
-    int fwd_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_int(nt, sblk, "fwd_yield", 0);
+    int fwd_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_pass_flag(nt, sblk, NT_PF_FWD_YIELD);
     int ba_blk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockArgumentNode;
     /* (a dynamic send's arm, one per name a send may reach, makes none the program spelled) */
     if (!send_copy && ((sblk >= 0 && !ba_blk) || nt_int(nt, id, "dyn_arm", 0))) continue;

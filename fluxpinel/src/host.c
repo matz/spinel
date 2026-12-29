@@ -155,6 +155,165 @@ static void fx_host_init(void) {
   fx_host_modules();
 }
 
+/* The class of the kernel that k is: k itself, or the builtin class of the
+   walker that the kernel reopens (fx_host_builtin_name). -1 for none. */
+static sp_int fx_host_class_id(const FxClass *k) {
+  if (fx_kernel_cls(k->cls_id)) return k->cls_id;
+  if (k->cls_id >= FX_CLS_BASE || k->singleton || k->refined) return -1;
+  for (sp_int id = 0; id < FX_CLS_BASE && *fx_host_class_name(id); id++)
+    if (!strcmp(fx_host_class_name(id), k->name)) return id;
+  return -1;
+}
+
+/* The row of the name in the list of the class id (sp_ext_names), or NULL.
+   The id -1 is the top level. */
+static const sp_ext_name *fx_host_row(sp_int id, int singleton, const char *name) {
+  const sp_ext_name *row = sp_ext_names((int)id);
+  while (row && row->name && (row->singleton != singleton || strcmp(row->name, name))) row++;
+  return row && row->name ? row : NULL;
+}
+
+/* Whether a class or a module of the kernel has the method of the name from
+   a builtin class. The hooks that do nothing are left out: a script that
+   defines one hears of its own classes and methods. */
+static int fx_host_from_builtin(const FxClass *k, int singleton, const char *name) {
+  if (!strncmp(name, "singleton_method_", 17)) return 0;
+  if (singleton) {
+    if (fx_class_hook_name(k, name) || !strcmp(name, "const_added")) return 0;
+    const FxClass *b = k;
+    while (b && b->cls_id >= 0) b = b->super;
+    return fx_object_method_name(name) || fx_kernel_private(name) ||
+           (k->is_module ? fx_row_method("Module", name) : fx_builtin_smethod(b ? b : L.object, name));
+  }
+  if (k->is_module) return 0;
+  return fx_rs_defined(k, name, 1) == 1 || fx_rs_private_defined(k, name, 1) || fx_basic_private(name) ||
+         fx_object_method_name(name) || fx_kernel_private(name);
+}
+
+/* How class k has the compiled method of the name: 2 for its own, 1 for one
+   of a superclass, a module, the top level or a builtin class, 0 for none.
+   Of a builtin class, only the methods that the kernel gives it count. */
+static int fx_host_has(const FxClass *k, int singleton, const char *name) {
+  const sp_int id = fx_host_class_id(k);
+  const sp_ext_name *row = id < 0 ? NULL : fx_host_row(id, singleton, name);
+  if (row) return row->owner == (int)id ? 2 : 1;
+  if (k == L.object) return !singleton && fx_host_row(-1, 0, name) ? 2 : 0;
+  if (id < 0 || !fx_kernel_cls(k->cls_id)) return 0;
+  if (!singleton && !k->is_module && (fx_host_row(-1, 0, name) || fx_host_has(L.object, 0, name))) return 1;
+  return fx_host_from_builtin(k, singleton, name);
+}
+
+/* Whether the code at is the kernel's own, which defines again what is
+   compiled: a file the kernel was compiled from, read as it is (a file that
+   changed is a script), a text the kernel handed over, and the libraries
+   of spinel and of Fluxpinel. */
+static int fx_host_own_code(const pm_node_t *at) {
+  if (!at) return 1;
+  FxSource *s = fx_source_of(at);
+  if (!s->of_kernel) s->of_kernel = sp_ext_compiled_source(s->start, (size_t)(s->end - s->start)) ? 2 : 3;
+  return s->of_kernel != 3 || fx_library_code(at);
+}
+
+/* (of Object and a builtin class, the method alone is compiled) */
+static __attribute__((noreturn)) void fx_host_refuse(const char *cls, int compiled, int singleton, const char *name) {
+  sp_raise_cls("NotImplementedError",
+               sp_sprintf("cannot redefine %s%s%s: %s is compiled, and compiled code keeps the old method", cls,
+                          singleton ? "." : "#", name, compiled ? cls : "it"));
+}
+
+/* The compiled class whose method a new method of the name in the module k
+   of the kernel hides, or NULL: the class has k, and its method of the name
+   is behind k in its ancestors. */
+static const char *fx_host_hides_in(const FxClass *k, const char *name) {
+  for (sp_int id = 0; id < FX_CLS_BASE && *fx_host_class_name(id); id++) {
+    const FxClass *c = fx_class_by_id(id);
+    if (!c || c->is_module || !fx_kernel_cls(c->cls_id)) continue;
+    const int has = fx_host_has(c, 0, name);
+    if (!has) continue;
+    const sp_ext_name *row = fx_host_row(id, 0, name);
+    SP_GC_SAVE();
+    sp_PolyArray *a = sp_class_ancestors((sp_Class){ id, NULL });
+    SP_GC_ROOT(a);
+    sp_int at = -1, own = row ? -1 : a->len;
+    for (sp_int i = 0; i < a->len; i++) {
+      if (a->data[i].cls_id == k->cls_id && at < 0) at = i;
+      if (row && a->data[i].cls_id == row->owner && own < 0) own = i;
+    }
+    if (at >= 0 && own > at) return fx_host_class_name(id);
+  }
+  return NULL;
+}
+
+/* Compiled code calls a method of the kernel directly, or has it in place
+   of the call: a change of a script would count for scripts alone. So a
+   change that replaces or hides a method that a compiled class has is an
+   error. The methods that the class has are its own ones, and the ones of
+   a superclass, a module, the top level and a builtin class
+   (fx_host_has). over says where the change goes: FX_OVER_ALL in front of
+   each method of k, FX_OVER_BEHIND behind the own methods of k (an
+   include), and FX_OVER_OWN at the own methods alone (remove_method). */
+static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const pm_node_t *at, int over) {
+  if (fx_fill) return;
+  const char *nm = sp_sym_to_s(name);
+  if (k->singleton && k->attached) {   /* the singleton class of a class */
+    k = k->attached;
+    singleton = 1;
+  } else if (k->singleton) {   /* of an object: in front of its class */
+    sp_RbVal of;
+    if (!fx_singleton_owner(k, &of) || of.tag != SP_TAG_OBJ) return;
+    if (over != FX_OVER_OWN) over = FX_OVER_ALL;
+    k = of.v.p == L.main.v.p ? L.object : fx_class_of(of);
+    if (k == L.object && of.v.p != L.main.v.p) return;
+    while (k && k->singleton) k = k->super;
+    if (!k) return;
+  }
+  const int has = fx_host_has(k, singleton, nm);
+  const char *cls = NULL;
+  if (has && (over == FX_OVER_ALL || (over == FX_OVER_BEHIND) == (has == 1))) cls = k->name;
+  else if (over != FX_OVER_OWN && k->is_module && !singleton && fx_kernel_cls(k->cls_id)) cls = fx_host_hides_in(k, nm);
+  if (cls) {
+    if (!fx_host_own_code(at)) fx_host_refuse(cls, cls != k->name || fx_kernel_cls(k->cls_id), singleton, nm);
+    return;
+  }
+  /* the classes and the objects that a script gave the module k */
+  for (int i = 0; over != FX_OVER_OWN && k->is_module && !singleton && i < k->nuses; i++) {
+    const FxEntry *u = k->uses[i];
+    int front = 0;
+    for (const FxEntry *e = u; e && u->holder != k; e = e->next) front |= e == u->holder->chain->origin;
+    if (u->holder != k) fx_redefines_compiled(u->holder, 0, name, at, front ? FX_OVER_ALL : FX_OVER_BEHIND);
+  }
+}
+
+/* The same for a module m that a script puts in k: each method of m, and of
+   the modules in m, counts as a definition. */
+static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const pm_node_t *at, int over) {
+  if (fx_fill || fx_host_own_code(at)) return;
+  const FxClass *c = k->singleton && k->attached ? k->attached : k;
+  const int singleton = c != k;
+  if (over == FX_OVER_BEHIND && !k->singleton && fx_kernel_cls(k->cls_id)) {   /* one that k has already stays where it is */
+    SP_GC_SAVE();
+    sp_PolyArray *a = sp_class_ancestors((sp_Class){ k->cls_id, NULL });
+    SP_GC_ROOT(a);
+    for (sp_int i = 0; i < a->len; i++) if (a->data[i].cls_id == m->cls_id) return;
+  }
+  for (const FxEntry *e = m->chain; e; e = e->next) {
+    const FxClass *x = e->mod;
+    if (e->bare) continue;
+    for (int i = 0; i < x->methods.n; i++)
+      if (x->methods.items[i]->kind != FX_M_UNDEF) fx_redefines_compiled(k, 0, x->methods.items[i]->name, at, over);
+    const sp_int xid = fx_host_class_id(x);
+    for (const sp_ext_name *r = xid < 0 ? NULL : sp_ext_names((int)xid); r && r->name; r++)
+      if (!r->singleton) fx_redefines_compiled(k, 0, sp_sym_intern(r->name), at, over);
+    if (x->cls_id >= 0) continue;
+    /* a builtin module: its methods that the program wrote for the class, and == of Comparable */
+    const sp_int id = fx_host_class_id(c);
+    for (const sp_ext_name *r = id < 0 ? NULL : sp_ext_names((int)id); r && r->name; r++)
+      if (r->singleton == singleton && fx_rs_instance(x->name, r->name))
+        fx_redefines_compiled(k, 0, sp_sym_intern(r->name), at, over);
+    if (!strcmp(x->name, "Comparable")) fx_redefines_compiled(k, 0, sp_sym_intern("=="), at, over);
+  }
+}
+
 /* The block of a script that a call of a method of the table passes. The
    kernel gets a Proc of the runtime whose fn yields to the block, and this
    record is the cap of that Proc.
@@ -361,7 +520,8 @@ static sp_RbVal fx_extm_invoke_landed(sp_RbVal self, const char *name, int argc,
    arguments (ArgumentError and TypeError are its), and the kernel runs
    without the walker lock, as an entry does. */
 static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
-  const char *name = sp_sym_to_s(m->name);
+  /* (an alias, and a define_method of the method: the table has the name of the method alone) */
+  const char *name = sp_sym_to_s(m->orig != FX_NO_SYM ? m->orig : m->name);
   /* a builtin module that the kernel opened again (fx_host_modules): the
      table has the rows under the id of the kernel */
   if (m->entry && self.tag == SP_TAG_CLASS) self = sp_box_class((sp_Class){ m->entry - 1, NULL });
@@ -677,6 +837,7 @@ static sp_RbVal fx_api_eval_with_run(sp_RbVal recv, const char *scope, const cha
   FX_FRAME(vars, list, recv, k);
   fx_frame_context(&vars, &ctx);
   for (int i = 0; i < n; i++) vars.locals[i] = sp_poly_arr_get(values, i);
+  fx_eval_of_kernel = 1;
   return fx_eval_in(&vars, &ctx, src, path, at, NULL);
 }
 
@@ -700,6 +861,14 @@ sp_RbVal fx_api_eval_with(sp_RbVal recv, const char *scope, const char *src, sp_
 #else
 
 static void fx_host_init(void) {}
+
+static void fx_redefines_compiled(const FxClass *k, int singleton, sp_sym name, const pm_node_t *at, int over) {
+  (void)k, (void)singleton, (void)name, (void)at, (void)over;
+}
+
+static void fx_mixes_compiled(const FxClass *k, const FxClass *m, const pm_node_t *at, int over) {
+  (void)k, (void)m, (void)at, (void)over;
+}
 
 static sp_RbVal fx_entry_invoke(int i, int argc, sp_RbVal *argv) {
   (void)i, (void)argc, (void)argv;

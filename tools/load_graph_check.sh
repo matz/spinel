@@ -90,6 +90,26 @@ program boot 's = Set.new([1, 2])\np s.size\np [1, 2].map { |x| break x }\n'
 loads boot 3 set=packages/set/set.rb builtins/enumerable=builtins/enumerable.rb builtins/enumerator=builtins/enumerator.rb
 
 
+# A method that hands its parameter to a wrapper is one too where the call's
+# receiver can be the wrapper's. `files NAME FILE...`: the files of the case's
+# own that its load graph holds, besides main.rb.
+files() {
+  name=$1; shift
+  "$SPINEL" --dump-load-graph "$tmp/cases/$name/main.rb" >"$tmp/graph" 2>"$tmp/err" || { fail "$name: no load graph"; sed -n 1,3p "$tmp/err"; return; }
+  got=$(sed -n "s|^file [0-9]* .*/cases/$name/||p" "$tmp/graph" | grep -v '^main\.rb$' | sort | tr '\n' ' ')
+  want=$(for f in "$@"; do echo "$f.rb"; done | sort | tr '\n' ' ')
+  [ "$got" = "$want" ] || fail "$name: the graph holds $got, not $want"
+}
+# (an object's `parse` cannot be the top-level one: the classes add no paths)
+program recv_same_name 'def parse(path) = require_relative(path)\nclass C0\n  def parse(s) = @p.parse("#{s}/c0")\nend\nclass C1\n  def parse(s) = @p.parse("#{s}/c1")\nend\nparse("set")\n' set
+mkdir -p "$tmp/cases/recv_same_name/set" && : > "$tmp/cases/recv_same_name/set/c0.rb" && : > "$tmp/cases/recv_same_name/set/c1.rb"
+files recv_same_name set
+# a method that only hands the path on is not reached through an object, nor
+# by another constant's name, nor a top-level one; a literal reaches any
+program recv_reach 'class Plugins\n  def load_one(n) = require_relative(n)\nend\nclass App\n  def add(n) = @plugins.load_one(n)\nend\nclass Host\n  def put(n) = @app.add(n)\nend\nclass Store\n  def self.read(n) = require_relative(n)\n  def self.fetch(n) = read(n)\nend\ndef other(n) = Elsewhere.fetch(n)\ndef top(n) = require_relative(n)\ndef through(n) = @x.top(n)\nApp.new.add("object")\nHost.new.put("two_objects")\nother("other_constant")\nthrough("object_of_top")\n@y.load_one("literal")\n' object two_objects other_constant object_of_top literal
+files recv_reach object literal
+
+
 # ---- compiled: each file's top level at its load ----
 for e in test/load_graph/*.rb.expected; do
   t=${e%.expected}

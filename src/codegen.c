@@ -11642,7 +11642,7 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
     int lifted = 0;
     if (lbk == NK_BlockNode) {
       an_pure_read_begin();
-      lifted = a_block_is_lifted(c, create);
+      lifted = a_block_is_lifted(c, create) || a_block_taken_by_class_switch(c, create);
       an_pure_read_end();
     }
     if (lifted)

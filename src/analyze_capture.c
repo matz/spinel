@@ -848,6 +848,17 @@ static int a_dispatch_arm_takes_block(Compiler *c, int call, int cls, const char
   return takes;
 }
 
+/* Does call id hand its literal block to a method a subclass overrides? It is
+   not spliced then: the cls_id switch calls the proc-form clones with the
+   block as a real proc, whatever the receiver is, self or an object. */
+int a_block_taken_by_class_switch(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (nt_kind(nt, id) != NK_CallNode || !name || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
+  int cls, mi = a_block_call_target(c, id, 1, &cls, NULL, NULL, NULL);
+  return mi >= 0 && cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name);
+}
+
 /* Does a call node forwarding a block argument (`&b` or `&`) hand that block
    to a builtin keeper whose stored closure can outlive the call (Hash.new,
    Proc.new, proc, lambda, Fiber.new, Enumerator.new, Thread.new, at_exit,
@@ -1297,10 +1308,8 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
      class's initialize as a real proc, which may keep it or run it as the object's (`instance_eval(&)`) */
   if (mi < 0 && recv >= 0 && sp_streq(name, "new") && infer_type(c, recv) == TY_POLY) return 1;
   if (mi < 0) return 0;
-  /* a yielding method a subclass overrides is not spliced: the cls_id switch
-     calls its proc-form clone with the block as a real proc */
-  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name))
-    return 1;
+  /* (a subclass overrides it: a_block_taken_by_class_switch) */
+  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name)) return 1;
   return a_scope_forwards_block_to_poly(c, mi) || a_scope_forwards_block_to_keeper(c, mi);
 }
 

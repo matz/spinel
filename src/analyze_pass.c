@@ -32377,8 +32377,17 @@ int desugar_class_eval_value(Compiler *c) {
          `(K.class_eval { defs }; :name)`, the call a statement as it is alone */
       int bn2 = 0;
       const int *bb2 = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn2) : NULL;
-      if (ie || !bb2 || bn2 < 1 || nt_kind(nt, bb2[bn2 - 1]) != NK_DefNode || class_eval_reopen_class(c, id, -1) < 0) continue;
-      const char *dn = nt_str(nt, bb2[bn2 - 1], "name");
+      if (ie || !bb2 || bn2 < 1) continue;
+      int def = bb2[bn2 - 1];
+      if (nt_kind(nt, def) == NK_CallNode) {   /* private def m */
+        const char *word = nt_str(nt, def, "name");
+        if (!word || visibility_of_name(word) <= BVIS_MODULE_FUNCTION) continue;
+        int an = 0; const int *av = nt_call_args(nt, def, &an);
+        if (an != 1 || !av) continue;
+        def = av[0];
+      }
+      if (nt_kind(nt, def) != NK_DefNode || class_eval_reopen_class(c, id, -1) < 0) continue;
+      const char *dn = nt_str(nt, def, "name");
       if (!dn) continue;
       if (!parent_map) parent_map = an_parent_map(nt);
       int par = parent_map && id < n0 ? parent_map[id] : -1;

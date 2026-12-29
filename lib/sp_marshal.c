@@ -1400,8 +1400,8 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
           sp_marshal_v.arr_push(siv, sp_mar_r0(r));
           sp_marshal_v.arr_push(siv, sp_mar_r(r));
         }
-        int ok = 0;
-        if (nivar) { sp_marshal_v.obj_load(sp_obj_cls_name_fn(inner.cls_id), inner, siv, &ok); sp_mar_ob_note(r, inner, siv, sp_obj_cls_name_fn(inner.cls_id), 0); }
+        int ok = SP_MAR_BESIDE;
+        if (nivar) { sp_marshal_v.obj_load(sp_obj_cls_name_fn(inner.cls_id), inner, siv, &ok); sp_mar_ob_note(r, inner, siv, sp_obj_cls_name_fn(inner.cls_id), SP_MAR_BESIDE); }
         return inner;
       }
       /* (an instance of a subclass of Range: the instance variables around
@@ -1689,7 +1689,7 @@ static int sp_mar_copied(const sp_mar_rd *r, const void *p) {
 }
 /* The name k of a pair of object i, to set it alone: a Struct's loader takes one member by its ivar's name */
 static sp_RbVal sp_mar_ob_key(const sp_mar_rd *r, int i, sp_RbVal k) {
-  if (!r->ob_rec[i] || k.tag != SP_TAG_SYM || !sp_sym_name_fn) return k;
+  if (r->ob_rec[i] != 1 || k.tag != SP_TAG_SYM || !sp_sym_name_fn) return k;
   return mk_sym(mar_intern(sp_sprintf("@%s", sp_sym_name_fn((sp_sym)k.v.i))));
 }
 static void sp_mar_memo_fix(sp_mar_rd *r, sp_RbVal *top, int *fixed) {
@@ -1741,7 +1741,7 @@ static void sp_mar_memo_fix(sp_mar_rd *r, sp_RbVal *top, int *fixed) {
       sp_marshal_v.arr_push(again, sp_mar_dst_box(r, e));
     }
     if (again.tag == SP_TAG_NIL) continue;
-    int ok = 0;
+    int ok = r->ob_rec[i] == SP_MAR_BESIDE ? SP_MAR_BESIDE : 0;
     if (!r->ob_cn[i]) sp_marshal_v.plain_set(r->ob_v[i], again);
     else sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
   }
@@ -1894,7 +1894,7 @@ static void sp_mar_memo_refill(sp_mar_rd *r) {
       sp_marshal_v.arr_push(again, sp_mar_ob_key(r, i, sp_json_aref_fn(iv, j)));
       sp_marshal_v.arr_push(again, v);
     }
-    int ok = 0;
+    int ok = r->ob_rec[i] == SP_MAR_BESIDE ? SP_MAR_BESIDE : 0;
     if (again.tag != SP_TAG_NIL) sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
   }
 }

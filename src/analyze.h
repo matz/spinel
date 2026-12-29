@@ -2664,6 +2664,7 @@ int class_value_escapes(Compiler *c, int cid);
 int class_value_escapes_used_infer(void);
 
 int a_block_is_lifted(Compiler *c, int id);
+int a_block_taken_by_class_switch(Compiler *c, int id);   /* (analyze_capture.c) */
 int an_adjacent_predicate_mode(Compiler *c, int id);
 
 /* The parameter of Struct/Data initialize scope `s` that a bare `super`

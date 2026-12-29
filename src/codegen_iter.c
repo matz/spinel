@@ -2997,7 +2997,9 @@ static void emit_block_next_enter(Compiler *c, int bbody, const int *bd, int bn,
   snprintf(nx->var, sizeof nx->var, "_t%d", nx->tmp);
   g_cg.loop.next_var = nx->var;
   int string_result = ty_is_string(bt);
-  g_cg.loop.res_poly = bt == TY_POLY || (want_poly && (string_result || ty_is_object(bt) ||
+  /* (a block that only ever answers by a `next` of nil, its tail a break: the boxed slot's nil) */
+  int nil_nexts = bt == TY_NIL && bn > 0 && nt_is_jump(nt, bd[bn - 1]);
+  g_cg.loop.res_poly = bt == TY_POLY || (want_poly && (string_result || nil_nexts || ty_is_object(bt) ||
                                                        oint_kind(bt) || stmts_diverge(c, bbody) ||
                                                        ((ty_is_array(bt) || ty_is_hash(bt)) && bn > 0 &&
                                                         const_read_raises(c, nt_paren_single(nt, bd[bn - 1])))));

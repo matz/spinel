@@ -11892,10 +11892,12 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      builtin value: `5.each { }`). */
   CallPlan wp = cplan_user(c, id);
   /* (a lazy chain's fused each answers nil, and its receiver has no value) */
-  /* A switch between reopened methods also produces the selected
-     method's value, even when their return types differ. */
+  /* A switch between reopened methods, or between a method and its
+     overrides in the subclasses, also produces the selected method's
+     value, even when their return types differ. */
   int user_result = wp.mi >= 0 && (wp.dispatch == CP_DIRECT ||
                                    (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH) ||
+                                   (wp.via == UC_INST && (wp.dispatch == CP_SWITCH || wp.dispatch == CP_PER_ARM)) ||
                                    cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
                  !cplan_sub_over_builtin(c, id) &&
@@ -18719,6 +18721,8 @@ static void emit_enum_window_proc(Compiler *c, const char *name, const char *rec
    had a chance to splice the block into their own walk (#12772). */
 static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const char *name,
                                int argc, const int *argv, int literal, Buf *b) {
+  /* (a Class value viewed boxed: its class method's, no walk of a collection) */
+  if (recv >= 0 && recv == g_cg.arm.cls_value_recv) return 0;
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;

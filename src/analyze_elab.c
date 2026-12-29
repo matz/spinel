@@ -14752,7 +14752,8 @@ static void lr_late_make(Compiler *c) {
     for (int k = 0; k < n && k < 8; k++) {
       int conv = nt_implied_conversion(rows[k].name) != NULL, text = is_to_s_name(rows[k].name) || is_inspect_name(rows[k].name);
       const char *op = conv ? NULL : nt_str(c->nt, id, "binary_operator");   /* (`x op= v` calls op as a call does) */
-      LrVers *x = conv || text || (op && sp_streq(op, rows[k].name)) ? lr_vers(r, rows[k].name) : NULL;
+      int loop = nt_kind(c->nt, id) == NK_ForNode;   /* (a `for` calls each as a call with a block does) */
+      LrVers *x = conv || text || loop || (op && sp_streq(op, rows[k].name)) ? lr_vers(r, rows[k].name) : NULL;
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
         if (y->late != 1) continue;

@@ -5819,6 +5819,63 @@ static int emit_redispatch_poly_array(Compiler *c, int id, int recv, int ta, Buf
   view_unwind(v);
   return 1;
 }
+/* A boxed receiver re-entered as an Array may be an endless Range, which
+   lists no items. The loop of the re-entry that can walk it a window at a
+   time (open_walk_of) keeps in the Array only the items of its turn. */
+static struct { int recv, box, arr, at, used; } g_open_walk = { -1, 0, 0, 0, 0 };
+/* The walk of `recv` for a loop that begins each turn with emit_open_window,
+   or 0 when the receiver is no re-entered box */
+int open_walk_of(int recv) {
+  if (recv < 0 || g_open_walk.recv != recv) return 0;
+  g_open_walk.used = 1;
+  return g_open_walk.box;
+}
+/* The condition of such a loop up to its test of the length: for an endless
+   Range the next n items are put in the Array, and the index is set to 0
+   (ti 0: the loop has not declared it) */
+void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n) {
+  if (!walk) return;
+  buf_printf(b, "(_t%d >= 0 && sp_poly_open_window(_t%d, &_t%d, ", g_open_walk.at, walk, g_open_walk.at);
+  if (ti) buf_printf(b, "&_t%d", ti); else buf_puts(b, "NULL");
+  buf_printf(b, ", %s, %s, _t%d))", step, n, g_open_walk.arr);
+}
+/* The re-entry of a block call `id` on the box `recv` (C text) as the Array
+   _t<ta> that `conv` makes of it. The Array is written after the call is
+   emitted: only then is it known whether the loop walks an endless Range,
+   and with one that does not `conv` raises for it. */
+static void emit_open_redispatch(Compiler *c, int id, int recv, const char *box, const char *conv,
+                                 const char *name, int ta, int typed_face, Buf *b) {
+  int tw = ++g_tmp, tk = ++g_tmp;
+  Buf inner = {0}, val = {0};
+  Buf *sv_pre = g_pre;
+  __typeof__(g_open_walk) sv = g_open_walk;
+  g_open_walk.recv = recv; g_open_walk.box = tw; g_open_walk.arr = ta; g_open_walk.at = tk; g_open_walk.used = 0;
+  g_pre = &inner;
+  if (typed_face) {
+    view_bind_temp(recv, ta);
+    int fv = view_push_typed_face(c, recv, TY_POLY_ARRAY, 0);
+    int sv_rd = g_poly_redispatch_id; g_poly_redispatch_id = id;
+    emit_call(c, id, &val);
+    g_poly_redispatch_id = sv_rd;
+    view_pop(c, fv);
+    view_unbind(g_argov.n - 1);
+  }
+  else emit_redispatch_poly_array(c, id, recv, ta, &val);
+  g_pre = sv_pre;
+  int used = g_open_walk.used;
+  g_open_walk = sv;
+  emit_indent(g_pre, g_indent);
+  if (used) {
+    emit_root_rbval(g_pre, tw, box, "\n");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_int _t%d = sp_poly_range_endless(_t%d) ? 0 : -1;\n", tk, tw);
+    emit_indent(g_pre, g_indent);
+    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "_t%d >= 0 ? sp_PolyArray_new() : %s(_t%d, \"%s\")", tk, conv, tw, name);
+  }
+  else emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "%s(%s, \"%s\")", conv, box, name);
+  buf_drain_to(&inner, g_pre);
+  buf_drain_to(&val, b);
+}
 
 /* Emit a pointer-array receiver with optional `sp_nil_recv_named` guard. */
 static void emit_ptr_array_nil_recv(Compiler *c, int recv, const char *name, int nil_ok, int cast, Buf *b) {
@@ -6396,6 +6453,11 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
     int ta = ++g_tmp;
     Buf rb = expr_buf(c, recv);
     emit_poly_iter_recv_reject(c, id, name, &rb, g_pre, g_indent);   /* before the conversion through to_a */
+    if (blk >= 0) {
+      emit_open_redispatch(c, id, recv, rb.p ? rb.p : "sp_box_nil()", "sp_poly_arr_recv", name, ta, 0, b);
+      free(rb.p);
+      return 1;
+    }
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_arr_recv(%s, \"%s\")", rb.p ? rb.p : "sp_box_nil()", name);
     free(rb.p);
@@ -6448,6 +6510,15 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
       emit_root_rbval(g_pre, tbox, rb.p, "\n");
       free(rb.p); memset(&rb, 0, sizeof rb);
       buf_printf(&rb, "_t%d", tbox);
+    }
+    if (blk >= 0 && (is_each_window(name) || sp_streq(name, "sort_by"))) {
+      Buf vb = {0};
+      emit_open_redispatch(c, id, recv, rb.p ? rb.p : "sp_box_nil()", "sp_poly_enum_recv_arr", name, ta, 1, &vb);
+      free(rb.p);
+      if (ret_recv) buf_printf(b, "({ (void)(%s); _t%d; })", vb.p ? vb.p : "0", tbox);
+      else buf_puts(b, vb.p ? vb.p : "0");
+      free(vb.p);
+      return 1;
     }
     emit_indent(g_pre, g_indent);
     if (sp_streq(name, "combination") || sp_streq(name, "permutation") ||

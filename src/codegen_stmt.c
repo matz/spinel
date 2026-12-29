@@ -2952,9 +2952,7 @@ static int iow_scalar_fold(Compiler *c, TyKind et, const char *op, TyKind vt, in
   if (vt == TY_POLY) return 0;
   if (et == TY_INT && (is_shift_op(op)))
     fn = int_shift_fn(c, op, v);
-  else if (et == TY_INT) fn = int_arith_fn(op);
-  else if (et == TY_FLOAT && sp_streq(op, "%")) fn = vt == TY_INT ? "sp_fmod_intdiv" : "sp_fmod";
-  else if (et == TY_FLOAT && sp_streq(op, "**")) fn = "sp_float_pow";
+  else fn = bop_arith_c_fn(bop_arith_lookup(et, vt, op));
   if (!fn) return 0;
   buf_printf(b, "%s(%s, %s)", fn, slot, rhs);
   return 1;
@@ -3070,9 +3068,7 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
   int fop = t == TY_FLOAT && is_arith_op(op);
   /* Float `%` and `**` have no C operator: they take the helpers the binary
      form uses (floored modulo, a raising pow for a Complex result) */
-  const char *ffn = !fop ? NULL
-                  : sp_streq(op, "**") ? "sp_float_pow"
-                  : sp_streq(op, "%") ? (vt == TY_INT ? "sp_fmod_intdiv" : "sp_fmod") : NULL;
+  const char *ffn = fop ? bop_arith_c_fn(bop_arith_lookup(TY_FLOAT, vt, op)) : NULL;
   /* a Bignum's `<<=` / `>>=`: the binary shift's sp_bigint_shl / shr below */
   int bshift = t == TY_BIGINT && is_shift_op(op), bpow = t == TY_BIGINT && is_pow_op(op);
   if (!fn && !bitop && !fop && !bshift && !bpow) return 0;
@@ -13080,27 +13076,65 @@ int loop_body_polls_alone(Compiler *c, int body) {
   int pure = nt_is_while_or_until_kind(k) ? poll_pure_loop(c, own) : k == NK_CallNode && poll_pure_iter(c, own);
   return pure && loop_rescue_sees_interrupt(c, own);
 }
-/* A pure loop (poll_pure_loop) outside a pure region is marked around: a
-   signal while it runs is raised where it lands, and it carries no poll
-   (#9222). One that also stores where a rescue can read it, or whose
-   method reads its locals after an Interrupt (loop_rescue_sees_interrupt),
-   is chunked instead, where it would poll at each pass (a counted loop
-   another loop of its function encloses polls nowhere, but for the second
-   kind: loop_body_polls_alone). */
+/* See codegen_internal.h. */
+int while_counted(Compiler *c, int id) {
+  return sig_polls() && nt_kind(c->nt, id) == NK_WhileNode &&
+         poll_while_counted(c, nt_ref(c->nt, id, "predicate"), nt_ref(c->nt, id, "statements"));
+}
+/* May the while loop id, in a region that runs no code (hc_node_ok), take its
+   polls once per run of up to SP_SIG_CHUNK passes, not at each pass? A
+   `next` or a `redo` (which may skip the step, so the run would neither end
+   nor poll), a `break` (a C break would leave the run only), a loop in the
+   body and a yield (a loop of the block spliced in may leave its polls to
+   this one) keep the polls at each pass, and so does a body whose pass costs
+   what a String or a number holds (hc_subtree_slow): 1024 of them would hold
+   a collection or a signal for that long. */
+static int while_takes_runs(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int body = nt_ref(nt, id, "statements");
+  return nt_kind(nt, id) == NK_WhileNode && vp_first_jump(nt, body, VJ_LOOP) < 0 && !hc_subtree_loops(nt, body) &&
+         !proc_body_has_yield(c, body) && !hc_subtree_slow(c, body);
+}
+/* The step such a loop counts by to a bound its body leaves as it is, or 0:
+   the run's length follows from it. */
+static long long while_run_step(Compiler *c, int id) {
+  if (!while_takes_runs(c, id)) return 0;
+  long long step = chunk_counted_step(c, nt_ref(c->nt, id, "predicate"), nt_ref(c->nt, id, "statements"));
+  return step > (1 << 20) ? 0 : step;   /* the run's span stays an Integer of any width */
+}
+/* Is loop id in a region that runs no code, or would it open one? */
+static int while_in_region(Compiler *c, int id) {
+  if (g_hc) return 1;
+  HcRegion r; memset(&r, 0, sizeof r);
+  r.inl = hc_in_splice_or_expr();
+  int ok = hc_node_ok(c, nt_ref(c->nt, id, "predicate"), 0, &r) && hc_node_ok(c, nt_ref(c->nt, id, "statements"), 1, &r);
+  hc_region_free(&r);
+  return ok;
+}
+int while_pass_polls(Compiler *c, int id, int nest) {
+  return loop_pass_polls(c, nt_ref(c->nt, id, "statements"), !while_counted(c, id), nest + 1);
+}
+/* Does an unproved loop id, were it in a region, take its polls once per run
+   of the passes its step tells (while_run_step)? Those of threads and of
+   finalizers, which no loop's place spares, as the signals'. */
+static int while_takes_steps(Compiler *c, int id, int nest) {
+  return (g_cgp.uses_threads || g_cgp.uses_finalizers || while_pass_polls(c, id, nest)) &&
+         !nt_loop_post(c->nt, id) && while_run_step(c, id);
+}
+WhilePolls while_polls(Compiler *c, int id, int nest) {
+  if (!poll_in_pure(c, id)) {
+    int pure = poll_pure_loop(c, id), sees = pure && loop_rescue_sees_interrupt(c, id);
+    if (pure && !sees) return WHILE_REGION;
+    if (poll_chunk_loop(c, id) && (sees || nest == 0 || !while_counted(c, id))) return WHILE_RUNS;
+  }
+  return while_takes_steps(c, id, nest) && while_in_region(c, id) ? WHILE_STEPS : WHILE_PASSES;
+}
 static void emit_while(Compiler *c, int id, Buf *b, int indent, int is_until) {
-  Scope *sc = comp_scope_of(c, id);
-  int si = sc ? (int)(sc - c->scopes) : -1;
-  int in_pure = g_loop_poll.pure_region > 0 || (si >= 0 && poll_pure_method(c, si));
-  int pure = !in_pure && poll_pure_loop(c, id), sees = pure && loop_rescue_sees_interrupt(c, id);
-  int wrap = pure && !sees;
-  if (!wrap && !in_pure && poll_chunk_loop(c, id) &&
-      (sees || g_loop_poll.poll_nest == 0 || is_until ||
-       !poll_while_counted(c, nt_ref(c->nt, id, "predicate"), nt_ref(c->nt, id, "statements"))) &&
-      emit_while_chunked(c, id, b, indent, is_until))
-    return;
-  if (wrap) { emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok++;\n"); g_loop_poll.pure_region++; }
+  WhilePolls polls = while_polls(c, id, g_loop_poll.poll_nest);
+  if (polls == WHILE_RUNS && emit_while_chunked(c, id, b, indent, is_until)) return;
+  if (polls == WHILE_REGION) { emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok++;\n"); g_loop_poll.pure_region++; }
   emit_while_loop(c, id, b, indent, is_until);
-  if (wrap) { g_loop_poll.pure_region--; emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok--;\n"); }
+  if (polls == WHILE_REGION) { g_loop_poll.pure_region--; emit_indent(b, indent); buf_puts(b, "sp_sig_async_ok--;\n"); }
 }
 static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_until) {
   const NodeTable *nt = c->nt;
@@ -13252,32 +13286,21 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
        length or bound, and the run that follows ends where the index may
        reach in SP_SIG_CHUNK passes, or at that length or bound when it is
        nearer. Nothing in the run shrinks an array or changes the bound,
-       and the index steps once a pass toward it, so the run ends there. A
-       `next` or a `redo` (which may skip the step, so the run would neither
-       end nor poll), a `break` (a C break would leave the run only), a loop
-       in the body and a yield (a loop of the block spliced in may leave its
-       polls to this one) keep the polls at each pass, and so does a body
-       whose pass costs what a String or a number holds (hc_subtree_slow):
-       1024 of them would hold a collection or a signal for that long. */
-    int chunkable = pr && !is_until && (g_cgp.uses_threads || g_cgp.uses_finalizers || sig_polls()) &&
-                    vp_first_jump(nt, body, VJ_LOOP) < 0 &&
-                    !hc_subtree_loops(nt, body) && !proc_body_has_yield(c, body) &&
-                    !hc_subtree_slow(c, body);
+       and the index steps once a pass toward it, so the run ends there.
+       Which bodies keep the polls at each pass: while_takes_runs. */
+    int chunkable = pr && (g_cgp.uses_threads || g_cgp.uses_finalizers || sig_polls()) && while_takes_runs(c, id);
     long long cstep = 0;
     Buf cv = {0}, cb = {0};
-    if (chunkable && !proved) {
-      cstep = chunk_counted_step(c, pred, body);
-      if (cstep > (1 << 20)) cstep = 0;   /* the run's span stays an Integer of any width */
-      if (cstep) {
-        Buf cpre2; memset(&cpre2, 0, sizeof cpre2);
-        CgPre sv_pre2 = cg_pre_enter(&cpre2, indent + 1);
-        int a = nt_ref(nt, pred, "arguments"), ac = 0; const int *av = nt_arr(nt, a, "arguments", &ac);
-        emit_expr(c, nt_ref(nt, pred, "receiver"), &cv);
-        emit_expr(c, av[0], &cb);
-        cg_pre_leave(sv_pre2);
-        if ((cpre2.p && cpre2.p[0]) || !cv.p || !cb.p) cstep = 0;
-        free(cpre2.p);
-      }
+    if (pr && !proved && while_takes_steps(c, id, g_loop_poll.poll_nest)) {
+      cstep = while_run_step(c, id);
+      Buf cpre2; memset(&cpre2, 0, sizeof cpre2);
+      CgPre sv_pre2 = cg_pre_enter(&cpre2, indent + 1);
+      int a = nt_ref(nt, pred, "arguments"), ac = 0; const int *av = nt_arr(nt, a, "arguments", &ac);
+      emit_expr(c, nt_ref(nt, pred, "receiver"), &cv);
+      emit_expr(c, av[0], &cb);
+      cg_pre_leave(sv_pre2);
+      if ((cpre2.p && cpre2.p[0]) || !cv.p || !cb.p) cstep = 0;
+      free(cpre2.p);
     }
     /* (a quiet loop has none left there; its body takes none either) */
     int cond_polls = (polls_in_cond && !quiet) || cstep;
@@ -13335,7 +13358,7 @@ static void emit_while_loop(Compiler *c, int id, Buf *b, int indent, int is_unti
       emit_indent(b, indent + 1); buf_puts(b, "do {\n");
     }
     g_loop_poll.polls_in_cond = polls_in_cond || chunk;
-    g_loop_poll.uncounted = !proved && !(sig_polls() && !is_until && poll_while_counted(c, pred, body));
+    g_loop_poll.uncounted = !proved && !while_counted(c, id);
     emit_loop_body(c, body, b, indent + 1 + (chunk != 0));
     /* (a loop the run finished leaves without polling again) */
     if (chunk) {
@@ -13742,11 +13765,12 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
     if (!fl) buf_puts(out, ")");
     return 1;
   }
-  if (!call_is_scalar_op(c, id) && !sp_streq(nm, "-@")) return 0;
+  CplanScalarOp sop = cplan_scalar_op_kind(nm, ac);
+  if (sop == CSOP_NONE || (sop != CSOP_NEG && !call_is_scalar_op(c, id))) return 0;
   Buf ra; memset(&ra, 0, sizeof ra);
   HvVal rv;
   if (!hv_expr(x, recv, &rv, &ra, depth + 1)) { free(ra.p); return 0; }
-  if (sp_streq(nm, "-@") && ac == 0) {
+  if (sop == CSOP_NEG) {
     if (!rv.fl && rv.lo == INT64_MIN) { free(ra.p); return 0; }
     *v = rv;
     if (!rv.fl) { v->lo = -rv.hi; v->hi = -rv.lo; }
@@ -13754,14 +13778,12 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
     free(ra.p);
     return (rv.fl ? TY_FLOAT : TY_INT) == t;
   }
-  if (ac != 1) { free(ra.p); return 0; }
   /* a shift by a literal count */
-  int sh = sp_streq(nm, "<<") ? 1 : sp_streq(nm, ">>") ? 2 : 0;
-  if (sh) {
+  if (sop == CSOP_SHL || sop == CSOP_SHR) {
     int an = nt_paren_single(nt, av[0]);
     long long n = nt_kind(nt, an) == NK_IntegerNode && !nt_str(nt, an, "bigval") ? nt_int(nt, an, "value", 0) : -1;
-    int ok = !rv.fl && t == TY_INT && n >= 0 && n <= (sh == 1 ? 62 : 63);
-    if (ok && sh == 1) {
+    int ok = !rv.fl && t == TY_INT && n >= 0 && n <= (sop == CSOP_SHL ? 62 : 63);
+    if (ok && sop == CSOP_SHL) {
       ok = !__builtin_mul_overflow(rv.lo, (int64_t)1 << n, &v->lo) && !__builtin_mul_overflow(rv.hi, (int64_t)1 << n, &v->hi);
       buf_printf(out, "((int64_t)((uint64_t)%s << %lld))", ra.p, n);
     }
@@ -13777,15 +13799,16 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
   HvVal bv;
   if (!hv_expr(x, av[0], &bv, &rb, depth + 1)) { free(ra.p); free(rb.p); return 0; }
   int ok = 1, fl = rv.fl || bv.fl;
-  int bitop = sp_streq(nm, "&") || sp_streq(nm, "|") || sp_streq(nm, "^");
+  int bitop = sop == CSOP_BAND || sop == CSOP_BOR || sop == CSOP_BXOR;
+  const char *op_s = cplan_scalar_op_name(sop);
   if (fl) {
     /* a Float operation, an Integer operand taken as its Float */
-    ok = !bitop && t == TY_FLOAT && strchr("+-*/", nm[0]) && !nm[1];
-    if (ok) buf_printf(out, "(%s%s %s %s%s)", rv.fl ? "" : "(double)", ra.p, nm, bv.fl ? "" : "(double)", rb.p);
+    ok = t == TY_FLOAT && (sop == CSOP_ADD || sop == CSOP_SUB || sop == CSOP_MUL || sop == CSOP_DIV);
+    if (ok) buf_printf(out, "(%s%s %s %s%s)", rv.fl ? "" : "(double)", ra.p, op_s, bv.fl ? "" : "(double)", rb.p);
   }
   else if (t != TY_INT) ok = 0;
   else if (bitop) {
-    if (nm[0] == '&' && (rv.lo >= 0 || bv.lo >= 0)) {
+    if (sop == CSOP_BAND && (rv.lo >= 0 || bv.lo >= 0)) {
       v->lo = 0;
       v->hi = rv.lo >= 0 && bv.lo >= 0 ? (rv.hi < bv.hi ? rv.hi : bv.hi) : rv.lo >= 0 ? rv.hi : bv.hi;
     }
@@ -13798,12 +13821,12 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
       v->lo = neg ? (b == 63 ? INT64_MIN : -((int64_t)1 << b)) : 0;
       v->hi = b == 63 ? INT64_MAX : ((int64_t)1 << b) - 1;
     }
-    buf_printf(out, "(%s %s %s)", ra.p, nm, rb.p);
+    buf_printf(out, "(%s %s %s)", ra.p, op_s, rb.p);
   }
-  else if ((nm[0] == '+' || nm[0] == '-' || nm[0] == '*') && !nm[1]) {
-    if (nm[0] == '+')
+  else if (sop == CSOP_ADD || sop == CSOP_SUB || sop == CSOP_MUL) {
+    if (sop == CSOP_ADD)
       ok = !__builtin_add_overflow(rv.lo, bv.lo, &v->lo) && !__builtin_add_overflow(rv.hi, bv.hi, &v->hi);
-    else if (nm[0] == '-')
+    else if (sop == CSOP_SUB)
       ok = !__builtin_sub_overflow(rv.lo, bv.hi, &v->lo) && !__builtin_sub_overflow(rv.hi, bv.lo, &v->hi);
     else {
       int64_t p[4];
@@ -13814,7 +13837,7 @@ static int hv_expr(HvCtx *x, int id, HvVal *v, Buf *out, int depth) {
         for (int i = 1; i < 4; i++) { if (p[i] < v->lo) v->lo = p[i]; if (p[i] > v->hi) v->hi = p[i]; }
       }
     }
-    buf_printf(out, "(%s %s %s)", ra.p, nm, rb.p);
+    buf_printf(out, "(%s %s %s)", ra.p, op_s, rb.p);
   }
   else ok = 0;   /* an Integer's / and % round toward -inf, C's toward 0 */
   v->fl = fl;

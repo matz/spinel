@@ -4139,6 +4139,10 @@ int emit_loop_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, in
 void emit_step_polls(Compiler *c, int body, Buf *b, int indent) {
   if (body >= 0 && loop_pass_grows(c, body)) emit_polls(c, body, b, indent, 0, g_loop_poll.poll_nest + 1, 0, 0);
 }
+/* See codegen_internal.h. */
+int loop_pass_polls(Compiler *c, int body, int uncounted, int nest) {
+  return sig_polls() && (uncounted || nest == 1 || loop_keeps_sig_poll(c, body)) && !poll_in_pure(c, body);
+}
 static int emit_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, int nest, int latch, int quiet) {
   /* (a block loop's region marks its own polls: hc_iter_poll_mark) */
   const char *mo = hc_iter_poll_mark(nest, 0), *mc = hc_iter_poll_mark(nest, 1);
@@ -4148,7 +4152,7 @@ static int emit_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, 
      the cache reloads after one runs, as after a safepoint. */
   if (g_cgp.uses_finalizers && !quiet) { emit_indent(b, indent); buf_printf(b, "%sif (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED))) sp_fin_run_pending()%s;%s\n", mo, hc_mark(), mc); }
   /* and for a delivered Signal.trap, Ruby code as a finalizer is */
-  if (sig_polls() && (uncounted || nest == 1 || loop_keeps_sig_poll(c, body)) && !poll_in_pure(c, body)) {
+  if (loop_pass_polls(c, body, uncounted, nest)) {
     if (latch) return 1;
     emit_indent(b, indent); buf_printf(b, "%s%s%s;%s\n", mo, sig_poll_stmt(), hc_mark(), mc);
   }
@@ -5958,8 +5962,14 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     emit_indent(b, indent);
     buf_printf(b, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid slice size\");\n", ts);
     emit_indent(b, indent);
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d += _t%d) {\n",
-               ti, ti, k, ta, ti, ts);
+    buf_printf(b, "for (sp_int _t%d = 0; ", ti);
+    int walk = open_walk_of(recv);
+    if (walk) {
+      char size[24]; snprintf(size, sizeof size, "_t%d", ts);
+      emit_open_window(b, walk, ti, size, size);
+      buf_puts(b, " || ");
+    }
+    buf_printf(b, "_t%d < sp_%sArray_length(_t%d); _t%d += _t%d) {\n", ti, k, ta, ti, ts);
     int bodyIndent = indent + 1;
     if (np_es > 1 || (np_es == 1 && nopt_es > 0)) {
       /* multi-param: destructure slice elements into individual params */
@@ -6879,7 +6889,14 @@ static int iter_combination_cons_arms(Compiler *c, int id, Buf *b, int indent, c
     emit_indent(b, indent);
     buf_printf(b, "if (_t%d <= 0) sp_raise_cls(\"ArgumentError\", \"invalid size\");\n", tnn);
     emit_indent(b, indent);
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d + _t%d - 1 < sp_%sArray_length(_t%d); _t%d++) {\n", ti, ti, tnn, k, ta, ti);
+    buf_printf(b, "for (sp_int _t%d = 0; ", ti);
+    int walk = open_walk_of(recv);
+    if (walk) {
+      char size[24]; snprintf(size, sizeof size, "_t%d", tnn);
+      emit_open_window(b, walk, ti, "1", size);
+      buf_puts(b, " || ");
+    }
+    buf_printf(b, "_t%d + _t%d - 1 < sp_%sArray_length(_t%d); _t%d++) {\n", ti, tnn, k, ta, ti);
     if (np == 1 && nopt_ec == 0) {
       const char *pn = block_param_name(c, block, 0);
       const char *rpn = rename_local(pn);

@@ -510,6 +510,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, TY_POLY, BOPE_CONV_USER_OK, "sp_poly_blk_conv", 0, 0, BOPF_INTERNAL },
   /* (p's text for an object of the program's in $stdout: desugar_std_stream_bare_output) */
   { BOP_KERNEL, "__p_line_to", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_poly_p_line_to($b0, $b1)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__text_to",   2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_poly_text_to($b0, $b1)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__mm_recv_desc", 1, 1, BF_NONE, TY_STRING, BOPE_TEMPLATE, "sp_nomethod_recv_desc($b0)", 0, 0, BOPF_INTERNAL },
   /* (an object with a singleton class, as a NoMethodError names it: `#<K:0x...>`) */
   { BOP_KERNEL, "__mm_obj_desc", 1, 1, BF_NONE, TY_STRING, BOPE_TEMPLATE, "sp_obj_to_s_fallback($b0)", 0, 0, BOPF_INTERNAL },
@@ -6057,6 +6058,43 @@ const char *bop_math_const_c_expr(const char *name) {
   for (size_t i = 0; i < sizeof(k_bop_math_consts) / sizeof(k_bop_math_consts[0]); i++) {
     if (sp_streq(name, k_bop_math_consts[i].name))
       return k_bop_math_consts[i].c_expr;
+  }
+  return NULL;
+}
+
+/* See builtin_ops.h. */
+BopArithOp bop_arith_lookup(TyKind in, TyKind rhs, const char *op) {
+  static const struct { const char *op; BopArithOp i, f; } rows[] = {
+    { "+",  BARITH_INT_ADD, BARITH_FLOAT_ADD },
+    { "-",  BARITH_INT_SUB, BARITH_FLOAT_SUB },
+    { "*",  BARITH_INT_MUL, BARITH_FLOAT_MUL },
+    { "/",  BARITH_INT_DIV, BARITH_FLOAT_DIV },
+    { "%",  BARITH_INT_MOD, BARITH_FLOAT_MOD },
+    { "**", BARITH_INT_POW, BARITH_FLOAT_POW },
+  };
+  if (!op || (in != TY_INT && in != TY_FLOAT)) return BARITH_NONE;
+  for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) {
+    if (!sp_streq(rows[i].op, op)) continue;
+    BopArithOp a = in == TY_INT ? rows[i].i : rows[i].f;
+    return a == BARITH_FLOAT_MOD && rhs == TY_INT ? BARITH_FLOAT_MOD_INT : a;
+  }
+  return BARITH_NONE;
+}
+
+/* See builtin_ops.h. */
+const char *bop_arith_c_fn(BopArithOp op) {
+  switch (op) {
+    case BARITH_INT_ADD:       return "sp_int_add";
+    case BARITH_INT_SUB:       return "sp_int_sub";
+    case BARITH_INT_MUL:       return "sp_int_mul";
+    case BARITH_INT_DIV:       return "sp_idiv";
+    case BARITH_INT_MOD:       return "sp_imod";
+    case BARITH_INT_POW:       return "sp_int_pow";
+    case BARITH_FLOAT_MOD:     return "sp_fmod";
+    case BARITH_FLOAT_MOD_INT: return "sp_fmod_intdiv";
+    case BARITH_FLOAT_POW:     return "sp_float_pow";
+    case BARITH_FLOAT_ADD: case BARITH_FLOAT_SUB: case BARITH_FLOAT_MUL: case BARITH_FLOAT_DIV:
+    case BARITH_NONE: return NULL;
   }
   return NULL;
 }

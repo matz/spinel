@@ -42,7 +42,8 @@ cd "$ROOT" || exit 2
 # (user_deconstruct_scope). Hash patterns call deconstruct_keys at their own site with the requested keys.
 # cr_live_reach_as: the liveness survey's reach of the parent method a singleton class's method delegates to, the
 # same no-site ask sg_delegate_scope makes (the singleton-override readers above), so that the delegate it names is
-# emitted. an_enum_stream_behind is both readers' ask where that parent method is Enumerable's, by its helper.
+# emitted. an_enum_stream_behind is both readers' ask where that parent method is Enumerable's, by its helper;
+# an_mixin_behind, by the hidden def that runs the mixin's method.
 # root_conv_arm_method: the roots' conversion method (top-level or Object's) an implicit-conversion bridge's arm calls
 # for a class whose chain has none, asked once per class of the bridge's switch with no call behind it.
 # root_conv_class_arm: the same for the #to_int and #to_path bridges' class arms, a top-level def under a condition among them
@@ -52,6 +53,8 @@ cd "$ROOT" || exit 2
 # ahead of any one call (the block splice, a renamed yield, the boxed callable arm).
 # cycle_size_arm, emit_cycle_size_arm: the size a boxed blockless cycle's is made of (sp_obj_size_hook), one switch for
 # every class with Enumerable, asked when the Enumerator's size is; no call names the object's size.
+# emit_obj_size_dispatch: the size of an object a chain holds (Enumerator::Chain#size), one switch for every class that
+# answers size, asked when the chain's size is; no call names the object's size.
 # desugar_conv_method_missing: whether a class with a method_missing defines a conversion (to_int, to_str, ...), its
 # respond_to_missing?, or the helper it synthesized in an earlier round, a survey of the program's classes for the
 # conversion bridges' switch, which no call names.
@@ -64,6 +67,7 @@ FUNCS="
 src/call_plan.c:comp_proc_method_redefined
 src/compiler.c:cls_names_itself
 src/analyze.c:an_enum_stream_behind
+src/analyze.c:an_mixin_behind
 src/analyze.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
@@ -153,6 +157,7 @@ src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
 src/codegen.c:cycle_size_arm
 src/codegen.c:emit_cycle_size_arm
+src/codegen.c:emit_obj_size_dispatch
 src/codegen.c:root_conv_arm_method
 src/codegen.c:root_conv_class_arm
 src/analyze.c:pf_implied_version_wanted

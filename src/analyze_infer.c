@@ -5183,7 +5183,7 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   int y = yield_recv_chain_root(c, call);
   if (y < 0 || y == call) return 0;
   Scope *ys = comp_scope_of(c, y);
-  if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
+  if (!ys || scope_yields_by_proc(ys)) return 0;
   int ymi = (int)(ys - c->scopes);
   int few[32], *tails = few, any = 0, every = 1;
   YieldAsk ask;
@@ -13636,7 +13636,7 @@ int an_push_lifts_boxed(Compiler *c, int id) {
   int r = nt_paren_single(c->nt, recv);
   if (nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "receiver") < 0 || nt_safe_nav(nt, r)) return 0;
   const char *rn = nt_str(nt, r, "name");
-  if (!fresh_array_builtin_name(rn) || infer_type(c, recv) != TY_POLY) return 0;
+  if (!fresh_array_builtin_name(rn) || cplan_held_type(c, recv) != TY_POLY) return 0;
   /* (an Array subclass's `dup` is an instance of that class, boxed as its builtin) */
   if (c->has_arysub) return 0;
   /* a program's own Array#push (or <<) answers what it answers */
@@ -14771,9 +14771,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       an_record_poly_builtin(c, id, name);
       return TY_POLY;
     }
-    int odk = ostruct_boxed_delete_call(c, id);
+    int odk = ostruct_boxed_delete_call(c, id, infer_type(c, recv));
     if (odk) return odk == 1 ? TY_POLY : TY_BOOL;
-    if (ostruct_boxed_member_write(c, id)) return TY_POLY;
+    if (ostruct_boxed_member_write(c, id, infer_type(c, recv))) return TY_POLY;
   }
   { TyKind r; if (infer_poly_raw_scalar_call(c, id, recv, blk, name, argc, &r)) return r; }
   { TyKind bt; if (an_bare_type(c, id, name, &bt)) return bt; }

@@ -75,7 +75,7 @@ void a_collect_used(Compiler *c, int id, ANameSet *out) {
      so a lifted body needs an explicit capture of that parameter. */
   if (an_reads_implicit_block(c->nt, id)) {
     Scope *ys = comp_scope_of(c, id);
-    if (ys && (ys->is_lowered_yield || ys->is_proc_form) && ys->blk_param && ys->blk_param[0])
+    if (ys && scope_yields_by_proc(ys) && ys->blk_param && ys->blk_param[0])
       aname_add(out, ys->blk_param);
   }
   int zs = ty_k == NK_ForwardingSuperNode;

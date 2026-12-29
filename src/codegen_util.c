@@ -6512,13 +6512,7 @@ int range_float_begin(Compiler *c, int recv) {
   return lo >= 0 && repr_as_ty(c, lo) == TY_FLOAT;
 }
 const char *int_arith_fn(const char *op) {
-  if (sp_streq(op, "+"))  return "sp_int_add";
-  if (sp_streq(op, "-"))  return "sp_int_sub";
-  if (sp_streq(op, "*"))  return "sp_int_mul";
-  if (sp_streq(op, "/"))  return "sp_idiv";
-  if (sp_streq(op, "%"))  return "sp_imod";
-  if (sp_streq(op, "**")) return "sp_int_pow";
-  return NULL;
+  return bop_arith_c_fn(bop_arith_lookup(TY_INT, TY_INT, op));
 }
 const char *bigint_arith_fn(const char *op) {
   if (sp_streq(op, "+"))  return "sp_bigint_add";
@@ -7496,20 +7490,28 @@ int class_module_guarded(Compiler *c, int k, int mod) {
 }
 /* class_is_builtin_module_reopen, class_is_builtin_class_reopen, and ty_matches_class are defined in analyze_util.c. */
 
+/* See codegen_internal.h. */
+int class_ivar_needs_frozen_check(Compiler *c, int cid, int *has_descendants) {
+  if (has_descendants) *has_descendants = 0;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  if (c->classes[cid].is_value_type) return 0;
+  /* a method a subclass inherits writes the subclass's instance too: one only
+     the subclass freezes is frozen there (Base#memo on a frozen Child) */
+  int below = 0, observed = c->classes[cid].freeze_observed;
+  for (int j = 0; j < c->nclasses; j++)
+    if (j != cid && is_descendant(c, j, cid)) { below = 1; observed |= c->classes[j].freeze_observed; }
+  if (has_descendants) *has_descendants = below;
+  return observed != 0;
+}
+
 /* `if (frozen) raise FrozenError` guard preceding an ivar store on a
    freeze-observed class ("can't modify frozen <Name>: <inspect>"); emits
    nothing when instances of the class are never frozen. `selfexpr` is a C
    expression for the instance pointer, evaluated twice (bind a temp first
    when it has effects). */
 void emit_frozen_obj_guard(Compiler *c, int cid, const char *selfexpr, Buf *b) {
-  if (cid < 0 || cid >= c->nclasses) return;
-  if (c->classes[cid].is_value_type) return;
-  /* a method a subclass inherits writes the subclass's instance too: one only
-     the subclass freezes is frozen there (Base#memo on a frozen Child) */
-  int below = 0, observed = c->classes[cid].freeze_observed;
-  for (int j = 0; j < c->nclasses; j++)
-    if (j != cid && is_descendant(c, j, cid)) { below = 1; observed |= c->classes[j].freeze_observed; }
-  if (!observed) return;
+  int below = 0;
+  if (!class_ivar_needs_frozen_check(c, cid, &below)) return;
   const char *rn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
   /* an exception subclass's struct has no cls_id: its name is the cls_name the raise machinery reads,
      and the receiver is boxed as the sp_Exception it is, whose class that name gives
@@ -8903,10 +8905,11 @@ static int cond_nil_bitop(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), argc;
   call_args(nt, id, &argc);
-  if (!nm || nm[1] || (nm[0] != '&' && nm[0] != '|' && nm[0] != '^') || recv < 0 || argc != 1 ||
-      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return -1;
+  CplanScalarOp sop = cplan_scalar_op_kind(nm, argc);
+  if ((sop != CSOP_BAND && sop != CSOP_BOR && sop != CSOP_BXOR) || recv < 0 ||
+      nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id) || !an_name_binder_free(c, nm)) return -1;
   if (!nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) || repr_as_ty(c, recv) != TY_INT ||
-      repr_opt_kind(c, recv) != TY_INT || !an_name_binder_free(c, nm)) return -1;
+      repr_opt_kind(c, recv) != TY_INT) return -1;
   return id;
 }
 

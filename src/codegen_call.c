@@ -1713,7 +1713,7 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
     int bb = blk >= 0 ? nt_ref(nt, blk, "body") : -1;
     Scope *es = comp_scope_of(c, id);
     if (bb >= 0 && proc_body_has_yield(c, bb) &&
-        !(es && (es->is_proc_form || es->is_lowered_yield))) {
+        !(es && scope_yields_by_proc(es))) {
       if (!quant) return 0;
       quant = 2;   /* only a class's method that takes no block */
     } }
@@ -5551,9 +5551,12 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     /* did not resolve on this receiver/arity; a method of the program the
        arm reached is kept, whatever its body's value: one that always
        raises (an Array operator given a nil operand) has no type */
-    /* (nor is a Kernel function's bare arm that never answers, throw or
-       raise, unresolved: it is kept as the program's method is) */
-    if (cplan_user(c, arm).mi < 0 && !(nt_int(nt, arm, "kernel_recv", 0) && nt_ref(nt, arm, "receiver") < 0)) return;
+    /* (nor is a Kernel function's arm that never answers, throw or raise,
+       unresolved: it is kept as the program's method is. One with a splat
+       is a call on the switch over its count, whose every branch raises) */
+    int ar = nt_ref(nt, arm, "receiver"), kern = nt_int(nt, arm, "kernel_recv", 0);
+    if (cplan_user(c, arm).mi < 0 && !(kern && ar < 0) && !(kern && block_never_answers(c, ar)) &&
+        !cplan_diverges(c, arm, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return;
     at = TY_NIL;
   }
   /* (a name only self's subclasses define is the subclasses' capture: method_obj_self_family; a name no method of the
@@ -8115,6 +8118,7 @@ static int emit_internal_enum_helper_call(Compiler *c, int id, int recv, const c
     if (argc == 1 && (sp_streq(name, "__enum_chain") || sp_streq(name, "__enum_chain_of") || sp_streq(name, "__enum_pairs"))) {
       const char *fn = sp_streq(name, "__enum_chain") ? "sp_enum_chain_new"
                      : sp_streq(name, "__enum_pairs") ? "sp_enum_pairs_new"
+                     : nt_int(nt, id, "chain_live", 0) == 2 ? "sp_enum_chain_call"
                      : nt_int(nt, id, "chain_live", 0) ? "sp_enum_chain_live" : "sp_enum_chain_of";
       buf_printf(b, "%s(", fn); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;
@@ -11325,7 +11329,7 @@ static void emit_float_arith_call(Compiler *c, const char *name, int recv, int a
   }
   if (sp_streq(name, "%")) {
     Repr a0r = repr_of(c, arg0);
-    const char *fmodfn = a0r.as_ty == TY_INT ? "sp_fmod_intdiv" : "sp_fmod";
+    const char *fmodfn = bop_arith_c_fn(bop_arith_lookup(TY_FLOAT, a0r.as_ty, "%"));
     if (emit_float_op_nil_in_order(c, recv, arg0, rt, "%", fmodfn, "the receiver of a Float `%`", b)) return;
     buf_printf(b, "%s(", fmodfn);
     if (rt == TY_INT) { buf_puts(b, "(sp_float)("); emit_expr(c, recv, b); buf_puts(b, ")"); }
@@ -11678,7 +11682,7 @@ int brk_wrapper_light(Compiler *c, int id) {
     /* an inlined yielding method splices this block at its yields; the proc
        and lowered forms call it as a proc, whose break is a throw */
     Scope *m = &c->scopes[call_user_yield_mi(c, id)];
-    if (m->is_proc_form || m->is_lowered_yield || !m->yields) return 0;
+    if (scope_yields_by_proc(m) || !m->yields) return 0;
     return m->body >= 0 && brk_block_direct_only(c, nt, m->body, 0);
   }
   if (recv < 0) return 0;
@@ -18251,7 +18255,9 @@ static int emit_missing_call(Compiler *c, int id, Buf *b) {
    unreachable result must have the type of the destination slot. */
 int emit_constructor_refusal(Compiler *c, int id, TyKind slot, Buf *b) {
   int face = view_push_typed_face(c, id, slot, 0);
-  int raised = emit_missing_call(c, id, b) || emit_vis_refusal(c, id, b);
+  int raised = 0;
+  if (id == g_vis_force_call || sn_guard_pending(c, id) || !cplan_call_unguarded(c, id))
+    raised = emit_missing_call(c, id, b) || emit_vis_refusal(c, id, b);
   view_pop(c, face);
   return raised;
 }
@@ -29522,16 +29528,12 @@ static int emit_call_object_attr_reader(Compiler *c, int id, Buf *b) {
 /* Bare call resolving to a top-level `def` (Object's private instance method)
    ahead of Kernel builtin arms. */
 static int emit_call_bare_top_def(Compiler *c, int id, Buf *b) {
-  int ecls = -1;
-  const char *bn = nt_str(c->nt, id, "name");
-  if (cplan_bare_top_def(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id, &ecls) < 0 ||
-      (g_cg.self.ie_class_id < 0 && bn && is_class_name_name(bn) && call_is_cmethod_class_name(c, id)))
-    return 0;
+  CplanBareTop top;
+  if (!cplan_bare_top_def(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id, &top)) return 0;
   if (emit_or_take_back(c, id, b, emit_operands_in_order)) return 1;
-  CplanTopLive lv;
-  if (ecls >= 0 && cplan_top_def_live(c, id, bn, &lv)) {
+  if (top.run_time && top.ecls >= 0) {
     buf_puts(b, "((");
-    emit_top_def_live_test(c, &lv, b);
+    emit_top_def_live_test(c, &top.live, b);
     buf_puts(b, ") ? (");
     emit_method_call(c, id, b);
     buf_puts(b, ") : (");

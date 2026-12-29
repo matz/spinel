@@ -1,0 +1,16 @@
+own [[:count, [], true], [:count, [5], true], [:count, [5, 6, 7], true], [:count, [], true], [:count, [1, 2], true]]
+own index [[:index, :d, true], [:index, 5, true], [:find_index, [], false], [:find_index, [1, 2], false], [:rindex, []], [:rindex, [1, 2]]]
+array [2, 2, 1, 1, 2]
+hash [0, 0, nil]
+typed [2, 1]
+[2, 3]
+[[:count, [4], true], 1]
+[:after, :broke]
+3
+:ret
+[:after, :broke]
+[:count, [], true]
+:ret
+1
+[:recv, 1, 2]
+[:count, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], true]

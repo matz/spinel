@@ -269,14 +269,7 @@ static void emit_method_call_plain(Compiler *c, int id, Buf *b, const CallPlan *
     return;
   }
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-  /* a top-level alias reaches the target's one function: hand it the spelled
-     name for __callee__ (#3729) */
-  if (m && m->name && !sp_streq(m->name, name) && scope_reads_callee(c, mi)) {
-    emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "sp_callee_name = ");
-    emit_str_literal(g_pre, name);
-    buf_puts(g_pre, ";\n");
-  }
+  emit_callee_name(c, mi, name);
   /* a top-level alias resolves to the target's scope: emit ITS symbol, since
      the alias has no function of its own (#3730) */
   if (m) {
@@ -4330,6 +4323,8 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      a root and none of them is a value-type object, so the root and its
      separator are always wanted. The Range arm holds only scalar bounds. */
   if (!range) { emit_gc_root_tmp(c, rt, ta, b); buf_puts(b, " "); }
+  int walk = open_walk_of(recv);
+  if (walk && init < 0) { buf_puts(b, "(void)"); emit_open_window(b, walk, 0, "1", "1"); buf_puts(b, "; "); }   /* (the first item is the seed) */
   if (g_promote_mode && ty_is_numeric(acc_ty) && acc_ty != TY_BIGINT)
     acc_ty = fold_probe(c, block, acc_ty, et, 0, bb, bn);
   emit_repr_ctype(c, repr_rendered(c, acc_ty, acc_h), b); buf_printf(b, " _t%d = ", tacc);
@@ -4430,8 +4425,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     buf_printf(b, "if (!sp_range_none(_t%d, _t%d)) for (sp_int _t%d = _t%d.first; _t%d > 0 ? _t%d <= _t%d : _t%d >= _t%d; _t%d += _t%d) { ",
                ta, ts, ti, ta, ts, ti, te, ti, te, ti, ts);
   }
-  else buf_printf(b, "for (sp_int _t%d = %d; _t%d < sp_%sArray_length(_t%d); _t%d++) { ",
-                  ti, start, ti, k, ta, ti);
+  else {
+    buf_printf(b, "for (sp_int _t%d = %d; ", ti, start);
+    if (walk) { emit_open_window(b, walk, ti, "1", "1"); buf_puts(b, " || "); }
+    buf_printf(b, "_t%d < sp_%sArray_length(_t%d); _t%d++) { ", ti, k, ta, ti);
+  }
   buf_puts(b, "{ ");
   /* a parameter whose slot holds its nil (a desugared block splat's
      `__bsN`) shadows in that form */
@@ -5462,11 +5460,13 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
     else
       buf_printf(g_pre, " _t%d = sp_%sArray_new(); SP_GC_ROOT(_t%d);\n", tvals, k, tvals);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n", ti, ti, k, trv, ti);
   }
-  else {
-    emit_indent(g_pre, g_indent); buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", ti, ti, tn, ti);
-  }
+  else emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "for (sp_int _t%d = 0; ", ti);
+  int walk = is_bang ? 0 : open_walk_of(recv);
+  if (walk) { emit_open_window(g_pre, walk, ti, "1", "1"); buf_puts(g_pre, " || "); }
+  if (tvals) buf_printf(g_pre, "_t%d < sp_%sArray_length(_t%d); _t%d++) {\n", ti, k, trv, ti);
+  else buf_printf(g_pre, "_t%d < _t%d; _t%d++) {\n", ti, tn, ti);
   int onum_v = is_numeric_literal_tag(k);
   if (tvals) {
     emit_indent(g_pre, g_indent + 1);
@@ -16109,11 +16109,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
         unsupported_feature(c, g_nd.call_id, msg.p);
       }
     }
-  /* An alias shares the definition's function, so __callee__ learns the spelled name here (#3729). */
-  if (m && m->name && !sp_streq(m->name, name) && scope_reads_callee(c, mi)) {
-    emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "sp_callee_name = "); emit_str_literal(g_pre, name); buf_puts(g_pre, ";\n");
-  }
+  emit_callee_name(c, mi, name);
   int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, g_nd.call_id, cid, name, m != NULL && !root_m);
   int virtual = form >= CP_SWITCH;
   TyKind ret = m ? m->ret : TY_UNKNOWN;
@@ -16211,12 +16207,7 @@ void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-  if (m && m->name && !sp_streq(m->name, name) && scope_reads_callee(c, mi)) {
-    emit_indent(g_pre, g_indent);
-    buf_puts(g_pre, "sp_callee_name = ");
-    emit_str_literal(g_pre, name);
-    buf_puts(g_pre, ";\n");
-  }
+  emit_callee_name(c, mi, name);
   if (m) nd_callee(c, id, mi, -1, 0);
   if (m) buf_printf(b, "%s(", mc_method(c, m));
   else buf_printf(b, "sp_%s(", mc_top(c, name));

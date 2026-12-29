@@ -1,0 +1,26 @@
+new: 3
+new1: 1
+chain: 2
+plus: 2
+user recv: 3
+none: nil
+nil size: 2
+plain: 8
+inf: Infinity
+str: nil
+struct: 3
+own struct: 11
+nested: 3
+boxed: 2
+reader: 5
+reader nil: nil
+undef: nil
+optional: 7
+array subclass: 100
+hash subclass: 99
+infinite first: Infinity
+endless first: Infinity
+unsized after: Infinity
+unsized before: nil
+array undef: nil
+hash undef: nil

@@ -2251,7 +2251,17 @@ ScopeParams repr_scope_params(const Compiler *c, int si) {
   if (!c || si < 0 || si >= c->nscopes) return sp;
   const Scope *s = &c->scopes[si];
   int has_block_node = 0, has_destruct = 0;
-  int pn = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1;
+  int pn = -1;
+  if (s->def_node >= 0) {
+    if (nt_kind(c->nt, s->def_node) == NK_CallNode) {
+      int blk = nt_ref(c->nt, s->def_node, "block");
+      int bpn = blk >= 0 ? nt_ref(c->nt, blk, "parameters") : -1;
+      if (bpn >= 0 && nt_kind(c->nt, bpn) == NK_BlockParametersNode)
+        pn = nt_ref(c->nt, bpn, "parameters");
+    } else {
+      pn = nt_ref(c->nt, s->def_node, "parameters");
+    }
+  }
   if (pn >= 0 && nt_kind(c->nt, pn) == NK_ParametersNode) {
     const int *rq = nt_arr(c->nt, pn, "requireds", &sp.nreq);
     nt_arr(c->nt, pn, "optionals", &sp.nopt);
@@ -2266,10 +2276,10 @@ ScopeParams repr_scope_params(const Compiler *c, int si) {
         if (nt_kind(c->nt, rq[i]) != NK_RequiredParameterNode) { has_destruct = 1; break; }
     }
   }
-  sp.plain_positional = (unsigned)(s->def_node >= 0 && s->rest_idx < 0 && s->kwrest_idx < 0 &&
-                                   sp.nopt == 0 && sp.npost == 0 && sp.nkw == 0 &&
-                                   !sp.has_rest && !sp.has_kwrest && !has_block_node &&
-                                   !has_destruct && sp.nreq == s->nparams);
+  sp.plain_positional = (s->def_node >= 0 && s->rest_idx < 0 && s->kwrest_idx < 0 &&
+                         sp.nopt == 0 && sp.npost == 0 && sp.nkw == 0 &&
+                         !sp.has_rest && !sp.has_kwrest && !has_block_node &&
+                         !has_destruct && sp.nreq == s->nparams);
   return sp;
 }
 

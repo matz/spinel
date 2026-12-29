@@ -3021,6 +3021,7 @@ int poly_cmethod_collision(Compiler *c, int id, const char *name) {
   call_args(c->nt, id, &argc);
   Repr r = repr_of(c, id);
   return (!ty_is_untyped(r.as_ty)) ||
+         nt_int(c->nt, id, "enum_cls_own", 0) ||   /* (the Module arm of an Enumerable name's test: no builtin's) */
          (argc == 0 && (is_name_reader(name) || poly_is_cls_reflect_name(name))) ||
          (!boxed_stat_name(name) &&
           bop_find(TY_IO, name, argc, nt_ref(c->nt, id, "block") >= 0));
@@ -27682,7 +27683,7 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
 /* A helper, not the usual `id != g_brk_skip_id && call_breaks` test inline:
    emit_call_body may only shrink (tools/gate.rb check). */
 static int enum_own_outside_brk_wrapper(Compiler *c, int id) {
-  return nt_int(c->nt, id, "enum_own", 0) && (id == g_cg.loop.brk_skip_id || !call_breaks(c, id));
+  return (nt_int(c->nt, id, "enum_own", 0) || nt_int(c->nt, id, "enum_cls_own", 0)) && (id == g_cg.loop.brk_skip_id || !call_breaks(c, id));
 }
 
 static int emit_cext_call(Compiler *c, int id, Buf *b) {

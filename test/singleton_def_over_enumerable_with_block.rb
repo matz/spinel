@@ -25,3 +25,11 @@ p o.group_by { |x| x }, o.first, o.sum { |x| x }, o.count { |x| x }
 p c.map { |x| x + 1 }, c.select { |x| x > 1 }, c.min_by { |x| x }, c.inject { |a, b| a + b }
 c.each_with_index { |x, i| p [x, i] }
 p c.group_by { |x| x.odd? }, c.first, c.sum { |x| x * 2 }, c.count { |x| x > 1 }
+# (the block is no parameter of the def's)
+m = o.method(:map)
+p m.parameters, m.arity, m.unbind.parameters, m.to_proc.parameters, m.to_proc.lambda?, m.inspect.include?("map()")
+begin
+  o.map(1) { 3 }
+rescue ArgumentError => e
+  puts e.message
+end

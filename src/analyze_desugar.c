@@ -40434,6 +40434,7 @@ static int sg_take_block(Compiler *c, int d) {
   int b = nt_new_node(nt, "BlockParameterNode");
   nt_node_set_str(nt, b, "name", "__sg_blk");
   nt_node_set_int(nt, b, "decl", d);
+  nt_node_set_int(nt, b, "desugared_param", DPN_NONE);   /* (no parameter of the program's: #parameters leaves it out) */
   nt_node_set_ref(nt, pn, "block", b);
   const char *const *own = nt_scope_locals(nt, d, &ln);
   const char **ls = sp_xmalloc(sizeof *ls * (size_t)(ln + 1));

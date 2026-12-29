@@ -12241,7 +12241,37 @@ static void sp_enc_raise_at(const char *s, size_t i, size_t w, size_t bl, int ba
   sp_enc_stage_info(sn, dn, s + i, from == SP_STR_UTF8 ? w : 1, bad || from == SP_STR_BINARY, again, incomplete);
   sp_raise_cls(bad ? "Encoding::InvalidByteSequenceError" : "Encoding::UndefinedConversionError", msg);
 }
+static const char *sp_str_xml_escape_bytes(const char *s, int attr, int refs, int to) {
+  SP_GC_ROOT_STR(s);
+  size_t n = sp_str_byte_len(s);
+  if (n > (SIZE_MAX - 3) / 6) sp_oom_die();
+  char *buf = (char *)malloc(n * 6 + 3);
+  if (!buf) sp_oom_die();
+  size_t o = 0;
+  if (attr) buf[o++] = '"';
+  for (size_t i = 0; i < n; i++) {
+    if (refs && (unsigned char)s[i] >= 0x80) {
+      uint32_t cp;
+      i += sp_utf8_decode(s + i, &cp) - 1;
+      o += (size_t)snprintf(buf + o, n * 6 + 3 - o, "&#x%X;", (unsigned)cp);
+      continue;
+    }
+    const char *e = s[i] == '&' ? "&amp;" : s[i] == '<' ? "&lt;" : s[i] == '>' ? "&gt;"
+                  : !attr ? NULL : s[i] == '"' ? "&quot;" : s[i] == '\'' ? "&apos;" : NULL;
+    if (e) { size_t l = strlen(e); memcpy(buf + o, e, l); o += l; }
+    else buf[o++] = s[i];
+  }
+  if (attr) buf[o++] = '"';
+  const char *r = sp_str_from_bytes(buf, o);
+  free(buf);
+  return sp_str_apply_encoding(r, to);
+}
+
 const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
+                          sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace) {
+  return sp_str_encode_xml(0, s, npos, dst, src, invalid, undef, replace);
+}
+const char *sp_str_encode_xml(int xml, const char *s, int npos, sp_RbVal dst, sp_RbVal src,
                           sp_RbVal invalid, sp_RbVal undef, sp_RbVal replace) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_RBVAL(dst); SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(replace);
   if (!s) sp_nil_recv("encode");
@@ -12264,6 +12294,8 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
   SP_GC_ROOT_STR(dn);
   const char *sn = npos >= 2 && src.tag != SP_TAG_NIL ? sp_enc_arg(src, &sk) : own;
   SP_GC_ROOT_STR(sn);
+  if (xml && (!dk || !sk || sp_encoding_mode(sn) < 0 || sp_encoding_mode(dn) < 0))
+    sp_raise_cls("NotImplementedError", "String#encode with xml: supports UTF-8, US-ASCII and ASCII-8BIT");
   if (!dk || !sk) {
     /* the same name twice converts nothing; CRuby answers the bytes, as binary */
     if (!strcasecmp(dn, sn)) return sp_str_apply_encoding(sp_str_dup(s), SP_STR_BINARY);
@@ -12297,6 +12329,15 @@ const char *sp_str_encode(const char *s, int npos, sp_RbVal dst, sp_RbVal src,
     return sp_str_apply_encoding(t, to);
   }
   sp_int nlen = 0, nb = (from == SP_STR_UTF8 && !ascii) ? sp_str_scrub_bad(s, (sp_int)bl, 0, &nlen) : (sp_int)bl;
+  /* A byte-preserving conversion escapes markup without validating the
+     input. A UTF-8 character outside the destination becomes a reference. */
+  if (xml) {
+    if (from == to || ascii) return sp_str_xml_escape_bytes(s, xml == 2, 0, to);
+    if (from == SP_STR_UTF8) {
+      if (nb < (sp_int)bl) sp_enc_raise_at(s, nb, nlen, bl, 1, from, to, sn, dn);
+      return sp_str_xml_escape_bytes(s, xml == 2, 1, to);
+    }
+  }
   if (from == to) {
     /* the bytes, tagged as the encoding they are named in (a binary
        "\xC3\xA9" encoded from UTF-8 to UTF-8 is U+00E9); invalid: :replace

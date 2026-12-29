@@ -13879,7 +13879,7 @@ static int encode_newline_key(const char *kn) {
   for (int k = 0; kn && NL[k]; k++) if (sp_streq(kn, NL[k])) return k;
   return -1;
 }
-static const char *encode_opt_unread_nl(const NodeTable *nt, const int *els, int en, int newline_read) {
+static const char *encode_opt_unread_nl(const NodeTable *nt, const int *els, int en, int newline_read, const char **encode) {
   static const char *const CHANGES[] = { "xml", "fallback", "newline", "universal_newline",
                                          "crlf_newline", "cr_newline", "lf_newline", NULL };
   for (int e = 0; e < en; e++) {
@@ -13887,13 +13887,21 @@ static const char *encode_opt_unread_nl(const NodeTable *nt, const int *els, int
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode
                      ? nt_str(nt, key, "value") : NULL;
     if (newline_read && encode_newline_key(kn) >= 0) continue;
+    if (encode && kn && sp_streq(kn, "xml")) {
+      int val = nt_ref(nt, els[e], "value");
+      const char *mode = nt_kind(nt, val) == NK_SymbolNode ? nt_str(nt, val, "value") : NULL;
+      if (mode && sp_streq(mode, "text")) *encode = "sp_str_encode_xml(1, ";
+      else if (mode && sp_streq(mode, "attr")) *encode = "sp_str_encode_xml(2, ";
+      else return kn;
+      continue;
+    }
     for (int k = 0; kn && CHANGES[k]; k++)
       if (sp_streq(kn, CHANGES[k])) return kn;
   }
   return NULL;
 }
 const char *encode_opt_unread(const NodeTable *nt, const int *els, int en) {
-  return encode_opt_unread_nl(nt, els, en, 0);
+  return encode_opt_unread_nl(nt, els, en, 0, NULL);
 }
 /* The N of the encode arguments (encode_args_hold) that read newline
    options into _a<N>_nl, which the answer then takes (sp_str_newline_apply);
@@ -13924,7 +13932,7 @@ static void encode_arg_root(Compiler *c, int node, const char *temp, Buf *b) {
   if (nm && (encoding_const_name(nm) || sp_streq(nm, "UTF8"))) return;
   buf_printf(b, " SP_GC_ROOT_RBVAL(%s);", temp);
 }
-static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, Buf *b) {
+static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, const char **encode, Buf *b) {
   const NodeTable *nt = c->nt;
   int kwh = -1, pos = argc;
   if (nt_argv_kwh(nt, argv, argc) >= 0) {
@@ -13943,15 +13951,18 @@ static int encode_args_hold(Compiler *c, const int *argv, int argc, int *npos, B
   int en = 0; const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &en) : NULL;
   /* a `**` operand's options are read at run time (sp_str_encode_kw_splat),
      as a dynamic send's arm forwards them */
-  int kw_splat = 0;
+  int kw_splat = 0, replace = 0;
   for (int e = 0; e < en; e++) {
     if (nt_kind(nt, els[e]) == NK_AssocSplatNode) { kw_splat = 1; continue; }
     int key = nt_ref(nt, els[e], "key");
     NodeKind kk = nt_kind(nt, key);
     if (!nt_is_str_or_sym_kind(kk))
       unsupported_feature(c, els[e], "String#encode with an option hash known only at run time");
+    const char *kn = kk == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (kn && (sp_streq(kn, "invalid") || sp_streq(kn, "undef") || sp_streq(kn, "replace"))) replace = 1;
   }
-  const char *unread = encode_opt_unread_nl(nt, els, en, 1);
+  *encode = "sp_str_encode(";
+  const char *unread = encode_opt_unread_nl(nt, els, en, 1, (kw_splat || replace) ? NULL : encode);
   if (unread) {
     char msg[96];
     snprintf(msg, sizeof msg, "String#encode with the %s: option", unread);
@@ -14061,7 +14072,7 @@ static void emit_encode_args(int ta, int npos, Buf *b) {
    receiver is read first, as CRuby evaluates it. Answers the arguments'
    N. */
 static int encode_hold(Compiler *c, const char *ctype, const char *rootm, const char *recv_txt, int recv,
-                       const int *argv, int argc, int tr, int *npos, Buf *b) {
+                       const int *argv, int argc, int tr, int *npos, const char **encode, Buf *b) {
   int after = recv >= 0 && !arg_ran_first(recv, 0);
   if (after) {
     NodeKind k = nt_kind(c->nt, recv);
@@ -14076,17 +14087,18 @@ static int encode_hold(Compiler *c, const char *ctype, const char *rootm, const 
     after = !rebinds || mut;
   }
   if (!after) buf_printf(b, " %s _t%d = %s; %s(_t%d);", ctype, tr, recv_txt, rootm, tr);
-  int ta = encode_args_hold(c, argv, argc, npos, b);
+  int ta = encode_args_hold(c, argv, argc, npos, encode, b);
   if (after) buf_printf(b, " %s _t%d = %s; %s(_t%d);", ctype, tr, recv_txt, rootm, tr);
   return ta;
 }
 static void emit_str_encode_call(Compiler *c, const char *recv_txt, int recv, const int *argv, int argc, Buf *b) {
   int tr = ++g_tmp, npos;
   buf_puts(b, "({");
-  int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, b);
+  const char *encode;
+  int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, &encode, b);
   buf_puts(b, " ");
   emit_encode_nl_open(ta, b);
-  buf_printf(b, "sp_str_encode(_t%d, ", tr);
+  buf_printf(b, "%s_t%d, ", encode, tr);
   emit_encode_args(ta, npos, b);
   buf_puts(b, ")");
   emit_encode_nl_close(ta, b);
@@ -14104,11 +14116,12 @@ static void emit_str_encode_bang_to(Compiler *c, const char *recv_txt, int recv,
                                     const char *into, Buf *b) {
   int tr = ++g_tmp, npos;
   buf_puts(b, "({");
-  int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, b);
+  const char *encode;
+  int ta = encode_hold(c, "const char *", "SP_GC_ROOT", recv_txt, recv, argv, argc, tr, &npos, &encode, b);
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"encode!\"); sp_str_check_mutable(_t%d);"
                 " %s(_t%d, ", tr, tr, into, tr);
   emit_encode_nl_open(ta, b);
-  buf_printf(b, "sp_str_encode(_t%d, ", tr);
+  buf_printf(b, "%s_t%d, ", encode, tr);
   emit_encode_args(ta, npos, b);
   buf_puts(b, ")");
   emit_encode_nl_close(ta, b);
@@ -14122,12 +14135,13 @@ static void emit_strbuf_encode_bang(Compiler *c, const char *ref, int hr, const 
   int th = ++g_tmp, npos;
   buf_printf(b, "({ sp_String *_t%d = %s;", th, ref);
   emit_route_recv_root(c, hr, th, 0, NULL, TY_STRING, b);
-  int ta = encode_args_hold(c, argv, argc, &npos, b);
+  const char *encode;
+  int ta = encode_args_hold(c, argv, argc, &npos, &encode, b);
   buf_printf(b, " if (!_t%d) sp_nil_recv(\"encode!\");"
                 " if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);"
                 " sp_String_encode_into(_t%d, ", th, th, th, th);
   emit_encode_nl_open(ta, b);
-  buf_printf(b, "sp_str_encode(sp_String_cstr(_t%d), ", th);
+  buf_printf(b, "%ssp_String_cstr(_t%d), ", encode, th);
   emit_encode_args(ta, npos, b);
   buf_puts(b, ")");
   emit_encode_nl_close(ta, b);
@@ -20445,13 +20459,14 @@ static void emit_poly_encoding_mutator(Compiler *c, const char *name, int recv, 
     int tv = ++g_tmp, npos;
     Buf rv = expr_buf(c, recv);
     buf_puts(b, "({");
-    int ta = encode_hold(c, "sp_RbVal", "SP_GC_ROOT_RBVAL", rv.p ? rv.p : "", recv, argv, argc, tv, &npos, b);
+    const char *encode;
+    int ta = encode_hold(c, "sp_RbVal", "SP_GC_ROOT_RBVAL", rv.p ? rv.p : "", recv, argv, argc, tv, &npos, &encode, b);
     free(rv.p);
     buf_printf(b, " if (!sp_rbval_is_string(_t%d)) sp_raise_poly_nomethod(\"encode!\", _t%d);"
                   " sp_String *_h%d = (sp_String *)_t%d.v.p;"
                   " if (sp_String_is_immutable(_h%d)) sp_raise_frozen_str(_h%d->data);"
-                  " sp_String_encode_into(_h%d, sp_str_encode(sp_String_cstr(_h%d), ",
-               tv, tv, tv, tv, tv, tv, tv, tv);
+                  " sp_String_encode_into(_h%d, %ssp_String_cstr(_h%d), ",
+               tv, tv, tv, tv, tv, tv, tv, encode, tv);
     emit_encode_args(ta, npos, b);
     buf_printf(b, ")); _t%d; })", tv);
     return;

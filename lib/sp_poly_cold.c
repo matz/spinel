@@ -21492,7 +21492,9 @@ static void sp_io_no_stat(sp_File *f, const char *name) {
 }
 /* IO#ioctl(request, arg = 0) and IO#fcntl(command, arg = 0). A String is the request's argument in place: it grows to
    the length of the request and one byte more, as in CRuby, and a call that wrote over that last byte wrote past the
-   String. The call works on a copy, which another thread cannot resize meanwhile. */
+   String. The call works on a copy, which another thread cannot resize meanwhile, and which has room behind that byte
+   for a command of no known length (macOS's F_GETPATH writes up to PATH_MAX bytes). */
+#define SP_IOCTL_SLACK 4096
 static sp_int sp_io_ctl(sp_File *f, const char *name, sp_RbVal request, sp_RbVal arg) {
   int fc = name[0] == 'f';
   SP_GC_ROOT(f);
@@ -21511,9 +21513,9 @@ static sp_int sp_io_ctl(sp_File *f, const char *name, sp_RbVal request, sp_RbVal
   else {
     if (sp_String_is_immutable(s)) sp_raise_frozen_str(s->data);
     size_t len = (size_t)s->len, need = (fc ? sp_io_fcntl_len(req) : sp_io_ioctl_len(req)) + 1, total = len < need ? need : len;
-    char *buf = sp_str_alloc(total);
+    char *buf = sp_str_alloc(total + SP_IOCTL_SLACK);
     SP_GC_ROOT_STR(buf);
-    memset(buf, 0, total + 1);
+    memset(buf, 0, total + SP_IOCTL_SLACK + 1);
     memcpy(buf, s->data, len);
     buf[total - 1] = 17;
     sp_ioctl_set_buf(s, buf, total);

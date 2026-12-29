@@ -4898,12 +4898,15 @@ int sp_sched_wait_io(int fd, short events) {
    registration is per descriptor. */
 static int sp_poll_plain(struct pollfd *pp, nfds_t np, double timeout_s) {
   if (timeout_s >= 0.0) {
-    double until = sp_monotonic_now() + timeout_s;
+    double until = timeout_s > 0.0 ? sp_monotonic_now() + timeout_s : 0.0;
     for (;;) {
-      double left = until - sp_monotonic_now();
+      double left = timeout_s == 0.0 ? 0.0 : until - sp_monotonic_now();
+      int capped = left > 86400.0;
+      if (capped) left = 86400.0;
       int ms = left > 0.0 ? (int)(left * 1000.0) + 1 : 0;
       int pr = poll(pp, np, ms);
-      if (pr > 0) return 1; if (pr == 0) return 0;
+      if (pr > 0) return 1;
+      if (pr == 0) { if (capped) continue; return 0; }
       if (errno == EINTR) { sp_sig_run_if_pending(); continue; }
       return 0;
     }

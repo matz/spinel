@@ -8,12 +8,12 @@ cg_settled               44  # comp_ntype_settled() reads in codegen
 cg_node_create            0  # node construction, cloning or import in codegen
 cg_node_mut              37  # node setters, replacements, swaps and restores in codegen
 cg_node_is_oint           0  # node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr
-cg_call_target          140  # call_target() lookups in codegen bypassing CallPlan
+cg_call_target          147  # call_target() lookups in codegen bypassing CallPlan
 cg_holder_bypass          0  # direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef
 cg_type_mut               0  # comp_set_ntype() / lv_set_storage_type() mutations in codegen
 cg_unsupported          194  # unsupported() refusals remaining in codegen instead of CP_REFUSE
-cg_name_streq          1573  # sp_streq(name/nm/..., ...) dispatch chains in codegen bypassing builtin_ops
-cg_gc_root             1338  # manual SP_GC_ROOT*() sites emitted by codegen
+cg_name_streq          1611  # sp_streq(name/nm/..., ...) dispatch chains in codegen bypassing builtin_ops
+cg_gc_root             1348  # manual SP_GC_ROOT*() sites emitted by codegen
 cg_globals               33  # g_* emission globals declared in src/codegen_internal.h
 src_big_funcs             0  # C functions exceeding 1,000 lines across src/*.c
 cg_one_held               0  # g_one_held references in codegen

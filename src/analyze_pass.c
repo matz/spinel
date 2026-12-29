@@ -39938,6 +39938,21 @@ const Scope *sg_override_parent(Compiler *c, const Scope *sc) {
   return ps->nparams == sc->nparams ? ps : NULL;
 }
 
+/* What Object's own method of the name singleton method sc defines answers, where the emitter can give that answer
+   for an object the def has not run on (sg_object_default); TY_UNKNOWN for any other. */
+TyKind sg_object_default_ret(Compiler *c, const Scope *sc) {
+  if (!sc->name || sc->class_id < 0 || sc->is_cmethod || !c->classes[sc->class_id].is_singleton_of || sc->rest_idx >= 0)
+    return TY_UNKNOWN;
+  const char *n = sc->name;
+  TyKind t = sc->nparams == 1 ? is_eq_or_eqq_name(n) ? TY_BOOL : TY_UNKNOWN
+           : sc->nparams ? TY_UNKNOWN
+           : sp_streq(n, "inspect") || sp_streq(n, "to_s") ? TY_STRING
+           : sp_streq(n, "hash") ? TY_INT
+           : sp_streq(n, "frozen?") || sp_streq(n, "nil?") || sp_streq(n, "!") ? TY_BOOL : TY_UNKNOWN;
+  int par = c->classes[sc->class_id].parent;
+  return t != TY_UNKNOWN && call_target(c, -1, par, n, CT_METHODS | CT_SHARED, NULL) < 0 ? t : TY_UNKNOWN;
+}
+
 /* The return of a singleton override `def o.m` whose body answers `r`. An
    object without the override (a #dup, or `o` before the def runs) calls
    the parent's method through the override's C function (emit_method), so
@@ -39950,7 +39965,11 @@ static TyKind sg_override_ret(Compiler *c, const Scope *sc, TyKind r) {
   if (r == TY_UNKNOWN || r == TY_VOID || r == TY_POLY) return r;
   if (sc->class_id < 0 || c->classes[sc->class_id].is_value_type) return r;
   const Scope *ps = sg_override_parent(c, sc);
-  if (!ps) return r;
+  if (!ps) {
+    /* (one of Object's own names, which the object answers as Object does before the def runs: sg_object_default) */
+    TyKind d = sg_object_default_ret(c, sc);
+    return d == TY_UNKNOWN || d == r || (r == TY_NIL && d == TY_STRING) ? r : TY_POLY;
+  }
   /* (a void parent answers nil: a slot that holds nil keeps its type) */
   TyKind pr = ps->ret == TY_VOID ? TY_NIL : ps->ret;
   if (pr == TY_UNKNOWN) return r;

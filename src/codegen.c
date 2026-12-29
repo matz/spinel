@@ -7278,36 +7278,47 @@ static int sg_parent_answers_as_object(Compiler *c, int par, const char *n) {
    object's creation). */
 static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
   const char *n = s->name;
-  if (s->nparams == 0 && s->ret == TY_STRING && (sp_streq(n, "inspect") || sp_streq(n, "to_s"))) {
+  int poly = s->ret == TY_POLY, none = s->nparams == 0, rec = c->classes[par].is_struct || c->classes[par].is_data;
+  const char *bo = poly ? "sp_box_bool(" : "", *bc = poly ? ")" : "";
+  if (none && (poly || s->ret == TY_STRING) && (sp_streq(n, "inspect") || sp_streq(n, "to_s"))) {
     /* the boxed dispatch on the parent's id renders it as the parent does */
-    buf_printf(out, "sp_poly_as_strbuf(sp_poly_%s_box(sp_box_obj((void *)self, %d)))", n, par);
+    buf_printf(out, "%ssp_poly_%s_box(sp_box_obj((void *)self, %d))%s", poly ? "" : "sp_poly_as_strbuf(", n, par, poly ? "" : ")");
     return 1;
   }
-  if (s->nparams == 0 && s->ret == TY_INT && !method_ret_is_oint(s) && sp_streq(n, "hash")) {
-    buf_printf(out, "sp_rbval_hash_key(sp_box_obj((void *)self, %d))", par);
+  if (none && (poly || (s->ret == TY_INT && !method_ret_is_oint(s))) && sp_streq(n, "hash")) {
+    buf_printf(out, "%ssp_rbval_hash_key(sp_box_obj((void *)self, %d))%s", poly ? "sp_box_int(" : "", par, bc);
     return 1;
   }
-  if (s->nparams == 0 && s->ret == TY_BOOL && sp_streq(n, "frozen?")) {
-    buf_puts(out, "sp_gc_is_frozen(self)");
+  if (!poly && s->ret != TY_BOOL) return 0;
+  if (none && sp_streq(n, "frozen?")) {
+    buf_printf(out, "%ssp_gc_is_frozen(self)%s", bo, bc);
     return 1;
   }
   /* any object but nil and false is truthy */
-  if (s->nparams == 0 && s->ret == TY_BOOL && (sp_streq(n, "nil?") || sp_streq(n, "!"))) {
-    buf_puts(out, "0");
+  if (none && (sp_streq(n, "nil?") || sp_streq(n, "!"))) {
+    buf_printf(out, "%s0%s", bo, bc);
     return 1;
   }
-  if (s->nparams == 1 && s->ret == TY_BOOL && s->pnames[0] && s->rest_idx != 0 &&
-      (is_eq_or_eqq_name(n))) {
-    /* identity, as Object compares */
+  if (s->nparams == 1 && s->pnames[0] && s->rest_idx != 0 && is_eq_or_eqq_name(n)) {
     LocalVar *a = scope_local(s, s->pnames[0]);
     const char *neg = sp_streq(n, "!=") ? "!" : "";
     if (!a) return 0;
     char an[SP_NAMES_BUF]; sg_param_cname(c, s, 0, an, sizeof an);
+    if (rec) {   /* a Struct or a Data compares its members */
+      if (!sp_streq(n, "==") && !sp_streq(n, "!=")) return 0;
+      buf_printf(out, "%s%ssp_poly_eq(sp_box_obj((void *)self, %d), ", bo, neg, par);
+      emit_boxed_repr(c, repr_of_slot(c, a), an, out);
+      buf_printf(out, ")%s", bc);
+      return 1;
+    }
+    /* identity, as Object compares */
+    buf_puts(out, bo);
     if (comp_ty_value_obj(c, a->type)) buf_printf(out, "%s0", neg);
     else if (ty_is_object(a->type)) buf_printf(out, "%s((void *)self == (void *)%s)", neg, an);
     else if (a->type == TY_POLY)
       buf_printf(out, "%s(%s.tag == SP_TAG_OBJ && %s.v.p == (void *)self)", neg, an, an);
     else buf_printf(out, "%s0", neg);
+    buf_puts(out, bc);
     return 1;
   }
   return 0;
@@ -10790,6 +10801,8 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
        String superclass's hash) has an answer this cannot call: before the
        def runs, the call raises NoMethodError, as one to a new name does */
     int sg_as_obj = !sg_builtin || sg_parent_answers_as_object(c, sg_par, s->name);
+    /* (a Struct's own, which the boxed dispatch on its class gives) */
+    int sg_rec = c->classes[sg_par].is_struct || c->classes[sg_par].is_data;
     Buf db; memset(&db, 0, sizeof db);
     Buf off = {0};
     emit_sg_not_yet(c, s, &off);
@@ -10801,7 +10814,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       buf_printf(b, "  if (%s) return %s;\n", off.p,
                  rrt == TY_BOOL ? "0" : "sp_box_bool(0)");
     }
-    else if (pm < 0 && sg_builtin && sg_as_obj && sg_object_default(c, s, sg_par, &db)) {
+    else if (pm < 0 && sg_builtin && (sg_as_obj || sg_rec) && sg_object_default(c, s, sg_par, &db)) {
       /* an override of one of Object's own: before its statement runs (and
          in a #dup) the object answers as Object does */
       buf_printf(b, "  if (%s) return %s;\n", off.p, db.p);

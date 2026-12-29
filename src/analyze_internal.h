@@ -2052,6 +2052,7 @@ int an_kernel_fn_own_call(Compiler *c, int id, const char *name);   /* analyze.c
 int desugar_dynamic_const_get(Compiler *c);
 TyKind return_node_type(Compiler *c, int id);
 const Scope *sg_override_parent(Compiler *c, const Scope *sc);
+TyKind sg_object_default_ret(Compiler *c, const Scope *sc);
 int infer_return_types(Compiler *c);
 int backprop_hash_return_types(Compiler *c);
 int backprop_call_target(Compiler *c, int call_id);

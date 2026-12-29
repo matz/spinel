@@ -14242,6 +14242,32 @@ static int kwh_hash_copy(NodeTable *nt, int kwh) {
   free(ev);
   return hash;
 }
+/* The keywords of call id, a call that takes none, become its last argument, a Hash. The arms of a send by a run-time
+   name share their arguments, and one's puts or raise is another's method with keywords: an arm gets arguments and a
+   Hash of its own. The call's arguments, *argc of them. */
+const int *call_keywords_to_hash(Compiler *c, int id, int *argc) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *av = nt_call_args(nt, id, argc);
+  int n = *argc, en = 0;
+  if (n < 1 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode) return av;
+  if (!nt_int(nt, id, "dyn_arm", 0)) {
+    nt_node_set_type(nt, av[n - 1], "HashNode");
+    return av;
+  }
+  int base = nt->count, *own = sp_xmalloc(sizeof(int) * (size_t)n);
+  memcpy(own, av, sizeof(int) * (size_t)n);
+  int an = fwd_new_node_like(nt, id, "ArgumentsNode"), h = fwd_new_node_like(nt, own[n - 1], "HashNode");
+  const int *el = nt_arr(nt, own[n - 1], "elements", &en);
+  int *ev = sp_xmalloc(sizeof(int) * (size_t)(en + 1));
+  if (en) memcpy(ev, el, sizeof(int) * (size_t)en);
+  nt_node_set_arr(nt, h, "elements", ev, en);
+  own[n - 1] = h;
+  nt_node_set_arr(nt, an, "arguments", own, n);
+  nt_node_set_ref(nt, id, "arguments", an);
+  comp_stamp_nodes_from(c, base, id);
+  free(ev); free(own);
+  return nt_call_args(nt, id, argc);
+}
 /* Can running node n be seen: an effect, a call, which may raise (`1 / 0`), a keyword Hash that converts a `**`
    operand, or a read of a class variable or constant that may not be set? */
 static int arg_runs_seen(Compiler *c, int n) {
@@ -25625,7 +25651,7 @@ static void fwd_keywords_positional(Compiler *c, int id, TyKind rt, const char *
   NodeTable *nt = (NodeTable *)c->nt;
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   if (ac == 1 && av && nt_kind(nt, av[0]) == NK_KeywordHashNode && kwh_never_empty(nt, av[0]) &&
-      !recv_may_reach_program_method(c, id, rt, name)) nt_node_set_type(nt, av[0], "HashNode");
+      !recv_may_reach_program_method(c, id, rt, name)) call_keywords_to_hash(c, id, &ac);
 }
 /* Is each argument of call id, if it has one, positional and no splat? */
 static int fwd_plain_args(const NodeTable *nt, int id) {
@@ -27283,13 +27309,8 @@ int desugar_raise_own_exception(Compiler *c) {
        `raise "m", k: v` is `raise "m", {k: v}`, a String as the class) */
     int kwpos = kw && npos <= 2 && raise_kw_all_pairs(nt, av[ac - 1]) && !raise_kw_cause_only(nt, av[ac - 1]);
     if (kwpos && !own) {
-      int kh = av[ac - 1], kn = 0;
-      const int *ke = nt_arr(nt, kh, "elements", &kn);
-      int *kc = kn > 0 ? sp_xmalloc(sizeof(int) * kn) : NULL;
-      for (int j = 0; j < kn; j++) kc[j] = ke[j];
-      nt_node_reset(nt, kh, "HashNode");
-      nt_node_set_arr(nt, kh, "elements", kc, kn);
-      free(kc);
+      av = call_keywords_to_hash(c, id, &ac);
+      args = nt_ref(nt, id, "arguments");
       kw = 0; npos++;
     }
     if (npos == 3) {

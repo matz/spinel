@@ -13305,6 +13305,7 @@ void elab_program(Compiler *c, struct HostStep *h) {
     int j = t->vis0;
     if (h && j < h->n && h->v[j].node == t->node) lr_word_entry(c, h, j);
   }
+  comp_vis_gen++;   /* (the declared visibility passes over the words that made no entry, elab_only_inherited_words) */
   for (int i = 0; i < r->nhist; i++) lr_forwarding_words(c, &r->hist[i]);
   nt_work_step("elab_mixin_dups", mw);
   lr_settle_singleton_entries(c);
@@ -18576,7 +18577,8 @@ int elab_main_object_one_entry(Compiler *c, const char *name) {
    runs only before the def, or at a point where the record knows the live
    version (it takes that version, with its visibility there), or first
    after the word (elab_point_from: a call in a method body from its def's
-   statement). A call made since the record's map (a dynamic send's arm,
+   statement); nor a call in a body where no statement from the def through
+   the word may run code of the program's (lr_runs_in). A call made since the record's map (a dynamic send's arm,
    made in the fixpoint and asked while the plan holds the map) has no
    point yet: it may, and *unmapped says so. */
 static int lr_vis_call_ahead(Compiler *c, const LrHist *h, const LrHist *t, const LrDef *v, LoadPoint pv, LoadPoint pw, int id, int *unmapped) {
@@ -18585,7 +18587,11 @@ static int lr_vis_call_ahead(Compiler *c, const LrHist *h, const LrHist *t, cons
   const LrDef *at = NULL;
   if (q.region >= 0 && ((elab_cmp(q, pv) == PROG_BEFORE && !lr_runs_again(c, v->node, q)) || lr_own(c, h, t, q, 0, 0, &at) == ELAB_YES))
     return 0;
-  return elab_cmp(pw, elab_point_from(c, id)) != PROG_BEFORE;
+  if (elab_cmp(pw, elab_point_from(c, id)) == PROG_BEFORE) return 0;
+  if (q.region >= 0 || pv.region != pw.region) return 1;
+  if (c->lrec->ext_building) return *unmapped = 1;   /* (nothing reads a run point yet) */
+  lr_run_points(c);
+  return lr_runs_in(c->lrec, pv.seq, pw.seq + 1) > 0;
 }
 /* ...and may a presence reader of the name, a respond_to? or a method_defined? of it by a literal Symbol or of a
    name only the run knows, ask v's visibility before the word at pw runs? It answers by the visibility there, as a
@@ -18878,9 +18884,9 @@ int elab_vis_word_after(Compiler *c, int cls, int sg, const char *name, const El
 
 /* A name whose entire local history consists of no-op visibility words
    stays inherited even for a query that can run at more than one point. */
-int elab_only_inherited_words(Compiler *c, int cls, const char *name) {
+int elab_only_inherited_words(Compiler *c, int cls, int sg, const char *name) {
   LoadRecord *r = c->lrec;
-  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
+  const LrHist *h = r && r->recorded && name ? lr_hist(r, cls, sg, name, 0) : NULL;
   if (!h || !h->n) return 0;
   for (int j = 0; j < h->n; j++)
     if (h->v[j].inherited != ELAB_YES) return 0;
@@ -35754,6 +35760,11 @@ int elab_method_vis_at(Compiler *c, int cls, const char *name, int sg, LoadPoint
     }
   }
   int v = lr_vis_last(c, cls, name, sg, p, &d);
+  /* (a word that repeats the inherited visibility makes no entry: what stands above it answers, a later change too) */
+  if (d && d->kind == LR_VIS && d->inherited == ELAB_YES) {
+    const LrDef *up = NULL;
+    if (lr_search(c, cls, sg, name, -1, p, p.region < 0, LR_ENTRY_VIS, &up, 0) == ELAB_YES && up) d = up, v = up->vis;
+  }
   /* (an alias of an original whose visibility the run tells takes the original's as it runs: its cell's) */
   if (!sg && d && d->kind == LR_ALIAS) {
     const LrHist *ah = lr_hist(c->lrec, cls, 0, name, 0), *oh = NULL;
@@ -39404,6 +39415,8 @@ static int lr_bv_own(void *ud, int cls, int sg) {
   }
   if (o == ELAB_NO) return 0;
   if (o == ELAB_YES && d) {
+    /* (a word that may not have run, or that raised for want of the method, `begin; private :m; rescue; end`) */
+    if (d->kind == LR_VIS && (d->may || d->cut)) b->unsure = 1;
     b->vis = d->vis;
     b->owner = cls;
   }
@@ -39429,6 +39442,11 @@ static int lr_bv_builtin(void *ud, int cls, int sg) {   /* a class whose chain g
       struct_member_accessor(c, class_def_super(c->nt, c->classes[cls].def_node), b->name))
     return lr_bv_answer(b, 1);
   if (!bsup && !core) bsup = lr_builtin_super(c, cls);
+  if (sg && (core || bsup)) {   /* (the builtin's own class methods, Thread.fork, ahead of what Class, Object and Kernel give) */
+    BuiltinSingleton bs = builtin_singleton(core ? core : bsup, b->name, BSG_CHAIN);
+    if (bs.undefines) return LR_W_STOP;
+    if (bs.owner && !sp_streq(bs.owner, "Class") && !sp_streq(bs.owner, "Module") && !lr_tail_core_name(bs.owner)) return lr_bv_answer(b, 1);
+  }
   if ((core || bsup) && !sg) return (v = core_method_vis(core ? core : bsup, b->name, 1, NULL)) > 0 ? lr_bv_answer(b, v) : LR_W_STOP;
   LrClass *k = lr_class(c->lrec, cls);
   return !core && !bsup && k && k->has_sup && lr_later(c, &k->sup, k->sup_ref) < LR_MAIN ? LR_W_STOP : 0;   /* a superclass the record does not know */
@@ -39608,6 +39626,15 @@ static int lr_core_words_before(Compiler *c, const char *name, LoadPoint p) {
   }
   return 1;
 }
+static int lr_class_mix_holds_name(Compiler *c, int cls, const char *name) {
+  const LrClass *kr = lr_class(c->lrec, cls);
+  if (!kr || !kr->nmix) return 0;
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+  int held = 0;
+  for (int i = 0; i < kr->nmix && !held; i++) held = lr_module_holds_name(c, elab_mixin_module(c, &kr->mix[i]), name, seen);
+  free(seen);
+  return held;
+}
 static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (cls < 0 || cls >= c->nclasses || p.region < 0 || !lr_ready(c, p)) return -2;
   LrBVis b = { c, name, p, -1, -1, c->nclasses, 0, -1 };
@@ -39623,14 +39650,7 @@ static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p
     if (k == cls || !lr_core_reopening(c, k)) continue;
     /* (nor a module that the reopening includes or prepends, `module Enumerable; prepend Hide; end` with a private
        min_by in Hide: where such a module holds the name, -3 keeps the record's own answer, as before) */
-    const LrClass *kr = lr_class(c->lrec, k);
-    if (kr && kr->nmix && lr_core_on_path(c, cls, k)) {
-      unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
-      int held = 0;
-      for (int i = 0; i < kr->nmix && !held; i++) held = lr_module_holds_name(c, elab_mixin_module(c, &kr->mix[i]), name, seen);
-      free(seen);
-      if (held) return -3;
-    }
+    if (lr_core_on_path(c, cls, k) && lr_class_mix_holds_name(c, k, name)) return -3;
     int module = comp_class_is_module(c, &c->classes[k]);
     int t = core_method_vis(c->classes[k].name, name, !module, NULL);
     const LrHist *h = lr_hist(c->lrec, k, 0, name, 0);
@@ -39667,6 +39687,47 @@ static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p
   if ((gone || over >= 0) && (others || !lr_core_words_plain(c) || !oh || !lr_core_entries_plain(c, oh, p) || lr_core_name_written(c, name) || !lr_core_words_before(c, name, p))) return -2;
   return gone ? -1 : over >= 0 ? over : b.vis;
 }
+/* vis, the visibility h's name is inherited with at node, read from the core table for a builtin's method: the one a word
+   in the program's reopening of another core class or module above gives it there (`module Enumerable; private :min_by;
+   end` ahead of `class Array; public :min_by; end`, which then makes an entry of its own); -2 where more than one holds
+   the name, a core reopening mixes in a module holding it, a top-level Object entry or mixin touches it, or the record
+   cannot place the word. With node < 0, returns -2 if any core ancestor up to the owner (or top-level Object) touches
+   the name at any point in the program. */
+static int lr_core_word_above(Compiler *c, const LrHist *h, int node, int vis) {
+  if (vis < 0 || h->b || h->a < 0 || h->a >= c->nclasses) return vis;
+  int root = h->a;
+  for (int d = 0; root >= 0 && !lr_core_reopening(c, root) && d <= c->nclasses; d++) root = c->classes[root].parent;
+  const char *rn = root >= 0 ? c->classes[root].name : builtin_class_name_of_id(class_builtin_parent(c, h->a));
+  const char *ow = NULL;
+  core_method_vis(rn ? rn : "Object", h->name, 1, &ow);
+  const char *anc = core_class_ancestors(rn ? rn : "Object");
+  int any = node < 0;
+  LoadPoint p = any ? (LoadPoint){ -1, -1, -1 } : elab_point_of(c, node);
+  int found = 0, above = vis;
+  size_t len = 0;
+  for (const char *ap = anc && *anc ? anc : NULL, *nx; ap; ap = nx) {
+    char an[96];
+    nx = core_ancestor_step(ap, &len);
+    snprintf(an, sizeof an, "%.*s", (int)len, ap);
+    int slot = builtin_core_class_slot(an), k = slot >= 0 ? comp_core_class(c, slot) : -1;
+    if (slot == CORE_OBJECT) {
+      if (lr_class_mix_holds_name(c, LR_MAIN, h->name)) return -2;
+      const LrHist *mh = lr_hist(c->lrec, LR_MAIN, 0, h->name, 0);
+      if (mh && mh->n && (any || elab_cmp(elab_point_of(c, mh->v[0].node), p) != PROG_AFTER)) return -2;
+    }
+    if (k >= 0 && k != h->a && lr_core_reopening(c, k)) {
+      if (lr_class_mix_holds_name(c, k, h->name)) return -2;
+      const LrHist *kh = lr_hist(c->lrec, k, 0, h->name, 0);
+      if (kh && kh->n && (any || elab_cmp(elab_point_of(c, kh->v[0].node), p) != PROG_AFTER)) {
+        if (any) return -2;
+        above = found++ ? -2 : elab_method_vis_at(c, k, h->name, 0, p);
+        if (above < 0) return -2;
+      }
+    }
+    if (ow && sp_streq(an, ow)) break;
+  }
+  return above;
+}
 /* The inherited visibility, -1 for an existing local method, or -2 if
    the load record cannot determine the method the word reaches. */
 static int lr_word_inherited_vis_side(Compiler *c, LrHist *h, int node, int *owner, int sg) {
@@ -39682,31 +39743,6 @@ static int lr_word_inherited_vis_side(Compiler *c, LrHist *h, int node, int *own
 static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node, int *owner) {
   return lr_word_inherited_vis_side(c, h, node, owner, h->b);
 }
-/* vis, the visibility h's name is inherited with at node, read from the core table for a builtin's method: the one a word
-   in the program's reopening of another core class or module above gives it there (`module Enumerable; private :min_by;
-   end` ahead of `class Array; public :min_by; end`, which then makes an entry of its own); -2 where more than one holds
-   the name, or the record cannot place the word. */
-static int lr_core_word_above(Compiler *c, const LrHist *h, int node, int vis) {
-  if (vis < 0 || h->b || h->a < 0 || h->a >= c->nclasses) return vis;
-  int root = h->a;
-  for (int d = 0; root >= 0 && !lr_core_reopening(c, root) && d <= c->nclasses; d++) root = c->classes[root].parent;
-  const char *rn = root >= 0 ? c->classes[root].name : builtin_class_name_of_id(class_builtin_parent(c, h->a));
-  const char *anc = core_class_ancestors(rn ? rn : "Object");
-  LoadPoint p = elab_point_of(c, node);
-  int found = 0, above = vis;
-  size_t len = 0;
-  for (const char *ap = anc && *anc ? anc : NULL, *nx; ap; ap = nx) {
-    char an[96];
-    nx = core_ancestor_step(ap, &len);
-    snprintf(an, sizeof an, "%.*s", (int)len, ap);
-    int slot = builtin_core_class_slot(an), k = slot >= 0 ? comp_core_class(c, slot) : -1;
-    const LrHist *kh = k >= 0 && k != h->a && lr_core_reopening(c, k) ? lr_hist(c->lrec, k, 0, h->name, 0) : NULL;
-    if (!kh || !kh->n || elab_cmp(elab_point_of(c, kh->v[0].node), p) == PROG_AFTER) continue;
-    above = found++ ? -2 : elab_method_vis_at(c, k, h->name, 0, p);
-    if (above < 0) return -2;
-  }
-  return above;
-}
 static void lr_word_entry(Compiler *c, LrHist *h, int j) {
   LrDef *v = &h->v[j];
   if (j && h->v[j - 1].kind != LR_REMOVE && h->v[j - 1].inherited != ELAB_YES) {
@@ -39714,7 +39750,8 @@ static void lr_word_entry(Compiler *c, LrHist *h, int j) {
     v->inherited = prev->may ? ELAB_UNKNOWN : prev->inherited;
     return;
   }
-  int vis = lr_core_word_above(c, h, v->node, lr_word_inherited_vis(c, h, v->node, NULL));
+  int owner = -1, vis = lr_word_inherited_vis(c, h, v->node, &owner);
+  if (owner < 0 && !h->b) vis = lr_core_word_above(c, h, v->node, vis);
   v->inherited = vis == -2 ? ELAB_UNKNOWN : vis == v->vis ? ELAB_YES : ELAB_NO;
 }
 
@@ -39787,14 +39824,16 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     h->forwarding = SP_VIS_PUBLIC + 1;
     return;
   }
-  int owner;
+  int owner = -1;
   int base = lr_word_inherited_vis_side(c, h, h->v[0].node, &owner, h->b);
   if (base < 0) return;
+  /* (do not bake a reopened core ancestor's visibility into a static forwarding fallback) */
+  if (owner < 0 && !h->b && lr_core_word_above(c, h, -1, base) != base) return;
   /* (and the method a program class's, the one a call's test finds: not a builtin's, Class#new, Kernel's) */
   if ((later || h->b) && (owner < 0 || owner >= c->nclasses || c->classes[owner].is_builtin_const || lr_core_reopening(c, owner)))
     return;
   for (int i = 1; i < words; i++) {
-    int next;
+    int next = -1;
     if (lr_word_inherited_vis_side(c, h, h->v[i].node, &next, h->b) != base || next != owner) return;
   }
   h->forward_owner = owner;
@@ -39825,7 +39864,9 @@ int elab_word_vis_before(Compiler *c, int cls, const char *name, int id) {
   LrHist *h = r && r->recorded && name ? lr_hist(r, cls, 0, name, 0) : NULL;
   LoadPoint up = elab_point_of(c, id);
   if (!h || !h->n || up.region < 0) return -1;
-  int owner, changes = 0, base = lr_word_inherited_vis_side(c, h, h->v[0].node, &owner, 0);
+  int owner = -1, changes = 0, base = lr_word_inherited_vis_side(c, h, h->v[0].node, &owner, 0);
+  if (base < 0) return -1;
+  if (owner < 0) base = lr_core_word_above(c, h, h->v[0].node, base);
   if (base < 0) return -1;
   for (int i = 0; i < h->n; i++) {
     const LrDef *v = &h->v[i];

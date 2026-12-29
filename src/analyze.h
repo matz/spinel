@@ -699,7 +699,7 @@ int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding 
 /* ...the class side's (elab_next_forwarding hands both sides) */
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out);
-int elab_only_inherited_words(Compiler *c, int cls, const char *name);
+int elab_only_inherited_words(Compiler *c, int cls, int sg, const char *name);
 /* ...and whether a word that always runs, in the body that makes the class (no query comes before it), and changes
    the inherited visibility left cls an entry of its own for the
    name (`private :m` in a subclass), which no later remove or undef took away: ELAB_YES or ELAB_NO; ELAB_UNKNOWN where

@@ -85178,14 +85178,31 @@ int lazy_chain_held(const NodeTable *nt, int id, int *indexed) {
   }
   return 0;
 }
+/* Does the class hold the chain of `lazy` call id? own: lzv_own; mm: the program has a method_missing, which may answer
+   `lazy`, so only a source written as a literal is known to be asked for a Lazy */
+static int lzv_lazy_known(const NodeTable *nt, int id, int own, int mm) {
+  if (own == 2) return 0;
+  if (own) return lzv_plain_source(nt, id);
+  NodeKind sk = mm ? nt_kind(nt, an_paren_tail(nt, nt_ref(nt, id, "receiver"))) : NK_NONE;
+  return !mm || sk == NK_ArrayNode || sk == NK_RangeNode || sk == NK_HashNode;
+}
+static int lzv_method_missing(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str_is(nt, d, "name", "method_missing") && !nt_int(nt, d, "node_bi", 0)) return 1;
+  return 0;
+}
+/* ...for one call, where that is all to ask */
+int lazy_source_known(const NodeTable *nt, int id) { return lzv_lazy_known(nt, id, lzv_own(nt), lzv_method_missing(nt)); }
 /* In the first compile: note each such chain with a stage that no loop takes in, ahead of the passes that read an
    indexed walk as an eager one */
 int note_lazy_indexed_chains(Compiler *c) {
   const NodeTable *nt = c->nt;
-  int indexed;
-  NT_FOREACH_KIND(nt, NK_CallNode, id)
-    if (lzv_call(nt, id) && lazy_chain_held(nt, id, &indexed) && indexed)
+  int indexed, own = -1, mm = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!lzv_call(nt, id) || !lazy_chain_held(nt, id, &indexed) || !indexed) continue;
+    if (own < 0) { own = lzv_own(nt); mm = lzv_method_missing(nt); }
+    if (lzv_lazy_known(nt, id, own, mm))
       lazy_retry_note(0, nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
+  }
   return 0;
 }
 /* `Enumerator::Lazy`, at node id's place */
@@ -85209,14 +85226,8 @@ int desugar_lazy_values(Compiler *c) {
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   int *hold = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), nh = 0;
   int base = nt->count;
-  /* (where a method_missing may answer `lazy`, only a source written as a literal is known to be asked for a Lazy) */
-  int mm = 0, own = lzv_own(nt);
-  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str_is(nt, d, "name", "method_missing") && !nt_int(nt, d, "node_bi", 0)) mm = 1;
-  for (int i = 0; i < n; i++) if (lzv_call(nt, ids[i]) && !lzv_forced_in_place(nt, ids[i])) {
-    int src = an_paren_tail(nt, nt_ref(nt, ids[i], "receiver"));
-    NodeKind sk = nt_kind(nt, src);
-    if (own ? lzv_plain_source(nt, ids[i]) : !mm || sk == NK_ArrayNode || sk == NK_RangeNode || sk == NK_HashNode) hold[nh++] = ids[i];
-  }
+  int own = lzv_own(nt), mm = lzv_method_missing(nt);
+  for (int i = 0; i < n; i++) if (lzv_call(nt, ids[i]) && !lzv_forced_in_place(nt, ids[i]) && lzv_lazy_known(nt, ids[i], own, mm)) hold[nh++] = ids[i];
   int sup[32], ns = own == 1 ? lzv_def_supers(nt, sup, 32) : 0;
   for (int i = 0; i < ns; i++) {
     /* (one the first compile did not meet has a method of the program's to call) */

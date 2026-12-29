@@ -16211,7 +16211,7 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
     }
     if (!hit) continue;
     /* (one that is held runs nothing yet: the eager form stands only where the second compile cannot hold it) */
-    if (held)
+    if (held && lazy_source_known(nt, id))
       lazy_retry_note(0, nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0));
     /* the chain's first stage is a lazy chain's (lazy_stage): CRuby runs
        its blocks and the later stages' once the chain is forced, which a

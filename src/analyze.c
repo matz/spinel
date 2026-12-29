@@ -32024,7 +32024,8 @@ typedef struct {
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth);
 static int psb_arm(const VpLeaf *leaf, void *ud) {
   PsbArms *a = ud;
-  if (leaf->kind == VPK_EXPR) psb_collect(a->c, leaf->node, a->elems, a->s, a->depth + 1);
+  /* (an arm is no read or call followed: it is below the conditional in the tree, and takes none of the depth) */
+  if (leaf->kind == VPK_EXPR) psb_collect(a->c, leaf->node, a->elems, a->s, a->depth);
   return 0;
 }
 /* Per-Compiler cached indexes for psb_collect, rebuilt once per AST/scope
@@ -33024,6 +33025,31 @@ static int psb_cap_may_hold_symbol(Compiler *c, int node, int elems) {
     return 0;
   }
 }
+/* The Symbols the program's methods of the name answer call with, of whichever class: where the call's receiver says
+   nothing of its class. Followed on a guess (PsbSyms.spec): a Symbol made at run time that one of them may answer
+   would have the site send by the run's name, which reaches the whole program */
+static void psb_collect_by_name(Compiler *c, const char *nm, int call, int elems, PsbSyms *s, int depth) {
+  int argc = 0, np = 0, outer_call = s->spec_call;
+  s->spec_call = call;
+  s->spec++;
+  int mmode = psb_visit_mode(s, elems);
+  const int *argv = nt_call_args(c->nt, call, &argc);
+  for (int k = 0; k < argc && argc >= 0; k++)
+    if (nt_is_nonpos_arg_kind(nt_kind(c->nt, argv[k])) || nt_kind(c->nt, argv[k]) == NK_SplatNode) argc = -1;
+  const PolyCand *pc = nm ? comp_poly_candidates(c, nm, &np) : NULL;
+  int *mis = np > 0 ? sp_xmalloc(sizeof(int) * (size_t)np) : NULL;   /* (the list is the lookups' own, which the walk below asks again) */
+  for (int i = 0; i < np; i++) mis[i] = pc[i].mi;
+  for (int i = 0; i < np; i++) {
+    int mi = mis[i];
+    if (mi < 0 || (argc >= 0 && !cplan_def_takes_argc(c, mi, argc))) continue;
+    if (vo_seen(&s->memo, (VoKey){ VOK_METHOD, mi, mmode, NULL }, depth)) continue;
+    int lv[64], nl = method_value_leaves_or_nil(c, mi, lv, 64);
+    for (int l = 0; l < nl; l++) psb_collect(c, lv[l], elems, s, depth + 1);
+  }
+  free(mis);
+  s->spec--;
+  s->spec_call = outer_call;
+}
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0) return;
@@ -33103,10 +33129,19 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (nm) psb_collect_container(c, node, nm, elems, s, depth);
     if (nm) psb_collect_mapped(c, node, nm, elems, s, depth);
     if (nm && psb_builtin_symbol(c, node, nm, elems)) { if (!s->spec) s->dyn = 1; return; }
-    /* a Proc's or a Method's call (`b ? b.call : :swapcase`): what its body answers, which the walk does not follow */
-    if (!elems && nm && is_call_alias(nm)) {
-      TyKind pt = infer_type(c, nt_ref(nt, node, "receiver"));
-      if (pt == TY_PROC || pt == TY_METHOD) { psb_unread(s); return; }
+    /* a Proc's or a Method's call (`b ? b.call : :swapcase`): what its body answers, which the walk does not follow,
+       but of a Method made in place (`o.method(:pick).call(1)`) */
+    if (nm && is_call_alias(nm)) {
+      int mr = nt_ref(nt, node, "receiver"), mn = 0;
+      TyKind pt = infer_type(c, mr);
+      const char *mc = nt_kind(nt, mr) == NK_CallNode ? nt_str(nt, mr, "name") : NULL;
+      const int *mv = mc && (sp_streq(mc, "method") || sp_streq(mc, "public_method")) ? nt_call_args(nt, mr, &mn) : NULL;
+      if (mv && (pt == TY_METHOD || (pt == TY_UNKNOWN && !an_user_defines_or_reads(c, mc))) && mn == 1 && nt_kind(nt, mv[0]) == NK_SymbolNode) {
+        const char *mb = nt_str(nt, mv[0], "bam_sym");   /* (the name as written, where a wrapper's stands for it) */
+        psb_collect_by_name(c, mb ? mb : nt_str(nt, mv[0], "value"), node, elems, s, depth);
+        return;
+      }
+      if (!elems && (pt == TY_PROC || pt == TY_METHOD)) { psb_unread(s); return; }
     }
     /* `v.then { |s| ... }`: what its literal block answers, its last value and each `next`'s. `h.fetch(k) { ... }` and
        `h.delete(k) { ... }` answer that beside what they hold */
@@ -33154,6 +33189,8 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     }
     s->spec -= on_guess;
     s->spec_call = outer_call;
+    /* (`o&.pick(1)` of a receiver not typed yet: no target is told, and any class's method of the name may answer) */
+    if (ntg < 0 && nm && rv >= 0 && nt_safe_nav(nt, node)) psb_collect_by_name(c, nm, node, elems, s, depth);
     /* a wide query reads an attribute reader of each class a boxed receiver may be, beside the methods of the name
        too. Not through `&.`, nor while the call's targets are not known: the read would stand for the whole value */
     if (s->wide && !nt_safe_nav(nt, node) && nm && rv >= 0 && nt_ref(nt, node, "arguments") < 0) {

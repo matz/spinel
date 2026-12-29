@@ -32790,8 +32790,8 @@ static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
   int r = nt_ref(nt, ps, "rest"), kr = nt_ref(nt, ps, "keyword_rest"), b = nt_ref(nt, ps, "block");
   if (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode && lr_fq_name_is(nt, r, x)) return form == 0;
   /* (the mixin passes no keyword, so a keyword rest holds `{}`: `*kw` calls Hash#to_a, which gives `[]` unless the
-     program names its own to_a) */
-  int to_a_plain = lr_fq_dnc && !elab_names_method(lr_fq_dnc, "to_a");
+     program names its own to_a or undefines one) */
+  int to_a_plain = lr_fq_dnc && !elab_names_method(lr_fq_dnc, "to_a") && !elab_name_has_undef(lr_fq_dnc, "to_a");
   if (kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode && lr_fq_name_is(nt, kr, x))
     return form == 1 || (form == 0 && to_a_plain);
   /* (`*blk` of the block parameter of a hook that gets no block is `*nil`: it passes nothing) */
@@ -32808,7 +32808,8 @@ static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
       if (dk == NK_NilNode) return 1;
       if (form == 0 && dk == NK_ArrayNode) { nt_arr(nt, d, "elements", &dn); return dn == 0 || lr_feat_opt_holds_class(nt, x); }
       if (form <= 1 && dk == NK_HashNode) { nt_arr(nt, d, "elements", &dn); return dn == 0 && (form == 1 || to_a_plain); }
-      return form == 2 && lr_fq_dnc && ((dk == NK_SymbolNode && !elab_names_method(lr_fq_dnc, "to_proc")) ||
+      return form == 2 && lr_fq_dnc && ((dk == NK_SymbolNode && !elab_names_method(lr_fq_dnc, "to_proc") &&
+                                         !elab_name_has_undef(lr_fq_dnc, "to_proc")) ||
                                         lr_feat_proc_literal(lr_fq_dnc, nt, d));
     }
   }

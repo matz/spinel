@@ -44232,6 +44232,25 @@ static int spl_time_new_one_list(Compiler *c, int id) {
   comp_stamp_nodes_from(c, base, id);
   return 1;
 }
+/* `ary.fetch(*list)` given over - 1 arguments and more, of a receiver typed t whose builtin takes fewer: CRuby's
+   ArgumentError for its counts, as the arguments of the raise; -1 for a method of any count, which would need the call
+   itself. */
+static int spl_over_cap_arity(Compiler *c, int id, TyKind t, int over) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  const char *cls = ty_is_array(t) || ty_is_obj_array(t) ? "Array" : ty_is_hash(t) ? "Hash" : ty_is_string(t) ? "String"
+                  : t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE ? "Range" : NULL;
+  int lo = 0, hi = 0, an = 0; const char *lo_exp = NULL, *hi_exp = NULL;
+  if (!cls || !(nt_ref(nt, id, "block") >= 0 ? builtin_class_arity_spec_blk(cls, nm, &lo, &hi, &lo_exp, &hi_exp)
+                                             : builtin_class_arity_spec(cls, nm, &lo, &hi, &lo_exp, &hi_exp)) ||
+      hi >= over || !hi_exp) return -1;
+  int list = nt_new_node(nt, "ArrayNode");
+  const int *av = nt_call_args(nt, id, &an);
+  nt_node_set_arr(nt, list, "elements", av, an);
+  int size = spl_call(nt, list, "size", NULL, 0, -1);
+  nt_mark_builtin_call(nt, size);
+  return nt_ref(nt, spl_arity_raise_of(nt, NULL, size, lo, NULL, hi_exp), "arguments");
+}
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -44266,10 +44285,14 @@ int desugar_builtin_splat_forward(Compiler *c) {
     if (over && !g_infer_optimistic) {
       TyKind wt = infer_type(c, recv);
       if (!ty_is_untyped(wt) && !ty_is_object(wt) && !recv_may_reach_program_method(c, id, wt, nm)) {
-        char msg[160];
-        snprintf(msg, sizeof msg, "spinel: a splat of more than %d arguments into %s is not supported", over - 1, nm);
-        int ea[2] = { ast_const_read(nt, "NotImplementedError"), nt_new_str_like(nt, -1, msg) };
-        nt_node_set_ref(nt, id, "arguments", ast_args(nt, ea, 2));
+        int base = nt->count, ra = spl_over_cap_arity(c, id, wt, over);
+        if (ra < 0) {
+          char msg[160];
+          snprintf(msg, sizeof msg, "spinel: a splat of more than %d arguments into %s is not supported", over - 1, nm);
+          int ea[2] = { ast_const_read(nt, "NotImplementedError"), nt_new_str_like(nt, -1, msg) };
+          ra = ast_args(nt, ea, 2);
+        }
+        nt_node_set_ref(nt, id, "arguments", ra);
         nt_node_set_ref(nt, id, "receiver", -1);
         nt_node_set_ref(nt, id, "block", -1);
         nt_node_set_str(nt, id, "name", "raise");
@@ -44277,8 +44300,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
         nt_node_set_int(nt, id, "spl_over", 0);
         nt_mark_builtin_call(nt, id);
         comp_grow_node_arrays(c);
-        for (int k = 0; k < 2; k++) c->nscope[ea[k]] = c->nscope[id];
-        c->nscope[nt_ref(nt, id, "arguments")] = c->nscope[id];
+        comp_stamp_nodes_from(c, base, id);
         changed = 1;
         continue;
       }

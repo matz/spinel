@@ -83192,23 +83192,23 @@ static int sclass_new_keeps_self(const NodeTable *nt, int call) {
   if (k != NK_ArrayNode && k != NK_HashNode && k != NK_RangeNode && k != NK_IntegerNode) return 0;
   return str_in(nm, sclass_new_iter);
 }
-/* Rewrite a single `new` or `allocate` call node sent to self into CRuby's
-   TypeError/ArgumentError after evaluating its arguments. */
-static int sclass_new_rewrite_call(NodeTable *nt, int n, int rw_new, int rw_alloc) {
+/* Check whether a `new` or `allocate` call node sent to self can be rewritten
+   or guarded safely (returning 1 and filling *alloc_out and *ac_out). */
+static int sc_call_can_rewrite(const NodeTable *nt, int n, int rw_new, int rw_alloc, int *alloc_out, int *ac_out) {
   if (!rw_new && !rw_alloc) return 0;
   const char *nm = nt_str(nt, n, "name");
   if (!nm || !((rw_new && sp_streq(nm, "new")) || (rw_alloc && sp_streq(nm, "allocate")))) return 0;
   int recv = nt_ref(nt, n, "receiver"), ac = 0;
   if (recv >= 0 && nt_kind(nt, sclass_new_unparen(nt, recv)) != NK_SelfNode) return 0;
   const int *av = nt_call_args(nt, n, &ac);
-  int stmts[2], ns = 0, alloc_call = !sp_streq(nm, "new");
+  int alloc_call = !sp_streq(nm, "new");
   /* (allocate counts its arguments: a splat's or a keyword's count is not the node's) */
   if (alloc_call)
     for (int i = 0; i < ac; i++)
       if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_SplatNode) return 0;
-  /* (a passed block is converted as the call runs, and a forwarded or double-splatted argument too: left as it is) */
   int blk = nt_ref(nt, n, "block");
-  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) return 0;
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode &&
+      (alloc_call || nt_ref(nt, blk, "expression") < 0)) return 0;
   for (int i = 0; i < ac; i++) {
     if (nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode) return 0;
     if (nt_kind(nt, av[i]) == NK_SplatNode && nt_ref(nt, av[i], "expression") < 0) return 0;
@@ -83216,14 +83216,14 @@ static int sclass_new_rewrite_call(NodeTable *nt, int n, int rw_new, int rw_allo
     int ne = 0;
     const int *ev = nt_arr(nt, av[i], "elements", &ne);
     for (int j = 0; j < ne; j++)
-      if (nt_kind(nt, ev[j]) == NK_AssocSplatNode) return 0;
+      if (nt_kind(nt, ev[j]) == NK_AssocSplatNode && nt_ref(nt, ev[j], "value") < 0) return 0;
   }
-  if (ac > 0) {
-    int ary = nt_new_node(nt, "ArrayNode");
-    if (ary < 0) return 0;
-    nt_node_set_arr(nt, ary, "elements", av, ac);
-    stmts[ns++] = ary;
-  }
+  if (alloc_out) *alloc_out = alloc_call;
+  if (ac_out) *ac_out = ac;
+  return 1;
+}
+/* Build `raise ::TypeError / ::ArgumentError, "..."` for a singleton class constructor call. */
+static int sc_build_raise_node(NodeTable *nt, int alloc_call, int ac) {
   char msg[64] = "can't create instance of singleton class";
   if (alloc_call && ac > 0) snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected 0)", ac);
   int ec = ast_const_read(nt, alloc_call && ac > 0 ? "ArgumentError" : "TypeError");
@@ -83231,16 +83231,16 @@ static int sclass_new_rewrite_call(NodeTable *nt, int n, int rw_new, int rw_allo
   int ra[2] = { ec, ast_str(nt, msg) };
   int fail = ast_call(nt, -1, "raise", ast_args(nt, ra, 2));
   nt_mark_builtin_call(nt, fail);
-  stmts[ns++] = fail;
-  int list = ast_stmts(nt, stmts, ns);
-  nt_node_reset_keep_loc(nt, n, "ParenthesesNode");
-  nt_node_set_ref(nt, n, "body", list);
-  return 1;
+  return fail;
 }
 
 typedef struct {
   char *key;
   int mask;
+  int def_new_cnt;
+  int def_alloc_cnt;
+  int def_new_deferred;
+  int def_alloc_deferred;
 } ScGivenEntry;
 
 typedef struct {
@@ -83254,8 +83254,14 @@ typedef struct {
   char *key;
   int is_lvar;
   int mask;
+  int deferred;
   int flag_new;
   int flag_alloc;
+  int ver_slot_new;
+  int ver_tag_new;
+  int ver_slot_alloc;
+  int ver_tag_alloc;
+  char *rename_to;
 } ScDefSite;
 
 typedef struct {
@@ -83268,9 +83274,11 @@ typedef struct {
 } ScGuardSite;
 
 typedef struct {
+  Compiler *c;
   NodeTable *nt;
   int iters;
   int changed;
+  int tmp_id;
   int collect_only;
   int deferred;
   int global_mask;
@@ -83374,7 +83382,34 @@ static void sc_given_add_in(ScGivenEntry **given, int *ngiven, int *cgiven, cons
   int i = sc_given_find_in(*given, *ngiven, key);
   if (i >= 0) { (*given)[i].mask |= mask; return; }
   SP_VEC_ENSURE(*given, *cgiven, *ngiven + 1, 16);
-  (*given)[(*ngiven)++] = (ScGivenEntry){ sp_xstrdup(key), mask };
+  (*given)[(*ngiven)++] = (ScGivenEntry){ .key = sp_xstrdup(key), .mask = mask };
+}
+
+static void sc_record_all_def_count(SclassNewWalk *w, const char *key, int is_lvar, int mask) {
+  if (!w->collect_only || !key || is_lvar || !mask) return;
+  int i = sc_given_find_in(w->all_given, w->nall_given, key);
+  if (i < 0) {
+    SP_VEC_ENSURE(w->all_given, w->call_given, w->nall_given + 1, 16);
+    i = w->nall_given++;
+    w->all_given[i] = (ScGivenEntry){ .key = sp_xstrdup(key) };
+  }
+  if (mask & SC_GIVEN_NEW) {
+    w->all_given[i].def_new_cnt++;
+    if (w->deferred > 0) w->all_given[i].def_new_deferred = 1;
+  }
+  if (mask & SC_GIVEN_ALLOC) {
+    w->all_given[i].def_alloc_cnt++;
+    if (w->deferred > 0) w->all_given[i].def_alloc_deferred = 1;
+  }
+}
+
+static int sc_key_has_deferred_multi(const SclassNewWalk *w, const char *key, int bit) {
+  if (!key) return 0;
+  int i = sc_given_find_in(w->all_given, w->nall_given, key);
+  if (i < 0) return 0;
+  if (bit == SC_GIVEN_NEW) return w->all_given[i].def_new_cnt >= 2 && w->all_given[i].def_new_deferred;
+  if (bit == SC_GIVEN_ALLOC) return w->all_given[i].def_alloc_cnt >= 2 && w->all_given[i].def_alloc_deferred;
+  return 0;
 }
 
 static int sc_given_mask_for(const SclassNewWalk *w, int which, const char *key, int is_lvar) {
@@ -83449,29 +83484,114 @@ static void sc_must_union(SclassNewWalk *w, const ScMustSnapshot *other) {
     sc_given_add_in(&w->given, &w->ngiven, &w->cgiven, other->given[i].key, other->given[i].mask);
 }
 
-static char *sc_resolve_const(const SclassNewWalk *w, int use_all, int n) {
-  int rooted = 0;
-  char *rel = sc_const_rel_path(w->nt, n, &rooted);
-  if (!rel) return NULL;
-  if (rooted || w->nns == 0) return rel;
+static int sc_const_known(const ScTypeEntry *types, int ntypes,
+                          const ScGivenEntry *given, int ngiven, const char *cand) {
+  return sc_type_find_in(types, ntypes, cand) >= 0 || sc_given_find_in(given, ngiven, cand) >= 0;
+}
+
+static char *sc_resolve_const_ex(const SclassNewWalk *w, int use_all, int n, int *found) {
+  if (found) *found = 0;
+  if (n < 0) return NULL;
+  const NodeTable *nt = w->nt;
+  NodeKind k = nt_kind(nt, n);
   const ScTypeEntry *types = use_all ? w->all_types : w->types;
   int ntypes = use_all ? w->nall_types : w->ntypes;
-  const ScGivenEntry *given = use_all ? w->all_given : w->given;
-  int ngiven = use_all ? w->nall_given : w->ngiven;
-  for (int i = w->nns - 1; i >= 0; i--) {
-    const char *cur = w->ns[i];
+  const ScGivenEntry *given = use_all ? w->all_given : w->may_given;
+  int ngiven = use_all ? w->nall_given : w->nmay_given;
+  if (k == NK_ConstantReadNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm) return NULL;
+    if (w->nns > 0) {
+      /* 1. Enclosing lexical namespaces from innermost to outermost. */
+      for (int i = w->nns - 1; i >= 0; i--) {
+        char *cand = sc_join_ns(w->ns[i], nm);
+        if (sc_const_known(types, ntypes, given, ngiven, cand)) {
+          if (found) *found = 1;
+          return cand;
+        }
+        free(cand);
+      }
+      /* 2. Superclass chain of the innermost enclosing namespace. */
+      int ti = sc_type_find_in(types, ntypes, w->ns[w->nns - 1]);
+      const char *cur = ti >= 0 ? types[ti].super : NULL;
+      for (int depth = 0; cur && depth < 32; depth++) {
+        char *cand = sc_join_ns(cur, nm);
+        if (sc_const_known(types, ntypes, given, ngiven, cand)) {
+          if (found) *found = 1;
+          return cand;
+        }
+        free(cand);
+        ti = sc_type_find_in(types, ntypes, cur);
+        cur = ti >= 0 ? types[ti].super : NULL;
+      }
+    }
+    /* 3. Top-level constant. */
+    if (found) *found = sc_const_known(types, ntypes, given, ngiven, nm);
+    return sp_xstrdup(nm);
+  }
+  if (k == NK_ConstantPathNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm) return NULL;
+    int par = nt_ref(nt, n, "parent");
+    if (par < 0) {
+      if (found) *found = sc_const_known(types, ntypes, given, ngiven, nm);
+      return sp_xstrdup(nm);
+    }
+    int base_found = 0;
+    char *base = sc_resolve_const_ex(w, use_all, par, &base_found);
+    if (!base) return NULL;
+    const char *cur = base;
     for (int depth = 0; cur && depth < 32; depth++) {
-      char *cand = sc_join_ns(cur, rel);
-      if (sc_type_find_in(types, ntypes, cand) >= 0 || sc_given_find_in(given, ngiven, cand) >= 0) {
-        free(rel);
+      char *cand = sc_join_ns(cur, nm);
+      if (sc_const_known(types, ntypes, given, ngiven, cand)) {
+        free(base);
+        if (found) *found = 1;
         return cand;
       }
       free(cand);
       int ti = sc_type_find_in(types, ntypes, cur);
       cur = ti >= 0 ? types[ti].super : NULL;
     }
+    if (!base_found && w->nns > 0) {
+      int rooted = 0;
+      char *rel = sc_const_rel_path(nt, n, &rooted);
+      if (rel && !rooted) {
+        for (int i = w->nns - 1; i >= 0; i--) {
+          char *cand = sc_join_ns(w->ns[i], rel);
+          if (sc_const_known(types, ntypes, given, ngiven, cand)) {
+            free(rel);
+            free(base);
+            if (found) *found = 1;
+            return cand;
+          }
+          free(cand);
+        }
+        int ti = sc_type_find_in(types, ntypes, w->ns[w->nns - 1]);
+        const char *scur = ti >= 0 ? types[ti].super : NULL;
+        for (int depth = 0; scur && depth < 32; depth++) {
+          char *cand = sc_join_ns(scur, rel);
+          if (sc_const_known(types, ntypes, given, ngiven, cand)) {
+            free(rel);
+            free(base);
+            if (found) *found = 1;
+            return cand;
+          }
+          free(cand);
+          ti = sc_type_find_in(types, ntypes, scur);
+          scur = ti >= 0 ? types[ti].super : NULL;
+        }
+      }
+      free(rel);
+    }
+    char *out = sc_join_ns(base, nm);
+    free(base);
+    return out;
   }
-  return rel;
+  return NULL;
+}
+
+static char *sc_resolve_const(const SclassNewWalk *w, int use_all, int n) {
+  return sc_resolve_const_ex(w, use_all, n, NULL);
 }
 
 static int sc_param_tree_has(const NodeTable *nt, int n, const char *vn) {
@@ -83519,14 +83639,194 @@ static void sc_record_def_site(SclassNewWalk *w, int node, const char *key, int 
     .key = key ? sp_xstrdup(key) : NULL,
     .is_lvar = is_lvar,
     .mask = mask,
+    .deferred = w->deferred > 0,
     .flag_new = -1,
-    .flag_alloc = -1
+    .flag_alloc = -1,
+    .ver_slot_new = -1,
+    .ver_tag_new = -1,
+    .ver_slot_alloc = -1,
+    .ver_tag_alloc = -1,
+    .rename_to = NULL
   };
+}
+
+static int sc_subtree_has_super_or_method(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && (sp_streq(nm, "__method__") || sp_streq(nm, "__callee__"))) return 1;
+  }
+  int ch = -1;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (sc_subtree_has_super_or_method(nt, ch)) return 1;
+  return 0;
+}
+
+static int sc_build_rooted_const_path(NodeTable *nt, const char *key) {
+  if (!key || !*key) return -1;
+  int cur = -1;
+  const char *p = key;
+  while (*p) {
+    const char *sep = strstr(p, "::");
+    size_t len = sep ? (size_t)(sep - p) : strlen(p);
+    char *seg = sp_xmalloc(len + 1);
+    memcpy(seg, p, len);
+    seg[len] = '\0';
+    int nd = nt_new_kind(nt, NK_ConstantPathNode);
+    nt_node_set_str(nt, nd, "name", seg);
+    if (cur >= 0) nt_node_set_ref(nt, nd, "parent", cur);
+    free(seg);
+    cur = nd;
+    if (!sep) break;
+    p = sep + 2;
+  }
+  return cur;
+}
+
+static int sc_def_is_versionable(const NodeTable *nt, const ScDefSite *d, const char *key, int bit) {
+  if (!(d->mask & bit) || !d->key || d->is_lvar || !sp_streq(d->key, key)) return 0;
+  if (nt_kind(nt, d->node) != NK_DefNode) return 0;
+  const char *nm = nt_str(nt, d->node, "name");
+  const char *want = bit == SC_GIVEN_NEW ? "new" : "allocate";
+  if (!nm || !sp_streq(nm, want)) return 0;
+  return !sc_subtree_has_super_or_method(nt, d->node);
+}
+
+/* Hoist arguments and any `&expr` block argument of `call_node` into local
+   assignments in `stmts` (evaluated once in left-to-right order before the
+   guard). When `build_args` is non-zero, returns a new ArgumentsNode reading
+   those temps (or -1 if there are no arguments) and rewires `BlockArgumentNode`
+   to read its converted temp. */
+static int sc_stage_call_args(SclassNewWalk *w, int call_node,
+                              int **stmts_out, int *ns_out, int *cs_out, int build_args) {
+  NodeTable *nt = w->nt;
+  int ac = 0;
+  const int *av0 = nt_call_args(nt, call_node, &ac);
+  int new_args = -1;
+  if (ac > 0) {
+    int *orig_av = sp_xmalloc(sizeof(int) * (size_t)ac);
+    memcpy(orig_av, av0, sizeof(int) * (size_t)ac);
+    int *new_av = build_args ? sp_xmalloc(sizeof(int) * (size_t)ac) : NULL;
+    for (int a = 0; a < ac; a++) {
+      int arg = orig_av[a];
+      NodeKind ak = nt_kind(nt, arg);
+      if (ak == NK_SplatNode) {
+        char tname[48];
+        snprintf(tname, sizeof tname, "__spinel_sc_a%d", w->tmp_id++);
+        int ary = ast_array(nt, &arg, 1);
+        int wr = ast_lvar_write(nt, tname, ary);
+        SP_VEC_ENSURE(*stmts_out, *cs_out, *ns_out + 1, 8);
+        (*stmts_out)[(*ns_out)++] = wr;
+        if (build_args) {
+          int nsp = nt_new_kind(nt, NK_SplatNode);
+          nt_node_set_ref(nt, nsp, "expression", ast_lvar_read(nt, tname));
+          new_av[a] = nsp;
+        }
+      }
+      else if (ak == NK_KeywordHashNode) {
+        int ne = 0;
+        const int *ev0 = nt_arr(nt, arg, "elements", &ne);
+        int *ev = ne > 0 ? sp_xmalloc(sizeof(int) * (size_t)ne) : NULL;
+        if (ne > 0) memcpy(ev, ev0, sizeof(int) * (size_t)ne);
+        for (int j = 0; j < ne; j++) {
+          int elem = ev[j];
+          NodeKind ek = nt_kind(nt, elem);
+          if (ek == NK_AssocSplatNode) {
+            int val = nt_ref(nt, elem, "value");
+            if (val >= 0) {
+              char vname[48];
+              snprintf(vname, sizeof vname, "__spinel_sc_a%d", w->tmp_id++);
+              int vwr = ast_lvar_write(nt, vname, val);
+              SP_VEC_ENSURE(*stmts_out, *cs_out, *ns_out + 1, 8);
+              (*stmts_out)[(*ns_out)++] = vwr;
+              if (build_args) nt_node_set_ref(nt, elem, "value", ast_lvar_read(nt, vname));
+              else nt_node_reset(nt, elem, "NilNode");
+            }
+            continue;
+          }
+          if (ek != NK_AssocNode) continue;
+          int key = nt_ref(nt, elem, "key");
+          int val = nt_ref(nt, elem, "value");
+          if (key >= 0 && nt_kind(nt, key) != NK_SymbolNode) {
+            char kname[48];
+            snprintf(kname, sizeof kname, "__spinel_sc_a%d", w->tmp_id++);
+            int kwr = ast_lvar_write(nt, kname, key);
+            SP_VEC_ENSURE(*stmts_out, *cs_out, *ns_out + 1, 8);
+            (*stmts_out)[(*ns_out)++] = kwr;
+            if (build_args) nt_node_set_ref(nt, elem, "key", ast_lvar_read(nt, kname));
+          }
+          if (val >= 0) {
+            char vname[48];
+            snprintf(vname, sizeof vname, "__spinel_sc_a%d", w->tmp_id++);
+            int vwr = ast_lvar_write(nt, vname, val);
+            SP_VEC_ENSURE(*stmts_out, *cs_out, *ns_out + 1, 8);
+            (*stmts_out)[(*ns_out)++] = vwr;
+            if (build_args) nt_node_set_ref(nt, elem, "value", ast_lvar_read(nt, vname));
+          }
+          if (!build_args) nt_node_reset(nt, elem, "NilNode");
+        }
+        free(ev);
+        if (build_args) new_av[a] = arg;
+        else nt_node_reset(nt, arg, "NilNode");
+      }
+      else {
+        char tname[48];
+        snprintf(tname, sizeof tname, "__spinel_sc_a%d", w->tmp_id++);
+        int wr = ast_lvar_write(nt, tname, arg);
+        SP_VEC_ENSURE(*stmts_out, *cs_out, *ns_out + 1, 8);
+        (*stmts_out)[(*ns_out)++] = wr;
+        if (build_args) new_av[a] = ast_lvar_read(nt, tname);
+      }
+    }
+    if (build_args) new_args = ast_args(nt, new_av, ac);
+    free(orig_av);
+    free(new_av);
+  }
+  int blk = nt_ref(nt, call_node, "block");
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+    int bexpr = nt_ref(nt, blk, "expression");
+    if (bexpr >= 0) {
+      char bname[48];
+      snprintf(bname, sizeof bname, "__tpconv_sc_%d", w->tmp_id++);
+      int bconv = block_conversion_call(nt, bexpr);
+      int bwr = ast_lvar_write(nt, bname, bconv);
+      SP_VEC_ENSURE(*stmts_out, *cs_out, *ns_out + 1, 8);
+      (*stmts_out)[(*ns_out)++] = bwr;
+      if (build_args) nt_node_set_ref(nt, blk, "expression", ast_lvar_read(nt, bname));
+      else nt_node_reset(nt, blk, "NilNode");
+      w->c->uses_blk_conv = 1;
+    }
+  }
+  return new_args;
+}
+
+/* Rewrite a single `new` or `allocate` call node sent to self into CRuby's
+   TypeError/ArgumentError after evaluating its arguments and block operand. */
+static int sclass_new_rewrite_call(SclassNewWalk *w, int n, int rw_new, int rw_alloc) {
+  NodeTable *nt = w->nt;
+  int alloc_call = 0, ac = 0;
+  if (!sc_call_can_rewrite(nt, n, rw_new, rw_alloc, &alloc_call, &ac)) return 0;
+  int orig_args = nt_ref(nt, n, "arguments");
+  int *stmts = NULL, ns = 0, cs = 0;
+  sc_stage_call_args(w, n, &stmts, &ns, &cs, 0);
+  if (orig_args >= 0) {
+    nt_node_set_ref(nt, n, "arguments", -1);
+    nt_node_reset(nt, orig_args, "NilNode");
+  }
+  SP_VEC_ENSURE(stmts, cs, ns + 1, 8);
+  stmts[ns++] = sc_build_raise_node(nt, alloc_call, ac);
+  int list = ast_stmts(nt, stmts, ns);
+  free(stmts);
+  nt_node_reset_keep_loc(nt, n, "ParenthesesNode");
+  nt_node_set_ref(nt, n, "body", list);
+  return 1;
 }
 
 static void sc_record_guard_site(SclassNewWalk *w, int call_node, const char *key, int is_lvar, int is_cls,
                                  int need_new, int need_alloc) {
-  if (w->collect_only || (!need_new && !need_alloc) || call_node < 0) return;
+  if (w->collect_only || call_node < 0) return;
   SP_VEC_ENSURE(w->guards, w->cguards, w->nguards + 1, 16);
   w->guards[w->nguards++] = (ScGuardSite){
     .call_node = call_node,
@@ -83556,11 +83856,33 @@ static int sc_def_matches_guard(const SclassNewWalk *w, const ScDefSite *d, cons
   return sc_key_is_ancestor_or_eq(w, g->key, d->key);
 }
 
+static int sc_can_rename_key(const SclassNewWalk *w, const char *key, int bit, const int *g_applied) {
+  const NodeTable *nt = w->nt;
+  for (int k = 0; k < w->nguards; k++) {
+    const ScGuardSite *gk = &w->guards[k];
+    const char *gnm = nt_str(nt, gk->call_node, "name");
+    int gbit = gnm && sp_streq(gnm, "new") ? SC_GIVEN_NEW
+             : (gnm && sp_streq(gnm, "allocate") ? SC_GIVEN_ALLOC : 0);
+    if (gbit != bit) continue;
+    int may_target = !gk->key || gk->is_lvar || sc_key_is_ancestor_or_eq(w, gk->key, key);
+    if (!may_target) continue;
+    if (g_applied[k] != bit) return 0;
+    if (!gk->key || gk->is_lvar || !sp_streq(gk->key, key)) return 0;
+    int blk = nt_ref(nt, gk->call_node, "block");
+    if (blk >= 0 && nt_subtree_has_kind(nt, blk, NK_SingletonClassNode)) return 0;
+  }
+  return 1;
+}
+
 static void sc_apply_deferred_guards(SclassNewWalk *w) {
   if (w->nguards <= 0) return;
   NodeTable *nt = w->nt;
-  int next_flag = 0;
+  int next_flag = 0, next_vslot = 0, next_mid = 0;
   int *g_applied = sp_xcalloc((size_t)w->nguards, sizeof(int));
+  int *g_alloc = sp_xcalloc((size_t)w->nguards, sizeof(int));
+  int *g_ac = sp_xcalloc((size_t)w->nguards, sizeof(int));
+  int *g_vslot = sp_xmalloc(sizeof(int) * (size_t)w->nguards);
+  for (int i = 0; i < w->nguards; i++) g_vslot[i] = -1;
   int **g_flags = sp_xcalloc((size_t)w->nguards, sizeof(int *));
   int *g_nflags = sp_xcalloc((size_t)w->nguards, sizeof(int));
   /* Assign a flag ID to each matching ScDefSite and collect flag IDs per guard. */
@@ -83569,8 +83891,8 @@ static void sc_apply_deferred_guards(SclassNewWalk *w) {
     const char *nm = nt_str(nt, g->call_node, "name");
     int bit = nm && sp_streq(nm, "new") ? SC_GIVEN_NEW : (nm && sp_streq(nm, "allocate") ? SC_GIVEN_ALLOC : 0);
     if (!bit || (bit == SC_GIVEN_NEW && !g->need_new) || (bit == SC_GIVEN_ALLOC && !g->need_alloc)) continue;
-    int recv = nt_ref(nt, g->call_node, "receiver");
-    if (recv >= 0 && nt_kind(nt, sclass_new_unparen(nt, recv)) != NK_SelfNode) continue;
+    int alloc_call = 0, ac = 0;
+    if (!sc_call_can_rewrite(nt, g->call_node, bit == SC_GIVEN_NEW, bit == SC_GIVEN_ALLOC, &alloc_call, &ac)) continue;
     int cap = 0;
     for (int j = 0; j < w->ndefs; j++) {
       ScDefSite *d = &w->defs[j];
@@ -83588,17 +83910,85 @@ static void sc_apply_deferred_guards(SclassNewWalk *w) {
         g_flags[i][g_nflags[i]++] = fid;
       }
     }
-    if (g_nflags[i] > 0) g_applied[i] = bit;
+    if (g_nflags[i] > 0) {
+      g_applied[i] = bit;
+      g_alloc[i] = alloc_call;
+      g_ac[i] = ac;
+    }
+  }
+  /* When a constant class/module key has >= 2 eligible DefNodes for `new` or
+     `allocate` with at least one inside a deferred body (method/loop/block),
+     rename earlier deferred DefNodes so guarded calls dispatch to the latest
+     executed definition rather than whichever one was registered last. */
+  for (int i = 0; i < w->nguards; i++) {
+    int bit = g_applied[i];
+    if (!bit) continue;
+    const ScGuardSite *g = &w->guards[i];
+    if (!g->key || g->is_lvar || sc_type_find_in(w->all_types, w->nall_types, g->key) < 0) continue;
+    int blk = nt_ref(nt, g->call_node, "block");
+    if (blk >= 0 && nt_subtree_has_kind(nt, blk, NK_SingletonClassNode)) continue;
+    /* Check if a version slot was already created for (g->key, bit). */
+    int existing = -1;
+    for (int j = 0; j < w->ndefs; j++) {
+      ScDefSite *d = &w->defs[j];
+      int vs = bit == SC_GIVEN_NEW ? d->ver_slot_new : d->ver_slot_alloc;
+      if (vs >= 0 && d->key && !d->is_lvar && sp_streq(d->key, g->key)) { existing = vs; break; }
+    }
+    if (existing >= 0) { g_vslot[i] = existing; continue; }
+    if (!sc_can_rename_key(w, g->key, bit, g_applied)) continue;
+    int nver = 0, has_def_deferred = 0, keep_idx = -1, last_any = -1;
+    for (int j = 0; j < w->ndefs; j++) {
+      if (!sc_def_is_versionable(nt, &w->defs[j], g->key, bit)) continue;
+      nver++;
+      last_any = j;
+      if (w->defs[j].deferred) has_def_deferred = 1;
+      else keep_idx = j;
+    }
+    if (nver < 2 || !has_def_deferred) continue;
+    if (keep_idx < 0) keep_idx = last_any;
+    int vslot = next_vslot++;
+    int next_tag = 1;
+    for (int j = 0; j < w->ndefs; j++) {
+      ScDefSite *d = &w->defs[j];
+      if (!sc_def_matches_guard(w, d, g, bit)) continue;
+      if (!d->key || d->is_lvar || !sp_streq(d->key, g->key)) continue;
+      int *vslot_p = bit == SC_GIVEN_NEW ? &d->ver_slot_new : &d->ver_slot_alloc;
+      int *vtag_p = bit == SC_GIVEN_NEW ? &d->ver_tag_new : &d->ver_tag_alloc;
+      *vslot_p = vslot;
+      if (j != keep_idx && d->deferred && sc_def_is_versionable(nt, d, g->key, bit)) {
+        *vtag_p = next_tag++;
+        char mname[48];
+        snprintf(mname, sizeof mname, "__spinel_sc_m%d", next_mid++);
+        d->rename_to = sp_xstrdup(mname);
+      }
+      else {
+        *vtag_p = 0;
+      }
+    }
+    g_vslot[i] = vslot;
   }
   /* Rewrite guarded call sites first (so cloning any enclosing def captures the rewrite). */
   for (int i = 0; i < w->nguards; i++) {
     int bit = g_applied[i];
     if (!bit) continue;
     const ScGuardSite *g = &w->guards[i];
-    int orig_clone = nt_clone_subtree(nt, g->call_node);
-    int raise_clone = nt_clone_subtree(nt, g->call_node);
-    if (orig_clone < 0 || raise_clone < 0) continue;
-    if (!sclass_new_rewrite_call(nt, raise_clone, bit == SC_GIVEN_NEW, bit == SC_GIVEN_ALLOC)) continue;
+    int orig_recv = nt_ref(nt, g->call_node, "receiver");
+    int orig_args = nt_ref(nt, g->call_node, "arguments");
+    int orig_blk = nt_ref(nt, g->call_node, "block");
+    int *stmts = NULL, ns = 0, cs = 0;
+    int new_args = sc_stage_call_args(w, g->call_node, &stmts, &ns, &cs, 1);
+    if (orig_recv >= 0) nt_node_set_ref(nt, g->call_node, "receiver", -1);
+    if (orig_args >= 0) {
+      nt_node_set_ref(nt, g->call_node, "arguments", -1);
+      nt_node_reset(nt, orig_args, "NilNode");
+    }
+    if (orig_blk >= 0) nt_node_set_ref(nt, g->call_node, "block", -1);
+    int call_copy = nt_clone_subtree(nt, g->call_node);
+    if (call_copy < 0) { free(stmts); continue; }
+    if (orig_recv >= 0) nt_node_set_ref(nt, call_copy, "receiver", orig_recv);
+    if (new_args >= 0) nt_node_set_ref(nt, call_copy, "arguments", new_args);
+    if (orig_blk >= 0) nt_node_set_ref(nt, call_copy, "block", orig_blk);
+    int raise_node = sc_build_raise_node(nt, g_alloc[i], g_ac[i]);
     int pred = -1;
     for (int k = 0; k < g_nflags[i]; k++) {
       char gname[48];
@@ -83612,14 +84002,54 @@ static void sc_apply_deferred_guards(SclassNewWalk *w) {
         pred = orn;
       }
     }
-    int then_st = ast_stmts(nt, &orig_clone, 1);
-    int else_st = ast_stmts(nt, &raise_clone, 1);
+    int base_if = nt_new_node(nt, "IfNode");
     int el = nt_new_node(nt, "ElseNode");
-    nt_node_set_ref(nt, el, "statements", else_st);
-    nt_node_reset_keep_loc(nt, g->call_node, "IfNode");
-    nt_node_set_ref(nt, g->call_node, "predicate", pred);
-    nt_node_set_ref(nt, g->call_node, "statements", then_st);
-    nt_node_set_ref(nt, g->call_node, "subsequent", el);
+    nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &raise_node, 1));
+    nt_node_set_ref(nt, base_if, "predicate", pred);
+    nt_node_set_ref(nt, base_if, "statements", ast_stmts(nt, &call_copy, 1));
+    nt_node_set_ref(nt, base_if, "subsequent", el);
+    int top_if = base_if;
+    if (g_vslot[i] >= 0) {
+      int vslot = g_vslot[i];
+      char vname[48];
+      snprintf(vname, sizeof vname, "$__spinel_sc_v%d", vslot);
+      for (int j = w->ndefs - 1; j >= 0; j--) {
+        const ScDefSite *d = &w->defs[j];
+        int dv = bit == SC_GIVEN_NEW ? d->ver_slot_new : d->ver_slot_alloc;
+        int dt = bit == SC_GIVEN_NEW ? d->ver_tag_new : d->ver_tag_alloc;
+        if (dv != vslot || dt <= 0 || !d->rename_to) continue;
+        int cargs = new_args >= 0 ? nt_clone_subtree(nt, new_args) : -1;
+        int vrecv = sc_build_rooted_const_path(nt, g->key);
+        int vcall = ast_call(nt, vrecv, d->rename_to, cargs);
+        nt_copy_loc(nt, vcall, g->call_node);
+        if (orig_blk >= 0) nt_node_set_ref(nt, vcall, "block", nt_clone_subtree(nt, orig_blk));
+        int varg = ast_int(nt, dt);
+        int vpred = ast_call(nt, ast_gvar_read(nt, vname), "==", ast_args(nt, &varg, 1));
+        int vif = nt_new_node(nt, "IfNode");
+        nt_node_set_ref(nt, vif, "predicate", vpred);
+        nt_node_set_ref(nt, vif, "statements", ast_stmts(nt, &vcall, 1));
+        nt_node_set_ref(nt, vif, "subsequent", top_if);
+        top_if = vif;
+      }
+    }
+    if (ns == 0) {
+      int top_pred = nt_ref(nt, top_if, "predicate");
+      int top_st = nt_ref(nt, top_if, "statements");
+      int top_sub = nt_ref(nt, top_if, "subsequent");
+      nt_node_reset(nt, top_if, "NilNode");
+      nt_node_reset_keep_loc(nt, g->call_node, "IfNode");
+      nt_node_set_ref(nt, g->call_node, "predicate", top_pred);
+      nt_node_set_ref(nt, g->call_node, "statements", top_st);
+      nt_node_set_ref(nt, g->call_node, "subsequent", top_sub);
+    }
+    else {
+      SP_VEC_ENSURE(stmts, cs, ns + 1, 8);
+      stmts[ns++] = top_if;
+      int list = ast_stmts(nt, stmts, ns);
+      nt_node_reset_keep_loc(nt, g->call_node, "ParenthesesNode");
+      nt_node_set_ref(nt, g->call_node, "body", list);
+    }
+    free(stmts);
     w->changed = 1;
   }
   /* Wrap each referenced def site in post-order (inner before outer), merging
@@ -83631,9 +84061,12 @@ static void sc_apply_deferred_guards(SclassNewWalk *w) {
     if (d->flag_new < 0 && d->flag_alloc < 0) continue;
     int target = d->node;
     int *fids = NULL, nf = 0, fcap = 0;
+    int *vslots = NULL, *vtags = NULL, nv = 0, vcap = 0;
+    const char *rename_to = NULL;
     for (int k = j; k < w->ndefs; k++) {
       if (w->defs[k].node != target) continue;
       d_done[k] = 1;
+      if (!rename_to && w->defs[k].rename_to) rename_to = w->defs[k].rename_to;
       int pair[2] = { w->defs[k].flag_new, w->defs[k].flag_alloc };
       for (int p = 0; p < 2; p++) {
         if (pair[p] < 0) continue;
@@ -83644,17 +84077,43 @@ static void sc_apply_deferred_guards(SclassNewWalk *w) {
           fids[nf++] = pair[p];
         }
       }
+      int vp[2][2] = { { w->defs[k].ver_slot_new, w->defs[k].ver_tag_new },
+                       { w->defs[k].ver_slot_alloc, w->defs[k].ver_tag_alloc } };
+      for (int p = 0; p < 2; p++) {
+        if (vp[p][0] < 0) continue;
+        int seen = 0;
+        for (int q = 0; q < nv; q++) if (vslots[q] == vp[p][0]) { seen = 1; break; }
+        if (!seen) {
+          if (nv == vcap) {
+            vcap = vcap ? vcap * 2 : 4;
+            vslots = sp_xrealloc(vslots, sizeof(int) * (size_t)vcap);
+            vtags = sp_xrealloc(vtags, sizeof(int) * (size_t)vcap);
+          }
+          vslots[nv] = vp[p][0];
+          vtags[nv] = vp[p][1];
+          nv++;
+        }
+      }
     }
-    if (nf <= 0) { free(fids); continue; }
-    int *stmts = sp_xmalloc(sizeof(int) * (size_t)(nf + 1));
+    if (nf <= 0) { free(fids); free(vslots); free(vtags); continue; }
+    int *stmts = sp_xmalloc(sizeof(int) * (size_t)(nf + nv + 2));
     int ns = 0;
     for (int q = 0; q < nf; q++) {
       char gname[48];
       snprintf(gname, sizeof gname, "$__spinel_sc_g%d", fids[q]);
       stmts[ns++] = ast_gvar_write(nt, gname, nt_new_node(nt, "TrueNode"));
     }
+    for (int q = 0; q < nv; q++) {
+      char vname[48];
+      snprintf(vname, sizeof vname, "$__spinel_sc_v%d", vslots[q]);
+      stmts[ns++] = ast_gvar_write(nt, vname, ast_int(nt, vtags[q]));
+    }
     free(fids);
+    free(vslots);
+    free(vtags);
     NodeKind dk = nt_kind(nt, target);
+    char *orig_def_name = rename_to && dk == NK_DefNode && nt_str(nt, target, "name")
+                          ? sp_xstrdup(nt_str(nt, target, "name")) : NULL;
     int wrap_if = (dk == NK_DefNode && nt_ref(nt, target, "receiver") < 0) ||
                   dk == NK_AliasMethodNode;
     if (!wrap_if && dk == NK_CallNode) {
@@ -83682,7 +84141,9 @@ static void sc_apply_deferred_guards(SclassNewWalk *w) {
     else if (wrap_if) {
       int dclone = nt_clone_subtree(nt, target);
       if (dclone >= 0) {
+        if (rename_to && dk == NK_DefNode) nt_node_set_str(nt, dclone, "name", rename_to);
         stmts[ns++] = dclone;
+        if (orig_def_name) stmts[ns++] = ast_sym(nt, orig_def_name);
         int list = ast_stmts(nt, stmts, ns);
         nt_node_reset_keep_loc(nt, target, "IfNode");
         nt_node_set_ref(nt, target, "predicate", nt_new_node(nt, "TrueNode"));
@@ -83693,19 +84154,25 @@ static void sc_apply_deferred_guards(SclassNewWalk *w) {
     else {
       int dclone = nt_clone_subtree(nt, target);
       if (dclone >= 0) {
+        if (rename_to && dk == NK_DefNode) nt_node_set_str(nt, dclone, "name", rename_to);
         stmts[ns++] = dclone;
+        if (orig_def_name) stmts[ns++] = ast_sym(nt, orig_def_name);
         int list = ast_stmts(nt, stmts, ns);
         nt_node_reset_keep_loc(nt, target, "ParenthesesNode");
         nt_node_set_ref(nt, target, "body", list);
         w->changed = 1;
       }
     }
+    free(orig_def_name);
     free(stmts);
   }
   free(d_done);
   for (int i = 0; i < w->nguards; i++) free(g_flags[i]);
   free(g_flags);
   free(g_nflags);
+  free(g_vslot);
+  free(g_ac);
+  free(g_alloc);
   free(g_applied);
 }
 
@@ -83843,6 +84310,7 @@ static void sc_walk_nested_sclass_self(SclassNewWalk *w, int n, const ScBodyCtx 
       if (dm) {
         *must_mask |= dm;
         *may_mask |= dm;
+        sc_record_all_def_count(w, ctx->key, ctx->is_lvar, dm);
         sc_record_def_site(w, n, ctx->key, ctx->is_lvar, dm);
       }
     }
@@ -84087,6 +84555,7 @@ static void sc_walk_sclass_body(SclassNewWalk *w, int n, const ScBodyCtx *ctx, i
     if (dm) {
       *must_mask |= dm;
       *may_mask |= dm;
+      sc_record_all_def_count(w, ctx->key, ctx->is_lvar, dm);
       sc_record_def_site(w, n, ctx->key, ctx->is_lvar, dm);
     }
     return;
@@ -84140,16 +84609,19 @@ static void sc_walk_sclass_body(SclassNewWalk *w, int n, const ScBodyCtx *ctx, i
         may_cur |= w->all_global_mask | w->all_dyn_mask | sc_given_mask_for(w, 1, ctx->key, ctx->is_lvar);
       int rw_new = !(may_cur & SC_GIVEN_NEW);
       int rw_alloc = ctx->is_cls && !(may_cur & SC_GIVEN_ALLOC);
-      if ((rw_new || rw_alloc) && sclass_new_rewrite_call(nt, n, rw_new, rw_alloc)) {
+      if ((rw_new || rw_alloc) && sclass_new_rewrite_call(w, n, rw_new, rw_alloc)) {
         w->changed = 1;
         return;
       }
       const char *nm = nt_str(nt, n, "name");
-      if (nm && (sp_streq(nm, "new") || sp_streq(nm, "allocate"))) {
-        int need_new = (may_cur & SC_GIVEN_NEW) && !(must_cur & SC_GIVEN_NEW);
-        int need_alloc = ctx->is_cls && (may_cur & SC_GIVEN_ALLOC) && !(must_cur & SC_GIVEN_ALLOC);
-        if (need_new || need_alloc)
-          sc_record_guard_site(w, n, ctx->key, ctx->is_lvar, ctx->is_cls, need_new, need_alloc);
+      int r = nt_ref(nt, n, "receiver");
+      if (nm && (sp_streq(nm, "new") || sp_streq(nm, "allocate")) &&
+          (r < 0 || nt_kind(nt, sclass_new_unparen(nt, r)) == NK_SelfNode)) {
+        int multi_new = ctx->key && !ctx->is_lvar && sc_key_has_deferred_multi(w, ctx->key, SC_GIVEN_NEW);
+        int multi_alloc = ctx->is_cls && ctx->key && !ctx->is_lvar && sc_key_has_deferred_multi(w, ctx->key, SC_GIVEN_ALLOC);
+        int need_new = (may_cur & SC_GIVEN_NEW) && (!(must_cur & SC_GIVEN_NEW) || multi_new);
+        int need_alloc = ctx->is_cls && (may_cur & SC_GIVEN_ALLOC) && (!(must_cur & SC_GIVEN_ALLOC) || multi_alloc);
+        sc_record_guard_site(w, n, ctx->key, ctx->is_lvar, ctx->is_cls, need_new, need_alloc);
       }
     }
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
@@ -84353,11 +84825,22 @@ static void sc_walk_node(SclassNewWalk *w, int n) {
     int cp = nt_ref(nt, n, "constant_path");
     int sup = k == NK_ClassNode ? nt_ref(nt, n, "superclass") : -1;
     if (sup >= 0) sc_walk_node(w, sup);
-    int rooted = 0;
-    char *rel = sc_const_rel_path(nt, cp, &rooted);
-    char *full = rel ? (rooted || w->nns == 0 ? sp_xstrdup(rel) : sc_join_ns(w->ns[w->nns - 1], rel)) : NULL;
-    free(rel);
-    char *sup_name = sup >= 0 ? sc_resolve_const(w, w->collect_only || w->deferred > 0, sup) : NULL;
+    int use_all = w->collect_only || w->deferred > 0;
+    char *full = NULL;
+    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0) {
+      const char *nm = nt_str(nt, cp, "name");
+      int base_found = 0;
+      char *base = nm ? sc_resolve_const_ex(w, use_all, nt_ref(nt, cp, "parent"), &base_found) : NULL;
+      if (base && base_found) full = sc_join_ns(base, nm);
+      free(base);
+    }
+    if (!full) {
+      int rooted = 0;
+      char *rel = sc_const_rel_path(nt, cp, &rooted);
+      full = rel ? (rooted || w->nns == 0 ? sp_xstrdup(rel) : sc_join_ns(w->ns[w->nns - 1], rel)) : NULL;
+      free(rel);
+    }
+    char *sup_name = sup >= 0 ? sc_resolve_const(w, use_all, sup) : NULL;
     int tidx = -1;
     if (full) {
       if (w->collect_only)
@@ -84459,7 +84942,7 @@ int desugar_sclass_body_new(Compiler *c) {
   int has_sclass = 0;
   NT_FOREACH_KIND(nt, NK_SingletonClassNode, sc) { has_sclass = 1; break; }
   if (!has_sclass) return 0;
-  SclassNewWalk w = { .nt = nt, .iters = -1, .self_cls_idx = -1 };
+  SclassNewWalk w = { .c = c, .nt = nt, .iters = -1, .self_cls_idx = -1 };
   w.collect_only = 1;
   sc_walk_node(&w, nt->root_id);
   w.collect_only = 0;
@@ -84478,7 +84961,7 @@ int desugar_sclass_body_new(Compiler *c) {
   free(w.all_types);
   for (int i = 0; i < w.nall_given; i++) free(w.all_given[i].key);
   free(w.all_given);
-  for (int i = 0; i < w.ndefs; i++) free(w.defs[i].key);
+  for (int i = 0; i < w.ndefs; i++) { free(w.defs[i].key); free(w.defs[i].rename_to); }
   free(w.defs);
   for (int i = 0; i < w.nguards; i++) free(w.guards[i].key);
   free(w.guards);

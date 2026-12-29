@@ -48117,8 +48117,48 @@ static void bx_free_anchor(BxAnchor *A) {
   free(A->fld);
 }
 
+/* A Bignum needs a copy of a method included in Integer. Record included
+   methods before the class's own definitions, in reverse lookup order. */
+enum { BX_OWN = 1, BX_INCLUDED = 2 };
+
+static void bx_group_defs(const NodeTable *nt, const int *parent, const ScgQual *q, int g, int cls, char *seen, BxSeq *out) {
+  if (g < 0 || seen[g]) return;
+  seen[g] = 1;
+  for (int x = q->head[g]; x >= 0; x = q->next[x]) {   /* Included methods precede the module's own. */
+    int inc[64], n = scg_qual_includes(nt, parent, q, x, 0, inc, 64);
+    for (int k = n - 1; k >= 0; k--) bx_group_defs(nt, parent, q, inc[k], cls, seen, out);
+  }
+  for (int x = q->head[g]; x >= 0; x = q->next[x]) {
+    if (nt_kind(nt, x) != NK_ModuleNode) continue;
+    int body = class_def_body(nt, x), bn = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int k = 0; k < bn; k++) {
+      if (nt_kind(nt, bb[k]) == NK_DefNode) { bx_seq_push(out, bb[k], cls); continue; }
+      int *arms = NULL, na = 0;
+      cdef_stmt_arms(nt, bb[k], &arms, &na);
+      for (int j = 0; j < na; j++) bx_seq_push(out, arms[j], cls);
+      free(arms);
+    }
+  }
+}
+
+static void bx_include_defs(NodeTable *nt, int cls, const int *bb, int bn, ScgQual *q, int *n0, BxSeq *seq) {
+  int k = 0;
+  while (k < bn && !(nt_kind(nt, bb[k]) == NK_CallNode && nt_name_is(nt, bb[k], SYM_INCLUDE))) k++;
+  if (k == bn) return;
+  const int *parent = nt_parents(nt);
+  if (!q->qn) {
+    *n0 = nt->count;
+    scg_qual_build(nt, parent, *n0, q);
+  }
+  int inc[64], n = scg_qual_includes(nt, parent, q, cls, 0, inc, 64);
+  char *seen = sp_xcalloc((size_t)q->names.n + 1, 1);
+  for (int i = n - 1; i >= 0; i--) bx_group_defs(nt, parent, q, inc[i], cls, seen, seq);
+  free(seen);
+}
+
 static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def, int ocls,
-                                  int xcount, const unsigned char *xnest) {
+                                  int xcount, const unsigned char *xnest, int included) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ocp = nt_ref(nt, ocls, "constant_path");
   const char *mn = ocp >= 0 ? key_name(c, ocp) : nt_str(nt, ocls, "name");
@@ -48128,6 +48168,12 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
   if (nt_ref(nt, def, "receiver") >= 0) return 0;
   const char *name = nt_str(nt, def, "name");
   if (!name) return 0;
+  if (included) {
+    const char *owner = builtin_method_owner("Integer", name);
+    if (sp_builtin_extra_name_index(bx, name) >= 0 || (owner && sp_streq(owner, "Integer"))) return 0;
+    int prev = bx_tables_find(T, bx, name);
+    if (prev >= 0 && nt_int(nt, prev, "bx_own", 0) != BX_INCLUDED) return 0;
+  }
   /* a method the body leaves private or protected (`private :m`, a bare `private`
      above it): its copy serves the class's own calls (bare, `self.`), and a call
      with another receiver keeps its name, so the visibility check refuses it
@@ -48143,7 +48189,12 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
      `module Scope; TOKEN = :nested; class ::Integer; def token = TOKEN` reads
      Scope::TOKEN, and the copy would read the top-level TOKEN. It stands the
      name down as below, and a call on a Bignum is refused. */
-  if (ocls < xcount && xnest[ocls] && bx_reads_bare_const(nt, def)) shape_ok = 0;
+  if ((included || (ocls < xcount && xnest[ocls])) && bx_reads_bare_const(nt, def)) shape_ok = 0;
+  if (included && (nt_subtree_has_kind(nt, def, NK_SuperNode) ||
+                   nt_subtree_has_kind(nt, def, NK_ForwardingSuperNode))) shape_ok = 0;
+  /* An included method becomes available after both its definition
+     and the reopening that includes its module. */
+  int origin = included && elab_cmp(elab_point_of(c, ocls), elab_point_of(c, def)) == PROG_AFTER ? ocls : def;
   int bi = sp_builtin_extra_name_index(bx, name);
   if (!shape_ok) {
     /* A reopen this registration cannot clone (post-splat parameters) still
@@ -48152,7 +48203,8 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
     int op = nt_new_node(nt, "NilNode");
     if (op < 0) return 0;
     nt_pass_flag_set(nt, op, NT_PF_BX_OPAQUE);
-    nt_node_set_int(nt, op, "bx_orig_def", def + 1);
+    if (included) nt_node_set_int(nt, op, "bx_own", BX_INCLUDED);
+    nt_node_set_int(nt, op, "bx_orig_def", origin + 1);
     if (bi >= 0 && T->gdef[bx]) {
       int g = T->gdef[bx][bi];
       if (g >= 0 && nt_int(nt, g, "bx_orig_def", 0)) nt_node_set_int(nt, op, "bx_prev", g + 1);
@@ -48171,7 +48223,7 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
   if (clone < 0) return 0;
   /* (the def it copies, which stands at a point of the program:
      desugar_builtin_scalar_calls keeps a call ahead of it builtin) */
-  nt_node_set_int(nt, clone, "bx_orig_def", def + 1);
+  nt_node_set_int(nt, clone, "bx_orig_def", origin + 1);
   if (!bx_prepend_self_param(nt, clone)) return 0;
   bi_self_to_local(nt, br, clone, mn, 1);
   char gn[256];
@@ -48188,10 +48240,10 @@ static int bx_register_reopen_def(Compiler *c, BiRoots *br, BxTables *T, int def
     }
     T->gdef[bx][bi] = clone;
     /* (`module Comparable; def clamp`: a method of the program's, as its `def >` is, for every value Comparable is in) */
-    if (bx == SP_BX_COMPARABLE) nt_node_set_int(nt, clone, "bx_own", 1);
+    if (bx == SP_BX_COMPARABLE) nt_node_set_int(nt, clone, "bx_own", BX_OWN);
   } else {
     /* a method the program adds, not one builtins/ defines (bx_recv_takes) */
-    nt_node_set_int(nt, clone, "bx_own", 1);
+    nt_node_set_int(nt, clone, "bx_own", included ? BX_INCLUDED : BX_OWN);
     int j = -1;
     for (int m = 0; m < T->odef_n[bx]; m++)
       if (sp_streq(T->odef_name[bx][m], name)) { j = m; break; }
@@ -48440,6 +48492,8 @@ int desugar_builtin_scalar_defs(Compiler *c) {
   /* (kept to the pass's end: the order of a version against a call asks it, bx_order) */
   BxAnchor A;
   bx_init_anchors(c, tb, tn, xcount, &xanchor, &is_anchor, &xnest, &nx, &A);
+  ScgQual mix = {0};
+  int mix_n = 0;
   BxSeq seq = { NULL, NULL, 0, 0, NULL, nt_nroots(nt) };
   seq.file_done = (unsigned char *)sp_xcalloc((size_t)seq.nfile + 1, 1);
   BxTables T;
@@ -48495,6 +48549,8 @@ int desugar_builtin_scalar_defs(Compiler *c) {
     if (bx >= 0 && !tfile[i]) bx_nb_push(&nb, &nbn, &cap, st);
     /* the defs in the order they run: the statement's own, with the reopens nested in it at their places */
     seq.n = 0;
+    if (bx == SP_BX_INTEGER) bx_include_defs(nt, st, bb, bn, &mix, &mix_n, &seq);
+    int included = seq.n;
     if (anchors) {
       memset(seq.file_done, 0, (size_t)seq.nfile + 1);
       bx_seq_walk(nt, xanchor, xcount, st, bx >= 0, st, -1, &seq);
@@ -48511,9 +48567,10 @@ int desugar_builtin_scalar_defs(Compiler *c) {
       int def = seq.def[s];
       if (nt_kind(nt, def) != NK_DefNode) continue;
       if (def < xcount) bx_seen[def] = 1;
-      if (bx_register_reopen_def(c, &br, &T, def, seq.cls[s], xcount, xnest)) changed = 1;
+      if (bx_register_reopen_def(c, &br, &T, def, seq.cls[s], xcount, xnest, s < included)) changed = 1;
     }
   }
+  if (mix.qn) scg_qual_free(&mix, mix_n);
   bx_mark_unseen_reopens(c, &A, &T, xcount, bx_seen);
   free(bx_seen);
   bi_roots_free(&br);
@@ -49250,6 +49307,8 @@ int desugar_builtin_scalar_calls(Compiler *c) {
        widens it to TY_POLY and emit_call_reboxed dispatches nil to NilClass. */
     if (name && cplan_nil_scalar_target(c, id, cplan_call_name(nt, id), rt) >= 0) continue;
     int cargc = 0; nt_call_args(nt, id, &cargc);
+    /* A machine Integer uses the module method through its class. */
+    if (rt == TY_INT && nt_int(nt, copy, "bx_own", 0) == BX_INCLUDED) continue;
     int ok = bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, name, cargc, copy);
     const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, recv, rt, name);
     if (cmp_cls) ok = 1;

@@ -6432,6 +6432,8 @@ static void cgtl_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf 
                 "  return 0;\n}\n");
 }
 
+const char *cg_boot_name_fn(Compiler *c) { return pd_helper(c, "cgtopname", cgtl_make, NULL); }
+
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b);
 /* `Socket.const_get(name)` and `Socket.const_defined?(name[, inherit])`, the name known only at run time: the
    system's constants are asked first, by the run time's table (sp_sock_const), then the call's arms, which are
@@ -6574,6 +6576,34 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     if (def) buf_printf(b, ", 1, &_v%d)) _w%d = 1; else _w%d = ({ ", kv, kv, kv);
     else buf_printf(b, ", 0, &_v%d)) _w%d = _v%d; else _w%d = ({ ", kv, kv, kv, kv);
   }
+  /* a constant the run set under a computed name (lib/sp_rtconst.h), of the class or an ancestor ahead of any that
+     holds the name statically, comes before the arms */
+  int rw = -1;
+  if (g_cgp.uses_rtconst) {
+    Buf k = {0, 0, 0};
+    NodeKind ik = argc == 2 ? nt_kind(nt, argv[1]) : NK_TrueNode;
+    const char *bn = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? const_node_builtin_name(c, recv) : NULL;
+    if (kv >= 0) buf_printf(&k, "_k%d", kv);
+    else if (recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && repr_as_ty(c, recv) == TY_CLASS) emit_expr(c, recv, &k);
+    else if (rk0 == CG_OBJECT || rk0 == comp_core_class(c, CORE_OBJECT)) emit_builtin_class_value(c, "Object", &k);
+    else if (rk0 >= 0) buf_printf(&k, "((sp_Class){%d})", rk0);
+    else if (bn) emit_builtin_class_value(c, bn, &k);
+    if (argc > 2 || (ik != NK_TrueNode && ik != NK_FalseNode && ik != NK_NilNode && ik != NK_LocalVariableReadNode)) k.len = 0;
+    if (!k.len) buf_printf(b, "sp_rtconst_unasked(sp_pd_%s(), _t%d); ", rtconst_prog_fn(c), t);
+    else {
+      rw = ++g_tmp;
+      buf_printf(b, "sp_RbVal _x%d = sp_box_nil(); %s _y%d; if (sp_rtconst_get(sp_pd_%s(), %s, _t%d, ", rw, def ? "sp_bool" : "sp_RbVal", rw,
+                 rtconst_prog_fn(c), k.p, t);
+      if (sock) buf_printf(b, "_t%d.tag == SP_TAG_SYM", sock);
+      else buf_puts(b, st == TY_SYMBOL ? "1" : "0");
+      buf_puts(b, ", ");
+      if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
+      buf_printf(b, ", &_x%d)) _y%d = %s", rw, rw, def ? "1" : "_x");
+      if (!def) buf_printf(b, "%d", rw);
+      buf_printf(b, "; else _y%d = ({ ", rw);
+    }
+    free(k.p);
+  }
   NodeKind rvk = nt_kind(nt, recv);
   const char *rnm = (nt_is_const_ref_kind(rvk))
                     ? nt_str(nt, recv, "name") : NULL;
@@ -6602,13 +6632,14 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const char *wstage = st == TY_SYMBOL ? "sp_exc_stage_name" : st == TY_STRING ? "sp_exc_stage_name_str" : NULL;
   char mbuf[300];
   if (memo && wstage) { snprintf(mbuf, sizeof mbuf, "%s%s", st == TY_SYMBOL ? "\002" : "\003", memo); memo = mbuf; }
-  if (cbt && kv < 0)
+  if (cbt && kv < 0 && !g_cgp.uses_rtconst)
     unsupported(c, id, "const_get with a name known only at run time and no class or module receiver");
   const char *had = memo && narm > 0 && cm <= 0 ? cg_armfn_find(arms[0], narm, def, memo) : NULL;
   if (had) {
     buf_printf(b, "%s _t%d = %s(_t%d", def ? "sp_bool" : "sp_RbVal", tr, had, t);
     if (ts >= 0) buf_printf(b, ", _t%d", ts);
     buf_printf(b, "); _t%d; })", tr);
+    if (rw >= 0) buf_printf(b, "; _y%d; })", rw);
     if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
     free(sv.p);
     return 1;
@@ -6683,7 +6714,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     if (!pd_hoist(c, id, "const_defined?", b, from, lm, tr, TY_BOOL, dpid, dpty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
     else if (memo && narm > 0) cg_armfn_add(arms[0], narm, def, memo, b->p + from);
     buf_printf(b, " _t%d; })", tr);
-  if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
+    if (rw >= 0) buf_printf(b, "; _y%d; })", rw);
+    if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
     free(sv.p); free(in.p);
     return 1;
   }
@@ -6696,7 +6728,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   /* (a builtin top-level name the program never writes, which a lookup reaching Object's finds in CRuby: cgtl_make) */
   if (argc == 1 && !(rk >= 0 && class_below_object(c, rk)))
     buf_printf(b, " if (sp_pd_%s(_t%d)) sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"const_get of %%s, a builtin constant "
-                  "the program does not name, is not supported\", _t%d)); else", pd_helper(c, "cgtopname", cgtl_make, NULL), t, t);
+                  "the program does not name, is not supported\", _t%d)); else", cg_boot_name_fn(c), t, t);
   /* (inline, as the arms read the class) */
   if (cm > 0) { char kn[24]; snprintf(kn, sizeof kn, "_k%d", kv); emit_const_missing_arms(c, id, kn, tr, b); }
   buf_puts(b, " ");
@@ -6708,6 +6740,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   if (cm > 0 || !pd_hoist(c, id, "const_get", b, from, lm, tr, TY_POLY, pid, pty, ts >= 0 ? 2 : 1)) buf_puts(b, "}");
   else if (memo && narm > 0) cg_armfn_add(arms[0], narm, def, memo, b->p + from);
   buf_printf(b, " _t%d; })", tr);
+  if (rw >= 0) buf_printf(b, "; _y%d; })", rw);
   if (kv >= 0) buf_printf(b, "; _w%d; })", kv);
   free(sv.p); free(in.p);
   return 1;

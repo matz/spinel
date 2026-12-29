@@ -313,6 +313,12 @@ void elab_note_conditional_defs(Compiler *c);   /* fills g_cond_defs, in source 
 void elab_free(Compiler *c);
 void elab_note_method_ids(Compiler *c);
 void elab_note_const_writes(Compiler *c);   /* the source's constant writes, before any pass */
+/* The constants set under a name only the run gives (analyze_const.c, lib/sp_rtconst.h) */
+int rtconst_call(Compiler *c, int id);             /* is call id Module#const_set with a computed name? */
+int rtconst_stays(Compiler *c, const int *par, int id);   /* ...one no expansion gives a literal name later */
+int rtconst_calls(Compiler *c);                    /* does the program hold one? */
+void rtconst_note_reads(Compiler *c);              /* the constant reads the program writes, before any pass */
+void rtconst_note_text(Compiler *c, const NodeTable *text);   /* ...and those of an evaluated text, as it is parsed */
 void elab_note_spliced_const_write(Compiler *c, int node);   /* ...and one a form of the walk splices in (#10791) */
 int elab_source_writes_const(Compiler *c, const char *name, int top);   /* ...one of them writes `name` (top: where the top level finds it) */
 int elab_source_values_const(Compiler *c, const char *name);   /* ...one of them gives `name` a value (`K = e.class`), not a class or module header */

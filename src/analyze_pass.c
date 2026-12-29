@@ -21653,6 +21653,12 @@ static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, i
       else if (bk->is_hash) ch |= fold_slot_evidence(c, ty_ref_lv(cv), 0, 0, 1, bk->hk, bk->hv, NULL);
       else ch |= fold_slot_evidence(c, ty_ref_lv(cv), 1, 0, 0, TY_UNKNOWN, bk->elem, NULL);
     }
+    /* (and what a const_set of a computed name may have kept there) */
+    if (dn > 0 || nt_int(nt, v, "dyn_cbt", 0) > 0)
+      for (int s = an_calls_named_first(c, "const_set"); s >= 0; s = an_calls_named_next(s)) {
+        int an = 0; const int *av = rtconst_call(c, s) ? nt_call_args(nt, s, &an) : NULL;
+        if (av) ch |= wbs_walk(c, av[1], bk, depth + 1);
+      }
     if (dn > 0) return ch;
   }
   /* a send of a name the run gives: the containers each arm answers, one of which the send's value is

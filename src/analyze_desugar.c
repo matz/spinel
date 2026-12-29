@@ -1317,12 +1317,14 @@ int desugar_bare_class_self_calls(Compiler *c) {
     { "object_id", 0 }, { "__id__", 0 }, { "hash", 0 }, { "nil?", 0 }, { "is_a?", 1 },
     { "kind_of?", 1 }, { "instance_of?", 1 }, { "equal?", 1 }, { "eql?", 1 },
     { "singleton_class?", 0 },
+    /* (of a name only the run gives: rtconst_call) */
+    { "const_set", -1 },
   };
   static const char *const calls_of[] = {
     "const_get", "const_defined?", "superclass", "ancestors", "subclasses",
     "include?", "to_s", "inspect", "frozen?", "itself", "constants",
     "object_id", "__id__", "hash", "nil?", "is_a?", "kind_of?",
-    "instance_of?", "equal?", "eql?", "singleton_class?", "members", NULL
+    "instance_of?", "equal?", "eql?", "singleton_class?", "members", "const_set", NULL
   };
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -1341,6 +1343,9 @@ int desugar_bare_class_self_calls(Compiler *c) {
     if (id >= c->node_cap) continue;
     Scope *sc = comp_scope_of(c, id);
     int in_cmethod = sc && sc->name && sc->is_cmethod && sc->class_id >= 0;
+    if (is_const_set_name(nm) &&
+        (!rtconst_call(c, id) || (in_cmethod && call_target(c, id, sc->class_id, nm, CT_CMETHOD, NULL) >= 0) ||
+         call_target(c, id, -1, nm, CT_TOP, NULL) >= 0)) continue;
     int in_body = (!sc || !sc->name) && self_class_body(c, id) >= 0;
     if (!in_cmethod && !in_body) continue;
     if (rec) {
@@ -7950,7 +7955,10 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     /* a const_defined? arm that does not build is dropped, which would answer
        false: only the one-argument form, whose arms all build, is taken */
     if (sock && (argc > 2 || (argc == 2 && (nt_kind(nt, argv[1]) == NK_FalseNode || nt_kind(nt, argv[1]) == NK_NilNode)))) continue;
-    if (sp_streq(nm, "const_defined?") && argc != 1 && !sock) {
+    NodeKind fk = argc == 2 ? nt_kind(nt, argv[1]) : NK_NONE;
+    int flagged = argc == 2 && rtconst_calls(c) &&
+                  (fk == NK_TrueNode || fk == NK_FalseNode || fk == NK_NilNode || fk == NK_LocalVariableReadNode);
+    if (sp_streq(nm, "const_defined?") && argc != 1 && !sock && !flagged) {
       if (cbt && own_only && !nt_int(nt, id, "dyn_cbt", 0)) {
         free(cand); free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
         if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, &cand, &bstart, &bk, &atrk) == 0) {
@@ -8065,7 +8073,8 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
       }
     }
     if (ncand == 0) {
-      if (cbt && !nt_int(nt, id, "dyn_cbt", 0)) { nt_node_set_int(nt, id, "dyn_cbt", 1); changed = 1; }
+      /* (nor one a const_set of a computed name may answer: the run time's table) */
+      if ((cbt || (rk1 != CG_NONE && rtconst_calls(c))) && !nt_int(nt, id, "dyn_cbt", 0)) { nt_node_set_int(nt, id, "dyn_cbt", 1); changed = 1; }
       continue;
     }
     int base = nt->count;
@@ -61582,7 +61591,8 @@ static int cle_const_unplaced(HdCtx *h, const char *nm) {
     case NK_CallNode: {
       int an = 0; const int *av = hd_named(nt, id, "const_set") ? nt_call_args(nt, id, &an) : NULL;
       const char *l = an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
-      if (an > 0 && (!l || sp_streq(l, nm))) return 1;
+      /* (one of a name only the run gives raises where a read the source spells could find it: lib/sp_rtconst.h) */
+      if (an > 0 && (l ? sp_streq(l, nm) : !rtconst_stays(h->c, h->parent, id))) return 1;
       break;
     }
     default: break;
@@ -70458,6 +70468,9 @@ int desugar_dynamic_const_get(Compiler *c) {
   char **done = NULL; int ndone = 0;
   int q_built = 0;   /* q, built at the first call to resolve */
   ScgQual q; memset(&q, 0, sizeof q);
+  /* (nor does a table made here hold a name a const_set gives at run time: the arms of
+     desugar_dynamic_const_get_arms ask the run time's too) */
+  if (rtconst_calls(c)) return 0;
   int user_def = 0;
   for (int id = 0; id < n0 && !user_def; id++)
     if (nt_kind(nt, id) == NK_DefNode && nt_name_is(nt, id, SYM_CONST_DEFINED_P)) user_def = 1;

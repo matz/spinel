@@ -19628,7 +19628,12 @@ static void emit_poly_ivar_defined_computed(Compiler *c, int id, int recv, TyKin
   char bst[160];
   snprintf(bst, sizeof bst, "%s = sp_bivar_defined(_t%d, %s)", dv, tv, syv);
   emit_bivar_arm(c, tv, bst, b);
-  buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) %s;", tv, bst);
+  /* a class value: its slots by name, as the get arm reads them, ahead of the map */
+  char dex[80];
+  snprintf(dex, sizeof dex, "sp_bivar_defined(_t%d, %s)", tv, syv);
+  buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) { ", tv);
+  emit_class_ivar_by_name(c, tv, syv, 'd', dex, b);
+  buf_puts(b, "}");
   static const PdParam ps[] = { { "sp_RbVal", "_t" }, { "sp_sym", "_sy" } };
   b = site;
   g_ivar_by_id = 0;

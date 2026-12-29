@@ -1,0 +1,31 @@
+SET 2
+CUR 3
+END 10
+read "d"
+default 4
+IO::SEEK_CUR 5
+Integer 11
+to_int 3
+unknown "TypeError: no implicit conversion of Symbol into Integer"
+String "TypeError: no implicit conversion of String into Integer"
+nil "TypeError: no implicit conversion from nil to integer"
+each :SET 0
+each 0 0
+each :END 11
+each nil "TypeError: no implicit conversion from nil to integer"
+any SET 1
+any CUR 2
+any 0 4
+any default 5
+any unknown "TypeError: no implicit conversion of Symbol into Integer"
+any nil "TypeError: no implicit conversion from nil to integer"
+any each :END 11
+any each 0 0
+any SET "NoMethodError: undefined method 'sysseek' for an instance of Integer"
+any CUR "NoMethodError: undefined method 'sysseek' for an instance of Integer"
+any 0 "NoMethodError: undefined method 'sysseek' for an instance of Integer"
+any default "NoMethodError: undefined method 'sysseek' for an instance of Integer"
+any unknown "NoMethodError: undefined method 'sysseek' for an instance of Integer"
+any nil "NoMethodError: undefined method 'sysseek' for an instance of Integer"
+any each :END "NoMethodError: undefined method 'sysseek' for an instance of Integer"
+any each 0 "NoMethodError: undefined method 'sysseek' for an instance of Integer"

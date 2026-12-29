@@ -1,0 +1,20 @@
+NameError: method 'a' for class '#<Class:Shift>' is private
+#<Class:Shift>
+NameError: method 'a' for class '#<Class:Pcm>' is private
+#<Class:Pcm>
+NameError: method 'a' for class '#<Class:Block>' is private
+#<Class:Block>
+4
+NameError: method 'a' for class '#<Class:Pro>' is protected
+#<Class:Pro>
+NameError: method 'a' for class '#<Class:Sub>' is protected
+#<Class:Sub>
+1
+NameError: method 'a' for class 'Inst' is private
+Inst
+NameError: method 'a' for class 'Redef' is private
+Redef
+NameError: method 'a' for class 'Inst' is private
+Inst
+NameError: method 'a' for class 'Inst' is private
+Inst

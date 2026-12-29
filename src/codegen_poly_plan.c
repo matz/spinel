@@ -1,5 +1,5 @@
 /* codegen_poly_plan.c -- the poly dispatch's arm families, moved out of
-   emit_poly_method_dispatch (codegen_call.c), and the --plan-check shadow
+   emit_poly_method_dispatch (codegen_call_poly.c), and the --plan-check shadow
    that holds the arms it writes against the resolver's (cplan_poly,
    call_plan.c; #7100 Phase C). */
 
@@ -426,38 +426,71 @@ static int plan_put_strsub(Compiler *c, TyKind ret, TyKind mret, const char *cal
 
 /* so: the call's result slot is an oint (plan_slot_oint), one slot for
    every arm */
+struct sp0_entry { char *name; int blk, ncand, ncall_arm; struct sp0_entry *next; };
+#define SP0_BUCKETS 1024
+
+typedef struct CgPolyPlanCaches {
+  char **slp_key, **slp_val;
+  int slp_cap, slp_n, slp_nclasses;
+  struct sp0_entry *sp0_tab[SP0_BUCKETS];
+  unsigned sp0_sgen, sp0_tgen, sp0_igen;
+  int sp0_nscopes, sp0_nclasses, sp0_init;
+} CgPolyPlanCaches;
+
+static CgPolyPlanCaches *cg_poly_plan_caches(Compiler *c) {
+  if (!c->cg_poly_plan) {
+    CgPolyPlanCaches *p = sp_xcalloc(1, sizeof *p);
+    p->slp_nclasses = -1;
+    c->cg_poly_plan = p;
+  }
+  return c->cg_poly_plan;
+}
+
+static void slp_clear(CgPolyPlanCaches *p) {
+  for (int i = 0; i < p->slp_cap; i++) { free(p->slp_key ? p->slp_key[i] : NULL); free(p->slp_val ? p->slp_val[i] : NULL); }
+  free(p->slp_key); free(p->slp_val);
+  p->slp_key = p->slp_val = NULL;
+  p->slp_cap = p->slp_n = 0;
+  p->slp_nclasses = -1;
+}
+
+static void sp0_clear(CgPolyPlanCaches *p) {
+  for (int b = 0; b < SP0_BUCKETS; b++)
+    for (struct sp0_entry *e = p->sp0_tab[b], *nx; e; e = nx) { nx = e->next; free(e->name); free(e); }
+  memset(p->sp0_tab, 0, sizeof p->sp0_tab);
+  p->sp0_init = 0;
+}
+
 /* Class k's struct text after its name, through the line of field
    iv_<f>, or NULL when the struct has no such field: two classes whose
    texts are equal lay out every field up to that one at the same offset.
    Kept per class and field: the structs are final once codegen runs, and a
    reader dispatch asks for each class of each site. */
-static char **slp_key, **slp_val; static int slp_cap, slp_n, slp_nclasses = -1;
-static const Compiler *slp_c;
 static const char *struct_layout_prefix(Compiler *c, int k, const char *f) {
-  if (slp_c != c || slp_nclasses != c->nclasses) {
-    for (int i = 0; i < slp_cap; i++) { free(slp_key ? slp_key[i] : NULL); free(slp_val ? slp_val[i] : NULL); }
-    free(slp_key); free(slp_val); slp_key = slp_val = NULL; slp_cap = slp_n = 0;
-    slp_c = c; slp_nclasses = c->nclasses;
+  CgPolyPlanCaches *p = cg_poly_plan_caches(c);
+  if (p->slp_nclasses != c->nclasses) {
+    slp_clear(p);
+    p->slp_nclasses = c->nclasses;
   }
-  if (slp_n * 2 >= slp_cap) {
-    int ocap = slp_cap; char **ok = slp_key, **ov = slp_val;
-    slp_cap = ocap ? ocap * 2 : 64;
-    slp_key = sp_xcalloc((size_t)slp_cap, sizeof *slp_key);
-    slp_val = sp_xcalloc((size_t)slp_cap, sizeof *slp_val);
+  if (p->slp_n * 2 >= p->slp_cap) {
+    int ocap = p->slp_cap; char **ok = p->slp_key, **ov = p->slp_val;
+    p->slp_cap = ocap ? ocap * 2 : 64;
+    p->slp_key = sp_xcalloc((size_t)p->slp_cap, sizeof *p->slp_key);
+    p->slp_val = sp_xcalloc((size_t)p->slp_cap, sizeof *p->slp_val);
     for (int i = 0; i < ocap; i++) {
       if (!ok[i]) continue;
-      unsigned j = sp_strhash(ok[i]) & (unsigned)(slp_cap - 1);
-      while (slp_key[j]) j = (j + 1) & (unsigned)(slp_cap - 1);
-      slp_key[j] = ok[i]; slp_val[j] = ov[i];
+      unsigned j = sp_strhash(ok[i]) & (unsigned)(p->slp_cap - 1);
+      while (p->slp_key[j]) j = (j + 1) & (unsigned)(p->slp_cap - 1);
+      p->slp_key[j] = ok[i]; p->slp_val[j] = ov[i];
     }
     free(ok); free(ov);
   }
   char key[300];
   snprintf(key, sizeof key, "%d %s", k, f);
-  unsigned j = sp_strhash(key) & (unsigned)(slp_cap - 1);
-  while (slp_key[j]) {
-    if (sp_streq(slp_key[j], key)) return slp_val[j];
-    j = (j + 1) & (unsigned)(slp_cap - 1);
+  unsigned j = sp_strhash(key) & (unsigned)(p->slp_cap - 1);
+  while (p->slp_key[j]) {
+    if (sp_streq(p->slp_key[j], key)) return p->slp_val[j];
+    j = (j + 1) & (unsigned)(p->slp_cap - 1);
   }
   Buf sb; memset(&sb, 0, sizeof sb);
   emit_class_struct(c, &c->classes[k], &sb);
@@ -466,7 +499,7 @@ static const char *struct_layout_prefix(Compiler *c, int k, const char *f) {
   const char *body = sb.p ? strchr(sb.p, '\n') : NULL, *at = body ? strstr(body, line) : NULL;
   char *v = at ? strndup(body, (size_t)(at + strlen(line) - body)) : NULL;
   free(sb.p);
-  slp_key[j] = sp_xstrdup(key); slp_val[j] = v; slp_n++;
+  p->slp_key[j] = sp_xstrdup(key); p->slp_val[j] = v; p->slp_n++;
   return v;
 }
 /* The class whose struct a reader arm reads ivar @rn of class `def`
@@ -1272,31 +1305,28 @@ int poly_class_reflect_arm(Compiler *c, int id, const char *name, int *cls_only)
    decision). Shared by the dispatch and the resolver (cplan_poly). */
 /* poly_specials0's candidate counts by (name, has a block), under the
    stamps of what they read */
-struct sp0_entry { char *name; int blk, ncand, ncall_arm; struct sp0_entry *next; };
-#define SP0_BUCKETS 1024
-static struct sp0_entry *sp0_tab[SP0_BUCKETS];
-static struct { unsigned sgen, tgen, igen; int nscopes, nclasses; const Compiler *c; } sp0_of;
-static void sp0_stamp(const Compiler *c) {
-  if (sp0_of.c == c && sp0_of.sgen == comp_scope_index_gen() && sp0_of.tgen == comp_table_gen &&
-      sp0_of.igen == comp_instantiated_gen && sp0_of.nscopes == c->nscopes && sp0_of.nclasses == c->nclasses) return;
-  for (int b = 0; b < SP0_BUCKETS; b++)
-    for (struct sp0_entry *e = sp0_tab[b], *nx; e; e = nx) { nx = e->next; free(e->name); free(e); }
-  memset(sp0_tab, 0, sizeof sp0_tab);
-  sp0_of.c = c; sp0_of.sgen = comp_scope_index_gen(); sp0_of.tgen = comp_table_gen;
-  sp0_of.igen = comp_instantiated_gen; sp0_of.nscopes = c->nscopes; sp0_of.nclasses = c->nclasses;
+static CgPolyPlanCaches *sp0_stamp(Compiler *c) {
+  CgPolyPlanCaches *p = cg_poly_plan_caches(c);
+  if (p->sp0_init && p->sp0_sgen == comp_scope_index_gen() && p->sp0_tgen == comp_table_gen &&
+      p->sp0_igen == comp_instantiated_gen && p->sp0_nscopes == c->nscopes && p->sp0_nclasses == c->nclasses) return p;
+  sp0_clear(p);
+  p->sp0_sgen = comp_scope_index_gen(); p->sp0_tgen = comp_table_gen;
+  p->sp0_igen = comp_instantiated_gen; p->sp0_nscopes = c->nscopes; p->sp0_nclasses = c->nclasses;
+  p->sp0_init = 1;
+  return p;
 }
-static int sp0_lookup(const Compiler *c, const char *name, int blk, int *ncand, int *ncall_arm) {
-  sp0_stamp(c);
-  for (struct sp0_entry *e = sp0_tab[(sp_strhash(name) * 2u + (unsigned)blk) % SP0_BUCKETS]; e; e = e->next)
+static int sp0_lookup(Compiler *c, const char *name, int blk, int *ncand, int *ncall_arm) {
+  CgPolyPlanCaches *p = sp0_stamp(c);
+  for (struct sp0_entry *e = p->sp0_tab[(sp_strhash(name) * 2u + (unsigned)blk) % SP0_BUCKETS]; e; e = e->next)
     if (e->blk == blk && sp_streq(e->name, name)) { *ncand = e->ncand; *ncall_arm = e->ncall_arm; return 1; }
   return 0;
 }
-static void sp0_store(const Compiler *c, const char *name, int blk, int ncand, int ncall_arm) {
-  sp0_stamp(c);
-  struct sp0_entry *e = malloc(sizeof *e);
-  if (!e || !(e->name = sp_xstrdup(name))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+static void sp0_store(Compiler *c, const char *name, int blk, int ncand, int ncall_arm) {
+  CgPolyPlanCaches *p = sp0_stamp(c);
+  struct sp0_entry *e = sp_xmalloc(sizeof *e);
+  e->name = sp_xstrdup(name);
   unsigned b = (sp_strhash(name) * 2u + (unsigned)blk) % SP0_BUCKETS;
-  e->blk = blk; e->ncand = ncand; e->ncall_arm = ncall_arm; e->next = sp0_tab[b]; sp0_tab[b] = e;
+  e->blk = blk; e->ncand = ncand; e->ncall_arm = ncall_arm; e->next = p->sp0_tab[b]; p->sp0_tab[b] = e;
 }
 /* The pre-arms a zero-argument call on a boxed receiver takes ahead of its
    cls_id switch (PolySpecials0: a length, a class value's name or
@@ -1728,8 +1758,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   int is_lengthlike = ps->lengthlike, is_empty = ps->empty, is_class_named = ps->class_named;
   int is_class_reflect = ps->class_reflect, is_ostruct = ps->ostruct, is_poly_to_a = ps->poly_to_a;
   int is_io_rewind = ps->io_rewind;
-  int sci = comp_core_class(c, CORE_STRING);
+  int sci = comp_core_class(c, CORE_STRING), yci = comp_core_class(c, CORE_SYMBOL);
   int str_reopen_owns = sci >= 0 && cplan_has_method(c, id, sci, name, 0);
+  int sym_reopen_owns = yci >= 0 && cplan_has_method(c, id, yci, name, 0);
   /* When the dispatch result feeds a poly context, tr is sp_RbVal, so the
      length-like answer is boxed */
   /* ...and an oint result slot (plan_slot_oint) takes it lifted */
@@ -1738,7 +1769,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   const char *bclose = (ret == TY_POLY || lso) ? ")" : "";
   const char *ebopen = (ret == TY_POLY) ? "sp_box_bool(" : "";
   const char *ebclose = (ret == TY_POLY) ? ")" : "";
-  /* string/symbol-tagged poly values answer length/size directly */
+  /* string/symbol-tagged poly values answer length/size directly, one whose
+     reopening has the name in its arm below */
   if (is_lengthlike) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_LEN, -1, TY_UNKNOWN, PC_SAME);
     if (pop == P0_COUNT) {
@@ -1756,7 +1788,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
         buf_printf(b, ") _t%d = %ssp_poly_count(_t%d)%s; else ", tr, bopen, tv, bclose);
       }
     } else {
-      buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %ssp_str_length(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ", tv, tr, bopen, tv, bclose);
+      if (!sym_reopen_owns)
+        buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %ssp_str_length(sp_sym_to_s((sp_sym)_t%d.v.i))%s; else ", tv, tr, bopen, tv, bclose);
       if (!str_reopen_owns) {
         buf_puts(b, "if (");
         emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
@@ -1793,7 +1826,8 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       emit_str_kind_test(c, name, str_own_vis(c, id), b, "_t%d", tv);
       buf_printf(b, ") _t%d = %ssp_str_length(sp_rbval_string_bytes(_t%d)) == 0%s; else ", tr, ebopen, tv, ebclose);
     }
-    buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %sstrlen(sp_sym_to_s((sp_sym)_t%d.v.i)) == 0%s; else ", tv, tr, ebopen, tv, ebclose);
+    if (!sym_reopen_owns)
+      buf_printf(b, "if (_t%d.tag == SP_TAG_SYM) _t%d = %sstrlen(sp_sym_to_s((sp_sym)_t%d.v.i)) == 0%s; else ", tv, tr, ebopen, tv, ebclose);
   }
   /* a class-tagged poly value answers its name: `Base.subclasses` and
      `#ancestors` hand back boxed classes, so `.map { |c| c.name }` reaches
@@ -5500,7 +5534,7 @@ void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int
   /* (a vcall on a boxed self that no class's arm takes, where the owner gives the undefined raise on every self
      the default may run with: CRuby's NameError, naming self as it runs) */
   /* (so is one on the self a Proc's body runs with, which a rebinding gave it: no arm took that self) */
-  int rself_vcall = recv >= 0 && nt_int(c->nt, id, "rself_vcall", 0);
+  int rself_vcall = recv >= 0 && nt_pass_flag(c->nt, id, NT_PF_RSELF_VCALL);
   if (!kept && done == 0 && argc == 0 && nt_ref(c->nt, id, "block") < 0 && (rself_vcall || cplan_bare_default_nameerror(c, id)))
     buf_printf(b, " default: sp_raise_cls(\"NameError\", sp_stage_recv_msg(sp_sprintf(\"undefined local variable or method '%%s' "
                   "for %%s\", \"%s\", sp_nomethod_recv_desc(_t%d)), _t%d)); break;", name, tv, tv);
@@ -5536,10 +5570,11 @@ int poly_redispatch_kind(Compiler *c, int id, const char *name, int argc) {
     PRD_NOBLK1   = 1 << 2, /* each_cons..repeated_permutation: block < 0, argc == 1, !user */
     PRD_BLK1     = 1 << 3, /* zip, each_cons, each_slice, repeated_*: block >= 0, argc == 1, !user */
     PRD_RET_RECV = 1 << 4, /* block >= 0 returns receiver (kind 2) */
+    PRD_BLKN     = 1 << 5, /* zip: block >= 0, any argc, !user */
   };
   static const PolyNameArm k_redispatch[] = {
     {"sort_by", 0, NULL, PRD_BLK_ANY}, {"sort", 0, NULL, PRD_BLK0}, {"min", 0, NULL, PRD_BLK0},
-    {"max", 0, NULL, PRD_BLK0}, {"zip", 0, NULL, PRD_BLK1},
+    {"max", 0, NULL, PRD_BLK0}, {"zip", 0, NULL, PRD_BLKN},
     {"combination", 0, NULL, PRD_NOBLK1}, {"permutation", 0, NULL, PRD_NOBLK1},
     {"each_cons", 0, NULL, PRD_NOBLK1 | PRD_BLK1 | PRD_RET_RECV},
     {"each_slice", 0, NULL, PRD_NOBLK1 | PRD_BLK1 | PRD_RET_RECV},
@@ -5551,23 +5586,16 @@ int poly_redispatch_kind(Compiler *c, int id, const char *name, int argc) {
   uint8_t f = ra->flag;
   int need_no_user = (blk >= 0 && argc == 0 && (f & PRD_BLK0)) ||
                      (blk < 0 && argc == 1 && (f & PRD_NOBLK1)) ||
-                     (blk >= 0 && argc == 1 && (f & PRD_BLK1));
+                     (blk >= 0 && argc == 1 && (f & PRD_BLK1)) || (blk >= 0 && (f & PRD_BLKN));
   if (!(blk >= 0 && (f & PRD_BLK_ANY)) && !(need_no_user && !user_defines_or_reads(c, name)))
     return 0;
   return (blk >= 0 && (f & PRD_RET_RECV)) ? 2 : 1;
 }
 
-void codegen_poly_plan_caches_free(const Compiler *c) {
-  if (!c) return;
-  if (slp_c == c) {
-    for (int i = 0; i < slp_cap; i++) { free(slp_key ? slp_key[i] : NULL); free(slp_val ? slp_val[i] : NULL); }
-    free(slp_key); free(slp_val); slp_key = slp_val = NULL;
-    slp_cap = slp_n = 0; slp_nclasses = -1; slp_c = NULL;
-  }
-  if (sp0_of.c == c) {
-    for (int b = 0; b < SP0_BUCKETS; b++)
-      for (struct sp0_entry *e = sp0_tab[b], *nx; e; e = nx) { nx = e->next; free(e->name); free(e); }
-    memset(sp0_tab, 0, sizeof sp0_tab);
-    memset(&sp0_of, 0, sizeof sp0_of);
-  }
+void codegen_poly_plan_caches_free(Compiler *c) {
+  if (!c || !c->cg_poly_plan) return;
+  slp_clear(c->cg_poly_plan);
+  sp0_clear(c->cg_poly_plan);
+  free(c->cg_poly_plan);
+  c->cg_poly_plan = NULL;
 }

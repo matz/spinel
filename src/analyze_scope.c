@@ -1693,6 +1693,8 @@ static int cw_first(Compiler *c, const char *cname) {
       unsigned h = cwk_slot(k, cap);
       while (as->cwk.key[h] && !sp_streq(as->cwk.key[h], k)) h = (h + 1) & (unsigned)(cap - 1);
       if (!as->cwk.key[h]) { as->cwk.key[h] = k; as->cwk.id[h] = id; }
+      else if (prog_const_write_dead(c, id)) continue;   /* (a write that never runs is none) */
+      else if (as->cwk.id[h] >= 0 && prog_const_write_dead(c, as->cwk.id[h])) as->cwk.id[h] = id;
       else as->cwk.id[h] = -2;   /* reassigned: not a single-write class alias */
     }
     as->cwk.cnt = nt->count; as->cwk.ver = nt->version; as->cwk.gen = elab_const_keys_gen(c);
@@ -1716,12 +1718,13 @@ int resolve_class_alias_id(Compiler *c, const char *cname) {
    alias chain, which resolve_class_alias, answering only a class it
    knows, does not follow. NULL otherwise. */
 const char *const_alias_source(Compiler *c, const char *cname) {
-  const NodeTable *nt = c->nt;
-  int id = cw_first(c, cname);
-  if (id < 0) return NULL;
-  int v = nt_ref(nt, id, "value");
-  NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
-  return nt_is_const_ref_kind(vk) ? const_key_at(c, v) : NULL;
+  int v = const_alias_value(c, cname);
+  return v >= 0 ? const_key_at(c, v) : NULL;
+}
+/* ...and that constant's node, -1 for none */
+int const_alias_value(Compiler *c, const char *cname) {
+  int id = cw_first(c, cname), v = id >= 0 ? nt_ref(c->nt, id, "value") : -1;
+  return v >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, v)) ? v : -1;
 }
 
 /* resolve_class_alias through a chain of aliases (`B = A`, `A = Shout`):
@@ -8275,7 +8278,7 @@ static void mf_copy_arms(Compiler *c, int cls, int disp, int at, int own) {
   const NodeTable *nt = c->nt;
   const char *base = c->scopes[disp].name;
   int dc = c->scopes[disp].class_id;
-  if (dc < 0 || !base || !nt_int(nt, c->scopes[disp].def_node, "cond_lone_disp", 0)) return;
+  if (dc < 0 || !base || !nt_pass_flag(nt, c->scopes[disp].def_node, NT_PF_COND_LONE_DISP)) return;
   /* (a dispatcher of a module cls includes gives cls copies of that module's arms: the word in front of the copy
      raised NameError where none had run, cdef_lone_word_checks, so the record need only not rule them out) */
   if (dc != cls && (own || !comp_class_is_module(c, &c->classes[dc]))) return;
@@ -8317,7 +8320,7 @@ static void mf_copy_entries(Compiler *c) {
   for (int i = 0; i < n; i++) {
     src[i] = -1;
     if (!a[i].sg || a[i].cls < 0 || !comp_class_is_module(c, &c->classes[a[i].cls])) continue;
-    if (a[i].node >= 0 && nt_int(c->nt, a[i].node, "cond_arm", 0)) continue;
+    if (a[i].node >= 0 && nt_pass_flag(c->nt, a[i].node, NT_PF_COND_ARM)) continue;
     src[i] = a[i].scope > 0 ? a[i].scope : -1;
     /* Named `module_function :x` on an attr_reader/attr_writer: materialize the
        captured accessor so the module's singleton copy is registered now rather
@@ -8665,7 +8668,7 @@ static const LrDef *alias_cond_first_arm(Compiler *c, const ElabEntry *e, LoadPo
   int found = 0;
   for (int s = an_scopes_named_first(c, e->target); s >= 0; s = an_scopes_named_next(c, e->target, s)) {
     int dn = c->scopes[s].def_node;
-    if (dn < 0 || !nt_int(nt, dn, "cond_dispatch", 0) || !sp_streq(c->scopes[s].name, e->target)) continue;
+    if (dn < 0 || !nt_pass_flag(nt, dn, NT_PF_COND_DISPATCH) || !sp_streq(c->scopes[s].name, e->target)) continue;
     int body = nt_ref(nt, dn, "body"), bn = 0;
     const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
     int arm = bn == 1 && nt_kind(nt, bs[0]) == NK_IfNode ? bs[0] : -1, k = 0;
@@ -10834,7 +10837,7 @@ int infer_global_const_types(Compiler *c) {
                   k == NK_MultiWriteNode);
       if (!keep && k == NK_CallNode) {
         const char *cnm = nt_str(nt, id, "name");
-        if (cnm && (is_push_alias(cnm) || sp_streq(cnm, "[]="))) {
+        if (cnm && (nt_name_has(nt, id, BN_P_IS_PUSH_ALIAS) || sp_streq(cnm, "[]="))) {
           int crecv = nt_ref(nt, id, "receiver");
           if (crecv >= 0 && nt_kind(nt, crecv) == NK_ConstantReadNode) keep = 1;
         }
@@ -13249,7 +13252,7 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
        i >= 0 && i < nmx;
        i = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, ci, i) : i + 1) {
     if (!(kinds >> mx[i].kind & 1) || open < 0 || mx[i].open != open) continue;
-    if (foreign && !nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) continue;
+    if (foreign && !nt_pass_flag(c->nt, mx[i].node, NT_PF_MIXIN_BY_RECORD)) continue;
     int mod = elab_mixin_module(c, &mx[i]), pre[64], np = 0;
     int list = body;
     if (!mx[i].applied) {
@@ -13386,7 +13389,7 @@ static int foreign_late_stmt(Compiler *c, int ci, int body, int only_stmt, const
        j >= 0 && j < nmx;
        j = only_stmt >= 0 ? elab_class_mixin_stmt_next(c, ci, j) : j + 1) {
     if (kinds && !((1u << mx[j].kind) & kinds)) continue;
-    if (!nt_int(c->nt, mx[j].node, "mixin_by_record", 0) || elab_stmt_list(c, mx[j].node, NULL) != body) continue;
+    if (!nt_pass_flag(c->nt, mx[j].node, NT_PF_MIXIN_BY_RECORD) || elab_stmt_list(c, mx[j].node, NULL) != body) continue;
     int nd = mx[j].node;
     if (s < 0 || elab_sort_key(c, nd) < elab_sort_key(c, s)) s = nd;
     if (s_last < 0 || elab_sort_key(c, nd) > elab_sort_key(c, s_last)) s_last = nd;
@@ -13620,7 +13623,7 @@ static int list_has_stmt(const NodeTable *nt, int list, int stmt) {
   if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
   /* a statement the record placed in the list (a record-taken mixin's,
      in a top level of many): answered without the scan */
-  if (nt_int(nt, stmt, "mixin_by_record", 0) && g_list_has_c && elab_stmt_list(g_list_has_c, stmt, NULL) == list) return 1;
+  if (nt_pass_flag(nt, stmt, NT_PF_MIXIN_BY_RECORD) && g_list_has_c && elab_stmt_list(g_list_has_c, stmt, NULL) == list) return 1;
   int n = 0;
   const int *st = nt_arr(nt, list, "body", &n);
   for (int i = 0; i < n; i++) if (st[i] == stmt) return 1;
@@ -15942,7 +15945,7 @@ static int module_prepend_list_from(Compiler *c, int mod_id, int *out, int n, in
   for (int i = 0; i < nmx && n < max; i++) {
     int in = 0;
     for (int b = 0; b < nb && !in && mx[i].kind == LR_PREPEND && mx[i].applied; b++) in = mx[i].open == ob[b].node;
-    if (!in && mx[i].kind == LR_PREPEND && mx[i].applied && nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) in = 1;
+    if (!in && mx[i].kind == LR_PREPEND && mx[i].applied && nt_pass_flag(c->nt, mx[i].node, NT_PF_MIXIN_BY_RECORD)) in = 1;
     int pm = in ? elab_mixin_module(c, &mx[i]) : -1;
     for (int j = 0; j < n && pm >= 0; j++) if (out[j] == pm) pm = -1;   /* (on the chain already: it stays there) */
     if (pm < 0 || pm == mod_id) continue;
@@ -16300,7 +16303,7 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
       for (int b = 0; b < nb && own_bi < 0; b++)
         if (ob[b].node == mx[i].open) own_bi = b;
     int foreign = own_bi < 0;
-    if (foreign && !nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) {
+    if (foreign && !nt_pass_flag(c->nt, mx[i].node, NT_PF_MIXIN_BY_RECORD)) {
       if (nt_int(c->nt, mx[i].node, "sg_mixin_may_not_run", 0) == ci + 1)
         sg_mixin_raise_in_place(c, mx[i].node, elab_mixin_module(c, &mx[i]), ci);
       continue;
@@ -20857,7 +20860,7 @@ static int ie_rself_set_reaches(Compiler *c, int self_node, int k) {
   if (as->ie_usites.count != nt->count || as->ie_usites.ver != an_ie_usite_ver) {
     as->ie_usites.n = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      if (!nt_int(nt, id, "ie_usite", 0)) continue;
+      if (!nt_pass_flag(nt, id, NT_PF_IE_USITE)) continue;
       SP_VEC_ENSURE(as->ie_usites.ids, as->ie_usites.cap, as->ie_usites.n + 1, 16);
       as->ie_usites.ids[as->ie_usites.n++] = id;
     }

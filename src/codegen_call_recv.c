@@ -756,80 +756,7 @@ const char *conv_builtin_class_name(TyKind t) {
   if (t == TY_REGEX) return "Regexp";
   return "Object";
 }
-/* True for a builtin type that certainly has no #to_ary, so an Array method
-   taking "something Array-like" can say so at compile time rather than reach
-   an arm that cannot serve it. Deliberately excludes TY_POLY / TY_UNKNOWN (may
-   be an array at run time) and every OBJECT type (a user class may define
-   #to_ary, which CRuby honours). */
-int conv_to_ary_impossible(TyKind t) {
-  return t == TY_STRING || t == TY_INT || t == TY_BIGINT ||
-         t == TY_FLOAT || t == TY_SYMBOL || t == TY_PROC || t == TY_TIME ||
-         t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
-         t == TY_COMPLEX || t == TY_RATIONAL || t == TY_REGEX || ty_is_hash(t);
-}
-/* Whether `name` is written as a Symbol or a String literal anywhere in
-   the program: a reflective definer (define_method, alias_method, send,
-   an included hook) may give some class that method, out of the class
-   table's view. */
-static int name_is_literal(Compiler *c, const char *name) {
-  NT_FOREACH_KIND(c->nt, NK_SymbolNode, id) {
-    const char *v = nt_str(c->nt, id, "value");
-    if (v && sp_streq(v, name)) return 1;
-  }
-  NT_FOREACH_KIND(c->nt, NK_StringNode, id) {
-    const char *v = nt_str(c->nt, id, "content");
-    if (v && sp_streq(v, name)) return 1;
-  }
-  return 0;
-}
-/* Whether a value of class cid can answer `name`: its chain or a subclass
-   defines it (a method or a reader), or every object does (a reopened
-   Object, Kernel or BasicObject, a top-level def or include), or a
-   literal of the name may define it reflectively. */
-static int obj_may_answer(Compiler *c, int cid, const char *name) {
-  if (call_answers(c, -1, cid, name, 0, NULL) ||
-      comp_subclass_answers(c, cid, name) || root_reopen_defines(c, -1, name) ||
-      comp_name_responder(c, -1, name, 0) >= 0)
-    return 1;
-  for (int i = 0; i < c->ntoplevel_includes; i++) {
-    int mk = c->toplevel_includes[i];
-    if (mk >= 0 && (comp_name_responder(c, mk, name, 0) >= 0 || call_attr_target(c, -1, mk, name, CT_ATTR, NULL)))
-      return 1;
-  }
-  return name_is_literal(c, name);
-}
-/* An object String#== asks nothing: nothing can answer #to_str for it,
-   nor method_missing or respond_to_missing? in its place, so a String
-   is never == to it (it hands the compare to the object's == otherwise). */
-static int obj_no_to_str(Compiler *c, TyKind t) {
-  if (!ty_is_object(t)) return 0;
-  int cid = ty_object_class(t);
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  static const char *const answers[] = { "to_str", "method_missing", "respond_to_missing?", NULL };
-  for (int i = 0; answers[i]; i++)
-    if (obj_may_answer(c, cid, answers[i])) return 0;
-  return 1;
-}
-/* An object no Array conversion takes: nothing can answer #to_ary for it,
-   nor method_missing or respond_to_missing? in its place. */
-static int obj_to_ary_misfit(Compiler *c, TyKind t) {
-  if (!ty_is_object(t)) return 0;
-  int cid = ty_object_class(t);
-  if (cid < 0 || cid >= c->nclasses) return 0;
-  /* an Array, Hash or String subclass instance keeps the arms of its root */
-  if (comp_ty_ary_root(c, t) >= 0) return 0;
-  static const char *const answers[] = { "to_ary", "method_missing", "respond_to_missing?", NULL };
-  for (int i = 0; answers[i]; i++)
-    if (obj_may_answer(c, cid, answers[i])) return 0;
-  return 1;
-}
-/* An operand to the Array-expecting methods (concat, replace, +, ...) that
-   is CRuby's TypeError "no implicit conversion of X into Array": nil, a
-   boolean, a builtin with no #to_ary, or such an object. Read as an Array,
-   an object or a Regexp stopped the C build. */
-int conv_to_ary_misfit(Compiler *c, TyKind t) {
-  return t == TY_NIL || t == TY_BOOL || conv_to_ary_impossible(t) || obj_to_ary_misfit(c, t);
-}
+/* conv_to_ary_impossible, obj_no_to_str, and conv_to_ary_misfit are defined in call_plan.c. */
 
 /* find_index { |x| cond } / index { |x| cond } / rindex { |x| cond } on an
    array of kind `k` ("Int", ..., "Poly") - the index or nil (rindex scans
@@ -4357,8 +4284,8 @@ static const char *fill_range_fn(TyKind t) {
    before any store, as CRuby's fill resizes first: an empty span past the
    end ((2...), 3, 0) grows it too. */
 static void emit_fill_grow(Buf *b, const char *fk, int t, int tn) {
-  int num = is_numeric_literal_tag(fk);
   buf_printf(b, " if (_t%d > sp_%sArray_length(_t%d)) ", tn, fk, t);
+  int num = is_numeric_literal_tag(fk);
   emit_array_entry(b, fk, num ? "set_nil" : "set");
   buf_printf(b, "(_t%d, _t%d - 1%s);", t, tn, num ? "" : sp_streq(fk, "Poly") ? ", sp_box_nil()" : ", NULL");
 }
@@ -4748,7 +4675,7 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, " sp_int _t%d = _t%d.nobeg ? 0"
                     " : (_t%d.first < 0 ? _t%d.first + _t%d : _t%d.first);",
                  tlo, trng, trng, trng, tlen, trng);
-      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str(_t%d)));",
+      buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"RangeError\", sp_sprintf(\"%%s out of range\", sp_range_str_raw(_t%d)));",
                  tlo, traw);
       buf_printf(b, " sp_int _t%d = _t%d.noend ? _t%d - 1"
                     " : ((_t%d.last < 0 ? _t%d.last + _t%d : _t%d.last) - (_t%d.excl ? 1 : 0));",
@@ -8188,23 +8115,7 @@ int recv_may_be_sentinel(Compiler *c, int node) {
   return 0;
 }
 
-int nil_answers_name(const char *n) {
-  static const char *const names[] = {
-    "to_s", "inspect", "to_i", "to_f", "to_r", "to_c", "to_a", "to_h",
-    "nil?", "hash", "class", "object_id", "frozen?", "dup", "clone", "freeze",
-    "itself", "tap", "then", "yield_self", "display",
-    "==", "!=", "===", "eql?", "equal?", "=~", "!",
-    "is_a?", "kind_of?", "instance_of?", "respond_to?",
-    "&", "|", "^",
-    "send", "__send__", "public_send", "method", "methods",
-    "instance_variables", "instance_variable_get", "instance_variable_set",
-    "instance_variable_defined?", "singleton_class", "define_singleton_method",
-    "extend", "enum_for", "to_enum", "pretty_print",
-  };
-  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-    if (sp_streq(n, names[i])) return 1;
-  return 0;
-}
+/* nil_answers_name is defined in call_plan.c. */
 
 /* nullable_scalar_nil_only_call's names: a slot whose nil flag is set is
    nil, so it answers nil's value, and any other value raises the receiver
@@ -8381,6 +8292,20 @@ int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
 }
 /* a pattern that is an object taken as a String: a String subclass's instance, or one with a to_str */
 int pattern_is_str_obj(Compiler *c, int node) { return obj_tree_has_to_str(c, node, repr_as_ty(c, node)); }
+void emit_scan_begin(int t, int th, Buf *b) {
+  buf_printf(b, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d); SP_GC_ROOT_STR(_t%d.snap);", t, t, th, t);
+}
+/* A String pattern of scan with a block, held as the String it is: its temp */
+int emit_scan_str_pattern(Compiler *c, int pat, Buf *b, int indent) {
+  Buf pb; memset(&pb, 0, sizeof pb);
+  if (repr_as_ty(c, pat) == TY_STRING) emit_strbuf_handle_of(c, pat, &pb);
+  else { buf_puts(&pb, "sp_strface_h_bytes("); emit_str_expr(c, pat, &pb); buf_puts(&pb, ")"); }
+  int t = ++g_tmp;
+  emit_indent(b, indent);
+  emit_root_ptr(b, "sp_String", t, pb.p, "\n");
+  free(pb.p);
+  return t;
+}
 int str_pattern_always_wrong(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
   if (t == TY_REGEX || t == TY_NIL || ty_is_untyped(t)) return 0;
@@ -9551,48 +9476,26 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int np = 0; while (block_param_name(c, blk, np)) np++;
     int body = nt_ref(nt, blk, "body");
     int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
-    int tr = ++g_tmp, tm = ++g_tmp, ti = ++g_tmp, tpat = -1;
-    int live = re_idx >= 0;
-    /* (a pattern only the run time knows is searched live too, each turn in the String as the block left it,
-       `t.scan(re) { t.upcase! }`) */
-    int live_rt = runtime_cap;
+    int tm = ++g_tmp;
+    /* (the subject and a String pattern are Strings the block can change: each turn searches for the pattern as it is
+       then in the subject as it is then, sets $~ to that turn's match, and raises when a turn changed the subject's
+       length, as rb_str_scan does) */
+    int live = !runtime_cap;
     int th_ret = ++g_tmp;
-    int need_snap = !live && !live_rt && subtree_reads_match_globals(c, body);
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_String", th_ret, "\n", "sp_strface_h_bytes(%s)", r);
-    /* (an object's to_str runs ahead of the read of the subject, which it may change) */
-    if (re_idx < 0 && pattern_is_str_obj(c, argv[0])) {
-      Buf sb; memset(&sb, 0, sizeof sb);
-      emit_str_expr(c, argv[0], &sb);
-      tpat = ++g_tmp;
-      emit_indent(g_pre, g_indent);
-      emit_root_cstrf(g_pre, tpat, "\n", "sp_strface_bc_bytes(%s)", sb.p ? sb.p : "NULL");
-      free(sb.p);
-    }
-    emit_indent(g_pre, g_indent);
-    if (need_snap) buf_printf(g_pre, "const char *_t%d = sp_strbuf_read_own(_t%d);\n", tr, th_ret);
-    else buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", tr, th_ret);
-    /* (one representation: the subject is one String the block can change:
-       each turn searches it as it is then and sets $~ to that turn's match,
-       and a turn that changed its length raises, as rb_str_scan does) */
-    /* The precomputed walks answer the subject after the block has run, and
-       the subject may be a temporary nothing else holds (`(s * n).scan("a")
-       { ... }`): it is rooted across every turn, whose allocations and polls
-       may collect. The live walk roots its handle above. */
-    if (!live) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "SP_GC_ROOT_STR(_t%d);\n", tr);
-    }
+    int tpat = live && re_idx < 0 ? emit_scan_str_pattern(c, argv[0], g_pre, g_indent) : -1;
     emit_indent(g_pre, g_indent);
     if (live) {
       int tit = ++g_tmp;
-      buf_printf(g_pre, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tit, tit, th_ret);
+      emit_scan_begin(tit, th_ret, g_pre); buf_puts(g_pre, "\n");
       emit_indent(g_pre, g_indent);
       if (has_cap) emit_root_ptr(g_pre, "sp_PolyArray", tm, NULL, "\n");
       else emit_root_cstr(g_pre, tm, NULL, "\n");
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "while ((_t%d = sp_re_scan_next%s(%s, &_t%d)) != NULL) {\n",
-                 tm, has_cap ? "_row" : "", re_pat_name(re_idx), tit);
+      if (tpat >= 0) buf_printf(g_pre, "while ((_t%d = sp_re_scan_next_lit(_t%d, &_t%d)) != NULL) {\n", tm, tpat, tit);
+      else buf_printf(g_pre, "while ((_t%d = sp_re_scan_next%s(%s, &_t%d)) != NULL) {\n",
+                      tm, has_cap ? "_row" : "", re_pat_name(re_idx), tit);
     }
     /* pattern only known at run time (an inline `Regexp.new(s)`, a local
        holding one): the value already IS the mrb_regexp_pattern*. has_cap
@@ -9602,7 +9505,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        rows too, with their shape checked when binding the parameters. One
        that arrives boxed (read out of a table) is a Regexp or a String,
        told apart at run time (sp_re_scan_next_boxed). */
-    else if (live_rt) {
+    else {
       int boxed = repr_as_ty(c, argv[0]) == TY_POLY, trx = ++g_tmp, tit = ++g_tmp;
       Buf eb; memset(&eb, 0, sizeof eb);
       if (boxed) {
@@ -9615,61 +9518,11 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       }
       free(eb.p);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tit, tit, th_ret);
+      emit_scan_begin(tit, th_ret, g_pre); buf_puts(g_pre, "\n");
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tm, tm);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "while (sp_re_scan_next_box%s(_t%d, &_t%d, &_t%d)) {\n", boxed ? "ed" : "", trx, tit, tm);
-    }
-    /* a String pattern the body walks the subject with (below) is held
-       in a temp, read by every turn */
-    else if (tpat >= 0) emit_root_ptrf(g_pre, "sp_StrArray", tm, "\n", "sp_str_scan(_t%d, _t%d)", tr, tpat);
-    else if (subtree_reads_match_globals(c, body)) {
-      Buf sb; memset(&sb, 0, sizeof sb);
-      emit_str_expr(c, argv[0], &sb);
-      tpat = ++g_tmp;
-      emit_root_cstrf(g_pre, tpat, "\n", "sp_strface_bc_bytes(%s)", sb.p ? sb.p : "NULL");
-      free(sb.p);
-      emit_indent(g_pre, g_indent);
-      emit_root_ptrf(g_pre, "sp_StrArray", tm, "\n", "sp_str_scan(_t%d, _t%d)", tr, tpat);
-    }
-    else {
-      buf_printf(g_pre, "sp_StrArray *_t%d = sp_str_scan(_t%d, ", tm, tr);
-      emit_expr(c, argv[0], g_pre);
-      buf_printf(g_pre, "); SP_GC_ROOT(_t%d);\n", tm);
-    }
-    /* the rows are pre-computed, so the match registers hold the last
-       match; walk the subject again per iteration when the body reads $~
-       or a capture global (#3601), the subject rooted above */
-    int sc_pos = tpat >= 0 && subtree_reads_match_globals(c, body) ? ++g_tmp : -1;
-    if (sc_pos >= 0) {
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_int _t%d = 0;\n", sc_pos);
-      /* (one representation: the walk sets $~ every turn, which keeps its
-         target: the subject is kept once here, not copied per match) */
-      emit_indent(g_pre, g_indent); buf_printf(g_pre, "_t%d = sp_str_keep(_t%d);\n", tr, tr);
-    }
-    int sc_keep = !live && !live_rt && block_may_set_match(c, blk) ? ++g_tmp : 0;
-    if (!live && !live_rt) {
-      char sc_step[512], sc_end[64] = "";
-      emit_scan_rtcheck_open(c, id, nt_ref(nt, id, "receiver"), g_pre, g_indent, sc_step, sizeof sc_step);
-      emit_indent(g_pre, g_indent);
-      if (sc_keep) {
-        emit_scan_kept_match(sc_keep, g_pre, sc_end, sizeof sc_end);
-        buf_puts(g_pre, "\n"); emit_indent(g_pre, g_indent);
-      }
-      buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len%s; _t%d++%s) {\n", ti, ti, tm, sc_end, ti, sc_step);
-    }
-    /* the turn's row of groups, and its match without groups */
-    char sc_row[64], sc_m[64];
-    if (live) { snprintf(sc_row, sizeof sc_row, "_t%d", tm); snprintf(sc_m, sizeof sc_m, "_t%d", tm); }
-    else {
-      snprintf(sc_row, sizeof sc_row, "(sp_PolyArray *)_t%d->data[_t%d].v.p", tm, ti);
-      snprintf(sc_m, sizeof sc_m, "_t%d->data[_t%d]", tm, ti);
-    }
-    if (sc_pos >= 0) {
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "_t%d = sp_str_scan_at(_t%d, _t%d, _t%d);\n", sc_pos, tr, tpat, sc_pos);
     }
     if (runtime_cap) {
       for (int pj = 0; pj < np; pj++) {
@@ -9694,7 +9547,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     else if (has_cap && np >= 2) {
       int trow = ++g_tmp;
       emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "sp_PolyArray *_t%d = %s;\n", trow, sc_row);
+      buf_printf(g_pre, "sp_PolyArray *_t%d = _t%d;\n", trow, tm);
       for (int pj = 0; pj < np; pj++) {
         const char *pn = rename_local(block_param_name(c, blk, pj));
         emit_indent(g_pre, g_indent + 1);
@@ -9723,7 +9576,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       const char *p0r = rename_local(block_param_name(c, blk, 0));
       emit_indent(g_pre, g_indent + 1);
       if (has_cap) {
-        const char *value = sc_row;
+        char value[32]; snprintf(value, sizeof value, "_t%d", tm);
         Scope *sc = comp_scope_of(c, blk);
         LocalVar *lv = sc ? scope_local(sc, block_param_name(c, blk, 0)) : NULL;
         buf_printf(g_pre, "lv_%s = ", p0r);
@@ -9732,15 +9585,15 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_puts(g_pre, ";\n");
       }
       else {
-        const char *value = sc_m;
+        char value[32]; snprintf(value, sizeof value, "_t%d", tm);
         Scope *sc = comp_scope_of(c, blk);
         LocalVar *lv = sc ? scope_local(sc, block_param_name(c, blk, 0)) : NULL;
         int dh = repr_of_slot(c, lv).handle;
         /* (a boxed subject narrowed to a String in a `when` keeps its boxed parameter) */
         if (lv && repr_of_slot(c, lv).kind == RK_BOXED)
-          buf_printf(g_pre, "lv_%s = %s%s);\n", p0r, live ? "sp_box_str_new(" : ONE_SA_BOXO, value);
+          buf_printf(g_pre, "lv_%s = sp_box_str_new(%s);\n", p0r, value);
         else
-          buf_printf(g_pre, "lv_%s = %s%s%s;\n", p0r, str_face_conv_open(!live, dh), value, str_face_conv_close(!live, dh));
+          buf_printf(g_pre, "lv_%s = %s%s%s;\n", p0r, str_face_conv_open(0, dh), value, str_face_conv_close(0, dh));
       }
     }
     /* keyword parameters take their defaults, a **kwrest an empty Hash */
@@ -16673,41 +16526,7 @@ static void emit_face_kind_test(unsigned kind, int t, Buf *b) {
   }
 }
 
-/* Has the inference typed the argument as some other kind than the owner's
-   own? A poly or unknown one may still be of the owner's kind at run time;
-   any other kind cannot be, whether or not it has a class name of its own (a
-   Boolean is true or false only at run time), so the noun CRuby's TypeError
-   names is spelled from the value when the arm runs. */
-int face_arg_misfit(Compiler *c, unsigned kind, int arg) {
-  TyKind at = repr_as_ty(c, arg);
-  if (ty_is_untyped(at)) return 0;
-  if (kind == PF_STRING && (at == TY_STRING || at == TY_INT || at == TY_BIGINT)) return 0;  /* a codepoint concatenates too */
-  /* a String subclass instance is its String */
-  if (kind == PF_STRING && ty_is_object(at) && comp_ary_is_str(c, ty_object_class(at))) return 0;
-  if (kind == PF_ARRAY && (ty_is_array(at) || at == TY_POLY_ARRAY)) return 0;
-  /* an object whose to_ary may answer an Array: the arm converts it */
-  if (kind == PF_ARRAY && ty_is_object(at) && !obj_to_ary_misfit(c, at)) return 0;
-  /* a Hash, or an object whose to_hash may answer one */
-  if (kind == PF_HASH && (ty_is_hash(at) || ty_is_object(at))) return 0;
-  return 1;
-}
-
-/* Does an argument rule the owner `kind` out of this call: the name takes
-   arguments of the owner's own kind (PF_ARGS_OWN) and one is typed as
-   another? The call is then the owner's TypeError, raised by
-   emit_face_switch's misfit arm, for one owner as for several. */
-int face_args_misfit(Compiler *c, int id, unsigned kind) {
-  const NodeTable *nt = c->nt;
-  int argc;
-  const int *argv = call_args(nt, id, &argc);
-  if (!nt_call_args_plain(nt, id)) return 0;
-  unsigned fl = ty_poly_face_owner_flags(nt_str(nt, id, "name"), argc, nt_ref(nt, id, "block") >= 0, 1, kind);
-  if (!(fl & PF_ARGS_OWN)) return 0;
-  if (kind == PF_ARRAY && nt_name_is(nt, id, SYM_CONCAT)) return 0;
-  for (int i = 0; i < argc; i++)
-    if (face_arg_misfit(c, kind, argv[i])) return 1;
-  return 0;
-}
+/* face_arg_misfit and face_args_misfit are defined in call_plan.c. */
 
 /* Several owners: bind the box once and dispatch on its run-time kind, one
    re-entry per owner, each with its own coercion and prelude inside its own
@@ -20080,52 +19899,33 @@ static int emit_poly_scan_block(Compiler *c, int id, Buf *b, const NodeTable *nt
       return emit_poly_scan_rows(c, id, b, nt, name, recv, argc, argv, 0);
     int ts = ++g_tmp, tm = ++g_tmp, ti = ++g_tmp;
     /* Search the live subject each turn so the block can change it. */
-    int live = re_i >= 0;
-    /* a body that reads `$~` or a capture global walks the subject for its
-       own turn's match, as the typed-String arm does (#3601) */
-    int tw = !live && (re_i >= 0 || pat_t == TY_STRING) && subtree_reads_match_globals(c, sbody) ? ++g_tmp : -1;
-    int tp = tw >= 0 && re_i < 0 ? ++g_tmp : -1;
+    int live = re_i >= 0 || pat_t == TY_STRING || pattern_is_str_obj(c, argv[0]);
     int tk = !live && block_may_set_match(c, sblk) ? ++g_tmp : 0;
     int th_ret = ++g_tmp;
     buf_printf(b, "({ sp_String *_t%d = sp_poly_recv_strbuf(", th_ret); emit_expr(c, recv, b);
-    buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d); const char *_t%d = %s(_t%d); SP_GC_ROOT_STR(_t%d);",
-               name, th_ret, ts, tw >= 0 ? "sp_strbuf_read_own" : "sp_strbuf_read", th_ret, ts);
-    if (tp >= 0) {
-      buf_printf(b, " const char *_t%d = sp_strface_bc_bytes(", tp); emit_str_expr(c, argv[0], b);
-      buf_printf(b, "); SP_GC_ROOT_STR(_t%d);", tp);
-    }
-    if (tw >= 0) buf_printf(b, " sp_int _t%d = 0;", tw);
+    buf_printf(b, ", \"%s\"); SP_GC_ROOT(_t%d); const char *_t%d = sp_strbuf_read(_t%d); SP_GC_ROOT_STR(_t%d);",
+               name, th_ret, ts, th_ret, ts);
+    int tp = live && re_i < 0 ? emit_scan_str_pattern(c, argv[0], b, 0) : -1;
     char sm[64];
     if (live) {
-      buf_printf(b, " sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);", ti, ti, th_ret);
+      buf_puts(b, " "); emit_scan_begin(ti, th_ret, b);
       buf_puts(b, " "); emit_root_cstr(b, tm, NULL, "");
-      buf_printf(b, " while ((_t%d = sp_re_scan_next(%s, &_t%d)) != NULL) {", tm, re_pat_name(re_i), ti);
+      if (tp >= 0) buf_printf(b, " while ((_t%d = sp_re_scan_next_lit(_t%d, &_t%d)) != NULL) {", tm, tp, ti);
+      else buf_printf(b, " while ((_t%d = sp_re_scan_next(%s, &_t%d)) != NULL) {", tm, re_pat_name(re_i), ti);
       snprintf(sm, sizeof sm, "_t%d", tm);
     }
     else {
     snprintf(sm, sizeof sm, "sp_StrArray_get_e(_t%d, _t%d)", tm, ti);
     buf_printf(b, " sp_StrArray *_t%d = ", tm);
-    if (re_i >= 0) buf_printf(b, "sp_re_scan(%s, _t%d)", re_pat_name(re_i), ts);
-    else if (pat_t == TY_REGEX) { buf_puts(b, "sp_re_scan("); emit_expr(c, argv[0], b); buf_printf(b, ", _t%d)", ts); }
-    else if (tp >= 0) buf_printf(b, "sp_str_scan(_t%d, _t%d)", ts, tp);
-    else if (pat_t == TY_STRING) { buf_printf(b, "sp_str_scan(_t%d, ", ts); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-    else {
-      /* the pattern arrived boxed (read out of a table): a Regexp or a
-         String, told apart at run time */
-      buf_printf(b, "sp_scan_boxed(_t%d, ", ts);
-      emit_boxed(c, argv[0], b);
-      buf_puts(b, ")");
-    }
+    /* (a pattern of another class: the run time raises for it) */
+    buf_printf(b, "sp_scan_boxed(_t%d, ", ts);
+    emit_boxed(c, argv[0], b);
+    buf_puts(b, ")");
     buf_printf(b, "; SP_GC_ROOT(_t%d);", tm);
     char sc_end[64] = "";
     if (tk) { buf_puts(b, " "); emit_scan_kept_match(tk, b, sc_end, sizeof sc_end); }
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d)%s; _t%d++) {", ti, ti, tm, sc_end, ti);
     }
-    if (tp >= 0) buf_printf(b, " _t%d = sp_str_scan_at(_t%d, _t%d, _t%d);", tw, ts, tp, tw);
-    else if (tw >= 0)
-      buf_printf(b, " if (sp_re_match_at(%s, _t%d, _t%d) >= 0)"
-                    " _t%d = sp_re_caps[1] > sp_re_caps[0] ? sp_re_caps[1] : sp_re_caps[1] + 1;",
-                 re_pat_name(re_i), ts, tw, tw);
     if (sp0r) {
       Scope *sbs = comp_scope_of(c, sblk);
       LocalVar *shlv = sbs ? scope_local(sbs, sp0) : NULL;

@@ -255,10 +255,7 @@ int an_program_owns_class_eval(Compiler *c);
    a builtin, a reopened primitive or a module, whose objects it does not count
    (analyze_infer.c) */
 int an_class_live(Compiler *c, int k);
-/* Defined in codegen_util.c: does a value of builtin type t answer `is_a?(cn)` (1), not (0), or
-   only at run time (-1); exact is the instance_of? form. Reached by name, as codegen_internal.h is
-   not included here. */
-int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
+/* ty_matches_class is declared in compiler.h (defined in analyze_util.c). */
 /* The universal "what a receiver answers" table (analyze_infer.c) and the
    lookup its consumers use. See the note on AN_POLY_RAW. */
 struct an_poly_raw_row { const char *n; int ac; TyKind t; };
@@ -599,7 +596,7 @@ int pivs_arr_stores_pending(Compiler *c);
    (desugar_builtin_enum_calls), iterates its first argument as `recv.each_with_index { }`
    does: the iterator's name in buf, 1 for such a call name. */
 int pivs_enum_iter(const char *name, char *buf, size_t n);
-int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
+int subtree_has_side_effect(Compiler *c, int id);   /* order_plan.c */
 /* Can evaluating subtree id raise, or run the program's code, where
    subtree_has_side_effect sees no effect: a constant read that does not find
    its constant at compile time (an_const_read_may_raise: CRuby's NameError,
@@ -610,10 +607,10 @@ int subtree_has_side_effect(Compiler *c, int id);   /* codegen_util.c */
    where it reads the tree and the constant facts: the settled answers
    (an_expr_may_raise, the operand-order record) exist only after it, and a
    desugar that drops a value nobody reads asks this. After inference a scalar
-   operator may have no effect and still raise. (codegen_util.c) */
+   operator may have no effect and still raise. (order_plan.c) */
 int subtree_may_raise(Compiler *c, int id);
 int an_operand_must_run(Compiler *c, int id);
-int call_unused_block(Compiler *c, int id);   /* codegen_util.c */
+int call_unused_block(Compiler *c, int id);   /* order_plan.c */
 
 /* Nil narrowing (analyze.c): the facts for a round of the nullable marking,
    and the start of a type-inference round, whose facts are computed when
@@ -660,6 +657,7 @@ const char *resolve_class_alias(Compiler *c, const char *cname);
 int resolve_class_alias_id(Compiler *c, const char *cname);
 const char *resolve_class_alias_chain(Compiler *c, const char *cname);
 const char *const_alias_source(Compiler *c, const char *cname);
+int const_alias_value(Compiler *c, const char *cname);
 void walk_scope(Compiler *c, int id, int scope_idx, int class_id);
 /* Where the load phase stands at a node (analyze_elab.c): the statement it
    is in (e, its seq; -1 where no record is made) and how that statement
@@ -970,7 +968,6 @@ int respond_to_missing_reaches(Compiler *c, int cls);
    the split keeps (rtm_or, desugar_respond_to_missing), and one reaches cls */
 int respond_to_missing_answers(Compiler *c, int id, int cls);
 int exc_has_nonstring_msg_override(Compiler *c);                 /* call_plan.c */
-int interp_is_literal_fold(const NodeTable *nt, int id);         /* codegen_expr.c */
 int is_fresh_array(Compiler *c, int v);                          /* analyze_pass.c */
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
 int an_is_fresh_array_value(Compiler *c, int node);              /* analyze_pass.c */
@@ -1202,6 +1199,7 @@ int elab_explicit_vis_for_builtin_at(Compiler *c, int cls, const char *name, int
 int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_with_object_index(Compiler *c);
+int lazy_chain_held(const NodeTable *nt, int id, int *indexed);
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
 int desugar_catch_without_block(Compiler *c);
@@ -1252,6 +1250,8 @@ int an_record_alias_pred(Compiler *c, int id, int table_only);
    fixed class self. Return the alias node and set *owner, or return -1. */
 int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *owner);
 int desugar_builtin_class_var_recv(Compiler *c);
+const char *bca_nested(const char *path);
+void bca_spell_path(NodeTable *nt, int id, int up, const char *in);
 int desugar_class_body_bare_new(Compiler *c);
 int desugar_bare_spawn(Compiler *c);
 int desugar_json_state_to_json(Compiler *c);
@@ -1288,6 +1288,8 @@ int desugar_socket_constants(Compiler *c);
 int desugar_file_constants(Compiler *c);
 int desugar_path_exception_reopens(Compiler *c);
 int desugar_hook_defs(Compiler *c);
+int desugar_class_list_evals(Compiler *c);
+char *sce_known_text(const NodeTable *nt, int call);   /* the literal text a class_eval call runs, NULL for another (freed by the caller) */
 int desugar_object_definers(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_class_new_singletons(Compiler *c);
@@ -1436,6 +1438,11 @@ void lower_begin(Compiler *c, LowerCtx *lc);
 void lower_check_unreachable(Compiler *c, LowerCtx *lc, const char *row, int root);   /* SPINEL_LOWER_CHECK: no root reaches the subtree at root */
 void lower_say(LowerCtx *lc, const char *row, const char *what);   /* SPINEL_LOWER_CHECK: one finding of row's */
 int lower_run(Compiler *c, LowerCtx *lc, int row);   /* the nodes it rewrote */
+int lower_run_batch(Compiler *c, LowerCtx *lc, const int *rows, int nrows);   /* fused single-pass sweep over compatible contiguous rows */
+#define LOWER_BATCH(c, lc, ...) do { \
+  static const int _lb_rows[] = { __VA_ARGS__ }; \
+  lower_run_batch((c), (lc), _lb_rows, (int)(sizeof _lb_rows / sizeof _lb_rows[0])); \
+} while (0)
 int lower_row_once(Compiler *c, int row);   /* a row on a context of its own, for a pass the fixpoint repeats */
 int lower_row_visit_at(Compiler *c, int row, int id);    /* a row's visit at one node a later pass rewrote */
 int an_forwardable_delegator_kind(const char *nm, int *plural, int *single);
@@ -2364,4 +2371,120 @@ int me_runs_after(Compiler *c, int a, int at, int *once);
 int me_body_defines(Compiler *c, const char *leaf, const char *m, int skip, int at);
 int me_body_defines_only_after(Compiler *c, const char *leaf, const char *m, int skip, int at);
 int cev_literal(const NodeTable *nt, int r);
+
+/* Per-Compiler caches owned by analyze.c (c->an_main); allocated lazily on
+   first use and released by an_main_caches_free(c) from analyze_caches_free. */
+typedef struct { const char *mn; unsigned hash; int single, at, row, v; } WrySlot;
+typedef struct { int s, local; TyKind row; const char *nm; } WalkRowKept;
+typedef struct { int *v, n, arms; } SoCalls;
+typedef struct { int k; char *ivn; int v; } IaiMemoSlot;
+
+typedef struct AnMainCaches {
+  struct { const NodeTable *nt; int count; unsigned version; ANameHash h; } made_spells;
+  struct {
+    const NodeTable *nt;
+    unsigned ver;
+    unsigned long edits;
+    int count;
+    uint32_t *gen;
+    int cap;
+    uint32_t cur;
+    int any;
+    int fallback;
+  } cr_sup;
+  struct { ANameHash h; const NodeTable *nt; int cnt; } enum_cls;
+  struct {
+    const NodeTable *nt;
+    unsigned table_gen, sidx_gen, shape_gen;
+    int nscopes, nclasses, total_aliases;
+    ANameHash names;
+  } demr_eun;
+  struct {
+    const NodeTable *nt;
+    NtStamp stamp;
+    int count;
+    unsigned long edits;
+    unsigned sidx_gen, scope_edit_gen;
+    int nscopes;
+    int *ids;
+    int n, cap;
+  } demr_cand;
+  struct {
+    int *of;
+    int n_of;
+    const NodeTable *nt;
+    unsigned ver;
+    unsigned long edits;
+  } wry_of;
+  struct {
+    WrySlot *tab;
+    int used, cap;
+    const NodeTable *nt;
+    unsigned ver;
+    unsigned long edits, ty_edits;
+    int count;
+  } wry_memo;
+  struct { int n, cap; WalkRowKept *v; } walk_row_kept;
+  struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count, nscopes;
+    unsigned long edits;
+    unsigned sc_edit, lgen;
+    LocalVar **out;
+    int n, cap;
+  } oa_wloc;
+  struct {
+    const NodeTable *nt;
+    NtStamp st;
+    int count, cap;
+    unsigned long edits;
+    unsigned char *in_blk;
+  } oa_ib;
+  struct {
+    ANameHash names;
+    int *top, *seen;
+    int ntop, cap, stamp_n;
+    unsigned stamp_gen, stamp_edit;
+  } top_def;
+  struct {
+    const NodeTable *nt;
+    int count, nscopes;
+    unsigned long edits;
+    unsigned gen;
+    ANameHash lit;
+    int *sup_sc, nsup_sc, cap_sup_sc;
+    unsigned char *memo;
+    int cap;
+    ANameHash names;
+    SoCalls *calls;
+    int ccalls;
+  } so_idx;
+  struct { signed char *risk; int n, count; } dyn_new_risk;
+  struct { IaiMemoSlot *tab; int cap, used, ncls, nsc; } iai_memo;
+  struct { ANameHash h; int any; const NodeTable *nt; int count; unsigned ver; } pw_held;
+} AnMainCaches;
+
+/* shared between analyze.c and analyze_obj_array.c */
+AnMainCaches *an_main_get(Compiler *c);
+int an_prog_string_name(const char *nm);
+int prog_defines_method_named(const NodeTable *nt, const char *nm);
+int qc_written_before(const NodeTable *nt, int a, int b);
+
+/* analyze_obj_array.c */
+int freeze_receiver(const NodeTable *nt, int v);
+void widen_ivars_read_into_poly(Compiler *c);
+void widen_ivars_from_pushed_params(Compiler *c);
+const char *bw_enum_copy_of(Compiler *c, int mi);
+void bw_sites_held_typed(Compiler *c, const int *sites, int ns, char *ok);
+int widen_bound_from_general_slots(Compiler *c);
+int narrow_int_table_ivars(Compiler *c, int in_round);
+int narrow_locals_from_arrays(Compiler *c);
+int enum_copy_site(Compiler *c, const Scope *sc);
+void an_unread_returns(Compiler *c);
+int oa_name_may_be_removed(Compiler *c, const char *sn);
+void settle_returned_tables(Compiler *c);
+int narrow_object_arrays_framed(Compiler *c);
+int narrow_object_arrays_post_fixpoint(Compiler *c);
+void analyze_obj_array_caches_free(void);
 #endif

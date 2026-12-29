@@ -9,6 +9,7 @@
    call this, so all the inspect string-building compiles once in the archive
    rather than in every generated TU. */
 #include "sp_gc.h"   /* sp_RbVal */
+#include <string.h>  /* memcpy for lossless sp_RbVal bit extraction */
 
 const char *sp_inspect_container(sp_RbVal v);
 
@@ -78,7 +79,7 @@ const char *sp_insp_walk_row(const sp_insp_unit *u, const sp_insp_cls *d, int cl
    nil, false and 0 all hash to 0 and a Struct holding itself must not hash like
    one holding nil. */
 #define SP_POLY_RECUR_HASH_VALUE ((sp_int)0x3f5b9d7e2c1a4d05LL)
-typedef struct sp_poly_recur_frame { const void *a, *b; int kind; sp_int hash_next; } sp_poly_recur_frame;
+typedef struct sp_poly_recur_frame { const void *a, *b; int kind; int b_tag; sp_int hash_next; } sp_poly_recur_frame;
 /* How many times a #hash walk has met a container it was already inside
    (sp_rbval_hash_member compares it before and after a member). It only
    counts up, per worker. */
@@ -106,32 +107,74 @@ void sp_poly_recur_grow(int want);   /* first allocation and every doubling */
 #define SP_POLY_RECUR_SCAN 32
 extern SP_TLS int sp_poly_recur_ixtop;
 int  sp_poly_recur_seen_deep(int kind, const void *a, const void *b);
+int  sp_poly_recur_seen_deep_tagged(int kind, const void *a, const void *b, int b_tag);
 void sp_poly_recur_index(void);      /* bring the index up to sp_poly_recur_top */
-/* Is (kind, a, b) already on the path? `b` is NULL for the single-object kinds
-   (inspect, hash, flatten, join, puts) and the other side of the pair for
-   equality. An empty path (the common case) reads one int and returns. */
-static inline int sp_poly_recur_seen(int kind, const void *a, const void *b) {
+/* Is (kind, a, b, b_tag) already on the path? `b` is NULL for single-object
+   kinds (inspect, hash, flatten, join, puts) and the other side of the pair
+   for equality. An empty path reads one int and returns. */
+static inline int sp_poly_recur_seen_tagged(int kind, const void *a, const void *b, int b_tag) {
   int top = sp_poly_recur_top;
   /* the scan covers SCAN frames; the push of the frame at index SCAN is the
      one that indexes (below), and from then on top is SCAN + 1 or more */
-  if (SP_UNLIKELY(top > SP_POLY_RECUR_SCAN)) return sp_poly_recur_seen_deep(kind, a, b);
+  if (SP_UNLIKELY(top > SP_POLY_RECUR_SCAN)) return sp_poly_recur_seen_deep_tagged(kind, a, b, b_tag);
   for (int i = top - 1; i >= 0; i--) {
     if (sp_poly_recur_stack[i].a == a && sp_poly_recur_stack[i].b == b &&
-        sp_poly_recur_stack[i].kind == kind) return 1;
+        sp_poly_recur_stack[i].b_tag == b_tag && sp_poly_recur_stack[i].kind == kind) return 1;
   }
   return 0;
 }
-/* Push a frame and answer the mark to hand back to sp_poly_recur_pop. */
-static inline int sp_poly_recur_push(int kind, const void *a, const void *b) {
+static inline int sp_poly_recur_seen(int kind, const void *a, const void *b) {
+  return sp_poly_recur_seen_tagged(kind, a, b, SP_TAG_OBJ);
+}
+/* Push a frame and return the mark to pass back to sp_poly_recur_pop. */
+static inline int sp_poly_recur_push_tagged(int kind, const void *a, const void *b, int b_tag) {
   int mark = sp_poly_recur_top;
   if (SP_UNLIKELY(mark == sp_poly_recur_cap)) sp_poly_recur_grow(mark + 1);
   sp_poly_recur_stack[mark].a = a;
   sp_poly_recur_stack[mark].b = b;
   sp_poly_recur_stack[mark].kind = kind;
+  sp_poly_recur_stack[mark].b_tag = b_tag;
   sp_poly_recur_stack[mark].hash_next = 0;
   sp_poly_recur_top = mark + 1;
   if (SP_UNLIKELY(mark >= SP_POLY_RECUR_SCAN)) sp_poly_recur_index();
   return mark;
+}
+static inline int sp_poly_recur_push(int kind, const void *a, const void *b) {
+  return sp_poly_recur_push_tagged(kind, a, b, SP_TAG_OBJ);
+}
+static inline const void *sp_poly_recur_val_bits(sp_RbVal b) {
+  if (b.tag == SP_TAG_NIL) return NULL;
+  if (b.tag == SP_TAG_BOOL) return (const void *)(uintptr_t)(b.v.b ? 1 : 0);
+  if (b.tag == SP_TAG_FLT) {
+    uint64_t fbits = 0;
+    SP_FLT_BITS(fbits, b.v.f);
+    return (const void *)(uintptr_t)fbits;
+  }
+  uintptr_t bits = 0;
+  memcpy(&bits, &b.v, sizeof(bits));
+  return (const void *)bits;
+}
+static inline int sp_poly_recur_val_tag(sp_RbVal b) {
+  return b.tag == SP_TAG_CLASS && b.cls_id == SP_CLASS_BY_NAME ? -SP_TAG_CLASS : b.tag;
+}
+static inline int sp_poly_recur_seen_val(int kind, const void *a, sp_RbVal b) {
+  return sp_poly_recur_seen_tagged(kind, a, sp_poly_recur_val_bits(b), sp_poly_recur_val_tag(b));
+}
+static inline int sp_poly_recur_push_val(int kind, const void *a, sp_RbVal b) {
+  return sp_poly_recur_push_tagged(kind, a, sp_poly_recur_val_bits(b), sp_poly_recur_val_tag(b));
+}
+static inline int sp_poly_recur_mark_val(int kind, const void *a, sp_RbVal b) {
+  const void *kb = sp_poly_recur_val_bits(b);
+  int bt = sp_poly_recur_val_tag(b);
+  if (!sp_poly_recur_seen_tagged(kind, a, kb, bt)) return 0;
+  for (int i = sp_poly_recur_top - 1; i >= 0; i--) {
+    if (sp_poly_recur_stack[i].kind == kind && sp_poly_recur_stack[i].a == a &&
+        sp_poly_recur_stack[i].b == kb && sp_poly_recur_stack[i].b_tag == bt) {
+      sp_poly_recur_stack[i].hash_next = 1;
+      break;
+    }
+  }
+  return 1;
 }
 static inline void sp_poly_recur_pop(int mark) {
   sp_poly_recur_top = mark;
@@ -195,6 +238,7 @@ static inline void sp_poly_recur_drop_kind(int kind) {
 #define SP_POLY_RECUR_SUPER_EQ    18
 /* and in its own eql?: an eql? asked inside an == of the pair is a walk of its own */
 #define SP_POLY_RECUR_SUPER_EQL   19
+#define SP_POLY_RECUR_TIME_EQ     20
 static inline const void *sp_bhook_cls_key(int cls_id) {
   return (const void *)(uintptr_t)((unsigned)cls_id << 4);
 }

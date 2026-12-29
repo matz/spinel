@@ -13,6 +13,9 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   /* statx / STATX_BTIME for File.birthtime on Linux */
 #endif
+#if defined(__APPLE__) && !defined(_DARWIN_UNLIMITED_SELECT)
+#define _DARWIN_UNLIMITED_SELECT
+#endif
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -8716,16 +8719,20 @@ void sp_range_fend_max_raise(sp_Range r) {
 const char *sp_range_inspect(sp_Range r) {
   if (r.nobeg && r.noend)
     return r.excl ? (&("\xff" "nil...nil")[1]) : (&("\xff" "nil..nil")[1]);
-  return sp_range_str(r);
+  return sp_range_str_raw(r);
 }
-const char *sp_range_str(sp_Range r) {
+/* Range#to_s by the bounds' own digits (sp_range_str asks a reopened
+   Integer#to_s first); also the text of a RangeError, which CRuby writes
+   by inspect */
+const char *sp_range_str_raw(sp_Range r) {
   if (r.fe) {
     const char *dots = r.fe == 2 ? "..." : "..";
     return r.nobeg ? sp_sprintf("%s%s", dots, sp_float_to_s(r.fend))
                    : sp_sprintf("%lld%s%s", (long long)r.first, dots, sp_float_to_s(r.fend));
   }
   const char *dots = r.excl ? "..." : "..";
-  if (r.nobeg && r.noend) return dots;
+  /* (a marked literal: a caller may read its byte length) */
+  if (r.nobeg && r.noend) return r.excl ? SPL("...") : SPL("..");
   if (r.nobeg) return sp_sprintf("%s%lld", dots, (long long)r.last);
   if (r.noend)  return sp_sprintf("%lld%s", (long long)r.first, dots);
   return sp_sprintf("%lld%s%lld", (long long)r.first, dots, (long long)r.last);
@@ -10727,40 +10734,128 @@ sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind) {SP_GC_ROOT(
     timeout = sp_io_trap_left(timeout, until);
   }
 }
-/* IO#wait's readiness: which of the IO::READABLE (1), PRIORITY (2) and
-   WRITABLE (4) bits hold once one of `events` does or the descriptor has an
-   error or a hang-up, or -1 at the timeout. As CRuby reads poll(2), an error
-   is readable and writable and a hang-up readable, asked for or not. The
-   wait itself is sp_io_wait_events's where that has a kind for the events,
-   and a poll after it reads the bits; when another thread took what was
-   ready meanwhile, the rest of the timeout is waited. */
-int sp_io_wait_mask(sp_File *f, double timeout, int events) {SP_GC_ROOT(f);
-  int kind = events == 1 ? 0 : events == 4 ? 1 : events == 5 ? 3 : -1;
+static int sp_io_wait_mask_once(int fd, int events, double timeout, double *until, int *intr) {
+  *intr = 0;
 #ifdef __APPLE__
-  if (events == 2) return sp_io_wait_events(f, timeout, 2) ? 2 : -1;   /* (POLLPRI: see above) */
+  /* select(2) is used for IO::PRIORITY on macOS because poll(2) sets POLLPRI
+     for ordinary readable pipe bytes. For fd >= FD_SETSIZE, allocate dynamic
+     bitmasks (enabled by _DARWIN_UNLIMITED_SELECT). */
+  if (events & 2) {
+    if (fd < 0) sp_raise_cls("IOError", "select failed");
+    if (fd < FD_SETSIZE) {
+      fd_set rs, ws, es;
+      FD_ZERO(&rs); FD_ZERO(&ws); FD_ZERO(&es);
+      if (events & 1) FD_SET(fd, &rs);
+      if (events & 4) FD_SET(fd, &ws);
+      FD_SET(fd, &es);
+      int n = sp_io_select_timed(fd + 1, &rs, &ws, &es, timeout, until);
+      if (n < 0 && errno == EINTR) { *intr = 1; return -1; }
+      if (n < 0) sp_raise_cls("IOError", "select failed");
+      if (n == 0) return -1;
+      return (FD_ISSET(fd, &rs) ? 1 : 0) | (FD_ISSET(fd, &es) ? 2 : 0) | (FD_ISSET(fd, &ws) ? 4 : 0);
+    }
+    size_t nwords = ((size_t)fd / 32u) + 1u;
+    int32_t *buf = (int32_t *)calloc(3u * nwords, sizeof(int32_t));
+    if (!buf) sp_raise_cls("NoMemoryError", "failed to allocate select set");
+    int32_t *rs = (events & 1) ? buf : NULL;
+    int32_t *ws = (events & 4) ? (buf + nwords) : NULL;
+    int32_t *es = buf + 2u * nwords;
+    size_t word = (size_t)fd / 32u;
+    int32_t bit = (int32_t)((uint32_t)1u << ((unsigned)fd & 31u));
+    double deadline = sp_io_now() + timeout;
+    int n, saved_errno = 0;
+    for (;;) {
+      if (rs) rs[word] = bit;
+      if (ws) ws[word] = bit;
+      es[word] = bit;
+      int capped = 0;
+      struct timeval tv, *tvp;
+      sp_io_sel_timeout(timeout < 0.0 ? -1.0 : sp_io_left(deadline, &capped), &tv, &tvp);
+      n = SP_SIG_BLOCKING(select(fd + 1, (fd_set *)rs, (fd_set *)ws, (fd_set *)es, tvp));
+      saved_errno = errno;
+      if (n == 0 && capped) continue;
+      *until = deadline;
+      break;
+    }
+    int m = n > 0 ? (((rs && (rs[word] & bit)) ? 1 : 0) | ((es[word] & bit) ? 2 : 0) |
+                     ((ws && (ws[word] & bit)) ? 4 : 0))
+                  : -1;
+    free(buf);
+    if (n < 0 && saved_errno == EINTR) { *intr = 1; return -1; }
+    if (n < 0) sp_raise_cls("IOError", "select failed");
+    return m;
+  }
 #endif
+  struct pollfd pf;
+  pf.fd = fd; pf.revents = 0;
+  pf.events = (short)((events & 1 ? POLLIN : 0) | (events & 2 ? POLLPRI : 0) | (events & 4 ? POLLOUT : 0));
+  int n = sp_io_poll_timed(&pf, 1, timeout, until);
+#ifdef __APPLE__
+  /* a write to a pipe or a socket whose other end is closed does not block,
+     and poll(2) returns POLLHUP alone; CRuby uses select(2) here, which marks
+     the descriptor writable for the requested read/write bits. */
+  if (n > 0 && (pf.revents & POLLHUP)) return ((events & 5) | (pf.revents & POLLPRI ? 2 : 0));
+#endif
+  if (n > 0)
+    return (pf.revents & (POLLIN | POLLHUP | POLLERR) ? 1 : 0) | (pf.revents & POLLPRI ? 2 : 0) |
+           (pf.revents & (POLLOUT | POLLERR) ? 4 : 0);
+  if (n < 0 && errno == EINTR) { *intr = 1; return -1; }
+  if (n < 0) sp_raise_cls("IOError", "select failed");
+  return -1;
+}
+/* IO#wait's readiness: returns the bitmask of IO::READABLE (1), PRIORITY (2)
+   and WRITABLE (4) once one of `events`, an error or a hang-up is ready, or
+   -1 at the timeout. Masks covered by sp_io_wait_events wait there first;
+   masks with IO::PRIORITY (or outside read/write) sleep in the scheduler
+   (park) in 10ms slices under SP_THREADS so other green threads can run. */
+int sp_io_wait_mask(sp_File *f, double timeout, int events) {SP_GC_ROOT(f);
+  int rw = events & 5;
+  int kind = !(events & 2) ? (rw == 1 ? 0 : rw == 4 ? 1 : rw == 5 ? 3 : -1) : -1;
   double end = sp_io_now() + timeout, left = timeout;
   for (;;) {
     int waited = kind >= 0 && left != 0.0;
     if (waited && !sp_io_wait_events(f, left, kind)) return -1;
     SP_IO_OPEN(f);
-    struct pollfd pf;
-    pf.fd = sp_io_readiness_fd(f, NULL); pf.revents = 0;
-    pf.events = (short)((events & 1 ? POLLIN : 0) | (events & 2 ? POLLPRI : 0) | (events & 4 ? POLLOUT : 0));
+    int fd = sp_io_readiness_fd(f, NULL);
     double until;
-    int n = sp_io_poll_timed(&pf, 1, waited ? 0.0 : left, &until);
-#ifdef __APPLE__
-    /* a write to a pipe or a socket whose other end is closed does not block,
-       and poll(2) reports the hang-up alone for it; CRuby asks select(2) here,
-       which answers it is writable, and only of the events asked for */
-    if (n > 0 && (pf.revents & POLLHUP)) return ((events & 5) | (pf.revents & POLLPRI ? 2 : 0));
+    int intr = 0;
+#ifdef SP_THREADS
+    if (kind < 0 && left != 0.0) {
+      int m = sp_io_wait_mask_once(fd, events, 0.0, &until, &intr);
+      if (m >= 0) return m;
+      if (intr) {
+        sp_sig_after_wait();
+        if (timeout >= 0.0) { left = end - sp_io_now(); if (left < 0.0) left = 0.0; }
+        continue;
+      }
+      double slice = (left < 0.0 || left > 0.01) ? 0.01 : left;
+      short park_ev = (short)((events & 1 ? POLLIN : 0) | (events & 4 ? POLLOUT : 0));
+      if (park_ev) {
+        extern int sp_sched_wait_io_timeout_unless(int, short, double, const unsigned char *);
+        (void)sp_sched_wait_io_timeout_unless(fd, park_ev, slice, &f->closed);
+      } else {
+        sp_sched_sleep(slice);
+      }
+      if (SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED))
+        sp_raise_cls("IOError", "stream closed in another thread");
+      if (timeout >= 0.0) {
+        left = end - sp_io_now();
+        if (left <= 0.0) {
+          SP_IO_OPEN(f);
+          fd = sp_io_readiness_fd(f, NULL);
+          int last = sp_io_wait_mask_once(fd, events, 0.0, &until, &intr);
+          if (last >= 0) return last;
+          if (intr) sp_sig_after_wait();
+          return -1;
+        }
+      }
+      continue;
+    }
 #endif
-    if (n > 0)
-      return (pf.revents & (POLLIN | POLLHUP | POLLERR) ? 1 : 0) | (pf.revents & POLLPRI ? 2 : 0) |
-             (pf.revents & (POLLOUT | POLLERR) ? 4 : 0);
-    if (n < 0 && errno != EINTR) sp_raise_cls("IOError", "select failed");
-    if (n == 0 && !waited) return -1;
-    if (n < 0) sp_sig_after_wait();
+    int m = sp_io_wait_mask_once(fd, events, waited ? 0.0 : left, &until, &intr);
+    if (m >= 0) return m;
+    if (!intr && !waited) return -1;
+    if (intr) sp_sig_after_wait();
     if (timeout >= 0.0) { left = end - sp_io_now(); if (left < 0.0) left = 0.0; }
   }
 }
@@ -12389,6 +12484,7 @@ static inline uint32_t sp_dsym_hash(const char *s, size_t n) {
    whose hash matched. A static slot holds the name's hash in its high half
    and its id + 1 in its low half (0 is empty); the compiler laid the table
    out at most half full, so every probe ends at an empty slot. */
+int sp_dsym_first = INT_MAX;
 sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
   uint32_t h = sp_dsym_hash(s, n);
   if (t->htab) {
@@ -12404,6 +12500,7 @@ sp_sym sp_dsym_intern(sp_DsymTab *t, const char *s, size_t n) {
     }
   }
   int f = sp_dsym_find(t, s, n, h);
+  __atomic_store_n(&sp_dsym_first, t->base, __ATOMIC_RELAXED);
   return (sp_sym)(t->base + (f >= 0 ? f : sp_dsym_add(t, s, n, h)));
 }
 

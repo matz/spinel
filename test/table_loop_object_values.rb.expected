@@ -1,0 +1,19 @@
+{tabstop: 8, number: false, path: [".", "lib"], colors: {fg: "white"}, width: 42}
+["src"]
+4
+{fg: "white"}
+42
+false
+true
+true
+[1, 2]
+["x"]
+[[1, 2], ["x"]]
+true
+false
+true
+false
+"uno"
+"dosdos"
+[:other]
+[".", "lib"]

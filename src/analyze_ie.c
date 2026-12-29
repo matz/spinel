@@ -1876,7 +1876,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
       nt_node_set_ref(nt, pred, "block", -1);
       nt_set_self_receiver(nt, on_self, sn);
       /* (a self that answers none raises CRuby's NameError for the bare name, emit_poly_last_default) */
-      if (nt_vcall(nt, n)) nt_node_set_int(nt, on_self, "rself_vcall", 1);
+      if (nt_vcall(nt, n)) nt_pass_flag_set(nt, on_self, NT_PF_RSELF_VCALL);
       nt_set_vcall(nt, on_self, 0);
       nt_node_set_int(nt, on_maker, "rself_maker", 1);
       nt_node_set_arr(nt, st1, "body", &on_self, 1);
@@ -1897,7 +1897,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
       c->nscope[sn] = c->nscope[n];
       if (c->node_cbody && n < c->node_cap && sn < c->node_cap) c->node_cbody[sn] = c->node_cbody[n];
       nt_set_self_receiver(nt, n, sn);
-      if (nt_vcall(nt, n)) nt_node_set_int(nt, n, "rself_vcall", 1);
+      if (nt_vcall(nt, n)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
       else if (bare && ie_rself_name_missing(c, nt_str(nt, n, "name")))
         nt_node_set_int(nt, n, "rself_missing", 1);
       nt_set_vcall(nt, n, 0);
@@ -2209,7 +2209,7 @@ static void ie_rself_nested_ask(Compiler *c, int n, const char *holder) {
   nt_node_set_ref(nt, ask, "arguments", args);
   nt_node_set_ref(nt, ask, "block", -1);
   nt_set_self_receiver(nt, own, ie_rself_holder_read(c, n, holder));
-  if (nt_vcall(nt, own)) nt_node_set_int(nt, own, "rself_vcall", 1);
+  if (nt_vcall(nt, own)) nt_pass_flag_set(nt, own, NT_PF_RSELF_VCALL);
   nt_set_vcall(nt, own, 0);
   nt_node_set_int(nt, top, "rself_maker", 1);
   nt_node_set_arr(nt, st1, "body", &own, 1);
@@ -2245,7 +2245,7 @@ static void ie_rself_nested_uses(Compiler *c, int n, int in_nested, const char *
       (nt_int(nt, n, "ie_nested_missing", 0) || nt_int(nt, n, "ie_nested_call", 0))) {
     if (nt_int(nt, n, "ie_nested_call", 0) == 2) { ie_rself_nested_ask(c, n, holder); return; }
     nt_set_self_receiver(nt, n, ie_rself_holder_read(c, n, holder));
-    if (nt_vcall(nt, n) || nt_int(nt, n, "ie_nested_missing", 0)) nt_node_set_int(nt, n, "rself_vcall", 1);
+    if (nt_vcall(nt, n) || nt_int(nt, n, "ie_nested_missing", 0)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
     nt_set_vcall(nt, n, 0);
     return;
   }
@@ -2400,7 +2400,7 @@ void proc_binding_selves(Compiler *c) {
         nt_ref(nt, lit, "binding_self") >= 0) continue;
     /* (the parser's block for `&:name` is Symbol#to_proc's, no block of
        the program's: its proc keeps no self, and the read raises) */
-    if (nt_int(nt, lit, "sym_proc_block", 0)) continue;
+    if (nt_pass_flag(nt, lit, NT_PF_SYM_PROC_BLOCK)) continue;
     int sn = ie_rself_new_self(c, lit);
     if (sn < 0) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     nt_node_set_ref(nt, lit, "binding_self", sn);
@@ -2448,7 +2448,7 @@ void mark_ie_rebindable_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int any = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) ie_self_recv_untraced(c, id);
-  NT_FOREACH_KIND(nt, NK_CallNode, id) if (ie_untraced_site(c, id)) { if (!nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++; } any = 1; }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) if (ie_untraced_site(c, id)) { if (!nt_pass_flag(nt, id, NT_PF_IE_USITE)) { nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE); an_ie_usite_ver++; } any = 1; }
   if (any) ie_rself_mark_literals(c);
 }
 
@@ -2890,7 +2890,7 @@ static void ie_own_maker_calls(Compiler *c, int n, int mk) {
       c->nscope[sn] = c->nscope[n];
       if (c->node_cbody && n < c->node_cap && sn < c->node_cap) c->node_cbody[sn] = c->node_cbody[n];
       nt_set_self_receiver(nt, n, sn);
-      if (nt_vcall(nt, n)) nt_node_set_int(nt, n, "rself_vcall", 1);
+      if (nt_vcall(nt, n)) nt_pass_flag_set(nt, n, NT_PF_RSELF_VCALL);
       nt_set_vcall(nt, n, 0);
     }
   }
@@ -3052,7 +3052,7 @@ void build_ie_map(Compiler *c) {
          no class is marked on) */
       if (ty_is_object(rt) && nt_kind(nt, blk) == NK_BlockArgumentNode && is_instance_eval_family(nm) &&
           ie_body_on_class_value(c, ncl, ncl_n, ie_block_body(c, blk))) {
-        if (!pass && !nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++; ie_rself_mark_literals(c); }
+        if (!pass && !nt_pass_flag(nt, id, NT_PF_IE_USITE)) { nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE); an_ie_usite_ver++; ie_rself_mark_literals(c); }
         continue;
       }
       cls = ie_recv_mark(c, id, rt);
@@ -3073,8 +3073,8 @@ void build_ie_map(Compiler *c) {
          the scope's self: its ivars wait for the receiver's class) */
       if (pass && rt == TY_UNKNOWN && is_instance_eval_family(nm) && nt_kind(nt, blk) == NK_BlockNode)
         mark_ie_flag(c, c->ie_map.pending, blk);
-      if ((cls == -1 || cls_ie >= -1) && !pass && !nt_int(nt, id, "ie_usite", 0) && ie_untraced_site(c, id)) {
-        nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++;
+      if ((cls == -1 || cls_ie >= -1) && !pass && !nt_pass_flag(nt, id, NT_PF_IE_USITE) && ie_untraced_site(c, id)) {
+        nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE); an_ie_usite_ver++;
         ie_rself_mark_literals(c);
       }
       if (cls == -1) continue;
@@ -3099,7 +3099,7 @@ void build_ie_map(Compiler *c) {
          is marked to run on cls alone) */
       if (tr == 0) {
         ie_param_n = was;
-        if (!nt_int(nt, id, "ie_usite", 0)) { nt_node_set_int((NodeTable *)nt, id, "ie_usite", 1); an_ie_usite_ver++; ie_rself_mark_literals(c); }
+        if (!nt_pass_flag(nt, id, NT_PF_IE_USITE)) { nt_pass_flag_set((NodeTable *)nt, id, NT_PF_IE_USITE); an_ie_usite_ver++; ie_rself_mark_literals(c); }
       }
       if (tr >= 0) nt_node_set_int((NodeTable *)nt, id, "ie_param_traced", tr + 1);
       for (int i = was; rb && i < ie_param_n; i++) ie_rb_mark(nt, rb_new, rb_n, ie_param_marks[i][0], IE_RB_IN);
@@ -3112,7 +3112,7 @@ void build_ie_map(Compiler *c) {
         if (tb < 0) continue;
         /* (a class body's block that names an ivar: the class's own where
            the block is called, so it reads its self at run time) */
-        if (nt_int(nt, id, "ie_usite", 0) && nt_int(nt, tb, "ie_body_ivars", 0)) continue;
+        if (nt_pass_flag(nt, id, NT_PF_IE_USITE) && nt_int(nt, tb, "ie_body_ivars", 0)) continue;
         pend[tb] = pend[tb] == -1 || pend[tb] == cls ? cls : -2 - id;
         mark_ie_own(c, tb, pend[tb]);
         if (cls_ie >= -1) {

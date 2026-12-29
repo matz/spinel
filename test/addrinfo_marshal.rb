@@ -12,7 +12,8 @@ p Marshal.load(Marshal.dump([x, x, "after"])).then { |l| [l[0].equal?(l[1]), l[2
 # (a resolver's message is the platform's)
 def t; p yield; rescue Socket::ResolutionError => e; puts e.class; rescue SocketError, TypeError, ArgumentError, NameError => e; puts "#{e.class}: #{e.message}"; end
 t { Addrinfo.new(Socket.sockaddr_in(80, "127.0.0.1"), nil, nil, 99).protocol }
-t { Addrinfo.new(["AF_INET", 80, "h", "127.0.0.1"], nil, :RAW, 99).marshal_dump }
+# (macOS's resolver knows no protocol 99, so there new raises, not marshal_dump: a SocketError on both)
+begin; Addrinfo.new(["AF_INET", 80, "h", "127.0.0.1"], nil, :RAW, 99).marshal_dump; rescue SocketError; puts "SocketError"; end
 t { Addrinfo.new(Socket.sockaddr_un("/no/s"), :UNIX, 77).marshal_dump }
 t { Marshal.load("\x04\bU:\rAddrinfo[\f\"\fAF_NOPE[\a\"\x061\"\x062\"\fPF_INETi\0i\x0000") }
 # a port by its service's name, digits or nil
@@ -90,8 +91,8 @@ unix_dump = Marshal.dump(Addrinfo.unix("run/orig"))
   end
 end
 
-# a port's text is kept where it is not the port's own digits
-["80", "080", "0", "00", "", nil, 80].each do |port|
+# a port's text is kept where it is not the port's own digits (an empty one is left out: macOS's resolver refuses it)
+["80", "080", "0", "00", nil, 80].each do |port|
   a = Addrinfo.tcp("127.0.0.1", port)
   p a.marshal_dump[6], a.inspect
 end

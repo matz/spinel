@@ -6792,7 +6792,8 @@ static void emit_collect_typed_filter_body(Compiler *c, int block, const int *bb
   }
   else {
     emit_elem_entry(g_pre, 0, rt, rk, "push", "");
-    buf_printf(g_pre, "(_t%d, sp_%sArray_get%s(_t%d, _t%d));\n", tres, k, typed_elem_store_sfx(rt), trecv, ti);
+    if (range_recv) buf_printf(g_pre, "(_t%d, sp_range_gather_at(_t%d, _t%d));\n", tres, trecv, ti);
+    else buf_printf(g_pre, "(_t%d, sp_%sArray_get%s(_t%d, _t%d));\n", tres, k, typed_elem_store_sfx(rt), trecv, ti);
   }
 }
 
@@ -6879,26 +6880,36 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   if (bn < 1) return 0;
 
   int trecv = ++g_tmp, tres = ++g_tmp, ti = ++g_tmp;
+  int tcount = range_recv ? ++g_tmp : 0;
   Buf rb = {0};
+  emit_expr(c, recv, &rb);
+  emit_indent(g_pre, g_indent);
   if (range_recv) {
-    int tr = ++g_tmp;
+    buf_printf(g_pre, "sp_Range _t%d = %s;\n", trecv, rb.p ? rb.p : "(sp_Range){0}");
     emit_indent(g_pre, g_indent);
-    { Buf rgb = {0}; emit_expr(c, recv, &rgb);
-      buf_printf(g_pre, "sp_Range _t%d = %s;\n", tr, rgb.p ? rgb.p : "(sp_Range){0}");
-      free(rgb.p); }
-    buf_printf(&rb, "sp_range_to_ia(_t%d)", tr);
+    buf_printf(g_pre, "sp_int _t%d = sp_range_gather_count(_t%d);\n", tcount, trecv);
     rt = TY_INT_ARRAY;
     rr.elem = TY_INT;
   }
-  else emit_expr(c, recv, &rb);
-  emit_indent(g_pre, g_indent);
-  emit_ctype(c, rt, g_pre);
-  buf_printf(g_pre, " _t%d = %s;\n", trecv, rb.p ? rb.p : "");
+  else {
+    emit_ctype(c, rt, g_pre);
+    buf_printf(g_pre, " _t%d = %s;\n", trecv, rb.p ? rb.p : "");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", trecv);
+  }
   free(rb.p);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", trecv);
-  emit_indent(g_pre, g_indent);
-  int fresh = is_map && map_fills_fresh(c, block, rk, resr.elem, bb[bn - 1]);
+  /* the member of this pass: of the Array, or of the Range (no copy of it is made, and an endless one has none) */
+  char el[96], oel[96];
+  if (range_recv) {
+    snprintf(el, sizeof el, "sp_range_gather_at(_t%d, _t%d)", trecv, ti);
+    snprintf(oel, sizeof oel, "sp_oint_of(sp_range_gather_at(_t%d, _t%d))", trecv, ti);
+  }
+  else {
+    snprintf(el, sizeof el, "sp_%sArray_get%s(_t%d, _t%d)", k, typed_elem_store_sfx(rt), trecv, ti);
+    snprintf(oel, sizeof oel, "sp_%sArray_oget(_t%d, _t%d)", k, trecv, ti);
+  }
+  int fresh = is_map && !range_recv && map_fills_fresh(c, block, rk, resr.elem, bb[bn - 1]);
   int tfill = fresh ? ++g_tmp : -1;
   if (fresh) {
     char init_f[96]; snprintf(init_f, sizeof init_f, "sp_%sArray_new_fresh(sp_%sArray_length(_t%d))", rk, k, trecv);
@@ -6907,12 +6918,15 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "sp_int _t%d = 0;\n", tfill);
   }
   else if (is_map && array_has_new_cap(rk)) {
-    char init_c[96]; snprintf(init_c, sizeof init_c, "sp_%sArray_new_cap(sp_%sArray_length(_t%d))", rk, k, trecv);
+    char init_c[96];
+    if (range_recv) snprintf(init_c, sizeof init_c, "sp_%sArray_new_cap(sp_range_gather_room(_t%d, _t%d))", rk, trecv, tcount);
+    else snprintf(init_c, sizeof init_c, "sp_%sArray_new_cap(sp_%sArray_length(_t%d))", rk, k, trecv);
     emit_root_ptr_kind(g_pre, rk, "Array", tres, init_c, "\n");
   }
   else emit_root_new_kind(g_pre, rk, "Array", tres, "\n");
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n", ti, ti, k, trecv, ti);
+  if (range_recv) buf_printf(g_pre, "for (sp_int _t%d = sp_range_gather_from(_t%d); _t%d < _t%d; _t%d++) {\n", ti, trecv, ti, tcount, ti);
+  else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(_t%d); _t%d++) {\n", ti, ti, k, trecv, ti);
 
   TyKind et_elem = rr.elem;
   int np_cl = 0; while (block_param_name(c, block, np_cl)) np_cl++;
@@ -6954,15 +6968,17 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   if (use_shadow) {
     emit_indent(g_pre, bodyIndent); buf_puts(g_pre, "{\n");
     emit_indent(g_pre, innerIndent);
-    if (bp_slot_oint(c, block, BP0(c, block), k)) buf_printf(g_pre, "%s lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et_elem), p0, k, trecv, ti);
-    else { emit_repr_ctype(c, repr_rendered(c, et_elem, sh_h), g_pre); buf_printf(g_pre, " lv_%s = sp_%sArray_get%s(_t%d, _t%d);\n", p0, k, typed_elem_store_sfx(rt), trecv, ti); }
+    if (bp_slot_oint(c, block, BP0(c, block), k)) buf_printf(g_pre, "%s lv_%s = %s;\n", oint_ctype(et_elem), p0, oel);
+    else { emit_repr_ctype(c, repr_rendered(c, et_elem, sh_h), g_pre); buf_printf(g_pre, " lv_%s = %s;\n", p0, el); }
     if (sp_streq(k, "Ptr") && ty_gc_rootable(c, et_elem)) {
       char sn[SP_NAMES_BUF]; snprintf(sn, sizeof sn, "lv_%s", p0);
       emit_indent(g_pre, innerIndent); emit_gc_root_var(c, et_elem, sn, g_pre); buf_puts(g_pre, "\n");
     }
   }
   else if (boxed_cell) {
-    char es_b[64]; typed_elem_getf(es_b, sizeof es_b, rt, k, "_t%d, _t%d", trecv, ti);
+    char es_b[96];
+    if (range_recv) snprintf(es_b, sizeof es_b, "%s", el);
+    else typed_elem_getf(es_b, sizeof es_b, rt, k, "_t%d, _t%d", trecv, ti);
     emit_iter_param_assign(c, block, p0, p0, et_elem, es_b, g_pre, bodyIndent);
   }
   else if (as_handle) {
@@ -6977,13 +6993,13 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, bodyIndent);
     int o0 = clv0 && oint_kind(clv0->type) && slot_is_oint(clv0) && !sp_streq(k, "Poly");
     int lift_big = !o0 && clv0 && clv0->type == TY_BIGINT && et_elem == TY_INT;
-    if (o0) buf_printf(g_pre, "lv_%s = sp_%sArray_oget(_t%d, _t%d);\n", p0, k, trecv, ti);
-    else buf_printf(g_pre, "lv_%s = %ssp_%sArray_get%s(_t%d, _t%d)%s;\n", p0, lift_big ? "sp_bigint_new_int(" : "",
-                    k, typed_elem_store_sfx(rt), trecv, ti, lift_big ? ")" : "");
+    if (o0) buf_printf(g_pre, "lv_%s = %s;\n", p0, oel);
+    else buf_printf(g_pre, "lv_%s = %s%s%s;\n", p0, lift_big ? "sp_bigint_new_int(" : "", el, lift_big ? ")" : "");
   }
   if (!splat_bound && block_rest_name(c, block)) {
     char es_r[256];
-    typed_elem_getf(es_r, sizeof es_r, rt, k, "_t%d, _t%d", trecv, ti);
+    if (range_recv) snprintf(es_r, sizeof es_r, "%s", el);
+    else typed_elem_getf(es_r, sizeof es_r, rt, k, "_t%d, _t%d", trecv, ti);
     if (emit_iter_bind_rest(c, block, np_cl, et_elem, es_r, g_pre,
                             use_shadow ? innerIndent : bodyIndent) < 0) {
       unsupported(c, id, "block splat parameter alongside required params over a poly element");
@@ -6998,6 +7014,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
   if (use_shadow) { emit_indent(g_pre, bodyIndent); buf_puts(g_pre, "}\n"); }
   if (view >= 0) view_pop(c, view);
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (range_recv) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_range_gather_end(_t%d, \"%s\");\n", trecv, name); }
   if (fresh) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_%sArray_end_fresh(_t%d, _t%d);\n", rk, tres, tfill); }
   if (!range_recv && k && rk && sp_streq(rk, k) && is_numeric_literal_tag(k)) {
     emit_indent(g_pre, g_indent);
@@ -10040,7 +10057,7 @@ static int arity_recv_slot(Compiler *c, const Scope *m);
 int params_synthesized(Compiler *c, const Scope *m) {
   /* (a def a run-time condition chooses is called through its dispatcher, whose `__cond0, ...` are the callers'
      positionals, passed on to whichever def the condition picked: disp_def_build) */
-  if (m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_dispatch", 0)) return 0;
+  if (m->def_node >= 0 && nt_pass_flag(c->nt, m->def_node, NT_PF_COND_DISPATCH)) return 0;
   /* (an Enumerable copy's receiver slot is the call's receiver, judged as a
      required positional: arity_recv_slot) */
   int rs = arity_recv_slot(c, m);
@@ -12608,7 +12625,7 @@ static int method_is_sym_proc(Compiler *c, const Scope *m) {
   if (d < 0) return 0;
   int b = nt_kind(nt, d) == NK_CallNode ? nt_ref(nt, d, "block") : -1;
   return nt_int(nt, d, "sym_proc_method", 0) ||
-         (nt_kind(nt, b) == NK_BlockNode && nt_int(nt, b, "sym_proc_block", 0));
+         (nt_kind(nt, b) == NK_BlockNode && nt_pass_flag(nt, b, NT_PF_SYM_PROC_BLOCK));
 }
 
 /* The positional count a rest-parameter method requires, when a call that
@@ -12649,7 +12666,7 @@ static int rest_required_for(Compiler *c, Scope *m) {
 /* Conditional dispatchers forward real arguments, but can still answer
    no method. */
 static int arity_conditional_dispatch(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "cond_lone_disp", 0);
+  return m && m->def_node >= 0 && nt_pass_flag(c->nt, m->def_node, NT_PF_COND_LONE_DISP);
 }
 
 /* Does m take its call's arguments one for one, its synthesized parameter
@@ -14674,65 +14691,7 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
    `&blk` used only by `.call`/`.nil?`) has no function of its own, and its
    arm was dropped, so the ancestor's method ran for that class (#3399 made
    the clone for the poly dispatch). -1 when neither exists. */
-static int dispatch_arm_scope(Compiler *c, int kmi) {
-  if (kmi < 0) return -1;
-  if (scope_has_callable_symbol(c, kmi)) return kmi;
-  /* emitted whatever reachability says (codegen.c): nothing names the clone
-     until this arm does */
-  return scope_proc_form_of(c, kmi);
-}
-
-/* Does an arm of a dispatch switch need the call's block as an sp_Proc *? */
-static int arm_takes_blk(Scope *s) {
-  return s->blk_param && s->blk_param[0] && !s->yields;
-}
-
-/* Does an arm's parameter take a String as the shared handle? */
-static int arm_param_is_handle(const Compiler *c, const LocalVar *p) {
-  return p && repr_of_slot(c, p).handle;
-}
-
-/* Do the switch's arms bind call `call`'s arguments differently? The shared path
-   evaluates the arguments once, laid out for the base method, and hands every
-   arm the same temps. That is only right when every arm takes the same plain
-   list: an override with another count, a rest, a keyword or a block slot got
-   a C call with the wrong number of arguments, and one with a default got the
-   base method's default instead of its own (#4866). */
-int dispatch_arms_disagree(Compiler *c, int call, int cid, const char *name) {
-  Scope *first = NULL;
-  for (int k = 0; k < c->nclasses; k++) {
-    if (!is_descendant(c, k, cid)) continue;
-    MethodLookup ml = { .def_class = -1 };
-    int kmi = dispatch_arm_scope(c, cplan_method_target(c, call, k, name, 0, &ml));
-    if (kmi < 0) continue;
-    Scope *s = &c->scopes[kmi];
-    /* a clone always takes the block, which the shared path never passes; nor
-       does it pass one to an arm declaring `&blk` (a bare super's forwarding
-       slot included), so `A.new.m(2) { }` with every arm taking it called
-       each with one argument short */
-    if (s->is_proc_form || arm_takes_blk(s)) return 1;
-    if (!first) { first = s; }
-    if (s == first) continue;
-    if (s->nparams != first->nparams || s->rest_idx != first->rest_idx ||
-        s->kwrest_idx != first->kwrest_idx || s->npost_rest != first->npost_rest ||
-        arm_takes_blk(s) != arm_takes_blk(first))
-      return 1;
-    for (int i = 0; i < s->nparams; i++) {
-      if ((s->pdefault && s->pdefault[i] >= 0) || (first->pdefault && first->pdefault[i] >= 0))
-        return 1;
-      if (!s->pnames[i] || !first->pnames[i]) return 1;
-      int kw_s = callee_has_kwarg(c, s, s->pnames[i]);
-      if (kw_s != callee_has_kwarg(c, first, first->pnames[i])) return 1;
-      if (kw_s && !sp_streq(s->pnames[i], first->pnames[i])) return 1;
-      /* a String the arms take in different forms -- the shared handle, the
-         value -- is one no single temp can be: a Sub whose parameter became
-         the handle appended to the base method's copy (#6065) */
-      if (arm_param_is_handle(c, scope_local(s, s->pnames[i])) !=
-          arm_param_is_handle(c, scope_local(first, first->pnames[i]))) return 1;
-    }
-  }
-  return 0;
-}
+/* dispatch_arm_scope, arm_takes_blk, and dispatch_arms_disagree are defined in call_plan.c / call_plan.h. */
 
 /* The method the shared temps of a dispatch on cid are laid out for when
    cid's chain has none: the first arm's, which every arm takes alike
@@ -15240,62 +15199,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   free(splice.p); free(hoist.p);
 }
 
-/* Will a call `id` of `name` on a `cid` whose chain answers it with an attr
-   reader (of type reader_ty) dispatch on the runtime class: some descendant
-   overrides the reader with a def, and the arms agree on the call's type? */
-static int reader_override_plan(Compiler *c, int id, int cid, const char *name, TyKind reader_ty,
-                                CplanAccessorArms *out) {
-  const CallPlan p = cplan_user(c, id);
-  if (p.mi < 0 || p.dispatch < CP_SWITCH) return 0;
-  TyKind ret = native_handle_wanted(c, id) ? TY_STRING : repr_as_ty(c, id);
-  if (ty_is_nil_void_or_unknown(ret) || (ret != reader_ty && ret != TY_POLY)) return 0;
-  int ro = oint_kind(ret) && repr_opt_producer(c, id);
-  CplanAccessorArms a = cplan_reader_overrides(c, id, cid, name);
-  for (int i = 0; i < a.n; i++) {
-    int arm = dispatch_arm_scope(c, a.arm[i].mi);
-    if (arm < 0) { free(a.arm); return 0; }
-    /* A yielding override calls its proc form. The switch can unbox that
-       result into the reader slot, including an optional number's nil. */
-    Repr from = repr_of_ret(c, &c->scopes[arm]);
-    if (ret == TY_POLY || from.as_ty == ret || from.kind == RK_BOXED) continue;
-    if (ro && ty_is_nil_or_void(from.as_ty)) continue;
-    /* (an override answering nil, `def wr = nil`, beside a reader of a pointer: its NULL) */
-    if (ty_is_nil_or_void(from.as_ty) && repr_of(c, id).kind == RK_PTR) continue;
-    free(a.arm);
-    return 0;
-  }
-  if (out) *out = a; else free(a.arm);
-  return 1;
-}
-
-int reader_override_arms(Compiler *c, int id, int cid, const char *name, TyKind reader_ty) {
-  return reader_override_plan(c, id, cid, name, reader_ty, NULL);
-}
-
-/* The type of the field read a reader of `name` on `cid` lowers to, when a
-   call `id` of it has to dispatch on the runtime class instead (see
-   reader_override_arms); TY_UNKNOWN otherwise, for an alias of a reader, and
-   for a shared-mutable String slot, whose read is a copy the dispatch's
-   default arm does not make. */
-TyKind reader_override_ty(Compiler *c, int id, int cid, const char *name) {
-  MethodLookup ml = { .def_class = -1 };
-  if (!call_attr_target(c, -1, cid, name, 0, &ml)) return TY_UNKNOWN;
-  int rdc = ml.def_class;
-  /* an alias of a reader: a def of the ORIGINAL name in a subclass does not
-     override the alias, and comp_method_in_chain would follow the alias to it */
-  { const char *al = comp_resolve_alias(c, cid, name);
-    if (al && !sp_streq(al, name)) return TY_UNKNOWN; }
-  SP_NAME(ivnn); const char *ivn = sp_namef(&ivnn, "@%s", comp_resolve_alias(c, cid, name));
-  HolderRef h;
-  if (!holder_ivar_named(c, rdc >= 0 ? rdc : cid, ivn, IVS_INST | IVS_CLASS, &h) || h.r.as_ty == TY_UNKNOWN)
-    return TY_UNKNOWN;
-  TyKind ivt = h.r.as_ty;
-  /* a shared String slot too, read as its copy or, where the call answers a
-     box, as its handle's box; a read under the handle demand keeps the slot's
-     route */
-  if (h.r.handle && native_handle_wanted(c, id)) return TY_UNKNOWN;
-  return reader_override_arms(c, id, cid, name, ivt) ? ivt : TY_UNKNOWN;
-}
+/* reader_override_plan, reader_override_arms, and reader_override_ty are defined in call_plan.c. */
 
 /* A call of `name` that cid's chain answers with an attr reader, in a class
    some descendant of which overrides the reader with a def: a switch on the

@@ -29,7 +29,10 @@ loads with `require "name"`. The rules tell what a change must keep.
    a compiled program then use one implementation.
 2. **When a package lacks a thing, correct the package first.** When a
    compiled program can have the thing too, make a pull request for the
-   package of spinel. Do not write it in Fluxpinel alone.
+   package of spinel. Do not write it in Fluxpinel alone. A feature that
+   neither the package nor an added file (rule 3) gives has no support.
+   Fluxpinel does not keep a copy of the library of CRuby for it. When a
+   program needs such a feature, open one issue for it.
 3. **An added file has only what the package cannot give the
    interpreter.** There are two kinds:
    - a thing that a compiled program cannot have, such as a method that
@@ -38,7 +41,9 @@ loads with `require "name"`. The rules tell what a change must keep.
      package has no Ruby code for it
 
    The comment at the top of the file tells what the package lacks, and
-   which of the two kinds it is.
+   which of the two kinds it is. When an added file has a thing that a
+   compiled program can have too, move that thing to the package. The
+   size of the file does not change this rule.
 4. **Do not put a file in place of a package.** There are two exceptions:
    - The compiler writes the code of the package at compile time, and the
      file of the package is almost empty (`forwardable`).
@@ -76,11 +81,18 @@ loads with `require "name"`. The rules tell what a change must keep.
 
 ## The state of the libraries
 
+The files of this section are work to do. Remove a file when the package
+has the same thing. Remove it too when the features that the package
+lacks have no support (rule 2). When only a thing that the package
+cannot have stays, make the file an added file (rule 3).
+
 These files do not fit rule 4, 5 or 6:
 
 - `lib/erb.rb` and most files of `lib/erb/` are copies of erb 6.0.7 of
   CRuby, and they load before the package `erb`. The package renders a
-  template whose only Ruby code is `<%= name %>`.
+  template whose only Ruby code is `<%= name %>`. The interpreter has
+  the other features through the copy at present. When the copy goes,
+  rule 2 applies to them.
 - `lib/delegate.rb` loads before the package `delegate`.
 - `lib/English.rb` loads before the package `English`.
 - `lib/io/nonblock.rb` loads before the file of the package `io`.
@@ -104,14 +116,3 @@ has, or that the package can have:
   methods. When no other way exists, give the reason in the comment at
   the top of the file.
 - Do not add a library file that has no comment at its top.
-
-## Not decided
-
-- What to do with `erb`. The interpreter uses the copy of CRuby, which is
-  the complete ERB and uses `eval`. A compiled program uses the package.
-- Whether to remove each file of the section above, or to make it a
-  small added file.
-- Whether a large added file moves to the package.
-  `lib/fluxpinel/psych.rb` has more than 1000 lines.
-
-Do not decide one of these items in a pull request. Open an issue and ask.

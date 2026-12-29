@@ -210,6 +210,26 @@ static inline sp_IntArray *sp_range_to_ia(sp_Range r){
   }
   return sp_IntArray_from_range_step(r.first,r.last,s,r.excl);
 }
+/* A walk that gathers from the Range itself (map, select, reject), so that an endless one runs until its block leaves:
+   the number of passes, the member of pass i, the room to make for the results ahead of it, and the end of an endless
+   walk, whose next member the word does not hold. */
+static inline sp_int sp_range_gather_count(sp_Range r){
+  if(r.nobeg)sp_raise_cls("TypeError","can't iterate from NilClass");
+  if(r.noend)r.excl=0;   /* (its last is the word's top, which `(n...)` walks too) */
+  return sp_range_count(r);
+}
+/* ...the counter's start (sp_range_count_from: 0 but for a walk of more passes than a 32-bit word counts) */
+static inline sp_int sp_range_gather_from(sp_Range r){
+  if(r.noend)r.excl=0;
+  return sp_range_count_from(r);
+}
+static inline sp_int sp_range_gather_at(sp_Range r, sp_int i){
+  return (sp_int)((uintptr_t)r.first+((uintptr_t)i-(uintptr_t)sp_range_gather_from(r))*(uintptr_t)sp_range_step(r));
+}
+static inline sp_int sp_range_gather_room(sp_Range r, sp_int n){return r.noend?0:n>65536?65536:n;}
+static inline void sp_range_gather_end(sp_Range r, const char *m){
+  if(r.noend)sp_raise_cls("RangeError",sp_sprintf("integer overflow in Range#%s",m));
+}
 /* Range#first(n) of an Integer Range, n checked: the first n elements, or
    all of them when it has fewer. An endless range walked past 2**63 - 1
    reaches an Integer the word does not hold, a RangeError (as an
@@ -330,6 +350,7 @@ static inline sp_bool sp_range_frange_eql(sp_Range r, sp_FloatRange f) {
 sp_bool sp_range_include(sp_Range *r, sp_int x);
 sp_bool sp_range_cover_f(sp_Range *r, sp_float x);
 const char *sp_range_str(sp_Range r);
+const char *sp_range_str_raw(sp_Range r);
 /* CRuby's rb_range_beg_len over a sequence of `len` (bytesplice's span): a
    beginless side from 0, an endless one to the end, a negative end from the
    end, the end clipped to `len`, a begin outside it a RangeError naming the
@@ -339,7 +360,7 @@ static inline void sp_range_beg_len(sp_Range r0, sp_int len, sp_int *bp, sp_int 
   sp_Range r=sp_range_ix(r0);
   sp_int b=r.nobeg?0:r.first,e=r.noend?len:r.last;
   if(b<0)b+=len;
-  if(b<0||b>len)sp_raise_cls("RangeError",sp_sprintf("%s out of range",sp_range_str(r0)));
+  if(b<0||b>len)sp_raise_cls("RangeError",sp_sprintf("%s out of range",sp_range_str_raw(r0)));
   /* the end is clipped before an inclusive one steps past it, so an end
      at the top of sp_int cannot overflow */
   if(!r.noend){if(e<0)e+=len;if(!r.excl&&e<len)e++;}

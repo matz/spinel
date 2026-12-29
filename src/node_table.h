@@ -283,9 +283,10 @@ typedef struct {
      which version leaves out. infer_type keeps an earlier query's answers
      only while neither it nor version has moved (#8852). */
   unsigned long edits;
-  /* The part of edits nt_node_set_int made: a cache of what no int field
-     decides (the tree's shape and names) keeps its answer across them, as
-     a re-entry that sets a flag on its call and puts it back makes. */
+  /* The part of edits nt_node_set_int and nt_pass_flag_{set,clear} made:
+     a cache of what no int field or pass flag decides (the tree's shape and
+     names) keeps its answer across them, as a re-entry that sets a flag on
+     its call and puts it back makes. */
   unsigned long int_edits;
   /* The nodes edited since nt_edited_reset, NT_EDITED_MAX at most; past
      that, or an edit no one node of the table names (a version moved from
@@ -785,6 +786,10 @@ void nt_put_content(NodeTable *nt, int id, const char *content);  /* copied */
 /* Record the source path, or the path of file id `fid` (copied). */
 void nt_put_source_file(NodeTable *nt, const char *path);
 void nt_put_file(NodeTable *nt, int fid, const char *path);
+/* Shift existing file entries at index `>= at` (and nodes' `node_file`
+   references to them) up by `count` to open `count` empty slots at `at`.
+   No-op when `at >= nt->nfiles` (subsequent `nt_put_file` calls append). */
+void nt_insert_file_slots(NodeTable *nt, int at, int count);
 
 /* Print the table in its text form (docs/internals/AST.md): the ROOT,
    SOURCE_FILE and FILE header lines, then each node's N line followed by
@@ -852,6 +857,9 @@ void nt_origin_set(NodeTable *nt, int node, int from, char how, int a);
    The face table's rows describe positional calls, and the two halves that
    read it treat the other shapes alike. */
 int nt_call_args_plain(const NodeTable *nt, int id);
+void nt_interp_flatten(const NodeTable *nt, int id, int **out, int *n, int *cap);
+int interp_is_literal_fold(const NodeTable *nt, int id);
+int str_literal_ascii(const NodeTable *nt, int id);
 
 /* ---- synthetic node construction ----
    Append a freshly-typed node and populate its fields, for desugaring AST
@@ -955,6 +963,22 @@ static inline int nt_in_program_tree(const NodeTable *nt, const int *par, int id
   int q = id;
   while (par[q] >= 0) q = par[q];
   return nt_kind(nt, q) == NK_ProgramNode;
+}
+/* Splice `ins[0..nins)` into array field `key` of node `id`, replacing `del`
+   elements starting at `pos` (`pos < 0` or `pos > len` appends at the end).
+   Uses a stack buffer for <= 64 elements to avoid transient heap allocations. */
+void nt_arr_splice(NodeTable *nt, int id, const char *key, int pos, int del, const int *ins, int nins);
+/* Replace element `pos` of array field `key` on node `id` (no-op if out of bounds). */
+void nt_arr_replace(NodeTable *nt, int id, const char *key, int pos, int elem);
+static inline void nt_arr_prepend(NodeTable *nt, int id, const char *key, int elem) {
+  nt_arr_splice(nt, id, key, 0, 0, &elem, 1);
+}
+static inline void nt_arr_append(NodeTable *nt, int id, const char *key, int elem) {
+  nt_arr_splice(nt, id, key, -1, 0, &elem, 1);
+}
+/* Insert `elem` at `pos` (`pos < 0` is a no-op; `pos > len` appends). */
+static inline void nt_arr_insert(NodeTable *nt, int id, const char *key, int pos, int elem) {
+  if (pos >= 0) nt_arr_splice(nt, id, key, pos, 0, &elem, 1);
 }
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
@@ -1155,6 +1179,18 @@ static inline int nt_param_repeated(const NodeTable *nt, int id) {
 #define NT_RE_ASCII_8BIT 128       /* PM_REGULAR_EXPRESSION_FLAGS_ASCII_8BIT */
 #define NT_RE_WINDOWS_31J 256      /* PM_REGULAR_EXPRESSION_FLAGS_WINDOWS_31J */
 #define NT_RE_UTF_8 512            /* PM_REGULAR_EXPRESSION_FLAGS_UTF_8 */
+/* Map NT_RE_* Prism option flags to the regexp engine's bitmask. */
+static inline int nt_regexp_engine_flags(int pf) {
+  int f = 0;
+  if (pf & NT_RE_IGNORE_CASE) f |= 1;
+  if (pf & NT_RE_EXTENDED) f |= 8;
+  if (pf & NT_RE_MULTI_LINE) f |= 6;
+  if (pf & NT_RE_UTF_8) f |= 16;
+  if (pf & NT_RE_EUC_JP) f |= 16 | 64;
+  if (pf & NT_RE_WINDOWS_31J) f |= 16 | 128;
+  if (pf & NT_RE_ASCII_8BIT) f |= 32;
+  return f;
+}
 /* A range literal that excludes its end (`a...b`). */
 static inline int nt_range_excl(const NodeTable *nt, int id) {
   return nt_kind(nt, id) == NK_RangeNode && (nt_int(nt, id, "flags", 0) & NT_RANGE_EXCLUDE_END) != 0;
@@ -1283,6 +1319,22 @@ static inline void nt_set_attr_write(NodeTable *nt, int id, int on) {
 #define NT_PF_DIR_AREF            (UINT64_C(1) << 13)  /* a Dir.glob call written as Dir[] */
 #define NT_PF_YIELDER_WAIT        (UINT64_C(1) << 14)  /* recheck << after constructor registration */
 #define NT_PF_TO_H_PAIRS          (UINT64_C(1) << 15)  /* a to_h lowered from a Hash's, a Range's or an Enumerator's block form */
+#define NT_PF_PUBLIC_CAPTURE      (UINT64_C(1) << 16)
+#define NT_PF_RT_PROBE            (UINT64_C(1) << 17)
+#define NT_PF_MM_SPLIT            (UINT64_C(1) << 18)
+#define NT_PF_COND_LONE_DISP      (UINT64_C(1) << 19)
+#define NT_PF_IE_SELF             (UINT64_C(1) << 20)
+#define NT_PF_DISP_MADE           (UINT64_C(1) << 21)
+#define NT_PF_MIXIN_BY_RECORD     (UINT64_C(1) << 22)
+#define NT_PF_COND_DISPATCH       (UINT64_C(1) << 23)
+#define NT_PF_ENUM_SUPER          (UINT64_C(1) << 24)
+#define NT_PF_COND_ARM            (UINT64_C(1) << 25)
+#define NT_PF_STP_ARITY           (UINT64_C(1) << 26)
+#define NT_PF_IE_USITE            (UINT64_C(1) << 27)
+#define NT_PF_RSELF_VCALL         (UINT64_C(1) << 28)
+#define NT_PF_COND_LONE           (UINT64_C(1) << 29)
+#define NT_PF_SYM_PROC_BLOCK      (UINT64_C(1) << 30)
+#define NT_PF_BAM_ACCESSOR        (UINT64_C(1) << 31)
 void nt_pass_flag_set(NodeTable *nt, int id, uint64_t flag);
 void nt_pass_flag_clear(NodeTable *nt, int id, uint64_t flag);
 /* Gives dst every pass flag src has, for a copy made field by field. */
@@ -1758,8 +1810,32 @@ int        nt_nodes_equal(const NodeTable *nt, int a, int b);
 
 /* Generic child iteration (for structural walks that don't know field
    names). Ref fields and array-field elements are the node's children. */
-int        nt_num_refs(const NodeTable *nt, int id);
-int        nt_ref_at(const NodeTable *nt, int id, int i);   /* ref value, may be -1 */
+static inline int nt_node_ref_count(const SpNode *nd) {
+  return __builtin_popcount((unsigned)nd->rmask) + (int)nd->nr;
+}
+/* Locate the i-th ref in exact insertion order: returns hot slot 0..NT_HREF_COUNT-1
+   or -(cold_idx + 1) for nd->r[cold_idx]. */
+static inline int nt_node_ref_locate(const SpNode *nd, int i) {
+  int hbefore = 0;
+  for (unsigned m = nd->rmask; m; m &= m - 1) {
+    int k = __builtin_ctz(m);
+    int p = nd->hpos[k];
+    if (p == i) return k;
+    if (p < i) hbefore++;
+  }
+  return -(i - hbefore + 1);
+}
+static inline int nt_num_refs(const NodeTable *nt, int id) {
+  if (id < 0 || id >= nt->count) return 0;
+  return nt_node_ref_count(&nt->nodes[id]);
+}
+static inline int nt_ref_at(const NodeTable *nt, int id, int i) {
+  if (id < 0 || id >= nt->count || i < 0) return -1;
+  const SpNode *nd = &nt->nodes[id];
+  if (i >= nt_node_ref_count(nd)) return -1;
+  int loc = nt_node_ref_locate(nd, i);
+  return loc >= 0 ? nd->href[loc] : nd->r[-loc - 1].ref;
+}
 const char *nt_ref_key_at(const NodeTable *nt, int id, int i);
 void       nt_set_ref_at(NodeTable *nt, int id, int i, int child);
 void       nt_copy_refs(NodeTable *nt, int dst_id, int src_id);
@@ -1978,5 +2054,6 @@ extern int sp_builtin_enum_names_n;
 int sp_builtin_extra_names_n(int idx);
 int sp_builtin_extra_name_index(int idx, const char *name);
 NodeTable *sp_parse_file(const char *source_file, const char *argv0);
+int sp_splice_lazy_boot(NodeTable *nt, const char *argv0);
 int sp_path_lookup(const char *name, char *out, size_t outsz);
 #endif

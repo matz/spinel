@@ -1389,7 +1389,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   if (nt_call_has_block_arg(nt, id)) {
     if (emit_ie_proc(c, id, recv, ie_self_cls, blk, ie_direct ? 0 : ie_tramp, b)) return 1;
-    if (ie_direct && recv >= 0 && nt_int(nt, id, "ie_usite", 0) && emit_ie_untraced(c, id, recv, blk, b)) return 1;
+    if (ie_direct && recv >= 0 && nt_pass_flag(nt, id, NT_PF_IE_USITE) && emit_ie_untraced(c, id, recv, blk, b)) return 1;
     if (ie_direct && recv >= 0 && emit_ie_non_proc_block(c, id, recv, blk, b)) return 1;
     int is_exec = (ieop == IEOP_EXEC);
     if (g_cg.yield.block_id < 0 && ie_direct && recv < 0 && (is_exec || argc == 0) &&

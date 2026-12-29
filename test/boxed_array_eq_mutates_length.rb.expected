@@ -1,0 +1,5 @@
+[:pop_rhs, false, 2, 1]
+[:push_rhs, false, 2, 3]
+[:pop_lhs, false, 1, 2]
+[:pop_both, true, 1, 1]
+[:hash, false, 2, 1]

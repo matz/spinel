@@ -20,7 +20,8 @@
    utc_off-seconds offset (Time.new's 7th argument). utc_off is meaningful
    only for kind 2; the positional (sp_Time){sec, ns, kind} initializers used
    throughout leave it zero.
-   A local Time (kind 0) keeps its zone as CRuby does once localtime is
+   A local Time (kind 0) keeps its zone as CRuby does once constructed from
+   local civil fields (Time.local/mktime/new/parse), or once localtime is
    called or a field is first read (sp_time_fix): lfix set, the offset in
    utc_off, the zone's name in lzn (interned for the life of the process,
    whatever its length) and whether it was summer time in ldst,

@@ -1655,6 +1655,7 @@ typedef struct {
   struct CplanMemo *cplan_memo;   /* the call plans kept per node where the node is read as itself, and the storage the plans handed out point into (call_plan.c), made on first use */
   struct SendOwners *send_owners; int nsend_owners, csend_owners;   /* per send name, the builtin classes the tables give as answering it (cplan_send_split_owners) */
   void *both_names;   /* the names defined in a builtin class or a module and in Object or Kernel too (root_name_both) */
+  void *guard_names;  /* the names a guard class's reopening defines (mo_guard_class: Regexp, Rational and the like), which Object's method may hold */
   struct RootKinds *root_kinds; int nroot_kinds, croot_kinds;   /* per name, the kinds of value a split default gives the root method (root_kinds_at) */
   struct RootAhead *root_ahead; int nroot_ahead, croot_ahead;   /* per name, the classes a builtin answers it for ahead of Object's (cplan_root_default) */
   unsigned long long (*cls_bk_sub)[CLS_BK_WORDS]; unsigned char *cls_bk_sub_ok;   /* per builtin class, the mask of it and the classes below it, made on first ask (cls_bk_subtree) */
@@ -2680,6 +2681,9 @@ typedef struct {
   unsigned char class_cmp_held;  /* class_compare_overridden's one result: 0 not asked, 1 no, 2 yes */
   /* codegen: the operators the program may give nil (program_gives_nil_compare), 0 until asked */
   unsigned nil_compare_given;
+  struct PollPlanCaches *poll_plan;       /* lazy call-graph/pure/nc caches (poll_plan.c) */
+  struct CgUtilCaches *cg_util;           /* lazy scope-node and block-owner indexes (codegen_util.c) */
+  struct CgPolyPlanCaches *cg_poly_plan;  /* lazy struct-layout and poly-specials caches (codegen_poly_plan.c) */
 } Compiler;
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
@@ -2723,10 +2727,11 @@ void comp_free(Compiler *c);
 void dsn_free(Compiler *c);
 void ic_free(Compiler *c);   /* implicit_calls.c */
 void yvt_free(Compiler *c);  /* analyze_util.c */
-void codegen_util_caches_free(const Compiler *c);  /* codegen_util.c */
+void codegen_util_caches_free(Compiler *c);        /* codegen_util.c */
 void codegen_caches_free(Compiler *c);             /* codegen.c */
 void codegen_call_caches_free(Compiler *c);        /* codegen_call.c */
-void codegen_poly_plan_caches_free(const Compiler *c); /* codegen_poly_plan.c */
+void codegen_poly_plan_caches_free(Compiler *c);   /* codegen_poly_plan.c */
+void poll_plan_free(Compiler *c);                  /* poll_plan.c */
 void analyze_cls_caches_free(Compiler *c);         /* analyze_cls.c */
 void analyze_util_caches_free(Compiler *c);        /* analyze_util.c */
 void an_new_call_idx_free(Compiler *c);            /* analyze_pass.c */
@@ -2785,7 +2790,7 @@ int comp_lvw_first_valued(Compiler *c, int scope_idx, const char *name);
 int comp_lvw_next_valued(Compiler *c, int w, int scope_idx, const char *name);
 /* Can the subtree at id write ivar `iv` of class cls's object: a write of
    it, a self call whose method may, or anything else that runs code
-   (codegen_util.c) */
+   (order_plan.c) */
 int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth);
 /* Every instance variable a node or subtree may write: each name
    the node (subtree) may write is handed to `add`, which answers nonzero to
@@ -3694,7 +3699,7 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core);
    its builtin `new` hands the arguments to the program's initialize. */
 int cls_fact_may_hold_any_builtin(Compiler *c, int node);
 void cplan_send_owners_free(Compiler *c);   /* call_plan.c: the memo of the builtin classes that answer a send's name */
-void root_kinds_free(Compiler *c);   /* codegen_call.c: the memo of the kinds of value a split default gives the root method */
+void root_kinds_free(Compiler *c);   /* codegen_call_poly.c: the memo of the kinds of value a split default gives the root method */
 void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the classes a builtin answers a name for ahead of Object's */
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */
 void ivar_walk_memo_free(Compiler *c);   /* analyze_pass.c: the source walk's answers per class ivar */
@@ -3710,6 +3715,10 @@ int cls_fact_bounded(Compiler *c, int k);
    known, k is bounded, and k is not in it? A call on recv then never
    reaches k's method, so the binding and the dispatch may leave it out. */
 int cls_fact_excludes(Compiler *c, int recv, int k);
+/* ...and for a test that binds no method: a value only builtins reach
+   (`Encoding::UTF_8`), or none does, is ruled out too, where
+   cls_fact_excludes keeps every class for the call's binding */
+int cls_fact_never_holds(Compiler *c, int node, int k);
 /* ...or, for a native class (a package's native_struct, whose instances the
    pass follows from their native_new and their bindings' answers), the set
    is known and does not name it. Its native_methods hand an instance back
@@ -3945,6 +3954,9 @@ void       comp_add_sg_reader(ClassInfo *ci, const char *name);
 void       comp_add_sg_writer(ClassInfo *ci, const char *name);
 int        comp_is_sg_reader(ClassInfo *ci, const char *name);
 int        comp_is_sg_writer(ClassInfo *ci, const char *name);
+/* Does a call of a `class << self` accessor give a splat, whose count of arguments only the run tells
+   (`self.class.items(*rest)`)? A writer's takes a lone one */
+int        comp_sg_counts_at_run(const NodeTable *nt, const char *name, int argc, const int *argv);
 void       comp_add_alias(ClassInfo *ci, const char *new_name, const char *old_name);
 void       comp_add_alias_from(ClassInfo *ci, const char *new_name, const char *old_name, int from_cls);
 void       comp_add_sg_civ(ClassInfo *ci, const char *name);
@@ -4041,8 +4053,18 @@ int scope_proc_form_of(Compiler *c, int s);
 int scope_uses_ivars(Compiler *c, int mi);
 int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze.c) */
 int an_dead_const_write(int id);   /* the write of one */
-int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (codegen_util.c) */
-int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (codegen_util.c) */
+int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (analyze_util.c) */
+int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (analyze_util.c) */
+int cg_scope_unemitted(Compiler *c, int id);   /* node lies in a def scope that codegen does not emit (analyze_util.c) */
+int cg_static_class_path_pure(Compiler *c, int p);   /* static, already-defined class/module path (analyze_util.c) */
+const char *sp_re_literal_error(const char *src, int len, int flags);   /* re_lit_check.c */
+/* Compile-time builtin/module class-match & ENV.delete block queries (analyze_util.c) */
+int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
+int builtin_reopen_includes_module(Compiler *c, int mod);
+int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv);
+int class_is_builtin_module_reopen(Compiler *c, int cid);
+int class_is_builtin_class_reopen(Compiler *c, int cid);
+int env_delete_block_value(Compiler *c, int v);
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (call_plan.c) */
 int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (call_plan.c) */
 int comp_super_is_class_new(Compiler *c, int id);

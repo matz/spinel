@@ -1,0 +1,9 @@
+["string", :A, "object", "object", "object", "object", "own"]
+["integer", 1.5, (3/1), -1, -1]
+[{array: 1}, {a: 2}, {}, {object: 1}]
+[1, "hash", "kernel"]
+["string", :A, "object"]
+"string"
+:B
+"object"
+[9, 4]

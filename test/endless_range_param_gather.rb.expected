@@ -1,0 +1,29 @@
+map: [4, [2, 4, 6], [2, 4], [], [-4, -2, 0, 2, 4]]
+select: [[4], [1, 3], []]
+reject: [[4], [2]]
+beginless: TypeError: can't iterate from NilClass
+both open: TypeError: can't iterate from NilClass
+strings: ["end", ["s1", "s2"]]
+nil values: [nil, [1, nil, 3]]
+param written: [6, [2, 3, 4]]
+no param: [5, [1, 2, 3]]
+captured: [5, [1, 2, 3]]
+next: [:e, [1, 0, 3]]
+rest: [[3], [[1], [2]]]
+boxed param: [4, [1, "s", 3]]
+throw: [7, [1, 2, 3]]
+raise: ArgumentError: at 4
+float end: [1, 2, 3]
+step: [1, 4, 7]
+statement: [1, 1]
+nil end: 4
+nil end select: 4
+written range: [1, 2, 3, 4]
+symbol proc: [[2, 4], ["1", "2", "3"]]
+select no param: [5, [1, 3]]
+reject no param: [5, [2]]
+empty blocks: [[], [1, 2, 3], [nil, nil, nil]]
+select captured: [[[1, 2, 3], true]]
+select param written: [:e, [1, 2, 3]]
+select number written: [[5], [2, 3]]
+reject number written: [[5], [1]]

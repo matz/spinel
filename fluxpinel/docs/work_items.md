@@ -3,8 +3,9 @@
 The work on Fluxpinel makes a Ruby app that a user writes into one
 binary. In the binary, the parts that Spinel can compile run as native
 code. The interpreter runs the other parts. This page has the work
-items that lead to this result, and the points to decide later. The
-policy and the stages are in the roadmap (matz/spinel#16169).
+items that lead to this result, and the points to decide later.
+[guidelines/concept.md](guidelines/concept.md) tells what Fluxpinel is
+for. The directory [guidelines](guidelines) has the rules for a change.
 
 A checked item is in master.
 
@@ -21,18 +22,13 @@ A checked item is in master.
 - **A target needs a change**: the work on the target cannot continue
   without the change. Work on an item starts only when a target needs
   it.
-- **Integration branch**: the branch `fluxpinel-integration`. A change
-  of the compiler (`src/`) or the runtime (`lib/`) goes into this
-  branch. A change inside `fluxpinel/` only goes directly into master.
-- **Promotion**: the move of the results of Fluxpinel into the `spinel`
-  command. Matz decides the time. Until the promotion, the behavior of
-  `spinel` does not change.
 
 ## 2. The candidate changes of the compiler and the runtime
 
-A candidate is made on the integration branch only when a target needs
-it. The targets tell when a candidate is complete. This list has no
-check boxes.
+A candidate is made only when a target needs it. Each candidate goes to
+spinel as a pull request ([design.md](design.md), section 2). All but
+`$0` need a talk with Matz first (below). The targets tell when a
+candidate is complete. This list has no check boxes.
 
 - The runtime gives a call that the compiled code cannot resolve to the
   interpreter. Such a call is a call of a method that the interpreter
@@ -80,13 +76,12 @@ interpreter at the same place looks possible.
   (below `/@fluxpinel/app`).
 - [x] `examples/logq` has an example where a script is the main
   program (#14609).
-- [ ] Decide how `spinel` builds, after the promotion, an app that
-  starts in native code and calls the interpreter with `Fluxpinel.load`
-  or `Fluxpinel.eval` (`examples/textkit` and `examples/calc`). Such an
+- [ ] Decide with Matz how `spinel` builds an app that starts in native
+  code and calls the interpreter with `Fluxpinel.load` or
+  `Fluxpinel.eval` (`examples/textkit` and `examples/calc`). Such an
   app needs the interpreter, also when Spinel can compile all of it.
   The proposal is that `spinel` builds an app with the interpreter when
-  the app has a `require` of the API file. Decide this with Matz at the
-  promotion.
+  the app has a `require` of the API file.
 
 ## 4. IRB in the binary
 
@@ -105,14 +100,14 @@ console`):
   have the statements inside `if __FILE__ == $0`. It runs the other
   top-level statements at initialization. The change adds an option to
   the compiler. The option keeps the statements of the main program as
-  a function that the binary can call later (integration branch).
+  a function that the binary can call later.
 - [ ] An app that `spinel` refuses with `--ext-class all` becomes a
   binary with IRB. `--ext-class all` makes, for all classes, the list
   of the methods that the interpreter can call. `spinel` can refuse an
   app with `--ext-class all` that it compiles with no option. The
   change removes the refused methods from the list and continues the
-  build (integration branch). A build with `xpin compile --select` uses
-  the same list, so it gets the same refusal.
+  build. A build with `xpin compile --select` uses the same list, so it
+  gets the same refusal.
 
 IRB connects from outside to a process that runs:
 
@@ -123,7 +118,12 @@ IRB connects from outside to a process that runs:
 - [ ] ruby/reline#932 is merged and a release of Reline has it. The
   change lets Reline run the line editor on a socket that is not a
   terminal.
-- [ ] Fluxpinel uses the released Reline.
+- [ ] Fluxpinel uses the released Reline. `GEM_DIRS_FIRST` then goes
+  from `development.md`, and `make test` runs the case of `--irb-port`
+  with no setting.
+- [ ] ruby/irb#1272 is merged and a release of IRB has it. Then remove
+  `lib/fluxpinel/irb_ri_guard.rb`, which rescues the LoadError of the
+  ri driver for IRB.
 
 IRB opens at the place where the app calls `binding.irb`:
 
@@ -166,10 +166,24 @@ IRB opens at the place where the app calls `binding.irb`:
     writes a loop directly and the interpreter calls its own block, so
     a function of the runtime is not possible. The interpreter keeps
     these methods written by hand.
-  - Move only a row where a target shows a difference. Put one row at a
-    time into the integration branch.
+  - Move only a row where a target shows a difference. Send one row at
+    a time as a pull request.
   - For a moved row, the build of Fluxpinel generates the call. Delete
     the method written by hand.
+- **A map from the helpers of the runtime to method names** (an open
+  question, no check box): some methods written by hand call one
+  `sp_poly_*` helper of the runtime. The codegen of Spinel names the
+  helper that it emits for each method. The question is whether a
+  generator can make the map from that source, as `tools/bop_gen.c`
+  does for `bop_rows[]`. A generated map replaces those methods.
+- **The rows that the generator skips** (no check box): `tools/bop_gen.c`
+  does not expand a row with `$T` or with a result of no single kind
+  (`Array#slice!(i, n)` is an example). The methods of such rows have
+  no generated wrapper.
+- **A reason for each method written by hand** (no check box): most of
+  the present methods have no comment that names the reason
+  ([guidelines/builtins.md](guidelines/builtins.md), rule 3). With the
+  comments, `make census` can list the candidates for spinel.
 
 ## 6. Hooks that tell of a wait
 
@@ -179,7 +193,7 @@ wait. Fluxpinel finds these functions with `tools/park_audit.rb` and
 keeps the release points by hand. Two hooks in the runtime, one before
 a wait and one after it, replace this manual work.
 
-- [ ] Add the hooks to the runtime on the integration branch.
+- [ ] Add the hooks to the runtime.
 - [ ] Remove the release points that Fluxpinel keeps by hand, and the
   audit script.
 
@@ -187,19 +201,19 @@ a wait and one after it, replace this manual work.
 
 hasumikin decides a point when a target needs it. The exception is the
 names and the forms that the users of `spinel` see. Decide these with
-Matz at the promotion. This list has no check boxes.
+Matz. This list has no check boxes.
 
-- **The place in `spin.toml` for IRB in the binary** (with Matz, at the
-  promotion): an app that depends on a package such as SQLite builds as
-  a `spin` project. The IRB setting does not pass to a project that
-  depends on the app. The candidate places are `[package]`, which has
-  `allocator` with the same property, and a new section.
-- **The new name of the API** (with Matz, at the promotion):
-  `Fluxpinel` in `Fluxpinel.load` is a temporary name.
+- **The place in `spin.toml` for IRB in the binary** (with Matz): an
+  app that depends on a package such as SQLite builds as a `spin`
+  project. The IRB setting does not pass to a project that depends on
+  the app. The candidate places are `[package]`, which has `allocator`
+  with the same property, and a new section.
+- **The new name of the API** (with Matz): `Fluxpinel` in
+  `Fluxpinel.load` is a temporary name.
 - **The place of the declaration of the native part**: the declaration
   is not necessary when the build finds the parts that it can compile.
-  If the build cannot find them at the promotion, decide the section of
-  `spin.toml` and the name of the setting with Matz.
+  If a declaration stays necessary, decide the section of `spin.toml`
+  and the name of the setting with Matz.
 - **A `require` of a path that is decided at run time**: `require
   ARGV[0]` is an example. The question is whether the build handles
   such an app the same as an app that `spinel` refuses. `spinel`
@@ -227,6 +241,16 @@ Matz at the promotion. This list has no check boxes.
   run time. A run with the interpreter alone works, because it reads
   the gem. Decide with Matz how the build learns that such a call must
   go to the interpreter.
+- **The differences of IRB from the IRB of CRuby**: the sessions of
+  `test/irb` leave out 3 differences.
+  - A backtrace has no line for the methods that CRuby calls inside a
+    builtin method.
+  - An error in the input of IRB has no mark under its source. The IRB
+    of CRuby keeps the lines of its input with
+    `RubyVM.keep_script_lines`. Fluxpinel has no RubyVM, and marks an
+    error in a file only.
+  - `10 ** 30` is a RangeError in the IRB of a binary that is built in
+    raise mode (`HOST_INT_OVERFLOW=RAISE`).
 - **The listener for a connection from outside**: the connection has no
   authentication, so the listener accepts connections only from the
   same machine. The open point is whether a UNIX domain socket is added

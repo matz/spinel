@@ -1070,6 +1070,14 @@ int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cel
    fact they read that changed */
 void ver_memo_drop(Compiler *c);
 int ver_entries_demand(Compiler *c);
+/* Pure Layer 1 dispatch / reader-override / conversion queries (call_plan.c) */
+int dispatch_arm_scope(Compiler *c, int kmi);
+static inline int arm_takes_blk(const Scope *s) {
+  return s->blk_param && s->blk_param[0] && !s->yields;
+}
+int reader_override_plan(Compiler *c, int id, int cid, const char *name, TyKind reader_ty,
+                         CplanAccessorArms *out);
+int obj_no_to_str(Compiler *c, TyKind t);
 /* Is call id the builtin an entry's else arm runs on self (VK_BUILTIN)? It
    renders the class by the builtin's own table, not by a class method the
    program defines: that method is the one the entry has not reached */
@@ -2071,6 +2079,18 @@ int cplan_overridden(Compiler *c, int cid, const char *name, int cmeth);
    reopening of an ancestor and for a version that never runs, and callers
    of either keep the one they were written against. */
 int cplan_builtin_overridden(Compiler *c, const char *cls, const char *name);
+/* Does every to_s that the program defines in builtin class cls (a reopening) come from a def
+   that runs ahead of all of the program's code? Then a value of cls converts by that to_s at
+   each run time: a hook in the runtime (the boxed display hook) takes it there, as CRuby does. */
+int cplan_builtin_to_s_runs_first(Compiler *c, const char *cls);
+/* ...for each builtin class whose to_s the program reopens */
+int cplan_builtin_to_s_all_first(Compiler *c);
+/* Does a module, a native stream class (a reopened StringIO) or a class
+   below one have a puts, print, write, <<, printf or putc of the
+   program's? Such a method (for example in a module prepended into
+   StringIO, or a subclass's write) may see a value before StringIO's own
+   write converts it, so the display hook stays off. */
+int cplan_stream_writer_own(Compiler *c);
 int cplan_dispatch_form(Compiler *c, int call, int cid, const char *name, int has_base);
 /* A bare call in an instance method of class scls whose own chain has no
    method of `name`, so it reaches root_mi: a top-level def or a method the
@@ -4067,7 +4087,7 @@ int root_reopen_defines(Compiler *c, int id, const char *qm);
 int root_reopen_holds(Compiler *c, const char *qm);
 PresenceKind presence_at(Compiler *c, int id, int cls, unsigned side, const char *qm, CplanPresence *pr);   /* what class cls holds of qm where call id runs (the call plan: cplan_presence; the final tables alone for a super or no id) */
 int root_guard_classes(Compiler *c, const char *qm, const char **out);   /* the guard classes Object's marked method qm is for, into out (6 at most) */
-int root_name_both(Compiler *c, const char *qm);   /* the program defines qm in a builtin class or a module and in Object, Kernel or BasicObject too: a boxed call of it keeps to the plain default */
+int root_name_both(Compiler *c, const char *qm);   /* the program defines qm in a builtin class or a module and in Object, Kernel or BasicObject too: a boxed call of it keeps to the plain default where Object's method holds the class's def (cplan_root_split0) */
 int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls);   /* may a value of builtin class bcls (NULL: a program object) call Object's method qm, which a guard class's reopening gave Object */
 int root_guard_marked(Compiler *c, const char *qm);   /* Object's method qm was moved from a guard class's reopening */
 int root_guard_hides(Compiler *c, int cid, const char *qm);   /* the name program class cid reaches is Object's method moved from a guard class: no instance of cid is a receiver of it */

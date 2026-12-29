@@ -743,12 +743,13 @@ int subtree_may_run_proc(Compiler *c, int id);
    (codegen_iter.c) */
 void emit_kept_match(int t, Buf *b);
 void emit_scan_kept_match(int t, Buf *b, char *end, size_t n);
-/* a watched scan's handle and length before its loop, and
-   the loop step that raises "string modified" (codegen_iter.c) */
-void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent, char *step, size_t n);
+/* the String pattern of a scan with a block, held in a temp
+   (codegen_call_recv.c) */
+int emit_scan_str_pattern(Compiler *c, int pat, Buf *b, int indent);
+void emit_scan_begin(int t, int th, Buf *b);   /* the state _t<t> of a scan over the String _t<th> */
 /* Does evaluating the subtree run no code, store nothing and allocate nothing
    -- variable and literal reads, scalar arithmetic, typed-array reads and
-   plain field reads, all the way down (codegen_call.c)? */
+   plain field reads, all the way down (order_plan.c)? */
 int subtree_is_pure_read(Compiler *c, int id);
 /* codegen_call.c: a push or an append of several arguments, or an insert
    of several values, a later one of which can see or undo an earlier store */
@@ -1347,7 +1348,7 @@ void emit_expr_for_effect(Compiler *c, int node, Buf *b);
 int const_path_root_call(const NodeTable *nt, int n);
 void emit_path_root_effect(Compiler *c, int root, Buf *b);
 void emit_boxed_path_parent(Compiler *c, int par, Buf *b);
-/* Can evaluating `node` run none of the program's own code (codegen_call.c)?
+/* Can evaluating `node` run none of the program's own code (codegen_call_poly.c)?
    It may allocate, but writes no variable and calls no method of the
    program's, implicitly or explicitly. A constant that autoloads, or may be
    unset (a NameError), is not inert. */
@@ -2037,8 +2038,6 @@ void cg_memo_put(CgMemo *m, const char *key, int tag, int val);
 const char *re_lit_src(Compiler *c, int nid);
 void emit_interp(Compiler *c, int id, Buf *b);
 int emit_interp_append(Compiler *c, int id, const char *open, const char *open_n, Buf *b, int indent);
-int interp_is_literal_fold(const NodeTable *nt, int id);
-int str_literal_ascii(const NodeTable *nt, int id);
 int emit_regex_pat_to_buf(Compiler *c, int nid, Buf *b);
 int nameset_has(NameSet *s, const char *nm);
 static inline int cg_is_captured(const char *nm) {
@@ -2211,7 +2210,7 @@ void emit_native_sub_copy(Compiler *c, int id, int cid, const char *name, int bn
 void emit_native_sub_copy_hook(Compiler *c, int id, int cid, const char *name, int ts, int td, int tz, Buf *b);
 void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi, const char *arg0,
                          int freeze, const char *mode, Buf *b);
-/* a call on a boxed receiver dispatched by the receiver's class (codegen_call.c) */
+/* a call on a boxed receiver dispatched by the receiver's class (codegen_call_poly.c) */
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
 void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b);
 void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
@@ -2247,12 +2246,7 @@ const char *unsup_pos(Compiler *c, int id, int *line);
 /* a Range literal only walked from an Integer begin (codegen.c) */
 int range_rat_walk(Compiler *c, int rn);
 
-/* Compile a regexp literal with the engine and throw the result away, to
-   refuse at COMPILE time a pattern that would only have failed at the
-   program's startup. Returns the engine's own message, or NULL when the
-   pattern reads. Defined in src/re_lit_check.c, which is what links the
-   engine into the compiler. */
-const char *sp_re_literal_error(const char *src, int len, int flags);
+/* sp_re_literal_error is declared in compiler.h (defined in src/re_lit_check.c). */
 /* Returns a negative cls_id for well-known builtin class/module names,
    or 0 if the name is not a recognized builtin class. */
 /* The boxed side channel's slot count, as lib/sp_proc.h defines it: the
@@ -2490,7 +2484,7 @@ void emit_array_frozen_checked(Compiler *c, int recv, TyKind rt, Buf *b);
    count whose own checks (a negative count's) come after CRuby's. */
 void emit_index_after_frozen(Compiler *c, int arg, int t, TyKind rt, int always, Buf *b);
 /* Is arg an index that converts, and so may raise or run a #to_int: anything
-   but a plain Integer (codegen_call.c) */
+   but a plain Integer (codegen_call_poly.c) */
 int poly_index_converts(Compiler *c, int node);
 void emit_fresh_lift_recv(Compiler *c, int recv, Buf *b);
 int call_unanswered_boxed(Compiler *c, int id);
@@ -2648,20 +2642,12 @@ int struct_kwarg_value(Compiler *c, int kwh, const char *name);
    different nonzero families are never == (Ruby does no cross-type coercion,
    except int/float which share family 1). 0 = not a simple comparable type. */
 int eq_family(TyKind t);
-/* Compile-time `is_a?` for a concrete builtin receiver type: 1 yes, 0 no,
-   -1 not determinable here. `exact` is instance_of? (no ancestor match). */
-int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
-int builtin_reopen_includes_module(Compiler *c, int mod);
-/* Does program module mod stand on a class object's lookup path, as a builtin reopening mixes it in: into Class,
-   Module, Object, Kernel or BasicObject, directly or through another module? With object_own (Object's own def
-   answers first), only Class's, Module's and Object's prepends count; for a module receiver (module_recv), not
-   Class's. 1 also where the record cannot place a mixin; 2 where only a mixin into Class under a condition places it. */
-int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv);
+/* ty_matches_class, builtin_reopen_includes_module, module_on_class_object_path,
+   class_is_builtin_module_reopen, and class_is_builtin_class_reopen are declared
+   in compiler.h (defined in analyze_util.c). */
 int module_has_guarded_mixin(Compiler *c, int mod);
 int class_module_guarded(Compiler *c, int k, int mod);
 int emit_anc_forms(Compiler *c, int mod, int (*emit)(Compiler *, void *, Buf *), void *ud, Buf *b, int *wrote);
-int class_is_builtin_module_reopen(Compiler *c, int cid);
-int class_is_builtin_class_reopen(Compiler *c, int cid);
 void emit_method_call(Compiler *c, int id, Buf *b);
 void emit_method_call_mi(Compiler *c, int id, int mi, Buf *b);
 /* Resolve a forwarded `&blk` (a BlockArgumentNode handing on the active block
@@ -3229,9 +3215,7 @@ int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *
 int sp_is_fiber_storage_recv(const NodeTable *nt, int recv);
 int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b);
 int emit_env_args_before(Compiler *c, int id);
-/* The value ENV.delete(k)'s literal missing-key block answers (its last
-   statement), -1 for any other call. */
-int env_delete_block_value(Compiler *c, int v);
+/* env_delete_block_value is declared in compiler.h (defined in analyze_util.c). */
 void emit_call(Compiler *c, int id, Buf *b);
 /* The class value of builtin class `name` (codegen_call_class.c): its
    reopening's index when the program reopens it, else its id and name */
@@ -3962,7 +3946,7 @@ int emitted_nomethod_token(const char *txt); /* codegen.c */
 int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node); /* codegen.c */
 int emitted_no_method(const char *txt);      /* codegen.c */
 int comp_has_anon_struct_class(Compiler *c);   /* codegen_call_method.c */
-int order_operand_inert(Compiler *c, int call, int op, int is_recv);   /* codegen_stmt.c */
+int order_operand_inert(Compiler *c, int call, int op, int is_recv);   /* order_plan.c */
 /* ...and the count it expects when it does not (NULL when it admits it) */
 const char *builtin_arity_expected(const char *cls, const char *name, int with_block, int argc,
                                    char *exp, size_t n);
@@ -4507,10 +4491,10 @@ typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 typedef struct { int recv, cls; } CgTimesubView;
 extern CgTimesubView g_timesub_view;
-/* codegen_call.c: a helper function made once by key (the dispatch functions' table, sp_pd_*): its name after
+/* codegen_call_poly.c: a helper function made once by key (the dispatch functions' table, sp_pd_*): its name after
    `sp_pd_`; on the first ask make fills its prototype and definition */
 const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def), void *ud);
-/* codegen_call.c: move the switch region b[from..] (see pd_hoist) into a dispatch function shared by every
+/* codegen_call_poly.c: move the switch region b[from..] (see pd_hoist) into a dispatch function shared by every
    site whose region reads the same, its result temp tr declared ret_ctype and its parameters the temps pid,
    declared the C types pct; 1 when moved (the region is now `T _t<tr> = sp_pd_<name>(...);`), 0 when it stays */
 int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr,
@@ -4535,7 +4519,7 @@ int exc_attrs_family_name(const char *cn);
 void emit_exc_new_runtime_args(Compiler *c, int id, int ci, const char *builtin, int argc, const int *argv, Buf *b);
 int emit_syserr_family_new(Compiler *c, int id, const char *cn, int argc, const int *argv, Buf *b);
 void emit_raise_placeholder(Compiler *c, int id, Buf *b);
-/* shared by codegen_call.c and codegen_call_nil.c (a call on a receiver that may be nil) */
+/* shared by codegen_call.c, codegen_call_poly.c, and codegen_call_nil.c (a call on a receiver that may be nil) */
 void nil_recv_raise_text(Compiler *c, int id, char *out, size_t n);
 int emit_nil_target_call(Compiler *c, int id, Buf *b);
 int later_operand_runs(Compiler *c, const int *ops, int n, int kwh, int k);

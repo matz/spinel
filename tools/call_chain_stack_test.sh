@@ -5,16 +5,11 @@
 # overflowed at about 5800 links on macOS arm64 and 4600 on Linux aarch64.
 # Both compile about 10200 links since. Run from the Spinel root.
 set -eu
+. "$(dirname "$0")/lib_test.sh"
 SPINEL=${SPINEL:-bin/spinel}
-mkdir -p build
-tmp=$(mktemp -d build/call-chain-stack.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+sp_mktemp_dir tmp call-chain-stack build
 
 sh test/scale/shovel_chain.sh 7000 > "$tmp/chain.rb"
-if ! (ulimit -s 8192 && exec "$SPINEL" "$tmp/chain.rb" -c -o "$tmp/chain.c") > "$tmp/chain.log" 2>&1; then
-  tail -5 "$tmp/chain.log"
-  echo "call-chain-stack-test: FAIL (a 7000-link << chain did not compile with an 8192 KiB stack)"
-  exit 1
-fi
-[ -s "$tmp/chain.c" ] || { echo "call-chain-stack-test: FAIL (no C written)"; exit 1; }
+sp_stack_compile call-chain-stack-test 8192 "$tmp/chain.rb" "$tmp/chain.c" "$tmp/chain.log" \
+  "a 7000-link << chain did not compile with an 8192 KiB stack"
 echo "call-chain-stack-test: pass"

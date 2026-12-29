@@ -1,0 +1,7 @@
+aset 3 5
+aset nil 6
+aset nil 7
+aset 3 8
+set 3 1
+set nil 2
+{3 => 1, nil => 2}

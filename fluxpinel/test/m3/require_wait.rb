@@ -3,8 +3,11 @@ require "tmpdir"
 # A require of a file that another thread runs waits for it: then false, or
 # the file runs again for the waiter where the first run did not finish.
 # A file of this test stops at gate("name") until the test lets it go.
-$in = Hash.new { |h, k| h[k] = Thread::Queue.new }
-$out = Hash.new { |h, k| h[k] = Thread::Queue.new }
+# (Two threads can both ask for a queue that is not there yet: one is made.)
+$making = Mutex.new
+queue = ->(h, k) { $making.synchronize { h.fetch(k) { h[k] = Thread::Queue.new } } }
+$in = Hash.new(&queue)
+$out = Hash.new(&queue)
 $runs = Hash.new(0)
 def gate(name)
   $in[name] << true
@@ -103,9 +106,10 @@ Dir.mktmpdir do |dir|
   t { require "rw_yield" }
   p f.resume, require("rw_yield"), $runs[:rw_yield]
 
-  # two threads that require each other's files
-  run.("rw_one", "p require('rw_two')\n")
-  run.("rw_two", "p require('rw_one')\n")
+  # two threads that require each other's files: a waits for main's before
+  # main goes on to a's, and runs that file again once main has printed
+  run.("rw_one", "$past_gate = true\np require('rw_two')\n")
+  run.("rw_two", "gate(:rw_told) if $runs[:rw_two] == 2\np require('rw_one')\n")
   a = Thread.new { require "rw_one" }
   $in[:rw_one].pop
   b = Thread.new do
@@ -113,6 +117,7 @@ Dir.mktmpdir do |dir|
     open_gate(:rw_one)
   end
   c = Thread.new do
+    Thread.pass until $past_gate
     asleep(a)
     open_gate(:rw_two)
   end
@@ -121,6 +126,7 @@ Dir.mktmpdir do |dir|
   rescue Exception => e
     puts e.message.lines.first.chomp
   end
+  open_gate(:rw_told)
   p a.value, $runs[:rw_one] + $runs[:rw_two] > 1
 
   # the loading thread joins a thread that waits for it, which cannot finish

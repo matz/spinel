@@ -1357,17 +1357,23 @@ def exact_copies(root, name)
   end
 end
 
+# Folders under vendor/packages matching <name>-* whose spin.toml sets package
+# name to `name`, or whose manifest name is empty and .spin-sha is absent
+def extra_copies(root, name)
+  Dir.glob(File.join(root, "vendor/packages") + "/" + name + "-*").select do |h|
+    next false unless File.directory?(h)
+    said = manifest_name(h)
+    said == name || (said == "" && !File.exist?(File.join(h, ".spin-sha")))
+  end
+end
+
 # ... and those that say they are `name`: the folders spin named whose
 # spin.toml agrees or names none, else the folders that name this package and
 # those made by hand (no stamp and no name)
 def named_copies(root, name)
   agreed = exact_copies(root, name).select { |h| said = manifest_name(h); said == "" || said == name }
   return agreed unless agreed.empty?
-  Dir.glob(File.join(root, "vendor/packages") + "/" + name + "-*").select do |h|
-    next false unless File.directory?(h)
-    said = manifest_name(h)
-    said == name || (said == "" && !File.exist?(File.join(h, ".spin-sha")))
-  end
+  extra_copies(root, name)
 end
 
 # A folder spin named for a package that calls itself otherwise is the last choice
@@ -1763,6 +1769,15 @@ class DepResolver
         hit = h if sha == "" || !File.exist?(st) || File.read(st).strip == sha
       end
     end
+    if hit == "" && sha != ""
+      extra_copies(@root, dep).each do |h|
+        st = File.join(h, ".spin-sha")
+        if File.exist?(st) && File.read(st).strip == sha
+          hit = h
+          break
+        end
+      end
+    end
     hit
   end
 
@@ -2047,7 +2062,13 @@ class Project
   def restore_vendored(root)
     vg = File.join(root, "vendor/packages")
     return unless File.directory?(vg)
-    Dir.children(vg).each do |e|
+    begin
+      entries = Dir.children(vg)
+    rescue SystemCallError => err
+      $stderr.puts "spin: warning: cannot read " + vg + ": " + err.message
+      return
+    end
+    entries.each do |e|
       next unless e.start_with?(".") && e.end_with?(".old")
       dst = File.join(vg, e[1..-5].to_s)
       next if File.exist?(dst)
@@ -2069,11 +2090,10 @@ class Project
     return f[1] if f[3] == "path" && !Dir.children(f[1]).empty?
     if f[3] == "path"
       copy = emptied_copy(root, f[0])
-      return copy if copy != ""
+      return copy != "" ? copy : f[1]
     end
     vd = File.join(root, "vendor/packages", f[0] + "-" + f[2])
     return f[1] unless File.directory?(vd)
-    return vd if f[3] == "path"
     said = manifest_name(vd)
     return f[1] unless said == "" || said == f[0] || said == manifest_name(f[1])
     us = f[4].split("\x01")
@@ -2279,7 +2299,8 @@ class Project
       own = sigs.reject do |p|
         emitted = spinel_emitted_rbs?(p)
         if emitted
-          $stderr.puts "spin: " + p[@root.length + 1..-1].to_s + " is spinel's --emit-rbs output and does NOT seed the build."
+          rel = p.start_with?(@root + "/") ? p[@root.length + 1..-1].to_s : p
+          $stderr.puts "spin: " + rel + " is spinel's --emit-rbs output and does NOT seed the build."
           $stderr.puts "spin:   delete its first line to declare its signatures as this package's."
         end
         emitted
@@ -2338,27 +2359,54 @@ class Project
     dirs
   end
 
+  def add_rbs_skip(skip, path, guard)
+    unless guard == path || guard.start_with?(path + "/")
+      skip.push(path)
+    end
+    return unless File.exist?(path)
+    begin
+      real = File.realpath(path)
+    rescue SystemCallError
+      return
+    end
+    return if real == path || guard == real || guard.start_with?(real + "/")
+    skip.push(real)
+  end
+
+  def rbs_skipped?(real, skip, vpkgs, vpkgs_allow)
+    skip.each do |s|
+      return true if real == s || real.start_with?(s + "/")
+    end
+    if vpkgs_allow != "" && real.start_with?(vpkgs + "/") && real != vpkgs_allow && !real.start_with?(vpkgs_allow + "/")
+      return true
+    end
+    false
+  end
+
   # Match the extractor's directory walk. A recursive glob skips directory
   # symlinks. Track ancestors along this path so a link back up cannot loop.
   # If we prune part of the tree, pass individual files to the extractor.
-  def collect_rbs(dir, ancestors, files)
+  def collect_rbs(dir, ancestors, files, skip, skip_lex, seen, vpkgs, vpkgs_allow)
     begin
       real = File.realpath(dir)
-      build = File.join(ancestors[0], "build")
-      return false if ancestors.include?(real) || real == build || real.start_with?(build + "/")
-      return false if @bundled_gem_dirs.include?(real)
+      return false if ancestors.include?(real) || seen.key?(real) || rbs_skipped?(real, skip, vpkgs, vpkgs_allow)
       entries = Dir.children(dir)
     rescue SystemCallError
       # Like the extractor, skip directories we cannot open.
       return false
     end
+    seen[real] = true
     ancestors.push(real)
     whole = true
     entries.sort.each do |name|
       next if name.start_with?(".")
       path = File.join(dir, name)
+      if skip_lex.include?(path) && (File.directory?(path) || File.symlink?(path))
+        whole = false
+        next
+      end
       if File.directory?(path)
-        whole = false unless collect_rbs(path, ancestors, files)
+        whole = false unless collect_rbs(path, ancestors, files, skip, skip_lex, seen, vpkgs, vpkgs_allow)
       elsif name.end_with?(".rbs") && File.file?(path)
         files.push(path)
       end
@@ -2367,21 +2415,91 @@ class Project
     whole
   end
 
-  # Skip build/ and installed gems. Keep test/ and other vendored signatures
-  # in both the build and its freshness checks.
+  # Walk the project tree outside build/, vendor/packages/, and Bundler's
+  # installed gems, then each selected dependency tree in @dep_paths so a
+  # live path dependency uses its own signatures and excludes a stale
+  # vendored copy.
   def each_rbs_tree
     root = File.realpath(@root)
-    @bundled_gem_dirs = bundled_gem_dirs(root)
+    bundled_dirs = bundled_gem_dirs(root)
+    vpkgs_path = File.join(root, "vendor/packages")
+    vpkgs = vpkgs_path
+    if File.exist?(vpkgs_path)
+      begin
+        vpkgs = File.realpath(vpkgs_path)
+      rescue SystemCallError
+      end
+    end
+    dep_dirs = []
+    dep_reals = []
+    selected_roots = [root]
+    @dep_paths.each do |d|
+      begin
+        real = File.realpath(d)
+      rescue SystemCallError
+        next
+      end
+      dep_dirs.push(d)
+      dep_reals.push(real)
+      selected_roots.push(real) unless selected_roots.include?(real)
+    end
+    seen = { root => true }
+    root_skip = []
+    add_rbs_skip(root_skip, File.join(root, "build"), root)
+    add_rbs_skip(root_skip, vpkgs_path, root)
+    bundled_dirs.each { |bd| add_rbs_skip(root_skip, bd, root) }
+    root_ancestors = [root]
+    selected_roots.each do |r|
+      next if r == root
+      if root.start_with?(r + "/")
+        root_ancestors.push(r)
+      else
+        root_skip.push(r)
+      end
+    end
+    root_skip_lex = [File.join(@root, "build"), File.join(File.join(@root, "vendor"), "packages")]
     Dir.children(@root).sort.each do |name|
       next if name == "build" || name.start_with?(".")
       path = File.join(@root, name)
       if File.directory?(path)
         sigs = []
-        whole = collect_rbs(path, [root], sigs)
+        whole = collect_rbs(path, root_ancestors, sigs, root_skip, root_skip_lex, seen, vpkgs, "")
         yield path, sigs, whole unless sigs.empty?
-      elsif name.end_with?(".rbs")
+      elsif name.end_with?(".rbs") && File.file?(path)
         yield path, [path], true
       end
+    end
+    i = 0
+    while i < dep_dirs.length
+      d = dep_dirs[i]
+      real = dep_reals[i]
+      i += 1
+      next if seen.key?(real)
+      in_vpkgs = real.start_with?(vpkgs + "/")
+      dep_skip = []
+      add_rbs_skip(dep_skip, File.join(real, "build"), real)
+      add_rbs_skip(dep_skip, File.join(real, "vendor/packages"), real)
+      add_rbs_skip(dep_skip, File.join(root, "build"), real)
+      add_rbs_skip(dep_skip, vpkgs_path, real) unless in_vpkgs
+      bundled_dirs.each { |bd| add_rbs_skip(dep_skip, bd, real) }
+      dep_ancestors = []
+      dep_ancestors.push(root) unless root == real
+      dep_ancestors.push(vpkgs) unless vpkgs == real
+      bundled_dirs.each do |bd|
+        dep_ancestors.push(bd) if real.start_with?(bd + "/") && !dep_ancestors.include?(bd)
+      end
+      selected_roots.each do |r|
+        next if r == real
+        if real.start_with?(r + "/")
+          dep_ancestors.push(r) unless dep_ancestors.include?(r)
+        else
+          dep_skip.push(r)
+        end
+      end
+      dep_skip_lex = [File.join(d, "build"), File.join(File.join(d, "vendor"), "packages")]
+      sigs = []
+      whole = collect_rbs(d, dep_ancestors, sigs, dep_skip, dep_skip_lex, seen, vpkgs, in_vpkgs ? real : "")
+      yield d, sigs, whole unless sigs.empty?
     end
   end
 
@@ -3209,6 +3327,10 @@ def cmd_test(prj, files, regen, extra)
   # its own test file and the files it require_relative's: an edit to one
   # test no longer rebuilds every other.
   need = inputs_mtime(prj, tests: false)
+  prj.seed_sigs.each do |p|
+    m = File.mtime(p).to_i
+    need = m if m > need
+  end
   cm = File.exist?(spinel_bin) ? File.mtime(spinel_bin).to_i : 0
   need = cm if cm > need
   td = File.join(prj.root, "test")
@@ -3742,7 +3864,7 @@ end
 def copy_source(from, to, vg)
   src = File.realpath(from)
   out = File.realpath(vg)
-  return system("cp -a " + sh_word(from) + " " + sh_word(to)) unless out.start_with?(src + "/")
+  return system("cp -a " + sh_word(src) + " " + sh_word(to)) unless out.start_with?(src + "/")
   way = out[(src.length + 1)..-1].to_s.split("/")
   made = []
   way.each_with_index do |step, i|

@@ -98,8 +98,6 @@ breaks a check", describe how the parts work.
   mode of the collector. Some of its binaries run in that mode.
 - A test with 2 or more workers for a change that has an effect on
   threads.
-- The functions of the runtime that are a stable API for Fluxpinel. At
-  present, each function is internal.
 
 A contributor does not decide these items in a pull request. Open an
 issue and ask.

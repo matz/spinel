@@ -253,6 +253,25 @@ int prog_load_per_word(const NodeTable *nt, int load) {
 int prog_rescue_runs(const NodeTable *nt, int rescue) {
   return rescue >= 0 && nt_kind(nt, rescue) == NK_RescueNode ? (int)nt_int(nt, rescue, "rescue_runs", -1) : -1;
 }
+/* Is constant write w in a branch that never runs: a rescue clause whose begin raises nothing it catches
+   (prog_rescue_runs), the body of one whose first statement always raises, past that statement, or the arm a constant
+   condition does not take? */
+int prog_const_write_dead(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (nt_is_class_or_mod_kind(nt_kind(nt, w))) return 0;
+  for (int ch = w, a = par[w]; a >= 0; ch = a, a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_RescueNode && ch == nt_ref(nt, a, "statements") && prog_rescue_runs(nt, a) == 0) return 1;
+    if (k == NK_BeginNode && ch == nt_ref(nt, a, "statements") && prog_rescue_runs(nt, nt_ref(nt, a, "rescue_clause")) == 1) return 1;
+    if (!nt_is_cond_kind(k)) continue;
+    int pc = nt_pred_const(nt, nt_ref(nt, a, "predicate"));
+    if (pc < 0) continue;
+    int then = ch == nt_ref(nt, a, "statements"), other = ch == nt_ref(nt, a, k == NK_UnlessNode ? "else_clause" : "subsequent");
+    if ((then && pc == (k == NK_UnlessNode)) || (other && pc == (k != NK_UnlessNode))) return 1;
+  }
+  return 0;
+}
 /* How statement st of a rescued begin's body runs where the begin does
    (`rescue_sure`, prog_note_rescues): PROG_RS_SURE whole, and is left by
    its end; PROG_RS_STARTS for sure, but a raise in it may cut it short
@@ -1095,8 +1114,9 @@ int prog_stmt_quiet(const NodeTable *nt, int st) {
    marked: per root, 1 << load once its list is marked (prog_rescue_mark_in).
    edits: the program may take a method away or run a definition hook (prog_alias_quiet); may: the walk is inside a
    statement that does not run for sure, where no declaration counts as quiet; definer: the program may give a
-   define_method of its own, whose call may raise. */
-typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies, edits, may, unsure, definer; } LoadSrc;
+   define_method of its own, whose call may raise; safe: the classes a raise names that are no LoadError
+   (prog_raise_ref_safe). */
+typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies, edits, may, unsure, definer; ANameHash safe; } LoadSrc;
 static int prog_load_src(LoadSrc *s, int n);
 static int prog_load_src_kids(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
@@ -1293,6 +1313,56 @@ static int prog_raise_reraises(LoadSrc *s, int n, int a) {
   if (an && bn && sp_streq(an, bn) && !prog_local_rebound(s, a, an, ref)) return !s->bodies && prog_rescue_may_catch_load(s->c, rc);
   return prog_local_may_hold(s, a, an, 8);
 }
+/* May the class constant reference ref names be LoadError or a class below it: is each header of the name a class
+   whose superclass, followed by name to a builtin exception, is another? A name with no such header is a builtin's
+   (`JSON::ParserError` by its path); one given a value, or below an expression, may be any. */
+static int prog_ref_may_be_load_error(Compiler *c, int ref, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_is_const_ref_kind(nt_kind(nt, ref)) ? nt_str(nt, ref, "name") : NULL;
+  if (!name || depth <= 0 || is_load_error_name(name) || elab_source_values_const(c, name)) return 1;
+  int seen = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int cp = nt_ref(nt, k, "constant_path"), sc = nt_ref(nt, k, "superclass");
+    if (cp < 0 || sc < 0 || !sp_streq(nt_str(nt, cp, "name"), name)) continue;
+    if (prog_ref_may_be_load_error(c, sc, depth - 1)) return 1;
+    seen = 1;
+  }
+  if (seen || is_builtin_exception_name(name)) return 0;
+  int pa = nt_kind(nt, ref) == NK_ConstantPathNode ? nt_ref(nt, ref, "parent") : -1;
+  const char *pn = pa >= 0 && nt_is_const_ref_kind(nt_kind(nt, pa)) ? nt_str(nt, pa, "name") : NULL;
+  char qn[128];
+  return !pn || snprintf(qn, sizeof qn, "%s::%s", pn, name) >= (int)sizeof qn || !is_builtin_exception_name(qn);
+}
+/* ...asked of a raise's class once for each name */
+static int prog_raise_ref_safe(LoadSrc *s, int ref) {
+  const char *nm = nt_str(s->c->nt, ref, "name");
+  if (nm && anh_has(&s->safe, nm)) return 1;
+  if (prog_ref_may_be_load_error(s->c, ref, 16)) return 0;
+  anh_add(&s->safe, nm);
+  return 1;
+}
+/* Is call n (a `load` or a `require` by name) one Kernel's private method does not answer: on a constant that is not
+   Kernel, or on self in a class or module body that defines the name itself, beside the method the call is in? */
+static int prog_load_call_own(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  int rv = nt_ref(nt, n, "receiver");
+  if (rv < 0) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  if (nt_is_const_ref_kind(nt_kind(nt, rv))) {
+    const char *rn = nt_str(nt, rv, "name");
+    return rn && !sp_streq(rn, "Kernel") && !sp_streq(rn, "Object") && !elab_source_values_const(c, rn);
+  }
+  if (nt_kind(nt, rv) != NK_SelfNode) return 0;
+  const int *par = comp_parent_map(c);
+  int d = par[n], m = 0;
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+  if (d < 0 || par[d] < 0 || nt_kind(nt, par[d]) != NK_StatementsNode || !nt_is_class_or_mod_kind(nt_kind(nt, par[par[d]]))) return 0;
+  const int *v = nt_arr(nt, par[d], "body", &m);
+  for (int i = 0; i < m; i++)
+    if (nt_kind(nt, v[i]) == NK_DefNode && sp_streq(nt_str(nt, v[i], "name"), nm) &&
+        (nt_ref(nt, v[i], "receiver") < 0) == (nt_ref(nt, d, "receiver") < 0)) return 1;
+  return 0;
+}
 static int prog_load_src(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
   if (n < 0 || (s->seen && s->seen[n])) return 0;
@@ -1317,7 +1387,7 @@ static int prog_load_src(LoadSrc *s, int n) {
     const int *av = call_args(nt, n, &ac);
     NodeKind ak = ac ? nt_kind(nt, av[0]) : NK_NilNode;
     const char *sv = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
-    if (is_require_name(nm) || is_load_name(nm) || is_throw_name(nm) ||
+    if (((is_require_name(nm) || is_load_name(nm)) && !prog_load_call_own(s->c, n)) || is_throw_name(nm) ||
         (is_send_family(nm) && (!sv || is_require_name(sv) || is_load_name(sv)))) return 1;
     if (is_raise_alias(nm)) {
       const char *cn = ac ? prog_raise_class(nt, av[0]) : NULL;
@@ -1329,7 +1399,9 @@ static int prog_load_src(LoadSrc *s, int n) {
       if (ak != NK_StringNode && ak != NK_InterpolatedStringNode &&
           ((ref < 0 && prog_raise_reraises(s, n, ac ? av[0] : -1)) || (ref >= 0 && !cn && (s->le || (qn && elab_source_const_opaque(s->c, qn)))) ||
            (cn && (elab_source_const_opaque(s->c, cn) ||
-                   (s->le && !(is_builtin_exception_name(cn) && !is_load_error_name(cn) && !elab_source_writes_const(s->c, cn, 0))))))) return 1;
+                   (s->le && !(is_builtin_exception_name(cn) && !is_load_error_name(cn) && !elab_source_writes_const(s->c, cn, 0)))))) &&
+          /* (a class whose headers give it another builtin exception above it is no LoadError, whatever else may make one) */
+          !(ref >= 0 && prog_raise_ref_safe(s, ref))) return 1;
     }
   }
   return prog_load_src_kids(s, n);
@@ -1692,6 +1764,9 @@ static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
        (is_load_how_missing): it raises LoadError whenever the begin runs.
        Nothing before it can raise or leave the begin; a require of no file
        anywhere later in the body may never be reached;
+     - 0: each clause of a begin whose clauses name LoadError alone, where no
+       statement of the body may raise one (prog_load_src), nor a method or
+       a block of the program;
      - 0: a clause that catches the ScriptError family only, where every
        statement of the body is a require of a file that only defines
        things (prog_defines_only: its load runs nothing), so that nothing
@@ -1768,6 +1843,10 @@ static void prog_note_rescues(Compiler *c) {
       int runs = first && raises && (names & PROG_RC_LOAD) && !retry[rc] ? 1 : quiet && (names & PROG_RC_SCRIPT) ? 0 : -1;
       if (runs >= 0) nt_node_set_int(nt, rc, "rescue_runs", runs);
     }
+    /* (LoadError alone, which no statement of the body raises: no clause runs) */
+    int never = load && !byval && rc0 >= 0;
+    for (int i = 0; i < m && never; i++) never = !prog_load_src(&src, v[i]);
+    for (int rc = never ? rc0 : -1; rc >= 0; rc = nt_ref(nt, rc, "subsequent")) nt_node_set_int(nt, rc, "rescue_runs", 0);
     src.jumps = 1;
     if (rc0 >= 0) prog_rescue_mark(&src, load, v, m);
     src.jumps = 0;
@@ -1776,6 +1855,7 @@ static void prog_note_rescues(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_RescueModifierNode, rm) prog_rescue_mark_in(&src, 0, nt_ref(nt, rm, "expression"));
   free(retry);
   free(src.marked);
+  anh_free(&src.safe);
   free(src.file);
   free(scc);
 }

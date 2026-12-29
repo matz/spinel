@@ -209,7 +209,7 @@ void emit_guarded_presence(Compiler *c, const struct CplanCells *cells, Buf *b);
 /* The test ahead of public_method capture id (CallPlan.closed CP_CLOSED_RUN) of ci's method mn (on side sg): CRuby's
    NameError, naming class cn (or its singleton class when sg), where the cells there say no version is public, of the
    visibility they say, or none live (a statement) */
-void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, int recv_cls, Buf *b);
+void emit_capture_closed_cells(Compiler *c, int id, const char *mn, int ci, int sg, const char *cn, Buf *b);
 /* respond_to? call id (its argc arguments argv, asking qm) of a class's own
    class method whose answer the version cells hold (cplan_cmethod_presence),
    or of an instance (recv, of type rt) whose class's are (cplan_presence_cells):
@@ -328,6 +328,7 @@ void emit_call_body(Compiler *c, int id, Buf *b);
 void emit_ffi_callback_arg(Compiler *c, int cbidx, int argnode, Buf *out);
 void emit_ffi_num_arg(Compiler *c, int arg, TyKind at, const char *spec, int dbl, Buf *b);
 int emit_or_take_back(Compiler *c, int id, Buf *b, int (*fn)(Compiler *, int, Buf *));
+void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b);
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name, int argc, const int *argv, Buf *b);
 /* Does a value of class k answer call `call`'s `name` by a `class << self`
    accessor ahead of any class method of the name? And the arms of those

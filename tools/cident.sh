@@ -37,11 +37,12 @@
 # Exit status: 0 identical, 1 some file differs, 2 infrastructure error.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 REV=${1-}
 [ -n "$REV" ] || { echo "usage: $0 <ref-rev>" >&2; exit 2; }
 SHA=$(git rev-parse --verify -q "$REV^{commit}") || { echo "cident: unknown revision $REV" >&2; exit 2; }
-JOBS=${CIDENT_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
+JOBS=${CIDENT_JOBS:-$(sp_nproc)}
 NEW=$ROOT/bin/spinel
 [ -x "$NEW" ] || { echo "cident: build bin/spinel first" >&2; exit 2; }
 

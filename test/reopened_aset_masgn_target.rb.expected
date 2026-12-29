@@ -1,0 +1,42 @@
+[0, 7, 8]
+aset 0
+aset 1
+aset 2
+aset 0
+aset 0
+aset 1
+aset 2
+[7, 2, 5]
+1
+aset 0
+aset 1
+[5, 6]
+aset 0
+aset 1
+["b", "a"]
+aset 0
+aset 1
+[nil, 3.5]
+set a
+set m
+set w
+set p
+set q
+{a: 1, m: 2, w: 3, p: 5, q: 6}
+set t
+set u
+{"s" => 1, "t" => 2, "u" => 3}
+set b
+set c
+{a: 1, m: 2, w: 3, p: 5, q: 6, b: 1, c: 2}
+aset 1
+aset 2
+[5, 3, 4]
+set [1]
+set 
+{[1] => 5, nil => 6}
+set #<struct S x=1>
+set 
+set {}
+set {b: [1]}
+{#<struct S x=1> => 1, nil => 2, {} => 3, {b: [1]} => 4}

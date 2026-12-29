@@ -33178,6 +33178,22 @@ static const char *lr_feat_class_param_name(const NodeTable *nt, int dn) {
    `(true && 1)` and `(y = 1)` do not) */
 /* (the compiler whose program lr_feat_default_runs asks: its own proc, lambda or <=>) */
 static Compiler *lr_fd_c;
+static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok);
+/* (does `defined?(e)` run code: CRuby runs no call it asks about and no argument of it, but it checks each argument
+   the same way, and it runs a receiver, `defined?(a.b)` runs a; a block or any other kind counts as run) */
+static int lr_feat_defined_runs(const NodeTable *nt, int e, int const_ok) {
+  NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
+  if (ek == NK_NONE || ek == NK_InstanceVariableReadNode || ek == NK_GlobalVariableReadNode ||
+      ek == NK_ClassVariableReadNode || ek == NK_LocalVariableReadNode || nt_is_super_kind(ek) || ek == NK_SelfNode ||
+      ek == NK_NilNode) return 0;
+  if (ek != NK_CallNode) return lr_feat_default_runs(nt, e, const_ok);
+  if (nt_ref(nt, e, "receiver") >= 0 || nt_ref(nt, e, "block") >= 0) return 1;
+  int an = nt_ref(nt, e, "arguments"), ac = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  for (int i = 0; i < ac; i++)
+    if (lr_feat_defined_runs(nt, av[i], const_ok)) return 1;
+  return 0;
+}
 static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
   if (d < 0) return 0;
   NodeKind k = nt_kind(nt, d);
@@ -33237,16 +33253,10 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
     return !((lk == NK_NONE || lk == one) && (rk == NK_NONE || rk == one));
   }
   /* (`defined?(@x)` or `defined?(foo)` runs nothing; `defined?(a.b)` runs a) */
-  if (k == NK_DefinedNode) {
-    int e = nt_ref(nt, d, "value");
-    if (e >= 0 && nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "receiver") < 0 && nt_ref(nt, e, "arguments") < 0) return 0;
-    NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
-    if (ek == NK_InstanceVariableReadNode || ek == NK_GlobalVariableReadNode || ek == NK_ClassVariableReadNode ||
-        ek == NK_LocalVariableReadNode || nt_is_super_kind(ek) || ek == NK_SelfNode || ek == NK_NilNode) return 0;
-    return lr_feat_default_runs(nt, e, const_ok);
-  }
+  if (k == NK_DefinedNode) return lr_feat_defined_runs(nt, nt_ref(nt, d, "value"), const_ok);
   if (k == NK_AssocNode) {
-    int ky = nt_ref(nt, d, "key");
+    /* (a key in parentheses of one value is that value, `{(1) => nil}`) */
+    int ky = lr_feat_unparen(nt, nt_ref(nt, d, "key"));
     NodeKind kk = ky >= 0 ? nt_kind(nt, ky) : NK_NONE;
     if (kk != NK_NilNode && kk != NK_TrueNode && kk != NK_FalseNode && kk != NK_IntegerNode && kk != NK_FloatNode &&
         kk != NK_RationalNode && kk != NK_ImaginaryNode && kk != NK_SymbolNode && kk != NK_StringNode &&

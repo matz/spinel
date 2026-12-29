@@ -73880,6 +73880,10 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         nt_node_set_arr(nt, ra, "arguments", av, 2);
         nt_node_set_str(nt, rc, "name", "raise");
         nt_node_set_ref(nt, rc, "arguments", ra);
+        /* (the error of a call self has no method for, which names self: emit_op_kernel_raise_call) */
+        nt_node_set_str(nt, rc, "miss_name", mname);
+        nt_node_set_ref(nt, rc, "miss_self", fwd_new_node_like(nt, d, "SelfNode"));
+        nt_mark_builtin_call(nt, rc);
       }
       nt_node_set_arr(nt, est, "body", &rc, 1);
       nt_node_set_ref(nt, els, "statements", est);

@@ -7313,6 +7313,28 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_shl_builtin(sp_RbVal a, sp_RbVal 
     return sp_poly_str_shl_builtin(a, b);
   return sp_poly_shl(a, b);
 }
+static SP_O0_INLINE SP_UNUSED sp_bool sp_poly_shl_has_builtin(sp_RbVal a) {
+  if (a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) return TRUE;
+  if (a.tag != SP_TAG_OBJ || !a.v.p || sp_poly_is_user_obj(a)) return FALSE;
+  if (a.cls_id == SP_BUILTIN_PROC || a.cls_id == SP_BUILTIN_YIELDER ||
+      a.cls_id == SP_BUILTIN_STRBUF || a.cls_id == SP_BUILTIN_QUEUE ||
+      sp_poly_is_array_kind(a.cls_id))
+    return TRUE;
+  if (a.cls_id == SP_BUILTIN_IO) return !sp_poly_io_is_stat(a);
+  if (a.cls_id == SP_BUILTIN_METHOD) return !((sp_BoundMethod *)a.v.p)->unbound;
+  return FALSE;
+}
+int sp_poly_queue_push_n(sp_RbVal v, int argc, const sp_RbVal *args);
+static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_shl_builtin_n(sp_RbVal a, sp_int argc, sp_RbVal *argv) {
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_QUEUE && a.v.p) {
+    sp_poly_queue_push_n(a, (int)argc, argv);
+    return a;
+  }
+  if (!sp_poly_shl_has_builtin(a))
+    sp_raise_nomethod(sp_nomethod_msg_args("<<", a, argc, argv));
+  sp_arity_check(argc, 1, 1, NULL);
+  return sp_poly_shl_builtin(a, argv[0]);
+}
 static inline sp_bool sp_poly_frozen(sp_RbVal v);
 /* sp_arr_for_store for a store on the fast path: an Integer for an
    Integer array and a Float for a Float array that are still typed need no

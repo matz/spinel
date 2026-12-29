@@ -369,7 +369,7 @@ sp_RbVal sp_poly_shl_m(sp_RbVal a, sp_RbVal b, int ov_mode) {
       return a;
     }
     if (a.cls_id == SP_BUILTIN_STRBUF && a.v.p) return sp_poly_str_shl(a, b);
-    if (a.cls_id == SP_BUILTIN_IO && a.v.p) {
+    if (a.cls_id == SP_BUILTIN_IO && a.v.p && !sp_poly_io_is_stat(a)) {
       SP_GC_ROOT_RBVAL(a);
       if (sp_rbval_is_string(b)) sp_File_write_bin((sp_File *)a.v.p, sp_rbval_string_bytes(b));
       else sp_File_write((sp_File *)a.v.p, sp_poly_to_s(b));

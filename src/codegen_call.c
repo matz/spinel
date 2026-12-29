@@ -1868,6 +1868,13 @@ static int included_behind_builtin(Compiler *c, int ci, const char *cls, const c
   return !m->is_prepend_copy && (m->is_include_copy || m->class_id != ci);
 }
 
+/* The arm of nil, true or false: its class, or -1 where the class's own method answers ahead of an included module's. */
+static int singleton_key(Compiler *c, int core, const char *name) {
+  int ci = comp_core_class(c, core);
+  const char *cls = core_class_name(core);
+  return ci >= 0 && name && builtin_answers_ahead_of(cls, name, "Object") && included_behind_builtin(c, ci, cls, name) ? -1 : ci;
+}
+
 /* The names a reopened Enumerator's or Random's method may be reached by
    though no call writes them: a construction, a conversion, a comparison. */
 static int run_without_a_call(const char *name) {
@@ -2852,19 +2859,15 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
   buf_printf(b, "(_t%d.tag == SP_TAG_OBJ ? _t%d.cls_id", tv, tv);
   const struct { const char *tag; int key; } scalars[] = {
     {"SP_TAG_INT", keys.integer}, {"SP_TAG_BIGINT", keys.bigint}, {"SP_TAG_FLT", keys.floating},
-    {"SP_TAG_SYM", comp_core_class(c, CORE_SYMBOL)}, {"SP_TAG_NIL", comp_core_class(c, CORE_NILCLASS)}
+    {"SP_TAG_SYM", comp_core_class(c, CORE_SYMBOL)}, {"SP_TAG_NIL", singleton_key(c, CORE_NILCLASS, pick_name)}
   };
   for (unsigned i = 0; i < sizeof scalars / sizeof scalars[0]; i++)
     if (scalars[i].key >= 0) buf_printf(b, " : _t%d.tag == %s ? %d", tv, scalars[i].tag, scalars[i].key);
-  { int ti = comp_core_class(c, CORE_TRUECLASS), fi = comp_core_class(c, CORE_FALSECLASS);
-    if (ti >= 0 || fi >= 0)
-      buf_printf(b, " : _t%d.tag == SP_TAG_BOOL ? (_t%d.v.b ? %d : %d)", tv, tv,
-                 ti >= 0 ? ti : 0x7fffffff, fi >= 0 ? fi : 0x7fffffff); }
   /* a boxed bool is one of two classes, by its value (blank.rb reopens both) */
   {
-    int ti = comp_core_class(c, CORE_TRUECLASS), fi = comp_core_class(c, CORE_FALSECLASS);
+    int ti = singleton_key(c, CORE_TRUECLASS, pick_name), fi = singleton_key(c, CORE_FALSECLASS, pick_name);
     if (ti >= 0 || fi >= 0)
-      buf_printf(b, " : _t%d.tag == SP_TAG_BOOL ? (_t%d.v.i ? %d : %d)", tv, tv,
+      buf_printf(b, " : _t%d.tag == SP_TAG_BOOL ? (_t%d.v.b ? %d : %d)", tv, tv,
                  ti >= 0 ? ti : 0x7fffffff, fi >= 0 ? fi : 0x7fffffff);
   }
   buf_puts(b, " : 0x7fffffff)");

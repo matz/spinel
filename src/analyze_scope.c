@@ -16893,6 +16893,23 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
   return v;
 }
 
+/* May a call that stands in a body, whose run the record gives no one point, name a class method that module mod (or one
+   it brings) has, so that an extend by the statement s in list may come after some of its runs? A call that stands at a
+   point has the record's own answer. A hook of the module's (method_missing) is called by no name of its own. */
+static int extend_asked_from_body(Compiler *c, int mod, int depth) {
+  if (mod < 0 || depth > 16) return 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id != mod || (m->is_cmethod && !m->is_module_function) || !m->name || m->shadow) continue;
+    if (is_method_missing_method(m->name)) return 1;
+    for (int id = an_calls_named_first(c, m->name); id >= 0; id = an_calls_named_next(id))
+      if (nt_ref(c->nt, id, "receiver") >= 0 && elab_point_of(c, id).region < 0) return 1;
+  }
+  for (int i = 0; i < c->classes[mod].nincluded_mods; i++)
+    if (extend_asked_from_body(c, c->classes[mod].included_mods[i], depth + 1)) return 1;
+  return 0;
+}
+
 void register_extends(Compiler *c) {
   mtab_enter(c);   /* (construction: the definers read the tables they put methods in) */
   g_list_has_c = c;
@@ -17040,6 +17057,13 @@ void register_extends(Compiler *c) {
         /* (one in the body that made the class, behind code that may ask for what it brings) */
         int asked = !is_body && !sprep && has_stmt && nt_int(c->nt, s, "mixin_asked", 0);
         if (asked && jlate < 0) stmt_late = jlate = mixin_body_late_stmt(c, ci, body);
+        /* (one after code that ran, whose methods a call in a body may name from before it on) */
+        int early = !is_body && !cond_stmt && !sprep && !asked && !mod_prepend && has_stmt && !mx[j].conditional &&
+                    comp_class_is_module(c, &c->classes[ci]) == 0 && c->classes[ci].core_slot < 0;
+        if (early && jlate < 0 && own_bi < 0 && !sclass_open)
+          stmt_late = jlate = prepend_late_stmt(c, ci, set_list, s, 1, 0, 1u << LR_EXTEND);
+        asked |= early && jlate >= 0 && extend_asked_from_body(c, mod_id, 0);
+        if (early && !asked && own_bi < 0 && !sclass_open) stmt_late = jlate = -1;
         int guard = jlate >= 0;
         int cond_ext = is_body || cond_stmt || (guard && reopening_may_not_run(c, jlate));
         if (!cond_ext) uncond_seen[nuncond++] = mod_id;

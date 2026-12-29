@@ -19560,8 +19560,11 @@ static int widen_boxed_sub_elem_sources(Compiler *c, int r, int k, TyKind elem, 
 static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int depth);
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth);
 static int widen_level_sources(Compiler *c, int v, TyKind elem, int depth, int level);
+static int widen_level_arg(Compiler *c, int v, TyKind elem, int depth, int level);
 static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int level);
+static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth);
 static int no_program_method(Compiler *c, int v);
+static int widen_block_answers(Compiler *c, int call, TyKind elem, int depth, int level);
 static int widen_elem_literal_sources(Compiler *c, int r, TyKind elem, int depth);
 
 /* The named parameters of the literal blocks and the proc and lambda
@@ -21170,7 +21173,7 @@ static int wbls_take(Compiler *c, Scope *sc, const char *nm, int val, TyKind ele
 static int widen_masgn_elem_sources(Compiler *c, int rhs, int at, int mw, TyKind elem, int depth, int named) {
   const NodeTable *nt = c->nt;
   int mi = nt_kind(nt, rhs) == NK_CallNode && nt_ref(nt, rhs, "block") < 0 ? backprop_call_target(c, rhs) : -1;
-  if (mi < 0) return named ? widen_boxed_elem_sources_at(c, rhs, at, elem, depth + 1) : 0;
+  if (mi < 0) return named ? widen_boxed_elem_sources_at(c, rhs, at, elem, depth + 1) : widen_handed_on_elem_sources(c, rhs, elem, depth + 1);
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || method_has_other_body(c, mi)) return 0;
   int lv[16], ch = 0;
@@ -22381,6 +22384,13 @@ static const struct { const char *name; int on, min, max, what; } elem_hand_ons[
   { "first", HO_HASH, 1, 1, HO_NESTED }, { "sort_by", HO_HASH | HO_BLOCK, 0, 0, HO_NESTED },
   { "zip", HO_ARRAY | HO_PLAIN, 0, 127, HO_NESTED }, { "group_by", HO_ARRAY | HO_BLOCK, 0, 0, HO_NESTED },
   { "partition", HO_ARRAY | HO_BLOCK, 0, 0, HO_NESTED },
+  { "take_while", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME }, { "drop_while", HO_ARRAY | HO_BLOCK, 0, 0, HO_SAME },
+  { "min", HO_ARRAY, 1, 1, HO_SAME }, { "max", HO_ARRAY, 1, 1, HO_SAME }, { "minmax", HO_ARRAY, 0, 0, HO_SAME },
+  { "min_by", HO_ARRAY | HO_BLOCK, 1, 1, HO_SAME }, { "max_by", HO_ARRAY | HO_BLOCK, 1, 1, HO_SAME },
+  { "-", HO_ARRAY, 1, 1, HO_SAME }, { "&", HO_ARRAY, 1, 1, HO_SAME }, { "*", HO_ARRAY, 1, 1, HO_SAME },
+  { "difference", HO_ARRAY, 0, 127, HO_SAME }, { "intersection", HO_ARRAY, 0, 127, HO_SAME },
+  { "union", HO_ARRAY, 0, 127, HO_SAME }, { "slice!", HO_ARRAY, 2, 2, HO_SAME },
+  { "itself", HO_ARRAY | HO_HASH, 0, 0, HO_SAME },
 };
 /* Does call `v` of a builtin's method reach none that the program defines? */
 static int no_program_method(Compiler *c, int v) {
@@ -22406,12 +22416,17 @@ static int elem_hand_on(Compiler *c, int v) {
   if (!nm || r < 0) return HO_NONE;
   int blk = nt_ref(nt, v, "block") >= 0, what = HO_NONE;
   TyKind rt = infer_type(c, r);
-  int on = ty_is_array(rt) ? HO_ARRAY : ty_is_hash(rt) ? HO_HASH : 0;
+  /* (an empty literal has no kind yet: `[].concat(rows)`) */
+  NodeKind rk = nt_kind(nt, nt_paren_single(nt, r));
+  if (rt == TY_UNKNOWN) rt = rk == NK_ArrayNode ? BOP_ANY_ARRAY : rk == NK_HashNode ? BOP_ANY_HASH : rt;
+  int on = ty_is_array(rt) || rt == BOP_ANY_ARRAY ? HO_ARRAY : ty_is_hash(rt) || rt == BOP_ANY_HASH ? HO_HASH : 0;
   for (size_t i = 0; on && i < sizeof elem_hand_ons / sizeof elem_hand_ons[0] && !what; i++)
     if ((elem_hand_ons[i].on & on) && an >= elem_hand_ons[i].min && an <= elem_hand_ons[i].max &&
         !((elem_hand_ons[i].on & HO_BLOCK) && !blk) && !((elem_hand_ons[i].on & HO_PLAIN) && blk) &&
         sp_streq(elem_hand_ons[i].name, nm))
       what = elem_hand_ons[i].what;
+  /* (a call that answers its receiver: `a.each { }`, `rows.push(a)`) */
+  if (!what && on && bop_answers_recv(rt, nm, an, blk)) what = HO_SAME;
   /* (a method the program defines on the builtin's class answers what it answers) */
   return what && nm != buf && !no_program_method(c, v) ? HO_NONE : what;
 }
@@ -22428,7 +22443,7 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
     int si = sc ? (int)(sc - c->scopes) : -1;
     for (int w = sc ? comp_lvw_first_valued(c, si, nm) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
       int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
-      if (v >= 0 && nt_kind(nt, v) == NK_CallNode) ch |= widen_handed_on_level(c, v, elem, depth + 1, level);
+      if (v >= 0 && nt_kind(nt, v) != NK_LocalVariableReadNode) ch |= widen_handed_on_level(c, v, elem, depth + 1, level);
     }
     /* (`x, y = rows.partition { }`: an element of it) */
     for (int t = sc ? comp_lvw_first_sc(c, si, nm) : -1; t >= 0; t = comp_lvw_next_sc(c, t)) {
@@ -22441,7 +22456,13 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
     if (lv && lv->is_block_param) ch |= widen_iter_param_elems(c, sc, nm, elem, depth + 1, level);
     return ch;
   }
-  if (nt_kind(nt, r) != NK_CallNode) return 0;
+  if (nt_kind(nt, r) != NK_CallNode) {
+    /* (`rows.select! { } || rows`: each value it may be) */
+    int lv[16], n = value_leaves_ex(c, r, lv, 0, 16, VL_NIL);
+    for (int i = 0; i < n && n < 16; i++)
+      if (nt_kind(nt, lv[i]) == NK_CallNode && lv[i] != r) ch |= widen_handed_on_level(c, lv[i], elem, depth + 1, level);
+    return ch;
+  }
   char buf[64];
   int recv, what = elem_hand_on(c, r), an = 0;
   const int *av = nt_call_args(nt, r, NULL);
@@ -22450,10 +22471,21 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
     int in = level - (what == HO_NESTED);
     ch = widen_level_sources(c, recv, elem, depth + 1, in);
     /* (the other operands' too) */
-    if (sp_streq(nm, "merge") || sp_streq(nm, "+") || sp_streq(nm, "|") || sp_streq(nm, "zip"))
+    int hash = ty_is_hash(infer_type(c, recv)), shape = hash ? -1 : row_store_shape(nm);
+    if (sp_streq(nm, "merge") || sp_streq(nm, "+") || sp_streq(nm, "|") || sp_streq(nm, "zip") || sp_streq(nm, "union") ||
+        shape == ROWS_ELEMS || (hash && (sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "replace"))))
       for (int i = 0; i < an; i++) ch |= widen_level_sources(c, av[i], elem, depth + 1, in);
+    /* (the elements a store among them puts in: `[[1]].push(a)`) */
+    else if (shape == ROWS_ARGS || shape == ROWS_FROM1 || (shape == ROWS_FILL && nt_ref(nt, r, "block") < 0))
+      for (int i = shape == ROWS_FROM1; i < (shape == ROWS_FILL ? an > 0 : an); i++)
+        ch |= widen_level_arg(c, av[i], elem, depth + 1, in - 1);
     return ch;
   }
+  /* (what the block answers: `h.transform_values { |v| a }`) */
+  int each = sp_streq(nm, "flat_map") || sp_streq(nm, "collect_concat");
+  if (recv >= 0 && (each || sp_streq(nm, "filter_map") || sp_streq(nm, "transform_values") || sp_streq(nm, "transform_values!")) &&
+      (nm == buf || no_program_method(c, r)))
+    return widen_block_answers(c, r, elem, depth + 1, level - !each);
   /* (`[[k, a]].to_h`) */
   if (sp_streq(nm, "to_h") && recv >= 0 && nt_ref(nt, r, "block") < 0 && !an && no_program_method(c, r))
     return widen_level_sources(c, recv, elem, depth + 1, level + 1);

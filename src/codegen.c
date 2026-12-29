@@ -29211,7 +29211,7 @@ static int program_needs_class_machinery(Compiler *c) {
      introspection the scan below looks for (#8401) */
   /* ...and a class that mixes a module in: module-aware dispatch and
      Module#include? / < walk the chain with the module (sp_class_le_mod) */
-  if (c->ntoplevel_includes > 0) return 1;
+  if (c->ntoplevel_includes > 0 || main_extends_module(c, -1)) return 1;
   /* a method_defined? only the run time answers reads the table the bank
      writes (emit_refl_method_defined) */
   if (refl_md_dynamic_used(c)) return 1;
@@ -31953,22 +31953,30 @@ static void anc_replay_static_free(AncVec *st, int nc) {
 }
 
 static int *g_anc_dyn_ev_node, *g_anc_dyn_ev_tgt, g_anc_dyn_nev;
+/* the top level's extends, each noted where it runs (sp_main_ext_ran), for is_a? on main */
+static int *g_main_ext_node, g_main_ext_n;
 
 static void anc_dyn_reset(void) {
   free(g_anc_dyn_ev_node); g_anc_dyn_ev_node = NULL;
   free(g_anc_dyn_ev_tgt); g_anc_dyn_ev_tgt = NULL;
   g_anc_dyn_nev = 0;
+  free(g_main_ext_node); g_main_ext_node = NULL;
+  g_main_ext_n = 0;
 }
 
 void emit_anc_dyn_mark(int node, Buf *b, int indent) {
-  if (g_anc_dyn_nev <= 0 || node < 0) return;
+  if (node < 0) return;
+  for (int i = 0; i < g_main_ext_n; i++)
+    if (g_main_ext_node[i] == node) { emit_indent(b, indent); buf_printf(b, "sp_main_ext_ran[%d] = 1;\n", i); }
   for (int i = 0; i < g_anc_dyn_nev; i++)
     if (g_anc_dyn_ev_node[i] == node) { emit_indent(b, indent); buf_printf(b, "sp_anc_mark(%d);\n", i); }
 }
 
 int emit_anc_dyn_mark_expr(int node, Buf *b) {
-  if (g_anc_dyn_nev <= 0 || node < 0) return 0;
+  if (node < 0) return 0;
   int n = 0;
+  for (int i = 0; i < g_main_ext_n; i++)
+    if (g_main_ext_node[i] == node) { buf_printf(b, "sp_main_ext_ran[%d] = 1, ", i); n++; }
   for (int i = 0; i < g_anc_dyn_nev; i++)
     if (g_anc_dyn_ev_node[i] == node) { buf_printf(b, "sp_anc_mark(%d), ", i); n++; }
   return n;
@@ -32633,6 +32641,32 @@ static void emit_poly_is_a_ext(Compiler *c, Buf *b, char **isa_ext, size_t *isa_
   *isa_ext_at = b->len;
 }
 
+/* is_a? of main against a module the top level extends: main is a plain Object, whose class does not have it */
+static void emit_poly_is_a_main(Compiler *c, Buf *b) {
+  if (!g_main_ext_n) return;
+  buf_puts(b, "  if (obj.tag == SP_TAG_OBJ && obj.cls_id == SP_BUILTIN_OBJECT && obj.v.p == sp_main_self().v.p) {\n"
+              "    static const int mods[] = {");
+  int nmx = 0, n = 0;
+  const LrMixin *mx = elab_class_mixins(c, -1, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    int em = mx[i].kind == LR_EXTEND && mx[i].node >= 0 ? elab_mixin_module(c, &mx[i]) : -1;
+    if (em >= 0) buf_printf(b, "%s%d", n++ ? ", " : "", em);
+  }
+  buf_printf(b, "};\n    for (int i = 0; i < %d; i++)\n"
+                "      if (sp_main_ext_ran[i] && sp_class_le(((sp_Class){mods[i]}), klass)) return 1;\n  }\n", g_main_ext_n);
+}
+/* The top level's extends, in the order emit_poly_is_a_main lists their modules */
+static void collect_main_extends(Compiler *c, Buf *b) {
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins(c, -1, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    if (mx[i].kind != LR_EXTEND || mx[i].node < 0 || elab_mixin_module(c, &mx[i]) < 0) continue;
+    g_main_ext_node = sp_xrealloc(g_main_ext_node, sizeof(int) * (size_t)(g_main_ext_n + 1));
+    g_main_ext_node[g_main_ext_n++] = mx[i].node;
+  }
+  if (g_main_ext_n) buf_printf(b, "static unsigned char sp_main_ext_ran[%d];   /* the top level's extends that ran */\n", g_main_ext_n);
+}
+
 static void emit_class_ancestors_machinery(Compiler *c, Buf *b, char **isa_ext, size_t *isa_ext_at) {
   int n_raw = 0, any_guard = 0, any_ext_guard = 0;
   AncRawEv *raw_ev = anc_collect_raw_events(c, &n_raw, &any_guard, &any_ext_guard);
@@ -32734,6 +32768,7 @@ static void emit_class_ancestors_machinery(Compiler *c, Buf *b, char **isa_ext, 
       "      if (_ec.cls_id >= 0 && sp_class_le(_ec, klass)) return 1;\n"
       "    }\n");
   buf_puts(b, "    return sp_poly_kind_of_builtin(obj, sp_class_to_s(klass));\n  }\n");
+  emit_poly_is_a_main(c, b);
   emit_poly_is_a_ext(c, b, isa_ext, isa_ext_at);
   for (int k = 0; k < c->nclasses; k++)
     if (class_is_builtin_class_reopen(c, k) && !reopened_builtin_class_id(c, k))
@@ -32924,6 +32959,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
   anc_dyn_reset();
   if (!g_cgp.needs_class_machinery) return;
   emit_class_reopen_helpers(c, b);
+  collect_main_extends(c, b);
   emit_class_ancestors_machinery(c, b, isa_ext, isa_ext_at);
   int any = 0;
   for (int i = 0; i < c->nclasses; i++) {

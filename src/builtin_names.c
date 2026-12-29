@@ -3367,13 +3367,13 @@ int builtin_method_names(const char *cls, const char **out, int cap) {
   return n;
 }
 /* The counts a builtin class or module's own class method cls.name takes
-   (Math.sqrt, Integer.sqrt), blockless: 1 where the table proves a bounded
-   range */
-int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi) {
+   (Math.sqrt, Integer.sqrt), blockless or with a block (Dir.each_child's
+   are proved with one only): 1 where the table proves a bounded range */
+int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi) {
   const SpAritySpec *r = bi_cspec_core(cls, name);
   if (!r) return 0;
-  *lo = r->min; *hi = r->max;
-  return r->min >= 0 && r->max >= 0;
+  *lo = with_block ? r->blk_min : r->min; *hi = with_block ? r->blk_max : r->max;
+  return *lo >= 0 && *hi >= 0;
 }
 /* See builtin_names.h. (cls's own row where the probe called cls.name itself, else the row of the class on
    its singleton chain that has the method) */

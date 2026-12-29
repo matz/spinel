@@ -1,0 +1,15 @@
+8
+:early
+5
+wrong number of arguments (given 0, expected 1..3)
+"one\n"
+"one\n"
+[4, 4]
+[2, 2, 2, 2]
+"one\n"
+["/", 1]
+/etc
+true
+wrong number of arguments (given 2, expected 1)
+true
+3

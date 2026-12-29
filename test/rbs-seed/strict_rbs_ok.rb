@@ -71,3 +71,32 @@ p arms[1].classify(["a", "b"])
 
 # The same runtime container signatures must also apply in strict mode.
 require_relative "runtime_containers"
+
+class StrictOkSubStr < String; end
+class StrictOkSubArr < Array; end
+class StrictOkSubHash < Hash; end
+
+class StrictOkBoxed
+  # @rbs @s: String
+  # @rbs @a: Array[Integer]
+  # @rbs @h: Hash[Symbol, Integer]
+
+  #: (String, Array[Integer], Hash[Symbol, Integer]) -> void
+  def initialize(s, a, h)
+    @s = s
+    @a = a
+    @h = h
+  end
+
+  #: () -> String
+  def get_s = @s
+
+  #: () -> Array[Integer]
+  def get_a = @a
+
+  #: () -> Hash[Symbol, Integer]
+  def get_h = @h
+end
+
+bx = StrictOkBoxed.new(StrictOkSubStr.new("sub"), StrictOkSubArr.new([1, 2]), StrictOkSubHash.new)
+p [bx.get_s, bx.get_a.size, bx.get_h.size]

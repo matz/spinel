@@ -3929,7 +3929,7 @@ static int range_each_is_external(Compiler *c, int id) {
                  long to list is pulled only as far as they read) */
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
-              sp_streq(m, "lazy") ||
+              sp_streq(m, "lazy") || (sp_streq(m, "sum") && nt_ref(nt, n, "block") >= 0) ||
               /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
                  Enumerator an Array's blockless each answers does) */
               range_each_array_only(m))) return 1;
@@ -14930,7 +14930,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, ksend, argc, argv, &r)) return r; }
   { TyKind r; if (!ksend && infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_int(nt, id, "tf_wait", 0) == 2 &&
-      sp_streq(name, "transform_keys") && blk < 0)
+      (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!")))
     return TY_POLY;
   { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
       if (r != TY_BOOL && r != TY_POLY && ty_is_int_or_float(rt) && is_eq_or_ne(name) && argc == 1 &&

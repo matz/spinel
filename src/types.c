@@ -1231,6 +1231,181 @@ const TyTraits ty_traits_promote_rational = {
   "sp_promote_rat_box($e)", NULL, NULL, "(*(sp_Rational *)($e).v.p)", "(*(sp_Rational *)($e).v.p)",
   NULL, NULL, NULL, NULL, 0, 0, 1, 1, 3, 10, NULL, 0 };
 
+/* A reference-backed builtin (IO/Fiber/Thread/Queue/Mutex/ConditionVariable/
+   Enumerator/Exception/Proc/Method) is a genuinely nilable C pointer: an unset
+   ivar, a `return nil` method, or a cache miss yields NULL. It must box via
+   sp_box_nullable_obj so a NULL becomes SP_TAG_NIL rather than a "truthy"
+   SP_TAG_OBJ wrapping NULL v.p -- which passes `unless x`/`if x`, misreads as
+   non-nil (a wrong `nil?`), then segfaults on the first field/method read.
+   Value-type builtins (Range/Time/Complex/Rational, boxed as a by-value copy)
+   and non-pointer scalars are deliberately excluded -- they are never NULL. */
+const char *ty_nullable_builtin_id(TyKind t) {
+  /* a reference-backed builtin's box id is its ty_traits row's box_id:
+     IO, Fiber, Thread, Queue, Mutex, ConditionVariable,
+     Enumerator, Exception, Proc, Method, Dir, Addrinfo, Socket::Option,
+     OpenStruct, MatchData, Regexp (#3950), Proc#curry, Random and ARGF.
+     Process::Tms is a VALUE type boxed by heap copy (sp_box_tms), never as
+     a nullable pointer (#3132). */
+  const TyTraits *tr = ty_traits_of(t);
+  return tr ? tr->box_id : NULL;
+}
+
+/* The types whose C value is a pointer with NULL for nil: an ivar no
+   constructor assigns, a `return nil` method, a miss. A method nil answers
+   differently (class, to_s, == nil) has to test for it. */
+int ty_null_is_nil(TyKind t) {
+  /* a builtin kind's ty_traits row says; an object array is a
+     pointer array, NULL for nil */
+  const TyTraits *tr = ty_traits_of(t);
+  return tr ? tr->null_is_nil : ty_is_obj_array(t);
+}
+
+/* emit_boxed's box functions: a value boxed as it is (ty_box_fn), and one
+   whose slot can hold its nil (ty_box_nil_fn). NULL: no function box. */
+const char *ty_box_fn(TyKind t) {
+  const TyTraits *tr = ty_traits_of(t);   /* the box column */
+  return tr ? tr->box : NULL;
+}
+const char *ty_box_nil_fn(TyKind t) {
+  const TyTraits *tr = ty_traits_of(t);   /* the box_nil column */
+  return tr ? tr->box_nil : NULL;
+}
+
+/* emit_poly_rhs_coerced's conversion of a boxed value into a scalar or a
+   String slot (a String slot takes sp_poly_arg_str instead where the
+   program defines a #to_str); NULL for any other slot */
+const char *poly_rhs_unbox_fn(TyKind slot) {
+  const TyTraits *tr = ty_traits_of(slot);   /* the unbox_rhs column */
+  return tr ? tr->unbox_rhs : NULL;
+}
+
+/* emit_typed_sink_text's conversion of a boxed value into a typed element */
+const char *poly_sink_unbox_fn(TyKind slot) {
+  const TyTraits *tr = ty_traits_of(slot);   /* the unbox_sink column */
+  return tr ? tr->unbox_sink : NULL;
+}
+
+/* The unresolved-call token's conversion into a typed slot (a printf
+   format of the token's text), or NULL for emit_unbox_text's */
+const char *token_unbox_fmt(TyKind target) {
+  const TyTraits *tr = ty_traits_of(target);   /* the unbox_token column */
+  return tr ? tr->unbox_token : NULL;
+}
+
+const char *c_type_name(TyKind t) {
+  /* a builtin kind's C type is its ty_traits row's; an object
+     array is the pointer array, a user object has none here */
+  if (ty_is_obj_array(t)) return "sp_PtrArray *";
+  const TyTraits *tr = ty_traits_of(t);
+  return tr ? tr->ctype : NULL;
+}
+
+const char *default_value(TyKind t) {
+  /* a builtin kind's zero is its ty_traits row's; a Hash, a user
+     object and an object array are pointers, NULL */
+  const TyTraits *tr = ty_traits_of(t);
+  if (tr) return tr->zero;
+  return (ty_is_hash(t) || ty_is_object(t) || ty_is_obj_array(t)) ? "NULL" : "0";
+}
+
+/* The dead value closing a `({ ...; sp_raise_cls(...); V; })` arm. The raise
+   never returns, so V only has to type-check in the slot: an UNKNOWN result
+   flows as poly (default_value's "0" would not assign to sp_RbVal), and a
+   Range wants its brace form. */
+const char *raise_tail_value(TyKind t) {
+  /* a builtin kind's ty_traits row's zero_tail: its zero, and a
+     boxed nil for an untyped value; a user object's zero otherwise */
+  const TyTraits *tr = ty_traits_of(t);
+  return tr ? tr->zero_tail : default_value(t);
+}
+
+/* The C representation of Ruby `nil` for a concretely-typed slot (vs
+   default_value's zero-value): a fresh block-local starts nil, and several
+   types have a nil of their own (NULL string, the oint's flag for a number,
+   (sp_sym)-1). Types with none fall back to the zero value. */
+const char *nil_value(TyKind t) {
+  /* a builtin kind's nil is its ty_traits row's: a String, an
+     Integer, a Float and a boxed value have one; any other kind, none */
+  const TyTraits *tr = ty_traits_of(t);
+  return tr ? tr->nil : NULL;
+}
+
+/* Heap-managed types need a GC root for their local slot. */
+int needs_root(TyKind t) {
+  /* a builtin kind's slot is a GC root when its ty_traits row says so;
+     a user object and an object array always are */
+  const TyTraits *tr = ty_traits_of(t);
+  return tr ? tr->needs_root : (ty_is_object(t) || ty_is_obj_array(t));
+}
+
+const char *hash_box_cls(TyKind t) {
+  /* a Hash variant's boxed class id is its ty_traits row's */
+  const TyTraits *tr = ty_traits_of(t);
+  return tr ? tr->hash_id : NULL;
+}
+
+int oint_kind(TyKind t) { return ty_is_int_or_float(t); }
+
+/* Proc args + return ride the sp_int slot of sp_proc_call. A value that fits
+   an sp_int directly (int/bool/symbol/nil) needs no conversion; a heap pointer
+   (string/array/hash/object) is laundered through (sp_int)(uintptr_t). Other
+   shapes (float, poly, range, time) don't fit the slot and defer. */
+int proc_slot_is_direct(TyKind t) { return t == TY_INT || t == TY_BOOL || t == TY_SYMBOL || t == TY_NIL || t == TY_UNKNOWN; }
+
+/* Every kind whose C representation is a bare `T *`. The runtime handles
+   were missing, so a Mutex (or an IO, a Thread, a Queue, ...) yielded to a
+   block through the proc ABI went into the sp_int slot uncast and came
+   back out as a pointer without a cast either -- the generated C did not
+   compile (#3383). Kept in step with c_type_name; sp_RbVal (poly) and
+   sp_Class are structs, not pointers, and stay out. */
+int proc_slot_is_ptr(TyKind t) {
+  switch (t) {
+    case TY_STRING: case TY_BIGINT: case TY_MATCHDATA:
+    case TY_EXCEPTION: case TY_CURRY: case TY_FIBER: case TY_THREAD:
+    case TY_QUEUE: case TY_MUTEX: case TY_CONDVAR: case TY_RANDOM:
+    case TY_DIR: case TY_ADDRINFO: case TY_SOCKOPT: case TY_OPENSTRUCT:
+    case TY_METHOD: case TY_IO: case TY_ARGF: case TY_ENUMERATOR:
+    case TY_REGEX: case TY_TIME:   /* a Time is a heap reference */
+    case TY_TIME_RANGE: case TY_OBJ_RANGE:
+      return 1;
+    default: break;
+  }
+  /* A narrowed object array (sp_PtrArray of unboxed sp_X*) is as much a heap
+     pointer as any other array; leaving it out refused a stored block that
+     captured an array holding instances of exactly one user class, while the
+     same array holding two classes -- which never narrows -- compiled (#3908). */
+  return ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || ty_is_object(t);
+}
+
+/* Types that ride a cell of their own C struct instead of laundering through
+   the sp_int slot: a small by-value struct. Float and poly keep hand-written
+   arms (their reset values and their scans differ); these share one shape, so
+   they share one arm rather than a fourth copy in each of the three cell
+   prologues. #3995 gave a captured class its cell but stopped at TY_CLASS,
+   leaving Range / Rational / Complex on the "non-integer capture" reject, and
+   that fix stopped short of Time, Process::Tms and a String range, so
+   `t = Time.at(0); proc { t.to_i }` was still refused. Every by-value builtin
+   (ty_is_struct_valued) is here. */
+const char *cell_value_struct(TyKind t) {
+  switch (t) {
+    case TY_CLASS:       return "sp_Class";
+    case TY_RANGE:       return "sp_Range";
+    case TY_FLOAT_RANGE: return "sp_FloatRange";
+    case TY_STR_RANGE:   return "sp_StrRange";
+    case TY_TMS:         return "sp_Tms";
+    case TY_RATIONAL:    return "sp_Rational";
+    case TY_COMPLEX:     return "sp_Complex";
+    default: break;
+  }
+  return NULL;
+}
+
+int str_in(const char *s, const char *const *set) {
+  if (!s) return 0;
+  for (int i = 0; set[i]; i++) if (sp_streq(s, set[i])) return 1;
+  return 0;
+}
+
 /* A builtin value's type, which lays out no instance variables: a String,
    a number, true, false, nil, a Symbol, a Range (of any endpoints), a Random,
    an Array or a Hash. */

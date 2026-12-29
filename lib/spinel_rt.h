@@ -8568,7 +8568,7 @@ int sp_fmt_binary(const char *spec, size_t sl, char conv, long long val,
 int sp_fmt_binary_big(const char *spec, size_t sl, char conv, const char *mag,
                       char *out, size_t osz);
 
-sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, char *own);  /* defined after the hash structs */
+sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose);  /* defined after the hash structs */
 /* Splat arguments into the print builtins: puts(*a) / print(*a) / p(*a)
    expand each element of the (any-kind) array as its own argument. puts
    recurses into array elements, as CRuby does. */
@@ -8926,6 +8926,21 @@ sp_FloatArray *sp_FloatArray_nil_lit_ck(sp_FloatArray *a, int want_max);
 sp_int sp_nmin_cmp(sp_RbVal a, sp_RbVal b, int rev);
 sp_RbVal sp_nmin_filter(sp_PolyArray *buf, sp_int n, int rev);
 sp_PolyArray *sp_PolyArray_nmin(sp_PolyArray *a, sp_int n, int rev);
+/* min(n) { } and max(n) { }: the same selection by a comparison the caller runs. sp_nmin_next names the next two
+   elements of the array to compare, and the caller leaves the block's answer in c; when it answers FALSE, ix holds
+   the cur elements kept, in order. The array of max's is read from its end (the receiver reversed), its elements
+   kept least first. */
+typedef struct {
+  sp_int c, cur;                                    /* the last answer; the elements kept */
+  sp_int len, n;                                    /* the array's length; the count (0: none given, one element by one scan) */
+  int rev, at, limited, sp;
+  sp_int w, limit, left, right, store, npiv, i;     /* the walk, and the cut's quickselect */
+  sp_int a, ae, b, be, k;                           /* the merge */
+  struct { sp_int lo, n; int done; } st[64];
+  sp_int ix[];                                      /* the elements by their positions, then the merge's buffer */
+} sp_nmin_walk;
+sp_nmin_walk *sp_nmin_walk_new(sp_int len, sp_RbVal count, int rev);
+sp_bool sp_nmin_next(sp_nmin_walk *s, sp_int *a, sp_int *b);
 /* Object-array (sp_PtrArray of one user class, TY_OBJ_ARRAY) comparison
    family: box the elements with the statically-known cls_id (tag assembly,
    no allocation) and reuse the PolyArray comparator machinery -- the user
@@ -9611,7 +9626,7 @@ sp_bool sp_fmt_hash_lookup(sp_RbVal h, sp_sym name, sp_RbVal *value);
    the raise would otherwise leak it (a plain malloc, not a GC string).
    `nclose` spells the message the way the directive was written -- CRuby says
    `key<a>` for %<a> and `key{a}` for %{a}. */
-sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose, char *own);
+sp_RbVal sp_fmt_named_ref(sp_PolyArray *a, const char *nm, char nclose);
 static SP_O0_INLINE sp_int sp_PolyPolyHash_length(sp_PolyPolyHash*h){return h->len;}
 void sp_PolyPolyHash_clear(sp_PolyPolyHash*h);
 /* `#clear` on a poly value (a mixed Array/Hash collection element reached via
@@ -9820,6 +9835,8 @@ static SP_O0_INLINE sp_bool sp_poly_range_endless(sp_RbVal v) {
   return sp_poly_range_walks(v) && ((sp_Range *)v.v.p)->noend;
 }
 sp_RbVal sp_poly_range_walker(sp_RbVal v);
+/* What sum and zip walk by index: an Array or an endless Integer Range as it is, else its members as an Array */
+sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
 /* The walker of a generator or endless Enumerator; nil for anything else
    (the boxed select's walk, whose other receivers it renders as an Array) */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {
@@ -9909,6 +9926,13 @@ static inline sp_RbVal sp_poly_each_elem(sp_RbVal a, sp_int i) {
     if (a.cls_id == SP_BUILTIN_FLT_ARRAY) return sp_FloatArray_box_elem((sp_FloatArray *)a.v.p, i);
   }
   return sp_poly_each_elem_slow(a, i);
+}
+/* The length and the elements of what sp_poly_index_walk answers */
+static inline sp_int sp_poly_index_len(sp_RbVal v) {
+  return SP_UNLIKELY(v.cls_id == SP_BUILTIN_RANGE) ? INTPTR_MAX : sp_poly_arr_len(v);
+}
+static inline sp_RbVal sp_poly_index_elem(sp_RbVal v, sp_int i) {
+  return SP_UNLIKELY(v.cls_id == SP_BUILTIN_RANGE) ? sp_poly_each_elem_slow(v, i) : sp_poly_arr_get(v, i);
 }
 /* Array#zip with no arguments: each element alone in a one-element array
    ([1, 2].zip -> [[1], [2]]), the degenerate case of zipping nothing (#3612). */
@@ -13997,6 +14021,7 @@ static SP_O0_INLINE sp_PolyArray *sp_poly_to_a_arr(sp_RbVal v) { return sp_poly_
    Array) but none of the Enumerable methods, so it is m's NoMethodError, as
    anything else that is no collection is */
 sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok);
+sp_PolyArray *sp_queue_init_items(sp_RbVal v);
 /* A boxed receiver of the Enumerable method `m` that answers an Enumerator
    (each_entry, reverse_each, ...): a value that is no collection is m's
    NoMethodError when the call is made, where the Enumerator walked it as
@@ -15366,6 +15391,18 @@ static SP_INLINE SP_UNUSED void sp_rbs_need_box(sp_RbVal v, int kind) {
   if (kind == 3 ? sp_rbval_is_string(v) : (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) return;
   sp_rbs_box_fail(v, kind);
 }
+static SP_INLINE SP_UNUSED sp_RbVal sp_rbs_need_box_val(sp_RbVal v, int kind) {
+  if (v.tag == SP_TAG_NIL) return v;
+  if (kind == 3) {
+    if (sp_rbval_is_string(v)) return v;
+    v = sp_rbs_str_arg(v);
+    if (sp_rbval_is_string(v)) return v;
+    sp_rbs_box_fail(v, kind);
+  }
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
+  sp_rbs_box_fail(v, kind);
+  return v;
+}
 #ifdef SP_RBS_CHECK
 static SP_O0_INLINE sp_RbVal sp_rbs_check(sp_RbVal v, int want, const char *slot, const char *wantname) {
   /* (a box of a String changed in place holds its handle, sp_String *, and
@@ -16030,6 +16067,7 @@ sp_RbVal sp_poly_delete_at(sp_RbVal v, sp_int i);
    unit that asks. */
 sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal));
 sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk);
+sp_RbVal sp_poly_transform_keys_bang_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk);
 
 static SP_O0_INLINE sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
   if (op == SP_PENUM_MIN && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OBJ_RANGE && recv.v.p &&

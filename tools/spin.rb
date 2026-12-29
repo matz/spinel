@@ -523,7 +523,7 @@ def index_select(gdoc, cons)
   sel_r = ""
   i = 0
   while i < n
-    t = "release." + i.to_s
+    t = gdoc.array_table("release", i)
     v = gdoc.get(t, "version")
     r = gdoc.get(t, "ref")
     if v != "" && r != "" && satisfies_each(v, cons)
@@ -542,7 +542,7 @@ def release_ref(gdoc, ver)
   n = gdoc.array_len("release")
   i = 0
   while i < n
-    t = "release." + i.to_s
+    t = gdoc.array_table("release", i)
     v = gdoc.get(t, "version")
     return gdoc.get(t, "ref") if v != "" && vcmp(v, ver) == 0
     i += 1
@@ -633,7 +633,7 @@ def native_excludes(dir)
   out = ""
   i = 0
   while i < toml.array_len("build")
-    wd = toml.get("build." + i.to_s, "workdir")
+    wd = toml.get(toml.array_table("build", i), "workdir")
     if wd != ""
       out += "\n" unless out == ""
       out += File.expand_path(wd, dir)
@@ -1145,7 +1145,7 @@ def native_build_libs_for(name, dir, version, consumer_feats, output_dirs = nil)
   keysrc = "cc=" + File.basename(native_cc) + "\nfeatures=" + enabled
   i = 0
   while i < n
-    t = "build." + i.to_s
+    t = toml.array_table("build", i)
     wd = toml.get(t, "workdir")
     spin_die("[[build]] entry #{i} of #{name}: workdir is required") if wd == ""
     wdir = File.join(dir, wd)
@@ -1171,7 +1171,7 @@ def native_build_libs_for(name, dir, version, consumer_feats, output_dirs = nil)
 
   i = 0
   while i < n
-    t = "build." + i.to_s
+    t = toml.array_table("build", i)
     gates = toml.get_array(t, "features")
     skip = false
     gates.split("\n").each { |g| skip = true unless enabled.split("\n").include?(g) }
@@ -1261,7 +1261,7 @@ def native_build_libs_for(name, dir, version, consumer_feats, output_dirs = nil)
   gated_off = ""
   i = 0
   while i < n
-    t = "build." + i.to_s
+    t = toml.array_table("build", i)
     gates = toml.get_array(t, "features")
     skip = false
     gates.split("\n").each { |g| skip = true unless enabled.split("\n").include?(g) }
@@ -1952,7 +1952,7 @@ class DepResolver
     latest_detail = ""
     pi = 0
     while pi < gdoc.array_len("probe")
-      t2 = "probe." + pi.to_s
+      t2 = gdoc.array_table("probe", pi)
       if gdoc.get(t2, "version") == ver
         r2 = gdoc.get(t2, "result")
         latest = r2
@@ -1972,22 +1972,19 @@ end
 
 # --- manifest ----------------------------------------------------------------
 
-# True for "build.<i>", the table of a [[build]] entry
-def build_entry_table?(table)
-  table.start_with?("build.") && table[6..-1].to_i.to_s == table[6..-1]
-end
-
 # The keys spin and its tools (tools/cext-build.rb, tools/gen_package_facts.rb)
 # read in a spin.toml table, newline-packed: "*" for [dependencies], whose
 # keys are package names, and "" for a table read for none
-def manifest_keys_read(table)
+def manifest_keys_read(toml, table)
+  ab = toml.array_base(table)
+  return "workdir\ncommand\nartifacts\nfeatures\nexclude\npatches" if ab == "build"
+  return "" if ab != ""
   return "*" if table == "dependencies"
   return "name\nversion\nsources\nexclude\nallocator\nboot\nrides" if table == "package"
   return "default" if table == "features"
   return "libs\npkg_config" if table == "native"
   return "module\nentries" if table == "ext"
   return "init\nsources\ncflags\nlibs\ninit_imports\nrequire" if table.start_with?("cext.")
-  return "workdir\ncommand\nartifacts\nfeatures\nexclude\npatches" if build_entry_table?(table)
   ""
 end
 
@@ -1995,10 +1992,11 @@ end
 # these tables, such as `[build] spinel-flags`
 def warn_unread_manifest_keys(toml)
   toml.table_names.each do |table|
-    known = manifest_keys_read(table)
+    known = manifest_keys_read(toml, table)
     next if known == "*"
     names = known.split("\n")
-    shown = build_entry_table?(table) ? "[[build]] " : (table == "" ? "" : "[#{table}] ")
+    ab = toml.array_base(table)
+    shown = ab != "" ? "[[#{ab}]] " : (table == "" ? "" : "[#{table}] ")
     toml.table_keys(table).each do |key|
       $stderr.puts "spin: spin.toml: #{shown}#{key} is ignored (spin reads no such setting)" unless names.include?(key)
     end
@@ -3628,7 +3626,7 @@ def cmd_search(term)
     best = ""
     i = 0
     while i < gdoc.array_len("release")
-      v = gdoc.get("release." + i.to_s, "version")
+      v = gdoc.get(gdoc.array_table("release", i), "version")
       best = v if best == "" || vcmp(v, best) > 0
       i += 1
     end
@@ -3759,7 +3757,7 @@ def cmd_publish(root, repo_override, ref_override, direct)
       # constraint, while a string compare lets both into the index. The
       # duplicate then also splits the native object cache, whose directory
       # name is the version as written.
-      ev = gdoc.get("release." + i.to_s, "version")
+      ev = gdoc.get(gdoc.array_table("release", i), "version")
       spin_die("publish: " + name + " " + version + " is already in the index" +
                (ev == version ? "" : " (as \"" + ev + "\", which is the same version)")) if vcmp(ev, version) == 0
       i += 1

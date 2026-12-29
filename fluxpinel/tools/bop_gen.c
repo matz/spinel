@@ -41,9 +41,6 @@ int is_builtin_class_name(const char *n) { (void)n; abort(); }
 int is_builtin_module_name(const char *n) { (void)n; abort(); }
 int is_builtin_exception_name(const char *n) { (void)n; abort(); }
 int builtin_class_parent_id(int id) { (void)id; abort(); }
-/* fresh_array_builtin_name asks str_in (src/analyze_util.c), a lookup of a
-   name in a NULL-ended list; the generator does not call it either */
-int str_in(const char *s, const char *const *set) { (void)s; (void)set; abort(); }
 /* builtin_method_answers asks sp_feature_required (src/compiler.h) which
    libraries the program requires; the generator does not call it either */
 int sp_feature_required(const char *name) { (void)name; abort(); }

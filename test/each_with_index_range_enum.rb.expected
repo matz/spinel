@@ -1,0 +1,24 @@
+#<Enumerator: 1..300000000:each_with_index>
+300000000
+[[1, 0], [2, 1]]
+[1, 0]
+[2, 1]
+#<Enumerator: 1...300000000:each_with_index>
+299999999
+[[1, 0], [2, 1]]
+[1, 0]
+[2, 1]
+#<Enumerator: 1..3:each_with_index>
+3
+[[1, 0], [2, 1]]
+[1, 0]
+[2, 1]
+#<Enumerator: [3, 4]:each_with_index>
+2
+[[3, 0], [4, 1]]
+[3, 0]
+[4, 1]
+#<Enumerator: 1.0..2.0:each_with_index>
+TypeError: can't iterate from Float
+#<Enumerator: [3, 4]:each_with_index>
+[[3, 0], [4, 1]]

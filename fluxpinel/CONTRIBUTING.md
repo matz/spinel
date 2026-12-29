@@ -19,6 +19,8 @@ file of its subject:
 
 - [boundary.md](docs/guidelines/boundary.md): the boundary between
   compiled code and the interpreter.
+- [builtins.md](docs/guidelines/builtins.md): the builtin methods of the
+  interpreter.
 - [gems.md](docs/guidelines/gems.md): how Fluxpinel finds gems.
 - [libraries.md](docs/guidelines/libraries.md): where a library lives.
 - [runtime.md](docs/guidelines/runtime.md): C code that uses the runtime

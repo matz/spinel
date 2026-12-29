@@ -3929,7 +3929,7 @@ static int range_each_is_external(Compiler *c, int id) {
                  long to list is pulled only as far as they read) */
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
-              sp_streq(m, "lazy") ||
+              sp_streq(m, "lazy") || (sp_streq(m, "sum") && nt_ref(nt, n, "block") >= 0) ||
               /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
                  Enumerator an Array's blockless each answers does) */
               range_each_array_only(m))) return 1;
@@ -4300,6 +4300,14 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
     if (ci < 0 || !class_method_list_listable(c, ci, name)) return 0;
   }
   return !priv || (ci >= 0 && !comp_class_is_module(c, &c->classes[ci]));
+}
+
+/* See analyze.h. */
+int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, const int *argv) {
+  return name && sp_streq(name, "singleton_methods") && recv >= 0 && argc <= 1 &&
+         nt_kind(c->nt, recv) == NK_ConstantReadNode && nt_int(c->nt, recv, "class_test", 0) &&
+         const_node_class_index(c, recv) >= 0 && !an_class_method_list_foldable(c, name, recv, argc, argv) &&
+         comp_name_responder(c, const_node_class_index(c, recv), name, CT_CMETHOD) < 0;
 }
 
 /* Does the program build Method objects (`method(:x)` / `instance_method(:x)`)?
@@ -5183,7 +5191,7 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   int y = yield_recv_chain_root(c, call);
   if (y < 0 || y == call) return 0;
   Scope *ys = comp_scope_of(c, y);
-  if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
+  if (!ys || scope_yields_by_proc(ys)) return 0;
   int ymi = (int)(ys - c->scopes);
   int few[32], *tails = few, any = 0, every = 1;
   YieldAsk ask;
@@ -7405,6 +7413,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   }
   return 0;
 }
+/* May `~recv` on a boxed recv answer what is no Integer: a Regexp's match, a native class's own ~, or one of the
+   program's? */
+static int tilde_may_answer_other(Compiler *c, int recv) {
+  return cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, "~") || an_user_defines_method(c, "~");
+}
 
 /* Operators, comparisons, and `include?` when either receiver or first operand is TY_POLY. */
 static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv, int argc, TyKind rt, TyKind *out) {
@@ -7424,9 +7437,9 @@ static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv,
      happens to define one (e.g. `-@cents` with @cents widened to poly must
      not infer the enclosing Money type). */
   if (argc == 0 && is_unary_sign(name)) { *out = TY_POLY; return 1; }
-  /* (a native class's own `~`, IO::Buffer's, answers its object) */
+  /* (a native class's own `~`, IO::Buffer's, answers its object, as one of the program's does) */
   if (argc == 0 && sp_streq(name, "~")) {
-    *out = (rt == TY_POLY && (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, name)))
+    *out = (rt == TY_POLY && tilde_may_answer_other(c, recv))
            ? TY_POLY : TY_INT;
     return 1;
   }
@@ -8523,6 +8536,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
     if (bcore == CORE_DIR && is_dir_blockless_iter(name) && !has_blk &&
         (an_builtin_only || cplan_const_user(c, id, recv, 1).mi < 0))
       { *out = TY_ENUMERATOR; return 1; }
+    if (bcore == CORE_MARSHAL && nt_int(nt, id, "dump_limit", 0)) { *out = TY_STRING; return 1; }
     if (bcore >= 0) {
 #define CM0(cc, nm, ty)   { cc, nm, 0, APR_AC_ANY, 0, ty }
 #define CMF(nm, ty)       { CORE_FILE, nm, 0, APR_AC_ANY, ACM_FILE_TEST, ty }
@@ -10254,7 +10268,10 @@ static int infer_class_recv_call(Compiler *c, int id, const NodeTable *nt, const
   if (sp_streq(name, "class_variable_get") || sp_streq(name, "class_variable_set") ||
       is_cvar_remove_name(name)) { *out = TY_POLY; return 1; }
   if (argc <= 1 && is_instance_method_list(name)) { *out = TY_POLY; return 1; }
-  if (an_class_method_list_foldable(c, name, recv, argc, argv)) { *out = TY_POLY; return 1; }
+  if (an_class_method_list_foldable(c, name, recv, argc, argv) || an_class_arm_unlisted(c, name, recv, argc, argv)) {
+    *out = TY_POLY;
+    return 1;
+  }
   if (infer_class_value_cmethod_call(c, id, nt, name, recv, argc, argv, out)) return 1;
   if (argc == 1 && is_ivar_access(name) && !is_ivar_set_name(name)) {
     int ci = class_recv_static_ci(c, recv);
@@ -11566,9 +11583,9 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
     if (rt == TY_STRING) { *out = TY_STRING; return 1; }  /* +str = mutable copy; -str = frozen self */
     { *out = ty_is_numeric(rt) ? rt : rt == TY_POLY ? TY_POLY : TY_UNKNOWN; return 1; }
   }
-  /* unary ~: ~int -> int; ~poly -> poly when receiver may hold Regexp (Regexp#~ -> int|nil) */
+  /* unary ~: ~int -> int; ~poly -> poly when receiver may hold Regexp (Regexp#~ -> int|nil) or a class has its own */
   if (sp_streq(name, "~") && recv >= 0 && argc == 0 && (rt == TY_INT || rt == TY_POLY))
-    { *out = (rt == TY_POLY && (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, name))) ? TY_POLY : TY_INT; return 1; }
+    { *out = (rt == TY_POLY && tilde_may_answer_other(c, recv)) ? TY_POLY : TY_INT; return 1; }
   if (sp_streq(name, "!")) { *out = TY_BOOL; return 1; }
   if (sp_streq(name, "respond_to?") && recv >= 0) { *out = TY_BOOL; return 1; }
   if ((sp_streq(name, "method_defined?") || sp_streq(name, "const_defined?") ||
@@ -13631,7 +13648,7 @@ int an_push_lifts_boxed(Compiler *c, int id) {
   int r = nt_paren_single(c->nt, recv);
   if (nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "receiver") < 0 || nt_safe_nav(nt, r)) return 0;
   const char *rn = nt_str(nt, r, "name");
-  if (!fresh_array_builtin_name(rn) || infer_type(c, recv) != TY_POLY) return 0;
+  if (!fresh_array_builtin_name(rn) || cplan_held_type(c, recv) != TY_POLY) return 0;
   /* (an Array subclass's `dup` is an instance of that class, boxed as its builtin) */
   if (c->has_arysub) return 0;
   /* a program's own Array#push (or <<) answers what it answers */
@@ -13691,7 +13708,8 @@ int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int a
       cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
   int nk = 0;
   const int *ks = poly_recv_classes(c, id, &nk);
-  int n = ks ? nk : c->nclasses, any = 0;
+  /* (a singleton list is empty for every builtin value, so one is made whatever classes the receiver can hold) */
+  int n = ks ? nk : c->nclasses, any = sp_streq(name, "singleton_methods");
   for (int i = 0; i < n; i++) {
     int k = ks ? ks[i] : i;
     if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) continue;
@@ -14766,9 +14784,9 @@ static TyKind infer_call_inner(Compiler *c, int id) {
       an_record_poly_builtin(c, id, name);
       return TY_POLY;
     }
-    int odk = ostruct_boxed_delete_call(c, id);
+    int odk = ostruct_boxed_delete_call(c, id, infer_type(c, recv));
     if (odk) return odk == 1 ? TY_POLY : TY_BOOL;
-    if (ostruct_boxed_member_write(c, id)) return TY_POLY;
+    if (ostruct_boxed_member_write(c, id, infer_type(c, recv))) return TY_POLY;
   }
   { TyKind r; if (infer_poly_raw_scalar_call(c, id, recv, blk, name, argc, &r)) return r; }
   { TyKind bt; if (an_bare_type(c, id, name, &bt)) return bt; }

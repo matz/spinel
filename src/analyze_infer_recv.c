@@ -1672,12 +1672,13 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
   TyKind rt = infer_type(c, recv), k = TY_UNKNOWN;
   if (!comp_arysub_call(c, id, rt, &k)) return infer_arysub_arg_call(c, id, rt, out);
   int hash = comp_arysub_emb(c, ty_object_class(rt));
+  int an_call = 0; nt_call_args(c->nt, id, &an_call);
   /* a Hash method answering a copy of its receiver answers one of its class */
   int self = comp_arysub_self_result(c, id, hash) ||
              (hash == 1 && (comp_arysub_answer(c, id, hash) & BOPF_COPY_CLASS)) ||
              /* String#+@, #-@ and #dedup, where no method of the program takes the
                 name: the receiver or a copy of its class */
-             (hash == 2 && (comp_arysub_answer(c, id, hash) & BOPF_SELF_CLASS) && cplan_user(c, id).mi < 0) ||
+             (hash == 2 && an_call == 0 && (comp_arysub_answer(c, id, hash) & BOPF_SELF_CLASS) && cplan_user(c, id).mi < 0) ||
              /* String#encode answers a new instance of the receiver's class */
              (hash == 2 && sp_streq(nt_str(c->nt, id, "name"), "encode") && cplan_user(c, id).mi < 0 &&
               comp_strsub_encode_builtin(c)) ||
@@ -2078,7 +2079,7 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
    plain argument and no block, when no class of the program answers
    delete_field: the member leaves when the value is an OpenStruct, and any
    other value raises NoMethodError (emit_call_openstruct_arms). */
-int ostruct_boxed_delete_call(Compiler *c, int id) {
+int ostruct_boxed_delete_call(Compiler *c, int id, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
   const char *name = nt_str(nt, id, "name");
@@ -2088,15 +2089,15 @@ int ostruct_boxed_delete_call(Compiler *c, int id) {
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
-  if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, "delete_field")) return 0;
+  if (rt != TY_POLY || an_user_defines_or_reads(c, "delete_field")) return 0;
   return cls_fact_may_ostruct(c, recv) ? k : 0;
 }
 
 /* See compiler.h. A member writer `o.k = v` on a boxed value an OpenStruct
-   can reach, when no class of the program answers the writer: the member
-   takes the value when the value is an OpenStruct, and any other value
-   raises NoMethodError (emit_call_openstruct_arms). */
-int ostruct_boxed_member_write(Compiler *c, int id) {
+   can reach, when no class of the program answers the writer, by a def or an
+   attr_writer: the member takes the value when the value is an OpenStruct, and
+   any other value raises NoMethodError (emit_call_openstruct_arms). */
+int ostruct_boxed_member_write(Compiler *c, int id, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
   const char *name = nt_str(nt, id, "name");
@@ -2106,7 +2107,7 @@ int ostruct_boxed_member_write(Compiler *c, int id) {
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
-  if (infer_type(c, recv) != TY_POLY || an_user_defines_or_reads(c, name)) return 0;
+  if (rt != TY_POLY || an_user_defines_or_reads(c, name) || comp_name_writer_any(c, setter_base(name))) return 0;
   return cls_fact_may_ostruct(c, recv);
 }
 
@@ -2207,7 +2208,8 @@ static int infer_poly_merge_or_to_json(PolyCallCtx *p, TyKind *out) {
       (!ty_is_object(rt) ||
        (ty_object_class(rt) >= 0 &&
         call_target(c, p->id, ty_object_class(rt), "to_json", CT_METHODS, NULL) < 0))) {
-    *out = TY_STRING;
+    *out = (rt == TY_POLY && !an_builtin_only_p() && an_user_ret_disagrees(c, p->id, "to_json", TY_STRING))
+             ? TY_POLY : TY_STRING;
     return 1;
   }
   return 0;

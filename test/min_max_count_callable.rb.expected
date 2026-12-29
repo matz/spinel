@@ -1,0 +1,29 @@
+[3, 2]
+[1, 2]
+[4, 3]
+[[:a, 3]]
+["b", "cc"]
+[3, 2]
+[1, 2]
+[3, 2]
+[1, 2]
+[3, 2]
+[3, 2]
+receiver
+count
+block
+[3, 2]
+nil
+[]
+3
+"negative size (-1)"
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of Integer into Proc
+TypeError: no implicit conversion of String into Proc
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+[3]
+[3, 1, 2]

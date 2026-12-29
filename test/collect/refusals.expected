@@ -2194,6 +2194,14 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_define_method_super_run_late.rb:5: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_define_method_super_run_late.rb [promote] rc=1
 spinel: test/reject/class_macro_define_method_super_run_late.rb:5: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/class_macro_nul_keyword.rb [default] rc=1
+spinel: test/reject/class_macro_nul_keyword.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_nul_keyword.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_nul_keyword.rb [promote] rc=1
+spinel: test/reject/class_macro_nul_keyword.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_nul_keyword.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [default] rc=1
 spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -3944,6 +3952,36 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/include_module_from_expression.rb [promote] rc=1
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/include_module_new_scope.rb [default] rc=1
+spinel: test/reject/include_module_new_scope.rb:29: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:30: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:33: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:35: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:11: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:16: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:18: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:23: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 8 refusals, nothing written
+== test/reject/include_module_new_scope.rb [promote] rc=1
+spinel: test/reject/include_module_new_scope.rb:29: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:30: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:33: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:35: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:11: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:16: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:18: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:23: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 8 refusals, nothing written
+== test/reject/include_module_new_self.rb [default] rc=1
+spinel: test/reject/include_module_new_self.rb:18: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_self.rb:21: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_self.rb:13: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 3 refusals, nothing written
+== test/reject/include_module_new_self.rb [promote] rc=1
+spinel: test/reject/include_module_new_self.rb:18: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_self.rb:21: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_self.rb:13: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 3 refusals, nothing written
 == test/reject/included_hook_return_in_define_method_args.rb [default] rc=1
 spinel: test/reject/included_hook_return_in_define_method_args.rb:9: Module#define_method in a method body with a Proc or a Method for its body is not supported (see docs/limitations.md)
 == test/reject/included_hook_return_in_define_method_args.rb [promote] rc=1
@@ -4130,14 +4168,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_hidden_alias.rb [promote] rc=1
 spinel: test/reject/macro_hidden_alias.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
-== test/reject/macro_hidden_define.rb [default] rc=1
-spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
-spinel: test/reject/macro_hidden_define.rb:13: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
-spinel: 1 refusal, nothing written
-== test/reject/macro_hidden_define.rb [promote] rc=1
-spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
-spinel: test/reject/macro_hidden_define.rb:13: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
-spinel: 1 refusal, nothing written
 == test/reject/macro_lambda_assign.rb [default] rc=1
 spinel: test/reject/macro_lambda_assign.rb:5: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/macro_lambda_assign.rb:11: a call of the class method 'k' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
@@ -4158,10 +4188,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_named_by_string.rb [promote] rc=1
 spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
-== test/reject/macro_not_extended.rb [default] rc=1
-spinel: test/reject/macro_not_extended.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
-== test/reject/macro_not_extended.rb [promote] rc=1
-spinel: test/reject/macro_not_extended.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_prim_override.rb [default] rc=1
 spinel: test/reject/macro_prim_override.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_prim_override.rb [promote] rc=1
@@ -4328,11 +4354,29 @@ spinel: test/reject/mixin_block_handed_on.rb:11: include or prepend in a block g
 spinel: test/reject/mixin_block_other_self.rb:13: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
 == test/reject/mixin_block_other_self.rb [promote] rc=1
 spinel: test/reject/mixin_block_other_self.rb:13: include or prepend in a block given to a method of the class whose use of the block the compiler cannot follow; write it as a statement of the class body (see docs/limitations.md)
+== test/reject/mixin_class_methods_block_branch_break.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_branch_break.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_branch_break.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_branch_break.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_direct_const.rb [default] rc=1
 spinel: test/reject/mixin_class_methods_block_direct_const.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_direct_const.rb [promote] rc=1
 spinel: test/reject/mixin_class_methods_block_direct_const.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_ensure_break.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_ensure_break.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_ensure_break.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_ensure_break.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_lexical_module.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_lexical_module.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_lexical_module.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_lexical_module.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_const_defined.rb [default] rc=1
 spinel: test/reject/mixin_class_methods_block_override_const_defined.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
@@ -4357,6 +4401,24 @@ spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsuppo
 spinel: 1 refusal, nothing written
 == test/reject/mixin_class_methods_block_override_module_eval.rb [promote] rc=1
 spinel: test/reject/mixin_class_methods_block_override_module_eval.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_override_module_init.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_override_module_init.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_override_module_init.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_override_module_init.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_override_module_new.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_override_module_new.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_override_module_new.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_override_module_new.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_redo.rb [default] rc=1
+spinel: test/reject/mixin_class_methods_block_redo.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/mixin_class_methods_block_redo.rb [promote] rc=1
+spinel: test/reject/mixin_class_methods_block_redo.rb:4: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_after_expr_write.rb:15: a mixin hook that assigns to its parameter ahead of its super
@@ -5212,6 +5274,10 @@ spinel: 1 refusal, nothing written
 == test/reject/send_override_super_does_more.rb [promote] rc=1
 spinel: test/reject/send_override_super_does_more.rb:10: Logged.send: unsupported `super` in a program-defined `send`: it reaches Object#send, which a program method cannot call yet (only a `send` that passes its parameters straight to `super` is supported, in a program with no other `send` of its own)
 spinel: 1 refusal, nothing written
+== test/reject/send_unknown_class_method_missing.rb [default] rc=1
+spinel: test/reject/send_unknown_class_method_missing.rb:10: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
+== test/reject/send_unknown_class_method_missing.rb [promote] rc=1
+spinel: test/reject/send_unknown_class_method_missing.rb:10: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=LocalVariableReadNode/ty48 argc=1 arg0ty7
 == test/reject/setter_symbol_block_builtin.rb [default] rc=1
 spinel: test/reject/setter_symbol_block_builtin.rb:6: a setter Symbol (`&:name=`) as the block of a builtin method is not supported
 spinel: 1 refusal, nothing written
@@ -5652,6 +5718,12 @@ spinel: 1 refusal, nothing written
 == test/reject/super_value_object_yielding_method.rb [promote] rc=1
 spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
 spinel: 1 refusal, nothing written
+== test/reject/superclass_alias_after_const_set_hook.rb [default] rc=1
+spinel: test/reject/superclass_alias_after_const_set_hook.rb:11: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/superclass_alias_after_const_set_hook.rb [promote] rc=1
+spinel: test/reject/superclass_alias_after_const_set_hook.rb:11: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/superclass_class_new_block_later.rb [default] rc=1
 spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_class_new_block_later.rb [promote] rc=1
@@ -5728,6 +5800,44 @@ spinel: test/reject/superclass_from_maker_reopened.rb:12: unsupported superclass
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_lexical_cond_header.rb [promote] rc=1
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
+== test/reject/superclass_mismatch_alias_in_conditional_module.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_alias_in_conditional_module.rb:14: superclass mismatch for class C (T here, S at line 13)
+== test/reject/superclass_mismatch_alias_in_conditional_module.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_alias_in_conditional_module.rb:14: superclass mismatch for class C (T here, S at line 13)
+== test/reject/superclass_mismatch_class_between_reads.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_class_between_reads.rb:8: superclass mismatch for class C (M__Base here, Base at line 6)
+== test/reject/superclass_mismatch_class_between_reads.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_class_between_reads.rb:8: superclass mismatch for class C (M__Base here, Base at line 6)
+== test/reject/superclass_mismatch_conditional_alias.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_conditional_alias.rb:11: superclass mismatch for class C (T here, S at line 10)
+== test/reject/superclass_mismatch_conditional_alias.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_conditional_alias.rb:11: superclass mismatch for class C (T here, S at line 10)
+== test/reject/superclass_mismatch_path_header_const_set_between.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_path_header_const_set_between.rb:8: const_set(:T, ...) can only re-assign a constant the program already defines: a name never written has no storage to set, because constants are compile-time globals. Declare `T = ...` first (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/superclass_mismatch_path_header_const_set_between.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_path_header_const_set_between.rb:8: const_set(:T, ...) can only re-assign a constant the program already defines: a name never written has no storage to set, because constants are compile-time globals. Declare `T = ...` first (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/superclass_mismatch_path_header_run_time_constant.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_path_header_run_time_constant.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
+== test/reject/superclass_mismatch_path_header_run_time_constant.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_path_header_run_time_constant.rb:9: superclass mismatch for class E: the superclass is a constant whose class only the run picks (written more than once, or given a value that is not a class)
+== test/reject/superclass_mismatch_path_namespace_rebound.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_path_namespace_rebound.rb:9: superclass mismatch for class C (B__Base here, A__Base at line 7)
+== test/reject/superclass_mismatch_path_namespace_rebound.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_path_namespace_rebound.rb:9: superclass mismatch for class C (B__Base here, A__Base at line 7)
+== test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb:12: superclass mismatch for class C (Base here, A__Base at line 8)
+== test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_reopen_by_path_other_nesting.rb:12: superclass mismatch for class C (Base here, A__Base at line 8)
+== test/reject/superclass_mismatch_run_time_constant.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass mismatch for class E (X here, S at line 7)
+== test/reject/superclass_mismatch_run_time_constant.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass mismatch for class E (X here, S at line 7)
+== test/reject/superclass_mismatch_send_const_set.rb [default] rc=1
+spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
+== test/reject/superclass_mismatch_send_const_set.rb [promote] rc=1
+spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
 == test/reject/systemcallerror_subclass_errno_const.rb [default] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const.rb [promote] rc=1
@@ -5736,53 +5846,41 @@ spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant
 spinel: test/reject/systemcallerror_subclass_errno_const_nested.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const_nested.rb [promote] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const_nested.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
-== test/reject/table_loop_array_class_path_defined.rb [default] rc=1
-spinel: test/reject/table_loop_array_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+== test/reject/table_loop_answer_kept.rb [default] rc=1
+spinel: test/reject/table_loop_answer_kept.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_class_path_defined.rb [promote] rc=1
-spinel: test/reject/table_loop_array_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+== test/reject/table_loop_answer_kept.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_kept.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_computed_name.rb [default] rc=1
-spinel: test/reject/table_loop_array_computed_name.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+== test/reject/table_loop_answer_or_write.rb [default] rc=1
+spinel: test/reject/table_loop_answer_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_computed_name.rb [promote] rc=1
-spinel: test/reject/table_loop_array_computed_name.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+== test/reject/table_loop_answer_or_write.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_class_eval.rb [default] rc=1
-spinel: test/reject/table_loop_array_each_class_eval.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+== test/reject/table_loop_answer_pushed.rb [default] rc=1
+spinel: test/reject/table_loop_answer_pushed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_class_eval.rb [promote] rc=1
-spinel: test/reject/table_loop_array_each_class_eval.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+== test/reject/table_loop_answer_pushed.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_pushed.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_prepended.rb [default] rc=1
-spinel: test/reject/table_loop_array_each_prepended.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+== test/reject/table_loop_answer_stored.rb [default] rc=1
+spinel: test/reject/table_loop_answer_stored.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_prepended.rb [promote] rc=1
-spinel: test/reject/table_loop_array_each_prepended.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_redefined.rb [default] rc=1
-spinel: test/reject/table_loop_array_each_redefined.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_each_redefined.rb [promote] rc=1
-spinel: test/reject/table_loop_array_each_redefined.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_entry_changed.rb [default] rc=1
-spinel: test/reject/table_loop_array_entry_changed.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_array_entry_changed.rb [promote] rc=1
-spinel: test/reject/table_loop_array_entry_changed.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+== test/reject/table_loop_answer_stored.rb [promote] rc=1
+spinel: test/reject/table_loop_answer_stored.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_intersection.rb [default] rc=1
-spinel: test/reject/table_loop_class_intersection.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_class_intersection.rb:7: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_intersection.rb [promote] rc=1
-spinel: test/reject/table_loop_class_intersection.rb:7: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_class_intersection.rb:7: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_path_defined.rb [default] rc=1
-spinel: test/reject/table_loop_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_class_path_defined.rb:9: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_class_path_defined.rb [promote] rc=1
-spinel: test/reject/table_loop_class_path_defined.rb:9: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_class_path_defined.rb:9: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_const_get_asked_a_mixed_in_self.rb [default] rc=1
 spinel: test/reject/table_loop_const_get_asked_a_mixed_in_self.rb:11: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
@@ -5863,56 +5961,38 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/table_loop_error_class_takes_the_receiver.rb:10: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hash_each_redefined.rb [default] rc=1
-spinel: test/reject/table_loop_hash_each_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hash_each_redefined.rb:11: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hash_each_redefined.rb [promote] rc=1
-spinel: test/reject/table_loop_hash_each_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hash_each_redefined.rb:11: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_name_unread.rb [default] rc=1
-spinel: test/reject/table_loop_hook_name_unread.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hook_name_unread.rb:12: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_name_unread.rb [promote] rc=1
-spinel: test/reject/table_loop_hook_name_unread.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hook_name_unread.rb:12: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_through_send.rb [default] rc=1
-spinel: test/reject/table_loop_hook_through_send.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_hook_through_send.rb [promote] rc=1
-spinel: test/reject/table_loop_hook_through_send.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_hook_through_send.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_inherited_hook.rb [default] rc=1
-spinel: test/reject/table_loop_inherited_hook.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_inherited_hook.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_inherited_hook.rb [promote] rc=1
-spinel: test/reject/table_loop_inherited_hook.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_array_written_twice.rb [default] rc=1
-spinel: test/reject/table_loop_made_array_written_twice.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_array_written_twice.rb [promote] rc=1
-spinel: test/reject/table_loop_made_array_written_twice.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_string_frozen.rb [default] rc=1
-spinel: test/reject/table_loop_made_string_frozen.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_string_frozen.rb [promote] rc=1
-spinel: test/reject/table_loop_made_string_frozen.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_string_written_twice.rb [default] rc=1
-spinel: test/reject/table_loop_made_string_written_twice.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 1 refusal, nothing written
-== test/reject/table_loop_made_string_written_twice.rb [promote] rc=1
-spinel: test/reject/table_loop_made_string_written_twice.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_inherited_hook.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_method_missing_called_with_a_computed_name.rb [default] rc=1
 spinel: test/reject/table_loop_method_missing_called_with_a_computed_name.rb:6: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=InstanceVariableReadNode/ty17 argc=2 arg0ty6
 == test/reject/table_loop_method_missing_called_with_a_computed_name.rb [promote] rc=1
 spinel: test/reject/table_loop_method_missing_called_with_a_computed_name.rb:6: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=InstanceVariableReadNode/ty17 argc=2 arg0ty6
 == test/reject/table_loop_name_defined_elsewhere.rb [default] rc=1
-spinel: test/reject/table_loop_name_defined_elsewhere.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_name_defined_elsewhere.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_name_defined_elsewhere.rb [promote] rc=1
-spinel: test/reject/table_loop_name_defined_elsewhere.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_name_defined_elsewhere.rb:10: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_answered.rb [default] rc=1
 spinel: test/reject/table_loop_object_answered.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -5932,6 +6012,12 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_enumerator.rb [promote] rc=1
 spinel: test/reject/table_loop_object_enumerator.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_or_write.rb [default] rc=1
+spinel: test/reject/table_loop_object_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_or_write.rb [promote] rc=1
+spinel: test/reject/table_loop_object_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_path_target.rb [default] rc=1
 spinel: test/reject/table_loop_object_path_target.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -5945,22 +6031,22 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/table_loop_object_path_written.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_string_method_redefined.rb [default] rc=1
-spinel: test/reject/table_loop_string_method_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_string_method_redefined.rb:11: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_string_method_redefined.rb [promote] rc=1
-spinel: test/reject/table_loop_string_method_redefined.rb:11: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_string_method_redefined.rb:11: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_table_through_to_h.rb [default] rc=1
-spinel: test/reject/table_loop_table_through_to_h.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_table_through_to_h.rb:8: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_table_through_to_h.rb [promote] rc=1
-spinel: test/reject/table_loop_table_through_to_h.rb:8: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_table_through_to_h.rb:8: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_two_loops_one_name.rb [default] rc=1
-spinel: test/reject/table_loop_two_loops_one_name.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_two_loops_one_name.rb:13: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/table_loop_two_loops_one_name.rb [promote] rc=1
-spinel: test/reject/table_loop_two_loops_one_name.rb:13: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/table_loop_two_loops_one_name.rb:13: Class.new(parent) is not supported by AOT compilation: the class graph, ancestor chain, and method/ivar layout are baked at compile time. Declare the class with `class ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/time_parse_no_require.rb [default] rc=1
 spinel: test/reject/time_parse_no_require.rb:7: Time.parse is not supported without `require "time"`, which defines it in CRuby (see docs/limitations.md)

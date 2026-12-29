@@ -1,0 +1,6 @@
+["A", "A", NameError]
+["B", "B", NameError]
+["T", [:A, :B], [:Y]]
+["Y", NameError, NameError]
+[:A, :B]
+[:Y]

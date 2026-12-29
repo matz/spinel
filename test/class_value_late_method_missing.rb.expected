@@ -1,0 +1,28 @@
+[:inst, :zork, [0]]
+none 1
+none 2
+none 3
+none 4
+none 5
+none 6
+[:inst, :zork, [0]]
+none 1
+[:kid, :zork, [2]]
+[:sclass, "C", :zork, [3]]
+none 4
+none 5
+none 6
+[:inst, :zork, [0]]
+[:parent, "A", :zork, [1]]
+[:kid, :zork, [2]]
+[:sclass, "C", :zork, [3]]
+[:dsm, :zork, [4]]
+[:hook, :zork, [5]]
+none 6
+[:inst, :zork, [0]]
+[:parent, "A", :zork, [1]]
+[:parent, "B", :zork, [2]]
+[:sclass, "C", :zork, [3]]
+[:dsm, :zork, [4]]
+[:hook, :zork, [5]]
+none 6

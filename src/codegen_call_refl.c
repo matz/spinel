@@ -77,21 +77,7 @@ static int refl_vis_wanted(int v, int pub, int prot, int priv) {
          (v == SP_VIS_PRIVATE && priv);
 }
 
-/* `class T < Struct.new(:a)` is registered as the struct itself, but its
-   member accessors belong to the anonymous superclass. */
-int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m) {
-  const NodeTable *nt = c->nt;
-  int dn = c->classes[ci].def_node;
-  if (!c->classes[ci].is_struct || !class_def_is_class(nt, dn)) return 0;
-  int sup = class_def_super(nt, dn);
-  int args = sup >= 0 && nt_kind(nt, sup) == NK_CallNode ? nt_ref(nt, sup, "arguments") : -1;
-  int an = 0;
-  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-  for (int i = 0; i < an; i++)
-    if (nt_kind(nt, av[i]) == NK_SymbolNode && nt_str(nt, av[i], "value") &&
-        sp_streq(nt_str(nt, av[i], "value"), m)) return 1;
-  return 0;
-}
+/* refl_member_of_struct_superclass is defined in analyze_scope.c. */
 
 /* A candidate of a method list (cplan_list_candidates), noted shown where
    its visibility is one the form asks. A list leaves out the helpers the
@@ -624,6 +610,12 @@ static int object_method_list_form(const char *name, int *prot, int *sg) {
   *sg = is_singleton_method_list(name);
   return 1;
 }
+/* Is the singleton list of an instance of class k made whatever its class is below (an exception, a native class, a
+   class under a builtin, whose other lists are not made ahead of time)? It reads the object's singleton classes alone. */
+static int poly_singleton_list_made(Compiler *c, int k, const char *name) {
+  return !class_is_blank_slate(c, k) && comp_name_responder(c, k, name, 0) < 0;
+}
+
 /* obj.methods / obj.public_methods / obj.singleton_methods on a boxed
    receiver that may be an instance of several classes of the program: each
    class's static list (emit_object_methods_list), picked by the object's
@@ -646,11 +638,18 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
   int tv = ++g_tmp, ta = ++g_tmp;
   TyKind ct = repr_as_ty(c, id);
   buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
-  buf_printf(b, "sp_PolyArray *_t%d = NULL; if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {", ta, tv, tv);
+  buf_printf(b, "sp_PolyArray *_t%d = NULL; ", ta);
+  /* (an object of a class under a builtin is boxed as the builtin's value, which holds its class) */
+  if (sg)
+    buf_printf(b, "switch (sp_poly_is_user_obj(_t%d) ? _t%d.cls_id : sp_bsub_cls_fn ? sp_bsub_cls_fn(_t%d) : -1) {",
+               tv, tv, tv);
+  else buf_printf(b, "if (sp_poly_is_user_obj(_t%d)) switch (_t%d.cls_id) {", tv, tv);
   for (int i = 0; i < n; i++) {
     int k = ks ? ks[i] : i;
     if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) continue;
-    if (!an_object_methods_listable(c, id, k, name)) {
+    /* (an object without Kernel has no such method: CRuby's NoMethodError) */
+    if (sg && an_blank_slate_kernel(c, k) == 0) continue;
+    if (!(sg && poly_singleton_list_made(c, k, name)) && !an_object_methods_listable(c, id, k, name)) {
       /* a class whose list cannot be made ahead of time: said so, should
          the receiver be its instance, rather than CRuby's answer missed */
       buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: %s of an instance of %s is not listed:"
@@ -664,10 +663,13 @@ int emit_poly_object_methods_reflection(Compiler *c, int id, const char *name, i
     buf_puts(b, "; break;");
   }
   buf_puts(b, " default: break; }");
-  /* (nil, true, false, an Integer, a Float or a Symbol has no singleton method: its singleton list is empty) */
+  /* (a builtin value has no singleton method, the forms that would give it one being refused: its singleton list is
+     empty. main and ENV have some of their own, a bare BasicObject has no such method, and a class's list is made
+     elsewhere) */
   if (sg)
-    buf_printf(b, " if (!_t%d && (_t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_INT ||"
-                  " _t%d.tag == SP_TAG_BIGINT || _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_SYM)) _t%d = sp_PolyArray_new();",
+    buf_printf(b, " if (!_t%d && _t%d.tag != SP_TAG_CLASS && !(_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id >= 0 ||"
+                  " _t%d.cls_id == SP_BUILTIN_BASIC_OBJECT || _t%d.cls_id == SP_BUILTIN_ENV || _t%d.v.p == sp_main_obj)))"
+                  " _t%d = sp_PolyArray_new();",
                ta, tv, tv, tv, tv, tv, tv, ta);
   buf_printf(b, " if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", ta, name, tv);
   if (ct == TY_POLY_ARRAY) buf_printf(b, " _t%d; })", ta);

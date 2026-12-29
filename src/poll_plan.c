@@ -774,20 +774,19 @@ static int nc_node(Compiler *c, int n) {
 }
 static int nc_shape(Compiler *c, const PollPlanCaches *p, int si) {
   Scope *s = &c->scopes[si];
-  if (s->def_node < 0 || !s->name || s->body < 0 || s->yields || s->is_proc_form || s->blk_param || s->is_cmethod) return 0;
-  if (s->rest_idx >= 0 || s->kwrest_idx >= 0 || s->nrequired != s->nparams || s->ps_nkw || s->fwd_target1) return 0;
-  if (s->env_host || s->is_ext_entry || s->entry != ENTRY_NONE || s->super_of || s->alias_of || s->is_lowered_yield) return 0;
+  if (s->def_node < 0 || !s->name || s->body < 0 || s->is_cmethod) return 0;
+  CplanCallee k = cplan_callee(c, si);
+  if (!k.plain) return 0;
+  if (s->env_host || s->is_ext_entry || s->super_of || s->alias_of) return 0;
   if (s->mixin_guarded || s->guard_behind || s->mixin_conditional) return 0;
   if (sp_streq(s->name, "initialize") || sp_streq(s->name, "inspect") || sp_streq(s->name, "to_s") ||
       sp_streq(s->name, "message") || sp_streq(s->name, "method_missing")) return 0;
   if (!method_is_void(s) && !nc_slot_ty(c, s->ret) && s->ret != TY_NIL) return 0;
   if (poll_scope_has_begin(c, p, si) || poll_has_loop(c->nt, s->body)) return 0;
-  ScopeAbi abi = repr_scope_abi(c, si);
-  if (abi.takes_self_cls) return 0;
-  if (abi.takes_self) {
+  if (k.abi.takes_self) {
     if (s->class_id < 0 || s->class_id >= c->nclasses) return 0;
     const ClassInfo *ci = &c->classes[s->class_id];
-    if (ci->is_value_type || ci->is_struct || ci->is_native_class || ci->is_singleton_of || abi.self_kind != SA_SELF_PTR) return 0;
+    if (ci->is_value_type || ci->is_struct || ci->is_native_class || ci->is_singleton_of || k.abi.self_kind != SA_SELF_PTR) return 0;
   }
   for (int i = 0; i < s->nparams; i++) {
     LocalVar *lv = scope_local(s, s->pnames[i]);

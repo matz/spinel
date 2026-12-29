@@ -191,7 +191,7 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   } else if (is_new && !strcmp(cn, "UNIXSocket") && argc == 1) {
     FX_UNLOCKED_ROOT(f = sp_sock_unix_connect(sp_poly_arg_str_chk(argv[0])), SP_GC_ROOT(f));
   } else if (is_new && !strcmp(cn, "UDPSocket") && argc <= 1) {
-    f = sp_sock_udp_new(argc == 1 ? sp_sock_family_arg(argv[0], 1) : 0);
+    f = sp_sock_udp_new(argc == 1 ? sp_sock_family_arg(argv[0], 1) : sp_sock_const("AF_INET"));
   } else if (is_new && !strcmp(cn, "Socket") && argc >= 2 && argc <= 3) {
     f = sp_sock_new(sp_sock_family_arg(argv[0], 1), sp_sock_family_arg(argv[1], 0),
                     argc == 3 ? sp_poly_arg_int_chk(argv[2]) : 0);

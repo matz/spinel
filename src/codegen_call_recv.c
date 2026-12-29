@@ -5819,6 +5819,63 @@ static int emit_redispatch_poly_array(Compiler *c, int id, int recv, int ta, Buf
   view_unwind(v);
   return 1;
 }
+/* A boxed receiver re-entered as an Array may be an endless Range, which
+   lists no items. The loop of the re-entry that can walk it a window at a
+   time (open_walk_of) keeps in the Array only the items of its turn. */
+static struct { int recv, box, arr, at, used; } g_open_walk = { -1, 0, 0, 0, 0 };
+/* The walk of `recv` for a loop that begins each turn with emit_open_window,
+   or 0 when the receiver is no re-entered box */
+int open_walk_of(int recv) {
+  if (recv < 0 || g_open_walk.recv != recv) return 0;
+  g_open_walk.used = 1;
+  return g_open_walk.box;
+}
+/* The condition of such a loop up to its test of the length: for an endless
+   Range the next n items are put in the Array, and the index is set to 0
+   (ti 0: the loop has not declared it) */
+void emit_open_window(Buf *b, int walk, int ti, const char *step, const char *n) {
+  if (!walk) return;
+  buf_printf(b, "(_t%d >= 0 && sp_poly_open_window(_t%d, &_t%d, ", g_open_walk.at, walk, g_open_walk.at);
+  if (ti) buf_printf(b, "&_t%d", ti); else buf_puts(b, "NULL");
+  buf_printf(b, ", %s, %s, _t%d))", step, n, g_open_walk.arr);
+}
+/* The re-entry of a block call `id` on the box `recv` (C text) as the Array
+   _t<ta> that `conv` makes of it. The Array is written after the call is
+   emitted: only then is it known whether the loop walks an endless Range,
+   and with one that does not `conv` raises for it. */
+static void emit_open_redispatch(Compiler *c, int id, int recv, const char *box, const char *conv,
+                                 const char *name, int ta, int typed_face, Buf *b) {
+  int tw = ++g_tmp, tk = ++g_tmp;
+  Buf inner = {0}, val = {0};
+  Buf *sv_pre = g_pre;
+  __typeof__(g_open_walk) sv = g_open_walk;
+  g_open_walk.recv = recv; g_open_walk.box = tw; g_open_walk.arr = ta; g_open_walk.at = tk; g_open_walk.used = 0;
+  g_pre = &inner;
+  if (typed_face) {
+    view_bind_temp(recv, ta);
+    int fv = view_push_typed_face(c, recv, TY_POLY_ARRAY, 0);
+    int sv_rd = g_poly_redispatch_id; g_poly_redispatch_id = id;
+    emit_call(c, id, &val);
+    g_poly_redispatch_id = sv_rd;
+    view_pop(c, fv);
+    view_unbind(g_argov.n - 1);
+  }
+  else emit_redispatch_poly_array(c, id, recv, ta, &val);
+  g_pre = sv_pre;
+  int used = g_open_walk.used;
+  g_open_walk = sv;
+  emit_indent(g_pre, g_indent);
+  if (used) {
+    emit_root_rbval(g_pre, tw, box, "\n");
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_int _t%d = sp_poly_range_endless(_t%d) ? 0 : -1;\n", tk, tw);
+    emit_indent(g_pre, g_indent);
+    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "_t%d >= 0 ? sp_PolyArray_new() : %s(_t%d, \"%s\")", tk, conv, tw, name);
+  }
+  else emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "%s(%s, \"%s\")", conv, box, name);
+  buf_drain_to(&inner, g_pre);
+  buf_drain_to(&val, b);
+}
 
 /* Emit a pointer-array receiver with optional `sp_nil_recv_named` guard. */
 static void emit_ptr_array_nil_recv(Compiler *c, int recv, const char *name, int nil_ok, int cast, Buf *b) {
@@ -6396,6 +6453,11 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
     int ta = ++g_tmp;
     Buf rb = expr_buf(c, recv);
     emit_poly_iter_recv_reject(c, id, name, &rb, g_pre, g_indent);   /* before the conversion through to_a */
+    if (blk >= 0) {
+      emit_open_redispatch(c, id, recv, rb.p ? rb.p : "sp_box_nil()", "sp_poly_arr_recv", name, ta, 0, b);
+      free(rb.p);
+      return 1;
+    }
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_poly_arr_recv(%s, \"%s\")", rb.p ? rb.p : "sp_box_nil()", name);
     free(rb.p);
@@ -6448,6 +6510,15 @@ static int emit_poly_array_call_arms(Compiler *c, int id, Buf *b, const NodeTabl
       emit_root_rbval(g_pre, tbox, rb.p, "\n");
       free(rb.p); memset(&rb, 0, sizeof rb);
       buf_printf(&rb, "_t%d", tbox);
+    }
+    if (blk >= 0 && (is_each_window(name) || sp_streq(name, "sort_by"))) {
+      Buf vb = {0};
+      emit_open_redispatch(c, id, recv, rb.p ? rb.p : "sp_box_nil()", "sp_poly_enum_recv_arr", name, ta, 1, &vb);
+      free(rb.p);
+      if (ret_recv) buf_printf(b, "({ (void)(%s); _t%d; })", vb.p ? vb.p : "0", tbox);
+      else buf_puts(b, vb.p ? vb.p : "0");
+      free(vb.p);
+      return 1;
     }
     emit_indent(g_pre, g_indent);
     if (sp_streq(name, "combination") || sp_streq(name, "permutation") ||
@@ -7932,6 +8003,22 @@ static int emit_hash_value_query(Compiler *c, int id, int recv, int arg, TyKind 
 
 static int emit_hash_delete_block(Compiler *c, int id, int recv, int key, int block,
                                   TyKind rt, const char *hn, Buf *b) {
+  /* (a key no entry has, `{1 => 2}.delete("a", &b)`: the block runs with it, where its parameter holds any value.
+     An object of the program's may answer `eql?`) */
+  const char *dp0 = nt_kind(c->nt, block) == NK_BlockNode ? block_param_name(c, block, 0) : NULL;
+  if (dp0 && hash_key_misses(c, key, ty_hash_key(rt)) && !ty_is_object(repr_as_ty(c, key)) &&
+      block_param_is_boxed(c, block, id, dp0) &&
+      (recv_never_nil(c, recv) || nt_safe_nav(c->nt, id))) {
+    buf_puts(b, "({ ");
+    int th = hold_operand(c, recv, rt, 0, ++g_tmp, subtree_may_allocate(c, key), " ", b);
+    Buf bind = {0};
+    buf_printf(&bind, "lv_%s = ", rename_local(dp0)); emit_boxed(c, key, &bind);
+    buf_printf(&bind, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s); ", th, th, hash_box_cls(rt));
+    emit_fallback_block_value(c, block, bind.p, 1, TY_POLY, b);
+    free(bind.p);
+    buf_puts(b, "; })");
+    return 1;
+  }
   if (!hash_block_key_supported(c, id, key, rt,
         "Hash#delete with a block and a key of another class than the hash's keys")) return 0;
   int tk = ++g_tmp, tb;
@@ -8047,34 +8134,7 @@ static int same_sefree_lvalue(Compiler *c, int a, int b) {
   return na && nb && sp_streq(na, nb);
 }
 
-/* Does this subtree read the regexp match globals ($~, $1..$9, $&, $`, $')?
-   A scan block that does needs the match registers refreshed per iteration,
-   which the pre-computed rows alone do not do (#3601). */
-int subtree_reads_match_globals(Compiler *c, int root) {
-  if (root < 0) return 0;
-  const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, root);
-  NodeKind k = nt_kind(nt, root);
-  if (ty) {
-    if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode)
-      return 1;
-    if (k == NK_GlobalVariableReadNode) {
-      const char *gn = nt_str(nt, root, "name");
-      if (gn && (sp_streq(gn, "$~") || sp_streq(gn, "$&") || sp_streq(gn, "$`") ||
-                 sp_streq(gn, "$'") || sp_streq(gn, "$+")))
-        return 1;
-    }
-    /* `Regexp.last_match` (and `Regexp.last_match(n)`) reads $~ too */
-    if (k == NK_CallNode && nt_str(nt, root, "name") && sp_streq(nt_str(nt, root, "name"), "last_match")) {
-      int rv = nt_ref(nt, root, "receiver");
-      const char *rn = rv >= 0 && (nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode)
-                       ? nt_str(nt, rv, "name") : NULL;
-      if (rn && sp_streq(rn, "Regexp")) return 1;
-    }
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_reads_match_globals(c, _ch)) return 1; }
-  return 0;
-}
+/* subtree_reads_match_globals is defined in compiler.c. */
 
 /* A byte-offset search takes a String needle. A poly one is a String at run
    time, or the conversion protocol's TypeError -- either way emit_str_expr
@@ -13231,6 +13291,21 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
   return 1;
 }
 
+/* See codegen_internal.h. */
+int emit_object_undef_ahead(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || cplan_builtin_call(c, id) || (nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id)) return 0;
+  const char *name = view_call_name(c, id);
+  /* (a test the compiler made, `x.nil?`, is the builtin's) */
+  if (!name || !builtin_object_method_known(name) || !node_from_source(c, id)) return 0;
+  TyKind rt = comp_recv_type(c, recv);
+  if (!ty_is_object(rt) || !cplan_undef_proved(c, id, ty_object_class(rt), name)) return 0;
+  int argc;
+  call_args(nt, id, &argc);
+  return emit_object_undef_raise(c, id, b, nt, name, recv, rt, ty_object_class(rt), argc);
+}
+
 /* Emit ivar/method reflection calls on user objects (`instance_variables`, `*methods`,
    `instance_variable_get/set/defined?`, `remove_instance_variable`). */
 static int emit_object_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt,
@@ -14404,7 +14479,8 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
         buf_printf(b, "; sp_srange_cover_poly(_r%d, _a%d); })", tr, tr);
         return 1;
       }
-      if (a0 == TY_POLY) {
+      /* (include? and member? ask an object for its to_str) */
+      if (a0 == TY_POLY || (ty_is_object(a0) && sp_streq(arm->fn, "sp_srange_include"))) {
         buf_printf(b, "({ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
         buf_puts(b, "; ");
         if (hold) { emit_gc_root_tmp_refs(c, rt, tr, b); buf_puts(b, " "); }
@@ -17228,7 +17304,8 @@ static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, i
   }
   emit_poly0_strbuf_open(c, recv, name, th, b);
   emit_root_cstrf(b, ts, " ", "sp_strbuf_read_own(_t%d)", th);
-  buf_printf(b, "size_t _t%d = sp_str_byte_len(_t%d);", tn, ts);
+  if (graph) buf_printf(b, "size_t _t%d = sp_str_gcluster_end(_t%d, sp_str_byte_len(_t%d));", tn, ts, ts);
+  else buf_printf(b, "size_t _t%d = sp_str_byte_len(_t%d);", tn, ts);
   buf_printf(b, " for (size_t _t%d = 0; _t%d < _t%d; ) {", ti, ti, tn);
   if (ebpn) {
     char element[96];
@@ -20122,8 +20199,9 @@ static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv
   emit_boxed(c, arg, &nb);
   buf_printf(&nb, "; sp_poly_match_operand_chk(_t%d, _t%d, %d)", ta, targ, an_user_defines_method(c, "=~"));
   buf_printf(&nb, "; sp_poly_match_recv_chk(_t%d); ", ta);
-  /* (no =~ of the program's: an object of its classes, and a class, have none) */
-  if (!an_user_defines_method(c, "=~"))
+  /* (no =~ of the program's, or the arm its dispatch leaves the others: an object of its classes, and a class, have
+     none) */
+  if (!an_user_defines_method(c, "=~") || g_arm.pd_skip == id)
     buf_printf(&nb, "if ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) || _t%d.tag == SP_TAG_CLASS) sp_raise_poly_nomethod(\"=~\", _t%d); ",
                ta, ta, ta, ta);
   buf_printf(&nb, "sp_oint _t%d = sp_poly_match_index(_t%d, _t%d", tmi, ta, targ);

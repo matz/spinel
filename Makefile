@@ -430,13 +430,12 @@ build/rbs/%.o: $(RBS_DIR)/src/%.c
 SPINEL_HDRS = src/cext_bridge.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/well_known_syms.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_buf.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
 # These tables are included by a single translation unit in each build.
 SPINEL_OBJ_DIRS := build/csrc build/csrc-work build/csrc-trace build/csrc-san
-$(addsuffix /builtin_names.o,$(SPINEL_OBJ_DIRS)): src/builtin_arity.inc src/builtin_method_tables.inc src/core_class_methods.inc src/core_singleton_methods.inc src/package_facts.inc
+$(addsuffix /builtin_names.o,$(SPINEL_OBJ_DIRS)): src/builtin_arity.inc src/builtin_method_tables.inc src/core_class_methods.inc src/core_singleton_methods.inc src/package_facts.inc $(wildcard src/*_method_names.inc)
 $(addsuffix /builtin_ops.o,$(SPINEL_OBJ_DIRS)) build/csrc/builtin_ops-share-check.o: src/builtin_callbacks.inc src/builtin_name_traits.inc src/builtin_share_pure.inc src/builtin_zero_ops.inc
 $(addsuffix /implied_calls.o,$(SPINEL_OBJ_DIRS)): src/implied_calls.inc
 $(addsuffix /types.o,$(SPINEL_OBJ_DIRS)): src/ty_traits.inc
 $(addsuffix /value_pos.o,$(SPINEL_OBJ_DIRS)): src/value_pos_arms.inc src/value_pos_edges.inc
 
-build/csrc/analyze_desugar.o build/csrc/codegen_call.o: $(wildcard src/*_method_names.inc)
 SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/sp_buf.o build/csrc/compiler.o \
                build/csrc/analyze_narrow_int.o \
                build/csrc/ffi_spec.o build/csrc/ct_value.o build/csrc/ct_eval.o build/csrc/analyze_ct.o build/csrc/analyze_supermaker.o build/csrc/analyze_unused_block.o \
@@ -459,6 +458,9 @@ SPINEL_HDRS += src/method_table_check.h
 SPINEL_OBJ  += build/csrc/method_table_check.o
 # Lowering of respond_to? calls and probes.
 SPINEL_OBJ  += build/csrc/analyze_desugar_respond_to.o
+# Load-record verification/dump, constant keys, and method_defined?/super queries.
+SPINEL_HDRS += src/analyze_elab_internal.h
+SPINEL_OBJ  += build/csrc/analyze_elab_check.o build/csrc/analyze_elab_const.o build/csrc/analyze_elab_md.o
 # Compile-time engine, platform, constant-pick, and visibility-section branch folding.
 SPINEL_OBJ  += build/csrc/analyze_desugar_engine.o
 # Index-assignment, attribute/constant/reopened op-write, rescue `===`, and
@@ -727,7 +729,6 @@ $(2)/%.o: src/%.c | build/csrc
 	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
 $(2)/main.o: build/csrc/spinel_rev.h
 $(2)/codegen_util.o: build/csrc/sp_rt_names.h
-$(2)/analyze_desugar.o $(2)/codegen_call.o: $$(wildcard src/*_method_names.inc)
 $(1): $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4) $(5) build/csrc/re_lit_check.o $$(RE_OBJ) $$(PRISM_LIB) $$(INLINE_RBS_LIBS) $$(PLATFORM_OBJ)
 	$$(CC) $$(CFLAGS) $(6) $$^ $$(PLATFORM_LIBS) -lm $$(LDFLAGS) $$(SPINEL_LDFLAGS) $(7) -o $$@
 endef
@@ -932,7 +933,7 @@ lib/pch/.written: $(SPINEL) $(SP_RT_LIB) $(RT_HDRS)
 	@rm -rf lib/pch
 	@$(SPINEL) --write-pch -e '' && touch $@ || rm -rf lib/pch
 
-RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_open_eq sp_array sp_str sp_str_cold sp_str_crypt sp_hash sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process sp_process_status sp_rtclass sp_dsend sp_core_methods
+RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_open_eq sp_array sp_str sp_str_cold sp_str_crypt sp_hash sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process sp_process_status sp_rtclass sp_rtconst sp_dsend sp_core_methods
 
 # Opt-in runtime for carried C extensions. The regular archive has no hook
 # branches or extension state, preserving its instruction stream.

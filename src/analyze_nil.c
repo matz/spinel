@@ -2470,7 +2470,7 @@ void an_nil_facts(Compiler *c) {
     m->ret_obj_may_nil = 0;
     int unseen = mi > 0 && m->def_node >= 0 && nf_unseen_callers(&f, m);
     /* a block from a caller not seen: a dynamic call, a proc-form clone's */
-    if (unseen || m->is_proc_form || m->is_lowered_yield) nf_set(&f, &f.yield_nil[mi], NFW_CALLER);
+    if (unseen || scope_yields_by_proc(m)) nf_set(&f, &f.yield_nil[mi], NFW_CALLER);
     for (int k = 0; k < m->nlocals; k++) m->locals[k].obj_may_nil = m->locals[k].obj_elem_may_nil = 0;
     for (int k = 0; k < m->nlocals; k++) {
       LocalVar *lv = &m->locals[k];

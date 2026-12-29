@@ -2879,11 +2879,7 @@ int an_place_under(Compiler *c, int n, int root) {
   return 0;
 }
 
-int str_in(const char *s, const char *const *set) {
-  if (!s) return 0;
-  for (int i = 0; set[i]; i++) if (sp_streq(s, set[i])) return 1;
-  return 0;
-}
+/* str_in is defined in types.c. */
 /* recv is `singleton_class` or `self.singleton_class`, with no arguments and
    no block: in a class or module body, the body's own singleton class, on
    which `singleton_class.attr_reader :x` defines what `class << self;
@@ -4317,20 +4313,39 @@ static int const_root_class(Compiler *c) {
   return k >= 0 ? k : CG_OBJECT;
 }
 
+int const_get_recv_below_object(Compiler *c, int rk) {
+  return rk >= 0 ? class_below_object(c, rk) : cg_builtin_reaches(cg_recv_builtin_name(rk), "Object") == 0;
+}
+
 /* Once program slots have been checked, a loaded class can still be
    represented by its builtin name alone. */
 const char *const_get_builtin_name(Compiler *c, int rk, const char *path, int inherit) {
   if (!path) return NULL;
   int root = !strncmp(path, "::", 2);
   const char *name = root ? path + 2 : path;
+  if (!is_builtin_class_name(name) && !is_builtin_module_name(name) && !is_loaded_stdlib_class(name))
+    return NULL;
   if (!root && rk != const_root_class(c)) {
     if (!inherit) return NULL;
-    if (!sp_streq(name, "BasicObject") &&
-        (rk >= 0 ? class_below_object(c, rk) : cg_builtin_reaches(cg_recv_builtin_name(rk), "Object") == 0))
+    if (!sp_streq(name, "BasicObject") && const_get_recv_below_object(c, rk))
       return NULL;
   }
-  if (is_builtin_class_name(name) || is_builtin_module_name(name)) return name;
-  return is_loaded_stdlib_class(name) ? name : NULL;
+  /* A relative qualified path ("Process::Status") whose first segment resolves
+     in rk to a nested or shadowing constant fails on that lookup. */
+  const char *sep = !root ? strstr(name, "::") : NULL;
+  if (sep && rk != CG_NONE) {
+    char seg[256];
+    size_t l = (size_t)(sep - name);
+    if (l > 0 && l < sizeof seg) {
+      memcpy(seg, name, l); seg[l] = '\0';
+      int k = -1;
+      const char *vk = const_get_resolve(c, rk, seg, &k);
+      if (vk) return NULL;
+      if (k >= 0 && (c->classes[k].enclosing_class >= 0 || !sp_streq(c->classes[k].name, seg)))
+        return NULL;
+    }
+  }
+  return name;
 }
 
 static int g_cgr_superclass_only;   /* const_get_resolve_at's walk of the superclasses alone */

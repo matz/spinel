@@ -789,6 +789,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     return 1;
   }
   ExcMethod mk = exc_method_kind(name);
+  /* (one the class has undefined where the call runs: no method) */
+  if (rr.exc && rt != TY_EXCEPTION && !cplan_builtin_call(c, id) && cplan_undef_proved(c, id, ty_object_class(rt), name)) return 0;
   if (is_exception_message(name) && (argc || nt_ref(nt, id, "block") >= 0) &&
       rr.exc && exc_has_user_msg_override(c) && emit_exc_bound_send(c, id, recv, b)) return 1;
   if (mk == EXCM_DETAILED_MESSAGE && emit_exc_detailed_options(c, id, recv, argc, argv, b)) return 1;
@@ -1002,16 +1004,21 @@ void emit_key_not_found_open(Compiler *c, int id, Buf *b) {
   else buf_puts(b, "sp_raise_key_not_found(");
   free(s.p);
 }
-/* The opening of the Integer method op (`/`, `%`, `div`, `modulo`,
-   `divmod`) at node id whose divisor may be 0, whose C helper fn is sp_idiv
-   or sp_imod: `sp_idiv_at(<its frame>, `, or plain `fn(` where none is kept
-   (a divisor that is a constant other than 0 raises nothing) */
+/* The frame the Integer method op (`/`, `%`, `div`, `modulo`, `divmod`) at
+   node id raises ZeroDivisionError in, as emit_raise_site writes it. Answers
+   0, writing nothing, where none is kept, as for a divisor that is a constant
+   other than 0, which raises nothing. */
+int emit_int_div_site(Compiler *c, int id, const char *op, int divisor, Buf *b) {
+  char lab[64];
+  snprintf(lab, sizeof lab, "Integer#%s", op);
+  return !(divisor >= 0 && int_divisor_nonzero_const(c, divisor)) && emit_raise_site(c, id, lab, b);
+}
+/* The opening of such a method, whose C helper fn is sp_idiv or sp_imod:
+   `sp_idiv_at(<its frame>, `, or plain `fn(` where none is kept */
 void emit_int_divmod_open(Compiler *c, int id, const char *op, const char *fn, int divisor, Buf *b) {
   Buf s = {0};
   int q = sp_streq(fn, "sp_idiv"), m = sp_streq(fn, "sp_imod");
-  char lab[64];
-  snprintf(lab, sizeof lab, "Integer#%s", op);
-  if ((q || m) && !(divisor >= 0 && int_divisor_nonzero_const(c, divisor)) && emit_raise_site(c, id, lab, &s)) {
+  if ((q || m) && emit_int_div_site(c, id, op, divisor, &s)) {
     buf_printf(b, "%s(", q ? "sp_idiv_at" : "sp_imod_at");
     buf_puts(b, s.p);
     buf_puts(b, ", ");

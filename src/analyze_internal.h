@@ -217,9 +217,7 @@ int desugar_self_extend_stmts(Compiler *c);
 int desugar_builtin_reopen_self_cmethods(Compiler *c);
 /* class_ruby_name, class_builtin_superclass_name are declared in compiler.h. */
 int builtin_object_method_known(const char *m);
-int core_method_name(const char *n);   /* analyze_desugar.c: a core class's public method */
-int object_public_method_name(const char *n); /* analyze_desugar.c: one of Object's public instance methods */
-int object_instance_method_name(const char *n);        /* analyze_desugar.c: one of Object's instance methods, public or private */
+/* core_method_name, object_public_method_name, and object_instance_method_name are declared in builtin_names.h. */
 /* analyze_desugar.c, the method_missing facts the bare-call owner
    (cplan_bare_arm) reads: does class k answer nm at call id without
    method_missing, for the call's form? roots_none: the caller found that the
@@ -292,7 +290,7 @@ TyKind an_jump_value_ty(Compiler *c, int v);
 int an_or_empty_hash_fallback(Compiler *c, int node);
 int an_chunk_family_to_a(Compiler *c, int id);
 const char *an_regex_lit_src(Compiler *c, int nid);
-int str_in(const char *s, const char *const *set);
+/* str_in is declared in types.h. */
 /* array element facts analyze.c's Integer/Float Array marks and the nil
    fact's pointer Array marks (analyze_nil.c) share */
 int slice_read_call(Compiler *c, int call);
@@ -713,6 +711,10 @@ int elab_header_clash(Compiler *c, int node, int *value);
 /* ...the earlier `class` header of the same class that has surely run before class header `node` (the class
    it reopens), -1 for none */
 int elab_header_prior_class(Compiler *c, int node);
+/* ...do superclass reference a of class header `header` and b of an earlier header name the same class, as the record
+   resolves each where it stands (`T = S` then `class C < T` names S's class): 1 the same, 0 two different classes, -1
+   where the record does not know either one */
+int elab_super_refs_same(Compiler *c, int header, int a, int b);
 /* ...a definition of the header's constant that may have run before it (a write under a condition) and holds a
    literal value, which the header cannot reopen where it has run: its node, -1 for none */
 int elab_header_value_may(Compiler *c, int node);
@@ -906,14 +908,14 @@ int param_fill_reads_safe(Compiler *c, Scope *m, const char *name, int provided)
 int ivar_fill_reads_safe(Compiler *c, int cid, const char *ivname);              /* codegen_fold.c */
 void fill_check_kind(TyKind k);   /* codegen_fold.c: the kind the fill under check gives */
 int ty_runs_no_code(TyKind t);  /* order_plan.c: a builtin reading such a value runs no program code */
-int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* codegen_call.c */
-int subtree_reads_match_globals(Compiler *c, int root);  /* codegen_call_recv.c: $~, $1.. read there */
+int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);  /* analyze_scope.c */
+int reopen_arm_answers(Compiler *c, int kmi, const char *name);            /* analyze_scope.c */
 /* rest_packable_arm, cls_switch_rest_arm, and class_is_comparable are declared in compiler.h. */
 /* More codegen-side helpers the analyzer calls (declared here so no analyzer
    TU calls one undeclared, as with unsupported_feature above; codegen_internal.h
    declares the same). */
 /* call_args is an inline alias to nt_call_args in node_table.h. */
-int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *name);  /* codegen_fold.c */
+int recv_is_const(const Compiler *c, const NodeTable *nt, int recv, const char *name);  /* analyze_elab.c */
 int is_exc_name(const char *n);                                  /* codegen.c */
 /* Is call id a respond_to? by a literal Symbol or String, with a literal include_all if
    any (on any receiver: a class value's arms read the cells of each class it
@@ -982,7 +984,7 @@ int lazy_endpoint_is_infinite(Compiler *c, int right);           /* codegen_call
 int scope_is_shadowed(Compiler *c, int s);                       /* codegen_util.c */
 int str_append_chain(Compiler *c, int recv, int **chain, int *base);  /* codegen_util.c */
 int subtree_may_reassign_state(Compiler *c, int id);             /* order_plan.c */
-int subtree_may_run_proc(Compiler *c, int id);                   /* codegen_call.c */
+int subtree_may_run_proc(Compiler *c, int id);                   /* order_plan.c */
 /* The type a READ of ivar slot `iv` yields (a shared-mutable string slot
    reads as a plain String). Shared with the receiver-face helpers. */
 TyKind ivar_value_ty(ClassInfo *ci, int iv);
@@ -1121,9 +1123,11 @@ int desugar_to_hash_splat(Compiler *c);
 int desugar_kernel_array_conv(Compiler *c);
 int desugar_splat_to_a(Compiler *c);
 int desugar_builtin_splat_forward(Compiler *c);
+int kwh_never_empty(const NodeTable *nt, int kwh);
 int desugar_callable_index_splat(Compiler *c);
 int desugar_boxed_splat_arity_raise(Compiler *c);
 int desugar_boxed_lazy_ignored_block(Compiler *c);
+int desugar_marshal_dump_to(Compiler *c);
 int desugar_scrub_bang_block(Compiler *c);
 int desugar_match_block(Compiler *c);
 void an_blockless_arm_name(NodeTable *nt, int arm, int id);   /* a renamed call's blockless arm takes the written name */
@@ -1200,6 +1204,7 @@ int md_pred_defined_in_ast(const NodeTable *nt, const char *pred);
 int desugar_def_unless_method_defined(Compiler *c);
 int desugar_with_object_index(Compiler *c);
 int lazy_chain_held(const NodeTable *nt, int id, int *indexed);
+int lazy_source_known(const NodeTable *nt, int id);   /* is its source surely asked for Enumerable's lazy? */
 int desugar_builtins(Compiler *c);
 int desugar_enum_walk_calls(Compiler *c);
 int desugar_catch_without_block(Compiler *c);
@@ -1341,6 +1346,7 @@ int desugar_define_method_numbered_params(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
 int desugar_alias_runtime_names(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
+int desugar_protocol_readers(Compiler *c);
 int desugar_constant_path_self_alias(Compiler *c);
 void desugar_builtin_subclasses_include(Compiler *c);
 void desugar_missing_to_hash(Compiler *c);
@@ -1726,6 +1732,7 @@ int desugar_dynamic_method(Compiler *c);
 int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind rt);
 void bsu_tab_free(void);
 int desugar_method_call_runtime_name(Compiler *c);
+int desugar_later_undefs(Compiler *c, int cond);   /* analyze_desugar.c (cond: the bodies under a condition, else the others) */
 int desugar_builtin_method_defined_conds(Compiler *c);
 int desugar_engine_branches(Compiler *c);
 void analyze_cond_def_groups(Compiler *c);
@@ -1735,6 +1742,12 @@ int desugar_and_or_defs(Compiler *c);
 int desugar_def_call_args(Compiler *c);
 int desugar_root_instance_method(Compiler *c);
 int desugar_mixin_stand_ins(Compiler *c);
+int desugar_singleton_behinds(Compiler *c);
+/* the hidden name of the mixin's method of a name, for one of n required parameters and a block or none */
+#define MIXIN_BEHIND_FMT "__sg_behind%d%d_%s"
+/* The hidden method that runs Enumerable's or Comparable's method of s's name (desugar_singleton_behinds), where s is
+   an object's own method (`def o.first`) of a name its class has from the mixin alone; -1 for none */
+int an_mixin_behind(Compiler *c, const Scope *s);
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);
 int desugar_concat_builtin_version(Compiler *c);
@@ -1862,6 +1875,7 @@ int desugar_mixin_above(Compiler *c);
 int desugar_mixin_brought_order(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
+int note_lazy_indexed_chains(Compiler *c);   /* a held Lazy with an indexed stage: a second compile */
 int desugar_lazy_values(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
 int mark_step_values_use(Compiler *c);
@@ -2490,6 +2504,9 @@ void settle_returned_tables(Compiler *c);
 int narrow_object_arrays_framed(Compiler *c);
 int narrow_object_arrays_post_fixpoint(Compiler *c);
 void analyze_obj_array_caches_free(void);
+int self_rebound_at(Compiler *c, int id);   /* analyze.c */
+void split_self_calls_undefined_below(Compiler *c);   /* analyze_desugar.c */
+void split_queries_before_undef(Compiler *c);
 
 /* Shared helpers between analyze_desugar.c and analyze_desugar_{op_write,md_guard}.c. */
 int sce_pending_stmt_has_vis(int s);

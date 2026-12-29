@@ -1039,6 +1039,7 @@ static inline void sp_gc_pool_relink(sp_gc_hdr *h) {
   h->marked = 0; h->old = 0; h->dirty = 0; h->frozen = 0; h->aged = 0;
   if (sp_slab_owns(h)) sp_slab_relive(h);
   else SP_GC_HEAP_PUSH(h);
+  SP_GC_CTR_ADD(sp_gc_alloc_full_count, 1);
   sp_gc_bytes_add(h->size);
 }
 static inline SP_ALWAYS_INLINE void *sp_pool_new_inline(sp_pool *q, size_t sz, void (*scn)(void *)) {
@@ -1186,6 +1187,7 @@ static inline sp_PolyArray *sp_PolyArray_new(void) {
     ph->recycle = sp_PolyArray_pool_recycle;
     if (sp_slab_owns(ph)) sp_slab_relive(ph);
     else SP_GC_HEAP_PUSH(ph);
+    SP_GC_CTR_ADD(sp_gc_alloc_full_count, 1);
     sp_gc_bytes_add(ph->size);
     sp_PolyArray *a = (sp_PolyArray *)((char *)ph + sizeof(sp_gc_hdr));
     a->len = 0;

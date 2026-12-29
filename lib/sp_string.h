@@ -639,5 +639,10 @@ void sp_fstr_mark(sp_fstr_table *t);
    filled here through the unit's frozen-string table. */
 typedef struct { sp_String **tab; sp_int cap; } sp_sym_name_cache;
 sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits, sp_sym id);
+/* NoMethodError#name of the Symbol id, in a unit whose first nstatic ids
+   are its static Symbols: the Symbol, or for one interned at run time the
+   frozen String Symbol#name answers */
+sp_RbVal sp_sym_missing_name_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits,
+                                sp_int id, sp_int nstatic);
 void sp_sym_name_cache_mark(sp_sym_name_cache *c);
 #endif /* SP_STRING_H */

@@ -135,6 +135,59 @@ void sp_enum_str_refill(sp_Enumerator *e) {
   t->str_snap = s;
   e->str_bytewise = t->str_kind == SP_ENUM_STR_BYTE || (t->str_kind == SP_ENUM_STR_CODEPOINT && sp_str_ascii_only(s));
 }
+/* The Enumerator of a blockless each_codepoint over a String whose UTF-8 is
+   broken where it is made: a walk yields the codepoints ahead of the broken
+   bytes and raises at the step that reaches them, as CRuby's does. Each walk
+   reads the String as it is at its first step. */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_String *h;
+  const char *s;      /* a run's: the bytes it reads */
+  sp_IntArray *cps;   /* ...and their codepoints (sp_str_codepoints_to_broken) */
+  sp_int at;
+} sp_CodepointRun;
+static void sp_codepoint_run_scan(void *p) {
+  sp_CodepointRun *run = (sp_CodepointRun *)p;
+  sp_mark_rbval(run->direct.last);
+  if (run->h) sp_gc_mark(run->h);
+  if (run->s) sp_mark_string(run->s);
+  if (run->cps) sp_gc_mark(run->cps);
+}
+static sp_EnumRunStep sp_codepoint_run_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
+  sp_CodepointRun *run = (sp_CodepointRun *)direct;
+  SP_GC_ROOT(run);
+  if (!run->cps) {
+    const char *s = sp_str_each_snapshot(run->h);
+    SP_GC_ROOT_STR(s);
+    sp_IntArray *cps = sp_str_codepoints_to_broken(s);
+    sp_gc_wb((void *)run);
+    run->s = s; run->cps = cps;
+  }
+  if (run->at < sp_IntArray_length(run->cps)) {
+    sp_int cp = sp_IntArray_get(run->cps, run->at++);
+    /* (-1 marks the broken bytes) */
+    if (cp < 0) sp_raise_cls("ArgumentError", SPL("invalid byte sequence in UTF-8"));
+    *out = sp_box_int(cp);
+    return SP_ENUM_RUN_YIELD;
+  }
+  *out = sp_box_obj(run->h, SP_BUILTIN_STRBUF);
+  return SP_ENUM_RUN_RETURN;
+}
+static sp_EnumDirect *sp_codepoint_run_fresh(sp_EnumDirect *direct) {
+  SP_GC_ROOT(direct);
+  sp_CodepointRun *run = (sp_CodepointRun *)sp_gc_alloc(sizeof *run, NULL, sp_codepoint_run_scan);
+  *run = (sp_CodepointRun){.direct = {.fresh = sp_codepoint_run_fresh, .pull = sp_codepoint_run_pull}, .h = ((sp_CodepointRun *)direct)->h};
+  return &run->direct;
+}
+/* ...its #size: the String's characters now. FALSE for another Enumerator */
+sp_bool sp_enum_codepoint_size(sp_Enumerator *e, sp_int *n) {
+  sp_EnumDirect *direct = (sp_EnumDirect *)e->gen_cap;
+  if (!direct || direct->pull != sp_codepoint_run_pull) return FALSE;
+  sp_String *h = ((sp_CodepointRun *)direct)->h;
+  *n = h->binary ? (sp_int)sp_String_length(h) : sp_str_length(sp_String_cstr(h));
+  return TRUE;
+}
 sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth) {
   SP_GC_ROOT(h);
   if (!h) sp_nil_recv(meth);
@@ -144,14 +197,16 @@ sp_Enumerator *sp_enum_str_each_h(sp_String *h, const char *meth) {
                      : strcmp(meth, "each_grapheme_cluster") == 0 ? SP_ENUM_STR_GRAPHEME : SP_ENUM_STR_CODEPOINT;
   const char *s = sp_str_each_snapshot(h);
   SP_GC_ROOT_STR(s);
-  /* a broken UTF-8 String's codepoints raise where they are walked, not
-     where the Enumerator is made: none are laid out now, and no snapshot is
-     kept, so the walk lays them out (and raises) */
-  int broken = kind == SP_ENUM_STR_CODEPOINT && !sp_str_is_binary(s) && !sp_str_valid_encoding(s);
-  sp_Enumerator *e = sp_enum_str_new(broken ? sp_PolyArray_new() : sp_str_each_items(s, kind));
+  if (kind == SP_ENUM_STR_CODEPOINT && !sp_str_is_binary(s) && !sp_str_valid_encoding(s)) {
+    sp_CodepointRun *saved = (sp_CodepointRun *)sp_gc_alloc(sizeof *saved, NULL, sp_codepoint_run_scan);
+    SP_GC_ROOT(saved);
+    *saved = (sp_CodepointRun){.direct = {.fresh = sp_codepoint_run_fresh, .pull = sp_codepoint_run_pull}, .h = h};
+    return sp_enum_with_src(sp_Enumerator_new_direct(&saved->direct, sp_box_nil()), sp_box_obj(h, SP_BUILTIN_STRBUF), meth);
+  }
+  sp_Enumerator *e = sp_enum_str_new(sp_str_each_items(s, kind));
   SP_GC_ROOT(e);
   sp_EnumStr *t = sp_enum_str(e);
-  t->str_h = h; t->str_kind = kind; t->str_snap = broken ? NULL : s;
+  t->str_h = h; t->str_kind = kind; t->str_snap = s;
   e->str_bytewise = kind == SP_ENUM_STR_BYTE || (kind == SP_ENUM_STR_CODEPOINT && sp_str_ascii_only(s));
   return sp_enum_with_src(e, sp_box_obj(h, SP_BUILTIN_STRBUF), meth);
 }
@@ -559,7 +614,7 @@ sp_RbVal sp_enum_live_size(sp_Enumerator *e) {
 /* The Enumerator of a blockless each_codepoint over a String that is no
    handle: its codepoints laid out now, as each_byte's are; a broken UTF-8
    String's raise where they are walked, so it takes the handle's
-   Enumerator, which lays them out at each walk (sp_enum_str_each_h). */
+   Enumerator (sp_enum_str_each_h). */
 sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
 sp_Enumerator *sp_enum_str_codepoints(const char *s, sp_RbVal src, const char *meth) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_RBVAL(src);

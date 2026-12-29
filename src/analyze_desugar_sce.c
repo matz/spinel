@@ -634,6 +634,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
     nt_node_set_int(tmp, i, "node_eval", 1);
     if (path) nt_node_set_str(tmp, i, "node_eval_file", path);
   }
+  rtconst_note_text(c, tmp);
   w.path = tmp->source_file; w.line = sf.line; w.base = base;
   if (sce_where == SCE_STEP && sce_names_only) {   /* (a later text of a loop: its names alone) */
     sce_text_names_note(tmp, sce_step_stmt);
@@ -923,6 +924,15 @@ static int sce_write_aliased(const NodeTable *nt, int w) {
   return k == NK_ConstantWriteNode || k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode ||
          k == NK_ClassVariableWriteNode || k == NK_GlobalVariableWriteNode || k == NK_ConstantPathWriteNode;
 }
+static int dmu_table_literal(const NodeTable *nt, int v, int *frozen);
+/* Is the list write w gives constant `name` what an each sees: a frozen one of literals, whatever reads it (another
+   class's constant of the name, which the program changes, among them), or one no read changes or hands on? */
+static int sce_const_list_kept(const NodeTable *nt, SceConsts *x, int w, const char *name, int excused, int no_alias) {
+  int frozen = 0;
+  int tv = dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen);
+  if (tv >= 0 && frozen && nt_kind(nt, tv) == NK_ArrayNode) return 1;
+  return sce_const_unmutated(nt, x, name, excused, no_alias) && !sce_const_list_escapes(nt, x, name);
+}
 static int sce_const_elems(
 const NodeTable *nt, SceConsts *x, int body, int before, const char *name, int excused,
                               const char ***out) {
@@ -934,8 +944,7 @@ const NodeTable *nt, SceConsts *x, int body, int before, const char *name, int e
       w = bb[i];
     }
   /* the attr splat (the only caller with excused reads) takes no alias */
-  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_unmutated(nt, x, name, excused, excused > 0) ||
-      sce_const_list_escapes(nt, x, name)) return -1;
+  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_list_kept(nt, x, w, name, excused, excused > 0)) return -1;
   /* (a list written `[..].freeze` is the literal only under the builtin's freeze) */
   int wv = nt_ref(nt, w, "value");
   if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode && nt_name_is(nt, wv, SYM_FREEZE) && core_method_redefined(nt, "Array", "freeze")) return -1;
@@ -951,8 +960,7 @@ static int sce_const_array(const NodeTable *nt, SceConsts *x, int body, int befo
       if (w >= 0 || i >= before) return -1;
       w = bb[i];
     }
-  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_unmutated(nt, x, name, 0, 0) || sce_const_list_escapes(nt, x, name))
-    return -1;
+  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_list_kept(nt, x, w, name, 0, 0)) return -1;
   int wv = nt_ref(nt, w, "value");
   if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode && nt_name_is(nt, wv, SYM_FREEZE) && core_method_redefined(nt, "Array", "freeze")) return -1;
   int v = lsp_write_value(nt, w, NULL);
@@ -2143,6 +2151,48 @@ static int dmu_table_handed_on(Compiler *c, DmuConsts *x, const char *cn, int sk
       const char *nm = nt_str(nt, id, "name");
       if (id != skip && nm && sp_streq(nm, cn) && dmu_read_hands_on(c, x, par, id)) return 1;
     }
+  return 0;
+}
+/* Does the program store into the Array or Hash that node n answers: as the receiver of a call that is no reader
+   (`T.each { }[:b] = 2`) or of an indexed write, through a local n is written to, or through another iteration, which
+   answers it again? (A use that hands it on, as an argument or as a method's value, is not followed.) */
+static int dmu_answer_stored(Compiler *c, DmuConsts *x, const int *par, int n, int depth) {
+  const NodeTable *nt = c->nt;
+  static const char *const SELF[] = { "each", "each_pair", "each_key", "each_value", "each_with_index", "each_entry", "reverse_each", "freeze", "itself", NULL };
+  int p = par[n];
+  while (p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode || nt_kind(nt, p) == NK_StatementsNode)) {
+    int bn = 0;
+    const int *b = nt_arr(nt, p, "body", &bn);
+    if (nt_kind(nt, p) == NK_StatementsNode && (bn < 1 || b[bn - 1] != n)) return 0;
+    n = p;
+    p = par[p];
+  }
+  if (p < 0 || depth > 4) return 0;
+  NodeKind k = nt_kind(nt, p);
+  if (nt_kind_traits(k) & NTK_INDEX_W) return nt_ref(nt, p, "receiver") == n;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, p, "name");
+    if (nt_ref(nt, p, "receiver") != n) return 0;
+    if (str_in(nm, SELF)) return dmu_answer_stored(c, x, par, p, depth + 1);
+    return dmu_bad_reader(nt, x, nm);
+  }
+  if (k != NK_LocalVariableWriteNode || nt_ref(nt, p, "value") != n) return 0;
+  const char *ln = nt_str(nt, p, "name");
+  NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r)
+    if (ln && nt_str_is(nt, r, "name", ln) && par[r] >= 0 && dmu_answer_stored(c, x, par, r, depth + 1)) return 1;
+  return 0;
+}
+/* ...what an iteration of the constant cn, but for the read skip, answers */
+static int dmu_table_answer_stored(Compiler *c, DmuConsts *x, const char *cn, int skip) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  static const char *const ITER[] = { "each", "each_pair", "each_key", "each_value", "each_with_index", "each_entry", "reverse_each", NULL };
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int call = id != skip && nm && sp_streq(nm, cn) && par[id] >= 0 ? dmu_receiver_call(nt, par, id) : -1;
+    if (call >= 0 && par[call] >= 0 && nt_ref(nt, call, "block") >= 0 && str_in(nt_str(nt, call, "name"), ITER) &&
+        dmu_answer_stored(c, x, par, call, 0)) return 1;
+  }
   return 0;
 }
 static int dmu_is_name(const char *nm, const char *const *names, int nn) {
@@ -3805,7 +3855,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, side == DMU_KEYS);
     /* (a Hash of other values too, `{path: %w[. lib]}`, which the copies read where the table holds them: a
        constant of this body, so the name means it in a method's body too, and a loop that sets no constant) */
-    if (tv < 0 && wi >= 0 && (want & DMU_DEFINES) && dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_DEFINES) > 0 &&
+    if (tv < 0 && wi >= 0 && (want & DMU_DEFINES) && dmu_defines(nt, nt_ref(nt, blk, "body"), want & ~DMU_CONST_SETS) > 0 &&
         dmu_defines(nt, nt_ref(nt, blk, "body"), DMU_CONST_SETS) == 0 && !core_method_redefined(nt, "Hash", "[]")) {
       tv = dmu_table_literal_ex(nt, nt_ref(nt, w, "value"), &frozen, 1);
       held = tv >= 0;
@@ -3856,6 +3906,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
     if (!dmu_const_settled(nt, dc, recv_of, n0, wbody, cn, w, r, frozen, comp_parent_map(c), blk, own)) return 0;
     /* (the copies read an entry each time they run, so none may come to hold another object) */
     if (held && !frozen && (!dropped || dmu_table_handed_on(c, dc, cn, r))) return 0;
+    if (!held && !frozen && dmu_table_answer_stored(c, dc, cn, r)) return 0;   /* (they are of the literal's entries) */
     tcn = cn;
     if (wi < 0 && !frozen)   /* (a path's read of the table may change it) */
       NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) { const char *pn = nt_str(nt, id, "name"); if (id != r && pn && sp_streq(pn, cn)) return 0; }
@@ -4496,6 +4547,7 @@ typedef struct {
   int upto, cap;
   int *holder;          /* body node -> its class or module, else -1 */
   SceNamed defs, refs;
+  SceNamed cwrites;     /* constant name -> each node that gives it a value */
   SpStrSet writes;
   SpStrIntMap reach;    /* class name -> does a scoped hook reach it */
 } SceIx;
@@ -4534,6 +4586,7 @@ static void sce_ix_update(SceIx *x, const NodeTable *nt) {
       int target = nt_ref(nt, n, "target");
       const char *nm = nt_str(nt, target >= 0 ? target : n, "name");
       if (nm) sp_strset_add_ref(&x->writes, nm, 16);
+      sce_named_add(&x->cwrites, nm, n);
       stale = 1;
     }
   }
@@ -4546,6 +4599,8 @@ static void sce_ix_free(SceIx *x) {
   free(x->defs.node);
   anh_free(&x->refs.h);
   free(x->refs.node);
+  anh_free(&x->cwrites.h);
+  free(x->cwrites.node);
   sp_strset_free_refs(&x->writes);
   sp_strint_free_refs(&x->reach);
   memset(x, 0, sizeof *x);
@@ -5084,6 +5139,101 @@ static int sce_program_reflects_scoped(const Compiler *c, const NodeTable *nt, S
   /* the aliases, undefs and calls naming one, which place nothing */
   return sce_program_defines_nodefs(nt, sce_name_reflective);
 }
+/* May a const_set or remove_const write constant sn: one naming sn, or one whose name is not in the text (also the
+   name of const_set as a value, an_const_set_any)? The names
+   written and the unnamed case are gathered once per node table while its count and version hold. */
+static int sce_reflect_may_write(const NodeTable *nt, const char *sn) {
+  static const NodeTable *memo_nt;
+  static NtStamp memo_st;
+  static int memo_count = -1, memo_any;
+  static SpStrSet memo_names;
+  if (memo_nt != nt || memo_count != nt->count || !nt_stamp_holds(nt, memo_st, 0)) {
+    sp_strset_clear_owned(&memo_names);
+    const int *par = nt_parents((NodeTable *)nt);
+    int any = an_const_set_any(nt, par, nt->count);
+    NT_FOREACH_KIND(nt, NK_CallNode, w) {
+      if (any) break;
+      const char *cn = nt_str(nt, w, "name"), *set = NULL;
+      if (!cn) continue;
+      if (an_const_set_call(nt, w, &set)) { if (!set) any = 1; else sp_strset_add_copy(&memo_names, set, 16); continue; }
+    }
+    memo_nt = nt; memo_st = nt_stamp(nt); memo_count = nt->count; memo_any = any;
+  }
+  return memo_any || sp_strset_has(&memo_names, sn);
+}
+/* Is node v a literal that is never a class: a number, a String, a Symbol, nil, true, false, an Array or a Hash? */
+static int sce_value_no_class(const NodeTable *nt, int v) {
+  switch (nt_kind(nt, v)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode: case NK_NilNode:
+    case NK_TrueNode: case NK_FalseNode: case NK_ArrayNode: case NK_HashNode: return 1;
+    default: return 0;
+  }
+}
+/* The one write that gives superclass constant `sn` a value, where the program writes sn once and has no class or
+   module body of that name (a body's name is the class the body makes, `Mid`, whatever a module's `Mid = Plain`
+   holds); -1 for none */
+static int sce_single_write(const SceIx *x, const NodeTable *nt, const char *sn) {
+  int w = -1;
+  for (int i = anh_find(&x->cwrites.h, sn); i >= 0; i = x->cwrites.h.next[i]) {
+    int n = x->cwrites.node[i];
+    /* (a write of a literal that is no class, `Q::X = 5`, cannot hold a class with a hook) */
+    int v = nt_kind(nt, n) == NK_ConstantWriteNode || nt_kind(nt, n) == NK_ConstantPathWriteNode ? nt_ref(nt, n, "value") : -1;
+    if (v >= 0 && sce_value_no_class(nt, v)) continue;
+    if (w >= 0) return -1;
+    w = n;
+  }
+  if (w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode || anh_find(&x->defs.h, sn) >= 0) return -1;
+  /* (a const_set or remove_const may write sn too: one of sn, or one whose name is not in the text) */
+  if (sce_reflect_may_write(nt, sn)) return -1;
+  return w;
+}
+/* The constant a superclass constant `sn` holds where its one write is a plain constant (`Alias = HookBase`):
+   that constant's name; NULL for any other */
+static const char *sce_alias_of(const SceIx *x, const NodeTable *nt, const char *sn) {
+  int w = sce_single_write(x, nt, sn);
+  int v = w >= 0 ? nt_ref(nt, w, "value") : -1;
+  return v >= 0 && nt_is_const_ref_kind(nt_kind(nt, v)) ? nt_str(nt, v, "name") : NULL;
+}
+/* Has `sn` a class or module body that is not one of its constant writes (`class A` beside `A = HookBase`; a write
+   `X = Class.new` is its own body)? */
+static int sce_body_besides_writes(const SceIx *x, const char *sn) {
+  for (int i = anh_find(&x->defs.h, sn); i >= 0; i = x->defs.h.next[i]) {
+    int d = x->defs.node[i], own = 0;
+    for (int j = anh_find(&x->cwrites.h, sn); j >= 0 && !own; j = x->cwrites.h.next[j]) own = x->cwrites.node[j] == d;
+    if (!own) return 1;
+  }
+  return 0;
+}
+static int sce_class_reaches(SceIx *x, const NodeTable *nt, const SceScoped *sc, const char *hn, int depth);
+/* May a constant superclass `sn` that the program gives a value hold a class a hook in sc reaches? Its one write
+   `X = Struct.new(:a)` or `X = Data.define(:a)` with no block makes a class below Struct or Data (whose own hooks
+   run another way, so only Object's and BasicObject's count); `X =
+   Class.new(Base)` with no block one below Base (no argument: below Object). Any other value, or a name written more
+   than once, may hold any class. */
+static int sce_value_may_reach(SceIx *x, const NodeTable *nt, const SceScoped *sc, const char *sn, int depth) {
+  if (depth > 64) return 1;
+  int w = sce_single_write(x, nt, sn);
+  int v = w >= 0 ? nt_ref(nt, w, "value") : -1;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return 1;
+  int r = nt_ref(nt, v, "receiver");
+  const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  const char *m = nt_str(nt, v, "name");
+  if (!rn || !m) return 1;
+  /* (Struct's and Data's own hooks run for such a class another way, as for `class Y < Struct.new(:a)`) */
+  if ((sp_streq(rn, "Struct") && sp_streq(m, "new")) || (sp_streq(rn, "Data") && sp_streq(m, "define")))
+    return sce_scoped_has(sc, "Object") || sce_scoped_has(sc, "BasicObject");
+  if (sce_scoped_has(sc, rn)) return 1;
+  int ac = 0; const int *av = nt_call_args(nt, v, &ac);
+  if (sp_streq(rn, "Class") && sp_streq(m, "new")) {
+    if (ac == 0) return sce_scoped_has(sc, "Object") || sce_scoped_has(sc, "BasicObject");
+    if (ac != 1 || nt_kind(nt, av[0]) != NK_ConstantReadNode) return 1;
+    const char *bn = nt_str(nt, av[0], "name");
+    if (!bn || sce_scoped_has(sc, bn)) return 1;
+    if (anh_find(&x->defs.h, bn) >= 0) return sce_class_reaches(x, nt, sc, bn, depth + 1);
+    return sp_strset_has(&x->writes, bn) ? sce_value_may_reach(x, nt, sc, bn, depth + 1) : 0;
+  }
+  return 1;
+}
 /* May superclass `sn` be a class a module's hook reaches that no body of its
    name shows? ("*" in sc: a module's hook is among them.) Only a class written
    by name with a `class` statement is followed: a constant given a value
@@ -5114,7 +5264,20 @@ static int sce_class_reaches(SceIx *x, const NodeTable *nt, const SceScoped *sc,
     NodeKind sk = nt_kind(nt, sup);
     if (!nt_is_const_ref_kind(sk)) { hit = sc->n > 0; break; }
     const char *sn = nt_str(nt, sup, "name");
+    /* (a constant holding a class, `Alias = HookBase`, is that class) */
+    for (int d = 0; sn && d < 16; d++) {
+      if (sce_scoped_has(sc, sn)) break;
+      const char *an = sce_alias_of(x, nt, sn);
+      if (!an) break;
+      sn = an;
+    }
     if (sce_scoped_has(sc, sn) || (sc->n > 0 && sce_super_unseen(x, nt, sc, sn))) { hit = 1; break; }
+    /* (a name that is both a constant given a value and a class or module body, `module Q; A = HookBase; end` beside
+       `class A`: which one a header reads is the lexical lookup's, which this check does not do) */
+    if (sc->n > 0 && sn && sp_strset_has(&x->writes, sn) && sce_body_besides_writes(x, sn)) { hit = 1; break; }
+    /* (a constant given another value, `X = Class.new(HookBase)`, may hold a class with a hook of its own too) */
+    if (sc->n > 0 && sn && anh_find(&x->defs.h, sn) < 0 && sp_strset_has(&x->writes, sn) &&
+        sce_value_may_reach(x, nt, sc, sn, depth)) { hit = 1; break; }
     for (int j = anh_find(&x->defs.h, sn); sn && j >= 0 && !hit; j = x->defs.h.next[j])
       if (class_def_is_class(nt, x->defs.node[j])) {
         hit = sce_class_reaches(x, nt, sc, sn, depth + 1);
@@ -6509,15 +6672,37 @@ static int bsc_new_on_class_value(const NodeTable *nt, int call, const char *cn)
   int ac = 0; (void)nt_call_args(nt, call, &ac);
   return (sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Time") || sp_streq(cn, "Range") || (sp_streq(cn, "String") && !ac)) && nt_ref(nt, call, "block") < 0;
 }
+/* The names the program gives a value as constants (`S = String`, `M::S ||= String`), into *set */
+static void bsc_assigned_names(const NodeTable *nt, SpStrSet *set) {
+  static const NodeKind kinds[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                    NK_ConstantOperatorWriteNode, NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                    NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode, NK_ConstantTargetNode,
+                                    NK_ConstantPathTargetNode };
+  for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+    NT_FOREACH_KIND(nt, kinds[k], w) {
+      int t = nt_ref(nt, w, "target");
+      const char *wn = nt_str(nt, t >= 0 ? t : w, "name");
+      if (wn) sp_strset_add_ref(set, wn, 16);
+    }
+}
 static int bsc_subclassed(Compiler *c, const char *cn) {
   const NodeTable *nt = c->nt;
   if (!is_string_class_name(cn) && !sp_streq(cn, "Array") && !sp_streq(cn, "Hash") && !sp_streq(cn, "Time") && !sp_streq(cn, "Range")) return 0;
-  for (int n = comp_kind_first(c, NK_ClassNode); n >= 0; n = comp_kind_next(c, n)) {
+  SpStrSet assigned; memset(&assigned, 0, sizeof assigned);
+  int have = 0, hit = 0;
+  for (int n = comp_kind_first(c, NK_ClassNode); n >= 0 && !hit; n = comp_kind_next(c, n)) {
     int sup = nt_kind(nt, n) == NK_ClassNode ? class_def_super(nt, n) : -1;
-    const char *sn = sup >= 0 && nt_kind(nt, sup) == NK_ConstantReadNode ? nt_str(nt, sup, "name") : NULL;
-    if (sn && sp_streq(sn, cn)) return 1;
+    const char *sn = sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
+    if (!sn) continue;
+    if (sp_streq(sn, cn)) hit = 1;
+    /* (a constant given a value, `S = String` then `class MyS < S`, may hold cn) */
+    else {
+      if (!have) { bsc_assigned_names(nt, &assigned); have = 1; }
+      hit = sp_strset_has(&assigned, sn);
+    }
   }
-  return 0;
+  sp_strset_free_refs(&assigned);
+  return hit;
 }
 static int bsc_builtin_one_class(const char *cn) {
   static const char *const B[] = { "String", "Array", "Hash", "Symbol", "Integer", "Float",

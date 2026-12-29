@@ -1,0 +1,24 @@
+2 slice: [true, [[3, 1], [2]]]
+2 cons: [true, [[3, 1], [1, 2]]]
+2 inject: [3, 1, 2]
+2 first: [[3, 1], 2]
+2 sort_by: [1, 2, 3]
+3 slice: [true, [[[:a, 1], [:b, 2]]]]
+3 cons: [true, [[[:a, 1], [:b, 2]]]]
+3 inject: [[:a, 1], [:b, 2]]
+3 first: [[:a, 1], [:b, 2]]
+3 sort_by: [[:a, 1], [:b, 2]]
+4 slice: [true, [[1, 2], [3]]]
+4 cons: [true, [[1, 2], [2, 3]]]
+4 inject: [1, 2, 3]
+4 first: [[1, 2], 3]
+4 sort_by: [1, 2, 3]
+5 slice: [true, [[1, 2], [3, 4]]]
+5 cons: [true, [[1, 2], [2, 3], [3, 4]]]
+5 inject: [1, 2, 3, 4]
+5 first: [[[1, 2], 3], 4]
+5 sort_by: [1, 2, 3, 4]
+nil slice: NoMethodError: undefined method 'each_slice' for nil
+nil inject: NoMethodError: undefined method 'inject' for nil
+string sort_by: NoMethodError: undefined method 'sort_by' for an instance of String
+beginless: TypeError: can't iterate from NilClass

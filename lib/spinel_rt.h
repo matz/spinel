@@ -9837,6 +9837,8 @@ static SP_O0_INLINE sp_bool sp_poly_range_endless(sp_RbVal v) {
 sp_RbVal sp_poly_range_walker(sp_RbVal v);
 /* What sum and zip walk by index: an Array or an endless Integer Range as it is, else its members as an Array */
 sp_RbVal sp_poly_index_walk(sp_RbVal v, const char *m);
+/* A turn of a walk of the endless Range r by windows: a holds its n items from the one at *at, which moves on by step */
+int sp_poly_open_window(sp_RbVal r, sp_int *at, sp_int *i, sp_int step, sp_int n, sp_PolyArray *a);
 /* The walker of a generator or endless Enumerator; nil for anything else
    (the boxed select's walk, whose other receivers it renders as an Array) */
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_walker_of(sp_RbVal v) {

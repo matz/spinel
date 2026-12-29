@@ -1545,19 +1545,20 @@ LowerFn desugar_backtrace_locations_at, desugar_backtrace_locations_left;
 LowerFn desugar_io_popen_block_at, desugar_io_popen_block_left;
 LowerGate desugar_builtin_kwsplat_gate;
 LowerGate desugar_const_set_write_gate, desugar_top_const_path_write_gate;
-LowerFn desugar_body_send_decl_at, desugar_body_send_decl_left;
+LowerFn desugar_body_send_decl_at, desugar_body_send_decl_left;              /* analyze_body_desugar.c */
 LowerFn desugar_body_mixin_each_at, desugar_body_mixin_each_left;
 LowerFn desugar_body_class_exec_args_at, desugar_body_class_exec_args_left;
-LowerFn desugar_builtin_reopen_self_calls_at, desugar_builtin_ivars_at;
+LowerFn desugar_builtin_reopen_self_calls_at, desugar_builtin_ivars_at;      /* analyze_desugar.c */
 LowerFn desugar_body_self_ivar_access_at, desugar_body_singleton_class_meta_at, desugar_body_inherited_alias_at, desugar_const_ivar_call_at;
-LowerFn desugar_const_set_write_at, desugar_const_set_write_left;
-LowerFn desugar_top_const_path_write_at, desugar_top_const_path_write_left;
+LowerFn desugar_const_set_write_at, desugar_const_set_write_left;            /* analyze.c */
+LowerFn desugar_top_const_path_write_at, desugar_top_const_path_write_left;  /* analyze_desugar.c */
 LowerFn desugar_const_picked_value_at, desugar_const_picked_value_left;   /* analyze_desugar.c */
-LowerFn desugar_struct_subclass_new_write_at, desugar_struct_subclass_new_write_left;
-LowerFn refuse_superclass_exprs_at, desugar_sym_to_proc_call_at, desugar_sym_to_proc_lambda_at, desugar_builtin_kwsplat_at;
+LowerFn desugar_struct_subclass_new_write_at, desugar_struct_subclass_new_write_left;   /* analyze_body_desugar.c */
+LowerFn refuse_superclass_exprs_at;
+LowerFn desugar_sym_to_proc_call_at, desugar_sym_to_proc_lambda_at, desugar_builtin_kwsplat_at;   /* analyze.c */
 LowerGate desugar_user_backtick_gate;
 LowerFn desugar_user_backtick_at;                                            /* analyze.c */
-LowerFn desugar_explicit_initialize_calls_at;
+LowerFn desugar_explicit_initialize_calls_at;                                /* analyze_body_desugar.c */
 LowerFn desugar_body_local_scopes_at, desugar_define_method_captures_at;     /* analyze_desugar.c */
 LowerFn desugar_builder_block_param_at, desugar_builder_block_param_left;   /* analyze_desugar.c */
 LowerFn desugar_forwarding_to_rest_callee_at, desugar_recursive_param_defaults_at;
@@ -1570,12 +1571,12 @@ LowerFn desugar_class_body_values_at, desugar_class_body_values_left;
 LowerFn desugar_singleton_class_define_method_at, desugar_singleton_class_define_method_left;
 LowerFn desugar_define_method_proc_arg_at, desugar_define_method_proc_arg_eval_at, desugar_define_method_keywords_at;
 LowerFn desugar_block_implicit_rest_at, desugar_block_implicit_rest_left;
-LowerFn desugar_noarg_display_wrappers_at, desugar_noarg_display_wrappers_left;   /* analyze.c */
+LowerFn desugar_noarg_display_wrappers_at, desugar_noarg_display_wrappers_left;   /* analyze_body_desugar.c */
 /* The `__noarg` sibling desugar_noarg_display_wrappers made for the display
    of method mi under name (to_s or inspect; mi's def, or the def an alias
    of that name runs, links it): class cls's version of it (a module's def:
    the copy cls has; *dc, when given, the class it belongs to), else the
-   sibling's own scope; -1 for none (analyze.c) */
+   sibling's own scope; -1 for none (analyze_body_desugar.c) */
 int noarg_display_wrapper(Compiler *c, int cls, int mi, const char *name, int *dc);
 /* Link each def with parameters a singleton class holds (register_singleton_defs
    moved it there: `def o.m`, a `class << o` body) and no sibling of its own
@@ -1583,14 +1584,14 @@ int noarg_display_wrapper(Compiler *c, int cls, int mi, const char *name, int *d
    parent's chain, once resolve_parents and the mixins made it): the desugar
    makes siblings in class and module bodies only, and the class's sibling
    calls the name on the object, which dispatches to the singleton's version
-   with its defaults (analyze.c) */
+   with its defaults (analyze_body_desugar.c) */
 void noarg_link_singleton_defs(Compiler *c);
 LowerFn desugar_bind_attr_helpers_at, desugar_bind_attr_helpers_left;
 LowerGate desugar_bind_attr_helpers_gate;
 LowerFn desugar_bind_member_helpers_at, desugar_bind_member_helpers_left;
 LowerFn desugar_self_superclass_at, desugar_self_superclass_left;
-LowerFn desugar_enum_chain_shapes_at;
-LowerFn desugar_paren_block_arg_at, desugar_paren_block_arg_left;           /* analyze.c */
+LowerFn desugar_enum_chain_shapes_at;                                        /* analyze.c */
+LowerFn desugar_paren_block_arg_at, desugar_paren_block_arg_left;            /* analyze_body_desugar.c */
 LowerFn desugar_seq_operand_at, desugar_seq_operand_left;
 LowerFn desugar_paren_operands_at, desugar_paren_operands_left;
 LowerFn desugar_own_methods_list_at, desugar_own_methods_list_left;
@@ -1712,7 +1713,7 @@ void an_rewrite_array_subclass_new(Compiler *c, int id);
 /* ...for a call a literal send (`Row.send(:new, *a)`) has just become: the splats of the calls it makes are spread by
    length too, as the pass over the written ones does at its end. */
 void an_rewrite_sent_subclass_new(Compiler *c, int id);
-/* `Module.nesting` at call id, once it stands in the tree: the classes and modules whose bodies hold it (analyze.c) */
+/* `Module.nesting` at call id, once it stands in the tree: the classes and modules whose bodies hold it (analyze_body_desugar.c) */
 void an_lower_module_nesting(Compiler *c, int id);
 int type_block_rest_params(Compiler *c);
 void check_block_rest_support(Compiler *c);
@@ -2003,7 +2004,7 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h);
 int desugar_include_math_methods(Compiler *c, HostStep *h);
 int desugar_delegate_class_superclass(Compiler *c, HostStep *h);   /* class X < DelegateClass(C) -> a Delegator subclass of C's delegating methods ahead of it */
 #define SUPERCLASS_CALL_WHAT "a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)"
-void refuse_superclass_expr(Compiler *c, int id, const char *what);
+void refuse_superclass_expr(Compiler *c, int id, const char *what);   /* analyze_body_desugar.c */
 int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap);
 int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap);
 int desugar_superclass_maker(Compiler *c, HostStep *h);   /* analyze_supermaker.c: class X < M.make(C) -> the class make builds, ahead of X */

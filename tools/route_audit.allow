@@ -4,7 +4,7 @@
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
 files: src/analyze_desugar_masgn.c
-files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_nullable.c src/analyze_obj_array.c
+files: src/analyze.c src/analyze_body_desugar.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_nullable.c src/analyze_obj_array.c
 files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_narrow.c
@@ -164,7 +164,7 @@ src/analyze.c pf_in_class_dispatch a scope's own name
 src/analyze.c pf_read_call a scope's own name
 src/analyze.c pf_scope_named a scope's own name
 src/analyze.c pf_wanted a scope's own name
-src/analyze.c reinit_reaches a scope's own name
+src/analyze_body_desugar.c reinit_reaches a scope's own name
 src/analyze.c rewrite_array_subclass_super super, by its def's name
 src/analyze.c super_reach super, by its def's name
 src/analyze_cls.c cf_kdyn_method a scope's own name
@@ -309,7 +309,7 @@ src/call_plan.c module_defines a module's own definition of a listed name
 src/call_plan.c module_listable a name a module's list asks
 src/call_plan.c module_own a module's own definition of a listed name
 src/call_plan.c ct_member comp_member_in_chain the table's method and attribute of the name, ranked by call_target (the plan's own table answer, not a call's target)
-src/analyze.c noarg_link_singleton_defs comp_method_in_chain the `__noarg` sibling the desugar made in the class above a singleton class, by its spaced name (a link the singleton's def records once, no call's target)
+src/analyze_body_desugar.c noarg_link_singleton_defs comp_method_in_chain the `__noarg` sibling the desugar made in the class above a singleton class, by its spaced name (a link the singleton's def records once, no call's target)
 src/compiler.c comp_time_reopen_defines whether the program's reopen of Time defines a name, so a Time subclass's call of it is not taken for Time's in-place conversion or copy
 src/analyze.c rms_builtin_receiver whether a fold's receiver class defines reduce/inject itself, so the fold is the builtin's
 src/call_plan.c cplan_class_value_builtin_answers whether a reopened Class or Module defines a Module method's name, so the builtin answers a class value

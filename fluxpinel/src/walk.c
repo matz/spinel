@@ -2740,6 +2740,10 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
     return fx_send(self, name, argc, argv);
   /* a method that a class has as an object (eql?, singleton_method): the call with self as the receiver */
   if (self.tag == SP_TAG_CLASS && fx_rs_responds(self, name) && !fx_undef_hides(self, s)) return fx_send(self, name, argc, argv);
+  /* Public Object methods such as hash and singleton_methods use the
+     same lookup as an explicit call on self. */
+  if (fx_is_fx_object(self) && fx_object_method_name(name) && !fx_kernel_private(name) && !fx_undef_hides(self, s))
+    return fx_send(self, name, argc, argv);
   if (fx_method_missing(self, name, argc, argv, NULL, why, &out)) return out;
   fx_trace_missing("Kernel#", name, argc);
   /* a bare name that could be a local variable is a NameError, which

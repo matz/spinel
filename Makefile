@@ -1449,6 +1449,13 @@ test-run: parse-warnings-test
 parse-warnings-test: $(SPINEL)
 	@tools/parse_warnings_check.sh
 
+# RUBY_PLATFORM is probed alike with MSYS_NO_PATHCONV=1 under SPINEL_SHELL
+# (tools/platform_probe_check.sh).
+.PHONY: platform-probe-test
+test-run: platform-probe-test
+platform-probe-test: $(SPINEL)
+	@tools/platform_probe_check.sh
+
 # A parse error as CRuby with Prism prints it: the source lines, the `^~~`
 # underline, a repeated message once, color only on a terminal
 # (tools/parse_errors_check.sh).

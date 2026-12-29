@@ -24075,8 +24075,11 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
   nt_scope_locals_set(nt, blk, names, ln);
   int call = te_call(nt, coll, "each", -1, blk);
   int line = nt_int(nt, id, "node_line", 0);
-  for (int n = n1; n < nt->count; n++)
+  for (int n = n1; n < nt->count; n++) {
     if (!nt_int(nt, n, "node_line", 0)) nt_node_set_int(nt, n, "node_line", line);
+    /* (runs where the loop stands: the each it calls is the one in force there) */
+    nt_pass_flag_set(nt, n, NT_PF_NODE_IN_PLACE);
+  }
   nt_node_set_int(nt, blk, "for_block", 1);
   if (ndecl) {
     int fn = 0; const int *fb = nt_arr(nt, fstmts, "body", &fn);
@@ -24090,6 +24093,7 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
     nt_node_set_arr(nt, fstmts, "body", nf, fn + ndecl);
     free(nf);
   }
+  nt_origin_set(nt, call, id, 'r', 0);   /* placed by the loop, not by the statements it is linked under */
   an_replace_child(c, parent, id, call);
   comp_grow_node_arrays(c);
   comp_stamp_scope_from(c, n1, id);
@@ -24100,13 +24104,14 @@ static int for_each_block(Compiler *c, int id, int coll, int cid) {
   return 1;
 }
 
-/* Has the program a class of its own whose instances answer
-   an each a `for` over a boxed value may call? */
+/* Has the program a class of its own that answers an each a `for` over a
+   boxed value may call, by its instances or itself? */
 static int for_poly_may_be_user_each(Compiler *c, int id) {
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ki = &c->classes[k];
-    if (!ki->name || comp_class_is_module(c, ki) || ki->is_native_class || ki->is_struct ||
-        is_builtin_reopen(ki->name) || k == c->toplevel_class) continue;
+    if (!ki->name || ki->is_native_class || k == c->toplevel_class) continue;
+    if (call_target(c, id, k, "each", CT_CMETHOD | CT_METHODS, NULL) >= 0) return 1;   /* (the value may be the class) */
+    if (comp_class_is_module(c, ki) || ki->is_struct || is_builtin_reopen(ki->name)) continue;
     if (call_target(c, id, k, "each", CT_METHODS, NULL) >= 0) return 1;
   }
   return 0;
@@ -24126,6 +24131,10 @@ static int desugar_for_enumerable(Compiler *c) {
        be: the loop is that each's block, whatever the value is, as CRuby's
        `for` calls each; the collected walk reads a builtin's items only) */
     if (rt == TY_POLY && for_poly_may_be_user_each(c, id)) {
+      if (for_each_block(c, id, coll, -1)) changed = 1;
+      continue;
+    }
+    if (rt == TY_CLASS) {   /* (a class or a module: its own each, or the NoMethodError the call raises) */
       if (for_each_block(c, id, coll, -1)) changed = 1;
       continue;
     }

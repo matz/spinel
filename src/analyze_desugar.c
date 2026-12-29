@@ -8627,8 +8627,7 @@ int desugar_array_op_to_ary(Compiler *c) {
                  call_attr_target(c, id, ty_object_class(at), "to_ary", 0, NULL);
     if (mi < 0 && !reader) continue;
     /* (one with a required parameter raises at run time, and the object may have none yet, or no longer) */
-    int typed = mi >= 0 && ty_is_array(c->scopes[mi].ret) && !cplan_conv_taken_away(c, ty_object_class(at), "to_ary") &&
-                !cplan_conv_may_lack(c, id, -1, ty_object_class(at), "to_ary") &&
+    int typed = mi >= 0 && ty_is_array(c->scopes[mi].ret) && !cplan_conv_by_hook(c, id, -1, ty_object_class(at), "to_ary") &&
                 (c->scopes[mi].nparams == 0 ||
                  (dn >= 0 && nt_kind(nt, dn) == NK_DefNode && def_params_all_optional(nt, nt_ref(nt, dn, "parameters"))));
     int base = nt->count;
@@ -18967,16 +18966,22 @@ static int dsend_name_has_def(Compiler *c, const char *name, int depth) {
 }
 /* Is `name` a writer's (`size=`) no def of the program's spells, so that it takes no block: an attribute's, a Struct
    member's or a builtin's? Its arm is the plain write, which no lowering makes of a call that carries one. */
-static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, const char *name) {
+static int dsend_writer_takes_no_block(Compiler *c, int id, int blk, const char *name) {
   size_t n = strlen(name);
   if (n < 2 || name[n - 1] != '=' || !(name[0] == '_' || isalpha((unsigned char)name[0]) || (name[0] & 0x80))) return 0;
-  if (!dsend_block_is_sound(c, id, blk)) return 0;
-  if (dsend_name_has_def(c, name, 0)) return 0;
+  return dsend_block_is_sound(c, id, blk) && !dsend_name_has_def(c, name, 0);
+}
+static int dsend_writer_has_class_mm(Compiler *c, int id, int recv) {
+  if (ty_is_object(infer_type(c, recv))) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 && !cls_fact_excludes_class_value(c, recv, k)) return 1;
+  return 0;
+}
+static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, const char *name) {
+  if (!dsend_writer_takes_no_block(c, id, blk, name)) return 0;
   /* (a method_missing the receiver may have, a class's own among them, is given the block of the call it misses) */
   int mm, guard;
-  if (!ty_is_object(infer_type(c, recv)))
-    for (int k = 0; k < c->nclasses; k++)
-      if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 && !cls_fact_excludes_class_value(c, recv, k)) return 0;
+  if (dsend_writer_has_class_mm(c, id, recv)) return 0;
   return dsend_recv_mm_classes(c, id, recv, &mm, 1, &guard) == 0;
 }
 
@@ -25653,8 +25658,7 @@ int desugar_splat_to_a(Compiler *c) {
     /* a File::Stat has the type of a File and no to_a: the run time tells them apart, as it does an object that may
        have no to_a yet, or no longer, which spreads as itself */
     if ((t == TY_IO && own < 0) ||
-        (ty_is_object(t) && (cplan_conv_taken_away(c, ty_object_class(t), "to_a") ||
-                             cplan_conv_may_lack(c, id, -1, ty_object_class(t), "to_a")))) {
+        (ty_is_object(t) && cplan_conv_by_hook(c, id, -1, ty_object_class(t), "to_a"))) {
       int conv = fwd_new_call(nt, -1, "__splat_items", val);
       if (conv < 0) continue;
       nt_mark_builtin_call(nt, conv);
@@ -69690,6 +69694,9 @@ static int dsend_miss_defer(Compiler *c, const int *parent, int pmax, int id, in
   memcpy(all + wl + nl, "\n", 2);
   nt_node_set_str(nt, p, dsend_miss_names_key[g], all);
   free(all);
+  /* (the default hands its method_missing the block: the arm kept it for those classes alone, dsend_writer_drops_block) */
+  if (ab >= 0 && dsend_writer_takes_no_block(c, id, ab, nm) && !dsend_writer_has_class_mm(c, id, r))
+    nt_node_set_ref(nt, id, "block", -1);
   nt_pass_flag_set(nt, id, NT_PF_MM_SPLIT);
   return 1;
 }

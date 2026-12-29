@@ -15186,6 +15186,26 @@ static int conv_mm_to_proc_wanted(Compiler *c) {
   free(parent);
   return wanted;
 }
+/* Does ex read the rest parameter of its method, scope s, which the body never assigns: an Array as it is? */
+static int an_reads_own_rest(Compiler *c, const Scope *s, int ex) {
+  const char *nm = ex >= 0 && nt_kind(c->nt, ex) == NK_LocalVariableReadNode ? nt_str(c->nt, ex, "name") : NULL;
+  return nm && comp_scope_rest_param_is(s, nm) && !comp_lvw_any_sc(c, (int)(s - c->scopes), nm);
+}
+/* May the program ask an object for a #to_a by its switch (sp_obj_to_a): Kernel#Array, Queue.new, or a splat of more
+   than an Array the program writes there or the method's own rest? */
+static int conv_to_a_wanted(Compiler *c) {
+  static const char *const calls[] = { "to_a", "Array", "__splat_items", "__splat_list", NULL };
+  static const NodeKind consts[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  const NodeTable *nt = c->nt;
+  for (int i = 0; calls[i]; i++) if (an_calls_named_first(c, calls[i]) >= 0) return 1;
+  for (int i = 0; i < 2; i++)
+    NT_FOREACH_KIND(nt, consts[i], id) if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Queue")) return 1;
+  NT_FOREACH_KIND(nt, NK_SplatNode, id) {
+    int ex = nt_ref(nt, id, "expression");
+    if (ex >= 0 && nt_kind(nt, ex) != NK_ArrayNode && !an_reads_own_rest(c, comp_scope_of(c, id), ex)) return 1;
+  }
+  return 0;
+}
 /* An object of a program class k whose own method_missing stands where k has no method of a conversion's name
    (nor an attribute reader of it): CRuby's rb_check_funcall calls method_missing for the conversion, unless a
    respond_to? or respond_to_missing? of the program, asked in that order, answers false (no conversion), and takes a
@@ -15197,7 +15217,7 @@ static int conv_mm_to_proc_wanted(Compiler *c) {
    method of the name (cplan_conv_bridge_hook). Kernel#Rational asks respond_to?(:to_r) before it calls #to_int, so
    with a respond_to_missing? or a respond_to? of the program there is also
      def `__mmc to_r?` = respond_to_missing?(:to_r, false)   # or respond_to?(:to_r)
-   A class that has a #to_a or #to_ary for a part of the run alone gets one too, which the switches of those two call
+   A class with no #to_a, and one that has a #to_a or #to_ary for a part of the run alone, gets one too, which the switches of those two call
    where the def has not run yet or is taken away (emit_conv_row_mm). Where a method the helper asks may have no def
    when a value converts, a test of its version cell stands around the question (conv_mm_body). */
 static const char *const conv_mm_gone_names[] = { "to_a", "to_ary", NULL };
@@ -15207,13 +15227,13 @@ static int conv_mm_gone(Compiler *c, int k, const char *name) {
     if ((i == k || is_descendant(c, i, k)) && cplan_conv_may_be_gone(c, i, name)) return 1;
   return 0;
 }
-/* The call of `ask`, a respond_to? or respond_to_missing?, for name x. all: with the true that asks for private methods
-   too, which CRuby leaves out for a respond_to? of one parameter */
+/* The call of `ask`, a respond_to? or respond_to_missing?, for name x. all: the second argument, whether it asks for
+   private methods too; -1 for none, as CRuby calls a respond_to? of one parameter */
 static int conv_mm_ask(NodeTable *nt, const char *ask, const char *x, int all) {
   int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_str(nt, qs, "value", x);
-  int qv[2] = { qs, all ? nt_new_node(nt, "TrueNode") : -1 };
-  nt_node_set_arr(nt, qa, "arguments", qv, all ? 2 : 1);
+  int qv[2] = { qs, all < 0 ? -1 : nt_new_node(nt, all ? "TrueNode" : "FalseNode") };
+  nt_node_set_arr(nt, qa, "arguments", qv, all < 0 ? 1 : 2);
   return te_call(nt, -1, ask, qa, -1);
 }
 static int conv_mm_none(NodeTable *nt) {
@@ -15242,7 +15262,7 @@ static int conv_mm_body(Compiler *c, int k, const char *x, int q, int asked) {
   int live, mi = cplan_conv_asked(c, k, ask, &live);
   if (mi < 0) return conv_mm_body(c, k, x, q + 1, asked);
   int test = -1, one = q == 0 && cplan_conv_takes_one(c, k, ask, &test);
-  int answer = test < 0 ? conv_mm_ask(nt, ask, x, !one) : disp_choose(nt, test, conv_mm_ask(nt, ask, x, 0), conv_mm_ask(nt, ask, x, 1));
+  int answer = test < 0 ? conv_mm_ask(nt, ask, x, one ? -1 : 1) : disp_choose(nt, test, conv_mm_ask(nt, ask, x, -1), conv_mm_ask(nt, ask, x, 1));
   int yes = disp_choose(nt, answer, conv_mm_body(c, k, x, q + 1, 1), conv_mm_none(nt));
   return live < 0 ? yes : disp_choose(nt, live, yes, conv_mm_body(c, k, x, q + 1, asked));
 }
@@ -15253,18 +15273,58 @@ static int conv_mm_class_made(Compiler *c, int k) {
   if (def >= 0 && class_def_builder(c->nt, def) < 0) elab_class_opening_body(c, k, 0, &first);
   return first >= 0 ? first : def;
 }
+/* `respond_to?(:x)` of an instance of class k that has no x, as the program's methods answer it when it runs: by its
+   respond_to?, else its respond_to_missing? (which Object's respond_to? asks), else no */
+static int conv_mm_question(Compiler *c, int k, const char *x) {
+  static const struct { const char *ask; int all; } by[] = { { RESPOND_TO_MISSING_NAME, 0 }, { "respond_to?", -1 } };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int answer = nt_new_node(nt, "FalseNode");
+  for (int q = 0; q < 2; q++) {
+    int live;
+    if (cplan_conv_asked(c, k, by[q].ask, &live) < 0) continue;
+    int ask = conv_mm_ask(nt, by[q].ask, x, by[q].all);
+    answer = live < 0 ? ask : disp_choose(nt, live, ask, answer);
+  }
+  return answer;
+}
+/* Class k's helper hname, of body `body`, whose calls meet the versions that stand once there may be an instance; proto:
+   the def whose place its nodes take */
+static void conv_mm_helper(Compiler *c, int k, const char *hname, int proto, int body) {
+  int def = disp_def_build((NodeTable *)c->nt, proto, hname, 0, 0, 0, NULL, 0, body);
+  int made = conv_mm_class_made(c, k);
+  if (made >= 0) nt_node_set_int((NodeTable *)c->nt, def, "runs_from", made + 1);
+  synth_def_scope(c, k, hname, def, 0);
+  c->has_conv_mm = 1;
+}
+/* Hash#== asks its operand respond_to?(:to_hash). A class that has a #to_hash for a part of the run alone answers it by
+   its cells, and where they say none by
+     def `__mmc to_hash?` = respond_to?(:to_hash)   # or respond_to_missing?(:to_hash, false) */
+static int desugar_conv_to_hash_question(Compiler *c) {
+  int changed = 0;
+  if (elab_method_versions(c, "to_hash") < 1) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    int mi = cplan_conv_may_be_gone(c, k, "to_hash") ? call_target(c, -1, k, "to_hash", CT_METHODS | CT_SHARED, NULL) : -1;
+    if (mi < 0 || c->scopes[mi].def_node < 0 || is_builtin_reopen(c->classes[k].name) ||
+        call_target(c, -1, k, "__mmc to_hash?", CT_OWN | CT_SHARED, NULL) >= 0 ||
+        (cplan_conv_asked(c, k, "respond_to?", NULL) < 0 && cplan_conv_asked(c, k, RESPOND_TO_MISSING_NAME, NULL) < 0)) continue;
+    conv_mm_helper(c, k, "__mmc to_hash?", c->scopes[mi].def_node, conv_mm_question(c, k, "to_hash"));
+    changed = 1;
+  }
+  return changed;
+}
 static int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, nsc = c->nscopes;
-  if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0) return 0;
+  int changed = desugar_conv_to_hash_question(c), nsc = c->nscopes;
+  if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0) return changed;
   const char *names[sizeof conv_mm_names / sizeof *conv_mm_names + sizeof conv_mm_gone_names / sizeof *conv_mm_gone_names];
   int nn = 0;
   if (conv_mm_wanted(c)) for (; conv_mm_names[nn]; nn++) names[nn] = conv_mm_names[nn];
   if (conv_mm_to_proc_wanted(c)) names[nn++] = "to_proc";
   int bridge = nn;
   for (int i = 0; conv_mm_gone_names[i]; i++)
-    if (elab_method_versions(c, conv_mm_gone_names[i]) > 0) names[nn++] = conv_mm_gone_names[i];
-  if (!nn) return 0;
+    if (elab_method_versions(c, conv_mm_gone_names[i]) > 0 || (sp_streq(conv_mm_gone_names[i], "to_a") && conv_to_a_wanted(c)))
+      names[nn++] = conv_mm_gone_names[i];
+  if (!nn) return changed;
   int sym = warn_category_may_convert(c);   /* (#to_sym's is warn's alone) */
   for (int s = 0; s < nsc; s++) {
     const Scope *mm = &c->scopes[s];
@@ -15282,29 +15342,16 @@ static int desugar_conv_method_missing(Compiler *c) {
       char hname[64];
       snprintf(hname, sizeof hname, "__mmc %s", x);
       MethodLookup attr = { .def_class = -1 };
-      if (w >= bridge ? !conv_mm_gone(c, k, x)
-                      : call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr) ||
-                        comp_builtin_owner(c, k, x)) continue;
+      int has = call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr) || comp_builtin_owner(c, k, x);
+      if (w >= bridge && !conv_mm_gone(c, k, x)) has |= !sp_streq(x, "to_a") || cplan_enum_to_a_hook(c, k).mi >= 0;
+      else if (w >= bridge) has = 0;
+      if (has) continue;
       /* (the helper this pass made in an earlier round) */
       if (call_target(c, -1, k, hname, CT_OWN | CT_SHARED, NULL) >= 0) continue;
       comp_sym_intern(c, x);
       comp_sym_intern(c, "__mmc_none");
-      int body = conv_mm_body(c, k, x, 0, 0);
-      mm = &c->scopes[s];
-      int def = disp_def_build(nt, mm->def_node, hname, 0, 0, 0, NULL, 0, body);
-      int made = conv_mm_class_made(c, k);
-      if (made >= 0) nt_node_set_int(nt, def, "runs_from", made + 1);   /* (its calls meet the versions that stand once there may be an instance) */
-      synth_def_scope(c, k, hname, def, 0);
-      c->has_conv_mm = 1;
-      if ((rtm || rt) && sp_streq(x, "to_r")) {
-        int qs = nt_new_node(nt, "SymbolNode"), qa = nt_new_node(nt, "ArgumentsNode");
-        nt_node_set_str(nt, qs, "value", x);
-        int qv[2] = { qs, nt_new_node(nt, "FalseNode") };
-        nt_node_set_arr(nt, qa, "arguments", qv, rt ? 1 : 2);
-        def = disp_def_build(nt, c->scopes[s].def_node, "__mmc to_r?", 0, 0, 0, NULL, 0,
-                             te_call(nt, -1, rt ? "respond_to?" : RESPOND_TO_MISSING_NAME, qa, -1));
-        synth_def_scope(c, k, "__mmc to_r?", def, 0);
-      }
+      conv_mm_helper(c, k, hname, c->scopes[s].def_node, conv_mm_body(c, k, x, 0, 0));
+      if ((rtm || rt) && sp_streq(x, "to_r")) conv_mm_helper(c, k, "__mmc to_r?", c->scopes[s].def_node, conv_mm_question(c, k, x));
       mm = &c->scopes[s];
       changed = 1;
     }
@@ -33269,9 +33316,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   /* insert(i, *objs) spreads at run time (emit_array_splat_mutator) */
   if (sp_streq(cnm, "insert") && sp_at > 0) return 0;
   if (nt_safe_nav(nt, id) && (nt_ref(nt, id, "receiver") < 0 || nt_attr_write(nt, id))) return 0;
-  int own_rest = P->spec && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
-                 comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, ex, "name")) &&
-                 !comp_lvw_any_sc(c, (int)(comp_scope_of(c, id) - c->scopes), nt_str(nt, ex, "name"));
+  int own_rest = P->spec && an_reads_own_rest(c, comp_scope_of(c, id), ex);
   P->ex_local = (!P->spec || own_rest) && nt_kind(nt, ex) == NK_LocalVariableReadNode;
   if (P->ex_local && !own_rest && splat_local_written_param(c, ex)) P->ex_local = 0;
   P->anm = P->ex_local ? nt_str(nt, ex, "name") : NULL;
@@ -33917,10 +33962,7 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
   int frecv = nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv;
   if (!splat_leaf_node(nt, recv) || nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)))
     recv = sd_hold(c, nt, sc, id, "sqr", -1, recv, pre, &npre);
-  /* (the method's own rest, which its body never assigns, is an Array read as it is) */
-  int own_rest = ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
-                 comp_scope_rest_param_is(sc, nt_str(nt, ex, "name")) &&
-                 !comp_lvw_any_sc(c, (int)(sc - c->scopes), nt_str(nt, ex, "name"));
+  int own_rest = an_reads_own_rest(c, sc, ex);
   int lst = own_rest ? ex : sd_hold(c, nt, sc, id, "sqa", -1, ast_array(nt, &argv[0], 1), pre, &npre);
   int empty = sd_bcall(nt, "empty?", nt_clone_subtree(nt, lst), NULL, 0);
   int fwd_own = (nt_kind(nt, blk) == NK_BlockNode && nt_int(nt, blk, "fwd_yield", 0)) || an_call_blk_is_own_param(c, id);

@@ -3407,6 +3407,8 @@ static int emit_chunk_family_runs(Compiler *c, int ck, int *array_result) {
      the guard runs -- it re-enters this emission on the guarded temp with
      g_sn_skip set, and that pass has to lower normally. */
   if (comp_safe_nav(c, ck) && g_cg.arm.sn_skip != ck && prr.kind == RK_BOXED) return -1;
+  /* (an explicit .to_a on a boxed receiver, which may be an object with a method of the name: the dispatch asks) */
+  if (!array_result && prr.kind == RK_BOXED && an_user_defines_method(c, m)) return -1;
   int body = nt_ref(nt, block, "body");
   int bn = 0; const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   if (bn < 1) return -1;

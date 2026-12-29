@@ -47648,12 +47648,15 @@ static int bec_undo_direct(Compiler *c) {
     char nm[256], copy[256];
     snprintf(nm, sizeof nm, "%s", was);
     snprintf(copy, sizeof copy, "%s", nt_str(nt, id, "name"));
-    if (an > 1) nt_node_set_arr(nt, args, "arguments", all + 1, an - 1);
-    else nt_node_set_ref(nt, id, "arguments", -1);
+    /* (emptied too where it goes: the receiver's parent is the call) */
+    nt_node_set_arr(nt, args, "arguments", all + 1, an - 1);
+    if (an == 1) nt_node_set_ref(nt, id, "arguments", -1);
     nt_node_set_ref(nt, id, "receiver", all[0]);
     nt_node_set_str(nt, id, "name", nm);
     /* (a yield's type goes by where it stands: boxed as the copy's argument, it may be an Array as a receiver) */
-    int boxed = infer_type(c, all[0]) == TY_POLY;
+    int y = nt_paren_single(nt, all[0]);
+    int boxed = infer_type(c, all[0]) == TY_POLY ||
+                (y >= 0 && nt_kind(nt, y) == NK_YieldNode && yield_mixes_objects(c, c->nscope[y]));   /* (desugar_yield_recv_hold's) */
     if (!boxed) {
       nt_node_set_ref(nt, id, "receiver", -1);
       nt_node_set_arr(nt, args, "arguments", all, an);

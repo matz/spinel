@@ -12478,8 +12478,10 @@ static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const 
       if (prt == TY_INT_ARRAY || prt == TY_POLY_ARRAY || prt == TY_STR_ARRAY ||
           prt == TY_FLOAT_ARRAY ||
           /* a boxed receiver walks whatever sp_poly_arr_recv renders -- a
-             hash's [key, value] pairs, an array's elements (#3451) */
-          prt == TY_POLY ||
+             hash's [key, value] pairs, an array's elements (#3451); not where
+             a class of the program has a method of the name, which the call
+             asks for first */
+          (prt == TY_POLY && !an_user_defines_method(c, nt_str(nt, recv, "name"))) ||
           (prt == TY_UNKNOWN && nt_kind(nt, pr) == NK_ArrayNode) ||
           (prt == TY_RANGE && range_enum_redispatch(c, recv)))
         { *out = TY_POLY_ARRAY; return 1; }

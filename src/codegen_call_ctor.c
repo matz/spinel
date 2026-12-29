@@ -3284,8 +3284,8 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   const unsigned char *only = poly_new_only_for(id);
   int argc; const int *argv = call_args(nt, id, &argc);
   int kt = ++g_tmp, rt2 = ++g_tmp;
-  /* (the value the switch is on, which an arm's object is built for) */
-  char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
+  /* (the value the switch is on, as the class it holds: which an arm's object is built for, or its own `new` runs on) */
+  char kv[40]; snprintf(kv, sizeof kv, boxed ? "sp_unbox_class(_t%d)" : "_t%d", kt);
   buf_printf(b, "({ %s _t%d = ", boxed ? "sp_RbVal" : "sp_Class", kt); emit_expr(c, recv, b);
   buf_puts(b, "; ");
   int kw_hash;

@@ -9855,7 +9855,7 @@ void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
         CplanCells cs;
         if (cplan_guarded_presence(c, k, rn.v[i], own, &cs)) md_cells_keep(c, &cs, keep);
         else if (!own && cplan_undefined(c, k, 0, rn.v[i]) && !refl_md_undef_settled(c, k, rn.v[i], callers, ncallers) &&
-                 cplan_undef_cells(c, k, rn.v[i], &cs)) md_cells_keep(c, &cs, keep);
+                 cplan_undef_cells(c, k, rn.v[i], 0, &cs)) md_cells_keep(c, &cs, keep);
       }
     }
   }
@@ -9884,7 +9884,7 @@ void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const 
       for (int j = 0; j < c->classes[p].nundefs; j++) {
         const char *qm = c->classes[p].undefs[j];
         CplanCells cs;
-        if (refl_md_undef_settled(c, k, qm, callers, ncallers) || !cplan_undef_cells(c, k, qm, &cs)) continue;
+        if (refl_md_undef_settled(c, k, qm, callers, ncallers) || !cplan_undef_cells(c, k, qm, 0, &cs)) continue;
         for (int o = k; o >= 0; o = c->classes[o].parent) read(c, o, qm);
       }
   free(callers);
@@ -9906,9 +9906,15 @@ static int refl_md_top_def_rows(Compiler *c, const ReflNames *td, int yes, Buf *
     n++;
     /* (the tail: a builtin module's value reaches it too, which has no Object above it;
        main's defs are Object's own, so Object answers them without inherit too: yes == 2) */
-    if (yes == 2)
-      buf_printf(rows, "  if ((inherit || k.cls_id == %d) && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"",
-                 builtin_class_id("Object"));
+    if (yes == 2) {
+      int oci = comp_core_class(c, CORE_OBJECT);
+      if (oci >= 0)
+        buf_printf(rows, "  if ((inherit || k.cls_id == %d || k.cls_id == %d) && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"",
+                   builtin_class_id("Object"), oci);
+      else
+        buf_printf(rows, "  if ((inherit || k.cls_id == %d) && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"",
+                   builtin_class_id("Object"));
+    }
     else
       buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
     emit_c_escaped(rows, td->v[i]);
@@ -10093,13 +10099,22 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
       if (settled >= 0) {
         /* (its row: the tail would go on to main's def or a builtin's method of the name. Where the undef may not have
            run, its versions' cells tell; with none to read, a main's def of the name does not answer) */
-        CplanCells cs;
+        CplanCells cs, ocs;
         int top = refl_find(&td, qm);
-        int cells = !settled && cplan_undef_cells(c, k, qm, &cs) && cplan_cells_testable(c, &cs);
+        int cells = !settled && cplan_undef_cells(c, k, qm, 0, &cs) && cplan_cells_testable(c, &cs);
         if (!settled && !cells && hidx < 0 && (top < 0 || !td.show[top])) continue;
         buf_puts(&rows, "      if (!strcmp(name, \"");
         emit_c_escaped(&rows, qm);
-        if (cells) emit_md_version_row(c, &cs, &rows);
+        if (cells) {
+          int ocells = cplan_undef_cells(c, k, qm, 1, &ocs) && cplan_cells_testable(c, &ocs);
+          cs.els = -1;
+          buf_puts(&rows, "\")) { int _v = inherit ? (");
+          emit_guarded_presence(c, &cs, &rows);
+          buf_puts(&rows, ") : (");
+          if (ocells) { ocs.els = -1; emit_guarded_presence(c, &ocs, &rows); }
+          else buf_puts(&rows, "-1");
+          buf_puts(&rows, "); if (_v >= 0) return (_v & mask) != 0; }\n");
+        }
         else buf_puts(&rows, "\")) return 0;\n");
         nrows++;
         if (hidx >= 0) init_emitted |= (1u << hidx);

@@ -44,3 +44,17 @@ if ARGV.size > 3
   end
 end
 show(Cond)
+
+# inherit=false on a subclass whose chain undefines an inherited method late
+class ParentMark
+  def marker = 1
+end
+class ChildMark < ParentMark; end
+def ask_own(k, n)
+  [k.method_defined?(n), k.method_defined?(n, false), k.public_method_defined?(n, false)]
+end
+p [:before, ask_own(ParentMark, "marker"), ask_own(ChildMark, "marker")]
+class ChildMark
+  undef_method :marker
+end
+p [:after, ask_own(ParentMark, "marker"), ask_own(ChildMark, "marker")]

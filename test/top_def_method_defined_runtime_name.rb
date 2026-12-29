@@ -56,3 +56,13 @@ end
 
 undef foo
 all(:foo)
+
+# a top-level def made protected on Object: protected, not public
+def itself = 1
+class Object
+  protected :itself
+end
+def ask_prot(k, n)
+  [k.public_method_defined?(n), k.protected_method_defined?(n), k.private_method_defined?(n), k.method_defined?(n)]
+end
+CLASSES.each { |k| p [:itself, k, ask_prot(k, "itself")] }

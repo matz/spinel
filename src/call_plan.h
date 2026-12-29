@@ -3853,10 +3853,10 @@ int cplan_main_def_bits(Compiler *c, int id, const char *name);
 /* ...and its versions in out, as cplan_guarded_presence gives a class's: the answer wherever the reader runs. 0 where
    main's history of the name has no cells. */
 int cplan_main_def_cells(Compiler *c, const char *name, CplanCells *out);
-/* The versions, undefs among them, that class cls and its superclasses have of instance method `name`, which one of them
-   undefines, in out in the same way: a live undef answers 0. 0 where a mixin's history has one of them, or one has no
-   cell or no known visibility. A def of main's is not among them. */
-int cplan_undef_cells(Compiler *c, int cls, const char *name, CplanCells *out);
+/* The versions, undefs among them, that class cls (and its superclasses, unless own is non-zero) has of instance method
+   `name`, which one of them undefines, in out in the same way: a live undef answers 0. 0 where a mixin's history has
+   one of them, or one has no cell or no known visibility. A def of main's is not among them. */
+int cplan_undef_cells(Compiler *c, int cls, const char *name, int own, CplanCells *out);
 /* What class cls answers for that name where call id runs, all the versions of its chain having surely run before it can:
    1 the undef, -1 a def nearer than it (a prepended module's); 0 where one may not have run. */
 int cplan_undef_settled(Compiler *c, int id, int cls, const char *name);

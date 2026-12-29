@@ -31634,11 +31634,13 @@ static int cplan_root_vis_open(Compiler *c, int call, int k, const char *name, i
 }
 /* The visibility at call `call` of root k's method `name` (k -1: main's,
    a top-level def, which is Object's private method until `public :name`),
-   as the record has it there, else as declared, as call meets it
-   (cplan_root_vis_open); -1 where the record cannot tell for main's (a
-   def or a visibility word under a condition), and for a call with no
-   place in the load that may run before every def (cplan_root_def_ran). */
-static int cplan_root_vis(Compiler *c, int call, int k, const char *name) {
+   as the record has it there, else as declared; when open is non-zero, as
+   call meets it (cplan_root_vis_open), otherwise the unadjusted visibility
+   (preserving SP_VIS_PROTECTED for reflection queries). -1 where the record
+   cannot tell for main's (a def or a visibility word under a condition),
+   and for a call with no place in the load that may run before every def
+   (cplan_root_def_ran). */
+static int cplan_root_vis_ex(Compiler *c, int call, int k, const char *name, int open) {
   int oc = comp_core_class(c, CORE_OBJECT), vis;
   int placed = elab_point_of(c, call).region >= 0;
   if (k < 0) {
@@ -31650,7 +31652,7 @@ static int cplan_root_vis(Compiler *c, int call, int k, const char *name) {
       /* (the version's own arm visibility, where the record proves it for
          the one version) */
       int lv = cplan_top_def_surely_live(c, call, name) ? cplan_top_lone_vis(c, name, 0, NULL) : -2;
-      return lv >= 0 ? cplan_root_vis_open(c, call, k, name, lv) : -1;
+      return lv >= 0 ? (open ? cplan_root_vis_open(c, call, k, name, lv) : lv) : -1;
     }
     ElabVersion vs[8];
     int n = vis < 0 ? elab_history_versions(c, -1 /* main */, 0, name, vs, 8) : 0;
@@ -31670,7 +31672,7 @@ static int cplan_root_vis(Compiler *c, int call, int k, const char *name) {
     if (!placed && elab_method_vis_at(c, k, name, 0, elab_point_of(c, call)) < 0 && !cplan_root_def_ran(c, call, k, name)) return -1;
     vis = cplan_method_vis(c, call, k, name, CPV_ROOT, NULL);
   }
-  return cplan_root_vis_open(c, call, k, name, vis);
+  return open ? cplan_root_vis_open(c, call, k, name, vis) : vis;
 }
 /* Has owner's def of `name` (its own part of the lookup) run wherever
    call `call` runs, where that is not its point: in a lazy chain's block,
@@ -31691,8 +31693,9 @@ static int cplan_root_def_runs_first(Compiler *c, int call, int owner, const cha
   }
   return n > 0;
 }
-/* See call_plan.h. */
-int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, int *vis) {
+/* Root lookup shared by cplan_root_method (open=1, call accessibility) and
+   cplan_main_def_bits (open=0, raw reflection visibility). */
+static int cplan_root_method_ex(Compiler *c, int call, const char *cls, const char *name, int *vis, int open) {
   if (vis) *vis = -1;
   if (!cls || !name) return -1;
   for (int i = 0;; i++) {
@@ -31719,6 +31722,7 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
       if (tm >= 0 && (elab_main_method_vis_at(c, call, name) == 0 || ct_undefined_at(c, call, -1, name, CT_TOP, tm))) tm = -1;
       int live = tm >= 0 && mi >= 0 ? elab_main_def_live_at(c, call, name) : 1;
       if (live < 0) {
+        if (!open) return -1;
         /* (the record cannot tell which is live: the call is closed where
            every version is closed to it, and otherwise per version, by the
            face of the entry it binds: ct_face_for) */
@@ -31765,7 +31769,7 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
       if (cp.region >= 0 && elab_reached_method_at(c, owner, name, cp) == ELAB_NO && !cplan_root_def_runs_first(c, call, owner, name, &fv)) mi = -1;
     }
     if (mi >= 0) {
-      if (vis) *vis = fv >= 0 ? cplan_root_vis_open(c, call, owner, name, fv) : cplan_root_vis(c, call, owner, name);
+      if (vis) *vis = fv >= 0 ? (open ? cplan_root_vis_open(c, call, owner, name, fv) : fv) : cplan_root_vis_ex(c, call, owner, name, open);
       return mi;
     }
     /* a builtin's own method answers first, and so does a `public :name`
@@ -31778,6 +31782,10 @@ int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, 
       return -1;
     }
   }
+}
+/* See call_plan.h. */
+int cplan_root_method(Compiler *c, int call, const char *cls, const char *name, int *vis) {
+  return cplan_root_method_ex(c, call, cls, name, vis, 1);
 }
 
 /* See call_plan.h. */
@@ -35038,7 +35046,10 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
 /* See call_plan.h. */
 int cplan_main_def_bits(Compiler *c, int id, const char *name) {
   int bits = elab_main_method_vis_at(c, id, name);
-  return bits >= 0 ? bits : core_bit_of_vis(cplan_top_def_vis(c, id, name));
+  if (bits >= 0) return bits;
+  if (!name || call_target(c, -1, -1, name, CT_TOP, NULL) < 0) return -1;
+  int v = -1, mi = cplan_root_method_ex(c, id, core_class_name(CORE_OBJECT), name, &v, 0);
+  return mi >= 0 && c->scopes[mi].class_id < 0 ? core_bit_of_vis(v) : -1;
 }
 /* See call_plan.h. */
 int cplan_main_def_cells(Compiler *c, const char *name, CplanCells *out) {
@@ -35051,11 +35062,13 @@ int cplan_main_def_cells(Compiler *c, const char *name, CplanCells *out) {
   return out->n > 0;
 }
 /* See call_plan.h. */
-int cplan_undef_cells(Compiler *c, int cls, const char *name, CplanCells *out) {
+int cplan_undef_cells(Compiler *c, int cls, const char *name, int own, CplanCells *out) {
   ElabVersion vs[VER_MAX_ARMS];
   memset(out, 0, sizeof *out);
-  int nv = elab_chain_versions(c, cls, 0, name, vs, VER_MAX_ARMS), nmain = elab_history_versions(c, -1, 0, name, vs, VER_MAX_ARMS), held = 0;
-  for (int k = cls; nv > 0 && k >= 0; k = c->classes[k].parent) {
+  int nv = own ? elab_history_versions(c, cls, 0, name, vs, VER_MAX_ARMS)
+               : elab_chain_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  int nmain = own ? 0 : elab_history_versions(c, -1, 0, name, vs, VER_MAX_ARMS), held = 0;
+  for (int k = cls; nv > 0 && k >= 0; k = own ? -1 : c->classes[k].parent) {
     int n = elab_history_versions(c, k, 0, name, vs, VER_MAX_ARMS);
     for (int i = 0; i < n; i++)
       if (vs[i].cell < 0 || (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE && elab_physical_version_vis(c, &vs[i]) < 0)) return 0;

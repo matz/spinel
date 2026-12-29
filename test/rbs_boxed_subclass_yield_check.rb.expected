@@ -1,0 +1,16 @@
+"A"
+"OK"
+"OK"
+"C"
+"OK"
+TypeError: no implicit conversion of Integer into String
+TypeError: can't convert BadTS to String (BadTS#to_str gives Integer)
+2
+TypeError: wrong argument type Integer (expected Array)
+"HI"
+"OK"
+TypeError: no implicit conversion of Integer into String
+3
+TypeError: wrong argument type Integer (expected Array)
+4
+TypeError: wrong argument type Integer (expected Array)

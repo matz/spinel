@@ -629,7 +629,10 @@ else
   grep -q 'strict_rbs_contradictions.rb:39: --strict-rbs:.*@headers is declared Hash\[String, String\] but this assigns Hash\[String, Integer\]' "$tmp/src.out" &&
   grep -q 'strict_rbs_contradictions.rb:60: --strict-rbs: inline RBS annotation contradicted: parameter h of inline_send is declared Hash\[String, String\] at test/rbs-seed/strict_rbs_contradictions.rb:42 but this call passes Hash\[String, Integer\]' "$tmp/src.out" &&
   grep -q 'strict_rbs_contradictions.rb:61: --strict-rbs:.*parameter obj of initialize is declared StrictBadFoo but this call passes StrictBadBar' "$tmp/src.out" &&
-  grep -q 'strict_rbs_contradictions.rb:15: --strict-rbs: ivar pin @id on StrictBadChild (declared Integer) dropped: ancestor StrictBadParent holds it as untyped' "$tmp/src.out" ||
+  grep -q 'strict_rbs_contradictions.rb:15: --strict-rbs: ivar pin @id on StrictBadChild (declared Integer) dropped: ancestor StrictBadParent holds it as untyped' "$tmp/src.out" &&
+  grep -q 'strict_rbs_contradictions.rb:84: --strict-rbs: inline RBS annotation contradicted: parameter s of take_s is declared String at test/rbs-seed/strict_rbs_contradictions.rb:70 but this call passes Symbol' "$tmp/src.out" &&
+  grep -q 'strict_rbs_contradictions.rb:74: --strict-rbs: inline RBS annotation contradicted: StrictBoxSub#ret_s is declared to return String at test/rbs-seed/strict_rbs_contradictions.rb:73 but this returns Symbol' "$tmp/src.out" &&
+  grep -q 'strict_rbs_contradictions.rb:78: --strict-rbs: inline RBS annotation contradicted: @s is declared String at test/rbs-seed/strict_rbs_contradictions.rb:68 but this assigns Symbol' "$tmp/src.out" ||
   { echo "rbs-seed-test: FAIL (strict_rbs_contradictions missing expected --strict-rbs diagnostics)"; cat "$tmp/src.out"; ok=0; };
 fi;
 "$SPINEL" test/rbs-seed/strict_rbs_contradictions.rb --rbs test/rbs-seed/sig \

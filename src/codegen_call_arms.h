@@ -183,7 +183,6 @@ int class_value_arms_yes(const CplanPresList *l);
 void class_value_responds(Compiler *c, const CplanPresList *l, int tv, Buf *b);
 void class_value_responds_runtime(int tv, Buf *b);
 void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int ntexts, Buf *protos, Buf *defs);
-extern const char *const comparable_names[];
 int const_name_is_wrong(const char *s);
 void guard_io_builtin_recv(Compiler *c, int id, const char *name, int boxed, Buf *recv);
 void emit_io_pick(Compiler *c, int tv, const CplanIOArms *io, Buf *b);
@@ -196,10 +195,8 @@ void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, i
    split's arm takes exactly the values the arms do. */
 void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *name, Buf *b);
 void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv);
-extern const char *const enumerable_names[];
 int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, const char *qm, int argc, const int *argv, Buf *b);
 int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
-int refl_member_of_struct_superclass(Compiler *c, int ci, const char *m);
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
 /* Is version cell `cell` an Integer's own global, `static sp_int gv_<cell>`, not a boxed or an optional one? */
 int cell_is_plain_int(Compiler *c, const char *cell);
@@ -273,10 +270,6 @@ int emit_vis_word_absent_on(Compiler *c, int id, int cls, Buf *b);
    Returns 1 if handled, 0 otherwise. */
 void emit_remove_step(Compiler *c, const CplanBodyRemove *step, Buf *b, int indent, int expr);
 int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr);
-extern const char *const respond_universal[];
-extern const char *const respond_universal_all[]; /* public and private */
-int object_private_method_name(const char *qm);
-const char *const *object_private_method_names(void); /* NULL-terminated */
 /* 1 when the program's reopen of the builtin class or module `cls` (its
    chain) defines `name`, as call_target answers call id (-1: no call asks) */
 int reopened_owns(Compiler *c, int id, const char *cls, const char *name);
@@ -456,7 +449,7 @@ void emit_class_id_is(Compiler *c, int cname, const char *expr, Buf *b);
 /* The test a reopened Class's or Module's method's arm takes (cls the class value; raise, a switch's NoMethodError):
    0 for none (the caller's case label), 1 for the switch's default or a ternary's test, 2 for a case label it wrote */
 int emit_reopen_arm_test(Compiler *c, int kmi, const char *name, const char *cls, const char *raise, Buf *b);
-int reopen_arm_answers(Compiler *c, int kmi, const char *name);
+int reopen_arm_answers(Compiler *c, int kmi, const char *name); /* analyze_scope.c */
 /* The ArgumentError text of Module#name / to_s / inspect given these
    arguments; 0 when there are none or only the run time knows the count */
 int class_name_reader_arity_msg(Compiler *c, int id, const char *nm, int argc, const int *argv, char *am, size_t n);

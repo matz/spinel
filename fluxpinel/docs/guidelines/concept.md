@@ -120,7 +120,8 @@ design clearly cannot change so, the change is not the preferred one.
   each change.
 - [boundary.md](boundary.md) and [select.md](select.md): the rules of the
   boundary between the compiled part and the interpreter.
-- [gems.md](gems.md) and [libraries.md](libraries.md): the rules that
-  keep what the interpreter runs the same as what the compiled part has.
+- [gems.md](gems.md), [libraries.md](libraries.md) and
+  [builtins.md](builtins.md): the rules that keep what the interpreter
+  runs the same as what the compiled part has.
 - [runtime.md](runtime.md): the rules of the runtime that the two parts
   share.

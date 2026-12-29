@@ -453,8 +453,8 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
   for (int i = 0; i < m->nparams; i++) {
     emit_indent(b, din);
     int pc = 0;
-    { Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
-      pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b); free(rn.p); }
+    Buf rn; memset(&rn, 0, sizeof rn); buf_printf(&rn, "_y%d_%s", tag, m->pnames[i]);
+    pc = emit_inlined_param_target(c, m, m->pnames[i], rn.p, b);
     /* hide THIS inline's renames only: args are call-site expressions,
        and the call site may itself be an outer inlined body whose locals
        are renamed (nested yield-method inlines) -- zeroing the whole
@@ -526,6 +526,8 @@ void emit_inline_bind_params(Compiler *c, Scope *m, int id, const int *argv, int
     }
     ren_unpark(&park);
     buf_puts(b, pc ? ");\n" : ";\n");
+    emit_inlined_rbs_box_check(c, m, m->pnames[i], rn.p, din, b);
+    free(rn.p);
   }
   view_unbind(argov_saved);
 }
@@ -984,8 +986,6 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
       return 1;
     }
     free(vb.p);
-    if (!as_expr || g_pre != NULL)
-      emit_protected_self_closed_ahead(c, id, as_expr ? g_pre : b, as_expr ? g_indent : indent);
   }
 
   InlineFwdBlock fb;
@@ -1009,6 +1009,9 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   if (reenters && g_inline_depth < SP_INLINE_DEPTH_MAX && pfm >= 0) { free(fb.yprocbuf.p); return 0; }
   if (reenters)
     unsupported_feature(c, id, "a method that uses its block (yield or block.call) and calls itself recursively (inlining cannot terminate; no standalone function to fall back to)");
+  int sv_prot_argov = -1;
+  if (!as_expr || g_pre != NULL)
+    emit_protected_self_closed_ahead_staged(c, id, g_pre ? g_pre : b, g_pre ? g_indent : indent, &sv_prot_argov);
   g_inline_mi[g_inline_depth] = it.mi; g_inline_id[g_inline_depth] = id; g_inline_blk[g_inline_depth] = g_cg.yield.block_id;
   if (g_plan_check) ucall_observe(c, id, it.mi, it.recv_class >= 0 ? it.recv_class : it.cm_class, 0);
   g_inline_depth++;
@@ -1064,6 +1067,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   g_cg.fn.current_scope_is_lowered = saved_low;
   g_cg.fn.lowered_blk_name = saved_lbn;
   view_bind_unpark(c, parked);
+  if (sv_prot_argov >= 0) view_unbind(sv_prot_argov);
   if (g_inline_depth > 0) g_inline_depth--;
   free(fb.yprocbuf.p);
   return 1;
@@ -7368,19 +7372,19 @@ static void emit_zip_many_block(Compiler *c, int recv, int block, int body,
     /* (any other receiver walks the elements its #each yields, a Hash its
        pairs: sp_poly_enum_recv_arr raises the NoMethodError for one that
        has none) */
-    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_box_poly_array(sp_poly_enum_recv_arr(_t%d, \"zip\"));\n", tr, tr, tr, tr);
+    buf_printf(b, "_t%d = sp_poly_index_walk(_t%d, \"zip\");\n", tr, tr);
   }
   /* Operands are captured before yielding. The receiver is read again
      per row, so the block can change its later elements. */
   int tj = ++g_tmp, tn = ++g_tmp;
   emit_indent(b, indent);
-  buf_printf(b, "sp_int _t%d = sp_poly_arr_len(_t%d);\n", tn, tr);
+  buf_printf(b, "sp_int _t%d = sp_poly_index_len(_t%d);\n", tn, tr);
   emit_indent(b, indent);
   buf_printf(b, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)"
                 " sp_PolyArray_set(_t%d, _t%d, sp_zip_block_arg(_t%d->data[_t%d], _t%d));\n",
              tj, tj, to, tj, to, tj, to, tj, tn);
   emit_indent(b, indent);
-  buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len(_t%d); _t%d++) {\n", ti, ti, tr, ti);
+  buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_index_len(_t%d); _t%d++) {\n", ti, ti, tr, ti);
   emit_indent(b, indent + 1);
   emit_root_rbvalf(b, te, "\n", "sp_zip_block_row(_t%d, _t%d, _t%d, _t%d)", tr, to, ti, tn);
   if (block_lone_rest(c, block)) {
@@ -7463,7 +7467,7 @@ static void iter_zip_elem_expr(char *dst, size_t sz, int is_poly, int is_arg, Ty
     snprintf(dst, sz, "(_t%d < _t%d && _t%d < sp_poly_arr_len_ex(%s) ? sp_poly_each_elem(%s, _t%d) : sp_box_nil())",
              t, tzn, t, arr, arr, t);
   else
-    snprintf(dst, sz, "sp_poly_arr_get(%s, _t%d)", arr ? arr : "sp_box_nil()", t);
+    snprintf(dst, sz, "sp_poly_index_elem(%s, _t%d)", arr ? arr : "sp_box_nil()", t);
 }
 
 /* array.each_with_index { |x, i| ... } */
@@ -7590,7 +7594,7 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
     hoist_loop_recv_as(c, arg_poly ? TY_POLY : a0t, &ob, b, indent,
                        !arg_poly && !hcv_node_stable(c, body, block, zargv[0]));
     emit_indent(b, indent);
-    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_box_poly_array(sp_poly_enum_recv_arr(_t%d, \"zip\"));\n", trz, trz, trz, trz);
+    buf_printf(b, "_t%d = sp_poly_index_walk(_t%d, \"zip\");\n", trz, trz);
   }
   else {
     if (arg_poly) emit_boxed(c, zargv[0], &ob); else emit_expr(c, zargv[0], &ob);
@@ -7602,7 +7606,7 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
     int tz = ++g_tmp;
     tzn = ++g_tmp;
     emit_indent(b, indent);
-    if (recv_poly) buf_printf(b, "sp_int _t%d = sp_poly_arr_len(%s);\n", tzn, rb.p ? rb.p : "sp_box_nil()");
+    if (recv_poly) buf_printf(b, "sp_int _t%d = sp_poly_index_len(%s);\n", tzn, rb.p ? rb.p : "sp_box_nil()");
     else buf_printf(b, "sp_int _t%d = sp_%sArray_length(%s);\n", tzn, k, rb.p ? rb.p : "NULL");
     emit_indent(b, indent);
     emit_root_rbvalf(b, tz, "\n", "sp_zip_block_arg(%s, _t%d)", ob.p ? ob.p : "sp_box_nil()", tzn);
@@ -7622,7 +7626,7 @@ static int iter_emit_zip_block(Compiler *c, int id, Buf *b, int indent, const No
   }
   emit_indent(b, indent);
   if (recv_poly)
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len(%s); _t%d++) {\n",
+    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_poly_index_len(%s); _t%d++) {\n",
                t, t, rb.p ? rb.p : "sp_box_nil()", t);
   else
     buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_%sArray_length(%s); _t%d++) {\n",

@@ -1,0 +1,22 @@
+:A
+4
+6
+4
+4
+9
+:upcase
+undefined method 'upcase' for an instance of Blank
+undefined method 'upcase' for an instance of Below
+1
+3
+40
+undefined method 'round' for an instance of Blank
+1.3
+3
+41
+undefined method 'round' for an instance of Blank
+"K"
+:object
+undefined method 'name' for an instance of Blank
+:A
+4

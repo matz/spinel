@@ -1,0 +1,7 @@
+mismatch: superclass mismatch for class C
+false
+2
+mismatch E
+Errno::ENOENT
+mismatch: superclass mismatch for class F
+2

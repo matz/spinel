@@ -40,7 +40,7 @@ enum { BAM_VARIADIC = -2 };
    node a block argument can hold. Nodes made later in the run (the wrappers)
    are no sites. */
 static struct { int n, cap, nodes; int *head, *next_e, *site, *passed;
-                int bn, bcap, *bhead, *bnext, *bsite; } bam_tab = { 0, 0, -1 };
+                int bn, bcap, *bhead, *bnext, *bsite; } bam_tab = { .nodes = -1 };
 /* (the `u.bind_call(obj, ...)` sites, chained under each Method node their receiver can hold) */
 static void bam_tab_add_bind(int key, int site) {
   if (key < 0 || key >= bam_tab.nodes) return;
@@ -66,7 +66,7 @@ static void bam_tab_add(int key, int site) {
   bam_tab.next_e[bam_tab.n] = bam_tab.head[key];
   bam_tab.head[key] = bam_tab.n++;
 }
-void bam_tab_free(void) {
+static void bam_tab_free(void) {
   free(bam_tab.head); free(bam_tab.next_e); free(bam_tab.site); free(bam_tab.passed);
   free(bam_tab.bhead); free(bam_tab.bnext); free(bam_tab.bsite);
   memset(&bam_tab, 0, sizeof bam_tab);
@@ -254,13 +254,12 @@ void bam_unbound_settle(Compiler *c) {
     nt_node_set_int(nt, def, "bam_unb_late", 0);
   }
 }
-/* Set by bam_call_argc: some site passes keywords (a trailing `k: v` or
+/* *out_kw is set when some site passes keywords (a trailing `k: v` or
    `**h`), which the wrapper takes as keywords and hands on as such */
-static int bam_sites_kw;
-static int bam_call_argc(Compiler *c, int mnode, int *passed) {
+static int bam_call_argc(Compiler *c, int mnode, int *passed, int *out_kw) {
   const NodeTable *nt = c->nt;
   int n = -1, vary = 0;
-  bam_sites_kw = 0;
+  if (out_kw) *out_kw = 0;
   if (bam_tab.nodes < 0) bam_tab_build(c);
   if (passed) *passed = mnode >= 0 && mnode < bam_tab.nodes ? ((char *)bam_tab.passed)[mnode] : 0;
   /* the sites whose receiver can hold this Method, and those whose receiver
@@ -274,8 +273,8 @@ static int bam_call_argc(Compiler *c, int mnode, int *passed) {
     int an = subj >= 0 ? 1 : 0;
     const int *av = subj >= 0 ? &subj : argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
     int np = 0;
-    /* (a trailing keyword hash is keywords, not a positional: bam_sites_kw) */
-    if (subj < 0 && an > 0 && nt_kind(nt, av[an - 1]) == NK_KeywordHashNode) { bam_sites_kw = 1; an--; }
+    /* (a trailing keyword hash is keywords, not a positional: *out_kw) */
+    if (subj < 0 && an > 0 && nt_kind(nt, av[an - 1]) == NK_KeywordHashNode) { if (out_kw) *out_kw = 1; an--; }
     for (int k = 0; k < an; k++) {
       const char *aty = av[k] >= 0 ? nt_type(nt, av[k]) : NULL;
       NodeKind ak = nt_kind(nt, av[k]);
@@ -320,14 +319,7 @@ static int bam_call_argc(Compiler *c, int mnode, int *passed) {
    `recv_param` (the receiver, or NULL for a Kernel function), then `nfwd`
    required parameters forwarded as they are, or for BAM_VARIADIC one rest
    splatted into the call; `blk` adds a `&__bam_b` the call's block is bound
-   to */
-static void bam_wrapper_params_kw(NodeTable *nt, const char *recv_param, int nfwd, int blk, int kw,
-                                  int *params_out, int *args_out);
-static void bam_wrapper_params(NodeTable *nt, const char *recv_param, int nfwd, int blk,
-                               int *params_out, int *args_out) {
-  bam_wrapper_params_kw(nt, recv_param, nfwd, blk, 0, params_out, args_out);
-}
-/* ...and with kw, a keyword rest `**__bam_k` handed on as keywords */
+   to; `kw` adds a keyword rest `**__bam_k` handed on as keywords. */
 static void bam_wrapper_params_kw(NodeTable *nt, const char *recv_param, int nfwd, int blk, int kw,
                                   int *params_out, int *args_out) {
   int preqs[9], areads[10], nreq = 0, nargs = 0;
@@ -380,7 +372,7 @@ static void bam_wrapper_params_kw(NodeTable *nt, const char *recv_param, int nfw
 }
 
 /* A `&__bam_b` argument for a wrapper's own call: the BlockParameterNode
-   bam_wrapper_params put on the wrapper hands the site's block on. */
+   bam_wrapper_params_kw put on the wrapper hands the site's block on. */
 static int bam_blk_fwd(NodeTable *nt) {
   int rd = nt_new_node(nt, "LocalVariableReadNode");
   nt_node_set_str(nt, rd, "name", "__bam_b");
@@ -516,11 +508,7 @@ static void bsu_tab_build(Compiler *c) {
     int nk = 0;
     const int *ks = poly_recv_classes(c, id, &nk);
     if (!ks) { bsu_tab.at[id] = -1; continue; }
-    if (bsu_tab.n + nk + 1 > bsu_tab.cap) {
-      while (bsu_tab.n + nk + 1 > bsu_tab.cap) bsu_tab.cap = bsu_tab.cap ? bsu_tab.cap * 2 : 1024;
-      bsu_tab.cls = sp_xrealloc(bsu_tab.cls,
-                                sizeof(int) * (size_t)bsu_tab.cap);
-    }
+    SP_VEC_ENSURE(bsu_tab.cls, bsu_tab.cap, bsu_tab.n + nk + 1, 1024);
     bsu_tab.at[id] = bsu_tab.n + 1;
     bsu_tab.cls[bsu_tab.n++] = nk;
     memcpy(bsu_tab.cls + bsu_tab.n, ks, sizeof(int) * (size_t)nk);
@@ -838,10 +826,10 @@ static void bam_split_reflect(Compiler *c, int id, int nvk, const char *sel, cha
   const int *par = comp_parent_map(c);
   int p = par[id];
   const char *vn = nt_str(nt, p, "name");
-  int n = 0, rcap = 16, *rs = malloc(sizeof(int) * (size_t)rcap);
+  int n = 0, rcap = 0, *rs = NULL;
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, r) {
     if (!sp_streq(nt_str(nt, r, "name"), vn) || c->nscope[r] != c->nscope[p] || bam_use_calls(nt, par, r) != 2) continue;
-    if (n == rcap) rs = realloc(rs, sizeof(int) * (size_t)(rcap *= 2));
+    SP_VEC_ENSURE(rs, rcap, n + 1, 16);
     rs[n++] = par[r];
   }
   for (int j = 0; j < n; j++) {
@@ -1409,7 +1397,7 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
      `def __bam_N(__bam_r, __bam_a, ...) = Integer(__bam_r, __bam_a, ...)`,
      or `def __bam_N(*__bam_r) = puts(*__bam_r)` when they disagree; one
      parameter when there are none */
-  int knf = bam_call_argc(c, id, NULL);
+  int knf = bam_call_argc(c, id, NULL, NULL);
   /* a Kernel function's Method no site is counted for
      (`[method(:Integer)][0].call("ff", 16)`, held where the sites are not
      traced) is called through its thunk with whatever count the call
@@ -1576,7 +1564,6 @@ static int bam_kfn_class_owners(Compiler *c, const char *sym, const char **ks) {
   return n;
 }
 
-static const char *bool_value_class(const NodeTable *nt, int n);
 /* recv.method(:format): a Kernel function's name, which the receiver's class neither defines nor has from its
    builtin (Random#rand, Thread#raise), is Kernel's private method on it, and `method` finds private methods:
    the Method calls the function, as a receiverless capture's does. id becomes `(recv; method(:format))` over
@@ -2276,16 +2263,25 @@ static int bam_capture_name(const char *n) {
    (`def method(*args)`) runs the same with it or without. An alias of the
    name, or a define_method or alias_method spelling it, keeps the block too. (The names' facts, found in one walk
    of the table and extended over the nodes added since.) */
+static struct {
+  const NodeTable *nt;
+  int count;
+  int nblk;
+  const char *blk[16];
+} bam_blk_cache;
+
 static int bam_blockless_capture(Compiler *c, const char *sym) {
   /* (and a class's readers take no block; a wrapper's block lane would type them boxed) */
   if ((sp_streq(sym, "superclass") || sp_streq(sym, "ancestors") || bam_module_query(sym)) &&
       !an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) return 1;
   if (!bam_capture_name(sym)) return 0;
-  static const NodeTable *fnt; static int fcount;
-  static int nblk; static const char *blk[16];
   const NodeTable *nt = c->nt;
-  if (fnt != nt || nt->count < fcount) { fnt = nt; fcount = 0; nblk = 0; }
-  for (int id = fcount; id < nt->count; id++) {
+  if (bam_blk_cache.nt != nt || nt->count < bam_blk_cache.count) {
+    bam_blk_cache.nt = nt;
+    bam_blk_cache.count = 0;
+    bam_blk_cache.nblk = 0;
+  }
+  for (int id = bam_blk_cache.count; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     const char *dn = NULL;
     if (k == NK_DefNode) {
@@ -2302,11 +2298,11 @@ static int bam_blockless_capture(Compiler *c, const char *sym) {
     } else continue;
     if (!bam_capture_name(dn)) continue;
     int seen = 0;
-    for (int q = 0; q < nblk && !seen; q++) seen = sp_streq(blk[q], dn);
-    if (!seen && nblk < 16) blk[nblk++] = dn;
+    for (int q = 0; q < bam_blk_cache.nblk && !seen; q++) seen = sp_streq(bam_blk_cache.blk[q], dn);
+    if (!seen && bam_blk_cache.nblk < 16) bam_blk_cache.blk[bam_blk_cache.nblk++] = dn;
   }
-  fcount = nt->count;
-  for (int q = 0; q < nblk; q++) if (sp_streq(blk[q], sym)) return 0;
+  bam_blk_cache.count = nt->count;
+  for (int q = 0; q < bam_blk_cache.nblk; q++) if (sp_streq(bam_blk_cache.blk[q], sym)) return 0;
   return 1;
 }
 
@@ -2497,13 +2493,13 @@ typedef struct {
 } BamNilWalk;
 static void bam_nil_push(BamNilWalk *w, int v) {
   if (v < 0) return;
-  if (w->n == w->cap) w->node = sp_xrealloc(w->node, sizeof *w->node * (size_t)(w->cap = w->cap ? 2 * w->cap : 16));
+  SP_VEC_ENSURE(w->node, w->cap, w->n + 1, 16);
   w->node[w->n++] = v;
 }
 static int bam_nil_first_visit(BamNilWalk *w, const LocalVar *lv, int cls, const char *ivar) {
   for (int i = 0; i < w->nvar; i++)
     if (w->var[i].lv == lv && (lv || (w->var[i].cls == cls && sp_streq(w->var[i].ivar, ivar)))) return 0;
-  if (w->nvar == w->varcap) w->var = sp_xrealloc(w->var, sizeof *w->var * (size_t)(w->varcap = w->varcap ? 2 * w->varcap : 8));
+  SP_VEC_ENSURE(w->var, w->varcap, w->nvar + 1, 8);
   w->var[w->nvar++] = (struct BamNilVar){ lv, cls, ivar };
   return 1;
 }
@@ -3164,11 +3160,12 @@ static int bam_capture_introspected(Compiler *c, int id) {
 static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
   const NodeTable *nt = c->nt;
   const char *sym = p->sym;
+  int sites_kw = 0;
   p->passed = 0;
-  p->sites = bam_call_argc(c, id, &p->passed);
+  p->sites = bam_call_argc(c, id, &p->passed, &sites_kw);
   p->unb_cand = p->imcap && p->sites == -1 && !p->passed && nt_int(nt, id, "dyn_of", -1) < 0;
   p->unreached = p->unb_cand && bam_unbound_unreached(c, id, 0);
-  p->sites_kw = bam_sites_kw && !p->binop;
+  p->sites_kw = sites_kw && !p->binop;
   if (p->rt == TY_BOOL && p->reopen_def && p->sites >= 0 && p->sites != BAM_VARIADIC) {
     const Scope *bs = &c->scopes[p->reopen_scope];
     if (bs->rest_idx < 0 && bs->nrequired == bs->nparams && p->sites > bs->nparams) return 0;
@@ -4351,4 +4348,10 @@ int desugar_conv_method_missing(Compiler *c) {
     }
   }
   return changed;
+}
+
+void analyze_method_obj_caches_free(void) {
+  bam_tab_free();
+  bsu_tab_free();
+  memset(&bam_blk_cache, 0, sizeof bam_blk_cache);
 }

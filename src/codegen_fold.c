@@ -11899,7 +11899,7 @@ static void emit_positional_count_check(Compiler *c, Scope *m, const char *given
 /* True when `m` is a synthesized receiverless Kernel wrapper
    (`method(:puts)`) whose builtin takes a variable or optional count. The
    wrapper declares as many parameters as its call sites agree on (one when
-   they do not: analyze.c, bam_call_argc), so it cannot express the
+   they do not: analyze_method_obj.c, bam_call_argc), so it cannot express the
    builtin's real arity; a call with more arguments than that is truncated
    rather than raising ArgumentError, matching the behavior before #4395;
    the UB fix (a zero-argument call reads an undefined register) still raises

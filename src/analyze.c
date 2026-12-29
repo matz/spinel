@@ -47095,8 +47095,7 @@ void analyze_caches_free(Compiler *c) {
   g_cr_live_owner = NULL;
   qc_free_reverse_flags();
   analyze_rbs_reset(c);
-  bam_tab_free();
-  bsu_tab_free();
+  analyze_method_obj_caches_free();
   analyze_obj_array_caches_free();
   analyze_body_desugar_caches_free();
   free(hlm_key); free(hlm_off); free(hlm_pool);

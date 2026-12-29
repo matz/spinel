@@ -19,7 +19,7 @@ int ts_arg_may_nil(Compiler *c, int a);
 int warn_category_may_convert(Compiler *c);
 
 /* Defined in analyze_method_obj.c */
-void bam_tab_free(void);
+void analyze_method_obj_caches_free(void);
 void bam_unbound_settle(Compiler *c);
 int desugar_builtin_method_obj(Compiler *c);
 int desugar_builtin_super_method(Compiler *c);

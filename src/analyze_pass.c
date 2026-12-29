@@ -25875,7 +25875,12 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
            refused in codegen as unemittable. */
         if (at == TY_VOID) at = TY_POLY;
         /* a signature's parameter keeps its type, and still types the
-           empty `{}` it is handed */
+           empty `{}` it is handed; a seeded PolyPolyHash or Array[untyped]
+           widens the caller's container at its source, matching positionals */
+        if (p->rbs_seeded && (p->rbs_type != TY_UNKNOWN ? p->rbs_type : p->type) == TY_POLY_POLY_HASH &&
+            ty_is_hash(at) && at != TY_POLY_POLY_HASH)
+          changed |= widen_arg_hash(c, val);
+        changed |= widen_seeded_array_arg(c, p, val);
         changed |= param_seed_takes_bigint(p, at);
         /* (a keyword a store through it widened takes any Array or Hash argument as the general one, and widens
            the caller's where it is built, as the positional binding does: the store went into a copy, or raised

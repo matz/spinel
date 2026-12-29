@@ -3097,41 +3097,20 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
     if (fit == 0) continue;
     if (fit > 0) {
       cexp8[nc8][0] = 0;
-      /* a param and its argument temp both concretely typed but different is
-         a hard C error, not a coercion: that class cannot be this call's
-         target */
-      int incompat8 = 0;
       ArgLayout L;
       poly_arm_layout(c, ks, &pargs, &L);
       /* a splat binds through the gather (emit_poly_arm_args) */
       if (diag && splat >= 0 && !L.gather)
         unsupported(c, id, "a splat into this parameter list, on a value of more than one type");
-      for (int a = 0; a < ks->nparams && !incompat8; a++) {
-        const char *kpn = ks->pnames ? ks->pnames[a] : NULL;
-        if (kwh >= 0 && kw->kwall < 0 && kpn && callee_param_is_declared_kwarg(c, ks, kpn)) {
-          int e = kwh_elem_named(c, kw->kwn, kw->kwels, kpn);
-          LocalVar *kp = e >= 0 ? scope_local(ks, kpn) : NULL;
-          TyKind kpt = kp ? kp->type : TY_POLY;
-          if (e >= 0 && !ty_is_untyped(kpt) && kw->kwty[e] != TY_POLY &&
-              kw->kwty[e] != TY_UNKNOWN && kpt != kw->kwty[e] &&
-              !(kpt == TY_BIGINT && kw->kwty[e] == TY_INT)) incompat8 = 1;
-          continue;
-        }
-        LocalVar *pp = kpn ? scope_local(ks, kpn) : NULL;
-        TyKind pt = pp ? pp->type : TY_POLY;
-        int kwh_arg = L.from[a] == ARG_KWH || (L.from[a] == ARG_NODE && L.arg[a] >= argc);
-        if (kwh_arg && !kwh_param_fits(pt, kw->kwall_any))
-          incompat8 = 1;
-        if (L.from[a] != ARG_NODE || kwh_arg || !atmp_ty) continue;
-        TyKind at0 = atmp_ty[L.arg[a]];
-        /* emit_poly_temp_as / emit_poly_shared_arg convert between String faces. */
-        if (ty_is_string(at0) && ty_is_string(pt)) continue;
-        if (!ty_is_untyped(pt) && !ty_is_untyped(at0) &&
-            pt != at0) incompat8 = 1;
-      }
+      PolyArgFit af = cplan_arm_args_fit(c, ks, &L, argc, atmp_ty, kw);
       arg_layout_free(&L);
-      if (incompat8) continue;
-      if (ks->blk_param && ks->blk_param[0]) *wants_blk = 1;
+      if (af == PAF_DROP) continue;
+      if (af == PAF_UNFIT_DECL) {
+        const char *cn = class_ruby_name(c, k);
+        snprintf(cexp8[nc8], sizeof cexp8[nc8], "\001an argument of %s.%s has another type than the one declared",
+                 cn ? cn : c->classes[k].name, name);
+      }
+      else if (ks->blk_param && ks->blk_param[0]) *wants_blk = 1;
     }
     ccls8[nc8] = k; cmi8[nc8] = kmi; nc8++;
   }
@@ -3606,6 +3585,14 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
       }
       buf_puts(b, ")); break;");
       if (g_plan_check) pa_observe_at(id, PA_VIS, PA_KEY_CLASS_VALUE + ccls8[i], cmi8[i], TY_UNKNOWN, PC_VOID);
+      continue;
+    }
+    if (cexp8[i][0] == '\x01') {
+      if (!rarm8) buf_printf(b, " case %d: ", ccls8[i]);
+      buf_puts(b, "sp_raise_cls(\"TypeError\", \"");
+      emit_c_escaped(b, cexp8[i] + 1);
+      buf_puts(b, "\"); break;");
+      if (g_plan_check) pa_observe_at(id, PA_UNFIT, PA_KEY_CLASS_VALUE + ccls8[i], cmi8[i], TY_UNKNOWN, PC_VOID);
       continue;
     }
     if (cexp8[i][0]) {

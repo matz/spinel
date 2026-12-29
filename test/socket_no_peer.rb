@@ -1,3 +1,4 @@
+# spinel: int64
 # #peeraddr and #remote_address of a socket with no peer raise ENOTCONN, as
 # #getpeername does, and UDPSocket.new reports a family it cannot open.
 require "socket"

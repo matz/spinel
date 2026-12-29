@@ -10,6 +10,7 @@
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
+#include "analyze_internal.h"   /* an_prog_touches_method */
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -2691,6 +2692,16 @@ static int emit_signal_cmethod(Compiler *c, const char *name, int argc, const in
 }
 
 /* Process.spawn / Process.exec: pack cmd, positional args, env, and opts array. */
+/* May the program change what the Hash methods that Spinel's own Ruby code calls on spawn's options do (system's
+   dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
+   CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
+   out, as before it. */
+static int spawn_opts_methods_touched(Compiler *c) {
+  static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
+    "update", "key?", "each_key", "each", "each_pair", "pop", "[]=", "store", NULL };
+  for (int i = 0; names[i]; i++) if (an_prog_touches_method(c, names[i])) return 1;
+  return 0;
+}
 static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int argc, const int *argv,
                                        int is_exec, Buf *b) {
   g_cgp.uses_symbols = 1;
@@ -2804,8 +2815,8 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
       buf_printf(b, " { sp_bool _t%d; sp_PolyArray_push(_t%d, sp_poly_hash_get_pair_val(_t%d, "
                     "sp_box_sym(sp_sym_intern(\"%s\")), &_t%d)); }", found, topts, tlast, tail_keys[i], found);
   }
-  if (last_is_opts) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", topts, tlast);   /* (slot 13: the Hash, whose keys
-                                                                                      the runtime checks last) */
+  /* (slot 13: the Hash, whose keys the runtime checks last) */
+  if (last_is_opts && !spawn_opts_methods_touched(c)) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", topts, tlast);
   if (is_exec)
     buf_printf(b, " sp_process_exec(_t%d, sp_box_poly_array(_t%d), sp_box_poly_array(_t%d)); sp_int _r = 0;", tcmd, targs, topts);
   else

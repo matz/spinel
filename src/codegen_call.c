@@ -5602,14 +5602,28 @@ static int dsend_binding_arm(const NodeTable *nt, int arm) {
 #define DSEND_BINDING_RAISE \
   "sp_raise_cls(\"NotImplementedError\", \"spinel: a send of binding by a name the run gives is not supported\");"
 
+/* Do expression a and its copy b make values of one C form, down to the lists and hashes written in them? */
+static int dsend_copy_same_form(Compiler *c, int a, int b) {
+  Repr ra = repr_of(c, a), rb = repr_of(c, b);
+  if (nt_kind(c->nt, a) != nt_kind(c->nt, b) || ra.kind != rb.kind || ra.as_ty != rb.as_ty || ra.handle != rb.handle) return 0;
+  NtChildIter ia = nt_children(c->nt, a), ib = nt_children(c->nt, b);
+  int ca, cb;
+  for (;;) {
+    int ma = nt_child_next(c->nt, &ia, &ca), mb = nt_child_next(c->nt, &ib, &cb);
+    if (!ma || !mb) return ma == mb;
+    if (!dsend_copy_same_form(c, ca, cb)) return 0;
+  }
+}
 /* Bind the copies in arm subtree n of the send's receiver and arguments
    (dsend_copy_of, a method_missing split's) as what they copy is bound: held
    ahead of the switch, an operand is read, not run again, in either branch.
-   A literal block's body holds no operand of the send. */
+   A literal block's body holds no operand of the send. A copy of another
+   form than what is held (a list its own arm pushes another kind to) is run
+   in its arm. */
 static void dsend_bind_copies(Compiler *c, int n) {
   if (n < 0 || !g_argov.n || nt_is_block_kind(nt_kind(c->nt, n))) return;
   int of = (int)nt_int(c->nt, n, "dsend_copy_of", 0) - 1;
-  if (of >= 0) view_bind_as(n, of);
+  if (of >= 0 && dsend_copy_same_form(c, of, n)) view_bind_as(n, of);
   int ch;
   for (NtChildIter it = nt_children(c->nt, n); nt_child_next(c->nt, &it, &ch);) dsend_bind_copies(c, ch);
 }

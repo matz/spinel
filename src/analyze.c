@@ -9275,6 +9275,16 @@ static int minmax_owner_path(NodeTable *nt, const int *par, int at, int cp) {
   nt_node_set_ref(nt, n, "parent", pc);
   return n;
 }
+/* The copy n of the operand o, of the call minmax_n_branch puts in both its arms: where the call is itself an arm of a
+   send by a run-time name, which runs its operands ahead of the arms, the copy reads what o was held in
+   (dsend_bind_copies). */
+static void minmax_copy_of(NodeTable *nt, int o, int n) {
+  if (o < 0 || n < 0) return;
+  if (!nt_int(nt, n, "dsend_copy_of", 0)) nt_node_set_int(nt, n, "dsend_copy_of", o + 1);
+  NtChildIter io = nt_children(nt, o), in = nt_children(nt, n);
+  int co, cn;
+  while (nt_child_next(nt, &io, &co) && nt_child_next(nt, &in, &cn)) minmax_copy_of(nt, co, cn);
+}
 static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owners[16], no = 0, any = 0;
@@ -9322,6 +9332,10 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
   snprintf(hn, sizeof hn, "__minmax_recv_%s", comp_node_tag(c, id));
   int lowered = nt_clone_subtree(nt, id), kept = nt_clone_subtree(nt, id);
   nt_node_set_int(nt, kept, "minmax_kept", 1);
+  if (nt_int(nt, id, "dyn_arm", 0)) {
+    minmax_copy_of(nt, nt_ref(nt, id, "arguments"), nt_ref(nt, lowered, "arguments"));
+    minmax_copy_of(nt, nt_ref(nt, id, "arguments"), nt_ref(nt, kept, "arguments"));
+  }
   if (held) {
     nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));

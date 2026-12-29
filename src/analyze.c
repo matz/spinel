@@ -4181,7 +4181,7 @@ static void guard_autoload_load_errors(Compiler *c) {
           }
           if (made) {
             for (int x = top; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
-              nt_node_set_int(nt, x, "class_test", 1);
+              nt_pass_flag_set(nt, x, NT_PF_CLASS_TEST);
             continue;
           }
         }
@@ -5839,7 +5839,7 @@ static int te_const(NodeTable *nt, const char *name) {
    defined yet has no instance, so the read asks no flag and raises nothing */
 static int te_class_test(NodeTable *nt, const char *name) {
   int n = ast_const_read(nt, name);
-  nt_node_set_int(nt, n, "class_test", 1);
+  nt_pass_flag_set(nt, n, NT_PF_CLASS_TEST);
   return n;
 }
 int te_args1(NodeTable *nt, int a) {
@@ -18035,7 +18035,7 @@ static int desugar_fork_hook(Compiler *c) {
     if (!is_fork_name(nt_str(nt, id, "name")) || tf_call_argc(nt, id) != 0 || nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) {
-      if (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
+      if (nt_vis_enforce(nt, id) && !nt_pass_flag(nt, id, NT_PF_KERNEL_MOD_CALL)) continue;
       if (!nt_int(nt, id, "kernel_recv", 0) && cplan_kernel_owned_in_tree(c, id)) continue;
     } else {
       if (!nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
@@ -18244,7 +18244,7 @@ static int desugar_std_stream_bare_input(Compiler *c) {
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 || id >= c->node_cap) continue;
-    if (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
+    if (nt_vis_enforce(nt, id) && !nt_pass_flag(nt, id, NT_PF_KERNEL_MOD_CALL)) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline") && !sp_streq(nm, "readlines"))) continue;
     if (!nt_int(nt, id, "kernel_recv", 0) && std_stream_bare_call_own(c, id, nm)) continue;
@@ -18405,7 +18405,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
-    if (nt_vis_enforce(nt, id) && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
+    if (nt_vis_enforce(nt, id) && !nt_pass_flag(nt, id, NT_PF_KERNEL_MOD_CALL)) continue;
     if (nt_ref(nt, id, "block") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
@@ -18794,7 +18794,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (nt_argv_has_splat(nt, argv, argc)) continue;
     int ci = const_node_class_index(c, recv);
-    int alias = (int)nt_int(nt, id, "alias_recv", 0);
+    int alias = (int)nt_pass_flag(nt, id, NT_PF_ALIAS_RECV);
     if (sp_streq(rn, "Array") && sp_streq(mn, "[]")) {
       if (ci >= 0 && call_target(c, id, ci, "[]", CT_CMETHOD, NULL) >= 0) continue;
       int els[64];
@@ -18869,7 +18869,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
           nt_node_set_ref(nt, rx, "right", rx_ep[1]);
           nt_range_set_excl(nt, rx, 1);
           int ri = nt_new_node(nt, "RangeNode");
-          if (alias) { nt_node_set_int(nt, rx, "alias_recv", 1); nt_node_set_int(nt, ri, "alias_recv", 1); }
+          if (alias) { nt_pass_flag_set(nt, rx, NT_PF_ALIAS_RECV); nt_pass_flag_set(nt, ri, NT_PF_ALIAS_RECV); }
           nt_node_set_ref(nt, ri, "left", ri_ep[0]);
           nt_node_set_ref(nt, ri, "right", ri_ep[1]);
           int ts = ast_stmts(nt, kws ? &ri : &rx, 1);
@@ -18904,7 +18904,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
       nt_node_set_ref(nt, id, "left", lo);
       nt_node_set_ref(nt, id, "right", hi);
       if (excl) nt_range_set_excl(nt, id, 1);
-      if (alias) nt_node_set_int(nt, id, "alias_recv", 1);
+      if (alias) nt_pass_flag_set(nt, id, NT_PF_ALIAS_RECV);
     }
     else continue;
     changed = 1;
@@ -21340,7 +21340,7 @@ static void enum_split_order(Compiler *c, int *arms, int n) {
    block the arms would share with pairs of another type. 1 if split. */
 static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (nt_int(nt, id, "enum_stream_split", 0)) return 0;
+  if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT)) return 0;
   int an = 0; const int *av = call_args(nt, id, &an);
   const char *nm = nt_str(nt, id, "name");
   /* (the walk of a copy, whose block takes one value: an arm for a class whose #each yields several, enum_copy_each_bind) */
@@ -21493,7 +21493,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
      that answers the name, and `map` on it walked nothing) */
   nt_node_set_int(nt, grecv, "fact_like", nt_int(nt, recv, "fact_like", 0) ? nt_int(nt, recv, "fact_like", 0) : recv + 1);
   int gen = te_call(nt, grecv, nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
-  nt_node_set_int(nt, gen, "enum_stream_split", 1);
+  nt_pass_flag_set(nt, gen, NT_PF_ENUM_STREAM_SPLIT);
   if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, gen, "enum_copy", nt_int(nt, id, "enum_copy", -1));
   if (takes) nt_node_set_int(nt, gen, "enum_in_copy", (int)nt_int(nt, id, "enum_in_copy", -1));
   int *hcalls = sp_xmalloc(sizeof(int) * (size_t)narms);
@@ -21521,7 +21521,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
          object at all, enum_stream_unrename: not split a second time) */
       nt_node_set_str(nt, hc, "enum_stream_from", nm);
     }
-    nt_node_set_int(nt, hc, "enum_stream_split", 1);
+    nt_pass_flag_set(nt, hc, NT_PF_ENUM_STREAM_SPLIT);
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
     /* (the site's copy of the Enumerable method serves the arm's call too: desugar_builtin_enum_calls takes only a
        call a copy was made for) */
@@ -21549,7 +21549,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
       if (native >= 0 || sumg) {
         int nb = te_call(nt, te_lvread(nt, rn), nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
         nt_node_set_int(nt, nb, "range_each_arm", RANGE_EACH_NATIVE);
-        nt_node_set_int(nt, nb, "enum_stream_split", 1);
+        nt_pass_flag_set(nt, nb, NT_PF_ENUM_STREAM_SPLIT);
         if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, nb, "enum_copy", nt_int(nt, id, "enum_copy", -1));
         if (sumg) {
           /* (the endpoints added up where both are Integers, as CRuby's sum does; any other Range walks #each) */
@@ -21658,7 +21658,7 @@ static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const gen = "__to_enum#each";
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "enum_stream_split", 0) || !demr_root_classes(c, ctx)) return 0;
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT) || !demr_root_classes(c, ctx)) return 0;
   int made = nt_kind(nt, recv) == NK_CallNode && nt_int(nt, recv, "made_to_a", 0) && nt_ref(nt, recv, "receiver") >= 0;
   if (made || nt_int(nt, nt_paren_single(nt, recv), "ary_operand", 0) || ty_is_object(infer_type(c, recv))) {
     /* (a lazy's source is marked to be read as the Hash or Array it is, ary_operand: its own type is asked without
@@ -21675,7 +21675,7 @@ static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
       nt_node_set_ref(nt, id, "receiver", on);
       comp_grow_node_arrays(c);
       comp_stamp_nodes_from(c, base, id);
-      nt_node_set_int(nt, id, "enum_stream_split", 1);
+      nt_pass_flag_set(nt, id, NT_PF_ENUM_STREAM_SPLIT);
       return 1;
     }
     if (op) nt_node_set_int(nt, src, "ary_operand", op);
@@ -21701,7 +21701,7 @@ static int enum_lazy_source(Compiler *c, int id, DemrPass *ctx) {
   nt_node_set_ref(nt, id, "receiver", ast_paren(nt, ast_stmts(nt, stmts, 2)));
   for (int j = base; j < nt->count; j++)
     if (nt_kind(nt, j) == NK_LocalVariableReadNode || nt_kind(nt, j) == NK_LocalVariableWriteNode) nt_node_set_int(nt, j, "depth", 0);
-  nt_node_set_int(nt, id, "enum_stream_split", 1);
+  nt_pass_flag_set(nt, id, NT_PF_ENUM_STREAM_SPLIT);
   comp_grow_node_arrays(c);
   comp_stamp_nodes_from(c, base, id);
   Scope *es = comp_scope_of(c, id);
@@ -21738,7 +21738,7 @@ static int enum_name_has_versions(Compiler *c, const DemrPass *ctx, const char *
 }
 static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (nt_int(nt, id, "enum_stream_split", 0) || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) ||
+  if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT) || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) ||
       nt_int(nt, id, "enum_in_copy", -1) >= 0 || cplan_builtin_call(c, id)) return 0;
   int an = 0; const int *av = call_args(nt, id, &an);
   const char *nm = nt_str(nt, id, "name");
@@ -21949,7 +21949,7 @@ static int enum_copy_walk_takes(const NodeTable *nt, int id) {
   /* (a helper the definition walks through, __nmin_by, is a copy in it) */
   int helper = 0;
   for (int copy = (int)nt_int(nt, id, "enum_in_copy", -1); copy >= 0; copy = (int)nt_int(nt, copy, "enum_in_copy", -1), helper = 1) {
-    if (nt_int(nt, copy, "enum_own_def", 0) || nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) return EW_NONE;   /* the program's own method */
+    if (nt_pass_flag(nt, copy, NT_PF_ENUM_OWN_DEF) || nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) return EW_NONE;   /* the program's own method */
     int bi = (int)nt_int(nt, copy, "enum_bi", -1);
     const char *nm = bi >= 0 && bi < sp_builtin_enum_names_n ? sp_builtin_enum_names[bi] : NULL;
     if (!nm) return EW_NONE;
@@ -22007,7 +22007,7 @@ static int enum_stream_unrename(Compiler *c) {
       if (ty_is_object(rt) && enum_stream_serves(c, id, ty_object_class(rt), hname)) continue;
       if (rt == TY_RANGE && cplan_range_each(c, id) == RANGE_EACH_RUBY &&
           enum_stream_serves(c, id, comp_core_class(c, CORE_RANGE), hname)) continue;
-      if (nt_int(nt, id, "enum_stream_split", 0) && (rt == TY_POLY || ty_is_unknown_or_void(rt))) continue;
+      if (nt_pass_flag(nt, id, NT_PF_ENUM_STREAM_SPLIT) && (rt == TY_POLY || ty_is_unknown_or_void(rt))) continue;
       char orig[32];
       snprintf(orig, sizeof orig, "%s", from);
       nt_node_set_str(nt, id, "name", orig);
@@ -33284,7 +33284,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
     NodeKind bk = nt_kind(nt, blk);
     int bx = bk == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
     int bx_lvar = bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode;
-    if (!subst && bk == NK_BlockNode && nt_int(nt, blk, "fwd_yield", 0)) P->fwd_blk = 1;
+    if (!subst && bk == NK_BlockNode && nt_pass_flag(nt, blk, NT_PF_FWD_YIELD)) P->fwd_blk = 1;
     if (!subst && bk == NK_BlockArgumentNode && cplan_builtin_call(c, id)) P->fwd_blk = 1;
     /* (a super into a builtin that takes no argument: one arm makes the call, which takes the block as written) */
     if (!subst && bk == NK_BlockNode && range && P->hi == 0 && cplan_builtin_call(c, id)) P->fwd_blk = 1;
@@ -33965,7 +33965,7 @@ static int quant_splat_block_split(Compiler *c, int id, const int *argv, int arg
   int own_rest = an_reads_own_rest(c, sc, ex);
   int lst = own_rest ? ex : sd_hold(c, nt, sc, id, "sqa", -1, ast_array(nt, &argv[0], 1), pre, &npre);
   int empty = sd_bcall(nt, "empty?", nt_clone_subtree(nt, lst), NULL, 0);
-  int fwd_own = (nt_kind(nt, blk) == NK_BlockNode && nt_int(nt, blk, "fwd_yield", 0)) || an_call_blk_is_own_param(c, id);
+  int fwd_own = (nt_kind(nt, blk) == NK_BlockNode && nt_pass_flag(nt, blk, NT_PF_FWD_YIELD)) || an_call_blk_is_own_param(c, id);
   int arms[2];
   for (int k = 0; k < 2; k++) {
     int cl = nt_new_node(nt, "CallNode");
@@ -34270,7 +34270,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
       /* A method's own forwarded block (`{ |x| yield x }`) only takes what
          the call yields: outside the substitutions it moves nothing. */
       int sblk = nt_ref(nt, id, "block");
-      int fwd_sblk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_int(nt, sblk, "fwd_yield", 0) &&
+      int fwd_sblk = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && nt_pass_flag(nt, sblk, NT_PF_FWD_YIELD) &&
                      !sp_streq(cnm, "sub") && !sp_streq(cnm, "sub!") && !sp_streq(cnm, "gsub") && !sp_streq(cnm, "gsub!");
       /* (nor an index's: `[]` and `[]=` take as many with a block as
          without, one the call never yields to, as an operator's) */
@@ -40216,7 +40216,7 @@ static int enum_super_counts(const char *name, int *lo, int *hi) {
    method of the name ahead of Enumerable's. */
 static int super_reaches_enum_reopen(Compiler *c, const Scope *st, const char *mname, int ecopy) {
   if (ecopy < 0 || ecopy >= c->nt->count || !mname || st->is_prepend_copy ||
-      (!nt_pass_flag(c->nt, ecopy, NT_PF_ENUM_PROG_DEF) && !nt_int(c->nt, ecopy, "enum_own_def", 0))) return 0;
+      (!nt_pass_flag(c->nt, ecopy, NT_PF_ENUM_PROG_DEF) && !nt_pass_flag(c->nt, ecopy, NT_PF_ENUM_OWN_DEF))) return 0;
   const char *root = comp_super_builtin_root(c, st->class_id, NULL);
   int slot = root ? builtin_core_class_slot(root) : -1;
   if (slot != CORE_ARRAY && slot != CORE_HASH && slot != CORE_RANGE) return 0;
@@ -43638,7 +43638,7 @@ static int an_reach_any_name_missing(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_fwd_any_name) return 1;
   for (int id = an_calls_named_first(c, "method_missing"); id >= 0; id = an_calls_named_next(id)) {
-    int ac = 0, how = (int)nt_int(nt, id, "dsend_mm", 0) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
+    int ac = 0, how = (int)nt_pass_flag(nt, id, NT_PF_DSEND_MM) ? (int)nt_int(nt, id, "dsend_mm_names", 3) : 0;
     const int *av = nt_call_args(nt, id, &ac);
     if (how == 1 || how == 2 || nt_int(nt, id, "dyn_fwd", 0)) continue;
     if (how == 3 || ac < 1 || (nt_kind(nt, av[0]) != NK_SymbolNode && !an_missing_name_param_any(c, av[0]))) return 1;

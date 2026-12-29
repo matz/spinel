@@ -225,7 +225,7 @@ int ie_on_main(Compiler *c, int call) {
   const int *par = elab_node_parents(c, &n);
   for (int at = call; at >= 0 && at < n && !nt_is_class_mod_def_kind(nt_kind(nt, at)); at = par[at]) {
     /* (one on a class, spliced where its call was) */
-    if (nt_kind(nt, at) == NK_ParenthesesNode && nt_int(nt, at, "self_rebound", 0)) return 0;
+    if (nt_kind(nt, at) == NK_ParenthesesNode && nt_pass_flag(nt, at, NT_PF_SELF_REBOUND)) return 0;
     if (at == call || nt_kind(nt, at) != NK_CallNode || !is_instance_eval_family(nt_str(nt, at, "name"))) continue;
     int r = nt_ref(nt, at, "receiver");
     if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 0;
@@ -1769,7 +1769,7 @@ static int ie_rself_cmethod_call(Compiler *c, int n) {
   const char *nm = nt_str(nt, n, "name");
   /* (a top-level def of the name answers where the block runs on its
      maker's self: ie_rself_give_self keeps that call beside self's) */
-  if (!nm || is_kernel_module_function(nm) || nt_int(nt, n, "rself_maker", 0)) return 0;
+  if (!nm || is_kernel_module_function(nm) || nt_pass_flag(nt, n, NT_PF_RSELF_MAKER)) return 0;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && c->scopes[s].class_id >= 0 && c->scopes[s].is_cmethod && sp_streq(c->scopes[s].name, nm)) return 1;
   /* (and a class-side alias's new name: `class << self; alias saved orig; end`) */
@@ -1831,7 +1831,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
   if (n < 0) return;
   if (ie_rself_boundary(c, n)) return;
   int bare = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-             !nt_int(nt, n, "rself_maker", 0) && !ie_call_stays_bare(c, n);
+             !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) && !ie_call_stays_bare(c, n);
   /* (a builtin's name: the call as written where no binding is, which
      answers there as it did, a NameError on main among the answers) */
   int builtin = bare && !ie_rself_cmethod_call(c, n) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
@@ -1888,7 +1888,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
       }
       if (c->node_cbody) for (int i = base; i < nt->count && i < c->node_cap; i++) c->node_cbody[i] = n < c->node_cap ? c->node_cbody[n] : -1;
       nt_node_set_str(nt, pred, "name", "__rself_bound");
-      nt_node_set_int(nt, pred, "rself_maker", 1);
+      nt_pass_flag_set(nt, pred, NT_PF_RSELF_MAKER);
       nt_node_set_ref(nt, pred, "receiver", -1);
       nt_node_set_ref(nt, pred, "arguments", -1);
       nt_node_set_ref(nt, pred, "block", -1);
@@ -1896,7 +1896,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
       /* (a self that answers none raises CRuby's NameError for the bare name, emit_poly_last_default) */
       if (nt_vcall(nt, n)) nt_pass_flag_set(nt, on_self, NT_PF_RSELF_VCALL);
       nt_set_vcall(nt, on_self, 0);
-      nt_node_set_int(nt, on_maker, "rself_maker", 1);
+      nt_pass_flag_set(nt, on_maker, NT_PF_RSELF_MAKER);
       nt_node_set_arr(nt, st1, "body", &on_self, 1);
       nt_node_set_arr(nt, st2, "body", &on_maker, 1);
       nt_node_set_ref(nt, els, "statements", st2);
@@ -2008,7 +2008,7 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
      even when it is the only use and has a lexical fallback. */
   int builtin = (direct || nested == IE_IN_LAMBDA) && k == NK_CallNode &&
                 nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-                !nt_int(nt, n, "rself_maker", 0) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
+                !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
   /* An iterator reads the outer holder. A saved block captures the
      current receiver and can still be rebound when called. */
   int missing = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 &&
@@ -2022,7 +2022,7 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
   /* A method of the rebound object called in an iterator's block goes through the holder too. (`binding` is the
      block's own and takes no receiver; a name a top-level def answers too asks the object first, ie_rself_nested_ask;
      one that only class methods have is not held, one that a class method has beside an object's is) */
-  int held = selfish && nested == IE_IN_ITERATOR && !nt_int(nt, n, "rself_maker", 0) &&
+  int held = selfish && nested == IE_IN_ITERATOR && !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) &&
              (!ie_rself_cmethod_call(c, n) || (nt_ref(nt, n, "receiver") < 0 && ie_rself_name_selfish(c, nt_str(nt, n, "name")))) &&
              !sp_streq(nt_str(nt, n, "name"), "binding");
   int held_top = held && ie_rself_top_only(c, n);
@@ -2229,7 +2229,7 @@ static void ie_rself_nested_ask(Compiler *c, int n, const char *holder) {
   nt_set_self_receiver(nt, own, ie_rself_holder_read(c, n, holder));
   if (nt_vcall(nt, own)) nt_pass_flag_set(nt, own, NT_PF_RSELF_VCALL);
   nt_set_vcall(nt, own, 0);
-  nt_node_set_int(nt, top, "rself_maker", 1);
+  nt_pass_flag_set(nt, top, NT_PF_RSELF_MAKER);
   nt_node_set_arr(nt, st1, "body", &own, 1);
   nt_node_set_arr(nt, st2, "body", &top, 1);
   nt_node_set_ref(nt, els, "statements", st2);
@@ -2901,7 +2901,7 @@ static void ie_own_maker_calls(Compiler *c, int n, int mk) {
     }
   }
   const char *nm = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
-  if (nm && !nt_int(nt, n, "rself_maker", 0) && !ie_call_stays_bare(c, n) && call_target(c, n, mk, nm, 0, NULL) >= 0) {
+  if (nm && !nt_pass_flag(nt, n, NT_PF_RSELF_MAKER) && !ie_call_stays_bare(c, n) && call_target(c, n, mk, nm, 0, NULL) >= 0) {
     int sn = nt_new_node(nt, "SelfNode");
     if (sn >= 0) {
       comp_grow_node_arrays(c);
@@ -3319,7 +3319,7 @@ int ie_caller_class_value(Compiler *c, int id) {
     if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
     /* (an instance_eval block spliced where its call was, `(body).itself`: self there is the class the splice
        names, an unknown one where it names none) */
-    if (nt_kind(c->nt, at) == NK_ParenthesesNode && nt_int(c->nt, at, "self_rebound", 0))
+    if (nt_kind(c->nt, at) == NK_ParenthesesNode && nt_pass_flag(c->nt, at, NT_PF_SELF_REBOUND))
       return nt_int(c->nt, at, "self_rebound_cls", 0) - 1;
     if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
     int call = par[at];

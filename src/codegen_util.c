@@ -3765,7 +3765,7 @@ void refuse_prepass_at_emit(Compiler *c, int id) {
   /* an attr call whose splat the desugar could not spell out
      (desugar_attr_const_splat): refused where it is emitted, so a deferred
      refusal stands at its own statement */
-  if (nt_int(c->nt, id, "attr_splat", 0) || nt_int(c->nt, id, "attr_name", 0)) diagnose_unsupported_call(c, id);
+  if (nt_pass_flag(c->nt, id, NT_PF_ATTR_SPLAT) || nt_pass_flag(c->nt, id, NT_PF_ATTR_NAME)) diagnose_unsupported_call(c, id);
   if (!defer_refusals_at(c, id)) return;
   refuse_from_plan(c, id, CRF_SEND, "refuse-send");
   refuse_from_plan(c, id, CRF_CONST_GET, "refuse-const-get");
@@ -4467,7 +4467,7 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   int mod = (int)nt_int(nt, id, "cmx_mod", 0) - 1;
   int cls = (int)nt_int(nt, id, "cmx_cls", 0) - 1;
   /* (the builtin of the name where the write has not run, cmx_bi with no module: the slot boxed or a Class) */
-  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+  if (!slot && mod < 0 && lv && const_has_flag(lv) && nt_pass_flag(nt, id, NT_PF_CMX_BI) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
     buf_printf(b, "(cst_%s__set ? (", lv->name);
     emit_const_slot_value(c, id, lv, key, slot, own, b);
     buf_puts(b, lv->type == TY_POLY ? ") : sp_box_class(" : ") : (");
@@ -4478,7 +4478,7 @@ void emit_const_slot_read(Compiler *c, int id, const LocalVar *lv, const char *k
   if (!slot && mod >= 0 && cls >= 0 && mod < c->nclasses && cls < c->nclasses) {
     const LocalVar *alt = const_mixin_fallback_slot(c, id);
     /* (the builtin class of the name where the class does not hold the module, cmx_bi: the slot boxed or a Class) */
-    if (!alt && nt_int(nt, id, "cmx_bi", 0) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
+    if (!alt && nt_pass_flag(nt, id, NT_PF_CMX_BI) && (lv->type == TY_POLY || lv->type == TY_CLASS)) {
       const char *bnm = nt_str(nt, id, "name");
       buf_printf(b, "(sp_class_le((sp_Class){%d}, (sp_Class){%d}) ? (", cls, mod);
       emit_const_slot_value(c, id, lv, key, slot, own, b);
@@ -6336,8 +6336,8 @@ int elem_param_is_handle(Compiler *c, const LocalVar *lv, TyKind et) {
 /* A variable name an ENV snapshot read takes (desugar_env_enum marks it,
    or its splat) raises CRuby's ArgumentError for an embedded NUL, as ENV[]
    does: the check's text around the name. */
-const char *env_key_open(const NodeTable *nt, int n) { return nt_int(nt, n, "env_key", 0) ? "sp_env_chk(" : ""; }
-const char *env_key_close(const NodeTable *nt, int n) { return nt_int(nt, n, "env_key", 0) ? ", 0)" : ""; }
+const char *env_key_open(const NodeTable *nt, int n) { return nt_pass_flag(nt, n, NT_PF_ENV_KEY) ? "sp_env_chk(" : ""; }
+const char *env_key_close(const NodeTable *nt, int n) { return nt_pass_flag(nt, n, NT_PF_ENV_KEY) ? ", 0)" : ""; }
 static void emit_hash_key_value(Compiler *c, int key, TyKind kt, Buf *b);
 void emit_hash_key(Compiler *c, int key, TyKind kt, Buf *b) {
   if (kt != TY_STRING) { emit_hash_key_value(c, key, kt, b); return; }

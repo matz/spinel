@@ -4304,7 +4304,7 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
 /* See analyze.h. */
 int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, const int *argv) {
   return name && sp_streq(name, "singleton_methods") && recv >= 0 && argc <= 1 &&
-         nt_kind(c->nt, recv) == NK_ConstantReadNode && nt_int(c->nt, recv, "class_test", 0) &&
+         nt_kind(c->nt, recv) == NK_ConstantReadNode && nt_pass_flag(c->nt, recv, NT_PF_CLASS_TEST) &&
          const_node_class_index(c, recv) >= 0 && !an_class_method_list_foldable(c, name, recv, argc, argv) &&
          comp_name_responder(c, const_node_class_index(c, recv), name, CT_CMETHOD) < 0;
 }
@@ -5586,7 +5586,7 @@ TyKind infer_call(Compiler *c, int id) {
        (fwd_nil_test_kept_forward): the conditional's other arm is the
        blockless call, an Enumerator, and an untyped arm left that the type
        of both, where this one's value is boxed */
-    if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockArgumentNode && nt_int(c->nt, wb, "fwd_nil_tested", 0) &&
+    if (wn && wb >= 0 && nt_kind(c->nt, wb) == NK_BlockArgumentNode && nt_pass_flag(c->nt, wb, NT_PF_FWD_NIL_TESTED) &&
         poly_enum_op_for(wn) && wr >= 0 && comp_ntype(c, wr) == TY_POLY)
       return TY_POLY;
   }
@@ -14745,7 +14745,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn); if (dn > 0) return TY_POLY; }
   { int dn = 0; nt_arr(nt, id, "dyn_rto_arms", &dn); if (dn > 0) return TY_BOOL; }
   { int dn = 0; nt_arr(nt, id, "dyn_cget_arms", &dn); if (dn > 0) return TY_POLY; }
-  if (nt_int(nt, id, "dyn_cbt", 0) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
+  if (nt_pass_flag(nt, id, NT_PF_DYN_CBT) > 0) return name && sp_streq(name, "const_get") ? TY_POLY : TY_BOOL;
   if (!name) return TY_UNKNOWN;
 
   int bonly = 0;
@@ -15822,7 +15822,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
 /* The type of builtin constant NM where the path's parent PAR may be the builtin of its name (`IO::RDONLY` with `IO =
    Flags if flag` in the module, cmx_bi), TY_UNKNOWN elsewhere */
 TyKind const_path_maybe_builtin_type(Compiler *c, int par, const char *nm) {
-  if (par < 0 || nt_kind(c->nt, par) != NK_ConstantReadNode || !nt_int(c->nt, par, "cmx_bi", 0)) return TY_UNKNOWN;
+  if (par < 0 || nt_kind(c->nt, par) != NK_ConstantReadNode || !nt_pass_flag(c->nt, par, NT_PF_CMX_BI)) return TY_UNKNOWN;
   return builtin_scoped_const_type(c, -1, nt_str(c->nt, par, "name"), nm);
 }
 
@@ -16054,7 +16054,7 @@ static int infer_constant_path(Compiler *c, int id, const NodeTable *nt, NodeKin
      the constant of the builtin v may be (builtin_owners_of_const,
      emit_constant_value) */
   if (nm && par_id >= 0 && ((!nt_kind_is_constant(nt_kind(nt, par_id)) && nt_kind(nt, par_id) != NK_SelfNode) ||
-                            (nt_kind(nt, par_id) == NK_ConstantReadNode && nt_int(nt, par_id, "cmx_bi", 0)))) {
+                            (nt_kind(nt, par_id) == NK_ConstantReadNode && nt_pass_flag(nt, par_id, NT_PF_CMX_BI)))) {
     TyKind pt = infer_type(c, par_id), bt;
     const char *ow[16]; TyKind ot[16];
     int no = (pt == TY_CLASS || pt == TY_POLY) ? builtin_owners_of_const(c, nm, ow, ot, 16, &bt) : 0;

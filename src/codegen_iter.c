@@ -5123,7 +5123,7 @@ int emit_hash_filter_loop(Compiler *c, int recv, int block, TyKind rt, const cha
   /* a block the desugar lowered to one boxed value it takes apart at run
      time (bs_lowered, over a receiver that may be an Array or a Hash) takes
      the pair here, as the Array arm's element */
-  int pair1 = kp && !vp && nt_int(nt, block, "bs_lowered", 0) && klv && klv->type == TY_POLY;
+  int pair1 = kp && !vp && nt_pass_flag(nt, block, NT_PF_BS_LOWERED) && klv && klv->type == TY_POLY;
   if (pair1 || block_binds_gathered(c, block)) {
     int tp = ++g_tmp;
     char ks[32]; snprintf(ks, sizeof ks, "_t%d", tkey);

@@ -2493,7 +2493,7 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
   if (mn >= 0) buf_printf(b, "%s_t%d, _t%d); })", raise_fn("sp_raise_poly_msg_h"), kt, mt);
   /* (the answer of the `exception` call a raise of an object made, the desugar's mark: only an exception object
      raises, anything else, a class too, is CRuby's "exception object expected") */
-  else if (nt_int(c->nt, nt_paren_single(c->nt, kn), "raise_exc_call", 0))
+  else if (nt_pass_flag(c->nt, nt_paren_single(c->nt, kn), NT_PF_RAISE_EXC_CALL))
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) "
                   "%s_t%d); sp_raise_cls(\"TypeError\", \"exception object expected\"); })", kt, kt, kt, kt, raise_fn("sp_raise_poly"), kt);
   else buf_printf(b, "%s_t%d); })", raise_fn("sp_raise_poly"), kt);
@@ -6268,7 +6268,7 @@ static void emit_native_exception_new(Compiler *c, int id, const char *cn, int a
     emit_sysexit_new(c, id, -1, argc, argv, b);
     return;
   }
-  if (argc >= 2 && is_name_error_class(cn) && !nt_int(nt, argv[0], "disp_recv_desc", 0)) {
+  if (argc >= 2 && is_name_error_class(cn) && !nt_pass_flag(nt, argv[0], NT_PF_DISP_RECV_DESC)) {
     if (argc <= 4 && nt_argv_kwh(nt, argv, argc) < 0)
       emit_named_exception_new(c, cn, argc, argv, b);
     else

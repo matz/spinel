@@ -55,6 +55,8 @@ cd "$ROOT" || exit 2
 # desugar_conv_method_missing: whether a class with a method_missing defines a conversion (to_int, to_str, ...), its
 # respond_to_missing?, or the helper it synthesized in an earlier round, a survey of the program's classes for the
 # conversion bridges' switch, which no call names.
+# root_display_mi: Object's to_s or inspect for the builtin values that have none of their own, the last arm of the
+# boxed display hook (sp_builtin_display), beside builtin_display_mi's arms; no call names the conversion.
 # class_eq_arm_scope: the scope of a class's own class method `==`, one arm of the boxed class-value equality
 # switch (sp_class_eq_dispatch), asked once for every class of the program with no call behind it; no call names the
 # class's `==`.
@@ -133,6 +135,7 @@ src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
 src/analyze_obj_array.c:oa_copy_name
 src/codegen.c:builtin_display_mi
+src/codegen.c:root_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
 src/call_plan.c:cplan_bind_attr_helper

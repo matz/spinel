@@ -857,6 +857,9 @@ int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint
 /* ...or may a mixin after p bring one? stop: the removal in force at p */
 int elab_mixin_brings_after(Compiler *c, int cls, const char *name, const LrDef *stop, LoadPoint p);
 int elab_instance_has(Compiler *c, int cls, const char *name);   /* has cls the instance method, for certain, from the first statement an instance of it may exist? */
+/* Is there one answer to the lookup of instance method `name` on cls, a method (has) or none (!has), with one visibility,
+   from the first statement an instance of cls may exist at on? 0 where the record cannot tell */
+int elab_instance_settled(Compiler *c, int cls, const char *name, int has);
 /* May a visibility word, an undef or a remove_method change instance method `name`: on every class (ELAB_RESTRICTED), on
    some, which elab_method_restricted answers by class (ELAB_RESTRICTED_SOME), or on none (0)? *cond (*ncond of them, the
    caller's to free) lists the calls that do on every class where their receiver may be a class or a module

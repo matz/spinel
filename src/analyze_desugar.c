@@ -19036,6 +19036,7 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int
   nt_node_set_ref(nt, def, "receiver", -1);
   nt_node_set_ref(nt, def, "parameters", params);
   nt_node_set_ref(nt, def, "body", cdef_stmts(nt, call));
+  nt_node_set_int(nt, def, "send_helper", 1);
   int scope = synth_def_scope(c, -1, hn, def, run);
   SP_VEC_ENSURE(ad->dtb.v, ad->dtb.cap, ad->dtb.n + 1, 8);
   memset(&ad->dtb.v[ad->dtb.n], 0, sizeof ad->dtb.v[ad->dtb.n]);
@@ -19070,6 +19071,20 @@ static int dtb_dunder_send_defined(Compiler *c) {
         if (mi >= 0 && !send_def_just_supers(c, mi)) return 1;
       }
     }
+  }
+  return 0;
+}
+
+/* Does a module define the name again, or does the program undefine a method of it? A call the helper
+   makes, lowered after the entries over a module's versions are built and at no point of the load, takes the last of the
+   definitions and the undef as made, where the site's own arm asks which is in force. */
+static int dtb_name_unshared(Compiler *c, const char *n) {
+  int si = an_scopes_named_first(c, n);
+  if (si >= 0 && elab_name_has_undef(c, n)) return 1;
+  if (!elab_method_replaced(c, n)) return 0;
+  for (; si >= 0; si = an_scopes_named_next(c, n, si)) {
+    int k = c->scopes[si].class_id;
+    if (k >= 0 && k < c->nclasses && comp_class_is_module(c, &c->classes[k])) return 1;
   }
   return 0;
 }
@@ -19117,6 +19132,7 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
       if (k2 < 0 || k2 >= c->nclasses || is_builtin_reopen(c->classes[k2].name) || core_class_ancestors(c->classes[k2].name))
         return 0;
     }
+  for (int k = 0; k < nuse && any; k++) if (dtb_name_unshared(c, use[k])) return 0;
   const char *bcls = !any ? builtin_class_of_type(rt) : blk >= 0 ? dtb_any_cls : dtb_any_nb_cls;
   AnDesugarCaches *ad = ad_caches(c);
   int pub = sp_streq(sn, "public_send");

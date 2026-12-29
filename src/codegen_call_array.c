@@ -2392,7 +2392,7 @@ int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b) {
    program makes, where the walk cannot bound the box) whose binding takes
    `<<` (StringIO#<<, as its typed receiver calls it), answering the
    receiver */
-static void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b) {
+void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b) {
   int nk = 0, ta = -1, tr = -1;
   const int *ks = poly_recv_classes(c, id, &nk);
   TyKind aty = TY_POLY;
@@ -2485,6 +2485,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (arm) {
       switch (arm->op) {
       case PAPP_SHL: {
+        if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) { c->args_in_call = recv; return 1; }
         /* `poly_val << x`: runtime dispatch via sp_poly_shl. For an array receiver it
            appends and returns the (same) array; for an integer it returns the shifted
            value. Use sp_poly_shl's RESULT -- returning the receiver would discard the
@@ -2506,6 +2507,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         return 1;
       }
       case PAPP_BITOP: {
+        if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) { c->args_in_call = recv; return 1; }
         /* & | ^ dispatch on the runtime tag (nil/bool are boolean ops, ints bitwise; #2401).
            The hoisted receiver is rooted across its argument and the dispatch:
            a heap receiver (an array, a Bignum, a user object whose own operator
@@ -2555,6 +2557,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         break;
       }
       case PAPP_SHR: {
+        if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) { c->args_in_call = recv; return 1; }
         /* `poly >> n`: through sp_poly_shr, which keeps a bignum receiver in bignum
            space. Truncating to int64 here made a positive value past 2^63 negative,
            turning the shift arithmetic and diverging a masked xorshift from CRuby for

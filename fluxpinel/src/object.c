@@ -4105,6 +4105,7 @@ static int fx_comparable(const char *op, sp_RbVal a, sp_RbVal b, sp_RbVal *out) 
     return 1;
   }
   if (!fx_is_a(a, comparable)) return 0;
+  if (eq && cmp) { fx_comparable_eq(a, b, out); return 1; }
   /* no <=> in the program: Object#<=>, 0 for the same object or for an
      == of the program that answers true (Comparable#== would come back
      here), else nil */

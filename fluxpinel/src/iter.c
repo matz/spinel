@@ -3151,16 +3151,35 @@ static int fx_mv_each_defined(sp_RbVal v) {
   return k && k->cls_id >= FX_CLS_BASE && fx_find_method(k, sp_sym_intern("each")) != NULL;
 }
 
-/* Comparable#==: the same object, else the <=> of the receiver answering 0. */
-static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out) {
-  if (r.tag == arg.tag && r.cls_id == arg.cls_id && r.v.i == arg.v.i) { *out = sp_box_bool(1); return; }
-  sp_RbVal c = fx_send(r, "<=>", 1, &arg);
+/* Whether the <=> of a, of the program, finds a and b equal. */
+static sp_bool fx_comparable_eq_body(sp_RbVal a, sp_RbVal b) {
+  SP_GC_SAVE();
+  sp_RbVal c = fx_send(a, "<=>", 1, &b);
   SP_GC_ROOT_RBVAL(c);
   /* rb_cmpint: nil is false, an Integer is compared with 0, anything else is asked > 0 and < 0 */
   sp_RbVal zero = sp_box_int(0);
-  int eq = c.tag == SP_TAG_INT ? c.v.i == 0
-         : c.tag == SP_TAG_NIL ? 0
-         : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
+  return c.tag == SP_TAG_INT ? c.v.i == 0
+       : c.tag == SP_TAG_NIL ? 0
+       : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
+}
+
+/* Comparable#==: the same object, else the <=> of the receiver answering 0.
+   A <=> that asks == of the same pair again (its super, Object#<=>, does)
+   unwinds to the outermost == of the pair, which answers false
+   (sp_cmp_eq_outer). That landing is deeper in the frame stack than here,
+   and the state of the walker goes back as after a throw (fx_catch). */
+static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out) {
+  if (r.tag == arg.tag && r.cls_id == arg.cls_id && r.v.i == arg.v.i) { *out = sp_box_bool(1); return; }
+  const int depth = fx_fs()->depth, lockmark = fx_lock_depth(), brk_top = sp_brk_top;
+  sp_bool eq = sp_cmp_eq_outer(r, arg, fx_comparable_eq_body);
+  if (fx_fs()->depth != depth) {
+    fx_lock_set_depth(lockmark);
+    sp_brk_top = brk_top;
+    fx_fs()->depth = depth;
+    fx_load_path_landed(__builtin_frame_address(0));
+    L.ctl = FX_CTL_NONE;
+    L.kwhash = NULL;
+  }
   *out = sp_box_bool(eq);
 }
 

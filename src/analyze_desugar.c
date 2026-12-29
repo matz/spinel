@@ -38998,6 +38998,17 @@ void refuse_conv_hook_sites(Compiler *c) {
                     : md_conversion_touched(c) ? 2 : 0;
   /* ...nor does that of a File, an IO or a Dir, which reads it */
   c->io_array_own = (array_conv_owned("File") ? 1 : 0) | (array_conv_owned("IO") ? 2 : 0) | (array_conv_owned("Dir") ? 4 : 0);
+  /* ...nor that of an Enumerator (or its subclasses), which walks it: its to_a is Enumerable's, ahead of Object's */
+  {
+    static const char *const ecls[] = { "Enumerator", "Enumerable", "Enumerator::ArithmeticSequence", "Enumerator::Chain",
+                                        "Enumerator::Product", NULL };
+    int eown = conv_hook_owner("Enumerator", "to_ary") != NULL;
+    for (int i = 0; ecls[i] && !eown; i++) {
+      const char *o = conv_hook_owner(ecls[i], "to_a");
+      eown = (o && sp_streq(o, ecls[i])) || conv_hook_owner(ecls[i], "to_ary") != NULL;
+    }
+    if (eown) c->io_array_own |= 8;
+  }
   refuse_num_eq_operands(c);
   if (!chk_n) { refuse_to_str_takers(c); return; }   /* (an exception class's own to_str) */
   const NodeTable *nt = c->nt;

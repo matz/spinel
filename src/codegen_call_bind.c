@@ -368,14 +368,29 @@ int emit_method_tramp_fn(Compiler *c, Scope *tm, int shift, const char *fname,
                          int boxed_src, int self_cls, int *out_min, int *out_max) {
   return tramp_emit(c, tm, shift, fname, boxed_src, &g_tramp_src_proc, self_cls, out_min, out_max);
 }
+static int emit_dsend_tramp(Compiler *c, Scope *tm, const char *nm, int self_ful, int cls,
+                            int *out_min, int *out_max) {
+  /* (the target through a variable: a call of the function's own name cast to another type is one gcc refuses) */
+  char fn[16] = "_dtf", pre[320];
+  snprintf(pre, sizeof pre, "  (void)self; (void)argc; (void)argv;\n  uintptr_t _dtf = (uintptr_t)&%s;\n", mc_method(c, tm));
+  TrampSrc src = {
+    0, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos) {\n",
+    pre,
+    "argv[%s]", "argv[%s]", "(self).v.p", "self", NULL,
+    "blk", "kwpos", fn, NULL, self_ful,
+    "return ", ""
+  };
+  int ok = tramp_emit(c, tm, 0, nm, 2, &src, cls, out_min, out_max);
+  if (ok) buf_printf(&g_pbuf.proc_protos, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos);\n", nm);
+  return ok;
+}
 /* The direct-send entry of method `mi`: `static sp_RbVal _dt_<mi>(sp_RbVal
    self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos)`, binding
    boxed arguments onto the target's C signature with the thunk's checks
    (boxed_src 2) and answering its result boxed. Answers the function name,
    or NULL when the target's shape declines: where the thunk declines, and
    also a builtin's wrapper, a class method taking its receiving class and
-   a by-value receiver class, whose self is not the boxed value's pointer.
-   Nothing calls it yet. */
+   a by-value receiver class, whose self is not the boxed value's pointer. */
 static char **g_dt_name = NULL;   /* per scope: the entry's name, "" when declined, NULL untried */
 static int *g_dt_min = NULL, *g_dt_max = NULL;
 static int g_dt_cap = 0;
@@ -397,21 +412,10 @@ const char *emit_method_dsend_entry(Compiler *c, int mi, int *out_min, int *out_
     if (tm->body >= 0 && tm->name && !tm->cs_synth && !bam_is_wrapper(c, tm->idx) &&
         !cmethod_takes_self_cls(c, tm) &&
         !(self_ful && comp_ty_value_obj(c, ty_object(tm->class_id)))) {
-      /* (the target through a variable: a call of the function's own name cast to another type is one gcc refuses) */
-      char fn[16] = "_dtf", pre[320];
-      snprintf(pre, sizeof pre, "  (void)self; (void)argc; (void)argv;\n  uintptr_t _dtf = (uintptr_t)&%s;\n", mc_method(c, tm));
-      TrampSrc src = {
-        0, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos) {\n",
-        pre,
-        "argv[%s]", "argv[%s]", "(self).v.p", "self", NULL,
-        "blk", "kwpos", fn, NULL, self_ful,
-        "return ", ""
-      };
-      ok = tramp_emit(c, tm, 0, nm, 2, &src, -1, &tmin, &tmax);
+      ok = emit_dsend_tramp(c, tm, nm, self_ful, -1, &tmin, &tmax);
     }
     g_dt_name[mi] = sp_xstrdup(ok ? nm : "");
     g_dt_min[mi] = tmin; g_dt_max[mi] = tmax;
-    if (ok) buf_printf(&g_pbuf.proc_protos, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos);\n", nm);
   }
   if (!g_dt_name[mi][0]) return NULL;
   if (out_min) *out_min = g_dt_min[mi];
@@ -423,7 +427,7 @@ const char *emit_method_dsend_entry(Compiler *c, int mi, int *out_min, int *out_
    which passes cls first as the per-site trampoline does. NULL where the
    shape declines, as for emit_method_dsend_entry. */
 static struct DtCls { int mi, cls, ok, tmin, tmax; char *name; } *g_dt_cls;
-static int g_ndt_cls;
+static int g_ndt_cls, g_dt_cls_cap;
 const char *emit_method_dsend_entry_cls(Compiler *c, int mi, int cls, int *out_min, int *out_max) {
   if (mi < 0 || mi >= c->nscopes || cls < 0) return NULL;
   Scope *tm = &c->scopes[mi];
@@ -431,27 +435,15 @@ const char *emit_method_dsend_entry_cls(Compiler *c, int mi, int cls, int *out_m
   int ix = -1;
   for (int i = 0; i < g_ndt_cls && ix < 0; i++) if (g_dt_cls[i].mi == mi && g_dt_cls[i].cls == cls) ix = i;
   if (ix < 0) {
-    if (!(g_ndt_cls & (g_ndt_cls - 1)))
-      g_dt_cls = sp_xrealloc(g_dt_cls, sizeof *g_dt_cls * (size_t)(g_ndt_cls ? 2 * g_ndt_cls : 1));
+    SP_VEC_ENSURE(g_dt_cls, g_dt_cls_cap, g_ndt_cls + 1, 8);
     ix = g_ndt_cls++;
     char nm[64]; snprintf(nm, sizeof nm, "_dt_%d_c%d", mi, cls);
     g_dt_cls[ix] = (struct DtCls){ mi, cls, 0, 0, 0, sp_xstrdup(nm) };
     int ok = 0, tmin = 0, tmax = 0;
     if (tm->body >= 0 && tm->name && !tm->cs_synth && !bam_is_wrapper(c, tm->idx)) {
-      /* (the target through a variable: a call of the function's own name cast to another type is one gcc refuses) */
-      char fn[16] = "_dtf", pre[320];
-      snprintf(pre, sizeof pre, "  (void)self; (void)argc; (void)argv;\n  uintptr_t _dtf = (uintptr_t)&%s;\n", mc_method(c, tm));
-      TrampSrc src = {
-        0, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos) {\n",
-        pre,
-        "argv[%s]", "argv[%s]", "(self).v.p", "self", NULL,
-        "blk", "kwpos", fn, NULL, 0,
-        "return ", ""
-      };
-      ok = tramp_emit(c, tm, 0, nm, 2, &src, cls, &tmin, &tmax);   /* (may emit more entries: the list moves) */
+      ok = emit_dsend_tramp(c, tm, nm, 0, cls, &tmin, &tmax);   /* (may emit more entries: the list moves) */
     }
     g_dt_cls[ix].ok = ok; g_dt_cls[ix].tmin = tmin; g_dt_cls[ix].tmax = tmax;
-    if (ok) buf_printf(&g_pbuf.proc_protos, "static sp_RbVal %s(sp_RbVal self, int argc, const sp_RbVal *argv, sp_Proc *blk, int kwpos);\n", nm);
   }
   if (!g_dt_cls[ix].ok) return NULL;
   if (out_min) *out_min = g_dt_cls[ix].tmin;
@@ -1015,7 +1007,6 @@ static void stage_method_block(Compiler *c, int id, char *blk, size_t size) {
    one as a proc or one passed with `&`. The Method's trampoline binds them
    (sp_bm_call_spread); the value is boxed, as the fixed casts' is. */
 void emit_bm_spread_call(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b) {
-  const NodeTable *nt = c->nt;
   int tr = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
   emit_expr(c, recv, &rb);
@@ -1811,4 +1802,20 @@ static int emit_bind_call_program_one(Compiler *c, int id, int recv, int target,
     return 1;
   }
   return 0;
+}
+
+void codegen_call_bind_caches_free(void) {
+  for (int i = 0; i < g_dt_cap; i++) free(g_dt_name[i]);
+  free(g_dt_name);
+  free(g_dt_min);
+  free(g_dt_max);
+  g_dt_name = NULL;
+  g_dt_min = g_dt_max = NULL;
+  g_dt_cap = 0;
+  for (int i = 0; i < g_ndt_cls; i++) free(g_dt_cls[i].name);
+  free(g_dt_cls);
+  g_dt_cls = NULL;
+  g_ndt_cls = g_dt_cls_cap = 0;
+  g_staged_block.id = -1;
+  g_staged_block.blk = NULL;
 }

@@ -10,7 +10,6 @@
 #include "repr.h"
 #include "codegen_poly.h"
 #include "builtin_ops.h"
-#include "repr.h"
 #include "call_plan.h"
 #include "codegen_call_arms.h"
 #include "value_pos.h"
@@ -28435,6 +28434,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
 void codegen_call_caches_free(Compiler *c) {
   if (!c) return;
   codegen_call_poly_caches_free();
+  codegen_call_bind_caches_free();
   if (c->cg_call_caches) {
     CodegenCallCaches *cc = c->cg_call_caches;
     free(cc->cdn_ids);

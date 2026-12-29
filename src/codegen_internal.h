@@ -1417,7 +1417,6 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
 
 /* ---- forward decls ---- */
 
-int emit_bm_flat_args(Compiler *c, const int *argv, int argc, Buf *b);
 int is_builtin_reopen(const char *name);
 /* the builtin class a top-level reopening continues the superclass chain of, or 0 */
 int reopened_builtin_chain_id(Compiler *c, int ci);

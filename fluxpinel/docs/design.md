@@ -1793,6 +1793,7 @@ spinel refuses. spinel compiles the rest of the program. With no
       and a local that a loop, a `retry` or a block around the call
       writes after the call
     - a call with a block, or on more than one line
+    - a call in the default value of a parameter
     - a place in the body of `class << self`
   - The text calls `::Kernel.eval` and `::Kernel.print`, as the class of
     the place can have a method `eval` or `print`.

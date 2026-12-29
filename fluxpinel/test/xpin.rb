@@ -1052,7 +1052,7 @@ def section_select(checks, root, _prefix, _sources)
   want_frame, = Open3.capture2("ruby", "bin/erb_frame.rb", chdir: dir)
   _, err, st = run(XPIN, "compile", "--select", "bin/erb_frame.rb", "-o", "erb_frame", dir: dir)
   checks << ["select: a program whose class has methods with the names of the locals of an ERB",
-             st.success? && err.lines.last.start_with?("xpin: built erb_frame with the interpreter for those 7 places in "), err]
+             st.success? && err.lines.last.start_with?("xpin: built erb_frame with the interpreter for those 8 places in "), err]
   # The template does not have the frame of the method: with an
   # argument, the program expects the differences that the build tells.
   out, err, st = run(File.join(dir, "erb_frame"), "differences", dir: dir)
@@ -1088,6 +1088,9 @@ def section_select(checks, root, _prefix, _sources)
     "a place in the body of `class << self`" =>
       ["class K\n  class << self\n    def r(t) = ERB.new(t).result(binding)\n  end\nend\nputs K.r(\"a\")\n",
        "bin/left.rb:4: a template of the ERB in the body of `class << self`"],
+    "the ERB in the default value of a parameter" =>
+      ["def r(a = ERB.new(\"<%= [a, b].inspect %>\").result(binding), b = 1)\n  a\nend\nputs r\n",
+       "bin/left.rb:2: a result of an ERB in the default value of a parameter"],
     "two lines" => ["def r(t)\n  ERB.new(t)\n     .result(binding)\nend\nputs r(\"a\")\n",
                     "bin/left.rb:4: a result of an ERB on more than one line"]
   }

@@ -43,8 +43,11 @@ module Spinatra
     # The result of a template. No code runs after the template here, so
     # a local that the template writes changes no other result.
     def erb_text(text, locals)
-      # a line of the template for each local: `title = locals[:title]`
-      head = locals.keys.map { |key| "<% #{key} = locals[:#{key}] %>" }.join
+      # One assignment at the head of the template makes the locals:
+      # `title, tags, = locals.values_at(:title, :tags)`. It reads each
+      # value first, so a key can have the name `locals` or `text`.
+      keys = locals.keys
+      head = keys.empty? ? "" : "<% #{keys.join(', ')}, = locals.values_at(#{keys.map(&:inspect).join(', ')}) %>"
       ERB.new(head + text, trim_mode: "-").result(binding)
     end
   end

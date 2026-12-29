@@ -41,6 +41,13 @@ class Frame
     rows.map { |(id, *tags)| ERB.new(tpl).result(binding) }.join(" ")
   end
 
+  # the code in a heredoc of the template runs ahead of the binding
+  def heredoc
+    ERB.new(<<~TEXT).result(binding)
+      #{z = 1}<%= z.inspect %>
+    TEXT
+  end
+
   # CRuby gives true, "G", :frame and 9 here
   def frame(tpl)
     x = 5
@@ -55,6 +62,7 @@ puts f.beside("<%= q.inspect %> ")
 p f.own("<%= n.inspect %><%= r %>", [1, 2])
 f.shown("<%= 1 + 1 %> shown\n")
 puts f.apart("<%= [x, y, id, tags].inspect %>", [1, 2, 3], [[7, "a", "b"], [8, "c"]])
+puts f.heredoc
 want = ARGV.empty? ? "true G :frame 9" : "false  nil 5"
 got = f.frame("<% x = 9 %><%= block_given? %> <%= $mark %> <%= __method__.inspect %>") { 1 }
 puts got == want ? "frame: as the build tells" : "frame: #{got}"

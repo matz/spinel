@@ -86,6 +86,10 @@ module Fluxpinel
               return Skip.new("a binding that is not the one argument of `ERB.new(...).result` or `run`")
             end
             return Skip.new("a #{call.name} of an ERB with a block") if call.block
+            # a parameter after that one is no local yet at the place
+            if path.any? { |n| n.is_a?(Prism::ParametersNode) }
+              return Skip.new("a #{call.name} of an ERB in the default value of a parameter")
+            end
             at = call.location
             return Skip.new("a #{call.name} of an ERB on more than one line") unless at.start_line == at.end_line
             made = call.receiver
@@ -140,13 +144,16 @@ module Fluxpinel
             names = down.select { |n| HOLDERS.include?(n.class) }.flat_map { |n| n.locals.map(&:to_s) }.uniq
             names = names.grep(NAME)
             return [Skip.new("a local with the name #{SRC}"), nil] if names.include?(SRC)
+            # the end of the call in the text, with the body of a heredoc
+            # of its arguments: the code of that body runs ahead of it
+            finish = last_offset(call)
             values = names.map do |name|
               return [Skip.new("the parameter #{name} of a block around it"), nil] if name.match?(NUMBERED)
               return [Skip.new("the local #{name}, whose name is a reserved word"), nil] if RESERVED.include?(name)
               writes = writes_of(down, name)
               method = writes.find { |w| method?(w) }
               return [Skip.new("the local #{name} that is a Method of the compiled part"), nil] if method
-              next name if parameter?(down, name) || writes.any? { |w| w.location.start_offset < call.location.end_offset }
+              next name if parameter?(down, name) || writes.any? { |w| w.location.start_offset < finish }
               # CRuby has such a local as nil. A loop, a `retry` or a
               # block that does not have the local as its own can have
               # written it in an earlier run.
@@ -155,6 +162,11 @@ module Fluxpinel
               "nil"
             end
             [names, values]
+          end
+
+          # the last offset of a node and of the nodes under it
+          def last_offset(node)
+            [node.location.end_offset, *node.compact_child_nodes.map { |child| last_offset(child) }].max
           end
 
           # The writes of a local of the place: the ones whose local is

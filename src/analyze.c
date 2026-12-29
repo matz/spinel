@@ -15485,7 +15485,8 @@ static int to_set_split(Compiler *c, int id, TyKind rt) {
     if (to_set_late_class(c, id, k)) { late = sp_xrealloc(late, sizeof(int) * (size_t)(nlate + 1)); late[nlate++] = k; continue; }
     int how = to_set_own_class(c, id, k);
     if (!how || (how == 2 && over >= 0)) continue;
-    const char *tm = is_builtin_reopen(c->classes[k].name) ? "is_a?" : "instance_of?";
+    /* (an object with a def of its own is an instance of its class to instance_of?, and is_a? of its own) */
+    const char *tm = is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of ? "is_a?" : "instance_of?";
     int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[k].name)), -1);
     nt_mark_builtin_call(nt, test);
     conds[how] = conds[how] < 0 ? test : disp_choose(nt, conds[how], nt_new_node(nt, "TrueNode"), test);
@@ -20576,7 +20577,8 @@ static int te_own_split(Compiler *c, int id, const char *nm) {
   char rn[64]; snprintf(rn, sizeof rn, "__tenumr_%s", comp_node_tag(c, id));
   for (int k = 0; k < c->nclasses; k++) {
     if (!c->classes[k].name || !te_own_class(c, id, k, nm)) continue;
-    const char *tm = is_builtin_reopen(c->classes[k].name) ? "is_a?" : "instance_of?";
+    /* (an object with a def of its own is an instance of its class to instance_of?, and is_a? of its own) */
+    const char *tm = is_builtin_reopen(c->classes[k].name) || c->classes[k].is_singleton_of ? "is_a?" : "instance_of?";
     int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[k].name)), -1);
     nt_mark_builtin_call(nt, test);
     cond = cond < 0 ? test : disp_choose(nt, cond, nt_new_node(nt, "TrueNode"), test);

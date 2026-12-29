@@ -1,0 +1,20 @@
+mb
+"undefined method 'each' for an instance of Array"
+[]
+:each
+a1
+b1
+[2]
+[]
+[]
+h
+"undefined method 'each' for an instance of Hash"
+s
+"undefined method 'each_char' for an instance of String"
+in var
+[3]
+in def
+[4]
+loop 1
+loop 2
+[:caught, :caught]

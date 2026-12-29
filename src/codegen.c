@@ -19556,6 +19556,56 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
   buf_printf(b, "    case -1: *found = %d; return sp_box_nil();\n", any);
   buf_puts(b, "    default: *found = 0; return sp_box_nil();\n  }\n}\n");
 }
+/* Does the program reopen a builtin class or module other than Object, Kernel and BasicObject (such as
+   Exception or Struct) with a def named nm in its body? */
+static int display_builtin_reopen_defines(Compiler *c, const char *nm) {
+  const NodeTable *nt = c->nt;
+  /* (the desugar moves such a def onto Object, behind a guard mark or as an `if is_a?(Exception)` arm of
+     Object's own def: a def of the name that opens with a class test of self counts too) */
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !sp_streq(dn, nm)) continue;
+    if (nt_str(nt, d, "mo_guard")) return 1;
+    int b = nt_ref(nt, d, "body"), m = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &m) : NULL;
+    int f = m > 0 ? st[0] : b;
+    int pr = f >= 0 && (nt_kind(nt, f) == NK_IfNode || nt_kind(nt, f) == NK_UnlessNode) ? nt_ref(nt, f, "predicate") : -1;
+    int prr = pr >= 0 ? nt_ref(nt, pr, "receiver") : -1;
+    const char *pn = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && (prr < 0 || nt_kind(nt, prr) == NK_SelfNode)
+                     ? nt_str(nt, pr, "name") : NULL;
+    if (pn && (sp_streq(pn, "is_a?") || sp_streq(pn, "kind_of?") || sp_streq(pn, "instance_of?"))) return 1;
+  }
+  for (int kind = 0; kind < 2; kind++)
+    NT_FOREACH_KIND(nt, kind ? NK_ModuleNode : NK_ClassNode, n) {
+      int cp = nt_ref(nt, n, "constant_path");
+      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (!cn || sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "BasicObject")) continue;
+      /* (a builtin's name, not a class of the program's such as `M::Inner`) */
+      int k2 = comp_class_at_ruby_path(c, cn);
+      if (k2 >= 0 ? !class_is_builtin_reopen(c, k2) : !core_class_ancestors(cn)) continue;
+      int b = nt_ref(nt, n, "body"), m = 0;
+      const int *body = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &m) : NULL;
+      for (int j = 0; j < m; j++)
+        if (nt_kind(nt, body[j]) == NK_DefNode && nt_ref(nt, body[j], "receiver") < 0 &&
+            nt_str(nt, body[j], "name") && sp_streq(nt_str(nt, body[j], "name"), nm)) return 1;
+    }
+  return 0;
+}
+/* See codegen_internal.h. */
+int display_builtin_owner_above(Compiler *c, int k, int inspect) {
+  for (int x = k, n = 0; x >= 0 && x < c->nclasses && n < 256; x = c->classes[x].parent, n++)
+    if (c->classes[x].is_struct || c->classes[x].is_data) return 1;
+  /* (a builtin's method that the program reopens, such as Exception#to_s, takes master's path, which finds it) */
+  const char *nm = inspect ? "inspect" : "to_s";
+  if (display_builtin_reopen_defines(c, nm)) return 0;
+  /* (an exception class with no builtin id: Exception has both) */
+  if (class_builtin_superclass_name(c, class_chain_root(c, k))) return 1;
+  const char *bn = builtin_class_name_of_id(class_builtin_parent(c, k));
+  if (!bn) return 0;
+  const char *owner = NULL;
+  if (core_method_vis(bn, nm, 1, &owner) <= 0 || !owner) return 0;
+  return !sp_streq(owner, "Object") && !sp_streq(owner, "Kernel") && !sp_streq(owner, "BasicObject");
+}
 /* See codegen_internal.h. */
 int obj_root_display_scope(Compiler *c, int site, int k, int inspect) {
   /* (a class below a builtin that answers the name ahead of Object, `class A < Array`, takes the builtin's) */

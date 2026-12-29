@@ -1525,6 +1525,10 @@ int obj_root_display_scope(Compiler *c, int site, int k, int inspect);
    name first: the class's display goes past its own methods to Object's or
    to that builtin's, so only the boxed render gives it */
 int obj_root_display_reached(Compiler *c, int site, int k, int inspect);
+/* Does a builtin class between class k and Object define inspect (or to_s)
+   itself? Struct, Data and Exception do: CRuby's lookup finds their method
+   ahead of a reopened Object's. */
+int display_builtin_owner_above(Compiler *c, int k, int inspect);
 const char *obj_str_cname(Compiler *c, int site, int cid, int want_inspect);
 int obj_str_undef(Compiler *c, int site, int cid, int want_inspect);
 void emit_nomethod_raise(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, Buf *b);

@@ -329,7 +329,8 @@ void emit_puts_one(Compiler *c, int arg, Buf *b, int indent) {
     buf_puts(b, "));\n");
   }
   else if (ty_is_object(t) && (obj_root_display_reached(c, arg, ty_object_class(t), 0) >= 0 ||
-                               class_is_blank_slate(c, ty_object_class(t)))) {
+                               class_is_blank_slate(c, ty_object_class(t)) ||
+                               display_builtin_owner_above(c, ty_object_class(t), 0))) {
     /* a reopened Object's to_s: the boxed render, whose arm calls it (or a
        builtin parent's to_s ahead of it, `class E < StandardError`), and
        which raises for a blank slate without one */

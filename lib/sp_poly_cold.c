@@ -1443,6 +1443,10 @@ void sp_poly_puts(sp_RbVal v)
     SP_GC_ROOT_RBVAL(v);
     const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 0, &found));
     if (found && us) { sp_puts_str_line(us); return; }
+    /* (a bare Object's #to_s of the program's that gave no String has run once: Object's text, as
+       CRuby's rb_obj_as_string writes it, without a second call through sp_poly_to_s; other boxed
+       builtins go on below, where a subclass's own #to_s is found) */
+    if (found && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT) { sp_puts_str_line(sp_obj_to_s_fallback(v)); return; }
   }
   switch (v.tag) {
     case SP_TAG_INT: printf("%lld\n", (long long)v.v.i); break;
@@ -6080,6 +6084,15 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
         size_t ul = sp_str_byte_len(us);
         sp_join_enc_step(&st, &acc_non_ascii, us, ul, sp_str_is_binary(us), sp_str_is_ascii7(us));
         sp_fd_append_len(s, us, (int64_t)ul);
+        continue;
+      }
+      /* (a bare Object's #to_s of the program's that gave no String has run once: Object's text,
+         as the puts path writes it, without a second call through sp_poly_to_s) */
+      if (found && e.tag == SP_TAG_OBJ && e.cls_id == SP_BUILTIN_OBJECT) {
+        const char *fs = sp_obj_to_s_fallback(e);
+        size_t fl = sp_str_byte_len(fs);
+        sp_join_enc_step(&st, &acc_non_ascii, fs, fl, sp_str_is_binary(fs), sp_str_is_ascii7(fs));
+        sp_fd_append_len(s, fs, (int64_t)fl);
         continue;
       }
     }

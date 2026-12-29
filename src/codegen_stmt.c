@@ -17945,6 +17945,25 @@ void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b) {
   if (mask) buf_printf(b, " || !(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, self, mask);
 }
 
+/* See codegen_internal.h. */
+int emit_sg_name_run(Compiler *c, int k, const char *name, const char *obj, Buf *b) {
+  if (k < 0 || !c->classes[k].is_singleton_of || c->classes[k].is_value_type) return 0;
+  int last = -1;
+  unsigned mask = 0;
+  for (int si = an_scopes_named_first(c, name); si >= 0; si = an_scopes_named_next(c, name, si)) {
+    const Scope *o = &c->scopes[si];
+    int q = o->is_cmethod ? -1 : k;
+    while (q >= 0 && q != o->class_id) q = c->classes[q].is_singleton_of ? c->classes[q].parent : -1;
+    if (q < 0 || !c->classes[q].is_singleton_of) continue;
+    int bit = sg_def_bit(c, q, o->sg_def, &last);
+    if (bit < 0) return 0;
+    mask |= 1u << bit;
+  }
+  if (!mask) return 0;
+  buf_printf(b, "(((sp_%s *)%s)->_sp_sgdefs & 0x%xu)", c->classes[last].c_name, obj, mask);
+  return 1;
+}
+
 void emit_sg_activate(Compiler *c, int node, int recv, Buf *b, int indent) {
   if (recv < 0) return;
   const char *basic_to_a = nt_str(c->nt, node, "sg_basic_to_a");

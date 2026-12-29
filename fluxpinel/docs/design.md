@@ -793,8 +793,8 @@ work that each call does again on each run:
 - **Jumps.** After each evaluation, the caller reads `L.ctl` in memory to
   see a pending `return`, `break` or `next`.
 
-A bytecode VM would remove the walk itself, but it keeps each cost above.
-The walker removes them. The measures, in order:
+The walker has these measures against the costs. Measures 4 and 5 are
+on hold ([side-table.md](side-table.md), section 4):
 
 1. **A side table of the nodes.** Each prism node has one record
    (`FxSide`) in a side table, and `fx_side` finds it by the node id. The
@@ -805,8 +805,8 @@ The walker removes them. The measures, in order:
    records.
 2. **Symbols, no strings.** The walker interns each name once. A
    lookup compares Symbols and does no `strcmp` and no `sp_sym_intern`.
-   Builtin dispatch finds a core method in one table by (receiver kind,
-   Symbol), not by a chain of comparisons.
+   Builtin dispatch after `fx_fast_call` compares the name as a C
+   string.
 3. **A method cache for each call node.** The record of a call node keeps
    the class id of the last receiver, the method that it found and the
    generation (`FxCallCache`). The cache serves only an object of the
@@ -816,23 +816,13 @@ The walker removes them. The measures, in order:
    visibility writes the method in place, and the call checks the
    visibility of the method each time. A program defines its methods
    mostly at the start, so the caches stay valid at run time. The global
-   cache of `fx_find_method` stays for a miss. This measure is in place.
-4. **Jumps in the result.** Each evaluation returns the value and a state
-   (`return`, `break`, `next`) in two words, which stay in registers. A
-   method boundary clears its state with one operation. An exception
-   stays a raise of the runtime (`sp_raise`), so that a raise crosses to
-   AOT code (section 3.6). This measure is on hold (side-table.md, section 4).
-5. **Specialized operators.** The record of `a + b` and its kin keeps a
-   function pointer for an evaluation of two Integers. When the node meets
-   a Float, it changes its evaluation to the Float form, and then to the
-   general form. A node that changes too often stays general. A program
-   that redefines a builtin operator turns off each such node. This
-   measure is on hold for the cost of maintenance (side-table.md,
-   section 4).
+   cache of `fx_find_method` stays for a miss.
+4. **Jumps in the result.**
+5. **Specialized operators.**
 6. **An instance variable cache.** The record of a node of `@x` keeps the
    class id and the slot that it found last (`FxIvarCache`). An accessor
    keeps the same cache in its `FxMethod`. The global slot cache stays
-   for a miss. This measure is in place.
+   for a miss.
 7. **Accessors.** A method that `attr_reader` or `attr_writer` defines
    runs with no frame (`fx_invoke_b`).
 8. **Frames.** The slots of a frame are one root frame of the runtime
@@ -2579,10 +2569,9 @@ binary only, so another way of the choice gets the same counts.
   program, and `tools/reject_agree.txt` covers that.
 - **The list.** `make select-agree` writes `tools/select_agree.txt`: the
   names of the built programs that give the CRuby answer, each with the
-  count of its places. A new rule adds names.
+  count of its places.
 - **The reasons.** `build/select-agree/reasons.tsv` counts the programs
-  for each reason that ends the choice. A reason with many programs is a
-  place for a new rule.
+  for each reason that ends the choice.
 - **The time.** Each build runs the C compiler on the interpreter. `make
   test` and the CI thus do not run this target.
 
@@ -2928,8 +2917,6 @@ These facts apply to spinel commit `ffac8340d`.
   264 of them are `sp_poly_*`.
 - Many `sp_poly_*` names exist for codegen optimizations, for example
   `_aon_cold` and `_become_handle_enc`. They are not a public API.
-- `bop_rows[]` has about 1692 rows. 931 rows are `BOPE_TEMPLATE`. About
-  100 kinds use a special emitter.
 - The runtime has function-pointer hooks into generated code, for example
   `sp_class_name_fn` and `sp_exc_bivar_copy_fn`.
 - Spinel has no mode that forces every slot to poly.

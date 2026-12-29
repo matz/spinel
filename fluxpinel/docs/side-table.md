@@ -149,8 +149,10 @@ section 6. Thus these measures stay on hold.
 
   If this measure goes ahead, it has no change of form. The node keeps
   only a mark of the last result of `fx_fast_call`.
-- **Jumps in the result (measure 4 of design.md).** It changes the return
-  type of `fx_eval`, so it affects the whole walker.
+- **Jumps in the result (measure 4 of design.md).** Each evaluation would
+  return its value and a state (`return`, `break`, `next`) in two words,
+  in place of `L.ctl` in memory. It changes the return type of
+  `fx_eval`, so it affects the whole walker.
 
 ## 5. Invariants
 

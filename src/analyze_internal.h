@@ -858,6 +858,7 @@ int an_builtin_only_p(void);
    a dispatch's default arm, which takes the receivers no class's method of the name answers? */
 int an_builtin_reading(int recv);
 int an_read_only_inference(void);
+void infer_note_tree_edits(Compiler *c);   /* the node table's edits since the last look, as moves of the owners of the nodes */
 unsigned long infer_memo_edits(const Compiler *c); /* what infer_type's memo is keyed by */
 int infer_memo_usable(void);                       /* ... and whether it is in use */
 void infer_memo_recursion_cut(void);

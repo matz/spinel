@@ -39507,6 +39507,7 @@ static int irt_scope_or_skip(Compiler *c, int s, IrtCtx *x, uint64_t key) {
     ap->irt.cap = ncap;
   }
   IrtStamp *st = &ap->irt.st[s];
+  infer_note_tree_edits(c);
   uint64_t narrow = irt_narrow_sig(c, x, s);
   int same = st->valid && st->key == key && st->narrow == narrow &&
              imemo_owners_stand(st->dep, st->n, st->at) && st->self == irt_scope_sig(&c->scopes[s]);

@@ -21719,8 +21719,9 @@ static void implicit_nil_writes_note(Compiler *c, NilWrites *w) {
   int built = 0;
   for (int k = 0; k < c->nclasses; k++) {
     ClassInfo *ci = &c->classes[k];
-    if (ci->is_struct) continue;
-    for (int iv = 0; iv < ci->nivars; iv++) {
+    /* (a Struct's or a Data's `new` gives the members their values, nil among them; its other ivars start as any
+       object's do) */
+    for (int iv = ci->is_struct ? ci->nmembers : 0; iv < ci->nivars; iv++) {
       if (nil_write_type(ci->ivar_types[iv]) == ci->ivar_types[iv]) continue;
       if (!ci->ctor_reachable) {
         if (allocated_without(c, k, ci->ivars[iv])) nil_write_note(w, k, ci->ivars[iv]);

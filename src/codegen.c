@@ -7278,36 +7278,47 @@ static int sg_parent_answers_as_object(Compiler *c, int par, const char *n) {
    object's creation). */
 static int sg_object_default(Compiler *c, Scope *s, int par, Buf *out) {
   const char *n = s->name;
-  if (s->nparams == 0 && s->ret == TY_STRING && (sp_streq(n, "inspect") || sp_streq(n, "to_s"))) {
+  int poly = s->ret == TY_POLY, none = s->nparams == 0, rec = c->classes[par].is_struct || c->classes[par].is_data;
+  const char *bo = poly ? "sp_box_bool(" : "", *bc = poly ? ")" : "";
+  if (none && (poly || s->ret == TY_STRING) && (sp_streq(n, "inspect") || sp_streq(n, "to_s"))) {
     /* the boxed dispatch on the parent's id renders it as the parent does */
-    buf_printf(out, "sp_poly_as_strbuf(sp_poly_%s_box(sp_box_obj((void *)self, %d)))", n, par);
+    buf_printf(out, "%ssp_poly_%s_box(sp_box_obj((void *)self, %d))%s", poly ? "" : "sp_poly_as_strbuf(", n, par, poly ? "" : ")");
     return 1;
   }
-  if (s->nparams == 0 && s->ret == TY_INT && !method_ret_is_oint(s) && sp_streq(n, "hash")) {
-    buf_printf(out, "sp_rbval_hash_key(sp_box_obj((void *)self, %d))", par);
+  if (none && (poly || (s->ret == TY_INT && !method_ret_is_oint(s))) && sp_streq(n, "hash")) {
+    buf_printf(out, "%ssp_rbval_hash_key(sp_box_obj((void *)self, %d))%s", poly ? "sp_box_int(" : "", par, bc);
     return 1;
   }
-  if (s->nparams == 0 && s->ret == TY_BOOL && sp_streq(n, "frozen?")) {
-    buf_puts(out, "sp_gc_is_frozen(self)");
+  if (!poly && s->ret != TY_BOOL) return 0;
+  if (none && sp_streq(n, "frozen?")) {
+    buf_printf(out, "%ssp_gc_is_frozen(self)%s", bo, bc);
     return 1;
   }
   /* any object but nil and false is truthy */
-  if (s->nparams == 0 && s->ret == TY_BOOL && (sp_streq(n, "nil?") || sp_streq(n, "!"))) {
-    buf_puts(out, "0");
+  if (none && (sp_streq(n, "nil?") || sp_streq(n, "!"))) {
+    buf_printf(out, "%s0%s", bo, bc);
     return 1;
   }
-  if (s->nparams == 1 && s->ret == TY_BOOL && s->pnames[0] && s->rest_idx != 0 &&
-      (is_eq_or_eqq_name(n))) {
-    /* identity, as Object compares */
+  if (s->nparams == 1 && s->pnames[0] && s->rest_idx != 0 && is_eq_or_eqq_name(n)) {
     LocalVar *a = scope_local(s, s->pnames[0]);
     const char *neg = sp_streq(n, "!=") ? "!" : "";
     if (!a) return 0;
     char an[SP_NAMES_BUF]; sg_param_cname(c, s, 0, an, sizeof an);
+    if (rec) {   /* a Struct or a Data compares its members */
+      if (!sp_streq(n, "==") && !sp_streq(n, "!=")) return 0;
+      buf_printf(out, "%s%ssp_poly_eq(sp_box_obj((void *)self, %d), ", bo, neg, par);
+      emit_boxed_repr(c, repr_of_slot(c, a), an, out);
+      buf_printf(out, ")%s", bc);
+      return 1;
+    }
+    /* identity, as Object compares */
+    buf_puts(out, bo);
     if (comp_ty_value_obj(c, a->type)) buf_printf(out, "%s0", neg);
     else if (ty_is_object(a->type)) buf_printf(out, "%s((void *)self == (void *)%s)", neg, an);
     else if (a->type == TY_POLY)
       buf_printf(out, "%s(%s.tag == SP_TAG_OBJ && %s.v.p == (void *)self)", neg, an, an);
     else buf_printf(out, "%s0", neg);
+    buf_puts(out, bc);
     return 1;
   }
   return 0;
@@ -10790,20 +10801,23 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
        String superclass's hash) has an answer this cannot call: before the
        def runs, the call raises NoMethodError, as one to a new name does */
     int sg_as_obj = !sg_builtin || sg_parent_answers_as_object(c, sg_par, s->name);
+    /* (a Struct's own, which the boxed dispatch on its class gives) */
+    int sg_rec = c->classes[sg_par].is_struct || c->classes[sg_par].is_data;
     Buf db; memset(&db, 0, sizeof db);
+    Buf off = {0};
+    emit_sg_not_yet(c, s, &off);
     /* (respond_to_missing? an extend copies onto an object, which a respond_to? asks of the object whatever the
        extend did: before the extend runs the object has Kernel's, false) */
     TyKind rrt = repr_method_ret_ty(s);
     if (pm < 0 && s->name && sp_streq(s->name, RESPOND_TO_MISSING_NAME) && s->origin_module_ci &&
         (rrt == TY_BOOL || rrt == TY_POLY)) {
-      buf_printf(b, "  if (!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})) return %s;\n", s->class_id,
+      buf_printf(b, "  if (%s) return %s;\n", off.p,
                  rrt == TY_BOOL ? "0" : "sp_box_bool(0)");
     }
-    else if (pm < 0 && sg_builtin && sg_as_obj && sg_object_default(c, s, sg_par, &db)) {
+    else if (pm < 0 && sg_builtin && (sg_as_obj || sg_rec) && sg_object_default(c, s, sg_par, &db)) {
       /* an override of one of Object's own: before its statement runs (and
          in a #dup) the object answers as Object does */
-      buf_printf(b, "  if (!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})) return %s;\n",
-                 s->class_id, db.p);
+      buf_printf(b, "  if (%s) return %s;\n", off.p, db.p);
       free(db.p);
     }
     else if (pm < 0 && s->name && (!sg_builtin || !sg_as_obj) && call_target(c, -1, sg_par, s->name, CT_METHODS | CT_SHARED, NULL) < 0 &&
@@ -10814,7 +10828,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
          NoMethodError there (#4084). One every object has answers as Object
          above, or as the override from the start where nothing here can
          give Object's answer (`instance_of?`). */
-      buf_printf(b, "  if (!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})) { sp_raise_nomethod(sp_nomethod_msg(", s->class_id);
+      buf_printf(b, "  if (%s) { sp_raise_nomethod(sp_nomethod_msg(", off.p);
       emit_str_literal(b, s->name);
       buf_printf(b, ", sp_box_obj((void *)self, %d)));", sg_par);
       if (method_is_void(s)) buf_puts(b, " return; }\n");
@@ -10853,11 +10867,11 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
          and is_a? asks it the same way. */
       if (sg_delegate_answers_nil(s, ps)) {
         const char *z = method_ret_zero(c, s);
-        buf_printf(b, "  if (!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})) { (void)%s; return %s; }\n",
-                   s->class_id, cb.p ? cb.p : "", z ? z : "0");
+        buf_printf(b, "  if (%s) { (void)%s; return %s; }\n",
+                   off.p, cb.p ? cb.p : "", z ? z : "0");
       }
       else {
-        buf_printf(b, "  if (!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})) %s", s->class_id,
+        buf_printf(b, "  if (%s) %s", off.p,
                    method_is_void(s) ? "{ " : "return ");
         /* (an override that can answer nil holds the parent's plain
            Integer or Float in its sp_oint / sp_ofloat) */
@@ -10871,6 +10885,7 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
       }
       free(cb.p);
     }
+    free(off.p);
   }
   /* A module method's copy that a define_singleton_method in it replaces (cplan_dsm_memo): once its class, or the
      nearest superclass, has run that call, the class answers the block's method, which loads that class's
@@ -15525,6 +15540,7 @@ void emit_class_struct(Compiler *c, ClassInfo *ci, Buf *b) {
   emit_class_ivar_fields(c, cid, ci, b);
   /* (last, so the parent's fields stay a prefix) */
   if (cplan_rt_site(c, cid)) buf_puts(b, "  sp_int _sp_rtcls;   /* the class made at run time it is an instance of */\n");
+  if (sg_def_bits(c, cid)) buf_puts(b, "  uint32_t _sp_sgdefs;   /* which of its singleton methods' statements have run */\n");
   /* A class's struct repeats its parent's fields as a prefix, and an
      inherited method reads a subclass object through the parent's type: with
      strict aliasing the C compiler took the two for different objects and
@@ -15673,6 +15689,7 @@ static void emit_ivar_nil_inits_from(Compiler *c, Buf *b, ClassInfo *ci, int fro
       if (k >= 0 && ivar_has_nilbit(c, cid, i)) buf_printf(b, "%s%siv__nilb[%d] = 1%s", lead, lv, k, term);
     }
   }
+  if (sg_def_bits(c, cid)) buf_printf(b, "%s%s_sp_sgdefs = 0%s", lead, lv, term);
   for (int i = from; i < ci->nivars; i++) {
     if (!comp_ivar_on(ci, i, IVS_INST)) continue;
     const char *name = iv_c(ci->ivars[i] + 1);  /* skip leading '@', mangle to a C field */

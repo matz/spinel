@@ -176,7 +176,7 @@ int builtin_cmethod_name_any(const char *name);
 /* Does some builtin class or module answer this name, for its instances or itself (`Time.now`), whether or not
    the program requires its library? */
 int builtin_name_answered_any(const char *name);
-int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi);
+int builtin_cmethod_span(const char *cls, const char *name, int with_block, int *lo, int *hi);
 /* The class-side row (builtin_arity.inc) of builtin class cls's own class method `name`, found on its singleton
    chain as CRuby looks it up (File.foreach is IO's), of the core or a library the program has: NULL for none. */
 const SpAritySpec *builtin_cmethod_row(const char *cls, const char *name);
@@ -649,7 +649,7 @@ int str_mutator_str_args(const char *n, int argc, int *int_ok); /* the arguments
 int builtin_answers_ahead_of(const char *cls, const char *m, const char *root); /* an ancestor of cls ahead of root (NULL: any) owns instance method m, or undefines it (CRuby's tables) */
 int builtin_some_class_answers_ahead_of(const char *m, const char *root); /* builtin_answers_ahead_of for some class of CRuby's tables the program has */
 int builtin_alias_answers_differ(const char *m, int lazy);   /* does a class of CRuby's tables other than Array answer m by a method of its own, not Enumerable's or Object's? lazy: ask Enumerator::Lazy too */
-int builtin_answering_classes_under(const char *m, const char *root, const char *base); /* some class does, and every one that does is base or below it */
+int builtin_answering_classes_under(const char *m, const char *root, const char *base, const char *base2); /* some class does, and every one that does is base, base2 (or NULL) or below it */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root); /* ...and no superclass with a class row does: the topmost row of a subtree that does */
 const char *builtin_super_owner(const char *root, const char *m, int after_root);   /* the table name of the ancestor of root that a super's method m reaches, NULL for none */
 /* What an owner is, for the readers that ask: Kernel (the default inspect and to_s of a plain class), Struct or Data (the default
@@ -709,7 +709,18 @@ static inline int is_file_constants_name(const char *n) { return n && sp_streq(n
 int builtin_class_known(const char *name);   /* ...a row of the table, with an id or without */
 int builtin_class_val_id(const char *name);   /* ...-1 for none: the cls_id of its class value */
 int builtin_class_id_lowest(void);            /* the lowest cls_id a builtin's class value carries (below zero) */
-static inline int is_comparable_module_method(const char *name) { return bn_has(name, BN_COMPARABLE_MODULE_METHOD); } /* < <= == > >= between? clamp: Comparable's own */
+/* < <= == > >= between? clamp: Comparable's own (inline 1-byte switch to
+   avoid hashing on every call_target hit; kept in sync with BN_COMPARABLE_MODULE_METHOD) */
+static inline int is_comparable_module_method(const char *name) {
+  if (!name) return 0;
+  switch (name[0]) {
+    case '<': case '>': return name[1] == 0 || (name[1] == '=' && name[2] == 0);
+    case '=': return name[1] == '=' && name[2] == 0;
+    case 'b': return sp_streq(name, "between?");
+    case 'c': return sp_streq(name, "clamp");
+    default:  return 0;
+  }
+}
 int builtin_comparable_owns(const char *cls, const char *name); /* Comparable's, on a class including it */
 static inline int builtin_comparable_arity(const char *m) { return sp_streq(m, "between?") ? 2 : sp_streq(m, "clamp") ? -1 : 1; }
 int kernel_fn_takes_block(const char *name); /* a function of Kernel's that calls the block it is given */
@@ -838,6 +849,16 @@ int is_respond_to_name(const char *n); /* respond_to?: does the receiver itself 
 extern const char *const struct_names[];   /* the names a Struct's instance answers from Struct (not a Data's), NULL-terminated */
 extern const char *const struct_core_names[];   /* the names a Struct and a Data answer from their core classes: members, to_h, deconstruct, deconstruct_keys, and Data's with */
 int is_struct_core_name(const char *n, int kind);   /* a name a Struct (kind 1) or a Data (kind 2) instance answers from its core class: members, to_h, deconstruct, deconstruct_keys, and Data#with or Struct's struct_names */
+extern const char *const enumerable_names[];   /* Enumerable's public instance methods, NULL-terminated */
+extern const char *const comparable_names[];   /* Comparable's instance methods, NULL-terminated */
+int name_is_enumerable_module_method(const char *m);
+extern const char *const respond_universal[];   /* Object's public instance methods, NULL-terminated */
+extern const char *const respond_universal_all[];   /* Object's instance methods, public and private, NULL-terminated */
+int core_method_name(const char *n);   /* a core class's public instance method */
+int object_public_method_name(const char *n);   /* one of Object's public instance methods */
+int object_instance_method_name(const char *n);   /* one of Object's instance methods, public or private */
+const char *const *object_private_method_names(void);   /* Object's private instance methods, NULL-terminated */
+int object_private_method_name(const char *qm);
 int is_method_presence_query(const char *n); /* 1: respond_to? *method_defined? (public_)instance_method (public_)method; 2: (public_)instance_methods (public_)methods, answered for the whole program; 3: private_/protected_instance_methods, private_/protected_methods, singleton_methods, answered by the receiver's chain */
 static inline int is_instance_method_list(const char *n) { return bn_has(n, BN_INSTANCE_METHOD_LIST); } /* (public_|private_|protected_)instance_methods */
 int method_list_vis_mask(const char *n); /* the visibilities a method list shows, 1 << SP_VIS_* each: public and protected for instance_methods, methods, singleton_methods; the prefixed forms one; 0 for no list */

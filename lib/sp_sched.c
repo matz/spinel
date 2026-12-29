@@ -74,7 +74,11 @@ void sp_fiber_reraise_inject(const char *cls, const char *msg, void *obj);
    worker at the GC barrier (defined below, after the lock). At N=1 the flag is
    never set by another worker, so a single worker never parks here. */
 volatile int sp_safepoint_flag = 0;
-void (*sp_safepoint_publish_hook)(void) = NULL;   /* set by the generated TU (sp_sched.h) */
+#ifdef SP_THREADS
+void (*sp_safepoint_publish_hook)(void) = sp_publish_worker_roots;
+#else
+void (*sp_safepoint_publish_hook)(void) = NULL;
+#endif
 
 /* ---- scheduler lock (design 3, Appendix B) ----
  * One mutex guards the scheduler metadata that is global: the global run queue,
@@ -1021,7 +1025,7 @@ void sp_native_callback_leave(int depth) {
 static void sp_stw_publish_locked(void) {
   int saved_nroots = sp_gc_nroots;
   sp_re_push_match_roots();
-  if (sp_safepoint_publish_hook) sp_safepoint_publish_hook();   /* TU in-flight exc / proc homes */
+  if (sp_safepoint_publish_hook) sp_safepoint_publish_hook();   /* per-worker in-flight exc / proc roots */
   sp_fiber_publish_current_roots();
   sp_gc_nroots = saved_nroots;
   sp_str_lcache_clear();
@@ -2605,7 +2609,6 @@ static sp_thread *g_fork_heir = NULL;   /* (sp_sched_fork_heir) */
 #if defined(SP_THREADS) && !defined(_WIN32) && !defined(__wasi__)
 static void sp_sched_fork_heir_end(int locked, int raised, const char *ec, const char *em, void *eo);
 #endif
-extern int (*sp_at_exit_run_fn)(int);   /* lib/sp_exc.c */
 /* The fiber a #raise aimed at t is queued on: a spawned thread's own, and for
    the main thread the root fiber it runs on. */
 static sp_Fiber *sp_thread_inject_fiber(sp_thread *t) { return t == &g_main_thread ? g_main_root : t->fiber; }
@@ -6963,7 +6966,7 @@ static void sp_sched_fork_heir_end(int locked, int raised, const char *ec, const
     sp_fiber_reraise(ec, em, eo);
   }
   sp_sched_drain_runnable();
-  int rc = sp_at_exit_run_fn ? sp_at_exit_run_fn(0) : 0;
+  int rc = sp_at_exit_run(0);
   sp_sched_drain();
   exit(rc);
 }
@@ -6971,6 +6974,8 @@ static void sp_sched_fork_heir_end(int locked, int raised, const char *ec, const
 void sp_sig_fork_child(void);   /* lib/sp_cold.c */
 #if !defined(_WIN32) && !defined(__wasi__)
 static int sp_fork_plain(void) {
+  extern void sp_io_child_fds_given(void);
+  sp_io_child_fds_given();
   pid_t pid = fork();
   if (pid == 0) sp_sig_fork_child();
   return (int)pid;
@@ -6999,6 +7004,7 @@ int sp_sched_fork(void) {
   g_collector_active = 1;
   if (sp_gc_conc_wait_hook) sp_gc_conc_wait_hook();   /* the sweepers out of the heap's lists */
   g_collector_active = 0;
+  { extern void sp_io_child_fds_given(void); sp_io_child_fds_given(); }
   pid_t pid = fork();
   int fork_errno = errno;
   if (pid == 0) {

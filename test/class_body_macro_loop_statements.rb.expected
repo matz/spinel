@@ -1,0 +1,13 @@
+field name
+field age
+field size
+"x"
+3
+nil
+[:name, :done, :age, :size, :done]
+["k_name!", "k_age!", "k_size!"]
+{name: [:any, "none"], age: [:int, "number"], size: [:int, "number"]}
+[1, :a]
+[2, :b]
+[[:a, 1], [:a, 2], :a, [:b, 1], [:b, 2], :b]
+[:a_tz, :b_tzz]

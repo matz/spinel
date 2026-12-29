@@ -17,6 +17,7 @@
 # SPINEL_INCREMENTAL_STRICT=1, so a fallback cannot pass for a fast build.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 KS=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,7 +34,7 @@ trap 'rm -rf "$T"' EXIT
 unset SPINEL_NO_CACHE SPINEL_KEEP_UNITS SPINEL_UNIT_DROP_DECL SPINEL_UNIT_SHARED_HEADER 2>/dev/null
 SPINEL_INCREMENTAL_STRICT=1
 export SPINEL_INCREMENTAL_STRICT
-NC=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+NC=$(sp_nproc)
 cd "$ROOT" || exit 2
 
 # seconds since the epoch, with a fraction where date has one

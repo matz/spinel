@@ -46,6 +46,7 @@ typedef struct sp_mar_buf_s {
   sp_RbVal *kept; size_t nk, ck;
   sp_RbVal kept0[6];           /* the first of them: a small dump allocates no more */
   struct sp_mar_buf_s *prev;   /* the writers at work (sp_marshal_mark_active) */
+  sp_int left;   /* the levels Marshal.dump's limit still allows; negative: no limit */
 } sp_mar_buf;
 void sp_mar_b(sp_mar_buf *b, unsigned char c);
 void sp_mar_sym(sp_mar_buf *b, const char *name);
@@ -116,6 +117,10 @@ typedef struct {
   sp_RbVal (*regexp_new)(const char *src, sp_int len, int opts, int encoded);
   sp_RbVal (*plain_new)(const char *clsname);
   void     (*plain_set)(sp_RbVal o, sp_RbVal iv);
+  /* set by a program that requires socket: Addrinfo's marshal_dump, and the
+     Addrinfo of what it answers */
+  sp_RbVal (*addrinfo_dump)(sp_RbVal v);
+  sp_RbVal (*addrinfo_load)(sp_RbVal data);
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 
@@ -127,6 +132,8 @@ sp_RbVal sp_marv_regexp_new(const char *src, sp_int len, int opts, int encoded);
 sp_RbVal sp_marv_plain_new(const char *clsname);
 void sp_marv_plain_set(sp_RbVal o, sp_RbVal iv);
 const char *sp_marshal_dump(sp_RbVal v);
+/* Marshal.dump(v, limit): limit an Integer, or anything else for none */
+const char *sp_marshal_dump_limit(sp_RbVal v, sp_RbVal limit);
 sp_RbVal sp_marshal_load(const char *s, sp_int len);
 /* the same, with a call for each value once its record is read, whose
    answer takes the value's place in what holds it. link: the value is an

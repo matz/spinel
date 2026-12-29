@@ -3,8 +3,11 @@ require "tmpdir"
 # While a thread runs the file of an autoload, the constant is the file's for
 # that thread. Another thread still has an autoload, and a read of it waits.
 # A file of this test stops at gate("name") until the test lets it go.
-$in = Hash.new { |h, k| h[k] = Thread::Queue.new }
-$out = Hash.new { |h, k| h[k] = Thread::Queue.new }
+# (Two threads can both ask for a queue that is not there yet: one is made.)
+$making = Mutex.new
+queue = ->(h, k) { $making.synchronize { h.fetch(k) { h[k] = Thread::Queue.new } } }
+$in = Hash.new(&queue)
+$out = Hash.new(&queue)
 $runs = Hash.new(0)
 def gate(name)
   $in[name] << true
@@ -159,6 +162,113 @@ Dir.mktmpdir do |dir|
   p File.basename(Object.autoload?(:AwNew)), AwNew::Y
   open_gate(:aw_new)
   p a.value, AwNew.constants.sort, $runs[:aw_new], $runs[:aw_newer]
+
+  # replacement autoload that has not started loading when the first file finishes
+  module AwRepDef; end
+  file.("aw_rep_def_old", "$runs[:aw_rep_def_old] += 1\nAwRepDef::X = 1\ngate(:aw_rep_def)\n")
+  file.("aw_rep_def_new", "$runs[:aw_rep_def_new] += 1\nAwRepDef::X = 2\n")
+  AwRepDef.autoload(:X, "#{dir}/aw_rep_def_old.rb")
+  a = quiet { AwRepDef::X }
+  $in[:aw_rep_def].pop
+  AwRepDef.autoload(:X, "#{dir}/aw_rep_def_new.rb")
+  p File.basename(AwRepDef.autoload?(:X))
+  open_gate(:aw_rep_def)
+  t { a.value }
+  p [AwRepDef.autoload?(:X), AwRepDef.const_defined?(:X), $runs[:aw_rep_def_old], $runs[:aw_rep_def_new]]
+
+  module AwRepUndef; end
+  file.("aw_rep_undef_old", "$runs[:aw_rep_undef_old] += 1\ngate(:aw_rep_undef)\n")
+  file.("aw_rep_undef_new", "$runs[:aw_rep_undef_new] += 1\nAwRepUndef::X = 2\n")
+  AwRepUndef.autoload(:X, "#{dir}/aw_rep_undef_old.rb")
+  a = quiet { AwRepUndef::X }
+  $in[:aw_rep_undef].pop
+  AwRepUndef.autoload(:X, "#{dir}/aw_rep_undef_new.rb")
+  open_gate(:aw_rep_undef)
+  t { a.value }
+  p [AwRepUndef.autoload?(:X), AwRepUndef.const_defined?(:X), $runs[:aw_rep_undef_old], $runs[:aw_rep_undef_new]]
+
+  # dup and clone of a module while one of its constants autoloads
+  module AwCopy; end
+  AwCopy.autoload(:X, "#{dir}/aw_copy_x.rb")
+  AwCopy.autoload(:Y, "#{dir}/aw_copy_y.rb")
+  file.("aw_copy_x", <<~RUBY)
+    $aw_copy_before = AwCopy.dup
+    p [:copy_before, $aw_copy_before.autoload?(:X), $aw_copy_before.const_defined?(:X)]
+    AwCopy::X = 123
+    $aw_copy_dup = AwCopy.dup
+    $aw_copy_clone = AwCopy.clone
+    p [:copy_during, $aw_copy_before.const_defined?(:X), $aw_copy_before::X,
+       $aw_copy_dup.autoload?(:X), $aw_copy_dup.const_defined?(:X), $aw_copy_dup::X,
+       $aw_copy_clone.autoload?(:X), $aw_copy_clone.const_defined?(:X), $aw_copy_clone::X,
+       File.basename($aw_copy_dup.autoload?(:Y))]
+    $aw_copy_dup::X = 456
+    p [:copy_redef, $aw_copy_dup::X, AwCopy::X]
+    gate(:aw_copy)
+  RUBY
+  file.("aw_copy_y", "AwCopy::Y = 789\n")
+  a = Thread.new { AwCopy::X }
+  $in[:aw_copy].pop
+  p [:copy_other, File.basename($aw_copy_dup.autoload?(:X)), $aw_copy_dup.const_defined?(:X)]
+  b = asleep(quiet { $aw_copy_dup::X })
+  p b.status
+  open_gate(:aw_copy)
+  p a.value
+  p [:copy_other_res, (begin; b.value; rescue Exception => e; e.class; end)]
+  p [:copy_after, $aw_copy_dup.autoload?(:X), $aw_copy_dup.const_defined?(:X),
+     (begin; $aw_copy_dup::X; rescue Exception => e; e.class; end),
+     $aw_copy_clone.const_defined?(:X),
+     (begin; $aw_copy_clone::X; rescue Exception => e; e.class; end)]
+
+  # clone of a class copies a loading autoload on its singleton class too
+  class AwCopySing; end
+  AwCopySing.singleton_class.autoload(:S, "#{dir}/aw_copy_sing.rb")
+  file.("aw_copy_sing", <<~RUBY)
+    AwCopySing.singleton_class.const_set(:S, 321)
+    $aw_copy_sing = AwCopySing.clone
+    p [:sing_during, $aw_copy_sing.singleton_class.autoload?(:S),
+       $aw_copy_sing.singleton_class.const_defined?(:S),
+       $aw_copy_sing.singleton_class.const_get(:S)]
+  RUBY
+  p AwCopySing.singleton_class.const_get(:S)
+  p [:sing_after, $aw_copy_sing.singleton_class.autoload?(:S),
+     $aw_copy_sing.singleton_class.const_defined?(:S),
+     (begin; $aw_copy_sing.singleton_class.const_get(:S); rescue Exception => e; e.class; end)]
+
+  # dup of a module whose autoload raises keeps the autoload on the copy
+  module AwCopyRaise; end
+  AwCopyRaise.autoload(:X, "#{dir}/aw_copy_raise.rb")
+  file.("aw_copy_raise", <<~RUBY)
+    $runs[:aw_copy_raise] += 1
+    AwCopyRaise::X = 11
+    $aw_copy_raise = AwCopyRaise.dup if $runs[:aw_copy_raise] == 1
+    raise "copy_boom" if $runs[:aw_copy_raise] == 1
+  RUBY
+  t { AwCopyRaise::X }
+  p [:copy_raise_after, File.basename($aw_copy_raise.autoload?(:X)), $aw_copy_raise.const_defined?(:X)]
+  p [:copy_raise_read, (begin; $aw_copy_raise::X; rescue Exception => e; e.class; end), AwCopyRaise::X, $runs[:aw_copy_raise]]
+
+  # a trap proc cannot wait on a loading autoload, and leaves trap depth intact
+  auto.(:AwTrap, "aw_trap", "gate(:aw_trap)\nclass AwTrap; end\n")
+  a = Thread.new { AwTrap }
+  $in[:aw_trap].pop
+  trap_res = nil
+  trap_done = false
+  Signal.trap("USR1") do
+    begin
+      AwTrap
+      trap_res = :ok
+    rescue Exception => e
+      trap_res = [e.class, e.message]
+    ensure
+      trap_done = true
+    end
+  end
+  Process.kill("USR1", Process.pid)
+  sleep 0.005 until trap_done
+  Signal.trap("USR1", "DEFAULT")
+  open_gate(:aw_trap)
+  p [:aw_trap, trap_res, a.value]
+  Mutex.new.synchronize { p :aw_trap_mutex_ok }
 
   # a file that calls autoload for itself, in each spelling of its path, and
   # defines the constant only where it is not defined

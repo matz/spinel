@@ -42,7 +42,8 @@ cd "$ROOT" || exit 2
 # (user_deconstruct_scope). Hash patterns call deconstruct_keys at their own site with the requested keys.
 # cr_live_reach_as: the liveness survey's reach of the parent method a singleton class's method delegates to, the
 # same no-site ask sg_delegate_scope makes (the singleton-override readers above), so that the delegate it names is
-# emitted.
+# emitted. an_enum_stream_behind is both readers' ask where that parent method is Enumerable's, by its helper;
+# an_mixin_behind, by the hidden def that runs the mixin's method.
 # root_conv_arm_method: the roots' conversion method (top-level or Object's) an implicit-conversion bridge's arm calls
 # for a class whose chain has none, asked once per class of the bridge's switch with no call behind it.
 # root_conv_class_arm: the same for the #to_int and #to_path bridges' class arms, a top-level def under a condition among them
@@ -52,15 +53,21 @@ cd "$ROOT" || exit 2
 # ahead of any one call (the block splice, a renamed yield, the boxed callable arm).
 # cycle_size_arm, emit_cycle_size_arm: the size a boxed blockless cycle's is made of (sp_obj_size_hook), one switch for
 # every class with Enumerable, asked when the Enumerator's size is; no call names the object's size.
+# emit_obj_size_dispatch: the size of an object a chain holds (Enumerator::Chain#size), one switch for every class that
+# answers size, asked when the chain's size is; no call names the object's size.
 # desugar_conv_method_missing: whether a class with a method_missing defines a conversion (to_int, to_str, ...), its
 # respond_to_missing?, or the helper it synthesized in an earlier round, a survey of the program's classes for the
 # conversion bridges' switch, which no call names.
+# root_display_mi: Object's to_s or inspect for the builtin values that have none of their own, the last arm of the
+# boxed display hook (sp_builtin_display), beside builtin_display_mi's arms; no call names the conversion.
 # class_eq_arm_scope: the scope of a class's own class method `==`, one arm of the boxed class-value equality
 # switch (sp_class_eq_dispatch), asked once for every class of the program with no call behind it; no call names the
 # class's `==`.
 FUNCS="
 src/call_plan.c:comp_proc_method_redefined
 src/compiler.c:cls_names_itself
+src/analyze.c:an_enum_stream_behind
+src/analyze.c:an_mixin_behind
 src/analyze.c:cr_live_reach_as
 src/analyze_infer.c:class_any_cmethod_eqq
 src/analyze_util.c:class_coerce_emittable
@@ -72,7 +79,7 @@ src/codegen.c:obj_arm_calls_own_inspect1
 src/codegen.c:pp_prints_by_rt
 src/codegen.c:user_deconstruct_scope
 src/compiler.c:prog_has_cls_user_display
-src/analyze.c:pdn_lookup
+src/analyze_nullable.c:pdn_lookup
 src/analyze.c:synth_enum_to_a
 src/analyze.c:synth_enum_stream
 src/analyze.c:synth_state_dumps
@@ -127,12 +134,13 @@ src/codegen.c:emit_exc_text_tail
 src/codegen.c:sg_delegate_scope
 src/codegen.c:emit_method
 src/analyze_pass.c:sg_override_ret
-src/analyze.c:sg_override_nullable_rets
+src/analyze_nullable.c:sg_override_nullable_rets
 src/analyze_pass.c:sg_override_parent
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
-src/analyze.c:oa_copy_name
+src/analyze_obj_array.c:oa_copy_name
 src/codegen.c:builtin_display_mi
+src/codegen.c:root_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target
 src/call_plan.c:cplan_bind_attr_helper
@@ -149,6 +157,7 @@ src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
 src/codegen.c:cycle_size_arm
 src/codegen.c:emit_cycle_size_arm
+src/codegen.c:emit_obj_size_dispatch
 src/codegen.c:root_conv_arm_method
 src/codegen.c:root_conv_class_arm
 src/analyze.c:pf_implied_version_wanted
@@ -156,20 +165,9 @@ src/analyze_desugar.c:desugar_quant_callable_pattern
 src/analyze.c:desugar_conv_method_missing
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
+. "$ROOT/tools/lib_test.sh"
 bad=0
-for ent in $FUNCS; do
-  f=${ent%%:*}; fn=${ent##*:}
-  [ -f "$f" ] || { echo "siteless-readers-check: $f: no such file"; bad=1; continue; }
-  out=$(awk -v fn="$fn" '
-    !inb && $0 ~ "^(static )?[a-z].*[ *]" fn "[(]" && $0 !~ /;$/ { inb = 1 }
-    inb { printf "%d: %s\n", NR, $0 }
-    inb && /^}/ { inb = 0; found = 1 }
-    END { if (!found) print "0: function not found" }' "$f" | grep -E "$PRIM|function not found")
-  if [ -n "$out" ]; then
-    printf '%s\n' "$out" | while IFS= read -r l; do echo "siteless-readers-check: $f:$fn:$l"; done
-    bad=1
-  fi
-done
+sp_check_c_funcs siteless-readers-check "$FUNCS" "$PRIM" || bad=1
 # the other direction: every function that asks the plan for a method scope with no site is on the list: by CT_SHARED, or
 # structurally, by a literal -1 passed in the position of a parameter named `site` (the reader's site node) of any
 # function that declares one (cplan_implied_target, the display and conversion readers, ...)

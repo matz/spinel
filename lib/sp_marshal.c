@@ -596,7 +596,15 @@ void sp_mar_w_regexp(sp_mar_buf *b, const char *src, size_t len, int opts, int e
 void sp_mar_w_plain_head(sp_mar_buf *b, const char *cls, long nivar) {
   sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, nivar);
 }
+static void sp_mar_w_value(sp_mar_buf *b, sp_RbVal v);
 void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
+  sp_int left = b->left;
+  if (left == 0) mar_raise("ArgumentError", "exceed depth limit");
+  if (left > 0) b->left = left - 1;
+  sp_mar_w_value(b, v);
+  b->left = left;
+}
+static void sp_mar_w_value(sp_mar_buf *b, sp_RbVal v) {
   /* an Array or Hash subclass instance, boxed as its builtin (#7449): its
      class's own record, `C` with the class, the builtin's body and the ivars
      (sp_marshal_v.obj_dump), so it loads back as an instance of the class */
@@ -665,6 +673,13 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_seen(b, NULL);
         sp_mar_b(b, '['); sp_mar_long(b, 2);
         sp_mar_w(b, mk_int(q[0])); sp_mar_w(b, mk_int(q[1]));
+      }
+      else if (v.cls_id == SP_BUILTIN_ADDRINFO && sp_marshal_v.addrinfo_dump) {
+        if (sp_mar_seen_obj(b, v)) break;
+        /* (made for this dump: the link table has its Array and Strings by address) */
+        sp_RbVal d = sp_marshal_v.addrinfo_dump(v); sp_mar_keep(b, d);
+        sp_mar_b(b, 'U'); sp_mar_sym(b, "Addrinfo");
+        sp_mar_w(b, d);
       }
       else if (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
                v.cls_id == SP_BUILTIN_TIME_RANGE) {
@@ -764,7 +779,9 @@ static void sp_mar_buf_done(sp_mar_buf *b) {
   free(b->links);
   free(b);
 }
-const char *sp_marshal_dump(sp_RbVal v) {
+const char *sp_marshal_dump(sp_RbVal v) { return sp_marshal_dump_limit(v, mk_nil()); }
+const char *sp_marshal_dump_limit(sp_RbVal v, sp_RbVal limit) {
+  sp_int left = limit.tag == SP_TAG_INT ? limit.v.i : -1;
   SP_GC_ROOT_RBVAL(v);   /* obj_dump / hash_default / final string allocation may GC */
   /* A raise inside the dump (unsupported object, default-proc Hash, singleton,
      anonymous class) longjmps past normal cleanup. Heap-allocate the writer
@@ -783,6 +800,7 @@ const char *sp_marshal_dump(sp_RbVal v) {
     w->prev = sp_mar_writers; sp_mar_writers = w;
     SP_MAR_UNLOCK();
     b = w;
+    w->left = left;
     sp_mar_b(w, 4); sp_mar_b(w, 8);  /* major.minor = 4.8 */
     sp_mar_w(w, v);
     char *out = sp_str_alloc_raw(w->len + 1);
@@ -1372,7 +1390,7 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       if (sp_mar_peek(r) == '/') { r->pos++; return sp_mar_r_regexp(r, 1); }
       if (sp_mar_peek(r) == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
       if (sp_mar_peek(r) == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
-      int rec = sp_mar_peek(r) == 'S';
+      int rec = sp_mar_peek(r) == 'S' || sp_mar_peek(r) == 'o';
       sp_RbVal inner = sp_mar_r0(r); SP_GC_ROOT_RBVAL(inner);
       long nivar = sp_mar_rlong(r);
       /* (a Struct with instance variables beside its members: set by the class's loader, by name) */
@@ -1468,6 +1486,11 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
           : sp_marshal_v.box_rational(poly_i(a0), poly_i(a1));
         r->objs[id] = v; return v;
       }
+      if (sp_marshal_v.addrinfo_load && !strcmp(cn, "Addrinfo")) {
+        sp_RbVal data = sp_mar_r(r); SP_GC_ROOT_RBVAL(data);
+        sp_RbVal v = sp_marshal_v.addrinfo_load(data);
+        r->objs[id] = v; return v;
+      }
       if (!sp_marshal_v.user_load) {
         mar_raise("ArgumentError", "unsupported user class in Marshal.load");
         return mk_nil();
@@ -1525,7 +1548,8 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar value  */
       }
       if (plain) { if (n) { sp_marshal_v.plain_set(v, iv); sp_mar_ob_note(r, v, iv, NULL, 0); } return v; }
-      if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn, 0); }
+      sp_marshal_v.obj_load(cn, v, iv, &ok);
+      if (n) sp_mar_ob_note(r, v, iv, cn, 0);
       /* an instance of a subclass of Range: the record's ends (excl, begin,
          end, read by name among the instance variables) are its Range's.
          The value the loader made said the Range it had before them, so it

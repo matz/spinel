@@ -220,20 +220,20 @@ static void close_redirect_srcs(int in_fd, int out_fd, int err_fd) {
 void sp_process_give_blocking(int in_fd, int out_fd, int err_fd) {
   int fds[3] = { in_fd, out_fd, err_fd };
   for (int i = 0; i < 3; i++) if (fds[i] == -1) fds[i] = i;
-  int given = 0;
   /* sp_io_nb_lock (all stripes of sp_io_nb_stripes): a clear between another
      thread's set of the flag and its read(2) or write(2) would leave that
-     call waiting (sp_io.c) */
+     call waiting (sp_io.c). Always bump child_fds_gen even when 0..2 are
+     closed, because extra redirections (3 => io) or close_others: false may
+     still share open file descriptions with the child. */
   extern void sp_io_nb_lock(void), sp_io_nb_unlock(void);
   extern void sp_io_child_fds_given(void);
   sp_io_nb_lock();
   for (int i = 0; i < 3; i++) {
     if (fds[i] < 0) continue;
-    given = 1;
     int fl = fcntl(fds[i], F_GETFL);
     if (fl >= 0 && (fl & O_NONBLOCK)) fcntl(fds[i], F_SETFL, fl & ~O_NONBLOCK);
   }
-  if (given) sp_io_child_fds_given();
+  sp_io_child_fds_given();
   sp_io_nb_unlock();
 }
 
@@ -290,15 +290,25 @@ static int sp_process_dup_unnamed(int fd) {
     k = n + 1;
   }
 }
+static SP_NORETURN void sp_process_dup_fail(int *owned, int e) {
+  const char *cls = e == EBADF ? "Errno::EBADF" :
+                    e == EMFILE ? "Errno::EMFILE" :
+                    e == EINVAL ? "Errno::EINVAL" : "SystemCallError";
+  errno = e;
+  sp_process_spawn_fail(owned, cls, strerror(e));
+}
 int sp_process_dup_std(int fd, int slot, int *owned) {
   int n = fcntl(fd, F_DUPFD_CLOEXEC, sp_process_dup_floor);
   if (n < 0 && sp_process_dup_floor > 3 && (errno == EINVAL || errno == EMFILE)) n = sp_process_dup_unnamed(fd);
-  if (n < 0) sp_process_spawn_fail(owned, "Errno::EBADF", "Bad file descriptor");
+  if (n < 0) sp_process_dup_fail(owned, errno);
   if (owned[slot] >= 0) close(owned[slot]);
   owned[slot] = n;
   return n;
 }
 int sp_process_open_redirect_flags(const char *path, int flags, int perm, int slot, int *owned) {
+#ifdef O_CLOEXEC
+  flags |= O_CLOEXEC;
+#endif
   int fd = open(path, flags, (mode_t)perm);
   if (fd < 0) {
     int e = errno;
@@ -317,6 +327,20 @@ int sp_process_open_redirect_flags(const char *path, int flags, int perm, int sl
     errno = e;
     sp_process_spawn_fail(owned, cls, msg);
   }
+#ifndef _WIN32
+  /* Move above sp_process_dup_floor (>= 3) so a closed fd 0..2 or a parent fd
+     named by a later redirect is never reused by open(). */
+  if (fd < sp_process_dup_floor) {
+    int hi = fcntl(fd, F_DUPFD_CLOEXEC, sp_process_dup_floor);
+    if (hi < 0 && sp_process_dup_floor > 3 && (errno == EINVAL || errno == EMFILE))
+      hi = sp_process_dup_unnamed(fd);
+    int e = errno;
+    close(fd);
+    if (hi < 0) sp_process_dup_fail(owned, e);
+    fd = hi;
+  }
+#endif
+  if (owned[slot] >= 0) close(owned[slot]);
   owned[slot] = fd;
   return fd;
 }

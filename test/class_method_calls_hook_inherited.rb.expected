@@ -1,0 +1,13 @@
+inherited hook: "A zzz []"
+grandchild's hook: "C zzz []"
+great grandchild: "C zzz []"
+writer: 3
+operator: "A + [1]"
+index: "A [] [1]"
+too early: NameError: undefined local variable or method 'zzz' for class E
+hook calls on: "F other [:zzz]"
+sum: 2
+default: nil
+send: 1
+public_send: 1
+respond_to?: false

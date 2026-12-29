@@ -16,8 +16,11 @@
 # - every other test/class_macro_*.rb and test/define_method_*.rb is refused,
 #   or answers its .expected and exits 0;
 # - test/analysis-forms/declines/*.rb, one program per reason the form
-#   leaves a call as written, is refused (each .expected is CRuby's answer,
-#   for the day the form takes it).
+#   leaves a call as written: the program is refused, or its loop runs as
+#   written and answers its .expected (CRuby's answer), plain and under
+#   --int-overflow=promote, or ends in a NotImplementedError with nothing
+#   else printed. A form that took the call answers from the table as
+#   written, which is another answer.
 #
 # The programs are checked side by side, ANALYSIS_FORMS_JOBS at a time
 # (default: every core); each one's lines are printed in the list's order,
@@ -26,6 +29,7 @@
 # Exit status: 0 all pass, 1 a failure.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 1
 
 MACRO_FORMS="test/class_macro_through_superclass.rb test/define_method_computed_name_implicit_rescue.rb
@@ -75,17 +79,24 @@ if [ "${1:-}" = --one ]; then
         cmp -s "$tmp/m.out" "$t.expected" ||
           { echo "analysis-forms-test: FAIL ($t: wrong output)"; diff -u "$t.expected" "$tmp/m.out" | head -10; ok=0; }
       fi ;;
-    # one reason the form leaves a call as written: the form must not take it
+    # one reason the form leaves a call as written: refused, or run as
+    # written, to CRuby's answer or a NotImplementedError
     decline)
-      if "$SP" "$t" -c --no-line-map -o "$tmp/r.c" >"$tmp/r.out" 2>&1; then
-        echo "analysis-forms-test: FAIL ($t: the form took it)"; ok=0
-      fi ;;
+      for mode in plain promote; do
+        fl=; [ $mode = promote ] && fl=--int-overflow=promote
+        "$SP" $fl "$t" -o "$tmp/d.$mode" >"$tmp/d.cc" 2>&1 || continue
+        $TO "$tmp/d.$mode" >"$tmp/d.out" 2>"$tmp/d.err"; rc=$?
+        [ $rc -eq 0 ] && cmp -s "$tmp/d.out" "$t.expected" && continue
+        [ $rc -ne 0 ] && [ ! -s "$tmp/d.out" ] && grep -q '(NotImplementedError)$' "$tmp/d.err" && continue
+        echo "analysis-forms-test: FAIL ($t: $mode run exits $rc with another answer: did the form take it?)"
+        diff -u "$t.expected" "$tmp/d.out" | head -10; sed -n 1,3p "$tmp/d.err"; ok=0
+      done ;;
   esac
   [ $ok = 1 ]; exit
 fi
 
 SP=${1:-$ROOT/bin/spinel}
-JOBS=${ANALYSIS_FORMS_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+JOBS=${ANALYSIS_FORMS_JOBS:-$(sp_nproc)}
 out=$(mktemp -d "${TMPDIR:-/tmp}/spinel-aforms-out.XXXXXX") || exit 1
 trap 'rm -rf "$out"' EXIT
 

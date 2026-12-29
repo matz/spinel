@@ -35,7 +35,8 @@ if [ "${1:-}" = "--one" ]; then
   exit 0
 fi
 
-jobs=$(nproc 2>/dev/null || echo 4)
+. "$(dirname "$0")/lib_test.sh"
+jobs=$(sp_nproc)
 if [ "${1:-}" = "-j" ]; then jobs=$2; shift 2; fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/clsfact.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT INT TERM

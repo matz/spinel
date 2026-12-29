@@ -1,0 +1,34 @@
+each_slice: #<Enumerator: 1.5..3:each_slice(2)>
+each_cons: #<Enumerator: 1.5..3.0:each_cons(2)>
+cycle: #<Enumerator: 1.5..3:cycle(2)>
+cycle nil: #<Enumerator: 1.5..3:cycle(nil)>
+cycle alone: #<Enumerator: 1.5..3:cycle>
+excluded end: #<Enumerator: 1.5...3:each_slice(2)>
+endless: #<Enumerator: 1.5..:each_slice(2)>
+local: [#<Enumerator: 1.5..3:each_slice(2)>, #<Enumerator: 1.5..3:each_cons(3)>, #<Enumerator: 1.5..3:cycle(1)>]
+class: Enumerator
+next: TypeError: can't iterate from Float
+size: TypeError: can't iterate from Float
+cons size: TypeError: can't iterate from Float
+cycle size: TypeError: can't iterate from Float
+cycle next: TypeError: can't iterate from Float
+to_a: TypeError: can't iterate from Float
+each: TypeError: can't iterate from Float
+map: TypeError: can't iterate from Float
+slice 0: ArgumentError: invalid slice size
+cons 0: ArgumentError: invalid size
+slice -1: ArgumentError: invalid slice size
+slice String: TypeError: no implicit conversion of String into Integer
+slice Float: #<Enumerator: 1.5..3:each_slice(2.7)>
+slice block: TypeError: can't iterate from Float
+cons block: TypeError: can't iterate from Float
+cycle block: TypeError: can't iterate from Float
+any kind: [#<Enumerator: 1.5..3:each_slice(2)>, #<Enumerator: 1.5..3:each_cons(2)>, #<Enumerator: 1.5..3:cycle(2)>, #<Enumerator: 1.5..3:cycle(nil)>, #<Enumerator: 1.5..3:cycle>]
+any kind next: TypeError: can't iterate from Float
+any kind cycle next: TypeError: can't iterate from Float
+any kind size: TypeError: can't iterate from Float
+any kind slice 0: ArgumentError: invalid slice size
+any kind cons 0: ArgumentError: invalid size
+any kind block: TypeError: can't iterate from Float
+any kind slice block: TypeError: can't iterate from Float
+Integer begin: [[[1, 2], [3]], #<Enumerator: 1..3:each_cons(2)>, [1, 2, 1, 2]]

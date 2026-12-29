@@ -37,61 +37,13 @@ static int subtree_has_unresolved_const(Compiler *c, int id) {
   return 0;
 }
 
-/* Fold an adjacent tree only when all its parts are literals. */
-static void interp_flatten(const NodeTable *nt, int id, int **out, int *n, int *cap) {
-  int pn = 0;
-  const int *parts = nt_arr(nt, id, "parts", &pn);
-  for (int k = 0; k < pn; k++) {
-    int part = parts[k];
-    if (nt_kind(nt, part) == NK_InterpolatedStringNode) {
-      interp_flatten(nt, part, out, n, cap);
-      continue;
-    }
-    if (*n >= *cap) {
-      int ncap = *cap ? *cap * 2 : 8;
-      *out = sp_xrealloc(*out, (size_t)ncap * sizeof(int));
-      *cap = ncap;
-    }
-    (*out)[(*n)++] = part;
-  }
-}
+/* nt_interp_flatten, interp_is_literal_fold, and str_literal_ascii are defined in node_table.c. */
 static int interp_has_segments(const NodeTable *nt, int id) {
   int n = 0;
   const int *parts = nt_arr(nt, id, "parts", &n);
   for (int k = 0; k < n; k++)
     if (nt_kind(nt, parts[k]) == NK_InterpolatedStringNode) return 1;
   return 0;
-}
-
-/* Does the InterpolatedStringNode id fold to one literal: every leaf part of
-   its flattened tree a StringNode (`"a" "b"`, a squiggly heredoc whose lines
-   indent differently)? That is the condition emit_interp folds on
-   (ndyn_or_scalar == 0 below), asked of the node alone. */
-int interp_is_literal_fold(const NodeTable *nt, int id) {
-  int hint = nt_istr_literal_fold_hint(nt, id);
-  if (hint >= 0) return hint;
-  int *flat = NULL, n = 0, cap = 0, fold = 1;
-  interp_flatten(nt, id, &flat, &n, &cap);
-  for (int k = 0; k < n && fold; k++)
-    if (nt_kind(nt, flat[k]) != NK_StringNode) fold = 0;
-  free(flat);
-  return fold;
-}
-
-/* Are the bytes literal id spells, a StringNode or a tree interp_is_literal_fold
-   folds, all ASCII? Such a literal is read as written in any ASCII-compatible
-   encoding, so a text it is appended to keeps its own. */
-int str_literal_ascii(const NodeTable *nt, int id) {
-  int *flat = &id, n = 1, cap = 0, ok = 1;
-  if (nt_kind(nt, id) == NK_InterpolatedStringNode) { flat = NULL; n = 0; interp_flatten(nt, id, &flat, &n, &cap); }
-  for (int k = 0; k < n && ok; k++) {
-    const unsigned char *s = (const unsigned char *)nt_str(nt, flat[k], "content");
-    size_t len = s ? nt_str_len(nt, flat[k], "content") : 0;
-    ok = nt_kind(nt, flat[k]) == NK_StringNode;
-    for (size_t i = 0; i < len && ok; i++) ok = s[i] < 0x80;
-  }
-  if (flat != &id) free(flat);
-  return ok;
 }
 
 /* Single-buffer construction: every part is either an escaped literal
@@ -414,7 +366,7 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
   int n = 0, fcap = 0;
   int *flat = NULL;
   if (interp_has_segments(nt, id) && interp_is_literal_fold(nt, id)) {
-    interp_flatten(nt, id, &flat, &n, &fcap);
+    nt_interp_flatten(nt, id, &flat, &n, &fcap);
   } else {
     const int *parts = nt_arr(nt, id, "parts", &n);
     flat = sp_xmalloc((size_t)(n ? n : 1) * sizeof(int));
@@ -3710,11 +3662,33 @@ static void bct_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *
     }
     buf_puts(def, "  return 0;\n }\n");
   }
-  /* (Socket's are the system's, in the run time's table) */
   if (sp_feature_required("socket")) {
-    buf_puts(def, " if (sp_class_eq(k, ");
-    emit_builtin_class_value(c, "Socket", def);
-    buf_puts(def, ")) {\n  if (!sp_sock_const_defined(n)) return 0;\n  if (!def) *out = sp_box_int(sp_sock_const_get(n));\n  return 1;\n }\n");
+    Buf kv = {0, 0, 0};
+    emit_builtin_class_value(c, "Socket", &kv);
+    buf_printf(def, " if (sp_class_eq(k, %s)) {\n", kv.p);
+    /* (one the program writes on Socket itself is the program's once the write has run: the caller's arms have it) */
+    int sk = comp_class_at_ruby_path(c, "Socket");
+    static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode,
+                                       NK_ConstantTargetNode, NK_ConstantPathTargetNode, NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                       NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+    for (size_t i = 0; i < sizeof writes / sizeof *writes; i++)
+      NT_FOREACH_KIND(c->nt, writes[i], w) {
+        int t = nt_ref(c->nt, w, "target");
+        const char *wn = nt_str(c->nt, t >= 0 ? t : w, "name");
+        if (!wn || !program_writes_const_in(c, "Socket", wn)) continue;
+        buf_printf(def, "  if (!strcmp(n, \"%s\")", wn);
+        ConstDefinedPresence cdp = {0};
+        if (sk >= 0) cdp = const_defined_presence(c, sk, wn, 1);
+        if (!cdp.always && cdp.nlvs > 0 && cdp.ncls == 0) {
+          for (int j = 0; j < cdp.nlvs; j++) buf_printf(def, "%scst_%s__set", j ? " || " : " && (", cdp.lvs[j]->name);
+          buf_puts(def, ")");
+        }
+        const_defined_presence_free(&cdp);
+        buf_puts(def, ") return 0;\n");
+      }
+    buf_printf(def, "  sp_int v = 0;\n  if (!sp_sock_const_lookup(n, def, &v)) return 0;\n"
+                    "  if (!def) *out = sp_box_int(v);\n  return 1;\n }\n");
+    free(kv.p);
   }
   buf_puts(def, "  return 0;\n}\n");
   fzl_publish(literals);
@@ -4966,9 +4940,9 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       }
       if (ne >= 0) res = "constant";
     }
-    /* `sym.to_proc` was lowered to a lambda before this point (the
-       "stp_arity" mark): it is still the Symbol's method, not an iterator */
-    else if (vk == NK_CallNode && nt_int(nt, v, "stp_arity", 0))
+    /* `sym.to_proc` was lowered to a lambda before this point
+       (NT_PF_STP_ARITY): it is still the Symbol's method, not an iterator */
+    else if (vk == NK_CallNode && nt_pass_flag(nt, v, NT_PF_STP_ARITY))
       res = "method";
     /* an iterator is an expression, whatever it calls */
     else if (vk == NK_CallNode && nt_kind(nt, nt_ref(nt, v, "block")) == NK_BlockNode)
@@ -6554,8 +6528,9 @@ static void emit_logical_expr(Compiler *c, int id, int is_and, Buf *b) {
   }
   if (lt == TY_UNKNOWN) {
     emit_expr(c, left, &lunk);
-    if (text_diverges(lunk.p ? lunk.p : "") || (lunk.p && yield_hands_no_value(c, left))) {
-      buf_printf(b, "((void)(%s), %s)", lunk.p,
+    /* (so does a number's operator over a call no method answers, `(1 + a.zork) && b`, a C number) */
+    if (text_diverges(lunk.p ? lunk.p : "") || (lunk.p && yield_hands_no_value(c, left)) || operand_always_raises(c, left)) {
+      buf_printf(b, "((void)(%s), %s)", lunk.p ? lunk.p : "0",
                  res == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, res));
       free(lunk.p);
       return;
@@ -7506,7 +7481,11 @@ static int masgn_hold_target_parts(Compiler *c, int id) {
       view_bind(v, "sp_box_nil()");
       continue;
     }
-    int boxed = vt != TY_POLY && (p == 1 ? scalar[j / 2] : nt_kind(nt, flat[j / 2]) == NK_ConstantPathTargetNode);
+    /* (a key goes boxed into a general Hash or a boxed receiver: held so, as the store would box what it reads then,
+       and a nil String or Integer keeps its nil) */
+    TyKind into = p == 1 ? repr_as_ty(c, part[j - 1]) : TY_UNKNOWN;
+    int boxed = vt != TY_POLY && (p == 1 ? scalar[j / 2] || into == TY_POLY_POLY_HASH || into == TY_POLY
+                                         : nt_kind(nt, flat[j / 2]) == NK_ConstantPathTargetNode);
     Buf vb; memset(&vb, 0, sizeof vb);
     if (boxed) { emit_boxed(c, v, &vb); vt = TY_POLY; }
     else emit_expr(c, v, &vb);

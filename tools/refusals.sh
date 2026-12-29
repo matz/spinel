@@ -22,6 +22,7 @@
 # Exit status: 0 identical, 1 differs, 2 infrastructure error.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 SP=$ROOT/bin/spinel
 [ -x "$SP" ] || { echo "refusals: build bin/spinel first" >&2; exit 2; }
@@ -34,13 +35,13 @@ for a in "$@"; do
     *) echo "usage: $0 [--update] [--corpus]" >&2; exit 2 ;;
   esac
 done
-JOBS=${REFUSALS_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
+JOBS=${REFUSALS_JOBS:-$(sp_nproc)}
 tmp=$(mktemp -d /tmp/spinel-refusals.XXXXXX) || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
 list() {
-  if [ $CORPUS = 1 ]; then ls test/*.rb benchmark/*.rb packages/*/test/*.rb 2>/dev/null
-  else ls test/reject/*.rb test/collect/*.rb; fi
+  if [ $CORPUS = 1 ]; then tools/corpus.sh test benchmark packages/*/test
+  else tools/corpus.sh test/reject test/collect; fi
 }
 
 # one record per program and mode: "== FILE [MODE]" then its spinel: lines

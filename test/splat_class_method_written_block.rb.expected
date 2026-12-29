@@ -1,0 +1,15 @@
+8
+:early
+5
+wrong number of arguments (given 0, expected 1..3)
+"one\n"
+"one\n"
+[4, 4]
+[2, 2, 2, 2]
+"one\n"
+["splat_written_block_dir", 1, true]
+splat_written_block_dir/one.txt
+[14, 18]
+wrong number of arguments (given 2, expected 1)
+[".", "..", "one.txt", "three.txt"]
+3

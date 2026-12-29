@@ -37,21 +37,21 @@
 # Exit status: 0 identical, 1 some file differs, 2 infrastructure error.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 REV=${1-}
 [ -n "$REV" ] || { echo "usage: $0 <ref-rev>" >&2; exit 2; }
 SHA=$(git rev-parse --verify -q "$REV^{commit}") || { echo "cident: unknown revision $REV" >&2; exit 2; }
-JOBS=${CIDENT_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
+JOBS=${CIDENT_JOBS:-$(sp_nproc)}
 NEW=$ROOT/bin/spinel
 [ -x "$NEW" ] || { echo "cident: build bin/spinel first" >&2; exit 2; }
 
 # The corpus, as paths relative to the tree root.
 OC=build/optcarrot-single.rb
 list() {
-  ls test/*.rb benchmark/*.rb packages/*/test/*.rb 2>/dev/null
+  tools/corpus.sh
   # Include the String identity and mutation cases from share-strings-test.
   find test/share -name '*.rb' 2>/dev/null | LC_ALL=C sort
-  [ -f "$OC" ] && echo "$OC"
 }
 
 # emit <spinel> <tree-root> <outdir>: C for every corpus file, or a .refused

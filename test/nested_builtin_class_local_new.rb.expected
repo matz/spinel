@@ -1,0 +1,19 @@
+chain: [1, 2, 3]
+chain splat: [1, 2]
+chain none: []
+product: [[1, 3], [2, 3]]
+product size: 4
+product splat: [[1, 2]]
+stat: true
+stat missing: Errno::ENOENT
+copy: [1, 2]
+name: ["Enumerator::Chain", true, true]
+is_a: true
+same class twice: [1, 2]
+outer read: [[1, 0], [2, 0]]
+lambda: [[1, 2]]
+two classes: [0]
+[1]
+[2]
+method: nil
+own: [:own, [1]]

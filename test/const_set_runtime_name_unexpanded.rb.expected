@@ -1,0 +1,6 @@
+spinel: const_set of a name known only at run time (Computed::One) that the program also reads by its name is not supported; see docs/limitations.md
+computed: NameError uninitialized constant Computed::One
+spinel: const_set of a name known only at run time (Held::One) that is a constant already is not supported; see docs/limitations.md
+["held", true]
+spinel: const_set of a name known only at run time (Calc::SIZE) that the program also reads by its name is not supported; see docs/limitations.md
+hidden: NameError uninitialized constant Calc::SIZE

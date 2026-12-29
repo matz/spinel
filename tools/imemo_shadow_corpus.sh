@@ -17,12 +17,13 @@
 # differs fails it too: take it out.
 known=""
 set -u
-jobs=${1:-$(nproc)}
+. "$(dirname "$0")/lib_test.sh"
+jobs=${1:-$(sp_nproc)}
 spinel=${SPINEL:-./bin/spinel}
 out=$(mktemp -d "${TMPDIR:-/tmp}/spinel-imemo-corpus.XXXXXX")
 trap 'rm -rf "${out:?}"' EXIT
 export spinel
-ls test/*.rb | xargs -P "$jobs" -n 1 sh -c '
+tools/corpus.sh test | xargs -P "$jobs" -n 1 sh -c '
   o=$(SPINEL_IMEMO=shadow timeout 300 "$spinel" -c -o /dev/null "$1" 2>&1)
   r=$(printf "%s\n" "$o" | sed -n "s/^imemo-shadow: [0-9]* kept answers, \([0-9]*\) differ$/\1/p")
   echo "$1 ${r:-none}"' sh > "$out/res"

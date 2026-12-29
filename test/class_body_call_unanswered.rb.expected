@@ -1,0 +1,13 @@
+undefined method 'make' for class Plain
+undefined method 'make' for class Included
+undefined method 'make' for module Opened
+undefined local variable or method 'make' for class Bare
+NameError
+1 in Klass
+undefined method 'only_classes' for module Mod
+made [:a] for Base
+made [:b] for Derived
+made [:c] for Through
+tag 1
+shout 2
+missing make [:d]

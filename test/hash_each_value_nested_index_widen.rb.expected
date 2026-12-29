@@ -1,0 +1,7 @@
+[:hash_of_hash, {a: {1 => {b: 1, "x" => 2}}}]
+[:hash_of_arr, {a: [0, {b: 1, "x" => 2}]}]
+[:masgn_each_value, {a: [0, {b: 1, "x" => 2}]}]
+[:direct_each_value, {a: {b: 1, "x" => 2}}]
+[:each_pair_idx, {a: {b: 1, "x" => 2}}]
+[:ewo_pair_idx, {a: {b: 1, "x" => 2}}]
+[:ewi_pair_masgn, {a: {b: 1, "x" => 0}}]

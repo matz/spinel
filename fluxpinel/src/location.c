@@ -14,6 +14,7 @@ typedef struct {
   const char *label;        /* "block in A#m" (a heap String) */
   const char *base_label;   /* "m" (a heap String) */
   int line;                 /* 0 for a frame before its first statement */
+  uint8_t file;             /* 1 for a file on disk, 0 for eval, -e or stdin */
 } FxLocation;
 
 static FxClass *fx_location_cls;
@@ -80,6 +81,7 @@ static sp_RbVal fx_location_at(const FxTrace *t) {
   const FxSource *src = n ? fx_source_of(n) : NULL;
   l->path = src ? src->path : L.path;
   l->real = src && src->file ? src->real : NULL;
+  l->file = (uint8_t)(src ? src->file : 0);
   l->line = n ? fx_line(n) : 0;
   return sp_box_obj(l, (int)l->cls_id);
 }
@@ -196,9 +198,10 @@ static int fx_location_core(sp_RbVal r, const char *name, int argc, sp_RbVal *ar
   if (!strcmp(name, "path")) { *out = fx_location_str(l->path); return 1; }
   /* the real path of a loaded file, which a require through a link names
      by the link in path; the main program's path, as given, from the
-     working directory */
+     working directory; nil for a frame of eval, -e or stdin */
   if (!strcmp(name, "absolute_path")) {
     if (l->real) { *out = fx_location_str(l->real); return 1; }
+    if (!l->file) { *out = sp_box_nil(); return 1; }
     const char *s = sp_file_expand_path(l->path, NULL);
     SP_GC_ROOT_STR(s);
     *out = fx_location_str(s);

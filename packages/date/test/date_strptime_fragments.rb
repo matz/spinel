@@ -13,3 +13,13 @@ begin
 rescue Date::Error
   puts "invalid date"
 end
+puts Date.strptime("2002 Tue", "%Y %a")
+puts Date.strptime("2002 Wed", "%Y %a")
+puts DateTime.strptime("2002 Tue", "%Y %a")
+[["2002 Mon", "%Y %a"], ["2023 1", "%Y %w"], ["2002 2", "%Y %u"]].each do |s, f|
+  begin
+    puts Date.strptime(s, f)
+  rescue Date::Error
+    puts "invalid date"
+  end
+end

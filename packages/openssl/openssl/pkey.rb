@@ -30,6 +30,14 @@ module OpenSSL
       Native.bn_string(@value || 0, radix(base))
     end
 
+    def num_bits
+      Native.bn_num_bits(@value || 0)
+    end
+
+    def num_bytes
+      (num_bits + 7) / 8
+    end
+
     def <=>(other)
       other = other.instance_variable_get(:@value) || 0 if other.is_a?(BN)
       raise TypeError, "Cannot convert into OpenSSL::BN" unless other.is_a?(Integer)

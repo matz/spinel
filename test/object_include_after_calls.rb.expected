@@ -1,0 +1,39 @@
+NoMethodError
+c
+"05"
+"3"
+"007"
+0
+"1"
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+[false, true, false, false]
+[false, true, false, false]
+[false, true, false, false]
+[false, true, true, true]
+n
+included
+:zed
+n
+c
+"n 05"
+"n 3"
+"n 007"
+:n
+"n 1"
+:zed
+:zed
+"n 1"
+"n 1"
+[true, true, true, true]
+[true, true, true, true]
+[true, true, true, true]
+[true, true, true, true]
+"4"
+NoMethodError
+NoMethodError
+"m 4"
+:yod
+:yod

@@ -269,13 +269,13 @@ Limits that this step shows:
 - A block or a helper of the loaded app does not write an instance
   variable that the framework names, such as `@status`. The write
   raises `NotImplementedError`. The change is a candidate in
-  [work_items.md](work_items.md), section 2. A variable of the app
+  [work_items.md](work_items.md), section 3. A variable of the app
   alone works: a helper with a memo (`@user ||= ...`) is an example.
 - A file that the program loads has no app in the modular style. A
   class of that file under `Spinatra::Base` calls no method of
   `Spinatra::Base`: `new` and each word of the app raise
   `NotImplementedError`. The change is a candidate in
-  [work_items.md](work_items.md), section 2.
+  [work_items.md](work_items.md), section 3.
 
 ### 6.3 The parts of Sinatra that Spinel does not compile
 

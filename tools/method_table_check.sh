@@ -88,6 +88,7 @@
 # The counters are summed in awk (doubles), so none wraps.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 FAIL_FAMILIES="super send lists presence implied call other pass"
 # the run's last line when it stops early: why, and its exit status
@@ -134,7 +135,7 @@ fi
 SP=$ROOT/bin/spinel
 if [ -n "$LIST" ] && [ ! -r "$LIST" ]; then stop 2 "cannot read $LIST"; fi
 [ -x "$SP" ] || stop 2 "build bin/spinel first"
-JOBS=${METHOD_TABLE_CHECK_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+JOBS=${METHOD_TABLE_CHECK_JOBS:-$(sp_nproc)}
 TO=${METHOD_TABLE_CHECK_TIMEOUT:-$ROOT/build/spinel-timeout}
 [ -x "$TO" ] || TO=""
 LIMIT=${METHOD_TABLE_CHECK_LIMIT:-300}

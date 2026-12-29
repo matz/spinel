@@ -2392,7 +2392,7 @@ int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b) {
    program makes, where the walk cannot bound the box) whose binding takes
    `<<` (StringIO#<<, as its typed receiver calls it), answering the
    receiver */
-static void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b) {
+void emit_poly_shl_call(Compiler *c, int id, const int *argv, int t, const char *arg, Buf *b) {
   int nk = 0, ta = -1, tr = -1;
   const int *ks = poly_recv_classes(c, id, &nk);
   TyKind aty = TY_POLY;
@@ -2485,6 +2485,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (arm) {
       switch (arm->op) {
       case PAPP_SHL: {
+        if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) { c->args_in_call = recv; return 1; }
         /* `poly_val << x`: runtime dispatch via sp_poly_shl. For an array receiver it
            appends and returns the (same) array; for an integer it returns the shifted
            value. Use sp_poly_shl's RESULT -- returning the receiver would discard the
@@ -2506,6 +2507,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         return 1;
       }
       case PAPP_BITOP: {
+        if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) { c->args_in_call = recv; return 1; }
         /* & | ^ dispatch on the runtime tag (nil/bool are boolean ops, ints bitwise; #2401).
            The hoisted receiver is rooted across its argument and the dispatch:
            a heap receiver (an array, a Bignum, a user object whose own operator
@@ -2555,6 +2557,7 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         break;
       }
       case PAPP_SHR: {
+        if (emit_poly_reopened_binop(c, id, name, recv, argv[0], b)) { c->args_in_call = recv; return 1; }
         /* `poly >> n`: through sp_poly_shr, which keeps a bignum receiver in bignum
            space. Truncating to int64 here made a positive value past 2^63 negative,
            turning the shift arithmetic and diverging a masked xorshift from CRuby for
@@ -2696,7 +2699,15 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_boxed_text(c, fvt, tfs, b);
     }
     else buf_printf(b, "_t%d", tf);
-    buf_printf(b, "); _t%d; })", tf);
+    buf_puts(b, "); ");
+    /* (the value in the call's own form: one its slot typed, `[]` beside a typed arm, is not a box there) */
+    Repr ar = repr_of(c, id);
+    if (fval_poly && ar.kind != RK_BOXED && !ty_is_nil_void_or_unknown(ar.as_ty)) {
+      char tfs[32]; snprintf(tfs, sizeof tfs, "_t%d", tf);
+      emit_unbox_repr(c, ar, tfs, b);
+    }
+    else buf_printf(b, "_t%d", tf);
+    buf_puts(b, "; })");
     return 1;
   }
 
@@ -2822,6 +2833,8 @@ int emit_call_store_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         else if (vheld) buf_puts(b, tvn);
         /* A diverging unresolved value still needs a well-typed store. */
         else if (typed_elem_is_handle(rt)) emit_typed_elem_hold(c, argv[1], rt, tvn, b);
+        else if (g_promote_mode && hvt == TY_INT && decl_type == TY_BIGINT)
+          buf_printf(b, "sp_poly_hval_i(sp_box_bigint(%s))", tvn);
         else if (!is_poly_hash) emit_coerce_text(c, argv[1], decl_type, hvt, CO_HOLD, tvn, "a Hash element store", b);
         else buf_printf(b, "_t%d", tv);
         /* For poly-hash receivers the expression returns the boxed value
@@ -3675,7 +3688,8 @@ static void arysub_view_close(Compiler *c, ArysubView *v) {
    ivars, as CRuby's), by the class the instance carries. */
 static int emit_strsub_self_class(Compiler *c, int id, int recv, TyKind rt, Buf *b) {
   TyKind k = TY_UNKNOWN;
-  if (recv < 0 || !ty_is_object(rt) || !comp_ary_is_str(c, ty_object_class(rt)) ||
+  int an = 0; nt_call_args(c->nt, id, &an);
+  if (recv < 0 || an != 0 || !ty_is_object(rt) || !comp_ary_is_str(c, ty_object_class(rt)) ||
       !comp_arysub_call(c, id, rt, &k) || !(comp_arysub_answer(c, id, 2) & BOPF_SELF_CLASS)) return 0;
   /* a method of the program the call reaches (a String reopening's) is its own */
   if (cplan_user(c, id).mi >= 0) return 0;

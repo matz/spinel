@@ -1,0 +1,40 @@
+#<data Span first=3, last=9>
+#<data Span first=3, last=9>
+#<data Span first=3, last=9>
+#<data Span first=3, last=3>
+#<data Span first=0, last=5>
+#<data Span first=0, last=0>
+#<data Span first=1, last=2>
+#<data Span first=3, last=7>
+#<data Span first=3, last=2>
+[#<data Span first=1, last=2>, #<data Span first=3, last=3>]
+wrong number of arguments (given 3, expected 0..2)
+wrong number of arguments (given 4, expected 0..2)
+missing keyword: :first
+#<data Named name="ab", size=7>
+#<data Named name="abc", size=3>
+#<data Sub name="x", size=1>
+#<data Named name="q", size=1>
+no name
+wrong number of arguments (given 3, expected 0..2)
+#<data Opt a=1, b=2>
+#<data Opt a=3, b=0>
+wrong number of arguments (given 3, expected 0..2)
+#<data Span first=1, last=2>
+[1, 2]
+{first: 1}
+#<data Span first=3, last=9>
+#<data Span first=1, last=5>
+#<data Plain x=3, y=9>
+missing keyword: :y
+wrong number of arguments (given 3, expected 0..2)
+#<data Outer::Point x=3>
+#<data Outer::Point x=4>
+private method 'new' called for class Hidden
+private method 'new' called for class Hidden
+#<data Hidden x=5, y=1>
+#<data Hidden x=5, y=6>
+#<data Hidden x=1, y=1>
+#<data Hidden x=1, y=2>
+#<data Hidden x=7, y=1>
+wrong number of arguments (given 3, expected 0..2)

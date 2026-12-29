@@ -244,20 +244,55 @@ module Enumerable
     max = nil
     found = false
     if block_given?
+      # The comparator's calls run in CRuby's order (enum.c's minmax_ii_i):
+      # the elements are taken two at a time and compared with each other,
+      # then the lesser with min and the greater with max. A last one with no
+      # pair is compared with both.
+      last = nil
+      paired = true
       each do |x|
-        if found
-          c = yield(x, min)
-          raise ArgumentError, "comparison of #{min.class} with #{(x.nil? || x == true || x == false || x.is_a?(Numeric) || x.is_a?(Symbol)) ? x.inspect : x.class} failed" if c.nil?
-          min = x if c < 0
-          c = yield(x, max)
-          raise ArgumentError, "comparison of #{max.class} with #{(x.nil? || x == true || x == false || x.is_a?(Numeric) || x.is_a?(Symbol)) ? x.inspect : x.class} failed" if c.nil?
-          max = x if c > 0
+        if paired
+          last = x
+          paired = false
         else
-          min = x
-          max = x
-          found = true
+          paired = true
+          lo = last
+          hi = x
+          c = yield(lo, hi)
+          __nmin_cmp_fail(lo, hi) if c.nil?
+          if c == 0
+            hi = lo
+          elsif c > 0
+            hi = lo
+            lo = x
+          end
+          if found
+            c = yield(lo, min)
+            __nmin_cmp_fail(lo, min) if c.nil?
+            min = lo if c < 0
+            c = yield(hi, max)
+            __nmin_cmp_fail(hi, max) if c.nil?
+            max = hi if c > 0
+          else
+            min = lo
+            max = hi
+            found = true
+          end
         end
         nil
+      end
+      if !paired
+        if found
+          c = yield(last, min)
+          __nmin_cmp_fail(last, min) if c.nil?
+          min = last if c < 0
+          c = yield(last, max)
+          __nmin_cmp_fail(last, max) if c.nil?
+          max = last if c > 0
+        else
+          min = last
+          max = last
+        end
       end
       [min, max]
     else

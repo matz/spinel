@@ -797,8 +797,11 @@ static void fx_global_init(void) {
     fx_const_set(io, sp_sym_intern(waits[i]), fx_class_box(m));
   }
   /* EWOULDBLOCK is EAGAIN, so its two classes are those of EAGAIN */
-  fx_const_set(fx_builtin("IO"), sp_sym_intern("EWOULDBLOCKWaitReadable"), fx_class_box(fx_builtin("IO::EAGAINWaitReadable")));
-  fx_const_set(fx_builtin("IO"), sp_sym_intern("EWOULDBLOCKWaitWritable"), fx_class_box(fx_builtin("IO::EAGAINWaitWritable")));
+  fx_const_set(io, sp_sym_intern("EWOULDBLOCKWaitReadable"), fx_class_box(fx_builtin("IO::EAGAINWaitReadable")));
+  fx_const_set(io, sp_sym_intern("EWOULDBLOCKWaitWritable"), fx_class_box(fx_builtin("IO::EAGAINWaitWritable")));
+  fx_const_set(io, sp_sym_intern("READABLE"), sp_box_int(1));
+  fx_const_set(io, sp_sym_intern("PRIORITY"), sp_box_int(2));
+  fx_const_set(io, sp_sym_intern("WRITABLE"), sp_box_int(4));
 }
 
 /* ---- IO ---- */
@@ -1249,11 +1252,25 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
     *out = s ? sp_box_str_new(s) : sp_box_nil();
     return 1;
   }
-  /* wait_readable(t), wait_writable(t), wait_priority(t) and wait(t, kind),
-     as codegen emits them (emit_io_wait): the IO when it is ready, nil at
-     the timeout */
-  if (!kw && argc <= 2 && (FX_IS("wait_readable") || FX_IS("wait_writable") || FX_IS("wait_priority") || FX_IS("wait"))) {
-    if (argc == 2 && !FX_IS("wait")) return 0;
+  if (!kw && FX_IS("timeout=")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    SP_GC_ROOT_RBVAL(r);
+    SP_GC_ROOT(io);
+    sp_File_set_timeout(io, argv[0]);
+    *out = r;
+    return 1;
+  }
+  if (!kw && FX_IS("wait")) {
+    SP_GC_ROOT(io);
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+    FX_UNLOCKED_ROOT(*out = sp_io_wait_args(io, a), SP_GC_ROOT_RBVAL(*out));
+    return 1;
+  }
+  /* wait_readable(t), wait_writable(t) and wait_priority(t), as codegen emits
+     them (emit_io_wait): the IO when it is ready, nil at the timeout */
+  if (!kw && argc <= 1 && (FX_IS("wait_readable") || FX_IS("wait_writable") || FX_IS("wait_priority"))) {
     sp_RbVal t = argc >= 1 ? argv[0] : sp_box_nil();
     if (FX_IS("wait_writable")) {
       sp_File *w;
@@ -1262,13 +1279,7 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
       return 1;
     }
     int ev = FX_IS("wait_priority") ? 2 : 0;
-    if (argc == 2) {
-      if (argv[1].tag != SP_TAG_SYM) return 0;
-      const char *k = sp_sym_to_s((sp_sym)argv[1].v.i);
-      ev = !strcmp(k, "write") ? 1 : !strcmp(k, "priority") ? 2 : !strcmp(k, "read_write") ? 3 : 0;
-    }
-    int plain = FX_IS("wait") && argc > 0;
-    FX_UNLOCKED_ROOT(*out = sp_io_wait_timeout_value(io, t, ev, plain), SP_GC_ROOT_RBVAL(*out));
+    FX_UNLOCKED_ROOT(*out = sp_io_wait_timeout_value(io, t, ev, 0), SP_GC_ROOT_RBVAL(*out));
     return 1;
   }
   /* pread(len, offset), pwrite(str, offset), readpartial(n), sysread(n)

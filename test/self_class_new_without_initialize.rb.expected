@@ -1,0 +1,32 @@
+7
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 2, expected 0)
+7
+7
+ArgumentError: wrong number of arguments (given 1, expected 0)
+7
+ArgumentError: wrong number of arguments (given 1, expected 0)
+7
+ArgumentError: wrong number of arguments (given 2, expected 0)
+ran
+ArgumentError: wrong number of arguments (given 2, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+:off
+7
+ArgumentError: wrong number of arguments (given 1, expected 0)
+7
+ArgumentError: wrong number of arguments (given 1, expected 0)
+7
+ArgumentError: wrong number of arguments (given 3, expected 0)
+7
+ArgumentError: wrong number of arguments (given 2, expected 0)
+"f1"
+"f2"
+Sender
+ArgumentError: wrong number of arguments (given 1, expected 0)
+"b"
+"Oops"
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+7
+11
+ArgumentError: wrong number of arguments (given 0, expected 1..2)

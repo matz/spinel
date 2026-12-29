@@ -1,0 +1,14 @@
+[:to_set, []]
+[:to_set, []]
+[1]
+5
+[1]
+[[:a, 1]]
+[1, 2]
+undefined method 'to_set' for an instance of Plain
+undefined method 'to_set' for an instance of Integer
+"to_set"
+[:to_set, []]
+nil
+[2, 3]
+[:to_set, []]

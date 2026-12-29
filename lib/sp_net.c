@@ -214,8 +214,9 @@ static int sp_net_resolve(const char *host, const char *port,
 #endif
     char buf[NI_MAXHOST];
     if (host) {
-        if (strlen(host) >= sizeof buf) return sp_net_gai_error = EAI_NONAME;   /* longer than any DNS name */
-        strcpy(buf, host);
+        size_t hlen = strlen(host);
+        if (hlen >= sizeof buf) return sp_net_gai_error = EAI_NONAME;   /* longer than any DNS name */
+        memcpy(buf, host, hlen + 1);
         host = buf;
     }
     struct sp_net_resolve_job j = { host, port, hints, res, 0 };
@@ -916,7 +917,7 @@ int sp_net_accept_nb(int sfd) {
 
 /* An unbound UDP socket; #bind attaches it to a local address later. */
 int sp_net_udp_open(int family) {
-    return sp_net_socket_cloexec(family > 0 ? family : AF_INET, SOCK_DGRAM, 0);
+    return sp_net_socket_cloexec(family, SOCK_DGRAM, 0);
 }
 /* The family the fd was opened with. An address resolved for the other family
    cannot be bound or sent to, so every UDP call resolves within it. */
@@ -1100,6 +1101,9 @@ ssize_t sp_net_recvmsg_now(int fd, char *buf, size_t cap, int flags, void *ctl, 
    Linux installs a set of its own, to be closed too; elsewhere a peeked
    message holds no descriptors of this process, only the sender's bytes. */
 void sp_net_close_rights(void *ctl, size_t ctllen, int peek) {
+#ifndef SCM_RIGHTS   /* lwIP passes no descriptors: there are none to close */
+    (void)ctl; (void)ctllen; (void)peek;
+#else
 #ifndef __linux__
     if (peek) return;
 #else
@@ -1121,6 +1125,7 @@ void sp_net_close_rights(void *ctl, size_t ctllen, int peek) {
             if (rfd >= 0) close(rfd);
         }
     }
+#endif
 }
 /* The control message after *at (the first for NULL) of the ctllen bytes at
    ctl: 0 when there is none, or a malformed one of no length. Its data is
@@ -1449,8 +1454,9 @@ int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktyp
    the caller waits, and the caller's String must not be read then. */
 int sp_net_service_port(const char *service, int socktype) {
     char svc[256];
-    if (!service || strlen(service) >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
-    strcpy(svc, service);
+    size_t slen = service ? strlen(service) : 0;
+    if (!service || slen >= sizeof svc) { sp_net_gai_error = EAI_SERVICE; return -1; }
+    memcpy(svc, service, slen + 1);
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;

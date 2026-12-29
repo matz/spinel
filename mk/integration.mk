@@ -117,13 +117,14 @@ OPTCARROT_DIR  := build/optcarrot
 OPTCARROT_REPO := https://github.com/mame/optcarrot.git
 OPTCARROT_BRANCH := experiment/spinel
 
+# Shallow-clone a pinned branch or tag when its build directory is absent.
+GIT_CLONE_SHALLOW = if [ ! -d $(1) ]; then git clone --depth=1 --branch=$(2) $(3) $(1); fi
+
 optcarrot: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
 	@if [ -z "$(OPTCARROT_INT_OVERFLOW_DEFINE)" ]; then \
 	  echo "optcarrot: OPTCARROT_INT_OVERFLOW must be raise, wrap or promote, not '$(OPTCARROT_INT_OVERFLOW)'" >&2; exit 1; \
 	fi
-	@if [ ! -d $(OPTCARROT_DIR) ]; then \
-	  git clone --depth=1 --branch=$(OPTCARROT_BRANCH) $(OPTCARROT_REPO) $(OPTCARROT_DIR); \
-	fi
+	@$(call GIT_CLONE_SHALLOW,$(OPTCARROT_DIR),$(OPTCARROT_BRANCH),$(OPTCARROT_REPO))
 	@ruby $(OPTCARROT_DIR)/tools/pack-for-spinel.rb > build/optcarrot-single.rb
 	@$(SPINEL) $(OPTCARROT_FLAGS) --int-overflow=$(OPTCARROT_INT_OVERFLOW) build/optcarrot-single.rb -c --no-line-map -o build/optcarrot-single.c
 	@$(CC) $(CFLAGS) -DSP_INT_OVERFLOW_MODE_$(OPTCARROT_INT_OVERFLOW_DEFINE) -Ilib build/optcarrot-single.c $(SP_RT_LIB) $(LDFLAGS) $(PLATFORM_LIBS) -lm $(GC_FLAGS) -o build/optcarrot-single
@@ -155,9 +156,7 @@ RUBYBOY_TAG  := v1.7.1
 RUBYBOY_CHECKSUM := 661048662
 
 rubyboy: $(SPINEL) $(SP_RT_LIB) $(SPINEL_TIMEOUT)
-	@if [ ! -d $(RUBYBOY_DIR) ]; then \
-	  git clone --depth=1 --branch=$(RUBYBOY_TAG) $(RUBYBOY_REPO) $(RUBYBOY_DIR); \
-	fi
+	@$(call GIT_CLONE_SHALLOW,$(RUBYBOY_DIR),$(RUBYBOY_TAG),$(RUBYBOY_REPO))
 	@$(SPINEL) -I $(RUBYBOY_DIR)/lib $(RUBYBOY_DIR)/exe/rubyboy-bench -o build/rubyboy-bench
 	@out=$$($(TIMEOUT60) ./build/rubyboy-bench --frames 600 --count 3 2>&1); \
 	echo "$$out"; \

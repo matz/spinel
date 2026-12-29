@@ -1,0 +1,12 @@
+[:a, :b, :c]
+[:a, :c]
+:b
+:a
+[:a, :b]
+[[:a, 0], [:b, 1], [:c, 2]]
+["callee_enum_e", "callee_ev"]
+[:x, :y]
+:x
+[:keep_me, [:keep_rest]]
+[[[:a, 0], [:b, "s"], [:c, 2]], "callee_i"]
+[0, "s", 2]

@@ -15,19 +15,23 @@
 
 #define FX_IS(s) (!strcmp(name, (s)))
 
-enum { FX_FIB_FIBER, FX_FIB_THREAD, FX_FIB_GEN, FX_FIB_TOENUM };
+enum { FX_FIB_FIBER, FX_FIB_THREAD, FX_FIB_GEN, FX_FIB_TOENUM, FX_FIB_SLICE };
+enum { FX_SLICE_BEFORE, FX_SLICE_AFTER, FX_SLICE_WHEN, FX_SLICE_CHUNK_WHILE };
 
 typedef struct {
-  FxProc *proc;        /* the block that the fiber runs; NULL for to_enum */
+  FxProc *proc;        /* the block that the fiber runs; NULL for to_enum / pattern slice */
   sp_PolyArray *args;    /* a Thread: the arguments of Thread.new; to_enum: of the method */
   int kind;
   int mm_why;            /* a Fiber: the miss reason of the fiber that made it (FxFrameStack) */
-  sp_RbVal recv;         /* to_enum: the receiver and the method it calls */
+  const FxClass *const_private_ref; /* a Fiber: private-constant scope captured at Fiber.new */
+  sp_RbVal recv;         /* to_enum / slice: the receiver */
   const char *meth;
   int kw;                /* to_enum, Thread.new: the last of args is the keywords of the call */
   FxProc *size;          /* to_enum: the block of the call, which Enumerator#size calls */
   sp_RbVal self;         /* a Fiber: the instance of a subclass of Fiber that holds it, else nil */
+  sp_RbVal pat;          /* slice_before / slice_after: pattern (===) when no block is given */
   unsigned char is_waiter; /* Process.detach waiter thread: exposes #pid from [:pid] */
+  unsigned char slice_kind;
 } FxFiberData;
 
 static void fx_fiber_data_scan(void *p) {
@@ -37,10 +41,26 @@ static void fx_fiber_data_scan(void *p) {
   if (d->size) sp_gc_mark(d->size);
   sp_mark_rbval(d->recv);
   sp_mark_rbval(d->self);
+  sp_mark_rbval(d->pat);
   if (d->meth) sp_mark_string(d->meth);
 }
 
 static sp_RbVal fx_toenum_step(void *ctx, int argc, sp_RbVal *argv);
+
+typedef struct {
+  FxFiberData *d;
+  sp_PolyArray *cur;
+  sp_RbVal prev;
+} FxSliceCtx;
+
+static void fx_slice_ctx_scan(void *p) {
+  FxSliceCtx *c = (FxSliceCtx *)p;
+  if (c->d) sp_gc_mark(c->d);
+  if (c->cur) sp_gc_mark(c->cur);
+  sp_mark_rbval(c->prev);
+}
+
+static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv);
 
 /* The Proc that a fiber runs, from the block of the call. A break in it
    has no call to end. */
@@ -58,10 +78,13 @@ static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
   d->args = NULL;
   d->kind = kind;
   d->mm_why = L.fs ? fx_fs()->mm_why : FX_MISS_METHOD;
+  d->const_private_ref = L.fs ? fx_fs()->const_private_ref : NULL;
   d->recv = sp_box_nil();
   d->meth = NULL;
   d->self = sp_box_nil();
+  d->pat = sp_box_nil();
   d->is_waiter = 0;
+  d->slice_kind = 0;
   return d;
 }
 
@@ -131,6 +154,7 @@ static void fx_fiber_body(sp_Fiber *f) {
      fiber that asks for the value; a Thread starts with none */
   if (d->kind == FX_FIB_FIBER) {
     fs->mm_why = d->mm_why;
+    fs->const_private_ref = d->const_private_ref;
   } else if (d->kind != FX_FIB_THREAD && f->resumer) {
     int i = fx_fs_slot(f->resumer);
     if (L.fstacks[i].fiber) fs->mm_why = L.fstacks[i].fs->mm_why;
@@ -143,8 +167,8 @@ static void fx_fiber_body(sp_Fiber *f) {
     for (sp_int i = 0; d->args && i < d->args->len; i++) sp_PolyArray_push(args, d->args->data[i]);
   } else if (d->kind == FX_FIB_GEN) {
     sp_PolyArray_push(args, sp_box_obj(f, SP_BUILTIN_YIELDER));
-  } else if (d->kind == FX_FIB_TOENUM) {
-    /* the arguments of the method come from d->args below */
+  } else if (d->kind == FX_FIB_TOENUM || d->kind == FX_FIB_SLICE) {
+    /* to_enum reads d->args below; slice walks d->recv.each below */
   } else if (f->pass_argc > 1 && fx_is_array(f->resumed_value)) {
     for (sp_int i = 0; i < sp_poly_length(f->resumed_value); i++)
       sp_PolyArray_push(args, sp_poly_arr_get(f->resumed_value, i));
@@ -166,6 +190,21 @@ static void fx_fiber_body(sp_Fiber *f) {
       if (d->kw) L.kwhash = args->data[args->len - 1].v.p;
       v = fx_send_b(d->recv, d->meth, (int)args->len, args->data, &cb);
       L.kwhash = NULL;
+    } else if (d->kind == FX_FIB_SLICE) {
+      FxSliceCtx *sc = (FxSliceCtx *)sp_gc_alloc(sizeof *sc, NULL, fx_slice_ctx_scan);
+      SP_GC_ROOT(sc);
+      sc->d = d;
+      sc->cur = NULL;
+      sc->prev = sp_box_nil();
+      FxBlock cb = { .cfn = fx_slice_step, .ctx = sc };
+      fx_send_b(d->recv, "each", 0, NULL, &cb);
+      if (L.ctl == FX_CTL_NONE && sc->cur) {
+        sp_RbVal chunk = sp_box_poly_array(sc->cur);
+        SP_GC_ROOT_RBVAL(chunk);
+        sc->cur = NULL;
+        FX_YIELD(sp_Fiber_yield(chunk));
+      }
+      v = sp_box_nil();
     } else {
       if (d->kw) L.kwhash = args->data[args->len - 1].v.p;
       v = fx_yield(&d->proc->b, (int)args->len, args->data);
@@ -409,6 +448,49 @@ static sp_int fx_toenum_size_fn(void *cap, sp_int argc, sp_int *args) {
   return 0;
 }
 
+static sp_RbVal fx_regroup_size_calc(sp_RbVal z, sp_int n, int cons) {
+  SP_GC_ROOT_RBVAL(z);
+  if (z.tag == SP_TAG_INT) {
+    sp_int v = z.v.i;
+    if (v <= 0) return sp_box_int(0);
+    return sp_box_int(cons ? (v >= n ? v - n + 1 : 0) : (v / n + (v % n != 0)));
+  }
+  if (z.tag == SP_TAG_BIGINT) {
+    sp_RbVal zero = sp_box_int(0), bn = sp_box_int(n);
+    if (sp_poly_truthy(fx_send(z, "<=", 1, &zero))) return zero;
+    if (cons) {
+      if (!sp_poly_truthy(fx_send(z, ">=", 1, &bn))) return zero;
+      sp_RbVal diff = fx_send(z, "-", 1, &bn);
+      SP_GC_ROOT_RBVAL(diff);
+      sp_RbVal one = sp_box_int(1);
+      return fx_send(diff, "+", 1, &one);
+    }
+    sp_RbVal one = sp_box_int(1);
+    sp_RbVal q = fx_send(z, "-", 1, &one);
+    SP_GC_ROOT_RBVAL(q);
+    q = fx_send(q, "/", 1, &bn);
+    SP_GC_ROOT_RBVAL(q);
+    return fx_send(q, "+", 1, &one);
+  }
+  if (z.tag == SP_TAG_FLT && isinf(z.v.f) && z.v.f > 0) return z;
+  return sp_box_nil();
+}
+
+static sp_RbVal fx_cycle_size_calc(sp_RbVal z, int bounded, sp_int cn) {
+  SP_GC_ROOT_RBVAL(z);
+  int inf = z.tag == SP_TAG_FLT && isinf(z.v.f) && z.v.f > 0;
+  if (z.tag != SP_TAG_INT && z.tag != SP_TAG_BIGINT && !inf) return sp_box_nil();
+  sp_RbVal zero = sp_box_int(0);
+  int z_le0 = (z.tag == SP_TAG_INT && z.v.i <= 0) ||
+              (z.tag == SP_TAG_BIGINT && sp_poly_truthy(fx_send(z, "<=", 1, &zero)));
+  if (z_le0) return zero;
+  if (!bounded) return sp_box_float(HUGE_VAL);
+  if (cn <= 0) return zero;
+  if (inf) return z;
+  sp_RbVal bn = sp_box_int(cn);
+  return fx_send(z, "*", 1, &bn);
+}
+
 static sp_int fx_regroup_size_fn(void *cap, sp_int argc, sp_int *args) {
   (void)argc;
   (void)args;
@@ -420,38 +502,7 @@ static sp_int fx_regroup_size_fn(void *cap, sp_int argc, sp_int *args) {
     sp_proc_ret_set(sp_box_nil());
     return 0;
   }
-  SP_GC_ROOT_RBVAL(z);
-  sp_RbVal r = sp_box_nil();
-  if (z.tag == SP_TAG_INT) {
-    sp_int v = z.v.i;
-    if (v <= 0) r = sp_box_int(0);
-    else if (s->cons) r = sp_box_int(v >= s->n ? v - s->n + 1 : 0);
-    else r = sp_box_int(v / s->n + (v % s->n != 0));
-  } else if (z.tag == SP_TAG_BIGINT) {
-    sp_RbVal zero = sp_box_int(0), bn = sp_box_int(s->n);
-    if (sp_poly_truthy(fx_send(z, "<=", 1, &zero))) {
-      r = zero;
-    } else if (s->cons) {
-      if (sp_poly_truthy(fx_send(z, ">=", 1, &bn))) {
-        sp_RbVal diff = fx_send(z, "-", 1, &bn);
-        SP_GC_ROOT_RBVAL(diff);
-        sp_RbVal one = sp_box_int(1);
-        r = fx_send(diff, "+", 1, &one);
-      } else {
-        r = zero;
-      }
-    } else {
-      sp_RbVal one = sp_box_int(1);
-      sp_RbVal q = fx_send(z, "-", 1, &one);
-      SP_GC_ROOT_RBVAL(q);
-      q = fx_send(q, "/", 1, &bn);
-      SP_GC_ROOT_RBVAL(q);
-      r = fx_send(q, "+", 1, &one);
-    }
-  } else if (z.tag == SP_TAG_FLT && isinf(z.v.f) && z.v.f > 0) {
-    r = z;
-  }
-  sp_proc_ret_set(r);
+  sp_proc_ret_set(fx_regroup_size_calc(z, s->n, s->cons));
   return 0;
 }
 
@@ -504,6 +555,10 @@ static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBl
   d->meth = meth;
   d->kw = kw;
   d->size = NULL;
+  d->self = sp_box_nil();
+  d->pat = sp_box_nil();
+  d->is_waiter = 0;
+  d->slice_kind = 0;
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int i = 1; i < argc; i++) sp_PolyArray_push(a, argv[i]);
@@ -512,25 +567,17 @@ static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBl
   sp_gc_wb(d);
   d->args = a;
   d->size = sz;
-  const char *label = meth;
-  SP_GC_ROOT_STR(label);
-  if (argc > 1) {
-    const char *in = "";
-    SP_GC_ROOT_STR(in);
-    for (sp_int i = 0; i < a->len; i++) {
-      const char *x = sp_poly_inspect(a->data[i]);
-      SP_GC_ROOT_STR(x);
-      if (kw && i == a->len - 1) x = sp_str_from_bytes(x + 1, sp_str_byte_len(x) - 2);   /* the braces off the keywords */
-      in = sp_sprintf("%s%s%s", in, i ? ", " : "", x);
-    }
-    label = sp_sprintf("%s(%s)", meth, in);
-  }
   sp_RbVal size = sp_box_nil();
   SP_GC_ROOT_RBVAL(size);
   if (sz) size = sp_box_proc(sp_proc_new((void *)fx_toenum_size_fn, d, sp_bm_cap_scan));
   sp_Enumerator *e = sp_Enumerator_new_gen(fx_fiber_body, d, size);
   SP_GC_ROOT(e);
-  sp_enum_with_src(e, recv, label);
+  sp_enum_with_src(e, recv, meth);
+  if (a->len > 0) {
+    if (kw) sp_enum_set_insp(e, recv, d->meth, -a->len, sp_box_poly_array(a));
+    else if (a->len == 1) sp_enum_set_insp(e, recv, d->meth, 1, a->data[0]);
+    else sp_enum_set_insp(e, recv, d->meth, a->len, sp_box_poly_array(a));
+  }
   e->yields_pair = SP_PAIR_PACKED;
   return sp_box_obj(e, SP_BUILTIN_ENUMERATOR);
 }
@@ -539,10 +586,156 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv) {
   return fx_to_enum_b(recv, argc, argv, NULL);
 }
 
-/* Enumerator#size of a blockless call: the size of the receiver, or of the Enumerator under a with_index */
+/* One element from recv.each for slice_before, slice_after, slice_when or
+   chunk_while. Packs multiple yielded arguments and builds chunks in C so
+   overridden Array#size, Array#empty? or Array#<< do not affect slicing. */
+static sp_RbVal fx_slice_step(void *ctx, int argc, sp_RbVal *argv) {
+  FxSliceCtx *c = (FxSliceCtx *)ctx;
+  SP_GC_ROOT(c);
+  sp_RbVal v = fx_fiber_pack(argc, argv);
+  SP_GC_ROOT_RBVAL(v);
+  FxFiberData *d = c->d;
+  switch (d->slice_kind) {
+  case FX_SLICE_BEFORE: {
+    sp_RbVal hit = d->proc ? fx_yield(&d->proc->b, 1, &v) : fx_send(d->pat, "===", 1, &v);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (c->cur && sp_poly_truthy(hit)) {
+      sp_RbVal chunk = sp_box_poly_array(c->cur);
+      SP_GC_ROOT_RBVAL(chunk);
+      sp_PolyArray *next = sp_PolyArray_new();
+      SP_GC_ROOT(next);
+      sp_PolyArray_push(next, v);
+      sp_gc_wb(c);
+      c->cur = next;
+      FX_YIELD(sp_Fiber_yield(chunk));
+    } else if (c->cur) {
+      sp_PolyArray_push(c->cur, v);
+    } else {
+      sp_PolyArray *next = sp_PolyArray_new();
+      SP_GC_ROOT(next);
+      sp_PolyArray_push(next, v);
+      sp_gc_wb(c);
+      c->cur = next;
+    }
+    return sp_box_nil();
+  }
+  case FX_SLICE_AFTER: {
+    if (!c->cur) {
+      sp_PolyArray *next = sp_PolyArray_new();
+      sp_gc_wb(c);
+      c->cur = next;
+    }
+    sp_PolyArray_push(c->cur, v);
+    sp_RbVal hit = d->proc ? fx_yield(&d->proc->b, 1, &v) : fx_send(d->pat, "===", 1, &v);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (sp_poly_truthy(hit)) {
+      sp_RbVal chunk = sp_box_poly_array(c->cur);
+      SP_GC_ROOT_RBVAL(chunk);
+      c->cur = NULL;
+      FX_YIELD(sp_Fiber_yield(chunk));
+    }
+    return sp_box_nil();
+  }
+  case FX_SLICE_WHEN:
+  case FX_SLICE_CHUNK_WHILE: {
+    if (!c->cur) {
+      sp_PolyArray *next = sp_PolyArray_new();
+      SP_GC_ROOT(next);
+      sp_PolyArray_push(next, v);
+      sp_gc_wb(c);
+      c->cur = next;
+      c->prev = v;
+      return sp_box_nil();
+    }
+    sp_RbVal pair[2] = { c->prev, v };
+    SP_GC_ROOT_RBVAL(pair[0]);
+    SP_GC_ROOT_RBVAL(pair[1]);
+    sp_RbVal hit = fx_yield(&d->proc->b, 2, pair);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    int cut = d->slice_kind == FX_SLICE_WHEN ? sp_poly_truthy(hit) : !sp_poly_truthy(hit);
+    if (cut) {
+      sp_RbVal chunk = sp_box_poly_array(c->cur);
+      SP_GC_ROOT_RBVAL(chunk);
+      sp_PolyArray *next = sp_PolyArray_new();
+      SP_GC_ROOT(next);
+      sp_PolyArray_push(next, v);
+      sp_gc_wb(c);
+      c->cur = next;
+      c->prev = v;
+      FX_YIELD(sp_Fiber_yield(chunk));
+    } else {
+      sp_PolyArray_push(c->cur, v);
+      sp_gc_wb(c);
+      c->prev = v;
+    }
+    return sp_box_nil();
+  }
+  }
+  return sp_box_nil();
+}
+
+/* Lazy Enumerator for Enumerable#slice_before, slice_after, slice_when and
+   chunk_while. Validates arguments eagerly and walks recv.each on demand. */
+static int fx_slice_enum(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out) {
+  int skind;
+  if (!strcmp(name, "slice_before")) skind = FX_SLICE_BEFORE;
+  else if (!strcmp(name, "slice_after")) skind = FX_SLICE_AFTER;
+  else if (!strcmp(name, "slice_when")) skind = FX_SLICE_WHEN;
+  else if (!strcmp(name, "chunk_while")) skind = FX_SLICE_CHUNK_WHILE;
+  else return 0;
+  if (skind == FX_SLICE_BEFORE) {
+    if (blk) {
+      if (argc != 0) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
+    } else if (argc != 1) {
+      sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    }
+  } else if (skind == FX_SLICE_AFTER) {
+    if (blk) {
+      if (argc != 0) sp_raise_cls("ArgumentError", "both pattern and block are given");
+    } else if (argc != 1) {
+      sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+    }
+  } else {
+    if (argc != 0) sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
+    if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+  }
+  SP_GC_ROOT_RBVAL(recv);
+  sp_RbVal pat = !blk && argc == 1 ? argv[0] : sp_box_nil();
+  SP_GC_ROOT_RBVAL(pat);
+  FxProc *p = blk ? fx_fiber_proc(blk) : NULL;
+  SP_GC_ROOT(p);
+  FxFiberData *d = (FxFiberData *)sp_gc_alloc(sizeof *d, NULL, fx_fiber_data_scan);
+  SP_GC_ROOT(d);
+  d->proc = p;
+  d->args = NULL;
+  d->kind = FX_FIB_SLICE;
+  d->mm_why = L.fs ? fx_fs()->mm_why : FX_MISS_METHOD;
+  d->recv = recv;
+  d->meth = NULL;
+  d->kw = 0;
+  d->size = NULL;
+  d->self = sp_box_nil();
+  d->pat = pat;
+  d->is_waiter = 0;
+  d->slice_kind = (unsigned char)skind;
+  *out = sp_box_obj(sp_Enumerator_new_gen(fx_fiber_body, d, sp_box_nil()), SP_BUILTIN_ENUMERATOR);
+  return 1;
+}
+
+/* Enumerator#size of a blockless call: the size of the receiver, adjusted for
+   each_slice, each_cons and cycle */
 static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv) {
   (void)argc; (void)argv;
   const FxFiberData *d = (const FxFiberData *)cap;
+  SP_GC_ROOT(d);
+  int is_cycle = !strcmp(d->meth, "cycle");
+  int cyc_bounded = 0;
+  sp_int cyc_n = 0;
+  if (is_cycle && d->args && d->args->len == 1 && d->args->data[0].tag != SP_TAG_NIL) {
+    cyc_bounded = 1;
+    cyc_n = sp_poly_arg_int_chk(d->args->data[0]);
+  }
   sp_RbVal r = d->recv, n;
   if (fx_is_range(r)) {
     const sp_Range *g = (const sp_Range *)r.v.p;
@@ -554,6 +747,13 @@ static sp_int fx_recv_size_fn(void *cap, sp_int argc, sp_int *argv) {
     }
   } else if (fx_is_hash(r) && !strncmp(d->meth, "transform_", 10)) n = sp_box_int(sp_poly_length(r));
   else n = fx_send(r, "size", 0, NULL);
+  SP_GC_ROOT_RBVAL(n);
+  if (!strcmp(d->meth, "each_slice") || !strcmp(d->meth, "each_cons")) {
+    if (d->args && d->args->len == 1 && d->args->data[0].tag == SP_TAG_INT)
+      n = fx_regroup_size_calc(n, d->args->data[0].v.i, !strcmp(d->meth, "each_cons"));
+  } else if (is_cycle) {
+    n = fx_cycle_size_calc(n, cyc_bounded, cyc_n);
+  }
   sp_proc_ret_set(n);
   return 0;
 }

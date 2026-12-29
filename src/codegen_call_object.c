@@ -443,9 +443,11 @@ static int emit_between_arm(Compiler *c, int id, Buf *b, const char *name, int r
   if ((rt == TY_POLY || (ty_is_hash(rt) && cplan_hash_comparable(c))) && !user_defines_or_reads(c, name)) {
     int ts = hoist_boxed_rooted(c, recv);
     int tlo = hoist_boxed_rooted(c, argv[0]), thi = hoist_boxed_rooted(c, argv[1]);
-    buf_printf(b, "(sp_poly_recv_ck(_t%d, \"%s\"), "
-                  "sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0)",
-               ts, name, ts, tlo, ts, thi);
+    /* (boxed where the call is: the builtin's part of a dispatch beside a program's Object#between?) */
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_printf(b, "%s(sp_poly_recv_ck(_t%d, \"%s\"), "
+                  "sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0)%s",
+               boxed ? "sp_box_bool(" : "", ts, name, ts, tlo, ts, thi, boxed ? ")" : "");
     c->args_in_call = recv;
     return 1;
   }
@@ -866,10 +868,13 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
   int niac; const int *niav = nt_call_args(nt, id, &niac);
   int nbody = nt_ref(nt, nblk, "body");
   int nbn = 0; const int *nbb = nbody >= 0 ? nt_arr(nt, nbody, "body", &nbn) : NULL;
-  /* A class method's own self keeps its ivars; any other non-object has no
-     ivar layout so reads yield nil and writes are refused. */
-  int own_self = nrt == TY_CLASS && nt_kind(nt, recv) == NK_SelfNode &&
+  /* A class method's own self keeps its ivars, and so does main at the top
+     level (`instance_exec { @x }`); any other non-object has no ivar layout
+     so reads yield nil and writes are refused. */
+  int on_main = ie_on_main(c, id);
+  int own_self = (on_main || (nrt == TY_CLASS && nt_kind(nt, recv) == NK_SelfNode)) &&
                  !g_cg.self.ie_nil_ivars && g_cg.self.ie_class_id < 0;
+  int body_cls = on_main ? -1 : -2 - id;   /* (what the ie map says of the body: main's is not rebound) */
   {
     int w = own_self ? -1 : ie_body_ivar_write(nt, nbody);
     if (w < 0 && !own_self) w = ie_body_ivar_write(nt, nt_ref(nt, nblk, "parameters"));
@@ -910,7 +915,7 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
     Buf bb; memset(&bb, 0, sizeof bb);
     char dselfb[32]; snprintf(dselfb, sizeof dselfb, "_t%d", tself);
     CgSelfBind sv_dsb = cg_self_bind(dselfb, is_cls_ie ? NULL : ".", g_cg.self.emitting_class_id);
-    int dsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+    int dsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
     emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
     view_pop(c, dsnap);
     cg_self_unbind(sv_dsb);
@@ -950,7 +955,7 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
     g_cg.yield.block_param_name = g_cg.yield.block_owner_param_name;
     g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
   }
-  int nsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+  int nsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
   if (nbn > 0 && vp_first_jump(nt, nbody, VJ_NEXT) >= 0) {
     int tr = ++g_tmp;
     char trb[24]; snprintf(trb, sizeof trb, "_t%d", tr);
@@ -1164,7 +1169,7 @@ static void emit_ie_obj_body(Compiler *c, int id, const NodeTable *nt, int blk_b
   int last_as_stmt = g_cg.self.ie_discard_value && !scalar_res;
   NodeKind ie_tk = nt_kind(nt, ie_bb[ie_bn - 1]);
   if (ie_tk == NK_NextNode || (ie_tk == NK_BreakNode && !nt_call_has_block_arg(nt, id)) ||
-      (ie_tk == NK_CallNode && elab_body_mixin_guarded(c, ie_bb[ie_bn - 1]))) last_as_stmt = 1;
+      (!scalar_res && ie_tk == NK_CallNode && elab_body_mixin_guarded(c, ie_bb[ie_bn - 1]))) last_as_stmt = 1;
   int upto = last_as_stmt ? ie_bn : ie_bn - 1;
   int saved_discard = g_cg.self.ie_discard_value; g_cg.self.ie_discard_value = 0;
   int ie_bn_wrap = vp_first_jump(nt, blk_body, VJ_BREAK | VJ_NEXT) >= 0;
@@ -1389,7 +1394,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   if (nt_call_has_block_arg(nt, id)) {
     if (emit_ie_proc(c, id, recv, ie_self_cls, blk, ie_direct ? 0 : ie_tramp, b)) return 1;
-    if (ie_direct && recv >= 0 && nt_int(nt, id, "ie_usite", 0) && emit_ie_untraced(c, id, recv, blk, b)) return 1;
+    if (ie_direct && recv >= 0 && nt_pass_flag(nt, id, NT_PF_IE_USITE) && emit_ie_untraced(c, id, recv, blk, b)) return 1;
     if (ie_direct && recv >= 0 && emit_ie_non_proc_block(c, id, recv, blk, b)) return 1;
     int is_exec = (ieop == IEOP_EXEC);
     if (g_cg.yield.block_id < 0 && ie_direct && recv < 0 && (is_exec || argc == 0) &&
@@ -3722,20 +3727,20 @@ static int bivar_plain_name(const char *n) {
    one; anything else is held and checked as #7522's reflection checks it
    (sp_ivar_name_check: NameError for no ivar's name, TypeError for neither
    a Symbol nor a String), then interned. */
-static void emit_bivar_name(Compiler *c, int arg, Buf *b) {
+static void emit_bivar_name(Compiler *c, int arg, int tr, Buf *b) {
   if (nt_kind(c->nt, arg) == NK_SymbolNode && bivar_plain_name(nt_str(c->nt, arg, "value"))) {
     emit_expr(c, arg, b);
     return;
   }
   int tn = ++g_tmp;
   buf_puts(b, "({ "); tn = hold_operand(c, arg, TY_POLY, 1, tn, 1, " ", b);
-  buf_printf(b, "sp_sym_intern(sp_ivar_name_check(_t%d)); })", tn);
+  buf_printf(b, "sp_sym_intern(sp_ivar_name_check(_t%d, _t%d)); })", tn, tr);
 }
 
 /* Both arguments have run. Validate the held name once and publish its
    ID before either the map store or the frozen receiver's exception. */
-static void emit_bivar_set_name(Compiler *c, int id, int arg, int tn, const char *key, Buf *b) {
-  buf_printf(b, "sp_sym %s = sp_sym_intern(sp_ivar_name_check(_t%d)); ", key, tn);
+static void emit_bivar_set_name(Compiler *c, int id, int arg, int tn, int tr, const char *key, Buf *b) {
+  buf_printf(b, "sp_sym %s = sp_sym_intern(sp_ivar_name_check(_t%d, _t%d)); ", key, tn, tr);
   NodeKind k = nt_kind(c->nt, arg);
   if (k == NK_StringNode) emit_ivar_set_id(c, id, b);
   else if (k != NK_SymbolNode) emit_computed_ivar_ids(c, key, b);
@@ -3757,12 +3762,12 @@ static int emit_bivar_table_op(Compiler *c, const BopCtx *x, char op, Buf *b) {
     int val = hold_operand(c, argv[1], TY_POLY, 1, ++g_tmp, 1, " ", b);
     char key[32];
     snprintf(key, sizeof key, "_k%d", tv);
-    emit_bivar_set_name(c, id, argv[0], tn, key, b);
+    emit_bivar_set_name(c, id, argv[0], tn, tv, key, b);
     buf_printf(b, "sp_bivar_set(_t%d, %s, _t%d); ", tv, key, val);
     snprintf(res, sizeof res, "_t%d", val);
   }
   else {
-    buf_printf(b, "sp_sym _k%d = ", tv); emit_bivar_name(c, argv[0], b); buf_puts(b, "; ");
+    buf_printf(b, "sp_sym _k%d = ", tv); emit_bivar_name(c, argv[0], tv, b); buf_puts(b, "; ");
     if (op == 'd') { buf_printf(b, "sp_bivar_defined(_t%d, _k%d); })", tv, tv); return 1; }
     snprintf(res, sizeof res, "sp_bivar_get(_t%d, _k%d)", tv, tv);
   }
@@ -3778,7 +3783,20 @@ static int emit_bivar_table_op(Compiler *c, const BopCtx *x, char op, Buf *b) {
 const char *ivar_raise_tail(Compiler *c, int id) {
   return raise_tail_value_node(c, id);
 }
-void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg) {
+void emit_held_obj_box(Compiler *c, int cid, const char *ptr, Buf *b) {
+  if (comp_ty_value_obj(c, ty_object(cid))) buf_puts(b, "sp_box_nil()");
+  else emit_boxed_text(c, ty_object(cid), ptr, b);
+}
+void emit_ivar_bad_name_call(Compiler *c, int recv, const int *argv, int argc, const char *sym, const char *tail, Buf *b) {
+  char rv[24];
+  int tv = ++g_tmp;
+  buf_puts(b, "({ ");
+  if (recv >= 0) { tv = hold_operand(c, recv, TY_POLY, 1, tv, 1, " ", b); snprintf(rv, sizeof rv, "_t%d", tv); }
+  for (int k = 1; k < argc; k++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, "); "); }
+  emit_ivar_name_error(c, b, sym, argv[0], recv >= 0 ? rv : NULL);
+  buf_printf(b, "; %s; })", tail);
+}
+void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg, const char *recv) {
   size_t n = strlen(sym ? sym : "") + 64;
   char *msg = sp_xmalloc(n);
   snprintf(msg, n, "'%s' is not allowed as an instance variable name", sym ? sym : "");
@@ -3786,9 +3804,11 @@ void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg) {
   NodeKind ak = arg >= 0 ? nt_kind(c->nt, arg) : NK_NONE;
   const char *stage = ak == NK_SymbolNode ? "(sp_exc_stage_name(" : ak == NK_StringNode ? "(sp_exc_stage_name_str(" : NULL;
   buf_puts(b, "sp_raise_cls(\"NameError\", ");
+  if (recv) buf_printf(b, "(sp_exc_stage_recv(%s), ", recv);
   if (stage) { buf_puts(b, stage); emit_str_literal(b, sym ? sym : ""); buf_puts(b, "), "); }
   emit_str_literal(b, msg);
   if (stage) buf_puts(b, ")");
+  if (recv) buf_puts(b, ")");
   buf_puts(b, ")");
   free(msg);
 }
@@ -3826,11 +3846,14 @@ int emit_op_ivar_reflection(Compiler *c, const BopCtx *x, Buf *b) {
   if (tn >= 0 && is_set) {
     char syv[32];
     snprintf(syv, sizeof syv, "_sy%d", tn);
-    emit_bivar_set_name(c, id, argv[0], tn, syv, b);
+    emit_bivar_set_name(c, id, argv[0], tn, tv, syv, b);
   }
-  else if (tn >= 0) buf_printf(b, "sp_ivar_name_check(_t%d); ", tn);
+  else if (tn >= 0) buf_printf(b, "sp_ivar_name_check(_t%d, _t%d); ", tn, tv);
   /* a literal name that is no ivar name is NameError before anything else */
-  if (argc >= 1 && sym && !ivar_name_ok(sym)) { emit_ivar_name_error(c, b, sym, argv[0]); buf_puts(b, "; "); }
+  if (argc >= 1 && sym && !ivar_name_ok(sym)) {
+    char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv);
+    emit_ivar_name_error(c, b, sym, argv[0], rv); buf_puts(b, "; ");
+  }
   if (is_set && sym) emit_ivar_set_id(c, id, b);
   /* the prefix is rooted: the receiver's inspect allocates before the
      message is built, and a collection there freed it */
@@ -3896,8 +3919,7 @@ int emit_call_display_ivar_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     int dcid = ty_object_class(rt);
     /* a name that is no ivar name raises, the receiver evaluated first */
     if (!ivar_name_ok(ivn)) {
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
-      emit_ivar_name_error(c, b, ivn, argv[0]); buf_puts(b, ", (sp_bool)0)");
+      emit_ivar_bad_name_call(c, recv, argv, 1, ivn, "(sp_bool)0", b);
       return 1;
     }
     /* (an object's own: a class-level ivar is the class object's) */
@@ -4143,8 +4165,9 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, Ty
   snprintf(ex, sizeof ex, "_t%d->iv_%s", tr, iv_c(sym + 1));
   buf_printf(b, "({ sp_%s *_t%d = ", c->classes[cid].c_name, tr); ivar_remove_recv(c, recv, held, b); buf_puts(b, "; ");
   emit_frozen_obj_guard(c, cid, obj, b);
-  buf_printf(b, "if (!%s) sp_raise_cls(\"NameError\", \"instance variable %s not defined\"); ",
-             ivar_set_test(c, cid, sym, ex, tb, sizeof tb), sym);
+  buf_printf(b, "if (!%s) sp_ivar_not_defined(sp_sym_intern(\"%s\"), ", ivar_set_test(c, cid, sym, ex, tb, sizeof tb), c_lit_text(sym));
+  emit_held_obj_box(c, cid, obj, b);
+  buf_puts(b, "); ");
   if (nb) {
     char objp[40]; snprintf(objp, sizeof objp, "_t%d->", tr);
     char bt[320], bs[320];
@@ -4348,12 +4371,8 @@ int emit_object_ivar_call(Compiler *c, int id, const char *name, int recv, TyKin
     /* A name that is no ivar name (`"bad"`, `:@1`) raises NameError at
        run time, after the receiver and a set's value are evaluated. */
     if (!ivar_name_ok(sym)) {
-      buf_puts(b, "(");
-      if (recv >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), "); }
-      if (is_set && argc >= 2) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[1], b); buf_puts(b, "), "); }
-      emit_ivar_name_error(c, b, sym, argv[0]);
       /* (a set keeps its value's type: `@1` reads as a slot to the analysis) */
-      buf_printf(b, ", %s)", ivar_raise_tail(c, id));
+      emit_ivar_bad_name_call(c, recv, argv, is_set && argc >= 2 ? 2 : 1, sym, ivar_raise_tail(c, id), b);
       return 1;
     }
     if (is_set && c->classes[cid].is_data) return emit_data_ivar_set(c, id, recv, argv[1], cid, b);

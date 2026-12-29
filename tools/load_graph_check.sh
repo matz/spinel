@@ -130,6 +130,35 @@ for e in test/load_graph/*.rb.load-record; do
   cmp -s "$tmp/record" "$e" || { fail "$t's load record is not its .load-record"; diff "$e" "$tmp/record" | sed -n 1,10p; }
 done
 
+# A loop over a glob that requires each file takes the files beside the
+# program (test/load_graph/glob_requires.rb), and those alone: a glob of the
+# directory the compiler runs in, or of an absolute path, is the run's to
+# read. The files it would name do not parse, so one read is a failure.
+mkdir -p "$tmp/glob/prog" "$tmp/glob/cwd/lib" "$tmp/glob/run"
+printf 'def (\n' > "$tmp/glob/cwd/lib/one.rb"
+cat > "$tmp/glob/prog/main.rb" <<EOF
+Dir["lib/*.rb"].sort.each { |f| require f }
+Dir.glob("./lib/*.rb").each { |f| require f }
+Dir[File.expand_path("lib/*.rb")].each { |f| require f }
+Dir[File.join(Dir.pwd, "lib", "*.rb")].each { |f| require f }
+Dir["$tmp/glob/cwd/lib/*.rb"].each { |f| require f } if ARGV[0]
+Dir[File.expand_path("$tmp/glob/cwd/lib/*.rb", __dir__)].each { |f| puts File.basename(f) }
+puts "main"
+EOF
+printf 'Dir["%s/glob/cwd/lib/*.rb"].each { |f| require f }\n' "$tmp" > "$tmp/glob/prog/abs.rb"
+printf 'Dir[File.expand_path("%s/glob/cwd/lib/*.rb", __dir__)].each { |f| require f }\n' "$tmp" > "$tmp/glob/prog/abs_dir.rb"
+case "$SPINEL" in /*) glob_sp=$SPINEL ;; *) glob_sp=$PWD/$SPINEL ;; esac
+for t in main abs abs_dir; do
+  if (cd "$tmp/glob/cwd" && "$glob_sp" "$tmp/glob/prog/$t.rb" -o "$tmp/glob/$t") >"$tmp/glob/$t.out" 2>&1; then
+    (cd "$tmp/glob/cwd" && "$glob_sp" --dump-load-graph "$tmp/glob/prog/$t.rb") 2>/dev/null | grep -q "glob/cwd" &&
+      fail "a glob outside the program's tree was read when it compiled ($t)"
+  else
+    fail "a glob outside the program's tree did not compile ($t)"; sed -n 1,5p "$tmp/glob/$t.out"
+  fi
+done
+[ "$(cd "$tmp/glob/run" && "$tmp/glob/main" 2>&1)" = "one.rb
+main" ] || fail "a glob outside the program's tree is not read as the program runs"
+
 # A raise in a required file leaves its load with the frames it was raised
 # with: a --debug build's report of it names the raising method first, not
 # the load the exception passes through.
@@ -668,6 +697,23 @@ RUBY
 refused autoload "unresolved autoload owner"
 # a value that may be a module (CRuby registers on it) stays refused
 printf 'module Holder; end\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
+refused autoload "unresolved autoload registration"
+# a send of a string code-eval inside class_eval text or a class body
+# marks the load record open; a block send stays readable
+for form in \
+  'class Box; class_eval %q{send(:class_eval, "def self.autoload(*); nil; end") if false}; end' \
+  'class Box; class_eval %q{public_send(:module_eval, "def self.autoload(*); nil; end") if false}; end' \
+  'class Box; send(:class_eval, "def self.autoload(*); nil; end") if false; end'; do
+  printf 'module Holder; end\n%s\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' "$form" > "$tmp/autoload/main.rb"
+  refused autoload "calling 'autoload' on a class is not supported in this form"
+done
+printf 'module Holder; end\nclass Box; class_eval %%q{__send__(:eval, "def self.autoload(*); nil; end") if false}; end\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
+refused autoload "eval of a runtime string"
+printf 'module Holder; end\nclass Box; class_eval %%q{send(:instance_eval, "def autoload(*); nil; end") if false}; end\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
+refused autoload "instance_eval of a String"
+printf 'module Holder; end\nclass Box; class_eval %%q{send(:send, :class_eval, "def self.autoload(*); nil; end") if false}; end\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
+refused autoload "unsupported call"
+printf 'module Holder; end\nclass Box; class_eval %%q{send(:class_eval) { def ok = 1 }}; end\nM = [Holder].first\nM.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
 refused autoload "unresolved autoload registration"
 printf 'module Holder; end\n[Holder].first.autoload(:X, File.join(__dir__, "lib"))\np Holder::X\n' > "$tmp/autoload/main.rb"
 refused autoload "unresolved autoload owner"

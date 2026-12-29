@@ -23,12 +23,13 @@
 # (ucall-unrecorded) are reported, and join the failing set when they are.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+. "$ROOT/tools/lib_test.sh"
 cd "$ROOT" || exit 2
 FROM=""
 if [ "${1-}" = "--from-results" ]; then FROM=${2-}; shift 2 || exit 2; fi
 SP=$ROOT/bin/spinel
 [ -x "$SP" ] || { echo "plan-check: build bin/spinel first" >&2; exit 2; }
-JOBS=${PLAN_CHECK_JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+JOBS=${PLAN_CHECK_JOBS:-$(sp_nproc)}
 OUT=$(mktemp "${TMPDIR:-/tmp}/spinel-plan-check.XXXXXX") || exit 2
 PARTS=$(mktemp -d "${TMPDIR:-/tmp}/spinel-plan-check-parts.XXXXXX") || { rm -f "$OUT"; exit 2; }
 trap 'rm -rf "$PARTS"; rm -f "$OUT"' EXIT
@@ -41,13 +42,7 @@ if [ -n "$FROM" ]; then find "$FROM" -name "*.plan" -type f -exec cat {} + > "$P
 # Share one Bash startup across a few programs, keeping at most JOBS
 # compilers active. A worker failure must not leave a partial report.
 set -o pipefail
-{
-  # Keep the corpus in Bash: passing every name to ls can exceed ARG_MAX.
-  shopt -s nullglob
-  files=(test/*.rb benchmark/*.rb packages/*/test/*.rb test/reject/*.rb test/collect/*.rb)
-  if [ -f build/optcarrot-single.rb ]; then files+=(build/optcarrot-single.rb); fi
-  if [ "${#files[@]}" -gt 0 ]; then printf '%s\n' "${files[@]}"; fi
-} |
+{ tools/corpus.sh && tools/corpus.sh test/reject test/collect; } |
   if [ -s "$PARTS/_results" ]; then awk -F": " 'NR == FNR { done[$1] = 1; next } !($0 in done)' "$PARTS/_results" -; else cat; fi |
   LC_ALL=C tr '\n' '\0' | xargs -0 -P "$JOBS" -n 8 bash -c '
     sp=$1 parts=$2

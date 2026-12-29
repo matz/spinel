@@ -376,21 +376,46 @@ static sp_RbVal fx_spawn_fd(sp_RbVal opts, sp_PolyArray *slots, int slot, int *o
   sp_RbVal v = sp_process_redirect_value(opts, slot, &found, &prior);
   if (!found) return sp_box_int(-1);
   if (prior >= 0) return fx_spawn_slot(opts, slots, prior, owned, done);
+  sp_process_fd_value_check(v, owned);
   if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_BOOL && !v.v.i)) return sp_box_int(-1);
-  if (v.tag == SP_TAG_INT) return v;
+  if (v.tag == SP_TAG_INT) {
+    if (v.v.i == -1) return sp_box_int(-1);
+    if (v.v.i < -1 || v.v.i >= 0x7fffffff) sp_process_spawn_fail(owned, "Errno::EBADF", "Bad file descriptor");
+    if (v.v.i <= 2) return sp_box_int(sp_process_dup_std((int)v.v.i, slot, owned));
+    if (fcntl((int)v.v.i, F_GETFD) < 0) sp_process_spawn_fail(owned, "Errno::EBADF", "Bad file descriptor");
+    return v;
+  }
   /* :close: the child closes the descriptor, as the runtime takes -2 in the
      slot (SP_SPAWN_FD_CLOSE, lib/sp_process.c); a descriptor past 2 takes
      :close in fx_past_std */
   if (v.tag == SP_TAG_SYM && v.v.i == (sp_int)sp_sym_intern("close")) return sp_box_int(-2);
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) return sp_box_int(sp_File_fileno((sp_File *)v.v.p));
-  if (fx_is_string(v) && v.v.p)
+  if (v.tag == SP_TAG_SYM && (v.v.i == (sp_int)sp_sym_intern("in") ||
+                              v.v.i == (sp_int)sp_sym_intern("out") ||
+                              v.v.i == (sp_int)sp_sym_intern("err"))) {
+    int sfd = v.v.i == (sp_int)sp_sym_intern("in") ? 0 : v.v.i == (sp_int)sp_sym_intern("out") ? 1 : 2;
+    return sp_box_int(sp_process_dup_std(sfd, slot, owned));
+  }
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) {
+    int fd = sp_process_io_fileno(v.v.p, owned);
+    return sp_box_int(fd >= 0 && fd <= 2 ? sp_process_dup_std(fd, slot, owned) : fd);
+  }
+  if (fx_is_string(v) && v.v.p) {
+    const sp_String *s = (const sp_String *)v.v.p;
+    if (memchr(s->data, '\0', (size_t)s->len))
+      sp_process_spawn_fail(owned, "ArgumentError", "path name contains null byte");
     return sp_box_int(sp_process_open_redirect(sp_String_cstr((sp_String *)v.v.p), slot, owned));
+  }
+  if (sp_rbval_is_array(v) && sp_poly_length(v) >= 1 && sp_rbval_is_string(sp_poly_arr_get(v, 0)))
+    return sp_box_int(sp_process_open_redirect_array(v, slot, owned));
   if (fx_child_fd(v, &cfd)) {
     /* [:child, fd]: the descriptor of the child after its own redirections,
        so the source of the option that redirects it, in whichever order
        the options name them (fx_child_check saw that one does) */
     if (cfd < 0) sp_process_spawn_fail(owned, "ArgumentError", "bad redirect value");
-    if (cfd > 2) fx_gap(sp_sprintf("a redirection to descriptor %d of the child", cfd));
+    if (cfd > 2) {
+      for (int i = 0; i < 3; i++) if (owned[i] >= 0) { close(owned[i]); owned[i] = -1; }
+      fx_gap(sp_sprintf("a redirection to descriptor %d of the child", cfd));
+    }
     return fx_spawn_slot(opts, slots, cfd, owned, done);
   }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY)
@@ -449,13 +474,55 @@ static sp_RbVal fx_spawn_opts_keys(sp_RbVal opts) {
   return hv;
 }
 
+static void fx_spawn_dup_floor_note(sp_int fd) {
+  if (fd <= 2 || fd >= 0x7fffffff) return;
+  if (fd >= sp_process_dup_floor) sp_process_dup_floor = (int)fd + 1;
+  for (int i = 0; i < sp_process_nnamed; i++)
+    if (sp_process_named[i] == (int)fd) return;
+  if (sp_process_nnamed < 64) sp_process_named[sp_process_nnamed++] = (int)fd;
+}
+
+static void fx_spawn_dup_floor_init(sp_RbVal opts, sp_RbVal past) {
+  sp_process_dup_floor = 3;
+  sp_process_nnamed = 0;
+  if (opts.tag != SP_TAG_NIL) {
+    for (sp_int j = 0, n = sp_poly_length(opts); j < n; j++) {
+      sp_RbVal key, value;
+      sp_poly_hash_pair(opts, j, &key, &value);
+      if (value.tag != SP_TAG_INT && value.tag != SP_TAG_BIGINT) continue;
+      int is_redir = sp_rbval_is_array(key) || key.tag == SP_TAG_INT ||
+                     (key.tag == SP_TAG_OBJ && key.cls_id == SP_BUILTIN_IO) ||
+                     (key.tag == SP_TAG_SYM && (key.v.i == (sp_int)sp_sym_intern("in") ||
+                                                key.v.i == (sp_int)sp_sym_intern("out") ||
+                                                key.v.i == (sp_int)sp_sym_intern("err")));
+      if (!is_redir) continue;
+      sp_process_fd_value_check(value, NULL);
+      if (value.v.i == -1) continue;
+      if (value.v.i < -1 || value.v.i >= 0x7fffffff) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+      if (value.v.i > 2) {
+        if (fcntl((int)value.v.i, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+        fx_spawn_dup_floor_note(value.v.i);
+      }
+    }
+  }
+  if (past.tag == SP_TAG_OBJ && past.cls_id == SP_BUILTIN_POLY_ARRAY && past.v.p) {
+    sp_PolyArray *x = (sp_PolyArray *)past.v.p;
+    for (sp_int i = 0; i + 5 < x->len; i += 6) {
+      fx_spawn_dup_floor_note(x->data[i].v.i);
+      if (x->data[i + 1].v.i == 0) fx_spawn_dup_floor_note(x->data[i + 2].v.i);
+    }
+  }
+}
+
 /* The options array of sp_process_spawn: [in, out, err, pgroup,
    rlimit_cpu, rlimit_as, chdir, owned, env, unsetenv_others]. opts is the options Hash or
    nil, env the environment Hash or nil. */
-static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env) {
+static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env, sp_RbVal past) {
   SP_GC_ROOT_RBVAL(opts);
   SP_GC_ROOT_RBVAL(env);
+  SP_GC_ROOT_RBVAL(past);
   if (opts.tag != SP_TAG_NIL) opts = fx_spawn_opts_keys(opts);
+  fx_spawn_dup_floor_init(opts, past);
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   int owned[3] = { -1, -1, -1 };
@@ -480,6 +547,7 @@ static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env) {
   sp_PolyArray_push(a, sp_box_int((owned[0] >= 0) | ((owned[1] >= 0) << 1) | ((owned[2] >= 0) << 2)));
   sp_PolyArray_push(a, env);
   sp_PolyArray_push(a, opts.tag != SP_TAG_NIL ? fx_opt_get(opts, "unsetenv_others") : sp_box_nil());
+  if (past.tag != SP_TAG_NIL) sp_PolyArray_push(a, past);
   return a;
 }
 
@@ -539,11 +607,11 @@ static sp_int fx_spawn(int argc, sp_RbVal *argv) {
   sp_PolyArray *args = sp_PolyArray_new();
   SP_GC_ROOT(args);
   for (int i = 1; i < argc; i++) sp_PolyArray_push(args, sp_system_arg_box(argv[i]));
-  sp_PolyArray *o = fx_spawn_opts(opts, env);
+  sp_RbVal past = (fds && opts.tag != SP_TAG_NIL) ? fx_past_std(opts) : sp_box_nil();
+  SP_GC_ROOT_RBVAL(past);
+  sp_PolyArray *o = fx_spawn_opts(opts, env, past);
   SP_GC_ROOT(o);
   sp_int pid;
-  /* the descriptors past 2: slot 10, which the child of the runtime makes */
-  if (fds) fx_past_std_slot(o, opts);
   FX_UNLOCKED(pid = sp_process_spawn(cmd, sp_box_poly_array(args), sp_box_poly_array(o)));
   return pid;
 }
@@ -825,11 +893,13 @@ static const char *fx_exec_file(sp_RbVal v, int *fl, int *perm) {
     if (len > 2) pm = sp_poly_arr_get(v, 2);
   }
   const char *p = sp_poly_arg_str_chk(path);
+  if (strlen(p) != sp_str_byte_len(p)) sp_raise_cls("ArgumentError", "path name contains null byte");
   *fl = O_RDONLY;
   if (mode.tag == SP_TAG_INT) *fl = (int)mode.v.i;
   else if (mode.tag == SP_TAG_FLT) *fl = (int)mode.v.f; /* a number is the flags, as CRuby's NUM2INT reads it */
   else if (mode.tag != SP_TAG_NIL) {
     const char *m = sp_poly_arg_str_chk(mode);
+    if (strlen(m) != sp_str_byte_len(m)) sp_raise_cls("ArgumentError", "string contains null byte");
     *fl = sp_io_mode_open_flags(m);
     if (*fl < 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", m));
   }
@@ -884,17 +954,6 @@ static sp_RbVal fx_past_std(sp_RbVal opts) {
   }
   return a ? sp_box_poly_array(a) : sp_box_nil();
 }
-
-/* Puts the redirections past 2 of opts in slot 10 of the options array o
-   of fx_spawn_opts, which has slots 0 to 9. */
-static void fx_past_std_slot(sp_PolyArray *o, sp_RbVal opts) {
-  if (opts.tag == SP_TAG_NIL) return;
-  sp_RbVal x = fx_past_std(opts);
-  SP_GC_ROOT_RBVAL(x);
-  if (x.tag == SP_TAG_NIL) return;
-  sp_PolyArray_push(o, x);
-}
-
 
 /* The keys of an exec's options Hash: the ones of spawn that the runtime
    reads (in, out, err, their groups, pgroup, rlimit_cpu, rlimit_as, chdir,
@@ -979,9 +1038,10 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     sp_PolyArray *args = sp_PolyArray_new();
     SP_GC_ROOT(args);
     for (int i = 1; i < argc; i++) sp_PolyArray_push(args, argv[i]);
-    sp_PolyArray *o = fx_spawn_opts(opts, env);
+    sp_RbVal past = opts.tag != SP_TAG_NIL ? fx_past_std(opts) : sp_box_nil();
+    SP_GC_ROOT_RBVAL(past);
+    sp_PolyArray *o = fx_spawn_opts(opts, env, past);
     SP_GC_ROOT(o);
-    fx_past_std_slot(o, opts);
     /* a pipe of the runtime is O_NONBLOCK; the program that replaces this
        one expects blocking stdio, which the child of spawn gets the same
        way (sp_process.c of spinel). An exec that fails raises, and the
@@ -1103,9 +1163,28 @@ static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
     *out = sp_box_nil();
     return 1;
   }
-  if (FX_IS("stat") && argc == 0) { *out = fx_box_poly_hash(sp_box_obj(sp_gc_stat(), SP_BUILTIN_STR_INT_HASH)); return 1; }
+  /* GC.stat, GC.stat(nil) and GC.stat(hash): a Hash of the statistics with
+     Spinel's String keys, written into hash when one is given. GC.stat(foo: 1)
+     writes them into a new Hash of the keywords. */
+  if (FX_IS("stat") && argc > 1) fx_arity_error(argc, 0, 1, 0);
+  if (FX_IS("stat") && (argc == 0 || argv[0].tag == SP_TAG_NIL || fx_is_hash(argv[0]))) {
+    int kw = argc == 1 && argv[0].tag != SP_TAG_NIL && argv[0].v.p == L.kwhash;
+    sp_PolyPolyHash *h = argc == 0 || argv[0].tag == SP_TAG_NIL ? sp_PolyPolyHash_new()
+                         : kw ? fx_hash_dup(sp_poly_as_poly_poly_hash(argv[0])) : fx_hash_mut(argv[0], "stat");
+    SP_GC_ROOT(h);
+    sp_StrIntHash *s = sp_gc_stat();
+    SP_GC_ROOT(s);
+    sp_RbVal k = sp_box_nil();
+    SP_GC_ROOT_RBVAL(k);
+    for (sp_int i = 0; i < SP_HLEN(s); i++) {
+      k = sp_box_str_new(s->order[i]);
+      sp_PolyPolyHash_set(h, k, sp_box_int(sp_StrIntHash_get(s, s->order[i])));
+    }
+    *out = argc == 1 && !kw && argv[0].tag != SP_TAG_NIL ? argv[0] : fx_hash_box(h);
+    return 1;
+  }
   /* GC.stat(key): the one statistic, ArgumentError for a key not kept */
-  if (FX_IS("stat") && argc == 1 && !(fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash)) {
+  if (FX_IS("stat") && argc == 1) {
     *out = sp_box_int(sp_gc_stat_key(argv[0]));
     return 1;
   }

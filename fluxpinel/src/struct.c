@@ -509,7 +509,7 @@ static int fx_record_enum(const char *name) {
                                        "each_with_object", "inject", "reduce", "include?", "member?", "zip",
                                        "first", "take", "drop", "group_by", "partition", "tally", "find_index",
                                        "entries", "each_slice", "each_cons", "take_while", "drop_while", "uniq",
-                                       "minmax", "to_set", "chunk_while", "slice_when", NULL };
+                                       "minmax", "to_set", NULL };
   for (int i = 0; names[i]; i++)
     if (!strcmp(names[i], name)) return 1;
   return 0;

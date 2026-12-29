@@ -47,14 +47,10 @@ static int fx_kwargs_only(sp_RbVal kw, const char *const *keys) {
 /* An open IO: a File::Stat is an IO handle too, and has no path that CRuby takes */
 static int fx_is_stream(sp_RbVal v) { return fx_is_io(v) && !sp_poly_io_is_stat(v); }
 
-/* Unwrap an open IO or an object with to_io returning one; nil otherwise. */
+/* Unwrap an open IO or convert via to_io; returns nil when to_io is absent
+   or returns nil, and raises TypeError for a non-nil non-IO result. */
 static sp_RbVal fx_as_stream(sp_RbVal v) {
-  if (fx_is_stream(v)) return v;
-  if (fx_is_fx_object(v) && fx_find_method(fx_lookup_class(v), sp_sym_intern("to_io"))) {
-    sp_RbVal io = fx_send(v, "to_io", 0, NULL);
-    if (fx_is_stream(io)) return io;
-  }
-  return sp_box_nil();
+  return fx_try_convert_by(v, "to_io", "IO", fx_is_stream);
 }
 
 /* The path that v names, for a method of File, Dir or IO: a String, or an object with to_path, and an open File or
@@ -1534,27 +1530,12 @@ static int fx_io_popen(int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *o
 }
 
 /* foreach of File, IO, Dir or a subclass, and each_child of Dir, with no block: an Enumerator that opens the file or
-   the directory when it is walked. A single path argument inspects lazily (sp_enum_set_insp), as CRuby does. */
+   the directory when it is walked, inspecting its arguments lazily in fx_to_enum_b. */
 static int fx_file_foreach_enum(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   const FxClass *b = k->cls_id < 0 ? k : fx_builtin_base(k);
   if (argc < 1 || !b || (strcmp(b->name, "Dir") && (name[0] == 'e' || (strcmp(b->name, "File") && strcmp(b->name, "IO"))))) return 0;
   sp_RbVal recv = fx_class_box(k);
   SP_GC_ROOT_RBVAL(recv);
-  int n = argc;
-  if (n > 1 && fx_is_kwargs(argv[n - 1]) && sp_poly_length(argv[n - 1]) == 0) n--;
-  if (n == 1 && !fx_is_kwargs(argv[0])) {
-    sp_RbVal arg0 = argv[0];
-    SP_GC_ROOT_RBVAL(arg0);
-    sp_RbVal meth = sp_box_sym(sp_sym_intern(name));
-    sp_RbVal e = fx_to_enum(recv, 1, &meth);
-    SP_GC_ROOT_RBVAL(e);
-    sp_Enumerator *en = (sp_Enumerator *)e.v.p;
-    FxFiberData *d = (FxFiberData *)en->gen_cap;
-    sp_PolyArray_push(d->args, arg0);
-    sp_enum_set_insp(en, recv, d->meth, 1, arg0);
-    *out = e;
-    return 1;
-  }
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(name)));

@@ -1894,7 +1894,9 @@ module REXML
           uri = prefix.nil? ? nil : @namespaces[prefix]
           key = (uri.nil? ? "N" : "S#{uri}") + "\u0000" + local_part
           existing_prefix = expanded_names[key]
-          unless existing_prefix.nil?
+          # An attribute without a prefix is in no namespace, so one whose
+          # prefix is declared later in the same tag does not clash with it.
+          unless existing_prefix.nil? || existing_prefix.empty?
             raise error("Namespace conflict in adding attribute \"#{local_part}\": Prefix \"#{existing_prefix}\" = \"#{uri}\" and prefix \"#{prefix}\" = \"#{uri}\"")
           end
           expanded_names[key] = prefix.nil? ? "" : prefix

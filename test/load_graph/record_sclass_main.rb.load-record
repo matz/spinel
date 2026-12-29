@@ -32,16 +32,16 @@ entity Bird: owner main leaf Bird
 const Loud: write#1
 Loud#speak: def#2 runs=#13 end=yes
 const Plain: write#3
-Plain#speak: def#4 runs=#13 end=yes
+Plain#speak: def#4 runs=#18 end=yes
 const Dog: write#5
 Dog.speak: def#6 runs=#13 end=yes
 const Cat: write#7
 Cat.speak: def#8 runs=#13 end=yes
 const Bird: write#11
-Bird.speak: def#12 runs=#13 end=yes
+Bird.speak: def#12 runs=#18 end=yes
 post: after #19
 extent def speak line 9: from=#13 sure=never count=many kept=no
-extent def speak line 13: from=#13 sure=never count=many kept=no
+extent def speak line 13: from=#18 sure=never count=many kept=no
 extent def speak line 17: from=#13 sure=never count=many kept=no
 extent def speak line 21: from=#13 sure=never count=many kept=no
-extent def speak line 28: from=#13 sure=never count=many kept=no
+extent def speak line 28: from=#18 sure=never count=many kept=no

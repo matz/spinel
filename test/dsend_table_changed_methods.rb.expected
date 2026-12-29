@@ -1,0 +1,227 @@
+:part_1
+[:base, :above]
+[:base, :mine]
+[:base, :shut]
+[:base, :gone]
+NoMethodError
+NoMethodError
+:part_1
+[:base, :above]
+[:base, :mine]
+[:base, :shut]
+[:base, :gone]
+NoMethodError
+NoMethodError
+:part_1
+[:base, :above]
+[:base, :mine]
+[:base, :shut]
+[:base, :gone]
+NoMethodError
+NoMethodError
+:part_1
+[:base, :above]
+[:base, :mine]
+[:base, :shut]
+[:base, :gone]
+NoMethodError
+NoMethodError
+:other
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:other
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:class_above
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:class_above
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+-- a module's method again
+:part_2
+[:base, :above]
+[:base, :mine]
+[:base, :shut]
+[:base, :gone]
+NoMethodError
+NoMethodError
+:part_2
+[:base, :above]
+[:base, :mine]
+[:base, :shut]
+[:base, :gone]
+NoMethodError
+NoMethodError
+:part_2
+[:base, :above]
+[:base, :mine]
+[:base, :shut]
+[:base, :gone]
+NoMethodError
+NoMethodError
+:part_2
+[:base, :above]
+[:base, :mine]
+[:base, :shut]
+[:base, :gone]
+NoMethodError
+NoMethodError
+:other
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:other
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:class_above
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:class_above
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+-- one below, one again, one private, one gone, one renamed, one read
+:part_2
+[:base, :above]
+:mine_2
+NoMethodError
+NoMethodError
+[:base, :one]
+5
+:part_2
+[:base, :above]
+:mine_2
+[:base, :shut]
+NoMethodError
+[:base, :one]
+5
+:part_2
+[:low, [:base, :above]]
+:mine_2
+NoMethodError
+NoMethodError
+[:base, :one]
+5
+:part_2
+[:low, [:base, :above]]
+:mine_2
+[:base, :shut]
+NoMethodError
+[:base, :one]
+5
+:other
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:other
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:class_above
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:class_above
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+-- a class method again
+:part_2
+[:base, :above]
+:mine_2
+NoMethodError
+NoMethodError
+[:base, :one]
+5
+:part_2
+[:base, :above]
+:mine_2
+[:base, :shut]
+NoMethodError
+[:base, :one]
+5
+:part_2
+[:low, [:base, :above]]
+:mine_2
+NoMethodError
+NoMethodError
+[:base, :one]
+5
+:part_2
+[:low, [:base, :above]]
+:mine_2
+[:base, :shut]
+NoMethodError
+[:base, :one]
+5
+:other
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:other
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:class_above_2
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:class_above_2
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError

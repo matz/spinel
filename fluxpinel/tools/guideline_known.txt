@@ -2,16 +2,16 @@
 # the check and its target, then a tab and a reason, or no reason.
 #
 # A line with a reason keeps its finding: the reason tells why the rule
-# of the guideline allows it. A line with no reason is work to do, or an
-# item that the guideline lists under "Not decided". Remove the line
-# when the finding is gone. tools/guideline_audit.rb fails on a finding
-# that is not here, and on a line that has no finding.
+# of the guideline allows it. A line with no reason is work to do. Remove
+# the line when the finding is gone. tools/guideline_audit.rb fails on a
+# finding that is not here, and on a line that has no finding.
 #
 # lib NAME: lib/NAME.rb is in place of a file of a package of spinel
 # (docs/guidelines/libraries.md, rule 4).
 lib English
 lib delegate
 lib erb
+lib erb/compiler
 lib erb/escape
 lib forwardable	the file of the package is almost empty (the first exception of rule 4)
 lib io/nonblock

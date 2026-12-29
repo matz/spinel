@@ -523,7 +523,7 @@ def index_select(gdoc, cons)
   sel_r = ""
   i = 0
   while i < n
-    t = "release." + i.to_s
+    t = gdoc.array_table("release", i)
     v = gdoc.get(t, "version")
     r = gdoc.get(t, "ref")
     if v != "" && r != "" && satisfies_each(v, cons)
@@ -542,7 +542,7 @@ def release_ref(gdoc, ver)
   n = gdoc.array_len("release")
   i = 0
   while i < n
-    t = "release." + i.to_s
+    t = gdoc.array_table("release", i)
     v = gdoc.get(t, "version")
     return gdoc.get(t, "ref") if v != "" && vcmp(v, ver) == 0
     i += 1
@@ -633,7 +633,7 @@ def native_excludes(dir)
   out = ""
   i = 0
   while i < toml.array_len("build")
-    wd = toml.get("build." + i.to_s, "workdir")
+    wd = toml.get(toml.array_table("build", i), "workdir")
     if wd != ""
       out += "\n" unless out == ""
       out += File.expand_path(wd, dir)
@@ -1145,7 +1145,7 @@ def native_build_libs_for(name, dir, version, consumer_feats, output_dirs = nil)
   keysrc = "cc=" + File.basename(native_cc) + "\nfeatures=" + enabled
   i = 0
   while i < n
-    t = "build." + i.to_s
+    t = toml.array_table("build", i)
     wd = toml.get(t, "workdir")
     spin_die("[[build]] entry #{i} of #{name}: workdir is required") if wd == ""
     wdir = File.join(dir, wd)
@@ -1171,7 +1171,7 @@ def native_build_libs_for(name, dir, version, consumer_feats, output_dirs = nil)
 
   i = 0
   while i < n
-    t = "build." + i.to_s
+    t = toml.array_table("build", i)
     gates = toml.get_array(t, "features")
     skip = false
     gates.split("\n").each { |g| skip = true unless enabled.split("\n").include?(g) }
@@ -1261,7 +1261,7 @@ def native_build_libs_for(name, dir, version, consumer_feats, output_dirs = nil)
   gated_off = ""
   i = 0
   while i < n
-    t = "build." + i.to_s
+    t = toml.array_table("build", i)
     gates = toml.get_array(t, "features")
     skip = false
     gates.split("\n").each { |g| skip = true unless enabled.split("\n").include?(g) }
@@ -1357,17 +1357,23 @@ def exact_copies(root, name)
   end
 end
 
+# Folders under vendor/packages matching <name>-* whose spin.toml sets package
+# name to `name`, or whose manifest name is empty and .spin-sha is absent
+def extra_copies(root, name)
+  Dir.glob(File.join(root, "vendor/packages") + "/" + name + "-*").select do |h|
+    next false unless File.directory?(h)
+    said = manifest_name(h)
+    said == name || (said == "" && !File.exist?(File.join(h, ".spin-sha")))
+  end
+end
+
 # ... and those that say they are `name`: the folders spin named whose
 # spin.toml agrees or names none, else the folders that name this package and
 # those made by hand (no stamp and no name)
 def named_copies(root, name)
   agreed = exact_copies(root, name).select { |h| said = manifest_name(h); said == "" || said == name }
   return agreed unless agreed.empty?
-  Dir.glob(File.join(root, "vendor/packages") + "/" + name + "-*").select do |h|
-    next false unless File.directory?(h)
-    said = manifest_name(h)
-    said == name || (said == "" && !File.exist?(File.join(h, ".spin-sha")))
-  end
+  extra_copies(root, name)
 end
 
 # A folder spin named for a package that calls itself otherwise is the last choice
@@ -1763,6 +1769,15 @@ class DepResolver
         hit = h if sha == "" || !File.exist?(st) || File.read(st).strip == sha
       end
     end
+    if hit == "" && sha != ""
+      extra_copies(@root, dep).each do |h|
+        st = File.join(h, ".spin-sha")
+        if File.exist?(st) && File.read(st).strip == sha
+          hit = h
+          break
+        end
+      end
+    end
     hit
   end
 
@@ -1937,7 +1952,7 @@ class DepResolver
     latest_detail = ""
     pi = 0
     while pi < gdoc.array_len("probe")
-      t2 = "probe." + pi.to_s
+      t2 = gdoc.array_table("probe", pi)
       if gdoc.get(t2, "version") == ver
         r2 = gdoc.get(t2, "result")
         latest = r2
@@ -1957,22 +1972,19 @@ end
 
 # --- manifest ----------------------------------------------------------------
 
-# True for "build.<i>", the table of a [[build]] entry
-def build_entry_table?(table)
-  table.start_with?("build.") && table[6..-1].to_i.to_s == table[6..-1]
-end
-
 # The keys spin and its tools (tools/cext-build.rb, tools/gen_package_facts.rb)
 # read in a spin.toml table, newline-packed: "*" for [dependencies], whose
 # keys are package names, and "" for a table read for none
-def manifest_keys_read(table)
+def manifest_keys_read(toml, table)
+  ab = toml.array_base(table)
+  return "workdir\ncommand\nartifacts\nfeatures\nexclude\npatches" if ab == "build"
+  return "" if ab != ""
   return "*" if table == "dependencies"
   return "name\nversion\nsources\nexclude\nallocator\nboot\nrides" if table == "package"
   return "default" if table == "features"
   return "libs\npkg_config" if table == "native"
   return "module\nentries" if table == "ext"
   return "init\nsources\ncflags\nlibs\ninit_imports\nrequire" if table.start_with?("cext.")
-  return "workdir\ncommand\nartifacts\nfeatures\nexclude\npatches" if build_entry_table?(table)
   ""
 end
 
@@ -1980,10 +1992,11 @@ end
 # these tables, such as `[build] spinel-flags`
 def warn_unread_manifest_keys(toml)
   toml.table_names.each do |table|
-    known = manifest_keys_read(table)
+    known = manifest_keys_read(toml, table)
     next if known == "*"
     names = known.split("\n")
-    shown = build_entry_table?(table) ? "[[build]] " : (table == "" ? "" : "[#{table}] ")
+    ab = toml.array_base(table)
+    shown = ab != "" ? "[[#{ab}]] " : (table == "" ? "" : "[#{table}] ")
     toml.table_keys(table).each do |key|
       $stderr.puts "spin: spin.toml: #{shown}#{key} is ignored (spin reads no such setting)" unless names.include?(key)
     end
@@ -2047,7 +2060,13 @@ class Project
   def restore_vendored(root)
     vg = File.join(root, "vendor/packages")
     return unless File.directory?(vg)
-    Dir.children(vg).each do |e|
+    begin
+      entries = Dir.children(vg)
+    rescue SystemCallError => err
+      $stderr.puts "spin: warning: cannot read " + vg + ": " + err.message
+      return
+    end
+    entries.each do |e|
       next unless e.start_with?(".") && e.end_with?(".old")
       dst = File.join(vg, e[1..-5].to_s)
       next if File.exist?(dst)
@@ -2069,11 +2088,10 @@ class Project
     return f[1] if f[3] == "path" && !Dir.children(f[1]).empty?
     if f[3] == "path"
       copy = emptied_copy(root, f[0])
-      return copy if copy != ""
+      return copy != "" ? copy : f[1]
     end
     vd = File.join(root, "vendor/packages", f[0] + "-" + f[2])
     return f[1] unless File.directory?(vd)
-    return vd if f[3] == "path"
     said = manifest_name(vd)
     return f[1] unless said == "" || said == f[0] || said == manifest_name(f[1])
     us = f[4].split("\x01")
@@ -2279,7 +2297,8 @@ class Project
       own = sigs.reject do |p|
         emitted = spinel_emitted_rbs?(p)
         if emitted
-          $stderr.puts "spin: " + p[@root.length + 1..-1].to_s + " is spinel's --emit-rbs output and does NOT seed the build."
+          rel = p.start_with?(@root + "/") ? p[@root.length + 1..-1].to_s : p
+          $stderr.puts "spin: " + rel + " is spinel's --emit-rbs output and does NOT seed the build."
           $stderr.puts "spin:   delete its first line to declare its signatures as this package's."
         end
         emitted
@@ -2312,26 +2331,80 @@ class Project
     f
   end
 
+  # Bundler's installed gems describe the CRuby copies. Packages selected
+  # by spin.toml supply their own signatures.
+  def bundled_gem_dirs(root)
+    paths = ["vendor/bundle", ENV["BUNDLE_PATH"].to_s]
+    config = File.join(root, ".bundle/config")
+    if File.file?(config)
+      File.read(config).split("\n").each do |line|
+        next unless line.start_with?("BUNDLE_PATH:")
+        path = line[12..-1].to_s.strip
+        if (path.start_with?('"') && path.end_with?('"')) || (path.start_with?("'") && path.end_with?("'"))
+          path = path[1...-1].to_s
+        end
+        paths.push(path)
+      end
+    end
+    dirs = []
+    paths.each do |path|
+      next if path == ""
+      dir = File.expand_path(path, root)
+      next unless File.directory?(dir)
+      real = File.realpath(dir)
+      dirs.push(real) if real.start_with?(root + "/")
+    end
+    dirs
+  end
+
+  def add_rbs_skip(skip, path, guard)
+    unless guard == path || guard.start_with?(path + "/")
+      skip.push(path)
+    end
+    return unless File.exist?(path)
+    begin
+      real = File.realpath(path)
+    rescue SystemCallError
+      return
+    end
+    return if real == path || guard == real || guard.start_with?(real + "/")
+    skip.push(real)
+  end
+
+  def rbs_skipped?(real, skip, vpkgs, vpkgs_allow)
+    skip.each do |s|
+      return true if real == s || real.start_with?(s + "/")
+    end
+    if vpkgs_allow != "" && real.start_with?(vpkgs + "/") && real != vpkgs_allow && !real.start_with?(vpkgs_allow + "/")
+      return true
+    end
+    false
+  end
+
   # Match the extractor's directory walk. A recursive glob skips directory
   # symlinks. Track ancestors along this path so a link back up cannot loop.
   # If we prune part of the tree, pass individual files to the extractor.
-  def collect_rbs(dir, ancestors, files)
+  def collect_rbs(dir, ancestors, files, skip, skip_lex, seen, vpkgs, vpkgs_allow)
     begin
       real = File.realpath(dir)
-      build = File.join(ancestors[0], "build")
-      return false if ancestors.include?(real) || real == build || real.start_with?(build + "/")
+      return false if ancestors.include?(real) || seen.key?(real) || rbs_skipped?(real, skip, vpkgs, vpkgs_allow)
       entries = Dir.children(dir)
     rescue SystemCallError
       # Like the extractor, skip directories we cannot open.
       return false
     end
+    seen[real] = true
     ancestors.push(real)
     whole = true
     entries.sort.each do |name|
       next if name.start_with?(".")
       path = File.join(dir, name)
+      if skip_lex.include?(path) && (File.directory?(path) || File.symlink?(path))
+        whole = false
+        next
+      end
       if File.directory?(path)
-        whole = false unless collect_rbs(path, ancestors, files)
+        whole = false unless collect_rbs(path, ancestors, files, skip, skip_lex, seen, vpkgs, vpkgs_allow)
       elsif name.end_with?(".rbs") && File.file?(path)
         files.push(path)
       end
@@ -2340,20 +2413,91 @@ class Project
     whole
   end
 
-  # Only the project's own build/ is disposable. Signatures under test/
-  # and in vendored packages still participate in builds and freshness checks.
+  # Walk the project tree outside build/, vendor/packages/, and Bundler's
+  # installed gems, then each selected dependency tree in @dep_paths so a
+  # live path dependency uses its own signatures and excludes a stale
+  # vendored copy.
   def each_rbs_tree
     root = File.realpath(@root)
+    bundled_dirs = bundled_gem_dirs(root)
+    vpkgs_path = File.join(root, "vendor/packages")
+    vpkgs = vpkgs_path
+    if File.exist?(vpkgs_path)
+      begin
+        vpkgs = File.realpath(vpkgs_path)
+      rescue SystemCallError
+      end
+    end
+    dep_dirs = []
+    dep_reals = []
+    selected_roots = [root]
+    @dep_paths.each do |d|
+      begin
+        real = File.realpath(d)
+      rescue SystemCallError
+        next
+      end
+      dep_dirs.push(d)
+      dep_reals.push(real)
+      selected_roots.push(real) unless selected_roots.include?(real)
+    end
+    seen = { root => true }
+    root_skip = []
+    add_rbs_skip(root_skip, File.join(root, "build"), root)
+    add_rbs_skip(root_skip, vpkgs_path, root)
+    bundled_dirs.each { |bd| add_rbs_skip(root_skip, bd, root) }
+    root_ancestors = [root]
+    selected_roots.each do |r|
+      next if r == root
+      if root.start_with?(r + "/")
+        root_ancestors.push(r)
+      else
+        root_skip.push(r)
+      end
+    end
+    root_skip_lex = [File.join(@root, "build"), File.join(File.join(@root, "vendor"), "packages")]
     Dir.children(@root).sort.each do |name|
       next if name == "build" || name.start_with?(".")
       path = File.join(@root, name)
       if File.directory?(path)
         sigs = []
-        whole = collect_rbs(path, [root], sigs)
+        whole = collect_rbs(path, root_ancestors, sigs, root_skip, root_skip_lex, seen, vpkgs, "")
         yield path, sigs, whole unless sigs.empty?
-      elsif name.end_with?(".rbs")
+      elsif name.end_with?(".rbs") && File.file?(path)
         yield path, [path], true
       end
+    end
+    i = 0
+    while i < dep_dirs.length
+      d = dep_dirs[i]
+      real = dep_reals[i]
+      i += 1
+      next if seen.key?(real)
+      in_vpkgs = real.start_with?(vpkgs + "/")
+      dep_skip = []
+      add_rbs_skip(dep_skip, File.join(real, "build"), real)
+      add_rbs_skip(dep_skip, File.join(real, "vendor/packages"), real)
+      add_rbs_skip(dep_skip, File.join(root, "build"), real)
+      add_rbs_skip(dep_skip, vpkgs_path, real) unless in_vpkgs
+      bundled_dirs.each { |bd| add_rbs_skip(dep_skip, bd, real) }
+      dep_ancestors = []
+      dep_ancestors.push(root) unless root == real
+      dep_ancestors.push(vpkgs) unless vpkgs == real
+      bundled_dirs.each do |bd|
+        dep_ancestors.push(bd) if real.start_with?(bd + "/") && !dep_ancestors.include?(bd)
+      end
+      selected_roots.each do |r|
+        next if r == real
+        if real.start_with?(r + "/")
+          dep_ancestors.push(r) unless dep_ancestors.include?(r)
+        else
+          dep_skip.push(r)
+        end
+      end
+      dep_skip_lex = [File.join(d, "build"), File.join(File.join(d, "vendor"), "packages")]
+      sigs = []
+      whole = collect_rbs(d, dep_ancestors, sigs, dep_skip, dep_skip_lex, seen, vpkgs, in_vpkgs ? real : "")
+      yield d, sigs, whole unless sigs.empty?
     end
   end
 
@@ -3181,6 +3325,10 @@ def cmd_test(prj, files, regen, extra)
   # its own test file and the files it require_relative's: an edit to one
   # test no longer rebuilds every other.
   need = inputs_mtime(prj, tests: false)
+  prj.seed_sigs.each do |p|
+    m = File.mtime(p).to_i
+    need = m if m > need
+  end
   cm = File.exist?(spinel_bin) ? File.mtime(spinel_bin).to_i : 0
   need = cm if cm > need
   td = File.join(prj.root, "test")
@@ -3478,7 +3626,7 @@ def cmd_search(term)
     best = ""
     i = 0
     while i < gdoc.array_len("release")
-      v = gdoc.get("release." + i.to_s, "version")
+      v = gdoc.get(gdoc.array_table("release", i), "version")
       best = v if best == "" || vcmp(v, best) > 0
       i += 1
     end
@@ -3609,7 +3757,7 @@ def cmd_publish(root, repo_override, ref_override, direct)
       # constraint, while a string compare lets both into the index. The
       # duplicate then also splits the native object cache, whose directory
       # name is the version as written.
-      ev = gdoc.get("release." + i.to_s, "version")
+      ev = gdoc.get(gdoc.array_table("release", i), "version")
       spin_die("publish: " + name + " " + version + " is already in the index" +
                (ev == version ? "" : " (as \"" + ev + "\", which is the same version)")) if vcmp(ev, version) == 0
       i += 1
@@ -3714,7 +3862,7 @@ end
 def copy_source(from, to, vg)
   src = File.realpath(from)
   out = File.realpath(vg)
-  return system("cp -a " + sh_word(from) + " " + sh_word(to)) unless out.start_with?(src + "/")
+  return system("cp -a " + sh_word(src) + " " + sh_word(to)) unless out.start_with?(src + "/")
   way = out[(src.length + 1)..-1].to_s.split("/")
   made = []
   way.each_with_index do |step, i|

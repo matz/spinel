@@ -60,59 +60,27 @@ def read_tree(mode, rev)
 end
 
 # C source with its comments blanked (newlines kept), string literals left alone
+COMMENT_OR_LIT = %r{"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|/\*.*|//[^\n]*}m
 def strip_comments(text)
-  out = +""
-  i = 0
-  while i < text.size
-    c = text[i]
-    if c == '"' || c == "'"
-      j = i + 1
-      j += (text[j] == "\\" ? 2 : 1) while j < text.size && text[j] != c
-      out << text[i..j]
-      i = j + 1
-    elsif text[i, 2] == "/*"
-      j = text.index("*/", i + 2) || text.size
-      out << text[i...j + 2].gsub(/[^\n]/, " ")
-      i = j + 2
-    elsif text[i, 2] == "//"
-      j = text.index("\n", i) || text.size
-      i = j
-    else
-      out << c
-      i += 1
-    end
-  end
-  out
+  text.gsub(COMMENT_OR_LIT) { |t| t.start_with?("/") ? t.gsub(/[^\n]/, " ") : t }
 end
 
 # the string literals of a source, adjacent ones joined: [text, first line]
+ADJ_STR_OR_CHAR = %r{("(?:\\.|[^"\\])*"(?:\s*"(?:\\.|[^"\\])*")*)|'(?:\\.|[^'\\])*'}m
+STR_PART = %r{"((?:\\.|[^"\\])*)"}m
 def literals(text)
   res = []
-  i = 0
   line = 1
-  cur = nil
-  gap_ok = false
-  while i < text.size
-    c = text[i]
-    if c == '"'
-      j = i + 1
-      j += (text[j] == "\\" ? 2 : 1) while j < text.size && text[j] != '"'
-      body = text[i + 1...j]
-      if cur && gap_ok then cur[0] << body else res << (cur = [+body, line]) end
-      line += text[i..j].count("\n")
-      i = j + 1
-      gap_ok = true
-    elsif c == "'"
-      j = i + 1
-      j += (text[j] == "\\" ? 2 : 1) while j < text.size && text[j] != "'"
-      i = j + 1
-      cur = nil
-      gap_ok = false
-    else
-      if c == "\n" then line += 1 end
-      gap_ok = false unless c =~ /\s/
-      i += 1
-    end
+  prev_off = 0
+  text.scan(ADJ_STR_OR_CHAR) do
+    next unless $1
+    m = Regexp.last_match
+    pos = m.begin(0)
+    line += text.byteslice(prev_off, pos - prev_off).count("\n")
+    prev_off = pos
+    joined = +""
+    $1.scan(STR_PART) { joined << $1 }
+    res << [joined, line]
   end
   res
 end
@@ -140,8 +108,10 @@ site_lines = Hash.new { |h, k| h[k] = [] }
 files.each do |file, src|
   next unless src
   text = strip_comments(src.dup.force_encoding("BINARY"))
-  funcs = function_at(text.split("\n", -1))
+  funcs = nil
   literals(text).each do |lit, line|
+    next unless lit.include?("Array_") || lit.include?("Hash_")
+    funcs ||= function_at(text.split("\n", -1))
     fn = funcs[line - 1] || "(file)"
     next if file == "src/codegen_util.c" && fn == "emit_elem_entry"
     lit.scan(NAME) do

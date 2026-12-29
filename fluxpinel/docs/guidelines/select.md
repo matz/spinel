@@ -73,12 +73,17 @@ see of each other.
     interpreter. Add a program to `test/xpin/select` and its checks to
     `test/xpin.rb`. `make test-xpin` runs them. Where the two parts
     differ by design, the check compares with the difference that
-    `design.md` describes. Section 3.3.22 of `design.md`, "A new rule",
+    `design.md` describes. "The steps for a new rewrite rule" below
     gives the steps with `make select-agree`.
 11. **A rewrite rule that asks the user for a way to write code adds a
     section to [app_guide.md](../app_guide.md).** The section tells how
     the user writes the code, so that the rewrite rule does not leave
     the place.
+12. **A node that spinel does not refuse and that gives different
+    results in the two parts is a defect.** Make the two results the
+    same, or make the command print the line and the reason. Do not
+    accept a different result that the command does not print. Section
+    3.3.22 of `design.md` names the known nodes of this kind.
 
 ## Reasons
 
@@ -90,6 +95,22 @@ see of each other.
 - A user learns from the output of the command which lines the
   interpreter runs. A user cannot find a difference that the output
   does not name.
+
+## The steps for a new rewrite rule
+
+1. Run `make select-agree` (`design.md`, section 4.1). The file
+   `build/select-agree/reasons.tsv` counts the programs for each reason
+   that ends the choice. Choose a kind of place from it.
+2. Write the rewrite rule. `takes?` reads the refusal. `target` gives
+   the kind and the name of its node. `rewrite` gives the new text of
+   the node, or the reason to leave the node. Use `EvalWith.edit` for a
+   node that the interpreter runs with the locals of its place.
+3. Run `xpin compile --select --dry-run --rewritten DIR FILE` on a
+   program with such a place. Read the new text in `DIR`.
+4. Add the tests of rule 10, and the texts of rules 5, 9 and 11.
+5. Run `make select-agree` again. The diff of `tools/select_agree.txt`
+   shows the programs that the rewrite rule adds. A name that leaves the
+   list is a program that the rewrite rule breaks.
 
 ## What a change must not do
 
@@ -104,13 +125,11 @@ see of each other.
 
 ## Not decided
 
-- A check of the select part for a node that spinel does not refuse and
-  that gives different results in the two parts. Section 3.3.22 of
-  `design.md` names one such node as an open problem.
+- A general check that finds each node of rule 12. A check for one
+  known node is not this item.
 - The mechanism that gives only the method or the file around a left
   place to the interpreter, as an alternative to no choice. `concept.md`
   gives the direction.
-- A request to spinel for the column in the line of a refusal.
 
 A contributor does not decide these items in a pull request. Open an
 issue and ask.

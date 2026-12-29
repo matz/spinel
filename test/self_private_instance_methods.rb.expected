@@ -1,0 +1,16 @@
+priv: Array [:hidden, :puts]
+priv_all: Array [:hidden, :puts]
+priv_own: Array [:hidden]
+prot: Array [:shared]
+prot_all: Array [:shared]
+prot_own: Array [:shared]
+inner: Array [:hidden, :puts]
+priv: Array [:hidden, :b_hidden, :puts]
+priv_all: Array [:hidden, :b_hidden, :puts]
+priv_own: Array [:b_hidden]
+prot: Array [:shared, :b_shared]
+prot_all: Array [:shared, :b_shared]
+prot_own: Array [:b_shared]
+inner: Array [:hidden, :b_hidden, :puts]
+1
+2

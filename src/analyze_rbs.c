@@ -629,6 +629,30 @@ static TyKind class_rbs_orig_ivar_type(const Compiler *c, int cid, const char *n
   if (decl_cid) *decl_cid = -1;
   return TY_UNKNOWN;
 }
+/* The declared ivar type for --strict-rbs checks: when seed_slot_type boxed a
+   builtin-subclass container or String slot, returns the parsed declaration
+   and sets *boxed_out to 1. */
+static TyKind class_rbs_strict_ivar_type(const Compiler *c, int cid, const char *name,
+                                         int cls, int *decl_cid, int *boxed_out) {
+  if (boxed_out) *boxed_out = 0;
+  for (int k = cid; k >= 0 && k < c->nclasses; k = c->classes[k].parent) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->n_rbs_orig_ivars; i++) {
+      if (sp_streq(ci->rbs_orig_ivars[i], name) && (cls < 0 || !ci->rbs_orig_ivar_cls[i] == !cls)) {
+        if (decl_cid) *decl_cid = k;
+        TyKind t = ci->rbs_orig_ivar_types[i];
+        TyKind p = ci->rbs_orig_ivar_parsed[i];
+        if (ty_is_untyped(t) && !ty_is_untyped(p)) {
+          if (boxed_out) *boxed_out = 1;
+          return p;
+        }
+        return t;
+      }
+    }
+  }
+  if (decl_cid) *decl_cid = -1;
+  return TY_UNKNOWN;
+}
 /* The type an --rbs seed declares for the ivar read node id names, as
    written (a Hash's a Hash, where a subclass value took the slot boxed), in
    the class of the scope the read is in (the class object's variable in a
@@ -694,9 +718,10 @@ static int class_leaf_check(const VpLeaf *leaf, void *ud) {
       (nt_is_const_ref_kind(nt_kind(nt, leaf->node)))) {
     const char *nm = nt_str(nt, leaf->node, "name");
     if (nm && const_node_class_index(k->c, leaf->node) >= 0) {
-      if (!strstr(k->names, nm) && strlen(k->names) + strlen(nm) + 3 < k->cap) {
-        if (*k->names) strcat(k->names, ", ");
-        strcat(k->names, nm);
+      size_t cur = strlen(k->names), nlen = strlen(nm);
+      if (!strstr(k->names, nm) && cur + nlen + 3 < k->cap) {
+        if (cur) { k->names[cur++] = ','; k->names[cur++] = ' '; }
+        memcpy(k->names + cur, nm, nlen + 1);
       }
       return 0;
     }
@@ -1372,10 +1397,13 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
   if (!s) return;
   if (ret_tok && sp_streq(ret_tok, "-void")) s->ret_rbs_void = 1;
   int ret_nilable = 0;
-  TyKind rt = seed_slot_type(c, parse_seed_type(c, ret_tok, &ret_nilable, NULL), s, -2, NULL);
+  TyKind rt0 = parse_seed_type(c, ret_tok, &ret_nilable, NULL);
+  TyKind rt = seed_slot_type(c, rt0, s, -2, NULL);
   if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
   if (rt != TY_UNKNOWN) {
-    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt; s->ret_rbs_type_nilable = ret_nilable != 0;
+    scope_set_ret(s, rt); s->ret_rbs_seeded = 1; s->ret_rbs_type = rt;
+    s->ret_rbs_parsed_type = rt0;
+    s->ret_rbs_type_nilable = ret_nilable != 0;
     /* `String?` is as nilable as `Integer?`: a bare `const char *` slot
        carries nil as NULL, so the seed has to record it or the implicit
        nil arm returns the empty string instead (#4250). */
@@ -1400,7 +1428,8 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
           if (ivn && ivn[0] == '@' && seed_reader_ivar_two_sided(c, s, ivn, rt)) {
             /* (nor is the return pinned: a container read out of an entry both sides type has the form the entry gives it) */
             scope_set_ret(s, TY_UNKNOWN);
-            s->ret_rbs_seeded = 0; s->ret_rbs_type = TY_UNKNOWN; s->ret_rbs_type_nilable = 0; s->ret_rbs_cont_nil = 0;
+            s->ret_rbs_seeded = 0; s->ret_rbs_type = TY_UNKNOWN; s->ret_rbs_parsed_type = TY_UNKNOWN;
+            s->ret_rbs_type_nilable = 0; s->ret_rbs_cont_nil = 0;
           }
           else if (ivn && ivn[0] == '@') {
             /* The return also declares this ivar's representation: check it
@@ -1417,7 +1446,7 @@ static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes
             ivar_set_type(ci, idx, rt);
             class_pin_ivar(ci, ivn);
             if (ret_nilable) class_pin_ivar_nilable(ci, ivn);
-            class_record_rbs_ivar(ci, ivn, rt, rt, s->is_cmethod);
+            class_record_rbs_ivar(ci, ivn, rt, rt0, s->is_cmethod);
             if (!from_rbs) {
               inline_pin_record(c, NULL, s->class_id, ivn, ret_tok, NULL, where, head);
             }
@@ -1789,8 +1818,11 @@ static const char *scope_reader_ivar(const Compiler *c, const Scope *s) {
   return ivn && ivn[0] == '@' ? ivn : NULL;
 }
 
-static const char *mixin_sig_ret(Compiler *c, int def_node);
+static const char *mixin_sig_ret(Compiler *c, const Scope *o);
 static int inline_tok_same(const char *a, const char *b);
+static int scope_is_mixin_copy(const Scope *s) {
+  return s && (s->is_include_copy || s->is_extend_copy || s->is_prepend_copy || s->origin_module_ci);
+}
 /* Does the copy s of a module's reader, with return `ret`, stand beside a
    copy of another module's reader of the same variable name on the class's
    other side (one from `extend`, one from `include`) whose signature has
@@ -1806,10 +1838,10 @@ static int mixin_reader_sides_clash(Compiler *c, const Scope *s, const char *ret
   for (int si = 1; si < c->nscopes; si++) {
     const Scope *o = &c->scopes[si];
     if (o == s || o->class_id != s->class_id || !o->is_cmethod == !s->is_cmethod || o->def_node == s->def_node) continue;
-    if (!o->is_include_copy && !o->is_extend_copy && !o->is_prepend_copy && !o->origin_module_ci) continue;
+    if (!scope_is_mixin_copy(o)) continue;
     const char *oiv = scope_reader_ivar(c, o);
     if (!oiv || !sp_streq(oiv, iv)) continue;
-    const char *oret = mixin_sig_ret(c, o->def_node);
+    const char *oret = mixin_sig_ret(c, o);
     int on = 0;
     TyKind ot = oret ? parse_seed_type(c, oret, &on, NULL) : TY_UNKNOWN;
     if ((ty_is_hash(ot) || ty_is_array(ot)) && !on && !inline_tok_same(ret, oret)) return 1;
@@ -2325,7 +2357,7 @@ static int g_nmixd = 0;
    node, read ahead of the inline pass (seed_file_rets): an inline signature
    is applied before the file is, and a module reader's inline return is
    held against a --rbs return on the class's other side all the same. */
-typedef struct { int def_node; char *ret; } SeedFileRet;
+typedef struct { int si; int def_node; char *ret; } SeedFileRet;
 static SeedFileRet *g_seed_rets = NULL;
 static int g_n_seed_rets = 0, g_seed_rets_read = 0;
 static void seed_file_rets(Compiler *c) {
@@ -2351,6 +2383,7 @@ static void seed_file_rets(Compiler *c) {
     Scope *ms = find_method_scope(c, cur_ci, a1, cm);
     if (!ms || ms->def_node < 0) continue;
     SP_VEC_ENSURE(g_seed_rets, cap, g_n_seed_rets + 1, 8);
+    g_seed_rets[g_n_seed_rets].si = (int)(ms - c->scopes);
     g_seed_rets[g_n_seed_rets].def_node = ms->def_node;
     g_seed_rets[g_n_seed_rets++].ret = sp_xstrdup(a2);
   }
@@ -2362,20 +2395,30 @@ static void seed_file_rets_free(void) {
   free(g_seed_rets);
   g_seed_rets = NULL; g_n_seed_rets = 0; g_seed_rets_read = 0;
 }
-static const char *mixin_sig_ret(Compiler *c, int def_node) {
-  if (def_node < 0) return NULL;
-  /* (an inline signature that is not applied, one with a type no class of
-     the program has, is no signature of the method) */
-  const char *r = nt_str(c->nt, def_node, "rbs_ret");
-  if (r) {
-    Scope *ms = NULL; char bad[128];
-    if (inline_def_applicable(c, c->nt, def_node, &ms, bad, sizeof bad) == INLINE_DEF_APPLIES) return r;
-  }
-  for (int i = 0; i < g_nmixd; i++)
-    if (c->scopes[g_mixd[i].si].def_node == def_node && g_mixd[i].ret) return g_mixd[i].ret;
+/* Return type declared for mixin copy o: a copy-specific signature on o
+   wins over the originating module method's inline or --rbs signature;
+   copy-specific signatures on sibling classes are ignored. */
+static const char *mixin_sig_ret(Compiler *c, const Scope *o) {
+  if (!o || o->def_node < 0) return NULL;
+  int osi = (int)(o - c->scopes);
   seed_file_rets(c);
   for (int i = 0; i < g_n_seed_rets; i++)
-    if (g_seed_rets[i].def_node == def_node) return g_seed_rets[i].ret;
+    if (g_seed_rets[i].si == osi) return g_seed_rets[i].ret;
+  /* (an inline signature that is not applied, one with a type no class of
+     the program has, is no signature of the method) */
+  const char *r = nt_str(c->nt, o->def_node, "rbs_ret");
+  if (r) {
+    Scope *ms = NULL; char bad[128];
+    if (inline_def_applicable(c, c->nt, o->def_node, &ms, bad, sizeof bad) == INLINE_DEF_APPLIES) return r;
+  }
+  for (int i = 0; i < g_nmixd; i++) {
+    const Scope *ms = &c->scopes[g_mixd[i].si];
+    if (!scope_is_mixin_copy(ms) && ms->def_node == o->def_node && g_mixd[i].ret) return g_mixd[i].ret;
+  }
+  for (int i = 0; i < g_n_seed_rets; i++) {
+    const Scope *ms = &c->scopes[g_seed_rets[i].si];
+    if (!scope_is_mixin_copy(ms) && g_seed_rets[i].def_node == o->def_node) return g_seed_rets[i].ret;
+  }
   return NULL;
 }
 
@@ -2986,8 +3029,8 @@ static int strict_rbs_val_fits(Compiler *c, int node, TyKind slot, TyKind val,
     int cv = ty_object_class(val);
     if (cv >= 0 && cv < c->nclasses) {
       if ((ty_is_string(slot)) && comp_ary_is_str(c, cv)) return 1;
-      if (slot == TY_POLY_ARRAY && comp_ary_is_array_proper(c, cv)) return 1;
-      if (slot == TY_POLY_POLY_HASH && comp_ary_is_hash(c, cv)) return 1;
+      if (ty_is_array(slot) && comp_ary_is_array_proper(c, cv)) return 1;
+      if (ty_is_hash(slot) && comp_ary_is_hash(c, cv)) return 1;
       if (slot == TY_TIME && comp_ary_is_time(c, cv)) return 1;
     }
   }
@@ -3150,10 +3193,10 @@ static void strict_rbs_check_ivars(Compiler *c) {
       if (sc && sc->name && !sc->reachable) continue;
       int cid = sc ? sc->class_id : -1;
       if (cid < 0) continue;
-      int decl_cid = -1;
+      int decl_cid = -1, boxed_iv = 0;
       /* (a write in a class method or in the class body is to the class
          object's variable) */
-      TyKind decl = class_rbs_orig_ivar_type(c, cid, nm, sc->name ? sc->is_cmethod : 1, &decl_cid);
+      TyKind decl = class_rbs_strict_ivar_type(c, cid, nm, sc->name ? sc->is_cmethod : 1, &decl_cid, &boxed_iv);
       if (ty_is_untyped(decl)) continue;
       ClassInfo *ci = &c->classes[cid];
       int iv = comp_ivar_index(ci, nm);
@@ -3168,13 +3211,13 @@ static void strict_rbs_check_ivars(Compiler *c) {
       }
       if (strict_rbs_is_empty_container(c, v, decl)) continue;
       TyKind val = infer_type(c, v);
-      int dropped = !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
+      int dropped = !boxed_iv && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
       if (!strict_rbs_val_fits(c, v, decl, val, 0, dropped))
         strict_rbs_report_ivar_write(c, id, cid, decl_cid, nm, decl, val,
                                      &reported, &nreported, &marks, &nmarks);
     }
     else if (nk == NK_CallNode) {
-      if (nt_int(nt, id, "rt_probe", 0)) continue;
+      if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;
       const Scope *in = comp_scope_of(c, id);
       if (in && in->name && !in->reachable) continue;
       const char *nm = nt_str(nt, id, "name");
@@ -3195,12 +3238,12 @@ static void strict_rbs_check_ivars(Compiler *c) {
           if (rc >= 0 && comp_is_sg_writer(&c->classes[rc], base)) { cid = rc; wside = 1; }
         }
         if (cid >= 0) {
-          int decl_cid = -1;
-          TyKind decl = class_rbs_orig_ivar_type(c, cid, ivn, wside, &decl_cid);
+          int decl_cid = -1, boxed_iv = 0;
+          TyKind decl = class_rbs_strict_ivar_type(c, cid, ivn, wside, &decl_cid, &boxed_iv);
           if (!ty_is_untyped(decl) && !strict_rbs_is_empty_container(c, argv[0], decl)) {
             ClassInfo *ci = &c->classes[cid];
             int iv = comp_ivar_index(ci, ivn);
-            int dropped = iv >= 0 && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
+            int dropped = !boxed_iv && iv >= 0 && !strict_rbs_slot_equiv(decl, ci->ivar_types[iv]);
             TyKind val = infer_type(c, argv[0]);
             if (!strict_rbs_val_fits(c, argv[0], decl, val, 0, dropped))
               strict_rbs_report_ivar_write(c, argv[0], cid, decl_cid, ivn, decl, val,
@@ -3216,13 +3259,13 @@ static void strict_rbs_check_ivars(Compiler *c) {
           int kwh = (an == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode) ? argv[0] : -1;
           for (int a = 0; a < cls->nmembers; a++) {
             const char *ivn = cls->ivars[a];
-            int decl_cid = -1;
-            TyKind decl = class_rbs_orig_ivar_type(c, rc, ivn, 0, &decl_cid);
+            int decl_cid = -1, boxed_iv = 0;
+            TyKind decl = class_rbs_strict_ivar_type(c, rc, ivn, 0, &decl_cid, &boxed_iv);
             if (ty_is_untyped(decl)) continue;
             int vnode = kwh >= 0 ? seed_kwarg_value(nt, kwh, ivn + 1) : (a < an ? argv[a] : -1);
             if (vnode < 0 || nt_kind(nt, vnode) == NK_SplatNode ||
                 strict_rbs_is_empty_container(c, vnode, decl)) continue;
-            int dropped = !strict_rbs_slot_equiv(decl, cls->ivar_types[a]);
+            int dropped = !boxed_iv && !strict_rbs_slot_equiv(decl, cls->ivar_types[a]);
             TyKind val = infer_type(c, vnode);
             if (!strict_rbs_val_fits(c, vnode, decl, val, 0, dropped))
               strict_rbs_report_ivar_write(c, vnode, rc, decl_cid, ivn, decl, val,
@@ -3331,15 +3374,16 @@ static void strict_rbs_check_returns(Compiler *c) {
   char _sn1[192], _sn2[192];
   for (int s = 0; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    if (ty_is_untyped(sc->ret_rbs_type) ||
+    int boxed_ret = ty_is_untyped(sc->ret_rbs_type) && !ty_is_untyped(sc->ret_rbs_parsed_type);
+    TyKind decl = boxed_ret ? sc->ret_rbs_parsed_type : sc->ret_rbs_type;
+    if (ty_is_untyped(decl) ||
         sc->body < 0 || !sc->reachable)
       continue;
     if (sc->class_id >= 0 && sc->name) {
       int eff = call_target(c, -1, sc->class_id, sc->name, sc->is_cmethod ? CT_CMETHOD : 0, NULL);
       if (eff >= 0 && eff != s) continue;
     }
-    TyKind decl = sc->ret_rbs_type;
-    int dropped = !strict_rbs_slot_equiv(decl, sc->ret);
+    int dropped = !boxed_ret && !strict_rbs_slot_equiv(decl, sc->ret);
     int sites[64], narrow[64]; unsigned reach[64];
     int nsites = seed_ret_sites(c, s, sites, reach, narrow);
     int reported_scope = 0, nonempty_sites = 0;
@@ -3442,7 +3486,7 @@ static void strict_rbs_check_calls(Compiler *c) {
   char _sn1[192], _sn2[192];
   unsigned char *param_reported = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * 64, 1);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (nt_int(nt, id, "rt_probe", 0)) continue;
+    if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     const Scope *in = comp_scope_of(c, id);
@@ -3468,10 +3512,12 @@ static void strict_rbs_check_calls(Compiler *c) {
         a = seed_kwarg_value(nt, L.kw.kwh, m->pnames[i]);
       if (a < 0 || nt_kind(nt, a) == NK_BlockArgumentNode || nt_kind(nt, a) == NK_SplatNode) continue;
       LocalVar *lv = m->pnames[i] ? scope_local(m, m->pnames[i]) : NULL;
-      if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
-      TyKind decl = lv->rbs_decl_type;
+      if (!lv) continue;
+      int boxed_slot = ty_is_untyped(lv->rbs_decl_type) && !ty_is_untyped(lv->rbs_parsed_type);
+      TyKind decl = boxed_slot ? lv->rbs_parsed_type : lv->rbs_decl_type;
+      if (ty_is_untyped(decl)) continue;
       if (strict_rbs_is_empty_container(c, a, decl)) continue;
-      int dropped = !strict_rbs_slot_equiv(decl, lv->type);
+      int dropped = !boxed_slot && !strict_rbs_slot_equiv(decl, lv->type);
       TyKind val = infer_type(c, a);
       int via_mi = -1, via_pi = -1;
       if (val == TY_POLY && !dropped) {
@@ -3532,9 +3578,11 @@ static void strict_rbs_check_calls(Compiler *c) {
     for (int i = 0; i < m->nparams; i++) {
       if (i == m->rest_idx || i == m->kwrest_idx || !m->pnames[i]) continue;
       LocalVar *lv = scope_local(m, m->pnames[i]);
-      if (!lv || ty_is_untyped(lv->rbs_decl_type)) continue;
-      TyKind decl = lv->rbs_decl_type;
-      int dropped = !strict_rbs_slot_equiv(decl, lv->type);
+      if (!lv) continue;
+      int boxed_slot = ty_is_untyped(lv->rbs_decl_type) && !ty_is_untyped(lv->rbs_parsed_type);
+      TyKind decl = boxed_slot ? lv->rbs_parsed_type : lv->rbs_decl_type;
+      if (ty_is_untyped(decl)) continue;
+      int dropped = !boxed_slot && !strict_rbs_slot_equiv(decl, lv->type);
       int dv = m->pdefault ? m->pdefault[i] : -1;
       if (dv >= 0 && !strict_rbs_is_empty_container(c, dv, decl)) {
         TyKind dval = infer_type(c, dv);
@@ -3890,7 +3938,7 @@ void check_seed_contradictions(Compiler *c) {
      mapping in doubt, and a false error breaks a working build. */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     /* a respond_to? probe (`recv.m(recv)`) is analysis-only and never emitted */
-    if (nt_int(nt, id, "rt_probe", 0)) continue;
+    if (nt_pass_flag(nt, id, NT_PF_RT_PROBE)) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
     /* not every call: one in a method codegen drops as dead is never emitted, and its arguments carry only what no caller bound */

@@ -9,6 +9,7 @@
 # keeps the one before it. Forcing one walks the source with a Proc made of the
 # stages' blocks. A value comes with whether it packs the values of one yield
 # (`yield 1, 2`): as in CRuby, map's block gets them apart, a filter's packed.
+# :pair marks the two values a stage makes (with_index), which each packs too.
 class Enumerator
   class Lazy
     include Enumerable
@@ -63,6 +64,80 @@ class Enumerator
         up.__sp_run(proc { |x, m| sink.call(x, m) if fn.call(x) })
       when "reject"
         up.__sp_run(proc { |x, m| sink.call(x, m) unless fn.call(x) })
+      when "filter_map"
+        up.__sp_run(proc { |x, m|
+          v = m ? fn.call(*x) : fn.call(x)
+          sink.call(v, false) if v
+        })
+      when "flat_map", "collect_concat"
+        up.__sp_run(proc { |x, m|
+          v = m ? fn.call(*x) : fn.call(x)
+          if v.is_a?(Lazy)
+            v.__sp_run(proc { |y, k| sink.call(y, k == true) })
+          elsif !v.is_a?(Array) && v.respond_to?(:force) && v.respond_to?(:each)
+            v.each { |*y| sink.call(y.size > 1 ? y : y[0], y.size > 1) }
+          else
+            list = __sp_ary(v)
+            list ? list.each { |y| sink.call(y, false) } : sink.call(v, false)
+          end
+        })
+      when "compact"
+        up.__sp_run(proc { |x, m| sink.call(x, m) unless x.nil? })
+      when "uniq"
+        seen = {}
+        up.__sp_run(proc { |x, m|
+          key = fn ? fn.call(x) : x
+          unless seen.key?(key)
+            seen[key] = true
+            sink.call(x, m)
+          end
+        })
+      when "drop"
+        left = @__sp_n
+        up.__sp_run(proc { |x, m|
+          if left > 0
+            left -= 1
+          else
+            sink.call(x, m)
+          end
+        })
+      when "drop_while"
+        on = false
+        up.__sp_run(proc { |x, m|
+          on = true unless on || (m ? fn.call(*x) : fn.call(x))
+          sink.call(x, m) if on
+        })
+      when "take_while"
+        tag = Object.new
+        catch(tag) do
+          up.__sp_run(proc { |x, m|
+            throw tag unless m ? fn.call(*x) : fn.call(x)
+            sink.call(x, m)
+          })
+        end
+      when "zip"
+        with = @__sp_n.map { |a| __sp_zip_source(a) }
+        i = -1
+        up.__sp_run(proc { |x, m|
+          i += 1
+          sink.call([x] + with.map { |a| __sp_zip_at(a, i) }, m && :pair)
+        })
+      when "chunk_while", "slice_when"
+        joins = @__sp_name == "chunk_while"
+        part = []
+        up.__sp_run(proc { |x, m|
+          if part.empty? || (fn.call(part[-1], x) ? true : false) == joins
+            part << x
+          else
+            full = part
+            part = [x]
+            sink.call(full, false)
+          end
+        })
+        sink.call(part, false) unless part.empty?
+      when "each_with_object", "with_object"
+        memo = @__sp_n
+        up.__sp_run(proc { |x, m| sink.call([x, memo], :pair) })
       when "each_slice"
         n = @__sp_n
         part = []
@@ -82,6 +157,18 @@ class Enumerator
           part = part.drop(1) if part.size == n
           part += [x]
           sink.call(part, false) if part.size == n
+        })
+      when "with_index", "each_with_index"
+        i = @__sp_n
+        up.__sp_run(proc { |x, m|
+          at = i
+          i = __sp_count(at) + 1
+          if fn
+            fn.call(x, at)
+            sink.call(x, false)
+          else
+            sink.call([x, at], :pair)
+          end
         })
       when "take"
         left = @__sp_n
@@ -128,11 +215,99 @@ class Enumerator
       __sp_stage("reject", b, nil)
     end
 
+    def filter_map(&b)
+      raise ArgumentError, "tried to call lazy filter_map without a block" unless b
+      __sp_stage("filter_map", b, nil)
+    end
+
+    def flat_map(&b)
+      raise ArgumentError, "tried to call lazy flat_map without a block" unless b
+      __sp_stage("flat_map", b, nil)
+    end
+
+    def collect_concat(&b)
+      raise ArgumentError, "tried to call lazy flat_map without a block" unless b
+      __sp_stage("collect_concat", b, nil)
+    end
+
+    def take_while(&b)
+      raise ArgumentError, "tried to call lazy take_while without a block" unless b
+      __sp_stage("take_while", b, nil)
+    end
+
+    def drop_while(&b)
+      raise ArgumentError, "tried to call lazy drop_while without a block" unless b
+      __sp_stage("drop_while", b, nil)
+    end
+
+    def zip(*with, &b)
+      return super if b
+      of = with.map { |a|
+        v = __sp_ary(a) || a
+        raise TypeError, "wrong argument type #{a.class} (must respond to :each)" unless v.respond_to?(:each)
+        v
+      }
+      __sp_stage("zip", nil, of)
+    end
+
+    def __sp_int_range?(a)
+      a.is_a?(Range) && a.begin.is_a?(Integer) && (a.end.nil? || a.end.is_a?(Integer) || a.end == Float::INFINITY)
+    end
+
+    # (read one value at a time, through an Enumerator: an Enumerator's own place stays)
+    def __sp_zip_source(a)
+      return a if a.is_a?(Array) || __sp_int_range?(a)
+      Enumerator.new { |y| a.each { |*v| y << (v.size > 1 ? v : v[0]) } }
+    end
+
+    def __sp_zip_at(a, i)
+      if a.is_a?(Enumerator)
+        begin
+          return a.next
+        rescue StopIteration
+          return nil
+        end
+      end
+      return a[i] unless a.is_a?(Range)
+      v = a.begin + i
+      a.end.nil? || (a.exclude_end? ? v < a.end : v <= a.end) ? v : nil
+    end
+
+    # The Array that v is taken as by its to_ary, or nil
+    def __sp_ary(v)
+      return v if v.is_a?(Array)
+      return nil unless v.respond_to?(:to_ary, true)
+      a = v.__send__(:to_ary)
+      return a if a.nil? || a.is_a?(Array)
+      raise TypeError, "can't convert #{v.class} to Array (#{v.class}#to_ary gives #{a.class})"
+    end
+
+    def chunk_while(&b)
+      raise ArgumentError, "tried to create Proc object without a block" unless b
+      __sp_stage("chunk_while", b, nil)
+    end
+
+    def slice_when(&b)
+      raise ArgumentError, "tried to create Proc object without a block" unless b
+      __sp_stage("slice_when", b, nil)
+    end
+
+    def compact = __sp_stage("compact", nil, nil)
+    def uniq(&b) = __sp_stage("uniq", b, nil)
+
+    def drop(n)
+      n = __sp_count(n)
+      raise ArgumentError, "attempt to drop negative size" if n < 0
+      __sp_stage("drop", nil, n)
+    end
+
     def __sp_count(n)
       return n if n.is_a?(Integer)
       raise TypeError, "no implicit conversion from nil to integer" if n.nil?
       raise TypeError, "no implicit conversion of #{n == true || n == false ? n : n.class} into Integer" unless n.respond_to?(:to_int)
-      n.to_int
+      i = n.to_int
+      raise TypeError, "can't convert #{n.class} to Integer (#{n.class}#to_int gives #{i.class})" unless i.is_a?(Integer)
+      i
     end
 
     def take(n)
@@ -159,11 +334,26 @@ class Enumerator
       self
     end
 
+    def with_index(offset = 0, &b) = __sp_stage("with_index", b, offset.nil? ? 0 : offset)
+
+    # (with a block it runs at once, and answers what `each` does)
+    def each_with_index(&b)
+      return __sp_stage("each_with_index", nil, 0) unless b
+      i = -1
+      return @__sp_src.each { |*a| b.call(a.size > 1 ? a : a[0], i += 1) } unless @__sp_up
+      __sp_run(proc { |x, m| b.call(x, i += 1) })
+      __sp_walked
+    end
+
     def each(&b)
       return self unless b
       return @__sp_src.each(&b) unless @__sp_up
-      __sp_run(proc { |x, m| m ? b.call(*x) : b.call(x) })
+      __sp_run(proc { |x, m| m == true ? b.call(*x) : b.call(x) })
+      __sp_walked
     end
+
+    # What a walk of every value answers: the object of an each_with_object that is the last stage
+    def __sp_walked = @__sp_name == "each_with_object" || @__sp_name == "with_object" ? @__sp_n : nil
 
     def lazy = self
 
@@ -188,13 +378,16 @@ class Enumerator
         return src.is_a?(Array) || src.is_a?(Hash) || src.is_a?(Range) || src.is_a?(Enumerator) ? src.size : nil
       end
       case @__sp_name
-      when "map", "collect" then up.size
+      when "map", "collect", "with_index", "each_with_index", "zip", "each_with_object", "with_object" then up.size
       when "each_slice"
         s = up.size
         s && (s == Float::INFINITY ? s : (s + @__sp_n - 1) / @__sp_n)
       when "each_cons"
         s = up.size
         s && (s < @__sp_n ? 0 : s - @__sp_n + 1)
+      when "drop"
+        s = up.size
+        s && (s < @__sp_n ? 0 : s - @__sp_n)
       when "take"
         s = up.size
         s && s < @__sp_n ? s : s && @__sp_n
@@ -206,7 +399,13 @@ class Enumerator
 
     def inspect
       return "#<Enumerator::Lazy: #{@__sp_src.inspect}>" unless @__sp_up
-      "#<Enumerator::Lazy: #{@__sp_up.inspect}:#{@__sp_name}#{"(#{@__sp_n})" if @__sp_n}>"
+      args =
+        case @__sp_name
+        when "zip" then @__sp_n.map { |a| a.inspect }.join(", ")
+        when "each_with_object", "with_object" then @__sp_n.inspect
+        else @__sp_n ? @__sp_n.inspect : ""
+        end
+      "#<Enumerator::Lazy: #{@__sp_up.inspect}:#{@__sp_name}#{"(#{args})" unless args.empty?}>"
     end
 
     def __sp_absent(name)
@@ -214,21 +413,25 @@ class Enumerator
     end
 
     # Without a block these answer a Lazy too
+    def each_with_object(memo, &b)
+      return __sp_stage("each_with_object", nil, memo) unless b
+      __sp_run(proc { |x, m| b.call(x, memo) })
+      memo
+    end
+
+    def with_object(memo, &b)
+      return __sp_stage("with_object", nil, memo) unless b
+      __sp_run(proc { |x, m| b.call(x, memo) })
+      memo
+    end
+
     def cycle(*a, &b) = b ? super : __sp_absent("cycle")
     def reverse_each(*a, &b) = b ? super : __sp_absent("reverse_each")
 
     # Enumerable's would answer an Array or walk an endless source
     def chunk(*, &b) = __sp_absent("chunk")
-    def chunk_while(*, &b) = __sp_absent("chunk_while")
-    def collect_concat(*, &b) = __sp_absent("collect_concat")
-    def compact(*, &b) = __sp_absent("compact")
-    def drop(*, &b) = __sp_absent("drop")
-    def drop_while(*, &b) = __sp_absent("drop_while")
     def eager(*, &b) = __sp_absent("eager")
     def each_entry(*, &b) = __sp_absent("each_entry")
-    def each_with_index(*, &b) = __sp_absent("each_with_index")
-    def filter_map(*, &b) = __sp_absent("filter_map")
-    def flat_map(*, &b) = __sp_absent("flat_map")
     def grep(*, &b) = __sp_absent("grep")
     def grep_v(*, &b) = __sp_absent("grep_v")
     def next(*, &b) = __sp_absent("next")
@@ -238,12 +441,6 @@ class Enumerator
     def rewind(*, &b) = __sp_absent("rewind")
     def slice_after(*, &b) = __sp_absent("slice_after")
     def slice_before(*, &b) = __sp_absent("slice_before")
-    def slice_when(*, &b) = __sp_absent("slice_when")
-    def take_while(*, &b) = __sp_absent("take_while")
-    def uniq(*, &b) = __sp_absent("uniq")
-    def with_index(*, &b) = __sp_absent("with_index")
-    def with_object(*, &b) = __sp_absent("with_object")
-    def zip(*, &b) = __sp_absent("zip")
     def +(other) = __sp_absent("+")
   end
 end

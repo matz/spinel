@@ -1,0 +1,21 @@
+[1]
+nil
+"ArgumentError: wrong number of arguments (given 2, expected 0)"
+"sub"
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+[1]
+"sub"
+:plain
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+"NoMethodError: undefined method 'absent' for class Sub"
+[2]
+[2]
+nil
+"ArgumentError: wrong number of arguments (given 0, expected 1)"
+"ArgumentError: wrong number of arguments (given 2, expected 1)"
+[2]
+"sub"
+:plain
+"ArgumentError: wrong number of arguments (given 1, expected 0)"
+[2]
+nil

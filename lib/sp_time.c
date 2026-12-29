@@ -553,9 +553,9 @@ sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
     int64_t guess = sp_time_civil_epoch(y, mo, d, h, mi, s);
     int64_t epoch = guess - sp_time_local_offset((time_t)guess);
     epoch = guess - sp_time_local_offset((time_t)epoch);
-    return (sp_Time){ epoch, 0, 0 };
+    return sp_timev_fix((sp_Time){ epoch, 0, 0 });
   }
-  return (sp_Time){ sp_time_later_twin((int64_t)e), 0, 0 };
+  return sp_timev_fix((sp_Time){ sp_time_later_twin((int64_t)e), 0, 0 });
 }
 
 /* Civil (y, mo, d, h, mi, s) -> UTC epoch seconds. Avoid timegm
@@ -695,9 +695,9 @@ sp_Time sp_timev_new_off(int64_t y, int64_t mo, int64_t d,
 }
 
 /* Time.utc/local(y, mo, d, h, mi, s, usec) -- the 7th positional argument is
-   microseconds of second. */
+   microseconds of second. Setting the subsecond part does not change tv_sec,
+   so a local Time's fixed zone stays intact. */
 sp_Time sp_timev_with_usec(sp_Time t, int64_t usec) {
-  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   if (usec < 0 || usec >= 1000000)
     sp_raise_cls("ArgumentError", "subsecx out of range");
   t.tv_nsec = (int32_t)(usec * 1000);
@@ -706,7 +706,6 @@ sp_Time sp_timev_with_usec(sp_Time t, int64_t usec) {
 }
 /* a Float microsecond argument carries into the nanosecond field (#3092). */
 sp_Time sp_timev_with_usec_f(sp_Time t, double usec) {
-  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
   if (usec < 0 || usec >= 1000000)
     sp_raise_cls("ArgumentError", "subsecx out of range");
   t.tv_nsec = (int32_t)(usec * 1000.0);
@@ -2198,7 +2197,7 @@ sp_Time sp_timev_s_xmlschema(const char *str) {SP_GC_ROOT_STR(str);
   }
   if (tp_skip_ws(q) != end) goto bad;
   if (z) return tp_in_zone(year, mon, day, h, mi, s, nsec, z, zl);
-  return sp_timev_add_nsec(sp_timev_new(year, mon, day, h, mi, s), nsec);
+  return sp_timev_fix(sp_timev_add_nsec(sp_timev_new(year, mon, day, h, mi, s), nsec));
 bad:
   sp_raise_cls("ArgumentError", sp_sprintf("invalid xmlschema format: %s", tp_inspect_arg(str)));
   return (sp_Time){0, 0, 1};
@@ -2268,7 +2267,7 @@ sp_Time sp_timev_s_parse(const char *str) {SP_GC_ROOT_STR(str);
   }
   if (tp_skip_ws(q) != end) goto unsupported;
   if (z) return tp_in_zone(year, mon, day, h, mi, s, nsec, z, zl);
-  return sp_timev_add_nsec(sp_timev_new(year, mon, day, h, mi, s), nsec);
+  return sp_timev_fix(sp_timev_add_nsec(sp_timev_new(year, mon, day, h, mi, s), nsec));
 unsupported:
   sp_raise_cls("NotImplementedError",
                sp_sprintf("Time.parse: spinel reads the ISO 8601 forms (YYYY-MM-DD, "
@@ -2364,7 +2363,10 @@ sp_Time *sp_time_new_dst(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi
   if (!isdst) return t;
   int64_t off = sp_time_local_offset((time_t)t->tv_sec), prev = sp_time_local_offset((time_t)(t->tv_sec - 10800));
   int64_t back = prev - off;
-  if (back > 0 && back <= 10800 && sp_time_local_offset((time_t)(t->tv_sec - back)) == prev) t->tv_sec -= back;
+  if (back > 0 && back <= 10800 && sp_time_local_offset((time_t)(t->tv_sec - back)) == prev) {
+    t->tv_sec -= back;
+    *t = sp_timev_fix(*t);
+  }
   return t;
 }
 /* Time._load: CRuby's time_mload over the 8 bytes. With the top bit clear

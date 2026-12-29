@@ -129,6 +129,7 @@ typedef struct FxLoading {
   char *real;                 /* the file that its require found, NULL until then */
   uint8_t defined;
   uint8_t again;              /* autoload was called again with the path: none for autoload? */
+  uint8_t copied;             /* a dup or clone copied this loading entry */
   FxConst c;
 } FxLoading;
 
@@ -338,6 +339,7 @@ typedef struct FxFrameStack {
   int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
   int mm_why;                     /* the current fiber's last miss (FX_MISS_*) */
   int asking;                     /* a to_path of $LOAD_PATH runs (fx_load_path_as) */
+  const FxClass *const_private_ref; /* scope whose const_missing runs for a private constant */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
@@ -827,7 +829,7 @@ static int fx_child_fd(sp_RbVal v, int *fd);
 static void fx_child_check(sp_RbVal opts);
 static void fx_spawn_opts_check(sp_RbVal opts);
 static int fx_spawn_has_fds(sp_RbVal opts);
-static void fx_past_std_slot(sp_PolyArray *o, sp_RbVal opts);
+static sp_RbVal fx_past_std(sp_RbVal opts);
 static void fx_exec_opts_check(sp_RbVal opts, const char *call);
 static sp_RbVal fx_spawn_slot(sp_RbVal opts, sp_PolyArray *slots, int slot, int *owned, int *done);
 static void fx_mark_note(sp_Exception *e, const pm_node_t *n);
@@ -887,6 +889,8 @@ static int fx_enum_over(sp_RbVal r, const char *name, sp_RbVal *out);   /* iter.
 static void fx_recv_size_attach(sp_Enumerator *e);
 static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
+static int fx_slice_enum(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out);
 static int fx_toenum_size(sp_RbVal r, sp_RbVal *out);
 static void fx_regroup_size_attach(sp_Enumerator *res, sp_Enumerator *src, sp_int n, int cons);
 static int fx_toenum_each(sp_RbVal r, const FxBlock *blk, sp_RbVal *out);
@@ -974,6 +978,7 @@ static int fx_to_c(sp_RbVal r, const char *name, int argc, sp_RbVal *out);
 
 /* encoding.c */
 static int fx_encoding_const(FxClass *enc, sp_sym name, sp_RbVal *out);
+static sp_RbVal fx_unicode_version = { .tag = SP_TAG_NIL };
 static int fx_encoding_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_encoding_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
@@ -1071,6 +1076,7 @@ static int fx_kernel_drops_block(const char *name);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */
+static int fx_time_eq_cmp(sp_RbVal r, sp_RbVal v, FxMethod *m);
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 static int fx_enum_helpers_builtin(void);

@@ -1,0 +1,47 @@
+true
+false
+false
+true
+true
+true
+true
+false
+false
+nil
+false
+:ne
+0
+:both
+:both
+true
+true
+:ine
+:ine
+[false, true, false, true]
+[true, true, false, nil, :ne, 0]
+[false, false, :ne, true, :both]
+[true, false, false]
+[false, true]
+[true, false]
+[true, true]
+[true, true]
+[false, false]
+[nil, nil]
+[false, false]
+[:ne, :ne]
+[0, 0]
+[:both, :both]
+[true, true]
+[:ine, :ine]
+[false, true]
+[false, true]
+false
+[[:eq_sym, :a]]
+:ne
+[[:ne_sym, :a]]
+false
+:ne
+true
+[[:eq_sym, :a], [:ne_sym, :a]]
+false
+[[:eq_sym, :a], [:ne_sym, :a], [:eq_sym, :a]]

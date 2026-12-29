@@ -1,0 +1,83 @@
+lit pct: "%"
+lit two: ArgumentError: value given twice - 1$
+lit mix: ArgumentError: unnumbered(1) mixed with numbered
+lit nl: ArgumentError: malformed format string
+lit 5%: ArgumentError: invalid format character - %
+lit sp: ArgumentError: malformed format string
+lit <: ArgumentError: malformed name - unmatched parenthesis
+lit {: ArgumentError: malformed name - unmatched parenthesis
+lit . nl: ArgumentError: malformed format string
+lit y: ArgumentError: malformed format string - %y
+lit y none: ArgumentError: malformed format string - %y
+lit f: "  1.2|1.50e+00|+2"
+lit after <>: ArgumentError: named<b> after <a>
+nonascii: ArgumentError: malformed format string
+tab: ArgumentError: malformed format string
+0$: ArgumentError: invalid index - 0$
+*N$: ArgumentError: unnumbered(1) mixed with numbered
+*1$.*2$3$: "    0012|"
+neg star: "1    |2    |"
+neg prec: "1.500000|"
+star obj: "      1|"
+star nil: TypeError: no implicit conversion from nil to integer
+star str: TypeError: no implicit conversion of String into Integer
+star float: "    1|"
+many zeros: "00001"
+many flags: "+1      |"
+long name: "3"
+long name missing: KeyError: key{cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc} not found
+name flags: "3    |00003|  3.0|    3|3    |"
+name utf8: "3 3"
+not hash: ArgumentError: one hash required
+nul: "a\u0000b1"
+pct nul: ArgumentError: malformed format string
+binary: #<Encoding:BINARY (ASCII-8BIT)>
+c: "x|  A|é  |"
+p: "nil        \"a\"|"
+u: "-3     4"
+x: "ff 0xff 00000101 -ff ..70"
+many args: "1 2"
+empty name: KeyError: key<> not found
+[] %%: ["incomplete format specifier; use %% (double %) instead", "%5", "%.", "%*", "%1$", "%2$", "%-", "%s", "%<a>", "%{a}", "%<a", "%\n", "%y"]
+[] %5: ["invalid format character - %", "malformed format string - %*[0-9]", "width given twice", "too few arguments", "flag after width", "one hash required", "malformed name - unmatched parenthesis", "malformed format string", "malformed format string - %y"]
+[] %.: ["invalid format character - %", "malformed format string - %*[0-9]", "precision given twice", "malformed format string - %$", "flag after precision", "too few arguments", "one hash required", "malformed name - unmatched parenthesis", "malformed format string", "malformed format string - %y"]
+[] %*: ["too few arguments", "malformed format string - %*[0-9]"]
+[] %1$: ["too few arguments"]
+[] %2$: ["too few arguments"]
+[] %-: ["invalid format character - %", "malformed format string - %*[0-9]", "too few arguments", "malformed format string", "one hash required", "malformed name - unmatched parenthesis", "malformed format string - %y"]
+[] %s: ["too few arguments"]
+[] %<a>: ["one hash required"]
+[] %{a}: ["one hash required"]
+[] %<a: ["malformed name - unmatched parenthesis", "one hash required"]
+[] %\n: ["malformed format string"]
+[] %y: ["malformed format string - %y"]
+[7] %%: ["incomplete format specifier; use %% (double %) instead", "%5", "%.", "%*", "%1$", "%2$", "%-", "%s", "%<a>", "%{a}", "%<a", "%\n", "%y"]
+[7] %5: ["invalid format character - %", "malformed format string - %*[0-9]", "width given twice", "too few arguments", "flag after width", "    7", "one hash required", "malformed name - unmatched parenthesis", "malformed format string", "malformed format string - %y"]
+[7] %.: ["invalid format character - %", "malformed format string - %*[0-9]", "precision given twice", "malformed format string - %$", "flag after precision", "", "one hash required", "malformed name - unmatched parenthesis", "malformed format string", "malformed format string - %y"]
+[7] %*: ["invalid format character - %", "malformed format string - %*[0-9]", "width given twice", "malformed format string", "too few arguments", "flag after width", "named<a> after unnumbered(1)", "named{a} after unnumbered(1)", "malformed name - unmatched parenthesis", "malformed format string - %y"]
+[7] %1$: ["%", "malformed format string - %*[0-9]", "value given twice - 1$", "value given twice - 2$", "malformed format string", "7", "named<a> after numbered", "named{a} after numbered", "malformed name - unmatched parenthesis", "malformed format string - %y"]
+[7] %2$: ["too few arguments"]
+[7] %-: ["invalid format character - %", "malformed format string - %*[0-9]", "malformed format string", "too few arguments", "7", "one hash required", "malformed name - unmatched parenthesis", "malformed format string - %y"]
+[7] %s: ["incomplete format specifier; use %% (double %) instead", "75", "7.", "7*", "71$", "72$", "7-", "7s", "7<a>", "7{a}", "7<a", "7\n", "7y"]
+[7] %<a>: ["one hash required"]
+[7] %{a}: ["one hash required"]
+[7] %<a: ["malformed name - unmatched parenthesis", "one hash required"]
+[7] %\n: ["malformed format string"]
+[7] %y: ["malformed format string - %y"]
+[{a: 9}] %%: ["incomplete format specifier; use %% (double %) instead", "%5", "%.", "%*", "%1$", "%2$", "%-", "%s", "%<a>", "%{a}", "%<a", "%\n", "%y"]
+[{a: 9}] %5: ["invalid format character - %", "malformed format string - %*[0-9]", "width given twice", "too few arguments", "flag after width", "{a: 9}", "malformed format string", "    9", "malformed name - unmatched parenthesis", "malformed format string - %y"]
+[{a: 9}] %.: ["invalid format character - %", "malformed format string - %*[0-9]", "precision given twice", "malformed format string - %$", "flag after precision", "", "malformed format string", "malformed name - unmatched parenthesis", "malformed format string - %y"]
+[{a: 9}] %*: ["no implicit conversion of Hash into Integer", "malformed format string - %*[0-9]", "too few arguments"]
+[{a: 9}] %1$: ["%", "malformed format string - %*[0-9]", "value given twice - 1$", "value given twice - 2$", "malformed format string", "{a: 9}", "named<a> after numbered", "named{a} after numbered", "malformed name - unmatched parenthesis", "malformed format string - %y"]
+[{a: 9}] %2$: ["too few arguments"]
+[{a: 9}] %-: ["invalid format character - %", "malformed format string - %*[0-9]", "malformed format string", "too few arguments", "{a: 9}", "9", "malformed name - unmatched parenthesis", "malformed format string - %y"]
+[{a: 9}] %s: ["incomplete format specifier; use %% (double %) instead", "{a: 9}5", "{a: 9}.", "{a: 9}*", "{a: 9}1$", "{a: 9}2$", "{a: 9}-", "{a: 9}s", "{a: 9}<a>", "{a: 9}{a}", "{a: 9}<a", "{a: 9}\n", "{a: 9}y"]
+[{a: 9}] %<a>: ["%", "malformed format string - %*[0-9]", "value given twice - 1$", "value given twice - 2$", "malformed format string", "9", "named<a> after <a>", "named{a} after <a>", "malformed name - unmatched parenthesis", "malformed format string - %y"]
+[{a: 9}] %{a}: ["incomplete format specifier; use %% (double %) instead", "95", "9.", "9*", "91$", "92$", "9-", "9s", "9<a>", "9{a}", "9<a", "9\n", "9y"]
+[{a: 9}] %<a: ["malformed name - unmatched parenthesis", "key<a<a> not found"]
+[{a: 9}] %\n: ["malformed format string"]
+[{a: 9}] %y: ["malformed format string - %y"]
+nul name: "3"
+nul brace: "3"
+nul missing: KeyError: key<a not found
+nul plain: "9"

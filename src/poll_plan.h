@@ -24,10 +24,10 @@ typedef struct {
   int (*view_depth)(void);
 } PollPlanEnv;
 
-/* Configure per-program runtime/codegen predicates and invalidate cached
-   tables from any prior compilation. */
-void poll_plan_set_env(const PollPlanEnv *env);
-unsigned poll_plan_gen(void);
+/* Configure per-program runtime/codegen predicates and invalidate this
+   compiler's cached poll-plan tables. */
+void poll_plan_set_env(Compiler *c, const PollPlanEnv *env);
+unsigned poll_plan_gen(const Compiler *c);
 
 int poll_is_method_name(Compiler *c, const char *nm);
 int poll_scope_on_cycle(Compiler *c, int si);

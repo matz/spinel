@@ -143,6 +143,7 @@ module OpenSSL
     native_func :bn_integer, [:string, :int], :any, "sp_openssl_bn_integer"
     native_func :bn_string, [:any, :int], :cbinstr, "sp_openssl_bn_string"
     native_func :bn_compare, [:any, :any], :int, "sp_openssl_bn_compare"
+    native_func :bn_num_bits, [:any], :int, "sp_openssl_bn_num_bits"
     native_func :ec_point_mul,    [:string, :string, :string], :cbinstr, "sp_ec_point_mul"
     native_func :ec_point_octets, [:string, :string, :int], :cbinstr, "sp_ec_point_octets"
     native_func :ec_export, [:string, :string, :string, :int, :int, :int], :cbinstr, "sp_ec_export"

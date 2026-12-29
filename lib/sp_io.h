@@ -110,7 +110,8 @@ typedef struct {
                                   descriptor; this carries the ORIGINAL fd (+1,
                                   0 = unset) so #fileno answers it (#4208) */
   unsigned int wown_gen;       /* sp_io_child_fds_gen when this wown pipe write
-                                  end was created (0 when !wown) */
+                                  end or own_buf handle was created (0 for
+                                  inherited, for_fd, or SCM_RIGHTS handles) */
   unsigned int wnb_gen;        /* packed (sp_io_nb_clear_gen << 2) | state,
                                   accessed atomically: low 2 bits are 0 not
                                   asked, 1 O_NONBLOCK, 2 blocking (#4307);
@@ -132,6 +133,10 @@ typedef struct {
                                   (sp_io_stat_handle, sp_cold.c) */
   int popen_pid;               /* IO.popen without a block: the child the
                                   close reaps, setting $? (0 for none) */
+  char *wbuf;                  /* unsent output bytes preserved when a parked
+                                  flush of stdio output timed out or failed */
+  size_t wlen;
+  unsigned char wlock;
 } sp_File;
 
 sp_RbVal sp_File_timeout(sp_File *f);
@@ -598,6 +603,7 @@ sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);
 sp_int sp_sock_const_get(const char *name);
 sp_bool sp_sock_const_defined(const char *n);
+int sp_sock_const_lookup(const char *name, int defined, sp_int *v);
 const char *sp_sock_const_at(size_t i, sp_int *v);
 const char *sp_sock_recv(sp_File *f, sp_int len);
 sp_PolyArray *sp_sock_recvfrom(sp_File *f, sp_int len);
@@ -661,6 +667,8 @@ sp_bool sp_File_close_on_exec_p(sp_File *f);
 void sp_File_set_close_on_exec(sp_File *f, sp_bool on);
 sp_int sp_File_fcntl(sp_File *f, sp_int cmd, sp_int arg);
 void sp_io_set_nonblock(sp_File *f, int on);   /* O_NONBLOCK of the open file, its other flags left as they are */
+size_t sp_io_fcntl_len(sp_int cmd);   /* the same for fcntl(2) */
+int sp_io_fcntl_buf(sp_File *f, sp_int cmd, char *buf);   /* fcntl(2) with buf; -1 with errno for a failed one */
 size_t sp_io_ioctl_len(sp_int req);   /* the bytes ioctl(2) may read or write at the argument of the request */
 int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf);   /* ioctl(2) with buf, or with n where buf is NULL */
 sp_int sp_File_pwrite(sp_File *f, const char *s, sp_int off);
@@ -789,5 +797,10 @@ extern sp_File *(*sp_user_to_io_hook)(sp_RbVal);
    FALSE when the object's class has no write the table can call. NULL
    when the program stores no such object. */
 extern sp_bool (*sp_user_write_hook)(sp_RbVal recv, int argc, sp_RbVal *argv);
+/* Is cls_id a class whose write the program defines below a native one
+   with a write (a StringIO subclass's own): its puts, print and << go
+   through that write (sp_user_write_hook), as CRuby's StringIO's do. NULL
+   when the program has no such class. */
+extern sp_bool (*sp_native_write_through)(sp_int cls_id);
 
 #endif

@@ -4,7 +4,7 @@
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
 files: src/analyze_desugar_masgn.c
-files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c
+files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_nullable.c src/analyze_obj_array.c
 files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_narrow.c
@@ -12,6 +12,9 @@ files: src/analyze_scope.c src/analyze_util.c src/call_plan.c src/compiler.c src
 files: src/analyze_narrow_int.c
 files: src/codegen.c src/codegen_call.c src/codegen_call_array.c src/codegen_call_ctor.c
 files: src/analyze_desugar_respond_to.c
+files: src/analyze_desugar_engine.c
+files: src/analyze_desugar_op_write.c src/analyze_desugar_rescue_eqq.c src/analyze_desugar_md_guard.c
+files: src/analyze_desugar_const.c
 files: src/codegen_call_class.c src/codegen_call_concurrency.c
 files: src/codegen_call_ffi.c
 files: src/codegen_call_exception.c src/codegen_call_hash.c src/codegen_call_io.c
@@ -37,7 +40,7 @@ src/analyze_desugar.c enum_name_alias_check whether the receiver's class has a m
 src/analyze_desugar.c send_any_class_owns which classes answer a send-family name
 src/analyze_ie.c ie_poly_self_classes which classes answer the name
 src/analyze.c mixin_call_guarded which classes answer the name
-src/analyze.c oa_copy_name which classes define dup or clone (a program's own may answer anything)
+src/analyze_obj_array.c oa_copy_name which classes define dup or clone (a program's own may answer anything)
 src/analyze.c mixin_earlier_reaches which modules answer the name
 src/analyze.c refuse_mixin_after_calls which classes and modules answer the name
 src/analyze_cls.c cf_arms which classes answer the name
@@ -46,10 +49,8 @@ src/analyze_cls.c cf_kpred_classes which classes answer the name
 src/analyze_desugar.c dsend_name_is_helper which subclasses answer the name
 src/analyze_desugar.c user_block_method which classes answer the name
 src/analyze_infer.c an_user_ret_disagrees the return of every class's method of the name
-src/analyze_infer.c infer_poly_operand_call comp_name_responders which classes answer the name
 src/analyze_infer.c infer_poly_numeric_conc_fallback comp_name_responders which classes answer the name
 src/analyze_pass.c class_owns_getter which classes define the getter
-src/analyze_pass.c infer_block_params_call_arms comp_name_responders which classes answer the name
 src/analyze_scope.c cm_call_names which classes answer the name
 src/analyze_scope.c poly_recv_defines which classes answer the name
 src/analyze_util.c send_blind_recv_owns comp_name_responders which classes answer the name
@@ -115,7 +116,6 @@ src/compiler.c comp_toplevel_mod_defines a name's presence
 # a method the language calls by a name from a fixed table
 src/analyze.c compute_reachable comp_cmethod_in_chain an --ext-entry name
 src/analyze.c mark_ext_entry comp_cmethod_in_chain an --ext-entry name
-src/analyze.c nn_global_flags_sync the names of raise, exit and the iterators
 src/analyze_cls.c cf_call comp_method_in_chain the conversion protocol's names
 src/analyze_cls.c cf_proto_ret_build the protocol methods' names
 src/analyze_cls.c cf_scal_build Enumerable's iterator names
@@ -141,7 +141,7 @@ src/codegen.c obj_container_conv the conversion protocol's names
 src/codegen.c obj_conv_method the conversion protocol's names
 src/codegen_call_kernel.c emit_kconv_obj_nil the conversion protocol's names
 src/codegen_call_recv.c emit_obj_conv_call the conversion protocol's names
-src/codegen_call_recv.c obj_may_answer whether any value of the class can answer the name
+src/call_plan.c obj_may_answer whether any value of the class can answer the name
 src/call_plan.c cplan_zip_hash_arm_builtin a name's presence (to_ary, method_missing) in the classes a Hash answers through
 src/codegen_stmt.c ops_builtin the operators' names
 src/codegen_util.c exc_has_nonstring_msg_override message / to_s
@@ -239,7 +239,7 @@ src/analyze.c desugar_builtin_method_obj a Symbol argument's method, and its wra
 src/analyze.c desugar_missing_method_obj a Symbol argument's helpers, found by their hidden names
 src/analyze.c desugar_kernel_method_block_arg a Symbol argument's method
 src/analyze.c dyn_method_prints a Symbol argument's method
-src/analyze.c oa_printer_takes_args whether the program defines a method of a printer's name
+src/analyze_obj_array.c oa_printer_takes_args whether the program defines a method of a printer's name
 src/analyze.c dyn_reach_value a String argument's method
 
 # a method, alias, member or mixin being registered, by its own name (an
@@ -319,5 +319,19 @@ src/compiler.c comp_super_site =nm a proc-form clone supers as its owner's proc-
 src/analyze_scope.c alias_register_cond_record_index whether a Struct class defines the alias's name or its target itself, before the record's own [] is aliased
 src/compiler.c comp_bsub_own_classes which builtin subclasses answer the name, for a Method's arms by class
 src/analyze_scope.c register_module_undefs whether the class or a module included later defines the name an included module undefines
-src/analyze_scope.c super_walk_next comp_cmethod_in_class =next the internal name of the copy kept behind a method, which the walk has just read off that class
 src/call_plan.c cplan_capture_guard comp_method_in_chain whether an exception class defines the name at all, for the guard that lists the classes by it, not which method a call runs
+src/analyze.c mm_capture_wrapper comp_method_in_class the compiler-made `__mm <sym>` wrapper on the class from an earlier round, not a Ruby call's target
+src/analyze_nullable.c nn_program_defines whole-program survey asking whether any class or side defines the name at all, so non-nil String methods with no program definition cannot run Ruby code
+src/analyze.c lower_super_call comp_method_in_chain survey of a builtin subclass's descendants for a method of the name, which no single call stands behind
+src/analyze_desugar.c desugar_unused_block_arg comp_method_in_chain whole-program survey asking whether any user class defines the name, so a dropped block is restored on a boxed receiver
+src/analyze_infer.c infer_poly_op_or_cmp comp_name_responders candidate-class survey for boxed comparison and `==` return typing (falls back to call_target when the responder index is absent)
+src/analyze_pass.c infer_bp_resolve_user_target comp_name_responders candidate-class survey for boxed/untyped receiver block-parameter resolution (falls back to call_target when the responder index is absent)
+src/analyze_scope.c module_tree_defines comp_method_in_class registration-time walk checking whether a module or its included modules define a name it removes or undefines
+src/analyze_scope.c body_extend_module_removes_in comp_cmethod_in_class registration-time check whether a class defines its own class method shadowing an extended module's removal or undef
+src/call_plan.c behind_reached_from_outside comp_method_in_class call-plan internal checking whether a class holds an own def shadowing a stand-in behind a later include
+src/call_plan.c guard_behind_closed comp_method_in_class call-plan internal checking whether a visibility guard's copies or entry stand ahead of a closed builtin method
+src/codegen_call_method.c cmethod_step_unmodeled comp_method_in_class checks whether an extended module along a class-method capture's parent chain defines the name with another body
+src/analyze_scope.c object_prepend_guards comp_method_index whether a top-level def of the name stands behind the copy Object's prepend makes, asked as the copy is registered
+src/analyze_util.c send_name_on_a_class comp_name_responders whether any class has a class method of the name at all, before each class is asked through call_target
+src/compiler.c comp_own_sub_classes which builtin subclasses answer the name, for the candidate owners of a boxed receiver
+src/analyze_desugar.c mm_class_hook_classes a survey of every class for a class-side method_missing it may answer with, with no call behind it

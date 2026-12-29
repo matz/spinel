@@ -1090,13 +1090,8 @@ int subtree_may_reassign_state(Compiler *c, int id) {
    receiver being scalar, so a user class's own `+` and `Array#<<` are
    effects as before. */
 int call_is_scalar_op(Compiler *c, int id) {
-  static const char *const OPS[] = {
-    "+","-","*","/","%","**","<",">","<=",">=","==","!=","<=>","&","|","^","<<",">>", NULL };
   const char *nm = nt_str(c->nt, id, "name");
-  if (!nm) return 0;
-  int hit = 0;
-  for (int i = 0; OPS[i] && !hit; i++) if (sp_streq(nm, OPS[i])) hit = 1;
-  if (!hit) return 0;
+  if (cplan_scalar_op_kind(nm, 1) == CSOP_NONE) return 0;
   if (nt_ref(c->nt, id, "block") >= 0) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0) return 0;
@@ -1104,6 +1099,280 @@ int call_is_scalar_op(Compiler *c, int id) {
   int scalar_r = (rt == TY_INT || rt == TY_FLOAT || rt == TY_BOOL);
   int scalar_v = (vt == TY_INT || vt == TY_FLOAT || vt == TY_BOOL);
   return scalar_r && scalar_v;
+}
+
+/* Can a builtin operator over scalars (call_is_scalar_op) raise? A
+   quotient of two Integers and any modulo (a Float one too) raise
+   ZeroDivisionError at a divisor that may be zero, which only a nonzero
+   literal rules out; an Integer power raises for an exponent too large
+   (ArgumentError) and for 0 ** -1; any operator but == and != raises for
+   an operand that can be nil. The rest (+, -, * and the comparisons and
+   bit operators) answer for every Integer and Float. */
+int scalar_op_may_raise(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), ac = 0;
+  const int *av = call_args(nt, id, &ac);
+  int arg = ac == 1 ? av[0] : -1;
+  if (!is_eq_or_ne(nm) && (node_may_be_nil(c, recv) || node_may_be_nil(c, arg))) return 1;
+  TyKind rt = repr_as_ty(c, recv), at = arg >= 0 ? repr_as_ty(c, arg) : TY_UNKNOWN;
+  int fl = rt == TY_FLOAT || at == TY_FLOAT;
+  if (is_pow_op(nm)) return !fl;
+  if (!is_div_or_mod(nm) || (fl && !is_mod_operator(nm))) return 0;
+  NodeKind k = arg >= 0 ? nt_kind(nt, arg) : NK_NilNode;
+  if (k == NK_IntegerNode) return !nt_str(nt, arg, "bigval") && nt_int(nt, arg, "value", 0) == 0;
+  if (k == NK_FloatNode) return strtod(nt_content(nt, arg) ? nt_content(nt, arg) : "0", NULL) == 0.0;
+  return 1;
+}
+
+/* Does a subtree hold an operator over scalars that can raise
+   (scalar_op_may_raise: `1 / n`, `x % 0.0`, `2 ** e`)? */
+static NtWalkAction operand_op_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = (Compiler *)ud;
+  if (nt_kind(nt, id) == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id))
+    return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+int operand_op_may_raise(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, operand_op_may_raise_cb, c);
+}
+/* ...or, for an argument of sub and gsub, a class variable, constant or Range literal that may raise too */
+static NtWalkAction sub_operand_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  Compiler *c = (Compiler *)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ClassVariableReadNode && cvar_read_may_raise(c, id))
+    return NT_WALK_STOP;
+  if (nt_kind_is_constant(k))
+    return an_const_read_may_raise(c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
+  if (k == NK_RangeNode && !nt_range_lit_builds(nt, id)) {
+    int l = nt_ref(nt, id, "left"), r = nt_ref(nt, id, "right");
+    TyKind lt = l >= 0 ? repr_as_ty(c, l) : TY_NIL;
+    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_NIL;
+    if (lt != TY_NIL && rt != TY_NIL && !(lt == TY_INT && rt == TY_INT) && !(ty_is_string(lt) && ty_is_string(rt)))
+      return NT_WALK_STOP;
+  }
+  return operand_op_may_raise_cb(nt, id, depth, ud);
+}
+int sub_operand_may_raise(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, sub_operand_may_raise_cb, c);
+}
+/* The block of a call to a builtin that leaves it unused (Array#slice), so
+   the call is typed and emitted as the one without it: a literal block, or
+   a forwarded `&b` whose operand runs nothing. -1 for any other. */
+int call_unused_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0) return -1;
+  if (nt_kind(nt, blk) == NK_BlockNode) return blk;
+  return nt_kind(nt, blk) == NK_BlockArgumentNode && !subtree_has_side_effect(c, blk) ? blk : -1;
+}
+
+/* Does a `case` test its subject against a Regexp (`when /x/`, `when PAT`
+   of a Regexp)? The test writes the match state ($~ and its kin), which a
+   later sibling reads (`def m(a = (case s when /x/ then 1 end), b = $~)`):
+   an effect with no call in the tree. */
+static int case_tests_regexp(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int nw = 0; const int *whens = nt_arr(nt, id, "conditions", &nw);
+  for (int w = 0; w < nw; w++) {
+    int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
+    for (int i = 0; i < wc; i++) {
+      NodeKind ck = nt_kind(nt, conds[i]);
+      if (ck == NK_RegularExpressionNode || ck == NK_InterpolatedRegularExpressionNode ||
+          repr_as_ty(c, conds[i]) == TY_REGEX)
+        return 1;
+    }
+  }
+  return 0;
+}
+
+/* See codegen_internal.h. */
+static int node_has_side_effect(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_NONE) return 0;
+  if (view_const_read_done(c, id)) return 0;
+  ConstReadEffect ce = an_const_read_effect(c, id);
+  if (ce.class_presence || ce.mixin_guard) return 1;
+  if (k == NK_ConstantPathNode && an_const_read_effect(c, nt_ref(nt, id, "parent")).presence != NULL) return 1;
+  if (nt_is_super_kind(k) ||
+      k == NK_YieldNode || nt_is_write_kind(k))
+    return 1;
+  /* A bare constructor is unobservable only when lookup cannot
+     raise for visibility. A builtin operator over
+     scalars is none where its operand's implicit call (to_int, coerce)
+     reaches no method of the program's (scalar_op_runs_no_code) */
+  if (k == NK_CallNode && !scalar_op_runs_no_code(c, id) &&
+      (!node_is_empty_container(c, id) || !cplan_builtin_new_fast(c, id, nt_ref(c->nt, id, "receiver")))) return 1;
+  if (k == NK_CaseNode && case_tests_regexp(c, id)) return 1;
+  return -1;
+}
+static NtWalkAction subtree_has_side_effect_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)nt; (void)depth;
+  int own = node_has_side_effect((Compiler *)ud, id);
+  if (own > 0) return NT_WALK_STOP;
+  return own == 0 ? NT_WALK_SKIP : NT_WALK_CONTINUE;
+}
+int subtree_has_side_effect(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, subtree_has_side_effect_cb, c);
+}
+/* A value that is no Array or Hash, and whose methods run no code of the
+   program's. */
+static int node_is_plain_scalar(Compiler *c, int id) {
+  TyKind t = repr_as_ty(c, id);
+  return repr_of(c, id).kind != RK_BOXED && ty_runs_no_code(t) && !ty_is_array(t);
+}
+/* A builtin's method, handed only plain values, that leaves every Array and
+   Hash as it is: any on a scalar, a read of an Array of scalars, or a
+   lookup in a Hash with such keys and no default block to run. */
+static int builtin_call_keeps_objects(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || is_send_family(nm)) return 0;
+  TyKind rt = repr_as_ty(c, recv);
+  if (repr_of(c, recv).kind == RK_BOXED) return 0;
+  if (ty_is_hash(rt)) {
+    static const char *const LOOKUP[] = { "fetch", "key?", "has_key?", "include?", "member?", "size", "length", "empty?", "keys", NULL };
+    if (!ty_runs_no_code(ty_hash_key(rt)) ||
+        !(is_aref_name(nm) ? !prog_has_hash_default_block(c) : str_in(nm, LOOKUP))) return 0;
+  }
+  else if (!ty_runs_no_code(rt) || (ty_is_array(rt) && !bop_name_has_reader(nm, BOP_READ_ARRAY_INTACT))) return 0;
+  if (cplan_has_method(c, id, -1, nm, CT_TOP) || any_class_defines(c, nm)) return 0;
+  int ac;
+  const int *av = nt_call_args(nt, id, &ac);
+  for (int i = 0; i < ac; i++)
+    if (nt_is_nonpos_arg_kind(nt_kind(nt, av[i])) || nt_kind(nt, av[i]) == NK_SplatNode ||
+        !ty_runs_no_code(repr_as_ty(c, av[i]))) return 0;
+  return 1;
+}
+static NtWalkAction subtree_may_change_object_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = ud;
+  NodeKind k = nt_kind(nt, id);
+  /* (a value that ran ahead runs no more, and a lambda's body not yet) */
+  if (k == NK_LambdaNode || view_ran_first(id)) return NT_WALK_SKIP;
+  if (ic_node_may_call_program(c, id)) return NT_WALK_STOP;
+  int own = node_has_side_effect(c, id);
+  if (own <= 0) return own == 0 ? NT_WALK_SKIP : NT_WALK_CONTINUE;
+  if (nt_is_var_write_kind(k)) {
+    /* `x <<= v` appends to the Array x holds */
+    const char *op = nt_str(nt, id, "binary_operator");
+    return op && sp_streq(op, "<<") && !node_is_plain_scalar(c, id) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+  }
+  if (k == NK_CallNode && (order_call_runs_no_code(c, id) || builtin_call_keeps_objects(c, id))) return NT_WALK_CONTINUE;
+  return NT_WALK_STOP;
+}
+/* See codegen_internal.h. */
+int subtree_may_change_object(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, subtree_may_change_object_cb, c);
+}
+/* See analyze_internal.h. */
+static NtWalkAction subtree_may_raise_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  Compiler *c = (Compiler *)ud;
+  NodeKind k = nt_kind(nt, id);
+  /* (a constant's own implied call is the const_missing of a miss) */
+  if (nt_kind_is_constant(k)) return an_const_read_may_raise(c, id) ? NT_WALK_STOP : NT_WALK_SKIP;
+  if (k == NK_ClassVariableReadNode || nt_implied_calls(nt, id, NULL, 0) > 0) return NT_WALK_STOP;
+  if (k == NK_CallNode && call_is_scalar_op(c, id) && scalar_op_may_raise(c, id)) return NT_WALK_STOP;
+  if (k == NK_RangeNode && !nt_range_lit_builds(nt, id)) return NT_WALK_STOP;
+  return NT_WALK_CONTINUE;
+}
+int subtree_may_raise(Compiler *c, int id) {
+  return nt_walk_preorder(c->nt, id, subtree_may_raise_cb, c);
+}
+/* See compiler.h. A write names the variable; a call on self follows the
+   one method the classes from `cls` down define for it, up to a few calls
+   deep; anything else that runs code of the program's -- a call on another
+   object, a yield, a super, a block, a scalar operator over an operand whose
+   to_int or coerce is the program's (scalar_op_runs_no_code) -- may write
+   any. */
+int node_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_NONE) return 0;
+  if (nt_is_ivar_assign_kind(k)) {
+    const char *wn = nt_str(nt, id, "name");
+    if (!wn || add(ctx, wn)) return 1;
+  }
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode ||
+      k == NK_BlockNode || k == NK_LambdaNode || k == NK_BlockArgumentNode)
+    return 1;
+  if (k == NK_CallNode && !scalar_op_runs_no_code(c, id)) {
+    int recv = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 1;
+    int mi = cls >= 0 && nm && depth < 3 ? cplan_method_target(c, id, cls, nm, 0, NULL) : -1;
+    if (mi < 0 || c->scopes[mi].def_node < 0 || dispatch_impl_count(c, id, cls, nm) != 1) return 1;
+    /* the body, and the parameters' defaults, which run in the callee for
+       an argument the call leaves out (`def nxt(step = set(6))`) */
+    if (subtree_ivar_writes(c, nt_ref(nt, c->scopes[mi].def_node, "parameters"), cls, depth + 1, add, ctx)) return 1;
+    if (subtree_ivar_writes(c, nt_ref(nt, c->scopes[mi].def_node, "body"), cls, depth + 1, add, ctx)) return 1;
+  }
+  return -1;
+}
+typedef struct { Compiler *c; int cls, depth; IvarWriteFn add; void *ctx; } IvarWriteWalkCtx;
+static NtWalkAction subtree_ivar_writes_cb(const NodeTable *nt, int id, int d, void *ud) {
+  (void)nt; (void)d;
+  IvarWriteWalkCtx *u = (IvarWriteWalkCtx *)ud;
+  int own = node_ivar_writes(u->c, id, u->cls, u->depth, u->add, u->ctx);
+  if (own > 0) return NT_WALK_STOP;
+  return own == 0 ? NT_WALK_SKIP : NT_WALK_CONTINUE;
+}
+int subtree_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add, void *ctx) {
+  IvarWriteWalkCtx u = { c, cls, depth, add, ctx };
+  return nt_walk_preorder(c->nt, id, subtree_ivar_writes_cb, &u);
+}
+/* the one name asked: stop at its write */
+static int ivar_write_is(void *iv, const char *wn) {
+  return sp_streq(wn, (const char *)iv);
+}
+int subtree_may_write_ivar(Compiler *c, int id, const char *iv, int cls, int depth) {
+  return subtree_ivar_writes(c, id, cls, depth, ivar_write_is, (void *)iv);
+}
+
+/* Is this call a reader the emitter lowers to a plain field read -- an
+   attr_reader or Struct member on a statically typed user object, with no
+   `def` of the name winning over it? The same test the reader arm makes, so a
+   call this answers for really is `(recv)->iv_x`. */
+int call_is_field_read(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "arguments") >= 0) return 0;
+  TyKind rt = repr_as_ty(c, recv);
+  if (!ty_is_object(rt)) return 0;
+  int cid = ty_object_class(rt);
+  if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_native_class) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  if (!call_attr_target(c, id, cid, nm, 0, &ml)) return 0;
+  /* a read that dispatches on the runtime class is a call */
+  if (!comp_ty_value_obj(c, rt) && reader_override_ty(c, id, cid, nm) != TY_UNKNOWN) return 0;
+  return 1;
+}
+
+/* Emission can also read a node from a previously bound temp. */
+int subtree_is_pure_read(Compiler *c, int id) {
+  OrderWalk w = { .ran = view_ran_first };
+  return order_pure_walk(c, id, &w);
+}
+int subtree_code_is_pure_read(Compiler *c, int id) {
+  OrderWalk w = {0};
+  return order_pure_walk(c, id, &w);
+}
+
+/* Does an operand run nothing and raise nothing, so that a raise after it
+   shows the same whether it ran or not: self, a constant receiver the
+   load record resolves to a program class, or a pure read none of whose
+   operators can raise? */
+int order_operand_inert(Compiler *c, int call, int op, int is_recv) {
+  NodeKind k = nt_kind(c->nt, op);
+  if (k == NK_SelfNode) return 1;
+  if (is_recv && (nt_is_const_ref_kind(k)) &&
+      cplan_const_recv_class(c, call, op, NULL) >= 0) return 1;
+  return subtree_is_pure_read(c, op) && !operand_op_may_raise(c, op);
 }
 
 /* call_is_scalar_op asks the receiver and the result, not the operand. An
@@ -1137,4 +1406,35 @@ int scalar_op_over_numbers(Compiler *c, int id) {
    walk take. */
 int scalar_op_runs_no_code(Compiler *c, int id) {
   return call_is_scalar_op(c, id) && !ic_node_may_call_program(c, id);
+}
+
+/* See order_plan.h. */
+int subtree_may_run_proc(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  switch (nt_kind(nt, id)) {
+    case NK_YieldNode: case NK_SuperNode: case NK_ForwardingSuperNode:
+    case NK_BlockNode: case NK_LambdaNode: case NK_BlockArgumentNode:
+      return 1;
+    case NK_CallNode: {
+      if (call_is_scalar_op(c, id)) break;
+      const char *nm = nt_str(nt, id, "name");
+      int recv = nt_ref(nt, id, "receiver");
+      if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 ||
+          !ty_runs_no_code(repr_as_ty(c, recv)) ||
+          call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || any_class_defines(c, nm)) return 1;
+      int a = nt_ref(nt, id, "arguments"); int ac = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
+      for (int i = 0; i < ac; i++) {
+        NodeKind ak = nt_kind(nt, av[i]);
+        if (ak == NK_SplatNode || ak == NK_KeywordHashNode || !ty_runs_no_code(repr_as_ty(c, av[i])))
+          return 1;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (subtree_may_run_proc(c, _ch)) return 1; }
+  return 0;
 }

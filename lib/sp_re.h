@@ -209,13 +209,15 @@ typedef struct {
   uint64_t last_gen;   /* and that match's generation in the registers */
   uint64_t hv, kept_gen;
   int kept_bin;
+  const char *snap;    /* the copy of the String `$~` holds, for the next match over the same bytes: rooted by the scan */
 } sp_re_scan_it;
 static inline void sp_re_scan_begin(sp_re_scan_it *it, struct sp_String_s *h) {
   it->h = h; it->data = NULL; it->len = 0; it->pos = 0; it->started = 0; it->found = 0;
   it->last_pos = 0; it->last_gen = 0;
-  it->hv = 0; it->kept_gen = 0; it->kept_bin = 0;
+  it->hv = 0; it->kept_gen = 0; it->kept_bin = 0; it->snap = NULL;
 }
 const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it);
+const char *sp_re_scan_next_lit(sp_String *pat, sp_re_scan_it *it);
 sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it);
 int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *out);
 int sp_re_scan_next_boxed(sp_RbVal pat, sp_re_scan_it *it, sp_RbVal *out);

@@ -169,18 +169,43 @@ def split_top_level_delim(str, delim)
   parts = []
   cur = +""
   pdepth = 0
+  bdepth = 0
+  cdepth = 0
+  qdepth = 0
+  track_q = (delim == ",")
   str.each_char do |ch|
-    if ch == "("
+    case ch
+    when "("
       pdepth += 1
       cur << ch
-    elsif ch == ")"
+    when ")"
       pdepth -= 1 if pdepth > 0
       cur << ch
-    elsif ch == delim && pdepth == 0
-      parts << cur
-      cur = +""
-    else
+    when "["
+      bdepth += 1
       cur << ch
+    when "]"
+      bdepth -= 1 if bdepth > 0
+      cur << ch
+    when "{"
+      cdepth += 1
+      cur << ch
+    when "}"
+      cdepth -= 1 if cdepth > 0
+      cur << ch
+    when "?"
+      qdepth += 1 if track_q && pdepth == 0 && bdepth == 0 && cdepth == 0
+      cur << ch
+    when ":"
+      qdepth -= 1 if track_q && pdepth == 0 && bdepth == 0 && cdepth == 0 && qdepth > 0
+      cur << ch
+    else
+      if ch == delim && pdepth == 0 && bdepth == 0 && cdepth == 0 && qdepth == 0
+        parts << cur
+        cur = +""
+      else
+        cur << ch
+      end
     end
   end
   parts << cur
@@ -378,7 +403,9 @@ def extract_assign_rhs(expr_b, pos)
     when 125 # '}'
       break if cdepth == 0
       cdepth -= 1
-    when 44, 59 # ',' or ';'
+    when 44 # ','
+      break if pdepth == 0 && bdepth == 0 && cdepth == 0 && qdepth == 0
+    when 59 # ';'
       break if pdepth == 0 && bdepth == 0 && cdepth == 0
     when 63 # '?'
       qdepth += 1 if pdepth == 0 && bdepth == 0 && cdepth == 0

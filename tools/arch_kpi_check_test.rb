@@ -5,6 +5,7 @@ require "fileutils"
 require "open3"
 require "rbconfig"
 require "tmpdir"
+require_relative "arch_kpi_check"
 
 SCRIPT = File.expand_path("arch_kpi_check.rb", __dir__)
 $failed = false
@@ -270,7 +271,7 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
   _, err, st = run_kpi("--root", dir)
   ok(st.success? && !err.include?("cg_text_passes"), "plain Buf* emitter does not trip cg_text_passes (#{err})")
 
-  File.binwrite(File.join(dir, "src/codegen.c"), <<~C)
+  cg_src = <<~C
     static void new_text_cleanup(Buf *body) {
       buf_erase(body, 0, 1);
     }
@@ -346,6 +347,28 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
       for (Buf *b = &tmp; b->len;) ;
       b->len = 0;
     }
+    static void alias_ternary_comma_embed(Buf *b, int choose) {
+      Buf tmp = {0};
+      Buf *out = &tmp;
+      (void)(out = choose ? (void)0, b : &tmp);
+      out->len = 0;
+    }
+    static void alias_ternary_plain_embed(Buf *b, int choose) {
+      Buf tmp = {0};
+      Buf *out = &tmp;
+      (void)(out = choose ? b : &tmp);
+      out->len = 0;
+    }
+    static void alias_subscript_comma_ptr(Buf *b) {
+      char *p = 0;
+      (p = &b->p[(void)0, 0]);
+      p[0] = 0;
+    }
+    static void alias_subscript_paren_comma_ptr(Buf *b) {
+      char *p = 0;
+      (p = &b->p[((void)0, 0)]);
+      p[0] = 0;
+    }
     static void readonly_embed_assign_boundary(Buf *b) {
       Buf tmp = {0};
       Buf *out = &tmp;
@@ -401,9 +424,29 @@ Dir.mktmpdir("spinel-arch-kpi-") do |dir|
       copy[0] = 'A';
     }
   C
+  File.binwrite(File.join(dir, "src/codegen.c"), cg_src)
+  expected_passes = %w[
+    new_text_cleanup rebuild_output attr_trim struct_shift after_semi after_brace
+    alias_buf alias_buf_comma alias_ptr alias_ptr_comma alias_ptr_after_cast
+    alias_buf_write_before_reassign alias_buf_cond_reassign alias_buf_chained
+    alias_ptr_chained alias_buf_comma_assign alias_buf_loop_backedge
+    alias_buf_for_step_kill alias_buf_cond_comma_kill
+    alias_buf_comma_write_then_kill alias_ptr_comma_write_then_kill
+    alias_buf_goto_backedge alias_buf_for_header_cycle
+    alias_buf_for_decl_header_cycle alias_ptr_for_init_then_body_reacquire
+    alias_buf_in_decl_init alias_ptr_in_decl_init alias_nested_for_step
+    alias_goto_and_for_step alias_goto_braceless_for alias_buf_ifdef_kill
+    alias_buf_goto_kill alias_for_shadow_buf alias_for_shadow_ptr
+    alias_for_shadow_braceless alias_ternary_comma_embed
+    alias_ternary_plain_embed alias_subscript_comma_ptr
+    alias_subscript_paren_comma_ptr
+  ].sort
+  got_passes = find_text_rewrite_passes(strip_c(splice_c(cg_src))).sort
+  ok(got_passes == expected_passes,
+     "find_text_rewrite_passes classifies every fixture by identity (missing=#{expected_passes - got_passes}, extra=#{got_passes - expected_passes})")
   _, err, st = run_kpi("--root", dir)
-  ok(!st.success? && err.include?("cg_text_passes: 35 > ceiling 0"),
-     "cg_text_passes detects live-alias, chained, comma, cond-comma, write-then-kill, decl-init-alias, loop-backedge, for-header-cycle, for-step, for-shadow, #ifdef, and goto rewrites while ignoring for-init scratch, embedded-assign boundaries, discarded comma operands, reassigned scratch aliases, read-only scans, comparisons, and copies (#{err})")
+  ok(!st.success? && err.include?("cg_text_passes: #{expected_passes.size} > ceiling 0"),
+     "cg_text_passes detects all #{expected_passes.size} rewrite fixtures while ignoring read-only fixtures (#{err})")
 
   # Conditional brace layouts that leave unbalanced braces must fail cleanly rather than returning 0.
   File.binwrite(File.join(dir, "src/codegen.c"), <<~C)

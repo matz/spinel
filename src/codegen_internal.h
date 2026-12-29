@@ -2636,6 +2636,7 @@ int  ctor_init_proc_form(Compiler *c, int cid);
 int  ctor_struct_proc_block(Compiler *c, int id, int ci);
 int scope_has_callable_symbol(Compiler *c, int s);   /* call_plan.c */
 /* scope_uses_ivars is declared in compiler.h. */
+int emit_fwd_step_proc(Compiler *c, int block, Buf *pb);
 int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b);
 const char *forwarded_real_proc(int blk0, int blk);
 int emit_block_arg_proc(Compiler *c, int fe, Buf *b);

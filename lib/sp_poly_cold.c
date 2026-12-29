@@ -11734,7 +11734,7 @@ sp_RbVal sp_poly_hash_merge_blk(sp_RbVal recv, sp_RbVal other, sp_Proc *blk, con
   return sp_poly_hash_merge_source(recv, other, blk, name);
 }
 
-sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
+sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk, int view) {
   SP_GC_ROOT(e); SP_GC_ROOT(blk);
   int pair = e->yields_pair;
   sp_Enumerator *run = sp_enum_prepare_run(e); SP_GC_ROOT(run);
@@ -11759,7 +11759,8 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
       /* a step of several values: a one-parameter block takes the first,
          any other takes them spread, as a block's parameters bind a yield
          (`|x, y = 9|` has arity 1 too; a lambda counts what it is given) */
-      if (sp_yielded_packed(pair, out) && (blk->arity != 1 || blk->lambda_p || blk->param_count > 1)) {
+      if (view == SP_STEP_ITEM) feed = sp_penum_call1(blk, sp_enum_step_item(pair, out));
+      else if (sp_yielded_packed(pair, out) && (blk->arity != 1 || blk->lambda_p || blk->param_count > 1)) {
         _sp_proc_poly_ret = sp_box_nil();
         sp_proc_call_spread(blk, sp_poly_is_empty_step(out) ? sp_box_poly_array(sp_PolyArray_new()) : out, 1);   /* (each value positional: a Hash among them is no keywords) */
         feed = _sp_proc_poly_ret;
@@ -27222,6 +27223,8 @@ static void sp_poly_arr_compact_tail(sp_RbVal recv, sp_int i1, sp_int i2) { recv
 static sp_RbVal sp_enum_collect(sp_RbVal walk, int op, sp_Proc *blk);
 
 sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal)) { recv = sp_arr_res(recv);
+  int view = op == SP_PENUM_EACH_ENTRY ? SP_STEP_ITEM : SP_STEP_YIELD;
+  if (op == SP_PENUM_EACH_ENTRY) op = SP_PENUM_EACH;
   /* a Range of objects (Dates) walks its members, as to_a does; the in-place methods are an Array's and Hash's */
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OBJ_RANGE && recv.v.p && op != SP_PENUM_MAP_BANG &&
       op != SP_PENUM_SORT_BY_BANG && !(op >= SP_PENUM_SELECT_BANG && op <= SP_PENUM_FILTER_BANG)) {
@@ -27467,7 +27470,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
     /* a generator's each hands the block's value back to its y.yield */
     int each_op = op == SP_PENUM_EACH && blk ? sp_enum_collector_op(recv) : -1;
     if (each_op == SP_ENUM_GEN_OP || each_op == SP_ENUM_FIND_IFNONE_OP)
-      return sp_enum_gen_each((sp_Enumerator *)recv.v.p, blk);
+      return sp_enum_gen_each((sp_Enumerator *)recv.v.p, blk, view);
     first_of_pair = sp_poly_yields_pair(recv) && blk && blk->arity == 1 &&
       (op == SP_PENUM_MAP || op == SP_PENUM_FIND_INDEX || op == SP_PENUM_COUNT ||
        op == SP_PENUM_ANY || op == SP_PENUM_ALL || op == SP_PENUM_NONE || op == SP_PENUM_ONE);

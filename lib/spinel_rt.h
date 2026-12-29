@@ -14730,7 +14730,8 @@ enum {
   /* a blockless bsearch_index's and chunk's Enumerator, run with the block
      its each is given: the index the search ends at, and an Enumerator of
      the [key, run] pairs */
-  SP_PENUM_BSEARCH_INDEX, SP_PENUM_CHUNK
+  SP_PENUM_BSEARCH_INDEX, SP_PENUM_CHUNK,
+  SP_PENUM_EACH_ENTRY   /* each, whose block takes a step's values as one Array */
 };
 /* Call `blk` with one element. Both channels are filled, as every other
    proc-driving site does: a poly parameter reads the boxed side-channel, a
@@ -14847,7 +14848,7 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk);
 /* A generator Enumerator's each with a block (SP_ENUM_GEN_OP): the run the
    typed each makes, each step's value handed to the block and the block's
    value back to the step; it answers the body's value */
-sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk);
+sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk, int view);   /* view: SP_STEP_YIELD or SP_STEP_ITEM */
 /* A blockless map!, collect!, select!, filter!, reject!, keep_if, delete_if
    or sort_by! (an Array's, or the selecting ones a Hash's), or a Hash's
    transform_values or transform_keys: an Enumerator over the receiver's
@@ -14858,13 +14859,13 @@ void sp_poly_bang_recv_check(sp_RbVal recv, const char *meth);
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(blk);
   if (op == SP_ENUM_GSUB_OP) return sp_enum_gsub_each((sp_Enumerator *)v.v.p, blk);
-  if (op == SP_ENUM_GEN_OP || op == SP_ENUM_FIND_IFNONE_OP) return sp_enum_gen_each((sp_Enumerator *)v.v.p, blk);
+  if (op == SP_ENUM_GEN_OP || op == SP_ENUM_FIND_IFNONE_OP) return sp_enum_gen_each((sp_Enumerator *)v.v.p, blk, SP_STEP_YIELD);
   if (op == SP_ENUM_EWO_OP) {
     /* the memo is the value the walk answers (sp_enum_pairs_ewo); each
        item is the [element, memo] pair a step yields */
     sp_Enumerator *e = (sp_Enumerator *)v.v.p;
     /* an Array's reads the Array at each step (sp_enum_ewo_live) */
-    if (e->gen) return sp_enum_gen_each(e, blk);
+    if (e->gen) return sp_enum_gen_each(e, blk, SP_STEP_YIELD);
     sp_RbVal memo = e->gen_result; SP_GC_ROOT_RBVAL(memo);
     sp_PolyArray *items = sp_Enumerator_to_a(e); SP_GC_ROOT(items);
     for (sp_int i = 0; i < items->len; i++) sp_penum_call2(blk, sp_poly_arr_get(items->data[i], 0), memo);

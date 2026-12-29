@@ -215,6 +215,8 @@ const char *forwarded_real_proc(int blk0, int blk) {
 int emit_forwarded_proc_arg(Compiler *c, int blk_node, Buf *b) {
   const NodeTable *nt = c->nt;
   if (blk_node < 0) return 0;
+  /* (the literal a `&b` was made into, of a walk whose steps may be several values: b itself, which takes them all) */
+  if (nt_int(nt, blk_node, "fwd_step", 0) && emit_fwd_step_proc(c, blk_node, b)) return 1;
   NodeKind k = nt_kind(nt, blk_node);
   if (k != NK_BlockArgumentNode) return 0;
   int fe = nt_ref(nt, blk_node, "expression");

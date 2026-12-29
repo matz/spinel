@@ -31,55 +31,38 @@ static void emit_re_subject(Compiler *c, int arg, TyKind a0, int strict, Buf *b)
   if (!re_operand_at_runtime(c, arg, a0)) { emit_str_expr_nilable(c, arg, b); return; }
   buf_puts(b, "sp_re_operand("); emit_boxed(c, arg, b); buf_printf(b, ", %d)", strict);
 }
-/* `fn(pat, subject, pos)`: a converted subject is held rooted while the
-   position, which may allocate, is evaluated after it. */
+/* Is the match position `pos` a plain Integer, which needs no conversion? */
+static int match_pos_is_int(Compiler *c, int pos) {
+  Repr r = repr_of(c, pos);
+  return r.as_ty == TY_INT && r.kind != RK_BOXED && !r.big && !repr_has_opt(c, pos) && !node_may_be_nil(c, pos);
+}
+/* `fn(pat, subject, pos)`: the subject's text is read, and a value that is
+   no String converted, once the position ran, which may change either (its
+   conversion too: a program's to_int). */
 static void emit_re_subject_at(Compiler *c, const char *fn, const char *pat, int arg, TyKind a0,
                                int pos, Buf *b) {
-  if (!re_operand_at_runtime(c, arg, a0)) {
+  int str = a0 == TY_STRING;
+  if (!re_operand_at_runtime(c, arg, a0) && !(str && (subtree_has_side_effect(c, pos) || !match_pos_is_int(c, pos)))) {
     buf_printf(b, "%s(%s, ", fn, pat); emit_str_expr_nilable(c, arg, b);
     buf_puts(b, ", "); emit_int_expr(c, pos, b); buf_puts(b, ")");
     return;
   }
-  int t = ++g_tmp;
-  buf_printf(b, "({ const char *_t%d = ", t); emit_re_subject(c, arg, a0, 1, b);
-  buf_printf(b, "; SP_GC_ROOT(_t%d); %s(%s, _t%d, ", t, fn, pat, t);
-  emit_int_expr(c, pos, b); buf_puts(b, "); })");
-}
-/* The receiver of match(re) as the subject: a boxed one may be a Symbol,
-   whose match reads its name (sp_poly_match_subject); a typed one goes
-   into the String slot as it is */
-/* (an argument the miss may read again: a literal or a local) */
-static int match_arg_rereadable(const NodeTable *nt, int a) {
-  NodeKind k = nt_kind(nt, a);
-  return k == NK_RegularExpressionNode || k == NK_IntegerNode || k == NK_LocalVariableReadNode || k == NK_StringNode;
-}
-static void emit_match_recv_subject(Compiler *c, int id, int recv, Buf *b) {
-  if (yield_site_type(c, recv) != TY_POLY) { emit_str_expr(c, recv, b); return; }
-  int argc = 0; const int *argv = id >= 0 ? call_args(c->nt, id, &argc) : NULL;
-  int staged = argc > 0 && argc <= 2 && !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
-  for (int k = 0; staged && k < argc; k++) staged = match_arg_rereadable(c->nt, argv[k]);
-  int tmp; Buf *hb = conv_hold_begin(b, &tmp);
-  Buf *ob = hb ? hb : b;
-  if (staged) {
-    /* (any other value's NoMethodError carries the call's arguments, CRuby's #args) */
-    int tv = ++g_tmp;
-    buf_printf(ob, "({ sp_RbVal _t%d = ", tv);
-    emit_expr(c, recv, ob);
-    buf_printf(ob, "; SP_GC_ROOT_RBVAL(_t%d); (sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM) ? sp_poly_match_subject(_t%d) : "
-                   "sp_poly_match_miss_args(_t%d, %d, (sp_RbVal[]){", tv, tv, tv, tv, tv, argc);
-    for (int k = 0; k < argc; k++) { if (k) buf_puts(ob, ", "); emit_boxed(c, argv[k], ob); }
-    buf_puts(ob, "}); })");
-  } else {
-    buf_puts(ob, "sp_poly_match_subject(");
-    emit_expr(c, recv, ob); buf_puts(ob, ")");
-  }
-  if (hb) conv_hold_end(tmp);
+  buf_puts(b, "({ ");
+  Buf *pre = g_pre, at = {0};
+  g_pre = b;
+  int subject = hold_operand(c, arg, str ? TY_STRING : TY_POLY, !str, ++g_tmp, 1, " ", b), position = ++g_tmp;
+  emit_int_expr(c, pos, &at);
+  g_pre = pre;
+  buf_printf(b, "sp_int _t%d = %s; ", position, at.p ? at.p : "0");
+  buf_printf(b, str ? "%s(%s, sp_strbuf_read(_t%d), _t%d); })" : "%s(%s, sp_re_operand(_t%d, 1), _t%d); })",
+             fn, pat, subject, position);
+  free(at.p);
 }
 
 /* Hold the subject through evaluation and integer coercion of the position.
    Read its bytes only when the matcher is ready to consume them. */
-static void emit_string_match_p_at(Compiler *c, int recv, TyKind rt, const char *pattern,
-                                  const Buf *pattern_setup, int pos, Buf *b) {
+static void emit_string_match_at(Compiler *c, int recv, TyKind rt, const char *pattern,
+                                 const Buf *pattern_setup, int pos, int is_match_p, Buf *b) {
   int boxed = rt != TY_STRING;
   buf_puts(b, "({ ");
   Buf *pre = g_pre;
@@ -93,56 +76,132 @@ static void emit_string_match_p_at(Compiler *c, int recv, TyKind rt, const char 
     snprintf(pattern_temp, sizeof pattern_temp, "_t%d", t);
     pattern = pattern_temp;
   }
-  int position = hold_operand(c, pos, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  int int_pos = match_pos_is_int(c, pos);   /* (else boxed, for the matcher to convert) */
+  int position = hold_operand(c, pos, int_pos ? TY_INT : TY_POLY, !int_pos, ++g_tmp, 1, " ", b);
   g_pre = pre;
   if (boxed) {
-    buf_printf(b, "sp_poly_match_p_at_arg(_t%d, %s, _t%d); })", subject, pattern, position);
+    buf_printf(b, is_match_p ? "sp_poly_match_p_at_%s(_t%d, %s, _t%d); })" : "sp_poly_match_data_at_%s(_t%d, %s, _t%d); })",
+               int_pos ? "int" : "arg", subject, pattern, position);
     return;
   }
   if (!recv_never_nil(c, recv))
-    buf_printf(b, "if (!sp_strbuf_read(_t%d)) sp_nil_recv(\"match?\"); ", subject);
-  int offset = ++g_tmp;
-  buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); "
-                "sp_str_re_match_p_at(%s, sp_strbuf_read(_t%d), _t%d); })",
-             offset, position, pattern, subject, offset);
+    buf_printf(b, "if (!sp_strbuf_read(_t%d)) sp_nil_recv(\"%s\"); ",
+               subject, is_match_p ? "match?" : "match");
+  buf_printf(b, "if (!%s) sp_re_nil_pattern(); ", pattern);
+  int offset = position;
+  if (!int_pos) buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); ", offset = ++g_tmp, position);
+  buf_printf(b, "%s(%s, sp_strbuf_read(_t%d), _t%d); })",
+             is_match_p ? "sp_str_re_match_p_at" : "sp_re_matchdata_at",
+             pattern, subject, offset);
 }
 
-/* The body of a match block, inside its hit arm with m bound: each
-   statement's setup (an Array literal's pushes, an argument's temp) lands
-   beside it rather than hoisted before the match, where it read m's nil;
-   the last statement's value goes boxed into _t<tr>. */
-static void emit_match_block_body(Compiler *c, const int *body, int n, int tr, Buf *b) {
-  for (int j = 0; j < n; j++) {
-    Buf spre = {0}, sval = {0};
-    Buf *saved_pre = g_pre; g_pre = &spre;
-    if (j + 1 < n) emit_stmt(c, body[j], &sval, 0);
-    else {
-      buf_printf(&sval, "_t%d = ", tr);
-      emit_boxed(c, body[j], &sval);
-      buf_puts(&sval, "; ");
+static void emit_string_match_p_at(Compiler *c, int recv, TyKind rt, const char *pattern,
+                                  const Buf *pattern_setup, int pos, Buf *b) {
+  emit_string_match_at(c, recv, rt, pattern, pattern_setup, pos, 1, b);
+}
+
+static void emit_match_pack_args(Compiler *c, int t_args, int start, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  for (int k = start; k < argc; k++) {
+    Buf step_pre = {0}, step_val = {0};
+    g_pre = &step_pre;
+    NodeKind ak = nt_kind(nt, argv[k]);
+    if (ak == NK_SplatNode) {
+      int so = nt_ref(nt, argv[k], "expression");
+      if (so >= 0) emit_boxed(c, so, &step_val);
+      else emit_splat_operand_array(c, argv[k], &step_val);
+      g_pre = b;
+      if (step_pre.p && step_pre.len) buf_puts(b, step_pre.p);
+      if (so >= 0) {
+        int ts = ++g_tmp;
+        buf_printf(b, "sp_RbVal _t%d = sp_splat_to_array(%s); sp_PolyArray_concat_into(_t%d, _t%d); ",
+                   ts, step_val.p ? step_val.p : "sp_box_nil()", t_args, ts);
+      }
+      else {
+        int ts = ++g_tmp;
+        buf_printf(b, "sp_PolyArray *_t%d = %s; if (_t%d) sp_PolyArray_append_all(_t%d, _t%d); ",
+                   ts, step_val.p ? step_val.p : "NULL", ts, t_args, ts);
+      }
+    } else if (ak == NK_KeywordHashNode) {
+      emit_boxed(c, argv[k], &step_val);
+      g_pre = b;
+      if (step_pre.p && step_pre.len) buf_puts(b, step_pre.p);
+      int tk = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = %s; ", tk, step_val.p ? step_val.p : "sp_box_nil()");
+      emit_gc_root_tmp(c, TY_POLY, tk, b);
+      buf_printf(b, " if (sp_poly_length(_t%d) > 0) sp_PolyArray_push(_t%d, _t%d); ", tk, t_args, tk);
+    } else {
+      emit_boxed(c, argv[k], &step_val);
+      g_pre = b;
+      if (step_pre.p && step_pre.len) buf_puts(b, step_pre.p);
+      int tv = ++g_tmp;
+      buf_printf(b, "sp_RbVal _t%d = %s; sp_PolyArray_push(_t%d, _t%d); ",
+                 tv, step_val.p ? step_val.p : "sp_box_nil()", t_args, tv);
     }
-    g_pre = saved_pre;
-    buf_drain_to(&spre, b);
-    buf_drain_to(&sval, b);
+    free(step_pre.p);
+    free(step_val.p);
   }
 }
 
-/* Bind the match block's parameter to the MatchData the hit arm holds in
-   `_t<tm>`. The parameter's slot is the handle's own type when the arms here
-   are its only writers; a `&:captures` block that a program class's `match`
-   (one taking `&block`) also receives as a proc has a boxed slot, the proc's
-   parameter being poly, and that slot takes the handle boxed: assigned the
-   raw pointer, the C did not compile. */
-static void emit_match_param_bind(Compiler *c, int mblk, int tm, Buf *b) {
-  const char *mp0 = block_param_name(c, mblk, 0);
-  if (!mp0) return;
-  Scope *bs = comp_scope_of(c, mblk);
-  LocalVar *lv = bs ? scope_local(bs, mp0) : NULL;
-  char h[32]; snprintf(h, sizeof h, "_t%d", tm);
-  buf_printf(b, "lv_%s = ", rename_local(mp0));
-  if (lv && repr_of_slot(c, lv).kind == RK_BOXED) emit_boxed_text(c, TY_MATCHDATA, h, b);
-  else buf_puts(b, h);
-  buf_puts(b, "; ");
+static void emit_string_matchdata_multi(Compiler *c, int recv, TyKind rt, const char *pat,
+                                        const Buf *pattern_setup, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (argc == 2 && nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[1]) != NK_KeywordHashNode) {
+    emit_string_match_at(c, recv, rt, pat, pattern_setup, argv[1], 0, b);
+    return;
+  }
+  buf_puts(b, "({ ");
+  Buf *pre = g_pre;
+  g_pre = b;
+  int subject = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b);
+  char pattern_temp[32];
+  if (pattern_setup) {
+    if (pattern_setup->p) buf_puts(b, pattern_setup->p);
+    int t = ++g_tmp;
+    buf_printf(b, "mrb_regexp_pattern *_t%d = %s; ", t, pat);
+    snprintf(pattern_temp, sizeof pattern_temp, "_t%d", t);
+    pat = pattern_temp;
+  }
+  if (argc == 1) {
+    g_pre = pre;
+    buf_printf(b, "sp_poly_match_data_re(_t%d, %s); })", subject, pat);
+    return;
+  }
+  int t_args = ++g_tmp;
+  emit_root_new(b, "sp_PolyArray", t_args, " ");
+  emit_match_pack_args(c, t_args, 1, argc, argv, b);
+  g_pre = pre;
+  buf_printf(b, "sp_poly_match_data_splat_arg(_t%d, %s, _t%d); })", subject, pat, t_args);
+}
+
+static void emit_re_recv_matchdata(Compiler *c, const char *pat, int argc, const int *argv, TyKind a0, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode && nt_kind(nt, argv[0]) != NK_KeywordHashNode) {
+    buf_printf(b, "sp_re_matchdata(%s, ", pat); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");
+    return;
+  }
+  buf_puts(b, "({ ");
+  Buf *pre = g_pre;
+  g_pre = b;
+  if (argc == 2 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+      nt_kind(nt, argv[1]) != NK_SplatNode && nt_kind(nt, argv[1]) != NK_KeywordHashNode) {
+    /* (a String's bytes are read once the position ran, which may change it) */
+    int str = a0 == TY_STRING && match_pos_is_int(c, argv[1]);
+    int subject = hold_operand(c, argv[0], str ? TY_STRING : TY_POLY, !str, ++g_tmp, 1, " ", b);
+    int position = hold_operand(c, argv[1], str ? TY_INT : TY_POLY, !str, ++g_tmp, 1, " ", b);
+    g_pre = pre;
+    if (str)   /* (a nil pattern or subject takes the general form) */
+      buf_printf(b, "%s && sp_strbuf_read(_t%d) ? sp_re_matchdata_at(%s, sp_strbuf_read(_t%d), _t%d) : "
+                    "sp_re_matchdata_at_arg(%s, sp_box_nil(), sp_box_int(_t%d)); })",
+                 pat, subject, pat, subject, position, pat, position);
+    else buf_printf(b, "sp_re_matchdata_at_arg(%s, _t%d, _t%d); })", pat, subject, position);
+    return;
+  }
+  int t_args = ++g_tmp;
+  emit_root_new(b, "sp_PolyArray", t_args, " ");
+  emit_match_pack_args(c, t_args, 0, argc, argv, b);
+  g_pre = pre;
+  buf_printf(b, "sp_re_matchdata_splat_arg(%s, _t%d); })", pat, t_args);
 }
 
 /* A `match` the String arms answer: its MatchData (or NULL), boxed where
@@ -322,7 +381,13 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
   size_t mark = g_pre->len;
   int t0 = g_tmp, sv = g_argov.n, tr = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb);
-  if (oint_kind(rt) && repr_opt_producer(c, recv)) {
+  if (rt == TY_STRING) {
+    hold_string_handle_decl(c, recv, tr, 1, &rb);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "%s\n", rb.p ? rb.p : "");
+    ran_first_bind_read(recv, tr);
+  }
+  else if (oint_kind(rt) && repr_opt_producer(c, recv)) {
     emit_oint_expr(c, recv, rt, &rb);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(rt), tr, rb.p ? rb.p : "0");
@@ -349,14 +414,29 @@ int emit_call_regexp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
 static void emit_match_block_tail(Compiler *c, int id, int tm, int tr2, Buf *b) {
   const NodeTable *nt = c->nt;
   int mblk = nt_ref(nt, id, "block");
-  int mbody = nt_ref(nt, mblk, "body");
-  int mbn = 0; const int *mbb = mbody >= 0 ? nt_arr(nt, mbody, "body", &mbn) : NULL;
-  buf_printf(b, "); sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); if (_t%d) { ",
-             tr2, tr2, tm);
-  emit_match_param_bind(c, mblk, tm, b);
-  emit_block_fresh_locals(c, mblk, b, 0);
-  emit_match_block_body(c, mbb, mbn, tr2, b);
-  buf_printf(b, "} _t%d; })", tr2);
+  /* (an `&` no forward made a literal block of: its callable is run, or the MatchData answered where it is nil) */
+  if (nt_kind(nt, mblk) == NK_BlockArgumentNode) {
+    char md[32]; snprintf(md, sizeof md, "_t%d", tm);
+    Buf box = {0};
+    emit_boxed_text(c, TY_MATCHDATA, md, &box);
+    buf_printf(b, "); SP_GC_ROOT(_t%d); ", tm);
+    int tp = emit_block_proc_temp(c, mblk, b);
+    buf_printf(b, "_t%d && _t%d ? sp_penum_call1(_t%d, %s) : %s; })", tm, tp, tp, box.p, box.p);
+    free(box.p);
+    return;
+  }
+  char md[32], dest[32];
+  snprintf(md, sizeof md, "_t%d", tm); snprintf(dest, sizeof dest, "_t%d", tr2);
+  buf_printf(b, "); sp_RbVal %s = sp_box_nil(); SP_GC_ROOT_RBVAL(%s); if (%s) {\n", dest, dest, md);
+  /* (the block's own calls are not the arm's: step_arm_begin) */
+  int arm = step_arm_begin();
+  CgPre pre = cg_pre_enter(b, g_indent);
+  const char *p0 = block_param_name(c, mblk, 0);
+  emit_scalar_member(c, mblk, p0, p0 ? rename_local(p0) : NULL, TY_MATCHDATA, md, b, g_indent);
+  emit_block_value_into(c, mblk, dest, 1, BV_DEST_DEFAULT, g_indent);
+  cg_pre_leave(pre);
+  step_arm_end(c, arm);
+  buf_printf(b, "} %s; })", dest);
 }
 
 static void emit_numeric_match_nomethod(Compiler *c, int id, const char *name, int recv, TyKind rt, Buf *b) {
@@ -368,15 +448,19 @@ static void emit_numeric_match_nomethod(Compiler *c, int id, const char *name, i
              name, tn, dv ? dv : "sp_box_nil()");
 }
 
-static void emit_str_re_matchdata(Compiler *c, int id, const char *pat, int recv, int argc, const int *argv, Buf *b) {
+static void emit_str_re_matchdata(Compiler *c, int id, const char *pat, const Buf *pattern_setup,
+                                  int recv, TyKind rt, int argc, const int *argv, Buf *b) {
   Buf mb; memset(&mb, 0, sizeof mb);
-  if (argc == 1) {
-    /* recv is the subject string; emit_match_recv_subject coerces a poly/nilable
-       receiver (`@message.subject.match(/re/)`) to the const char* slot */
-    buf_printf(&mb, "sp_re_matchdata(%s, ", pat); emit_match_recv_subject(c, id, recv, &mb); buf_puts(&mb, ")");
+  int plain = argc == 1 && !pattern_setup && yield_site_type(c, recv) != TY_POLY;
+  int never_nil = plain && recv_never_nil(c, recv);
+  if (plain && (rt == TY_STRING || (never_nil && rt != TY_POLY && rt != TY_NIL && rt != TY_BOOL))) {
+    /* recv is the subject string; a nil (`@message.subject.match(/re/)`)
+       raises as match?'s does */
+    buf_printf(&mb, "sp_re_matchdata(%s, %s", pat, never_nil ? "" : "sp_nil_recv_named(");
+    emit_str_expr(c, recv, &mb);
+    buf_puts(&mb, never_nil ? ")" : ", \"match\"))");
   } else {
-    buf_printf(&mb, "sp_re_matchdata_at(%s, ", pat); emit_match_recv_subject(c, id, recv, &mb);
-    buf_puts(&mb, ", "); emit_int_expr(c, argv[1], &mb); buf_puts(&mb, ")");
+    emit_string_matchdata_multi(c, recv, rt, pat, pattern_setup, argc, argv, &mb);
   }
   emit_matchdata_as_call(c, id, mb.p, b);
   free(mb.p);
@@ -705,17 +789,19 @@ static int emit_str_lit_match_arms(Compiler *c, int id, const NodeTable *nt, con
         return 1;
       }
       return 0;
-    case MOP_MATCH:
+    case MOP_MATCH: {
       if (rpoly && cplan_boxed_own_arm(c, name, argc)) return -1;
-      if (nt_ref(nt, id, "block") >= 0) {
+      int mblk = nt_ref(nt, id, "block");
+      if (mblk >= 0) {
         int tm = ++g_tmp, tr2 = ++g_tmp;
-        buf_printf(b, "({ sp_MatchData *_t%d = sp_re_matchdata(%s, ", tm, re_pat_name(are));
-        emit_match_recv_subject(c, id, recv, b);
+        buf_printf(b, "({ sp_MatchData *_t%d = (", tm);
+        emit_string_matchdata_multi(c, recv, rt, re_pat_name(are), NULL, argc, argv, b);
         emit_match_block_tail(c, id, tm, tr2, b);
         return 1;
       }
-      emit_str_re_matchdata(c, id, re_pat_name(are), recv, argc, argv, b);
+      emit_str_re_matchdata(c, id, re_pat_name(are), NULL, recv, rt, argc, argv, b);
       return 1;
+    }
     default:
       return 0;
     }
@@ -772,22 +858,16 @@ static int emit_re_lit_match_recv_arm(Compiler *c, int id, const NodeTable *nt,
                                       int recv, int argc, const int *argv, TyKind a0, Buf *b) {
   int rre = re_lit_index(c, recv);
   if (rre < 0) return 0;
-  if (nt_ref(nt, id, "block") >= 0) {
+  int mblk = nt_ref(nt, id, "block");
+  if (mblk >= 0) {
     /* /re/.match(str[, pos]) { |m| body } (#3642). */
     int tm = ++g_tmp, tr2 = ++g_tmp;
-    buf_printf(b, "({ sp_MatchData *_t%d = sp_re_matchdata%s(%s, ", tm, argc == 2 ? "_at" : "", re_pat_name(rre));
-    emit_str_expr_nilable(c, argv[0], b);
-    if (argc == 2) { buf_puts(b, ", "); emit_int_expr(c, argv[1], b); }
+    buf_printf(b, "({ sp_MatchData *_t%d = (", tm);
+    emit_re_recv_matchdata(c, re_pat_name(rre), argc, argv, a0, b);
     emit_match_block_tail(c, id, tm, tr2, b);
     return 1;
   }
-  if (argc == 1) {
-    buf_printf(b, "sp_re_matchdata(%s, ", re_pat_name(rre)); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")");
-  }
-  else {
-    char pn[32]; snprintf(pn, sizeof pn, "%s", re_pat_name(rre));
-    emit_re_subject_at(c, "sp_re_matchdata_at", pn, argv[0], a0, argv[1], b);
-  }
+  emit_re_recv_matchdata(c, re_pat_name(rre), argc, argv, a0, b);
   return 1;
 }
 
@@ -797,7 +877,7 @@ static int emit_re_dyn_arg_arms(Compiler *c, int id, const NodeTable *nt, const 
                                 TyKind rt, TyKind a0, Buf *b) {
   if (recv < 0 || argc < 1) return 0;
   NodeKind a0k = nt_kind(nt, argv[0]);
-  int is_interp_arg = a0k == NK_InterpolatedRegularExpressionNode;
+  int is_interp_arg = a0k == NK_InterpolatedRegularExpressionNode && !ty_is_object(rt);
   int is_regex_val_arg = !is_interp_arg && a0 == TY_REGEX &&
                          nt_type(nt, argv[0]) && a0k != NK_RegularExpressionNode &&
                          !ty_is_object(rt);
@@ -807,8 +887,12 @@ static int emit_re_dyn_arg_arms(Compiler *c, int id, const NodeTable *nt, const 
   if ((!is_interp_arg && !is_regex_val_arg) || poly_claimed || !is_match_family(name)) return 0;
 
   size_t pre_mark = g_pre->len;
-  int position_call = argc == 2 && mop == MOP_MATCH_P &&
-                      (rt == TY_STRING || rt == TY_SYMBOL || rt == TY_POLY || rt == TY_UNKNOWN);
+  int mblk = nt_ref(nt, id, "block");
+  int dyn_block_match = mop == MOP_MATCH && mblk >= 0 && !ty_is_numeric(rt);
+  int position_call = (argc == 2 && mop == MOP_MATCH_P &&
+                       (rt == TY_STRING || rt == TY_SYMBOL || rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_REGEX)) ||
+                      (mop == MOP_MATCH && !ty_is_numeric(rt) &&
+                       (argc >= 2 || dyn_block_match || rt == TY_POLY || rt == TY_NIL || rt == TY_BOOL));
   Buf pattern_setup = {0};
   Buf *outer_pre = g_pre;
   if (position_call) g_pre = &pattern_setup;
@@ -875,8 +959,15 @@ static int emit_re_dyn_arg_arms(Compiler *c, int id, const NodeTable *nt, const 
       }
       break;
     case MOP_MATCH:
-      if (argc == 1 || argc == 2) {
-        emit_str_re_matchdata(c, id, rp.p, recv, argc, argv, b);
+      if (mblk >= 0) {
+        int tm = ++g_tmp, tr2 = ++g_tmp;
+        buf_printf(b, "({ sp_MatchData *_t%d = (", tm);
+        emit_string_matchdata_multi(c, recv, rt, rp.p, position_call ? &pattern_setup : NULL, argc, argv, b);
+        emit_match_block_tail(c, id, tm, tr2, b);
+        handled = 1;
+      }
+      else if (argc >= 1) {
+        emit_str_re_matchdata(c, id, rp.p, position_call ? &pattern_setup : NULL, recv, rt, argc, argv, b);
         handled = 1;
       }
       break;
@@ -954,16 +1045,15 @@ static int emit_re_dyn_recv_arms(Compiler *c, int id, const NodeTable *nt,
     }
     break;
   case MOP_MATCH:
-    if (argc == 1 && nt_ref(nt, id, "block") >= 0) {
+    if (argc >= 1 && nt_ref(nt, id, "block") >= 0) {
       int tm = ++g_tmp, tr2 = ++g_tmp;
-      buf_printf(b, "({ sp_MatchData *_t%d = sp_re_matchdata(%s, ", tm, rp.p);
-      emit_str_expr(c, argv[0], b);
+      buf_printf(b, "({ sp_MatchData *_t%d = (", tm);
+      emit_re_recv_matchdata(c, rp.p, argc, argv, a0, b);
       emit_match_block_tail(c, id, tm, tr2, b);
       handled = 1;
     }
-    else if (argc == 1 || argc == 2) {
-      if (argc == 1) { buf_printf(b, "sp_re_matchdata(%s, ", rp.p); emit_re_subject(c, argv[0], a0, 1, b); buf_puts(b, ")"); }
-      else emit_re_subject_at(c, "sp_re_matchdata_at", rp.p, argv[0], a0, argv[1], b);
+    else if (argc >= 1) {
+      emit_re_recv_matchdata(c, rp.p, argc, argv, a0, b);
       handled = 1;
     }
     break;
@@ -990,7 +1080,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     int r = emit_str_lit_match_arms(c, id, nt, name, mop, recv, argc, argv, rt, a0, b);
     if (r) return r > 0;
   }
-  if (mop == MOP_MATCH && (argc == 1 || argc == 2) &&
+  if (mop == MOP_MATCH && argc >= 1 &&
       emit_re_lit_match_recv_arm(c, id, nt, recv, argc, argv, a0, b)) return 1;
   if (emit_re_dyn_arg_arms(c, id, nt, name, mop, recv, argc, argv, rt, a0, b)) return 1;
   if (emit_re_dyn_recv_arms(c, id, nt, mop, recv, argc, argv, rt, a0, b)) return 1;

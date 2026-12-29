@@ -21077,7 +21077,7 @@ static int emit_call_stmt_decl_noop(Compiler *c, int id, Buf *b, int indent, con
     int mbx = mbk >= 0 && nt_kind(nt, mbk) == NK_BlockArgumentNode ? nt_ref(nt, mbk, "expression") : -1;
     if (mbx >= 0) {
       emit_indent(b, indent); buf_puts(b, "(void)sp_poly_blk_conv("); emit_boxed(c, mbx, b);
-      buf_printf(b, ", %d);\n", kw_splat_user_may_convert(c));
+      buf_puts(b, ");\n");
     }
     emit_indent(b, indent);
     if (is_prepend_name(nm) && nt_int(nt, id, "mixin_on_main", 0))

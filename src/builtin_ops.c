@@ -444,7 +444,7 @@ static const BuiltinOp bop_rows[] = {
   /* what a splat of the value gathers: its to_a's elements, or the value alone (desugar_splat_to_a) */
   { BOP_KERNEL, "__splat_items", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE,
     "sp_poly_to_poly_array(sp_splat_to_array($b0))", 0, 0, BOPF_INTERNAL },
-  /* the Array itself that a splat converts the value to, its elements not read yet (split_kwsplat_calls) */
+  /* the Array itself that a splat converts the value to, its elements not read yet (split_kwsplat_calls, fwd_splat_converts) */
   { BOP_KERNEL, "__splat_list", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_splat_to_array($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__ary_operand", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE,
@@ -499,6 +499,10 @@ static const BuiltinOp bop_rows[] = {
   { BOP_KERNEL, "__core_extended", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_core_extended($b0, $i1)", 0, 0, BOPF_INTERNAL },
   /* is the value an OpenStruct with a member of the Symbol's name (desugar_ostruct_member_shadow) */
   { BOP_KERNEL, "__ostruct_member_p", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_ostruct_member_p($b0, $b1)", 0, 0, BOPF_INTERNAL },
+  /* the member table an OpenStruct's each_pair and to_h { } walk (desugar_ostruct_walk): of a typed receiver, of a boxed one (any other value itself), and the label of a boxed blockless each_pair */
+  { BOP_KERNEL, "__ostruct_table", 2, 2, BF_NONE, TY_SYM_POLY_HASH, BOPE_TEMPLATE, "sp_ostruct_table($b0, $b1)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__ostruct_walked", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_ostruct_walked($b0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__ostruct_pair_enum", 2, 2, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_ostruct_pair_enum($b0, $b1)", 0, 0, BOPF_INTERNAL },
   /* the implicit conversions of a call's operands, run ahead of the call (split_kwsplat_calls): a `**` operand's to_hash, a `&` operand's whole conversion (a kind that is already what the call converts stays what it is, typed; any other is converted at run time) */
   { BOP_KERNEL, "__reduce_operator", 1, 1, BF_NONE, TY_SYMBOL, BOPE_TEMPLATE,
     "sp_poly_inject_op($b0)", 0, 0, BOPF_INTERNAL },
@@ -507,7 +511,7 @@ static const BuiltinOp bop_rows[] = {
     BOP_K(TY_NIL) | BOP_K(TY_SYMBOL) | BOP_K(TY_PROC) | BOP_K(TY_CURRY) | BOP_K(TY_METHOD) |
     BOP_K(TY_STR_INT_HASH) | BOP_K(TY_STR_STR_HASH) | BOP_K(TY_INT_INT_HASH) | BOP_K(TY_INT_STR_HASH) |
     BOP_K(TY_SYM_POLY_HASH) | BOP_K(TY_STR_POLY_HASH) | BOP_K(TY_POLY_POLY_HASH), 0, BOPF_INTERNAL },
-  { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, TY_POLY, BOPE_CONV_USER_OK, "sp_poly_blk_conv", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__blk_conv",  1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_poly_blk_conv($b0)", 0, 0, BOPF_INTERNAL },
   /* (p's text for an object of the program's in $stdout: desugar_std_stream_bare_output) */
   { BOP_KERNEL, "__p_line_to", 2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_poly_p_line_to($b0, $b1)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__text_to",   2, 2, BF_NONE, TY_BOOL, BOPE_TEMPLATE, "sp_poly_text_to($b0, $b1)", 0, 0, BOPF_INTERNAL },
@@ -4739,7 +4743,7 @@ static const BopShareRow bop_share_rows[] = {
 
   /* An OpenStruct's fields are its elements; a field's reader and writer
      (`os.name`, `os.name = s`) are read as `[]` and `[]=`. each_pair has
-     no row: codegen refuses it. */
+     no row: it is a walk of the member table by then (desugar_ostruct_walk). */
   { TY_OPENSTRUCT, "[]",          BSH_ELEM },
   { TY_OPENSTRUCT, "dig",         BSH_ELEM },
   { TY_OPENSTRUCT, "delete_field", BSH_FETCH },
@@ -4752,6 +4756,9 @@ static const BopShareRow bop_share_rows[] = {
   { BOP_KERNEL, "__core_extend", BSH_PURE },
   { BOP_KERNEL, "__core_extended", BSH_PURE },
   { BOP_KERNEL, "__ostruct_member_p", BSH_PURE },
+  { BOP_KERNEL, "__ostruct_table", BSH_ARGS },
+  { BOP_KERNEL, "__ostruct_walked", BSH_ARGS },
+  { BOP_KERNEL, "__ostruct_pair_enum", BSH_ARGS },
   { BOP_KERNEL, "__env_value", BSH_PURE },
   { BOP_KERNEL, "puts",     BSH_PURE },
   { BOP_KERNEL, "print",    BSH_PURE },

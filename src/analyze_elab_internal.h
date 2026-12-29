@@ -98,8 +98,9 @@ typedef struct {
   /* first_site[f]: the first statement of the main region (region 0) holding
      a load that may run file f (a load in a method body stands at its def's
      statement, one of a computed path, which may name any file, at the
-     statement it runs no earlier than: runs_from), INT_MAX when none does,
-     -1 when one stands elsewhere */
+     statement it runs no earlier than: runs_from, and one in a file of
+     another region at that file's first site), INT_MAX when none does, -1
+     when one stands where the record cannot tell */
   int *first_site;
 } ElabReqCache;
 

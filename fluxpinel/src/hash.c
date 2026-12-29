@@ -548,6 +548,8 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   if (argc == 1 && !blk && FX_IS("default=")) {
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
     sp_gc_wb(m);
+    m->dproc = NULL;
+    m->dproc_self = NULL;
     m->default_v = argv[0];
     *out = argv[0];
     return 1;

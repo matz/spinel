@@ -581,35 +581,6 @@ void emit_poly_fetch_absent(Compiler *c, int argc, const int *atmp, TyKind dty, 
   }
 }
 
-/* Names of the universal Object/Kernel predicates the poly switch supplies a
-   builtin default arm for (eql?, equal?, is_a?, kind_of?, instance_of?,
-   frozen?, nil?). Every value answers these, but the generic poly dispatch only
-   emits a user `case` arm per class that defines the name -- a poly value that
-   is a builtin scalar (or an object of a class without the override) otherwise
-   fell through to "undefined method '<m>' for poly" at runtime, the dominant
-   real gap under the ruby/spec harness (`x.should.eql?(y)` and friends). */
-int poly_pred_kind(const char *name, int argc) {
-  if (!name) return 0;
-  /* zero?/positive?/negative? are numeric rather than universal, but they take
-     the same default arm: a user class defining one of them makes this switch
-     the only path, and a Float or Integer reaching it must still answer its own
-     sign instead of the empty default. sp_poly_zero_p and friends raise
-     NoMethodError for a tag that has no sign, as CRuby does. */
-  if (argc == 0) return (sp_streq(name, "frozen?") || sp_streq(name, "nil?") ||
-                         sp_streq(name, "zero?") || sp_streq(name, "positive?") ||
-                         sp_streq(name, "negative?") ||
-                         /* the rest of the numeric predicates: a class merely
-                            defining `finite?` took this switch for every
-                            union-typed number in the program, and the Float
-                            or Integer reaching it raised (#4651, #4650) */
-                         sp_streq(name, "finite?") || sp_streq(name, "nan?") ||
-                         sp_streq(name, "real?") || sp_streq(name, "integer?")) ? 1 : 0;
-  if (argc == 1) return (sp_streq(name, "eql?") || sp_streq(name, "equal?") ||
-                         sp_streq(name, "is_a?") || sp_streq(name, "kind_of?") ||
-                         sp_streq(name, "instance_of?")) ? 1 : 0;
-  return 0;
-}
-
 /* Can the value of node, held as t, be a nil that t's slot keeps as NULL
    (a Symbol's as its nil id)? A user object's is asked by its own arms. */
 /* (a Time is nil only in a local no write has reached, or one a write of
@@ -1475,13 +1446,18 @@ static void emit_poly_kw_handle(const PolyKw *kw, int e, const char *tn, Buf *pa
    Other allocations compete with the other arguments of the C call. */
 typedef enum { AA_MISSING, AA_HELD, AA_ALLOC, AA_ROOT } ArmArgEffect;
 
+static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *pv, int tmp,
+                              TyKind at, int at_h, int root, Buf *pa);
+
 static ArmArgEffect arm_conversion_effect(Compiler *c, TyKind at, int at_h, TyKind pt, int pt_h) {
   if (pt == TY_POLY && at != TY_POLY)
     return repr_box_allocates(c, repr_rendered(c, at, at_h)) ? AA_ALLOC : AA_HELD;
   /* Unboxing can rebuild a typed container. A String handle may have
      to be materialized from bytes. */
   if (at == TY_POLY && !ty_is_untyped(pt)) return AA_ALLOC;
+  if (pt == TY_POLY_ARRAY && ty_is_prim_array(at)) return AA_ALLOC;
   if (seeded_array_kind_mismatch(pt, at)) return AA_ALLOC;
+  if (ty_is_hash(pt) && ty_is_hash(at) && pt != at) return AA_ALLOC;
   if (pt_h && at == TY_STRING && !at_h) return AA_ALLOC;
   if (pt == TY_BIGINT && at != TY_BIGINT && ty_is_numeric(at)) return AA_ALLOC;
   return AA_HELD;
@@ -1546,33 +1522,26 @@ static ArmArgEffect emit_poly_kw_param(Compiler *c, Scope *ms, int a, const Poly
   }
   else if (e_found >= 0) {
     LocalVar *kpv = scope_local(ms, pnm);
-    Repr kpr = kpv ? repr_of_slot(c, kpv) : (Repr){ .as_ty = TY_UNKNOWN };
-    TyKind kpt = kpr.as_ty;
+    Repr kpr = kpv ? repr_of_slot(c, kpv) : (Repr){ .as_ty = TY_POLY };
+    TyKind kpt = kpr.as_ty == TY_UNKNOWN ? TY_POLY : kpr.as_ty;
     int kpt_h = kpr.handle;
     TyKind at = kw->kwty[e_found];
+    int kval = nt_ref(nt, kw->kwels[e_found], "value");
     effect = arm_conversion_effect(c, at, 0, kpt, kpt_h);
     char tn[32]; snprintf(tn, sizeof tn, "_t%d", kw->kwtmp[e_found]);
-    if (kpt == TY_POLY && at != TY_POLY) emit_boxed_text(c, at, tn, pa);
-    /* a boxed value may be nil, which an Integer or Float keyword takes as
-       its own nil: the plain unbox read the zero under the nil tag */
-    else if (at == TY_POLY && !ty_is_untyped(kpt)) {
-      /* an Integer or Float keyword slot holding its nil takes the oint; a
-         plain one the value (a nil raised, not read as 0) */
-      if (oint_kind(kpt) && !(kpv && slot_is_oint(kpv))) emit_unbox_text(c, kpt, tn, pa);
-      else emit_unbox_nilable_repr(c, repr_rendered(c, kpt, kpt_h), tn, pa);
-    }
-    /* a plain number into a keyword slot that holds its nil: lifted */
-    else if (oint_kind(kpt) && kpv && slot_is_oint(kpv) && at == kpt) buf_printf(pa, "%s(%s)", oint_of(kpt), tn);
-    else if (oint_kind(kpt) && kpv && slot_is_oint(kpv) && at == TY_NIL) buf_puts(pa, oint_nil(kpt));
     /* a String keyword the arm holds as the shared handle */
-    else if (at == TY_STRING && kpt_h)
+    if (at == TY_STRING && kpt_h) {
       emit_poly_kw_handle(kw, e_found, tn, pa);
-    /* an Integer into a keyword that also takes a Bignum is made one, and held */
-    else if (kpt == TY_BIGINT && at == TY_INT) {
-      buf_printf(pa, "sp_bigint_new_int(%s)", tn);
-      effect = AA_ROOT;
     }
-    else { emit_obj_upcast_prefix(c, kpt, at, pa); buf_puts(pa, tn); }
+    else {
+      if (kval >= 0 && kpt == TY_POLY_ARRAY && ty_is_prim_array(at))
+        refuse_copied_array_arg(c, ms, a, kval, at);
+      if (kval >= 0 && kpv && kpv->rbs_seeded && seeded_array_kind_mismatch(kpt, at))
+        refuse_copied_poly_array_arg(c, ms, a, kval, kpt);
+      if (kval >= 0 && kpt == TY_POLY_POLY_HASH && ty_is_hash(at) && at != TY_POLY_POLY_HASH)
+        refuse_copied_hash_arg(c, ms, a, kval);
+      emit_poly_temp_as(c, kpt, kpt_h, kpv, kw->kwtmp[e_found], at, 0, 1, pa);
+    }
   }
   else effect = AA_MISSING;  /* Use the same default path as a positional. */
   cg_self_unbind(sv_sb);
@@ -4522,6 +4491,7 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
   }
   /* a plain number into a parameter slot that holds its nil: lifted */
   else if (oint_kind(pt) && pv && slot_is_oint(pv) && at == pt) buf_printf(pa, "%s(%s)", oint_of(pt), tn);
+  else if (pt == TY_FLOAT && pv && slot_is_oint(pv) && at == TY_INT) buf_printf(pa, "sp_ofloat_of((sp_float)%s)", tn);
   else if (oint_kind(pt) && pv && slot_is_oint(pv) && at == TY_NIL) buf_puts(pa, oint_nil(pt));
   /* A held shared handle into a plain String parameter takes its read
      face. Keep that copy rooted across the other parameters' reads and
@@ -4559,6 +4529,40 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
     emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, &bx);
     emit_unbox_text(c, pt, bx.p ? bx.p : "sp_box_nil()", pa);
     free(bx.p);
+  }
+  /* a typed String-keyed Hash into a StrPolyHash parameter (`Hash[String, untyped]`):
+     rebuilt with boxed values (a raw pass reinterprets the struct layout),
+     preserving NULL and rooted across the other parameters' reads and defaults */
+  else if (pt == TY_STR_POLY_HASH && (at == TY_STR_STR_HASH || at == TY_STR_INT_HASH)) {
+    int t = ++g_tmp;
+    const char *fn = at == TY_STR_STR_HASH ? "sp_StrPolyHash_from_str_str_hash"
+                                           : "sp_StrPolyHash_from_str_int_hash";
+    buf_printf(g_pre, "sp_StrPolyHash *_t%d = %s ? %s(%s) : NULL; SP_GC_ROOT(_t%d); ", t, tn, fn, tn, t);
+    buf_printf(pa, "_t%d", t);
+  }
+  /* any typed Hash into a general PolyPolyHash parameter: boxed and converted
+     via sp_poly_as_poly_poly_hash, preserving NULL, frozen state, and default */
+  else if (pt == TY_POLY_POLY_HASH && ty_is_hash(at) && at != TY_POLY_POLY_HASH) {
+    int t = ++g_tmp;
+    Buf bx = {0};
+    emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, &bx);
+    buf_printf(g_pre, "sp_PolyPolyHash *_t%d = sp_poly_as_poly_poly_hash(%s); SP_GC_ROOT(_t%d); ",
+               t, bx.p ? bx.p : "sp_box_nil()", t);
+    free(bx.p);
+    buf_printf(pa, "_t%d", t);
+  }
+  /* a Hash of another kind into a seed-pinned Hash parameter: boxed, then
+     read back through the parameter's converting entry, rooted in g_pre */
+  else if (pv && pv->rbs_seeded && ty_is_hash(pt) && ty_is_hash(at) && pt != at) {
+    int t = ++g_tmp;
+    Buf bx = {0}, cv = {0};
+    emit_boxed_repr(c, repr_rendered(c, at, at_h), tn, &bx);
+    emit_unbox_text(c, pt, bx.p ? bx.p : "sp_box_nil()", &cv);
+    const char *hn = ty_hash_cname(pt);
+    buf_printf(g_pre, "sp_%sHash *_t%d = %s; SP_GC_ROOT(_t%d); ",
+               hn ? hn : "PolyPoly", t, cv.p ? cv.p : "NULL", t);
+    free(bx.p); free(cv.p);
+    buf_printf(pa, "_t%d", t);
   }
   /* a subclass argument into an ancestor-typed parameter: layout-compatible,
      but C wants it spelled (#3418) */
@@ -4929,6 +4933,8 @@ static ArmArgEffect emit_poly_arm_param(Compiler *c, Scope *ms, int a, const Arg
         refuse_copied_array_arg(c, ms, a, A->argv[k], at);
       if (pv && pv->rbs_seeded && seeded_array_kind_mismatch(pt, at))
         refuse_copied_poly_array_arg(c, ms, a, A->argv[k], pt);
+      if (pt == TY_POLY_POLY_HASH && ty_is_hash(at) && at != TY_POLY_POLY_HASH)
+        refuse_copied_hash_arg(c, ms, a, A->argv[k]);
       emit_poly_temp_as(c, pt, pt_h, pv, A->atmp[k], at, at_h, read_root, pa);
       return arm_conversion_effect(c, at, at_h, pt, pt_h);
     }

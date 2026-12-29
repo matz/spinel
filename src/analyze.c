@@ -41567,7 +41567,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
   if (blk >= 0 && subst) P->lo = 1;
   /* insert(i, *objs) spreads at run time (emit_array_splat_mutator) */
   if (sp_streq(cnm, "insert") && sp_at > 0) return 0;
-  if (nt_safe_nav(nt, id)) return 0;
+  if (nt_safe_nav(nt, id) && (nt_ref(nt, id, "receiver") < 0 || nt_attr_write(nt, id))) return 0;
   int own_rest = P->spec && nt_kind(nt, ex) == NK_LocalVariableReadNode &&
                  comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(nt, ex, "name")) &&
                  !comp_lvw_any_sc(c, (int)(comp_scope_of(c, id) - c->scopes), nt_str(nt, ex, "name"));
@@ -42003,7 +42003,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   P.fixed = argc - 1;
   for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) P.fixed--;
   int base = nt->count, pre[32], npre = 0, fargs[24];
+  int safe = nt_safe_nav(nt, id), trecv = P.recv;
   splat_disp_hold_operands(c, &P, argv, ex, fargs, pre, &npre);
+  int head = P.recv != trecv;   /* (the receiver's hold is the first) */
   int arm = splat_disp_build_else_arm(c, &P, fargs);
   /* built from the longest count down, each arm the else of the next */
   int first_len = P.lo - P.fixed < 0 ? 0 : P.lo - P.fixed;
@@ -42022,6 +42024,12 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   }
   pre[npre++] = arm;
   if (P.aw_val >= 0) pre[npre++] = nt_clone_subtree(nt, fargs[P.aw_val]);
+  /* `x&.m(*a)`: nil for a nil x, whose arguments do not run */
+  if (safe) {
+    pre[head] = sd_safe_nav(nt, P.recv, pre + head, npre - head);
+    npre = head + 1;
+    nt_set_safe_nav(nt, id, 0);
+  }
   int paren = ast_paren(nt, ast_stmts(nt, pre, npre));
   cplan_ver_unpin(c, id);
   nt_set_itself_call(nt, id);

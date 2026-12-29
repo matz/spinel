@@ -3929,7 +3929,7 @@ static int range_each_is_external(Compiler *c, int id) {
                  long to list is pulled only as far as they read) */
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
-              sp_streq(m, "lazy") ||
+              sp_streq(m, "lazy") || (sp_streq(m, "sum") && nt_ref(nt, n, "block") >= 0) ||
               /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
                  Enumerator an Array's blockless each answers does) */
               range_each_array_only(m))) return 1;

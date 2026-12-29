@@ -1,0 +1,9 @@
+[:break_int, 7]
+[:break_int_3, 3]
+[:break_int_init, 7]
+[:break_str, "z"]
+[:break_str_c, "c"]
+[:finite_int, 10, 20, 20]
+[:finite_str, "abc", "aabb"]
+[:empty, 0, 5]
+TypeError: can't iterate from NilClass

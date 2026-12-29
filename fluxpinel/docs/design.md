@@ -1390,7 +1390,9 @@ option `--select`.
     `instance_eval`, `class_eval`, `module_eval`, `binding`,
     `Kernel#binding`. spinel
     compiles such a place to a raise. The command counts the place as a
-    refused place. With `--select`, the interpreter then runs all of the
+    refused place. With `--select`, a `binding` for an ERB has a rule
+    ("The rule of `ERB.new(...).result(binding)`" below). Any other
+    such place has no rule, and the interpreter then runs all of the
     program.
   - The same warning with another name stays a warning. spinel tells it
     for a place that the program can pass by.
@@ -1765,6 +1767,58 @@ spinel refuses. spinel compiles the rest of the program. With no
   - A limit stays. The value of a constant of the file can be an object
     of a class of the file. The compiled part reads the constant, and a
     call of a method of the object fails there.
+- **The rule of `ERB.new(...).result(binding)`.** spinel compiles a
+  `binding` as an object to a raise, with a warning. Its
+  `docs/limitations.md` has the limit in the fundamental ones.
+  - The rule is `select/rules/erb_binding.rb`. It takes a `binding`
+    that is the one argument of `result` or `run`, on an
+    `ERB.new(...)` of the same expression.
+  - The compiled part makes the Ruby source of the template, with
+    `ERB#src` of the erb package of spinel. The interpreter runs one
+    `eval` of that source. The text of the place has a
+    `require "erb/compiler"`, as `src` needs that file.
+  - The template is a String of the run, so the build does not know
+    its names. The `eval` gets each local of the place: the locals of
+    the method and of the blocks around the place. A local that the
+    place writes only after the call is `nil`, as in CRuby.
+  - The rule leaves these forms, and the interpreter then runs all of
+    the program:
+    - a `binding` in a local, or as an argument of another call
+    - an ERB in a local (`e.result(binding)`)
+    - an `ERB.new` with a `trim_mode` that is not the literal `nil` or
+      `"-"`, with keywords that the text does not show, or with more
+      than one positional argument (the package has no other mode)
+    - a local that is a Method of the compiled part
+      (`m = method(:name)`), a local with the name of a reserved word,
+      and a local that a loop, a `retry` or a block around the call
+      writes after the call
+    - a call with a block, or on more than one line
+    - a call in the default value of a parameter
+    - a place in the body of `class << self`
+  - The text calls `::Kernel.eval` and `::Kernel.print`, as the class of
+    the place can have a method `eval` or `print`.
+  - The template does not have all that a binding of CRuby has. The
+    command tells it on the line of the place. These cases give a
+    result that is not the result of CRuby, with no error:
+    - A write of a local in the template does not change the local of
+      the method.
+    - `block_given?` is false, and `__method__` is `nil`.
+    - A global variable of the program is `nil`, but the ones that the
+      two parts share (`eval_with.rb`).
+    - A block that the method keeps and calls later sees the value of
+      a local at the call.
+  - These cases stop with an error:
+    - `yield` and `return` (`LocalJumpError`)
+    - a class variable (`NameError`)
+    - a write of an instance variable that the compiled class names
+      (`NotImplementedError`)
+    - a call of a private method or a protected method of the class,
+      or of a method of the top level, before the first `load` of a
+      file (`NoMethodError`). That `load` defines these methods in the
+      interpreter (section 3.3.19), and the call then works. A private
+      `attr_reader` raises in the 2 cases.
+    - a name that is no local and no method (`NoMethodError`, where
+      CRuby raises `NameError`)
 - **A constant of the interpreter alone.** The code that the
   interpreter runs can define a constant: the file of a `load`, or the
   file of an `autoload`. The compiled part does not have such a

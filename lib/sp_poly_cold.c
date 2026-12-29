@@ -13987,6 +13987,8 @@ sp_RbVal sp_poly_to_h_val(sp_RbVal v) { v = sp_arr_res(v);
   }
   sp_RbVal eh = sp_obj_each_to_h(v);
   if (eh.tag == SP_TAG_OBJ) return eh;
+  /* (a Range's or an Enumerator's elements are its pairs) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id < 0) return sp_poly_to_h_m(v);
   sp_raise_nomethod(sp_nomethod_msg("to_h", v));
   return sp_box_nil();
 }

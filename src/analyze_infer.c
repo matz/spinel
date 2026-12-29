@@ -6841,11 +6841,12 @@ static TyKind an_splat_count_join(Compiler *c, int id, TyKind bt) {
 }
 
 /* Does a builtin class the boxed receiver recv may hold have method nm, by the method tables generated from
-   CRuby (builtin_method_answers)? Object's and Kernel's names are every value's, which the rules answer apart. */
+   CRuby (builtin_method_answers)? Object's and Kernel's names are every value's. */
 static int poly_recv_builtin_has(Compiler *c, int recv, const char *nm) {
   static const char *const cls[] = { "Array", "Hash", "String", "Integer", "Float", "Symbol", "Range", "Proc",
                                      "Regexp", "MatchData", "Time", "Enumerator", "Rational", "Complex", "Set", NULL };
-  if (recv < 0 || !nm || builtin_method_answers("Object", nm, 1)) return 0;
+  if (recv < 0 || !nm) return 0;
+  if (builtin_method_answers("Object", nm, 1)) return 1;
   for (int k = 0; cls[k]; k++) {
     int slot = builtin_core_class_slot(cls[k]);
     if (slot >= 0 && builtin_method_answers(cls[k], nm, 1) && cls_fact_may_hold_builtin(c, recv, slot)) return 1;

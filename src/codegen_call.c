@@ -3943,9 +3943,10 @@ static int class_own_constants(Compiler *c, int ci, const char **out, const char
   int n0 = n;
   n = class_body_constants(c, ci, out, shown, max, n);
   if (n < max) n = class_path_constants(c, ci, out, shown, max, n);
-  /* a private constant is not listed */
+  /* a private constant is not listed, nor the class a `Class.new` no constant holds was given a name for */
   int w = n0;
   for (int k = n0; k < n; k++) {
+    if (!strncmp(out[k], "SpinelAnonClass", 15) && isdigit((unsigned char)out[k][15])) continue;
     if (class_const_listed_private(c, ci, shown[k] ? shown[k] : out[k])) continue;
     out[w] = out[k]; shown[w] = shown[k]; w++;
   }

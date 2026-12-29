@@ -7572,6 +7572,7 @@ static int sg_delegate_scope(Compiler *c, Scope *s) {
     pm = scope_unspliced_fn(c, pm);
     if (pm >= 0 && !scope_written(c, &c->scopes[pm])) pm = -1;
   }
+  if (pm < 0 && (pm = scope_unspliced_fn(c, an_mixin_behind(c, s))) >= 0 && !scope_written(c, &c->scopes[pm])) pm = -1;
   if (pm < 0 || pm >= c->nscopes) return -1;
   /* (a proc form no call runs, as its method takes the block as a proc itself: that method) */
   if (c->scopes[pm].is_proc_form && !proc_form_live(c, pm)) {
@@ -10909,7 +10910,12 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
         buf_puts(&cb, ", ");
         Repr ar = a ? repr_of_slot(c, a) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
         Repr bpr = bp ? repr_of_slot(c, bp) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
-        if (!a || !bp || (ar.as_ty == bpr.as_ty && ar.handle == bpr.handle)) buf_puts(&cb, an);
+        int ao = a && slot_is_oint(a), bo = bp && slot_is_oint(bp);
+        /* (an Integer or Float slot that can hold nil, on either side) */
+        if (a && bp && ao != bo && a->type == bp->type) buf_printf(&cb, "%s(%s)", ao ? oint_arg(a->type) : oint_of(a->type), an);
+        else if (ao && bp && bp->type == TY_POLY) buf_printf(&cb, "%s(%s)", oint_box(a->type), an);
+        else if (a && bo && a->type == TY_POLY) buf_printf(&cb, "%s(%s)", oint_unbox(bp->type), an);
+        else if (!a || !bp || (ar.as_ty == bpr.as_ty && ar.handle == bpr.handle)) buf_puts(&cb, an);
         else if (bp->type == TY_POLY) emit_boxed_repr(c, ar, an, &cb);
         else emit_unbox_repr(c, bpr, an, &cb);
       }

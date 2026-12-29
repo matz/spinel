@@ -23685,6 +23685,14 @@ int elab_def_before_window(Compiler *c, const ElabWindow *w, int def) {
   return d.region >= 0 && !elab_point_may(c, def) && !elab_point_partial(c, def) && elab_cmp(d, w->from) == PROG_BEFORE;
 }
 
+/* See analyze.h. */
+int elab_def_after_call(Compiler *c, int id, int def) {
+  ElabWindow w;
+  if (def < 0 || elab_call_window(c, id, &w) != ELAB_YES || w.post) return 0;
+  LoadPoint d = elab_point_of(c, def);
+  int at = d.region >= 0 ? elab_cmp(d, w.to) : PROG_UNKNOWN;
+  return at == PROG_SAME || at == PROG_AFTER;
+}
 /* ...in a block the record takes to run at once, one whose typed call
    target keeps it (blk_kept), where the pass has marked it: a call there may
    be one a target keeps, before the typed pass has marked it */

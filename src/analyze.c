@@ -1395,6 +1395,7 @@ static void cr_live_reach_as(CrLive *lv, int t, int bound) {
       !c->classes[k].is_value_type && c->classes[k].parent >= 0) {
     int pm = call_target(c, -1, c->classes[k].parent, sc->name, CT_METHODS | CT_SHARED, NULL);
     if (pm < 0) pm = an_enum_stream_behind(c, sc);
+    if (pm < 0) pm = an_mixin_behind(c, sc);
     if (pm >= 0 && pm < c->nscopes && pm != t) cr_live_reach_as(lv, pm, 1);
   }
 }
@@ -7645,6 +7646,16 @@ int an_enum_stream_behind(Compiler *c, const Scope *s) {
   int par = c->classes[k].parent, kind = s->name ? enum_stream_kind(s->name, s->nparams) : -1;
   if (kind < 0 || !comp_enum_reaches(c, par) || !comp_enum_answers_first(c, -1, par, s->name)) return -1;
   return call_target(c, -1, par, enum_stream_helper_names[kind], CT_METHODS | CT_SHARED, NULL);
+}
+/* See analyze_internal.h. */
+int an_mixin_behind(Compiler *c, const Scope *s) {
+  int k = s->class_id;
+  if (k < 0 || s->is_cmethod || !s->name || !c->classes[k].is_singleton_of || c->classes[k].parent < 0) return -1;
+  int blk = s->is_proc_form || (s->blk_param && s->blk_param[0]);
+  if (s->is_proc_form && s->pf_source > 0 && s->pf_source <= c->nscopes) s = &c->scopes[s->pf_source - 1];
+  char name[96];
+  int n = snprintf(name, sizeof name, MIXIN_BEHIND_FMT, s->nparams, blk || s->yields, s->name);
+  return n < (int)sizeof name ? call_target(c, -1, c->classes[k].parent, name, CT_METHODS | CT_SHARED, NULL) : -1;
 }
 /* The methods builtins/enumerable.rb walks #each for, and what each takes of
    a yield of several values: the Array of them as one element (EW_ONE), or
@@ -30416,8 +30427,10 @@ int make_yield_proc_forms(Compiler *c) {
     int named = pf_scope_named(c, src, src->name);
     int entry_arm = (src->replaced && named >= 0 && named != s && c->scopes[named].entry && !c->scopes[named].yields) ||
                     (s < n0 && entry_arms[s]);
+    /* a mixin's method an object's own stands before (an_mixin_behind) runs from that method alone, never spliced */
+    int behind = src->def_node >= 0 && nt_int(nt, src->def_node, "mixin_behind", 0);
     /* (whether a caller other than the unspliced call of blk_captured may run the clone) */
-    int other_caller = src->class_id < 0 || (!src->is_cmethod && anh_has(&top_over, src->name)) || shadow_clone ||
+    int other_caller = src->class_id < 0 || behind || (!src->is_cmethod && anh_has(&top_over, src->name)) || shadow_clone ||
                        exc_init || exc_reopen || display || conv || exc_text || hook || case_eqq || init_version || entry_arm || top_bound ||
                        pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) || pf_alias_wanted(c, src) ||
                        pf_in_class_dispatch(c, src) || (src->ctor_cycle && ctor_graph_init(c, s)) ||
@@ -52949,6 +52962,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_root_instance_method", desugar_root_instance_method(c));   /* old = instance_method(:inspect) ahead of def inspect -> Object.instance_method(:inspect) */
   AN_STEP_V("desugar_and_or_defs", desugar_and_or_defs(c));   /* c && (def m = 1) in a class body -> if c; def m = 1; end */
   AN_STEP_V("desugar_mixin_stand_ins", desugar_mixin_stand_ins(c));   /* include Enumerable + a def of its name that may not run -> def name(*a, &b) = super */
+  AN_STEP_V("desugar_singleton_behinds", desugar_singleton_behinds(c));   /* include Enumerable + def o.first -> a hidden def with super into first */
   analyze_cond_def_groups(c);
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
   AN_STEP_V("desugar_feature_hook_removes", desugar_feature_hook_removes(c));   /* a mark after a removal of a feature hook */

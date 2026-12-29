@@ -19381,7 +19381,7 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   if (recv < 0 && emit_bare_reader_arity(c, id, name, argc, argv, b)) return 1;
-  if (!g_gate_raise || nt_vcall(nt, id)) return 0;
+  if (hash_self || !g_gate_raise || nt_vcall(nt, id)) return 0;
   /* Name-based reachability can pull in a dead method whose call
      has an answer only on an unrelated class (#4340). */
   int other = call_misses_self_method(c, id);

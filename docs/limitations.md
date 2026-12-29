@@ -726,7 +726,10 @@ subclass of it.
 **Constructors.** `TCPServer.new(port)` / `TCPServer.new(host, port)`,
 `TCPSocket.new(host, port)`, `UDPSocket.new`, `UNIXServer.new(path)`,
 `UNIXSocket.new(path)`. Each class's `.open` is its `.new`, and with a block closes
-the socket after it.
+the socket after it. A host, here and in the methods below, is a String, `nil`,
+or an IPv4 address as an Integer, with `""` and `"<any>"` for the wildcard
+address and `"<broadcast>"` for the broadcast one; a port is an Integer, a
+String of digits, a service's name, or `nil`.
 `TCPSocket.new(host, port, connect_timeout: seconds)` gives up on a connect
 nothing answers after that long and raises `IO::TimeoutError`, as CRuby does;
 `nil` is no limit. The seconds are one deadline for every address the name

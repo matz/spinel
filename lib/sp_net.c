@@ -129,6 +129,16 @@ static void sp_net_resolve_run(void *p) {
     struct sp_net_resolve_job *j = p;
     j->rc = getaddrinfo(j->host, j->port, j->hints, j->res);
 }
+/* The host getaddrinfo(3) is asked for a program's, as CRuby's ext/socket
+   reads it: "" and "<any>" are the IPv4 wildcard and "<broadcast>" its
+   broadcast address. NULL (nil) stays: the loopback, or the wildcard where
+   AI_PASSIVE is given. */
+const char *sp_net_host_name(const char *host) {
+    if (!host || (*host && *host != '<')) return host;
+    if (!*host || strcmp(host, "<any>") == 0) return "0.0.0.0";
+    return strcmp(host, "<broadcast>") == 0 ? "255.255.255.255" : host;
+}
+
 static int sp_net_is_numeric_host(const char *host, int family) {
     if (!host || !*host || strchr(host, '%')) return 0;
     struct in_addr a4;
@@ -301,10 +311,10 @@ static int sp_net_backlog(int backlog) {
 }
 
 /* TCPServer.new(host, port): like sp_net_listen but bound to a specific
-   address, resolved through getaddrinfo (so "localhost" works). A NULL/empty
-   host binds INADDR_ANY. A backlog of 0 is SOMAXCONN. The port goes to the
-   resolver as given, as CRuby passes it. Returns the listening fd, or -1.
-   (#2922) */
+   address, resolved through getaddrinfo (so "localhost" works). A NULL host
+   is the wildcard address, and so is an empty one (sp_net_host_name). A
+   backlog of 0 is SOMAXCONN. The port goes to the resolver as given, as
+   CRuby passes it. Returns the listening fd, or -1. (#2922) */
 int sp_net_listen_host(const char *host, int port, int backlog) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
@@ -313,7 +323,7 @@ int sp_net_listen_host(const char *host, int port, int backlog) {
     hints.ai_flags    = AI_PASSIVE;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
-    if (sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &res) != 0) return -1;
+    if (sp_net_resolve(sp_net_host_name(host), portbuf, &hints, &res) != 0) return -1;
     int fd = -1, err = 0;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         fd = sp_net_socket_cloexec(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
@@ -350,7 +360,7 @@ int sp_net_listen_all(const char *host, int port, int *fds, int cap, const char 
     hints.ai_flags    = AI_PASSIVE;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
-    int rc = sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &res);
+    int rc = sp_net_resolve(sp_net_host_name(host), portbuf, &hints, &res);
     if (rc != 0) { *op = gai_strerror(rc); return -1; }
     int n = 0, e = 0;
     *op = "bind(2)";
@@ -930,22 +940,22 @@ int sp_net_fd_family(int fd) {
 /* Where a datagram socket's bind, connect or send(mesg, flags, host, port)
    goes: the first address `host` and `port` resolve to within `family`
    (any, when AF_UNSPEC), copied into `to` (of `cap` bytes), and its length;
-   -1 when they do not resolve. `passive` takes the wildcard address for no
-   host, as a bind does. Apart from the call itself because the lookup
+   -1 when they do not resolve. No host is the loopback, for a bind too, as
+   in CRuby. Apart from the call itself because the lookup
    parks: the caller takes its use of the handle for the call alone, as a
    use spans no park (sp_io.c). */
-int sp_net_udp_addr(int family, const char *host, int port, int passive, void *to, int cap) {SP_GC_ROOT_STR(host);
+int sp_net_udp_addr(int family, const char *host, int port, void *to, int cap) {SP_GC_ROOT_STR(host);
+    host = sp_net_host_name(host);
     int fast = sp_net_parse_numeric_sockaddr(family, host, port, to, cap);
     if (fast >= 0) return fast;
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = family;
     hints.ai_socktype = SOCK_DGRAM;
-    if (passive) hints.ai_flags = AI_PASSIVE;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
     struct addrinfo *head = NULL;
-    if (sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &head) != 0) return -1;
+    if (sp_net_resolve(host, portbuf, &hints, &head) != 0) return -1;
     if (!head || head->ai_addrlen > (socklen_t)cap) {
         if (head) freeaddrinfo(head);
         errno = EINVAL;
@@ -1275,7 +1285,7 @@ int sp_net_getaddress(const char *host, char *ipbuf, int ipcap, const char **err
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
-    int rc = sp_net_resolve((host && *host) ? host : NULL, NULL, &hints, &res);
+    int rc = sp_net_resolve(sp_net_host_name(host), NULL, &hints, &res);
     if (rc != 0) { if (err) *err = gai_strerror(rc); return -1; }
     if (ipbuf && ipcap > 0) ipbuf[0] = '\0';
     int ok = (res && sp_net_sa_ip(res->ai_addr, ipbuf, ipcap, NULL) >= 0) ? 0 : -1;
@@ -1296,7 +1306,7 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
     hints.ai_socktype = socktype > 0 ? socktype : 0;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
-    if (sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &res) != 0) return -1;
+    if (sp_net_resolve(sp_net_host_name(host), portbuf, &hints, &res) != 0) return -1;
     int n = 0;
     for (struct addrinfo *ai = res; ai && n < cap; ai = ai->ai_next) {
         rows[n].family   = ai->ai_family;
@@ -1421,13 +1431,14 @@ int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktyp
     hints.ai_flags    = flags;
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
-    const char *h = (host && *host) ? host : NULL;
+    const char *h = sp_net_host_name(host);
     /* a socket type with no ports (a protocol such as ICMP, which answers
        SOCK_RAW) refuses any service: looked up without one, the port is
-       the one given, as CRuby answers it */
+       the one given, as CRuby answers it. No type has a port that is none. */
     int noserv = 0;
     if (sp_net_resolve(h, portbuf, &hints, &res) != 0) {
-        if (sp_net_gai_error != EAI_SERVICE || sp_net_resolve(h, NULL, &hints, &res) != 0) return -1;
+        if (sp_net_gai_error != EAI_SERVICE || port < 0 || port > 65535) return -1;
+        if (sp_net_resolve(h, NULL, &hints, &res) != 0) return -1;
         noserv = 1;
     }
     int n = 0;
@@ -1549,7 +1560,7 @@ static int sp_net_connect_impl(const char *host, int port, int has_timeout, doub
 
     char portbuf[16];
     snprintf(portbuf, sizeof(portbuf), "%d", port);
-    if (sp_net_resolve(host, portbuf, &hints, &res) != 0) return -1;
+    if (sp_net_resolve(sp_net_host_name(host), portbuf, &hints, &res) != 0) return -1;
 
     /* One deadline for every address the name resolves to, started after
        the lookup, so a host with several addresses still answers in time. */
@@ -2196,14 +2207,14 @@ int sp_net_pack_sockaddr_in(const char *host, int port, void *out, int cap) {
     struct addrinfo hints, *res = NULL;
     char portbuf[16];
     if (!out || cap <= 0) return -1;
-    int p = port < 0 ? 0 : port;
-    int fast = sp_net_parse_numeric_sockaddr(AF_UNSPEC, host, p, out, cap);
+    host = sp_net_host_name(host);
+    int fast = sp_net_parse_numeric_sockaddr(AF_UNSPEC, host, port, out, cap);
     if (fast >= 0) return fast;
-    snprintf(portbuf, sizeof portbuf, "%d", p);
+    snprintf(portbuf, sizeof portbuf, "%d", port);
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (sp_net_resolve((host && *host) ? host : NULL, portbuf, &hints, &res) != 0 || !res)
+    if (sp_net_resolve(host, portbuf, &hints, &res) != 0 || !res)
         return -1;
     int len = (int)res->ai_addrlen;
     if (len > cap) { freeaddrinfo(res); return -1; }

@@ -96,7 +96,7 @@ int sp_net_connect_timeout_ip(char *ipbuf, int cap);
  * recv_from reads one datagram and reports the sender. */
 int sp_net_udp_open(int family);
 int sp_net_fd_family(int fd);
-int sp_net_udp_addr(int family, const char *host, int port, int passive, void *to, int cap);
+int sp_net_udp_addr(int family, const char *host, int port, void *to, int cap);
 int sp_net_udp_recv_from(int fd, char *buf, int cap, char *ipbuf, int ipcap, int *port_out);
 int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
 int sp_net_recv_from_addr(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
@@ -133,6 +133,7 @@ typedef struct {
     char canon[256];   /* ai_canonname, "" for none (sp_net_getaddrinfo_hints) */
 } sp_net_addr_row;
 
+const char *sp_net_host_name(const char *host);
 int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int socktype,
                            sp_net_addr_row *rows, int cap);
 /* getaddrinfo(3) with family, socket type, protocol and AI_ flags */

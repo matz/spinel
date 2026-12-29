@@ -4577,31 +4577,34 @@ sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family) {
 
 /* Addrinfo.tcp / .udp / .ip (stype 0) of host: a host name is resolved,
    as CRuby's Addrinfo.getaddrinfo does, to its first address, and the name
-   is kept for #inspect; a numeric address is taken as it is. One that does
-   not resolve raises Socket::ResolutionError. */
+   is kept for #inspect; a numeric address is written the one way
+   inet_ntop(3) does ("::1" for "0:0:0:0:0:0:0:1"), and nil is the loopback.
+   One that does not resolve raises Socket::ResolutionError. */
+static void sp_addrinfo_keep_name(sp_Addrinfo *a, const char *host, const char *service, const char *ip, sp_int port);
 sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype) {SP_GC_ROOT_STR(host);
+  extern SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
   unsigned char abuf[sizeof(struct in6_addr)];
   /* the protocol getaddrinfo(3) answers for the type: Addrinfo.tcp's is
      IPPROTO_TCP and .udp's IPPROTO_UDP, as CRuby's; .ip's 0 */
   sp_int proto = stype == SOCK_STREAM ? IPPROTO_TCP : stype == SOCK_DGRAM ? IPPROTO_UDP : 0;
   sp_sock_int_arg(port);   /* (a port past an int is CRuby's RangeError) */
-  if (!host || !*host || inet_pton(AF_INET, host, abuf) == 1 || inet_pton(AF_INET6, host, abuf) == 1) {
-    sp_Addrinfo *a = sp_addrinfo_new(host, port, stype, 0);
-    a->protocol = proto;
-    return a;
-  }
+  const char *h = sp_net_host_name(host);
   sp_net_addr_row row;
-  int n = sp_net_getaddrinfo_all(host, (int)port, 0, (int)stype, &row, 1);
-  if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo(3)");
-  if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo(3): no address for %s", host));
+  if (!h && !stype) sp_raise_resolution_error(EAI_NONAME, sp_sprintf("getaddrinfo: %s", gai_strerror(EAI_NONAME)));
+  if (h && inet_pton(AF_INET, h, abuf) == 1) inet_ntop(AF_INET, abuf, row.ip, sizeof row.ip);
+  else if (h && inet_pton(AF_INET6, h, abuf) == 1) inet_ntop(AF_INET6, abuf, row.ip, sizeof row.ip);
+  else {
+    int n = sp_net_getaddrinfo_all(host, (int)port, 0, (int)stype, &row, 1);
+    if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo(3)");
+    if (n <= 0) sp_raise_cls("SocketError", sp_sprintf("getaddrinfo(3): no address for %s", host ? host : ""));
+  }
   const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
   SP_GC_ROOT_STR(ip);
   sp_Addrinfo *a = sp_addrinfo_new(ip, port, stype, 0);
   a->protocol = proto;
   SP_GC_ROOT(a);
-  const char *cn = sp_sprintf("%s", host);
-  sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);
+  sp_addrinfo_keep_name(a, host, NULL, ip, port);
   return a;
 }
 
@@ -4647,13 +4650,15 @@ sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which) {
    system knows ("http", "smtp"), as CRuby's getaddrinfo takes one; a name
    it does not know raises Socket::ResolutionError. _st looks the name up
    for a socket type, so a service the type has no port for raises too. */
+static const char *sp_sock_str_arg(sp_RbVal v);
 sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
   SP_GC_ROOT_RBVAL(v);   /* the String's bytes are read through the lookup and its message */
   if (v.tag == SP_TAG_INT) return v.v.i;
   if (v.tag == SP_TAG_NIL) return 0;
-  if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "no implicit conversion into Integer");
-  const char *s = sp_rbval_string_bytes(v);
+  const char *s = sp_sock_str_arg(v);
+  SP_GC_ROOT_STR(s);
   if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
+  if (!*s) return 0;   /* (getaddrinfo's empty service) */
   int port = sp_net_service_port(s, (int)socktype);
   if (port < 0) {
     sp_sock_raise_if_unresolved("getaddrinfo");
@@ -4662,6 +4667,35 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
   return port;
 }
 sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
+/* A host argument: nil (NULL), a String, or an IPv4 address as an Integer
+   (Socket::INADDR_ANY), as CRuby's getaddrinfo takes one */
+const char *sp_sock_host_arg(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag == SP_TAG_INT) {
+    if (v.v.i > (sp_int)UINT_MAX || v.v.i < (sp_int)INT_MIN)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'unsigned int'",
+                                            (long long)v.v.i, v.v.i < 0 ? "small" : "big"));
+    unsigned a = (unsigned)v.v.i;
+    return sp_sprintf("%u.%u.%u.%u", a >> 24, a >> 16 & 255, a >> 8 & 255, a & 255);
+  }
+  const char *s = sp_sock_str_arg(v);
+  if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
+  return s;
+}
+/* The name an Addrinfo's #inspect shows beside its address, as CRuby keeps
+   it: the host asked for and the port's text, each where it is a String the
+   address does not already say */
+static void sp_addrinfo_keep_name(sp_Addrinfo *a, const char *host, const char *service, const char *ip, sp_int port) {
+  SP_GC_ROOT(a); SP_GC_ROOT_STR(host); SP_GC_ROOT_STR(service); SP_GC_ROOT_STR(ip);
+  char num[24];
+  snprintf(num, sizeof num, "%lld", (long long)port);
+  if (host && strcmp(host, ip) == 0) host = NULL;
+  if (service && strcmp(service, num) == 0) service = NULL;
+  if (!host && !service) return;
+  const char *cn = service ? sp_sprintf("%s:%s", host ? host : "", service) : sp_sprintf("%s", host);
+  sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);
+}
 
 /* sp_addrinfo_resolve of a boxed port: an Integer, digits, nil for 0, or a
    service's name, which #inspect shows after the host as CRuby's does */
@@ -4669,19 +4703,12 @@ sp_Addrinfo *sp_addrinfo_resolve_port(const char *host, sp_RbVal port, sp_int st
   extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
   if (port.tag != SP_TAG_INT && port.tag != SP_TAG_NIL && !sp_rbval_is_string(port)) {
     /* (the program's to_str may change the host's String: its bytes are those of before, as CRuby copies them first) */
-    host = sp_str_from_bytes(host, (size_t)sp_str_byte_len(host));
+    if (host) host = sp_str_from_bytes(host, (size_t)sp_str_byte_len(host));
     port = sp_box_str_new(sp_poly_arg_str_chk_slow(port));
   }
   sp_Addrinfo *a = sp_addrinfo_resolve(host, sp_sock_port_arg_st(port, stype), stype);
   /* (any text but the port's own digits: "080" and "" too) */
-  const char *s = sp_rbval_is_string(port) ? sp_rbval_string_bytes(port) : NULL;
-  char num[24];
-  snprintf(num, sizeof num, "%lld", (long long)a->port);
-  if (s && strcmp(s, num) != 0) {
-    SP_GC_ROOT(a);
-    const char *cn = sp_sprintf("%s:%s", a->canon ? a->canon : "", s);
-    sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);
-  }
+  if (sp_rbval_is_string(port)) sp_addrinfo_keep_name(a, host, sp_rbval_string_bytes(port), a->ip, a->port);
   return a;
 }
 
@@ -4752,10 +4779,10 @@ sp_Addrinfo *sp_addrinfo_family(sp_Addrinfo *a, sp_RbVal x, sp_RbVal y, int argc
 /* Addrinfo.getaddrinfo(host, port, family, socktype, protocol, flags): an
    Addrinfo for each address getaddrinfo(3) answers, with each hint passed
    to it as CRuby passes them; nil leaves each open. */
-sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal family, sp_RbVal stype, sp_RbVal proto,
-                                      sp_RbVal flags) {
+sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal service, sp_RbVal family, sp_RbVal stype,
+                                      sp_RbVal proto, sp_RbVal flags) {
   extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
-  SP_GC_ROOT_STR(host);
+  SP_GC_ROOT_STR(host); SP_GC_ROOT_RBVAL(service);
   sp_int fam = family.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(family, 1);
   sp_int st = stype.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(stype, 0);
   sp_int pr = proto.tag == SP_TAG_NIL ? 0 : sp_addrinfo_arg_int(proto, 0);
@@ -4768,15 +4795,21 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal fa
   SP_GC_ROOT(out);
   /* (CRuby looks no numeric address up, and so has no canonical name for one) */
   unsigned char abuf[sizeof(struct in6_addr)];
-  int numeric = host && (inet_pton(AF_INET, host, abuf) == 1 || inet_pton(AF_INET6, host, abuf) == 1);
+  const char *h = sp_net_host_name(host);
+  int numeric = h && (inet_pton(AF_INET, h, abuf) == 1 || inet_pton(AF_INET6, h, abuf) == 1);
+  /* (the name #inspect shows is made of the first address, for each) */
+  const char *first = sp_str_from_bytes(rows[0].ip, strlen(rows[0].ip));
+  SP_GC_ROOT_STR(first);
+  const char *svc = sp_rbval_is_string(service) ? sp_rbval_string_bytes(service) : NULL;
   for (int i = 0; i < n; i++) {
     const char *ip = sp_str_from_bytes(rows[i].ip, strlen(rows[i].ip));
     SP_GC_ROOT_STR(ip);
     sp_Addrinfo *a = sp_addrinfo_new(ip, (sp_int)rows[i].port, (sp_int)rows[i].socktype, 0);
     a->pfamily = rows[i].family;
     a->protocol = rows[i].protocol;
+    SP_GC_ROOT(a);
+    sp_addrinfo_keep_name(a, host, svc, first, (sp_int)rows[0].port);
     if (rows[i].canon[0] && !numeric) {
-      SP_GC_ROOT(a);
       const char *cn = sp_str_from_bytes(rows[i].canon, strlen(rows[i].canon));
       sp_gc_wb((void *)a); a->canonname = sp_str_retained(cn);
     }
@@ -5125,14 +5158,23 @@ static int sp_sock_ip_name(const char *ip, int family, char *buf, int cap) {
   return -1;   /* (WASI and bare newlib have no resolver) */
 #endif
 }
-/* Socket.getaddrinfo(host, port [, family [, socktype]]): a family or socktype
-   of 0 (nil) leaves it unrestricted, as in CRuby. The host element is the name
-   the address reverse-resolves to where rl (reverse_lookup) asks for it, 1, or
-   is -1 with BasicSocket.do_not_reverse_lookup false, and else the address. */
-sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, int rl) {SP_GC_ROOT_STR(host);
+/* A protocol or flags argument of Socket.getaddrinfo: an Integer, or nil for 0 */
+sp_int sp_sock_hint_int(sp_RbVal v) { return sp_addrinfo_arg_int(v, 0); }
+/* Its family or socktype argument: nil for 0, an Integer, or a name */
+sp_int sp_sock_hint_arg(sp_RbVal v, sp_int is_family) {
+  return v.tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(v, is_family);
+}
+/* Socket.getaddrinfo(host, port [, family [, socktype [, protocol [, flags]]]]):
+   a family, socktype or protocol of 0 (nil) leaves it unrestricted, as in
+   CRuby. The host element is the name the address reverse-resolves to where
+   rl (reverse_lookup) asks for it, 1, or is -1 with
+   BasicSocket.do_not_reverse_lookup false, and else the address. */
+sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, sp_int protocol,
+                                  sp_int flags, int rl) {SP_GC_ROOT_STR(host);
   sp_net_addr_row rows[64];
   if (rl < 0) rl = !sp_sock_dnrl_default;
-  int n = sp_net_getaddrinfo_all(host, (int)port, (int)family, (int)socktype, rows, 64);
+  int n = sp_net_getaddrinfo_hints(host, (int)port, (int)family, (int)socktype, sp_sock_int_arg(protocol),
+                                   sp_sock_int_arg(flags), rows, 64);
   if (n < 0) sp_sock_raise_if_unresolved("getaddrinfo");
   sp_PolyArray *out = sp_PolyArray_new();
   SP_GC_ROOT(out);
@@ -5425,18 +5467,18 @@ static void sp_sock_require(sp_File *f, const char *m) {SP_GC_ROOT(f);SP_GC_ROOT
    and that use raises, where the call would have reached whatever socket
    was given the number next. A port no socket has goes to getaddrinfo as
    the others do, which refuses it, as CRuby's does. */
-static int sp_sock_udp_addr(sp_File *f, const char *host, sp_int port, int passive,
+static int sp_sock_udp_addr(sp_File *f, const char *host, sp_int port,
                             struct sockaddr_storage *to) {SP_GC_ROOT(f);SP_GC_ROOT_STR(host);
-  extern int sp_net_udp_addr(int family, const char *host, int port, int passive, void *to, int cap);
+  extern int sp_net_udp_addr(int family, const char *host, int port, void *to, int cap);
   extern int sp_net_fd_family(int fd);
   int family = sp_net_fd_family(fileno(sp_io_use(f)));
   sp_io_unuse(f);
-  return sp_net_udp_addr(family, host, (int)port, passive, to, (int)sizeof *to);
+  return sp_net_udp_addr(family, host, (int)port, to, (int)sizeof *to);
 }
 sp_int sp_sock_bind(sp_File *f, const char *host, sp_int port) {SP_GC_ROOT(f);SP_GC_ROOT_STR(host);
   sp_sock_require(f, "bind");
   struct sockaddr_storage at;
-  int len = sp_sock_udp_addr(f, host, port, !(host && *host), &at);
+  int len = sp_sock_udp_addr(f, host, port, &at);
   int rc = -1;
   if (len >= 0) {
     rc = bind(sp_io_fd_use(f), (const struct sockaddr *)&at, (socklen_t)len);
@@ -5451,7 +5493,7 @@ sp_int sp_sock_bind(sp_File *f, const char *host, sp_int port) {SP_GC_ROOT(f);SP
 sp_int sp_sock_connect(sp_File *f, const char *host, sp_int port) {SP_GC_ROOT(f);SP_GC_ROOT_STR(host);
   sp_sock_require(f, "connect");
   struct sockaddr_storage at;
-  int len = sp_sock_udp_addr(f, host, port, 0, &at);
+  int len = sp_sock_udp_addr(f, host, port, &at);
   int rc = -1;
   if (len >= 0) {
     /* a datagram socket's connect only sets the peer: it never waits, so
@@ -5548,15 +5590,15 @@ static sp_int sp_sock_send_waiting(sp_File *f, const char *data, sp_int len, int
     sp_io_write_wait(f, deadline);
   }
 }
-sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags, const char *host, sp_int port) {SP_GC_ROOT(f);SP_GC_ROOT_STR(data);SP_GC_ROOT_STR(host);
+static sp_int sp_sock_send_dest(sp_File *f, const char *data, sp_int len, sp_int flags, int dest, const char *host, sp_int port) {SP_GC_ROOT(f);SP_GC_ROOT_STR(data);SP_GC_ROOT_STR(host);
   sp_sock_require(f, "send");
   int fl = sp_sock_int_arg(flags);   /* raises before a use is taken */
-  if (f->own_buf && !host) return sp_sock_send_waiting(f, data, len, fl, NULL, 0);
+  if (f->own_buf && !dest) return sp_sock_send_waiting(f, data, len, fl, NULL, 0);
   struct sockaddr_storage to;
   int tolen = 0;
-  if (host && *host) {
+  if (dest) {
     /* resolved before the send takes its use (sp_sock_udp_addr) */
-    tolen = sp_sock_udp_addr(f, host, port, 0, &to);
+    tolen = sp_sock_udp_addr(f, host, port, &to);
     if (tolen < 0) {
       sp_sock_raise_if_unresolved("getaddrinfo");
       sp_sock_raise_errno_host_port("sendto(2)", host, port);
@@ -5571,17 +5613,24 @@ sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags, cons
   sp_io_unuse(f);
   errno = e;
   if (n < 0) {
-    if (!host) sp_sock_raise_errno("send(2)");
+    if (!dest) sp_sock_raise_errno("send(2)");
     sp_sock_raise_errno_host_port("sendto(2)", host, port);
   }
   return (sp_int)n;
+}
+sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags) {
+  return sp_sock_send_dest(f, data, len, flags, 0, NULL, 0);
+}
+/* send(data, flags, host, port): no host (nil) is the loopback */
+sp_int sp_sock_send_to(sp_File *f, const char *data, sp_int len, sp_int flags, const char *host, sp_int port) {
+  return sp_sock_send_dest(f, data, len, flags, 1, host, port);
 }
 /* send(data, flags, dest_sockaddr): the packed address Socket.sockaddr_in
    and Addrinfo#to_sockaddr make, handed to sendto(2) as CRuby hands it, so
    no name is resolved on each datagram. nil is no address: the connected
    peer's send(2), as in CRuby. */
 sp_int sp_sock_send_sa(sp_File *f, const char *data, sp_int len, sp_int flags, const char *sa) {SP_GC_ROOT(f);SP_GC_ROOT_STR(data);SP_GC_ROOT_STR(sa);
-  if (!sa) return sp_sock_send(f, data, len, flags, NULL, 0);
+  if (!sa) return sp_sock_send(f, data, len, flags);
   sp_sock_require(f, "send");
   struct sockaddr_storage to;   /* aligned, as the kernel reads it */
   size_t tolen = sp_str_byte_len(sa);
@@ -7686,7 +7735,7 @@ sp_oint sp_sock_write_nb_bin(sp_File *f, const char *data, sp_bool exc) {SP_GC_R
 sp_oint sp_sock_connect_nb(sp_File *f, const char *host, sp_int port, sp_bool exc) {SP_GC_ROOT(f);SP_GC_ROOT_STR(host);
   sp_sock_nb_prepare(f, "connect_nonblock");
   struct sockaddr_storage at;
-  int len = sp_sock_udp_addr(f, host, port, 0, &at);
+  int len = sp_sock_udp_addr(f, host, port, &at);
   int rc = -1;
   if (len >= 0) {
     int fd = sp_io_fd_use(f);

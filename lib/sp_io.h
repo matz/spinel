@@ -554,7 +554,10 @@ sp_File *sp_sock_udp_new(sp_int family);
 const char *sp_sock_gethostname(void);
 sp_int sp_sock_named_const(const char *name, sp_int is_family);
 sp_int sp_sock_addrinfo_hint(sp_RbVal v, sp_int is_family);
-sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, int rl);
+sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype, sp_int protocol,
+                                  sp_int flags, int rl);
+sp_int sp_sock_hint_int(sp_RbVal v);
+sp_int sp_sock_hint_arg(sp_RbVal v, sp_int is_family);
 const char *sp_sock_getaddress(const char *host);
 sp_Addrinfo *sp_sock_address(sp_File *f, sp_int peer);
 const char *sp_sock_getname(sp_File *f, sp_int peer);
@@ -592,7 +595,8 @@ sp_int sp_sock_connect(sp_File *f, const char *host, sp_int port);
 /* Socket#bind / #connect with a packed sockaddr */
 sp_int sp_sock_bind_sa(sp_File *f, const char *sa, sp_int salen);
 sp_int sp_sock_connect_sa(sp_File *f, const char *sa, sp_int salen);
-sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags, const char *host, sp_int port);
+sp_int sp_sock_send(sp_File *f, const char *data, sp_int len, sp_int flags);
+sp_int sp_sock_send_to(sp_File *f, const char *data, sp_int len, sp_int flags, const char *host, sp_int port);
 sp_int sp_sock_send_sa(sp_File *f, const char *data, sp_int len, sp_int flags, const char *sa);
 sp_int sp_sock_shutdown(sp_File *f, sp_int how);
 sp_int sp_sock_const(const char *n);

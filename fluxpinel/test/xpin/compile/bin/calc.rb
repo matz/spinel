@@ -9,3 +9,4 @@ puts Greet.hello(ARGV.first || "world")
 ARGV.drop(1).each { |src| puts "#{src} = #{Formula.value(src)}" }
 puts JSON.generate({ "args" => ARGV.size })
 p [$0, __FILE__, __FILE__ == $0]
+raise unless Object.new.send(:initialize).nil?

@@ -1207,11 +1207,22 @@ static int json_program_defines_parse(Compiler *c, const NodeTable *nt) {
       continue;
     }
     if (rk != NK_SelfNode) continue;
-    /* the nearest class or module around the def */
+    /* A class_eval or module_eval block can supply self for the definition. */
     const int *par = comp_parent_map(c);
-    int q = par[at];
-    while (q >= 0 && nt_kind(nt, q) != NK_ModuleNode && nt_kind(nt, q) != NK_ClassNode) q = par[q];
-    int cp = q >= 0 && nt_kind(nt, q) == NK_ModuleNode ? nt_ref(nt, q, "constant_path") : -1;
+    int cp = -1;
+    for (int q = par[at]; q >= 0; q = par[q]) {
+      if (nt_is_class_or_mod_kind(nt_kind(nt, q))) {
+        if (nt_kind(nt, q) == NK_ModuleNode) cp = nt_ref(nt, q, "constant_path");
+        break;
+      }
+      if (nt_kind(nt, q) != NK_BlockNode) continue;
+      int call = par[q];
+      if (call < 0 || nt_kind(nt, call) != NK_CallNode || !is_class_eval_family(nt_str(nt, call, "name"))) continue;
+      cp = nt_ref(nt, call, "receiver");
+      if (cp < 0) continue;
+      if (!nt_is_const_ref_kind(nt_kind(nt, cp))) return 1;
+      break;
+    }
     const char *mn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
     if (mn && sp_streq(mn, "JSON")) return 1;
   }

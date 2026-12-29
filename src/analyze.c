@@ -41469,7 +41469,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
          (string_edit_ignores_block(nt, id, cnm) && !splat_blk_other_local(c, id, blk)) ||
          builtin_ignores_block_at(c, id, cnm))) P->fwd_blk = 1;
     if (bk == NK_BlockNode &&
-        (builtin_read_ignores_block(cnm) || string_edit_ignores_block(nt, id, cnm) || none)) P->fwd_blk = 1;
+        (builtin_read_ignores_block(cnm) || string_edit_ignores_block(nt, id, cnm) || none || P->del_blk)) P->fwd_blk = 1;
     if (!subst && !P->fwd_blk && bx_lvar) {
       const char *bn = nt_str(nt, bx, "name");
       if (bn && sp_streq(bn, "__bam_b")) P->fwd_blk = 1;
@@ -41618,7 +41618,11 @@ static int splat_disp_widen_user_scopes(Compiler *c, SplatDispPlan *P) {
   }
   if (P->hi > 8) return 0;
   if (P->urest) { P->mhi = P->hi; P->hi = 8; }
-  if (P->vob && P->nuser > 0) return 0;
+  /* (a method of the program's takes the block at every count: a copy of one written out, or the read of a local) */
+  if (P->vob && P->nuser > 0) {
+    if (nt_kind(nt, P->blk) == NK_BlockNode) P->fwd_blk = 1;
+    else if (!P->bxl) return 0;
+  }
   return 1;
 }
 
@@ -41819,6 +41823,21 @@ static int splat_disp_build_else_arm(Compiler *c, SplatDispPlan *P, const int *f
   }
   if (P->given_n >= 0 && P->recv >= 0 && !P->odyn && P->blk < 0 && P->fixed == P->argc - 1 && sp_streq(P->cnm, "[]"))
     P->raise_arm = arm;
+  /* past the cap a method of the program's with a rest parameter takes the list whole; a receiver typed a builtin
+     that reaches none keeps the raise (desugar_builtin_splat_forward) */
+  if (P->urest && P->recv >= 0 && P->ctor < 0 && !P->odyn && !P->is_bcall) {
+    int args[32];
+    for (int k = 0; k < P->argc; k++) {
+      args[k] = k == P->sp_at ? nt_new_node(nt, "SplatNode") : nt_clone_subtree(nt, fargs[k]);
+      if (k == P->sp_at) nt_node_set_ref(nt, args[k], "expression", splat_operand_read(c, nt, P->anm, P->adepth, P->aview));
+    }
+    int whole = splat_disp_new_call(c, P, 1, 1), cap = ast_int(nt, P->hi - P->fixed);
+    nt_node_set_ref(nt, whole, "arguments", ast_args(nt, args, P->argc));
+    nt_node_set_ref(nt, whole, "block", P->blk >= 0 ? nt_clone_subtree(nt, P->blk) : -1);
+    nt_node_set_int(nt, whole, "spl_over", P->hi - P->fixed + 1);
+    int alen = sd_bcall(nt, "length", splat_operand_read(c, nt, P->anm, P->adepth, P->aview), NULL, 0);
+    arm = sd_if(nt, sd_bcall(nt, ">", alen, &cap, 1), whole, arm);
+  }
   return arm;
 }
 
@@ -42222,7 +42241,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
   MtabMark mt_pass = mtab_mark(c);
   for (int id = from; id < count; id++) {
     mtab_pop(c, mt_pass);
-    if (nt_kind(nt, id) != NK_CallNode) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "spl_over", 0)) continue;
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     int an = nt_ref(nt, id, "arguments");
     if (an < 0) continue;

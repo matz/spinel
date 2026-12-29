@@ -4416,6 +4416,9 @@ int cplan_own_allocate(Compiler *c, int id, int ci);
    sp_cls_allocate answers; none where a class of the program has an
    `allocate` of its own. */
 int cplan_class_value_allocate(Compiler *c, int id);
+/* ...the same call in a program where some class has: that class's method
+   answers for it, by class id, and sp_cls_allocate for every other class. */
+int cplan_class_value_allocate_own(Compiler *c, int id);
 /* The class method of program class ci that call id, named name, runs:
    for a `new` the one cplan_user_new answers (none where the builtin
    constructor answers a call before the class's `def self.new`), for any

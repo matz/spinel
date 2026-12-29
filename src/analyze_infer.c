@@ -10412,6 +10412,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
 
   if (cplan_cv_ctor(c, id) == CVC_AREF) { *out = TY_POLY; return 1; }
 
+  if (rt == TY_CLASS && is_allocate_name(name) && cplan_class_value_allocate_own(c, id)) {
+    *out = TY_POLY; return 1;
+  }
   if (recv >= 0 && rt == TY_CLASS && !sp_streq(name, "new") &&
       infer_class_recv_call(c, id, nt, name, recv, argc, argv, out))
     return 1;

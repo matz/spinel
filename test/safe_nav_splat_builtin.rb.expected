@@ -1,0 +1,80 @@
+5
+:none
+true
+3
+2
+1
+[1, 5]
+1
+[1, 5]
+"1-5-1"
+1
+0
+true
+1
+1
+3
+"zbab"
+true
+["a", "a"]
+"abab.."
+"bb"
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+5
+:none
+true
+2
+[1]
+2
+8
+false
+2
+[[1, 2]]
+"NoMethodError: undefined method 'fetch' for an instance of Range"
+"NoMethodError: undefined method 'fetch' for an instance of Range"
+true
+6
+[1]
+nil
+nil
+nil
+nil
+nil
+"ArgumentError: wrong number of arguments (given 0, expected 1..2)"
+"ArgumentError: wrong number of arguments (given 3, expected 1..2)"
+14
+[1, 2]
+[1, 2, 3]
+nil
+receiver
+1
+5
+receiver
+nil
+receiver
+b
+0
+3
+receiver
+nil
+3

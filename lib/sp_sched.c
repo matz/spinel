@@ -6974,6 +6974,8 @@ static void sp_sched_fork_heir_end(int locked, int raised, const char *ec, const
 void sp_sig_fork_child(void);   /* lib/sp_cold.c */
 #if !defined(_WIN32) && !defined(__wasi__)
 static int sp_fork_plain(void) {
+  extern void sp_io_child_fds_given(void);
+  sp_io_child_fds_given();
   pid_t pid = fork();
   if (pid == 0) sp_sig_fork_child();
   return (int)pid;
@@ -7002,6 +7004,7 @@ int sp_sched_fork(void) {
   g_collector_active = 1;
   if (sp_gc_conc_wait_hook) sp_gc_conc_wait_hook();   /* the sweepers out of the heap's lists */
   g_collector_active = 0;
+  { extern void sp_io_child_fds_given(void); sp_io_child_fds_given(); }
   pid_t pid = fork();
   int fork_errno = errno;
   if (pid == 0) {

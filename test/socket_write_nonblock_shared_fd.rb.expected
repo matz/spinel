@@ -1,0 +1,7 @@
+:wait_writable
+:wait_writable_exc
+[:wait_writable, "d", :wait_writable]
+:wait_writable
+[true, true]
+["k", :wait_writable]
+[true, true]

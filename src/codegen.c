@@ -14847,8 +14847,9 @@ int obj_str_undef(Compiler *c, int site, int cid, int want_inspect) {
 void emit_nomethod_raise_boxed(Buf *b, const char *name, int tv, const char *dflt) {
   buf_printf(b, "((void)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d))), %s)", c_lit_text(name), tv, dflt);
 }
-static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, const char *nil_ans, Buf *b) {
-  int tv = ++g_tmp, ta = same && argc > 0 ? ++g_tmp : -1;
+typedef enum { NEA_NONE, NEA_EQ, NEA_NE, NEA_EQ_BOXED, NEA_NE_BOXED } NilEqAns;   /* nil's own `===` and `!=`: is the first argument nil too, or not? */
+static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, const char *nil_ans, NilEqAns nil_eq, Buf *b) {
+  int tv = ++g_tmp, ta = (same || nil_eq) && argc > 0 ? ++g_tmp : -1;
   buf_printf(b, "({ sp_RbVal _t%d = ", tv);
   emit_boxed(c, obj, b);
   /* rooted: the arguments run, and the message is built, while the object is its only reference */
@@ -14857,18 +14858,21 @@ static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv,
     emit_root_boxed_node(c, argv[0], ta, " ", b);
   }
   for (int i = ta >= 0 ? 1 : 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); "); }
-  if (ta >= 0) buf_printf(b, "(_t%d.tag == _t%d.tag && _t%d.v.p == _t%d.v.p) ? (%s) : ", tv, ta, tv, ta, same);
+  if (ta >= 0 && nil_eq)
+    buf_printf(b, "(_t%d.tag == SP_TAG_NIL) ? %s(_t%d.tag %s SP_TAG_NIL) : ", tv,
+               nil_eq == NEA_EQ_BOXED || nil_eq == NEA_NE_BOXED ? "sp_box_bool" : "", ta, nil_eq == NEA_EQ || nil_eq == NEA_EQ_BOXED ? "==" : "!=");
+  if (ta >= 0 && same) buf_printf(b, "(_t%d.tag == _t%d.tag && _t%d.v.p == _t%d.v.p) ? (%s) : ", tv, ta, tv, ta, same);
   if (nil_ans) buf_printf(b, "(_t%d.tag == SP_TAG_NIL) ? (%s) : ", tv, nil_ans);
   emit_nomethod_raise_boxed(b, name, tv, dflt);
   buf_puts(b, "; })");
 }
 void emit_nomethod_raise(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, Buf *b) {
-  nomethod_raise_expr(c, obj, argc, argv, name, dflt, same, NULL, b);
+  nomethod_raise_expr(c, obj, argc, argv, name, dflt, same, NULL, NEA_NONE, b);
 }
 /* The display's raise (a part, argument or receiver whose to_s or inspect the
    record proves undefined): the same, where a nil operand answers nil_ans. */
 void emit_nomethod_raise_unless_nil(Compiler *c, int obj, const char *name, const char *dflt, const char *nil_ans, Buf *b) {
-  nomethod_raise_expr(c, obj, 0, NULL, name, dflt, NULL, nil_ans, b);
+  nomethod_raise_expr(c, obj, 0, NULL, name, dflt, NULL, nil_ans, NEA_NONE, b);
 }
 /* Does call id, a Comparable method (an operator, between?, clamp, `==` and
    `!=`) or Kernel#===, on recv reach a method the record proves undefined (the
@@ -14917,7 +14921,12 @@ int emit_delegate_undef_arm(Compiler *c, int id, int recv, int argc, const int *
       if (r.kind == RK_BOXED) buf_printf(&same, "sp_box_bool(%d)", yes);
       else buf_printf(&same, "(%s)%d", ct.p ? ct.p : "int", yes);
     }
-    emit_nomethod_raise(c, recv, argc, argv, p.delegate, dflt.p ? dflt.p : "sp_box_nil()", same.p, b);
+    /* (a nil receiver has its own `!=` and `===`) */
+    const char *nm = nt_str(c->nt, id, "name");
+    int bx = r.kind == RK_BOXED;
+    NilEqAns nea = argc != 1 || !nm ? NEA_NONE : sp_streq(nm, "!=") ? (bx ? NEA_NE_BOXED : NEA_NE)
+                 : sp_streq(nm, "===") ? (bx ? NEA_EQ_BOXED : NEA_EQ) : NEA_NONE;
+    nomethod_raise_expr(c, recv, argc, argv, p.delegate, dflt.p ? dflt.p : "sp_box_nil()", same.p, NULL, nea, b);
     done = 1;
   }
   free(dflt.p); free(same.p); free(ct.p);
@@ -17019,9 +17028,14 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
            switch instead, as CRuby dispatches it) */
         buf_puts(b, "  if ((v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))");
         for (int k = 0; k < c->nclasses; k++) {
-          if (k == i || comp_class_is_module(c, &c->classes[k]) || class_is_builtin_reopen(c, k) || !class_is_exc_subclass(c, k)) continue;
+          if (k == i || comp_class_is_module(c, &c->classes[k]) || class_is_builtin_reopen(c, k) ||
+              !class_is_exc_subclass(c, k) || !c->classes[k].instantiated) continue;
           CplanClassHook kh = cplan_to_json_hook(c, k);
-          if (kh.mi < 0 || kh.def_class == i || kh.def_class < 0) continue;
+          int excl = (kh.mi >= 0 && kh.def_class != i) ||
+                     (kh.mi < 0 && cplan_to_json_in_chain(c, k)) ||
+                     cplan_undefined(c, k, 0, "to_json") ||
+                     cplan_method_vis(c, -1, k, "to_json", 0, NULL) != SP_VIS_PUBLIC;
+          if (!excl) continue;
           buf_printf(b, " && v.cls_id != %d", k);
         }
         buf_puts(b, ") { ");
@@ -25047,6 +25061,9 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
     /* (a class that undefines ==: Object's ==, which `!=` and `===` call too, is gone, CRuby's NoMethodError) */
     int eq_undef = derive_eq && !bcase && cplan_undefined(c, k, 0, "==");
+    /* (one a later body undefines: the entry's arm below tells whether that has run) */
+    int eq_arm = eq_undef ? user_op_arm_scope(c, k, "==", 0, 0, NULL) : -1;
+    if (eq_arm >= 0 && c->scopes[eq_arm].entry == ENTRY_DISPATCH) eq_undef = 0;
     if (eq_undef) any = 1;
     int closed[4] = {0};   /* (a comparison of Comparable's the class undefines or makes private) */
     for (int u = 0; derive_eq && !bcase && u < 4; u++) if ((closed[u] = class_closes_cmp_op(c, k, cmp_lack_ops[u]))) any = 1;
@@ -25598,7 +25615,9 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, " if (");
       emit_write_version_live(c, &w, i, b);
       buf_puts(b, ") {");
-      emit_user_write_arm(c, w.arm[i].scope, c->scopes[w.arm[i].scope].class_id, rv, b);
+      int fn = scope_unspliced_fn(c, w.arm[i].scope);
+      if (fn >= 0) emit_user_write_arm(c, fn, c->scopes[w.arm[i].scope].class_id, rv, b);
+      else buf_puts(b, " return FALSE;\n");
       buf_puts(b, "    }");
     }
     if (nw) buf_puts(b, " return FALSE;\n");
@@ -26676,7 +26695,7 @@ static void emit_tu_init_display_and_cmp_hooks(Compiler *c, const TuInitFlags *f
   if (f->time_eq)
     buf_puts(b, "  sp_time_user_eq_fn = sp_time_user_eq;\n");
   if (f->own_cmethod_eqq)
-    buf_puts(b, "  sp_cmeth_eqq_hook = sp_cmeth_eqq_dispatch;\n");
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_cmeth_eqq_hook, sp_cmeth_eqq_dispatch);\n");
   if (exc_has_user_msg_override(c))
     buf_puts(b, "  sp_user_exc_to_s_fn = sp_user_exc_to_s;\n  sp_user_exc_message_fn = sp_user_exc_message;\n");
   if (exc_has_user_inspect(c))
@@ -29645,6 +29664,8 @@ static void scan_prologue_features(Compiler *c) {
        runs at the safe points below (sp_sig_run_pending, lib/sp_cold.c) */
     if (ty_k == NK_CallNode && nt_str(nt, i, "name") && sp_streq(nt_str(nt, i, "name"), "trap"))
       g_cgp.uses_traps = 1;
+    /* a const_set of a computed name: its table names classes and lists Symbols */
+    if (ty_k == NK_CallNode && rtconst_call(c, i)) { g_cgp.uses_rtconst = 1; g_cgp.uses_symbols = 1; g_cgp.needs_class_machinery = 1; }
     if (ty_k == NK_RegularExpressionNode || ty_k == NK_InterpolatedRegularExpressionNode)
       g_cgp.uses_regex = 1;
     else if ((ty_k == NK_SymbolNode || ty_k == NK_InterpolatedSymbolNode) && !(dsl_args && dsl_args[i]))
@@ -34796,7 +34817,7 @@ static void emit_global_marker(Compiler *c, Buf *b, Buf *mk) {
   emit_env_globals(c, b, mk);
   /* --gc=none: no collector marks globals, so emit neither the marker nor
      the sp_tu_init hook override (#10699). */
-  g_cgp.has_user_global_marks = !g_gc_none && (mk->len > 0);
+  g_cgp.has_user_global_marks = !g_gc_none && (mk->len > 0 || g_cgp.uses_rtconst);
   if (g_cgp.has_user_global_marks) {
     buf_puts(b, "static void sp_mark_user_globals(void) {\n");
     buf_puts(b, "  sp_re_mark_globals();\n");
@@ -34804,6 +34825,7 @@ static void emit_global_marker(Compiler *c, Buf *b, Buf *mk) {
        Marshal runs one, and the call keeps sp_marshal.o, with Bignum
        behind it, in every other program's link (#8401) */
     if (g_cgp.uses_marshal) buf_puts(b, "  sp_marshal_mark_active();\n");
+    if (g_cgp.uses_rtconst) buf_puts(b, "  sp_rtconst_mark();\n");
     buf_puts(b, mk->p);
     buf_puts(b, "}\n\n");
   }

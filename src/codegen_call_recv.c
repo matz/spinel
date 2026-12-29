@@ -13291,6 +13291,21 @@ static int emit_object_undef_raise(Compiler *c, int id, Buf *b, const NodeTable 
   return 1;
 }
 
+/* See codegen_internal.h. */
+int emit_object_undef_ahead(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || cplan_builtin_call(c, id) || (nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id)) return 0;
+  const char *name = view_call_name(c, id);
+  /* (a test the compiler made, `x.nil?`, is the builtin's) */
+  if (!name || !builtin_object_method_known(name) || !node_from_source(c, id)) return 0;
+  TyKind rt = comp_recv_type(c, recv);
+  if (!ty_is_object(rt) || !cplan_undef_proved(c, id, ty_object_class(rt), name)) return 0;
+  int argc;
+  call_args(nt, id, &argc);
+  return emit_object_undef_raise(c, id, b, nt, name, recv, rt, ty_object_class(rt), argc);
+}
+
 /* Emit ivar/method reflection calls on user objects (`instance_variables`, `*methods`,
    `instance_variable_get/set/defined?`, `remove_instance_variable`). */
 static int emit_object_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt,
@@ -14464,7 +14479,8 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
         buf_printf(b, "; sp_srange_cover_poly(_r%d, _a%d); })", tr, tr);
         return 1;
       }
-      if (a0 == TY_POLY) {
+      /* (include? and member? ask an object for its to_str) */
+      if (a0 == TY_POLY || (ty_is_object(a0) && sp_streq(arm->fn, "sp_srange_include"))) {
         buf_printf(b, "({ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
         buf_puts(b, "; ");
         if (hold) { emit_gc_root_tmp_refs(c, rt, tr, b); buf_puts(b, " "); }
@@ -17288,7 +17304,8 @@ static void emit_poly0_each_str_char(Compiler *c, int id, const NodeTable *nt, i
   }
   emit_poly0_strbuf_open(c, recv, name, th, b);
   emit_root_cstrf(b, ts, " ", "sp_strbuf_read_own(_t%d)", th);
-  buf_printf(b, "size_t _t%d = sp_str_byte_len(_t%d);", tn, ts);
+  if (graph) buf_printf(b, "size_t _t%d = sp_str_gcluster_end(_t%d, sp_str_byte_len(_t%d));", tn, ts, ts);
+  else buf_printf(b, "size_t _t%d = sp_str_byte_len(_t%d);", tn, ts);
   buf_printf(b, " for (size_t _t%d = 0; _t%d < _t%d; ) {", ti, ti, tn);
   if (ebpn) {
     char element[96];
@@ -20182,8 +20199,9 @@ static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv
   emit_boxed(c, arg, &nb);
   buf_printf(&nb, "; sp_poly_match_operand_chk(_t%d, _t%d, %d)", ta, targ, an_user_defines_method(c, "=~"));
   buf_printf(&nb, "; sp_poly_match_recv_chk(_t%d); ", ta);
-  /* (no =~ of the program's: an object of its classes, and a class, have none) */
-  if (!an_user_defines_method(c, "=~"))
+  /* (no =~ of the program's, or the arm its dispatch leaves the others: an object of its classes, and a class, have
+     none) */
+  if (!an_user_defines_method(c, "=~") || g_arm.pd_skip == id)
     buf_printf(&nb, "if ((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) || _t%d.tag == SP_TAG_CLASS) sp_raise_poly_nomethod(\"=~\", _t%d); ",
                ta, ta, ta, ta);
   buf_printf(&nb, "sp_oint _t%d = sp_poly_match_index(_t%d, _t%d", tmi, ta, targ);

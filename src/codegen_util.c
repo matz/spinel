@@ -3628,6 +3628,8 @@ char *nomethod_instance_head(int vis, const char *name) {
 static int builtin_value_lacks_method(TyKind t, const char *m) {
   if (builtin_method_answers("Comparable", m, 0) || builtin_method_answers("Enumerable", m, 0)) return 0;
   switch (t) {
+  case TY_NIL:
+    return !builtin_method_answers("NilClass", m, 0);
   case TY_BOOL:
     return !builtin_method_answers("TrueClass", m, 0) && !builtin_method_answers("FalseClass", m, 0);
   case TY_ENUMERATOR:
@@ -3693,6 +3695,7 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
         }
         if (!bcn && builtin_value_lacks_method(rvt, mname) && !an_user_defines_method(c, mname)) {
           if (rvt == TY_BOOL) snprintf(msg, cap, "undefined method '%s' for true or false (NoMethodError)", mname);
+          else if (rvt == TY_NIL) snprintf(msg, cap, "undefined method '%s' for nil (NoMethodError)", mname);
           else snprintf(msg, cap, "undefined method '%s' for an instance of %s (NoMethodError)", mname, bop_spec_class(rvt));
           return CR_NOMETHOD;
         }
@@ -8818,6 +8821,12 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
      nothing included): evaluated for its effect, then nil */
   if (ty_is_nil_or_void(vt) ||
       ((ty_is_untyped(vt)) && vc >= 0 && nt_kind(nt, vc) == NK_CallNode && call_names_only_void_methods(c, vc))) {
+    buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_printf(b, "), %s)", oint_nil(t));
+    return;
+  }
+  /* an operator over a call no method answers (`1 + a.nosuch`) is written as the number's own C, no box: it runs, and
+     raises before the nil after it */
+  if (operand_always_raises(c, node)) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_printf(b, "), %s)", oint_nil(t));
     return;
   }

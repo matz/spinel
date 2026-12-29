@@ -976,11 +976,12 @@ static int emit_re_dyn_recv_arms(Compiler *c, int id, const NodeTable *nt,
 
 static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0) {
   int mop = lookup_match_op(name);
-  /* (a boxed value that is no String, Symbol, nil or Regexp has the program's Object#=~ or #!~: the dispatch's) */
+  /* (a boxed value that is no String, Symbol, nil or Regexp has the program's Object#=~ or #!~, or its own class's:
+     the dispatch's) */
   if ((mop == MOP_EQ_TILDE || mop == MOP_NE_TILDE) && argc == 1 && recv >= 0 && rt == TY_POLY && !g_arm.builtin_arm) {
     const char *ahead[CPLAN_ROOT_AHEAD];
     int nahead = 0;
-    if (cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead) >= 0) return 0;
+    if (cplan_root_default(c, id, ahead, NULL, CPLAN_ROOT_AHEAD, &nahead) >= 0 || an_user_defines_method(c, name)) return 0;
   }
   if (emit_re_lit_recv_arm(c, id, name, recv, argc, argv, a0, b)) return 1;
   if (emit_re_val_recv_arms(c, id, name, recv, argc, argv, rt, a0, b)) return 1;
@@ -1406,7 +1407,8 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
          the i-th character counted the string from its start every turn once
          a multibyte character made it not fixed width, quadratic in its length */
       int tn = ++g_tmp;
-      buf_printf(b, "size_t _t%d = sp_str_byte_len(_t%d); ", tn, ts);
+      if (graph) buf_printf(b, "size_t _t%d = sp_str_gcluster_end(_t%d, sp_str_byte_len(_t%d)); ", tn, ts, ts);
+      else buf_printf(b, "size_t _t%d = sp_str_byte_len(_t%d); ", tn, ts);
       buf_printf(b, "for (size_t _t%d = 0; _t%d < _t%d; ) { ", ti, ti, tn);
       if (p0) {
         char step[96];

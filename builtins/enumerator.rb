@@ -159,7 +159,7 @@ end
 
 def __enumw_str_codepoints_with_index(str, off = 0)
   i = off
-  str.codepoints.each do |x|
+  str.each_codepoint do |x|
     yield x, i
     i += 1
   end

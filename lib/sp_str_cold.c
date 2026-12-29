@@ -1569,6 +1569,22 @@ size_t sp_str_gcluster_width(const char *s, size_t blen, size_t at) {
   return end - at;
 }
 
+/* Where the walk over s's clusters ends: at a character cut off at the end of s ("a\xE3"), which CRuby takes for no
+   cluster, else at its last byte. A byte no character can start with, or continue here, is one of its own. */
+size_t sp_str_gcluster_end(const char *s, size_t blen) {
+  if (sp_str_is_binary(s)) return blen;
+  for (size_t k = 1; k <= 3 && k <= blen; k++) {
+    const unsigned char *p = (const unsigned char *)s + blen - k;
+    if ((*p & 0xC0) == 0x80) continue;
+    size_t need = *p >= 0xC2 && *p <= 0xDF ? 2 : *p >= 0xE0 && *p <= 0xEF ? 3 : *p >= 0xF0 && *p <= 0xF4 ? 4 : 0;
+    if (need <= k) return blen;
+    if (k > 1 && ((*p == 0xE0 && p[1] < 0xA0) || (*p == 0xED && p[1] >= 0xA0) ||
+                  (*p == 0xF0 && p[1] < 0x90) || (*p == 0xF4 && p[1] >= 0x90))) return blen;
+    return blen - k;
+  }
+  return blen;
+}
+
 /* each_grapheme_cluster's step: the cluster at byte *at of s, *at moved past it. */
 const char *sp_str_gcluster_step(const char *s, size_t blen, size_t *at) {
   SP_GC_ROOT_STR(s);
@@ -1588,7 +1604,7 @@ sp_StrArray *sp_str_gclusters(const char *s) {
   SP_GC_ROOT_STR(s);
   if (!s) sp_nil_recv("grapheme_clusters");
   if (sp_str_is_binary(s)) return sp_str_chars(s);
-  size_t bl = sp_str_byte_len(s);
+  size_t bl = sp_str_gcluster_end(s, sp_str_byte_len(s));
   sp_StrArray *a = sp_StrArray_new();
   SP_GC_ROOT(a);
   for (size_t at = 0; at < bl; ) {

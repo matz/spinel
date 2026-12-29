@@ -1763,10 +1763,18 @@ static int ctor_block_inline_entry(Compiler *c, int id, int im) {
 static int ctor_block_by_proc(Compiler *c, int id, int ci);
 
 int ctor_block_splices(Compiler *c, int id) {
+  /* (asked at every boxed `x[i]` a Struct class may reach: the plan is asked of the classes that may answer yes) */
+  int held[32], nheld = cplan_yielding_initializers(c, held, 32);
+  if (!nheld) return 0;
   int spliceable = ctor_block_spliceable(c, id);
   for (int k = 0; k < c->nclasses; k++) {
+    int may = nheld < 0;
+    /* (the parents themselves: is_descendant leaves out a class no reached code names, which the plan answers for) */
+    for (int x = k; x >= 0 && !may; x = c->classes[x].parent)
+      for (int i = 0; i < nheld && !may; i++) may = x == held[i];
+    if (!may || c->classes[k].is_struct) continue;
     int im = cplan_new_arm_initialize(c, id, k);
-    if (im < 0 || !c->scopes[im].yields || c->classes[k].is_struct) continue;
+    if (im < 0 || !c->scopes[im].yields) continue;
     if (spliceable || ctor_block_inline_entry(c, id, im) ||
         (c->scopes[im].entry != ENTRY_NONE && ctor_block_by_proc(c, id, k)))
       return 1;

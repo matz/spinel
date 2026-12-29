@@ -1,0 +1,16 @@
+[:@a]
+1
+true
+[:@a]
+[:x]
+9
+:own
+true
+"undefined method 'instance_variables' for an instance of C"
+"undefined method 'instance_variable_get' for an instance of C"
+"undefined method 'instance_variables' for an instance of C"
+[:@b]
+[]
+"undefined method 'instance_variables' for an instance of E"
+false
+"undefined method 'nil?' for an instance of N1"

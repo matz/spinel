@@ -13,7 +13,6 @@ int builtin_class_parent_id(int id);
 int builtin_method_known(const char *cls, const char *m);
 int builtin_cmethod_known(const char *cls, const char *m);
 int builtin_instance_method_known(const char *cls, const char *m);
-int str_in(const char *s, const char *const *set);
 int builtin_method_arity(const char *cls, const char *m, int *out);
 int builtin_method_fixed_any(const char *m);
 int builtin_class_arity_spec(const char *cls, const char *m, int *min, int *max,

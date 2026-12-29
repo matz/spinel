@@ -143,3 +143,12 @@ class Computed
   def initialize(n) = instance_variable_set(n, 2)
 end
 begin; Computed.new("@q").remove_instance_variable("@a\"b"); rescue NameError => e; puts e.message; end
+
+# The special globals' names are shown bare, as Symbol#inspect shows them; no other name after a $ is
+p Struct.new(:"$1").new(1), Struct.new(:"$!").new(1), Struct.new(:"$-w").new(1), Struct.new(:"$12").new(1), Struct.new(:"$\\").new(1)
+p Struct.new(:"$abc").new(1), Struct.new(:"$1a").new(1), Struct.new(:"@@b").new(1)
+p Data.define(:"$1").new(1)
+begin; Data.define(:"$1").new; rescue ArgumentError => e; puts e.message; end
+def keywords(a: 1) = a
+begin; keywords("$1": 2, "$!": 3, "$-w": 4, "$\\": 6, "$9x": 1, "": 5); rescue ArgumentError => e; puts e.message; end
+begin; Lacks.new.send(:"a??-b"); rescue NoMethodError => e; puts e.message; end

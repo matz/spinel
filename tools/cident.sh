@@ -49,10 +49,9 @@ NEW=$ROOT/bin/spinel
 # The corpus, as paths relative to the tree root.
 OC=build/optcarrot-single.rb
 list() {
-  ls test/*.rb benchmark/*.rb packages/*/test/*.rb 2>/dev/null
+  tools/corpus.sh
   # Include the String identity and mutation cases from share-strings-test.
   find test/share -name '*.rb' 2>/dev/null | LC_ALL=C sort
-  [ -f "$OC" ] && echo "$OC"
 }
 
 # emit <spinel> <tree-root> <outdir>: C for every corpus file, or a .refused
@@ -165,7 +164,9 @@ if [ ! -f "$REFDIR/.done" ]; then
         for part in $(dirname "$ch" | tr '/' ' '); do
           case $part in test|benchmark|packages|.) ;; *) set -- "$@" "$part";; esac
         done
-        for w in "$@"; do grep -lF -- "$w" $(cat "$ONLY.all") 2>/dev/null; done
+        for w in "$@"; do
+          [ -s "$ONLY.all" ] && tr '\n' '\0' < "$ONLY.all" | xargs -0 grep -lF -- "$w" /dev/null 2>/dev/null
+        done
       done
       rm -f "$ONLY.all"
     } | LC_ALL=C sort -u > "$ONLY"

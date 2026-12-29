@@ -51,6 +51,8 @@ cd "$ROOT" || exit 2
 # asks wherever the error is raised (sp_class_user_name_fn); no call names it, so the raise sites ask with no site.
 # comp_proc_method_redefined: whether the program's own `call`, `[]` or `===` answers on a Proc, a survey the passes and emitters ask
 # ahead of any one call (the block splice, a renamed yield, the boxed callable arm).
+# desugar_conv_to_hash_question: whether a class may be without its to_hash and what it is asked then, for the question
+# Hash#== asks an operand, a survey of the program's classes with no call behind it.
 # cycle_size_arm, emit_cycle_size_arm: the size a boxed blockless cycle's is made of (sp_obj_size_hook), one switch for
 # every class with Enumerable, asked when the Enumerator's size is; no call names the object's size.
 # emit_obj_size_dispatch: the size of an object a chain holds (Enumerator::Chain#size), one switch for every class that
@@ -79,7 +81,7 @@ src/codegen.c:obj_arm_calls_own_inspect1
 src/codegen.c:pp_prints_by_rt
 src/codegen.c:user_deconstruct_scope
 src/compiler.c:prog_has_cls_user_display
-src/analyze.c:pdn_lookup
+src/analyze_nullable.c:pdn_lookup
 src/analyze.c:synth_enum_to_a
 src/analyze.c:synth_enum_stream
 src/analyze.c:synth_state_dumps
@@ -134,7 +136,7 @@ src/codegen.c:emit_exc_text_tail
 src/codegen.c:sg_delegate_scope
 src/codegen.c:emit_method
 src/analyze_pass.c:sg_override_ret
-src/analyze.c:sg_override_nullable_rets
+src/analyze_nullable.c:sg_override_nullable_rets
 src/analyze_pass.c:sg_override_parent
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
@@ -160,6 +162,7 @@ src/codegen.c:emit_cycle_size_arm
 src/codegen.c:emit_obj_size_dispatch
 src/codegen.c:root_conv_arm_method
 src/codegen.c:root_conv_class_arm
+src/analyze.c:desugar_conv_to_hash_question
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
 src/analyze.c:desugar_conv_method_missing

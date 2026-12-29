@@ -1,0 +1,6 @@
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]
+[:p, [1, 4]]
+[:p, [2, nil]]
+nil
+[TypeError, "wrong argument type Integer (expected Regexp)"]
+[ArgumentError, "wrong number of arguments (given 1, expected 0)"]

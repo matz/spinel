@@ -460,7 +460,10 @@ int an_adjacent_predicate_mode(Compiler *c, int id) {
       nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || an_chunk_family_to_a(c, id) || an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
-  switch (infer_type(c, recv)) {
+  TyKind rt = infer_type(c, recv), kind;
+  /* (an Array subclass instance is walked as the Array it embeds, emit_arysub_call's view) */
+  if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &kind)) rt = kind;
+  switch (rt) {
     case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return 1;
     case TY_RANGE: return range_enum_redispatch(c, id);
     case TY_ENUMERATOR: case TY_POLY: return 1;
@@ -846,6 +849,17 @@ static int a_dispatch_arm_takes_block(Compiler *c, int call, int cls, const char
   }
   mtab_leave(c);
   return takes;
+}
+
+/* Does call id hand its literal block to a method a subclass overrides? It is
+   not spliced then: the cls_id switch calls the proc-form clones with the
+   block as a real proc, whatever the receiver is, self or an object. */
+int a_block_taken_by_class_switch(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (nt_kind(nt, id) != NK_CallNode || !name || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
+  int cls, mi = a_block_call_target(c, id, 1, &cls, NULL, NULL, NULL);
+  return mi >= 0 && cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name);
 }
 
 /* Does a call node forwarding a block argument (`&b` or `&`) hand that block
@@ -1297,10 +1311,8 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
      class's initialize as a real proc, which may keep it or run it as the object's (`instance_eval(&)`) */
   if (mi < 0 && recv >= 0 && sp_streq(name, "new") && infer_type(c, recv) == TY_POLY) return 1;
   if (mi < 0) return 0;
-  /* a yielding method a subclass overrides is not spliced: the cls_id switch
-     calls its proc-form clone with the block as a real proc */
-  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name))
-    return 1;
+  /* (a subclass overrides it: a_block_taken_by_class_switch) */
+  if (cls >= 0 && !c->scopes[mi].is_cmethod && a_dispatch_arm_takes_block(c, id, cls, name)) return 1;
   return a_scope_forwards_block_to_poly(c, mi) || a_scope_forwards_block_to_keeper(c, mi);
 }
 

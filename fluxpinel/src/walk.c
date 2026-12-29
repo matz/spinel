@@ -1479,10 +1479,11 @@ static void fx_proc_scan(void *p) {
   /* (and the $~ box of the frame it was written in, which outlives it) */
   if (b->re_home) sp_gc_mark(b->re_home);
   /* the Proc of a Method keeps the Method, the Proc of a block of native
-     code keeps the Proc of the runtime, and the Proc of the block of
-     with_index keeps its context */
+     code keeps the Proc of the runtime, and the Proc of a with_index or
+     slice callback keeps its context */
   if (b->cfn == fx_method_value_step || b->cfn == fx_curry_step || b->cfn == fx_compose_step ||
-      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step)
+      b->cfn == fx_hash_proc_step || b->cfn == fx_native_block_step || b->cfn == fx_with_index_step ||
+      b->cfn == fx_slice_step || b->cfn == fx_slice_collect_step)
     sp_gc_mark(b->ctx);
   /* a dup keeps its origin, by which the runtime compares two Procs */
   if (((FxProc *)p)->p.origin) sp_gc_mark(((FxProc *)p)->p.origin);

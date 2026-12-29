@@ -542,6 +542,12 @@ static int ct_core_method_changed(const NodeTable *nt, const int *parent, int co
         continue;
       }
       if (!naming && !change) continue;
+      /* (a send of a written name does what the name does: `String.__send__(:inherited, K)`, a hook the walk fires,
+         changes no method) */
+      if (is_send_family(nm)) {
+        const char *sent = call_sent_name(nt, id, NULL);
+        if (sent && !is_method_naming_call(sent) && !is_core_change_call(sent) && !is_refine_name(sent)) continue;
+      }
       /* a singleton class's methods (`singleton_class.define_method(..)`,
          define_singleton_method) are a class's or one object's */
       if (ct_singleton_recv(nt, r) || ct_eq(nm, "define_singleton_method")) continue;

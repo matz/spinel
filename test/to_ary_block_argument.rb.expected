@@ -1,0 +1,45 @@
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+[1, "a"]
+3
+[1, 2]
+3
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+[1, "a"]
+3
+[1, 2]
+3
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+NoMethodError
+[]
+NoMethodError
+NoMethodError
+[1, [[:a, 1]]]
+[[:a, 1]]
+[10, 20]
+[10, 20]
+TypeError
+TypeError
+[10, 20]
+1
+[1]
+[2]
+TypeError

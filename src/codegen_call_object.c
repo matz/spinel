@@ -666,7 +666,8 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
     char prq[192];
     const char *prn = const_node_builtin_name(c, recv);
     if (!prn) prn = isa_const_qualname(nt, recv, prq, sizeof prq);
-    ok = prn && (builtin_class_id(prn) != 0 || is_builtin_exception_name(prn));
+    /* (Enumerator::Chain has no id, only a name) */
+    ok = prn && (builtin_class_id(prn) != 0 || is_builtin_exception_name(prn) || builtin_enumerator_flag_field(prn));
   }
   if (!ok) return 0;
   char rq[192];
@@ -675,6 +676,22 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
   if (!cn) return 0;
   Repr at2r = repr_of(c, argv[0]);
   TyKind at2 = at2r.as_ty;
+  /* An IO's handle tells its class (IO, File, a socket, a File::Stat, or nil
+     when it is NULL) at run time, so it is asked, as is_a? asks it. Before
+     the nullable test, which knows only IO and nil. A module the program
+     mixes into a builtin asks the class machinery. */
+  if (at2 == TY_IO && at2r.kind != RK_BOXED) {
+    if (rci >= 0 && builtin_reopen_includes_module(c, rci)) {
+      g_cgp.needs_class_machinery = 1;
+      buf_puts(b, "sp_poly_is_a("); emit_boxed(c, argv[0], b); buf_puts(b, ", ");
+      emit_expr(c, recv, b); buf_puts(b, ")");
+      return 1;
+    }
+    if (rci < 0 || class_is_builtin_class_reopen(c, rci) || class_is_builtin_module_reopen(c, rci)) {
+      buf_puts(b, "sp_io_is_a("); emit_expr(c, argv[0], b); buf_printf(b, ", \"%s\")", cn);
+      return 1;
+    }
+  }
   if (emit_scalar_class_test(c, argv[0], at2, cn, rci, 0, b)) return 1;
   NodeKind ak = nt_kind(nt, argv[0]);
   int is_builtin_open = rci < 0 || class_is_builtin_class_reopen(c, rci);
@@ -719,6 +736,15 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
       buf_printf(b, ", %d)", sp_streq(qn, "Queue") ? -1 : 1);
       return 1;
     }
+  }
+  /* a Chain, a Product and an ArithmeticSequence are Enumerators told apart by a flag, as is_a? asks it */
+  const char *fld = at2 == TY_ENUMERATOR && at2r.kind != RK_BOXED && is_builtin_open
+                      ? builtin_enumerator_flag_field(rci >= 0 ? class_ruby_name(c, rci) : cn) : NULL;
+  if (fld) {
+    int te = ++g_tmp;
+    buf_printf(b, "({ sp_Enumerator *_t%d = ", te); emit_expr(c, argv[0], b);
+    buf_printf(b, "; (sp_bool)(_t%d && _t%d->%s); })", te, te, fld);
+    return 1;
   }
   int yes = ty_matches_class(c, at2, cn, rci, 0);
   if (yes >= 0) {
@@ -868,10 +894,13 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
   int niac; const int *niav = nt_call_args(nt, id, &niac);
   int nbody = nt_ref(nt, nblk, "body");
   int nbn = 0; const int *nbb = nbody >= 0 ? nt_arr(nt, nbody, "body", &nbn) : NULL;
-  /* A class method's own self keeps its ivars; any other non-object has no
-     ivar layout so reads yield nil and writes are refused. */
-  int own_self = nrt == TY_CLASS && nt_kind(nt, recv) == NK_SelfNode &&
+  /* A class method's own self keeps its ivars, and so does main at the top
+     level (`instance_exec { @x }`); any other non-object has no ivar layout
+     so reads yield nil and writes are refused. */
+  int on_main = ie_on_main(c, id);
+  int own_self = (on_main || (nrt == TY_CLASS && nt_kind(nt, recv) == NK_SelfNode)) &&
                  !g_cg.self.ie_nil_ivars && g_cg.self.ie_class_id < 0;
+  int body_cls = on_main ? -1 : -2 - id;   /* (what the ie map says of the body: main's is not rebound) */
   {
     int w = own_self ? -1 : ie_body_ivar_write(nt, nbody);
     if (w < 0 && !own_self) w = ie_body_ivar_write(nt, nt_ref(nt, nblk, "parameters"));
@@ -912,7 +941,7 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
     Buf bb; memset(&bb, 0, sizeof bb);
     char dselfb[32]; snprintf(dselfb, sizeof dselfb, "_t%d", tself);
     CgSelfBind sv_dsb = cg_self_bind(dselfb, is_cls_ie ? NULL : ".", g_cg.self.emitting_class_id);
-    int dsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+    int dsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
     emit_block_binds(c, nblk, niav, niac, &bb, g_indent, 0, nblk_fwd ? &nbi : NULL);
     view_pop(c, dsnap);
     cg_self_unbind(sv_dsb);
@@ -952,7 +981,7 @@ static void emit_ie_nonobj_block(Compiler *c, int id, const NodeTable *nt, int r
     g_cg.yield.block_param_name = g_cg.yield.block_owner_param_name;
     g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
   }
-  int nsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+  int nsnap = view_push_ie_body(c, nbody, body_cls, -1, 0);
   if (nbn > 0 && vp_first_jump(nt, nbody, VJ_NEXT) >= 0) {
     int tr = ++g_tmp;
     char trb[24]; snprintf(trb, sizeof trb, "_t%d", tr);
@@ -2597,7 +2626,7 @@ static int sn_args_run_late(Compiler *c, int id, int recv) {
 int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv) {
   /* Safe navigation &. : nil receiver -> return nil/0; non-nil -> emit conditional */
   {
-    if (recv >= 0 && nt_safe_nav(nt, id)) {
+    if (recv >= 0 && comp_safe_nav(c, id)) {
       int lzsrc = an_lazy_sn_guard_src(c, id);
       if (lzsrc >= 0) recv = lzsrc;
       Repr rrr = repr_of(c, recv);

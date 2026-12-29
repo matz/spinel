@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <sys/termios.h>
 #include <netdb.h>
+#include <net/if.h>
 
 #define SP_NEWLIB_WEAK __attribute__((weak))
 #define SP_NEWLIB_NOSYS { errno = ENOSYS; return -1; }
@@ -50,6 +51,8 @@ SP_NEWLIB_WEAK int getgroups(int n, gid_t *g) { (void)n; (void)g; return 0; }
 SP_NEWLIB_WEAK struct passwd *getpwnam(const char *n) { (void)n; errno = ENOSYS; return NULL; }
 SP_NEWLIB_WEAK char *crypt(const char *k, const char *s) { (void)k; (void)s; errno = ENOSYS; return NULL; }
 SP_NEWLIB_WEAK int gethostname(char *b, size_t n) { (void)b; (void)n; SP_NEWLIB_NOSYS }
+SP_NEWLIB_WEAK char *if_indextoname(unsigned int i, char *n) { (void)i; (void)n; errno = ENOSYS; return NULL; }
+SP_NEWLIB_WEAK unsigned int if_nametoindex(const char *n) { (void)n; errno = ENOSYS; return 0; }
 SP_NEWLIB_WEAK int socketpair(int d, int t, int p, int sv[2]) { (void)d; (void)t; (void)p; (void)sv; SP_NEWLIB_NOSYS }
 SP_NEWLIB_WEAK void cfmakeraw(struct termios *t) {
   t->c_iflag &= ~(tcflag_t)(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);

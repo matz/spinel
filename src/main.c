@@ -523,7 +523,7 @@ static int cc_splits_cold(const char *cc_cmd) {
   static int answer = -1;
   if (answer >= 0) return answer;
   char q[1100];
-  snprintf(q, sizeof q, "%s -Xclang -fno-split-cold-code -E -x c /dev/null >/dev/null 2>&1", cc_cmd);
+  snprintf(q, sizeof q, "%s -Xclang -fno-split-cold-code -E -x c - </dev/null >/dev/null 2>&1", cc_cmd);
   answer = system(q) == 0;
   return answer;
 }
@@ -823,7 +823,7 @@ static int print_version(const char *cc_cmd) {
      "cc (Ubuntu ...) 13.3.0" for gcc, which names the symlink, not the
      compiler. __clang_version__ / __GNUC__ say which family and which
      version; the invocation name is added only when it differs. */
-  snprintf(ccq, sizeof ccq, "%s -E -dM -x c /dev/null 2>/dev/null", cc_cmd);
+  snprintf(ccq, sizeof ccq, "%s -E -dM -x c - </dev/null 2>/dev/null", cc_cmd);
   FILE *fp = popen(ccq, "r");
   if (fp) {
     char line[512], clangv[128] = {0};
@@ -1244,7 +1244,11 @@ static int cc_os_predefine(const char *line) {
    to cmd.exe on Windows, where it is NUL, unless SPINEL_SHELL names a
    POSIX sh (the shim's own test, lib/win32/sp_win32.c): there NUL is a
    plain file name, and the redirect leaves an empty NUL file behind in the
-   current directory, while /dev/null is the device. */
+   current directory, while /dev/null is the device. A probe names it only
+   in a redirect, which the shell opens, and the compiler reads its empty
+   input from stdin (`-x c -`): under that sh a native compiler given
+   /dev/null as its input file cannot open it once MSYS's argument
+   conversion is off (MSYS_NO_PATHCONV=1), and RUBY_PLATFORM was unknown. */
 static const char *probe_null_device(void) {
 #ifdef _WIN32
   const char *sh = getenv("SPINEL_SHELL");
@@ -1274,7 +1278,7 @@ static const char *probe_target_platform(const char *cc_cmd, int target_wasi,
     int wasi = 0, lin = 0, fbsd = 0, obsd = 0, nbsd = 0, win32 = 0;
     char ccq[1024];
     const char *nul = probe_null_device();
-    snprintf(ccq, sizeof ccq, "%s -E -dM -x c %s 2>%s", cc_cmd, nul, nul);
+    snprintf(ccq, sizeof ccq, "%s -E -dM -x c - <%s 2>%s", cc_cmd, nul, nul);
     FILE *fp = popen(ccq, "r");
     int probed = 0;
     if (fp) {
@@ -1998,7 +2002,7 @@ enum { CC_NEWLIB = 1, CC_NEWLIB_DIRENT = 2 };
 static int probe_newlib(const char *cc_cmd) {
   const char *nul = probe_null_device();
   char q[1024], line[512];
-  snprintf(q, sizeof q, "%s -E -dM -include unistd.h -x c %s 2>%s", cc_cmd, nul, nul);
+  snprintf(q, sizeof q, "%s -E -dM -include unistd.h -x c - <%s 2>%s", cc_cmd, nul, nul);
   FILE *fp = popen(q, "r");
   if (!fp) return 0;
   int newlib = 0, os = 0;
@@ -2008,7 +2012,7 @@ static int probe_newlib(const char *cc_cmd) {
   }
   pclose(fp);
   if (!newlib || os) return 0;
-  snprintf(q, sizeof q, "%s -fsyntax-only -include dirent.h -x c %s >%s 2>&1", cc_cmd, nul, nul);
+  snprintf(q, sizeof q, "%s -fsyntax-only -include dirent.h -x c - <%s >%s 2>&1", cc_cmd, nul, nul);
   return CC_NEWLIB | (system(q) == 0 ? CC_NEWLIB_DIRENT : 0);
 }
 

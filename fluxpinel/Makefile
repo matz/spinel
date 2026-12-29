@@ -427,7 +427,8 @@ $(NAMES): $(BUILD)/fluxpinel
 # The generator includes the table and the traits of the spinel source, so
 # a change there regenerates the wrappers.
 SPINEL_TABLES = $(SPINEL)/src/builtin_ops.c $(SPINEL)/src/builtin_ops.h $(SPINEL)/src/types.c \
-                $(SPINEL)/src/types.h $(wildcard $(SPINEL)/src/*.inc)
+                $(SPINEL)/src/types.h $(SPINEL)/src/sp_xalloc.c $(SPINEL)/src/sp_xalloc.h \
+                $(wildcard $(SPINEL)/src/*.inc)
 
 # A source archive builds its spinel first, with a make of its own: the
 # variables of this make (BUILD, PREFIX) are not the ones of spinel.
@@ -448,7 +449,7 @@ $(BUILD)/bop_gen: tools/bop_gen.c tools/bop_gen_decls.h $(SPINEL_TABLES) $(SPINE
 	mkdir -p $(BUILD)
 	$(CC) -std=gnu11 -include stdarg.h -include builtin_names.h -include tools/bop_gen_decls.h \
 	  -I$(SPINEL)/src -o $@ $< \
-	  $(SPINEL)/src/types.c $(SPINEL)/src/builtin_names.c
+	  $(SPINEL)/src/types.c $(SPINEL)/src/sp_xalloc.c $(SPINEL)/src/builtin_names.c
 
 $(BUILD)/bop_gen_out.c: $(BUILD)/bop_gen
 	$(BUILD)/bop_gen $@ $(BUILD)/manifest.tsv

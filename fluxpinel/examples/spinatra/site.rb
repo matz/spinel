@@ -13,6 +13,7 @@ enable :footer
 module Format
   def post_line(id, title) = "post #{id}: #{title}"
   def counted(text) = "#{text} (#{POSTS.size} in all)"
+  def shout(text) = text.upcase
 end
 
 helpers Format
@@ -43,6 +44,15 @@ get("/posts/new") { "a form for a new post" }
 post("/posts/:id") do
   status 201
   "made post #{params["id"]} with #{params["title"]}"
+end
+
+# the body is views/page.erb in views/layout.erb
+get("/pages/:id") do
+  title = POSTS[params["id"]]
+  halt 404, "no page #{params["id"]}" unless title
+  content_type "text/html"
+  @id = params["id"]
+  erb :page, locals: { title: title, tags: %w[ruby spinel] }
 end
 
 get("/old/:id") { redirect "/posts/#{params["id"]}" }

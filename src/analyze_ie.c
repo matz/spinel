@@ -215,12 +215,30 @@ static int ie_poly_class_ok(Compiler *c, int k) {
          (c->classes[k].core_slot < 0 || builtin_class_id(c->classes[k].name) == 0);
 }
 
+/* Does an instance_exec or instance_eval call run its block on main, written at main? The block's self is then the one it
+   is written in, its ivars are main's, and no class of the program's is a candidate for it. A call inside the block of
+   another on a receiver of its own runs on that one: the nesting says so in every round, before the marks do. */
+int ie_on_main(Compiler *c, int call) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, call, "receiver"), n;
+  if (recv < 0 || nt_kind(nt, recv) != NK_SelfNode || !self_is_main(c, recv) || ie_rebound_node(c, call)) return 0;
+  const int *par = elab_node_parents(c, &n);
+  for (int at = call; at >= 0 && at < n && !nt_is_class_mod_def_kind(nt_kind(nt, at)); at = par[at]) {
+    /* (one on a class, spliced where its call was) */
+    if (nt_kind(nt, at) == NK_ParenthesesNode && nt_int(nt, at, "self_rebound", 0)) return 0;
+    if (at == call || nt_kind(nt, at) != NK_CallNode || !is_instance_eval_family(nt_str(nt, at, "name"))) continue;
+    int r = nt_ref(nt, at, "receiver");
+    if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return 0;
+  }
+  return 1;
+}
 /* The classes the poly receiver of call (an instance_eval/exec, or a
    method that runs body as one) can run body as: those
    answering every self call that some class, and no top-level def, answers
    (*need: the first). 0 when the body makes no such call. */
 int ie_poly_self_classes(Compiler *c, int call, const char *name, int body, int *out, int max,
                          const char **need) {
+  if (ie_on_main(c, call)) return 0;
   const char *names[64];
   int nodes[64];
   int nn = ie_self_call_names(c, body, names, nodes, 0, 64);
@@ -1813,7 +1831,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
   if (n < 0) return;
   if (ie_rself_boundary(c, n)) return;
   int bare = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-             !nt_int(nt, n, "rself_maker", 0) && !ie_kernel_global(nt_str(nt, n, "name"));
+             !nt_int(nt, n, "rself_maker", 0) && !ie_call_stays_bare(c, n);
   /* (a builtin's name: the call as written where no binding is, which
      answers there as it did, a NameError on main among the answers) */
   int builtin = bare && !ie_rself_cmethod_call(c, n) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
@@ -1984,7 +2002,7 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
      would be marked as running on a runtime self yet hold no self to read. */
   /* (its arguments are classified too: a block among them may hold a use of its own) */
   int selfish = (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-                 !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) ||
+                 !ie_call_stays_bare(c, n) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) ||
                 ie_rself_cmethod_call(c, n);
   /* A bare builtin in a lambda needs the same capture as explicit self,
      even when it is the only use and has a lexical fallback. */
@@ -2883,7 +2901,7 @@ static void ie_own_maker_calls(Compiler *c, int n, int mk) {
     }
   }
   const char *nm = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
-  if (nm && !nt_int(nt, n, "rself_maker", 0) && !ie_kernel_global(nm) && call_target(c, n, mk, nm, 0, NULL) >= 0) {
+  if (nm && !nt_int(nt, n, "rself_maker", 0) && !ie_call_stays_bare(c, n) && call_target(c, n, mk, nm, 0, NULL) >= 0) {
     int sn = nt_new_node(nt, "SelfNode");
     if (sn >= 0) {
       comp_grow_node_arrays(c);
@@ -3033,6 +3051,7 @@ void build_ie_map(Compiler *c) {
     if (!pass && nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
     int recv = nt_ref(nt, id, "receiver");
     int cls, cls_ie = -2, rb = recv >= 0 && nt_kind(nt, recv) != NK_SelfNode;
+    if (nt_kind(nt, blk) == NK_BlockNode && is_instance_eval_family(nm) && ie_on_main(c, id)) continue;
     if (recv < 0) {
       /* receiverless instance_eval/exec inside an instance method: self. */
       cls = ie_implicit_self_class(c, id);

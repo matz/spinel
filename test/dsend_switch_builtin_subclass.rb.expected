@@ -1,0 +1,132 @@
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:plain_one
+[5, 2]
+:plain_extra
+1
+:items_one
+[:items, 5, 2]
+[:extra, []]
+1
+[:more, :items_one]
+[:items, 5, 1]
+[:extra, []]
+1
+:table_one
+NoMethodError
+NoMethodError
+NoMethodError
+"t!"
+NoMethodError
+NoMethodError
+NoMethodError
+:span_one
+NoMethodError
+NoMethodError
+NoMethodError
+"m"
+NoMethodError
+NoMethodError
+NoMethodError
+[1, 2]
+NoMethodError
+NoMethodError
+NoMethodError
+:items_one
+[:items, 5, 1]
+[:extra, []]
+1
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+-- later
+:plain_later
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:plain_one
+[5, 2]
+:plain_extra
+2
+:items_one
+[:items, 5, 2]
+[:extra, []]
+1
+[:more, :items_one]
+[:items, 5, 1]
+[:extra, []]
+1
+:table_one
+NoMethodError
+NoMethodError
+NoMethodError
+"t!"
+NoMethodError
+NoMethodError
+NoMethodError
+:span_one
+NoMethodError
+NoMethodError
+NoMethodError
+"m"
+NoMethodError
+NoMethodError
+NoMethodError
+[1, 2]
+NoMethodError
+NoMethodError
+NoMethodError
+:items_one
+[:items, 5, 1]
+[:extra, []]
+1
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+6

@@ -28,6 +28,8 @@ newlib-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  defs=$$(defs_of test/newlib/kernel.rb); \
 	  rt "$$defs" && cc1 "$$defs" "$$k" "$$k/k.c" && cc1 "$$defs" "$$k" test/newlib/host.c || ok=0; \
 	else echo "newlib-test: FAIL (emission) test/newlib/kernel.rb"; ok=0; fi; \
+	mkdir -p "$$tmp/names/net"; echo '#define IF_NAMESIZE 16' > "$$tmp/names/net/if.h"; \
+	cc1 "$$(defs_of test/newlib/kernel.rb) -I$$tmp/names" "$$tmp/names" lib/sp_net.c || ok=0; \
 	if [ $$ok -eq 1 ]; then \
 	  link "$$k/k.elf" "$$k"/*.o 2>"$$k/ld.err" || \
 	    { echo "newlib-test: FAIL (link) test/newlib/kernel.rb"; grep -m4 'undefined reference\|error' "$$k/ld.err"; ok=0; }; \

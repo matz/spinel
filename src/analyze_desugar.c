@@ -39741,7 +39741,8 @@ static const char *mixin_stand_in_params(const char *mod, const char *name) {
   return "(*__sp_mixin_a, &__sp_mixin_b)";
 }
 /* A class whose body includes Enumerable or Comparable, and has a def of one of the mixin's methods that the body may
-   not run, or runs later (under a condition, in a loop, a block, a rescued begin or a method's body): the mixin's
+   not run, or runs later (under a condition, in a loop, a block, a rescued begin or a method's body), or to which, or to a
+   class below which, a method's body gives such a def by class_eval: the mixin's
    method stands as a method of the class from the include on, `def name(*a, &b) = super`, marked mixin_stand_in.
    Where the def has not run, a call reaches the stand-in and through its super the mixin's method, as it reaches a
    module's of the program, whose method is a version the load record holds.
@@ -39762,10 +39763,55 @@ static int mixin_stand_in_seen(const NodeTable *nt) {
   }
   return 0;
 }
+/* Is class node ci the class the constant recv names, or one above it by the superclasses the program writes? Any class
+   for a receiver that is no plain constant. */
+static int class_on_named_chain(Compiler *c, int ci, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) != NK_ConstantReadNode) return 1;
+  const char *own = nt_str(nt, nt_ref(nt, ci, "constant_path"), "name"), *at = nt_str(nt, recv, "name");
+  for (int hops = 0; at && own && hops < 64; hops++) {
+    if (sp_streq(at, own)) return 1;
+    const char *up = NULL;
+    for (int k = comp_kind_first(c, NK_ClassNode); k >= 0 && !up; k = comp_kind_next(c, k)) {
+      int sup = nt_ref(nt, k, "superclass");
+      if (sup >= 0 && sp_streq(nt_str(nt, nt_ref(nt, k, "constant_path"), "name"), at)) up = nt_str(nt, sup, "name");
+    }
+    at = up;
+  }
+  return 0;
+}
+/* The defs a class_eval or class_exec block in a method's body makes, which run when the method does: pairs of the def
+   and the call's receiver, malloc'd */
+static int *method_body_eval_defs(Compiler *c, int *n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *out = NULL;
+  const int *par = NULL;
+  *n = 0;
+  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (!nm || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || (!sp_streq(nm, "class_eval") && !sp_streq(nm, "class_exec"))) continue;
+    int body = nt_ref(nt, blk, "body"), bn = 0;
+    const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    int any = 0;
+    for (int i = 0; i < bn; i++) any |= nt_kind(nt, bs[i]) == NK_DefNode && nt_ref(nt, bs[i], "receiver") < 0;
+    if (!any) continue;
+    if (!par) par = nt_parents(nt);
+    int up = par[id];
+    while (up >= 0 && nt_kind(nt, up) != NK_DefNode) up = par[up];
+    for (int i = 0; up >= 0 && i < bn; i++) {
+      if (nt_kind(nt, bs[i]) != NK_DefNode || nt_ref(nt, bs[i], "receiver") >= 0) continue;
+      out = sp_xrealloc(out, sizeof(int) * (size_t)(*n + 2));
+      out[(*n)++] = bs[i]; out[(*n)++] = recv;
+    }
+  }
+  return out;
+}
 int desugar_mixin_stand_ins(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const mods[] = { "Enumerable", "Comparable", NULL };
-  int changed = 0, n0 = nt->count, seen = -1;
+  int changed = 0, n0 = nt->count, seen = -1, nev = 0;
+  int *ev = method_body_eval_defs(c, &nev);
   for (int ci = comp_kind_first(c, NK_ClassNode); ci >= 0; ci = comp_kind_next(c, ci)) {
     if (ci >= n0) break;
     int body = nt_ref(nt, ci, "body");
@@ -39791,6 +39837,12 @@ int desugar_mixin_stand_ins(Compiler *c) {
     for (int k = 0; k < bn; k++) {
       if (sn + 2 > sc) { sc = sc ? sc * 2 : 64; stk = sp_xrealloc(stk, sizeof(int) * (size_t)sc); }
       stk[sn++] = bs[k]; stk[sn++] = 0;
+    }
+    /* (and those a method's body gives the class or one below it) */
+    for (int k = 0; k < nev; k += 2) {
+      if (!class_on_named_chain(c, ci, ev[k + 1])) continue;
+      if (sn + 2 > sc) { sc = sc ? sc * 2 : 64; stk = sp_xrealloc(stk, sizeof(int) * (size_t)sc); }
+      stk[sn++] = ev[k]; stk[sn++] = 1;
     }
     while (sn > 0) {
       int may = stk[--sn], id = stk[--sn];
@@ -39837,6 +39889,7 @@ int desugar_mixin_stand_ins(Compiler *c) {
     free(nb); free(ins);
     changed = 1;
   }
+  free(ev);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

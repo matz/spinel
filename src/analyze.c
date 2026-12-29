@@ -18017,10 +18017,11 @@ static int desugar_std_stream_bare_output(Compiler *c) {
         for (int k = 0; k < argc && ok; k++) {
           /* `p k: 1` prints the Hash */
           if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) nt_node_set_type(nt, argv[k], "HashNode");
-          /* a read, a literal or self is used as it is, twice; anything
-             else is held in a temporary */
+          /* a local's read, a literal or self is used as it is, twice;
+             anything else is held in a temporary, an instance variable
+             too: the stream's own write may assign it */
           NodeKind ak = nt_kind(nt, argv[k]);
-          int simple = nt_is_lvar_or_ivar_read_kind(ak) ||
+          int simple = ak == NK_LocalVariableReadNode ||
                        ak == NK_SelfNode || ak == NK_NilNode || ak == NK_TrueNode || ak == NK_FalseNode ||
                        ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_SymbolNode ||
                        ak == NK_ConstantReadNode;
@@ -18107,7 +18108,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
            Kernel#putc writes one character through $stdout's write: a
            String's first, an Integer's low byte */
         NodeKind ak = nt_kind(nt, argv[0]);
-        int simple = nt_is_lvar_or_ivar_read_kind(ak) || ak == NK_IntegerNode || ak == NK_StringNode;
+        int simple = ak == NK_LocalVariableReadNode || ak == NK_IntegerNode || ak == NK_StringNode;
         char tn[64];
         snprintf(tn, sizeof tn, "__sbo_%s_c", comp_node_tag(c, id));
         int w = -1;

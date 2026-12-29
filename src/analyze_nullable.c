@@ -1032,8 +1032,7 @@ int block_jumps_d(const NodeTable *nt, int id, NodeKind k, int **out, int *n, in
   if (depth > 200) return -1;
   NodeKind nk = nt_kind(nt, id);
   if (nk == k) {
-    if (*n == *cap) { *cap = *cap ? *cap * 2 : 16; *out = sp_xrealloc(*out,
-                                                                      sizeof(int) * (size_t)*cap); }
+    SP_VEC_ENSURE(*out, *cap, *n + 1, 16);
     (*out)[(*n)++] = id;
     /* An argument can leave the block before the outer jump runs. */
     return block_jumps_d(nt, nt_ref(nt, id, "arguments"), k, out, n, cap, depth + 1);
@@ -1078,12 +1077,16 @@ static int block_jumps_nil(Compiler *c, int blk) {
    A walk asks them at every call of the method, so each def's body is gone
    over once while the tree stands. */
 static struct { const NodeTable *nt; int count, cap; unsigned version; unsigned long edits; int **v, *n; } dret;
+static void dret_free(void) {
+  for (int i = 0; i < dret.cap; i++) free(dret.v[i]);
+  free(dret.v); free(dret.n);
+  memset(&dret, 0, sizeof dret);
+}
 int def_returns(const NodeTable *nt, int def, int **out) {
   unsigned long edits = nt->edits - nt->int_edits;
   *out = NULL;
   if (dret.nt != nt || dret.count != nt->count || dret.version != nt->version || dret.edits != edits) {
-    for (int i = 0; i < dret.cap; i++) free(dret.v[i]);
-    free(dret.v); free(dret.n);
+    dret_free();
     dret.cap = nt->count;
     dret.v = sp_xcalloc((size_t)(dret.cap ? dret.cap : 1), sizeof *dret.v);
     dret.n = sp_xcalloc((size_t)(dret.cap ? dret.cap : 1), sizeof *dret.n);   /* (0: not asked yet, else the count + 2) */
@@ -2152,6 +2155,12 @@ static int ivs_body_writes(Compiler *c, int k, int defcls, int body, const char 
 typedef struct { int node, next, below, any, super; unsigned char *own; const char *via; int via_def; int stmts, at; } AllocSite;
 static AllocSite *g_alloc_sites = NULL;
 static int g_nalloc_sites = 0;
+static struct {
+  const Compiler *owner;
+  const NodeTable *nt;
+  const int *fact;
+  int ncls, count, factn;
+} g_alloc_stamp = { NULL, NULL, NULL, -1, -1, -1 };
 /* the program can run a def under another name or on another class than
    lookup finds (an alias or a method object: a Symbol or String naming
    the via, or instance_method, bind, bind_call or super_method) */
@@ -2170,18 +2179,20 @@ static int alloc_recv_self_class(const NodeTable *nt, int r) {
   nt_call_args(nt, r, &ra);
   return rn && sp_streq(rn, "class") && ra == 0 && (rr < 0 || nt_kind(nt, rr) == NK_SelfNode);
 }
-static void alloc_sites_build(Compiler *c) {
-  static const Compiler *owner = NULL;
-  static const NodeTable *mnt = NULL;
-  static const int *mfact = NULL;
-  static int mn = -1, mcount = -1, mfactn = -1;
-  const NodeTable *nt = c->nt;
-  if (owner == c && mnt == nt && mn == c->nclasses && mfact == c->cls_fact && mcount == nt->count &&
-      mfactn == c->cls_fact_n) return;
-  owner = c; mnt = nt; mn = c->nclasses; mfact = c->cls_fact; mcount = nt->count; mfactn = c->cls_fact_n;
+static void alloc_sites_reset(void) {
   g_alloc_via_loose = 0; g_alloc_ivset_own = 0; alloc_nvia_names = 0;
   for (int i = 0; i < g_nalloc_sites; i++) free(g_alloc_sites[i].own);
   free(g_alloc_sites); g_alloc_sites = NULL; g_nalloc_sites = 0;
+}
+static void alloc_sites_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int mn = c->nclasses;
+  if (g_alloc_stamp.owner == c && g_alloc_stamp.nt == nt && g_alloc_stamp.ncls == mn &&
+      g_alloc_stamp.fact == c->cls_fact && g_alloc_stamp.count == nt->count &&
+      g_alloc_stamp.factn == c->cls_fact_n) return;
+  g_alloc_stamp.owner = c; g_alloc_stamp.nt = nt; g_alloc_stamp.ncls = mn;
+  g_alloc_stamp.fact = c->cls_fact; g_alloc_stamp.count = nt->count; g_alloc_stamp.factn = c->cls_fact_n;
+  alloc_sites_reset();
   int cap = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, u) {
     const char *nm = nt_str(nt, u, "name");
@@ -2226,7 +2237,7 @@ static void alloc_sites_build(Compiler *c) {
         if (!hit) { free(st.own); continue; }
       }
     }
-    if (g_nalloc_sites == cap) { cap = cap ? cap * 2 : 16; g_alloc_sites = sp_xrealloc(g_alloc_sites, sizeof *g_alloc_sites * (size_t)cap); }
+    SP_VEC_ENSURE(g_alloc_sites, cap, g_nalloc_sites + 1, 16);
     g_alloc_sites[g_nalloc_sites++] = st;
   }
   /* `def self.allocate = super()` whose super reaches Class#allocate: an
@@ -2237,7 +2248,7 @@ static void alloc_sites_build(Compiler *c) {
     Scope *sc = comp_scope_of(c, u);
     if (!sc || sc->class_id < 0 || sc->class_id >= mn) continue;
     AllocSite st = { u, -1, sc->class_id, 0, 1, NULL, NULL, -1, -1, 0 };
-    if (g_nalloc_sites == cap) { cap = cap ? cap * 2 : 16; g_alloc_sites = sp_xrealloc(g_alloc_sites, sizeof *g_alloc_sites * (size_t)cap); }
+    SP_VEC_ENSURE(g_alloc_sites, cap, g_nalloc_sites + 1, 16);
     g_alloc_sites[g_nalloc_sites++] = st;
   }
   /* String subclass +@, -@, dedup and encode create a fresh instance via
@@ -2263,7 +2274,7 @@ static void alloc_sites_build(Compiler *c) {
           if (comp_ary_is_str(c, j)) { st.own[j] = 1; hit = 1; }
         if (!hit) { free(st.own); continue; }
       }
-      if (g_nalloc_sites == cap) { cap = cap ? cap * 2 : 16; g_alloc_sites = sp_xrealloc(g_alloc_sites, sizeof *g_alloc_sites * (size_t)cap); }
+      SP_VEC_ENSURE(g_alloc_sites, cap, g_nalloc_sites + 1, 16);
       g_alloc_sites[g_nalloc_sites++] = st;
     }
   }
@@ -2827,7 +2838,7 @@ static int nn_ivar(const char *name) {
 }
 
 static void nn_push(int **a, int *n, int *cap, int x) {
-  if (*n == *cap) { *cap = *cap ? *cap * 2 : 4; *a = sp_xrealloc(*a, sizeof(int) * (size_t)*cap); }
+  SP_VEC_ENSURE(*a, *cap, *n + 1, 4);
   (*a)[(*n)++] = x;
 }
 
@@ -7752,10 +7763,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
         for (int s = an_scopes_named_first(c, cn); s >= 0; s = an_scopes_named_next(c, cn, s)) {
           int sk = c->scopes[s].class_id;
           if (!c->scopes[s].is_cmethod || sk < 0 || sk >= c->nclasses) continue;
-          if (nk == cm_cap) {
-            cm_cap = cm_cap ? 2 * cm_cap : 16;
-            cm_cls = sp_xrealloc(cm_cls, sizeof(int) * (size_t)cm_cap);
-          }
+          SP_VEC_ENSURE(cm_cls, cm_cap, nk + 1, 16);
           cm_cls[nk++] = sk;
         }
         if (nk > 1) qsort(cm_cls, (size_t)nk, sizeof(int), sp_int_cmp);
@@ -8587,9 +8595,14 @@ void mark_nullable_int_locals(Compiler *c) {
 
 void analyze_nullable_caches_free(void) {
   pdn_reset(); pdn_nscopes = pdn_nclasses = -1; pdn_owner = NULL;
+  nie_gave_up = 0; nie_boxed_store = 0;
+  dret_free();
   free(es_seen); es_seen = NULL; es_seen_cap = es_seen_n = 0; es_gen = 1;
   free(em_seen); em_seen = NULL; em_seen_cap = em_seen_n = 0; em_gen = 1; em_nt = NULL;
   free(carr_ht); carr_ht = NULL; carr_cap = carr_used = 0; carr_count = -1; carr_nt = NULL;
+  alloc_sites_reset();
+  g_alloc_stamp.owner = NULL; g_alloc_stamp.nt = NULL; g_alloc_stamp.fact = NULL;
+  g_alloc_stamp.ncls = g_alloc_stamp.count = g_alloc_stamp.factn = -1;
   nn_reset();
   free(nn_vars); free(nn_vhash); nn_vars = NULL; nn_vhash = NULL; nn_cvars = nn_vhcap = 0;
   free(nn_ivars); free(nn_ihash); nn_ivars = NULL; nn_ihash = NULL; nn_civars = nn_ihcap = 0;
@@ -8601,13 +8614,15 @@ void analyze_nullable_caches_free(void) {
   nn_cand = nn_fcand = nn_par = nn_ctx = nn_seq = nn_send = nn_ctxpar = nn_ctxdep = NULL;
   nn_frame_gen = NULL; nn_nfcand = nn_cfcand = 0;
   nn_stlist = nn_stidx = nn_loopout = nn_frame = NULL;
-  nn_cap = nn_alloc_cap = nn_ready = 0; nn_c = NULL;
+  nn_cap = nn_alloc_cap = nn_ready = nn_inferring = 0; nn_c = NULL;
   nn_done_epoch = nn_part_epoch = 0; nn_part_gen = 1;
   nn_part_c = NULL; nn_part_nt = NULL; nn_part_count = -1;
   nn_gflag_c = NULL; nn_gflag_nt = NULL;
   nn_gflag_count = nn_gflag_nclasses = nn_gflag_nscopes = -1;
   nn_struct_full = 0;
   free(nn_attrs); nn_attrs = NULL; nn_nattrs = nn_cattrs = 0;
+  free(nn_zs); nn_zs = NULL; nn_nzs = nn_czs = 0;
+  memset(nn_plain_ans, 0, sizeof nn_plain_ans);
   free(nn_log); nn_log = NULL; nn_nlog = nn_clog = 0;
   free(nn_roots); nn_roots = NULL; nn_nroots = nn_croots = 0;
   nn_struct_c = NULL; nn_struct_nt = NULL;

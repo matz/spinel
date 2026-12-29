@@ -1092,7 +1092,7 @@ static int nf_unwrap_lowered_enum_call(const NodeTable *nt, int id, const char *
                                        int *recv_out, int *argc_out, char *name_buf, size_t buf_sz);
 
 /* an Array whose elements are pointers, NULL for nil (an Integer or Float
-   Array holds the sentinel instead: analyze.c's nullable_int_elem) */
+   Array holds the sentinel instead: analyze_nullable.c's nullable_int_elem) */
 static int nf_elem_tracked(TyKind t) {
   return (ty_is_array(t) || ty_is_obj_array(t)) && nil_fact_tracked(ty_array_elem(t));
 }

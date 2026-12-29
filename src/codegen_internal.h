@@ -1951,7 +1951,6 @@ void emit_push_hash_key(Compiler *c, TyKind rt, int dest, int th, int ti, Buf *b
 int is_empty_array_lit(const NodeTable *nt, int id);
 int proc_slot_via_poly(Compiler *c, TyKind t);
 int cell_is_typed_ptr(Compiler *c, LocalVar *lv);
-int box_nullable_arg(Compiler *c, int v);
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
 int recv_may_be_sentinel(Compiler *c, int node);
 int nil_answers_name(const char *n);

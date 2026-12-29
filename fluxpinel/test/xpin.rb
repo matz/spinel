@@ -598,6 +598,16 @@ def section_compile_reads(checks, root, _prefix, _sources)
   CODE
   out, err, st = run(where, "plug/dump.rb", dir: File.dirname(where))
   checks << ["compile: _dump and _load in a loaded class", st.success? && out.lines.last == "SAMPLE\n" && err.empty?, out + err]
+  File.write(File.join(plug, "udp.rb"), <<~CODE)
+    require "socket"
+    socket = UDPSocket.new
+    socket.bind("127.0.0.1", 0)
+    socket.send("ping", 0, "127.0.0.1", socket.addr[1])
+    puts socket.recvfrom(4).first
+    socket.close
+  CODE
+  out, err, st = run(where, "plug/udp.rb", dir: File.dirname(where))
+  checks << ["compile: receive a datagram", st.success? && out.lines.last == "ping\n" && err.empty?, out + err]
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]

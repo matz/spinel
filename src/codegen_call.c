@@ -11857,10 +11857,13 @@ int brk_wrapper_light(Compiler *c, int id) {
    back to the setjmp scope), so a local read across the wrapper needs
    volatile unless the iterator is one known to splice the block as a
    plain loop: a builtin container walk by name, or an inlined yielding
-   user method (whose breaks are gotos by construction). */
+   user method (whose breaks are gotos by construction). Not one that calls
+   super: the parent's body is spliced too, under its own ensure or rescue. */
 int brk_wrapper_surely_light(Compiler *c, int id) {
   if (!brk_wrapper_light(c, id)) return 0;
-  if (call_user_yield_mi(c, id) >= 0 || cplan_user(c, id).dispatch == CP_PER_ARM) return 1;
+  int mi = call_user_yield_mi(c, id);
+  if (mi >= 0) return !scope_calls_super(c, mi);
+  if (cplan_user(c, id).dispatch == CP_PER_ARM) return 1;
   const char *nm = nt_str(c->nt, id, "name");
   static const char *const plain[] = {
     "each", "each_with_index", "each_with_object", "each_index", "each_key", "each_value",

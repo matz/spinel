@@ -43339,6 +43339,68 @@ static int cplan_nil_prepends(Compiler *c, const char *name) {
   mtab_leave(c);
   return mi >= 0 && c->scopes[mi].is_prepend_copy;
 }
+/* Does the program change the methods of Enumerator, Enumerable or one of Enumerator's own subclasses
+   (ArithmeticSequence, Chain, Product): a class or module body that reopens one, or a call on one that adds, takes
+   away or hides methods (include, undef_method, private, class_eval, send, ...)? The runtime's tables of those
+   subclasses do not see such a change. Kept for each tree. */
+static int enum_sub_edit_name(const char *n) {
+  return n && (sp_streq(n, "Enumerator") || sp_streq(n, "Enumerable") || sp_streq(n, "Enumerator::ArithmeticSequence") ||
+               sp_streq(n, "Enumerator::Chain") || sp_streq(n, "Enumerator::Product"));
+}
+static const char *enum_sub_const_name(Compiler *c, int n) {
+  NodeKind k = nt_kind(c->nt, n);
+  if (k == NK_ConstantReadNode) return nt_str(c->nt, n, "name");
+  return k == NK_ConstantPathNode ? const_path_builtin_name(c, n) : NULL;
+}
+int cplan_enum_subs_edited(Compiler *c) {
+  static const char *const edits[] = { "include", "prepend", "extend", "undef_method", "remove_method", "define_method",
+    "alias_method", "private", "public", "protected", "module_function", "private_class_method", "class_eval",
+    "class_exec", "module_eval", "module_exec", "instance_eval", "instance_exec", "send", "__send__", "public_send",
+    "attr_reader", "attr_writer", "attr_accessor", "attr", NULL };
+  const NodeTable *nt = c->nt;
+  static const Compiler *memo_c; static int memo_n = -1, memo_v; static unsigned memo_ver;
+  if (memo_c == c && memo_n == nt->count && memo_ver == nt->version) return memo_v;
+  int v = 0;
+  for (int id = 0; id < nt->count && !v; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ClassNode || k == NK_ModuleNode) v = enum_sub_edit_name(enum_sub_const_name(c, nt_ref(nt, id, "constant_path")));
+    else if (k == NK_CallNode) {
+      int r = nt_ref(nt, id, "receiver");
+      const char *m = nt_str(nt, id, "name");
+      if (r < 0 || !m || !enum_sub_edit_name(enum_sub_const_name(c, r))) continue;
+      for (int i = 0; edits[i] && !v; i++) v = sp_streq(m, edits[i]);
+    }
+  }
+  memo_c = c; memo_n = nt->count; memo_ver = nt->version; memo_v = v;
+  return v;
+}
+/* respond_to?(qm) on an Enumerator slot, whose value may be one of Enumerator's own subclasses, which the value's
+   flags tell apart (as #class reads them): where one of them answers qm (a public method of its own, such as
+   ArithmeticSequence#begin) and Enumerator does not, the answer is the flags'. ans[] gets the answers for a nil
+   slot, an ArithmeticSequence, a Chain, a Product and a plain Enumerator. base is Enumerator's static answer.
+   A program that gives any method the name, has its own respond_to? or respond_to_missing?, or changes those
+   classes' methods keeps the static answer. */
+int cplan_respond_to_enum_split(Compiler *c, TyKind rt, const char *qm, int argc, int base, int ans[5]) {
+  static const char *const subs[] = { "Enumerator::ArithmeticSequence", "Enumerator::Chain", "Enumerator::Product" };
+  if (rt != TY_ENUMERATOR || argc != 1 || base < 0 || !qm) return 0;
+  if (an_prog_touches_method(c, qm) || an_prog_touches_method(c, "respond_to?") ||
+      an_prog_touches_method(c, "respond_to_missing?") || cplan_enum_subs_edited(c))
+    return 0;
+  int ev = core_method_vis("Enumerator", qm, 1, NULL), nv = core_method_vis("NilClass", qm, 1, NULL);
+  if (ev < 0 || nv < 0 || (ev == 1) != (base != 0)) return 0;
+  int differs = 0;
+  ans[0] = nv == 1;
+  ans[4] = ev == 1;
+  /* (CRuby's table of each: Enumerator's methods, its own, and its undefs, as Chain's next) */
+  for (int i = 0; i < 3; i++) {
+    int sv = core_method_vis(subs[i], qm, 1, NULL);
+    if (sv < 0) return 0;
+    ans[i + 1] = sv == 1;
+    differs |= ans[i + 1] != ans[4];
+  }
+  return differs;
+}
+
 int cplan_static_respond_to_cond(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
@@ -43366,6 +43428,10 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
     return -1;
   TyKind rt = recv >= 0 ? repr_of(c, recv).as_ty : TY_UNKNOWN;
   CplanRespondTo rto = cplan_respond_to_static(c, pred, recv, rt, qm, ac, av, -1);
+  /* (a value of one of Enumerator's own subclasses answers by its flags, read at run time) */
+  int esplit[5];
+  if (recv >= 0 && !rto.nil_obj && rto.by_cls < 0 && !rto.exc && cplan_respond_to_enum_split(c, rt, qm, ac, rto.ans, esplit))
+    return -1;
   int nil_prog = 0, nil_too = cplan_nil_responds_static(c, pred, qm, ac, av, &nil_prog);
   /* (an exception's class is the run's: a method the program gives some exception classes is asked of the value) */
   if (rto.ans > 0 && rt == TY_EXCEPTION && exc_respond_cond_runs(c, pred, qm)) return -1;

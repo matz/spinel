@@ -1303,6 +1303,11 @@ sp_Class sp_builtin_superclass(sp_Class c) {
       return id != SP_CLASS_NIL_ID ? ((sp_Class){id, NULL}) : ((sp_Class){-1, p});
     }
   }
+  /* Enumerator's own subclasses, carried by name alone: their superclass is Enumerator */
+  if (c.name && c.cls_id < 0 &&
+      (!strcmp(c.name, "Enumerator::ArithmeticSequence") || !strcmp(c.name, "Enumerator::Chain") ||
+       !strcmp(c.name, "Enumerator::Product")))
+    return ((sp_Class){-144});
   /* A builtin class carried by NAME (`Rational(3, 4).class` is
      {-1, "Rational"}) has its builtin's superclass, not the Object
      default: switch on the builtin's id. */
@@ -4961,6 +4966,10 @@ sp_bool sp_poly_responds_builtin_ex(sp_RbVal v, const char *m, int has_console) 
      CRuby undefines next, peek, next_values, peek_values and feed there. */
   if (strcmp(cn, "Enumerator::Chain") == 0 || strcmp(cn, "Enumerator::Product") == 0)
     return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_enumerator_chain);
+  /* an arithmetic sequence (a blockless step) is an Enumerator with its own begin, end, step and the like (where
+     the program changes those classes' methods, the call site's arms answer, as before) */
+  if (!sp_enum_sub_edited && strcmp(cn, "Enumerator::ArithmeticSequence") == 0)
+    return sp_str_in_list(m, sp_gen_responds_enumerable) || sp_str_in_list(m, sp_gen_responds_enumerator_arithmeticsequence);
   /* an IO handle in a boxed slot -- a File, a socket, $stderr, a stat --
      by its kind */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p)

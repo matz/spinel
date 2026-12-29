@@ -1793,6 +1793,24 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
   return 1;
 }
 
+/* An Enumerator slot that may hold one of Enumerator's own subclasses, where they answer qm otherwise than
+   Enumerator does: the answer read from the value's flags (cplan_respond_to_enum_split). */
+static int emit_respond_to_enum_subclass(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc,
+                                         const CplanRespondTo *rto, int boxed, Buf *b) {
+  int ans[5];
+  if (recv < 0 || rto->nil_obj || rto->by_cls >= 0 || rto->exc || !cplan_respond_to_enum_split(c, rt, qm, argc, rto->ans, ans))
+    return 0;
+  int t = ++g_tmp;
+  if (boxed) buf_puts(b, "sp_box_bool(");
+  buf_printf(b, "({ sp_Enumerator *_t%d = ", t);
+  emit_expr(c, recv, b);
+  /* (a slot that may hold nil holds it as NULL; the flags in #class's order) */
+  buf_printf(b, "; !_t%d ? %d : _t%d->is_chain ? %d : _t%d->is_product ? %d : _t%d->is_aseq ? %d : %d; })", t, ans[0], t,
+             ans[2], t, ans[3], t, ans[1], ans[4]);
+  if (boxed) buf_puts(b, ")");
+  return 1;
+}
+
 static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt, const char *qm,
                                         int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -2126,6 +2144,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   if (emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
 
   CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
+  if (emit_respond_to_enum_subclass(c, id, recv, rt, qm, argc, &rto, boxed, b)) return 1;
   if (emit_respond_to_static_ans(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
   if (emit_respond_to_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
   if (emit_respond_to_flag_split(c, id, recv, rt, qm, argc, argv, b)) return 1;
@@ -10048,8 +10067,14 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
   /* A core class's own methods and its included modules precede any
      definition the program adds to Object or Kernel. A module or a
      BasicObject never reaches those definitions. */
-  buf_puts(b, "  int core = -1, via_object = 0;\n"
-              "  if (k.cls_id < 0) {\n"
+  buf_puts(b, "  int core = -1, via_object = 0;\n");
+  /* (where the program changes Enumerator's or its subclasses' methods, the runtime's table of a subclass carried
+     by name does not see the change: such a class is left to the rows below, as before the table had it) */
+  if (cplan_enum_subs_edited(c))
+    buf_puts(b, "  if (k.cls_id < 0 && k.name && (!strcmp(k.name, \"Enumerator::ArithmeticSequence\") ||\n"
+                "      !strcmp(k.name, \"Enumerator::Chain\") || !strcmp(k.name, \"Enumerator::Product\"))) {}\n"
+                "  else\n");
+  buf_puts(b, "  if (k.cls_id < 0) {\n"
               "    core = sp_core_method_vis(sp_class_to_s(k), name, inherit, &via_object);\n"
               "    if (core >= 0 && !via_object) return (core & mask) != 0;\n"
               "  }\n");

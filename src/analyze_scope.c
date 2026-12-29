@@ -17375,6 +17375,12 @@ static int cmethod_reaches_override_walk1(Compiler *c, int mi, int ci, int def_c
     int mci = call_target(c, id, ci, nm, CT_CMETHOD, NULL);
     int mdef = call_target(c, id, def_cls, nm, CT_CMETHOD, &ml);
     if (mci >= 0 && mci != mdef) return 1;            /* ci overrides nm directly */
+    /* (a name neither has goes to method_missing, where the program has one: ci's own is an override too) */
+    if (mci < 0 && mdef < 0 && !ml.unsure && !is_method_missing_method(nm) && !builtin_object_method_known(nm) &&
+        !is_kernel_module_function(nm)) {
+      int hci = call_target(c, id, ci, "method_missing", CT_CMETHOD, NULL);
+      if (hci >= 0 && hci != call_target(c, id, def_cls, "method_missing", CT_CMETHOD, NULL)) return 1;
+    }
     /* nm is inherited unchanged by ci -- but its own body may still reach an
        override; descend into the def-chain version. */
     if (mdef >= 0 && ml.def_class >= 0 &&

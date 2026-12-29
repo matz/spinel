@@ -1,0 +1,39 @@
+nested: [[[5, 6], [1, 2]], [[5, 6], [2, 3]], [[7, 8], [1, 2]], [[7, 8], [2, 3]], [[9, 10], [1, 2]], [[9, 10], [2, 3]]]
+nested same: [[5, 6, 5, 6, 7], [7, 8, 5, 6, 7], [9, 10, 5, 6, 7]]
+inject in slice: [111, 115, 119]
+slice in inject: [[5, 6], [5, 6], [5, 6]]
+kept: [[5, 6, 7, 0], [6, 7, 8, 0], [7, 8, 9, 0]]
+inject pair: [18, 8, nil]
+inject none: 5
+inject one: 16
+inject next: 48
+inject first: [15120, 10]
+inject first pair: [18, 8, nil]
+inject array: [5, 6, 7, 8]
+inject hash: {5 => "5", 6 => "6", 7 => "7", 8 => "8"}
+inject float: 26.5
+slice opt: [9, 10, 7]
+slice splat: [8, 9, nil, [10]]
+slice numbered: [9, 10]
+slice it: [9, 10]
+cons rest: [[8, 9, 10]]
+sort_by it: 9
+sort_by change: [5, 6, 7, 8, 9]
+sort_by pair: [9, nil]
+stop: StopIteration: [9, 10]
+string size: TypeError: no implicit conversion of String into Integer
+negative: ArgumentError: invalid size
+return: [9, 10]
+yield: 19
+proc: 26
+one slice: [[5, 6]]
+one slice two: [5, 6]
+one slice rest: [7, [8, 9]]
+one slice next: [3, [7, 8, 9]]
+one slice zero: ArgumentError: invalid slice size
+one cons: [[5, 6]]
+one cons two: [5, 6]
+one cons zero: ArgumentError: invalid size
+one inject seed: 10
+one inject: 5
+one reduce str: "123456"

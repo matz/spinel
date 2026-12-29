@@ -968,6 +968,9 @@ typedef struct {
   const NodeTable *lidx_nt; /* NodeTable whose SpSymIds are cached in locals[].name_sym and lidx[].sym */
   int lidx_cap;     /* a power of two, at least 4 * nlocals */
 } Scope;
+/* Does s's yield call a block it holds as a Proc, in its block parameter? A method that yields is written into its
+   caller otherwise, and has no function of its own. */
+static inline int scope_yields_by_proc(const Scope *s) { return s->is_proc_form || s->is_lowered_yield; }
 
 /* Is s a method of its class's side cm (1 the class side): a module function
    is both, the module's own method and its private instance method */
@@ -2088,7 +2091,7 @@ typedef struct {
   int uses_to_hash_eq;   /* a program with to_hash that calls ==, != or eql?: Hash#== calls the operand's (row 10) */
   /* the program converts a `&` operand ahead of its call (__blk_conv): the bridge carries the #to_proc row. */
   int uses_blk_conv;
-  int chain_own_size;   /* a chain(*ops) in a program with a #size of its own */
+  int has_chain;   /* an Enumerator::Chain that holds its sources is made: its size asks a program class's own */
   int md_array_own;
   int io_array_own;      /* sp_io_array_own */
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
@@ -3320,10 +3323,12 @@ int ostruct_keeps_method(const char *n);
    which reads the member ahead of the other arms (analyze_infer_recv.c) */
 int ostruct_member_read(Compiler *c, int id, TyKind rt);
 /* OpenStruct#delete_field (1) or its block form's test (2) on a boxed
-   value an OpenStruct can reach (analyze_infer_recv.c) */
-int ostruct_boxed_delete_call(Compiler *c, int id);
+   value (rt, the receiver's type) an OpenStruct can reach (analyze_infer_recv.c).
+   Given and not inferred: codegen asks under a receiver it holds boxed, and
+   inferring the receiver there puts its own type back over the box */
+int ostruct_boxed_delete_call(Compiler *c, int id, TyKind rt);
 /* a member writer `o.k = v` on such a value (analyze_infer_recv.c) */
-int ostruct_boxed_member_write(Compiler *c, int id);
+int ostruct_boxed_member_write(Compiler *c, int id, TyKind rt);
 int chain_is_lazy_valued(Compiler *c, int node);      /* CallNode chain evaluating to a Lazy */
 /* The first call directly on node, or -1. Follows the written stages of
    a lazy chain, without looking through parentheses. */

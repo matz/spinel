@@ -20269,6 +20269,11 @@ static int lr_include_held(Compiler *c, int k, LrMixin *m) {
   const char *mn = mc < 0 ? lr_builtin_mixin_name(mc) : mc < c->nclasses ? c->classes[mc].name : NULL;
   return mn && comp_include_held(c, k, mn);
 }
+/* ...or does class k on cls's instance chain, above cls, hold one of its own from before p on? What k includes is then
+   behind it, for cls as for k. */
+static int lr_above_holds_from(Compiler *c, int k, int cls, int sg, const char *name, LoadPoint p) {
+  return !sg && k >= 0 && k != cls && lr_own_holds_from(c, k, 0, name, p);
+}
 static int lr_mix_behind_own(Compiler *c, int held, int k, int cls, int sg, const char *name, const LrMixin *m) {
   if (cls == LR_MAIN && !sg && lr_main_def_hides_include(c, k, name, m)) return 1;
   return !(k == cls && m->kind == (sg ? LR_SG_PREPEND : LR_PREPEND)) &&
@@ -20327,7 +20332,7 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
     int k = ch ? ch[i].k : mk[i];
     const LrClass *kc = lr_class(r, k);
     if (!lr_chain_on(c, cls, sg, ch ? &ch[i] : NULL, k, end)) continue;
-    if (lr_opaque_defines_name(c, k, name, held && !sg)) return 0;
+    if (lr_opaque_defines_name(c, k, name, held && !sg) && lr_opaque_defines_name(c, k, name, lr_above_holds_from(c, k, cls, sg, name, p))) return 0;
     /* (a class the singleton's chain holds by its singleton alone, cls or a superclass that is not one of Class's
        ancestors: its include or prepend gives its instances the module, not the class) */
     int sg_only = sg && k >= 0 && lr_under(c, cls, k) && k != comp_core_class(c, CORE_OBJECT) &&
@@ -20339,6 +20344,7 @@ int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint
       if (lr_mix_behind_own(c, held, k, cls, sg, name, m)) continue;
       if (lr_include_held(c, k, m)) continue;
       if (lr_mixin_lacks(c, m, name)) continue;
+      if (m->kind == LR_INCLUDE && lr_above_holds_from(c, k, cls, sg, name, p)) continue;
       if (lr_later(c, &m->mod, m->ref) < 0) return 0;
       if (lr_search(c, m->mod, 0, name, -1, end, 1, 0, NULL, 0) == ELAB_NO) continue;
       /* (one whose version's cell its statement writes, lr_hist_mixed_at: the versions tell it apart) */
@@ -21100,6 +21106,8 @@ static void lr_rta_call(LrRta *t, const char *name, int how) {
   else if (sp_streq(name, "inspect")) lr_rta_call(t, "__noarg inspect", how);
   else if (sp_streq(name, "to_a") || sp_streq(name, "to_ary")) lr_rta_call(t, "__enum_to_a", how);
   else if (sp_streq(name, "to_str")) lr_rta_call(t, MISSING_TO_STR_NAME, how);
+  /* (the set package's methods a later pass makes the call of, demr_rewrite_to_set: their bodies walk the receiver) */
+  else if (sp_streq(name, "to_set")) lr_rta_call(t, "__sp_to_set", RQ_CLASS | RQ_ANY_CLASS), lr_rta_call(t, "__sp_to_set_nav", RQ_CLASS | RQ_ANY_CLASS);
   int x = lr_rta_ix(t, name);
   if (x < 0 || (t->rq[x] & how) == how) return;
   how &= ~t->rq[x];
@@ -23738,6 +23746,14 @@ int elab_def_before_window(Compiler *c, const ElabWindow *w, int def) {
   return d.region >= 0 && !elab_point_may(c, def) && !elab_point_partial(c, def) && elab_cmp(d, w->from) == PROG_BEFORE;
 }
 
+/* See analyze.h. */
+int elab_def_after_call(Compiler *c, int id, int def) {
+  ElabWindow w;
+  if (def < 0 || elab_call_window(c, id, &w) != ELAB_YES || w.post) return 0;
+  LoadPoint d = elab_point_of(c, def);
+  int at = d.region >= 0 ? elab_cmp(d, w.to) : PROG_UNKNOWN;
+  return at == PROG_SAME || at == PROG_AFTER;
+}
 /* ...in a block the record takes to run at once, one whose typed call
    target keeps it (blk_kept), where the pass has marked it: a call there may
    be one a target keeps, before the typed pass has marked it */

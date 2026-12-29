@@ -1,0 +1,17 @@
+a
+top: nil
+sym
+symbol: nil
+m
+method: nil
+o
+object: nil
+one
+one: nil
+g
+go: nil
+own: "SHOUT"
+capture: "X"
+capture symbol: "Y"
+unknown: NameError
+unbound: "Z"

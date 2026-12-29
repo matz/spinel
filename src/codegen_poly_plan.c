@@ -876,7 +876,7 @@ void emit_poly_user_arms0(Compiler *c, int id, const char *name, int argc, TyKin
 static const char *poly_enum_includer_op(const char *name) {
   static const char *const names[] = {
     "map", "collect", "select", "filter", "find_all", "reject", "find", "detect",
-    "find_index", "sort_by", "count", "sum", "any?", "all?", "none?", "uniq", "to_h",
+    "find_index", "sort_by", "count", "sum", "any?", "all?", "none?", "one?", "uniq", "to_h",
     "min", "max", "min_by", "max_by" };
   return POLY_NAME_IN(names, name) ? poly_enum_op_for(name) : NULL;
 }

@@ -1090,13 +1090,8 @@ int subtree_may_reassign_state(Compiler *c, int id) {
    receiver being scalar, so a user class's own `+` and `Array#<<` are
    effects as before. */
 int call_is_scalar_op(Compiler *c, int id) {
-  static const char *const OPS[] = {
-    "+","-","*","/","%","**","<",">","<=",">=","==","!=","<=>","&","|","^","<<",">>", NULL };
   const char *nm = nt_str(c->nt, id, "name");
-  if (!nm) return 0;
-  int hit = 0;
-  for (int i = 0; OPS[i] && !hit; i++) if (sp_streq(nm, OPS[i])) hit = 1;
-  if (!hit) return 0;
+  if (cplan_scalar_op_kind(nm, 1) == CSOP_NONE) return 0;
   if (nt_ref(c->nt, id, "block") >= 0) return 0;
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0) return 0;

@@ -25651,9 +25651,28 @@ static int class_to_proc_no_proc(NodeTable *nt, int id, int recv) {
   int ea[2] = { ast_const_read(nt, "TypeError"), msg };
   return ast_call_args(nt, -1, "raise", ea, 2);
 }
-/* A `&obj` conversion whose #to_proc turns out to give no Proc: it becomes the run-time conversion, which raises
-   CRuby's TypeError naming the object's class. Its type is known only rounds after the conversion was hoisted. */
-static int to_proc_gives_no_proc(Compiler *c) {
+static int any_class_to_proc(Compiler *c);
+static int boxed_class_conversion(Compiler *c, int id, const char *vn, int conv);
+/* The run-time conversion of the boxed value recv, for the conversion id. The call it is for may have the block taken
+   apart already: a Symbol is made a Proc here (sym_to_proc_poly_split) */
+static int boxed_conversion(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char tn[128];
+  snprintf(tn, sizeof tn, "__tpval_%s", comp_node_tag(c, id));
+  int symbol = psb_may_be_symbol(c, recv), conv = block_conversion_call(nt, ast_lvar_read(nt, tn));
+  scope_local_intern(comp_scope_of(c, id), tn);
+  if (any_class_to_proc(c)) conv = boxed_class_conversion(c, id, tn, conv);
+  if (symbol) {
+    int own = fwd_new_call(nt, ast_lvar_read(nt, tn), "to_proc", -1);
+    conv = fwd_if(nt, fwd_cmp_isa(nt, tn, "Symbol"), ast_stmts(nt, &own, 1), ast_stmts(nt, &conv, 1));
+  }
+  int st[2] = { ast_lvar_write(nt, tn, recv), conv };
+  return ast_paren(nt, ast_stmts(nt, st, 2));
+}
+/* A `&obj` conversion made while obj was of one class, whose #to_proc turns out to give no Proc or which turns out to
+   be a value of several: it becomes the run-time conversion, which raises CRuby's TypeError naming the object's class,
+   or converts a Symbol. Both types are known only rounds after the conversion was hoisted. */
+static int to_proc_settled_early(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   static const char *const calls_of[] = { "to_proc", NULL };
@@ -25663,11 +25682,14 @@ static int to_proc_gives_no_proc(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode || !nt_pass_flag(nt, id, NT_PF_IMPLIED_CONV) || !nt_name_is(nt, id, SYM_TO_PROC)) continue;
     int recv = nt_ref(nt, id, "receiver"), par = nt_parents(nt)[id];
     TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
-    if (par < 0 || (!ty_is_object(rt) && rt != TY_CLASS)) continue;
-    TyKind t = infer_type(c, id);
-    if (t == TY_PROC || t == TY_POLY || t == TY_UNKNOWN || t == TY_VOID) continue;
+    if (par < 0 || (!ty_is_object(rt) && rt != TY_CLASS && rt != TY_POLY)) continue;
+    if (rt != TY_POLY) {
+      TyKind t = infer_type(c, id);
+      if (t == TY_PROC || t == TY_POLY || t == TY_UNKNOWN || t == TY_VOID) continue;
+    }
     int base = nt->count;
-    int conv = rt == TY_CLASS ? class_to_proc_no_proc(nt, id, recv) : block_conversion_call(nt, recv);
+    int conv = rt == TY_CLASS ? class_to_proc_no_proc(nt, id, recv) :
+               rt == TY_POLY ? boxed_conversion(c, id, recv) : block_conversion_call(nt, recv);
     if (conv < 0) continue;
     an_replace_child(c, par, id, conv);
     comp_stamp_nodes_from(c, base, id);
@@ -25725,7 +25747,7 @@ static int block_conversion_may_act(Compiler *c, TyKind t) {
 
 int desugar_to_proc_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = to_proc_gives_no_proc(c);
+  int changed = to_proc_settled_early(c);
   int n0 = nt->count;
   int *calls, ncalls = an_calls_with_block_arg(c, n0, &calls);
   int nsup = 0; const int *sids = nt_nodes_of_kind(nt, NK_SuperNode, &nsup);

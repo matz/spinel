@@ -6692,12 +6692,14 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
       }
       return 1;
     }
-    if (cn && ty_null_is_nil(rt) && node_may_be_null_nil(c, recv)) {
-      /* NULL is this pointer slot's nil, whose class is NilClass */
+    int sym_nil = rt == TY_SYMBOL && repr_of(c, recv).may_nil;
+    if (cn && ((ty_null_is_nil(rt) && node_may_be_null_nil(c, recv)) || sym_nil)) {
+      /* NULL is this pointer slot's nil (a Symbol's is its nil id), whose class is NilClass */
       int tcv = ++g_tmp;
       Buf crb = expr_buf(c, recv);
       buf_puts(b, "({ "); emit_ctype(c, rt, b);
-      buf_printf(b, " _t%d = %s; _t%d ? ", tcv, crb.p ? crb.p : "0", tcv); emit_builtin_class_value(c, cn, b);
+      buf_printf(b, " _t%d = %s; _t%d%s ? ", tcv, crb.p ? crb.p : "0", tcv, sym_nil ? " != (sp_sym)-1" : "");
+      emit_builtin_class_value(c, cn, b);
       buf_puts(b, " : "); emit_builtin_class_value(c, "NilClass", b); buf_puts(b, "; })");
       free(crb.p);
       return 1;

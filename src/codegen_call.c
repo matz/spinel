@@ -9700,6 +9700,9 @@ static int emit_eq_nil_arm(Compiler *c, int id, const NodeTable *nt, int recv, i
   else if (ot == TY_CLASS) {
     buf_puts(b, eq ? "sp_class_nil_p(" : "(!sp_class_nil_p("); emit_expr(c, other, b); buf_puts(b, eq ? ")" : "))");
   }
+  else if (ot == TY_SYMBOL && otr.may_nil) {
+    buf_puts(b, "(("); emit_expr(c, other, b); buf_printf(b, ") %s (sp_sym)-1)", eq ? "==" : "!=");
+  }
   else { buf_puts(b, "(("); emit_expr_for_effect(c, other, b); buf_printf(b, "), %d)", eq ? 0 : 1); }
   if (r_niltyped) buf_puts(b, ")");
   else if (a_niltyped) {
@@ -24904,14 +24907,16 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
 }
 
 /* The family a value's static type compares within: two of different families are eql?, equal? and === only as two
-   nils. 0 where the type tells nothing here. */
-static int nil_cmp_family(TyKind t) {
+   nils. A Symbol is one of them where its slot may hold a nil, and a nil beside such a Symbol. 0 where the type tells
+   nothing here. */
+static int nil_cmp_family(Compiler *c, int node, TyKind t) {
   if (t == TY_INT) return 1;
   if (t == TY_FLOAT) return 2;
   if (ty_is_string(t)) return 3;
   if (ty_is_array(t)) return 4;
   if (ty_is_hash(t)) return 5;
-  return 0;
+  if (t == TY_SYMBOL) return repr_of(c, node).may_nil ? 6 : 0;
+  return t == TY_NIL ? 7 : 0;
 }
 /* `x.eql?(y)`, `x.equal?(y)` and `x === y` where each may be nil and the two are held in different types (or, for
    ===, as two numbers): both nil is true */
@@ -24928,11 +24933,12 @@ static int emit_nil_compare(Compiler *c, int id, Buf *b) {
   TyKind ty[2] = { comp_recv_type(c, recv), repr_as_ty(c, argv[0]) };
   int fam[2];
   for (int i = 0; i < 2; i++) {
-    fam[i] = nil_cmp_family(ty[i]);
+    fam[i] = nil_cmp_family(c, node[i], ty[i]);
     if (!fam[i] || (fam[i] <= 2 && !node_may_be_nil(c, node[i]))) return 0;
   }
   int numbers = same && fam[0] <= 2 && fam[1] <= 2;
   if (fam[0] == fam[1] && !numbers) return 0;
+  if (fam[0] == 7 || (fam[1] == 7 && fam[0] != 6)) return 0;   /* (nil's own, and the other types' tests of a nil) */
   int t[2];
   t[0] = ++g_tmp;
   t[1] = ++g_tmp;
@@ -24945,15 +24951,18 @@ static int emit_nil_compare(Compiler *c, int id, Buf *b) {
     cg_pre_restore(saved);
     if (pre.p) buf_puts(b, pre.p);
     if (fam[i] <= 2) buf_printf(b, "%s _t%d = %s; ", oint_ctype(ty[i]), t[i], v.p);
+    else if (fam[i] == 7) buf_printf(b, "(void)(%s); ", v.p);
     else {
       emit_ctype(c, ty[i], b);
-      buf_printf(b, " _t%d = %s; SP_GC_ROOT(_t%d); ", t[i], v.p, t[i]);
+      buf_printf(b, " _t%d = %s; ", t[i], v.p);
+      if (fam[i] != 6) buf_printf(b, "SP_GC_ROOT(_t%d); ", t[i]);
     }
     free(pre.p);
     free(v.p);
   }
   char gone[2][32];
-  for (int i = 0; i < 2; i++) snprintf(gone[i], sizeof gone[i], fam[i] <= 2 ? "_t%d.nil" : "!_t%d", t[i]);
+  for (int i = 0; i < 2; i++)
+    snprintf(gone[i], sizeof gone[i], fam[i] <= 2 ? "_t%d.nil" : fam[i] == 6 ? "_t%d == (sp_sym)-1" : fam[i] == 7 ? "1" : "!_t%d", t[i]);
   if (numbers) {
     char val[2][32];
     for (int i = 0; i < 2; i++) snprintf(val[i], sizeof val[i], "_t%d.v", t[i]);

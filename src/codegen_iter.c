@@ -7832,8 +7832,12 @@ static int iter_emit_poly_each_walk(Compiler *c, int id, Buf *b, int indent, con
 
   const char *wn = enum_walk_name(c, id, recv, name);
   int memo_walk = is_with_object_alias(wn);
-  emit_indent(b, indent); emit_poly_iter_obj_reject_as(c, id, ta, name, wn, b);
-  emit_indent(b, indent); emit_poly_iter_obj_normalize(c, id, ta, b);
+  /* (a split's inline arm walks a builtin container its guard has told, emit_penum_kind_test: no object of the
+     program's to refuse or to walk by its own each) */
+  if (g_arm.each_inline != id) {
+    emit_indent(b, indent); emit_poly_iter_obj_reject_as(c, id, ta, name, wn, b);
+    emit_indent(b, indent); emit_poly_iter_obj_normalize(c, id, ta, b);
+  }
   emit_walk_arity_raise(c, id, recv, name, ta, indent, b);
   const char *chk = is_each_name(wn) && an_program_makes_dir(c) && !an_user_recv_defines_method(c, "each")
                     ? "sp_poly_block_iter_check" : "sp_poly_iter_check";

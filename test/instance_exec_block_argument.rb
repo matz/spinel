@@ -18,3 +18,17 @@ class Missing
 end
 n = %i[one][ARGV.size]
 [:to_s].each { |t| p(Object.new.instance_exec { Missing.new(nil).send(n, &t) }) }
+
+# a method the program gives the receiver under a name the compiler uses for a function of its own
+class Integer
+  def __env_to_h = :receiver
+end
+p 1.instance_exec { __env_to_h }
+p 1.instance_eval { __env_to_h }
+class Named
+  def __blk_conv(x) = [:mine, x]
+end
+class Twice
+  def to_proc = proc { |x| x * 2 }
+end
+p Named.new.instance_exec([Twice.new, :to_s][ARGV.size]) { |blk| [1, 2].map(&blk) + [__blk_conv(1)] }

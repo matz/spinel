@@ -2,3 +2,6 @@
 [:object, 1]
 ["1", [:object, 1]]
 nil
+:receiver
+:receiver
+[2, 4, [:mine, 1]]

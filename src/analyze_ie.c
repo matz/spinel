@@ -1813,7 +1813,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
   if (n < 0) return;
   if (ie_rself_boundary(c, n)) return;
   int bare = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-             !nt_int(nt, n, "rself_maker", 0) && !ie_kernel_global(nt_str(nt, n, "name"));
+             !nt_int(nt, n, "rself_maker", 0) && !ie_call_stays_bare(c, n);
   /* (a builtin's name: the call as written where no binding is, which
      answers there as it did, a NameError on main among the answers) */
   int builtin = bare && !ie_rself_cmethod_call(c, n) && ie_rself_name_builtin(c, nt_str(nt, n, "name"));
@@ -1984,7 +1984,7 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
      would be marked as running on a runtime self yet hold no self to read. */
   /* (its arguments are classified too: a block among them may hold a use of its own) */
   int selfish = (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
-                 !ie_kernel_global(nt_str(nt, n, "name")) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) ||
+                 !ie_call_stays_bare(c, n) && ie_rself_name_selfish(c, nt_str(nt, n, "name"))) ||
                 ie_rself_cmethod_call(c, n);
   /* A bare builtin in a lambda needs the same capture as explicit self,
      even when it is the only use and has a lexical fallback. */
@@ -2883,7 +2883,7 @@ static void ie_own_maker_calls(Compiler *c, int n, int mk) {
     }
   }
   const char *nm = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
-  if (nm && !nt_int(nt, n, "rself_maker", 0) && !ie_kernel_global(nm) && call_target(c, n, mk, nm, 0, NULL) >= 0) {
+  if (nm && !nt_int(nt, n, "rself_maker", 0) && !ie_call_stays_bare(c, n) && call_target(c, n, mk, nm, 0, NULL) >= 0) {
     int sn = nt_new_node(nt, "SelfNode");
     if (sn >= 0) {
       comp_grow_node_arrays(c);

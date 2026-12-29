@@ -37,6 +37,7 @@ int oa_seed_row_literal(int lit);
 /* Does the program make a bare Object (`Object.new`)? (analyze_infer.c) */
 int an_program_news_object(Compiler *c);
 int ie_kernel_global(const char *n);
+int ie_call_stays_bare(Compiler *c, int call);
 /* set while desugar_missing_method_calls runs: ivn_build keeps the writer entries it read (analyze_pass.c) */
 
 /* Forward declarations for FFI helpers defined later in this file. */

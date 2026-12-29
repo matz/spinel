@@ -55949,6 +55949,148 @@ void split_self_calls_undefined_below(Compiler *c) {
     comp_stamp_nodes_from(c, base, id);
   }
 }
+/* Would class k answer nm with a public method, were its own undef of nm not run: a builtin's, or one of a class of the
+   program above it? Not where a def of k's own, or of a class below, is not public, nor beside another class of the same
+   chain that undefines it, whose answer would hang on two undefs. */
+static int undef_k_answers_before(Compiler *c, int k, const char *nm) {
+  int up = c->classes[k].parent, nd = 0;
+  if (!(up >= 0 && call_target(c, -1, up, nm, CT_METHODS, NULL) >= 0 ? cplan_method_vis(c, -1, up, nm, 0, NULL) == SP_VIS_PUBLIC
+                                                                     : comp_chain_builtin_answers(c, k, nm))) return 0;
+  for (int p = up; p >= 0; p = c->classes[p].parent) if (cplan_undefined(c, p, 0, nm)) return 0;
+  /* (nor where the program takes the name from Object, Kernel or BasicObject: whether that has run is not asked here) */
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (int i = 0; i < 3; i++) {
+    int rc = comp_core_class(c, roots[i]);
+    if (rc >= 0 && elab_own_has_undef(c, rc, nm)) return 0;
+  }
+  ElabVersion vs[16];
+  int nv = elab_chain_versions(c, k, 0, nm, vs, 16);
+  for (int i = 0; i < nv; i++)
+    if (i >= 16 || (vs[i].v->kind != LR_UNDEF && vs[i].v->kind != LR_REMOVE && elab_version_vis(c, &vs[i]) != SP_VIS_PUBLIC)) return 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = 0; i < nd; i++) {
+    const ClassInfo *d = &c->classes[ds[i]];
+    if (ds[i] != k && name_list_has(d->undefs, d->nundefs, nm)) return 0;
+    int mi = call_target(c, -1, ds[i], nm, CT_OWN, NULL);
+    if (mi >= 0 && cplan_method_vis(c, -1, ds[i], nm, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  }
+  return 1;
+}
+/* A question about a method a class undefines in a later body: the tables hold the class as it ends, so ahead of the
+   undef each was answered as after it. The undef sets a global (undef_reopened_flag), and
+     o.respond_to?(:sort)      -> (t = o; !$f && t.is_a?(T)) ? true : t.respond_to?(:sort)
+     T.method_defined?(:sort)  -> !$f ? true : T.method_defined?(:sort)
+     T.instance_methods.include?(:sort), o.methods.include?(:sort) -> the same
+     defined?(o.sort)          -> !$f && o.is_a?(T) ? "method" : defined?(o.sort)
+     o.method(:sort)           -> $f && t.is_a?(T) ? raise(NameError...) : t.method(:sort)
+   the last answered ahead of the undef from the builtin's or the class above, and after it as well. */
+void split_queries_before_undef(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, own_resp = -1;
+  for (int id = 0; id < n0; id++) {
+    NodeKind ik = nt_kind(nt, id);
+    int call = ik == NK_DefinedNode ? nt_paren_single(nt, nt_ref(nt, id, "value")) : id, an = 0;
+    if (ik != NK_DefinedNode && ik != NK_CallNode) continue;
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_safe_nav(nt, call) || cplan_builtin_call(c, call)) continue;
+    const char *qn = nt_str(nt, call, "name");
+    int recv = nt_ref(nt, call, "receiver"), si = c->nscope[id];
+    if (!qn || recv < 0 || si < 0) continue;
+    const int *av = nt_call_args(nt, call, &an);
+    enum { Q_RESPOND, Q_DEFINED, Q_CLASS, Q_METHOD, Q_LIST } q;
+    const char *nm;
+    if (ik == NK_DefinedNode) q = Q_DEFINED, nm = qn;
+    else {
+      if (sp_streq(qn, RESPOND_TO_NAME) && (an == 1 || (an == 2 && (nt_kind(nt, av[1]) == NK_TrueNode || nt_kind(nt, av[1]) == NK_FalseNode)))) q = Q_RESPOND;
+      else if (an == 1 && (sp_streq(qn, "method_defined?") || sp_streq(qn, "public_method_defined?"))) q = Q_CLASS;
+      else if (an == 1 && (sp_streq(qn, "method") || sp_streq(qn, "public_method"))) q = Q_METHOD;
+      else if (an == 1 && sp_streq(qn, "include?") && nt_kind(nt, recv) == NK_CallNode && nt_kind(nt, av[0]) == NK_SymbolNode) {
+        /* (a list of every name, asked for one) */
+        const char *ln = nt_str(nt, recv, "name");
+        int ln_an = 0;
+        nt_call_args(nt, recv, &ln_an);
+        if (!ln || ln_an || nt_ref(nt, recv, "receiver") < 0 || nt_safe_nav(nt, recv) || cplan_builtin_call(c, recv)) continue;
+        if (sp_streq(ln, "instance_methods") || sp_streq(ln, "public_instance_methods")) q = Q_CLASS;
+        else if (sp_streq(ln, "methods") || sp_streq(ln, "public_methods")) q = Q_LIST;
+        else continue;
+        recv = nt_ref(nt, recv, "receiver");
+      }
+      else continue;
+      nm = sym_or_str_literal(nt, av[0]);
+    }
+    if (!nm || !elab_name_has_undef(c, nm)) continue;
+    NodeKind rk = nt_kind(nt, recv);
+    int kr = q == Q_CLASS ? const_node_class_index(c, recv) : -1;
+    if (q == Q_CLASS ? kr < 0 : (q == Q_DEFINED || q == Q_LIST) && rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) continue;
+    if (q == Q_RESPOND && own_resp < 0) {
+      own_resp = 0;
+      NT_FOREACH_KIND(nt, NK_DefNode, d) own_resp |= nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), RESPOND_TO_NAME);
+    }
+    if (q == Q_RESPOND && own_resp) continue;   /* (the program answers respond_to? itself) */
+    int ks[8], nk = 0;
+    for (int k = 0; k < c->nclasses && nk < 8; k++) {
+      const ClassInfo *ci = &c->classes[k];
+      char gv[64];
+      if (!name_list_has(ci->undefs, ci->nundefs, nm) || comp_class_is_module(c, ci) || class_is_builtin_reopen(c, k) ||
+          (kr >= 0 && kr != k && !is_descendant(c, kr, k)) || class_undefines_from_start(c, k, nm, 0) ||
+          (q == Q_LIST && comp_ary_root(c, k) >= 0) ||   /* (whose own list is refused) */
+          /* (a Method of a class above it is already told apart by where it is taken) */
+          (q == Q_METHOD && (call_target(c, -1, ci->parent, nm, CT_METHODS, NULL) >= 0 ||
+                             !(comp_ary_root(c, k) >= 0 || builtin_object_method_known(nm)))) ||
+          !undef_k_answers_before(c, k, nm) || !undef_reopened_flag(c, k, nm, 0, gv, sizeof gv)) continue;
+      ks[nk++] = k;
+    }
+    if (!nk) continue;
+    char nmb[256], tname[64];
+    snprintf(nmb, sizeof nmb, "%s", nm);   /* (the new nodes may move the text) */
+    snprintf(tname, sizeof tname, "__ubq_%s", comp_node_tag(c, id));
+    int base = nt->count, cond = -1, hold = q == Q_RESPOND || q == Q_METHOD;
+    for (int i = 0; i < nk; i++) {
+      char gv[64];
+      int ran = ast_gvar_read(nt, undef_reopened_flag(c, ks[i], nmb, 0, gv, sizeof gv)), test = ran;
+      if (q != Q_METHOD) {
+        test = fwd_new_call(nt, ran, "!", -1);
+        nt_mark_builtin_call(nt, test);
+      }
+      if (q != Q_CLASS) {
+        int kc = sus_class_const(c, ks[i]);
+        if (kc < 0) continue;
+        int isk = fwd_new_call(nt, hold ? ast_lvar_read(nt, tname) : nt_clone_subtree(nt, recv), "is_a?", kc);
+        nt_mark_builtin_call(nt, isk);
+        test = sus_logic(nt, "AndNode", test, isk);
+      }
+      cond = cond >= 0 ? sus_logic(nt, "OrNode", cond, test) : test;
+    }
+    if (cond < 0) continue;
+    int keep = nt_clone_subtree(nt, id), ans;
+    if (hold) nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, tname));
+    if (q == Q_METHOD) {
+      /* raise(NameError.new("undefined method 'sort' for class '#{t.class}'", :sort)) */
+      char head[320];
+      snprintf(head, sizeof head, "undefined method '%s' for class '", nmb);
+      int em = nt_new_node(nt, "InterpolatedStringNode"), es = nt_new_node(nt, "EmbeddedStatementsNode");
+      int who = fwd_new_call(nt, ast_lvar_read(nt, tname), "class", -1);
+      nt_mark_builtin_call(nt, who);
+      nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, who));
+      int parts[3] = { nt_new_frozen_str_like(nt, -1, head), es, nt_new_frozen_str_like(nt, -1, "'") };
+      nt_node_set_arr(nt, em, "parts", parts, 3);
+      int na[2] = { em, nt_clone_subtree(nt, nt_call_args(nt, id, &an)[0]) };
+      int exc = ast_call_args(nt, ast_const_read(nt, "NameError"), "new", na, 2);
+      ans = fwd_new_call(nt, -1, "raise", exc);
+      nt_node_set_int(nt, ans, "kernel_recv", 1);
+      nt_mark_builtin_call(nt, ans);
+    }
+    else ans = q == Q_DEFINED ? nt_new_frozen_str_like(nt, -1, "method") : nt_new_node(nt, "TrueNode");
+    int ifn = disp_choose(nt, cond, ans, keep);
+    if (hold) disp_into_paren(c, id, base, tname, recv, ifn);
+    else {
+      int body = ast_stmts(nt, &ifn, 1);
+      nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", body);
+      comp_grow_node_arrays(c);
+      comp_stamp_nodes_from(c, base, id);
+    }
+  }
+}
 /* May the module that `arg` of an include names define ==, in a body of its
    own or by a module it includes? One that is no constant, or a constant the
    program assigns (`N = M`), may. */

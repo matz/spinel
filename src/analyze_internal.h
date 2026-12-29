@@ -2492,4 +2492,5 @@ int narrow_object_arrays_post_fixpoint(Compiler *c);
 void analyze_obj_array_caches_free(void);
 int self_rebound_at(Compiler *c, int id);   /* analyze.c */
 void split_self_calls_undefined_below(Compiler *c);   /* analyze_desugar.c */
+void split_queries_before_undef(Compiler *c);
 #endif

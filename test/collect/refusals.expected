@@ -4524,6 +4524,12 @@ spinel: test/reject/mixin_hook_sclass_assigns_param.rb:11: a mixin hook that ass
 spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
 == test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb [promote] rc=1
 spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
+== test/reject/mixin_ivar_instance_method_bind_call.rb [default] rc=1
+spinel: test/reject/mixin_ivar_instance_method_bind_call.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
+spinel: 1 refusal, nothing written
+== test/reject/mixin_ivar_instance_method_bind_call.rb [promote] rc=1
+spinel: test/reject/mixin_ivar_instance_method_bind_call.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
+spinel: 1 refusal, nothing written
 == test/reject/module_clone_copy_local.rb [default] rc=1
 spinel: test/reject/module_clone_copy_local.rb:5: dup or clone of a Class or Module (a new anonymous copy of it)
 spinel: 1 refusal, nothing written

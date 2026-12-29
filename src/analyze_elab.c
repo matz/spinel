@@ -8901,13 +8901,14 @@ static int lr_ivar_holds_literals(const NodeTable *nt, const char *iv) {
       int used = 0;
       const char *sn = cn && is_send_family(cn) ? call_sent_name(nt, i, &used) : cn;
       if (cn && is_send_family(cn) && !sn) return 0;   /* (a send of a name the source does not spell) */
-      /* a setter captured as a Method (`method(:instance_variable_set).call(:@x, v)`)
+      /* a setter captured as a Method or UnboundMethod (`method(:instance_variable_set).call(:@x, v)`,
+         `Object.instance_method(:instance_variable_set).bind_call(self, :@x, v)`)
          stores any value: the name of the Method is read as a send's is */
-      if (cn && (sp_streq(cn, "method") || sp_streq(cn, "public_method"))) {
+      if (sn && is_method_object_maker(sn)) {
         int mc = 0; const int *mv = nt_call_args(nt, i, &mc);
-        NodeKind mk = mc >= 1 ? nt_kind(nt, mv[0]) : NK_NONE;
-        const char *mn = mk == NK_SymbolNode ? nt_str(nt, mv[0], "value") : mk == NK_StringNode ? nt_str(nt, mv[0], "content") : NULL;
-        if (!mn) { if (mc >= 1) return 0; }
+        NodeKind mk = mc > used ? nt_kind(nt, mv[used]) : NK_NONE;
+        const char *mn = mk == NK_SymbolNode ? nt_str(nt, mv[used], "value") : mk == NK_StringNode ? nt_str(nt, mv[used], "content") : NULL;
+        if (!mn) { if (mc > used) return 0; }
         else {
           size_t ml = strlen(mn);
           if (sp_streq(mn, "instance_variable_set")) return 0;

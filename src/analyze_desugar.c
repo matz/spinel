@@ -70152,6 +70152,8 @@ typedef struct {
   int *mm_cls_cache, mm_nwords, mm_any, mm_any_builtin, any_blank_slate, vis_rt;
   int str_class0, str_missing, n0, pmax, *parent, *rsel, rcap;
   unsigned long long *mm_bits;
+  int *cm_hooks, ncm_hooks, cm_nscopes, cm_ncls;   /* (mm_pass_class_hooks) */
+  unsigned long cm_gen, cm_shape;
 } MmPass;
 
 typedef struct {
@@ -70164,6 +70166,26 @@ typedef struct {
   char covered_buf[256];
 } MmSite;
 
+/* The classes to ask for a class-side method_missing at call id, *n of them: mm_class_hook_classes', listed again where
+   the methods or the classes moved since. NULL where any class may answer: a hook of main's own singleton, or a call
+   an entry's arm pinned to its method. */
+static const int *mm_pass_class_hooks(Compiler *c, MmPass *mp, int id, int *n) {
+  mtab_enter(c);
+  int on_main = comp_main_method(c, METHOD_MISSING_NAME) >= 0;
+  mtab_leave(c);
+  if (on_main || cplan_pinned(c, id)) return NULL;
+  if (!mp->cm_hooks || mp->cm_gen != comp_table_gen || mp->cm_shape != comp_class_shape_gen() ||
+      mp->cm_nscopes != c->nscopes || mp->cm_ncls != c->nclasses) {
+    free(mp->cm_hooks);
+    mp->cm_hooks = mm_class_hook_classes(c, &mp->ncm_hooks);
+    mp->cm_gen = comp_table_gen;
+    mp->cm_shape = comp_class_shape_gen();
+    mp->cm_nscopes = c->nscopes;
+    mp->cm_ncls = c->nclasses;
+  }
+  *n = mp->ncm_hooks;
+  return mp->cm_hooks;
+}
 static int mm_class_answers(Compiler *c, int id, int k, const char *nm) {
   return mm_answers(c, id, k, nm, 0) && !mm_kernel_closed(c, id, k, nm);
 }
@@ -70248,6 +70270,7 @@ static void mm_pass_fini(Compiler *c, MmPass *mp) {
   free(mp->rsel);
   free(mp->mm_cls_cache);
   free(mp->mm_bits);
+  free(mp->cm_hooks);
 }
 
 static void mm_relower_all_misses(Compiler *c, NodeTable *nt, const MmSite *s, int use_str_mi) {
@@ -70416,7 +70439,12 @@ static int mm_collect_set_misses(Compiler *c, MmPass *mp, MmSite *s, const ClsSe
   /* (a Class object of a class with a class-side method_missing, where no class or module answers the name as a
      class method: no instance_of? tells it, so a Module test sends every class value to the hook's dispatch,
      whose default raises for a class without one, cls_arm) */
-  for (int m = cls_set_next(set, c->cls_fact_ncls - 1); m >= 0 && !s->cls_arm; m = cls_set_next(set, m)) {
+  int m = cls_set_next(set, c->cls_fact_ncls - 1), nh = 0;
+  const int *hooks = m >= 0 ? mm_pass_class_hooks(c, mp, id, &nh) : NULL;
+  for (int i = 0; hooks && i < nh && !s->cls_arm; i++)
+    s->cls_arm = hooks[i] < c->cls_fact_ncls && cls_set_has(set, hooks[i] + c->cls_fact_ncls) &&
+                 cplan_has_method_missing(c, id, hooks[i], 1);
+  for (; !hooks && m >= 0 && !s->cls_arm; m = cls_set_next(set, m)) {
     int k = m - c->cls_fact_ncls;
     s->cls_arm = k >= 0 && k < c->nclasses && cplan_has_method_missing(c, id, k, 1);
   }

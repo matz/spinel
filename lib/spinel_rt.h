@@ -1165,10 +1165,12 @@ const char *sp_File_read(sp_File *f);
    naming "ODES" with a nonsense size, and the renderer then drew 1496 pixels
    out of 76800. */
 const char *sp_File_read_n(sp_File *f, sp_int n);
-/* A socket has no path of its own; a UNIX socket's is its bound one */
+/* A socket has no path of its own; a UNIX socket's is its bound one. One
+   that was reopened onto a file has the file's. */
 const char *sp_sock_unix_path_of(sp_File *f);
+static inline int sp_io_socket_kind(sp_File *f) { return f->is_sock && strcmp(sp_io_kind_name(f), "File") != 0; }
 static inline const char *sp_File_path(sp_File *f) {
-  return !f ? sp_str_empty : f->is_sock ? sp_sock_unix_path_of(f) : f->path ? f->path : sp_str_empty;
+  return !f ? sp_str_empty : sp_io_socket_kind(f) ? sp_sock_unix_path_of(f) : f->path ? f->path : sp_str_empty;
 }
 /* sp_file_join: moved to lib/sp_cold.c */
 const char *sp_file_join(const char **parts, int n);
@@ -1187,7 +1189,7 @@ static inline sp_StrArray *sp_File_readlines(sp_File *f) {
    descriptor, as CRuby answers. */
 static inline const char *sp_IO_path(sp_File *f) {
   if (!f) return NULL;
-  if (f->is_sock) return strncmp(sp_io_kind_name(f), "UNIX", 4) == 0 ? sp_File_path(f) : NULL;
+  if (sp_io_socket_kind(f)) return strncmp(sp_io_kind_name(f), "UNIX", 4) == 0 ? sp_File_path(f) : NULL;
   if (f->path && (f->path[0] || f->is_file == 2)) return f->path;
   return NULL;
 }

@@ -24,7 +24,7 @@ client.send("b", 0)
 row = server.recvfrom(1)[1]
 p row == ["AF_INET", port, name, "127.0.0.1"]
 p row[2].frozen?
-row[2] << "!"
+row[2] << "!" unless name == "127.0.0.1"   # (the address's own String where it has no name)
 p row[3]
 client.send("cd", 0)
 p server.recvfrom(1, Socket::MSG_PEEK)[1][2] == name

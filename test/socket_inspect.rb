@@ -1,3 +1,4 @@
+# spinel: ipv6
 # A socket's #inspect: its own class, and for a TCP or UDP one the family,
 # address and port of its own end; a UNIXServer has the path it was given,
 # and a closed socket says so.

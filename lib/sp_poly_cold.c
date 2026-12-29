@@ -12919,6 +12919,104 @@ sp_RbVal sp_nmin_filter(sp_PolyArray *buf, sp_int n, int rev) {
   buf->len = n;
   return limit;
 }
+/* count: the list of the call's arguments, [n], or [] for a bare call. An n CRuby refuses is refused here, ahead of the
+   first comparison. An object's to_int is left to the `first` the answer goes to, which calls it once: every element is
+   kept for that. Two arguments compare nothing, `first` refuses them. */
+sp_nmin_walk *sp_nmin_walk_new(sp_int len, sp_RbVal count, int rev) {
+  sp_PolyArray *l = sp_enum_items_from(count);
+  sp_int n = len > 0 ? len : 1;
+  if (l && l->len == 0) n = 0;
+  else if (l && l->len > 1) len = 0;
+  else if (l && l->data[0].tag != SP_TAG_OBJ) {
+    sp_int k = sp_poly_to_int_arg(l->data[0]);
+    if (k < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative size (%lld)", (long long)k));
+    if (k > 0 && k < n) n = k;
+  }
+  sp_nmin_walk *s = (sp_nmin_walk *)sp_gc_alloc(sizeof(sp_nmin_walk) + 2 * (size_t)len * sizeof(sp_int), NULL, NULL);
+  memset(s, 0, sizeof *s);
+  s->len = len; s->n = n; s->rev = rev;
+  return s;
+}
+/* CRuby's rb_nmin_run (enum.c), stopped at each comparison (`at`: where it goes on), then the merge sort its kept
+   elements go through: the first half (the lesser one of an odd length), the other, and the two merged. */
+sp_bool sp_nmin_next(sp_nmin_walk *s, sp_int *pa, sp_int *pb) {
+  sp_int *ix = s->ix, *buf = s->ix + s->len;
+#define SP_NMIN_ASK(x, y, k) do { *pa = s->rev ? s->len - 1 - (x) : (x); *pb = s->rev ? s->len - 1 - (y) : (y); \
+                                  s->at = k; return TRUE; case k:; } while (0)
+#define SP_NMIN_SWAP(i, j) do { sp_int _sw = ix[i]; ix[i] = ix[j]; ix[j] = _sw; } while (0)
+  switch (s->at) {
+  case 0:
+    if (s->n == 0) {
+      for (s->w = 1; s->w < s->len; s->w++) {
+        SP_NMIN_ASK(s->w, s->limit, 1);
+        if (s->rev ? s->c > 0 : s->c < 0) s->limit = s->w;
+      }
+      s->cur = s->len > 0;
+      ix[0] = s->limit;
+    }
+    else {
+      for (s->w = 0; s->w <= s->len; s->w++) {
+        if (s->w < s->len) {
+          if (s->limited) {
+            SP_NMIN_ASK(s->w, s->limit, 2);
+            if (s->rev ? s->c <= 0 : s->c >= 0) continue;
+          }
+          ix[s->cur++] = s->w;
+          if (s->cur / 4 != s->n) continue;
+        }
+        else if (s->cur <= s->n) break;
+        s->left = 0; s->right = s->cur - 1;
+        for (;;) {
+          SP_NMIN_SWAP(s->left + (s->right - s->left) / 2, s->right);
+          s->npiv = 1;
+          s->i = s->store = s->left;
+          while (s->i <= s->right - s->npiv) {
+            SP_NMIN_ASK(ix[s->i], ix[s->right], 3);
+            if (s->c == 0) { SP_NMIN_SWAP(s->i, s->right - s->npiv); s->npiv++; continue; }
+            if (s->rev ? s->c > 0 : s->c < 0) { SP_NMIN_SWAP(s->i, s->store); s->store++; }
+            s->i++;
+          }
+          sp_int j = s->store;
+          for (sp_int i = s->right; s->right - s->npiv < i; i--)
+            if (j <= i) { SP_NMIN_SWAP(j, i); j++; }
+          if (s->store <= s->n && s->n <= s->store + s->npiv) break;
+          if (s->n < s->store) s->right = s->store - 1;
+          else s->left = s->store + s->npiv;
+        }
+        s->limit = ix[s->store];
+        s->limited = 1;
+        s->cur = s->n;
+      }
+    }
+    s->st[0].n = s->cur;
+    while (s->sp >= 0) {
+      if (s->st[s->sp].n < 2) { s->sp--; continue; }
+      if (s->st[s->sp].done < 2) {
+        sp_int lo = s->st[s->sp].lo, n = s->st[s->sp].n, half = n / 2;
+        int second = s->st[s->sp].done++;
+        s->sp++;
+        s->st[s->sp].lo = second ? lo + half : lo;
+        s->st[s->sp].n = second ? n - half : half;
+        s->st[s->sp].done = 0;
+        continue;
+      }
+      s->k = s->a = s->st[s->sp].lo;
+      s->ae = s->b = s->a + s->st[s->sp].n / 2;
+      s->be = s->a + s->st[s->sp].n;
+      while (s->a < s->ae && s->b < s->be) {
+        SP_NMIN_ASK(ix[s->a], ix[s->b], 4);
+        buf[s->k++] = s->c <= 0 ? ix[s->a++] : ix[s->b++];
+      }
+      while (s->a < s->ae) buf[s->k++] = ix[s->a++];
+      for (sp_int i = s->st[s->sp].lo; i < s->k; i++) ix[i] = buf[i];
+      s->sp--;
+    }
+  }
+#undef SP_NMIN_ASK
+#undef SP_NMIN_SWAP
+  if (s->rev) for (sp_int i = 0; i < s->cur; i++) ix[i] = s->len - 1 - ix[i];
+  return FALSE;
+}
 
 sp_StrPolyHash *sp_md_named_captures(sp_MatchData *m) {
   SP_GC_ROOT(m);      /* a new MatchData is held only here */

@@ -10245,10 +10245,37 @@ static int minmax_bare_self(Compiler *c, LowerCtx *lc, int id, const char *nm) {
   return self;
 }
 
+/* Each `break v` of the block of max(n) or min(n) marks the answer as its own, `break (flag = true; v)`: the value is the
+   whole call's, not the sort's below it, which reverse and first would go on from. */
+typedef struct { int id[64]; int n; } MinmaxBreaks;
+static int minmax_break_note(const NodeTable *nt, int jump, void *ud) {
+  (void)nt;
+  MinmaxBreaks *m = ud;
+  if (m->n == 64) return 1;
+  m->id[m->n++] = jump;
+  return 0;
+}
+static int minmax_mark_breaks(NodeTable *nt, int blk, const char *flag) {
+  MinmaxBreaks m = { { 0 }, 0 };
+  int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  if (body < 0 || vp_each_jump(nt, body, VJ_BREAK, minmax_break_note, &m)) return 0;
+  for (int i = 0; i < m.n; i++) {
+    int an = 0;
+    const int *av = nt_call_args(nt, m.id[i], &an);
+    int v = an == 0 ? nt_new_node(nt, "NilNode")
+          : an == 1 && nt_kind(nt, av[0]) != NK_SplatNode ? av[0] : ast_array(nt, av, an);
+    int two[2] = { ast_lvar_write(nt, flag, nt_new_node(nt, "TrueNode")), v };
+    int one = ast_paren(nt, ast_stmts(nt, two, 2));
+    nt_node_set_ref(nt, m.id[i], "arguments", ast_args(nt, &one, 1));
+  }
+  return m.n;
+}
+
 /* max(n) { cmp } / min(n) { cmp }: the n extremes by the comparator --
    sort { cmp } then take from the appropriate end (max descends). A block
    argument read off a local, a constant or a Symbol literal (`&pr`,
-   `&:<=>`) goes to the sort the same way, which serves it as its own. */
+   `&:<=>`) goes to the sort the same way, which serves it as its own; any
+   other expression (`&method(:c)`, `&@pr`) is read into a local first. */
 static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *nm, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!is_minmax_query(nm) || nt_ref(nt, id, "block") < 0) return 0;
@@ -10266,13 +10293,11 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
      answered the reverse of an Integer. The sort runs over the elements
      reversed, so with nothing a bare max's answer is the first of those
      that compare equal, as CRuby's is: `[1, 2].max(*[]) { 0 }` is 1. (to_a
-     first: a Range or a Hash has no reverse. CRuby's order among equal
-     elements in max(n)'s answer is its selection's, and not followed.)
+     first: a Range or a Hash has no reverse.)
      A count written as itself, `max(n)`, is read the same way, as `[n]`:
      `[1, 2].max(0) { raise }` is [] and max(nil) is a bare max too. */
   if (man != 1 || !mbty ||
-      !(mbk == NK_BlockNode || mek == NK_LocalVariableReadNode ||
-        mek == NK_ConstantReadNode || mek == NK_SymbolNode) ||
+      !(mbk == NK_BlockNode || (mbk == NK_BlockArgumentNode && nt_ref(nt, mblk, "expression") >= 0)) ||
       nt_int(nt, id, "minmax_kept", 0) || (recv < 0 && (recv = minmax_bare_self(c, lc, id, nm)) < 0))
     return 0;
   int own = minmax_n_branch(c, lc, id, recv, nm);
@@ -10282,6 +10307,15 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   if (sortc < 0) return 1;
   nt_node_set_ref(nt, sortc, "block", mblk);
   int ismin = sp_streq(nm, "min");
+  /* (read once, after the count, as CRuby reads a call's block argument) */
+  int phold = -1;
+  if (mbk == NK_BlockArgumentNode && mek != NK_LocalVariableReadNode && mek != NK_ConstantReadNode && mek != NK_SymbolNode) {
+    char pn[128];
+    snprintf(pn, sizeof pn, "__minmax_p_%s", comp_node_tag(c, id));
+    phold = ast_lvar_write(nt, pn, nt_ref(nt, mblk, "expression"));
+    nt_node_set_ref(nt, mblk, "expression", ast_lvar_read(nt, pn));
+    mek = NK_LocalVariableReadNode;
+  }
   /* (the splat is read first, into a local, as CRuby reads a call's
      arguments before the block runs: a comparator that empties it
      does not change the count. A lone nil is no count -- `max(nil)`
@@ -10300,6 +10334,9 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   snprintf(kn, sizeof kn, "__minmax_n_%s", comp_node_tag(c, id));
   snprintf(rn, sizeof rn, "__minmax_r_%s", comp_node_tag(c, id));
   int hold = ast_lvar_write(nt, kn, ast_array(nt, &sp, 1));
+  /* (the sort keeps the n alone, taken as CRuby takes them: emit_sort_cmp_expr) */
+  nt_node_set_ref(nt, sortc, "nmin_count", ast_lvar_read(nt, kn));
+  nt_node_set_int(nt, sortc, "nmin_rev", !ismin);
   /* (nil itself, by identity, asked of nil: a count object whose == or
      nil? answers true is a count) */
   int n0 = ast_call(nt, ast_lvar_read(nt, kn), "first", -1);
@@ -10344,6 +10381,17 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
   int fin = ast_call(nt, nt_ref(nt, id, "receiver"), "first", ast_args(nt, &ks, 1));
   nt_node_set_ref(nt, fin, "block", -1);
   minmax_copy_call_flags(nt, fin, id);
+  char bn[128], sn[128];
+  snprintf(bn, sizeof bn, "__minmax_b_%s", comp_node_tag(c, id));
+  snprintf(sn, sizeof sn, "__minmax_s_%s", comp_node_tag(c, id));
+  int flag = -1, sorted = -1;
+  if (minmax_mark_breaks(nt, mblk, bn)) {
+    int from = ismin ? fin : nt_ref(nt, fin, "receiver");
+    flag = ast_lvar_write(nt, bn, nt_new_node(nt, "FalseNode"));
+    sorted = ast_lvar_write(nt, sn, nt_ref(nt, from, "receiver"));
+    nt_node_set_ref(nt, from, "receiver", ast_lvar_read(nt, sn));
+    fin = minmax_if(nt, ast_lvar_read(nt, bn), ast_lvar_read(nt, sn), fin);
+  }
   int negchk = build_minmax_neg_check(nt, kn, rhold, rn, rr);
   /* (a block argument that is nil at run time, `r.max(*a, &b)` with none given, leaves the blockless call,
      which reads an open Range from its other end and has its own answer to a negative count) */
@@ -10359,11 +10407,13 @@ static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *n
     fin = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), direct, fin);
     negchk = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkv), "nil?", -1), nt_new_node(nt, "NilNode"), negchk);
   }
-  int body[5], nb = 0;
+  int body[8], nb = 0;
   if (isnil < 0 && rhold >= 0) body[nb++] = rhold;
   body[nb++] = hold;
+  if (phold >= 0) body[nb++] = phold;
   body[nb++] = unnil;
   body[nb++] = negchk;
+  if (flag >= 0) { body[nb++] = flag; body[nb++] = sorted; }
   body[nb++] = fin;
   int run = ast_stmts(nt, body, nb);
   nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
@@ -16478,6 +16528,42 @@ static int desugar_empty_block_body(Compiler *c) {
   return changed;
 }
 
+/* `a.sort(&h)` with a Hash h: its to_proc is a lambda of one argument, which a method that hands its block two values
+   calls to CRuby's ArgumentError. The block becomes one that raises it, so a call that compares nothing answers. 1
+   where it is made, -1 to wait for the receiver's type, 0 for any other call. */
+static int hash_block_of_two(Compiler *c, int id) {
+  static const char *const two[] = { "sort", "sort!", "min", "max", "minmax", "inject", "reduce", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || !name || !str_in(name, two)) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (ty_is_unknown_or_void(rt)) return -1;
+  int core = ty_is_array(rt) || ty_is_obj_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : rt == TY_RANGE ? CORE_RANGE : -1;
+  if (core < 0 || an_reopen_owner(c, id, core) >= 0 || elab_reopen_answers(c, "Hash", "to_proc")) return 0;
+  int base = nt->count, reqs[2];
+  for (int k = 0; k < 2; k++) {
+    char pn[64];
+    snprintf(pn, sizeof pn, "__bhp_%s_%d", comp_node_tag(c, id), k);
+    reqs[k] = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, reqs[k], "name", pn);
+  }
+  int params = nt_new_node(nt, "ParametersNode"), bparams = nt_new_node(nt, "BlockParametersNode");
+  nt_node_set_arr(nt, params, "requireds", reqs, 2);
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  int ea[2] = { ast_const_read(nt, "ArgumentError"), ast_str(nt, "wrong number of arguments (given 2, expected 1)") };
+  int rz = ast_call(nt, -1, "raise", ast_args(nt, ea, 2));
+  nt_node_set_int(nt, rz, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, rz);
+  int own = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, own, "parameters", bparams);
+  nt_node_set_ref(nt, own, "body", ast_stmts(nt, &rz, 1));
+  nt_node_set_ref(nt, id, "block", own);
+  comp_grow_node_arrays(c);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
 static int desugar_hash_block_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16507,6 +16593,10 @@ static int desugar_hash_block_arg(Compiler *c) {
       comp_stamp_scope_from(c, base, id);
     }
     else {
+      /* (a literal whose elements run something stays the one-value block, which reads it) */
+      int of_two = ex_is_lit && subtree_has_side_effect(c, ex) ? 0 : hash_block_of_two(c, id);
+      if (of_two < 0) continue;
+      if (of_two) { changed = 1; continue; }
       wrap_one_param_block(c, id, "__bhp", ex, "[]");
       if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockNode) nt_node_set_int(nt, nt_ref(nt, id, "block"), "hash_proc", 1);   /* (made a Proc, a lambda) */
     }

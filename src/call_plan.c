@@ -12414,6 +12414,7 @@ static int ver_entry_vis(Compiler *c, int scope) {
   int i = ver_scope_first(c, scope);
   return i >= 0 ? c->ver_entries[i].vis : 0;
 }
+static int guard_list_admits(const char *g, const char *bcls);
 /* The cells over the versions of cls's `name` on side sg (own: cls's own
    history alone), as cplan_cmethod_presence gives them: finds, what a call
    runs where none is live (VER_FINDS_*); vis_kept, whether a version's
@@ -12427,6 +12428,9 @@ static int presence_cells_of(Compiler *c, int cls, int sg, const char *name, int
   for (int i = 0; i < nv; i++) {
     if (vs[i].v->kind == LR_REMOVE) continue;
     int gone = vs[i].v->kind == LR_UNDEF;   /* (a live undef answers 0, a live def 1) */
+    /* A method moved to Object belongs only to the classes its guard admits. */
+    const char *mg = !sg && !gone && vs[i].v->node >= 0 ? nt_str(c->nt, vs[i].v->node, "mo_guard") : NULL;
+    if (mg && !guard_list_admits(mg, refl_builtin_root(c, cls))) gone = 1;
     int local = -1;
     if (own == PRES_OWN && !sg && cls == comp_core_class(c, CORE_OBJECT) &&
         nt_int(c->nt, vs[i].v->node, "kernel_def", 0)) {
@@ -13012,7 +13016,9 @@ int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls) {
   int mi = call_target(c, -1, k, qm, CT_METHODS, NULL);
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *g = d >= 0 ? nt_str(c->nt, d, "mo_guard") : NULL;
-  if (!g) return 1;
+  return !g || guard_list_admits(g, bcls);
+}
+static int guard_list_admits(const char *g, const char *bcls) {
   if (!bcls) return 0;
   const char *anc = core_class_ancestors(bcls);
   for (const char *e = g; *e;) {

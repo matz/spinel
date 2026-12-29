@@ -22754,17 +22754,25 @@ static int widen_attribute_stores(Compiler *c, int v, TyKind elem, int depth, in
         ch |= widen_answered_ivar_stores(c, x, elem, depth, level);
       }
   }
-  for (int call = an_calls_named_first(c, ivn[0] == '@' ? ivn + 1 : ivn); call >= 0; call = an_calls_named_next(call)) {
-    const char *in = NULL;
-    IvarSlots s2;
-    int m = ivar_src_slots(c, call, &in, &s2), same = 0;
-    if (m <= 0) continue;
-    for (int j = 0; j < m && !same; j++)
-      for (int i = 0; i < n && !same; i++)
-        same = sp_streq(in, ivn) && (ivar_class_line(c, s2.cls[j], sl.cls[i]) || ivar_class_line(c, sl.cls[i], s2.cls[j]));
-    ivar_slots_free(&s2);
-    if (same) ch |= widen_answer_stores(c, call, elem, depth, level);
-  }
+  const char *base = ivn[0] == '@' ? ivn + 1 : ivn;
+  size_t len = strlen(base);
+  char *setter = sp_xmalloc(len + 2);
+  memcpy(setter, base, len);
+  memcpy(setter + len, "=", 2);
+  /* (the reader's calls, then the writer's, whose value is the container too: `(t.rows = h)[0] = a`) */
+  for (int w = 0; w < 2; w++)
+    for (int call = an_calls_named_first(c, w ? setter : base); call >= 0; call = an_calls_named_next(call)) {
+      const char *in = NULL;
+      IvarSlots s2;
+      int m = ivar_value_slots(c, call, &in, &s2), same = 0;
+      if (m <= 0) continue;
+      for (int j = 0; j < m && !same; j++)
+        for (int i = 0; i < n && !same; i++)
+          same = sp_streq(in, ivn) && (ivar_class_line(c, s2.cls[j], sl.cls[i]) || ivar_class_line(c, sl.cls[i], s2.cls[j]));
+      ivar_slots_free(&s2);
+      if (same) ch |= widen_answer_stores(c, call, elem, depth, level);
+    }
+  free(setter);
   ivar_slots_free(&sl);
   return ch;
 }

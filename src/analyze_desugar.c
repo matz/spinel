@@ -56156,13 +56156,23 @@ void split_self_calls_undefined_below(Compiler *c) {
     comp_stamp_nodes_from(c, base, id);
   }
 }
-/* Would class k answer nm with a public method, were its own undef of nm not run: a builtin's, or one of a class of the
+/* Would class k answer nm with a public method at question id, were its own undef of nm not run: a builtin's, or one of a class of the
    program above it? Not where a def of k's own, or of a class below, is not public, nor beside another class of the same
    chain that undefines it, whose answer would hang on two undefs. */
-static int undef_k_answers_before(Compiler *c, int k, const char *nm) {
-  int up = c->classes[k].parent, nd = 0;
-  if (!(up >= 0 && call_target(c, -1, up, nm, CT_METHODS, NULL) >= 0 ? cplan_method_vis(c, -1, up, nm, 0, NULL) == SP_VIS_PUBLIC
-                                                                     : comp_chain_builtin_answers(c, k, nm))) return 0;
+static int undef_k_answers_before(Compiler *c, int id, int k, const char *nm) {
+  int up = c->classes[k].parent, nd = 0, above = up >= 0 && call_target(c, -1, up, nm, CT_METHODS, NULL) >= 0;
+  /* (a method of the class above counts where the record has it live at question id: not one a later body defines, nor
+     one a remove_method took away before) */
+  if (above) {
+    ElabMeet m;
+    const LrDef *ds[8];
+    int framed = elab_plan_enter(c, id);
+    elab_call_meet(c, id, up, nm, 0, 0, &m, ds, 8);
+    if (framed) elab_plan_leave(c);
+    above = m.at == ELAB_YES || (m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n > 0 && m.n <= 8);
+    for (int i = 0; above && m.at != ELAB_YES && i < m.n; i++) above = ds[i] && ds[i]->kind != LR_UNDEF && ds[i]->kind != LR_REMOVE;
+  }
+  if (!(above ? cplan_method_vis(c, -1, up, nm, 0, NULL) == SP_VIS_PUBLIC : comp_chain_builtin_answers(c, k, nm))) return 0;
   for (int p = up; p >= 0; p = c->classes[p].parent) if (cplan_undefined(c, p, 0, nm)) return 0;
   /* (nor where the program takes the name from Object, Kernel or BasicObject: whether that has run is not asked here) */
   static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
@@ -56243,7 +56253,7 @@ void split_queries_before_undef(Compiler *c) {
           /* (a Method of a class above it is already told apart by where it is taken) */
           (q == Q_METHOD && (call_target(c, -1, ci->parent, nm, CT_METHODS, NULL) >= 0 ||
                              !(comp_ary_root(c, k) >= 0 || builtin_object_method_known(nm)))) ||
-          !undef_k_answers_before(c, k, nm) || !undef_reopened_flag(c, k, nm, 0, gv, sizeof gv)) continue;
+          !undef_k_answers_before(c, id, k, nm) || !undef_reopened_flag(c, k, nm, 0, gv, sizeof gv)) continue;
       ks[nk++] = k;
     }
     if (!nk) continue;

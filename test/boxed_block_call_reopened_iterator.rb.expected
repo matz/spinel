@@ -1,0 +1,34 @@
+c [:mine]
+c NoMethodError: undefined method 'each_char' for an instance of Integer
+t [:mine]
+t [:t]
+u [:u]
+s [:st]
+t NoMethodError: undefined method 'times' for an instance of String
+u TypeError: no implicit conversion of Integer into String
+s NoMethodError: undefined method 'step' for an instance of String
+t NoMethodError: undefined method 'times' for an instance of Float
+u NoMethodError: undefined method 'upto' for an instance of Float
+s [2.5, 3.5, 4.5]
+t [:mine]
+h [:th]
+t [:mine]
+h [:th]
+t [:mine]
+h [:th]
+t [:mine]
+h [:th]
+t [:mine]
+h [:th]
+c [:mine]
+c ["x", "y", "\n", "z"]
+c NoMethodError: undefined method 'each_char' for an instance of Integer
+l [:l]
+l ["xy\n", "z"]
+l NoMethodError: undefined method 'each_line' for an instance of Integer
+b [:b]
+b [120, 121, 10, 122]
+b NoMethodError: undefined method 'each_byte' for an instance of Integer
+i [:i]
+i [:i]
+i NoMethodError: undefined method 'each_index' for an instance of Hash

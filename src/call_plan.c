@@ -28969,6 +28969,200 @@ static const char *body_host_words(const NodeTable *nt, int host) {
   return k == NK_LambdaNode ? "in a lambda" : k == NK_BlockNode ? "in a block" : k == NK_PostExecutionNode ? "in an END block" :
          "in a method body";
 }
+static int body_definer_other_scope(const NodeTable *nt, const Scope *o, const char *name,
+                                    int is_cm, long long fl, long long ln, long long co) {
+  int dn = o->def_node;
+  return name && o->name && sp_streq(o->name, name) && o->is_cmethod == is_cm &&
+         !o->is_proc_form && dn >= 0 &&
+         (nt_int(nt, dn, "node_file", 0) != fl || nt_int(nt, dn, "node_line", 0) != ln ||
+          nt_int(nt, dn, "node_col", -1) != co);
+}
+
+typedef struct {
+  const char **names;
+  unsigned char **vis;
+  int nnames;
+  int cap_names;
+  int nclasses;
+  int *cls_head;
+  int *scope_next;
+} BodyDefModVis;
+
+static void body_def_mod_vis_init(BodyDefModVis *mv, const Compiler *c, int dsm) {
+  memset(mv, 0, sizeof *mv);
+  mv->nclasses = c->nclasses;
+  mv->cls_head = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  for (int i = 0; i < c->nclasses; i++) mv->cls_head[i] = -1;
+  mv->scope_next = sp_xmalloc(sizeof(int) * (size_t)c->nscopes);
+  mv->scope_next[0] = -1;
+  for (int s = 1; s < c->nscopes; s++) {
+    const Scope *o = &c->scopes[s];
+    int cid = o->class_id;
+    if (cid >= 0 && cid < c->nclasses && !o->is_proc_form && o->def_node >= 0 && o->name &&
+        (dsm || o->is_cmethod == 0)) {
+      mv->scope_next[s] = mv->cls_head[cid];
+      mv->cls_head[cid] = s;
+    } else {
+      mv->scope_next[s] = -1;
+    }
+  }
+}
+
+static void body_def_mod_vis_free(BodyDefModVis *mv) {
+  for (int i = 0; i < mv->nnames; i++) free(mv->vis[i]);
+  free(mv->names);
+  free(mv->vis);
+  mv->names = NULL;
+  mv->vis = NULL;
+  mv->nnames = 0;
+  mv->cap_names = 0;
+  free(mv->cls_head);
+  free(mv->scope_next);
+  mv->cls_head = NULL;
+  mv->scope_next = NULL;
+}
+
+static int body_definer_class_has_scope(const Compiler *c, const BodyDefModVis *mv, int cid,
+                                        const char *name, int is_cm, long long fl, long long ln,
+                                        long long co) {
+  if (cid < 0 || cid >= mv->nclasses) return 0;
+  const NodeTable *nt = c->nt;
+  for (int s = mv->cls_head[cid]; s >= 0; s = mv->scope_next[s]) {
+    if (body_definer_other_scope(nt, &c->scopes[s], name, is_cm, fl, ln, co)) return 1;
+  }
+  return 0;
+}
+
+static int body_def_mod_mark(BodyDefModVis *mv, int mod_id, const char *name) {
+  if (mod_id < 0 || mod_id >= mv->nclasses || !name) return 0;
+  int ni = -1;
+  for (int i = 0; i < mv->nnames; i++)
+    if (sp_streq(mv->names[i], name)) { ni = i; break; }
+  if (ni < 0) {
+    if (mv->nnames == mv->cap_names) {
+      mv->cap_names = mv->cap_names ? mv->cap_names * 2 : 16;
+      mv->names = sp_xrealloc(mv->names, sizeof(const char *) * (size_t)mv->cap_names);
+      mv->vis = sp_xrealloc(mv->vis, sizeof(unsigned char *) * (size_t)mv->cap_names);
+    }
+    ni = mv->nnames++;
+    mv->names[ni] = name;
+    mv->vis[ni] = sp_xcalloc((size_t)mv->nclasses, 1);
+  }
+  if (mv->vis[ni][mod_id]) return 0;
+  mv->vis[ni][mod_id] = 1;
+  return 1;
+}
+
+static int body_definer_mod_has_other(Compiler *c, BodyDefModVis *mv, int mod_id, const char *name,
+                                      long long fl, long long ln, long long co) {
+  if (!body_def_mod_mark(mv, mod_id, name)) return 0;
+  int cap = 32, head = 0, tail = 0;
+  int *qm = sp_xmalloc(sizeof(int) * (size_t)cap);
+  const char **qn = sp_xmalloc(sizeof(const char *) * (size_t)cap);
+  qm[tail] = mod_id;
+  qn[tail++] = name;
+  int found = 0;
+  while (head < tail && !found) {
+    int m = qm[head];
+    const char *cur = qn[head++];
+    const char *rn = comp_resolve_alias(c, m, cur);
+    if (!rn) rn = cur;
+    const char *wb = setter_base(cur);
+    const char *rwb = setter_base(rn);
+    if (comp_reader_in_chain(c, m, cur, NULL) || comp_reader_in_chain(c, m, rn, NULL) ||
+        (wb && comp_writer_in_chain(c, m, wb, NULL)) ||
+        (rwb && comp_writer_in_chain(c, m, rwb, NULL)) ||
+        body_definer_class_has_scope(c, mv, m, cur, 0, fl, ln, co) ||
+        (!sp_streq(rn, cur) && body_definer_class_has_scope(c, mv, m, rn, 0, fl, ln, co))) {
+      found = 1;
+      break;
+    }
+    const ClassInfo *mi = &c->classes[m];
+    int diff = !sp_streq(rn, cur);
+    for (int pass = 0; pass < 2; pass++) {
+      const int *mods = pass ? mi->prepended_mods : mi->included_mods;
+      int nmods = pass ? mi->nprepended_mods : mi->nincluded_mods;
+      for (int i = 0; i < nmods; i++) {
+        int sub = mods[i];
+        if (body_def_mod_mark(mv, sub, rn)) {
+          if (tail == cap) {
+            cap *= 2;
+            qm = sp_xrealloc(qm, sizeof(int) * (size_t)cap);
+            qn = sp_xrealloc(qn, sizeof(const char *) * (size_t)cap);
+          }
+          qm[tail] = sub;
+          qn[tail++] = rn;
+        }
+        if (diff && body_def_mod_mark(mv, sub, cur)) {
+          if (tail == cap) {
+            cap *= 2;
+            qm = sp_xrealloc(qm, sizeof(int) * (size_t)cap);
+            qn = sp_xrealloc(qn, sizeof(const char *) * (size_t)cap);
+          }
+          qm[tail] = sub;
+          qn[tail++] = cur;
+        }
+      }
+    }
+  }
+  free(qm);
+  free(qn);
+  return found;
+}
+
+static int body_definer_class_has_other(Compiler *c, BodyDefModVis *mv, int cid, const char *mn, int dsm,
+                                        long long fl, long long ln, long long co) {
+  const char *rn = mn;
+  const char *mwb = setter_base(mn);
+  for (int k = cid, g = 0; k >= 0 && k < c->nclasses && g <= c->nclasses; k = c->classes[k].parent, g++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (dsm) {
+      const char *next = comp_resolve_cm_alias_at(c, k, rn, NULL);
+      if (next) rn = next;
+      const char *rwb = setter_base(rn);
+      if (comp_is_sg_reader(&c->classes[k], rn) || comp_is_sg_reader(&c->classes[k], mn) ||
+          (rwb && comp_is_sg_writer(&c->classes[k], rwb)) ||
+          (mwb && comp_is_sg_writer(&c->classes[k], mwb)) ||
+          comp_sg_writer_reached(c, k, rn, NULL) || comp_sg_writer_reached(c, k, mn, NULL))
+        return 1;
+      if (body_definer_class_has_scope(c, mv, k, mn, 1, fl, ln, co) ||
+          (!sp_streq(rn, mn) && body_definer_class_has_scope(c, mv, k, rn, 1, fl, ln, co)))
+        return 1;
+      for (int e = 0; e < ci->nextended_mods; e++) {
+        int m = ci->extended_mods[e];
+        if (body_definer_mod_has_other(c, mv, m, rn, fl, ln, co) ||
+            (!sp_streq(rn, mn) && body_definer_mod_has_other(c, mv, m, mn, fl, ln, co)))
+          return 1;
+      }
+    } else {
+      const char *next = comp_resolve_alias(c, k, rn);
+      if (next) rn = next;
+      const char *rwb = setter_base(rn);
+      if (comp_reader_in_chain(c, k, rn, NULL) || comp_reader_in_chain(c, k, mn, NULL) ||
+          (rwb && comp_writer_in_chain(c, k, rwb, NULL)) ||
+          (mwb && comp_writer_in_chain(c, k, mwb, NULL)))
+        return 1;
+      if (body_definer_class_has_scope(c, mv, k, mn, 0, fl, ln, co) ||
+          (!sp_streq(rn, mn) && body_definer_class_has_scope(c, mv, k, rn, 0, fl, ln, co)))
+        return 1;
+      for (int i = 0; i < ci->nincluded_mods; i++) {
+        int m = ci->included_mods[i];
+        if (body_definer_mod_has_other(c, mv, m, rn, fl, ln, co) ||
+            (!sp_streq(rn, mn) && body_definer_mod_has_other(c, mv, m, mn, fl, ln, co)))
+          return 1;
+      }
+      for (int i = 0; i < ci->nprepended_mods; i++) {
+        int m = ci->prepended_mods[i];
+        if (body_definer_mod_has_other(c, mv, m, rn, fl, ln, co) ||
+            (!sp_streq(rn, mn) && body_definer_mod_has_other(c, mv, m, mn, fl, ln, co)))
+          return 1;
+      }
+    }
+    if (k == ci->parent) break;
+  }
+  return 0;
+}
+
 static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t cap) {
   const NodeTable *nt = c->nt;
   NodeKind nk = nt_kind(nt, id);
@@ -29070,15 +29264,19 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
        class method; in an instance method's body a define_singleton_method is the object's, not scanned) */
     int scan = dm || hs->is_cmethod, other = 0;
     long long fl = nt_int(nt, id, "node_file", 0), ln = nt_int(nt, id, "node_line", 0), co = nt_int(nt, id, "node_col", -1);
-    for (int s = 1; scan && !other && s < c->nscopes; s++) {
-      const Scope *o = &c->scopes[s];
-      int dn = o->def_node, own = 0;
-      /* (the class's own method of the name, or one it inherits from a superclass) */
-      for (int k = hs->class_id, g = 0; k >= 0 && k < c->nclasses && !own && g < 64; k = c->classes[k].parent, g++)
-        own = o->class_id == k;
-      other = own && o->name && sp_streq(o->name, mn) && o->is_cmethod == (dsm ? 1 : 0) &&
-              !o->is_proc_form && dn >= 0 && (nt_int(nt, dn, "node_file", 0) != fl || nt_int(nt, dn, "node_line", 0) != ln ||
-              nt_int(nt, dn, "node_col", -1) != co);
+    if (scan && hs->class_id >= 0 && hs->class_id < c->nclasses) {
+      BodyDefModVis mv;
+      body_def_mod_vis_init(&mv, c, dsm);
+      mtab_enter(c);
+      other = body_definer_class_has_other(c, &mv, hs->class_id, mn, dsm, fl, ln, co);
+      if (!other) {
+        int nd = 0;
+        const int *ds = comp_descendants(c, hs->class_id, &nd);
+        for (int i = 0; !other && i < nd; i++)
+          other = body_definer_class_has_other(c, &mv, ds[i], mn, dsm, fl, ln, co);
+      }
+      mtab_leave(c);
+      body_def_mod_vis_free(&mv);
     }
     if (envgap)
       snprintf(buf, cap, "Module#%s in a method body with a block that %s is not supported (see docs/limitations.md)", nm, envgap);

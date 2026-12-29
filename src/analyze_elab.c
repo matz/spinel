@@ -33215,8 +33215,11 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
   /* (a Range compares its ends: only two literals of one kind, or one left out, `1.0..2.0`; `1.."b"` raises
      ArgumentError) */
   if (k == NK_RangeNode) {
-    /* (an end in parentheses of one value is that value, `(1)..(2)`) */
-    int l = lr_feat_unparen(nt, nt_ref(nt, d, "left")), r = lr_feat_unparen(nt, nt_ref(nt, d, "right"));
+    /* (an end in parentheses of one value is that value, `(1)..(2)`; CRuby then makes the Range at run time, which
+       calls `<=>` on an Integer end past a Fixnum, so such a Range asks for `<=>` as other kinds do) */
+    int l0 = nt_ref(nt, d, "left"), r0 = nt_ref(nt, d, "right");
+    int l = lr_feat_unparen(nt, l0), r = lr_feat_unparen(nt, r0);
+    int paren = l != l0 || r != r0;
     NodeKind lk = l >= 0 ? nt_kind(nt, l) : NK_NONE, rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
     if (lk == NK_NilNode) lk = NK_NONE;
     if (rk == NK_NilNode) rk = NK_NONE;
@@ -33225,7 +33228,7 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
     if (rk == NK_SourceLineNode) rk = NK_IntegerNode;
     one = lk != NK_NONE ? lk : rk;
     /* (a Range of two ends other than Integers calls `<=>` on them, which the program may define, `1.0..2.0`) */
-    if (lk != NK_NONE && rk != NK_NONE && one != NK_IntegerNode && (!lr_fd_c || elab_names_method(lr_fd_c, "<=>") ||
+    if (lk != NK_NONE && rk != NK_NONE && (one != NK_IntegerNode || paren) && (!lr_fd_c || elab_names_method(lr_fd_c, "<=>") ||
                                                                    an_scopes_named_first(lr_fd_c, "<=>") >= 0))
       return 1;
     if (one != NK_NONE && one != NK_IntegerNode && one != NK_FloatNode && one != NK_RationalNode &&

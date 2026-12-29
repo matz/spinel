@@ -22621,14 +22621,14 @@ static int widen_answered_ivar_stores(Compiler *c, int x, TyKind elem, int depth
     if (cplan_targets_has(c, call, mi) > 0) ch |= widen_answer_stores(c, call, elem, depth);
   return ch;
 }
-/* The Arrays stored in the instance variable that `v` reads, itself or by an attribute's reader (`t.rows[0] << "s"`),
+/* The Arrays stored in the instance variable that `v` reads, itself or by an attribute (`t.rows[0] << "s"`, `(t.rows = h)[0] << "s"`),
    under any of its reads: those of the classes above and below, whose methods share an object's variables, and the
    calls that answer it. */
 static int widen_attribute_stores(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   const char *ivn = NULL;
   IvarSlots sl;
-  int ch = 0, n = ivar_src_slots(c, v, &ivn, &sl);
+  int ch = 0, n = ivar_value_slots(c, v, &ivn, &sl);
   if (n <= 0) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     int line = 0, walked = 0;

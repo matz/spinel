@@ -33188,6 +33188,9 @@ static int lr_feat_defined_runs(const NodeTable *nt, int e, int const_ok) {
       ek == NK_NilNode) return 0;
   if (ek != NK_CallNode) return lr_feat_default_runs(nt, e, const_ok);
   if (nt_ref(nt, e, "receiver") >= 0 || nt_ref(nt, e, "block") >= 0) return 1;
+  /* (CRuby asks self if it responds to the call: that runs a `respond_to?` or `respond_to_missing?` of the program) */
+  if (!lr_fd_c || elab_names_method(lr_fd_c, "respond_to?") || elab_names_method(lr_fd_c, "respond_to_missing?"))
+    return 1;
   int an = nt_ref(nt, e, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
   for (int i = 0; i < ac; i++)
@@ -33258,6 +33261,10 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
     /* (a key in parentheses of one value is that value, `{(1) => nil}`) */
     int ky = lr_feat_unparen(nt, nt_ref(nt, d, "key"));
     NodeKind kk = ky >= 0 ? nt_kind(nt, ky) : NK_NONE;
+    /* (CRuby calls `hash` and `eql?` on a Rational or Complex key when it makes the Hash at run time) */
+    if ((kk == NK_RationalNode || kk == NK_ImaginaryNode) &&
+        (!lr_fd_c || elab_names_method(lr_fd_c, "hash") || elab_names_method(lr_fd_c, "eql?")))
+      return 1;
     if (kk != NK_NilNode && kk != NK_TrueNode && kk != NK_FalseNode && kk != NK_IntegerNode && kk != NK_FloatNode &&
         kk != NK_RationalNode && kk != NK_ImaginaryNode && kk != NK_SymbolNode && kk != NK_StringNode &&
         kk != NK_SourceLineNode && kk != NK_SourceFileNode &&

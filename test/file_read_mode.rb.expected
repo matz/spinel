@@ -1,0 +1,8 @@
+"abc\r\nd"
+#<Encoding:BINARY (ASCII-8BIT)>
+"ab"
+"c\r\n"
+"abc\nd"
+"a\rb\r\nc"
+"a\nb\nc"
+#<Encoding:BINARY (ASCII-8BIT)>

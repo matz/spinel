@@ -3696,6 +3696,22 @@ static const LowerRow lower_rows[] = {
     "__sp_socket_open", "builtins/socket_open" },
   { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "UNIXSocket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_socket_open", "builtins/socket_open" },
+  /* Socket.tcp(host, port) { |s| ... } and Socket.unix(path) { |s| ... }: the same */
+  { LR_SOCKET_OPEN_BLOCK, "tcp", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  { LR_SOCKET_OPEN_BLOCK, "unix", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_socket_open", "builtins/socket_open" },
+  /* Addrinfo.tcp(host, port).connect { |s| ... } and the others that make a Socket of an Addrinfo: the same */
+  { LR_ADDRINFO_OPEN, "connect", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
+  { LR_ADDRINFO_OPEN, "connect_from", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
+  { LR_ADDRINFO_OPEN, "connect_to", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
+  { LR_ADDRINFO_OPEN, "listen", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
+  { LR_ADDRINFO_OPEN, "bind", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
+    "__sp_addrinfo_open", "builtins/socket_open" },
   /* File.foreach(path).first(n): the first n lines, read one at a time */
   { LR_FOREACH_FIRST, "first", LR_RECV_CALL, "foreach", "File", NULL, 1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS,
     1, 1, LR_NO_BLOCK | LR_PLAIN_ARGS, "__sp_foreach_first", "builtins/file_foreach_first" },

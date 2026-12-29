@@ -590,6 +590,7 @@ sp_File *sp_sock_unix_socket(const char *path);
 sp_File *sp_sock_tcp_socket(const char *host, sp_int port);
 /* TCPSocket.new(host, port, connect_timeout: seconds); negative is no limit */
 sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port, double timeout_s);
+sp_File *sp_sock_tcp_socket_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port, double timeout_s);
 sp_int sp_sock_bind(sp_File *f, const char *host, sp_int port);
 sp_int sp_sock_connect(sp_File *f, const char *host, sp_int port);
 /* Socket#bind / #connect with a packed sockaddr */

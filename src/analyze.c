@@ -23049,9 +23049,12 @@ static int is_socket_constructor_class(const char *n) {
    block -> .new: the same constructor by another name, which otherwise
    reached the private Kernel#open. With a block, which gets the socket
    closed after it -> IO.__sp_socket_open(TCPSocket.new(host, port)) { }
-   (builtins/socket_open.rb, LR_SOCKET_OPEN_BLOCK's rows). A program defining a
-   class method named open on a class of its own with one of these names
-   keeps its call too. */
+   (builtins/socket_open.rb, LR_SOCKET_OPEN_BLOCK's rows), and so are
+   Socket.tcp and Socket.unix with a block. A program defining a class method
+   of the name on a class of its own with one of these names keeps its call
+   too. An Addrinfo's #connect, #listen and the like with a block are lowered
+   the same way (LR_ADDRINFO_OPEN's rows), to a method that takes the block
+   for a Socket alone, as the receiver's class is not known here. */
 int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
   if (!sp_feature_required("socket")) return 0;
   const NodeTable *nt = c->nt;
@@ -23059,7 +23062,7 @@ int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
   for (int id = 0; id < lc->n0 && !own; id++) {
     if (nt_kind(nt, id) != NK_DefNode) continue;
     const char *dn = nt_str(nt, id, "name");
-    if (dn && nt_ref(nt, id, "receiver") >= 0 && sp_streq(dn, "open")) own = 1;
+    if (dn && nt_ref(nt, id, "receiver") >= 0 && (sp_streq(dn, "open") || sp_streq(dn, "tcp") || sp_streq(dn, "unix"))) own = 1;
   }
   if (!own) return 1;
   const int *par = comp_parent_map(c);
@@ -23075,10 +23078,22 @@ int desugar_socket_open_gate(Compiler *c, LowerCtx *lc) {
   }
   return 1;
 }
+/* A call with a block that is an Addrinfo's where its receiver is one: the
+   receiver is written as an Addrinfo's constructor, or no object of the
+   program can have a method of the name. */
+static int addrinfo_open_call(const NodeTable *nt, int id) {
+  if (!lower_row_nt(nt, id, LR_ADDRINFO_OPEN) || !lower_row_spliced(nt, LR_ADDRINFO_OPEN) || nt_safe_nav(nt, id)) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *maker = nt_kind(nt, recv) == NK_CallNode ? top_level_const_name(nt, nt_ref(nt, recv, "receiver")) : NULL;
+  return (maker && sp_streq(maker, "Addrinfo")) || !prog_may_own_name(nt, nt_str(nt, id, "name"), -1);
+}
 int desugar_socket_open_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || !sp_streq(nm, "open")) return 0;
+  if (!nm) return 0;
+  if (!sp_streq(nm, "open"))
+    return addrinfo_open_call(nt, id) ||
+           (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK));
   if (!is_socket_constructor_class(top_level_const_name(nt, nt_ref(nt, id, "receiver")))) return 0;
   return nt_ref(nt, id, "block") < 0 ||
          (lower_row_nt(nt, id, LR_SOCKET_OPEN_BLOCK) && lower_row_spliced(nt, LR_SOCKET_OPEN_BLOCK));
@@ -23090,14 +23105,16 @@ int desugar_socket_open_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_str(nt, id, "name", "new");
     return 1;
   }
-  int mk = ast_call(nt, nt_ref(nt, id, "receiver"), "new", nt_ref(nt, id, "arguments"));
+  const char *nm = nt_str(nt, id, "name");
+  int family = addrinfo_open_call(nt, id) ? LR_ADDRINFO_OPEN : LR_SOCKET_OPEN_BLOCK;
+  int mk = ast_call(nt, nt_ref(nt, id, "receiver"), sp_streq(nm, "open") ? "new" : nm, nt_ref(nt, id, "arguments"));
   int io = ast_const_read(nt, "IO");
   int args = mk >= 0 ? ast_args(nt, &mk, 1) : -1;
   if (io < 0 || args < 0) return 0;
   nt_copy_loc(nt, mk, id);
   nt_node_set_ref(nt, id, "receiver", io);
   nt_node_set_ref(nt, id, "arguments", args);
-  nt_node_set_str(nt, id, "name", lower_row_of(LR_SOCKET_OPEN_BLOCK)->target);
+  nt_node_set_str(nt, id, "name", lower_row_of(family)->target);
   return 1;
 }
 

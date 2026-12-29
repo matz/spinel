@@ -784,14 +784,16 @@ and `defined?(Socket::X)` ask the same table.
 `.socketpair`, `Socket.new(domain, type, protocol)`,
 `Socket.sockaddr_in(port, host)` / `.pack_sockaddr_in`,
 `Socket.sockaddr_un(path)` / `.pack_sockaddr_un`, `Socket.unpack_sockaddr_in`,
-`Socket.unix(path)` and `Socket.tcp(host, port)` (without a block, a local
-address or options; they answer a `Socket`, as CRuby's do).
+`Socket.unix(path)` and `Socket.tcp(host, port, local_host, local_port)`, which
+answer a `Socket`, as CRuby's do, or with a block close it after the block and
+answer the block's value. Of `Socket.tcp`'s options, `connect_timeout:`.
 
 **Addrinfo.** `Addrinfo.tcp` / `.udp` / `.ip` (a host name resolved to its first address) / `.unix`, and `#ip_address`,
 `#ip_port`, `#afamily`, `#pfamily`, `#socktype`, `#protocol`, `#unix_path`,
 `#ipv4?`, `#ipv6?`, `#unix?`, `#ip?`, `#to_sockaddr`, `#inspect`, `#ip_unpack`,
 `#ipv6_to_ipv4`, `#canonname`, `#getnameinfo`, `#family_addrinfo`, and
-`#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`, which answer a `Socket`.
+`#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`, which answer a `Socket`
+or, with a block, close it after the block.
 `#local_address` and `#remote_address` answer one.
 
 **Socket::Option.** What `#getsockopt` returns: `#int`, `#bool`, `#level`,
@@ -832,9 +834,10 @@ before each `read(2)`.
 - Only the **integer-valued** socket options are reachable, so
   `Socket::Option` carries an int rather than a byte string: `#data` and
   `#unpack` are missing, and `SO_LINGER` cannot be read back.
-- `Addrinfo#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`
-  answer the `Socket`; their block forms, which close it after the block, are
-  refused. `Addrinfo.foreach` is missing.
+- `Addrinfo.foreach` is missing. The block forms of `Addrinfo#bind`,
+  `#listen`, `#connect`, `#connect_to` and `#connect_from` are refused in a
+  program that defines a method of the same name, unless the receiver is
+  written as an `Addrinfo` constructor's call.
 - `#sendmsg` and `#recvmsg` (and their non-blocking forms) raise
   `Errno::ENOSYS` on native Windows and WASI. `Socket::AncillaryData`'s
   `ip_pktinfo` is Linux's, as `struct in_pktinfo` is; elsewhere it raises
@@ -842,8 +845,9 @@ before each `read(2)`.
   messages only in a program that names `Socket::AncillaryData`.
 - `SOCKSSocket` does not exist (CRuby only defines it when built with the
   SOCKS library, so a program cannot rely on it either).
-- Missing class methods: `Socket.tcp` / `Socket.unix` with a block (refused at
-  compile time), `Socket.getservbyname`.
+- Missing class methods: `Socket.getservbyport`, and the server loops
+  (`Socket.tcp_server_loop`, `.udp_server_loop`, `.unix_server_loop` and
+  `.accept_loop`).
 - `TCPSocket.gethostbyname`, `Socket.gethostbyname` and `Socket.gethostbyaddr`
   do not print the deprecation warning CRuby writes to stderr at each call.
 - `TCPServer.new` takes no backlog argument (the listen backlog is fixed).

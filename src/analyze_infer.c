@@ -8669,7 +8669,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       static const AnCoreCMethodRule AN_SOCKET_CMETHODS[] = {
         { CORE_SOCKET, "gethostname",        0, 0,          0,            TY_STRING     },
         { CORE_SOCKET, "unix",               1, 1,          0,            TY_IO         },
-        { CORE_SOCKET, "tcp",                2, 2,          0,            TY_IO         },
+        { CORE_SOCKET, "tcp",                2, 5,          0,            TY_IO         },
         { CORE_SOCKET, "pair",               2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "socketpair",         2, APR_AC_ANY, 0,            TY_POLY_ARRAY },
         { CORE_SOCKET, "getaddrinfo",        2, APR_AC_ANY, 0,            TY_POLY_ARRAY },

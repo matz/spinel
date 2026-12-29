@@ -4231,7 +4231,7 @@ void emit_sock_family_arg(Compiler *c, int arg, int is_family, Buf *b);
 void emit_sock_port_arg(Compiler *c, int arg, Buf *b);
 void emit_sock_host_port(Compiler *c, int host, int port, int *th, int *tp, Buf *b);
 /* TCPSocket.new with a local address or connect_timeout:; 0 with neither */
-int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b);
+int emit_tcp_connect_from(Compiler *c, int socket, int argc, const int *argv, Buf *b);
 int emit_unresolved_coerced(Compiler *c, int node, TyKind target, Buf *b);
 int emit_unresolved_into(Compiler *c, int node, Repr dest, Buf *b);
 int emit_unresolved_coerced_text(Compiler *c, int node, TyKind target, const char *txt, Buf *b);

@@ -109,7 +109,7 @@ static const char *const sp_gen_boot_builtins_socket_ifaddr[] = {
   "c:Socket::Ifaddr", "m:getifaddrs"
 };
 static const char *const sp_gen_boot_builtins_socket_open[] = {
-  "l:__sp_socket_open"
+  "l:__sp_addrinfo_open", "l:__sp_socket_open"
 };
 static const char *const sp_gen_boot_builtins_system_spawn[] = {
   "l:__sp_system_spawn"
@@ -168,7 +168,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
   { "builtins/socket_ancillary_data", sp_gen_boot_builtins_socket_ancillary_data, 2 },
   { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },
-  { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 1 },
+  { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 2 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },
   { "builtins/weak_key_map", sp_gen_boot_builtins_weak_key_map, 1 },

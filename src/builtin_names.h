@@ -1039,6 +1039,7 @@ enum {
   LR_POPEN_BLOCK,      /* desugar_io_popen_block */
   LR_PIPE_BLOCK,       /* desugar_dir_surface */
   LR_SOCKET_OPEN_BLOCK,   /* desugar_socket_open */
+  LR_ADDRINFO_OPEN,    /* desugar_socket_open */
   LR_FOREACH_FIRST,    /* desugar_dir_surface's File.foreach(..).first(n) */
   LR_ENUM_WALK,        /* desugar_enum_walk_calls */
   LR_QUANT_CALLABLE,   /* desugar_quant_callable_pattern: any?(pattern) with a Proc or a Method for the pattern */
@@ -1085,9 +1086,12 @@ typedef struct {
 } LowerRow;
 const LowerRow *lower_row_at(int i);              /* the i-th row, NULL past the last */
 int sp_feature_required(const char *name);        /* spinel_parse.c */
-/* Does row `r` apply to the program? #recvmsg or #sendmsg is a socket's only where the
-   program requires that library: any class may have a method of the name. */
-static inline int lower_row_loaded(const LowerRow *r) { return r->family != LR_RECVMSG || sp_feature_required("socket"); }
+/* Does row `r` apply to the program? #recvmsg or #sendmsg is a socket's, and #connect
+   or #listen with a block an Addrinfo's, only where the program requires that library:
+   any class may have a method of the name. */
+static inline int lower_row_loaded(const LowerRow *r) {
+  return (r->family != LR_RECVMSG && r->family != LR_ADDRINFO_OPEN) || sp_feature_required("socket");
+}
 /* SPINEL_LOWER_ROWS_CHECK: the rows a call's parse matched travel on its node
    as a mask of row indices (`lr_rows`), so only this many rows are checked */
 #define LOWER_ROWS_MASK_BITS 63

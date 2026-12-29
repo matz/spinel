@@ -1786,6 +1786,38 @@ static int emit_respond_to_static_ans(Compiler *c, int id, int recv, TyKind rt, 
   return 1;
 }
 
+/* An Enumerator slot may hold one of Enumerator's own subclasses (Chain, Product, ArithmeticSequence), which the
+   value's flags tell apart, as #class reads them. Where one of them answers qm (a public method of its own, such
+   as ArithmeticSequence#begin) and Enumerator does not, or the other way, the answer is read from the flags. A
+   program that gives any method the name, or its own respond_to? or respond_to_missing?, keeps the other paths. */
+static int emit_respond_to_enum_subclass(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc,
+                                         const CplanRespondTo *rto, int boxed, Buf *b) {
+  static const char *const subs[] = { "Enumerator::ArithmeticSequence", "Enumerator::Chain", "Enumerator::Product" };
+  if (recv < 0 || rt != TY_ENUMERATOR || argc != 1 || rto->ans < 0 || rto->nil_obj || rto->by_cls >= 0 || rto->exc)
+    return 0;
+  if (an_prog_touches_method(c, qm) || an_prog_touches_method(c, "respond_to?") ||
+      an_prog_touches_method(c, "respond_to_missing?"))
+    return 0;
+  int base = core_method_vis("Enumerator", qm, 1, NULL), nil = core_method_vis("NilClass", qm, 1, NULL);
+  if (base < 0 || nil < 0 || (base == 1) != (rto->ans != 0)) return 0;
+  int ans[3], differs = 0;
+  /* (each inherits Enumerator's public methods, and adds public ones of its own) */
+  for (int i = 0; i < 3; i++) {
+    ans[i] = base == 1 || builtin_owns_public_instance_method(subs[i], qm);
+    differs |= ans[i] != (base == 1);
+  }
+  if (!differs) return 0;
+  int t = ++g_tmp;
+  if (boxed) buf_puts(b, "sp_box_bool(");
+  buf_printf(b, "({ sp_Enumerator *_t%d = ", t);
+  emit_expr(c, recv, b);
+  /* (a slot that may hold nil holds it as NULL) */
+  buf_printf(b, "; !_t%d ? %d : _t%d->is_aseq ? %d : _t%d->is_chain ? %d : _t%d->is_product ? %d : %d; })", t, nil == 1, t,
+             ans[0], t, ans[1], t, ans[2], base == 1);
+  if (boxed) buf_puts(b, ")");
+  return 1;
+}
+
 static int emit_respond_to_poly_builtin(Compiler *c, int id, int recv, TyKind rt, const char *qm,
                                         int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -2119,6 +2151,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   if (emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
 
   CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
+  if (emit_respond_to_enum_subclass(c, id, recv, rt, qm, argc, &rto, boxed, b)) return 1;
   if (emit_respond_to_static_ans(c, id, recv, rt, qm, argc, argv, &rto, boxed, b)) return 1;
   if (emit_respond_to_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
   if (emit_respond_to_flag_split(c, id, recv, rt, qm, argc, argv, b)) return 1;

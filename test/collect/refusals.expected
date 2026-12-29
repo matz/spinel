@@ -3944,6 +3944,36 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/include_module_from_expression.rb [promote] rc=1
 spinel: test/reject/include_module_from_expression.rb:9: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/include_module_new_scope.rb [default] rc=1
+spinel: test/reject/include_module_new_scope.rb:29: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:30: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:33: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:35: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:11: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:16: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:18: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:23: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 8 refusals, nothing written
+== test/reject/include_module_new_scope.rb [promote] rc=1
+spinel: test/reject/include_module_new_scope.rb:29: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:30: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:33: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:35: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:11: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:16: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:18: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_scope.rb:23: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 8 refusals, nothing written
+== test/reject/include_module_new_self.rb [default] rc=1
+spinel: test/reject/include_module_new_self.rb:18: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_self.rb:21: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_self.rb:13: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 3 refusals, nothing written
+== test/reject/include_module_new_self.rb [promote] rc=1
+spinel: test/reject/include_module_new_self.rb:18: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_self.rb:21: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: test/reject/include_module_new_self.rb:13: Class.new or Module.new with a block that captures outer locals is not supported; see docs/limitations.md
+spinel: 3 refusals, nothing written
 == test/reject/included_hook_return_in_define_method_args.rb [default] rc=1
 spinel: test/reject/included_hook_return_in_define_method_args.rb:9: Module#define_method in a method body with a Proc or a Method for its body is not supported (see docs/limitations.md)
 == test/reject/included_hook_return_in_define_method_args.rb [promote] rc=1

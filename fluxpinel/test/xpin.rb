@@ -637,6 +637,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "2", "--irb", dir: away)
   checks << ["compile: --irb is an option as the first argument only", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
+  query = "class Items < Enumerator; def extra = 1; end; Items.new {}.respond_to?(:extra)"
+  out, err, st = run(binary, "Ruby", query, dir: away)
+  checks << ["compile: respond_to? sees an Enumerator subclass method", st.success? && out == "hello, Ruby\ntrue\n" && err.empty?, out + err]
   input = "Greet.hello(\"irb\")\nFormula.value(\"6 * 7\")\n$0\nTOP.equal?(TOPLEVEL_BINDING)\n" \
           "($LOAD_PATH + $LOADED_FEATURES).reject { |f| f.start_with?(\"/@fluxpinel/\") }\n"
   out, err, st = run(binary, "--irb", *IRB_OPTIONS.drop(1), dir: away, input: input)

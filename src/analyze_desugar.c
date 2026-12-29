@@ -67630,7 +67630,6 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
     hit[nhit++] = id;
   }
-  if (parent) nt_parents_unpin(nt);
   free(hooks);
   /* (an extend under a condition that a call above read as one never made, mm_extend_cond_only: it raises where it
      runs) */
@@ -67673,6 +67672,8 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     changed = 1;
   }
   free(wparent);
+  /* (the map stays pinned through the rewrites, which read it: a nested parent walk must not free it) */
+  if (parent) nt_parents_unpin(nt);
   /* (a call that read a marked extend as not run: `$__spinel_mmc<m>.equal?(true) ? raise(NotImplementedError, ...) :
      K.blorp`, on the tree as the rewrites above left it) */
   int *gparent = NULL;

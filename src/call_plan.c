@@ -38686,6 +38686,9 @@ static int mm_hook_taken_out(Compiler *c, int hook) {
 static int mm_late_cell(Compiler *c, int id, int k, char cell[32]) {
   MmOwner o = id >= 0 ? cplan_mm_owner_run(c, id, k, 0) : cplan_mm_owner(c, -1, k, 0);
   if (o.hook < 0 || o.run == MM_RAN || c->scopes[o.hook].entry != ENTRY_NONE) return 0;
+  /* (one ahead of a superclass's: the call of the hook finds that one until this one is there) */
+  int up = c->scopes[o.hook].class_id >= 0 ? comp_super_parent(c, c->scopes[o.hook].class_id, 0) : -1;
+  if (up >= 0 && cplan_mm_owner(c, -1, up, 0).hook >= 0) return 0;
   /* (one its class body makes before any object of the class is there at each call) */
   ElabVersion v[2];
   if (id < 0 && mm_hook_versions(c, o.hook, v, 2) == 1 && v[0].v->early) return 0;

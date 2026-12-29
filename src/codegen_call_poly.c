@@ -2543,6 +2543,13 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
    forward, empty for a method that takes no keywords) and the `&` are left
    out of that reading. Any other length is CRuby's ArgumentError. */
 static void bi_generic_owner_test(const char *cls, const char *name, int tv, Buf *b);   /* below */
+/* ...or, each after a `||`, an instance of a program class whose `name` is Enumerable's, walked by the class's each */
+static void bi_enum_class_tests(Compiler *c, const char *name, int tv, Buf *b) {
+  if (core_method_vis("Enumerable", name, 0, NULL) <= 0) return;
+  for (int k = 0; k < c->nclasses; k++)
+    if (comp_enum_reaches(c, k) > 0 && !cplan_undefined(c, k, 0, name) && cplan_enum_helper_hook(c, k, "__enum_to_a").mi >= 0)
+      buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", tv, tv, k);
+}
 /* the Enumerable predicates, whose one argument is a pattern: on the universal names' route */
 static int spread_pattern_pred(const char *name) {
   return sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
@@ -2741,6 +2748,7 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     if (no > 0) {
       buf_puts(b, " if (!(");
       for (int k = 0; k < no; k++) { if (k) buf_puts(b, " || "); bi_generic_owner_test(own[k], name, tv, b); }
+      bi_enum_class_tests(c, name, tv, b);
       buf_printf(b, ")) { sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break; }", name, tv);
     }
   }
@@ -4271,6 +4279,7 @@ static int bi_generic_fn(Compiler *c, const char *name, BuiltinEntry entry) {
       bi_generic_owner_test(own[k], name, tv, &db);
     }
     if (no <= 0) buf_puts(&db, "0");
+    bi_enum_class_tests(c, name, tv, &db);
     buf_puts(&db, ")");
     /* nor an instance of an Array, Hash or String subclass, boxed as its
        builtin: CRuby's builtin calls the subclass's own methods (an `each`

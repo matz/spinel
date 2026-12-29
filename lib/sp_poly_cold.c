@@ -24580,8 +24580,6 @@ sp_int sp_poly_order_cmp(sp_RbVal a, sp_RbVal b, sp_bool *ok) {
   SP_GC_ROOT_RBVAL(b);
   sp_poly_bsub_ran = 0;
   sp_int r = sp_poly_cmp(a, b, ok);
-  /* (not when a Time or Array subclass's own <=> gave nil) */
-  if (!*ok && !sp_poly_bsub_ran) r = sp_poly_cmp_int_arrays(a, b, ok);
   if (!*ok && a.tag == SP_TAG_NIL && b.tag == SP_TAG_NIL) { *ok = TRUE; r = 0; }
   /* a Complex orders by its <=>, which sp_poly_cmp leaves to the operator */
   if (!*ok && sp_poly_complex_cmp_p(a, b)) {

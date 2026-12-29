@@ -2463,20 +2463,6 @@ const char *sp_str_splice_at(const char *s, sp_int from, sp_int n, const char *v
   return r;
 }
 
-sp_int sp_poly_cmp_int_arrays(sp_RbVal a, sp_RbVal b, sp_bool *comparable) { a = sp_arr_res(a); b = sp_arr_res(b);
-  if (a.tag != SP_TAG_OBJ || b.tag != SP_TAG_OBJ ||
-      a.cls_id != SP_BUILTIN_INT_ARRAY || b.cls_id != SP_BUILTIN_INT_ARRAY) { *comparable = FALSE; return 0; }
-  sp_IntArray *x = (sp_IntArray *)a.v.p, *y = (sp_IntArray *)b.v.p;
-  if (!x || !y) { *comparable = FALSE; return 0; }
-  sp_int n = x->len < y->len ? x->len : y->len;
-  for (sp_int i = 0; i < n; i++) {
-    sp_int xe = x->data[x->start + i], ye = y->data[y->start + i];
-    if (xe != ye) { *comparable = TRUE; return xe < ye ? -1 : 1; }
-  }
-  *comparable = TRUE;
-  return (x->len > y->len) - (x->len < y->len);
-}
-
 sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src);
 const char *sp_poly_class_name(sp_RbVal v);   /* lib/sp_poly_cold.c */
 

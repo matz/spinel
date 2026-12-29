@@ -13481,7 +13481,7 @@ int an_reopen_owner(Compiler *c, int id, int cn) {
   int mi = reopen_owner_of(c, id, cn, name);
   /* (a Symbol or Range one; an Array or Hash one keeps the answer the
      inference arm above gives it) */
-  if (mi >= 0 && c->scopes[mi].is_include_copy && builtin_method_known(core_class_name(cn), name) &&
+  if (mi >= 0 && c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy && builtin_method_known(core_class_name(cn), name) &&
       (cn == CORE_SYMBOL || cn == CORE_RANGE)) return -1;
   return mi;
 }

@@ -34,3 +34,8 @@ p IO === z, File::Stat === z
 
 t = Process.times
 p t.is_a?(Sm), t.is_a?(Struct), t.is_a?(Mine)
+# (and out of a slot that holds other values too, asked of a class value as well)
+[t, nil, f, 1].each do |v|
+  p [v.is_a?(Sm), v.is_a?(Struct), v.is_a?(Enumerable), v.is_a?(Mine), Sm === v, Struct === v, Process::Tms === v]
+  p [Sm, Struct, Enumerable, Process::Tms, Object, Comparable].map { |k| k === v }
+end

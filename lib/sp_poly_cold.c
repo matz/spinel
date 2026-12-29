@@ -930,6 +930,7 @@ sp_Class sp_poly_builtin_class(sp_RbVal v) {
      stays an Object, as before. */
   switch (v.cls_id) {
   case SP_BUILTIN_DIR: return ((sp_Class){-165});
+  case SP_BUILTIN_TMS: return ((sp_Class){-164});
   case SP_BUILTIN_PROCESS_STATUS: return ((sp_Class){-163});
   case SP_BUILTIN_THREAD: return ((sp_Class){-174});
   case SP_BUILTIN_CONDVAR: return ((sp_Class){-178});
@@ -1332,6 +1333,8 @@ sp_Class sp_builtin_superclass(sp_Class c) {
   case -121: return ((sp_Class){-120});
   /* Dir -> Object */
   case -165: return ((sp_Class){-116});
+  /* Process::Tms -> Struct */
+  case -164: return ((sp_Class){-145});
   /* the socket chain, as CRuby's:
      TCPServer -> TCPSocket -> IPSocket -> BasicSocket -> IO,
      UDPSocket -> IPSocket, UNIXServer -> UNIXSocket -> BasicSocket,

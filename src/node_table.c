@@ -3604,6 +3604,26 @@ void nt_replace_arr_in_place(NodeTable *nt, int parent, int old_child, int new_c
   }
 }
 
+int sp_is_fiber_storage_recv(const NodeTable *nt, int recv) {
+  if (recv < 0) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  if (rk == NK_NONE) return 0;
+  if (rk == NK_ConstantReadNode ||
+      (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)) {
+    const char *rn = nt_str(nt, recv, "name");
+    return rn && sp_streq(rn, "Fiber");
+  }
+  if (rk == NK_CallNode) {
+    const char *rn = nt_str(nt, recv, "name");
+    int rr = nt_ref(nt, recv, "receiver");
+    if (!rn || !sp_streq(rn, "current") || rr < 0) return 0;
+    NodeKind rrk = nt_kind(nt, rr);
+    const char *rrn = nt_str(nt, rr, "name");
+    return rrk == NK_ConstantReadNode && rrn && sp_streq(rrn, "Fiber");
+  }
+  return 0;
+}
+
 int nt_call_args_plain(const NodeTable *nt, int id) {
   int args = nt_ref(nt, id, "arguments");
   if (args < 0) return 1;

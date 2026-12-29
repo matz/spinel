@@ -8047,34 +8047,7 @@ static int same_sefree_lvalue(Compiler *c, int a, int b) {
   return na && nb && sp_streq(na, nb);
 }
 
-/* Does this subtree read the regexp match globals ($~, $1..$9, $&, $`, $')?
-   A scan block that does needs the match registers refreshed per iteration,
-   which the pre-computed rows alone do not do (#3601). */
-int subtree_reads_match_globals(Compiler *c, int root) {
-  if (root < 0) return 0;
-  const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, root);
-  NodeKind k = nt_kind(nt, root);
-  if (ty) {
-    if (k == NK_BackReferenceReadNode || k == NK_NumberedReferenceReadNode)
-      return 1;
-    if (k == NK_GlobalVariableReadNode) {
-      const char *gn = nt_str(nt, root, "name");
-      if (gn && (sp_streq(gn, "$~") || sp_streq(gn, "$&") || sp_streq(gn, "$`") ||
-                 sp_streq(gn, "$'") || sp_streq(gn, "$+")))
-        return 1;
-    }
-    /* `Regexp.last_match` (and `Regexp.last_match(n)`) reads $~ too */
-    if (k == NK_CallNode && nt_str(nt, root, "name") && sp_streq(nt_str(nt, root, "name"), "last_match")) {
-      int rv = nt_ref(nt, root, "receiver");
-      const char *rn = rv >= 0 && (nt_kind(nt, rv) == NK_ConstantReadNode || nt_kind(nt, rv) == NK_ConstantPathNode)
-                       ? nt_str(nt, rv, "name") : NULL;
-      if (rn && sp_streq(rn, "Regexp")) return 1;
-    }
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_reads_match_globals(c, _ch)) return 1; }
-  return 0;
-}
+/* subtree_reads_match_globals is defined in compiler.c. */
 
 /* A byte-offset search takes a String needle. A poly one is a String at run
    time, or the conversion protocol's TypeError -- either way emit_str_expr

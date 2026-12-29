@@ -18095,7 +18095,6 @@ static int dsend_kernel_short_guard(Compiler *c, int id, int recv, const char *n
   nt_node_set_ref(nt, or, "right", guard);
   return or;
 }
-int object_private_method_name(const char *qm);
 int elab_class_includes_kernel(Compiler *c, int cls);
 /* Does every method a call of `name` may reach take no keywords? No
    builtin of the name takes any (nor counts one it takes as a positional,
@@ -65797,7 +65796,6 @@ int desugar_user_send_others(Compiler *c) {
  *   r.m(a)  ->  r.instance_of?(K) ? r.method_missing(:m, a) : r.m(a)  some do
  * A receiver that is read again in each place (self, a local, an ivar). */
 
-int object_instance_method_name(const char *n);
 /* Does every object answer nm without method_missing by a method CRuby gives it: Object's or Kernel's? */
 static int mm_object_builtin_answers(const char *nm) {
   for (int i = 0; object_methods[i]; i++) if (sp_streq(nm, object_methods[i])) return 1;
@@ -70706,44 +70704,8 @@ int desugar_dynamic_const_get(Compiler *c) {
  * receiver would not reach. In a method added to Array, self as the receiver
  * of an Array method (explicit or not) is marked for codegen, which holds
  * self boxed. */
-static const char *const CORE_METHOD_NAMES[] = {
-#include "core_method_names.inc"
-  NULL };
-static const char *const OBJECT_METHOD_NAMES[] = {
-#include "object_method_names.inc"
-  NULL };
-static const char *const RB_OBJECT_PUBLIC[] = {
-#include "object_public_method_names.inc"
-  NULL };
-
-int core_method_name(const char *n) {
-  /* the table is sorted */
-  int lo = 0, hi = (int)(sizeof CORE_METHOD_NAMES / sizeof CORE_METHOD_NAMES[0]) - 2;
-  while (lo <= hi) {
-    int mid = (lo + hi) / 2;
-    int r = strcmp(n, CORE_METHOD_NAMES[mid]);
-    if (r == 0) return 1;
-    if (r < 0) hi = mid - 1; else lo = mid + 1;
-  }
-  return 0;
-}
-
-static int name_in_list(const char *const *list, const char *n) {
-  return str_in(n, list);
-}
-
-/* Is `n` one of Object's public instance methods, the face every object
-   answers about itself (the generated RB_OBJECT_PUBLIC)? */
-int object_public_method_name(const char *n) {
-  return name_in_list(RB_OBJECT_PUBLIC, n);
-}
-
-/* Is `n` one of Object's instance methods, public or private (Kernel's puts,
-   raise, format ...)? The names an object of a plain class answers (the
-   generated OBJECT_METHOD_NAMES). */
-int object_instance_method_name(const char *n) {
-  return name_in_list(OBJECT_METHOD_NAMES, n);
-}
+/* core_method_name, object_public_method_name, and object_instance_method_name
+   are defined in builtin_names.c. */
 
 static int rbself_builtin(const char *cn) {
   static const char *const B[] = { "String", "Integer", "Float", "Symbol", "TrueClass",
@@ -70779,7 +70741,7 @@ static int rbself_kind(const char *cn) {
 }
 
 static int rbself_array_method(const char *nm) {
-  return core_method_name(nm) && !name_in_list(OBJECT_METHOD_NAMES, nm);
+  return core_method_name(nm) && !object_instance_method_name(nm);
 }
 
 /* In a module mixed into one builtin class (rbself_module_host), the
@@ -70810,8 +70772,8 @@ static void rbself_walk(NodeTable *nt, int node, char **defs, int nd, int *chang
     for (int i = 0; nm && i < nd; i++) if (sp_streq(defs[i], nm)) user = 1;
     int host = 0;
     for (int i = 0; nm && !user && i < g_rbself_host_nd; i++) if (sp_streq(g_rbself_host_defs[i], nm)) host = 1;
-    if (nm && !user && (host || (core_method_name(nm) && !name_in_list(OBJECT_METHOD_NAMES, nm)) ||
-                        name_in_list(RB_OBJECT_PUBLIC, nm) ||
+    if (nm && !user && (host || rbself_array_method(nm) ||
+                        object_public_method_name(nm) ||
                         (is_array == 2 && builtin_instance_method_known("Random", nm))) &&
         !sp_streq(nm, "lambda") && !sp_streq(nm, "proc") && !sp_streq(nm, "loop") &&
         !sp_streq(nm, "catch") && !sp_streq(nm, "throw") && !sp_streq(nm, "attr_reader") &&

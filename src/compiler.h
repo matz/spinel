@@ -2944,6 +2944,12 @@ int    comp_included_method_index(Compiler *c, const char *name, int call_id);
    takes its self boxed, repr_self_boxed); -1 where none does */
 int    comp_object_include_method(Compiler *c, const char *name);
 int    class_is_blank_slate(Compiler *c, int ci);   /* explicit `< BasicObject` descent */
+int    program_has_basic_object(Compiler *c);
+int    program_has_blank_slate(Compiler *c);
+int    gvar_is_oint(Compiler *c, const LocalVar *g);   /* analyze_scope.c */
+int    civ_is_oint(Compiler *c, int cid, int iv);
+int    cvar_is_oint(Compiler *c, int cid, int idx);
+int    subtree_reads_match_globals(Compiler *c, int root);
 int    comp_toplevel_mod_defines(Compiler *c, int id, const char *name, int extend);
 
 /* Locals within a scope. */

@@ -950,11 +950,9 @@ static int root_method_vis(Compiler *c, int id, const char *qm) {
     /* (-1: an undef on Object hides the lower roots' method) */
     if (k >= 0 && roots[i] == CORE_OBJECT && cplan_undefined(c, k, 0, qm)) return -1;
     /* (a universal name `class Object` makes private or protected with no def of its own) */
-    if (k >= 0) {
-      int rat = -1, rv;
-      for (int u = 0; respond_universal[u]; u++)
-        if (sp_streq(qm, respond_universal[u]) && call_target(c, -1, k, qm, CT_OWN, NULL) < 0 &&
-            (rv = cplan_method_vis(c, -1, k, qm, 0, &rat)) != SP_VIS_PUBLIC && rat >= 0) return rv;
+    if (k >= 0 && object_public_method_name(qm) && call_target(c, -1, k, qm, CT_OWN, NULL) < 0) {
+      int rat = -1, rv = cplan_method_vis(c, -1, k, qm, 0, &rat);
+      if (rv != SP_VIS_PUBLIC && rat >= 0) return rv;
     }
     if (k >= 0 && (call_target(c, -1, k, qm, CT_OWN, NULL) >= 0 || call_attr_target(c, -1, k, qm, CT_ATTR, NULL) ||
                    (is_wr && call_attr_target(c, -1, k, wbase, CT_ATTR | CT_WRITER, NULL))))
@@ -1929,8 +1927,7 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
     }
   }
   buf_puts(b, "(");
-  int first = 1, root_seen = 0, own[256], nown = 0, own_full = 0, hide[64], nhide = 0, uni_hid = 0, root_hid = 0;
-  for (int u = 0; !uni_hid && respond_universal[u]; u++) uni_hid = sp_streq(qm, respond_universal[u]);
+  int first = 1, root_seen = 0, own[256], nown = 0, own_full = 0, hide[64], nhide = 0, uni_hid = object_public_method_name(qm), root_hid = 0;
   int xn;
   CplanExcArm *xr = cplan_exc_arms(c, -1, qm, EXC_CALL, -1, &xn);
   for (int k = 0; k < c->nclasses; k++) {

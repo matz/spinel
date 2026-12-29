@@ -13459,6 +13459,129 @@ static const char *bam_object_mixin(Compiler *c, int id, int k, const char *sym)
   return hidden ? NULL : en ? "Enumerable" : "Comparable";
 }
 
+static const char *bam_root_owner(Compiler *c, int call, const char *cls, const char *sym);
+/* The values bam_shows_nil has yet to look at, and the variables it has looked into, each once: a local by its slot,
+   an ivar by its class (-1 at the top level) and name, a global by its name (cls -2). */
+typedef struct {
+  int *node, n, cap;
+  struct BamNilVar { const LocalVar *lv; int cls; const char *ivar; } *var;
+  int nvar, varcap;
+} BamNilWalk;
+static void bam_nil_push(BamNilWalk *w, int v) {
+  if (v < 0) return;
+  if (w->n == w->cap) w->node = sp_xrealloc(w->node, sizeof *w->node * (size_t)(w->cap = w->cap ? 2 * w->cap : 16));
+  w->node[w->n++] = v;
+}
+static int bam_nil_first_visit(BamNilWalk *w, const LocalVar *lv, int cls, const char *ivar) {
+  for (int i = 0; i < w->nvar; i++)
+    if (w->var[i].lv == lv && (lv || (w->var[i].cls == cls && sp_streq(w->var[i].ivar, ivar)))) return 0;
+  if (w->nvar == w->varcap) w->var = sp_xrealloc(w->var, sizeof *w->var * (size_t)(w->varcap = w->varcap ? 2 * w->varcap : 8));
+  w->var[w->nvar++] = (struct BamNilVar){ lv, cls, ivar };
+  return 1;
+}
+/* What the calls hand parameter pi of the method s, and its default. */
+static void bam_nil_push_param(Compiler *c, BamNilWalk *w, Scope *s, int pi) {
+  const NodeTable *nt = c->nt;
+  if (s->pdefault) bam_nil_push(w, s->pdefault[pi]);
+  if (!s->name || pi == s->rest_idx || pi == s->kwrest_idx) return;
+  for (int id = an_calls_named_first(c, sp_streq(s->name, "initialize") ? "new" : s->name); id >= 0; id = an_calls_named_next(id)) {
+    int an = 0, en = 0; const int *av = nt_call_args(nt, id, &an);
+    int a = call_param_arg(c, s, av, an, pi), kwh = an > 0 && nt_kind(nt, av[an - 1]) == NK_KeywordHashNode ? av[an - 1] : -1;
+    if (a >= 0 || kwh < 0) { bam_nil_push(w, a); continue; }
+    bam_nil_push(w, ie_kwhash_value(c, kwh, s->pnames[pi]));
+    /* (`**{l: nil}`) */
+    const int *els = nt_arr(nt, kwh, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      int h = nt_kind(nt, els[i]) == NK_AssocSplatNode ? nt_ref(nt, els[i], "value") : -1;
+      if (h >= 0 && nt_kind(nt, h) == NK_HashNode) bam_nil_push(w, ie_kwhash_value(c, h, s->pnames[pi]));
+    }
+  }
+}
+/* Does the program show a nil in the value v: one written there, in an arm of an if, or in what a variable is written
+   or a parameter is handed? A value it does not show one in answers 0, though it may hold one. */
+static int bam_shows_nil(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  BamNilWalk w = {0};
+  int found = 0;
+  bam_nil_push(&w, v);
+  while (w.n > 0 && !found) {
+    int e = w.node[--w.n];
+    switch (nt_kind(nt, e)) {
+    case NK_NilNode: found = 1; break;
+    case NK_IfNode: case NK_UnlessNode: {
+      int el = nt_ref(nt, e, nt_kind(nt, e) == NK_IfNode ? "subsequent" : "else_clause");
+      if (el < 0 && nt_kind(nt, e) == NK_IfNode) el = nt_ref(nt, e, "else_clause");
+      /* (an arm left out or with nothing in it is a nil) */
+      if (el < 0 || nt_ref(nt, e, "statements") < 0) found = 1;
+      bam_nil_push(&w, el);
+      bam_nil_push(&w, nt_ref(nt, e, "statements"));
+      break;
+    }
+    case NK_ElseNode: case NK_ParenthesesNode: {
+      int body = nt_ref(nt, e, nt_kind(nt, e) == NK_ElseNode ? "statements" : "body");
+      if (body < 0) found = 1;
+      bam_nil_push(&w, body);
+      break;
+    }
+    case NK_StatementsNode: {
+      int n = 0; const int *b = nt_arr(nt, e, "body", &n);
+      if (n > 0) bam_nil_push(&w, b[n - 1]);
+      else found = 1;
+      break;
+    }
+    case NK_LocalVariableReadNode: {
+      const char *nm = nt_str(nt, e, "name");
+      Scope *s = comp_scope_of(c, e);
+      const LocalVar *lv = s && nm ? scope_local(s, nm) : NULL;
+      if (!lv || !bam_nil_first_visit(&w, lv, -1, NULL)) break;
+      /* (a define_method block's read of the enclosing method's local: that method's parameter) */
+      Scope *ps = lv->is_param && lv->owner >= 0 && lv->owner < c->nscopes ? &c->scopes[lv->owner] : s;
+      for (int i = 0; i < ps->nparams; i++)
+        if (ps->pnames[i] && sp_streq(ps->pnames[i], nm)) bam_nil_push_param(c, &w, ps, i);
+      NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, x) {
+        Scope *ws = sp_streq(nt_str(nt, x, "name"), nm) ? comp_scope_of(c, x) : NULL;
+        if (ws && scope_local(ws, nm) == lv) bam_nil_push(&w, nt_ref(nt, x, "value"));
+      }
+      break;
+    }
+    case NK_InstanceVariableReadNode: {
+      const char *nm = nt_str(nt, e, "name");
+      Scope *s = comp_scope_of(c, e);
+      if (!s || !nm || !bam_nil_first_visit(&w, NULL, s->class_id, nm)) break;
+      NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, x) {
+        Scope *ws = sp_streq(nt_str(nt, x, "name"), nm) ? comp_scope_of(c, x) : NULL;
+        if (ws && ws->class_id == s->class_id) bam_nil_push(&w, nt_ref(nt, x, "value"));
+      }
+      break;
+    }
+    /* (a define_method block's variable of the class body is one too, by now) */
+    case NK_GlobalVariableReadNode: {
+      const char *nm = nt_str(nt, e, "name");
+      if (nm) nm = comp_resolve_gvar(c, nm + (nm[0] == '$'));
+      if (!nm || !bam_nil_first_visit(&w, NULL, -2, nm)) break;
+      NT_FOREACH_KIND(nt, NK_GlobalVariableWriteNode, x) {
+        const char *xn = nt_str(nt, x, "name");
+        if (xn && sp_streq(comp_resolve_gvar(c, xn + (xn[0] == '$')), nm)) bam_nil_push(&w, nt_ref(nt, x, "value"));
+      }
+      break;
+    }
+    default: break;
+    }
+  }
+  free(w.node);
+  free(w.var);
+  return found;
+}
+/* Is capture id, `r.method(:sym)`, of an object of a class of the program's that has its own sym, or of nil, whose
+   builtin class has a sym as well? */
+static int bam_nil_answers_too(Compiler *c, int id, int r, TyKind rt) {
+  const char *sym = sp_streq(nt_str(c->nt, id, "name"), "method") ? method_sym_arg(c, id) : NULL;
+  int k = ty_object_class(rt);
+  if (!sym || !sym[0] || sym[0] == '_' || k < 0 || nt_kind(c->nt, r) == NK_SelfNode) return 0;
+  if (!builtin_instance_method_known("NilClass", sym) && !builtin_object_method_known(sym) && !bam_root_owner(c, id, "NilClass", sym) &&
+      cplan_builtin_reopen_def(c, id, "NilClass", sym, NULL) == -1) return 0;
+  return call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0 && bam_shows_nil(c, r);
+}
 /* Pre-compute receiver type and class-value reflection reader id for capture `id`
    before wrapper synthesis adds scopes/nodes. */
 static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out) {
@@ -13474,6 +13597,9 @@ static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out)
       an_store_call_name(method_sym_arg(c, id)) && comp_scope_of(c, r) &&
       local_proc_literal_param_of(c, comp_scope_of(c, r), nt_str(nt, r, "name")) >= 0)
     rt = TY_POLY;
+  /* (an object that may be nil, of a method nil answers too, `def of(l) = l.method(:to_a)` called with a Base and with
+     nil: nil's own method where it is nil, which only the boxed receiver's wrapper tells) */
+  if (ty_is_object(rt) && bam_nil_answers_too(c, id, r, rt)) rt = TY_POLY;
   if (bam_block_param_rewritten(c, r)) rt = TY_POLY;
   if (ty_is_array(rt) && bam_enum_yielder_read(c, r)) rt = TY_POLY;
   if (rt == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method")) {

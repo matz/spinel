@@ -23829,6 +23829,14 @@ static int lr_live_from(Compiler *c, int cls, int sg, int region) {
   int inst = b.seq + (b.region >= 0 && class_def_record(c->nt, d) >= 0 && elab_point_of(c, d).seq == b.seq && !lr_class_hook(c, "inherited", 1));
   return b.region != region ? -1 : sg ? b.seq : r->rinst[cls + 1] < inst ? inst : r->rinst[cls + 1];
 }
+/* See analyze.h. */
+int elab_version_before_objects(Compiler *c, int cls, const char *name, const LrDef *v) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || r->nregion != 1 || cls < 0 || v->may || v->body) return 0;
+  LoadPoint p = { 0, lr_live_from(c, cls, 0, 0) };
+  const LrDef *d = NULL;
+  return p.seq >= 0 && elab_method_at(c, cls, name, 0, p, &d) == ELAB_YES && d == v && elab_chain_settled(c, cls, 0, name, p);
+}
 int elab_class_live_at(Compiler *c, int cls, int sg, LoadPoint p) {
   LoadRecord *r = elab_fresh(c);
   return !r->recorded || p.region < 0 || p.seq >= lr_live_from(c, cls, sg, p.region);

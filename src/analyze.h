@@ -1373,6 +1373,11 @@ int elab_version_met(Compiler *c, int cls, int sg, const char *name, int def);
    them? Then the chain the record holds at
    the load's end (elab_chain_versions) is the one a call after p meets. */
 int elab_chain_settled(Compiler *c, int cls, int sg, const char *name, LoadPoint p);
+/* Is v, the one version of cls's chain for `name`, live there from the first
+   statement an object of cls may exist at, with the chain still from then on?
+   No call on an object meets the chain without it. 0 where the record cannot
+   tell. */
+int elab_version_before_objects(Compiler *c, int cls, const char *name, const LrDef *v);
 /* the versions of cls's method `name` (singleton when sg) in the histories
    of cls's chain as the record holds it at the load's end, nearest history
    first (prepends, own, includes, then the superclass's; where a

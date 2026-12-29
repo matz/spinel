@@ -54,6 +54,7 @@ typedef struct {
 } CandStamp;
 /* (dep: the owners the ask noted, infer_type's memo, in CplanMemo.cand.dep from dep on, ndep of them, -1 for the program) */
 typedef struct { SpSymId name; int id, cls, mi; unsigned flags; int ans, dep, ndep; } CandSlot;
+#define CAND_ANY_SITE (-1)   /* (id: whether the candidate's answer is its table's at every plain site, ans 1 or 0, cand_settled) */
 
 struct CplanMemo {
   struct { CandStamp at; CandSlot *tab; int cap, n, *dep, ndep, cdep; unsigned syncs; } cand;
@@ -7753,7 +7754,9 @@ static unsigned ver_mix(unsigned h) {
    other version tables (Compiler.ver_entries). With them, by name, the
    classes whose instance chain holds a version (ver_next_class). */
 struct VerChain {
-  struct VerChainSlot { char *name; unsigned hash; int rcls, sg, n, def, body, late, bh; unsigned char removed; } *slot;
+  struct VerChainSlot { char *name; unsigned hash; int rcls, sg, n, def, body, late, bh; unsigned char removed;
+                        signed char before;   /* elab_version_before_objects of its one version, -1 not asked yet */
+                      } *slot;
   int cap, used;
   ElabStamp stamp;
   ANameHash names;
@@ -8036,9 +8039,21 @@ static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, 
     if (ok && up && c->classes[hh].is_builtin_const && !is_object_base_name(c->classes[hh].name))
       bh = hh;
   }
-  m->slot[j] = (struct VerChainSlot){ name_dup(name), h, rcls, sg, n, def, any, elab_versions_late(c, name, vs, n), bh, removed };
+  m->slot[j] = (struct VerChainSlot){ name_dup(name), h, rcls, sg, n, def, any, elab_versions_late(c, name, vs, n), bh, removed, -1 };
   m->used++;
   return &m->slot[j];
+}
+/* Kept with the slot: the record it is read from outlives the edits of the tree that drop a candidate's answers. Asked in
+   the plan's frame for call id, as the call's own version is: outside it the record's run points are made again. */
+static int ver_chain_before_objects(Compiler *c, int id, int cls, const char *name, const LrDef *v) {
+  struct VerChainSlot *s = (struct VerChainSlot *)ver_chain_slot(c, cls, 0, name);
+  if (s->before < 0) {
+    int framed = elab_plan_enter(c, id), is = elab_version_before_objects(c, cls, name, v);
+    if (framed) elab_plan_leave(c);
+    s = (struct VerChainSlot *)ver_chain_slot(c, cls, 0, name);   /* (the ask may have grown the table) */
+    s->before = (signed char)is;
+  }
+  return s->before;
 }
 static int ver_chain_count(Compiler *c, int rcls, int sg, const char *name, int *first_def, int *body, int *late) {
   const struct VerChainSlot *s = ver_chain_slot(c, rcls, sg, name);
@@ -14793,17 +14808,64 @@ static int cand_keeps(Compiler *c, int id) {
          comp_scope_index_is_frozen() && !comp_scope_moving() && cplan_plain_ctx() &&
          (id >= c->ts_site_cap || !c->ts_site[id]);
 }
+/* Does candidate pc answer its table's method wherever the call stands? One def of the name on its class's whole
+   chain, which no call may run ahead of and no visibility, guard, layer or twin stands before: call_target answers it,
+   or none, which the dispatch takes as it too. Asked once a class for every site of the name. */
+static int cand_settled(Compiler *c, int id, const char *name, const PolyCand *pc, unsigned flags) {
+  const Scope *m = &c->scopes[pc->mi];
+  int sg = (flags & CT_CMETHOD) != 0, first_def = 0, body = 0, late = 0;
+  if ((flags & ~(unsigned)CT_CMETHOD) || pc->cls < 0 || m->mixin_guarded || m->entry || c->nvcall_twins || pos_front(c, pc->mi) ||
+      (sg && c->has_cm_builtin_alias)) return 0;
+  if (ver_chain_count(c, pc->cls, sg, name, &first_def, &body, &late) != 1 || body || late == 2 ||
+      elab_method_vis_gated(c, name) || (!sg && ct_builtin_versions_holder(c, pc->cls, name) >= 0)) return 0;
+  int up = !sg && m->class_id >= 0 ? c->classes[m->class_id].parent : -1;
+  if (up >= 0 && up != m->class_id && conditional_guard_method(c, up, name) >= 0) return 0;
+  if (!first_def) {
+    /* (an accessor's or an alias's version, mapped to its method as a call that meets it maps it: one on the chain
+       before any object of the class is, elab_version_before_objects) */
+    ElabVersion v[1];
+    int dc = -1;
+    if (sg || elab_method_vis_varies(c, name) || elab_chain_versions(c, pc->cls, sg, name, v, 1) != 1 ||
+        !ver_chain_before_objects(c, id, pc->cls, name, v[0].v) || v[0].v->kind == LR_REMOVE || v[0].v->kind == LR_UNDEF ||
+        ct_def_version(c, pc->cls, name, sg, v[0].v, &dc) != pc->mi) return 0;
+    if (elab_name_has_undef(c, name) && cplan_chain_undef(c, pc->cls, name)) return 0;
+  }
+  return ct_table(c, pc->cls, name, flags, NULL, NULL) == pc->mi;
+}
 /* The method call id runs on candidate pc of its boxed dispatch: the
    table's, or for a name with versions the one call_target binds on pc's
    class (a version, an entry), which the dispatch's arm calls. Kept
    (CplanMemo.cand): every round of the fixpoint asks each candidate of each
-   boxed call again */
+   boxed call again. A candidate whose answer no site moves (cand_settled) is
+   kept once for them all; SPINEL_SKIP_CHECK=1 asks it at each site anyway and
+   aborts where one answers otherwise. */
 int cplan_cand_target(Compiler *c, int id, const char *name, const PolyCand *pc, unsigned flags) {
   if (pc->mi < 0 || !(ct_versioned(c, pc->mi, name) || c->scopes[pc->mi].mixin_guarded)) return pc->mi;
   CandSlot k = { .name = cand_keeps(c, id) ? ver_memo_sym(c, id, name) : SP_SYM_NONE, .id = id, .cls = pc->cls, .mi = pc->mi, .flags = flags };
   struct CplanMemo *cm = k.name ? cplan_memo(c) : NULL;
   if (cm) {
     cand_sync(c, cm);
+    if (!ct_pin_find(c, id)) {
+      static int check = -1;
+      if (check < 0) { const char *e = getenv("SPINEL_SKIP_CHECK"); check = e && e[0] && e[0] != '0'; }
+      CandSlot any = k;
+      any.id = CAND_ANY_SITE;
+      const CandSlot *at = cm->cand.n ? cand_slot(cm->cand.tab, cm->cand.cap, &any) : NULL;
+      if (at && at->name) any.ans = at->ans;
+      else { any.ans = cand_settled(c, id, name, pc, flags); cand_keep(cm, any, NULL); }
+      if (any.ans) {
+        IMEMO_DEP_SCOPE(c->nscope[id]);
+        IMEMO_DEP_SCOPE(pc->mi);
+        if (check) {
+          int mi = call_target(c, id, pc->cls, name, flags, NULL);
+          if (mi >= 0 && mi != pc->mi) {
+            fprintf(stderr, "spinel: skip check: %s on class %d at node %d answers scope %d, not the table's %d\n", name, pc->cls, id, mi, pc->mi);
+            abort();
+          }
+        }
+        return pc->mi;
+      }
+    }
     const CandSlot *hit = cm->cand.n ? cand_slot(cm->cand.tab, cm->cand.cap, &k) : NULL;
     if (hit && hit->name) {
       if (imemo_dep_on) imemo_deps_join(cm->cand.dep + hit->dep, hit->ndep);

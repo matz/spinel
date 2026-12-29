@@ -32732,6 +32732,9 @@ static int lr_fq_ret;
 /* (the hook def whose supers lr_feat_super_plain reads, -1 where not known) */
 static int lr_fq_dn = -1;
 static Compiler *lr_fq_dnc;
+/* (does the hook lr_fq_dn surely get no block: the mixin calls the builder's or class's own hook with none; a hook
+   of an extended module may get one from the super above it, `super(base, &b)`) */
+static int lr_fq_noblk = 1;
 static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d);
 static const char *lr_feat_class_param_name(const NodeTable *nt, int dn);
 static int lr_fq_name_is(const NodeTable *nt, int node, const char *x) {
@@ -32772,7 +32775,8 @@ static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
   int r = nt_ref(nt, ps, "rest"), kr = nt_ref(nt, ps, "keyword_rest"), b = nt_ref(nt, ps, "block");
   if (r >= 0 && nt_kind(nt, r) == NK_RestParameterNode && lr_fq_name_is(nt, r, x)) return form == 0;
   if (kr >= 0 && nt_kind(nt, kr) == NK_KeywordRestParameterNode && lr_fq_name_is(nt, kr, x)) return form == 1;
-  if (b >= 0 && lr_fq_name_is(nt, b, x)) return form == 2;
+  /* (`*blk` of the block parameter of a hook that gets no block is `*nil`: it passes nothing) */
+  if (b >= 0 && lr_fq_name_is(nt, b, x)) return form == 2 || (form == 0 && lr_fq_noblk);
   const char *arrs[] = { "optionals", "keywords" };
   for (int a = 0; a < 2; a++) {
     int n = 0;
@@ -32787,6 +32791,28 @@ static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
       if (form == 1 && dk == NK_HashNode) { nt_arr(nt, d, "elements", &dn); return dn == 0; }
       return form == 2 && lr_fq_dnc && ((dk == NK_SymbolNode && !elab_names_method(lr_fq_dnc, "to_proc")) ||
                                         lr_feat_proc_literal(lr_fq_dnc, nt, d));
+    }
+  }
+  return 0;
+}
+/* (does local x of the hook def lr_fq_dn surely hold nil or `[]`, so `*x` passes nothing: an optional or a keyword
+   whose default is nil or `[]`, or the block parameter of a hook that gets no block) */
+static int lr_feat_local_known_empty(const NodeTable *nt, const char *x) {
+  int ps = lr_fq_dn >= 0 ? nt_ref(nt, lr_fq_dn, "parameters") : -1;
+  if (ps < 0 || !x) return 0;
+  int b = nt_ref(nt, ps, "block");
+  if (b >= 0 && lr_fq_name_is(nt, b, x)) return lr_fq_noblk;
+  const char *arrs[] = { "optionals", "keywords" };
+  for (int a = 0; a < 2; a++) {
+    int n = 0;
+    const int *v = nt_arr(nt, ps, arrs[a], &n);
+    for (int i = 0; i < n; i++) {
+      if (!lr_fq_name_is(nt, v[i], x)) continue;
+      int d = nt_ref(nt, v[i], "value"), dn = 0;
+      if (d < 0) return 0;
+      if (nt_kind(nt, d) == NK_NilNode) return 1;
+      if (nt_kind(nt, d) == NK_ArrayNode) { nt_arr(nt, d, "elements", &dn); return dn == 0; }
+      return 0;
     }
   }
   return 0;
@@ -32835,6 +32861,9 @@ static int lr_feat_super_plain(const NodeTable *nt, int s) {
          passes one argument, so `def append_features(base, *a) = super(*a)` passes none) */
       int e = nt_ref(nt, av[i], "expression");
       if (e >= 0 && nt_kind(nt, e) == NK_ArrayNode) continue;
+      /* (a splat of a local that surely holds nil or `[]` passes nothing, `super(*args, *empty)` with `empty: nil`) */
+      if (e >= 0 && nt_kind(nt, e) == NK_LocalVariableReadNode && lr_feat_local_known_empty(nt, nt_str(nt, e, "name")))
+        continue;
       if (!lr_fq_param || (e >= 0 && (sp_streq(nt_str(nt, e, "name"), lr_fq_param) ||
                                       lr_feat_opt_holds_class(nt, nt_str(nt, e, "name"))))) spl++;
     }
@@ -32988,9 +33017,12 @@ static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d) {
    return may run first) */
 /* (operand a of a return, read through parentheses and their statements: a super there surely runs; any other
    operand that holds a super, `return (c ? super : nil)`, only after one has run) */
+static int lr_feat_sbr_walk(const NodeTable *nt, int s, int *seen);
 static int lr_feat_ret_operand(const NodeTable *nt, int a, int depth, int *seen) {
   if (a < 0) return 1;
   NodeKind k = nt_kind(nt, a);
+  /* (a begin or a rescue modifier in the operand runs as a statement does: `return (super(base) rescue nil)`) */
+  if (depth < 64 && (k == NK_BeginNode || k == NK_RescueModifierNode)) return lr_feat_sbr_walk(nt, a, seen);
   if (depth < 64 && k == NK_ParenthesesNode) return lr_feat_ret_operand(nt, nt_ref(nt, a, "body"), depth + 1, seen);
   if (depth < 64 && k == NK_StatementsNode) {
     int m = 0;
@@ -33087,13 +33119,22 @@ static const char *lr_feat_class_param_name(const NodeTable *nt, int dn) {
    interpolation, a write of a variable other than a local, or a Hash key other than a plain literal, which is
    hashed, or a constant read where const_ok is 0. `x = log(:d)` and `{ self => 1 }` do; `1.0..2.0`, `$1`,
    `(true && 1)` and `(y = 1)` do not) */
+/* (the compiler whose program lr_feat_default_runs asks: its own proc, lambda or <=>) */
+static Compiler *lr_fd_c;
 static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
   if (d < 0) return 0;
   NodeKind k = nt_kind(nt, d);
+  /* (a proc or lambda literal, also inside an Array or a Hash, `[proc { 1 }]`: making it runs none of its body) */
+  if (lr_fd_c && (k == NK_CallNode || k == NK_LambdaNode) && lr_feat_proc_literal(lr_fd_c, nt, d)) return 0;
+  /* (pattern matching calls deconstruct, deconstruct_keys or ===, `(self in [])`; a loop or a case calls each or ===) */
+  if (k == NK_MatchPredicateNode || k == NK_MatchRequiredNode || k == NK_CaseMatchNode || k == NK_CaseNode ||
+      k == NK_ForNode || k == NK_WhileNode || k == NK_UntilNode) return 1;
   /* (any write: `$g ||= 1`, `(a, $b = 1, 2)`, `(base = String)` that changes a parameter, `y += 1` that calls +) */
   const char *tn = nt_type(nt, d);
   size_t tl = tn ? strlen(tn) : 0;
   if (tl > 9 && !strcmp(tn + tl - 9, "WriteNode")) return 1;
+  /* (a target writes too: `(for base in [nil]; end)`, `(a, b = 1, 2)`) */
+  if (tl > 10 && !strcmp(tn + tl - 10, "TargetNode")) return 1;
   /* (`"a" "b"` and a heredoc are parts of plain Strings) */
   if (k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode) {
     int pn = 0;
@@ -33125,6 +33166,10 @@ static int lr_feat_default_runs(const NodeTable *nt, int d, int const_ok) {
     if (lk == NK_SourceLineNode) lk = NK_IntegerNode;
     if (rk == NK_SourceLineNode) rk = NK_IntegerNode;
     one = lk != NK_NONE ? lk : rk;
+    /* (a Range of two ends other than Integers calls `<=>` on them, which the program may define, `1.0..2.0`) */
+    if (lk != NK_NONE && rk != NK_NONE && one != NK_IntegerNode && (!lr_fd_c || elab_names_method(lr_fd_c, "<=>") ||
+                                                                   an_scopes_named_first(lr_fd_c, "<=>") >= 0))
+      return 1;
     if (one != NK_NONE && one != NK_IntegerNode && one != NK_FloatNode && one != NK_RationalNode &&
         one != NK_StringNode && one != NK_SymbolNode)
       return 1;
@@ -33171,7 +33216,11 @@ static int lr_feat_params_inert(Compiler *c, const NodeTable *nt, int hb, int dn
     for (int i = a == 0 && nreq == 0 ? 1 : 0; i < n; i++) {
       if (nt_kind(nt, v[i]) == NK_RequiredKeywordParameterNode) return 0;
       int d = nt_ref(nt, v[i], "value");
-      if (d >= 0 && lr_feat_default_runs(nt, d, const_ok) && !lr_feat_proc_literal(c, nt, d)) return 0;
+      Compiler *was = lr_fd_c;
+      lr_fd_c = c;
+      int runs = d >= 0 && lr_feat_default_runs(nt, d, const_ok);
+      lr_fd_c = was;
+      if (runs) return 0;
     }
   }
   return 1;
@@ -33197,10 +33246,16 @@ static int lr_feat_ext_hook_forwards(Compiler *c, int xm, const LrDef *d) {
   lr_fq_param = lr_feat_class_param_name(nt, d->node);
   lr_fq_dn = d->node;
   lr_fq_dnc = c;
-  int ok = lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb) && !lr_feat_super_block_lit(nt, hb) &&
-           lr_feat_hook_forwards(c, nt, hb, d->node);
+  int was_nb = lr_fq_noblk;
+  lr_fq_noblk = 0;
+  /* (`return super(target)` is quiet too; not a rescue, which may take a raise of Module's hook) */
+  int ok = ((lr_feat_body_inert(nt, hb) && lr_feat_supers_plain(nt, hb)) ||
+            (!lr_feat_has_kind(nt, hb, NK_RescueModifierNode) && !lr_feat_has_kind(nt, hb, NK_RescueNode) &&
+             lr_feat_body_quiet(c, nt, hb, lr_fq_param))) &&
+           !lr_feat_super_block_lit(nt, hb) && lr_feat_hook_forwards(c, nt, hb, d->node);
   lr_fq_param = was;
   lr_fq_dn = was_dn;
+  lr_fq_noblk = was_nb;
   return ok;
 }
 /* Does every other def of v's hook that may be the one the mixin at p runs, back to the last entry that surely ran,

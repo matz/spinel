@@ -27093,8 +27093,15 @@ static int splat_keywords_missed(Compiler *c, int id, const int *argv, int argc,
       return 1;
     }
   }
-  return k >= 0 && call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 &&
-         call_target(c, id, k, name, 0, NULL) < 0 && !comp_chain_builtin_answers(c, k, name);
+  if (k < 0 || call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL) < 0 ||
+      call_target(c, id, k, name, 0, NULL) >= 0) return 0;
+  if (comp_chain_builtin_answers(c, k, name)) return 0;
+  if (recv < 0 || nt_send_blind(c->nt, id) ||
+      (nt_kind(c->nt, recv) == NK_SelfNode && nt_ignore_visibility(c->nt, id))) {
+    const char *root = comp_super_builtin_root(c, k, NULL);
+    if (!root || builtin_answers_ahead_of(root, name, NULL)) return 0;
+  }
+  return 1;
 }
 /* Resolve the builtin/constructor/dynamic-send count range, block-forwarding
    mode, splat-operand locality, and receiverless Kernel eligibility for

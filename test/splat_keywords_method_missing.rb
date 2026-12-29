@@ -6,6 +6,8 @@ class Missing
   def method_missing(name, *args, **opts, &block) = [name, args, opts, block&.call(4)]
   def respond_to_missing?(*) = true
   def bare_fetch(a) = fetch(*a, k: value(2))
+  def run_throw(a, kw) = throw(*a, **kw)
+  def run_self_sprintf(a, kw) = self.sprintf(*a, **kw)
 end
 
 BLOCK = proc { |x| x }
@@ -22,6 +24,9 @@ p m.fetch(*a2, k: value(2))
 p m.first(*value([]), k: value(2))
 p m.bare_fetch(a0)
 p m.bare_fetch(a2)
+p catch(:done) { m.run_throw(value([:done, 7]), {}) }
+p m.run_self_sprintf(value(["%d", 8]), {})
+p m.send(:sprintf, *value(["%d", 9]), **{})
 f = value(1.5)
 p f.round(*a0, half: :even)
 class SubArr < Array; end

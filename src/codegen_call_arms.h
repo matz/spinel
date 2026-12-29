@@ -133,10 +133,12 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
    Object's table (the plan asks Object, not `at_cls`, of it). at:
    the list call the names answer (its node + 1, 0 for a list no one site
    has), at_cls and at_side the receiver class and side it asks there
-   (refl_at, cplan_list_omits). */
+   (refl_at, cplan_list_omits). obj: the C expression of the object listed, whose own methods are listed once their
+   statements have run (emit_sg_name_run); NULL for none. own:
+   the list is of the object's own methods alone. */
 enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4, REFL_OBJ = 8 };
 /* slot: v by name, open-addressed (refl_find), once the list is long; hash: each name's sp_strhash */
-typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side, *hash; int *slot, nslot; } ReflNames;
+typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side, *hash; int *slot, nslot; const char *obj; int own; } ReflNames;
 /* The classes a `k.new(...)` switch gives an ArgumentError arm, grouped by
    message so each message is emitted once. */
 typedef struct { char msg[256]; int *cis; int ncis; } CtorArityArm;

@@ -26923,7 +26923,15 @@ int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, 
   for (int k = 0; k < c->nclasses; k++) {
     if (!cplan_slot_may_hold(c, k, cid)) continue;
     if (cplan_respond_to_exact_class(c, k, qm, include_all, 1, id) != 1) continue;
-    buf_printf(b, "%s_t%d == %d", any ? " || " : "", t, k);
+    /* (a method of the object's own its class does not answer: once its statement has run) */
+    char obj[24];
+    Buf run = {0};
+    snprintf(obj, sizeof obj, "_p%d", t);
+    if (c->classes[k].is_singleton_of && cplan_respond_to_exact_class(c, c->classes[k].is_singleton_of - 1, qm, include_all, 1, id) != 1 &&
+        emit_sg_name_run(c, k, qm, obj, &run))
+      buf_printf(b, "%s(_t%d == %d && %s)", any ? " || " : "", t, k, run.p);
+    else buf_printf(b, "%s_t%d == %d", any ? " || " : "", t, k);
+    free(run.p);
     any = 1;
   }
   if (!any) buf_puts(b, "0");

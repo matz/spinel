@@ -2022,9 +2022,20 @@ static void emit_respond_to_poly_classes(Compiler *c, int id, int recv, TyKind r
          until then (and in a #dup) */
       MethodLookup dl = { .def_class = -1 };
       int dk = cplan_method_target(c, -1, k, qm, CT_METHODS, &dl) >= 0 ? dl.def_class : -1;
-      if (dk >= 0 && c->classes[dk].is_singleton_of && !c->classes[dk].is_value_type)
-        buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d}))",
-                   first ? "" : " || ", tv, k, tv, dk);
+      /* (one its class answers publicly too is answered whatever has run) */
+      int up = dk >= 0 && c->classes[dk].is_singleton_of ? c->classes[dk].is_singleton_of - 1 : -1;
+      CplanPresence upr = { 0 };
+      if (up >= 0) cplan_table_presence(c, up, 0, qm, &upr);
+      int above = up >= 0 && cplan_method_target(c, -1, up, qm, CT_METHODS, NULL) >= 0 && !upr.undef && upr.vis == SP_VIS_PUBLIC;
+      if (up >= 0 && !above && !c->classes[dk].is_value_type) {
+        char obj[24];
+        Buf run = {0};
+        snprintf(obj, sizeof obj, "_t%d.v.p", tv);
+        int bits = emit_sg_name_run(c, k, qm, obj, &run);
+        buf_printf(b, "%s(_k%d == %d && sp_class_le((sp_Class){sp_obj_cls_id_of(_t%d.v.p)}, (sp_Class){%d})%s%s)",
+                   first ? "" : " || ", tv, k, tv, dk, bits ? " && " : "", bits ? run.p : "");
+        free(run.p);
+      }
       else buf_printf(b, "%s_k%d == %d", first ? "" : " || ", tv, k);
     }
     first = 0;

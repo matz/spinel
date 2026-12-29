@@ -1,0 +1,85 @@
+[]
+[]
+[]
+false
+true
+false
+[:first]
+[:first]
+[]
+[]
+[false, true, false, true]
+[false, true, false, true]
+[:first]
+[:first]
+[:first]
+false
+true
+false
+[:first]
+[:first]
+[:first]
+[]
+[false, true, false, true]
+[false, true, false, true]
+[:first, :other]
+[:first, :other]
+[:first, :other]
+true
+true
+false
+[:first, :other]
+[:first, :other]
+[:first, :other]
+[]
+[true, true, false, true]
+[false, true, false, true]
+[]
+[]
+[]
+false
+true
+false
+[:first]
+[:first]
+[:first, :other]
+[]
+[true, true, false, true]
+[false, true, false, true]
+[:first, :other, :third, :to_s]
+[:first, :other, :third, :to_s]
+[:first, :other, :third, :to_s]
+true
+true
+true
+[:first, :other, :third]
+[:first, :other, :third]
+[:first, :other, :third, :to_s]
+[]
+[true, true, true, true]
+[false, true, false, true]
+false
+true
+[:first, :other, :third, :to_s]
+[:first, :other, :third, :to_s]
+[:first, :other, :third, :to_s]
+true
+true
+true
+[:first, :other, :third]
+[:first, :other, :third]
+[:first, :other, :third, :to_s]
+[]
+[true, true, true, true]
+[false, true, false, true]
+[:k1]
+true
+false
+[:k1, :k2]
+true
+true
+[3, false, true, []]
+[1, false, true, [:first]]
+[1, true, true, [:first, :fourth]]
+[3, true, true, [:fourth]]
+[1, true, true, [:first, :fourth]]

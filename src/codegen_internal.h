@@ -1954,6 +1954,9 @@ int sg_activates_ci(Compiler *c, int node);
 void emit_sg_recv(Compiler *c, int at, int recv, Buf *b);
 void emit_sg_mark(Compiler *c, int ci, int at, int recv, Buf *b);
 int sg_def_bits(Compiler *c, int ci);
+/* The condition that a statement giving the object `obj` (a C expression), of singleton class k, a method `name` of its
+   own has run; 0, with nothing written, where the object's class id alone tells */
+int emit_sg_name_run(Compiler *c, int k, const char *name, const char *obj, Buf *b);
 int sg_body_guards(Compiler *c, const Scope *s);
 void emit_sg_not_yet(Compiler *c, const Scope *s, const char *self, Buf *b);
 void emit_sg_frozen_check(Compiler *c, int ci, int at, int recv, Buf *b);

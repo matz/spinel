@@ -4287,7 +4287,8 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
     ci = const_node_class_index(c, recv);
     if (!priv) return 1;
   } else {
-    ci = class_body_self_ci(c, recv);
+    /* (`Outer::Inner.singleton_methods`: a class or module of the program's by its path) */
+    ci = nt_kind(nt, recv) == NK_ConstantPathNode ? class_recv_static_ci(c, recv) : class_body_self_ci(c, recv);
     if (ci < 0 || !class_method_list_listable(c, ci, name)) return 0;
   }
   return !priv || (ci >= 0 && !comp_class_is_module(c, &c->classes[ci]));

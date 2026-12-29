@@ -1734,7 +1734,7 @@ int desugar_and_or_defs(Compiler *c);
 int desugar_def_call_args(Compiler *c);
 int desugar_root_instance_method(Compiler *c);
 int desugar_mixin_stand_ins(Compiler *c);
-int desugar_later_undefs(Compiler *c);   /* analyze_desugar.c */
+int desugar_later_undefs(Compiler *c, int cond);   /* analyze_desugar.c (cond: the bodies under a condition, else the others) */
 int desugar_conditional_defs(Compiler *c);
 int desugar_feature_hook_removes(Compiler *c);
 int desugar_concat_builtin_version(Compiler *c);

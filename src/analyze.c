@@ -52844,8 +52844,9 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_root_instance_method", desugar_root_instance_method(c));   /* old = instance_method(:inspect) ahead of def inspect -> Object.instance_method(:inspect) */
   AN_STEP_V("desugar_and_or_defs", desugar_and_or_defs(c));   /* c && (def m = 1) in a class body -> if c; def m = 1; end */
   AN_STEP_V("desugar_mixin_stand_ins", desugar_mixin_stand_ins(c));   /* include Enumerable + a def of its name that may not run -> def name(*a, &b) = super */
-  AN_STEP_V("desugar_later_undefs", desugar_later_undefs(c));   /* class T; undef_method :sort; end, a later body -> def sort(*) = raise; undef_method :sort */
+  AN_STEP_V("desugar_later_undefs", desugar_later_undefs(c, 0));   /* class T; undef_method :sort; end, a later body -> def sort(*) = raise; undef_method :sort */
   analyze_cond_def_groups(c);
+  AN_STEP_V("desugar_later_undefs", desugar_later_undefs(c, 1));   /* ...and under a condition, past the groups: its def there is no lone one to dispatch */
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
   AN_STEP_V("desugar_feature_hook_removes", desugar_feature_hook_removes(c));   /* a mark after a removal of a feature hook */
   AN_STEP_V("desugar_concat_builtin_version", desugar_concat_builtin_version(c));

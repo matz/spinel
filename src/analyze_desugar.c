@@ -55492,19 +55492,42 @@ static int late_undef_captured(const NodeTable *nt, const char *nm) {
   }
   return 0;
 }
-/* The class bodies that run once, on a straight line from the top of the program: in[d] for each ClassNode d */
-static void late_undef_bodies(const NodeTable *nt, int id, char *in, int depth) {
+/* Does the program ask whether an object or a class has a method nm, by name or in a list? A def under a condition has
+   no answer there (feature_limit). */
+static int late_undef_asked(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int an = 0, q = is_method_presence_query(nt_str(nt, id, "name"));
+    if (!q) continue;
+    const int *av = nt_call_args(nt, id, &an);
+    const char *v = q == 1 && an > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+    if (!v || sp_streq(v, nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_DefinedNode, id) {
+    int v = nt_paren_single(nt, nt_ref(nt, id, "value"));
+    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_str(nt, v, "name") && sp_streq(nt_str(nt, v, "name"), nm)) return 1;
+  }
+  return 0;
+}
+/* The class bodies that run at most once, on a straight line from the top of the program or under an if there (how 2): in[d],
+   how, for each ClassNode d */
+static void late_undef_bodies(const NodeTable *nt, int id, char *in, int how, int depth) {
   if (id < 0 || depth > 64) return;
   int n = 0;
   const int *st;
   switch (nt_kind(nt, id)) {
-    case NK_ProgramNode: case NK_BeginNode: late_undef_bodies(nt, nt_ref(nt, id, "statements"), in, depth + 1); break;
+    case NK_ProgramNode: case NK_BeginNode: late_undef_bodies(nt, nt_ref(nt, id, "statements"), in, how, depth + 1); break;
     case NK_StatementsNode:
       st = nt_arr(nt, id, "body", &n);
-      for (int i = 0; i < n; i++) late_undef_bodies(nt, st[i], in, depth + 1);
+      for (int i = 0; i < n; i++) late_undef_bodies(nt, st[i], in, how, depth + 1);
       break;
-    case NK_ClassNode: in[id] = 1; late_undef_bodies(nt, nt_ref(nt, id, "body"), in, depth + 1); break;
-    case NK_ModuleNode: late_undef_bodies(nt, nt_ref(nt, id, "body"), in, depth + 1); break;
+    case NK_ClassNode: in[id] = (char)how; late_undef_bodies(nt, nt_ref(nt, id, "body"), in, how, depth + 1); break;
+    case NK_ModuleNode: late_undef_bodies(nt, nt_ref(nt, id, "body"), in, how, depth + 1); break;
+    /* (under a condition: the def is made where the undef is, or neither) */
+    case NK_IfNode: case NK_UnlessNode:
+      late_undef_bodies(nt, nt_ref(nt, id, "statements"), in, 2, depth + 1);
+      late_undef_bodies(nt, nt_ref(nt, id, nt_kind(nt, id) == NK_IfNode ? "subsequent" : "else_clause"), in, 2, depth + 1);
+      break;
+    case NK_ElseNode: late_undef_bodies(nt, nt_ref(nt, id, "statements"), in, how, depth + 1); break;
     default: break;
   }
 }
@@ -55516,7 +55539,7 @@ static void late_undef_bodies(const NodeTable *nt, int id, char *in, int depth) 
      class T; def sort(*) = raise; undef_method :sort; end
    Not where a hook or a Method of the name would see it, nor of a name the compiler asks of the object itself. Of an exception class's, Exception's
    own (exc_own_method_name) and its text. */
-int desugar_later_undefs(Compiler *c) {
+int desugar_later_undefs(Compiler *c, int cond) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const own[] = { "initialize", "method_missing", "respond_to?", "respond_to_missing?", "send", "__send__",
     "public_send", "object_id", "__id__", "class", "singleton_class", "is_a?", "kind_of?", "instance_of?", "method", NULL };
@@ -55524,9 +55547,9 @@ int desugar_later_undefs(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), "method_added")) return 0;
   char *in = sp_xcalloc((size_t)n0 + 1, 1);
-  for (int i = 0; i < (nt->nfile_roots ? nt->nfile_roots : 1); i++) late_undef_bodies(nt, nt_root(nt, i), in, 0);
+  for (int i = 0; i < (nt->nfile_roots ? nt->nfile_roots : 1); i++) late_undef_bodies(nt, nt_root(nt, i), in, 1, 0);
   for (int d = 0; d < n0; d++) {
-    if (!in[d] || nt_ref(nt, d, "superclass") >= 0) continue;
+    if (in[d] != 1 + (cond != 0) || nt_ref(nt, d, "superclass") >= 0) continue;
     const char *leaf = rod_leaf(nt, nt_ref(nt, d, "constant_path"));
     int body = nt_ref(nt, d, "body"), n = 0, first = 1;
     if (!leaf || is_builtin_reopen(leaf) || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
@@ -55554,7 +55577,7 @@ int desugar_later_undefs(Compiler *c) {
         int exc = root && is_builtin_exception_name(root);
         int text = exc && is_exception_message(nm);
         if (!root || !(exc ? text || exc_own_method_name(nm, -1) : builtin_instance_method_known(root, nm)) ||
-            late_undef_captured(nt, nm)) continue;
+            late_undef_captured(nt, nm) || (cond && late_undef_asked(nt, nm))) continue;
         int def = fwd_new_node_like(nt, st[i], "DefNode"), params = fwd_new_node_like(nt, st[i], "ParametersNode");
         /* (an exception's answers through the runtime by its own shape: its count, and a text's String) */
         int gone = fwd_new_node_like(nt, st[i], text ? "StringNode" : "CallNode"), one = exc && exc_own_method_name(nm, 1);

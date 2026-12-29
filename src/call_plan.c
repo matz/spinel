@@ -14230,9 +14230,14 @@ int reader_override_plan(Compiler *c, int id, int cid, const char *name, TyKind 
   if (ty_is_nil_void_or_unknown(ret) || (ret != reader_ty && ret != TY_POLY)) return 0;
   int ro = oint_kind(ret) && repr_opt_producer(c, id);
   CplanAccessorArms a = cplan_reader_overrides(c, id, cid, name);
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
   for (int i = 0; i < a.n; i++) {
     int arm = dispatch_arm_scope(c, a.arm[i].mi);
     if (arm < 0) { free(a.arm); return 0; }
+    /* (an override that refuses the call's count only raises, whatever it answers) */
+    char msg[512];
+    if (call_static_arity_error(c, &c->scopes[arm], argc, argv, msg, sizeof msg)) continue;
     /* A yielding override calls its proc form. The switch can unbox that
        result into the reader slot, including an optional number's nil. */
     Repr from = repr_of_ret(c, &c->scopes[arm]);
@@ -29449,7 +29454,7 @@ static void cpoly_user_arms0(Compiler *c, int id, const char *name, TyKind ret, 
     /* A yielding candidate has a proc form emitted for exactly this
        dispatch (#3399); it is as callable as any other symbol here. */
     { char zexp[600];
-      if (poly_arm_refuses_none(c, mi, zexp, sizeof zexp) && !call_attr_target(c, id, k, name, CT_ATTR, NULL)) {
+      if (poly_arm_refuses_none(c, mi, zexp, sizeof zexp) && !call_attr_target(c, id, k, name, 0, NULL)) {
         cpoly_add(p, &cap, PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID);
         continue;
       } }

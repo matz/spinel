@@ -25642,8 +25642,12 @@ static int emit_implicit_self_call(Compiler *c, int id, Buf *b) {
 
 int emit_implicit_self_member(Compiler *c, int id, Buf *b) {
   /* (an attr reader takes no argument: the ones written run ahead of the read) */
-  if (nt_ref(c->nt, id, "arguments") < 0 || implicit_self_reader_cid(c, id) < 0)
-    return emit_implicit_self_call(c, id, b);
+  int rcid = nt_ref(c->nt, id, "arguments") >= 0 ? implicit_self_reader_cid(c, id) : -1;
+  if (rcid < 0) return emit_implicit_self_call(c, id, b);
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  if (argc && sp_streq(g_cg.self.self_deref, "->") &&
+      emit_reader_count_refusal(c, id, rcid, nt_str(c->nt, id, "name"), -1, ty_object(rcid), argc, argv, b)) return 1;
   Buf rb; memset(&rb, 0, sizeof rb);
   buf_puts(&rb, "({ "); emit_reader_argument_check(c, id, &rb);
   int done = emit_implicit_self_call(c, id, &rb);

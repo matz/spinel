@@ -13424,8 +13424,8 @@ int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *
 }
 
 /* A reader of cid's called with a count it does not take. The refusal is the reader's own: where a subclass's def of
-   the name may take the call, it is the default arm of the dispatch on the runtime class. */
-static int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, int recv, TyKind rt,
+   the name may take the call, it is the default arm of the dispatch on the runtime class. recv -1: a call on self. */
+int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, int recv, TyKind rt,
                                      int argc, const int *argv, Buf *b) {
   int own_h = native_handle_wanted(c, id);
   TyKind ty = own_h ? TY_STRING : repr_as_ty(c, id);
@@ -13434,8 +13434,8 @@ static int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *n
     return emit_attr_count_refusal(c, id, recv, argc, argv, 0, b);
   Buf refused = {0}, self = {0};
   if (!emit_attr_count_refusal(c, id, -1, argc, argv, 0, &refused)) return 0;
-  int wrapped = emit_obj_reader_recv_open(c, c->nt, recv, rt, &self, b);
-  emit_reader_override_dispatch(c, id, cid, name, self.p, refused.p, ty, own_h, 0, b);
+  int wrapped = recv >= 0 && emit_obj_reader_recv_open(c, c->nt, recv, rt, &self, b);
+  emit_reader_override_dispatch(c, id, cid, name, recv >= 0 ? self.p : g_cg.self.self, refused.p, ty, own_h, 0, b);
   if (wrapped) buf_puts(b, "; })");
   free(refused.p); free(self.p);
   return 1;

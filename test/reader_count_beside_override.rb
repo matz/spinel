@@ -29,3 +29,25 @@ class Renamed < Named
   def s(k: 0) = "sub#{k}".dup
 end
 [Named.new, Renamed.new].each { |x| p try { x.keyword }, try { x.statement } }
+
+# ...called bare, and an override that takes no such count only raises, whatever it answers
+class Plain
+  attr_reader :v, :f
+  def initialize = (@v = 1; @f = 1.5)
+  def none = v
+  def own_none = self.v
+  def one = v((puts "arg"; 5))
+  def key = v(k: 3)
+end
+class One < Plain
+  def v(x) = "one #{x}"
+  def f(x) = x * 2.5
+end
+class Key < Plain
+  def v(k: 0) = [:key, k]
+end
+[Plain.new, One.new, Key.new].each do |o|
+  p try { o.none }, try { o.own_none }, try { o.one }, try { o.key }
+  p try { o.v }, try { o.v(2) }, try { o.f }, try { o.f(2) }
+end
+p try { One.new.none }, try { One.new.f }, try { Key.new.key }

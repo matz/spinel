@@ -676,6 +676,22 @@ static int emit_class_case_eq_arm(Compiler *c, int id, Buf *b, const NodeTable *
   if (!cn) return 0;
   Repr at2r = repr_of(c, argv[0]);
   TyKind at2 = at2r.as_ty;
+  /* An IO's handle tells its class (IO, File, a socket, a File::Stat, or nil
+     when it is NULL) at run time, so it is asked, as is_a? asks it. Before
+     the nullable test, which knows only IO and nil. A module the program
+     mixes into a builtin asks the class machinery. */
+  if (at2 == TY_IO && at2r.kind != RK_BOXED) {
+    if (rci >= 0 && builtin_reopen_includes_module(c, rci)) {
+      g_cgp.needs_class_machinery = 1;
+      buf_puts(b, "sp_poly_is_a("); emit_boxed(c, argv[0], b); buf_puts(b, ", ");
+      emit_expr(c, recv, b); buf_puts(b, ")");
+      return 1;
+    }
+    if (rci < 0 || class_is_builtin_class_reopen(c, rci) || class_is_builtin_module_reopen(c, rci)) {
+      buf_puts(b, "sp_io_is_a("); emit_expr(c, argv[0], b); buf_printf(b, ", \"%s\")", cn);
+      return 1;
+    }
+  }
   if (emit_scalar_class_test(c, argv[0], at2, cn, rci, 0, b)) return 1;
   NodeKind ak = nt_kind(nt, argv[0]);
   int is_builtin_open = rci < 0 || class_is_builtin_class_reopen(c, rci);

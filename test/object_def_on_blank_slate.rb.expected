@@ -1,0 +1,78 @@
+:obj
+3
+0
+[1, 2]
+[1, 3]
+[1, 2]
+7
+1
+:obj
+:obj
+obj
+nil
+3
+[:idx, 4]
+[1, 2]
+[1, 3]
+[1, 2]
+7
+1
+:obj
+nil
+obj
+"undefined method 'zork'"
+"undefined method 'zork='"
+"undefined method '[]'"
+"undefined method 'kw'"
+"undefined method 'opt'"
+"undefined method 'opt'"
+"undefined method 'yielder'"
+"undefined method 'zork?'"
+"undefined method 'zork'"
+"undefined method 'zork'"
+undefined method 'zork'
+:c
+"undefined method 'zork='"
+"undefined method '[]'"
+"undefined method 'kw'"
+"undefined method 'opt'"
+"undefined method 'opt'"
+"undefined method 'yielder'"
+"undefined method 'zork?'"
+:c
+:c
+c
+:obj
+3
+[:idx, 4]
+[1, 2]
+[1, 3]
+[1, 2]
+7
+1
+:obj
+:obj
+obj
+"undefined method 'zork'"
+"undefined method 'zork='"
+"undefined method '[]'"
+"undefined method 'kw'"
+"undefined method 'opt'"
+"undefined method 'opt'"
+"undefined method 'yielder'"
+"undefined method 'zork?'"
+"undefined method 'zork'"
+"undefined method 'zork'"
+undefined method 'zork'
+"undefined method 'zork'"
+:c
+[:plus, 1]
+"undefined method 'zork'"
+:obj
+[5, 3]
+[1, 2]
+[:mm, :zork, []]
+[:mm, :opt, [5]]
+"undefined method 'zork'"
+"undefined method 'opt'"
+"undefined method 'kw'"

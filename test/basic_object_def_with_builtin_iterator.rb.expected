@@ -1,0 +1,54 @@
+0 arg 0
+[:obj, [0]]
+:kernel
+:basic
+"private method 'tork' called for an inst"
+2
+1 arg 1
+[:obj, [1]]
+:kernel
+:basic
+"private method 'tork' called for an inst"
+2
+2 arg 2
+[:obj, [2]]
+:kernel
+:basic
+"private method 'tork' called for nil"
+2
+3 arg 3
+["undefined method 'zork' for an instance of B", [3], :zork]
+"undefined method 'kork' for an instance "
+:basic
+"undefined method 'tork' for an instance "
+"undefined method 'each_zork' for an inst"
+4 arg 4
+[:b2, [4]]
+"undefined method 'kork' for an instance "
+:basic
+"undefined method 'tork' for an instance "
+"undefined method 'each_zork' for an inst"
+5 arg 5
+[:b2, [5]]
+"undefined method 'kork' for an instance "
+:basic
+"undefined method 'tork' for an instance "
+"undefined method 'each_zork' for an inst"
+6 arg 6
+[:mm, :zork, [6]]
+[:mm, :kork, []]
+:basic
+[:mm, :tork, []]
+[:mm, :each_zork, []]
+7 arg 7
+["undefined method 'zork' for an instance of BasicObject", [7], :zork]
+"undefined method 'kork' for an instance "
+:basic
+"undefined method 'tork' for an instance "
+"undefined method 'each_zork' for an inst"
+8 arg 8
+[:obj, [8]]
+:kernel
+:basic
+"private method 'tork' called for an inst"
+2

@@ -18273,7 +18273,10 @@ sp_Enumerator *sp_enum_named(sp_Enumerator *e, const char *m) {
   return n;
 }
 static int sp_enum_bang_name(const char *m) {
-  static const char *const names[] = { "map!", "collect!", "sort_by!", "select!", "filter!", "keep_if", "reject!", "delete_if" };
+  static const char *const names[] = {
+    "map!", "collect!", "sort_by!", "select!", "filter!", "keep_if", "reject!", "delete_if",
+    "transform_keys!", "transform_values!"
+  };
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (!strcmp(m, names[i])) return 1;
   return 0;
 }
@@ -18341,6 +18344,42 @@ static sp_RbVal sp_enum_with_index_bang(sp_Enumerator *e, sp_PolyArray *items, s
   }
   if (sort) {
     sp_poly_replace_any(src, sp_box_poly_array(sp_PolyArray_by_keys_ck(items, mapped)));
+    return src;
+  }
+  if (!strcmp(m, "transform_keys!")) {
+    sp_int n = items->len < mapped->len ? items->len : mapped->len;
+    sp_PolyArray *vals = sp_PolyArray_new_cap(n); SP_GC_ROOT(vals);
+    sp_PolyArray *present = sp_PolyArray_new_cap(n); SP_GC_ROOT(present);
+    for (sp_int i = 0; i < n; i++) {
+      sp_RbVal k = items->data[i];
+      sp_bool has = sp_poly_has_key(src, k);
+      sp_RbVal v = has ? sp_poly_index_poly(src, k) : sp_box_nil();
+      SP_GC_ROOT_RBVAL(v);
+      sp_PolyArray_push(present, sp_box_bool(has));
+      sp_PolyArray_push(vals, v);
+    }
+    sp_PolyPolyHash *written = sp_PolyPolyHash_new(); SP_GC_ROOT(written);
+    for (sp_int i = 0; i < n; i++) {
+      if (!sp_poly_truthy(present->data[i])) continue;
+      sp_RbVal old = items->data[i];
+      sp_RbVal key = mapped->data[i];
+      if (!sp_PolyPolyHash_has_key(written, old)) sp_hash_transform_remove(src, old);
+      sp_poly_set_poly(src, key, vals->data[i]);
+      sp_PolyPolyHash_set(written, key, sp_box_bool(1));
+    }
+    return src;
+  }
+  if (!strcmp(m, "transform_values!")) {
+    sp_int n = sp_poly_length(src);
+    if (mapped->len < n) n = mapped->len;
+    sp_PolyArray *ks = sp_PolyArray_new_cap(n); SP_GC_ROOT(ks);
+    for (sp_int i = 0; i < n; i++) {
+      sp_RbVal k, v;
+      sp_poly_hash_pair(src, i, &k, &v);
+      SP_GC_ROOT_RBVAL(k);
+      sp_PolyArray_push(ks, k);
+    }
+    for (sp_int i = 0; i < n; i++) sp_poly_set_poly(src, ks->data[i], mapped->data[i]);
     return src;
   }
   sp_int removed = 0;
@@ -27513,16 +27552,38 @@ sp_RbVal sp_poly_with_member(sp_RbVal h, const char *name, sp_bool *found) {
   return r;
 }
 
-sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk) {
+static sp_RbVal sp_poly_transform_keys_map_impl(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk, int bang) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(arg); SP_GC_ROOT(blk);
   /* (a boxed dispatch's builtin arm reaches it with any value: only a Hash answers) */
   if (!(recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id)))
-    sp_raise_poly_nomethod("transform_keys", recv);
+    sp_raise_poly_nomethod(bang ? "transform_keys!" : "transform_keys", recv);
   sp_RbVal mapping = sp_poly_class_try_convert(sp_box_class_name(SPL("Hash")), arg);
   SP_GC_ROOT_RBVAL(mapping);
   if (mapping.tag == SP_TAG_NIL)
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash",
                  arg.tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(arg)));
+  if (bang) {
+    if (sp_gc_is_frozen(recv.v.p)) sp_raise_frozen_hash_at(recv.v.p, recv.cls_id);
+    sp_PolyArray *pairs = sp_PolyArray_new(); SP_GC_ROOT(pairs);
+    for (sp_int i = 0; i < sp_poly_length(recv); i++) {
+      sp_RbVal k, v;
+      sp_poly_hash_pair(recv, i, &k, &v);
+      SP_GC_ROOT_RBVAL(k); SP_GC_ROOT_RBVAL(v);
+      sp_PolyArray_push(pairs, k);
+      sp_PolyArray_push(pairs, v);
+    }
+    sp_PolyPolyHash *written = sp_PolyPolyHash_new(); SP_GC_ROOT(written);
+    for (sp_int i = 0; i < pairs->len; i += 2) {
+      sp_RbVal old = pairs->data[i];
+      sp_RbVal key = sp_poly_has_key(mapping, old) ? sp_poly_index_poly(mapping, old)
+                   : blk ? sp_penum_call1(blk, old) : old;
+      SP_GC_ROOT_RBVAL(key);
+      if (!sp_PolyPolyHash_has_key(written, old)) sp_hash_transform_remove(recv, old);
+      sp_poly_set_poly(recv, key, pairs->data[i + 1]);
+      sp_PolyPolyHash_set(written, key, sp_box_bool(1));
+    }
+    return recv;
+  }
   sp_PolyPolyHash *out = sp_PolyPolyHash_new(); SP_GC_ROOT(out);
   for (sp_int i = 0; i < sp_poly_length(recv); i++) {
     sp_RbVal k, v;
@@ -27533,6 +27594,14 @@ sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *bl
     sp_PolyPolyHash_set(out, k, v);
   }
   return sp_box_obj(out, SP_BUILTIN_POLY_POLY_HASH);
+}
+
+sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk) {
+  return sp_poly_transform_keys_map_impl(recv, arg, blk, 0);
+}
+
+sp_RbVal sp_poly_transform_keys_bang_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk) {
+  return sp_poly_transform_keys_map_impl(recv, arg, blk, 1);
 }
 
 sp_Complex sp_real_pow_complex(sp_float base, sp_Complex e) {

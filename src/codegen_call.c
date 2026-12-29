@@ -18372,6 +18372,7 @@ static int emit_boxed_hash_face(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   if (!ty_poly_hash_face_name(name) || g_argov.n >= MAX_ARG_OVERRIDE || cls_value_owns_name(c, id, name)) return 0;
+  if (argc > 0 && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"))) return 0;
   /* (the program's == may change the Hash: the walk is over the Hash itself, no general copy) */
   int key = sp_streq(name, "key"), boxed = repr_of(c, id).kind == RK_BOXED;
   if (g_cgp.prim_eq_open && argc == 1 && (key ? boxed : sp_streq(name, "value?") || sp_streq(name, "has_value?")) && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
@@ -18422,7 +18423,10 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   const NodeTable *nt = c->nt;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != (literal ? NK_BlockNode : NK_BlockArgumentNode)) return 0;
-  if (literal && (argc || rt != TY_POLY || nt_safe_nav(nt, id))) return 0;
+  int tk_map = argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+               (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"));
+  if (literal && ((argc && !tk_map) || rt != TY_POLY || nt_safe_nav(nt, id))) return 0;
+  if (!literal && argc && !tk_map && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"))) return 0;
   int window = !literal && rt == TY_POLY && argc == 1 && is_each_window(name) &&
                !user_defines_or_reads(c, name) && !cls_value_owns_name(c, id, name);
   const char *op = window ? NULL : poly_enum_op_for(name);
@@ -18446,18 +18450,24 @@ static int emit_enum_proc_call(Compiler *c, int id, int recv, TyKind rt, const c
   }
   const char *value = rb.p ? rb.p : "sp_box_nil()";
   if (window) emit_enum_window_proc(c, name, value, argv[0], proc, &expr);
-  else if (g_spread_blk_arm && argc == 1 && sp_streq(name, "transform_keys")) {
-    buf_printf(&expr, "sp_poly_transform_keys_mapping(%s, ", value);
+  else if (tk_map) {
+    buf_printf(&expr, "sp_poly_transform_keys%s_mapping(%s, ",
+               sp_streq(name, "transform_keys!") ? "_bang" : "", value);
     emit_boxed(c, argv[0], &expr);
     buf_printf(&expr, ", _t%d)", proc);
   }
   /* (a forwarded block that is nil answers the Enumerator the call makes
      without one, `def fa(t, &b) = t.find_all(&b)` called with none) */
   else if (!literal && rt == TY_POLY && !nt_safe_nav(nt, id) && enum_proc_blockless_enum(name) &&
-           an_fwd_block_may_be_nil(c, id))
-    buf_printf(&expr, "_t%d ? sp_poly_enum_proc(%s, %s, _t%d) : ({ sp_Enumerator *_be = sp_poly_blockless_enum(%s, \"%s\", 1); "
-                      "_be->meth = SPL(\"%s\"); sp_box_nullable_obj((void *)_be, SP_BUILTIN_ENUMERATOR); })",
-               proc, value, op, proc, value, name, name);
+           an_fwd_block_may_be_nil(c, id)) {
+    if (an_blockless_bang_enum_name(name))
+      buf_printf(&expr, "_t%d ? sp_poly_enum_proc(%s, %s, _t%d) : sp_box_nullable_obj((void *)sp_enum_bang_new(%s, SPL(\"%s\")), SP_BUILTIN_ENUMERATOR)",
+                 proc, value, op, proc, value, name);
+    else
+      buf_printf(&expr, "_t%d ? sp_poly_enum_proc(%s, %s, _t%d) : ({ sp_Enumerator *_be = sp_poly_blockless_enum(%s, \"%s\", 1); "
+                        "_be->meth = SPL(\"%s\"); sp_box_nullable_obj((void *)_be, SP_BUILTIN_ENUMERATOR); })",
+                 proc, value, op, proc, value, name, name);
+  }
   else buf_printf(&expr, "sp_poly_enum_proc(%s, %s, _t%d)", value, op, proc);
   buf_puts(&expr, "; })");
   free(rb.p);

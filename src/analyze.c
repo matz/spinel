@@ -2968,7 +2968,7 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
     else if (sp_streq(nm, "Float")) has_kflt = 1;
     else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
              sp_streq(nm, "replace") ||
-             (sp_streq(nm, "transform_keys") && nt_args_has_splat(nt, nt_ref(nt, id, "arguments"))) ||
+             ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!")) && nt_ref(nt, id, "arguments") >= 0) ||
              sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;
     else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
     else if (sp_streq(nm, "Complex")) has_kcpx = 1;
@@ -8973,9 +8973,10 @@ static int desugar_transform_wait(Compiler *c) {
     else if (ty_is_hash(t)) own = comp_builtin_kind_reopen_mi(c, id, t, nm) >= 0;
     /* (a boxed receiver may be the program's object whose method of the name it waited for: a blockless
        transform_keys(mapping) dispatches, a Hash's arm taking the mapping, emit_poly_builtin_default) */
-    else if (t == TY_POLY && sp_streq(nm, "transform_keys") && nt_ref(nt, id, "block") < 0) {
+    else if (t == TY_POLY && (sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!"))) {
       int an; const int *av = nt_call_args(nt, id, &an);
-      own = an == 1 && nt_kind(nt, av[0]) != NK_SplatNode;
+      own = (an == 1 && nt_kind(nt, av[0]) != NK_SplatNode) ||
+            nt_args_has_splat(nt, nt_ref(nt, id, "arguments"));
     }
     /* (a dynamic send's arm lowers only on a receiver typed a Hash: on any
        other, the name may be another class's method) */

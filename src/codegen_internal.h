@@ -3345,10 +3345,12 @@ int view_push_core_class_is(Compiler *c, int node, int bid);
 const char *view_core_class_is(Compiler *c, int node, unsigned reads);
 unsigned view_class_is_read(int tok);
 /* A String bang's builtin transform borrows its wrapper's receiver.
-   A substitution block publishes its own match temp back to that wrapper. */
+   A substitution block publishes its own match temp back to that wrapper.
+   match_decl holds the wrapper's declaration when the loop can run
+   inside a nested statement expression. */
 typedef struct {
   char plain[64];
-  int nil_tested, own_match, matched;
+  int nil_tested, own_match, matched, match_decl;
   int handle, bytes, length;
 } StrTransform;
 int view_push_str_transform(Compiler *c, int id, StrTransform *t);

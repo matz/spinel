@@ -16843,6 +16843,10 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
     }
     transform.own_match = sub_bang_reenters(c, id, recv, argc, argv);
     emit_indent(g_pre, g_indent);
+    if (boxed_watch && transform.own_match) {
+      transform.match_decl = ++g_tmp;
+      buf_printf(g_pre, "int _t%d = 0; ", transform.match_decl);
+    }
     buf_puts(g_pre, "sp_re_sub_matched = 0;\n");
   }
   Buf nbb = {0};

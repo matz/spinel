@@ -1447,6 +1447,16 @@ int elab_closed_early(Compiler *c, int cls, const char *name);
    of cls, or of a class below it, or the class object of one, may already exist? 1 too where the record places one
    nowhere. */
 int elab_closing_words_late(Compiler *c, int k, const char *name, int cls);
+/* Does class or module cls's own history of `name` (a def, a word, an undef, a removal) hold an entry that may run at
+   or after point from, or one the record places nowhere? 1 too where the record cannot answer. */
+int elab_own_changes_after(Compiler *c, int cls, const char *name, LoadPoint from);
+/* Does class or module cls's own history of `name`, its singleton side's for sg, hold an entry (1 too where the record
+   cannot answer)? */
+int elab_own_has(Compiler *c, int cls, const char *name, int sg);
+/* The number of entries of class or module cls's own history of `name`, each placed, under no condition and not in a
+   body; *late the node of the one that runs after point from (-1 for none). -1 where the record cannot answer, an
+   entry is not so, or more than one runs after from. */
+int elab_own_entries(Compiler *c, int cls, const char *name, LoadPoint from, int *late);
 /* Is stmt a statement of the body that made class cls, with none ahead of it there that runs a call? */
 int class_body_starts_to(Compiler *c, int cls, int stmt);
 /* A direct definition in the class's original body, before the header

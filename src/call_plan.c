@@ -7491,13 +7491,24 @@ static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char 
     cell = sg ? elab_cforwarding_cell(c, at, name, &f) : elab_forwarding_cell(c, at, name, &f);
     if (cell < 0) at = c->classes[at].parent;
   }
-  if (cell < 0 || f.owner < 0 || f.owner == at || f.vis != SP_VIS_PUBLIC) return 0;
+  if (cell < 0 || f.owner < 0 || f.owner == at || (f.vis != SP_VIS_PUBLIC && f.vis != SP_VIS_PRIVATE)) return 0;
   int t = call_target(c, id, cls, name, sg ? CT_CMETHOD : 0, NULL);
-  if (t < 0 || c->scopes[t].class_id != f.owner) return 0;
+  if (t < 0) return 0;
+  /* (a module's method is reached as the class's copy of it: the same def) */
+  if (c->scopes[t].class_id != f.owner) {
+    int o = comp_class_is_module(c, &c->classes[f.owner]) ? call_target(c, -1, f.owner, name, 0, NULL) : -1;
+    if (o < 0 || c->scopes[o].def_node != c->scopes[t].def_node) return 0;
+  }
   int priv = 0, prot = 0;
   for (int j = 0; j < f.n; j++) {
     priv |= f.words[j].vis == SP_VIS_PRIVATE;
     prot |= f.words[j].vis == SP_VIS_PROTECTED;
+  }
+  /* (an inherited private method stays private until a `public` has run; a protected word over one is left to the
+     table) */
+  if (f.vis == SP_VIS_PRIVATE) {
+    if (prot) return 0;
+    priv = 1;
   }
   /* (a protected word: open to a caller whose self is kind_of the word's class, a refusal to any other) */
   if (prot) {
@@ -7525,7 +7536,12 @@ static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char 
   forwarding_cell_eq(c, ver, 1, made, sizeof made);
   forwarding_cell_eq(c, vis, SP_VIS_PRIVATE, vpriv, sizeof vpriv);
   forwarding_cell_eq(c, vis, SP_VIS_PROTECTED, vprot, sizeof vprot);
-  if (priv) snprintf(cond, cap, "(%s && %s)", made, vpriv);
+  if (f.vis == SP_VIS_PRIVATE) {
+    char vpub[96];
+    forwarding_cell_eq(c, vis, SP_VIS_PUBLIC, vpub, sizeof vpub);
+    snprintf(cond, cap, "(!(%s && %s))", made, vpub);
+  }
+  else if (priv) snprintf(cond, cap, "(%s && %s)", made, vpriv);
   if (prot) snprintf(pcond, pcap, "(%s && %s)", made, vprot);
   return 1;
 }

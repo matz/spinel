@@ -6512,13 +6512,7 @@ int range_float_begin(Compiler *c, int recv) {
   return lo >= 0 && repr_as_ty(c, lo) == TY_FLOAT;
 }
 const char *int_arith_fn(const char *op) {
-  if (sp_streq(op, "+"))  return "sp_int_add";
-  if (sp_streq(op, "-"))  return "sp_int_sub";
-  if (sp_streq(op, "*"))  return "sp_int_mul";
-  if (sp_streq(op, "/"))  return "sp_idiv";
-  if (sp_streq(op, "%"))  return "sp_imod";
-  if (sp_streq(op, "**")) return "sp_int_pow";
-  return NULL;
+  return bop_arith_c_fn(bop_arith_lookup(TY_INT, TY_INT, op));
 }
 const char *bigint_arith_fn(const char *op) {
   if (sp_streq(op, "+"))  return "sp_bigint_add";

@@ -6061,3 +6061,40 @@ const char *bop_math_const_c_expr(const char *name) {
   }
   return NULL;
 }
+
+/* See builtin_ops.h. */
+BopArithOp bop_arith_lookup(TyKind in, TyKind rhs, const char *op) {
+  static const struct { const char *op; BopArithOp i, f; } rows[] = {
+    { "+",  BARITH_INT_ADD, BARITH_FLOAT_ADD },
+    { "-",  BARITH_INT_SUB, BARITH_FLOAT_SUB },
+    { "*",  BARITH_INT_MUL, BARITH_FLOAT_MUL },
+    { "/",  BARITH_INT_DIV, BARITH_FLOAT_DIV },
+    { "%",  BARITH_INT_MOD, BARITH_FLOAT_MOD },
+    { "**", BARITH_INT_POW, BARITH_FLOAT_POW },
+  };
+  if (!op || (in != TY_INT && in != TY_FLOAT)) return BARITH_NONE;
+  for (size_t i = 0; i < sizeof rows / sizeof *rows; i++) {
+    if (!sp_streq(rows[i].op, op)) continue;
+    BopArithOp a = in == TY_INT ? rows[i].i : rows[i].f;
+    return a == BARITH_FLOAT_MOD && rhs == TY_INT ? BARITH_FLOAT_MOD_INT : a;
+  }
+  return BARITH_NONE;
+}
+
+/* See builtin_ops.h. */
+const char *bop_arith_c_fn(BopArithOp op) {
+  switch (op) {
+    case BARITH_INT_ADD:       return "sp_int_add";
+    case BARITH_INT_SUB:       return "sp_int_sub";
+    case BARITH_INT_MUL:       return "sp_int_mul";
+    case BARITH_INT_DIV:       return "sp_idiv";
+    case BARITH_INT_MOD:       return "sp_imod";
+    case BARITH_INT_POW:       return "sp_int_pow";
+    case BARITH_FLOAT_MOD:     return "sp_fmod";
+    case BARITH_FLOAT_MOD_INT: return "sp_fmod_intdiv";
+    case BARITH_FLOAT_POW:     return "sp_float_pow";
+    case BARITH_FLOAT_ADD: case BARITH_FLOAT_SUB: case BARITH_FLOAT_MUL: case BARITH_FLOAT_DIV:
+    case BARITH_NONE: return NULL;
+  }
+  return NULL;
+}

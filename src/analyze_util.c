@@ -1,4 +1,5 @@
 #include "analyze_internal.h"
+#include "../lib/sp_sym_names.h"
 #include "sp_strtab.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
@@ -1917,7 +1918,7 @@ int const_writes_next(Compiler *c, int node) {
    Comparable as String::NAME, into Enumerable as Array::NAME: the ancestors
    of a builtin without constants are builtins too, and the program's
    reopenings are all they can add. */
-struct BuiltinGiven { const NodeTable *nt; unsigned ver, raw_ver, mixins; int ncls, ncon, dynamic, built_clean; const int *cbody; ANameHash names; };
+struct BuiltinGiven { const NodeTable *nt; unsigned ver, mixins; int ncls, ncon, dynamic; const int *cbody; ANameHash names; };
 void builtin_given_free(Compiler *c) {
   if (!c->builtin_given) return;
   anh_free(&c->builtin_given->names);
@@ -2001,20 +2002,6 @@ static void builtin_given_build(Compiler *c, struct BuiltinGiven *g) {
 }
 /* stale when the tree, the class table, a mixin recorded after the classes
    were counted (c->mixin_gen) or the class-body map changed */
-static int bg_swaps_harmless(const NodeTable *nt) {
-  if (nt->str_swap_overflow) return 0;
-  for (int i = 0; i < nt->nstr_swaps; i++) {
-    const NtStrSwap *sw = &nt->str_swaps[i];
-    NodeKind k = nt_kind(nt, sw->id);
-    if (k == NK_CallNode) {
-      if ((sw->old_val && is_mixin_call(sw->old_val)) ||
-          (sw->new_val && is_mixin_call(sw->new_val))) return 0;
-    } else {
-      return 0;
-    }
-  }
-  return 1;
-}
 static int program_gives_builtin_const(Compiler *c, const char *nm) {
   struct BuiltinGiven *g = c->builtin_given;
   if (!g) {
@@ -2022,16 +2009,14 @@ static int program_gives_builtin_const(Compiler *c, const char *nm) {
     if (!g) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   }
   const NodeTable *nt = c->nt;
-  unsigned nver = nt->version - nt->str_swap_ver;
   int hit = g->nt == nt && g->ncls == c->nclasses && g->ncon == c->nconsts &&
             g->mixins == c->mixin_gen && g->cbody == c->node_cbody &&
-            (g->raw_ver == nt->version || (g->built_clean && g->ver == nver && bg_swaps_harmless(nt)));
+            g->ver == nt->version;
   if (!hit) {
     anh_free(&g->names);
     memset(&g->names, 0, sizeof g->names);
     g->dynamic = 0;
-    g->nt = nt; g->ver = nver; g->raw_ver = nt->version;
-    g->built_clean = (nt->nstr_swaps == 0 && !nt->str_swap_overflow);
+    g->nt = nt; g->ver = nt->version;
     g->ncls = c->nclasses; g->ncon = c->nconsts; g->mixins = c->mixin_gen; g->cbody = c->node_cbody;
     builtin_given_build(c, g);
   }
@@ -2524,11 +2509,8 @@ const char *an_regex_lit_src(Compiler *c, int nid) {
 static ANameHash g_cn_names;
 static int *g_cn_first, *g_cn_next, *g_cn_prev, *g_cn_last, *g_cn_bucket, g_cn_cap;
 static const NodeTable *g_cn_nt;
-static unsigned g_cn_ver, g_cn_swap_ver;
-static int g_cn_cnt = -1, g_cn_built_clean;
-typedef struct { int id, orig_k; } CnPatch;
-static CnPatch g_cn_applied[NT_STR_SWAPS_MAX];
-static int g_cn_napplied;
+static unsigned g_cn_ver;
+static int g_cn_cnt = -1;
 static int cn_bucket_get(const char *nm) {
   int k = anh_find(&g_cn_names, nm);
   if (k < 0) {
@@ -2602,34 +2584,16 @@ static void cn_insert_sorted(int id, int k) {
     if (nx >= 0) g_cn_prev[nx] = id; else g_cn_last[k] = id;
   }
 }
-static void cn_undo_swaps(void) {
-  for (int i = g_cn_napplied - 1; i >= 0; i--) {
-    int id = g_cn_applied[i].id, orig_k = g_cn_applied[i].orig_k;
-    cn_unlink(id);
-    if (orig_k >= 0) cn_insert_sorted(id, orig_k);
-  }
-  g_cn_napplied = 0;
-}
-static int cn_swaps_touch_name(const NodeTable *nt, const char *name) {
-  for (int i = 0; i < nt->nstr_swaps; i++) {
-    const NtStrSwap *s = &nt->str_swaps[i];
-    if (nt_kind(nt, s->id) != NK_CallNode || !sp_streq(s->key, "name")) continue;
-    if ((s->old_val && sp_streq(name, s->old_val)) || (s->new_val && sp_streq(name, s->new_val))) return 1;
-  }
-  return 0;
-}
 int an_calls_named_first(Compiler *c, const char *name) {
   const NodeTable *nt = c->nt;
   if (!name) return -1;
   int edited = nt->low_edited_id;
   int watched = g_cn_nt == nt && nt->low_mark == g_cn_cnt;
-  if (watched && edited == NT_LOW_UNCHANGED && g_cn_cnt == nt->count && g_cn_ver == nt->version &&
-      g_cn_napplied == 0 && nt->nstr_swaps == 0) {
+  if (watched && edited == NT_LOW_UNCHANGED && g_cn_cnt == nt->count && g_cn_ver == nt->version) {
     int k = anh_find(&g_cn_names, name);
     return k >= 0 ? g_cn_first[k] : -1;
   }
-  if (watched && g_cn_built_clean && nt->count >= g_cn_cnt &&
-      (edited == NT_LOW_UNCHANGED || (edited >= 0 && g_cn_napplied == 0 && nt->nstr_swaps == 0))) {
+  if (watched && nt->count >= g_cn_cnt && (edited == NT_LOW_UNCHANGED || edited >= 0)) {
     for (int i = 0; edited >= 0 && i < nt->nlow_ids; i++) {
       int e = nt->low_ids[i];
       const char *nm = nt_kind(nt, e) == NK_CallNode ? nt_str(nt, e, "name") : NULL;
@@ -2639,8 +2603,6 @@ int an_calls_named_first(Compiler *c, const char *name) {
         cn_insert_sorted(e, k);
       }
     }
-    if (g_cn_napplied > 0 && (g_cn_swap_ver != nt->str_swap_ver || nt->count > g_cn_cnt))
-      cn_undo_swaps();
     if (nt->count > g_cn_cnt) {
       g_cn_next = sp_xrealloc(g_cn_next, sizeof(int) * (size_t)nt->count);
       g_cn_prev = sp_xrealloc(g_cn_prev, sizeof(int) * (size_t)nt->count);
@@ -2654,20 +2616,7 @@ int an_calls_named_first(Compiler *c, const char *name) {
       g_cn_cnt = nt->count;
       nt_low_watch((NodeTable *)nt);
     }
-    if (nt->nstr_swaps == 0) {
-      g_cn_ver = nt->version; g_cn_swap_ver = nt->str_swap_ver;
-    }
-    else if (g_cn_napplied == 0 && cn_swaps_touch_name(nt, name)) {
-      for (int i = 0; i < nt->nstr_swaps; i++) {
-        const NtStrSwap *s = &nt->str_swaps[i];
-        if (s->id < 0 || s->id >= g_cn_cnt || nt_kind(nt, s->id) != NK_CallNode || !sp_streq(s->key, "name")) continue;
-        int orig_k = g_cn_bucket[s->id];
-        g_cn_applied[g_cn_napplied++] = (CnPatch){ s->id, orig_k };
-        cn_unlink(s->id);
-        if (s->new_val) cn_insert_sorted(s->id, cn_bucket_get(s->new_val));
-      }
-      g_cn_swap_ver = nt->str_swap_ver;
-    }
+    g_cn_ver = nt->version;
     int k = anh_find(&g_cn_names, name);
     return k >= 0 ? g_cn_first[k] : -1;
   }
@@ -2685,8 +2634,8 @@ int an_calls_named_first(Compiler *c, const char *name) {
     int ncall = 0;
     const int *calls = nt_nodes_of_kind(nt, NK_CallNode, &ncall);
     for (int i = 0; i < ncall; i++) cn_add(nt, calls[i]);
-    g_cn_nt = nt; g_cn_ver = nt->version; g_cn_swap_ver = nt->str_swap_ver;
-    g_cn_cnt = nt->count; g_cn_built_clean = nt->nstr_swaps == 0; g_cn_napplied = 0;
+    g_cn_nt = nt; g_cn_ver = nt->version;
+    g_cn_cnt = nt->count;
     nt_low_watch((NodeTable *)nt);
   }
   int k = anh_find(&g_cn_names, name);
@@ -11051,7 +11000,7 @@ int an_kernel_backtick_recv(Compiler *c, int id, int recv, int fresh, int in_def
       (ke >= 0 && call_target(c, id, ke, "`", CT_METHODS, NULL) >= 0) ||
       comp_toplevel_mod_defines(c, id, "`", 0)) return 0;
   int self_recv = nt_kind(nt, recv) == NK_SelfNode;
-  if (!self_recv && !nt_ignore_visibility(nt, id)) return 0;
+  if (!self_recv && !comp_ignore_visibility(c, id)) return 0;
   TyKind rt = self_recv ? TY_POLY : infer_type(c, recv);
   /* (a spliced receiver's temp held boxed, as an Integer is under
      --int-overflow=promote, is a poly self too) */
@@ -12468,8 +12417,8 @@ void analyze_util_caches_free(Compiler *c) {
     anh_free(&g_cn_names); memset(&g_cn_names, 0, sizeof g_cn_names);
     free(g_cn_first); free(g_cn_next); free(g_cn_prev); free(g_cn_last); free(g_cn_bucket);
     g_cn_first = g_cn_next = g_cn_prev = g_cn_last = g_cn_bucket = NULL;
-    g_cn_cap = 0; g_cn_nt = NULL; g_cn_ver = 0; g_cn_swap_ver = 0;
-    g_cn_cnt = -1; g_cn_built_clean = 0; g_cn_napplied = 0;
+    g_cn_cap = 0; g_cn_nt = NULL; g_cn_ver = 0;
+    g_cn_cnt = -1;
   }
   if (g_lw.nt == c->nt) lw_free();
   if (g_cgl_c == c) const_get_leaves_end();
@@ -14562,37 +14511,6 @@ void kw_names_add(char *list, size_t n, int *count, const char *inspected) {
   if (l < n) snprintf(list + l, n - l, "%s%s", *count ? ", " : "", inspected);
   (*count)++;
 }
-/* An identifier as a Symbol names one: a letter, `_` or a byte of a
-   non-ASCII character first, then those or digits, and with `suffix` one
-   trailing `?`, `!` or `=`. */
-int sym_ident(const char *s, int suffix) {
-  unsigned char ch = (unsigned char)*s;
-  if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch >= 0x80)) return 0;
-  for (s++; (ch = (unsigned char)*s) != 0; s++)
-    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
-          ch == '_' || ch >= 0x80)) break;
-  if (suffix && (*s == '?' || *s == '!' || *s == '=')) s++;
-  return *s == 0;
-}
-
-/* Does Symbol#inspect show `name` bare, as `:name`? The run time's rule
-   (sp_sym_simple_p), which kw_key_inspect's messages have to match: an
-   identifier with an optional trailing `?`, `!` or `=`, a `$`, `@` or `@@`
-   name, or an operator method's name; anything else #inspect quotes. An
-   operator was quoted, so `f(a: 1, "+": 2)` raised `unknown keyword: :"+"`
-   where CRuby says `:+`. */
-int sym_name_plain(const char *s) {
-  if (!s || !*s) return 0;
-  if (*s == '$') return sym_ident(s + 1, 0);
-  if (*s == '@') return sym_ident(s + (s[1] == '@' ? 2 : 1), 0);
-  if (sym_ident(s, 1)) return 1;
-  static const char *const ops[] = {
-    "+", "-", "*", "/", "%", "**", "==", "===", "!=", "=~", "!~",
-    "<", "<=", ">", ">=", "<=>", "<<", ">>", "&", "|", "^", "~",
-    "!", "+@", "-@", "[]", "[]=", "`", NULL };
-  for (int i = 0; ops[i]; i++) if (!strcmp(s, ops[i])) return 1;
-  return 0;
-}
 /* A literal key as #inspect writes it: a Symbol `:name`, quoted where the
    name is no identifier (`:"a b"`), a String quoted, with the escapes
    String#inspect makes. */
@@ -14602,7 +14520,7 @@ void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n) {
 /* ...of `len` bytes: a key with a NUL byte (`:"half\x00x"`) */
 void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t n) {
   size_t o = 0;
-  int quote = !is_sym || strlen(kn) != len || !sym_name_plain(kn);
+  int quote = !is_sym || strlen(kn) != len || !sp_sym_simple_text_p(kn);
   o += (size_t)snprintf(out + o, n - o, "%s%s", is_sym ? ":" : "", quote ? "\"" : "");
   const unsigned char *end = (const unsigned char *)kn + len;
   int unicode = !is_sym;
@@ -14611,7 +14529,7 @@ void kw_key_inspect_n(const char *kn, size_t len, int is_sym, char *out, size_t 
     const char *esc = NULL; char hx[8];
     switch (*p) {
       case '"': esc = quote ? "\\\"" : NULL; break;
-      case '\\': esc = "\\\\"; break;
+      case '\\': esc = quote ? "\\\\" : NULL; break;
       case '\n': esc = "\\n"; break;
       case '\t': esc = "\\t"; break;
       case '\r': esc = "\\r"; break;

@@ -249,8 +249,7 @@ typedef struct CodegenCallCaches {
   int *sdefs_head, sdefs_nb;
   const NodeTable *sdefs_nt;
   int sdefs_count;
-  unsigned sdefs_version, sdefs_base_ver;
-  int sdefs_built_clean;
+  unsigned sdefs_version;
   /* vis_words_always_run and vis_name_may_refuse caches */
   int vis_words_seen, vis_words_always;
   const char **pvr_name;

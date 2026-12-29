@@ -1806,14 +1806,12 @@ int disp_raise_undefined_on(Compiler *c, int cls, const char *name, int recv, co
 int disp_raise_remove_absent(Compiler *c, int cls, int sg, const char *name, int interned);
 int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name);
 int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall);
-int disp_raise_no_method_args(Compiler *c, const char *name, const char *msg, int args, int ar, int vcall);
 /* The raise of the NoMethodError a call of `name` with no argument meets on class cls's side sg that has no such
    method, its message as CRuby's (call_plan.c) */
 int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name);
 int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall);
 int disp_raise_no_method_self_args(Compiler *c, const char *name, const char *head, int inst, int args, int ar, int vcall);
 int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall);
-int disp_raise_no_method_recv_desc_args(Compiler *c, const char *name, const char *head, int args, int ar, int vcall);
 int disp_raise_no_conversion(Compiler *c, int cls, const NtConversion *cv);
 int disp_rescue_no_method(Compiler *c, int body, int answer);
 int disp_forward_call(NodeTable *nt, const char *callee, int ar, int blk);
@@ -2007,6 +2005,7 @@ int desugar_dead_load_error_rescue(Compiler *c);
 int desugar_readers_over_inherited_defs(Compiler *c);
 int desugar_const_vis_word_locals(Compiler *c);
 int desugar_inline_struct_blocks(Compiler *c);
+int desugar_record_to_h_super(Compiler *c);
 int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
 int desugar_include_math_methods(Compiler *c, HostStep *h);

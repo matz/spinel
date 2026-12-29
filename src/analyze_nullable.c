@@ -238,7 +238,7 @@ static int nn_call_unboxes_nil(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, v, "name");
   if (!nm) return 0;
-  if (nt_safe_nav(nt, v)) return 1;
+  if (comp_safe_nav(c, v)) return 1;
   int rcv = nt_ref(nt, v, "receiver");
   if (rcv < 0) {
     if (comp_self_call_mi(c, v, nm) >= 0) return 0;   /* the program's own p or catch */
@@ -1725,7 +1725,7 @@ static int carr_has_const_mutation(const NodeTable *nt) {
 
 static void carr_sync(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (carr_nt == nt && nt_stamp_holds(nt, carr_stamp, 0) &&
+  if (carr_nt == nt && nt_stamp_holds(nt, carr_stamp) &&
       nt->count >= carr_count &&
       nt->edits == carr_edits + (unsigned long)(nt->version - carr_stamp.version) &&
       nt_appended_only_local_reads(nt, carr_count)) {

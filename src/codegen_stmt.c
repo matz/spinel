@@ -696,23 +696,8 @@ static void emit_p_matchdata(Compiler *c, int call_id, int arg, Buf *b, int inde
   free(md_pre.p); free(md_expr.p); free(nil_pre.p); free(nil_expr.p);
 }
 
-/* `p` of a Range (including string-endpoint range literals). */
+/* `p` of an Integer Range (one with String ends is a TY_STR_RANGE: emit_p_direct_or_handle). */
 static void emit_p_range(Compiler *c, int arg, Buf *b) {
-  /* A string-endpoint range has no int sp_Range value; inspect its literal
-     endpoints directly (each String quoted), e.g. `"a".."c"`. */
-  int rn = nt_paren_single(c->nt, arg);
-  if (rn >= 0 && nt_kind(c->nt, rn) == NK_RangeNode) {
-    int lo = nt_ref(c->nt, rn, "left"), hi = nt_ref(c->nt, rn, "right");
-    if (lo >= 0 && hi >= 0 && repr_of(c, lo).as_ty == TY_STRING && repr_of(c, hi).as_ty == TY_STRING) {
-      int excl = nt_range_excl(c->nt, rn);
-      buf_puts(b, "sp_puts_line(sp_sprintf(\"%s");
-      buf_puts(b, excl ? "..." : "..");
-      buf_puts(b, "%s\", sp_str_inspect("); emit_expr(c, lo, b);
-      buf_puts(b, "), sp_str_inspect("); emit_expr(c, hi, b);
-      buf_puts(b, ")));\n");
-      return;
-    }
-  }
   int tv = ++g_tmp;
   buf_printf(b, "{ sp_Range _t%d = ", tv); emit_expr(c, arg, b);
   buf_printf(b, "; sp_puts_line(sp_Range_inspect(&_t%d)); }\n", tv);
@@ -18327,7 +18312,7 @@ static int masgn_call_store_as(Compiler *c, int tgt, int alt, const char *val, T
      typed as the Struct was rewritten to (`t[:x]` -> `t.x =`) */
   if (recv < 0 || an < 1 || an > 2) return 0;
   if (vis_only) {
-    if (nt_ignore_visibility(nt, call)) return 0;
+    if (comp_ignore_visibility(c, call)) return 0;
     int ci = cplan_visibility_class(c, call, -1);
     if (ci < 0 || cplan_has_method_missing(c, call, ci, 0)) return 0;
   }

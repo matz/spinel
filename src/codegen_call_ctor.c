@@ -3126,7 +3126,7 @@ static void emit_ctor_arg_push(Compiler *c, int arg, int tsa, Buf *b) {
 }
 
 int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
-  const char *nm = nt_int(c->nt, id, "index_ctor", 0) ? "[]" : "new";
+  const char *nm = comp_index_ctor(c, id) ? "[]" : "new";
   if (comp_class_is_module(c, &c->classes[ci])) return 0;
   int missing = comp_ary_root(c, ci) >= 0 && cplan_sg_cm_absent_at(c, id, ci, nm, 0) == 2;
   if (!missing && cplan_cmethod_visible(c, id, ci, nm)) return 0;
@@ -4072,7 +4072,7 @@ int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kw
                nt_str_len(nt, k2, "value") == klen && !memcmp(nt_str(nt, k2, "value"), kn, klen);
       }
       if (seen) continue;
-      if (data_words && (nul || !sym_name_plain(kn))) plain = 0;
+      if (data_words && (nul || !sp_sym_simple_text_p(kn))) plain = 0;
       unames[nunk] = kn;
       ulens[nunk] = klen;
       /* (a Struct's message is a C string in CRuby: it ends at the NUL) */
@@ -6807,7 +6807,7 @@ static int emit_new_call_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
 
 int emit_class_new_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);

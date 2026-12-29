@@ -21236,10 +21236,113 @@ static void emit_nil_rhs_boxed(Compiler *c, const NodeTable *nt, int arg, Buf *o
   } else buf_puts(out, "sp_box_nil()");
 }
 
+/* Does argv hold one leading positional value followed solely by splats
+   (`o.public_send(:w=, v, *extra)`)? */
+static int attr_writer_trailing_splats_ok(const NodeTable *nt, int an, const int *argv) {
+  if (an < 1) return 0;
+  NodeKind k0 = nt_kind(nt, argv[0]);
+  if (k0 == NK_SplatNode) return 0;
+  if (an > 1 && (k0 == NK_KeywordHashNode || k0 == NK_ForwardingArgumentsNode || k0 == NK_BlockArgumentNode)) return 0;
+  for (int i = 1; i < an; i++)
+    if (nt_kind(nt, argv[i]) != NK_SplatNode || nt_ref(nt, argv[i], "expression") < 0) return 0;
+  return 1;
+}
+
+/* Evaluate trailing splat arguments argv[1..an-1] in order, collecting their
+   expanded elements into a GC-rooted sp_PolyArray temporary. */
+static int emit_attr_writer_trailing_splats(Compiler *c, const NodeTable *nt, int an, const int *argv, Buf *b) {
+  int ta = ++g_tmp;
+  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); ", ta);
+  emit_gc_root_tmp(c, TY_POLY_ARRAY, ta, b);
+  for (int i = 1; i < an; i++) {
+    int ex = nt_ref(nt, argv[i], "expression");
+    Buf exb = {0}, spre = {0}, *svp = cg_pre_capture(&spre);
+    emit_boxed(c, ex, &exb);
+    cg_pre_restore(svp);
+    buf_puts(b, " { ");
+    buf_drain_to(&spre, b);
+    int ts = ++g_tmp, tj = ++g_tmp;
+    buf_printf(b, "sp_PolyArray *_t%d = sp_poly_to_poly_array(sp_splat_to_array(%s)); ",
+               ts, exb.p ? exb.p : "sp_box_nil()");
+    emit_gc_root_tmp(c, TY_POLY_ARRAY, ts, b);
+    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) sp_PolyArray_push(_t%d, _t%d->data[_t%d]); }",
+               tj, tj, ts, tj, ta, ts, tj);
+    free(exb.p);
+  }
+  return ta;
+}
+
+/* Emit a NoMethodError default arm that includes any trailing splat elements in ta (>= 0). */
+static void emit_boxed_writer_miss_splat(Compiler *c, const char *nm, const char *recv,
+                                         TyKind at, int at_h, const char *src, int ta, Buf *b) {
+  if (ta < 0) { emit_boxed_writer_miss(c, nm, recv, at, at_h, src, b); return; }
+  int ma = ++g_tmp, tj = ++g_tmp;
+  buf_printf(b, " default: { sp_PolyArray *_t%d = sp_PolyArray_new(); ", ma);
+  emit_gc_root_tmp(c, TY_POLY_ARRAY, ma, b);
+  buf_printf(b, " sp_PolyArray_push(_t%d, ", ma);
+  if (at == TY_POLY || at == TY_UNKNOWN) buf_puts(b, src);
+  else emit_boxed_repr(c, repr_rendered(c, at, at_h), src, b);
+  buf_printf(b, "); for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) sp_PolyArray_push(_t%d, _t%d->data[_t%d]); "
+                "sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", %s, (int)_t%d->len, _t%d->data)); break; }",
+             tj, tj, ta, tj, ma, ta, tj, c_lit_text(nm), recv, ma, ma);
+}
+
+/* Raise ArgumentError when trailing splats supplied extra arguments to a class
+   whose attribute writer (or builtin writer arm) wins for base, leaving
+   non-writer classes to raise NoMethodError. */
+static void emit_attr_writer_splat_arity_guard(Compiler *c, int site, const char *base, const char *nm, TyKind at,
+                                               int tv, int ta, int tk, Buf *b) {
+  int box_recv = tv >= 0;
+  Buf cases = {0}, special = {0};
+  if (box_recv && boxed_thread_method_fn(nm, 1)) buf_puts(&cases, " case SP_BUILTIN_THREAD:");
+  if (box_recv && (sp_streq(base, "sync") || sp_streq(nm, "timeout=")))
+    buf_printf(&special, " case SP_BUILTIN_IO: if (_t%d.v.p && !(((sp_File *)_t%d.v.p)->mode && "
+                         "(strcmp(((sp_File *)_t%d.v.p)->mode, \"stat\") == 0 || "
+                         "strcmp(((sp_File *)_t%d.v.p)->mode, \"lstat\") == 0))) "
+                         "sp_arity_check(1 + _t%d->len, 1, 1, NULL); break;",
+               tv, tv, tv, tv, ta);
+  if (box_recv && sp_streq(base, "max"))
+    buf_printf(&special, " case SP_BUILTIN_QUEUE: if (_t%d.v.p && sp_Queue_max((sp_queue *)_t%d.v.p) > 0) "
+                         "sp_arity_check(1 + _t%d->len, 1, 1, NULL); break;",
+               tv, tv, ta);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (box_recv && c->classes[k].is_native_class && c->classes[k].instantiated &&
+        comp_native_method_find(c, k, nm, 1, 0) >= 0) {
+      buf_printf(&cases, " case %d:", k);
+      continue;
+    }
+    WriterArm wa;
+    int takes = writer_arm_of(c, site, k, base, at, 0, &wa);
+    if (takes == -2) {
+      buf_printf(&cases, " case %d:", k);
+      continue;
+    }
+    if (takes < 0 || !wa.attr) continue;
+    if (class_is_builtin_reopen(c, k)) {
+      if (k != comp_core_class(c, CORE_OBJECT) || !box_recv) continue;
+      buf_printf(&cases, " case %d: case SP_BUILTIN_OBJECT:", k);
+    } else {
+      buf_printf(&cases, " case %d:", k);
+    }
+  }
+  if (cases.len || special.len) {
+    buf_printf(b, " if (_t%d->len > 0) switch (_t%d) {", ta, tk);
+    if (cases.len) {
+      buf_drain_to(&cases, b);
+      buf_printf(b, " sp_arity_check(1 + _t%d->len, 1, 1, NULL); break;", ta);
+    }
+    if (special.len) buf_drain_to(&special, b);
+    buf_puts(b, " default: break; } ");
+  } else {
+    free(cases.p);
+    free(special.p);
+  }
+}
+
 /* Subclass cls_id-switched attribute writer for an object whose static class
    lacks the writer and has no explicit or native method of the name. */
-static int emit_call_stmt_attr_writer_sub(Compiler *c, int recv, TyKind rt, const char *base,
-                                          const char *nm, const int *argv, Buf *b, int indent,
+static int emit_call_stmt_attr_writer_sub(Compiler *c, int id, int recv, TyKind rt, const char *base,
+                                          const char *nm, int an, const int *argv, Buf *b, int indent,
                                           const NodeTable *nt) {
   TyKind at = repr_as_ty(c, argv[0]);
   int nil_rhs = ty_is_nil_or_void(at);
@@ -21259,13 +21362,23 @@ static int emit_call_stmt_attr_writer_sub(Compiler *c, int recv, TyKind rt, cons
   buf_drain_to(&pre, b);
   emit_ctype(c, at, b); buf_printf(b, " _t%d = %s;", tval, valb.p ? valb.p : "0");
   free(valb.p);
-  buf_printf(b, " switch (_t%d->cls_id) {", tp);
+  int ta = -1;
+  if (an > 1) {
+    if (ty_gc_holds_refs(c, at)) { buf_puts(b, " "); emit_gc_root_tmp_refs(c, at, tval, b); }
+    ta = emit_attr_writer_trailing_splats(c, nt, an, argv, b);
+    int tk = ++g_tmp;
+    buf_printf(b, " sp_int _t%d = _t%d->cls_id;", tk, tp);
+    emit_attr_writer_splat_arity_guard(c, id, base, nm, at, -1, ta, tk, b);
+    buf_printf(b, "switch (_t%d) {", tk);
+  } else {
+    buf_printf(b, " switch (_t%d->cls_id) {", tp);
+  }
   char src[32], objp[32];
   snprintf(src, sizeof src, "_t%d", tval);
   snprintf(objp, sizeof objp, "_t%d", tp);
   emit_boxed_writer_arms_h(c, base, nm, objp, src, at, 0, argv[0], -1, tval, 0, 0, -1, 0, -1, b);
   char bx[80]; snprintf(bx, sizeof bx, "sp_box_obj((void *)_t%d, _t%d->cls_id)", tp, tp);
-  emit_boxed_writer_miss(c, nm, bx, at, 0, src, b);
+  emit_boxed_writer_miss_splat(c, nm, bx, at, 0, src, ta, b);
   buf_puts(b, " } }\n");
   return 1;
 }
@@ -21326,10 +21439,18 @@ static int emit_call_stmt_attr_writer_poly(Compiler *c, int id, int recv, const 
   Repr avr = repr_of(c, argv[0]);
   int bi_arm = an == 1 && !nil_rhs && (boxed_rhs || (!unk_rhs && at_eff == avr.as_ty && at_eff_h == (avr.strbuf_src == RS_HANDLE))) &&
                ty_poly_face_owners(nm, 1, 0, 1, 1);
-  if (bi_arm && !rooted && at_eff_h) { buf_puts(b, " "); emit_gc_root_tmp_h(c, at_eff, 1, tval, b); }
-  else if (bi_arm && !rooted && ty_gc_holds_refs(c, at_eff)) { buf_puts(b, " "); emit_gc_root_tmp_refs(c, at_eff, tval, b); }
-  buf_puts(b, " "); emit_setter_vis_precheck(c, id, tv, at_eff, at_eff_h, tval, b);
-  buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
+  if ((bi_arm || an > 1) && !rooted && at_eff_h) { buf_puts(b, " "); emit_gc_root_tmp_h(c, at_eff, 1, tval, b); rooted = 1; }
+  else if ((bi_arm || an > 1) && !rooted && ty_gc_holds_refs(c, at_eff)) { buf_puts(b, " "); emit_gc_root_tmp_refs(c, at_eff, tval, b); rooted = 1; }
+  int ta = an > 1 ? emit_attr_writer_trailing_splats(c, nt, an, argv, b) : -1;
+  buf_puts(b, " "); emit_setter_vis_precheck_splat(c, id, tv, at_eff, at_eff_h, tval, ta, b);
+  if (ta >= 0) {
+    int tk = ++g_tmp;
+    buf_printf(b, "sp_int _t%d = ", tk); emit_attr_switch_key(c, tv, base, 0, b); buf_puts(b, ";");
+    emit_attr_writer_splat_arity_guard(c, id, base, nm, at_eff, tv, ta, tk, b);
+    buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
+  } else {
+    buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
+  }
   char src[32], objp[32];
   snprintf(src, sizeof src, "_t%d", tval);
   snprintf(objp, sizeof objp, "_t%d.v.p", tv);
@@ -21346,7 +21467,7 @@ static int emit_call_stmt_attr_writer_poly(Compiler *c, int id, int recv, const 
     emit_indent(b, indent); buf_puts(b, "break; }");
   } else {
     char bx[32]; snprintf(bx, sizeof bx, "_t%d", tv);
-    emit_boxed_writer_miss(c, nm, bx, at_eff, at_eff_h, src, b);
+    emit_boxed_writer_miss_splat(c, nm, bx, at_eff, at_eff_h, src, ta, b);
   }
   buf_puts(b, " } }\n");
   return 1;
@@ -21366,16 +21487,19 @@ static int emit_call_stmt_attr_writer(Compiler *c, int id, Buf *b, int indent, c
     if (call_attr_target(c, id, rc, base, CT_WRITER, NULL) && !cplan_subclass_dispatch(c, id, rc, nm))
       return emit_call_stmt_attr_writer_direct(c, id, recv, rt, base, an, argv, b, indent, nt);
     int nk = comp_native_answer_class(c, rc, nm);
-    if (an >= 1 && nt_kind(nt, argv[0]) != NK_SplatNode &&
+    if (attr_writer_trailing_splats_ok(nt, an, argv) &&
+        (an == 1 || !comp_name_answered(c, nm, 0)) &&
         call_target(c, id, rc, nm, 0, NULL) < 0 &&
         !(nk >= 0 && comp_native_method_find(c, nk, nm, 1, 0) >= 0) &&
         any_class_has_writer(c, base))
-      return emit_call_stmt_attr_writer_sub(c, recv, rt, base, nm, argv, b, indent, nt);
+      return emit_call_stmt_attr_writer_sub(c, id, recv, rt, base, nm, an, argv, b, indent, nt);
   } else if (rt == TY_POLY) {
     int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && poly_writer_block_to_dispatch(c, id, nm)) return 0;
     int an = 0; const int *argv = nt_call_args(nt, id, &an);
-    if (an >= 1 && nt_kind(nt, argv[0]) != NK_SplatNode && any_class_has_writer(c, base))
+    if (attr_writer_trailing_splats_ok(nt, an, argv) &&
+        (an == 1 || (!comp_name_answered(c, nm, 0) && !ty_poly_face_owners(nm, 1, 0, 1, 1))) &&
+        any_class_has_writer(c, base))
       return emit_call_stmt_attr_writer_poly(c, id, recv, base, nm, an, argv, b, indent, nt);
   }
   return 0;

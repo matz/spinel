@@ -14388,7 +14388,8 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
   if (!reader_override_plan(c, id, cid, name, reader_ty, &arms)) return 0;
   int ret_h = native_handle_wanted(c, id);
   TyKind ret = ret_h ? TY_STRING : repr_as_ty(c, id);
-  int argsNode = nt_ref(nt, id, "arguments");
+  int argsNode = nt_ref(nt, id, "arguments"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
   /* the call's block, built once ahead of the switch for the overrides
      that take it as a parameter */
   int want_blk = 0;
@@ -14410,6 +14411,14 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
   for (int i = 0; i < arms.n; i++) {
     CplanAccessorArm arm = arms.arm[i];
     int k = arm.cls, kmi0 = arm.mi, kd = arm.def_class;
+    char msg[512];
+    if (call_static_arity_error(c, &c->scopes[dispatch_arm_scope(c, kmi0)], argc, argv, msg, sizeof msg)) {
+      buf_printf(b, " case %d: { ", k);
+      emit_operands_for_effect_isolated(c, -1, argc, argv, b);
+      emit_poly_arity_raise(b, msg);
+      buf_puts(b, " break; }");
+      continue;
+    }
     nd_callee(c, g_nd.call_id, kmi0, kd, 1);
     buf_printf(b, " case %d: ", k);
     emit_dispatch_arm_call(c, kd, dispatch_arm_scope(c, kmi0), selfptr, argsNode, blk_tmp, NULL,

@@ -200,7 +200,7 @@ struct LoadRecord {
   struct ElabWalk *walk;     /* the registration's walk, while it runs (elab_walk_enter) */
   ANameHash cfirst; struct LrCallSt *cfirst_cs; int cfirst_done; ANameHash cregion; struct LrCallSt *cregion_cs;   /* the statements of region 0 that call each name outside a method body, and whether a call is elsewhere (elab_accessor_first), of the nodes below cfirst_done (lr_calls_scan) */
   ANameHash cn_name, cn_leaf; int *cn_cls, cn_n, cn_cap, cn_done;   /* the classes registered so far, each by its Ruby name and by the last segment of it, in class order (lr_walk_class_by_name) */
-  unsigned ver, base_ver;    /* the node table the map is of; version minus str_swap_ver */
+  unsigned ver, elab_ver;    /* the node table the map is of; elab-affecting version */
   unsigned char built_str_clean; /* 1 when built with nt->nstr_swaps == 0 */
   int check, shown;
   LrCheck fam[LR_CHECK_MAX];
@@ -1528,7 +1528,7 @@ static void elab_points_walk(Compiler *c, int reg) {
   if (reg) t0 = sp_timing_now();   /* the walk is the registration's; the map's own cost from here */
   lr_fit(r, nt->count);
   r->ver = nt->version;
-  r->base_ver = nt->version - nt->str_swap_ver;
+  r->elab_ver = nt->elab_ver;
   r->built_str_clean = nt->nstr_swaps == 0;
   const int *par = comp_parent_map(c);
   int n = r->n;
@@ -1652,29 +1652,152 @@ static void lr_climb(Compiler *c, LoadRecord *r, int from) {
   r->n = n; r->up = up; r->kd = kd; r->nup = n;
 }
 
-/* The record over nodes appended since its last full build, where none of
-   the nodes it was built over changed and none of them became the child of
-   an appended one (the table's elab watch, elab_mark): the walk from the
-   roots reaches what it reached, so the appended nodes alone are placed
-   again, by the climb a rebuild runs (their parents may have changed since
-   the last extension), from the parts the build left (kd). 0 where the
-   record must be built again. */
+static int lr_int_in(const int *v, int n, int x) {
+  for (int i = 0; i < n; i++) if (v[i] == x) return 1;
+  return 0;
+}
+
+/* Recompute r->kd[blk] for a block directly owned by node `call`, if present. */
+static void lr_refresh_call_block_kd(Compiler *c, LoadRecord *r, int call) {
+  if (call < 0 || call >= r->nup || call >= r->n) return;
+  int blk = nt_ref(c->nt, call, "block");
+  if (blk >= 0 && blk < r->nup && blk < r->n && r->up[blk] == call) {
+    ElabPos pos = { .e = r->at[call], .kind = r->kd[call] >> 1, .defer = r->kd[call] & 1, .bits = r->bits[call] };
+    pos = elab_child(c, call, blk, &pos);
+    r->kd[blk] = (unsigned char)((pos.kind << 1) | pos.defer);
+  }
+}
+
+/* Incremental update of the load-record point map when either:
+   (a) only appended nodes [elab_mark..count) were added/edited (nelab_ids == 0), or
+   (b) every edited/unlinked/adopted node below elab_mark is strictly inside a
+       method body (r->bits[id] & LR_BODY, excluding DefNode receivers) and not
+       shared across parents, so elab_walk from the roots never reaches them
+       and the load-time spine r->st[0..nst) is unchanged.
+   Returns 0 when any precondition fails (without mutating r), falling back
+   to a full elab_points_walk. */
 static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   const NodeTable *nt = c->nt;
   int m = nt->elab_mark, n = nt->count;
   if (!r->at || !r->up || !r->kd || !r->built_str_clean || nt->nstr_swaps > 0 ||
-      r->nup < m || r->n < m || n < m || nt->elab_touched || nt->elab_adopted) return 0;
+      r->nup < m || r->n < m || n < m || nt->elab_touched) return 0;
   /* (nor one a root of which is appended, or whose roots changed: the walk starts from them) */
   if (nt_nroots(nt) != r->kd_roots) return 0;
   for (int f = 0; f < nt_nroots(nt); f++) if (nt_root(nt, f) != r->kd_root_ids[f]) return 0;
-  double t0 = sp_timing_now();
   int start = (!dirty && r->n > m && r->n <= n && r->nup >= r->n && nt->elab_low_edit >= r->n) ? r->n : m;
+  int nelab = nt->nelab_ids;
+  if (nelab == 0) {
+    double t0 = sp_timing_now();
+    lr_fit(r, n);
+    r->ver = nt->version;
+    r->elab_ver = nt->elab_ver;
+    r->built_str_clean = nt->nstr_swaps == 0;
+    lr_climb(c, r, start);
+    nt_elab_ext_watch((NodeTable *)nt);
+    r->builds++; r->extends++;
+    if (sp_timing_on()) r->ms += sp_timing_now() - t0;
+    return 1;
+  }
+  if (n < r->n) return 0;
+
+  /* LR_BODY-local incremental update: validate everything before mutating r. */
+  const int *par = comp_parent_map(c);
+  const int *pnref = nt->par_nref;
+  if (!pnref) return 0;
+  enum { LR_DET_MAX = 512 };
+  int det[LR_DET_MAX], ndet = 0;
+  for (int i = 0; i < nelab; i++) {
+    int id = nt->elab_ids[i];
+    if (id < 0 || id >= start || id >= r->n || id >= r->nup || id >= nt->par_cap) return 0;
+    if (r->at[id] < 0 || !(r->bits[id] & LR_BODY) || pnref[id] > 1) return 0;
+    if (nt_int(nt, id, "struct_parent_node", -1) >= 0) return 0;
+    if (par[id] < 0) {
+      if (pnref[id] != 0) return 0;
+      if (r->up[id] >= 0 && r->up[id] < n && nt_int(nt, r->up[id], "struct_parent_node", -1) == id) return 0;
+      if (lr_int_in(det, ndet, id)) continue;
+      if (ndet >= LR_DET_MAX) return 0;
+      int head = ndet;
+      det[ndet++] = id;
+      while (head < ndet) {
+        int u = det[head++];
+        int nr = nt_num_refs(nt, u), na = nt_num_arrs(nt, u);
+        for (int k = 0; k < nr + na; k++) {
+          int cm = 1, one = k < nr ? nt_ref_at(nt, u, k) : -1;
+          const int *cv = k < nr ? &one : nt_arr_at(nt, u, k - nr, &cm);
+          for (int e = 0; e < cm; e++) {
+            int ch = cv[e];
+            if (ch < 0 || ch >= n || ch >= nt->par_cap) continue;
+            if (pnref[ch] > 1) return 0;
+            if (ch >= start || ch >= r->n || ch >= r->nup) continue;
+            if (par[ch] != u) continue;
+            if (r->at[ch] < 0 || !(r->bits[ch] & LR_BODY)) return 0;
+            if (nt_int(nt, ch, "struct_parent_node", -1) >= 0) return 0;
+            if (lr_int_in(det, ndet, ch)) continue;
+            if (ndet >= LR_DET_MAX) return 0;
+            det[ndet++] = ch;
+          }
+        }
+      }
+    }
+  }
+  for (int id = start; id < n; id++)
+    if (id >= nt->par_cap || pnref[id] > 1) return 0;
+  for (int i = 0; i < nelab; i++) {
+    int id = nt->elab_ids[i];
+    if (par[id] < 0 || lr_int_in(det, ndet, id)) continue;
+    if (pnref[id] != 1) return 0;
+    int prev = id, a = par[id], steps = 0;
+    while (a >= start && a < n && ++steps <= 256) {
+      if (a >= nt->par_cap || pnref[a] > 1) return 0;
+      prev = a;
+      a = par[a];
+    }
+    if (a < 0 || a >= start || a >= r->n || r->at[a] != r->at[id] || lr_int_in(det, ndet, a)) return 0;
+    if (!(r->bits[a] & LR_BODY)) {
+      /* A DefNode's own bits lack LR_BODY; only edits under its body (never its
+         receiver, which elab_load_declares inspects) stay invisible to elab_walk. */
+      if (nt_kind(nt, a) != NK_DefNode || prev != nt_ref(nt, a, "body")) return 0;
+    }
+  }
+
+  /* All checks passed: commit the LR_BODY-local update. */
+  double t0 = sp_timing_now();
+  for (int i = 0; i < ndet; i++) {
+    int u = det[i];
+    r->at[u] = -1;
+    r->bits[u] = 0;
+    r->up[u] = par[u];
+    r->kd[u] = (unsigned char)(EP_NODE << 1);
+  }
   lr_fit(r, n);
+  if (start < n) lr_climb(c, r, start);
+  for (int i = 0; i < nelab; i++) {
+    int id = nt->elab_ids[i];
+    if (r->at[id] >= 0) r->up[id] = par[id];
+  }
+  for (int i = 0; i < nelab; i++) {
+    int id = nt->elab_ids[i];
+    if (r->at[id] < 0) continue;
+    int p = r->up[id];
+    if (p >= 0 && p < r->nup && p < r->n) {
+      ElabPos pos = { .e = r->at[p], .kind = r->kd[p] >> 1, .defer = r->kd[p] & 1, .bits = r->bits[p] };
+      pos = elab_child(c, p, id, &pos);
+      r->kd[id] = (unsigned char)((pos.kind << 1) | pos.defer);
+    }
+    /* Refresh any block directly owned by id (even if id was retyped away from
+       NK_CallNode) and any enclosing CallNode whose receiver/arguments changed. */
+    lr_refresh_call_block_kd(c, r, id);
+    int cur = p;
+    for (int hop = 0; hop < 3 && cur >= 0 && cur < r->nup; hop++, cur = r->up[cur]) {
+      NodeKind ck = nt_kind(nt, cur);
+      if (ck == NK_CallNode) { lr_refresh_call_block_kd(c, r, cur); break; }
+      if (ck != NK_ArgumentsNode) break;
+    }
+  }
   r->ver = nt->version;
-  r->base_ver = nt->version - nt->str_swap_ver;
+  r->elab_ver = nt->elab_ver;
   r->built_str_clean = nt->nstr_swaps == 0;
-  lr_climb(c, r, start);
-  nt_elab_ext_watch((NodeTable *)nt);
+  nt_elab_watch((NodeTable *)nt);
   r->builds++; r->extends++;
   if (sp_timing_on()) r->ms += sp_timing_now() - t0;
   return 1;
@@ -1690,6 +1813,68 @@ static int elab_swaps_harmless(const NodeTable *nt, const LoadRecord *r) {
   }
   return 1;
 }
+
+/* Compare the walk-populated fields of two LrStmt entries (excluding padding
+   bytes and the lazily-populated lr_run_points fields `runs`/`nrun`). */
+static int lr_stmt_eq(const LrStmt *a, const LrStmt *b) {
+  return a->node == b->node && a->file == b->file && a->region == b->region &&
+         a->top == b->top && a->rank == b->rank && a->depth == b->depth &&
+         a->frame == b->frame && a->last == b->last && a->rep == b->rep &&
+         a->may == b->may && a->partial == b->partial && a->fmay == b->fmay &&
+         a->fpartial == b->fpartial && a->kept == b->kept && a->list == b->list &&
+         a->up == b->up && a->bmay == b->bmay && a->blk == b->blk &&
+         a->skip == b->skip && a->unsure == b->unsure && a->whole == b->whole &&
+         a->nojump == b->nojump && a->inhdr == b->inhdr;
+}
+
+/* Under SPINEL_ELAB_CHECK=1, verify a fast-path skip or incremental extend
+   matches a fresh full elab_points_walk bit-for-bit on every node and stmt. */
+static void elab_check_matches_full(Compiler *c, LoadRecord *r, const char *what) {
+  int n = r->n, nst = r->nst, nsl = r->nsite_load, nreg = r->nregion;
+  int has_kd = r->kd != NULL, has_up = r->up != NULL && r->nup >= n;
+  size_t nn = (size_t)(n ? n : 1), ns = (size_t)(nst ? nst : 1), nl = (size_t)(nsl ? nsl : 1);
+  int *at = sp_xmalloc(sizeof(int) * nn), *up = has_up ? sp_xmalloc(sizeof(int) * nn) : NULL;
+  unsigned char *bits = sp_xmalloc(nn), *kd = has_kd ? sp_xmalloc(nn) : NULL;
+  LrStmt *st = sp_xmalloc(sizeof(LrStmt) * ns);
+  int *sload = sp_xmalloc(sizeof(int) * nl);
+  unsigned char *scut = sp_xmalloc(nl);
+  if (n) {
+    memcpy(at, r->at, sizeof(int) * (size_t)n);
+    memcpy(bits, r->bits, (size_t)n);
+    if (has_up) memcpy(up, r->up, sizeof(int) * (size_t)n);
+    if (has_kd) memcpy(kd, r->kd, (size_t)n);
+  }
+  if (nst) memcpy(st, r->st, sizeof(LrStmt) * (size_t)nst);
+  if (nsl) { memcpy(sload, r->site_load, sizeof(int) * (size_t)nsl); memcpy(scut, r->site_cut, (size_t)nsl); }
+  elab_points_walk(c, 0);
+  int bad = r->n != n || r->nst != nst || r->nsite_load != nsl || r->nregion != nreg;
+  if (bad)
+    fprintf(stderr, "spinel-elab-check: %s count mismatch: n %d/%d nst %d/%d nsl %d/%d nregion %d/%d\n",
+            what, n, r->n, nst, r->nst, nsl, r->nsite_load, nreg, r->nregion);
+  for (int k = 0; !bad && k < nst; k++)
+    if (!lr_stmt_eq(&st[k], &r->st[k])) {
+      fprintf(stderr, "spinel-elab-check: %s differs in r->st[%d] (node %d/%d)\n",
+              what, k, st[k].node, r->st[k].node);
+      bad = 1;
+    }
+  if (!bad && nsl && (memcmp(sload, r->site_load, sizeof(int) * (size_t)nsl) != 0 ||
+                      memcmp(scut, r->site_cut, (size_t)nsl) != 0)) {
+    fprintf(stderr, "spinel-elab-check: %s differs in site_load/site_cut\n", what);
+    bad = 1;
+  }
+  for (int id = 0; !bad && id < n; id++)
+    if (at[id] != r->at[id] || bits[id] != r->bits[id] ||
+        (has_up && up[id] != r->up[id]) || (has_kd && kd[id] != r->kd[id])) {
+      fprintf(stderr, "spinel-elab-check: %s differs at node %d: at %d/%d bits %d/%d up %d/%d kd %d/%d\n",
+              what, id, at[id], r->at[id], bits[id], r->bits[id],
+              has_up ? up[id] : -1, r->up ? r->up[id] : -1,
+              has_kd ? kd[id] : -1, r->kd ? r->kd[id] : -1);
+      bad = 1;
+    }
+  free(at); free(up); free(bits); free(kd); free(st); free(sload); free(scut);
+  if (bad) abort();
+}
+
 /* The record as of the table's current nodes: rebuilt when they changed,
    except while the registration's walk makes it */
 static LoadRecord *elab_fresh(Compiler *c) {
@@ -1704,32 +1889,17 @@ static LoadRecord *elab_fresh(Compiler *c) {
     r->hold_dirty = 1;
     return r;
   }
-  if (!r->walk && !r->plan_depth && !r->hold_held && (r->hold_dirty || !r->at || r->n != nt->count || r->ver != nt->version)) {
-    if (!r->hold_dirty && r->at && r->n == nt->count && r->built_str_clean && !nt->elab_touched && !nt->elab_adopted &&
-        nt->elab_low_edit >= r->n && (nt->version - nt->str_swap_ver) == r->base_ver && elab_swaps_harmless(nt, r)) {
+  if (!r->walk && !r->plan_depth && !r->hold_held &&
+      (r->hold_dirty || !r->at || r->n != nt->count || r->ver != nt->version)) {
+    if (!r->hold_dirty && r->at && r->n == nt->count && r->elab_ver == nt->elab_ver &&
+        r->built_str_clean && elab_swaps_harmless(nt, r)) {
       r->ver = nt->version;
-      return r;
-    }
-    int dirty = r->hold_dirty;
-    r->hold_dirty = 0;
-    if (!lr_points_extend(c, r, dirty)) elab_points_walk(c, 0);
-    else if (r->check) {
-      /* (SPINEL_ELAB_CHECK: the build the extension stands for, compared) */
-      int n = r->n;
-      int *at = sp_xmalloc(sizeof(int) * (size_t)n), *up = sp_xmalloc(sizeof(int) * (size_t)n);
-      unsigned char *bits = sp_xmalloc((size_t)n), *kd = sp_xmalloc((size_t)n);
-      memcpy(at, r->at, sizeof(int) * (size_t)n); memcpy(up, r->up, sizeof(int) * (size_t)n);
-      memcpy(bits, r->bits, (size_t)n); memcpy(kd, r->kd, (size_t)n);
-      elab_points_walk(c, 0);
-      int bad = r->n != n;
-      for (int id = 0; !bad && id < n; id++)
-        if (at[id] != r->at[id] || bits[id] != r->bits[id] || up[id] != r->up[id] || kd[id] != r->kd[id]) {
-          fprintf(stderr, "spinel-elab-check: extension differs at node %d: at %d/%d bits %d/%d up %d/%d kd %d/%d\n", id, at[id], r->at[id],
-                  bits[id], r->bits[id], up[id], r->up[id], kd[id], r->kd[id]);
-          bad = 1;
-        }
-      free(at); free(up); free(bits); free(kd);
-      if (bad) abort();
+      if (r->check && r->kd && nt->nstr_swaps == 0) elab_check_matches_full(c, r, "skip");
+    } else {
+      int dirty = r->hold_dirty;
+      r->hold_dirty = 0;
+      if (!lr_points_extend(c, r, dirty)) elab_points_walk(c, 0);
+      else if (r->check) elab_check_matches_full(c, r, "extension");
     }
   }
   if (r->hold_depth > 0 && !r->hold_held && !r->walk && !r->plan_depth) r->hold_held = 1;

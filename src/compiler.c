@@ -5034,6 +5034,22 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
   return v;
 }
 
+/* Is `name` a required or optional parameter of method s, whose place among the caller's arguments is its own? One
+   after an optional or a rest, a rest itself and a keyword take a place the call decides. */
+static int param_is_leading(const NodeTable *nt, const Scope *s, const char *name) {
+  int ps = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1;
+  if (ps < 0 || !name) return 0;
+  static const char *const lists[] = { "requireds", "optionals", NULL };
+  for (int l = 0; lists[l]; l++) {
+    int n = 0; const int *p = nt_arr(nt, ps, lists[l], &n);
+    for (int i = 0; i < n; i++) {
+      const char *pn = nt_str(nt, p[i], "name");
+      if (pn && sp_streq(pn, name)) return 1;
+    }
+  }
+  return 0;
+}
+
 /* Detect an instance_eval/exec trampoline method: a method whose body is a
    single `instance_eval(&block)` / `instance_exec(args, &block)` that forwards
    the method's own `&block` parameter. A call `recv.M(args) { ... }` to such a
@@ -5069,6 +5085,7 @@ int comp_trampoline_kind(Compiler *c, int mi) {
   for (int i = 0; i < tac; i++) {
     int a = nt_kind(nt, tav[i]) == NK_SplatNode ? nt_ref(nt, tav[i], "expression") : tav[i];
     if (a >= 0 && nt_kind(nt, a) != NK_LocalVariableReadNode && nt_subtree_has_kind(nt, a, NK_LocalVariableReadNode)) return 0;
+    if (a == tav[i] && nt_kind(nt, a) == NK_LocalVariableReadNode && !param_is_leading(nt, s, nt_str(nt, a, "name"))) return 0;
   }
   return kind;
 }

@@ -6078,6 +6078,12 @@ spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_enumerator.rb [promote] rc=1
 spinel: test/reject/table_loop_object_enumerator.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_or_write.rb [default] rc=1
+spinel: test/reject/table_loop_object_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/table_loop_object_or_write.rb [promote] rc=1
+spinel: test/reject/table_loop_object_or_write.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/table_loop_object_path_target.rb [default] rc=1
 spinel: test/reject/table_loop_object_path_target.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

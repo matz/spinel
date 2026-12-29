@@ -5737,6 +5737,12 @@ void emit_class_value_cvars(Compiler *c, const char *cv, Buf *b) {
    class's body (an_class_method_list_foldable): the class methods the
    program defines, a compile-time list like the one above. */
 static int emit_class_value_singleton_methods(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
+  if (an_class_arm_unlisted(c, name, recv, argc, argv)) {
+    buf_printf(b, "({ sp_raise_cls(\"NotImplementedError\", \"spinel: singleton_methods of %s is not listed: a class under a"
+                  " builtin, a Struct or an exception; see docs/limitations.md\"); sp_box_nil(); })",
+               c->classes[const_node_class_index(c, recv)].name);
+    return 1;
+  }
   if (!an_class_method_list_foldable(c, name, recv, argc, argv)) return 0;
   const char *cn2 = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
   int ci2 = cplan_class_receiver(c, recv, 0);

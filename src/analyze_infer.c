@@ -4302,6 +4302,14 @@ int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int a
   return !priv || (ci >= 0 && !comp_class_is_module(c, &c->classes[ci]));
 }
 
+/* See analyze.h. */
+int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, const int *argv) {
+  return name && sp_streq(name, "singleton_methods") && recv >= 0 && argc <= 1 &&
+         nt_kind(c->nt, recv) == NK_ConstantReadNode && nt_int(c->nt, recv, "class_test", 0) &&
+         const_node_class_index(c, recv) >= 0 && !an_class_method_list_foldable(c, name, recv, argc, argv) &&
+         comp_name_responder(c, const_node_class_index(c, recv), name, CT_CMETHOD) < 0;
+}
+
 /* Does the program build Method objects (`method(:x)` / `instance_method(:x)`)?
    Only then can a boxed value answering #name be a Method (#3692). */
 int an_program_builds_methods(Compiler *c) {
@@ -10256,7 +10264,10 @@ static int infer_class_recv_call(Compiler *c, int id, const NodeTable *nt, const
   if (sp_streq(name, "class_variable_get") || sp_streq(name, "class_variable_set") ||
       is_cvar_remove_name(name)) { *out = TY_POLY; return 1; }
   if (argc <= 1 && is_instance_method_list(name)) { *out = TY_POLY; return 1; }
-  if (an_class_method_list_foldable(c, name, recv, argc, argv)) { *out = TY_POLY; return 1; }
+  if (an_class_method_list_foldable(c, name, recv, argc, argv) || an_class_arm_unlisted(c, name, recv, argc, argv)) {
+    *out = TY_POLY;
+    return 1;
+  }
   if (infer_class_value_cmethod_call(c, id, nt, name, recv, argc, argv, out)) return 1;
   if (argc == 1 && is_ivar_access(name) && !is_ivar_set_name(name)) {
     int ci = class_recv_static_ci(c, recv);
@@ -13694,7 +13705,8 @@ int an_poly_object_methods_listable(Compiler *c, int id, const char *name, int a
       cplan_core_method(c, id, CORE_OBJECT, name) >= 0) return 0;
   int nk = 0;
   const int *ks = poly_recv_classes(c, id, &nk);
-  int n = ks ? nk : c->nclasses, any = 0;
+  /* (a singleton list is empty for every builtin value, so one is made whatever classes the receiver can hold) */
+  int n = ks ? nk : c->nclasses, any = sp_streq(name, "singleton_methods");
   for (int i = 0; i < n; i++) {
     int k = ks ? ks[i] : i;
     if (k < 0 || k >= c->nclasses || is_builtin_reopen(c->classes[k].name)) continue;

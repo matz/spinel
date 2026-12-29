@@ -4454,14 +4454,20 @@ int sp_io_fcntl_buf(sp_File *f, sp_int cmd, char *buf) {
   SP_GC_ROOT(f);
   SP_IO_OPEN(f);
 #if defined(F_GETFD) && !defined(_WIN32)
+  /* (the flags are a number, the address here as in CRuby: what the handle knows of O_NONBLOCK follows them) */
+  if (cmd == F_SETFL) return (int)sp_File_fcntl(f, cmd, (sp_int)(intptr_t)buf);
   SP_STACK_ASK(2048);
-  int fd = sp_io_fd_use(f);
-  /* F_SETLKW waits, so a GC goes on without this thread, as in flock */
-  int others = sp_sched_other_threads_live();
-  if (others) sp_native_enter();
-  int r = fcntl(fd, (int)cmd, buf);
+  int fd = sp_io_fd_use(f), r;
+  /* F_SETLKW waits. With one thread a trap proc runs meanwhile, and no use of the handle is held, as in flock: the
+     wait goes on after it (CRuby's ends with Errno::EINTR). With others a GC goes on without this thread. */
+  if (!sp_sched_other_threads_live()) {
+    sp_io_fd_unuse(f);
+    return SP_SIG_TRAPWAIT(fcntl(fd, (int)cmd, buf));
+  }
+  sp_native_enter();
+  r = fcntl(fd, (int)cmd, buf);
   int e = errno;
-  if (others) sp_native_leave();
+  sp_native_leave();
   sp_io_fd_unuse(f);
   errno = e;
   return r;

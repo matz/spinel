@@ -81414,6 +81414,81 @@ int desugar_class_eval_block_stmts(Compiler *c) {
   return changed;
 }
 
+/* An alias-only block on another class or module names no constants
+   whose lookup could change when the block becomes a reopening. */
+static int cea_aliases_only(const NodeTable *nt, int body) {
+  int n = 0; const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    int an = 0; const int *av = k == NK_CallNode ? nt_call_args(nt, st[i], &an) : NULL;
+    int two[2] = { k == NK_AliasMethodNode ? nt_ref(nt, st[i], "new_name") : an == 2 ? av[0] : -1,
+                   k == NK_AliasMethodNode ? nt_ref(nt, st[i], "old_name") : an == 2 ? av[1] : -1 };
+    if (k == NK_CallNode && (nt_ref(nt, st[i], "receiver") >= 0 || nt_ref(nt, st[i], "block") >= 0 || !hd_named(nt, st[i], "alias_method")))
+      return 0;
+    if (nt_kind(nt, two[0]) != NK_SymbolNode || nt_kind(nt, two[1]) != NK_SymbolNode) return 0;
+  }
+  return n > 0;
+}
+/* Match a path like Space::Item against the nested headers that define it.
+   A repeated leaf or a constant assignment leaves the lookup to the call. */
+static int cea_header(Compiler *c, const SpStrIntMap *headers, const int *par, int recv) {
+  const NodeTable *nt = c->nt;
+  int target = -1, owner = -1;
+  for (int r = recv; r >= 0; r = nt_ref(nt, r, "parent")) {
+    const char *nm = nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
+    if (!nm || elab_source_values_const(c, nm)) return -1;
+    int h = sp_strint_get(headers, nm, -1);
+    if (h < 0 || (target >= 0 && h != owner) || elab_order(c, h, recv) != PROG_BEFORE) return -1;
+    if (target < 0) target = h;
+    owner = elab_lexical_header(nt, par, h);
+  }
+  return owner < 0 ? target : -1;
+}
+
+int desugar_class_eval_aliases_elsewhere(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *calls = NULL, ncalls = an_calls_named_if(c, is_class_eval_family, nt->count, &calls), changed = 0;
+  const int *par = NULL;
+  SpStrIntMap headers = {0};
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q], recv = nt_ref(nt, id, "receiver"), blk = class_eval_block(nt, id), an = 0;
+    (void)nt_call_args(nt, id, &an);
+    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)) || blk < 0 || an || nt_safe_nav(nt, id) ||
+        nt_ref(nt, blk, "parameters") >= 0 || !cea_aliases_only(nt, nt_ref(nt, blk, "body")) ||
+        an_user_defines_method(c, nt_str(nt, id, "name"))) continue;
+    if (!par) {
+      par = nt_parents_pin(nt);
+      for (int h = 0; h < nt->count; h++) {
+        if (!nt_is_class_or_mod_kind(nt_kind(nt, h))) continue;
+        int path = nt_ref(nt, h, "constant_path");
+        const char *nm = nt_str(nt, path, "name");
+        if (!nm) continue;
+        int sole = nt_kind(nt, path) == NK_ConstantReadNode && sp_strint_get(&headers, nm, -1) == -1;
+        sp_strint_put_ref(&headers, nm, sole ? h : -2, 16);
+      }
+    }
+    int body = par[id], up = body >= 0 ? par[body] : -1;
+    if (up < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, up)) || class_def_body(nt, up) != body) continue;
+    int h = cea_header(c, &headers, par, recv);
+    if (h < 0 || h == up) continue;
+    if (nt_kind(nt, recv) == NK_ConstantReadNode) {
+      int root = fwd_new_node_like(nt, id, "ConstantPathNode");
+      nt_node_set_str(nt, root, "name", nt_str(nt, recv, "name"));
+      recv = root;
+    }
+    int aliases = nt_ref(nt, blk, "body");
+    nt_node_reset_kind_keep_loc(nt, id, nt_kind(nt, h));
+    nt_node_set_ref(nt, id, "constant_path", recv);
+    nt_node_set_ref(nt, id, "body", aliases);
+    changed = 1;
+  }
+  if (par) nt_parents_unpin(nt);
+  sp_strint_free_refs(&headers);
+  free(calls);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* The value of `K.class_eval do defs; tail end` where the call stands as one (`x = K.class_eval do def a = 1; :last
    end`, an argument, a method's last statement): the block's definitions, then statements that only compute
    (ceb_tail_stmt_ok) ->

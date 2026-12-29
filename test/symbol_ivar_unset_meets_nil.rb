@@ -23,3 +23,16 @@ class Pair
   def alike = [@s.eql?(@t), @s.equal?(@t), @t.eql?(@s)]
 end
 p Pair.new(false).alike, Pair.new(true).alike
+
+# ...and beside a value of any type
+class Any
+  def initialize(on)
+    @s = :set if on
+    @none = nil
+  end
+  def none = [@s.eql?(@none), @s.equal?(@none), @none.eql?(@s), @none.equal?(@s)]
+  def with(o) = [@s.eql?(o), @s.equal?(o), o.eql?(@s)]
+end
+[Any.new(false), Any.new(true)].each do |a|
+  p a.none, [nil, :set, "set", 1].map { |o| a.with(o) }
+end

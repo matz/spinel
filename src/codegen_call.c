@@ -24931,6 +24931,11 @@ static int emit_nil_compare(Compiler *c, int id, Buf *b) {
   if (argc != 1 || nt_argv_has_splat(nt, argv, argc) || cplan_targets(c, id, tg, CPT_MAX) != 0) return 0;
   int node[2] = { recv, argv[0] };
   TyKind ty[2] = { comp_recv_type(c, recv), repr_as_ty(c, argv[0]) };
+  /* (a boxed operand has its nil in its tag, and the Symbol's gets one as it is boxed) */
+  if (!same && ty[0] == TY_SYMBOL && ty[1] == TY_POLY && repr_of(c, recv).may_nil) {
+    emit_poly_cmp_ordered(c, "sp_poly_eql", recv, argv[0], b);
+    return 1;
+  }
   int fam[2];
   for (int i = 0; i < 2; i++) {
     fam[i] = nil_cmp_family(c, node[i], ty[i]);

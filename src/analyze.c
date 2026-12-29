@@ -29944,8 +29944,9 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   if (sp_streq(name, "to_ary")) return 1;
   /* (a conversion's helper calls method_missing so, no_splice: desugar_conv_method_missing) */
   if (c->has_conv_mm && sp_streq(name, METHOD_MISSING_NAME)) return 1;
-  /* (and so does the switch on an object in $stdout or $stderr that has no write: sp_user_write_hook) */
-  if (sp_streq(name, METHOD_MISSING_NAME) && (gvar_has_write(c, "stdout") || gvar_has_write(c, "stderr"))) return 1;
+  /* (and so does the switch on an object in $stdout or $stderr, its write or the method_missing that answers for one:
+     sp_user_write_hook) */
+  if ((sp_streq(name, METHOD_MISSING_NAME) || sp_streq(name, "write")) && (gvar_has_write(c, "stdout") || gvar_has_write(c, "stderr"))) return 1;
   if (asker && asker->class_id >= 0 && is_string_class_name(c->classes[asker->class_id].name) &&
       is_shovel_name(name)) return 1;
   if (asker && asker->class_id >= 0 && asker->class_id == comp_core_class(c, CORE_MATCHDATA) &&

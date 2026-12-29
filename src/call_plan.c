@@ -42545,10 +42545,31 @@ int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out) {
   return 2;
 }
 
+/* The write of class k that uses its block: it has a function only as its proc form, which the switch on the stream's
+   object calls with no block */
+static CplanClassHook write_proc_form(Compiler *c, int k) {
+  CplanClassHook none = { -1, -1 };
+  if (k < 0 || k >= c->nclasses || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return none;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, -1, k, "write", CT_METHODS | CT_SHARED, &ml);
+  if (mi < 0 || ml.def_class < 0 || !c->scopes[mi].yields || !c->scopes[mi].reachable || scope_is_shadowed(c, mi) ||
+      c->scopes[mi].is_transplanted_source) return none;
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0 || repr_self_boxed(c, mi)) return none;
+  if (elab_method_versions(c, "write") > 0) {
+    /* (the only def there is, the one every instance has from the start, or versions the switch tells apart) */
+    ElabVersion vs[VER_MAX_ARMS];
+    CplanWriteVersions w;
+    int nv = hook_versions(c, k, "write", vs, VER_MAX_ARMS);
+    int only = nv == 1 && vs[0].v->kind == LR_DEF && !vs[0].v->may && !vs[0].v->body;
+    if (!only && !hook_settled(c, k, vs, nv) && !cplan_write_versions(c, k, &w)) return none;
+  }
+  return (CplanClassHook){ mi, ml.def_class };
+}
 CplanClassHook cplan_write_hook(Compiler *c, int k) {
   CplanClassHook h = hook_target_raw(c, -1, -1, k, "write", 0);
-  if (h.mi < 0) return h;
-  if (c->classes[h.def_class].is_value_type) return (CplanClassHook){ -1, -1 };
+  if (h.mi < 0) h = write_proc_form(c, k);
+  if (h.mi >= 0 && c->classes[h.def_class].is_value_type) return (CplanClassHook){ -1, -1 };
   return h;
 }
 
@@ -42609,8 +42630,8 @@ int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out) {
     if (v->kind == LR_UNDEF || v->kind == LR_REMOVE) continue;
     int owner = -1, mi = v->kind == LR_DEF ? ct_def_version(c, k, "write", 0, v, &owner) : -1;
     const Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
-    if (!m || m->yields || m->nparams < 1 || m->is_transplanted_source || c->classes[m->class_id].is_value_type) return out->n = 0;
-    out->arm[out->n].scope = mi;
+    if (!m || m->nparams < 1 || m->is_transplanted_source || c->classes[m->class_id].is_value_type) return out->n = 0;
+    out->arm[out->n].scope = mi;   /* (one that uses its block runs as its proc form: scope_unspliced_fn) */
     out->arm[out->n++].value = vs[i].n;
   }
   out->cell = vs[0].cell;

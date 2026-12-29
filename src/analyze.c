@@ -12264,6 +12264,19 @@ static int bam_local_empty_hash_only(Compiler *c, int r) {
   }
   return any;
 }
+/* The name literal of capture `id`, its own to stamp: a send by a run-time name hands one argument to every arm
+   (`send(n, "a")`, whose `method` arm captures "a"), and stamped in place each of them read the wrapper's name.
+   -1 where the call has not one argument. */
+static int bam_own_name_arg(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an; const int *av = nt_call_args(nt, id, &an);
+  if (an != 1 || !av) return -1;
+  if (nt_str(nt, av[0], "bam_sym")) return av[0];   /* (stamped before, so copied then) */
+  int base = nt->count, a = nt_clone_subtree(nt, av[0]);
+  nt_node_set_ref(nt, id, "arguments", ast_args(nt, &a, 1));
+  comp_stamp_nodes_from(c, base, id);
+  return a;
+}
 enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -12376,10 +12389,10 @@ static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kc
      `throw(*__bam_r)` would keep the splat its count-sized arms take) */
   if (knf == BAM_VARIADIC) expand_static_splat_args(c, kcall, kcall + 1);
   if (knf == BAM_VARIADIC && kbcall >= 0) expand_static_splat_args(c, kbcall, kbcall + 1);
-  int kan; const int *kav = nt_call_args(nt, id, &kan);
-  if (kan == 1 && kav) {
-    nt_node_set_str(nt, kav[0], "bam_sym", ksym);   /* the name the program captured */
-    nt_node_set_str(nt, kav[0], "value", kwname);
+  int ka = bam_own_name_arg(c, id);
+  if (ka >= 0) {
+    nt_node_set_str(nt, ka, "bam_sym", ksym);   /* the name the program captured */
+    nt_node_set_str(nt, ka, "value", kwname);
   }
   return 1;
 }
@@ -13250,12 +13263,13 @@ static int bam_native_arity(Compiler *c, int k, const char *sym, int *arity) {
 }
 
 /* the capture `id` of `sym` made a capture of the wrapper `wname` */
-static void bam_retarget(NodeTable *nt, int id, const char *sym, const char *wname) {
-  int an; const int *av = nt_call_args(nt, id, &an);
-  if (an != 1 || !av) return;
-  if (nt_kind(nt, av[0]) == NK_StringNode) nt_node_reset_keep_loc(nt, av[0], "SymbolNode");
-  nt_node_set_str(nt, av[0], "bam_sym", sym);   /* the name the program captured */
-  nt_node_set_str(nt, av[0], "value", wname);
+static void bam_retarget(Compiler *c, int id, const char *sym, const char *wname) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int a = bam_own_name_arg(c, id);
+  if (a < 0) return;
+  if (nt_kind(nt, a) == NK_StringNode) nt_node_reset_keep_loc(nt, a, "SymbolNode");
+  nt_node_set_str(nt, a, "bam_sym", sym);   /* the name the program captured */
+  nt_node_set_str(nt, a, "value", wname);
 }
 
 /* Is n a `method` call on the local `nm` of scope sc? */
@@ -13541,12 +13555,11 @@ static int bam_reuse_enclosing_wrapper(Compiler *c, int id, const BamPlan *p) {
   const Scope *ess = es > 0 && es < c->nscopes ? &c->scopes[es] : NULL;
   const char *esym = ess && ess->def_node >= 0 && ess->name ? nt_str(nt, ess->def_node, "bam_sym") : NULL;
   const LocalVar *er = esym ? scope_local((Scope *)ess, "__bam_r") : NULL;
-  int an0 = 0; const int *av0 = esym ? nt_call_args(nt, id, &an0) : NULL;
+  int an0 = 0;
+  if (esym) nt_call_args(nt, id, &an0);
   if (!p->imcap && esym && sp_streq(esym, p->sym) && er &&
-      (er->type == p->rt || (p->rt == TY_POLY && er->type == TY_POLY_ARRAY)) && an0 == 1 && av0) {
-    if (nt_kind(nt, av0[0]) == NK_StringNode) nt_node_reset_keep_loc(nt, av0[0], "SymbolNode");
-    nt_node_set_str(nt, av0[0], "bam_sym", p->sym);
-    nt_node_set_str(nt, av0[0], "value", ess->name);
+      (er->type == p->rt || (p->rt == TY_POLY && er->type == TY_POLY_ARRAY)) && an0 == 1) {
+    bam_retarget(c, id, p->sym, ess->name);
     return 1;
   }
   return 0;
@@ -14530,7 +14543,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (call_target(c, -1, -1, wname, CT_TOP | CT_SHARED, NULL) >= 0) continue;
     if (!bam_compute_arity(c, id, reader_of[q], &p)) continue;
     const char **shared = reader_of[q] ? &reader_wrapper[reader_of[q] - 1][p.passed != 0] : NULL;
-    if (shared && *shared) { bam_retarget(nt, id, p.sym, *shared); changed = 1; continue; }
+    if (shared && *shared) { bam_retarget(c, id, p.sym, *shared); changed = 1; continue; }
     char *key = bam_share_key(c, id, bsm, reader_of[q], &p);
     int had = key ? sp_strint_get(&share, key, -1) : -1;
     if (had >= 0) {
@@ -14540,7 +14553,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
         nt_node_set_int(nt, hdef, "bam_site", id + 1);
         nt_node_set_int(nt, by, "bam_shares", had + 1);
       }
-      bam_retarget(nt, id, p.sym, c->scopes[had].name);
+      bam_retarget(c, id, p.sym, c->scopes[had].name);
       nt_node_set_int(nt, id, "bam_shares", had + 1);
       free(key);
       changed = 1;
@@ -14552,7 +14565,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       sp_strint_put_copy(&share, key, comp_scope_of(c, nt_ref(nt, def, "body"))->idx, 1024);
       free(key);
     }
-    bam_retarget(nt, id, p.sym, wname);
+    bam_retarget(c, id, p.sym, wname);
     if (shared) *shared = nt_str(nt, def, "name");
     changed = 1;
   }

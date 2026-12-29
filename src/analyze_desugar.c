@@ -4326,8 +4326,10 @@ static int bo_owner_asked(const NodeTable *nt) {
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
     const char *nm = k == NK_CallNode || k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
-    if (k == NK_UndefNode) return 1;
-    for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+    int hit = k == NK_UndefNode;
+    for (int i = 0; nm && names[i] && !hit; i++) hit = sp_streq(nm, names[i]);
+    /* (what builtins/ asks of its own classes shows the program nothing) */
+    if (hit && nt_int(nt, id, "node_bi", 0) <= 0 && nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) != SP_LIB_BUILTIN) return 1;
   }
   return 0;
 }

@@ -25598,7 +25598,9 @@ static void emit_user_write_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, " if (");
       emit_write_version_live(c, &w, i, b);
       buf_puts(b, ") {");
-      emit_user_write_arm(c, w.arm[i].scope, c->scopes[w.arm[i].scope].class_id, rv, b);
+      int fn = scope_unspliced_fn(c, w.arm[i].scope);
+      if (fn >= 0) emit_user_write_arm(c, fn, c->scopes[w.arm[i].scope].class_id, rv, b);
+      else buf_puts(b, " return FALSE;\n");
       buf_puts(b, "    }");
     }
     if (nw) buf_puts(b, " return FALSE;\n");

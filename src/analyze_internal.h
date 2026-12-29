@@ -8,6 +8,7 @@
 #include "ffi_spec.h"
 #include "ast_build.h"
 #include "implied_calls.h"
+#include "sp_strtab.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1516,7 +1517,7 @@ void sce_facts_free(struct SceFacts *f);
 int sce_graft_text(Compiler *c, HostStep *h, int owner, const char *text, int site, LoadPoint at, int **out, int *n);   /* a macro's computed class_eval text, grafted, not placed */
 int an_temp_node(NodeTable *nt, Scope *sc, const char *nm, int value);   /* analyze_desugar.c: a local temp's write of value, or (value < 0) its read */
 int bo_shallow_copy(NodeTable *nt, int id);   /* analyze.c: a copy of a call's fields in a fresh node, for the parentheses that run it in the call's place */
-const char *scg_getter_const(const char *name);   /* analyze_desugar.c: the constant a getter of desugar_self_const_get reads */
+const char *scg_getter_const(const char *name);   /* analyze_desugar_const.c: the constant a getter of desugar_self_const_get reads */
 int bo_may_act(Compiler *c, int e);   /* Can evaluating e have an observable effect, including a constant read that may raise? */
 int host_prewalk_shape(NodeTable *nt, const int *ids, int n);   /* a node of the span a pre-walk step reads, or -1 */
 enum { HPS_WALK = 1, HPS_NO_ALIAS = 2 };
@@ -2037,10 +2038,9 @@ int desugar_visibility_names(Compiler *c);
 int desugar_range_reverse_each(Compiler *c);
 int desugar_kernel_yield_override(Compiler *c);
 int desugar_self_const_get(Compiler *c);
-int desugar_value_path_write(Compiler *c);   /* analyze_desugar.c: m::X = v, m a value */
+int desugar_value_path_write(Compiler *c);   /* analyze_desugar_const.c: m::X = v, m a value */
 int desugar_holder_block_self_const(Compiler *c);
 int an_kernel_fn_own_call(Compiler *c, int id, const char *name);   /* analyze.c: is call id of Kernel function name its own, whatever the program defines */
-int holder_subclass_defines(const NodeTable *nt, const char *holder, const char *name);
 int desugar_dynamic_const_get(Compiler *c);
 TyKind return_node_type(Compiler *c, int id);
 const Scope *sg_override_parent(Compiler *c, const Scope *sc);
@@ -2514,4 +2514,34 @@ int ary_operand_has_to_ary(Compiler *c, int id, int op);
 int ix_store_call(NodeTable *nt, int call);
 int ixw_read(NodeTable *nt, const char *name);
 int ix_held_store(NodeTable *nt, const char *vname, int value, int set, int into);
+
+/* shared by analyze_desugar.c and analyze_desugar_const.c */
+typedef struct {
+  char **qn;          /* each class and module node's qualified name */
+  int *grp, *next;    /* its group, and the next node of the group or -1 */
+  int *head;          /* each group's first node */
+  ANameHash names;    /* the groups' names */
+  int as_written;     /* the modules of one include are searched in the order written */
+  SpStrIntMap def;    /* "group name": the last body of the group that defines the name, plus one */
+  char *has_inc;      /* per group: a body includes */
+  int *last_inc;      /* per group: the last include or prepend among its ancestors, -2 before asked */
+} ScgQual;
+const char *scg_const_name(const NodeTable *nt, int n);
+void scg_qual_build(const NodeTable *nt, const int *parent, int n0, ScgQual *q);
+void scg_qual_free(ScgQual *q, int n0);
+int scg_qual_resolve(const NodeTable *nt, const int *parent, const ScgQual *q, int scope, int path);
+int scg_qual_includes(const NodeTable *nt, const int *parent, const ScgQual *q, int x, int prepends,
+                      int *out, int cap);
+int scg_qual_super(const NodeTable *nt, const int *parent, const ScgQual *q, int g);
+void cg_collect(const NodeTable *nt, const char *mn, int n0, char ***names, int *nn, int *cap);
+void cg_collect_qual(const NodeTable *nt, const int *parent, const ScgQual *q, int g, int n0,
+                     char ***names, int *nn, int *cap);
+int cg_blank_slate(const NodeTable *nt, int n0, int cls, int depth);
+int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
+           char **names, int nn, const char *mod, const char *rbn, int plain);
+int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
+int fwd_new_node_like(NodeTable *nt, int like, const char *ty);
+char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper);
+int inh_scope_of(const NodeTable *nt, const int *parent, int id);
+const char *sym_or_str_literal(const NodeTable *nt, int node);
 #endif

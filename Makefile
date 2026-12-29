@@ -466,6 +466,8 @@ SPINEL_OBJ  += build/csrc/analyze_desugar_engine.o
 # Index-assignment, attribute/constant/reopened op-write, rescue `===`, and
 # class-body `unless method_defined?` guard desugaring.
 SPINEL_OBJ  += build/csrc/analyze_desugar_op_write.o build/csrc/analyze_desugar_rescue_eqq.o build/csrc/analyze_desugar_md_guard.o
+# Constant lookup, value-path constant write, and dynamic const_get / const_defined? desugaring.
+SPINEL_OBJ  += build/csrc/analyze_desugar_const.o
 # The operand-order record (order_plan.c; --dump-order).
 SPINEL_HDRS += src/order_plan.h
 SPINEL_OBJ  += build/csrc/order_plan.o

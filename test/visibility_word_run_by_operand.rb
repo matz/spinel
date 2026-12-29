@@ -44,3 +44,22 @@ class Given < Base
 end
 w = Given.new
 p w.public_send(:f, Given.open!)
+
+# A keyword's key, and an operand whose value is nil, run ahead of the test too.
+class KeyBase
+  private def g(k) = k
+  private def h(x) = 7
+end
+class KeyUnder < KeyBase
+  def self.key
+    public(:g)
+    :x
+  end
+
+  def self.open!
+    public :h
+    nil
+  end
+end
+p KeyUnder.new.g(KeyUnder.key => 1)
+p KeyUnder.new.h(KeyUnder.open!)

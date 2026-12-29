@@ -67796,6 +67796,8 @@ int desugar_bare_kernel_split(Compiler *c) {
     changed = 1;
   }
   free(split); free(ks);
+  /* (a splatted printf waited for its arms: Kernel's is spread now, and so is one that is not parted) */
+  changed |= an_spread_waiting_printf(c, 1);
   return changed;
 }
 /* Does every object call id can run on reach Object (cplan_self_reaches_object): a bare call's selves

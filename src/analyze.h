@@ -339,6 +339,7 @@ extern int g_dump_load_record;   /* --dump-load-record */
    end of the load phase. */
 enum { ELAB_NO, ELAB_YES, ELAB_UNKNOWN };
 int elab_const_may_fall_out(Compiler *c, int node, int *inner, int *outer, int *inner_w, int *outer_w);
+const ANameHash *elab_const_fallout_names(Compiler *c);
 /* (an answer of the method lookups that read an undef: the lookup stops
    there, the name is undefined: elab_main_singleton_at) */
 enum { ELAB_STOP = 3 };
@@ -609,9 +610,6 @@ int elab_name_has_multi(const Compiler *c, const char *name);
 /* Is a version of `name`, on any class, an alias (yes where nothing is recorded)? */
 int elab_name_aliased(Compiler *c, const char *name);
 int elab_chain_has_unplaced(Compiler *c, int cls, const char *name);
-int elab_class_has_explicit_super(const Compiler *c, int cls);
-int elab_class_super_resolved(Compiler *c, int cls);
-int elab_super_is_unreopened_core(Compiler *c, int cls);
 typedef struct { char **v; int n, cap; char **cb; int ncb, ccb; } ElabMade;   /* the names class-body macros made, sorted */
 void elab_made_add(ElabMade *m, const char *name);
 int elab_made_has(const ElabMade *m, const char *name);
@@ -699,7 +697,7 @@ int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding 
 /* ...the class side's (elab_next_forwarding hands both sides) */
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out);
-int elab_only_inherited_words(Compiler *c, int cls, const char *name);
+int elab_only_inherited_words(Compiler *c, int cls, int sg, const char *name);
 /* ...and whether a word that always runs, in the body that makes the class (no query comes before it), and changes
    the inherited visibility left cls an entry of its own for the
    name (`private :m` in a subclass), which no later remove or undef took away: ELAB_YES or ELAB_NO; ELAB_UNKNOWN where
@@ -2403,6 +2401,8 @@ int face_active(void);
 /* how many codegen views are open (codegen_view.c): a view pins nodes'
    types while an arm is emitted, 0 outside the emission */
 int view_depth(void);
+const char *view_swap_target(Compiler *c, int node, int include_index_ctor);
+const char *view_swap_name(Compiler *c, int node);
 void an_face_push(int node, TyKind kind);
 void an_retype_push(int node, TyKind kind);   /* a pin that is no face (a Range subclass instance as its Range) */
 void an_face_pop(void);

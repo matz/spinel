@@ -1,0 +1,5 @@
+[Inc, [[true, false], [true, false], [true, false], [true, false]]]
+[Under, [[false, false], [true, false], [true, false], [true, false]]]
+[Again, [[false, false], [true, false], [true, false], [true, false]]]
+[Taken, [[false, true], [false, false], [true, false], [false, false]]]
+[Ahead, [[true, false], [true, false], [true, false], [true, false]]]

@@ -1,0 +1,4 @@
+note:1
+related:bio
+related:pet
+{"bio" => :destroy, "pet" => nil}

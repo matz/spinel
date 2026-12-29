@@ -8,6 +8,9 @@ p Rational(2**70, 0.5)
 p Rational(0.5, 2**70)
 p Rational("10000000000000000000000/3", 2)
 p Rational(1, "10000000000000000000000/3")
+p Rational("100000000000000000000e-1_0", 1)
+p Rational("100000000000000000000e-1_0", 1, exception: false)
+p Rational("1/100000000000000000000e-1_0")
 
 # Identity preserved for small Rational
 r = Rational(3, 4)
@@ -96,6 +99,79 @@ p Rational(MissingUnrelated.new, exception: false)
 p Rational(:bad, 0, exception: false)
 p Rational(nil, Float::NAN, exception: false)
 p Rational("bad", Float::NAN, exception: false)
+
+# Two-phase operand conversion order (to_int on both operands before to_r)
+class StateNum
+  def to_r = Rational($rat_state, 1)
+end
+
+class StateDen
+  def to_int
+    $rat_state = 2
+    2
+  end
+end
+
+class FixedDen
+  def to_int = 2
+end
+
+class BadToRStr
+  def to_r = "bad"
+end
+
+class BadToRInt
+  def to_r = 42
+end
+
+class BadToRNil
+  def to_r = nil
+end
+
+class BadToRNoMeth
+  def to_r = raise(NoMethodError, "boom")
+end
+
+class BadToIntStr
+  def to_int = "bad"
+end
+
+class BadToIntNoMeth
+  def to_int = raise(NoMethodError, "boom")
+end
+
+class BadToIntWithPrivToR
+  def to_int
+    $rat_trace << :to_int
+    "bad"
+  end
+  private
+  def to_r
+    $rat_trace << :to_r
+    Rational(3, 4)
+  end
+end
+
+$rat_state = 1
+p [:stateful_raise, Rational(StateNum.new, StateDen.new)]
+$rat_state = 1
+p [:stateful_soft, Rational(StateNum.new, StateDen.new, exception: false)]
+$rat_state = 1
+p [:fixed_raise, Rational(StateNum.new, FixedDen.new)]
+$rat_state = 1
+p [:fixed_soft, Rational(StateNum.new, FixedDen.new, exception: false)]
+
+p [:priv_only_2_soft, Rational(PrivateToROnly.new, 2, exception: false)]
+p [:bad_tor_str_2, Rational(BadToRStr.new, 2, exception: false)]
+p [:bad_tor_int_2, Rational(BadToRInt.new, 2, exception: false)]
+p [:bad_tor_nil_2, Rational(BadToRNil.new, 2, exception: false)]
+p [:bad_tor_nm_2, Rational(BadToRNoMeth.new, 2, exception: false)]
+p [:bad_toint_str_2, Rational(BadToIntStr.new, 2, exception: false)]
+p [:bad_toint_nm_2, Rational(BadToIntNoMeth.new, 2, exception: false)]
+p [:missing_obj_2, Rational(Object.new, 2, exception: false)]
+p [:missing_unrel_2, Rational(MissingUnrelated.new, 2, exception: false)]
+$rat_trace = []
+p [:bad_toint_priv_tor, Rational(BadToIntWithPrivToR.new, 2, exception: false), $rat_trace]
 
 [
   -> { Rational(Float::NAN) },

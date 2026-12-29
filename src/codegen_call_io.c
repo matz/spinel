@@ -2627,7 +2627,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
   emit_expr(c, recv, &rb);
   io_hold_effectful_recv(c, name, recv, argc, &rb);
   if (!argc && sp_streq(name, "size")) guard_io_builtin_recv(c, id, name, 0, &rb);
-  if (!recv_never_nil(c, recv) && !nt_safe_nav(nt, id) && !view_nil_tested(c, recv) &&
+  if (!recv_never_nil(c, recv) && !comp_safe_nav(c, id) && !view_nil_tested(c, recv) &&
       core_method_vis("NilClass", name, 1, NULL) != 1) {
     int t = ++g_tmp;
     Buf nb = {0};

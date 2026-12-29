@@ -1,0 +1,6 @@
+[true, [:early, 0], [:early, 0], true, [:early, 0]]
+[false, "method 'x' for class '#<Class:Early>' is private", "private method 'x' called for class Early", false, "private method 'y' called for an instance of Early"]
+[false, "method 'x' for class '#<Class:Closed>' is private", "private method 'x' called for class Closed", false, "private method 'y' called for an instance of Closed"]
+[true, [:late, 0], [:late, 0], true, [:late, 0]]
+[true, [:late, 0], [:late, 0], true, [:late, 0]]
+[true, [:late, 0], [:late, 0], true, [:late, 0]]

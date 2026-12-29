@@ -137,7 +137,7 @@ static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
 
 static int repr_cg_ctx_is_plain(const Compiler *c, int node) {
   return g_cg.self.ie_class_id < 0 && !g_cg.self.ie_nil_ivars && g_cg.self.class_body_id < 0 &&
-         g_cg.arm.sn_skip < 0 && c->io_builtin_node != node && !g_arm.builtin_arm && !g_arm.arm_cls;
+         g_cg.arm.sn_skip < 0 && comp_node_plain(c, node) && !g_arm.builtin_arm && !g_arm.arm_cls;
 }
 
 static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx);
@@ -476,7 +476,7 @@ static int node_is_oint_call_builtin(Compiler *c, const NodeTable *nt, int node,
   if (r >= 0 && ty_is_hash(rt) && sp_streq(nm, "dig") && an >= 1) return 1;
   if (r >= 0 && (ty_is_array(rt) || ty_is_hash(rt)) && sp_streq(nm, "fetch") && an == 2 && av &&
       (nt_kind(nt, av[1]) == NK_NilNode || node_is_oint_ctx(c, av[1], ctx))) return 1;
-  if (r >= 0 && sp_streq(nm, "sum") && nt_safe_nav(nt, node) && ctx.sn_skip == node && ty_is_num_array(rt)) return 0;
+  if (r >= 0 && sp_streq(nm, "sum") && comp_safe_nav(c, node) && ctx.sn_skip == node && ty_is_num_array(rt)) return 0;
   if (r >= 0 && sp_streq(nm, "sum") && blk < 0 && (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) {
     if (!(av && an == 1 && nullable_int_value(c, av[0]))) return 0;
   }
@@ -559,7 +559,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
   case NK_CallAndWriteNode:
     return node_is_oint_call_op_write(c, nt, node, k, ctx);
   case NK_CallNode: {
-    if (nt_safe_nav(nt, node) && ctx.sn_skip != node) {
+    if (comp_safe_nav(c, node) && ctx.sn_skip != node) {
       if (sn_guard_pending(c, node)) return 1;
       /* a yield is typed nil where this site's block answers nil: the call is
          nil there with no guard, in the form the other sites' answers take */
@@ -1412,7 +1412,6 @@ static Repr repr_of_ctx(const Compiler *c, int node, ReprQueryCtx ctx) {
 static int repr_cache_eligible(const Compiler *c, int node) {
   return c->repr_sealed && c->node_repr && node >= 0 && node < c->node_repr_cap &&
          g_cg.yield.block_id < 0 && view_depth() == 0 && comp_scope_move_depth() == 0 &&
-         c->nt->nstr_swaps == 0 && c->nt->str_swap_overflow == 0 &&
          !imemo_dep_on && !ivs_in_flight(c) && comp_ty_edits != 0;
 }
 

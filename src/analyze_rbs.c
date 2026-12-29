@@ -928,6 +928,25 @@ static int sd_class_kind(Compiler *c, int k) {
   return mask;
 }
 
+/* Is `R.vn` (R the constant node rv) the constructor of a program class that
+   makes an instance of it: vn is new, R names a class (not a module, nor a
+   builtin's reopening such as Class), and no `new` the program defines on a
+   class side or in a module can answer it instead? */
+static int sd_plain_ctor(Compiler *c, int rv, const char *vn) {
+  if (!vn || !sp_streq(vn, "new")) return 0;
+  int ci = const_node_class_index(c, rv);
+  if (ci < 0 || ci >= c->nclasses || comp_class_is_module(c, &c->classes[ci]) || is_builtin_reopen(c->classes[ci].name)) return 0;
+  for (int si = an_scopes_named_first(c, "new"); si >= 1; si = an_scopes_named_next(c, "new", si)) {
+    const Scope *s = &c->scopes[si];
+    if (s->class_id < 0 || s->class_id >= c->nclasses) return 0;
+    if (comp_class_is_module(c, &c->classes[s->class_id])) return 0;
+    if (!s->is_cmethod) continue;
+    for (int p = ci; p >= 0 && p < c->nclasses; p = c->classes[p].parent)
+      if (p == s->class_id) return 0;
+  }
+  return 1;
+}
+
 static int sd_safe_name(const char *nm) {
   static const char *const safe[] = {
     "size", "length", "count", "empty?", "nil?", "is_a?", "kind_of?", "instance_of?", "==", "!=", "equal?", "eql?",
@@ -1234,13 +1253,14 @@ static int sd_tm_node(Compiler *c, int id) {
       int m = v >= 0 ? sd_tm(c, v) : 0;
       /* a constant whose value is a leaf class is a leaf; so is one the pass
          cannot resolve to a class (a call other than a Struct or Data
-         builder) */
+         builder, or than the plain constructor of a program class, whose
+         value is an instance: `APP = App.new`) */
       if (!m && v >= 0 && nt_kind(nt, v) == NK_CallNode) {
         const char *vn = nt_str(nt, v, "name"), *rn = NULL;
         int rv = nt_ref(nt, v, "receiver");
         if (rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) rn = nt_str(nt, rv, "name");
         int builder = vn && rn && ((sp_streq(rn, "Struct") && sp_streq(vn, "new")) || (sp_streq(rn, "Data") && sp_streq(vn, "define")));
-        if (!builder) m = g_sd.allk;
+        if (!builder && !(rn && sd_plain_ctor(c, rv, vn))) m = g_sd.allk;
       }
       sd_or(&g_sd.leaves, cn, m);
       return m;

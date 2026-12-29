@@ -1,0 +1,53 @@
+# A constant holding an instance a program class's constructor made
+# (APP = Box.new) is no class below String: reading it as an argument does
+# not make a String subclass's instance reach every method of the name that
+# reads the argument back (Label#to_s here, then every `to_s`), so a
+# `#: (String) -> String` pin keeps its String, and a Hash[String, String]
+# built from it fits a slot of that type.
+
+class Request
+  attr_accessor :path_params #: Hash[String, String]?
+
+  #: (String) -> String
+  def self.seg_value(path)
+    path.to_s
+  end
+end
+
+class Label
+  def initialize(text) = @text = text
+  def to_s = @text
+end
+
+class Router
+  #: (String, Request) -> void
+  def match(path, request)
+    h = { "" => "" }
+    h.delete("")
+    h["id"] = Request.seg_value(path)
+    request.path_params = h
+  end
+end
+
+class Box
+end
+
+APP = Box.new
+
+r = Request.new
+Router.new.match("/12", r)
+p r.path_params
+
+def make_label = Label.new(APP)
+p make_label.to_s.class
+
+# A String subclass's instance still goes through a String pin as itself.
+class Name < String
+  def shout = upcase + "!"
+end
+
+#: (String) -> String
+def echo(s) = s
+
+n = Name.new("ada")
+p echo(n), echo(n).class, n.shout

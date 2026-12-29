@@ -18987,6 +18987,29 @@ static int dtb_helper_of(Compiler *c, int id) {
   for (int i = 0; sc && i < ad->dtb.n; i++) if (ad->dtb.v[i].scope == sc->idx) return i;
   return -1;
 }
+/* Whether the program defines `__send__` at the top level, on an instance,
+   or on a class, outside a pass-through `super`: a helper calling
+   `r.__send__` would dispatch to the override for a site's Kernel#send. */
+static int dtb_dunder_send_defined(Compiler *c) {
+  int tmi = comp_name_responder(c, -1, "__send__", 0);
+  if (tmi >= 0 && c->scopes[tmi].class_id < 0 && !send_def_just_supers(c, tmi)) return 1;
+  for (int side = 0; side < 2; side++) {
+    int n;
+    const int *rs = comp_name_responders(c, "__send__", side, &n);
+    if (rs) {
+      for (int i = 0; i < n; i++)
+        if (!send_def_just_supers(c, rs[2 * i + 1])) return 1;
+    }
+    else {
+      for (int k = 0; k < c->nclasses; k++) {
+        int mi = comp_name_responder(c, k, "__send__", CT_OWN | (side ? CT_CMETHOD : 0));
+        if (mi >= 0 && !send_def_just_supers(c, mi)) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 /* Does send id (of name sn) on recv, whose arms are the names use[0..nuse), go to its receiver class's helper?
    Rewritten into the helper's call where it does. The helper's own send takes every name its sites have arms of
    (desugar_dynamic_send_inner): a site with a name the helper's send, lowered already, has no arm of keeps its
@@ -19017,7 +19040,7 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed
   int any = computed && rt == TY_POLY && cls_fact_node(c, recv) &&
             (mode == 1 || (nuse >= DTB_ANY_NAMES && cls_fact_unbounded(c, recv)));
   /* (the helper sends with __send__, which one of the receivers may answer itself where the site's `send` is Kernel's) */
-  if (any && !sp_streq(sn, "public_send") && send_family_defined_anywhere(c, "__send__")) return 0;
+  if (any && !sp_streq(sn, "public_send") && dtb_dunder_send_defined(c)) return 0;
   if (!any && (rt == TY_CLASS || ty_is_untyped(rt) || !builtin_class_of_type(rt) || dsend_recv_unsettled(c, recv))) return 0;
   /* (not a name the program defines where a builtin value finds it: a top-level def, a method of a builtin class or
      module it reopens, whose arm on the receiver the helper's send does not make as the site's does) */
@@ -19325,6 +19348,7 @@ static int dtb_top_route(Compiler *c, int id, int recv, const char *sn, const in
   NodeTable *nt = (NodeTable *)c->nt;
   int mode = dsend_env_mode();
   if (mode == 2 || (mode != 1 && *nuse < DTB_AUTO_NAMES) || argc - 1 > DTB_TOP_ARGS) return -1;
+  if (!sp_streq(sn, "public_send") && dtb_dunder_send_defined(c)) return -1;
   char key[160];
   if (recv < 0 || !dtb_top_key(c, id, recv, sn, argv, argc, key, sizeof key)) return -1;
   if (mode != 1 && !dtop_shared(c, key)) return -1;
@@ -20096,7 +20120,20 @@ static void dsend_hoist_recv_and_finalize(Compiler *c, NodeTable *nt, const Dsen
       nt_node_set_ref(nt, pr, "body", sn);
       nt_node_set_int(nt, pr, "dsr_recv", 1);
       scope_local_intern(comp_scope_of(c, id), tname);
-      for (int k = 0; k < narm; k++) nt_node_set_ref(nt, arms[k], "receiver", ta);
+      for (int k = 0; k < narm; k++) {
+        if (nt_int(nt, arms[k], "dsend_top", 0)) {
+          int an = 0, a = nt_ref(nt, arms[k], "arguments");
+          const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+          if (an > 0 && av && an <= 2 + DTB_TOP_ARGS) {
+            int mv[2 + DTB_TOP_ARGS];
+            mv[0] = ta;
+            for (int j = 1; j < an; j++) mv[j] = av[j];
+            nt_node_set_arr(nt, a, "arguments", mv, an);
+          }
+          continue;
+        }
+        nt_node_set_ref(nt, arms[k], "receiver", ta);
+      }
       for (int k = 0; k < nmm_tests; k++) nt_node_set_ref(nt, mm_tests[k], "receiver", ta);
       cls_fact_same(c, ta, st->recv);
       nt_node_set_ref(nt, id, "receiver", pr);

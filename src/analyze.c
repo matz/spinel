@@ -15414,7 +15414,8 @@ static int expand_literal_splat_args(Compiler *c) {
       if (call_target(c, id, -1, nm, CT_TOP | CT_INCLUDED, NULL) >= 0)
         continue;   /* a user method: native splat path */
     }
-    else {
+    /* (a send takes any count, whatever its receiver comes to: its name is among them) */
+    else if (!is_send_family(nm) || send_family_user_answers(c, id, recv, nm)) {
       TyKind rt = infer_type(c, recv);
       /* (a class's exec block binds its parameters from plain positionals,
          desugar_class_eval_value; class_eval's block takes none) */

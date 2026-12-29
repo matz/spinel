@@ -21156,7 +21156,7 @@ static int emit_call_stmt_nil_guard(Compiler *c, int id, Buf *b, int indent, con
 static int emit_call_stmt_attr_writer_direct(Compiler *c, int id, int recv, TyKind rt, const char *base,
                                              int an, const int *argv, Buf *b, int indent, const NodeTable *nt) {
   Buf vb = {0};
-  if (emit_buf_stmt(b, indent, NULL, &vb, emit_vis_refusal(c, id, &vb))) return 1;
+  if (emit_buf_stmt(b, indent, NULL, &vb, emit_vis_refusal(c, id, &vb) || emit_attr_count_refusal(c, id, recv, an, argv, 1, &vb))) return 1;
   if (an < 1) return 0;
   emit_protected_self_closed_ahead(c, id, g_pre ? g_pre : b, g_pre ? g_indent : indent);
   int rc = ty_object_class(rt);

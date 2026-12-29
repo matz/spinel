@@ -27451,6 +27451,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
   if (cplan_sg_accessor(c, id, ci, name, &base) != CP_SG_SLOT) return 0;
   if (name_is_plain_setter(name)) {
     /* setter */
+    if (emit_attr_count_refusal(c, id, -1, argc, argv, 1, b)) return 1;
     const char *fk = comp_class_is_module(c, cls) ? "Module" : "Class";
     const char *fn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : cls->name;
     /* a splat for the value (`K.public_send(:x=, *args)`): its one element,

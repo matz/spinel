@@ -2067,6 +2067,16 @@ static int emit_poly_array_quant_or_count(Compiler *c, int id, const char *name,
   return 0;
 }
 
+static void emit_fetch_ignored_default(Compiler *c, int key, int dflt, Buf *b);
+/* The default beside a block handed in as a proc, an argument that runs on a hit too, held boxed: the answer to a miss
+   where the proc is nil. The temp's number. */
+static int emit_fetch_default_held(Compiler *c, int dflt, Buf *b) {
+  int td = ++g_tmp;
+  buf_printf(b, " sp_RbVal _t%d = ", td);
+  emit_boxed(c, dflt, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", td);
+  return td;
+}
 static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
   if (argc != 1 && argc != 2) return 0;
   const NodeTable *nt = c->nt;
@@ -2075,16 +2085,20 @@ static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const 
   Buf ra = expr_buf(c, recv);
   /* rooted across the index argument, as the typed-array arm is */
   buf_puts(b, "({ "); emit_root_ptr(b, "sp_PolyArray", ta, ra.p, ""); free(ra.p);
+  int proc_arg = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode, saved = g_argov.n;
+  if (argc == 2 && blk >= 0 && !proc_arg) emit_fetch_ignored_default(c, argv[0], argv[1], b);
   buf_printf(b, " sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, ";");
+  view_unbind(saved);
+  int td = argc == 2 && proc_arg ? emit_fetch_default_held(c, argv[1], b) : -1;
   buf_printf(b, " sp_int _t%d = sp_PolyArray_length(_t%d);", tn, ta);
   buf_printf(b, " sp_int _t%d = _t%d < 0 ? _t%d + _t%d : _t%d;", tnorm, ti, ti, tn, ti);
   buf_printf(b, " (_t%d >= 0 && _t%d < _t%d) ? sp_PolyArray_get(_t%d, _t%d) :", tnorm, tnorm, tn, ta, tnorm);
   if (argc == 2 && blk < 0) {
     buf_puts(b, " "); emit_boxed(c, argv[1], b); buf_puts(b, "; })");
   }
-  else if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
+  else if (proc_arg) {
     /* a proc handed in (`&b` holding one, or nil): called with the missing index, where a nil one leaves
-       the IndexError */
+       the default or the IndexError */
     Buf pp = {0};
     int pb = resolve_forwarded_block(c, blk);
     const char *fwd = forwarded_real_proc(blk, pb);
@@ -2092,12 +2106,13 @@ static int emit_poly_array_fetch(Compiler *c, int id, int recv, int argc, const 
     else buf_puts(&pp, fwd ? fwd : "NULL");
     int tpa = ++g_tmp;
     buf_puts(b, " ({ "); emit_root_ptr(b, "sp_Proc", tpa, pp.p, " ");
-    buf_printf(b, "if (!_t%d) sp_raise_cls(\"IndexError\","
-                  " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
-                  " (long long)_t%d, (long long)-_t%d, (long long)_t%d));"
-                  " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
-                  " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); }); })",
-               tpa, ti, tn, tn, ti, ti, tpa);
+    if (td >= 0) buf_printf(b, "!_t%d ? _t%d : ({", tpa, td);
+    else buf_printf(b, "if (!_t%d) sp_raise_cls(\"IndexError\","
+                       " sp_sprintf(\"index %%lld outside of array bounds: %%lld...%%lld\","
+                       " (long long)_t%d, (long long)-_t%d, (long long)_t%d));", tpa, ti, tn, tn);
+    buf_printf(b, " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                  " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); %s}); })",
+               ti, ti, tpa, td >= 0 ? "}); " : "");
     free(pp.p);
   }
   else if (blk >= 0) {
@@ -2988,7 +3003,11 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
   int held = argc == 1 && blk < 0 && !fwd_proc && fetch_recv_in_slot(c, recv, argv[0], ra.p);
   buf_printf(b, "({ sp_%sArray *_t%d = %s;", k, ta, ra.p ? ra.p : "NULL"); free(ra.p);
   if (!held) buf_printf(b, " SP_GC_ROOT(_t%d);", ta);
+  int saved = g_argov.n;
+  if (argc == 2 && blk >= 0) emit_fetch_ignored_default(c, argv[0], argv[1], b);
   buf_printf(b, " sp_int _t%d = ", ti); emit_int_expr(c, argv[0], b); buf_puts(b, ";");
+  view_unbind(saved);
+  int td = argc == 2 && fwd_proc ? emit_fetch_default_held(c, argv[1], b) : -1;
   buf_printf(b, " sp_int _t%d = sp_%sArray_length(_t%d);", tn, k, ta);
   buf_printf(b, " sp_int _t%d = _t%d < 0 ? _t%d + _t%d : _t%d;", tnorm, ti, ti, tn, ti);
   buf_printf(b, " (_t%d >= 0 && _t%d < _t%d) ? ", tnorm, tnorm, tn);
@@ -3015,7 +3034,7 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
     if (rd) buf_puts(b, ")");
   }
   buf_puts(b, " :");
-  if (argc == 2) {
+  if (argc == 2 && blk < 0 && !fwd_proc) {
     buf_puts(b, " ");
     if (boxed && repr_of(c, argv[1]).kind != RK_BOXED) emit_boxed(c, argv[1], b);
     else if (fo) emit_oint_expr(c, argv[1], et, b);
@@ -3037,15 +3056,17 @@ static void emit_kind_array_fetch(Compiler *c, int id, Buf *b, int recv, int arg
   }
   else if (fwd_proc) {
     /* the proc called with the missing index, its answer in the element's
-       form; a nil one (no block after all) leaves the IndexError */
+       form; a nil one (no block after all) leaves the default or the IndexError */
     int tp = ++g_tmp;
     Buf pc; memset(&pc, 0, sizeof pc);
-    buf_printf(&pc, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); if (!_t%d) sp_raise_cls(\"IndexError\","
-                    " sp_sprintf(\"index %%lld outside of array bounds: -%%lld...%%lld\","
-                    " (long long)_t%d, (long long)_t%d, (long long)_t%d));"
-                    " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
-                    " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); })",
-               tp, fwd_proc, tp, tp, ti, tn, tn, ti, ti, tp);
+    buf_printf(&pc, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tp, fwd_proc, tp);
+    if (td >= 0) buf_printf(&pc, "!_t%d ? _t%d : ({", tp, td);
+    else buf_printf(&pc, "if (!_t%d) sp_raise_cls(\"IndexError\","
+                         " sp_sprintf(\"index %%lld outside of array bounds: -%%lld...%%lld\","
+                         " (long long)_t%d, (long long)_t%d, (long long)_t%d));", tp, ti, tn, tn);
+    buf_printf(&pc, " _sp_proc_poly_args[0] = sp_box_int(_t%d); sp_int _sl[1] = { _t%d };"
+                    " sp_poly_callable_call(sp_box_obj(_t%d, SP_BUILTIN_PROC), 1, _sl); %s})",
+               ti, ti, tp, td >= 0 ? "}); " : "");
     buf_puts(b, " ");
     if (boxed) buf_puts(b, pc.p);
     else if (fo) buf_printf(b, "%s(%s)", et == TY_FLOAT ? "sp_unbox_ofloat" : "sp_unbox_oint", pc.p);
@@ -13388,6 +13409,20 @@ static int emit_obj_reader_recv_open(Compiler *c, const NodeTable *nt, int recv,
   return 1;
 }
 
+/* See codegen_internal.h. */
+int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *argv, int takes, Buf *b) {
+  if (argc == takes || nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_FORWARDING | NT_ARG_BLOCK)) return 0;
+  if (argc > 0 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode && nt_hash_has_splat(c->nt, argv[argc - 1])) return 0;
+  buf_puts(b, "({ ");
+  for (int k = recv >= 0 ? -1 : 0; k < argc; k++) {
+    buf_puts(b, "(void)("); emit_expr_for_effect(c, k < 0 ? recv : argv[k], b); buf_puts(b, "); ");
+  }
+  buf_printf(b, "sp_raise_cls(\"ArgumentError\","
+                " \"wrong number of arguments (given %d, expected %d)\"); %s; })",
+             argc, takes, raise_tail_c(c, id, repr_as_ty(c, id)));
+  return 1;
+}
+
 /* Emit an attr_reader field access (with arity check, subclass override dispatch, handle/oint handling). */
 static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                    const char *name, int recv, TyKind rt, int cid,
@@ -13395,18 +13430,7 @@ static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable 
   MethodLookup rml = { .def_class = -1 };
   if (!call_attr_target(c, id, cid, name, 0, &rml)) return 0;
   int rdc = rml.def_class;
-  int rdr_dynamic = nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_FORWARDING | NT_ARG_BLOCK);
-  if (argc > 0 && !rdr_dynamic) {
-    TyKind rrty2 = repr_as_ty(c, id);
-    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
-    for (int ra = 0; ra < argc; ra++) {
-      buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[ra], b); buf_puts(b, "); ");
-    }
-    buf_printf(b, "sp_raise_cls(\"ArgumentError\","
-                  " \"wrong number of arguments (given %d, expected 0)\"); %s; })",
-               argc, raise_tail_c(c, id, rrty2));
-    return 1;
-  }
+  if (emit_attr_count_refusal(c, id, recv, argc, argv, 0, b)) return 1;
   const char *rn2 = comp_resolve_alias(c, cid, name);
   int rcls = rdc >= 0 ? rdc : cid;
   HolderRef rdh;
@@ -18671,6 +18695,23 @@ static void emit_ivar_name_sym(Compiler *c, int arg, Buf *b) {
 }
 
 
+/* Does the statement being written compare a run-time ivar name by its Symbol's id, a constant of the program, in place
+   of its text? Each name then takes a place in the Symbol table, which a boxed receiver's switch over many names
+   earns back in its own length, and it runs no strcmp. */
+static int g_ivar_by_id;
+enum { IVAR_BY_ID_NAMES = 48 };
+static int ivar_by_id_wanted(Compiler *c) {
+  int n = 0;
+  for (int k = 0; k < c->nclasses && n < IVAR_BY_ID_NAMES; k++)
+    if (c->classes[k].instantiated && !class_is_builtin_reopen(c, k)) n += c->classes[k].nivars;
+  return n >= IVAR_BY_ID_NAMES;
+}
+/* the test whether the sp_sym `syv`, its text in `_n`, names the ivar `sym` */
+static void emit_ivar_name_test(Compiler *c, const char *syv, const char *sym, Buf *b) {
+  if (g_ivar_by_id) buf_printf(b, "%s == (sp_sym)%d", syv, comp_sym_intern(c, sym));
+  else buf_printf(b, "strcmp(_n, \"%s\") == 0", sym);
+}
+
 /* NameError for a name that is no instance variable's, as CRuby raises
    before it looks anything up */
 static void emit_ivar_name_check(const char *syv, const char *recv, Buf *b) {
@@ -18705,7 +18746,7 @@ static void ivar_get_by_name_from(Compiler *c, int k, int first, const char *obj
     TyKind t = ci->ivar_types[iv];
     char fld[400];
     snprintf(fld, sizeof fld, "%siv_%s", objp, iv_c(sym + 1));
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) %s = ", any ? "else " : "", sym, out);
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_printf(b, ") %s = ", out);
     if (oint_kind(t) && ivar_has_nilbit(c, k, iv)) {
       char bit[400]; ivar_nilbit_test(c, k, iv, objp, bit, sizeof bit);
       buf_printf(b, "(%s ? sp_box_nil() : %s(%s))", bit, t == TY_FLOAT ? "sp_box_float" : "sp_box_int", fld);
@@ -18741,7 +18782,7 @@ void emit_ivar_defined_by_name(Compiler *c, int k, const char *objp, const char 
   for (int iv = ci->is_struct ? ci->nmembers : 0; iv < ci->nivars; iv++) {
     const char *sym = ci->ivars[iv];
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_INST)) continue;
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) %s = ", any ? "else " : "", sym, out);
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_printf(b, ") %s = ", out);
     if ((ivar_set_kind(c, k, sym) & 1) || poly_ivar_unset_marked(c, k, iv)) {
       char ex[400], tb[600];
       snprintf(ex, sizeof ex, "%siv_%s", objp, iv_c(sym + 1));
@@ -18894,7 +18935,7 @@ static void emit_toplevel_ivar_get_by_name(Compiler *c, const char *syv, const c
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_CLASS)) continue;
     char slot[300]; snprintf(slot, sizeof slot, "civ_toplevel_%s", iv_c(sym + 1));
     TyKind mt = ci->ivar_types[iv];
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) %s = ", any ? "else " : "", sym, out);
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_printf(b, ") %s = ", out);
     if (civ_is_oint(c, main_ci, iv)) buf_printf(b, "%s(%s)", oint_box(mt), slot);
     else emit_boxed_repr(c, repr_storage(c, mt), slot, b);
     buf_puts(b, "; ");
@@ -19038,7 +19079,7 @@ static void ivar_set_by_name_from(Compiler *c, int k, int first, const char *obj
     const char *sym = ci->ivars[iv];
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_INST)) continue;
     TyKind t = ci->ivar_types[iv];
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) { ", any ? "else " : "", sym);
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_puts(b, ") { ");
     any = 1;
     char objp[400]; snprintf(objp, sizeof objp, "%s->", obj);
     buf_printf(b, "%siv_%s = ", objp, iv_c(sym + 1));
@@ -19076,7 +19117,7 @@ static void emit_toplevel_ivar_set_by_name(Compiler *c, int tv, const char *syv,
     if (!sym || sym[0] != '@' || !comp_ivar_on(ci, iv, IVS_CLASS)) continue;
     TyKind mt = ci->ivar_types[iv];
     char mb[320]; const char *mark = civ_set_mark(c, main_ci, sym, mb, sizeof mb);
-    buf_printf(b, "%sif (strcmp(_n, \"%s\") == 0) { civ_toplevel_%s = ", any ? "else " : "", sym, iv_c(sym + 1));
+    buf_printf(b, "%sif (", any ? "else " : ""); emit_ivar_name_test(c, syv, sym, b); buf_printf(b, ") { civ_toplevel_%s = ", iv_c(sym + 1));
     if (civ_is_oint(c, main_ci, iv)) buf_printf(b, "%s(%s)", oint_unbox(mt), val);
     else emit_ivar_slot_value(c, mt, val, b);
     buf_printf(b, "; %s } ", mark ? mark : "");
@@ -19137,6 +19178,9 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
   buf_printf(b, "; sp_RbVal %s = ", ivn); emit_boxed(c, argv[1], b); buf_puts(b, "; ");
   { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
   emit_computed_ivar_ids(c, syv, b);
+  Buf rg = {0}, *site = b;
+  b = &rg;
+  g_ivar_by_id = ivar_by_id_wanted(c);
   buf_printf(b, "if (_t%d.tag == SP_TAG_CLASS) sp_ivar_frozen_check(_t%d); ", tv, tv);
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
   emit_ivar_switch_key(c, tv, b);
@@ -19170,6 +19214,11 @@ static void emit_poly_ivar_set_computed(Compiler *c, int id, int recv, TyKind rt
      the map; an immediate, a String, a Time: FrozenError, or refused when
      it runs */
   emit_class_ivar_computed_set(c, tv, syv, bst, b);
+  static const PdParam ps[] = { { "sp_RbVal", "_t" }, { "sp_sym", "_sy" }, { "sp_RbVal", "_ivs" } };
+  b = site;
+  g_ivar_by_id = 0;
+  pd_emit_shared(c, "instance_variable_set", NULL, NULL, NULL, ps, 3, tv, &rg, b);
+  free(rg.p);
   emit_ivar_reflect_answer(c, id, ivn, b);
 }
 
@@ -19284,7 +19333,10 @@ static void emit_poly_ivar_get_computed(Compiler *c, int id, int recv, TyKind rt
   snprintf(ivn, sizeof ivn, "_ivg%d", tv);
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, arg0, b); buf_puts(b, "; ");
   { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
-  buf_printf(b, "sp_RbVal %s = sp_box_nil(); if (_t%d.tag == SP_TAG_OBJ) switch (", ivn, tv);
+  Buf rg = {0}, *site = b;
+  b = &rg;
+  g_ivar_by_id = ivar_by_id_wanted(c);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
@@ -19309,6 +19361,11 @@ static void emit_poly_ivar_get_computed(Compiler *c, int id, int recv, TyKind rt
   emit_bivar_arm(c, tv, bst, b);
   buf_puts(b, " } ");
   emit_class_ivar_computed_get(c, tv, syv, bst, b);
+  static const PdParam ps[] = { { "sp_RbVal", "_t" }, { "sp_sym", "_sy" } };
+  b = site;
+  g_ivar_by_id = 0;
+  pd_emit_shared(c, "instance_variable_get", "sp_RbVal", "_ivg", "sp_box_nil()", ps, 2, tv, &rg, b);
+  free(rg.p);
   emit_ivar_reflect_answer(c, id, ivn, b);
 }
 
@@ -19564,7 +19621,10 @@ static void emit_poly_ivar_defined_computed(Compiler *c, int id, int recv, TyKin
   snprintf(syv, sizeof syv, "_sy%d", tv); snprintf(dv, sizeof dv, "_ivd%d", tv);
   buf_printf(b, "sp_sym %s = ", syv); emit_ivar_name_sym(c, arg0, b); buf_puts(b, "; ");
   { char rv[24]; snprintf(rv, sizeof rv, "_t%d", tv); emit_ivar_name_check(syv, rv, b); }
-  buf_printf(b, "sp_bool %s = FALSE; if (_t%d.tag == SP_TAG_OBJ) switch (", dv, tv);
+  Buf rg = {0}, *site = b;
+  b = &rg;
+  g_ivar_by_id = ivar_by_id_wanted(c);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
@@ -19582,23 +19642,36 @@ static void emit_poly_ivar_defined_computed(Compiler *c, int id, int recv, TyKin
     buf_printf(b, "if (_t%d.v.p == sp_main_obj) { const char *_n = sp_sym_to_s(%s); (void)_n; ", tv, syv);
     for (int iv = 0; iv < mc->nivars; iv++)
       if (mc->ivars[iv] && mc->ivars[iv][0] == '@' && comp_ivar_on(mc, iv, IVS_CLASS) &&
-          civ_slot_flagged(c, c->toplevel_class, mc->ivars[iv]))
-        buf_printf(b, "if (strcmp(_n, \"%s\") == 0) { %s = civ_toplevel_%s__set != 0; break; } ",
-                   mc->ivars[iv], dv, iv_c(mc->ivars[iv] + 1));
+          civ_slot_flagged(c, c->toplevel_class, mc->ivars[iv])) {
+        buf_puts(b, "if ("); emit_ivar_name_test(c, syv, mc->ivars[iv], b);
+        buf_printf(b, ") { %s = civ_toplevel_%s__set != 0; break; } ", dv, iv_c(mc->ivars[iv] + 1));
+      }
     buf_puts(b, "} ");
   }
   buf_printf(b, "%s = sp_Object_ivar_defined((sp_Object *)_t%d.v.p, %s); break;", dv, tv, syv);
   char bst[160];
   snprintf(bst, sizeof bst, "%s = sp_bivar_defined(_t%d, %s)", dv, tv, syv);
   emit_bivar_arm(c, tv, bst, b);
-  buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) %s;", tv, bst);
+  /* a class value: its slots by name, as the get arm reads them, ahead of the map */
+  char dex[80];
+  snprintf(dex, sizeof dex, "sp_bivar_defined(_t%d, %s)", tv, syv);
+  buf_printf(b, " } else if (_t%d.tag == SP_TAG_CLASS) { ", tv);
+  emit_class_ivar_by_name(c, tv, syv, 'd', dex, b);
+  buf_puts(b, "}");
+  static const PdParam ps[] = { { "sp_RbVal", "_t" }, { "sp_sym", "_sy" } };
+  b = site;
+  g_ivar_by_id = 0;
+  pd_emit_shared(c, "instance_variable_defined?", "sp_bool", "_ivd", "FALSE", ps, 2, tv, &rg, b);
+  free(rg.p);
   buf_printf(b, ivd_boxed && repr_of(c, id).kind == RK_BOXED ? " sp_box_bool(%s); })" : " %s; })", dv);
 }
 
 static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
   int tv = ++g_tmp;
   buf_puts(b, "({ "); tv = hold_operand(c, recv, TY_POLY, rt == TY_EXCEPTION, tv, 1, " ", b);
-  buf_printf(b, "sp_PolyArray *_ivl%d = NULL; if (_t%d.tag == SP_TAG_OBJ) switch (", tv, tv);
+  Buf rg = {0}, *site = b;
+  b = &rg;
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
   emit_ivar_switch_key(c, tv, b);
   buf_puts(b, ") {");
   for (int k = 0; k < c->nclasses; k++) {
@@ -19625,6 +19698,10 @@ static void emit_poly_ivar_list(Compiler *c, int recv, TyKind rt, Buf *b) {
   emit_bivar_arm(c, tv, bst, b);
   buf_puts(b, " }");
   emit_class_ivar_list_arm(c, tv, b);
+  static const PdParam ps[] = { { "sp_RbVal", "_t" } };
+  b = site;
+  pd_emit_shared(c, "instance_variables", "sp_PolyArray *", "_ivl", "NULL", ps, 1, tv, &rg, b);
+  free(rg.p);
   buf_printf(b, " if (!_ivl%d) _ivl%d = sp_PolyArray_new(); _ivl%d; })", tv, tv, tv);
 }
 

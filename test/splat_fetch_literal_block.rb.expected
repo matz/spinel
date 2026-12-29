@@ -1,0 +1,28 @@
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 0, expected 1..2)
+10
+2
+"x"
+[:b]
+10
+2
+"x"
+[:b]
+wrong number of arguments (given 3, expected 1..2)
+wrong number of arguments (given 3, expected 1..2)
+wrong number of arguments (given 3, expected 1..2)
+wrong number of arguments (given 3, expected 1..2)
+50
+50
+7
+7
+2
+2
+[:own, [1], 7]
+[:own, [1, 2], 14]
+1
+[:none, 7]
+[:none, 7]
+2

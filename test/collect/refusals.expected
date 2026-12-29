@@ -1191,11 +1191,9 @@ spinel: test/reject/class_eval_proc_own_module_new.rb:10: a class_eval given a P
 == test/reject/class_eval_proc_own_module_new.rb [promote] rc=1
 spinel: test/reject/class_eval_proc_own_module_new.rb:10: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_respond_guard_alias_receiver.rb [default] rc=1
-spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:4: warning: uninitialized constant Box::S: defined nowhere in the program (raises NameError when reached)
 spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_respond_guard_alias_receiver.rb [promote] rc=1
-spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:4: warning: uninitialized constant Box::S: defined nowhere in the program (raises NameError when reached)
 spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_respond_guard_attr_receiver.rb [default] rc=1
@@ -4524,6 +4522,12 @@ spinel: test/reject/mixin_hook_sclass_assigns_param.rb:11: a mixin hook that ass
 spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
 == test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb [promote] rc=1
 spinel: test/reject/mixin_hook_sclass_assigns_param_def_receiver.rb:11: a mixin hook that assigns to its parameter, for an include or prepend in a `class << self` body
+== test/reject/mixin_ivar_instance_method_bind_call.rb [default] rc=1
+spinel: test/reject/mixin_ivar_instance_method_bind_call.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
+spinel: 1 refusal, nothing written
+== test/reject/mixin_ivar_instance_method_bind_call.rb [promote] rc=1
+spinel: test/reject/mixin_ivar_instance_method_bind_call.rb:7: an instance variable written in a block that instance_exec or instance_eval runs on a value with no instance variable layout (nil, a builtin value, Object.new): the value has no slot to hold it at run time
+spinel: 1 refusal, nothing written
 == test/reject/module_clone_copy_local.rb [default] rc=1
 spinel: test/reject/module_clone_copy_local.rb:5: dup or clone of a Class or Module (a new anonymous copy of it)
 spinel: 1 refusal, nothing written

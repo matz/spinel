@@ -427,7 +427,7 @@ build/rbs/%.o: $(RBS_DIR)/src/%.c
 # `spinel` is the single binary: it emits C and then drives cc to link it.
 # (SPINEL itself is defined above, just before the `all` target.)
 
-SPINEL_HDRS = src/cext_bridge.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/well_known_syms.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_buf.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
+SPINEL_HDRS = src/cext_bridge.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/well_known_syms.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/analyze_nullable.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_buf.h src/sp_xalloc.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
 # These tables are included by a single translation unit in each build.
 SPINEL_OBJ_DIRS := build/csrc build/csrc-work build/csrc-trace build/csrc-san
 $(addsuffix /builtin_names.o,$(SPINEL_OBJ_DIRS)): src/builtin_arity.inc src/builtin_method_tables.inc src/core_class_methods.inc src/core_singleton_methods.inc src/package_facts.inc $(wildcard src/*_method_names.inc)
@@ -436,11 +436,11 @@ $(addsuffix /implied_calls.o,$(SPINEL_OBJ_DIRS)): src/implied_calls.inc
 $(addsuffix /types.o,$(SPINEL_OBJ_DIRS)): src/ty_traits.inc
 $(addsuffix /value_pos.o,$(SPINEL_OBJ_DIRS)): src/value_pos_arms.inc src/value_pos_edges.inc
 
-SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/sp_buf.o build/csrc/compiler.o \
+SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/sp_buf.o build/csrc/sp_xalloc.o build/csrc/compiler.o \
                build/csrc/analyze_narrow_int.o \
                build/csrc/ffi_spec.o build/csrc/ct_value.o build/csrc/ct_eval.o build/csrc/analyze_ct.o build/csrc/analyze_supermaker.o build/csrc/analyze_unused_block.o \
                build/csrc/analyze_narrow.o \
-               build/csrc/analyze.o build/csrc/analyze_obj_array.o build/csrc/analyze_util.o build/csrc/analyze_infer.o build/csrc/analyze_infer_recv.o build/csrc/analyze_desugar_sce.o build/csrc/analyze_capture.o build/csrc/analyze_ie.o \
+               build/csrc/analyze.o build/csrc/analyze_nullable.o build/csrc/analyze_obj_array.o build/csrc/analyze_util.o build/csrc/analyze_infer.o build/csrc/analyze_infer_recv.o build/csrc/analyze_desugar_sce.o build/csrc/analyze_capture.o build/csrc/analyze_ie.o \
                build/csrc/analyze_desugar_masgn.o build/csrc/analyze_core_extend.o \
                build/csrc/analyze_cext.o build/csrc/analyze_scope.o build/csrc/analyze_pass.o build/csrc/analyze_desugar.o build/csrc/analyze_nil.o build/csrc/analyze_presence.o build/csrc/refine.o build/csrc/analyze_raise.o build/csrc/analyze_cls.o build/csrc/analyze_arm.o build/csrc/analyze_const.o build/csrc/analyze_program.o build/csrc/analyze_elab.o build/csrc/analyze_lower.o build/csrc/analyze_rbs.o build/csrc/repr.o build/csrc/holder.o build/csrc/codegen.o build/csrc/codegen_util.o build/csrc/ty_traits_check.o \
                build/csrc/analyze_unset.o \
@@ -935,7 +935,7 @@ lib/pch/.written: $(SPINEL) $(SP_RT_LIB) $(RT_HDRS)
 	@rm -rf lib/pch
 	@$(SPINEL) --write-pch -e '' && touch $@ || rm -rf lib/pch
 
-RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_open_eq sp_array sp_str sp_str_cold sp_str_crypt sp_hash sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process sp_process_status sp_rtclass sp_rtconst sp_dsend sp_core_methods
+RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_poly_ops sp_open_eq sp_array sp_str sp_str_cold sp_str_crypt sp_hash sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process sp_process_status sp_rtclass sp_rtconst sp_dsend sp_core_methods
 
 # Opt-in runtime for carried C extensions. The regular archive has no hook
 # branches or extension state, preserving its instruction stream.
@@ -946,7 +946,7 @@ CEXT_EXTRA_MEMBERS = sp_cext sp_cext_exc sp_cext_bridge sp_cext_thread
 build/cext/%.o: lib/%.c $(CEXT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold,$(RT_MEMBERS)))) $(addprefix build/cext/,sp_poly_cold.o sp_gc.o sp_exc.o $(addsuffix .o,$(CEXT_EXTRA_MEMBERS))) $(PLATFORM_OBJ)
+lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold sp_poly_ops,$(RT_MEMBERS)))) $(addprefix build/cext/,sp_poly_cold.o sp_poly_ops.o sp_gc.o sp_exc.o $(addsuffix .o,$(CEXT_EXTRA_MEMBERS))) $(PLATFORM_OBJ)
 	@rm -f $@
 	$(AR_DET) ar rcs $@ $^
 
@@ -1187,11 +1187,10 @@ rt-san-check: $(SPINEL) $(SPINEL_TIMEOUT) $(SP_RT_SAN_LIB) $(SP_RT_MT_SAN_LIB) $
 	  RT_SAN_SKIP="$(filter-out $(TESTS) $(PKG_TESTS),$(wildcard test/*.rb packages/*/test/*.rb))" \
 	  tools/rt_san_check.sh $(RT_SAN_FILES)
 
-# The .rb files directly in the directories $(1), listed with no glob on a
-# command line: the corpus's names outgrew ARG_MAX on the BSDs, and
-# OpenBSD's sh has no printf builtin to list them. /dev/null keeps a grep
-# that xargs runs on no file from reading its stdin.
-rb_files = find $(1) -maxdepth 1 -name '*.rb' -type f | sort
+# The .rb files directly in the directories $(1), as tools/corpus.sh lists
+# them. /dev/null keeps a grep that xargs runs on no file from reading its
+# stdin.
+rb_files = tools/corpus.sh $(1)
 rb_grep = $(shell $(call rb_files,$(2)) | xargs grep $(1) /dev/null)
 include mk/wasm.mk
 include mk/newlib.mk
@@ -1387,7 +1386,7 @@ STR_SLOT_RE = sp_String[[:space:]]*\*
 .PHONY: infer-test
 infer-test: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extractor)
 	@SPINEL="$(SPINEL)" CC="$(CC)" RBS_INC="$(RBS_INC)" RBS_EXTRACT_TARGET="$(RBS_EXTRACT_TARGET)" \
-	  SPINEL_INT_BITS="$(SPINEL_INT_BITS)" FFI_AVAILABLE="$(FFI_AVAILABLE)" \
+	  SPINEL_INT_BITS="$(SPINEL_INT_BITS)" FFI_AVAILABLE="$(FFI_AVAILABLE)" OPENSSL_AVAILABLE="$(OPENSSL_AVAILABLE)" \
 	  INFER_JOBS="$(INFER_JOBS)" NPROC="$(NPROC)" sh tools/infer_test.sh
 
 # SP_COLLECT_ERRORS recovers from an unsupported construct with a longjmp, and
@@ -1449,6 +1448,13 @@ load-graph-test: $(SPINEL)
 test-run: parse-warnings-test
 parse-warnings-test: $(SPINEL)
 	@tools/parse_warnings_check.sh
+
+# RUBY_PLATFORM is probed alike with MSYS_NO_PATHCONV=1 under SPINEL_SHELL
+# (tools/platform_probe_check.sh).
+.PHONY: platform-probe-test
+test-run: platform-probe-test
+platform-probe-test: $(SPINEL)
+	@tools/platform_probe_check.sh
 
 # A parse error as CRuby with Prism prints it: the source lines, the `^~~`
 # underline, a repeated message once, color only on a terminal

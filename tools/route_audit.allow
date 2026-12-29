@@ -4,7 +4,7 @@
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
 files: src/analyze_desugar_masgn.c
-files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_obj_array.c
+files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c src/analyze_nullable.c src/analyze_obj_array.c
 files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
 files: src/analyze_narrow.c
@@ -321,7 +321,7 @@ src/compiler.c comp_bsub_own_classes which builtin subclasses answer the name, f
 src/analyze_scope.c register_module_undefs whether the class or a module included later defines the name an included module undefines
 src/call_plan.c cplan_capture_guard comp_method_in_chain whether an exception class defines the name at all, for the guard that lists the classes by it, not which method a call runs
 src/analyze.c mm_capture_wrapper comp_method_in_class the compiler-made `__mm <sym>` wrapper on the class from an earlier round, not a Ruby call's target
-src/analyze.c nn_program_defines whole-program survey asking whether any class or side defines the name at all, so non-nil String methods with no program definition cannot run Ruby code
+src/analyze_nullable.c nn_program_defines whole-program survey asking whether any class or side defines the name at all, so non-nil String methods with no program definition cannot run Ruby code
 src/analyze.c lower_super_call comp_method_in_chain survey of a builtin subclass's descendants for a method of the name, which no single call stands behind
 src/analyze_desugar.c desugar_unused_block_arg comp_method_in_chain whole-program survey asking whether any user class defines the name, so a dropped block is restored on a boxed receiver
 src/analyze_infer.c infer_poly_op_or_cmp comp_name_responders candidate-class survey for boxed comparison and `==` return typing (falls back to call_target when the responder index is absent)

@@ -196,6 +196,63 @@ static void emit_poly_sync_ret(Compiler *c, int id, const char *expr, int is_boo
   else emit_unbox_text(c, wr.as_ty, expr, b);
 }
 
+/* raise on a boxed Fiber (or a boxed Thread read back out of a Hash's keys):
+   raised in that thread answering nil, or forwarded to sp_Fiber_raise */
+static int emit_poly_fiber_raise(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
+  if (argc > 3) return 0;
+  Buf fv; memset(&fv, 0, sizeof fv);
+  int tv = ++g_tmp, tf = ++g_tmp, tr = ++g_tmp;
+  buf_puts(&fv, "({ "); emit_root_boxed_node(c, recv, tv, " ", &fv);
+  buf_printf(&fv, "sp_RbVal _t%d; if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) { (void)(", tr, tv, tv);
+  char tt[48]; snprintf(tt, sizeof tt, "((sp_thread *)_t%d.v.p)", tv);
+  emit_concurrency_raise(c, tt, argc, argv, "sp_thread", 't', "sp_Thread_raise", &fv);
+  buf_printf(&fv, "); _t%d = sp_box_nil(); } else { sp_Fiber *_t%d = sp_poly_as_fiber(_t%d, \"raise\"); "
+                  "SP_GC_ROOT(_t%d); _t%d = ", tr, tf, tv, tf, tr);
+  char ft[32]; snprintf(ft, sizeof ft, "_t%d", tf);
+  emit_concurrency_raise(c, ft, argc, argv, "sp_Fiber", 'f', "sp_Fiber_raise", &fv);
+  buf_printf(&fv, "; } _t%d; })", tr);
+  emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
+  free(fv.p);
+  return 1;
+}
+
+/* The send of Kernel's raise on a boxed receiver (cplan_send_kernel_fiber_split): the receiver held, a Thread's or a
+   Fiber's own raise where the value is one, Kernel's for every other value. One arm runs, so each emits the arguments,
+   with what they hoist ahead of it. 0 and nothing written where either arm declines. */
+static int emit_kernel_fiber_split(Compiler *c, int id, int recv, const char *name, int argc, const int *argv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (!cplan_send_kernel_fiber_split(c, id) || nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK)) return 0;
+  Buf hb = {0}, pre[2] = {{0}, {0}}, arm[2] = {{0}, {0}};
+  Buf *saved_pre = g_pre;
+  ViewMark vmark = view_mark();
+  g_pre = &hb;
+  int tr = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", &hb);
+  ViewMark bindings = view_bind_typed_temp(c, recv, tr, TY_POLY);
+  g_pre = &pre[0];
+  int ok = emit_poly_fiber_raise(c, id, recv, argc, argv, &arm[0]);
+  g_pre = &pre[1];
+  int sk = g_kernel_send_arm; g_kernel_send_arm = id;
+  if (ok) ok = emit_call_raise_arms(c, id, &arm[1], nt, name, recv);
+  g_kernel_send_arm = sk;
+  g_pre = saved_pre;
+  view_unwind(ok ? bindings : vmark);
+  if (ok) {
+    buf_printf(b, "({ %s", hb.p ? hb.p : "");
+    /* (an instance of a class without Kernel's function raises NoMethodError, as in emit_kernel_io_split) */
+    int lack[16], nl = cplan_kernel_lacking_classes(c, recv, name, lack, 16);
+    for (int k = 0; k < nl; k++)
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); else ",
+                 tr, tr, lack[k], name, tr);
+    /* (Kernel's does not return, so the value is the other's) */
+    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || (_t%d.cls_id != SP_BUILTIN_THREAD && _t%d.cls_id != SP_BUILTIN_FIBER)) "
+                  "{ %s (void)(%s); } %s %s; })", tr, tr, tr, pre[1].p ? pre[1].p : "", arm[1].p,
+               pre[0].p ? pre[0].p : "", arm[0].p);
+  }
+  free(hb.p);
+  for (int k = 0; k < 2; k++) { free(pre[k].p); free(arm[k].p); }
+  return ok;
+}
+
 static int emit_poly_zero_direct(Compiler *c, int id, int recv, int argc, const PolyBuiltinRow *row, Buf *b) {
   if (argc != 0 || poly_ostruct_member_call(c, id)) return 0;
   Repr wr = repr_of(c, id);
@@ -444,25 +501,9 @@ int emit_call_poly_builtin_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     free(fv.p);
     return 1;
   }
-  case PBM_FIBER_RAISE: {
-    /* raise on a boxed Fiber (or a boxed Thread read back out of a Hash's keys):
-       raised in that thread answering nil, or forwarded to sp_Fiber_raise */
-    if (argc > 3) return 0;
-    Buf fv; memset(&fv, 0, sizeof fv);
-    int tv = ++g_tmp, tf = ++g_tmp, tr = ++g_tmp;
-    buf_puts(&fv, "({ "); emit_root_boxed_node(c, recv, tv, " ", &fv);
-    buf_printf(&fv, "sp_RbVal _t%d; if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) { (void)(", tr, tv, tv);
-    char tt[48]; snprintf(tt, sizeof tt, "((sp_thread *)_t%d.v.p)", tv);
-    emit_concurrency_raise(c, tt, argc, argv, "sp_thread", 't', "sp_Thread_raise", &fv);
-    buf_printf(&fv, "); _t%d = sp_box_nil(); } else { sp_Fiber *_t%d = sp_poly_as_fiber(_t%d, \"raise\"); "
-                    "SP_GC_ROOT(_t%d); _t%d = ", tr, tf, tv, tf, tr);
-    char ft[32]; snprintf(ft, sizeof ft, "_t%d", tf);
-    emit_concurrency_raise(c, ft, argc, argv, "sp_Fiber", 'f', "sp_Fiber_raise", &fv);
-    buf_printf(&fv, "; } _t%d; })", tr);
-    emit_unbox_text(c, repr_of(c, id).as_ty, fv.p, b);
-    free(fv.p);
-    return 1;
-  }
+  case PBM_FIBER_RAISE:
+    if (argc <= 3 && emit_kernel_fiber_split(c, id, recv, name, argc, argv, b)) return 1;
+    return emit_poly_fiber_raise(c, id, recv, argc, argv, b);
   case PBM_FIBER_PASS: {
     /* resume / transfer on a boxed Fiber (one read out of an Array, or a local
        that was nil first). Anything else in the slot raises NoMethodError. */
@@ -1339,12 +1380,15 @@ int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   /* Integer#gcd / #lcm on poly operands (#3184). */
   if ((sp_streq(name, "gcd") || sp_streq(name, "lcm")) && argc == 1) {
     int tv = ++g_tmp, tw = ++g_tmp;
+    int box = repr_of(c, id).kind == RK_BOXED;
+    if (box) buf_puts(b, "sp_box_int(");
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
     buf_printf(b, "; sp_RbVal _t%d = ", tw); emit_boxed(c, argv[0], b);
     buf_printf(b, "; (_t%d.tag == SP_TAG_INT && _t%d.tag == SP_TAG_INT)"
                   " ? sp_%s(_t%d.v.i, _t%d.v.i)"
                   " : (sp_int)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })",
                tv, tw, name, tv, tw, name, tv);
+    if (box) buf_puts(b, ")");
     return 1;
   }
   return 0;
@@ -2325,8 +2369,9 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
      type-correct wherever the emission reads it -- except for the boxed
      fallback a nil/void/unresolved argument takes, whose temp is an sp_RbVal
      the node's type does not describe. Decline those; one held boxed for
-     its nil alone is read as its oint (bind_poly_arg_temp). */
-  if (!poly_prearm_args_fit(c, id, argc, argv, atmp_ty, atmp_h)) return 0;
+     its nil alone is read as its oint (bind_poly_arg_temp), and a String
+     held as its handle as the handle's bytes (ran_first_bind_read). */
+  if (!poly_prearm_args_fit(c, id, argc, argv, atmp_ty, NULL)) return 0;
   /* The emitters read the node's own type to pick their shape, and this node
      was widened to poly to hold both answers. Restore the builtin-only type
      analyze recorded (`lstrip` lowers to a boxed value, `sub` to a raw
@@ -2356,7 +2401,9 @@ static int emit_poly_str_prearm(Compiler *c, int id, int recv, const char *name,
   int nov = 0;
   for (int a = 0; a < argc; a++) {
     if (!poly_arm_reads_arg_temp(c, id, argv[a])) continue;
-    bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]); nov++;
+    if (atmp_h && atmp_h[a]) ran_first_bind_read(argv[a], atmp[a]);
+    else bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
+    nov++;
   }
   /* the result slot's form, as the dispatch seeded it: an Integer / Float
      answer that can be nil is held as the oint */
@@ -3777,6 +3824,8 @@ const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, vo
 /* (the generic entry's arms only: an emitter's local list there moves with
    the arm, which is the whole function) */
 static int pd_allow_alocal;
+/* (pd_emit_shared's statements: names of their emitter's own, declared there or passed with the receiver) */
+static int pd_allow_own;
 int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char **tdecl_out, int *nt_out) {
   int cap = 64, nt = 0;
   int *tnum = sp_xmalloc(sizeof(int) * (size_t)cap);
@@ -3840,7 +3889,7 @@ int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char 
           al = found;
         }
       }
-      if (!fzl && !spn && !al) { ok = 0; break; }
+      if (!fzl && !spn && !al && !pd_allow_own) { ok = 0; break; }
       continue;
     }
     int num = atoi(w + 2);
@@ -3883,6 +3932,95 @@ int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char 
   free(hix);
   *tnum_out = tnum; *tdecl_out = tdecl; *nt_out = nt;
   return ok;
+}
+
+/* The region r with every name `_<letters><number>` numbered from 0, tv first and the others as they appear, so that two
+   sites' regions read alike */
+static void pd_renumber(const Buf *r, int tv, Buf *out) {
+  int cap = 64, n = 1, *num = sp_xmalloc(sizeof(int) * (size_t)cap);
+  num[0] = tv;
+  for (size_t i = 0; i < r->len; ) {
+    size_t st = i;
+    char ch = r->p[i];
+    if (ch == '"' || ch == '\'') {
+      for (i++; i < r->len && r->p[i] != ch; i++) if (r->p[i] == '\\') i++;
+      i++;
+    }
+    else if (pd_idch(ch)) {
+      while (i < r->len && pd_idch(r->p[i])) i++;
+      size_t d = st + 1;
+      while (d < i && r->p[d] >= 'a' && r->p[d] <= 'z') d++;
+      size_t e = d;
+      while (e < i && r->p[e] >= '0' && r->p[e] <= '9') e++;
+      if (ch == '_' && d > st + 1 && e > d && e == i && !(st >= 1 && (r->p[st - 1] == '.' || r->p[st - 1] == '>'))) {
+        /* (tv, or one of the last class's: from the end, so the names of many classes are not walked for each) */
+        int v = atoi(r->p + d), k = v == tv ? 0 : n - 1;
+        while (k > 0 && num[k] != v) k--;
+        if (!k && v != tv) {
+          if (n == cap) num = sp_xrealloc(num, sizeof(int) * (size_t)(cap *= 2));
+          num[k = n++] = v;
+        }
+        buf_putn(out, r->p + st, d - st);
+        buf_printf(out, "%d", k);
+        continue;
+      }
+    }
+    else i++;
+    buf_putn(out, r->p + st, i - st);
+  }
+  free(num);
+}
+/* The least length of a region pd_emit_shared moves out: a shorter one is a switch over a few classes, and a program
+   that has one site of it would pay the function's own lines for nothing */
+enum { PD_SHARED_MIN = 8192 };
+/* See codegen_internal.h. */
+void pd_emit_shared(Compiler *c, const char *name, const char *ret, const char *res, const char *init, const PdParam *ps, int np,
+                    int tv, const Buf *r, Buf *b) {
+  int nt = 0, *tnum = NULL, out = r->len >= PD_SHARED_MIN && !pd_disabled();
+  const char *sp = ret && ret[strlen(ret) - 1] == '*' ? "" : " ";
+  char *tdecl = NULL;
+  /* (it names no local, self or label of the function the site is in, and no temp but the receiver and its own) */
+  if (out) {
+    pd_allow_own = 1;
+    out = pd_region_temps(r->p, r->len, 0, &tnum, &tdecl, &nt);
+    pd_allow_own = 0;
+    for (int k = 0; k < nt && out; k++) out = tdecl[k] || tnum[k] == tv;
+    free(tnum); free(tdecl);
+  }
+  if (!out) {
+    if (ret) buf_printf(b, "%s%s%s%d = %s; ", ret, sp, res, tv, init);
+    buf_puts(b, r->p ? r->p : "");
+    return;
+  }
+  Buf sig = {0}, body = {0}, key = {0}, nmk = {0};
+  buf_printf(&sig, "%s%ssp_pd_%%s(", ret ? ret : "void", sp);
+  for (int a = 0; a < np; a++) buf_printf(&sig, "%s%s %s0", a ? ", " : "", ps[a].ctype, ps[a].stem);
+  buf_puts(&sig, ")");
+  pd_renumber(r, tv, &body);
+  buf_printf(&key, "%s|%s|%s{%s", name, res ? res : "", sig.p, body.p);
+  buf_printf(&nmk, "%s|%s", name, sig.p);
+  int is_new = 0, fn = pd_lookup_or_add(key.p, nmk.p, &is_new);
+  if (is_new) {
+    pd_ensure_def_cap(fn);
+    Buf pb = {0}, db = {0};
+    buf_puts(&pb, "static SP_UNUSED SP_NOINLINE ");
+    buf_printf(&pb, sig.p, pd_fn_name(fn));
+    buf_puts(&pb, ";\n");
+    buf_printf(&db, "/* %s, by class */\nstatic ", name);
+    buf_printf(&db, sig.p, pd_fn_name(fn));
+    buf_puts(&db, " {\n  ");
+    if (strstr(body.p, "SP_GC_ROOT")) buf_puts(&db, "SP_GC_SAVE(); ");
+    if (ret) buf_printf(&db, "%s%s%s0 = %s;\n  ", ret, sp, res, init);
+    buf_puts(&db, body.p);
+    if (ret) buf_printf(&db, "\n  return %s0;", res);
+    buf_puts(&db, "\n}\n");
+    pd_proto[fn] = pb.p; pd_def[fn] = db.p;
+  }
+  if (ret) buf_printf(b, "%s%s%s%d = ", ret, sp, res, tv);
+  buf_printf(b, "sp_pd_%s(", pd_fn_name(fn));
+  for (int a = 0; a < np; a++) buf_printf(b, "%s%s%d", a ? ", " : "", ps[a].stem, tv);
+  buf_puts(b, "); ");
+  free(sig.p); free(body.p); free(key.p); free(nmk.p);
 }
 
 /* the hoisted function's result type when the dispatch's slot is an sp_oint /
@@ -5639,8 +5777,8 @@ static void emit_poly_eval_kw_args(Compiler *c, int id, const NodeTable *nt, con
       }
     }
     /* Hold the keyword hash as atmp[pos_argc] for builtin arms that read it as
-       the last positional argument (fetch default, index/delete/dig/values_at). */
-    if ((sp_streq(name, "fetch") && argc == 2) || ps->arr_index ||
+       the last positional argument (cplan_poly_kwh_operand, index/delete/dig/values_at). */
+    if (cplan_poly_kwh_operand(name, argc) || ps->arr_index ||
         ps->pdelete || ps->pdig || ps->pvalues_at) {
       D->atmp[pos_argc] = ++g_tmp;
       D->atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
@@ -5719,7 +5857,7 @@ static int emit_poly_hoist_n(Compiler *c, int id, const char *name, int argc,
   int n = 0;
   pid[n] = D->tv; pty[n++] = TY_POLY;
   for (int a = 0; a < ps->pos_argc; a++) { pid[n] = D->atmp[a]; pty_h[n] = D->atmp_h[a]; pty[n++] = D->atmp_ty[a]; }
-  if (ps->kwh >= 0 && (ps->kw_ds || (sp_streq(name, "fetch") && argc == 2))) {
+  if (ps->kwh >= 0 && (ps->kw_ds || cplan_poly_kwh_operand(name, argc))) {
     pid[n] = D->atmp[ps->pos_argc]; pty[n++] = D->atmp_ty[ps->pos_argc];
   }
   for (int e = 0; e < D->kw.kwn; e++) { pid[n] = D->kw.kwtmp[e]; pty[n++] = D->kw.kwty[e]; }
@@ -5768,7 +5906,8 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
   if (!(ps.ncand > 0 || poly_dispatch_name_taken(c, id, name) || ps.index || ps.pdelete ||
         ps.pdig || ps.pvalues_at || ps.pfirstn || ps.include || ps.fetch || ps.push ||
         ps.unshift || ps.pjoin || ps.ppack || ps.pred || ps.strftime || ps.intersect ||
-        ps.arr_index || ps.cover || ps.gcdlcm || ps.pmerge || ps.ctryconv || ps.strsetop_n))
+        ps.arr_index || ps.cover || ps.gcdlcm || ps.pmerge || ps.ctryconv || ps.strsetop_n ||
+        (sp_streq(name, "!=") && class_ne_uses_poly_dispatch(c, id))))
     return 0;
   PolyDispatchN D = { .stk = -1, .splat_a = -1, .takes_handle = -1, .arm_runs = -1 };
   poly_specials_n_splat(c, argv, &ps, &D.splat_a, &D.splat_last);

@@ -268,14 +268,111 @@ static const ANameHash *const_pairs_of(Compiler *c) {
   p->nt = nt; p->ver = nt->version; p->edits = nt->edits; p->count = nt->count;
   return &p->keys;
 }
+/* Does a write give the constant nm a value: `nm = v` in any form, or a
+   const_set that may name it? */
+static int const_name_takes_value(Compiler *c, const char *nm) {
+  static const NodeKind writes[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                     NK_ConstantOperatorWriteNode, NK_ConstantTargetNode, NK_ConstantPathTargetNode };
+  static const NodeKind paths[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                    NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+  const NodeTable *nt = c->nt;
+  for (size_t w = 0; w < sizeof writes / sizeof writes[0]; w++)
+    NT_FOREACH_KIND(nt, writes[w], i) if (sp_streq(nt_str(nt, i, "name"), nm)) return 1;
+  for (size_t w = 0; w < sizeof paths / sizeof paths[0]; w++)
+    NT_FOREACH_KIND(nt, paths[w], i) {
+      int t = nt_ref(nt, i, "target");
+      if (t >= 0 && sp_streq(nt_str(nt, t, "name"), nm)) return 1;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, i) {
+    if (!sp_streq(nt_str(nt, i, "name"), "const_set")) continue;
+    int argc = 0;
+    const int *argv = nt_call_args(nt, i, &argc);
+    const char *set = argc > 0 ? an_literal_name(nt, argv[0]) : NULL;
+    if (!set || sp_streq(set, nm)) return 1;
+  }
+  return 0;
+}
+
+static int node_in_openssl_package(const NodeTable *nt, int node) {
+  int fid = (int)nt_int(nt, node, "node_file", -1);
+  if (nt_file_tier(nt, fid) != SP_LIB_PACKAGE) return 0;
+  const char *path = nt_file_path(nt, fid);
+  size_t n = path ? strlen(path) : 0;
+  return n >= 19 && sp_streq(path + n - 19, "/openssl/openssl.rb");
+}
+
+/* May the program make an OpenSSL::SSL::SSLServer? Outside the package it
+   has to name the class, or its own code (or a -I root's) reads a constant
+   by a computed name; no bundled library reads this one so. */
+static int program_may_name_ssl_server(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int i = 0; i < nt->count; i++) {
+    NodeKind k = nt_kind(nt, i);
+    const char *s = NULL;
+    if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) s = nt_str(nt, i, "name");
+    /* (a literal the program wrote: the compiler adds class names of its own,
+       with no file) */
+    else if (k == NK_SymbolNode && nt_int(nt, i, "node_file", -1) >= 0) s = nt_str(nt, i, "value");
+    else if (k == NK_StringNode && nt_int(nt, i, "node_file", -1) >= 0) s = nt_str(nt, i, "content");
+    else if (k == NK_CallNode && sp_streq(nt_str(nt, i, "name"), "const_get")) {
+      int argc = 0;
+      const int *argv = nt_call_args(nt, i, &argc);
+      int tier = nt_file_tier(nt, (int)nt_int(nt, i, "node_file", -1));
+      if (argc > 0 && !an_literal_name(nt, argv[0]) && (tier == SP_LIB_NONE || tier == SP_LIB_ROOT)) return 1;
+    }
+    /* (`send(:const_get, name)` too) */
+    if (s && (strstr(s, "SSLServer") || (k == NK_SymbolNode && sp_streq(s, "const_get"))) &&
+        !node_in_openssl_package(nt, i)) return 1;
+  }
+  return 0;
+}
+
+/* Can call `call` be Addrinfo#bind (0 args) or Addrinfo#listen (0 or 1 arg)?
+   A call on a constant that only ever names a class or module, or one with
+   more fixed arguments than Addrinfo takes (such as
+   `TLS.listen(server, host, port, ctx)` or `method.bind(obj)`), cannot be an
+   Addrinfo socket maker. A method that holds the call may run by a name the
+   compiler does not see, so no call is left out as unreached. */
+static int call_may_be_addrinfo_maker(Compiler *c, int call, const char *nm) {
+  int max_args = sp_streq(nm, "bind") ? 0 : sp_streq(nm, "listen") ? 1 : -1;
+  if (max_args < 0) return 0;
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, call, "receiver");
+  if (r < 0) return 0;
+  if (nt_is_const_ref_kind(nt_kind(nt, r)) && const_node_class_ref(c, r) != CLASS_REF_NONE &&
+      !const_name_takes_value(c, nt_str(nt, r, "name")))
+    return 0;
+  /* OpenSSL::SSL::SSLServer#listen hands on to the server it was made with */
+  if (node_in_openssl_package(nt, call) && !program_may_name_ssl_server(c))
+    return 0;
+  int argc = 0;
+  const int *argv = nt_call_args(nt, call, &argc);
+  int fixed = 0;
+  for (int a = 0; a < argc; a++) {
+    NodeKind ak = nt_kind(nt, argv[a]);
+    if (ak == NK_SplatNode) continue;
+    if (ak == NK_KeywordHashNode) {
+      int n = 0;
+      const int *el = nt_arr(nt, argv[a], "elements", &n);
+      int has_fixed_kw = 0;
+      for (int e = 0; e < n; e++) {
+        if (nt_kind(nt, el[e]) != NK_AssocSplatNode) { has_fixed_kw = 1; break; }
+      }
+      if (!has_fixed_kw) continue;
+    }
+    fixed++;
+  }
+  return fixed <= max_args;
+}
+
 /* Does the program make a handle of class Socket? A call on the constant
    Socket (or ::Socket) that answers one: new, pair, socketpair, for_fd,
    tcp, unix and the server-socket makers; or, in a program that names
-   Addrinfo or asks a socket for an address, a call of listen or bind,
-   which may be an Addrinfo's and answers a Socket. Asked once, of the program as
-   written: the analysis and the emission must agree on it, and the nodes
-   made later (a dispatch's speculative `K.new` arm per class, Socket among
-   them) are not calls the program makes. */
+   Addrinfo or asks a socket for an address, a call of listen or bind
+   that can reach Addrinfo#listen or Addrinfo#bind and answer a Socket.
+   Asked once, of the program as written: the analysis and the emission
+   must agree on it, and the nodes made later (a dispatch's speculative
+   `K.new` arm per class, Socket among them) are not calls the program makes. */
 int program_makes_socket_class(Compiler *c) {
   if (c->sock_cls_ver) return c->sock_cls;
   c->sock_cls_ver = 1;
@@ -290,7 +387,7 @@ int program_makes_socket_class(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, i) {
     const char *nm = nt_str(nt, i, "name");
     int k = 0;
-    if (nm && (sp_streq(nm, "listen") || sp_streq(nm, "bind")) && nt_ref(nt, i, "receiver") >= 0) listens = 1;
+    if (!listens && nm && call_may_be_addrinfo_maker(c, i, nm)) listens = 1;
     if (nm && (sp_streq(nm, "local_address") || sp_streq(nm, "remote_address") || sp_streq(nm, "connect_address"))) address = 1;
     while (nm && makers[k] && strcmp(nm, makers[k]) != 0) k++;
     if (!nm || !makers[k]) continue;
@@ -14586,8 +14683,10 @@ static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod
   chain[n++] = self_cls;
   if (sp_streq(self_cls, "Integer") || sp_streq(self_cls, "Float") ||
       sp_streq(self_cls, "Complex") || sp_streq(self_cls, "Rational")) chain[n++] = "Numeric";
+  if (sp_streq(self_cls, "Process::Tms")) chain[n++] = "Struct";
   if (sp_streq(self_cls, "Array") || sp_streq(self_cls, "Hash") || sp_streq(self_cls, "Range") ||
-      sp_streq(self_cls, "Enumerator")) chain[n++] = "Enumerable";
+      sp_streq(self_cls, "Enumerator") || sp_streq(self_cls, "Process::Tms") || sp_streq(self_cls, "Dir") ||
+      sp_streq(self_cls, "ARGF.class") || sp_streq(self_cls, "IO")) chain[n++] = "Enumerable";
   if (sp_streq(self_cls, "String") || sp_streq(self_cls, "Symbol") || sp_streq(self_cls, "Time") ||
       (n > 1 && sp_streq(chain[1], "Numeric"))) chain[n++] = "Comparable";
   chain[n++] = "Object";
@@ -14725,6 +14824,13 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
   case TY_RANDOM: self_cls = "Random"; break;
   case TY_IO: self_cls = "IO"; break;
   case TY_OPENSTRUCT: self_cls = "OpenStruct"; break;
+  case TY_DIR: self_cls = "Dir"; break;
+  case TY_CURRY: self_cls = "Proc"; break;
+  case TY_PROCESS_STATUS: self_cls = "Process::Status"; break;
+  case TY_TMS: self_cls = "Process::Tms"; break;
+  case TY_ADDRINFO: self_cls = "Addrinfo"; break;
+  case TY_SOCKOPT: self_cls = "Socket::Option"; break;
+  case TY_ARGF: self_cls = "ARGF.class"; break;   /* (as ARGF.class names it) */
   default: break;
   }
   if (ty_is_array(t)) self_cls = "Array";
@@ -14752,7 +14858,8 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
                                   t == TY_COMPLEX || t == TY_RATIONAL)) return 1;
   if (sp_streq(cn, "Enumerable") && (ty_is_array(t) || ty_is_hash(t) || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE ||
                                      t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
-                                     t == TY_ENUMERATOR)) return 1;
+                                     t == TY_ENUMERATOR || t == TY_DIR || t == TY_TMS || t == TY_ARGF)) return 1;
+  if (sp_streq(cn, "Struct") && t == TY_TMS) return 1;
   /* a program module the program mixed into this builtin by reopening it */
   int bm = tmc_prog_module_in_builtin(c, self_cls, mod);
   if (bm != 0) return bm;

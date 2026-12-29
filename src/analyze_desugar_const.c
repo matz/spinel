@@ -1236,8 +1236,8 @@ static const char *scg_unsure_path(const NodeTable *nt, const int *parent, const
       else (held aside, vpw_aside) end
       __cw_v)
 
-   so each class has the constant only where its write ran. (A method holds no
-   such write: Ruby's syntax has none there.) */
+   so each class has the constant only where its write ran. (A method holds only
+   the one of an `||=` or the like, vpw_op_writes: Ruby's syntax has no plain one there.) */
 #define VPW_ASIDE "SpinelPathConst"
 enum { VPW_ARMS = 1024 };   /* (a class past them is held aside too) */
 static int vpw_path(NodeTable *nt, int like, const char *qn) {
@@ -1575,10 +1575,73 @@ static void vpw_targets(NodeTable *nt, const int *parent, int top, int st, int a
   nt_node_set_arr(nt, st, "body", nb.v, nb.n);
   free(nb.v); free(holds.v); free(stores.v); free(t);
 }
-int desugar_value_path_write(Compiler *c) {
-  NodeTable *nt = (NodeTable *)c->nt;
+/* Is node id in a method's body, where self is a value too (`def self.v = (self::V ||= 1)`)? */
+static int vpw_in_def(const NodeTable *nt, const int *parent, int id) {
+  for (int p = parent[id]; p >= 0 && !class_def_opens_cref(nt, p); p = parent[p])
+    if (nt_kind(nt, p) == NK_DefNode) return 1;
+  return 0;
+}
+static int vpw_read(NodeTable *nt, int like, const char *m, const char *x) {
+  int r = fwd_new_node_like(nt, like, "ConstantPathNode");
+  nt_node_set_ref(nt, r, "parent", dc_lvar_read(nt, like, m, 0));
+  nt_node_set_str(nt, r, "name", x);
+  return r;
+}
+/* `m::X ||= v`, `m::X &&= v` and `m::X += v` with m a value read X and write it, m evaluated once:
+     (__co_m = m; defined?(__co_m::X) && __co_m::X || (__co_m::X = v))
+     (__co_m = m; __co_m::X && (__co_m::X = v))
+     (__co_m = m; __co_m::X = __co_m::X + v)
+   and the write is one of the program's below. A method may hold these, unlike a plain one. */
+static int vpw_op_writes(NodeTable *nt) {
+  static const NodeKind kinds[] = { NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
+  for (int q = 0; q < 3; q++) NT_FOREACH_KIND(nt, kinds[q], id) {
+    if (id >= n0) break;
+    int t = nt_ref(nt, id, "target"), val = nt_ref(nt, id, "value"), par = vpw_value_parent(nt, t);
+    const char *xn = t >= 0 ? nt_str(nt, t, "name") : NULL, *op = q == 2 ? nt_str(nt, id, "binary_operator") : NULL;
+    if (par < 0 && t >= 0 && nt_ref(nt, t, "parent") >= 0 && nt_kind(nt, nt_ref(nt, t, "parent")) == NK_SelfNode) {
+      if (!parent && !(parent = an_parent_map(nt))) break;
+      if (vpw_in_def(nt, parent, id)) par = nt_ref(nt, t, "parent");
+    }
+    if (par < 0 || val < 0 || !xn || (q == 2 && !op)) continue;
+    char x[256], m[48], o[16];
+    snprintf(x, sizeof x, "%s", xn);
+    snprintf(m, sizeof m, "__co_m%d", id);
+    snprintf(o, sizeof o, "%s", op ? op : "");
+    int hold = dc_lvar_write(nt, id, m, par, 0);
+    if (q == 2) val = dc_call(nt, id, vpw_read(nt, id, m, x), o, &val, 1);
+    int w = fwd_new_node_like(nt, id, "ConstantPathWriteNode");
+    nt_node_set_ref(nt, w, "target", vpw_read(nt, id, m, x));
+    nt_node_set_ref(nt, w, "value", val);
+    int e = w;
+    if (q < 2) {
+      int l = vpw_read(nt, id, m, x);
+      if (q == 0) {
+        int there = fwd_new_node_like(nt, id, "DefinedNode"), a = fwd_new_node_like(nt, id, "AndNode");
+        nt_node_set_ref(nt, there, "value", vpw_read(nt, id, m, x));
+        nt_node_set_ref(nt, a, "left", there);
+        nt_node_set_ref(nt, a, "right", l);
+        l = a;
+      }
+      e = fwd_new_node_like(nt, id, q ? "AndNode" : "OrNode");
+      nt_node_set_ref(nt, e, "left", l);
+      nt_node_set_ref(nt, e, "right", w);
+    }
+    int st[2] = { hold, e };
+    int body = dc_stmts(nt, id, st, 2);
+    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    changed = 1;
+  }
+  free(parent);
+  return changed;
+}
+int desugar_value_path_write(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = vpw_op_writes(nt), n0 = nt->count;
+  int *parent = NULL;
+  if (changed) comp_grow_node_arrays(c);
   VpwClasses cls; memset(&cls, 0, sizeof cls);
   NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
     if (id >= n0) break;

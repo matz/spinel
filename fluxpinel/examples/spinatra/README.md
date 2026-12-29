@@ -19,11 +19,13 @@ the same files.
 examples/spinatra/
 ├── lib/spinatra.rb          the framework
 ├── lib/spinatra/main.rb     the classic style: `set`, `helpers`, the top level
+├── lib/spinatra/erb.rb      the `erb` helper
 ├── blog.rb                  the modular style: 2 apps, Blog and Site
 ├── bin/blog.rb              its main: answers each request of a file
 ├── site.rb                  the classic style: an app at the top level
+├── views/                   its templates: `page.erb` and `layout.erb`
 ├── bin/serve.rb             its main: loads the app at each run
-├── requests.txt             14 requests
+├── requests.txt             15 requests
 └── gen.rb                   writes many requests
 ```
 
@@ -37,6 +39,7 @@ examples/spinatra/
 - `not_found`, and `error` for a class of exception
 - A subclass of an app, which has the routes, the filters and the
   handlers of its parent too
+- `erb`, with a layout and with locals (`lib/spinatra/erb.rb`)
 
 The framework has no socket. `Blog.call(verb, path, query)` answers the
 status, the headers and the body of one request.
@@ -64,6 +67,14 @@ status, the headers and the body of one request.
 - `set` takes 1 name and 1 value. A Proc as the value is the value, and
   `set` makes no `title=`. `enable` and `disable` take 1 name.
 - `helpers` takes modules. It takes no block.
+- `erb` takes the name of a template, `locals:` and `layout:`. The
+  value of `layout:` is `true` or `false`, and the layout is
+  `layout.erb`. The keys of `locals:` are Symbols.
+- A layout reads the text of the template from the local `content`.
+  The `<%= yield %>` of Sinatra raises `LocalJumpError` in a binary of
+  `xpin compile --select`.
+- One directory has the templates of each app:
+  `Spinatra::Base.views = "dir"`. `set :views` does not name it.
 - `error` needs a class of exception.
 - An exception with no `error` block leaves the framework, and the
   `after` filters do not run. An exception of an `after` filter goes to
@@ -110,14 +121,30 @@ build/xpin compile --select examples/spinatra/bin/serve.rb -o /tmp/serve
 /tmp/serve examples/spinatra/site.rb examples/spinatra/requests.txt
 ```
 
-The build gives 3 places to the interpreter:
+The build gives 4 places to the interpreter:
 
 - the `load` of the app
 - the call on `singleton_class` in `set`
 - the `include` in `helpers`
+- the call of `ERB.new(...).result(binding)` in `erb`, which runs the
+  template and then the layout
 
 Spinel compiles the framework. The interpreter runs the app, and it
 alone has the methods of the settings and of the helpers.
+
+A route gives its body with a template:
+
+```ruby
+get("/pages/:id") do
+  @id = params["id"]
+  erb :page, locals: { title: "Hello", tags: %w[ruby spinel] }
+end
+```
+
+The compiled part reads the file of the template and makes its Ruby
+source. The interpreter runs that source with the object of the request
+as self. The template thus reads `@id`, a setting and a helper, as a
+block of the app does.
 
 - Read a setting in the app only. The compiled part does not find
   `settings.title`.

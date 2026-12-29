@@ -1413,6 +1413,17 @@ static const char *bca_alias_of(Bca *b, int id) {
   return bca_has(&b->bound, buf) && !bca_has(&b->inner, buf) ? a->cls : NULL;
 }
 
+/* Does the program assign the constant nm, once or more, past any class or module of the name it defines? What the
+   constant holds may then be any class. */
+static int bca_assigned(const Bca *b, const char *nm) {
+  const NodeTable *nt = b->c->nt;
+  for (int i = ani_first(&b->bound, nm); i < b->bound.n && sp_streq(b->bound.e[i].name, nm); i++) {
+    NodeKind k = nt_kind(nt, b->bound.e[i].v);
+    if (k != NK_ClassNode && k != NK_ModuleNode) return 1;
+  }
+  return 0;
+}
+
 /* Does the program bind nm in the class outer: in a body of it, or by a path that ends in it (`File::Stat = x`)? A
    constant of that name anywhere else is another one than the nested class. */
 static int bca_bound_in(const Bca *b, const char *outer, const char *nm) {
@@ -1429,7 +1440,7 @@ static int bca_bound_in(const Bca *b, const char *outer, const char *nm) {
       if (in < 0) continue;
     }
     /* (a parent that is no constant, `x::Stat = 1`, may be any class) */
-    if (!nt_is_const_ref_kind(nt_kind(nt, in)) || bca_has(&b->cand, nt_str(nt, in, "name")) || sp_streq(nt_str(nt, in, "name"), outer)) return 1;
+    if (!nt_is_const_ref_kind(nt_kind(nt, in)) || sp_streq(nt_str(nt, in, "name"), outer) || bca_assigned(b, nt_str(nt, in, "name"))) return 1;
   }
   return 0;
 }

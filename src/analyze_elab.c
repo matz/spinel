@@ -32737,6 +32737,20 @@ static Compiler *lr_fq_dnc;
 static int lr_fq_noblk = 1;
 static int lr_feat_proc_literal(Compiler *c, const NodeTable *nt, int d);
 static const char *lr_feat_class_param_name(const NodeTable *nt, int dn);
+/* (the value inside parentheses of one expression, `(nil)` or `([base])`: the default holds that value) */
+static int lr_feat_unparen(const NodeTable *nt, int d) {
+  for (int depth = 0; d >= 0 && depth < 16 && nt_kind(nt, d) == NK_ParenthesesNode; depth++) {
+    int b = nt_ref(nt, d, "body"), n = 0;
+    if (b >= 0 && nt_kind(nt, b) == NK_StatementsNode) {
+      const int *v = nt_arr(nt, b, "body", &n);
+      if (n != 1) return d;
+      b = v[0];
+    }
+    if (b < 0) return d;
+    d = b;
+  }
+  return d;
+}
 static int lr_fq_name_is(const NodeTable *nt, int node, const char *x) {
   const char *n = node >= 0 ? nt_str(nt, node, "name") : NULL;
   return n && x && sp_streq(n, x);
@@ -32752,7 +32766,7 @@ static int lr_feat_opt_holds_class(const NodeTable *nt, const char *x) {
     const int *v = nt_arr(nt, ps, arrs[a], &n);
     for (int i = 0; i < n; i++) {
       if (!lr_fq_name_is(nt, v[i], x)) continue;
-      int d = nt_ref(nt, v[i], "value"), en = 0;
+      int d = lr_feat_unparen(nt, nt_ref(nt, v[i], "value")), en = 0;
       if (d < 0 || nt_kind(nt, d) != NK_ArrayNode) return 0;
       const int *ev = nt_arr(nt, d, "elements", &en);
       return en == 1 && nt_kind(nt, ev[0]) == NK_LocalVariableReadNode && lr_fq_name_is(nt, ev[0], cp);
@@ -32783,7 +32797,7 @@ static int lr_feat_fwd_local_ok(const NodeTable *nt, const char *x, int form) {
     const int *v = nt_arr(nt, ps, arrs[a], &n);
     for (int i = 0; i < n; i++) {
       if (!lr_fq_name_is(nt, v[i], x)) continue;
-      int d = nt_ref(nt, v[i], "value"), dn = 0;
+      int d = lr_feat_unparen(nt, nt_ref(nt, v[i], "value")), dn = 0;
       NodeKind dk = d >= 0 ? nt_kind(nt, d) : NK_NONE;
       /* (`*nil` and `**nil` pass nothing; `&:sym` passes a block, which Module's hook ignores) */
       if (dk == NK_NilNode) return 1;
@@ -32808,7 +32822,7 @@ static int lr_feat_local_known_empty(const NodeTable *nt, const char *x) {
     const int *v = nt_arr(nt, ps, arrs[a], &n);
     for (int i = 0; i < n; i++) {
       if (!lr_fq_name_is(nt, v[i], x)) continue;
-      int d = nt_ref(nt, v[i], "value"), dn = 0;
+      int d = lr_feat_unparen(nt, nt_ref(nt, v[i], "value")), dn = 0;
       if (d < 0) return 0;
       if (nt_kind(nt, d) == NK_NilNode) return 1;
       if (nt_kind(nt, d) == NK_ArrayNode) { nt_arr(nt, d, "elements", &dn); return dn == 0; }
@@ -33091,8 +33105,9 @@ static int lr_feat_bare_super_extra(const NodeTable *nt, int hb, int dn) {
    surely runs (one there, no `return`: a bare one mixes nothing in, nor does an empty body), that reaches Module's own
    hook (no module the hook's owner extends answers it, lr_hook_super_live), and no parameter default that runs code
    or a required keyword, which raises ArgumentError at the call */
-/* (does def dn take the one class the mixin passes: no post parameter, at most one required one, and where none, an
-   optional or a rest that takes it) */
+/* (does def dn take the one class the mixin passes: at most one required one, and where none, an optional or a rest
+   that takes it, or one post parameter beside no required and no optional one, `(*rest, base)`, which takes the class
+   and leaves the rest empty) */
 static int lr_feat_takes_one(const NodeTable *nt, int dn) {
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
   if (ps < 0) return 0;
@@ -33103,15 +33118,22 @@ static int lr_feat_takes_one(const NodeTable *nt, int dn) {
   /* (`(...)` keeps its parameters as a ForwardingParameterNode in keyword_rest: it takes the class too) */
   int kr = nt_ref(nt, ps, "keyword_rest");
   int fwd = kr >= 0 && nt_kind(nt, kr) == NK_ForwardingParameterNode;
-  return npost == 0 && (nreq == 1 || (nreq == 0 && (nopt > 0 || nt_ref(nt, ps, "rest") >= 0 || fwd)));
+  if (npost) {
+    const int *po = nt_arr(nt, ps, "posts", &npost);
+    return npost == 1 && nreq == 0 && nopt == 0 && nt_kind(nt, po[0]) == NK_RequiredParameterNode;
+  }
+  return nreq == 1 || (nreq == 0 && (nopt > 0 || nt_ref(nt, ps, "rest") >= 0 || fwd));
 }
 /* (the name of def dn's parameter that takes the class: its one required one, or with none its first optional one) */
 static const char *lr_feat_class_param_name(const NodeTable *nt, int dn) {
   int ps = dn >= 0 ? nt_ref(nt, dn, "parameters") : -1;
   if (ps < 0) return NULL;
-  int nreq = 0, nopt = 0;
+  int nreq = 0, nopt = 0, npost = 0;
   const int *rq = nt_arr(nt, ps, "requireds", &nreq);
   const int *op = nt_arr(nt, ps, "optionals", &nopt);
+  const int *po = nt_arr(nt, ps, "posts", &npost);
+  /* (a lone post parameter beside no required and no optional one takes the class) */
+  if (npost) return npost == 1 && nreq == 0 && nopt == 0 && nt_kind(nt, po[0]) == NK_RequiredParameterNode ? nt_str(nt, po[0], "name") : NULL;
   if (nreq == 1) return nt_kind(nt, rq[0]) == NK_RequiredParameterNode ? nt_str(nt, rq[0], "name") : NULL;
   return nreq == 0 && nopt > 0 ? nt_str(nt, op[0], "name") : NULL;
 }
@@ -33802,6 +33824,8 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
   const int *oq = ps >= 0 && rn == 0 ? nt_arr(nt, ps, "optionals", &on) : NULL;
   if (oq) nt_arr(nt, ps, "posts", &pn);
   const char *qparam = param ? param : oq && on >= 1 && pn == 0 ? nt_str(nt, oq[0], "name") : NULL;
+  /* (a lone post parameter, `(*rest, base)`, takes the class too) */
+  if (!qparam && rn == 0 && on == 0 && dn >= 0) qparam = lr_feat_class_param_name(nt, dn);
   int self_hook = dr >= 0 && nt_kind(nt, dr) == NK_SelfNode && hdr >= 0 && class_def_is_module(nt, hdr);
   int sclass_hook = dr < 0 && hdr >= 0 && nt_kind(nt, hdr) == NK_SingletonClassNode &&
                     lr_singleton_class(c, ds->frame) == v->mod;

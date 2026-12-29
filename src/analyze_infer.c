@@ -3919,7 +3919,7 @@ static int range_each_is_external(Compiler *c, int id) {
               sp_streq(m, "first") || sp_streq(m, "take") ||
               sp_streq(m, "include?") || sp_streq(m, "member?") ||
               sp_streq(m, "lazy") || (sp_streq(m, "sum") && nt_ref(nt, n, "block") >= 0) ||
-              ((sp_streq(m, "slice_before") || sp_streq(m, "slice_after")) && nt_ref(nt, n, "block") < 0 &&
+              ((sp_streq(m, "slice_before") || sp_streq(m, "slice_after")) &&
                an_range_shape_may_be_open(c, nt_ref(nt, id, "receiver"))) ||
               /* (and Array's own reads an Enumerator has not: `(1..2).each.join` raises NoMethodError, as the
                  Enumerator an Array's blockless each answers does) */

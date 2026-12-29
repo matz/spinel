@@ -55,3 +55,106 @@ n_op += 1
 p (1..n_op).each_slice(2).slice_after([1, 2]).to_a
 p (1..(begin; 3; rescue; 4; end)).each.slice_after(2).to_a
 p (1..(begin; 3; rescue; 4; else; 5; end)).each.slice_after(2).to_a
+
+def slice_mixed_after_block(r)
+  r.each.slice_after { |x| x.even? }.first(2)
+end
+def slice_mixed_before_block(r)
+  r.each.slice_before { |x| x.odd? }.first(2)
+end
+p slice_mixed_after_block(1..4)
+p slice_mixed_after_block(1..nil)
+p slice_mixed_before_block(1..4)
+p slice_mixed_before_block(1..nil)
+p Range.new(1, 4).each.slice_after(2).to_a
+
+def make_open_range
+  1..nil
+end
+$slice_open_gv = (1..nil)
+SLICE_OPEN_CR = (1..nil)
+class SliceOpenHolder
+  @@r = (1..nil)
+  def initialize
+    @r = (1..nil)
+  end
+  def ivar_slice
+    @r.each.slice_after { |x| x.even? }.first(2)
+  end
+  def cvar_slice
+    @@r.each.slice_after { |x| x.even? }.first(2)
+  end
+end
+def slice_case_open(flag)
+  r = case flag
+      when 0 then 1..4
+      else 1..nil
+      end
+  r.each.slice_after { |x| x.even? }.first(2)
+end
+def slice_case_bounded(flag)
+  r = case flag
+      when 0 then 1..4
+      else 5..8
+      end
+  r.each.slice_after(2).to_a
+end
+def slice_via_method(r)
+  r.each.slice_after { |x| x.even? }.first(2)
+end
+def slice_via_alias(r)
+  r.each.slice_after { |x| x.even? }.first(2)
+end
+alias slice_via_alias_a slice_via_alias
+def slice_via_send(r)
+  r.each.slice_after { |x| x.even? }.first(2)
+end
+
+p make_open_range.each.slice_after { |x| x.even? }.first(2)
+p $slice_open_gv.each.slice_after { |x| x.even? }.first(2)
+p SLICE_OPEN_CR.each.slice_after { |x| x.even? }.first(2)
+slice_holder = SliceOpenHolder.new
+p slice_holder.ivar_slice
+p slice_holder.cvar_slice
+p slice_case_open(0)
+p slice_case_open(1)
+p slice_case_bounded(0)
+m_slice = method(:slice_via_method)
+p [slice_via_method(1..4), m_slice.call(1..nil)]
+p [slice_via_alias(1..4), slice_via_alias_a(1..nil)]
+p [slice_via_send(1..4), send(:slice_via_send, 1..nil)]
+
+def slice_dia0(r); r.each.slice_after { |x| x.even? }.first(2); end
+def slice_dia1(r); return slice_dia0(r) if ARGV.empty?; slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); slice_dia0(r); end
+def slice_dia2(r); return slice_dia1(r) if ARGV.empty?; slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); slice_dia1(r); end
+def slice_dia3(r); return slice_dia2(r) if ARGV.empty?; slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); slice_dia2(r); end
+def slice_dia4(r); return slice_dia3(r) if ARGV.empty?; slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); slice_dia3(r); end
+def slice_dia5(r); return slice_dia4(r) if ARGV.empty?; slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); slice_dia4(r); end
+def slice_dia6(r); return slice_dia5(r) if ARGV.empty?; slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); slice_dia5(r); end
+p [slice_dia6(1..4), slice_dia6(1..nil)]
+
+class SliceSetterBlock
+  attr_reader :res
+  def initialize(val = nil)
+    @val = val
+    @res = nil
+  end
+  def foo
+    @val
+  end
+  def foo=(r)
+    @res = r.each.slice_after { |x| x.even? }.first(2)
+    @val = r
+  end
+end
+ssb1 = SliceSetterBlock.new
+ssb1.foo = (1..4)
+p ssb1.res
+ssb2 = SliceSetterBlock.new
+ssb2.foo ||= (1..nil)
+p ssb2.res
+ssb1.foo &&= (1..nil)
+p ssb1.res
+ssb3 = SliceSetterBlock.new
+ssb3.foo, _ = (1..nil), 0
+p ssb3.res

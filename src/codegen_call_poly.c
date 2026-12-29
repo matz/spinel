@@ -5565,6 +5565,22 @@ static int poly_dispatch_name_taken(Compiler *c, int id, const char *name) {
   return user_answers_call(c, id, name) || poly_cmethod_collision(c, id, name);
 }
 
+/* An argument error never reads the machine Integer payload, so a
+   Bignum can share the reopening's error arm. */
+static void emit_poly_method_key(Compiler *c, int id, const PolyPlan *plan, int tv, const char *name, Buf *b) {
+  if (plan->flags & PPF_KEY_PRIM) {
+    int k = comp_core_class(c, CORE_INTEGER);
+    for (int i = 0; k >= 0 && i < plan->n; i++) {
+      const PolyArm *a = &plan->arm[i];
+      if (a->key == k && a->kind == PA_ARITY && a->mi >= 0) {
+        buf_printf(b, "_t%d.tag == SP_TAG_BIGINT ? %d : ", tv, k);
+        break;
+      }
+    }
+  }
+  emit_poly_plan_key(c, id, plan->flags & ~PPF_SEEN, tv, name, b);
+}
+
 static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
                                       int recv, int argc, Buf *b) {
   PolySpecials0 ps;
@@ -5598,7 +5614,7 @@ static int emit_poly_method_dispatch0(Compiler *c, int id, const char *name,
   emit_poly_prearms0_blk(c, id, name, &ps, ret, tv, tr, blk_tmp0, b);
   emit_poly_str_prearm(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
   emit_poly_bigint_prearm(c, id, 0, NULL, NULL, NULL, NULL, ret, tv, tr, b);
-  buf_puts(b, "switch ("); emit_poly_plan_key(c, id, form, tv, name, b); buf_puts(b, ") {");
+  buf_puts(b, "switch ("); emit_poly_method_key(c, id, &pform, tv, name, b); buf_puts(b, ") {");
   if (g_plan_check) { pa_resume(pa_frame0); pa_flags(form); }
   emit_poly_user_arms0(c, id, name, argc, ret, tv, tr, blk_tmp0, &pform, b);
   emit_poly_enum_includer_arms0(c, id, name, ret, tv, tr, blk_tmp0, &pform, b);
@@ -6006,7 +6022,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
     emit_poly_bigint_prearm(c, id, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, b);
   buf_puts(b, "switch (");
   size_t sw_start = b->len;
-  emit_poly_plan_key(c, id, form, D.tv, name, b);
+  emit_poly_method_key(c, id, &pform, D.tv, name, b);
   buf_puts(b, ") {");
   if (g_plan_check) { pa_resume(pa_frame); pa_flags(form); }
   { PolyUserArgs U = { argc, ps.pos_argc, ps.kwh, D.kw.kwall, D.kw.kwall_any, ps.kw_pos, ps.has_splat_arg,

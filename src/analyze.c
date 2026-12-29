@@ -7148,40 +7148,33 @@ static int struct_each_yields_members(Compiler *c, int ci, int mi) {
   if (i < n && nt_kind(nt, st[i]) == NK_SelfNode) i++;
   return i == n;
 }
-/* Is the each of Struct class ci statements that yield nothing and then a
-   bare super, which struct_iter_super_rewrite wrote as Struct's each? An
-   Enumerable method then runs that each and gets the members in order. */
-static int struct_each_ends_in_super(Compiler *c, int ci) {
-  const NodeTable *nt = c->nt;
-  ClassInfo *cls = &c->classes[ci];
-  int mi = call_target(c, -1, ci, "each", CT_OWN, NULL);
-  if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return 0;
-  int body = c->scopes[mi].body, n = 0;
-  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-  if (!st || n < 1 || nt_kind(nt, st[n - 1]) != NK_ParenthesesNode) return 0;
-  static const NodeKind yk[] = { NK_YieldNode, NK_ReturnNode, NK_SuperNode, NK_ForwardingSuperNode, NK_BlockArgumentNode };
-  for (int i = 0; i < n - 1; i++)
-    if (nt_subtree_has_any_kind(nt, st[i], yk, 5)) return 0;
-  int pb = nt_ref(nt, st[n - 1], "body"), pn = 0;
-  const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
-  if (!ps || pn != 1 || nt_kind(nt, ps[0]) != NK_IfNode || nt_int(nt, ps[0], "node_line", 0) > 0) return 0;
-  int pr = nt_ref(nt, ps[0], "predicate"), ys = nt_ref(nt, ps[0], "statements"), yn = 0;
-  if (pr < 0 || nt_kind(nt, pr) != NK_CallNode || !sp_streq(nt_str(nt, pr, "name"), "block_given?")) return 0;
-  const int *yv = ys >= 0 ? nt_arr(nt, ys, "body", &yn) : NULL;
-  if (!yv || yn != cls->nmembers + 1 || nt_kind(nt, yv[yn - 1]) != NK_SelfNode) return 0;
-  for (int j = 0; j < cls->nmembers; j++) {
-    if (nt_kind(nt, yv[j]) != NK_YieldNode) return 0;
-    int an = 0; const int *av = nt_call_args(nt, yv[j], &an);
-    if (an != 1 || !struct_member_read_of(c, cls, j, av[0])) return 0;
-  }
-  return 1;
-}
 int struct_each_hand_written(Compiler *c, int ci) {
   int mi = call_target(c, -1, ci, "each", CT_METHODS, NULL);
   if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return struct_iter_written(c, ci, "each");
   const char *synth = nt_str(c->nt, c->scopes[mi].def_node, "synth");
   if (synth && sp_streq(synth, "struct")) return 0;
   return !struct_each_yields_members(c, ci, mi);
+}
+
+/* Do Enumerable's methods on an object of class k walk an #each the program writes, k a Struct? They then run as on any
+   class with an #each and Enumerable; on another Struct they read the members. */
+int struct_walks_own_each(Compiler *c, int k) {
+  if (!c->classes[k].is_struct || c->classes[k].is_data) return 0;
+  mtab_enter(c);
+  int own = struct_each_hand_written(c, k);
+  mtab_leave(c);
+  return own;
+}
+static int struct_walks_members(Compiler *c, int k) { return c->classes[k].is_struct && !struct_walks_own_each(c, k); }
+/* Does a call of nm run Struct's own select or filter on an object of class k, whose Enumerable methods walk
+   an #each the program writes? It reads the members. */
+static int struct_selects_members(Compiler *c, int k, const char *nm) {
+  return (sp_streq(nm, "select") || sp_streq(nm, "filter")) && c->classes[k].is_struct &&
+         comp_ivar_index(&c->classes[k], ivar_name_of(nm)) < 0 && struct_walks_own_each(c, k);
+}
+/* Is nm answered by a Struct class k itself ahead of Enumerable: its to_a, to_h, select and filter, or a member? */
+static int struct_answers_enum(Compiler *c, int k, const char *nm) {
+  return c->classes[k].is_struct && (enum_struct_owns(nm) || comp_ivar_index(&c->classes[k], ivar_name_of(nm)) >= 0);
 }
 
 /* A super in Struct class ci's own each, with a class above it whose each
@@ -7978,7 +7971,7 @@ static int self_each_call(Compiler *c, int ci, int call) {
 static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int want, int want_fwd,
                               const RangeEachVersions *versions) {
   NodeTable *nt = (NodeTable *)c->nt;
-  if (c->classes[ci].is_struct) return;   /* a Struct's own select and map, not Enumerable's */
+  if (struct_walks_members(c, ci)) return;   /* a Struct's own select and map, not Enumerable's */
   /* (fwd: the variant that takes arguments for #each and hands them on,
      `<helper>_args(*__enum_args, **__enum_kw)`, enum_each_args_wanted) */
   for (int fwd = 0; fwd <= 1; fwd++)
@@ -19384,7 +19377,7 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
   /* only over the generated iterator: a Struct that defines its own each_pair
      or each_with_index answers through it */
   int okc = pcid >= 0 && pcid < c->nclasses;
-  if (!okc || !c->classes[pcid].is_struct || c->classes[pcid].is_data) return 0;
+  if (!okc || !c->classes[pcid].is_struct || c->classes[pcid].is_data || (wix && struct_walks_own_each(c, pcid))) return 0;
   MethodLookup sml = { .def_class = -1 };
   int smi = call_target(c, id, pcid, nm, 0, &sml);
   int own = (smi >= 0 && !scope_is_struct_synth(c, smi)) || sml.kind == ML_ATTR ||
@@ -19933,7 +19926,8 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
      step of it (the set package walks one so too) */
   /* (a program object too: the package walks its #each, which is
      not what the class's own #to_a has to answer) */
-  int asked = rt == TY_POLY || rt == TY_NIL || ty_is_array(rt) || ty_is_object(rt) || rt == TY_INT ||
+  /* (one of no known type yet may turn out any of these) */
+  int asked = rt == TY_POLY || rt == TY_UNKNOWN || rt == TY_NIL || ty_is_array(rt) || ty_is_object(rt) || rt == TY_INT ||
               rt == TY_BIGINT || rt == TY_FLOAT || rt == TY_STRING || rt == TY_SYMBOL || rt == TY_BOOL ||
               rt == TY_RATIONAL || rt == TY_COMPLEX;
   int nav = nt_safe_nav(nt, id) && (asked || ty_is_hash(rt));
@@ -21160,7 +21154,7 @@ static void an_enum_each_hop_unwrap_late(Compiler *c) {
 /* Does class cid's helper hname (synth_enum_stream) serve call id: the
    class has it and an #each it drives? */
 static int enum_stream_serves(Compiler *c, int id, int cid, const char *hname) {
-  if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_struct) return 0;
+  if (cid < 0 || cid >= c->nclasses || struct_walks_members(c, cid)) return 0;
   return call_target(c, id, cid, hname, CT_METHODS, NULL) >= 0 &&
          call_target(c, id, cid, "each", CT_METHODS, NULL) >= 0;
 }
@@ -21377,9 +21371,9 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
         int k = resp[2 * i];
         if (k < 0 || k >= c->nclasses) continue;
         ClassInfo *ci = &c->classes[k];
-        if (ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) ||
+        if (ci->is_native_class || struct_walks_members(c, k) || comp_class_is_module(c, ci) ||
             !(ci->instantiated || ci->ctor_reachable)) continue;
-        if (!comp_enum_reaches(c, k) && (!an_hash_or_array_subclass(c, k) || an_range_sub_own_each(c, k))) continue;
+        if (!comp_enum_reaches(c, k) && !ci->is_struct && (!an_hash_or_array_subclass(c, k) || an_range_sub_own_each(c, k))) continue;
         SP_VEC_ENSURE(ctx->stream_kind_cids[kind], cap, ctx->stream_kind_n[kind] + 1, 16);
         ctx->stream_kind_cids[kind][ctx->stream_kind_n[kind]++] = k;
       }
@@ -21387,9 +21381,9 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
     else {
       for (int k = 0; k < c->nclasses; k++) {
         ClassInfo *ci = &c->classes[k];
-        if (ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) ||
+        if (ci->is_native_class || struct_walks_members(c, k) || comp_class_is_module(c, ci) ||
             !(ci->instantiated || ci->ctor_reachable)) continue;
-        if (!comp_enum_reaches(c, k) && (!an_hash_or_array_subclass(c, k) || an_range_sub_own_each(c, k))) continue;
+        if (!comp_enum_reaches(c, k) && !ci->is_struct && (!an_hash_or_array_subclass(c, k) || an_range_sub_own_each(c, k))) continue;
         SP_VEC_ENSURE(ctx->stream_kind_cids[kind], cap, ctx->stream_kind_n[kind] + 1, 16);
         ctx->stream_kind_cids[kind][ctx->stream_kind_n[kind]++] = k;
       }
@@ -21401,8 +21395,10 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   int *arms = sp_xmalloc(sizeof(int) * (size_t)ctx->stream_kind_n[kind]), narms = 0;
   for (int si = 0; si < ctx->stream_kind_n[kind]; si++) {
     int k = ctx->stream_kind_cids[kind][si];
-    if (!enum_stream_serves(c, id, k, hname) || (takes ? enum_each_yields_one(c, id, k) : !enum_split_answers(c, id, k, qn) && !enum_split_own_arm(c, id, k, qn))) continue;
-    if (!takes && !comp_enum_reaches(c, k) && !an_builtin_root_enum(c, k, qn)) continue;   /* (a Hash's own select) */
+    int members = !takes && struct_selects_members(c, k, qn);
+    if ((!members && !enum_stream_serves(c, id, k, hname)) || (takes ? enum_each_yields_one(c, id, k) : !enum_split_answers(c, id, k, qn) && !enum_split_own_arm(c, id, k, qn))) continue;
+    if (!members && struct_answers_enum(c, k, qn)) continue;
+    if (!takes && !c->classes[k].is_struct && !comp_enum_reaches(c, k) && !an_builtin_root_enum(c, k, qn)) continue;   /* (a Hash's own select) */
     if (!poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;
   }
@@ -21458,7 +21454,7 @@ static int enum_arm_first(Compiler *c, int id, const char *hname, int takes, con
   if (takes == EW_RAW || !enum_arm_shares(c, id, arms[a], &each[a])) each[a] = -1;
   const char *h = hname ? hname : enum_source_helper(c, id, arms[a], nt_str(c->nt, id, "name"));
   for (int b = 0; each[a] >= 0 && b < a; b++)
-    if (each[b] == each[a] && (hname || sp_streq(h, enum_source_helper(c, id, arms[b], nt_str(c->nt, id, "name")))) &&
+    if (each[b] == each[a] && struct_selects_members(c, arms[b], nt_str(c->nt, id, "name")) == struct_selects_members(c, arms[a], nt_str(c->nt, id, "name")) && (hname || sp_streq(h, enum_source_helper(c, id, arms[b], nt_str(c->nt, id, "name")))) &&
         call_target(c, id, arms[b], h, CT_METHODS, NULL) == call_target(c, id, arms[a], h, CT_METHODS, NULL)) return b;
   return a;
 }
@@ -21506,11 +21502,17 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     int on = te_lvread(nt, rn), aargs = args >= 0 ? (last ? args : nt_clone_subtree(nt, args)) : -1;
     int written = !takes && enum_split_own_arm(c, id, arms[a], qn);
     /* (a Range's first(n) walks #each even for none, as on a typed Range: Range's own helper, enum_stream_rename) */
-    const char *ahn = written ? NULL : hname;
+    int members = !takes && struct_selects_members(c, arms[a], qn);
+    const char *ahn = written || members ? NULL : hname;
     if (!hname && an == 1 && sp_streq(nm, "first") && blk < 0 && arms[a] == comp_core_class(c, CORE_RANGE) &&
         enum_stream_serves(c, id, arms[a], enum_stream_helper_names[ES_RANGE_FIRST]))
       ahn = enum_stream_helper_names[ES_RANGE_FIRST];
-    if (!ahn && !written) {
+    if (members) {
+      on = te_call(nt, on, "to_a", -1, -1);
+      nt_mark_builtin_call(nt, on);
+      nt_node_set_int(nt, on, "made_to_a", 1);
+    }
+    else if (!ahn && !written) {
       on = te_call(nt, on, to_each ? "__enum_to_a_args" : enum_source_helper(c, id, arms[a], nm), to_each ? aargs : -1, -1);
       nt_set_ignore_visibility(nt, on, 1);
     }
@@ -21736,6 +21738,17 @@ static int enum_name_has_versions(Compiler *c, const DemrPass *ctx, const char *
   comp_name_responders_nodep(c, name, 0, &n);
   return n != 0 || ctx->any_undef_or_remove;
 }
+/* May the boxed receiver of call id be an object of class k, a Struct whose #each the program writes, for a method qn that
+   class takes from Enumerable? */
+static int struct_split_arm(Compiler *c, int id, int k, const char *qn, int to_each) {
+  const ClassInfo *ci = &c->classes[k];
+  /* (each_with_index with a block walks the #each itself, in its copy) */
+  if (sp_streq(qn, "each_with_index") && nt_ref(c->nt, id, "block") >= 0) return 0;
+  return ci->is_struct && (ci->instantiated || ci->ctor_reachable) && struct_walks_own_each(c, k) &&
+         (!struct_answers_enum(c, k, qn) || (!to_each && struct_selects_members(c, k, qn))) &&
+         call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) >= 0 &&
+         enum_split_answers(c, id, k, qn) && poly_recv_may_be(c, id, k);
+}
 static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (nt_int(nt, id, "enum_stream_split", 0) || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER) ||
@@ -21757,8 +21770,12 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   int subs = demr_root_classes(c, ctx) && (to_each || !enum_copy_takes(nt, id, nm, an));
   /* (to_set is lowered to a Set built from its receiver, which keeps no mark of a test) */
   int late = !sp_streq(qn, "to_set") && core_method_vis("Enumerable", qn, 0, NULL) == 1 && enum_name_has_versions(c, ctx, qn);
-  if (!range && !subs && !late) return 0;
-  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + 1)), narms = 0;
+  /* (a Struct whose #each the program writes: the run time reads a boxed one by its members) */
+  int nrec = 0;
+  for (int k = 0; core_method_vis("Enumerable", qn, 0, NULL) == 1 && k < c->nclasses; k++) nrec += struct_split_arm(c, id, k, qn, to_each);
+  if (!range && !subs && !late && !nrec) return 0;
+  int *arms = sp_xmalloc(sizeof(int) * (size_t)((subs ? ctx->root_n : 0) + (late ? c->nclasses : 0) + nrec + 1)), narms = 0;
+  for (int k = 0; nrec && k < c->nclasses; k++) if (struct_split_arm(c, id, k, qn, to_each)) arms[narms++] = k;
   /* (a class of the program with a version of the name that may run after its objects are made) */
   for (int k = 0; late && k < c->nclasses; k++) {
     const ClassInfo *ci = &c->classes[k];
@@ -21817,7 +21834,7 @@ static int enum_stream_builtin_walk(Compiler *c, int id, int cid) {
   int pass = nt_kind(nt, blk) == NK_BlockArgumentNode && cid == comp_core_class(c, CORE_RANGE);
   if (blk < 0 || (!pass && nt_kind(nt, blk) != NK_BlockNode) || nt_pass_flag(nt, id, NT_PF_ENUM_SUPER)) return 0;
   if (!enum_walk_args_fit(nt, id, row)) return 0;
-  if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_struct) return 0;
+  if (cid < 0 || cid >= c->nclasses || struct_walks_members(c, cid) || struct_answers_enum(c, cid, nm)) return 0;
   /* (a reopened Range's methods hand a block no Array: its #each of several values stays off too) */
   if (!enum_each_yields_one(c, id, cid) &&
       (cid == comp_core_class(c, CORE_RANGE) || !enum_stream_serves(c, id, cid, enum_walk_helper(enum_walk_rows[row].takes)))) return 0;
@@ -22040,28 +22057,6 @@ static int each_entry_unrename(Compiler *c) {
     changed = 1;
   }
   return changed;
-}
-
-/* An Enumerable method on a Struct whose each the program writes runs
-   that each; the lowerings of these calls read the members as Struct's own
-   each yields them, so the call is refused. Struct's own to_a, to_h, select
-   and filter read the members, and a method the program writes runs. */
-static void refuse_struct_enum_by_own_each(Compiler *c, int id, const char *nm, TyKind rt) {
-  if (!ty_is_object(rt) || extend_enumerable_name_index(nm) < 0) return;
-  int k = ty_object_class(rt);
-  if (k < 0 || k >= c->nclasses || !c->classes[k].is_struct || c->classes[k].is_data) return;
-  if (sp_streq(nm, "to_a") || sp_streq(nm, "to_h") || sp_streq(nm, "select") || sp_streq(nm, "filter") || sp_streq(nm, "each")) return;
-  mtab_enter(c);   /* (refusal: it asks a call's question of the tables as they stand, and fills none) */
-  int keep = !struct_each_hand_written(c, k) || struct_iter_written(c, k, nm) || struct_each_ends_in_super(c, k);
-  mtab_leave(c);
-  if (keep) return;
-  const NodeTable *nt = c->nt;
-  int ln = (int)nt_int(nt, id, "node_line", 0);
-  const char *file = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
-  if (!file || !*file) file = nt->source_file;
-  if (!file || !*file) file = "source.rb";
-  fprintf(stderr, "spinel: %s:%d: Enumerable#%s on a Struct whose each the program writes is not supported\n", file, ln, nm);
-  exit(1);
 }
 
 /* Is the Enumerator call id answers read only by a call that walks it to an answer of its own (`.to_a`,
@@ -22611,6 +22606,13 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
     if (comp_ivar_index(&c->classes[cid], ivar_name_of(nm)) >= 0) return 0;
     if (demr_is_struct_native_name(nm)) return 0;
   }
+  if (struct_selects_members(c, cid, qn)) {
+    int ew = an_interpose_recv_call(c, id, "to_a", -1);
+    if (ew < 0) return 0;
+    nt_mark_builtin_call(nt, ew);
+    nt_node_set_int(nt, ew, "made_to_a", 1);
+    return 1;
+  }
   if (enum_stream_rename(c, id, cid)) return 1;
   if (enum_stream_builtin_walk(c, id, cid)) return 0;
   if (blk >= 0 && (is_each_window(nm) || ewi_mm))
@@ -22704,7 +22706,6 @@ static int desugar_enum_method_recv(Compiler *c) {
       if (demr_recv_ty(c, &rty) == TY_ENUMERATOR &&
           cplan_user_fresh(c, id).mi >= 0) continue;
     }
-    if (nm && recv >= 0) refuse_struct_enum_by_own_each(c, id, nm, demr_recv_ty(c, &rty));
     int lch = 0;
     int handled = desugar_enum_named_call(c, id, nt, nm, &rty, &ctx, &lch);
     if (lch) { changed = 1; rty.have_rt = 0; }
@@ -24338,7 +24339,7 @@ static int desugar_for_enumerable(Compiler *c) {
     }
     if (!ty_is_object(rt)) continue;
     int cid = ty_object_class(rt);
-    if (cid < 0 || c->classes[cid].is_struct) continue;  /* struct to_a is native */
+    if (cid < 0 || struct_walks_members(c, cid)) continue;  /* struct to_a is native */
     if (for_each_block(c, id, coll, cid)) { changed = 1; continue; }
     if (call_target(c, id, cid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
     int idxn = nt_ref(nt, id, "index");

@@ -45736,7 +45736,7 @@ static int enum_sym_proc_block(const NodeTable *nt, int blk) {
 }
 /* Does Struct have an Enumerable name of its own (CRuby 4.0's
    Struct.instance_methods(false) & Enumerable.instance_methods)? */
-static int enum_struct_owns(const char *nm) {
+int enum_struct_owns(const char *nm) {
   return nm && (sp_streq(nm, "to_a") || sp_streq(nm, "to_h") || sp_streq(nm, "select") || sp_streq(nm, "filter"));
 }
 /* May the Enumerator recv have been made from an object of a program class
@@ -46690,7 +46690,7 @@ static int bec_recv_eligible(Compiler *c, NodeTable *nt, int id, BecSite *s, Bec
     ok = (an_class_includes_enumerable(c, ci) || comp_ary_root(c, ci) >= 0 ||
           (s->reopened && comp_enum_reaches(c, ci)) ||
           ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0 ||
-            (sp_streq(name, "each_with_index") && nca == 0)) && comp_enum_reaches(c, ci))) &&
+            (sp_streq(name, "each_with_index") && nca == 0)) && (comp_enum_reaches(c, ci) || struct_walks_own_each(c, ci)))) &&
          comp_enum_answers_first(c, id, ci, qn);
     if (ok && an_builtin_sub_own_each(c, ci, qn) && !(sp_streq(qn, "minmax") && nt_ref(nt, id, "block") >= 0))
       enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1), id);

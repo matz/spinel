@@ -292,6 +292,8 @@ TyKind an_jump_value_ty(Compiler *c, int v);
 int an_or_empty_hash_fallback(Compiler *c, int node);
 int an_chunk_family_to_a(Compiler *c, int id);
 int yield_mixes_objects(Compiler *c, int mi);
+int enum_struct_owns(const char *nm);
+int struct_walks_own_each(Compiler *c, int k);
 const char *an_regex_lit_src(Compiler *c, int nid);
 /* str_in is declared in types.h. */
 /* array element facts analyze_nullable.c's Integer/Float Array marks and the nil

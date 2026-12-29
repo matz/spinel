@@ -19458,7 +19458,7 @@ static int widen_array_sources(Compiler *c, int v) {
    local assigned a method's value, the value of a method, a chain of them.
    Returns 1 on a change. */
 /* The callee parameter a reverse binding widens on behalf of (-1: none). */
-static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth);
+static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth, int level);
 static int widen_block_param_arrays(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth);
 static int g_wcause_scope = -1;
 static const char *g_wcause_name = NULL;
@@ -19483,7 +19483,7 @@ int widen_arg_array(Compiler *c, int arg) {
        callee's store was lost, which the binding refuses (#4480) */
     if (al->is_block_param) {
       if (!wbas_shared) wbas_touch();
-      int ch = widen_iter_param_elems(c, asc, an, TY_POLY, 0);
+      int ch = widen_iter_param_elems(c, asc, an, TY_POLY, 0, 0);
       /* ...and what the sites that bind it pass there */
       ch |= widen_block_param_arrays(c, asc, an, TY_POLY, 0);
       if (!wbas_shared) wbas_touch();
@@ -19522,6 +19522,7 @@ static int widen_boxed_sub_elem_sources(Compiler *c, int r, int k, TyKind elem, 
 static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int depth);
 static int widen_boxed_elem_sources_at(Compiler *c, int r, int ix, TyKind elem, int depth);
 static int widen_level_sources(Compiler *c, int v, TyKind elem, int depth, int level);
+static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int level);
 static int no_program_method(Compiler *c, int v);
 static int widen_elem_literal_sources(Compiler *c, int r, TyKind elem, int depth);
 
@@ -20804,11 +20805,12 @@ static int bam_call_captures(Compiler *c, int v, int *caps, int max) {
   }
   return n;
 }
-/* ...for one iterator cn on receiver r whose block, of the call `call`, takes the parameter at bi */
-static int widen_iter_elems_at(Compiler *c, int call, int r, const char *cn, int bi, TyKind elem, int depth) {
+/* ...for one iterator cn on receiver r whose block, of the call `call`, takes the parameter at bi: the Arrays `level`
+   containers down in it */
+static int widen_iter_elems_at(Compiler *c, int call, int r, const char *cn, int bi, TyKind elem, int depth, int level) {
   const NodeTable *nt = c->nt;
   if (r < 0 || !cn) return 0;
-  if (is_reduce_alias(cn) && bi <= 1) return widen_fold_param_arrays(c, call, r, bi, elem, depth);
+  if (is_reduce_alias(cn) && bi <= 1) return level ? 0 : widen_fold_param_arrays(c, call, r, bi, elem, depth);
   /* (a Hash's own pairs, as `h.reverse_each` is written out) */
   while (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") >= 0 && nt_ref(nt, r, "arguments") < 0 &&
          is_to_array_alias(nt_str(nt, r, "name")) && ty_is_hash(infer_type(c, nt_ref(nt, r, "receiver"))))
@@ -20822,7 +20824,7 @@ static int widen_iter_elems_at(Compiler *c, int call, int r, const char *cn, int
     const char *in = nt_str(nt, r, "name");
     TyKind it = infer_type(c, ir);
     const IterRow *row = in ? iter_row(ty_is_hash(it) ? BOP_ANY_HASH : BOP_ANY_ARRAY, in, -1, 0) : NULL;
-    if (row && row->yield[0] == (ty_is_hash(it) ? YS_PAIR_VAL : YS_ELEM)) return widen_boxed_elem_sources(c, ir, elem, depth + 1);
+    if (row && row->yield[0] == (ty_is_hash(it) ? YS_PAIR_VAL : YS_ELEM)) return widen_level_sources(c, ir, elem, depth + 1, level + 1);
   }
   if (ty_is_hash(rt)) {
     const IterRow *hr = iter_row(BOP_ANY_HASH, cn, -1, 0);
@@ -20838,14 +20840,22 @@ static int widen_iter_elems_at(Compiler *c, int call, int r, const char *cn, int
      over them: parameter bi is the element's bi-th (`t.each { |k, row| }`) */
   int np = 0;
   while (block_param_name(c, nt_ref(nt, call, "block"), np)) np++;
-  if (elem_at == 0 && ny == 1 && np > 1) return widen_boxed_sub_elem_sources(c, r, bi, elem, depth + 1);
-  if (bi == elem_at) return widen_boxed_elem_sources(c, r, elem, depth + 1);
+  /* (`a.zip(b) { |x, y| }`: a parameter each) */
+  if (np > 1 && sp_streq(cn, "zip") && ty_is_array(rt)) {
+    int an = 0;
+    const int *av = nt_call_args(nt, call, &an);
+    return bi > an ? 0 : widen_level_sources(c, bi ? av[bi - 1] : r, elem, depth + 1, level + 1);
+  }
+  if (elem_at == 0 && ny == 1 && np > 1)
+    return level ? widen_level_sources(c, r, elem, depth + 1, level + 2) :
+           widen_boxed_sub_elem_sources(c, r, bi, elem, depth + 1) | widen_handed_on_level(c, r, elem, depth + 1, 2);
+  if (bi == elem_at) return widen_level_sources(c, r, elem, depth + 1, level + 1);
   return 0;
 }
 /* What an element iterator hands block parameter `nm` of scope `sc`: an
    element of the receiver, or a Hash's value. Widens the arrays among the
-   receiver's elements where they are built (widen_boxed_elem_sources). */
-static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth) {
+   receiver's elements, or `level` containers further down, where they are built (widen_level_sources). */
+static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth, int level) {
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes), ch = 0;
   for (int e = bp_ix_first(c, nm, si); e >= 0; e = bp_ix.next[e]) {
@@ -20865,10 +20875,10 @@ static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind
     if (ncap) {
       for (int q = 0; q < ncap; q++) ch |= widen_iter_elems_at(c, call, nt_ref(nt, caps[q], "receiver"),
                                                                nt_str(nt, nt_call_args(nt, caps[q], NULL)[0], "bam_sym"),
-                                                               bi, elem, depth);
+                                                               bi, elem, depth, level);
       continue;
     }
-    ch |= widen_iter_elems_at(c, call, r, cn, bi, elem, depth);
+    ch |= widen_iter_elems_at(c, call, r, cn, bi, elem, depth, level);
   }
   return ch;
 }
@@ -21197,7 +21207,7 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes), ch = 0;
   if (lv->is_block_param) {
-    ch |= widen_iter_param_elems(c, sc, nm, elem, depth);
+    ch |= widen_iter_param_elems(c, sc, nm, elem, depth, 0);
     /* what the sites that bind it pass there: a yield or a block's call
        in a method the block is handed to, a proc or lambda literal's call */
     ch |= widen_block_param_arrays(c, sc, nm, elem, depth + 1);
@@ -22198,7 +22208,8 @@ static int wbp_elem(Compiler *c, int v, int how, void *ctx) {
   const WbpCtx *x = ctx;
   if (how == BV_WHOLE) return widen_boxed_elem_sources(c, v, x->elem, x->depth + 1);
   WbpCtx sx = { x->elem, x->depth + 1 };
-  return x->depth > 6 ? 0 : wbp_elements(c, v, how, wbp_elem, &sx);
+  return x->depth > 6 ? 0 : wbp_elements(c, v, how, wbp_elem, &sx) |
+                            widen_handed_on_level(c, v, x->elem, x->depth + 1, how == BV_ELEM ? 2 : 3);
 }
 /* The arrays that are elements of what a parameter `r` reads, followed
    back through its binding: for a block's or a proc literal's parameter,
@@ -22330,18 +22341,31 @@ static const struct { const char *name; int on, min, max, what; } elem_hand_ons[
   { "shift", HO_HASH, 0, 0, HO_SAME }, { "first", HO_HASH, 0, 0, HO_SAME },
   { "to_a", HO_HASH, 0, 0, HO_NESTED }, { "entries", HO_HASH, 0, 0, HO_NESTED }, { "sort", HO_HASH, 0, 0, HO_NESTED },
   { "first", HO_HASH, 1, 1, HO_NESTED }, { "sort_by", HO_HASH | HO_BLOCK, 0, 0, HO_NESTED },
+  { "zip", HO_ARRAY | HO_PLAIN, 0, 127, HO_NESTED }, { "group_by", HO_ARRAY | HO_BLOCK, 0, 0, HO_NESTED },
+  { "partition", HO_ARRAY | HO_BLOCK, 0, 0, HO_NESTED },
 };
 /* Does call `v` of a builtin's method reach none that the program defines? */
 static int no_program_method(Compiler *c, int v) {
   return cplan_builtin_call(c, v) || (backprop_call_target(c, v) < 0 && cplan_user_fresh(c, v).mi < 0);
 }
+/* The builtin's name, receiver and argument count that call `v` was written with: an iterator moved onto its copy
+   takes its receiver as the first argument (pivs_enum_iter). `buf` holds 64 bytes. */
+static const char *hand_on_call(const NodeTable *nt, int v, char *buf, int *recv, int *an) {
+  const int *av = nt_call_args(nt, v, an);
+  const char *nm = nt_str(nt, v, "name");
+  *recv = nt_ref(nt, v, "receiver");
+  if (*recv >= 0 || !nm || *an < 1 || !pivs_enum_iter(nm, buf, 64)) return nm;
+  *recv = av[0];
+  --*an;
+  return buf;
+}
 /* (which: elem_hand_ons's row for the receiver's kind, the arguments and the block) */
 static int elem_hand_on(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
-  int r = nm ? nt_ref(nt, v, "receiver") : -1, an = 0;
-  if (r < 0) return HO_NONE;
-  nt_call_args(nt, v, &an);
+  char buf[64];
+  int r = -1, an = 0;
+  const char *nm = v >= 0 && nt_kind(nt, v) == NK_CallNode ? hand_on_call(nt, v, buf, &r, &an) : NULL;
+  if (!nm || r < 0) return HO_NONE;
   int blk = nt_ref(nt, v, "block") >= 0, what = HO_NONE;
   TyKind rt = infer_type(c, r);
   int on = ty_is_array(rt) ? HO_ARRAY : ty_is_hash(rt) ? HO_HASH : 0;
@@ -22351,47 +22375,56 @@ static int elem_hand_on(Compiler *c, int v) {
         sp_streq(elem_hand_ons[i].name, nm))
       what = elem_hand_ons[i].what;
   /* (a method the program defines on the builtin's class answers what it answers) */
-  return what && !no_program_method(c, v) ? HO_NONE : what;
+  return what && nm != buf && !no_program_method(c, v) ? HO_NONE : what;
 }
-/* The arrays that are elements of the container `r` where r, or a value the local r reads is written, is a call that
+/* The Arrays `level` containers (1 to 4) down in `r` where r, or a value the local r reads is written, is a call that
    hands on another container's elements (elem_hand_on). */
-static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
+static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int level) {
   const NodeTable *nt = c->nt;
   int ch = 0;
   r = nt_paren_single(nt, r);
-  if (r < 0 || depth > 6) return 0;
+  if (r < 0 || depth > 6 || level > 4) return 0;
   if (nt_kind(nt, r) == NK_LocalVariableReadNode) {
     const char *nm = nt_str(nt, r, "name");
     Scope *sc = nm ? comp_scope_of(c, r) : NULL;
     int si = sc ? (int)(sc - c->scopes) : -1;
     for (int w = sc ? comp_lvw_first_valued(c, si, nm) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
       int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
-      if (v >= 0 && nt_kind(nt, v) == NK_CallNode) ch |= widen_handed_on_elem_sources(c, v, elem, depth + 1);
+      if (v >= 0 && nt_kind(nt, v) == NK_CallNode) ch |= widen_handed_on_level(c, v, elem, depth + 1, level);
     }
+    /* (`x, y = rows.partition { }`: an element of it) */
+    for (int t = sc ? comp_lvw_first_sc(c, si, nm) : -1; t >= 0; t = comp_lvw_next_sc(c, t)) {
+      int rhs = -1;
+      if (nt_kind(nt, t) == NK_LocalVariableTargetNode && comp_scope_of(c, t) == sc && nt_str_is(nt, t, "name", nm) &&
+          masgn_target_value(c, t, &rhs, NULL, NULL) == MTV_ELEM)
+        ch |= widen_handed_on_level(c, rhs, elem, depth + 1, level + 1);
+    }
+    LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+    if (lv && lv->is_block_param) ch |= widen_iter_param_elems(c, sc, nm, elem, depth + 1, level);
     return ch;
   }
   if (nt_kind(nt, r) != NK_CallNode) return 0;
-  if (elem_hand_on(c, r) == HO_SAME) {
-    ch = widen_boxed_elem_sources(c, nt_ref(nt, r, "receiver"), elem, depth + 1);
-    /* (the other operand's too) */
-    const char *nm = nt_str(nt, r, "name");
-    if (sp_streq(nm, "merge") || sp_streq(nm, "+") || sp_streq(nm, "|")) {
-      int an = 0;
-      const int *av = nt_call_args(nt, r, &an);
-      for (int i = 0; i < an; i++) ch |= widen_boxed_elem_sources(c, av[i], elem, depth + 1);
-    }
+  char buf[64];
+  int recv, what = elem_hand_on(c, r), an = 0;
+  const int *av = nt_call_args(nt, r, NULL);
+  const char *nm = hand_on_call(nt, r, buf, &recv, &an);
+  if (what == HO_SAME || (what == HO_NESTED && level > 1)) {
+    int in = level - (what == HO_NESTED);
+    ch = widen_level_sources(c, recv, elem, depth + 1, in);
+    /* (the other operands' too) */
+    if (sp_streq(nm, "merge") || sp_streq(nm, "+") || sp_streq(nm, "|") || sp_streq(nm, "zip"))
+      for (int i = 0; i < an; i++) ch |= widen_level_sources(c, av[i], elem, depth + 1, in);
     return ch;
   }
   /* (`[[k, a]].to_h`) */
-  int an = 0;
-  nt_call_args(nt, r, &an);
-  if (nt_str_is(nt, r, "name", "to_h") && nt_ref(nt, r, "receiver") >= 0 && nt_ref(nt, r, "block") < 0 && !an && no_program_method(c, r))
-    return widen_level_sources(c, nt_ref(nt, r, "receiver"), elem, depth + 1, 2);
-  if (!elem_read_call(nt, r)) return widen_call_value_elem_sources(c, r, ELEM_ANY, elem, depth + 1);
-  /* (`h.to_a[0]`) */
-  int in = elem_read_call(nt, r) ? nt_paren_single(nt, nt_ref(nt, r, "receiver")) : -1;
-  if (in >= 0 && elem_hand_on(c, in) == HO_NESTED) ch = widen_boxed_elem_sources(c, nt_ref(nt, in, "receiver"), elem, depth + 1);
-  return ch;
+  if (sp_streq(nm, "to_h") && recv >= 0 && nt_ref(nt, r, "block") < 0 && !an && no_program_method(c, r))
+    return widen_level_sources(c, recv, elem, depth + 1, level + 1);
+  /* (`h.to_a[0]`, `z = a.zip(b); z[0]`) */
+  if (elem_read_call(nt, r) || what == HO_ELEM) return widen_handed_on_level(c, recv, elem, depth + 1, level + 1);
+  return level == 1 ? widen_call_value_elem_sources(c, r, ELEM_ANY, elem, depth + 1) : 0;
+}
+static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
+  return widen_handed_on_level(c, r, elem, depth, 1);
 }
 /* The Arrays `level` containers (2 to 4) down in the Array or Hash `r`, as a splat hands its elements to a call that stores
    theirs (`h.merge!(*hashes)`, `r.concat(*lists)`): those of each element r's literals show, or a store into it
@@ -22405,7 +22438,7 @@ static int widen_rows_level(Compiler *c, int r, TyKind elem, int depth, int leve
   int pushed = wb_active_push(kind, r, NULL, elem, TY_UNKNOWN, depth);
   ContainerLiterals lits = {0};
   container_literals(c, r, &lits, 0);
-  int ch = widen_stored_elem_sources(c, r, elem, depth, level - 1);
+  int ch = widen_stored_elem_sources(c, r, elem, depth, level - 1) | widen_handed_on_level(c, r, elem, depth, level);
   for (int q = 0; q < lits.count; q++) {
     int en = 0;
     const int *ev = nt_arr(nt, lits.items[q], "elements", &en);

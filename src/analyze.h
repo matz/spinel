@@ -2531,6 +2531,7 @@ const char *an_value_methods_class(Compiler *c, int recv, TyKind rt, const char 
 const char *an_value_methods_class_at(Compiler *c, int id, int recv, TyKind rt, const char *name, int argc,
                                       const int *argv);
 int an_class_method_list_foldable(Compiler *c, const char *name, int recv, int argc, const int *argv);
+int an_class_arm_unlisted(Compiler *c, const char *name, int recv, int argc, const int *argv);   /* singleton_methods of a class whose list is not made, in the arm a value of any kind takes when it is that class: raised there, where the call of the constant itself is refused */
 
 /* Class index when a receiverless instance_eval/exec resolves to self, else -1. */
 int ie_implicit_self_class(Compiler *c, int id);

@@ -1380,12 +1380,15 @@ int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   /* Integer#gcd / #lcm on poly operands (#3184). */
   if ((sp_streq(name, "gcd") || sp_streq(name, "lcm")) && argc == 1) {
     int tv = ++g_tmp, tw = ++g_tmp;
+    int box = repr_of(c, id).kind == RK_BOXED;
+    if (box) buf_puts(b, "sp_box_int(");
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
     buf_printf(b, "; sp_RbVal _t%d = ", tw); emit_boxed(c, argv[0], b);
     buf_printf(b, "; (_t%d.tag == SP_TAG_INT && _t%d.tag == SP_TAG_INT)"
                   " ? sp_%s(_t%d.v.i, _t%d.v.i)"
                   " : (sp_int)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })",
                tv, tw, name, tv, tw, name, tv);
+    if (box) buf_puts(b, ")");
     return 1;
   }
   return 0;
@@ -5683,8 +5686,8 @@ static void emit_poly_eval_kw_args(Compiler *c, int id, const NodeTable *nt, con
       }
     }
     /* Hold the keyword hash as atmp[pos_argc] for builtin arms that read it as
-       the last positional argument (fetch default, index/delete/dig/values_at). */
-    if ((sp_streq(name, "fetch") && argc == 2) || ps->arr_index ||
+       the last positional argument (cplan_poly_kwh_operand, index/delete/dig/values_at). */
+    if (cplan_poly_kwh_operand(name, argc) || ps->arr_index ||
         ps->pdelete || ps->pdig || ps->pvalues_at) {
       D->atmp[pos_argc] = ++g_tmp;
       D->atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
@@ -5763,7 +5766,7 @@ static int emit_poly_hoist_n(Compiler *c, int id, const char *name, int argc,
   int n = 0;
   pid[n] = D->tv; pty[n++] = TY_POLY;
   for (int a = 0; a < ps->pos_argc; a++) { pid[n] = D->atmp[a]; pty_h[n] = D->atmp_h[a]; pty[n++] = D->atmp_ty[a]; }
-  if (ps->kwh >= 0 && (ps->kw_ds || (sp_streq(name, "fetch") && argc == 2))) {
+  if (ps->kwh >= 0 && (ps->kw_ds || cplan_poly_kwh_operand(name, argc))) {
     pid[n] = D->atmp[ps->pos_argc]; pty[n++] = D->atmp_ty[ps->pos_argc];
   }
   for (int e = 0; e < D->kw.kwn; e++) { pid[n] = D->kw.kwtmp[e]; pty[n++] = D->kw.kwty[e]; }

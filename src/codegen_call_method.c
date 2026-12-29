@@ -571,7 +571,9 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     return;
   }
   const char *ow = "Object"; char sep = '#';
-  int om = m->origin_module_ci - 1, owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
+  int om = m->origin_module_ci - 1;
+  if (m->is_cmethod && m->def_node >= 0 && nt_int(c->nt, m->def_node, "hook_param_def", 0)) om = -1;
+  int owci = om >= 0 ? om : m->class_id, rc = from >= 0 ? from : m->class_id;
   /* an alias of an inherited def is a method of its own class made of the
      def, whose owner (as CRuby renders it) is the def's class */
   int ali = 0;

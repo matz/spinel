@@ -59705,6 +59705,190 @@ int an_is_spliced_hook_def(const NodeTable *nt, const int *parent, int d) {
   return ex >= 0 && nt_is_const_ref_kind(nt_kind(nt, ex));
 }
 
+/* `def base.m`, base the local `pn` */
+static int hpd_param_def(const NodeTable *nt, int id, const char *pn) {
+  int rv = nt_kind(nt, id) == NK_DefNode ? nt_ref(nt, id, "receiver") : -1;
+  return rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, rv, "name"), pn);
+}
+
+/* Does the statement write the local `pn`? */
+static int hpd_writes(const NodeTable *nt, int id, const char *pn) {
+  if (id < 0) return 0;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k)) return 0;
+  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode || k == NK_LocalVariableOrWriteNode ||
+       k == NK_LocalVariableAndWriteNode || k == NK_LocalVariableOperatorWriteNode) &&
+      sp_streq(nt_str(nt, id, "name"), pn)) return 1;
+  { int ch; for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) if (hpd_writes(nt, ch, pn)) return 1; }
+  return 0;
+}
+
+/* Is it the name of a call that mixes a module in? */
+static int hpd_mix_name(const char *cn) { return cn && (sp_streq(cn, "include") || sp_streq(cn, "extend") || sp_streq(cn, "prepend")); }
+/* Does call `id`, of one of those names, name the module `mod`? */
+static int hpd_mixes(const NodeTable *nt, int id, const char *mod) {
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  for (int j = 0; j < an; j++)
+    if (nt_is_const_ref_kind(nt_kind(nt, av[j])) && sp_streq(nt_str(nt, av[j], "name"), mod)) return 1;
+  return 0;
+}
+/* The leaf name of the class or module whose body holds statement `st`, or NULL; *body its statements */
+static const char *hpd_body_of(const NodeTable *nt, const int *parent, int st, int *body) {
+  *body = parent[st];
+  int own = *body >= 0 && nt_kind(nt, *body) == NK_StatementsNode ? parent[*body] : -1;
+  return own >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, own)) ? nt_str(nt, nt_ref(nt, own, "constant_path"), "name") : NULL;
+}
+
+/* Does a class that mixes module `mod` in have a method `mn` of its own that the hook's `def base.mn` replaces, where an
+   extended module stands behind it? One ahead of the mixin in the body of both, or in a body the mixin is not in (which
+   runs first is not read off here). One after it replaces the hook's either way, but its `super` passes the replaced
+   method by, and would reach the module's. (np: the nodes `parent` knows) */
+static int hpd_own_clash(const NodeTable *nt, const int *parent, int np, const char *mod, const char *mn) {
+  static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int d = 0; d < np; d++) {
+    if (nt_kind(nt, d) != NK_DefNode || !sp_streq(nt_str(nt, d, "name"), mn)) continue;
+    int rv = nt_ref(nt, d, "receiver"), st = d, body;
+    if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+    if (rv < 0) {   /* class << self; def mn */
+      int own = parent[d] >= 0 ? parent[parent[d]] : -1;
+      if (own < 0 || nt_kind(nt, own) != NK_SingletonClassNode) continue;
+      st = own; rv = nt_ref(nt, own, "expression");
+    }
+    const char *in = hpd_body_of(nt, parent, st, &body), *cls = rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) ? nt_str(nt, rv, "name") : in;
+    if (!cls) continue;
+    int sup = nt_subtree_has_any_kind(nt, d, supers, 2);
+    NT_FOREACH_KIND(nt, NK_CallNode, m) {
+      if (m >= np || !hpd_mix_name(nt_str(nt, m, "name")) || !hpd_mixes(nt, m, mod)) continue;
+      int mb, mr = nt_ref(nt, m, "receiver");
+      const char *mc = hpd_body_of(nt, parent, m, &mb);
+      if (mr >= 0 && nt_is_const_ref_kind(nt_kind(nt, mr))) mc = nt_str(nt, mr, "name");   /* K.include M */
+      if (!mc || !sp_streq(mc, cls)) continue;
+      if (sup || mb != body) return 1;
+      int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+      for (int i = 0; i < bn && bb[i] != m; i++) if (bb[i] == st) return 1;
+    }
+  }
+  return 0;
+}
+
+/* Has module `mod`, by its leaf name, an instance method `mn`? */
+static int hpd_module_has(const NodeTable *nt, const int *parent, int np, const char *mod, const char *mn) {
+  int body;
+  for (int d = 0; d < np; d++)
+    if (nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), mn)) {
+      const char *in = hpd_body_of(nt, parent, d, &body);
+      if (in && sp_streq(in, mod)) return 1;
+    }
+  return 0;
+}
+
+/* Would the module that takes `def base.mn`, statement `def` of hook body `hb`, answer other than the singleton method?
+   A module extended later stands ahead of it, where the method stood ahead of the module; a second hook's def replaces
+   the first, where its `super` would reach it as a module; and Module.nesting would name the module. */
+static int hpd_module_differs(const NodeTable *nt, const int *parent, int np, int hb, int def, const char *mn) {
+  static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  NT_FOREACH_KIND(nt, NK_CallNode, x) {
+    if (x >= np) continue;
+    const char *nm = nt_str(nt, x, "name");
+    if (sp_streq(nm, "nesting")) {
+      int p = x;
+      while (p >= 0 && p != def) p = parent[p];
+      if (p == def) return 1;
+    }
+    if (!sp_streq(nm, "extend")) continue;
+    int bn = 0, ahead = 0; const int *bb = parent[x] == hb ? nt_arr(nt, hb, "body", &bn) : NULL;
+    for (int i = 0; i < bn && bb[i] != def; i++) ahead |= bb[i] == x;
+    int an = 0; const int *av = nt_call_args(nt, x, &an);
+    for (int j = 0; j < an && !ahead; j++)
+      if (nt_is_const_ref_kind(nt_kind(nt, av[j])) && hpd_module_has(nt, parent, np, nt_str(nt, av[j], "name"), mn)) return 1;
+  }
+  if (nt_subtree_has_any_kind(nt, def, supers, 2))
+    for (int d = 0; d < np; d++) {
+      if (d == def || nt_kind(nt, d) != NK_DefNode || !sp_streq(nt_str(nt, d, "name"), mn)) continue;
+      int rv = nt_ref(nt, d, "receiver");
+      if (nt_int(nt, d, "hook_param_def", 0)) return 1;
+      if (rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode) return 1;
+    }
+  return 0;
+}
+
+/* `def base.m` in a module's hook, `def self.included(base)`: a method of each class the module is mixed into.
+   The parameter holds no one object the singleton could be made for (register_singleton_defs refuses it), so each
+   run of such defs becomes a module of M that the hook extends base with, the form the mixin walk knows:
+     module M; module __spinel_hook_defs_1; def m; end; end
+               def self.included(base) = base.extend(__spinel_hook_defs_1); end
+   A def closes over nothing, and M stays its lexical scope. Only defs that are statements of the hook itself, on a
+   parameter the hook does not write; where a module in the singleton's place would answer otherwise (hpd_own_clash,
+   hpd_module_differs) the refusal stays. */
+void desugar_hook_param_defs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int count = nt->count, any = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    int rv = nt_ref(nt, d, "receiver");
+    if (rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode) { any = 1; break; }
+  }
+  if (!any) return;
+  int *parent = sp_xmalloc(sizeof(int) * (size_t)count);
+  memcpy(parent, nt_parents(nt), sizeof(int) * (size_t)count);
+  for (int h = 0; h < count; h++) {
+    if (nt_kind(nt, h) != NK_DefNode || !an_is_spliced_hook_def(nt, parent, h)) continue;
+    int ps = nt_ref(nt, h, "parameters"), nr = 0, hb = nt_ref(nt, h, "body"), bn = 0;
+    const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+    const char *pn = nr == 1 ? nt_str(nt, rq[0], "name") : NULL;
+    const int *bb = pn && hb >= 0 && nt_kind(nt, hb) == NK_StatementsNode ? nt_arr(nt, hb, "body", &bn) : NULL;
+    /* the module's own body: the def's, or the one `class << self` stands in */
+    int at = h;
+    if (nt_ref(nt, h, "receiver") < 0) {
+      at = parent[parent[h]];
+      if (nt_kind(nt, nt_ref(nt, at, "expression")) != NK_SelfNode) continue;
+    }
+    int mst = parent[at], mod = mst >= 0 ? parent[mst] : -1;
+    int mcp = mod >= 0 && nt_kind(nt, mst) == NK_StatementsNode ? nt_ref(nt, mod, "constant_path") : -1;
+    const char *mname = mcp >= 0 ? nt_str(nt, mcp, "name") : NULL;
+    if (!bn || !mname) continue;
+    int ok = 1, ndef = 0;
+    for (int i = 0; i < bn && ok; i++) {
+      if (!hpd_param_def(nt, bb[i], pn)) {
+        ok = !hpd_writes(nt, bb[i], pn);
+        continue;
+      }
+      ndef++;
+      const char *mn = nt_str(nt, bb[i], "name");
+      ok = !hpd_own_clash(nt, parent, count, mname, mn) && !hpd_module_differs(nt, parent, count, hb, bb[i], mn);
+    }
+    if (!ndef || !ok) continue;
+    int *stmts = sp_xmalloc(sizeof(int) * (size_t)bn), *run = sp_xmalloc(sizeof(int) * (size_t)bn);
+    int *mods = sp_xmalloc(sizeof(int) * (size_t)bn), o = 0, nmods = 0;
+    memcpy(stmts, bb, sizeof(int) * (size_t)bn);
+    for (int i = 0; i < bn; ) {
+      if (!hpd_param_def(nt, stmts[i], pn)) { stmts[o++] = stmts[i++]; continue; }
+      int like = stmts[i], nrun = 0, base = nt_ref(nt, like, "receiver");
+      for (; i < bn && hpd_param_def(nt, stmts[i], pn); i++) {
+        run[nrun++] = stmts[i];
+        nt_node_set_ref(nt, stmts[i], "receiver", -1);
+        nt_node_set_int(nt, stmts[i], "hook_param_def", 1);
+      }
+      char name[64]; snprintf(name, sizeof name, "__spinel_hook_defs_%d", like);
+      int body = fwd_new_node_like(nt, like, "StatementsNode"), cr = fwd_new_node_like(nt, like, "ConstantReadNode");
+      nt_node_set_arr(nt, body, "body", run, nrun);
+      nt_node_set_str(nt, cr, "name", name);
+      mods[nmods++] = cn_make_class(nt, like, 1, name, -1, body);
+      stmts[o++] = fwd_new_call(nt, base, "extend", cr);
+    }
+    nt_node_set_arr(nt, hb, "body", stmts, o);
+    int mn = 0, w = 0; const int *mb = nt_arr(nt, mst, "body", &mn);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(mn + nmods));
+    for (int i = 0; i < mn; i++) {
+      if (mb[i] == at) for (int j = 0; j < nmods; j++) nb[w++] = mods[j];
+      nb[w++] = mb[i];
+    }
+    nt_node_set_arr(nt, mst, "body", nb, w);
+    free(nb); free(mods); free(run); free(stmts);
+  }
+  free(parent);
+  comp_grow_node_arrays(c);
+}
+
 /* Is node b the literal block of a class_eval, class_exec, module_eval or
    module_exec whose statements run in a class or module body, with that
    class as self? One with no receiver (or self) that is a statement of a

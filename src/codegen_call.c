@@ -4332,7 +4332,11 @@ int collect_class_constants(Compiler *c, int ci, int inherit, const char **out, 
   unsigned char *seen = sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), 1);
   int n = collect_constants_walk(c, ci, inherit, out, shown, max, 0, seen);
   free(seen);
-  return n;
+  if (n >= max) return n;   /* (the caller asks again with a larger list) */
+  int w = 0;   /* (the module desugar_hook_param_defs made is none of the program's constants) */
+  for (int k = 0; k < n; k++)
+    if (strncmp(shown[k], "__spinel_hook_defs_", 19)) { out[w] = out[k]; shown[w++] = shown[k]; }
+  return w;
 }
 
 /* eval(string) / Kernel.eval(string) compiling an arbitrary runtime string is a

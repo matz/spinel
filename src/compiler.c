@@ -4870,9 +4870,9 @@ int comp_cmethod_vis_declared(Compiler *c, int class_id, const char *name, int *
   int v = SP_VIS_PUBLIC, dc = -1;
   for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
-    if (elab_only_inherited_words(c, cid, 1, name)) continue;
-    for (int i = 0; i < ci->ncm_vis; i++)
-      if (sp_streq(ci->cm_vis_names[i], name)) { dc = cid; v = ci->cm_vis_kinds[i]; goto done; }
+    if (!elab_only_inherited_words(c, cid, 1, name))
+      for (int i = 0; i < ci->ncm_vis; i++)
+        if (sp_streq(ci->cm_vis_names[i], name)) { dc = cid; v = ci->cm_vis_kinds[i]; goto done; }
     int x = vis_ix_find(ci->xcm_vis_names, ci->xcm_vis_ix, ci->xcm_vis_ix_cap, name);
     if (x >= 0) { dc = cid; v = ci->xcm_vis_kinds[x]; goto done; }
     if (comp_cmethod_in_class(c, cid, name) >= 0) break;

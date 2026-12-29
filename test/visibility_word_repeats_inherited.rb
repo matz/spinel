@@ -64,3 +64,14 @@ class Integer
   public :methods
 end
 p 1.methods.class, t { "s".methods }
+
+# a no-op class-method word does not hide a private method inherited via extend
+module ExtPrivate
+  private def secret = 41
+end
+class ExtBase
+  extend ExtPrivate
+  private_class_method :secret
+end
+class ExtSub < ExtBase; end
+p t { ExtBase.secret }, t { ExtSub.secret }, ExtBase.send(:secret), ExtSub.send(:secret)

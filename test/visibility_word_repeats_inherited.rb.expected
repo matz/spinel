@@ -16,3 +16,7 @@
 37
 Array
 "NoMethodError: private method 'methods' called for an instance of String"
+"NoMethodError: private method 'secret' called for class ExtBase"
+"NoMethodError: private method 'secret' called for class ExtSub"
+41
+41

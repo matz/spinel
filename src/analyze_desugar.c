@@ -24812,65 +24812,20 @@ static int fwd_operands_act(Compiler *c, int id) {
    the conversion. A conversion that runs code (`order`) follows the receiver
    and the arguments, as CRuby's does: where one of them acts, they are held
    in temps first, in order (fwd_hoist_callable). */
-static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
+static int fwd_split_safe_nav(Compiler *c, int id);
 static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix, int val_node, int base, TyKind lty,
                                 int order) {
   NodeTable *nt = (NodeTable *)c->nt;
   int encl = c->nscope[id];
   if (encl < 0 || encl >= c->nscopes) return 0;
-  /* A `&.` call converts nothing for a nil receiver, whose call does not
-     run: the conversion is `recv.nil? ? nil : conv`, the receiver read
-     once (a temp ahead of it where reading it runs code), so a non-nil
-     receiver converts once. Where an argument acts, the whole call is
-     `recv.nil? ? nil : (args; conv; recv.m(..))`, the arguments and the
-     conversion in their order as above, and neither runs for nil. */
-  int stm[3] = { -1, -1, -1 }, ns = 0;
-  int recv = nt_ref(nt, id, "receiver");
-  if (order && !nt_safe_nav(nt, id) && fwd_operands_act(c, id)) {
+  /* (a `&.` call converts nothing for a nil receiver, whose call does not run, and is the plain call past the test) */
+  if (nt_safe_nav(nt, id) && nt_ref(nt, id, "receiver") >= 0) id = fwd_split_safe_nav(c, id);
+  if (order && fwd_operands_act(c, id)) {
     int *ahead = NULL, nahead = 0;
     fwd_hoist_callable(c, id, blk, prefix, &val_node, lty, 1, 1, &ahead, &nahead);
     comp_stamp_new_scope(c, base, encl);
     if (ahead) { fwd_wrap_call(c, id, ahead, nahead); free(ahead); }
     return 1;
-  }
-  if (nt_safe_nav(nt, id) && recv >= 0) {
-    int rr;
-    if (subtree_has_side_effect(c, recv)) {
-      char rn[128];
-      snprintf(rn, sizeof rn, "__tprecv_%s", comp_node_tag(c, id));
-      TyKind rty = infer_type(c, recv);
-      int rw = nt_new_node(nt, "LocalVariableWriteNode"), r1 = nt_new_node(nt, "LocalVariableReadNode");
-      rr = nt_new_node(nt, "LocalVariableReadNode");
-      if (rw < 0 || r1 < 0 || rr < 0) return 0;
-      nt_node_set_str(nt, rw, "name", rn);
-      nt_node_set_ref(nt, rw, "value", recv);
-      nt_node_set_str(nt, r1, "name", rn);
-      nt_node_set_str(nt, rr, "name", rn);
-      nt_node_set_ref(nt, id, "receiver", r1);
-      stm[ns++] = rw;
-      LocalVar *rlv = scope_local_intern(comp_scope_of(c, id), rn);
-      lv_set_type(rlv, rty);
-    }
-    else if ((rr = nt_clone_subtree(nt, recv)) < 0) return 0;
-    int pred = fwd_new_call(nt, rr, "nil?", -1), nilv = nt_new_node(nt, "NilNode");
-    if (pred < 0 || nilv < 0) return 0;
-    nt_mark_builtin_call(nt, pred);
-    if (order && fwd_operands_act(c, id)) {
-      int *ahead = NULL, nahead = 0;
-      nt_set_safe_nav(nt, id, 0);
-      fwd_hoist_callable(c, id, blk, prefix, &val_node, lty, 1, 1, &ahead, &nahead);
-      comp_stamp_new_scope(c, base, encl);
-      fwd_wrap_call(c, id, ahead, nahead);
-      free(ahead);
-      /* (id is the parentheses now: they go into the non-nil arm, behind the receiver's temp) */
-      fwd_wrap_call(c, id, stm, ns);
-      int body = nt_ref(nt, id, "body"), arm = stm[ns], ifs = mm_if_call(nt, id, pred, nilv, arm, NULL);
-      stm[ns] = ifs;
-      nt_node_set_arr(nt, body, "body", stm, ns + 1);
-      comp_stamp_new_scope(c, base, encl);
-      return 1;
-    }
-    val_node = mm_if_call(nt, id, pred, nilv, val_node, NULL);
   }
   int wnode = nt_new_node(nt, "LocalVariableWriteNode");
   int rd = nt_new_node(nt, "LocalVariableReadNode");
@@ -24882,8 +24837,8 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
   nt_node_set_str(nt, rd, "name", name);
   nt_node_set_ref(nt, blk, "expression", rd);
   comp_stamp_new_scope(c, base, encl);
-  stm[ns++] = wnode;
-  fwd_wrap_call(c, id, stm, ns);
+  int stm[2] = { wnode };
+  fwd_wrap_call(c, id, stm, 1);
   LocalVar *lv = scope_local_intern(comp_scope_of(c, id), name);
   lv_set_type(lv, lty);
   return 1;
@@ -25905,6 +25860,7 @@ static int fwd_hoist_temp(Compiler *c, int id, int k, int e, int *stm, int *ns) 
   nt_node_set_ref(nt, w, "value", e);
   nt_node_set_str(nt, r, "name", tn);
   scope_local_intern(comp_scope_of(c, id), tn);
+  cls_fact_same(c, r, e);   /* (the classes e may be, which the pass that settled them saw at e) */
   stm[(*ns)++] = w;
   return r;
 }
@@ -28588,8 +28544,8 @@ static int fwd_enum_copy_call(const NodeTable *nt, int id) {
 }
 
 /* `v&.m(args, &e)` whose e runs code, as `v.nil? ? nil : v.m(args, &e)`, v read once: the forward puts e ahead of the
-   call, and for a nil v neither e nor an argument runs */
-static void fwd_split_safe_nav(Compiler *c, int id) {
+   call, and for a nil v neither e nor an argument runs. The call v.m(args, &e) */
+static int fwd_split_safe_nav(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int base = nt->count, encl = c->nscope[id], owner = id, rv = nt_ref(nt, id, "receiver"), stm[3], ns = 0, r = rv;
   while (nt_kind(nt, rv) == NK_CallNode && (nt_str(nt, rv, "enum_hop") || nt_str(nt, rv, "enum_recv")) && nt_ref(nt, rv, "receiver") >= 0) {
@@ -28607,9 +28563,11 @@ static void fwd_split_safe_nav(Compiler *c, int id) {
   nt_set_safe_nav(nt, id, 0);
   comp_stamp_new_scope(c, base, encl);
   fwd_wrap_call(c, id, stm, ns);
-  stm[ns] = mm_if_call(nt, id, test, nilv, stm[ns], NULL);
+  int call = stm[ns];
+  stm[ns] = mm_if_call(nt, id, test, nilv, call, NULL);
   nt_node_set_arr(nt, nt_ref(nt, id, "body"), "body", stm, ns + 1);
   comp_stamp_new_scope(c, base, encl);
+  return call;
 }
 
 /* Ask both of each `&local` among the calls (fwa), ahead of any rewrite */

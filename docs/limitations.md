@@ -260,6 +260,10 @@ public bytes (`new_raw_public_key`) are not supported.
 EC parameters with no key in them raise too, where CRuby answers a `PKey::EC`
 with neither half, and so does an encrypted PEM, since there is no passphrase
 argument.
+`X509::DEFAULT_CERT_AREA`, `DEFAULT_CERT_DIR`, `DEFAULT_CERT_FILE` and
+`DEFAULT_PRIVATE_DIR` are the linked library's default paths.
+`DEFAULT_CERT_DIR_ENV` and `DEFAULT_CERT_FILE_ENV` are the names of the
+environment variables for the certificate directory and file.
 `X509::Certificate` reads a certificate from PEM or DER (`new`, and `load`
 for every certificate in a chain file) and writes it back (`to_der`,
 `to_pem`), and builds one: `new` with no argument, `version=`, `serial=`,

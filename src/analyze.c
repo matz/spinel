@@ -10310,6 +10310,13 @@ static int minmax_mark_breaks(NodeTable *nt, int blk, const char *flag) {
 static int lower_minmax_n_block(Compiler *c, LowerCtx *lc, int id, const char *nm, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!is_minmax_query(nm) || nt_ref(nt, id, "block") < 0) return 0;
+  /* (an anonymous `&` is named first, as LW_ANON_BLOCK_PARAM, a later row, names it) */
+  if (nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode && nt_ref(nt, nt_ref(nt, id, "block"), "expression") < 0) {
+    const int *up = lower_parents(c, lc);
+    int def = up && id < lc->parent_n ? up[id] : -1;
+    while (def >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, def))) def = def < lc->parent_n ? up[def] : -1;
+    if (def >= 0 && nt_kind(nt, def) == NK_DefNode) desugar_anon_block_param_at(c, lc, def);
+  }
   int margs = nt_ref(nt, id, "arguments");
   int man = 0;
   if (margs >= 0) nt_arr(nt, margs, "arguments", &man);
@@ -48691,7 +48698,7 @@ static void rewrite_array_subclass_self_call(Compiler *c, int id) {
 
 /* Is id inside a block an instance_exec (or the like) runs with a self of
    its own, within the def that holds it? */
-static int self_rebound_at(Compiler *c, int id) {
+int self_rebound_at(Compiler *c, int id) {
   static const char *const rebinders[] = { "instance_eval", "instance_exec", "class_eval", "class_exec",
     "module_eval", "module_exec", "define_singleton_method", NULL };
   const NodeTable *nt = c->nt;
@@ -53717,8 +53724,10 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_root_instance_method", desugar_root_instance_method(c));   /* old = instance_method(:inspect) ahead of def inspect -> Object.instance_method(:inspect) */
   AN_STEP_V("desugar_and_or_defs", desugar_and_or_defs(c));   /* c && (def m = 1) in a class body -> if c; def m = 1; end */
   AN_STEP_V("desugar_mixin_stand_ins", desugar_mixin_stand_ins(c));   /* include Enumerable + a def of its name that may not run -> def name(*a, &b) = super */
+  AN_STEP_V("desugar_later_undefs", desugar_later_undefs(c, 0));   /* class T; undef_method :sort; end, a later body -> def sort(*) = raise; undef_method :sort */
   AN_STEP_V("desugar_singleton_behinds", desugar_singleton_behinds(c));   /* include Enumerable + def o.first -> a hidden def with super into first */
   analyze_cond_def_groups(c);
+  AN_STEP_V("desugar_later_undefs", desugar_later_undefs(c, 1));   /* ...and under a condition, past the groups: its def there is no lone one to dispatch */
   AN_STEP_V("desugar_conditional_defs", desugar_conditional_defs(c));
   AN_STEP_V("desugar_feature_hook_removes", desugar_feature_hook_removes(c));   /* a mark after a removal of a feature hook */
   AN_STEP_V("desugar_concat_builtin_version", desugar_concat_builtin_version(c));
@@ -54074,6 +54083,8 @@ static void an_phase_class_structure(Compiler *c) {
   AN_STEP_V("rewrite_builtin_alias_self_calls", rewrite_builtin_alias_self_calls(c, 1));
   /* super into Array, X.new / X[], implicit self, in the class's methods and
      the copies its modules put in (#7449) */
+  AN_STEP_V("split_self_calls_undefined_below", split_self_calls_undefined_below(c));   /* sort on self, which a class below undefines */
+  AN_STEP_V("split_queries_before_undef", split_queries_before_undef(c));   /* o.respond_to?(:sort) ahead of a later `undef_method :sort` */
   AN_STEP_V("rewrite_array_subclass_calls", rewrite_array_subclass_calls(c));
   AN_STEP_V("lower_builtin_supers", lower_builtin_supers(c));   /* super with no program method -> the builtin's call on self */
   AN_STEP_V("lower_zsuper_assigned_rest", lower_zsuper_assigned_rest(c));   /* a bare super after the rest was assigned passes its current value */

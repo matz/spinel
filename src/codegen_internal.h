@@ -3865,6 +3865,11 @@ int emit_hash_call(Compiler *c, int id, Buf *b);
 int emit_scalar_call(Compiler *c, int id, Buf *b);
 int emit_object_dispatch_call(Compiler *c, int id, Buf *b, int cid, int mi,
                               const char *name, int recv, TyKind rt);
+/* Is node id one the parser made, or a copy of one? */
+int node_from_source(Compiler *c, int id);
+/* A call of a name every object answers (`==`, `!`, `hash`) on an object whose class the record proves has undefined
+   it by then: the NoMethodError, ahead of the emitters that answer those names themselves. 0: no such undef. */
+int emit_object_undef_ahead(Compiler *c, int id, Buf *b);
 int emit_object_call(Compiler *c, int id, Buf *b);
 int emit_native_object_protocol(Compiler *c, int id, Buf *b);
 /* The C test for "temp _t<tmp> of kind t holds nil" (want_nil) or "holds a

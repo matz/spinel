@@ -1,0 +1,68 @@
+[1, 2]
+[1, 2]
+[1, 2]
+[1, 2]
+[1, 2]
+[1, 2]
+"AB"
+"AB"
+"AB"
+"AB"
+"ab"
+"ab"
+"ab"
+"ab"
+"first"
+"first"
+"first"
+"first"
+"first"
+"first"
+"first"
+"first"
+--
+[:own]
+[:own]
+[:own]
+[:own]
+[1, 2]
+[1, 2]
+NameError: undefined local variable or method 'upcase' for an instance of NameS
+NoMethodError: undefined method 'upcase' for an instance of NameS
+"AB"
+"AB"
+NameError: undefined local variable or method 'message' for an instance of ErrS
+NoMethodError: undefined method 'message' for an instance of ErrS
+"ab"
+"ab"
+NameError: undefined local variable or method 'word' for an instance of OwnS
+NoMethodError: undefined method 'word' for an instance of OwnS
+"first"
+"first"
+"own"
+"own"
+"first"
+"first"
+--
+[:own]
+[:own]
+[:own]
+[:own]
+[1, 2]
+[1, 2]
+"own"
+"own"
+"AB"
+"AB"
+"own"
+"own"
+"ab"
+"ab"
+"own"
+"own"
+"first"
+"first"
+"own"
+"own"
+"first"
+"first"

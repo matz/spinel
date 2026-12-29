@@ -1732,6 +1732,7 @@ int desugar_dynamic_method(Compiler *c);
 int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind rt);
 void bsu_tab_free(void);
 int desugar_method_call_runtime_name(Compiler *c);
+int desugar_later_undefs(Compiler *c, int cond);   /* analyze_desugar.c (cond: the bodies under a condition, else the others) */
 int desugar_builtin_method_defined_conds(Compiler *c);
 int desugar_engine_branches(Compiler *c);
 void analyze_cond_def_groups(Compiler *c);
@@ -2503,6 +2504,9 @@ void settle_returned_tables(Compiler *c);
 int narrow_object_arrays_framed(Compiler *c);
 int narrow_object_arrays_post_fixpoint(Compiler *c);
 void analyze_obj_array_caches_free(void);
+int self_rebound_at(Compiler *c, int id);   /* analyze.c */
+void split_self_calls_undefined_below(Compiler *c);   /* analyze_desugar.c */
+void split_queries_before_undef(Compiler *c);
 
 /* Shared helpers between analyze_desugar.c and analyze_desugar_{op_write,md_guard}.c. */
 int sce_pending_stmt_has_vis(int s);

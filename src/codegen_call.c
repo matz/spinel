@@ -29822,6 +29822,14 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       return;
     }
   }
+  /* `a =~ x` on a boxed a, where a class of the program's has a =~: ahead of the arms a Regexp operand takes */
+  if (is_match_operator(nt_str(nt, id, "name")) && nt_str(nt, id, "name")[0] == '=' && nt_ref(nt, id, "receiver") >= 0 &&
+      !(nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id) && !g_arm.builtin_arm &&
+      repr_of(c, nt_ref(nt, id, "receiver")).kind == RK_BOXED && an_user_defines_method(c, "=~") &&
+      emit_poly_method_dispatch(c, id, b)) {
+    nd_stamp(id, ND_SWITCH);
+    return;
+  }
   if (emit_or_take_back(c, id, b, emit_nil_object_own)) return;
   if (g_cg.fn.cls_tag_skip != id && !g_arm.builtin_arm && !(nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id) &&
       cplan_cls_value_arm(c, id)) {
@@ -29831,6 +29839,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_call_hv_unbox_read(c, id, b)) return;
   if (emit_private_enum_index(c, id, b)) return;
   if (emit_never_nil_safe_nav(c, id, b)) return;
+  if (emit_object_undef_ahead(c, id, b)) return;
   if (emit_call_reopen_arm(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_nullable_scalar_nil_only)) return;
   if (emit_or_take_back(c, id, b, emit_nil_object_match)) return;

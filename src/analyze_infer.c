@@ -7413,6 +7413,11 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   }
   return 0;
 }
+/* May `~recv` on a boxed recv answer what is no Integer: a Regexp's match, a native class's own ~, or one of the
+   program's? */
+static int tilde_may_answer_other(Compiler *c, int recv) {
+  return cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, "~") || an_user_defines_method(c, "~");
+}
 
 /* Operators, comparisons, and `include?` when either receiver or first operand is TY_POLY. */
 static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv, int argc, TyKind rt, TyKind *out) {
@@ -7434,8 +7439,7 @@ static int infer_poly_op_or_cmp(Compiler *c, int id, const char *name, int recv,
   if (argc == 0 && is_unary_sign(name)) { *out = TY_POLY; return 1; }
   /* (a native class's own `~`, IO::Buffer's, answers its object, as one of the program's does) */
   if (argc == 0 && sp_streq(name, "~")) {
-    *out = (rt == TY_POLY && (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, name) ||
-                              an_user_defines_method(c, name)))
+    *out = (rt == TY_POLY && tilde_may_answer_other(c, recv))
            ? TY_POLY : TY_INT;
     return 1;
   }
@@ -11581,8 +11585,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   }
   /* unary ~: ~int -> int; ~poly -> poly when receiver may hold Regexp (Regexp#~ -> int|nil) or a class has its own */
   if (sp_streq(name, "~") && recv >= 0 && argc == 0 && (rt == TY_INT || rt == TY_POLY))
-    { *out = (rt == TY_POLY && (cls_fact_may_hold_builtin(c, recv, CORE_REGEXP) || an_native_defines_method(c, name) ||
-                               an_user_defines_method(c, name))) ? TY_POLY : TY_INT; return 1; }
+    { *out = (rt == TY_POLY && tilde_may_answer_other(c, recv)) ? TY_POLY : TY_INT; return 1; }
   if (sp_streq(name, "!")) { *out = TY_BOOL; return 1; }
   if (sp_streq(name, "respond_to?") && recv >= 0) { *out = TY_BOOL; return 1; }
   if ((sp_streq(name, "method_defined?") || sp_streq(name, "const_defined?") ||

@@ -14847,8 +14847,9 @@ int obj_str_undef(Compiler *c, int site, int cid, int want_inspect) {
 void emit_nomethod_raise_boxed(Buf *b, const char *name, int tv, const char *dflt) {
   buf_printf(b, "((void)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d))), %s)", c_lit_text(name), tv, dflt);
 }
-static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, const char *nil_ans, Buf *b) {
-  int tv = ++g_tmp, ta = same && argc > 0 ? ++g_tmp : -1;
+typedef enum { NEA_NONE, NEA_EQ, NEA_NE, NEA_EQ_BOXED, NEA_NE_BOXED } NilEqAns;   /* nil's own `===` and `!=`: is the first argument nil too, or not? */
+static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, const char *nil_ans, NilEqAns nil_eq, Buf *b) {
+  int tv = ++g_tmp, ta = (same || nil_eq) && argc > 0 ? ++g_tmp : -1;
   buf_printf(b, "({ sp_RbVal _t%d = ", tv);
   emit_boxed(c, obj, b);
   /* rooted: the arguments run, and the message is built, while the object is its only reference */
@@ -14857,18 +14858,21 @@ static void nomethod_raise_expr(Compiler *c, int obj, int argc, const int *argv,
     emit_root_boxed_node(c, argv[0], ta, " ", b);
   }
   for (int i = ta >= 0 ? 1 : 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); "); }
-  if (ta >= 0) buf_printf(b, "(_t%d.tag == _t%d.tag && _t%d.v.p == _t%d.v.p) ? (%s) : ", tv, ta, tv, ta, same);
+  if (ta >= 0 && nil_eq)
+    buf_printf(b, "(_t%d.tag == SP_TAG_NIL) ? %s(_t%d.tag %s SP_TAG_NIL) : ", tv,
+               nil_eq == NEA_EQ_BOXED || nil_eq == NEA_NE_BOXED ? "sp_box_bool" : "", ta, nil_eq == NEA_EQ || nil_eq == NEA_EQ_BOXED ? "==" : "!=");
+  if (ta >= 0 && same) buf_printf(b, "(_t%d.tag == _t%d.tag && _t%d.v.p == _t%d.v.p) ? (%s) : ", tv, ta, tv, ta, same);
   if (nil_ans) buf_printf(b, "(_t%d.tag == SP_TAG_NIL) ? (%s) : ", tv, nil_ans);
   emit_nomethod_raise_boxed(b, name, tv, dflt);
   buf_puts(b, "; })");
 }
 void emit_nomethod_raise(Compiler *c, int obj, int argc, const int *argv, const char *name, const char *dflt, const char *same, Buf *b) {
-  nomethod_raise_expr(c, obj, argc, argv, name, dflt, same, NULL, b);
+  nomethod_raise_expr(c, obj, argc, argv, name, dflt, same, NULL, NEA_NONE, b);
 }
 /* The display's raise (a part, argument or receiver whose to_s or inspect the
    record proves undefined): the same, where a nil operand answers nil_ans. */
 void emit_nomethod_raise_unless_nil(Compiler *c, int obj, const char *name, const char *dflt, const char *nil_ans, Buf *b) {
-  nomethod_raise_expr(c, obj, 0, NULL, name, dflt, NULL, nil_ans, b);
+  nomethod_raise_expr(c, obj, 0, NULL, name, dflt, NULL, nil_ans, NEA_NONE, b);
 }
 /* Does call id, a Comparable method (an operator, between?, clamp, `==` and
    `!=`) or Kernel#===, on recv reach a method the record proves undefined (the
@@ -14917,7 +14921,12 @@ int emit_delegate_undef_arm(Compiler *c, int id, int recv, int argc, const int *
       if (r.kind == RK_BOXED) buf_printf(&same, "sp_box_bool(%d)", yes);
       else buf_printf(&same, "(%s)%d", ct.p ? ct.p : "int", yes);
     }
-    emit_nomethod_raise(c, recv, argc, argv, p.delegate, dflt.p ? dflt.p : "sp_box_nil()", same.p, b);
+    /* (a nil receiver has its own `!=` and `===`) */
+    const char *nm = nt_str(c->nt, id, "name");
+    int bx = r.kind == RK_BOXED;
+    NilEqAns nea = argc != 1 || !nm ? NEA_NONE : sp_streq(nm, "!=") ? (bx ? NEA_NE_BOXED : NEA_NE)
+                 : sp_streq(nm, "===") ? (bx ? NEA_EQ_BOXED : NEA_EQ) : NEA_NONE;
+    nomethod_raise_expr(c, recv, argc, argv, p.delegate, dflt.p ? dflt.p : "sp_box_nil()", same.p, NULL, nea, b);
     done = 1;
   }
   free(dflt.p); free(same.p); free(ct.p);
@@ -25052,6 +25061,9 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     if (!any && derive_eq && !bcase && user_op_derive_eq_scope(c, k, NULL, NULL, NULL) >= 0) any = 1;
     /* (a class that undefines ==: Object's ==, which `!=` and `===` call too, is gone, CRuby's NoMethodError) */
     int eq_undef = derive_eq && !bcase && cplan_undefined(c, k, 0, "==");
+    /* (one a later body undefines: the entry's arm below tells whether that has run) */
+    int eq_arm = eq_undef ? user_op_arm_scope(c, k, "==", 0, 0, NULL) : -1;
+    if (eq_arm >= 0 && c->scopes[eq_arm].entry == ENTRY_DISPATCH) eq_undef = 0;
     if (eq_undef) any = 1;
     int closed[4] = {0};   /* (a comparison of Comparable's the class undefines or makes private) */
     for (int u = 0; derive_eq && !bcase && u < 4; u++) if ((closed[u] = class_closes_cmp_op(c, k, cmp_lack_ops[u]))) any = 1;

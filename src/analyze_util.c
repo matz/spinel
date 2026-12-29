@@ -12034,6 +12034,12 @@ static int ext_class_exportable(Compiler *c, int class_id) {
          !ext_class_only_builtins(c, ci);
 }
 
+/* ...or a builtin the program reopens too: a class whose methods sp_ext_names tells */
+int ext_class_of_program(Compiler *c, int class_id) {
+  ClassInfo *ci = &c->classes[class_id];
+  return ci->name && !ci->is_native_class && !ext_class_only_builtins(c, ci);
+}
+
 int ext_item_classes(Compiler *c, const char *item, int *a, int *b) {
   int n = 0;
   *a = *b = -1;

@@ -765,8 +765,11 @@ static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) 
    locals moves to the heap after the run, into *kept, so that a later run
    under it sees them (Binding#eval); with none, *kept is under, and the
    chain of the scopes does not grow. */
+static int fx_eval_of_kernel;   /* the next text is the kernel's own (fx_api_eval_with_run) */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
+  const int of_kernel = fx_eval_of_kernel;   /* (an eval inside the text is its own) */
+  fx_eval_of_kernel = 0;
   SP_GC_ROOT_STR(src);
   SP_GC_ROOT_STR(path);   /* (a warning of the parser can collect) */
   int n = 0;
@@ -812,6 +815,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     if (no) free(key);
     else fx_eval_keep(s, key, klen, hash);
   }
+  s->of_kernel = of_kernel ? 1 : 3;
   SP_GC_SAVE();
   const pm_program_node_t *prog = (const pm_program_node_t *)s->root;
   FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);

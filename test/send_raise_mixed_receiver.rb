@@ -78,10 +78,10 @@ fiber.resume
 thread = Thread.new do
   sleep
 rescue KeyError => e
-  puts "in the thread: #{e.message}"
+  "in the thread: #{e.message}"
 end
 Thread.pass until thread.stop?
 [thread, 3].each do |x|
   try { x.send(:raise, KeyError, "t") }
-  thread.join
+  puts thread.value
 end

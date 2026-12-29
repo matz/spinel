@@ -2,6 +2,7 @@
 # the call would do something else as a statement of the class body: a Module of
 # the program's own stands before the builtin's, a super is the method's, or a
 # block with another self defines a method.
+# spinel: reject-subclass: block that captures outer locals
 module Macros
   class Module
     def self.new

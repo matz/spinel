@@ -3,6 +3,7 @@
 # the method's name, or, from another module, a constant, a class variable or
 # Module.nesting. A `class << self` has constants of its own too. So is one that
 # the program takes away before the call.
+# spinel: reject-subclass: block that captures outer locals
 module Macros
   PREFIX = :macro
   @@kind = :macro

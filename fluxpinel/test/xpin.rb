@@ -533,6 +533,10 @@ def section_compile(checks, root, _prefix, _sources)
   out, err, st = run(calc, "--irb", "2", dir: File.dirname(calc))
   checks << ["compile: the binary has no option, each argument is in ARGV",
              st.success? && out.start_with?("hello, --irb\n2 = 2\n{\"args\":2}\n") && err.empty?, out + err]
+  endpoints = "[(1...2.5).exclude_end?, (1..Float::INFINITY).max]"
+  out, err, st = run(calc, "Ruby", endpoints, dir: File.dirname(calc))
+  checks << ["compile: a Range keeps the Float end and its exclusion",
+             st.success? && out.lines.include?("#{endpoints} = [true, Infinity]\n") && err.empty?, out + err]
 end
 
 # xpin compile: the binary with the interpreter reads the libraries and

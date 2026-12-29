@@ -3927,7 +3927,7 @@ static int missing_cmethod_obj(Compiler *c, int id) {
   nt_node_set_ref(nt, ifn, "predicate", ask);
   nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
   nt_node_set_ref(nt, ifn, "subsequent", el);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);
@@ -4030,7 +4030,8 @@ static void missing_poly_method_obj(Compiler *c, int id, int recv, int k, const 
     nt_node_set_ref(nt, cap, "arguments", ca); }
   nt_node_set_int(nt, orig, "mm_poly", 1);
   int qa = nt_new_node(nt, "ArgumentsNode");
-  int qv = te_const(nt, c->classes[k].name);
+  int qv = te_class_test(nt, c->classes[k].name);
+  comp_node_set_class(c, qv, k);
   nt_node_set_arr(nt, qa, "arguments", &qv, 1);
   int ask = te_call(nt, nt_clone_subtree(nt, recv), "instance_of?", qa, -1);
   int el = nt_new_node(nt, "ElseNode");
@@ -4039,7 +4040,7 @@ static void missing_poly_method_obj(Compiler *c, int id, int recv, int k, const 
   nt_node_set_ref(nt, ifn, "predicate", ask);
   nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
   nt_node_set_ref(nt, ifn, "subsequent", el);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
   nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
   comp_stamp_scope_from(c, base, id);
   comp_grow_node_arrays(c);

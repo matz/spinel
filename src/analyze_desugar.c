@@ -52984,7 +52984,49 @@ static int sca_class_reader(const char *od) {
    written, another's in its own list) */
 static const char *sca_made[64], *sca_made_od[64], *sca_made_cls[64];
 static int sca_nmade;
-static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0, int *changed) {
+/* A call through an instance's class needs an ordinary class method.
+   Forward to new only for a class outside an inheritance chain, where
+   the forwarder cannot pick up a different constructor. */
+static int sca_new_on_instance_class(NodeTable *nt, int cls, int skip, const char *nw, int n0) {
+  const char *name = class_def_bare_name(nt, cls);
+  if (!name || builtin_class_id(name)) return 0;
+  int called = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *called_name = nt_str(nt, id, "name");
+    if (id >= n0 || !called_name || !sp_streq(called_name, nw)) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_CLASS)) { called = 1; break; }
+  }
+  if (!called) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, id) {
+    int sup = nt_ref(nt, id, "superclass");
+    if (sup < 0 || id >= n0) continue;
+    const char *base = nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
+    int cp = nt_ref(nt, id, "constant_path");
+    const char *child = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!base || !child || sp_streq(base, name) || sp_streq(child, name)) return 0;
+  }
+  const int *par = nt_parents(nt);
+  for (int id = 0; id < n0; id++) {
+    if (id == skip) continue;
+    if (nt_kind(nt, id) == NK_DefNode) {
+      if (!is_new_name(nt_str(nt, id, "name"))) continue;
+      int r = nt_ref(nt, id, "receiver"), body = par[id];
+      int owner = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? par[body] : -1;
+      if (r < 0 || nt_kind(nt, r) != NK_SelfNode || owner < 0 || nt_kind(nt, owner) != NK_ClassNode) return 0;
+      const char *other = class_def_bare_name(nt, owner);
+      if (!other || builtin_class_id(other) || sp_streq(name, other)) return 0;
+    }
+    else if (nt_kind(nt, id) == NK_AliasMethodNode || (nt_kind(nt, id) == NK_CallNode && nt_name_is(nt, id, SYM_ALIAS_METHOD))) {
+      const char *a = NULL, *b = NULL;
+      alias_pair_names(nt, id, &a, &b);
+      if (a && (is_new_name(a) || sp_streq(a, nw))) return 0;
+    }
+  }
+  return 1;
+}
+
+static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0, int *changed, int instance_cls) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return;
   int n = 0; const int *st = nt_arr(nt, list, "body", &n);
@@ -53021,7 +53063,10 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
        9. a singleton body in a block or a def (sca_runs_in_place, the caller's).
        A def or alias of the old name, or of new for `[]`, keeps the alias's route too: the forwarder would call it. */
     if (!(is_class && sp_streq(od, "new")) && !(is_struct && op) && !rd) continue;
-    if (is_struct ? sca_od_named(nt, od, sca_rec_name, s, n0) : oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
+    if (instance_cls >= 0) {
+      if (!is_new_name(od) || !sca_new_on_instance_class(nt, instance_cls, s, nw, n0)) continue;
+    }
+    else if (is_struct ? sca_od_named(nt, od, sca_rec_name, s, n0) : oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
     /* (and a def of new, which the forwarder calls and the builtin `[]` does not) */
     if (is_struct && op && sca_od_named(nt, "new", sca_rec_name, s, n0)) continue;
     /* (an undef or a remove of either name anywhere, `class << S; undef_method :[]; end`: the alias may meet no
@@ -53689,7 +53734,7 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
     if (nt_kind(nt, m) != NK_SingletonClassNode) continue;
     int ex = nt_ref(nt, m, "expression"), body = nt_ref(nt, m, "body");
     if (ex < 0 || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
-    int is_class = 0, is_struct = 0;
+    int is_class = 0, is_struct = 0, instance_cls = -1;
     const char *rec = NULL;
     if (nt_kind(nt, ex) == NK_ConstantReadNode) {
       const char *nm = nt_str(nt, ex, "name");
@@ -53702,6 +53747,7 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
       int p = par[m];
       if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
       is_class = p >= 0 && nt_kind(nt, p) == NK_ClassNode;
+      if (is_class) instance_cls = p;
       if (!is_class && (rec = sca_block_record(nt, par, m, n0))) is_class = is_struct = 1;
       /* (`class R; class << self` of a record class R) */
       else if (is_class && class_def_bare_name(nt, p) && sca_struct_const(nt, class_def_bare_name(nt, p), n0)) {
@@ -53714,28 +53760,30 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
     /* (a record class's alias written plainly too, `class << R; alias saved []`: R's own singleton method, which a
        call on a value that may be R, or a send, reaches as any of R's class methods) */
     sca_rec_name = rec;
-    if (is_struct) { if ((nt_kind(nt, ex) == NK_SelfNode && sca_block_record(nt, nt_parents(nt), m, n0)) || sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed); }
+    if (is_struct) { if ((nt_kind(nt, ex) == NK_SelfNode && sca_block_record(nt, nt_parents(nt), m, n0)) || sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed, -1); }
     /* (and one a visibility word under a condition names, `protected :saved if c`, which asks the run whether the
        method is there and changes it only where it runs: the forwarder's visibility the program's conditional words
        write; and one in a block the body calls, `1.times { alias saved [] }`) */
-    else if (sca_cond_word_in(nt, body)) sca_list(c, body, is_class, is_struct, n0, &changed);
+    else if (sca_cond_word_in(nt, body)) sca_list(c, body, is_class, is_struct, n0, &changed, -1);
     /* (and a plain class's alias of a name every class answers with its own, `alias_method :orig_inspect, :inspect`:
        the forwarder a subclass reached through any value inherits, as the alias's method answers for it) */
-    else if (sca_reader_alias_in(nt, body) && sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed);
+    else if (sca_reader_alias_in(nt, body) && sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed, -1);
+    else if (instance_cls >= 0 && sca_runs_in_place(nt, m))
+      sca_list(c, body, is_class, is_struct, n0, &changed, instance_cls);
     bs = nt_arr(nt, body, "body", &bn);
     for (int k = 0; k < bn; k++) {
       int s = bs[k];
       NodeKind sk = nt_kind(nt, s);
       int blk = sk == NK_CallNode ? nt_ref(nt, s, "block") : -1;
       if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
-        sca_list(c, nt_ref(nt, blk, "body"), is_class, is_struct, n0, &changed);
+        sca_list(c, nt_ref(nt, blk, "body"), is_class, is_struct, n0, &changed, -1);
         bs = nt_arr(nt, body, "body", &bn);
         continue;
       }
       if (sk != NK_IfNode && sk != NK_UnlessNode) continue;
-      sca_list(c, nt_ref(nt, s, "statements"), is_class, is_struct, n0, &changed);
+      sca_list(c, nt_ref(nt, s, "statements"), is_class, is_struct, n0, &changed, -1);
       int el = nt_ref(nt, s, sk == NK_IfNode ? "subsequent" : "else_clause");
-      if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) sca_list(c, nt_ref(nt, el, "statements"), is_class, is_struct, n0, &changed);
+      if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) sca_list(c, nt_ref(nt, el, "statements"), is_class, is_struct, n0, &changed, -1);
       bs = nt_arr(nt, body, "body", &bn);
     }
   }

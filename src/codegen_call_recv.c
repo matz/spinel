@@ -15910,13 +15910,13 @@ static int emit_face_raise_passthrough(Compiler *c, int id, TyKind outer_ty, con
   /* A typed emitter that declines the call's argument shape answers the
      unresolved gate's raise token, a poly value that never returns: hand it
      on as poly, untouched, rather than bind it into a typed temp. */
-  /* ...and the argument-validation token the numeric arms lower an
-     operand of the wrong class to (`({ (void)(recv); sp_raise_cls(...);
-     sp_box_nil(); })`): its value is the node's own default, boxed here since
-     the node is poly, whatever kind the arm was pinned to (#4779) */
+  /* ...and the argument-validation token an arm lowers an operand of the
+     wrong class to (`({ (void)(recv); sp_raise_cls(...); sp_box_nil(); })`, or
+     a pattern's sp_scan_bad_pattern): its value is the node's own default,
+     boxed here since the node is poly, whatever kind the arm was pinned to
+     (#4779) */
   size_t cl = strlen(call);
-  int val_tok = strncmp(call, "({ (void)(", 10) == 0 && strstr(call, "sp_raise_cls(") != NULL &&
-                cl > 18 && strcmp(call + cl - 18, "; sp_box_nil(); })") == 0;
+  int val_tok = cl > 18 && strcmp(call + cl - 18, "; sp_box_nil(); })") == 0 && text_diverges(call);
   if (emitted_no_method(call) || val_tok) {
     TyKind slot = outer_ty;
     if (slot == TY_POLY || slot == TY_UNKNOWN || slot == TY_VOID) { buf_puts(val, call); slot = TY_POLY; }

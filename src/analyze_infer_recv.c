@@ -1672,12 +1672,13 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
   TyKind rt = infer_type(c, recv), k = TY_UNKNOWN;
   if (!comp_arysub_call(c, id, rt, &k)) return infer_arysub_arg_call(c, id, rt, out);
   int hash = comp_arysub_emb(c, ty_object_class(rt));
+  int an_call = 0; nt_call_args(c->nt, id, &an_call);
   /* a Hash method answering a copy of its receiver answers one of its class */
   int self = comp_arysub_self_result(c, id, hash) ||
              (hash == 1 && (comp_arysub_answer(c, id, hash) & BOPF_COPY_CLASS)) ||
              /* String#+@, #-@ and #dedup, where no method of the program takes the
                 name: the receiver or a copy of its class */
-             (hash == 2 && (comp_arysub_answer(c, id, hash) & BOPF_SELF_CLASS) && cplan_user(c, id).mi < 0) ||
+             (hash == 2 && an_call == 0 && (comp_arysub_answer(c, id, hash) & BOPF_SELF_CLASS) && cplan_user(c, id).mi < 0) ||
              /* String#encode answers a new instance of the receiver's class */
              (hash == 2 && sp_streq(nt_str(c->nt, id, "name"), "encode") && cplan_user(c, id).mi < 0 &&
               comp_strsub_encode_builtin(c)) ||

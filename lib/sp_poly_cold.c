@@ -11680,7 +11680,7 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
          (`|x, y = 9|` has arity 1 too; a lambda counts what it is given) */
       if (sp_yielded_packed(pair, out) && (blk->arity != 1 || blk->lambda_p || blk->param_count > 1)) {
         _sp_proc_poly_ret = sp_box_nil();
-        sp_proc_call_spread(blk, sp_poly_is_empty_step(out) ? sp_box_poly_array(sp_PolyArray_new()) : out, 0);
+        sp_proc_call_spread(blk, sp_poly_is_empty_step(out) ? sp_box_poly_array(sp_PolyArray_new()) : out, 1);   /* (each value positional: a Hash among them is no keywords) */
         feed = _sp_proc_poly_ret;
       }
       else feed = sp_penum_call1(blk, sp_yielded_first(pair, out));
@@ -27402,7 +27402,7 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
         sp_RbVal e = SP_PENUM_AT(i);
         if (spread_pair && sp_yielded_packed(pair, e)) {
           _sp_proc_poly_ret = sp_box_nil();
-          sp_proc_call_spread(blk, sp_poly_is_empty_step(e) ? sp_box_poly_array(sp_PolyArray_new()) : e, 0);
+          sp_proc_call_spread(blk, sp_poly_is_empty_step(e) ? sp_box_poly_array(sp_PolyArray_new()) : e, 1);   /* (each value positional: a Hash among them is no keywords) */
           sp_PolyArray_push(out, _sp_proc_poly_ret);
         }
         else sp_PolyArray_push(out, sp_penum_call1(blk, e));

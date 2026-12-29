@@ -57,10 +57,7 @@ RBS_SRC      = $(wildcard $(RBS_DIR)/src/*.c) $(wildcard $(RBS_DIR)/src/util/*.c
 RBS_OBJ      = $(patsubst $(RBS_DIR)/src/%.c,build/rbs/%.o,$(RBS_SRC))
 RBS_LIB      = build/librbs.a
 
-.PHONY: gap-check arch-kpi-check arch-kpi-report route-audit entry-names-check node-fields-check ty-setter-check imemo-shadow-test imemo-shadow-corpus int-min-test all hooks share-strings-test line-map-check unit-stability-test incremental-test incremental-bench gate-tool-test regexp wasm-rt wasm-test emscripten-rt emscripten-test rbs_extract rbs-test rbs-seed-test inline-rbs-test rbs-seed-extractor cident plan-check-test method-table-check timing-test shadow-check signal-default-test source-marker-test magic-comment-test repr-check-test run-scale-test gate-costs arm-check-test traits-check-test poly-cold-test bop-arity-check-test bop-features-check-test bop-callbacks-test bop-share-check-test share-spec-check bop-callbacks-check arity-spec-check runtime-gvar-check builtin-method-tables-check builtin-method-tables-regen value-edges-check value-edges-regen implied-calls-check implied-calls-regen implied-calls-test lower-rows-check node-kinds-check node-kinds-regen package-facts-check package-facts-regen boot-tables-check boot-tables-regen value-pos-test value-origin-test re-lit-test reject-test cli-opts-test link-names-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test thread-puts-test ext-test ext-cruby-test alloc-report-test no-bigint-test no-alloc-report-test rubyspec rubyspec-gate spin-check \ repr-diff c-costs alloc-diff \
-        test test-run clean-test-results regen-rbs-expected \
-        regen-expected regen-expected-err bench optcarrot gate gate-full check gate-legs gate-test gate-bench gc-phases-test gc-stress-test threaded-render-test gc-locality-test test-corpus test-corpus-summary \
-        gate-optcarrot rubyboy gate-rubyboy scale-test clean install uninstall deps tools
+.PHONY: all clean deps install rbs-seed-extractor rbs_extract regexp tools uninstall
 
 # `make all` includes the RBS extractor when vendor/rbs has been fetched
 # (via `make deps`); without it the extractor is silently omitted. Built under
@@ -427,7 +424,6 @@ build/rbs/%.o: $(RBS_DIR)/src/%.c
 # `spinel` is the single binary: it emits C and then drives cc to link it.
 # (SPINEL itself is defined above, just before the `all` target.)
 
-SPINEL_HDRS = src/cext_bridge.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h lib/sp_sym_names.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/well_known_syms.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/analyze_nullable.h src/analyze_body_desugar.h src/analyze_method_obj.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_buf.h src/sp_xalloc.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
 # These tables are included by a single translation unit in each build.
 SPINEL_OBJ_DIRS := build/csrc build/csrc-work build/csrc-trace build/csrc-san
 $(addsuffix /builtin_names.o,$(SPINEL_OBJ_DIRS)): src/builtin_arity.inc src/builtin_method_tables.inc src/core_class_methods.inc src/core_singleton_methods.inc src/package_facts.inc $(wildcard src/*_method_names.inc)
@@ -436,54 +432,115 @@ $(addsuffix /implied_calls.o,$(SPINEL_OBJ_DIRS)): src/implied_calls.inc
 $(addsuffix /types.o,$(SPINEL_OBJ_DIRS)): src/ty_traits.inc
 $(addsuffix /value_pos.o,$(SPINEL_OBJ_DIRS)): src/value_pos_arms.inc src/value_pos_edges.inc
 
-SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/sp_buf.o build/csrc/sp_xalloc.o build/csrc/compiler.o \
-               build/csrc/analyze_narrow_int.o \
-               build/csrc/ffi_spec.o build/csrc/ct_value.o build/csrc/ct_eval.o build/csrc/analyze_ct.o build/csrc/analyze_supermaker.o build/csrc/analyze_unused_block.o \
-               build/csrc/analyze_narrow.o \
-               build/csrc/analyze.o build/csrc/analyze_nullable.o build/csrc/analyze_body_desugar.o build/csrc/analyze_method_obj.o build/csrc/analyze_obj_array.o build/csrc/analyze_util.o build/csrc/analyze_infer.o build/csrc/analyze_infer_recv.o build/csrc/analyze_desugar_sce.o build/csrc/analyze_capture.o build/csrc/analyze_ie.o \
-               build/csrc/analyze_desugar_masgn.o build/csrc/analyze_core_extend.o \
-               build/csrc/analyze_cext.o build/csrc/analyze_scope.o build/csrc/analyze_pass.o build/csrc/analyze_desugar.o build/csrc/analyze_nil.o build/csrc/analyze_presence.o build/csrc/refine.o build/csrc/analyze_raise.o build/csrc/analyze_cls.o build/csrc/analyze_arm.o build/csrc/analyze_const.o build/csrc/analyze_program.o build/csrc/analyze_elab.o build/csrc/analyze_lower.o build/csrc/analyze_rbs.o build/csrc/repr.o build/csrc/holder.o build/csrc/codegen.o build/csrc/codegen_util.o build/csrc/ty_traits_check.o \
-               build/csrc/analyze_unset.o \
-               build/csrc/codegen_fold.o build/csrc/codegen_call.o build/csrc/codegen_call_ctor.o build/csrc/codegen_call_lazy.o build/csrc/codegen_call_nil.o build/csrc/codegen_call_poly.o build/csrc/codegen_call_method.o build/csrc/codegen_call_bind.o build/csrc/codegen_call_io.o build/csrc/codegen_call_kernel.o build/csrc/codegen_call_exception.o build/csrc/codegen_call_module.o build/csrc/codegen_call_string.o build/csrc/codegen_call_class.o build/csrc/codegen_dsend.o build/csrc/codegen_call_operator.o build/csrc/codegen_call_object.o build/csrc/codegen_ops.o build/csrc/codegen_call_concurrency.o build/csrc/codegen_call_numeric.o build/csrc/codegen_call_hash.o build/csrc/codegen_call_array.o build/csrc/codegen_view.o build/csrc/builtin_ops.o build/csrc/builtin_names.o build/csrc/codegen_call_recv.o build/csrc/codegen_iter.o build/csrc/call_plan.o build/csrc/value_pos.o build/csrc/value_origin.o build/csrc/implied_calls.o build/csrc/implicit_calls.o build/csrc/codegen_poly_plan.o build/csrc/codegen_str.o \
-               build/csrc/analyze_array_or_nil.o \
-               build/csrc/codegen_expr.o build/csrc/codegen_stmt.o build/csrc/csplit.o build/csrc/main.o
-SPINEL_OBJ  += build/csrc/codegen_call_refl.o
-# The decision registry (--decisions, --decisions-log; `make decisions-test`).
-SPINEL_HDRS += src/decide.h
-SPINEL_OBJ  += build/csrc/decide.o
-# Strict parameter analysis.
-SPINEL_OBJ  += build/csrc/analyze_strict.o
-# --method-table-check: the reads of the method tables made outside call_target.
-SPINEL_HDRS += src/method_table_check.h
-SPINEL_OBJ  += build/csrc/method_table_check.o
-# Lowering of respond_to? calls and probes.
-SPINEL_OBJ  += build/csrc/analyze_desugar_respond_to.o
-# Load-record verification/dump, constant keys, and method_defined?/super queries.
-SPINEL_HDRS += src/analyze_elab_internal.h
-SPINEL_OBJ  += build/csrc/analyze_elab_check.o build/csrc/analyze_elab_const.o build/csrc/analyze_elab_md.o
-# Compile-time engine, platform, constant-pick, and visibility-section branch folding.
-SPINEL_OBJ  += build/csrc/analyze_desugar_engine.o
-# Index-assignment, attribute/constant/reopened op-write, rescue `===`, and
-# class-body `unless method_defined?` guard desugaring.
-SPINEL_OBJ  += build/csrc/analyze_desugar_op_write.o build/csrc/analyze_desugar_rescue_eqq.o build/csrc/analyze_desugar_md_guard.o
-# Constant lookup, value-path constant write, and dynamic const_get / const_defined? desugaring.
-SPINEL_OBJ  += build/csrc/analyze_desugar_const.o
-# The operand-order record (order_plan.c; --dump-order).
-SPINEL_HDRS += src/order_plan.h
-SPINEL_OBJ  += build/csrc/order_plan.o
-# Call-graph cycle, pure-region, chunked-loop, and no-collection plans.
-SPINEL_HDRS += src/poll_plan.h
-SPINEL_OBJ  += build/csrc/poll_plan.o
-# FFI callback emission.
-SPINEL_OBJ  += build/csrc/codegen_call_ffi.o
-# --incremental: the hashes that name a unit and key its cached object.
-SPINEL_HDRS += src/sha256.h
-SPINEL_OBJ  += build/csrc/sha256.o
-# --incremental's native step: preprocess, split into units, build.
-SPINEL_HDRS += src/unit_cache.h src/pre_const.h
-SPINEL_OBJ  += build/csrc/unit_cache.o build/csrc/pre_const.o
-# share-check builds still use the shared header list.
-SPINEL_HDRS += src/ast_build.h src/timing.h
+# Compiler translation units (src/<name>.c -> build/csrc/<name>.o).
+# Kept sorted one per line so additions touch a single line without conflicts.
+SPINEL_MEMBERS = \
+	analyze \
+	analyze_arm \
+	analyze_array_or_nil \
+	analyze_body_desugar \
+	analyze_capture \
+	analyze_cext \
+	analyze_cls \
+	analyze_const \
+	analyze_core_extend \
+	analyze_ct \
+	analyze_desugar \
+	analyze_desugar_const \
+	analyze_desugar_engine \
+	analyze_desugar_masgn \
+	analyze_desugar_md_guard \
+	analyze_desugar_op_write \
+	analyze_desugar_rescue_eqq \
+	analyze_desugar_respond_to \
+	analyze_desugar_sce \
+	analyze_elab \
+	analyze_elab_check \
+	analyze_elab_const \
+	analyze_elab_md \
+	analyze_ie \
+	analyze_infer \
+	analyze_infer_recv \
+	analyze_lower \
+	analyze_method_obj \
+	analyze_narrow \
+	analyze_narrow_int \
+	analyze_nil \
+	analyze_nullable \
+	analyze_obj_array \
+	analyze_pass \
+	analyze_presence \
+	analyze_program \
+	analyze_raise \
+	analyze_rbs \
+	analyze_scope \
+	analyze_strict \
+	analyze_supermaker \
+	analyze_unset \
+	analyze_unused_block \
+	analyze_util \
+	builtin_names \
+	builtin_ops \
+	call_plan \
+	codegen \
+	codegen_call \
+	codegen_call_array \
+	codegen_call_bind \
+	codegen_call_class \
+	codegen_call_concurrency \
+	codegen_call_ctor \
+	codegen_call_exception \
+	codegen_call_ffi \
+	codegen_call_hash \
+	codegen_call_io \
+	codegen_call_kernel \
+	codegen_call_lazy \
+	codegen_call_method \
+	codegen_call_module \
+	codegen_call_nil \
+	codegen_call_numeric \
+	codegen_call_object \
+	codegen_call_operator \
+	codegen_call_poly \
+	codegen_call_recv \
+	codegen_call_refl \
+	codegen_call_string \
+	codegen_dsend \
+	codegen_expr \
+	codegen_fold \
+	codegen_iter \
+	codegen_ops \
+	codegen_poly_plan \
+	codegen_stmt \
+	codegen_str \
+	codegen_util \
+	codegen_view \
+	compiler \
+	csplit \
+	ct_eval \
+	ct_value \
+	decide \
+	ffi_spec \
+	holder \
+	implicit_calls \
+	implied_calls \
+	main \
+	method_table_check \
+	node_table \
+	order_plan \
+	poll_plan \
+	pre_const \
+	refine \
+	repr \
+	sha256 \
+	sp_buf \
+	sp_xalloc \
+	ty_traits_check \
+	types \
+	unit_cache \
+	value_origin \
+	value_pos
+SPINEL_OBJ = $(addprefix build/csrc/,$(addsuffix .o,$(SPINEL_MEMBERS)))
 
 build/csrc:
 	@mkdir -p build/csrc
@@ -626,7 +683,8 @@ build/csrc/inline_rbs_no_rbs.o: src/inline_rbs.c $(PRISM_LIB) | build/csrc
 
 # Rebuild objects missing their header list once, including pre-depfile builds.
 # Clang can write the .d after the .o, so only its absence matters here.
-SPINEL_DEP_OBJS := $(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/inline_rbs_no_rbs.o build/csrc/rbs_map.o
+SPINEL_DEP_OBJS := $(SPINEL_OBJ) $(SP_PARSE_OBJ) build/csrc/inline_rbs_no_rbs.o build/csrc/rbs_map.o \
+	build/csrc/builtin_ops-share-check.o build/csrc/main-share-check.o
 SPINEL_DEPS := $(wildcard $(SPINEL_DEP_OBJS:.o=.d))
 $(filter-out $(SPINEL_DEPS:.d=.o),$(SPINEL_DEP_OBJS)): FORCE
 -include $(SPINEL_DEPS)
@@ -935,7 +993,47 @@ lib/pch/.written: $(SPINEL) $(SP_RT_LIB) $(RT_HDRS)
 	@rm -rf lib/pch
 	@$(SPINEL) --write-pch -e '' && touch $@ || rm -rf lib/pch
 
-RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_poly_ops sp_open_eq sp_array sp_str sp_str_cold sp_str_crypt sp_hash sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process sp_process_status sp_rtclass sp_rtconst sp_dsend sp_core_methods
+RT_MEMBERS = \
+	sp_bigint \
+	sp_crypto \
+	sp_pack \
+	sp_time \
+	sp_core \
+	sp_net \
+	sp_system \
+	sp_gc \
+	sp_slab \
+	sp_alloc \
+	sp_dtoa \
+	sp_marshal \
+	sp_format \
+	sp_format_nf \
+	sp_string \
+	sp_inspect \
+	sp_poly_cold \
+	sp_poly_ops \
+	sp_open_eq \
+	sp_array \
+	sp_str \
+	sp_str_cold \
+	sp_str_crypt \
+	sp_hash \
+	sp_proc \
+	sp_exc \
+	sp_re \
+	sp_random \
+	sp_fiber \
+	sp_sched \
+	sp_io \
+	sp_iobuffer \
+	sp_cold \
+	sp_enum_str \
+	sp_process \
+	sp_process_status \
+	sp_rtclass \
+	sp_rtconst \
+	sp_dsend \
+	sp_core_methods
 
 # Opt-in runtime for carried C extensions. The regular archive has no hook
 # branches or extension state, preserving its instruction stream.
@@ -943,10 +1041,13 @@ RT_MEMBERS = sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc 
 cext-runtime: lib/libspinel_cext_rt.a
 CEXT_HDRS = $(RT_HDRS) lib/sp_cext.h include/ruby.h include/ruby/thread.h
 CEXT_EXTRA_MEMBERS = sp_cext sp_cext_exc sp_cext_bridge sp_cext_thread
+# Runtime members rebuilt with -DSP_CEXT for libspinel_cext_rt.a (replacing the
+# plain build/*.o copies while keeping every other member shared).
+CEXT_OVERRIDE_MEMBERS = sp_poly_cold sp_poly_ops sp_gc sp_exc
 build/cext/%.o: lib/%.c $(CEXT_HDRS)
 	@mkdir -p $(@D)
 	$(CC) -c $(COPT) $(SEC_FLAGS) -DSP_CEXT -Iinclude -Ilib $< -o $@
-lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out sp_gc sp_exc sp_poly_cold sp_poly_ops,$(RT_MEMBERS)))) $(addprefix build/cext/,sp_poly_cold.o sp_poly_ops.o sp_gc.o sp_exc.o $(addsuffix .o,$(CEXT_EXTRA_MEMBERS))) $(PLATFORM_OBJ)
+lib/libspinel_cext_rt.a: $(RE_OBJ) $(addprefix build/,$(addsuffix .o,$(filter-out $(CEXT_OVERRIDE_MEMBERS),$(RT_MEMBERS)))) $(addprefix build/cext/,$(addsuffix .o,$(CEXT_OVERRIDE_MEMBERS) $(CEXT_EXTRA_MEMBERS))) $(PLATFORM_OBJ)
 	@rm -f $@
 	$(AR_DET) ar rcs $@ $^
 

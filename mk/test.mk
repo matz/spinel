@@ -1,4 +1,11 @@
 # ---- Test ----
+.PHONY: \
+	backtrace-test bench check-stores-test clean-test-results cli-opts-test defer-refusals-test \
+	ext-cruby-test ext-test gap-check gc-locality-test gc-minor-test gc-phases-test gc-stress-test \
+	inline-rbs-test int-min-test link-names-test no-alloc-report-test no-bigint-test \
+	rbs-seed-test rbs-test re-lit-test reach-test regen-expected regen-expected-err regen-rbs-expected \
+	reject-test share-strings-test test test-corpus test-corpus-summary test-run \
+	thread-puts-test threaded-render-test
 
 TESTS := $(wildcard test/*.rb)
 # Build-incompatible: regexp_unicode_casefold, regexp_unicode_ctype and

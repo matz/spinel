@@ -1,4 +1,14 @@
 # ---- Developer gates ----
+.PHONY: \
+	alloc-diff alloc-report-test arch-kpi-check arch-kpi-report arity-spec-check arm-check-test \
+	bop-arity-check-test bop-callbacks-check bop-callbacks-test bop-features-check-test bop-share-check-test \
+	builtin-method-tables-check builtin-method-tables-regen c-costs check cident entry-names-check \
+	gate gate-bench gate-costs gate-full gate-legs gate-optcarrot gate-rubyboy gate-test gate-tool-test \
+	hooks imemo-shadow-corpus imemo-shadow-test implied-calls-test incremental-bench incremental-test \
+	line-map-check lower-rows-check magic-comment-test method-table-check node-fields-check \
+	plan-check-test poly-cold-test repr-check-test repr-diff route-audit run-scale-test runtime-gvar-check \
+	scale-test shadow-check share-spec-check signal-default-test source-marker-test spin-check \
+	test-run timing-test traits-check-test ty-setter-check unit-stability-test value-origin-test value-pos-test
 .PHONY: cext-header-test
 cext-header-test:
 	@CC="$(CC)" sh test/cext/header-test.sh
@@ -425,11 +435,11 @@ bop-features-check-test: $(SPINEL)
 	@$(SPINEL) --check-bop-features
 
 # Committed identity observations; the gate needs no reference CRuby.
-build/csrc/builtin_ops-share-check.o: src/builtin_ops.c tools/builtin_share_spec.inc $(SPINEL_HDRS) | build/csrc
-	$(CC) $(CFLAGS) -DSP_BOP_SHARE_CHECK -Isrc -Ibuild/csrc -Itools -c $< -o $@
+build/csrc/builtin_ops-share-check.o: src/builtin_ops.c tools/builtin_share_spec.inc | build/csrc
+	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) -DSP_BOP_SHARE_CHECK -Isrc -Ibuild/csrc -Itools -c $< -o $@
 
-build/csrc/main-share-check.o: src/main.c build/csrc/spinel_rev.h $(SPINEL_HDRS) | build/csrc
-	$(CC) $(CFLAGS) -DSP_BOP_SHARE_CHECK -Isrc -Ibuild/csrc -c $< -o $@
+build/csrc/main-share-check.o: src/main.c build/csrc/spinel_rev.h | build/csrc
+	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) -DSP_BOP_SHARE_CHECK -Isrc -Ibuild/csrc -c $< -o $@
 
 SHARE_CHECK_OBJ = $(filter-out build/csrc/builtin_ops.o build/csrc/main.o,$(SPINEL_OBJ)) build/csrc/builtin_ops-share-check.o build/csrc/main-share-check.o
 build/spinel-share-check: $(SHARE_CHECK_OBJ) $(SP_PARSE_OBJ) build/csrc/re_lit_check.o $(RE_OBJ) $(PRISM_LIB) $(INLINE_RBS_LIBS) $(PLATFORM_OBJ)
@@ -523,6 +533,7 @@ value-origin-test: $(SPINEL)
 # on `--check`, $(3)=2 passes PRISM_CONFIG without requiring config.yml.
 VALUE_EDGES_RUBY ?= ruby
 define GEN_TABLE_RULES
+.PHONY: $(1)-check $(1)-regen
 $(1)-check:
 	@if [ "$(3)" = "1" ] && [ ! -f "$$(PRISM_DIR)/config.yml" ]; then \
 	  echo "$(1)-check: skipped ($$(PRISM_DIR)/config.yml not found; run 'make deps')"; \
@@ -743,6 +754,7 @@ gate-optcarrot: optcarrot
 gate-rubyboy: rubyboy
 .PHONY: gate-compile-time
 gate-compile-time: compile-time-test
+.PHONY: gate-rubyspec
 gate-rubyspec:
 	+@$(MAKE) --no-print-directory rubyspec-gate RUBYSPEC_JOBS=$(or $(RUBYSPEC_JOBS),$(NPROC))
 # The method-table check (tools/method_table_check.sh): a family #10866 has

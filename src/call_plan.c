@@ -31792,6 +31792,10 @@ static int cpoly_cls_value_trial_class(Compiler *c, int id, int recv, const char
   if (at < 0) at = id;
   int framed = elab_plan_enter(c, at);
   *un = elab_class_unsettled(c, k, kinds, at, cplan_plain_ctx());
+  if ((*un & ELAB_GAIN_METHODS) && an == 1 && is_instance_method_list(name) &&
+      (nt_kind(c->nt, argv[0]) == NK_FalseNode || nt_kind(c->nt, argv[0]) == NK_NilNode) &&
+      elab_class_whole_held(c, k, at))
+    *un &= ~(unsigned)ELAB_GAIN_METHODS;
   if (framed) elab_plan_leave(c);
   return 1;
 }

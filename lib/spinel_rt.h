@@ -9706,6 +9706,10 @@ sp_int sp_File_fcntl_v(sp_File *f, sp_RbVal cmd, sp_RbVal arg);
 void sp_File_advise_v(sp_File *f, sp_RbVal advice, sp_RbVal ov, sp_RbVal lv);
 sp_int sp_File_ioctl_args(sp_File *f, sp_PolyArray *a);
 sp_RbVal sp_File_desc_args(sp_File *f, const char *name, sp_PolyArray *a);
+/* recv(*a), recvfrom(*a) and recv_nonblock(*a, exception: exc) */
+sp_RbVal sp_sock_recv_args(sp_File *f, sp_PolyArray *a);
+sp_RbVal sp_sock_recvfrom_args(sp_File *f, sp_PolyArray *a);
+sp_RbVal sp_sock_recv_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
 sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */

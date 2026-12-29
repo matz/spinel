@@ -741,7 +741,8 @@ resolves to, and do not cover the name lookup.
 `#remote_address`, `#bind`, `#connect`, `#send` (to the connected peer, to a
 packed sockaddr as `Socket.sockaddr_in` or `Addrinfo#to_sockaddr` makes it,
 to an `Addrinfo`,
-or to a host and port, which is resolved on each call), `#recv`, `#recvfrom`,
+or to a host and port, which is resolved on each call), `#recv`, `#recvfrom`
+(each with a length, flags and a buffer, as `#recv_nonblock` takes them),
 `#listen`, `#shutdown`, `#setsockopt`, `#getsockopt`, and
 the whole IO surface a handle carries (`#gets`, `#read`, `#readpartial`,
 `#write`, `#puts`, `#print`, `#flush`, `#close`, `#closed?`, `#eof?`,

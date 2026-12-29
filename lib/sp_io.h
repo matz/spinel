@@ -612,6 +612,7 @@ sp_PolyArray *sp_sock_recvfrom_flags(sp_File *f, sp_int len, sp_int flags);
    for :wait_readable (exc 0) */
 void sp_sock_recvfrom_nb_require(sp_File *f);
 sp_RbVal sp_sock_recvfrom_nb(sp_File *f, sp_int len, sp_int flags, struct sp_String_s *out, sp_bool exc, sp_bool *wait);
+sp_RbVal sp_sock_recv_nb(sp_File *f, sp_int len, sp_int flags, struct sp_String_s *out, sp_bool exc, sp_bool *wait);
 /* #recvmsg and #sendmsg, and their _nonblock forms (lib/sp_io.c) */
 void sp_sock_msg_require(sp_File *f, const char *m);
 int sp_sock_own_family(sp_File *f);

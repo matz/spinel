@@ -7338,11 +7338,13 @@ void sp_sock_recvfrom_nb_require(sp_File *f) {SP_GC_ROOT(f);
     sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'recvfrom_nonblock' for an instance of %s", k));
 }
 /* recvfrom_nonblock(len, flags, buffer): the payload and its sender as
-   #recvfrom pairs them, or nil for a stream at its end. When it would block
-   and exc is 0 it answers nil with *wait set, for :wait_readable. The payload goes into `out` when there is one, which keeps its
-   encoding and is what the pair holds; one that would block leaves it alone.
+   #recvfrom pairs them (without `from`, the payload alone), or nil for a
+   stream at its end. When it would block and exc is 0 it answers nil with
+   *wait set, for :wait_readable. The payload goes into `out` when there is
+   one, which keeps its encoding and is what is answered; one that would block
+   leaves it alone.
    Bytes a read already buffered are not a datagram's: CRuby's IOError. */
-sp_RbVal sp_sock_recvfrom_nb(sp_File *f, sp_int len, sp_int flags, sp_String *out, sp_bool exc, sp_bool *wait) {SP_GC_ROOT(f);SP_GC_ROOT(out);
+static sp_RbVal sp_sock_receive_nb(sp_File *f, sp_int len, sp_int flags, sp_String *out, sp_bool exc, sp_bool *wait, int from) {SP_GC_ROOT(f);SP_GC_ROOT(out);
   *wait = 0;
   int fl = sp_sock_int_arg(flags), ilen = sp_sock_int_arg(len);
   if (ilen < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
@@ -7390,10 +7392,18 @@ sp_RbVal sp_sock_recvfrom_nb(sp_File *f, sp_int len, sp_int flags, sp_String *ou
   if (out) sp_String_set_bin(out, buf);
   else out = sp_String_from_cbinstr(buf, n);
   sp_RbVal payload = sp_box_obj(out, SP_BUILTIN_STRBUF);
+  if (!from) return payload;
   SP_GC_ROOT_RBVAL(payload);
   return sp_box_poly_array(sp_sock_recvfrom_pair(payload,
       strcmp(sp_io_kind_name(f), "Socket") == 0 ? sp_sock_sender_addrinfo(fam, addr, port, port, stype)
                                                 : sp_sock_from_row(f, fam, addr, port, port, sock_fam, 0)));
+}
+sp_RbVal sp_sock_recvfrom_nb(sp_File *f, sp_int len, sp_int flags, sp_String *out, sp_bool exc, sp_bool *wait) {
+  return sp_sock_receive_nb(f, len, flags, out, exc, wait, 1);
+}
+/* recv_nonblock(len, flags, buffer): the payload alone */
+sp_RbVal sp_sock_recv_nb(sp_File *f, sp_int len, sp_int flags, sp_String *out, sp_bool exc, sp_bool *wait) {
+  return sp_sock_receive_nb(f, len, flags, out, exc, wait, 0);
 }
 /* The receiver of recvmsg, sendmsg and their _nonblock forms: any socket.
    A closed one raises only after its arguments are converted, as CRuby's. */

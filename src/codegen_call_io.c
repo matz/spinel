@@ -509,6 +509,20 @@ static const SockArm *sock_arm_find(const char *name) {
   return NULL;
 }
 
+/* The row of a call: recv, recvfrom and recv_nonblock with a buffer or a
+   splat have their own, which takes the arguments as a list */
+static const SockArm *sock_arm_of(const NodeTable *nt, const char *name, int argc, const int *argv) {
+  static const SockArm lists[] = {
+    { "recv",          SOCK_OP_LIST, "sp_sock_recv_args",     0 },
+    { "recvfrom",      SOCK_OP_LIST, "sp_sock_recvfrom_args", 0 },
+    { "recv_nonblock", SOCK_OP_LIST, "sp_sock_recv_nb_args",  SOCK_LIST_EXC },
+  };
+  if (nt_socket_recv_list(nt, name, argv, argc))
+    for (size_t i = 0; i < sizeof lists / sizeof lists[0]; i++)
+      if (sp_streq(name, lists[i].name)) return &lists[i];
+  return sock_arm_find(name);
+}
+
 /* send as a socket writes: at the typed arm's arities, with a flags argument
    that is an Integer literal or a constant path, and no Symbol payload (a
    method's name for Object#send) */
@@ -2039,7 +2053,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
   if (emit_io_read_nonblock_outbuf(c, id, b)) return 1;
   if (recv < 0 || repr_as_ty(c, recv) != TY_POLY) return 0;
   const PolyIoArm *pa = poly_io_arm_find(name);
-  const SockArm *sa = sock_arm_find(name);
+  const SockArm *sa = sock_arm_of(nt, name, argc, argv);
   const DescCtrlArm *dc = desc_ctrl_find(name);
   /* (a bare puts in a top-level def is the program's own on Object, not the stream's, where that def runs first or
      itself tells what has run) */
@@ -2694,7 +2708,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
     }
   }
   if (!ok && sp_feature_required("socket")) {
-    const SockArm *sa = sock_arm_find(name);
+    const SockArm *sa = sock_arm_of(nt, name, argc, argv);
     if (sa && emit_io_socket_typed(c, id, nt, sa, r, argc, argv, b)) ok = 1;
   }
   if (!ok && is_line_read(name)) {

@@ -25938,8 +25938,16 @@ unsigned elab_return_jumps(Compiler *c) {
 void elab_names_add(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !name) return;
-  if (r->lated >= 0) { r->lated = -1; r->hgen++; }
-  if (lr_named(c, name)) return;
+  int had = lr_named(c, name);
+  if (r->lated >= 0) {
+    /* (the run points and what an instance's initialize may be read no late bit: with no new name they stand, where each
+       helper that joins made them again) */
+    if (had && r->runs_hgen == r->hgen) r->runs_hgen++;
+    if (had && r->plan.runs_hgen == r->hgen) r->plan.runs_hgen++;
+    if (had && r->init_span.hgen == r->hgen) r->init_span.hgen++;
+    r->lated = -1; r->hgen++;
+  }
+  if (had) return;
   lr_name(r, name, "");
   char *d = r->names[r->nnames - 1];
   int i = r->nnames - 1;

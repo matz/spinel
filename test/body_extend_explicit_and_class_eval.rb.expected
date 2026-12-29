@@ -1,0 +1,82 @@
+false
+false
+false
+before:NoMethodError
+true
+from ExtA
+true
+true
+false
+false
+true
+from ExtA
+true
+false
+false
+false
+true
+from ExtA
+false
+true
+from ExtA
+false
+[100, 99]
+true
+from ExtA
+false
+true
+from ExtA
+false
+false
+from ExtA
+42
+a
+frozen-raised
+false
+false
+frozen-eval-raised
+false
+false
+late-name-error
+false
+true
+from LateExt
+partial-late-name-error
+false
+from ExtA
+from LateExt2
+false
+from ExtA
+false
+from ExtA
+false
+from ExtA
+false
+from ExtA
+false
+from ExtA
+false
+from ExtA
+false
+from ExtA
+false
+false
+from ExtA
+from ExtA
+false
+from ExtA
+false
+false
+false
+true
+from ExtA
+false
+from ExtA
+own greet
+ParentBase
+own greet
+ExtA->ParentBase
+false
+false
+from ExtA
+from ExtA

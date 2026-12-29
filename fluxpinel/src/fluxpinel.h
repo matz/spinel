@@ -829,7 +829,7 @@ static int fx_child_fd(sp_RbVal v, int *fd);
 static void fx_child_check(sp_RbVal opts);
 static void fx_spawn_opts_check(sp_RbVal opts);
 static int fx_spawn_has_fds(sp_RbVal opts);
-static void fx_past_std_slot(sp_PolyArray *o, sp_RbVal opts);
+static sp_RbVal fx_past_std(sp_RbVal opts);
 static void fx_exec_opts_check(sp_RbVal opts, const char *call);
 static sp_RbVal fx_spawn_slot(sp_RbVal opts, sp_PolyArray *slots, int slot, int *owned, int *done);
 static void fx_mark_note(sp_Exception *e, const pm_node_t *n);

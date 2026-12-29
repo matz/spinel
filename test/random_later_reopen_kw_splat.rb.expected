@@ -1,0 +1,37 @@
+kw1
+undefined method 'two' for an instance of Random | [{k: 4}] | true
+kw2
+blk_nil
+undefined method 'two' for an instance of Random | [{k: 4}]
+kw3
+blk_proc
+undefined method 'two' for an instance of Random | [{k: 4}]
+kw4
+blk_union
+undefined method 'two' for an instance of Random | [{k: 4}]
+k5
+undefined method 'two' for an instance of Random | [{k: 1}]
+sp6
+undefined method 'two' for an instance of Random | [2, 3]
+recv7
+pos7
+sp7
+k7
+kw7
+to_proc
+undefined method 'two' for an instance of Random | [1, 2, 3, {k: 4, m: 5}] | true
+empty8
+undefined method 'two' for an instance of Random | []
+kw9
+blk_bad
+type_error_9
+kw9b
+blk_bad_poly
+type_error_9b
+k10
+type_error_10
+kw11
+blk_proc
+undefined method 'three' for an instance of Random | [{k: 4}]
+[[1, 2, 3], {k: 4, m: 5}]
+42

@@ -788,7 +788,8 @@ static int ct_call_values(const NodeTable *nt, CtEnv *e, int call, CtVal *pv, in
       for (int j = 0; j < en; j++) {
         int key = nt_kind(nt, el[j]) == NK_AssocNode ? nt_ref(nt, el[j], "key") : -1;
         const char *kname = nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-        if (!kname || *nk >= CT_ARGS || !ct_arg_value(nt, e, nt_ref(nt, el[j], "value"), &kv[*nk])) return 0;
+        if (!kname || strlen(kname) != nt_str_len(nt, key, "value")) return 0;   /* (a NUL: ct_parts) */
+        if (*nk >= CT_ARGS || !ct_arg_value(nt, e, nt_ref(nt, el[j], "value"), &kv[*nk])) return 0;
         for (int q = 0; q < *nk; q++) if (strcmp(kn[q], kname) == 0) return 0;
         kn[(*nk)++] = kname;
       }
@@ -895,6 +896,22 @@ static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
 }
 
 static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *ud);
+/* The Hash of the keywords not taken, by their Symbols in the call's order. 0 where one's value is not known. */
+static int ct_kw_hash(const char **kn, const CtVal *kv, int nk, const int *taken, CtVal *h) {
+  memset(h, 0, sizeof *h);
+  h->mv = mv_hash(nk); h->mv.n = 0;
+  int any_shared = 0;
+  for (int q = 0; q < nk; q++) {
+    if (taken[q]) continue;
+    if (kv[q].k != CT_VALUE) return 0;
+    h->mv.a[2 * h->mv.n] = mv_str(kn[q], strlen(kn[q]), MV_SYM);
+    h->mv.a[2 * h->mv.n + 1] = kv[q].mv;
+    any_shared |= kv[q].shared || kv[q].tmp != 0;
+    h->mv.n++;
+  }
+  h->shared = any_shared && mv_holds_mutable(h->mv);   /* (as a literal Hash: ct_eval) */
+  return 1;
+}
 static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *pv, int np, const char **kn, const CtVal *kv, int nk) {
   int nfx0 = e->nfx;
   int ps = nt_ref(nt, def, "parameters"), rn = 0, on = 0, kw = 0, pn = 0, used = 0;
@@ -908,6 +925,13 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
   const char *kwrest = krest >= 0 && nt_kind(nt, krest) == NK_KeywordRestParameterNode ? nt_str(nt, krest, "name") : NULL;
   const char *bname = bp >= 0 && nt_kind(nt, bp) == NK_BlockParameterNode ? nt_str(nt, bp, "name") : NULL;
   int taken[CT_ARGS] = {0};
+  /* (a def with no keyword parameter takes the call's keywords as one Hash, its last positional; `**nil` takes none) */
+  CtVal pk[CT_ARGS + 1];
+  if (nk && !kw && krest < 0) {
+    if (np) memcpy(pk, pv, (size_t)np * sizeof *pv);
+    if (!ct_kw_hash(kn, kv, nk, taken, &pk[np])) return 0;
+    pv = pk; np++; nk = 0;
+  }
   if (pn || (rest >= 0 && !rname) || (krest >= 0 && !kwrest) || (bp >= 0 && !bname) ||
       np < rn || (np > rn + on && rest < 0) || (nk && !kw && !kwrest))
     return 0;
@@ -949,17 +973,8 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
     ct_param_holder(e, kws[i], kname, d);
   }
   if (kwrest) {   /* the keywords no keyword parameter took, in the call's order */
-    CtVal h; memset(&h, 0, sizeof h);
-    h.mv = mv_hash(nk - used); h.mv.n = 0;
-    for (int q = 0; q < nk; q++) {
-      if (taken[q]) continue;
-      if (kv[q].k != CT_VALUE) return 0;
-      h.mv.a[2 * h.mv.n] = mv_str(kn[q], strlen(kn[q]), MV_SYM);
-      h.mv.a[2 * h.mv.n + 1] = kv[q].mv;
-      h.shared |= kv[q].shared || kv[q].tmp != 0;
-      h.mv.n++;
-    }
-    if (!ct_env_set(e, kwrest, h)) return 0;
+    CtVal h;
+    if (!ct_kw_hash(kn, kv, nk, taken, &h) || !ct_env_set(e, kwrest, h)) return 0;
     ct_param_holder(e, krest, kwrest, h);
   }
   if (bname) {

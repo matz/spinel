@@ -690,6 +690,11 @@ int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding 
 int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out);
 int elab_only_inherited_words(Compiler *c, int cls, const char *name);
+/* ...and whether a word that always runs, in the body that makes the class (no query comes before it), and changes
+   the inherited visibility left cls an entry of its own for the
+   name (`private :m` in a subclass), which no later remove or undef took away: ELAB_YES or ELAB_NO; ELAB_UNKNOWN where
+   the record does not tell the inherited visibility */
+int elab_own_word_entry(Compiler *c, int cls, const char *name);
 /* Visibility of BasicObject#method_missing on cls's chain (side sg) before any
    open/body definition of method_missing runs: the nearest applied non-body
    visibility declaration on method_missing along the chain, defaulting to

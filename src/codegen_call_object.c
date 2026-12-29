@@ -1166,7 +1166,7 @@ static void emit_ie_obj_body(Compiler *c, int id, const NodeTable *nt, int blk_b
   int last_as_stmt = g_cg.self.ie_discard_value && !scalar_res;
   NodeKind ie_tk = nt_kind(nt, ie_bb[ie_bn - 1]);
   if (ie_tk == NK_NextNode || (ie_tk == NK_BreakNode && !nt_call_has_block_arg(nt, id)) ||
-      (ie_tk == NK_CallNode && elab_body_mixin_guarded(c, ie_bb[ie_bn - 1]))) last_as_stmt = 1;
+      (!scalar_res && ie_tk == NK_CallNode && elab_body_mixin_guarded(c, ie_bb[ie_bn - 1]))) last_as_stmt = 1;
   int upto = last_as_stmt ? ie_bn : ie_bn - 1;
   int saved_discard = g_cg.self.ie_discard_value; g_cg.self.ie_discard_value = 0;
   int ie_bn_wrap = vp_first_jump(nt, blk_body, VJ_BREAK | VJ_NEXT) >= 0;

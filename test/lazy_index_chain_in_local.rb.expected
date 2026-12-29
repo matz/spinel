@@ -1,0 +1,25 @@
+#<Enumerator::Lazy: #<Enumerator::Lazy: [1, 1, 2, nil]>:uniq>
+[]
+[1, 2, nil]
+[1, 1, 2, nil]
+Enumerator::Lazy
+4
+1
+5
+["a", "bb"]
+["a", "bb", "ccc"]
+true
+[6]
+13
+0
+[[3, 0], [4, 1]]
+[6]
+[[1, 3], [2, 4]]
+Enumerator::Lazy
+[]
+[1, 2]
+[1, 2]
+Enumerator::Lazy
+[]
+[0, 2]
+[1, 2]

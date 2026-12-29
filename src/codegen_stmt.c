@@ -9214,6 +9214,53 @@ static int when_subject_may_to_str(Compiler *c, int site, TyKind pt) {
    plan finds: String#=== runs. It compares the bytes of a String subject (a String subclass's too) and never calls
    the subclass's own ==. A subject of another kind is not equal, unless it has a to_str (then String#=== asks the
    subject's ==): refused where the program defines a to_str. A nil s (an unset variable) matches only nil. */
+/* Does local `name` get a write inside a block or a lambda under n (not in a nested def)? Such a block may run
+   from a `when` value. */
+static int local_written_in_closure(const NodeTable *nt, int n, const char *name, int in_cl) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 0;
+  if (k == NK_BlockNode || k == NK_LambdaNode) in_cl = 1;
+  if (in_cl && lr_local_written(nt, n, name)) return 1;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
+    if (local_written_in_closure(nt, nt_ref_at(nt, n, i), name, in_cl)) return 1;
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0;
+    const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) if (local_written_in_closure(nt, ids[j], name, in_cl)) return 1;
+  }
+  return 0;
+}
+/* Can the String subject of the case around `when` value (or pinned value) cond be compared as it is at the
+   compare? 1 yes: *fresh is the local to read again, or -1 where the subject's first read still holds (a String
+   literal subject; a pin that is the whole pattern of `x in ^v`). 0 no. */
+static int when_str_subject_now(Compiler *c, int cond, int *fresh) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  *fresh = -1;
+  int w = cond >= 0 ? par[cond] : -1;
+  /* (`x in ^v` and `x => ^v`: the subject, then v, then the compare) */
+  if (w >= 0 && nt_kind(nt, w) == NK_PinnedVariableNode) {
+    int m = par[w];
+    NodeKind mk = m >= 0 ? nt_kind(nt, m) : NK_NONE;
+    return (mk == NK_MatchPredicateNode || mk == NK_MatchRequiredNode) && nt_ref(nt, m, "pattern") == w;
+  }
+  if (w < 0 || nt_kind(nt, w) != NK_WhenNode) return 0;
+  int cs = par[w];
+  if (cs < 0 || nt_kind(nt, cs) != NK_CaseNode) return 0;
+  int sub = nt_ref(nt, cs, "predicate");
+  NodeKind sk = sub >= 0 ? nt_kind(nt, sub) : NK_NONE;
+  if (sk == NK_StringNode || sk == NK_InterpolatedStringNode) return 1;
+  if (sk != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, sub, "name");
+  if (!nm || lr_local_written(nt, cs, nm)) return 0;
+  /* (the scope the local lives in: the def around the case, or the file) */
+  int top = cs;
+  while (par[top] >= 0 && nt_kind(nt, top) != NK_DefNode) top = par[top];
+  if (local_written_in_closure(nt, nt_kind(nt, top) == NK_DefNode ? nt_ref(nt, top, "body") : top, nm, 0)) return 0;
+  *fresh = sub;
+  return 1;
+}
 static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   TyKind wpt = repr_of(c, cond).as_ty;
   if (!ty_is_object(wpt) || repr_of(c, cond).kind == RK_BOXED) return 0;
@@ -9253,12 +9300,24 @@ static int emit_when_str_sub(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
     return 1;
   }
   if (pt == TY_UNKNOWN) return 0;
+  /* (a String subject's bytes are read once, before the case runs any code: a `when` value, the === of one before
+     it, a guard or a pattern may change them, `when (s.replace("b"); m)`. Compare the subject's bytes as they are
+     now: a String literal subject (no code can reach it), or a local that nothing in the case or in a block writes
+     (read it again). A pin right after the subject in `x in ^v` runs no code between. Else keep the path before) */
+  int fresh = -1;
+  if (pt == TY_STRING && when_str_subject_now(c, cond, &fresh) == 0) return 0;
   int ta = ++g_tmp;
   buf_printf(b, "({ sp_String *_t%d = (sp_String *)(", ta);
   emit_expr(c, cond, b);
   buf_printf(b, "); SP_GC_ROOT(_t%d); ", ta);
   /* (a nil s is NilClass#===: it matches a nil subject) */
-  if (pt == TY_STRING)
+  if (pt == TY_STRING && fresh >= 0) {
+    int tn = ++g_tmp;
+    buf_printf(b, "const char *_t%d = ", tn);
+    emit_expr(c, fresh, b);
+    buf_printf(b, "; (void)_t%d; _t%d ? _t%d && sp_str_eq(sp_strbuf_read(_t%d), _t%d) : _t%d == NULL", t, ta, tn, ta, tn, tn);
+  }
+  else if (pt == TY_STRING)
     buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read(_t%d), _t%d) : _t%d == NULL", ta, t, ta, t, t);
   else if (str_obj)
     buf_printf(b, "_t%d ? _t%d && sp_str_eq(sp_strbuf_read(_t%d), sp_strbuf_read((sp_String *)_t%d)) : _t%d == NULL", ta, t, ta, t, t);

@@ -13796,6 +13796,9 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     char ref[48];
     g_cgp.needs_proc_poly_argslot = 1;
     buf_printf(pb, "(argc > %d) ? sp_poly_as_bigint_or_nil(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+    /* (the one made of an Integer is held by nothing else) */
+    rooted = 1;
+    emit_gc_root_lv_lines(c, pt, 0, p, "    ", pb);
   }
   else if (pt == TY_POLY_ARRAY) {
     /* A general Array parameter may be handed an Array of another kind (an
@@ -13804,6 +13807,9 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     char ref[48];
     g_cgp.needs_proc_poly_argslot = 1;
     buf_printf(pb, "(argc > %d) ? sp_poly_as_poly_array(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+    /* (nor is one made of another kind of Array) */
+    rooted = 1;
+    emit_gc_root_lv_lines(c, pt, 0, p, "    ", pb);
   }
   else if (proc_slot_is_ptr(pt)) {
     buf_printf(pb, "(argc > %d) ? (", k); emit_ctype(c, pt, pb);

@@ -31,3 +31,15 @@ class Twice
   def to_proc = proc { |x| [x, x] }
 end
 p sent(AnyName.new, "other", [Twice.new, :to_s][ARGV.size])
+
+# an arm that holds a splatted list or a keyword in a temp of its own leaves the others theirs
+class Listed
+  def one(*a, **k) = [a, k, yield(1)]
+end
+list = [:one, 5]
+def words = { z: "z".dup }
+[Twice.new, :to_s].each do |t|
+  p Listed.new.send(*list, &t)
+  p Listed.new.send(*list, **words, &t)
+  p AnyName.new.send(*list, &t)
+end

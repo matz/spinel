@@ -813,6 +813,8 @@ int nt_clone_subtree(NodeTable *nt, int root);
 /* The same for the nodes of root's own scope: a block, lambda, def or class body written under it is not copied, the
    copy holds the written one (root itself, where it is one). */
 int nt_clone_outer(NodeTable *nt, int root);
+/* The one node, whose copy holds the children it has: for a change to a node that another parent may hold too. */
+int nt_clone_node(NodeTable *nt, int id);
 /* Does any node under `root` have kind `k`? (descends every ref and array field) */
 int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k);
 /* Does any node under `root` have a kind in ks[0..nk)? */

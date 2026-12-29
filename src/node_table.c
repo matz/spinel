@@ -1630,13 +1630,15 @@ static int nt_owns_scope(const NodeTable *nt, int id) {
 }
 /* Collect the subtree node ids reachable from `id` via ref + array fields,
    each marked as in the walk being made (a clone's, nt_subtree_ids'); `outer`
-   stops at the scopes opened under it. */
+   stops at the scopes opened under it, NT_CLONE_ONE at the node itself. */
+enum { NT_CLONE_ONE = 2 };
 static void nt_subtree_collect(NodeTable *nt, int id, int outer, int **list, int *n, int *cap) {
   if (id < 0 || id >= nt->count || nt->aux[id].mark == nt->clone_gen) return;
-  if (outer && nt_owns_scope(nt, id)) return;
+  if (outer == 1 && nt_owns_scope(nt, id)) return;
   nt->aux[id].mark = nt->clone_gen;
   SP_VEC_ENSURE(*list, *cap, *n + 1, 64);
   (*list)[(*n)++] = id;
+  if (outer == NT_CLONE_ONE) return;
   SpNode *nd = &nt->nodes[id];
   int nrefs = nt_node_ref_count(nd);
   for (int j = 0; j < nrefs; j++) {
@@ -1815,6 +1817,9 @@ int nt_clone_subtree(NodeTable *nt, int root) { return nt_clone_nodes(nt, root, 
 int nt_clone_outer(NodeTable *nt, int root) {
   return root >= 0 && root < nt->count && nt_owns_scope(nt, root) ? root : nt_clone_nodes(nt, root, 1);
 }
+
+/* See node_table.h */
+int nt_clone_node(NodeTable *nt, int id) { return nt_clone_nodes(nt, id, NT_CLONE_ONE); }
 
 /* ---- synthetic node construction ---- */
 

@@ -26005,6 +26005,31 @@ static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late,
   }
   return fwd_part_hoists(c, a, early > 0 ? 2 : late) ? fwd_hoist_temp(c, id, k, a, stm, ns) : a;
 }
+/* The arms of a computed send hold its arguments between them. An arm that holds one in a temp of its own, which the
+   others do not write, takes its own argument list, and its own splats and pairs, which fwd_arg_hoist rewrites; the
+   operands under them stay the one node the send binds. */
+static void fwd_arm_own_args(NodeTable *nt, int id) {
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  if (!ac || !nt_int(nt, id, "dyn_arm", 0)) return;
+  int *nav = sp_xmalloc(sizeof(int) * (size_t)ac);
+  memcpy(nav, av, sizeof(int) * (size_t)ac);
+  for (int k = 0; k < ac; k++) {
+    NodeKind ak = nt_kind(nt, nav[k]);
+    if (ak != NK_SplatNode && ak != NK_KeywordHashNode) continue;
+    nav[k] = nt_clone_node(nt, nav[k]);
+    int en = 0;
+    const int *ev = ak == NK_KeywordHashNode ? nt_arr(nt, nav[k], "elements", &en) : NULL;
+    if (!en) continue;
+    int *el = sp_xmalloc(sizeof(int) * (size_t)en);
+    memcpy(el, ev, sizeof(int) * (size_t)en);
+    for (int e = 0; e < en; e++) el[e] = nt_clone_node(nt, el[e]);
+    nt_node_set_arr(nt, nav[k], "elements", el, en);
+    free(el);
+  }
+  nt_node_set_ref(nt, id, "arguments", ast_args(nt, nav, ac));
+  free(nav);
+}
 /* The callable `*ex` into the temp <prefix>_<tag> the block argument reads now, typed ty where the caller knows
    it (TY_UNKNOWN: inference types it); with `order`, the
    receiver and the arguments that act go into temps ahead of it, in CRuby's order: the innermost receiver, then
@@ -26026,6 +26051,7 @@ static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix,
   int nchain, recv;
   int *chain = fwd_iter_chain(c, id, &nchain, &recv);
   int owner = chain[nchain - 1];
+  if (order) fwd_arm_own_args(nt, id);
   /* the arguments in evaluation order, each with its call and its place there */
   int ac = 0;
   for (int q = 0; order && q < nchain; q++) {

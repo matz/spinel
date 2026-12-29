@@ -2446,7 +2446,8 @@ static void cr_cn_add(CrReachCtx *R, const char *nm) {
 static void cr_reach_bound_with_super(CrReachCtx *R, int t) {
   Compiler *c = R->c;
   cr_live_reach_as(&R->lv, t, 1);
-  if (!cr_scope_has_super(c, t)) return;
+  /* (an instance method's super reaches no class method: one of its name may be the macro that defined it) */
+  if (!cr_scope_has_super(c, t) || !cr_class_side_scope(c, t)) return;
   for (int u = cr_sn_first(R, c->scopes[t].name); u >= 0; u = R->sn_link[u])
     if (!cr_reach_settled(c, u) && c->scopes[u].is_cmethod &&
         cr_class_is_ancestor(c, c->scopes[u].class_id, c->scopes[t].class_id))

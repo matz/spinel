@@ -2671,7 +2671,17 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
     const char *fn = sp_streq(name, "instance_of?") ? "sp_io_instance_of" : "sp_io_is_a";
     char icq[192];
     const char *icn = isa_match_name(nt, argv[0], icq, sizeof icq);
-    if (icn) {
+    int mod = -1;
+    char mq[192];
+    if (icn && !sp_streq(name, "instance_of?") && isa_match_class(c, argv[0], mq, sizeof mq, &mod) && mod >= 0 &&
+        builtin_reopen_includes_module(c, mod)) {
+      /* (a module the program mixes into IO or File is on no list of the handle's) */
+      g_cgp.needs_class_machinery = 1;
+      buf_printf(b, "sp_poly_is_a(sp_box_nullable_obj((void *)(%s), SP_BUILTIN_IO), ", r);
+      emit_expr(c, argv[0], b); buf_puts(b, ")");
+      ok = 1;
+    }
+    else if (icn) {
       buf_printf(b, "%s(%s, \"%s\")", fn, r, icn);
       ok = 1;
     } else {

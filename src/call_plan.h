@@ -2822,6 +2822,9 @@ int cplan_send_kernel_io_split(Compiler *c, int id);
 /* The same of a function that Thread and Fiber have a method of, `v.send(:raise, KeyError)`: one of those takes its
    own, every other value Kernel's. */
 int cplan_send_kernel_fiber_split(Compiler *c, int id);
+/* Do the builtin cases of a boxed call of name read its keywords, the last of argc arguments, as a Hash operand
+   (`x.include?(k: 1)` on an Array)? The dispatch then holds that Hash beside the keyword values. */
+int cplan_poly_kwh_operand(const char *name, int argc);
 /* The classes of the program the boxed receiver recv may be an instance of that lack Kernel's `name`: blank slates
    (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap or not
    all classes of the program's (a BasicObject made directly). */
@@ -3900,6 +3903,9 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendAr
    hold the node boxed (view_push), and inferring it there puts its own type back
    over the box: the type it holds then, inferred only where it has none. */
 TyKind cplan_held_type(Compiler *c, int node);
+/* Does send id, by a run-time name, with no call it may make, only raise? Its names are known and no method of any takes
+   its count, or it is the inner send of the shared top-level defs' function, which may all refuse the arguments. */
+int cplan_send_only_raises(const NodeTable *nt, int id);
 /* Whether a dynamic send's receiver may be an OpenStruct whose missing-member
    dispatch should run before raising NoMethodError. */
 int cplan_send_may_ostruct(Compiler *c, int recv);

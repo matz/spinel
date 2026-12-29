@@ -1,0 +1,310 @@
+[0, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[true, false, false, false, false, false, false, false, false, false, false]
+[:@a0, :@s0, :@f0]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, nil, nil, nil, nil, nil, 7, nil]
+[true, false, false, false, false, false, false, false, false, true, false]
+4
+nil
+2.5
+[:@a0, :@f0, :@f2, :@new, :@s0]
+[nil, "s1", nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, true, false, false, false, false, false, false, false, false, false]
+[:@a1, :@s1, :@f1]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", "s1", nil, nil, nil, nil, nil, nil, nil, 7, nil]
+[true, true, false, false, false, false, false, false, false, true, false]
+5
+nil
+2.5
+[:@a0, :@a1, :@f1, :@f2, :@new, :@s1]
+[nil, nil, 2.5, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, true, false, false, false, false, false, false, false, false]
+[:@a2, :@s2, :@f2]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, 2.5, nil, nil, nil, nil, nil, nil, 7, nil]
+[true, false, true, false, false, false, false, false, false, true, false]
+5
+nil
+2.5
+[:@a0, :@a2, :@f2, :@new, :@s2]
+[nil, nil, nil, 4, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, true, false, false, false, false, false, false, false]
+[:@a3, :@s3, :@f3, :@a4, :@s4, :@f4]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, 4, nil, nil, nil, nil, nil, 7, nil]
+[true, false, false, true, false, false, false, false, false, true, false]
+8
+nil
+2.5
+[:@a0, :@a3, :@a4, :@f2, :@f3, :@f4, :@new, :@s3, :@s4]
+[0, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[true, false, false, false, false, false, false, false, false, false, false]
+[:@a0, :@s0, :@f0]
+[FrozenError, "can't modify frozen K0: #<K0:0x @a0=0, @s0=\"s0\", @f0=0.5>"]
+[FrozenError, "can't modify frozen K0: #<K0:0x @a0=0, @s0=\"s0\", @f0=0.5>"]
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+[0, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[true, false, false, false, false, false, false, false, false, false, false]
+3
+[FrozenError, "can't modify frozen K0: #<K0:0x @a0=0, @s0=\"s0\", @f0=0.5>"]
+[FrozenError, "can't modify frozen K0: #<K0:0x @a0=0, @s0=\"s0\", @f0=0.5>"]
+[:@a0, :@f0, :@s0]
+[nil, nil, nil, nil, 1, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, true, false, false, false, false, false, false]
+[:@tag]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, 1, nil, nil, nil, nil, 7, nil]
+[true, false, false, false, true, false, false, false, false, true, false]
+3
+nil
+2.5
+[:@a0, :@f2, :@new, :@tag]
+[nil, nil, nil, nil, nil, 4, nil, nil, nil, nil, nil]
+[false, false, false, false, false, true, false, false, false, false, false]
+[:@code]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, nil, 4, nil, nil, nil, 7, nil]
+[true, false, false, false, false, true, false, false, false, true, false]
+3
+nil
+2.5
+[:@a0, :@code, :@f2, :@new]
+[nil, nil, nil, nil, nil, nil, 9, nil, nil, nil, nil]
+[false, false, false, false, false, false, true, false, false, false, false]
+[:@z]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, nil, nil, 9, nil, nil, 7, nil]
+[true, false, false, false, false, false, true, false, false, true, false]
+3
+nil
+2.5
+[:@a0, :@f2, :@new, :@z]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+[FrozenError, "can't modify frozen Fixed: #<data Fixed x=1>"]
+[FrozenError, "can't modify frozen Fixed: #<data Fixed x=1>"]
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+0
+[FrozenError, "can't modify frozen Fixed: #<data Fixed x=1>"]
+[FrozenError, "can't modify frozen Fixed: #<data Fixed x=1>"]
+[]
+[nil, nil, nil, nil, nil, nil, nil, 1, nil, nil, nil]
+[false, false, false, false, false, false, false, true, false, false, false]
+[:@q]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, nil, nil, nil, 1, nil, 7, nil]
+[true, false, false, false, false, false, false, true, false, true, false]
+3
+nil
+2.5
+[:@a0, :@f2, :@new, :@q]
+[nil, nil, nil, nil, nil, nil, nil, nil, 5, nil, nil]
+[false, false, false, false, false, false, false, false, true, false, false]
+[:@lvl]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, nil, nil, nil, nil, 5, 7, nil]
+[true, false, false, false, false, false, false, false, true, true, false]
+3
+nil
+2.5
+[:@a0, :@f2, :@lvl, :@new]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, nil, nil, nil, nil, nil, 7, nil]
+[true, false, false, false, false, false, false, false, false, true, false]
+2
+nil
+2.5
+[:@a0, :@f2, :@new]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, nil, nil, nil, nil, nil, 7, nil]
+[true, false, false, false, false, false, false, false, false, true, false]
+2
+nil
+2.5
+[:@a0, :@f2, :@new]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, nil, nil, nil, nil, nil, 7, nil]
+[true, false, false, false, false, false, false, false, false, true, false]
+2
+nil
+2.5
+[:@a0, :@f2, :@new]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+[FrozenError, "can't modify frozen Integer: 3"]
+[FrozenError, "can't modify frozen Integer: 3"]
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+0
+[FrozenError, "can't modify frozen Integer: 3"]
+[FrozenError, "can't modify frozen Integer: 3"]
+[]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+[FrozenError, "can't modify frozen NilClass: nil"]
+[FrozenError, "can't modify frozen NilClass: nil"]
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+0
+[FrozenError, "can't modify frozen NilClass: nil"]
+[FrozenError, "can't modify frozen NilClass: nil"]
+[]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+[FrozenError, "can't modify frozen Symbol: :s"]
+[FrozenError, "can't modify frozen Symbol: :s"]
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+0
+[FrozenError, "can't modify frozen Symbol: :s"]
+[FrozenError, "can't modify frozen Symbol: :s"]
+[]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+[FrozenError, "can't modify frozen String: \"str\""]
+[FrozenError, "can't modify frozen String: \"str\""]
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+0
+[FrozenError, "can't modify frozen String: \"str\""]
+[FrozenError, "can't modify frozen String: \"str\""]
+[]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+[FrozenError, "can't modify frozen Float: 2.5"]
+[FrozenError, "can't modify frozen Float: 2.5"]
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+0
+[FrozenError, "can't modify frozen Float: 2.5"]
+[FrozenError, "can't modify frozen Float: 2.5"]
+[]
+[nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]
+[false, false, false, false, false, false, false, false, false, false, false]
+[]
+7
+"w"
+[NameError, "'bad' is not allowed as an instance variable name"]
+[NameError, "'no' is not allowed as an instance variable name"]
+[TypeError, "3 is not a symbol nor a string"]
+["w", nil, nil, nil, nil, nil, nil, nil, nil, 7, nil]
+[true, false, false, false, false, false, false, false, false, true, false]
+2
+nil
+2.5
+[:@a0, :@f2, :@new]
+[[:@a0, :@s0, :@f0], "s0", false]
+[[:@a1, :@s1, :@f1], "s1", false]
+[[:@a2, :@s2, :@f2], "s2", false]
+[[:@a3, :@s3, :@f3], "s3", false]
+[[:@a3, :@s3, :@f3, :@a4, :@s4, :@f4], "s4", false]
+[[:@a5, :@s5, :@f5], "s5", false]
+[[:@a6, :@s6, :@f6], "s6", false]
+[[:@a7, :@s7, :@f7], "s7", false]
+[[:@a8, :@s8, :@f8], "s8", false]
+[[:@a8, :@s8, :@f8, :@a9, :@s9, :@f9], "s9", false]
+[[:@a10, :@s10, :@f10], "s10", false]
+[[:@a11, :@s11, :@f11], "s11", false]
+[[:@a12, :@s12, :@f12], "s12", false]
+[[:@a13, :@s13, :@f13], "s13", false]
+[[:@a13, :@s13, :@f13, :@a14, :@s14, :@f14], "s14", false]
+[[:@a15, :@s15, :@f15], "s15", false]
+[[:@a16, :@s16, :@f16], "s16", false]
+[[:@a17, :@s17, :@f17], "s17", false]
+[[:@a18, :@s18, :@f18], "s18", false]
+[[:@a18, :@s18, :@f18, :@a19, :@s19, :@f19], "s19", false]
+[[:@a20, :@s20, :@f20], "s20", false]
+[[:@a21, :@s21, :@f21], "s21", false]
+[[:@a22, :@s22, :@f22], "s22", false]
+[[:@a23, :@s23, :@f23], "s23", false]
+[[:@a23, :@s23, :@f23, :@a24, :@s24, :@f24], "s24", false]
+[[:@a25, :@s25, :@f25], "s25", false]
+[[:@a26, :@s26, :@f26], "s26", false]
+[[:@a27, :@s27, :@f27], "s27", false]
+[[:@a28, :@s28, :@f28], "s28", false]
+[[:@a28, :@s28, :@f28, :@a29, :@s29, :@f29], "s29", false]

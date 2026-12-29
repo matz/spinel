@@ -1226,14 +1226,21 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
     TyKind st = yargc == 1 && nt_kind(c->nt, yargv[0]) == NK_LocalVariableReadNode
                 ? builtin_yield_self_pair(c, yargv[0], &item) : TY_UNKNOWN;
     if (st != TY_UNKNOWN && !item) {
-      /* (the generator's pack of the step's values, or its empty step:
-         told apart by the value itself, where the receiver is out of
-         reach in the block's Proc) */
+      /* (the receiver says which of its items pack a step's values, as it
+         does for a spliced block (emit_block_binds_prepare_splat); in a block's Proc it
+         is out of reach, and the generator's pack of the values, or its
+         empty step, is told apart by the value itself) */
       Buf vb; memset(&vb, 0, sizeof vb);
       emit_boxed(c, yargv[0], &vb);
       const char *v = vb.p ? vb.p : "sp_box_nil()";
-      buf_printf(b, "(sp_yielded_packed(SP_PAIR_PACKED, %s) ? (void)sp_proc_yield_spread(%s, sp_box_poly_array(sp_yielded_args(SP_PAIR_PACKED, %s)), 1) : (void)",
-                 v, ref, v);
+      Buf pb; memset(&pb, 0, sizeof pb);
+      const char *sl = rename_local("__self");
+      if (g_cg.fn.in_proc_body) buf_puts(&pb, "SP_PAIR_PACKED");
+      else if (st == TY_POLY) buf_printf(&pb, "sp_poly_yields_pair(lv_%s)", sl);
+      else buf_printf(&pb, "(lv_%s ? lv_%s->yields_pair : 0)", sl, sl);
+      buf_printf(b, "(sp_yielded_packed(%s, %s) ? (void)sp_proc_yield_spread(%s, sp_box_poly_array(sp_yielded_args(%s, %s)), 1) : (void)",
+                 pb.p, v, ref, pb.p, v);
+      free(pb.p);
       free(vb.p);
       buf_printf(b, "sp_proc_yield(%s, ", ref);
       c->proc_arg_src = pf_src;
@@ -7522,9 +7529,10 @@ static void emit_collector_proc(Compiler *c, int block, Buf *pb) {
   nt_node_set_ref(nt, pn, "rest", -1);
   nt_node_set_arr(nt, pn, "requireds", &req, 1);
 }
-static void emit_collector_test(Buf *b, int op, int walk) {
+static void emit_collector_test(Buf *b, int op, int gen_walk, int memo_walk) {
   buf_printf(b, "if (_t%d != -1", op);
-  if (walk) buf_printf(b, " && _t%d != SP_ENUM_GEN_OP && _t%d != SP_ENUM_EWO_OP", op, op);
+  if (gen_walk || memo_walk) buf_printf(b, " && _t%d != SP_ENUM_GEN_OP", op);
+  if (memo_walk) buf_printf(b, " && _t%d != SP_ENUM_EWO_OP", op);
   buf_puts(b, ") ");
 }
 
@@ -7957,12 +7965,17 @@ static int iter_emit_poly_each_walk(Compiler *c, int id, Buf *b, int indent, con
   const char *chk = is_each_name(wn) && an_program_makes_dir(c) && !an_user_recv_defines_method(c, "each")
                     ? "sp_poly_block_iter_check" : "sp_poly_iter_check";
   int coll = an_each_collector_arm(c, id) && repr_of(c, recv).as_ty == TY_POLY;
+  /* (the each of a builtin's own method that hands its block a step's
+     values: the Proc's one parameter would keep only the first of them. A
+     generator is walked in place, where its y.yield answers nil, as it does
+     for any?, find and the like in CRuby) */
+  int step_walk = coll && is_each_name(name) && builtin_yield_self_pair(c, id, NULL) != TY_UNKNOWN;
   if (coll) {
     int top = ++g_tmp, tproc = ++g_tmp;
     Buf pb = {0}; emit_collector_proc(c, block, &pb);
     emit_indent(b, indent); buf_printf(b, "int _t%d = sp_enum_collector_op(_t%d);\n", top, ta);
     emit_indent(b, indent);
-    emit_collector_test(b, top, memo_walk);
+    emit_collector_test(b, top, step_walk, memo_walk);
     buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
     if (twres) buf_printf(b, "_t%d = ", twres);
     buf_printf(b, "sp_enum_collector_each(_t%d, _t%d, _t%d); }\n", ta, top, tproc);
@@ -8657,7 +8670,7 @@ static void emit_stream_collector(Compiler *c, int block, int te, int tres, Buf 
   emit_indent(b, indent);
   buf_printf(b, "int _t%d = _t%d ? sp_enum_collector_op(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR)) : -1;\n", top, te, te);
   emit_indent(b, indent);
-  emit_collector_test(b, top, 1);
+  emit_collector_test(b, top, 1, 1);
   buf_printf(b, "{ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); ", tproc, pb.p ? pb.p : "NULL", tproc);
   if (tres) buf_printf(b, "_t%d = ", tres);
   buf_printf(b, "sp_enum_collector_each(sp_box_obj(_t%d, SP_BUILTIN_ENUMERATOR), _t%d, _t%d); }\n", te, top, tproc);

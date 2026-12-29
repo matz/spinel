@@ -14683,8 +14683,10 @@ static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod
   chain[n++] = self_cls;
   if (sp_streq(self_cls, "Integer") || sp_streq(self_cls, "Float") ||
       sp_streq(self_cls, "Complex") || sp_streq(self_cls, "Rational")) chain[n++] = "Numeric";
+  if (sp_streq(self_cls, "Process::Tms")) chain[n++] = "Struct";
   if (sp_streq(self_cls, "Array") || sp_streq(self_cls, "Hash") || sp_streq(self_cls, "Range") ||
-      sp_streq(self_cls, "Enumerator")) chain[n++] = "Enumerable";
+      sp_streq(self_cls, "Enumerator") || sp_streq(self_cls, "Process::Tms") || sp_streq(self_cls, "Dir") ||
+      sp_streq(self_cls, "ARGF.class") || sp_streq(self_cls, "IO")) chain[n++] = "Enumerable";
   if (sp_streq(self_cls, "String") || sp_streq(self_cls, "Symbol") || sp_streq(self_cls, "Time") ||
       (n > 1 && sp_streq(chain[1], "Numeric"))) chain[n++] = "Comparable";
   chain[n++] = "Object";
@@ -14822,6 +14824,13 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
   case TY_RANDOM: self_cls = "Random"; break;
   case TY_IO: self_cls = "IO"; break;
   case TY_OPENSTRUCT: self_cls = "OpenStruct"; break;
+  case TY_DIR: self_cls = "Dir"; break;
+  case TY_CURRY: self_cls = "Proc"; break;
+  case TY_PROCESS_STATUS: self_cls = "Process::Status"; break;
+  case TY_TMS: self_cls = "Process::Tms"; break;
+  case TY_ADDRINFO: self_cls = "Addrinfo"; break;
+  case TY_SOCKOPT: self_cls = "Socket::Option"; break;
+  case TY_ARGF: self_cls = "ARGF.class"; break;   /* (as ARGF.class names it) */
   default: break;
   }
   if (ty_is_array(t)) self_cls = "Array";
@@ -14849,7 +14858,8 @@ int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact) 
                                   t == TY_COMPLEX || t == TY_RATIONAL)) return 1;
   if (sp_streq(cn, "Enumerable") && (ty_is_array(t) || ty_is_hash(t) || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE ||
                                      t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
-                                     t == TY_ENUMERATOR)) return 1;
+                                     t == TY_ENUMERATOR || t == TY_DIR || t == TY_TMS || t == TY_ARGF)) return 1;
+  if (sp_streq(cn, "Struct") && t == TY_TMS) return 1;
   /* a program module the program mixed into this builtin by reopening it */
   int bm = tmc_prog_module_in_builtin(c, self_cls, mod);
   if (bm != 0) return bm;

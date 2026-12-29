@@ -38,6 +38,7 @@ int oa_seed_row_literal(int lit);
 /* Does the program make a bare Object (`Object.new`)? (analyze_infer.c) */
 int an_program_news_object(Compiler *c);
 int ie_kernel_global(const char *n);
+int ie_call_stays_bare(Compiler *c, int call);
 /* set while desugar_missing_method_calls runs: ivn_build keeps the writer entries it read (analyze_pass.c) */
 
 /* Forward declarations for FFI helpers defined later in this file. */
@@ -858,6 +859,7 @@ int an_builtin_only_p(void);
    a dispatch's default arm, which takes the receivers no class's method of the name answers? */
 int an_builtin_reading(int recv);
 int an_read_only_inference(void);
+void infer_note_tree_edits(Compiler *c);   /* the node table's edits since the last look, as moves of the owners of the nodes */
 unsigned long infer_memo_edits(const Compiler *c); /* what infer_type's memo is keyed by */
 int infer_memo_usable(void);                       /* ... and whether it is in use */
 void infer_memo_recursion_cut(void);
@@ -1131,6 +1133,7 @@ int desugar_boxed_lazy_ignored_block(Compiler *c);
 int desugar_marshal_dump_to(Compiler *c);
 int desugar_scrub_bang_block(Compiler *c);
 int desugar_match_block(Compiler *c);
+void an_blockless_answer(NodeTable *nt, int id);   /* a call that lost its block no longer answers as the block form does */
 void an_blockless_arm_name(NodeTable *nt, int arm, int id);   /* a renamed call's blockless arm takes the written name */
 int an_fiber_raise_scope(Compiler *c, int si);
 int an_fiber_raise_defined(Compiler *c);
@@ -1724,6 +1727,7 @@ int desugar_dynamic_send(Compiler *c);
 int desugar_kind_query_nonclass(Compiler *c);
 int desugar_class_value_eval_blocks(Compiler *c);
 void expand_static_splat_args(Compiler *c, int from, int count);
+int send_family_user_answers(Compiler *c, int id, int recv, const char *name);   /* may a method of the program's named name (send, __send__, public_send) answer call id on recv? */
 int dsend_kwless_fallback(Compiler *c, int id);   /* an arm of a send's held kwless list (kwsplat_hold_kwless_list) */
 void rest_param_copy_name(char *out, size_t cap, const char *rp);   /* the local the reads of an assigned *rest move to */
 int fwd_fixed_call_arity(const NodeTable *nt, const char *name);   /* the one positional count every call of a `...` forwarder passes, -1 when they differ or pass a splat or keywords, -2 for no call */

@@ -13252,7 +13252,8 @@ static const char *send_split_target(const NodeTable *nt, int id) {
   return name && *name && !is_send_family(name) ? name : NULL;
 }
 
-static int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
+/* See analyze_internal.h. */
+int send_family_user_answers(Compiler *c, int id, int recv, const char *name) {
   /* (a public_method capture's call, made a public_send here, is never the program's own) */
   if (nt_int(c->nt, id, "public_method_call", 0) && sp_streq(name, "public_send")) return 0;
   if (nt_int(c->nt, id, "vis_send_source", 0) || send_top_answers(c, id, name)) return 1;
@@ -13989,7 +13990,7 @@ static int cvb_block_kept(const NodeTable *nt, int id) {
   int blk = nt_ref(nt, id, "block");
   int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   /* (nor a local's Proc, `k.pipe(&pr)`, which each arm reads again, nor a literal block that defines nothing, each
-     arm's copy of it, but a maker's, as above: one with parameters only where one arm takes it, cvb_split) */
+     arm's copy of it, but a maker's, as above: one with parameters not on a reflection, cvb_split) */
   if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode) return 0;
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !nt_name_is(nt, id, SYM_NEW) && !cvb_subtree_has_def(nt, nt_ref(nt, blk, "body")))
     return 0;
@@ -14345,6 +14346,7 @@ static int cvb_self_class(const NodeTable *nt, int recv) {
   return nt_kind(nt, recv) == NK_CallNode && (r < 0 || nt_kind(nt, r) == NK_SelfNode) &&
          sp_streq(nt_str(nt, recv, "name"), "class");
 }
+static int dsend_arm_block(Compiler *c, NodeTable *nt, int blk, Scope *sc);
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -14500,11 +14502,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (!held && !reflect && !nsub && !nnat && !tryc) { free(arms); free(armk); return 0; }
     if (!held) na = nbarm = time_arm = 0;
   }
-  /* (a literal block with parameters goes to one arm: every copy's parameters are the locals of the scope around,
-     which each builtin would hand its own values; cvb_block_kept) */
+  /* (a literal block with parameters goes to the builtins' arms alone, each with a copy of its own, dsend_arm_block) */
   { int blk = nt_ref(nt, id, "block");
     if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, blk, "parameters") >= 0 && !cvb_mask_call(nt, id) &&
-        (na > 1 || reflect || nsub)) { free(arms); free(armk); return 0; } }
+        (reflect || nsub)) { free(arms); free(armk); return 0; } }
   int was_cls_split = nt_int(nt, id, "cvb_split", 0) == 2;
   /* a reflection's arm per program class whose Class object the value can
      be, a reopened builtin's aside (its arm is the builtin's) */
@@ -14689,7 +14690,16 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       free(pre);
     }
     else {
+      /* (a block written on the call is each arm's own copy, its variables too: File.open yields it a File, and the
+         method of another class the value may be what that one does) */
+      int wblk = nt_ref(nt, id, "block");
+      if (wblk >= 0 && nt_kind(nt, wblk) != NK_BlockNode) wblk = -1;
+      if (wblk >= 0) nt_node_set_ref(nt, id, "block", -1);
       arm = nt_clone_subtree(nt, id);
+      if (wblk >= 0) {
+        nt_node_set_ref(nt, id, "block", wblk);
+        nt_node_set_ref(nt, arm, "block", dsend_arm_block(c, nt, wblk, comp_scope_of(c, id)));
+      }
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
       /* (an arm that is there on the chance, a boxed value's or one beside another receiver that can answer the
@@ -18852,52 +18862,75 @@ static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int ca
    (nt_slot_name), so the arms' blocks are typed apart. A builtin receiver's arms hand the one block values of
    several kinds (map an element, each_slice an Array, inject two), and shared, its parameter widened to a box that
    the arms which inline the block still read as the element. */
-static void dsend_blk_pairs(const NodeTable *nt, int o, int n, int *from, int *to, int *np, int cap) {
+typedef struct { int *from, *to, n, fcap, tcap; } DsendBlkPairs;
+static void dsend_blk_pairs(const NodeTable *nt, int o, int n, DsendBlkPairs *p) {
   if (o < 0 || n < 0 || nt_kind(nt, o) != nt_kind(nt, n)) return;
-  if ((nt_is_block_kind(nt_kind(nt, o)) || nt_kind(nt, o) == NK_LambdaNode) && *np < cap) { from[*np] = o; to[(*np)++] = n; }
+  if (nt_is_block_kind(nt_kind(nt, o)) || nt_kind(nt, o) == NK_LambdaNode) {
+    SP_VEC_ENSURE(p->from, p->fcap, p->n + 1, 16);
+    SP_VEC_ENSURE(p->to, p->tcap, p->n + 1, 16);
+    p->from[p->n] = o; p->to[p->n++] = n;
+  }
   NtChildIter io = nt_children(nt, o), in = nt_children(nt, n);
   int co, cn;
-  while (nt_child_next(nt, &io, &co) && nt_child_next(nt, &in, &cn)) dsend_blk_pairs(nt, co, cn, from, to, np, cap);
+  while (nt_child_next(nt, &io, &co) && nt_child_next(nt, &in, &cn)) dsend_blk_pairs(nt, co, cn, p);
 }
-static void dsend_blk_rekey(Compiler *c, NodeTable *nt, Scope *sc, int id, const int *from, const int *to, int np) {
+static void dsend_blk_rekey(Compiler *c, NodeTable *nt, Scope *sc, int id, const DsendBlkPairs *p) {
   if (id < 0) return;
   int d = (int)nt_int(nt, id, "decl", -1);
   const char *nm = d >= 0 ? nt_str(nt, id, "name") : NULL;
-  for (int i = 0; nm && i < np; i++) {
-    if (d != from[i] && d != to[i]) continue;   /* (the copy's decl may name the copy already) */
+  for (int i = 0; nm && i < p->n; i++) {
+    if (d != p->from[i] && d != p->to[i]) continue;   /* (the copy's decl may name the copy already) */
     if (nt_slot_minted(nt, nm)) {
-      const char *now = nt_slot_name(nt, nt_wname(nt, id), comp_node_tag(c, to[i]));
+      const char *now = nt_slot_name(nt, nt_wname(nt, id), comp_node_tag(c, p->to[i]));
       nt_set_local_name(nt, id, now);
       if (sc) scope_local_intern(sc, now);   /* (a body's local is declared by its frame) */
     }
-    nt_node_set_int(nt, id, "decl", to[i]);
+    nt_node_set_int(nt, id, "decl", p->to[i]);
     break;
   }
   int ch;
-  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) dsend_blk_rekey(c, nt, sc, ch, from, to, np);
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) dsend_blk_rekey(c, nt, sc, ch, p);
+}
+/* ...the slots of a numbered block's or lambda's `_1`, `_2`, .. and `it`, which no node declares: listed as n1, n2, ..
+   on the block's parameters or the lambda (comp_name_locals), and bound by that list */
+static void dsend_blk_numbered(Compiler *c, NodeTable *nt, Scope *sc, int scope) {
+  int at = nt_kind(nt, scope) == NK_LambdaNode ? scope : nt_ref(nt, scope, "parameters");
+  if (at < 0 || (at != scope && nt_kind(nt, at) != NK_NumberedParametersNode)) return;
+  int max = (int)nt_int(nt, at, at == scope ? "numbered_max" : "maximum", 0);
+  for (int q = 1; q <= max && q <= 9; q++) {
+    char key[8];
+    snprintf(key, sizeof key, "n%d", q);
+    const char *was = nt_str(nt, at, key);
+    if (!was || !nt_slot_minted(nt, was)) continue;
+    const char *now = nt_slot_name(nt, nt_slot_written(nt, was), comp_node_tag(c, scope));
+    nt_node_set_str(nt, at, key, now);
+    if (sc) scope_local_intern(sc, now);
+  }
 }
 static int dsend_arm_block(Compiler *c, NodeTable *nt, int blk, Scope *sc) {
   int cp = nt_clone_subtree(nt, blk);
   if (cp < 0) return blk;
   comp_grow_node_arrays(c);
-  int from[64], to[64], np = 0;
-  dsend_blk_pairs(nt, blk, cp, from, to, &np, 64);
-  if (np >= 64) return blk;
-  for (int i = 0; i < np; i++) {
+  DsendBlkPairs p = { 0 };
+  dsend_blk_pairs(nt, blk, cp, &p);
+  for (int i = 0; i < p.n; i++) {
+    int to = p.to[i];
     /* (a declaration of its own, not a copy of the source's that shares its slots: local_names_check) */
-    if (nt_int(nt, to[i], "clone_of", -1) >= 0) nt_node_set_int(nt, to[i], "clone_of", to[i]);
+    if (nt_int(nt, to, "clone_of", -1) >= 0) nt_node_set_int(nt, to, "clone_of", to);
+    dsend_blk_numbered(c, nt, sc, to);
     int n = 0;
-    const char *const *ls = nt_scope_locals(nt, to[i], &n);
+    const char *const *ls = nt_scope_locals(nt, to, &n);
     if (n <= 0) continue;
     const char **out = sp_xmalloc((size_t)n * sizeof *out);
     for (int j = 0; j < n; j++) {
       const char *w = nt_slot_minted(nt, ls[j]) ? nt_slot_written(nt, ls[j]) : NULL;
-      out[j] = w ? nt_slot_name(nt, w, comp_node_tag(c, to[i])) : ls[j];
+      out[j] = w ? nt_slot_name(nt, w, comp_node_tag(c, to)) : ls[j];
     }
-    nt_scope_locals_set(nt, to[i], out, n);
+    nt_scope_locals_set(nt, to, out, n);
     free(out);
   }
-  dsend_blk_rekey(c, nt, sc, cp, from, to, np);
+  dsend_blk_rekey(c, nt, sc, cp, &p);
+  free(p.from); free(p.to);
   return cp;
 }
 
@@ -26363,6 +26396,11 @@ static void fwd_branch_on_callable(Compiler *c, int id, int cx) {
   if (noblk < 0) return;
   nt_node_set_ref(nt, noblk, "block", -1);
   an_blockless_arm_name(nt, noblk, id);
+  /* (the to_a put in front of an Enumerator's walk is for the block, whose values it gathers: with none the call is the
+     Enumerator's own, and answers one over it) */
+  { int hop = nt_ref(nt, noblk, "receiver");
+    if (hop >= 0 && nt_kind(nt, hop) == NK_CallNode && nt_str(nt, hop, "enum_hop"))
+      nt_node_set_ref(nt, noblk, "receiver", nt_ref(nt, hop, "receiver")); }
   /* (the blockless call's receiver is a copy of the call's: the classes it may be are that one's, which the
      missing-method split asks. With none, the copy was any class's, the split left the call whole, and a
      wrapper in a wrapper reached the builtin's count(v) where its method_missing was due) */
@@ -28699,10 +28737,7 @@ static int fwd_drop_nil_block_arg(Compiler *c, NodeTable *nt, int id, int ex) {
         (sp_streq(nt_str(nt, id, "name"), "catch") && cplan_bare_kernel(c, id))))
     return 0;
   nt_node_set_ref(nt, id, "block", -1);
-  if (nt_int(nt, id, "enum_self_result", -1) >= 0)
-    nt_node_set_int(nt, id, "enum_self_result", -1);
-  /* (nor is its answer the nil past a block, `Enumerator.product(a, &nil)`) */
-  if (nt_int(nt, id, "foreach_nil_result", 0)) nt_node_set_int(nt, id, "foreach_nil_result", 0);
+  an_blockless_answer(nt, id);
   int hop = nt_ref(nt, id, "receiver");
   if (fwd_is_enum_to_a_hop(c, nt, hop))
     nt_node_set_ref(nt, id, "receiver", nt_ref(nt, hop, "receiver"));
@@ -29012,7 +29047,7 @@ static int fwd_build_and_attach_block(Compiler *c, NodeTable *nt, int id, int n0
                                       int fill_nilable, int blk_nilable, int fill_test,
                                       const char *cmp_safe_recv, int *ahead, int nahead) {
   int rest_fwd = anon && hash_two_value_iter(name) && (ty_is_array(rt) || rt == TY_POLY) && !wrap_pair;
-  int hop_rest = !rest_fwd && !wrap_pair && !anon && arity == 1 && recv >= 0 && enum_pair_spread_iter(name) &&
+  int hop_rest = !rest_fwd && !wrap_pair && arity == 1 && recv >= 0 && enum_pair_spread_iter(name) &&
                  nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_hop") &&
                  sp_streq(nt_str(nt, recv, "name"), "to_a") && !enum_pair_source_call(nt, recv);
   if (hop_rest) rest_fwd = 1;
@@ -43966,6 +44001,12 @@ int desugar_match_block(Compiler *c) {
   free(calls);
   return changed;
 }
+/* Call id has lost its block: what it answers past one, its receiver or a nil (`Enumerator.product(a, &nil)`), is not
+   its answer now. */
+void an_blockless_answer(NodeTable *nt, int id) {
+  if (nt_int(nt, id, "enum_self_result", -1) >= 0) nt_node_set_int(nt, id, "enum_self_result", -1);
+  if (nt_int(nt, id, "foreach_nil_result", 0)) nt_node_set_int(nt, id, "foreach_nil_result", 0);
+}
 /* The blockless arm `arm` made of call id, which had a block: a name the
    block form was renamed to (find_all to select, each_entry to each) goes
    back to the one written, whose blockless Enumerator says it. */
@@ -43974,8 +44015,7 @@ void an_blockless_arm_name(NodeTable *nt, int arm, int id) {
   const EnumNameAlias *a = nt_int(nt, id, "enum_name_alias", 0) ? ena_find(w) : NULL;   /* (written as an alias's) */
   if (a) w = a->od;
   if (w && arm >= 0) nt_node_set_str(nt, arm, "name", w);
-  if (arm >= 0 && nt_int(nt, arm, "enum_self_result", -1) >= 0)
-    nt_node_set_int(nt, arm, "enum_self_result", -1);
+  if (arm >= 0) an_blockless_answer(nt, arm);
 }
 /* Is call id's block `&block`, the enclosing method's own block parameter
    (nil where the method's caller gave none)? */
@@ -46888,8 +46928,10 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     }
     int recv_read = s.recv;
     int generic = id;
-    /* A dynamic send's arms share one receiver node; clone it so mutating arms stay isolated. */
-    if (nt_int(nt, id, "dyn_arm", 0) && s.recv >= 0) {
+    /* A dynamic send's arms share one receiver node; clone it so mutating arms stay isolated. One whose evaluation acts
+       stays the send's own node, which the emitter runs once and holds for the arms (emit_dsend_hold_recv): a copy of it
+       would run again */
+    if (nt_int(nt, id, "dyn_arm", 0) && s.recv >= 0 && !subtree_has_side_effect(c, s.recv)) {
       int rbase = nt->count;
       int rc = nt_clone_subtree(nt, s.recv);
       if (rc < 0) continue;
@@ -69414,6 +69456,9 @@ int desugar_missing_method_calls(Compiler *c) {
        level, which a bare call in a blank slate's method does not reach by Object's chain, so a class below
        BasicObject took it to its method_missing) */
     if (s.r < 0 && strncmp(s.nm, "__enum_", 7) == 0) continue;
+    /* (nor is an arm's call pinned to its version: the arm runs that method, also a top-level one, which no lookup on
+       the class's chain finds, whatever the class undefines or hands to method_missing later) */
+    if (cplan_pin_scope(c, id) >= 0 && !nt_int(nt, id, "bam_cls_pins", 0)) continue;
     /* (nor a helper such a copy calls on its self, take_while's `__take_while_enum`) */
     if (strncmp(s.nm, "__", 2) == 0 && nt_int(nt, id, "enum_in_copy", -1) >= 0 && builtin_enum_name_index(s.nm) >= 0) continue;
     /* (no method_missing of the program's: only a String call that an undef

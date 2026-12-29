@@ -1067,6 +1067,9 @@ int elab_body_def(Compiler *c, int node);
    class and side it defines on in *cls and *sg; -1 where the record holds it
    as no version */
 int elab_body_call_version(Compiler *c, int call, int *cls, int *sg);
+/* Does the tree bar definer call `call` in a method body from ever being a version (lr_bform_bars)? A walk's answer is
+   the finished record's, unlike elab_body_call_version's, which holds none until the walk has recorded the call. */
+int elab_body_call_never_version(Compiler *c, int call);
 /* All target classes (in tgts[0..cap)) where method-body definer/remove/undef
    `call` holds a recorded body version; sets *sg and returns target count. */
 int elab_body_call_targets(Compiler *c, int call, int *tgts, int cap, int *sg);

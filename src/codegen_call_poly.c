@@ -1380,12 +1380,15 @@ int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
   /* Integer#gcd / #lcm on poly operands (#3184). */
   if ((sp_streq(name, "gcd") || sp_streq(name, "lcm")) && argc == 1) {
     int tv = ++g_tmp, tw = ++g_tmp;
+    int box = repr_of(c, id).kind == RK_BOXED;
+    if (box) buf_puts(b, "sp_box_int(");
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
     buf_printf(b, "; sp_RbVal _t%d = ", tw); emit_boxed(c, argv[0], b);
     buf_printf(b, "; (_t%d.tag == SP_TAG_INT && _t%d.tag == SP_TAG_INT)"
                   " ? sp_%s(_t%d.v.i, _t%d.v.i)"
                   " : (sp_int)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })",
                tv, tw, name, tv, tw, name, tv);
+    if (box) buf_puts(b, ")");
     return 1;
   }
   return 0;
@@ -3821,6 +3824,8 @@ const char *pd_helper(Compiler *c, const char *key, void (*make)(Compiler *c, vo
 /* (the generic entry's arms only: an emitter's local list there moves with
    the arm, which is the whole function) */
 static int pd_allow_alocal;
+/* (pd_emit_shared's statements: names of their emitter's own, declared there or passed with the receiver) */
+static int pd_allow_own;
 int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char **tdecl_out, int *nt_out) {
   int cap = 64, nt = 0;
   int *tnum = sp_xmalloc(sizeof(int) * (size_t)cap);
@@ -3884,7 +3889,7 @@ int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char 
           al = found;
         }
       }
-      if (!fzl && !spn && !al) { ok = 0; break; }
+      if (!fzl && !spn && !al && !pd_allow_own) { ok = 0; break; }
       continue;
     }
     int num = atoi(w + 2);
@@ -3927,6 +3932,95 @@ int pd_region_temps(const char *r, size_t rn, int line_ok, int **tnum_out, char 
   free(hix);
   *tnum_out = tnum; *tdecl_out = tdecl; *nt_out = nt;
   return ok;
+}
+
+/* The region r with every name `_<letters><number>` numbered from 0, tv first and the others as they appear, so that two
+   sites' regions read alike */
+static void pd_renumber(const Buf *r, int tv, Buf *out) {
+  int cap = 64, n = 1, *num = sp_xmalloc(sizeof(int) * (size_t)cap);
+  num[0] = tv;
+  for (size_t i = 0; i < r->len; ) {
+    size_t st = i;
+    char ch = r->p[i];
+    if (ch == '"' || ch == '\'') {
+      for (i++; i < r->len && r->p[i] != ch; i++) if (r->p[i] == '\\') i++;
+      i++;
+    }
+    else if (pd_idch(ch)) {
+      while (i < r->len && pd_idch(r->p[i])) i++;
+      size_t d = st + 1;
+      while (d < i && r->p[d] >= 'a' && r->p[d] <= 'z') d++;
+      size_t e = d;
+      while (e < i && r->p[e] >= '0' && r->p[e] <= '9') e++;
+      if (ch == '_' && d > st + 1 && e > d && e == i && !(st >= 1 && (r->p[st - 1] == '.' || r->p[st - 1] == '>'))) {
+        /* (tv, or one of the last class's: from the end, so the names of many classes are not walked for each) */
+        int v = atoi(r->p + d), k = v == tv ? 0 : n - 1;
+        while (k > 0 && num[k] != v) k--;
+        if (!k && v != tv) {
+          if (n == cap) num = sp_xrealloc(num, sizeof(int) * (size_t)(cap *= 2));
+          num[k = n++] = v;
+        }
+        buf_putn(out, r->p + st, d - st);
+        buf_printf(out, "%d", k);
+        continue;
+      }
+    }
+    else i++;
+    buf_putn(out, r->p + st, i - st);
+  }
+  free(num);
+}
+/* The least length of a region pd_emit_shared moves out: a shorter one is a switch over a few classes, and a program
+   that has one site of it would pay the function's own lines for nothing */
+enum { PD_SHARED_MIN = 8192 };
+/* See codegen_internal.h. */
+void pd_emit_shared(Compiler *c, const char *name, const char *ret, const char *res, const char *init, const PdParam *ps, int np,
+                    int tv, const Buf *r, Buf *b) {
+  int nt = 0, *tnum = NULL, out = r->len >= PD_SHARED_MIN && !pd_disabled();
+  const char *sp = ret && ret[strlen(ret) - 1] == '*' ? "" : " ";
+  char *tdecl = NULL;
+  /* (it names no local, self or label of the function the site is in, and no temp but the receiver and its own) */
+  if (out) {
+    pd_allow_own = 1;
+    out = pd_region_temps(r->p, r->len, 0, &tnum, &tdecl, &nt);
+    pd_allow_own = 0;
+    for (int k = 0; k < nt && out; k++) out = tdecl[k] || tnum[k] == tv;
+    free(tnum); free(tdecl);
+  }
+  if (!out) {
+    if (ret) buf_printf(b, "%s%s%s%d = %s; ", ret, sp, res, tv, init);
+    buf_puts(b, r->p ? r->p : "");
+    return;
+  }
+  Buf sig = {0}, body = {0}, key = {0}, nmk = {0};
+  buf_printf(&sig, "%s%ssp_pd_%%s(", ret ? ret : "void", sp);
+  for (int a = 0; a < np; a++) buf_printf(&sig, "%s%s %s0", a ? ", " : "", ps[a].ctype, ps[a].stem);
+  buf_puts(&sig, ")");
+  pd_renumber(r, tv, &body);
+  buf_printf(&key, "%s|%s|%s{%s", name, res ? res : "", sig.p, body.p);
+  buf_printf(&nmk, "%s|%s", name, sig.p);
+  int is_new = 0, fn = pd_lookup_or_add(key.p, nmk.p, &is_new);
+  if (is_new) {
+    pd_ensure_def_cap(fn);
+    Buf pb = {0}, db = {0};
+    buf_puts(&pb, "static SP_UNUSED SP_NOINLINE ");
+    buf_printf(&pb, sig.p, pd_fn_name(fn));
+    buf_puts(&pb, ";\n");
+    buf_printf(&db, "/* %s, by class */\nstatic ", name);
+    buf_printf(&db, sig.p, pd_fn_name(fn));
+    buf_puts(&db, " {\n  ");
+    if (strstr(body.p, "SP_GC_ROOT")) buf_puts(&db, "SP_GC_SAVE(); ");
+    if (ret) buf_printf(&db, "%s%s%s0 = %s;\n  ", ret, sp, res, init);
+    buf_puts(&db, body.p);
+    if (ret) buf_printf(&db, "\n  return %s0;", res);
+    buf_puts(&db, "\n}\n");
+    pd_proto[fn] = pb.p; pd_def[fn] = db.p;
+  }
+  if (ret) buf_printf(b, "%s%s%s%d = ", ret, sp, res, tv);
+  buf_printf(b, "sp_pd_%s(", pd_fn_name(fn));
+  for (int a = 0; a < np; a++) buf_printf(b, "%s%s%d", a ? ", " : "", ps[a].stem, tv);
+  buf_puts(b, "); ");
+  free(sig.p); free(body.p); free(key.p); free(nmk.p);
 }
 
 /* the hoisted function's result type when the dispatch's slot is an sp_oint /
@@ -5683,8 +5777,8 @@ static void emit_poly_eval_kw_args(Compiler *c, int id, const NodeTable *nt, con
       }
     }
     /* Hold the keyword hash as atmp[pos_argc] for builtin arms that read it as
-       the last positional argument (fetch default, index/delete/dig/values_at). */
-    if ((sp_streq(name, "fetch") && argc == 2) || ps->arr_index ||
+       the last positional argument (cplan_poly_kwh_operand, index/delete/dig/values_at). */
+    if (cplan_poly_kwh_operand(name, argc) || ps->arr_index ||
         ps->pdelete || ps->pdig || ps->pvalues_at) {
       D->atmp[pos_argc] = ++g_tmp;
       D->atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
@@ -5763,7 +5857,7 @@ static int emit_poly_hoist_n(Compiler *c, int id, const char *name, int argc,
   int n = 0;
   pid[n] = D->tv; pty[n++] = TY_POLY;
   for (int a = 0; a < ps->pos_argc; a++) { pid[n] = D->atmp[a]; pty_h[n] = D->atmp_h[a]; pty[n++] = D->atmp_ty[a]; }
-  if (ps->kwh >= 0 && (ps->kw_ds || (sp_streq(name, "fetch") && argc == 2))) {
+  if (ps->kwh >= 0 && (ps->kw_ds || cplan_poly_kwh_operand(name, argc))) {
     pid[n] = D->atmp[ps->pos_argc]; pty[n++] = D->atmp_ty[ps->pos_argc];
   }
   for (int e = 0; e < D->kw.kwn; e++) { pid[n] = D->kw.kwtmp[e]; pty[n++] = D->kw.kwty[e]; }

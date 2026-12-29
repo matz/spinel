@@ -1531,15 +1531,17 @@ static int emit_call_non_proc_block(Compiler *c, int id, Buf *b) {
     view_unbind(sv_argov);
     return 1;
   }
-  buf_puts(b, "((void)");
-  emit_block_arg_check(c, fe, cn, b);
-  buf_puts(b, ", ");
   int sv = np_block_node;
+  Buf call = {0};
   np_block_node = id;
-  buf_puts(b, "(");
-  emit_call(c, id, b);
-  buf_puts(b, "))");
+  emit_call(c, id, &call);
   np_block_node = sv;
+  /* (a call that only raises stays one that text_diverges sees, for the slot or the arm it stands in) */
+  int raises = text_diverges(call.p ? call.p : "");
+  buf_puts(b, raises ? "({ (void)" : "((void)");
+  emit_block_arg_check(c, fe, cn, b);
+  buf_printf(b, raises ? "; %s; })" : ", (%s))", call.p ? call.p : "");
+  free(call.p);
   return 1;
 }
 /* A mutator written as a statement (emit_array_mutate_stmt) emits no
@@ -5915,9 +5917,9 @@ static void emit_dynamic_send_arity_cases(Compiler *c, int id, const CplanSendAr
     buf_puts(b, "{ ");
     buf_drain_to(&pre, b);
     int tk = ++g_tmp;
-    buf_printf(b, "sp_RbVal _t%d = %s; int _ck0 = _t%d.tag == SP_TAG_OBJ ? (int)_t%d.cls_id : -1, "
-                  "_ck1 = _t%d.tag == SP_TAG_CLASS ? (int)_t%d.cls_id : -1; (void)_ck0; (void)_ck1; ",
-               tk, rb.p ? rb.p : "sp_box_nil()", tk, tk, tk, tk);
+    buf_printf(b, "sp_RbVal _t%d = %s; int _ck0 = ", tk, rb.p ? rb.p : "sp_box_nil()");
+    emit_obj_switch_key(c, tk, b);
+    buf_printf(b, ", _ck1 = _t%d.tag == SP_TAG_CLASS ? (int)_t%d.cls_id : -1; (void)_ck0; (void)_ck1; ", tk, tk);
     /* Evaluate the supplied arguments once, only on the selected
        rejection. A miss below evaluates its own operands. */
     const char *fn = pd_helper(c, tests.p, dsend_arity_make, tests.p);
@@ -6476,7 +6478,7 @@ static void emit_dsend_mm_fallback(Compiler *c, int id, int recv, int argc, cons
 static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_send_arms", &narm);
-  if (narm <= 0 && !(nt_int(nt, id, "dtb_inner", 0) && nt_int(nt, id, "dyn_send_complete", 0) > 0)) return 0;
+  if (narm <= 0 && !cplan_send_only_raises(nt, id)) return 0;
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || !argv) return 0;
   if (sn_guard_pending(c, id)) return 0;
@@ -12860,6 +12862,18 @@ void emit_presence_arms(Compiler *c, const CplanPresList *l, const char *key, Bu
     buf_puts(b, " : ");
   }
 }
+/* The class id of the object `_p<t>`, not NULL, one of the n classes ks. An instance of a class over Array, Hash,
+   String and the like is the builtin's own value, whose first word is no class id: the class is read off its scan,
+   which every such class has of its own (sp_bsub_cls_of), -1 for none of them. */
+static void emit_obj_cls_read(Compiler *c, const int *ks, int n, int t, Buf *b) {
+  int embeds = 0;
+  for (int i = 0; i < n; i++) embeds |= ks[i] >= 0 && c->classes[ks[i]].ary_root > 0;
+  if (!embeds) { buf_printf(b, "sp_obj_cls_id_of(_p%d)", t); return; }
+  buf_printf(b, "({ void (*_s%d)(void *) = ((sp_gc_hdr *)((char *)_p%d - sizeof(sp_gc_hdr)))->scan; ", t, t);
+  for (int i = 0; i < n; i++)
+    if (ks[i] >= 0 && c->classes[ks[i]].ary_root > 0) buf_printf(b, "_s%d == sp_%s__gc_scan ? %d : ", t, c->classes[ks[i]].c_name, ks[i]);
+  buf_puts(b, "-1; })");
+}
 /* See codegen_call_arms.h. */
 void emit_presence_object(Compiler *c, const CplanPresList *l, int recv, Buf *b) {
   /* (main's one arm: no class to test) */
@@ -12875,7 +12889,12 @@ void emit_presence_object(Compiler *c, const CplanPresList *l, int recv, Buf *b)
   buf_printf(b, "({ void *_p%d = (void *)(", t);
   if (recv >= 0) emit_expr(c, recv, b);
   else buf_puts(b, g_cg.self.self);
-  buf_printf(b, "); sp_int _k%d = _p%d ? sp_obj_cls_id_of(_p%d) : -1; ", t, t, t);
+  buf_printf(b, "); sp_int _k%d = _p%d ? ", t, t);
+  int *ks = sp_xmalloc(sizeof(int) * (size_t)(l->n + 1));
+  for (int i = 0; i < l->n; i++) ks[i] = l->arm[i].cls;
+  emit_obj_cls_read(c, ks, l->n, t, b);
+  free(ks);
+  buf_puts(b, " : -1; ");
   if (l->nil >= 0) buf_printf(b, "_p%d == NULL ? %d : ", t, l->nil);
   emit_presence_arms(c, l, key, b);
   buf_puts(b, "0; })");
@@ -19556,7 +19575,7 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   if (recv < 0 && emit_bare_reader_arity(c, id, name, argc, argv, b)) return 1;
-  if (!g_gate_raise || nt_vcall(nt, id)) return 0;
+  if (hash_self || !g_gate_raise || nt_vcall(nt, id)) return 0;
   /* Name-based reachability can pull in a dead method whose call
      has an answer only on an unrelated class (#4340). */
   int other = call_misses_self_method(c, id);
@@ -23889,6 +23908,28 @@ static int emit_regexp_mixin_raise(Compiler *c, int id, Buf *b) {
   free(rb.p);
   return 1;
 }
+/* `x.is_a?(Ch)`, kind_of? or instance_of? with Ch a constant that may be unset (`Ch = String if cond`): the test names
+   the class Ch would hold and reads no constant, so the read's NameError is raised here, after x ran. */
+static int emit_kind_query_const_read(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int argc;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (!nm || argc != 1 || !is_kind_query(nm) || nt_ref(nt, id, "receiver") < 0 || an_user_defines_method(c, nm)) return 0;
+  /* (`x&.is_a?(Ch)` reads no constant where x is nil, and only then answers nil) */
+  int recv = nt_ref(nt, id, "receiver"), nav = nt_safe_nav(nt, id), skips = nav && !recv_never_nil(c, recv);
+  if ((nav && repr_as_ty(c, recv) == TY_NIL) || (skips && repr_of(c, id).kind != RK_BOXED)) return 0;
+  Buf pre = {0};
+  if (!emit_const_read_prefix(c, argv[0], &pre)) { free(pre.p); return 0; }
+  int view = view_push_const_read(c, argv[0]), t = ++g_tmp;
+  buf_printf(b, "({ __auto_type _t%d = ", t);
+  emit_call(c, id, b);
+  if (skips) buf_printf(b, "; if (_t%d.tag != SP_TAG_NIL) (void)%s0); _t%d; })", t, pre.p, t);
+  else buf_printf(b, "; (void)%s0); _t%d; })", pre.p, t);
+  view_pop(c, view);
+  free(pre.p);
+  return 1;
+}
 
 void emit_call(Compiler *c, int id, Buf *b) {
   if (emit_regexp_mixin_raise(c, id, b)) return;
@@ -24274,6 +24315,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_env_box_read(c, id, b)) return;
   if (nt_name_is(c->nt, id, SYM_CASE_EQ) &&
       emit_undefined_const_test(c, nt_ref(c->nt, id, "receiver"), repr_as_ty(c, id), b)) return;
+  if (emit_kind_query_const_read(c, id, b)) return;
   /* a String, Integer or Float that may be nil, for a name the program's
      NilClass has (cplan_nil_scalar_reach): boxed, the poly dispatch runs
      NilClass's method for nil, and for the rest Object's public method of
@@ -27436,6 +27478,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
   if (cplan_sg_accessor(c, id, ci, name, &base) != CP_SG_SLOT) return 0;
   if (name_is_plain_setter(name)) {
     /* setter */
+    if (emit_attr_count_refusal(c, id, -1, argc, argv, 1, b)) return 1;
     const char *fk = comp_class_is_module(c, cls) ? "Module" : "Class";
     const char *fn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : cls->name;
     /* a splat for the value (`K.public_send(:x=, *args)`): its one element,
@@ -28856,7 +28899,14 @@ int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, 
   int t = ++g_tmp;
   buf_printf(b, "({ void *_p%d = (void *)(", t);
   if (recv >= 0) emit_expr(c, recv, b); else buf_puts(b, g_cg.self.self);
-  buf_printf(b, "); sp_int _t%d = sp_obj_cls_id_of(_p%d); ", t, t);
+  buf_printf(b, "); sp_int _t%d = ", t);
+  int n = 0, *ks = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  for (int k = 0; k < c->nclasses; k++)
+    if (cplan_slot_may_hold(c, k, cid)) ks[n++] = k;
+  if (c->classes[cid].ary_root > 0) buf_printf(b, "!_p%d ? -1 : ", t);
+  emit_obj_cls_read(c, ks, n, t, b);
+  free(ks);
+  buf_puts(b, "; ");
   if (nil_slot) buf_printf(b, "_p%d ? ", t);
   buf_puts(b, "(");
   int any = 0;
@@ -29912,8 +29962,9 @@ static int emit_call_unknown_const_kind_query(Compiler *c, const char *name, int
   for (int ki = 0; CRUBY_KNOWN[ki]; ki++)
     if (sp_streq(tcn, CRUBY_KNOWN[ki])) return 0;
   if (sp_streq(tcn, "Addrinfo") && sp_feature_required("socket")) return 0;
+  /* (one of two constants of the name, each in a body of its own, has a key of its own) */
   if (const_node_class_index(c, argv[0]) >= 0 || is_builtin_class_name(tcn) ||
-      is_builtin_exception_name(tcn) || holder_const(c, -1, tcn, NULL))
+      is_builtin_exception_name(tcn) || holder_const(c, -1, tcn, NULL) || elab_const_node_key(c, argv[0]))
     return 0;
   buf_puts(b, "((void)(");
   emit_expr_for_effect(c, recv, b);

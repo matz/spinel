@@ -6135,7 +6135,12 @@ int call_node_names(Compiler *c, int id, const char *out[CALL_NAMES_MAX]) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   int n = 0;
-  if (k == NK_CallNode || k == NK_CallTargetNode) out[n++] = call_node_own_name(nt, id);
+  if (k == NK_CallNode || k == NK_CallTargetNode) {
+    out[n++] = call_node_own_name(nt, id);
+    /* (a call written under a builtin's alias, detect, that the desugar renamed to find: a class's own detect answers it) */
+    const char *written = k == NK_CallNode ? nt_str(nt, id, "orig_name") : NULL;
+    if (written && out[0] && !sp_streq(written, out[0])) out[n++] = written;
+  }
   else if (k == NK_CallOperatorWriteNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode) {
     /* (the node table keeps Prism's `read_name` as `name`) */
     out[n++] = nt_str(nt, id, "name");
@@ -18702,6 +18707,15 @@ static const char *cu_class_root(Compiler *c, int ci) {
   while ((r = builtin_class_at(i++)) && r->id != bid) {}
   return r ? r->name : NULL;
 }
+/* The builtin an instance of ci is under for a version entry's else arm: the nearest one the program reopens, the class
+   itself or one above it, which class_builtin_parent, asked of the reopening, reads as Object; else cu_class_root's. */
+static const char *cu_instance_root(Compiler *c, int ci) {
+  const char *root = cu_class_root(c, ci);
+  if (!root) return NULL;
+  for (int k = ci, depth = 0; k >= 0 && depth++ <= c->nclasses; k = c->classes[k].parent)
+    if (c->classes[k].is_builtin_const && c->classes[k].enclosing_class < 0) return c->classes[k].name;
+  return root;
+}
 /* Does CRuby's arity table hold a row for `name` of the class that owns it
    (Kernel's and BasicObject's public methods are Object's rows; Kernel's
    module functions have their own, builtin_kernel_fn_span), and admit argc
@@ -26484,6 +26498,11 @@ static int cplan_reachable_or_proc_form(Compiler *c, int id) {
 }
 
 int g_dedit_send_refusal = -1;
+/* See call_plan.h. */
+int cplan_send_only_raises(const NodeTable *nt, int id) {
+  const char *miss = nt_str(nt, id, "dyn_arity_miss");
+  return nt_int(nt, id, "dyn_send_complete", 0) > 0 && (nt_int(nt, id, "dtb_inner", 0) || (miss && *miss));
+}
 static const char *cplan_runtime_send_what(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -26513,8 +26532,7 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
      computed name on a receiver of no known class is the one shape it
      does not cover. */
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn);
-    /* (the shared top-level defs may all refuse the arguments: the function then only raises) */
-    if (dn == 0 && nt_int(nt, id, "dtb_inner", 0) && nt_int(nt, id, "dyn_send_complete", 0) > 0) return NULL;
+    if (dn == 0 && cplan_send_only_raises(nt, id)) return NULL;
     if (dn > 0 && (!an_send_computes_name(c, id, av[0]) || nt_int(nt, id, "dyn_send_complete", 0) > 0)) return NULL; }
   if (!cplan_written_out(c, id)) return NULL;
   /* user-defined: leave to normal dispatch */
@@ -28238,7 +28256,7 @@ static int cplan_mm_unread(Compiler *c, int id, int cls, int sg, const char *nm)
   return 0;
 }
 static int ver_object_builtin_name_ok(Compiler *c, int cls, const char *name) {
-  const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
+  const char *root = cls >= 0 ? cu_instance_root(c, cls) : NULL, *le, *he;
   int lo, hi;
   if (!name || !root || !is_object_base_name(root) || class_is_blank_slate(c, cls)) return 0;
   if (method_name_implicitly_invoked(name) || !builtin_object_method_known(name) ||
@@ -28914,7 +28932,7 @@ static const char *cplan_body_definer_gap(Compiler *c, int id, char *buf, size_t
   if (!lit && run && !define_method_param_body_refusal(c, id))
     snprintf(buf, cap, "Module#define_method in a method body with a Proc or a Method for its body is not supported (see "
              "docs/limitations.md)");
-  else if (lit && cplan_define_method_early(c, (int)(hs - c->scopes), elab_def_scope_of(c, id), av[0]))
+  else if (lit && ((run && nt_int(nt, id, "dm_left", 0)) || cplan_define_method_early(c, (int)(hs - c->scopes), elab_def_scope_of(c, id), av[0])))
     snprintf(buf, cap, "Module#define_method in a method body is supported only for a method the class does not answer "
              "yet, where the load record does not order it against the calls: it is defined from the start, not when "
              "that method runs (see docs/limitations.md)");
@@ -29798,6 +29816,13 @@ int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int k) {
   return writes;
 }
 
+static int cpoly_name_in(const char *name, const char *const *list);
+/* See call_plan.h. */
+int cplan_poly_kwh_operand(const char *name, int argc) {
+  static const char *const one[] = { "fetch", "include?", "member?", "key?", "has_key?", "cover?", "intersect?", "gcd", "lcm", NULL };
+  return (argc == 1 && cpoly_name_in(name, one)) || (argc == 2 && sp_streq(name, "fetch"));
+}
+
 /* The arms the user-class loop of a poly dispatch with arguments writes. */
 static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, const int *argv,
                               TyKind ret, PolyPlan *p, int full) {
@@ -29838,7 +29863,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
   }
   int kwall_any = kw_ds && (kw_strkey || poly_kw_any_key(c, kwh));
   if (kw_ds) atmp_ty[pos_argc] = kwall_any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH;
-  else if (kwh >= 0 && sp_streq(name, "fetch") && argc == 2) atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
+  else if (kwh >= 0 && cplan_poly_kwh_operand(name, argc)) atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
   p->flags = PPF_ROOT | (poly_key_cls0(c, id, name, argc, kwh, pos_argc, splat_a) ? PPF_KEY_CLS0 : 0) |
              (poly_key_prim(c, id, name, argc, kwh, pos_argc, splat_a) ? PPF_KEY_PRIM : 0) |
              (cpoly_key_clsv(c, id, name) ? PPF_KEY_CLSV : 0) |
@@ -33221,18 +33246,27 @@ static int ver_range_each(Compiler *c, int cls, int sg, const char *name) {
    or to_s. Nor the class side of a class a record builder made, or of one
    inheriting from it (elab_record_class_of): its builtin's class methods
    are the ones elab_record_cmethod names, and Class's. */
+/* Does the builtin's method `name` that an instance of cls (a class under a builtin the program reopens) falls to walk
+   the #each the program gives that builtin: Enumerable's, and Range#to_a. The builtin's own form, which an else arm
+   calls, reads the value itself. */
+static int ver_builtin_walks_own_each(Compiler *c, int cls, const char *name) {
+  if (c->classes[cls].is_builtin_const) return 0;
+  const char *owner = comp_builtin_owner(c, cls, name);
+  if (!owner || !(sp_streq(owner, "Enumerable") || (sp_streq(owner, "Range") && (sp_streq(name, "to_a") || sp_streq(name, "entries"))))) return 0;
+  return call_target(c, -1, cls, "each", CT_METHODS | CT_SHARED, NULL) >= 0;
+}
 /* Does the builtin class a reopened class stands for (its chain's builtin
-   root, cu_class_root) have an instance method `name` taking ar
+   root, cu_instance_root) have an instance method `name` taking ar
    arguments, by CRuby's arity table? */
 static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, int ar) {
   /* (a program's exception class: Exception's own, which a call on self answers) */
   if (cls >= 0 && ar >= 0 && class_is_exc_subclass(c, cls) && exc_own_method_name(name, ar)) return 1;
-  const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL;
+  const char *root = cls >= 0 ? cu_instance_root(c, cls) : NULL;
   int a = 0;
-  if (!root || is_object_base_name(root)) return 0;
+  if (!root || is_object_base_name(root) || ver_builtin_walks_own_each(c, cls, name)) return 0;
   /* (...or Enumerable's, for a class over Array or Hash) */
   int en = !c->classes[cls].is_builtin_const && (sp_streq(root, "Array") || sp_streq(root, "Hash"));
-  if (!builtin_method_arity(root, name, &a) && !(en && builtin_enumerable_arity(name, &a))) return 0;
+  if (!builtin_method_arity(root, name, &a) && !(en && builtin_enumerable_call_arity(name, &a))) return 0;
   return a == ar || (a < 0 && ar >= -a - 1);
 }
 /* ...or, for a class whose chain's builtin root is Object (no builtin class of its own above it) and has Kernel,
@@ -33243,7 +33277,7 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
    entry takes none (blk 0: tap, whose block the call would not hand on), but then, whose call without one answers
    an Enumerator, the builtin's own form. (A Kernel row's name, private, is the row's: ver_kernel_row_behind) */
 static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar, int blk) {
-  const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
+  const char *root = cls >= 0 ? cu_instance_root(c, cls) : NULL, *le, *he;
   int lo, hi;
   /* (...or the reopened core class itself, String's tap where String has no method of its own: Object's on self, as
      the value the reopening's self is answers it) */

@@ -460,7 +460,10 @@ int an_adjacent_predicate_mode(Compiler *c, int id) {
       nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockNode) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || an_chunk_family_to_a(c, id) || an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
-  switch (infer_type(c, recv)) {
+  TyKind rt = infer_type(c, recv), kind;
+  /* (an Array subclass instance is walked as the Array it embeds, emit_arysub_call's view) */
+  if (ty_is_object(rt) && comp_arysub_call(c, id, rt, &kind)) rt = kind;
+  switch (rt) {
     case TY_INT_ARRAY: case TY_FLOAT_ARRAY: case TY_POLY_ARRAY: case TY_STR_ARRAY: return 1;
     case TY_RANGE: return range_enum_redispatch(c, id);
     case TY_ENUMERATOR: case TY_POLY: return 1;

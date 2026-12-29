@@ -955,6 +955,7 @@ sp_Class sp_poly_builtin_class(sp_RbVal v) {
      stays an Object, as before. */
   switch (v.cls_id) {
   case SP_BUILTIN_DIR: return ((sp_Class){-165});
+  case SP_BUILTIN_TMS: return ((sp_Class){-164});
   case SP_BUILTIN_PROCESS_STATUS: return ((sp_Class){-163});
   case SP_BUILTIN_THREAD: return ((sp_Class){-174});
   case SP_BUILTIN_CONDVAR: return ((sp_Class){-178});
@@ -1357,6 +1358,8 @@ sp_Class sp_builtin_superclass(sp_Class c) {
   case -121: return ((sp_Class){-120});
   /* Dir -> Object */
   case -165: return ((sp_Class){-116});
+  /* Process::Tms -> Struct */
+  case -164: return ((sp_Class){-145});
   /* the socket chain, as CRuby's:
      TCPServer -> TCPSocket -> IPSocket -> BasicSocket -> IO,
      UDPSocket -> IPSocket, UNIXServer -> UNIXSocket -> BasicSocket,
@@ -1443,6 +1446,10 @@ void sp_poly_puts(sp_RbVal v)
     SP_GC_ROOT_RBVAL(v);
     const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 0, &found));
     if (found && us) { sp_puts_str_line(us); return; }
+    /* (a bare Object's #to_s of the program's that gave no String has run once: Object's text, as
+       CRuby's rb_obj_as_string writes it, without a second call through sp_poly_to_s; other boxed
+       builtins go on below, where a subclass's own #to_s is found) */
+    if (found && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJECT) { sp_puts_str_line(sp_obj_to_s_fallback(v)); return; }
   }
   switch (v.tag) {
     case SP_TAG_INT: printf("%lld\n", (long long)v.v.i); break;
@@ -6082,6 +6089,15 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
         sp_fd_append_len(s, us, (int64_t)ul);
         continue;
       }
+      /* (a bare Object's #to_s of the program's that gave no String has run once: Object's text,
+         as the puts path writes it, without a second call through sp_poly_to_s) */
+      if (found && e.tag == SP_TAG_OBJ && e.cls_id == SP_BUILTIN_OBJECT) {
+        const char *fs = sp_obj_to_s_fallback(e);
+        size_t fl = sp_str_byte_len(fs);
+        sp_join_enc_step(&st, &acc_non_ascii, fs, fl, sp_str_is_binary(fs), sp_str_is_ascii7(fs));
+        sp_fd_append_len(s, fs, (int64_t)fl);
+        continue;
+      }
     }
     if (e.tag == SP_TAG_NIL) continue;
     if (e.tag == SP_TAG_INT) {
@@ -8056,8 +8072,21 @@ sp_PolyArray *sp_enum_items_from(sp_RbVal v) { v = sp_arr_res(v);
        sp_poly_to_a_arr does; it fell to the empty array below, so a blockless
        each or reverse_each over one yielded nothing. */
     if (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_to_a_boxed(v);
+    /* (a Process::Tms, a Struct, walks its four times) */
+    if (v.cls_id == SP_BUILTIN_TMS && p) {
+      const sp_Tms *t = (const sp_Tms *)p;
+      const sp_float f[] = { t->utime, t->stime, t->cutime, t->cstime };
+      sp_PolyArray *r = sp_PolyArray_new_cap(4);
+      for (int i = 0; i < 4; i++) sp_PolyArray_push(r, sp_box_float(f[i]));
+      return r;
+    }
     /* and a boxed IO to its remaining lines, as its each_line walks them */
     if (sp_poly_io_lines_p(v)) return sp_enum_to_a_boxed(sp_poly_io_as_lines(v));
+    /* and ARGF to the lines left in its files */
+    if (v.cls_id == SP_BUILTIN_ARGF && p) {
+      sp_StrArray *l = sp_argf_readlines(); SP_GC_ROOT(l);
+      return sp_PolyArray_from_str_array(l);
+    }
     /* A user object materializes through its own #to_a (or the __enum_to_a
        synthesized for an Enumerable that defines #each), the way sp_poly_arr_recv
        already does. Without the arm every such object fell to the empty array
@@ -10441,10 +10470,13 @@ sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) { v = sp_arr_res(v);
   if (strcmp(cn, "Comparable") == 0) return is_int || is_flt || is_rat ||
                                              sp_rbval_is_string(v) || v.tag == SP_TAG_SYM ||
                                              (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p);
-  /* an Enumerator (lazy ones too) and a Dir handle include Enumerable */
+  /* an Enumerator (lazy ones too), a Dir handle, a Process::Tms (a Struct)
+     and ARGF include Enumerable */
   if (strcmp(cn, "Enumerable") == 0)
     return is_arr || is_range || is_hash ||
-           (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_ENUMERATOR || v.cls_id == SP_BUILTIN_DIR) && v.v.p);
+           (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_ENUMERATOR || v.cls_id == SP_BUILTIN_DIR ||
+                                    v.cls_id == SP_BUILTIN_TMS || v.cls_id == SP_BUILTIN_ARGF) && v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TMS && strcmp(cn, "Struct") == 0) return v.v.p != NULL;
   /* a boxed exception (e.g. rescued into a poly-union local) walks the
      exception hierarchy: StopIteration is_a? StandardError etc. (#3096) */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION && v.v.p)
@@ -14557,6 +14589,11 @@ static void sp_chain_gen(sp_Fiber *f) {
       fib = NULL; feed = sp_box_nil();
       sp_int cursor = 0;
       while (sp_enum_run_pull(run, &fib, &cursor, feed, &out) == SP_ENUM_RUN_YIELD) feed = sp_Fiber_yield(out);
+      continue;
+    }
+    /* ARGF's lines are read one by one, each as the chain calls for it */
+    if (src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_ARGF) {
+      for (const char *l; (l = sp_argf_gets()); ) sp_Fiber_yield(sp_box_str_new(l));
       continue;
     }
     part = sp_enum_items_from(src);

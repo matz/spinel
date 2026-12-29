@@ -14,8 +14,9 @@
 # spinel compiles such a place to a raise of NotImplementedError and makes
 # its output. For the names of RAISED (the evals of a String of the run
 # time, and `binding` as an object), the place counts as one that spinel
-# refuses: ok? is false, and raised? is true. The choice of --select does
-# not start for such a program (compile.rb). The same warning with another
+# refuses: ok? is false, and raised? is true. The choice of --select gets
+# the place as a refusal with no node (rules/erb_binding.rb has the rule
+# of one such place). The same warning with another
 # name stays a warning: spinel tells it for a place that the program can
 # pass by, and the binary of spinel alone is often right.
 #

@@ -726,6 +726,7 @@ static inline int builtin_comparable_arity(const char *m) { return sp_streq(m, "
 int kernel_fn_takes_block(const char *name); /* a function of Kernel's that calls the block it is given */
 int builtin_enumerable_owns(const char *cls, const char *name); /* Enumerable's, on Array or Hash, not the class's own */
 int builtin_enumerable_arity(const char *name, int *out);
+int builtin_enumerable_call_arity(const char *name, int *out); /* ...with the names a Method's wrapper does not serve */
 const char *builtin_enumerable_arity_name(int i);
 int builtin_numeric_owns(const char *cls, const char *name); /* Numeric's, on Integer or Float */
 int builtin_numeric_arity(const char *name, int *out);

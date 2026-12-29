@@ -19773,6 +19773,10 @@ static int demr_rewrite_enum_ctor(Compiler *c, NodeTable *nt, int id, const char
         c->nscope[nargs] = c->nscope[id];
         nt_node_set_ref(nt, id, "receiver", -1);
         nt_node_set_str(nt, id, "name", "__enum_chain_of");
+        int lazy = 0;   /* (a lazy source is run where it is written, as desugar_enumerable_chain has it) */
+        for (int k = 0; k < cn; k++) lazy |= chain_is_lazy_valued(c, els[k]);
+        if (!lazy) nt_node_set_int(nt, id, "chain_live", 1);
+        c->has_chain = 1;
         nt_node_set_ref(nt, id, "arguments", nargs);
         free(els);
         *changed = 1;

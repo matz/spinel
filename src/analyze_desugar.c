@@ -13004,10 +13004,11 @@ int desugar_enumerable_chain(Compiler *c) {
       if (is_chain && !chain_operand_ok(c, id, argv[k]) && !(recv_boxed && infer_type(c, argv[k]) == TY_POLY)) ok = 0;
     }
     if (!ok) continue;
-    /* a splat among the operands: the sources are known at run time, so the chain is Enumerator::Chain.new's
-       (`__enum_chain_of([recv, *ops])`), which spreads a splat's elements as sources. An Enumerator's `+` is that
-       chain too: it reads its sources when it is walked, not when it is made */
-    if (has_splat || is_plus) {
+    /* Enumerator::Chain.new's chain (`__enum_chain_of([recv, *ops])`): it holds its sources, which its inspect
+       shows, reads them when it is walked, not when it is made, and spreads a splat's elements as sources */
+    int lazy = 0;   /* (a lazy operand is run where it is written: held among the sources it would be a value) */
+    for (int k = -1; k < argc && is_chain; k++) lazy |= chain_is_lazy_valued(c, k < 0 ? recv : argv[k]);
+    if (has_splat || is_plus || !lazy) {
       /* (splats of Array literals alone are spread into the arguments later, a lazy element included, which
          cannot be held among the operands here) */
       int spread = 1;
@@ -13017,7 +13018,7 @@ int desugar_enumerable_chain(Compiler *c) {
         spread = x >= 0 && nt_kind(nt, x) == NK_ArrayNode;
       }
       if (spread && has_splat) continue;
-      c->chain_own_size = an_user_defines_method(c, "size");
+      c->has_chain = 1;
       int *els = sp_xmalloc(sizeof(int) * (size_t)(argc + 1));
       els[0] = recv;
       for (int k = 0; k < argc; k++) els[k + 1] = argv[k];
@@ -13032,7 +13033,7 @@ int desugar_enumerable_chain(Compiler *c) {
       c->nscope[nargs] = c->nscope[id];
       nt_node_set_ref(nt, id, "receiver", -1);
       nt_node_set_str(nt, id, "name", "__enum_chain_of");
-      nt_node_set_int(nt, id, "chain_live", 1);
+      nt_node_set_int(nt, id, "chain_live", is_chain ? 2 : 1);   /* (2: the receiver must have a chain) */
       if (blk_unused) nt_node_set_ref(nt, id, "block", -1);
       nt_node_set_ref(nt, id, "arguments", nargs);
       changed = 1;

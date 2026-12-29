@@ -29798,6 +29798,13 @@ int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int k) {
   return writes;
 }
 
+static int cpoly_name_in(const char *name, const char *const *list);
+/* See call_plan.h. */
+int cplan_poly_kwh_operand(const char *name, int argc) {
+  static const char *const one[] = { "fetch", "include?", "member?", "key?", "has_key?", "cover?", "intersect?", "gcd", "lcm", NULL };
+  return (argc == 1 && cpoly_name_in(name, one)) || (argc == 2 && sp_streq(name, "fetch"));
+}
+
 /* The arms the user-class loop of a poly dispatch with arguments writes. */
 static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, const int *argv,
                               TyKind ret, PolyPlan *p, int full) {
@@ -29838,7 +29845,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
   }
   int kwall_any = kw_ds && (kw_strkey || poly_kw_any_key(c, kwh));
   if (kw_ds) atmp_ty[pos_argc] = kwall_any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH;
-  else if (kwh >= 0 && sp_streq(name, "fetch") && argc == 2) atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
+  else if (kwh >= 0 && cplan_poly_kwh_operand(name, argc)) atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
   p->flags = PPF_ROOT | (poly_key_cls0(c, id, name, argc, kwh, pos_argc, splat_a) ? PPF_KEY_CLS0 : 0) |
              (poly_key_prim(c, id, name, argc, kwh, pos_argc, splat_a) ? PPF_KEY_PRIM : 0) |
              (cpoly_key_clsv(c, id, name) ? PPF_KEY_CLSV : 0) |

@@ -2822,6 +2822,9 @@ int cplan_send_kernel_io_split(Compiler *c, int id);
 /* The same of a function that Thread and Fiber have a method of, `v.send(:raise, KeyError)`: one of those takes its
    own, every other value Kernel's. */
 int cplan_send_kernel_fiber_split(Compiler *c, int id);
+/* Do the builtin cases of a boxed call of name read its keywords, the last of argc arguments, as a Hash operand
+   (`x.include?(k: 1)` on an Array)? The dispatch then holds that Hash beside the keyword values. */
+int cplan_poly_kwh_operand(const char *name, int argc);
 /* The classes of the program the boxed receiver recv may be an instance of that lack Kernel's `name`: blank slates
    (`< BasicObject`) and classes that undefine it, into out (their count), or -1 where they are more than cap or not
    all classes of the program's (a BasicObject made directly). */

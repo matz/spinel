@@ -1,0 +1,91 @@
+[:include?, [], {k: 1}]
+[:member?, [], {k: 1}]
+[:key?, [], {k: 1}]
+[:has_key?, [], {k: 1}]
+[:fetch, [], {k: 1}]
+[:cover?, [], {k: 1}]
+[:intersect?, [], {k: 1}]
+[:gcd, [], {k: 1}]
+[:lcm, [], {k: 1}]
+say 1
+[:include?, [], {k: 1}]
+[:include?, [], {k: [1, "s"], j: "t"}]
+[:include?, [], {"s" => 2}]
+true
+true
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+say 1
+true
+false
+false
+false
+false
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+say 1
+false
+true
+true
+true
+true
+true
+true
+:found
+refused
+refused
+refused
+refused
+say 1
+true
+false
+false
+false
+false
+refused
+refused
+refused
+false
+refused
+refused
+refused
+say 1
+false
+false
+false
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+say 1
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+refused
+say 1
+refused
+refused
+refused

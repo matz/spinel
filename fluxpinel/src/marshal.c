@@ -559,10 +559,32 @@ static sp_RbVal fx_marshal_each(void *ctx, sp_RbVal v, int link, sp_RbVal *obj) 
   return v;
 }
 
+/* The runtime asks for one byte or a run of bytes up to the end of
+   the current record. Leave the next record in the stream. */
+static sp_int fx_marshal_fill(void *ctx, char *out, sp_int n) {
+  sp_RbVal src = *(sp_RbVal *)ctx, v = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  int timed_io = src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_IO && src.v.p &&
+                 SP_ATOMIC_LOAD(&((sp_File *)src.v.p)->timeout, __ATOMIC_ACQUIRE) != 0;
+  if (n == 1 && !timed_io) {
+    FX_HOOKED(v = fx_send(src, "getbyte", 0, NULL));
+    if (v.tag == SP_TAG_NIL) return 0;
+    *out = (char)sp_poly_arg_int_chk(v);
+    return 1;
+  }
+  sp_RbVal len = sp_box_int(n);
+  FX_HOOKED(v = fx_send(src, "read", 1, &len));
+  if (v.tag == SP_TAG_NIL) return 0;
+  const char *s = sp_poly_arg_str_chk(v);
+  size_t got = sp_str_byte_len(s);
+  if (got > (size_t)n) sp_raise_cls("ArgumentError", "read returned too many bytes");
+  memcpy(out, s, got);
+  return (sp_int)got;
+}
+
 /* Marshal.dump(obj, limit = -1), Marshal.dump(obj, io, limit = -1),
    Marshal.load(source, proc = nil, freeze: false) and restore. A limit
-   is not modeled: the dump has no depth limit. A source that is no String
-   is read with its read method. */
+   is not modeled: the dump has no depth limit. */
 static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (FX_IS("dump")) {
     if (argc < 1 || argc > 3) fx_arity_error(argc, 1, 2, 0);
@@ -596,7 +618,17 @@ static int fx_marshal_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     SP_GC_ROOT_RBVAL(e.proc);
     sp_RbVal src = argv[0];
     SP_GC_ROOT_RBVAL(src);
-    if (!fx_is_string(src)) src = fx_send(src, "read", 0, NULL);
+    if (!fx_is_string(src)) {
+      sp_RbVal str = fx_try_convert_by(src, "to_str", "String", fx_is_string);
+      if (str.tag == SP_TAG_NIL) {
+        if (!fx_responds(src, "getbyte") || !fx_responds(src, "read"))
+          sp_raise_cls("TypeError", "instance of IO needed");
+        if (fx_responds(src, "binmode")) fx_send(src, "binmode", 0, NULL);
+        *out = sp_marshal_load_io(&src, fx_marshal_fill, e.freeze || e.proc.tag != SP_TAG_NIL ? fx_marshal_each : NULL, &e);
+        return 1;
+      }
+      src = str;
+    }
     const char *s = sp_poly_arg_str_chk(src);
     if (e.freeze || e.proc.tag != SP_TAG_NIL) {
       *out = sp_marshal_load_each(s, (sp_int)sp_str_byte_len(s), fx_marshal_each, &e);

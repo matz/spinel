@@ -584,6 +584,13 @@ def section_compile_reads(checks, root, _prefix, _sources)
   File.write(File.join(plug, "cmp.rb"), "class Item; include Comparable; def <=>(other) = super; end\np Item.new == 1\n")
   out, err, st = run(where, "plug/cmp.rb", dir: File.dirname(where))
   checks << ["compile: Comparable equality through super", st.success? && out.end_with?("false\n") && err.empty?, out + err]
+  File.write(File.join(plug, "stream.rb"), <<~CODE)
+    require "stringio"
+    stream = StringIO.new(Marshal.dump(3) + "tail")
+    p [Marshal.load(stream), stream.read]
+  CODE
+  out, err, st = run(where, "plug/stream.rb", dir: File.dirname(where))
+  checks << ["compile: Marshal.load reads one record", st.success? && out.lines.last.chomp == '[3, "tail"]' && err.empty?, out + err]
   File.write(File.join(plug, "part.rb"), "PART = 2\n")
   File.write(File.join(plug, "query.rb"), "require_relative \"part\"\np [:query, 1, PART]\n")
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))

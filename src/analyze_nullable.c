@@ -8280,6 +8280,19 @@ static int mark_nullable_returns_and_writes(Compiler *c, NnMarkSig *sig) {
 static int mark_nullable_array_elems(Compiler *c) {
   const NodeTable *nt = c->nt;
   int changed = 0;
+  /* A rest target takes a slice of the source array. */
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, id) {
+    int rest = nt_ref(nt, id, "rest");
+    if (rest < 0 || nt_kind(nt, rest) != NK_SplatNode) continue;
+    int t = nt_ref(nt, rest, "expression");
+    if (t < 0 || nt_kind(nt, t) != NK_LocalVariableTargetNode) continue;
+    LocalVar *lv = nullable_elem_local(c, t, nt_str(nt, t, "name"));
+    int v = nt_ref(nt, id, "value");
+    if (lv && v >= 0 && ty_is_num_array(infer_type(c, v)) && nullable_int_elem_expr(c, v)) {
+      lv->nullable_int_elem |= NIE_MARKED;
+      changed = 1;
+    }
+  }
   /* An int/float ARRAY local holding such a value hands it to every element
      read and to the block parameter of every iteration over it. The array's
      C element type is unchanged: only the boxing has to know (#3505). */

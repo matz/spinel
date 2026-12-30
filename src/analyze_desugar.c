@@ -8129,21 +8129,25 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     int rk1 = const_get_recv_class(c, id, recv);
     int cbt = (argc == 1 || own_only) && rvk0 != NK_SelfNode && (rk1 < 0 || (rk1 < c->nclasses && c->classes[rk1].is_builtin_const)) &&
               (!nt_is_const_ref_kind(rvk0) || (rvk0 == NK_ConstantReadNode && builtin_owner_named(nt_str(nt, recv, "name"))));
-    /* a const_defined? arm that does not build is dropped, which would answer
-       false: only the one-argument form, whose arms all build, is taken */
     if (sock && (argc > 2 || (argc == 2 && (nt_kind(nt, argv[1]) == NK_FalseNode || nt_kind(nt, argv[1]) == NK_NilNode)))) continue;
     NodeKind fk = argc == 2 ? nt_kind(nt, argv[1]) : NK_NONE;
-    int flagged = argc == 2 && rtconst_calls(c) &&
+    /* A named receiver takes a literal name and an inherit flag in each
+       arm. A class value may drop such an arm and answer false. Keep the
+       builtin table alone for an own-only lookup without candidates. */
+    int named = rvk0 == NK_ConstantReadNode && rk1 != CG_NONE;
+    int flagged = argc == 2 && (rtconst_calls(c) || named) &&
                   (fk == NK_TrueNode || fk == NK_FalseNode || fk == NK_NilNode || fk == NK_LocalVariableReadNode);
-    if (sp_streq(nm, "const_defined?") && argc != 1 && !sock && !flagged) {
-      if (cbt && own_only && !nt_pass_flag(nt, id, NT_PF_DYN_CBT)) {
+    if (sp_streq(nm, "const_defined?") && argc != 1 && !sock) {
+      if (cbt && own_only && !rtconst_calls(c)) {
+        if (nt_pass_flag(nt, id, NT_PF_DYN_CBT)) continue;
         free(cand); free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
         if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, 0, NULL, &cand, &bstart, &bk, &atrk) == 0) {
           nt_pass_flag_set(nt, id, NT_PF_DYN_CBT);
           changed = 1;
+          continue;
         }
       }
-      continue;
+      if (!flagged) continue;
     }
     if (nrest > 8) continue;
     CgShared *got = shareable ? cg_share_find(&sh, &key) : NULL;

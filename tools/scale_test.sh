@@ -333,6 +333,10 @@ fi
 # and N=400: 1.99x, and 2.34x when the trace of the stored blocks read every
 # local write of the program for each storing call's receiver.
 : "${IE_TABLE_STORERS_LIMIT:=2.2}"
+# A bare gets beside stringio below N defs that each call the one below twice
+# (test/scale/bare_gets_callers.sh), at N=7 and N=14: 1.03x, and 40.59x when
+# the callers of a def were asked again for each path to it.
+: "${BARE_GETS_CALLERS_LIMIT:=1.2}"
 # Class-body macros (test/scale/class_macros.sh), compiled to C at N=100
 # and N=200 classes of ten calls each to a
 # superclass's define_method macro: the walk runs each call at its point and
@@ -1341,6 +1345,9 @@ add_job case_ratio ie_table_storers 200 400 "$IE_TABLE_STORERS_LIMIT" \
 add_job case_ratio class_ivars 100 200 "$CLASS_IVARS_LIMIT" \
   "instance variable work at 2x the classes is" \
   "a reader of an instance variable read the writes of each class: see ivar_owner_write_ids"
+add_job case_ratio bare_gets_callers 7 14 "$BARE_GETS_CALLERS_LIMIT" \
+  "bare gets work at 2x the callers is" \
+  "a def's callers were asked again for each path to it: see bare_def_on_main"
 add_job case_ratio class_macros 100 200 "$CLASS_MACROS_LIMIT" \
   "class-body macro work at 2x the calls is" \
   "a class-body macro's splice rebuilt a whole-program fact: see ct_macro_form and host_splice"

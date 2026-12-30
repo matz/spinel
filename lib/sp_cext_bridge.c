@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_io.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -92,6 +93,36 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     sp_exc_disarm(); sp_cext_lock_resume(depth);
 #endif
     return result;
+}
+
+static VALUE open_file_unlocked(VALUE path, VALUE mode) {
+    const char *name = sp_str_keep(StringValueCStr(path));
+    SP_GC_ROOT_STR(name);
+    const char *flags = RSTRING_PTR(mode);
+    unsigned depth = sp_cext_lock_suspend();
+    const int roots = sp_gc_nroots;
+    jmp_buf frame;
+    if (setjmp(frame) != 0) {
+        CextExit left = cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots = roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    sp_File *file = sp_File_open(name, flags);
+    SP_GC_ROOT(file);
+    sp_exc_disarm(); sp_cext_lock_resume(depth);
+    return sp_cext_value(sp_box_obj(file, SP_BUILTIN_IO));
+}
+VALUE rb_file_open(const char *path, const char *mode) {
+    return open_file_unlocked(rb_str_new_cstr(path), rb_str_new_cstr(mode));
+}
+VALUE rb_file_open_str(VALUE path, const char *mode) {
+    VALUE flags = rb_str_new_cstr(mode);
+    if (!RB_TYPE_P(path, T_STRING) && rb_obj_respond_to(path, rb_intern("to_path"), 1))
+        path = rb_funcall(path, rb_intern("to_path"), 0);
+    StringValue(path);
+    return open_file_unlocked(path, flags);
 }
 
 static const char *class_name(VALUE v) {

@@ -570,6 +570,8 @@ VALUE rb_yield(VALUE v) { (void)v;DENIED("rb_yield"); }
 VALUE rb_yield_values(int n,...) { (void)n;DENIED("rb_yield_values"); }
 VALUE rb_yield_values2(int n,const VALUE *v) { (void)n;(void)v;DENIED("rb_yield_values2"); }
 void rb_gc(void) { DENIED("rb_gc"); }
+VALUE rb_file_open(const char *p,const char *m) { (void)p;(void)m;DENIED("rb_file_open"); }
+VALUE rb_file_open_str(VALUE p,const char *m) { (void)p;(void)m;DENIED("rb_file_open_str"); }
 void rb_gc_start(void) { DENIED("rb_gc_start"); }
 
 ID rb_intern2(const char *s, long len) {

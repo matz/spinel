@@ -566,6 +566,8 @@ VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc(void);
+VALUE rb_file_open(const char *, const char *);
+VALUE rb_file_open_str(VALUE, const char *);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);

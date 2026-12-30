@@ -1120,6 +1120,9 @@ VALUE rb_ary_subseq(VALUE v,long begin,long length) {
     slice->len=(sp_int)length;
     return sp_cext_value(sp_box_poly_array(slice));
 }
+VALUE rb_ary_dup(VALUE ary) { return rb_ary_subseq(ary,0,RARRAY_LEN(ary)); }
+VALUE rb_ary_freeze(VALUE ary) { return rb_obj_freeze(ary); }
+VALUE rb_assoc_new(VALUE key,VALUE value) { return rb_ary_new_from_args(2,key,value); }
 VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
 VALUE rb_ary_entry(VALUE v,long i) { sp_PolyArray *a=array(v);if(i<0)i+=a->len;return i<0||i>=a->len?Qnil:sp_cext_value(a->data[i]); }
 long sp_cext_array_len(VALUE v) { return (long)array(v)->len; }

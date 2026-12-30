@@ -566,6 +566,8 @@ VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
 void rb_gc(void);
+VALUE rb_io_flush(VALUE);
+VALUE rb_io_close(VALUE);
 void rb_gc_start(void);
 
 VALUE rb_ary_new(void);

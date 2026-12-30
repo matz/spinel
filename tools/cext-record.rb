@@ -104,7 +104,7 @@ module CextRecord
                rb_path2class rb_str_append rb_str_buf_append
                rb_to_symbol
                rb_range_values
-               rb_ary_each].freeze
+               rb_ary_each rb_io_flush].freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
   # what it was handed, what it makes, what it looks up. The host is closed
@@ -168,6 +168,7 @@ module CextRecord
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
     rb_intern rb_intern2 rb_io_path rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
+    rb_io_close rb_io_closed_p rb_io_flush
     rb_isalnum rb_isalpha rb_isdigit rb_islower rb_isupper rb_isxdigit
     rb_io_check_closed rb_io_check_initialized
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
@@ -295,6 +296,9 @@ module CextRecord
       when "rb_range_values"
         names.concat(%w[respond_to? begin end exclude_end?])
         arities.concat([0, 1])
+      when "rb_io_flush"
+        names << "flush"
+        arities << 0
       when "rb_ary_each"
         names << "each"
         arities << 0

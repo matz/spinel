@@ -321,12 +321,19 @@ static int ivs_never_nil_atom(Compiler *c, int v, int for_print) {
       int ci = const_node_class_index(c, r);
       return ci < 0 ? 1 : cplan_user_new(c, v, ci) < 0;
     }
-    if (is_unary_sign(nm)) return nt_kind(nt, r) == NK_StringNode;
     TyKind rt = repr_as_ty(c, r);
-    static const char *const OPS[] = { "+", "-", "*", "/", "%", "**", "<<", "to_s", "to_i", "to_f",
-                                       "to_a", "to_sym", "dup", NULL };
     if (rt != TY_INT && rt != TY_FLOAT && rt != TY_STRING) return 0;
-    for (int i = 0; OPS[i]; i++) if (sp_streq(nm, OPS[i])) return 1;
+    /* A reopening can answer nil. Numeric calls can also delegate to
+       an operand's #coerce, so only rely on builtin numeric operands. */
+    if (an_builtin_reopen_answers(c, v, nm, r, rt, cplan_builtin_call(c, v))) return 0;
+    if (is_unary_sign(nm)) return nt_kind(nt, r) == NK_StringNode;
+    if (is_arith_op(nm) || sp_streq(nm, "<<")) {
+      int argc;
+      const int *av = nt_call_args(nt, v, &argc);
+      return argc == 1 && (rt == TY_STRING || ty_is_numeric(repr_as_ty(c, av[0])));
+    }
+    static const char *const conversions[] = { "to_s", "to_i", "to_f", "to_a", "to_sym", "dup", NULL };
+    return str_in(nm, conversions);
   }
   return 0;
 }

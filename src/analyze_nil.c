@@ -446,25 +446,25 @@ static int nf_is_read_of(const NodeTable *nt, int n, const char *nm) {
   const char *rn = nt_str(nt, n, "name");
   return rn && sp_streq(rn, nm);
 }
-/* Does subtree n write local nm (any write, in any nested block)? */
-static int nf_writes_local(const NodeTable *nt, int n, const char *nm, int depth) {
+/* A closure can run after a guard even if it was created by a parameter
+   default. Nested defs, unlike blocks and lambdas, have their own locals. */
+static int guard_writes_local(const NodeTable *nt, int n, const char *nm, int captured_only, int depth) {
   if (n < 0) return 0;
   if (depth > 512) return 1;
-  switch (nt_kind(nt, n)) {
-  case NK_LocalVariableWriteNode: case NK_LocalVariableOrWriteNode:
-  case NK_LocalVariableAndWriteNode: case NK_LocalVariableOperatorWriteNode:
-  case NK_LocalVariableTargetNode: {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 0;
+  if (k == NK_BlockNode || k == NK_LambdaNode) captured_only = 0;
+  if (!captured_only && nt_is_lvar_write_kind(k)) {
     const char *wn = nt_str(nt, n, "name");
     if (wn && sp_streq(wn, nm)) return 1;
-    break;
-  }
-  case NK_DefNode: return 0;
-  default: break;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
-    if (nf_writes_local(nt, ch, nm, depth + 1)) return 1;
+    if (guard_writes_local(nt, ch, nm, captured_only, depth + 1)) return 1;
   return 0;
+}
+int an_guard_writes_local(const NodeTable *nt, int n, const char *nm, int captured_only) {
+  return guard_writes_local(nt, n, nm, captured_only, 0);
 }
 /* True iff `id` is a static constant reference (`Foo`, `::Foo`, `A::B::C`)
    with no arbitrary expression as a ConstantPathNode parent. */
@@ -595,7 +595,7 @@ static int an_pred_implies_nonnil_d(Compiler *c, int p, Scope *scope, const char
     if (when_truthy)
       return an_pred_implies_nonnil_d(c, r, scope, nm, 1, allow_write, depth + 1) ||
              (an_pred_implies_nonnil_d(c, l, scope, nm, 1, allow_write, depth + 1) &&
-              !nf_writes_local(nt, r, nm, 0));
+              !an_guard_writes_local(nt, r, nm, 0));
     return an_pred_implies_nonnil_d(c, l, scope, nm, 0, allow_write, depth + 1) &&
            an_pred_implies_nonnil_d(c, r, scope, nm, 0, allow_write, depth + 1);
   }
@@ -604,7 +604,7 @@ static int an_pred_implies_nonnil_d(Compiler *c, int p, Scope *scope, const char
     if (!when_truthy)
       return an_pred_implies_nonnil_d(c, r, scope, nm, 0, allow_write, depth + 1) ||
              (an_pred_implies_nonnil_d(c, l, scope, nm, 0, allow_write, depth + 1) &&
-              !nf_writes_local(nt, r, nm, 0));
+              !an_guard_writes_local(nt, r, nm, 0));
     return an_pred_implies_nonnil_d(c, l, scope, nm, 1, allow_write, depth + 1) &&
            an_pred_implies_nonnil_d(c, r, scope, nm, 1, allow_write, depth + 1);
   }
@@ -652,7 +652,7 @@ static int nf_region_writes(NF *f, int region, const char *nm) {
     if (f->rg[j].region == region && sp_streq(f->rg[j].name, nm)) return f->rg[j].w;
     j = (j + 1) & (unsigned)(f->rg_cap - 1);
   }
-  int w = nf_writes_local(f->nt, region, nm, 0);
+  int w = an_guard_writes_local(f->nt, region, nm, 0);
   f->rg[j].region = region; f->rg[j].name = nm; f->rg[j].w = (unsigned char)w;
   f->rg_n++;
   return w;

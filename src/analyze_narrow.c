@@ -94,43 +94,16 @@ static void nng_mark_reads(Compiler *c, int root, Scope *s, const char *pn, TyKi
   { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) nng_mark_reads(c, _ch, s, pn, t); }
 }
 
-/* Any write/target of `pn` anywhere in the method disables narrowing (it
-   could re-store nil, or another type, after the guard). */
 static int nng_has_write(Compiler *c, int root, const char *pn) {
-  if (root < 0) return 0;
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, root);
-  if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
-             k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
-             k == NK_LocalVariableAndWriteNode)) {
-    const char *nm = nt_str(nt, root, "name");
-    if (nm && sp_streq(nm, pn)) return 1;
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (nng_has_write(c, _ch, pn)) return 1; }
-  return 0;
+  return an_guard_writes_local(c->nt, root, pn, 0);
 }
 
-/* Does a block or lambda in the body `root` write the local pn? Such a
-   write can run anywhere a call of it does -- after an is_a? guard or a
-   `when` test and before a read in its arm -- so no arm narrows pn. Told
-   lexically: a lambda's body can share its method's scope. */
-static int isa_captured_write_in(Compiler *c, int root, const char *pn, int nested) {
-  if (root < 0) return 0;
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, root);
-  if (k == NK_BlockNode || k == NK_LambdaNode) nested = 1;
-  if (nested && (k == NK_LocalVariableWriteNode || k == NK_LocalVariableTargetNode ||
-                 k == NK_LocalVariableOperatorWriteNode || k == NK_LocalVariableOrWriteNode ||
-                 k == NK_LocalVariableAndWriteNode)) {
-    const char *nm = nt_str(nt, root, "name");
-    if (nm && sp_streq(nm, pn)) return 1;
-  }
-  { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (isa_captured_write_in(c, _ch, pn, nested)) return 1; }
-  return 0;
-}
-static int isa_captured_write(Compiler *c, int root, Scope *s, const char *pn) {
-  (void)s;
-  return isa_captured_write_in(c, root, pn, 0);
+/* Defaults can install a callable that writes the guarded local. Check
+   them alongside the body for both whole-method and captured writes. */
+static int guard_scope_writes(Compiler *c, int body, Scope *s, const char *pn, int captured_only) {
+  int params = s->def_node >= 0 ? nt_ref(c->nt, s->def_node, "parameters") : -1;
+  return an_guard_writes_local(c->nt, params, pn, captured_only) ||
+         an_guard_writes_local(c->nt, body, pn, captured_only);
 }
 
 /* `return <expr> if/unless <pred>` (modifier or block form, no else):
@@ -372,7 +345,7 @@ static void isa_mark_guards(Compiler *c, int root, Scope *s) {
       for (int w = 0; wv && w < nw; w++) {
         TyKind t = isa_when_type(c, root, wv[w], s);
         int branch = t != TY_UNKNOWN ? nt_ref(nt, wv[w], "statements") : -1;
-        if (branch >= 0 && !nng_has_write(c, branch, pn) && !isa_captured_write(c, s->body, s, pn))
+        if (branch >= 0 && !nng_has_write(c, branch, pn) && !guard_scope_writes(c, s->body, s, pn, 1))
           isa_mark_reads(c, branch, s, pn, t);
       }
     }
@@ -382,7 +355,7 @@ static void isa_mark_guards(Compiler *c, int root, Scope *s) {
     const char *pn = isa_guard_local(c, nt_ref(nt, root, "predicate"), s, &t);
     if (pn) {
       int branch = nt_ref(nt, root, "statements");  /* the then-arm: v IS K */
-      if (branch >= 0 && !nng_has_write(c, branch, pn) && !isa_captured_write(c, s->body, s, pn))
+      if (branch >= 0 && !nng_has_write(c, branch, pn) && !guard_scope_writes(c, s->body, s, pn, 1))
         isa_mark_reads(c, branch, s, pn, t);
     }
   }
@@ -398,7 +371,7 @@ static void isa_mark_guards(Compiler *c, int root, Scope *s) {
       if (nt_ref(nt, bb[i], "else_clause") >= 0) continue;   /* a plain guard only */
       TyKind t = TY_UNKNOWN;
       const char *pn = isa_guard_local(c, nt_ref(nt, bb[i], "predicate"), s, &t);
-      if (!pn || !isa_node_diverges(c, nt_ref(nt, bb[i], "statements")) || isa_captured_write(c, s->body, s, pn)) continue;
+      if (!pn || !isa_node_diverges(c, nt_ref(nt, bb[i], "statements")) || guard_scope_writes(c, s->body, s, pn, 1)) continue;
       for (int j = i + 1; j < n; j++) {
         if (nng_has_write(c, bb[j], pn)) break;
         isa_mark_reads(c, bb[j], s, pn, t);
@@ -598,7 +571,7 @@ void narrow_nil_guard_params(Compiler *c) {
         if (!lv || !lv->is_param || lv->is_block_param || lv->type != TY_POLY) continue;
         if (!an_pred_implies_nonnil(c, pred, s, pn, want_truthy, 0)) continue;
         matched = 1;
-        if (nng_has_write(c, body, pn)) continue;
+        if (guard_scope_writes(c, body, s, pn, 0)) continue;
         /* non-nil unify over every name-matched plain call's argument for
            parameter k, as the call's layout hands it; any caller shape this
            cannot see through (super, a splat, the gather or a keyword hash
@@ -1322,7 +1295,7 @@ int narrow_nonblock_guards(Compiler *c) {
     if (need <= 0) continue;
     int body = s->body >= 0 ? s->body : (s->def_node >= 0 ? nt_ref(nt, s->def_node, "body") : -1);
     if (body < 0) continue;
-    if (isa_captured_write(c, body, s, nm)) continue;
+    if (guard_scope_writes(c, body, s, nm, 1)) continue;
     if (nb_count_writes_in_scope(c, body, s, nm) != 1) continue;
     int st_node = -1, st_idx = -1;
     if (!nb_find_write_stmt(nt, body, id, &st_node, &st_idx)) continue;

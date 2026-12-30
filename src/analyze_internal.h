@@ -127,6 +127,7 @@ void du_memo_free(void);
 /* Shared nil-guard predicate recognizer (analyze_nil.c): whether NilClass or
    an ancestor reopens a nil-test predicate, atomic nil-test classification on
    a local, and composite predicate implication (&&, ||, !). */
+int an_guard_writes_local(const NodeTable *nt, int n, const char *nm, int captured_only);
 int an_nil_pred_reopened(Compiler *c, const char *cn);
 int an_nil_test_atom(Compiler *c, int node, int allow_write, int *out_var);
 int an_pred_implies_nonnil(Compiler *c, int pred, Scope *scope, const char *nm,

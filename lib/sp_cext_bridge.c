@@ -12,6 +12,8 @@
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
+#include <fcntl.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -1792,6 +1794,22 @@ static const char *required_id_name(ID id) {
     if (!name) rb_raise(rb_eArgError, "unknown ID");
     return name;
 }
+
+void rb_fd_fix_cloexec(int fd) {
+    int flags=fcntl(fd,F_GETFD);
+    if(flags<0)rb_bug("rb_fd_fix_cloexec: F_GETFD failed for %d: %s",fd,strerror(errno));
+    int want=fd<=2 ? flags & ~FD_CLOEXEC : flags | FD_CLOEXEC;
+    if(want!=flags && fcntl(fd,F_SETFD,want)<0)
+        rb_bug("rb_fd_fix_cloexec: F_SETFD failed for %d: %s",fd,strerror(errno));
+}
+int rb_cloexec_open(const char *path,int flags,mode_t mode) {
+    int fd=open(path,flags|O_CLOEXEC,mode);
+    if(fd>=0 && fd<=2)rb_fd_fix_cloexec(fd);
+    return fd;
+}
+int rb_cloexec_fcntl_dupfd(int fd,int minfd) { return fcntl(fd,F_DUPFD_CLOEXEC,minfd); }
+int rb_cloexec_dup(int fd) { return rb_cloexec_fcntl_dupfd(fd,3); }
+
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }

@@ -1332,36 +1332,13 @@ extern SP_TLS sp_RbVal _sp_proc_poly_ret;
    host too: sp_proc_call_blk, inlined into the host's TU, and the kernel's
    sp_proc_call and proc bodies must meet in the same slot. */
 extern SP_TLS sp_Proc *_sp_proc_blk;
-void sp_mark_rt_roots(void);   /* lib/sp_cold.c */
-void sp_mark_rt_late_roots(const char *program_name, const char *ors);   /* lib/sp_exc.c */
-/* SP_COLD: every program compiles this hook, and it runs once per collection,
-   not once per object. Hot, the sub-markers inline into it at full size: 4,334
-   of the 9,383 RTL lines of `puts 1`. Cold, cc optimizes it for size and keeps
-   sp_mark_string and sp_mark_rbval out of line (1,312 lines), and cc1 runs ~15%
-   fewer instructions on that program. */
+/* Every root of the runtime, and of this unit its frozen-string table, its
+   Symbol names, `$0` and `$\`, static in each unit so passed in
+   (lib/sp_exc.c). */
+void sp_mark_rt_globals(sp_fstr_table *fstr, sp_sym_name_cache *syms,
+                        const char *program_name, const char *ors);
 SP_COLD static SP_O0_INLINE void sp_re_mark_globals(void) {
-  /* The sub-markers below are static and inline away, so a fault in one of
-     them reports as this frame with nothing to distinguish them. Under verify,
-     name the group being walked: `phase=globals` alone cannot say whether the
-     bad pointer came from the regex registers, the exception stack, a
-     proc-return home, a break value or fiber storage (#3404). Costs a store
-     per group and only when verify is on. */
-#define SP_GLB_PHASE(x) do { if (sp_gc_verify_on()) sp_gc_dbg_phase = (x); } while (0)
-  /* the regex registers, ARGV and ARGF, the top-level self and the proc
-     calling convention's side channel: lib/sp_cold.c, compiled once rather
-     than in every program */
-  sp_mark_rt_roots();
-  SP_GLB_PHASE("globals:fstrings");
-  sp_fstr_mark(&sp_fstr_tab);
-  SP_GLB_PHASE("globals:symbol-names");
-  sp_sym_name_cache_mark(&sp_sym_name_tab);
-  SP_GLB_PHASE("globals:exceptions");
-  /* the exception stack, the proc-return homes, the break values, the main
-     fiber's storage, the global Strings (this unit's $0 and $\ among them),
-     and the at_exit hooks: lib/sp_exc.c */
-  sp_mark_rt_late_roots(sp_program_name, sp_ors);
-  SP_GLB_PHASE("globals");
-#undef SP_GLB_PHASE
+  sp_mark_rt_globals(&sp_fstr_tab, &sp_sym_name_tab, sp_program_name, sp_ors);
 }
 
 /* Hand the collector (lib/sp_gc.c) this TU's root-marking hook.
@@ -14611,58 +14588,25 @@ void sp_sig_thread_dispatch(void) {
 #endif
 /* The default of SIGINT and SIGTERM, as CRuby's: an Interrupt (a SignalException
    "SIGTERM", #signo 15) raised where the signal arrived, so rescue and ensure
-   run. The handler is left by a jump, so its signal is unblocked first (as
-   sp_trap_call does). A trap the program sets replaces it (sp_signal_trap). Armed
-   by a program that starts no thread: the signal may arrive on any OS thread of a
-   scheduler, and the raise has to land in the main Ruby thread (#7202). */
+   run. The handler and its installer are lib/sp_cold.c's: they read only the
+   runtime's state, so no program compiles them. A trap the program sets
+   replaces it (sp_signal_trap). Armed by a program that starts no thread: the
+   signal may arrive on any OS thread of a scheduler, and the raise has to land
+   in the main Ruby thread (#7202). */
 #ifndef SPINEL_EXT_HOST
 extern volatile int sp_sig_pending_flag;
 extern volatile int sp_sig_default_pending[2];
 extern void (*sp_sig_default_raiser)(int);
 void sp_sig_poll_raise(void);   /* returns while sp_sig_default_pending[0] and sp_sig_default_pending[1] are 0, as after a collection a safe point was asked to run (sp_gc_poll_due) */
 SP_NORETURN void sp_sig_default_raise(int no);   /* lib/sp_cold.c */
-/* Raised at once only inside a blocking call (SP_SIG_BLOCKING): anywhere
-   else the program may be inside malloc, the collector or stdio, whose state
-   a raise would leave half-updated (#9222), so the signal is recorded for
-   the next safe point (sp_sig_poll_raise, sp_sig_run_pending).
-   sp_sig_default_pending has a slot for SIGINT and a slot for SIGTERM
-   (sp_sig_default_take). */
-static SP_O0_INLINE SP_UNUSED void sp_sig_default_handler(int no) {
-  if (!sp_sig_async_ok || SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST)) {
-    sp_sig_default_pending[no == SIGTERM] = 1;
-    SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
-    return;
-  }
-  sp_sig_unblock(no, 0);
-  sp_sig_default_raise(no);
-}
+void sp_sig_default_handler(int no);   /* lib/sp_cold.c */
+void sp_sig_install_defaults(void);
 /* A program that starts threads: the same two raises, taken as a trap is
    and raised in the main thread (lib/sp_cold.c: sp_sig_threads_default). */
 void sp_sig_threads_default(void (*raiser)(int));
 static SP_UNUSED void sp_sig_install_thread_defaults(void) {
 #ifndef SP_NO_SIGNALS
   sp_sig_threads_default(sp_sig_default_raise);
-#endif
-}
-extern void (*sp_sig_default_handler_fn)(int);
-static SP_O0_INLINE SP_UNUSED void sp_sig_install_defaults(void) {
-#ifndef SP_NO_SIGNALS   /* a target with no signals (bare metal): nothing to install, and
-                           no handler reference keeps Interrupt / SignalException linked */
-  static const int sigs[] = { SIGINT, SIGTERM };
-  sp_sig_default_raiser = sp_sig_default_raise;
-  sp_sig_default_handler_fn = sp_sig_default_handler;
-  for (int i = 0; i < 2; i++) {
-    int no = sigs[i];
-    if (sp_trap_proc[no] || sp_trap_state[no]) continue;
-    /* a signal the process started with ignored (nohup, a job a shell
-       runs in the background) stays ignored, as CRuby's does */
-    struct sigaction sa;
-    if (sigaction(no, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN) continue;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_handler = sp_sig_default_handler;
-    sigemptyset(&sa.sa_mask);
-    sigaction(no, &sa, NULL);
-  }
 #endif
 }
 #endif

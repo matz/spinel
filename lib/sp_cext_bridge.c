@@ -1412,13 +1412,18 @@ VALUE rb_ary_delete_at(VALUE ary,long index) {
 /* A new Array of the elements from begin, as CRuby's rb_ary_subseq: nil when
  * begin is past the end or either bound is negative. */
 VALUE rb_ary_subseq(VALUE v,long begin,long length) {
-    sp_PolyArray *a=array(v);
-    if(begin>a->len || begin<0 || length<0)return Qnil;
-    if(length>a->len-begin)length=a->len-begin;
-    SP_GC_ROOT(a);
+    long len=sp_cext_array_len(v);
+    if(begin>len || begin<0 || length<0)return Qnil;
+    if(length>len-begin)length=len-begin;
     sp_PolyArray *slice=length?sp_PolyArray_new_cap((sp_int)length):sp_PolyArray_new();
-    a=array(v);
-    if(length)memcpy(slice->data,a->data+begin,(size_t)length*sizeof(sp_RbVal));
+    SP_GC_ROOT(slice);
+    sp_RbVal ary=sp_cext_rbval(v);
+    if(ary.cls_id==SP_BUILTIN_POLY_ARRAY) {
+        sp_PolyArray *a=ary.v.p;
+        if(length)memcpy(slice->data,a->data+begin,(size_t)length*sizeof(sp_RbVal));
+    } else {
+        for(long i=0;i<length;i++)sp_PolyArray_push(slice,sp_cext_ary_get(ary,begin+i));
+    }
     slice->len=(sp_int)length;
     return sp_cext_value(sp_box_poly_array(slice));
 }
@@ -1444,8 +1449,8 @@ VALUE rb_ary_replace(VALUE a,VALUE b) {
     return a;
 }
 VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
-VALUE rb_ary_entry(VALUE v,long i) { sp_PolyArray *a=array(v);if(i<0)i+=a->len;return i<0||i>=a->len?Qnil:sp_cext_value(a->data[i]); }
-long sp_cext_array_len(VALUE v) { return (long)array(v)->len; }
+VALUE rb_ary_entry(VALUE v,long i) { return sp_cext_value(sp_cext_ary_get(sp_cext_rbval(v),i)); }
+long sp_cext_array_len(VALUE v) { return (long)sp_cext_ary_len(sp_cext_rbval(v)); }
 ID rb_intern(const char *name) {
     if(!sp_json_sym_intern_fn)sp_raise_cls("RuntimeError","C extension symbol hook is missing");
     return (ID)sp_json_sym_intern_fn(name);

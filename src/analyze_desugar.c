@@ -46882,8 +46882,8 @@ int cls_value_block_waits(Compiler *c, int id) {
   if (!nm || !ad_namelist_has(&ad_caches(c)->cls_side, nm) || csb_block(nt, id) < 0 || nt_ref(nt, id, "receiver") < 0 ||
       nt_int(nt, id, "cls_split", 0) || !comp_name_answered(c, nm, 1) ||
       cplan_builtin_call(c, id) || csb_defines(nt, csb_block(nt, id))) return 0;
-  /* (a class written by its name is called directly) */
-  if (const_node_class_index(c, nt_ref(nt, id, "receiver")) >= 0) return 0;
+  /* (a class written by its name is called directly, and so is self: desugar_cls_side_helpers) */
+  if (nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode || const_node_class_index(c, nt_ref(nt, id, "receiver")) >= 0) return 0;
   TyKind rt = infer_type(c, nt_ref(nt, id, "receiver"));
   if (rt != TY_CLASS && (rt != TY_POLY || poly_recv_defines(c, id, nm))) return 0;
   return poly_recv_cmethod_answers(c, id, nm);

@@ -15880,7 +15880,8 @@ static int face_srange_sym_value(Compiler *c, int id, int t, const char *call, T
    kind from the receiver's: boxed beside a boxed receiver, an Integer Range
    under an Array or String face. Each such argument is viewed as its type
    under the face, so the arm's row and emitter read the Range the face
-   indexes with. Answers how many views it opened. */
+   indexes with. Unbox a Range already held for a mutator's frozen check.
+   The caller drops these bindings with the receiver's. */
 static int face_view_index_ranges(Compiler *c, int id, int *toks, int cap) {
   int argc, n = 0;
   const int *argv = call_args(c->nt, id, &argc);
@@ -15888,6 +15889,12 @@ static int face_view_index_ranges(Compiler *c, int id, int *toks, int cap) {
     int a = nt_paren_single(c->nt, argv[i]);
     if (nt_kind(c->nt, a) != NK_RangeNode || nt_int(c->nt, a, "index_of", 0) - 1 != id) continue;
     TyKind at = cg_natural_type(c, a);
+    int slot = at == TY_RANGE && repr_of(c, argv[i]).kind == RK_BOXED ? view_slot_for(argv[i]) : -1;
+    if (slot >= 0) {
+      char box[ARGOV_TEXT_LEN];
+      snprintf(box, sizeof box, "%s", g_argov.text[slot]);
+      view_bind(argv[i], "sp_range_ix_poly(%s)", box);
+    }
     if (at != repr_as_ty(c, a)) toks[n++] = view_push(c, a, at);
     if (argv[i] != a && at != repr_as_ty(c, argv[i])) toks[n++] = view_push(c, argv[i], at);
   }
@@ -16495,7 +16502,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   if (nv >= 0) view_pop(c, nv);
   view_pop(c, fv);
   if (sv_shadow >= 0) view_pop(c, sv_shadow);
-  view_unbind(argov0 >= 0 ? argov0 : g_argov.n - 1);
+  view_unbind(argov0 >= 0 ? argov0 : slot);
   const char *call = cb.p ? cb.p : "0";
   Repr raise_r;
   if (emit_face_raise_passthrough(c, id, outer_ty, call, val, &raise_r)) {

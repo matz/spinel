@@ -14287,9 +14287,9 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
    is asked as a value of any class instead), no string
    eval, no load by a name read at run time (`Marshal.load`), no hook
    handed a class (`inherited`, `included`...), and no Symbol or String
-   naming a reader or a name-taker (`send(:const_get, :K)`). Nor may it run
-   code no tree shows (a C extension, a feature without a source), which
-   finds a class by any name. */
+   naming a reader or a name-taker (`send(:const_get, :K)`). Nor may C no
+   tree shows hand it a class: a C extension, which finds one by any name,
+   or a library's host (scv_ext_entry). */
 static const char *const scv_producers[] = {
   "class", "singleton_class", "superclass", "ancestors", "included_modules", "attached_object", "owner",
   "receiver", "const_get", "nesting", "subclasses", "descendants", "defined_class", "each_object",

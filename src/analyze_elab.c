@@ -41053,7 +41053,8 @@ static void lr_forwarding_words(Compiler *c, LrHist *h) {
     LoadPoint end = { -1, -1, -1 };
     if (!word || lr_word_overridden(c, h->a, word, end, NULL, NULL) != ELAB_NO ||
         lr_word_overridden(c, h->a, word, at, NULL, NULL) != ELAB_NO ||
-        (skip && lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), at, NULL, NULL) != ELAB_NO)) return;
+        (skip && (lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), end, NULL, NULL) != ELAB_NO ||
+                  lr_word_overridden(c, h->a, nt_str(c->nt, w, "name"), at, NULL, NULL) != ELAB_NO))) return;
   }
   h->forward_owner = owner;
   int inherited = ELAB_YES;

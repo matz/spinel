@@ -10441,7 +10441,7 @@ int read_code_rebound_by(Compiler *c, int x, int after) { return rebound_walk(c,
    change what it reads (read_rebound_by): `m(b: x, a: (x = 2))` bound b the
    2. */
 static int g_arg_range_ends;
-static const char *splat_copy_fn(TyKind at) {
+const char *splat_copy_fn(TyKind at) {
   return at == TY_POLY ? "sp_splat_snapshot" :
          at == TY_INT_ARRAY ? "sp_IntArray_dup" : at == TY_FLOAT_ARRAY ? "sp_FloatArray_dup" :
          at == TY_STR_ARRAY ? "sp_StrArray_dup" : at == TY_POLY_ARRAY ? "sp_PolyArray_dup" : NULL;
@@ -10465,7 +10465,7 @@ static int spread_copy_temp(Compiler *c, int x, int start, const char *name) {
   return nt;
 }
 /* Hold a copy of the Array splat operand x ran into. */
-static void emit_splat_copy(Compiler *c, int x, int start) {
+void emit_splat_copy(Compiler *c, int x, int start) {
   const char *dup = splat_copy_fn(repr_as_ty(c, x));
   int from = ran_first_temp_of(x);
   if (!dup || from < 0 || view_copied(x)) return;

@@ -7785,9 +7785,13 @@ static volatile int sp_sig_flag_main_too;
 volatile int sp_sig_trap_inline;
 void sp_sig_run_pending(void);
 static void sp_sig_trap_inline_run(void) {
-  int sv = sp_sig_trap_inline;
+  int sv = sp_sig_trap_inline, ok = sp_sig_async_ok;
   sp_sig_trap_inline = 0;   /* (a wait of the proc's own runs its procs as usual) */
+  /* Defer default signals to a safe point while the trap proc runs. */
+  sp_sig_async_ok = 0;
   sp_sig_run_pending();
+  sp_sig_async_ok = ok;
+  if (ok > 0 && (sp_sig_default_pending[0] | sp_sig_default_pending[1])) sp_sig_blocking_raise();
   sp_sig_trap_inline = sv;
 }
 /* SP_SIG_TRAPWAIT's entry: a delivery recorded before the call runs first,

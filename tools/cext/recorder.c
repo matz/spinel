@@ -510,6 +510,8 @@ VALUE rb_enc_str_buf_cat(VALUE v,const char *s,long n,rb_encoding *e) { (void)v;
 const char *rb_enc_name(rb_encoding *e) { (void)e;DENIED("rb_enc_name"); }
 int rb_enc_mbminlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbminlen"); }
 int rb_enc_mbmaxlen(rb_encoding *e) { (void)e;DENIED("rb_enc_mbmaxlen"); }
+int rb_enc_mbcput(unsigned int c,void *p,rb_encoding *enc) { (void)c;(void)p;(void)enc;DENIED("rb_enc_mbcput"); }
+long rb_enc_strlen(const char *p,const char *e,rb_encoding *enc) { (void)p;(void)e;(void)enc;DENIED("rb_enc_strlen"); }
 unsigned int rb_enc_codepoint_len(const char *p,const char *e,int *n,rb_encoding *enc) { (void)p;(void)e;(void)n;(void)enc;DENIED("rb_enc_codepoint_len"); }
 VALUE sp_cext_check_convert(VALUE v,int t,const char *n,const char *m,VALUE c) { (void)v;(void)t;(void)n;(void)m;(void)c;DENIED("rb_check_convert_type"); }
 VALUE rb_any_to_s(VALUE v) { (void)v;DENIED("rb_any_to_s"); }

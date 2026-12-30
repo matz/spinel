@@ -1632,6 +1632,26 @@ VALUE rb_str_to_interned_str(VALUE value) {
     if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
     return sp_cext_value(sp_cext_intern_string(RSTRING_PTR(value)));
 }
+int rb_enc_mbcput(unsigned int c,void *to,rb_encoding *encoding) {
+    if(encoding==&utf8)return c>0x10ffff ? ONIGERR_TOO_BIG_WIDE_CHAR_VALUE : sp_utf8_encode(c,to);
+    if(encoding!=&ascii8bit && encoding!=&usascii)
+        rb_raise(rb_eNotImpError,"rb_enc_mbcput of %s is not supported",encoding->name);
+    if(c>0xff)rb_raise(rb_eRangeError,"%u out of char range",c);
+    *(unsigned char *)to=(unsigned char)c;
+    return 1;
+}
+long rb_enc_strlen(const char *p,const char *e,rb_encoding *encoding) {
+    if(encoding==&ascii8bit || encoding==&usascii)return e>p ? (long)(e-p) : 0;
+    if(encoding!=&utf8)rb_raise(rb_eNotImpError,"rb_enc_strlen of %s is not supported",encoding->name);
+    long count=0;
+    while(p<e) {
+        int n=1;
+        utf8_codepoint((const unsigned char *)p,(const unsigned char *)e,&n);
+        p+=n;
+        count++;
+    }
+    return count;
+}
 VALUE rb_str_new_frozen(VALUE value) {
     if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
     sp_RbVal r=sp_cext_rbval(value);

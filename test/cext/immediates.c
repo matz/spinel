@@ -16,6 +16,9 @@ int main(void) {
         assert(!NIL_P(v));
         assert(!SYMBOL_P(v));
     }
+    signed char byte = -1;
+    assert(FIX2INT(CHR2FIX(byte)) == 255);
+    assert(FIX2INT(RB_CHR2FIX(++byte)) == 0 && byte == 0);
     assert(!RTEST(Qfalse) && !RTEST(Qnil));
     assert(RTEST(Qtrue) && RTEST(Qundef));
     assert(NIL_P(Qnil) && !NIL_P(Qfalse));

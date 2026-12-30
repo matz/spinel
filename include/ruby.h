@@ -104,6 +104,8 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define FIX2LONG(v) sp_cext_fix2long((VALUE)(v))
 #define FIX2INT(v) ((int)FIX2LONG(v))
 #define RB_INT2FIX INT2FIX
+#define RB_CHR2FIX(c) INT2FIX((unsigned char)(c))
+#define CHR2FIX RB_CHR2FIX
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
 int rb_num2int(VALUE);
 VALUE rb_ll2inum(long long);
@@ -133,6 +135,7 @@ char rb_num2chr(VALUE);
 #define NUM2SHORT(v) rb_num2short((VALUE)(v))
 #define NUM2USHORT(v) rb_num2ushort((VALUE)(v))
 #define NUM2CHR(v) rb_num2chr((VALUE)(v))
+#define RB_NUM2CHR NUM2CHR
 VALUE rb_ull2inum(unsigned long long);
 #define ULL2NUM(v) rb_ull2inum((unsigned long long)(v))
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))

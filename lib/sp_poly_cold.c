@@ -11317,7 +11317,7 @@ sp_RbVal sp_poly_replace_any(sp_RbVal recv, sp_RbVal src) { recv = sp_arr_res(re
     if (!cs)
       sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_convert_src_name(src)));
     SP_GC_ROOT_STR(cs);
-    sp_String_set_bin_enc((sp_String *)recv.v.p, cs);
+    sp_String_replace_enc((sp_String *)recv.v.p, cs);
     return recv;
   }
   if (r_arr) {

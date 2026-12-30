@@ -14757,6 +14757,21 @@ static void an_tree_parents(const NodeTable *nt, int *parent, int *stack, char *
   }
 }
 
+/* Can the host of an --ext-entry method hand the program a class? Not where
+   it passes numbers and bools only and gets no object back, through which it
+   could store one or call a Proc with one. */
+static void scv_ext_entry(const char *cls, const char *meth, void *ud) {
+  Scv *s = ud;
+  Compiler *c = s->c;
+  int ci = comp_class_for_ext_entry(c, cls);
+  int mi = ci >= 0 ? comp_cmethod_in_chain(c, ci, meth, NULL) : -1;
+  Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
+  if (!m || m->yields || (m->blk_param && m->blk_param[0]) || !m->ret_rbs_seeded) { s->all = 1; return; }
+  TyKind r = m->ret_rbs_type;
+  if (r != TY_INT && r != TY_FLOAT && r != TY_BOOL && r != TY_STRING && r != TY_NIL) s->all = 1;
+  for (int i = 0; i < m->nparams; i++)
+    if (!m->pnames[i] || ext_param_scalar(scope_local(m, m->pnames[i])) == TY_UNKNOWN) s->all = 1;
+}
 static int class_value_sealed(Compiler *c, int cid) {
   const NodeTable *nt = c->nt;
   if (cid < 0 || cid >= c->nclasses) return 0;
@@ -14769,9 +14784,10 @@ static int class_value_sealed(Compiler *c, int cid) {
   ap->scv.unseal = NULL;
   size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
   Scv s = { .c = c, .nt = nt, .unnamed = -1, .plain_eq = -1, .reads_left = 8L * nt->count + 4096 };
-  /* (code no tree shows may find a class by any name, one spelled only in C
-     too: a C extension's rb_path2class) */
-  s.all = c->n_cext_extensions > 0 || sp_requires_fileless_feature();
+  /* (a class may come from C no tree shows: a C extension finds one by any
+     name (rb_path2class), and a library's host passes one) */
+  s.all = c->n_cext_extensions > 0 || (g_ext_classes && *g_ext_classes);
+  ext_entries_each(scv_ext_entry, &s);
   int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
   int *stack = (int *)sp_xmalloc(sizeof(int) * nn);
   char *seen = (char *)sp_xcalloc(nn, 1);

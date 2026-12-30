@@ -9316,6 +9316,8 @@ static int sp_argf_getc(FILE *in) {
 /* the lines ARGF has read, across its files: `$.` after Kernel#gets, as
    CRuby's ARGF.lineno */
 static sp_int sp_argf_lines;
+/* `$. = n`: the number $. answers, and the one ARGF's next line follows */
+sp_int sp_set_last_lineno(sp_int n) { sp_argf_lines = n; sp_last_lineno = n; return n; }
 static const char *sp_argf_gets_sep(const char *sep) {
   int para = sep && sp_str_byte_len(sep) == 0;
   const char *term = para ? "\n\n" : sep;
@@ -9380,7 +9382,10 @@ const char *sp_argf_gets(void) {
 const char *sp_argf_read(void) {
   sp_String *s = sp_String_new(""); SP_GC_ROOT(s);
   const char *line;
+  /* (read line by line, but a whole-stream read leaves $. and ARGF's count as they were, as CRuby's) */
+  sp_int lines = sp_argf_lines, last = sp_last_lineno;
   while ((line = sp_argf_gets())) sp_String_append_n(s, line, sp_str_byte_len(line));
+  sp_argf_lines = lines; sp_last_lineno = last;
   const char *r = sp_str_dup(s->data);
   if (sp_enc_default_ext_bin) sp_str_mark_binary((char *)r);
   return r;

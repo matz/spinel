@@ -1671,7 +1671,15 @@ static bool sp_gvar_alias_visit(const pm_node_t *node, void *data) {
   case PM_GLOBAL_VARIABLE_READ_NODE:
     a.to = sp_pool_str(cx->p, ((const pm_global_variable_read_node_t *)n->old_name)->name);
     if (sp_gvar_special(a.to)) a.kind = SP_GA_GVAR;
-    else { free(a.to); a.to = NULL; a.kind = SP_GA_NONE; }   /* an ordinary global: it undoes an earlier special alias of the name */
+    else {
+      /* an alias of a name an earlier alias made one of a special (`alias $one $<; alias $two $one`) aliases
+         that special; another ordinary global undoes an earlier special alias of the name */
+      const SpGvarAlias *prev = NULL;
+      for (int i = g_ngvar_alias - 1; i >= 0 && !prev; i--)
+        if (strcmp(g_gvar_alias[i].from, a.to) == 0) prev = &g_gvar_alias[i];
+      free(a.to); a.to = NULL; a.kind = SP_GA_NONE;
+      if (prev && prev->kind != SP_GA_NONE) { a.kind = prev->kind; a.to = prev->to ? strdup(prev->to) : NULL; a.number = prev->number; }
+    }
     if (a.kind == SP_GA_GVAR && strcmp(a.to, "$>") == 0) { free(a.to); a.to = strdup("$stdout"); }   /* (sp_gvar_canon) */
     break;
   case PM_BACK_REFERENCE_READ_NODE:
@@ -2308,14 +2316,6 @@ static void sp_emit_gvar_name(int id, pm_constant_id_t name) {
   else NAME("name", name);
   free(nm);
 }
-/* does the read of `name`, through its alias ga if any, read the special `want`? */
-static int sp_gvar_named(pm_constant_id_t name, const SpGvarAlias *ga, const char *want) {
-  if (ga) return ga->kind == SP_GA_GVAR && strcmp(ga->to, want) == 0;
-  char *nm = cstr(name);
-  int r = strcmp(nm, want) == 0;
-  free(nm);
-  return r;
-}
 
 /* Variable, constant, index, and call-assign node flattening (called from flatten_node). */
 static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
@@ -2610,8 +2610,6 @@ static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
       I("flags", 0);
       break;
     }
-    /* `$<` is ARGF, which it reads as (an alias of it too: English's $DEFAULT_INPUT) */
-    if (!g_in_gvar_alias && sp_gvar_named(n->name, ga, "$<")) { N(ConstantReadNode); emit_str(id, "name", "ARGF"); break; }
     N(GlobalVariableReadNode);
     if (ga) emit_str(id, "name", ga->to);
     else sp_emit_gvar_name(id, n->name);

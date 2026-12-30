@@ -23353,12 +23353,13 @@ static int emit_special_gvar_write_stmt(Compiler *c, int id, Buf *b, int indent,
   const char *gn = nt_str(nt, id, "name");
   if (!gn) return 0;
   /* `$. = n` sets the number the next read of $. answers (until a reader
-     takes another line), as CRuby's does */
-  if (sp_streq(gn, "$.")) {
+     takes another line), and ARGF's count, which Kernel#gets goes on from,
+     as CRuby's does */
+  if (nt_name_is(nt, id, SYM_GVAR_LINENO)) {
     emit_indent(b, indent);
-    buf_puts(b, "sp_last_lineno = ");
+    buf_puts(b, "sp_set_last_lineno(");
     if (v >= 0) emit_int_expr(c, v, b); else buf_puts(b, "0");
-    buf_puts(b, ";\n");
+    buf_puts(b, ");\n");
     return 1;
   }
   if (sp_streq(gn, "$-i")) {

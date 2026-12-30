@@ -17690,6 +17690,7 @@ static TyKind infer_gvar_read(Compiler *c, const NodeTable *nt, int id) {
     if (is_errinfo_gvar_name(nm)) return TY_EXCEPTION;
     if (sp_streq(nm, "$;") || sp_streq(nm, "$,")) return TY_NIL;
     if (sp_streq(nm, "$~")) return TY_MATCHDATA;
+    if (sp_streq(nm, "$<")) return TY_ARGF;
   }
   const char *rn = NULL;
   LocalVar *lv = infer_gvar_slot(c, nt, id, &rn);

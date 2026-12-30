@@ -63119,10 +63119,12 @@ static int cn_inline_mixin_module(NodeTable *nt, int *parent, int id) {
   parent[id] = args;
   return 1;
 }
-/* The one statement of def d when it mixes a new module into self, `include(Module.new do ... end)`: the call, or -1. */
+/* The one statement of def d when it mixes a new module into self, `include(Module.new do ... end)`: the call, or -1.
+   (cn_inline_macro_modules leaves a nil ahead of it.) */
 static int cn_module_macro_stmt(const NodeTable *nt, int d) {
   int body = nt_ref(nt, d, "body"), n = 0, ac = 0;
   const int *ss = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (n == 2 && nt_kind(nt, ss[0]) == NK_NilNode) { ss++; n--; }
   if (n != 1 || nt_kind(nt, ss[0]) != NK_CallNode || nt_ref(nt, ss[0], "block") >= 0) return -1;
   int recv = nt_ref(nt, ss[0], "receiver");
   const char *nm = nt_str(nt, ss[0], "name");
@@ -63133,6 +63135,22 @@ static int cn_module_macro_stmt(const NodeTable *nt, int d) {
   if (mr < 0 || nt_kind(nt, mr) != NK_ConstantReadNode || !nt_str(nt, av[0], "name") ||
       !is_module_new(nt_str(nt, mr, "name"), nt_str(nt, av[0], "name")) || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
   return ss[0];
+}
+/* Write the module of a method that is only `mod = Module.new do ... end` and `include mod` where it is mixed in. */
+static int cn_inline_macro_modules(NodeTable *nt) {
+  int *parent = NULL, changed = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    int body = nt_ref(nt, d, "body"), n = 0;
+    const int *ss = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    int v = n == 2 && nt_kind(nt, ss[0]) == NK_LocalVariableWriteNode ? nt_ref(nt, ss[0], "value") : -1;
+    int mr = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1, blk = mr >= 0 ? nt_ref(nt, v, "block") : -1;
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_kind(nt, mr) != NK_ConstantReadNode || !nt_str(nt, v, "name") ||
+        !is_module_new(nt_str(nt, mr, "name"), nt_str(nt, v, "name"))) continue;
+    if (!parent && !(parent = an_build_parent_index(nt, nt->count))) return 0;
+    changed |= cn_inline_mixin_module(nt, parent, v);
+  }
+  free(parent);
+  return changed;
 }
 static const char *cn_top_name(const NodeTable *nt, const int *parent, int cls);
 /* May a constant Module of the program's stand before the builtin's in some class or module? */
@@ -63163,15 +63181,15 @@ static int cn_reads_lexical_scope(const NodeTable *nt, int node) {
 }
 /* Does the statement mean the same in the class body as in the method: no return, yield, super or rest of the frame, no
    write of a parameter? (`eval` reads the frame's locals by name.) in_method: node stands in the block of a
-   define_method, whose super is that method's; moved: the class the super looks above would change. */
-static int cn_macro_stmt_moves(const NodeTable *nt, int node, char *const *params, int np, int moved, int in_method) {
+   define_method, whose super is that method's and looks above the new module, wherever the module is written. */
+static int cn_macro_stmt_moves(const NodeTable *nt, int node, char *const *params, int np, int in_method) {
   static const char *const frame[] = { "binding", "__method__", "__callee__", "block_given?", "caller", "caller_locations",
                                        "local_variables", "eval" };
   NodeKind k = nt_kind(nt, node);
   const char *nm = nt_str(nt, node, "name");
   if (k == NK_ReturnNode || k == NK_YieldNode) return 0;
   if (k == NK_DefNode) return 1;
-  if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && (moved || !in_method)) return 0;
+  if ((k == NK_SuperNode || k == NK_ForwardingSuperNode) && !in_method) return 0;
   /* (on any receiver, `self.binding`, `Kernel.eval`, or a name a send is given) */
   const char *fn = k == NK_CallNode ? nm : k == NK_SymbolNode ? nt_str(nt, node, "value") : k == NK_StringNode ? nt_str(nt, node, "content") : NULL;
   if (fn)
@@ -63180,7 +63198,7 @@ static int cn_macro_stmt_moves(const NodeTable *nt, int node, char *const *param
     for (int i = 0; i < np; i++) if (sp_streq(nm, params[i])) return 0;
   int ch, blk = k == NK_CallNode && nm && is_define_method_name(nm) ? nt_ref(nt, node, "block") : -1;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
-    if (!cn_macro_stmt_moves(nt, ch, params, np, moved, in_method || (blk >= 0 && ch == blk))) return 0;
+    if (!cn_macro_stmt_moves(nt, ch, params, np, in_method || (blk >= 0 && ch == blk))) return 0;
   return 1;
 }
 /* Name the statement's reads of the method's parameters by the locals the class body holds them in. */
@@ -63307,16 +63325,16 @@ static int cn_name_taken_away(const NodeTable *nt, const char *nm) {
    The call becomes the method's statement, behind locals that hold the arguments, and cn_inline_literals reads them. */
 static int cn_expand_module_macros(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0, serial = 0, any = 0;
+  int changed = cn_inline_macro_modules(nt), n0 = nt->count, serial = 0, any = 0;
   NT_FOREACH_KIND(nt, NK_DefNode, d) any |= cn_module_macro_stmt(nt, d) >= 0;
-  if (!any) return 0;
+  if (!any) return changed;
   /* (numbered above any local of the program's so named) */
   for (int id = 0, k; id < n0; id++) {
     const char *nm = nt_str(nt, id, "name");
     if (nm && sscanf(nm, "__module_macro_%d", &k) == 1 && k >= serial && k < 1000000000) serial = k + 1;
   }
   int *parent = an_build_parent_index(nt, n0), *order = sp_xcalloc((size_t)n0, sizeof *order), at = 0;
-  if (!parent) { free(order); return 0; }
+  if (!parent) { free(order); return changed; }
   unsigned char *skip = sp_xcalloc((size_t)n0, 1);
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     int st = d < n0 ? cn_module_macro_stmt(nt, d) : -1;
@@ -63355,7 +63373,7 @@ static int cn_expand_module_macros(Compiler *c) {
     }
     int *args = sp_xmalloc(sizeof *args * (size_t)(ac + 1));
     if (ac) memcpy(args, av, sizeof *args * (size_t)ac);
-    if (cn_macro_stmt_moves(nt, st, params, np, moved, 0) &&
+    if (cn_macro_stmt_moves(nt, st, params, np, 0) &&
         !(moved && (cn_reads_lexical_scope(nt, st) || cn_module_shadowed(nt, parent)))) {
       int list = parent[id], ln = 0, k = 0;
       int copy = nt_clone_subtree(nt, st);

@@ -14150,13 +14150,23 @@ int emit_poly_native_splat_arm(Compiler *c, int k, int nk, const char *name, int
    (putc(65) vs putc("A")), a slot a boxed element cannot fill -- is refused:
    the fixed-count binding would take the array itself. recv < 0 for a
    constructor, or for a receiver given as C text, recv_c (a native
-   subclass's super, on self). Answers 0 for a call without a splat. */
+   subclass's super, on self). Answers 0 for a call without a splat, but for a
+   super whose keywords are a `**h` alone: whether that is an argument is the
+   run's to say too, unless no binding takes the gathered arguments. */
 static int native_splat_call(Compiler *c, int id, int cid, const char *name, int recv, const char *recv_c,
                              int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
   int kind = recv < 0 && !recv_c;
   int has_splat = nt_argv_has_splat(nt, argv, argc);
-  if (!has_splat) return 0;
+  int is_super = recv_c || (kind && g_cg.fn.native_into), kwn = -1;
+  int kwh = is_super && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
+  if (kwh >= 0) {   /* (`**h` alone may be empty, which passes no argument) */
+    int ne = 0, all = 1;
+    const int *el = nt_arr(nt, kwh, "elements", &ne);
+    for (int e = 0; e < ne; e++) all &= nt_kind(nt, el[e]) == NK_AssocSplatNode;
+    if (all) kwn = ++g_tmp;
+  }
+  if (!has_splat && kwn < 0) return 0;
   /* a name the class binds none of is its Ruby method's (StringIO#printf,
      a def on the native class), which takes the splat as any method does */
   { int bound = 0;
@@ -14168,14 +14178,6 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
   char why[160];
   snprintf(why, sizeof why, "%s%s%s with a splat argument (no binding takes the gathered arguments)",
            c->classes[cid].name, kind ? "." : "#", name);
-  int is_super = recv_c || (kind && g_cg.fn.native_into), kwn = -1;
-  int kwh = is_super && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[argc - 1] : -1;
-  if (kwh >= 0) {   /* (`**h` alone may be empty, which passes no argument) */
-    int ne = 0, all = 1;
-    const int *el = nt_arr(nt, kwh, "elements", &ne);
-    for (int e = 0; e < ne; e++) all &= nt_kind(nt, el[e]) == NK_AssocSplatNode;
-    if (all) kwn = ++g_tmp;
-  }
   char kws[32];
   if (kwn >= 0) snprintf(kws, sizeof kws, "_t%d", kwn);
   else snprintf(kws, sizeof kws, "1");
@@ -14189,7 +14191,10 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
     }
   }
   NativeSplat ns;
-  if (!native_splat_bindings(c, cid, kind, name, &ns)) unsupported(c, id, why);
+  if (!native_splat_bindings(c, cid, kind, name, &ns)) {
+    if (!has_splat) return 0;
+    unsupported(c, id, why);
+  }
   Repr rr = repr_of(c, id);
   TyKind ret = rr.as_ty;
   /* (a subclass's construction runs the in-place twins, which answer nothing) */
@@ -14197,8 +14202,11 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
   int tv = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp;
   Buf sw; memset(&sw, 0, sizeof sw);
   if (!emit_native_splat_switch(c, &ns, cid, cid, kind, name, tv, ta, tr, ret, 0, voidret, rr.kind == RK_BOXED,
-                                kwh >= 0 ? kws : NULL, &sw))
+                                kwh >= 0 ? kws : NULL, &sw)) {
+    free(sw.p);
+    if (!has_splat) return 0;
     unsupported(c, id, why);
+  }
   buf_puts(b, "({");
   if (recv_c)
     buf_printf(b, " sp_RbVal _t%d = {0}; _t%d.tag = SP_TAG_OBJ; _t%d.v.p = (void *)(%s);", tv, tv, tv, recv_c);

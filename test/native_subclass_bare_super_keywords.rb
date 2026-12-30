@@ -95,3 +95,17 @@ rescue IOError => e
   puts e.message
 end
 p Tagged.new(+"t").read, Tagged.new.tag
+
+# an empty `**k` is no argument, without a splat as well
+class Kept < StringIO
+  def initialize(s = +"", **k)
+    super
+  end
+
+  def write(x, **k) = super
+  def gets(sep, **k) = super(sep, **k)
+end
+k = Kept.new
+p k.write("x"), k.write("y", a: 1), k.string
+k = Kept.new(+"ab\ncd\n")
+p k.gets("b"), k.gets("\n", chomp: true), k.gets("\n", chomp: true)

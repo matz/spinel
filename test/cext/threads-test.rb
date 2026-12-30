@@ -59,9 +59,18 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     stressed = run(waiting_exe, env: {'SPINEL_WORKERS' => workers.to_s, 'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'})
     raise "GC stress changed callback output: #{stressed}" unless stressed == actual
   end
+  source = File.join(tmp, 'launch.rb')
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/launch.rb'), source)
+  launch = File.join(tmp, 'launch')
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', launch)
+  expected = "Thread\ntrue\n42\nin the thread\n42\n"
+  [1, 2, 4].each do |workers|
+    actual = run(launch, env: {'SPINEL_WORKERS' => workers.to_s, 'SPINEL_GC_STRESS' => '1'})
+    raise "unexpected thread result: #{actual}" unless actual == expected
+  end
   native = File.join(tmp, 'native'); FileUtils.mkdir_p(native)
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/sample.c'), File.join(native, 'cxl_sample.c'))
-  %w[program interrupt parked schednames waiting].each do |name|
+  %w[program interrupt parked schednames waiting launch].each do |name|
     FileUtils.cp(File.join(ROOT, "test/cext/threads/#{name}.rb"), File.join(native, "#{name}.rb"))
   end
   Dir.chdir(native) do
@@ -71,6 +80,7 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     raise 'CRuby interruption differs' unless run(RbConfig.ruby, 'interrupt.rb') == "kill ensured\ninterrupted\nraise ensured\n1\n"
     raise 'CRuby class handles differ' unless run(RbConfig.ruby, 'schednames.rb') == names
     raise 'CRuby callback differs' unless run(RbConfig.ruby, 'waiting.rb') == WAITING
+    raise 'CRuby thread result differs' unless run(RbConfig.ruby, 'launch.rb') == expected
     raise 'CRuby parked differs' unless run(RbConfig.ruby, 'parked.rb') == PARKED
   end
 end

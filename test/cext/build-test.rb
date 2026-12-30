@@ -168,6 +168,32 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   rescue CextBuild::Refusal => error
     raise unless error.message.include?('native_setup') && error.message.include?('not allowed during Init')
   end
+  # A call compiled only with SP_THREADS still gets its stub in the loader.
+  File.write(source, <<~C)
+    #include <ruby.h>
+    static VALUE worker(void *arg) { (void)arg; return Qnil; }
+    static VALUE start(VALUE self) {
+      (void)self; (void)worker;
+    #ifdef SP_THREADS
+      rb_obj_alloc(rb_cObject);
+      rb_class_new_instance_kw(1, &self, rb_cObject, 0);
+      rb_funcall(self, SYM2ID(self), 1, self);
+      return rb_thread_create(worker, 0);
+    #else
+      return Qnil;
+    #endif
+    }
+    void Init_sample(void) {
+      VALUE m = rb_define_module("BuildSample");
+      rb_define_singleton_method(m, "start", start, 0);
+    }
+  C
+  threaded = CextBuild.build(recipe, cache: cache)
+  loader = File.read(File.join(threaded.fetch('include'), 'sample.rb'))
+  raise 'a threaded-only call lost its stub' unless loader.include?('"Thread.new(&block)"') && loader.include?('"allocate"')
+  raise 'a threaded-only constructor lost its stub' unless loader.include?('__cext_stub(8, "new", 1)')
+  raise 'a threaded-only computed ID lost its stub' unless loader.include?('__cext_stub(5, "", 1)')
+  raise 'a threaded-only call left the host closed' unless loader.match?(/__cext_extension\("sample", "Init_sample", 1, false,/)
   File.write(source, <<~C)
     #include <ruby.h>
     void Init_sample(void) {

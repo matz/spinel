@@ -10590,7 +10590,7 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
 /* Does class or module cls answer `name` itself at ar arguments (blk: and a block): a class operation, or superclass,
    which has no row there */
 static int ver_class_reader(Compiler *c, int cls, const char *name, int ar, int blk) {
-  return (ar >= 0 && bop_class_answers(name, ar, blk)) ||
+  return (ar >= 0 && bop_class_answers(name, ar, blk)) || (!blk && bop_class_reader(name, ar)) ||
          (!ar && !blk && sp_streq(name, "superclass") && !comp_class_is_module(c, &c->classes[cls]));
 }
 /* Is each method of `name` a class's or module's class method, and are they more than a kept answer lists as its owners

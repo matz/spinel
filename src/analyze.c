@@ -5703,7 +5703,7 @@ static int give_self_predicates_a_receiver(Compiler *c) {
     } else {
       if (ocid < 0 || ocid >= c->nclasses) continue;
       /* (in a class method self is the class, which answers these on a written self) */
-      if (osc->is_cmethod && !is_tap_name(nm) && !sp_streq(nm, "yield_self") && !sp_streq(nm, "display")) continue;
+      if (osc->is_cmethod && !is_tap_name(nm) && !sp_streq(nm, "yield_self") && !sp_streq(nm, "display") && !sp_streq(nm, "instance_variables")) continue;
       if (call_target(c, id, ocid, nm, osc->is_cmethod ? CT_CMETHOD : 0, NULL) >= 0) continue;
       if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) continue;
     }
@@ -36975,7 +36975,7 @@ static void ivr_cmethod_access(Compiler *c, int id, const char *nm) {
 static void desugar_ivar_reflection_self_recv(Compiler *c) {
   NodeTable *ntm = (NodeTable *)c->nt;
   int nend = ntm->count;
-  int *self_ids = NULL, *self_scopes = NULL, npend = 0, cap = 0, *cms = NULL, ncm = 0, ccap = 0;
+  int *self_ids = NULL, *self_scopes = NULL, *self_calls = NULL, npend = 0, cap = 0, *cms = NULL, ncm = 0, ccap = 0;
   for (int id = 0; id < nend; id++) {
     if (nt_kind(ntm, id) != NK_CallNode) continue;
     if (nt_ref(ntm, id, "receiver") >= 0) continue;
@@ -36999,12 +36999,17 @@ static void desugar_ivar_reflection_self_recv(Compiler *c) {
     nt_set_self_receiver(ntm, id, sid);
     if (npend == cap) { cap = cap ? cap * 2 : 8;
       self_ids = sp_xrealloc(self_ids, (size_t)cap * sizeof(int));
-      self_scopes = sp_xrealloc(self_scopes, (size_t)cap * sizeof(int)); }
+      self_scopes = sp_xrealloc(self_scopes, (size_t)cap * sizeof(int));
+      self_calls = sp_xrealloc(self_calls, (size_t)cap * sizeof(int)); }
+    self_calls[npend] = id;
     self_ids[npend] = sid; self_scopes[npend] = c->nscope[id]; npend++;
   }
   if (ntm->count != nend) comp_grow_node_arrays(c);
-  for (int k = 0; k < npend; k++) c->nscope[self_ids[k]] = self_scopes[k];
-  free(self_ids); free(self_scopes);
+  for (int k = 0; k < npend; k++) {
+    c->nscope[self_ids[k]] = self_scopes[k];
+    if (c->node_cbody) c->node_cbody[self_ids[k]] = c->node_cbody[self_calls[k]];   /* (a class body's self is the class) */
+  }
+  free(self_ids); free(self_scopes); free(self_calls);
   /* a class method's call written in the def's own body: in a block or a
      lambda, self may be another value (`base.class_eval do ... end`) */
   int nok = 0;

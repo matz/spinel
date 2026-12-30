@@ -11352,7 +11352,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     { *out = poly_recv_defines(c, id, name) ? TY_POLY : TY_BOOL; return 1; }
   }
   if (recv >= 0 && sp_streq(name, "instance_variables") && argc == 0 &&
-      (rt == TY_POLY || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
+      (rt == TY_POLY || rt == TY_CLASS || (rt == TY_EXCEPTION && !exc_class_defines(c, id, name))) &&
       nt_ref(nt, id, "block") < 0)
     { *out = poly_recv_defines(c, id, name) ? TY_POLY : TY_POLY_ARRAY; return 1; }
 

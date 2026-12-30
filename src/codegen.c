@@ -4756,7 +4756,7 @@ void emit_cm_civ_picks(Compiler *c, int si, int pop, Buf *b) {
     if (!nf) continue;
     const char *iv = iv_c(di->ivars[j] + 1);
     for (int set = 0; set < 2; set++) {
-      if (set && !civ_defined_probed(c, di->ivars[j])) break;
+      if (set && !civ_slot_flagged(c, d, di->ivars[j])) break;
       const char *sf = set ? "__set" : "";
       if (pop) { buf_printf(b, "#pragma pop_macro(\"civ_%s_%s%s\")\n", comp_class_sym(di), iv, sf); continue; }
       buf_printf(b, "#pragma push_macro(\"civ_%s_%s%s\")\n#undef civ_%s_%s%s\n#define civ_%s_%s%s (*(", comp_class_sym(di), iv, sf,
@@ -4766,6 +4766,12 @@ void emit_cm_civ_picks(Compiler *c, int si, int pop, Buf *b) {
       if (civ_slot_per_builtin(c, d)) buf_printf(b, "&civ_%s_%s%s__tab[SP_CIV_SLOT(_sp_cls)]))\n", comp_class_sym(di), iv, sf);
       else buf_printf(b, "&civ_%s_%s%s))\n", comp_class_sym(di), iv, sf);
     }
+    if (!civ_mapped(c, d)) continue;
+    if (pop) { buf_printf(b, "#pragma pop_macro(\"civ_%s_%s__k\")\n", comp_class_sym(di), iv); continue; }
+    buf_printf(b, "#pragma push_macro(\"civ_%s_%s__k\")\n#undef civ_%s_%s__k\n#define civ_%s_%s__k ((sp_Class){", comp_class_sym(di), iv,
+               comp_class_sym(di), iv, comp_class_sym(di), iv);
+    for (int f = 0; f < nf; f++) buf_printf(b, "!_sp_cls.name && _sp_cls.cls_id == %d ? %d : ", fam[f], fam[f]);
+    buf_printf(b, "%d, NULL})\n", d);
   }
   free(fam);
 }
@@ -35059,7 +35065,7 @@ static void emit_class_statics(Compiler *c, Buf *b, Buf *mk) {
       int table = civ_slot_per_builtin(c, i);
       if (table && !civ_prelude) { emit_civ_slot_prelude(b); civ_prelude = 1; }
       const char *iv = ci->ivars[j];
-      if (i == c->toplevel_class && !main_n && main_ivars_ordered(c)) { buf_puts(b, "static int sp_main_ivars_n = 0;\n"); main_n = 1; }
+      if (!main_n && civ_ordered(c, i)) { buf_puts(b, "static int sp_main_ivars_n = 0;\n"); main_n = 1; }
       emit_civ_slot_decl(c, i, iv, optional ? oint_ctype(t) : NULL, t, static_slot_init(t, optional), b);
       /* A reopening of Class can share Module's table, marked there. */
       if (table && holder_shared_module_ivar(c, i, iv) >= 0) continue;

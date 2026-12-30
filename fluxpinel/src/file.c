@@ -1664,24 +1664,14 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       return fx_file_fn(name, argc, argv, out);
     if (FX_IS("popen") && argc >= 1) return fx_io_popen(argc, argv, blk, out);
     /* IO.console (io/console): the terminal of the process, /dev/tty opened
-       once for reading and writing and answered each time, as CRuby does;
-       nil when the process has none. The handle is a File by its path, in
-       sync; L.console holds it, a root for the life of the process
-       (main.c), since a program need not keep the value itself.
-       IO.console(name, *args) sends name to it, as CRuby's does. */
+       once and rooted by libspinel_rt's sp_io_console(), or nil when the
+       process has none. IO.console(name, *args) sends name to it. */
     if (fx_console_loaded && FX_IS("console")) {
-      if (L.console.tag == SP_TAG_NIL || sp_File_closed_p((sp_File *)L.console.v.p)) {
-        int fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
-        if (fd < 0) { *out = sp_box_nil(); return 1; }
-        sp_File *f = sp_io_fdopen_ex(fd, SPL("r+"), 1);
-        SP_GC_ROOT(f);
-        f->path = SPL("/dev/tty");   /* a literal with the marker byte: nothing to collect */
-        f->is_file = 1;
-        setvbuf(f->fp, NULL, _IONBF, 0);
-        sp_File_set_sync(f, 1);
-        L.console = sp_box_obj(f, SP_BUILTIN_IO);
-      }
-      *out = argc == 0 ? L.console : fx_send(L.console, fx_name_arg(argv[0]), argc - 1, argv + 1);
+      sp_File *f = sp_io_console();
+      if (!f) { *out = sp_box_nil(); return 1; }
+      sp_RbVal con = sp_box_obj(f, SP_BUILTIN_IO);
+      SP_GC_ROOT_RBVAL(con);
+      *out = argc == 0 ? con : fx_send(con, fx_name_arg(argv[0]), argc - 1, argv + 1);
       return 1;
     }
   }

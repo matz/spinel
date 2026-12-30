@@ -29,7 +29,9 @@
 #include <sys/stat.h> /* stat() for the File predicates */
 #include <sys/ioctl.h> /* TIOCGWINSZ for #winsize */
 #if !defined(__wasi__) && !defined(_WIN32)
-#include <termios.h>   /* io/console's IO#raw / IO#noecho */
+#include <termios.h>   /* io/console's IO#raw / IO#noecho / IO#cooked */
+#elif defined(_WIN32)
+#include <io.h>        /* _get_osfhandle for io/console */
 #endif
 #include <sys/socket.h> /* the Socket:: constants */
 #ifdef __linux__
@@ -2330,16 +2332,19 @@ sp_IntArray *sp_File_winsize(sp_File *f) {
   return a;
 }
 
-/* io/console's IO#raw { } and IO#noecho { }, which the analysis turns into
-   `s = io.__sp_tty_mode(kind); begin ... ensure io.__sp_tty_restore(s) end`.
+/* io/console's IO#raw { }, IO#noecho { }, IO#cooked { } and their bang forms.
+   Spinel desugars the block forms into
+   `s = io.__sp_tty_mode(kind); begin ... ensure io.__sp_tty_restore(s) end`,
+   and Fluxpinel calls the same runtime entries directly.
    The terminal's settings are saved and the mode set as CRuby's console.c
    sets it (set_rawmode: cfmakeraw, then ECHOE and ECHOK off; set_noecho:
-   ECHO, ECHOE, ECHOK and ECHONL off), applied with TCSANOW. A handle that is
-   not a terminal raises tcgetattr's Errno (ENOTTY), as CRuby's does. Answers
-   the slot the saved settings sit in, for the restore; nested modes take a
-   slot each. */
-#if defined(__wasi__) || defined(_WIN32)
-/* No termios: no handle is a terminal whose mode can be set. */
+   ECHO, ECHOE, ECHOK and ECHONL off; set_cookedmode: canonical line discipline
+   and echo back on), applied with TCSANOW on POSIX and SetConsoleMode on
+   Windows. A handle that is not a terminal raises ENOTTY, as CRuby's does.
+   Answers the slot the saved settings sit in, for the restore; nested modes
+   take a slot each. */
+#if defined(__wasi__)
+/* No termios or console mode: no handle is a terminal whose mode can be set. */
 sp_int sp_File_tty_mode(sp_File *f, sp_int kind) {
   (void)kind;
   SP_IO_OPEN(f);
@@ -2347,29 +2352,64 @@ sp_int sp_File_tty_mode(sp_File *f, sp_int kind) {
   return 0;
 }
 sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) { (void)intr; (void)vmin; (void)vtime; return sp_File_tty_mode(f, kind); }
+sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) { (void)intr; (void)vmin; (void)vtime_ds; return sp_File_tty_mode(f, kind); }
 sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) { return sp_File_tty_mode_opts(f, kind, intr, vmin, vtime); }
+sp_int sp_File_tty_set_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) { return sp_File_tty_mode_ds(f, kind, intr, vmin, vtime_ds); }
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot) { (void)f; (void)slot; return 0; }
 #else
-#define SP_TTY_SLOTS 16
-static struct termios sp_tty_saved[SP_TTY_SLOTS];
-static int sp_tty_saved_fd[SP_TTY_SLOTS];
-static int sp_tty_saved_used[SP_TTY_SLOTS];
-sp_int sp_File_tty_mode(sp_File *f, sp_int kind) { return sp_File_tty_mode_opts(f, kind, -1, -1, -1); }
-/* ... with raw's keywords: intr 1 keeps the interrupt keys live (ISIG,
-   BRKINT and OPOST stay, as CRuby's set_rawmode with intr: true), min and
-   time set the read's VMIN and VTIME; -1 leaves each as the mode has it. */
+#ifdef _WIN32
+/* The console of Windows has no termios: set the mode of the console handle.
+   Only the calls this section makes are declared, as <windows.h> would bring
+   its own sockets next to the shim's. */
+__declspec(dllimport) int __stdcall GetConsoleMode(void *h, unsigned long *mode);
+__declspec(dllimport) int __stdcall SetConsoleMode(void *h, unsigned long mode);
+#define SP_CON_PROCESSED_INPUT 0x0001
+#define SP_CON_LINE_INPUT      0x0002
+#define SP_CON_ECHO_INPUT      0x0004
+#define SP_CON_VT_INPUT        0x0200
+typedef unsigned long sp_tty_state;
+static int sp_tty_get(int fd, sp_tty_state *st) {
+  void *h = (void *)_get_osfhandle(fd);
+  if (h == (void *)-1 || !GetConsoleMode(h, st)) { errno = ENOTTY; return -1; }
+  return 0;
+}
+static int sp_tty_put(int fd, const sp_tty_state *st) {
+  void *h = (void *)_get_osfhandle(fd);
+  if (h == (void *)-1 || !SetConsoleMode(h, *st)) { errno = ENOTTY; return -1; }
+  return 0;
+}
+/* min: and time: have no Windows console mode; intr: keeps Ctrl-C as a signal. */
+static void sp_tty_apply(sp_tty_state *t, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
+  (void)vmin; (void)vtime_ds;
+  if (kind == 1) {
+    *t &= ~(unsigned long)(SP_CON_LINE_INPUT | SP_CON_ECHO_INPUT);
+    /* set, not kept: an outer raw (or a raw!) has cleared it */
+    if (intr == 1) *t |= SP_CON_PROCESSED_INPUT;
+    else *t &= ~(unsigned long)SP_CON_PROCESSED_INPUT;
+    *t |= SP_CON_VT_INPUT;
+  } else if (kind == 3) {
+    *t |= (unsigned long)(SP_CON_PROCESSED_INPUT | SP_CON_LINE_INPUT | SP_CON_ECHO_INPUT);
+    *t &= ~(unsigned long)SP_CON_VT_INPUT;
+  } else {
+    *t &= ~(unsigned long)SP_CON_ECHO_INPUT;
+  }
+}
+#else
+typedef struct termios sp_tty_state;
+static int sp_tty_get(int fd, sp_tty_state *st) { return tcgetattr(fd, st); }
+static int sp_tty_put(int fd, const sp_tty_state *st) { return tcsetattr(fd, TCSANOW, st); }
 /* The mode on the settings read from the terminal: raw (kind 1) is
    cfmakeraw's, keeping the interrupt keys with intr, and min and time set
-   the read's VMIN and VTIME -- time in seconds, VTIME in tenths, as CRuby
-   multiplies it; noecho (2) drops the echo flags alone; cooked (3) turns
-   the line discipline back on, as CRuby's set_cookedmode. */
-static void sp_tty_apply(struct termios *t, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
+   the read's VMIN and VTIME (vtime_ds in tenths of a second); noecho (2)
+   drops the echo flags alone; cooked (3) turns the line discipline back on,
+   as CRuby's set_cookedmode. */
+static void sp_tty_apply(sp_tty_state *t, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
   if (kind == 1) {
     cfmakeraw(t);
     t->c_lflag &= ~(tcflag_t)(ECHOE | ECHOK);
     if (intr == 1) { t->c_iflag |= BRKINT; t->c_lflag |= ISIG; t->c_oflag |= OPOST; }
     if (vmin >= 0) t->c_cc[VMIN] = (cc_t)vmin;
-    if (vtime >= 0) t->c_cc[VTIME] = (cc_t)(vtime * 10);
+    if (vtime_ds >= 0) t->c_cc[VTIME] = (cc_t)vtime_ds;
   } else if (kind == 3) {
     t->c_iflag |= (tcflag_t)(BRKINT | ISTRIP | ICRNL | IXON);
     t->c_oflag |= (tcflag_t)OPOST;
@@ -2378,43 +2418,101 @@ static void sp_tty_apply(struct termios *t, sp_int kind, sp_int intr, sp_int vmi
     t->c_lflag &= ~(tcflag_t)(ECHO | ECHOE | ECHOK | ECHONL);
   }
 }
-sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
-  SP_IO_OPEN(f);
-  int fd = (int)sp_File_fileno(f);
-  struct termios t;
-  if (tcgetattr(fd, &t) != 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
-  int slot = -1;
-  for (int i = 0; i < SP_TTY_SLOTS; i++) if (!sp_tty_saved_used[i]) { slot = i; break; }
-  if (slot < 0) sp_raise_cls("RuntimeError", "io/console: terminal modes nested too deep");
-  sp_tty_saved[slot] = t;
-  sp_tty_saved_fd[slot] = fd;
-  sp_tty_saved_used[slot] = 1;
-  sp_tty_apply(&t, kind, intr, vmin, vtime);
-  if (tcsetattr(fd, TCSANOW, &t) != 0) {
+#endif
+/* Overflow-safe seconds -> tenths conversion for AOT sp_File_tty_mode_opts /
+   sp_File_tty_set (which pass an integer seconds value, or -1 when unset). */
+static sp_int sp_tty_sec_to_ds(sp_int vtime) {
+  if (vtime < (sp_int)(INT_MIN / 10) || vtime > (sp_int)(INT_MAX / 10))
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)vtime));
+  return vtime < 0 ? -1 : vtime * 10;
+}
+#define SP_TTY_SLOTS 16
+static sp_tty_state sp_tty_saved[SP_TTY_SLOTS];
+static int sp_tty_saved_fd[SP_TTY_SLOTS];
+/* 3-state slot lock: 0 = free, 1 = busy (writing or draining), 2 = active. */
+static int sp_tty_saved_state[SP_TTY_SLOTS];
+sp_int sp_File_tty_mode(sp_File *f, sp_int kind) { return sp_File_tty_mode_ds(f, kind, -1, -1, -1); }
+/* ... with raw's keywords: intr 1 keeps the interrupt keys live (ISIG,
+   BRKINT and OPOST stay, as CRuby's set_rawmode with intr: true), min and
+   time set the read's VMIN and VTIME; -1 leaves each as the mode has it. */
+sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
+  int fd = sp_io_fd_use(f);
+  sp_tty_state t;
+  if (sp_tty_get(fd, &t) != 0) {
     int e = errno;
-    sp_tty_saved_used[slot] = 0;
+    sp_io_fd_unuse(f);
     sp_raise_cls(sp_errno_class_name(e), strerror(e));
   }
+  int slot = -1;
+  for (int i = 0; i < SP_TTY_SLOTS; i++) {
+    int expected = 0;
+    if (SP_ATOMIC_CAS(&sp_tty_saved_state[i], &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0) {
+    sp_io_fd_unuse(f);
+    sp_raise_cls("RuntimeError", "io/console: terminal modes nested too deep");
+  }
+  sp_tty_saved[slot] = t;
+  sp_tty_saved_fd[slot] = fd;
+  sp_tty_apply(&t, kind, intr, vmin, vtime_ds);
+  int r = sp_tty_put(fd, &t);
+  int e = errno;
+  sp_io_fd_unuse(f);
+  if (r != 0) {
+    SP_ATOMIC_STORE(&sp_tty_saved_state[slot], 0, __ATOMIC_RELEASE);
+    sp_raise_cls(sp_errno_class_name(e), strerror(e));
+  }
+  SP_ATOMIC_STORE(&sp_tty_saved_state[slot], 2, __ATOMIC_RELEASE);
   return (sp_int)slot;
 }
-/* raw!: the mode set for good, so no settings are saved and no slot is
-   taken. Through the slot-keeping entry each raw! held one of the sixteen
+sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
+  if (vmin < (sp_int)INT_MIN || vmin > (sp_int)INT_MAX)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)vmin));
+  return sp_File_tty_mode_ds(f, kind, intr, vmin, sp_tty_sec_to_ds(vtime));
+}
+/* raw! / cooked!: the mode set for good, so no settings are saved and no slot
+   is taken. Through the slot-keeping entry each raw! held one of the sixteen
    slots, and the seventeenth call raised "terminal modes nested too deep". */
-sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
-  SP_IO_OPEN(f);
-  int fd = (int)sp_File_fileno(f);
-  struct termios t;
-  if (tcgetattr(fd, &t) != 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
-  sp_tty_apply(&t, kind, intr, vmin, vtime);
-  if (tcsetattr(fd, TCSANOW, &t) != 0) { int e = errno; sp_raise_cls(sp_errno_class_name(e), strerror(e)); }
+sp_int sp_File_tty_set_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
+  int fd = sp_io_fd_use(f);
+  sp_tty_state t;
+  if (sp_tty_get(fd, &t) != 0) {
+    int e = errno;
+    sp_io_fd_unuse(f);
+    sp_raise_cls(sp_errno_class_name(e), strerror(e));
+  }
+  sp_tty_apply(&t, kind, intr, vmin, vtime_ds);
+  int r = sp_tty_put(fd, &t);
+  int e = errno;
+  sp_io_fd_unuse(f);
+  if (r != 0) sp_raise_cls(sp_errno_class_name(e), strerror(e));
   return 0;
 }
-/* The settings slot `slot` saved, back on the terminal they came from. */
+sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
+  if (vmin < (sp_int)INT_MIN || vmin > (sp_int)INT_MAX)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)vmin));
+  return sp_File_tty_set_ds(f, kind, intr, vmin, sp_tty_sec_to_ds(vtime));
+}
+/* The settings slot `slot` saved, back on the terminal they came from,
+   provided the handle is still open on the same descriptor. */
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot) {
-  (void)f;
-  if (slot < 0 || slot >= SP_TTY_SLOTS || !sp_tty_saved_used[slot]) return 0;
-  tcsetattr(sp_tty_saved_fd[slot], TCSANOW, &sp_tty_saved[slot]);
-  sp_tty_saved_used[slot] = 0;
+  if (slot < 0 || slot >= SP_TTY_SLOTS) return 0;
+  int expected = 2;
+  if (!SP_ATOMIC_CAS(&sp_tty_saved_state[slot], &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 0;
+  sp_tty_state saved = sp_tty_saved[slot];
+  int saved_fd = sp_tty_saved_fd[slot];
+  SP_ATOMIC_STORE(&sp_tty_saved_state[slot], 0, __ATOMIC_RELEASE);
+  if (f) {
+    FILE *fp = sp_io_try_use(f);
+    if (fp) {
+      if (fp != sp_io_closed_sentinel() && fileno(fp) == saved_fd)
+        sp_tty_put(saved_fd, &saved);
+      sp_io_unuse(f);
+    }
+  }
   return 0;
 }
 #endif
@@ -2634,7 +2732,7 @@ sp_File *sp_io_console(void) {
     SP_GC_ROOT(made);
     made->path = SPL("/dev/tty");
     made->is_file = 1;
-    made->sync_on = 1;
+    sp_File_set_sync(made, 1);
     SP_ATOMIC_STORE(&sp_gc_mark_static_streams_hook, sp_io_mark_static_streams, __ATOMIC_RELEASE);
     if (SP_ATOMIC_CAS(&sp_io_console_f, &f, made, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return made;
     /* (f is now the File another thread published; made was never seen by

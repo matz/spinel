@@ -203,7 +203,7 @@ module CextRecord
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
     rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
-    rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
+    rb_define_class_id rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
   ].freeze
   # Types and function-pointer typedefs the headers declare with a parameter list
   HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze

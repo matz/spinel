@@ -103,3 +103,14 @@ end
 
 p $stdout.respond_to?(:obj_pub_late_io_undef)
 p pick_str(true).respond_to?(:bo_late_redef)
+
+class NilClass
+  def to_s; "nil!"; end
+  remove_method :to_s
+end
+
+p pick_str(true).respond_to?(:to_s)
+p pick_str(true).respond_to?(:to_s, true)
+p pick_str(false).respond_to?(:to_s)
+p nil.respond_to?(:to_s)
+p pick_io(true).respond_to?(:to_s)

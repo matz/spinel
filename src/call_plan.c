@@ -33381,14 +33381,56 @@ static int nil_top_def_beats_obj_undef(Compiler *c, int call, int oc, const char
   }
   return 1;
 }
+/* Has NilClass's own builtin method `name` been proved removed at `call`
+   without restoration (so lookup falls through past NilClass to Object)? */
+static int nil_own_builtin_removed(Compiler *c, int call, int nk, const char *name) {
+  if (nk < 0) return 0;
+  if (!name_list_has(c->classes[nk].removes, c->classes[nk].nremoves, name) &&
+      !elab_own_has_undef(c, nk, name))
+    return 0;
+  if (call < 0)
+    return name_list_has(c->classes[nk].removes, c->classes[nk].nremoves, name) != 0;
+  int framed = elab_plan_enter(c, call), removed = 0;
+  LoadPoint p = elab_point_of(c, call);
+  int made = p.region < 0 && !elab_in_method_body(c, call);
+  if (made) p = elab_point_from(c, call);
+  LrDef rm = { .kind = LR_REMOVE };
+  if (p.region >= 0) {
+    if (!made && cplan_runs_once(c, call)) {
+      LoadPoint pd = elab_point_done(c, call);
+      removed = elab_own_removed_at(c, nk, name, p) &&
+                (pd.region < 0 || elab_own_removed_at(c, nk, name, pd));
+    }
+    else {
+      removed = elab_own_removed_at(c, nk, name, p) &&
+                !elab_method_recorded_after(c, nk, name, p) &&
+                !elab_mixin_brings_after(c, nk, name, &rm, p);
+    }
+  }
+  else if (elab_in_method_body(c, call)) {
+    int def = cplan_enclosing_def(c, call);
+    LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+    if (dp.region >= 0 && elab_own_removed_at(c, nk, name, dp) &&
+        !elab_method_recorded_after(c, nk, name, dp))
+      removed = !elab_mixin_brings_after(c, nk, name, &rm, dp);
+  }
+  if (framed) elab_plan_leave(c);
+  return removed;
+}
 int cplan_nil_program_responds(Compiler *c, int call, const char *name, int include_all) {
   static const int owners[] = { CORE_NILCLASS, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
   int ia = include_all < 0 ? 2 : include_all;
+  int nk = comp_core_class(c, CORE_NILCLASS);
+  int nil_removed = 0;
   /* NilClass's own public methods (CRuby's NilClass.public_instance_methods
      false): one sits below every program method of Object, Kernel and
-     BasicObject, so a top-level `def to_a` leaves nil's answer true */
+     BasicObject, so a top-level `def to_a` leaves nil's answer true, unless
+     NilClass removed its own builtin before `call` */
   for (int i = 0; owners[i] >= 0; i++) {
-    if (owners[i] == CORE_OBJECT && builtin_answers_ahead_of("NilClass", name, "Object")) return 1;
+    if (owners[i] == CORE_OBJECT && builtin_answers_ahead_of("NilClass", name, "Object")) {
+      if (!nil_own_builtin_removed(c, call, nk, name)) return 1;
+      nil_removed = 1;
+    }
     int k = comp_core_class(c, owners[i]);
     /* an undef on NilClass, Object, Kernel or BasicObject (above the first
        definer) hides any method from lower owners; on Object, a live
@@ -33427,11 +33469,17 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
     if (k < 0 || mi < 0) {
       if (owners[i] == CORE_OBJECT && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0)
         return cplan_top_def_vis(c, call, name) == SP_VIS_PUBLIC ? 1 : ia;
+      if (nil_removed && k >= 0 && (owners[i] == CORE_OBJECT || owners[i] == CORE_KERNEL) &&
+          builtin_answers_ahead_of("Object", name, NULL)) {
+        int at = -1, vis = cplan_method_vis(c, call, k, name, 0, &at);
+        if (at >= 0) return vis == SP_VIS_PUBLIC ? 1 : ia;
+      }
       continue;
     }
     if (owners[i] == CORE_OBJECT && !root_guard_admits(c, k, name, "NilClass")) continue;
     return cplan_method_vis(c, call, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : ia;
   }
+  if (nil_removed && !builtin_answers_ahead_of("Object", name, NULL)) return 0;
   return -1;
 }
 
@@ -43617,6 +43665,15 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
   }
   /* (a Time subclass instance is a pointer that may hold nil, whatever decided the answer) */
   if (resolved && recv >= 0 && comp_ty_is_timesub(c, rt)) rto.nil_obj = 1;
+  if (resolved && recv >= 0 && rt == TY_NIL) {
+    int nr = cplan_nil_program_responds(c, id, qm, foldable ? include_all : -1);
+    if (nr == 0 || nr == 1) yes = nr;
+    else if (nr == 2) return rto;
+  }
+  else if (resolved && recv >= 0 && rt != TY_SYMBOL && rt != TY_STRING &&
+           !(ty_is_object(rt) && comp_ty_value_obj(c, rt)) &&
+           nil_fact_tracked(rt) && nil_fact_node(c, recv))
+    rto.nil_obj = 1;
   if (resolved) rto.ans = yes;
   return rto;
 }

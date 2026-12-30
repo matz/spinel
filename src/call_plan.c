@@ -31018,11 +31018,13 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     Scope *ks = &c->scopes[pfi >= 0 ? pfi : mi];
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
+    /* A non-gathering arm has no sound arg layout for a splat (inlined layout
+       leaves L.splat == -1 and pairs the splat node's TY_POLY_ARRAY against
+       parameter `splat_a`), so refuse before cplan_arm_args_fit can drop it. */
+    if (splat_a >= 0 && !L.gather && !p->splat_refuse) p->splat_refuse = 1;
     PolyArgFit fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, &kw);
-    int gather = L.gather;
     arg_layout_free(&L);
     if (fits == PAF_DROP) continue;
-    if (splat_a >= 0 && !gather && !p->splat_refuse) p->splat_refuse = 1;
     if (fits == PAF_UNFIT_DECL) { cpoly_add(p, &cap, PA_UNFIT, k, mi, TY_UNKNOWN, PC_VOID); continue; }
     TyKind mret = repr_method_ret_ty(ks);
     int conv = is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ks) ? PC_VOID

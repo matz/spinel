@@ -3634,9 +3634,13 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   }
   /* the slots passed over are gone, not nil: the object has no variable
      of theirs until a write */
-  sp_RbVal gone = sp_box_nil();
-  gone.cls_id = FX_IVAR_GONE;
-  while (o->iv->len <= slot) sp_PolyArray_push(o->iv, gone);
+  if (slot >= old_len) {
+    sp_RbVal gone = sp_box_nil();
+    gone.cls_id = FX_IVAR_GONE;
+    sp_PolyArray_ensure_cap(o->iv, (sp_int)slot + 1);
+    for (int i = old_len; i <= slot; i++) o->iv->data[i] = gone;
+    o->iv->len = (sp_int)slot + 1;
+  }
   if (was_absent) {
     if (o->iv_order) {
       sp_IntArray_push(o->iv_order, slot);

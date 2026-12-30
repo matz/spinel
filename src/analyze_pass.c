@@ -22086,6 +22086,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   const char *nm = nt_str(nt, v, "name");
   int r = nt_ref(nt, v, "receiver"), a = nt_ref(nt, v, "arguments"), an = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+  int read = 0;
   if (elem_read_call(nt, v)) {
     int ch = 0;
     /* (a slice of an Array; a Hash's value at a Range key is an element) */
@@ -22096,8 +22097,10 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
               : widen_boxed_array_sources(c, r, elem, depth + 1);
       if (infer_type(c, av[0]) == TY_RANGE) return ch;
     }
-    return ch | widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1) |
+    read = ch | widen_boxed_elem_sources_at(c, r, elem_read_index(c, v), elem, depth + 1) |
            widen_call_value_elem_sources(c, r, elem_read_index(c, v), elem, depth + 1);
+    /* (one the program defines, `def last = @rows.last`, answers what it answers, below) */
+    if (no_program_method(c, v)) return read;
   }
   /* (`h.dig(k, i)`: an element of an element) */
   if (sp_streq(nm, "dig") && an > 1 && an <= 4 && no_program_method(c, v)) return widen_level_sources(c, r, elem, depth + 1, an);
@@ -22118,7 +22121,7 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   }
   /* A builtin copy, slice, or receiver-returning mutator preserves the
      receiver's typed-array storage kind. */
-  int ch = lifted;
+  int ch = lifted | read;
   if (mi < 0 && array_preserves_recv_kind(c, nm, av, an)) {
     if (r < 0) return widen_reopen_self_arrays(c, comp_scope_of(c, v), elem, depth);
     ch |= nt_kind(nt, r) == NK_SelfNode
@@ -22522,8 +22525,11 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
   if (sp_streq(nm, "to_h") && recv >= 0 && nt_ref(nt, r, "block") < 0 && !an && no_program_method(c, r))
     return widen_level_sources(c, recv, elem, depth + 1, level + 1);
   /* (`h.to_a[0]`, `z = a.zip(b); z[0]`) */
-  if (elem_read_call(nt, r) || what == HO_ELEM) return widen_handed_on_level(c, recv, elem, depth + 1, level + 1);
-  return level == 1 ? widen_call_value_elem_sources(c, r, ELEM_ANY, elem, depth + 1) : 0;
+  if (elem_read_call(nt, r) || what == HO_ELEM) {
+    ch = widen_handed_on_level(c, recv, elem, depth + 1, level + 1);
+    if (what == HO_ELEM || no_program_method(c, r)) return ch;
+  }
+  return ch | (level == 1 ? widen_call_value_elem_sources(c, r, ELEM_ANY, elem, depth + 1) : 0);
 }
 static int widen_handed_on_elem_sources(Compiler *c, int r, TyKind elem, int depth) {
   return widen_handed_on_level(c, r, elem, depth, 1);

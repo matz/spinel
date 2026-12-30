@@ -5,6 +5,15 @@
 typedef struct sp_cext_encoding rb_encoding;
 enum { ENC_CODERANGE_UNKNOWN = 0, ENC_CODERANGE_7BIT = 1,
        ENC_CODERANGE_VALID = 2, ENC_CODERANGE_BROKEN = 3 };
+#define RUBY_ENC_CODERANGE_UNKNOWN ENC_CODERANGE_UNKNOWN
+#define RUBY_ENC_CODERANGE_7BIT ENC_CODERANGE_7BIT
+#define RUBY_ENC_CODERANGE_VALID ENC_CODERANGE_VALID
+#define RUBY_ENC_CODERANGE_BROKEN ENC_CODERANGE_BROKEN
+static inline bool sp_cext_coderange_clean_p(int cr) {
+    return cr == ENC_CODERANGE_7BIT || cr == ENC_CODERANGE_VALID;
+}
+#define RB_ENC_CODERANGE_CLEAN_P sp_cext_coderange_clean_p
+#define ENC_CODERANGE_CLEAN_P RB_ENC_CODERANGE_CLEAN_P
 rb_encoding *rb_ascii8bit_encoding(void);
 rb_encoding *rb_utf8_encoding(void);
 rb_encoding *rb_usascii_encoding(void);
@@ -45,12 +54,16 @@ VALUE rb_enc_default_internal(void);
 VALUE rb_enc_default_external(void);
 #define ENCODING_GET(v) rb_enc_get_index((VALUE)(v))
 #define ENCODING_GET_INLINED(v) ENCODING_GET(v)
+#define RB_ENCODING_GET ENCODING_GET
+#define RB_ENCODING_GET_INLINED ENCODING_GET_INLINED
 #define ENCODING_SET(v, index) ((void)rb_enc_associate_index((VALUE)(v), (index)))
+#define RB_ENCODING_SET ENCODING_SET
 /* the coderange already known of a String, as CRuby's macro reads its cached
  * bits: ENC_CODERANGE_7BIT where the runtime has marked the bytes 7-bit,
  * ENC_CODERANGE_UNKNOWN otherwise; it never scans */
 int sp_cext_enc_coderange(VALUE);
 #define ENC_CODERANGE(v) sp_cext_enc_coderange((VALUE)(v))
+#define RB_ENC_CODERANGE ENC_CODERANGE
 #define ENC_CODERANGE_ASCIIONLY(v) (ENC_CODERANGE(v) == ENC_CODERANGE_7BIT)
 VALUE rb_enc_sprintf(rb_encoding *, const char *, ...);
 void rb_enc_raise(rb_encoding *, VALUE, const char *, ...) SP_CEXT_NORETURN;

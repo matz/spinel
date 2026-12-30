@@ -2606,6 +2606,8 @@ const char *mc_ring_setf(Compiler *c, const char *fmt, ...) __attribute__((forma
 /* The scope a #deconstruct call on class cid runs, through an alias
    (codegen.c) */
 int comp_deconstruct_method(Compiler *c, int site, int cid, int *defcls);
+/* May an instance of class i answer an array pattern's #deconstruct through its method_missing alone? */
+int comp_deconstruct_missing(Compiler *c, int i);
 int comp_deconstruct_keys_method(Compiler *c, int site, int cid, int *defcls);
 int comp_deconstruct_callable(Compiler *c, int mi);
 void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf *b);

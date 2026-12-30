@@ -4989,13 +4989,7 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
                     " _t%d = sp_obj_deconstruct_pm(_t%d); _t%d; })",
                  t, t, t, t, t, t);
   }
-  else
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0"
-                  " && !sp_poly_is_array_kind(_t%d.cls_id)"
-                  " && (sp_obj_deconstruct_fn || sp_obj_to_a_fn))"
-                  " _t%d = sp_obj_deconstruct_fn ? sp_obj_deconstruct_fn(_t%d)"
-                  " : sp_obj_to_a_fn(_t%d); _t%d; })",
-               t, t, t, t, t, t, t);
+  else buf_printf(b, "{ } _t%d; })", t);   /* (no class of the program has the method) */
 }
 
 static PmCheck pm_check_of(const PmCx *px, int pat);
@@ -5874,6 +5868,7 @@ static void emit_obj_deconstruct_close(Compiler *c, TyKind pt, TyKind rt, Buf *b
 /* A #deconstruct result is checked at the point the pattern reaches it.
    Direct arms and alternatives use the same return representation. */
 static TyKind pm_array_type(Compiler *c, int dm) {
+  if (dm < 0) return TY_POLY_ARRAY;
   TyKind rt = c->scopes[dm].ret;
   return ty_is_array(rt) && repr_of_ret(c, &c->scopes[dm]).as_ty != TY_POLY ? rt : TY_POLY_ARRAY;
 }
@@ -5889,7 +5884,21 @@ static int pm_live_open(Compiler *c, int k, const char *name, const char *none, 
   buf_printf(b, " ? %s : ", none);
   return 1;
 }
+/* (dm -1: the class's method_missing answers it, comp_deconstruct_missing, or says it has none, NULL) */
 static void emit_pm_array_call(Compiler *c, TyKind pt, int t, int dm, int ddef, Buf *b) {
+  if (dm < 0) {
+    int r = ++g_tmp;
+    char tv[24];
+    snprintf(tv, sizeof tv, "_t%d", t);
+    if (!g_cgp.obj_deconstruct_pm_proto) {
+      g_cgp.obj_deconstruct_pm_proto = 1;
+      buf_puts(&g_pbuf.proc_protos, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v);\n");
+    }
+    buf_printf(b, "({ sp_RbVal _t%d = sp_obj_deconstruct_pm(", r);
+    emit_boxed_text(c, pt, tv, b);
+    buf_printf(b, "); _t%d.tag == SP_TAG_OBJ ? sp_pm_deconstruct_arr(_t%d) : NULL; })", r, r);
+    return;
+  }
   Scope *m = &c->scopes[dm];
   int live = pm_live_open(c, ty_object_class(pt), "deconstruct", "NULL", b);
   Buf call = {0};
@@ -6468,7 +6477,7 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
     int cid = ty_object_class(pt);
     int adef = -1;
     int am = comp_deconstruct_method(c, pat, cid, &adef);
-    if (am < 0 || adef < 0 || c->scopes[am].ret == TY_UNKNOWN) {
+    if (!(am < 0 && comp_deconstruct_missing(c, cid)) && (am < 0 || adef < 0 || c->scopes[am].ret == TY_UNKNOWN)) {
       int own_dec = c->classes[cid].is_struct || c->classes[cid].is_data ||
                     comp_ary_is_array_proper(c, cid) ||
                     (am >= 0 && adef >= 0 && !c->classes[cid].is_native_class &&
@@ -6482,7 +6491,7 @@ static int emit_pm_cond_array(Compiler *c, PmCx *px, const NodeTable *nt, int pa
           int k = desc[i];
           if (!c->classes[k].instantiated) continue;
           int sdef = -1, sm = comp_deconstruct_method(c, pat, k, &sdef);
-          if (c->classes[k].is_struct || c->classes[k].is_data || comp_ary_is_array_proper(c, k) ||
+          if (c->classes[k].is_struct || c->classes[k].is_data || comp_ary_is_array_proper(c, k) || comp_deconstruct_missing(c, k) ||
               (sm >= 0 && sdef >= 0 && !c->classes[k].is_native_class &&
                comp_deconstruct_callable(c, sm)))
             dec_subs[ndec_subs++] = k;
@@ -8019,7 +8028,7 @@ static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn,
   if (pt != TY_POLY) {
     int ddef = -1;
     int dm = comp_deconstruct_method(c, first, ty_object_class(pt), &ddef);
-    if (dm < 0 || ddef < 0 || c->scopes[dm].ret == TY_UNKNOWN) return -1;
+    if (!(dm < 0 && comp_deconstruct_missing(c, ty_object_class(pt))) && (dm < 0 || ddef < 0 || c->scopes[dm].ret == TY_UNKNOWN)) return -1;
     rt = pm_array_type(c, dm);
   }
   int t = ++g_tmp;
@@ -8142,7 +8151,7 @@ static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind
   } else if (ty_is_object(pt) && pk == NK_ArrayPatternNode) {
     int ddef = -1;
     int dm = comp_deconstruct_method(c, pat, ty_object_class(pt), &ddef);
-    if (dm >= 0) {
+    if (dm >= 0 || comp_deconstruct_missing(c, ty_object_class(pt))) {
       TyKind drt = pm_array_type(c, dm);
       arm->arm_t = array_cache >= 0 ? array_cache : ++g_tmp;
       emit_indent(b, indent + 1);

@@ -534,6 +534,7 @@ SPINEL_MEMBERS = \
 	repr \
 	sha256 \
 	sp_buf \
+	sp_diag \
 	sp_xalloc \
 	ty_traits_check \
 	types \

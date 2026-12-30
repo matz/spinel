@@ -185,6 +185,7 @@ typedef struct FxClass {
   int nconsts, consts_cap;
   FxConst *cvars;                   /* the class variables (@@x) of this class */
   int ncvars, cvars_cap;
+  sp_RbVal ivar_obj;               /* the object holding class instance variables */
   sp_sym *ivars;                    /* the slot names of an instance */
   int nivars, ivars_cap;
   int qkind;                        /* 0 not known yet, 1 no runtime class to hold among the ancestors, else

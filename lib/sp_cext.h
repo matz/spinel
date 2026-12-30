@@ -9,6 +9,7 @@ sp_RbVal sp_cext_object_class(sp_RbVal);
 VALUE sp_cext_range_field(sp_RbVal, int);
 int sp_cext_frozen(sp_RbVal);
 int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
+void sp_cext_p(sp_RbVal);
 sp_RbVal sp_cext_hash_new(void);
 sp_int sp_cext_hash_len(sp_RbVal);
 void sp_cext_hash_entry(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);

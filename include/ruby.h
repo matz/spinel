@@ -530,6 +530,7 @@ VALUE rb_str_tmp_new(long);
 VALUE rb_str_buf_new(long);
 VALUE rb_str_append(VALUE, VALUE);
 VALUE rb_str_buf_append(VALUE, VALUE);
+void rb_p(VALUE);
 /* $VERBOSE is CRuby's default false: rb_warn prints, rb_warning does not */
 typedef enum {
     RB_WARN_CATEGORY_NONE, RB_WARN_CATEGORY_DEPRECATED, RB_WARN_CATEGORY_EXPERIMENTAL,

@@ -1370,6 +1370,24 @@ VALUE rb_str_to_interned_str(VALUE value) {
     if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
     return sp_cext_value(sp_cext_intern_string(RSTRING_PTR(value)));
 }
+/* inspect is Ruby, and may wait for a thread that wants the extension lock */
+static void p_unlocked(sp_RbVal value) {
+    unsigned depth=sp_cext_lock_suspend();
+    const int roots=sp_gc_nroots;
+    jmp_buf frame;
+    if(setjmp(frame)!=0){
+        CextExit left=cext_exit_take();
+        sp_exc_disarm(); sp_gc_nroots=roots;
+        sp_cext_lock_resume(depth);
+        cext_exit_resume(left);
+    }
+    sp_exc_arm(frame);
+    SP_GC_ROOT_RBVAL(value);
+    sp_cext_p(value);
+    sp_exc_disarm();
+    sp_cext_lock_resume(depth);
+}
+void rb_p(VALUE v) { p_unlocked(sp_cext_rbval(v)); }
 VALUE rb_str_new_frozen(VALUE value) {
     if(rb_type(value)!=T_STRING)rb_raise(rb_eTypeError,"expected a String");
     sp_RbVal r=sp_cext_rbval(value);

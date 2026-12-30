@@ -111,10 +111,16 @@ VALUE rb_mod_name(VALUE klass) {
     if(!sp_cext_mod_name_fn) sp_raise_cls("RuntimeError","C extension class name hook is missing");
     return sp_cext_value(sp_box_nullable_str_new(sp_cext_mod_name_fn(sp_unbox_class(value))));
 }
-static VALUE lookup(const char *name) {
+static sp_RbVal find_class(const char *name) {
     if (!sp_cext_class_lookup_fn) sp_raise_cls("RuntimeError", "C extension class hook is missing");
-    return sp_cext_value(sp_cext_class_lookup_fn(name));
+    return sp_cext_class_lookup_fn(name);
 }
+sp_RbVal sp_cext_class_lookup(const char *name) {
+    sp_RbVal klass = find_class(name);
+    if (klass.tag == SP_TAG_NIL) sp_raise_cls("NameError", "unknown C extension class");
+    return klass;
+}
+static VALUE lookup(const char *name) { return sp_cext_value(sp_cext_class_lookup(name)); }
 /* Paths the running Init has defined, so rb_const_defined answers as the
  * recorder did: from the extension's own definitions and the builtins it
  * knows, never from the program's Ruby state. */
@@ -679,7 +685,12 @@ void rb_gc_mark_locations(const VALUE *start,const VALUE *end) {
 }
 VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));return value; }
 /* rb_path2class: a class of the program or a builtin by its full name */
-VALUE rb_path2class(const char *path) { return lookup(path); }
+VALUE rb_path2class(const char *path) {
+    VALUE klass = sp_cext_value(find_class(path));
+    if (NIL_P(klass)) rb_raise(rb_eArgError, "undefined class/module %s", path);
+    return klass;
+}
+VALUE rb_path_to_class(VALUE path) { return rb_path2class(StringValueCStr(path)); }
 VALUE rb_ary_each(VALUE ary) {
     if(!rb_block_given_p())return rb_funcall(ary,rb_intern("each"),0);
     for(long i=0;i<RARRAY_LEN(ary);i++)rb_yield(rb_ary_entry(ary,i));

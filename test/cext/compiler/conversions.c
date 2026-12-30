@@ -19,6 +19,7 @@ static VALUE pack(VALUE self, VALUE v) {
 }
 static VALUE freeze_it(VALUE self, VALUE v) { (void)self; return rb_obj_freeze(v); }
 static VALUE class_by_path(VALUE self, VALUE name) { (void)self; return rb_path2class(StringValueCStr(name)); }
+static VALUE resolve(VALUE self, VALUE name) { (void)self; return rb_path_to_class(name); }
 static VALUE delete_from(VALUE self, VALUE ary, VALUE item) { (void)self; return rb_ary_delete(ary, item); }
 static VALUE sym_name(VALUE self, VALUE sym) { (void)self; return rb_sym2str(sym); }
 static VALUE plus(VALUE self, VALUE a, VALUE b) { (void)self; return rb_str_plus(a, b); }
@@ -71,6 +72,7 @@ void Init_conversions(void) {
     rb_define_module_function(mod, "pack", pack, 1);
     rb_define_module_function(mod, "freeze_it", freeze_it, 1);
     rb_define_module_function(mod, "class_by_path", class_by_path, 1);
+    rb_define_module_function(mod, "resolve", resolve, 1);
     rb_define_module_function(mod, "delete_from", delete_from, 2);
     rb_define_module_function(mod, "sym_name", sym_name, 1);
     rb_define_module_function(mod, "plus", plus, 2);

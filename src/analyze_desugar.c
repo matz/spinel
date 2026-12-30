@@ -44902,6 +44902,10 @@ int desugar_enum_walk_calls(Compiler *c) {
     int args = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     TyKind rt = infer_type(c, recv);
+    /* Leave an inherited method the program replaced to Enumerable
+       dispatch, before either a boxed split or a direct walk. */
+    if ((rt == TY_ENUMERATOR || rt == TY_POLY) &&
+        an_enum_reopen_serves(c, id, TY_ENUMERATOR, nt_str(nt, id, "name"))) continue;
     ew_no_gsub = enum_walk_gsub_kept(nt, id, hn);
     /* a boxed receiver that may hold an Enumerator the walk takes, and whose Enumerators all need
        a step at a time (with a breaking block too: any other keeps its path): a test of the value at the run */

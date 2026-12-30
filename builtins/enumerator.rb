@@ -95,7 +95,7 @@ def __enumw_inject0(recv)
   first = true
   acc = nil
   recv.each do |*values|
-    x = values.length > 1 ? values : values[0]
+    x = values.size > 1 ? values : values[0]
     if first
       acc = x
       first = false
@@ -110,7 +110,7 @@ end
 def __enumw_inject1(recv, init)
   acc = init
   recv.each do |*values|
-    x = values.length > 1 ? values : values[0]
+    x = values.size > 1 ? values : values[0]
     acc = yield(acc, x)
     nil
   end

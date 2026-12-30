@@ -255,6 +255,28 @@ enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT 
        T_BIGNUM = 0x0a, T_FILE = 0x0b, T_DATA = 0x0c, T_MATCH = 0x0d, T_COMPLEX = 0x0e,
        T_RATIONAL = 0x0f, T_NIL = 0x11, T_TRUE = 0x12, T_FALSE = 0x13, T_SYMBOL = 0x14,
        T_FIXNUM = 0x15, T_UNDEF = 0x16 };
+#define RUBY_T_NONE T_NONE
+#define RUBY_T_OBJECT T_OBJECT
+#define RUBY_T_CLASS T_CLASS
+#define RUBY_T_MODULE T_MODULE
+#define RUBY_T_FLOAT T_FLOAT
+#define RUBY_T_STRING T_STRING
+#define RUBY_T_REGEXP T_REGEXP
+#define RUBY_T_ARRAY T_ARRAY
+#define RUBY_T_HASH T_HASH
+#define RUBY_T_STRUCT T_STRUCT
+#define RUBY_T_BIGNUM T_BIGNUM
+#define RUBY_T_FILE T_FILE
+#define RUBY_T_DATA T_DATA
+#define RUBY_T_MATCH T_MATCH
+#define RUBY_T_COMPLEX T_COMPLEX
+#define RUBY_T_RATIONAL T_RATIONAL
+#define RUBY_T_NIL T_NIL
+#define RUBY_T_TRUE T_TRUE
+#define RUBY_T_FALSE T_FALSE
+#define RUBY_T_SYMBOL T_SYMBOL
+#define RUBY_T_FIXNUM T_FIXNUM
+#define RUBY_T_UNDEF T_UNDEF
 int rb_type(VALUE);
 #define TYPE(v) rb_type((VALUE)(v))
 #define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))

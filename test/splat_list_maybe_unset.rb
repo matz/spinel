@@ -54,3 +54,11 @@ p "abc".start_with?(*a9)
 b10 = [(a10 = [0])]
 b10[0] << 2
 p [3, 4, 5].slice(*a10)
+b11 = begin
+  a11 = %w[x x x x x x]
+end
+b11 << "a"
+p "abc".start_with?(*a11)
+b12 = if ARGV.empty? then (a12 = [0]) else (a12 = [1]) end
+b12 << 2
+p [3, 4, 5].slice(*a12)

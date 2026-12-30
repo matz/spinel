@@ -25175,7 +25175,11 @@ static int splat_write_sure(Compiler *c, int w, int x, const char *nm) {
     top = p; p = par[p];
   }
   if (p < 0) return 0;
-  if (nt_kind(nt, p) == NK_StatementsNode) return !du_read_maybe_unset(c, x, nm);
+  if (nt_kind(nt, p) == NK_StatementsNode) {
+    /* (a list's last statement is the value of what holds the list: `b = begin a = [1, 2] end`) */
+    int bn = 0; const int *bs = nt_arr(nt, p, "body", &bn);
+    return bn > 0 && bs[bn - 1] != top && !du_read_maybe_unset(c, x, nm);
+  }
   if ((nt_kind(nt, p) != NK_IfNode && nt_kind(nt, p) != NK_UnlessNode) || nt_ref(nt, p, "predicate") != top) return 0;
   int at = x;
   while (at >= 0 && par[at] != p) at = par[at];

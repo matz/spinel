@@ -24,6 +24,13 @@ def filled(k) = k.new.merge!({ a: 1, b: 2 })
   DIRECT.each { |m| t("#{m} from the script") { FxKeywords.send(m, **h) } }
   t("h itself") { [h.class, h.keys] }
 }
+[Plain, Sized].each { |k|
+  puts "-- an empty #{k}"
+  (PASSED - %i[passed_only passed_last passed_pos passed_more]).each { |m| t(m) { FxKeywords.send(m, k.new) } }
+  %i[size_of read class_of named only].each { |m| t("#{m} from the script") { FxKeywords.send(m, **k.new) } }
+  t("no argument") { FxKeywords.last_of(1, **k.new) }
+}
+t("too few") { FxKeywords.pos(**Sized.new) }
 puts "-- in the script alone"
 def all(**k) = [k.class, k.size, k.keys]
 def some(a: 0, **k) = [a, k.class, k.size, k.keys]
@@ -47,6 +54,29 @@ class Named < Up; def z(a: 0, **k) = super; end
   t("send") { send(:all, **h) }
   t("Method") { method(:all).call(**h) }
   t("a store in k") { r = ->(**k) { k[:z] = 1; k.keys }.call(**h); [r, h.keys] } }
+puts "-- an empty one in the script"
+def rest(*a, **k) = [a, k.class]
+def none = 1
+def list(*a) = a
+class Counted < Hash; def size = 77; end
+class Made; attr_reader :k; def initialize(**k) = @k = k; end
+class Lost; def method_missing(n, *a, **k) = [n, a, k.class]; def respond_to_missing?(*) = true; end
+h = Sized.new
+t("all") { all(**h) }
+t("rest") { rest(1, **h) }
+t("none") { none(**h) }
+t("list") { list(**h) }
+t("dots") { dots(**h) }
+t("anon") { anon(**h) }
+t("super") { Bare.new.z(**h) }
+t("super with a name") { Named.new.z(**Counted.new) }
+t("new") { Made.new(**h).k.class }
+t("method_missing") { Lost.new.gone(**h) }
+t("send") { send(:all, **h) }
+t("proc") { proc { |a, **k| [a, k.class] }.call(**h) }
+t("yield") { def y(h) = yield(**h); y(h) { |**k| k.class } }
+t("the call after it") { none(**h); [all, rest(2)] }
+t("a call in the callee") { def inner(*) = all; inner(**h) }
 puts "-- the class has its own `method`"
 class Asked < String
   def method(n) = "asked for #{n}"

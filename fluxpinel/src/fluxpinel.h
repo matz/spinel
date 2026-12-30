@@ -568,6 +568,9 @@ typedef struct {
   uint64_t serial;       /* the last FxFrame.serial */
   const void *kwhash;    /* the Hash that a call passes as keywords (`m(a: 1)`), so
                             that a Hash literal in the last place stays positional */
+  const void *kwnone;    /* an empty Hash of a class of the script that the call gives as `**h` alone:
+                            it is no argument, and a `**k` of the callee is of its class. The caller
+                            keeps it after its last argument (FX_ARGS_DYN) */
   int vcall;             /* the next fx_call_self is a bare name (`foo`), whose
                             miss is a NameError */
   FxFrameStack *fs;    /* the frame stack of the running fiber. A frame pops
@@ -653,11 +656,13 @@ static const void *fx_flagged_kw;   /* walk.c */
 static void fx_park_save(FxPark *p) {
   p->flagged_kw = fx_flagged_kw;
   p->kwhash = L.kwhash;
+  p->kwnone = L.kwnone;
   p->vcall = L.vcall;
 }
 static void fx_park_restore(const FxPark *p) {
   fx_flagged_kw = p->flagged_kw;
   L.kwhash = p->kwhash;
+  L.kwnone = p->kwnone;
   L.vcall = p->vcall;
 }
 
@@ -787,7 +792,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   fx_fs()->depth = (d);                                                              \
   fx_load_path_landed(__builtin_frame_address(0));                                   \
-  L.kwhash = NULL
+  L.kwhash = L.kwnone = NULL
 
 /* An entry into the walker from the runtime or the kernel: stmt runs
    under the walker lock, which a raise gives up on its way out. So does a

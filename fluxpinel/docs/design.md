@@ -2907,8 +2907,6 @@ owns the socket, and gives each line to the session.
       them in C
     - a method that a builtin one is made of (an `each` of the class under a
       method of Enumerable is told: `x.each_slice(2)`)
-    - a call on the `**k` that a method takes from `**h` where h is empty:
-      h is of the class in CRuby, and a call passes nothing for it here
   - Where no call names the method, the runtime checks at its own place: a
     pattern (`deconstruct`, `length` and `[]`, or `deconstruct_keys`, `key?`
     and `[]`: `sp_ext_sub_pattern`), `dig`, `inject(:+)`, `[*h]` (`to_a`) and
@@ -2919,7 +2917,8 @@ owns the socket, and gives each line to the session.
     `["b", s].max` for `<=>`, where CRuby runs them.
   - The keywords of `**h` alone are a copy of h, of the class of h, as in
     CRuby (`sp_ext_sub_kwrest`), so that a call on `**k` is checked as any
-    other. `{ **h }` and `f(c: 1, **h)` are a plain Hash, in CRuby too. A
+    other. An empty h is no argument, and `**k` is of its class all the same
+    (`L.kwnone`). `{ **h }` and `f(c: 1, **h)` are a plain Hash, in CRuby too. A
     `**k` that only Symbol keys reach is a copy with no class, and the call
     that passes `**h` is checked as in the next but one item: `**k` that is
     kept (`@opts = k`) is an error there.

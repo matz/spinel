@@ -2522,6 +2522,11 @@ static void bi_enum_class_tests(Compiler *c, const char *name, int tv, Buf *b) {
     if (comp_enum_reaches(c, k) > 0 && !cplan_undefined(c, k, 0, name) && cplan_enum_helper_hook(c, k, "__enum_to_a").mi >= 0)
       buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", tv, tv, k);
 }
+/* Does the builtin `name` leave its block unused where it is given two arguments: `x.inject(10, :+) { }`,
+   `x.sub("a", "b") { }`? */
+static int poly_pair_unreads_block(const char *name) {
+  return is_reduce_alias(name) || is_substitution(name);
+}
 /* the Enumerable predicates, whose one argument is a pattern: on the universal names' route */
 static int spread_pattern_pred(const char *name) {
   return sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
@@ -2699,6 +2704,17 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
       any = 1;
       continue;
     }
+    /* (find_index of a value, a family of its own in the fixed-count dispatch (PB_ND_FIND_INDEX): the block, if any,
+       goes unused) */
+    if (n == 1 && kw < 0 && ret == TY_POLY && is_find_index(name)) {
+      int t = ++g_tmp;
+      buf_printf(&arms, " if (_t%d->len == 1 && _t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) {"
+                        " _t%d = sp_box_oint(sp_poly_arr_index_val(_t%d, sp_PolyArray_get(_t%d, 0), 0)); break; }",
+                 atmp[0], tv, tv, tr, tv, atmp[0]);
+      buf_printf(&arms, " if (_t%d->len == 1) { sp_oint _t%d; if (sp_poly_enum_find_index_val(_t%d, sp_PolyArray_get(_t%d, 0), &_t%d))"
+                        " { _t%d = sp_box_oint(_t%d); break; } }", atmp[0], t, tv, atmp[0], t, tr, t);
+      any = 1;
+    }
     int slot = g_argov.n;
     for (int k = 0; k < n; k++) view_bind(el[k], "sp_PolyArray_get(_t%d, %d)", atmp[0], k);
     nt_node_set_ref(nt, id, "arguments", an[n]);
@@ -2713,8 +2729,10 @@ static int emit_poly_builtin_default_spread(Compiler *c, int id, int recv, const
     int sv_ca = g_arm.count_arm;
     if (!uni && ret == TY_POLY) g_arm.count_arm = 1;
     int sv_sb = g_spread_blk_arm;
+    /* (a value or an operator given is what these read, `inject(10, :+) { }`: the block goes unused) */
+    int unread = (n == 1 && is_find_index(name)) || (n == 2 && poly_pair_unreads_block(name));
     for (int w = bare && gone; w < 1 + (bare && !blk_only); w++) {
-      g_spread_blk_arm = keep_blk && !w;
+      g_spread_blk_arm = keep_blk && !w && !unread;
       if (!g_spread_blk_arm) nt_node_set_ref(nt, id, "block", -1);
       /* (an Enumerator, in a call typed as the program's method answers: no builtin value is among its receivers) */
       if (w && ret != TY_POLY && ret != TY_ENUMERATOR && enum_call_blockless_enumerator(nt, id)) continue;
@@ -3169,7 +3187,8 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                 (argc > 0 && (sp_streq(name, "count") || sp_streq(name, "index") ||
                               sp_streq(name, "find_index") || sp_streq(name, "rindex") ||
                               /* (and the predicates' pattern: `x.none?(Array) { }`) */
-                              is_quantifier(name)))))); }
+                              is_quantifier(name))) ||
+                (argc == 2 && poly_pair_unreads_block(name))))); }
   /* a block call without arguments takes the builtin's arm only for the
      in-place mutators, which answer the receiver (or nil), and the Array
      iterators the analysis types boxed beside a class's method of the name

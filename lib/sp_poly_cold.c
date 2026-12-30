@@ -3236,6 +3236,8 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     if (keep_frozen && sp_gc_is_frozen(p)) sp_gc_freeze(v.v.p);
     return v;
   }
+  /* (a yielder's copy has no generator to step: sp_yielder_live) */
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_YIELDER) return sp_box_obj(sp_Fiber_new(NULL), SP_BUILTIN_YIELDER);
   /* a Proc's copy is a new Proc, unfrozen unless clone keeps it frozen, as
      the typed receiver's (sp_proc_dup) */
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_PROC) {
@@ -15600,7 +15602,8 @@ sp_RbVal sp_yielder_yield_v(sp_int argc, const sp_RbVal *av) {
 }
 /* Yielder#to_proc: a Proc whose call is the yielder's yield */
 static sp_int sp_yielder_proc_fn(void *cap, sp_int argc, sp_int *args) {
-  (void)cap; (void)args;
+  (void)args;
+  sp_yielder_live(sp_box_obj(cap, SP_BUILTIN_YIELDER));
   sp_RbVal av[16];
   sp_int n = argc < 16 ? argc : 16;
   for (sp_int i = 0; i < n; i++) av[i] = _sp_proc_poly_args[i];

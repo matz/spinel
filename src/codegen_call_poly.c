@@ -2160,8 +2160,8 @@ int emit_poly_callable_prearm(Compiler *c, int id, const char *name, int argc,
       buf_puts(&yb, "}");
     }
     buf_puts(&yb, ")");
-    buf_printf(b, "if (%s_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER) { %s_t%d = ",
-               guard ? guard : "", tv, tv, yh.p ? yh.p : "", tr);
+    buf_printf(b, "if (%s_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_YIELDER && sp_yielder_live(_t%d)) { %s_t%d = ",
+               guard ? guard : "", tv, tv, tv, yh.p ? yh.p : "", tr);
     if (ret == TY_POLY) buf_puts(b, yb.p);
     else emit_unbox_poly_ret(c, ret, yb.p, b);
     buf_puts(b, "; }\nelse ");

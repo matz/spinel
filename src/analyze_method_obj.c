@@ -585,7 +585,10 @@ int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind
     int sa = ast_args(nt, &sy, 1);
     int call = ast_call(nt, BSU_RECV(), "method", sa);
     if (j == 0) nt_node_set_int(nt, call, "user_method_call", 1);
-    else nt_mark_builtin_call(nt, call);
+    else {
+      nt_mark_builtin_call(nt, call);
+      if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, call, 1);   /* (a nil is no W) */
+    }
     cls_fact_same(c, call, id);
     int st = ast_stmts(nt, &call, 1);
     arm[j] = st;
@@ -605,6 +608,100 @@ int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind
   nt_node_reset(nt, id, "ParenthesesNode");
   nt_node_set_ref(nt, id, "body", body);
   comp_stamp_scope_from(c, base, id);
+  return 1;
+}
+
+/* `k.method(:sym)` on a value that may be a class with a `def self.method` of the program's own: that class's call,
+   written on its constant, and the builtin's capture for any other value:
+
+     (if k.equal?(A) then A.method(:sym) elsif k.equal?(B) ... else k.method(:sym) end)
+
+   1 when it split. A def that may run after the call is no arm. A name the run gives (sym NULL) is split ahead of its arms,
+   as bam_split_user_method's. The capture kept (bcm_kept) is still split on the instances' own `method`s, and is the builtin's
+   where none is. */
+enum { BCM_ARMS = 32 };
+static int bam_cmethod_named(Compiler *c, const char *sym);
+/* May the call at id run before class k's first `def self.method` does? */
+static int bcm_def_may_be_later(Compiler *c, int id, int k) {
+  ElabVersion vs[VER_MAX_ARMS];
+  ElabWindow w;
+  int n = elab_chain_versions(c, k, 1, "method", vs, VER_MAX_ARMS);
+  if (n <= 0 || elab_call_window(c, id, &w) != ELAB_YES) return 0;
+  for (int i = 0; i < n; i++)
+    if (vs[i].v->node >= 0 && elab_cmp(elab_point_of(c, vs[i].v->node), w.from) == PROG_BEFORE) return 0;
+  return 1;
+}
+int bam_split_class_method(Compiler *c, int id, int recv, const char *sym, TyKind rt) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (recv < 0 || !(rt == TY_POLY || rt == TY_CLASS) || cplan_builtin_call(c, id) || nt_int(nt, id, "user_method_call", 0) ||
+      nt_pass_flag(nt, id, NT_PF_PUBLIC_CAPTURE) || nt_ref(nt, id, "block") >= 0 ||
+      nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) return 0;
+  int an = 0, own[BCM_ARMS], nown = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  int arg = an == 1 ? av[0] : -1, ahold = -1, dyn_sym = arg >= 0 && nt_int(nt, arg, "dyn_sym", 0), ahold_it = arg >= 0 && !sym && subtree_has_side_effect(c, arg);
+  /* (`k&.method(n)` skips n's work on a nil) */
+  if (an != 1 || (!sym && nt_is_nonpos_arg_kind(nt_kind(nt, arg))) || (ahold_it && nt_safe_nav(nt, id)) || nt_int(nt, id, "bcm_kept", 0)) return 0;
+  if (!bam_cmethod_named(c, "method") || (rt == TY_POLY && !cls_fact_may_hold_builtin(c, recv, CORE_CLASS))) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!c->classes[k].name || is_builtin_reopen(c->classes[k].name) || call_target(c, id, k, "method", CT_CMETHOD, NULL) < 0) continue;
+    if (bcm_def_may_be_later(c, id, k)) continue;
+    if (nown == BCM_ARMS) return 0;
+    own[nown++] = k;
+  }
+  Scope *sc = comp_scope_of(c, id);
+  if (!nown || !sc) return 0;
+  int base = nt->count, hold = -1, held = recv;
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode || ahold_it) {
+    char tn[64];
+    snprintf(tn, sizeof tn, "__bcm_%s", comp_node_tag(c, id));
+    hold = ast_lvar_write(nt, tn, recv);
+    scope_local_intern(sc, tn);
+    lv_set_type(scope_local(sc, tn), rt);
+    recv = ast_lvar_read(nt, tn);
+  }
+  if (ahold_it) {
+    char tn[64];
+    snprintf(tn, sizeof tn, "__bcn_%s", comp_node_tag(c, id));
+    TyKind aty = infer_type(c, arg);
+    ahold = ast_lvar_write(nt, tn, arg);
+    scope_local_intern(sc, tn);
+    lv_set_type(scope_local(sc, tn), aty);
+    arg = ast_lvar_read(nt, tn);
+  }
+  int out = -1;
+  for (int i = nown; i >= 0; i--) {   /* (from the last arm: each is the next one's else) */
+    int sy = sym ? ast_sym(nt, sym) : nt_clone_subtree(nt, arg), rd = nt_new_local_of(nt, "LocalVariableReadNode", recv);
+    if (sym) nt_node_set_str(nt, sy, "unescaped", sym);
+    if (dyn_sym) nt_node_set_int(nt, sy, "dyn_sym", 1);
+    nt_node_set_int(nt, rd, "depth", nt_int(nt, recv, "depth", 0));
+    cls_fact_same(c, rd, held);
+    int call = ast_call(nt, i < nown ? te_class_test(nt, c->classes[own[i]].name) : rd, "method", ast_args(nt, &sy, 1));
+    if (i == nown) {
+      nt_node_set_int(nt, call, "bcm_kept", 1);
+      if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, call, 1);
+      cls_fact_same(c, call, id);
+      out = call;
+      continue;
+    }
+    int kc = te_class_test(nt, c->classes[own[i]].name);
+    int eq = ast_call(nt, rd, "equal?", ast_args(nt, &kc, 1));
+    nt_mark_builtin_call(nt, eq);
+    int els = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, els, "statements", ast_stmts(nt, &out, 1));
+    nt_node_set_ref(nt, ifn, "predicate", eq);
+    nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &call, 1));
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+    out = ifn;
+  }
+  int seq[3], nseq = 0;
+  if (hold >= 0) seq[nseq++] = hold;
+  if (ahold >= 0) seq[nseq++] = ahold;
+  seq[nseq++] = out;
+  int body = ast_stmts(nt, seq, nseq);
+  nt_node_reset(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_stamp_scope_from(c, base, id);
+  comp_grow_node_arrays(c);
   return 1;
 }
 
@@ -3815,7 +3912,9 @@ int desugar_builtin_method_obj(Compiler *c) {
     if (!imcap && bam_public_auto_private(c, id, recv, sym)) { changed = 1; continue; }
     const char *bsm = nt_str(nt, id, "bsm_owner");
     if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;
+    if (!bsm && !imcap && bam_split_class_method(c, id, recv, sym, rt_of[q])) { changed = 1; continue; }
     if (!bsm && !imcap && bam_split_user_method(c, id, recv, sym, rt_of[q])) { changed = 1; continue; }
+    if (nt_int(nt, id, "bcm_kept", 0) && !cplan_builtin_call(c, id)) nt_mark_builtin_call(nt, id);
     int kfn = !bsm && !imcap ? bam_recv_kernel_fn(c, id, recv, sym) : 0;
     if (kfn) { changed |= kfn > 0; continue; }
     BamPlan p = { .imcap = imcap, .imcap_reopen_int = -1, .attr_decl = -1, .owner_ci = -1, .native_ci = -1, .reopen_scope = -1, .sym = sym };

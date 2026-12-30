@@ -1772,6 +1772,8 @@ int fwd_fixed_call_arity(const NodeTable *nt, const char *name);   /* the one po
 int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, int *hi);   /* the counts the calls of a `...` forwarder pass, *lo..*hi (*lo > *hi for none); with kw_one literal keywords are one Hash; 0 for a splat, a `...`, keywords without kw_one, or a `**` */
 int desugar_dynamic_method(Compiler *c);
 /* analyze_method_obj.c: `x.method(..)` on a boxed x split on the classes with a `method` of their own (sym NULL: a run-time name) */
+/* `k.method(n)` on a value that may be a class with a `def self.method`: that class's call apart; 1 when split */
+int bam_split_class_method(Compiler *c, int id, int recv, const char *sym, TyKind rt);
 int bam_split_user_method(Compiler *c, int id, int recv, const char *sym, TyKind rt);
 void bsu_tab_free(void);
 int desugar_method_call_runtime_name(Compiler *c);

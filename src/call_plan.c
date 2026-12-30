@@ -5745,11 +5745,22 @@ static int class_answered(const char *name) {
     "instance_method", "method", "class_variable_get", "const_get", NULL };
   return name && str_in(name, names);
 }
-/* ...does the class's own method mi of such a name run? Not a const_get, instance_method or method that calls super, which no
-   super reaches with a name the method is given: the builtin answers the call itself. */
+/* ...does the class's own method mi of such a name run? Not a const_get, instance_method or method that calls the
+   builtin's by super, which no super reaches with a name the method is given: the builtin answers the call itself. A super
+   that reaches a parent's own def of the name is that def's call. */
 static int class_answered_own(Compiler *c, int mi, const char *name) {
   static const char *const kept[] = { "const_get", "instance_method", "method", NULL };
-  return mi >= 0 && !(str_in(name, kept) && scope_calls_super(c, mi));
+  if (mi < 0 || !str_in(name, kept)) return mi >= 0;
+  for (int hop = 0; hop < 32; hop++) {
+    if (!scope_calls_super(c, mi)) return 1;
+    ElabVersion vs[VER_MAX_ARMS];
+    int k = c->scopes[mi].class_id, was = mi, def = c->scopes[mi].def_node;
+    int n = k >= 0 ? elab_super_versions(c, k, 1, name, def, vs, VER_MAX_ARMS) : 0;
+    mi = -1;
+    for (int i = 0; i < n && mi < 0; i++) if (vs[i].v->node != def) mi = vs[i].v->scope;
+    if (mi <= 0 || mi == was) return 0;
+  }
+  return 0;
 }
 /* A constant call's user singleton target, shared by inference, rewrites
    and builtin emitters. Class reopenings can also supply constructors.

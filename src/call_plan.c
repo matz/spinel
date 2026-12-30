@@ -2223,15 +2223,25 @@ int cplan_root_split0(Compiler *c, int id, TyKind ret) {
   return mi >= 0 && nahead > 0 && !c->scopes[mi].yields && (ret == TY_POLY || !method_is_void(&c->scopes[mi]));
 }
 
-/* See call_plan.h. */
-int cplan_root_top_default(Compiler *c, int id, const char *name) {
+static int cplan_boxed_root_method(Compiler *c, int id, const char *name) {
   if (!name || nt_ref(c->nt, id, "receiver") < 0 || cplan_builtin_call(c, id)) return -1;
   CallPlan p;
   cplan_set(&p, -1, -1, UC_NONE, CP_NONE);
   cplan_root_reopen(c, id, name, core_class_name(CORE_OBJECT), CORE_OBJECT, &p);
-  if (p.mi < 0 || p.vis_cell || c->scopes[p.mi].class_id >= 0 || !cplan_root_reopen_call(c, id, &p)) return -1;
-  if (cplan_root_ahead(c, id, name)->blank) return -1;
-  return p.mi;
+  return p.mi < 0 || p.vis_cell || !cplan_root_reopen_call(c, id, &p) ? -1 : p.mi;
+}
+
+/* See call_plan.h. */
+int cplan_class_reaches_object(Compiler *c, int id, const char *name) {
+  if (is_record_block_self_cmethod(name) || cplan_class_value_answers(c, id, nt_ref(c->nt, id, "receiver"), name)) return 0;
+  int object = comp_core_class(c, CORE_OBJECT);
+  return cplan_boxed_root_method(c, id, name) >= 0 || (object >= 0 && call_target(c, id, object, name, 0, NULL) >= 0);
+}
+
+/* See call_plan.h. */
+int cplan_root_top_default(Compiler *c, int id, const char *name) {
+  int mi = cplan_boxed_root_method(c, id, name);
+  return mi >= 0 && c->scopes[mi].class_id < 0 && !cplan_root_ahead(c, id, name)->blank ? mi : -1;
 }
 
 /* See call_plan.h. */

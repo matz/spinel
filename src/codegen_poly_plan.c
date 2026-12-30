@@ -3,6 +3,7 @@
    that holds the arms it writes against the resolver's (cplan_poly,
    call_plan.c; #7100 Phase C). */
 
+#define SP_CODEGEN_ALLOW_CALL_TARGET
 #define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "codegen_poly.h"

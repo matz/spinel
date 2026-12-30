@@ -4277,10 +4277,12 @@ static inline int comp_node_in(const Compiler *c, int id) { return id >= 0 && id
       digested);
     - for a stamp that tells when the type moved;
     - for a report of what the analysis concluded. */
+#if !defined(SP_CODEGEN_TU) || defined(SP_CODEGEN_ALLOW_SETTLED)
 static inline TyKind comp_ntype_settled(const Compiler *c, int id) {
   if (!comp_node_in(c, id)) return TY_UNKNOWN;
   return c->ntype_view[id].active ? c->ntype_view[id].type : c->ntype[id];
 }
+#endif
 int view_nilnarrow_override(const Compiler *c, int id, TyKind *out);
 static inline TyKind comp_nilnarrow_stored(const Compiler *c, int id) { return comp_node_in(c, id) ? c->nilnarrow[id] : TY_UNKNOWN; }
 static inline TyKind comp_nilnarrow_of(const Compiler *c, int id) {

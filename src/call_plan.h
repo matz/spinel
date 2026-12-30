@@ -650,8 +650,10 @@ typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE
 /* unsure: the answer is one for a body the fixpoint has not reached yet,
    which asked no entry; the plan keeps no memo of it (ct_version) */
 typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from; const char *bowner; } MethodLookup;
+#if !defined(SP_CODEGEN_TU) || defined(SP_CODEGEN_ALLOW_CALL_TARGET)
 /* ml (NULL for a caller that wants the scope only) */
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
+#endif
 /* The method the tables give cls for `name`, for a question about the program
    and not about a call of it (may the method run at all, does a word name
    one): there is no point of the program to ask the record at. */

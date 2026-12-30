@@ -5503,11 +5503,12 @@ static int ct_left_macro(const NodeTable *nt, const CtEnv *e) {
   }
   return 0;
 }
-/* is value v one a hidden local holds, or an Array or Hash that holds such a one? */
-static int ct_mv_hidden(Mv v, int depth) {
+/* is value v one a hidden local holds, or an Array or Hash that holds such a one? (Not told past a depth or a number
+   of containers: a child two elements share is walked once per path to it.) */
+static int ct_mv_hidden(Mv v, int depth, int *budget) {
   if (v.k == MV_REF) return v.i < 0;
-  if ((v.k != MV_ARR && v.k != MV_HASH) || depth > 16) return 0;
-  for (int i = 0; i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) if (ct_mv_hidden(v.a[i], depth + 1)) return 1;
+  if ((v.k != MV_ARR && v.k != MV_HASH) || depth > 16 || --*budget < 0) return 0;
+  for (int i = 0; i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) if (ct_mv_hidden(v.a[i], depth + 1, budget)) return 1;
   return 0;
 }
 /* does define_method effect f's block read a local of the macro's whose value the run does not know? */
@@ -5515,7 +5516,9 @@ static int ct_reads_unknown(const NodeTable *nt, const CtEnv *e, const CtFx *f) 
   const CtFrame *fr = &e->frames[f->frame];
   for (int i = 0; i < fr->nloc; i++) {
     const CtVal *v = &fr->loc[i].v;
-    if ((v->k == CT_CODE || (v->k == CT_VALUE && ct_mv_hidden(v->mv, 0))) && ct_reads_name(nt, f->block, fr->loc[i].name)) return 1;
+    int budget = 4096;
+    if ((v->k == CT_CODE || v->k == CT_VALUE) && ct_reads_name(nt, f->block, fr->loc[i].name) &&
+        (v->k == CT_CODE || ct_mv_hidden(v->mv, 0, &budget))) return 1;
   }
   return 0;
 }

@@ -628,6 +628,8 @@ void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_resize(VALUE ary, long size);
 VALUE rb_ary_delete_at(VALUE ary, long index);
 VALUE rb_ary_aref(int, const VALUE *, VALUE);
+VALUE rb_ary_join(VALUE, VALUE);
+VALUE rb_ary_to_s(VALUE);
 VALUE rb_ary_entry(VALUE, long);
 VALUE rb_ary_each(VALUE);
 VALUE rb_ary_includes(VALUE, VALUE);

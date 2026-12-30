@@ -1845,6 +1845,25 @@ const VALUE *rb_array_const_ptr(VALUE v) {
     for(long i=0;i<n;i++)items[i]=rb_ary_entry(v,i);
     return items;
 }
+extern const char *sp_PolyArray_join(sp_PolyArray *,const char *);
+extern const char *sp_PolyArray_inspect(sp_PolyArray *);
+VALUE rb_ary_join(VALUE v,VALUE sep) {
+    sp_PolyArray *a=array(v);
+    const char *separator=NULL;
+    if(a->len && !NIL_P(sep)) {
+        StringValue(sep);
+        separator=RSTRING_PTR(sep);
+    }
+    const char *text=sp_PolyArray_join(a,separator);
+    return sp_cext_value(sp_box_str_new(text));
+}
+extern sp_PolyArray *sp_PolyArray_dup(sp_PolyArray *);
+VALUE rb_ary_to_s(VALUE v) {
+    /* rb_ary_to_s starts recursion detection at the elements. */
+    sp_PolyArray *outer=sp_PolyArray_dup(array(v));
+    SP_GC_ROOT(outer);
+    return sp_cext_value(sp_box_str_new(sp_PolyArray_inspect(outer)));
+}
 ID rb_intern(const char *name) {
     if(!sp_json_sym_intern_fn)sp_raise_cls("RuntimeError","C extension symbol hook is missing");
     return (ID)sp_json_sym_intern_fn(name);

@@ -537,6 +537,8 @@ void rb_ary_store(VALUE v,long i,VALUE item) { (void)v;(void)i;(void)item;DENIED
 VALUE rb_ary_resize(VALUE ary, long size) { (void)ary; (void)size; DENIED("rb_ary_resize"); }
 VALUE rb_ary_delete_at(VALUE ary, long index) { (void)ary; (void)index; DENIED("rb_ary_delete_at"); }
 VALUE rb_ary_aref(int n,const VALUE *args,VALUE v) { (void)n;(void)args;(void)v;DENIED("rb_ary_aref"); }
+VALUE rb_ary_join(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_ary_join"); }
+VALUE rb_ary_to_s(VALUE v) { (void)v;DENIED("rb_ary_to_s"); }
 VALUE rb_ary_entry(VALUE v,long i) { (void)v;(void)i;DENIED("rb_ary_entry"); }
 long sp_cext_array_len(VALUE v) { (void)v;DENIED("RARRAY_LEN"); }
 const VALUE *rb_array_const_ptr(VALUE v) { (void)v;DENIED("RARRAY_CONST_PTR"); }

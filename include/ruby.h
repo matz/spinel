@@ -674,6 +674,21 @@ extern VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 extern VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 extern VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 extern VALUE rb_eEOFError, rb_eFrozenError;
+#define SP_CEXT_STANDARD_ERRORS(X) \
+    X(rb_eIndexError, "IndexError") \
+    X(rb_eKeyError, "KeyError") \
+    X(rb_eIOError, "IOError") \
+    X(rb_eNoMethodError, "NoMethodError") \
+    X(rb_eZeroDivError, "ZeroDivisionError") \
+    X(rb_eFloatDomainError, "FloatDomainError") \
+    X(rb_eThreadError, "ThreadError") \
+    X(rb_eEncodingError, "EncodingError") \
+    X(rb_eStopIteration, "StopIteration") \
+    X(rb_eRegexpError, "RegexpError") \
+    X(rb_eLocalJumpError, "LocalJumpError")
+#define SP_CEXT_DECLARE_ERROR(var, name) extern VALUE var;
+SP_CEXT_STANDARD_ERRORS(SP_CEXT_DECLARE_ERROR)
+#undef SP_CEXT_DECLARE_ERROR
 VALUE rb_protect(VALUE (*)(VALUE), VALUE, int *);
 VALUE rb_ensure(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE), VALUE);
 VALUE rb_rescue(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE);

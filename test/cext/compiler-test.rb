@@ -133,6 +133,7 @@ end
 cruby_oracle('arywrite')
 cruby_oracle('dataslot')
 cruby_oracle('display')
+cruby_oracle('errclasses')
 cruby_oracle('extstr')
 cruby_oracle('lenint')
 cruby_oracle('initbuf')

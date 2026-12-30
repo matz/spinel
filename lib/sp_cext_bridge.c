@@ -284,7 +284,11 @@ const char *sp_cext_builtin_name(const char *name) {
 }
 static const char *const recorder_builtins[] = {"Exception","StandardError","RuntimeError","TypeError",
     "ArgumentError","RangeError","NoMemoryError","SystemCallError","NotImplementedError","LoadError","EOFError",
-    "FrozenError",NULL};
+    "FrozenError",
+#define SP_CEXT_ERROR_NAME(var, name) name,
+    SP_CEXT_STANDARD_ERRORS(SP_CEXT_ERROR_NAME)
+#undef SP_CEXT_ERROR_NAME
+    NULL};
 static int init_const_defined(VALUE outer,ID id,int inherit) {
     const char *name=rb_id2name(id);
     if(!name)rb_raise(rb_eArgError,"unknown constant ID");

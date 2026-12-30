@@ -29,6 +29,9 @@ VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
 VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 VALUE rb_eEOFError, rb_eFrozenError;
+#define SP_CEXT_DEFINE_ERROR(var, name) VALUE var;
+SP_CEXT_STANDARD_ERRORS(SP_CEXT_DEFINE_ERROR)
+#undef SP_CEXT_DEFINE_ERROR
 #define errinfo sp_cext_errinfo
 static int initialized;
 void (*sp_cext_warn_fn)(const char *) = NULL;
@@ -41,6 +44,9 @@ static VALUE named_class(const char *name) {
 void sp_cext_exceptions_init(void) {
     if (initialized) return;
     initialized = 1;
+#define SP_CEXT_INIT_ERROR(var, name) var = named_class(&("\xff" name)[1]);
+    SP_CEXT_STANDARD_ERRORS(SP_CEXT_INIT_ERROR)
+#undef SP_CEXT_INIT_ERROR
     rb_eException = named_class(&("\xff" "Exception")[1]);
     rb_eStandardError = named_class(&("\xff" "StandardError")[1]);
     rb_eRuntimeError = named_class(&("\xff" "RuntimeError")[1]);

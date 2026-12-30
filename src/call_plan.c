@@ -25753,6 +25753,16 @@ int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* A method of Module's a boxed class answers by the builtin before its dispatch asks the program's class methods: a
+   class-typed receiver keeps its own dispatch, which asks them first. */
+static int class_name_builtin_first(const char *name) {
+  static const char *const names[] = {
+    "const_get", "instance_method", "public_instance_method", "prepend", "method_defined?",
+    "public_method_defined?", "private_method_defined?", "protected_method_defined?",
+    "class_variable_defined?", "const_defined?", "autoload?", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(name, names[i])) return 1;
+  return 0;
+}
 /* See call_plan.h. The class methods it counts are the ones the dispatch
    arms (poly_cls_value_cands) and the analysis joins into the call's type
    (an_class_concrete). */
@@ -25765,7 +25775,8 @@ int cplan_cls_value_arm(Compiler *c, int id) {
      emitters arm each class, those without a method of their own too.
      One every object answers, `to_s` or `freeze`, is taken: the
      dispatch's arm for a class without a method takes the builtin's.) */
-  if (core_class_value_answers("Class#", name) && !builtin_every_object_answers(name, 0)) return 0;
+  if (core_class_value_answers("Class#", name) && !builtin_every_object_answers(name, 0) &&
+      !(class_name_builtin_first(name) && cplan_class_value_falls_back(c, id, name))) return 0;
   /* (nor a name a class of the program gives an instance arm: the builtin
      shortcuts stand aside for that dispatch already, and it arms the class
      methods with the instance methods) */
@@ -32284,22 +32295,13 @@ static int object_name_without_arm(Compiler *c, int id, const char *root, const 
   unsigned jumps = is_then_alias(name) || is_instance_eval_family(name) ? VJ_BREAK | VJ_RETURN | VJ_REDO : VJ_REDO;
   return body >= 0 && vp_first_jump(c->nt, body, jumps) >= 0;
 }
-/* A method of Module's a boxed class answers by the builtin before its dispatch asks the program's class methods: a
-   class-typed receiver keeps its own dispatch, which asks them first. */
-static int class_name_builtin_first(const char *name) {
-  static const char *const names[] = {
-    "singleton_class", "const_get", "instance_method", "public_instance_method", "prepend", "method_defined?",
-    "public_method_defined?", "private_method_defined?", "protected_method_defined?", NULL };
-  for (int i = 0; names[i]; i++) if (sp_streq(name, names[i])) return 1;
-  return 0;
-}
 /* See call_plan.h. */
 int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt) {
   /* (a class only the run knows, where some class has a method of its own of a name every class answers: dup, frozen?) */
   if (rt == TY_CLASS) {
     int recv = nt_ref(c->nt, id, "receiver");
     const char *cn = view_swap_name(c, id);
-    return recv >= 0 && nt_ref(c->nt, id, "block") < 0 && cn && !class_name_builtin_first(cn) &&
+    return recv >= 0 && nt_ref(c->nt, id, "block") < 0 && cn && !sp_streq(cn, "singleton_class") && !sp_streq(cn, "public_instance_method") &&
            class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && cplan_class_value_falls_back(c, id, cn);
   }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;

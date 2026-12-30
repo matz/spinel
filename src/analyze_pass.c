@@ -38247,8 +38247,10 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       if (cid >= 0) mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
     }
     /* A class in a variable (`k.with_text { }`): the class methods of the name it can run. Not one written, the arm
-       `Dir.glob(a) { }` of a call split by class: a method of another class yields nothing to it. */
-    if (mi < 0 && rt0 == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv))) {
+       `Dir.glob(a) { }` of a call split by class: a method of another class yields nothing to it. (Nor does one yield
+       to a `self.then { }` the plan gives no method of the program's, which is Kernel's.) */
+    if (mi < 0 && rt0 == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        !(is_tap_alias(name) && cplan_user_fresh(c, id).mi < 0)) {
       int found = -1;
       if (yielding_cmethods(c, id, name, &found) > 1) { *out_changed |= block_params_box(c, block); return 1; }
       /* (a container it yields is of the proc form's kind, which the block is a Proc for) */

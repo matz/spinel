@@ -25733,7 +25733,7 @@ int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   int blk = nt_ref(c->nt, id, "block");
   /* (a literal block goes to the arms that splice it, but for size, length and an IO's read, write, ...: the builtins
      take none, and theirs would answer for the class's own method) */
-  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !is_len_alias(name) && !poly_io_arm_name(name) &&
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !is_len_alias(name) && !poly_io_arm_name(name) && !is_tap_alias(name) &&
       !nt_int(c->nt, id, "enum_cls_own", 0)) return 0;
   int ncc = 0;
   comp_cmethod_candidates(c, name, &ncc);
@@ -25819,6 +25819,8 @@ CplanTagFallback cplan_cls_tag_fallback(Compiler *c, int id) {
   if (base &&
       nt_ref(c->nt, id, "block") < 0 && call_plain_argc(c, id) == 1 && comp_name_writer_any(c, base))
     return (CplanTagFallback){ CP_TAG_WRITER, TY_POLY };
+  /* (then answers its block's value, whose type may have changed since the first ask was recorded) */
+  if (is_then_alias(view_call_name(c, id)) && nt_ref(c->nt, id, "block") >= 0) return (CplanTagFallback){ CP_TAG_BUILTIN, TY_POLY };
   TyKind bt = c->poly_builtin_ty && id < c->node_cap ? c->poly_builtin_ty[id] : TY_UNKNOWN;
   return (CplanTagFallback){ CP_TAG_BUILTIN, bt };
 }
@@ -32301,7 +32303,8 @@ int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt) {
   if (rt == TY_CLASS) {
     int recv = nt_ref(c->nt, id, "receiver");
     const char *cn = view_swap_name(c, id);
-    return recv >= 0 && nt_ref(c->nt, id, "block") < 0 && cn && !sp_streq(cn, "singleton_class") && !sp_streq(cn, "public_instance_method") &&
+    int blk = nt_ref(c->nt, id, "block");
+    return recv >= 0 && cn && (blk < 0 || (is_tap_alias(cn) && nt_kind(c->nt, blk) == NK_BlockNode)) && !sp_streq(cn, "singleton_class") && !sp_streq(cn, "public_instance_method") &&
            class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && cplan_class_value_falls_back(c, id, cn);
   }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;

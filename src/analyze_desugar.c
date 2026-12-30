@@ -8068,8 +8068,13 @@ int desugar_const_get_missing(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "cget_found", 0) || nt_ref(nt, id, "block") >= 0 || argc < 1 || argc > 2 ||
         (argc == 2 && nt_kind(nt, argv[1]) != NK_TrueNode && nt_kind(nt, argv[1]) != NK_FalseNode)) continue;
     const char *nm = an_literal_name(nt, argv[0]);
-    if (!nm || !(nm[0] >= 'A' && nm[0] <= 'Z') || nm[strspn(nm, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")]) continue;
-    if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) k = const_node_class_index(c, recv);
+    if (!an_plain_const_name(nm)) continue;
+    if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      /* (`make::K`: the copies would run `make` again) */
+      int root = recv;
+      while (root >= 0 && nt_kind(nt, root) == NK_ConstantPathNode) root = nt_ref(nt, root, "parent");
+      if (root < 0 || nt_kind(nt, root) == NK_ConstantReadNode) k = const_node_class_index(c, recv);
+    }
     else if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
       const Scope *sc = comp_scope_of(c, id);
       k = sc && sc->is_cmethod ? sc->class_id : self_class_body(c, id);

@@ -2643,6 +2643,9 @@ int an_calls_named_first(Compiler *c, const char *name) {
 }
 int an_calls_named_next(int id) { return (id >= 0 && id < g_cn_cnt) ? g_cn_next[id] : -1; }
 /* A Symbol or String argument's text, or NULL. */
+int an_plain_const_name(const char *s) {
+  return s && s[0] >= 'A' && s[0] <= 'Z' && !s[strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")];
+}
 const char *an_literal_name(const NodeTable *nt, int node) {
   NodeKind k = node >= 0 ? nt_kind(nt, node) : NK_NONE;
   if (!nt_is_str_or_sym_kind(k)) return NULL;

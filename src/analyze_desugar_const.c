@@ -1897,7 +1897,7 @@ int desugar_self_const_get(Compiler *c) {
     const char *bo[1]; TyKind bt[1], brt;
     if (listing < 0) listing = scg_unlisted_names(nt, parent, n0, &unlisted);
     /* (nor does const_get where the program has no such name at the top level: one lookup, but for a private name) */
-    int as_path = cpath || (cls_recv < 0 && !no_inherit && !anh_has(&facts.hidden, cname) && !const_name_resolves_top_level(c, cname));
+    int as_path = cpath || (an_plain_const_name(cname) && cls_recv < 0 && !no_inherit && !anh_has(&facts.hidden, cname) && !const_name_resolves_top_level(c, cname));
     int listed = listing && as_path && !of_object && dnode < 0 && !sp_strset_has(&unlisted, cname) &&
                  builtin_owners_of_const(c, cname, bo, bt, 1, &brt) == 0 && !is_builtin_toplevel_const(cname);
     if (listed) snprintf(mname, sizeof mname, "__spinel_cgm_%s", cname);

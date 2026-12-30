@@ -27,6 +27,11 @@ missing Area
 1
 uninitialized constant Hooked::Unknown
 :Unknown
+NameError
+[:plan, :Gone]
+3
+plans
+3
 uninitialized constant Plain::Color
 0
 missing Other

@@ -48,6 +48,30 @@ rescue NameError => e
   p e.name
 end
 
+# a name no constant can have is not the hook's
+class Shape
+  def self.look_bad = const_get(:"A-B")
+end
+begin
+  Shape.look_bad
+rescue NameError => e
+  p e.class
+end
+
+# the receiver runs once
+module Plans
+  class Plan
+    SIZE = 3
+    def self.const_missing(name) = [:plan, name]
+  end
+end
+def plans
+  puts "plans"
+  Plans
+end
+p Plans::Plan.const_get(:Gone), ::Plans::Plan.const_get(:SIZE)
+p plans::Plan.const_get(:SIZE)
+
 # no hook of its own
 class Plain; end
 begin

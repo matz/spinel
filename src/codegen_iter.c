@@ -1,6 +1,7 @@
 /* codegen_iter.c -- block invocation, inline-call, and iteration/loop
    lowering, split out of codegen_call.c. Pure code movement, no logic change. */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 
 #include "codegen_call_arms.h"
@@ -725,14 +726,27 @@ static int inline_resolve_target(Compiler *c, const NodeTable *nt, int id, const
   return !takes_class_dispatch(c, id, it->mi, disp_cls, name);
 }
 
-static void inline_resolve_block_arg(Compiler *c, const NodeTable *nt, int id, InlineFwdBlock *fb) {
+/* The proc the block of call id is the literal of (fwd_step, emit_fwd_step_proc), where a method mi of the program's is
+   spliced: its yields may give other counts of values than the literal takes. -1 for any other block. */
+static int inline_step_proc(Compiler *c, int id, int mi) {
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || !nt_int(nt, blk, "fwd_step", 0) || nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) return -1;
+  int n = 0; const int *st = nt_arr(nt, nt_ref(nt, blk, "body"), "body", &n);
+  if (n != 1 || nt_kind(nt, st[0]) != NK_CallNode || !nt_int(nt, st[0], "fwd_call", 0)) return -1;
+  return nt_ref(nt, st[0], "receiver");
+}
+
+static void inline_resolve_block_arg(Compiler *c, const NodeTable *nt, int id, int mi, InlineFwdBlock *fb) {
   memset(fb, 0, sizeof *fb);
   fb->block = nt_ref(nt, id, "block");
   fb->fwd_proc_expr = -1;
   fb->fwd_value = -1;
   fb->fwd_blk = fb->block >= 0 && nt_kind(nt, fb->block) == NK_BlockArgumentNode;
+  int step = fb->fwd_blk ? -1 : inline_step_proc(c, id, mi);
+  if (step >= 0) fb->fwd_blk = 1;
   if (!fb->fwd_blk) return;
-  int fexpr = nt_ref(nt, fb->block, "expression");
+  int fexpr = step >= 0 ? step : nt_ref(nt, fb->block, "expression");
   const char *pn = (fexpr >= 0 && nt_kind(nt, fexpr) == NK_LocalVariableReadNode)
                    ? nt_str(nt, fexpr, "name") : NULL;
   Scope *encl = pn ? comp_scope_of(c, id) : NULL;
@@ -980,7 +994,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   }
 
   InlineFwdBlock fb;
-  inline_resolve_block_arg(c, nt, id, &fb);
+  inline_resolve_block_arg(c, nt, id, it.mi, &fb);
 
   int pfm = scope_proc_form_of(c, it.mi);
   if ((g_ren.n + m->nlocals >= MAX_RENAME || nt_int(nt, id, "no_splice", 0)) && pfm >= 0 && proc_form_live(c, pfm)) {
@@ -4814,7 +4828,8 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
   int block = nt_ref(nt, id, "block");
   int recv = nt_ref(nt, id, "receiver");
   if (block < 0 || recv < 0) return 0;
-  if (nt_kind(nt, block) != NK_BlockNode) return 0;
+  int rfb = resolve_forwarded_block(c, block);
+  if (rfb < 0 || nt_kind(nt, rfb) != NK_BlockNode) return 0;
   /* the value: the inline walk's answer or the dispatch's */
   if (each_split_applies(c, id)) return emit_each_split(c, id, 1, b, 0);
   /* `e.each { }` over an Enumerator answers what its underlying each does:
@@ -4836,7 +4851,7 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
        program that makes none needs no arm for) */
     if (is_each_name(name) && an_program_makes_bsearch_enum(c)) {
       Buf eb; memset(&eb, 0, sizeof eb); emit_boxed(c, enum_node, &eb);
-      Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, block, &pb);
+      Buf pb; memset(&pb, 0, sizeof pb); emit_proc_literal(c, rfb, &pb);
       int tenum = ++g_tmp, tproc = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p && ((sp_Enumerator *)_t%d.v.p)->is_bsearch) { sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d = sp_enum_bsearch_each_proc((sp_Enumerator *)_t%d.v.p, _t%d); } else { %s } _t%d; })",
                  tenum, eb.p ? eb.p : "sp_box_nil()", tenum,
@@ -7387,7 +7402,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
       TyKind rs_et = ty_array_elem(rt);
       if (emit_iter_bind_rest(c, block, rs_np, rs_et, rs_es, b, indent + 1) < 0) {
-        unsupported(c, id, "block splat parameter alongside required params over a poly element");
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
         return 1;
       } }
     each_body:

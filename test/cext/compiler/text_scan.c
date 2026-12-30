@@ -38,6 +38,13 @@ static VALUE empty_codepoint(VALUE self, VALUE str) {
     return ULONG2NUM(rb_enc_codepoint_len(RSTRING_PTR(str), RSTRING_PTR(str), &n, rb_enc_get(str)));
 }
 
+static VALUE widths(VALUE self, VALUE name) {
+    (void)self;
+    rb_encoding *enc = rb_enc_from_index(rb_enc_find_index(StringValueCStr(name)));
+    return rb_ary_new_from_args(4, INT2NUM(rb_enc_mbminlen(enc)), INT2NUM(rb_enc_mbmaxlen(enc)),
+        rb_enc_asciicompat(enc) ? Qtrue : Qfalse, rb_enc_find(StringValueCStr(name)) == enc ? Qtrue : Qfalse);
+}
+
 static VALUE widest(VALUE self, VALUE str) {
     (void)self;
     rb_encoding *enc = rb_enc_get(str);
@@ -86,6 +93,7 @@ void Init_text_scan(void) {
     rb_define_module_function(mod, "codepoints", codepoints, 1);
     rb_define_module_function(mod, "blank", blank, 1);
     rb_define_module_function(mod, "empty_codepoint", empty_codepoint, 1);
+    rb_define_module_function(mod, "widths", widths, 1);
     rb_define_module_function(mod, "widest", widest, 1);
     rb_define_module_function(mod, "utf8", utf8, 1);
     rb_define_module_function(mod, "to_s", to_s, 1);

@@ -2,7 +2,9 @@
 #ifdef SP_CEXT
 #include "sp_cext.h"
 #include "sp_exc.h"
+#include <ruby/encoding.h>
 #include "sp_setjmp.h"
+#include "sp_exc_ctx.h"
 #include <stdarg.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -23,7 +25,7 @@ void sp_cext_exception_caught(void *);
 
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-VALUE rb_eNotImpError;
+VALUE rb_eNotImpError, rb_eLoadError;
 VALUE rb_eEOFError, rb_eFrozenError;
 #define errinfo sp_cext_errinfo
 static int initialized;
@@ -45,6 +47,7 @@ void sp_cext_exceptions_init(void) {
     rb_eNoMemError = named_class(&("\xff" "NoMemoryError")[1]);
     rb_eSystemCallError = named_class(&("\xff" "SystemCallError")[1]);
     rb_eNotImpError = named_class(&("\xff" "NotImplementedError")[1]);
+    rb_eLoadError = named_class(&("\xff" "LoadError")[1]);
     rb_eEOFError = named_class(&("\xff" "EOFError")[1]);
     rb_eFrozenError = named_class(&("\xff" "FrozenError")[1]);
 }
@@ -131,7 +134,7 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
             size_t m = (size_t)(p - modifier);
             int integer = conversion && strchr("diuxXo", conversion);
             int real = conversion && strchr("eEfFgGaA", conversion);
-            if (!(integer && ((m == 1 && strchr("lhz", *modifier)) ||
+            if (!(integer && ((m == 1 && strchr("lhzt", *modifier)) ||
                               (m == 2 && (*modifier == 'l' || *modifier == 'h') && modifier[1] == *modifier))) &&
                 !(real && m == 1 && (*modifier == 'L' || *modifier == 'l')))
                 sp_raise_cls("ArgumentError", "unsupported rb_sprintf length");
@@ -157,7 +160,11 @@ static const char *format(const char *fmt, va_list args, size_t *bytes) {
                     star == 1 ? snprintf(piece, sizeof piece, spec, widths[0], arg) : snprintf(piece, sizeof piece, spec, arg))
         switch (conversion) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': case 'c':
-            if (size_t_arg) n = PIECE(va_arg(args, size_t));
+            if (*modifier == 't' && (conversion == 'd' || conversion == 'i'))
+                n = PIECE(va_arg(args, ptrdiff_t));
+            else if (*modifier == 'z' && (conversion == 'd' || conversion == 'i'))
+                n = PIECE(va_arg(args, ssize_t));
+            else if (size_t_arg) n = PIECE(va_arg(args, size_t));
             else if (longs >= 2) n = PIECE(va_arg(args, long long));
             else if (longs == 1) n = PIECE(va_arg(args, long));
             else { (void)short_arg; n = PIECE(va_arg(args, int)); }
@@ -194,12 +201,39 @@ VALUE rb_sprintf(const char *fmt, ...) {
     SP_GC_ROOT_STR(s);
     return rb_str_new(s, (long)bytes);
 }
+static VALUE encoded_format(rb_encoding *encoding, const char *fmt, va_list args) {
+    size_t bytes;
+    const char *s = format(fmt, args, &bytes);
+    SP_GC_ROOT_STR(s);
+    return rb_enc_str_new(s, (long)bytes, encoding);
+}
+VALUE rb_enc_sprintf(rb_encoding *encoding, const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    VALUE result = encoded_format(encoding, fmt, args); va_end(args);
+    return result;
+}
+void rb_enc_raise(rb_encoding *encoding, VALUE klass, const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    VALUE message = encoded_format(encoding, fmt, args); va_end(args);
+    const char *text = sp_exc_msg_given(RSTRING_PTR(message));
+    SP_GC_ROOT_STR(text);
+    VALUE error = new_exception(class_name(klass), text);
+    sp_exc_attach_msg(exception(error), sp_cext_rbval(message).v.p);
+    rb_exc_raise(error);
+}
 void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *name = class_name(klass);
     va_list args; va_start(args, fmt);
     const char *message = format(fmt, args, NULL); va_end(args);
     SP_GC_ROOT_STR(message);
     rb_exc_raise(new_exception(name, message));
+}
+void rb_eof_error(void) { rb_raise(rb_eEOFError, "end of file reached"); }
+void rb_loaderror(const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    const char *message = format(fmt, args, NULL); va_end(args);
+    SP_GC_ROOT_STR(message);
+    rb_exc_raise(new_exception(class_name(rb_eLoadError), message));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 void rb_warn(const char *fmt, ...) {
@@ -227,10 +261,13 @@ void rb_set_errinfo(VALUE value) {
 VALUE rb_protect(VALUE (*body)(VALUE), VALUE argument, int *state) {
     sp_cext_exceptions_init();
     const int roots = sp_gc_nroots;
+    /* The body may store handles in the caller's struct for cleanup. */
     sp_cext_arena_mark checkpoint = sp_cext_arena_snapshot();
+    checkpoint.handles = SP_CEXT_KEEP_PINS;
     jmp_buf frame;
     if (setjmp(frame) == 0) {
         sp_exc_arm(frame);
+        sp_exc_cextmark[sp_exc_top - 1].handles = SP_CEXT_KEEP_PINS;
         VALUE result = body(argument);
         sp_RbVal returned = sp_cext_rbval(result);
         sp_exc_disarm();
@@ -303,6 +340,20 @@ void rb_sys_fail(const char *message) {
     int error = errno;
     const char *cls = sp_errno_class_name(error);
     sp_raise_cls(cls, message ? sp_sprintf("%s - %s", strerror(error), message) : strerror(error));
+}
+sp_Exception *sp_syserr_new_v(sp_int, const sp_RbVal *);
+VALUE rb_syserr_new_str(int error, VALUE message) {
+    sp_RbVal args[] = {sp_cext_rbval(message), sp_box_int(error)};
+    return box_exception(sp_syserr_new_v(2, args));
+}
+VALUE rb_syserr_new(int error, const char *message) {
+    return rb_syserr_new_str(error, message ? rb_utf8_str_new_cstr(message) : Qnil);
+}
+void rb_syserr_fail(int error, const char *message) {
+    rb_exc_raise(rb_syserr_new(error, message));
+}
+void rb_syserr_fail_str(int error, VALUE message) {
+    rb_exc_raise(rb_syserr_new_str(error, message));
 }
 static void fatal_message(const char *prefix, const char *fmt, va_list args) {
     fputs(prefix, stderr); vfprintf(stderr, fmt, args); fputc('\n', stderr); abort();

@@ -1023,7 +1023,12 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
   Buf lo_b = {0};
   /* the bounds are C ints: a poly endpoint (a lazy block param) unboxes (#3583) */
   if (P->src_is_range && P->lo_bind >= 0) {
-    Buf lb = {0}; emit_int_expr(c, P->left_n, &lb);
+    Buf lb = {0};
+    if (repr_of(c, P->left_n).kind == RK_BOXED) {
+      buf_puts(&lb, "sp_lazy_range_first("); emit_boxed(c, P->left_n, &lb);
+      buf_printf(&lb, ", %d)", P->right >= 0 && repr_of(c, P->right).kind != RK_BOXED);
+    }
+    else emit_int_expr(c, P->left_n, &lb);
     P->tlo = ++g_tmp; emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = %s;\n", P->tlo, lb.p ? lb.p : "0"); free(lb.p);
   }

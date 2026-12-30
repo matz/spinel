@@ -523,6 +523,7 @@ typedef struct {
 
 typedef struct {
   union {
+    int gvar;           /* global slot plus one, zero unknown, negative for special names */
     FxIvarCache ivar;   /* a node of @x: read, write, op-write, target */
     FxCallCache call;   /* a call node */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
@@ -860,6 +861,7 @@ static void fx_re_set_last(sp_RbVal v);
 static sp_RbVal fx_time_exact(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
+static FxConst *fx_gvar_cached(const pm_node_t *n, sp_sym s);
 static FxConst *fx_gvar_slot(sp_sym s);
 static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);

@@ -5781,7 +5781,13 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_GLOBAL_VARIABLE_READ_NODE: {
     /* $!: the exception that a rescue handles; $~: the last match; an
        alias of either reads the same */
-    const char *g = fx_gvar_canon(sp_sym_to_s(fx_sym(((const pm_global_variable_read_node_t *)n)->name)));
+    sp_sym s = fx_sym(((const pm_global_variable_read_node_t *)n)->name);
+    const FxConst *slot = fx_gvar_cached(n, s);
+    if (slot) {
+      if (SP_UNLIKELY(slot->value.v.p == fx_lp.key)) fx_load_path_touch();
+      return slot->value;
+    }
+    const char *g = fx_gvar_canon(sp_sym_to_s(s));
     if (!strcmp(g, "$~")) return fx_re_last();
     if (strcmp(g, "$!")) return fx_gvar_eval(f, n);
     /* nil while a kill unwinds the thread (sp_errinfo) */

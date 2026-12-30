@@ -17570,6 +17570,22 @@ static int enum_hold_range_operands(Compiler *c, int id) {
   for (int i = base; i < nt->count; i++) c->nscope[i] = c->nscope[id];
   return 1;
 }
+static int sd_quiet_operand(NodeTable *nt, int a);
+/* Does an operand of call id run code, or read a variable that a method of another object can assign? */
+static int enum_operands_run_or_change(NodeTable *nt, int id) {
+  int an = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), n = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+  for (int k = 0; k <= n; k++) {
+    int a = k < n ? av[k] : blk;
+    if (a < 0 || nt_kind(nt, a) == NK_BlockNode) continue;
+    if (!sd_quiet_operand(nt, a)) return 1;
+    if (nt_kind(nt, a) == NK_BlockArgumentNode || nt_kind(nt, a) == NK_SplatNode) a = nt_ref(nt, a, "expression");
+    if (a < 0) continue;
+    NodeKind ak = nt_kind(nt, a);
+    if (ak == NK_InstanceVariableReadNode || ak == NK_ClassVariableReadNode || ak == NK_GlobalVariableReadNode) return 1;
+  }
+  return 0;
+}
 static int enum_copy_walk_takes(const NodeTable *nt, int id);
 static void enum_raw_bind(Compiler *c, int blk, int cid);
 /* A block form of select, map and their kin (enum_stream_kind) called on an
@@ -19035,6 +19051,8 @@ static int demr_desugar_object_recv(Compiler *c, NodeTable *nt, int id, const ch
       return 1;
     }
   }
+  /* (the walk is program code, run after the operands) */
+  if (enum_operands_run_or_change(nt, id) && !enum_hold_range_operands(c, id)) return 0;
   const char *matn = enum_source_helper(c, id, cid, nm);
   int ew = an_interpose_recv_call(c, id, matn, -1);
   if (ew < 0) return 0;

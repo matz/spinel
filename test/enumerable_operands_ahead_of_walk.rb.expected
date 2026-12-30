@@ -1,0 +1,109 @@
+receiver
+argument
+walk
+1
+receiver
+argument
+walk
+[1]
+receiver
+argument
+walk
+[2]
+receiver
+argument
+walk
+[2]
+receiver
+argument
+walk
+4
+receiver
+argument
+callable
+walk
+7
+receiver
+argument
+walk
+4
+receiver
+argument
+operator
+walk
+4
+receiver
+argument
+walk
+[[1, 7], [2, 8]]
+receiver
+argument
+argument
+walk
+[[1, 7, 7], [2, 8, 8]]
+receiver
+argument
+walk
+[1, 2]
+receiver
+argument
+walk
+[2, 3]
+receiver
+argument
+walk
+[]
+receiver
+argument
+walk
+[1, 2, 7, 8]
+receiver
+argument
+walk
+[[1], [2]]
+receiver
+callable
+walk
+[2, 4]
+receiver
+callable
+walk
+[2, 4]
+receiver
+callable
+walk
+[1, 2]
+receiver
+callable
+walk
+{2 => [1], 4 => [2]}
+receiver
+callable
+walk
+[1, 2]
+receiver
+argument
+walk
+4
+receiver
+argument
+walk
+10
+receiver
+walk
+[3, 6]
+receiver
+argument
+walk
+argument
+[2]
+[5]
+receiver
+argument
+walk
+4
+nil
+2
+11
+12
+21

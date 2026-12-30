@@ -609,6 +609,7 @@ static void tramp_emit_bound_params(Compiler *c, Scope *tm, const ScopeAbi *tm_a
       emit_named_root(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, "_a", j, pb);
       buf_printf(pb, " if (_sp_haskw) %s(_a%d, _sp_kwh);",
                  any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", j);
+      if (any && ext_classes_on()) buf_printf(pb, " if (_sp_haskw) _a%d = sp_ext_sub_kwrest(_a%d, _sp_kwh);", j, j);
       for (int q = shift; q < np; q++)
         if (tm->pnames[q] && callee_param_is_declared_kwarg(c, tm, tm->pnames[q]))
           buf_printf(pb, any ? " sp_PolyPolyHash_delete(_a%d, sp_box_sym((sp_sym)%d));"

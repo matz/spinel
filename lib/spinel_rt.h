@@ -2902,6 +2902,8 @@ static inline sp_RbVal sp_ext_sub_copy(sp_RbVal v, const char *name) {
   sp_RbVal r = sp_ext_object_fn ? sp_ext_object_fn(v, name, 0, NULL, &ok) : v;
   return ok ? r : v;
 }
+/* The keywords `**h` alone gives, h's copy: of the class of h, as CRuby's is, where that is a host's */
+sp_PolyPolyHash *sp_ext_sub_kwrest(sp_PolyPolyHash *kw, sp_RbVal h);
 /* Is v an object of a class of the host whose ancestors have k? */
 sp_bool sp_ext_object_is_a(sp_RbVal v, sp_Class k);
 /* Is v an object of a class of the host, of any superclass? */

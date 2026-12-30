@@ -131,6 +131,7 @@ int sp_cext_data_is_kind_of(const sp_cext_data *object, const rb_data_type_t *ty
 void sp_cext_exceptions_init(void);
 /* Installed by the future compiler bridge for exception classes carrying
  * Ruby ivars. It must allocate the complete generated struct and scan it. */
+extern void (*sp_cext_warn_fn)(const char *);
 extern sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *);
 
 

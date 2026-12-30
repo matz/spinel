@@ -32800,6 +32800,28 @@ static int cext_package_data(Compiler *c, int k) {
   return 0;
 }
 
+static int cext_warn_redirect(Compiler *c) {
+  HolderRef h;
+  return (holder_gvar(c, "VERBOSE", &h) && h.r.as_ty == TY_POLY) || holder_gvar(c, "stderr", &h);
+}
+
+static void emit_cext_warn(Compiler *c, Buf *b) {
+  HolderRef h;
+  buf_puts(b, "static void _sp_cext_warn(const char *line) {\n");
+  if (holder_gvar(c, "VERBOSE", &h) && h.r.as_ty == TY_POLY)
+    buf_puts(b, "if (sp_poly_nil_p(gv_VERBOSE)) return;\n");
+  if (std_stream_boxed(c, "$stderr")) {
+    int sio = comp_core_class(c, CORE_STRINGIO);
+    if (sio >= 0)
+      buf_printf(b, "if (gv_stderr.tag == SP_TAG_OBJ && gv_stderr.cls_id == %d) { "
+                    "sp_StringIO_write((sp_StringIO *)gv_stderr.v.p, line); return; }\n", sio);
+    buf_puts(b, "sp_upl_warn_write(line, sp_poly_warn_fp(gv_stderr));\n");
+  } else if (holder_gvar(c, "stderr", &h) && h.r.as_ty == TY_IO)
+    buf_puts(b, "sp_upl_warn_write(line, gv_stderr);\n");
+  else buf_puts(b, "sp_upl_warn_write(line, NULL);\n");
+  buf_puts(b, "}\n");
+}
+
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
     buf_puts(b, "static const char *_sp_cext_mod_name(sp_Class c) { return sp_str_frozen_name(sp_class_name_or_nil(c)); }\n");
@@ -32895,6 +32917,8 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_ancestors_fn = sp_class_ancestors;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
     if (package_data) buf_puts(b, "sp_cext_package_data_fn = _sp_cext_package_data;\n");
+    if (cext_warn_redirect(c))
+      buf_puts(b, "sp_cext_warn_fn = _sp_cext_warn;\n");
     emit_cext_to_int_routes(c, b);
     buf_puts(b, "}\n");
 }
@@ -33971,6 +33995,7 @@ static void emit_program_header(Compiler *c, Buf *b, ProgramHeader *header) {
   if (g_gc_none) buf_puts(b, "void (*sp_gc_collect_fn)(void) = NULL;   /* --gc=none */\n");
   if (c->n_cext_extensions) {
     buf_puts(b, "#include \"sp_cext.h\"\nstatic void _sp_cext_setup(void);\nstatic sp_RbVal _sp_cext_dispatch(int, const char *, sp_RbVal, int, const sp_RbVal *, sp_Proc *);\n");
+    if (cext_warn_redirect(c)) buf_puts(b, "static void _sp_cext_warn(const char *);\n");
     for (int x = 0; x < c->n_cext_extensions; x++) {
       CextExtension *ext = &c->cext_extensions[x];
       emit_cext_names(b, "fn", x, ext->slot_names, ext->slots);
@@ -34088,6 +34113,7 @@ static void emit_program_declarations(Compiler *c, Buf *b) {
   emit_top_statics(c, b, &marks);
   emit_exc_subclass_table(c, b);
   emit_global_marker(c, b, &marks);
+  if (c->n_cext_extensions && cext_warn_redirect(c)) emit_cext_warn(c, b);
   free(marks.p);
 
   prepare_program_hooks(c);

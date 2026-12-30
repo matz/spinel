@@ -30,6 +30,7 @@ VALUE rb_eNotImpError, rb_eLoadError;
 VALUE rb_eEOFError, rb_eFrozenError;
 #define errinfo sp_cext_errinfo
 static int initialized;
+void (*sp_cext_warn_fn)(const char *) = NULL;
 sp_RbVal (*sp_cext_exception_new_fn)(const char *, const char *) = NULL;
 
 static VALUE named_class(const char *name) {
@@ -269,7 +270,16 @@ void rb_loaderror(const char *fmt, ...) {
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 static void print_warning(const char *fmt, va_list args) {
     const char *message = format(fmt, args, NULL);
-    fprintf(stderr, "warning: %s\n", message);
+    if (!sp_cext_warn_fn) { fprintf(stderr, "warning: %s\n", message); return; }
+    SP_GC_ROOT_STR(message);
+    size_t n = sp_str_byte_len(message);
+    char *line = sp_str_alloc(n + 10);
+    memcpy(line, "warning: ", 9);
+    memcpy(line + 9, message, n);
+    line[n + 9] = '\n';
+    line[n + 10] = 0;
+    SP_GC_ROOT_STR(line);
+    sp_cext_warn_fn(line);
 }
 void rb_warn(const char *fmt, ...) {
     va_list args; va_start(args, fmt);

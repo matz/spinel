@@ -1403,27 +1403,29 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_quo(sp_box_bigint(_t%d), _t%d); })", ta, t, ta);
       break;
     }
-    case BG_INDEX1:
+    case BG_INDEX1: {
+      /* (the receiver, rooted before the index runs) */
+      int trv = ++g_tmp;
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", trv, r, trv);
       if (bigint_aref_is_field(c, argv[0])) {
         /* Bignum bit field n[lo..hi]: shifted down by lo, masked to the
            range's width (every bit from lo up for an endless range); an int
            or a boxed Integer, as bigint_aref_field_type types it (#3156) */
-        int trv = ++g_tmp, nar = bigint_aref_field_type(c, 1, argv) == TY_INT;
-        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); %s(_t%d, sp_range_ix(", trv, r, trv,
+        int nar = bigint_aref_field_type(c, 1, argv) == TY_INT;
+        buf_printf(b, "%s(_t%d, sp_range_ix(",
                    nar ? "sp_bigint_bit_range_of_i" : "sp_box_bigint(sp_bigint_bit_range_of", trv);
         emit_expr(c, argv[0], b);
         buf_puts(b, nar ? ")); })" : "))); })");
       }
       else if (bigint_aref_boxed_arg(c, argv[0])) {
         /* (an index known only at run time, a Range among what it may hold: the boxed read, sp_poly_index_poly) */
-        int trv = ++g_tmp;
-        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_poly_index_poly(sp_box_bigint(_t%d), ", trv, r, trv, trv);
+        buf_printf(b, "sp_poly_index_poly(sp_box_bigint(_t%d), ", trv);
         emit_boxed(c, argv[0], b);
         buf_puts(b, "); })");
       }
       else {
-        int trv = ++g_tmp, tn = ++g_tmp;
-        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_int _t%d = ", trv, r, trv, tn);
+        int tn = ++g_tmp;
+        buf_printf(b, "sp_int _t%d = ", tn);
         /* a bit index typed Bignum past the word reads past every limb: the
            sign bit, or 0 below bit 0 (sp_bigint_shift_count saturates it) */
         if (repr_of(c, argv[0]).kind != RK_BOXED && repr_as_ty(c, argv[0]) == TY_BIGINT) {
@@ -1442,6 +1444,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                    tn, trv, tn);
       }
       break;
+    }
     case BG_INDEX2: {
       /* Bignum n[start, len]: the len-bit field starting at bit `start` (sp_bigint_bit_range), typed as
          bigint_aref_field_type says */

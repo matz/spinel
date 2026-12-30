@@ -67771,8 +67771,7 @@ static int mm_below_pick(Compiler *c, int sp, int call, const int *at, int n, in
    whose program method_missing answers: CRuby calls method_missing on the
    object with the method's name, the super's arguments (a bare super's are
    the parameters) and its block (Rack::Events' EventedBodyProxy#each over
-   BodyProxy#method_missing). `method_missing(:name, <args>, &blk)` on self.
-   A bare super in a method with keyword parameters is left as it is. */
+   BodyProxy#method_missing). `method_missing(:name, <args>, &blk)` on self. */
 int desugar_super_method_missing(Compiler *c) {
   const char *mm_name = "method_missing";
   int has_mm = an_scopes_named_first(c, mm_name) >= 0;
@@ -67804,7 +67803,7 @@ int desugar_super_method_missing(Compiler *c) {
     const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
     const int *opt = pn >= 0 ? nt_arr(nt, pn, "optionals", &on) : NULL;
     const int *post = pn >= 0 ? nt_arr(nt, pn, "posts", &qn) : NULL;
-    if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
+    const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
     int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1, kwrest = pn >= 0 ? nt_ref(nt, pn, "keyword_rest") : -1;
     for (int i = 0; i < ns; i++) {
       int sp = sup[i];
@@ -67835,7 +67834,8 @@ int desugar_super_method_missing(Compiler *c) {
       int copy = nbelow || ran >= 0;
       int fwd = nt_kind(nt, sp) == NK_ForwardingSuperNode, args[64], an = 0;
       if (fwd) {
-        if (kn > 0 || kwrest >= 0 || rn + on + qn + (rest >= 0) > 63) continue;
+        if (kn > 63 || rn + on + qn + (rest >= 0) > 62) continue;
+        if (kwrest >= 0 && (nt_kind(nt, kwrest) != NK_KeywordRestParameterNode || !nt_str(nt, kwrest, "name"))) continue;
         if (rest >= 0 && (nt_kind(nt, rest) != NK_RestParameterNode || !nt_str(nt, rest, "name"))) continue;
         int ok = 1;
         for (int j = 0; j < rn; j++) ok &= nt_kind(nt, req[j]) == NK_RequiredParameterNode;
@@ -67849,6 +67849,27 @@ int desugar_super_method_missing(Compiler *c) {
           args[an++] = sn;
         }
         for (int j = 0; j < qn; j++) args[an++] = mms_local(nt, sp, nt_str(nt, post[j], "name"), dep[i]);
+        /* (the keywords as they stand, `**opts, k: k`: CRuby puts the rest's ahead) */
+        if (kn > 0 || kwrest >= 0) {
+          int el[64], en = 0;
+          if (kwrest >= 0) {
+            int ss = fwd_new_node_like(nt, sp, "AssocSplatNode");
+            nt_node_set_ref(nt, ss, "value", mms_local(nt, sp, nt_str(nt, kwrest, "name"), dep[i]));
+            el[en++] = ss;
+          }
+          for (int j = 0; j < kn; j++) {
+            const char *k = nt_str(nt, kws[j], "name");
+            int pair = fwd_new_node_like(nt, sp, "AssocNode"), key = fwd_new_node_like(nt, sp, "SymbolNode");
+            nt_node_set_str(nt, key, "value", k);
+            comp_sym_intern(c, k);
+            nt_node_set_ref(nt, pair, "key", key);
+            nt_node_set_ref(nt, pair, "value", mms_local(nt, sp, k, dep[i]));
+            el[en++] = pair;
+          }
+          int kh = fwd_new_node_like(nt, sp, "KeywordHashNode");
+          nt_node_set_arr(nt, kh, "elements", el, en);
+          args[an++] = kh;
+        }
       } else {
         int a = nt_ref(nt, sp, "arguments"), n = 0;
         const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &n) : NULL;

@@ -6,6 +6,7 @@
 #include "sp_str.h"
 #include "sp_enum.h"
 #include <ruby/encoding.h>
+#include <ruby/io.h>
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
@@ -627,6 +628,13 @@ void rb_error_frozen(const char *what) { rb_raise(rb_eFrozenError,"can't modify 
 void rb_check_frozen(VALUE v) { if(OBJ_FROZEN(v))rb_error_frozen_object(v); }
 sp_int sp_poly_object_id(sp_RbVal);
 VALUE rb_obj_id(VALUE value) { return LL2NUM(sp_poly_object_id(sp_cext_rbval(value))); }
+void rb_io_check_initialized(rb_io_t *io) {
+    if(!io)sp_raise_cls("IOError","uninitialized stream");
+}
+void rb_io_check_closed(rb_io_t *io) {
+    rb_io_check_initialized(io);
+    if(io->fd<0)sp_raise_cls("IOError","closed stream");
+}
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
 VALUE rb_obj_is_instance_of(VALUE value,VALUE klass) {

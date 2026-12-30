@@ -11842,21 +11842,9 @@ static sp_str_hdr *sp_enum_gsub_walk_hdr(sp_GsubWalk *w, const char *cur) {
   unsigned char m = ((const unsigned char *)cur)[-1];
   return m == SP_STR_MARKER_PAYLOAD || m == SP_STR_MARKER_HEAP ? ((sp_str_hdr *)(cur - 1)) - 1 : NULL;
 }
-/* n bytes of the subject s from off, appended to the result. The encodings are compared as an append of s
-   compares them (sp_String_append_enc), by s's own mark: s + off has no header to read one from. */
 static void sp_enum_gsub_walk_sub(sp_GsubWalk *w, const char *s, sp_int off, sp_int n) {
-  if (n <= 0) return;
-  sp_String *o = w->out;
-  int tb = sp_str_is_binary(s);
-  if ((int)o->binary != tb)
-    for (sp_int i = 0; i < n; i++)
-      if ((unsigned char)s[off + i] >= 0x80) {
-        if (!sp_str_ascii_only(o->data)) sp_str_enc_incompatible((int)o->binary);
-        if (tb) o->binary = 1;
-        else { o->binary = 0; sp_str_as_text(o->data); }
-        break;
-      }
-  sp_fd_append_len(o, s + off, (int64_t)n);
+  /* An empty match at the end advances one byte past the subject. */
+  if (n > 0) sp_String_append_span(w->out, s, s + off, (size_t)n);
 }
 /* The next match at or after w->pos: *out is the block's first argument (the match's text, or for a String
    pattern the pattern, the object CRuby passes), and the match registers are set to the match. 0 once the

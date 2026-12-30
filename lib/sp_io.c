@@ -8903,6 +8903,8 @@ sp_File *sp_File_reopen_io(sp_File *f, sp_File *other) {SP_GC_ROOT(f);SP_GC_ROOT
   sp_io_static_stream_rooted(f);
   f->path = other->path;
   f->mode = other->mode;
+  f->bin_flag = other->bin_flag;
+  f->ext_enc = other->ext_enc;
   f->shut = other->shut;        /* the sides the other socket has shut, none for a file */
   f->wstream = 0;
   f->lineno = 0;

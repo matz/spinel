@@ -5544,8 +5544,9 @@ SP_COLD const char *sp_nomethod_msg(const char *m, sp_RbVal v) {
      CRuby's failed call does (sp_nomethod_msg_args stages the call's arguments ahead of this) */
   if (!(sp_pending_exc_flags & 2)) sp_exc_stage_key(sp_box_poly_array(sp_PolyArray_new()));
   const char *d = sp_nomethod_recv_desc(v);
-  /* (a BasicObject has no Kernel: its names are undefined there) */
-  int basic = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_BASIC_OBJECT;
+  /* A receiver without Kernel lacks its private methods. */
+  int basic = v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_BASIC_OBJECT ||
+                                      (v.cls_id >= 0 && sp_blank_slate_fn && sp_blank_slate_fn(v.cls_id, m)));
   /* #name is m itself, not read back from the text (sp_exc_name_close); staged
      after the class is asked for its name, which may raise */
   sp_exc_stage_name(m);

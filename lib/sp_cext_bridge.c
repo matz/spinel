@@ -242,6 +242,7 @@ static void bind_function(const char *name, VALUE (*fn)(ANYARGS)) {
     binding->functions[next_function++] = fn;
 }
 void rb_define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity) { (void)owner;(void)arity;bind_function(name,fn); }
+void rb_define_protected_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_private_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_singleton_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a);rb_define_method(o,n,f,a); }

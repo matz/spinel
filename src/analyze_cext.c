@@ -327,11 +327,13 @@ void desugar_cext_decls(Compiler *c) {
           unsupported_feature(c, site, "unsupported C extension arity or registration order");
         name_add(&c->cext_extensions[ext].slot_names, &c->cext_extensions[ext].slots, text(c, site, av[1]));
         if (!sp_streq(scope, "instance") && !sp_streq(scope, "singleton")) unsupported_feature(c, site, "invalid C extension method scope");
-        if (!sp_streq(vis, "private") && !sp_streq(vis, "public")) unsupported_feature(c, site, "invalid C extension visibility");
+        if (!sp_streq(vis, "private") && !sp_streq(vis, "public") &&
+            !(sp_streq(vis, "protected") && sp_streq(scope, "instance")))
+          unsupported_feature(c, site, "invalid C extension visibility");
         if (sp_streq(vis, "private") && sp_streq(scope, "singleton"))
           unsupported_feature(c, site, "private C extension singleton methods are unsupported");
         owner_open(c, site, &b, cn);
-        if (sp_streq(vis, "private") && sp_streq(scope, "instance")) buf_puts(&b, "private ");
+        if (!sp_streq(vis, "public")) buf_printf(&b, "%s ", vis);
         buf_printf(&b, "def %s__cext_method(", sp_streq(scope, "singleton") ? "self." : "");
         /* Fixed arguments must use ordinary arity validation; the double-underscore
          * convention exempts compiler forwarding slots from those checks. */

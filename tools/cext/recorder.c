@@ -206,6 +206,7 @@ static void method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a, const cha
     fprintf(events, ",\"arity\":%d,\"function\":%u", a, function_index++); end();
 }
 void rb_define_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_method"); method(o,n,f,a,"instance","public"); }
+void rb_define_protected_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_protected_method"); method(o,n,f,a,"instance","protected"); }
 void rb_define_private_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_private_method"); method(o,n,f,a,"instance","private"); }
 void rb_define_singleton_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_singleton_method"); method(o,n,f,a,"singleton","public"); }
 void rb_define_module_function(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) {

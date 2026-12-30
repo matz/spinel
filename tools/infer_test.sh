@@ -105,6 +105,8 @@ part_1a() {
   grep -Eq 'sp_int lv_x\b' "$tmp/dbj.c" || { echo "infer-test: FAIL (require \"json\" alone boxed an Integer of the program's)"; ok=0; };
   compile_c test/dynamic_new_class_methods.rb dcm.c
   grep -Eq 'sp_int lv_x\b' "$tmp/dcm.c" || { echo "infer-test: FAIL (a class method's def bound its class's initialize to a new on an unpinned receiver)"; ok=0; };
+  compile_c test/dynamic_new_class_opened_by_self.rb dco.c
+  assert_struct Step dco.c 'sp_int iv_size;' "a class that opens itself with class << self was built by a new on an unpinned receiver"
   compile_c test/dynamic_new_class_named_by_string.rb dcs.c
   grep -Eq 'sp_int lv_x\b' "$tmp/dcs.c" || { echo "infer-test: FAIL (a String spelling a class's name bound its initialize to a new on an unpinned receiver)"; ok=0; };
   compile_c test/dynamic_new_class_compared_redefined.rb dcr.c

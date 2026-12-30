@@ -14642,6 +14642,8 @@ static int scv_value_at(Scv *s, int u, int cid, int held) {
     /* `def self.m`, `def K.m`: names the class the method is put on (what its
        body does with that self is asked there) */
     if (pk == NK_DefNode) return !held && nt_ref(nt, p, "receiver") == u;
+    /* `class << self`: names the class the body is put on */
+    if (pk == NK_SingletonClassNode) return !held && nt_ref(nt, p, "expression") == u;
     if (pk == NK_ConstantPathNode) return nt_ref(nt, p, "parent") == u;
     if (pk == NK_ClassNode) return nt_ref(nt, p, "superclass") == u || nt_ref(nt, p, "constant_path") == u;
     if (pk == NK_ModuleNode) return nt_ref(nt, p, "constant_path") == u;

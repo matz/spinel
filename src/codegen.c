@@ -12512,8 +12512,16 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
     int rcv = nt_ref(nt, id, "receiver");
     const char *rn = rcv >= 0 && (nt_kind(nt, rcv) == NK_ConstantReadNode || nt_kind(nt, rcv) == NK_ConstantPathNode)
                      ? nt_str(nt, rcv, "name") : NULL;
+    /* An inlined method's block parameter may have no local of its own. */
+    int given = resolve_forwarded_block(c, blk);
+    const char *real = forwarded_real_proc(blk, given);
+    int hoisted = given >= 0 && given != blk && nt_kind(nt, given) == NK_BlockNode ? hoist_block_proc(c, given) : -1;
     int tcb = ++g_tmp;
-    buf_printf(b, "({ sp_RbVal _t%d = ", tcb); emit_boxed(c, ex, b);
+    buf_printf(b, "({ sp_RbVal _t%d = ", tcb);
+    if (hoisted >= 0) buf_printf(b, "sp_box_proc(_t%d)", hoisted);
+    else if (real) buf_printf(b, "sp_box_nullable_obj((void *)(%s), SP_BUILTIN_PROC)", real);
+    else if (given < 0) buf_puts(b, "sp_box_nil()");
+    else emit_boxed(c, ex, b);
     buf_printf(b, "; if (_t%d.tag == SP_TAG_NIL) ", tcb);
     if (rn && sp_streq(rn, "Thread")) buf_puts(b, "sp_raise_cls(\"ThreadError\", \"must be called with a block\"); ");
     else buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"tried to create Proc object without a block\"); ");

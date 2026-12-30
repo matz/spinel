@@ -47,3 +47,35 @@ true
 true
 true
 wrong number of arguments (given 14, expected 2)
+:received
+1
+[1, :kept]
+:missing
+true
+false
+false
+true
+:received
+8
+[8, :kept]
+:missing
+true
+false
+false
+true
+:received
+9
+[9, :kept]
+:missing
+true
+false
+false
+true
+"wrong number of arguments (given 12, expected 1..9)"
+12
+[12, :kept]
+:missing
+true
+false
+false
+true

@@ -53,3 +53,28 @@ end
 rescue ArgumentError => e
   puts e.message
 end
+
+# A program's own method of the name takes the block with any count
+class BlockProbe
+  def start_with?(a, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0, i = 0)
+    block_given? ? yield : :missing
+  end
+
+  def end_with?(*r)
+    block_given? ? yield(r.size) : :missing
+  end
+end
+
+def block_probe_list(n) = ARGV.empty? ? Array.new(n, "h") : []
+def block_probe_none = ARGV.empty? ? nil : proc { 1 }
+
+kept = proc { |n = :d| [n, :kept] }
+[1, 8, 9, 12].each do |n|
+  list = block_probe_list(n)
+  [BlockProbe.new, "hello"].each do |r|
+    p((r.start_with?(*list) { :received } rescue $!.message))
+    p r.end_with?(*list) { |k| k }
+    p r.end_with?(*list, &kept)
+    p r.end_with?("o", *list, &block_probe_none)
+  end
+end

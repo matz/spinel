@@ -420,6 +420,9 @@ VALUE rb_ary_push(VALUE v,VALUE i) { (void)v;(void)i;DENIED("rb_ary_push"); }
 VALUE rb_ary_new_from_args(long n,...) { (void)n;DENIED("rb_ary_new_from_args"); }
 VALUE rb_ary_new_from_values(long n,const VALUE *v) { (void)n;(void)v;DENIED("rb_ary_new_from_values"); }
 VALUE rb_ary_pop(VALUE v) { (void)v;DENIED("rb_ary_pop"); }
+VALUE rb_ary_shift(VALUE ary) { (void)ary; DENIED("rb_ary_shift"); }
+VALUE rb_ary_unshift(VALUE ary, VALUE item) { (void)ary; (void)item; DENIED("rb_ary_unshift"); }
+VALUE rb_ary_clear(VALUE ary) { (void)ary; DENIED("rb_ary_clear"); }
 void rb_ary_store(VALUE v,long i,VALUE item) { (void)v;(void)i;(void)item;DENIED("rb_ary_store"); }
 VALUE rb_ary_resize(VALUE ary, long size) { (void)ary; (void)size; DENIED("rb_ary_resize"); }
 VALUE rb_ary_delete_at(VALUE ary, long index) { (void)ary; (void)index; DENIED("rb_ary_delete_at"); }

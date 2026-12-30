@@ -120,6 +120,7 @@ module CextRecord
     rb_ary_new_from_values rb_ary_pop rb_ary_push rb_ary_store rb_ary_subseq rb_ascii8bit_encindex
     rb_ary_dup rb_ary_freeze rb_assoc_new
     rb_ary_resize rb_ary_delete_at
+    rb_ary_shift rb_ary_unshift rb_ary_clear
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
     rb_check_typeddata rb_class2name rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
     rb_mod_name

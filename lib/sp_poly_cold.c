@@ -618,6 +618,7 @@ void sp_cext_hidden_set(sp_RbVal o, sp_sym name, sp_RbVal value) {
 sp_RbVal sp_cext_freeze(sp_RbVal v) {
   return sp_poly_freeze(v);
 }
+sp_RbVal sp_cext_ary_shift(sp_PolyArray *ary) { return sp_PolyArray_shift(ary); }
 /* rb_ary_delete: every element == item goes, and the answer is item, or nil
    when none was there */
 sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {

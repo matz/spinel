@@ -27,6 +27,8 @@ int sp_cext_hidden_defined(sp_RbVal, sp_sym);
 sp_RbVal sp_cext_hidden_get(sp_RbVal, sp_sym);
 void sp_cext_hidden_set(sp_RbVal, sp_sym, sp_RbVal);
 sp_RbVal sp_cext_freeze(sp_RbVal);
+sp_RbVal sp_cext_ary_shift(sp_PolyArray *);
+void sp_PolyArray_insert(sp_PolyArray *, sp_int, sp_RbVal);
 sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal);
 sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *, sp_int);
 double sp_cext_num2dbl(sp_RbVal);

@@ -65602,17 +65602,46 @@ static int exr_name(const char *s, size_t n) {
   for (int k = 0; s && exr_own[k]; k++) if (strlen(exr_own[k]) == n && !strncmp(s, exr_own[k], n)) return k;
   return -1;
 }
-/* Does attribute word id, its names all literal, give one of the names? */
-static int exr_word_names(const NodeTable *nt, int id) {
+/* Does attribute word id, its names all literal (including two-argument
+   `attr :name, true/false`), give one of the names? Sets *nnames and *writes
+   when non-NULL. */
+static int exr_word_names(const NodeTable *nt, int id, int *nnames, int *writes) {
   int an = 0, hit = 0;
   if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  const char *w = nt_str(nt, id, "name");
   const int *av = nt_call_args(nt, id, &an);
-  for (int i = 0; i < an; i++) {
-    const char *v = sym_or_str_literal(nt, av[i]);
+  int nn = an, wr = sp_streq(w, "attr_accessor");
+  if (sp_streq(w, "attr") && an == 2 &&
+      (nt_kind(nt, av[1]) == NK_TrueNode || nt_kind(nt, av[1]) == NK_FalseNode)) {
+    nn = 1;
+    wr = nt_kind(nt, av[1]) == NK_TrueNode;
+  }
+  for (int i = 0; i < nn; i++) {
+    const char *v = sym_or_str_no_nul(nt, av[i]);
     if (!v || strlen(v) > 200) return 0;
     hit |= exr_name(v, strlen(v)) >= 0;
   }
-  return hit;
+  if (!hit) return 0;
+  if (nnames) *nnames = nn;
+  if (writes) *writes = wr;
+  return 1;
+}
+/* The class-body statement for attribute call id: id itself when bare, or an
+   enclosing bare one-argument `public`, `private` or `protected` call. */
+static int exr_stmt_of(const NodeTable *nt, const int *par, int id, const char **vis) {
+  *vis = NULL;
+  int p = par[id];
+  if (p < 0 || nt_kind(nt, p) != NK_ArgumentsNode) return id;
+  int v = par[p];
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "receiver") >= 0 || nt_ref(nt, v, "block") >= 0) return id;
+  const char *nm = nt_str(nt, v, "name");
+  int vk = nm ? visibility_of_name(nm) : 0;
+  if (!vk || vk == BVIS_MODULE_FUNCTION) return id;
+  int an = 0;
+  const int *av = nt_call_args(nt, v, &an);
+  if (an != 1 || av[0] != id) return id;
+  *vis = nm;
+  return v;
 }
 /* The attribute word `word` of the n names in av, a node like `like` */
 static int exr_word(NodeTable *nt, int like, const char *word, const int *av, int n) {
@@ -65623,25 +65652,35 @@ static int exr_word(NodeTable *nt, int like, const char *word, const int *av, in
   nt_node_set_ref(nt, w, "arguments", args);
   return w;
 }
+/* Resets a replaced or temporary CallNode and its ArgumentsNode to NilNode so
+   neither leaves an orphan call or parent edge to live SymbolNodes. */
+static void exr_discard_call(NodeTable *nt, int call) {
+  int args = nt_ref(nt, call, "arguments");
+  if (args >= 0) nt_node_reset_keep_loc(nt, args, "NilNode");
+  nt_node_reset_keep_loc(nt, call, "NilNode");
+}
 static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd);
 /* What stands in word id's place, in the order it gives its names: a def for each reader of one of the names, and the
    other names as they were. An accessor's writer stays an attribute, which a write on a rescued value finds, unless an
    exception class writes that setter as a def (defs_setter): the attribute writers are then not found
    (exc_writers_make). */
-static void exr_split_word(NodeTable *nt, int id, const char *defs_setter, int **out, int *n) {
-  const char *word = nt_str(nt, id, "name");
-  int an = 0, from = 0, writes = sp_streq(word, "attr_accessor");
+static void exr_split_word(NodeTable *nt, int id, int nn, int writes, const char *defs_setter, int **out, int *n) {
+  char word[32];
+  snprintf(word, sizeof word, "%s", nt_str(nt, id, "name"));
+  int an = 0, from = 0;
   const int *av0 = nt_call_args(nt, id, &an);
-  int *av = sp_xmalloc(sizeof(int) * (size_t)an);
-  memcpy(av, av0, sizeof(int) * (size_t)an);
-  for (int i = 0; i <= an; i++) {
-    const char *v = i < an ? nt_str(nt, av[i], "value") : NULL;
+  int *av = sp_xmalloc(sizeof(int) * (size_t)nn);
+  memcpy(av, av0, sizeof(int) * (size_t)nn);
+  for (int i = 0; i <= nn; i++) {
+    const char *v = i < nn ? nt_str(nt, av[i], "value") : NULL;
     int k = v ? exr_name(v, strlen(v)) : -1;
-    if (i < an && k < 0) continue;
+    if (i < nn && k < 0) continue;
     if (i > from) xc_push(out, n, exr_word(nt, id, word, av + from, i - from));
     from = i + 1;
-    if (i == an) break;
-    biv_attr_defs(nt, exr_word(nt, id, writes && defs_setter[k] ? word : "attr_reader", av + i, 1), out, n);
+    if (i == nn) break;
+    int tmp = exr_word(nt, id, writes && defs_setter[k] ? "attr_accessor" : "attr_reader", av + i, 1);
+    biv_attr_defs(nt, tmp, out, n);
+    exr_discard_call(nt, tmp);
     if (writes && defs_setter[k]) {   /* (an attribute writer's parameter has no name) */
       int rn = 0;
       const int *rq = nt_arr(nt, nt_ref(nt, (*out)[*n - 1], "parameters"), "requireds", &rn);
@@ -65698,14 +65737,19 @@ static int exr_word_own(Compiler *c, const char *w) {
 int desugar_exc_text_readers(Compiler *c) {
   static const char *const words[] = { "attr_reader", "attr_accessor", "attr", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
-  int *hit = NULL, nhit = 0, cap = 0, m = 0;
+  int *hit = NULL, nhit = 0, cap = 0, m = 0, wr_own = -1, vis_own[3] = { -1, -1, -1 };
   for (int w = 0; words[w]; w++) {
     int own = -1;
     for (int id = an_calls_named_first(c, words[w]); id >= 0 && own <= 0; id = an_calls_named_next(id)) {
-      if (!exr_word_names(nt, id)) continue;
-      /* (a split accessor leaves an attr_writer) */
-      if (own < 0) own = exr_word_own(c, words[w]) || (w == 1 && exr_word_own(c, "attr_writer"));
+      int nn = 0, wr = 0;
+      if (!exr_word_names(nt, id, &nn, &wr)) continue;
+      if (own < 0) own = exr_word_own(c, words[w]);
       if (own) break;
+      /* (a split accessor or two-arg `attr :x, true` leaves an attr_writer) */
+      if (wr) {
+        if (wr_own < 0) wr_own = exr_word_own(c, "attr_writer");
+        if (wr_own) continue;
+      }
       SP_VEC_ENSURE(hit, cap, nhit + 1, 8);
       hit[nhit++] = id;
     }
@@ -65717,12 +65761,23 @@ int desugar_exc_text_readers(Compiler *c) {
   exr_names_build(&x, nt, par, n0);
   char setter[sizeof exr_own / sizeof *exr_own] = {0};
   int *body = sp_xmalloc(sizeof(int) * (size_t)nhit);
+  int *stmt = sp_xmalloc(sizeof(int) * (size_t)nhit);
+  const char **vis = sp_xmalloc(sizeof(const char *) * (size_t)nhit);
   char *read = sp_xcalloc((size_t)nhit, 1);   /* (a class body whose value, the names, is read; Class.new drops its block's) */
   for (int h = 0; h < nhit; h++) {
-    int g = exr_body_name(&x, nt, par, hit[h]);
+    const char *v = NULL;
+    int st = exr_stmt_of(nt, par, hit[h], &v);
+    if (v) {
+      int vi = sp_streq(v, "public") ? 0 : sp_streq(v, "private") ? 1 : 2;
+      if (vis_own[vi] < 0) vis_own[vi] = exr_word_own(c, v);
+      if (vis_own[vi]) continue;
+    }
+    int g = exr_body_name(&x, nt, par, st);
     if (g < 0 || !x.own[g]) continue;
-    body[m] = par[hit[h]];
-    read[m] = nt_kind(nt, par[body[m]]) != NK_BlockNode && !ct_value_discarded(nt, par, hit[h]);
+    body[m] = par[st];
+    stmt[m] = st;
+    vis[m] = v;
+    read[m] = nt_kind(nt, par[body[m]]) != NK_BlockNode && !ct_value_discarded(nt, par, st);
     hit[m++] = hit[h];
   }
   if (m) NT_FOREACH_KIND(nt, NK_DefNode, d) {
@@ -65734,28 +65789,46 @@ int desugar_exc_text_readers(Compiler *c) {
   }
   exr_names_free(&x);
   for (int h = 0; h < m; h++) {
-    int id = hit[h], an = 0, bn = 0, nd = 0, nb = 0, *defs = NULL;
+    int id = hit[h], st = stmt[h], an = 0, nn = 0, wr = 0, bn = 0, nd = 0, nb = 0, *defs = NULL;
+    char vname[16];
+    vname[0] = 0;
+    if (vis[h]) snprintf(vname, sizeof vname, "%s", vis[h]);
+    exr_word_names(nt, id, &nn, &wr);
     const int *av = nt_call_args(nt, id, &an);
-    for (int i = 0; i < an; i++) {   /* (`attr_reader "message"`) */
+    for (int i = 0; i < nn; i++) {   /* (`attr_reader "message"`) */
       if (nt_kind(nt, av[i]) == NK_SymbolNode) continue;
-      const char *v = nt_name_hold(nt, sym_or_str_literal(nt, av[i]));
+      const char *v = nt_name_hold(nt, sym_or_str_no_nul(nt, av[i]));
       nt_node_reset_keep_loc(nt, av[i], "SymbolNode");
       nt_node_set_str(nt, av[i], "value", v);
     }
-    exr_split_word(nt, id, setter, &defs, &nd);
+    exr_split_word(nt, id, nn, wr, setter, &defs, &nd);
+    if (vname[0])
+      for (int k = 0; k < nd; k++) defs[k] = exr_word(nt, st, vname, &defs[k], 1);
     const int *bb = nt_arr(nt, body[h], "body", &bn);
-    int val = read[h] && bb[bn - 1] == id ? cvb_attr_names_node(nt, id, id) : -1;
+    int val = -1;
+    if (read[h] && bb[bn - 1] == st) {
+      int vn = id;
+      if (nn != an) {
+        const int *av2 = nt_call_args(nt, id, &an);
+        int sym0 = av2[0];
+        vn = exr_word(nt, id, wr ? "attr_accessor" : "attr_reader", &sym0, 1);
+      }
+      val = cvb_attr_names_node(nt, vn, st);
+      if (vn != id) exr_discard_call(nt, vn);
+    }
     bb = nt_arr(nt, body[h], "body", &bn);
     int *to = sp_xmalloc(sizeof(int) * (size_t)(bn + nd + 1));
     for (int i = 0; i < bn; i++) {
-      if (bb[i] != id) to[nb++] = bb[i];
-      for (int k = 0; bb[i] == id && k < nd; k++) to[nb++] = defs[k];
+      if (bb[i] != st) to[nb++] = bb[i];
+      for (int k = 0; bb[i] == st && k < nd; k++) to[nb++] = defs[k];
     }
     if (val >= 0) to[nb++] = val;
     nt_node_set_arr(nt, body[h], "body", to, nb);
+    if (st != id) exr_discard_call(nt, st);
+    exr_discard_call(nt, id);
     free(to); free(defs);
   }
-  free(hit); free(body); free(read);
+  free(hit); free(body); free(stmt); free(vis); free(read);
   if (m) comp_grow_node_arrays(c);
   return m > 0;
 }

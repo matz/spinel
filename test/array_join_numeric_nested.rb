@@ -1,0 +1,37 @@
+# Numeric elements render as US-ASCII. Only a separator that is used
+# and contains a high byte can change the encoding.
+p [1, 2].join.encoding.name
+p [1, 2].join("a".b).encoding.name
+p [1, 2].join("é").encoding.name
+p [1, 2].join("\xff".b).encoding.name
+p [1].join("\xff".b).encoding.name
+p [1.5, 2.5].join.encoding.name
+p [1.5].join("\xff".b).encoding.name
+p [1.5, 2.5].join("\xff".b).encoding.name
+p [1.5, 2.5].join("é").encoding.name
+ints = [1, 2]
+ints.clear
+p ints.join("\xff".b).encoding.name
+floats = [1.5, 2.5]
+floats.clear
+p floats.join.encoding.name
+
+# An ASCII-only nested Array cannot make the outer buffer binary.
+# A high byte in that Array can, as can a leading outer binary String.
+p [["".b, "a"]].join.encoding == Encoding::BINARY
+p [["a".b]].join.encoding == Encoding::BINARY
+p [["".b, nil, "a"]].join.encoding == Encoding::BINARY
+p [["".b, "\xff".b]].join.encoding == Encoding::BINARY
+p ["a".b, ["".b, "a"]].join.encoding == Encoding::BINARY
+class Rows
+  def to_ary = ["a".b]
+end
+p [Rows.new].join.encoding == Encoding::BINARY
+
+# Both types reach the same boxed call site.
+def render(row)
+  p row.join.encoding.name
+  p row.join("\xff".b).encoding.name
+end
+render([1, 2])
+render([1.5, 2.5])

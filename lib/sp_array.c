@@ -16,7 +16,6 @@
 #include <float.h>
 #include <stdint.h>
 #include "sp_array.h"
-#include "sp_join.h"
 #include "sp_random.h"  /* sp_krand_below for shuffle/sample */
 #include "sp_string.h"   /* sp_String builder for join/to_poly */
 #include "sp_inspect.h"  /* sp_inspect_container for the #inspect wrappers */
@@ -879,13 +878,21 @@ void sp_IntArray_unshift(sp_IntArray*a,sp_int v){
   a->len++;
 }
 void sp_IntArray_unshift_nil(sp_IntArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) sp_nil_recv("unshift");sp_IntArray_unshift(a,0);if(a->frozen)return;if(!a->nilbits)SP_NILBITS_NEW_A(a);SP_NILBIT_SET_A(a, a->start);}
+/* Integers, Floats and nil contribute only ASCII bytes. A separator
+   determines the result encoding only if it contributes a high byte. */
+static const char *sp_numeric_join_result(const char *r, sp_int n, const char *sep) {
+  if (n > 1 && sep && !sp_str_is_ascii7(sep) && !sp_bytes_all_ascii(sep, sp_str_byte_len(sep)))
+    return sp_str_apply_encoding(r, sp_str_encoding_mode_of(sep));
+  sp_str_mark_ascii7(r);
+  return sp_str_apply_encoding(r, SP_STR_US_ASCII);
+}
 /* A nil element joins as nil.to_s, the empty string, the way the Array's
    inspect renders it as nil. Two-pass exact-size write into sp_str_alloc. */
 const char*sp_IntArray_join(sp_IntArray*a,const char*sep){
   SP_GC_ROOT(a); SP_GC_ROOT_STR(sep);
   if (SP_UNLIKELY(!a)) sp_nil_recv("join");
   sp_int n = a->len;
-  if (n == 0) return sp_join_numbers(sp_str_alloc(0), n, sep);
+  if (n == 0) return sp_numeric_join_result(sp_str_alloc(0), n, sep);
   size_t sl = sep ? sp_str_byte_len(sep) : 0;
   size_t total = 0;
   if (sl > 0 && n > 1) {
@@ -925,7 +932,7 @@ const char*sp_IntArray_join(sp_IntArray*a,const char*sep){
       p = sp_w_int(p, d[i]);
     }
   }
-  return sp_join_numbers(r, n, sep);
+  return sp_numeric_join_result(r, n, sep);
 }
 sp_bool sp_IntArray_eq(sp_IntArray*a,sp_IntArray*b){
   if(a==b)return TRUE;
@@ -1526,7 +1533,7 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
   SP_GC_ROOT(a); SP_GC_ROOT_STR(sep);
   if (!a) return sp_str_empty;
   sp_int n = a->len;
-  if (n == 0) return sp_str_apply_encoding(sp_str_alloc(0), SP_STR_US_ASCII);
+  if (n == 0) return sp_str_alloc(0);
   size_t sl = sep ? sp_str_byte_len(sep) : 0;
   size_t total = 0;
   if (sl > 0 && n > 1) {
@@ -1542,25 +1549,27 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
     }
   }
   char *r = sp_str_alloc(total);
-  sp_JoinEncoding enc = {-1, 0};
+  int st = -1;
   size_t off = 0;
+  int sb = sep ? sp_str_is_binary(sep) : 0;
   for (sp_int i = 0; i < n; i++) {
     if (i > 0 && sl > 0) {
       memcpy(r + off, sep, sl);
-      sp_join_part(&enc, sep, sl);
+      st = sp_str_enc_step_i(st, r, off, sep, sl, sb);
       off += sl;
     }
     const char *e = SP_SEB(a->data[i]);
     if (e) {
       size_t el = sp_str_byte_len(e);
-      sp_join_part(&enc, e, el);
-      memcpy(r + off, e, el);
-      off += el;
-    } else if (enc.mode < 0) {
-      enc.mode = SP_STR_US_ASCII;
+      if (el > 0) {
+        memcpy(r + off, e, el);
+        st = sp_str_enc_step_i(st, r, off, e, el, sp_str_is_binary(e));
+        off += el;
+      }
     }
   }
-  return sp_join_result(r, enc);
+  if (st == 1) sp_str_mark_binary(r);
+  return r;
 }
 /* An element is rooted as one (SP_GC_ROOT): it is the handle,
    which SP_GC_ROOT_STR read as bytes and kept nothing of, so the handle
@@ -1789,7 +1798,8 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   if (SP_UNLIKELY(!a)) sp_nil_recv("join");
   sp_int n = a->len;
   if (!n || (n == 1 && a->nilbits && sp_nilbit_get(a->nilbits, 0)))
-    return sp_join_numbers(sp_str_alloc(0), n, sep);
+    return sp_numeric_join_result(sp_str_alloc(0), n, sep);
+  if (n == 1) return sp_numeric_join_result(sp_float_to_s(a->data[0]), n, sep);
   size_t sl = sep ? sp_str_byte_len(sep) : 0;
   int has_nil = a->nilbits != NULL;
   sp_int non_nil = has_nil ? n - sp_FloatArray_nil_count(a) : n;
@@ -1828,7 +1838,7 @@ const char*sp_FloatArray_join(sp_FloatArray*a,const char*sep){
   char *r = sp_str_alloc(len);
   memcpy(r, buf, len);
   sp_pl_free(buf);
-  return sp_join_numbers(r, n, sep);
+  return sp_numeric_join_result(r, n, sep);
 }
 /* Two nils are ==; a nil beside a number is not. */
 sp_bool sp_FloatArray_eq(sp_FloatArray*a,sp_FloatArray*b){

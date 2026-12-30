@@ -136,11 +136,11 @@ void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv)
       an_builtin_reopen_owner(c, id, CORE_FILE, name) < 0)
     buf_printf(b, " || sp_poly_io_lines_p(_t%d)", tv);
   /* to_h's block walks a Struct's or Data's members too, where its class
-     has no to_h of its own, and an OpenStruct's */
+     has no to_h of its own (nor a member of the name), and an OpenStruct's */
   if (name && sp_streq(name, "to_h")) {
     if (sp_feature_required("ostruct")) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_OPENSTRUCT", tv);
     for (int k = 0; k < c->nclasses; k++)
-      if ((c->classes[k].is_struct || c->classes[k].is_data) && call_target(c, id, k, name, CT_METHODS, NULL) < 0)
+      if ((c->classes[k].is_struct || c->classes[k].is_data) && !call_answers(c, id, k, name, 0, NULL))
         buf_printf(b, " || _t%d.cls_id == %d", tv, k);
   }
   buf_puts(b, nil_to_h ? ")))" : ")");

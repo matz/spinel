@@ -4000,6 +4000,7 @@ int brk_wrapper_light(Compiler *c, int id);
    the light wrapper `to` around the switch; t numbers the scope's names. */
 void emit_brk_arm_scope(int t, const char *to, Buf *b);
 int brk_wrapper_surely_light(Compiler *c, int id);
+int is_lazy_run_region(Compiler *c, int id);   /* a fused lazy chain's terminal whose loop may stand in an ensure region (lazy_pipe_region_open) */
 int is_enum_stream_walk(Compiler *c, int id);
 int is_enum_pull_walk(Compiler *c, int id);
 void emit_array_splice(Compiler *c, int id, int recv, TyKind rt, int start_node, int len_node, int range_node, int rhs_node, Buf *b);

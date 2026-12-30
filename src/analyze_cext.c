@@ -77,6 +77,40 @@ static void graft(Compiler *c, int site, Buf *b, int ext, int slot, int arity) {
   free(b->p);
   memset(b, 0, sizeof(*b));
 }
+/* Before class registration, a reference from Init needs the kind of the
+   Ruby header it reopens. Collect the names before graft adds headers. */
+static void program_modules(Compiler *c, SpStrIntMap *modules) {
+  const NodeTable *nt = c->nt;
+  const int *parent = comp_parent_map(c);
+  const char **parts = NULL;
+  int cap = 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, id) {
+    int n = 0, rooted = 0;
+    for (int q = id; q >= 0 && !rooted; q = parent[q]) {
+      if (!nt_is_class_or_mod_kind(nt_kind(nt, q))) continue;
+      int cp = nt_ref(nt, q, "constant_path");
+      if (!nt_is_static_const_ref(nt, cp)) { n = 0; break; }
+      for (; cp >= 0; cp = nt_ref(nt, cp, "parent")) {
+        if (n == cap) {
+          cap = cap ? cap * 2 : 8;
+          parts = sp_xrealloc(parts, sizeof(*parts) * (size_t)cap);
+        }
+        parts[n++] = nt_str(nt, cp, "name");
+        if (nt_kind(nt, cp) == NK_ConstantReadNode) break;
+        if (nt_ref(nt, cp, "parent") < 0) rooted = 1;
+      }
+    }
+    if (!n) continue;
+    Buf path = {0};
+    while (n) {
+      if (path.len) buf_puts(&path, "::");
+      buf_puts(&path, parts[--n]);
+    }
+    sp_strint_put_copy(modules, path.p, 1, 64);
+    free(path.p);
+  }
+  free(parts);
+}
 static int owner_module(const Compiler *c, const char *name) {
   for (int i = c->n_cext_classes - 1; i >= 0; i--)
     if (sp_streq(c->cext_classes[i].path, name)) return c->cext_classes[i].module;
@@ -209,6 +243,11 @@ void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
   declare_to_int_stub(c);
   NodeTable *nt = (NodeTable *)c->nt;
+  SpStrIntMap modules = {0};
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *name = nt_str(nt, id, "name");
+    if (name && sp_streq(name, "__cext_reference")) { program_modules(c, &modules); break; }
+  }
   int n0 = nt->count, ext = -1;
   for (int site = 0; site < n0; site++) {
     if (nt_kind(nt, site) != NK_CallNode || nt_ref(nt, site, "receiver") >= 0) continue;
@@ -254,7 +293,7 @@ void desugar_cext_decls(Compiler *c) {
         const char *cn=text(c,site,av[0]);path(c,site,cn);
         int q=c->n_cext_classes++;
         c->cext_classes=sp_xrealloc(c->cext_classes,sizeof(CextClass)*(size_t)c->n_cext_classes);
-        c->cext_classes[q]=(CextClass){sp_xstrdup(cn),0,-1,-1,site};
+        c->cext_classes[q]=(CextClass){sp_xstrdup(cn),sp_strint_get(&modules,cn,0),-1,-1,site};
         buf_printf(&b,"%s\n",cn);
       } else if (sp_streq(name, "__cext_class") || sp_streq(name, "__cext_module")) {
         int mod = sp_streq(name, "__cext_module"); need(c, site, ac, mod ? 1 : 2);
@@ -490,6 +529,7 @@ void desugar_cext_decls(Compiler *c) {
     }
     free(av); free(name);
   }
+  sp_strint_free_owned(&modules);
   if (c->n_cext_extensions) comp_grow_node_arrays(c);
 }
 int cext_host_closed(const Compiler *c) {

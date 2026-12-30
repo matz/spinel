@@ -53901,6 +53901,23 @@ static int sca_new_on_instance_class(NodeTable *nt, int cls, int skip, const cha
       alias_pair_names(nt, id, &a, &b);
       if (a && (is_new_name(a) || sp_streq(a, nw))) return 0;
     }
+    else if (nt_kind(nt, id) == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn) continue;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (is_new_name(cn) && ac >= 1) {
+        int r = nt_ref(nt, id, "receiver");
+        if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(nt_str(nt, r, "name"), "Class")) {
+          const char *base = nt_is_const_ref_kind(nt_kind(nt, av[0])) ? nt_str(nt, av[0], "name") : NULL;
+          if (!base || sp_streq(base, name)) return 0;
+        }
+      }
+      else if (sp_streq(cn, "define_singleton_method") || sp_streq(cn, "define_method")) {
+        const char *dn = ac >= 1 ? an_literal_name(nt, av[0]) : NULL;
+        if (sp_streq(cn, "define_singleton_method") && (!dn || is_new_name(dn) || sp_streq(dn, nw))) return 0;
+        if (dn && (is_new_name(dn) || sp_streq(dn, nw))) return 0;
+      }
+    }
   }
   return 1;
 }

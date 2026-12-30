@@ -19361,6 +19361,10 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
              is_class_name_name(rn) || is_to_s_name(rn) || is_inspect_name(rn) ? "Module" : builtin_method_owner("Module", rn);
     if (*bname) return -1;
   }
+  if (m->is_cmethod && m->class_id >= 0 && m->def_node >= 0 && nt_int(c->nt, m->def_node, "hook_param_def", 0)) {
+    *sg = !unbound;
+    return m->class_id;
+  }
   *sg = method_owner_singleton(c, mi, unbound);
   /* (an include's copy of a module's copy: the module that defines it, however many includes deep) */
   int dm = m->is_include_copy ? mixin_def_module(c, &c->scopes[mi]) : -1;

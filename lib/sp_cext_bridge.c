@@ -716,6 +716,9 @@ VALUE sp_cext_to_str(VALUE value,VALUE converted) {
         rb_raise(rb_eTypeError,"can't convert %s to String (%s#to_str gives %s)",name,name,rb_class2name(rb_obj_class(converted)));
     return converted;
 }
+void rb_check_arity(int argc,int min,int max) {
+    if(argc<min || (max!=UNLIMITED_ARGUMENTS && argc>max))rb_error_arity(argc,min,max);
+}
 /* rb_scan_args: leading mandatory and optional counts, a rest `*`, trailing
  * mandatory, `:` for keywords (taken as a trailing Hash) and `&` for the
  * block, as CRuby's format reads */
@@ -732,11 +735,7 @@ int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) {
     VALUE keywords=Qnil;
     if(kw && argc>lead+trail && rb_type(argv[argc-1])==T_HASH) { keywords=argv[argc-1];argc--; }
     int min=lead+trail;
-    if(argc<min || (!rest && argc>min+opt)) {
-        if(rest)rb_raise(rb_eArgError,"wrong number of arguments (given %d, expected %d+)",argc,min);
-        if(opt)rb_raise(rb_eArgError,"wrong number of arguments (given %d, expected %d..%d)",argc,min,min+opt);
-        rb_raise(rb_eArgError,"wrong number of arguments (given %d, expected %d)",argc,min);
-    }
+    rb_check_arity(argc,min,rest ? UNLIMITED_ARGUMENTS : min+opt);
     va_list ap;va_start(ap,fmt);
     int i=0;
     for(int k=0;k<lead;k++) { VALUE *v=va_arg(ap,VALUE *);if(v)*v=argv[i];i++; }
@@ -1338,8 +1337,11 @@ VALUE rb_block_proc(void) {
     if(!current_block)rb_raise(rb_eArgError,"tried to create Proc object without a block");
     return sp_cext_value(sp_box_obj(current_block,SP_BUILTIN_PROC));
 }
-VALUE rb_yield_values2(int argc,const VALUE *argv) {
+void rb_need_block(void) {
     if(!current_block)sp_raise_cls("LocalJumpError","no block given");
+}
+VALUE rb_yield_values2(int argc,const VALUE *argv) {
+    rb_need_block();
     if(argc<0 || argc>SP_PROC_ARG_SLOTS)rb_raise(rb_eArgError,"too many block arguments");
     sp_int raw[SP_PROC_ARG_SLOTS];
     for(int i=0;i<argc;i++) {

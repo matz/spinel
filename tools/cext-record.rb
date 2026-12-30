@@ -125,6 +125,7 @@ module CextRecord
     rb_ary_plus rb_ary_concat rb_ary_replace
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
     rb_int2big rb_uint2big rb_big_norm rb_dbl2big rb_big2str
+    rb_check_arity rb_need_block
     rb_check_typeddata rb_class2name rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
     rb_mod_name
     rb_str_to_inum rb_cstr_to_inum rb_cstr2inum

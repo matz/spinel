@@ -11895,14 +11895,32 @@ static int rrs_program_names_reduce(const NodeTable *nt) {
 }
 static int desugar_reduce_runtime_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0, own = -1, n0 = nt->count;
+  int changed = 0, own = -1, missing = -1, n0 = nt->count;
   for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "receiver") < 0) continue;
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") < 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !is_reduce_alias(nm) || an_enum_reopen_ran(c, id)) continue;
+    int literal_block = nt_ref(nt, id, "block");
     int argn = nt_ref(nt, id, "arguments"), an = 0;
     const int *av = argn >= 0 ? nt_arr(nt, argn, "arguments", &an) : NULL;
     if (!av || an < 1 || an > 2) continue;
+    /* Enumerable ignores a literal block when both seed and method are
+       supplied. Keep &expr evaluation and calls that may dispatch to user code. */
+    if (literal_block >= 0) {
+      if (an != 2 || nt_kind(nt, literal_block) != NK_BlockNode ||
+          nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[1]) == NK_SplatNode ||
+          nt_kind(nt, av[1]) == NK_ForwardingArgumentsNode) continue;
+      if (own < 0) own = rrs_program_names_reduce(nt);
+      if (own) break;
+      if (missing < 0) {
+        missing = 0;
+        NT_FOREACH_KIND(nt, NK_DefNode, d)
+          if (sp_streq(nt_str(nt, d, "name"), "method_missing")) { missing = 1; break; }
+      }
+      if (missing) continue;
+      nt_node_set_ref(nt, id, "block", -1);
+      changed = 1;
+    }
     int s = av[an - 1];
     /* (a String literal names the method as the Symbol does) */
     const char *lit = reduce_string_name(nt, s);

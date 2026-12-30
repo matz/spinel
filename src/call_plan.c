@@ -7432,9 +7432,19 @@ static Scope *guard_body(Compiler *c, int scope) {
    the plan's at that point (cplan_method_vis), which looks up the superclass chain: a parent's private_class_method
    hides an inherited one. */
 static int guard_behind_closed(Compiler *c, int cls, int sg, const char *name);
+/* Is a public method ahead of Kernel's private function of the stand-in s's name: Enumerable's select, or that of an
+   Array or a Hash the class is below? */
+static int public_ahead_of_kernel(Compiler *c, const Scope *s) {
+  const char *name = comp_scope_user_name(s);
+  if (s->is_cmethod || s->class_id < 0) return 0;
+  if (comp_enum_reaches(c, s->class_id) && core_method_vis("Enumerable", name, 0, NULL) == 1) return 1;
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, s->class_id, &self), *o = root ? builtin_super_owner(root, name, self) : NULL;
+  return o && builtin_owner_kind(o) != BOWN_KERNEL && core_method_vis(o, name, 0, NULL) == 1;
+}
 static int guard_visibility_at(Compiler *c, int id, int scope) {
   Scope *s = guard_body(c, scope);
-  if (s->super_behind && object_private_method_name(comp_scope_user_name(s))) return SP_VIS_PRIVATE;
+  if (s->super_behind && object_private_method_name(comp_scope_user_name(s)) && !public_ahead_of_kernel(c, s)) return SP_VIS_PRIVATE;
   /* (the builtin's method behind them all, where a class above closes it with a visibility word: that word's) */
   if (s->super_behind && !s->is_cmethod && s->origin_module_ci <= 0) {
     int cv = guard_behind_closed(c, s->class_id, 0, comp_scope_user_name(s));
@@ -44509,7 +44519,7 @@ int cplan_builtin_inspect_hook(Compiler *c, int core_slot) {
   mtab_leave(c);
   if (mi < 0) return -1;
   const Scope *s = &c->scopes[mi];
-  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]) || (TyKind)s->ret != TY_STRING)
+  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]))
     return -1;
   if (core_slot != CORE_ARRAY && !s->reachable) return -1;
   return mi;

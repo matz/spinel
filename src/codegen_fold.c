@@ -1811,6 +1811,9 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   int bare = !p0 && !gather;
   if (bn < 1) return 0;
   int bang = sp_streq(name, "uniq!");
+  /* an Array of at most one element is kept without a call of the block; the members of another value are not
+     (Enumerable#uniq), nor a lazy chain's */
+  int members = nt_int(nt, id, "lazy_stage", 0) || recv_holds_members(c, recv);
 
   /* Typed or poly array receiver (sp_<K>Array): dedup keeping the same element
      type, using the block's return value as the uniqueness key. */
@@ -1863,9 +1866,15 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, " %s = {0};", sel);
     emit_operand_root(c, et, handle, tel, g_pre);
     buf_puts(g_pre, "\n");
-    emit_indent(g_pre, g_indent); buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++) {\n", ti, ti, trecv, ti);
-    int din = g_indent + 1;
     fold_elem_getf(rd, sizeof rd, numeric, handle, rt, rk, trecv, "_t%d", ti);
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = 0;\n", ti);
+    if (!args_view && !members) {
+      emit_indent(g_pre, g_indent); buf_printf(g_pre, "if (_t%d->len == 1) { %s = %s; _t%d = 1; ", trecv, sel, rd, ti);
+      emit_uniq_push(g_pre, rt, rk, numeric, tres, sel);
+      emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+    }
+    emit_indent(g_pre, g_indent); buf_printf(g_pre, "for (; _t%d < _t%d->len; _t%d++) {\n", ti, trecv, ti);
+    int din = g_indent + 1;
     emit_indent(g_pre, din); buf_printf(g_pre, "%s = %s;\n", sel, rd);
     int view = use_shadow ? view_push_binding(c, block, &binding, bb, bn) : -1;
     if (gather) {
@@ -1964,9 +1973,15 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
   }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_EqlSet _t%d = { NULL }; SP_GC_ROOT(_t%d.vals); SP_GC_ROOT(_t%d.tbl); sp_eqlset_init(&_t%d);\n", tseen, tseen, tseen, tseen);
   emit_indent(g_pre, g_indent); emit_root_new(g_pre, "sp_PolyArray", tres, "\n");
+  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_int _t%d = 0;\n", ti);
+  if (!members) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (_t%d && _t%d->len == 1 && sp_poly_face_array_ok(_t%d)) { sp_PolyArray_push(_t%d, _t%d->data[0]); _t%d = 1; }\n",
+               tarr, tarr, trecv, tres, tarr, ti);
+  }
   emit_indent(g_pre, g_indent);
-  if (bang) buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len(_t%d); _t%d++) {\n", ti, ti, trecv, ti);
-  else buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d || _t%d < _t%d->len; _t%d++) {\n", ti, tend, ti, tarr, ti);
+  if (bang) buf_printf(g_pre, "for (; _t%d < sp_poly_arr_len(_t%d); _t%d++) {\n", ti, trecv, ti);
+  else buf_printf(g_pre, "for (; _t%d || _t%d < _t%d->len; _t%d++) {\n", tend, ti, tarr, ti);
   int tel = ++g_tmp;
   emit_indent(g_pre, g_indent + 1);
   if (bang) emit_root_rbvalf(g_pre, tel, "\n", "sp_poly_arr_get(_t%d, _t%d)", trecv, ti);
@@ -11809,13 +11824,15 @@ int emit_unknown_kwarg_raise(Compiler *c, Scope *m, const int *argv, int argc) {
 }
 
 /* 1 when m's first parameter is the receiver slot of an Enumerable copy
-   (desugar_builtins' `__enum_<name>__<k>`, enum_bi on its def): the call
+   (desugar_builtins' `__enum_<name>__<k>`, enum_bi on its def) or of a
+   copy of a method the program gives a scalar class (bx_own): the call
    rewritten onto the copy passes its receiver there. It is judged as a
    required positional, and left out of the count CRuby reports, which is
    the method's own: `[5].pick(*[])` against `def pick(i, j = 0)` is
    "given 0, expected 1..2". */
 static int arity_recv_slot(Compiler *c, const Scope *m) {
-  return m && m->def_node >= 0 && nt_int(c->nt, m->def_node, "enum_bi", -1) >= 0 &&
+  return m && m->def_node >= 0 &&
+         (nt_int(c->nt, m->def_node, "enum_bi", -1) >= 0 || nt_int(c->nt, m->def_node, "bx_own", 0)) &&
          m->nparams > 0 && is_reopen_self_name(m->pnames[0]);
 }
 

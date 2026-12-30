@@ -195,7 +195,7 @@ void sp_rtconst_set(const sp_RtConstProg *pg, sp_RbVal mod, sp_RbVal name, sp_Rb
 }
 
 sp_bool sp_rtconst_get(const sp_RtConstProg *pg, sp_Class k, const char *name, sp_bool sym, sp_bool inherit, sp_RbVal *out) {
-  if (!sp_rtconst_n) return 0;
+  if (!sp_rtconst_n || memchr(name, 0, sp_str_byte_len(name))) return 0;
   SP_GC_ROOT_STR(name);
   if (!sym && strstr(name, "::")) {
     /* (a path: its segments are bound by the arms, which know the static constants alone) */
@@ -227,7 +227,7 @@ sp_bool sp_rtconst_get(const sp_RtConstProg *pg, sp_Class k, const char *name, s
 }
 
 void sp_rtconst_unasked(const sp_RtConstProg *pg, const char *name) {
-  if (sp_rtconst_n && sp_rtconst_read(pg, SP_CLASS_NIL, name, 1, NULL))
+  if (sp_rtconst_n && !memchr(name, 0, sp_str_byte_len(name)) && sp_rtconst_read(pg, SP_CLASS_NIL, name, 1, NULL))
     sp_raise_cls("NotImplementedError", sp_sprintf("spinel: this read of a constant set under a name known only at run time (%s) is "
                  "not supported; see docs/limitations.md", name));
 }

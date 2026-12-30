@@ -1507,6 +1507,9 @@ void emit_member_names(const ClassInfo *cls, Buf *b);   /* a Struct's or Data's 
 void emit_missing_operand(Compiler *c, int op, int t, Buf *b);
 void emit_block_arg_operand(Compiler *c, int id, int fe, Buf *b);   /* the `&expr` ahead of a raise (codegen_call.c) */
 void emit_raise_operands(Compiler *c, int m, int staged, int t0, Buf *b);
+/* The statements that run the arguments of a call of an attr reader and raise CRuby's ArgumentError where they
+   come to any: a `*` or `**` counts what it holds when the call runs. */
+void emit_reader_argument_check(Compiler *c, int id, Buf *b);
 int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, int recv, TyKind rt, int argc, const int *argv, Buf *b);
 void emit_operands_for_effect_isolated(Compiler *c, int recv, int argc, const int *argv, Buf *b);
 int emit_attr_count_refusal(Compiler *c, int id, int recv, int argc, const int *argv, int takes, Buf *b);   /* call id of an attribute's reader (takes 0) or writer (1) written with another count: its operands (recv -1 where the caller has run it), then the ArgumentError. 0 where the count fits, or only the run tells it */
@@ -2684,6 +2687,8 @@ int emit_takewhile_with_index(Compiler *c, int id, Buf *b);
 int emit_transform_hash_expr(Compiler *c, int id, Buf *b);
 int emit_bsearch_expr(Compiler *c, int id, Buf *b);
 int emit_poly_uniq_block(Compiler *c, int id, Buf *b);
+/* Is receiver r of a call the members of another value read into an Array for it? */
+int recv_holds_members(Compiler *c, int r);
 int emit_gsub_block_expr(Compiler *c, int id, Buf *b);
 int emit_sum_block_expr(Compiler *c, int id, Buf *b);
 int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b);

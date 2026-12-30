@@ -848,14 +848,14 @@ void emit_poly_user_arms0(Compiler *c, int id, const char *name, int argc, TyKin
 /* The block-taking Enumerable methods a class with an #each that mixes in
    Enumerable answers through Enumerable, for which the builtin walk of its
    elements (sp_poly_enum_proc over the elements its #to_a or #each gives)
-   is the answer; NULL for another name: a Hash-only walk, a mutator, or a
-   walk that answers the receiver (each_with_index, reverse_each), which
-   the elements' Array would stand in for. */
+   is the answer (reverse_each's caller answers the receiver instead); NULL for
+   another name: a Hash-only walk, a mutator, or each_with_index, which answers
+   the receiver too. */
 static const char *poly_enum_includer_op(const char *name) {
   static const char *const names[] = {
     "map", "collect", "select", "filter", "find_all", "reject", "find", "detect",
     "find_index", "sort_by", "count", "sum", "any?", "all?", "none?", "one?", "uniq", "to_h",
-    "min", "max", "min_by", "max_by" };
+    "min", "max", "min_by", "max_by", "reverse_each" };
   return POLY_NAME_IN(names, name) ? poly_enum_op_for(name) : NULL;
 }
 
@@ -880,7 +880,8 @@ void emit_poly_enum_includer_arms0(Compiler *c, int id, const char *name, TyKind
     if (armed || !comp_enum_reaches(c, k) || !comp_enum_answers_first(c, id, k, name) ||
         !obj_each_elems_text(c, k, v, elems, sizeof elems)) continue;
     char pcall[512];
-    snprintf(pcall, sizeof pcall, "sp_poly_enum_proc(%s, %s, _t%d)", elems, op, blk_tmp0);
+    snprintf(pcall, sizeof pcall, sp_streq(op, "SP_PENUM_REVERSE_EACH") ? "({ (void)sp_poly_enum_proc(%s, %s, _t%d); _t%d; })" : "sp_poly_enum_proc(%s, %s, _t%d)",
+             elems, op, blk_tmp0, tv);
     buf_printf(b, " case %d: _t%d = ", k, tr);
     plan_put_result(c, id, ret, pcall, b);
     buf_puts(b, "; break;");
@@ -1946,7 +1947,8 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
 /* Is instance of class k walked over its members where a boxed receiver's `name` takes a block: a Struct with no
    method of the program's for the name, and, but for Struct's own select and filter, no #each of its own? */
 int poly_struct_walks(Compiler *c, int id, int k, const char *name) {
-  static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject", "sort_by", NULL };
+  static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject", "sort_by",
+                                      "sum", "uniq", "min", "max", "each_entry", "reverse_each", NULL };
   const ClassInfo *ci = &c->classes[k];
   if (!name || !str_in(name, walks) || !ci->is_struct || ci->is_data || !ci->instantiated) return 0;
   /* (a method or a member of the name is the class's own) */
@@ -1967,7 +1969,10 @@ int poly_struct_walks(Compiler *c, int id, int k, const char *name) {
   MethodLookup each = { .def_class = -1 };
   int e = cplan_method_target(c, id, k, "each", 0, &each);
   if (each.kind == ML_ATTR) return 0;
-  return e < 0 || nt_int(c->nt, c->scopes[e].def_node, "node_line", 0) <= 0;
+  if (e < 0 || nt_int(c->nt, c->scopes[e].def_node, "node_line", 0) <= 0) return 1;
+  /* (no other arm takes reverse_each over an #each of the class's own; the runtime walk reads what it yields) */
+  const char *op = poly_enum_op_for(name);
+  return op && sp_streq(op, "SP_PENUM_REVERSE_EACH");
 }
 
 /* The rest of a zero-argument poly dispatch's pre-arms, after the tag

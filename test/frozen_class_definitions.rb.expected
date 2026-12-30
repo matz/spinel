@@ -1,0 +1,23 @@
+in
+def: FrozenError: can't modify frozen Class: C
+def self: FrozenError
+include: FrozenError
+prepend: FrozenError
+extend: FrozenError
+attr_accessor: FrozenError
+define_method: FrozenError
+alias: FrozenError
+private: FrozenError
+undef_method: FrozenError
+false
+false
+false
+FrozenError: can't modify frozen Module: Mod
+FrozenError: can't modify frozen Class: Late
+3
+true
+false
+9
+1
+true
+RuntimeError: end

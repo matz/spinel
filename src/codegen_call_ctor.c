@@ -2347,8 +2347,7 @@ static int exc_sub_new_arm_text(Compiler *c, int id, int ci, int argc, const cha
   else {
     buf_printf(b, "case %d: { %ssp_dyn_new_arity(%s, 1); const char *_m = ", ci, pre, argc_txt);
     if (argc != 0)
-      buf_printf(b, "%s.tag == SP_TAG_NIL ? (&(\"\\xff\")[1]) : sp_exc_msg_given("
-                    "sp_rbval_is_string(%s) ? sp_rbval_string_bytes(%s) : sp_poly_to_s(%s)); ", a0, a0, a0, a0);
+      buf_printf(b, "%s.tag == SP_TAG_NIL ? (&(\"\\xff\")[1]) : sp_exc_msg_of(%s); ", a0, a0);
     else buf_puts(b, "(&(\"\\xff\")[1]); ");
   }
   if (comp_inst_ivar_count(&c->classes[ci]) > 0)
@@ -4941,7 +4940,7 @@ static void emit_exc_new_no_init_body(Compiler *c, int id, int ci, int argc, con
     }
     else {
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
-                    " : sp_exc_msg_given(sp_poly_to_s(_t%d))", bm, bm);
+                    " : sp_exc_msg_of(_t%d)", bm, bm);
     }
   }
   else buf_puts(b, "(&(\"\\xff\")[1])");
@@ -6220,7 +6219,7 @@ static void emit_message_exception_new(Compiler *c, const char *cn, int argc, co
       /* nil is not a message: it falls back to the class name like the
          no-argument form, while an empty string stays empty (#3812) */
       buf_printf(b, "_t%d.tag == SP_TAG_NIL ? (&(\"\\xff\")[1])"
-                    " : sp_exc_msg_given(sp_poly_to_s(_t%d))", bm, bm);
+                    " : sp_exc_msg_of(_t%d)", bm, bm);
     }
   }
   else buf_puts(b, "(&(\"\\xff\")[1])");

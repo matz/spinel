@@ -3249,6 +3249,7 @@ static SP_INLINE sp_oint sp_poly_gets_olim(sp_RbVal v) { return v.tag == SP_TAG_
    on this one root: sp_poly_cmp_to_str below, and the poly casecmp arm the
    emitter renders. */
 sp_RbVal sp_poly_check_str_obj(sp_RbVal v);   /* lib/sp_poly_cold.c */
+const char *sp_exc_msg_of(sp_RbVal v);        /* lib/sp_poly_cold.c */
 /* A conversion returning a Ruby value keeps the original String object.
    A comparison or a native argument borrows its bytes at the read. */
 static inline sp_RbVal sp_poly_check_str_box(sp_RbVal v) {
@@ -6366,6 +6367,11 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_spaceship_v(sp_RbVal a, sp_RbVal 
    rb_cmpint normalizes before the negation, so a class answering 7 orders
    the pair rather than negating to -7. */
 sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o);
+/* The order of a pair sp_poly_cmp has none for, for <, <=, > and >=: raises
+   where the other side's own <=> gives none either (sp_poly_cold.c). */
+sp_int sp_poly_cmp_other(sp_RbVal a, sp_RbVal b);
+/* the same for a typed String receiver; tried: the operand's #to_str was asked */
+sp_int sp_str_cmp_other(const char *s, sp_RbVal o, int tried);
 /* nil has no `<`, `<=`, `>`, `>=`, `between?` or `clamp`. CRuby answers
    NoMethodError for those, not Comparable's ArgumentError -- that one is for
    a pair whose `<=>` says nil, which is a different complaint and belongs to
@@ -6588,6 +6594,7 @@ static SP_O0_INLINE sp_bool sp_poly_cmp_eq(sp_RbVal a, sp_RbVal b) {
 sp_RbVal sp_obj_clamp(sp_RbVal v, sp_RbVal lo, sp_RbVal hi);
 sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r);
 sp_Time *sp_time_clamped(sp_RbVal v);
+const char *sp_str_clamped(sp_RbVal v);
 sp_RbVal sp_obj_clamp_gone(sp_RbVal v, sp_RbVal lo, sp_RbVal hi, const char *m);
 sp_RbVal sp_obj_clamp_range(sp_RbVal v, sp_Range r);
 sp_RbVal sp_obj_clamp_range_gone(sp_RbVal v, sp_Range r, const char *m);
@@ -7348,7 +7355,13 @@ static SP_INLINE sp_RbVal sp_arr_store_recv(sp_RbVal v, sp_RbVal val) {
       !sp_typed_fwds(v.v.p)) return v;
   return sp_arr_for_store(v, val);
 }
+/* A yielder's copy (dup, clone) is tied to no generator: its fiber has no body, and a step through it raises */
+static SP_INLINE int sp_yielder_live(sp_RbVal yielder) {
+  if (!((sp_Fiber *)yielder.v.p)->body) sp_raise_cls("ArgumentError", "uninitialized yielder");
+  return 1;
+}
 static SP_INLINE sp_RbVal sp_yielder_push(sp_RbVal yielder, sp_RbVal value) {
+  sp_yielder_live(yielder);
   sp_Fiber_yield(sp_yield_one(value));
   return yielder;
 }
@@ -8445,6 +8458,7 @@ const char *sp_poly_join(sp_RbVal a, const char *sep);  /* mutual recursion belo
 const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep);
 /* join on a boxed array (poly value holding any array kind) */
 const char *sp_poly_join(sp_RbVal a, const char *sep);
+const char *sp_poly_join_boxed(sp_RbVal a, sp_RbVal sep);
 sp_bool sp_PolyArray_eq(sp_PolyArray *a, sp_PolyArray *b);
 /* Box a typed (int/str/float) array into a fresh poly array element-wise.
    `kind` is the typed array's SP_BUILTIN_* tag; a nil element (a NULL

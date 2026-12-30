@@ -1,0 +1,7 @@
+NoMethodError: undefined method 'each' for an instance of Range
+NoMethodError: undefined method 'each' for an instance of Range
+NoMethodError: undefined method 'each' for an instance of Range
+NoMethodError: undefined method 'each' for an instance of Range
+Enumerator
+NoMethodError: undefined method 'each' for an instance of Range
+[[1, 2], [3]]

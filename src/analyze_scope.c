@@ -24207,7 +24207,7 @@ static int bc_sg_chain(Bc *b, const char *k, const char *n, BcSet *seen, char **
     if (is_builtin_module_const_name(k)) return r;
     if (!m && !builtin_ancestor_at(k, 0)) r = bc_merge(r, BC_UNSURE);   /* not a class the model knows */
     const char *a;
-    for (int i = 1; (a = builtin_ancestor_at(k, i)) != NULL; i++)
+    for (int i = 0; (a = builtin_ancestor_above_at(k, i)) != NULL; i++)
       if (!is_builtin_module_const_name(a) && !sp_streq(a, "Object") && !sp_streq(a, "BasicObject"))
         r = bc_merge(r, bc_sg_own(b, a, n, seen, hit, many));
     break;

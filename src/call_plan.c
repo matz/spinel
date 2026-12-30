@@ -1352,30 +1352,6 @@ static const char *cplan_builtin_name_of(Compiler *c, int cid) {
   return r ? r->name : "Object";
 }
 
-/* Has a socket class cls the class method m, its own or IO's? No core table has a library's. */
-static int cplan_socket_class_answers(const char *cls, const char *m) {
-  static const struct { const char *cls, *m; } own[] = {
-    {"BasicSocket", "for_fd"}, {"BasicSocket", "do_not_reverse_lookup"}, {"BasicSocket", "do_not_reverse_lookup="},
-    {"IPSocket", "getaddress"}, {"TCPSocket", "gethostbyname"}, {"UNIXSocket", "pair"}, {"UNIXSocket", "socketpair"},
-    {"Socket", "accept_loop"}, {"Socket", "getaddrinfo"}, {"Socket", "gethostbyaddr"}, {"Socket", "gethostbyname"},
-    {"Socket", "gethostname"}, {"Socket", "getifaddrs"}, {"Socket", "getnameinfo"}, {"Socket", "getservbyname"},
-    {"Socket", "getservbyport"}, {"Socket", "ip_address_list"}, {"Socket", "pack_sockaddr_in"},
-    {"Socket", "pack_sockaddr_un"}, {"Socket", "pair"}, {"Socket", "sockaddr_in"}, {"Socket", "sockaddr_un"},
-    {"Socket", "socketpair"}, {"Socket", "tcp"}, {"Socket", "tcp_fast_fallback"}, {"Socket", "tcp_fast_fallback="},
-    {"Socket", "tcp_server_loop"}, {"Socket", "tcp_server_sockets"}, {"Socket", "udp_server_loop"},
-    {"Socket", "udp_server_loop_on"}, {"Socket", "udp_server_recv"}, {"Socket", "udp_server_sockets"},
-    {"Socket", "unix"}, {"Socket", "unix_server_loop"}, {"Socket", "unix_server_socket"},
-    {"Socket", "unpack_sockaddr_in"}, {"Socket", "unpack_sockaddr_un"},
-  };
-  if (!io_super_name(cls) || sp_streq(cls, "File")) return 0;
-  for (const char *k = cls; k; k = io_super_name(k)) {
-    if (sp_streq(k, "IO")) return core_class_value_answers(k, m);
-    for (size_t i = 0; i < sizeof own / sizeof *own; i++)
-      if (sp_streq(own[i].cls, k) && sp_streq(own[i].m, m)) return 1;
-  }
-  return 0;
-}
-
 /* Does a class value (a call's receiver recv, typed Class) answer `name`
    with a method of CRuby's before Object's instance method: its class's
    singleton chain (File.basename), or Class's and Module's own? A constant
@@ -1408,7 +1384,10 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
      keyword_init?) ahead of Object's and Kernel's methods */
   int rci = recv >= 0 ? record_recv_class(c, recv) : -1;
   if (rci >= 0 && elab_record_cmethod(c, rci, name)) return 1;
-  if (!own && bn && cplan_socket_class_answers(bn, name)) return 1;
+  if (!own && bn) {
+    BuiltinSingleton sg = builtin_singleton(bn, name, BSG_CHAIN);
+    if (sg.owner || sg.undefines) return 1;
+  }
   if (own || !bn || !(is_builtin_class_name(bn) || is_builtin_module_const_name(bn)))
     return (!bn && !own && builtin_cmethod_known_any(name)) || core_class_value_answers("Class#", name) || core_class_value_answers("Module#", name);
   /* (a module of the table with no class id, Process or GC, has its singleton methods in the arity rows) */
@@ -2375,10 +2354,10 @@ int exc_class_defines(Compiler *c, int id, const char *name) {
    chain is static: a reopening continues at the builtin above it
    (NoMethodError's at NameError's). */
 int exc_reopen_initialize_above(Compiler *c, const char *from, int inclusive, int skip_ci) {
-  int seen = 0;
-  for (int i = 0; builtin_ancestor_at(from, i); i++) {
-    const char *a = builtin_ancestor_at(from, i);
-    if (!seen) { seen = sp_streq(a, from); if (!seen || !inclusive) continue; }
+  if (!builtin_table_known(from)) return -1;
+  for (int i = inclusive ? -1 : 0; ; i++) {
+    const char *a = i < 0 ? from : builtin_ancestor_above_at(from, i);
+    if (!a) break;
     int rci = comp_builtin_class_named(c, a);
     if (rci < 0 || rci == skip_ci || !class_is_exc_reopen(c, rci)) continue;
     int mi = call_target(c, -1, rci, "initialize", 0, NULL);
@@ -3997,8 +3976,8 @@ static int exc_super_method(Compiler *c, int id, const Scope *s, const char *nam
   int self;
   const char *root = comp_super_builtin_root(c, s->class_id, &self);
   if (!root || !is_exc_name(root)) return -1;
-  for (int i = self ? 1 : 0; builtin_ancestor_at(root, i); i++) {
-    const char *ancestor = builtin_ancestor_at(root, i);
+  const char *ancestor;
+  for (int i = 0; (ancestor = self ? builtin_ancestor_above_at(root, i) : builtin_ancestor_at(root, i)); i++) {
     if (!is_exc_name(ancestor)) continue;
     int k = comp_builtin_class_named(c, ancestor);
     if (k < 0 || k == s->class_id || !class_is_exc_reopen(c, k)) continue;
@@ -15996,7 +15975,7 @@ int cplan_builtin_removed(Compiler *c, int id, int cls, const char *name) {
   if (id < 0 || cls < 0 || cls >= c->nclasses || !cplan_builtin_may_remove(c, name)) return 0;
   const char *cn = c->classes[cls].name, *a;
   if (!cn || !is_builtin_reopen(cn) || !builtin_owns_instance_method(cn, name) || !elab_own_has_undef(c, cls, name)) return 0;
-  for (int k = 1; (a = builtin_ancestor_at(cn, k)); k++) if (builtin_owns_instance_method(a, name)) return 0;
+  for (int k = 0; (a = builtin_ancestor_above_at(cn, k)); k++) if (builtin_owns_instance_method(a, name)) return 0;
   /* (in a block or a method body too, as an undef is proved there: cplan_undef_proved) */
   const LrDef *d = NULL;
   int o = method_at_call(c, id, cls, name, &d, NULL);

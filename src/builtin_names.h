@@ -660,7 +660,8 @@ typedef enum { BOWN_NONE, BOWN_KERNEL, BOWN_STRUCT, BOWN_OTHER } BownKind;
 BownKind builtin_owner_kind(const char *owner);
 int builtin_table_known(const char *name);   /* CRuby's method tables hold the class or module, in a library the program has */
 int builtin_methods_named(const char *cls);   /* may builtin_method_answers find a method of cls? */
-const char *builtin_ancestor_at(const char *cls, int i);   /* the i-th ancestor (0: cls) in CRuby's lookup order, NULL past the last */
+const char *builtin_ancestor_at(const char *cls, int i);   /* the i-th ancestor in CRuby's lookup order (may start with prepended modules), NULL past the last */
+const char *builtin_ancestor_above_at(const char *cls, int i);   /* the i-th loaded ancestor strictly after cls itself (skipping any prepended modules), NULL past the last */
 int builtin_owns_instance_method(const char *cls, const char *m);   /* cls's own instance method m, any visibility (CRuby's tables) */
 int builtin_core_method_name(const char *m);   /* some builtin class or module has an instance method m, of any visibility, with no library loaded */
 int builtin_owns_public_instance_method(const char *cls, const char *m);   /* cls's own public instance method m (CRuby's tables) */

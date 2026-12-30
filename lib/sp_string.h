@@ -624,7 +624,7 @@ sp_String*sp_String_dup(sp_String*s);
    (spinel_rt.h owns it and marks it from its roots), compiled once in
    lib/sp_string.c. lits points at the unit's frozen literals, which the
    first request enters and clears. The heap lock guards the table. */
-typedef struct { const char **tab; size_t cap, len; } sp_fstr_table;
+typedef struct { const char **tab; size_t cap, len, marked; } sp_fstr_table;   /* marked: len at the last collection */
 /* The frozen String of s's bytes and encoding, a frozen copy of s entered
    when there is none. */
 const char *sp_fstr_dedup(sp_fstr_table *t, const char *const **lits, const char *s, int ascii_name);
@@ -637,7 +637,7 @@ void sp_fstr_mark(sp_fstr_table *t);
 /* Typed Symbol#name's cache of one frozen String per Symbol, one per
    generated unit as its Symbol ids are (spinel_rt.h owns and marks it),
    filled here through the unit's frozen-string table. */
-typedef struct { sp_String **tab; sp_int cap; } sp_sym_name_cache;
+typedef struct { sp_String **tab; sp_int cap; int added; } sp_sym_name_cache;   /* added: since the last collection */
 sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const char *const **lits, sp_sym id);
 /* NoMethodError#name of the Symbol id, in a unit whose first nstatic ids
    are its static Symbols: the Symbol, or for one interned at run time the

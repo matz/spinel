@@ -681,6 +681,8 @@ void sp_gc_mark_drain(void);
 extern int sp_gc_minor;
 extern int sp_gc_young_probe_on, sp_gc_young_probe_hit;
 extern int sp_gc_age_survivors, sp_gc_age_on, sp_gc_root_phase;
+/* A minor collection keeps previous survivors unless aging left them young. */
+static inline int sp_gc_minor_keeps_marked(void) { return sp_gc_minor && !sp_gc_age_on; }
 extern size_t sp_gc_old_live;
 extern size_t sp_gc_young_kept_bytes, sp_gc_npromoted;
 extern int sp_gc_minor_on;

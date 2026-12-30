@@ -313,6 +313,9 @@ SP_NOINLINE sp_String *sp_String_new_shared_make(const char *s) {
    the copy outside the heap lock and check for a peer's insertion when
    taking the lock again. */
 void sp_fstr_mark(sp_fstr_table *t) {
+  /* (an entry stays, so a table with no new one has nothing for a minor cycle) */
+  if (sp_gc_minor_keeps_marked() && t->marked == t->len) return;
+  t->marked = t->len;
   /* (read once: a mark adds no entry, and t could alias what it writes) */
   const char **tab = t->tab;
   size_t cap = t->cap;
@@ -427,7 +430,7 @@ sp_String *sp_sym_name_handle_in(sp_sym_name_cache *c, sp_fstr_table *t, const c
     c->tab = nt; c->cap = nc;
   }
   if (c->tab[id]) f = c->tab[id];   /* another thread's first */
-  else c->tab[id] = f;
+  else { c->tab[id] = f; c->added = 1; }
   SP_HEAP_UNLOCK();
   return f;
 }
@@ -437,6 +440,8 @@ sp_RbVal sp_sym_missing_name_in(sp_sym_name_cache *c, sp_fstr_table *t, const ch
   return sp_box_nullable_obj(sp_sym_name_handle_in(c, t, lits, (sp_sym)id), SP_BUILTIN_STRBUF);
 }
 void sp_sym_name_cache_mark(sp_sym_name_cache *c) {
+  if (sp_gc_minor_keeps_marked() && !c->added) return;
+  c->added = 0;
   sp_String **tab = c->tab;
   sp_int cap = c->cap;
   for (sp_int i = 0; i < cap; i++)

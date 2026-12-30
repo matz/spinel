@@ -87,3 +87,15 @@ class Own < Base
 end
 Own.new.evaled
 Own.new.execed
+
+# in a method that a module brings
+module Says
+  def says(x) = self.puts(x)
+end
+class Plain
+  include Says
+end
+class Plainer < Plain
+  def puts(x) = p([:own, x])
+end
+Plainer.new.says("m")

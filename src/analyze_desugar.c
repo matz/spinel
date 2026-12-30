@@ -68146,14 +68146,42 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
   nt_node_set_ref(nt, par, "body", st);
   comp_stamp_nodes_from(c, base, id);
 }
-/* The program class whose method holds bare call id with the method's own self, where desugar_bare_kernel_split may
-   part the selves of the call; -1 for none */
-static int bare_kernel_split_class(Compiler *c, int id) {
+/* Is a bare Kernel function's call id of nm in a class method of class k one whose class's chain and the top level do
+   not define nm while a subclass defines it as a class method of its own? */
+static int bare_kernel_cmethod_split(Compiler *c, int id, int k, const char *nm) {
+  MethodLookup ml; memset(&ml, 0, sizeof ml);
+  if (call_target(c, id, -1, nm, CT_TOP, &ml) >= 0 || ml.unsure) return 0;
+  memset(&ml, 0, sizeof ml);
+  if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure) return 0;
+  for (int d = 0; d < c->nclasses; d++) {
+    if (d == k || !is_descendant(c, d, k)) continue;
+    memset(&ml, 0, sizeof ml);
+    if (call_target(c, id, d, nm, CT_CMETHOD | CT_OWN, &ml) >= 0 && !ml.unsure) return 1;
+  }
+  return 0;
+}
+/* The class whose method makes Kernel function's call id where desugar_bare_kernel_split parts the selves of the call
+   (or, in a class method, takes it for Kernel's function), once it has no receiver; -1 where the pass leaves it as it
+   is */
+static int bare_kernel_split_class(Compiler *c, int id, const char *nm) {
+  const NodeTable *nt = c->nt;
+  /* (a node made later is no call to split, but for the arms of desugar_kernel_name_ahead) */
+  if (id >= c->parsed_nodes && !nt_int(nt, id, "kernel_ahead", 0)) return -1;
+  if (nt_int(nt, id, "kernel_recv", 0) || nt_pass_flag(nt, id, NT_PF_MM_SPLIT) || nt_int(nt, id, "defined_ask", 0) ||
+      nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "main_split", 0) || nt_int(nt, id, "bare_kernel_split", 0)) return -1;
   const Scope *sc = comp_scope_of(c, id);
-  int k = sc ? sc->class_id : -1;
+  int k = sc ? sc->class_id : -1, nd = 0;
   if (!sc || !sc->name || k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0 || c->classes[k].is_native_class ||
       ie_block_self_class_of(c, id) >= 0) return -1;
-  return k;
+  /* In a class method the body is the class's own: a subclass that defines the name as a class method runs a
+     copy of the method of its own (specialize_cmethod_for), so here the call is Kernel's function, which the
+     typing took for the subclasses' class methods (the C of a `format` typed by a subclass's Symbol did not
+     build) */
+  if (sc->is_cmethod) return !comp_class_is_module(c, &c->classes[k]) && bare_kernel_cmethod_split(c, id, k, nm) ? k : -1;
+  /* (a blank slate's Kernel is the cells', whose guarded row answers by the subclasses' methods already) */
+  if (!cplan_self_reaches_object(c, k)) return -1;
+  comp_descendants(c, k, &nd);
+  return nd ? k : -1;
 }
 /* self.kfn(a) -> kfn(a): one of Kernel's module functions (private, as
    Kernel makes them), or a top-level def of the program (Object's private method, which the bare-call owner
@@ -68221,8 +68249,8 @@ int desugar_self_kernel_call(Compiler *c) {
         rows += row;
         keep = !row && !cplan_bare_renders(c, id, sel[j]);
       }
-      /* (...where it takes the call: in an instance_eval block, whose self is not the method's, nothing would) */
-      if (ns > 0 && (!rows || (rows < ns && bare_kernel_split_class(c, id) < 0))) keep = 1;
+      /* (...where it takes the call: in an instance_eval block, or a module method's copy in a class, nothing would) */
+      if (ns > 0 && (!rows || (rows < ns && bare_kernel_split_class(c, id, nm) < 0))) keep = 1;
     }
     if (keep) continue;
     if (nt_safe_nav(nt, id)) {
@@ -68359,20 +68387,6 @@ static void bare_kernel_on_self(NodeTable *nt, int id) {
   nt_set_vcall(nt, id, 0);   /* the call now has an explicit self */
   nt_node_set_int(nt, id, "bare_kernel_split", 1);
 }
-/* Is a bare Kernel function's call id of nm in a class method of class k one whose class's chain and the top level do
-   not define nm while a subclass defines it as a class method of its own? */
-static int bare_kernel_cmethod_split(Compiler *c, int id, int k, const char *nm) {
-  MethodLookup ml; memset(&ml, 0, sizeof ml);
-  if (call_target(c, id, -1, nm, CT_TOP, &ml) >= 0 || ml.unsure) return 0;
-  memset(&ml, 0, sizeof ml);
-  if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure) return 0;
-  for (int d = 0; d < c->nclasses; d++) {
-    if (d == k || !is_descendant(c, d, k)) continue;
-    memset(&ml, 0, sizeof ml);
-    if (call_target(c, id, d, nm, CT_CMETHOD | CT_OWN, &ml) >= 0 && !ml.unsure) return 1;
-  }
-  return 0;
-}
 /* f(a) -> (self.is_a?(D) ? self.f(a) : f(a)): a bare call of a Kernel function (`format`, `puts`) in an
    instance method of a program class whose chain does not define it, while a subclass does. CRuby's lookup of
    self's class finds the subclass's def on its instances and Kernel's function on the others; the plan bound
@@ -68386,33 +68400,19 @@ int desugar_bare_kernel_split(Compiler *c) {
   int *split = NULL, *ks = NULL, changed_cm = 0;
   for (int i = 0; i < n; i++) {
     int id = ids[i];
-    /* (a node made later is no call to split, but for the arms of desugar_kernel_name_ahead) */
     if (id >= c->parsed_nodes && !c->kernel_ahead_calls) break;
-    if (nt_ref(nt, id, "receiver") >= 0 || (id >= c->parsed_nodes && !nt_int(nt, id, "kernel_ahead", 0))) continue;
+    if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || (!is_kernel_module_function(nm) && !kernel_private_method(nm))) continue;
-    if (nt_int(nt, id, "kernel_recv", 0) || nt_pass_flag(nt, id, NT_PF_MM_SPLIT) ||
-        nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "main_split", 0) ||
-        nt_int(nt, id, "bare_kernel_split", 0)) continue;
-    int k = bare_kernel_split_class(c, id);
+    int k = bare_kernel_split_class(c, id, nm);
     if (k < 0) continue;
-    Scope *sc = comp_scope_of(c, id);
-    /* In a class method the body is the class's own: a subclass that defines the name as a class method runs a
-       copy of the method of its own (specialize_cmethod_for), so here the call is Kernel's function, which the
-       typing took for the subclasses' class methods (the C of a `format` typed by a subclass's Symbol did not
-       build) */
-    if (sc->is_cmethod) {
-      if (!comp_class_is_module(c, &c->classes[k]) && bare_kernel_cmethod_split(c, id, k, nm)) {
-        nt_node_set_int(nt, id, "kernel_recv", 1);
-        nt_node_set_int(nt, id, "bare_kernel_split", 1);
-        nt_mark_builtin_call(nt, id);
-        changed_cm = 1;
-      }
+    if (comp_scope_of(c, id)->is_cmethod) {
+      nt_node_set_int(nt, id, "kernel_recv", 1);
+      nt_node_set_int(nt, id, "bare_kernel_split", 1);
+      nt_mark_builtin_call(nt, id);
+      changed_cm = 1;
       continue;
     }
-    /* (a blank slate's Kernel is the cells', whose guarded row answers by the subclasses' methods already) */
-    if (!cplan_self_reaches_object(c, k)) continue;
-    { int nd = 0; comp_descendants(c, k, &nd); if (nd == 0) continue; }
     split = sp_xrealloc(split, sizeof *split * (size_t)(ns + 1));
     ks = sp_xrealloc(ks, sizeof *ks * (size_t)(ns + 1));
     split[ns] = id; ks[ns++] = k;

@@ -4,6 +4,7 @@
 require_relative "../lib/greet"
 require "set"
 
+raise unless Thread.current.group.equal?(ThreadGroup::Default)
 p __dir__
 p $LOAD_PATH.reject { |d| d.start_with?("/@fluxpinel/") }
 p $LOADED_FEATURES.reject { |f| f.start_with?("/@fluxpinel/") }

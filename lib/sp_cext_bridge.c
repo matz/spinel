@@ -1084,6 +1084,19 @@ VALUE rb_ary_pop(VALUE v) {
     if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
     return a->len ? sp_cext_value(a->data[--a->len]) : Qnil;
 }
+VALUE rb_ary_shift(VALUE ary) {
+    return sp_cext_value(sp_cext_ary_shift(array(ary)));
+}
+VALUE rb_ary_unshift(VALUE ary,VALUE item) {
+    sp_PolyArray_insert(array(ary),0,sp_cext_rbval(item));
+    return ary;
+}
+VALUE rb_ary_clear(VALUE ary) {
+    sp_PolyArray *a=array(ary);
+    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
+    a->len=0;
+    return ary;
+}
 void rb_ary_store(VALUE v,long index,VALUE item) {
     sp_PolyArray *a=array(v);
     if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);

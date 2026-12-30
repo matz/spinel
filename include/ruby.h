@@ -339,6 +339,9 @@ size_t sp_cext_hash_size(VALUE);
 #define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
 VALUE rb_ary_push(VALUE, VALUE);
 VALUE rb_ary_pop(VALUE);
+VALUE rb_ary_shift(VALUE ary);
+VALUE rb_ary_unshift(VALUE ary, VALUE item);
+VALUE rb_ary_clear(VALUE ary);
 void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_entry(VALUE, long);
 VALUE rb_ary_delete(VALUE, VALUE);

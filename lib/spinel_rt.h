@@ -12760,6 +12760,19 @@ static SP_O0_INLINE sp_File *sp_File_open_val_flags(const char *path, sp_RbVal m
 static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
   return sp_File_open_val_flags(path, mode, perm, sp_oint_nil());
 }
+/* File.open and File.new with a descriptor or a path in the same slot.
+   With no mode, a descriptor retains its own access mode. */
+static SP_O0_INLINE sp_File *sp_File_open_arg(sp_RbVal arg, sp_RbVal mode, sp_bool autoclose, const char *path) {
+  SP_GC_ROOT_RBVAL(arg); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_STR(path);
+  if (arg.tag != SP_TAG_INT) return sp_File_open_val(sp_poly_arg_path(arg), mode, sp_oint_nil());
+  const char *m = NULL;
+  if (mode.tag == SP_TAG_INT) {
+    const char *flags = sp_io_fdopen_mode((int)mode.v.i);
+    m = sp_str_from_bytes(flags, strlen(flags));
+  }
+  else if (mode.tag != SP_TAG_NIL) m = sp_poly_arg_str_chk(mode);
+  return sp_File_for_fd_path(arg.v.i, m, autoclose, path);
+}
 /* File.stat(path) / File#stat: a path-carrying handle whose metadata methods
    (size/mtime/atime/ctime/ftype/mode) stat the path -- the pragmatic subset of
    File::Stat this backend models (#2775, #2790). */

@@ -34533,6 +34533,7 @@ int kernel_open_as_file(Compiler *c, int id) {
   int base = nt->count, file = nt_new_node(nt, "ConstantReadNode");
   nt_node_set_str(nt, file, "name", "File");
   nt_node_set_ref(nt, id, "receiver", file);
+  nt_node_set_int(nt, id, "kernel_open", 1);   /* Kernel.open accepts only a path. */
   nt_mark_builtin_call(nt, id);
   comp_stamp_scope_from(c, base, id);
   int an = 0;

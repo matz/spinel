@@ -83660,6 +83660,34 @@ static int cea_header(Compiler *c, const SpStrIntMap *headers, const int *par, i
   return owner < 0 ? target : -1;
 }
 
+/* A local assigned just before the call may select another module over
+   self, as in cgi/escape.rb. Keep the assignment and its guard in place. */
+static int cea_local_target(Compiler *c, int body, int call, int recv) {
+  const NodeTable *nt = c->nt;
+  int n = 0, i = 0;
+  const int *stmts = nt_arr(nt, body, "body", &n);
+  while (i < n && stmts[i] != call) i++;
+  if (!i || i == n) return -1;
+  int write = stmts[i - 1];
+  if (nt_kind(nt, write) != NK_LocalVariableWriteNode || !sp_streq(nt_str(nt, write, "name"), nt_str(nt, recv, "name"))) return -1;
+  int cond = nt_ref(nt, write, "value");
+  if (nt_kind(nt, cond) != NK_IfNode) return -1;
+  int yes = nt_ref(nt, cond, "statements"), no = nt_ref(nt, nt_ref(nt, cond, "subsequent"), "statements");
+  const int *arm = yes >= 0 ? nt_arr(nt, yes, "body", &n) : NULL;
+  if (!arm || n != 1 || nt_kind(nt, arm[0]) != NK_ConstantReadNode) return -1;
+  int target = arm[0];
+  arm = no >= 0 ? nt_arr(nt, no, "body", &n) : NULL;
+  if (!arm || n != 1 || nt_kind(nt, arm[0]) != NK_SelfNode) return -1;
+  int pred = nt_ref(nt, cond, "predicate");
+  if (nt_kind(nt, pred) == NK_AndNode) {
+    int left = nt_ref(nt, pred, "left");
+    int ref = nt_kind(nt, left) == NK_DefinedNode ? nt_ref(nt, left, "value") : -1;
+    if (nt_kind(nt, ref) != NK_ConstantReadNode || !sp_streq(nt_str(nt, ref, "name"), nt_str(nt, target, "name"))) return -1;
+    pred = nt_ref(nt, pred, "right");
+  }
+  return nt_kind(nt, pred) == NK_TrueNode ? target : -1;
+}
+
 int desugar_class_eval_aliases_elsewhere(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int *calls = NULL, ncalls = an_calls_named_if(c, is_class_eval_family, nt->count, &calls), changed = 0;
@@ -83668,7 +83696,8 @@ int desugar_class_eval_aliases_elsewhere(Compiler *c) {
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q], recv = nt_ref(nt, id, "receiver"), blk = class_eval_block(nt, id), an = 0;
     (void)nt_call_args(nt, id, &an);
-    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)) || blk < 0 || an || nt_safe_nav(nt, id) ||
+    if (recv < 0 || (!nt_is_const_ref_kind(nt_kind(nt, recv)) && nt_kind(nt, recv) != NK_LocalVariableReadNode) ||
+        blk < 0 || an || nt_safe_nav(nt, id) ||
         nt_ref(nt, blk, "parameters") >= 0 || !cea_aliases_only(nt, nt_ref(nt, blk, "body")) ||
         an_user_defines_method(c, nt_str(nt, id, "name"))) continue;
     if (!par) {
@@ -83684,8 +83713,21 @@ int desugar_class_eval_aliases_elsewhere(Compiler *c) {
     }
     int body = par[id], up = body >= 0 ? par[body] : -1;
     if (up < 0 || !nt_is_class_or_mod_kind(nt_kind(nt, up)) || class_def_body(nt, up) != body) continue;
+    int local = nt_kind(nt, recv) == NK_LocalVariableReadNode;
+    if (local) {
+      recv = cea_local_target(c, body, id, recv);
+      if (recv < 0) continue;
+    }
     int h = cea_header(c, &headers, par, recv);
     if (h < 0 || h == up) continue;
+    if (local) {
+      /* A folded method_defined? may have counted a private definition. */
+      int n = 0, i = 0;
+      int stmts = class_def_body(nt, h);
+      const int *defs = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
+      while (i < n && nt_kind(nt, defs[i]) == NK_DefNode) i++;
+      if (i != n) continue;
+    }
     if (nt_kind(nt, recv) == NK_ConstantReadNode) {
       int root = fwd_new_node_like(nt, id, "ConstantPathNode");
       nt_node_set_str(nt, root, "name", nt_str(nt, recv, "name"));

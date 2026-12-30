@@ -3,3 +3,4 @@
 [244, 143, 191, 191, 120]
 [RangeError, "1114112 out of char range"]
 [RangeError, "2147483647 out of char range"]
+[0, 98]

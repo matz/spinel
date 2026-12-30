@@ -956,6 +956,9 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
   else if (haskw && none) kw = sp_box_obj((void *)none, SP_BUILTIN_POLY_POLY_HASH);
   int npre = (int)ps->requireds.size, npost = (int)ps->posts.size, nopt = (int)ps->optionals.size;
   int rest = ps->rest != NULL || fwd;
+  /* Splats and super treat empty anonymous slots as empty argument lists. */
+  if (haskw && !ps->keywords.size && kw.tag == SP_TAG_NIL &&
+      (fwd || !((const pm_keyword_rest_parameter_node_t *)kr)->name)) haskw = 0;
   if (!loose && (argc < npre + npost || (!rest && argc > npre + npost + nopt)))
     fx_arity_error_kw(argc, npre + npost, nopt, rest, fx_required_keywords(ps));
   /* a block drops the extra arguments from the end */
@@ -969,7 +972,10 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     sp_RbVal v = i < nfill ? argv[ai++] : fx_eval(f, p->value);
     *fx_local(f, (const pm_node_t *)p, p->name, 0) = v;
   }
-  if (fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE))) {
+  int take_rest = fwd || (ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE));
+  if (!take_rest && ps->rest && !PM_NODE_TYPE_P(ps->rest, PM_IMPLICIT_REST_NODE))
+    fx_unsupported(ps->rest, "rest parameter");
+  if (take_rest && (ai < argc - npost || (ps->rest && ((const pm_rest_parameter_node_t *)ps->rest)->name))) {
     sp_PolyArray *a = sp_PolyArray_new_cap(argc - npost - ai);
     SP_GC_ROOT(a);
     /* a ruby2_keywords method takes the keywords of the call as a flagged Hash at the end */
@@ -986,8 +992,6 @@ static void fx_bind_list(FxFrame *f, const pm_parameters_node_t *ps, int argc, s
     pm_constant_id_t rn = ps->rest ? ((const pm_rest_parameter_node_t *)ps->rest)->name : 0;
     fx_frame_wb(f);   /* a default above can have moved the slots */
     *(rn ? fx_local(f, ps->rest, rn, 0) : &f->anon[0]) = sp_box_poly_array(a);
-  } else if (ps->rest && !PM_NODE_TYPE_P(ps->rest, PM_IMPLICIT_REST_NODE)) {
-    fx_unsupported(ps->rest, "rest parameter");
   }
   if (ai < argc - npost) ai = argc - npost;
   for (int i = 0; i < npost; i++, ai++) fx_bind_target(f, ps->posts.nodes[i], ai < argc ? argv[ai] : sp_box_nil());

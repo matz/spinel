@@ -18086,11 +18086,12 @@ static int emit_poly_boxed_writer(Compiler *c, int id, const NodeTable *nt,
   }
   else { emit_ctype(c, at, b); buf_printf(b, " _t%d = ", tval); emit_one_arg(c, argv[0], 0, b); buf_puts(b, ";"); }
   buf_puts(b, " ");
+  int empty_lit = unk_rhs && !o_rhs && an_bare_empty_container(c, argv[0]) ? argv[0] : -1;
+  if (empty_lit >= 0) emit_gc_root_tmp(c, TY_POLY, tval, b);
   if (g_arm.pd_skip != id) emit_setter_vis_precheck(c, id, tv, at_eff, at_eff_h, tval, b);
   buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
   char src[32]; snprintf(src, sizeof src, "_t%d", tval);
   char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
-  int empty_lit = unk_rhs && !o_rhs && an_bare_empty_container(c, argv[0]) ? argv[0] : -1;
   emit_boxed_writer_arms_h(c, base, name, objp, src, at_eff, at_eff_h, argv[0], tv, tval,
                            !call_is_setter_assign(nt, id), 0, -1, 0, empty_lit, b);
   int nil_lit = nt_kind(nt, argv[0]) == NK_NilNode;
@@ -18102,8 +18103,10 @@ static int emit_poly_boxed_writer(Compiler *c, int id, const NodeTable *nt,
                rh < 0 && !hold && ty_poly_face_owners(name, 1, 0, 1, 1);
   if (bi_arm) {
     buf_puts(b, " default: {\n");
-    int vb = view_substitute_temp(recv, tv);
-    if (boxed_rhs) bind_poly_arg_temp(c, argv[0], TY_POLY, tval);
+    ViewMark vb = view_mark();
+    view_substitute_temp(recv, tv);
+    if (empty_lit >= 0) view_bind_typed_temp(c, argv[0], tval, TY_POLY);   /* (its box, not another literal) */
+    else if (o_rhs) bind_poly_arg_temp(c, argv[0], TY_POLY, tval);
     else if (!nil_lit) view_substitute_temp(argv[0], tval);
     int va = view_push_arm(id, g_arm.prbd_skip, g_arm.builtin_arm);
     {
@@ -18116,7 +18119,7 @@ static int emit_poly_boxed_writer(Compiler *c, int id, const NodeTable *nt,
       free(oe.p);
     }
     view_pop(c, va);
-    view_unbind(vb);
+    view_unwind(vb);
     emit_indent(b, g_indent); buf_puts(b, "break; }");
   }
   else {

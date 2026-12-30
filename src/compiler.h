@@ -2847,7 +2847,8 @@ int comp_class_singleton_has_comparable(Compiler *c, int ci);
    label: a plain statement of the main file's top level, or of a named
    class or module body that is one, before it. 0 in a program that may
    change the test (an own extend, include, ===, method_missing, send,
-   class_eval, ..., or a prepend of a builtin module or into Module). */
+   class_eval, ..., any prepend or :=== symbol, or a constant written
+   twice or written and opened by a class or module header). */
 int comp_class_val_module_known(Compiler *c, int want, int label);
 int comp_class_extends_any(Compiler *c, int ci);
 int comp_lvw_next(const Compiler *c, int w);

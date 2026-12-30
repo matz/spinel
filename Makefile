@@ -541,6 +541,8 @@ SPINEL_MEMBERS = \
 	value_origin \
 	value_pos
 SPINEL_OBJ = $(addprefix build/csrc/,$(addsuffix .o,$(SPINEL_MEMBERS)))
+CODEGEN_MEMBERS = $(filter codegen%,$(SPINEL_MEMBERS))
+$(foreach d,$(SPINEL_OBJ_DIRS),$(addprefix $(d)/,$(addsuffix .o,$(CODEGEN_MEMBERS)))): SPINEL_TU_FLAGS := -DSP_CODEGEN_TU
 
 build/csrc:
 	@mkdir -p build/csrc
@@ -561,7 +563,7 @@ SPINEL_DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
 # them all. The rules below for spinel_parse.c, rbs_map.c and
 # re_lit_check.c carry it too.
 build/csrc/%.o: src/%.c | build/csrc
-	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) -Werror=return-type -Werror=implicit-function-declaration -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
+	$(CC) $(CFLAGS) $(SPINEL_DEPFLAGS) $(SPINEL_TU_FLAGS) -Werror=return-type -Werror=implicit-function-declaration -Isrc -Ibuild/csrc -I$(PRISM_INC) -c $< -o $@
 
 # Build revision, embedded in `spinel --version` (and spin's probe records).
 # cmp-guarded so only a HEAD move recompiles main.o, not every build.
@@ -786,7 +788,7 @@ define SPINEL_VARIANT_RULES
 SPINEL_VARIANT_OBJS += $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4)
 $(2)/%.o: src/%.c | build/csrc
 	@mkdir -p $(2)
-	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
+	$$(CC) $$(CFLAGS) $$(SPINEL_DEPFLAGS) $$(SPINEL_TU_FLAGS) $(3) -Isrc -Ibuild/csrc -I$$(PRISM_INC) -c $$< -o $$@
 $(2)/main.o: build/csrc/spinel_rev.h
 $(2)/codegen_util.o: build/csrc/sp_rt_names.h
 $(1): $$(patsubst build/csrc/%.o,$(2)/%.o,$$(SPINEL_OBJ)) $(4) $(5) build/csrc/re_lit_check.o $$(RE_OBJ) $$(PRISM_LIB) $$(INLINE_RBS_LIBS) $$(PLATFORM_OBJ)

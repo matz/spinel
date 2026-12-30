@@ -876,6 +876,12 @@ LocalVar *comp_const_at(Compiler *c, int node) {
   return k ? comp_const(c, k) : NULL;
 }
 
+int const_recv_is_value(Compiler *c, int recv) {
+  return nt_is_const_ref_kind(nt_kind(c->nt, recv)) &&
+         const_node_class_ref(c, recv) == CLASS_REF_NONE &&
+         comp_const_at(c, recv) && !comp_const_undefined(c, recv);
+}
+
 static int const_node_class_index_tree(Compiler *c, int id);
 /* Is id a class or module header's constant_path? */
 static int const_node_names_header(Compiler *c, int id) {

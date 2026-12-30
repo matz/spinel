@@ -2,6 +2,8 @@
    scalar/object/value/range/poly), split out of codegen_call.c. Pure code
    movement, no logic change. */
 
+#define SP_CODEGEN_ALLOW_NODE_MUT
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "order_plan.h"
 #include "implicit_calls.h"

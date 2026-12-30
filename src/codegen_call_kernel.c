@@ -3,6 +3,7 @@
    process environment. Each function holds a run of arms, in their order, and answers 1 when one emitted the
    call (codegen_call_arms.h). */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "repr.h"
 #include "codegen_poly.h"

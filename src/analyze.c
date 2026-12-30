@@ -38506,6 +38506,7 @@ static const AnFixpointPass an_fp_passes[] = {
   FP_MUT(desugar_owned_require_loads, ANPF_NONE),  /* require(k) in a class with its own require -> the call */
   FP_MUT(desugar_masgn_store_evidence, ANPF_NONE),  /* h[k], o.x = v, w -> detached h[k] = v, o.x = w as type evidence */
   FP_MUT(desugar_index_assign_user_recv, ANPF_NONE),  /* r[k] ||= v on a user [] / []= receiver -> r[k] || (r[k] = v) */
+  FP_MUT(desugar_const_get_missing, ANPF_NONE),  /* K.const_get(:X) -> K.const_defined?(:X) ? K.const_get(:X) : K.const_missing(:X) */
   FP_TREE(desugar_dynamic_const_get_arms),  /* recv.const_get(var) on any other receiver -> static name dispatch */
   FP_TREE(desugar_held_const_get),  /* k.const_get(:X) -> k::X where classes hold X */
   FP_MUT(desugar_value_const_missing, ANPF_NONE),  /* v::X a Class value lacks -> K.const_missing(:X) arms */

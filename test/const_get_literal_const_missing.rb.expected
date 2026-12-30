@@ -1,0 +1,33 @@
+missing Early
+missing Color
+missing Color
+missing Color
+[Shape, :Color]
+[Shape, :Color]
+[Square, :Color]
+0
+0
+:secret
+missing Top
+:top
+String
+[Shape, :Top]
+missing Area
+missing Area
+[Shape, :Area]
+16
+[Shape, :Area]
+16
+missing Area
+[Shape, :Area]
+16
+[Shape, :Early]
+"lazy Gone"
+"lazy Lost"
+1
+uninitialized constant Hooked::Unknown
+:Unknown
+uninitialized constant Plain::Color
+0
+missing Other
+[Shape, :Other]

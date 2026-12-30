@@ -1401,9 +1401,11 @@ typedef struct { const LrDef *v; int hist, cell, n; } ElabVersion;
 /* the mixin statement where module version v becomes a class's method, a call able to run between: -1 none */
 int elab_version_mixed_at(Compiler *c, const ElabVersion *v);
 int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion *out, int cap);
-/* ...is the def `node` the one version of cls's singleton method `name` the record holds so far, while the walk makes
-   it too? */
-int elab_only_cmethod_yet(Compiler *c, int cls, const char *name, int node);
+/* ...the def the super in def `node`, a version of cls's singleton method `name`, reaches at point p, while the walk
+   makes the record too: the next one on the chain, where each def of the name on it surely ran before p; ELAB_ABOVE_NONE
+   where no other class or module on it has one */
+enum { ELAB_ABOVE_NONE = -2, ELAB_ABOVE_UNKNOWN = -1 };
+int elab_cmethod_above_at(Compiler *c, int cls, const char *name, int node, LoadPoint p);
 /* ...those a super in the def `node` may reach, cls the class it looks from: none past a class whose one def of the
    name surely ran before node did, which hides them for good. A mixin's def hides nothing, as its include may come
    later. */

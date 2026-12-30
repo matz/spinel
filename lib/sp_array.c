@@ -147,7 +147,7 @@ static void sp_StrArray_ensure_cap(sp_StrArray *a, sp_int need) {
   h->size += sizeof(sp_strelem) * (size_t)nc;
   sp_gc_bytes_add(sizeof(sp_strelem) * (size_t)nc);
 }
-void sp_IntArray_splice(sp_IntArray*a,sp_int start,sp_int len,const sp_int*src,sp_int srcn){
+SP_NOINLINE void sp_IntArray_splice_slow(sp_IntArray*a,sp_int start,sp_int len,const sp_int*src,sp_int srcn){
   if (SP_UNLIKELY(!a)) sp_nil_recv("[]=");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);return;}
   /* The equal-length overwrite and in-place memmove paths below never collect
@@ -410,7 +410,7 @@ void sp_IntArray_reverse_bang(sp_IntArray*a){SP_GC_ROOT(a);if (SP_UNLIKELY(!a)) 
    than the triple-reverse's ~1.5n element swaps. The saved side is at most
    half the array, so a small stack buffer covers the sizes that matter (a
    16-element PPU pixel row is rotated once per tile fetch). */
-void sp_IntArray_rotate_bang(sp_IntArray*a,sp_int n){SP_GC_ROOT(a);
+SP_NOINLINE void sp_IntArray_rotate_bang_slow(sp_IntArray*a,sp_int n){SP_GC_ROOT(a);
   if (SP_UNLIKELY(!a)) sp_nil_recv("rotate!");
   if(a->frozen){sp_raise_frozen_array_at(a, SP_BUILTIN_INT_ARRAY);return;}
   if(a->len<=0)return;

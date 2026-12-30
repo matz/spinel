@@ -255,7 +255,15 @@ sp_IntArray *sp_IntArray_slice(sp_IntArray *a, sp_int start, sp_int len);
 sp_IntArray *sp_IntArray_slice_range(sp_IntArray *a, sp_int start, sp_int end_, sp_int excl);
 void sp_IntArray_replace(sp_IntArray *dst, sp_IntArray *src);
 /* a[start, len] = plain values (no nil among them) */
-void sp_IntArray_splice(sp_IntArray *a, sp_int start, sp_int len, const sp_int *src, sp_int srcn);
+SP_NOINLINE void sp_IntArray_splice_slow(sp_IntArray *a, sp_int start, sp_int len, const sp_int *src, sp_int srcn);
+/* An equal-length overwrite may use the array's own buffer as its source. */
+static SP_INLINE void sp_IntArray_splice(sp_IntArray *a, sp_int start, sp_int len, const sp_int *src, sp_int srcn) {
+  if (SP_LIKELY(a && !a->frozen && !a->nilbits && len == srcn && len > 0 && start >= 0 && start <= a->len - len)) {
+    memmove(a->data + a->start + start, src, sizeof(sp_int) * (size_t)len);
+    return;
+  }
+  sp_IntArray_splice_slow(a, start, len, src, srcn);
+}
 void sp_IntArray_append_o(sp_IntArray *a, sp_IntArray *src);
 void sp_FloatArray_splice(sp_FloatArray *a, sp_int start, sp_int len, const sp_float *src, sp_int srcn);
 /* a[start, len] = a whole typed array, whose nil elements come along */
@@ -264,7 +272,17 @@ void sp_FloatArray_splice_o(sp_FloatArray *a, sp_int start, sp_int len, sp_Float
 void sp_StrArray_splice(sp_StrArray *a, sp_int start, sp_int len, const sp_strelem *src, sp_int srcn);
 void sp_PolyArray_splice(sp_PolyArray *a, sp_int start, sp_int len, sp_RbVal src);
 void sp_IntArray_reverse_bang(sp_IntArray *a);
-void sp_IntArray_rotate_bang(sp_IntArray *a, sp_int n);
+SP_NOINLINE void sp_IntArray_rotate_bang_slow(sp_IntArray *a, sp_int n);
+/* With room after the window, copy the prefix there and advance the start. */
+static SP_INLINE void sp_IntArray_rotate_bang(sp_IntArray *a, sp_int n) {
+  if (SP_LIKELY(a && !a->frozen && !a->nilbits && n > 0 && n < a->len && a->start + a->len <= a->cap - n)) {
+    sp_int *d = a->data + a->start;
+    memcpy(d + a->len, d, sizeof(sp_int) * (size_t)n);
+    a->start += n;
+    return;
+  }
+  sp_IntArray_rotate_bang_slow(a, n);
+}
 sp_IntArray *sp_IntArray_sort(sp_IntArray *a);
 void sp_IntArray_sort_bang(sp_IntArray *a);
 void sp_IntArray_uniq_bang(sp_IntArray *a);

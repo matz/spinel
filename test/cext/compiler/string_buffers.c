@@ -45,7 +45,7 @@ static VALUE buffered(VALUE self) {
     return rb_ary_new_from_args(2, out, LONG2NUM(RSTRING_LEN(out)));
 }
 
-static VALUE to_uint(VALUE self, VALUE n) { (void)self; return UINT2NUM(NUM2UINT(n)); }
+static VALUE to_uint(VALUE self, VALUE n) { (void)self; return RB_UINT2NUM(NUM2UINT(n)); }
 static VALUE to_ushort(VALUE self, VALUE n) { (void)self; return INT2NUM(NUM2USHORT(n)); }
 static VALUE to_short(VALUE self, VALUE n) { (void)self; return INT2NUM(NUM2SHORT(n)); }
 static VALUE chr(VALUE self, VALUE v) { (void)self; return INT2NUM((unsigned char)NUM2CHR(v)); }

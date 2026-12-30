@@ -6684,7 +6684,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && rt == TY_ENUMERATOR && g_argov.n < MAX_ARG_OVERRIDE &&
       ((sp_streq(name, "drop") && argc == 1 && nt_ref(nt, id, "block") < 0) ||
        ((sp_streq(name, "reject") || sp_streq(name, "select") || sp_streq(name, "filter") ||
-         sp_streq(name, "sort_by") || is_map_alias(name) || sp_streq(name, "sum")) &&
+         sp_streq(name, "sort_by") || is_map_alias(name) || is_sum_name(name)) &&
         argc == 0 && nt_ref(nt, id, "block") >= 0))) {
     int ta = ++g_tmp;
     Buf rb = expr_buf(c, recv);
@@ -8180,7 +8180,7 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
     if (block >= 0) return emit_hash_fetch_block(c, id, recv, argc, argv, rt, hn, b);
     if (argc == 2) return emit_hash_fetch_default(c, id, recv, argv, rt, hn, b);
   }
-  if (argc == 1 && block < 0 && sp_streq(name, "sum"))
+  if (argc == 1 && block < 0 && is_sum_name(name))
     return emit_hash_sum_seed(c, recv, argv[0], rt, hn, b);
   if (argc == 1 && (sp_streq(name, "value?") || sp_streq(name, "has_value?")))
     return emit_hash_value_query(c, id, recv, argv[0], rt, name, hn, b);

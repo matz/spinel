@@ -13136,10 +13136,9 @@ int *method_caps_boxed(Compiler *c, int *out_n) {
 
 static int kwh_brings_other_key(Compiler *c, int kwh);
 static int widen_kwrest_any_key(Compiler *c, Scope *m, int node);
-static int bind_call_args_shifted(Compiler *c, int call_id, int mi, int shift) {
+static int bind_args_shifted(Compiler *c, int mi, int shift, const int *argv, int argc) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
-  int argc; const int *argv = nt_call_args(nt, call_id, &argc);
   int changed = 0;
   /* a variadic wrapper's rest holds the arguments boxed (bam_call_argc) */
   for (int k = 0; k < argc && k + shift < m->nparams && k + shift != m->rest_idx; k++) {
@@ -13159,6 +13158,10 @@ static int bind_call_args_shifted(Compiler *c, int call_id, int mi, int shift) {
   if (kwh >= 0 && m->kwrest_idx >= 0 && kwh_brings_other_key(c, argv[argc - 1]))
     changed |= widen_kwrest_any_key(c, m, argv[argc - 1]);
   return changed;
+}
+static int bind_call_args_shifted(Compiler *c, int call_id, int mi, int shift) {
+  int argc; const int *argv = nt_call_args(c->nt, call_id, &argc);
+  return bind_args_shifted(c, mi, shift, argv, argc);
 }
 
 static void mark_body_self(const NodeTable *nt, int id, int owner, int *body_self, int depth) {
@@ -36938,15 +36941,27 @@ int method_obj_block_sites_each(Compiler *c, int ymi, int call, int depth,
   return method_obj_body_sites(c, ymi, call, depth, visit, ctx);
 }
 
+/* A block's Method: its target, and the parameters its self slot carries (method_call_param_shift) */
+typedef struct { int mi, shift; } BlockMethod;
 static int bind_method_obj_site(Compiler *c, int site, const int *argv, int argc, void *ctx) {
-  return bind_args_params(c, site, *(const int *)ctx, argv, argc);
+  const BlockMethod *t = ctx;
+  if (!t->shift) return bind_args_params(c, site, t->mi, argv, argc);
+  Scope *m = &c->scopes[t->mi];
+  int splat = 0, changed = 0;
+  while (splat < argc && nt_kind(c->nt, argv[splat]) != NK_SplatNode) splat++;
+  /* (what a splat holds reaches the parameters from there on boxed) */
+  for (int k = splat + t->shift; splat < argc && k < m->nparams && k != m->rest_idx; k++) {
+    LocalVar *p = scope_local(m, m->pnames[k]);
+    if (p && !p->rbs_seeded && !(m->blk_param && sp_streq(m->pnames[k], m->blk_param))) changed |= lv_widen(p, TY_POLY);
+  }
+  return changed | bind_args_shifted(c, t->mi, t->shift, argv, splat);
 }
 
 /* `run(s, &method(:m))`: bind m's parameters from every place the block
    run receives is called (method_obj_block_sites_each), as a
    `method(:m).call(args)` binds them. */
-static int bind_method_obj_block_sites(Compiler *c, int ymi, int tmi, int call) {
-  return method_obj_block_sites_each(c, ymi, call, 0, bind_method_obj_site, &tmi);
+static int bind_method_obj_block_sites(Compiler *c, int ymi, BlockMethod t, int call) {
+  return method_obj_block_sites_each(c, ymi, call, 0, bind_method_obj_site, &t);
 }
 
 static int proc_params_poly(const NodeTable *nt, Scope *bs, int pn, const char *field) {
@@ -38110,9 +38125,10 @@ static int infer_bp_method_arg_arm(Compiler *c, const NodeTable *nt, int id, int
   int *bmns = NULL;
   int nbmn = bx >= 0 ? method_recv_nodes(c, bx, &bmns) : 0;
   int ntgt = 0;
+  BlockMethod *tgt = nbmn ? sp_xmalloc(sizeof *tgt * (size_t)nbmn) : NULL;
   for (int j = 0; j < nbmn; j++) {
     int tmi = method_obj_target_mi(c, bmns[j]);
-    if (tmi >= 0 && !method_call_param_shift(c, bmns[j], tmi)) bmns[ntgt++] = tmi;
+    if (tmi >= 0) tgt[ntgt++] = (BlockMethod){ tmi, method_call_param_shift(c, bmns[j], tmi) };
   }
   int ymi = -1, boxed_block = 0;
   if (ntgt > 0) {
@@ -38131,11 +38147,11 @@ static int infer_bp_method_arg_arm(Compiler *c, const NodeTable *nt, int id, int
     }
   }
   if (boxed_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
-    for (int j = 0; j < ntgt; j++) *out_changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
-    free(bmns);
+    for (int j = 0; j < ntgt; j++) *out_changed |= bind_method_obj_block_sites(c, ymi, tgt[j], id);
+    free(bmns); free(tgt);
     return 1;
   }
-  free(bmns);
+  free(bmns); free(tgt);
   return 0;
 }
 

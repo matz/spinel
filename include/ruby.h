@@ -360,6 +360,9 @@ VALUE rb_ary_subseq(VALUE, long, long);
 VALUE rb_ary_dup(VALUE ary);
 VALUE rb_ary_freeze(VALUE ary);
 VALUE rb_assoc_new(VALUE key, VALUE value);
+VALUE rb_ary_plus(VALUE, VALUE);
+VALUE rb_ary_concat(VALUE, VALUE);
+VALUE rb_ary_replace(VALUE, VALUE);
 VALUE rb_hash_aref(VALUE, VALUE);
 /* the value, or nil (lookup2: the fallback) without the Hash's default */
 VALUE rb_hash_lookup(VALUE, VALUE);

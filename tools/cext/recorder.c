@@ -454,6 +454,9 @@ VALUE rb_ary_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_
 VALUE rb_ary_dup(VALUE ary) { (void)ary; DENIED("rb_ary_dup"); }
 VALUE rb_ary_freeze(VALUE ary) { (void)ary; DENIED("rb_ary_freeze"); }
 VALUE rb_assoc_new(VALUE key, VALUE value) { (void)key; (void)value; DENIED("rb_assoc_new"); }
+VALUE rb_ary_plus(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_ary_plus"); }
+VALUE rb_ary_concat(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_ary_concat"); }
+VALUE rb_ary_replace(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_ary_replace"); }
 VALUE rb_hash_aref(VALUE h,VALUE k) { (void)h;(void)k;DENIED("rb_hash_aref"); }
 VALUE rb_hash_lookup(VALUE h,VALUE k) { (void)h;(void)k;DENIED("rb_hash_lookup"); }
 VALUE rb_hash_lookup2(VALUE h,VALUE k,VALUE d) { (void)h;(void)k;(void)d;DENIED("rb_hash_lookup2"); }

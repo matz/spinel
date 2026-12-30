@@ -10127,7 +10127,7 @@ static int cvm_mod_reaches(Compiler *c, int mod, int want, int at, char **seen) 
     if (want < 0 && cvm_names_comparable(c, &mx[j])) return 1;
     int sub = mx[j].mod;
     if (sub < 0 || sub >= c->nclasses) continue;
-    if (!*seen) *seen = calloc((size_t)c->nclasses, 1);
+    if (!*seen) *seen = sp_xcalloc((size_t)c->nclasses, 1);
     if ((*seen)[sub]) continue;
     (*seen)[sub] = 1;
     if (cvm_mod_reaches(c, sub, want, at, seen)) return 1;
@@ -10191,7 +10191,7 @@ static int cvm_program_plain(Compiler *c) {
       if (nt_int(c->nt, i, "node_bi", 0)) continue;
       const char *nm = nt_str(c->nt, i, "name");
       if (!nm) continue;
-      if (nn == cap) { cap = cap ? cap * 2 : 16; names = realloc(names, (size_t)cap * sizeof *names); }
+      if (nn == cap) { cap = cap ? cap * 2 : 16; names = sp_xrealloc(names, (size_t)cap * sizeof *names); }
       names[nn++] = nm;
     }
   if (nn > 1) qsort(names, (size_t)nn, sizeof *names, cvm_str_cmp);

@@ -144,7 +144,7 @@ module CextRecord
     rb_enc_str_asciicompat_p rb_enc_str_asciionly_p
     rb_enc_raise rb_enc_sprintf
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
-    rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
+    rb_gc rb_gc_mark_maybe rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
     rb_id2name rb_include_module rb_integer_pack

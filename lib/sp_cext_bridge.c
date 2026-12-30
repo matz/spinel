@@ -672,6 +672,7 @@ VALUE rb_obj_freeze(VALUE value) { (void)sp_cext_freeze(sp_cext_rbval(value));re
 /* rb_path2class: a class of the program or a builtin by its full name */
 VALUE rb_path2class(const char *path) { return lookup(path); }
 VALUE rb_ary_delete(VALUE ary,VALUE item) { return sp_cext_value(sp_cext_ary_delete(sp_cext_rbval(ary),sp_cext_rbval(item))); }
+void rb_gc(void) { sp_gc_collect_request(); }
 /* A value kept for the rest of the run: one more registered root */
 static VALUE *permanent;
 static size_t permanent_n,permanent_cap;

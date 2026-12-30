@@ -28,6 +28,7 @@ static VALUE callback(VALUE self) { (void)self; return rb_yield(INT2FIX(3)); }
 static VALUE string_callback(VALUE self) {
     (void)self;
     VALUE text = rb_str_new_cstr("arena");
+    rb_gc();
     VALUE result = rb_yield(text);
     return rb_funcall(result, rb_intern("+"), 1, rb_funcall(text, rb_intern("length"), 0));
 }

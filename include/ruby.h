@@ -397,6 +397,8 @@ void rb_check_type(VALUE, int);
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
 VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
+VALUE rb_io_write(VALUE, VALUE);
+VALUE rb_io_addstr(VALUE, VALUE);
 VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 #define RB_OBJ_FREEZE OBJ_FREEZE

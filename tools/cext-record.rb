@@ -168,6 +168,7 @@ module CextRecord
     rb_hash_set_ifnone
     rb_id2str rb_id2sym
     rb_intern rb_intern2 rb_io_path rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
+    rb_io_addstr rb_io_write
     rb_isalnum rb_isalpha rb_isdigit rb_islower rb_isupper rb_isxdigit
     rb_io_check_closed rb_io_check_initialized
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
@@ -633,6 +634,11 @@ module CextRecord
       if undefined.include?("rb_each")
         names << "each"
         arities << 0
+      end
+      # rb_io_addstr can itself be registered as a method.
+      if undefined.include?("rb_io_write") || undefined.include?("rb_io_addstr")
+        names << "write"
+        arities << 1
       end
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,

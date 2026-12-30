@@ -189,6 +189,7 @@ VALUE rb_Integer(VALUE);
 #define LONG_LONG long long
 #endif
 VALUE rb_ll2inum(long long);
+VALUE rb_time_utc_offset(VALUE);
 VALUE rb_float_new(double);
 #define NUM2INT(v) rb_num2int((VALUE)(v))
 #define LL2NUM(v) rb_ll2inum((long long)(v))

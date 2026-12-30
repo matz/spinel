@@ -517,6 +517,7 @@ int rb_type(VALUE v) {
 }
 VALUE rb_Integer(VALUE v) { (void)v;DENIED("rb_Integer"); }
 VALUE rb_ll2inum(long long n) { (void)n;DENIED("LL2NUM"); }
+VALUE rb_time_utc_offset(VALUE v) { (void)v;DENIED("rb_time_utc_offset"); }
 /* Init constructs the Float at runtime, including values JSON cannot represent. */
 VALUE rb_float_new(double n) {
     (void)n;

@@ -1941,6 +1941,34 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     return dispatch(0, name, receiver, argc, args, NULL);
 }
 VALUE rb_each(VALUE receiver) { return dispatch(0, "each", receiver, 0, NULL, NULL); }
+static VALUE public_call(VALUE obj, ID id, int argc, const VALUE *argv, sp_Proc *block) {
+    VALUE args[] = {ID2SYM(id), rb_ary_new_from_values(argc, argv)};
+    return dispatch(13, "public_send", obj, 2, args, block);
+}
+VALUE rb_funcallv_public(VALUE obj, ID id, int argc, const VALUE *argv) {
+    return public_call(obj, id, argc, argv, NULL);
+}
+VALUE rb_funcall_passing_block(VALUE obj, ID id, int argc, const VALUE *argv) {
+    return public_call(obj, id, argc, argv, current_block);
+}
+/* a Symbol's block: the lambda Symbol#to_proc makes. The code is the stub's that cext-record.rb declares (SYMBOL_PROC). */
+static VALUE symbol_proc(VALUE name) {
+    static sp_sym kinds[2];
+    static const sp_sym names[] = {-1, -1};
+    kinds[0] = (sp_sym)rb_intern("req"); kinds[1] = (sp_sym)rb_intern("rest");
+    VALUE made = dispatch(4, "lambda { |*a, **k, &b| a.empty? ? k.empty? ? raise(ArgumentError, 'no receiver given') : k.public_send(r, &b) : a[0].public_send(r, *a[1..], **k, &b) }", name, 0, NULL, NULL);
+    sp_Proc *p = sp_cext_rbval(made).v.p;
+    p->arity = -2; p->param_count = 2; p->param_kinds = kinds; p->param_names = names;
+    return made;
+}
+VALUE rb_funcall_with_block(VALUE obj, ID id, int argc, const VALUE *argv, VALUE block) {
+    if (NIL_P(block)) return rb_funcallv_public(obj, id, argc, argv);
+    sp_RbVal b = sp_cext_rbval(block);
+    if (b.tag == SP_TAG_SYM) b = sp_cext_rbval(symbol_proc(block));
+    if (b.tag != SP_TAG_OBJ || b.cls_id != SP_BUILTIN_PROC || !b.v.p)
+        rb_raise(rb_eTypeError, "expected a Proc");
+    return public_call(obj, id, argc, argv, b.v.p);
+}
 /* rb_apply: a send of the Array's elements, through the spread stub of
  * the name (a call with as many arguments as the Array holds) */
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {

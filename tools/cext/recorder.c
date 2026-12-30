@@ -581,6 +581,15 @@ ID rb_intern2(const char *s, long len) {
     memcpy(name, s, (size_t)len); name[len] = 0;
     ID id = rb_intern(name); free(name); return id;
 }
+VALUE rb_funcallv_public(VALUE v, ID id, int n, const VALUE *args) {
+    (void)v; (void)id; (void)n; (void)args; DENIED("rb_funcallv_public");
+}
+VALUE rb_funcall_with_block(VALUE v, ID id, int n, const VALUE *args, VALUE block) {
+    (void)v; (void)id; (void)n; (void)args; (void)block; DENIED("rb_funcall_with_block");
+}
+VALUE rb_funcall_passing_block(VALUE v, ID id, int n, const VALUE *args) {
+    (void)v; (void)id; (void)n; (void)args; DENIED("rb_funcall_passing_block");
+}
 VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     if (v == rb_cClass && argc <= 1 && !strcmp(required_id_name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);
     DENIED("rb_funcallv");

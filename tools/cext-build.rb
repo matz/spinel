@@ -93,6 +93,17 @@ module CextBuild
     Digest::SHA256.hexdigest(bytes)
   end
 
+  # The program links either variant, so a fact holds where it holds for both.
+  def merge_hosts(plain, threaded)
+    host = {'closed' => plain['closed'] && threaded['closed']}
+    %w[open paths].each do |field|
+      values = (plain.fetch(field, []) + threaded.fetch(field, [])).uniq.sort
+      host[field] = values unless values.empty?
+    end
+    host['errinfo'] = true if plain['errinfo'] || threaded['errinfo']
+    host
+  end
+
   def build(recipe, cache:, cc: ENV.fetch('CC', 'cc'))
     raise Refusal, 'invalid extension name' unless recipe.fetch('name').match?(/\A[A-Za-z_][A-Za-z_0-9]*\z/)
     key = fingerprint(recipe, cc)
@@ -129,6 +140,9 @@ module CextBuild
               end
               plain['constant_reads'] ||= manifest['constant_reads']
               plain['spread_sends'] = true if manifest['spread_sends']
+              plain['public_calls'] = true if manifest['public_calls']
+              plain['block_calls'] = true if manifest['block_calls']
+              plain['host'] = merge_hosts(plain.fetch('host'), manifest.fetch('host'))
             else
               plain = manifest
             end

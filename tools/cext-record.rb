@@ -225,6 +225,7 @@ module CextRecord
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
     rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_funcallv_public rb_funcall_with_block rb_funcall_passing_block
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
     rb_define_class_id
   ].freeze
@@ -234,6 +235,8 @@ module CextRecord
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
   DYNAMIC_IDS = %w[rb_to_id rb_check_id].freeze
+  # The block of a Symbol given to rb_funcall_with_block (symbol_proc in lib/sp_cext_bridge.c sends the same text)
+  SYMBOL_PROC = "lambda { |*a, **k, &b| a.empty? ? k.empty? ? raise(ArgumentError, 'no receiver given') : k.public_send(r, &b) : a[0].public_send(r, *a[1..], **k, &b) }".freeze
   # SYM2ID of a Symbol the program made: a call through that ID is sent as
   # Ruby sends a computed name, over the methods the program defines.
   SYMBOL_IDS = %w[SYM2ID sp_cext_scanned_sym2id rb_sym2id].freeze
@@ -669,6 +672,10 @@ module CextRecord
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
       manifest["link_flags"] = weak_flags unless weak_flags.empty?
+      public_calls = %w[rb_funcallv_public rb_funcall_with_block rb_funcall_passing_block]
+      manifest["public_calls"] = true unless (undefined & public_calls).empty?
+      # (the block may be a Symbol)
+      manifest["block_calls"] = true if undefined.include?("rb_funcall_with_block")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -795,6 +802,8 @@ module CextRecord
       lines << "__cext_stub(8, \"new\", #{arity})" if arity.positive?
       lines << "__cext_stub(0, \"new\", #{arity})" unless lines.include?("__cext_stub(0, \"new\", #{arity})")
     end
+    lines << '__cext_stub(13, "public_send", 2)' if manifest["public_calls"]
+    lines << "__cext_stub(4, #{SYMBOL_PROC.dump}, 0)" if manifest["block_calls"]
     if manifest["spread_sends"]
       manifest["literal_ids"].each do |name|
         next if name.start_with?("@") || name.match?(HIDDEN_IVAR)

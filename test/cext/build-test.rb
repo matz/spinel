@@ -170,6 +170,20 @@ Dir.mktmpdir('spinel-cext-build-') do |root|
   end
   File.write(source, <<~C)
     #include <ruby.h>
+    static VALUE run(VALUE self, VALUE obj) {
+    #ifdef SP_THREADS
+      return rb_funcall_passing_block(obj, rb_intern("instance_exec"), 0, NULL);
+    #else
+      return obj;
+    #endif
+    }
+    void Init_sample(void) { rb_define_module_function(rb_define_module("BuildSample"), "run", run, 1); }
+  C
+  opened = CextBuild.build(recipe, cache: cache)
+  host = JSON.parse(File.read(File.join(opened.fetch('directory'), 'manifest.json'))).fetch('host')
+  raise "threaded public call left the host closed: #{host}" unless host == {'closed' => false, 'open' => ['rb_funcall_passing_block']}
+  File.write(source, <<~C)
+    #include <ruby.h>
     void Init_sample(void) {
       VALUE m = rb_define_module("BuildSample");
     #ifdef SP_THREADS

@@ -13451,6 +13451,7 @@ sp_RbVal sp_poly_srange_pct(sp_RbVal a, sp_RbVal b);
    through an Enumerator over it, and a value that is none raises
    NoMethodError naming lazy. */
 sp_Enumerator *sp_poly_lazy_src(sp_RbVal v);
+sp_int sp_lazy_range_first(sp_RbVal lo, int hi_int, int read);   /* the Integer a lazy chain over `lo..hi` starts from */
 /* Stamp the iterated receiver and creating method onto a fresh Enumerator so
    #inspect shows the true origin (`#<Enumerator: "abc":each_char>`), not the
    materialized snapshot. Returns the enumerator for ctor-expression chaining. */

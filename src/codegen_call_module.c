@@ -2698,10 +2698,11 @@ static int emit_signal_cmethod(Compiler *c, const char *name, int argc, const in
    dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
    CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
    out, as before it. A program's own spawn may drop a key or pass one of its own, which CRuby's popen never passes
-   through Process.spawn, so that name counts too. */
+   through Process.spawn, so that name counts too. So do hash and eql?: a key's own method runs while the options
+   Hash is built, after IO.popen's mark, and may start a spawn of its own. */
 static int spawn_opts_listed(const char *s) {
   static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
-    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", "spawn", NULL };
+    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", "spawn", "hash", "eql?", NULL };
   for (int i = 0; names[i]; i++) if (sp_streq(s, names[i])) return 1;
   return 0;
 }

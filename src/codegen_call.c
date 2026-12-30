@@ -4167,6 +4167,7 @@ CodegenCallCaches *cg_call_caches(Compiler *c) {
     cc->pvr_nclasses = -1;
     cc->eval_count = -1;
     c->cg_call_caches = cc;
+    comp_register_cleanup(codegen_call_caches_free);
   }
   return c->cg_call_caches;
 }

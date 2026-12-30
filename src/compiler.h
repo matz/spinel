@@ -2759,19 +2759,16 @@ enum { IE_RB_IN = 1, IE_RB_OWN = 2, IE_RB_ROOT = 4, IE_RB_FWD = 8 };
 
 Compiler *comp_new(const NodeTable *nt);
 void comp_free(Compiler *c);
+/* Register an optional per-Compiler cleanup hook (e.g. codegen caches) run by comp_free. */
+void comp_register_cleanup(void (*fn)(Compiler *));
 /* the dynamic send's candidate memo and literal set (Compiler.dsn), dropped (analyze_desugar.c) */
 void dsn_free(Compiler *c);
 void ic_free(Compiler *c);   /* implicit_calls.c */
 void yvt_free(Compiler *c);  /* analyze_util.c */
-void codegen_util_caches_free(Compiler *c);        /* codegen_util.c */
-void codegen_caches_free(Compiler *c);             /* codegen.c */
-void codegen_call_caches_free(Compiler *c);        /* codegen_call.c */
-void codegen_poly_plan_caches_free(Compiler *c);   /* codegen_poly_plan.c */
 void poll_plan_free(Compiler *c);                  /* poll_plan.c */
 void analyze_cls_caches_free(Compiler *c);         /* analyze_cls.c */
 void analyze_util_caches_free(Compiler *c);        /* analyze_util.c */
 void an_new_call_idx_free(Compiler *c);            /* analyze_pass.c */
-void codegen_stmt_caches_free(void);               /* codegen_stmt.c */
 /* Is `name` one of the n strings in `list`? (0 for a NULL name) */
 int name_list_has(char **list, int n, const char *name);
 void comp_def_asked_add(Compiler *c, const char *name);   /* a fold answered a definition query of name (def_asked) */
@@ -3783,7 +3780,6 @@ int cls_fact_may_hold_builtin(Compiler *c, int node, int core);
    its builtin `new` hands the arguments to the program's initialize. */
 int cls_fact_may_hold_any_builtin(Compiler *c, int node);
 void cplan_send_owners_free(Compiler *c);   /* call_plan.c: the memo of the builtin classes that answer a send's name */
-void root_kinds_free(Compiler *c);   /* codegen_call_poly.c: the memo of the kinds of value a split default gives the root method */
 void cplan_root_ahead_free(Compiler *c);   /* call_plan.c: the memo of the classes a builtin answers a name for ahead of Object's */
 void attr_call_index_free(Compiler *c);   /* analyze_pass.c: the index of the writer calls by receiver class */
 void ivar_walk_memo_free(Compiler *c);   /* analyze_pass.c: the source walk's answers per class ivar */
@@ -4438,6 +4434,8 @@ void analyze_pass_caches_free(Compiler *c);         /* analyze_pass.c */
 
 /* Core Compiler/Scope/Class queries (compiler.c) */
 int is_descendant(Compiler *c, int k, int anc);
+/* Is class k equal to anc or a subclass of anc via parent links (including unreached classes)? */
+int comp_class_at_or_below(const Compiler *c, int k, int anc);
 /* The classes whose parent link names cls, by parent link alone (more
    than is_descendant answers for a class no code names, never fewer):
    for (k = comp_class_first_kid(c, cls); k >= 0; k = comp_class_next_kid(c, k)).

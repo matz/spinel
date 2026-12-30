@@ -426,6 +426,7 @@ static CgPolyPlanCaches *cg_poly_plan_caches(Compiler *c) {
     CgPolyPlanCaches *p = sp_xcalloc(1, sizeof *p);
     p->slp_nclasses = -1;
     c->cg_poly_plan = p;
+    comp_register_cleanup(codegen_poly_plan_caches_free);
   }
   return c->cg_poly_plan;
 }

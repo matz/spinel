@@ -2819,6 +2819,32 @@ int std_stream_io_frozen(Compiler *c);   /* the program calls freeze on an IO */
 int strh_call_op(Compiler *c, int call, TyKind rt);
 int strh_var_read(const NodeTable *nt, int n);   /* a variable's read, whatever its kind of variable */
 int oa_args_plain(const NodeTable *nt, int id);
+
+/* Pure Layer 1 queries (analyze_util.c): class-method receiving class,
+   builtin display reopening, scope shadowing, and null-nil node check. */
+enum { CM_SELF_LIST = 2 };
+int cm_self_cls_node(const Scope *s);
+int env_per_class(Compiler *c, const Scope *dm);
+int dsm_memo_host(Compiler *c, int si);
+int cm_versioned(const Compiler *c, int si);
+int cm_civ_family(Compiler *c, int d, const char *nm, int *out, int cap);
+int cm_versioned_civ(Compiler *c, int si);
+int cmethod_takes_self_cls(Compiler *c, const Scope *s);
+
+typedef struct {
+  const char *cls;
+  int to_s_only;
+  int guarded;
+} BuiltinDisplayRow;
+#define BUILTIN_DISPLAY_COUNT 15
+extern const BuiltinDisplayRow builtin_display_rows[BUILTIN_DISPLAY_COUNT + 1];
+int builtin_display_mi(Compiler *c, int row, int inspect);
+int builtin_display_has_to_s(Compiler *c, const char *cls);
+int builtin_display_has(Compiler *c, const char *cls, int inspect);
+int builtin_display_any(Compiler *c);
+
+int scope_is_shadowed(Compiler *c, int s);
+int node_may_be_null_nil(Compiler *c, int node);
 int ie_trace_bodies(Compiler *c, int x, int *out, int cap, int depth);
 int file_stat_nil_call(Compiler *c, int v);
 int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc);

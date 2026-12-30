@@ -1011,7 +1011,7 @@ extern CgFaceLive g_face_live;
    `return` to a single exit (g_method_pr_label) that pops the frame, storing
    the value in g_method_pr_var; a returning proc's body longjmps to the home
    frame named by g_proc_return_home (a C expr reading the proc's capture). */
-int cmethod_takes_self_cls(Compiler *c, const Scope *s);
+/* cmethod_takes_self_cls and CM_SELF_LIST are declared in analyze.h. */
 int cmethod_needs_specialization(Compiler *c, int mi, int ci, int def_cls, int *has_new);   /* analyze_scope.c */
 int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok);            /* analyze_scope.c */
 int cmethod_copy_for_new_only(Compiler *c, int mi, int ci, int def_cls);                    /* analyze_scope.c */
@@ -1027,7 +1027,6 @@ int cm_fold_emit_arms(Compiler *c, int id, Scope *encl, int smi, const char *key
 int cm_fold_marks_call(int id);   /* a call the comparison of the two marks */
 /* The bare `new` at id of a fold host built class k in an arm of its switch on the receiving class */
 void cm_fold_new_arm(int id, int k);
-enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or query of the instance methods alone) */
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 int self_is_vptr(Compiler *c, int cid, const char *selfptr);
@@ -1892,8 +1891,7 @@ int program_freezes_class(Compiler *c);
    poly_rhs_unbox_fn, poly_sink_unbox_fn, token_unbox_fmt are declared in types.h. */
 void ty_traits_dump(Compiler *c);
 int ty_traits_check(Compiler *c);
-/* A node of such a type may hold NULL: not a literal, not self. */
-int node_may_be_null_nil(Compiler *c, int node);
+/* node_may_be_null_nil is declared in analyze.h. */
 int nil_class_test_asks(Compiler *c, const char *cn, int mod, int exact);
 int class_test_null_nil(Compiler *c, int node, TyKind t);
 /* `fn(recv)` with recv evaluated once, answering nil_c for a NULL recv. */
@@ -2060,12 +2058,10 @@ int nameset_has(NameSet *s, const char *nm);
 static inline int cg_is_captured(const char *nm) {
   return g_cg.fn.cap_struct && g_cg.fn.cap_names && nm && nameset_has(g_cg.fn.cap_names, nm);
 }
-int builtin_display_any(Compiler *c);
+/* builtin_display_any / builtin_display_has_to_s / builtin_display_has are declared in analyze.h. */
 /* Write the test that the boxed v is of a builtin class that reaches Object's method mi of the name, no builtin's
    method being ahead of it; 0, writing nothing, where the classes are too many to list. */
 int emit_root_builtin_test(Compiler *c, const char *name, int mi, const char *v, Buf *b);
-int builtin_display_has_to_s(Compiler *c, const char *cls);
-int builtin_display_has(Compiler *c, const char *cls, int inspect);
 /* does pp print a record of class cid by its layout, not by the class's
    own #inspect; does a pp print through sp_pp_inspect (codegen.c) */
 int record_pp_skips_inspect(Compiler *c, int site, int cid);
@@ -2599,12 +2595,14 @@ int comp_obj_deconstruct_pm(Compiler *c);
 const char *iv_c(const char *name);  /* ivar/member name -> valid C field id (#3110) */
 #define IV_C_MAX 64  /* iv_c's longest result; a longer name is shortened with a hash */
 #define MC_MAX 240   /* mc's longest result, the same way */
-/* A method scope is shadowed (and must not be emitted) when a later
-   scope redefines the same (class, name, is_cmethod) -- a reopened class
-   where the last definition wins, matching comp_method_in_class. A top-level
-   `def` is shadowed by a later top-level `def` of the same name. */
-int scope_is_shadowed(Compiler *c, int s);
+/* scope_is_shadowed is declared in analyze.h. */
 int  scope_needs_proc_form(Compiler *c, int s);   /* call_plan.c */
+void codegen_util_caches_free(Compiler *c);        /* codegen_util.c */
+void codegen_caches_free(Compiler *c);             /* codegen.c */
+void codegen_call_caches_free(Compiler *c);        /* codegen_call.c */
+void codegen_poly_plan_caches_free(Compiler *c);   /* codegen_poly_plan.c */
+void codegen_stmt_caches_free(void);               /* codegen_stmt.c */
+void root_kinds_free(Compiler *c);                 /* codegen_call_poly.c */
 /* scope_proc_form_of is declared in compiler.h. */
 int  expr_is_held_ref(Compiler *c, int node);   /* a read of a held object: no root needed */
 /* Reads kept by their existing frame slot across later argument evaluation. */

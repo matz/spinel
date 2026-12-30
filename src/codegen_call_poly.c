@@ -3453,6 +3453,7 @@ static const struct RootKinds *root_kinds_at(Compiler *c, const char *name, int 
   if (e && e->mi == mi && e->nahead == nahead && e->cis == cis && e->nclasses == c->nclasses && e->shape == shape &&
       e->ntab == (int)comp_table_gen) return e;
   if (!e) {
+    if (!c->nroot_kinds) comp_register_cleanup(root_kinds_free);
     SP_VEC_ENSURE(c->root_kinds, c->croot_kinds, c->nroot_kinds + 1, 16);
     e = &c->root_kinds[c->nroot_kinds++];
     memset(e, 0, sizeof *e);

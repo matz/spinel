@@ -18289,7 +18289,9 @@ static void masgn_guard_line(Buf *fb, Buf *b, int indent) {
    holds the value and `_tNo` the oint beside it (emit_multi_write_stmt);
    masgn_conv_o takes the oint for such a temp. */
 static int *g_masgn_otmps, g_masgn_notmps, g_masgn_otcap;
+static void codegen_stmt_caches_free_cb(Compiler *c) { (void)c; codegen_stmt_caches_free(); }
 static void masgn_otmp_add(int tv) {
+  if (!g_masgn_otmps) comp_register_cleanup(codegen_stmt_caches_free_cb);
   if (g_masgn_notmps == g_masgn_otcap) {
     g_masgn_otcap = g_masgn_otcap ? g_masgn_otcap * 2 : 64;
     g_masgn_otmps = sp_xrealloc(g_masgn_otmps, (size_t)g_masgn_otcap * sizeof g_masgn_otmps[0]);

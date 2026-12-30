@@ -88,22 +88,7 @@ static void poll_pure_proto(Compiler *c, int si, Buf *b) {
 static unsigned char *g_pool_fwd = NULL;
 static int g_pool_fwd_n = 0;
 
-/* ty_nullable_builtin_id and ty_null_is_nil are defined in types.c. */
-
-int node_may_be_null_nil(Compiler *c, int node) {
-  switch (nt_kind(c->nt, node)) {
-    case NK_StringNode: case NK_InterpolatedStringNode: case NK_XStringNode:
-    case NK_ArrayNode: case NK_HashNode: case NK_RegularExpressionNode:
-    case NK_InterpolatedRegularExpressionNode: case NK_IntegerNode:
-    case NK_LambdaNode: case NK_SelfNode:
-      return 0;
-    /* a bare Array.new / Hash.new is as fresh as the literal */
-    case NK_CallNode:
-      return !node_is_empty_container(c, node);
-    default:
-      return 1;
-  }
-}
+/* ty_nullable_builtin_id, ty_null_is_nil (types.c), node_may_be_null_nil (analyze_util.c). */
 
 void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, const char *nil_c, Buf *b) {
   if (!node_may_be_null_nil(c, recv)) {
@@ -3173,10 +3158,6 @@ typedef struct CodegenCaches {
   unsigned pvol_version;
   int pvol_blk, pvol_n, pvol_cap, pvol_all;
   char **pvol_names;
-  /* cmethod_takes_self_cls memo */
-  int8_t *cm_selfcls;
-  int cm_selfcls_n;
-  unsigned cm_selfcls_gen;
   /* decide_method_site scratch buffer */
   char *decide_site;
   size_t decide_site_cap;
@@ -3217,24 +3198,21 @@ typedef struct CodegenCaches {
   /* range_rat_walk marks */
   unsigned char *range_rat_mark;
   int range_rat_cap, range_rat_built;
-  /* pp_prints_by_rt and builtin_display_any memos */
+  /* pp_prints_by_rt memo */
   int pp_rt_ncls, pp_rt_val;
-  int bi_disp_ncls, bi_disp_nsc, bi_disp_val;
 } CodegenCaches;
 
 static CodegenCaches *cg_caches(Compiler *c) {
   if (!c->cg_caches) {
     CodegenCaches *cg = sp_xcalloc(1, sizeof *cg);
     cg->pvol_blk = -1;
-    cg->cm_selfcls_n = -1;
     cg->fi_nm_nscopes = -1;
     cg->fi_al_nclasses = -1;
     cg->wb_cls_n = -1;
     cg->wb_ref_n = -1;
     cg->pp_rt_ncls = -1;
-    cg->bi_disp_ncls = -1;
-    cg->bi_disp_nsc = -1;
     c->cg_caches = cg;
+    comp_register_cleanup(codegen_caches_free);
   }
   return c->cg_caches;
 }
@@ -4678,69 +4656,10 @@ void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends) {
    them one strongly connected group at a time (Tarjan's order), each
    method worked out once, a group's answer the OR of its members' and of
    the groups they call. */
-typedef struct { int *ix, *low, *stk, nstk, next; int8_t *acc; } CmSelfClsWalk;
-static int cm_self_cls_node(const Scope *s) { return s && s->is_cmethod && s->class_id >= 0 && s->body >= 0; }
-static int env_per_class(Compiler *c, const Scope *dm);
+/* cmethod_takes_self_cls, cm_self_cls_node, dsm_memo_host, cm_civ_family,
+   cm_versioned_civ are defined in analyze_util.c. */
 static void env_slot(Compiler *c, const Scope *dm, const char *cls, int lvalue, Buf *b);
 static int env_emitted_scope(Compiler *c, int node, int si);
-/* The method a define_singleton_method in module method copy si makes, which si runs from its start once its class
-   has stored that method's environment (cplan_dsm_memo), or -1 */
-static int dsm_memo_host(Compiler *c, int si) {
-  int m = dsm_memo_companion(c, si);
-  return m >= 0 && cplan_dsm_memo(c, c->scopes[m].def_node) && env_per_class(c, &c->scopes[m]) ? m : -1;
-}
-/* Has class method si a version, another def of its name on its class (`def self.show` defined again, or a
-   `class Class` reopening's `def show` copied into a program class)? */
-static int cm_versioned(const Compiler *c, int si) {
-  const Scope *s = &c->scopes[si];
-  if (!s->is_cmethod || s->class_id < 0 || s->def_node < 0) return 0;
-  const char *dn = nt_str(c->nt, s->def_node, "name");
-  for (int q = 0; dn && q < c->nscopes; q++) {
-    const Scope *o = &c->scopes[q];
-    if (q == si || !o->is_cmethod || o->class_id != s->class_id || o->def_node < 0 || o->def_node == s->def_node) continue;
-    const char *on = nt_str(c->nt, o->def_node, "name");
-    if (on && sp_streq(on, dn)) return 1;
-  }
-  return 0;
-}
-/* The program classes below class d (every program class, for a `class Class` reopening) with a class-level
-   ivar named nm of their own held as d's is (its type and its nil), into out: how many, at most cap. A version of
-   an inherited class method reads the one of the class it runs on (cm_civ_picks) */
-static int cm_civ_family(Compiler *c, int d, const char *nm, int *out, int cap) {
-  const ClassInfo *di = &c->classes[d];
-  int dj = -1, n = 0;
-  for (int j = 0; j < di->nivars && dj < 0; j++) if (comp_ivar_on(di, j, IVS_CLASS) && sp_streq(di->ivars[j], nm)) dj = j;
-  if (dj < 0) return 0;
-  int any = d == comp_core_class(c, CORE_CLASS_REOPEN);
-  for (int k = 0; k < c->nclasses && n < cap; k++) {
-    const ClassInfo *ki = &c->classes[k];
-    if (k == d || ki->is_builtin_const || ki->is_native_class || comp_class_is_module(c, ki)) continue;
-    int below = any;
-    for (int a = ki->parent, g = 0; !below && a >= 0 && g <= c->nclasses; a = c->classes[a].parent, g++) below = a == d;
-    if (!below) continue;
-    int kj = -1;
-    for (int j = 0; j < ki->nivars && kj < 0; j++) if (comp_ivar_on(ki, j, IVS_CLASS) && sp_streq(ki->ivars[j], nm)) kj = j;
-    if (kj < 0) continue;
-    TyKind dt = di->ivar_types[dj] == TY_UNKNOWN ? TY_INT : di->ivar_types[dj];
-    TyKind kt = ki->ivar_types[kj] == TY_UNKNOWN ? TY_INT : ki->ivar_types[kj];
-    if (dt != kt || civ_is_oint(c, d, dj) != civ_is_oint(c, k, kj)) continue;
-    out[n++] = k;
-  }
-  return n;
-}
-/* Does version si read a class-level ivar some class below its class holds too? */
-static int cm_versioned_civ(Compiler *c, int si) {
-  const Scope *s = &c->scopes[si];
-  if (!s->is_cmethod || s->class_id < 0) return 0;
-  const ClassInfo *di = &c->classes[s->class_id];
-  int any = 0;
-  for (int j = 0; j < di->nivars && !any; j++) any = comp_ivar_on(di, j, IVS_CLASS);
-  if (!any || !cm_versioned(c, si)) return 0;
-  int fam[1];
-  for (int j = 0; j < di->nivars; j++)
-    if (comp_ivar_on(di, j, IVS_CLASS) && cm_civ_family(c, c->scopes[si].class_id, di->ivars[j], fam, 1)) return 1;
-  return 0;
-}
 /* Around version si's function (cm_versioned_civ): each class-level ivar of its class that a class below holds
    too names the one of the class the call runs on (_sp_cls), the class's own for any other; pop (after the
    function) puts the names back */
@@ -4768,99 +4687,6 @@ void emit_cm_civ_picks(Compiler *c, int si, int pop, Buf *b) {
     }
   }
   free(fam);
-}
-static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
-  const Scope *s = &c->scopes[si];
-  w->ix[si] = w->low[si] = ++w->next;
-  w->stk[w->nstk++] = si;
-  /* (a method whose environment is kept per class loads the one of the class it is called on, env_per_class) */
-  /* (a version entry of a Class or Module reopening's method runs on whichever class the call is on, as the
-     method its arms call does: class_reopen_own_cmethod answers the table's method, not the entry) */
-  int reopen_entry = s->entry && s->class_id >= 0 &&
-                     (s->class_id == comp_core_class(c, CORE_CLASS_REOPEN) || s->class_id == module_reopen_class(c));
-  int ans = reopen_entry || class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s) || dsm_memo_host(c, si) >= 0 ||
-            cm_versioned_civ(c, si),
-      has_desc = 0;
-  /* a descendant some reached code names (comp_new_receiver), off the
-     class's descendant list rather than every class (#10546); a site
-     class's classes made at run time are its receivers too */
-  /* (Object's and BasicObject's run on every builtin class too, class_reopen_cmethod) */
-  if (!ans) has_desc = cplan_rt_site(c, s->class_id) || comp_new_receivers(c, s->class_id) > 0 ||
-                       s->class_id == comp_core_class(c, CORE_OBJECT) || s->class_id == comp_core_class(c, CORE_BASIC_OBJECT);
-  if (has_desc) {
-    for (int nid = 0; nid < c->nt->count && !(ans & 1); nid++) {
-      if (c->nscope[nid] != si) continue;
-      if (nt_kind(c->nt, nid) == NK_SelfNode) { ans |= 1; break; }
-      /* super in `self.new` constructs whichever class received the call */
-      if (comp_super_is_class_new(c, nid)) { ans |= 1; break; }
-      /* and any other super runs the method it reaches on that class, which
-         may read it even where this body does not */
-      if ((nt_is_super_kind(nt_kind(c->nt, nid))) && !cplan_core_hook(c, nid)) { ans |= 1; break; }
-      /* a bare `new` or `allocate` builds the class it is called on: a
-         descendant a super or a version entry's arm runs the method for,
-         or for a site class one made at run time (emit_ctor_rt_arg; a copy
-         an inherited method gets is the site's too) */
-      if (nt_kind(c->nt, nid) == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0 &&
-          (nt_name_is(c->nt, nid, SYM_NEW) || allocate_on_own_class(c, nid) >= 0)) { ans |= 1; break; }
-      NodeKind ty_k = nt_kind(c->nt, nid);
-      /* a method-table edit by a run-time name edits the class it is called on (dedit_edit_call) */
-      if (ty_k == NK_CallNode && (dedit_edit_call(c, nid) || vis_decl_call(c, nid) == VIS_DECL_SELF)) { ans |= 1; break; }
-      if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
-        const char *nm = nt_str(c->nt, nid, "name");
-        /* A bare method(:m) binds the receiving class just as self.method(:m) does. */
-        if (nm && (sp_streq(nm, "name") || is_bound_method_maker(nm))) ans |= 1;
-        /* so does a bare list or query of its instance methods, unless a class method has the name, or the table
-           alone answers it, with the methods still to be defined (elab_lists_class_value) */
-        else if ((is_instance_method_list(nm) || is_method_defined_query(nm)) && call_target(c, nid, s->class_id, nm, CT_CMETHOD, NULL) < 0) {
-          if (!elab_lists_class_value(c)) ans |= CM_SELF_LIST;
-        }
-        /* a bare call to a class method that reads its receiving class
-           hands it this one's */
-        else if (nm) {
-          /* (a method a top-level include brings, whose copy in Object's chain takes the call's self) */
-          int imi = call_target(c, nid, -1, nm, CT_INCLUDED, NULL);
-          if (imi >= 0 && repr_self_boxed(c, imi)) { ans |= 1; break; }
-          int cmi = call_target(c, nid, s->class_id, nm, CT_CMETHOD, NULL);
-          if (cmi < 0 || cmi == si || !cm_self_cls_node(&c->scopes[cmi])) continue;
-          /* (a method of a group still open is on the stack: its answer is the group's, settled when it closes) */
-          int8_t *cm = c->cg_caches->cm_selfcls;
-          if (cm[cmi] < 0 && !w->ix[cmi]) cm_self_cls_visit(c, w, cmi);
-          if (cm[cmi] >= 0) ans |= cm[cmi];
-          else if (w->low[cmi] < w->low[si]) w->low[si] = w->low[cmi];
-        }
-      }
-    }
-  }
-  w->acc[si] = (int8_t)ans;
-  if (w->low[si] != w->ix[si]) return;
-  int top = w->nstk, k = top;
-  do { k--; ans |= w->acc[w->stk[k]]; } while (w->stk[k] != si);
-  int8_t *cm = c->cg_caches->cm_selfcls;
-  for (int j = k; j < top; j++) cm[w->stk[j]] = (int8_t)ans;
-  w->nstk = k;
-}
-int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
-  CodegenCaches *cg = cg_caches(c);
-  unsigned gen = nt_kind_gen(c->nt, NK_SelfNode);
-  /* (the first answers stay where the table alone answers a list or query of the class, elab_lists_class_value) */
-  if (cg->cm_selfcls_n != c->nscopes || (cg->cm_selfcls_gen != gen && !elab_lists_class_value(c))) {
-    free(cg->cm_selfcls);
-    cg->cm_selfcls = (int8_t *)calloc((size_t)c->nscopes, 1);
-    cg->cm_selfcls_n = c->nscopes;
-    cg->cm_selfcls_gen = gen;
-    if (!cg->cm_selfcls) { cg->cm_selfcls_n = -1; return 0; }
-    for (int k = 0; k < c->nscopes; k++) cg->cm_selfcls[k] = -1;
-  }
-  if (!cg->cm_selfcls || !cm_self_cls_node(s)) return 0;
-  int si = (int)(s - c->scopes);
-  if (cg->cm_selfcls[si] < 0) {
-    size_t n = (size_t)c->nscopes;
-    CmSelfClsWalk w = { sp_xcalloc(n, sizeof(int)), sp_xcalloc(n, sizeof(int)), sp_xcalloc(n, sizeof(int)), 0, 0, sp_xcalloc(n, 1) };
-    if (w.ix && w.low && w.stk && w.acc) cm_self_cls_visit(c, &w, si);
-    free(w.ix); free(w.low); free(w.stk); free(w.acc);
-    if (cg->cm_selfcls[si] < 0) return 0;
-  }
-  return cg->cm_selfcls[si];
 }
 
 /* Folding the copies of an inherited class method. specialize_cmethod_for
@@ -13260,13 +13086,7 @@ static NameSet env_caps(const Scope *dm, Scope *host) {
 /* The environment is the definer's, not a scope's: the scope of a module's method an include copies (and every other
    copy) reads the one its definer stores, whichever of the copies is emitted. Keyed by the definer call. */
 static void env_tag(const Scope *dm, char *out, size_t cap) { snprintf(out, cap, "env%d", dm->def_node); }
-/* Is the environment of method scope dm kept per class: its definer is a define_method or define_singleton_method
-   in a class method a subclass may run (cplan_env_per_class_ok), which defines on the class each run is on. The
-   global is then a table by class, which the definer's run stores into at its own class and the method loads from at
-   the class it is called on (class methods take their class via cm_self_cls_visit; instance methods read self->cls_id) */
-static int env_per_class(Compiler *c, const Scope *dm) {
-  return dm && dm->env_host && (cplan_env_per_class_ok(c, dm->def_node) || (dm->is_cmethod && cplan_dsm_memo(c, dm->def_node)));
-}
+/* env_per_class is defined in analyze_util.c. */
 /* The environment global's slot for class value cls (a C expression): the global itself, or the class's entry of the
    table, NULL for a class outside it (one made at run time, which the definer does not run on) */
 static void env_slot(Compiler *c, const Scope *dm, const char *cls, int lvalue, Buf *b) {
@@ -33836,24 +33656,26 @@ static void emit_builtin_cls_reopen_display(Compiler *c, const char *nm, Buf *b)
    the hooks of their own. */
 /* (guarded: the reopening is Object's method under a guard of the class,
    desugar_builtin_reopen_methods, which takes the value boxed) */
-static const struct { const char *cls; const char *test; const char *self; int to_s_only; int guarded; } builtin_display_rows[] = {
-  { "Integer", "v.tag == SP_TAG_INT", "v.v.i", 0 },
-  { "Float", "v.tag == SP_TAG_FLT", "v.v.f", 0 },
-  { "Symbol", "v.tag == SP_TAG_SYM", "(sp_int)v.v.i", 0 },
-  { "TrueClass", "v.tag == SP_TAG_BOOL && v.v.b", "1", 0 },
-  { "FalseClass", "v.tag == SP_TAG_BOOL && !v.v.b", "0", 0 },
-  { "NilClass", "v.tag == SP_TAG_NIL", "0", 0 },
-  { "Range", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE", NULL, 0 },
-  { "Time", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME", "(sp_Time *)v.v.p", 0 },
-  { "MatchData", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA", "(sp_MatchData *)v.v.p", 0 },
-  { "Array", "v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id) ", "v", 1 },
-  { "Hash", "v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) ", "v", 1 },
-  { "Regexp", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX", "v", 0, 1 },
-  { "Rational", "v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL)", "v", 0, 1 },
-  { "Complex", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX", "v", 0, 1 },
-  { "Proc", "v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY)", "v", 0, 1 },
-  { NULL, NULL, NULL, 0, 0 },
+/* C test and self expressions parallel to builtin_display_rows (analyze_util.c). */
+static const struct { const char *test; const char *self; } builtin_display_c[] = {
+  { "v.tag == SP_TAG_INT", "v.v.i" },
+  { "v.tag == SP_TAG_FLT", "v.v.f" },
+  { "v.tag == SP_TAG_SYM", "(sp_int)v.v.i" },
+  { "v.tag == SP_TAG_BOOL && v.v.b", "1" },
+  { "v.tag == SP_TAG_BOOL && !v.v.b", "0" },
+  { "v.tag == SP_TAG_NIL", "0" },
+  { "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE", NULL },
+  { "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME", "(sp_Time *)v.v.p" },
+  { "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA", "(sp_MatchData *)v.v.p" },
+  { "v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id) ", "v" },
+  { "v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) ", "v" },
+  { "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX", "v" },
+  { "v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL)", "v" },
+  { "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX", "v" },
+  { "v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY)", "v" },
 };
+_Static_assert(sizeof(builtin_display_c) / sizeof(builtin_display_c[0]) == BUILTIN_DISPLAY_COUNT,
+               "builtin_display_c must match builtin_display_rows");
 /* The to_s or inspect of a reopened Object, for the values of the builtin classes that have none of their own (an
    Object.new, a Mutex, an Enumerator's to_s), or -1 */
 static int root_display_mi(Compiler *c, int inspect) {
@@ -33863,50 +33685,6 @@ static int root_display_mi(Compiler *c, int inspect) {
   int mi = obj_own_display_scope(c, -1, inspect);
   mtab_leave(c);
   return mi;
-}
-static int builtin_display_mi(Compiler *c, int row, int inspect) {
-  if (inspect && builtin_display_rows[row].to_s_only) return -1;
-  const char *cls = builtin_display_rows[row].cls, *nm = inspect ? "inspect" : "to_s";
-  if (builtin_display_rows[row].guarded) {
-    /* Object's method, where its guard admits the class */
-    int oc = comp_builtin_class_named(c, "Object");
-    if (oc < 0 || !root_guard_serves(c, oc, nm, cls)) return -1;
-    mtab_enter(c);
-    int mi = call_target(c, -1, oc, nm, CT_METHODS | CT_SHARED, NULL);
-    mtab_leave(c);
-    if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields) return -1;
-    return mi;
-  }
-  int k = comp_builtin_class_named(c, cls);
-  if (k < 0 || !class_is_builtin_reopen(c, k) || !cplan_builtin_overridden(c, cls, nm)) return -1;
-  mtab_enter(c);
-  int mi = call_target(c, -1, k, nm, CT_METHODS | CT_SHARED, NULL);
-  mtab_leave(c);
-  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields) return -1;
-  /* (a reopening that reaches the class through a module or Object is not this class's own) */
-  if (c->scopes[mi].class_id != k) return -1;
-  return mi;
-}
-/* Does the boxed display hook convert a value of builtin class cls by the
-   program's own to_s (a row of builtin_display_rows the program reopens)? */
-int builtin_display_has_to_s(Compiler *c, const char *cls) {
-  return builtin_display_has(c, cls, 0);
-}
-/* ...or by its own inspect, with inspect set */
-int builtin_display_has(Compiler *c, const char *cls, int inspect) {
-  for (int r = 0; cls && builtin_display_rows[r].cls; r++)
-    if (sp_streq(builtin_display_rows[r].cls, cls)) return builtin_display_mi(c, r, inspect) >= 0;
-  return 0;
-}
-int builtin_display_any(Compiler *c) {
-  CodegenCaches *cg = cg_caches(c);
-  if (cg->bi_disp_ncls == c->nclasses && cg->bi_disp_nsc == c->nscopes) return cg->bi_disp_val;
-  cg->bi_disp_ncls = c->nclasses; cg->bi_disp_nsc = c->nscopes;
-  int val = 0;
-  for (int r = 0; builtin_display_rows[r].cls && !val; r++)
-    val = builtin_display_mi(c, r, 0) >= 0 || builtin_display_mi(c, r, 1) >= 0;
-  cg->bi_disp_val = val;
-  return val;
 }
 static int builtin_display_hooked(Compiler *c) {
   return builtin_display_any(c) || root_display_mi(c, 0) >= 0 || root_display_mi(c, 1) >= 0;
@@ -33919,9 +33697,9 @@ static void emit_builtin_display_hook(Compiler *c, Buf *b) {
     for (int r = 0; builtin_display_rows[r].cls; r++) {
       int mi = builtin_display_mi(c, r, inspect);
       if (mi < 0) continue;
-      const char *self = builtin_display_rows[r].self;
+      const char *self = builtin_display_c[r].self;
       if (!self) self = g_range_self_boxed ? "v" : "*(sp_Range *)v.v.p";
-      buf_printf(b, "    if (%s%s) return %s", builtin_display_rows[r].test,
+      buf_printf(b, "    if (%s%s) return %s", builtin_display_c[r].test,
                  builtin_display_rows[r].to_s_only && program_has_arysub(c) ? " && sp_bsub_cls_of(v) < 0" : "", ppu_open(c));
       emit_zero_arg_boxed_call(c, mi, self, b);
       buf_printf(b, "%s;\n", ppu_close(c));
@@ -35869,8 +35647,18 @@ static void finish_program_text(Buf *b, size_t literals_at) {
   if (g_line_map) line_map_reanchor(b);
 }
 
+static void codegen_all_caches_free(Compiler *c) {
+  codegen_util_caches_free(c);
+  codegen_caches_free(c);
+  codegen_call_caches_free(c);
+  codegen_poly_plan_caches_free(c);
+  codegen_stmt_caches_free();
+  root_kinds_free(c);
+}
+
 static void prepare_program_emission(Compiler *c) {
   codegen_util_init_refuse_hooks();
+  comp_register_cleanup(codegen_all_caches_free);
   g_scopes_settled = 1;   /* scope_is_shadowed may answer from its table now */
   comp_freeze_top_level_names(c);
   g_spliced_known = 0;
@@ -36113,7 +35901,6 @@ void codegen_caches_free(Compiler *c) {
     CodegenCaches *cg = c->cg_caches;
     bvn_clear(cg);
     free(cg->pvol_names);
-    free(cg->cm_selfcls);
     free(cg->decide_site);
     free(cg->fi_state);
     free(cg->fi_nm_head); free(cg->fi_nm_next); free(cg->fi_nm_tail);

@@ -8,7 +8,7 @@ cg_settled               44  # comp_ntype_settled() reads in codegen
 cg_node_create            0  # node construction, cloning or import in codegen
 cg_node_mut              16  # node setters, replacements, swaps and restores in codegen
 cg_node_is_oint           0  # node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr
-cg_call_target          145  # call_target() lookups in codegen bypassing CallPlan
+cg_call_target          138  # call_target() lookups in codegen bypassing CallPlan
 cg_holder_bypass          0  # direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef
 cg_type_mut               0  # comp_set_ntype() / lv_set_storage_type() mutations in codegen
 cg_unsupported          194  # unsupported() refusals remaining in codegen instead of CP_REFUSE

@@ -8,9 +8,7 @@
 #include "repr.h"
 #include "implicit_calls.h"
 #include "method_table_check.h"
-#include "repr.h"
 #include "value_origin.h"
-#include "repr.h"
 #include <errno.h>
 #include <limits.h>
 #include <unistd.h>   /* getcwd: an_file_in_package */
@@ -60,6 +58,12 @@ typedef struct AnUtilCaches {
   } bpcc;
   struct { int *ids, n, nclasses; unsigned shape; } iofc;
   SiFacts si;
+  /* cmethod_takes_self_cls memo */
+  int8_t *cm_selfcls;
+  int cm_selfcls_n;
+  unsigned cm_selfcls_gen;
+  /* builtin_display_any memo */
+  int bi_disp_ncls, bi_disp_nsc, bi_disp_val;
 } AnUtilCaches;
 
 static AnUtilCaches *an_util_caches(Compiler *c) {
@@ -76,6 +80,8 @@ static AnUtilCaches *an_util_caches(Compiler *c) {
     p->bpcc.gen = 1; p->bpcc.edits = (unsigned long)-1; p->bpcc.prov_gen = 1;
     p->iofc.nclasses = -1;
     p->si.nscopes = -1; p->si.count = -1;
+    p->cm_selfcls_n = -1;
+    p->bi_disp_ncls = -1; p->bi_disp_nsc = -1;
     c->an_util = p;
   }
   return c->an_util;
@@ -12637,6 +12643,7 @@ void analyze_util_caches_free(Compiler *c) {
     free(au->bpcc.dep); free(au->bpcc.depn);
     free(au->iofc.ids);
     si_facts_free(&au->si);
+    free(au->cm_selfcls);
     free(au);
     c->an_util = NULL;
   }
@@ -15810,4 +15817,303 @@ int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
     }
   if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
   return 1;
+}
+
+/* ---- Pure Layer 1 queries (moved from codegen.c / codegen_util.c for #20000) ---- */
+
+int node_may_be_null_nil(Compiler *c, int node) {
+  switch (nt_kind(c->nt, node)) {
+    case NK_StringNode: case NK_InterpolatedStringNode: case NK_XStringNode:
+    case NK_ArrayNode: case NK_HashNode: case NK_RegularExpressionNode:
+    case NK_InterpolatedRegularExpressionNode: case NK_IntegerNode:
+    case NK_LambdaNode: case NK_SelfNode:
+      return 0;
+    /* a bare Array.new / Hash.new is as fresh as the literal */
+    case NK_CallNode:
+      return !node_is_empty_container(c, node);
+    default:
+      return 1;
+  }
+}
+
+typedef struct { int *ix, *low, *stk, nstk, next; int8_t *acc; } CmSelfClsWalk;
+
+int cm_self_cls_node(const Scope *s) { return s && s->is_cmethod && s->class_id >= 0 && s->body >= 0; }
+
+int env_per_class(Compiler *c, const Scope *dm) {
+  return dm && dm->env_host && (cplan_env_per_class_ok(c, dm->def_node) || (dm->is_cmethod && cplan_dsm_memo(c, dm->def_node)));
+}
+
+int dsm_memo_host(Compiler *c, int si) {
+  int m = dsm_memo_companion(c, si);
+  return m >= 0 && cplan_dsm_memo(c, c->scopes[m].def_node) && env_per_class(c, &c->scopes[m]) ? m : -1;
+}
+
+int cm_versioned(const Compiler *c, int si) {
+  const Scope *s = &c->scopes[si];
+  if (!s->is_cmethod || s->class_id < 0 || s->def_node < 0) return 0;
+  const char *dn = nt_str(c->nt, s->def_node, "name");
+  for (int q = 0; dn && q < c->nscopes; q++) {
+    const Scope *o = &c->scopes[q];
+    if (q == si || !o->is_cmethod || o->class_id != s->class_id || o->def_node < 0 || o->def_node == s->def_node) continue;
+    const char *on = nt_str(c->nt, o->def_node, "name");
+    if (on && sp_streq(on, dn)) return 1;
+  }
+  return 0;
+}
+
+int cm_civ_family(Compiler *c, int d, const char *nm, int *out, int cap) {
+  ClassInfo *di = &c->classes[d];
+  int dj = comp_class_ivar_index(di, nm);
+  if (dj < 0) return 0;
+  int n = 0;
+  int any = d == comp_core_class(c, CORE_CLASS_REOPEN);
+  TyKind dt = di->ivar_types[dj] == TY_UNKNOWN ? TY_INT : di->ivar_types[dj];
+  int d_oint = civ_is_oint(c, d, dj);
+  for (int k = 0; k < c->nclasses && n < cap; k++) {
+    ClassInfo *ki = &c->classes[k];
+    if (k == d || ki->is_builtin_const || ki->is_native_class || comp_class_is_module(c, ki)) continue;
+    if (!any && !comp_class_at_or_below(c, ki->parent, d)) continue;
+    int kj = comp_class_ivar_index(ki, nm);
+    if (kj < 0) continue;
+    TyKind kt = ki->ivar_types[kj] == TY_UNKNOWN ? TY_INT : ki->ivar_types[kj];
+    if (dt != kt || d_oint != civ_is_oint(c, k, kj)) continue;
+    out[n++] = k;
+  }
+  return n;
+}
+
+int cm_versioned_civ(Compiler *c, int si) {
+  const Scope *s = &c->scopes[si];
+  if (!s->is_cmethod || s->class_id < 0) return 0;
+  const ClassInfo *di = &c->classes[s->class_id];
+  int any = 0;
+  for (int j = 0; j < di->nivars && !any; j++) any = comp_ivar_on(di, j, IVS_CLASS);
+  if (!any || !cm_versioned(c, si)) return 0;
+  int fam[1];
+  for (int j = 0; j < di->nivars; j++)
+    if (comp_ivar_on(di, j, IVS_CLASS) && cm_civ_family(c, c->scopes[si].class_id, di->ivars[j], fam, 1)) return 1;
+  return 0;
+}
+
+static void cm_self_cls_visit(Compiler *c, CmSelfClsWalk *w, int si) {
+  const Scope *s = &c->scopes[si];
+  w->ix[si] = w->low[si] = ++w->next;
+  w->stk[w->nstk++] = si;
+  int reopen_entry = s->entry && s->class_id >= 0 &&
+                     (s->class_id == comp_core_class(c, CORE_CLASS_REOPEN) || s->class_id == module_reopen_class(c));
+  int ans = reopen_entry || class_reopen_own_cmethod(c, si) || cplan_kern_site_by_class(c, si) || env_per_class(c, s) || dsm_memo_host(c, si) >= 0 ||
+            cm_versioned_civ(c, si),
+      has_desc = 0;
+  if (!ans) has_desc = cplan_rt_site(c, s->class_id) || comp_new_receivers(c, s->class_id) > 0 ||
+                       s->class_id == comp_core_class(c, CORE_OBJECT) || s->class_id == comp_core_class(c, CORE_BASIC_OBJECT);
+  if (has_desc) {
+    for (int nid = 0; nid < c->nt->count && !(ans & 1); nid++) {
+      if (c->nscope[nid] != si) continue;
+      if (nt_kind(c->nt, nid) == NK_SelfNode) { ans |= 1; break; }
+      if (comp_super_is_class_new(c, nid)) { ans |= 1; break; }
+      if ((nt_is_super_kind(nt_kind(c->nt, nid))) && !cplan_core_hook(c, nid)) { ans |= 1; break; }
+      if (nt_kind(c->nt, nid) == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0 &&
+          (nt_name_is(c->nt, nid, SYM_NEW) || allocate_on_own_class(c, nid) >= 0)) { ans |= 1; break; }
+      NodeKind ty_k = nt_kind(c->nt, nid);
+      if (ty_k == NK_CallNode && (dedit_edit_call(c, nid) || vis_decl_call(c, nid) == VIS_DECL_SELF)) { ans |= 1; break; }
+      if (ty_k == NK_CallNode && nt_ref(c->nt, nid, "receiver") < 0) {
+        const char *nm = nt_str(c->nt, nid, "name");
+        if (nm && (sp_streq(nm, "name") || is_bound_method_maker(nm))) ans |= 1;
+        else if ((is_instance_method_list(nm) || is_method_defined_query(nm)) && call_target(c, nid, s->class_id, nm, CT_CMETHOD, NULL) < 0) {
+          if (!elab_lists_class_value(c)) ans |= CM_SELF_LIST;
+        }
+        else if (nm) {
+          int imi = call_target(c, nid, -1, nm, CT_INCLUDED, NULL);
+          if (imi >= 0 && repr_self_boxed(c, imi)) { ans |= 1; break; }
+          int cmi = call_target(c, nid, s->class_id, nm, CT_CMETHOD, NULL);
+          if (cmi < 0 || cmi == si || !cm_self_cls_node(&c->scopes[cmi])) continue;
+          int8_t *cm = c->an_util->cm_selfcls;
+          if (cm[cmi] < 0 && !w->ix[cmi]) cm_self_cls_visit(c, w, cmi);
+          if (cm[cmi] >= 0) ans |= cm[cmi];
+          else if (w->low[cmi] < w->low[si]) w->low[si] = w->low[cmi];
+        }
+      }
+    }
+  }
+  w->acc[si] = (int8_t)ans;
+  if (w->low[si] != w->ix[si]) return;
+  int top = w->nstk, k = top;
+  do { k--; ans |= w->acc[w->stk[k]]; } while (w->stk[k] != si);
+  int8_t *cm = c->an_util->cm_selfcls;
+  for (int j = k; j < top; j++) cm[w->stk[j]] = (int8_t)ans;
+  w->nstk = k;
+}
+
+int cmethod_takes_self_cls(Compiler *c, const Scope *s) {
+  AnUtilCaches *au = an_util_caches(c);
+  unsigned gen = nt_kind_gen(c->nt, NK_SelfNode);
+  if (au->cm_selfcls_n != c->nscopes || (au->cm_selfcls_gen != gen && !elab_lists_class_value(c))) {
+    free(au->cm_selfcls);
+    au->cm_selfcls = (int8_t *)calloc((size_t)c->nscopes, 1);
+    au->cm_selfcls_n = c->nscopes;
+    au->cm_selfcls_gen = gen;
+    if (!au->cm_selfcls) { au->cm_selfcls_n = -1; return 0; }
+    for (int k = 0; k < c->nscopes; k++) au->cm_selfcls[k] = -1;
+  }
+  if (!au->cm_selfcls || !cm_self_cls_node(s)) return 0;
+  int si = (int)(s - c->scopes);
+  if (au->cm_selfcls[si] < 0) {
+    size_t n = (size_t)c->nscopes;
+    CmSelfClsWalk w = { sp_xcalloc(n, sizeof(int)), sp_xcalloc(n, sizeof(int)), sp_xcalloc(n, sizeof(int)), 0, 0, sp_xcalloc(n, 1) };
+    if (w.ix && w.low && w.stk && w.acc) cm_self_cls_visit(c, &w, si);
+    free(w.ix); free(w.low); free(w.stk); free(w.acc);
+    if (au->cm_selfcls[si] < 0) return 0;
+  }
+  return au->cm_selfcls[si];
+}
+
+const BuiltinDisplayRow builtin_display_rows[BUILTIN_DISPLAY_COUNT + 1] = {
+  { "Integer",   0, 0 },
+  { "Float",     0, 0 },
+  { "Symbol",    0, 0 },
+  { "TrueClass", 0, 0 },
+  { "FalseClass",0, 0 },
+  { "NilClass",  0, 0 },
+  { "Range",     0, 0 },
+  { "Time",      0, 0 },
+  { "MatchData", 0, 0 },
+  { "Array",     1, 0 },
+  { "Hash",      1, 0 },
+  { "Regexp",    0, 1 },
+  { "Rational",  0, 1 },
+  { "Complex",   0, 1 },
+  { "Proc",      0, 1 },
+  { NULL,        0, 0 },
+};
+
+int builtin_display_mi(Compiler *c, int row, int inspect) {
+  const BuiltinDisplayRow *r = &builtin_display_rows[row];
+  if (inspect && r->to_s_only) return -1;
+  const char *cls = r->cls, *nm = inspect ? "inspect" : "to_s";
+  int k = comp_builtin_class_named(c, r->guarded ? "Object" : cls);
+  if (k < 0) return -1;
+  if (r->guarded) {
+    if (!root_guard_serves(c, k, nm, cls)) return -1;
+  } else {
+    if (!class_is_builtin_reopen(c, k) || !cplan_builtin_overridden(c, cls, nm)) return -1;
+  }
+  mtab_enter(c);
+  int mi = call_target(c, -1, k, nm, CT_METHODS | CT_SHARED, NULL);
+  mtab_leave(c);
+  if (mi < 0 || !c->scopes[mi].reachable || c->scopes[mi].yields) return -1;
+  if (!r->guarded && c->scopes[mi].class_id != k) return -1;
+  return mi;
+}
+
+int builtin_display_has_to_s(Compiler *c, const char *cls) {
+  return builtin_display_has(c, cls, 0);
+}
+
+int builtin_display_has(Compiler *c, const char *cls, int inspect) {
+  for (int r = 0; cls && builtin_display_rows[r].cls; r++)
+    if (sp_streq(builtin_display_rows[r].cls, cls)) return builtin_display_mi(c, r, inspect) >= 0;
+  return 0;
+}
+
+int builtin_display_any(Compiler *c) {
+  AnUtilCaches *au = an_util_caches(c);
+  if (au->bi_disp_ncls == c->nclasses && au->bi_disp_nsc == c->nscopes) return au->bi_disp_val;
+  au->bi_disp_ncls = c->nclasses; au->bi_disp_nsc = c->nscopes;
+  int val = 0;
+  for (int r = 0; builtin_display_rows[r].cls && !val; r++)
+    val = builtin_display_mi(c, r, 0) >= 0 || builtin_display_mi(c, r, 1) >= 0;
+  au->bi_disp_val = val;
+  return val;
+}
+
+/* ---- scope_is_shadowed (moved from codegen_util.c for #20000) ---- */
+
+typedef struct { const char *name; int class_id, is_cm, used, any, d1, multi; } ShadowKey;
+static unsigned shadow_hash(const char *nm, int cls, int cm) {
+  return sp_strhash(nm) ^ ((unsigned)cls * 2654435761u) ^ (unsigned)cm;
+}
+static int scope_is_shadowed_scan(Compiler *c, int s);
+
+static int scope_name_hidden(const Compiler *c, const Scope *sc) {
+  if (scope_by_name_hidden(sc)) return 1;
+  return sc->is_proc_form && sc->pf_source > 0 && sc->pf_source <= c->nscopes &&
+         scope_by_name_hidden(&c->scopes[sc->pf_source - 1]);
+}
+
+static void shadow_tab_build(Compiler *c, int raw) {
+  int n = c->nscopes;
+  free(c->shadow.tab);
+  c->shadow.tab = sp_xcalloc((size_t)(n > 0 ? n : 1), 1);
+  size_t cap = 16; while (cap < (size_t)n * 2 + 2) cap *= 2;
+  ShadowKey *tab = sp_xcalloc(cap, sizeof(ShadowKey));
+  for (int k = n - 1; k >= 0; k--) {
+    Scope *sc = &c->scopes[k];
+    if (!sc->name || scope_name_hidden(c, sc)) continue;
+    int cls, cm;
+    if (raw) { cls = sc->class_id < 0 ? -1 : sc->class_id; cm = sc->is_cmethod; }
+    else { int own_cm, own = comp_scope_own_class(c, k, &own_cm); cls = own < 0 ? -1 : own; cm = own_cm ? 1 : 0; }
+    size_t i = shadow_hash(sc->name, cls, cm) & (cap - 1);
+    while (tab[i].used && !(tab[i].class_id == cls && tab[i].is_cm == cm && sp_streq(tab[i].name, sc->name)))
+      i = (i + 1) & (cap - 1);
+    ShadowKey *e = &tab[i];
+    if (!e->used) { e->used = 1; e->name = sc->name; e->class_id = cls; e->is_cm = cm; e->d1 = -1; }
+    int def = sc->def_node >= 0 && nt_kind(c->nt, sc->def_node) == NK_DefNode ? sc->def_node : -1;
+    if (cls >= 0) c->shadow.tab[k] = (unsigned char)e->any;
+    else c->shadow.tab[k] = (unsigned char)(def >= 0 && e->d1 >= 0 && (e->d1 != def || e->multi));
+    e->any = 1;
+    if (cls < 0 && def >= 0) {
+      if (e->d1 < 0) e->d1 = def;
+      else if (e->d1 != def) e->multi = 1;
+    }
+  }
+  free(tab);
+  c->shadow.built = 1; c->shadow.n = n; c->shadow.raw = raw; c->shadow.gen = comp_scope_index_gen();
+}
+
+static int shadow_tab_extend(Compiler *c) {
+  int n = c->nscopes;
+  if (!c->shadow.built || c->shadow.n > n) return 0;
+  for (int k = c->shadow.n; k < n; k++)
+    if (c->scopes[k].name && !scope_name_hidden(c, &c->scopes[k])) return 0;
+  unsigned char *t = sp_xrealloc(c->shadow.tab, (size_t)(n > 0 ? n : 1));
+  memset(t + c->shadow.n, 0, (size_t)(n - c->shadow.n));
+  c->shadow.tab = t;
+  c->shadow.n = n;
+  return 1;
+}
+
+int scope_is_shadowed(Compiler *c, int s) {
+  if (c->scopes[s].c_name) return 0;
+  if (c->scopes[s].replaced || c->scopes[s].entry) return !c->scopes[s].reachable;
+  int src = proc_form_source(c, s);
+  if (src >= 0 && c->scopes[src].replaced) return !c->scopes[src].reachable;
+  int raw = !g_scopes_settled;
+  if (raw && !comp_scope_index_is_frozen() && !c->ver_asking) return scope_is_shadowed_scan(c, s);
+  if (!c->shadow.built || c->shadow.raw != raw || (raw && c->shadow.gen != comp_scope_index_gen()) ||
+      (c->shadow.n != c->nscopes && !shadow_tab_extend(c)))
+    shadow_tab_build(c, raw);
+  return c->shadow.tab[s];
+}
+
+static int scope_is_shadowed_scan(Compiler *c, int s) {
+  Scope *sc = &c->scopes[s];
+  if (sc->c_name) return 0;
+  if (!sc->name) return 0;
+  if (sc->class_id < 0) {
+    if (sc->def_node < 0 || nt_kind(c->nt, sc->def_node) != NK_DefNode) return 0;
+    for (int k = s + 1; k < c->nscopes; k++) {
+      Scope *o = &c->scopes[k];
+      if (o->class_id < 0 && o->is_cmethod == sc->is_cmethod && o->name && !o->entry &&
+          sp_streq(o->name, sc->name) && o->def_node >= 0 && o->def_node != sc->def_node &&
+          nt_kind(c->nt, o->def_node) == NK_DefNode) return 1;
+    }
+    return 0;
+  }
+  for (int k = s + 1; k < c->nscopes; k++) {
+    Scope *o = &c->scopes[k];
+    if (o->class_id == sc->class_id && o->is_cmethod == sc->is_cmethod &&
+        o->name && !scope_name_hidden(c, o) && sp_streq(o->name, sc->name)) return 1;
+  }
+  return 0;
 }

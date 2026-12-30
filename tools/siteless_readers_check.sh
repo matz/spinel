@@ -145,7 +145,7 @@ src/analyze_pass.c:sg_object_default_ret
 src/codegen.c:obj_each_elems_text
 src/codegen.c:obj_each_gen_text
 src/analyze_obj_array.c:oa_copy_name
-src/codegen.c:builtin_display_mi
+src/analyze_util.c:builtin_display_mi
 src/codegen.c:root_display_mi
 src/codegen_call_class.c:emit_refl_im_params
 src/analyze_util.c:class_value_bind_call_target

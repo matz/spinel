@@ -8,7 +8,6 @@
 #include "analyze_internal.h"
 #include "builtin_names.h"
 #include "builtin_ops.h"
-#include "codegen_poly.h"
 #include "value_pos.h"
 #include "value_origin.h"
 #include "call_plan.h"
@@ -833,6 +832,16 @@ static int g_excsub_n = -1;
 static unsigned g_excsub_gen;
 static const Compiler *g_excsub_c;
 
+static void (*g_comp_cleanups[16])(Compiler *);
+static int g_ncomp_cleanups = 0;
+
+void comp_register_cleanup(void (*fn)(Compiler *)) {
+  if (!fn) return;
+  for (int i = 0; i < g_ncomp_cleanups; i++)
+    if (g_comp_cleanups[i] == fn) return;
+  if (g_ncomp_cleanups < 16) g_comp_cleanups[g_ncomp_cleanups++] = fn;
+}
+
 void comp_free(Compiler *c) {
   if (!c) return;
   mtab_report(c);   /* (--method-table-check: the end of the program) */
@@ -842,15 +851,11 @@ void comp_free(Compiler *c) {
   free(c->exc_classes.reopen);
   free(c->cvar_unset.names);
   free(c->cvar_written.names);
-  codegen_util_caches_free(c);
-  codegen_caches_free(c);
-  codegen_call_caches_free(c);
-  codegen_poly_plan_caches_free(c);
+  for (int i = 0; i < g_ncomp_cleanups; i++) g_comp_cleanups[i](c);
   poll_plan_free(c);
   analyze_cls_caches_free(c);
   analyze_util_caches_free(c);
   an_new_call_idx_free(c);
-  codegen_stmt_caches_free();
   free(c->ts_site);
   free(c->hook_defs);
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
@@ -972,7 +977,7 @@ void comp_free(Compiler *c) {
   free(c->nil_elem_fact);
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);
-  free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); root_kinds_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c); container_memo_free(c); an_psb_idx_free(c);
+  free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c); container_memo_free(c); an_psb_idx_free(c);
   for (int i = 0; i < c->nbmt_cls; i++) free(c->bmt_cls[i].name);
   free(c->bmt_cls); c->bmt_cls = NULL; c->nbmt_cls = 0;
   free(c->send_param_memo);
@@ -1657,9 +1662,9 @@ static int *ivar_write_ids(Compiler *c, const NodeTable *nt, const char *iv, int
 }
 
 /* Is class k anc or below it, one no reached code names too (is_descendant leaves those out)? */
-static int class_at_or_below(Compiler *c, int k, int anc) {
-  while (k >= 0 && k != anc) k = c->classes[k].parent;
-  return k >= 0;
+int comp_class_at_or_below(const Compiler *c, int k, int anc) {
+  for (int g = 0; k >= 0 && k != anc && g <= c->nclasses; g++) k = c->classes[k].parent;
+  return k == anc && anc >= 0;
 }
 /* The owner (ivar_owner) of the instance variables of class or module k's instances or, cside, of k itself; -1 where its
    ancestors or the objects its methods run on are not known */
@@ -1698,7 +1703,7 @@ static int ivar_def_owner(Compiler *c, int d) {
       NT_WORK();
       int was = cc->iv_def_own.own[sd], o = was == -1 ? -1 : ivar_scope_owner(c, &c->scopes[i]);
       if (was < 0 || o < 0) cc->iv_def_own.own[sd] = o;
-      else if (was != o) cc->iv_def_own.own[sd] = (was & 1) != (o & 1) ? -1 : class_at_or_below(c, o / 2, was / 2) ? was : class_at_or_below(c, was / 2, o / 2) ? o : -1;
+      else if (was != o) cc->iv_def_own.own[sd] = (was & 1) != (o & 1) ? -1 : comp_class_at_or_below(c, o / 2, was / 2) ? was : comp_class_at_or_below(c, was / 2, o / 2) ? o : -1;
     }
     cc->iv_def_own.nt = nt; cc->iv_def_own.sgen = comp_scope_index_gen(); cc->iv_def_own.sedit = c->scope_edit_gen;
     cc->iv_def_own.count = nt->count; cc->iv_def_own.nscopes = c->nscopes; cc->iv_def_own.nclasses = c->nclasses;
@@ -1709,7 +1714,7 @@ static int ivar_def_owner(Compiler *c, int d) {
       if (c->scopes[i].def_node != d) continue;
       int o = own == -1 ? -1 : ivar_scope_owner(c, &c->scopes[i]);
       if (own < 0 || o < 0) own = o;
-      else if (own != o) own = (own & 1) != (o & 1) ? -1 : class_at_or_below(c, o / 2, own / 2) ? own : class_at_or_below(c, own / 2, o / 2) ? o : -1;
+      else if (own != o) own = (own & 1) != (o & 1) ? -1 : comp_class_at_or_below(c, o / 2, own / 2) ? own : comp_class_at_or_below(c, own / 2, o / 2) ? o : -1;
     }
     if (own != cc->iv_def_own.own[d]) { fprintf(stderr, "spinel: ivar def owner: def %d: %d for %d\n", d, cc->iv_def_own.own[d], own); abort(); } }
 #endif
@@ -1738,7 +1743,7 @@ static int ivar_owner(Compiler *c, int node, int *fixed) {
    is above the other */
 static int ivar_owners_meet(Compiler *c, int a, int b) {
   if (a < 0 || b < 0 || a == b) return 1;
-  return (a & 1) == (b & 1) && (class_at_or_below(c, a / 2, b / 2) || class_at_or_below(c, b / 2, a / 2));
+  return (a & 1) == (b & 1) && (comp_class_at_or_below(c, a / 2, b / 2) || comp_class_at_or_below(c, b / 2, a / 2));
 }
 /* The writes of iv that an `@x` of owner own may read (ivar_owners_meet), their ids to free: kept by name and owner, so
    that N classes that each write one name and read it look at N writes and not N x N. */

@@ -3817,6 +3817,16 @@ int desugar_builtin_splat_forward(Compiler *c) {
        first, the arms taken in the next round */
     if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
     if (sp_streq(nm, "new") && spl_time_new_one_list(c, id)) changed = 1;
+    /* (one it left whole for the class a value may be, whose receiver is typed no class, takes the counts it had) */
+    if (nt_int(nt, id, "spl_class_wait", 0) && !g_infer_optimistic) {
+      TyKind wt = infer_type(c, recv);
+      if (wt != TY_UNKNOWN && wt != TY_CLASS) {
+        nt_node_set_int(nt, id, "spl_class_wait", 0);
+        expand_static_splat_args(c, id, id + 1);
+        changed = 1;
+        continue;
+      }
+    }
     /* (a call expand_static_splat_args left whole beside a method of the program's of the name: a receiver typed a
        builtin that reaches no such method takes the builtin's counts) */
     if (nt_int(nt, id, "spl_typed_wait", 0) && !g_infer_optimistic) {

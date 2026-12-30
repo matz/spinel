@@ -35,7 +35,7 @@ for p in "${SHAPES[@]}"; do
   [[ $max =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "c-scale: $n has no '# c-scale: MAX' line, MAX a number" >&2; fail=1; failed="$failed $n"; continue; }
   grep -q '#+$' "$p" || { echo "c-scale: $n has no line that ends in '#+'" >&2; fail=1; failed="$failed $n"; continue; }
   # (one name for both, which the C holds)
-  mkdir -p "$T/without" "$T/with"
+  rm -rf "$T/without" "$T/with"; mkdir "$T/without" "$T/with"
   sed '/#+$/d' "$p" > "$T/without/$n.rb"
   cp "$p" "$T/with/$n.rb"
   ok=1

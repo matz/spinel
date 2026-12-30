@@ -1241,8 +1241,27 @@ static int emit_onum_nil_eq_call(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* The length read of a splat's operand (splat_operand_read), a typed Array that may be nil: nil spreads nothing,
+   so its length is 0, where the call raised NoMethodError or read through NULL. 1 when it emitted. */
+static int emit_splat_view_length(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver");
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !nt_int(nt, r, "splat_view", 0) ||
+      !nt_str_is(nt, id, "name", "length") || nt_ref(nt, id, "arguments") >= 0) return 0;
+  Repr rr = repr_of(c, r);
+  TyKind rt = repr_as_ty(c, r);
+  if (rr.kind != RK_PTR || !rr.may_nil || !(ty_is_array(rt) || ty_is_obj_array(rt)) || repr_of(c, id).kind == RK_BOXED) return 0;
+  buf_puts(b, "(("); emit_expr(c, r, b); buf_puts(b, ") ? ");
+  int vt = view_push_nil_tested(c, r, 1);
+  emit_call_held(c, id, b);
+  view_pop(c, vt);
+  buf_puts(b, " : 0)");
+  return 1;
+}
+
 /* Call id in value position, behind its nil arm. 1 when it emitted. */
 int emit_nil_target_call(Compiler *c, int id, Buf *b) {
+  if (emit_splat_view_length(c, id, b)) return 1;
   if (emit_onum_nil_program_call(c, id, b, 0)) return 1;
   if (emit_onum_nil_eq_call(c, id, b)) return 1;
   int cn = cplan_nil(c, id);

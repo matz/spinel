@@ -10391,6 +10391,14 @@ static int ino_enter(Compiler *c, int r, int idx) {
   anh_add(&g_ino_seen, k);
   return 1;
 }
+/* The same for the program methods named cn, whose answer is the depth's too: many that hand on each other's
+   (`def names = @inner.names`) are asked once a depth, not once a path */
+static int ino_enter_defs(const char *cn, int idx, int depth) {
+  char *k = g_crh_key(NK_DefNode, cn, depth, idx + 8);
+  if (anh_has(&g_ino_seen, k)) { free(k); return 0; }
+  anh_add(&g_ino_seen, k);
+  return 1;
+}
 static void ino_close(void) {
   for (int i = 0; i < g_ino_seen.n; i++) free((char *)g_ino_seen.key[i]);
   anh_free(&g_ino_seen);
@@ -10433,6 +10441,7 @@ static int list_names_from_outside(Compiler *c, int n, int depth) {
     const int *av = nt_call_args(nt, n, &an);
     if (!cn) return 0;
     if (call_may_run_def(c, n, cn)) {
+      if (!ino_enter_defs(cn, -3, depth)) return 0;
       NT_FOREACH_KIND(nt, NK_DefNode, d)
         if (name_eq(nt, d, cn) && list_names_from_outside(c, body_tail_value(nt, d), depth + 2)) return 1;
       return 0;
@@ -10916,6 +10925,7 @@ static int iter_hands_computed(VoWalk *w, Compiler *c, int n, int idx, int depth
     const int *av = nt_call_args(nt, n, &an);
     if (!cn) return 0;
     if (call_may_run_def(c, n, cn)) {
+      if (!ino_enter_defs(cn, idx, depth)) return 0;
       NT_FOREACH_KIND(nt, NK_DefNode, d)
         if (name_eq(nt, d, cn) && iter_hands_computed(w, c, body_tail_value(nt, d), idx, depth + 2)) return 1;
       return 0;
@@ -10974,7 +10984,8 @@ static int iter_hands_computed(VoWalk *w, Compiler *c, int n, int idx, int depth
       if (r < 0 || !container_same(c, n, r)) continue;
       const int *av = nt_call_args(nt, s, &an);
       if (si < 2) {
-        if (an == 2 && idx >= 0 && idx < 2 && vo_walk_node(w, av[idx], depth + 1)) return 1;
+        /* (`names[0] = "#{x}="`: an Array's element is the value stored) */
+        if ((an == 2 || (an > 2 && idx < 0)) && idx < 2 && vo_walk_node(w, av[idx < 0 ? an - 1 : idx], depth + 1)) return 1;
         continue;
       }
       for (int i = 0; i < an; i++) {

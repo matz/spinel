@@ -18527,18 +18527,24 @@ static int dsend_self_kernel_guard(Compiler *c, int id, int recv, const char *na
   return guard;
 }
 /* An arm of a send on another receiver than self for Kernel's exit or rand, which a builtin class has a method of too
-   (Thread#exit, Monitor#exit, Random#rand, and the class side of Thread, Process and Random): whether the value is one
+   (Thread#exit, Monitor#exit, Random#rand, and the class side of Thread and Random): whether the value is one
    of those, `recv.is_a?(Thread) || ...`, whose method the arm calls, Kernel's private function on every other object.
    -1 for another name, or where the program defines or undefines it. */
 static int dsend_kernel_shared_guard(Compiler *c, int id, int recv, const char *name) {
-  static const char *const owners[][4] = { { "exit", "Thread", "Monitor", "Module" }, { "rand", "Random", "Module", NULL } };
+  /* (a class object is one of them where it is that class, no other: `Object.send(:exit)` is Kernel's) */
+  static const char *const owners[][5] = { { "exit", "Thread", "Monitor", "=Thread", NULL }, { "rand", "Random", "=Random", NULL } };
   NodeTable *nt = (NodeTable *)c->nt;
   int o = sp_streq(name, "exit") ? 0 : sp_streq(name, "rand") ? 1 : -1;
   if (o < 0 || an_user_defines_or_reads(c, name) || elab_name_has_undef(c, name)) return -1;
-  int guard = -1;
-  for (int k = 1; k < 4 && owners[o][k]; k++) {
-    int kp = mm_path_node(nt, id, owners[o][k]);
-    int test = kp >= 0 ? fwd_new_call(nt, recv, "is_a?", kp) : -1;
+  int guard = -1, no = 0;
+  while (no < 4 && owners[o][no + 1]) no++;
+  /* (and an object with no Kernel, a BasicObject's, whose own lookup raises NoMethodError or asks its method_missing) */
+  for (int k = 0; k < no + c->nclasses; k++) {
+    const char *on = k < no ? owners[o][k + 1] : cplan_class_kernel(c, k - no) == KERN_LACKS ? c->classes[k - no].name : "";
+    if (on && !*on) continue;
+    int same = on && *on == '=';
+    int kp = on ? mm_path_node(nt, id, on + same) : -1;
+    int test = kp >= 0 ? fwd_new_call(nt, recv, same ? "equal?" : "is_a?", kp) : -1;
     if (test < 0) return -1;
     nt_mark_builtin_call(nt, test);
     if (guard < 0) { guard = test; continue; }

@@ -303,6 +303,12 @@ VALUE rb_class_new(VALUE super) {
     return define(rb_cObject, name, super, 0);
 }
 #define DENIED(api) refuse(api,"Ruby execution or runtime state is not allowed during Init")
+int rb_is_const_id(ID id) { (void)id;DENIED("rb_is_const_id"); }
+int rb_is_global_id(ID id) { (void)id;DENIED("rb_is_global_id"); }
+int rb_is_instance_id(ID id) { (void)id;DENIED("rb_is_instance_id"); }
+int rb_is_class_id(ID id) { (void)id;DENIED("rb_is_class_id"); }
+int rb_is_local_id(ID id) { (void)id;DENIED("rb_is_local_id"); }
+int rb_is_attrset_id(ID id) { (void)id;DENIED("rb_is_attrset_id"); }
 /* rb_struct_define(NULL, members..., NULL): a class under a generated name, as Class.new's, and its members */
 VALUE rb_struct_define(const char *name, ...) {
     if (name) refuse("rb_struct_define","a named Struct under Struct:: is not supported");

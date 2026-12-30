@@ -9,6 +9,8 @@
 #include "sp_io.h"
 #include <ruby/io.h>
 #include "sp_hash.h"
+#include "sp_str.h"
+#include "sp_sym_names.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -2163,7 +2165,50 @@ int rb_cloexec_open(const char *path,int flags,mode_t mode) {
 }
 int rb_cloexec_fcntl_dupfd(int fd,int minfd) { return fcntl(fd,F_DUPFD_CLOEXEC,minfd); }
 int rb_cloexec_dup(int fd) { return rb_cloexec_fcntl_dupfd(fd,3); }
+enum { ID_OTHER, ID_CONST, ID_GLOBAL, ID_INSTANCE, ID_CLASS, ID_LOCAL, ID_ATTRSET };
 
+static int id_kind(ID id) {
+    const char *name=rb_id2name(id);
+    if(!name || !*name || strlen(name)!=sp_str_byte_len(name))return ID_OTHER;
+    if(!strcmp(name,"[]="))return ID_ATTRSET;
+    const char *p=name;
+    const int bang=*p=='!';
+    int kind=ID_LOCAL;
+    if(*p=='$') {
+        kind=ID_GLOBAL;
+        p++;
+        if(*p && strchr("~*$?!@/\\;,.=:<>\"&`'+0",*p))p++;
+        else if(*p>='1' && *p<='9')p+=strspn(p,"0123456789");
+        else if(*p=='-' && sp_ident_continue((unsigned char)p[1])) {
+            uint32_t cp;
+            p++;
+            p+=sp_utf8_decode(p,&cp);
+        } else {
+            if(!sp_ident_continue((unsigned char)*p))return ID_OTHER;
+            while(sp_ident_continue((unsigned char)*p))p++;
+        }
+    } else {
+        if(bang)p++;   /* CRuby reads "!foo=" as a writer's name */
+        if(*p=='@' && !bang) {
+            kind=p[1]=='@' ? ID_CLASS : ID_INSTANCE;
+            p+=kind==ID_CLASS ? 2 : 1;
+        }
+        if(!sp_ident_continue((unsigned char)*p) || (*p>='0' && *p<='9'))return ID_OTHER;
+        while(sp_ident_continue((unsigned char)*p))p++;
+        if(kind==ID_LOCAL) {
+            if((*p=='?' || *p=='!') && p[1]=='=')p++;
+            if(sp_const_initial_p(name))kind=ID_CONST;
+        }
+    }
+    if(*p=='=' && !p[1])return ID_ATTRSET;
+    return *p || bang ? ID_OTHER : kind;
+}
+int rb_is_const_id(ID id) { return id_kind(id)==ID_CONST; }
+int rb_is_global_id(ID id) { return id_kind(id)==ID_GLOBAL; }
+int rb_is_instance_id(ID id) { return id_kind(id)==ID_INSTANCE; }
+int rb_is_class_id(ID id) { return id_kind(id)==ID_CLASS; }
+int rb_is_local_id(ID id) { return id_kind(id)==ID_LOCAL; }
+int rb_is_attrset_id(ID id) { return id_kind(id)==ID_ATTRSET; }
 /* GC.start: with threads the others are stopped first, their roots published */
 void rb_gc_start(void) { sp_gc_collect_request(); }
 int rb_block_given_p(void) { return current_block!=NULL; }

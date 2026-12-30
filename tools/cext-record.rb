@@ -178,6 +178,7 @@ module CextRecord
     rb_get_kwargs
     rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
     rb_id2name rb_include_module rb_prepend_module rb_integer_pack rb_integer_unpack
+    rb_is_const_id rb_is_global_id rb_is_instance_id rb_is_class_id rb_is_local_id rb_is_attrset_id
     rb_hash_fetch rb_hash_delete
     rb_hash_set_ifnone
     rb_id2str rb_id2sym

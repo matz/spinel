@@ -105,6 +105,7 @@ module CextRecord
                rb_str_to_str rb_String
                rb_to_symbol
                rb_range_values
+               rb_to_int rb_check_to_int
                rb_ary_each].freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
@@ -210,6 +211,7 @@ module CextRecord
     rb_to_symbol
     rb_thread_call_with_gvl
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_to_int rb_check_to_int
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
     rb_int2inum rb_uint2inum
@@ -361,6 +363,9 @@ module CextRecord
         else
           host_open << "#{t} of a computed name"
         end
+      when "rb_to_int", "rb_check_to_int"
+        names.concat(%w[__cext_respond_to? to_int])
+        arities.concat([0, 1])
       when "rb_path2class"
         raise Refusal, "rb_path2class: invalid argument count" unless args.length == 1
         if args[0].all? { |a| a.start_with?('"') }

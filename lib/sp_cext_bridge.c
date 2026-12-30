@@ -402,6 +402,11 @@ void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
+/* Does v have the conversion method, a private one too? The stub answers as
+ * CRuby's rb_check_funcall looks (analyze_cext.c). */
+static int has_conversion(VALUE v,ID id) {
+    return RTEST(rb_funcall(v,rb_intern("__cext_respond_to?"),1,ID2SYM(id)));
+}
 /* CRuby's float_out_of_range */
 static void float_out_of_range(double d,const char *type) {
     char text[32];
@@ -412,18 +417,28 @@ static void float_out_of_range(double d,const char *type) {
 }
 int sp_cext_rational_to_int, sp_cext_complex_to_int;
 static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
+/* the class of a Rational or a Complex, NULL for any other value */
+static const char *numeric_name(sp_RbVal number) {
+    if(number.tag!=SP_TAG_OBJ)return NULL;
+    if(number.cls_id==SP_BUILTIN_COMPLEX)return "Complex";
+    return number.cls_id==SP_BUILTIN_RATIONAL || number.cls_id==SP_BUILTIN_BIG_RATIONAL ? "Rational" : NULL;
+}
+static int numeric_to_int_route(sp_RbVal number) {
+    if(!numeric_name(number))return SP_CEXT_TO_INT_NONE;
+    return number.cls_id==SP_BUILTIN_COMPLEX ? sp_cext_complex_to_int : sp_cext_rational_to_int;
+}
+static void refuse_to_int(sp_RbVal number) {
+    if(numeric_to_int_route(number)==SP_CEXT_TO_INT_REFUSED)
+        rb_raise(rb_eNotImpError,"converting a %s is supported only where the program's to_int is a def in the class's body",numeric_name(number));
+}
 /* a Rational or a Complex as its to_int answers, the program's own where it defines one; any other value as it is */
 static sp_RbVal integer_part(VALUE value) {
     sp_RbVal number=sp_cext_rbval(value);
-    if(number.tag!=SP_TAG_OBJ)return number;
-    int complex=number.cls_id==SP_BUILTIN_COMPLEX;
-    if(!complex && number.cls_id!=SP_BUILTIN_RATIONAL && number.cls_id!=SP_BUILTIN_BIG_RATIONAL)return number;
-    const char *name=complex ? "Complex" : "Rational";
-    int route=complex ? sp_cext_complex_to_int : sp_cext_rational_to_int;
+    int route=numeric_to_int_route(number);
     if(route==SP_CEXT_TO_INT_BUILTIN)return sp_cext_integer_part(number);
     if(route==SP_CEXT_TO_INT_NONE)return number;
-    if(route==SP_CEXT_TO_INT_REFUSED)
-        rb_raise(rb_eNotImpError,"converting a %s is supported only where the program's to_int is a def in the class's body",name);
+    const char *name=numeric_name(number);
+    refuse_to_int(number);
     VALUE converted=dispatch(0,"to_int",value,0,NULL,NULL);
     number=sp_cext_rbval(converted);
     if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)
@@ -448,6 +463,27 @@ sp_RbVal sp_cext_duplicate(sp_RbVal value,int keep_frozen) {
     return copy;
 }
 size_t sp_bigint_to_le_bytes(sp_Bigint *, unsigned char *, size_t);
+static VALUE implicit_integer(VALUE v,int strict) {
+    if(FIXNUM_P(v) || RB_TYPE_P(v,T_BIGNUM))return v;
+    sp_RbVal value=sp_cext_rbval(v);
+    if(value.tag==SP_TAG_FLT || numeric_to_int_route(value)==SP_CEXT_TO_INT_BUILTIN)
+        return sp_cext_value(sp_cext_integer_part(value));
+    refuse_to_int(value);
+    /* (a Rational or a Complex whose to_int the program undefines has none) */
+    int undefined=numeric_name(value) && numeric_to_int_route(value)==SP_CEXT_TO_INT_NONE;
+    if(!undefined && has_conversion(v,rb_intern("to_int"))) {
+        VALUE n=rb_funcall(v,rb_intern("to_int"),0);
+        if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
+        if(!strict)return Qnil;
+        const char *name=rb_obj_classname(v);
+        rb_raise(rb_eTypeError,"can't convert %s to Integer (%s#to_int gives %s)",name,name,rb_obj_classname(n));
+    }
+    if(!strict)return Qnil;
+    const char *name=v==Qnil ? "nil" : v==Qtrue ? "true" : v==Qfalse ? "false" : rb_obj_classname(v);
+    rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",name);
+}
+VALUE rb_to_int(VALUE v) { return implicit_integer(v,1); }
+VALUE rb_check_to_int(VALUE v) { return implicit_integer(v,0); }
 /* NUM2LONG and NUM2INT answer as CRuby's rb_num2long / rb_num2int, with the
  * same messages; an object of the program converts through its to_int. */
 long rb_num2long(VALUE value) {

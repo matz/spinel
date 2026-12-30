@@ -488,6 +488,27 @@ void desugar_cext_decls(Compiler *c) {
           buf_puts(&b, "r.new(");
           for (int j = 0; j < argc - 1; j++) buf_printf(&b, "a%d, ", j);
           buf_printf(&b, "**a%d)", argc - 1);
+        } else if (kind == 0 && sp_streq(key, "__cext_respond_to?")) {
+          /* Given a name and include_all, rb_obj_respond_to: include_all is
+             passed where the object's own respond_to? takes it. Given the name
+             alone, whether rb_check_funcall calls it: after the object's own
+             respond_to?, the method or the program's method_missing is there.
+             nil where the method_missing alone could tell. */
+          buf_puts(&b, argc == 1 ?
+            "(takes = __cext_respond_arity(r)\n"
+            "if takes > 2 then own = false\n"
+            "elsif takes == 2 then own = r.__cext_own(a0, true)\n"
+            "elsif takes == 1 then own = r.__cext_own(a0)\n"
+            "else own = true\nend\n"
+            "hooks = __cext_respond_hooks(r)\n"
+            "if takes <= 2 then own && (r.__cext_table(a0, true) || (hooks >= 2 && r.__cext_asked(a0, true) && hooks == 3) || (hooks == 1 && (takes != 0 || nil)))\n" :
+            argc == 2 ?
+            "(takes = __cext_respond_arity(r)\n"
+            "if takes == 0 then r.__cext_table(a0, a1) || (__cext_respond_hooks(r) >= 2 && r.__cext_asked(a0, a1))\n"
+            "elsif takes == 1 || !a1 then r.__cext_own(a0)\n"
+            "elsif takes == 2 then r.__cext_own(a0, a1)\n" : "nil");
+          if (argc == 1 || argc == 2)
+            buf_puts(&b, "else ::Kernel.raise(::ArgumentError, \"respond_to? must accept 1 or 2 arguments (requires #{takes})\")\nend)");
         } else if (kind == 0) {
           /* Forwarding &nil hides a private Kernel fallback on a boxed receiver. */
           int kernel = kernel_private_method(key);
@@ -550,6 +571,19 @@ void desugar_cext_decls(Compiler *c) {
         /* CRuby's rb_funcall is a function call (CALL_FCALL): it reaches a private method */
         nt_set_ignore_visibility(nt, j, 1);
       }
+      /* (the stub of __cext_respond_to?: the object's own respond_to?, the
+         method table's answer alone, and its respond_to_missing?) */
+      static const struct { const char *in, *name; } asks[] = {
+        { "__cext_own", "respond_to?" }, { "__cext_table", "respond_to?" }, { "__cext_asked", "respond_to_missing?" } };
+      for (int j = imported; j < nt->count; j++) for (int a = 0; a < 3; a++)
+        if (nt_kind(nt, j) == NK_CallNode && nt_str(nt, j, "name") && sp_streq(nt_str(nt, j, "name"), asks[a].in)) {
+          nt_node_set_str(nt, j, "name", asks[a].name);
+          nt_set_ignore_visibility(nt, j, 1);
+          if (a < 2) nt_pass_flag_set(nt, j, NT_PF_RTM_OR);   /* (respond_to_missing? is asked by itself) */
+          if (a == 1) nt_mark_builtin_call(nt, j);
+          else nt_node_set_int(nt, j, "cext_respond_ask", a + 1);
+          break;
+        }
       for (int j = imported; j < nt->count; j++) if (nt_kind(nt, j) == NK_DefNode) {
         nt_node_set_int(nt, j, "cext_extension", ext + 1);
         nt_node_set_int(nt, j, "cext_stub", c->n_cext_stubs);

@@ -182,6 +182,8 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define RB_CHR2FIX(c) INT2FIX((unsigned char)(c))
 #define CHR2FIX RB_CHR2FIX
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
+VALUE rb_to_int(VALUE);
+VALUE rb_check_to_int(VALUE);
 int rb_num2int(VALUE);
 VALUE rb_Integer(VALUE);
 #define HAVE_LONG_LONG 1

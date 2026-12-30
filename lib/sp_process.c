@@ -831,11 +831,10 @@ static void exec_prog(const char *prog, char **argv, const char *search_path) {
   execvp(prog, argv);
 }
 
+extern const char *sp_errno_class_name(int e);
+
 static const char *spawn_errno_class(int e) {
-  if (e == ENOENT)  return "Errno::ENOENT";
-  if (e == EACCES)  return "Errno::EACCES";
-  if (e == ENOTDIR) return "Errno::ENOTDIR";
-  return "SystemCallError";
+  return sp_errno_class_name(e);
 }
 
 typedef struct {

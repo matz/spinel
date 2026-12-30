@@ -5640,13 +5640,14 @@ static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {
 /* A method of every object's or of Module's that the compiler answers for a class ahead of the program's methods. */
 static int class_answered(const char *name) {
   static const char *const names[] = { "is_a?", "kind_of?", "instance_of?", "equal?", "class", "then", "yield_self", "tap",
-    "instance_method", "class_variable_get", "const_get", NULL };
+    "instance_method", "method", "class_variable_get", "const_get", NULL };
   return name && str_in(name, names);
 }
-/* ...does the class's own method mi of such a name run? Not a const_get or instance_method that calls super, which no
+/* ...does the class's own method mi of such a name run? Not a const_get, instance_method or method that calls super, which no
    super reaches with a name the method is given: the builtin answers the call itself. */
 static int class_answered_own(Compiler *c, int mi, const char *name) {
-  return mi >= 0 && !((sp_streq(name, "const_get") || sp_streq(name, "instance_method")) && scope_calls_super(c, mi));
+  static const char *const kept[] = { "const_get", "instance_method", "method", NULL };
+  return mi >= 0 && !(str_in(name, kept) && scope_calls_super(c, mi));
 }
 /* A constant call's user singleton target, shared by inference, rewrites
    and builtin emitters. Class reopenings can also supply constructors.

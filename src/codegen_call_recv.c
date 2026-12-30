@@ -20589,6 +20589,12 @@ static SliceOperand hold_slice_operand(Compiler *c, int node, Buf *b) {
   return (SliceOperand){ t, handle, rooted };
 }
 
+/* Does a class of the program's have its own `def self.constants` or `self.class_variables`, for a boxed value's call
+   that is not the builtin's arm of their dispatch? */
+static int boxed_list_has_own(Compiler *c, int id, const char *name) {
+  return g_cg.fn.cls_tag_skip != id && !g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name);
+}
+
 /* Pre-face boxed receiver arms: reflection, Hash/String/Array slice, Integer
    Bignum surface, Range#overlap?, boxed to_a/to_ary/deconstruct, casecmp,
    upto, and 0-arg start_with?/end_with?. */
@@ -20664,7 +20670,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
          NoMethodError CRuby raises */
       if (nt_ref(nt, id, "block") < 0 &&
           (argc == 0 || (argc == 1 && (nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode))) &&
-          !user_defines_or_reads(c, "constants")) {
+          !user_defines_or_reads(c, "constants") && !boxed_list_has_own(c, id, name)) {
         int tv = ++g_tmp, ta = ++g_tmp;
         TyKind ct = repr_of(c, id).as_ty;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
@@ -20682,7 +20688,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
       /* Module#class_variables on a boxed value that is a class: the switch a
          typed class value takes (emit_class_value_cvars); anything else is the
          NoMethodError CRuby raises */
-      if (nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "class_variables")) {
+      if (nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, "class_variables") && !boxed_list_has_own(c, id, name)) {
         int tv = ++g_tmp;
         TyKind ct = repr_of(c, id).as_ty;
         buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);

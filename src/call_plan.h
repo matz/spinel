@@ -2688,6 +2688,10 @@ int cplan_subclass_vis_may_differ(Compiler *c, int id);
    a class held in a variable could be any builtin one. id is the call, for
    the named class's singleton accessor (cplan_sg_accessor). */
 int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name);
+/* Does a class value with no class method of `name`, which some class of the program has, answer call id by the builtin
+   every class has (hash, dup, methods), with no method of the program's on what a class is an object of in the way?
+   Not new, nor the name readers, nor instance_variables, whose list of a class's own is not made. */
+int cplan_class_value_falls_back(Compiler *c, int id, const char *name);
 int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name);
 /* ...and the analysis' reading of it, before the nullability settles: call
    id of name on recv (type rt) is answered boxed, NilClass's method for nil

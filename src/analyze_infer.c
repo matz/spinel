@@ -7097,6 +7097,9 @@ static TyKind infer_poly_user_widen(Compiler *c, int id, const NodeTable *nt, co
         return TY_POLY;
     }
   }
+  /* (a class value with no class method of the name answers the builtin's beside those that have one) */
+  if (!an_builtin_only && recv >= 0 && r != TY_POLY && !ty_is_untyped(r) && cplan_class_value_falls_back(c, id, name) &&
+      face_arm_answer(c, id, recv, TY_CLASS) != r) return TY_POLY;
   if (r != TY_POLY && exc_state_reader(c, id, name, argc) &&
       r != (sp_streq(name, "cause") ? TY_EXCEPTION : TY_STR_ARRAY)) {
     int oc = comp_core_class(c, CORE_OBJECT);
@@ -10119,6 +10122,8 @@ int class_eqq_answers_value(Compiler *c) {
 
 static int infer_class_value_cmethod_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                           int recv, int argc, const int *argv, TyKind *out) {
+  /* (the builtin's own answer is asked for: what a class with no method of the name gives) */
+  if (an_builtin_only && cplan_class_value_falls_back(c, id, name)) return 0;
   int recv_is_var = class_recv_is_dynamic(c, recv);
   TyKind uret = TY_UNKNOWN, wret = TY_UNKNOWN;
   int nc = recv_is_var ? 0 : -1000, set = 0;
@@ -10219,7 +10224,7 @@ static int infer_class_recv_call(Compiler *c, int id, const NodeTable *nt, const
     int ncc = 0; comp_cmethod_candidates(c, name, &ncc);
     if (ncc == 0) { *out = TY_POLY; return 1; }
   }
-  int own_rel = argc == 0 && class_relatives_own(c, id, recv, name);
+  int own_rel = argc == 0 && !(an_builtin_only && cplan_class_value_falls_back(c, id, name)) && class_relatives_own(c, id, recv, name);
   if (own_rel && !own_cm) { *out = TY_POLY; return 1; }
   if (!own_cm && argc == 0) {
     if (sp_streq(name, "nil?") || sp_streq(name, "singleton_class?") || sp_streq(name, "frozen?")) {
@@ -10500,11 +10505,14 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_ENCODING) &&
       !an_user_defines_method(c, name)) { *out = TY_STRING; return 1; }
 
-  if (recv >= 0 && rt == TY_POLY && sp_streq(name, "constants") && nt_ref(nt, id, "block") < 0 &&
+  /* (a class of the program's with a `def self.constants` answers that: the class dispatch's) */
+  int own_list = recv >= 0 && rt == TY_POLY && !an_builtin_only &&
+                 (sp_streq(name, "constants") || sp_streq(name, "class_variables")) && cplan_class_value_falls_back(c, id, name);
+  if (recv >= 0 && rt == TY_POLY && !own_list && sp_streq(name, "constants") && nt_ref(nt, id, "block") < 0 &&
       (argc == 0 || (argc == 1 && (nt_kind(nt, argv[0]) == NK_TrueNode || nt_kind(nt, argv[0]) == NK_FalseNode))) &&
       !an_user_defines_method(c, name)) { *out = TY_POLY_ARRAY; return 1; }
 
-  if (recv >= 0 && rt == TY_POLY && sp_streq(name, "class_variables") && argc == 0 &&
+  if (recv >= 0 && rt == TY_POLY && !own_list && sp_streq(name, "class_variables") && argc == 0 &&
       nt_ref(nt, id, "block") < 0 && !an_user_defines_or_reads(c, name)) { *out = TY_POLY_ARRAY; return 1; }
 
   if (recv >= 0 && nt_type(nt, recv) &&
@@ -14785,11 +14793,12 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     /* (`private :sort`, then `bag.sort`: a raise, whose value no builtin's type tells) */
     if (ty_is_object(rrt) && comp_mixin_call_refused(c, id, ty_object_class(rrt), name)) return TY_POLY;
     /* (a builtin superclass's method a descendant overrides: the boxed dispatch's answer) */
-    if (cplan_sub_over_builtin_rt(c, id, rrt)) {
+    if (!(an_builtin_only && rrt == TY_CLASS) && cplan_sub_over_builtin_rt(c, id, rrt)) {
       /* (asked with the receiver boxed, as it is emitted: that records the
          builtin arm's own answer, an_record_poly_builtin) */
       an_retype_push(recv, TY_POLY);
       infer_call(c, id);
+      if (rrt == TY_CLASS && an_poly_builtin_unset(c, id)) an_record_poly_builtin_if_unset(c, id, an_builtin_answer(c, id));
       an_face_pop();
       return TY_POLY;
     }

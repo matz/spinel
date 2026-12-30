@@ -1,0 +1,15 @@
+"$1\na"
+"$3\nabc"
+"-$4\n1234"
+"$3\nxyz"
+"$2\nok"
+"no dump of Float"
+[:on_open, :on_data, :on_done, :on_open, :on_done]
+"open data done open done data "
+:got_bar
+:got_bar
+:got_bar
+:got_bar
+:got_bar
+:got_bar
+:got_bar

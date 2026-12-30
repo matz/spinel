@@ -238,7 +238,12 @@ ID rb_intern(const char *s) {
     if (!next) refuse("rb_intern","out of memory");
     symbols=next; symbols[symbol_count++]=copy(s); return symbol_count;
 }
-const char *rb_id2name(ID id) { if (!id || id>symbol_count) refuse("rb_id2name","unknown ID"); return symbols[id-1]; }
+const char *rb_id2name(ID id) { return id && id<=symbol_count ? symbols[id-1] : NULL; }
+static const char *required_id_name(ID id) {
+    const char *name=rb_id2name(id);
+    if (!name) refuse("rb_id2name","unknown ID");
+    return name;
+}
 VALUE rb_str_new(const char *s, long len) {
     if (len < 0 || (!s && len)) refuse("rb_str_new","invalid string");
     Node *n=new_node(); n->length=(size_t)len; n->bytes=alloc((size_t)len+1);
@@ -257,7 +262,7 @@ void rb_define_const(VALUE o, const char *n, VALUE v) {
     if (FIXNUM_P(v)) { quoted(events,"integer"); fprintf(events,",\"value\":%lld",(long long)FIX2LONG(v)); }
     else if (v==Qnil) quoted(events,"nil");
     else if (v==Qtrue || v==Qfalse) { quoted(events,"boolean"); fprintf(events,",\"value\":%s",v==Qtrue?"true":"false"); }
-    else if (SYMBOL_P(v)) { quoted(events,"symbol"); field("value",rb_id2name(SYM2ID(v))); }
+    else if (SYMBOL_P(v)) { quoted(events,"symbol"); field("value",required_id_name(SYM2ID(v))); }
     else {
         Node *x=node(v,"rb_define_const"); x->exported=1;
         if(x->opaque)refuse("rb_define_const","opaque Object constants are outside the recorder subset");
@@ -300,7 +305,7 @@ VALUE rb_struct_new(VALUE klass, ...) { (void)klass;DENIED("rb_struct_new"); }
 VALUE sp_cext_struct_get(VALUE v, int i) { (void)v;(void)i;DENIED("RSTRUCT_GET"); }
 VALUE rb_funcall(VALUE v, ID id, int argc, ...) {
     /* the one send Init may make: Class.new, with or without a superclass */
-    if (v == rb_cClass && argc <= 1 && !strcmp(rb_id2name(id), "new")) {
+    if (v == rb_cClass && argc <= 1 && !strcmp(required_id_name(id), "new")) {
         VALUE super = rb_cObject;
         if (argc == 1) { va_list ap; va_start(ap, argc); super = va_arg(ap, VALUE); va_end(ap); }
         return rb_class_new(super);
@@ -309,7 +314,7 @@ VALUE rb_funcall(VALUE v, ID id, int argc, ...) {
 }
 VALUE rb_apply(VALUE v, ID id, VALUE args) { (void)v;(void)id;(void)args;DENIED("rb_apply"); }
 VALUE rb_const_get_at(VALUE value,ID id) {
-    const char *name=rb_id2name(id);constant_name(name);
+    const char *name=required_id_name(id);constant_name(name);
     Binding *existing=binding(value,name);
     if(existing)return existing->value;
     Node *parent=owner(value,"rb_const_get");
@@ -330,7 +335,7 @@ VALUE rb_const_get(VALUE value,ID id) {
  * the program's Ruby: the run-time bridge answers from the same facts, so
  * both runs of Init take the same path and define the same things. */
 int rb_const_defined(VALUE value,ID id) {
-    const char *name=rb_id2name(id);constant_name(name);
+    const char *name=required_id_name(id);constant_name(name);
     if(binding(value,name))return 1;
     Binding *b=binding(rb_cObject,name);
     return b && owner(b->value,"rb_const_defined")->builtin;
@@ -511,7 +516,7 @@ ID rb_intern2(const char *s, long len) {
     ID id = rb_intern(name); free(name); return id;
 }
 VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
-    if (v == rb_cClass && argc <= 1 && !strcmp(rb_id2name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);
+    if (v == rb_cClass && argc <= 1 && !strcmp(required_id_name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);
     DENIED("rb_funcallv");
 }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }

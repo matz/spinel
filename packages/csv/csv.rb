@@ -1446,10 +1446,16 @@ class CSV
 
   def self.parse(str, col_sep: ",", quote_char: "\"", headers: false,
                  skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
-                 **options)
+                 encoding: nil, **options)
     conv = FieldsConverter.for(converters, false, read_options(options))
     hconv = FieldsConverter.for(header_converters, true, options)
-    src = (block_given? || !converters.nil?) && str.is_a?(String) && !str.frozen? ? str.dup : str
+    src = if encoding && str.is_a?(String)
+            str.dup.force_encoding(encoding)
+          elsif (block_given? || !converters.nil?) && str.is_a?(String) && !str.frozen?
+            str.dup
+          else
+            str
+          end
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
     raw = hdrs
@@ -1498,7 +1504,8 @@ class CSV
 
   def self.parse_line(str, col_sep: ",", quote_char: "\"", headers: false,
                       skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false,
-                 **options)
+                      encoding: nil, **options)
+    str = str.dup.force_encoding(encoding) if encoding && str.is_a?(String)
     conv = FieldsConverter.for(converters, false, read_options(options))
     hconv = FieldsConverter.for(header_converters, true, options)
     explicit = parse_header_list(headers, col_sep, quote_char)
@@ -1795,10 +1802,10 @@ class CSV
                  force_quotes: false, quote_empty: true, headers: false,
                  write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                  liberal_parsing: false, write_converters: nil,
-                 write_nil_value: nil, write_empty_value: "", **options)
+                 write_nil_value: nil, write_empty_value: "", encoding: nil, **options)
     raise ArgumentError, "Cannot parse nil as CSV" if data.nil?
     if data.is_a?(String)
-      @string = data
+      @string = encoding ? data.dup.force_encoding(encoding) : data
       @io = nil
     elsif data.respond_to?(:read) || data.respond_to?(:write)
       @string = ""

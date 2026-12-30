@@ -209,9 +209,11 @@ VALUE rb_utf8_str_new(const char *, long);
 VALUE rb_utf8_str_new_cstr(const char *);
 VALUE rb_sprintf(const char *, ...);
 #define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
+#define RB_OBJ_FREEZE OBJ_FREEZE
 VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_frozen_p(VALUE);
 #define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
+#define RB_OBJ_FROZEN OBJ_FROZEN
 #define RB_OBJ_FROZEN_RAW(v) OBJ_FROZEN(v)
 /* the class of the value; a singleton class is not told apart */
 #define rb_class_of(v) rb_obj_class((VALUE)(v))

@@ -1490,7 +1490,7 @@ typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inl
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */
 typedef struct { char *name, *init; int slots, constants; int host_closed, host_errinfo; char **host_paths; int nhost_paths;
-                 int host_known; } CextExtension;
+                 int host_known; char **slot_names, **constant_names; } CextExtension;
 typedef struct { char *key; int kind, argc, node; } CextStub;
 typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
 

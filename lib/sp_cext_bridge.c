@@ -198,16 +198,24 @@ VALUE sp_cext_struct_get(VALUE value, int index) {
     VALUE at = INT2FIX(index);
     return rb_funcallv(value, rb_intern("[]"), 1, &at);
 }
-static void bind_function(VALUE (*fn)(ANYARGS)) {
+static void check_recorded(const char *kind, const char *name, const char *const *names, size_t index) {
+    if (!names) return;
+    const char *expected = names[index];
+    if (name == expected || (name && expected && !strcmp(name, expected))) return;
+    rb_raise(rb_eRuntimeError, "C extension Init defined the %s %s where the recorder saw %s",
+             kind, name ? name : "allocator", expected ? expected : "allocator");
+}
+static void bind_function(const char *name, VALUE (*fn)(ANYARGS)) {
     if (!binding || next_function >= binding->count)
         sp_raise_cls("RuntimeError", "C extension definitions outside Init are unsupported");
+    check_recorded("method", name, binding->function_names, next_function);
     binding->functions[next_function++] = fn;
 }
-void rb_define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity) { (void)owner;(void)name;(void)arity;bind_function(fn); }
+void rb_define_method(VALUE owner,const char *name,VALUE (*fn)(ANYARGS),int arity) { (void)owner;(void)arity;bind_function(name,fn); }
 void rb_define_private_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_singleton_method(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a); }
 void rb_define_module_function(VALUE o,const char *n,VALUE (*f)(ANYARGS),int a) { rb_define_method(o,n,f,a);rb_define_method(o,n,f,a); }
-void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) { (void)o;bind_function((VALUE (*)(ANYARGS))fn); }
+void rb_define_alloc_func(VALUE o,VALUE (*fn)(VALUE)) { (void)o;bind_function(NULL,(VALUE (*)(ANYARGS))fn); }
 void rb_define_alias(VALUE o,const char *n,const char *old) { (void)o;(void)n;(void)old; }
 void rb_define_attr(VALUE o,const char *n,int r,int w) { (void)o;(void)n;(void)r;(void)w; }
 void rb_include_module(VALUE o,VALUE m) { (void)o;(void)m; }
@@ -229,6 +237,7 @@ int rb_const_defined(VALUE outer,ID id) {
 }
 void rb_define_const(VALUE o,const char *n,VALUE v) {
     if(!binding || next_constant>=binding->constant_count)sp_raise_cls("RuntimeError","C constant definitions outside Init are unsupported");
+    check_recorded("constant", n, binding->constant_names, next_constant);
     char *full=qualified(o,n);init_path(full,(long)next_constant);free(full);
     binding->constants[next_constant]=v;
     VALUE *address=&binding->constants[next_constant++];

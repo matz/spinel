@@ -856,6 +856,8 @@ void comp_free(Compiler *c) {
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
   free_str_vec(c->rsc_names, c->n_rsc_names);
   for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init);
+    free_str_vec(c->cext_extensions[i].slot_names, c->cext_extensions[i].slots);
+    free_str_vec(c->cext_extensions[i].constant_names, c->cext_extensions[i].constants);
     for (int k = 0; k < c->cext_extensions[i].nhost_paths; k++) free(c->cext_extensions[i].host_paths[k]);
     free(c->cext_extensions[i].host_paths); }
   free(c->cext_extensions);

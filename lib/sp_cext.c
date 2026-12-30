@@ -231,6 +231,22 @@ void sp_cext_arena_restore(sp_cext_arena_mark mark) {
 size_t sp_cext_handle_count(void) { return count; }
 size_t sp_cext_handle_capacity(void) { return capacity; }
 
+/* The extension lock serializes reports. Update the shared counter directly
+ * so a release on another worker can offset the allocation. */
+void rb_gc_adjust_memory_usage(ssize_t diff) {
+    if (diff > 0) {
+        size_t n = (size_t)diff;
+        if (n > SIZE_MAX / 2 - sp_gc_cext_bytes) n = SIZE_MAX / 2 - sp_gc_cext_bytes;
+        sp_gc_cext_bytes += n;
+        SP_GC_CTR_ADD(sp_gc_bytes, n);
+    } else if (diff < 0) {
+        size_t n = 0 - (size_t)diff;
+        if (n > sp_gc_cext_bytes) n = sp_gc_cext_bytes;
+        sp_gc_cext_bytes -= n;
+        SP_GC_CTR_SUB(sp_gc_bytes, n);
+    }
+}
+
 void rb_gc_mark(VALUE v) {
     if (SPECIAL_CONST_P(v)) return;
     sp_cext_handle *h = (sp_cext_handle *)(uintptr_t)v;

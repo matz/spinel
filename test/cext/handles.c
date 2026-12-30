@@ -25,7 +25,22 @@ static const rb_data_type_t data_type = {
     .wrap_struct_name = "Child", .function = {.dmark = mark_data, .dfree = free_data},
     .parent = &parent_type
 };
+static void check_external_bytes(void) {
+    size_t before = sp_gc_bytes;
+    rb_gc_adjust_memory_usage(4096);
+    rb_gc_adjust_memory_usage(-1024);
+    assert(sp_gc_bytes == before + 3072);
+    sp_gc_full_next = 1;
+    sp_gc_collect();
+    assert(sp_gc_bytes >= 3072);
+    size_t after = sp_gc_bytes;
+    rb_gc_adjust_memory_usage(-3072);
+    assert(sp_gc_bytes == after - 3072);
+    rb_gc_adjust_memory_usage(-1);
+    assert(sp_gc_bytes == after - 3072);
+}
 int main(void) {
+    check_external_bytes();
     void *early = sp_gc_alloc(sizeof(long), NULL, NULL);
     sp_RbVal early_value = {SP_TAG_OBJ, 123, {.p = early}};
     (void)sp_cext_value(early_value); /* no arena: must still install weak-table hooks */

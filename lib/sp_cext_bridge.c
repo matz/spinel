@@ -1468,6 +1468,25 @@ VALUE rb_hash_set_ifnone(VALUE hash,VALUE value) {
     sp_cext_hash_set_default(sp_cext_rbval(hash),sp_cext_rbval(value));
     return hash;
 }
+void sp_poly_hash_pair(sp_RbVal, sp_int, sp_RbVal *, sp_RbVal *);
+VALUE rb_extract_keywords(VALUE *hash) {
+    sp_RbVal source = sp_cext_rbval(*hash);
+    sp_int len = sp_cext_hash_len(source);
+    VALUE keywords = len ? Qfalse : *hash;
+    VALUE rest = Qfalse;
+    sp_RbVal key = sp_box_nil(), value = sp_box_nil();
+    SP_GC_ROOT_RBVAL(key);
+    SP_GC_ROOT_RBVAL(value);
+    for (sp_int i = 0; i < len; i++) {
+        sp_poly_hash_pair(source, i, &key, &value);
+        VALUE k = sp_cext_value(key);
+        VALUE *part = SYMBOL_P(k) ? &keywords : &rest;
+        if (!*part) *part = rb_hash_new();
+        rb_hash_aset(*part, k, sp_cext_value(value));
+    }
+    *hash = rest;
+    return keywords;
+}
 VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
 VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
 void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {

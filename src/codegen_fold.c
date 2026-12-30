@@ -2122,7 +2122,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
      it for a block form whose block runs a sub! or gsub! of its own: that
      one clears the flag between this match and the answer. A C local does. */
   StrTransform *transform = view_str_transform(c, id);
-  int tsm = transform && transform->own_match ? ++g_tmp : 0;
+  int tsm = !transform || !transform->own_match ? 0 : transform->match_decl ? transform->match_decl : ++g_tmp;
   /* a poly value is unboxed through sp_poly_recv_s to the same `const char *`
      the typed String receiver emits directly; one that is no String is
      CRuby's NoMethodError, where its #to_s rendering was substituted */
@@ -2276,7 +2276,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
   /* (a gsub's: a sub leaves what its block matched) */
   int tkm = !once && block_may_set_match(c, block) ? ++g_tmp : 0;
   if (tkm) { emit_indent(g_pre, g_indent); emit_kept_match(tkm, g_pre); buf_puts(g_pre, "\n"); }
-  if (tsm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = 0;\n", tsm); }
+  if (tsm) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "%s_t%d = 0;\n", transform->match_decl ? "" : "int ", tsm); }
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d <= _t%d) {\n", tpos, tslen);
   if (polypat) {
     emit_indent(g_pre, g_indent + 1);

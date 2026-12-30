@@ -1181,6 +1181,14 @@ static int mark_slot_fn(Compiler *c, int *bits, int node, int tail, void *ud);
 static int is_ivar_write_kind(NodeKind k) {
   return k == NK_InstanceVariableWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
 }
+/* A method can return the array at its tail or through an explicit return. */
+static int elem_method_slots(Compiler *c, int mi, int call, int tail, int depth, ElemSlotFn fn, void *ud) {
+  int r = elem_slots_arms(c, scope_body_last(c, mi), call, tail, depth, fn, ud);
+  if (c->scopes[mi].def_node >= 0)
+    r |= elem_slots_jumps(c, c->scopes[mi].def_node, NK_ReturnNode, tail, depth, fn, ud);
+  return r;
+}
+
 static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud);
 static int elem_slots_d(Compiler *c, int v, int tail, int depth, ElemSlotFn fn, void *ud) {
   if (v < 0) return 0;
@@ -1277,6 +1285,11 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
       return r;
     }
   }
+  if (nt_kind(nt, recv) == NK_SuperNode || nt_kind(nt, recv) == NK_ForwardingSuperNode) {
+    Scope *sc = comp_scope_of(c, recv);
+    int mi = sc && sc->class_id >= 0 && sc->name ? cplan_super_target(c, recv, sc, NULL) : -1;
+    return mi < 0 ? r : r | elem_method_slots(c, mi, -1, tail, depth, fn, ud);
+  }
   ClassInfo *ci = NULL; int mi = -1, iv = -1;
   if (nt_kind(nt, recv) == NK_InstanceVariableReadNode) iv = nullable_elem_ivar(c, recv, &ci);
   else if (nt_kind(nt, recv) == NK_CallNode) iv = object_call_ivar(c, recv, &ci, &mi);
@@ -1284,9 +1297,7 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
     int tg[CPT_MAX], ntg = cplan_targets(c, recv, tg, CPT_MAX);
     for (int k = 0; k < ntg; k++) {
       /* (the call is a name of what its method answers, as a reader is) */
-      r |= elem_slots_arms(c, scope_body_last(c, tg[k]), recv, tail, depth, fn, ud);
-      if (c->scopes[tg[k]].def_node >= 0)
-        r |= elem_slots_jumps(c, c->scopes[tg[k]].def_node, NK_ReturnNode, tail, depth, fn, ud);
+      r |= elem_method_slots(c, tg[k], recv, tail, depth, fn, ud);
     }
     return r;
   }
@@ -5502,6 +5513,17 @@ static int mark_nullable_params_of_zsuper(Compiler *c, int id, int mi) {
       }
     }
     LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
+    if (p && ty_is_num_array(p->type) && own >= 0 && s->pnames[own]) {
+      LocalVar *src = scope_local(s, s->pnames[own]);
+      if (src && ty_is_num_array(src->type)) {
+        int add = src->nullable_int_elem & (NIE_MARKED | NIE_REACH);
+        if (add & ~p->nullable_int_elem) { p->nullable_int_elem |= add; changed = 1; }
+        if (p->nullable_int_elem & NIE_STORED) {
+          int back = nie_alias_bits(p->nullable_int_elem);
+          if (back & ~src->nullable_int_elem) { src->nullable_int_elem |= back; changed = 1; }
+        }
+      }
+    }
     if (!nil || !p || (!ty_is_int_or_float(p->type)) ||
         p->nullable_int || param_strict(c, mi, k, NULL, NULL)) continue;
     p->nullable_int = 1; changed = 1;

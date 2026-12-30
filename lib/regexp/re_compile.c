@@ -1654,7 +1654,7 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 #define RE_PROP_NAME_MAX 32
 #endif
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID, RE_PROP_BLOCK };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_ID, RE_PROP_BLOCK, RE_PROP_NONCHAR };
 
 /* The Unicode properties a POSIX name is another spelling of: CRuby reads
    \p{Alphabetic} and \p{Alpha} from one table. They are names of a property
@@ -1663,6 +1663,7 @@ static const struct { const char *name; uint8_t posix; } prop_posix_aliases[] = 
   { "alphabetic", RE_POSIX_ALPHA }, { "uppercase", RE_POSIX_UPPER },
   { "lowercase", RE_POSIX_LOWER }, { "whitespace", RE_POSIX_SPACE },
   { "wspace", RE_POSIX_SPACE },
+  { "asciihexdigit", RE_POSIX_XDIGIT }, { "ahex", RE_POSIX_XDIGIT },
 };
 
 #ifdef RE_UNICODE_CTYPE
@@ -1870,6 +1871,8 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
     *want = prop_gc_long_masks[idx];
     return RE_PROP_GC;
   }
+  if (strcmp(norm, "nchar") == 0 || strcmp(norm, "noncharactercodepoint") == 0)
+    return RE_PROP_NONCHAR;
   idx = prop_find_name(prop_id_names, norm);
   if (idx >= 0) {
     *want = (uint32_t)(idx % PROP_ID_COUNT);
@@ -2052,6 +2055,11 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
     if (kind == RE_PROP_GC) {
       class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
                             RE_PROP_GC_BITS, want, RE_PROP_GC, NULL, 0);
+    }
+    else if (kind == RE_PROP_NONCHAR) {
+      class_add_range(c, set, 0xFDD0, 0xFDEF);
+      for (uint32_t hi = 0xFFFF; hi <= 0x10FFFF; hi += 0x10000)
+        class_add_range(c, set, hi - 1, hi);
     }
     else if (kind == RE_PROP_ID) {
       uint32_t mask = 0;

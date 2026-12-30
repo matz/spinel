@@ -7918,7 +7918,9 @@ void sp_sig_run_pending(void) {
   int here = sp_sig_procs_here();
   if (here) SP_ATOMIC_STORE(&sp_sig_pending_flag, 0, __ATOMIC_RELAXED);
   int dno = 0;
-  if (sp_sig_default_raiser) dno = sp_sig_default_take();
+  /* (a thread that is not main leaves a default signal recorded, as it does a
+     trapped one: raised here it would end this thread and main ran on) */
+  if (sp_sig_default_raiser && here) dno = sp_sig_default_take();
   sp_sig_take_end();
   sp_gc_poll_run();   /* (a collection sp_gc_alloc_nogc asked of this safe point) */
   /* a recorded default SIGINT / SIGTERM first: its raise leaves */
@@ -7958,14 +7960,9 @@ void sp_sig_run_pending(void) {
     sp_sig_run_one(no, p);
   }
 }
-/* SP_SIG_BLOCKING, with sp_sig_async_ok raised: a default signal recorded
-   before the call is raised here, so a SIGTERM held by a Process.spawn is
-   raised when the Process.wait after the spawn begins. While a spawn holds
-   signals it stays recorded. SIGINT and SIGTERM are blocked while the take
-   is held: the handler would raise out of it and leave sp_sig_taking at 1,
-   and the next sp_sig_hold_begin would wait on it. */
-void sp_sig_blocking_raise(void) {
-  if (!sp_sig_default_raiser) return;
+/* Block SIGINT and SIGTERM during the take. A jump out of a handler
+   would leave sp_sig_taking at 1 and the next spawn waiting for it. */
+static int sp_sig_default_claim(void) {
   sigset_t m, old; sigemptyset(&m); sigaddset(&m, SIGINT); sigaddset(&m, SIGTERM);
 #ifdef SP_THREADS
   pthread_sigmask(SIG_BLOCK, &m, &old);
@@ -7979,8 +7976,31 @@ void sp_sig_blocking_raise(void) {
 #elif !defined(SP_NO_SIGNALS)
   sigprocmask(SIG_SETMASK, &old, NULL);
 #endif
+  return no;
+}
+
+/* SP_SIG_BLOCKING: raise a default signal recorded before the wait. */
+void sp_sig_blocking_raise(void) {
+  if (!sp_sig_default_raiser || !sp_sig_procs_here()) return;
+  int no = sp_sig_default_claim();
   if (no) sp_sig_default_raiser(no);
 }
+
+#ifdef SP_THREADS
+/* The exception of sp_sig_default_raise for main waiting in the scheduler. */
+void sp_sig_default_exception(const char **cls, const char **msg, void **obj) {
+  int no = sp_sig_default_claim();
+  if (!no) return;
+  if (no == SIGINT) {
+    *cls = "Interrupt";
+    *msg = sp_exc_no_msg;
+  } else {
+    *obj = sp_signal_exc_new(sp_box_int(no));
+    *cls = "SignalException";
+    *msg = "SIGTERM";
+  }
+}
+#endif
 /* A wait for a child has answered and its caller has stored $?: the signals
    recorded while it went on run now, as CRuby runs them on the way out of
    its wait (a trap for CHLD, which the child's own end records; a default

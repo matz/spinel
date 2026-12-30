@@ -5,6 +5,7 @@
 #include "sp_alloc.h"
 #include "sp_proc.h"
 sp_RbVal sp_cext_object_class(sp_RbVal);
+VALUE sp_cext_range_field(sp_RbVal, int);
 int sp_cext_frozen(sp_RbVal);
 int sp_cext_range_values(sp_RbVal, VALUE *, VALUE *, int *);
 sp_RbVal sp_cext_hash_new(void);

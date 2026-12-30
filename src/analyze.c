@@ -30704,7 +30704,8 @@ static int psb_new_may_run(Compiler *c, int call, int cls) {
   if (!nt_is_const_ref_kind(nt_kind(c->nt, rv))) return 1;
   int k = const_node_class_index(c, rv);
   if (k >= 0) return cr_class_is_ancestor(c, cls, k);
-  return const_node_builtin_name(c, rv) == NULL;
+  /* A constant holding an instance calls its own [] without constructing a Struct. */
+  return const_node_builtin_name(c, rv) == NULL && !ty_is_object(infer_type(c, rv));
 }
 /* Can a call of sc's name reach sc's def? A call that cannot passes it
    nothing: one on a receiver of a known class, or on self in an instance

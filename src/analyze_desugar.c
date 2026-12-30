@@ -64544,8 +64544,9 @@ int desugar_self_eval_block_args(Compiler *c) {
     if (a >= 0) nt_arr(nt, a, "arguments", &an);
     /* (the eval forms with arguments take a String) */
     if (an > 0 && !is_class_exec_name(nm) && !sp_streq(nm, "instance_exec")) continue;
-    if (program_evals_class(nt, n0, nm, &own_eval) || program_evals_class(nt, n0, "instance_eval", &own_eval) ||
-        program_evals_class(nt, n0, "instance_exec", &own_eval)) continue;
+    if (!nt_int(nt, id, "oce_builtin", 0) &&
+        (program_evals_class(nt, n0, nm, &own_eval) || program_evals_class(nt, n0, "instance_eval", &own_eval) ||
+         program_evals_class(nt, n0, "instance_exec", &own_eval))) continue;
     int on_class = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r));
     if (!on_class) {
       if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
@@ -65863,6 +65864,152 @@ int desugar_hook_defs(Compiler *c) {
     if (w >= 0 && st >= 0) nt_arr_prepend(nt, st, "body", w);
   }
   free(work);
+  if (h.qn) { for (int i = 0; i < n0; i++) { free(h.qn[i]); free(h.qs[i]); } free(h.qn); free(h.qs); }
+  ied_paths_free(&h.ip);
+  free(h.parent);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* ---- a class_eval of the class's own, called on a constant ----
+ *
+ *   class K; def self.class_eval(*a) = 1; end      + class << self; alias __spinel_own_class_eval class_eval; end
+ *   K.class_eval { }                               -> K.__spinel_own_class_eval { }
+ *
+ * The passes below read `K.class_eval { }` as Module's: they splice the block into the class. A call whose class
+ * finds a def of the name on its singleton side (its own, a module's it extends itself with in its body, its
+ * superclass's) goes to that def under a name none of them knows. A call on another class of the program is marked
+ * oce_builtin where nothing of the program's answers it. */
+enum { OCE_HOPS = 32 };
+static int sclass_self_root(const char *n);
+/* statement s's def of nm that takes no receiver but self (self: `def self.nm`), or -1 */
+static int oce_def(const NodeTable *nt, int s, const char *nm, int self) {
+  int d = fwd_body_def(nt, s);
+  if (d < 0 || !hd_named(nt, d, nm)) return -1;
+  int r = nt_ref(nt, d, "receiver");
+  return self ? (r >= 0 && nt_kind(nt, r) == NK_SelfNode ? d : -1) : r < 0 ? d : -1;
+}
+/* The defs of a name one class or module has, statements of its bodies: the first, whether one calls super or a visibility
+   word stands beside one (off), and with `own` given an alias of that name put after each. sg: on the singleton side of
+   a class body, else among a module's instance methods. */
+typedef struct { int def, off; const char *own; } OceDefs;
+static void oce_body_defs(HdCtx *h, int body, const char *nm, int sg, OceDefs *o) {
+  NodeTable *nt = h->nt;
+  int n = 0, any = 0, word = 0; const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    b = nt_arr(nt, body, "body", &n);   /* (an import or an insertion moves the array) */
+    int s = b[i], d = oce_def(nt, s, nm, sg);
+    if (d >= 0) {
+      any = 1;
+      if (o->def < 0) o->def = d;
+      o->off |= nt_subtree_has_kind(nt, d, NK_ForwardingSuperNode) || nt_subtree_has_kind(nt, d, NK_SuperNode);
+      char text[160];
+      snprintf(text, sizeof text, sg ? "class << self; alias %s %s; end" : "alias %s %s", o->own ? o->own : nm, nm);
+      int al = o->own ? hd_import(h, text, d) : -1;
+      if (al >= 0) { nt_arr_insert(nt, body, "body", ++i, al); n++; }
+    }
+    const char *w = nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 ? nt_str(nt, s, "name") : NULL;
+    word |= w && (visibility_of_name(w) || class_method_vis_of_name(w));
+    if (sg && nt_kind(nt, s) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, s, "expression")) == NK_SelfNode)
+      oce_body_defs(h, nt_ref(nt, s, "body"), nm, 0, o);
+  }
+  o->off |= any && word;
+}
+static void oce_class_defs(HdCtx *h, const char *full, const char *nm, int sg, OceDefs *o) {
+  for (int id = 0; id < h->n0; id++)
+    if (h->qn[id] && sp_streq(h->qn[id], full)) oce_body_defs(h, class_def_body(h->nt, id), nm, sg, o);
+}
+/* The class or module whose defs of nm `full` answers on itself, into who and sg, and what they are into o: 1; 0 for
+   none; -1 where its ancestors are not all read */
+static int oce_find(HdCtx *h, const char *full, const char *nm, OceDefs *o, const char **who, int *sg) {
+  const NodeTable *nt = h->nt;
+  *o = (OceDefs){ -1, 0, NULL };
+  for (int hop = 0; full && hop < OCE_HOPS; hop++) {
+    const char *sup = NULL;
+    int seen = 0, ext = 0;
+    for (int id = 0; id < h->n0; id++) {
+      if (!h->qn[id] || !sp_streq(h->qn[id], full)) continue;
+      seen = 1;
+      if (h->qs[id]) sup = h->qs[id];
+      else if (class_def_super(nt, id) >= 0) ext = 1;
+    }
+    oce_class_defs(h, *who = full, nm, *sg = 1, o);
+    if (o->def >= 0) return 1;
+    if (!seen) return hop && is_builtin_class_name(full) ? 0 : -1;
+    for (int id = 0; id < h->n0; id++) {
+      if (!h->qn[id] || !sp_streq(h->qn[id], full)) continue;
+      int body = class_def_body(nt, id), n = 0;
+      const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+      for (int i = 0; i < n; i++) {
+        if (nt_kind(nt, b[i]) != NK_CallNode || nt_ref(nt, b[i], "receiver") >= 0 || !hd_named(nt, b[i], "extend")) continue;
+        int an = 0; const int *av = nt_call_args(nt, b[i], &an);
+        for (int a = 0; a < an; a++) {
+          const char *m = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? hd_class_named(h, av[a]) : NULL;
+          if (!m) { ext = 1; continue; }
+          oce_class_defs(h, *who = m, nm, *sg = 0, o);
+          if (o->def >= 0) return 1;
+        }
+      }
+    }
+    if (ext) return -1;
+    full = sup;
+  }
+  return full ? -1 : 0;
+}
+/* Does a def of nm stand where the walk of a class does not see it: on an object, a root class, in a method or a branch? */
+static int oce_def_elsewhere(HdCtx *h, const char *nm) {
+  const NodeTable *nt = h->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (d >= h->n0) break;
+    if (!hd_named(nt, d, nm)) continue;
+    int l = h->parent[d], o = l >= 0 && nt_kind(nt, l) == NK_StatementsNode ? h->parent[l] : -1;
+    if (o >= 0 && nt_kind(nt, o) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, o, "expression")) == NK_SelfNode) {
+      l = h->parent[o];
+      o = l >= 0 && nt_kind(nt, l) == NK_StatementsNode ? h->parent[l] : -1;
+    }
+    if (o < 0 || !class_def_opens_frame(nt, o)) return 1;
+    const char *cn = nt_kind(nt, o) == NK_ClassNode || nt_kind(nt, o) == NK_ModuleNode ? class_def_bare_name(nt, o) : NULL;
+    if (cn && (sclass_self_root(cn) || sp_streq(cn, "Module") || sp_streq(cn, "Class"))) return 1;
+  }
+  return 0;
+}
+int desugar_own_class_eval(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, any = 0, changed = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) any |= is_eval_exec_family(nt_str(nt, d, "name"));
+  if (!any || program_defines_name(nt, n0, "singleton_method_added") || program_defines_name(nt, n0, "method_added")) return 0;
+  HdCtx h; memset(&h, 0, sizeof h);
+  h.c = c; h.nt = nt; h.n0 = n0;
+  h.parent = an_build_parent_index(nt, n0);
+  if (!h.parent) return 0;
+  h.qn = inh_qualified_names(nt, h.parent, n0, &h.qs);
+  h.ip.lex = sp_xcalloc((size_t)n0 + 1, sizeof(char *));
+  for (int r = 0; r < nt_nroots(nt); r++) ied_walk(nt, nt_root(nt, r), n0, &h.ip);
+  for (int id = 0; id < n0 && h.qn; id++) {
+    int r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+    const char *nm = nt_str(nt, id, "name");
+    if (r < 0 || !nm || !nt_is_const_ref_kind(nt_kind(nt, r)) || !is_eval_exec_family(nm) || nt_ref(nt, id, "block") < 0) continue;
+    const char *full = hd_class_named(&h, r);
+    OceDefs o;
+    const char *who = NULL;
+    int sg = 0, f = full ? oce_find(&h, full, nm, &o, &who, &sg) : -1;
+    if (!f && !oce_def_elsewhere(&h, nm)) nt_node_set_int(nt, id, "oce_builtin", 1);
+    /* (a def whose super is Module's method keeps its name, and a hidden one its message) */
+    if (f <= 0 || o.off) continue;
+    /* (ahead of the def it is Module's still, unless a method holds the call) */
+    int in = h.parent[id];
+    while (in >= 0 && nt_kind(nt, in) != NK_DefNode) in = h.parent[in];
+    if (in < 0 && qc_written_before(nt, id, o.def)) continue;
+    char own[64];
+    snprintf(own, sizeof own, "__spinel_own_%s", nm);
+    if (!nt_int(nt, o.def, "oce_alias", 0)) {
+      nt_node_set_int(nt, o.def, "oce_alias", 1);
+      o.own = own;
+      oce_class_defs(&h, who, nm, sg, &o);
+    }
+    nt_node_set_str(nt, id, "name", own);
+    changed = 1;
+  }
   if (h.qn) { for (int i = 0; i < n0; i++) { free(h.qn[i]); free(h.qs[i]); } free(h.qn); free(h.qs); }
   ied_paths_free(&h.ip);
   free(h.parent);
@@ -77474,7 +77621,7 @@ int desugar_class_eval_ivars(Compiler *c) {
       if (!own_cv && cvce_rewrite(c, nt, id, r, blk)) changed = 1;
       continue;
     }
-    if (ie ? own_ie : own) continue;
+    if ((ie ? own_ie : own) && !nt_int(nt, id, "oce_builtin", 0)) continue;
     if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || blk < 0 || nt_kind(nt, blk) != NK_BlockNode)
       continue;
     const char *cn = nt_str(nt, r, "name");
@@ -84169,7 +84316,7 @@ int desugar_eval_block_self_param(Compiler *c) {
     if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
     const char *nm = nt_str(nt, id, "name");
     /* (class_exec and module_exec pass their own arguments, not the class: with none, the parameter is nil) */
-    if (!nm || !is_class_eval_family(nm) || ebs_program_defines(nt, n0, nm)) continue;
+    if (!nm || !is_class_eval_family(nm) || (ebs_program_defines(nt, n0, nm) && !nt_int(nt, id, "oce_builtin", 0))) continue;
     int exec = sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec");
     int an = 0; (void)nt_call_args(nt, id, &an);
     int blk = nt_ref(nt, id, "block");

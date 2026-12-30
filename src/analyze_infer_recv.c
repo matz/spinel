@@ -101,7 +101,7 @@ int range_object_face(const char *name) {
    every arm after it rather than answering. */
 int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
@@ -276,7 +276,7 @@ int infer_range_call(Compiler *c, int id, TyKind rt, TyKind *out) {
 /* Numeric receivers: the Complex and Rational faces, the mixed Integer/Float x Complex operators, and the curried-Proc accumulator */
 int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
@@ -580,7 +580,7 @@ TyKind hash_merge_block_value_ty(Compiler *c, int id) {
 /* Hash receivers: the hash face of infer_call */
 int infer_hash_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
@@ -1281,7 +1281,7 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
 
 int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
@@ -1408,11 +1408,12 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
     }
     if (sp_streq(name, "fetch") && (argc == 1 || argc == 2)) {
       TyKind et = ty_array_elem(rt);
-      if (argc == 2) {
+      int fblk = nt_ref(nt, id, "block");
+      /* (beside a block, which answers a miss, the default is an argument only) */
+      if (argc == 2 && fblk < 0) {
         TyKind dt = infer_type(c, argv[1]);
         { *out = (dt == TY_UNKNOWN || dt == et) ? et : TY_POLY; return 1; }
       }
-      int fblk = nt_ref(nt, id, "block");
       if (fblk >= 0) {
         int fb = nt_ref(nt, fblk, "body");
         int fn = 0; const int *fbb = fb >= 0 ? nt_arr(nt, fb, "body", &fn) : NULL;
@@ -1609,7 +1610,7 @@ static int arysub_arg_pins_push(Compiler *c, int id, TyKind rt) {
   int np = 0;
   /* a Range subclass instance a builtin's call takes is its Range, boxed
      (comp_rangesub_args_viewed) */
-  if (!comp_arysub_args_viewed(c, id, rt, nt_str(c->nt, id, "name"))) {
+  if (!comp_arysub_args_viewed(c, id, rt, view_swap_name(c, id))) {
     if (!comp_rangesub_args_viewed(c, id, rt)) return 0;
     for (int i = 0; i < an && np < 8; i++) {
       if (an_face_pinned(av[i]) || !comp_ty_is_rangesub(c, infer_type(c, av[i]))) continue;
@@ -1680,9 +1681,9 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
                 name: the receiver or a copy of its class */
              (hash == 2 && an_call == 0 && (comp_arysub_answer(c, id, hash) & BOPF_SELF_CLASS) && cplan_user(c, id).mi < 0) ||
              /* String#encode answers a new instance of the receiver's class */
-             (hash == 2 && sp_streq(nt_str(c->nt, id, "name"), "encode") && cplan_user(c, id).mi < 0 &&
+             (hash == 2 && sp_streq(view_swap_name(c, id), "encode") && cplan_user(c, id).mi < 0 &&
               comp_strsub_encode_builtin(c)) ||
-             (hash == 3 && comp_timesub_copy_name(c, nt_str(c->nt, id, "name")));
+             (hash == 3 && comp_timesub_copy_name(c, view_swap_name(c, id)));
   TyKind r = TY_UNKNOWN;
   if (k != TY_UNKNOWN) {
     /* (a Range subclass instance is its Range boxed: no face) */
@@ -1721,7 +1722,7 @@ int attr_reader_ty(Compiler *c, int id, int cid, const char *name, TyKind *out) 
 
 int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   int args = nt_ref(nt, id, "arguments");
   int argc = 0;
@@ -2076,20 +2077,19 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
 
 /* See compiler.h. delete_field (1) or the block form's test
    __ostruct_deletable (2) on a boxed value an OpenStruct can reach, with one
-   plain argument and no block, when no class of the program answers
-   delete_field: the member leaves when the value is an OpenStruct, and any
-   other value raises NoMethodError (emit_call_openstruct_arms). */
+   plain argument and no block. When a class of the program also answers
+   delete_field, desugar_ostruct_boxed_writer marks the builtin arm. */
 int ostruct_boxed_delete_call(Compiler *c, int id, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int k = name && sp_streq(name, "delete_field") ? 1 : name && sp_streq(name, "__ostruct_deletable") ? 2 : 0;
   int recv = nt_ref(nt, id, "receiver");
   if (!k || recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_call_has_block_arg(nt, id)) return 0;
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode || nt_kind(nt, argv[0]) == NK_KeywordHashNode) return 0;
-  if (rt != TY_POLY || an_user_defines_or_reads(c, "delete_field")) return 0;
+  if (rt != TY_POLY || (!cplan_builtin_call(c, id) && an_user_defines_or_reads(c, "delete_field"))) return 0;
   return cls_fact_may_ostruct(c, recv) ? k : 0;
 }
 
@@ -2100,9 +2100,9 @@ int ostruct_boxed_delete_call(Compiler *c, int id, TyKind rt) {
 int ostruct_boxed_member_write(Compiler *c, int id, TyKind rt) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, id) != NK_CallNode || !sp_feature_required("ostruct")) return 0;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv < 0 || !name_is_plain_setter(name) || nt_safe_nav(nt, id) ||
+  if (!name || recv < 0 || !name_is_plain_setter(name) || comp_safe_nav(c, id) ||
       nt_ref(nt, id, "block") >= 0 || nt_call_has_block_arg(nt, id)) return 0;
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
@@ -2172,8 +2172,10 @@ static int infer_poly_match_op(PolyCallCtx *p, TyKind *out) {
   Compiler *c = p->c;
   const char *name = p->name;
   TyKind rt = p->rt;
-  if (p->has_blk) return 0;
-  if (!(p->argc == 1 || (p->argc == 2 && (sp_streq(name, "match") || sp_streq(name, "match?"))))) return 0;
+  int is_match = sp_streq(name, "match");
+  int is_match_p = sp_streq(name, "match?");
+  if (p->has_blk && !is_match) return 0;
+  if (is_match || is_match_p ? !match_takes_args(c->nt, p->argv, p->argc) : p->argc != 1) return 0;
   if (rt == TY_POLY) {
     if (pctx_udr(p)) return 0;
   }
@@ -2181,11 +2183,12 @@ static int infer_poly_match_op(PolyCallCtx *p, TyKind *out) {
     if (!ty_is_string(rt)) return 0;
     int sri = comp_core_class(c, CORE_STRING);
     if (sri >= 0 && call_answers(c, -1, sri, name, 0, NULL)) return 0;
-    if (infer_type(c, p->argv[0]) != TY_POLY) return 0;
+    if (infer_type(c, p->argv[0]) != TY_POLY && nt_kind(c->nt, p->argv[0]) != NK_SplatNode) return 0;
   }
-  if (sp_streq(name, "match?")) { *out = TY_BOOL; return 1; }
-  if (sp_streq(name, "match")) {
-    *out = (rt == TY_POLY && p->argc == 1 && cls_fact_may_hold_builtin(c, p->recv, CORE_MATCHDATA)) ? TY_POLY : TY_MATCHDATA;
+  if (is_match_p) { *out = TY_BOOL; return 1; }
+  if (is_match) {
+    if (p->has_blk) { *out = TY_POLY; return 1; }
+    *out = (rt == TY_POLY && cls_fact_may_hold_builtin(c, p->recv, CORE_MATCHDATA)) ? TY_POLY : TY_MATCHDATA;
     return 1;
   }
   if (sp_streq(name, "=~")) { *out = TY_POLY; return 1; }
@@ -2208,7 +2211,8 @@ static int infer_poly_merge_or_to_json(PolyCallCtx *p, TyKind *out) {
       (!ty_is_object(rt) ||
        (ty_object_class(rt) >= 0 &&
         call_target(c, p->id, ty_object_class(rt), "to_json", CT_METHODS, NULL) < 0))) {
-    *out = TY_STRING;
+    *out = (rt == TY_POLY && !an_builtin_only_p() && an_user_ret_disagrees(c, p->id, "to_json", TY_STRING))
+             ? TY_POLY : TY_STRING;
     return 1;
   }
   return 0;
@@ -2225,7 +2229,7 @@ static int infer_poly_core_surface(PolyCallCtx *p, TyKind *out) {
       an_main_singleton_only(c, name) >= 0) {
     *out = TY_POLY; return 1;
   }
-  if (argc == 0 && !has_blk && sp_streq(name, "box") && !nt_safe_nav(nt, id) && !pctx_urdm(p)) {
+  if (argc == 0 && !has_blk && sp_streq(name, "box") && !comp_safe_nav(c, id) && !pctx_urdm(p)) {
     *out = TY_POLY; return 1;
   }
   if (argc == 0 && is_text_conversion(name) && !pctx_urdm(p) &&
@@ -2458,11 +2462,11 @@ static int infer_poly_enum_str_surface(PolyCallCtx *p, TyKind *out) {
         (is_each_walk(name) ||
          ((poly_blockless_enum_name(name) || poly_blockless_walk_enum_name(name) ||
            (an_blockless_bang_enum_name(name) && an_boxed_bang_enum(c, id))) &&
-          (!nt_safe_nav(nt, id) || an_builtin_only_p())))) {
+          (!comp_safe_nav(c, id) || an_builtin_only_p())))) {
       *out = TY_ENUMERATOR; return 1;
     }
     if (argc <= 1 && !has_blk && (sp_streq(name, "find") || sp_streq(name, "detect")) &&
-        !nt_safe_nav(nt, id)) {
+        !comp_safe_nav(c, id)) {
       *out = TY_ENUMERATOR; return 1;
     }
     if (argc == 0 && !has_blk && is_str_each_iter(name) && !sp_streq(name, "each_line")) {
@@ -2608,6 +2612,7 @@ static int infer_poly_post_surface(PolyCallCtx *p, TyKind *out) {
       { "pop",         0, 0,          APR_NO_BLOCK, TY_POLY       },
       { "shift",       0, 0,          APR_NO_BLOCK, TY_POLY       },
       { "insert",      1, APR_AC_ANY, APR_NO_BLOCK, TY_POLY       },
+      { "set_backtrace", 1, 1,        APR_NO_BLOCK, TY_POLY       },
       { "to_sym",      0, 0,          APR_NO_BLOCK, TY_SYMBOL     },
       { "intern",      0, 0,          APR_NO_BLOCK, TY_SYMBOL     },
       { "reduce",      0, 1,          APR_REQ_BLOCK, TY_POLY      },
@@ -2638,7 +2643,7 @@ static int infer_poly_post_surface(PolyCallCtx *p, TyKind *out) {
 
 int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   if (!name) return 0;
   if (sp_streq(name, "__to_h_subject") || sp_streq(name, "__to_h_key_subject") || sp_streq(name, "__to_h_blk")) {
     *out = TY_POLY;
@@ -2676,7 +2681,7 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
    both emitter tests read this one answer. */
 int poly_io_codepoint_enum(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
+  const char *name = view_swap_name(c, id);
   return name && sp_streq(name, "each_codepoint") && nt_ref(nt, id, "arguments") < 0 &&
          nt_ref(nt, id, "block") < 0 && an_program_makes_io(c);
 }
@@ -2685,7 +2690,7 @@ int poly_str_iter_enum(Compiler *c, int id) {
   /* where a boxed value may be an IO, each_byte and each_char answer the
      Enumerator, which reads an IO as it is walked (sp_poly_str_each_enum):
      an Array would read the whole stream before a bounded consumer runs */
-  const char *nm = nt_str(nt, id, "name");
+  const char *nm = view_swap_name(c, id);
   if (nm && (sp_streq(nm, "each_byte") || sp_streq(nm, "each_char")) && an_program_makes_io(c)) return 1;
   int q = comp_recv_parent(c, id);
   if (q < 0) return 1;

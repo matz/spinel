@@ -1,0 +1,41 @@
+[1, 1, 1, 1]
+[1, 1]
+[1, 2]
+NoMethodError
+[1, 1, 1, 1]
+[1, 1]
+[1, 2]
+NoMethodError
+[:many, NoMethodError, NoMethodError, NoMethodError]
+NoMethodError
+NoMethodError
+7
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+NoMethodError
+NoMethodError
+NoMethodError
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+NoMethodError
+NoMethodError
+NoMethodError
+[2, NoMethodError, NoMethodError, 2]
+[:one, 1]
+ArgumentError
+NoMethodError
+[[:low, 2], NoMethodError, NoMethodError, 2]
+[:one, 1]
+ArgumentError
+NoMethodError
+[:many, NoMethodError, NoMethodError, NoMethodError]
+NoMethodError
+NoMethodError
+7
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+NoMethodError
+NoMethodError
+NoMethodError
+[NoMethodError, NoMethodError, NoMethodError, NoMethodError]
+NoMethodError
+NoMethodError
+NoMethodError
+270

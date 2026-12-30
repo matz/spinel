@@ -1,0 +1,52 @@
+{}
+[:bag, []]
+ArgumentError: wrong number of arguments (given 1, expected 0)
+[:bag, [1]]
+[]
+[:bag_a, []]
+ArgumentError: wrong number of arguments (given 1, expected 0)
+""
+"bag"
+"nil"
+"BAG"
+0
+77
+0.0
+7.5
+NoMethodError: undefined method 'foo' for nil
+:foo
+true
+:odd
+(0/1)
+:rat
+nil
+:dup
+true
+:io
+(0+0i)
+:c
+{}
+[:bag, []]
+[]
+[:bag_a, []]
+""
+"bag"
+0
+77
+"nil"
+"BAG"
+true
+:odd
+ArgumentError: wrong number of arguments (given 1, expected 0)
+NoMethodError: undefined method 'foo' for nil
+false
+true
+true
+false
+ArgumentError: wrong number of arguments (given 0, expected 1)
+true
+false
+[]
+[:bag_a, [3]]
+[]
+[:bag_a, [1, 2]]

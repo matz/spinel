@@ -167,12 +167,20 @@ PROBE_ANYWAY = { "StringIO" => %w[gets readline], "Mutex" => %w[sleep] }
 CLASS_TARGETS = {
   "File"    => %w[open new read write binread binwrite readlines delete unlink
                   rename exist? size basename dirname extname join split expand_path
-                  chmod utime umask truncate symlink link readlink realpath stat lstat
+                  chmod utime umask truncate symlink link readlink realpath realdirpath stat lstat
                   ftype mtime atime ctime empty? zero? identical? absolute_path
                   file? directory? readable? writable? executable? symlink? size?
+                  readable_real? writable_real? executable_real?
                   fnmatch fnmatch? owned? grpowned? setuid? setgid? sticky? pipe?
                   socket? blockdev? chardev? world_readable? world_writable? path
-                  absolute_path? birthtime chown lchmod lchown mkfifo],
+                  absolute_path? birthtime chown lchmod lchown mkfifo
+                  sysopen select copy_stream foreach],
+  # (File's path tests, functions of this module as well)
+  "FileTest" => %w[blockdev? chardev? directory? empty? executable? executable_real? exist?
+                   file? grpowned? identical? owned? pipe? readable? readable_real? setgid?
+                   setuid? size size? socket? sticky? symlink? world_readable? world_writable?
+                   writable? writable_real? zero?],
+  "Warning" => %w[warn],
   # IO.select probes slowly (a nil-args call waits for the 2 s timeout) but
   # the row it yields is real: a missing-argument call is CRuby's
   # ArgumentError, and the probe never passes an actual IO to wait on.
@@ -194,6 +202,7 @@ CLASS_TARGETS = {
                   exec last_status],
   "Module"  => %w[nesting],
   "Regexp"  => %w[new compile escape quote try_convert last_match union linear_time? timeout],
+  "Encoding" => %w[find compatible? list name_list aliases],
   "Random"  => %w[new rand srand bytes new_seed urandom random_number],
   "ENV"     => %w[fetch key? has_key? include? member? assoc rassoc values_at],
   "Kernel"  => %w[format sprintf Integer Float String Array Hash Rational Complex
@@ -435,6 +444,7 @@ BLOCK_UNPROBED = {
   # (single methods)
   "IO" => [%w[popen select console], "popen runs its argument as a command; select waits; console opens " \
                                      "the terminal and sends it its first argument as a method name"],
+  "File" => [%w[select], "select waits"],
   "Thread" => [%w[stop start fork], "stop halts the probing thread; start and fork spawn threads"],
 }
 # names never called on any class, whatever BLOCK_UNPROBED lists: a class

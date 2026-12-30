@@ -25,6 +25,7 @@
 #include "analyze_internal.h"
 #include "builtin_names.h"
 #include "call_plan.h"
+#include <ctype.h>
 #include <limits.h>
 
 
@@ -746,6 +747,21 @@ static int prog_body_unread_definer(const NodeTable *nt, int def) {
   return def >= 0 && nt_kind(nt, def) == NK_DefNode && prog_unread_definer_in(nt, nt_ref(nt, def, "body"), 0);
 }
 
+/* Does the program define a method `name` that class or module ci itself answers, at call id? */
+int prog_class_answers(Compiler *c, int id, int ci, const char *name) {
+  return call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0;
+}
+/* Does the program define the method that a bare declaration (`private :x`) of class ci's body reaches: the class's
+   own, a top-level def, or one of a reopened Class or Module? */
+int prog_declaration_overridden(Compiler *c, int id, int ci) {
+  const char *n = nt_str(c->nt, id, "name");
+  if (call_target(c, id, -1, n, CT_TOP, NULL) >= 0 || prog_class_answers(c, id, ci, n)) return 1;
+  for (int u = comp_class_is_module(c, &c->classes[ci]); u < 2; u++) {
+    int k = comp_builtin_class_named(c, u ? "Module" : "Class");
+    if (k >= 0 && call_target(c, id, k, n, 0, NULL) >= 0) return 1;
+  }
+  return 0;
+}
 /* Does a bare call that is a statement of class ci's body run where it
    stands, not as a declaration? */
 int prog_stmt_call_executable(Compiler *c, int id, int ci) {
@@ -2772,11 +2788,543 @@ static int prog_makers_first(ProgFirstRun *fr, ProgEarliestCtx *ec, const int *p
   return first;
 }
 
+/* ---- where a method can first run, asked forward ----
+   prog_first_run asks back from a method to the nodes that name it, and has no bound for one a callback runs or a name
+   made at run time may call. This walk goes the other way: the top-level statements in the order they run, and from
+   each the code it may run, until a method is reached. What a name in that code reaches:
+   - a call on a constant that names a class, the class methods of that class and those above it;
+   - a call on self, the methods an object with that code may have (prog_walk_self_call);
+   - any other call, a Symbol, an alias, a String handed to a call that takes a method's name: every method so named of a
+     class that has been made (ProgWalk.made): its name read as a value, or a `new` run in its class methods; a `new` on
+     a receiver nothing is known of makes one of each.
+   A class made may have its callbacks run (`to_s`, `method_missing`) from then on. A name the program does not spell
+   reaches every method, where the call that takes it is reached (ProgWalk.all). The classes are not registered yet: they
+   are told apart by the last segment of their names, two of one name taken together. A block runs where it stands, a
+   lambda a constant is given where the constant is read. */
+typedef struct { int node, name, owner, next; unsigned char inst, cb, done; } ProgWDef;
+typedef struct { int node, def, owner; } ProgWork;
+typedef struct {
+  Compiler *c; const int *parent, *pos;
+  ANameHash names, classes, lams;      /* methods' names, class and module names, constants given a lambda */
+  ANameHash written;                   /* the constants a write gives a value */
+  int *first; unsigned char *named;    /* by name: its first def; whether reached code calls it, on any object (1) or on self (2) */
+  ProgWDef *d; int nd, cd;
+  unsigned char *made, *mod; int cmade;   /* by class: may an instance exist; is it a module */
+  unsigned char *value;                   /* by class: a module read elsewhere than in an include, which any object may extend */
+  unsigned char *above, *rel; int row;    /* by class and class, in bits: prog_walk_below, prog_walk_related */
+  int *sub, *sup; int nsup, csup, csup2;  /* a class under its superclass, or under a module its body includes */
+  int *lam; int clam;                     /* by lams: the lambda, -1 once walked */
+  ProgWork *w; int nw, cw;
+  unsigned char *file_done; int *at;      /* by file; by node id of a def: the statement that reaches it, -1 none */
+  int k, stmt, all, made_all, made_name, takes_name;
+} ProgWalk;
+
+static int prog_walk_class(ProgWalk *w, const char *leaf, int mod) {
+  int i = anh_find(&w->classes, leaf);
+  if (i < 0) {
+    anh_add(&w->classes, leaf);
+    i = w->classes.n - 1;
+    if (i >= w->cmade) {
+      int cap = w->cmade ? w->cmade * 2 : 64;
+      while (cap <= i) cap *= 2;
+      w->made = sp_xrealloc(w->made, (size_t)cap); w->mod = sp_xrealloc(w->mod, (size_t)cap); w->value = sp_xrealloc(w->value, (size_t)cap);
+      memset(w->value + w->cmade, 0, (size_t)(cap - w->cmade));
+      memset(w->made + w->cmade, 0, (size_t)(cap - w->cmade)); memset(w->mod + w->cmade, 0, (size_t)(cap - w->cmade));
+      w->cmade = cap;
+    }
+  }
+  w->mod[i] |= (unsigned char)mod;
+  return i;
+}
+/* The class or module whose body holds def node d, by name (-1: none, or one the tree does not name), and in *single
+   whether d is a singleton method */
+static int prog_walk_owner(ProgWalk *w, int d, int *single) {
+  const NodeTable *nt = w->c->nt;
+  int recv = nt_ref(nt, d, "receiver");
+  *single = recv >= 0;
+  /* (`def Loader.file` may stand in any body) */
+  if (nt_kind(nt, d) == NK_DefNode && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return -1;
+  for (int p = w->parent[d]; p >= 0; p = w->parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_block_kind(k) || k == NK_DefNode) return -1;
+    if (k == NK_SingletonClassNode) {
+      *single = 1;
+      if (nt_kind(nt, nt_ref(nt, p, "expression")) != NK_SelfNode) return -1;
+    }
+    if (nt_is_class_or_mod_kind(k)) {
+      const char *leaf = prog_const_leaf(nt, nt_ref(nt, p, "constant_path"));
+      return leaf ? prog_walk_class(w, leaf, k == NK_ModuleNode) : -1;
+    }
+  }
+  return -1;
+}
+static void prog_walk_push(ProgWalk *w, int node, int def, int owner) {
+  if (node < 0) return;
+  SP_VEC_ENSURE(w->w, w->cw, w->nw + 1, 64);
+  w->w[w->nw++] = (ProgWork){ node, def, owner };
+}
+static void prog_walk_reach(ProgWalk *w, int i) {
+  ProgWDef *d = &w->d[i];
+  if (d->done) return;
+  d->done = 1;
+  w->at[d->node] = w->stmt;
+  prog_walk_push(w, nt_ref(w->c->nt, d->node, "parameters"), i, d->owner);
+  prog_walk_push(w, nt_ref(w->c->nt, d->node, "body"), i, d->owner);
+}
+/* May def i's method run once its name is called on an object nothing is known of: is there one that has it, an
+   instance or, for a class method, the class itself read as a value? */
+static int prog_walk_has(const ProgWalk *w, const ProgWDef *d) {
+  return d->owner < 0 || w->made[d->owner];
+}
+static void prog_walk_name(ProgWalk *w, const char *nm) {
+  int n = nm ? anh_find(&w->names, nm) : -1;
+  if (n < 0 || (w->named[n] & 1)) return;
+  w->named[n] |= 1;
+  for (int i = w->first[n]; i >= 0; i = w->d[i].next) if (prog_walk_has(w, &w->d[i])) prog_walk_reach(w, i);
+}
+#define PROG_WALK_BIT(m, i, j, n) (((m)[(size_t)(i) * (size_t)(n) + (size_t)(j) / 8] >> ((j) % 8)) & 1)
+/* Is class cls top, or below it? */
+static int prog_walk_below(const ProgWalk *w, int cls, int top) { return PROG_WALK_BIT(w->above, cls, top, w->row); }
+/* May one object have the methods of both a and b: is a class of the program below both? */
+static int prog_walk_related(const ProgWalk *w, int a, int b) { return PROG_WALK_BIT(w->rel, a, b, w->row); }
+static void prog_walk_above(ProgWalk *w, int cls, int at) {
+  if (PROG_WALK_BIT(w->above, cls, at, w->row)) return;
+  w->above[(size_t)cls * (size_t)w->row + (size_t)at / 8] |= (unsigned char)(1 << (at % 8));
+  for (int i = 0; i < w->nsup; i++) if (w->sub[i] == at) prog_walk_above(w, cls, w->sup[i]);
+}
+static void prog_walk_relate(ProgWalk *w) {
+  int n = w->classes.n;
+  w->row = n / 8 + 1;
+  w->above = sp_xcalloc((size_t)n + 1, (size_t)w->row);
+  w->rel = sp_xcalloc((size_t)n + 1, (size_t)w->row);
+  for (int i = 0; i < n; i++) prog_walk_above(w, i, i);
+  for (int i = 0; i < n; i++)
+    for (int a = 0; a < n; a++) {
+      if (!prog_walk_below(w, i, a)) continue;
+      for (int b = 0; b < w->row; b++) w->rel[(size_t)a * (size_t)w->row + (size_t)b] |= w->above[(size_t)i * (size_t)w->row + (size_t)b];
+    }
+}
+/* An instance of class cls may exist, or module cls be mixed into some object, or either be a value itself */
+static void prog_walk_make(ProgWalk *w, int cls) {
+  if (cls < 0 || w->made[cls]) return;
+  w->made[cls] = 1;
+  for (int i = 0; i < w->nd; i++)
+    if (w->d[i].owner == cls && ((w->d[i].inst && w->d[i].cb) || (w->named[w->d[i].name] & (w->mod[cls] && w->value[cls] ? 3 : 1)))) prog_walk_reach(w, i);
+  for (int i = 0; i < w->nsup; i++) if (w->sub[i] == cls) prog_walk_make(w, w->sup[i]);
+}
+static void prog_walk_make_all(ProgWalk *w) {
+  if (w->made_all) return;
+  w->made_all = 1;
+  for (int i = 0; i < w->classes.n; i++) prog_walk_make(w, i);
+}
+/* An instance of the class self is, in a class method of owner or its body, or of one below it */
+static void prog_walk_make_self(ProgWalk *w, int owner) {
+  if (owner < 0 || w->mod[owner]) { prog_walk_make_all(w); return; }
+  for (int i = 0; i < w->classes.n; i++) if (!w->made[i] && prog_walk_below(w, i, owner)) prog_walk_make(w, i);
+}
+/* Does class cls, or one above it, define class method nm itself? */
+static int prog_walk_own_class_method(const ProgWalk *w, int cls, const char *nm) {
+  int n = cls >= 0 && nm ? anh_find(&w->names, nm) : -1;
+  for (int i = n >= 0 ? w->first[n] : -1; i >= 0; i = w->d[i].next)
+    if (!w->d[i].inst && w->d[i].owner >= 0 && prog_walk_below(w, cls, w->d[i].owner)) return 1;
+  return 0;
+}
+/* Does constant leaf name a class or module, and nothing else the program gives the name? In *cls the program's, -1
+   for a builtin's. */
+static int prog_walk_const_class(const ProgWalk *w, const char *leaf, int *cls) {
+  *cls = leaf ? anh_find(&w->classes, leaf) : -1;
+  return leaf && !anh_has(&w->written, leaf) && (*cls >= 0 || is_builtin_class_name(leaf));
+}
+/* Method nm is called on class or module cls (prog_walk_const_class): its own class methods and those above it, what a
+   module may give it, what every object or class has */
+static void prog_walk_class_call(ProgWalk *w, int cls, const char *nm) {
+  int n = nm ? anh_find(&w->names, nm) : -1;
+  for (int i = n >= 0 ? w->first[n] : -1; i >= 0; i = w->d[i].next) {
+    int o = w->d[i].owner;
+    const char *on = o >= 0 ? w->classes.key[o] : NULL;
+    if (o < 0 || is_object_root(on) || is_module_const_name(on) || is_class_const_name(on) ||
+        (w->d[i].inst ? w->mod[o] && w->made[o] : cls >= 0 && prog_walk_below(w, cls, o))) prog_walk_reach(w, i);
+  }
+}
+/* nm is called on self in owner's code, a class method or the body (single) or an instance method: a method an object
+   with that code may have, its class's, a relative's, or one of a module it may extend */
+static void prog_walk_self_call(ProgWalk *w, int owner, int single, const char *nm) {
+  int n = nm && owner >= 0 ? anh_find(&w->names, nm) : -1;
+  if (n >= 0) w->named[n] |= 2;
+  for (int i = n >= 0 ? w->first[n] : -1; i >= 0; i = w->d[i].next) {
+    int o = w->d[i].owner;
+    const char *on = o >= 0 ? w->classes.key[o] : NULL;
+    if (o < 0 || is_object_root(on) || (w->d[i].inst && w->mod[o] && w->value[o] && w->made[o]) ||
+        (single && (is_module_const_name(on) || is_class_const_name(on) || (w->d[i].inst && o == owner))) ||
+        (w->d[i].inst == !single && (prog_walk_related(w, owner, o)))) prog_walk_reach(w, i);
+  }
+}
+/* Does builtin method m call, or find, a method by the name it is given? */
+static int prog_walk_calls_by_name(const char *m) {
+  static const char *const DYN[] = { "send", "__send__", "public_send", "method", "public_method", "singleton_method",
+    "instance_method", "public_instance_method", "alias_method", "try", "try!", "enum_for", "to_enum", NULL };
+  for (int i = 0; m && DYN[i]; i++) if (sp_streq(m, DYN[i])) return 1;
+  return 0;
+}
+/* May literal node id, a String or a Symbol, name a method some code then calls? A String handed to a call that takes a
+   method's name (one made into a Symbol, or sent by way of a variable, is a name the program makes); a Symbol anywhere
+   but in a declaration of the method, or a question about it. */
+static int prog_walk_literal_names(const ProgWalk *w, int id) {
+  static const char *const DECL[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "ruby2_keywords", "define_method",
+    "define_singleton_method", "undef_method", "remove_method", "private_constant", "public_constant", "respond_to?",
+    "method_defined?", "public_method_defined?", "private_method_defined?", "protected_method_defined?",
+    "instance_variable_get", "instance_variable_set", "instance_variable_defined?", NULL };
+  const NodeTable *nt = w->c->nt;
+  int a = w->parent[id], call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? w->parent[a] : -1;
+  const char *m = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+  if (nt_kind(nt, id) == NK_SymbolNode) {
+    if (!m) return 1;
+    if (nt_ref(nt, call, "receiver") < 0 && visibility_of_name(m)) return 0;
+    if (nt_ref(nt, call, "receiver") < 0 && (sp_streq(m, "module_function") || sp_streq(m, "private_class_method") ||
+        sp_streq(m, "public_class_method"))) return 0;
+    for (int i = 0; DECL[i]; i++) if (sp_streq(m, DECL[i])) return 0;
+    return 1;
+  }
+  return m && (prog_walk_calls_by_name(m) || sp_streq(m, "inject") || sp_streq(m, "reduce") || !strncmp(m, "def_", 4) ||
+               strstr(m, "delegate"));
+}
+/* ...answer the names of methods */
+static int prog_walk_lists_names(const char *m) {
+  static const char *const LIST[] = { "instance_methods", "public_instance_methods", "private_instance_methods",
+    "protected_instance_methods", "methods", "public_methods", "private_methods", "protected_methods",
+    "singleton_methods", NULL };
+  for (int i = 0; m && LIST[i]; i++) if (sp_streq(m, LIST[i])) return 1;
+  return 0;
+}
+/* ...run a text */
+static int prog_walk_evals(const char *m) {
+  return m && (sp_streq(m, "eval") || sp_streq(m, "instance_eval") || sp_streq(m, "class_eval") || sp_streq(m, "module_eval"));
+}
+/* Does builtin method m run a block with its receiver as self? */
+static int prog_walk_runs_as_self(const char *m) {
+  static const char *const E[] = { "instance_eval", "class_eval", "module_eval", "instance_exec", "class_exec", "module_exec",
+    "define_singleton_method", NULL };
+  for (int i = 0; m && E[i]; i++) if (sp_streq(m, E[i])) return 1;
+  return 0;
+}
+/* The hooks named hook of the classes and modules args name (all of them where one is no constant) */
+static void prog_walk_hook(ProgWalk *w, const char *hook, const int *av, int an) {
+  const NodeTable *nt = w->c->nt;
+  int n = anh_find(&w->names, hook);
+  for (int i = n >= 0 ? w->first[n] : -1; i >= 0; i = w->d[i].next) {
+    int hit = w->d[i].inst || w->d[i].owner < 0;
+    for (int j = 0; j < an && !hit; j++) {
+      const char *leaf = prog_const_leaf(nt, av[j]);
+      int cls = leaf ? anh_find(&w->classes, leaf) : -1;
+      hit = cls < 0 || prog_walk_below(w, cls, w->d[i].owner);
+    }
+    if (hit) prog_walk_reach(w, i);
+  }
+}
+/* ...of those the mixin call m of the modules args name runs; every module's with no args */
+static void prog_walk_mixin(ProgWalk *w, const char *m, const int *av, int an) {
+  static const char *const H[][2] = { { "included", "append_features" }, { "extended", "extend_object" }, { "prepended", "prepend_features" } };
+  const char *const *h = H[sp_streq(m, "include") ? 0 : sp_streq(m, "extend") ? 1 : 2];
+  for (int i = 0; i < 2; i++) {
+    if (an) prog_walk_hook(w, h[i], av, an);
+    else prog_walk_name(w, h[i]);
+  }
+}
+/* The callbacks only a library that stores objects runs */
+static const char *const PROG_WALK_STORED[] = { "_load", "_dump", "marshal_load", "marshal_dump", "init_with", "encode_with", "to_json",
+  "json_create", NULL };
+static int prog_walk_is_stored(const char *m) {
+  for (int i = 0; m && PROG_WALK_STORED[i]; i++) if (sp_streq(m, PROG_WALK_STORED[i])) return 1;
+  return 0;
+}
+/* Constant leaf is read as a value */
+static void prog_walk_const(ProgWalk *w, const char *leaf) {
+  static const char *const MAKES[] = { "Marshal", "YAML", "Psych", "ObjectSpace", "JSON", NULL };
+  if (!leaf) return;
+  prog_walk_make(w, anh_find(&w->classes, leaf));
+  for (int i = 0; MAKES[i]; i++) if (sp_streq(leaf, MAKES[i])) {
+    prog_walk_make_all(w);
+    w->made_name = 1;
+    for (int j = 0; PROG_WALK_STORED[j]; j++) prog_walk_name(w, PROG_WALK_STORED[j]);
+  }
+}
+/* The constant node id gives a lambda, or NULL */
+static const char *prog_walk_lambda_const(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if ((k != NK_ConstantWriteNode && k != NK_ConstantPathWriteNode) || nt_kind(nt, nt_ref(nt, id, "value")) != NK_LambdaNode) return NULL;
+  return k == NK_ConstantWriteNode ? nt_str(nt, id, "name") : prog_const_leaf(nt, nt_ref(nt, id, "target"));
+}
+static void prog_walk_lambda(ProgWalk *w, const char *leaf) {
+  int i = leaf ? anh_find(&w->lams, leaf) : -1;
+  if (i < 0 || w->lam[i] < 0) return;
+  int l = w->lam[i];
+  w->lam[i] = -1;
+  prog_walk_push(w, l, -1, -1);
+}
+static void prog_walk_reflects(ProgWalk *w) {
+  prog_walk_make_all(w);
+  w->made_name = 1;
+  for (int i = 0; i < w->lams.n; i++) if (w->lam[i] >= 0) { prog_walk_push(w, w->lam[i], -1, -1); w->lam[i] = -1; }
+}
+/* The block parameter of def i, read by its own name */
+static int prog_walk_own_block(const ProgWalk *w, int i, int read) {
+  const NodeTable *nt = w->c->nt;
+  if (i < 0 || nt_kind(nt, read) != NK_LocalVariableReadNode) return 0;
+  int b = nt_ref(nt, nt_ref(nt, w->d[i].node, "parameters"), "block");
+  const char *bn = b >= 0 ? nt_str(nt, b, "name") : NULL;
+  if (!bn || !sp_streq(bn, nt_str(nt, read, "name"))) return 0;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, x) if (sp_streq(nt_str(nt, x, "name"), bn)) return 0;
+  return 1;
+}
+static void prog_walk_file(ProgWalk *w, int f) {
+  if (f <= 0 || f >= nt_nroots(w->c->nt) || w->file_done[f]) return;
+  w->file_done[f] = 1;
+  prog_walk_push(w, nt_root(w->c->nt, f), -1, -1);
+}
+static void prog_walk_node(ProgWalk *w, int id, int def, int owner, int in_block);
+static void prog_walk_call(ProgWalk *w, int id, int def, int owner, int in_block) {
+  const NodeTable *nt = w->c->nt;
+  const char *m = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  const char *rl = recv >= 0 ? prog_const_leaf(nt, recv) : NULL;
+  if (!m) { w->all = 1; return; }
+  if (sp_streq(m, "new") || sp_streq(m, "allocate")) {
+    int rk_self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+    int self_class = recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_CLASS) &&
+                     (nt_ref(nt, recv, "receiver") < 0 || nt_kind(nt, nt_ref(nt, recv, "receiver")) == NK_SelfNode);
+    /* (the receiver may be Class where it is no class the program names, nor self's) */
+    int known = rl && !anh_has(&w->written, rl) && !is_class_const_name(rl) && (anh_find(&w->classes, rl) >= 0 || is_builtin_class_name(rl));
+    if (rl ? !known : !rk_self && !self_class) prog_walk_hook(w, "inherited", av, an);
+    if (rl) prog_walk_const(w, rl);
+    else if ((rk_self || self_class) && !in_block) prog_walk_make_self(w, owner);
+    else prog_walk_make_all(w);
+  }
+  else if (rl && (anh_has(&w->written, rl) || !prog_walk_own_class_method(w, anh_find(&w->classes, rl), m))) prog_walk_const(w, rl);
+  /* (a module's own functions: `module_function`, `extend self`) */
+  if (sp_streq(m, "module_function") || (sp_streq(m, "extend") && an > 0 && nt_kind(nt, av[0]) == NK_SelfNode)) prog_walk_make(w, owner);
+  if (is_mixin_call(m)) prog_walk_mixin(w, m, av, an);
+  if (is_constant_or_object_reflection(m) || sp_streq(m, "subclasses") || sp_streq(m, "descendants")) prog_walk_reflects(w);
+  if (sp_streq(m, "binding") || (prog_walk_evals(m) && an > 0)) w->all = 1;
+  if (is_symbol_conversion(m) || prog_walk_lists_names(m)) w->made_name = 1;
+  int computed = 0;
+  for (int i = 0; i < an && i < (sp_streq(m, "alias_method") ? 2 : 1); i++) computed |= !nt_is_str_or_sym_kind(nt_kind(nt, av[i]));
+  if (prog_walk_calls_by_name(m) && computed) w->all = 1;
+  if ((sp_streq(m, "inject") || sp_streq(m, "reduce")) && an > 0 && nt_ref(nt, id, "block") < 0 &&
+      !nt_is_str_or_sym_kind(nt_kind(nt, av[an - 1]))) w->all = 1;
+}
+/* A hook a mixin or a subclass runs, asked at each (prog_walk_hook) */
+static int prog_walk_is_hook(const char *m) {
+  static const char *const H[] = { "inherited", "included", "append_features", "extended", "extend_object", "prepended",
+    "prepend_features", NULL };
+  for (int i = 0; m && H[i]; i++) if (sp_streq(m, H[i])) return 1;
+  return 0;
+}
+/* Is constant node id an argument of a bare `include` or `prepend`? */
+static int prog_walk_included(const ProgWalk *w, int id) {
+  const NodeTable *nt = w->c->nt;
+  int a = w->parent[id], call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? w->parent[a] : -1;
+  const char *m = call >= 0 && nt_kind(nt, call) == NK_CallNode && nt_ref(nt, call, "receiver") < 0 ? nt_str(nt, call, "name") : NULL;
+  return m && is_mixin_call(m) && !sp_streq(m, "extend");
+}
+/* The code under node id runs: in def (-1: none) of class or module owner */
+static void prog_walk_node(ProgWalk *w, int id, int def, int owner, int in_block) {
+  const NodeTable *nt = w->c->nt;
+  if (id < 0 || w->all) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_NilNode) return;   /* (code dropped in place keeps its fields) */
+  if (k == NK_DefNode) {
+    if (nt_kind(nt, nt_ref(nt, id, "receiver")) != NK_SelfNode) prog_walk_node(w, nt_ref(nt, id, "receiver"), def, owner, in_block);
+    /* (a callback of an object that may exist already: main, a builtin's, one of a class the tree does not name) */
+    for (int n = anh_find(&w->names, nt_str(nt, id, "name")), i = n >= 0 ? w->first[n] : -1; i >= 0; i = w->d[i].next)
+      if (w->d[i].node == id && w->d[i].cb && (w->d[i].owner < 0 || (w->d[i].inst && w->made[w->d[i].owner]))) prog_walk_reach(w, i);
+    return;
+  }
+  if (k == NK_LoadNode) {
+    if (prog_load_open(nt, id)) { w->all = 1; return; }
+    int nc = prog_load_ncand(nt, id);
+    for (int i = 0; i < (nc ? nc : 1); i++) {
+      int f = nc ? prog_load_cand(nt, id, i) : (int)nt_int(nt, id, "target_file", -1), by = f > 0 ? prog_load_by(w->c, f) : -1;
+      if (by >= 0 && w->pos[by] >= 0 && w->pos[by] <= w->k) continue;   /* (it has run, or runs next) */
+      prog_walk_file(w, f);
+    }
+    return;
+  }
+  if (nt_is_class_or_mod_kind(k)) {
+    const char *leaf = prog_const_leaf(nt, nt_ref(nt, id, "constant_path"));
+    int cls = leaf ? anh_find(&w->classes, leaf) : -1, sup = k == NK_ClassNode ? nt_ref(nt, id, "superclass") : -1;
+    if (sup >= 0) {
+      if (!prog_const_leaf(nt, sup)) prog_walk_node(w, sup, def, owner, in_block);
+      prog_walk_hook(w, "inherited", &sup, 1);
+    }
+    /* (a class's own callbacks, `def self.method_missing`, once its body runs) */
+    for (int i = 0; cls >= 0 && i < w->nd; i++)
+      if (!w->d[i].inst && w->d[i].cb && !w->d[i].done && w->d[i].owner >= 0 && prog_walk_below(w, cls, w->d[i].owner)) prog_walk_reach(w, i);
+    prog_walk_node(w, nt_ref(nt, id, "body"), -1, cls, 0);
+    return;
+  }
+  if (prog_walk_lambda_const(nt, id)) {
+    int i = anh_find(&w->lams, prog_walk_lambda_const(nt, id));
+    if (i >= 0 && w->lam[i] == nt_ref(nt, id, "value")) return;
+  }
+  if (k == NK_SingletonClassNode) {   /* (`class << self` reads no self) */
+    int e = nt_ref(nt, id, "expression");
+    if (nt_kind(nt, e) != NK_SelfNode) prog_walk_node(w, e, def, owner, in_block);
+    prog_walk_node(w, nt_ref(nt, id, "body"), def, owner, in_block);
+    return;
+  }
+  if (nt_is_const_ref_kind(k)) {
+    const char *leaf = nt_str(nt, id, "name");
+    int p = w->parent[id];
+    /* (a module a class's body includes is in an object once the class has one) */
+    if (owner >= 0 && def < 0 && !in_block && !w->made[owner] && prog_walk_included(w, id) && anh_find(&w->classes, leaf) >= 0) return;
+    int recv = p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id;   /* (asked at the call) */
+    int path = p >= 0 && nt_kind(nt, p) == NK_ConstantPathNode;
+    if (!recv && !path) prog_walk_const(w, leaf);
+    prog_walk_lambda(w, leaf);
+    if (k == NK_ConstantPathNode) prog_walk_node(w, nt_ref(nt, id, "parent"), def, owner, in_block);
+    return;
+  }
+  if (k == NK_CallNode) prog_walk_call(w, id, def, owner, in_block);
+  if (nt_is_op_write_kind(k) && nt_ref(nt, id, "receiver") >= 0) {   /* (its receiver is no value only) */
+    const char *rl = prog_const_leaf(nt, nt_ref(nt, id, "receiver"));
+    if (rl) prog_walk_const(w, rl);
+  }
+  if (k == NK_InterpolatedSymbolNode) w->made_name = 1;
+  if (k == NK_SymbolNode || (k == NK_StringNode && prog_walk_literal_names(w, id))) {
+    const char *s = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
+    if (prog_walk_calls_by_name(s) || prog_walk_evals(s) || (s && sp_streq(s, "binding"))) w->all = 1;
+    if (prog_walk_lists_names(s) || is_symbol_conversion(s)) w->made_name = 1;
+    if (s && (sp_streq(s, "new") || sp_streq(s, "allocate"))) { prog_walk_make_all(w); prog_walk_name(w, "inherited"); }
+    if (s && is_mixin_call(s)) prog_walk_mixin(w, s, NULL, 0);
+  }
+  if (k == NK_BlockArgumentNode) {
+    int e = nt_ref(nt, id, "expression");
+    if (e >= 0 && nt_kind(nt, e) != NK_SymbolNode && nt_kind(nt, e) != NK_LambdaNode && !prog_walk_own_block(w, def, e)) w->takes_name = 1;
+  }
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) {
+    const char *dn = def >= 0 ? nt_str(nt, w->d[def].node, "name") : NULL;
+    if (!dn) w->all = 1;
+    prog_walk_name(w, dn);
+    if (def >= 0) prog_walk_self_call(w, owner, !w->d[def].inst, dn);
+    if (dn && (sp_streq(dn, "new") || sp_streq(dn, "allocate"))) prog_walk_make_self(w, in_block ? -1 : owner);
+  }
+  int on_class = 0, rcls = -1, on_self = owner >= 0 && (def < 0 || !w->d[def].inst);   /* (self is the class) */
+  if (k == NK_SelfNode && on_self) {
+    int p = w->parent[id];
+    if (!(p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id)) prog_walk_make_self(w, owner);
+  }
+  int self_call = owner >= 0 && (k == NK_CallNode || nt_is_op_write_kind(k)) &&
+                  (nt_ref(nt, id, "receiver") < 0 || nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode);
+  if (self_call)
+    for (int j = 0, n = nt_num_strs(nt, id); j < n; j++) prog_walk_self_call(w, owner, on_self, nt_str_val_at(nt, id, j));
+  if (self_call && on_self && k == NK_CallNode && prog_walk_runs_as_self(nt_str(nt, id, "name"))) prog_walk_make_self(w, owner);
+  /* (a block may run with another self, and a module's code in an object that extends it) */
+  self_call = self_call && !in_block && !(w->mod[owner] && w->value[owner]);
+  if (k == NK_CallNode && nt_ref(nt, id, "receiver") >= 0 &&
+      prog_walk_const_class(w, prog_const_leaf(nt, nt_ref(nt, id, "receiver")), &rcls)) {
+    on_class = 1;
+    prog_walk_class_call(w, rcls, nt_str(nt, id, "name"));
+  }
+  if (!nt_is_lvar_kind(k) && !nt_is_param_kind(k) && k != NK_BlockLocalVariableNode && !(nt_kind_traits(k) & (NTK_CONST | NTK_CPATH)) &&
+      ((k != NK_StringNode && k != NK_SymbolNode) || prog_walk_literal_names(w, id)) &&
+      /* (a Symbol alone in a class body is the value a def left there) */
+      !(k == NK_SymbolNode && def < 0 && !in_block && w->parent[id] >= 0 && nt_kind(nt, w->parent[id]) == NK_StatementsNode))
+    for (int j = 0, n = nt_num_strs(nt, id); j < n; j++) {
+      const char *key = nt_str_key_at(nt, id, j);
+      if ((on_class && sp_streq(key, "name")) || self_call) continue;
+      if (!sp_streq(key, "wname") && !sp_streq(key, "locals")) prog_walk_name(w, nt_str_val_at(nt, id, j));
+    }
+  if (nt_implied_possible(nt, id)) {
+    NtImplied im[16];
+    int n = nt_implied_calls(nt, id, im, 16);
+    for (int j = 0; j < n && j < 16; j++) prog_walk_name(w, im[j].name);
+  }
+  if (w->made_name && w->takes_name) w->all = 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (ch >= 0) prog_walk_node(w, ch, def, owner, in_block || nt_is_block_kind(k));
+}
+/* The top-level statement of the order seq[0..sn) that first may run each def's body, into at[def's node], -1 for one
+   no statement reaches; *all: the statement from which any may run, -1 none */
+static int *prog_walk_program(Compiler *c, const int *parent, const int *pos, const int *seq, int sn, int *all) {
+  const NodeTable *nt = c->nt;
+  ProgWalk w = { .c = c, .parent = parent, .pos = pos, .stmt = -1 };
+  w.at = sp_xmalloc(sizeof(int) * ((size_t)nt->count + 1));
+  for (int i = 0; i < nt->count; i++) w.at[i] = -1;
+  w.file_done = sp_xcalloc((size_t)nt_nroots(nt) + 1, 1);
+  int cfirst = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *nm = nt_str(nt, d, "name");
+    int single = 0, owner = prog_walk_owner(&w, d, &single);
+    if (!nm) continue;
+    int n = anh_find(&w.names, nm);
+    if (n < 0) { anh_add(&w.names, nm); n = w.names.n - 1; SP_VEC_ENSURE(w.first, cfirst, n + 1, 64); w.first[n] = -1; }
+    /* (an operator too: Array#sum adds with the elements' own `+`) */
+    unsigned char cb = !prog_walk_is_hook(nm) && !prog_walk_is_stored(nm) &&
+                       (pum_name_is_implicit_callback(nm) || (!single && !isalpha((unsigned char)nm[0]) && nm[0] != '_'));
+    SP_VEC_ENSURE(w.d, w.cd, w.nd + 1, 64);
+    w.d[w.nd] = (ProgWDef){ d, n, owner, w.first[n], (unsigned char)!single, cb, 0 };
+    w.first[n] = w.nd++;
+  }
+  w.named = sp_xcalloc((size_t)w.names.n + 1, 1);
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *a = prog_const_leaf(nt, nt_ref(nt, k, "constant_path")), *b = prog_const_leaf(nt, nt_ref(nt, k, "superclass"));
+    int ca = a ? prog_walk_class(&w, a, 0) : -1, cb = b ? prog_walk_class(&w, b, 0) : -1;
+    if (ca < 0 || cb < 0) continue;
+    SP_VEC_ENSURE(w.sub, w.csup, w.nsup + 1, 64);
+    SP_VEC_ENSURE(w.sup, w.csup2, w.nsup + 1, 64);
+    w.sub[w.nsup] = ca; w.sup[w.nsup++] = cb;
+  }
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_ConstantPathNode : NK_ConstantReadNode, k) {
+      const char *b = nt_str(nt, k, "name");
+      int single = 0, ca = b ? prog_walk_owner(&w, k, &single) : -1, p = parent[k];
+      if (ca < 0 || single || !prog_walk_included(&w, k)) {
+        /* (not a header's, a path's scope or a receiver) */
+        int m = b ? anh_find(&w.classes, b) : -1;
+        if (m >= 0 && !(p >= 0 && (nt_is_class_or_mod_kind(nt_kind(nt, p)) || nt_kind(nt, p) == NK_ConstantPathNode ||
+                                   (nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == k)))) w.value[m] = 1;
+        continue;
+      }
+      int cb = prog_walk_class(&w, b, 1);
+      SP_VEC_ENSURE(w.sub, w.csup, w.nsup + 1, 64);
+      SP_VEC_ENSURE(w.sup, w.csup2, w.nsup + 1, 64);
+      w.sub[w.nsup] = ca; w.sup[w.nsup++] = cb;
+    }
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, k) {
+      const char *nm = prog_walk_lambda_const(nt, k), *wn = pass ? prog_const_leaf(nt, nt_ref(nt, k, "target")) : nt_str(nt, k, "name");
+      if (wn && !anh_has(&w.written, wn)) anh_add(&w.written, wn);
+      if (!nm || anh_has(&w.lams, nm)) continue;   /* (a second of the name runs where it stands) */
+      anh_add(&w.lams, nm);
+      SP_VEC_ENSURE(w.lam, w.clam, w.lams.n, 8);
+      w.lam[w.lams.n - 1] = nt_ref(nt, k, "value");
+    }
+  for (int i = 0; i < w.classes.n; i++) {   /* (a builtin's instances are there before the program) */
+    const char *cn = w.classes.key[i];
+    w.made[i] = (unsigned char)(is_builtin_class_name(cn) || is_object_root(cn) || sp_streq(cn, "Comparable") || sp_streq(cn, "Enumerable"));
+  }
+  prog_walk_relate(&w);
+  *all = -1;
+  for (int k = 0; k < sn && !w.all; k++) {
+    w.k = k; w.stmt = seq[k];
+    prog_walk_push(&w, seq[k], -1, -1);
+    while (w.nw > 0 && !w.all) { ProgWork x = w.w[--w.nw]; prog_walk_node(&w, x.node, x.def, x.owner, 0); }
+    if (w.all) *all = seq[k];
+  }
+  anh_free(&w.names); anh_free(&w.classes); anh_free(&w.lams); anh_free(&w.written);
+  free(w.first); free(w.named); free(w.d); free(w.made); free(w.mod); free(w.value); free(w.above); free(w.rel);
+  free(w.sub); free(w.sup); free(w.lam); free(w.w); free(w.file_done);
+  return w.at;
+}
+
 /* The loads whose path is computed, with what bounds the first run of each (prog_cand_first) */
 typedef struct {
   ProgCandLoad *v; int n, cap;
   ANameHash named; int *makers, nmakers;
   ProgFirstRun fr; ProgEarliestCtx ec;
+  int *at, all;   /* where a def's body first runs (prog_walk_program), NULL before it is asked */
 } ProgCands;
 static void prog_cands_init(Compiler *c, const unsigned char *seen, ProgCands *q) {
   const NodeTable *nt = c->nt;
@@ -2815,6 +3363,7 @@ static void prog_cands_free(ProgCands *q) {
   for (int i = 0; i < q->fr.nm; i++) { free(q->fr.m[i].top); free(q->fr.m[i].file); free(q->fr.m[i].def); }
   free(q->fr.m);
   free(q->v);
+  free(q->at);
 }
 /* The order (pos) changed: what the files' first runs were found from it is asked again */
 static void prog_cands_reorder(ProgCands *q) {
@@ -2841,6 +3390,11 @@ static int prog_cand_first(ProgCands *q, const int *pos, int ci) {
       first = m < 0 ? -1 : m < first ? m : first;
     }
     if (first > sp) sp = first;
+  }
+  if (q->at && l->def >= 0) {
+    int s = q->at[l->def], at = s < 0 ? INT_MAX : pos[s], any = q->all < 0 ? INT_MAX : pos[q->all];
+    if (any < at) at = any;
+    if (at > sp) sp = at;
   }
   return sp;
 }
@@ -2872,6 +3426,10 @@ static void prog_unplace_candidates(Compiler *c, ProgCands *q, const unsigned ch
       if (l >= 0 && pos[l] < 0) { nt_node_set_int(nt, nt_root(nt, f), "load_by", -1); again = 1; }
     }
     prog_cands_reorder(q);
+    int in_def = 0;
+    for (int ci = 0; ci < q->n; ci++) in_def |= q->v[ci].def >= 0;
+    free(q->at);
+    q->at = in_def ? prog_walk_program(c, q->fr.parent, pos, seq, sn, &q->all) : NULL;
     for (int ci = 0; ci < q->n; ci++) {
       int id = q->v[ci].id, nc = q->v[ci].nc, open = q->v[ci].open, sp = prog_cand_first(q, pos, ci);
       for (int k = 0; k < (open ? n - 1 : nc); k++) {
@@ -2922,10 +3480,10 @@ static int prog_stmt_meet(const Compiler *c, int *a, int *b) {
    when both are in the order and T comes after S, compared in the first file that holds both (prog_stmt_meet; in
    one statement it may run ahead of the site). Otherwise it may: f keeps its own region. Asked of the
    loads the program runs (seen). */
-typedef struct { int file, top_stmt; } ProgOpenLoad;
+typedef struct { int file, top_stmt, cand; } ProgOpenLoad;
 
-static int prog_open_may_run_first(const Compiler *c, const ProgOpenLoad *opens, int nopens, const int *pos,
-                                   int f, int S) {
+static int prog_open_may_run_first(const Compiler *c, ProgCands *q, const ProgOpenLoad *opens, int nopens, const int *pos,
+                                   const int *seq, int sn, int f, int S) {
   const NodeTable *nt = c->nt;
   for (int i = 0; i < nopens; i++) {
     int g = opens[i].file;
@@ -2939,6 +3497,10 @@ static int prog_open_may_run_first(const Compiler *c, const ProgOpenLoad *opens,
     }
     if (through) continue;
     int T = opens[i].top_stmt, U = S;
+    /* (one in a method: the statement from which the method may first run) */
+    int first = pos && opens[i].cand >= 0 && q->v[opens[i].cand].def >= 0 ? prog_cand_first(q, pos, opens[i].cand) : -1;
+    if (first >= sn) continue;
+    if (first >= 0) T = seq[first];
     /* (a file placed at a require runs within that require's statement, load_stmt, wherever the order lists its own
        statements: the two are compared in the first file that holds both, each climbed to its statement there) */
     if (T >= 0 && U >= 0 && !prog_stmt_meet(c, &T, &U)) return 1;
@@ -2999,7 +3561,9 @@ void prog_settle_files(Compiler *c) {
     NT_FOREACH_KIND(nt, NK_LoadNode, o) {
       if (!seen[o] || !prog_load_open(nt, o)) continue;
       SP_VEC_ENSURE(opens, capopens, nopens + 1, 8);
-      opens[nopens++] = (ProgOpenLoad){ prog_file_of(nt, o), prog_top_stmt_of(c, parent, o) };
+      int ci = 0;
+      while (ci < cands.n && cands.v[ci].id != o) ci++;
+      opens[nopens++] = (ProgOpenLoad){ prog_file_of(nt, o), prog_top_stmt_of(c, parent, o), ci < cands.n ? ci : -1 };
     }
   }
   for (int round = 0, again = 1; again && round <= n; round++) {
@@ -3036,7 +3600,7 @@ void prog_settle_files(Compiler *c) {
           if (q.nf_file[k] == f && (first < 0 || pos[q.nf_at[k]] <= firstpos)) all = 0;   /* may run it first */
         if (all && first >= 0) { by = first; stmt = first; }
       }
-      if (by < 0 || (nopens && prog_open_may_run_first(c, opens, nopens, pos, f, stmt)) ||
+      if (by < 0 || (nopens && prog_open_may_run_first(c, &cands, opens, nopens, pos, seq, sn, f, stmt)) ||
           (spoil[f] && !prog_cands_run_after(&cands, pos, f, stmt))) { unplaced++; continue; }
       nt_node_set_int(nt, nt_root(nt, f), "load_by", by);
       nt_node_set_int(nt, nt_root(nt, f), "load_stmt", stmt);

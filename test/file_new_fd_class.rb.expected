@@ -1,0 +1,22 @@
+File
+true
+nil
+"#<File:fd N>"
+"#<File:(closed)>"
+File
+true
+""
+"#<File:>"
+"#<File: (closed)>"
+File
+true
+"named"
+"#<File:named>"
+"#<File:named (closed)>"
+File
+true
+nil
+"#<File:fd N>"
+"#<File:(closed)>"
+IO
+false

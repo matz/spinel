@@ -1,0 +1,35 @@
+"US-ASCII"
+explicit: ["\xC3\xA9", #<Encoding:UTF-8>, true]
+plain: ["??", #<Encoding:US-ASCII>, true]
+bad: ["a?b", #<Encoding:US-ASCII>, true]
+bytes: ["a?b", #<Encoding:US-ASCII>, true]
+invalid nil: ["a?b", #<Encoding:US-ASCII>, true]
+replace: ["a!b", #<Encoding:US-ASCII>, true]
+undef: ["a?", #<Encoding:US-ASCII>, true]
+"UTF-8"
+explicit: ["\xC3\xA9", #<Encoding:UTF-8>, true]
+plain: ["\xC3\xA9\xE2\x82\xAC", #<Encoding:UTF-8>, true]
+bad: ["a\xFFb", #<Encoding:UTF-8>, false]
+bytes: ["a\xEF\xBF\xBDb", #<Encoding:UTF-8>, true]
+invalid nil: ["a\xFFb", #<Encoding:UTF-8>, false]
+replace: ["a!b", #<Encoding:UTF-8>, true]
+undef: ["a\xE2\x82\xAC", #<Encoding:UTF-8>, true]
+"ASCII-8BIT"
+explicit: ["\xC3\xA9", #<Encoding:UTF-8>, true]
+plain: ["??", #<Encoding:BINARY (ASCII-8BIT)>, true]
+bad: ["a?b", #<Encoding:BINARY (ASCII-8BIT)>, true]
+bytes: ["a\xFFb", #<Encoding:BINARY (ASCII-8BIT)>, true]
+invalid nil: ["a?b", #<Encoding:BINARY (ASCII-8BIT)>, true]
+replace: ["a!b", #<Encoding:BINARY (ASCII-8BIT)>, true]
+undef: ["a?", #<Encoding:BINARY (ASCII-8BIT)>, true]
+nil
+explicit: ["\xC3\xA9", #<Encoding:UTF-8>, true]
+plain: ["\xC3\xA9\xE2\x82\xAC", #<Encoding:UTF-8>, true]
+bad: ["a\xFFb", #<Encoding:UTF-8>, false]
+bytes: ["a\xFFb", #<Encoding:BINARY (ASCII-8BIT)>, true]
+invalid nil: ["a\xFFb", #<Encoding:UTF-8>, false]
+replace: ["a!b", #<Encoding:UTF-8>, true]
+undef: ["a\xE2\x82\xAC", #<Encoding:UTF-8>, true]
+[63]
+#<Encoding:US-ASCII>
+#<Encoding:US-ASCII>

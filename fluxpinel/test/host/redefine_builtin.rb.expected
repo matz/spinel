@@ -1,0 +1,50 @@
+cannot redefine String#upcase: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Integer#+: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Array#tap: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Object#==: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine BasicObject#initialize: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Kernel#format: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Enumerable#map: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Comparable#clamp: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Object#method_missing: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Enumerable#to_s: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Object#format: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Object#puts: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String.new: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine File.read: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Array.name: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Time.now: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Process::Status.wait: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Process::Status#success?: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#upcase: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#upcase: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#upcase: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#size: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine Thread#name: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#upcase: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#upcase: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#upcase: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#tap: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#then: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#upcase: it is a builtin method, and compiled code keeps the old one. Give the method another name
+cannot redefine String#upcase: it is a builtin method, and compiled code keeps the old one. Give the method another name
+[3]
+"A"
+"B"
+3
+[3]
+"4"
+true
+"A!!"
+"b"
+"C"
+"of an object"
+2
+0
+note
+true
+any
+N
+local
+one
+local

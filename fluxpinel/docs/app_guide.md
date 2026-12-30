@@ -142,12 +142,9 @@ interpreter loads such a file.
   the whole app is important.
 - **Reason.** The build has no rule that gives an `eval` alone to the
   interpreter. The interpreter runs all of an app that has one. For an
-  `eval` in a method, the build tells `FILE:LINE: eval is not supported`
-  and `spinel compiles a place of it to a raise`. For an `eval` at the
-  top level, the build tells `no rule for FILE:LINE: unsupported eval of
-  a runtime string`. For an app that has a refused place and an `eval`
-  in a method, the build tells `no rule for FILE:LINE: eval is not
-  supported`.
+  `eval` in a method, the build tells `no rule for FILE:LINE: eval is
+  not supported`. For an `eval` at the top level, the build tells `no
+  rule for FILE:LINE: unsupported eval of a runtime string`.
 - One `eval` in the compiled code has this effect, also in a method
   that the app does not call.
 - A file that the app reads with `load` can use `eval`. The
@@ -296,3 +293,39 @@ This rule applies only when you give `--ext-class`.
 - Example: in the `spinatra` example, a helper of the app has a memo,
   `def user = @user ||= find_user`. The compiled class has `@status`,
   so the app calls `status 404` and does not write `@status = 404`.
+
+### 3.15 Make the ERB where the app gives it the binding
+
+An ERB with a `binding` goes to the interpreter, and the rest of the
+app stays compiled code:
+
+```ruby
+def render(path)
+  ERB.new(File.read(path), trim_mode: "-").result(binding)
+end
+```
+
+- **Rule.** Write `ERB.new(...)` and `.result(binding)` (or
+  `.run(binding)`) in one expression, on one line. Give `ERB.new` the
+  template, and only the keywords `trim_mode: "-"`, `trim_mode: nil`
+  and `eoutvar:`. For a method of a class, write `def self.render`.
+  The build leaves a place in the body of `class << self`.
+- **Reason.** The compiled part makes the Ruby source of the template,
+  and the interpreter runs one `eval` of that source. The build must
+  see in the text of the file that the receiver is a new ERB. The erb
+  package of spinel has no other `trim_mode`. For any other form, the
+  interpreter runs all of the app, and the build tells the reason.
+- **Rule.** In the template, read the locals and the instance
+  variables, and call the public methods of the class. Keep a helper
+  that a template calls public.
+- **Reason.** The template gets copies of the locals of the place. It
+  does not have the rest of the frame of the method:
+  - A write of a local in the template does not go back to the method.
+  - `yield`, `return` and a class variable raise an error.
+  - A call of a private method raises `NoMethodError` in an app that
+    has not run a `load` of a file.
+  - A global variable of the app is `nil`, and so is `__method__`.
+    `block_given?` is false.
+  - A write of an instance variable that the compiled class has raises
+    `NotImplementedError` (section 3.14).
+- The build tells these limits on the line of each such place.

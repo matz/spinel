@@ -640,6 +640,12 @@ fi
 # round. Read off every node of the program that made the whole compile's work
 # 2.50x; asked once for a name in a pass it is 2.02x (program_defines_eval).
 : "${CLASS_VALUE_CLASS_EVALS_LIMIT:=2.25}"
+# A flat_map on a receiver only the run knows, N classes with one #each and a
+# flat_map defined after an object was made (test/scale/late_own_enum_method.sh),
+# compiled to C at N=20 and N=40: the call has an arm per class. Each arm's
+# call as written was split by every class again, which made the pass's work
+# 3.67x; split once it is 2.38x (bec_keep_split_marks).
+: "${LATE_OWN_ENUM_METHOD_LIMIT:=2.9}"
 # N classes with a method `score` each (half on a parent class with a
 # subclass) and N reading calls of another class's `score`
 # (test/scale/unread_name_sites.sh), compiled to C at N=200 and N=400: the
@@ -1431,6 +1437,9 @@ add_job case_ratio -s an_desugar_register held_code_asks 100 200 "$HELD_CODE_ASK
 add_job case_ratio class_value_class_evals 200 400 "$CLASS_VALUE_CLASS_EVALS_LIMIT" \
   "class_eval on a class value work at 2x the methods is" \
   "program_defines_name scanned every node for each class_eval on a class value"
+add_job case_ratio -s desugar_builtin_enum_calls late_own_enum_method 20 40 "$LATE_OWN_ENUM_METHOD_LIMIT" \
+  "a late Enumerable method's call work at 2x the classes is" \
+  "an arm of a split Enumerable call was split again by every class: see bec_keep_split_marks"
 add_job case_ratio -s an_unread_returns unread_name_sites 200 400 "$UNREAD_NAME_SITES_LIMIT" \
   "unread-returns work at 2x the methods of a name and its reading calls is" \
   "cplan_value_may_reach scanned every class for a method's class family per reading call"

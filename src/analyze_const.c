@@ -885,6 +885,71 @@ void an_const_presence(Compiler *c) {
 int const_has_flag(const LocalVar *lv) {
   return lv && (lv->const_removed || (lv->const_early && (lv->type == TY_NIL || is_scalar_ret(lv->type))) || lv->type == TY_VOID);
 }
+/* Is v, a constant write's value, one that never comes: a read of a constant nothing sets (never[k], of each constant of
+   that last name), a call on such a value, or the local a write of `m::X = v` holds one in? */
+static int const_value_never(Compiler *c, int v, const char *never, int depth) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  if (v < 0 || depth > 64) return 0;
+  NodeKind k = nt_kind(nt, v);
+  if (k != NK_LocalVariableReadNode && comp_ntype(c, v) != TY_UNKNOWN) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  if (!nm) return 0;
+  if (k == NK_CallNode)
+    return nt_ref(nt, v, "receiver") >= 0 && !nt_safe_nav(nt, v) && const_value_never(c, nt_ref(nt, v, "receiver"), never, depth + 1);
+  if (k == NK_LocalVariableReadNode) {
+    int n = 0;
+    if (strncmp(nm, "__cw_v", 6) != 0) return 0;
+    for (int w = an_local_writes_named_first(c, nm); w >= 0; w = an_local_writes_named_next(w), n++)
+      if (!const_value_never(c, nt_ref(nt, w, "value"), never, depth + 1)) return 0;
+    return n > 0;
+  }
+  if (!nt_is_const_ref_kind(k)) return 0;
+  int held = 0;
+  for (int i = 0; i < c->nconsts; i++)
+    if (sp_streq(const_key_leaf(c->consts[i].name), nm)) { if (!never[i]) return 0; held = 1; }
+  if (!held) return 0;   /* (a name of none of the program's is a builtin's, or refused as what it is) */
+  for (int i = 0; i < c->nclasses; i++) {
+    const char *cn = class_ruby_name(c, i);
+    if (cn && sp_streq(class_leaf(cn), nm)) return 0;
+  }
+  return 1;
+}
+/* A constant whose every write takes a value that never comes, `X = X + 1` with nothing else to set X, is never set, as
+   the one of `X = raise ..` is: TY_VOID (const_has_flag). Once inference has settled. */
+void an_consts_never_set(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  /* (those from the third on read X first, so none of them is the one that sets it) */
+  static const NodeKind kinds[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode, NK_ConstantOperatorWriteNode,
+                                    NK_ConstantPathOperatorWriteNode, NK_ConstantAndWriteNode, NK_ConstantPathAndWriteNode };
+  static const NodeKind sets[] = { NK_ConstantOrWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantTargetNode,
+                                   NK_ConstantPathTargetNode };
+  if (c->nconsts < 1) return;
+  char *never = sp_xcalloc((size_t)c->nconsts, 1);
+  int any = 0;
+  for (int k = 0; k < 6; k++) NT_FOREACH_KIND(nt, kinds[k], w) {
+    HolderRef h;
+    if (nt_ref(nt, w, "value") < 0 || !holder_of_node(c, w, &h) || h.kind != HK_CONST || !h.lv || h.lv->type != TY_UNKNOWN) continue;
+    never[h.lv - c->consts] = 1;
+    any = 1;
+  }
+  for (int k = 0; any && k < 4; k++) NT_FOREACH_KIND(nt, sets[k], w) {
+    HolderRef h;
+    if (holder_of_node(c, w, &h) && h.kind == HK_CONST && h.lv) never[h.lv - c->consts] = 0;
+  }
+  for (int changed = any; changed;) {
+    changed = 0;
+    for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, kinds[k], w) {
+      HolderRef h;
+      if (!holder_of_node(c, w, &h) || h.kind != HK_CONST || !h.lv || !never[h.lv - c->consts]) continue;
+      if (const_value_never(c, nt_ref(nt, w, "value"), never, 0)) continue;
+      never[h.lv - c->consts] = 0;
+      changed = 1;
+    }
+  }
+  for (int i = 0; i < c->nconsts; i++) if (never[i]) lv_set_type(&c->consts[i], TY_VOID);
+  free(never);
+}
 /* A header in an unplaced file, and a path write's builder (`A::B =
    Class.new do ... end`, which a value path write was before it), have not
    made their class present merely by being registered in the compiler's
@@ -978,7 +1043,7 @@ int an_class_needs_presence(Compiler *c, int ci) {
   if (c->classes[ci].is_builtin_const || builtin_class_id(c->classes[ci].name) ||
       is_builtin_exception_name(c->classes[ci].name)) return 0;
   /* (a singleton class the passes made for one object, `def U.inspect`, is no constant of the program) */
-  if (c->classes[ci].is_singleton_of || c->object_standin == ci + 1) return 0;
+  if (c->classes[ci].is_singleton_of || c->object_standin == ci + 1 || comp_basic_standin(c, ci)) return 0;
   if (c->classes[ci].au_err) return 1;   /* (its autoload's load may have raised a LoadError, before the header or after) */
   int node = c->classes[ci].def_node;
   if (node >= 0 && nt_kind(c->nt, node) == NK_ConstantPathWriteNode) return 1;
@@ -1119,7 +1184,7 @@ static int class_presence_at(Compiler *c, int id, int ci, int plain, int program
 }
 static int const_class_presence(Compiler *c, int id, int program) {
   /* (a class test a split made: no instance of a class not yet defined exists) */
-  if (nt_int(c->nt, id, "class_test", 0)) return 0;
+  if (nt_pass_flag(c->nt, id, NT_PF_CLASS_TEST)) return 0;
   NodeKind ik = nt_kind(c->nt, id);
   int ci = nt_is_const_ref_kind(ik) ? const_node_class_index(c, id) : -1;
   int plain = 0;
@@ -1413,19 +1478,34 @@ static const char *bca_alias_of(Bca *b, int id) {
   return bca_has(&b->bound, buf) && !bca_has(&b->inner, buf) ? a->cls : NULL;
 }
 
-/* Does the program bind nm inside a body or by a path (`File::Stat = x`)? One of the top level is another constant
-   than a nested class of that name. */
-static int bca_bound_in_body(const Bca *b, const char *nm) {
+/* Does the program assign the constant nm, once or more, past any class or module of the name it defines? What the
+   constant holds may then be any class. */
+static int bca_assigned(const Bca *b, const char *nm) {
   const NodeTable *nt = b->c->nt;
-  if (bca_has(&b->inner, nm)) return 1;
   for (int i = ani_first(&b->bound, nm); i < b->bound.n && sp_streq(b->bound.e[i].name, nm); i++) {
-    int id = b->bound.e[i].v, p = nt_ref(nt, id, "constant_path");
-    switch (nt_kind(nt, id)) {
-    case NK_ClassNode: case NK_ModuleNode: if (nt_kind(nt, p) != NK_ConstantReadNode) return 1; break;
-    case NK_ConstantPathTargetNode: case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode:
-    case NK_ConstantPathAndWriteNode: case NK_ConstantPathOperatorWriteNode: return 1;
-    default: break;
+    NodeKind k = nt_kind(nt, b->bound.e[i].v);
+    if (k != NK_ClassNode && k != NK_ModuleNode) return 1;
+  }
+  return 0;
+}
+
+/* Does the program bind nm in the class outer: in a body of it, or by a path that ends in it (`File::Stat = x`)? A
+   constant of that name anywhere else is another one than the nested class. */
+static int bca_bound_in(const Bca *b, const char *outer, const char *nm) {
+  const NodeTable *nt = b->c->nt;
+  const int *par = comp_parent_map(b->c);
+  for (int i = ani_first(&b->bound, nm); i < b->bound.n && sp_streq(b->bound.e[i].name, nm); i++) {
+    int id = b->bound.e[i].v, t = nt_kind(nt, id) == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "constant_path");
+    if (t < 0) t = nt_ref(nt, id, "target");
+    int in = t >= 0 && nt_kind(nt, t) != NK_ConstantReadNode ? nt_ref(nt, t, "parent") : -1;
+    if (in < 0) {   /* (a name alone is bound in the body around it) */
+      int p = par[id];
+      while (p >= 0 && nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) p = par[p];
+      in = p >= 0 ? nt_ref(nt, p, "constant_path") : -1;
+      if (in < 0) continue;
     }
+    /* (a parent that is no constant, `x::Stat = 1`, may be any class) */
+    if (!nt_is_const_ref_kind(nt_kind(nt, in)) || sp_streq(nt_str(nt, in, "name"), outer) || bca_assigned(b, nt_str(nt, in, "name"))) return 1;
   }
   return 0;
 }
@@ -1439,7 +1519,7 @@ static const char *bca_value_class(Bca *b, int v) {
   const char *in = bca_nested(buf);
   if (in) {
     *strstr(buf, "::") = 0;
-    return bca_has(&b->inner, buf) || bca_bound_in_body(b, nt_str(nt, v, "name")) ? NULL : in;
+    return bca_has(&b->inner, buf) || bca_bound_in(b, buf, nt_str(nt, v, "name")) ? NULL : in;
   }
   return is_builtin_class_name(buf) && !strstr(buf, "::") && !bca_has(&b->inner, buf) ? nt_str(nt, v, "name") : NULL;
 }
@@ -1614,7 +1694,7 @@ static void bca_walk(Bca *b, int id, int plain) {
   const char *rc = bca_alias_of(b, nt_ref(nt, id, "receiver"));
   if (cn && rc && !str_in(cn, as_written) && !(called && str_in(called, as_written)) && bca_takes(b, id, rc, stmt)) {
     bca_retarget(b, nt_ref(nt, id, "receiver"));
-    if (nt_ref(nt, id, "block") < 0) nt_node_set_int(nt, id, "alias_recv", 1);
+    if (nt_ref(nt, id, "block") < 0) nt_pass_flag_set(nt, id, NT_PF_ALIAS_RECV);
   }
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   if (an == 1 && is_kind_query(cn)) {
@@ -1688,4 +1768,129 @@ int desugar_builtin_class_alias_reads(Compiler *c) {
   free(b.kept); free(b.path); free(b.alias);
   ani_free(&b.bound); ani_free(&b.inner); ani_free(&b.cand);
   return b.changed;
+}
+
+/* ---- constants set under a name only the run gives ----
+   `mod.const_set(name, v)` with a computed name puts v in a table the run
+   time keeps (lib/sp_rtconst.c), which a const_get, const_defined? or
+   constants asks beside the static constants. A read the source spells is
+   bound at compile time and does not ask it, so the const_set raises where
+   such a read could find the name: the reads are noted here as written. */
+/* (where the program defines a const_set of its own, only a call on a class or module written as one is taken for
+   Module#const_set; the emitter leaves one on another class value raising NotImplementedError) */
+int rtconst_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode || !is_const_set_name(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  if (c->rtc_own_def && (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 0;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  return ac == 2 && !nt_argv_has_splat(nt, av, ac) && nt_argv_kwh(nt, av, ac) < 0 && !an_literal_name(nt, av[0]);
+}
+/* Is call id one whose name only the run gives, whatever a later pass expands: it stands in a def, in no block of it (a
+   loop over literals unrolls), and no class body or top level calls that def (a class macro's call is expanded there)? */
+int rtconst_stays(Compiler *c, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  if (!rtconst_call(c, id)) return 0;
+  int d = par[id];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    NodeKind k = nt_kind(nt, d);
+    if (nt_is_block_kind(k) || k == NK_LambdaNode || k == NK_ForNode || k == NK_WhileNode || k == NK_UntilNode) return 0;
+    d = par[d];
+  }
+  const char *dn = d >= 0 ? nt_str(nt, d, "name") : NULL;
+  if (!dn) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, u) {
+    int used = 0;
+    const char *sn = call_sent_name(nt, u, &used);
+    if (!sn || !sp_streq(sn, dn)) continue;
+    int a = par[u];
+    while (a >= 0 && nt_kind(nt, a) != NK_DefNode) a = par[a];
+    if (a < 0) return 0;
+  }
+  return 1;
+}
+int rtconst_calls(Compiler *c) {
+  for (int id = an_calls_named_first(c, "const_set"); id >= 0; id = an_calls_named_next(id))
+    if (rtconst_call(c, id)) return 1;
+  return 0;
+}
+static void rtc_read_add(Compiler *c, const char *nm, size_t len, int parent, int body) {
+  if (c->n_rtc_reads == c->rtc_cap)
+    c->rtc_reads = sp_xrealloc(c->rtc_reads, sizeof *c->rtc_reads * (size_t)(c->rtc_cap = c->rtc_cap ? c->rtc_cap * 2 : 256));
+  char *s = sp_xmalloc(len + 1);
+  memcpy(s, nm, len);
+  s[len] = 0;
+  c->rtc_reads[c->n_rtc_reads++] = (struct RtConstRead){ s, parent, body };
+}
+/* The names a reflective call spells: in a class this does not resolve */
+static void rtc_note_naming(Compiler *c, const NodeTable *nt, int id) {
+  static const char *const NAMING[] = { "const_get", "const_defined?", "const_source_location", "remove_const",
+                                        "private_constant", "public_constant", "deprecate_constant", "autoload?" };
+  if (nt_kind(nt, id) != NK_CallNode) return;
+  int used = 0, ac = 0, names = 0;
+  const char *sn = call_sent_name(nt, id, &used);
+  for (size_t i = 0; sn && i < sizeof NAMING / sizeof *NAMING && !names; i++) names = sp_streq(sn, NAMING[i]);
+  const int *av = names ? nt_call_args(nt, id, &ac) : NULL;
+  for (int i = used; i < ac; i++) {
+    const char *s = an_literal_name(nt, av[i]);
+    while (s && *s) {
+      const char *e = strstr(s, "::");
+      size_t n = e ? (size_t)(e - s) : strlen(s);
+      if (n) rtc_read_add(c, s, n, -3, -1);
+      s = e ? e + 2 : NULL;
+    }
+  }
+}
+/* Does a `class << x` body, inside any class or module body, hold node id? */
+static int rtc_in_sclass(const NodeTable *nt, const int *par, int id) {
+  for (int k = id, a = par[id]; a >= 0; k = a, a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (ak == NK_SingletonClassNode && nt_ref(nt, a, "body") == k) return 1;
+    if (nt_is_class_or_mod_kind(ak) && nt_ref(nt, a, "body") == k) return 0;
+  }
+  return 0;
+}
+void rtconst_note_text(Compiler *c, const NodeTable *text) {
+  if (!c->rtc_up) return;
+  for (int id = 0; id < text->count; id++) {
+    const char *nm = nt_is_const_ref_kind(nt_kind(text, id)) ? nt_str(text, id, "name") : NULL;
+    if (nm) rtc_read_add(c, nm, strlen(nm), -3, -1);
+    rtc_note_naming(c, text, id);
+  }
+}
+/* The class or module header whose body holds node id, or -1 (a header's own path is outside it) */
+static int rtc_body_of(const NodeTable *nt, const int *par, int id) {
+  for (int k = id, a = par[id]; a >= 0; k = a, a = par[a])
+    if (nt_is_class_or_mod_kind(nt_kind(nt, a)) && nt_ref(nt, a, "body") == k) return a;
+  return -1;
+}
+void rtconst_note_reads(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  /* (a computed name sent, too: `send(:const_set, n, v)`) */
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int used = 0, ac = 0;
+    if (any || !is_const_set_name(call_sent_name(nt, id, &used))) continue;
+    const int *av = nt_call_args(nt, id, &ac);
+    any = ac > used && !an_literal_name(nt, av[used]);
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_const_set_name(nt_str(nt, d, "name"))) c->rtc_own_def = 1;
+  if (!any) return;
+  const int *par = nt_parents_pin(nt);
+  c->rtc_nup = nt->count;
+  c->rtc_up = sp_xmalloc(sizeof *c->rtc_up * (size_t)(nt->count + 1));
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    c->rtc_up[id] = nt_is_class_or_mod_kind(k) ? rtc_body_of(nt, par, id) : -1;
+    if (nt_is_const_ref_kind(k)) {
+      /* (a header's own name is its write) */
+      if (par[id] >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, par[id])) && nt_ref(nt, par[id], "constant_path") == id) continue;
+      const char *nm = nt_str(nt, id, "name");
+      if (!nm) continue;
+      int path = k == NK_ConstantPathNode;
+      rtc_read_add(c, nm, strlen(nm), path ? nt_ref(nt, id, "parent") : rtc_in_sclass(nt, par, id) ? -4 : -2,
+                   path ? -1 : rtc_body_of(nt, par, id));
+    }
+    else rtc_note_naming(c, nt, id);
+  }
 }

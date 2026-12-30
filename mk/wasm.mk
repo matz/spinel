@@ -1,4 +1,5 @@
 # ---- wasm32-wasi runtime archive ----
+.PHONY: wasm-rt wasm-test
 # `spinel --target=wasm32-wasi` links lib/wasm32-wasi/libspinel_rt.a, the
 # same sources compiled by the wasi-sdk's clang (WASI_SDK, or the sdk's own
 # WASI_SDK_PATH, else /opt/wasi-sdk) with lib/wasi's stand-ins for the POSIX

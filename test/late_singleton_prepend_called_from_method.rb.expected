@@ -1,0 +1,27 @@
+[:base, 1]
+[:own, 2]
+:none
+:none
+[[:base, 0], [:base, 1], [:base, 2], [:base, 3], [:base, 4]]
+[:none, [:own, 1], [:own, 2], :none, :none]
+[:none, :none, :none, :none, :none]
+:none
+:none
+[:mod, "A", [:base, 1]]
+[:mown, "A", [:own, 2]]
+[:fresh, "A", 3]
+[:fresh, "B", 4]
+[[:base, 0], [:mod, "A", [:base, 1]], [:mod, "B", [:base, 2]], [:base, 3], [:base, 4]]
+[:none, [:mown, "A", [:own, 1]], [:mown, "B", [:own, 2]], :none, :none]
+[:none, [:fresh, "A", 1], [:fresh, "B", 2], :none, :none]
+:none
+:none
+[:mod, "A", [:base, 1]]
+[:mown, "A", [:own, 2]]
+[:fresh, "A", 3]
+[:fresh, "B", 4]
+[[:base, 0], [:mod, "A", [:base, 1]], [:mod, "B", [:base, 2]], [:mod, "C", [:base, 3]], [:mod, "D", [:base, 4]]]
+[:none, [:mown, "A", [:own, 1]], [:mown, "B", [:own, 2]], [:mown, "C", 3], [:mown, "D", 4]]
+[:none, [:fresh, "A", 1], [:fresh, "B", 2], [:fresh, "C", 3], [:fresh, "D", 4]]
+[:ghost, "Miss", :zork, [5]]
+[:ghost, "Miss", :zork, [6]]

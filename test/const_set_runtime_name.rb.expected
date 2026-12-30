@@ -1,0 +1,52 @@
+true
+false
+"json"
+"yaml"
+43
+[1, 2]
+"STR"
+[:Plug1, :Plug2, :Plug3, :Plug4, :Plug5]
+5
+NameError
+"uninitialized constant Reg::Plug9"
+Reg
+:kid
+:base
+:base
+:mix
+1
+uninitialized constant Base::Own
+uninitialized constant Kid2::Own
+[:A, :Own, :Up]
+[:Own]
+[:A, :Mixed, :Up]
+[:A, :Up]
+true
+:kid
+uninitialized constant Kid::Up
+9
+9
+9
+true
+false
+["A", true, true, true, true, true]
+["Rt", true, true, true, true, true]
+["Ro", true, false, true, false, true]
+["U", false, false, false, false, false]
+["String", true, false, true, false, true]
+["Nope", false, false, false, false, false]
+["L", true, true, true, true, true]
+["U", true, false, true, false, true]
+["Rt", false, false, false, false, false]
+["Ru", true, false, true, false, true]
+["Ro", true, false, true, false, true]
+["String", true, false, true, false, true]
+["Nope", false, false, false, false, false]
+2
+2
+:none
+1
+:none
+1
+:none
+1

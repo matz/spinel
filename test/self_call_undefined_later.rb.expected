@@ -1,0 +1,24 @@
+[1, 2]
+[1, 2]
+[1, 2]
+[1, 2]
+NameError
+undefined local variable or method 'sort' for an instance of Low
+NoMethodError
+undefined method 'sort' for an instance of Low
+NoMethodError
+undefined method 'sort' for an instance of Lower
+[1, 2]
+[4]
+[4]
+NoMethodError
+undefined method 'first' for an instance of Gone
+[]
+NameError
+undefined local variable or method 'keys' for an instance of End
+[]
+NameError
+undefined local variable or method 'keys' for an instance of End
+NameError
+undefined local variable or method 'keys' for an instance of Mid
+[]

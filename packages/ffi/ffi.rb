@@ -407,6 +407,7 @@ module FFI
   def self.errno = Native.errno
   def self.errno=(v)
     Native.set_errno(v)
+    v
   end
 
   module LastError
@@ -479,6 +480,7 @@ module FFI
     def order(*_) = self
     def autorelease? = true
     def autorelease=(v)
+      v
     end
 
     def __addr(off, n)
@@ -638,10 +640,12 @@ module FFI
 
     # Pointer.new(address) / Pointer.new(type, address) / Pointer.new(pointer)
     def initialize(a = 0, b = nil)
-      if b.nil?
-        super(Pointer.__address(a), nil, 1)
-      else
-        super(Pointer.__address(b), nil, FFI.find_type(a).size)
+      source = b.nil? ? a : b
+      super(Pointer.__address(source), nil, b.nil? ? 1 : FFI.find_type(a).size)
+      if source.is_a?(AbstractMemory)
+        size = source.size
+        @size = size unless size == LONG_MAX
+        __owned_by(source)
       end
     end
 

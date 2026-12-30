@@ -1,0 +1,31 @@
+before ==: :own
+before !: :own
+before method: [:own, :own]
+before include?: true
+==: undefined method '==' for an instance of K
+!=: undefined method '==' for an instance of K
+!: undefined method '!' for an instance of K
+hash: undefined method 'hash' for an instance of K
+eql?: undefined method 'eql?' for an instance of K
+if: undefined method '==' for an instance of K
+unless: undefined method '==' for an instance of K
+method ==: undefined method '==' for an instance of K
+method !: undefined method '!' for an instance of K
+boxed ==: undefined method '==' for an instance of K
+nil ==: [false, true, true, false, true]
+nil or K ==: undefined method '==' for an instance of K
+nil or K !=: undefined method '==' for an instance of K
+N ==: undefined method '==' for an instance of N
+N <=>: undefined method '<=>' for an instance of N
+N !: undefined method '!' for an instance of N
+N hash: undefined method 'hash' for an instance of N
+N frozen?: undefined method 'frozen?' for an instance of N
+N dup: undefined method 'dup' for an instance of N
+N is_a?: undefined method 'is_a?' for an instance of N
+N then: undefined method 'then' for an instance of N
+L ==: :below
+L in a method: :below
+M ==: [[:==, [1]], false, true]
+M !=: [false, true, false]
+M to_s: [[:to_s, []], ""]
+M hash: [[:hash, []], true]

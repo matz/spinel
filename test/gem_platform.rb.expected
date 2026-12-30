@@ -1,0 +1,37 @@
+true
+"arm64"
+"darwin"
+"arm64-darwin-23"
+true
+false
+"ruby"
+x64-mingw32: ["x64", "mingw32", nil] x64-mingw32
+x64-mingw-ucrt: ["x64", "mingw", "ucrt"] x64-mingw-ucrt
+x86_64-freebsd13.2: ["x86_64", "freebsd", "13"] x86_64-freebsd-13
+arm64-darwin23: ["arm64", "darwin", "23"] arm64-darwin-23
+x86_64-linux: ["x86_64", "linux", nil] x86_64-linux
+x86_64-linux-musl: ["x86_64", "linux", "musl"] x86_64-linux-musl
+x86-linux-gnu2: ["x86", "linux", "gnu2"] x86-linux-gnu2
+x86-linux-2: ["x86", "linux", "2"] x86-linux-2
+aarch64-linux-android: ["aarch64", "linux", "android"] aarch64-linux-android
+wasm32-wasi: ["wasm32", "wasi", nil] wasm32-wasi
+i686-linux: ["x86", "linux", nil] x86-linux
+java: [nil, "java", nil] java
+jruby: [nil, "java", nil] java
+java17: [nil, "java", "17"] java17
+java1.8: [nil, "java", "1.8"] java1.8
+universal-java17: ["universal", "java", "17"] universal-java-17
+x86-mswin32-60: ["x86", "mswin32", "60"] x86-mswin32-60
+mswin32_60: ["x86", "mswin32", "60"] x86-mswin32-60
+x86_64-openbsd7.4: ["x86_64", "openbsd", "7.4"] x86_64-openbsd-7.4
+true
+false
+"ruby"
+"ruby"
+"ruby"
+true
+false
+true
+:linux
+nil
+2

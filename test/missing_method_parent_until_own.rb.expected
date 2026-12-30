@@ -1,0 +1,20 @@
+[:a, :foo, [1]]
+[:a, :foo, [1]]
+[:a, :foo, [1]]
+[:b, :foo]
+[:a, :zed, []]
+false
+[:m, :zed, [:a, :zed, []]]
+false
+[:c, :zed, [:m, :zed, [:a, :zed, []]]]
+false
+5
+true
+[:a, :zed, []]
+false
+[:d, :zed]
+false
+1
+[:par, :foo]
+[:a, :foo]
+[:par, :foo]

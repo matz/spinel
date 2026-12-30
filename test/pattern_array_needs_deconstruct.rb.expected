@@ -1,0 +1,16 @@
+ToA: :none :none
+Each: :none :none
+Ary: :none :none
+Dec: [:two, 1, 2] :find
+S: [:two, 1, 2] :find
+Array: [:two, 1, 2] :find
+Hash: :none :none
+Range: :none :none
+Enumerator: :none :none
+NilClass: :none :none
+String: :none :none
+:none
+:none
+:none
+:none
+NoMatchingPatternError

@@ -97,7 +97,12 @@ end
 The argument must be a compile-time string (a literal/heredoc, adjacent
 literals, `String#+`, `__dir__`, or `File.expand_path` over those forms). The
 fragment is emitted after `spinel_rt.h` and FFI declarations but before the
-generated program's function bodies. Use `ffi_cflags` and `ffi_lib` for any
+generated program's function bodies. The fragments stand in the order the
+program loads them, so one may use the types, macros and functions of a file its
+own file requires ahead of it, or of a module written ahead of it in the same
+file. Only a `require` that always runs counts: do not rely on one under a
+condition, or in a method or a block, nor on the fragments of the requiring
+file. Use `ffi_cflags` and `ffi_lib` for any
 headers and libraries it needs. Because this is native C, it has the same trust
 and portability implications as a package-carried `.c` file.
 

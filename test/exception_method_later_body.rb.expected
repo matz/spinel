@@ -1,0 +1,111 @@
+"#<Shown: ab>"
+"#<Shown: ab>"
+nil
+nil
+"ab (Shown)"
+true
+"#<ShownBelow: cd>"
+"#<ShownBelow: cd>"
+nil
+nil
+"cd (ShownBelow)"
+true
+"#<Shown: ef>"
+nil
+nil
+"ef (Shown)"
+"#<Plain: ef>"
+nil
+nil
+"ef (Plain)"
+"#<Shown: gh>"
+"shown"
+"shown"
+:none
+["here"]
+"at length"
+true
+"shown"
+"shown"
+:none
+["here"]
+"at length"
+true
+"shown"
+["here"]
+:none
+"at length"
+"#<Plain: ef>"
+nil
+nil
+"ef (Plain)"
+"shown"
+"ab"
+"ab"
+"ab"
+"#<Gone: ab>"
+nil
+["a"]
+"ab"
+"ab"
+"ab"
+"ab"
+"#<GoneBelow: ab>"
+nil
+["a"]
+"ab"
+"cd"
+nil
+NameError
+undefined local variable or method 'message' for an instance of Gone
+NoMethodError
+undefined method 'message' for an instance of Gone
+NoMethodError
+undefined method 'message' for an instance of Gone
+NameError
+undefined local variable or method 'inspect' for an instance of Gone
+NameError
+undefined local variable or method 'cause' for an instance of Gone
+NoMethodError
+undefined method 'set_backtrace' for an instance of Gone
+"ab"
+NameError
+undefined local variable or method 'message' for an instance of GoneBelow
+NoMethodError
+undefined method 'message' for an instance of GoneBelow
+NoMethodError
+undefined method 'message' for an instance of GoneBelow
+NameError
+undefined local variable or method 'inspect' for an instance of GoneBelow
+NameError
+undefined local variable or method 'cause' for an instance of GoneBelow
+NoMethodError
+undefined method 'set_backtrace' for an instance of GoneBelow
+"ab"
+NoMethodError
+undefined method 'message' for an instance of Gone
+NoMethodError
+undefined method 'backtrace' for an instance of GoneBelow
+NameError
+undefined local variable or method 'message' for an instance of Gone
+NoMethodError
+undefined method 'message' for an instance of Gone
+NoMethodError
+undefined method 'message' for an instance of Gone
+NameError
+undefined local variable or method 'inspect' for an instance of Gone
+NameError
+undefined local variable or method 'cause' for an instance of Gone
+NoMethodError
+undefined method 'set_backtrace' for an instance of Gone
+"ab"
+"back"
+"back"
+"back"
+NameError
+undefined local variable or method 'inspect' for an instance of GoneBelow
+NameError
+undefined local variable or method 'cause' for an instance of GoneBelow
+NoMethodError
+undefined method 'set_backtrace' for an instance of GoneBelow
+"ab"

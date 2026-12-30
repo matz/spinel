@@ -1,0 +1,55 @@
+[1, 2]
+[1, 2]
+[2]
+3
+:some
+4
+2
+NameError
+undefined local variable or method 'sort' for an instance of Bare
+:sort
+NoMethodError
+undefined method 'sort' for an instance of Bare
+:sort
+argument
+NoMethodError
+undefined method 'first' for an instance of Bare
+:first
+NameError
+undefined local variable or method 'size' for an instance of Bare
+:size
+NoMethodError
+undefined method 'empty?' for an instance of Bare
+:empty?
+NoMethodError
+undefined method 'each' for an instance of Bare
+:each
+NameError
+undefined local variable or method 'sort' for an instance of Below
+:sort
+[:again]
+[1, 2]
+[:a]
+1
+NameError
+undefined local variable or method 'keys' for an instance of Shut
+:keys
+NoMethodError
+undefined method 'fetch' for an instance of Shut
+:fetch
+"A"
+NameError
+undefined local variable or method 'upcase' for an instance of Quiet
+:upcase
+[1]
+true
+NoMethodError
+undefined method 'sort' for an instance of Still
+:sort
+NameError
+undefined local variable or method 'inspect' for an instance of Still
+:inspect
+[1, 2]
+NameError
+undefined local variable or method 'to_a' for an instance of Closed
+:to_a

@@ -391,6 +391,7 @@ extern unsigned sp_gc_mark_gen;
 extern void (*sp_gc_obj_retune_hook)(size_t before);
 extern size_t sp_gc_bytes;
 extern size_t sp_gc_old_bytes;
+extern size_t sp_gc_alloc_full_count;
 extern int sp_gc_cycle;
 /* SPINEL_GC_STATS=1 (report in sp_alloc.c): how many collections ran and what
    they cost. A program whose GC share of CPU climbs with concurrency looks
@@ -636,6 +637,7 @@ static inline void sp_slab_sweep_worker_off(int wid, int full, int aging, int (*
 static inline void *sp_slab_alloc_obj_off(size_t need, void (*fin)(void *), void (*scn)(void *)) {
   sp_gc_hdr *h = (sp_gc_hdr *)sp_slab_alloc_off(need);
   h->finalize = fin; h->scan = scn; h->size = need;
+  SP_GC_CTR_ADD(sp_gc_alloc_full_count, 1);
   return h;
 }
 static inline void sp_slab_epoch_flip_off(void) { sp_slab_epoch = sp_slab_epoch + 1; }
@@ -726,6 +728,7 @@ extern SP_TLS int sp_sig_fault_unsafe;
 extern void (*sp_gc_collect_fn)(void);
 extern int sp_gc_full_next;
 long long sp_gc_live_objects(void);   /* GC.stat's heap_live_slots: the objects the heap holds (sp_gc.c) */   /* GC.start's: the next collection is a full one (sp_alloc.c) */
+long long sp_gc_total_allocated_objects(void);   /* GC.stat's total_allocated_objects: cumulative GC allocations (sp_slab.c) */
 #ifdef SP_THREADS
 /* Sweep one worker's young list on that worker (see sp_gc.c). Survivors come
    back as a local list for the collector to splice into the old heap. */
@@ -925,6 +928,8 @@ extern sp_RbVal (*sp_obj_to_a_fn)(sp_RbVal);
    answers: installed when any instantiated class with an #each reaches
    Enumerable */
 extern sp_RbVal (*sp_obj_each_a_fn)(sp_RbVal);
+/* ... and those of a class with an #each that Enumerable does not reach (it has no to_a) */
+extern sp_RbVal (*sp_obj_elems_fn)(sp_RbVal);
 /* the same #each as a boxed Enumerator that runs it one element at a time,
    for the calls that stop early (first, take, include?, lazy); nil for a
    class without the generator */
@@ -999,10 +1004,22 @@ extern const char *(*sp_obj_cls_name_fn)(int cls_id);
    scan-function table names it, -1 for a plain one. NULL in a program with
    no such class. */
 extern int (*sp_bsub_cls_fn)(sp_RbVal v);
-/* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
+/* A program with --ext-class, whose host makes classes of its own under Array,
+   Hash, String or Time: sp_ext_sub_live once there is one, and the host's
+   function raises where the class of v has a method of the name that the call
+   ahead would not run. */
+extern int sp_ext_sub_live;
+extern void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed);   /* (typed: the call asks no hook, `s == "a"` of a String) */
+/* ...and where the method called at has a copy of v: it calls the names on it, and `kept` says that it can keep it. The
+   answer is what the copy was, for sp_ext_sub_back_fn, the object in place of a result r that is the copy; nil for a
+   value that is no such object */
+extern sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept);
+extern sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r);
+extern int sp_enum_sub_edited;
+/* the program's own <=> of a reopened Hash, Array or Time (`class Hash; def <=>(o)
    = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
    order in *c and whether it compares in *ok, 0 for a value whose class the
-   program gives none. NULL in a program that reopens neither with one. */
+   program gives none. NULL in a program that defines no such method. */
 extern int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);
 /* the hash of an instance of a Time subclass by the class's own hash: TRUE
    with it in *h, FALSE where the instant decides. Raises for an uninitialized

@@ -1,0 +1,79 @@
+4
+true
+false
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+TypeError: Array can't be coerced into Integer
+false
+false
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+4
+true
+false
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+ArgumentError: wrong number of arguments (given 1, expected 0)
+1
+NoMethodError: undefined method 'any?' for an instance of String
+NoMethodError: undefined method 'all?' for an instance of String
+NoMethodError: undefined method 'each' for an instance of String
+NoMethodError: undefined method 'map' for an instance of String
+NoMethodError: private method 'select' called for an instance of String
+NoMethodError: undefined method 'reject' for an instance of String
+NoMethodError: undefined method 'uniq' for an instance of String
+NoMethodError: undefined method 'each_with_index' for an instance of String
+NoMethodError: undefined method 'map' for an instance of String
+NoMethodError: undefined method 'sum' for an instance of Symbol
+NoMethodError: undefined method 'any?' for an instance of Symbol
+NoMethodError: undefined method 'all?' for an instance of Symbol
+NoMethodError: undefined method 'each' for an instance of Symbol
+NoMethodError: undefined method 'map' for an instance of Symbol
+NoMethodError: private method 'select' called for an instance of Symbol
+NoMethodError: undefined method 'reject' for an instance of Symbol
+NoMethodError: undefined method 'uniq' for an instance of Symbol
+NoMethodError: undefined method 'each_with_index' for an instance of Symbol
+NoMethodError: undefined method 'map' for an instance of Symbol
+1
+0
+1
+"12"
+4
+1
+ArgumentError: wrong number of arguments (given 1, expected 0)
+"[:a, 1]"
+TypeError: Array can't be coerced into Integer
+0
+ArgumentError: wrong number of arguments (given 1, expected 0)
+"12"
+4
+1
+ArgumentError: wrong number of arguments (given 1, expected 0)
+16
+13
+22
+16
+receiver
+argument
+block
+4
+receiver
+argument
+block
+4
+refused
+[1, 3]

@@ -1,0 +1,12 @@
+h TypeError: wrong element type Integer (expected array)
+h {3 => 4}
+h {b: 2}
+h :mine
+h :mine
+h {}
+r TypeError: wrong element type Integer (expected array)
+e {3 => 4}
+o {1 => 2}
+o {foo: 1}
+o TypeError: wrong element type String (expected array)
+o :mine

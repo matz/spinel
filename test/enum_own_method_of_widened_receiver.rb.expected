@@ -1,0 +1,20 @@
+[:flat_map, [1, 0]]
+[4, 0, 5, 0]
+[:group_by, false]
+{false => [4], true => [5]}
+[:partition, false]
+[[5], [4]]
+[:each_with_object, []]
+[4, 5]
+[:filter_map, 2]
+[5]
+[:min_by, -1]
+5
+[:inject, 3]
+9
+[:tally]
+{4 => 1, 5 => 1}
+[:detect, false]
+5
+{3 => [3], 1 => [1]}
+{"b" => ["b"], "a" => ["a"]}

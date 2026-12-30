@@ -1,0 +1,12 @@
+load self
+load bare
+load const
+load scoped
+load new
+load object
+load instance_class
+load constant_object
+load local
+load extend
+load include
+["self", "bare", "const", "scoped", "new", "object", "instance_class", "constant_object", "local", "extend", "include"]

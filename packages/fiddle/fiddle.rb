@@ -233,6 +233,7 @@ module Fiddle
 
     def size=(v)
       @size = Fiddle.__int(v)
+      v
     end
 
     def null? = @addr == 0

@@ -1,0 +1,60 @@
+"007"
+12
+(1+2.5i)
+"1-2"
+shown
+private method 'Integer' called for an instance of Float
+"007"
+12
+(1+2.5i)
+"1-2"
+shown
+private method 'Integer' called for nil
+"007"
+12
+(1+2.5i)
+"1-2"
+shown
+private method 'Integer' called for an instance of Symbol
+"007"
+12
+(1+2.5i)
+"1-2"
+shown
+private method 'Integer' called for an instance of String
+"007"
+12
+(1+2.5i)
+"1-2"
+shown
+private method 'Integer' called for an instance of Array
+"007"
+12
+(1+2.5i)
+"1-2"
+shown
+private method 'Integer' called for an instance of Hash
+"007"
+12
+(1+2.5i)
+"1-2"
+shown
+private method 'Integer' called for class String
+"007"
+12
+(1+2.5i)
+"1-2"
+shown
+private method 'Integer' called for an instance of Object
+to an IO
+undefined method 'format' for an instance of BasicObject
+"1"
+undefined method 'send' for an instance of BasicObject
+1
+undefined method 'puts' for an instance of BasicObject
+one
+nil
+undefined method 'Complex' for an instance of BasicObject
+(1+2i)
+undefined method 'sprintf' for an instance of BasicObject
+"1"

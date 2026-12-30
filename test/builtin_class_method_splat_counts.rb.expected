@@ -1,0 +1,21 @@
+["/", true, Integer, true, Integer]
+"/"
+Integer
+Integer
+true
+false
+true
+wrong number of arguments (given 0, expected 1..2)
+wrong number of arguments (given 3, expected 1..2)
+wrong number of arguments (given 1, expected 2)
+one
+two
+"own a"
+"own path [1, 2]"
+"own open []"
+nil
+"/"
+Integer
+"own path [3]"
+"/"
+wrong number of arguments (given 0, expected 1)

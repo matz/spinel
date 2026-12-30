@@ -1,0 +1,65 @@
+int: [1] 0
+float: [1.5] 0
+string: ["a"] 0
+symbol: [:a] 0
+pair: [[1, 2]] 0
+mixed: [nil] 0
+empty: [] 0
+two: [1] 2
+sym proc: ["a"] 0
+no param: [1] 0
+numbered: [1] 0
+break: [1] 0
+raise: [1] 0
+bang: nil 0
+bang two: [1] 2
+bang frozen: FrozenError can't modify frozen Array: [1] 0
+bang break: nil 0
+hash: [[:a, 1]] 1
+hash in a local: [[:b, 2]] 1
+hash to_a: [[:b, 2]] 0
+range: [1] 1
+range in a local: [3] 1
+array with a hash inside: [{a: 1}] 0
+nested: [[:a, 1]] 0
+string range: ["a"] 1
+enumerator: [1] 1
+to_a: [1] 0
+map: [1] 0
+select: [1] 0
+lazy: [1] 1
+subclass: [1] 0
+struct: [1] 1
+own each: [1] 1
+untyped 0: [1] 0
+untyped two 0: [1] 0
+untyped 1: ["a"] 0
+untyped two 1: ["a"] 0
+untyped 2: [[1, 2]] 0
+untyped two 2: [[1, 2]] 0
+untyped 3: [] 0
+untyped two 3: [] 0
+untyped 4: [2] 2
+untyped two 4: [2] 2
+untyped 5: [[:a, 1]] 1
+untyped two 5: [[:a, 1]] 1
+untyped 6: [1] 1
+untyped two 6: [1] 1
+untyped 7: ["a"] 1
+untyped two 7: ["a"] 1
+untyped 8: [1] 1
+untyped two 8: [1] 1
+untyped 9: [1] 0
+untyped two 9: [1] 0
+untyped 10: [1] 1
+untyped two 10: [1] 1
+untyped 11: [1] 1
+untyped two 11: [1] 1
+untyped bang 0: nil 0
+untyped bang 1: nil 0
+untyped bang 2: nil 0
+untyped bang 3: [2] 2
+untyped bang 4: nil 0
+untyped bang 5: FrozenError can't modify frozen Array: [3] 0
+[1]
+[1, 2]

@@ -1,0 +1,35 @@
+true
+true
+false
+"kind Object"
+:inst
+:nil
+true
+"Money's"
+[3, Money]
+21
+"im n"
+"@@a"
+"const X []"
+"const Y [true]"
+[true, false, "Money's", [6, Money], "im n", "im z", "const Q []", "const R [false]"]
+[true, false, "Money's", [6, Euro], "im n", "im z", "const Q []", "const R [false]"]
+["kind 1", :euro]
+true
+"Money's"
+"im n"
+false
+Money
+3
+true
+"Money"
+[4, 5, [Yields, 4], "s!"]
+[4, 5, [N, 4], "s!"]
+Integer
+[Yields, 4]
+"s"
+Yields
+3
+String
+String
+"Integer"

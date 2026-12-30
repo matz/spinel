@@ -64,7 +64,7 @@ end
 tried("Text", -> { Text.new("ab") })
 tried("List", -> { List.new([3, 4]) })
 tried("Table", -> { Table.new.merge!(0 => 1) })
-tried("Moment", -> { Moment.at(0) })
+tried("Moment", -> { Moment.at(0, in: "+09:00") })
 
 # below a compiled class, from a module, and a method taken away
 class Under < FxKernel::Rows; def size = 100; end

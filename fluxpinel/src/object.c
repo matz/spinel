@@ -817,7 +817,7 @@ static sp_RbVal fx_const_missed(const FxClass *scope, sp_sym name);
 static sp_RbVal fx_ivar_get(sp_RbVal self, sp_sym name);          /* the objects section */
 static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v);
 static const char *fx_name_arg(sp_RbVal v);
-static const char *fx_gem_roots_read(void);   /* load.c */
+static const char *fx_gem_roots_read(int default_dir);   /* load.c */
 
 /* Whether name is a module that spinel's codegen answers by name (process.c,
    marshal.c), or Errno, whose classes (Errno::ENOENT) the runtime names: the
@@ -6840,8 +6840,8 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     return 1;
   }
   /* the gem directories, for Gem.find_files (lib/fluxpinel/gem.rb) */
-  if (argc == 0 && !strcmp(name, "__fx_gem_roots__") && !strcmp(k->name, "Gem")) {
-    *out = sp_box_str_new(sp_str_dup_external(fx_gem_roots_read()));
+  if (argc <= 1 && !strcmp(name, "__fx_gem_roots__") && !strcmp(k->name, "Gem")) {
+    *out = sp_box_str_new(sp_str_dup_external(fx_gem_roots_read(argc && sp_poly_truthy(argv[0]))));
     return 1;
   }
   /* the builtin const_added, where the program has none to run */

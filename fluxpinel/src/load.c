@@ -1610,6 +1610,7 @@ static void fx_gem_path_find(const char *name, const char *ext, char *best, size
    and GEM_PATH name them. With neither, the ruby of PATH tells its own,
    once: a program that runs under that ruby then finds the same gems
    here. With no such ruby the list is empty. */
+static const char *fx_gem_default;
 static const char *fx_gem_roots(void) {
   static char *roots;
   if (roots) return roots;
@@ -1622,24 +1623,31 @@ static const char *fx_gem_roots(void) {
   }
   char buf[4096];
   size_t n = 0;
-  FILE *p = popen("ruby -e \"print Gem.path.join(File::PATH_SEPARATOR)\" 2>/dev/null", "r");
+  FILE *p = popen("ruby -e \"print Gem.default_dir, 0.chr, Gem.path.join(File::PATH_SEPARATOR)\" 2>/dev/null", "r");
   if (p) {
     n = fread(buf, 1, sizeof buf - 1, p);
     if (pclose(p)) n = 0;
   }
   buf[n] = 0;
-  roots = strdup(buf);
+  /* Read the installation directory with the search path. The last
+     search directory need not be the installation directory. */
+  char *sep = memchr(buf, 0, n);
+  if (sep) fx_gem_default = strdup(buf);
+  roots = strdup(sep ? sep + 1 : "");
   return roots;
 }
 
 /* Gem.__fx_gem_roots__ of lib/fluxpinel/gem.rb: the gem directories that a
    require reads. A binary of `xpin compile` reads none, and
    --disable=gems turns the gems off. */
-static const char *fx_gem_roots_read(void) {
+static const char *fx_gem_roots_read(int default_dir) {
 #ifdef FX_PROGRAM_NAME
   return "";
 #else
-  return fx_gems ? fx_gem_roots() : "";
+  if (!fx_gems) return "";
+  const char *roots = fx_gem_roots();
+  if (default_dir) return fx_gem_default ? fx_gem_default : "";
+  return roots;
 #endif
 }
 

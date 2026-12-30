@@ -702,6 +702,9 @@ def section_compile_irb(checks, root, _prefix, _sources)
   reversed = "class ::Time; def <=>(other) = other.to_i <=> to_i; end; [Time.at(1), Time.at(2)].min.to_i"
   out, err, st = run(binary, "Ruby", reversed, dir: away)
   checks << ["compile: min calls a reopened Time comparison", st.success? && out == "hello, Ruby\n2\n" && err.empty?, out + err]
+  expr = 'ENV["GEM_HOME"] = "/some/where"; Gem.dir'
+  out, err, st = run(binary, "Ruby", expr, dir: away)
+  checks << ["compile: Gem.dir reads GEM_HOME", st.success? && out == "hello, Ruby\n/some/where\n" && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "6 * 7", dir: away)
   checks << ["compile: the binary with IRB runs the program, with the output of CRuby", st.success? && out == want && err.empty?, out + err]
   out, err, st = run(binary, "Ruby", "Process.warmup", dir: away)

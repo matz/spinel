@@ -421,6 +421,8 @@ VALUE rb_ary_new_from_args(long n,...) { (void)n;DENIED("rb_ary_new_from_args");
 VALUE rb_ary_new_from_values(long n,const VALUE *v) { (void)n;(void)v;DENIED("rb_ary_new_from_values"); }
 VALUE rb_ary_pop(VALUE v) { (void)v;DENIED("rb_ary_pop"); }
 void rb_ary_store(VALUE v,long i,VALUE item) { (void)v;(void)i;(void)item;DENIED("rb_ary_store"); }
+VALUE rb_ary_resize(VALUE ary, long size) { (void)ary; (void)size; DENIED("rb_ary_resize"); }
+VALUE rb_ary_delete_at(VALUE ary, long index) { (void)ary; (void)index; DENIED("rb_ary_delete_at"); }
 VALUE rb_ary_entry(VALUE v,long i) { (void)v;(void)i;DENIED("rb_ary_entry"); }
 long sp_cext_array_len(VALUE v) { (void)v;DENIED("RARRAY_LEN"); }
 VALUE rb_ary_subseq(VALUE v,long b,long n) { (void)v;(void)b;(void)n;DENIED("rb_ary_subseq"); }

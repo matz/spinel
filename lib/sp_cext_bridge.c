@@ -1107,6 +1107,18 @@ void rb_ary_store(VALUE v,long index,VALUE item) {
     if(index==a->len)sp_PolyArray_push(a,value);
     else { sp_gc_wb(a);a->data[index]=value; }
 }
+VALUE rb_ary_resize(VALUE ary,long size) {
+    sp_PolyArray *a=array(ary);
+    if(size<0)rb_raise(rb_eArgError,"negative array size");
+    if((uintmax_t)size>SIZE_MAX/sizeof(sp_RbVal))rb_raise(rb_eArgError,"array size too big");
+    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
+    if(size>a->len)rb_ary_store(ary,size-1,Qnil);
+    else a->len=(sp_int)size;
+    return ary;
+}
+VALUE rb_ary_delete_at(VALUE ary,long index) {
+    return sp_cext_value(sp_PolyArray_delete_at(array(ary),(sp_int)index));
+}
 /* A new Array of the elements from begin, as CRuby's rb_ary_subseq: nil when
  * begin is past the end or either bound is negative. */
 VALUE rb_ary_subseq(VALUE v,long begin,long length) {

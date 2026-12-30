@@ -345,6 +345,8 @@ size_t sp_cext_hash_size(VALUE);
 VALUE rb_ary_push(VALUE, VALUE);
 VALUE rb_ary_pop(VALUE);
 void rb_ary_store(VALUE, long, VALUE);
+VALUE rb_ary_resize(VALUE ary, long size);
+VALUE rb_ary_delete_at(VALUE ary, long index);
 VALUE rb_ary_entry(VALUE, long);
 VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);

@@ -1056,17 +1056,25 @@ static void ct_param_holder(CtEnv *e, int param, const char *name, CtVal v) {
 }
 
 static NtWalkAction ct_yields_cb(const NodeTable *nt, int id, int depth, void *ud);
-/* The Hash of the keywords not taken, by their Symbols in the call's order. 0 where one's value is not known. */
+/* Argument v as an element of the Hash or Array a parameter takes: its value, or, where the run does not know it,
+   the hidden local that holds it. 0 for another. */
+static int ct_arg_element(CtVal v, Mv *out) {
+  if (v.k == CT_VALUE) { *out = v.mv; return 1; }
+  if (v.k != CT_CODE || !v.tmp) return 0;
+  memset(out, 0, sizeof *out);
+  out->k = MV_REF; out->i = -(long long)v.tmp;
+  return 1;
+}
+/* The Hash of the keywords not taken, by their Symbols in the call's order. 0 where one's value has no element. */
 static int ct_kw_hash(const char **kn, const CtVal *kv, int nk, const int *taken, CtVal *h) {
   memset(h, 0, sizeof *h);
   h->mv = mv_hash(nk); h->mv.n = 0;
   int any_shared = 0;
   for (int q = 0; q < nk; q++) {
     if (taken[q]) continue;
-    if (kv[q].k != CT_VALUE) return 0;
+    if (!ct_arg_element(kv[q], &h->mv.a[2 * h->mv.n + 1])) return 0;
     h->mv.a[2 * h->mv.n] = mv_str(kn[q], strlen(kn[q]), MV_SYM);
-    h->mv.a[2 * h->mv.n + 1] = kv[q].mv;
-    any_shared |= kv[q].shared || kv[q].tmp != 0;
+    any_shared |= kv[q].k == CT_VALUE && (kv[q].shared || kv[q].tmp != 0);
     h->mv.n++;
   }
   h->shared = any_shared && mv_holds_mutable(h->mv);   /* (as a literal Hash: ct_eval) */
@@ -1113,9 +1121,8 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
     r.mv = mv_nil(); r.mv.k = MV_ARR; r.mv.n = cnt;
     r.mv.a = sp_xcalloc((size_t)cnt + 1, sizeof(Mv));
     for (int i = 0; i < cnt; i++) {
-      if (pv[from + i].k != CT_VALUE) return 0;
-      r.mv.a[i] = pv[from + i].mv;
-      r.shared |= pv[from + i].shared || pv[from + i].tmp != 0;
+      if (!ct_arg_element(pv[from + i], &r.mv.a[i])) return 0;
+      r.shared |= pv[from + i].k == CT_VALUE && (pv[from + i].shared || pv[from + i].tmp != 0);
     }
     r.shared = r.shared && mv_holds_mutable(r.mv);   /* (a new Array: the elements alone are another's) */
     if (!ct_env_set(e, rname, r)) return 0;

@@ -1072,7 +1072,13 @@ static int ct_value_node(NodeTable *nt, const CtEnv *e, CtVal v) {
   if (v.k == CT_CLASS) return ct_const_read(nt, e->cls[v.cls].name);
   int id;
   switch (v.mv.k) {
-  case MV_REF: return nt_clone_subtree(nt, (int)v.mv.i);   /* (the read that answers its object) */
+  case MV_REF:   /* (the read that answers its object; or a hidden local's, which ct_spell_value names) */
+    if (v.mv.i >= 0) return nt_clone_subtree(nt, (int)v.mv.i);
+    id = ct_node(nt, "LocalVariableReadNode");
+    nt_node_set_str(nt, id, "name", "");
+    nt_node_set_int(nt, id, "depth", 0);
+    nt_node_set_int(nt, id, "ct_hidden", -v.mv.i);
+    return id;
   case MV_NIL: return ct_node(nt, "NilNode");
   case MV_TRUE: return ct_node(nt, "TrueNode");
   case MV_FALSE: return ct_node(nt, "FalseNode");
@@ -3290,6 +3296,7 @@ static int ct_read_later(const CtBind *b, const char *nm) {
   return 0;
 }
 
+static const char *ct_hidden_name(CtBind *b, int tmp);
 static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   NodeTable *nt = b->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -3360,6 +3367,12 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   if (v && v->v.k == CT_METHOD && nt_kind(nt, par) != NK_DefinedNode) {
     if (!ct_promote(b, l, nm)) return 0;
     if (b->apply) ct_prom_spell(nt, id, ct_promoted(b, b->frame, nm));
+    return 1;
+  }
+  /* (a value the run does not know, read by a define_method's block: the hidden local that holds it) */
+  if (v && v->v.k == CT_CODE && v->v.tmp && !b->fx && !b->each && nt_kind(nt, par) != NK_DefinedNode &&
+      nt_kind(nt, par) != NK_BlockArgumentNode) {
+    if (b->apply) ct_prom_spell(nt, id, ct_hidden_name(b, v->v.tmp));
     return 1;
   }
   if (!v || v->v.k != CT_VALUE || nt_kind(nt, par) == NK_DefinedNode || nt_kind(nt, par) == NK_BlockArgumentNode)
@@ -3859,6 +3872,25 @@ static int ct_hidden_local(CtBind *b, const char *type, int call, int tmp) {
   nt_node_set_int(nt, id, "depth", 0);
   return id;
 }
+/* the reads of hidden locals ct_value_node left under node id, named */
+static void ct_name_hidden(CtBind *b, int id) {
+  NodeTable *nt = b->nt;
+  if (id < 0) return;
+  int tmp = nt_kind(nt, id) == NK_LocalVariableReadNode ? (int)nt_int(nt, id, "ct_hidden", 0) : 0;
+  if (tmp) { nt_node_set_str(nt, id, "name", ct_hidden_name(b, tmp)); nt_node_set_int(nt, id, "ct_hidden", 0); return; }
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) ct_name_hidden(b, nt_ref_at(nt, id, i));
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0;
+    const int *v = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) ct_name_hidden(b, v[j]);
+  }
+}
+/* the node of value v in the call's statements */
+static int ct_spell_value(CtBind *b, CtVal v) {
+  int id = ct_value_node(b->nt, b->e, v);
+  ct_name_hidden(b, id);
+  return id;
+}
 /* `v.nil?` of hidden local tmp */
 static int ct_hidden_nil(CtBind *b, int call, int tmp) {
   NodeTable *nt = b->nt;
@@ -3874,7 +3906,7 @@ static int ct_cvar_stmt(CtBind *b, int call, const CtFx *f) {
   NodeTable *nt = b->nt;
   int w = ct_node_at(nt, "ClassVariableWriteNode", call);
   nt_node_set_str(nt, w, "name", f->name);
-  nt_node_set_ref(nt, w, "value", f->val.tmp ? ct_hidden_local(b, "LocalVariableReadNode", call, f->val.tmp) : ct_value_node(nt, b->e, f->val));
+  nt_node_set_ref(nt, w, "value", f->val.tmp ? ct_hidden_local(b, "LocalVariableReadNode", call, f->val.tmp) : ct_spell_value(b, f->val));
   if (f->cond == CT_CV_ALWAYS) return w;
   int set = -1;
   if (f->cond != CT_CV_VALUE) {
@@ -3953,7 +3985,7 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
   if (f->k == CT_FX_CODE) return ct_code_stmt(b, call, f);
   if (f->k == CT_FX_CVAR_SET) return ct_cvar_stmt(b, call, f);
   if (f->k == CT_FX_CONST_SET) {
-    int w = ct_node_at(nt, "ConstantWriteNode", call), v = f->vcode ? nt_clone_subtree(nt, f->vcode - 1) : ct_value_node(nt, b->e, f->val);
+    int w = ct_node_at(nt, "ConstantWriteNode", call), v = f->vcode ? nt_clone_subtree(nt, f->vcode - 1) : ct_spell_value(b, f->val);
     ct_write_folds(nt, f, f->vcode - 1, v);
     if (f->vcode) ct_bind_fx(b, c, list, f, v);
     nt_node_set_str(nt, w, "name", f->name);
@@ -3989,7 +4021,7 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
       nt_node_set_ref(nt, v, "block", f->val.node);
       nt_node_set_ref(nt, b->call, "block", -1);
     }
-    else v = ct_value_node(nt, b->e, f->val);
+    else v = ct_spell_value(b, f->val);
     nt_node_set_ref(nt, st, "value", v);
     return st;
   }
@@ -5417,9 +5449,17 @@ static int ct_may_write_text(const NodeTable *nt) {
 }
 /* Does the program make a method by a name it computes, in a method (define_method_name 1: refused unless a run of
    the macro takes it), or an accessor by a local, a call's value or an interpolation, or a splat of one (`attr_reader(*names)`), or has it
-   an attr_* method of its own, whose super declares? */
+   an attr_* method of its own, whose super declares? Or a define_method with a block in a class method, which may
+   read a parameter of it? */
+static NtWalkAction ct_dm_block_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth; (void)ud;
+  return nt_kind(nt, id) == NK_CallNode && is_define_method_name(nt_str(nt, id, "name")) && nt_ref(nt, id, "block") >= 0
+         ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
 static int ct_may_define_computed(const NodeTable *nt) {
-  NT_FOREACH_KIND(nt, NK_DefNode, n) if (is_attr_name(nt_str(nt, n, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, n)
+    if (is_attr_name(nt_str(nt, n, "name")) ||
+        (nt_ref(nt, n, "parameters") >= 0 && nt_walk_preorder(nt, nt_ref(nt, n, "body"), ct_dm_block_cb, NULL))) return 1;
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     if (nt_int(nt, n, "define_method_name", 0) == 1) return 1;
     const char *nm = nt_str(nt, n, "name");
@@ -5463,12 +5503,29 @@ static int ct_left_macro(const NodeTable *nt, const CtEnv *e) {
   }
   return 0;
 }
+/* is value v one a hidden local holds, or an Array or Hash that holds such a one? */
+static int ct_mv_hidden(Mv v, int depth) {
+  if (v.k == MV_REF) return v.i < 0;
+  if ((v.k != MV_ARR && v.k != MV_HASH) || depth > 16) return 0;
+  for (int i = 0; i < (v.k == MV_HASH ? 2 : 1) * v.n; i++) if (ct_mv_hidden(v.a[i], depth + 1)) return 1;
+  return 0;
+}
+/* does define_method effect f's block read a local of the macro's whose value the run does not know? */
+static int ct_reads_unknown(const NodeTable *nt, const CtEnv *e, const CtFx *f) {
+  const CtFrame *fr = &e->frames[f->frame];
+  for (int i = 0; i < fr->nloc; i++) {
+    const CtVal *v = &fr->loc[i].v;
+    if ((v->k == CT_CODE || (v->k == CT_VALUE && ct_mv_hidden(v->mv, 0))) && ct_reads_name(nt, f->block, fr->loc[i].name)) return 1;
+  }
+  return 0;
+}
 /* Does the run that CtEnv.more widened do what the call cannot do when the
-   program runs: a text, a class variable by a computed name, or a method
-   or an accessor made in a loop by one, of a splat or by a super? Another call stays as it is without the second try. */
+   program runs: a text, a class variable by a computed name, a method
+   or an accessor made in a loop by one, of a splat or by a super, or a method whose
+   block reads an argument the run does not know? Another call stays as it is without the second try. */
 static int ct_more_needed(const NodeTable *nt, const CtEnv *e) {
   for (int f = 0; f < e->nfx; f++)
-    if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET ||
+    if (e->fx[f].k == CT_FX_EVAL || e->fx[f].k == CT_FX_CVAR_SET || (e->fx[f].k == CT_FX_DEFINE_METHOD && ct_reads_unknown(nt, e, &e->fx[f])) ||
         ((e->fx[f].k == CT_FX_DEFINE_METHOD || e->fx[f].k == CT_FX_ATTR) && e->fx[f].looped) ||
         (e->fx[f].k == CT_FX_ATTR && (nt_pass_flag(nt, e->fx[f].site, NT_PF_ATTR_SPLAT) || nt_is_super_kind(nt_kind(nt, e->fx[f].site))))) return 1;
   return 0;

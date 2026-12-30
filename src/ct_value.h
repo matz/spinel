@@ -21,7 +21,8 @@ typedef enum { MV_UNDEF = 0, MV_NIL, MV_TRUE, MV_FALSE, MV_INT, MV_STR, MV_SYM, 
    object wherever the class body's code reads it (the place of a constant
    table an unrolled loop hands on, `T[1][2][:default]`). A value may hold
    it, and a node written for the value reads it again there; an operation
-   that would look at it answers 0 (mv_call), and so does a test of it. */
+   that would look at it answers 0 (mv_call), and so does a test of it.
+   i below 0: the object hidden local -i holds (CtVal.tmp). */
 
 /* A String is an object with an identity. frozen: the object is frozen (an
    Array's or Hash's too, after `freeze`: spelled so when written anew).

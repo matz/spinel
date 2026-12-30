@@ -287,6 +287,7 @@ char *sp_cext_string_cstr(VALUE);
 VALUE rb_str_cat(VALUE, const char *, long);
 VALUE rb_str_cat_cstr(VALUE, const char *);
 VALUE rb_str_concat(VALUE, VALUE);
+#define rb_str_cat2 rb_str_cat_cstr
 #define rb_str_buf_cat rb_str_cat
 #define rb_str_buf_cat2 rb_str_cat_cstr
 /* a String filled in place through RSTRING_PTR: grown or cut to a length,

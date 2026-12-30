@@ -575,6 +575,9 @@ def section_compile_reads(checks, root, _prefix, _sources)
   out, err, st = run(where, dir: File.dirname(where))
   checks << ["compile: each file that the binary reads is in the binary",
              st.success? && out == "\"/@fluxpinel/app/bin\"\n[]\n[]\n\"hello, 1\"\n" && err.empty?, out + err]
+  File.write(File.join(File.dirname(where), "lines.rb"), 'p File.readlines("/@fluxpinel/app/lib/greet.rb", mode: "rb").first.encoding == Encoding::BINARY')
+  out, err, st = run(where, "lines.rb", dir: File.dirname(where))
+  checks << ["compile: binary lines from an embedded file", st.success? && out.lines.last == "true\n" && err.empty?, out + err]
   out, err, st = Open3.capture3(ENV_OF_RUN.merge("RUBYLIB" => "/nope"), where, chdir: File.dirname(where))
   checks << ["compile: the binary does not read RUBYLIB", st.success? && out.lines[1] == "[]\n", out + err]
   # a script of the machine, with a file next to it: no build between the
@@ -586,6 +589,15 @@ def section_compile_reads(checks, root, _prefix, _sources)
   checks << ["compile: Comparable equality through super", st.success? && out.end_with?("false\n") && err.empty?, out + err]
   File.write(File.join(plug, "part.rb"), "PART = 2\n")
   File.write(File.join(plug, "query.rb"), "require_relative \"part\"\np [:query, 1, PART]\n")
+  File.write(File.join(plug, "dump.rb"), <<~CODE)
+    class Token
+      def _dump(limit) = "sample"
+      def self._load(data) = data.upcase
+    end
+    puts Marshal.load(Marshal.dump(Token.new))
+  CODE
+  out, err, st = run(where, "plug/dump.rb", dir: File.dirname(where))
+  checks << ["compile: _dump and _load in a loaded class", st.success? && out.lines.last == "SAMPLE\n" && err.empty?, out + err]
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]
@@ -593,6 +605,18 @@ def section_compile_reads(checks, root, _prefix, _sources)
   out, err, st = run(where, "plug/key.rb", dir: File.dirname(where))
   checks << ["compile: a bare hash on self", st.success? && out.end_with?("Integer\n") && err.empty?, out + err]
   File.write(File.join(plug, "query.rb"), "p [:query, 2]\n")
+  File.write(File.join(plug, "fd.rb"), <<~CODE)
+    r, w = IO.pipe
+    begin
+      File.new(r.fileno, "w")
+    rescue Errno::EINVAL
+      w.write("still open")
+      w.close
+      puts r.read
+    end
+  CODE
+  out, err, st = run(where, "plug/fd.rb", dir: File.dirname(where))
+  checks << ["compile: a refused mode leaves the pipe open", st.success? && out.lines.last == "still open\n" && err.empty?, out + err]
   out, err, st = run(where, File.join(plug, "query.rb"), dir: File.dirname(where))
   checks << ["compile: a change of that file takes effect with no build",
              st.success? && out.lines.last == "[:query, 2]\n" && err.empty?, out + err]
@@ -690,6 +714,8 @@ def section_compile_irb(checks, root, _prefix, _sources)
              st.success? && err.empty? && !out.include?("hello, world") &&
              ["=> \"hello, irb\"\n", "=> 42\n", "=> \"irb\"\n", "=> true\n", "=> []\n"].all? { |line| out.include?(line) },
              out + err]
+  out, err, st = run(binary, "Ruby", 'require "random/formatter"; Random.hex(3).size', dir: away)
+  checks << ["compile: the binary includes random/formatter", st.success? && out == "hello, Ruby\n6\n" && err.empty?, out + err]
 end
 
 # xpin compile of a program with a gem of RubyGems (gems.rb): the command

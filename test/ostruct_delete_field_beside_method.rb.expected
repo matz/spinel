@@ -1,0 +1,6 @@
+[:custom, :name]
+[:receiver, :key]
+[:custom, :name]
+"Ada"
+[:receiver, :key]
+NameError

@@ -1497,6 +1497,10 @@ static int np_check_held(Compiler *c, int id, int fe) {
   /* (Enumerable's own method as builtins/enumerable.rb writes it, whose receiver is its first argument) */
   if (g_pre && nm && nt_ref(nt, id, "receiver") < 0 && pure && strncmp(nm, "__enum_", 7) == 0 &&
       !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS)) return 1;
+  /* (a Kernel function the program leaves to Kernel: `raise(X, "a#{n}", &b)`) */
+  if (g_pre && nm && nt_ref(nt, id, "receiver") < 0 && pure && is_kernel_module_function(nm) &&
+      !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS))
+    return cplan_builtin_call(c, id) || nt_int(nt, id, "kernel_recv", 0) || !comp_name_answered(c, nm, 0);
   return g_pre && nm && nt_ref(nt, id, "receiver") >= 0 && !comp_safe_nav(c, id) &&
          (pure || builtin_read_ignores_block(nm)) &&
          !nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS) &&
@@ -1577,6 +1581,7 @@ int emit_call_block_arg_stmt(Compiler *c, int id, Buf *b, int indent) {
     free(vb.p);
     return 1;
   }
+  if (!an_node_dropped(c, id)) return -1;
   if (!np_check_ahead_ok(c, id, fe)) return np_check_held(c, id, fe) ? -1 : 0;
   emit_indent(b, indent);
   buf_puts(b, "(void)");

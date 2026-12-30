@@ -27626,7 +27626,8 @@ static int splat_disp_build_len_arm(Compiler *c, const SplatDispPlan *P, const i
       (sp_streq(P->cnm, "transform_keys") || sp_streq(P->cnm, "transform_keys!")) &&
       lower_transform_keys_mapping(c, cl, 2) && sp_streq(P->cnm, "transform_keys!"))
     transform_bang_splice(c, cl, 1);
-  if ((P->vob || P->beside) && m == 0 && nt_int(nt, id, "enum_copy", -1) >= 0) {
+  /* (and so does the one arm of a name of one count, minmax's) */
+  if ((((P->vob || P->beside) && m == 0) || (P->spec && P->lo == P->hi)) && nt_int(nt, id, "enum_copy", -1) >= 0) {
     int cp = (int)nt_int(nt, id, "enum_copy", -1);
     nt_node_set_int(nt, cl, "enum_copy", cp);
     if (nt_int(nt, cp, "enum_site", -1) == id) nt_node_set_int(nt, cp, "enum_site", cl);

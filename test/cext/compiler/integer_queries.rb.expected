@@ -37,3 +37,11 @@
 [9, 6, false]
 "bignum too big to convert into 'long long'"
 "bignum too big to convert into 'unsigned long long'"
+[true, 1]
+[true, 1]
+[false, 1]
+[false, 1]
+[false, 1]
+[false, 1]
+[true, 1]
+[false, 1]

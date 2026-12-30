@@ -200,6 +200,9 @@ enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT 
 int rb_type(VALUE);
 #define TYPE(v) rb_type((VALUE)(v))
 #define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))
+#define RB_FLOAT_TYPE_P(v) RB_TYPE_P((v), T_FLOAT)
+static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYPE_P(v, T_BIGNUM); }
+#define RB_INTEGER_TYPE_P sp_cext_integer_type_p
 VALUE rb_obj_class(VALUE);
 const char *rb_class2name(VALUE);
 void rb_check_type(VALUE, int);

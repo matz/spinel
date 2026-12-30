@@ -11,7 +11,7 @@ int sp_cext_native_register(void (*f)(void *), void *p, int repeat) { (void)f; (
 /* I/O and Ruby error paths belong to the integration fixture. */
 VALUE rb_eArgError, rb_eNoMemError, rb_eRuntimeError;
 void rb_raise(VALUE klass, const char *format, ...) { (void)klass; (void)format; abort(); }
-void *sp_cext_allocv(VALUE *handle, size_t size, size_t count) {
+void *sp_cext_allocv(volatile VALUE *handle, size_t size, size_t count) {
     (void)handle; (void)size; (void)count; abort();
 }
 void sp_cext_native_unregister(void) {}

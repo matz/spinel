@@ -1197,7 +1197,7 @@ VALUE rb_str_tmp_new(long len) {
 }
 VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
 void ruby_xfree(void *pointer) { free(pointer); }
-void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
+void *sp_cext_allocv(volatile VALUE *handle,size_t size,size_t count) {
     size_t alignment=_Alignof(max_align_t);
     if(size && count>((size_t)LONG_MAX-alignment)/size)rb_raise(rb_eArgError,"temporary allocation too large");
     /* The handle is pinned by the invocation arena even when C unwinds
@@ -1206,6 +1206,15 @@ void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {
     uintptr_t pointer=(uintptr_t)RSTRING_PTR(*handle);
     return (void *)((pointer+alignment-1)/alignment*alignment);
 }
+void *rb_alloc_tmp_buffer(volatile VALUE *handle,long length) {
+    if(length<0)rb_raise(rb_eArgError,"negative buffer size (or size too big)");
+    return sp_cext_allocv(handle,1,(size_t)length);
+}
+void *rb_alloc_tmp_buffer_with_count(volatile VALUE *handle,size_t length,size_t count) {
+    (void)count;
+    return sp_cext_allocv(handle,1,length);
+}
+void rb_free_tmp_buffer(volatile VALUE *handle) { *handle=Qfalse; }
 /* The encodings a String of the program can carry, with CRuby's indexes:
  * ASCII-8BIT or UTF-8 (sp_String.binary); US-ASCII is an encoding no String
  * answers with, so a test for it is false. The UTF-16 pair exists only so

@@ -161,6 +161,8 @@ ID sp_cext_scanned_sym2id(VALUE);
 #else
 #define SYM2ID(v) ((ID)((VALUE)(v) >> RUBY_SPECIAL_SHIFT))
 #endif
+#define RB_ID2SYM ID2SYM
+#define RB_SYM2ID SYM2ID
 #define RB_GC_GUARD(v) (v)
 #if defined(__GNUC__) || defined(__clang__)
 #define RB_LIKELY(x) __builtin_expect(!!(x), 1)

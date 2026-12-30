@@ -2108,7 +2108,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     if (npc > 0) return g_gsub_dispatch_id == id ? 0 : emit_gsub_block_split(c, id, recv, b);
   }
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  if (argc != 1) return 0;
+  if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode) return 0;   /* (a whole list is no pattern) */
   int reidx = re_lit_index(c, argv[0]);
   int strpat = 0, dynre = 0, polypat = 0;
   if (reidx < 0) {

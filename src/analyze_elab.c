@@ -1018,11 +1018,12 @@ static int elab_load_declares(const NodeTable *nt, FileAsk *a, int n) {
   return 1;
 }
 /* Is statement n a bare call of a definer (attr_*, define_method...) on locals and literals? A block it takes is the
-   method's body: it does not run here. */
+   method's body: it does not run here. (`&body` is code that does.) */
 static int elab_definer_call(const NodeTable *nt, int n) {
   const char *m = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
   if (!m || !(is_attr_name(m) || visibility_of_name(m) || sp_streq(m, "define_method") || sp_streq(m, "alias_method"))) return 0;
-  int an = 0;
+  int blk = nt_ref(nt, n, "block"), an = 0;
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return 0;
   const int *av = nt_call_args(nt, n, &an);
   for (int j = 0; j < an; j++)
     if (nt_kind(nt, av[j]) != NK_LocalVariableReadNode && !nt_is_str_or_sym_kind(nt_kind(nt, av[j]))) return 0;
@@ -1062,9 +1063,28 @@ static int elab_class_method_else(const NodeTable *nt, const char *nm, int d) {
   }
   return 0;
 }
+/* Is each default of def d's parameters one that runs no code: a literal, or an empty Array or Hash? */
+static int elab_plain_defaults(const NodeTable *nt, int d) {
+  static const char *const lists[] = { "optionals", "keywords" };
+  int ps = nt_ref(nt, d, "parameters");
+  for (int k = 0; ps >= 0 && k < 2; k++) {
+    int n = 0, en = 0;
+    const int *v = nt_arr(nt, ps, lists[k], &n);
+    for (int i = 0; i < n; i++) {
+      int x = nt_ref(nt, v[i], "value");
+      if (x < 0) continue;   /* (a required keyword) */
+      switch (nt_kind(nt, x)) {
+        case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode: break;
+        case NK_ArrayNode: case NK_HashNode: nt_arr(nt, x, "elements", &en); if (en) return 0; break;
+        default: return 0;
+      }
+    }
+  }
+  return 1;
+}
 /* Does call, a bare one in the body of class statement a->sub, only declare: `private_constant`, a definer, or a class
    method written in the body of its superclass (a->super), no other answering, whose every statement is a definer's
-   call? */
+   call (no rescue or ensure around them) and whose defaults run no code? */
 static int elab_macro_declares(const NodeTable *nt, FileAsk *a, int call) {
   const char *nm = nt_str(nt, call, "name");
   int n = 0, d = -1;
@@ -1076,9 +1096,11 @@ static int elab_macro_declares(const NodeTable *nt, FileAsk *a, int call) {
       if (d >= 0) return 0;
       d = v[i];
     }
-  if (d < 0 || elab_class_method_else(nt, nm, d)) return 0;
+  if (d < 0 || elab_class_method_else(nt, nm, d) || !elab_plain_defaults(nt, d)) return 0;
   int st = nt_ref(nt, d, "body");
-  v = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &n) : (n = 0, NULL);
+  if (st < 0) return 1;
+  if (nt_kind(nt, st) != NK_StatementsNode) return 0;
+  v = nt_arr(nt, st, "body", &n);
   for (int i = 0; i < n; i++) if (!elab_definer_call(nt, v[i])) return 0;
   return 1;
 }

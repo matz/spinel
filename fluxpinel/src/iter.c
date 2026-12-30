@@ -2589,20 +2589,22 @@ static int fx_str_upto(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
 
 /* The builtin methods that take a block, and inject with a Symbol. */
 static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
-  if (fx_range_to_set(r, name, argc, blk, out)) return 1;
+  const int range = r.tag == SP_TAG_OBJ && sp_poly_is_range_kind(r.cls_id);
+  if (range && (fx_range_to_set(r, name, argc, blk, out) || fx_orange_core(r, name, argc, argv, blk, out))) return 1;
   if (fx_str_upto(r, name, argc, argv, blk, out)) return 1;
-  if (fx_orange_core(r, name, argc, argv, blk, out)) return 1;
-  /* each { } and with_index { } of an Enumerator of to_enum or slice_* run in caller context */
-  if (blk && argc == 0 && FX_IS("each") &&
-      (fx_toenum_each(r, blk, out) || fx_slice_each(r, blk, out) || fx_reenum_each(r, blk, out)))
-    return 1;
-  if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
-              (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
-      fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
-    return 1;
-  if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-  if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
-  if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR) {
+    /* each { } and with_index { } of an Enumerator of to_enum or slice_* run in caller context */
+    if (blk && argc == 0 && FX_IS("each") &&
+        (fx_toenum_each(r, blk, out) || fx_slice_each(r, blk, out) || fx_reenum_each(r, blk, out)))
+      return 1;
+    if (blk && ((argc == 0 && FX_IS("each_with_index")) ||
+                (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) &&
+        fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
+      return 1;
+    if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
+    if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+    if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
+  }
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
     SP_GC_ROOT_RBVAL(r);
@@ -2623,9 +2625,9 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
   if (!blk)
     return fx_inject_sym(r, name, argc, argv, out) || fx_num_step(r, name, argc, argv, out) ||
            fx_seq_collector(r, name, argc, argv, out) || fx_int_iter(r, name, argc, argv, NULL, out) ||
-           fx_range_step(r, name, argc, argv, NULL, out) || fx_range_find_index(r, name, argc, argv, out) ||
-           fx_range_via_array(r, name, argc, argv, NULL, out) || fx_seq_pattern(r, name, argc, argv, out);
-  if (fx_range_step(r, name, argc, argv, blk, out) || fx_range_via_array(r, name, argc, argv, blk, out)) return 1;
+           (range && (fx_range_step(r, name, argc, argv, NULL, out) || fx_range_find_index(r, name, argc, argv, out) ||
+                      fx_range_via_array(r, name, argc, argv, NULL, out))) || fx_seq_pattern(r, name, argc, argv, out);
+  if (range && (fx_range_step(r, name, argc, argv, blk, out) || fx_range_via_array(r, name, argc, argv, blk, out))) return 1;
   if (argc == 0 && FX_IS("tap")) {
     fx_y1(blk, r);
     FX_STOP();

@@ -167,6 +167,7 @@ int builtin_counts_when_walked(const char *cls, const char *m);
 int builtin_splat_forward_bounded(const char *m, int cap);
 int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
+void builtin_span_join_block(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
 int builtin_method_names(const char *cls, const char **out, int cap);
 int builtin_cmethod_known(const char *cls, const char *name);

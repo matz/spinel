@@ -29796,6 +29796,13 @@ sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk,
     sp_raise_nomethod(sp_nomethod_msg("sum", recv));
     return sp_box_nil();
   }
+  /* (an Array or a String may be changed by the block: each answer is added before the next element is asked) */
+  if (sp_poly_is_array_kind(recv.cls_id) &&
+      (sp_rbval_is_string(init) || (init.tag == SP_TAG_OBJ && sp_poly_is_array_kind(init.cls_id)))) {
+    SP_GC_ROOT_RBVAL(recv);
+    for (sp_int i = 0; i < sp_poly_arr_len(recv); i++) init = bsub_add(init, sp_penum_call1(blk, sp_poly_sum_item(recv, NULL, i)));
+    return init;
+  }
   sp_RbVal vals = sp_poly_enum_proc_add(recv, SP_PENUM_MAP, blk, ops->add);
   SP_GC_ROOT_RBVAL(vals);
   return sp_poly_sum_seed_m(vals, init, ops, bsub_add);

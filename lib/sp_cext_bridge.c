@@ -1001,6 +1001,14 @@ VALUE rb_str_dup(VALUE v) {
     const char *bytes=RSTRING_PTR(v);
     return string_like(bytes,RSTRING_LEN(v),bytes);
 }
+VALUE rb_str_new_shared(VALUE v) { return rb_str_dup(v); }
+VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }
+VALUE rb_str_subseq(VALUE v,long beg,long len) {
+    long size=RSTRING_LEN(v);
+    if(beg<0 || beg>size || len<0 || len>size-beg)return Qnil;
+    const char *bytes=RSTRING_PTR(v);
+    return string_like(bytes+beg,len,bytes);
+}
 VALUE rb_str_replace(VALUE v,VALUE from) {
     sp_String *s=writable_string(v);
     const char *bytes=RSTRING_PTR(from);

@@ -277,6 +277,9 @@ long sp_cext_string_len(VALUE);
 VALUE rb_str_substr(VALUE, long, long);
 VALUE rb_str_replace(VALUE, VALUE);
 VALUE rb_str_dup(VALUE);
+VALUE rb_str_new_shared(VALUE);
+VALUE rb_str_new_static(const char *, long);
+VALUE rb_str_subseq(VALUE, long, long);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
 VALUE rb_str_new_frozen(VALUE);
 /* CRuby's locale-independent ctype (ruby/internal/ctype.h) */

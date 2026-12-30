@@ -677,6 +677,8 @@ VALUE rb_str_plus(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_plus"); }
 int rb_str_cmp(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_cmp"); }
 VALUE rb_str_equal(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_equal"); }
 int rb_proc_arity(VALUE v) { (void)v;DENIED("rb_proc_arity"); }
+VALUE rb_str_to_str(VALUE v) { (void)v;DENIED("rb_str_to_str"); }
+VALUE rb_String(VALUE v) { (void)v;DENIED("rb_String"); }
 VALUE sp_cext_to_str(VALUE v,VALUE c) { (void)v;(void)c;DENIED("StringValue"); }
 int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) { (void)argc;(void)argv;(void)fmt;DENIED("rb_scan_args"); }
 void *ruby_xmalloc(size_t n) { return alloc(n); }

@@ -252,6 +252,7 @@ cruby_oracle('internstr')
 cruby_oracle('object_queries')
 cruby_oracle('strcmp')
 cruby_oracle('obj_as_string')
+cruby_oracle('strcoerce')
 cruby_oracle('socket_class') do |tmp, _archive|
   source = File.join(tmp, 'unloaded.rb')
   File.write(source, "require_relative 'socket_class'\n")

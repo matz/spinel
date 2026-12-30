@@ -102,6 +102,7 @@ module CextRecord
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_path2class rb_str_append rb_str_buf_append rb_Float
+               rb_str_to_str rb_String
                rb_to_symbol
                rb_range_values
                rb_ary_each].freeze
@@ -186,6 +187,7 @@ module CextRecord
     rb_str_strlen rb_str_length rb_str_offset
     rb_proc_new
     rb_str_intern rb_str_locktmp rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus rb_str_to_interned_str
+    rb_String rb_str_to_str
     rb_str_new_shared rb_str_new_static rb_str_subseq
     rb_str_inspect rb_str_dump
     rb_str_append rb_str_buf_append
@@ -316,6 +318,10 @@ module CextRecord
         unless id.length == 4 && id[0] == "rb_intern" && id[1] == "(" && id[3] == ")" && c_string([id[2]], t).match?(HIDDEN_IVAR)
           raise Refusal, "rb_ivar_defined: only a literal hidden instance variable (rb_intern(\"-name\")) is supported"
         end
+      when "rb_String", "rb_str_to_str"
+        names.concat(%w[to_str name receiver method method_defined? private_method_defined? message owner arity respond_to? respond_to_missing?])
+        names << "to_s" if t == "rb_String"
+        arities.concat([0, 1, 2])
       when "rb_eval_string"
         raise Refusal, "rb_eval_string: expected a literal string" unless args.length == 1
         evals << c_string(args[0], t)

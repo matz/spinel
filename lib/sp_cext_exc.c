@@ -65,6 +65,12 @@ static sp_Exception *exception(VALUE value) {
     if (sp_cext_exception_p(v)) return v.v.p;
     sp_raise_cls("TypeError", "exception object required");
 }
+/* is this the error of a `super` with no parent method? */
+int sp_cext_super_error(VALUE value) {
+    sp_Exception *e = exception(value);
+    const char *said = sp_exc_raise_msg(e);
+    return said && !strncmp(said, "super: ", 7);
+}
 static VALUE box_exception(sp_Exception *e) {
     return sp_cext_value(sp_cext_box_exception(e));
 }

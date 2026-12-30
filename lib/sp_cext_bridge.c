@@ -1043,6 +1043,102 @@ VALUE sp_cext_to_str(VALUE value,VALUE converted) {
 void rb_check_arity(int argc,int min,int max) {
     if(argc<min || (max!=UNLIMITED_ARGUMENTS && argc>max))rb_error_arity(argc,min,max);
 }
+/* CRuby's checked send (rb_check_funcall): Qundef says there is no method to
+ * call, and an error raised inside the method goes on */
+struct checked_send { VALUE value; ID method; int argc; VALUE args[2]; };
+static VALUE checked_call(VALUE data) {
+    struct checked_send *c=(struct checked_send *)data;
+    return rb_funcallv(c->value,c->method,c->argc,c->args);
+}
+static VALUE checked_missing(VALUE data,VALUE error) {
+    struct checked_send *c=(struct checked_send *)data;
+    if(!strcmp(rb_obj_classname(error),"NoMethodError") &&
+       rb_funcall(error,rb_intern("name"),0)==ID2SYM(c->method) &&
+       rb_funcall(error,rb_intern("receiver"),0)==c->value) {
+        /* a `super` with no parent method was raised inside a method that is
+         * there, the class's or the object's own */
+        if(!sp_cext_super_error(error))return Qundef;
+    }
+    rb_exc_raise(error);
+}
+static VALUE one_argument(VALUE data,VALUE error) {
+    struct checked_send *c=(struct checked_send *)data;
+    VALUE said=rb_funcall(error,rb_intern("message"),0);
+    if(!strstr(StringValueCStr(said),"(given 2, expected 1)"))rb_exc_raise(error);
+    c->argc=1;
+    return checked_call(data);
+}
+static VALUE checked_send(struct checked_send *c) {
+    return rb_rescue2(checked_call,(VALUE)c,checked_missing,(VALUE)c,rb_eStandardError,(VALUE)0);
+}
+/* the Method of a hook that the object's class has in place of Kernel's, else
+ * nil; nil too where the lookup fails, as with a `method` of the program's own */
+static VALUE hook_lookup(VALUE data) {
+    struct checked_send *c=(struct checked_send *)data;
+    VALUE m=rb_funcall(c->value,rb_intern("method"),1,c->args[0]);
+    return rb_funcall(m,rb_intern("owner"),0)==rb_mKernel ? Qnil : m;
+}
+static VALUE hook_none(VALUE data,VALUE error) { (void)data; (void)error; return Qnil; }
+static VALUE own_hook(VALUE value,const char *name) {
+    struct checked_send c={value,0,0,{ID2SYM(rb_intern(name)),Qnil}};
+    return rb_rescue2(hook_lookup,(VALUE)&c,hook_none,(VALUE)&c,rb_eStandardError,(VALUE)0);
+}
+/* A to_str or to_s as CRuby converts with it: a respond_to? of the class's own
+ * that answers false stops it, and so does such a respond_to_missing? where
+ * there is no method; else the method, private too, or method_missing */
+static VALUE checked_conversion(VALUE value,ID method) {
+    VALUE sym=ID2SYM(method), hook=Qnil;
+    struct checked_send ask={value,rb_intern("respond_to?"),2,{sym,Qtrue}};
+    int object=rb_obj_is_kind_of(value,rb_cObject)==Qtrue;
+    if(object)hook=own_hook(value,"respond_to?");
+    else {
+        /* a BasicObject has a respond_to? only where its class defines one,
+         * and no `method` to ask the arity of: a hook that takes one argument
+         * says so when handed two */
+        VALUE klass=rb_obj_class(value), name=ID2SYM(ask.method);
+        if(RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,name)) ||
+           RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,name))) {
+            VALUE answer=rb_rescue2(checked_call,(VALUE)&ask,one_argument,(VALUE)&ask,rb_eArgError,(VALUE)0);
+            if(!RTEST(answer))return Qundef;
+        }
+    }
+    /* the arity says how many to hand it: an ArgumentError from inside the
+     * hook goes on */
+    if(!NIL_P(hook)) {
+        if(rb_funcall(hook,rb_intern("arity"),0)==INT2FIX(1))ask.argc=1;
+        if(!RTEST(checked_send(&ask)))return Qundef;
+    }
+    /* a respond_to_missing? of the class's own is asked only where there is no
+     * method, and its no stops the conversion. Kernel's respond_to? does both;
+     * past a respond_to? of the class's own, the class is asked. */
+    if(object && !NIL_P(own_hook(value,"respond_to_missing?"))) {
+        if(NIL_P(hook)) {
+            if(!RTEST(rb_funcall(value,rb_intern("respond_to?"),2,sym,Qtrue)) &&
+             !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
+        } else {
+            VALUE klass=rb_obj_class(value);
+            if(!RTEST(rb_funcall(klass,rb_intern("method_defined?"),1,sym)) &&
+               !RTEST(rb_funcall(klass,rb_intern("private_method_defined?"),1,sym)) &&
+               !RTEST(rb_funcall(value,rb_intern("respond_to_missing?"),2,sym,Qtrue)))return Qundef;
+        }
+    }
+    struct checked_send convert={value,method,0,{Qnil,Qnil}};
+    return checked_send(&convert);
+}
+VALUE rb_str_to_str(VALUE v) {
+    if(RB_TYPE_P(v,T_STRING))return v;
+    return sp_cext_to_str(v,checked_conversion(v,rb_intern("to_str")));
+}
+VALUE rb_String(VALUE v) {
+    if(RB_TYPE_P(v,T_STRING))return v;
+    VALUE s=checked_conversion(v,rb_intern("to_str"));
+    if(s!=Qundef && !NIL_P(s))return sp_cext_to_str(v,s);
+    s=checked_conversion(v,rb_intern("to_s"));
+    if(s!=Qundef && RB_TYPE_P(s,T_STRING))return s;
+    const char *name=rb_obj_classname(v);
+    if(s==Qundef)rb_raise(rb_eTypeError,"can't convert %s into String",name);
+    rb_raise(rb_eTypeError,"can't convert %s to String (%s#to_s gives %s)",name,name,rb_obj_classname(s));
+}
 /* rb_scan_args: leading mandatory and optional counts, a rest `*`, trailing
  * mandatory, `:` for keywords (taken as a trailing Hash) and `&` for the
  * block, as CRuby's format reads */

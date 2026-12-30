@@ -368,10 +368,14 @@ void *rb_data_typed_object_zalloc(VALUE klass,size_t size,const rb_data_type_t *
     data_object(object)->cext_data=data;
     *value=object;return data;
 }
+static const char *type_word(VALUE value) {
+    return value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_obj_classname(value);
+}
 void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
-    sp_cext_data *o=data_object(value);
-    if(!sp_cext_data_is_kind_of(o,type))rb_raise(rb_eTypeError,"wrong TypedData type");
-    return o->cext_data;
+    sp_cext_data *o=data_if_typed(value);
+    if(o && sp_cext_data_is_kind_of(o,type))return o->cext_data;
+    const char *actual=o && o->cext_type ? o->cext_type->wrap_struct_name : type_word(value);
+    rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",actual,type->wrap_struct_name);
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
@@ -995,7 +999,7 @@ VALUE sp_cext_obj_as_string(VALUE value,VALUE converted) {
     return rb_type(converted)==T_STRING ? converted : rb_any_to_s(value);
 }
 VALUE sp_cext_to_str(VALUE value,VALUE converted) {
-    const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
+    const char *name=type_word(value);
     if(converted==Qundef)rb_raise(rb_eTypeError,"no implicit conversion of %s into String",name);
     if(rb_type(converted)!=T_STRING)
         rb_raise(rb_eTypeError,"can't convert %s to String (%s#to_str gives %s)",name,name,rb_class2name(rb_obj_class(converted)));
@@ -1066,7 +1070,7 @@ void rb_check_type(VALUE value,int type) {
      * C could not use it as one */
     if(actual==type && (type==T_STRING || type==T_ARRAY))rb_raise(rb_eTypeError,"unexpected C extension argument type");
     if(actual==type)return;
-    const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
+    const char *name=type_word(value);
     rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",name,type_name(type));
 }
 extern sp_RbVal sp_kernel_Integer_val(sp_RbVal,sp_int,int);

@@ -160,6 +160,7 @@ cruby_oracle('makebt') do |tmp, archive|
   command(File.join(ROOT, 'bin/spinel'), '--debug', File.join(tmp, 'program.rb'), '--link', archive, '-o', exe)
   raise 'unexpected C extension backtrace' unless command(exe) == command(File.join(tmp, 'program'))
 end
+cruby_oracle('typed_errors')
 cruby_oracle('sealed')
 cruby_oracle('bulk')
 cruby_oracle('timenew')

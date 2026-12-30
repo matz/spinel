@@ -293,7 +293,7 @@ const char *sp_inspect_container(sp_RbVal v) {
     if (kind == 1) { r[0] = '['; r[1] = ']'; }
     else           { r[0] = '{'; r[1] = '}'; }
     sp_str_mark_ascii7(r);
-    return r;
+    return kind == 1 ? r : sp_str_apply_encoding(r, SP_STR_US_ASCII);
   }
   sp_ibuf b;
   b.buf = b.sb;
@@ -304,6 +304,7 @@ const char *sp_inspect_container(sp_RbVal v) {
   const char *tmp = NULL;
   SP_GC_ROOT_STR(tmp);
   int rmark = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, v.v.p, NULL);
+  int key_mode = SP_STR_US_ASCII;
   if (kind == 1) {  /* array: [e0, e1, ...] */
     sp_RbVal elem = sp_box_nil();
     SP_GC_ROOT_RBVAL(elem);
@@ -345,6 +346,9 @@ const char *sp_inspect_container(sp_RbVal v) {
         }
       } else {
         sp_ibuf_append_val(&b, k, &tmp);
+        /* The first inspected key sets the encoding of an ASCII-only
+           Hash rendering. Inline scalars have no temporary String. */
+        if (i == 0 && tmp) key_mode = sp_str_encoding_mode_of(tmp);
         sp_ibuf_append_mem(&b, " => ", 4);
       }
       sp_ibuf_append_val(&b, val, &tmp);
@@ -354,6 +358,7 @@ const char *sp_inspect_container(sp_RbVal v) {
   sp_poly_recur_pop(rmark);
   char *r = sp_str_alloc(b.len);
   memcpy(r, b.buf, b.len);
+  if (kind != 1 && sp_bytes_all_ascii(r, b.len)) return sp_str_apply_encoding(r, key_mode);
   return r;
 }
 

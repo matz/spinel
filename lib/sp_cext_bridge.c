@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_marshal.h"
 #include <ruby/encoding.h>
 #include <ruby/io.h>
 #include <string.h>
@@ -1150,6 +1151,21 @@ static sp_String *cext_str_alloc(const char *s,long len,long cap_hint,int binary
 }
 static VALUE cext_str_new(const char *s,long len,int binary) {
     return sp_cext_value(sp_box_obj(cext_str_alloc(s,len,len,binary),SP_BUILTIN_STRBUF));
+}
+extern sp_RbVal sp_marshal_load_src(sp_RbVal, sp_mar_each_fn, void *);
+VALUE rb_marshal_load(VALUE src) {
+    return sp_cext_value(sp_marshal_load_src(sp_cext_rbval(src), NULL, NULL));
+}
+VALUE rb_marshal_dump(VALUE obj, VALUE port) {
+    if (!NIL_P(port)) {
+        if (!rb_respond_to(port, rb_intern("write"))) rb_raise(rb_eTypeError, "instance of IO needed");
+        if (rb_respond_to(port, rb_intern("binmode"))) dispatch(0, "binmode", port, 0, NULL, NULL);
+    }
+    const char *data = sp_marshal_dump(sp_cext_rbval(obj));
+    VALUE bytes = rb_str_new(data, (long)sp_str_byte_len(data));
+    if (NIL_P(port)) return bytes;
+    dispatch(0, "write", port, 1, &bytes, NULL);
+    return port;
 }
 VALUE rb_str_new(const char *s,long len) { return cext_str_new(s,len,1); }
 VALUE rb_str_tmp_new(long len) {

@@ -29171,6 +29171,13 @@ static int fwd_name_owners(Compiler *c, const char *name, int side, int *ks, int
   }
   return n;
 }
+/* See analyze_internal.h. */
+int an_kernel_tap_alone(Compiler *c) {
+  if (program_has_basic_object(c) || sp_feature_required("ostruct")) return 0;
+  if (an_user_defines_method(c, "tap")) return 1;
+  for (int k = 0; k < c->nclasses; k++) if (name_list_has(c->classes[k].undefs, c->classes[k].nundefs, "tap")) return 0;
+  return !an_user_defines_or_reads(c, "tap");
+}
 /* A callable forwarded to tap or then on a boxed receiver, where a class or module of the program's has a method
    of the name: its instances take the callable as it is, and any other value runs it with the receiver, as Kernel's
    method does, where no arm of the dispatch takes it in its `&` form. The call becomes
@@ -29178,7 +29185,7 @@ static int fwd_name_owners(Compiler *c, const char *name, int side, int *ks, int
    over the classes and modules K1, ... that define or undefine the name and the C1, ... that have one of their own
    (`def self.then`), the second arm marked as Kernel's. Not where Object or Kernel has one, which every value answers,
    nor where the program has a BasicObject, which no Kernel method answers. 1 when made. */
-static int fwd_poly_split_on_own(Compiler *c, int id, int recv, const char *name) {
+int an_split_own_kernel_call(Compiler *c, int id, int recv, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!is_tap_alias(name) || nt_int(nt, id, "fwd_bi_arm", 0) || nt_int(nt, id, "fwd_bi_kept", 0) || cplan_builtin_call(c, id) ||
       nt_ref(nt, id, "arguments") >= 0 || !program_defines_method_named(c, name) || cplan_object_method_named(c, name) ||
@@ -30182,7 +30189,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     if (rt == TY_POLY && !fi.anon && fwd_poly_split_on_builtin(c, id, recv, name)) {
       changed = 1; continue;
     }
-    if (rt == TY_POLY && fwd_poly_split_on_own(c, id, recv, name)) {
+    if (rt == TY_POLY && an_split_own_kernel_call(c, id, recv, name)) {
       changed = 1; continue;
     }
 

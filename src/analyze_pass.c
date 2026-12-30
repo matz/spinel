@@ -43543,12 +43543,12 @@ void refuse_bigint_values(Compiler *c) {
 
 /* `x.tap` with no block, or with the `&nil` a block argument that is always nil makes: Object#tap has no block to
    run, and raises CRuby's LocalJumpError once the receiver is evaluated. A program that defines its own tap keeps its
-   call. */
+   call, but for a boxed receiver, whose own is told apart first (an_split_own_kernel_call). */
 int desugar_blockless_tap(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (g_infer_optimistic) return 0;
   int n0 = nt->count, changed = 0;
-  if (an_user_defines_method(c, "tap")) return 0;
+  int own = an_user_defines_method(c, "tap"), boxed = an_kernel_tap_alone(c);
   for (int id = an_calls_named_first(c, "tap"); id >= 0; id = an_calls_named_next(id)) {
     if (id >= n0 || nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), argc = 0;
@@ -43557,10 +43557,14 @@ int desugar_blockless_tap(Compiler *c) {
     if (argc != 0) continue;
     /* (an OpenStruct, or a value only the run types, may have a member named tap: its blockless call answers it) */
     TyKind rt = infer_type(c, recv);
-    if (rt == TY_OPENSTRUCT || rt == TY_POLY || rt == TY_UNKNOWN) continue;
+    if (rt == TY_OPENSTRUCT || rt == TY_UNKNOWN || (rt == TY_POLY && !boxed)) continue;
     if (blk >= 0) {
       int bx = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
       if (bx < 0 || (nt_kind(nt, bx) != NK_NilNode && infer_type(c, bx) != TY_NIL)) continue;
+    }
+    if (own && !cplan_builtin_call(c, id)) {
+      changed |= rt == TY_POLY && an_split_own_kernel_call(c, id, recv, "tap");
+      continue;
     }
     int base0 = nt->count;
     int items[2];

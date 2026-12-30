@@ -756,7 +756,7 @@ module OpenSSL
       end
 
       def export(cipher = nil, password = nil) = to_pem(cipher, password)
-      def to_s = to_pem
+      def to_s(cipher = nil, password = nil) = to_pem(cipher, password)
       def public_to_der = public_key.to_der
       def public_to_pem = pem("PUBLIC KEY", public_to_der)
 

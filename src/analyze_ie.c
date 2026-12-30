@@ -2093,6 +2093,15 @@ static int ie_rself_use(Compiler *c, int n, int nested, int mark) {
   if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish && !nt_int(nt, n, "ie_runs_block", 0)) {
     if (mark) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
   }
+  else if (direct && cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode &&
+           (is_method_missing_method(nt_str(nt, n, "name")) || nt_int(nt, n, "ie_kept_block", 0))) {
+    /* The forwarded block is marked separately by the literal walk.
+       Keep the outer self available when the inner call yields. */
+    int u = ie_rself_use(c, nt_ref(nt, cblk, "body"), IE_DIRECT, 0) |
+            ie_rself_use(c, nt_ref(nt, cblk, "parameters"), IE_DIRECT, 0);
+    if (mark) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+    if (u) r |= (u & 2) ? 2 : 1;
+  }
   else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) {
     int scope = IE_IN_BLOCK;
     if (ie_rself_iterator(c, cblk)) scope = direct ? IE_INLINE_ITERATOR : nested;
@@ -2726,7 +2735,11 @@ static void ie_rself_mark_literals(Compiler *c) {
     /* (a method of the name that may keep the block it is handed: one that only runs it leaves it on its maker's self) */
     for (int s = 0; s < c->nscopes && !take && known < 0; s++)
       take = c->scopes[s].blk_param && esc[s] && ie_scope_answers(c, s, sp_streq(nm, "new") ? "initialize" : nm);
-    if (take) sp_bits_set(&kept_blk, blk);
+    if (take) {
+      sp_bits_set(&kept_blk, blk);
+      if (r >= 0 && !is_new_name(nm) && !is_instance_eval_family(nm))
+        nt_node_set_int((NodeTable *)nt, id, "ie_kept_block", 1);
+    }
     else if (known < 0) nt_node_set_int((NodeTable *)nt, id, "ie_runs_block", 1);
   }
   NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (l < nlive && live[l]) ie_rself_literal(c, l);

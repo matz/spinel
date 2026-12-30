@@ -7886,6 +7886,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
         if (slot9 == TY_POLY) buf_puts(b, ")");
         buf_puts(b, "; break; }");
       }
+      else if (!rdef9 && slot9 == TY_POLY && is_allocate_name(name) && cplan_class_value_allocate_own(c, id))
+        buf_printf(b, " default: _t%d = sp_cls_allocate(sp_box_class(_t%d)); break;", tr9, tk9);
       else if (!rdef9) buf_printf(b, " default: %s; break;", rraise9.p);
       free(rraise9.p);
       emit_cls_switch_slot_close(c, id, tr9, slot9_h, b);

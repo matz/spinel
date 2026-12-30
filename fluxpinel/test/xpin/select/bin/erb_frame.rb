@@ -51,6 +51,16 @@ class Frame
     out + title.to_s
   end
 
+  # a heredoc that starts ahead of the call on its line writes q first
+  def heredocs
+    first = <<~FIRST; out = ERB.new(<<~TEXT).result(binding)
+      #{q = 1}
+    FIRST
+      <%= q.inspect %>
+    TEXT
+    out + first
+  end
+
   # CRuby gives true, "G", :frame and 9 here
   def frame(tpl)
     x = 5
@@ -66,6 +76,7 @@ p f.own("<%= n.inspect %><%= r %>", [1, 2])
 f.shown("<%= 1 + 1 %> shown\n")
 puts f.apart("<%= [x, y, id, tags].inspect %>", [1, 2, 3], [[7, "a", "b"], [8, "c"]])
 puts f.heredoc
+puts f.heredocs
 want = ARGV.empty? ? "true G :frame 9" : "false  nil 5"
 got = f.frame("<% x = 9 %><%= block_given? %> <%= $mark %> <%= __method__.inspect %>") { 1 }
 puts got == want ? "frame: as the build tells" : "frame: #{got}"

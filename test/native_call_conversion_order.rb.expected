@@ -16,3 +16,12 @@ to_int 2
 to_int 1
 to_int 0
 0
+to_int 2
+"89"
+to_int 2
+"789"
+no implicit conversion from nil to integer
+to_int 2
+"9"
+"6789"
+"56789"

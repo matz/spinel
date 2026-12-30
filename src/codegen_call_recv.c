@@ -12519,14 +12519,12 @@ static int native_slot_converts(Compiler *c, const char *spec, int node) {
   Repr r = repr_of(c, node);
   return want != TY_UNKNOWN && (r.kind == RK_BOXED || r.as_ty != want);
 }
-/* The value of argument node for a binding's slot of spec: emit_native_value_arg's, or a typed-slot emitter's, which
-   carries the implicit conversion protocol (poly unboxing, #to_str / #to_int on a user object) */
-static void emit_native_slot(Compiler *c, const char *spec, int node, Buf *b) {
-  TyKind aw = ffi_spec_to_ty(spec);
-  if (emit_native_value_arg(c, spec, node, b)) return;
-  if (aw == TY_STRING) emit_str_expr(c, node, b);
-  else if (aw == TY_INT) emit_int_expr(c, node, b);
-  else emit_expr(c, node, b);
+/* Does argument node of an :int, :string or :any slot read a variable that another argument's conversion may give
+   another object: one that is no local of the caller's? */
+static int native_slot_reads_state(Compiler *c, const char *spec, int node) {
+  NodeKind k = nt_kind(c->nt, node);
+  return (sp_streq(spec, "int") || sp_streq(spec, "string") || sp_streq(spec, "any")) &&
+         (k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode);
 }
 /* The call of binding m on the receiver node recv, or on the C text
    self_text when given (a `super` reaching a native class's binding from
@@ -12552,11 +12550,16 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
   /* Sequence the call before the sp_ffi_bin_len read: C leaves
      argument evaluation order unspecified. */
   if (bin_ret) buf_printf(b, "({ const char *_t%d = ", bin_tmp);
-  /* (two conversions or more run in the arguments' order, which C's of a call's arguments is not: each into a temp
-     ahead of the call, after the receiver, and a String rooted while the others run) */
-  int nconv = 0, tself = 0, *conv = sp_xcalloc((size_t)(m->nargs > 0 ? m->nargs : 1), sizeof *conv);
-  for (int ai = 0; ai < m->nargs && ai < argc; ai++) nconv += native_slot_converts(c, m->args[ai], argv[ai]);
-  if (nconv > 1) {
+  /* (two conversions or more run in the arguments' order, which C's of a call's arguments is not: once the receiver and
+     each of those arguments are read, each into a temp ahead of the call, a String rooted while the others run; one
+     conversion does beside a variable it may change) */
+  int nconv = 0, nread = 0, tself = 0, *conv = sp_xcalloc((size_t)(m->nargs > 0 ? m->nargs : 1), sizeof *conv);
+  for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
+    if (native_slot_converts(c, m->args[ai], argv[ai])) nconv++;
+    else nread += native_slot_reads_state(c, m->args[ai], argv[ai]);
+  }
+  int staged = nconv > 1 || (nconv && nread);
+  if (staged) {
     buf_puts(b, "({ ");
     if (!self_text) {
       Buf rb; memset(&rb, 0, sizeof rb);
@@ -12569,13 +12572,15 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
       free(rb.p);
     }
     for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
-      if (!native_slot_converts(c, m->args[ai], argv[ai])) continue;
-      Buf ab; memset(&ab, 0, sizeof ab);
-      emit_native_slot(c, m->args[ai], argv[ai], &ab);
+      if (!native_slot_converts(c, m->args[ai], argv[ai]) && !native_slot_reads_state(c, m->args[ai], argv[ai])) continue;
       conv[ai] = ++g_tmp;
-      if (sp_streq(m->args[ai], "int")) buf_printf(b, "sp_int _t%d = %s; ", conv[ai], ab.p ? ab.p : "0");
-      else emit_root_cstrf(b, conv[ai], " ", "%s", ab.p ? ab.p : "NULL");
-      free(ab.p);
+      emit_root_boxed_node(c, argv[ai], conv[ai], " ", b);
+    }
+    for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
+      if (!conv[ai] || sp_streq(m->args[ai], "any")) continue;
+      int held = conv[ai], t = conv[ai] = ++g_tmp;
+      if (sp_streq(m->args[ai], "int")) buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); ", t, held);
+      else emit_root_cstrf(b, t, " ", "sp_poly_arg_str_chk(_t%d)", held);
     }
   }
   buf_puts(b, m->csym); buf_puts(b, "(");
@@ -12584,19 +12589,25 @@ static void emit_native_call_on(Compiler *c, int id, const NativeMethod *m, int 
   else emit_expr(c, recv, b);
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     buf_puts(b, ", ");
-    if (conv[ai]) { buf_printf(b, "_t%d", conv[ai]); continue; }
-    if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
+    TyKind aw = ffi_spec_to_ty(m->args[ai]);
+    if (conv[ai]) buf_printf(b, "_t%d", conv[ai]);
+    else if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
     else if (sp_streq(m->args[ai], "regexp") && re_lit_index(c, argv[ai]) >= 0)
       buf_printf(b, "%s", re_pat_name(re_lit_index(c, argv[ai])));
     else if (sp_streq(m->args[ai], "regexp")) emit_expr(c, argv[ai], b);
     /* a write payload is the operand's #to_s, as IO#write takes it */
     else if (sp_streq(m->args[ai], "text")) emit_to_s_expr(c, argv[ai], b);
-    else emit_native_slot(c, m->args[ai], argv[ai], b);
+    else if (emit_native_value_arg(c, m->args[ai], argv[ai], b)) ;
+    /* the typed-slot emitters carry the implicit conversion protocol
+       (poly unboxing, #to_str / #to_int on a user object) */
+    else if (aw == TY_STRING) emit_str_expr(c, argv[ai], b);
+    else if (aw == TY_INT) emit_int_expr(c, argv[ai], b);
+    else emit_expr(c, argv[ai], b);
   }
   free(conv);
   emit_native_rest_args(c, m, argc, argv, b);
   buf_puts(b, ")");
-  if (nconv > 1) buf_puts(b, "; })");
+  if (staged) buf_puts(b, "; })");
   if (cstr_ret) buf_puts(b, ")");
   if (bin_ret)
     buf_printf(b, "; sp_String_from_cbinstr(_t%d, sp_ffi_bin_len); })", bin_tmp);

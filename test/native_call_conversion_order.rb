@@ -1,3 +1,4 @@
+# spinel: gc-stress
 # A native method's arguments are converted in their order, each after all of them are evaluated.
 require 'stringio'
 
@@ -36,3 +37,61 @@ err { io.seek(mixed[2], mixed[0]) }
 tell(io).seek(tell(Loud.new(-2)), tell(Loud.new(2)))
 p io.read
 p io.seek(Loud.new(1), Loud.new(0))
+
+# a conversion that gives the variable of a later argument another object: that one was read already
+class Sets
+  def to_int
+    $whence = Loud.new(0)
+    -2
+  end
+end
+
+$whence = Loud.new(2)
+io.seek(Sets.new, $whence)
+p io.read
+
+class Holder
+  def initialize(io) = (@io, @whence = io, Loud.new(2))
+
+  def to_int
+    @whence = Loud.new(0)
+    -3
+  end
+
+  def go
+    @io.seek(self, @whence)
+    @io.read
+  end
+end
+p Holder.new(io).go
+
+err { io.seek(nil, Loud.new(1)) }
+io.seek(-1.9, Loud.new(2))
+p io.read
+
+# ...an Integer that needs no conversion, too
+class SetsInt
+  def to_int
+    $end = 0
+    -4
+  end
+end
+
+$end = 2
+io.seek(SetsInt.new, $end)
+p io.read
+
+class IntHolder
+  def initialize(io) = (@io, @whence = io, 2)
+
+  def to_int
+    @whence = 0
+    -5
+  end
+
+  def go
+    @io.seek(self, @whence)
+    @io.read
+  end
+end
+p IntHolder.new(io).go

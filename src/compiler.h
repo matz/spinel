@@ -1482,7 +1482,7 @@ typedef struct { char *mod; char *name; FfiField *fields; int nfields; char *hea
 enum { FFI_SM_NONE = 0, FFI_SM_NEW, FFI_SM_GET, FFI_SM_SET };
 typedef struct { char *mod; char *names; } FfiLib;   /* names: ;-separated lib names, or "" */
 typedef struct { char *mod; char *val; } FfiCflag;   /* val: ;-separated cflags, or "" */
-typedef struct { char *mod; char *val; } FfiSource;  /* ffi_source inline C translation-unit fragment */
+typedef struct { char *mod; char *val; int node; } FfiSource;  /* ffi_source inline C translation-unit fragment; node: its call */
 
 /* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
    declaration that does not say */

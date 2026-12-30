@@ -620,6 +620,7 @@ int rb_enc_to_index(rb_encoding *e) { (void)e;DENIED("rb_enc_to_index"); }
 rb_encoding *rb_enc_get(VALUE v) { (void)v;DENIED("rb_enc_get"); }
 VALUE rb_enc_from_encoding(rb_encoding *e) { (void)e;DENIED("rb_enc_from_encoding"); }
 VALUE rb_enc_associate_index(VALUE v,int i) { (void)v;(void)i;DENIED("rb_enc_associate_index"); }
+VALUE rb_str_conv_enc(VALUE v,rb_encoding *from,rb_encoding *to) { (void)v;(void)from;(void)to;DENIED("rb_str_conv_enc"); }
 VALUE rb_str_export_to_enc(VALUE v,rb_encoding *e) { (void)v;(void)e;DENIED("rb_str_export_to_enc"); }
 VALUE rb_str_encode(VALUE v,VALUE to,int f,VALUE o) { (void)v;(void)to;(void)f;(void)o;DENIED("rb_str_encode"); }
 rb_encoding *rb_default_internal_encoding(void) { DENIED("rb_default_internal_encoding"); }

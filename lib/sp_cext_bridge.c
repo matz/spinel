@@ -1044,7 +1044,22 @@ static VALUE string_in_encoding(VALUE value,rb_encoding *to) {
     return cext_str_new(bytes,len,to==&ascii8bit);
 }
 VALUE rb_str_encode(VALUE value,VALUE to,int flags,VALUE options) { (void)flags;(void)options;return string_in_encoding(value,encoding_of(to)); }
-VALUE rb_str_export_to_enc(VALUE value,rb_encoding *to) { return string_in_encoding(value,to); }
+/* Export keeps the original String on a conversion error. Binary export
+ * accepts the bytes as they stand, including non-ASCII text. */
+VALUE rb_str_conv_enc(VALUE value,rb_encoding *from,rb_encoding *to) {
+    if(!to)return value;
+    rb_encoding *current=rb_enc_get(value);
+    if(!from)from=current;
+    if(from==to)return value;
+    if(to!=&ascii8bit && to!=&utf8)rb_raise(rb_eNotImpError,"converting a String to %s is not supported",to->name);
+    if(to==&utf8) {
+        if(from!=&ascii8bit && from!=&usascii)rb_raise(rb_eNotImpError,"converting a String from %s is not supported",from->name);
+        if(!sp_str_ascii_only(RSTRING_PTR(value)))return value;
+    }
+    if(current==to)return value;
+    return rb_enc_associate(rb_str_dup(value),to);
+}
+VALUE rb_str_export_to_enc(VALUE value,rb_encoding *to) { return rb_str_conv_enc(value,NULL,to); }
 static sp_String *string(VALUE value) {
     sp_RbVal r=sp_cext_rbval(value);
     if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_STRBUF)return r.v.p;

@@ -33247,12 +33247,13 @@ int cplan_onum_nil_program_target(Compiler *c, int id, TyKind rt, const char *na
   return nmi;
 }
 
-/* nil's answer to respond_to?(name) by a method of the program's: the
-   first of NilClass, Object (a top-level def is a private Object method
-   until a word at the call makes it public),
-   Kernel and BasicObject that defines it answers, true when that method is
-   public or include_all is set (a literal `true` 2nd argument); -1 when
-   none of them defines it. */
+/* nil's answer to respond_to?(name) by a method or visibility reopening of the
+   program's: the first of NilClass, Object (a top-level def is a private
+   Object method until a word at the call makes it public), Kernel and
+   BasicObject that defines it (or declares visibility on a builtin method
+   NilClass answers) answers, true when public or include_all is set (a literal
+   `true` 2nd argument); -1 when none of them defines, undefines, or re-marks
+   it. */
 /* Does class k have an attr reader of name, or a writer of name's base (`aw=`)? */
 static int cplan_attr_names(Compiler *c, int k, const char *name) {
   if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 1;
@@ -33271,25 +33272,37 @@ int cplan_nil_program_responds(Compiler *c, int call, const char *name, int incl
   if (nk >= 0) cplan_presence(c, call, nk, 0, name, &npr);
   if (npr.undef) return 0;
   int ia = include_all < 0 ? 2 : include_all;
+  int vis_override = -1;
   /* NilClass's own public methods (CRuby's NilClass.public_instance_methods
      false): one sits below every program method of Object, Kernel and
-     BasicObject, so a top-level `def to_a` leaves nil's answer true */
+     BasicObject, so a top-level `def to_a` leaves nil's answer true, unless
+     NilClass itself closed its visibility. */
   for (int i = 0; owners[i] >= 0; i++) {
-    if (owners[i] == CORE_OBJECT && builtin_answers_ahead_of("NilClass", name, "Object")) return 1;
+    if (owners[i] == CORE_OBJECT && builtin_answers_ahead_of("NilClass", name, "Object")) {
+      int v = vis_override >= 0 ? vis_override : SP_VIS_PUBLIC;
+      return v == SP_VIS_PUBLIC ? 1 : ia;
+    }
     int k = comp_core_class(c, owners[i]);
-    /* (an attr reader or writer whose call's value is used has no method of the table: its attr row says) */
-    if (k >= 0 && call_target(c, call, k, name, CT_REACH, NULL) < 0 && cplan_attr_names(c, k, name)) {
-      if (owners[i] == CORE_OBJECT && !root_guard_admits(c, k, name, "NilClass")) continue;
-      return cplan_method_vis(c, call, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : ia;
+    if (k >= 0) {
+      /* (an attr reader or writer whose call's value is used has no method of the table: its attr row says) */
+      if (call_target(c, call, k, name, CT_REACH, NULL) >= 0 || cplan_attr_names(c, k, name)) {
+        if (owners[i] == CORE_OBJECT && !root_guard_admits(c, k, name, "NilClass")) continue;
+        int v = vis_override >= 0 ? vis_override : cplan_method_vis(c, call, k, name, 0, NULL);
+        return v == SP_VIS_PUBLIC ? 1 : ia;
+      }
+      if (vis_override < 0) {
+        int at = -1;
+        int kv = cplan_method_vis(c, call, k, name, 0, &at);
+        if (at >= 0) vis_override = kv;
+      }
     }
-    if (k < 0 || call_target(c, call, k, name, CT_REACH, NULL) < 0) {
-      if (owners[i] == CORE_OBJECT && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0)
-        return cplan_top_def_vis(c, call, name) == SP_VIS_PUBLIC ? 1 : ia;
-      continue;
+    if (owners[i] == CORE_OBJECT && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0) {
+      int v = vis_override >= 0 ? vis_override : cplan_top_def_vis(c, call, name);
+      return v == SP_VIS_PUBLIC ? 1 : ia;
     }
-    if (owners[i] == CORE_OBJECT && !root_guard_admits(c, k, name, "NilClass")) continue;
-    return cplan_method_vis(c, call, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : ia;
   }
+  if (vis_override >= 0 && (is_nil_method(name) || builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), name, NULL)))
+    return vis_override == SP_VIS_PUBLIC ? 1 : ia;
   return -1;
 }
 
@@ -43102,7 +43115,7 @@ static int rto_check_universal(Compiler *c, int id, int recv, TyKind rt, const c
   if (recv >= 0 && ty_is_untyped(rt)) {
     for (int k = 0; k < c->nclasses; k++) {
       int kat = -1;
-      if (!c->classes[k].instantiated) continue;
+      if (!c->classes[k].instantiated && (c->classes[k].core_slot < 0 || comp_class_is_module(c, &c->classes[k]))) continue;
       /* (...or defines itself and makes private or protected, `def to_s` with a `private :to_s`) */
       if (call_target(c, -1, k, qm, CT_METHODS, NULL) >= 0) {
         if (cplan_obj_responds(c, k, qm, id) != 2) return -1;
@@ -43507,13 +43520,17 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       if (rt_probe_answer(c, id, &yes)) {
         if (yes && recv >= 0 && rt_probe_unfounded(c, id, rt, qm)) yes = 0;
         if (yes && rt == TY_CLASS && recv >= 0) return rto;
-        if (recv >= 0 && rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
         resolved = 1;
       }
     }
   }
-  /* (a Time subclass instance is a pointer that may hold nil, whatever decided the answer) */
-  if (resolved && recv >= 0 && comp_ty_is_timesub(c, rt)) rto.nil_obj = 1;
+  /* (a nullable pointer receiver — object, Exception, Time subclass, or nil-fact-tracked
+     pointer — may hold nil, whatever branch resolved the non-nil answer) */
+  if (resolved && recv >= 0 &&
+      ((ty_is_object(rt) && !comp_ty_value_obj(c, rt)) || rt == TY_EXCEPTION ||
+       comp_ty_is_timesub(c, rt) ||
+       (rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv))))
+    rto.nil_obj = 1;
   if (resolved) rto.ans = yes;
   return rto;
 }

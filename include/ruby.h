@@ -202,6 +202,8 @@ int rb_type(VALUE);
 #define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))
 VALUE rb_obj_class(VALUE);
 const char *rb_class2name(VALUE);
+VALUE rb_class_name(VALUE);
+VALUE rb_class_path(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))

@@ -840,6 +840,23 @@ static sp_String *string(VALUE value) {
     if(r.tag==SP_TAG_OBJ && r.cls_id==SP_BUILTIN_STRBUF)return r.v.p;
     rb_raise(rb_eTypeError,"expected a shared String");
 }
+static VALUE class_path_string(const char *text) {
+    VALUE result=rb_utf8_str_new_cstr(text);
+    if(sp_bytes_all_ascii7_small(text,strlen(text)))sp_String_force_encoding(string(result),SP_STR_US_ASCII);
+    return result;
+}
+VALUE rb_class_name(VALUE klass) {
+    return class_path_string(rb_class2name(klass));
+}
+VALUE rb_class_path(VALUE klass) {
+    sp_RbVal value=sp_cext_rbval(klass);
+    if(value.tag==SP_TAG_CLASS && sp_sclass_id_p(value.cls_id)) {
+        const char *path=sp_sprintf("#<Class:0x%" PRIxPTR ">",(uintptr_t)value.cls_id);
+        SP_GC_ROOT_STR(path);
+        return class_path_string(path);
+    }
+    return rb_class_name(klass);
+}
 VALUE rb_str_freeze(VALUE v) {
     sp_String_freeze(string(v));return v;
 }

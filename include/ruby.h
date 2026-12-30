@@ -319,6 +319,7 @@ VALUE rb_ary_new(void);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
+void rb_hash_bulk_insert(long, const VALUE *, VALUE);
 VALUE rb_ary_new_capa(long);
 #define rb_ary_new2 rb_ary_new_capa
 VALUE rb_ary_new_from_args(long, ...);
@@ -338,6 +339,7 @@ void rb_hash_foreach(VALUE, int (*)(VALUE, VALUE, VALUE), VALUE);
 size_t sp_cext_hash_size(VALUE);
 #define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
 VALUE rb_ary_push(VALUE, VALUE);
+VALUE rb_ary_cat(VALUE, const VALUE *, long);
 VALUE rb_ary_pop(VALUE);
 void rb_ary_store(VALUE, long, VALUE);
 VALUE rb_ary_entry(VALUE, long);

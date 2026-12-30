@@ -10383,8 +10383,14 @@ static int list_call_keeps_names(const char *cn) {
     "clone", "freeze", "itself", "take", "drop", "take_while", "drop_while", "shuffle", "rotate", "grep", "grep_v",
     "each_with_index", "with_index", "each", "each_entry", "each_pair", "lazy", "to_set", "sample", "slice", "first",
     "last", "min", "max", "-", "&", "|", "+", "concat", "partition", "each_slice", "each_cons", "flatten", "values_at",
-    "tap", "find_all", "push", "append", "unshift", "prepend", "[]", NULL };
+    "tap", "find_all", "push", "append", "unshift", "prepend", "[]", "to_h", "to_hash", "keys", "values", NULL };
   return str_in(cn, K);
+}
+/* Is n the environment: ENV, or the snapshot an ENV iteration reads (desugar_env_enum)? Both halves of its pairs come
+   from outside the program. */
+static int node_is_env(const NodeTable *nt, int n) {
+  if (nt_is_const_ref_kind(nt_kind(nt, n))) return name_eq(nt, n, "ENV");
+  return nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && name_eq(nt, n, "__env_to_h");
 }
 /* A conversion that keeps a name's spelling */
 static int name_call_keeps_spelling(const char *cn) {
@@ -10459,6 +10465,7 @@ static int list_names_from_outside(Compiler *c, int n, int depth) {
   const NodeTable *nt = c->nt;
   n = n >= 0 ? an_paren_tail(nt, n) : -1;
   if (n < 0 || depth > 8) return 0;
+  if (node_is_env(nt, n)) return 1;
   NodeKind k = nt_kind(nt, n);
   if (k == NK_GlobalVariableReadNode) return name_eq(nt, n, "$*");
   if (k == NK_ArrayNode) {   /* (`[*ARGV]`) */
@@ -10491,7 +10498,7 @@ static int list_names_from_outside(Compiler *c, int n, int depth) {
       for (int i = 0; i < an; i++) if (list_names_from_outside(c, av[i], depth + 1)) return 1;
     return 0;
   }
-  if (nt_is_const_ref_kind(k) && (name_eq(nt, n, "ARGV") || name_eq(nt, n, "ENV"))) return 1;
+  if (nt_is_const_ref_kind(k) && name_eq(nt, n, "ARGV")) return 1;
   if (!nt_is_const_ref_kind(k) && !nt_is_lvar_or_ivar_read_kind(k)) return 0;
   if (!nt_str(nt, n, "name") || !ino_enter(c, n, -3)) return 0;
   if (k == NK_LocalVariableReadNode) {
@@ -10969,7 +10976,7 @@ static int iter_hands_computed(VoWalk *w, Compiler *c, int n, int idx, int depth
     }
     return 0;
   }
-  if (idx <= 0 && list_names_from_outside(c, n, 0)) return 1;
+  if (node_is_env(nt, n) || (idx <= 0 && list_names_from_outside(c, n, 0))) return 1;
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
     int r = nt_ref(nt, n, "receiver"), an = 0, blk = nt_ref(nt, n, "block");

@@ -142,6 +142,32 @@ VALUE rb_complex_new(VALUE, VALUE);
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
 #define UINT2NUM(v) ULL2NUM((unsigned int)(v))
 #define SIZET2NUM(v) ULL2NUM((size_t)(v))
+/* The width and signedness of mode_t and dev_t vary by platform. */
+#define SP_CEXT_NUM_TO(t, v) _Generic((t)0, \
+    short: rb_num2short, unsigned short: rb_num2ushort, \
+    int: rb_num2int, unsigned int: rb_num2uint, \
+    long: rb_num2long, unsigned long: rb_num2ulong, \
+    long long: rb_num2ll, unsigned long long: rb_num2ull)((VALUE)(v))
+#define SP_CEXT_TO_NUM(t, v) _Generic((t)0, \
+    unsigned short: rb_ull2inum, unsigned int: rb_ull2inum, \
+    unsigned long: rb_ull2inum, unsigned long long: rb_ull2inum, \
+    default: rb_ll2inum)((t)(v))
+#define NUM2PIDT(v) SP_CEXT_NUM_TO(pid_t, v)
+#define PIDT2NUM(v) SP_CEXT_TO_NUM(pid_t, v)
+#define NUM2UIDT(v) SP_CEXT_NUM_TO(uid_t, v)
+#define UIDT2NUM(v) SP_CEXT_TO_NUM(uid_t, v)
+#define NUM2GIDT(v) SP_CEXT_NUM_TO(gid_t, v)
+#define GIDT2NUM(v) SP_CEXT_TO_NUM(gid_t, v)
+#define NUM2MODET(v) SP_CEXT_NUM_TO(mode_t, v)
+#define MODET2NUM(v) SP_CEXT_TO_NUM(mode_t, v)
+#define NUM2TIMET(v) SP_CEXT_NUM_TO(time_t, v)
+#define TIMET2NUM(v) SP_CEXT_TO_NUM(time_t, v)
+#define NUM2OFFT(v) SP_CEXT_NUM_TO(off_t, v)
+#define OFFT2NUM(v) SP_CEXT_TO_NUM(off_t, v)
+#define NUM2SSIZET(v) SP_CEXT_NUM_TO(ssize_t, v)
+#define SSIZET2NUM(v) SP_CEXT_TO_NUM(ssize_t, v)
+#define NUM2DEVT(v) SP_CEXT_NUM_TO(dev_t, v)
+#define DEVT2NUM(v) SP_CEXT_TO_NUM(dev_t, v)
 /* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
    RangeError when the value does not fit */
 int sp_cext_integer_sign(VALUE);

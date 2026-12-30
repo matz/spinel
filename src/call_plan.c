@@ -9636,6 +9636,7 @@ int cplan_copy_called_by_name(Compiler *c) {
 }
 
 static int hook_versions(Compiler *c, int cls, const char *name, ElabVersion *vs, int cap);
+static int write_versions_of(Compiler *c, int k, CplanWriteVersions *out);
 /* Of the nv versions hook_versions lists for cls, is the foremost the only one an instance ever runs: the one version of
    its class or superclass, made before any instance exists? What stands behind it on the chain never answers. */
 static int hook_settled(Compiler *c, int cls, const ElabVersion *vs, int nv) {
@@ -39647,7 +39648,7 @@ static void ver_need_hooks(Compiler *c, VerNeeds *o) {
   /* (and the versions of the #write of an object $stdout holds, each an arm of the stream's switch) */
   for (int k = 0; k < c->nclasses; k++) {
     CplanWriteVersions w;
-    if (cplan_write_versions(c, k, &w)) ver_need_chain_guard(c, k, "write");
+    if (write_versions_of(c, k, &w)) ver_need_chain_guard(c, k, "write");
   }
   /* (and the #to_a the shared switch of a boxed splat calls, cplan_to_a_hook: where each instance has one, and a
      later version than the one its class starts with) */
@@ -43938,8 +43939,8 @@ int cplan_conv_may_lack(Compiler *c, int site, int op, int cls, const char *name
 int cplan_conv_by_hook(Compiler *c, int site, int op, int cls, const char *name) {
   return cplan_conv_taken_away(c, cls, name) || cplan_conv_may_lack(c, site, op, cls, name);
 }
-/* See call_plan.h. */
-int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out) {
+/* What the load record says now, for the plan itself (ver_need_hooks) */
+static int write_versions_of(Compiler *c, int k, CplanWriteVersions *out) {
   memset(out, 0, sizeof *out);
   if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || is_builtin_reopen(c->classes[k].name) ||
       elab_method_versions(c, "write") < 1) return 0;
@@ -43960,6 +43961,14 @@ int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out) {
   }
   out->cell = vs[0].cell;
   return out->n;
+}
+/* See call_plan.h. */
+int cplan_write_versions(Compiler *c, int k, CplanWriteVersions *out) {
+  /* (what the plan found: the calls rewritten since can hide from the record that a write is made before every instance,
+     and a write the plan took for the only one has no cell to ask) */
+  int g = k >= 0 && k < c->nclasses ? ver_history_guard(c, k, 0, "write") : -1;
+  if (g < 0 || !c->ver_guards[g].chain) return out->n = 0;
+  return write_versions_of(c, k, out);
 }
 
 /* Do puts, print and << on an object of class k go through its write: k is

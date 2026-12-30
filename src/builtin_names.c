@@ -4161,7 +4161,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
                            *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" }, *const mmc_to_proc[] = { "to_proc" },
                            *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" },
                            *const mmc_to_sym[] = { "to_sym" }, *const mmc_to_a[] = { "to_a" },
-                           *const mmc_to_ary[] = { "to_ary" };
+                           *const mmc_to_ary[] = { "to_ary" }, *const mmc_deconstruct[] = { "deconstruct" };
   static const char *const missing_to_str[] = { "to_ary" };
   static const char *const to_enum_each[] = {
     "first", "take", "find", "detect", "take_while", "include?", "member?", "lazy",
@@ -4184,6 +4184,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__mmc to_r?",     mmc_to_r,      1 },
     { "__mmc to_a",      mmc_to_a,      1 },
     { "__mmc to_ary",    mmc_to_ary,    1 },
+    { "__mmc deconstruct", mmc_deconstruct, 1 },
     { "__mmc to_c",      mmc_to_c,      1 },
     { "__mmc to_sym",    mmc_to_sym,    1 },
     { "__to_win_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },

@@ -4213,7 +4213,16 @@ static int conv_to_a_wanted(Compiler *c) {
    A class with no #to_a, and one that has a #to_a or #to_ary for a part of the run alone, gets one too, which the switches of those two call
    where the def has not run yet or is taken away (emit_conv_row_mm). Where a method the helper asks may have no def
    when a value converts, a test of its version cell stands around the question (conv_mm_body). */
-static const char *const conv_mm_gone_names[] = { "to_a", "to_ary", NULL };
+static const char *const conv_mm_gone_names[] = { "to_a", "to_ary", "deconstruct", NULL };
+/* #deconstruct, which an array pattern calls where respond_to?(:deconstruct, true) says so: a class gets a helper for
+   it only where the program answers that question, and with no answer it is no conversion */
+static int conv_mm_is_pattern(const char *x) { return sp_streq(x, "deconstruct"); }
+static int conv_deconstruct_wanted(Compiler *c) {
+  int na, nf;
+  nt_nodes_of_kind(c->nt, NK_ArrayPatternNode, &na);
+  nt_nodes_of_kind(c->nt, NK_FindPatternNode, &nf);
+  return na || nf;
+}
 /* May an instance of class k, or of a class below it, be without the `name` its chain has a def of? */
 static int conv_mm_gone(Compiler *c, int k, const char *name) {
   for (int i = 0; i < c->nclasses; i++)
@@ -4241,6 +4250,7 @@ static int conv_mm_body(Compiler *c, int k, const char *x, int q, int asked) {
   static const char *const conv_mm_asks[] = { "respond_to?", RESPOND_TO_MISSING_NAME, NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   const char *ask = conv_mm_asks[q];
+  if (!ask && !asked && conv_mm_is_pattern(x)) return conv_mm_none(nt);
   if (!ask) {
     int call = disp_method_missing_call(nt, x, 0, 0, MM_WHY_NONE);
     /* (called, not spliced: one helper for each conversion, each a copy of the whole method_missing, made a
@@ -4315,7 +4325,8 @@ int desugar_conv_method_missing(Compiler *c) {
   if (conv_mm_to_proc_wanted(c)) names[nn++] = "to_proc";
   int bridge = nn;
   for (int i = 0; conv_mm_gone_names[i]; i++)
-    if (elab_method_versions(c, conv_mm_gone_names[i]) > 0 || (sp_streq(conv_mm_gone_names[i], "to_a") && conv_to_a_wanted(c)))
+    if (conv_mm_is_pattern(conv_mm_gone_names[i])) { if (conv_deconstruct_wanted(c)) names[nn++] = conv_mm_gone_names[i]; }
+    else if (elab_method_versions(c, conv_mm_gone_names[i]) > 0 || (sp_streq(conv_mm_gone_names[i], "to_a") && conv_to_a_wanted(c)))
       names[nn++] = conv_mm_gone_names[i];
   if (!nn) return changed;
   int sym = warn_category_may_convert(c);   /* (#to_sym's is warn's alone) */
@@ -4336,7 +4347,8 @@ int desugar_conv_method_missing(Compiler *c) {
       snprintf(hname, sizeof hname, "__mmc %s", x);
       MethodLookup attr = { .def_class = -1 };
       int has = call_target(c, -1, k, x, CT_METHODS | CT_SHARED, NULL) >= 0 || call_attr_target(c, -1, k, x, 0, &attr) || comp_builtin_owner(c, k, x);
-      if (w >= bridge && !conv_mm_gone(c, k, x)) has |= !sp_streq(x, "to_a") || cplan_enum_to_a_hook(c, k).mi >= 0;
+      if (conv_mm_is_pattern(x)) has |= !(rtm || rt) || ci->is_struct || ci->is_data;
+      else if (w >= bridge && !conv_mm_gone(c, k, x)) has |= !sp_streq(x, "to_a") || cplan_enum_to_a_hook(c, k).mi >= 0;
       else if (w >= bridge) has = 0;
       if (has) continue;
       /* (the helper this pass made in an earlier round) */

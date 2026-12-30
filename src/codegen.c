@@ -18182,6 +18182,14 @@ static int members_deconstruct(Compiler *c, int i) {
   const ClassInfo *ci = &c->classes[i];
   return (ci->is_data || ci->is_struct) && ci->instantiated && !ci->is_native_class && !cplan_undefined(c, i, 0, "deconstruct");
 }
+/* The helper that asks class i's method_missing for a #deconstruct it has no method for (desugar_conv_method_missing),
+   or mi -1 */
+static CplanClassHook deconstruct_missing(Compiler *c, int i) {
+  if (!c->classes[i].instantiated || c->classes[i].is_native_class || members_deconstruct(c, i) || user_deconstruct_scope(c, i, NULL) >= 0)
+    return (CplanClassHook){ -1, -1 };
+  return cplan_conv_mm_helper(c, i, "deconstruct");
+}
+int comp_deconstruct_missing(Compiler *c, int i) { return deconstruct_missing(c, i).mi >= 0; }
 static int obj_deconstruct_any(Compiler *c) {
   /* (a Struct's is asked for by a pattern alone: a call of the name has its to_h) */
   int nap, nfp;
@@ -18189,7 +18197,7 @@ static int obj_deconstruct_any(Compiler *c) {
   nt_nodes_of_kind(c->nt, NK_FindPatternNode, &nfp);
   for (int i = 0; i < c->nclasses; i++) {
     if ((c->classes[i].is_data || nap || nfp) && members_deconstruct(c, i)) return 1;
-    if (user_deconstruct_scope(c, i, NULL) >= 0) return 1;
+    if (user_deconstruct_scope(c, i, NULL) >= 0 || deconstruct_missing(c, i).mi >= 0) return 1;
   }
   return 0;
 }
@@ -18225,6 +18233,13 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
   emit_hook_cls_switch(c, b);
   for (int i = 0; i < c->nclasses; i++) {
     int dcls = -1, dmi = user_deconstruct_scope(c, i, &dcls);
+    CplanClassHook mm = deconstruct_missing(c, i);
+    if (mm.mi >= 0) {
+      buf_printf(b, "    case %d: { sp_RbVal _mr = ", i);
+      emit_conv_row_call(c, mm, b);
+      buf_printf(b, "; return _mr.tag == SP_TAG_SYM && _mr.v.i == %d ? sp_box_nil() : sp_pm_deconstructed_chk(_mr); }\n", comp_sym_intern(c, "__mmc_none"));
+      continue;
+    }
     if (dmi < 0) continue;
     buf_printf(b, "    case %d: ", i);
     emit_conv_row_live(c, i, "deconstruct", "return sp_box_nil();", b);

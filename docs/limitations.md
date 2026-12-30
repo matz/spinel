@@ -1859,8 +1859,10 @@ nine ASCII symbols `$`, `+`, `<`, `=`, `>`, `^`, `` ` ``, `|` and `~` that
 The general categories are the thirty two-letter ones (`\p{Lu}` .. `\p{Cn}`) and
 the first letter alone for a group (`\p{L}`, `\p{M}`, `\p{N}`, `\p{P}`,
 `\p{S}`, `\p{Z}`, `\p{C}`), with `Any` for all of them and `Assigned` for all
-but `Cn`; the emoji properties are `Emoji`, `Emoji_Presentation` and
-`Extended_Pictographic`; `ID_Start`, `ID_Continue`, `XID_Start` and
+but `Cn`. The emoji properties are `Emoji`, `Emoji_Presentation` (`EPres`),
+`Extended_Pictographic` (`ExtPict`), `Emoji_Modifier` (`EMod`),
+`Emoji_Modifier_Base` (`EBase`) and `Emoji_Component` (`EComp`).
+`ID_Start`, `ID_Continue`, `XID_Start` and
 `XID_Continue` are the identifier properties. Names match as CRuby matches them: case, `_`, `-` and spaces make no difference. Under `/i` a
 property folds as the class of its members would (`/\p{Lu}/i` holds "e"), and
 a negated one follows CRuby: `\P{Lu}` under `/i` holds no cased letter, while

@@ -1,6 +1,7 @@
 # The tests of test/m2 and test/m3 that redefine a method of a builtin class
 # or value, or a function of Kernel. The host build has compiled code, so
 # the definition is an error there (test/run.rb --refused).
+addrinfo_getaddrinfo_new
 alias_kernel_function
 array_brackets
 autoload_kernel_require

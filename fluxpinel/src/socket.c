@@ -50,6 +50,35 @@ static int fx_addrinfo_class(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     a = sp_addrinfo_new(sp_poly_arg_str_chk(argv[0]), 0, 0, 0);
   } else if (FX_IS("unix") && argc == 1) {
     a = sp_addrinfo_new(sp_poly_arg_str_chk(argv[0]), 0, sp_sock_const("SOCK_STREAM"), 1);
+  } else if (FX_IS("getaddrinfo") && argc >= 2) {
+    /* The runtime resolver has no deadline. */
+    if (fx_is_kwargs(argv[argc - 1])) {
+      sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(argv[--argc]);
+      for (sp_int i = 0; i < SP_HLEN(h); i++) {
+        sp_RbVal key = h->keys[h->order[i]];
+        if (key.tag != SP_TAG_SYM || strcmp(sp_sym_to_s((sp_sym)key.v.i), "timeout"))
+          sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(key)));
+        if (h->vals[h->order[i]].tag != SP_TAG_NIL) fx_gap("Addrinfo.getaddrinfo with a timeout");
+      }
+    }
+    if (argc < 2 || argc > 6) fx_arity_error(argc, 2, 4, 0);
+    const char *host = argv[0].tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(host);
+    sp_RbVal hint[4];
+    for (int i = 0; i < 4; i++) hint[i] = i + 2 < argc ? argv[i + 2] : sp_box_nil();
+    /* a service name is looked up for the socket type asked for; the lookup can wait */
+    sp_int st = hint[1].tag == SP_TAG_NIL ? 0 : sp_sock_addrinfo_hint(hint[1], 0);
+    sp_int port = 0;
+    if (argv[1].tag != SP_TAG_NIL) FX_UNLOCKED(port = sp_sock_port_arg_st(argv[1], st));
+    sp_PolyArray *list;
+    FX_UNLOCKED_ROOT(list = sp_addrinfo_getaddrinfo(host, port, hint[0], hint[1], hint[2], hint[3]), SP_GC_ROOT(list));
+    *out = sp_box_poly_array(list);
+    return 1;
+  } else if (FX_IS("new") && argc >= 1 && argc <= 4) {
+    /* Addrinfo.new(sockaddr[, family[, socktype[, protocol]]]): a packed sockaddr or an address array */
+    sp_RbVal v[4];
+    for (int i = 0; i < 4; i++) v[i] = i < argc ? argv[i] : sp_box_nil();
+    FX_UNLOCKED_ROOT(a = sp_addrinfo_from(v[0], v[1], v[2], v[3]), SP_GC_ROOT(a));
   } else {
     return 0;
   }

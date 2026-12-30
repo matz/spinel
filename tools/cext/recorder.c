@@ -431,6 +431,8 @@ VALUE rb_hash_freeze(VALUE h) { (void)h;DENIED("rb_hash_freeze"); }
 void rb_hash_foreach(VALUE h,int (*f)(VALUE,VALUE,VALUE),VALUE a) { (void)h;(void)f;(void)a;DENIED("rb_hash_foreach"); }
 size_t sp_cext_hash_size(VALUE h) { (void)h;DENIED("RHASH_SIZE"); }
 
+void rb_check_arity(int n,int min,int max) { (void)n;(void)min;(void)max;DENIED("rb_check_arity"); }
+void rb_need_block(void) { DENIED("rb_need_block"); }
 int rb_block_given_p(void) { DENIED("rb_block_given_p"); }
 VALUE rb_block_proc(void) { DENIED("rb_block_proc"); }
 VALUE rb_yield(VALUE v) { (void)v;DENIED("rb_yield"); }

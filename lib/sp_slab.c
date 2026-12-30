@@ -1885,6 +1885,7 @@ void sp_slab_release_worker(int wid) {
   if (SP_ATOMIC_LOAD(&wk->sweeping, __ATOMIC_ACQUIRE)) return;
   wk->taken = 0;
   if (sp_gc_ph_on) sp_slab_rel_calls++;
+  sp_slab_chunk *give = NULL;
   for (int cls = 0; cls < SP_SLAB_NCLS; cls++) {
     /* The reserve is per class: what the class took this cycle it will
        take again next cycle, and a reserve shared across the classes was
@@ -1896,7 +1897,7 @@ void sp_slab_release_worker(int wid) {
     if (reserve < SP_SLAB_RESERVE) reserve = SP_SLAB_RESERVE;
     sp_slab_chunk *ch = (sp_slab_chunk *)(uintptr_t)SP_ATOMIC_EXCHANGE(&wk->avail[cls], NULL, __ATOMIC_ACQ_REL);
     if (!ch) continue;
-    sp_slab_chunk *keep = NULL, *give = NULL;
+    sp_slab_chunk *keep = NULL;
     while (ch) {
       sp_slab_chunk *nx = ch->next_avail;
       if (sp_gc_ph_on) sp_slab_rel_walked++;
@@ -1909,54 +1910,6 @@ void sp_slab_release_worker(int wid) {
         ch->next_avail = keep; keep = ch;
       }
       ch = nx;
-    }
-    if (give) {
-      /* the chunks handed back, in address order, so neighbours go to the
-         kernel as one madvise: a call per 16 KB chunk was most of the
-         release's time, and half of them sit next to each other */
-      give = sp_slab_sort_avail(give);
-      sp_slab_chunk *gt = give;
-      while (gt) {
-        char *lo = sp_slab_chunk_base(gt), *hi = lo + SP_SLAB_CHUNK;
-        int touched = gt->touched;
-        sp_slab_chunk *run_end = gt;
-        while (run_end->next_avail && sp_slab_chunk_base(run_end->next_avail) == hi &&
-               run_end->next_avail->touched == touched) {
-          run_end = run_end->next_avail; hi += SP_SLAB_CHUNK;
-        }
-        int released = 0;
-        if (touched) {
-          double mt0 = sp_gc_ph_on ? sp_slab_now() : 0;
-          released = sp_slab_give_back(lo, (size_t)(hi - lo));
-          if (sp_gc_ph_on) { sp_slab_rel_madv++; sp_slab_rel_madv_t += sp_slab_now() - mt0; }
-        }
-        sp_slab_chunk *nx = run_end->next_avail;
-        /* on_avail stays SET on a chunk handed back: a sweeper whose free
-           landed before the walk read the chunk as empty can still be short
-           of its own "put it on the list" step, and that step's exchange
-           must find the chunk spoken for, or the owner would pop a chunk the
-           pool has since carved for someone else. The carve (sp_slab_refill)
-           is what clears it. Off the owned list here, before the pool can
-           hand it to a worker that links it into its own. */
-        for (sp_slab_chunk *c2 = gt;; c2 = c2->next_avail) {
-          if (c2->own_prev) c2->own_prev->own_next = c2->own_next;
-          else wk->owned = c2->own_next;
-          if (c2->own_next) c2->own_next->own_prev = c2->own_prev;
-          c2->own_next = c2->own_prev = NULL;
-          memset(sp_slab_bm_of(c2), 0, sizeof(sp_slab_bm));
-          c2->in_use = 0; c2->on_avail = 1; c2->reusable = (uint8_t)(released && SP_SLAB_REUSABLE);
-          c2->touched = (uint8_t)(touched && !released);
-          c2->has_young[0] = 0; c2->has_young[1] = 0;
-          c2->has_mark = 0; c2->has_old = 0; c2->has_parked = 0;
-          c2->nslots = 0; c2->hint = 0;
-          if (c2 == run_end) break;
-        }
-        gt = nx;
-      }
-      gt = give; while (gt->next_avail) gt = gt->next_avail;
-      SP_SLAB_LOCK();
-      gt->next_avail = sp_slab_empty; sp_slab_empty = give;
-      SP_SLAB_UNLOCK();
     }
     if (keep) {
       double st0 = sp_gc_ph_on ? sp_slab_now() : 0;
@@ -1971,6 +1924,52 @@ void sp_slab_release_worker(int wid) {
       kt->next_avail = wk->avail[cls]; wk->avail[cls] = keep;
 #endif
     }
+  }
+  if (give) {
+    /* Coalesce adjacent chunks across size classes before madvise. */
+    give = sp_slab_sort_avail(give);
+    sp_slab_chunk *gt = give;
+    while (gt) {
+      char *lo = sp_slab_chunk_base(gt), *hi = lo + SP_SLAB_CHUNK;
+      int touched = gt->touched;
+      sp_slab_chunk *run_end = gt;
+      while (run_end->next_avail && sp_slab_chunk_base(run_end->next_avail) == hi &&
+             run_end->next_avail->touched == touched) {
+        run_end = run_end->next_avail; hi += SP_SLAB_CHUNK;
+      }
+      int released = 0;
+      if (touched) {
+        double mt0 = sp_gc_ph_on ? sp_slab_now() : 0;
+        released = sp_slab_give_back(lo, (size_t)(hi - lo));
+        if (sp_gc_ph_on) { sp_slab_rel_madv++; sp_slab_rel_madv_t += sp_slab_now() - mt0; }
+      }
+      sp_slab_chunk *nx = run_end->next_avail;
+      /* on_avail stays SET on a chunk handed back: a sweeper whose free
+         landed before the walk read the chunk as empty can still be short
+         of its own "put it on the list" step, and that step's exchange
+         must find the chunk spoken for, or the owner would pop a chunk the
+         pool has since carved for someone else. The carve (sp_slab_refill)
+         is what clears it. Off the owned list here, before the pool can
+         hand it to a worker that links it into its own. */
+      for (sp_slab_chunk *c2 = gt;; c2 = c2->next_avail) {
+        if (c2->own_prev) c2->own_prev->own_next = c2->own_next;
+        else wk->owned = c2->own_next;
+        if (c2->own_next) c2->own_next->own_prev = c2->own_prev;
+        c2->own_next = c2->own_prev = NULL;
+        memset(sp_slab_bm_of(c2), 0, sizeof(sp_slab_bm));
+        c2->in_use = 0; c2->on_avail = 1; c2->reusable = (uint8_t)(released && SP_SLAB_REUSABLE);
+        c2->touched = (uint8_t)(touched && !released);
+        c2->has_young[0] = 0; c2->has_young[1] = 0;
+        c2->has_mark = 0; c2->has_old = 0; c2->has_parked = 0;
+        c2->nslots = 0; c2->hint = 0;
+        if (c2 == run_end) break;
+      }
+      gt = nx;
+    }
+    gt = give; while (gt->next_avail) gt = gt->next_avail;
+    SP_SLAB_LOCK();
+    gt->next_avail = sp_slab_empty; sp_slab_empty = give;
+    SP_SLAB_UNLOCK();
   }
 }
 /* The collector's part once the owners release their own: the slots no

@@ -84,9 +84,15 @@ static inline void sp_fd_own(sp_String *s){
 }
 static inline void sp_fd_publish(sp_String *s){
   sp_str_hdr *h = (sp_str_hdr *)sp_fd_base(s->data);
+#ifdef SP_THREADS
+  /* Another worker can set the flag while this worker still has an entry. */
+  int was_ascii = 0;
+#else
+  int was_ascii = (sp_str_hdr_size_load(h) & SP_STR_SIZE_ASCII7) != 0;
+#endif
   h->len = (uint32_t)s->len; sp_str_hash_word_store(h, 0);
   sp_str_fd_publish_flags(h, SP_EXPECT(s->binary != 0, 0));
-  sp_str_lcache_drop_only(s->data);
+  if (SP_UNLIKELY(!was_ascii)) sp_str_lcache_drop_only(s->data);
 }
 static inline int sp_fd_is_ascii7(const sp_String *s){
   return (sp_str_hdr_size_load((const sp_str_hdr *)sp_fd_base(s->data)) & SP_STR_SIZE_ASCII7) != 0;

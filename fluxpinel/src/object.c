@@ -1355,6 +1355,10 @@ static FxClass **fx_class_kept(sp_RbVal v) {
   case SP_TAG_NIL: return &kept[3];
   case SP_TAG_OBJ:
     if (sp_bsub_cls_fn != fx_hook_bsub_cls) return NULL;   /* a kernel's hook can name a subclass */
+    if (v.cls_id == SP_BUILTIN_MUTEX && v.v.p) {
+      static FxClass *locks[2];
+      return &locks[!strcmp(sp_Mutex_class_name((sp_mutex *)v.v.p), "Monitor")];
+    }
     switch (v.cls_id) {
     case SP_BUILTIN_POLY_ARRAY: return &kept[4];
     case SP_BUILTIN_POLY_POLY_HASH: return &kept[5];

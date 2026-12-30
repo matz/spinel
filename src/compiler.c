@@ -10171,14 +10171,15 @@ static int cvm_program_plain(Compiler *c) {
   int ok = 1;
   for (int i = 0; ok && words[i]; i++) if (elab_names_method(c, words[i])) ok = 0;
   /* (any prepend, also by name: the record misses one in a method, and
-     a module it brings may carry Kernel#=== ahead of Module#===) */
+     a module it brings may carry Kernel#=== ahead of Module#===; and any
+     :=== symbol, as `undef_method :===` in Module takes the test away) */
   static const NodeKind pk[] = { NK_CallNode, NK_SymbolNode };
   for (int j = 0; ok && j < 2; j++)
     NT_FOREACH_KIND(c->nt, pk[j], i) {
       if (!ok) break;
       if (nt_int(c->nt, i, "node_bi", 0)) continue;
       const char *nm = nt_str(c->nt, i, j ? "value" : "name");
-      if (nm && (sp_streq(nm, "prepend") || sp_streq(nm, "prepend_features"))) ok = 0;
+      if (nm && (sp_streq(nm, "prepend") || sp_streq(nm, "prepend_features") || (j && sp_streq(nm, "===")))) ok = 0;
     }
   /* (a constant written twice, or written and opened by a header, may
      move its name to another class) */
@@ -10216,7 +10217,7 @@ int comp_class_val_module_known(Compiler *c, int want, int label) {
   if (elab_point_of(c, at).region < 0) return 0;
   for (int k = 0; k < c->nclasses; k++) {
     int stat = want >= 0 ? comp_class_singleton_has_module(c, k, want) : comp_class_singleton_has_comparable(c, k);
-    /* (a class never read as a value, which the class machinery leaves out, is never the subject) */
+    /* (a class that nothing builds, which the class machinery leaves out, is never the subject) */
     if (!stat || c->classes[k].no_instance) continue;
     if (!cvm_extended_before(c, k, want, at)) return 0;
     any = 1;

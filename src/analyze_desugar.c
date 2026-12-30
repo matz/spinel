@@ -45255,9 +45255,18 @@ int desugar_marshal_dump_to(Compiler *c) {
     int id = calls[q], recv = nt_ref(nt, id, "receiver"), an = 0;
     const int *av = nt_call_args(nt, id, &an);
     if (recv < 0 || (an != 2 && an != 3) || nt_kind(nt, recv) != NK_ConstantReadNode || nt_int(nt, id, "dump_limit", 0) ||
-        !sp_streq(nt_str(nt, recv, "name"), "Marshal") || nt_ref(nt, id, "block") >= 0 ||
+        !sp_streq(nt_str(nt, recv, "name"), "Marshal") ||
         nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING) ||
         (mk >= 0 && call_target(c, id, mk, "dump", CT_CMETHOD, NULL) >= 0)) continue;
+    /* Marshal.dump ignores the caller's block. A forwarded &block on
+       the arms of dump(*args, &block) still needs the stream/limit split. */
+    int blk = nt_ref(nt, id, "block");
+    if (blk >= 0) {
+      if (nt_kind(nt, blk) != NK_BlockNode &&
+          !(an_call_blk_is_own_param(c, id) && unused_block_local_ok(c, nt_ref(nt, blk, "expression")))) continue;
+      nt_node_set_ref(nt, id, "block", -1);
+      changed = 1;
+    }
     int obj = av[0], to = av[1], most = an == 3 ? av[2] : -1, encl = c->nscope[id];
     TyKind tt = infer_type(c, to);
     if (tt == TY_UNKNOWN || (tt == TY_IO && most < 0) || encl < 0 || encl >= c->nscopes) continue;

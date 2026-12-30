@@ -11483,7 +11483,7 @@ static void sp_enum_hash_each_gen(sp_Fiber *f) {
       sp_Fiber_yield(sp_poly_entry_pair(key, value));
   }
   sp_gc_wb(f);
-  f->yielded_value = h;
+  f->yielded_value = sp_enum_source_answer((sp_Enumerator *)f->user_data);
 }
 sp_Enumerator *sp_enum_hash_each_run(sp_Enumerator *e) {
   SP_GC_ROOT(e);
@@ -11507,6 +11507,10 @@ static sp_Enumerator *sp_range_rev_noend_enum(sp_RbVal box);
    said here, from the receiver */
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(v);
+  if (strcmp(m, "each_pair") == 0) {
+    if (!sp_enum_hash_recv(v)) sp_raise_poly_nomethod(m, v);
+    return sp_enum_ary_new(v, SP_ENUM_ARY_EACH, 0, SPL("each_pair"));
+  }
   /* bsearch_index is Array's alone, no walk every collection has */
   if (strcmp(m, "bsearch_index") == 0) {
     if (!sp_enum_ary_recv(v)) sp_raise_poly_nomethod(m, v);

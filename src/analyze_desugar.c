@@ -44645,7 +44645,7 @@ static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
       int argc;
       nt_call_args(nt, n, &argc);   /* to_enum may have an empty argument node */
       TyKind t = infer_type(c, r);
-      if (!argc && (ty_is_hash(t) || ((ty_is_array(t) || t == TY_POLY) && is_each_name(nm)))) return VO_STOP_0;
+      if (!argc && (ty_is_hash(t) || t == TY_POLY || (ty_is_array(t) && is_each_name(nm)))) return VO_STOP_0;
     }
     if (!ew_no_gsub && enum_gsub_walk(c, n)) return VO_STOP_0;
     if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm))) {

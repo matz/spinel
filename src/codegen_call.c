@@ -18908,6 +18908,17 @@ static int emit_boxed_hash_face(Compiler *c, int id, int recv, const char *name,
   if (argc > 0 && (sp_streq(name, "transform_keys") || sp_streq(name, "transform_keys!"))) return 0;
   /* (the program's == may change the Hash: the walk is over the Hash itself, no general copy) */
   int key = sp_streq(name, "key"), boxed = repr_of(c, id).kind == RK_BOXED;
+  /* Converting to a general Hash would leave the Enumerator reading a copy. */
+  if (argc == 0 && nt_ref(c->nt, id, "block") < 0 && sp_streq(name, "each_pair")) {
+    Buf call = {0};
+    buf_puts(&call, "sp_poly_each_enum(");
+    emit_boxed(c, recv, &call);
+    buf_puts(&call, ", \"each_pair\")");
+    if (boxed) emit_boxed_text(c, TY_ENUMERATOR, call.p, b);
+    else buf_puts(b, call.p);
+    free(call.p);
+    return 1;
+  }
   if (g_cgp.prim_eq_open && argc == 1 && (key ? boxed : sp_streq(name, "value?") || sp_streq(name, "has_value?")) && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
       nt_ref(c->nt, id, "block") < 0) {
     Buf w = {0};

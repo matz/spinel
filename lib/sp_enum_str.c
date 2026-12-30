@@ -451,7 +451,7 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
       sp_Enumerator *run = t->ext;
       /* Hash#each ignores the block result. Consume a feed only when
          resuming a yield, not when reading an already peeked pair. */
-      if (e->has_feed && run->fib && !run->peeked && !run->gen_finished) {
+      if (e->has_feed && !run->peeked && run->fib && sp_Fiber_alive(run->fib)) {
         e->has_feed = FALSE;
         e->feed = sp_box_nil();
       }

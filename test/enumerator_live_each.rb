@@ -83,3 +83,17 @@ begin
 rescue StopIteration
   p e.clone.next
 end
+
+def boxed_pair(key)
+  original = case key
+             when 1 then {1 => 1, 2 => 2}
+             when 2 then {1 => 1}
+             when 3 then {}
+             else raise 'unexpected'
+             end
+  x = original.each_pair
+  p x.map { |k, v| original[2] = 4 if k == 1 && original.key?(2); v }
+end
+boxed_pair(1)
+boxed_pair(2)
+boxed_pair(3)

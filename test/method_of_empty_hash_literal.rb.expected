@@ -1,0 +1,11 @@
+[nil, nil]
+[false, false]
+["y"]
+[:a, "b"]
+[{a: 1}, {"b" => 2}]
+[nil, nil, nil]
+[]
+key not found: 1
+[0]
+[0]
+{"y" => 0, z: 1}

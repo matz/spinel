@@ -44466,7 +44466,7 @@ int cplan_builtin_inspect_hook(Compiler *c, int core_slot) {
   mtab_leave(c);
   if (mi < 0) return -1;
   const Scope *s = &c->scopes[mi];
-  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]) || (TyKind)s->ret != TY_STRING)
+  if (s->nparams > 0 || s->yields || (s->blk_param && s->blk_param[0]))
     return -1;
   if (core_slot != CORE_ARRAY && !s->reachable) return -1;
   return mi;

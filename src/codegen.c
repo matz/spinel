@@ -33892,24 +33892,36 @@ static void emit_class_user_dispatch(Compiler *c, const char *name, const char *
    to_s or inspect (cls_user_display_mi) for the class printed, NULL for any
    other, which prints by its name; sp_class_user_name, its name, for the
    NoMethodError of a super (cls_user_name_hook) */
+/* The body of a hook for a reopened inspect whose answer is no String: its to_s, as rb_inspect takes it */
+static void emit_user_inspect_converted(Compiler *c, const char *hook, int mi, const char *self, Buf *b) {
+  buf_printf(b, "static const char *%s(sp_RbVal v){", hook);
+  emit_gc_root_var(c, TY_POLY, "v", b);
+  buf_puts(b, "return sp_poly_to_s(");
+  emit_zero_arg_boxed_call(c, mi, self, b);
+  buf_puts(b, ");}\n");
+}
 static void emit_cls_user_display_hooks(Compiler *c, Buf *b) {
   /* sp_array_user_inspect: the program's own Array#inspect, for an Array
      printed boxed (sp_poly_inspect) and by p */
   int ami = cplan_builtin_inspect_hook(c, CORE_ARRAY);
-  if (ami >= 0) buf_printf(b, repr_method_ret_is_handle(&c->scopes[ami])
+  if (ami >= 0 && repr_method_ret_ty(&c->scopes[ami]) != TY_STRING) emit_user_inspect_converted(c, "sp_array_user_inspect", ami, "v", b);
+  else if (ami >= 0) buf_printf(b, repr_method_ret_is_handle(&c->scopes[ami])
                               ? "static const char *sp_array_user_inspect(sp_RbVal v){return sp_strbuf_read(%s(v));}\n"
                               : "static const char *sp_array_user_inspect(sp_RbVal v){return %s(v);}\n",
                            mc_method(c, &c->scopes[ami]));
   /* sp_str_user_inspect: the program's own String#inspect, for a String printed boxed and by p */
   int smi = cplan_builtin_inspect_hook(c, CORE_STRING);
-  if (smi >= 0)
+  if (smi >= 0 && repr_method_ret_ty(&c->scopes[smi]) != TY_STRING)
+    emit_user_inspect_converted(c, "sp_str_user_inspect", smi, repr_self_handle(c, smi) ? "sp_poly_as_strbuf(v)" : "sp_rbval_string_bytes(v)", b);
+  else if (smi >= 0)
     buf_printf(b, repr_method_ret_is_handle(&c->scopes[smi])
                   ? "static const char *sp_str_user_inspect(sp_RbVal v){SP_GC_ROOT_RBVAL(v);return sp_strbuf_read(%s(%s(v)));}\n"
                   : "static const char *sp_str_user_inspect(sp_RbVal v){SP_GC_ROOT_RBVAL(v);return %s(%s(v));}\n",
                mc_method(c, &c->scopes[smi]), repr_self_handle(c, smi) ? "sp_poly_as_strbuf" : "sp_rbval_string_bytes");
   /* sp_hash_user_inspect: the program's own Hash#inspect, for a Hash printed boxed and by p */
   int hmi = cplan_builtin_inspect_hook(c, CORE_HASH);
-  if (hmi >= 0) buf_printf(b, repr_method_ret_is_handle(&c->scopes[hmi])
+  if (hmi >= 0 && repr_method_ret_ty(&c->scopes[hmi]) != TY_STRING) emit_user_inspect_converted(c, "sp_hash_user_inspect", hmi, "v", b);
+  else if (hmi >= 0) buf_printf(b, repr_method_ret_is_handle(&c->scopes[hmi])
                               ? "static const char *sp_hash_user_inspect(sp_RbVal v){return sp_strbuf_read(%s(v));}\n"
                               : "static const char *sp_hash_user_inspect(sp_RbVal v){return %s(v);}\n",
                            mc_method(c, &c->scopes[hmi]));

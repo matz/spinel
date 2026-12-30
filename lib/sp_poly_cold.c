@@ -2139,8 +2139,12 @@ const char *sp_poly_inspect(sp_RbVal v)
   if (sp_builtin_display_fn) {
     int found = 0;
     SP_GC_ROOT_RBVAL(v);
-    const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 1, &found));
-    if (found && us) return us;
+    sp_RbVal ur = sp_builtin_display_fn(v, 1, &found);
+    /* (an answer that is no String is converted by its to_s, as rb_inspect does: nil prints nothing) */
+    if (found) {
+      const char *us = sp_strface_b_box(ur);
+      return us ? us : sp_poly_to_s(ur);
+    }
   }
   /* (an instance of the program's Array, Hash or String subclass whose
      class defines inspect: its own, ahead of a reopened builtin's) */
@@ -2151,7 +2155,7 @@ const char *sp_poly_inspect(sp_RbVal v)
   /* a String, where the program reopens String#inspect (pp prints a String by its inspect too) */
   if (sp_str_user_inspect_fn && sp_rbval_is_string(v)) {
     const char *r = sp_str_user_inspect_fn(v);
-    if (r) return r;
+    return r ? r : sp_str_empty;
   }
   switch (v.tag) {
     case SP_TAG_INT:  return sp_int_to_s(v.v.i);
@@ -2173,12 +2177,12 @@ const char *sp_poly_inspect(sp_RbVal v)
       /* an Array of any kind, where the program reopens Array#inspect */
       if (sp_array_user_inspect_fn && !sp_pp_printing && sp_poly_is_array_kind(v.cls_id)) {
         const char *r = sp_array_user_inspect_fn(v);
-        if (r) return r;
+        return r ? r : sp_str_empty;
       }
       /* a Hash of any kind, where the program reopens Hash#inspect */
       if (sp_hash_user_inspect_fn && !sp_pp_printing && sp_poly_is_hash_kind(v.cls_id)) {
         const char *r = sp_hash_user_inspect_fn(v);
-        if (r) return r;
+        return r ? r : sp_str_empty;
       }
       /* (a Range subclass instance whose class defines the method) */
       if (sp_poly_is_range_kind(v.cls_id)) {

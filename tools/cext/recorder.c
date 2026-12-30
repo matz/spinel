@@ -408,6 +408,7 @@ VALUE rb_str_buf_append(VALUE v,VALUE s) { (void)v;(void)s;DENIED("rb_str_buf_ap
 VALUE rb_str_buf_new(long n) { (void)n;DENIED("rb_str_buf_new"); }
 void rb_warn(const char *s,...) { (void)s;DENIED("rb_warn"); }
 void rb_warning(const char *s,...) { (void)s;DENIED("rb_warning"); }
+VALUE rb_str_to_interned_str(VALUE v) { (void)v;DENIED("rb_str_to_interned_str"); }
 VALUE rb_str_new_frozen(VALUE v) { (void)v;DENIED("rb_str_new_frozen"); }
 VALUE rb_str_inspect(VALUE str) { (void)str; DENIED("rb_str_inspect"); }
 VALUE rb_str_dump(VALUE str) { (void)str; DENIED("rb_str_dump"); }

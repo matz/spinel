@@ -1051,6 +1051,8 @@ static SP_O0_INLINE SP_UNUSED const char *sp_sym_name_str(sp_sym id)
 #if defined(SP_CEXT) && !defined(SPINEL_EXT_HOST)
 /* The cold extension runtime reads this unit's canonical Symbol name. */
 sp_String *sp_cext_sym_name_handle(sp_sym id) { return sp_sym_name_handle(id); }
+/* C extension strings share the program's String#-@ table. */
+sp_RbVal sp_cext_intern_string(const char *s) { return sp_box_str_new(sp_str_uminus_val(s)); }
 #endif
 /* A frozen copy of s, frozen on its own handle as .freeze and Symbol#to_s
    freeze theirs, so the collector frees it once nothing reaches it. The 0xf1

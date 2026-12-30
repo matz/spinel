@@ -393,6 +393,7 @@ VALUE rb_str_subseq(VALUE, long, long);
 VALUE rb_str_new_frozen(VALUE);
 VALUE rb_str_inspect(VALUE str);
 VALUE rb_str_dump(VALUE str);
+VALUE rb_str_to_interned_str(VALUE);
 /* CRuby's locale-independent ctype (ruby/internal/ctype.h) */
 static inline int rb_isspace(int c) { return c == ' ' || ('\t' <= c && c <= '\r'); }
 char *sp_cext_string_cstr(VALUE);

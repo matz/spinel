@@ -398,8 +398,7 @@ static const struct { const char *nm; int how; } an_by_name[] = {
   { "include", AN_MIX }, { "prepend", AN_MIX }, { "extend", AN_MIX },
   { "append_features", AN_MIX_HOOK }, { "prepend_features", AN_MIX_HOOK }, { "extend_object", AN_MIX_HOOK },
   { "load", AN_WORD }, { "autoload", AN_WORD }, { "ERB", AN_WORD }, { NULL, 0 } };
-static ANameHash g_written, g_written_twice, g_by_name_words, g_run_names, g_string_names;
-ANameHash g_symbol_names;
+static ANameHash g_written, g_written_twice, g_by_name_words, g_symbol_names, g_run_names, g_string_names;
 /* the names a word that gives, takes away, renames or hides a method spells
    (an alias, an undef, define_method, a visibility word, also sent) */
 static ANameHash g_meta_names;
@@ -649,6 +648,9 @@ int an_prog_meta_names_method(const char *nm) {
 }
 int an_prog_string_name(const char *nm) {
   return anh_has(&g_string_names, nm);
+}
+int an_prog_symbol_name(const char *nm) {
+  return anh_has(&g_symbol_names, nm);
 }
 /* The names the Symbols and Strings a pass made spell, the program's text
    not (a Method's capture retargeted at the wrapper it binds, `:__bam_N`):
@@ -36619,9 +36621,7 @@ static void an_phase_class_structure(Compiler *c) {
   AN_STEP_V("mark_mixed_key_hash_locals", mark_mixed_key_hash_locals(c));
   AN_STEP_V("mark_method_stored_hashes", mark_method_stored_hashes(c));
   AN_STEP_V("mark_empty_hash_cmp_peers", mark_empty_hash_cmp_peers(c));
-  g_eh_pre_infer = 1; comp_touch_global();   /* (a mode inference reads) */
-  (void)mark_empty_hash_key_ctx(c);
-  g_eh_pre_infer = 0; comp_touch_global();   /* (a mode inference reads) */
+  mark_empty_hash_key_ctx_pre_infer(c);
   AN_STEP_V("mark_empty_hash_const_writes", mark_empty_hash_const_writes(c));
   comp_scope_index_set_frozen(0);
 }

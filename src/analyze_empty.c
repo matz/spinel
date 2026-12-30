@@ -1,29 +1,25 @@
 /* analyze_empty.c -- empty Array/Hash literal narrowing and key-class
    widening passes, split out of analyze.c. */
-#include <dirent.h>
-#include "cext_bridge.h"
-#include "method_table_check.h"
-#include <assert.h>
-#include <stdint.h>
-#include <limits.h>
-#include <ctype.h>
-#include "analyze_nullable.h"
-#include "analyze_body_desugar.h"
-#include "analyze_method_obj.h"
 #include "analyze_empty.h"
-#include "sp_strtab.h"
-#include "implicit_calls.h"
-#include "builtin_ops.h"
-#include "repr.h"
-#include "order_plan.h"
-#include "decide.h"
-#include "call_plan.h"
-#include "timing.h"
-#include "value_origin.h"
-#include "value_pos.h"
 #include "builtin_names.h"
+#include "call_plan.h"
 #include "holder.h"
-#include "codegen.h"
+#include "value_pos.h"
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int is_empty_hash_literal(const NodeTable *nt, int id, int cap) {
+  if (id < 0 || id >= cap || !nt_is_hash_kind(nt_kind(nt, id))) return 0;
+  int en = 0; nt_arr(nt, id, "elements", &en);
+  return en == 0;
+}
+
+static int is_empty_plain_hash(const NodeTable *nt, int id, int cap) {
+  if (id < 0 || id >= cap || nt_kind(nt, id) != NK_HashNode) return 0;
+  int en = 0; nt_arr(nt, id, "elements", &en);
+  return en == 0;
+}
 
 /* An empty `[]` infers TY_UNKNOWN so `x = []; x << 1` can back-fill from the
    writes. A literal consumed on the spot has no writes to wait for, so it takes
@@ -99,14 +95,9 @@ void mark_empty_array_operands(Compiler *c) {
            type to decide whether the value is storable, and an untyped empty
            literal made it declare an sp_int temp and box nil, while the
            literal itself still built a hash */
-        else if (c->hash_want && av[k] < c->node_cap && c->hash_want[av[k]] == TY_UNKNOWN) {
-          NodeKind hk = nt_kind(nt, av[k]);
-          int hen = 0;
-          if (nt_is_hash_kind(hk)) {
-            nt_arr(nt, av[k], "elements", &hen);
-            if (hen == 0) comp_set_hash_want(c, av[k], TY_STR_POLY_HASH);
-          }
-        }
+        else if (c->hash_want && av[k] >= 0 && av[k] < c->node_cap && c->hash_want[av[k]] == TY_UNKNOWN &&
+                 is_empty_hash_literal(nt, av[k], c->node_cap))
+          comp_set_hash_want(c, av[k], TY_STR_POLY_HASH);
       }
     }
     if (an > 0 && nm && !recv_empty) {
@@ -181,12 +172,10 @@ void mark_empty_array_operands(Compiler *c) {
 void mark_empty_literal_tails(Compiler *c) {
   if (!c->empty_arr_recv || !c->empty_hash_recv) return;
   const NodeTable *nt = c->nt;
-  char *has_ret = (char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
-  if (has_ret) {
-    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
-      Scope *rs = comp_scope_of(c, id);
-      if (rs) has_ret[(int)(rs - c->scopes)] = 1;
-    }
+  char *has_ret = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    Scope *rs = comp_scope_of(c, id);
+    if (rs) has_ret[(int)(rs - c->scopes)] = 1;
   }
   /* Mark the empty literal that ends `stmts`, the body of something whose
      value that literal is, in parentheses too (`def m = ({})`). A block's
@@ -197,27 +186,22 @@ void mark_empty_literal_tails(Compiler *c) {
     int bn_ = 0; const int *bb_ = nt_arr(nt, (stmts), "body", &bn_); \
     if (bn_ > 0) { \
       int last_ = nt_paren_single(nt, bb_[bn_ - 1]); \
-      NodeKind lk_ = (last_ >= 0 && last_ < c->node_cap) ? nt_kind(nt, last_) : NK_NONE; \
-      int en_ = 0; \
-      if (lk_ == NK_ArrayNode) { \
-        nt_arr(nt, last_, "elements", &en_); \
-        if (en_ == 0) comp_set_empty_arr_recv(c, last_, 1); \
+      if (is_empty_array_literal(nt, last_, c->node_cap)) \
+        comp_set_empty_arr_recv(c, last_, 1); \
+      else if (is_empty_hash_literal(nt, last_, c->node_cap)) { \
+        if ((wide_hash) || (named_by_symbol)) comp_set_empty_hash_arg(c, last_, 1); else comp_set_empty_hash_recv(c, last_, 1); \
       } \
-      else if (nt_is_hash_kind(lk_)) { \
-        nt_arr(nt, last_, "elements", &en_); \
-        if (en_ == 0) { if ((wide_hash) || (named_by_symbol)) comp_set_empty_hash_arg(c, last_, 1); else comp_set_empty_hash_recv(c, last_, 1); } \
-      } \
-      else if ((wide_hash) && lk_ == NK_CallNode && an_bare_empty_container(c, last_)) { \
+      else if ((wide_hash) && last_ >= 0 && last_ < c->node_cap && nt_kind(nt, last_) == NK_CallNode && an_bare_empty_container(c, last_)) { \
         if (an_empty_container_kind(c, last_) == 1) comp_set_empty_arr_recv(c, last_, 1); else comp_set_empty_hash_arg(c, last_, 1); \
       } \
     } \
   } while (0)
   for (int s = 1; s < c->nscopes; s++) {
     Scope *sc = &c->scopes[s];
-    if (sc->body < 0 || (has_ret && has_ret[s])) continue;
+    if (sc->body < 0 || has_ret[s]) continue;
     if (nt_kind(nt, sc->body) != NK_StatementsNode) continue;
     /* A Method or computed send can carry the hash past the stores visible at a direct call. */
-    MARK_EMPTY_TAIL(sc->body, 0, sc->name && anh_has(&g_symbol_names, sc->name));
+    MARK_EMPTY_TAIL(sc->body, 0, sc->name && an_prog_symbol_name(sc->name));
   }
   /* A block's value is its tail the same way a method's is, but only a DEF
      scope carries a body, so a block was never reached here: `x.then { [] }`
@@ -242,16 +226,8 @@ void mark_empty_literal_tails(Compiler *c) {
     if (bn < 1 || nt_kind(nt, bb[bn - 1]) != NK_NextNode) continue;
     int an; const int *av = nt_call_args(nt, bb[bn - 1], &an);
     int v = an == 1 ? nt_paren_single(c->nt, av[0]) : -1;   /* `next({})` */
-    if (v < 0 || v >= c->node_cap) continue;
-    int en = 0;
-    if (nt_kind(nt, v) == NK_ArrayNode) {
-      nt_arr(nt, v, "elements", &en);
-      if (en == 0) comp_set_empty_arr_recv(c, v, 1);
-    }
-    else if (nt_kind(nt, v) == NK_HashNode) {
-      nt_arr(nt, v, "elements", &en);
-      if (en == 0) comp_set_empty_hash_arg(c, v, 1);
-    }
+    if (is_empty_array_literal(nt, v, c->node_cap)) comp_set_empty_arr_recv(c, v, 1);
+    else if (is_empty_plain_hash(nt, v, c->node_cap)) comp_set_empty_hash_arg(c, v, 1);
   }
   #undef MARK_EMPTY_TAIL
   free(has_ret);
@@ -365,17 +341,11 @@ void mark_empty_literal_args(Compiler *c) {
   /* Fast exit when no unmarked empty hash literal exists anywhere in the AST. */
   int unmarked_empty = 0;
   NT_FOREACH_KIND(nt, NK_HashNode, h) {
-    if (h < c->node_cap && !c->empty_hash_arg[h]) {
-      int en = 0; nt_arr(nt, h, "elements", &en);
-      if (en == 0) { unmarked_empty = 1; break; }
-    }
+    if (is_empty_plain_hash(nt, h, c->node_cap) && !c->empty_hash_arg[h]) { unmarked_empty = 1; break; }
   }
   if (!unmarked_empty) {
     NT_FOREACH_KIND(nt, NK_KeywordHashNode, h) {
-      if (h < c->node_cap && !c->empty_hash_arg[h]) {
-        int en = 0; nt_arr(nt, h, "elements", &en);
-        if (en == 0) { unmarked_empty = 1; break; }
-      }
+      if (is_empty_hash_literal(nt, h, c->node_cap) && !c->empty_hash_arg[h]) { unmarked_empty = 1; break; }
     }
   }
   if (!unmarked_empty) return;
@@ -393,9 +363,7 @@ void mark_empty_literal_args(Compiler *c) {
   int eloc_cap = 0, eloc_n = 0, eloc_any = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     int wv = nt_ref(nt, w, "value");
-    if (wv < 0 || wv >= c->node_cap || c->empty_hash_arg[wv] || nt_kind(nt, wv) != NK_HashNode) continue;
-    int en = 0; nt_arr(nt, wv, "elements", &en);
-    if (en != 0) continue;
+    if (!is_empty_plain_hash(nt, wv, c->node_cap) || c->empty_hash_arg[wv]) continue;
     Scope *asc = comp_scope_of(c, w);
     const char *wn = nt_str(nt, w, "name");
     if (!asc || !wn) continue;
@@ -427,13 +395,9 @@ void mark_empty_literal_args(Compiler *c) {
     for (int j = 0; j < an; j++) {
       int a = args[j];
       if (a < 0 || a >= c->node_cap) continue;
-      NodeKind ak = nt_kind(nt, a);
-      if (nt_is_hash_kind(ak)) {
-        if (!c->empty_hash_arg[a]) {
-          int en = 0; nt_arr(nt, a, "elements", &en);
-          if (en == 0) { has_cand = 1; break; }
-        }
-      } else if (eloc_any && ak == NK_LocalVariableReadNode) {
+      if (is_empty_hash_literal(nt, a, c->node_cap)) {
+        if (!c->empty_hash_arg[a]) { has_cand = 1; break; }
+      } else if (eloc_any && nt_kind(nt, a) == NK_LocalVariableReadNode) {
         if (ehl_find(eloc, eloc_cap, comp_scope_of(c, a), nt_str(nt, a, "name")) == 1) { has_cand = 1; break; }
       }
     }
@@ -482,14 +446,10 @@ void mark_empty_literal_args(Compiler *c) {
     for (int j = 0; j < an; j++) {
       int a = args[j];
       if (a < 0 || a >= c->node_cap) continue;
-      NodeKind ak = nt_kind(nt, a);
       int is_h = 0, is_l = 0;
-      if (nt_is_hash_kind(ak)) {
-        if (!c->empty_hash_arg[a]) {
-          int en = 0; nt_arr(nt, a, "elements", &en);
-          if (en == 0) is_h = 1;
-        }
-      } else if (eloc_any && ak == NK_LocalVariableReadNode) {
+      if (is_empty_hash_literal(nt, a, c->node_cap)) {
+        if (!c->empty_hash_arg[a]) is_h = 1;
+      } else if (eloc_any && nt_kind(nt, a) == NK_LocalVariableReadNode) {
         if (ehl_find(eloc, eloc_cap, comp_scope_of(c, a), nt_str(nt, a, "name")) == 1) is_l = 1;
       }
       if (!is_h && !is_l) continue;
@@ -520,15 +480,11 @@ void mark_empty_literal_args(Compiler *c) {
     for (int j = 0; j < an; j++) {
       int a = args[j];
       if (a < 0 || a >= c->node_cap) continue;
-      NodeKind ak = nt_kind(nt, a);
-      if (ak == NK_HashNode) {
-        if (!c->empty_hash_arg[a]) {
-          int en = 0; nt_arr(nt, a, "elements", &en);
-          if (en == 0) comp_set_empty_hash_arg(c, a, 1);
-        }
+      if (is_empty_plain_hash(nt, a, c->node_cap)) {
+        if (!c->empty_hash_arg[a]) comp_set_empty_hash_arg(c, a, 1);
         continue;
       }
-      if (eloc_any && ak == NK_LocalVariableReadNode &&
+      if (eloc_any && nt_kind(nt, a) == NK_LocalVariableReadNode &&
           ehl_find(eloc, eloc_cap, comp_scope_of(c, a), nt_str(nt, a, "name")) == 1)
         mark_empty_hash_local_writes(c, a);
     }
@@ -554,11 +510,7 @@ void mark_empty_hash_cmp_peers(Compiler *c) {
     int arg = av[0];
     for (int side = 0; side < 2; side++) {
       int lit = side ? arg : recv, peer = side ? recv : arg;
-      if (lit < 0 || lit >= c->node_cap || peer < 0) continue;
-      NodeKind lk = nt_kind(nt, lit);
-      if (!nt_is_hash_kind(lk)) continue;
-      int en = 0; nt_arr(nt, lit, "elements", &en);
-      if (en != 0) continue;
+      if (!is_empty_hash_literal(nt, lit, c->node_cap) || peer < 0) continue;
       TyKind pt = infer_type(c, peer);
       if (ty_is_hash(pt)) comp_set_hash_want(c, lit, pt);
     }
@@ -681,11 +633,13 @@ static unsigned hash_key_write_bits(Compiler *c, int id, const Scope **sc, const
    the walk met them in. Taking the first 32 of each list loses nothing a
    parent keeps: a child whose list is full fills the parent's. */
 #define HLS_CAP 32
-static const NodeTable *hlm_nt;
-static unsigned hlm_ver;
-static int hlm_cnt, hlm_nsc;
-static int *hlm_key, *hlm_off, hlm_hcap, hlm_used;   /* (node * 8 + depth) -> pool offset */
-static int *hlm_pool, hlm_pn, hlm_pcap;
+static struct {
+  const NodeTable *nt;
+  unsigned ver;
+  int cnt, nsc;
+  int *key, *off, hcap, used;   /* (node * 8 + depth) -> pool offset */
+  int *pool, pn, pcap;
+} hlm_c;
 static int hls_get(Compiler *c, int val, int depth);
 /* The arguments in position pidx of the calls named `name`, in table order,
    kept beside the memo while it stands: a parameter is asked at each depth
@@ -694,11 +648,14 @@ static int hls_get(Compiler *c, int val, int depth);
    million call visits a round on a Rails application, for two hundred
    thousand answers. */
 typedef struct { char *name; int pidx, off; } HlaSlot;
-static HlaSlot *hla_slot; static int hla_hcap, hla_used;
-static int *hla_pool, hla_pn, hla_pcap;   /* off: the count, then the argument nodes */
+static struct {
+  HlaSlot *slot;
+  int hcap, used;
+  int *pool, pn, pcap;   /* off: the count, then the argument nodes */
+} hla_c;
 static void hla_reset(void) {
-  for (int i = 0; i < hla_hcap; i++) free(hla_slot[i].name), hla_slot[i].name = NULL;
-  hla_used = 0; hla_pn = 1;
+  for (int i = 0; i < hla_c.hcap; i++) free(hla_c.slot[i].name), hla_c.slot[i].name = NULL;
+  hla_c.used = 0; hla_c.pn = 1;
 }
 /* Room in the pool for one more entry. The count slot of a new list takes
    one too: reserved past a full pool, it sat one past the end, and the
@@ -706,33 +663,31 @@ static void hla_reset(void) {
    the arguments were written beyond the allocation (AddressSanitizer on a
    Rails application). */
 static void hla_pool_room(void) {
-  if (hla_pn < hla_pcap) return;
-  hla_pcap *= 2;
-  hla_pool = sp_xrealloc(hla_pool, sizeof(int) * (size_t)hla_pcap);
+  SP_VEC_ENSURE(hla_c.pool, hla_c.pcap, hla_c.pn + 1, 4096);
 }
 static int hla_args(Compiler *c, const char *name, int pidx) {
   const NodeTable *nt = c->nt;
-  if (2 * (hla_used + 1) > hla_hcap) {
-    int ocap = hla_hcap; HlaSlot *os = hla_slot;
-    hla_hcap = ocap ? ocap * 2 : 1024;
-    hla_slot = sp_xcalloc((size_t)hla_hcap, sizeof *hla_slot);
+  if (2 * (hla_c.used + 1) > hla_c.hcap) {
+    int ocap = hla_c.hcap; HlaSlot *os = hla_c.slot;
+    hla_c.hcap = ocap ? ocap * 2 : 1024;
+    hla_c.slot = sp_xcalloc((size_t)hla_c.hcap, sizeof *hla_c.slot);
     for (int i = 0; i < ocap; i++) {
       if (!os[i].name) continue;
-      unsigned h = (sp_strhash(os[i].name) ^ (unsigned)os[i].pidx * 2654435761u) & (unsigned)(hla_hcap - 1);
-      while (hla_slot[h].name) h = (h + 1) & (unsigned)(hla_hcap - 1);
-      hla_slot[h] = os[i];
+      unsigned h = (sp_strhash(os[i].name) ^ (unsigned)os[i].pidx * 2654435761u) & (unsigned)(hla_c.hcap - 1);
+      while (hla_c.slot[h].name) h = (h + 1) & (unsigned)(hla_c.hcap - 1);
+      hla_c.slot[h] = os[i];
     }
     free(os);
   }
-  unsigned h = (sp_strhash(name) ^ (unsigned)pidx * 2654435761u) & (unsigned)(hla_hcap - 1);
-  while (hla_slot[h].name && !(hla_slot[h].pidx == pidx && sp_streq(hla_slot[h].name, name))) h = (h + 1) & (unsigned)(hla_hcap - 1);
-  if (hla_slot[h].name) return hla_slot[h].off;
-  if (!hla_pcap) {
-    hla_pcap = 4096; hla_pn = 1;
-    hla_pool = sp_xmalloc(sizeof(int) * (size_t)hla_pcap);
+  unsigned h = (sp_strhash(name) ^ (unsigned)pidx * 2654435761u) & (unsigned)(hla_c.hcap - 1);
+  while (hla_c.slot[h].name && !(hla_c.slot[h].pidx == pidx && sp_streq(hla_c.slot[h].name, name))) h = (h + 1) & (unsigned)(hla_c.hcap - 1);
+  if (hla_c.slot[h].name) return hla_c.slot[h].off;
+  if (!hla_c.pcap) {
+    hla_c.pcap = 4096; hla_c.pn = 1;
+    hla_c.pool = sp_xmalloc(sizeof(int) * (size_t)hla_c.pcap);
   }
   hla_pool_room();
-  int off = hla_pn++, n = 0;
+  int off = hla_c.pn++, n = 0;
   for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *cn = nt_str(nt, id, "name");
@@ -741,16 +696,16 @@ static int hla_args(Compiler *c, const char *name, int pidx) {
     const int *cv = ca >= 0 ? nt_arr(nt, ca, "arguments", &cc) : NULL;
     if (!cv || pidx >= cc) continue;
     hla_pool_room();
-    hla_pool[hla_pn++] = cv[pidx]; n++;
+    hla_c.pool[hla_c.pn++] = cv[pidx]; n++;
   }
-  hla_pool[off] = n;
-  hla_slot[h].name = sp_xstrdup(name);
-  hla_slot[h].pidx = pidx; hla_slot[h].off = off; hla_used++;
+  hla_c.pool[off] = n;
+  hla_c.slot[h].name = sp_xstrdup(name);
+  hla_c.slot[h].pidx = pidx; hla_c.slot[h].off = off; hla_c.used++;
   return off;
 }
 static int hls_join(int *buf, int n, int off) {
-  for (int i = 0; i < hlm_pool[off] && n < HLS_CAP; i++) {
-    int s = hlm_pool[off + 1 + i], dup = 0;
+  for (int i = 0; i < hlm_c.pool[off] && n < HLS_CAP; i++) {
+    int s = hlm_c.pool[off + 1 + i], dup = 0;
     for (int j = 0; j < n && !dup; j++) dup = buf[j] == s;
     if (!dup) buf[n++] = s;
   }
@@ -797,10 +752,10 @@ static int hls_compute(Compiler *c, int val, int depth, int *out) {
          through the calls-by-name index -- a walk of the whole table for
          each parameter reached made a program with a key operation on a
          copy of a parameter in each of its methods quadratic */
-      int off = hla_args(c, ls->name, pidx), cnt = hla_pool[off];
+      int off = hla_args(c, ls->name, pidx), cnt = hla_c.pool[off];
       /* (by index: a child's ask may grow the pool) */
       for (int i = 0; i < cnt && n < HLS_CAP; i++)
-        n = hls_join(out, n, hls_get(c, hla_pool[off + 1 + i], depth + 1));
+        n = hls_join(out, n, hls_get(c, hla_c.pool[off + 1 + i], depth + 1));
       return n;
     }
     /* the local's writes through the (scope, name) index, not a walk of
@@ -819,58 +774,55 @@ static int hls_compute(Compiler *c, int val, int depth, int *out) {
 /* the pool offset of (val, depth)'s list; offset 0 is the empty list */
 static int hls_get(Compiler *c, int val, int depth) {
   const NodeTable *nt = c->nt;
-  if (hlm_nt != nt || hlm_ver != nt->version || hlm_cnt != nt->count || hlm_nsc != c->nscopes) {
-    if (hlm_hcap) memset(hlm_key, -1, sizeof(int) * (size_t)hlm_hcap);
-    hlm_used = 0;
-    if (!hlm_pcap) {
-      hlm_pcap = 4096;
-      hlm_pool = sp_xmalloc(sizeof(int) * (size_t)hlm_pcap);
+  if (hlm_c.nt != nt || hlm_c.ver != nt->version || hlm_c.cnt != nt->count || hlm_c.nsc != c->nscopes) {
+    if (hlm_c.hcap) memset(hlm_c.key, -1, sizeof(int) * (size_t)hlm_c.hcap);
+    hlm_c.used = 0;
+    if (!hlm_c.pcap) {
+      hlm_c.pcap = 4096;
+      hlm_c.pool = sp_xmalloc(sizeof(int) * (size_t)hlm_c.pcap);
     }
-    hlm_pool[0] = 0; hlm_pn = 1;
+    hlm_c.pool[0] = 0; hlm_c.pn = 1;
     hla_reset();
-    hlm_nt = nt; hlm_ver = nt->version; hlm_cnt = nt->count; hlm_nsc = c->nscopes;
+    hlm_c.nt = nt; hlm_c.ver = nt->version; hlm_c.cnt = nt->count; hlm_c.nsc = c->nscopes;
   }
   if (val < 0 || depth > 6) return 0;
-  if (2 * (hlm_used + 1) > hlm_hcap) {
-    int ocap = hlm_hcap, *okey = hlm_key, *ooff = hlm_off;
-    hlm_hcap = ocap ? ocap * 2 : 4096;
-    hlm_key = sp_xmalloc(sizeof(int) * (size_t)hlm_hcap);
-    hlm_off = sp_xmalloc(sizeof(int) * (size_t)hlm_hcap);
-    memset(hlm_key, -1, sizeof(int) * (size_t)hlm_hcap);
+  if (2 * (hlm_c.used + 1) > hlm_c.hcap) {
+    int ocap = hlm_c.hcap, *okey = hlm_c.key, *ooff = hlm_c.off;
+    hlm_c.hcap = ocap ? ocap * 2 : 4096;
+    hlm_c.key = sp_xmalloc(sizeof(int) * (size_t)hlm_c.hcap);
+    hlm_c.off = sp_xmalloc(sizeof(int) * (size_t)hlm_c.hcap);
+    memset(hlm_c.key, -1, sizeof(int) * (size_t)hlm_c.hcap);
     for (int i = 0; i < ocap; i++) {
       if (okey[i] < 0) continue;
-      unsigned h = ((unsigned)okey[i] * 2654435761u) & (unsigned)(hlm_hcap - 1);
-      while (hlm_key[h] >= 0) h = (h + 1) & (unsigned)(hlm_hcap - 1);
-      hlm_key[h] = okey[i]; hlm_off[h] = ooff[i];
+      unsigned h = ((unsigned)okey[i] * 2654435761u) & (unsigned)(hlm_c.hcap - 1);
+      while (hlm_c.key[h] >= 0) h = (h + 1) & (unsigned)(hlm_c.hcap - 1);
+      hlm_c.key[h] = okey[i]; hlm_c.off[h] = ooff[i];
     }
     free(okey); free(ooff);
   }
   int key = val * 8 + depth;
-  unsigned h = ((unsigned)key * 2654435761u) & (unsigned)(hlm_hcap - 1);
-  while (hlm_key[h] >= 0 && hlm_key[h] != key) h = (h + 1) & (unsigned)(hlm_hcap - 1);
-  if (hlm_key[h] == key) return hlm_off[h];
+  unsigned h = ((unsigned)key * 2654435761u) & (unsigned)(hlm_c.hcap - 1);
+  while (hlm_c.key[h] >= 0 && hlm_c.key[h] != key) h = (h + 1) & (unsigned)(hlm_c.hcap - 1);
+  if (hlm_c.key[h] == key) return hlm_c.off[h];
   int buf[HLS_CAP], nb = hls_compute(c, val, depth, buf);
   /* the children may have grown the table: find the slot again */
-  h = ((unsigned)key * 2654435761u) & (unsigned)(hlm_hcap - 1);
-  while (hlm_key[h] >= 0 && hlm_key[h] != key) h = (h + 1) & (unsigned)(hlm_hcap - 1);
+  h = ((unsigned)key * 2654435761u) & (unsigned)(hlm_c.hcap - 1);
+  while (hlm_c.key[h] >= 0 && hlm_c.key[h] != key) h = (h + 1) & (unsigned)(hlm_c.hcap - 1);
   int off = 0;
   if (nb > 0) {
-    if (hlm_pn + nb + 1 > hlm_pcap) {
-      while (hlm_pn + nb + 1 > hlm_pcap) hlm_pcap *= 2;
-      hlm_pool = sp_xrealloc(hlm_pool, sizeof(int) * (size_t)hlm_pcap);
-    }
-    off = hlm_pn;
-    hlm_pool[hlm_pn++] = nb;
-    memcpy(hlm_pool + hlm_pn, buf, sizeof(int) * (size_t)nb);
-    hlm_pn += nb;
+    SP_VEC_ENSURE(hlm_c.pool, hlm_c.pcap, hlm_c.pn + nb + 1, 4096);
+    off = hlm_c.pn;
+    hlm_c.pool[hlm_c.pn++] = nb;
+    memcpy(hlm_c.pool + hlm_c.pn, buf, sizeof(int) * (size_t)nb);
+    hlm_c.pn += nb;
   }
-  hlm_key[h] = key; hlm_off[h] = off; hlm_used++;
+  hlm_c.key[h] = key; hlm_c.off[h] = off; hlm_c.used++;
   return off;
 }
 static int hash_literal_sources(Compiler *c, int val, int *out, int cap) {
-  int off = hls_get(c, val, 0), n = hlm_pool[off];
+  int off = hls_get(c, val, 0), n = hlm_c.pool[off];
   if (n > cap) n = cap;
-  memcpy(out, hlm_pool + off + 1, sizeof(int) * (size_t)n);
+  memcpy(out, hlm_c.pool + off + 1, sizeof(int) * (size_t)n);
   return n;
 }
 /* widen `lit` to the boxed variant when the key classes written into it
@@ -1032,10 +984,8 @@ void mark_method_stored_hashes(Compiler *c) {
 static int empty_hash_write_lit(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   if (v < 0) return -1;
-  if (nt_kind(nt, v) == NK_HashNode) {
-    int en = 0; nt_arr(nt, v, "elements", &en);
-    return en == 0 ? v : -1;
-  }
+  if (nt_kind(nt, v) == NK_HashNode)
+    return is_empty_plain_hash(nt, v, nt->count) ? v : -1;
   if (nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") >= 0 && nt_ref(nt, v, "block") < 0) {
     int an; const int *av = nt_call_args(nt, v, &an);
     if (call_is_setter_assign(nt, v) && an == 1 && av)
@@ -1119,11 +1069,13 @@ static int ekh_value_literals(const NodeTable *nt, int recv, int *lits, int cap)
    parameter and then by id: the calls ekh_locked_iter_param_elem asks of a
    name, kept while the table's count, version and edits stay. */
 typedef struct { const char *name; int call; } EkhCall;
-static EkhCall *ekh_ix;
-static int ekh_ix_n = -1, ekh_ix_count;
-static unsigned ekh_ix_ver;
-static unsigned long ekh_ix_edits;
-static const NodeTable *ekh_ix_nt;
+static struct {
+  EkhCall *v;
+  int n, cap, count;
+  unsigned ver;
+  unsigned long edits;
+  const NodeTable *nt;
+} ekh_ix_c = { .n = -1 };
 static int ekh_call_cmp(const void *a, const void *b) {
   const EkhCall *x = a, *y = b;
   int k = strcmp(x->name, y->name);
@@ -1131,25 +1083,26 @@ static int ekh_call_cmp(const void *a, const void *b) {
 }
 static const EkhCall *ekh_calls_named(Compiler *c, const char *nm, int *n) {
   const NodeTable *nt = c->nt;
-  if (ekh_ix_n < 0 || ekh_ix_nt != nt || ekh_ix_count != nt->count || ekh_ix_ver != nt->version || ekh_ix_edits != nt->edits) {
-    int cap = 0; ekh_ix_n = 0;
+  if (ekh_ix_c.n < 0 || ekh_ix_c.nt != nt || ekh_ix_c.count != nt->count ||
+      ekh_ix_c.ver != nt->version || ekh_ix_c.edits != nt->edits) {
+    ekh_ix_c.n = 0;
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       int block = nt_ref(nt, id, "block");
       if (block < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
       const char *pn = block_param_name(c, block, 0);
       if (!pn) continue;
-      SP_VEC_ENSURE(ekh_ix, cap, ekh_ix_n + 1, 256);
-      ekh_ix[ekh_ix_n++] = (EkhCall){ pn, id };
+      SP_VEC_ENSURE(ekh_ix_c.v, ekh_ix_c.cap, ekh_ix_c.n + 1, 256);
+      ekh_ix_c.v[ekh_ix_c.n++] = (EkhCall){ pn, id };
     }
-    if (ekh_ix_n > 1) qsort(ekh_ix, (size_t)ekh_ix_n, sizeof *ekh_ix, ekh_call_cmp);
-    ekh_ix_nt = nt; ekh_ix_count = nt->count; ekh_ix_ver = nt->version; ekh_ix_edits = nt->edits;
+    if (ekh_ix_c.n > 1) qsort(ekh_ix_c.v, (size_t)ekh_ix_c.n, sizeof *ekh_ix_c.v, ekh_call_cmp);
+    ekh_ix_c.nt = nt; ekh_ix_c.count = nt->count; ekh_ix_c.ver = nt->version; ekh_ix_c.edits = nt->edits;
   }
-  int lo = 0, hi = ekh_ix_n;
-  while (lo < hi) { int m = lo + (hi - lo) / 2; if (strcmp(ekh_ix[m].name, nm) < 0) lo = m + 1; else hi = m; }
+  int lo = 0, hi = ekh_ix_c.n;
+  while (lo < hi) { int m = lo + (hi - lo) / 2; if (strcmp(ekh_ix_c.v[m].name, nm) < 0) lo = m + 1; else hi = m; }
   int e = lo;
-  while (e < ekh_ix_n && sp_streq(ekh_ix[e].name, nm)) e++;
+  while (e < ekh_ix_c.n && sp_streq(ekh_ix_c.v[e].name, nm)) e++;
   *n = e - lo;
-  return *n ? ekh_ix + lo : NULL;
+  return *n ? ekh_ix_c.v + lo : NULL;
 }
 /* What a boxed key is when it reads the first parameter of an iteration
    block over an Array -- each, map and the others whose lock
@@ -1196,9 +1149,6 @@ static TyKind ekh_locked_iter_param_elem(Compiler *c, int key) {
   if (open) return TY_POLY;
   return found ? elem : TY_UNKNOWN;
 }
-/* (set while the class structure is built, ahead of any inference: a write
-   of no type yet says nothing then, and the mark it would pin only widens) */
-int g_eh_pre_infer = 0;
 enum { EKH_DIRECT = 0, EKH_IVAR = 1, EKH_LOCAL = 2 };
 typedef struct {
   int recv;
@@ -1230,10 +1180,8 @@ static struct {
 static int empty_hash_write_shape(const NodeTable *nt, int v, int *is_or) {
   if (v < 0) return -1;
   NodeKind k = nt_kind(nt, v);
-  if (k == NK_HashNode) {
-    int en = 0; nt_arr(nt, v, "elements", &en);
-    return en == 0 ? v : -1;
-  }
+  if (k == NK_HashNode)
+    return is_empty_plain_hash(nt, v, nt->count) ? v : -1;
   if (k == NK_CallNode && nt_ref(nt, v, "receiver") >= 0 && nt_ref(nt, v, "block") < 0) {
     int an; const int *av = nt_call_args(nt, v, &an);
     if (call_is_setter_assign(nt, v) && an == 1 && av)
@@ -1242,12 +1190,7 @@ static int empty_hash_write_shape(const NodeTable *nt, int v, int *is_or) {
   if (k == NK_OrNode) {
     int r;
     if (vp_one(nt, nt_ref(nt, v, "right"), VPS_NONE | VP_PARENS_ONLY, &r) == VP1_NODE) {
-      NodeKind rk = nt_kind(nt, r);
-      if (nt_is_hash_kind(rk)) {
-        int en = 0; nt_arr(nt, r, "elements", &en);
-        if (en == 0) *is_or = 1;
-      }
-      else if (rk == NK_CallNode) *is_or = 1;
+      if (is_empty_hash_literal(nt, r, nt->count) || nt_kind(nt, r) == NK_CallNode) *is_or = 1;
     }
   }
   return -1;
@@ -1307,6 +1250,15 @@ static void ekh_slot_put(EkhSlotTab *t, unsigned char kind, int owner, const cha
   while (t->ents[h].name) h = (h + 1) & mask;
   t->ents[h] = (EkhSlotMemo){ name, owner, pdef, tlo, tn, kind, has_or };
   t->used++;
+}
+
+static void ekh_push_empty_sources(Compiler *c, int recv, int **vec, int *n, int *cap, int init_cap) {
+  int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
+  for (int q = 0; q < ns; q++) {
+    if (!is_empty_hash_literal(c->nt, srcs[q], c->node_cap)) continue;
+    SP_VEC_ENSURE(*vec, *cap, *n + 1, init_cap);
+    (*vec)[(*n)++] = srcs[q];
+  }
 }
 
 static void ekh_sites_ensure(Compiler *c) {
@@ -1420,8 +1372,7 @@ static void ekh_sites_ensure(Compiler *c) {
     int tlo = ekh_sc.ntpool, tn = 0, pdef = -1, has_or = 0;
     unsigned char kind = EKH_DIRECT;
     if (nt_is_hash_kind(rk)) {
-      int en = 0; nt_arr(nt, recv, "elements", &en);
-      if (en != 0) continue;
+      if (!is_empty_hash_literal(nt, recv, nt->count)) continue;
       SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
       ekh_sc.tpool[ekh_sc.ntpool++] = recv;
       tn = 1;
@@ -1484,10 +1435,7 @@ static void ekh_sites_ensure(Compiler *c) {
           if (!sc->pnames[pi] || !sp_streq(sc->pnames[pi], ln)) continue;
           is_param = 1;
           int dn = sc->pdefault[pi];
-          if (dn >= 0 && dn < c->node_cap && nt_is_hash_kind(nt_kind(nt, dn))) {
-            int den = 0; nt_arr(nt, dn, "elements", &den);
-            if (den == 0) pdef = dn;
-          }
+          if (is_empty_hash_literal(nt, dn, c->node_cap)) pdef = dn;
           break;
         }
         int nw_plain = 0, non_empty = 0;
@@ -1506,27 +1454,13 @@ static void ekh_sites_ensure(Compiler *c) {
         if (non_empty) {
           has_or = 0;
           ekh_sc.ntpool = tlo;
-          if (!is_param) {
-            int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
-            for (int q = 0; q < ns; q++) {
-              int en = 0; nt_arr(nt, srcs[q], "elements", &en);
-              if (en != 0 || srcs[q] >= c->node_cap) continue;
-              SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
-              ekh_sc.tpool[ekh_sc.ntpool++] = srcs[q];
-            }
-          }
+          if (!is_param) ekh_push_empty_sources(c, recv, &ekh_sc.tpool, &ekh_sc.ntpool, &ekh_sc.ctpool, 256);
         }
         else if (has_or) {
           ekh_sc.ntpool = tlo;
         }
         else if (!nw_plain && !is_param) {
-          int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
-          for (int q = 0; q < ns; q++) {
-            int en = 0; nt_arr(nt, srcs[q], "elements", &en);
-            if (en != 0 || srcs[q] >= c->node_cap) continue;
-            SP_VEC_ENSURE(ekh_sc.tpool, ekh_sc.ctpool, ekh_sc.ntpool + 1, 256);
-            ekh_sc.tpool[ekh_sc.ntpool++] = srcs[q];
-          }
+          ekh_push_empty_sources(c, recv, &ekh_sc.tpool, &ekh_sc.ntpool, &ekh_sc.ctpool, 256);
         }
         tn = ekh_sc.ntpool - tlo;
         ekh_slot_put(&slot_memo, EKH_LOCAL, si, ln, pdef, tlo, tn, (unsigned char)has_or);
@@ -1553,7 +1487,7 @@ static void ekh_sites_ensure(Compiler *c) {
   ekh_sc.table_gen = tbl_gen; ekh_sc.vis_gen = vis_gen;
 }
 
-int mark_empty_hash_key_ctx(Compiler *c) {
+static int mark_empty_hash_key_ctx_mode(Compiler *c, int pre_infer) {
   int changed = 0;
   if (!c->hash_want) return 0;
   const NodeTable *nt = c->nt;
@@ -1602,15 +1536,8 @@ int mark_empty_hash_key_ctx(Compiler *c) {
           int is_param = 0;
           for (int pi = 0; pi < sc->nparams && !is_param; pi++)
             is_param = sc->pnames[pi] && sp_streq(sc->pnames[pi], ln);
-          if (!all_empty && !is_param) {
-            int srcs[32], ns = hash_literal_sources(c, recv, srcs, 32);
-            for (int q = 0; q < ns; q++) {
-              int en = 0; nt_arr(nt, srcs[q], "elements", &en);
-              if (en != 0 || srcs[q] >= c->node_cap) continue;
-              SP_VEC_ENSURE(dyn_t, dyn_cap, dn + 1, 32);
-              dyn_t[dn++] = srcs[q];
-            }
-          }
+          if (!all_empty && !is_param)
+            ekh_push_empty_sources(c, recv, &dyn_t, &dn, &dyn_cap, 32);
         }
       }
       targs = dyn_t;
@@ -1677,9 +1604,12 @@ int mark_empty_hash_key_ctx(Compiler *c) {
       if (s->kind == EKH_LOCAL && !pdef_open && !any_nonsym) continue;
       want = TY_SYM_POLY_HASH;
       break;
-    case TY_STRING: {
-      if (s->kind == EKH_IVAR && !any_open) continue;
-      if (s->kind == EKH_LOCAL && !pdef_open && !any_nonstr) continue;
+    case TY_STRING:
+    case TY_INT: {
+      if (kt == TY_STRING) {
+        if (s->kind == EKH_IVAR && !any_open) continue;
+        if (s->kind == EKH_LOCAL && !pdef_open && !any_nonstr) continue;
+      }
       /* The key operations this pass keys off (`key?`, `[]`, `fetch`, `dig`)
          say what the KEY is and nothing about the value, so the poly-valued
          variant was the only answer available here. But the slot's own
@@ -1689,7 +1619,7 @@ int mark_empty_hash_key_ctx(Compiler *c) {
          type yet, wait rather than guess (see g_infer_optimistic). */
       int nw = 0;
       TyKind wv = aset_value_type_ex(c, recv, &nw);
-      if (nw > 0 && wv == TY_UNKNOWN && (g_infer_optimistic || g_eh_pre_infer)) continue;
+      if (nw > 0 && wv == TY_UNKNOWN && (g_infer_optimistic || pre_infer)) continue;
       if (merging) wv = nw > 0 ? ty_unify(wv, mval) : mval;
       /* The default is a value the hash answers, so it is part of the value
          type: `Hash.new("none")` written with Integers widens to a poly value
@@ -1698,31 +1628,11 @@ int mark_empty_hash_key_ctx(Compiler *c) {
          and constant slots apply. */
       { int dn = recv_hash_new_default_arg(c, recv);
         if (dn >= 0) wv = ty_unify(wv, hash_default_value_ty(c, dn)); }
-      want = (wv == TY_INT || wv == TY_STRING) ? ty_hash_of(TY_STRING, wv)
-                                               : TY_STR_POLY_HASH;
-      break;
-    }
-    case TY_INT: {
-      /* The same argument the String branch makes: this mark is permanent and
-         only ever widens, so pinning the boxed variant throws away a value type
-         the slot's own `h[k] = v` writes state right there. `[]=` joined this
-         rule's name list in 9309c09f, which is when an Int-keyed literal first
-         started reaching it, and every hash built only by writes lost its typed
-         representation from then on. There is no Int->poly variant, so a value
-         that is neither Int nor String still takes the boxed one. */
-      int nw = 0;
-      TyKind wv = aset_value_type_ex(c, recv, &nw);
-      if (nw > 0 && wv == TY_UNKNOWN && (g_infer_optimistic || g_eh_pre_infer)) continue;
-      if (merging) wv = nw > 0 ? ty_unify(wv, mval) : mval;
-      /* The default is a value the hash answers, so it is part of the value
-         type: `Hash.new("none")` written with Integers widens to a poly value
-         that carries the default boxed, instead of casting the string into
-         the Integer constructor and stopping the C build. Same rule the global
-         and constant slots apply. */
-      { int dn = recv_hash_new_default_arg(c, recv);
-        if (dn >= 0) wv = ty_unify(wv, hash_default_value_ty(c, dn)); }
-      want = (wv == TY_INT || wv == TY_STRING) ? ty_hash_of(TY_INT, wv)
-                                               : TY_POLY_POLY_HASH;
+      /* There is no Int->poly variant, so a non-Int/String value falls back to
+         TY_POLY_POLY_HASH for Integer keys (TY_STR_POLY_HASH for String keys). */
+      want = (wv == TY_INT || wv == TY_STRING)
+             ? ty_hash_of(kt, wv)
+             : (kt == TY_STRING ? TY_STR_POLY_HASH : TY_POLY_POLY_HASH);
       break;
     }
     /* a boxed key (one call site passes a String, another an Integer) is only
@@ -1795,6 +1705,16 @@ int mark_empty_hash_key_ctx(Compiler *c) {
   }
   free(dyn_t);
   return changed;
+}
+
+int mark_empty_hash_key_ctx(Compiler *c) {
+  return mark_empty_hash_key_ctx_mode(c, 0);
+}
+
+/* Pre-fixpoint run ahead of any inference: a write of no type yet says nothing
+   then, and the mark it would pin only widens. */
+void mark_empty_hash_key_ctx_pre_infer(Compiler *c) {
+  (void)mark_empty_hash_key_ctx_mode(c, 1);
 }
 /* A container that holds one hash is written with keys of more than one class
    across its sites: `@c = {1 => 2}` in initialize and `@c["x"] = "y"` in
@@ -2107,9 +2027,7 @@ int widen_mixed_key_hash_slots(Compiler *c) {
         if (r < 0 || r >= c->node_cap || c->hash_want[r] == TY_POLY_POLY_HASH) continue;
         NodeKind rk = nt_kind(nt, r);
         if (rk == NK_HashNode) {
-          int en = 0;
-          (void)nt_arr(nt, r, "elements", &en);
-          if (en != 0) continue;
+          if (!is_empty_plain_hash(nt, r, c->node_cap)) continue;
         }
         else if (rk == NK_CallNode) {
           if (!is_hash_new_call(c, r)) continue;
@@ -2268,9 +2186,7 @@ void mark_empty_hash_const_writes(Compiler *c) {
         v = fr;
       if (v >= c->node_cap) continue;
     }
-    if (!nt_is_hash_kind(nt_kind(nt, v))) continue;
-    int en = 0; nt_arr(nt, v, "elements", &en);
-    if (en != 0 || ty_is_hash(c->hash_want[v])) continue;
+    if (!is_empty_hash_literal(nt, v, c->node_cap) || ty_is_hash(c->hash_want[v])) continue;
     SP_VEC_ENSURE(cands, cc, nc + 1, 8);
     cands[nc++] = (EhConst){ cn, v, TY_UNKNOWN, TY_UNKNOWN };
   }
@@ -2354,11 +2270,7 @@ static unsigned eh_local_hash(const Scope *rs, const char *name) {
 /* The local read a receiver is, through parentheses whose value is their last statement (`(nil; h).each_entry`),
    or -1 */
 static int eh_recv_local(const NodeTable *nt, int r) {
-  for (int d = 0; r >= 0 && d < 16 && nt_kind(nt, r) == NK_ParenthesesNode; d++) {
-    int b = nt_ref(nt, r, "body"), n = 0;
-    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
-    r = n > 0 ? st[n - 1] : -1;
-  }
+  r = an_paren_tail(nt, r);
   return r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? r : -1;
 }
 
@@ -2432,10 +2344,7 @@ void mark_empty_hash_enum_locals(Compiler *c) {
     }
     if (idx < 0 || cands[idx].bad) continue;
     int v = nt_ref(nt, w, "value");
-    int en = 0;
-    if (v >= 0 && nt_is_hash_kind(nt_kind(nt, v))) nt_arr(nt, v, "elements", &en);
-    else { cands[idx].bad = 1; continue; }
-    if (en != 0) { cands[idx].bad = 1; continue; }
+    if (!is_empty_hash_literal(nt, v, nt->count)) { cands[idx].bad = 1; continue; }
     cands[idx].lit = v;
   }
   int any = 0;
@@ -2482,13 +2391,6 @@ void mark_empty_hash_enum_locals(Compiler *c) {
   free(tab);
   free(cands);
 }
-static int is_empty_hash_literal(const NodeTable *nt, int id, int cap) {
-  if (id < 0 || id >= cap) return 0;
-  NodeKind k = nt_kind(nt, id);
-  if (!nt_is_hash_kind(k)) return 0;
-  int en = 0; nt_arr(nt, id, "elements", &en);
-  return en == 0;
-}
 /* A bare `{}` receiver or interpolation takes the bare-hash default (see
    mark_empty_array_operands); a key operation refines it in mark_empty_hash_key_ctx. */
 void mark_empty_hash_receivers(Compiler *c) {
@@ -2517,15 +2419,15 @@ void mark_empty_hash_receivers(Compiler *c) {
 }
 
 void analyze_empty_caches_free(void) {
-  free(hlm_key); free(hlm_off); free(hlm_pool);
-  hlm_key = hlm_off = hlm_pool = NULL;
-  hlm_hcap = hlm_used = hlm_pn = hlm_pcap = 0;
-  hlm_nt = NULL; hlm_ver = 0; hlm_cnt = hlm_nsc = -1;
+  free(hlm_c.key); free(hlm_c.off); free(hlm_c.pool);
+  memset(&hlm_c, 0, sizeof hlm_c);
+  hlm_c.cnt = hlm_c.nsc = -1;
   hla_reset();
-  free(hla_slot); free(hla_pool);
-  hla_slot = NULL; hla_pool = NULL;
-  hla_hcap = hla_used = hla_pn = hla_pcap = 0;
-  free(ekh_ix); ekh_ix = NULL; ekh_ix_n = -1; ekh_ix_count = 0; ekh_ix_nt = NULL;
+  free(hla_c.slot); free(hla_c.pool);
+  memset(&hla_c, 0, sizeof hla_c);
+  free(ekh_ix_c.v);
+  memset(&ekh_ix_c, 0, sizeof ekh_ix_c);
+  ekh_ix_c.n = -1;
   free(ekh_sc.sites); free(ekh_sc.tpool);
   memset(&ekh_sc, 0, sizeof ekh_sc);
 }

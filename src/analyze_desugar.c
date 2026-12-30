@@ -22901,6 +22901,12 @@ static int ene_int_count(Compiler *c, int id, int depth) {
   if (!op || ac != 1 || (!sp_streq(op, "+") && !sp_streq(op, "-") && !sp_streq(op, "*"))) return 0;
   return ene_int_count(c, nt_ref(nt, id, "receiver"), depth + 1) && ene_int_count(c, av[0], depth + 1);
 }
+/* An object whose class has a to_int that answers an Integer: each_slice and each_cons take what it answers */
+static int ene_to_int_count(Compiler *c, int call, int arg) {
+  TyKind t = infer_type(c, arg);
+  int mi = ty_is_object(t) ? cplan_implied_target(c, call, arg, ty_object_class(t), "to_int", 0, NULL) : -1;
+  return mi >= 0 && c->scopes[mi].nparams == 0 && c->scopes[mi].ret == TY_INT;
+}
 /* Range#map asks the saved receiver for its size on every size
    query. Neither creating nor consuming the generator calls size. */
 int an_range_size_args(NodeTable *nt, int recv) {
@@ -23033,10 +23039,11 @@ int desugar_enum_no_each_call(Compiler *c) {
     /* (a count's ArgumentError is followed by what a good count answers: the paren keeps its type) */
     /* (each_slice(n) and each_cons(n) with an Integer count that only the run knows: the count is
        read and checked as the call runs, and the Enumerator answered) */
-    int dyn_count = 0;
+    int dyn_count = 0, conv_count = 0;
     if (form == ENE_NONE && nt_ref(nt, id, "block") < 0 && (sp_streq(nm, "each_slice") || sp_streq(nm, "each_cons"))) {
       int dac = 0; const int *dav = nt_call_args(nt, id, &dac);
       dyn_count = dac == 1 && nt_kind(nt, dav[0]) != NK_IntegerNode && ene_int_count(c, dav[0], 0);
+      if (!dyn_count && dac == 1) dyn_count = conv_count = ene_to_int_count(c, id, dav[0]);
     }
     int lazy_enum = form == ENE_GEN || form == ENE_LAZY ||
                     (form == ENE_ARGERR && !is_reduce_alias(nm) && nt_ref(nt, id, "block") < 0) ||
@@ -23183,12 +23190,12 @@ int desugar_enum_no_each_call(Compiler *c) {
     for (int i = 0; i < ac; i++) {
       int a = cargs[i];
       int zip_check = form == ENE_EACH && sp_streq(nm, "zip") && nt_kind(nt, a) != NK_ArrayNode;
-      if (!check_count && !zip_check && !an_operand_must_run(c, a) && (!deferred || nt_kind(nt, a) == NK_IntegerNode)) continue;
+      if (!check_count && !zip_check && !conv_count && !an_operand_must_run(c, a) && (!deferred || nt_kind(nt, a) == NK_IntegerNode)) continue;
       if (!check_count && !zip_check && !in_recv && !dyn_count && !deferred && !hold_seed) { abody[na++] = a; continue; }
       /* (an argument with an effect runs before the each, held for the call) */
       char an[176];
       snprintf(an, sizeof an, "__ene_arg%d_%s", i, comp_node_tag(c, id));
-      int aw = ast_lvar_write(nt, an, a); nt_node_set_int(nt, aw, "depth", 0);
+      int aw = ast_lvar_write(nt, an, conv_count ? ast_call(nt, a, "to_int", -1) : a); nt_node_set_int(nt, aw, "depth", 0);
       abody[na++] = aw;
       cargs[i] = ast_lvar_read(nt, an); nt_node_set_int(nt, cargs[i], "depth", 0);
       scope_local_intern(comp_scope_of(c, id), an);

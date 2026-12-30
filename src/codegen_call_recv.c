@@ -13324,6 +13324,7 @@ static int emit_object_native_call(Compiler *c, int id, Buf *b, const NodeTable 
                                    int argc, const int *argv) {
   int ncid = comp_native_answer_class(c, cid, name);
   if (ncid < 0) return 0;
+  if (ncid == cid && emit_subclass_dispatch(c, id, recv, rt, name, b)) return 1;
   if (is_object_copy(name)) check_stringio_sub_copy(c, id, cid, name, argc);
   CgNsubCast sv_nc = g_nsub_cast;
   if (ncid != cid) { g_nsub_cast.node = recv; g_nsub_cast.type = c->classes[ncid].c_struct; }

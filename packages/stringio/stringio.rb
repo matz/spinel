@@ -149,6 +149,9 @@ end
 # With a block, yields the io and returns the block's value; without, acts
 # as .new.
 class StringIO
+  # A call written `self.name` runs a subclass's own method, where CRuby's C
+  # calls the method; the others are the C's own work.
+
   # CRuby 4.0's stringio gem version
   VERSION = +"3.2.0" # not frozen, as in CRuby
 
@@ -159,7 +162,7 @@ class StringIO
   # (no keyword options: CRuby raises ArgumentError for them too). Here it
   # needs no require "io/console" to be present, where CRuby's needs one.
   def getch
-    getc
+    self.getc
   end
 
   # an empty one, open both ways, where CRuby's raises IOError
@@ -232,7 +235,7 @@ class StringIO
   # CRuby's does, where replace alone gives it the read bytes' BINARY.
   def readpartial(maxlen = nil, outbuf = nil)
     if maxlen.nil?
-      s = read
+      s = self.read
       return s unless outbuf
       outbuf.replace(s)
       return outbuf
@@ -240,7 +243,7 @@ class StringIO
     sync   # (a frozen StringIO raises ahead of a bad length)
     n = __read_len(maxlen)
     raise IOError, "not opened for reading" if closed_read?
-    s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
+    s = n == 0 ? String.new : self.read(n)   # a new BINARY String, as CRuby's
     if s.nil?
       if outbuf
         enc = outbuf.encoding
@@ -329,7 +332,7 @@ class StringIO
 
   # syswrite: write, of one argument (the bytes written)
   def syswrite(s)
-    write(s)
+    self.write(s)
   end
 
   # The iteration surface, plain Ruby over gets / getc / getbyte. Without a
@@ -426,13 +429,13 @@ class StringIO
   # printf: the formatted String, written; nil, as IO#printf answers
   def printf(*args)
     raise ArgumentError, "too few arguments" if args.empty?
-    write(format(*args))
+    self.write(format(*args))
     nil
   end
 
   # write_nonblock never blocks on a String: it is #write
   def write_nonblock(s, exception: true)
-    write(s)
+    self.write(s)
   end
 
   # A StringIO is always in sync

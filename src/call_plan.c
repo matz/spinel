@@ -16041,10 +16041,23 @@ int cplan_object_side_answers(Compiler *c, int id, const char *name, unsigned fl
   }
   return 0;
 }
+/* May call id on an object of native class cls meet a subclass's own method: is it a call on self in a method of cls,
+   which a subclass inherits? In a package's method, where CRuby's is C, only one that is written `self.name(...)` and
+   is no assignment: the others stand for what the C does itself (StringIO#each_line runs no gets of a subclass's). */
+static int native_self_dispatches(Compiler *c, int id, int cls) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) != NK_SelfNode) return 0;
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || s->class_id != cls || s->is_cmethod) return 0;
+  if (s->def_node < 0 || !an_file_in_package(nt, (int)nt_int(nt, s->def_node, "node_file", -1))) return 1;
+  return !nt_self_receiver_made(nt, id) && !name_is_plain_setter(nt_str(nt, id, "name"));
+}
 /* See call_plan.h. */
 int cplan_subclass_dispatch(Compiler *c, int id, int cls, const char *name) {
-  return !call_answers(c, id, cls, name, 0, NULL) && !c->classes[cls].is_native_class &&
-         !cplan_builtin_call(c, id) && comp_subclass_answers(c, cls, name);
+  return !call_answers(c, id, cls, name, 0, NULL) &&
+         !cplan_builtin_call(c, id) && comp_subclass_answers(c, cls, name) &&
+         (!c->classes[cls].is_native_class || native_self_dispatches(c, id, cls));
 }
 
 

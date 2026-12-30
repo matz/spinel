@@ -14287,8 +14287,9 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
    is asked as a value of any class instead), no string
    eval, no load by a name read at run time (`Marshal.load`), no hook
    handed a class (`inherited`, `included`...), and no Symbol or String
-   naming a reader or a name-taker (`send(:const_get, :K)`), nor, where the
-   program runs code this scan does not read, the class itself. */
+   naming a reader or a name-taker (`send(:const_get, :K)`). Nor may it run
+   code no tree shows (a C extension, a feature without a source), which
+   finds a class by any name. */
 static const char *const scv_producers[] = {
   "class", "singleton_class", "superclass", "ancestors", "included_modules", "attached_object", "owner",
   "receiver", "const_get", "nesting", "subclasses", "descendants", "defined_class", "each_object",
@@ -14837,10 +14838,6 @@ static int class_value_sealed(Compiler *c, int cid) {
                  sp_streq(drn, "BasicObject"))))
       s.core_names[s.ncore++] = an;
   }
-  /* Can code this scan does not read find a class by a name the program
-     hands it: a C extension's rb_path2class, a feature without a source? In
-     Ruby only const_get does, whose answer is asked. */
-  int names_reach = c->n_cext_extensions > 0 || sp_requires_fileless_feature();
   for (int u = 0; u < nt->count && !s.all; u++) {
     if (!seen[u]) continue;
     NodeKind k = nt_kind(nt, u);
@@ -14848,18 +14845,7 @@ static int class_value_sealed(Compiler *c, int cid) {
       const char *lit = NULL;
       scv_lit(nt, u, &lit);
       if (!lit || !lit[0]) continue;
-      /* (the name in an arm of a computed const_get, whose answer is asked) */
-      int ca = parent[u] >= 0 && nt_kind(nt, parent[u]) == NK_ArgumentsNode ? parent[parent[u]] : -1;
-      if (ca >= 0 && nt_int(nt, ca, "dyn_arm", 0)) continue;
       if (str_in(lit, scv_producers) || str_in(lit, scv_name_takers) || str_in(lit, scv_hooks)) { s.all = 1; break; }
-      if (!names_reach) continue;
-      const char *leaf = strrchr(lit, ':');
-      leaf = leaf ? leaf + 1 : lit;
-      for (int d = 0; d < c->nclasses; d++) {
-        const char *dn = c->classes[d].name, *dl = dn;
-        for (const char *q = dn ? strstr(dn, "__") : NULL; q; q = strstr(q + 1, "__")) if (q[2]) dl = q + 2;
-        if (dn && (sp_streq(dn, leaf) || sp_streq(dl, leaf))) s.unseal[d] = 1;
-      }
       continue;
     }
     if (k == NK_InterpolatedSymbolNode || k == NK_XStringNode || k == NK_InterpolatedXStringNode) { s.all = 1; break; }

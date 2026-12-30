@@ -463,6 +463,7 @@ static int ie_class_runner_target(Compiler *c, int id, int sci, MethodLookup *ml
 }
 static int ie_class_value_target(Compiler *c, int id, int recv, TyKind rt, int blk, int *rb, int *cls_ie_out);
 static int ie_forward_hops;
+static int ie_forward_split;    /* the forward depends on block.arity <= 0 */
 static int ie_forward_object;   /* the trace went through a method of Object's */
 
 /* Not re-walked per call: a poly receiver re-walks every class's method at every hop, exponential in the hop depth. */
@@ -516,12 +517,50 @@ static int ie_join_class_fwd(int acc, int f) {
   return IE_FWD_CLASS - (2 * (tc + 1) + ((ea | eb) & 1));
 }
 
+/* A builder can run a block of nonpositive arity on itself and pass
+   itself to a block of positive arity. Match the two arms together. */
+static int ie_arity_arm(const NodeTable *nt, int node, const char *blk) {
+  int pred = nt_ref(nt, node, "predicate");
+  if (pred < 0 || nt_kind(nt, pred) != NK_CallNode || !sp_streq(nt_str(nt, pred, "name"), "<=")) return -1;
+  int n, r = nt_ref(nt, pred, "receiver");
+  const int *args = nt_call_args(nt, pred, &n);
+  if (n != 1 || nt_kind(nt, args[0]) != NK_IntegerNode || nt_int(nt, args[0], "value", -1) != 0 ||
+      r < 0 || nt_kind(nt, r) != NK_CallNode || !sp_streq(nt_str(nt, r, "name"), "arity")) return -1;
+  int b = nt_ref(nt, r, "receiver");
+  if (b < 0 || nt_kind(nt, b) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, b, "name"), blk)) return -1;
+  int sub = nt_ref(nt, node, "subsequent"), st = nt_ref(nt, node, "statements");
+  if (sub < 0 || nt_kind(nt, sub) != NK_ElseNode || st < 0) return -1;
+  const int *body = nt_arr(nt, st, "body", &n);
+  if (n != 1 || nt_kind(nt, body[0]) != NK_CallNode || !sp_streq(nt_str(nt, body[0], "name"), "instance_eval")) return -1;
+  int eval = body[0], es = nt_ref(nt, sub, "statements");
+  int arg = nt_ref(nt, eval, "block");
+  if (es < 0 || arg < 0 || nt_kind(nt, arg) != NK_BlockArgumentNode) return -1;
+  int expr = nt_ref(nt, arg, "expression");
+  if (expr < 0 || nt_kind(nt, expr) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, expr, "name"), blk)) return -1;
+  body = nt_arr(nt, es, "body", &n);
+  if (n != 1) return -1;
+  int y = body[0];
+  if (nt_kind(nt, y) == NK_CallNode && sp_streq(nt_str(nt, y, "name"), "call")) {
+    int recv = nt_ref(nt, y, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, recv, "name"), blk)) return -1;
+  } else if (nt_kind(nt, y) != NK_YieldNode) return -1;
+  args = nt_call_args(nt, y, &n);
+  return n == 1 && nt_kind(nt, args[0]) == NK_SelfNode ? eval : -1;
+}
+
 /* (*rb set when a hop hands the block to a receiver other than its own self) */
 static int ie_forward_find(Compiler *c, int node, const Scope *s, int self_cls, int depth, int *rb, int *yielded) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 64) return -1;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_class_mod_def_kind(k)) return -1;
+  if (k == NK_IfNode && !yielded && s->blk_param[0]) {
+    int arm = ie_arity_arm(nt, node, s->blk_param);
+    if (arm >= 0) {
+      ie_forward_split = 1;
+      return ie_forward_find(c, arm, s, self_cls, depth + 1, rb, yielded);
+    }
+  }
   /* An ordinary yield invokes the same block with its lexical self.
      A sibling instance_exec cannot supply self for both invocations. */
   if (k == NK_YieldNode) {
@@ -668,15 +707,17 @@ static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const ch
   int *memo = ie_forward_memo_slot(c, mi, (cls + 1) * 16 + ie_forward_hops);
   if (*memo != INT_MIN) {
     int val = *memo, *by = ie_forward_memo_slot(c, mi, -1 - ((cls + 1) * 16 + ie_forward_hops));
-    if (*by == 1) ie_forward_object = 1;
+    if (*by > 0) { ie_forward_object |= *by & 1; ie_forward_split |= *by >> 1; }
     if (val >= 0) *rb |= val & 1;
     return val < 0 ? val : val >> 1;
   }
-  int other = 0, object = ie_forward_object;
-  ie_forward_object = 0;
+  int other = 0, object = ie_forward_object, split = ie_forward_split;
+  ie_forward_object = ie_forward_split = 0;
   int t = ie_forward_find(c, s->body, s, cls, 0, &other, NULL);
   if (t == IE_FWD_AMBIG) t = -1;
-  if (ie_forward_object) *ie_forward_memo_slot(c, mi, -1 - ((cls + 1) * 16 + ie_forward_hops)) = 1;
+  int flags = ie_forward_object | (ie_forward_split << 1);
+  if (flags) *ie_forward_memo_slot(c, mi, -1 - ((cls + 1) * 16 + ie_forward_hops)) = flags;
+  ie_forward_split |= split;
   ie_forward_object |= object;
   *ie_forward_memo_slot(c, mi, (cls + 1) * 16 + ie_forward_hops) = t < 0 ? t : 2 * t + other;
   if (t >= 0) *rb |= other;
@@ -688,8 +729,14 @@ static int ie_forward_target_at(Compiler *c, int call, int cls, int cm, const ch
 static int ie_forward_target(Compiler *c, int call, int cls, int cm, const char *name, int receiverless, int *rb) {
   if (ie_forward_hops > 0) return ie_forward_target_at(c, call, cls, cm, name, receiverless, rb);
   int other = 0;
-  ie_forward_object = 0;
+  ie_forward_object = ie_forward_split = 0;
   int t = ie_forward_target_at(c, call, cls, cm, name, receiverless, &other);
+  if (t != -1 && ie_forward_split) {
+    int blk = nt_ref(c->nt, call, "block"), body = blk >= 0 ? ie_block_body(c, blk) : -1;
+    int bp = ie_body_params(c, body);
+    if (bp >= 0 && (nt_kind(c->nt, bp) != NK_BlockParametersNode ||
+                    an_each_parameter(c->nt, nt_ref(c->nt, bp, "parameters"), 0, NULL, NULL) > 0)) return -1;
+  }
   if (t != -1 && ie_forward_object) {
     int recv = nt_ref(c->nt, call, "receiver"), blk = nt_ref(c->nt, call, "block");
     int rebound = t >= 0 ? other : ((t <= IE_FWD_POLY ? IE_FWD_POLY : IE_FWD_CLASS) - t) & 1;

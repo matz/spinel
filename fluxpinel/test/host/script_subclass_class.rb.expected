@@ -1,28 +1,79 @@
 -- a copy
 arr| [true, true, false, true]
 arr to_a| [true, true, false, true]
+arr Bare| [true, true, false, true]
 responds| [true, false]
 responds to_a| [true, false]
-responds_top| NotImplementedError FxAsks.responds_top takes a copy of an object of Stack, and can ask it for respond_to?(:top), which the script changes: give it a plain Array (to_a)
+responds Bare| [true, false]
+responds_top| NotImplementedError FxAsks.responds_top takes a copy of an object of Stack, and can ask it for respond_to?(:top), which a plain Array answers otherwise: give it a plain Array (to_a)
 responds_top to_a| false
-comparable| NotImplementedError FxAsks.comparable takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+responds_top Bare| false
+comparable| NotImplementedError FxAsks.comparable takes a copy of an object of Stack, and can ask it whether it is a Comparable, which a plain Array answers otherwise: give it a plain Array (to_a)
 comparable to_a| false
+comparable Bare| false
 chosen| 2
 chosen to_a| 2
-chosen_by| NotImplementedError FxAsks.chosen_by takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+chosen Bare| 2
+chosen_by| NotImplementedError FxAsks.chosen_by takes a copy of an object of Stack, and can ask it whether it is a Comparable, which a plain Array answers otherwise: give it a plain Array (to_a)
 chosen_by to_a| 2
-tags| NotImplementedError FxAsks.tags takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+chosen_by Bare| 2
+tags| false
 tags to_a| false
-named| NotImplementedError FxAsks.named takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+tags Bare| false
+exact| NotImplementedError FxAsks.exact takes a copy of an object of Stack, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
+exact to_a| [true, false, true]
+exact Bare| NotImplementedError FxAsks.exact takes a copy of an object of Bare, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
+not_hash| [false, true, false, false, false]
+not_hash to_a| [false, true, false, false, false]
+not_hash Bare| [false, true, false, false, false]
+sent| [2, 1, true]
+sent to_a| [2, 1, true]
+sent Bare| [2, 1, true]
+sent_to| [1, 2, 3]
+sent_to to_a| [1, 2, 3, 3]
+sent_to Bare| [1, 2, 3]
+fields| NotImplementedError FxAsks.fields takes a copy of an object of Stack, and can ask it for its instance variables, which a plain Array answers otherwise: give it a plain Array (to_a)
+fields to_a| []
+fields Bare| []
+field?| NotImplementedError FxAsks.field? takes a copy of an object of Stack, and can ask it for its @v, which a plain Array answers otherwise: give it a plain Array (to_a)
+field? to_a| false
+field? Bare| false
+named| NotImplementedError FxAsks.named takes a copy of an object of Stack, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
 named to_a| "Array"
-via| NotImplementedError FxAsks.via takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+named Bare| NotImplementedError FxAsks.named takes a copy of an object of Bare, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
+via| NotImplementedError FxAsks.via takes a copy of an object of Stack, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
 via to_a| "Array"
-copied| NotImplementedError FxAsks.copied takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+via Bare| NotImplementedError FxAsks.via takes a copy of an object of Bare, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
+copied| NotImplementedError FxAsks.copied takes a copy of an object of Stack, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
 copied to_a| "Array"
-field| NotImplementedError FxAsks.field takes a copy of an object of Stack, and can ask it for its class or for what the class has, which a plain Array does not: give it a plain Array (to_a)
+copied Bare| NotImplementedError FxAsks.copied takes a copy of an object of Bare, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
+field| NotImplementedError FxAsks.field takes a copy of an object of Stack, and can ask it for its @v, which a plain Array answers otherwise: give it a plain Array (to_a)
 field to_a| nil
-total| 3
-total to_a| 3
+field Bare| nil
+total| 6
+total to_a| 6
+total Bare| 3
+tags Marked| NotImplementedError FxAsks.tags takes a copy of an object of Marked, and can ask it whether it is a FxTag, which a plain Array answers otherwise: give it a plain Array (to_a)
+sent Sized| NotImplementedError FxAsks.sent takes a copy of an object of Sized, and can run Array#size on it, not Sized#size of the script: give the method of the script another name
+responds Sized| [true, false]
+responds Hidden| NotImplementedError FxAsks.responds takes a copy of an object of Hidden, and can ask it for respond_to?(:size), which a plain Array answers otherwise: give it a plain Array (to_a)
+responds Missing| NotImplementedError FxAsks.responds takes a copy of an object of Missing, and can ask it for respond_to?(:nothing), which a plain Array answers otherwise: give it a plain Array (to_a)
+kind Array| true
+kind_when Array| 1
+kind Hash| false
+kind_when Hash| 2
+kind Comparable| false
+kind_when Comparable| 2
+kind FxTag| false
+kind_when FxTag| 2
+kind Bare| NotImplementedError FxAsks.kind takes a copy of an object of Bare, and can ask it whether it is a Bare, which a plain Array answers otherwise: give it a plain Array (to_a)
+kind_when Bare| NotImplementedError FxAsks.kind_when takes a copy of an object of Bare, and can ask it whether it is a Bare, which a plain Array answers otherwise: give it a plain Array (to_a)
+kind Stack| false
+kind_when Stack| 2
+kind_when 1| 2
+kind_later| NotImplementedError FxAsks.kind_later takes a copy of an object of Bare, and can ask it for its class, which a plain Array answers otherwise: give it a plain Array (to_a)
+responds_any| NotImplementedError FxAsks.responds_any takes a copy of an object of Stack, and can ask it for respond_to?, which a plain Array answers otherwise: give it a plain Array (to_a)
+responds_any Bare| true
 -- the object, of a static type
 text| ["Name", "Name", "Name", true, false, 7]
 text plain| ["String", "String", "String", true, true, nil]
@@ -32,6 +83,9 @@ mixed plain| ["Array", "Array", "Array", true, true, []]
 text_tags| [[true, true, false, true, 1, 1], [false, false, false, false, 2, 2], [false, false, true, false, 2, 2]]
 mixed_tags| [[true, true, false, false, 1, 1], [false, false, false, true, 2, 2], [false, false, true, false, 2, 2]]
 mixed_dup| [Stack, [1, "a", nil, 3], 7, [1, "a", nil]]
+title_class| NotImplementedError compiled code asks an object of Name for its class where it has it as String: put it in a local variable first
+title_class plain| "String"
+title_class_held| "Name"
 -- the object, boxed
 Stack| ["Stack", "Stack", "Stack", false, 7, [:@v], true]
 Stack dup| Stack

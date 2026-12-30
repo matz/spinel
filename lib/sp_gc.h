@@ -1011,11 +1011,13 @@ extern int (*sp_bsub_cls_fn)(sp_RbVal v);
 extern int sp_ext_sub_live;
 extern void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed);   /* (typed: the call asks no hook, `s == "a"` of a String) */
 /* ...and where the method called at has a copy of v: it calls the names on it, and `kept` says that it can keep it (bit 0),
-   or ask it for its class (bit 1). The
-   answer is what the copy was, for sp_ext_sub_back_fn, the object in place of a result r that is the copy; nil for a
+   or ask it for its class (bit 1). A name behind "\1<", "\1=", "\1?" or "\1@" is a question whose answer the host
+   compares: an instance of the module (or the class of the id), of that very class, respond_to?, an ivar. The answer is what the copy was, for sp_ext_sub_back_fn, the object in place of a result r that is the copy; nil for a
    value that is no such object */
 extern sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept);
 extern sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r);
+/* ...and where it asks whether its copy of v is an instance of its argument k */
+extern void (*sp_ext_sub_isa_fn)(sp_RbVal v, sp_RbVal k, const char *at);
 /* What a host answers of its own classes, whose ids the class table of the program (sp_ClassTab) does not have: the
    name, the superclass, and whether b is among a's ancestors */
 extern const char *(*sp_ext_cls_name_fn)(sp_int cls);

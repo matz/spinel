@@ -21,10 +21,27 @@ end
 def with(o) = (o.v = 7; o)
 s = with(Stack.new([1, 2]))
 puts "-- a copy"
-%i[arr responds responds_top comparable chosen chosen_by tags named via copied field total].each { |m|
+class Bare < Array; end
+class Sized < Array; def size = super; end
+class Hidden < Array; private :size; end
+class Missing < Array; def respond_to_missing?(n, p) = n == :nothing; end
+%i[arr responds responds_top comparable chosen chosen_by tags exact not_hash sent sent_to fields field? named via copied field total].each { |m|
   t(m) { FxAsks.send(m, s) }
   t("#{m} to_a") { FxAsks.send(m, s.to_a) }
+  t("#{m} Bare") { FxAsks.send(m, Bare.new([1, 2])) }
 }
+class Marked < Array; include FxTag; end
+t("tags Marked") { FxAsks.tags(Marked.new) }
+t("sent Sized") { FxAsks.sent(Sized.new) }
+[Sized, Hidden, Missing].each { |c| t("responds #{c}") { FxAsks.responds(c.new) } }
+[Array, Hash, Comparable, FxTag, Bare, Stack].each { |k|
+  t("kind #{k}") { FxAsks.kind(Bare.new, k) }
+  t("kind_when #{k}") { FxAsks.kind_when(Bare.new, k) }
+}
+t("kind_when 1") { FxAsks.kind_when(Bare.new, 1) }
+t("kind_later") { FxAsks.kind_later(Bare.new, Array) }
+t("responds_any") { FxAsks.responds_any(s, :size) }
+t("responds_any Bare") { FxAsks.responds_any(Bare.new, :size) }
 puts "-- the object, of a static type"
 n = with(Name.new("ab"))
 t("text") { FxAsks.text(n) }
@@ -38,6 +55,9 @@ class Row < Array; include FxTag; end
 t("text_tags") { [Tagged.new("a"), n, +"a"].map { |x| FxAsks.text_tags(x) } }
 t("mixed_tags") { [Row.new([1, "a"]), m, [1, "a"]].map { |x| FxAsks.mixed_tags(x) } }
 t("mixed_dup") { d = FxAsks.mixed_dup(m); d << 3; [d.class, d, d.v, m] }
+t("title_class") { FxAsks.title_class(n) }
+t("title_class plain") { FxAsks.title_class(+"a") }
+t("title_class_held") { FxAsks.title_class_held(n) }
 puts "-- the object, boxed"
 [s, with(Conf.new), n, with(Moment.at(0)), with(Plain.new), with(Under.new), [1], { a: 1 }, "a".dup, 1, nil].each { |x|
   t(x.class) { FxAsks.any(x) }

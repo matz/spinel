@@ -121,6 +121,7 @@ const char *(*sp_obj_cls_name_fn)(int cls_id) = NULL;
 int (*sp_bsub_cls_fn)(sp_RbVal v) = NULL;
 int sp_ext_sub_live = 0;
 void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed) = NULL;
+void (*sp_ext_sub_isa_fn)(sp_RbVal v, sp_RbVal k, const char *at) = NULL;
 sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept) = NULL;
 sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r) = NULL;
 const char *(*sp_ext_cls_name_fn)(sp_int cls) = NULL;

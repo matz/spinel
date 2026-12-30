@@ -3002,14 +3002,6 @@ static void fx_hook_ext_sub_u(sp_RbVal v, const char *name, int typed, const cha
   static const char *const time[] = { "eql?", "hash", NULL };
   const FxClass *k = fx_class_of(v);
   if (!k || k->cls_id < FX_CLS_BASE) return;
-  if (name[0] == '?' && at) {   /* `respond_to?` of a copy (ext_asks_copy) */
-    const FxMethod *own = fx_find_method(k, sp_sym_intern(name + 1));
-    if (own ? own->owner->cls_id >= FX_CLS_BASE : fx_undef_in(k, sp_sym_intern(name + 1), 0))
-      sp_raise_cls("NotImplementedError",
-                   sp_sprintf("%s takes a copy of an object of %s, and can ask it for respond_to?(:%s), which the script changes: give it a plain %s (%s)",
-                              at, k->name, name + 1, fx_builtin_base(k)->name, v.cls_id == SP_BUILTIN_POLY_POLY_HASH ? "to_h" : "to_a"));
-    return;
-  }
   if (name[0] == '?')   /* the class of a value that is in no variable (ext_sub_class_views) */
     sp_raise_cls("NotImplementedError",
                  sp_sprintf("compiled code asks an object of %s for its class where it has it as %s: put it in a local variable first",
@@ -3042,18 +3034,85 @@ static void fx_hook_ext_sub_u(sp_RbVal v, const char *name, int typed, const cha
 static void fx_hook_ext_sub(sp_RbVal v, const char *name, int typed) {
   FX_HOOKED(fx_hook_ext_sub_u(v, name, typed, NULL));
 }
+static int fx_ivar_defined(sp_RbVal self, sp_sym name);
+static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all);
+static int fx_class_inherits(const FxClass *k, const FxClass *o);
+/* Whether a copy of v, of class k, answers otherwise than v whether it is an
+   instance of mod: the class has mod and its builtin superclass does not */
+static int fx_copy_isa_differs(sp_RbVal v, const FxClass *k, const FxClass *mod) {
+  return mod && fx_class_inherits(fx_lookup_class(v), mod) && !fx_class_inherits(fx_builtin_base(k), mod);
+}
+/* ...and whether it responds to the name (NULL: any name) */
+static int fx_copy_responds_differs(sp_RbVal v, const FxClass *k, const char *name) {
+  static const char *const hook = "respond_to_missing?";
+  if (!name) {
+    const FxClass *base = fx_builtin_base(k);
+    for (const FxEntry *e = fx_anc_first(fx_lookup_class(v)); e && e->mod != base; e = fx_anc_next(e))
+      if (e->mod->methods.n) return 1;
+    return 0;
+  }
+  sp_RbVal plain = v.cls_id == SP_BUILTIN_POLY_POLY_HASH ? sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH)
+                                                         : sp_box_poly_array(sp_PolyArray_new());
+  SP_GC_ROOT_RBVAL(plain);
+  const int has = sp_poly_truthy(fx_respond_to(plain, sp_box_sym(sp_sym_intern(name)), sp_box_bool(0)));
+  const FxClass *lk = fx_lookup_class(v);
+  const FxMethod *own = fx_find_method(lk, sp_sym_intern(name));
+  if (own && own->owner->cls_id >= FX_CLS_BASE) return has != (own->vis == FX_VIS_PUBLIC);
+  if (fx_undef_in(lk, sp_sym_intern(name), 0)) return has;
+  own = fx_find_method(lk, sp_sym_intern(hook));
+  return !has && own && own->owner->cls_id >= FX_CLS_BASE;
+}
+/* A question that a compiled method asks of its copy of v (ext_ask): an error
+   where v answers it otherwise */
+static int fx_ext_sub_asked(sp_RbVal v, const FxClass *k, const char *q, const char **what) {
+  const char *name = q + 1;
+  if (*q == '<') {
+    const FxClass *mod = *name >= '0' && *name <= '9' ? fx_class_by_id(atoi(name)) : fx_builtin(name);
+    if (!fx_copy_isa_differs(v, k, mod)) return 0;
+    *what = sp_sprintf("whether it is a %s", mod->name);
+    return 1;
+  }
+  if (*q == '=') {
+    if (fx_builtin_base(k) != fx_builtin(name)) return 0;
+    *what = "for its class";
+    return 1;
+  }
+  if (*q == '?') {
+    if (!fx_copy_responds_differs(v, k, *name ? name : NULL)) return 0;
+    *what = *name ? sp_sprintf("for respond_to?(:%s)", name) : "for respond_to?";
+    return 1;
+  }
+  if (*name ? !fx_ivar_defined(v, sp_sym_intern(name)) : sp_poly_length(fx_send(v, "instance_variables", 0, NULL)) == 0) return 0;
+  *what = *name ? sp_sprintf("for its %s", name) : "for its instance variables";
+  return 1;
+}
+static __attribute__((noreturn)) void fx_ext_sub_ask_raise(sp_RbVal v, const FxClass *k, const char *at, const char *what) {
+  const char *base = fx_builtin_base(k)->name;
+  sp_raise_cls("NotImplementedError",
+               sp_sprintf("%s takes a copy of an object of %s, and can ask it %s, which a plain %s answers otherwise: give it a plain %s (%s)",
+                          at, k->name, what, base, base, v.cls_id == SP_BUILTIN_POLY_POLY_HASH ? "to_h" : "to_a"));
+}
+static void fx_ext_sub_isa_u(sp_RbVal v, sp_RbVal mod, const char *at) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id >= 0 || !v.v.p) return;
+  const FxClass *k = fx_class_of(v);
+  if (!k || k->cls_id < FX_CLS_BASE) return;
+  if (mod.tag == SP_TAG_CLASS ? fx_copy_isa_differs(v, k, fx_class_value(mod)) : mod.tag == SP_TAG_OBJ)
+    fx_ext_sub_ask_raise(v, k, at, mod.tag == SP_TAG_CLASS ? sp_sprintf("whether it is a %s", sp_class_val_name(mod)) : "for its class");
+}
+static void fx_hook_ext_sub_isa(sp_RbVal v, sp_RbVal mod, const char *at) { FX_HOOKED(fx_ext_sub_isa_u(v, mod, at)); }
 /* The same for an argument that the compiled method `at` has as a copy: each
    name that it can call on it (sp_ext_sub_pass_fn) */
 static sp_RbVal fx_ext_sub_pass_u(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept) {
   if (v.tag != SP_TAG_OBJ || v.cls_id >= 0 || !v.v.p) return sp_box_nil();
   const FxClass *k = fx_class_of(v);
   if (!k || k->cls_id < FX_CLS_BASE) return sp_box_nil();
-  for (; *names; names++) fx_hook_ext_sub_u(v, *names, 1, at);
+  for (; *names; names++) {
+    const char *what = NULL;
+    if (**names != 1) fx_hook_ext_sub_u(v, *names, 1, at);
+    else if (fx_ext_sub_asked(v, k, *names + 1, &what)) fx_ext_sub_ask_raise(v, k, at, what);
+  }
   const int hash = v.cls_id == SP_BUILTIN_POLY_POLY_HASH;
-  if (kept == 2)
-    sp_raise_cls("NotImplementedError",
-                 sp_sprintf("%s takes a copy of an object of %s, and can ask it for its class or for what the class has, which a plain %s does not: give it a plain %s (%s)",
-                            at, k->name, fx_builtin_base(k)->name, fx_builtin_base(k)->name, hash ? "to_h" : "to_a"));
+  if (kept == 2) fx_ext_sub_ask_raise(v, k, at, "for its class");
   if (kept) {
     const char *base = fx_builtin_base(k)->name;
     sp_raise_cls("NotImplementedError",
@@ -4580,6 +4639,7 @@ static void fx_object_init(void) {
   sp_ext_cls_super_fn = fx_hook_cls_super;
   sp_ext_cls_le_fn = fx_hook_cls_le;
   sp_ext_sub_pass_fn = fx_hook_ext_sub_pass;
+  sp_ext_sub_isa_fn = fx_hook_ext_sub_isa;
   sp_ext_sub_back_fn = fx_hook_ext_sub_back;
   sp_time_hash_fn = fx_hook_time_hash;
   sp_time_cmp_check_fn = fx_hook_time_cmp_check;

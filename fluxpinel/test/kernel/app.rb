@@ -770,6 +770,26 @@ class FxAsks
   end
 end
 
+# Methods that change a String or an Array in a slot that may hold either
+class FxJoined
+  def initialize
+    @kept = { "list" => [1], "text" => +"x" }
+  end
+  attr_reader :kept
+  def put(k, v) = @kept[k] = v
+  def one(k, v) = @kept[k].concat(v)
+  def chosen(k, v) = @kept[k].concat(v.is_a?(Array) || v.is_a?(String) ? v : [v])
+  def pushed(k, v) = @kept[k] << v
+  def ahead(k, v) = @kept[k].prepend(v)
+  def replaced(k, v) = @kept[k].replace(v)
+  def self.warm
+    j = new
+    j.put("more", [2]); j.put("name", +"y")
+    [j.one("list", [2]), j.one("text", "y"), j.chosen("list", 3), j.pushed("list", 4), j.pushed("text", "c"),
+     j.ahead("list", 0), j.ahead("text", "0"), j.replaced("more", ["m", 1]), j.replaced("name", "n")]
+  end
+end
+
 # Methods that run a builtin method of an argument by no call of its name
 class FxHidden
   def self.first_of(x)

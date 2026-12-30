@@ -306,7 +306,10 @@ int view_held_handle(int node) { return view_held(node) && view_latest_has(node,
 void emit_recv_lvalue(Compiler *c, int node, Buf *b) {
   int slot = view_value_slot(c, node);
   if (slot >= 0) g_argov.flag[slot] |= ARGOV_STORE;
+  /* (written, not read: a host's class was asked where the receiver was read, ext_sub_receiver) */
+  int tok = view_push_ext_recv(-1, NULL);
   emit_expr(c, node, b);
+  view_pop(c, tok);
 }
 int view_store_since(int first) {
   for (int i = first; i < g_argov.n; i++)

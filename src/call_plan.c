@@ -224,6 +224,29 @@ struct CplanMemo {
     ElabStamp elab_st;
     unsigned long elab[ELAB_REF_MEMO_N];
   } ver_tw;
+  /* cplan_cside_mm_note entries (owned names, per-Compiler) */
+  struct {
+    struct { int ci; char *name; } *v;
+    int n, cap;
+  } cside_mm;
+  /* called_outside_with_block single-entry cache */
+  struct {
+    const NodeTable *nt;
+    int count, answer;
+    unsigned version;
+    unsigned long edits;
+    char *name;
+  } cowb;
+  /* cplan_ivar_any_write_may_nil cache (owned names, dynamic cap, full stamp) */
+  struct {
+    const NodeTable *nt;
+    unsigned version, nil_gen, ivs_gen, shape, table_gen, vis_gen, mixin_gen, sgen, sname_gen, scope_edit, nscope_rewrites, ver_gen;
+    unsigned long edits, ty_epoch;
+    int count, nclasses, nscopes;
+    unsigned char hook;
+    struct { char *name; int cid; char ans; } *e;
+    int n, cap;
+  } ivar_wmn;
 };
 
 static struct CplanMemo *cplan_memo(Compiler *c) {
@@ -357,6 +380,7 @@ CplanRtrLists *cplan_rtr_lists(Compiler *c, int cls) {
   return &m->rtr[cls + 1];
 }
 static void mv_caches_free(Compiler *c);
+static void self_only_free(Compiler *c);
 static void sp0_clear(struct CplanMemo *m) {
   for (int b = 0; b < 1024; b++)
     for (struct Sp0Entry *e = m->sp0.tab[b], *nx; e; e = nx) { nx = e->next; free(e->name); free(e); }
@@ -371,7 +395,20 @@ static void udrc_clear(struct CplanMemo *m) {
 void cplan_memo_free(Compiler *c) {
   struct CplanMemo *m = c->cplan_memo;
   mv_caches_free(c);
+  self_only_free(c);
+  free(c->bare_memo); c->bare_memo = NULL; c->bare_memo_cap = c->bare_memo_n = 0;
+  free(c->bare_tree_memo); c->bare_tree_memo = NULL;
+  for (int i = 0; i < c->selves_memo_cap; i++) free(c->selves_memo[i].v);
+  free(c->selves_memo); c->selves_memo = NULL; c->selves_memo_n = c->selves_memo_cap = 0;
+  c->sel_key = (struct SelKey){0};
+  free(c->ver_defer); c->ver_defer = NULL; c->nver_defer = 0;
+  free(c->conv_sites.id); c->conv_sites = (struct ConvSites){0};
   if (!m) return;
+  for (int i = 0; i < m->cside_mm.n; i++) free(m->cside_mm.v[i].name);
+  free(m->cside_mm.v);
+  free(m->cowb.name);
+  for (int i = 0; i < m->ivar_wmn.n; i++) free(m->ivar_wmn.e[i].name);
+  free(m->ivar_wmn.e);
   sp0_clear(m);
   udrc_clear(m);
   for (int i = 0; i < m->pnuc.cap; i++) free(m->pnuc.key ? m->pnuc.key[i] : NULL);
@@ -4691,11 +4728,16 @@ static int class_self_call_method(const char *uname) {
    public_send with a block, whose name the run may give)? Read once over the calls for a name, and again when nodes
    are added. */
 static int called_outside_with_block(Compiler *c, const char *uname) {
-  static const NodeTable *at; static int count, answer; static char of[64];
+  if (!uname) return 0;
+  struct CplanMemo *m = cplan_memo(c);
   const NodeTable *nt = c->nt;
-  if (at == nt && count == nt->count && sp_streq(of, uname)) return answer;
-  at = nt; count = nt->count; answer = 0;
-  snprintf(of, sizeof of, "%s", uname);
+  if (m->cowb.nt == nt && m->cowb.count == nt->count && m->cowb.version == nt->version &&
+      m->cowb.edits == nt->edits && m->cowb.name && sp_streq(m->cowb.name, uname))
+    return m->cowb.answer;
+  free(m->cowb.name);
+  m->cowb.name = sp_xstrdup(uname);
+  m->cowb.nt = nt; m->cowb.count = nt->count; m->cowb.version = nt->version; m->cowb.edits = nt->edits;
+  int answer = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int r = nt_ref(nt, id, "receiver");
     if (r < 0 || nt_kind(nt, r) == NK_SelfNode || nt_ref(nt, id, "block") < 0) continue;
@@ -4704,7 +4746,7 @@ static int called_outside_with_block(Compiler *c, const char *uname) {
     answer = 1;
     break;
   }
-  return answer;
+  return m->cowb.answer = answer;
 }
 /* May a call with an explicit receiver, which CRuby answers with a private method's NoMethodError, reach the stand-in st
    behind a later include's copies of uname? The entry over them has raised it, but a method that yields is spliced at
@@ -22393,6 +22435,14 @@ typedef struct SelfOnlyFacts {
   signed char *settled;               /* override_settled per scope: 0 unknown, 1 no, 2 yes */
   int rdynamic;   /* a computed name given to a Class receiver the analysis does not pin */
 } SelfOnlyFacts;
+static void self_only_free(Compiler *c) {
+  SelfOnlyFacts *fp = c->self_only;
+  if (!fp) return;
+  free(fp->sup); free(fp->named); free(fp->bnamed); free(fp->settled);
+  free(fp);
+  c->self_only = NULL;
+  c->self_only_hold = 0;
+}
 static int sof_count(const char **v, int n, const char *nm) {
   const char **at = n ? bsearch(&nm, v, (size_t)n, sizeof *v, sp_str_ptr_cmp) : NULL;
   if (!at) return 0;
@@ -34918,17 +34968,14 @@ static int pos_guard(Compiler *c, int g, int ar, int face) {
 /* The classes whose class-side hook a call of Object's method may reach while no version of it is made, with the
    name: noted by the class-side method_missing rewrite where the record proves the hook is there from where the call
    can first run (mm_class_call_missing) */
-static struct { int ci; const char *name; } *g_cside_mm;
-static int g_ncside_mm, g_cside_mm_cap;
-void cplan_cside_mm_note(int ci, const char *name) {
-  for (int i = 0; i < g_ncside_mm; i++)
-    if (g_cside_mm[i].ci == ci && sp_streq(g_cside_mm[i].name, name)) return;
-  if (g_ncside_mm == g_cside_mm_cap) {
-    g_cside_mm_cap = g_cside_mm_cap ? g_cside_mm_cap * 2 : 8;
-    g_cside_mm = sp_xrealloc(g_cside_mm, sizeof *g_cside_mm * (size_t)g_cside_mm_cap);
-  }
-  g_cside_mm[g_ncside_mm].ci = ci;
-  g_cside_mm[g_ncside_mm++].name = name;
+void cplan_cside_mm_note(Compiler *c, int ci, const char *name) {
+  if (!c || !name) return;
+  struct CplanMemo *m = cplan_memo(c);
+  for (int i = 0; i < m->cside_mm.n; i++)
+    if (m->cside_mm.v[i].ci == ci && sp_streq(m->cside_mm.v[i].name, name)) return;
+  SP_VEC_ENSURE(m->cside_mm.v, m->cside_mm.cap, m->cside_mm.n + 1, 8);
+  m->cside_mm.v[m->cside_mm.n].ci = ci;
+  m->cside_mm.v[m->cside_mm.n++].name = sp_xstrdup(name);
 }
 /* Can an arm of Object's entry call class ci's class-side hook: one with no block parameter that does not yield (the
    arm hands no block), and no dispatcher over the arms of a hook under a condition, whose no-arm answer raises for
@@ -34939,9 +34986,11 @@ int cplan_cside_mm_hook_ok(Compiler *c, int ci) {
   int hd = c->scopes[own].def_node;
   return hd >= 0 && !nt_pass_flag(c->nt, hd, NT_PF_COND_DISPATCH) && !nt_pass_flag(c->nt, hd, NT_PF_COND_LONE_DISP);
 }
-static int cside_mm_noted(int ci, const char *name) {
-  for (int i = 0; i < g_ncside_mm; i++)
-    if (g_cside_mm[i].ci == ci && sp_streq(g_cside_mm[i].name, name)) return 1;
+static int cside_mm_noted(const Compiler *c, int ci, const char *name) {
+  const struct CplanMemo *m = c ? c->cplan_memo : NULL;
+  if (!m || !name) return 0;
+  for (int i = 0; i < m->cside_mm.n; i++)
+    if (m->cside_mm.v[i].ci == ci && sp_streq(m->cside_mm.v[i].name, name)) return 1;
   return 0;
 }
 static int ver_end_cside_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int blk, int end_here, int els_to,
@@ -34952,7 +35001,7 @@ static int ver_end_cside_mm_arms(Compiler *c, int cls, int sg, const char *name,
   for (int k = c->nclasses - 1; k >= 0; k--) {
     const ClassInfo *ki = &c->classes[k];
     if (!ki->name || ki->is_singleton_of || ki->is_native_class || ki->core_slot >= 0 || ki->is_builtin_const || ki->unreferenced) continue;
-    if (!cside_mm_noted(k, name) || !cplan_cside_mm_hook_ok(c, k)) continue;
+    if (!cside_mm_noted(c, k, name) || !cplan_cside_mm_hook_ok(c, k)) continue;
     /* (a name Class or Module answers on k's class side is theirs, ahead of Object's: no arm) */
     if (core_method_vis(comp_class_is_module(c, ki) ? "Module" : "Class", name, 1, NULL)) continue;
     int test = disp_self_is_class(c, k);
@@ -44964,19 +45013,45 @@ static int cplan_ivar_any_write_may_nil_scan(Compiler *c, int cid, const char *i
   }
   return 0;
 }
-static struct { const NodeTable *nt; unsigned version; int count; int n; const char *name[64]; int cid[64]; char ans[64]; } cplan_ivar_wmn_memo;
 static int cplan_ivar_any_write_may_nil(Compiler *c, int cid, const char *ivn) {
+  if (!ivn || !ivn[0]) return 1;
+  if (!cplan_plain_ctx() || g_cg.yield.block_id >= 0 || imemo_dep_on || ivs_in_flight(c))
+    return cplan_ivar_any_write_may_nil_scan(c, cid, ivn);
   const NodeTable *nt = c->nt;
-  if (cplan_ivar_wmn_memo.nt != nt || cplan_ivar_wmn_memo.version != nt->version || cplan_ivar_wmn_memo.count != nt->count) {
-    cplan_ivar_wmn_memo.nt = nt; cplan_ivar_wmn_memo.version = nt->version; cplan_ivar_wmn_memo.count = nt->count; cplan_ivar_wmn_memo.n = 0;
+  struct CplanMemo *m = cplan_memo(c);
+  unsigned long ty_epoch = cplan_settled_ty_epoch(c);
+  unsigned shape = comp_class_shape_gen();
+  unsigned sgen = comp_scope_index_gen();
+  unsigned ivs_gen = ivs_flush_gen(c);
+  unsigned char hook = (unsigned char)((sp_yield_site_type_hook != NULL) | (g_scopes_settled ? 2 : 0));
+  if (m->ivar_wmn.nt != nt || m->ivar_wmn.version != nt->version || m->ivar_wmn.count != nt->count ||
+      m->ivar_wmn.edits != nt->edits || m->ivar_wmn.ty_epoch != ty_epoch || m->ivar_wmn.nil_gen != c->nil_fact_gen ||
+      m->ivar_wmn.ivs_gen != ivs_gen || m->ivar_wmn.hook != hook ||
+      m->ivar_wmn.nclasses != c->nclasses || m->ivar_wmn.nscopes != c->nscopes ||
+      m->ivar_wmn.nscope_rewrites != c->nscope_rewrites || m->ivar_wmn.shape != shape ||
+      m->ivar_wmn.table_gen != comp_table_gen || m->ivar_wmn.vis_gen != comp_vis_gen ||
+      m->ivar_wmn.mixin_gen != c->mixin_gen || m->ivar_wmn.sgen != sgen ||
+      m->ivar_wmn.sname_gen != c->scope_name_gen || m->ivar_wmn.scope_edit != c->scope_edit_gen ||
+      m->ivar_wmn.ver_gen != c->ver_memo_gen) {
+    for (int i = 0; i < m->ivar_wmn.n; i++) free(m->ivar_wmn.e[i].name);
+    m->ivar_wmn.n = 0;
+    m->ivar_wmn.nt = nt; m->ivar_wmn.version = nt->version; m->ivar_wmn.count = nt->count;
+    m->ivar_wmn.edits = nt->edits; m->ivar_wmn.ty_epoch = ty_epoch; m->ivar_wmn.nil_gen = c->nil_fact_gen;
+    m->ivar_wmn.ivs_gen = ivs_gen; m->ivar_wmn.hook = hook;
+    m->ivar_wmn.nclasses = c->nclasses; m->ivar_wmn.nscopes = c->nscopes;
+    m->ivar_wmn.nscope_rewrites = c->nscope_rewrites; m->ivar_wmn.shape = shape;
+    m->ivar_wmn.table_gen = comp_table_gen; m->ivar_wmn.vis_gen = comp_vis_gen;
+    m->ivar_wmn.mixin_gen = c->mixin_gen; m->ivar_wmn.sgen = sgen;
+    m->ivar_wmn.sname_gen = c->scope_name_gen; m->ivar_wmn.scope_edit = c->scope_edit_gen;
+    m->ivar_wmn.ver_gen = c->ver_memo_gen;
   }
-  for (int i = 0; i < cplan_ivar_wmn_memo.n; i++)
-    if (cplan_ivar_wmn_memo.cid[i] == cid && sp_streq(cplan_ivar_wmn_memo.name[i], ivn)) return cplan_ivar_wmn_memo.ans[i];
+  for (int i = 0; i < m->ivar_wmn.n; i++)
+    if (m->ivar_wmn.e[i].cid == cid && sp_streq(m->ivar_wmn.e[i].name, ivn)) return m->ivar_wmn.e[i].ans;
   int r = cplan_ivar_any_write_may_nil_scan(c, cid, ivn);
-  if (cplan_ivar_wmn_memo.n < 64) {
-    cplan_ivar_wmn_memo.name[cplan_ivar_wmn_memo.n] = ivn; cplan_ivar_wmn_memo.cid[cplan_ivar_wmn_memo.n] = cid;
-    cplan_ivar_wmn_memo.ans[cplan_ivar_wmn_memo.n++] = (char)r;
-  }
+  SP_VEC_ENSURE(m->ivar_wmn.e, m->ivar_wmn.cap, m->ivar_wmn.n + 1, 16);
+  m->ivar_wmn.e[m->ivar_wmn.n].name = sp_xstrdup(ivn);
+  m->ivar_wmn.e[m->ivar_wmn.n].cid = cid;
+  m->ivar_wmn.e[m->ivar_wmn.n++].ans = (char)r;
   return r;
 }
 /* Is call id the right side of `@x.nil? || @x.m` or `@x && @x.m` on its

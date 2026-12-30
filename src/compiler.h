@@ -3472,8 +3472,7 @@ typedef struct {
   int always;
 } ConstDefinedPresence;
 ConstDefinedPresence const_defined_presence(Compiler *c, int rk, const char *cgn, int own);
-ConstDefinedPresence const_defined_presence_chain(Compiler *c, int k, const char *leaf, int own);
-int const_defined_in_chain(Compiler *c, int k, const char *leaf, int own);
+int const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own, ConstDefinedPresence *p);
 int const_defined_seg_candidates(Compiler *c, int cur, const char *seg, int own, int first_seg, int *out, int cap);
 void const_defined_presence_free(ConstDefinedPresence *p);
 int        const_defined_any_class(Compiler *c, const char *cgn);

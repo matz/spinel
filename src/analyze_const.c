@@ -710,24 +710,18 @@ void an_const_presence(Compiler *c) {
     int body_send = ss && !ss->name && is_send_family(cn) && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && holder_cbody(c, id) >= 0;
     int listed = cn && (sn ? is_constants_list_name(sn) : body_send),
         computed = cn && !rn && is_const_query_name(cn) && nt_ref(nt, id, "arguments") >= 0;
-    /* `A.const_defined?(:X)` with X keyed by owner only (A__X, B__X: two
-       modules own an X) asks the slot A's chain finds; a receiver known
-       only at run time asks each constant of that leaf */
-    int leaf_q = !lv && rn && cn && is_const_query_name(cn) && !strstr(rn, "::");
-    if (leaf_q) {
-      int r = nt_ref(nt, id, "receiver");
-      NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
-      if (nt_is_const_ref_kind(rk)) {
-        lv = const_defined_slot(c, const_get_recv_class(c, id, r), rn);
-        if (lv) leaf_q = 0;
-      }
+    /* A bare query on a known receiver may identify a single keyed
+       slot. For a qualified query the owner is the resolved prefix,
+       not the receiver. As for a dynamic receiver, keep every slot of
+       the requested leaf eligible for an early-read flag. */
+    const char *leaf = !lv && rn && cn && is_const_query_name(cn) ? class_leaf(rn) : NULL;
+    if (leaf && leaf == rn && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) {
+      lv = const_defined_slot(c, const_get_recv_class(c, id, rv), rn);
+      if (lv) leaf = NULL;
     }
-    if ((!lv && !listed && !computed && !leaf_q) || !cw_placed(&w, id)) continue;
+    if ((!lv && !listed && !computed && !leaf) || !cw_placed(&w, id)) continue;
     for (int i = lv ? cw_index(&w, lv) : 0, end = lv ? i + 1 : c->nconsts; i < end; i++) {
-      if (leaf_q) {
-        const char *kn = c->consts[i].name, *lf = const_key_leaf(kn);
-        if (lf == kn || !sp_streq(lf, rn)) continue;
-      }
+      if (leaf && !sp_streq(c->consts[i].name, leaf) && !sp_streq(const_key_leaf(c->consts[i].name), leaf)) continue;
       if (!first_settled[i] && !an_const_read_finds(c, id, c->consts[i].name))
         early_reads[i] |= listed ? 2 : computed ? 4 : 1;
     }

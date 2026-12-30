@@ -47,11 +47,17 @@ end
 class ShortBlank < BasicObject
 end
 
+# Only qualified reads observe PATH_ONLY before its assignment.
+p Object.const_defined?("Blank::PATH_ONLY")
+p Object.const_defined?("ShortBlank::PATH_ONLY")
+p Object.const_defined?("Blank::MIX_LATER")
+p Object.const_defined?("ShortBlank::MIX_LATER")
 p Blank.const_defined?(:BASE_LATER)
 p Blank.const_defined?(:MIX_LATER)
 p ShortBlank.const_defined?(:BASE_LATER)
 class BasicObject
   BASE_LATER = 4
+  PATH_ONLY = 7
 end
 module BaseMixin
   MIX_LATER = 5
@@ -59,3 +65,12 @@ end
 p Blank.const_defined?(:BASE_LATER)
 p Blank.const_defined?(:MIX_LATER)
 p ShortBlank.const_defined?(:BASE_LATER)
+p Object.const_defined?("Blank::PATH_ONLY")
+p Object.const_defined?("ShortBlank::PATH_ONLY")
+p Object.const_defined?("Blank::MIX_LATER")
+p Object.const_defined?("ShortBlank::MIX_LATER")
+p Object.const_defined?("Blank::BASE_LATER", false)
+p Object.const_defined?("ShortBlank::BASE_LATER", false)
+TOP_ONLY = 6
+p Object.const_defined?("Blank::TOP_ONLY")
+p Object.const_defined?("ShortBlank::TOP_ONLY")

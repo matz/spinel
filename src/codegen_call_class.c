@@ -1205,22 +1205,10 @@ static void emit_cdp_test(Compiler *c, const ConstDefinedPresence *p, Buf *b) {
   }
   if (total > 1) buf_puts(b, ")");
 }
-/* Evaluate the final segment `leaf` of a qualified path inside resolved class
-   `cur` (which does not fall back to Object unless `cur` is Object). */
 static void emit_const_defined_qual_leaf(Compiler *c, int cur, const char *leaf, int own, Buf *b) {
-  int obj_ci = comp_core_class(c, CORE_OBJECT);
-  if (cur == CG_OBJECT || (obj_ci >= 0 && cur == obj_ci)) {
-    int ok = own ? const_defined_own(c, cur, leaf) : const_defined_from(c, cur, leaf);
-    if (!ok) { buf_puts(b, "0"); return; }
-    ConstDefinedPresence cdp = const_defined_presence(c, cur, leaf, own);
-    if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
-    else buf_puts(b, "1");
-    const_defined_presence_free(&cdp);
-    return;
-  }
-  if (!const_defined_in_chain(c, cur, leaf, own)) { buf_puts(b, "0"); return; }
-  ConstDefinedPresence cdp = const_defined_presence_chain(c, cur, leaf, own);
-  if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
+  ConstDefinedPresence cdp;
+  if (!const_defined_qualified_leaf(c, cur, leaf, own, &cdp)) buf_puts(b, "0");
+  else if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
   else buf_puts(b, "1");
   const_defined_presence_free(&cdp);
 }

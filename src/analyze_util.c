@@ -5054,23 +5054,24 @@ static void cdp_add_chain(Compiler *c, ConstDefinedPresence *p, int k, const cha
   if (anc != buf) free(anc);
 }
 
-/* Does class/module k hold leaf in its own constants (`own`), or in its
-   non-Object ancestor lookup chain (`!own`)? Used for the final segment of a
-   qualified path (`Sub::Ns::Child`), which does not fall back to Object. */
-int const_defined_in_chain(Compiler *c, int k, const char *leaf, int own) {
-  if (k < 0 || k >= c->nclasses || !leaf) return 0;
-  if (own) return const_owned_by_class(c, k, leaf);
-  return const_mro_probe(c, k, leaf, 0, 1);
-}
-
-/* Presence flags for leaf in class/module k's own constants (`own`) or
-   non-Object lookup chain (`!own`). */
-ConstDefinedPresence const_defined_presence_chain(Compiler *c, int k, const char *leaf, int own) {
-  ConstDefinedPresence p = {0};
-  if (k < 0 || k >= c->nclasses || !leaf) { p.always = 1; return p; }
-  if (own) cdp_add_owner(c, &p, k, leaf);
-  else cdp_add_chain(c, &p, k, leaf);
-  return p;
+/* Resolve the last segment of a qualified const_defined? and collect
+   its flags under the same lookup rule. Object is searched directly.
+   A blank-slate class also uses its normal lookup: it already excludes
+   Object and keeps BasicObject and the modules BasicObject mixes in. */
+int const_defined_qualified_leaf(Compiler *c, int k, const char *leaf, int own, ConstDefinedPresence *p) {
+  *p = (ConstDefinedPresence){0};
+  if (!leaf || (k != CG_OBJECT && (k < 0 || k >= c->nclasses))) return 0;
+  if (k == CG_OBJECT || k == comp_core_class(c, CORE_OBJECT) || class_below_object(c, k)) {
+    if (!(own ? const_defined_own(c, k, leaf) : const_defined_from(c, k, leaf))) return 0;
+    *p = const_defined_presence(c, k, leaf, own);
+  } else if (own) {
+    if (!const_owned_by_class(c, k, leaf)) return 0;
+    cdp_add_owner(c, p, k, leaf);
+  } else {
+    if (!const_mro_probe(c, k, leaf, 0, 1)) return 0;
+    cdp_add_chain(c, p, k, leaf);
+  }
+  return 1;
 }
 
 static int cdp_seg_add(const Compiler *c, int ci, int *out, int *n, int cap) {

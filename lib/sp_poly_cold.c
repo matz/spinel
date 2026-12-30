@@ -6043,6 +6043,8 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
                            sp_str_is_binary(ss->data), sp_str_is_ascii7(ss->data));
           if (total > SIZE_MAX - el) sp_oom_die();
           total += el;
+        } else if (ss && st < 0) {
+          st = nested ? 0 : sp_str_is_binary(ss->data);
         }
       } else if (e.tag == SP_TAG_INT) {
         sp_int iv = e.v.i;
@@ -6052,7 +6054,8 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
         if (total > SIZE_MAX - nd) sp_oom_die();
         total += nd;
       } else if (e.tag == SP_TAG_NIL) {
-        /* nil joins as "" */
+        /* nil joins as "" (US-ASCII, so a later ASCII-only binary string stays text) */
+        if (st < 0) st = 0;
       } else {
         fast_ok = 0;
         break;
@@ -6080,7 +6083,7 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
           sp_u64_write_back(p, u);
         }
       }
-      if (st == 1 && total > 0) sp_str_mark_binary(r);
+      if (st == 1) sp_str_mark_binary(r);
       if (!acc_non_ascii) sp_str_mark_ascii7(r);
       return r;
     }
@@ -6152,7 +6155,7 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
         continue;
       }
     }
-    if (e.tag == SP_TAG_NIL) continue;
+    if (e.tag == SP_TAG_NIL) { if (st < 0) st = 0; continue; }
     if (e.tag == SP_TAG_INT) {
       char ibuf[24];
       char *end = sp_w_int(ibuf, e.v.i);
@@ -6168,6 +6171,8 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
         sp_join_enc_step(&st, &acc_non_ascii, ss->data, el,
                          sp_str_is_binary(ss->data), sp_str_is_ascii7(ss->data));
         sp_fd_append_len(s, ss->data, (int64_t)el);
+      } else if (ss && st < 0) {
+        st = nested ? 0 : sp_str_is_binary(ss->data);
       }
       continue;
     }
@@ -6205,6 +6210,8 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
         sp_join_enc_step(&st, &acc_non_ascii, part, plen,
                          sp_str_is_binary(part), sp_str_is_ascii7(part));
         sp_fd_append_len(s, part, (int64_t)plen);
+      } else if (st < 0) {
+        st = (nested || (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id))) ? 0 : sp_str_is_binary(part);
       }
     }
   }
@@ -6215,10 +6222,11 @@ static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int ne
      no-op, so the buffer cannot be kept alive by marking it. Return a standalone
      heap string instead (#3151). */
   sp_poly_recur_pop(rmark);
-  char *r = (char *)sp_str_from_bytes(s->data, (size_t)s->len);
+  char *r = s->len > 0 ? (char *)sp_str_from_bytes(s->data, (size_t)s->len)
+                       : (st == 1 ? sp_str_alloc(0) : (char *)sp_str_empty);
   /* (by the length: a join whose first byte is a NUL, `[0.chr, 200.chr]`, is no empty String) */
-  if (st == 1 && r && s->len > 0) sp_str_mark_binary(r);
-  if (!acc_non_ascii && r) sp_str_mark_ascii7(r);
+  if (st == 1 && r) sp_str_mark_binary(r);
+  if (!acc_non_ascii && r && r != sp_str_empty) sp_str_mark_ascii7(r);
   return r;
 }
 const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) { return sp_PolyArray_join_in(a, sep, 0); }
@@ -10013,7 +10021,7 @@ static const char *sp_poly_join_in(sp_RbVal a, const char *sep, int nested) { a 
           p = sp_w_int(p, d[i]);
         }
       }
-      if (st == 1 && total > 0) sp_str_mark_binary(r);
+      if (st == 1) sp_str_mark_binary(r);
       if (!acc_non_ascii) sp_str_mark_ascii7(r);
       return r;
     }

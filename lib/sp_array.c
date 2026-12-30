@@ -1557,7 +1557,11 @@ const char*sp_StrArray_join(sp_StrArray*a,const char*sep){
         memcpy(r + off, e, el);
         st = sp_str_enc_step_i(st, r, off, e, el, sp_str_is_binary(e));
         off += el;
+      } else if (st < 0) {
+        st = sp_str_is_binary(e);
       }
+    } else if (st < 0) {
+      st = 0;
     }
   }
   if (st == 1) sp_str_mark_binary(r);

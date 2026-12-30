@@ -13552,6 +13552,24 @@ int emit_reader_count_refusal(Compiler *c, int id, int cid, const char *name, in
   return 1;
 }
 
+static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable *nt,
+                                   const char *name, int recv, TyKind rt, int cid,
+                                   int argc, const int *argv);
+/* An attr reader called with a splat or a `**`: the receiver, then the arguments and their count, then the read */
+static int emit_reader_after_splat(Compiler *c, int id, Buf *b, const char *name, int recv, TyKind rt, int cid) {
+  int t = ++g_tmp;
+  buf_puts(b, "({ "); t = hold_operand(c, recv, rt, 0, t, !comp_ty_value_obj(c, rt), " ", b);
+  Buf pre = {0}, chk = {0}, *sv_pre = cg_pre_capture(&pre);
+  emit_reader_argument_check(c, id, &chk);
+  cg_pre_restore(sv_pre);
+  buf_drain_to(&pre, b); buf_drain_to(&chk, b);
+  int slot = view_bind_temp(recv, t);
+  emit_object_attr_reader(c, id, b, c->nt, name, recv, rt, cid, 0, NULL);
+  view_unbind(slot);
+  buf_puts(b, "; })");
+  return 1;
+}
+
 /* Emit an attr_reader field access (with arity check, subclass override dispatch, handle/oint handling). */
 static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                    const char *name, int recv, TyKind rt, int cid,
@@ -13560,6 +13578,8 @@ static int emit_object_attr_reader(Compiler *c, int id, Buf *b, const NodeTable 
   if (!call_attr_target(c, id, cid, name, 0, &rml)) return 0;
   int rdc = rml.def_class;
   if (argc && emit_reader_count_refusal(c, id, cid, name, recv, rt, argc, argv, b)) return 1;
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT) || (argc && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode))
+    return emit_reader_after_splat(c, id, b, name, recv, rt, cid);
   const char *rn2 = comp_resolve_alias(c, cid, name);
   int rcls = rdc >= 0 ? rdc : cid;
   HolderRef rdh;

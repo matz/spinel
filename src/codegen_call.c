@@ -25612,9 +25612,8 @@ void emit_dispatch_for_call(Compiler *c, int id, int dispatch_cid, int mi,
   free(db.p);
 }
 
-/* The statements that run the arguments of a receiverless call of an attr reader and raise CRuby's
-   ArgumentError where they come to any: a `*` or `**` counts what it holds when the call runs. */
-static void emit_reader_argument_check(Compiler *c, int id, Buf *b) {
+/* See codegen_internal.h. */
+void emit_reader_argument_check(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc = 0; const int *argv = call_args(nt, id, &argc);
   int tn = ++g_tmp;

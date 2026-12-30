@@ -2252,11 +2252,16 @@ static void emit_builtin_arm_boxed(Compiler *c, int id, Repr source, const char 
 
 static int poly_prearm_args_fit(Compiler *c, int id, int argc, const int *argv,
                                 const TyKind *atmp_ty, const unsigned char *atmp_h) {
-  for (int a = 0; a < argc; a++)
+  for (int a = 0; a < argc; a++) {
+    if (nt_kind(c->nt, argv[a]) == NK_SplatNode) {
+      if (atmp_ty[a] != TY_POLY_ARRAY) return 0;
+      continue;
+    }
     if (poly_arm_reads_arg_temp(c, id, argv[a]) &&
         (repr_as_ty(c, argv[a]) != atmp_ty[a] || (atmp_h && atmp_h[a])) &&
         !poly_arg_held_oint(c, argv[a], atmp_ty[a]))
       return 0;
+  }
   return 1;
 }
 
@@ -2418,14 +2423,16 @@ static int emit_poly_bigint_prearm(Compiler *c, int id, int argc, const int *arg
   TyKind bt = repr_as_ty(c, bc);
   int slot_o = oint_kind(ret) && repr_opt_producer(c, id);
   if (bt == TY_UNKNOWN || (ret != TY_POLY && (bt != ret || slot_o))) return 0;
-  int slot = g_argov.n;
+  ViewMark mark = view_mark();
   view_bind(bav[0], "((sp_Bigint *)_t%d.v.p)", tv);
   for (int a = 0; a < argc; a++)
-    if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
+    if (nt_kind(nt, argv[a]) == NK_SplatNode)
+      view_bind_typed_temp(c, nt_ref(nt, argv[a], "expression"), atmp[a], TY_POLY_ARRAY);
+    else if (poly_arm_reads_arg_temp(c, id, argv[a])) bind_poly_arg_temp(c, argv[a], atmp_ty[a], atmp[a]);
   size_t sv_pre = g_pre ? g_pre->len : 0;
   Buf nb; memset(&nb, 0, sizeof nb);
   emit_expr(c, bc, &nb);
-  view_unbind(slot);
+  view_unwind(mark);
   char *arm_pre = poly_arm_take_pre(sv_pre);
   Buf ib; memset(&ib, 0, sizeof ib);
   if (ret == TY_POLY && bt != TY_POLY) emit_boxed_text(c, bt, nb.p ? nb.p : "0", &ib);
@@ -5682,7 +5689,7 @@ static void emit_poly_eval_pos_args(Compiler *c, const NodeTable *nt, const char
       D->atmp_ty[a] = TY_POLY_ARRAY;
       Buf spre = {0}, sval = {0};
       Buf *sv_pre = g_pre;
-      if (D->ran) g_pre = &spre;
+      if (a > 0 || D->ran) g_pre = &spre;
       emit_expr(c, argv[a], &sval);
       g_pre = sv_pre;
       buf_drain_to(&spre, b);
@@ -6031,8 +6038,7 @@ static int emit_poly_method_dispatch_n(Compiler *c, int id, const NodeTable *nt,
     if (!cplan_poly_has_family(&prearms, PB_STR_SETOP) && !cplan_poly_has_family(&prearms, PB_STR_ENCODE))
       emit_poly_str_prearm(c, id, recv, name, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, b);
   }
-  if (!ps.has_splat_arg)
-    emit_poly_bigint_prearm(c, id, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, b);
+  emit_poly_bigint_prearm(c, id, argc, argv, D.atmp, D.atmp_ty, D.atmp_h, D.ret, D.tv, D.tr, b);
   buf_puts(b, "switch (");
   size_t sw_start = b->len;
   emit_poly_method_key(c, id, &pform, D.tv, name, b);

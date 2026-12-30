@@ -49896,6 +49896,9 @@ static int bx_args_fit_copy(const NodeTable *nt, int copy, const int *av, int an
   int ckn = 0; if (cpn >= 0) nt_arr(nt, cpn, "keywords", &ckn);
   int pos = an;
   if ((ckn > 0 || (cpn >= 0 && nt_ref(nt, cpn, "keyword_rest") >= 0)) && av && nt_argv_kwh(nt, av, an) >= 0) pos--;
+  /* A splat can be empty. The copy checks the expanded count at run time. */
+  if (csplat && nt_int(nt, copy, "bx_own", 0))
+    for (int i = 0; i < an; i++) pos -= nt_kind(nt, av[i]) == NK_SplatNode;
   if ((!csplat && pos + 1 < crn) || (!crest && pos + 1 > crn + con)) return 0;
   /* ...and a call that may miss a required keyword or pass an unknown
      one keeps the ordinary path, which raises CRuby's ArgumentError */

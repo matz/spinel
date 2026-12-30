@@ -522,6 +522,7 @@ SPINEL_MEMBERS = \
 	ct_eval \
 	ct_value \
 	decide \
+	emit_types \
 	ffi_spec \
 	holder \
 	implicit_calls \

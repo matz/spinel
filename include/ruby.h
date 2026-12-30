@@ -199,6 +199,8 @@ enum { T_NONE = 0x00, T_OBJECT = 0x01, T_CLASS = 0x02, T_MODULE = 0x03, T_FLOAT 
        T_FIXNUM = 0x15, T_UNDEF = 0x16 };
 int rb_type(VALUE);
 #define TYPE(v) rb_type((VALUE)(v))
+#define RB_BUILTIN_TYPE(v) rb_type((VALUE)(v))
+#define BUILTIN_TYPE RB_BUILTIN_TYPE
 #define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))
 VALUE rb_obj_class(VALUE);
 const char *rb_class2name(VALUE);

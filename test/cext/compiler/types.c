@@ -2,7 +2,10 @@
 
 static VALUE type_of(VALUE self, VALUE value) {
     (void)self;
-    return INT2FIX(TYPE(value));
+    int type = TYPE(value);
+    if (!SPECIAL_CONST_P(value) && ((int)RB_BUILTIN_TYPE(value) != type || (int)BUILTIN_TYPE(value) != type))
+        return Qnil;
+    return INT2FIX(type);
 }
 static VALUE hash_p(VALUE self, VALUE value) {
     (void)self;

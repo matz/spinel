@@ -589,6 +589,15 @@ def section_compile_reads(checks, root, _prefix, _sources)
   checks << ["compile: Comparable equality through super", st.success? && out.end_with?("false\n") && err.empty?, out + err]
   File.write(File.join(plug, "part.rb"), "PART = 2\n")
   File.write(File.join(plug, "query.rb"), "require_relative \"part\"\np [:query, 1, PART]\n")
+  File.write(File.join(plug, "dump.rb"), <<~CODE)
+    class Token
+      def _dump(limit) = "sample"
+      def self._load(data) = data.upcase
+    end
+    puts Marshal.load(Marshal.dump(Token.new))
+  CODE
+  out, err, st = run(where, "plug/dump.rb", dir: File.dirname(where))
+  checks << ["compile: _dump and _load in a loaded class", st.success? && out.lines.last == "SAMPLE\n" && err.empty?, out + err]
   out, err, st = run(where, "plug/query.rb", dir: File.dirname(where))
   checks << ["compile: the binary reads a file of the machine that the program loads when it runs",
              st.success? && out.lines.last == "[:query, 1, 2]\n" && err.empty?, out + err]

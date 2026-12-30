@@ -8836,6 +8836,8 @@ static int splat_blk_other_local(Compiler *c, int id, int blk) {
 static int splat_pattern_or_block_name(const char *name) {
   return sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") || sp_streq(name, "one?");
 }
+/* min_by(nil) is min_by: a splat of none or one is one call, given nil for none */
+static int splat_count_or_nil_name(const char *name) { return sp_streq(name, "min_by") || sp_streq(name, "max_by"); }
 static int splat_block_each_count(const NodeTable *nt, const char *name, int blk) {
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return 0;
   if (is_sum_name(name) || sp_streq(name, "permutation") || sp_streq(name, "fill")) return 1;
@@ -23875,6 +23877,7 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     { "pop", 0, 1, 0 }, { "shift", 0, 1, 0 }, { "round", 0, 1, 0 },
     { "floor", 0, 1, 0 }, { "ceil", 0, 1, 0 }, { "truncate", 0, 1, 0 },
     { "max", 0, 1, 0 }, { "min", 0, 1, 0 }, { "tally", 0, 1, 0 }, { "permutation", 0, 1, 0 },
+    { "min_by", 0, 1, 0 }, { "max_by", 0, 1, 0 },
     /* none is the no-pattern form, one the pattern: the Array whole was
        taken as the pattern (`any?(*[])` asked `[] === e`) */
     { "all?", 0, 1, 0 }, { "any?", 0, 1, 0 }, { "none?", 0, 1, 0 }, { "one?", 0, 1, 0 },
@@ -23898,6 +23901,10 @@ static int splat_builtin_range(const char *name, int *lo, int *hi, int *variadic
     return 1;
   }
   return 0;
+}
+/* ...of a call with block blk, -1 for none: a min_by with one is taken as the other iterators are */
+static int splat_call_range(const char *name, int blk, int *lo, int *hi, int *variadic) {
+  return !(blk >= 0 && splat_count_or_nil_name(name)) && splat_builtin_range(name, lo, hi, variadic);
 }
 /* Is scope s a forward to the same name (fw_build_def's fw_same) that still
    answers to that name? An alias_method renames the scope, and the renamed
@@ -25450,6 +25457,7 @@ typedef struct {
   int aview, ex_local, lo, hi, blo, bhi, mhi, variadic;
   int odyn, spec, has_range, ctor, vob, vob_test, bxl, fwd_blk, del_blk, pat_blk, dyn_blk, own_blk;
   int kfn_own, const_own, str_any, nuser, npass, ukw, urest, idx, is_bcall, ctor_convert, beside;
+  int named;   /* (a method of the program's has the name, called here or not) */
   int krow, orow, trow, arity_marks, given_n, raise_arm;
   char snm[64], knm[64];
 } SplatDispPlan;
@@ -25581,7 +25589,7 @@ static int splat_disp_resolve(Compiler *c, int id, const int *argv, int argc,
            splat_builtin_spec_range(c, id, cnm, &P->lo, &P->hi)) { P->spec = 1; }
   /* (told apart from a class's method of the name: ahead of the list, whose names take a block by rules of their own) */
   else if (splat_beside_rest(c, id, cnm, &P->lo, &P->hi, &P->variadic)) { P->spec = P->beside = 1; }
-  else if (!splat_builtin_range(cnm, &P->lo, &P->hi, &P->variadic)) {
+  else if (!splat_call_range(cnm, blk, &P->lo, &P->hi, &P->variadic)) {
     if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &P->lo, &P->hi, &P->variadic)) P->odyn = 1;
     /* another builtin name the list above leaves out. A block-carrying call
        asks only where its block is a Method wrapper's `&__bam_b`
@@ -25987,8 +25995,12 @@ static int splat_disp_new_call(Compiler *c, const SplatDispPlan *P, int copy_loc
   return cl;
 }
 
-/* Is the split one call, tally(*a)'s (splat_dispatch_on_length)? */
-static int splat_disp_one_call(const SplatDispPlan *P) { return sp_streq(P->cnm, "tally") && P->nuser == 0 && P->argc == 1; }
+/* Is the split one call, tally(*a)'s or a blockless min_by(*a)'s (splat_dispatch_on_length)? Not min_by's where the
+   program has a method of the name: the nil given for none is the builtin's, and a method would see it */
+static int splat_disp_one_call(const SplatDispPlan *P) {
+  return (sp_streq(P->cnm, "tally") || (splat_count_or_nil_name(P->cnm) && P->blk < 0 && !P->named)) &&
+         P->nuser == 0 && P->argc == 1;
+}
 /* The else arm of a call that passed a method of the name over (npass), or that has a block at each count: `raise_arm`
    for a builtin value that has the method, and the call as written for any other, whose NoMethodError, method_missing or
    own arity answers. Of tally's one call, which every Enumerable answers, the whole split is raise_arm */
@@ -26432,6 +26444,8 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
   P.idx = is_string_index(P.cnm) && call_target(c, id, -1, P.cnm, CT_TOP, NULL) < 0;
   for (int si = 0; P.idx && si < c->nscopes; si++)
     if (c->scopes[si].name && sp_streq(c->scopes[si].name, P.cnm)) P.idx = 0;
+  P.named = comp_name_reader_any(c, P.cnm);
+  for (int si = 0; si < c->nscopes && !P.named; si++) P.named = c->scopes[si].name && sp_streq(c->scopes[si].name, P.cnm);
   P.fixed = argc - 1;
   for (int k = 0; k < argc; k++) if (nt_kind(nt, argv[k]) == NK_KeywordHashNode) P.fixed--;
   int base = nt->count, pre[32], npre = 0, fargs[24];
@@ -26443,16 +26457,16 @@ int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int argc,
   if (apart && !splat_disp_one_call(&P)) arm = splat_disp_else_as_written(c, &P, fargs, arm);
   /* built from the longest count down, each arm the else of the next */
   int first_len = P.lo - P.fixed < 0 ? 0 : P.lo - P.fixed;
-  /* tally(*a) is one call, `tally(a.length == 0 ? {} : a[0])`: the call has one copy of the Enumerable method, which two
-     counts' calls would both need */
-  int one_call = splat_disp_one_call(&P);
-  if (one_call && P.own_blk) P.blk = -1, P.own_blk = P.fwd_blk = 0;   /* (tally takes no notice of a block) */
+  /* tally(*a) is one call, `tally(a.length == 0 ? {} : a[0])`, and min_by(*a) one given nil for none: the call has one
+     copy of the Enumerable method, which two counts' calls would both need */
+  int tally = sp_streq(P.cnm, "tally"), one_call = splat_disp_one_call(&P);
+  if (one_call && tally && P.own_blk) P.blk = -1, P.own_blk = P.fwd_blk = 0;   /* (tally takes no notice of a block) */
   for (int len = P.hi - P.fixed; len >= (one_call ? 1 : first_len); len--) {
     int cl = splat_disp_build_len_arm(c, &P, fargs, len);
     if (one_call) {
       int an = nt_ref(nt, cl, "arguments"), n = 0, given = nt_arr(nt, an, "arguments", &n)[0], zero = ast_int(nt, 0);
-      int none = nt_new_node(nt, "HashNode");
-      nt_node_set_arr(nt, none, "elements", NULL, 0);
+      int none = nt_new_node(nt, tally ? "HashNode" : "NilNode");
+      if (tally) nt_node_set_arr(nt, none, "elements", NULL, 0);
       int count = sd_bcall(nt, "length", splat_operand_read(c, nt, P.anm, P.adepth, P.aview), NULL, 0);
       int arg = sd_if(nt, sd_bcall(nt, "==", count, &zero, 1), none, given);
       nt_node_set_arr(nt, an, "arguments", &arg, 1);
@@ -26995,7 +27009,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
        the run time decides would need an arm per count, each with the
        block) */
     if (!listed && splat_constructor_arity(c, nt, id, cnm, NULL) < 0 &&
-        !splat_builtin_range(cnm, NULL, NULL, NULL) &&
+        !splat_call_range(cnm, nt_ref(nt, id, "block"), NULL, NULL, NULL) &&
         !splat_dyn_arm_range(c, id, cnm, nt_ref(nt, id, "block") >= 0, NULL, NULL, NULL) &&
         !splat_beside_rest(c, id, cnm, NULL, NULL, NULL) &&
         /* (a Method wrapper's `&__bam_b` is no bar to the spec's counts

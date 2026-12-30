@@ -56070,8 +56070,8 @@ int desugar_enum_iter_splat_args(Compiler *c) {
   static const char *const names[] = {
     "map", "collect", "flat_map", "collect_concat", "filter_map", "take_while",
     "each", "uniq", "select", "filter", "find_all", "reject", "sort_by",
-    "group_by", "min_by", "max_by", "minmax_by", "each_entry", "partition", "drop_while",
-    "each_with_index", NULL };
+    "group_by", "minmax_by", "each_entry", "partition", "drop_while",
+    "each_with_index", NULL };   /* (not min_by and max_by, which take a count) */
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   int changed = 0;

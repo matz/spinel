@@ -35,6 +35,7 @@ sp_RbVal sp_cext_ary_shift(sp_PolyArray *);
 void sp_PolyArray_insert(sp_PolyArray *, sp_int, sp_RbVal);
 sp_RbVal sp_cext_ary_delete(sp_RbVal, sp_RbVal);
 sp_RbVal sp_PolyArray_delete_at(sp_PolyArray *, sp_int);
+sp_RbVal sp_cext_rational(sp_RbVal, sp_RbVal);
 double sp_cext_num2dbl(sp_RbVal);
 sp_RbVal sp_cext_rational_num(sp_RbVal);
 sp_RbVal sp_cext_rational_den(sp_RbVal);

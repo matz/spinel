@@ -639,6 +639,9 @@ sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
     sp_raise_cls("TypeError", "expected a widened Array");
   return sp_PolyArray_delete((sp_PolyArray *)ary.v.p, item);
 }
+sp_RbVal sp_cext_rational(sp_RbVal a, sp_RbVal b) {
+  return sp_poly_kernel_rational_v_m(a, b, 2, 0, SP_OV_PROMOTE);
+}
 /* NUM2DBL, as CRuby's rb_num2dbl: a real number converts; nil, true, false
    and a String are a TypeError rather than Kernel#Float's parse */
 double sp_cext_num2dbl(sp_RbVal v) {

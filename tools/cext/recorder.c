@@ -522,6 +522,8 @@ VALUE rb_big2str(VALUE v,int base) { (void)v;(void)base;DENIED("rb_big2str"); }
 VALUE rb_ull2inum(unsigned long long n) { (void)n;DENIED("ULL2NUM"); }
 VALUE rb_int2inum(intptr_t n) { (void)n; DENIED("rb_int2inum"); }
 VALUE rb_uint2inum(uintptr_t n) { (void)n; DENIED("rb_uint2inum"); }
+VALUE rb_Rational(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_Rational"); }
+VALUE rb_complex_new(VALUE a, VALUE b) { (void)a; (void)b; DENIED("rb_complex_new"); }
 double rb_num2dbl(VALUE v) { (void)v;DENIED("NUM2DBL"); }
 VALUE rb_rational_num(VALUE v) { (void)v;DENIED("rb_rational_num"); }
 VALUE rb_rational_den(VALUE v) { (void)v;DENIED("rb_rational_den"); }

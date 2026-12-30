@@ -534,6 +534,12 @@ VALUE rb_ull2inum(unsigned long long number) {
 }
 VALUE rb_int2inum(intptr_t n) { return LL2NUM(n); }
 VALUE rb_uint2inum(uintptr_t n) { return ULL2NUM(n); }
+VALUE rb_Rational(VALUE a,VALUE b) {
+    return sp_cext_value(sp_cext_rational(sp_cext_rbval(a),sp_cext_rbval(b)));
+}
+VALUE rb_complex_new(VALUE a,VALUE b) {
+    return sp_cext_value(sp_marv_box_complex(sp_cext_rbval(a),sp_cext_rbval(b)));
+}
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
 VALUE rb_rational_num(VALUE v) { return sp_cext_value(sp_cext_rational_num(sp_cext_rbval(v))); }
 VALUE rb_rational_den(VALUE v) { return sp_cext_value(sp_cext_rational_den(sp_cext_rbval(v))); }

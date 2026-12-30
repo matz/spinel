@@ -136,6 +136,8 @@ char rb_num2chr(VALUE);
 VALUE rb_ull2inum(unsigned long long);
 VALUE rb_int2inum(intptr_t n);
 VALUE rb_uint2inum(uintptr_t n);
+VALUE rb_Rational(VALUE, VALUE);
+VALUE rb_complex_new(VALUE, VALUE);
 #define ULL2NUM(v) rb_ull2inum((unsigned long long)(v))
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
 #define UINT2NUM(v) ULL2NUM((unsigned int)(v))

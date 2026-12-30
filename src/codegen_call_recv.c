@@ -6698,19 +6698,34 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && ty_is_ptr_array(rt))
     return emit_ptr_array_call(c, id, b, nt, name, recv, argc, argv, rt);
   { int r; if (emit_str_mutator_call(c, id, b, nt, name, recv, argc, argv, rt, &r)) return r; }
-  /* `enum.drop(n)` / `enum.reject|select|filter|sort_by|map|sum { }` on an
+  /* `enum.drop(n)` / `enum.reject|select|filter|sort_by|map|sum { }` / `enum.sum(init) { }` on an
      Enumerator: materialize to a poly array and re-dispatch (#2878, #2943). */
   if (recv >= 0 && rt == TY_ENUMERATOR && g_argov.n < MAX_ARG_OVERRIDE &&
       ((sp_streq(name, "drop") && argc == 1 && nt_ref(nt, id, "block") < 0) ||
        ((sp_streq(name, "reject") || sp_streq(name, "select") || sp_streq(name, "filter") ||
          sp_streq(name, "sort_by") || is_map_alias(name) || is_sum_name(name)) &&
-        argc == 0 && nt_ref(nt, id, "block") >= 0))) {
+        (argc == 0 || (argc == 1 && is_sum_name(name) && !nt_is_nonpos_arg_kind(nt_kind(nt, argv[0])))) &&
+        nt_ref(nt, id, "block") >= 0))) {
     int ta = ++g_tmp;
     Buf rb = expr_buf(c, recv);
-    emit_indent(g_pre, g_indent);
-    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(%s)", rb.p ? rb.p : "");
+    ViewMark seed = view_mark();
+    /* (sum's start value is read once the Enumerator is made and before it is walked) */
+    if (argc == 1 && is_sum_name(name)) {
+      int te = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "%s", rb.p ? rb.p : "");
+      hold_and_bind_pre(c, argv[0], 1);
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(_t%d)", te);
+    }
+    else {
+      emit_indent(g_pre, g_indent);
+      emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_Enumerator_to_a(%s)", rb.p ? rb.p : "");
+    }
     free(rb.p);
-    return emit_redispatch_poly_array(c, id, recv, ta, b);
+    emit_redispatch_poly_array(c, id, recv, ta, b);
+    view_unwind(seed);
+    return 1;
   }
   if (recv >= 0 && rt == TY_POLY && emit_poly_array_call_arms(c, id, b, nt, name, recv, argc, argv))
     return 1;

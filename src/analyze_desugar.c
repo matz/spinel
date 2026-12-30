@@ -70827,9 +70827,12 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        (mm_cside_hook_sure, cplan_cside_mm_note), and the hook is one an arm can call (cplan_cside_mm_hook_ok). A def
        that may not run, one under an `if`, leaves the call missing: the rewritten call has no class-side hook to
        fall back to) */
-    int om = !stop && oc >= 0 && oc < c->nclasses && !root_guard_marked(c, nm) &&
+    const LrDef *answer = NULL;
+    int om = !stop && oc >= 0 && oc < c->nclasses &&
              mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm)
-             ? elab_method_at(c, oc, nm, 0, cp, NULL) : ELAB_NO;
+             ? elab_method_at(c, oc, nm, 0, cp, &answer) : ELAB_NO;
+    /* A prepend can answer ahead of Object's guarded entry of the same name. */
+    if (om == ELAB_YES && answer && !root_guard_admits_def(c, answer->node, NULL)) om = ELAB_NO;
     if (om == ELAB_YES && cp.region < 0 && cplan_cside_mm_hook_ok(c, k) && mm_cside_hook_sure(c, k, nm))
       cplan_cside_mm_note(c, k, nm);
     if (om == ELAB_YES) {

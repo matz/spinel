@@ -13297,11 +13297,13 @@ int root_guard_marked(Compiler *c, const char *qm) {
   int d = mi >= 0 ? c->scopes[mi].def_node : -1;
   return d >= 0 && nt_str(c->nt, d, "mo_guard") != NULL;
 }
+int root_guard_admits_def(const Compiler *c, int def, const char *bcls) {
+  const char *g = def >= 0 ? nt_str(c->nt, def, "mo_guard") : NULL;
+  return !g || guard_list_admits(g, bcls);
+}
 int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls) {
   int mi = call_target(c, -1, k, qm, CT_METHODS, NULL);
-  int d = mi >= 0 ? c->scopes[mi].def_node : -1;
-  const char *g = d >= 0 ? nt_str(c->nt, d, "mo_guard") : NULL;
-  return !g || guard_list_admits(g, bcls);
+  return root_guard_admits_def(c, mi >= 0 ? c->scopes[mi].def_node : -1, bcls);
 }
 static int guard_list_admits(const char *g, const char *bcls) {
   if (!bcls) return 0;

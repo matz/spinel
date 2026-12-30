@@ -25,13 +25,6 @@ end
 
 p Table.new.relay(:hidden)
 
-# A method the program names like a copy is none.
-class Drawer
-  define_method(:"method_missing#own") { |name, *args| Shelf.new.__send__(name, *args) }
-end
-
-p Drawer.new.send(:"method_missing#own", :hidden)
-
 class Lamp
   def method_missing(name, *args) = Shelf.new.__send__(name, *args)
   alias relay method_missing

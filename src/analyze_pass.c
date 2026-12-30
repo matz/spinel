@@ -29311,6 +29311,14 @@ static int bind_method_block_elements(Compiler *c, int id, int recv,
     if (p->type == TY_POLY) p->poly_dispatch_widened = 1;
   }
   free(targets);
+  /* (a builtin's Method takes the value in its wrapper's parameter after the receiver's) */
+  for (int j = 0; j < n; j++) {
+    int mi = method_obj_target_mi(c, nodes[j]), at = method_call_param_shift(c, nodes[j], mi);
+    Scope *m = at ? &c->scopes[mi] : NULL;
+    if (!m || at >= m->nparams || at == m->rest_idx || (m->blk_param && sp_streq(m->pnames[at], m->blk_param))) continue;
+    LocalVar *p = scope_local(m, m->pnames[at]);
+    if (p && !p->rbs_seeded) changed |= lv_widen(p, vt);
+  }
   free(nodes);
   if (!method_recv_all_named(c, ex, n))
     changed |= bind_values_to_captures(c, id, caps, ctmi, ncaps, recv, vt);

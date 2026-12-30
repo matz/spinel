@@ -29852,7 +29852,8 @@ static int fwd_build_and_attach_block(Compiler *c, NodeTable *nt, int id, int n0
   if (spread < 0 && callnode >= 0)
     callnode = fwd_arity_pick(c, nt, ex, id, callnode, is_find_alias(name), find_proc_test);
 
-  int lam = anon || spread < 0 ? -1 :
+  /* (how many a `|*r|` hands on, only the run knows) */
+  int lam = anon || spread < 0 || rest_fwd ? -1 :
             ex != written && nt_kind(nt, written) == NK_LocalVariableReadNode ? fwm_operand(c, written, 't', fwm_temp_lambda_count) :
             fwm_operand(c, ex, 'l', fwd_bam_lambda_count);
   int given = wrap_pair ? 1 : arity;

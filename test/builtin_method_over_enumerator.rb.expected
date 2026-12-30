@@ -1,0 +1,24 @@
+[true, false]
+[true, false]
+[1, 2]
+[1, 2]
+[[1, 2]]
+[[1, 2]]
+[[1, 2]]
+[0, nil]
+[0, nil]
+[:a, nil]
+[false, false]
+[1, nil]
+[[nil], [nil]]
+receiver
+block
+[true, false]
+receiver
+block
+[[1, 2]]
+[true, false]
+[1, 2]
+[true, false]
+{a: 0, "b" => 1}
+wrong number of arguments (given 1, expected 2)

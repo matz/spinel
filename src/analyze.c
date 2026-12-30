@@ -11533,6 +11533,37 @@ static int srange_blockless_enum_name(const char *nm) {
     "drop_while", "reverse_each", "cycle", "find_index", NULL };
   return str_in(nm, names);
 }
+/* Does call `id` on the String Range `recv` walk its members with a block that may leave the walk, by a method that
+   walks an Enumerator an item at a time? Such a walk of a Range that turns out endless ends. Not of a literal with an
+   end, which lists its members. Any other call (a count of arguments the method does not take, a splat, a zip with no
+   Array, a helper no call of the program loaded) would list them without end where to_a raises. */
+static int srange_walk_leaves(Compiler *c, int id, int recv, const char *nm, int an) {
+  static const char *const rows[] = {
+    "map", "collect", "select", "filter", "find_all", "reject", "filter_map", "inject", "reduce", "sum", "sort_by",
+    "each_with_object", "each_slice", "each_cons", "zip", "uniq", NULL };
+  static const char *const plain[] = {
+    "flat_map", "collect_concat", "group_by", "partition", "min_by", "max_by", "minmax_by", NULL };
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block"), rn = nt_paren_single(nt, recv), args = nt_ref(nt, id, "arguments");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_safe_nav(nt, id)) return 0;
+  int arg = an == 1 ? nt_call_args(nt, id, &an)[0] : -1;
+  if (args >= 0 && (arg < 0 || nt_kind(nt, arg) == NK_SplatNode || nt_kind(nt, arg) == NK_KeywordHashNode)) return 0;
+  if (str_in(nm, rows)) {
+    const LowerRow *r = lower_row_nt(nt, id, LR_ENUM_WALK);
+    if (!r || call_target(c, -1, -1, r->target, CT_TOP | CT_SHARED, NULL) < 0) return 0;
+    if (sp_streq(nm, "zip") && !ty_is_array(infer_type(c, arg))) return 0;
+  }
+  else if (!str_in(nm, plain) || (arg >= 0 && !sp_streq(nm, "min_by") && !sp_streq(nm, "max_by"))) return 0;
+  /* (a method the program gives Enumerator is not the Range's: by the name as written, `collect_concat`) */
+  const char *wn = nt_str(nt, id, "orig_name");
+  if (comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, wn ? wn : nm) >= 0 ||
+      comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, "each") >= 0) return 0;   /* (nor is its each the walk's) */
+  if (rn < 0) rn = recv;
+  int hi = nt_kind(nt, rn) == NK_RangeNode ? nt_ref(nt, rn, "right") : -1;
+  if (hi >= 0 && nt_kind(nt, hi) == NK_StringNode) return 0;
+  int body = nt_ref(nt, blk, "body");
+  return body >= 0 && vp_first_jump(nt, body, VJ_BREAK | VJ_RETURN) >= 0;
+}
 static int desugar_str_range_methods(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = desugar_range_mod_block(c);
@@ -11716,9 +11747,28 @@ static int desugar_str_range_methods(Compiler *c) {
        ran with the member Array as self. The call plan, asked at the call,
        names the program's method the call finds. */
     if (cplan_user(c, id).mi >= 0 || an_enum_reopen_serves(c, id, TY_STR_RANGE, nm)) continue;
-    int toa = an_interpose_recv_call(c, id, "to_a", -1);
+    int walk = srange_walk_leaves(c, id, recv, nm, an);
+    /* (each_slice and each_cons answer the Range: the helper walks it, not an Enumerator of it) */
+    if (walk && is_each_window(nm)) {
+      const char *hn = sp_streq(nm, "each_cons") ? "__enumw_each_cons" : "__enumw_each_slice";
+      int n = an == 1 ? nt_arr(nt, argn, "arguments", &an)[0] : -1, nargs;
+      if (n >= 0 && infer_type(c, n) == TY_INT && call_target(c, -1, -1, hn, CT_TOP | CT_SHARED, NULL) >= 0 &&
+          (nargs = nt_new_node(nt, "ArgumentsNode")) >= 0) {
+        int na[2] = { recv, n };
+        nt_node_set_arr(nt, nargs, "arguments", na, 2);
+        nt_node_set_ref(nt, id, "arguments", nargs);
+        nt_node_set_ref(nt, id, "receiver", -1);
+        nt_node_set_str(nt, id, "name", hn);
+        comp_grow_node_arrays(c);
+        c->nscope[nargs] = c->nscope[id];
+        changed = 1;
+        continue;
+      }
+      walk = 0;
+    }
+    int toa = an_interpose_recv_call(c, id, walk ? "each" : "to_a", -1);
     if (toa < 0) continue;
-    nt_node_set_int(nt, toa, "made_to_a", 1);
+    if (!walk) nt_node_set_int(nt, toa, "made_to_a", 1);
     /* each, each_entry, reverse_each, each_with_index, each_slice and
        each_cons with a block walk the members but answer the RANGE: mark the
        hop, as the Hash and Enumerable routes do (#3842), so inference and the

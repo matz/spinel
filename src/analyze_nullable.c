@@ -8283,7 +8283,9 @@ static int mark_nullable_array_elems(Compiler *c) {
   /* An int/float ARRAY local holding such a value hands it to every element
      read and to the block parameter of every iteration over it. The array's
      C element type is unchanged: only the boxing has to know (#3505). */
-  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, id) {
+  static const NodeKind lv_writes[] = { NK_LocalVariableWriteNode, NK_LocalVariableOperatorWriteNode };
+  for (int q = 0; q < 2; q++)
+  NT_FOREACH_KIND(nt, lv_writes[q], id) {
     int v = nt_ref(nt, id, "value");
     if (v < 0) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -8291,6 +8293,8 @@ static int mark_nullable_array_elems(Compiler *c) {
     /* the value is the array itself, however it was built: a literal, an
        alias of another marked local, a chain, a method that returns one */
     if (lv && nullable_int_elem_expr(c, v)) { lv->nullable_int_elem |= NIE_MARKED; changed = 1; }
+    /* += and |= copy elements without aliasing the right side. */
+    if (lv_writes[q] == NK_LocalVariableOperatorWriteNode) continue;
     /* ... and a marked local marks the array it was assigned from
        (`b = a; b << nil` puts the nil in a) */
     Scope *ws = comp_scope_of(c, id);
@@ -8300,10 +8304,10 @@ static int mark_nullable_array_elems(Compiler *c) {
       if (!(wl->nullable_int_elem & NIE_REACH) && elem_nil_reach_expr(c, v)) { wl->nullable_int_elem |= NIE_REACH; changed = 1; }
     }
   }
-  /* the same slot written through an ivar, by `=`, `||=` or `&&=` */
+  /* the same slot written through an ivar, including compound assignments */
   static const NodeKind iv_writes[] = { NK_InstanceVariableWriteNode, NK_InstanceVariableOrWriteNode,
-                                        NK_InstanceVariableAndWriteNode };
-  for (int q = 0; q < 3; q++)
+                                        NK_InstanceVariableAndWriteNode, NK_InstanceVariableOperatorWriteNode };
+  for (int q = 0; q < 4; q++)
   NT_FOREACH_KIND(nt, iv_writes[q], id) {
     int v = nt_ref(nt, id, "value");
     if (v < 0) continue;
@@ -8311,10 +8315,11 @@ static int mark_nullable_array_elems(Compiler *c) {
     int iv = nullable_elem_ivar(c, id, &ci);
     if (iv < 0) continue;
     if (!ty_is_num_array(ci->ivar_types[iv])) continue;
+    if (!(ci->ivar_nullable_int_elem[iv] & NIE_MARKED) && nullable_int_elem_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_MARKED; changed = 1; }
+    if (iv_writes[q] == NK_InstanceVariableOperatorWriteNode) continue;
     /* (a marked ivar marks the array it was assigned from, as a local does) */
     if (ci->ivar_nullable_int_elem[iv] & NIE_STORED) changed |= mark_elem_slot(c, v, nie_alias_bits(ci->ivar_nullable_int_elem[iv]));
     if (!(ci->ivar_nullable_int_elem[iv] & NIE_REACH) && elem_nil_reach_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_REACH; changed = 1; }
-    if (!(ci->ivar_nullable_int_elem[iv] & NIE_MARKED) && nullable_int_elem_expr(c, v)) { ci->ivar_nullable_int_elem[iv] |= NIE_MARKED; changed = 1; }
   }
   /* A mutation that stores such a value -- or copies in an array that can
      hold one -- marks the array it mutates, whether it names a local, an

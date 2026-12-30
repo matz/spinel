@@ -3505,7 +3505,14 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
                                     /* (a Proc's ===, [] and yield are its call, which takes any count, where === on a value takes one) */
                                     : p->rt == TY_PROC ? "call" : sym);
   nt_node_set_ref(nt, call, "receiver", hcall ? -1 : rread);
-  if (name_is_plain_setter(sym)) nt_set_attr_write(nt, call, 1);
+  /* (not on a boxed receiver, whose writer may be a def: a Method gives what that returns, an
+     assignment its argument. A Hash's default= and default_proc=, a File's lineno=, pos= and
+     timeout= and a SizedQueue's max= stay assignments: beside a program's writer of the name, a
+     plain call may have no arm for them, or two) */
+  if (name_is_plain_setter(sym) &&
+      (!p->poly_self || ty_poly_face_owners(sym, 1, 0, 1, 1) || sp_streq(sym, "lineno=") ||
+       sp_streq(sym, "max=") || sp_streq(sym, "pos=") || sp_streq(sym, "timeout=")))
+    nt_set_attr_write(nt, call, 1);
   nt_set_ignore_visibility(nt, call, 1);
   if (hcall) {
     /* the boxed receiver becomes the clone's leading `__self` argument */

@@ -24393,6 +24393,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (nt_int(c->nt, id, "proc_binding_recv", 0) && emit_proc_binding_receiver(c, id, b)) return;
   if (emit_call_fetch_default_first(c, id, b)) return;
   if (emit_call_env_box_read(c, id, b)) return;
+  if (emit_open_range_hop(c, id, b)) return;
   if (nt_name_is(c->nt, id, SYM_CASE_EQ) &&
       emit_undefined_const_test(c, nt_ref(c->nt, id, "receiver"), repr_as_ty(c, id), b)) return;
   if (emit_kind_query_const_read(c, id, b)) return;

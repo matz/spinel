@@ -1910,6 +1910,13 @@ static int held_index_key(Compiler *c, int x) {
    simply contributes no evidence that iteration. The plan answers the to_ary
    at the call id the source is an argument of. */
 static TyKind splice_incoming_elem(Compiler *c, int id, int rhs) {
+  /* (`a.concat(*lists)`: the elements of each Array the splat spreads) */
+  if (nt_kind(c->nt, rhs) == NK_SplatNode) {
+    TyKind lt = infer_type(c, nt_ref(c->nt, rhs, "expression"));
+    if (lt == TY_UNKNOWN) return lt;
+    TyKind each = ty_is_array(lt) && lt != TY_POLY_ARRAY ? ty_array_elem(lt) : TY_POLY;
+    return each == TY_POLY_ARRAY || !ty_is_array(each) ? TY_POLY_ARRAY : ty_array_elem(each);
+  }
   TyKind t = infer_type(c, rhs);
   if (t == TY_POLY_ARRAY) return TY_POLY_ARRAY;  /* heterogeneous source */
   if (ty_is_array(t)) return ty_array_elem(t);

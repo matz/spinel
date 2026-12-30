@@ -1239,11 +1239,12 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
   { int one, cv = vp_one(nt, v, VPS_NONE, &one) == VP1_NODE ? one : -1;
     int cb = cv >= 0 && nt_kind(nt, cv) == NK_CallNode ? nt_ref(nt, cv, "block") : -1;
     if (cb >= 0 && nt_kind(nt, cb) == NK_BlockNode) r |= elem_slots_jumps(c, cb, NK_BreakNode, 1, depth, fn, ud); }
-  /* a value of several arms is each arm's array (`x = c ? a : b`) */
+  /* A begin with ensure can have a single value inside the body. */
   int one;
-  if (vp_one(nt, v, VPS_NONE, &one) == VP1_NODE && vp_one(nt, one, VPS_ALL, &one) == VP1_MANY)
+  if (vp_one(nt, v, VPS_ALL, &one) == VP1_MANY)
     return r | elem_slots_arms(c, v, -1, tail, depth, fn, ud);
-  int recv = mutated_array(c, v);
+  if (one < 0) return r;
+  int recv = mutated_array(c, one);
   if (recv < 0) return r;
   if (nt_kind(nt, recv) == NK_YieldNode) {
     YieldAsk ask;
@@ -1254,12 +1255,14 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
     free(tails);
     return r;
   }
-  if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
+  if (nt_kind(nt, recv) == NK_LocalVariableReadNode || nt_kind(nt, recv) == NK_LocalVariableWriteNode) {
     const char *nm = nt_str(nt, recv, "name");
     Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
     LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
-    if (lv && (ty_is_num_array(lv->type)))
+    if (lv && ty_is_num_array(lv->type))
       r |= fn(c, &lv->nullable_int_elem, recv, tail, ud);
+    if (nt_kind(nt, recv) == NK_LocalVariableWriteNode)
+      r |= elem_slots_d(c, nt_ref(nt, recv, "value"), tail, depth + 1, fn, ud);
     return r;
   }
   /* a builtin iterator that answers its block's value (`a.then { |x| x }`)

@@ -29,8 +29,9 @@ For example, `send` with a computed name that resolves to none of the names
 the program uses raises `NoMethodError` at the dispatch, and a computed
 `instance_variable_set` on a String raises `NotImplementedError` (see the
 instance variable rows below). `define_method` with a non-literal name, in a class body or a
-method body, and `Class.new` with a non-constant superclass are refused at
-compile time; such a `define_method` in a method that only a computed name or
+method body, and `Class.new` with a non-constant superclass other than
+`Class.new(self)` in a class method (see [Class.new cases](#classnew-cases))
+are refused at compile time; such a `define_method` in a method that only a computed name or
 a call on an unknown receiver may reach raises `NotImplementedError` if it
 runs, with a warning when the program is compiled. In a `method_added` or
 `singleton_method_added` hook that a class
@@ -45,7 +46,9 @@ an alias in a module that a class extends; the call in a `class_eval` block, or
 with `&` of a Proc, in a hook that is itself made with `define_method` or
 `define_singleton_method`; and the call with `&` of a Proc that is not a
 literal. `Class.new` and `Module.new` blocks that capture outer locals
-are refused at compile time unless `--defer-refusals` is supplied.
+are refused at compile time unless `--defer-refusals` is supplied, other
+than the `Class.new(self)` form below, whose block may capture through a
+`define_method` and a `class_eval(&block)`.
 A successful compile does not establish CRuby-compatible behavior.
 Separately, `--defer-refusals` explicitly turns eligible compile-time
 refusals into runtime `NotImplementedError`s. A file does the same for its
@@ -81,7 +84,7 @@ registry, or stack reification -- none of which exist in a flat compiled binary.
 | Refinements (`refine` / `using`) | no-op / unresolved; a `refine X do ... end` statement of a module's body whose value nothing reads, whose block only defines methods (`def m`, no receiver), whose X, written `X` or `::X`, is a core class or module or one the program opens with `class` or `module` and writes no other way (a constant write or a `const_set` of its name), in a module that is no core one, opened once, in bodies of modules, classes and files alone (no loop, block, def or branch around it; no `load`), and given a value no other way, with nothing but such refines and `X` or `::X` reads before it in its body, in a program that defines no `method_added`, `const_added` or `const_missing` hook (nor spells one as a Symbol or String, `define_method(:method_added)`), sets no constant and defines no singleton method under a name the source does not tell, defines no method so where a module's `refine` call may find it (on `Module`, `Object`, `Kernel` or `BasicObject`, in a singleton class body, in a block that may run with another self, or through a receiver it does not name, a mixin hook's parameter among them) and mixes nothing into those classes (a hook's parameter is the includer only in a program that calls no hook by name), and that names no `using` (written, sent or as a Symbol or String) and asks of no refinement (`refinements`, `used_modules`, `import_methods`, `Refinement`, `ObjectSpace`, by any path), sends no name the source does not tell outside a method's body (a `using` a method runs raises; a def's receiver is not its body) and runs no text by `class_eval` or `module_eval`, has no effect, as in CRuby: it is a read of X and its methods are no one's. Where every `refine` of the program is a statement of a module's body under an `if`, `unless` or `case` (a library's fallback for an older Ruby), each raises NotImplementedError where it runs, and a `using M`, M a module the program opens, does nothing. Any other refinement is refused | scope-keyed dispatch is incompatible with direct C calls |
 | `callcc` / `Continuation` | unsupported | multi-shot full-stack capture has no flat-C analogue |
 | A class whose superclass is a constant that only the run time gives a class (`if x; Base = A; else; Base = B; end; class K < Base`, `Base = x ? A : B`) | refused at compile time; accepted where each write names one class, or where the compiler can tell which write runs (a `begin; require ...; rescue LoadError` pair) | the class graph is baked at compile time |
-| `Class.new(parent)` with or without a block | static forms work; non-constant superclass expressions are refused at compile time | the class graph is baked at compile time; see [Class.new cases](#classnew-cases) below |
+| `Class.new(parent)` with or without a block | static forms work, and so does `Class.new(self)` in a class method, split over the subclasses the program defines; other non-constant superclass expressions are refused at compile time | the class graph is baked at compile time; see [Class.new cases](#classnew-cases) below |
 | `Class.new`, `Module.new` and `Struct.new(..., keyword_init: true)` called on a value that holds the builtin (`k = Class; k.new(Base)`) | supported for a superclass that is a constant of the program, `Object` or an exception class, and a block with a `def` or a declaration that reads no locals around it; other forms raise at run time | where the static form is refused, or would give one class for every evaluation, the call raises NotImplementedError: at once for the first, at the second evaluation for the second |
 | `dup` and `clone` of a Class or Module (`String.dup`, `mod.clone`) | refused at compile time; on a value whose class only the run time knows (`[String, 1].sample.dup`), raises NotImplementedError where it runs | CRuby answers a new anonymous class or module holding the receiver's methods; the class graph is baked at compile time, and the receiver itself is no copy (`equal?` would be true and `name` the receiver's) |
 | A single `def` under an `if` or `unless` only the run time decides, of a name some other method answers that the method by that name cannot call when the branch did not run (a builtin Object, Kernel, Module or Class method other than `to_s` and `inspect` taking no arguments, a builtin superclass's or an included builtin module's method, an `attr_*` accessor of its own class, a Struct or Data member, another `def` a `super` reaches, a superclass's method of another visibility than the def's), also in a `Class.new`, `Module.new`, `Struct.new` or `Data.define` block | refused at compile time, except a class method of a builtin Module or Class name (`def self.name` under `if c`): that is not refused, and when the branch did not run, the builtin method is not reached either, so `C.name` raises NoMethodError where CRuby answers `"C"` | when the branch does not run the call reaches that other method, which is not known at compile time. A name a superclass of the program's, an inherited reader, an included module of the program's, a `method_missing` or nothing else answers is called only when its branch ran, and that other answer otherwise (see the next row). Such a def in code that may not run (an iterator's block, a `case`, a `rescue`), several versions of such a name, and versions of more than one visibility answer as if their last version had run. So does, when nothing else answers it, a method a bare call names (`m`, with no receiver and no arguments), which CRuby answers with NameError for that call when no version ran; under an `if` or `unless` in a `Class.new`, `Module.new`, `Struct.new` or `Data.define` block, such a def is refused. So is such a def of `initialize`, and one in a module that a class includes twice, or holds behind a method of its own that reaches it through `super`. So is such a def of a name a Kernel row answers (`respond_to_missing?`), in a class without Kernel, whose call may run on a subclass that includes Kernel: Kernel's method answers there in front of the def whether its branch ran or not, which the one entry for the def does not choose by the receiver's class. So is a call on a builtin's value (a Rational, a String, an Array; a boxed value that may hold one) of such a def's name in a reopening of the builtin module the value's class includes (`module Comparable; def m = 1 if c; end` beside an Object `def m`): the entries go to the program's classes that include the module, and the builtin's value reached the other method whether the branch ran or not |
@@ -555,8 +558,32 @@ constant but `Module`, no class variable and no `Module.nesting`, as each
 could mean another there. `extend(Module.new { ... })` in such a method is refused.
 
 A non-constant superclass expression is refused in reachable code, with or
-without a block and regardless of the assignment target. Pruned scopes are
-not refused. Even `base = Base`
+without a block and regardless of the assignment target, other than
+`Class.new(self)` in a class method (`def self.define(...)`, a `def` in
+`class << self`, or `def Base.define(...)`). That form is split over the
+classes self can be that the program defines: the class itself and its
+subclasses written as `class Sub < Base` or `Sub = Class.new(Base)`, nested
+ones included. Each evaluation makes a class of its own under the class
+self is, as CRuby does, so two calls on one class answer different classes
+with that superclass, and a call on another subclass answers one under it.
+The block may hold the declarations a constant superclass's block may, and
+two statements that read the method's locals: a `define_method` with a
+literal name whose block closes over them (under an `if` or `unless` on the
+locals alone, too, where the method is there only when the condition held),
+and a `class_eval(&block)` (or `module_eval`, `class_exec`, `module_exec`
+with no argument) of a local, under `if block` or `if block_given?`, whose
+block then runs on the class that was made. Where a block handed to the
+method may define methods (a `def` or a declaration in some block the
+program turns into a Proc), that `class_eval` raises NotImplementedError
+where it runs with a block, since the def would not land in the class; a
+block of statements alone runs as CRuby's does. A `define_method` block
+that returns, breaks at its top, yields, calls `super` or asks about its
+frame, one with keyword parameters, a captured local the method also
+writes, and any other statement
+reading the method's locals keep the capture refusal. A call where self is
+a class the program does not define (one `Class.new` made at run time, an
+anonymous subclass) raises NotImplementedError where it runs. Pruned scopes
+are not refused. Even `base = Base`
 aliases are not supported yet; use `Class.new(Base)` instead. A constant alias
 of a class (`S = Base; Class.new(S)`) is accepted but loses Base's methods, as
 it did before.

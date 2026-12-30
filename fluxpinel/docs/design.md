@@ -2954,6 +2954,8 @@ owns the socket, and gives each line to the session.
     it in a local variable first".
   - A method that only the script's class has (`Title#shout`) is a
     NoMethodError in AOT code, and `respond_to?` answers false there.
+    This is so for every class of the script, one under Array, Hash, String
+    or Time as well as one under Object.
 
 ### 5.2 eval
 

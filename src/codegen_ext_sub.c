@@ -359,6 +359,7 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
   static const char *const plain[] = { "to_a", "to_h", NULL };
   static const char *const flattens[] = { "flatten", NULL };
   static const char *const prints[] = { "p", "print", NULL };
+  static const char *const eqq[] = { "===", NULL };
   /* the ones of a builtin class that only read an argument, and puts */
   static const char *const reads[] = { "+", "-", "&", "|", "concat", "==", "!=", "<=>", "zip", "product", "difference", "union",
     "intersection", "intersect?", "merge", "merge!", "update", "replace", "puts", NULL };
@@ -484,7 +485,7 @@ static void ext_walk_value(ExtWalk *w, int id, int holds) {
           if (nt_arr(nt, up, "arguments", &n), n == 1) { id = call; up = call; continue; }
           break;
         }
-        if (sp_streq(name, "===") && ext_builtin_const(c, recv)) return;
+        if (str_in(name, eqq) && ext_builtin_const(c, recv)) return;
         if (str_in(name, reads) && (recv < 0 ? *name == 'p' && name[1] == 'u' : repr_of(c, recv).kind != RK_BOXED)) return;
         break;
       }

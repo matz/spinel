@@ -27701,7 +27701,7 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
 
   case CRCS_KERNEL_HASH: {
     Scope *ks = comp_scope_of(c, id);
-    if (argc == 1 && block < 0 &&
+    if (argc == 1 &&
         cplan_kernel_fn_reaches(c, id, recv, name, ie_class_of(c, id), ks ? ks->class_id : -1)) {
       TyKind at = repr_as_ty(c, argv[0]);
       if (ty_is_object(at) && !comp_ary_is_hash(c, ty_object_class(at))) {

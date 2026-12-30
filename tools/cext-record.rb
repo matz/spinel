@@ -540,6 +540,8 @@ module CextRecord
           objects << obj
           next
         end
+        # mkmf compiles by local name. Keep __FILE__ the same in the scan and the retained object.
+        compile += ["-fmacro-prefix-map=#{File.dirname(source)}/="]
         preprocessed=command(*compile,"-E",source)
         tokens=preprocessed.scan(TOKEN)
         callable.concat(callable_symbols(tokens))

@@ -2670,6 +2670,9 @@ typedef struct {
     int pivs_hold_ready;
     int io_consts_mixed;   /* bit k: the program writes IO_NEW_CONSTS[k] into the class or a module it mixes in (io_const_mixed) */
     int inc_did_clone;
+    /* which time a splatted bare printf is met (splat_printf_as_format): as the splats are first spread, with the
+       parents and mixins known, or once the calls a subclass may answer are parted */
+    enum { PRINTF_EARLY, PRINTF_SETTLED, PRINTF_REST } printf_wait;
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
     int ie_rself_done;

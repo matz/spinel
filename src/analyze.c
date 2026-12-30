@@ -30288,6 +30288,16 @@ static int splat_printf_own(Compiler *c, int id) {
   }
   return 0;
 }
+/* Does a class below the one whose method makes the receiverless printf call id define printf itself? */
+static int splat_printf_below(Compiler *c, int id) {
+  const Scope *es = comp_scope_of(c, id);
+  if (!es || es->class_id < 0) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, es->class_id, &nd);
+  for (int i = 0; i < nd; i++)
+    if (ds[i] != es->class_id && call_target(c, id, ds[i], "printf", CT_OWN | (es->is_cmethod ? CT_CMETHOD : 0), NULL) >= 0) return 1;
+  return 0;
+}
 static void splat_printf_as_format(Compiler *c, int id, const int *argv, int argc, int sp_at) {
   NodeTable *nt = (NodeTable *)c->nt;
   int r = nt_ref(nt, id, "receiver");
@@ -30297,6 +30307,15 @@ static void splat_printf_as_format(Compiler *c, int id, const int *argv, int arg
   if (r < 0 ? call_target(c, id, -1, "printf", CT_TOP, NULL) >= 0 : io && !splat_printf_io(c, id, r)) return;
   /* (nor the printf of the class whose method makes the call, or of a module its chain mixes in:
      `def go(...) = printf(...)`) */
+  if (r < 0 && c->an.printf_wait != PRINTF_REST) {
+    /* (nor the printf of a class below, whose instances run the method too: the classes' parents are not known when the
+       splats are first spread, so the call waits for them, and then for desugar_bare_kernel_split to part it) */
+    if (c->an.printf_wait == PRINTF_EARLY ? an_scopes_named_first(c, "printf") >= 0 || an_user_defines_method(c, "printf")
+                                          : splat_printf_below(c, id)) {
+      nt_pass_flag_set(nt, id, NT_PF_PRINTF_WAIT);
+      return;
+    }
+  }
   if (r < 0 && splat_printf_own(c, id)) return;
   for (int k = 0; k < argc; k++)
     if (nt_kind(nt, argv[k]) == NK_KeywordHashNode || nt_kind(nt, argv[k]) == NK_BlockArgumentNode) return;
@@ -32210,6 +32229,25 @@ static void resolve_yielder_args(Compiler *c) {
     expand_static_splat_args(c, id, id + 1);
     desugar_block_arg_order(c, id, id + 1);
   }
+}
+
+/* The splatted printf calls left waiting (splat_printf_as_format), once the classes' parents and mixins are known: each
+   is spread, but one a class below may answer, which desugar_bare_kernel_split parts first. rest: that is done, and the
+   calls still bare are Kernel's. */
+int an_spread_waiting_printf(Compiler *c, int rest) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  c->an.printf_wait = rest ? PRINTF_REST : PRINTF_SETTLED;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_pass_flag(nt, id, NT_PF_PRINTF_WAIT)) continue;
+    nt_pass_flag_clear(nt, id, NT_PF_PRINTF_WAIT);
+    if (nt_ref(nt, id, "receiver") >= 0) continue;
+    int base = nt->count;
+    expand_static_splat_args(c, id, id + 1);
+    changed |= nt->count > base;
+  }
+  c->an.printf_wait = PRINTF_SETTLED;
+  return changed;
 }
 
 /* Does the subtree under `n` write the variable a read of type-name prefix
@@ -38828,6 +38866,7 @@ static void an_phase_class_structure(Compiler *c) {
   /* super into Array, X.new / X[], implicit self, in the class's methods and
      the copies its modules put in (#7449) */
   AN_STEP_V("split_self_calls_undefined_below", split_self_calls_undefined_below(c));   /* sort on self, which a class below undefines */
+  AN_STEP_V("an_spread_waiting_printf", an_spread_waiting_printf(c, 0));   /* printf(*a) beside a class's own printf */
   AN_STEP_V("split_queries_before_undef", split_queries_before_undef(c));   /* o.respond_to?(:sort) ahead of a later `undef_method :sort` */
   AN_STEP_V("rewrite_array_subclass_calls", rewrite_array_subclass_calls(c));
   AN_STEP_V("lower_builtin_supers", lower_builtin_supers(c));   /* super with no program method -> the builtin's call on self */

@@ -43,3 +43,16 @@ class Random
   include Random::Pick
 end
 p Random.new.pick_bytes.bytesize
+
+# the same module reopened rooted (`::Random::Both`) is one module: a bare
+# call of its method there stays the module's, beside a builtin call
+module Random::Both
+  def both = [bytes(1).bytesize, own_tag]
+end
+module ::Random::Both
+  def own_tag = "own"
+end
+class Random
+  include Random::Both
+end
+p Random.new.both

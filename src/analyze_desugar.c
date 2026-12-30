@@ -74086,6 +74086,9 @@ static int rbself_defs_by_name(NodeTable *nt, const int *list, const RbselfByNam
 static int rbself_same_path(const NodeTable *nt, int a, int b) {
   while (a >= 0 && b >= 0) {
     NodeKind ka = nt_kind(nt, a), kb = nt_kind(nt, b);
+    /* `::Random` is `Random` at the top level, where these paths are written */
+    if (ka == NK_ConstantPathNode && nt_ref(nt, a, "parent") < 0) ka = NK_ConstantReadNode;
+    if (kb == NK_ConstantPathNode && nt_ref(nt, b, "parent") < 0) kb = NK_ConstantReadNode;
     if (ka != kb) return 0;
     const char *na = nt_str(nt, a, "name"), *nb = nt_str(nt, b, "name");
     if (!na || !nb || !sp_streq(na, nb)) return 0;

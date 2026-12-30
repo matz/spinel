@@ -10945,6 +10945,16 @@ static void splice_hold_indices(Compiler *c, int start_node, int len_node, int r
   splice_hold_index(c, start_node, b);
   splice_hold_index(c, len_node, b);
 }
+/* Can reading the splice index `node` allocate? One that runs code there can,
+   and so can one that is no Integer yet: its to_int is the program's. */
+static int splice_index_allocates(Compiler *c, int node) {
+  if (node < 0) return 0;
+  int x = nt_paren_single(c->nt, node);
+  if (nt_kind(c->nt, x) == NK_RangeNode)
+    return splice_index_allocates(c, nt_ref(c->nt, x, "left")) || splice_index_allocates(c, nt_ref(c->nt, x, "right"));
+  TyKind t = repr_as_ty(c, node);
+  return operand_may_allocate(c, node) || !(ty_is_int_or_float(t) || t == TY_NIL || t == TY_RANGE);
+}
 static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
                                 int start_node, int len_node, int range_node,
                                 int rhs_node, Buf *b);
@@ -10990,6 +11000,12 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
   }
   int ta = ++g_tmp, ts = ++g_tmp, tg = ++g_tmp;  /* recv, src, range temps */
   int tam = splice_to_ary_mi(c, rhs_node, rhs_ty);
+  /* The source is made before the indices are read, and stored and answered
+     after them, so it is held across an index that allocates. Reading it may
+     not allocate where its box or String handle does. */
+  int idx_alloc = splice_index_allocates(c, start_node) || splice_index_allocates(c, len_node) ||
+                  splice_index_allocates(c, range_node);
+  int hold_src = !rhs_empty && idx_alloc;
   const int splice_ops[4] = { start_node, len_node, range_node, rhs_node };   /* (what can drop the receiver) */
 
   if (rt == TY_POLY_ARRAY) {
@@ -11004,15 +11020,20 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
       emit_boxed_text(c, cty, call.p ? call.p : "", b);
       buf_puts(b, "; ");
       free(call.p);
+      if (hold_src) { emit_gc_root_tmp(c, TY_POLY, ts, b); buf_puts(b, " "); }
       emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
       buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); sp_box_obj(_tq%d, %d); })",
                  ta, ta, ta, ts, ta, ty_object_class(rhs_ty));
       return;
     }
-    buf_printf(b, "sp_RbVal _t%d = ", ts);
+    if (hold_src) {
+      emit_root_rbval(b, ts, NULL, " ");
+      buf_printf(b, "_t%d = ", ts);
+    } else buf_printf(b, "sp_RbVal _t%d = ", ts);
     if (rhs_empty) buf_puts(b, "sp_box_poly_array(sp_PolyArray_new())");
     else emit_boxed(c, rhs_node, b);
     buf_puts(b, "; ");
+    if (rhs_empty) { emit_gc_root_tmp(c, TY_POLY, ts, b); buf_puts(b, " "); }
     emit_splice_bounds(c, rt, ta, tg, start_node, len_node, range_node, b);
     buf_printf(b, "sp_PolyArray_splice(_t%d, _s%d, _l%d, _t%d); _t%d; })", ta, ta, ta, ts, ts);
     return;
@@ -11047,6 +11068,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     /* pure delete: the source is a fresh empty array (also the yielded value) */
     buf_printf(b, "sp_%sArray *_t%d = sp_%sArray_new(); _src%d = NULL; _srcn%d = 0; ",
                k, ts, k, ta, ta);
+    if (idx_alloc) { emit_gc_root_tmp(c, rt, ts, b); buf_puts(b, " "); }
   }
   else if (rhs_is_arr) {
     /* source array must share the receiver's element type; a poly/mismatched
@@ -11178,6 +11200,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
     if (elem == TY_STRING) {
       vstr_h = 1;
       buf_printf(b, "sp_strelem _t%d = ", ts); emit_strbuf_handle_of(c, rhs_node, b); buf_puts(b, "; ");
+      if (hold_src) { emit_gc_root_tmp_h(c, TY_STRING, 1, ts, b); buf_puts(b, " "); }
     }
     else { emit_ctype(c, elem, b); buf_printf(b, " _t%d = ", ts); emit_expr(c, rhs_node, b); buf_puts(b, "; "); }
     buf_printf(b, "_src%d = &_t%d; _srcn%d = 1; ", ta, ts, ta);

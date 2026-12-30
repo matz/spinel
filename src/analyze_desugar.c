@@ -57790,6 +57790,129 @@ int desugar_toplevel_cond_include(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* `C.extend(M)` at the top level where it may not run, under an `if`, an `unless` or a `case` or in a `begin`, is
+   written as the reopening it amounts to, `class C; extend M; end` (whose value is C, too): the load record places an
+   extend in a class body whether or not it runs, and one with a receiver only where it surely does. */
+/* (the text of a literal Symbol or String, or NULL) */
+static const char *xce_literal(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+/* (an opening d of another name, one by the bare name that is a statement of the program, or one xce_walk made) */
+static int xce_opens_at_top(const NodeTable *nt, int d, const char *nm, const int *body, int n) {
+  int cp = nt_ref(nt, d, "constant_path");
+  if (cp < 0 || !nt_str_is(nt, cp, "name", nm) || nt_int(nt, d, "cond_extend", 0)) return 1;
+  if (nt_kind(nt, cp) != NK_ConstantReadNode) return 0;   /* (`module C::M`) */
+  for (int i = 0; i < n; i++) if (body[i] == d) return 1;
+  return 0;
+}
+/* (the opening of the class or module constant ref surely names there, a statement of the program ahead of statement top; -1: none) */
+static int xce_name(const NodeTable *nt, int ref, int top, int module) {
+  const char *nm = ref >= 0 && nt_kind(nt, ref) == NK_ConstantReadNode ? nt_str(nt, ref, "name") : NULL;
+  int n = 0;
+  const int *body = nm ? nt_arr(nt, nt_ref(nt, nt->root_id, "statements"), "body", &n) : NULL;
+  int hdr = -1;
+  for (int i = 0; i < n && i < top && hdr < 0; i++) {
+    NodeKind k = nt_kind(nt, body[i]);
+    if (k != NK_ModuleNode && (module || k != NK_ClassNode)) continue;
+    int cp = nt_ref(nt, body[i], "constant_path");
+    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && nt_str_is(nt, cp, "name", nm)) hdr = body[i];
+  }
+  if (hdr < 0) return -1;
+  /* (not where the name is given in a body or by a write as well: it may name another one there) */
+  for (int id = 0; id < nt->count; id++) {
+    const char *wn = nt_const_write_name(nt, id);
+    if (wn && sp_streq(wn, nm)) return -1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {   /* (`const_set(name, ..)` may be of any name) */
+    if (!nt_str_is(nt, id, "name", "const_set")) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    const char *cn = an > 0 ? xce_literal(nt, av[0]) : NULL;
+    if (!cn || sp_streq(cn, nm)) return -1;
+  }
+  NT_FOREACH_KIND(nt, NK_ClassNode, d) if (!xce_opens_at_top(nt, d, nm, body, n)) return -1;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, d) if (!xce_opens_at_top(nt, d, nm, body, n)) return -1;
+  return hdr;
+}
+/* (a frozen class raises where it is extended, which the reopening does not) */
+static int xce_may_freeze(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_str_is(nt, id, "name", "freeze")) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (r < 0 || nt_kind(nt, r) == NK_SelfNode || (nt_kind(nt, r) == NK_ConstantReadNode && nt_str_is(nt, r, "name", nm))) return 1;
+  }
+  return 0;
+}
+/* (`extend A, B` runs as `extend B; extend A`: into out, which holds ac) */
+static void xce_each(NodeTable *nt, int st, const int *av, int ac, int *out) {
+  for (int a = 0; a < ac; a++) {
+    int one = a == ac - 1 ? st : fwd_new_node_like(nt, st, "CallNode");
+    int args = fwd_new_node_like(nt, st, "ArgumentsNode"), mod = av[ac - 1 - a];
+    nt_node_set_arr(nt, args, "arguments", &mod, 1);
+    if (one != st) nt_node_set_str(nt, one, "name", "extend");
+    nt_node_set_ref(nt, one, "receiver", -1);
+    nt_node_set_ref(nt, one, "block", -1);
+    nt_node_set_ref(nt, one, "arguments", args);
+    out[a] = one;
+  }
+}
+/* (val: the value of n's last statement is read) */
+static int xce_walk(NodeTable *nt, int n, int top, int may, int val) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  int changed = 0;
+  if (k == NK_StatementsNode) {
+    int bn = 0; const int *bb = nt_arr(nt, n, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i], ac = 0, hdr = -1;
+      const int *av = may && nt_kind(nt, st) == NK_CallNode && nt_str_is(nt, st, "name", "extend") && nt_ref(nt, st, "block") < 0 &&
+                      !nt_safe_nav(nt, st) ? nt_call_args(nt, st, &ac) : NULL;
+      if (av && ac > 0) hdr = xce_name(nt, nt_ref(nt, st, "receiver"), top, 0);
+      if (hdr >= 0 && xce_may_freeze(nt, nt_str(nt, nt_ref(nt, st, "receiver"), "name"))) hdr = -1;
+      for (int a = 0; a < ac && hdr >= 0; a++) if (xce_name(nt, av[a], top, 1) < 0) hdr = -1;
+      if (hdr < 0) { changed |= xce_walk(nt, st, top, may, val && i == bn - 1); bb = nt_arr(nt, n, "body", &bn); continue; }
+      int *mods = sp_xmalloc(sizeof(int) * (size_t)ac), *each = sp_xmalloc(sizeof(int) * (size_t)ac);
+      memcpy(mods, av, sizeof(int) * (size_t)ac);
+      int oc = fwd_new_node_like(nt, st, nt_kind(nt, hdr) == NK_ModuleNode ? "ModuleNode" : "ClassNode");
+      int ob = fwd_new_node_like(nt, st, "StatementsNode");
+      nt_node_set_int(nt, oc, "cond_extend", 1);
+      nt_node_set_ref(nt, oc, "constant_path", nt_ref(nt, st, "receiver"));
+      if (nt_kind(nt, hdr) != NK_ModuleNode) nt_node_set_ref(nt, oc, "superclass", -1);
+      xce_each(nt, st, mods, ac, each);
+      nt_node_set_arr(nt, ob, "body", each, ac);
+      free(mods); free(each);
+      nt_node_set_ref(nt, oc, "body", ob);
+      nt_arr_replace(nt, n, "body", i, oc);
+      if (val && i == bn - 1) {
+        int cr = fwd_new_node_like(nt, st, "ConstantReadNode");
+        nt_node_set_str(nt, cr, "name", nt_str(nt, nt_ref(nt, oc, "constant_path"), "name"));
+        nt_arr_append(nt, n, "body", cr);
+        i++;
+      }
+      bb = nt_arr(nt, n, "body", &bn);
+      changed = 1;
+    }
+    return changed;
+  }
+  if (k == NK_LocalVariableWriteNode) return xce_walk(nt, nt_ref(nt, n, "value"), top, may, 1);   /* (x = if c; C.extend(M); end) */
+  if (k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode && k != NK_CaseNode && k != NK_WhenNode && k != NK_BeginNode &&
+      k != NK_RescueNode && k != NK_EnsureNode) return 0;
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) changed |= xce_walk(nt, ch, top, 1, val); }
+  return changed;
+}
+int desugar_toplevel_cond_extend(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str_is(nt, d, "name", "extend")) return 0;
+  /* (nor where an alias, a define_method or the like is given the name: a module extended may bring that one) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (nt_str_is(nt, s, "value", "extend")) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, s) if (nt_str_is(nt, s, "content", "extend")) return 0;
+  int n = 0, changed = 0;
+  int list = nt_ref(nt, nt->root_id, "statements");
+  for (int i = 0; nt_arr(nt, list, "body", &n) && i < n; i++) changed |= xce_walk(nt, nt_arr(nt, list, "body", &n)[i], i, 0, 0);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 
 /* `module Kernel; prepend N; end` (or include), and `Kernel.prepend N`, at a file's top level: N stands between Object and
    BasicObject in every object's chain, where `class ::Object; include N; end` puts it, which the passes know; so that

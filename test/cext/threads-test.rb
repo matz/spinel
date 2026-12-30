@@ -27,6 +27,9 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
     stressed = run(exe, env: {'SPINEL_WORKERS' => workers.to_s, 'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'})
     raise "GC stress changed output: #{stressed}" unless stressed == actual
   end
+  FileUtils.cp(File.join(ROOT, 'test/cext/threads/slots.rb'), source)
+  run(File.join(ROOT, 'bin/spinel'), source, '--link', File.join(tmp, 'cxl_sample.a'), '-o', exe)
+  slots = run(exe, env: {'SPINEL_GC_STRESS' => '1', 'SPINEL_GC_VERIFY_GEN' => '1'})
   source = File.join(tmp, 'interrupt.rb')
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/interrupt.rb'), source)
   interrupt_exe = File.join(tmp, 'interrupt')
@@ -61,12 +64,13 @@ Dir.mktmpdir('spinel-cxl-') do |tmp|
   end
   native = File.join(tmp, 'native'); FileUtils.mkdir_p(native)
   FileUtils.cp(File.join(ROOT, 'test/cext/threads/sample.c'), File.join(native, 'cxl_sample.c'))
-  %w[program interrupt parked schednames waiting].each do |name|
+  %w[program interrupt parked schednames waiting slots].each do |name|
     FileUtils.cp(File.join(ROOT, "test/cext/threads/#{name}.rb"), File.join(native, "#{name}.rb"))
   end
   Dir.chdir(native) do
     run(RbConfig.ruby, '-rmkmf', '-e', 'create_makefile("cxl_sample")')
     run('make', env: CextRecord::MAKE_ENV)
+    raise 'CRuby slots differ' unless run(RbConfig.ruby, 'slots.rb') == slots
     raise 'CRuby serialization differs' unless run(RbConfig.ruby, 'program.rb') == "80\n"
     raise 'CRuby interruption differs' unless run(RbConfig.ruby, 'interrupt.rb') == "kill ensured\ninterrupted\nraise ensured\n1\n"
     raise 'CRuby class handles differ' unless run(RbConfig.ruby, 'schednames.rb') == names

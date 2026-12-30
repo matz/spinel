@@ -2,6 +2,14 @@
 #include <ruby/thread.h>
 #include <stdlib.h>
 #include <poll.h>
+static VALUE current(VALUE self) { return rb_thread_current(); }
+static VALUE read_key(VALUE self, VALUE thread) {
+    return rb_thread_local_aref(thread, rb_intern("slot"));
+}
+static VALUE write_key(VALUE self, VALUE thread, VALUE value) {
+    return rb_thread_local_aset(thread, rb_intern("slot"), value);
+}
+
 static int active, violation;
 static void *pause_native(void *data) {
     (void)data;
@@ -134,6 +142,9 @@ void Init_cxl_sample(void) {
     rb_define_singleton_method(module, "hold_class", hold_class, 1);
     rb_define_singleton_method(module, "saved_class", saved_class, 0);
     rb_define_singleton_method(module, "pass", pass, 1);
+    rb_define_singleton_method(module, "current", current, 0);
+    rb_define_singleton_method(module, "read", read_key, 1);
+    rb_define_singleton_method(module, "write", write_key, 2);
     rb_define_singleton_method(module, "gc_callbacks", gc_callbacks, 0);
     rb_define_singleton_method(module, "protected_callback", protected_callback, 0);
     rb_define_singleton_method(module, "wait_interrupt", wait_interrupt, 0);

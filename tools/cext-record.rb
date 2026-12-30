@@ -197,6 +197,7 @@ module CextRecord
     rb_eof_error rb_loaderror
     rb_to_symbol
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_typeddata_is_kind_of rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_thread_current rb_thread_local_aref rb_thread_local_aset
     rb_tolower rb_toupper
     rb_time_nano_new rb_time_new rb_time_timespec_new rb_timespec_now
     rb_int2inum rb_uint2inum
@@ -638,6 +639,8 @@ module CextRecord
         names << "each"
         arities << 0
       end
+      # Keep scheduler initialization when only the extension uses Thread.
+      evals << "Thread.current" if undefined.include?("rb_thread_current")
       manifest = {"version" => 1, "extension" => name, "init" => init,
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,

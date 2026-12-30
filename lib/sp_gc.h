@@ -1020,6 +1020,9 @@ extern sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r);
 extern const char *(*sp_ext_cls_name_fn)(sp_int cls);
 extern sp_Class (*sp_ext_cls_super_fn)(sp_Class c);
 extern int (*sp_ext_cls_le_fn)(sp_Class a, sp_Class b);
+/* A call of a method of Object that the host answers for an object of its own class (instance_variable_get, dup):
+   ok is false for another value */
+extern sp_RbVal (*sp_ext_object_fn)(sp_RbVal v, const char *name, int argc, sp_RbVal *argv, sp_bool *ok);
 extern int sp_enum_sub_edited;
 /* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
    = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the

@@ -2894,6 +2894,12 @@ static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *
 static inline sp_bool sp_ext_sub_p(sp_RbVal v) {
   return SP_UNLIKELY(sp_ext_sub_live) && sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p && sp_bsub_cls_fn(v) >= 0;
 }
+/* Is v an object of a class of the host, of any superclass? */
+static inline sp_bool sp_ext_object_p(sp_RbVal v) {
+  sp_bool ok = FALSE;
+  if (sp_ext_object_fn && v.tag == SP_TAG_OBJ && v.v.p) sp_ext_object_fn(v, NULL, 0, NULL, &ok);
+  return ok;
+}
 /* ...of a String's bytes: those of a handle lead back to it */
 static inline SP_ALWAYS_INLINE const char *sp_ext_sub_text(const char *s, const char *name) {
   if (SP_UNLIKELY(sp_ext_sub_live)) {
@@ -9966,6 +9972,11 @@ int sp_bivar_marker_p(sp_sym k);
 sp_sym sp_bivar_marker_of(sp_sym k);
 static SP_O0_INLINE int sp_bivar_keyed(sp_RbVal o) { return sp_bivar_key(o) != NULL; }
 static SP_O0_INLINE sp_RbVal sp_bivar_get(sp_RbVal o, sp_sym k) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a = sp_box_sym(k), x = sp_ext_object_fn(o, "instance_variable_get", 1, &a, &ok);
+    if (ok) return x;
+  }
   const void *key = sp_bivar_key(o);
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
@@ -9975,6 +9986,11 @@ static SP_O0_INLINE sp_RbVal sp_bivar_get(sp_RbVal o, sp_sym k) {
   return r;
 }
 static SP_O0_INLINE sp_bool sp_bivar_defined(sp_RbVal o, sp_sym k) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a = sp_box_sym(k), x = sp_ext_object_fn(o, "instance_variable_defined?", 1, &a, &ok);
+    if (ok) return sp_poly_truthy(x);
+  }
   const void *key = sp_bivar_key(o);
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
@@ -9983,6 +9999,11 @@ static SP_O0_INLINE sp_bool sp_bivar_defined(sp_RbVal o, sp_sym k) {
   return r;
 }
 static SP_O0_INLINE sp_PolyArray *sp_bivar_list(sp_RbVal o) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal x = sp_ext_object_fn(o, "instance_variables", 0, NULL, &ok);
+    if (ok) return sp_poly_as_poly_array(x);
+  }
   const void *key = sp_bivar_key(o);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_ivtbl_tables_lock();
@@ -10047,6 +10068,12 @@ SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
   if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
 static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a[2] = { sp_box_sym(k), v };
+    sp_ext_object_fn(o, "instance_variable_set", 2, a, &ok);
+    if (ok) return v;
+  }
   sp_bivar_frozen_check(o);
   const void *key = sp_bivar_key(o);
   if (!key)

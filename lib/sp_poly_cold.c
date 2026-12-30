@@ -3215,6 +3215,11 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && sp_cext_data_class_fn && sp_cext_data_class_fn(v.cls_id))
     return sp_cext_duplicate(v, keep_frozen);
 #endif
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && v.tag == SP_TAG_OBJ && v.v.p && v.cls_id < 0) {
+    sp_bool ok = FALSE;
+    sp_RbVal r = sp_ext_object_fn(v, clone ? "clone" : "dup", 0, NULL, &ok);
+    if (ok) return r;
+  }
   if (sp_bsub_dup_hook && v.tag == SP_TAG_OBJ && v.v.p) {
     sp_bool handled = FALSE;
     sp_RbVal r = sp_bsub_dup_hook(v, keep_frozen, &handled);

@@ -126,6 +126,7 @@ sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r) = NULL;
 const char *(*sp_ext_cls_name_fn)(sp_int cls) = NULL;
 sp_Class (*sp_ext_cls_super_fn)(sp_Class c) = NULL;
 int (*sp_ext_cls_le_fn)(sp_Class a, sp_Class b) = NULL;
+sp_RbVal (*sp_ext_object_fn)(sp_RbVal v, const char *name, int argc, sp_RbVal *argv, sp_bool *ok) = NULL;
 int sp_enum_sub_edited = 0;   /* the program changes Enumerator's or its subclasses' methods */
 int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok) = NULL;
 sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h) = NULL;

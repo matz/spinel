@@ -11345,7 +11345,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
      whatever was stored, once the program can store one. */
   if (recv >= 0 && (ty_builtin_ivar_less(rt) || is_bivar_access(name)) && cplan_core_method(c, id, CORE_OBJECT, name) < 0) {
     const BuiltinOp *op = an_bop_find(c, id, BOP_IVAR_LESS, name, argc, nt_ref(nt, id, "block") >= 0);
-    if (op && !is_bivar_access(name) && op->result == TY_NIL && c->bivar_table && ty_bivar_keyed(rt))
+    if (op && !is_bivar_access(name) && op->result == TY_NIL && (c->bivar_table || (g_ext_classes && *g_ext_classes)) && ty_bivar_keyed(rt))
       { *out = TY_POLY; return 1; }
     if (op) {
       *out = an_bop_result(c, op, rt, id, argc, argv);

@@ -2979,6 +2979,10 @@ static void fx_hook_ext_sub_u(sp_RbVal v, const char *name, int typed, const cha
   static const char *const time[] = { "eql?", "hash", NULL };
   const FxClass *k = fx_class_of(v);
   if (!k || k->cls_id < FX_CLS_BASE) return;
+  if (name[0] == '?')   /* the class of a value that is in no variable (ext_sub_class_views) */
+    sp_raise_cls("NotImplementedError",
+                 sp_sprintf("compiled code asks an object of %s for its class where it has it as %s: put it in a local variable first",
+                            k->name, fx_builtin_base(k)->name));
   if (!strcmp(name, "[] []=")) {   /* `r[i] op= v` */
     fx_hook_ext_sub_u(v, "[]", typed, at);
     fx_hook_ext_sub_u(v, "[]=", typed, at);
@@ -3772,6 +3776,17 @@ static const char *fx_hook_class_name(sp_int cls_id) {
    script: the name, the superclass, and whether b is among a's ancestors.
    The start reads the names of the kernel's classes up to an id that has
    none (fx_host_init), so another id than the script's has no name. */
+static const char *fx_hook_ext_cls_name(sp_int cls_id);
+/* A method of Object on an object of a class of the script, for compiled
+   code (sp_ext_object_fn). With no name: whether v is one. */
+static sp_RbVal fx_hook_ext_object(sp_RbVal v, const char *name, int argc, sp_RbVal *argv, sp_bool *ok) {
+  sp_RbVal r = sp_box_nil();
+  *ok = v.cls_id >= FX_CLS_BASE || (v.cls_id < 0 && fx_bsub_tail(v));
+  /* (the walker asks the runtime for the copy that it makes the object from) */
+  if (*ok && name && fx_lock_depth() && v.cls_id < 0) { *ok = FALSE; return r; }
+  if (*ok && name) FX_HOOKED(r = fx_send(v, name, argc, argv));
+  return r;
+}
 static const char *fx_hook_ext_cls_name(sp_int cls_id) {
   return cls_id >= FX_CLS_BASE ? fx_hook_class_name(cls_id) : sp_str_empty;
 }
@@ -4525,6 +4540,7 @@ static void fx_object_init(void) {
   sp_bsub_cls_fn = fx_hook_bsub_cls;
   sp_ext_sub_check_fn = fx_hook_ext_sub;
   sp_ext_cls_name_fn = fx_hook_ext_cls_name;
+  sp_ext_object_fn = fx_hook_ext_object;
   sp_ext_cls_super_fn = fx_hook_cls_super;
   sp_ext_cls_le_fn = fx_hook_cls_le;
   sp_ext_sub_pass_fn = fx_hook_ext_sub_pass;

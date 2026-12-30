@@ -24031,15 +24031,20 @@ void emit_call(Compiler *c, int id, Buf *b) {
   const char *ext_name = NULL;
   int ext_recv = ext_sub_receiver(c, id, &ext_name);
   if (ext_recv >= 0 && g_arm.ext_recv != ext_recv) {
-    int ahead = ext_sub_ahead(c, ext_recv);
+    int ahead = ext_sub_ahead(c, ext_recv), views[2];
+    int nviews = ext_sub_class_views(c, id, ext_recv, views);
+    if (nviews < 0) ext_name = "?class";   /* (the host tells that no answer is right) */
     if (ahead) {
       buf_puts(b, "({ ");
       emit_ext_sub_asked(c, ext_recv, ext_name, 1, b);
     }
     int tok = view_push_ext_recv(ext_recv, ahead ? NULL : ext_name);
-    int as_box = ext_sub_asks_class(c, id, ext_recv) ? view_push(c, ext_recv, TY_POLY) : -1;
+    int copy = nviews == 0 && emit_ext_sub_copy(c, id, ext_recv, b);
+    int as_box[2];
+    for (int i = 0; i < nviews; i++) as_box[i] = view_push(c, views[i], TY_POLY);
     emit_call(c, id, b);
-    if (as_box >= 0) view_pop(c, as_box);
+    for (int i = nviews; i-- > 0; ) view_pop(c, as_box[i]);
+    if (copy) buf_puts(b, "; })");
     view_pop(c, tok);
     if (ahead) buf_puts(b, "; })");
     return;

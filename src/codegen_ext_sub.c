@@ -100,13 +100,51 @@ int ext_sub_receiver(Compiler *c, int id, const char **name) {
   }
   return -1;
 }
-/* Does call id ask receiver recv, of a static type, what the class of a host answers otherwise than the builtin class?
-   The call is emitted as one on a box then, which the runtime answers by the object. */
-int ext_sub_asks_class(Compiler *c, int id, int recv) {
-  static const char *const asks[] = { "class", "is_a?", "kind_of?", "instance_of?", "instance_variables",
-    "instance_variable_get", "instance_variable_set", "instance_variable_defined?", "dup", "clone", "respond_to?", NULL };
-  return nt_ref(c->nt, id, "receiver") == recv && str_in(nt_str(c->nt, id, "name"), asks) &&
-         repr_of(c, recv).kind != RK_BOXED && ext_sub_ahead(c, recv);
+/* The methods whose answer is the class's of the object, or is an object of it */
+static const char *const ext_class_asks[] = { "class", "is_a?", "kind_of?", "instance_of?", "instance_variables",
+  "instance_variable_get", "instance_variable_set", "instance_variable_defined?", "respond_to?", NULL };
+static const char *const ext_class_copies[] = { "dup", "clone", NULL };
+static int ext_plain_copy_call(Compiler *c, int id) {
+  int n = 0;
+  return id >= 0 && nt_kind(c->nt, id) == NK_CallNode && str_in(nt_str(c->nt, id, "name"), ext_class_copies) &&
+         !nt_call_args(c->nt, id, &n) && nt_ref(c->nt, id, "block") < 0 && cplan_user(c, id).mi < 0;
+}
+/* A call that asks for the class of a receiver of a static type (ext_class_asks): it is emitted as one on a box, which
+   the runtime answers by the object. The nodes to view as boxes, of the chain of calls from id down to recv (`x.class.to_s`,
+   `x.dup.class`): 0 where id asks nothing of the kind, -1 where the receiver is no variable, which cannot be. */
+int ext_sub_class_views(Compiler *c, int id, int recv, int *views) {
+  const NodeTable *nt = c->nt;
+  if (repr_of(c, recv).kind == RK_BOXED) return 0;
+  for (; id >= 0 && id != recv && nt_kind(nt, id) == NK_CallNode; id = nt_ref(nt, id, "receiver")) {
+    int on = nt_ref(nt, id, "receiver");
+    if (!str_in(nt_str(nt, id, "name"), ext_class_asks)) continue;
+    int copy = on != recv && ext_plain_copy_call(c, on) && nt_ref(nt, on, "receiver") == recv;
+    if (on != recv && !copy) return 0;
+    if (!ext_sub_ahead(c, recv)) return -1;
+    views[0] = recv;
+    views[1] = on;
+    return copy ? 2 : 1;
+  }
+  return 0;
+}
+/* `x.dup` of a receiver of a static type: an object of a host's class is copied as one */
+int emit_ext_sub_copy(Compiler *c, int id, int recv, Buf *b) {
+  Repr r = repr_of(c, id);
+  if (nt_ref(c->nt, id, "receiver") != recv || !ext_plain_copy_call(c, id) || !ext_sub_ahead(c, recv) ||
+      repr_of(c, recv).kind == RK_BOXED || r.kind == RK_BOXED || r.as_ty != repr_as_ty(c, recv)) return 0;
+  int t = ++g_tmp;
+  char box[32], copy[64];
+  snprintf(box, sizeof box, "_t%d", t);
+  snprintf(copy, sizeof copy, "sp_poly_dup(_t%d, %d)", t, nt_str(c->nt, id, "name")[0] == 'c');
+  buf_printf(b, "({ sp_RbVal _t%d = ", t);
+  int v = view_push(c, recv, TY_POLY);
+  emit_expr(c, recv, b);
+  view_pop(c, v);
+  buf_printf(b, "; sp_ext_sub_p(%s) ? ", box);
+  if (r.as_ty == TY_STRING) buf_printf(b, native_handle_wanted(c, id) || repr_native_call_handle(c, id) ? "sp_poly_as_strbuf(%s)" : "sp_strbuf_read(sp_poly_as_strbuf(%s))", copy);
+  else emit_unbox_text(c, r.as_ty, copy, b);
+  buf_puts(b, " : ");
+  return 1;
 }
 /* Receiver recv, asked for a method of the name (ext_sub_kind): its value, or with `ahead` the check alone, which stands
    ahead of a call that can write the variable (`x.squeeze!`) */

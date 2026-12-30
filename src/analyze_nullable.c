@@ -913,6 +913,154 @@ static int block_store_nilable(Compiler *c, int call) {
                        map_next_may_be_nil(c, call));
 }
 
+/* What the splice sources of a marking round ask, gathered once per round
+   since walking the writes for each splice grew with the square of the
+   program. head holds the `@x = v` writes of each ivar, in node order, at
+   off[ci] + iv. ans holds splice_src_may_be_nil's answer (0 not asked, 1 no,
+   2 yes) for a source that is an ivar (the same slots), a local (at loff[s]
+   after them) or a call of one method (at meth after those): the walk of
+   such a source from the root depends on nothing but which one it is. */
+static struct {
+  const NodeTable *nt; int count; unsigned version;
+  int *off, *head, *next, *node, *loff, meth, nscopes, nans;
+  signed char *ans;
+} ivsw;
+static void ivsw_reset(void) {
+  free(ivsw.off); free(ivsw.head); free(ivsw.next); free(ivsw.node); free(ivsw.loff); free(ivsw.ans);
+  memset(&ivsw, 0, sizeof ivsw);
+}
+/* (a local found maybe-unset during the round changes what a walk answers) */
+static void ivsw_forget(void) { if (ivsw.ans) memset(ivsw.ans, 0, (size_t)ivsw.nans); }
+static void ivsw_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  ivsw_reset();
+  ivsw.nt = nt; ivsw.count = nt->count; ivsw.version = nt->version;
+  ivsw.off = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  int slots = 0, n = 0, cap = 0, *slot = NULL;
+  for (int i = 0; i < c->nclasses; i++) { ivsw.off[i] = slots; slots += c->classes[i].nivars; }
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
+    ClassInfo *ci = NULL;
+    int iv = nullable_elem_ivar(c, id, &ci);
+    if (iv < 0) continue;
+    if (n == cap) {
+      cap = cap ? cap * 2 : 64;
+      slot = sp_xrealloc(slot, sizeof(int) * (size_t)cap);
+      ivsw.node = sp_xrealloc(ivsw.node, sizeof(int) * (size_t)cap);
+    }
+    slot[n] = ivsw.off[ci - c->classes] + iv; ivsw.node[n++] = id;
+  }
+  ivsw.head = sp_xmalloc(sizeof(int) * (size_t)(slots + 1));
+  ivsw.next = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  for (int i = 0; i < slots; i++) ivsw.head[i] = -1;
+  while (n-- > 0) { ivsw.next[n] = ivsw.head[slot[n]]; ivsw.head[slot[n]] = n; }
+  free(slot);
+  ivsw.nscopes = c->nscopes;
+  ivsw.loff = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  for (int i = 0; i < c->nscopes; i++) { ivsw.loff[i] = slots; slots += c->scopes[i].nlocals; }
+  ivsw.loff[c->nscopes] = ivsw.meth = slots;
+  ivsw.nans = slots + c->nscopes;
+  ivsw.ans = sp_xmalloc((size_t)ivsw.nans + 1);
+  ivsw_forget();
+}
+static void ivsw_sync(Compiler *c) {
+  if (ivsw.nt != c->nt || ivsw.count != c->nt->count || ivsw.version != c->nt->version) ivsw_build(c);
+}
+
+/* Can the array `v` a slice's `[]=` takes be nil itself, by what the code
+   shows: a nil it writes, a slice that starts past the end (`b[i..]`), a
+   local or an ivar given either, a method that answers either? The splice
+   stores that nil as one element. */
+static int splice_src_is_slice(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, v, "name");
+  int rc = nt_ref(nt, v, "receiver");
+  return nm && rc >= 0 && ty_is_array(infer_type(c, rc)) && (is_slice_alias(nm) || sp_streq(nm, "slice!")) &&
+         slice_read_call(c, v);
+}
+static VoAction splice_nil_on_node(VoWalk *w, int v, int depth, void *ud) {
+  Compiler *c = ud;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_NilNode) return VO_STOP_1;
+  if (k == NK_LocalVariableReadNode) {
+    Scope *s = comp_scope_of(c, v);
+    const char *n = nt_str(nt, v, "name");
+    LocalVar *lv = n && s ? scope_local(s, n) : NULL;
+    return lv && (lv->nil_passed || lv->maybe_unset) ? VO_STOP_1 : VO_CONT;
+  }
+  if (k == NK_InstanceVariableReadNode) {
+    ClassInfo *ci = NULL;
+    int iv = nullable_elem_ivar(c, v, &ci);
+    if (iv < 0) return VO_STOP_0;
+    ivsw_sync(c);
+    for (int r = ivsw.head[ivsw.off[ci - c->classes] + iv]; r >= 0; r = ivsw.next[r])
+      if (vo_walk_node(w, nt_ref(nt, ivsw.node[r], "value"), depth + 1)) return VO_STOP_1;
+    return VO_STOP_0;
+  }
+  if (k == NK_CallNode) {
+    if (comp_safe_nav(c, v)) return VO_STOP_1;
+    if (splice_src_is_slice(c, v)) {
+      int n = 0;
+      const int *args = nt_call_args(nt, v, &n);
+      if (n == 2 && (nt_kind(nt, args[1]) != NK_IntegerNode || nt_int(nt, args[1], "value", -1) < 0)) return VO_STOP_1;
+      int a0 = n == 1 ? range_write_start(c, args[0]) : args[0];
+      return a0 >= 0 && nt_kind(nt, a0) == NK_IntegerNode && nt_int(nt, a0, "value", -1) == 0 ? VO_STOP_0 : VO_STOP_1;
+    }
+  }
+  return VO_CONT;
+}
+/* Where ivsw.ans keeps the answer for source v, or NULL for one it does not keep. */
+static signed char *splice_src_answer(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, v);
+  int at = -1;
+  if (k == NK_InstanceVariableReadNode) {
+    ClassInfo *ci = NULL;
+    int iv = nullable_elem_ivar(c, v, &ci);
+    if (iv < 0) return NULL;
+    ivsw_sync(c);
+    at = ivsw.off[ci - c->classes] + iv;
+  }
+  else if (k == NK_LocalVariableReadNode) {
+    Scope *s = comp_scope_of(c, v);
+    const char *n = nt_str(nt, v, "name");
+    LocalVar *lv = n && s ? scope_local(s, n) : NULL;
+    if (!lv) return NULL;
+    ivsw_sync(c);
+    int si = (int)(s - c->scopes), li = (int)(lv - s->locals);
+    if (si >= ivsw.nscopes || li >= ivsw.loff[si + 1] - ivsw.loff[si]) return NULL;
+    at = ivsw.loff[si] + li;
+  }
+  else if (k == NK_CallNode && !comp_safe_nav(c, v) && !splice_src_is_slice(c, v)) {
+    int mi[CPT_MAX];
+    if (cplan_targets(c, v, mi, CPT_MAX) != 1) return NULL;
+    ivsw_sync(c);
+    if (mi[0] < 0 || mi[0] >= ivsw.nscopes) return NULL;
+    at = ivsw.meth + mi[0];
+  }
+  return at >= 0 && at < ivsw.nans ? &ivsw.ans[at] : NULL;
+}
+static int splice_src_may_be_nil(Compiler *c, int v) {
+  /* on the last marking round the nil fact is what codegen wraps by, also for a source with no write to follow
+     (a parameter, a global, a reader) */
+  if (c->nil_fact && ty_is_array(infer_type(c, v)) && repr_of(c, v).may_nil) return 1;
+  signed char *ans = splice_src_answer(c, v);
+  if (ans && *ans) return *ans - 1;
+  VoConfig cfg = {
+    .flags = VO_FOLLOW_VP | VO_FOLLOW_WRITES | VO_FOLLOW_LOCALS | VO_FOLLOW_CALLS | VO_CALLS_NIL_OK,
+    .max_depth = 8,
+    .is_pred = 1,
+    .absorb = 1,
+    .capped_val = 0,
+    .cycle_val = 0,
+    .on_node = splice_nil_on_node,
+    .on_vp_special = vo_special_nil,
+  };
+  int r = vo_walk_run(c, &cfg, v, c);
+  if (ans) *ans = (signed char)(r + 1);
+  return r;
+}
+
 /* An array mutation that can leave a nil in its receiver: `<<`,
    push, append, unshift, prepend, insert (past its index), `[]=` and a
    fill with a nil-able value, a map! or fill block returning nil, or
@@ -931,7 +1079,7 @@ static int nullable_elem_mutation_w(Compiler *c, VoWalk *w, int call, int depth)
   for (int k = from; k < to; k++) {
     int hit = elems ? (w ? vo_walk_node(w, av[k], depth + 1) : nullable_int_elem_expr_at(c, av[k], depth + 1))
                     : nullable_int_value(c, av[k]) || splat_elem_nilable(c, w, av[k], depth);
-    if (hit) return 1;
+    if (hit || (elems && is_index_assign(nt_str(nt, call, "name")) && splice_src_may_be_nil(c, av[k]))) return 1;
   }
   return 0;
 }
@@ -950,7 +1098,8 @@ static int nullable_elem_gap_shown(Compiler *c, int call) {
   int ca = nt_ref(nt, call, "arguments"); int an = 0;
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
   for (int k = from; k < to; k++)
-    if (elems ? nullable_int_elem_expr_at(c, av[k], 1)
+    if (elems ? nullable_int_elem_expr_at(c, av[k], 1) ||
+                (is_index_assign(nt_str(nt, call, "name")) && splice_src_may_be_nil(c, av[k]))
               : nullable_int_value(c, av[k]) || splat_elem_nilable(c, NULL, av[k], 0)) return 1;
   return 0;
 }
@@ -8226,7 +8375,7 @@ static void mark_nullable_seeds(Compiler *c) {
       LocalVar *lv = rs ? scope_local(rs, nm) : NULL;
       if (!lv || lv->is_param || lv->is_block_param || lv->maybe_unset ||
           !ty_is_int_or_float(lv->type)) continue;
-      if (du_read_maybe_unset(c, r, nm)) { lv->maybe_unset = 1; lv->nullable_int = 1; }
+      if (du_read_maybe_unset(c, r, nm)) { lv->maybe_unset = 1; lv->nullable_int = 1; ivsw_forget(); }
     }
   }
   /* A method whose tail reads a local that only ever holds nil (nil_only,
@@ -8741,6 +8890,7 @@ void mark_nullable_int_locals(Compiler *c) {
   for (long round = 0; round < rounds_max; round++) {
     int changed = 0;
     em_reset();   /* the marking walks' memo lasts a round */
+    ivsw_reset();
     nn_compute(c, (int)round);
     nie_boxed_store = boxed_nil_store(c);
     changed |= mark_nullable_returns_and_writes(c, &nn_sig);
@@ -8774,6 +8924,7 @@ void mark_nullable_int_locals(Compiler *c) {
 void analyze_nullable_caches_free(void) {
   pdn_reset(); pdn_nscopes = pdn_nclasses = -1; pdn_owner = NULL;
   nie_gave_up = 0; nie_boxed_store = 0;
+  ivsw_reset();
   dret_free();
   free(es_seen); es_seen = NULL; es_seen_cap = es_seen_n = 0; es_gen = 1;
   free(em_seen); em_seen = NULL; em_seen_cap = em_seen_n = 0; em_gen = 1; em_nt = NULL;

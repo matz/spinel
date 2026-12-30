@@ -1342,14 +1342,20 @@ static sp_RbVal iterate(void *p) {
     IterCall *call = p;
     return sp_cext_rbval(dispatch(0, call->name, call->receiver, call->argc, call->argv, call->block));
 }
-VALUE rb_block_call(VALUE receiver, ID id, int argc, const VALUE *argv, rb_block_call_func_t fn, VALUE data) {
-    if (!fn) return rb_funcallv(receiver, id, argc, argv);
+static sp_Proc *callback_proc(rb_block_call_func_t fn, VALUE data) {
     CextCallback *cap = sp_gc_alloc(sizeof(*cap), NULL, callback_scan);
     SP_GC_ROOT(cap);
     cap->callback = fn; cap->data = sp_cext_rbval(data); cap->outer = current_block;
-    sp_Proc *block = sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, -1, FALSE, 0, NULL, NULL);
+    return sp_proc_new_meta((void *)callback_trampoline, cap, callback_scan, -1, FALSE, 0, NULL, NULL);
+}
+VALUE rb_proc_new(rb_block_call_func_t fn, VALUE data) {
+    return sp_cext_value(sp_box_obj(callback_proc(fn, data), SP_BUILTIN_PROC));
+}
+VALUE rb_block_call(VALUE receiver, ID id, int argc, const VALUE *argv, rb_block_call_func_t fn, VALUE data) {
+    if (!fn) return rb_funcallv(receiver, id, argc, argv);
+    sp_Proc *block = callback_proc(fn, data);
     SP_GC_ROOT(block);
-    sp_RbVal tag = sp_box_obj(cap, SP_BUILTIN_OBJECT);
+    sp_RbVal tag = sp_box_obj(block->cap, SP_BUILTIN_OBJECT);
     IterCall call = {receiver, rb_id2name(id), argc, argv, block, tag, iteration};
     IterCall *volatile outer = iteration;
     const int roots = sp_gc_nroots;

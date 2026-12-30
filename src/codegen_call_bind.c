@@ -1,6 +1,7 @@
 /* codegen_call_bind.c -- Method/UnboundMethod trampolines, direct-send
  * entries, bound-method calls, and UnboundMethod#bind_call codegen,
  * split out of codegen_call.c. */
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "codegen_call_arms.h"
 #include "call_plan.h"
@@ -964,7 +965,12 @@ void emit_method_call_block(Compiler *c, int id, Scope *tm, int lead_comma, Buf 
     buf_printf(b, "_t%d", tb);
   }
   else if (fwd) buf_puts(b, fwd);
-  else if (!emit_forwarded_proc_arg(c, bn, b)) buf_puts(b, "NULL");
+  else {
+    int hold = g_pre && ctor_block_fresh(c, id);
+    if (hold) emit_ctor_block_hold_open(b);
+    if (!emit_forwarded_proc_arg(c, bn, b)) buf_puts(b, "NULL");
+    if (hold) buf_puts(b, ")");
+  }
 }
 
 /* Whether a Method call passes more than plain positionals: a splat,

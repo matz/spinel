@@ -1,0 +1,27 @@
+[:shown, [1], nil]
+[:shown, [1, 2], nil]
+[:shown, [5, 1, 2], nil]
+[:shown]
+[:shown, [2], nil]
+[:one, 3]
+say [:shown, 1]
+say [:shown, 1]
+[:shown, [1, 2], nil]
+[:shown, [1], nil]
+[:other, [1, 2], 3]
+[:shown, [2], 7]
+[:shown, [1], nil]
+[:other, [2, 3], 0]
+[:one, 4]
+say [:shown]
+say 6
+say [1, 2]
+[:shown, [6, 1, 2], nil]
+[:hidden, [9]]
+[:on_class, [1, 2]]
+7
+"zbc"
+[:shown, [:x, 1], nil]
+[[:shown, [2], nil], [:shown, [3], nil]]
+[:shown, [[:shown, [1], nil]], nil]
+private method 'hidden' called for an instance of Target

@@ -1136,7 +1136,8 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
   f.block = blk;
   fx_frame_tag(&f, FX_TR_METHOD, m, NULL, (const pm_node_t *)def, me.tag == SP_TAG_CLASS, 0);
   fx_bind_params(&f, def->parameters, argc, argv, m->r2k && *m->r2k);
-  sp_RbVal v = def->body ? fx_eval(&f, def->body) : sp_box_nil();
+  sp_RbVal v = SP_UNLIKELY(fx_tp_on) ? fx_tp_eval(&f, (const pm_node_t *)def, def->body, FX_TP_CALL, FX_TP_RETURN)
+                                     : def->body ? fx_eval(&f, def->body) : sp_box_nil();
   if (L.ctl == FX_CTL_RETURN && L.ctl_target == &f) { v = L.ctl_val; L.ctl = FX_CTL_NONE; }
   if (rx) sp_re_frame_pop(&rf);
   return v;
@@ -1232,7 +1233,8 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
   sp_RbVal v = sp_box_nil();
   if (L.ctl == FX_CTL_NONE) {
     for (;;) {
-      v = body ? fx_eval(&bf, body) : sp_box_nil();
+      if (SP_UNLIKELY(fx_tp_on)) v = fx_tp_eval(&bf, b->node, body, m ? FX_TP_CALL : FX_TP_B_CALL, m ? FX_TP_RETURN : FX_TP_B_RETURN);
+      else v = body ? fx_eval(&bf, body) : sp_box_nil();
       if (L.ctl != FX_CTL_REDO) break;
       L.ctl = FX_CTL_NONE;   /* the body again, with the same arguments */
     }

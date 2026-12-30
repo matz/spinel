@@ -598,6 +598,13 @@ if $CC -O0 -Ilib $RBS_SEED_STRICT "$tmp/sro.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_L
   cmp -s "$tmp/sro.out" test/rbs-seed/strict_rbs_ok.expected || { echo "rbs-seed-test: FAIL (strict_rbs_ok output mismatch)"; diff -u test/rbs-seed/strict_rbs_ok.expected "$tmp/sro.out" || true; ok=0; };
 else echo "rbs-seed-test: FAIL (strict_rbs_ok: failed under --strict-rbs)"; sed -n 1,10p "$tmp/sro.err" "$tmp/sro.cc"; ok=0; fi;
 ;;
+strict_rbs_const_object_index)
+if "$SPINEL" test/rbs-seed/strict_rbs_const_object_index.rb --rbs test/rbs-seed/sig --strict-rbs \
+     -o "$tmp/sci" >"$tmp/sci.err" 2>&1; then
+  "$tmp/sci" > "$tmp/sci.out" 2>/dev/null &&
+  cmp -s "$tmp/sci.out" test/rbs-seed/strict_rbs_const_object_index.expected || { echo "rbs-seed-test: FAIL (strict_rbs_const_object_index output mismatch)"; ok=0; };
+else echo "rbs-seed-test: FAIL (strict_rbs_const_object_index: --strict-rbs took an object's [] for a Struct's)"; sed -n 1,5p "$tmp/sci.err"; ok=0; fi;
+;;
 strict_rbs_dynamic_new)
 if "$SPINEL" test/rbs-seed/strict_rbs_dynamic_new.rb --rbs test/rbs-seed/sig --strict-rbs \
      -o "$tmp/sdn" >"$tmp/sdn.err" 2>&1; then

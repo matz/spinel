@@ -639,6 +639,9 @@ sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
     sp_raise_cls("TypeError", "expected a widened Array");
   return sp_PolyArray_delete((sp_PolyArray *)ary.v.p, item);
 }
+sp_RbVal sp_cext_rational(sp_RbVal a, sp_RbVal b) {
+  return sp_poly_kernel_rational_v_m(a, b, 2, 0, SP_OV_PROMOTE);
+}
 /* NUM2DBL, as CRuby's rb_num2dbl: a real number converts; nil, true, false
    and a String are a TypeError rather than Kernel#Float's parse */
 double sp_cext_num2dbl(sp_RbVal v) {
@@ -653,48 +656,43 @@ sp_RbVal sp_cext_rational_num(sp_RbVal v) { return sp_poly_numerator(v); }
 sp_RbVal sp_cext_rational_den(sp_RbVal v) { return sp_poly_denominator(v); }
 sp_RbVal sp_cext_complex_real(sp_RbVal v) { return sp_poly_real(v); }
 sp_RbVal sp_cext_complex_imag(sp_RbVal v) { return sp_poly_imaginary(v); }
-/* rb_integer_pack for a word order and byte order of the machine's own, in
-   two's complement: the words take the Integer's low bytes, and the answer
-   is its sign (-1, 0, +1), or +-2 when it does not fit, as CRuby's bary_pack
-   counts fitting: a positive Integer fits in the words' bits unsigned, a
-   negative one down to minus two to the bits less one (2**63 fits in a
-   64-bit word as 0x8000..., -(2**63) too, -(2**63) - 1 does not). */
-int sp_cext_integer_pack(sp_RbVal v, void *words, size_t numwords, size_t wordsize) {
-  size_t bytes = numwords * wordsize, nbits = bytes * 8;
+/* Write the low bytes least significant first. The bridge orders the words. */
+int sp_cext_integer_pack(sp_RbVal v, void *words, size_t total, int twos) {
   unsigned char *out = words;
-  int sign;
-  int64_t low;        /* the low 64 bits, two's complement */
-  int fits;
+  int sign, over;
   if (v.tag == SP_TAG_BIGINT) {
     sp_Bigint *b = (sp_Bigint *)v.v.p;
     SP_GC_ROOT(b);
     sign = sp_bigint_sign(b);
-    low = sp_unbox_i64(v);
-    intptr_t bl = sp_bigint_bit_length(b);   /* of the magnitude; of (magnitude - 1) when negative, as Integer#bit_length */
-    fits = sign >= 0 ? (size_t)bl <= nbits : (size_t)bl <= nbits - 1;
-  }
-  else if (v.tag == SP_TAG_INT) {
-    int64_t n = v.v.i;
-    sign = n < 0 ? -1 : n > 0 ? 1 : 0;
-    low = n;
-    if (bytes >= sizeof n) fits = 1;
-    else {
-      int64_t lo = bytes ? -((int64_t)1 << (nbits - 1)) : 0;
-      uint64_t hi = bytes ? (((uint64_t)1 << nbits) - 1) : 0;
-      fits = n < 0 ? n >= lo : (uint64_t)n <= hi;
+    size_t n = sp_bigint_to_le_bytes(b, out, total);
+    if (n < total) memset(out + n, 0, total - n);
+    /* Negative bit_length measures the magnitude minus one. In magnitude
+       mode the exact boundary -2**(8*total) also overflows. */
+    size_t bits = (size_t)sp_bigint_bit_length(b);
+    over = (bits + 7) / 8 > total;
+    if (!over && sign < 0 && !twos && bits % 8 == 0 && bits / 8 == total) {
+      size_t i = 0;
+      while (i < total && !out[i]) i++;
+      over = i == total;
     }
   }
-  else { sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer", sp_poly_class_name(v))); return 0; }
-  unsigned char raw[sizeof low];
-  memcpy(raw, &low, sizeof low);
-  int little = 1;
-  little = *(unsigned char *)&little;
-  for (size_t i = 0; i < bytes; i++) {
-    size_t k = little ? i : bytes - 1 - i;   /* the byte's significance */
-    out[i] = k < sizeof low ? raw[little ? k : sizeof low - 1 - k] : (sign < 0 ? 0xff : 0);
+  else if (v.tag == SP_TAG_INT) {
+    uint64_t u = v.v.i < 0 ? 0 - (uint64_t)v.v.i : (uint64_t)v.v.i;
+    sign = v.v.i < 0 ? -1 : v.v.i > 0;
+    uint64_t limit = sign < 0 && twos ? u - 1 : u;
+    over = total < sizeof limit && (limit >> (8 * total)) != 0;
+    for (size_t i = 0; i < total; i++, u >>= 8) out[i] = (unsigned char)u;
   }
-  if (!fits) return sign < 0 ? -2 : 2;
-  return sign;
+  else { sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Integer", sp_poly_class_name(v))); return 0; }
+  if (sign < 0 && twos) {
+    unsigned carry = 1;
+    for (size_t i = 0; i < total; i++) {
+      carry += (unsigned char)~out[i];
+      out[i] = (unsigned char)carry;
+      carry >>= 8;
+    }
+  }
+  return over ? sign * 2 : sign;
 }
 #ifdef SP_CEXT
 /* rb_sym2str uses the generated unit's frozen Symbol-name handle. */
@@ -15636,7 +15634,7 @@ static sp_RbVal sp_regexp_value_new(sp_int argc, const sp_RbVal *av) {
   }
   else {
     const char *s = sp_poly_arg_str_chk(av[0]); SP_GC_ROOT_STR(s);
-    p = re_compile(s, (int64_t)(s ? sp_str_byte_len(s) : 0), argc > 1 ? sp_re_opts_from_poly(av[1]) : 0);
+    return sp_box_obj(sp_re_new_string(s, argc > 1 ? sp_re_opts_from_poly(av[1]) : 0), SP_BUILTIN_REGEX);
   }
   return sp_box_obj((void *)sp_re_unfrozen(p), SP_BUILTIN_REGEX);
 }

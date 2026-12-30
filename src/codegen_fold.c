@@ -1,3 +1,5 @@
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "implicit_calls.h"
 #include "implied_calls.h"
@@ -4549,6 +4551,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
     else if (rbt == TY_NIL && acc_ty != TY_POLY && !fold_seed_slot_has_no_nil(acc_ty) &&
              !comp_ty_value_obj(c, acc_ty)) {
       buf_puts(&tail, "((void)("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, "), NULL)");
+    }
+    /* (a `break` or a `return`, in parentheses or not, gives no value, and renders as 0) */
+    else if (acc_ty == TY_POLY && (nt_kind(nt, an_paren_tail(nt, bb[bn - 1])) == NK_BreakNode ||
+                                   nt_kind(nt, an_paren_tail(nt, bb[bn - 1])) == NK_ReturnNode)) {
+      buf_puts(&tail, "((void)("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, "), sp_box_nil())");
     }
     else emit_expr(c, bb[bn - 1], &tail);
     g_pre = saved_pre;
@@ -13966,7 +13973,7 @@ static void emit_arm_arg(Compiler *c, Scope *arm, int a, int atmp_id, TyKind fro
    `&blk` used only by `.call`/`.nil?`) has no function of its own, and its
    arm was dropped, so the ancestor's method ran for that class (#3399 made
    the clone for the poly dispatch). -1 when neither exists. */
-/* dispatch_arm_scope, arm_takes_blk, and dispatch_arms_disagree are defined in call_plan.c / call_plan.h. */
+/* dispatch_arm_scope and arm_takes_blk are defined in call_plan.c / call_plan.h. */
 
 /* The method the shared temps of a dispatch on cid are laid out for when
    cid's chain has none: the first arm's, which every arm takes alike

@@ -26,11 +26,17 @@ static VALUE literal(VALUE self, VALUE receiver) {
     (void)self;
     return rb_funcall(receiver, rb_intern("area"), 0);
 }
+static VALUE by_id(VALUE self, VALUE receiver, VALUE name) {
+    (void)self;
+    ID id = rb_sym2id(name);
+    return rb_ary_new_from_args(3, rb_id2sym(id), rb_id2str(id), rb_funcall(receiver, id, 0));
+}
 void Init_symbol_ids(void) {
     VALUE mod = rb_define_module("CextSymbolIds");
     rb_define_module_function(mod, "call0", call0, 2);
     rb_define_module_function(mod, "call2", call2, 4);
     rb_define_module_function(mod, "iterate", iterate, 2);
     rb_define_module_function(mod, "name_of", name_of, 1);
+    rb_define_module_function(mod, "by_id", by_id, 2);
     rb_define_module_function(mod, "literal", literal, 1);
 }

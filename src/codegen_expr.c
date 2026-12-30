@@ -1,3 +1,4 @@
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include <ctype.h>
 

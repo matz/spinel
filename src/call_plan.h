@@ -820,6 +820,7 @@ int spread_keywords_count(const char *name);
 typedef struct { TyKind answer, bare, hash, array, conversion, class_value; } CallArmResults;
 void cplan_record_arm_results(Compiler *c, int id, TyKind rt, CallArmResults results);
 int cplan_class_builtin_arm(Compiler *c, int id, const char *name);
+int cplan_json_class_ret_disagrees(Compiler *c, int id);
 TyKind cplan_class_arm_result(Compiler *c, int id);
 TyKind cplan_splat_conversion(Compiler *c, int id);
 TyKind cplan_builtin_result(Compiler *c, int id, int omit_block);

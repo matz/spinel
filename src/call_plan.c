@@ -18033,9 +18033,39 @@ int cplan_class_builtin_arm(Compiler *c, int id, const char *name) {
          !is_define_method_name(name) && !is_new_name(name) && !cls_side_program_answers(c, id, name, CT_METHODS);
 }
 
+static int cls_side_program_ret_disagrees(Compiler *c, int id, const char *name, TyKind want) {
+  static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (unsigned i = 0; i < sizeof owners / sizeof *owners; i++) {
+    int k = comp_core_class(c, owners[i]);
+    int mi = k >= 0 ? call_target(c, id, k, name, CT_METHODS, NULL) : -1;
+    if (mi >= 0 && c->scopes[mi].ret != want && c->scopes[mi].ret != TY_UNKNOWN) return 1;
+  }
+  return 0;
+}
+
+/* an_user_ret_disagrees covers instances. A boxed or Class receiver can
+   also be a class or module with a singleton to_json. */
+int cplan_json_class_ret_disagrees(Compiler *c, int id) {
+  if (cplan_builtin_call(c, id)) return 0;
+  int nr;
+  const int *rp = comp_name_responders(c, "to_json", 1, &nr);
+  for (int i = 0; i < (rp ? nr : c->nclasses); i++) {
+    int mi = rp ? rp[2 * i + 1] : call_target(c, id, i, "to_json", CT_CMETHOD, NULL);
+    if (mi >= 0 && c->scopes[mi].ret != TY_STRING && c->scopes[mi].ret != TY_UNKNOWN) return 1;
+  }
+  return 0;
+}
+
 TyKind cplan_class_arm_result(Compiler *c, int id) {
   const BuiltinResult *r = arm_results_for(c, id, view_call_name(c, id));
   if (!r || comp_ntype(c, r->recv) != TY_CLASS || nt_ref(c->nt, id, "block") >= 0) return TY_UNKNOWN;
+  /* A program's to_json on the class side shares the boxed result
+     with singleton methods when any class-side or singleton to_json
+     can return a non-String. */
+  if (r->results.class_value == TY_STRING && sp_streq(view_call_name(c, id), "to_json") && sp_feature_required("json") &&
+      cls_side_program_answers(c, id, "to_json", CT_METHODS) &&
+      (cplan_json_class_ret_disagrees(c, id) || cls_side_program_ret_disagrees(c, id, "to_json", TY_STRING)))
+    return TY_POLY;
   return r->results.class_value;
 }
 

@@ -2581,8 +2581,8 @@ sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {recv = sp_arr_res(recv); 
   else if (recv.cls_id == SP_BUILTIN_PTR_ARRAY && src.cls_id == SP_BUILTIN_PTR_ARRAY) {
     /* a pointer array takes another's elements when they are of its kind (#4486) */
     sp_PtrArray *d = (sp_PtrArray *)recv.v.p, *sa = (sp_PtrArray *)src.v.p;
-    if (d == sa) return recv;
     if (d->frozen) { sp_raise_frozen_array_at(d, SP_BUILTIN_PTR_ARRAY); return recv; }
+    if (d == sa) return recv;
     for (sp_int i = 0; i < sa->len; i++) (void)sp_PtrArray_elem_unbox(d, sp_PtrArray_elem_box(sa, sa->data[i]));
     sp_gc_wb((void *)d);
     d->len = 0;
@@ -2597,6 +2597,7 @@ sp_RbVal sp_poly_replace(sp_RbVal recv, sp_RbVal src) {recv = sp_arr_res(recv); 
     sp_typed_array_replace_boxed(recv, src);
   else if (recv.cls_id == SP_BUILTIN_POLY_ARRAY) {
     sp_PolyArray *d = (sp_PolyArray *)recv.v.p;
+    if (src.v.p == (void *)d) return recv;
     d->len = 0;
     switch (src.cls_id) {
       case SP_BUILTIN_INT_ARRAY: { sp_IntArray *s = (sp_IntArray *)src.v.p; for (sp_int i = 0; i < s->len; i++) sp_PolyArray_push(d, sp_IntArray_box_elem(s, i)); break; }

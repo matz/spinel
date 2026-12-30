@@ -15817,3 +15817,26 @@ int init_accepts_kw_call(Compiler *c, int initm, const int *argv, int argc) {
   if (nkw == 0 && !has_kwrest && ne > 0 && !kwsplat) return 0;
   return 1;
 }
+
+int an_local_block(NodeTable *nt, int id) {
+  const int *parent = nt_parents(nt);
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(k)) break;
+    if (nt_is_block_kind(k)) return p;
+  }
+  return -1;
+}
+
+/* A block-local is fresh on each invocation, so closures created in
+   different iterations can keep different values. */
+void an_add_block_local(NodeTable *nt, int block, const char *name) {
+  if (block < 0 || nt_scope_has_local(nt, block, name)) return;
+  int n = 0;
+  const char *const *locals = nt_scope_locals(nt, block, &n);
+  const char **names = sp_xmalloc(((size_t)n + 1) * sizeof *names);
+  for (int i = 0; i < n; i++) names[i] = locals[i];
+  names[n] = name;
+  nt_scope_locals_set(nt, block, names, n + 1);
+  free(names);
+}

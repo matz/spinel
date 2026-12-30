@@ -12977,31 +12977,8 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   scope_local_intern(sc, vn);
   /* (fresh in each run of an enclosing block, as the Symbol local's is: two
      procs made in one walk keep their own Symbols) */
-  const int *par = nt_parents_pin(nt);
-  sv_block_local(nt, par, id, vn);
-  nt_parents_unpin(nt);
+  an_add_block_local(nt, an_local_block(nt, id), vn);
   return 1;
-}
-
-/* Make `vn` a local of the innermost block or lambda node `id` is in, as the
-   parser lists a block's own locals: a block-local is fresh in each run of
-   its block, so a proc made in one iteration keeps that iteration's value,
-   where a slot of the method's frame would have handed every one the last. The block, or -1. */
-int sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn) {
-  for (int p = parent[id]; p >= 0; p = parent[p]) {
-    NodeKind k = nt_kind(nt, p);
-    if (nt_is_scope_owner_kind(k)) return -1;
-    if (!nt_is_block_kind(k)) continue;
-    int ln = 0;
-    const char *const *ls = nt_scope_locals(nt, p, &ln);
-    const char **nl = sp_xmalloc(((size_t)ln + 1) * sizeof *nl);
-    for (int i = 0; i < ln; i++) nl[i] = ls[i];
-    nl[ln] = vn;
-    nt_scope_locals_set(nt, p, nl, ln + 1);
-    free(nl);
-    return p;
-  }
-  return -1;
 }
 
 /* Intern the same kinds and names emission will publish before the
@@ -13275,11 +13252,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     nt_node_set_ref(nt, id, "body", stmts);
     comp_stamp_scope_from(c, base, id);
     if (sc2) lv_set_type(scope_local_intern(sc2, vn), TY_SYMBOL);
-    {
-      const int *bpar = nt_parents_pin(nt);
-      sv_block_local(nt, bpar, id, vn);
-      nt_parents_unpin(nt);
-    }
+    an_add_block_local(nt, an_local_block(nt, id), vn);
     changed = 1;
   }
   free(cands);

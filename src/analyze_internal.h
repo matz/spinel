@@ -1146,7 +1146,9 @@ int dsend_waits(const NodeTable *nt, int id);   /* a send whose calls wait for i
 int dsend_slot_set(Compiler *c, int slot, int hold, int val, int base);
 int in_defined_operand(Compiler *c, int id);
 int psb_may_be_symbol(Compiler *c, int node);
-int sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
+/* The innermost enclosing block or lambda in this frame, or -1. */
+int an_local_block(NodeTable *nt, int id);
+void an_add_block_local(NodeTable *nt, int block, const char *name);
 int desugar_proc_expr_block_arg(Compiler *c);
 int desugar_to_hash_splat(Compiler *c);
 int desugar_kernel_array_conv(Compiler *c);

@@ -18792,7 +18792,7 @@ static int dsend_drop_vis_block(Compiler *c) {
   return changed;
 }
 static int fwd_split_safe_nav(Compiler *c, int id);
-static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix, int *ex, TyKind ty, int order,
+static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix, int decl, int *ex, TyKind ty, int order,
                                int ahead_all, int **ahead, int *nahead);
 static int fwd_hoist_temp(Compiler *c, int id, int k, int e, int *stm, int *ns);
 static int fwd_arg_slots(const NodeTable *nt, int a);
@@ -20938,12 +20938,9 @@ static int dsend_hold_block(Compiler *c, int id) {
   if (made) nt_node_set_ref(nt, id, "receiver", fwd_hoist_temp(c, id, DSA_TEMP, recv, &held, &nh));
   if (due) {
     int blk = nt_ref(nt, id, "block"), ex = nt_paren_peel(nt, nt_ref(nt, blk, "expression"));
-    fwd_hoist_callable(c, id, blk, "__dsblk", &ex, TY_UNKNOWN, 1, 1, &ahead, &n);
-    int slot = ahead[n - 1];
-    dsend_slot_pair(nt, blk, slot);
-    /* (fresh in each run of a block around the send, for a call that keeps the block) */
-    int in = sv_block_local(nt, nt_parents(nt), id, nt_str(nt, slot, "name"));
-    if (in >= 0) { nt_decl_in(nt, slot, in); nt_decl_in(nt, ex, in); }
+    int decl = an_local_block(nt, id);
+    fwd_hoist_callable(c, id, blk, "__dsblk", decl, &ex, TY_UNKNOWN, 1, 1, &ahead, &n);
+    dsend_slot_pair(nt, blk, ahead[n - 1]);
   }
   int *stm = sp_xmalloc(sizeof(int) * (size_t)(nh + n + 1));
   if (nh) stm[0] = held;
@@ -25664,8 +25661,6 @@ static int tp_enclosing_stmt(Compiler *c, int id, int *out_st, int *out_idx) {
   return tp_find_stmt(c, c->scopes[sc].body, id, sc, -1, -1, out_st, out_idx);
 }
 
-static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix, int *ex, TyKind ty, int order,
-                               int ahead_all, int **ahead, int *nahead);
 static int fwd_call_arg_acts(Compiler *c, const int *av, int k);
 /* Whether call r, a block argument's call's receiver, may make the Enumerator the call iterates, whose yield shape
    it gives (`a.each_with_index.map(&f)`): a `to_a` the call is routed through (enum_hop, enum_recv), a blockless
@@ -25798,7 +25793,7 @@ static int hoist_block_arg_temp(Compiler *c, int id, int blk, const char *prefix
   }
   if (order && fwd_operands_stage_before(c, id, val_node)) {
     int *ahead = NULL, nahead = 0;
-    fwd_hoist_callable(c, id, blk, prefix, &val_node, lty, 1, 1, &ahead, &nahead);
+    fwd_hoist_callable(c, id, blk, prefix, -1, &val_node, lty, 1, 1, &ahead, &nahead);
     comp_stamp_new_scope(c, base, encl);
     if (ahead) { fwd_wrap_call(c, id, ahead, nahead); free(ahead); }
     return 1;
@@ -27043,15 +27038,23 @@ static void fwd_arm_own_args(NodeTable *nt, int id) {
    each call's arguments from the innermost call the block argument's call iterates through (fwd_iter_chain) out.
    With `ahead_all` the statements come back in *ahead for fwd_wrap_call; otherwise they take the receiver's place,
    in parentheses. */
-static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix, int *ex, TyKind ty, int order,
+static void fwd_hoist_callable(Compiler *c, int id, int blk, const char *prefix, int decl, int *ex, TyKind ty, int order,
                                int ahead_all, int **ahead, int *nahead) {
   NodeTable *nt = (NodeTable *)c->nt;
-  char tn[128];
-  snprintf(tn, sizeof tn, "%s_%s", prefix, comp_node_tag(c, id));
+  char written[128];
+  snprintf(written, sizeof written, "%s_%s", prefix, comp_node_tag(c, id));
+  /* A block declaration needs the same minted slot in its locals list,
+     the enclosing frame, and every read or write, including clones. */
+  const char *tn = decl < 0 ? written : nt_slot_name(nt, written, comp_node_tag(c, decl));
   int orig_ex = *ex;
   int w = ast_lvar_write(nt, tn, *ex);
   scope_local_intern(comp_scope_of(c, id), tn);
   int r = ast_lvar_read(nt, tn);
+  if (decl >= 0) {
+    an_add_block_local(nt, decl, tn);
+    nt_decl_in(nt, w, decl);
+    nt_decl_in(nt, r, decl);
+  }
   nt_node_set_ref(nt, blk, "expression", r);
   *ex = r;
   /* (the iterated calls stay the receiver: fwd_iter_chain; a call answering its receiving Enumerator answers the
@@ -27200,7 +27203,7 @@ static int fwd_order_ignored_block_arg(Compiler *c, int id, int blk, int ex) {
   if (!acts || (fwd_stable_operand(c, ex) && cplan_block_arg_builtin_binds(c, id))) return 0;
   nt_node_set_int(nt, blk, "fwd_ign_ordered", 1);
   int *ahead = NULL, nahead = 0, base = nt->count, encl = c->nscope[id];
-  fwd_hoist_callable(c, id, blk, "__fwdc", &ex, TY_UNKNOWN, 1, 1, &ahead, &nahead);
+  fwd_hoist_callable(c, id, blk, "__fwdc", -1, &ex, TY_UNKNOWN, 1, 1, &ahead, &nahead);
   comp_stamp_new_scope(c, base, encl);
   if (ahead) { fwd_wrap_call(c, id, ahead, nahead); free(ahead); }
   return 1;
@@ -30438,7 +30441,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     int may_hash = !fi.anon && !(fi.convert && (fi.blk_nilable || conv_ahead)) &&
                    fi.ct == TY_POLY && fwm_operand(c, ex, 'h', psb_may_be_hash);
     if (fi.hoist)
-      fwd_hoist_callable(c, id, blk, "__fwdc", &ex, TY_UNKNOWN,
+      fwd_hoist_callable(c, id, blk, "__fwdc", -1, &ex, TY_UNKNOWN,
                          nil_hoist || conv_ahead || fi.capture || (ex >= 0 && nt_kind(nt, ex) == NK_CallNode && !bo_may_act(c, ex)),
                          nil_hoist || conv_ahead || kloop || kcatch || nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, id, "receiver"))),
                          &ahead, &nahead);

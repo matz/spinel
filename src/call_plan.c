@@ -140,7 +140,7 @@ struct CplanMemo {
     char **key; unsigned char *ans; int cap, n;
     unsigned gen, shape; int nscopes, nclasses;
   } pnuc;
-  /* ct_enf_byte per-node visibility/block cache */
+  /* ct_enf_byte per-node visibility cache */
   struct {
     unsigned char *tab; int cap, n_count, n_scopes, n_classes;
     const NodeTable *nt; NtStamp st;
@@ -1388,9 +1388,9 @@ static int cplan_call_enforces_vis(Compiler *c, int id) {
          !comp_ignore_visibility(c, id) && nt_kind(nt, recv) != NK_SelfNode;
 }
 static int object_protected_open(Compiler *c, int id);
-/* Per-node 1-byte cache of ct_enforce_flags + has_block:
-   0 = uncached; otherwise bit 2 = has_block, bits 0..1 = (0->1, CT_PUBLIC->2,
-   CT_PUBLIC|CT_PROTECTED->3). Avoids repeated nt_ref("block"/"receiver"),
+/* Per-node 1-byte cache of ct_enforce_flags:
+   0 = uncached; otherwise bits 0..1 = (0->1, CT_PUBLIC->2,
+   CT_PUBLIC|CT_PROTECTED->3). Avoids repeated nt_ref("receiver"),
    nt_str("name"), and object_protected_open walks on every call_target ask. */
 static unsigned char ct_enf_byte(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -1436,8 +1436,7 @@ static unsigned char ct_enf_byte(Compiler *c, int id) {
                          ? CT_PROTECTED : 0);
     }
   }
-  unsigned char code = (unsigned char)((enf == 0 ? 1u : (enf & CT_PROTECTED) ? 3u : 2u) |
-                                       (nt_ref(nt, id, "block") >= 0 ? 4u : 0u));
+  unsigned char code = enf == 0 ? 1u : (enf & CT_PROTECTED) ? 3u : 2u;
   if (plain) cm->ct_enf.tab[id] = code;
   return code;
 }
@@ -1448,8 +1447,7 @@ static unsigned ct_enforce_flags(Compiler *c, int id) {
   unsigned char code = ct_enf_byte(c, id) & 3u;
   return code == 1u ? 0u : code == 2u ? CT_PUBLIC : (CT_PUBLIC | CT_PROTECTED);
 }
-/* See call_plan.h. A call with a block binds no entry (a yielding method is
-   called through the proc form of one version), so it asks with none. */
+/* See call_plan.h. */
 unsigned ct_vis_flags(Compiler *c, int id, const char *name, unsigned flags) {
   /* (what each flag does to the face: CT_PUBLIC and CT_PROTECTED are the
      face itself; CT_NOFACE says the ask has none; CT_OWN, CT_TOP,
@@ -1463,7 +1461,6 @@ unsigned ct_vis_flags(Compiler *c, int id, const char *name, unsigned flags) {
   if ((flags & ~(CT_WRITER | CT_CMETHOD)) || id < 0) return flags;
   if ((flags & CT_CMETHOD) && !elab_method_vis_varies(c, name)) return flags;
   unsigned char b = ct_enf_byte(c, id);
-  if (b & 4u) return flags;
   unsigned char code = b & 3u;
   return flags | (code == 1u ? 0u : code == 2u ? CT_PUBLIC : (CT_PUBLIC | CT_PROTECTED));
 }
@@ -10635,19 +10632,6 @@ static int ver_arms_closed(Compiler *c, int rcls, const char *name, int face, in
   }
   return !closed && !open ? -2 : closed && open ? -1 : closed;
 }
-/* The visibility the arm of the version of name whose def is node def
-   on rcls's instance side takes (elab_version_vis; its def's where only
-   the run tells: a call with a block binds no entry), -1 for none. */
-static int ver_def_vis(Compiler *c, int rcls, const char *name, int def) {
-  ElabVersion vs[VER_MAX_ARMS];
-  int nv = elab_chain_versions(c, rcls, 0, name, vs, VER_MAX_ARMS);
-  for (int i = 0; i < nv; i++)
-    if (vs[i].v->node == def) {
-      int v = elab_version_vis(c, &vs[i]);
-      return v >= 0 ? v : vs[i].v->vis;
-    }
-  return -1;
-}
 /* Does a version of name on program class rcls's chain (side sg) take a
    visibility only the run tells (elab_version_vis -1: a word under a
    condition, or one a method body runs), which its face entry's arm reads
@@ -10687,6 +10671,10 @@ static int ver_faces_split(Compiler *c, int rcls, int sg, const char *name, int 
     else open = 1;
   }
   return closed && open;
+}
+/* See call_plan.h. */
+int cplan_entry_may_open(Compiler *c, int t, int k, const char *name) {
+  return ver_scope_faced(c, t) && (ver_vis_runs(c, k, 0, name) || ver_faces_split(c, k, 0, name, VF_PUBLIC));
 }
 /* The face of the entry a call asked with flags binds on rcls's side sg,
    for a call that enforces visibility (CT_PUBLIC) on a root class's
@@ -32430,10 +32418,6 @@ static int cplan_root_method_ex(Compiler *c, int call, const char *cls, const ch
            every version is closed to it, and otherwise per version, by the
            face of the entry it binds: ct_face_for) */
         int face = ct_flags_face(ct_enforce_flags(c, call)), v = -1, st = face ? ver_arms_closed(c, k, name, face, &v) : -2;
-        /* (a call with a block binds no entry: a yielding method's call
-           is made through the proc form of one version, so it stays
-           closed on the top-level def's version, as before) */
-        if (st == -1 && tm >= 0 && nt_ref(c->nt, call, "block") >= 0 && ver_closed_to(v = ver_def_vis(c, k, name, c->scopes[tm].def_node), face)) st = 1;
         if (st != 1) return -1;
         /* (and, for a name a builtin answers, only where a version has run:
            a call that may run before every one reaches the builtin's, as
@@ -38755,6 +38739,9 @@ static int mm_hook_taken_out(Compiler *c, int hook) {
 static int mm_late_cell(Compiler *c, int id, int k, char cell[32]) {
   MmOwner o = id >= 0 ? cplan_mm_owner_run(c, id, k, 0) : cplan_mm_owner(c, -1, k, 0);
   if (o.hook < 0 || o.run == MM_RAN || c->scopes[o.hook].entry != ENTRY_NONE) return 0;
+  /* (one ahead of a superclass's: the call of the hook finds that one until this one is there) */
+  int up = c->scopes[o.hook].class_id >= 0 ? comp_super_parent(c, c->scopes[o.hook].class_id, 0) : -1;
+  if (up >= 0 && cplan_mm_owner(c, -1, up, 0).hook >= 0) return 0;
   /* (one its class body makes before any object of the class is there at each call) */
   ElabVersion v[2];
   if (id < 0 && mm_hook_versions(c, o.hook, v, 2) == 1 && v[0].v->early) return 0;

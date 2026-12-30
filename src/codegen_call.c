@@ -16708,9 +16708,10 @@ void emit_vis_cell_eq(Compiler *c, const LocalVar *g, int vis, Buf *b) {
   else
     buf_printf(b, "gv_%s == %dLL", g->name, vis);
 }
+static int emit_pinned_vis_raise(Compiler *c, int id, Buf *b);
 /* --plan-check: a call refused for its visibility binds no method */
 int emit_vis_refusal(Compiler *c, int id, Buf *b) {
-  int r = emit_vis_refusal_x(c, id, b, 0, -1);
+  int r = emit_pinned_vis_raise(c, id, b) || emit_vis_refusal_x(c, id, b, 0, -1);
   if (r && g_plan_check) ucall_refused(id);
   return r;
 }
@@ -18037,7 +18038,7 @@ static int emit_pinned_vis_raise(Compiler *c, int id, Buf *b) {
   if (!vis) return 0;
   const NodeTable *nt = c->nt;
   Scope *entry = comp_scope_of(c, id);
-  const char *vnm = comp_scope_user_name(entry);
+  const char *vnm = comp_scope_user_name(entry->pf_source ? &c->scopes[entry->pf_source - 1] : entry);
   int vac = 0; const int *vav = call_args(nt, id, &vac);
   /* the entry's own `*rest, **kw` (a splat entry's arms forward them): the
      list is built here, the rest and the keywords when there are any */

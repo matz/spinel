@@ -374,6 +374,9 @@ int cplan_capture_uses_default_missing(Compiler *c, int k);
    false (the method desugar_missing_method_obj made, its scope on t's
    def); -1 for a target no such test guards. */
 int cplan_missing_guard(Compiler *c, int t);
+/* Is scope t an entry whose arms test the visibility of name's versions on class k's instances, some of them open to a call
+   that enforces it at some point of the run? */
+int cplan_entry_may_open(Compiler *c, int t, int k, const char *name);
 /* What capture id binds for t, an arm of its target's guard: the
    method_missing Method (cplan_capture_missing) where t is the stand-in a
    later include put in front of no method (inc_super_behind), else t's

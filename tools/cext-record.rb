@@ -94,7 +94,7 @@ module CextRecord
 
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
-               rb_path2class].freeze
+               rb_path2class rb_str_append rb_str_buf_append].freeze
 
   # What the C of an extension can hand back to Ruby (the manifest's "host"):
   # what it was handed, what it makes, what it looks up. The host is closed
@@ -150,6 +150,7 @@ module CextRecord
     rb_str_intern rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
     rb_str_new_shared rb_str_new_static rb_str_subseq
     rb_str_inspect rb_str_dump
+    rb_str_append rb_str_buf_append
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
@@ -199,6 +200,7 @@ module CextRecord
       case t
       when "rb_exc_new_str"
         # StringValue in the bridge can send both calls.
+      when "rb_str_append", "rb_str_buf_append"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 1])
       when "rb_class_new_instance_kw"

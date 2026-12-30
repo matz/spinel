@@ -1049,6 +1049,14 @@ void rb_str_set_len(VALUE v,long len) {
     cext_mark_str_ext_writable(s);
     sp_fd_publish(s);
 }
+extern sp_RbVal sp_poly_str_shl_builtin(sp_RbVal,sp_RbVal);
+VALUE rb_str_append(VALUE v,VALUE s) {
+    (void)string(v);
+    StringValue(s);
+    sp_poly_str_shl_builtin(sp_cext_rbval(v),sp_cext_rbval(s));
+    return v;
+}
+VALUE rb_str_buf_append(VALUE v,VALUE s) { return rb_str_append(v,s); }
 VALUE rb_str_buf_new(long capacity) {
     if(capacity<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
     return sp_cext_value(sp_box_obj(cext_str_alloc(NULL,0,capacity,1),SP_BUILTIN_STRBUF));

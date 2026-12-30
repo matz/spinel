@@ -1,0 +1,47 @@
+/x\.y|(?i-mx:y)|z/
+/(?-mix:a)|(?-mix:b)/
+/(?-mix:q)|(?-mix:a)|(?-mix:b)/
+/(?-mix:a)|(?-mix:b)|(?-mix:q)/
+/a/
+/a|(?-mix:b)/
+/a/
+/a|b\.c|d/
+/(?!)/
+/a|(?-mix:b)/
+/a|b/
+TypeError: no implicit conversion of Array into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+/(?!)/
+/k/
+/k/
+TypeError: no implicit conversion of Array into String
+/c|a|b/
+/a|b/
+/a|b|c/
+true
+2
+TypeError: no implicit conversion of nil into String
+/a|b/
+/a/
+/a|o\.k|(?m-ix:b)/
+/a|o\.k|(?m-ix:b)/
+/a|o\.k|(?m-ix:b)|z/
+/q/
+TypeError: no implicit conversion of Array into String
+arg a
+arg b
+arg c
+/a|b|c/
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+/a/
+/a/
+/a|b/
+TypeError: no implicit conversion of Integer into String
+/y|x/
+/k|(?-mix:j)/
+/k|l/
+/x|k/
+TypeError: no implicit conversion of Integer into String
+/(?-mix:a)|(?-mix:b)/

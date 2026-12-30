@@ -3505,6 +3505,8 @@ static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
    elements, each a checked operand as above; any other value is the lone
    operand. */
 mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v);
+/* ...and of the operands gathered into a: the call's arguments where args, one of which may be the Array of them */
+mrb_regexp_pattern *sp_re_union_gathered(sp_PolyArray *a, int args);
 /* A boxed value entering a PATH slot (File, Dir and IO's path arguments).
    CRuby's rb_get_path asks #to_path before #to_str, which is how a Pathname,
    or any user class that names a file, is accepted wherever a String path is.

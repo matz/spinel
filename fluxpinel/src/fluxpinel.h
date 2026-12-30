@@ -417,27 +417,16 @@ typedef struct FxFrame {
                                  the method; NULL for a method of a call, whose
                                  entry is the first one of its owner that was
                                  there at the call (gen) */
-  unsigned gen;               /* fx_methods_gen at the call of the method */
-  int singleton_defs;         /* 1: inside class << self; 2: after module_function;
-                                 3: instance_eval of an object, whose singleton
-                                 methods Fluxpinel does not model; 4: instance_eval
-                                 of a class, where only a def is a class method */
-  int vis;                    /* the default visibility of a def here (FX_VIS_*): a
-                                 block frame uses that of its scope (fx_vis_frame) */
-  int vis_scope;              /* a block frame with a scope of its own: a class
-                                 body of Class.new, or a define_method body */
   struct FxFrame *parent;   /* a block frame: the frame of the enclosing scope */
   const FxBlock *block;     /* the block of the method, for yield; NULL for none */
   sp_RbVal *it;               /* the slot of `it` (a rooted slot after the locals) */
   sp_RbVal *anon;             /* [0]: anonymous *rest, [1]: anonymous **kwrest, also
                                  what `...` takes (rooted slots after `it`) */
   uint64_t serial;            /* unique to this frame, for FxBlock.serial */
-  int lambda;                 /* a lambda frame: return leaves it */
   int depth;                  /* the index of this frame in its frame stack */
+  unsigned gen;               /* fx_methods_gen at the call of the method */
   FxFrameStack *fs;         /* the frame stack of the fiber that runs it */
-  int heap;                   /* the frame of a FxEnv */
   uint64_t flips;             /* the flip-flops that are on, in the frame of a method or of an eval (fx_flip_flop) */
-  int eval_top;               /* the first frame of an eval, which has its own flip-flops */
   struct FxEnv *env;        /* a frame on the C stack: its heap copy, once a
                                  Proc keeps it; a GC root */
   const pm_node_t *body;      /* a class body frame: the body node, whose end
@@ -445,6 +434,18 @@ typedef struct FxFrame {
   /* the scope that the label of a block written here tells, also after this frame has ended */
   const FxMethod *bt_method;
   const char *bt_cls;
+  uint8_t singleton_defs;     /* 1: inside class << self; 2: after module_function;
+                                 3: instance_eval of an object, whose singleton
+                                 methods Fluxpinel does not model; 4: instance_eval
+                                 of a class, where only a def is a class method */
+  uint8_t vis;                /* the default visibility of a def here (FX_VIS_*): a
+                                 block frame uses that of its scope (fx_vis_frame) */
+  uint8_t vis_scope;          /* a block frame with a scope of its own: a class
+                                 body of Class.new, or a define_method body */
+  uint8_t lambda;             /* a lambda frame: return leaves it */
+  uint8_t heap;               /* the frame of a FxEnv */
+  uint8_t eval_top;           /* the first frame of an eval, which has its own flip-flops */
+  uint8_t extra_slots;        /* the heap copy needs it or the anonymous parameters */
   uint8_t bt_scope, bt_single, bt_levels;
 } FxFrame;
 
@@ -455,7 +456,7 @@ typedef struct FxEnv {
   FxFrame frame;            /* first: a pointer to the frame is one to the env */
   FxFrame *stack;           /* the frame on the C stack; valid while that is live */
   size_t nslots;
-  sp_RbVal slots[];           /* the locals, `it` and the two anonymous slots */
+  sp_RbVal slots[];           /* the locals, then optional slots for `it` and forwarding */
 } FxEnv;
 
 /* A pending jump out of the statement under evaluation. A break in a

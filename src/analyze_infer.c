@@ -7630,6 +7630,12 @@ static int infer_poly_core_face(Compiler *c, int id, const char *name, int recv,
      type the call is UNKNOWN, and emit_boxed's untyped arm renders
      `(expr, sp_box_nil())` -- it evaluates the answer and throws it away. */
   if (sp_streq(name, "encoding") && argc == 0) { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
+  /* Data#with on a boxed receiver: mirrors PC_WITH in codegen_call_recv.c so
+     zero-argument `d.with` stays TY_POLY rather than TY_UNKNOWN. */
+  if (blk < 0 && is_with_name(name) &&
+      (argc == 0 || (argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode)) &&
+      !cplan_boxed_own_arm(c, name, argc))
+    { *out = an_poly_concrete(c, id, name, TY_POLY); return 1; }
   /* a boxed Thread's thread variables: the value, boxed (sp_poly_thread_tls) */
   if (blk < 0 &&
       ((argc == 1 && (sp_streq(name, "thread_variable_get") || sp_streq(name, "thread_variable?"))) ||

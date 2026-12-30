@@ -21434,7 +21434,7 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
     { "byteslice",     PC_BYTESLICE, 1, 2, NULL,            0 },
     { "scrub",         PC_SCRUB,     1, 1, NULL,            0 },
     { "encode",        PC_ENCODE,    1, 3, NULL,            0 },
-    { "with",          PC_WITH,      1, 1, NULL,            0 },
+    { "with",          PC_WITH,      0, 1, NULL,            0 },
     { "getbyte",       PC_GETBYTE,   1, 1, NULL,            0 },
     { "unpack1",       PC_UNPACK1,   1, 1, NULL,            0 },
   };
@@ -21612,9 +21612,14 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
          copy-update constructor (#2890). The receiver runs first, then each
          element in source order with its own hoists (in the caller's prelude
          they ran before the receiver); a `**hash` binds its keys over the ones
-         before it, as a later key does. */
-      if (rt == TY_POLY && nt_kind(nt, argv[0]) == NK_KeywordHashNode &&
+         before it, as a later key does. With no arguments, pass nil so
+         sp_obj_with returns self for a Data and raises NoMethodError otherwise. */
+      if (rt == TY_POLY && (argc == 0 || nt_kind(nt, argv[0]) == NK_KeywordHashNode) &&
           !cplan_boxed_own_arm(c, "with", argc)) {
+        if (argc == 0) {
+          buf_puts(b, "sp_poly_with_m("); emit_expr(c, recv, b); buf_puts(b, ", sp_box_nil())");
+          return 1;
+        }
         int tr = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", tr); emit_expr(c, recv, b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", tr);

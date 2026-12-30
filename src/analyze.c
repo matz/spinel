@@ -43002,17 +43002,42 @@ static int an_lower_yielders(Compiler *c) {
   return lowered_recursive_yield;
 }
 
+/* Would the splices of method m copy too many arms of its sends of a run-time name (narms, per scope)? A method_missing
+   that hands its name and block on (Delegator's) is called from each arm of a send that reaches it, and each splice
+   would hold the arms of its own. */
+enum { SPLICED_ARMS_MAX = 64 };
+static long *send_arms_by_scope(Compiler *c) {
+  long *narms = NULL;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    int n = 0;
+    (void)nt_arr(c->nt, id, "dyn_send_arms", &n);
+    const Scope *m = n > 0 ? comp_scope_of(c, id) : NULL;
+    if (!m || !m->yields || !m->name || !m->blk_param || !m->blk_param[0]) continue;
+    if (!narms) narms = sp_xcalloc((size_t)c->nscopes, sizeof *narms);
+    narms[m->idx] += n;
+  }
+  return narms;
+}
+static int splices_too_many_arms(Compiler *c, const Scope *m, const long *narms) {
+  long sites = 0;
+  if (!narms || !narms[m->idx]) return 0;
+  for (int x = an_calls_named_first(c, m->name); x >= 0; x = an_calls_named_next(x)) sites++;
+  return narms[m->idx] * sites > SPLICED_ARMS_MAX;
+}
+
 /* A method spliced at its callers whose named block parameter a lifted
    block captures (its cell) is written as a function, which has the Proc
-   to capture. 1 when a method changed. */
+   to capture; so is one whose arms the splices would copy too many times.
+   1 when a method changed. */
 static int an_unsplice_captured_block_params(Compiler *c) {
   int any = 0;
+  long *narms = send_arms_by_scope(c);
   for (int again = 1; again; ) {
     again = 0;
     for (int mi = 1; mi < c->nscopes; mi++) {
       Scope *m = &c->scopes[mi];
       LocalVar *bl = m->yields && m->blk_param && m->blk_param[0] ? scope_local(m, m->blk_param) : NULL;
-      if (!bl || !bl->is_cell || scope_has_yield_node(c, m)) continue;
+      if (!bl || (!bl->is_cell && !splices_too_many_arms(c, m, narms)) || scope_has_yield_node(c, m)) continue;
       m->yields = 0;
       spliced_rest_poison(c, m);
       scope_set_ret(m, pinned_guard_unpin_ret(c, mi));
@@ -43022,6 +43047,7 @@ static int an_unsplice_captured_block_params(Compiler *c) {
     }
     if (again) mark_proc_captures(c);
   }
+  free(narms);
   return any;
 }
 

@@ -33,6 +33,23 @@ int main(void) {
     rb_gc_unregister_address(&registered);
     for (int i = 0; i < 256 && sp_cext_handle_count(); ++i) sp_gc_collect();
     assert(sp_cext_handle_count() == 0);
+    /* A protected data object marks its child at a full collection.
+       The next minor sweeps skip the old holder. */
+    {
+        sp_RbVal number = {SP_TAG_FLT, 0, {.f = 1e300}};
+        VALUE child = sp_cext_value(number);
+        rb_gc_mark(child);
+        sp_cext_sweep_handles(1);
+        for (int i = 0; i < 2; i++) {
+            ++sp_gc_mark_gen;
+            sp_cext_sweep_handles(0);
+            assert(sp_cext_handle_count() == 1);
+            assert(sp_cext_rbval(child).v.f == 1e300);
+        }
+        ++sp_gc_mark_gen;
+        sp_cext_sweep_handles(1);
+        assert(sp_cext_handle_count() == 0);
+    }
     /* A class name large enough to use malloc instead of a slab slot. */
     {
         char *bytes = sp_str_alloc(4096);

@@ -13201,28 +13201,18 @@ static int cva_named(const NodeTable *nt, int attr, const ANameHash *h) {
   return 0;
 }
 static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd);
-int desugar_cond_visibility_attrs(Compiler *c) {
+/* See analyze_internal.h. */
+int attr_words_to_defs(Compiler *c, const ANameHash *h) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const char *const words[] = { "public", "private", "protected", NULL };
-  ANameHash h = {0};
-  const int *par = NULL;
-  int any = 0, changed = 0;
-  for (int w = 0; words[w]; w++)
-    for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
-      int an = 0;
-      nt_call_args(nt, id, &an);
-      if (!an || nt_ref(nt, id, "receiver") >= 0) continue;
-      if (!par) par = comp_parent_map(c);
-      if (cva_under_condition(nt, par, id)) { cva_names(nt, id, &h); any = 1; }
-    }
-  for (int d = 0, n0 = any ? nt->count : 0; d < n0; d++) {
+  int changed = 0;
+  for (int d = 0, n0 = nt->count; d < n0; d++) {
     NodeKind dk = nt_kind(nt, d);
     if (dk != NK_ClassNode && dk != NK_ModuleNode && dk != NK_SingletonClassNode) continue;
     int body = class_def_body(nt, d), bn = 0, m = 0, cap = 0, hit = 0, *nb = NULL;
     if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) nt_arr(nt, body, "body", &bn);
     for (int i = 0; i < bn; i++) {
       int st = nt_arr(nt, body, "body", &bn)[i], *defs = NULL, nd = 0;
-      int val = -1, attr = cvb_attr_word_value(nt, st) && cva_named(nt, st, &h);
+      int val = -1, attr = cvb_attr_word_value(nt, st) && cva_named(nt, st, h);
       if (attr && i == bn - 1) val = cvb_attr_names_node(nt, st, st);   /* (the body's value is the names) */
       attr = attr && biv_attr_defs(nt, st, &defs, &nd);
       SP_VEC_ENSURE(nb, cap, m + nd + 2, 16);
@@ -13235,8 +13225,25 @@ int desugar_cond_visibility_attrs(Compiler *c) {
     if (hit) { nt_node_set_arr(nt, body, "body", nb, m); changed = 1; }
     free(nb);
   }
-  anh_free(&h);
   if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+int desugar_cond_visibility_attrs(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const words[] = { "public", "private", "protected", NULL };
+  ANameHash h = {0};
+  const int *par = NULL;
+  int any = 0;
+  for (int w = 0; words[w]; w++)
+    for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0;
+      nt_call_args(nt, id, &an);
+      if (!an || nt_ref(nt, id, "receiver") >= 0) continue;
+      if (!par) par = comp_parent_map(c);
+      if (cva_under_condition(nt, par, id)) { cva_names(nt, id, &h); any = 1; }
+    }
+  int changed = any && attr_words_to_defs(c, &h);
+  anh_free(&h);
   return changed;
 }
 /* Does expression n end in a value no type is known of yet, though its other ends have one (`b ? a.map(&b) : a.map`,
@@ -50218,9 +50225,10 @@ static int rd_call_name_is(const LowerCtx *lc, const char *nm, const char *want)
    for each `X.new` of each pair of defaults was most of the pass. They are
    kept by name, sorted by name and then id, so the bodies of one name are a
    run found by a binary search, in program order. */
-typedef struct { const char *name; int id; } RdClass;
+typedef struct { const char *name; int id; unsigned seen; int depth; } RdClass;
 static RdClass *rd_classes;
 static int rd_nclasses;
+static unsigned rd_query;
 static int rd_class_cmp(const void *a, const void *b) {
   const RdClass *x = a, *y = b;
   int c = strcmp(x->name, y->name);
@@ -50238,11 +50246,24 @@ static int rd_class_first(const char *x) {
 
 /* Does `X.new` run the initialize of class `cls`: X is cls, or a subclass
    that inherits cls's initialize without defining its own? Classes are
-   matched by their last name segment, before any scope exists. */
+   matched by their last name segment before scopes exist. With that
+   match, Document < XML::Document leads back to each reopening of
+   Document. Revisit a name only on a shorter path to the depth limit. */
 static int rd_new_reaches(const NodeTable *nt, const char *x, const char *cls, int depth) {
   if (!x || !cls || depth > 16) return 0;
   if (sp_streq(x, cls)) return 1;
-  for (int q = rd_class_first(x); q < rd_nclasses && sp_streq(rd_classes[q].name, x); q++) {
+  if (!depth && ++rd_query == 0) {
+    for (int i = 0; i < rd_nclasses; i++) rd_classes[i].seen = 0;
+    rd_query++;
+  }
+  int first = rd_class_first(x);
+  if (first < rd_nclasses && sp_streq(rd_classes[first].name, x)) {
+    RdClass *entry = &rd_classes[first];
+    if (entry->seen == rd_query && entry->depth <= depth) return 0;
+    entry->seen = rd_query;
+    entry->depth = depth;
+  }
+  for (int q = first; q < rd_nclasses && sp_streq(rd_classes[q].name, x); q++) {
     int id = rd_classes[q].id;
     int bn = 0; const int *bv = nt_arr(nt, class_def_body(nt, id), "body", &bn);
     for (int k = 0; k < bn; k++)
@@ -50389,7 +50410,7 @@ int desugar_recursive_param_defaults_at(Compiler *c, LowerCtx *lc, int id) {
   for (int k = 0; k < n0; k++)
     if (class_def_is_class(nt, k)) {
       const char *cn = class_def_key(c, k);
-      if (cn) rd_classes[rd_nclasses++] = (RdClass){ cn, k };
+      if (cn) rd_classes[rd_nclasses++] = (RdClass){ cn, k, 0, 0 };
     }
   qsort(rd_classes, (size_t)rd_nclasses, sizeof *rd_classes, rd_class_cmp);
   /* default i reaches j when one of the calls in i's value does: the calls
@@ -67502,6 +67523,16 @@ static int mm_include_unmade(Compiler *c, int id, int cls, const char *nm) {
   if (framed) elab_plan_leave(c);
   return unmade;
 }
+/* A Kernel method copied onto Object may have no load point on the copy.
+   The hoisted definition still tells when the method became available. */
+static int mm_kernel_def_before(Compiler *c, int id, const char *nm) {
+  for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s)) {
+    int d = c->scopes[s].def_node;
+    if (c->scopes[s].class_id < 0 && d >= 0 && nt_int(c->nt, d, "kernel_def", 0) &&
+        elab_def_before_call(c, id, d)) return 1;
+  }
+  return 0;
+}
 /* Does self (an instance of a class, a class value's side, or BARE_SELF_ANY for every object that reaches Object)
    answer nm without method_missing past its own chain: a method of the roots every object has, a top-level def among
    them, as the bare-call owner finds it (cplan_root_answers), else Object's or Kernel's method? The part of
@@ -67516,7 +67547,8 @@ static int mm_object_answers_of(Compiler *c, int id, const char *nm, int ra, int
   int cls = mi >= 0 ? c->scopes[mi].class_id : -1, def = mi >= 0 ? c->scopes[mi].def_node : -1;
   /* (a Kernel reopening's def hoisted to the top level, kernel_def, is the reopening's) */
   int reopen = cls >= 0 ? cls == oc || cls == kc : def >= 0 && nt_int(c->nt, def, "kernel_def", 0);
-  if (id >= 0 && reopen && !elab_def_before_call(c, id, def) && (cls < 0 || mm_include_unmade(c, id, cls, nm)))
+  if (id >= 0 && reopen && !elab_def_before_call(c, id, def) && !(cls == oc && mm_kernel_def_before(c, id, nm)) &&
+      (cls < 0 || mm_include_unmade(c, id, cls, nm)))
     return mm_object_builtin_answers(nm);
   return 1;
 }

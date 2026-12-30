@@ -28323,6 +28323,7 @@ static int emit_call_match_tilde_arms(Compiler *c, int id, const char *name, int
     return 0;
   if (sp_streq(name, "[]") && argc == 1) {
     TyKind a0 = repr_as_ty(c, argv[0]);
+    if (a0 == TY_RANGE || nt_kind(nt, argv[0]) == NK_RangeNode) return 0;
     if (a0 == TY_SYMBOL || a0 == TY_STRING) {
       int tm = subtree_may_allocate(c, argv[0]) ? ++g_tmp : 0;
       if (tm) buf_printf(b, "({ sp_MatchData *_t%d = sp_re_last_matchdata(); SP_GC_ROOT(_t%d); sp_MatchData_aref_name(_t%d, ", tm, tm, tm);

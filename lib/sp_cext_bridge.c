@@ -1039,6 +1039,10 @@ VALUE rb_hash_lookup(VALUE hash,VALUE key) { return rb_hash_lookup2(hash,key,Qni
 VALUE rb_hash_dup(VALUE hash) {
     return sp_cext_value(sp_cext_hash_copy(sp_cext_rbval(hash)));
 }
+VALUE rb_hash_set_ifnone(VALUE hash,VALUE value) {
+    sp_cext_hash_set_default(sp_cext_rbval(hash),sp_cext_rbval(value));
+    return hash;
+}
 VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
 VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
 void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {

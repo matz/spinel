@@ -538,6 +538,7 @@ sp_RbVal sp_cext_integer_part(sp_RbVal v) {
     return sp_box_int(sp_bigint_to_int((sp_Bigint *)v.v.p));
   return v;
 }
+sp_RbVal sp_cext_double_to_integer(double d) { return sp_box_f_to_int(d); }
 /* CRuby's T_* number for a value: an extension data class instance is
    T_DATA, an instance of a program class that inherits from a builtin answers
    as that builtin, a Struct's or a Data's T_STRUCT. */

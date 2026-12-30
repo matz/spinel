@@ -46329,3 +46329,440 @@ int cplan_poly_default_obj_spreads(Compiler *c, int id, const char *name) {
   return omi >= 0 && ml.def_class == oc && !builtin_object_method_known(name) &&
          !builtin_instance_name_known(name);
 }
+
+/* ---- Numeric poly-dispatch arm table (shared with codegen_poly_plan.c) ---- */
+static const NumPolyArm SP_NUM_ARM[] = {
+  {"gcd",       1, 1, "sp_poly_int_gcd",     NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
+  {"lcm",       1, 1, "sp_poly_int_lcm",     NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
+  {"ceildiv",   1, 1, "sp_poly_int_ceildiv", NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
+  {"gcdlcm",    1, 1, "sp_poly_int_gcdlcm",  NULL,                  NPA_PAIR,      0, -1, TY_POLY_ARRAY},
+  {"pow",       1, 2, "sp_poly_int_pow",     "sp_poly_int_powmod_recv", NPA_BOXED,     0, -1, TY_UNKNOWN},
+  {"digits",    1, 1, "sp_poly_int_digits",  NULL,                  NPA_INT_ARRAY, 1, -1, TY_INT_ARRAY},
+  {"allbits?",  1, 1, "sp_poly_int_bits_test", NULL,                NPA_BOOL,      0,  0, TY_UNKNOWN},
+  {"anybits?",  1, 1, "sp_poly_int_bits_test", NULL,                NPA_BOOL,      0,  1, TY_UNKNOWN},
+  {"nobits?",   1, 1, "sp_poly_int_bits_test", NULL,                NPA_BOOL,      0,  2, TY_UNKNOWN},
+  {"divmod",    1, 1, "sp_poly_divmod",      NULL,                  NPA_PAIR,      0, -1, TY_UNKNOWN},
+  {"remainder", 1, 1, "sp_poly_remainder",   NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
+  {"fdiv",      1, 1, "sp_poly_fdiv_v",      NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
+  {"quo",       1, 1, "sp_poly_quo",         NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
+  {"modulo",    1, 1, "sp_poly_modulo",      NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
+  {"div",       1, 1, "sp_poly_div_m",       NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
+  {NULL, 0, 0, NULL, NULL, NPA_BOXED, 0, -1, TY_UNKNOWN}
+};
+
+int poly_num_arm(const char *name, int argc) {
+  if (!name) return -1;
+  for (int i = 0; SP_NUM_ARM[i].nm; i++)
+    if (sp_streq(name, SP_NUM_ARM[i].nm) &&
+        argc >= SP_NUM_ARM[i].min_argc && argc <= SP_NUM_ARM[i].max_argc) return i;
+  return -1;
+}
+
+const NumPolyArm *poly_num_arm_at(int i) { return &SP_NUM_ARM[i]; }
+
+/* ---- Boxed IO dispatch arm table (shared with codegen_call_io.c) ---- */
+const PolyIoArm *poly_io_arm_find(const char *name) {
+  static const PolyIoArm tbl[] = {
+    { "write",             PIO_WRITE,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "syswrite",          PIO_SYSWRITE,      PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "read",              PIO_READ,          PIOG_ANY,            NULL,                        "sp_Dir_read",      TY_UNKNOWN, 0 },
+    { "gets",              PIO_LINE_READ,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_IS_GETS },
+    { "readline",          PIO_LINE_READ,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "close",             PIO_CLOSE,         PIOG_ANY,            NULL,                        "sp_Dir_close",     TY_UNKNOWN, PIO_ALT_Q_CLOSE },
+    { "flush",             PIO_UNARY,         PIOG_ANY,            "sp_File_flush",             NULL,               TY_IO     , 0 },
+    { "fileno",            PIO_UNARY,         PIOG_ANY,            "sp_File_fileno",            "sp_Dir_fileno",    TY_UNKNOWN, 0 },
+    { "puts",              PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_IS_PUTS },
+    { "print",             PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "putc",              PIO_PUTC,          PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "1" },
+    { "eof?",              PIO_UNARY,         PIOG_ANY,            "sp_File_eof_p",             NULL,               TY_UNKNOWN, 0 },
+    { "closed?",           PIO_UNARY,         PIOG_ANY,            "sp_File_closed_p",          NULL,               TY_UNKNOWN, PIO_ALT_Q_CLOSED },
+    { "path",              PIO_PATH,          PIOG_ANY,            NULL,                        "sp_Dir_path_copy", TY_UNKNOWN, 0 },
+    { "to_path",           PIO_PATH,          PIOG_ANY,            NULL,                        "sp_Dir_path_copy", TY_UNKNOWN, 0 },
+    { "getc",              PIO_BM_GETC,       PIOG_ARGC0,          "sp_File_getc",              NULL,               TY_STRING,  0 },
+    { "readchar",          PIO_BM_READER,     PIOG_ARGC0,          "sp_File_readchar",          NULL,               TY_STRING,  0 },
+    { "readbyte",          PIO_BM_READER,     PIOG_ARGC0,          "sp_File_readbyte",          NULL,               TY_INT,     0 },
+    { "lineno",            PIO_BM_READER,     PIOG_ARGC0,          "sp_File_lineno",            NULL,               TY_INT,     0 },
+    { "eof",               PIO_BM_READER,     PIOG_ARGC0,          "sp_File_eof_p",             NULL,               TY_BOOL,    0 },
+    { "autoclose?",        PIO_BM_READER,     PIOG_ARGC0,          "sp_File_autoclose_p",       NULL,               TY_BOOL,    0 },
+    { "binmode?",          PIO_BM_READER,     PIOG_ARGC0,          "sp_File_binmode_p",         NULL,               TY_BOOL,    0 },
+    { "close_on_exec?",    PIO_BM_READER,     PIOG_ARGC0,          "sp_File_close_on_exec_p",   NULL,               TY_BOOL,    0 },
+    { "getbyte",           PIO_BM_GETBYTE,    PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "binmode",           PIO_BM_BINMODE,    PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "close_read",        PIO_BM_CLOSE_HALF, PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
+    { "close_write",       PIO_BM_CLOSE_HALF, PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "ungetbyte",         PIO_BM_UNGET,      PIOG_ARGC1_NOSPLAT,  NULL,                        NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
+    { "ungetc",            PIO_BM_UNGET,      PIOG_ARGC1_NOSPLAT,  NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "set_encoding",      PIO_BM_SET_ENC,    PIOG_SET_ENC,        NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "tty?",              PIO_UNARY,         PIOG_ANY,            "sp_File_tty_p",             NULL,               TY_UNKNOWN, 0 },
+    { "isatty",            PIO_UNARY,         PIOG_ANY,            "sp_File_tty_p",             NULL,               TY_UNKNOWN, 0 },
+    { "external_encoding", PIO_UNARY,         PIOG_ARGC0,          "sp_File_external_encoding", NULL,               TY_UNKNOWN, 0 },
+    { "__sp_tty_mode",     PIO_TTY_CTL,       PIOG_TTY_1_OR_4,     "sp_File_tty_mode",          NULL,               TY_UNKNOWN, 0 },
+    { "__sp_tty_restore",  PIO_TTY_CTL,       PIOG_TTY_1_OR_4,     "sp_File_tty_restore",       NULL,               TY_UNKNOWN, 0 },
+    { "__sp_tty_set",      PIO_TTY_CTL,       PIOG_TTY_4,          "sp_File_tty_set",           NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
+    { "readlines",         PIO_READLINES,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "rewind",            PIO_REWIND,        PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "readpartial",       PIO_READPARTIAL,   PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
+    { "sysread",           PIO_READPARTIAL,   PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "autoclose=",        PIO_BOOL_SETTER,   PIOG_ARGC1_NO_ATTRW, "sp_File_set_autoclose",     NULL,               TY_UNKNOWN, PIO_F_ROOT_SETTER },
+    { "close_on_exec=",    PIO_BOOL_SETTER,   PIOG_ARGC1_NO_ATTRW, "sp_File_set_close_on_exec", NULL,               TY_UNKNOWN, PIO_F_ROOT_SETTER },
+    { "stat",              PIO_UNARY,         PIOG_ANY,            "sp_io_stat_handle",         NULL,               TY_UNKNOWN, PIO_F_ARGC0_INNER },
+    { "seek",              PIO_SEEK,          PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "1..2" },
+    { "tell",              PIO_UNARY,         PIOG_ANY,            "sp_File_tell",              "sp_Dir_tell",      TY_UNKNOWN, 0 },
+    { "pos",               PIO_UNARY,         PIOG_ANY,            "sp_File_tell",              "sp_Dir_tell",      TY_UNKNOWN, 0 },
+    { "pread",             PIO_PREAD,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "2..3" },
+    { "pwrite",            PIO_PWRITE,        PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "2" },
+    { "fsync",             PIO_UNARY,         PIOG_ANY,            "sp_File_fsync",             NULL,               TY_UNKNOWN, 0 },
+    { "fdatasync",         PIO_UNARY,         PIOG_ANY,            "sp_File_fsync",             NULL,               TY_UNKNOWN, 0 },
+    { "sync",              PIO_UNARY,         PIOG_ANY,            "sp_File_sync_p",            NULL,               TY_UNKNOWN, PIO_F_ARGC0_INNER },
+    { "sync=",             PIO_BOOL_SETTER,   PIOG_ANY,            "sp_File_set_sync",          NULL,               TY_UNKNOWN, PIO_F_ARGC1_INNER },
+    { "timeout",           PIO_UNARY,         PIOG_ARGC0,          "sp_File_timeout",           NULL,               TY_UNKNOWN, PIO_ALT_RX_TO | PIO_F_ARGC0_INNER },
+    { "timeout=",          PIO_IO_TIMEOUT_SET, PIOG_ARGC1,       NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "read_nonblock",     PIO_NONBLOCK,      PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
+    { "write_nonblock",    PIO_NONBLOCK,      PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "to_io",             PIO_TO_IO,         PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, 0 },
+    { "reopen",            PIO_REOPEN,        PIOG_ARGC1_NOSPLAT,  NULL,                        NULL,               TY_UNKNOWN, 0 },
+  };
+  for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
+    if (sp_streq(name, tbl[i].name)) return &tbl[i];
+  return NULL;
+}
+
+int poly_io_arm_name(const char *name) { return poly_io_arm_find(name) != NULL; }
+
+/* ---- Dynamic-send table eligibility and guarded cell queries ---- */
+enum { DT_AUTO_NAMES = 1000 };
+static int dt_cases_favor_table(Compiler *c) {
+  long names = 0, cases = 0;
+  for (int i = 0; i < c->dt_names.n; i++) {
+    if (dsend_builtin_name(c, c->dt_names.key[i])) continue;
+    names++;
+    cases += c->dt_name_sites ? c->dt_name_sites[i] : 0;
+  }
+  return 3 * cases - 7 * names > 420;
+}
+static int dt_wanted(Compiler *c) {
+  int m = dsend_env_mode();
+  return m == 1 || (m == 0 && (c->dt_names.n >= DT_AUTO_NAMES || dt_cases_favor_table(c)));
+}
+static int dt_builtin_class(const ClassInfo *ci) {
+  return is_builtin_reopen(ci->name) || core_class_ancestors(ci->name) != NULL;
+}
+int dt_class_ok(Compiler *c, int k, int side) {
+  for (int d = 0; k >= 0 && d < 4096; d++) {
+    ClassInfo *ci = &c->classes[k];
+    if (dt_builtin_class(ci) || ci->is_native_class || ci->rt_family) return 0;
+    if (side == 0) {
+      if (comp_class_is_module(c, ci) || comp_ty_value_obj(c, ty_object(k)) ||
+          class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k) || class_builtin_superclass_name(c, k)) return 0;
+    }
+    k = ci->parent;
+  }
+  return 1;
+}
+int dt_def_ok(Compiler *c, int k, int side) {
+  ClassInfo *ci = &c->classes[k];
+  if (side == 0 && comp_class_is_module(c, ci))
+    return !dt_builtin_class(ci) && !ci->is_native_class && !ci->rt_family;
+  return dt_class_ok(c, k, side);
+}
+static int dt_program_ok(Compiler *c) {
+  if (!dt_wanted(c) || c->dt_names.n == 0) return 0;
+  int sends = 0;
+  if (elab_defines_unreadable(c, &sends) || cplan_rt_site(c, -1)) return 0;
+  for (int i = 0; sends && i < c->dt_names.n; i++) {
+    const char *n = c->dt_names.key[i];
+    if (is_method_naming_call(n) || is_code_eval_name(n) || is_send_family(n)) return 0;
+  }
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (nm && (is_using_name(nm) || is_refine_name(nm))) return 0;
+  }
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, "method_missing")) continue;
+    if (sc->class_id < 0 || sc->is_cmethod || !dt_class_ok(c, sc->class_id, 0)) return 0;
+  }
+  return 1;
+}
+int dsend_table_on(Compiler *c) {
+  if (!g_scopes_settled) return dt_program_ok(c);
+  if (c->dt_table_on == 0) c->dt_table_on = dt_program_ok(c) ? 1 : -1;
+  return c->dt_table_on > 0;
+}
+void dsend_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
+  if (!dsend_table_on(c)) return;
+  for (int i = 0; i < c->dt_names.n; i++)
+    for (int k = 0; k < c->nclasses; k++) {
+      CplanCells cs;
+      mtab_enter(c);
+      int g = cplan_guarded_presence(c, k, c->dt_names.key[i], 0, &cs);
+      mtab_leave(c);
+      for (int j = 0; g && j < cs.n; j++) {
+        if (cs.cell[j][0]) keep(c, cs.cell[j]);
+        if (cs.vis[j][0]) keep(c, cs.vis[j]);
+      }
+    }
+}
+
+/* ---- Reflection name-set and method_defined? table planning ---- */
+int refl_find(const ReflNames *r, const char *m) {
+  if (!r->nslot) {
+    for (int i = 0; i < r->n; i++) if (sp_streq(r->v[i], m)) return i;
+    return -1;
+  }
+  unsigned mask = (unsigned)r->nslot - 1, mh = sp_strhash(m);
+  for (unsigned h = mh & mask; r->slot[h] >= 0; h = (h + 1) & mask)
+    if (r->hash[r->slot[h]] == mh && sp_streq(r->v[r->slot[h]], m)) return r->slot[h];
+  return -1;
+}
+static void refl_index(ReflNames *r, int i) {
+  unsigned mask = (unsigned)r->nslot - 1, h = r->hash[i] & mask;
+  while (r->slot[h] >= 0) h = (h + 1) & mask;
+  r->slot[h] = i;
+}
+int refl_note(ReflNames *r, const char *m, int show) {
+  if (refl_find(r, m) >= 0) return 0;
+  if (r->n >= r->cap) {
+    r->cap = r->cap ? r->cap * 2 : 32;
+    r->v = sp_xrealloc(r->v, sizeof(char *) * (size_t)r->cap);
+    r->hash = sp_xrealloc(r->hash, sizeof(unsigned) * (size_t)r->cap);
+    r->show = sp_xrealloc(r->show, (size_t)r->cap);
+  }
+  r->v[r->n] = sp_xstrdup(m);
+  r->hash[r->n] = sp_strhash(m);
+  r->show[r->n] = (unsigned char)(show ? REFL_SHOWN : 0);
+  r->n++;
+  if (r->n > 16 && r->n * 2 > r->nslot) {
+    r->nslot = r->nslot ? r->nslot * 2 : 64;
+    r->slot = sp_xrealloc(r->slot, sizeof(int) * (size_t)r->nslot);
+    for (int i = 0; i < r->nslot; i++) r->slot[i] = -1;
+    for (int i = 0; i < r->n; i++) refl_index(r, i);
+  }
+  else if (r->nslot) refl_index(r, r->n - 1);
+  return 1;
+}
+void refl_free(ReflNames *r) {
+  for (int i = 0; i < r->n; i++) free(r->v[i]);
+  free(r->v); free(r->show); free(r->hash); free(r->slot);
+}
+
+int refl_md_literal_call(const NodeTable *nt, int recv, int arg) {
+  return nt_is_const_ref_kind(nt_kind(nt, recv)) && vis_arg_name(nt, arg) != NULL;
+}
+int refl_md_dynamic_used(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !is_method_defined_query(nm)) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || !av) continue;
+    if (!refl_md_literal_call(nt, nt_ref(nt, id, "receiver"), av[0])) return 1;
+  }
+  return dedit_edit_used(c);
+}
+typedef struct { Compiler *c; ReflNames *rn; } MdTableNames;
+static void md_table_name_note(void *ud, const char *name) {
+  MdTableNames *t = ud;
+  if (name && !(strncmp(name, "__mmc ", 6) == 0 && name_is_synth_method(t->c, name))) refl_note(t->rn, name, 0);
+}
+static int refl_md_asked_names(Compiler *c, ReflNames *out) {
+  const NodeTable *nt = c->nt;
+  int all = 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !is_method_defined_query(nm)) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || !av) continue;
+    const char *lit = vis_arg_name(nt, av[0]);
+    if (!lit) { all = 0; continue; }
+    refl_note(out, lit, 0);
+  }
+  return all && !dedit_edit_used(c);
+}
+static void refl_md_chain_names(Compiler *c, int k, CplanNameFn fn, void *ud) {
+  cplan_chain_names(c, k, fn, ud);
+  for (int p = k; p >= 0; p = c->classes[p].parent)
+    for (int j = 0; j < c->classes[p].nvis; j++)
+      if (elab_own_word_entry(c, p, c->classes[p].vis_names[j]) != ELAB_NO) fn(ud, c->classes[p].vis_names[j]);
+  for (int p = k; p >= 0; p = c->classes[p].parent)
+    for (int j = 0; j < c->classes[p].nundefs; j++) fn(ud, c->classes[p].undefs[j]);
+}
+int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked) {
+  int only = refl_md_asked_names(c, asked);
+  MdTableNames tn = { c, rn };
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && c->scopes[s].class_id >= 0) md_table_name_note(&tn, c->scopes[s].name);
+  for (int k = 0; k < c->nclasses; k++) refl_md_chain_names(c, k, md_table_name_note, &tn);
+  for (int i = 0; i < c->n_native_methods; i++)
+    if (c->native_methods[i].kind == 0) refl_note(rn, c->native_methods[i].name, 0);
+  if (only) {
+    ReflNames all = *rn;
+    memset(rn, 0, sizeof *rn);
+    for (int i = 0; i < all.n; i++)
+      if (refl_find(asked, all.v[i]) >= 0) refl_note(rn, all.v[i], all.show[i]);
+    refl_free(&all);
+  }
+  return only;
+}
+static unsigned md_name_hash(const char *s) {
+  unsigned h = 2166136261u;
+  while (*s) h = (h ^ (unsigned char)*s++) * 16777619u;
+  return h;
+}
+int md_name_find(const MdChain *m, const char *name) {
+  for (unsigned h = md_name_hash(name) & m->mask; m->slot[h] >= 0; h = (h + 1) & m->mask)
+    if (sp_streq(m->names[m->slot[h]], name)) return m->slot[h];
+  return -1;
+}
+static void md_chain_mark(void *ud, const char *name) {
+  MdChain *m = ud;
+  int i = name ? md_name_find(m, name) : -1;
+  if (i >= 0) m->mark[i] = m->stamp;
+}
+void md_chain_index(MdChain *m, char **names, int nn) {
+  unsigned cap = 16;
+  while (cap < (unsigned)nn * 2u) cap *= 2;
+  m->names = names;
+  m->mask = cap - 1;
+  m->slot = sp_xmalloc(sizeof(int) * cap);
+  m->mark = sp_xcalloc((size_t)nn + 1, sizeof(int));
+  m->stamp = 0;
+  for (unsigned i = 0; i < cap; i++) m->slot[i] = -1;
+  for (int i = 0; i < nn; i++) {
+    unsigned h = md_name_hash(names[i]) & m->mask;
+    while (m->slot[h] >= 0) h = (h + 1) & m->mask;
+    m->slot[h] = i;
+  }
+}
+void md_chain_free(MdChain *m) {
+  free(m->slot);
+  free(m->mark);
+}
+void md_chain_class(Compiler *c, MdChain *m, int k) {
+  m->stamp = k + 1;
+  if (c->classes[k].is_native_class) return;
+  refl_md_chain_names(c, k, md_chain_mark, m);
+}
+int md_chain_has(Compiler *c, const MdChain *m, int k, int i) {
+  return c->classes[k].is_native_class || m->mark[i] == k + 1;
+}
+static int refl_md_main_has(Compiler *c, const char *qm) {
+  if (call_target(c, -1, -1, qm, CT_TOP, NULL) >= 0) return 1;
+  CplanPresence pr;
+  return c->toplevel_class >= 0 && (cplan_table_presence(c, c->toplevel_class, 0, qm, &pr), pr.table);
+}
+void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **names, int nn) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  const NodeTable *nt = c->nt;
+  memset(td, 0, sizeof *td);
+  ReflNames off = {0};
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!method_defined_vis_mask(nm ? nm : "")) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || !av) continue;
+    int lit = nt_kind(nt, av[0]) == NK_SymbolNode;
+    for (int ni = 0; ni < (lit ? 1 : nn + c->nscopes); ni++) {
+      const char *qm = lit ? nt_str(nt, av[0], "value") : ni < nn ? names[ni] :
+                       c->scopes[ni - nn].class_id < 0 && c->scopes[ni - nn].def_node >= 0 ? c->scopes[ni - nn].name : NULL;
+      if (!qm || refl_find(&off, qm) >= 0) continue;
+      if (name_is_synth_method(c, qm) || !cplan_kernel_def(c, qm) != !kernel || !refl_md_main_has(c, qm)) { refl_note(&off, qm, 0); continue; }
+      int v = -1;
+      CplanCells cs;
+      if (!kernel) v = cplan_main_def_bits(c, id, qm);
+      else {
+        int kv = elab_kernel_def_vis_at(c, id, qm);
+        if (kv < 0 && oc >= 0 && call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0) kv = cplan_program_method_vis(c, id, oc, qm, 0);
+        v = kv >= 0 ? core_bit_of_vis(kv) : -1;
+      }
+      int i = refl_find(td, qm);
+      if (i >= 0 && td->show[i] == MD_TOP_CELLS) continue;
+      if ((v < 0 || (i >= 0 && td->show[i] != v)) && !kernel && cplan_main_def_cells(c, qm, &cs)) v = MD_TOP_CELLS;
+      if (i >= 0 && v == MD_TOP_CELLS) { td->show[i] = MD_TOP_CELLS; continue; }
+      if (v < 0 || (i >= 0 && td->show[i] != v)) {
+        refl_note(&off, qm, 0);
+        if (i >= 0) td->show[i] = 0;
+        continue;
+      }
+      if (i < 0 && refl_note(td, qm, 0)) td->show[td->n - 1] = (unsigned char)v;
+    }
+  }
+  refl_free(&off);
+}
+int *refl_md_callers(Compiler *c, int *n) {
+  const NodeTable *nt = c->nt;
+  int *ids = NULL, cap = 0;
+  *n = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (!nm || !is_method_defined_query(nm) || an < 1 || !av || refl_md_literal_call(nt, nt_ref(nt, id, "receiver"), av[0])) continue;
+    SP_VEC_ENSURE(ids, cap, *n + 1, 8);
+    ids[(*n)++] = id;
+  }
+  return ids;
+}
+int refl_md_undef_settled(Compiler *c, int k, const char *qm, const int *ids, int n) {
+  int ans = 0;
+  for (int i = 0; i < n; i++) if (!(ans = cplan_undef_settled(c, ids[i], k, qm))) return 0;
+  return ans;
+}
+static void md_cells_keep(Compiler *c, const CplanCells *cs, void (*keep)(Compiler *, const char *)) {
+  for (int j = 0; j < cs->n; j++) {
+    if (cs->cell[j][0]) keep(c, cs->cell[j]);
+    if (cs->vis[j][0]) keep(c, cs->vis[j]);
+  }
+}
+void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
+  if (!refl_md_dynamic_used(c)) return;
+  ReflNames rn, asked;
+  memset(&rn, 0, sizeof rn);
+  memset(&asked, 0, sizeof asked);
+  refl_md_table_names(c, &rn, &asked);
+  refl_free(&asked);
+  int ncallers;
+  int *callers = refl_md_callers(c, &ncallers);
+  MdChain mc;
+  md_chain_index(&mc, rn.v, rn.n);
+  for (int k = 0; k < c->nclasses; k++) {
+    md_chain_class(c, &mc, k);
+    for (int i = 0; i < rn.n; i++) {
+      if (!md_chain_has(c, &mc, k, i)) continue;
+      for (int own = 0; own < 2; own++) {
+        CplanCells cs;
+        if (cplan_guarded_presence(c, k, rn.v[i], own, &cs)) md_cells_keep(c, &cs, keep);
+        else if (!own && cplan_undefined(c, k, 0, rn.v[i]) && !refl_md_undef_settled(c, k, rn.v[i], callers, ncallers) &&
+                 cplan_undef_cells(c, k, rn.v[i], 0, &cs)) md_cells_keep(c, &cs, keep);
+      }
+    }
+  }
+  md_chain_free(&mc);
+  free(callers);
+  ReflNames td;
+  refl_md_top_defs(c, 0, &td, rn.v, rn.n);
+  for (int i = 0; i < td.n; i++) {
+    CplanCells cs;
+    if (td.show[i] == MD_TOP_CELLS && cplan_main_def_cells(c, td.v[i], &cs)) md_cells_keep(c, &cs, keep);
+  }
+  refl_free(&td);
+  refl_free(&rn);
+}
+void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const char *name)) {
+  if (!refl_md_dynamic_used(c)) return;
+  ReflNames td;
+  refl_md_top_defs(c, 0, &td, NULL, 0);
+  for (int i = 0; i < td.n; i++) if (td.show[i] == MD_TOP_CELLS) read(c, -1, td.v[i]);
+  refl_free(&td);
+  int ncallers;
+  int *callers = refl_md_callers(c, &ncallers);
+  for (int k = 0; k < c->nclasses; k++)
+    for (int p = k; p >= 0; p = c->classes[p].parent)
+      for (int j = 0; j < c->classes[p].nundefs; j++) {
+        const char *qm = c->classes[p].undefs[j];
+        CplanCells cs;
+        if (refl_md_undef_settled(c, k, qm, callers, ncallers) || !cplan_undef_cells(c, k, qm, 0, &cs)) continue;
+        for (int o = k; o >= 0; o = c->classes[o].parent) read(c, o, qm);
+      }
+  free(callers);
+}

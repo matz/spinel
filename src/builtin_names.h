@@ -1210,4 +1210,7 @@ static inline int is_object_space_name(const char *n) { return n && sp_streq(n, 
 int is_pure_numeric_const(const char *mod, const char *name);
 /* Does CRuby hold a constant `nm` under a builtin class or module? */
 int is_cruby_scoped_const(const char *nm);
+/* The names whose builtin default reads a splatted operand itself: the
+   key-list readers, and the line readers (gets, readline). */
+int poly_splat_keyed(const char *name);
 #endif

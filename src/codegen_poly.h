@@ -143,7 +143,6 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
 void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const PolySpecialsN *ps,
                           const PolyTemps *T, const PolyKw *kw, int splat_a, int is_aref, int is_aref2,
                           int is_fetch, int blk_tmp2, int is_setter_val, Buf *b);
-int  poly_num_arm(const char *name, int argc);
 void emit_poly_last_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                             const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
                             int blk_tmp, int done, Buf *b);

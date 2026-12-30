@@ -255,6 +255,98 @@ static int call_is_poly_field_read(Compiler *c, int id) {
   return 1;
 }
 
+/* Is type t an IO::Buffer whose binding `nm` (argc arguments) the call
+   reaches -- no method of the program's answering it instead? */
+int order_iob_binding(Compiler *c, int id, TyKind t, const char *nm, int argc) {
+  if (!ty_is_object(t)) return 0;
+  int cid = ty_object_class(t);
+  if (cid < 0 || cid >= c->nclasses || !c->classes[cid].is_native_class || !c->classes[cid].c_struct ||
+      !sp_streq(c->classes[cid].c_struct, "sp_IOBuffer"))
+    return 0;
+  return comp_native_method_find(c, cid, nm, argc, 0) >= 0 && call_target(c, id, cid, nm, CT_METHODS, NULL) < 0;
+}
+
+/* `buf.get_value(:U8, off)`: checks the receiver, symbol type, and non-boxed
+   type; returns 1 with *off_out set to the offset argument node. */
+int order_iob_read_base(Compiler *c, int id, int *off_out) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  if (!nm || !sp_streq(nm, "get_value") || recv < 0 || ac != 2 || nt_ref(nt, id, "block") >= 0 ||
+      nt_kind(nt, av[0]) != NK_SymbolNode || !order_iob_binding(c, id, repr_of(c, recv).as_ty, nm, 2))
+    return 0;
+  int it = comp_iob_sym_type(nt_str(nt, av[0], "value"));
+  if (it < 0 || comp_iob_ty_reads_boxed(it)) return 0;
+  if (off_out) *off_out = av[1];
+  return 1;
+}
+
+static int order_iob_read_int(Compiler *c, int id) {
+  int off = -1;
+  return order_iob_read_base(c, id, &off) && repr_of(c, off).as_ty == TY_INT;
+}
+
+int builtin_pure_read_shape(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  for (int i = 0; i < ac; i++)
+    if (!nt_type(nt, av[i]) || nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) return 0;
+  TyKind rt = repr_of(c, recv).as_ty;
+  if (sp_streq(nm, "getbyte") && ac == 1 && rt == TY_STRING && repr_of(c, av[0]).as_ty == TY_INT) return 1;
+  if (sp_streq(nm, "bytesize") && ac == 0 && rt == TY_STRING) return 1;
+  if (order_iob_read_int(c, id)) return 1;
+  if (ac == 0 && ty_is_int_or_float(rt)) {
+    static const char *const PURE[] = { "to_i", "to_f", "abs", "floor", "ceil", "round", "truncate",
+      "nan?", "zero?", "even?", "odd?", "-@", "infinite?", "finite?", "positive?", "negative?", NULL };
+    for (int i = 0; PURE[i]; i++) if (sp_streq(nm, PURE[i])) return 1;
+  }
+  if (nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name") &&
+      sp_streq(nt_str(nt, recv, "name"), "Math") && (ac == 1 || ac == 2)) {
+    static const char *const MATH[] = { "sqrt", "cbrt", "exp", "log", "log2", "log10", "sin", "cos",
+      "tan", "atan", "atan2", "hypot", NULL };
+    for (int i = 0; MATH[i]; i++) if (sp_streq(nm, MATH[i])) return 1;
+  }
+  return 0;
+}
+
+int builtin_read_runs_no_code(Compiler *c, int id) {
+  if (!builtin_pure_read_shape(c, id)) return 0;
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  /* (nil's NoMethodError for the name can reach a NilClass reopen or a
+     method_missing of the program's) */
+  if (nt_safe_nav(nt, id) || node_may_be_nil(c, recv)) return 0;
+  int ac; const int *av = nt_call_args(nt, id, &ac);
+  for (int i = 0; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_SymbolNode) continue;   /* (get_value's type) */
+    TyKind at = repr_as_ty(c, av[i]);
+    if ((at != TY_INT && at != TY_FLOAT) || node_may_be_nil(c, av[i])) return 0;
+  }
+  if (cplan_user(c, id).mi >= 0) return 0;
+  /* Math's module function: Math's singleton answers it ahead of anything
+     an `extend` adds (a constant holding an Integer walks its class below) */
+  const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+  if (rn && sp_streq(rn, "Math")) return !cplan_builtin_overridden(c, "Math", nm);
+  if (order_iob_read_int(c, id)) return 1;
+  /* No def of the name in the receiver's class or an ancestor, nor in a
+     module put ahead of one (cplan_builtin_overridden), and one of them
+     owns it: a name the class lacks (Integer#nan?, Float#even?) raises
+     NoMethodError, which a method_missing of the program's can answer. */
+  const char *cls = builtin_class_of_type(repr_as_ty(c, recv)), *a;
+  int owned = 0;
+  for (int i = 0; cls && (a = builtin_ancestor_at(cls, i)); i++) {
+    if (cplan_builtin_overridden(c, a, nm)) return 0;
+    owned |= builtin_owns_instance_method(a, nm);
+  }
+  return owned;
+}
+
 /* See order_plan.h. An index read of a boxed value runs Ruby code only
    through a `[]` of the program's, a Hash's default block, or the index's
    own methods (to_int, hash, eql?); with none of them it is a lookup (a

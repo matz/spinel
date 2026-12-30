@@ -462,5 +462,9 @@ int repr_frozen_literal_ascii(Compiler *c, int n);
 int repr_frozen_literal_alone(Compiler *c, int n);
 /* A literal that can supply static bytes without executing a call. */
 int repr_static_string_literal(Compiler *c, int n);
+/* Nonblocking / native IO fill call answering its supplied String buffer (or a
+   new String when nil): output buffer argument position, or -1. */
+int io_read_nonblock_outbuf(Compiler *c, int id);
+int strbuf_io_outbuf(Compiler *c, int id);
 
 #endif

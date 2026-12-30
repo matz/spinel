@@ -128,5 +128,10 @@ int scalar_op_runs_no_code(Compiler *c, int id);
    Strings, Symbols, their ranges and typed Arrays can; a builtin over those
    alone, with no block, cannot: `total + i.to_s`. */
 int subtree_may_run_proc(Compiler *c, int id);
+/* IO::Buffer binding and inline read shape, shared with codegen header cache. */
+int order_iob_binding(Compiler *c, int id, TyKind t, const char *nm, int argc);
+int order_iob_read_base(Compiler *c, int id, int *off_out);
+int builtin_pure_read_shape(Compiler *c, int id);
+int builtin_read_runs_no_code(Compiler *c, int id);
 
 #endif

@@ -259,32 +259,6 @@ static int emit_io_read_outbuf(Compiler *c, const char *name, const char *r, con
   return 1;
 }
 
-/* The nonblocking fill row, with its optional exception keyword. The
-   output buffer occupies the same positional slot in both result forms. */
-static int io_read_nonblock_outbuf(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
-  const char *name = nt_str(nt, id, "name");
-  if (!is_nonblock_io(name) || io_output_buffer_pos(name) != 1) return 0;
-  int recv = nt_ref(nt, id, "receiver"), argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  if (argc < 2 || nt_kind(nt, argv[1]) == NK_KeywordHashNode) return 0;
-  if (argc == 3 && nt_kind(nt, argv[2]) == NK_KeywordHashNode) {
-    int nk = 0;
-    nt_arr(nt, argv[2], "elements", &nk);
-    if (nk != 1 || kwh_lookup(nt, argv[2], "exception") < 0) return 0;
-  }
-  else if (argc != 2) return 0;
-  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_argv_has_splat(nt, argv, argc)) return 0;
-  Repr rr = repr_of(c, recv);
-  if (rr.as_ty != TY_IO && rr.kind != RK_BOXED) return 0;
-  /* Native classes can also define this method in Ruby (StringIO).
-     Those arms are not included in cplan_targets. */
-  if (rr.kind == RK_BOXED && cplan_boxed_own_arm(c, name, argc)) return 0;
-  int targets[CPT_MAX];
-  return g_arm.builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0;
-}
-
 /* Evaluate the buffer before the keyword. The runtime fills the held
    String and returns it on success, even when #to_str provided it. */
 static void emit_io_read_nonblock_buffer(Compiler *c, int id, int handle, Buf *b) {
@@ -333,25 +307,6 @@ int emit_io_read_nonblock_outbuf(Compiler *c, int id, Buf *b) {
   if (!io_read_nonblock_outbuf(c, id)) return 0;
   emit_io_read_nonblock_buffer(c, id, native_handle_wanted(c, id), b);
   return 1;
-}
-
-/* A native IO fill row answers its supplied String or a new String
-   when its buffer argument is nil. */
-int strbuf_io_outbuf(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -1;
-  const char *name = nt_str(nt, id, "name");
-  int ob = io_output_buffer_pos(name);
-  if (ob < 0) return -1;
-  if (is_nonblock_io(name)) return io_read_nonblock_outbuf(c, id) ? ob : -1;
-  int recv = nt_ref(nt, id, "receiver"), argc = 0;
-  const int *argv = call_args(nt, id, &argc);
-  if (recv < 0 || argc != ob + 1 || nt_ref(nt, id, "block") >= 0 || nt_argv_has_splat(nt, argv, argc)) return -1;
-  Repr rr = repr_of(c, recv);
-  if (rr.as_ty != TY_IO && rr.kind != RK_BOXED) return -1;
-  int targets[CPT_MAX];
-  if (rr.kind == RK_BOXED && !g_arm.builtin_arm && cplan_boxed_own_arm(c, name, argc)) return -1;
-  return g_arm.builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0 ? ob : -1;
 }
 
 /* Hold each operand before dispatch, including a boxed receiver. The
@@ -1163,98 +1118,7 @@ static const DescCtrlArm *desc_ctrl_find(const char *name) {
   return NULL;
 }
 
-typedef enum {
-  PIO_UNARY, PIO_WRITE, PIO_SYSWRITE, PIO_READ, PIO_LINE_READ, PIO_CLOSE,
-  PIO_PRINT, PIO_PUTC, PIO_PATH, PIO_BM_GETC, PIO_BM_READER, PIO_BM_GETBYTE,
-  PIO_BM_BINMODE, PIO_BM_CLOSE_HALF, PIO_BM_UNGET, PIO_BM_SET_ENC, PIO_TTY_CTL,
-  PIO_READLINES, PIO_REWIND, PIO_READPARTIAL, PIO_BOOL_SETTER, PIO_SEEK,
-  PIO_PREAD, PIO_PWRITE, PIO_TIMEOUT_SET, PIO_NONBLOCK, PIO_TO_IO, PIO_REOPEN,
-} PolyIoOp;
-
-typedef enum {
-  PIOG_ANY = 0, PIOG_ARGC0, PIOG_ARGC1, PIOG_ARGC1_NOSPLAT,
-  PIOG_ARGC1_NO_ATTRW, PIOG_SET_ENC, PIOG_TTY_1_OR_4, PIOG_TTY_4,
-} PolyIoGuard;
-
-enum {
-  PIO_ALT_Q_CLOSE   = 1 << 0, PIO_ALT_Q_CLOSED  = 1 << 1, PIO_ALT_RX_TO     = 1 << 2,
-  PIO_F_ARGC0_INNER = 1 << 3, PIO_F_ARGC1_INNER = 1 << 4, PIO_F_ROOT_SETTER = 1 << 5,
-  PIO_F_IS_PUTS     = 1 << 6, PIO_F_IS_GETS     = 1 << 7, PIO_F_FLAG1       = 1 << 8,
-};
-
-typedef struct {
-  const char *name; PolyIoOp op; PolyIoGuard guard;
-  const char *fn; const char *dir_fn; TyKind ret_ty; unsigned flags;
-  const char *count;   /* CRuby's count, which a call the arm cannot serve is told (ArgumentError) */
-} PolyIoArm;
-
-static const PolyIoArm *poly_io_arm_find(const char *name) {
-  static const PolyIoArm tbl[] = {
-    { "write",             PIO_WRITE,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "syswrite",          PIO_SYSWRITE,      PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "read",              PIO_READ,          PIOG_ANY,            NULL,                        "sp_Dir_read",      TY_UNKNOWN, 0 },
-    { "gets",              PIO_LINE_READ,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_IS_GETS },
-    { "readline",          PIO_LINE_READ,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "close",             PIO_CLOSE,         PIOG_ANY,            NULL,                        "sp_Dir_close",     TY_UNKNOWN, PIO_ALT_Q_CLOSE },
-    { "flush",             PIO_UNARY,         PIOG_ANY,            "sp_File_flush",             NULL,               TY_IO     , 0 },
-    { "fileno",            PIO_UNARY,         PIOG_ANY,            "sp_File_fileno",            "sp_Dir_fileno",    TY_UNKNOWN, 0 },
-    { "puts",              PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_IS_PUTS },
-    { "print",             PIO_PRINT,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "putc",              PIO_PUTC,          PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "1" },
-    { "eof?",              PIO_UNARY,         PIOG_ANY,            "sp_File_eof_p",             NULL,               TY_UNKNOWN, 0 },
-    { "closed?",           PIO_UNARY,         PIOG_ANY,            "sp_File_closed_p",          NULL,               TY_UNKNOWN, PIO_ALT_Q_CLOSED },
-    { "path",              PIO_PATH,          PIOG_ANY,            NULL,                        "sp_Dir_path_copy", TY_UNKNOWN, 0 },
-    { "to_path",           PIO_PATH,          PIOG_ANY,            NULL,                        "sp_Dir_path_copy", TY_UNKNOWN, 0 },
-    { "getc",              PIO_BM_GETC,       PIOG_ARGC0,          "sp_File_getc",              NULL,               TY_STRING,  0 },
-    { "readchar",          PIO_BM_READER,     PIOG_ARGC0,          "sp_File_readchar",          NULL,               TY_STRING,  0 },
-    { "readbyte",          PIO_BM_READER,     PIOG_ARGC0,          "sp_File_readbyte",          NULL,               TY_INT,     0 },
-    { "lineno",            PIO_BM_READER,     PIOG_ARGC0,          "sp_File_lineno",            NULL,               TY_INT,     0 },
-    { "eof",               PIO_BM_READER,     PIOG_ARGC0,          "sp_File_eof_p",             NULL,               TY_BOOL,    0 },
-    { "autoclose?",        PIO_BM_READER,     PIOG_ARGC0,          "sp_File_autoclose_p",       NULL,               TY_BOOL,    0 },
-    { "binmode?",          PIO_BM_READER,     PIOG_ARGC0,          "sp_File_binmode_p",         NULL,               TY_BOOL,    0 },
-    { "close_on_exec?",    PIO_BM_READER,     PIOG_ARGC0,          "sp_File_close_on_exec_p",   NULL,               TY_BOOL,    0 },
-    { "getbyte",           PIO_BM_GETBYTE,    PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "binmode",           PIO_BM_BINMODE,    PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "close_read",        PIO_BM_CLOSE_HALF, PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
-    { "close_write",       PIO_BM_CLOSE_HALF, PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "ungetbyte",         PIO_BM_UNGET,      PIOG_ARGC1_NOSPLAT,  NULL,                        NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
-    { "ungetc",            PIO_BM_UNGET,      PIOG_ARGC1_NOSPLAT,  NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "set_encoding",      PIO_BM_SET_ENC,    PIOG_SET_ENC,        NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "tty?",              PIO_UNARY,         PIOG_ANY,            "sp_File_tty_p",             NULL,               TY_UNKNOWN, 0 },
-    { "isatty",            PIO_UNARY,         PIOG_ANY,            "sp_File_tty_p",             NULL,               TY_UNKNOWN, 0 },
-    { "external_encoding", PIO_UNARY,         PIOG_ARGC0,          "sp_File_external_encoding", NULL,               TY_UNKNOWN, 0 },
-    { "__sp_tty_mode",     PIO_TTY_CTL,       PIOG_TTY_1_OR_4,     "sp_File_tty_mode",          NULL,               TY_UNKNOWN, 0 },
-    { "__sp_tty_restore",  PIO_TTY_CTL,       PIOG_TTY_1_OR_4,     "sp_File_tty_restore",       NULL,               TY_UNKNOWN, 0 },
-    { "__sp_tty_set",      PIO_TTY_CTL,       PIOG_TTY_4,          "sp_File_tty_set",           NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
-    { "readlines",         PIO_READLINES,     PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "rewind",            PIO_REWIND,        PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "readpartial",       PIO_READPARTIAL,   PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
-    { "sysread",           PIO_READPARTIAL,   PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "autoclose=",        PIO_BOOL_SETTER,   PIOG_ARGC1_NO_ATTRW, "sp_File_set_autoclose",     NULL,               TY_UNKNOWN, PIO_F_ROOT_SETTER },
-    { "close_on_exec=",    PIO_BOOL_SETTER,   PIOG_ARGC1_NO_ATTRW, "sp_File_set_close_on_exec", NULL,               TY_UNKNOWN, PIO_F_ROOT_SETTER },
-    { "stat",              PIO_UNARY,         PIOG_ANY,            "sp_io_stat_handle",         NULL,               TY_UNKNOWN, PIO_F_ARGC0_INNER },
-    { "seek",              PIO_SEEK,          PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "1..2" },
-    { "tell",              PIO_UNARY,         PIOG_ANY,            "sp_File_tell",              "sp_Dir_tell",      TY_UNKNOWN, 0 },
-    { "pos",               PIO_UNARY,         PIOG_ANY,            "sp_File_tell",              "sp_Dir_tell",      TY_UNKNOWN, 0 },
-    { "pread",             PIO_PREAD,         PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "2..3" },
-    { "pwrite",            PIO_PWRITE,        PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0, "2" },
-    { "fsync",             PIO_UNARY,         PIOG_ANY,            "sp_File_fsync",             NULL,               TY_UNKNOWN, 0 },
-    { "fdatasync",         PIO_UNARY,         PIOG_ANY,            "sp_File_fsync",             NULL,               TY_UNKNOWN, 0 },
-    { "sync",              PIO_UNARY,         PIOG_ANY,            "sp_File_sync_p",            NULL,               TY_UNKNOWN, PIO_F_ARGC0_INNER },
-    { "sync=",             PIO_BOOL_SETTER,   PIOG_ANY,            "sp_File_set_sync",          NULL,               TY_UNKNOWN, PIO_F_ARGC1_INNER },
-    { "timeout",           PIO_UNARY,         PIOG_ARGC0,          "sp_File_timeout",           NULL,               TY_UNKNOWN, PIO_ALT_RX_TO | PIO_F_ARGC0_INNER },
-    { "timeout=",          PIO_TIMEOUT_SET,   PIOG_ARGC1,          NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "read_nonblock",     PIO_NONBLOCK,      PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, PIO_F_FLAG1 },
-    { "write_nonblock",    PIO_NONBLOCK,      PIOG_ANY,            NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "to_io",             PIO_TO_IO,         PIOG_ARGC0,          NULL,                        NULL,               TY_UNKNOWN, 0 },
-    { "reopen",            PIO_REOPEN,        PIOG_ARGC1_NOSPLAT,  NULL,                        NULL,               TY_UNKNOWN, 0 },
-  };
-  for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
-    if (sp_streq(name, tbl[i].name)) return &tbl[i];
-  return NULL;
-}
-
-int poly_io_arm_name(const char *name) { return poly_io_arm_find(name) != NULL; }
+/* PolyIoArm table and poly_io_arm_find / poly_io_arm_name live in call_plan.{h,c}. */
 static int poly_io_arm_matches(Compiler *c, int id, const NodeTable *nt, const PolyIoArm *pa,
                                int argc, const int *argv) {
   if (!pa) return 0;
@@ -1508,7 +1372,7 @@ static int emit_poly_io_pre_unbox(Compiler *c, int id, Buf *b, const NodeTable *
     buf_printf(b, " : %ssp_File_seek(_t%d, _t%d, 0)%s; })", boxed ? "sp_box_int(" : "", tio3, tp, boxed ? ")" : "");
     return 1;
   }
-  if (pa && pa->op == PIO_TIMEOUT_SET && argc == 1)
+  if (pa && pa->op == PIO_IO_TIMEOUT_SET && argc == 1)
     return emit_io_timeout_set(c, id, recv, argv[0], b);
   if (pa && pa->op == PIO_WRITE && boxed_write_takes_list(c, id, argv, argc)) {
     int tpa, tio3, tn = ++g_tmp;
@@ -1969,7 +1833,7 @@ static int emit_poly_io_table_arm(Compiler *c, int id, const NodeTable *nt, cons
     buf_printf(b, "(void)sp_File_close(_t%d); sp_box_nil(); })", tio2);
     return 1;
   case PIO_SYSWRITE:
-  case PIO_TIMEOUT_SET:
+  case PIO_IO_TIMEOUT_SET:
     return 0;
   }
   return 0;
@@ -2038,7 +1902,7 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     return 0;
   if (poly_io_has_user_candidate(c, id, name, argc)) return 0;
   /* (an assignment beside an attribute of the name: the writers' switch, which has an IO's arm) */
-  if (pa && pa->op == PIO_TIMEOUT_SET && call_is_setter_assign(nt, id) && attr_writer_named(c, id, -1, name)) return 0;
+  if (pa && pa->op == PIO_IO_TIMEOUT_SET && call_is_setter_assign(nt, id) && attr_writer_named(c, id, -1, name)) return 0;
   int tio2 = ++g_tmp;
   char tio[32]; snprintf(tio, sizeof tio, "_t%d", tio2);
   const BuiltinOp *lop = cplan_builtin_op_row(c, id, TY_IO, name, 0, NULL);

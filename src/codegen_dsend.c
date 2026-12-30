@@ -47,7 +47,6 @@ typedef struct {
 enum { DTS_TABLE = 1, DTS_SITE, DTS_EXCLUDED };
 
 static struct {
-  int on;                /* -1 unasked, 0 off, 1 on */
   int built, used;
   int nnames;
   const char **names;
@@ -55,101 +54,7 @@ static struct {
   DtAns **ans;           /* [nnames]: [nclasses * 2] (side 1 the class methods), NULL where no class answers */
   int mm;                /* the index of method_missing among names, -1 for none */
   ANameHash idx;         /* the names, by their index */
-} g_dt = { .on = -1, .mm = -1 };
-
-/* The names a send may reach (dt_names) from which the program's sends go to the table with nothing asked: each
-   name is a case of every such send's switch, about 400 bytes of C a name a site, in one C function the C
-   compiler cannot split (4000 names: 1.6 MB, and gigabytes to compile at 16000). Three programs of the test
-   corpus are past it. */
-enum { DT_AUTO_NAMES = 1000 };
-/* Below that, the table where its C is the smaller. A name a builtin
-   answers keeps its case at every send either way; for each other name, a
-   send's switch holds about 360 bytes, the table about 840, and the table
-   some 50 KB of its own (measured with sends of 30 to 2000 such names at 1
-   to 10 sites): the table is the smaller from 3 sites on, with enough
-   names. The C compiler's memory is no larger with the table at any of
-   those points. */
-static int dt_cases_favor_table(Compiler *c) {
-  long names = 0, cases = 0;
-  for (int i = 0; i < c->dt_names.n; i++) {
-    if (dsend_builtin_name(c, c->dt_names.key[i])) continue;
-    names++;
-    cases += c->dt_name_sites ? c->dt_name_sites[i] : 0;
-  }
-  return 3 * cases - 7 * names > 420;
-}
-static int dt_wanted(Compiler *c) {
-  int m = dsend_env_mode();
-  return m == 1 || (m == 0 && (c->dt_names.n >= DT_AUTO_NAMES || dt_cases_favor_table(c)));
-}
-
-/* A reopening of a builtin class or module (Integer, Enumerable,
-   Comparable, Kernel): its methods are a builtin value's too. */
-static int dt_builtin_class(const ClassInfo *ci) {
-  return is_builtin_reopen(ci->name) || core_class_ancestors(ci->name) != NULL;
-}
-
-/* Is class k one whose instances (side 0) or whose class value (side 1) the
-   table can hold: a value sp_dsend_dyn finds by its class id, the program's
-   methods its only ones beside the builtin names (which need the site)? */
-static int dt_class_ok(Compiler *c, int k, int side) {
-  for (int d = 0; k >= 0 && d < 4096; d++) {
-    ClassInfo *ci = &c->classes[k];
-    if (dt_builtin_class(ci) || ci->is_native_class || ci->rt_family) return 0;
-    if (side == 0) {
-      if (comp_class_is_module(c, ci) || comp_ty_value_obj(c, ty_object(k)) ||
-          class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k) || class_builtin_superclass_name(c, k)) return 0;
-    }
-    k = ci->parent;
-  }
-  return 1;
-}
-
-/* May a definition in class or module k (on side) be one the table holds?
-   A module's instance method is: the classes that include it say whether
-   they can hold it, each asked on its own (cplan_send_row). */
-static int dt_def_ok(Compiler *c, int k, int side) {
-  ClassInfo *ci = &c->classes[k];
-  if (side == 0 && comp_class_is_module(c, ci))
-    return !dt_builtin_class(ci) && !ci->is_native_class && !ci->rt_family;
-  return dt_class_ok(c, k, side);
-}
-
-static int dt_program_ok(Compiler *c);
-int dsend_table_on(Compiler *c) {
-  /* (asked before the analysis is done, the answer is not kept: the sends are not all lowered yet) */
-  if (!g_scopes_settled) return dt_program_ok(c);
-  if (g_dt.on < 0) g_dt.on = dt_program_ok(c);
-  return g_dt.on;
-}
-static int dt_program_ok(Compiler *c) {
-  if (!dt_wanted(c) || c->dt_names.n == 0) return 0;
-  /* a define_method of a name the record cannot read defines a method the
-     table has no row of; a refinement answers a name by where the send is
-     written; a class made at run time carries an id of its own */
-  int sends = 0;
-  if (elab_defines_unreadable(c, &sends) || cplan_rt_site(c, -1)) return 0;
-  /* a send of a computed name defines nothing, unless the name it may take
-     is a definer's (define_method, alias_method, attr_*), an eval's, or a
-     send's that may be one of those */
-  for (int i = 0; sends && i < c->dt_names.n; i++) {
-    const char *n = c->dt_names.key[i];
-    if (is_method_naming_call(n) || is_code_eval_name(n) || is_send_family(n)) return 0;
-  }
-  const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    const char *nm = nt_str(nt, id, "name");
-    if (nm && (is_using_name(nm) || is_refine_name(nm))) return 0;
-  }
-  /* a method_missing the table cannot call is one a miss of every name
-     reaches */
-  for (int s = 0; s < c->nscopes; s++) {
-    const Scope *sc = &c->scopes[s];
-    if (!sc->name || !sp_streq(sc->name, "method_missing")) continue;
-    if (sc->class_id < 0 || sc->is_cmethod || !dt_class_ok(c, sc->class_id, 0)) return 0;
-  }
-  return 1;
-}
+} g_dt = { .mm = -1 };
 
 /* The direct-send entry of method mi, emitted under a probe: a refusal
    inside its defaults leaves the method to the site. */
@@ -315,14 +220,14 @@ static void dt_build(Compiler *c) {
     g_dt.status[i] = site ? DTS_SITE : DTS_TABLE;
   }
   /* a method_missing the table cannot call: the program keeps its cases */
-  if (g_dt.mm >= 0 && g_dt.status[g_dt.mm] == DTS_SITE) g_dt.on = 0;
+  if (g_dt.mm >= 0 && g_dt.status[g_dt.mm] == DTS_SITE) c->dt_table_on = -1;
   free(def);
 }
 
 int dsend_table_ready(Compiler *c) {
   if (!dsend_table_on(c)) return 0;
   dt_build(c);
-  return g_dt.on;
+  return c->dt_table_on > 0;
 }
 
 int dsend_table_answers(Compiler *c, const char *name) {
@@ -335,22 +240,6 @@ int dsend_table_answers(Compiler *c, const char *name) {
 void dsend_table_note_use(Compiler *c) { (void)c; g_dt.used = 1; }
 int dsend_table_has_mm(Compiler *c) { return dsend_table_ready(c) && g_dt.mm >= 0; }
 int dsend_table_used(Compiler *c) { (void)c; return g_dt.used; }
-
-/* See codegen_internal.h. */
-void dsend_table_cells(Compiler *c, void (*keep)(Compiler *, const char *)) {
-  if (!dsend_table_on(c)) return;
-  for (int i = 0; i < c->dt_names.n; i++)
-    for (int k = 0; k < c->nclasses; k++) {
-      CplanCells cs;
-      mtab_enter(c);   /* (the table's guarded rows: no call's question) */
-      int g = cplan_guarded_presence(c, k, c->dt_names.key[i], 0, &cs);
-      mtab_leave(c);
-      for (int j = 0; g && j < cs.n; j++) {
-        if (cs.cell[j][0]) keep(c, cs.cell[j]);
-        if (cs.vis[j][0]) keep(c, cs.vis[j]);
-      }
-    }
-}
 
 typedef struct { int sym, i; } DtRowKey;
 static int dt_rowkey_cmp(const void *a, const void *b) {

@@ -27440,64 +27440,6 @@ void emit_unbox_or_keep(Compiler *c, TyKind want, int t, Buf *b) {
   else emit_unbox_text(c, want, tn, b);
 }
 
-/* Does the call or yield under `id` hand its block, or the method's block
-   parameter, a container or a value that may be one (an Array, a Hash, a
-   splat, an Array or Hash literal, a boxed or untyped value)? A call that
-   passes the method's block parameter on (`g(x, &blk)`, `g(x, &)`) is taken
-   to do so. A parameter with a default is read as its default's type where
-   the parameter itself is boxed. */
-static int hands_block_container(Compiler *c, const Scope *m, int id, int strict) {
-  const char *blk = m->blk_param && m->blk_param[0] ? m->blk_param : NULL;
-  const NodeTable *nt = c->nt;
-  if (id < 0) return 0;
-  int recv = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-  const char *nm = recv >= 0 ? nt_str(nt, id, "name") : NULL;
-  if (nt_kind(nt, id) == NK_CallNode && m->blk_param) {
-    int ba = nt_call_block_arg(nt, id);
-    if (ba >= 0) {
-      int e = nt_ref(nt, ba, "expression");
-      if (e < 0 || (blk && nt_kind(nt, e) == NK_LocalVariableReadNode &&
-                    sp_streq(nt_str(nt, e, "name"), blk))) return 1;
-    }
-  }
-  if (nt_kind(nt, id) == NK_YieldNode ||
-      (nm && blk && is_call_or_yield(nm) && nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-       sp_streq(nt_str(nt, recv, "name"), blk))) {
-    int an; const int *av = nt_call_args(nt, id, &an);
-    for (int i = 0; i < an; i++) {
-      TyKind t = repr_as_ty(c, av[i]);
-      if (nt_kind(nt, av[i]) == NK_LocalVariableReadNode && (ty_is_untyped(t)))
-        for (int j = 0; j < m->nparams; j++)
-          if (m->pnames[j] && m->pdefault[j] >= 0 && sp_streq(m->pnames[j], nt_str(nt, av[i], "name")))
-            t = repr_as_ty(c, m->pdefault[j]);
-      if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_ArrayNode ||
-          nt_kind(nt, av[i]) == NK_HashNode || ty_is_array(t) || ty_is_hash(t) ||
-          (!strict && (ty_is_untyped(t)))) return 1;
-    }
-  }
-  int nr = nt_num_refs(nt, id), na = nt_num_arrs(nt, id);
-  for (int i = 0; i < nr; i++) if (hands_block_container(c, m, nt_ref_at(nt, id, i), strict)) return 1;
-  for (int i = 0; i < na; i++) {
-    int n = 0;
-    const int *ids = nt_arr_at(nt, id, i, &n);
-    for (int j = 0; j < n; j++) if (hands_block_container(c, m, ids[j], strict)) return 1;
-  }
-  return 0;
-}
-/* A method that hands its block a container stays off the receiver-default
-   route, whatever its defaults are: the proc form takes its arguments boxed
-   and yields the container as a boxed value, which a block typed for the
-   container reads back as an integer slot (also with explicit arguments). */
-int reopen_yields_container(Compiler *c, Scope *m) {
-  if (!m->yields && !m->blk_param) return 0;
-  return hands_block_container(c, m, m->body, 0);
-}
-/* The same for the analysis, where a type may not be settled yet: only a
-   value known to be a container counts. */
-int reopen_yields_known_container(Compiler *c, Scope *m) {
-  if (!m->yields && !m->blk_param) return 0;
-  return hands_block_container(c, m, m->body, 1);
-}
 /* Random, Integer, Float, Symbol, Fiber, Thread, NilClass, Range and Time
    proc forms take their receiver as the raw value (a NilClass method's
    `int self`). */

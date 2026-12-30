@@ -135,10 +135,8 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
    has), at_cls and at_side the receiver class and side it asks there
    (refl_at, cplan_list_omits). obj: the C expression of the object listed, whose own methods are listed once their
    statements have run (emit_sg_name_run); NULL for none. own:
-   the list is of the object's own methods alone. */
-enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4, REFL_OBJ = 8 };
-/* slot: v by name, open-addressed (refl_find), once the list is long; hash: each name's sp_strhash */
-typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side, *hash; int *slot, nslot; const char *obj; int own; } ReflNames;
+   the list is of the object's own methods alone.
+   (REFL_* and ReflNames are declared in call_plan.h.) */
 /* The classes a `k.new(...)` switch gives an ArgumentError arm, grouped by
    message so each message is emitted once. */
 typedef struct { char msg[256]; int *cis; int ncis; } CtorArityArm;
@@ -275,7 +273,6 @@ int emit_body_remove_undef(Compiler *c, int id, Buf *b, int indent, int expr);
 /* 1 when the program's reopen of the builtin class or module `cls` (its
    chain) defines `name`, as call_target answers call id (-1: no call asks) */
 int reopened_owns(Compiler *c, int id, const char *cls, const char *name);
-int refl_md_dynamic_used(Compiler *c);
 /* is call id the `singleton_class` a define_method by a run-time name is called on (DEDIT_SDEF)? */
 int dedit_sdef_receiver(Compiler *c, int id);
 /* the call cplan_feature_why asks as master did, ignoring the log's edit (dedit_refuse_unsupported) */
@@ -307,13 +304,6 @@ int emit_dedit_alias_copy(Compiler *c, int id, Buf *b, int indent);
    run-time edit) */
 int emit_dedit_redef(Compiler *c, int id, Buf *b, int indent);
 void emit_dedit_late(Compiler *c, Buf *b);
-/* The version cells the method_defined? table's guarded rows read, each
-   passed to keep: none where the table is not written (ver_cells_settle) */
-void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
-/* The histories whose version cells rows of the method_defined? table read, class and name (-1: main), each passed to
-   read, for their cells to be written: a top-level def's or an undefined name's that some caller may run before, or
-   that only the run decides */
-void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const char *name));
 void emit_scope_parameters_pushes(Compiler *c, int mi, int tr4, Buf *b);
 int refl_im_params_used(Compiler *c);
 int emit_refl_im_params_call(Compiler *c, int id, Buf *b);
@@ -482,7 +472,6 @@ void refl_tables_emit(Buf *out);
    too). */
 int refl_names_may_list(Compiler *c, const ReflNames *r);
 void refl_at(ReflNames *r, int id, int cls, unsigned side);
-void refl_free(ReflNames *r);
 /* Module#instance_methods or a kin of it (name) at the end of class method s's super chain (super id): the list of
    the receiving class the sp_Class text cls holds, its inherited one where the C truth inherit holds and its own
    where it does not ("1" or "0" where the super's argument fixes it), as an sp_PolyArray. The classes s may run on
@@ -490,8 +479,6 @@ void refl_free(ReflNames *r);
    not known ahead of time. */
 int emit_super_instance_method_list(Compiler *c, int id, const Scope *s, const char *name, const char *cls,
                                     const char *inherit, Buf *b);
-int refl_find(const ReflNames *r, const char *m);   /* where r holds m, -1 for none */
-int refl_note(ReflNames *r, const char *m, int show);   /* r holds m once (1 when it was new) */
 void refl_own_instance_methods(Compiler *c, int ci, int pub, int prot, int priv, int with_modules, ReflNames *r);
 int emit_ctor_new_with_proc(Compiler *c, int id, int ci, const char *rtid, Buf *b);
 void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b);
@@ -511,7 +498,6 @@ const char *str_format_fn_lit(const char *fmt);
    just its bytes when only the lifetime of the buffer is at issue. */
 typedef enum { FMT_DIRECT, FMT_BYTES, FMT_HANDLE } FormatHold;
 FormatHold str_format_hold(Compiler *c, int recv, int arg);
-int reopen_yields_container(Compiler *c, Scope *m);
 void emit_voided_operands(Compiler *c, int recv, int arg, int v, Buf *b);
 /* Is node a literal no Class is equal to: a number, a String, a Symbol, true or false, a Regexp, an
    Array or a Hash? (A variable of such a kind may hold nil, as a Class slot may; a Range's === covers by

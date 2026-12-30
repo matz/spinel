@@ -2572,3 +2572,48 @@ int repr_cell_capturable(const Compiler *c, const LocalVar *lv) {
          lv->type == TY_PROC || lv->type == TY_FLOAT || lv->type == TY_POLY || cell_value_struct(lv->type) != NULL ||
          (proc_slot_is_ptr(lv->type) && !comp_ty_value_obj((Compiler *)c, lv->type));
 }
+
+/* The nonblocking fill row, with its optional exception keyword. The
+   output buffer occupies the same positional slot in both result forms. */
+int io_read_nonblock_outbuf(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!is_nonblock_io(name) || io_output_buffer_pos(name) != 1) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (argc < 2 || nt_kind(nt, argv[1]) == NK_KeywordHashNode) return 0;
+  if (argc == 3 && nt_kind(nt, argv[2]) == NK_KeywordHashNode) {
+    int nk = 0;
+    nt_arr(nt, argv[2], "elements", &nk);
+    if (nk != 1 || kwh_lookup(nt, argv[2], "exception") < 0) return 0;
+  }
+  else if (argc != 2) return 0;
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_argv_has_splat(nt, argv, argc)) return 0;
+  Repr rr = repr_of(c, recv);
+  if (rr.as_ty != TY_IO && rr.kind != RK_BOXED) return 0;
+  /* Native classes can also define this method in Ruby (StringIO).
+     Those arms are not included in cplan_targets. */
+  if (rr.kind == RK_BOXED && cplan_boxed_own_arm(c, name, argc)) return 0;
+  int targets[CPT_MAX];
+  return g_arm.builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0;
+}
+
+/* A native IO fill row answers its supplied String or a new String
+   when its buffer argument is nil. */
+int strbuf_io_outbuf(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return -1;
+  const char *name = nt_str(nt, id, "name");
+  int ob = io_output_buffer_pos(name);
+  if (ob < 0) return -1;
+  if (is_nonblock_io(name)) return io_read_nonblock_outbuf(c, id) ? ob : -1;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  if (recv < 0 || argc != ob + 1 || nt_ref(nt, id, "block") >= 0 || nt_argv_has_splat(nt, argv, argc)) return -1;
+  Repr rr = repr_of(c, recv);
+  if (rr.as_ty != TY_IO && rr.kind != RK_BOXED) return -1;
+  int targets[CPT_MAX];
+  if (rr.kind == RK_BOXED && !g_arm.builtin_arm && cplan_boxed_own_arm(c, name, argc)) return -1;
+  return g_arm.builtin_arm || cplan_targets(c, id, targets, CPT_MAX) == 0 ? ob : -1;
+}

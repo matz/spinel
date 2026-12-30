@@ -1817,6 +1817,7 @@ typedef struct {
   /* how many of those sends may take each name (by its dt_names index): the
      cases their switches would hold */
   int *dt_name_sites;
+  signed char dt_table_on;   /* dsend_table_on cache: 0 unasked, -1 off, 1 on */
   /* the top-level scope of each file root (nt_root), by graph id: 0 for the
      entry (analyze_program.c) */
   int *file_scope;

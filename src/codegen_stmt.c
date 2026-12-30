@@ -11427,30 +11427,13 @@ int hc_promoted_int(Compiler *c, int n) {
   return g_hcp_state > 0 && hcp_val(c, n, 0);
 }
 
-/* Is type t an IO::Buffer whose binding `nm` (argc arguments) the call
-   reaches -- no method of the program's answering it instead? */
-static int hc_iob_binding(Compiler *c, int id, TyKind t, const char *nm, int argc) {
-  if (!ty_is_object(t)) return 0;
-  int cid = ty_object_class(t);
-  if (cid < 0 || cid >= c->nclasses || !c->classes[cid].is_native_class || !c->classes[cid].c_struct ||
-      !sp_streq(c->classes[cid].c_struct, "sp_IOBuffer"))
-    return 0;
-  return comp_native_method_find(c, cid, nm, argc, 0) >= 0 && call_target(c, id, cid, nm, CT_METHODS, NULL) < 0;
-}
 /* `buf.get_value(:U8, i)`: a read emit_native_binding_call lowers inline --
    a literal type symbol whose read is a machine word, or a float (an
    unsigned 64-bit integer reads boxed: comp_iob_ty_reads_boxed) -- at an
    Integer offset */
 int hc_iob_read(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  int ac; const int *av = nt_call_args(nt, id, &ac);
-  if (!nm || !sp_streq(nm, "get_value") || recv < 0 || ac != 2 || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, av[0]) != NK_SymbolNode || !hc_iob_binding(c, id, repr_of(c, recv).as_ty, nm, 2))
-    return 0;
-  int it = comp_iob_sym_type(nt_str(nt, av[0], "value"));
-  return it >= 0 && !comp_iob_ty_reads_boxed(it) && (repr_of(c, av[1]).as_ty == TY_INT || hc_promoted_int(c, av[1]));
+  int off = -1;
+  return order_iob_read_base(c, id, &off) && (repr_of(c, off).as_ty == TY_INT || hc_promoted_int(c, off));
 }
 /* `buf.set_value(:U8, i, v)`: a write emit_native_binding_call lowers
    inline -- a literal type symbol at an Integer offset, with an Integer
@@ -11463,7 +11446,7 @@ int hc_iob_write(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   int ac; const int *av = nt_call_args(nt, id, &ac);
   if (!nm || !sp_streq(nm, "set_value") || recv < 0 || ac != 3 || nt_ref(nt, id, "block") >= 0 ||
-      nt_kind(nt, av[0]) != NK_SymbolNode || !hc_iob_binding(c, id, repr_of(c, recv).as_ty, nm, 3))
+      nt_kind(nt, av[0]) != NK_SymbolNode || !order_iob_binding(c, id, repr_of(c, recv).as_ty, nm, 3))
     return 0;
   int it = comp_iob_sym_type(nt_str(nt, av[0], "value"));
   if (it < 0 || !(repr_of(c, av[1]).as_ty == TY_INT || hc_promoted_int(c, av[1]))) return 0;
@@ -11646,10 +11629,10 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
     hc_note_grow(r, id, rt == TY_FLOAT_ARRAY ? HCG_PUSH_FLOAT : HCG_PUSH_INT);
     return 1;
   }
-  if (builtin_pure_read_shape(c, id)) return 1;
+  if (builtin_pure_read_shape(c, id) || hc_iob_read(c, id)) return 1;
   if (is_len_alias(nm) && ac == 0 && (ty_is_array(rt) || ty_is_obj_array(rt) || rt == TY_STRING))
     return 1;
-  if (hc_iob_write(c, id) || (ac == 0 && sp_streq(nm, "size") && hc_iob_binding(c, id, rt, nm, 0))) return 1;
+  if (hc_iob_write(c, id) || (ac == 0 && sp_streq(nm, "size") && order_iob_binding(c, id, rt, nm, 0))) return 1;
   if (ac == 0 && call_is_field_read(c, id)) return 1;
   /* on a scalar, a class test is its nil test or a constant, and a negation
      is C's */
@@ -11661,70 +11644,6 @@ static int hc_builtin_call_ok(Compiler *c, int id, int stmt, HcRegion *r) {
       return 1;
   }
   return 0;
-}
-
-/* See codegen_internal.h. */
-int builtin_pure_read_shape(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
-  int ac; const int *av = nt_call_args(nt, id, &ac);
-  for (int i = 0; i < ac; i++)
-    if (!nt_type(nt, av[i]) || nt_is_nonpos_arg_kind(nt_kind(nt, av[i]))) return 0;
-  TyKind rt = repr_of(c, recv).as_ty;
-  if (sp_streq(nm, "getbyte") && ac == 1 && rt == TY_STRING && repr_of(c, av[0]).as_ty == TY_INT) return 1;
-  if (sp_streq(nm, "bytesize") && ac == 0 && rt == TY_STRING) return 1;
-  if (hc_iob_read(c, id)) return 1;
-  if (ac == 0 && ty_is_int_or_float(rt)) {
-    static const char *const PURE[] = { "to_i", "to_f", "abs", "floor", "ceil", "round", "truncate",
-      "nan?", "zero?", "even?", "odd?", "-@", "infinite?", "finite?", "positive?", "negative?", NULL };
-    for (int i = 0; PURE[i]; i++) if (sp_streq(nm, PURE[i])) return 1;
-  }
-  if (nt_kind(nt, recv) == NK_ConstantReadNode && nt_str(nt, recv, "name") &&
-      sp_streq(nt_str(nt, recv, "name"), "Math") && (ac == 1 || ac == 2)) {
-    static const char *const MATH[] = { "sqrt", "cbrt", "exp", "log", "log2", "log10", "sin", "cos",
-      "tan", "atan", "atan2", "hypot", NULL };
-    for (int i = 0; MATH[i]; i++) if (sp_streq(nm, MATH[i])) return 1;
-  }
-  return 0;
-}
-
-/* See codegen_internal.h. */
-int builtin_read_runs_no_code(Compiler *c, int id) {
-  if (!builtin_pure_read_shape(c, id)) return 0;
-  const NodeTable *nt = c->nt;
-  const char *nm = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  /* (nil's NoMethodError for the name can reach a NilClass reopen or a
-     method_missing of the program's) */
-  if (nt_safe_nav(nt, id) || node_may_be_nil(c, recv)) return 0;
-  int ac; const int *av = nt_call_args(nt, id, &ac);
-  for (int i = 0; i < ac; i++) {
-    if (nt_kind(nt, av[i]) == NK_SymbolNode) continue;   /* (get_value's type) */
-    TyKind at = repr_as_ty(c, av[i]);
-    if ((at != TY_INT && at != TY_FLOAT) || node_may_be_nil(c, av[i])) return 0;
-  }
-  if (cplan_user(c, id).mi >= 0) return 0;
-  /* Math's module function: Math's singleton answers it ahead of anything
-     an `extend` adds (a constant holding an Integer walks its class below) */
-  const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-  if (rn && sp_streq(rn, "Math")) return !cplan_builtin_overridden(c, "Math", nm);
-  /* (hc_iob_binding asked call_target that no method of the program's
-     answers get_value) */
-  if (hc_iob_read(c, id)) return 1;
-  /* No def of the name in the receiver's class or an ancestor, nor in a
-     module put ahead of one (cplan_builtin_overridden), and one of them
-     owns it: a name the class lacks (Integer#nan?, Float#even?) raises
-     NoMethodError, which a method_missing of the program's can answer. */
-  const char *cls = builtin_class_of_type(repr_as_ty(c, recv)), *a;
-  int owned = 0;
-  for (int i = 0; cls && (a = builtin_ancestor_at(cls, i)); i++) {
-    if (cplan_builtin_overridden(c, a, nm)) return 0;
-    owned |= builtin_owns_instance_method(a, nm);
-  }
-  return owned;
 }
 
 /* Can the loop keep its arrays' headers across iterations? Collects the locals

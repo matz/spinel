@@ -4843,4 +4843,77 @@ int exc_own_method_name(const char *name, int ar);
    and codegen_stmt. */
 enum { CPLAN_BODY_MIXIN_MAX_DEPTH = 256 };
 int cplan_is_ver_cell_write(const NodeTable *nt, int st);
+
+/* Numeric default arms for poly dispatch (shared with codegen_poly_plan.c). */
+typedef enum {
+  NPA_BOXED,
+  NPA_PAIR,
+  NPA_FLOAT,
+  NPA_INT_ARRAY,
+  NPA_BOOL
+} NumArmKind;
+typedef struct {
+  const char *nm;
+  int min_argc, max_argc;
+  const char *fn;
+  const char *fn2;
+  NumArmKind kind;
+  int arg_int;
+  int extra;
+  TyKind box_as;
+} NumPolyArm;
+int poly_num_arm(const char *name, int argc);
+const NumPolyArm *poly_num_arm_at(int i);
+
+/* Boxed IO dispatch arm table (shared with codegen_call_io.c). */
+typedef enum {
+  PIO_UNARY, PIO_WRITE, PIO_SYSWRITE, PIO_READ, PIO_LINE_READ, PIO_CLOSE,
+  PIO_PRINT, PIO_PUTC, PIO_PATH, PIO_BM_GETC, PIO_BM_READER, PIO_BM_GETBYTE,
+  PIO_BM_BINMODE, PIO_BM_CLOSE_HALF, PIO_BM_UNGET, PIO_BM_SET_ENC, PIO_TTY_CTL,
+  PIO_READLINES, PIO_REWIND, PIO_READPARTIAL, PIO_BOOL_SETTER, PIO_SEEK,
+  PIO_PREAD, PIO_PWRITE, PIO_IO_TIMEOUT_SET, PIO_NONBLOCK, PIO_TO_IO, PIO_REOPEN,
+} PolyIoOp;
+typedef enum {
+  PIOG_ANY = 0, PIOG_ARGC0, PIOG_ARGC1, PIOG_ARGC1_NOSPLAT,
+  PIOG_ARGC1_NO_ATTRW, PIOG_SET_ENC, PIOG_TTY_1_OR_4, PIOG_TTY_4,
+} PolyIoGuard;
+enum {
+  PIO_ALT_Q_CLOSE   = 1 << 0, PIO_ALT_Q_CLOSED  = 1 << 1, PIO_ALT_RX_TO     = 1 << 2,
+  PIO_F_ARGC0_INNER = 1 << 3, PIO_F_ARGC1_INNER = 1 << 4, PIO_F_ROOT_SETTER = 1 << 5,
+  PIO_F_IS_PUTS     = 1 << 6, PIO_F_IS_GETS     = 1 << 7, PIO_F_FLAG1       = 1 << 8,
+};
+typedef struct {
+  const char *name; PolyIoOp op; PolyIoGuard guard;
+  const char *fn; const char *dir_fn; TyKind ret_ty; unsigned flags;
+  const char *count;
+} PolyIoArm;
+const PolyIoArm *poly_io_arm_find(const char *name);
+
+/* Run-time dynamic-send table eligibility and guarded cell queries (shared with codegen_dsend.c). */
+int dt_class_ok(Compiler *c, int k, int side);
+int dt_def_ok(Compiler *c, int k, int side);
+int dsend_table_on(Compiler *c);
+void dsend_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
+
+/* Reflection name-set and method_defined? table planning (shared with codegen_call_refl.c / codegen_call_class.c). */
+enum { REFL_SHOWN = 1, REFL_ROW = 2, REFL_OWN = 4, REFL_OBJ = 8 };
+typedef struct { char **v; unsigned char *show; int n, cap, at, at_cls, vis_mask; unsigned at_side, *hash; int *slot, nslot; const char *obj; int own; } ReflNames;
+int refl_find(const ReflNames *r, const char *m);
+int refl_note(ReflNames *r, const char *m, int show);
+void refl_free(ReflNames *r);
+typedef struct { char **names; int *slot; unsigned mask; int *mark; int stamp; } MdChain;
+int md_name_find(const MdChain *m, const char *name);
+void md_chain_index(MdChain *m, char **names, int nn);
+void md_chain_free(MdChain *m);
+void md_chain_class(Compiler *c, MdChain *m, int k);
+int md_chain_has(Compiler *c, const MdChain *m, int k, int i);
+enum { MD_TOP_CELLS = 8 };
+int refl_md_literal_call(const NodeTable *nt, int recv, int arg);
+int refl_md_dynamic_used(Compiler *c);
+int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked);
+void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **names, int nn);
+int *refl_md_callers(Compiler *c, int *n);
+int refl_md_undef_settled(Compiler *c, int k, const char *qm, const int *ids, int n);
+void refl_md_table_cells(Compiler *c, void (*keep)(Compiler *, const char *));
+void refl_md_version_reads(Compiler *c, void (*read)(Compiler *, int cls, const char *name));
 #endif

@@ -4284,50 +4284,7 @@ static void emit_poly_aref_default(Compiler *c, int id, int recv, const char *na
 
    What the rows differ in is exactly three things: which runtime helper
    answers, how the argument reaches it, and how its answer is fitted to the
-   slot the dispatch assigns into. */
-typedef enum {
-  NPA_BOXED,       /* the helper answers sp_RbVal: straight into a poly slot, unboxed into a scalar one */
-  NPA_PAIR,        /* ... and answers a PAIR, which no scalar slot can hold: divmod, gcdlcm */
-  NPA_FLOAT,       /* sp_float */
-  NPA_INT_ARRAY,   /* sp_IntArray * */
-  NPA_BOOL         /* sp_bool */
-} NumArmKind;
-
-static const struct {
-  const char *nm;
-  int min_argc, max_argc;
-  const char *fn;     /* the helper at min_argc */
-  const char *fn2;    /* ... and the one a second argument selects (pow's modulus) */
-  NumArmKind kind;
-  int arg_int;        /* the argument goes over as a machine int, not boxed (digits' base) */
-  int extra;          /* a trailing constant the helper takes, -1 for none */
-  TyKind box_as;      /* for NPA_PAIR / NPA_INT_ARRAY: what the poly slot boxes it as */
-} SP_NUM_ARM[] = {
-  {"gcd",       1, 1, "sp_poly_int_gcd",     NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
-  {"lcm",       1, 1, "sp_poly_int_lcm",     NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
-  {"ceildiv",   1, 1, "sp_poly_int_ceildiv", NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
-  {"gcdlcm",    1, 1, "sp_poly_int_gcdlcm",  NULL,                  NPA_PAIR,      0, -1, TY_POLY_ARRAY},
-  {"pow",       1, 2, "sp_poly_int_pow",     "sp_poly_int_powmod_recv", NPA_BOXED,     0, -1, TY_UNKNOWN},
-  {"digits",    1, 1, "sp_poly_int_digits",  NULL,                  NPA_INT_ARRAY, 1, -1, TY_INT_ARRAY},
-  {"allbits?",  1, 1, "sp_poly_int_bits_test", NULL,                NPA_BOOL,      0,  0, TY_UNKNOWN},
-  {"anybits?",  1, 1, "sp_poly_int_bits_test", NULL,                NPA_BOOL,      0,  1, TY_UNKNOWN},
-  {"nobits?",   1, 1, "sp_poly_int_bits_test", NULL,                NPA_BOOL,      0,  2, TY_UNKNOWN},
-  {"divmod",    1, 1, "sp_poly_divmod",      NULL,                  NPA_PAIR,      0, -1, TY_UNKNOWN},
-  {"remainder", 1, 1, "sp_poly_remainder",   NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
-  {"fdiv",      1, 1, "sp_poly_fdiv_v",      NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
-  {"quo",       1, 1, "sp_poly_quo",         NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
-  {"modulo",    1, 1, "sp_poly_modulo",      NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
-  {"div",       1, 1, "sp_poly_div_m",       NULL,                  NPA_BOXED,     0, -1, TY_UNKNOWN},
-  {NULL, 0, 0, NULL, NULL, NPA_BOXED, 0, -1, TY_UNKNOWN}
-};
-
-int poly_num_arm(const char *name, int argc) {
-  if (!name) return -1;
-  for (int i = 0; SP_NUM_ARM[i].nm; i++)
-    if (sp_streq(name, SP_NUM_ARM[i].nm) &&
-        argc >= SP_NUM_ARM[i].min_argc && argc <= SP_NUM_ARM[i].max_argc) return i;
-  return -1;
-}
+   slot the dispatch assigns into. (Table lives in call_plan.c.) */
 
 /* The generic `default:` tail the plan gives a poly dispatch with
    arguments (cpoly_obj_default_n): the Object reopening's arity refusal,
@@ -4513,12 +4470,13 @@ static void emit_poly_default_round_n(Compiler *c, int id, const char *name, int
 static void emit_poly_default_num_arm(Compiler *c, int id, const char *name,
                                       const PolyTemps *T, int ai, Buf *b) {
   if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_NUM, -1, TY_UNKNOWN, PC_SAME);
+  const NumPolyArm *na = poly_num_arm_at(ai);
   TyKind ret = T->ret;
   Buf ab9 = {0};
   /* (digits of a base that is or may be a Bignum: the helper that takes it boxed, and answers a poly Array) */
-  int big_base = SP_NUM_ARM[ai].arg_int && (T->atmp_ty[0] == TY_POLY || T->atmp_ty[0] == TY_BIGINT) &&
+  int big_base = na->arg_int && (T->atmp_ty[0] == TY_POLY || T->atmp_ty[0] == TY_BIGINT) &&
                  (ret == TY_POLY || ret == TY_POLY_ARRAY);
-  if (SP_NUM_ARM[ai].arg_int && !big_base) {
+  if (na->arg_int && !big_base) {
     if (T->atmp_ty[0] == TY_POLY) buf_printf(&ab9, "sp_poly_arg_int_chk_w(_t%d, 1)", T->atmp[0]);
     else buf_printf(&ab9, "(sp_int)_t%d", T->atmp[0]);
   }
@@ -4527,16 +4485,16 @@ static void emit_poly_default_num_arm(Compiler *c, int id, const char *name,
   }
   const char *a9 = ab9.p ? ab9.p : "sp_box_nil()";
   Buf bb9 = {0};
-  const char *fn9 = big_base ? "sp_poly_int_digits_v" : SP_NUM_ARM[ai].fn;
-  if (T->pos_argc > SP_NUM_ARM[ai].min_argc && SP_NUM_ARM[ai].fn2) {
-    fn9 = SP_NUM_ARM[ai].fn2;
+  const char *fn9 = big_base ? "sp_poly_int_digits_v" : na->fn;
+  if (T->pos_argc > na->min_argc && na->fn2) {
+    fn9 = na->fn2;
     poly_emit_boxed_temp_buf(c, T, 1, &bb9);
   }
   char gv9[320];
   if (bb9.p)
     snprintf(gv9, sizeof gv9, "%s(_t%d, %s, %s)", fn9, T->tv, a9, bb9.p);
-  else if (SP_NUM_ARM[ai].extra >= 0)
-    snprintf(gv9, sizeof gv9, "%s(_t%d, %s, %d)", fn9, T->tv, a9, SP_NUM_ARM[ai].extra);
+  else if (na->extra >= 0)
+    snprintf(gv9, sizeof gv9, "%s(_t%d, %s, %d)", fn9, T->tv, a9, na->extra);
   else
     snprintf(gv9, sizeof gv9, "%s(_t%d, %s)", fn9, T->tv, a9);
   /* A pair fits a poly slot and an array one, and nothing else: a
@@ -4547,27 +4505,27 @@ static void emit_poly_default_num_arm(Compiler *c, int id, const char *name,
      whenever the dispatch had typed the call from the builtin answer
      alone, which is every program where the colliding class's own
      arity keeps it out of the candidate set. */
-  if (SP_NUM_ARM[ai].kind == NPA_PAIR &&
+  if (na->kind == NPA_PAIR &&
       ret != TY_POLY &&
-      (SP_NUM_ARM[ai].box_as != TY_UNKNOWN ? ret != SP_NUM_ARM[ai].box_as
-                                           : (ret != TY_POLY_ARRAY && ret != TY_INT_ARRAY))) {
+      (na->box_as != TY_UNKNOWN ? ret != na->box_as
+                                : (ret != TY_POLY_ARRAY && ret != TY_INT_ARRAY))) {
     buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", c_lit_text(name), T->tv);
   }
   else {
     buf_printf(b, " _t%d = ", T->tr);
-    switch (SP_NUM_ARM[ai].kind) {
+    switch (na->kind) {
       case NPA_BOXED:
         plan_put_result(c, id, ret, gv9, b);
         break;
       case NPA_PAIR: {
         /* box_as names the pointer kind the helper answers directly;
            without one it answers an sp_RbVal already. */
-        int raw9 = SP_NUM_ARM[ai].box_as != TY_UNKNOWN;
+        int raw9 = na->box_as != TY_UNKNOWN;
         if (ret == TY_POLY) {
-          if (raw9) emit_boxed_text(c, SP_NUM_ARM[ai].box_as, gv9, b);
+          if (raw9) emit_boxed_text(c, na->box_as, gv9, b);
           else buf_puts(b, gv9);
         }
-        else if (raw9 && ret == SP_NUM_ARM[ai].box_as) buf_puts(b, gv9);
+        else if (raw9 && ret == na->box_as) buf_puts(b, gv9);
         else emit_unbox_text(c, ret, gv9, b);
         break; }
       case NPA_FLOAT:

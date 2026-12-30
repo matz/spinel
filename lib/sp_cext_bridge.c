@@ -408,12 +408,6 @@ long long rb_num2ll(VALUE value) {
         rb_raise(rb_eRangeError,"bignum too big to convert into 'long long'");
     return (long long)rb_num2long(value);
 }
-unsigned int rb_num2uint(VALUE value) {
-    long number=rb_num2long(value);
-    if(number>(long)UINT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'unsigned int'",number);
-    if(number<INT_MIN)rb_raise(rb_eRangeError,"integer %ld too small to convert to 'unsigned int'",number);
-    return (unsigned int)number;
-}
 short rb_num2short(VALUE value) {
     long number=rb_num2long(value);
     if(number>SHRT_MAX)rb_raise(rb_eRangeError,"integer %ld too big to convert to 'short'",number);
@@ -434,9 +428,8 @@ char rb_num2chr(VALUE value) {
 /* NUM2ULONG / NUM2ULL as CRuby's rb_num2ulong / rb_num2ull: a negative number
  * down to the signed minimum wraps, a Bignum or a Float up to the unsigned
  * maximum converts, past either end raises CRuby's RangeError */
-static unsigned long long num2unsigned(VALUE value,const char *type) {
-    sp_RbVal number=integer_part(value);
-    value=sp_cext_value(number);
+static unsigned long long num2unsigned(sp_RbVal number,const char *type) {
+    VALUE value=sp_cext_value(number);
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion of nil into Integer");
     if(number.tag==SP_TAG_BIGINT) {
         sp_Bigint *b=(sp_Bigint *)number.v.p;
@@ -460,6 +453,15 @@ static unsigned long long num2unsigned(VALUE value,const char *type) {
         float_out_of_range(d,strcmp(type,"unsigned long") ? type : "integer");
     }
     return (unsigned long long)rb_num2long(value);
+}
+unsigned int rb_num2uint(VALUE value) {
+    sp_RbVal number=integer_part(value);
+    unsigned long long n=num2unsigned(number,"unsigned long");
+    int negative=number.tag==SP_TAG_BIGINT ? sp_bigint_sign((sp_Bigint *)number.v.p)<0 :
+                 number.tag==SP_TAG_FLT ? number.v.f<=-1.0 : (long long)n<0;
+    if(negative && (long long)n<INT_MIN)rb_raise(rb_eRangeError,"integer %lld too small to convert to 'unsigned int'",(long long)n);
+    if(!negative && n>UINT_MAX)rb_raise(rb_eRangeError,"integer %llu too big to convert to 'unsigned int'",n);
+    return (unsigned int)n;
 }
 static sp_RbVal integer(VALUE value) {
     sp_RbVal number=sp_cext_rbval(value);
@@ -521,7 +523,7 @@ long long rb_big2ll(VALUE value) {
         rb_raise(rb_eRangeError,"bignum too big to convert into 'long long'");
     return negative ? (long long)(0ULL-low) : (long long)low;
 }
-unsigned long long rb_big2ull(VALUE value) { integer(value); return num2unsigned(value,"unsigned long long"); }
+unsigned long long rb_big2ull(VALUE value) { return num2unsigned(integer(value),"unsigned long long"); }
 /* Keep the Bignum tag until rb_big_norm, including for a small integer. */
 VALUE rb_int2big(intptr_t n) {
     return sp_cext_value((sp_RbVal){SP_TAG_BIGINT,0,{.p=sp_bigint_new_int(n)}});
@@ -534,8 +536,8 @@ VALUE rb_big_norm(VALUE v) {
     return number.tag==SP_TAG_BIGINT ? sp_cext_value(sp_box_bigint(number.v.p)) : v;
 }
 VALUE rb_dbl2big(double d) { return sp_cext_value(sp_cext_double_to_integer(d)); }
-unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(value,"unsigned long"); }
-unsigned long long rb_num2ull(VALUE value) { return num2unsigned(value,"unsigned long long"); }
+unsigned long rb_num2ulong(VALUE value) { return (unsigned long)num2unsigned(integer_part(value),"unsigned long"); }
+unsigned long long rb_num2ull(VALUE value) { return num2unsigned(integer_part(value),"unsigned long long"); }
 VALUE rb_ull2inum(unsigned long long number) {
     if(number<=(unsigned long long)INT64_MAX)return sp_cext_value(sp_box_int((int64_t)number));
     /* past the word: twice its upper 63 bits, plus its low bit */

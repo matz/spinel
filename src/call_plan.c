@@ -1,6 +1,7 @@
 /* call_plan.c -- the user method a call binds, resolved from the tables
    (see call_plan.h). */
 
+#include <ctype.h>
 #include <assert.h>
 #include <limits.h>
 #include "codegen_internal.h"
@@ -18017,7 +18018,7 @@ int cplan_class_builtin_arm(Compiler *c, int id, const char *name) {
   if (!name) return 0;
   int builtin = builtin_singleton("Object", name, BSG_ANY).any;
   if (nt_ref(c->nt, id, "block") < 0)
-    return builtin || cls_side_program_answers(c, id, name, CT_METHODS);
+    return builtin || cls_side_program_answers(c, id, name, CT_METHODS) || cplan_class_value_falls_back(c, id, name);
   return builtin && !object_method_reads_block(name) && !is_class_eval_family(name) &&
          !is_define_method_name(name) && !is_new_name(name) && !cls_side_program_answers(c, id, name, CT_METHODS);
 }
@@ -32283,8 +32284,24 @@ static int object_name_without_arm(Compiler *c, int id, const char *root, const 
   unsigned jumps = is_then_alias(name) || is_instance_eval_family(name) ? VJ_BREAK | VJ_RETURN | VJ_REDO : VJ_REDO;
   return body >= 0 && vp_first_jump(c->nt, body, jumps) >= 0;
 }
+/* A method of Module's a boxed class answers by the builtin before its dispatch asks the program's class methods: a
+   class-typed receiver keeps its own dispatch, which asks them first. */
+static int class_name_builtin_first(const char *name) {
+  static const char *const names[] = {
+    "singleton_class", "const_get", "instance_method", "public_instance_method", "prepend", "method_defined?",
+    "public_method_defined?", "private_method_defined?", "protected_method_defined?", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(name, names[i])) return 1;
+  return 0;
+}
 /* See call_plan.h. */
 int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt) {
+  /* (a class only the run knows, where some class has a method of its own of a name every class answers: dup, frozen?) */
+  if (rt == TY_CLASS) {
+    int recv = nt_ref(c->nt, id, "receiver");
+    const char *cn = view_swap_name(c, id);
+    return recv >= 0 && nt_ref(c->nt, id, "block") < 0 && cn && !class_name_builtin_first(cn) &&
+           class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && cplan_class_value_falls_back(c, id, cn);
+  }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
   int cid = ty_object_class(rt), nd = 0;
   comp_descendants(c, cid, &nd);
@@ -32313,6 +32330,10 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
     return cpoly_keep(c, sp);
   }
   TyKind rt = comp_ntype(c, recv);
+  if (rt == TY_CLASS && cplan_sub_over_builtin_rt(c, id, rt)) {
+    cpoly_family(&sp, &cap, PB_SUBDISPATCH);
+    return cpoly_keep(c, sp);
+  }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return cpoly_keep(c, sp);
   /* Re-entry asks whether a subclass can answer the name. Resolving the
      call at this site instead can hide an inherited method behind an undef
@@ -42326,6 +42347,21 @@ int cplan_class_value_builtin_answers(Compiler *c, const char *vnm, int is_class
     if (comp_method_in_class(c, k, vnm) >= 0 || comp_cmethod_in_class(c, k, vnm) >= 0) return 0;
   }
   return 1;
+}
+
+/* See call_plan.h. */
+int cplan_class_value_falls_back(Compiler *c, int id, const char *name) {
+  if (!name || is_new_name(name) || is_name_reader(name) || is_respond_to_name(name) || is_send_family(name) ||
+      is_instance_eval_family(name) || is_class_eval_family(name) || sp_streq(name, "instance_variables") || !isalpha((unsigned char)name[0])) return 0;
+  if (core_method_vis("Class", name, 1, NULL) != 1) return 0;
+  int ncc = 0;
+  if (!comp_cmethod_candidates(c, name, &ncc) || !ncc) return 0;
+  static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS_REOPEN, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (unsigned i = 0; i < sizeof owners / sizeof *owners; i++) {
+    int k = comp_core_class(c, owners[i]);
+    if (k >= 0 && call_target(c, id, k, name, CT_NOFACE, NULL) >= 0) return 0;
+  }
+  return call_target(c, id, -1, name, CT_TOP, NULL) < 0;
 }
 
 /* Is m a reopened Class or Module, or does one include or prepend module m? */

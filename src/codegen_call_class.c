@@ -7687,6 +7687,8 @@ static int emit_cls_value_cmethod_switch(Compiler *c, int id, const NodeTable *n
                                          int recv, int argc, const int *argv, int *ncand_out, Buf *b) {
   /* `new` on a boxed or anon-Struct class value goes to the constructor dispatches below. */
   if (is_new_name(name) && (repr_of(c, id).kind == RK_BOXED || anon_struct_recv_ci(c, recv) >= 0)) return 0;
+  /* (the builtin's own arm: the program's class methods have theirs) */
+  if (g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name)) return 0;
   TyKind uret9 = TY_UNKNOWN, wret9 = TY_UNKNOWN;
   int ncand9 = 0, uret_set9 = 0, nwrong9 = 0, splat9 = nt_argv_splat_count(nt, argv, argc);
   for (int k = 0; k < c->nclasses; k++) {
@@ -8053,7 +8055,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     emit_builtin_class_value(c, "Class", b); buf_puts(b, "; })");
     return 1;
   }
-  int own_rel = argc == 0 && class_relatives_own(c, id, recv, name);
+  int own_rel = argc == 0 && !(g_arm.builtin_arm && cplan_class_value_falls_back(c, id, name)) && class_relatives_own(c, id, recv, name);
   if (argc == 0 && !own_rel && !sp_streq(name, "subclasses")) {
     char cv[24];
     snprintf(cv, sizeof cv, "_cl%d", _clt);

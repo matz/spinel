@@ -19357,6 +19357,8 @@ static void emit_boxed_cmethods(Compiler *c, int id, int recv, const char *nm, i
   /* a send of a top-level def's name: Object's method answers for a class without one of its own */
   else if (other.len && nt_send_blind(nt, id) && cplan_user(c, id).send_fallback >= 0) cls_raise = NULL;
   else if (other.len && cplan_class_reaches_object(c, id, nm)) cls_raise = NULL;
+  /* (hash, dup, methods: what every object answers, the class value among them) */
+  else if (other.len && cplan_class_value_falls_back(c, id, nm)) cls_raise = NULL;
   char *hcall = NULL;
   if (blk_tmp < 0 && !setter_val && cls_raise && cls_dispatch_can_share(nt, id, argc, argv))
     hcall = share_cls_dispatch(c, id, nm, b->p + arms_at, cls_raise, tv, targ0, targ1, arms_lm);
@@ -24439,7 +24441,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (nrv >= 0 && g_argov.n < MAX_ARG_OVERRIDE && g_subdispatch_id != id &&
       !(id != g_cg.loop.brk_skip_id && call_breaks(c, id)) &&
       (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id) ||
-       cplan_sub_over_builtin(c, id))) {
+       (cplan_sub_over_builtin(c, id) && !(g_arm.builtin_arm && repr_as_ty(c, nrv) == TY_CLASS)))) {
     emit_call_reboxed(c, id, nrv, b);
     return;
   }

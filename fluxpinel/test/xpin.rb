@@ -667,6 +667,9 @@ def section_compile_places(checks, root, _prefix, _sources)
   code = "Thread.new { Fiber.new { Thread.current.kill }.resume; :later }.value.nil?"
   out, err, st = run(File.join(dir, binary), code, dir: dir)
   checks << ["compile: a thread ends inside a fiber", st.success? && out == "true\n" && err.empty?, out + err]
+  probe = 'ErrorHighlight.spot(NameError.new("missing")).nil?'
+  out, err, st = run(File.join(dir, binary), probe, dir: dir)
+  checks << ["compile: ErrorHighlight loads in the binary", st.success? && out == "true\n" && err.empty?, out + err]
   out, err, st = run(File.join(dir, binary), "1 + 2", dir: dir)
   checks << ["compile: the binary of that file runs", st.success? && out == "3\n" && err.empty?, out + err]
   body = "define_singleton_method(:answer, -> { 42 }); answer"

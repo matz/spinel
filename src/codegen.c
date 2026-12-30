@@ -117,8 +117,7 @@ void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, co
   free(rb.p);
 }
 
-const char *g_ext_init_name = NULL;
-/* g_ext_entries and g_ext_classes are defined in compiler.c. */
+/* g_ext_init_name, g_ext_entries, and g_ext_classes are defined in compiler.c. */
 const char *g_ext_target = NULL;       /* --ext cruby: generate the host shim */
 const char *g_ext_feature = NULL;      /* Init_<feature> / require name (from -o) */
 char *g_ext_header_text = NULL;
@@ -35869,6 +35868,7 @@ static void finish_program_text(Buf *b, size_t literals_at) {
 }
 
 static void prepare_program_emission(Compiler *c) {
+  codegen_util_init_refuse_hooks();
   g_scopes_settled = 1;   /* scope_is_shadowed may answer from its table now */
   comp_freeze_top_level_names(c);
   g_spliced_known = 0;

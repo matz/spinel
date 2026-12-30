@@ -21,7 +21,7 @@
 #include "value_pos.h"
 #include "builtin_names.h"
 #include "holder.h"
-#include "codegen.h"
+#include "sp_diag.h"
 
 AnMainCaches *an_main_get(Compiler *c) {
   if (!c->an_main) {

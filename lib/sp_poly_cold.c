@@ -10056,6 +10056,15 @@ static const char *sp_poly_join_in(sp_RbVal a, const char *sep, int nested) { a 
   }
 }
 const char *sp_poly_join(sp_RbVal a, const char *sep) { return sp_poly_join_in(a, sep, 0); }
+const char *sp_poly_join_boxed(sp_RbVal a, sp_RbVal sep) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(sep);
+  a = sp_poly_ary_chk(a, "join", 0);
+  const char *s = sp_poly_arg_str_or_null(sep);
+  SP_GC_ROOT_STR(s);
+  return sp_poly_join_in(a, s, 0);
+}
 
 sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = sp_arr_res(keys);
   if (keys.tag == SP_TAG_NIL) return sp_md_named_captures_sym(m);

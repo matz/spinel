@@ -8452,6 +8452,7 @@ const char *sp_poly_join(sp_RbVal a, const char *sep);  /* mutual recursion belo
 const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep);
 /* join on a boxed array (poly value holding any array kind) */
 const char *sp_poly_join(sp_RbVal a, const char *sep);
+const char *sp_poly_join_boxed(sp_RbVal a, sp_RbVal sep);
 sp_bool sp_PolyArray_eq(sp_PolyArray *a, sp_PolyArray *b);
 /* Box a typed (int/str/float) array into a fresh poly array element-wise.
    `kind` is the typed array's SP_BUILTIN_* tag; a nil element (a NULL

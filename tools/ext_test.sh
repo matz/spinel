@@ -153,6 +153,16 @@ if [ $ok -eq 1 ]; then
   else echo "ext-test: FAIL (reopen_include host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
 fi;
 if [ $ok -eq 1 ]; then
+  if ! "$SPINEL" test/ext/top_def_over_kernel.rb -c --no-line-map --ext-init Init_ext_top_def \
+      --ext-class ExtTopDef -o "$tmp/tk.c" >/dev/null 2>&1; then
+    echo "ext-test: FAIL (top_def_over_kernel emission)"; ok=0;
+  elif $CC -O1 -w $PLATFORM_FLAGS -Ilib -I"$tmp" test/ext/top_def_over_kernel_host.c "$tmp/tk.c" "$SP_RT_LIB" $LDFLAGS $PLATFORM_LIBS -lm -o "$tmp/tkhost" 2>"$tmp/cc.err"; then
+    "$tmp/tkhost" > "$tmp/out" 2>&1; rc=$?;
+    printf 'x -> 9\ny -> 4\nremake -> 3\ny -> 300\n' | cmp -s - "$tmp/out" && [ $rc -eq 0 ] ||
+      { echo "ext-test: FAIL (top_def_over_kernel host output mismatch, or status $rc)"; cat "$tmp/out"; ok=0; };
+  else echo "ext-test: FAIL (top_def_over_kernel host C did not compile)"; sed -n 1,6p "$tmp/cc.err"; ok=0; fi;
+fi;
+if [ $ok -eq 1 ]; then
   if ! "$SPINEL" test/ext/rbs_object_array.rb -c --no-line-map --ext-init Init_ext_geo \
       --ext-entry ExtGeo.pts,ExtGeo.length -o "$tmp/g.c" >"$tmp/g.out" 2>&1; then
     echo "ext-test: FAIL (rbs_object_array emission)"; ok=0;

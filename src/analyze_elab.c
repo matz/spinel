@@ -22365,6 +22365,40 @@ static void lr_rta_entry(const char *cls, const char *meth, void *ud) {
   if (k >= 0) { lr_rta_cval(t, k); lr_rta_chain(t, meth, k, 0); }
 }
 
+/* Every method module m gives, itself or by a module mixed into it, to what a host calls it on */
+static void lr_rta_exported_mod(LrRta *t, int m, unsigned char *vis) {
+  if (m < 0) { lr_rta_all(t, 0); return; }
+  if (m >= t->c->nclasses || vis[m]) return;
+  vis[m] = 1;
+  for (int h = t->hfirst[m + 1]; h >= 0; h = t->hnext[h]) lr_rta_reach(t, h);
+  LrClass *mc = lr_class(t->r, m);
+  for (int j = 0; mc && j < mc->nmix; j++)
+    if (!elab_mix_on_singleton(mc->mix[j].kind)) lr_rta_exported_mod(t, lr_later(t->c, &mc->mix[j].mod, mc->mix[j].ref), vis);
+}
+/* A host calls any method of an --ext-class class by name, on the class and on an instance it holds: those of its chain
+   are reached, but for main's own (a top-level def is private) */
+static void lr_rta_exported(LrRta *t) {
+  Compiler *c = t->c;
+  if (!g_ext_classes || !*g_ext_classes) return;
+  unsigned char *vis = sp_xmalloc((size_t)c->nclasses + 1);
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!ext_class_exported(c, k)) continue;
+    int inst = !comp_class_is_module(c, &c->classes[k]);
+    lr_rta_cval(t, k);
+    if (inst) lr_rta_add(t, k);
+    for (int side = 0; side <= inst; side++) {   /* (0: on the class, 1: on an instance) */
+      memset(vis, 0, (size_t)c->nclasses + 1);
+      for (int a = k, d = 0; a >= 0 && a < c->nclasses && d < lr_chain_bound(c); a = lr_super(c, a), d++) {
+        for (int h = side ? t->hfirst[a + 1] : t->chfirst[a + 1]; h >= 0; h = side ? t->hnext[h] : t->chnext[h]) lr_rta_reach(t, h);
+        LrClass *kc = lr_class(t->r, a);
+        for (int j = 0; kc && j < kc->nmix; j++)
+          if (!elab_mix_on_singleton(kc->mix[j].kind) == side) lr_rta_exported_mod(t, lr_later(c, &kc->mix[j].mod, kc->mix[j].ref), vis);
+      }
+    }
+  }
+  free(vis);
+}
+
 /* What lr_rta found of each def: its count (LrExt.count) is ZERO when no run
    reaches it, ONCE when one call that runs once reached it alone and no other
    call of the name is in the program (the history was reached once, by that call:
@@ -22884,7 +22918,7 @@ static void lr_rta(Compiler *c) {
   for (int i = 0; i < c->n_native_funcs && !t.has_str_native; i++)
     for (int a = 0; a < c->native_funcs[i].nargs; a++)
       if (sp_streq(c->native_funcs[i].args[a], "string")) { t.has_str_native = 1; break; }
-  r->post = (unsigned char)(g_ext_entries != 0);
+  r->post = (unsigned char)(g_ext_entries || g_ext_classes);
   for (int i = 0; i < n && !r->post; i++)   /* (any handler, reached or not: code the record cannot follow may run it) */
     r->post = nt_kind(c->nt, i) == NK_PostExecutionNode || lr_handler_call(c, i);
   r->hesc = 0;
@@ -23003,7 +23037,7 @@ static void lr_rta(Compiler *c) {
     }
   }
   /* The post-load phase: the exit handlers registered (lr_rta_handler) run once the load is over, and the host calls each
-     --ext-entry (Module.method, a class method). What they reach is reached again, from the end of the load: a body
+     --ext-entry (Module.method, a class method) and the methods of each --ext-class class. What they reach is reached again, from the end of the load: a body
      no load statement reached starts there (LR_POST), and one the load reached too may also run there (LoadRecord.post). */
   t.s = LR_POST;
   memset(t.seen, 0, (size_t)n);   /* (the defs' marks; the handlers' stay) */
@@ -23012,6 +23046,7 @@ static void lr_rta(Compiler *c) {
   for (int i = 0; i < t.nms->n; i++) t.nms->v[i].bop = 0;
   t.allinst = t.cb = t.allcls = 0;
   ext_entries_each(lr_rta_entry, &t);
+  lr_rta_exported(&t);
   lr_rta_drain(&t);
   for (int h = 0; h < t.nhq; h++) {   /* (a handler registered in one that runs, or by an entry, is queued as it is scanned) */
     t.stack[t.nstack++] = n + t.hq[h];
@@ -23907,7 +23942,7 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
     w->closed = 1;
   }
   /* (the collapse below keeps a window, not a proof; lr_rta walks the load
-     only, and under --ext-entry the host calls into the program after it) */
+     only, and under --ext-entry or --ext-class the host calls into the program after it) */
   w->post = !w->closed && r->post;
   int run = lr_def_from(r, a);
   /* (a method of builtins/, Enumerable#any? or Comparable#<: a later pass binds the program's calls to it, which
@@ -23922,7 +23957,7 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w) {
     if (k >= 0 && p.region == 0) live = lr_live_from(c, k, 0, 0);
     run = w->from.seq = live < 0 ? 0 : live < w->to.seq ? live : w->to.seq - 1;
   }
-  w->never = !g_ext_entries && nt_kind(c->nt, a) == NK_DefNode && run == LR_NEVER;
+  w->never = !g_ext_entries && !g_ext_classes && nt_kind(c->nt, a) == NK_DefNode && run == LR_NEVER;
   /* (an exit handler's body, which lr_rta runs once the load is over, and a method body first run there; not that
      method where a handler's Proc may be kept and called during the load, which lr_rta does not follow, and the
      handler that runs the method may be that one: LoadRecord.hesc) */

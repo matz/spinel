@@ -7,6 +7,7 @@
 #include "sp_enum.h"
 #include "sp_io.h"
 #include <ruby/io.h>
+#include "sp_hash.h"
 #include <ruby/encoding.h>
 #include <string.h>
 #include <strings.h>
@@ -1576,16 +1577,16 @@ VALUE rb_hash_set_ifnone(VALUE hash,VALUE value) {
 VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
 VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
 void rb_hash_foreach(VALUE hash,int (*each)(VALUE,VALUE,VALUE),VALUE arg) {
-    sp_int len=sp_cext_hash_len(sp_cext_rbval(hash));
-    for(sp_int i=0;i<len;i++) {
-        sp_RbVal key,value;
-        sp_cext_hash_entry(sp_cext_rbval(hash),i,&key,&value);
+    (void)sp_cext_hash_len(sp_cext_rbval(hash));
+    int SP_CLEANUP(sp_hash_iter_leave) mark=sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER,sp_cext_rbval(hash).v.p,NULL);
+    sp_RbVal key,value;
+    while(sp_cext_hash_step(sp_cext_rbval(hash),mark,&key,&value)) {
         VALUE k=sp_cext_value(key);
         VALUE v=sp_cext_value(value);
         int answer=each(k,v,arg);
         if(answer==ST_STOP)break;
-        if(answer!=ST_CONTINUE && answer!=ST_CHECK)rb_raise(rb_eNotImpError,"rb_hash_foreach: ST_DELETE and ST_REPLACE are not supported");
-        if(sp_cext_hash_len(sp_cext_rbval(hash))!=len)rb_raise(rb_eRuntimeError,"hash modified during iteration");
+        if(answer==ST_DELETE)sp_hash_transform_remove(sp_cext_rbval(hash),sp_cext_rbval(k));
+        else if(answer!=ST_CONTINUE && answer!=ST_CHECK)rb_raise(rb_eNotImpError,"rb_hash_foreach: ST_REPLACE is not supported");
     }
 }
 VALUE rb_ary_new_capa(long capacity) {

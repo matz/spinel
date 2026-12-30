@@ -493,7 +493,25 @@ static void sp_cext_hash_check(sp_RbVal hash) {
   if (hash.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(hash.cls_id)) sp_raise_cls("TypeError", "expected a Hash");
 }
 sp_int sp_cext_hash_len(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_poly_length(hash); }
-void sp_cext_hash_entry(sp_RbVal hash, sp_int i, sp_RbVal *key, sp_RbVal *value) { sp_poly_hash_pair(hash, i, key, value); }
+/* The next pair of a walk whose frame on the recursion path is `mark` (SP_POLY_RECUR_HASH_ITER): the frame's cursor
+   moves with the entries when the callback deletes some. 0: the walk is over. */
+int sp_cext_hash_step(sp_RbVal hash, int mark, sp_RbVal *key, sp_RbVal *value) {
+  sp_int len = 0;
+  switch (hash.cls_id) {   /* (SP_HLEN closes the gaps first) */
+    case SP_BUILTIN_STR_INT_HASH: len = SP_HLEN((sp_StrIntHash *)hash.v.p); break;
+    case SP_BUILTIN_STR_STR_HASH: len = SP_HLEN((sp_StrStrHash *)hash.v.p); break;
+    case SP_BUILTIN_INT_STR_HASH: len = SP_HLEN((sp_IntStrHash *)hash.v.p); break;
+    case SP_BUILTIN_INT_INT_HASH: len = SP_HLEN((sp_IntIntHash *)hash.v.p); break;
+    case SP_BUILTIN_STR_POLY_HASH: len = SP_HLEN((sp_StrPolyHash *)hash.v.p); break;
+    case SP_BUILTIN_SYM_POLY_HASH: len = SP_HLEN((sp_SymPolyHash *)hash.v.p); break;
+    case SP_BUILTIN_POLY_POLY_HASH: len = SP_HLEN((sp_PolyPolyHash *)hash.v.p); break;
+  }
+  const sp_int i = sp_poly_recur_stack[mark].hash_next;
+  if (i >= len) return 0;
+  sp_poly_recur_stack[mark].hash_next = i + 1;
+  sp_poly_hash_pair(hash, i, key, value);
+  return 1;
+}
 /* whether the key is there, its value in *value: the default is not asked */
 int sp_cext_hash_find(sp_RbVal hash, sp_RbVal key, sp_RbVal *value) {
   sp_cext_hash_check(hash);

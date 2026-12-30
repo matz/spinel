@@ -27,6 +27,7 @@ sp_RbVal sp_cext_double_to_integer(double);
 enum { SP_CEXT_TO_INT_BUILTIN, SP_CEXT_TO_INT_SENT, SP_CEXT_TO_INT_NONE, SP_CEXT_TO_INT_REFUSED };
 extern int sp_cext_rational_to_int, sp_cext_complex_to_int;
 int sp_cext_type(sp_RbVal, int (*)(int));
+int sp_cext_hash_has_default_proc(sp_RbVal);
 sp_RbVal sp_cext_hash_get(sp_RbVal, sp_RbVal);
 int sp_cext_hidden_defined(sp_RbVal, sp_sym);
 sp_RbVal sp_cext_hidden_get(sp_RbVal, sp_sym);

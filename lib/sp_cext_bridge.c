@@ -57,6 +57,8 @@ typedef struct { VALUE **addresses; size_t count; } InitRoots;
 static volatile InitRoots *init_roots;
 #define current_block ((sp_Proc *)sp_cext_current_block)
 
+enum { CEXT_OBJECT_TO_INT = -1, CEXT_HASH_GET = -2 };
+
 /* Ruby may yield or raise while the extension lock is suspended. Restore the
  * complete recursive depth before propagating either kind of nonlocal exit. */
 static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
@@ -73,7 +75,11 @@ static sp_RbVal call_ruby_unlocked(int kind, const char *key, sp_RbVal receiver,
     }
     sp_exc_arm(frame);
     sp_RbVal result;
-    if (raw) {
+    if (kind == CEXT_OBJECT_TO_INT) {
+        result = sp_box_int(sp_cext_object_to_int(receiver));
+    } else if (kind == CEXT_HASH_GET) {
+        result = sp_cext_hash_get(receiver, args[0]);
+    } else if (raw) {
         _sp_proc_poly_ret = sp_box_nil();
         if(argc && _sp_proc_poly_args[argc-1].tag==SP_TAG_OBJ)
             sp_cext_yield_last(block,_sp_proc_poly_args[argc-1].cls_id);
@@ -391,7 +397,8 @@ long rb_num2long(VALUE value) {
         }
         rb_raise(rb_eRangeError,"bignum too big to convert into 'long'");
     }
-    if(number.tag==SP_TAG_OBJ && number.cls_id>=0)return (long)sp_cext_object_to_int(number);
+    if(number.tag==SP_TAG_OBJ && number.cls_id>=0)
+        return (long)call_ruby_unlocked(CEXT_OBJECT_TO_INT, NULL, number, 0, NULL, NULL, NULL).v.i;
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion from nil to integer");
     if(number.tag==SP_TAG_BOOL)rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",number.v.b?"true":"false");
     rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",rb_class2name(rb_obj_class(value)));
@@ -1587,7 +1594,12 @@ VALUE rb_ary_replace(VALUE a,VALUE b) {
     sp_PolyArray_replace_from(array(a),sp_cext_rbval(b));
     return a;
 }
-VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
+VALUE rb_hash_aref(VALUE hash,VALUE key) {
+    sp_RbVal h=sp_cext_rbval(hash), k=sp_cext_rbval(key);
+    if(sp_cext_hash_has_default_proc(h))
+        return sp_cext_value(call_ruby_unlocked(CEXT_HASH_GET, NULL, h, 1, &k, NULL, NULL));
+    return sp_cext_value(sp_cext_hash_get(h,k));
+}
 extern sp_RbVal sp_poly_index_poly_cold(sp_RbVal,sp_RbVal);
 extern sp_RbVal sp_poly_slice_or_call(sp_RbVal,sp_RbVal,sp_RbVal);
 VALUE rb_ary_aref(int argc,const VALUE *argv,VALUE v) {

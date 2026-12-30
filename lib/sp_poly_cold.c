@@ -574,6 +574,15 @@ int sp_cext_type(sp_RbVal v, int (*data_class)(int)) { v = sp_arr_res(v);
   default: return T_OBJECT;
   }
 }
+int sp_cext_hash_has_default_proc(sp_RbVal hash) {
+  if(hash.tag != SP_TAG_OBJ || !hash.v.p) return 0;
+  switch(hash.cls_id) {
+    case SP_BUILTIN_POLY_POLY_HASH: return ((sp_PolyPolyHash *)hash.v.p)->dproc != NULL;
+    case SP_BUILTIN_STR_POLY_HASH: return ((sp_StrPolyHash *)hash.v.p)->dproc != NULL;
+    case SP_BUILTIN_SYM_POLY_HASH: return ((sp_SymPolyHash *)hash.v.p)->dproc != NULL;
+    default: return 0;
+  }
+}
 /* hash[key], with the Hash's default or default proc for a missing key */
 sp_RbVal sp_cext_hash_get(sp_RbVal hash, sp_RbVal key) {
   if(hash.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(hash.cls_id))

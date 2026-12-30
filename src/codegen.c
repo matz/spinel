@@ -33764,6 +33764,7 @@ static void finish_program_text(Buf *b, size_t literals_at) {
 
 static void prepare_program_emission(Compiler *c) {
   codegen_util_init_refuse_hooks();
+  codegen_view_init();
   g_scopes_settled = 1;   /* scope_is_shadowed may answer from its table now */
   comp_freeze_top_level_names(c);
   emit_types_spliced_reset();

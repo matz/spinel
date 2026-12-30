@@ -151,6 +151,7 @@ cruby_oracle('conversions', cc: other_cc) if other_cc
 cruby_oracle('spread_sends')
 cruby_oracle('callback_versions')
 cruby_oracle('string_returns')
+cruby_oracle('excstr')
 cruby_oracle('yield_next_result')
 cruby_oracle('string_buffers')
 cruby_oracle('string_copies')

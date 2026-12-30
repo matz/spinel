@@ -2509,10 +2509,12 @@ static int fx_kernel_block(FxFrame *f, const char *name, int argc, sp_RbVal *arg
     return 1;
   }
   /* __method__ and __callee__: the name of the running method, through
-     the frames of its blocks; nil outside a method */
+     the frames of its blocks; nil outside a method. For an alias,
+     __method__ gives the original name and __callee__ the alias. */
   if (argc == 0 && (!strcmp(name, "__method__") || !strcmp(name, "__callee__"))) {
     const FxMethod *m = fx_frame_method(f);
-    *out = m ? sp_box_sym(m->name) : sp_box_nil();
+    if (m && m->orig != FX_NO_SYM && !strcmp(name, "__method__")) *out = sp_box_sym(m->orig);
+    else *out = m ? sp_box_sym(m->name) : sp_box_nil();
     return 1;
   }
   /* caller(start = 1, length = nil) or caller(range): the backtrace of the

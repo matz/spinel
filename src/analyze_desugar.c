@@ -7532,7 +7532,8 @@ static int cg_class_below(Compiler *c, int k, int a) {
    classes below RK that hold candidate i themselves or through a module
    they include are (*bk)[(*bstart)[i] .. (*bstart)[i + 1]), the deepest
    first, and *ATRK[i] says whether RK's own lookup reaches it. A receiver
-   not known here takes them all. Answers the count. */
+   known only at runtime (VALUE) also gets a separate arm for each owner
+   of a shared name. Answers the count. */
 typedef struct { int *v; int n, cap; } CgBelow;
 
 static void cg_below_add(CgBelow *l, int k) {
@@ -7554,7 +7555,106 @@ static int cg_class_depth(Compiler *c, int k) {
   return d;
 }
 
-static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, char ***out,
+/* Reverse ancestor graph (parent, included_mods, prepended_mods) for checking
+   whether any class or module reaches two owners of a shared constant. */
+typedef struct {
+  int *off, *to, *wl;
+  unsigned int *seen, *hit;
+  unsigned int cand_gen, own_gen;
+  int n;
+} CgRevGraph;
+
+static void cg_rev_init(Compiler *c, CgRevGraph *g) {
+  int n = c->nclasses;
+  g->n = n;
+  g->off = sp_xcalloc((size_t)n + 2, sizeof(int));
+  for (int u = 0; u < n; u++) {
+    int p = c->classes[u].parent;
+    if (p >= 0 && p < n) g->off[p + 1]++;
+    for (int i = 0; i < c->classes[u].nincluded_mods; i++) {
+      int m = c->classes[u].included_mods[i];
+      if (m >= 0 && m < n) g->off[m + 1]++;
+    }
+    for (int i = 0; i < c->classes[u].nprepended_mods; i++) {
+      int m = c->classes[u].prepended_mods[i];
+      if (m >= 0 && m < n) g->off[m + 1]++;
+    }
+  }
+  for (int i = 1; i <= n; i++) g->off[i] += g->off[i - 1];
+  g->to = sp_xmalloc(sizeof(int) * (size_t)(g->off[n] > 0 ? g->off[n] : 1));
+  int *cur = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  memcpy(cur, g->off, sizeof(int) * (size_t)(n + 1));
+  for (int u = 0; u < n; u++) {
+    int p = c->classes[u].parent;
+    if (p >= 0 && p < n) g->to[cur[p]++] = u;
+    for (int i = 0; i < c->classes[u].nincluded_mods; i++) {
+      int m = c->classes[u].included_mods[i];
+      if (m >= 0 && m < n) g->to[cur[m]++] = u;
+    }
+    for (int i = 0; i < c->classes[u].nprepended_mods; i++) {
+      int m = c->classes[u].prepended_mods[i];
+      if (m >= 0 && m < n) g->to[cur[m]++] = u;
+    }
+  }
+  free(cur);
+  g->wl = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  g->seen = sp_xcalloc((size_t)n + 1, sizeof(unsigned int));
+  g->hit = sp_xcalloc((size_t)n + 1, sizeof(unsigned int));
+  g->cand_gen = g->own_gen = 0;
+}
+
+static void cg_rev_free(CgRevGraph *g) {
+  free(g->off); free(g->to); free(g->wl); free(g->seen); free(g->hit);
+}
+
+/* Dispatch a shared name on the most specific class first. Leave the
+   existing lookup in place when competing ancestors need mixin order. */
+static void cg_owners_of_value(Compiler *c, const CgCand *cd, CgRevGraph *rev, CgBelow *l, int *top) {
+  int nk = 0, nm = 0, maxd = 0;
+  *top = 0;
+  if (cd->nown < 2) return;
+  for (int j = 0; j < cd->nown; j++) {
+    int o = cd->own[j];
+    if (o == -1) { *top = 1; continue; }
+    if (o < 0 || o >= c->nclasses || !class_ruby_name(c, o)) return;
+    if (comp_class_is_module(c, &c->classes[o])) nm++; else nk++;
+    int d = cg_class_depth(c, o);
+    if (d > maxd) maxd = d;
+  }
+  if (nm > 0 && nk + nm > 1) {
+    if (!rev->off) cg_rev_init(c, rev);
+    unsigned int cg = ++rev->cand_gen;
+    if (!cg) { memset(rev->hit, 0, sizeof(unsigned int) * (size_t)rev->n); cg = ++rev->cand_gen; }
+    for (int j = 0; j < cd->nown; j++) {
+      int o = cd->own[j];
+      if (o < 0 || o >= rev->n) continue;
+      unsigned int og = ++rev->own_gen;
+      if (!og) { memset(rev->seen, 0, sizeof(unsigned int) * (size_t)rev->n); og = ++rev->own_gen; }
+      int head = 0, tail = 0;
+      rev->seen[o] = og;
+      rev->wl[tail++] = o;
+      while (head < tail) {
+        int u = rev->wl[head++];
+        if (u != o || comp_class_is_module(c, &c->classes[u])) {
+          if (rev->hit[u] == cg) return;
+          rev->hit[u] = cg;
+        }
+        for (int e = rev->off[u]; e < rev->off[u + 1]; e++) {
+          int v = rev->to[e];
+          if (rev->seen[v] != og) { rev->seen[v] = og; rev->wl[tail++] = v; }
+        }
+      }
+    }
+  }
+  for (int mod = 0; mod < 2; mod++)
+    for (int d = maxd; d > 0; d--)
+      for (int j = 0; j < cd->nown; j++) {
+        int o = cd->own[j];
+        if (o >= 0 && !!comp_class_is_module(c, &c->classes[o]) == mod && cg_class_depth(c, o) == d) cg_below_add(l, o);
+      }
+}
+
+static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, int value, CgRevGraph *rev, char ***out,
                              int **bstart, int **bk, unsigned char **atrk) {
   *out = sp_xmalloc(sizeof(char *) * (size_t)(cs->n > 0 ? cs->n : 1));
   int known = rk >= 0 || rk == CG_OBJECT;
@@ -7570,6 +7670,11 @@ static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, c
     /* (or one a module RK includes under a condition brings: the arm's literal read asks where the include ran,
        as `K::NAME` does) */
     if (!ok[i] && rk >= 0 && rk < c->nclasses && class_const_by_may_mixin(c, rk, cd->name) >= 0) ok0[i] = ok[i] = 1;
+    if (value) {
+      int top = 0;
+      cg_owners_of_value(c, cd, rev, &bl[i], &top);
+      if (bl[i].n > 0) ok0[i] = top;
+    }
   }
   /* the classes below RK, the deepest first: a constant a class holds
      again below another answers by the nearer one */
@@ -7976,6 +8081,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   CgPlain pl;
   cg_plain_init(c, &cs, n0, &pl);
   CgShares sh = {0};
+  CgRevGraph rev = {0};
   char **cand = NULL;
   int *bstart = NULL, *bk = NULL;
   unsigned char *atrk = NULL;
@@ -8030,7 +8136,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (sp_streq(nm, "const_defined?") && argc != 1 && !sock && !flagged) {
       if (cbt && own_only && !nt_pass_flag(nt, id, NT_PF_DYN_CBT)) {
         free(cand); free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
-        if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, &cand, &bstart, &bk, &atrk) == 0) {
+        if (cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), 0, 0, NULL, &cand, &bstart, &bk, &atrk) == 0) {
           nt_pass_flag_set(nt, id, NT_PF_DYN_CBT);
           changed = 1;
         }
@@ -8051,7 +8157,8 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     int rest[8]; for (int k = 0; k < nrest; k++) rest[k] = argv[k + 1];
     free(cand);
     free(bstart); free(bk); free(atrk); bstart = bk = NULL; atrk = NULL;
-    int ncand = cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), nt_kind(nt, recv) == NK_SelfNode, &cand,
+    int value = rk1 == CG_NONE && nrest == 0 && !nt_is_const_ref_kind(rvk0) && rvk0 != NK_SelfNode && sp_streq(nm, "const_get");
+    int ncand = cg_cands_for_recv(c, &cs, const_get_recv_class(c, id, recv), nt_kind(nt, recv) == NK_SelfNode, value, &rev, &cand,
                                   &bstart, &bk, &atrk);
     int nbase = ncand;   /* the const_defined? names appended below have no class to be under */
     /* const_defined? also knows the builtin top-level names (String,
@@ -8235,6 +8342,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   free(cand);
   free(bstart); free(bk); free(atrk);
   for (int i = 0; i < sh.n; i++) free(sh.v[i].arms);
+  cg_rev_free(&rev);
   free(pl.holds);
   free(sh.v);
   cg_cands_free(&cs);
@@ -15996,6 +16104,8 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_pass_flag(nt, id, NT_PF_OSTRUCT_KEPT)) continue;
+    /* (a call the compiler made, the nil test of a `&.`, asks for the method: a member `nil?` is no answer to it) */
+    if (nt_pass_flag(nt, id, NT_PF_BUILTIN_ONLY)) continue;
     /* (`o.class!`, `o.to_h!`: the method, whatever the members are) */
     size_t nml = strlen(nm);
     if (nml > 1 && nml < 32 && nm[nml - 1] == '!' && infer_type(c, recv) == TY_OPENSTRUCT) {
@@ -16009,27 +16119,47 @@ int desugar_ostruct_member_shadow(Compiler *c) {
       continue;
     }
     if (!ostruct_keeps_method(nm)) continue;
-    if (nt_ref(nt, id, "arguments") >= 0 || nt_safe_nav(nt, id)) continue;
+    if (nt_ref(nt, id, "arguments") >= 0) continue;
     if (!ostruct_member_written(c, nm)) continue;
     TyKind rt = infer_type(c, recv);
     int boxed = rt == TY_POLY && cls_fact_may_ostruct(c, recv);
     if (rt != TY_OPENSTRUCT && !boxed) continue;
-    int base = nt->count, sc = c->nscope[id];
+    int base = nt->count, sc = c->nscope[id], safe = nt_safe_nav(nt, id);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
     NodeKind rk = nt_kind(nt, recv);
-    int rheld = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
+    int rheld = safe || (!nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode);
     char rn[160];
     snprintf(rn, sizeof rn, "__ostm_recv_%s", comp_node_tag(c, id));
-    int rr[4];
-    for (int i = 0; i < 4; i++) {
+    int rr[5];
+    for (int i = 0; i < 5; i++) {
       if (rheld) { rr[i] = ast_lvar_read(nt, rn); nt_node_set_int(nt, rr[i], "depth", 0); }
       else rr[i] = nt_clone_subtree(nt, recv);
+    }
+    /* (`o.each_pair(&expr)`: the operand is evaluated and converted once whether the member answers or the method, so
+       ahead of the test) */
+    int bw = -1, blk = nt_ref(nt, id, "block");
+    int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+    if (bx >= 0) {
+      NodeKind bk = nt_kind(nt, bx);
+      int plain = bk == NK_NilNode || bk == NK_SymbolNode || bk == NK_LambdaNode ||
+                  (bk == NK_LocalVariableReadNode && infer_type(c, bx) == TY_PROC);
+      if (!plain) {
+        char bn[160];
+        snprintf(bn, sizeof bn, "__ostm_blk_%s", comp_node_tag(c, id));
+        int conv = ast_call_args(nt, -1, "__blk_conv", &bx, 1);
+        nt_mark_builtin_call(nt, conv);
+        bw = ast_lvar_write(nt, bn, conv); nt_node_set_int(nt, bw, "depth", 0);
+        scope_local_intern(comp_scope_of(c, id), bn);
+        int br = ast_lvar_read(nt, bn); nt_node_set_int(nt, br, "depth", 0);
+        nt_node_set_ref(nt, blk, "expression", br);
+      }
     }
     /* (the call without its receiver, which the member test holds: the receiver may be all of a chain) */
     nt_node_set_ref(nt, id, "receiver", -1);
     int kept = nt_clone_subtree(nt, id);
     if (kept < 0) break;
     nt_pass_flag_set(nt, kept, NT_PF_OSTRUCT_KEPT);
+    nt_set_safe_nav(nt, kept, 0);
     nt_node_set_ref(nt, kept, "receiver", rr[0]);
     /* (send and is_a? take an argument: without the member, CRuby's ArgumentError) */
     {
@@ -16047,7 +16177,15 @@ int desugar_ostruct_member_shadow(Compiler *c) {
         char msg[96];
         snprintf(msg, sizeof msg, "spinel: OpenStruct#%s without a member of the name", nm);
         int ra[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
-        kept = ast_call_args(nt, -1, "raise", ra, 2);
+        int refuse = ast_call_args(nt, -1, "raise", ra, 2);
+        /* (a boxed value of another class has the method) */
+        if (boxed) {
+          int os = ast_const_read(nt, "OpenStruct");
+          int isos = ast_call_args(nt, rr[4], "is_a?", &os, 1);
+          nt_mark_builtin_call(nt, isos);
+          kept = disp_choose(nt, isos, refuse, kept);
+        }
+        else kept = refuse;
       }
     }
     /* (the member test, on the value whatever its class: an OpenStruct
@@ -16057,9 +16195,18 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     int test = ast_call_args(nt, -1, "__ostruct_member_p", targs, 2);
     nt_pass_flag_set(nt, test, NT_PF_OSTRUCT_KEPT);
     nt_mark_builtin_call(nt, test);
-    (void)rr[3]; (void)boxed;
     int member = ast_call_args(nt, rr[2], "[]", &ks2, 1);
     int ifn = disp_choose(nt, test, member, kept);
+    if (bw >= 0) {
+      int bs[2] = { bw, ifn };
+      ifn = ast_paren(nt, ast_stmts(nt, bs, 2));
+    }
+    if (safe) {   /* (`o&.class`: nil answers nil, and is asked for no member) */
+      int nn = ast_call(nt, rr[3], "nil?", -1);
+      nt_node_set_ref(nt, nn, "block", -1);
+      nt_mark_builtin_call(nt, nn);
+      ifn = disp_choose(nt, nn, nt_new_node(nt, "NilNode"), ifn);
+    }
     int body[2], nb = 0;
     if (rheld) {
       int w = ast_lvar_write(nt, rn, recv); nt_node_set_int(nt, w, "depth", 0);
@@ -72647,6 +72794,52 @@ int desugar_ostruct_delete_field_block(Compiler *c) {
   }
   return changed;
 }
+/* `os.each_pair(&b)` whose b may be nil, which is no block (desugar_ostruct_walk):
+     (__o = os; __b = b; __b.nil? ? __o.each_pair : __o.each_pair(&__b))
+   The pass then rewrites either call as the one with a block or without. */
+static int ostruct_walk_block_test(Compiler *c, int id, Scope *es) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || nt_int(nt, id, "ostruct_blk", 0)) return 0;
+  int e = nt_ref(nt, blk, "expression");
+  NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NilNode;
+  if (ek == NK_NilNode || ek == NK_SymbolNode || ek == NK_LambdaNode) return 0;
+  int base = nt->count, safe = nt_safe_nav(nt, id), lv = ek == NK_LocalVariableReadNode;
+  char on[64], bn[64];
+  snprintf(on, sizeof on, "__osb_o_%s", comp_node_tag(c, id));
+  snprintf(bn, sizeof bn, "__osb_b_%s", comp_node_tag(c, id));
+  scope_local_intern(es, on);
+  if (!lv) scope_local_intern(es, bn);
+  if (!scope_local(es, on) || (!lv && !scope_local(es, bn))) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  nt_node_set_ref(nt, id, "receiver", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+  int bare = nt_clone_subtree(nt, id), with = nt_clone_subtree(nt, id);
+  if (bare < 0 || with < 0) return 0;
+  nt_set_safe_nav(nt, bare, 0); nt_set_safe_nav(nt, with, 0);
+  nt_node_set_ref(nt, bare, "receiver", ast_lvar_read(nt, on));
+  nt_node_set_ref(nt, with, "receiver", ast_lvar_read(nt, on));
+  nt_node_set_ref(nt, with, "block", blk);
+  nt_node_set_int(nt, with, "ostruct_blk", 1);
+  int isnil = ast_call(nt, lv ? nt_clone_subtree(nt, e) : ast_lvar_read(nt, bn), "nil?", -1);
+  nt_node_set_ref(nt, isnil, "block", -1);
+  nt_mark_builtin_call(nt, isnil);
+  int in[2], n = 0;
+  if (!lv) { in[n++] = ast_lvar_write(nt, bn, e); nt_node_set_ref(nt, blk, "expression", ast_lvar_read(nt, bn)); }
+  in[n++] = disp_choose(nt, isnil, bare, with);
+  int body[2] = { ast_lvar_write(nt, on, recv), n == 1 ? in[0] : ast_paren(nt, ast_stmts(nt, in, n)) };
+  if (safe) {
+    int nn = ast_call(nt, ast_lvar_read(nt, on), "nil?", -1);
+    nt_node_set_ref(nt, nn, "block", -1);
+    nt_mark_builtin_call(nt, nn);
+    body[1] = disp_choose(nt, nn, nt_new_node(nt, "NilNode"), body[1]);
+  }
+  int stmts = ast_stmts(nt, body, 2);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", stmts);
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 /* OpenStruct#each_pair, and #to_h with a block, walk the member table:
      os.to_h { b }       ->  __ostruct_table(os, :to_h).to_h { b }
      os.each_pair { b }  ->  (__o = os; __ostruct_table(__o, :each_pair).each_pair { b }; __o)
@@ -72670,13 +72863,14 @@ int desugar_ostruct_walk(Compiler *c) {
     int pairs = sp_streq(nm, "each_pair");
     if (!pairs && !(blk >= 0 && sp_streq(nm, "to_h"))) continue;
     /* (a member of the name answers first: desugar_ostruct_member_shadow's test is ahead of it) */
-    if (!nt_pass_flag(nt, id, NT_PF_OSTRUCT_KEPT) && !nt_safe_nav(nt, id) && ostruct_member_written(c, nm)) continue;
+    if (!nt_pass_flag(nt, id, NT_PF_OSTRUCT_KEPT) && ostruct_member_written(c, nm)) continue;
     TyKind rt = infer_type(c, recv);
     int typed = rt == TY_OPENSTRUCT;
     /* (a boxed value's to_h { } looks through to the table as it runs: sp_poly_to_h_blk) */
     if (!typed && !(pairs && rt == TY_POLY && cls_fact_may_ostruct(c, recv))) continue;
     Scope *es = comp_scope_of(c, id);
     if (!es) continue;
+    if (pairs && ostruct_walk_block_test(c, id, es)) { changed = 1; continue; }
     int base = nt->count, safe = nt_safe_nav(nt, id);
     char on[64], tn[64], vn[64];
     snprintf(on, sizeof on, "__osw_o_%s", comp_node_tag(c, id));

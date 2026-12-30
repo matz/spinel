@@ -1,0 +1,52 @@
+made
+each 2
+each 2
+each 2
+[[0, 0], [10, 1]]
+[0, 0]
+[0, 0]
+each 2
+[0, 11]
+made
+each 3
+[0, 10, 20]
+each 3
+0
+10
+20
+[6, 7]
+[[6, 0], [7, 1]]
+[[0, 1], [1, 2]]
+[[[0, 1], 0], [[1, 2], 1]]
+made
+each 2
+[[0, 0], [10, 1]]
+made
+each 2
+0
+made
+ones 2
+[[0, 0], [1, 1]]
+made
+ones 2
+0
+made
+items 2
+[[0, 0], [1, 1]]
+made
+items 2
+0
+[3, 4]
+[[0, 1], [1, 2]]
+made
+"wrong number of arguments (given 1, expected 0)"
+each 1
+[0]
+nil
+7
+7
+nil
+7
+7
+nil
+nil

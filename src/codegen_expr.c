@@ -2513,6 +2513,15 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
           return 1;
         }
       }
+      /* A narrowed read that the call around it views as a box (emit_call, ext_sub_class_views): the slot's own. */
+      {
+        LocalVar *blv = lrn ? scope_local(comp_scope_of(c, id), lrn) : NULL;
+        if (blv && blv->type == TY_POLY && repr_of(c, id).kind == RK_BOXED) {
+          buf_puts(b, rb2.p ? rb2.p : "");
+          free(rb2.p);
+          return 1;
+        }
+      }
       /* An `is_a?(Array)`-narrowed read: a boxed array can be any element-typed
          representation (Int/Float/Str/Poly array), so normalize to a PolyArray
          at runtime rather than casting the raw .v.p to one kind. */

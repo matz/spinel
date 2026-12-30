@@ -1,5 +1,7 @@
 #include <limits.h>
 #include <ctype.h>
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_SETTLED
 #define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "emit_types.h"

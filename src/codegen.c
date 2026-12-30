@@ -24692,27 +24692,37 @@ static int class_has_singleton_sub(Compiler *c, int k) {
    user dispatch tables below pass it: `guard` (empty when any value will do)
    tests that the value fits the parameter, and `arg` is the value in the
    parameter's C type. 0 when the parameter's type has no such form. */
+static void user_dispatch_obj_arg(Compiler *c, TyKind pt, int may_nil, int allow_nil, const char *v,
+                                  char *guard, size_t gsz, char *arg, size_t asz) {
+  int pcls = ty_object_class(pt);
+  /* (an object of a Time or Array subclass is boxed with its builtin's
+     id: the class its allocation names, sp_poly_bsub_obj) */
+  if (comp_ty_is_timesub(c, pt) || c->classes[pcls].ary_root > 0)
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && sp_poly_bsub_obj(%s).cls_id == %d", v, v, pcls);
+  /* (an instance given a singleton method is of a synthesized subclass of
+     pcls, the class Ruby sees it as, laid out as pcls: it fits the
+     parameter too, through the class table sp_cls_visible) */
+  else if (class_has_singleton_sub(c, pcls))
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && sp_cls_visible(%s.cls_id) == %d", v, v, pcls);
+  else
+    snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.cls_id == %d", v, v, pcls);
+  snprintf(arg, asz, "%s(sp_%s *)%s.v.p",
+           c->classes[pcls].is_value_type ? "*" : "", c->classes[pcls].c_name, v);
+  /* (an == that a call hands a nil takes one here too, as that call passes it: NULL) */
+  if (allow_nil && may_nil && !c->classes[pcls].is_value_type) {
+    char obj[96];
+    snprintf(obj, sizeof obj, "%s", guard);
+    snprintf(guard, gsz, "(%s.tag == SP_TAG_NIL || (%s))", v, obj);
+    snprintf(arg, asz, "(%s.tag == SP_TAG_NIL ? NULL : (sp_%s *)%s.v.p)", v, c->classes[pcls].c_name, v);
+  }
+}
 static int user_dispatch_arg(Compiler *c, Scope *m, int pi, const char *v,
                              char *guard, size_t gsz, char *arg, size_t asz) {
   Repr pr = scope_param_repr(c, m, pi);
   TyKind pt = pr.as_ty;
   guard[0] = 0;
-  if (ty_is_object(pt)) {
-    int pcls = ty_object_class(pt);
-    /* (an object of a Time or Array subclass is boxed with its builtin's
-       id: the class its allocation names, sp_poly_bsub_obj) */
-    if (comp_ty_is_timesub(c, pt) || c->classes[pcls].ary_root > 0)
-      snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && sp_poly_bsub_obj(%s).cls_id == %d", v, v, pcls);
-    /* (an instance given a singleton method is of a synthesized subclass of
-       pcls, the class Ruby sees it as, laid out as pcls: it fits the
-       parameter too, through the class table sp_cls_visible) */
-    else if (class_has_singleton_sub(c, pcls))
-      snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && sp_cls_visible(%s.cls_id) == %d", v, v, pcls);
-    else
-      snprintf(guard, gsz, "%s.tag == SP_TAG_OBJ && %s.cls_id == %d", v, v, pcls);
-    snprintf(arg, asz, "%s(sp_%s *)%s.v.p",
-             c->classes[pcls].is_value_type ? "*" : "", c->classes[pcls].c_name, v);
-  }
+  if (ty_is_object(pt))
+    user_dispatch_obj_arg(c, pt, pr.may_nil, is_eqeq_name(m->name), v, guard, gsz, arg, asz);
   else if (pt == TY_POLY) snprintf(arg, asz, "%s", v);
   /* a parameter slot that holds its nil takes nil too, as its oint */
   else if (oint_kind(pt) && m->pnames && m->pnames[pi] && slot_is_oint(scope_local(m, m->pnames[pi]))) {
@@ -24782,12 +24792,12 @@ int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil) {
   /* no parameter takes the argument: the arm binds it as the call would
      (a rest) or raises as the call does */
   if (api < 0) return 1;
-  char g[96], a[160];
+  char g[128], a[160];
   if (!user_dispatch_arg(c, m, api, "b", g, sizeof g, a, sizeof a)) return 0;
   /* (a boxed subject: the guard reads what it holds, as before) */
   if (!g[0] || pt == TY_POLY) return 1;
-  /* a subject that may be nil, where the guard takes no nil (an object or a
-     String parameter, whose direct call takes it as NULL) */
+  /* a subject that may be nil, where the guard takes no nil (a String
+     parameter, whose direct call takes it as NULL) */
   if (may_nil && !strstr(g, "SP_TAG_NIL")) return 0;
   TyKind ppt = scope_param_repr(c, m, api).as_ty;
   /* an object parameter's guard is its class's id alone: a subject of that
@@ -25173,7 +25183,7 @@ static int user_op_arm_scope(Compiler *c, int k, const char *op, int bcase, int 
   m = &c->scopes[mi];
   int api = arm_arg_param(c, m);
   if (api >= 0) {
-    char argbuf[160], gb[96];
+    char argbuf[160], gb[128];
     if (!user_dispatch_arg(c, m, api, "b", gb, sizeof gb, argbuf, sizeof argbuf)) return -1;
   }
   if (defcls_out) *defcls_out = defcls;
@@ -25191,7 +25201,7 @@ int user_binop_arm_takes(Compiler *c, int k, const char *op, TyKind at, int may_
   if (at == TY_POLY && (mi = scope_unspliced_fn(c, mi)) >= 0) {
     Scope *m = &c->scopes[mi];
     int api = arm_arg_param(c, m);
-    char g[96], a[160];
+    char g[128], a[160];
     if (api >= 0 && user_dispatch_arg(c, m, api, "b", g, sizeof g, a, sizeof a) && g[0]) return 0;
   }
   return 1;
@@ -25310,7 +25320,7 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
     const int xre = class_is_exc_reopen(c, defcls);
     const char *dcn = xre ? "Exception" : c->classes[defcls].c_name;
     int self_vt = c->classes[defcls].is_value_type;
-    char argbuf[160], gb[96];
+    char argbuf[160], gb[128];
     int api = arm_arg_param(c, m);
     /* no parameter takes the argument: the arm raises, whatever it holds */
     if (api < 0) { gb[0] = 0; snprintf(argbuf, sizeof argbuf, "b"); }
@@ -25513,15 +25523,11 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       TyKind cpt = (cp2 && cp2->type != TY_UNKNOWN) ? cp2->type : TY_POLY;
       const char *ccn = c->classes[cmp_defcls].c_name;
       int cvt = c->classes[cmp_defcls].is_value_type;
-      char cargs[160], cgb[64];
+      char cargs[160], cgb[128];
       const char *cguard = NULL;
       if (ty_is_object(cpt)) {
-        int pcls2 = ty_object_class(cpt);
-        snprintf(cgb, sizeof cgb, "b.tag == SP_TAG_OBJ && b.cls_id == %d",
-                 pcls2);
+        user_dispatch_obj_arg(c, cpt, scope_param_repr(c, cm2, 0).may_nil, 1, "b", cgb, sizeof cgb, cargs, sizeof cargs);
         cguard = cgb;
-        snprintf(cargs, sizeof cargs, "%s(sp_%s *)b.v.p",
-                 c->classes[pcls2].is_value_type ? "*" : "", c->classes[pcls2].c_name);
       }
       else snprintf(cargs, sizeof cargs, "b");
       CplanCells cmp_live;

@@ -1,0 +1,33 @@
+[false, true]
+[true, false]
+"no == yet"
+"no == yet"
+"no == yet"
+"no == yet"
+"no == yet"
+"no == yet"
+[nil, true, true]
+nil asked
+nil asked
+[true, true, false, false, false]
+nil asked
+nil asked
+nil asked
+[true, 0, true, false]
+true
+"undefined method 'x' for nil"
+"undefined method 'x' for nil"
+"undefined method 'x' for nil"
+<=> asked
+<=> asked
+<=> asked
+[false, true, false, true, true]
+<=> asked
+<=> asked
+[false, false, true, false, true]
+0
+[false, false]
+[false, false]
+0
+[false, false, false]
+[0, "undefined method 'n' for nil", "undefined method 'n' for nil", false]

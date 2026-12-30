@@ -5190,6 +5190,45 @@ int cplan_super_reads_self(Compiler *c, int id) {
   }
 }
 
+/* Has class or module k a != of its own, or one of a module mixed into it, however deep, and under a condition too (the
+   load record's mixins)? Into BasicObject, whose own != comes ahead of an include's, only one it prepends. Each class
+   and module is asked once (`seen`). */
+static int mixes_in_ne(Compiler *c, int k, unsigned char *seen) {
+  if (k < 0 || k >= c->nclasses || seen[k]) return 0;
+  seen[k] = 1;
+  CplanPresence pr;
+  cplan_table_presence(c, k, CT_OWN, "!=", &pr);
+  if (pr.table) return 1;
+  int n = 0, base = c->classes[k].core_slot == CORE_BASIC_OBJECT;
+  const LrMixin *mx = elab_class_mixins(c, k, &n);
+  for (int i = 0; i < n; i++)
+    if ((mx[i].kind == LR_PREPEND || (mx[i].kind == LR_INCLUDE && !base)) &&
+        mixes_in_ne(c, elab_mixin_module(c, &mx[i]), seen)) return 1;
+  return 0;
+}
+static int ct_def_by_node(const LrDef *d);
+/* What gives class cid a != that a super in method st, which the lookup took to BasicObject's, passed by, or NULL: a
+   module on the class's own chain that the load record finds and the class holds no copy of (a builtin module's include
+   that its body may not run makes none), or a builtin ancestor of its root's, but for the module whose own != an include
+   copied in as st: the class's include of one its root has already adds none above it */
+static const char *core_ne_giver(Compiler *c, int cid, const Scope *st) {
+  const char *root = comp_super_builtin_root(c, cid, NULL), *a, *giver = NULL;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_chain_versions(c, cid, 0, "!=", vs, VER_MAX_ARMS);
+  for (int i = 0; i < nv && !giver; i++) {
+    int k = elab_version_owner(c, &vs[i]), d = vs[i].v->node;
+    if (k >= 0 && ct_def_by_node(vs[i].v) && comp_method_version(c, cid, "!=", 0, d, NULL) < 0 &&
+        comp_shadowed_body(c, cid, 0, d, NULL) < 0) giver = class_ruby_name(c, k);
+  }
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int i = 0; root && !giver && (a = builtin_ancestor_at(root, i)); i++) {
+    int k = comp_builtin_class_named(c, a);
+    if (k != cid && (st->is_prepend_copy || k != st->origin_module_ci - 1) && mixes_in_ne(c, k, seen)) giver = a;
+  }
+  free(seen);
+  return giver;
+}
+
 /* Is super node id the operand of a defined?, which asks after the super and never calls it? */
 static int cplan_super_defined_operand(Compiler *c, int id) {
   const int *par = comp_parent_map(c);
@@ -5252,6 +5291,16 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
   if (!s->is_cmethod && s->class_id != c->toplevel_class && ml.bowner && mname && ml.kind != ML_ATTR &&
       !cplan_super_defined_operand(c, id))
     p->bpath = (unsigned char)cplan_super_path(c, id, s, st, mname, ml.bowner);
+  /* (not from the hidden `= super` behind a later include's copy, which is the call made ahead of it) */
+  const char *ne_of = p->bpath != BSP_NONE && !st->super_behind && sp_streq(mname, "!=") ? core_ne_giver(c, s->class_id, st) : NULL;
+  if (ne_of) {
+    char msg[200];
+    snprintf(msg, sizeof msg, "a `super` into the `!=` the program gives %s is not supported; see docs/limitations.md", ne_of);
+    cplan_set(p, -1, s->class_id, UC_SUPER, CP_REFUSE);
+    p->rkind = CR_FEATURE; p->rfrom = CRF_LIMIT;
+    p->msg = cplan_keep(c, sp_xstrdup(msg));
+    return;
+  }
   /* (the default text answers ahead of a prepend chain's shadow; a class method's shadow is its own lookup) */
   if (s->is_cmethod && uname && mname && s->class_id != c->toplevel_class && !p->bowner && !cplan_super_defined_operand(c, id) &&
       kernel_fn_super_path(mname) && cplan_super_class_builtin(c, s, &ml, mname)) {
@@ -6510,22 +6559,23 @@ CallPlan cplan_send_arm(Compiler *c, int id) {
   return p;
 }
 
-static CallPlan conversion_plan(Compiler *c, int ci, const char *name, int mi) {
+static CallPlan conversion_plan(Compiler *c, int id, int ci, const char *name, int mi) {
   CallPlan p;
-  cplan_set(&p, mi, ci, UC_INST, cplan_dispatch_form(c, -1, ci, name, mi >= 0));
+  cplan_set(&p, mi, ci, UC_INST, cplan_dispatch_form(c, id, ci, name, mi >= 0));
   p.chain = 1;
   p.delegate = name;
   return p;
 }
 
 CallPlan cplan_conversion(Compiler *c, int id, int op, int ci, const char *name) {
-  int mi = cplan_implied_target(c, id, op, ci, name, CIT_TABLE, NULL);
-  return conversion_plan(c, ci, name, mi);
+  int eq = is_equality_name(name);
+  int mi = cplan_implied_target(c, id, op, ci, name, eq ? 0 : CIT_TABLE, NULL);
+  return conversion_plan(c, eq ? id : -1, ci, name, mi);
 }
 
 CallPlan cplan_to_ary_conversion(Compiler *c, int id, int op, int ci, int mi) {
   if (mi >= 0) {
-    CallPlan p = conversion_plan(c, ci, "to_ary", mi);
+    CallPlan p = conversion_plan(c, -1, ci, "to_ary", mi);
     if (p.dispatch == CP_DIRECT) return p;
   }
   return cplan_conversion(c, id, op, ci, "to_ary");
@@ -30619,7 +30669,7 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     if (sp.dispatch == CP_REFUSE) {
       Scope *s = comp_scope_of(c, id);
       char msg[2400];
-      snprintf(msg, sizeof msg, "%s.%s: %s", c->classes[s->class_id].name,
+      snprintf(msg, sizeof msg, "%s.%s: %s", c->classes[singleton_visible_ci(c, s->class_id)].name,
                comp_scope_user_name(s), sp.msg);
       cplan_refuse_set(p, sp.rfrom, sp.rkind, msg, buf, cap);
     }
@@ -45524,7 +45574,9 @@ static int eq_table_takes_any(Compiler *c, int eq) {
 }
 
 /* Does a class below cls answer == with another method than eq, cls's (its
-   own, an alias, a module's)? *any: the table hands each of them any operand. */
+   own, an alias, a module's)? 2 where one takes Comparable's ahead of it,
+   for which the dispatch by class has no arm. *any: the table hands each of
+   them any operand. */
 static int eq_differs_below(Compiler *c, int id, int cls, int eq, int *any) {
   int nd = 0, differs = 0;
   const int *ds = comp_descendants(c, cls, &nd);
@@ -45532,10 +45584,16 @@ static int eq_differs_below(Compiler *c, int id, int cls, int eq, int *any) {
   for (int q = 0; q < nd; q++) {
     int mi = call_target(c, id, ds[q], "==", 0, NULL);
     if (mi == eq) continue;
-    differs = 1;
+    if (differs < 2) differs = mi < 0 && comp_comparable_precedes(c, id, ds[q], "==") ? 2 : 1;
     if (mi >= 0 && !eq_table_takes_any(c, mi)) *any = 0;
   }
   return differs;
+}
+
+/* See call_plan.h. */
+int cplan_ne_asks_comparable(Compiler *c, int id, int cls, int eq) {
+  int any;
+  return eq_differs_below(c, id, cls, eq, &any) == 2 && any;
 }
 
 /* A != without a definition negates the truth of its receiver's == (eq, as
@@ -45551,7 +45609,7 @@ static void ne_by_eq(Compiler *c, int id, int cls, int eq, int boxed_result, Cpl
   if (!boxed_result) {
     if (p->boxed && !differs && any && (ret == TY_BOOL || ret == TY_POLY) && m->nparams == 1 && m->rest_idx < 0 &&
         m->kwrest_idx < 0 && !callee_declares_kwargs(c, m) && !m->blk_param) return;
-    if (dispatch_ret_over(c, cls, "==", 0, eq, ret, -1) == TY_BOOL) {
+    if (!(differs == 2 && any) && dispatch_ret_over(c, cls, "==", 0, eq, ret, id) == TY_BOOL) {
       p->boxed = 0;
       p->mi = -1;
       return;

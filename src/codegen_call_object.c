@@ -2989,10 +2989,13 @@ static int emit_case_eq_identity(Compiler *c, int id, int recv, Buf *b) {
   free(rb.p); free(ab.p);
   /* a #== answering a boxed value is read for its truth, as rb_equal does */
   /* The condition path also reads scalar and nullable answers by their truth. */
-  int ret = view_push(c, id, dispatch_ret_over(c, ty_object_class(rt), "==", 0,
-                                              mi, c->scopes[mi].ret, -1));
-  emit_as_equality(c, id, 1, b);
-  view_pop(c, ret);
+  /* (asked first of the delegate's emitter, which tests a receiver that may be nil before it runs an == of any kind) */
+  if (!emit_delegated_equality(c, id, 0, b)) {
+    int ret = view_push(c, id, dispatch_ret_over(c, ty_object_class(rt), "==", 0,
+                                                mi, c->scopes[mi].ret, id));
+    emit_as_equality(c, id, 1, b);
+    view_pop(c, ret);
+  }
   buf_puts(b, ")");
   return 1;
 }
@@ -3354,7 +3357,12 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     }
   }
   /* An object that does not define #=== inherits Kernel#===, which delegates
-     to #== (#3018, #4023). */
+     to #==. Both infer as Bool, so the node's cached type stays right when we
+     re-dispatch under the #== name (#3018). Not when a subclass defines
+     #===: the object may be that subclass, and the call dispatches at run
+     time, its other classes answering Kernel#=== (#4023). Delegated here,
+     the subclass's #=== was skipped, and the analysis, which types that
+     dispatch boxed, disagreed with the Bool written. */
   if (is_case_eq(vnm) && recv >= 0 && ty_is_object(rt)) {
     int eac = 0; call_args(nt, id, &eac);
     if (eac == 1 &&
@@ -3362,7 +3370,11 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
         (cplan_builtin_call(c, id) || !comp_subclass_answers(c, ty_object_class(rt), "==="))) {
       if (emit_case_eq_identity(c, id, recv, b)) return 1;
       if (emit_delegated_equality(c, id, 0, b)) return 1;
+      /* (read for its truth, whatever kind the classes below answer, as emit_case_eq_identity reads it) */
+      int eci = ty_object_class(rt), emi = cplan_implied_target(c, id, -1, eci, "==", 0, NULL);
+      int eret = emi >= 0 ? view_push(c, id, dispatch_ret_over(c, eci, "==", 0, emi, c->scopes[emi].ret, id)) : -1;
       emit_as_equality(c, id, 1, b);
+      if (eret >= 0) view_pop(c, eret);
       return 1;
     }
   }

@@ -4552,6 +4552,9 @@ typedef struct {
 } CplanObjectEq;
 CplanObjectEq cplan_object_equality(Compiler *c, int id, TyKind rt, const char *name,
                                      int boxed_operands, int boxed_result);
+/* Does `!=` id on a receiver of class cls ask through the boxed comparison, as a class below cls takes Comparable's ==
+   ahead of eq, cls's own? */
+int cplan_ne_asks_comparable(Compiler *c, int id, int cls, int eq);
 
 int cplan_class_opens_cmp(Compiler *c, int k);
 /* The program mixes Comparable into Hash: a typed Hash's between? and clamp are

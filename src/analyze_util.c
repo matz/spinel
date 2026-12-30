@@ -7850,7 +7850,9 @@ int an_fwd_block_callable_value(Compiler *c, int id) {
 TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int base_mi, TyKind r,
                          int call_id) {
   int nd = 0, opw = call_id >= 0 && nt_int(c->nt, call_id, "op_write", 0);
-  const int *ds = call_id >= 0 && cplan_pinned(c, call_id) ? NULL : comp_descendants(c, cid, &nd);
+  /* (a pin answers the call's own name: the == that a pinned != or === runs is looked up in each class) */
+  const char *pinned = call_id >= 0 && cplan_pinned(c, call_id) ? nt_str(c->nt, call_id, "name") : NULL;
+  const int *ds = pinned && sp_streq(pinned, name) ? NULL : comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
     /* (a descendant no reached code names has no instance, and the dispatch
        has no arm for it, as dispatch_impl_count counts: its override does not

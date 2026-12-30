@@ -5898,6 +5898,54 @@ spinel: test/reject/super_initialize_rescue_mod_ternary.rb:18: unsupported value
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
+== test/reject/super_ne_into_basic_object_prepend.rb [default] rc=1
+spinel: test/reject/super_ne_into_basic_object_prepend.rb:10: K.!=: a `super` into the `!=` the program gives BasicObject is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_basic_object_prepend.rb [promote] rc=1
+spinel: test/reject/super_ne_into_basic_object_prepend.rb:10: K.!=: a `super` into the `!=` the program gives BasicObject is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable.rb [default] rc=1
+spinel: test/reject/super_ne_into_comparable.rb:9: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable.rb [promote] rc=1
+spinel: test/reject/super_ne_into_comparable.rb:9: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable_conditional_mixin.rb [default] rc=1
+spinel: test/reject/super_ne_into_comparable_conditional_mixin.rb:13: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable_conditional_mixin.rb [promote] rc=1
+spinel: test/reject/super_ne_into_comparable_conditional_mixin.rb:13: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable_deep_mixin.rb [default] rc=1
+spinel: test/reject/super_ne_into_comparable_deep_mixin.rb:46: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_comparable_deep_mixin.rb [promote] rc=1
+spinel: test/reject/super_ne_into_comparable_deep_mixin.rb:46: K.!=: a `super` into the `!=` the program gives Comparable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_enumerable_mixin.rb [default] rc=1
+spinel: test/reject/super_ne_into_enumerable_mixin.rb:14: K.!=: a `super` into the `!=` the program gives Enumerable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_enumerable_mixin.rb [promote] rc=1
+spinel: test/reject/super_ne_into_enumerable_mixin.rb:14: K.!=: a `super` into the `!=` the program gives Enumerable is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_kernel_prepend.rb [default] rc=1
+spinel: test/reject/super_ne_into_kernel_prepend.rb:11: K.!=: a `super` into the `!=` the program gives Kernel is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_kernel_prepend.rb [promote] rc=1
+spinel: test/reject/super_ne_into_kernel_prepend.rb:11: K.!=: a `super` into the `!=` the program gives Kernel is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_object_singleton.rb [default] rc=1
+spinel: test/reject/super_ne_into_object_singleton.rb:10: K.!=: a `super` into the `!=` the program gives Object is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_into_object_singleton.rb [promote] rc=1
+spinel: test/reject/super_ne_into_object_singleton.rb:10: K.!=: a `super` into the `!=` the program gives Object is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_past_comparable_conditional_include.rb [default] rc=1
+spinel: test/reject/super_ne_past_comparable_conditional_include.rb:13: K.!=: a `super` into the `!=` the program gives M is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/super_ne_past_comparable_conditional_include.rb [promote] rc=1
+spinel: test/reject/super_ne_past_comparable_conditional_include.rb:13: K.!=: a `super` into the `!=` the program gives M is not supported; see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/super_value_object_yielding_method.rb [default] rc=1
 spinel: test/reject/super_value_object_yielding_method.rb:13: a super whose value is read, or with a block of its own, into a yielding method of Object's is not supported
 spinel: 1 refusal, nothing written

@@ -9702,7 +9702,8 @@ static int emit_eq_on_nil_slot(Compiler *c, int id, int recv, int arg, int ecid,
   int ret = view_push(c, id, dret);
   int self = st >= 0 ? view_bind_temp(recv, st) : view_bind(recv, "%s", selfb.p);
   int target = view_push_target(c, id, name, TARGET_DELEGATE), tested = view_push_nil_tested(c, recv, 1);
-  emit_cond(c, id, b);
+  if (dret == TY_VOID) { buf_puts(b, "("); emit_expr_for_effect(c, id, b); buf_puts(b, ", 0)"); }
+  else emit_cond(c, id, b);
   view_pop(c, tested); view_pop(c, target); view_pop(c, ret); view_unbind(self);
   buf_puts(b, eq ? " : " : " : !");
   if (lit_nil) buf_puts(b, "1");
@@ -9786,22 +9787,25 @@ static int eq_operand_nil_test(Compiler *c, int node, TyKind t, Buf *b) {
    condition emitter under the protocol's name and return view, so its
    argument layout and callback handling remain those of the user call. */
 static void delegated_cond_probe(Compiler *c, int id, void *ctx, Buf *b) {
-  (void)ctx; emit_cond(c, id, b);
+  /* (a method that only raises answers nothing to test: emit_cond reads which one runs by the node's own name) */
+  if (*(const TyKind *)ctx == TY_VOID) { buf_puts(b, "("); emit_expr_for_effect(c, id, b); buf_puts(b, ", 0)"); }
+  else emit_cond(c, id, b);
 }
 int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b) {
   const CallPlan p = cplan_user(c, id);
   if (p.mi < 0 || p.chain || p.via != UC_INST || !p.delegate || !is_equality_name(p.delegate)) return 0;
   /* (a call bound to one method answers as that one, whatever a class below has) */
   TyKind er = p.dispatch < CP_SWITCH ? c->scopes[p.mi].ret
-            : dispatch_ret_over(c, p.owner_ci, p.delegate, 0, p.mi, c->scopes[p.mi].ret, -1);
+            : dispatch_ret_over(c, p.owner_ci, p.delegate, 0, p.mi, c->scopes[p.mi].ret, id);
   int recv = nt_ref(c->nt, id, "receiver"), argc;
   const int *argv = call_args(c->nt, id, &argc);
+  if (negate && cplan_ne_asks_comparable(c, id, p.owner_ci, p.mi)) return 0;
   if (argc == 1 && emit_eq_on_nil_slot(c, id, recv, argv[0], p.owner_ci, p.delegate, p.mi, !negate, b)) return 1;
   if (negate && er == TY_BOOL) return 0;
   int mark = view_push(c, id, er);
   int target = view_push_target(c, id, p.delegate, TARGET_DELEGATE);
   Buf cond = {0}; char *pre = NULL;
-  int ok = poly_arm_probe(c, id, delegated_cond_probe, NULL, &cond, &pre);
+  int ok = poly_arm_probe(c, id, delegated_cond_probe, &er, &cond, &pre);
   view_pop(c, target);
   view_pop(c, mark);
   if (!ok) { free(cond.p); unsupported(c, id, "delegated equality condition"); }

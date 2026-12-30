@@ -15384,7 +15384,7 @@ static void emit_dispatch_in(Compiler *c, int cid, const char *name,
   TyKind ret = m ? m->ret : TY_UNKNOWN;
   const char *call_name = g_nd.call_id >= 0 ? nt_str(nt, g_nd.call_id, "name") : NULL;
   int result_id = call_name && sp_streq(call_name, name) ? g_nd.call_id : -1;
-  if (virtual || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, result_id);
+  if (virtual || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, g_nd.call_id);   /* (by the id the arms are found with) */
   /* (a root method that yields runs in its proc form without a block too) */
   if (m && m->yields && (blk_node >= 0 || root_m) && result_id >= 0 &&
       nt_ref(nt, result_id, "block") == blk_node && scope_proc_form_of(c, mi) >= 0) {
@@ -15465,9 +15465,7 @@ TyKind disp_delegated_ret(Compiler *c, int id, int recv, int cid, const char *na
                !(defcls >= 0 && defcls != m->class_id);
   int form = dpl ? dpl->dispatch : cplan_dispatch_form(c, id, cid, name, m != NULL && !root_m);
   TyKind ret = m ? repr_method_ret_ty(m) : TY_UNKNOWN;
-  const char *call_name = id >= 0 ? nt_str(c->nt, id, "name") : NULL;
-  int result_id = call_name && sp_streq(call_name, name) ? id : -1;
-  if (form >= CP_SWITCH || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, result_id);
+  if (form >= CP_SWITCH || !m) ret = dispatch_ret_over(c, cid, name, 0, mi, ret, id);
   if (oint_out) *oint_out = disp_delegated_oint(c, cid, name, form >= CP_SWITCH, m, ret, id);
   if (cv >= 0) view_pop(c, cv);
   g_plan_check = sv_pc;

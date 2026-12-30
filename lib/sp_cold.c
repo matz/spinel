@@ -4808,7 +4808,7 @@ sp_int sp_file_truncate(const char *path, sp_int n) {SP_GC_ROOT_STR(path);
   return 0;
 }
 sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
-  int fd = open(path ? path : "", O_WRONLY | O_CREAT, 0666);
+  int fd = sp_open_fifo_aware(path ? path : "", O_WRONLY | O_CREAT, 0666);
   if (fd < 0)
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);

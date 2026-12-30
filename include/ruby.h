@@ -364,6 +364,8 @@ void rb_set_errinfo(VALUE);
 #else
 #define SP_CEXT_NORETURN
 #endif
+void rb_memerror(void) SP_CEXT_NORETURN;
+void ruby_malloc_size_overflow(size_t, size_t) SP_CEXT_NORETURN;
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 #define UNLIMITED_ARGUMENTS (-1)

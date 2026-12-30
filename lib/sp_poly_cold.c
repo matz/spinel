@@ -11465,6 +11465,30 @@ sp_bool sp_enum_hash_holds(sp_RbVal h, sp_int i, sp_RbVal pair) {
   return p->data[0].tag == k.tag && p->data[0].cls_id == k.cls_id && p->data[0].v.i == k.v.i &&
          p->data[1].tag == v.tag && p->data[1].cls_id == v.cls_id && p->data[1].v.i == v.v.i;
 }
+/* Use the same key cursor and insertion guard as a direct Hash walk.
+   A suspended yield keeps the guard active across external #next calls. */
+static void sp_enum_hash_each_gen(sp_Fiber *f) {
+  sp_RbVal h = sp_enum_str((sp_Enumerator *)f->user_data)->ary;
+  SP_GC_ROOT_RBVAL(h);
+  int SP_CLEANUP(sp_hash_iter_leave) mark = sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, h.v.p, NULL);
+  sp_hash_cursor cursor = {0};
+  SP_GC_ROOT(cursor.hashes);
+  sp_PolyArray *keys = sp_hash_snapshot_begin(h, &cursor);
+  SP_GC_ROOT(keys);
+  sp_RbVal value = sp_box_nil();
+  SP_GC_ROOT_RBVAL(value);
+  for (sp_int i = 0; i < sp_PolyArray_length(keys); i++) {
+    sp_RbVal key = keys->data[i];
+    if (sp_hash_snapshot_value(h, &cursor, key, &value))
+      sp_Fiber_yield(sp_poly_entry_pair(key, value));
+  }
+  sp_gc_wb(f);
+  f->yielded_value = h;
+}
+sp_Enumerator *sp_enum_hash_each_run(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  return sp_Enumerator_new_gen(sp_enum_hash_each_gen, e, sp_box_nil());
+}
 sp_bool sp_enum_hash_recv(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && v.v.p;
 }

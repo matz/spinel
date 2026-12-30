@@ -44542,8 +44542,8 @@ int desugar_quant_callable_pattern(Compiler *c) {
    Enumerator itself even when the block broke. The helpers walk the
    receiver with `each`, which drives it one element at a time, and a
    `break` leaves the helper with its value, as it leaves the method in Ruby.
-   Only a block that can break is moved: without one the walk runs to the
-   end either way, and the typed emitters are the faster path. */
+   A non-breaking block also needs the walk when the steps execute code
+   or the block can change a collection before the next yield. */
 /* The LR_ENUM_WALK row call `id` has the shape of but for its block's
    break: the name, the count of plain arguments and a literal block. (The
    rows that ask the receiver's own call, with_index's, stay the breaking
@@ -44639,6 +44639,14 @@ static VoAction enum_not_generator_node(VoWalk *w, int n, int depth, void *ud) {
         call_target(c, n, -1, nm, CT_TOP, NULL) < 0) return VO_STOP_0;
     if (blk < 0 && r >= 0 && nt_ref(nt, n, "arguments") < 0 && sp_streq(nm, "cycle") && ty_is_array(infer_type(c, r)))
       return VO_STOP_0;
+    /* A block may change an element the walk has yet to yield. A saved
+       Enumerator follows the same origin walk as a generator. */
+    if (blk < 0 && r >= 0 && (is_each_name(nm) || sp_streq(nm, "each_pair"))) {
+      int argc;
+      nt_call_args(nt, n, &argc);   /* to_enum may have an empty argument node */
+      TyKind t = infer_type(c, r);
+      if (!argc && (ty_is_hash(t) || ((ty_is_array(t) || t == TY_POLY) && is_each_name(nm)))) return VO_STOP_0;
+    }
     if (!ew_no_gsub && enum_gsub_walk(c, n)) return VO_STOP_0;
     if (blk < 0 && r >= 0 && (is_each_window(nm) || is_each_name(nm))) {
       int rg = nt_paren_single(nt, r);
@@ -44686,13 +44694,11 @@ static int enum_gen_param(VoWalk *w, Compiler *c, const Scope *sc, int pi, int d
   if (!seen) res = 1;
   return vo_pred_leave(vo_walk_memo(w), &fr, res);
 }
-/* Is the Enumerator `recv` a generator's, or one with no end, wherever it
-   comes from? Those are walked one step at a time by a block that does not
-   break too. Any other keeps the emitters that read it first: a
-   container's own steps (`a.each_slice(2)`, `5.times`) come out the same
-   either way, with their element types kept, and so do the Enumerators
-   whose block form is not a walk of their steps (a blockless take_while's,
-   a to_enum of a method of several values). */
+/* Does every origin of recv need a step at a time, even without break?
+   A generator may run code, a range may have no end, and each over an
+   Array or Hash can observe edits by the block. Keep the typed emitters
+   for other origins, including methods whose block form is not a walk
+   of their steps (a blockless take_while, for example). */
 static int enum_walk_steps_code(Compiler *c, int recv) {
   VoConfig cfg = {
     .flags = VO_FOLLOW_VP | VO_VP_FOLLOW_RETURN | VO_FOLLOW_LOCALS | VO_LOCAL_PLAIN_ONLY | VO_LOCAL_BAIL_OP | VO_FOLLOW_CALLS,
@@ -44706,7 +44712,7 @@ static int enum_walk_steps_code(Compiler *c, int recv) {
   };
   return !vo_walk_run(c, &cfg, recv, c);
 }
-/* The same question of a boxed receiver: is every Enumerator it may hold a generator's, or one with no end? */
+/* The same question of a boxed receiver: does every Enumerator it may hold need a step at a time? */
 static int enum_walk_steps_code_poly(Compiler *c, int recv) {
   ew_poly_walk = 1;
   int r = enum_walk_steps_code(c, recv);
@@ -44892,8 +44898,8 @@ int desugar_enum_walk_calls(Compiler *c) {
     int an = 0; const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
     TyKind rt = infer_type(c, recv);
     ew_no_gsub = enum_walk_gsub_kept(nt, id, hn);
-    /* a boxed receiver that may hold an Enumerator the walk takes, and whose Enumerators are all generators or
-       endless ones (with a breaking block too: any other keeps its path): a test of the value at the run */
+    /* a boxed receiver that may hold an Enumerator the walk takes, and whose Enumerators all need
+       a step at a time (with a breaking block too: any other keeps its path): a test of the value at the run */
     /* (zip's helper reads the other side by index: an Array, which the run tells of a boxed one) */
     int ary_arg = 0;
     if (sp_streq(hn, "__enumw_zip1") && !ty_is_array(infer_type(c, av[0]))) {

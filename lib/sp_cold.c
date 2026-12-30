@@ -5833,9 +5833,12 @@ sp_Enumerator *sp_Enumerator_clone(sp_Enumerator *e) {SP_GC_ROOT(e);
     d->frozen = e->frozen;
     return d;
   }
-  if (!e || !e->gen || !e->fib) return sp_Enumerator_dup(e);
-  if (!e->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
+  /* A Hash Enumerator keeps its external generator in the tail. */
+  sp_Enumerator *run = e && e->str_tail && sp_enum_str(e)->ary_hash ? sp_enum_str(e)->ext : e;
+  if (!run || !run->gen || !run->fib) return sp_Enumerator_dup(e);
+  if (!run->gen_finished) sp_raise_cls("TypeError", "can't copy execution context");
   sp_Enumerator *d = sp_Enumerator_dup(e);
+  if (run != e) sp_enum_str(d)->ext = NULL;
   d->fib = NULL; d->gen_finished = FALSE; d->peeked = FALSE; d->gen_result = sp_box_nil();
   d->feed = sp_box_nil(); d->has_feed = FALSE;
   return d;
@@ -7610,6 +7613,7 @@ sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e) { sp_gc_wb((void*)e);
     e->cursor = 0; e->gen_finished = FALSE; e->peeked = FALSE;
     sp_enum_run_clear(e);
     if (SP_UNLIKELY(e->live)) sp_enum_live_rewind(e);
+    else if (e->str_tail && sp_enum_str(e)->ary_hash) sp_enum_str(e)->ext = NULL;
   }
   if (e->is_bsearch) { e->bsearch_lo = 0; e->bsearch_hi = e->bsearch_src ? e->bsearch_src->len - 1 : -1; e->bsearch_mid = -1; e->bsearch_waiting = FALSE; e->bsearch_result = sp_box_nil(); e->peeked = FALSE; }
   e->feed = sp_box_nil(); e->has_feed = FALSE;

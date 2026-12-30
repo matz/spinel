@@ -198,11 +198,13 @@ void sp_enum_direct_generate(sp_Fiber *fiber);
 sp_Enumerator *sp_Enumerator_new_direct(sp_EnumDirect *capture, sp_RbVal size);
 sp_Enumerator *sp_enum_fresh_direct_run(sp_Enumerator *source);
 sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e);
+sp_Enumerator *sp_enum_ary_prepare(sp_Enumerator *e);
+int sp_enum_ary_step(sp_Enumerator *e, sp_int *cursor, sp_RbVal *out);
 static inline sp_Enumerator *sp_enum_prepare_run(sp_Enumerator *source) {
   if (source && source->gen == sp_enum_direct_generate) return sp_enum_fresh_direct_run(source);
   /* (one over an Array lays its items out again if the Array has changed:
      sp_enum_ary_walk) */
-  if (SP_UNLIKELY(source && source->str_tail)) source = sp_enum_ary_walk(source);
+  if (SP_UNLIKELY(source && source->str_tail)) source = sp_enum_ary_prepare(source);
   return source;
 }
 static inline sp_Fiber *sp_enum_run_fiber(sp_Enumerator *source) {
@@ -234,6 +236,10 @@ static inline sp_EnumRunStep sp_enum_run_pull(sp_Enumerator *source, sp_Fiber **
                                              sp_RbVal feed, sp_RbVal *out) {
   if (!source) return SP_ENUM_RUN_DONE;
   if (source->gen) return sp_enum_run_resume(source, fiber, feed, out);
+  if (SP_UNLIKELY(source->str_tail)) {
+    int step = sp_enum_ary_step(source, cursor, out);
+    if (step >= 0) return step ? SP_ENUM_RUN_YIELD : SP_ENUM_RUN_DONE;
+  }
   sp_PolyArray *items = source->items;
   if (!items) return SP_ENUM_RUN_DONE;
   if (*cursor >= items->len) {

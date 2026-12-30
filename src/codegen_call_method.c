@@ -6949,9 +6949,9 @@ int emit_call_proc_literal_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 /* See codegen_internal.h. */
 int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int no_class_values, Buf *b) {
   int nl = cplan_send_split_owners(c, recv, name, NULL, 0), n = 0;
-  const char **owners = nl ? sp_xmalloc(sizeof *owners * (size_t)nl) : NULL;
-  if (nl && !owners) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-  if (nl) cplan_send_split_owners(c, recv, name, owners, nl);
+  if (!nl) return 0;
+  const char **owners = sp_xmalloc(sizeof *owners * (size_t)nl);
+  cplan_send_split_owners(c, recv, name, owners, nl);
   /* No class of the program is on the list: a program object is none of
      them and passes no test. No class whose boxed value carries a tag of its
      own (an Integer, a String) is: a value of a tag is none of them. Either
@@ -6971,7 +6971,7 @@ int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int n
   for (int i = 0; i < nl; i++) {
     int s = builtin_core_class_slot(owners[i]), bid = builtin_class_id(owners[i]);
     if (no_class_values && (s == CORE_MODULE || s == CORE_CLASS)) continue;
-    if (b && !n) {
+    if (!n) {
       ti = ++g_tmp; ts = ++g_tmp;
       if (!ntag || !nprog) buf_puts(b, "(");
       if (!ntag) buf_printf(b, "_t%d.tag == SP_TAG_OBJ && ", tv);
@@ -6979,13 +6979,13 @@ int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int n
       else if (!nprog) buf_printf(b, "!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) && ", tv, tv);
       buf_printf(b, "({ int _t%d; const char *_t%d = sp_poly_class_name_id(_t%d, &_t%d); (void)_t%d; (0", ti, ts, tv, ti, ts);
     }
-    if (b && bid) buf_printf(b, " || _t%d == %d", ti, bid);
-    else if (b) buf_printf(&names, "%s\"%s\"", names.p ? ", " : "", owners[i]);
+    if (bid) buf_printf(b, " || _t%d == %d", ti, bid);
+    else buf_printf(&names, "%s\"%s\"", names.p ? ", " : "", owners[i]);
     n++;
   }
   free(owners);
-  if (b && names.p) buf_printf(b, " || sp_str_in_list(_t%d, (const char *const[]){%s, NULL})", ts, names.p);
-  if (b && n) buf_puts(b, !ntag || !nprog ? "); }))" : "); })");
+  if (names.p) buf_printf(b, " || sp_str_in_list(_t%d, (const char *const[]){%s, NULL})", ts, names.p);
+  if (n) buf_puts(b, !ntag || !nprog ? "); }))" : "); })");
   free(names.p);
   return n;
 }

@@ -2848,6 +2848,7 @@ void anh_add(ANameHash *st, const char *nm);
 void anh_free(ANameHash *st);
 void anh_free_owned(ANameHash *st);   /* free owned key strings, anh_free, and zero *st */
 void anh_copy(ANameHash *dst, const ANameHash *src);   /* dst, empty, takes src's names (keys shared) */
+const char *cext_numeric_to_int_route(Compiler *c, const char *cn, int bit);
 
 /* A Lazy held as a value: whether the program calls `lazy`; what tells the driver that a compile met a chain no loop
    takes in, `refused` refusals after its start, whose `lazy` stands at file and line; and that the second compile

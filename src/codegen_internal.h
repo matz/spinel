@@ -4330,9 +4330,9 @@ void emit_split_pre(Compiler *c, int node, void (*emit)(Compiler *, int, Buf *),
 /* The run-time test that boxed value _t<tv>, the receiver recv of a call of
    name, is of a class whose own lookup answers name ahead of Object (the
    classes cplan_send_split_owners gives: a builtin one by its class id, a
-   program's by its name), written to b (NULL: counted only); with
-   no_class_values, without Module's and Class's, which answer class
-   values. The number of classes it tests, 0 for none. */
+   program's by its name), written to b; with no_class_values, without
+   Module's and Class's, which answer class values. The number of classes it
+   tests, 0 for none. */
 int emit_owner_class_test(Compiler *c, int recv, const char *name, int tv, int no_class_values, Buf *b);
 void declare_local(Compiler *c, Buf *b, LocalVar *lv, int vol);
 void declare_local_named(Compiler *c, Buf *b, LocalVar *lv, const char *name, int vol);
@@ -4551,8 +4551,6 @@ void emit_pf_call_value(Compiler *c, int id, const Scope *pf, const char *call, 
 const char *bridge_blk_arg(Compiler *c, int mi);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
-void emit_cext_dispatch(Compiler *c, Buf *b);
-void emit_cext_to_int_routes(Compiler *c, Buf *b);
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 typedef struct { int recv, cls; } CgTimesubView;

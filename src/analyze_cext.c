@@ -2,10 +2,9 @@
  * before scope registration. Method lookup, reachability and call plans then
  * see the same definitions as Ruby-written methods. */
 #include "analyze_internal.h"
-#include "codegen_internal.h"
+#include "sp_buf.h"
 #include "cext_bridge.h"
 #include <ctype.h>
-#include "builtin_ops.h"
 
 static const char *text(Compiler *c, int site, int n) {
   if (nt_kind(c->nt, n) != NK_StringNode)
@@ -223,16 +222,11 @@ static int object_to_int_tests(Compiler *c, const char *cn) {
   return 0;
 }
 /* How NUM2LONG and its kin convert a value of the builtin class cn (sp_cext.h), NULL for the builtin's own to_int */
-static const char *numeric_to_int_route(Compiler *c, const char *cn, int bit) {
+const char *cext_numeric_to_int_route(Compiler *c, const char *cn, int bit) {
   if (c->cext_to_int_edits & bit) return "SP_CEXT_TO_INT_REFUSED";
   if ((c->cext_to_int_own & bit) && object_to_int_tests(c, cn)) return "SP_CEXT_TO_INT_SENT";
   if (c->cext_to_int_undef & bit) return "SP_CEXT_TO_INT_NONE";
   return c->cext_to_int_own & 4 ? "SP_CEXT_TO_INT_SENT" : c->cext_to_int_undef & 4 ? "SP_CEXT_TO_INT_NONE" : NULL;
-}
-void emit_cext_to_int_routes(Compiler *c, Buf *b) {
-  const char *r = numeric_to_int_route(c, "Rational", 1), *x = numeric_to_int_route(c, "Complex", 2);
-  if (r) buf_printf(b, "sp_cext_rational_to_int = %s;\n", r);
-  if (x) buf_printf(b, "sp_cext_complex_to_int = %s;\n", x);
 }
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
@@ -702,87 +696,4 @@ void inherit_cext_layouts(Compiler *c) {
       for (int a = q; a >= 0; a = c->classes[a].parent)
         if (a == top) { c->classes[q].cext_layout = 1; break; }
   }
-}
-
-static void known_name(char ***names, int *count, const char *name) {
-  if (!name) return;
-  for (int i = 0; i < *count; i++) if (sp_streq((*names)[i], name)) return;
-  *names = sp_xrealloc(*names, sizeof(char *) * (size_t)(*count + 1));
-  (*names)[(*count)++] = sp_xstrdup(name);
-}
-static void emit_missing_cext_send(Compiler *c, Buf *b) {
-  char **names = NULL; int count = 0;
-  for (int i = 0; i < c->nscopes; i++) if (c->scopes[i].class_id >= 0)
-    known_name(&names, &count, c->scopes[i].name);
-  for (int i = 0; i < bop_row_count(); i++)   /* an internal row is the compiler's, not a method */
-    if (!(bop_row(i)->flags & BOPF_INTERNAL)) known_name(&names, &count, bop_row(i)->name);
-  for (int k = 0; k < c->nclasses; k++) {
-    ClassInfo *ci = &c->classes[k];
-    for (int j = 0; j < ci->naliases; j++) known_name(&names, &count, ci->alias_new[j]);
-    for (int j = 0; j < ci->nreaders; j++) known_name(&names, &count, ci->readers[j]);
-    for (int j = 0; j < ci->nwriters; j++) {
-      Buf name = {0}; buf_printf(&name, "%s=", ci->writers[j]);
-      known_name(&names, &count, name.p); free(name.p);
-    }
-  }
-  buf_puts(b, "if (kind == 0) { static const char *const known[] = {\n");
-  for (int i = 0; i < count; i++) { emit_str_literal(b, names[i]); buf_puts(b, ",\n"); free(names[i]); }
-  free(names);
-  buf_puts(b, "NULL}; for (int i = 0; known[i]; i++) if (!strcmp(key, known[i]))\n"
-              "sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"C extension called %s with %d argument%s, \"\n"
-              "\"a call missing from the compiled send table\", key, argc, argc == 1 ? \"\" : \"s\")); }\n");
-}
-/* Stubs have ordinary call plans and representations; this table only adapts
- * the boxed external ABI to their permanently boxed parameters. */
-void emit_cext_dispatch(Compiler *c, Buf *b) {
-  if (!c->n_cext_extensions) return;
-  /* rb_obj_alloc uses the Class allocation primitive even when the class
-     overrides .allocate. The stub above keeps the possible layouts live. */
-  int alloc = 0;
-  for (int i = 0; i < c->n_cext_stubs; i++)
-    if (c->cext_stubs[i].kind == 9) { alloc = 1; break; }
-  if (alloc) buf_puts(b, "static sp_RbVal sp_cls_allocate(sp_RbVal);\n");
-  buf_puts(b, "static sp_RbVal _sp_cext_dispatch(int kind, const char *key, sp_RbVal r, int argc, const sp_RbVal *argv, sp_Proc *block) {\n");
-  if (alloc) buf_puts(b, "if (kind == 9) return sp_cls_allocate(r);\n");
-  /* Literal names first; a computed name the literal table does not hold
-   * then goes to the send of its arity. */
-  for (int computed = 0; computed < 2; computed++)
-  for (int mi = 1; mi < c->nscopes; mi++) {
-    Scope *sc = &c->scopes[mi];
-    int idx = sc->def_node >= 0 ? nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1 : -1;
-    if (idx < 0) continue;
-    CextStub *stub = &c->cext_stubs[idx];
-    if (stub->kind == 9 || stub->kind == 7 || (stub->kind == 5) != computed) continue;
-    if (computed) buf_printf(b, "if (kind == 0 && argc == %d) return ", stub->argc);
-    else {
-      buf_printf(b, "if (kind == %d && argc == %d && !strcmp(key, ", stub->kind, stub->argc);
-      emit_str_literal(b, stub->key); buf_puts(b, ")) return ");
-    }
-    buf_puts(b, mc_method(c, sc)); buf_puts(b, computed ? "(r, sp_box_sym(sp_sym_intern(key))" : "(r");
-    for (int j = 0; j < stub->argc; j++) buf_printf(b, ", argv[%d]", j);
-    buf_puts(b, ", block);\n");
-  }
-  /* a literal name's send with a count no stub has: through its spread
-   * stub, the arguments gathered into an Array; then a computed name's,
-   * sent or applied, through the computed spread stub */
-  for (int pass = 0; pass < 2; pass++)
-  for (int mi = 1; mi < c->nscopes; mi++) {
-    Scope *sc = &c->scopes[mi];
-    int idx = sc->def_node >= 0 ? nt_int(c->nt, sc->def_node, "cext_stub", 0) - 1 : -1;
-    if (idx < 0 || c->cext_stubs[idx].kind != (pass ? 7 : 6)) continue;
-    if (pass) {
-      buf_puts(b, "if (kind == 6 && argc == 1) return ");
-      buf_puts(b, mc_method(c, sc)); buf_puts(b, "(r, sp_box_sym(sp_sym_intern(key)), argv[0], block);\n");
-      buf_puts(b, "if (kind == 0) { sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
-                  "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\nreturn ");
-      buf_puts(b, mc_method(c, sc)); buf_puts(b, "(r, sp_box_sym(sp_sym_intern(key)), sp_box_poly_array(spread), block); }\n");
-      continue;
-    }
-    buf_puts(b, "if (kind == 0 && !strcmp(key, "); emit_str_literal(b, c->cext_stubs[idx].key);
-    buf_puts(b, ")) { sp_PolyArray *spread = sp_PolyArray_new(); SP_GC_ROOT(spread);\n"
-                "for (int i = 0; i < argc; i++) sp_PolyArray_push(spread, argv[i]);\nreturn ");
-    buf_puts(b, mc_method(c, sc)); buf_puts(b, "(r, sp_box_poly_array(spread), block); }\n");
-  }
-  emit_missing_cext_send(c, b);
-  buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"C extension dispatch has no compiled stub\");\n}\n");
 }

@@ -14046,10 +14046,10 @@ static int splat_binding_call(Compiler *c, NativeMethod *m, int cid, int kind, i
     buf_puts(cb, ", ");
     if (!spec || sp_streq(spec, "any")) { buf_puts(cb, el); continue; }
     if (sp_streq(spec, "text")) { buf_printf(cb, "sp_poly_to_s(%s)", el); continue; }
-    TyKind aw = ffi_spec_to_ty(spec);
-    if (sp_streq(spec, "regexp") || (aw != TY_STRING && aw != TY_INT && aw != TY_FLOAT && aw != TY_BOOL)) {
+    if (!cplan_native_splat_slot_ok(spec)) {
       free(cb->p); free(pre.p); memset(cb, 0, sizeof *cb); return 0;
     }
+    TyKind aw = ffi_spec_to_ty(spec);
     /* (converted and checked, as emit_native_value_arg does one written out, ahead of the call: #to_str and #to_int
        run in the arguments' order, and a String one answers stays rooted; a nil String to a constructor whose nil
        makes an object that holds none is its NULL) */
@@ -14078,77 +14078,13 @@ static int splat_binding_call(Compiler *c, NativeMethod *m, int cid, int kind, i
   return 1;
 }
 
-static int native_all_any(const NativeMethod *m) {
-  for (int a = 0; a < m->nargs; a++) if (!m->args[a] || !sp_streq(m->args[a], "any")) return 0;
-  return 1;
-}
-/* Does binding m take whatever binding o of the same count takes: each slot
-   :any, or the spec o's slot has (StringIO.new's [:string, :any] beside its
-   [:string, :string] and [:string, :int])? */
-static int native_covers(const NativeMethod *m, const NativeMethod *o) {
-  for (int a = 0; a < m->nargs; a++) {
-    const char *ms = m->args[a], *os = o->args[a];
-    if (ms && sp_streq(ms, "any")) continue;
-    if (!ms || !os || !sp_streq(ms, os)) return 0;
-  }
-  return 1;
-}
-
-/* The bindings a call with a splat chooses from by its count of arguments: one per fixed count, and the :rest one */
-typedef struct {
-  NativeMethod *rest, *arm[16];
-  int counts[16], nc, mn, mx;
-} NativeSplat;
-/* Per fixed count, the binding its arm calls: the one of that count, or, among several, the one taking anything
-   (puts's [:any] beside its [:string]) or the one that covers every other. Answers 0 for several without one, a
-   static-type choice, and for a name native class cid has no binding of. */
-static int native_splat_bindings(Compiler *c, int cid, int kind, const char *name, NativeSplat *s) {
-  int many[16];
-  memset(s, 0, sizeof *s);
-  s->mn = s->mx = -1;
-  for (int i = 0; i < c->n_native_methods; i++) {
-    NativeMethod *m = &c->native_methods[i];
-    if (m->class_id != cid || m->kind != kind || !sp_streq(m->name, name)) continue;
-    if (s->mn < 0 || m->nargs < s->mn) s->mn = m->nargs;
-    if (m->nargs > s->mx) s->mx = m->nargs;
-    if (m->rest) { if (!s->rest) s->rest = m; continue; }
-    int j = 0;
-    while (j < s->nc && s->counts[j] != m->nargs) j++;
-    if (j == s->nc) {
-      if (s->nc == 16) return 0;
-      s->counts[j] = m->nargs; s->arm[j] = m; many[j] = 0; s->nc++;
-    }
-    else {
-      many[j] = 1;
-      if (native_all_any(m) && !native_all_any(s->arm[j])) s->arm[j] = m;
-    }
-  }
-  if (s->mn < 0) return 0;
-  for (int j = 0; j < s->nc; j++) {
-    if (!many[j] || native_all_any(s->arm[j])) continue;
-    NativeMethod *cover = NULL;
-    for (int i = 0; i < c->n_native_methods && !cover; i++) {
-      NativeMethod *m = &c->native_methods[i];
-      if (m->class_id != cid || m->kind != kind || m->rest || m->nargs != s->counts[j] || !sp_streq(m->name, name)) continue;
-      int all = 1;
-      for (int k = 0; k < c->n_native_methods && all; k++) {
-        NativeMethod *o = &c->native_methods[k];
-        if (o == m || o->class_id != cid || o->kind != kind || o->rest || o->nargs != s->counts[j] || !sp_streq(o->name, name)) continue;
-        all = native_covers(m, o);
-      }
-      if (all) cover = m;
-    }
-    if (!cover) return 0;
-    s->arm[j] = cover;
-  }
-  return 1;
-}
 /* The choice of a binding of native class cid by the length of the gathered arguments _t<ta>, on receiver _t<tv>,
    the answer in _t<tr>: `self` answers an instance of class self_cls. Answers 0 where a binding cannot take a boxed
    element, or answers what the result, unboxed, cannot hold. kws: the C count of the list's last elements that are the
    call's keywords (1, or 0 for an empty `**h`), or NULL. */
 static int emit_native_splat_switch(Compiler *c, const NativeSplat *s, int cid, int self_cls, int kind, const char *name,
                                     int tv, int ta, int tr, TyKind ret, int so, int voidret, int boxed, const char *kws, Buf *sw) {
+  if (!cplan_native_splat_switch_ok(s, self_cls, kind, ret, voidret, boxed)) return 0;
   char given[80]; snprintf(given, sizeof given, "_t%d->len", ta);
   /* (CRuby counts the keywords only for a method that takes none, which gets them as a Hash) */
   if (kws && builtin_kw_positional(c->classes[cid].name, name, 0) != 1)
@@ -14190,14 +14126,13 @@ static int emit_native_splat_switch(Compiler *c, const NativeSplat *s, int cid, 
   buf_puts(sw, " }");
   return 1;
 }
-/* The same choice for class k's arm of a boxed receiver's dispatch, nk the native class whose bindings it takes.
-   With no Buf it only answers whether there is one, for the plan. */
+/* The same choice for class k's arm of a boxed receiver's dispatch, nk the native class whose bindings it takes. */
 int emit_poly_native_splat_arm(Compiler *c, int k, int nk, const char *name, int tv, int ta, int tr, TyKind ret, int so,
                                int voidret, const char *kws, Buf *b) {
   NativeSplat ns;
   Buf sw; memset(&sw, 0, sizeof sw);
   int tmp0 = g_tmp;
-  int ok = native_splat_bindings(c, nk, 0, name, &ns) &&
+  int ok = cplan_native_splat_bindings(c, nk, 0, name, &ns) &&
            emit_native_splat_switch(c, &ns, nk, k, 0, name, tv, ta, tr, ret, so, voidret, ret == TY_POLY, kws, &sw);
   if (ok && b) buf_puts(b, sw.p);
   if (!b) g_tmp = tmp0;   /* (the plan asks without taking a temp) */
@@ -14258,7 +14193,7 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
     }
   }
   NativeSplat ns;
-  if (!native_splat_bindings(c, cid, kind, name, &ns)) {
+  if (!cplan_native_splat_bindings(c, cid, kind, name, &ns)) {
     if (!has_splat) return 0;
     unsupported(c, id, why);
   }

@@ -30947,6 +30947,88 @@ const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char 
   return NULL;
 }
 
+static int native_all_any(const NativeMethod *m) {
+  for (int a = 0; a < m->nargs; a++) if (!m->args[a] || !sp_streq(m->args[a], "any")) return 0;
+  return 1;
+}
+/* Does binding m take whatever binding o of the same count takes: each slot
+   :any, or the spec o's slot has (StringIO.new's [:string, :any] beside its
+   [:string, :string] and [:string, :int])? */
+static int native_covers(const NativeMethod *m, const NativeMethod *o) {
+  for (int a = 0; a < m->nargs; a++) {
+    const char *ms = m->args[a], *os = o->args[a];
+    if (ms && sp_streq(ms, "any")) continue;
+    if (!ms || !os || !sp_streq(ms, os)) return 0;
+  }
+  return 1;
+}
+/* Per fixed count, the binding its arm calls: the one of that count, or, among several, the one taking anything
+   (puts's [:any] beside its [:string]) or the one that covers every other. Answers 0 for several without one, a
+   static-type choice, and for a name native class cid has no binding of. */
+int cplan_native_splat_bindings(Compiler *c, int cid, int kind, const char *name, NativeSplat *s) {
+  int many[16];
+  memset(s, 0, sizeof *s);
+  s->mn = s->mx = -1;
+  for (int i = 0; i < c->n_native_methods; i++) {
+    NativeMethod *m = &c->native_methods[i];
+    if (m->class_id != cid || m->kind != kind || !sp_streq(m->name, name)) continue;
+    if (s->mn < 0 || m->nargs < s->mn) s->mn = m->nargs;
+    if (m->nargs > s->mx) s->mx = m->nargs;
+    if (m->rest) { if (!s->rest) s->rest = m; continue; }
+    int j = 0;
+    while (j < s->nc && s->counts[j] != m->nargs) j++;
+    if (j == s->nc) {
+      if (s->nc == 16) return 0;
+      s->counts[j] = m->nargs; s->arm[j] = m; many[j] = 0; s->nc++;
+    }
+    else {
+      many[j] = 1;
+      if (native_all_any(m) && !native_all_any(s->arm[j])) s->arm[j] = m;
+    }
+  }
+  if (s->mn < 0) return 0;
+  for (int j = 0; j < s->nc; j++) {
+    if (!many[j] || native_all_any(s->arm[j])) continue;
+    NativeMethod *cover = NULL;
+    for (int i = 0; i < c->n_native_methods && !cover; i++) {
+      NativeMethod *m = &c->native_methods[i];
+      if (m->class_id != cid || m->kind != kind || m->rest || m->nargs != s->counts[j] || !sp_streq(m->name, name)) continue;
+      int all = 1;
+      for (int k = 0; k < c->n_native_methods && all; k++) {
+        NativeMethod *o = &c->native_methods[k];
+        if (o == m || o->class_id != cid || o->kind != kind || o->rest || o->nargs != s->counts[j] || !sp_streq(o->name, name)) continue;
+        all = native_covers(m, o);
+      }
+      if (all) cover = m;
+    }
+    if (!cover) return 0;
+    s->arm[j] = cover;
+  }
+  return 1;
+}
+int cplan_native_splat_slot_ok(const char *spec) {
+  if (!spec || sp_streq(spec, "any") || sp_streq(spec, "text")) return 1;
+  if (sp_streq(spec, "regexp")) return 0;
+  TyKind aw = ffi_spec_to_ty(spec);
+  return aw == TY_STRING || aw == TY_INT || aw == TY_FLOAT || aw == TY_BOOL;
+}
+int cplan_native_splat_switch_ok(const NativeSplat *s, int self_cls, int kind, TyKind ret, int voidret, int boxed) {
+  for (int j = 0; j <= s->nc; j++) {
+    const NativeMethod *m = j < s->nc ? s->arm[j] : s->rest;
+    if (!m) continue;
+    TyKind mret = kind || sp_streq(m->ret, "self") ? ty_object(self_cls) : native_spec_to_ty(m->ret);
+    if (!voidret && mret != TY_NIL && mret != ret && mret != TY_POLY && !boxed) return 0;
+    for (int a = 0; a < m->nargs; a++)
+      if (!cplan_native_splat_slot_ok(m->args[a])) return 0;
+  }
+  return 1;
+}
+int cplan_poly_native_splat_fits(Compiler *c, int k, int nk, const char *name, TyKind ret, int voidret) {
+  NativeSplat ns;
+  return cplan_native_splat_bindings(c, nk, 0, name, &ns) &&
+         cplan_native_splat_switch_ok(&ns, k, 0, ret, voidret, ret == TY_POLY);
+}
+
 /* Is call id Kernel's print of a splat to $stdout (kernel_out), which writes through the write of an instance of
    class k (emit_poly_builtin_default) and calls no print it has? A native class with the native write prints itself. */
 static int cplan_kernel_print_writes(Compiler *c, int id, const char *name, int k) {
@@ -31095,7 +31177,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
       if (has_splat_arg && cplan_native_splat_listed(c->nt, argv, pos_argc, kwh) && c->classes[k].instantiated) {
         const NativeMethod *rm = cplan_native_all_rest(c, nk, name);
         if (!rm) {
-          if (emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, ret, 0, is_setter_val, NULL, NULL))
+          if (cplan_poly_native_splat_fits(c, k, nk, name, ret, is_setter_val))
             cpoly_add(p, &cap, PA_NATIVE, k, -1, TY_UNKNOWN, PC_SAME);
           continue;
         }
@@ -31525,6 +31607,22 @@ int cplan_send_split_owners(Compiler *c, int recv, const char *name, const char 
     n++;
   }
   return n;
+}
+
+static int cplan_has_owner_class_test(Compiler *c, int recv, const char *name, int no_class_values) {
+  int nl = cplan_send_split_owners(c, recv, name, NULL, 0);
+  if (!nl) return 0;
+  if (!no_class_values) return 1;
+  const char *stk[32];
+  const char **owners = nl <= 32 ? stk : sp_xmalloc(sizeof *owners * (size_t)nl);
+  cplan_send_split_owners(c, recv, name, owners, nl);
+  int found = 0;
+  for (int i = 0; i < nl; i++) {
+    int s = builtin_core_class_slot(owners[i]);
+    if (s != CORE_MODULE && s != CORE_CLASS) { found = 1; break; }
+  }
+  if (owners != stk) free(owners);
+  return found;
 }
 
 static PolyPlan cplan_poly_level(Compiler *c, int id, int full) {
@@ -42970,7 +43068,7 @@ static int cplan_resolve_root_vis_refusal(Compiler *c, int id, int vrecv, TyKind
         return 0;
     if (cplan_object_reopen_class_value_owns(c, id, oci, vnm, 1, -1)) return 0;
     if (cplan_class_value_builtin_answers(c, vnm, 1) && poly_class_reflect_arm(c, id, vnm, NULL)) return 0;
-    if (emit_owner_class_test(c, vrecv, vnm, 0, 1, NULL)) return 0;
+    if (cplan_has_owner_class_test(c, vrecv, vnm, 1)) return 0;
     boxed = any_class = 1;
   }
   else {
@@ -46539,7 +46637,7 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
       /* a splat goes to a binding that is all :rest, or to the one of its count, as the plan's arm and
          its emission take it (`io.print(*parts)`, `io.gets(*args)` on a boxed StringIO) */
       if (has_splat_arg) ncand += cplan_native_splat_listed(nt, argv, pos_argc, kwh) && c->classes[k].instantiated &&
-                                  (cplan_native_all_rest(c, nk, name) || emit_poly_native_splat_arm(c, k, nk, name, 0, 0, 0, TY_POLY, 0, 0, NULL, NULL));
+                                  (cplan_native_all_rest(c, nk, name) || cplan_poly_native_splat_fits(c, k, nk, name, TY_POLY, 0));
       else if (c->classes[k].instantiated) {
         for (int n = kw_pos ? pos_argc : argc; n <= argc; n++) {
           int nmi = comp_native_method_find(c, nk, name, n, 0);

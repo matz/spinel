@@ -4661,6 +4661,15 @@ int cplan_nil_guard_reads_once(const NodeTable *nt, int grecv);
 
 /* The binding of native class nk's method name that takes any arguments, all of them :rest; NULL for none */
 const NativeMethod *cplan_native_all_rest(const Compiler *c, int nk, const char *name);
+/* The bindings a native call with a splat chooses from by its count of arguments: one per fixed count, and the :rest one */
+typedef struct {
+  NativeMethod *rest, *arm[16];
+  int counts[16], nc, mn, mx;
+} NativeSplat;
+int cplan_native_splat_bindings(Compiler *c, int cid, int kind, const char *name, NativeSplat *s);
+int cplan_native_splat_slot_ok(const char *spec);
+int cplan_native_splat_switch_ok(const NativeSplat *s, int self_cls, int kind, TyKind ret, int voidret, int boxed);
+int cplan_poly_native_splat_fits(Compiler *c, int k, int nk, const char *name, TyKind ret, int voidret);
 /* Do a call's splat arguments and keywords (kwh, -1 for none) go to a native class's bindings as one list? Keywords
    do as its last element, a Hash, where the one splat is the last positional: the dispatch holds that list. */
 int cplan_native_splat_listed(const NodeTable *nt, const int *argv, int pos_argc, int kwh);

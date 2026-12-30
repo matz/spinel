@@ -3301,6 +3301,43 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
 }
 int strbuf_slot_text(Compiler *c, int recv, Buf *b) { return strbuf_slot_into(c, recv, b); }
 int strbuf_slot_has(Compiler *c, int recv) { return strbuf_slot_into(c, recv, NULL); }
+
+int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b) {
+  switch (h->kind) {
+  case HK_LOCAL:
+    /* via emit_local_ref: a celled or captured local derefs its cell */
+    if (b) emit_local_ref(c, h->node, h->name, b);
+    return 1;
+  case HK_IVAR:
+    if (!b) return 1;
+    if (h->cls_slot) buf_printf(b, "civ_%s_%s", comp_class_sym(&c->classes[h->cid]), iv_c(h->name + 1));
+    else buf_printf(b, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(h->name + 1));
+    return 1;
+  case HK_GVAR:
+    if (b) buf_printf(b, "gv_%s", h->lv->name);
+    return 1;
+  case HK_CONST: {
+    /* a constant not assigned yet is a NameError at the read; the text stays an lvalue */
+    if (!b) return 1;
+    int cptr = view_const_slot(c, h->node);   /* its slot, held by emit_const_recv_wrap */
+    if (cptr) buf_printf(b, "(*_p%d)", cptr);
+    else if (!emit_const_cmx_slot_read(c, h->node, h->lv, b)) emit_const_slot_read(c, h->node, h->lv, h->lv->name, 0, 0, b);
+    return 1;
+  }
+  case HK_CVAR:
+    if (b) buf_printf(b, "cvar_%s_%s", comp_class_sym(&c->classes[h->cid]), h->name + 2);
+    return 1;
+  default:
+    return 0;
+  }
+}
+
+int holder_static_handle_buf(Compiler *c, int node, Buf *b) {
+  HolderRef h;
+  if (!holder_static_node(nt_kind(c->nt, node)) || !holder_of_node(c, node, &h) || !h.r.handle)
+    return 0;
+  return holder_slot_buf(c, &h, b);
+}
 /* Hide the renames from `base` up while a caller's expression is emitted
    (a provided argument reads none of the callee's parameters). A call in
    that expression pushes renames of its own into the same slots, so the

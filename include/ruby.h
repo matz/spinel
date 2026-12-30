@@ -143,6 +143,7 @@ VALUE rb_ull2inum(unsigned long long);
 int sp_cext_integer_sign(VALUE);
 #define RBIGNUM_POSITIVE_P(v) (sp_cext_integer_sign((VALUE)(v)) >= 0)
 size_t rb_absint_size(VALUE, int *);
+size_t rb_absint_numwords(VALUE, size_t, size_t *);
 long long rb_big2ll(VALUE);
 unsigned long long rb_big2ull(VALUE);
 double rb_num2dbl(VALUE);

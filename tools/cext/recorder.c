@@ -471,6 +471,7 @@ unsigned short rb_num2ushort(VALUE v) { (void)v;DENIED("NUM2USHORT"); }
 char rb_num2chr(VALUE v) { (void)v;DENIED("NUM2CHR"); }
 unsigned long long rb_num2ull(VALUE v) { (void)v;DENIED("NUM2ULL"); }
 int sp_cext_integer_sign(VALUE v) { (void)v;DENIED("RBIGNUM_POSITIVE_P"); }
+size_t rb_absint_numwords(VALUE v,size_t n,size_t *z) { (void)v;(void)n;(void)z;DENIED("rb_absint_numwords"); }
 size_t rb_absint_size(VALUE v,int *z) { (void)v;(void)z;DENIED("rb_absint_size"); }
 long long rb_big2ll(VALUE v) { (void)v;DENIED("rb_big2ll"); }
 unsigned long long rb_big2ull(VALUE v) { (void)v;DENIED("rb_big2ull"); }

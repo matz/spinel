@@ -485,6 +485,15 @@ size_t rb_absint_size(VALUE value,int *leading_zero_bits) {
     }
     return size;
 }
+size_t rb_absint_numwords(VALUE value,size_t width,size_t *unused) {
+    int leading;
+    size_t bytes=rb_absint_size(value,&leading);
+    if(!width || bytes>SIZE_MAX/CHAR_BIT)return SIZE_MAX;
+    size_t bits=bytes*CHAR_BIT-(size_t)leading;
+    size_t remainder=bits%width;
+    if(unused)*unused=remainder ? width-remainder : 0;
+    return bits/width+(remainder!=0);
+}
 long long rb_big2ll(VALUE value) {
     sp_RbVal number=integer(value);
     if(number.tag==SP_TAG_INT)return (long long)number.v.i;

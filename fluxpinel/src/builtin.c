@@ -962,7 +962,7 @@ static sp_RbVal fx_send(sp_RbVal recv, const char *name, int argc, sp_RbVal *arg
 static struct {
   int ready;
   sp_sym add, sub, mul, div, mod, lt, le, gt, ge, eq, ne, eqq, band, bor, bxor, shl, shr, aref, aset, push, size,
-    length;
+    length, pop, shift;
 } fx_ops;
 
 /* The kinds of receiver of fx_fast_call, with the names that it answers
@@ -976,7 +976,7 @@ static const struct {
   { "Integer", { "[]", "==", "===", "+", "-", "&", "|", "^", "<<", ">>", "<", "<=", ">", ">=", "!=", "*", "/", "%" } },
   { "Float", { "+", "-", "*", "/", "<", "<=", ">", ">=" } },
   { "Symbol", { "==", "===" } },
-  { "Array", { "size", "length", "[]", "[]=", "<<" } },
+  { "Array", { "size", "length", "[]", "[]=", "<<", "pop", "shift" } },
   { "Hash", { "[]" } },
 };
 static sp_sym fx_fast_syms[FX_FAST_KINDS][19];
@@ -1005,6 +1005,8 @@ static SP_NOINLINE SP_COLD void fx_ops_init(void) {
   fx_ops.push = sp_sym_intern("<<");
   fx_ops.size = sp_sym_intern("size");
   fx_ops.length = sp_sym_intern("length");
+  fx_ops.pop = sp_sym_intern("pop");
+  fx_ops.shift = sp_sym_intern("shift");
   for (int k = 0; k < FX_FAST_KINDS; k++)
     for (int i = 0; fx_fast_kinds[k].names[i]; i++) fx_fast_syms[k][i] = sp_sym_intern(fx_fast_kinds[k].names[i]);
   fx_ops.ready = 1;
@@ -1053,7 +1055,7 @@ static inline int fx_fast_obj(sp_RbVal r, int bit) {
    fx_builtin_call:
    - the operators of two Integers or two Floats, and Integer#[]
    - == and === of two Symbols
-   - Array#[] and #[]= with an Integer index, Array#<<, size and length
+   - Array#[] and #[]= with an Integer index, Array#<<, size, length, pop and shift
    - Hash#[]
    A call passes the name as a Symbol. The answers are the ones of that
    chain. Answers 0 for any other call, and for the calls of a kind of
@@ -1068,6 +1070,12 @@ static int fx_fast_call(sp_RbVal r, sp_sym s, int argc, sp_RbVal *argv, sp_RbVal
         r.v.p && fx_fast_obj(r, FX_FAST_ARY)) {
       if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();
       *out = sp_box_int(sp_poly_length(r));
+      return 1;
+    }
+    if ((s == fx_ops.pop || s == fx_ops.shift) && r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_POLY_ARRAY &&
+        r.v.p && fx_fast_obj(r, FX_FAST_ARY) && !sp_gc_is_frozen(r.v.p) && !sp_poly_array_frozen(r)) {
+      if (SP_UNLIKELY(r.v.p == fx_lp.key)) fx_load_path_touch();
+      *out = s == fx_ops.pop ? sp_poly_pop(r) : sp_poly_shift(r);
       return 1;
     }
     return 0;

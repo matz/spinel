@@ -102,6 +102,7 @@ module CextRecord
   SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_Integer rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_path2class rb_str_append rb_str_buf_append rb_Float
+               rb_to_float rb_check_to_float
                rb_to_symbol
                rb_range_values
                rb_ary_each].freeze
@@ -173,6 +174,7 @@ module CextRecord
     rb_io_check_closed rb_io_check_initialized
     rb_Integer rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
     rb_make_backtrace
+    rb_to_float rb_check_to_float
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_encoding rb_obj_freeze
@@ -258,6 +260,9 @@ module CextRecord
       when "rb_str_append", "rb_str_buf_append"
         names.concat(%w[respond_to? to_str])
         arities.concat([0, 1])
+      when "rb_to_float", "rb_check_to_float"
+        names.concat(%w[respond_to? to_f])
+        arities.concat([0, 2])
       when "rb_class_new_instance_kw"
         raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
         count = Integer(args[0].join, 10)

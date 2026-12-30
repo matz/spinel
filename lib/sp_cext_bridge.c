@@ -678,6 +678,20 @@ VALUE rb_Float(VALUE v) {
 }
 double rb_big2dbl(VALUE v) { return rb_num2dbl(v); }
 double rb_float_value(VALUE v) { return rb_num2dbl(v); }
+static VALUE numeric_float(VALUE value,int check) {
+    if(RB_TYPE_P(value,T_FLOAT))return value;
+    if(!RTEST(rb_obj_is_kind_of(value,rb_cNumeric)) || !rb_obj_respond_to(value,rb_intern("to_f"),1)) {
+        if(check)return Qnil;
+        const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_obj_classname(value);
+        rb_raise(rb_eTypeError,"can't convert %s into Float",name);
+    }
+    VALUE result=rb_funcall(value,rb_intern("to_f"),0);
+    if(RB_TYPE_P(result,T_FLOAT) || (check && NIL_P(result)))return result;
+    const char *name=rb_obj_classname(value);
+    rb_raise(rb_eTypeError,"can't convert %s to Float (%s#to_f gives %s)",name,name,rb_obj_classname(result));
+}
+VALUE rb_check_to_float(VALUE value) { return numeric_float(value,1); }
+VALUE rb_to_float(VALUE value) { return numeric_float(value,0); }
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
 VALUE rb_rational_num(VALUE v) { return sp_cext_value(sp_cext_rational_num(sp_cext_rbval(v))); }
 VALUE rb_rational_den(VALUE v) { return sp_cext_value(sp_cext_rational_den(sp_cext_rbval(v))); }

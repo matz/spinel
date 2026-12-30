@@ -286,6 +286,7 @@ cruby_oracle('packing')
 cruby_oracle('unpackint')
 cruby_oracle('integer_conversions')
 cruby_oracle('inum')
+cruby_oracle('tofloat')
 # A to_int of the program's own; one changed in a form the compiler does not follow is refused where a conversion runs
 cruby_oracle('integer_conversions', program: 'numeric_to_int') do |tmp, archive|
   ['def forty = 40; alias to_int forty', 'def to_i = 40', 'prepend(Module.new { def to_int = 40 })'].each do |body|

@@ -682,6 +682,34 @@ void sp_cext_yield_last(sp_Proc *block, int cls) {
   sp_BoundMethod *m = block->fn == (void *)sp_method_proc_entry ? (sp_BoundMethod *)block->cap : NULL;
   if (!m || (m->thunk && !m->unbound)) _sp_proc_kwpos = 1;
 }
+static sp_RbVal sp_cext_writable_array(sp_RbVal v) {
+  v = sp_arr_res(v);
+  if (v.tag != SP_TAG_OBJ || !v.v.p || !sp_poly_is_array_kind(v.cls_id))
+    sp_raise_cls("TypeError", "expected an Array");
+  if (sp_poly_frozen(v)) sp_raise_frozen_array_v(v);
+  return v;
+}
+static sp_RbVal sp_cext_array_for_store(sp_RbVal ary, sp_RbVal item) {
+  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(item);
+  ary = sp_cext_writable_array(ary);
+  if (ary.cls_id == SP_BUILTIN_FLT_ARRAY && item.tag == SP_TAG_INT) return sp_arr_forward(ary);
+  return sp_arr_widen_for_store(ary, item);
+}
+void sp_cext_ary_store(sp_RbVal ary, long index, sp_RbVal item) {
+  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(item);
+  ary = sp_cext_writable_array(ary);
+  long len = (long)sp_poly_arr_len(ary);
+  if (index < -len) sp_raise_cls("IndexError", sp_sprintf("index %ld too small for array; minimum: %ld", index, -len));
+  if (index < 0) index += len;
+  ary = sp_cext_array_for_store(ary, item);
+  sp_poly_arr_set(ary, index, item);
+}
+void sp_cext_ary_push(sp_RbVal ary, sp_RbVal item) {
+  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(item);
+  ary = sp_cext_array_for_store(ary, item);
+  sp_poly_shl(ary, item);
+}
+sp_RbVal sp_cext_ary_pop(sp_RbVal ary) { return sp_poly_pop(sp_cext_writable_array(ary)); }
 /* NUM2DBL, as CRuby's rb_num2dbl: a real number converts; nil, true, false
    and a String are a TypeError rather than Kernel#Float's parse */
 double sp_cext_num2dbl(sp_RbVal v) {

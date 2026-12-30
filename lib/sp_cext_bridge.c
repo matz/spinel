@@ -1662,7 +1662,7 @@ VALUE rb_ary_new_capa(long capacity) {
     if(capacity>(1L<<20))capacity=(1L<<20);
     return sp_cext_value(sp_box_poly_array(capacity>0?sp_PolyArray_new_cap((sp_int)capacity):sp_PolyArray_new()));
 }
-VALUE rb_ary_push(VALUE v,VALUE item) { sp_PolyArray_push(array(v),sp_cext_rbval(item));return v; }
+VALUE rb_ary_push(VALUE v,VALUE item) { sp_cext_ary_push(sp_cext_rbval(v),sp_cext_rbval(item));return v; }
 VALUE rb_ary_cat(VALUE ary,const VALUE *items,long n) {
     if(n<0)rb_raise(rb_eArgError,"negative array size");
     sp_PolyArray *a=array(ary);
@@ -1689,9 +1689,7 @@ VALUE rb_ary_new_from_args(long n,...) {
     return sp_cext_value(sp_box_poly_array(a));
 }
 VALUE rb_ary_pop(VALUE v) {
-    sp_PolyArray *a=array(v);
-    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
-    return a->len ? sp_cext_value(a->data[--a->len]) : Qnil;
+    return sp_cext_value(sp_cext_ary_pop(sp_cext_rbval(v)));
 }
 VALUE rb_ary_shift(VALUE ary) {
     return sp_cext_value(sp_cext_ary_shift(array(ary)));
@@ -1707,14 +1705,7 @@ VALUE rb_ary_clear(VALUE ary) {
     return ary;
 }
 void rb_ary_store(VALUE v,long index,VALUE item) {
-    sp_PolyArray *a=array(v);
-    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
-    if(index<0)index+=a->len;
-    if(index<0)sp_raise_cls("IndexError","array index too small");
-    sp_RbVal value=sp_cext_rbval(item);
-    while(a->len<index)sp_PolyArray_push(a,sp_box_nil());
-    if(index==a->len)sp_PolyArray_push(a,value);
-    else { sp_gc_wb(a);a->data[index]=value; }
+    sp_cext_ary_store(sp_cext_rbval(v),index,sp_cext_rbval(item));
 }
 VALUE rb_ary_resize(VALUE ary,long size) {
     sp_PolyArray *a=array(ary);

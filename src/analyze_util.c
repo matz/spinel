@@ -10756,14 +10756,18 @@ static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void 
   return VO_CONT;
 }
 
-/* Is read id of an Array one that leaves it as it is and gives it to no one: `*args`, `args[0]`, `args.drop(1)`...? */
-static int rest_read_keeps(const NodeTable *nt, const int *par, int id) {
+/* Is read id of an Array one that leaves it as it is and gives it to no one: `*args`, `args[0]`, `args.drop(1)`...?
+   (Not by a method of that name the program gives Array.) */
+static int rest_read_keeps(Compiler *c, const int *par, int id) {
+  const NodeTable *nt = c->nt;
   static const char *const reads[] = { "[]", "first", "drop", "size", "length", "empty?" };
   int up = par[id];
   if (up < 0) return 0;
   if (nt_kind(nt, up) == NK_SplatNode) return 1;
   const char *nm = nt_kind(nt, up) == NK_CallNode && nt_ref(nt, up, "receiver") == id ? nt_str(nt, up, "name") : NULL;
-  for (size_t i = 0; nm && i < sizeof reads / sizeof reads[0]; i++) if (sp_streq(nm, reads[i])) return 1;
+  int own = comp_core_class(c, CORE_ARRAY);
+  for (size_t i = 0; nm && i < sizeof reads / sizeof reads[0]; i++)
+    if (sp_streq(nm, reads[i])) return own < 0 || call_target(c, -1, own, nm, CT_REACH, NULL) < 0;
   return 0;
 }
 /* May code that names no local reach those of scope sc: a `binding` or an eval in it, or the binding of a block of its? */
@@ -10808,7 +10812,7 @@ static int missing_name_param_of(Compiler *c, int arg, int pf) {
     if (nreq || no || np || p < 0 || nt_kind(nt, p) != NK_RestParameterNode || scope_locals_open(c, sc)) return 0;
     const int *par = comp_parent_map(c);
     NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id)
-      if (sp_streq(nt_str(nt, id, "name"), vn) && comp_scope_of(c, id) == sc && !rest_read_keeps(nt, par, id)) return 0;
+      if (sp_streq(nt_str(nt, id, "name"), vn) && comp_scope_of(c, id) == sc && !rest_read_keeps(c, par, id)) return 0;
   }
   if (p < 0) return 0;
   const char *p0 = nt_str(nt, p, "name");

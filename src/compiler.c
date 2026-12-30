@@ -10172,13 +10172,15 @@ static int cvm_program_plain(Compiler *c) {
   for (int i = 0; ok && words[i]; i++) if (elab_names_method(c, words[i])) ok = 0;
   /* (any prepend, also by name: the record misses one in a method, and
      a module it brings may carry Kernel#=== ahead of Module#===; and any
-     :=== symbol, as `undef_method :===` in Module takes the test away) */
-  static const NodeKind pk[] = { NK_CallNode, NK_SymbolNode };
-  for (int j = 0; ok && j < 2; j++)
+     :=== symbol or "===" string, as `undef_method "==="` in M's
+     singleton class takes the test away) */
+  static const NodeKind pk[] = { NK_CallNode, NK_SymbolNode, NK_StringNode };
+  static const char *const pkey[] = { "name", "value", "content" };
+  for (int j = 0; ok && j < 3; j++)
     NT_FOREACH_KIND(c->nt, pk[j], i) {
       if (!ok) break;
       if (nt_int(c->nt, i, "node_bi", 0)) continue;
-      const char *nm = nt_str(c->nt, i, j ? "value" : "name");
+      const char *nm = nt_str(c->nt, i, pkey[j]);
       if (nm && (sp_streq(nm, "prepend") || sp_streq(nm, "prepend_features") || (j && sp_streq(nm, "===")))) ok = 0;
     }
   /* (a constant written twice, or written and opened by a header, may

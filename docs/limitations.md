@@ -1884,7 +1884,7 @@ look-behind the same `RegexpError` as CRuby's), `\G`, `\g<name>` and `\K`
 except that a `\K` inside a lookaround or an absent operator `(?~...)`, or in
 a pattern that also calls a group with `\g`, raises `RegexpError` too. `\X`
 (an extended grapheme cluster) is carried as far as the engine reads one
-without the grapheme tables: CRLF, a lone CR or LF, a pair of regional indicators (a flag); an emoji
+without the grapheme tables: CRLF, a lone CR or LF, a control, a pair of regional indicators (a flag); an emoji
 with the combining marks (`\p{M}`), emoji modifiers and the joiner
 sequences (a ZWJ and the emoji after it) that follow it; or any other
 character with the marks, emoji modifiers or joiners that follow it, atomic, so a

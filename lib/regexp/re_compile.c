@@ -8,6 +8,7 @@
 */
 
 #include "re_internal.h"
+#include "re_gcb_control.h"
 #include <mruby/error.h>
 #include <mruby/internal.h>
 #include <mruby/string.h>
@@ -4639,7 +4640,7 @@ compile_atom(re_compiler *c)
     }
     else if (ch == 'X') {
       /* `\X`, an extended grapheme cluster, as far as this engine reads it
-         without the grapheme tables: CRLF or a lone CR or LF; a pair of regional indicators (a flag);
+         without the grapheme tables: CRLF, a lone CR or LF, or a control; a pair of regional indicators (a flag);
          an emoji (Extended_Pictographic) with the marks, skin tones, the variation
          selector 16 and the joiner sequences (a ZWJ and the emoji right after
          it, GB11: a second ZWJ breaks the sequence) that follow it; or any other
@@ -4647,19 +4648,18 @@ compile_atom(re_compiler *c)
          joiner or a selector that follow it, a joiner after a letter
          extending the letter and no more. That is what a line editor or a
          width counter meets of the cluster; conjoining Hangul jamo, prepend
-         characters and the other rules of UAX #29 count per code point. The
-         joiner and the selector are classes, so that on a binary subject,
-         whose bytes match no class member, only CRLF spans two bytes.
+         characters and the other rules of UAX #29 count per code point. On a
+         binary subject, only CRLF spans two bytes.
          Read from that spelling in its place, as `\R` is, atomic so a quantifier after it
          binds the whole cluster, and read without the /i of the pattern: the
          marks are what they are, where a folded mark class would take an iota
-         for the mark U+0345 that folds to it; on bytes, one byte. CRuby refuses
+         for the mark U+0345 that folds to it. CRuby refuses
          it in a look-behind, whose width it leaves open. */
       /* Emoji_Modifier is Sk, outside M. It extends both an emoji before
          a joiner and the last character of any ordinary cluster. */
 #define GC_EXTEND "\\p{M}|\\p{Emoji_Modifier}"
       static const char gc_utf8[] =
-        "(?>\\r\\n|[\\r\\n]|(?:[\\u{1F1E6}-\\u{1F1FF}]{2}|"
+        "(?>\\r\\n|[\\r\\n]|" RE_GCB_CONTROL "|(?:[\\u{1F1E6}-\\u{1F1FF}]{2}|"
         "\\p{Extended_Pictographic}(?:" GC_EXTEND "|[\\u{200D}]\\p{Extended_Pictographic})*|"
         "[\\s\\S])(?:" GC_EXTEND "|[\\u{200D}])*)";
 #undef GC_EXTEND

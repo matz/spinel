@@ -35,3 +35,7 @@ p "👍🏽".b.scan(/\X/).size
 # CR and LF stay together even in binary mode, and break before a mark.
 p "a\r\nb\r\u0301\n\u0301".scan(/\X/)
 p "a\r\nb".b.scan(/\X/n)
+# GB4: control characters break before marks, modifiers and joiners.
+["\t", "\0", "\u0085", "\u200b", "\u2028", "\u2060"].each do |control|
+  p (control + "🏽").scan(/\X/).size, (control + "\u0301").scan(/\X/).size
+end

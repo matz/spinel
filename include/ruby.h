@@ -202,6 +202,7 @@ int rb_type(VALUE);
 #define RB_TYPE_P(v,t) (rb_type((VALUE)(v)) == (t))
 VALUE rb_obj_class(VALUE);
 const char *rb_class2name(VALUE);
+VALUE rb_mod_name(VALUE klass);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
@@ -275,8 +276,14 @@ long sp_cext_string_len(VALUE);
     do { VALUE sp_str_ = (str); (ptrvar) = RSTRING_PTR(sp_str_); (lenvar) = RSTRING_LEN(sp_str_); } while (0)
 /* characters of a UTF-8 String, bytes of a binary one; nil out of range */
 VALUE rb_str_substr(VALUE, long, long);
+long rb_str_strlen(VALUE);
+VALUE rb_str_length(VALUE);
+long rb_str_offset(VALUE, long);
 VALUE rb_str_replace(VALUE, VALUE);
 VALUE rb_str_dup(VALUE);
+VALUE rb_str_new_shared(VALUE);
+VALUE rb_str_new_static(const char *, long);
+VALUE rb_str_subseq(VALUE, long, long);
 /* a frozen String of the same bytes and encoding: the String itself when it is frozen already */
 VALUE rb_str_new_frozen(VALUE);
 /* CRuby's locale-independent ctype (ruby/internal/ctype.h) */
@@ -286,6 +293,7 @@ char *sp_cext_string_cstr(VALUE);
 #define StringValueCStr(v) sp_cext_string_cstr((v))
 VALUE rb_str_cat(VALUE, const char *, long);
 VALUE rb_str_cat_cstr(VALUE, const char *);
+VALUE rb_str_concat(VALUE, VALUE);
 #define rb_str_buf_cat rb_str_cat
 #define rb_str_buf_cat2 rb_str_cat_cstr
 /* a String filled in place through RSTRING_PTR: grown or cut to a length,
@@ -319,6 +327,7 @@ VALUE rb_ary_new(void);
 VALUE rb_hash_new(void);
 VALUE rb_hash_new_capa(long);
 VALUE rb_hash_aset(VALUE, VALUE, VALUE);
+void rb_hash_bulk_insert(long, const VALUE *, VALUE);
 VALUE rb_ary_new_capa(long);
 #define rb_ary_new2 rb_ary_new_capa
 VALUE rb_ary_new_from_args(long, ...);
@@ -326,20 +335,35 @@ VALUE rb_ary_new_from_args(long, ...);
 VALUE rb_ary_new_from_values(long, const VALUE *);
 #define rb_ary_new4 rb_ary_new_from_values
 VALUE rb_ary_subseq(VALUE, long, long);
+VALUE rb_ary_dup(VALUE ary);
+VALUE rb_ary_freeze(VALUE ary);
+VALUE rb_assoc_new(VALUE key, VALUE value);
 VALUE rb_hash_aref(VALUE, VALUE);
 /* the value, or nil (lookup2: the fallback) without the Hash's default */
 VALUE rb_hash_lookup(VALUE, VALUE);
 VALUE rb_hash_lookup2(VALUE, VALUE, VALUE);
+VALUE rb_hash_fetch(VALUE hash, VALUE key);
+VALUE rb_hash_delete(VALUE hash, VALUE key);
 VALUE rb_hash_dup(VALUE);
+VALUE rb_hash_set_ifnone(VALUE hash, VALUE value);
+#define RHASH_SET_IFNONE(h, v) rb_hash_set_ifnone((VALUE)(h), (VALUE)(v))
 VALUE rb_hash_clear(VALUE);
 VALUE rb_hash_freeze(VALUE);
 /* the callback answers ST_CONTINUE or ST_STOP */
 void rb_hash_foreach(VALUE, int (*)(VALUE, VALUE, VALUE), VALUE);
 size_t sp_cext_hash_size(VALUE);
+size_t rb_hash_size_num(VALUE);
+VALUE rb_hash_size(VALUE);
 #define RHASH_SIZE(hash) sp_cext_hash_size((VALUE)(hash))
 VALUE rb_ary_push(VALUE, VALUE);
+VALUE rb_ary_cat(VALUE, const VALUE *, long);
 VALUE rb_ary_pop(VALUE);
+VALUE rb_ary_shift(VALUE ary);
+VALUE rb_ary_unshift(VALUE ary, VALUE item);
+VALUE rb_ary_clear(VALUE ary);
 void rb_ary_store(VALUE, long, VALUE);
+VALUE rb_ary_resize(VALUE ary, long size);
+VALUE rb_ary_delete_at(VALUE ary, long index);
 VALUE rb_ary_entry(VALUE, long);
 VALUE rb_ary_delete(VALUE, VALUE);
 long sp_cext_array_len(VALUE);
@@ -357,6 +381,8 @@ VALUE rb_rescue2(VALUE (*)(VALUE), VALUE, VALUE (*)(VALUE, VALUE), VALUE, ...);
 VALUE rb_exc_new(VALUE, const char *, long);
 VALUE rb_exc_new_cstr(VALUE, const char *);
 #define rb_exc_new2 rb_exc_new_cstr
+VALUE rb_exc_new_str(VALUE, VALUE);
+#define rb_exc_new3 rb_exc_new_str
 VALUE rb_errinfo(void);
 void rb_set_errinfo(VALUE);
 #if defined(__GNUC__) || defined(__clang__)

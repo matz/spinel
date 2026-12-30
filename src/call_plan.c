@@ -1,6 +1,7 @@
 /* call_plan.c -- the user method a call binds, resolved from the tables
    (see call_plan.h). */
 
+#include <ctype.h>
 #include <assert.h>
 #include <limits.h>
 #include "codegen_internal.h"
@@ -18027,14 +18028,44 @@ int cplan_class_builtin_arm(Compiler *c, int id, const char *name) {
   if (!name) return 0;
   int builtin = builtin_singleton("Object", name, BSG_ANY).any;
   if (nt_ref(c->nt, id, "block") < 0)
-    return builtin || cls_side_program_answers(c, id, name, CT_METHODS);
+    return builtin || cls_side_program_answers(c, id, name, CT_METHODS) || cplan_class_value_falls_back(c, id, name);
   return builtin && !object_method_reads_block(name) && !is_class_eval_family(name) &&
          !is_define_method_name(name) && !is_new_name(name) && !cls_side_program_answers(c, id, name, CT_METHODS);
+}
+
+static int cls_side_program_ret_disagrees(Compiler *c, int id, const char *name, TyKind want) {
+  static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (unsigned i = 0; i < sizeof owners / sizeof *owners; i++) {
+    int k = comp_core_class(c, owners[i]);
+    int mi = k >= 0 ? call_target(c, id, k, name, CT_METHODS, NULL) : -1;
+    if (mi >= 0 && c->scopes[mi].ret != want && c->scopes[mi].ret != TY_UNKNOWN) return 1;
+  }
+  return 0;
+}
+
+/* an_user_ret_disagrees covers instances. A boxed or Class receiver can
+   also be a class or module with a singleton to_json. */
+int cplan_json_class_ret_disagrees(Compiler *c, int id) {
+  if (cplan_builtin_call(c, id)) return 0;
+  int nr;
+  const int *rp = comp_name_responders(c, "to_json", 1, &nr);
+  for (int i = 0; i < (rp ? nr : c->nclasses); i++) {
+    int mi = rp ? rp[2 * i + 1] : call_target(c, id, i, "to_json", CT_CMETHOD, NULL);
+    if (mi >= 0 && c->scopes[mi].ret != TY_STRING && c->scopes[mi].ret != TY_UNKNOWN) return 1;
+  }
+  return 0;
 }
 
 TyKind cplan_class_arm_result(Compiler *c, int id) {
   const BuiltinResult *r = arm_results_for(c, id, view_call_name(c, id));
   if (!r || comp_ntype(c, r->recv) != TY_CLASS || nt_ref(c->nt, id, "block") >= 0) return TY_UNKNOWN;
+  /* A program's to_json on the class side shares the boxed result
+     with singleton methods when any class-side or singleton to_json
+     can return a non-String. */
+  if (r->results.class_value == TY_STRING && sp_streq(view_call_name(c, id), "to_json") && sp_feature_required("json") &&
+      cls_side_program_answers(c, id, "to_json", CT_METHODS) &&
+      (cplan_json_class_ret_disagrees(c, id) || cls_side_program_ret_disagrees(c, id, "to_json", TY_STRING)))
+    return TY_POLY;
   return r->results.class_value;
 }
 
@@ -25742,7 +25773,7 @@ int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   int blk = nt_ref(c->nt, id, "block");
   /* (a literal block goes to the arms that splice it, but for size, length and an IO's read, write, ...: the builtins
      take none, and theirs would answer for the class's own method) */
-  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !is_len_alias(name) && !poly_io_arm_name(name) &&
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !is_len_alias(name) && !poly_io_arm_name(name) && !is_tap_alias(name) &&
       !nt_int(c->nt, id, "enum_cls_own", 0)) return 0;
   int ncc = 0;
   comp_cmethod_candidates(c, name, &ncc);
@@ -25762,6 +25793,16 @@ int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* A method of Module's a boxed class answers by the builtin before its dispatch asks the program's class methods: a
+   class-typed receiver keeps its own dispatch, which asks them first. */
+static int class_name_builtin_first(const char *name) {
+  static const char *const names[] = {
+    "const_get", "instance_method", "public_instance_method", "prepend", "method_defined?",
+    "public_method_defined?", "private_method_defined?", "protected_method_defined?",
+    "class_variable_defined?", "const_defined?", "autoload?", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(name, names[i])) return 1;
+  return 0;
+}
 /* See call_plan.h. The class methods it counts are the ones the dispatch
    arms (poly_cls_value_cands) and the analysis joins into the call's type
    (an_class_concrete). */
@@ -25774,7 +25815,8 @@ int cplan_cls_value_arm(Compiler *c, int id) {
      emitters arm each class, those without a method of their own too.
      One every object answers, `to_s` or `freeze`, is taken: the
      dispatch's arm for a class without a method takes the builtin's.) */
-  if (core_class_value_answers("Class#", name) && !builtin_every_object_answers(name, 0)) return 0;
+  if (core_class_value_answers("Class#", name) && !builtin_every_object_answers(name, 0) &&
+      !(class_name_builtin_first(name) && cplan_class_value_falls_back(c, id, name))) return 0;
   /* (nor a name a class of the program gives an instance arm: the builtin
      shortcuts stand aside for that dispatch already, and it arms the class
      methods with the instance methods) */
@@ -25817,6 +25859,8 @@ CplanTagFallback cplan_cls_tag_fallback(Compiler *c, int id) {
   if (base &&
       nt_ref(c->nt, id, "block") < 0 && call_plain_argc(c, id) == 1 && comp_name_writer_any(c, base))
     return (CplanTagFallback){ CP_TAG_WRITER, TY_POLY };
+  /* (then answers its block's value, whose type may have changed since the first ask was recorded) */
+  if (is_then_alias(view_call_name(c, id)) && nt_ref(c->nt, id, "block") >= 0) return (CplanTagFallback){ CP_TAG_BUILTIN, TY_POLY };
   TyKind bt = c->poly_builtin_ty && id < c->node_cap ? c->poly_builtin_ty[id] : TY_UNKNOWN;
   return (CplanTagFallback){ CP_TAG_BUILTIN, bt };
 }
@@ -32295,6 +32339,14 @@ static int object_name_without_arm(Compiler *c, int id, const char *root, const 
 }
 /* See call_plan.h. */
 int cplan_sub_over_builtin_rt(Compiler *c, int id, TyKind rt) {
+  /* (a class only the run knows, where some class has a method of its own of a name every class answers: dup, frozen?) */
+  if (rt == TY_CLASS) {
+    int recv = nt_ref(c->nt, id, "receiver");
+    const char *cn = view_swap_name(c, id);
+    int blk = nt_ref(c->nt, id, "block");
+    return recv >= 0 && cn && (blk < 0 || (is_tap_alias(cn) && nt_kind(c->nt, blk) == NK_BlockNode)) && !sp_streq(cn, "singleton_class") && !sp_streq(cn, "public_instance_method") &&
+           class_recv_is_dynamic(c, recv) && !cplan_builtin_call(c, id) && cplan_class_value_falls_back(c, id, cn);
+  }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
   int cid = ty_object_class(rt), nd = 0;
   comp_descendants(c, cid, &nd);
@@ -32323,6 +32375,10 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
     return cpoly_keep(c, sp);
   }
   TyKind rt = comp_ntype(c, recv);
+  if (rt == TY_CLASS && cplan_sub_over_builtin_rt(c, id, rt)) {
+    cpoly_family(&sp, &cap, PB_SUBDISPATCH);
+    return cpoly_keep(c, sp);
+  }
   if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return cpoly_keep(c, sp);
   /* Re-entry asks whether a subclass can answer the name. Resolving the
      call at this site instead can hide an inherited method behind an undef
@@ -42338,6 +42394,21 @@ int cplan_class_value_builtin_answers(Compiler *c, const char *vnm, int is_class
   return 1;
 }
 
+/* See call_plan.h. */
+int cplan_class_value_falls_back(Compiler *c, int id, const char *name) {
+  if (!name || is_new_name(name) || is_name_reader(name) || is_respond_to_name(name) || is_send_family(name) ||
+      is_instance_eval_family(name) || is_class_eval_family(name) || sp_streq(name, "instance_variables") || !isalpha((unsigned char)name[0])) return 0;
+  if (core_method_vis("Class", name, 1, NULL) != 1) return 0;
+  int ncc = 0;
+  if (!comp_cmethod_candidates(c, name, &ncc) || !ncc) return 0;
+  static const int owners[] = { CORE_OBJECT, CORE_MODULE, CORE_CLASS_REOPEN, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (unsigned i = 0; i < sizeof owners / sizeof *owners; i++) {
+    int k = comp_core_class(c, owners[i]);
+    if (k >= 0 && call_target(c, id, k, name, CT_NOFACE, NULL) >= 0) return 0;
+  }
+  return call_target(c, id, -1, name, CT_TOP, NULL) < 0;
+}
+
 /* Is m a reopened Class or Module, or does one include or prepend module m? */
 static int class_or_module_reopen_mixes(Compiler *c, int m, int only_module) {
   int cm[] = { comp_builtin_class_named(c, "Module"), comp_core_class(c, CORE_CLASS_REOPEN) };
@@ -46240,4 +46311,21 @@ int user_defines_or_reads(Compiler *c, const char *name) {
   m->udrc.name[j] = sp_xstrdup(name);
   m->udrc.ans[j] = (unsigned char)ans; m->udrc.n++;
   return ans;
+}
+
+const char *cplan_proc_guard_ran(Compiler *c, int id, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || !nt_int(c->nt, id, "wr_call", 0) || !root_guard_marked(c, name) ||
+      !root_guard_admits(c, oc, name, core_class_name(CORE_PROC)))
+    return NULL;
+  int mi = call_target(c, -1, oc, name, CT_OWN, NULL);
+  return mi >= 0 ? nt_str(c->nt, c->scopes[mi].def_node, "mo_proc_ran") : NULL;
+}
+
+int cplan_poly_default_obj_spreads(Compiler *c, int id, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  MethodLookup ml = { .def_class = -1 };
+  int omi = oc >= 0 ? call_target(c, id, oc, name, 0, &ml) : -1;
+  return omi >= 0 && ml.def_class == oc && !builtin_object_method_known(name) &&
+         !builtin_instance_name_known(name);
 }

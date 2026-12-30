@@ -92,7 +92,7 @@ module CextRecord
     raise Refusal, "scanner: unterminated API call"
   end
 
-  SCANNED = %w[rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
+  SCANNED = %w[rb_exc_new_str rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
                rb_path2class].freeze
 
@@ -117,26 +117,36 @@ module CextRecord
   # lists.
   HOST_CLOSED_API = %w[
     rb_absint_size rb_apply rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
+    rb_ary_cat rb_hash_bulk_insert
     rb_ary_new_from_values rb_ary_pop rb_ary_push rb_ary_store rb_ary_subseq rb_ascii8bit_encindex
+    rb_ary_dup rb_ary_freeze rb_assoc_new
+    rb_ary_resize rb_ary_delete_at
+    rb_ary_shift rb_ary_unshift rb_ary_clear
     rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
     rb_check_typeddata rb_class2name rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
+    rb_mod_name
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_function rb_define_module_under rb_define_private_method
     rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_codepoint_len rb_enc_find_index
     rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
     rb_enc_mbmaxlen rb_enc_name rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
-    rb_exc_new rb_exc_new_cstr rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
+    rb_exc_new rb_exc_new_cstr rb_exc_new_str rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
     rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
     rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
     rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
-    rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_id2name rb_include_module rb_integer_pack
+    rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_hash_size rb_hash_size_num
+    rb_id2name rb_include_module rb_integer_pack
+    rb_hash_fetch rb_hash_delete
+    rb_hash_set_ifnone
     rb_intern rb_intern2 rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
     rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
     rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_freeze
     rb_obj_frozen_p rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
-    rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
+    rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_concat rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
+    rb_str_strlen rb_str_length rb_str_offset
     rb_str_intern rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
+    rb_str_new_shared rb_str_new_static rb_str_subseq
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
     rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
     rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
@@ -181,6 +191,10 @@ module CextRecord
       raise Refusal, "#{t}: taking an API function address is outside the literal scanner subset" unless tokens[i+1] == "("
       args, = arguments(tokens, i+2)
       case t
+      when "rb_exc_new_str"
+        # StringValue in the bridge can send both calls.
+        names.concat(%w[respond_to? to_str])
+        arities.concat([0, 1])
       when "rb_class_new_instance_kw"
         raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
         count = Integer(args[0].join, 10)

@@ -4152,6 +4152,7 @@ int cg_static_class_path_pure(Compiler *c, int p);   /* static, already-defined 
 const char *sp_re_literal_error(const char *src, int len, int flags);   /* re_lit_check.c */
 /* Compile-time builtin/module class-match & ENV.delete block queries (analyze_util.c) */
 int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
+int ty_matches_class_plain(Compiler *c, TyKind t, const char *cn, int mod, int exact);
 int builtin_reopen_includes_module(Compiler *c, int mod);
 int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv);
 int class_is_builtin_module_reopen(Compiler *c, int cid);
@@ -4217,6 +4218,7 @@ const char *comp_resolve_alias_ex(Compiler *c, int class_id, const char *name, i
    not a yield in a spliced context. */
 extern int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out);
 extern int g_scopes_settled;   /* analysis done: scope/class query caches may stay frozen */
+extern const char *g_ext_init_name;   /* --ext-init: emit library init instead of main */
 
 /* A node's type: see comp_ty_edits. The node's slots belong to its scope. */
 static inline void comp_touch_node(Compiler *c, int id) {

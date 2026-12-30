@@ -2890,6 +2890,18 @@ static inline SP_ALWAYS_INLINE sp_RbVal sp_ext_sub_recv(sp_RbVal v, const char *
   if (SP_UNLIKELY(sp_ext_sub_live) && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p) sp_ext_sub_check_fn(v, name, 0);
   return v;
 }
+/* Is v such an object? It is no instance of the builtin class itself. */
+static inline sp_bool sp_ext_sub_p(sp_RbVal v) {
+  return SP_UNLIKELY(sp_ext_sub_live) && sp_bsub_cls_fn && v.tag == SP_TAG_OBJ && v.cls_id < 0 && v.v.p && sp_bsub_cls_fn(v) >= 0;
+}
+/* Is v an object of a class of the host whose ancestors have k? */
+sp_bool sp_ext_object_is_a(sp_RbVal v, sp_Class k);
+/* Is v an object of a class of the host, of any superclass? */
+static inline sp_bool sp_ext_object_p(sp_RbVal v) {
+  sp_bool ok = FALSE;
+  if (sp_ext_object_fn && v.tag == SP_TAG_OBJ && v.v.p) sp_ext_object_fn(v, NULL, 0, NULL, &ok);
+  return ok;
+}
 /* ...of a String's bytes: those of a handle lead back to it */
 static inline SP_ALWAYS_INLINE const char *sp_ext_sub_text(const char *s, const char *name) {
   if (SP_UNLIKELY(sp_ext_sub_live)) {
@@ -5000,7 +5012,7 @@ static SP_O0_INLINE const char *sp_enc_compat_name(sp_RbVal v, int *isstr) {
   *isstr = 0;
   if (v.tag == SP_TAG_ENCODING) return v.v.s;
   if (v.tag == SP_TAG_SYM) return sp_sym_name_encoding((sp_sym)v.v.i);
-  if (sp_rbval_is_string(v)) { *isstr = 1; const char *s = sp_rbval_string_bytes(v); return sp_str_is_binary(s ? s : sp_str_empty) ? sp_encoding_binary().name : sp_encoding_utf8().name; }
+  if (sp_rbval_is_string(v)) { *isstr = 1; const char *s = sp_rbval_string_bytes(v); return sp_str_encoding_box(s ? s : sp_str_empty).v.s; }
   if (v.tag == SP_TAG_SYM || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p)) {
     sp_RbVal e = sp_poly_encoding(v);
     return e.tag == SP_TAG_ENCODING ? e.v.s : NULL;
@@ -9976,6 +9988,11 @@ int sp_bivar_marker_p(sp_sym k);
 sp_sym sp_bivar_marker_of(sp_sym k);
 static SP_O0_INLINE int sp_bivar_keyed(sp_RbVal o) { return sp_bivar_key(o) != NULL; }
 static SP_O0_INLINE sp_RbVal sp_bivar_get(sp_RbVal o, sp_sym k) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a = sp_box_sym(k), x = sp_ext_object_fn(o, "instance_variable_get", 1, &a, &ok);
+    if (ok) return x;
+  }
   const void *key = sp_bivar_key(o);
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
@@ -9985,6 +10002,11 @@ static SP_O0_INLINE sp_RbVal sp_bivar_get(sp_RbVal o, sp_sym k) {
   return r;
 }
 static SP_O0_INLINE sp_bool sp_bivar_defined(sp_RbVal o, sp_sym k) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a = sp_box_sym(k), x = sp_ext_object_fn(o, "instance_variable_defined?", 1, &a, &ok);
+    if (ok) return sp_poly_truthy(x);
+  }
   const void *key = sp_bivar_key(o);
   sp_ivtbl_tables_lock();
   sp_SymPolyHash *t = key ? (sp_SymPolyHash *)sp_ivtbl_get(key) : NULL;
@@ -9993,6 +10015,11 @@ static SP_O0_INLINE sp_bool sp_bivar_defined(sp_RbVal o, sp_sym k) {
   return r;
 }
 static SP_O0_INLINE sp_PolyArray *sp_bivar_list(sp_RbVal o) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal x = sp_ext_object_fn(o, "instance_variables", 0, NULL, &ok);
+    if (ok) return sp_poly_as_poly_array(x);
+  }
   const void *key = sp_bivar_key(o);
   sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
   sp_ivtbl_tables_lock();
@@ -10057,6 +10084,12 @@ SP_UNUSED static SP_O0_INLINE void sp_bivar_frozen_check(sp_RbVal o) {
   if (o.tag != SP_TAG_CLASS) sp_ivar_frozen_check(o);
 }
 static SP_O0_INLINE sp_RbVal sp_bivar_set(sp_RbVal o, sp_sym k, sp_RbVal v) {
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL) && o.tag == SP_TAG_OBJ) {
+    sp_bool ok = FALSE;
+    sp_RbVal a[2] = { sp_box_sym(k), v };
+    sp_ext_object_fn(o, "instance_variable_set", 2, a, &ok);
+    if (ok) return v;
+  }
   sp_bivar_frozen_check(o);
   const void *key = sp_bivar_key(o);
   if (!key)
@@ -10113,6 +10146,11 @@ SP_UNUSED static SP_O0_INLINE void sp_bivar_copy_obj(const void *from, const voi
 SP_UNUSED static SP_O0_INLINE sp_String *sp_String_dup_h(sp_String *src, int clone) {
   if (!src) return NULL;
   SP_GC_ROOT(src);
+  if (SP_UNLIKELY(sp_ext_object_fn != NULL)) {   /* an object of a host's class is copied as one */
+    sp_bool ok = FALSE;
+    sp_RbVal r = sp_ext_object_fn(sp_box_obj(src, SP_BUILTIN_STRBUF), clone ? "clone" : "dup", 0, NULL, &ok);
+    if (ok) return sp_poly_as_strbuf(r);
+  }
   const char *bytes = sp_str_dup(sp_String_cstr(src));
   SP_GC_ROOT_STR(bytes);
   if (clone && sp_String_is_frozen(src)) bytes = sp_str_freeze_val(bytes);
@@ -12783,6 +12821,19 @@ static SP_O0_INLINE sp_File *sp_File_open_val_flags(const char *path, sp_RbVal m
 }
 static SP_O0_INLINE sp_File *sp_File_open_val(const char *path, sp_RbVal mode, sp_oint perm) {
   return sp_File_open_val_flags(path, mode, perm, sp_oint_nil());
+}
+/* File.open and File.new with a descriptor or a path in the same slot.
+   With no mode, a descriptor retains its own access mode. */
+static SP_O0_INLINE sp_File *sp_File_open_arg(sp_RbVal arg, sp_RbVal mode, sp_bool autoclose, const char *path) {
+  SP_GC_ROOT_RBVAL(arg); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_STR(path);
+  if (arg.tag != SP_TAG_INT) return sp_File_open_val(sp_poly_arg_path(arg), mode, sp_oint_nil());
+  const char *m = NULL;
+  if (mode.tag == SP_TAG_INT) {
+    const char *flags = sp_io_fdopen_mode((int)mode.v.i);
+    m = sp_str_from_bytes(flags, strlen(flags));
+  }
+  else if (mode.tag != SP_TAG_NIL) m = sp_poly_arg_str_chk(mode);
+  return sp_File_for_fd_path(arg.v.i, m, autoclose, path);
 }
 /* File.stat(path) / File#stat: a path-carrying handle whose metadata methods
    (size/mtime/atime/ctime/ftype/mode) stat the path -- the pragmatic subset of

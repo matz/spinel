@@ -690,3 +690,82 @@ class FxTexts
      answered(s), changed(s), largest(s), threaded(s), text(s), joined(s), interpolated(s), replaced(s), upper(s), kept(s)].size
   end
 end
+
+module FxTag; end
+# Methods that ask an argument for its class, and what its class has
+class FxAsks
+  def self.arr(a) = [a.is_a?(Array), a.is_a?(Enumerable), a.kind_of?(Hash), Array === a]
+  def self.responds(a) = [a.respond_to?(:size), a.respond_to?(:nothing)]
+  def self.responds_top(a) = a.respond_to?(:top)
+  def self.comparable(a) = a.is_a?(Comparable)
+  def self.chosen(a)
+    case a
+    when Hash then 1
+    when Array then 2
+    end
+  end
+  def self.chosen_by(a)
+    case a
+    when Comparable then 1
+    else 2
+    end
+  end
+  def self.kind(a, k) = a.is_a?(k)
+  def self.kind_when(a, k)
+    case a
+    when k then 1
+    else 2
+    end
+  end
+  def self.kind_later(a, k)
+    k = [k, 1].first
+    a.is_a?(k)
+  end
+  def self.exact(a) = [a.instance_of?(Array), a.class == String, a.class != Hash]
+  def self.not_hash(a) = [a.class == String, a.class != Hash, a.instance_of?(Hash), a.instance_of?(FxAsks), a.class == FxAsks]
+  def self.sent(a) = [a.send(:size), a.public_send(:first), a.__send__(:include?, 1)]
+  def self.sent_to(a) = a.send(:push, 3)
+  def self.responds_any(a, m) = a.respond_to?(m)
+  def self.fields(a) = a.instance_variables
+  def self.field?(a) = a.instance_variable_defined?(:@v)
+  def self.named(a) = a.class.to_s
+  def self.via(a) = named(a)
+  def self.copied(a) = a.dup.class.to_s
+  def self.field(a) = a.instance_variable_get(:@v)
+  def self.total(a) = a.sum
+  def self.text(s) = [s.class.to_s, s.dup.class.to_s, s.clone.class.to_s, s.is_a?(String), s.instance_of?(String), s.instance_variable_get(:@v)]
+  def self.text_dup(s) = s.dup
+  def self.title(s) = s
+  def self.title_class(s) = title(s).class.to_s
+  def self.title_class_held(s)
+    t = title(s)
+    t.class.to_s
+  end
+  def self.mixed(a) = [a.class.to_s, a.dup.class.to_s, a.clone.class.to_s, a.is_a?(Array), a.instance_of?(Array), a.instance_variables]
+  def self.mixed_dup(a) = a.dup
+  def self.any(x) = [x.class.to_s, x.class.name, x.dup.class.to_s, x.clone.frozen?, x.instance_variable_get(:@v), x.instance_variables, x.instance_variable_defined?(:@v)]
+  def self.tags(a) = a.is_a?(FxTag)
+  def self.text_tags(s) = [s.is_a?(FxTag), FxTag === s, s.instance_of?(String), s.is_a?(Enumerable), (s.is_a?(FxTag) ? 1 : 2), text_tag(s)]
+  def self.text_tag(s)
+    case s
+    when FxTag then 1
+    when String then 2
+    end
+  end
+  def self.mixed_tags(a) = [a.is_a?(FxTag), FxTag === a, a.instance_of?(Array), a.is_a?(Comparable), (a.is_a?(FxTag) ? 1 : 2), mixed_tag(a)]
+  def self.mixed_tag(a)
+    case a
+    when FxTag then 1
+    when Array then 2
+    end
+  end
+  def self.isa(x, k) = [x.is_a?(k), x.instance_of?(k), k === x, x.class == k]
+  def self.any_dup(x) = x.dup
+  def self.set(x, v) = x.instance_variable_set(:@w, v)
+  def self.warm
+    a = [1, 2]
+    [arr(a), responds(a), responds_top(a), comparable(a), chosen(a), chosen_by(a), kind(a, Array), kind(a, 1), kind_when(a, Array), kind_when(a, 1), kind_later(a, Array), sent(a), sent_to(a), exact(a), not_hash(a), responds_any(a, :size), responds_any(a, "size"), fields(a), field?(a), title_class(+"a"), title_class_held(+"a"), named(a), via(a), copied(a), field(a), total(a), text(+"a"),
+     text_dup(+"a"), tags(a), text_tags(+"a"), mixed_tags([1, "a", nil]), isa(1, [String, 1][0]), mixed([1, "a", nil]), mixed_dup([1, "a", nil]), set(Object.new, 1)].size +
+      [1, "a", :b, [1], { a: 1 }, Time.at(0), Object.new].sum { |x| any(x).size + isa(x, String).size + isa(x, Array).size + [any_dup(x)].size }
+  end
+end

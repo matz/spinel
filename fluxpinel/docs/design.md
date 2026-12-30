@@ -2934,9 +2934,33 @@ owns the socket, and gives each line to the session.
       it is an error as one that the method keeps.
     - The changes of a method that answers something else, or that raises,
       stay in the copy, as with a plain Array.
+    - It can ask the copy something that the object answers otherwise:
+      `NotImplementedError`, "... can ask it whether it is a Comparable,
+      which a plain Array answers otherwise: give it a plain Array (to_a)"
+      (`ext_asks_copy`, `fx_ext_sub_asked`). `class` is always so, but where
+      it is only compared with a class that AOT code names, `instance_of?`
+      and that comparison are so for the builtin superclass alone. `is_a?`,
+      `===` and `when` are so where the script's class has the module (or
+      is under the class) and its builtin superclass does not, also with a
+      module that is a parameter of the method. `respond_to?(:size)` is so
+      where the answer differs, and an instance variable where the object
+      has it.
+    - Where the module is neither a constant nor such a parameter, each
+      object of a script's class is an error: the module can be its class.
   - A plain Array or Hash passes as before.
+  - An object that AOT code has as itself (boxed, a String, an Array or Hash
+    of mixed elements) answers for its own class: `class`, `is_a?`, `===`,
+    `case`, `instance_of?`, `superclass`, `dup` and `clone`, and the instance
+    variables. The runtime asks Fluxpinel for them (`sp_ext_cls_name_fn`,
+    `sp_ext_cls_super_fn`, `sp_ext_cls_le_fn`, `sp_ext_object_fn`). The same
+    hooks answer for an object of any other class of the script. Where AOT
+    code asks this of a String or an Array of mixed elements that is in no
+    variable, and it is such an object, it is a `NotImplementedError`: "put
+    it in a local variable first".
   - A method that only the script's class has (`Title#shout`) is a
     NoMethodError in AOT code, and `respond_to?` answers false there.
+    This is so for every class of the script, one under Array, Hash, String
+    or Time as well as one under Object.
 
 ### 5.2 eval
 

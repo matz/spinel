@@ -13,6 +13,9 @@ static VALUE pairs(VALUE self, VALUE hash) {
     return out;
 }
 static VALUE size_of(VALUE self, VALUE hash) { return SIZET2NUM(RHASH_SIZE(hash)); }
+static VALUE sizes(VALUE self, VALUE hash) {
+    return rb_ary_new_from_args(2, rb_hash_size(hash), SIZET2NUM(rb_hash_size_num(hash)));
+}
 static VALUE lookup(VALUE self, VALUE hash, VALUE key) { return rb_hash_lookup(hash, key); }
 static VALUE lookup2(VALUE self, VALUE hash, VALUE key, VALUE fallback) { return rb_hash_lookup2(hash, key, fallback); }
 static VALUE built(VALUE self) {
@@ -31,6 +34,7 @@ void Init_hash_queries(void) {
     VALUE m = rb_define_module("HashQueries");
     rb_define_module_function(m, "pairs", pairs, 1);
     rb_define_module_function(m, "size_of", size_of, 1);
+    rb_define_module_function(m, "sizes", sizes, 1);
     rb_define_module_function(m, "lookup", lookup, 2);
     rb_define_module_function(m, "lookup2", lookup2, 3);
     rb_define_module_function(m, "built", built, 0);

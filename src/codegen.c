@@ -117,8 +117,7 @@ void emit_null_guarded_call(Compiler *c, int recv, TyKind rt, const char *fn, co
   free(rb.p);
 }
 
-const char *g_ext_init_name = NULL;
-/* g_ext_entries and g_ext_classes are defined in compiler.c. */
+/* g_ext_init_name, g_ext_entries, and g_ext_classes are defined in compiler.c. */
 const char *g_ext_target = NULL;       /* --ext cruby: generate the host shim */
 const char *g_ext_feature = NULL;      /* Init_<feature> / require name (from -o) */
 char *g_ext_header_text = NULL;
@@ -33744,7 +33743,10 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
       }
       else if (!is_builtin_reopen(c->classes[i].name) && c->classes[i].is_anon_struct)
         buf_printf(b, "case %d:return NULL;", i);
-    buf_puts(b, "default:break;} return sp_class_to_s(c); }\n\n");
+    buf_puts(b, "default:break;} ");
+    /* (a class of the host with no name has a display that is no constant's) */
+    if (ext_classes_on()) buf_puts(b, "if (sp_ext_cls_name_fn) { const char *n = sp_class_to_s(c); return *n == '#' ? NULL : n; } ");
+    buf_puts(b, "return sp_class_to_s(c); }\n\n");
     if (c->has_anonymous_classes) {
       /* a value carrying a name that is no Class.new class's names nothing */
       if (temporary_names)
@@ -34511,6 +34513,7 @@ static void bigl_intern_program(Compiler *c) {
 
 static void emit_cext_runtime(Compiler *c, Buf *b) {
   if (!c->n_cext_extensions) return;
+    buf_puts(b, "static const char *_sp_cext_mod_name(sp_Class c) { return sp_str_frozen_name(sp_class_name_or_nil(c)); }\n");
     buf_puts(b, "static sp_RbVal _sp_cext_class_lookup(const char *name) {\n");
     for (int q = 0; q < c->n_cext_classes; q++) {
       const char *alias = c->cext_classes[q].alias;
@@ -34590,6 +34593,7 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_dispatch_fn = _sp_cext_dispatch;\n"
                  "sp_cext_exception_new_fn = _sp_cext_exception_new;\n"
                  "sp_cext_class_lookup_fn = _sp_cext_class_lookup;\n"
+                 "sp_cext_mod_name_fn = _sp_cext_mod_name;\n"
                  "sp_cext_object_alloc_fn = _sp_cext_object_alloc;\n"
                  "sp_cext_data_class_fn = _sp_cext_data_class;\n"
                  "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
@@ -35866,6 +35870,7 @@ static void finish_program_text(Buf *b, size_t literals_at) {
 }
 
 static void prepare_program_emission(Compiler *c) {
+  codegen_util_init_refuse_hooks();
   g_scopes_settled = 1;   /* scope_is_shadowed may answer from its table now */
   comp_freeze_top_level_names(c);
   g_spliced_known = 0;

@@ -24367,6 +24367,8 @@ static int cow_local_joins_nil(Compiler *c, int recv) {
   Scope *s = comp_scope_of(c, recv);
   if (!nm || !s) return 0;
   for (int w = comp_lvw_first_sc(c, s->idx, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *wn = nt_str(c->nt, w, "name");
+    if (comp_scope_of(c, w) != s || !wn || !sp_streq(wn, nm)) continue;
     int v = nt_kind(c->nt, w) == NK_LocalVariableWriteNode ? nt_ref(c->nt, w, "value") : -1;
     if (v >= 0 && for_each_value_position(c->nt, v, VPS_ALL, cow_leaf_nil_slot, c)) return 1;
   }
@@ -54446,6 +54448,23 @@ static int sca_new_on_instance_class(NodeTable *nt, int cls, int skip, const cha
       alias_pair_names(nt, id, &a, &b);
       if (a && (is_new_name(a) || sp_streq(a, nw))) return 0;
     }
+    else if (nt_kind(nt, id) == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (!cn) continue;
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      if (is_new_name(cn) && ac >= 1) {
+        int r = nt_ref(nt, id, "receiver");
+        if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(nt_str(nt, r, "name"), "Class")) {
+          const char *base = nt_is_const_ref_kind(nt_kind(nt, av[0])) ? nt_str(nt, av[0], "name") : NULL;
+          if (!base || sp_streq(base, name)) return 0;
+        }
+      }
+      else if (sp_streq(cn, "define_singleton_method") || sp_streq(cn, "define_method")) {
+        const char *dn = ac >= 1 ? an_literal_name(nt, av[0]) : NULL;
+        if (sp_streq(cn, "define_singleton_method") && (!dn || is_new_name(dn) || sp_streq(dn, nw))) return 0;
+        if (dn && (is_new_name(dn) || sp_streq(dn, nw))) return 0;
+      }
+    }
   }
   return 1;
 }
@@ -81684,9 +81703,17 @@ int desugar_protocol_readers(Compiler *c) {
     int *bb = sp_xmalloc(sizeof(int) * (size_t)bn), *nb = NULL, nbn = 0;
     memcpy(bb, bb0, sizeof(int) * (size_t)bn);
     any = 0;
+    int mod_fn = 0;
     for (int i = 0; i < bn; i++) {
+      if (nt_kind(nt, bb[i]) == NK_CallNode && nt_ref(nt, bb[i], "receiver") < 0 &&
+          nt_ref(nt, bb[i], "arguments") < 0 && nt_ref(nt, bb[i], "block") < 0 &&
+          sp_streq(nt_str(nt, bb[i], "name"), "module_function")) {
+        mod_fn = 1;
+        xc_push(&nb, &nbn, bb[i]);
+        continue;
+      }
       /* (the last statement's value may be the class's, the Array of the names) */
-      int kept = nt_kind(nt, bb[i]) != NK_CallNode || (i == bn - 1 && last_used);
+      int kept = mod_fn || nt_kind(nt, bb[i]) != NK_CallNode || (i == bn - 1 && last_used);
       if (!kept && protocol_readers_split(nt, bb[i], own_mask, &nb, &nbn)) any = 1;
       else xc_push(&nb, &nbn, bb[i]);
     }
@@ -86245,7 +86272,11 @@ static int sc_stage_call_args(SclassNewWalk *w, int call_node,
             if (val >= 0) {
               char vname[48];
               snprintf(vname, sizeof vname, "__spinel_sc_a%d", w->tmp_id++);
-              int vwr = ast_lvar_write(nt, vname, val);
+              int sp = nt_new_kind(nt, NK_AssocSplatNode);
+              nt_node_set_ref(nt, sp, "value", val);
+              int hsh = nt_new_kind(nt, NK_HashNode);
+              nt_node_set_arr(nt, hsh, "elements", &sp, 1);
+              int vwr = ast_lvar_write(nt, vname, hsh);
               SP_VEC_ENSURE(*stmts_out, *cs_out, *ns_out + 1, 8);
               (*stmts_out)[(*ns_out)++] = vwr;
               if (build_args) nt_node_set_ref(nt, elem, "value", ast_lvar_read(nt, vname));

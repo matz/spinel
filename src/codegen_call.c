@@ -11948,7 +11948,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
                                    (wrecv >= 0 && repr_of(c, wrecv).kind == RK_BOXED && !is_each_name(wname)) ||
                                    cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
-                 !cplan_sub_over_builtin(c, id) &&
+                 !cplan_sub_over_builtin(c, id) && !nt_int(nt, id, "enum_cls_own", 0) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
                   (wname && sp_streq(wname, "step") && (repr_as_ty(c, wrecv) == TY_FLOAT_RANGE ||
@@ -22682,6 +22682,7 @@ static int bool_side_unanswered(Compiler *c, int id) {
 /* (the call's block as the proc temp a side's `&b` takes where its method keeps the block without yielding:
    hoisted once for both sides, emit_call_bool_sides) */
 static int g_bool_side_proc;
+static int emit_reopen_block_call_have(Compiler *c, int id, int recv, int mi, const char *box_fn, int have, Buf *b);
 static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int boxed, int ow, Buf *b) {
   Buf nb; memset(&nb, 0, sizeof nb);
   TyKind t;
@@ -22712,7 +22713,7 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     ucall_arm_push();   /* (one arm of the plan's CP_SWITCH) */
     /* The proc form fills the switch's result before the join is read. */
     int view = boxed ? view_push(c, id, TY_POLY) : -1;
-    int done = emit_reopen_block_call(c, id, recv, mi, NULL, &nb);
+    int done = emit_reopen_block_call_have(c, id, recv, mi, NULL, g_bool_side_proc ? g_bool_side_proc : -1, &nb);
     if (view >= 0) view_pop(c, view);
     ucall_arm_pop();
     view_unbind(slot);
@@ -27534,9 +27535,9 @@ void emit_top_recv_effect(Compiler *c, int recv) {
    held in a rooted temp or nil can be passed as text. All other receivers
    go through emit_reopen_recv_args with the actual proc-form parameters:
    building a rest array or filling a default can collect a fresh self. */
-static void emit_reopen_pf_call(Compiler *c, int id, int recv, int pf, const char *held_self, const char *box_fn, Buf *b) {
+static void emit_reopen_pf_call(Compiler *c, int id, int recv, int pf, const char *held_self, const char *box_fn, int have, Buf *b) {
   const NodeTable *nt = c->nt;
-  int tp = poly_call_blk_proc(c, id, -1);
+  int tp = poly_call_blk_proc(c, id, have);
   Buf oc; memset(&oc, 0, sizeof oc);
   if (g_plan_check) ucall_observe(c, id, pf, c->scopes[pf].class_id, 0);
   /* a top-level def takes no self: its receiver runs for its effect, ahead of the arguments */
@@ -27575,13 +27576,13 @@ static void emit_reopen_pf_call(Compiler *c, int id, int recv, int pf, const cha
    emitted, with a block or without one. `box_fn` boxes the receiver when
    its kind needs a particular one (an Array's), else it is boxed by its
    type. Answers whether it emitted the call. */
-int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *box_fn, Buf *b) {
+static int emit_reopen_block_call_have(Compiler *c, int id, int recv, int mi, const char *box_fn, int have, Buf *b) {
   const NodeTable *nt = c->nt;
   int pf = c->scopes[mi].yields ? scope_proc_form_of(c, mi) : -1;
   if (pf < 0) return 0;
   /* (a top-level def's: no class to test the checks below against, which a class not reopened, -1, would match) */
   if (c->scopes[mi].class_id < 0) {
-    emit_reopen_pf_call(c, id, recv, pf, NULL, NULL, b);
+    emit_reopen_pf_call(c, id, recv, pf, NULL, NULL, have, b);
     return 1;
   }
   if (reopen_mixed_later(c, id, mi))
@@ -27612,7 +27613,7 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
                         ? "a yielding method of a reopened Enumerator that hands its block an Array or Hash is not supported by AOT compilation"
                         : "a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation");
   if (reopen_self_defaults(c, mi) || reopen_call_leaves_self_default(c, id, mi)) {
-    emit_reopen_pf_call(c, id, recv, pf, NULL, box_fn, b);
+    emit_reopen_pf_call(c, id, recv, pf, NULL, box_fn, have, b);
     return 1;
   }
   Buf rb; memset(&rb, 0, sizeof rb);
@@ -27649,9 +27650,12 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
     }
     buf_puts(&rb, "0");
   }
-  emit_reopen_pf_call(c, id, recv, pf, rb.p, box_fn, b);
+  emit_reopen_pf_call(c, id, recv, pf, rb.p, box_fn, have, b);
   free(rb.p);
   return 1;
+}
+int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *box_fn, Buf *b) {
+  return emit_reopen_block_call_have(c, id, recv, mi, box_fn, -1, b);
 }
 
 /* An Array or Hash reopen's own method of a builtin's name, called on a

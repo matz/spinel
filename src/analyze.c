@@ -34594,9 +34594,9 @@ static void mark_enum_super(NodeTable *nt, int n, const char *mn) {
 /* Has class ci, or one below it, a method m of the program's (its own, or one it inherits)? An alias's Enumerator
    calls the name the alias took, which without one is Enumerable's. */
 static int class_or_below_defines(Compiler *c, int ci, const char *m) {
-  int nd = 0, has = comp_method_in_chain(c, ci, m, NULL) >= 0;
+  int nd = 0, has = call_target(c, -1, ci, m, CT_METHODS | CT_SHARED, NULL) >= 0;
   const int *ds = comp_descendants(c, ci, &nd);
-  for (int i = 0; i < nd && !has; i++) has = comp_method_in_chain(c, ds[i], m, NULL) >= 0;
+  for (int i = 0; i < nd && !has; i++) has = call_target(c, -1, ds[i], m, CT_METHODS | CT_SHARED, NULL) >= 0;
   return has;
 }
 /* Does Enumerable's method mn, given argc arguments and no block, answer an Enumerator of its own call? */

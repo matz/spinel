@@ -41729,25 +41729,44 @@ static void cr_mm_classes(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++)
     if (!comp_class_is_module(c, &c->classes[k]) && comp_method_in_chain(c, k, "method_missing", NULL) >= 0) g_cr_mm_cls[g_cr_mm_n++] = k;
 }
+/* Does every object that may be the self of instance method sc answer the call `id` by a method of its class? One made
+   before sc's own def ran, so no run of sc is ahead of it, and still there where the call runs, on every subclass too;
+   and none is undefined by name anywhere. */
+static int cr_self_call_answered(Compiler *c, int id, const Scope *sc) {
+  const char *nm = nt_str(c->nt, id, "name");
+  int k = sc->class_id;
+  if (!nm || sc->def_node < 0 || elab_name_has_undef(c, nm) ||
+      elab_method_at(c, k, nm, 0, elab_point_of(c, sc->def_node), NULL) != ELAB_YES) return 0;
+  LoadPoint p = elab_point_of(c, id);
+  int nd = 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = -1; i < nd; i++) {
+    int d = i < 0 ? k : ds[i];
+    if (elab_method_at(c, d, nm, 0, p, NULL) != ELAB_YES || elab_chain_has_unplaced(c, d, nm)) return 0;
+  }
+  return 1;
+}
 /* Can the call `id` reach no method_missing of the program's, whatever its
    receiver holds at run time: a receiver whose class facts leave out every
    class one answers for, or the self of an instance method of a class that
-   is none of them and above none? Such a call hands a forwarding
+   is none of them and above none, or whose objects all have the method? Such a call hands a forwarding
    method_missing no name (compute_reachable's "\x08<mark>"). Asked only
    where the program has a forwarding arm, on the settled types. */
 static int cr_call_reaches_no_mm(Compiler *c, const NodeTable *nt, int id, const Scope *sc, int instance_self) {
   if (!g_cr_typed || !g_dsend_fwd_arms || nt_safe_nav(nt, id)) return 0;
   cr_mm_classes(c);
-  if (g_cr_mm_wide) return 0;
   int r = nt_ref(nt, id, "receiver");
   if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
     if (r >= 0 && nt_int(nt, r, "ie_rself", 0)) return 0;
     if (!instance_self || !sc || sc->class_id < 0 || sc->class_id >= c->nclasses || sc->is_cmethod ||
         cplan_root_scope(c, sc->idx) || comp_class_is_module(c, &c->classes[sc->class_id])) return 0;
+    if (cr_self_call_answered(c, id, sc)) return 1;
+    if (g_cr_mm_wide) return 0;
     for (int i = 0; i < g_cr_mm_n; i++)
       if (g_cr_mm_cls[i] == sc->class_id || is_descendant(c, g_cr_mm_cls[i], sc->class_id)) return 0;
     return 1;
   }
+  if (g_cr_mm_wide) return 0;
   for (int i = 0; i < g_cr_mm_n; i++)
     if (!cls_fact_excludes(c, r, g_cr_mm_cls[i])) return 0;
   return 1;

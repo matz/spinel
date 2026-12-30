@@ -39217,6 +39217,7 @@ static TyKind ibp_iter_elem_type(Compiler *c, const NodeTable *nt, int id, int b
   if (sp_streq(name, "step") && rt == TY_FLOAT_RANGE && ibp_float_range_float_step(c, nt, id))
     return TY_FLOAT;
   if (rt == TY_STR_RANGE && is_range_member_walk(name)) return TY_STRING;
+  if (rt == TY_TIME_RANGE && sp_streq(name, "step")) return TY_TIME;
   if (rt == TY_OBJ_RANGE && is_range_member_walk(name)) return TY_POLY;
   if (sp_streq(name, "step") && (rt == TY_RATIONAL || rt == TY_BIGINT ||
                                  (rt == TY_POLY && an_rat_value(c, recv))))

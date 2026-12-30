@@ -1429,6 +1429,18 @@ VALUE rb_Integer(VALUE v) {
     return sp_cext_value(sp_kernel_Integer_val(integer_part(v),0,1));
 }
 VALUE rb_ll2inum(long long number) { return sp_cext_value(sp_box_int(number)); }
+extern sp_Time sp_timev_at_sec(sp_RbVal);
+extern int64_t sp_time_zone_val_off(sp_RbVal, int *);
+VALUE rb_time_num_new(VALUE seconds, VALUE offset) {
+    sp_Time time = sp_timev_at_sec(sp_cext_rbval(seconds));
+    if (offset == Qundef) time = sp_timev_utc(time);
+    else if (!NIL_P(offset)) {
+        int utc;
+        int64_t off = sp_time_zone_val_off(sp_cext_rbval(offset), &utc);
+        time = utc ? sp_timev_utc(time) : sp_timev_in_zone_i(time, off);
+    }
+    return sp_cext_value(sp_box_timev(time));
+}
 VALUE rb_float_new(double number) { return sp_cext_value(sp_box_float(number)); }
 /* the extension is about to write the bytes: what was cached of them is dropped now */
 static inline void cext_mark_str_ext_writable(sp_String *s) {

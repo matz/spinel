@@ -1506,6 +1506,9 @@ int elab_history_versions(Compiler *c, int cls, int sg, const char *name, ElabVe
 /* All versions of one history, for a cell reader with no dispatch arms.
    The caller frees *out. */
 int elab_own_versions(Compiler *c, int cls, int sg, const char *name, ElabVersion **out);
+/* All versions along cls's chain, growing *out dynamically past VER_MAX_ARMS.
+   Returns -1 (with *out = NULL) if the chain cannot be walked. Caller frees *out. */
+int elab_chain_versions_all(Compiler *c, int cls, int sg, const char *name, ElabVersion **out);
 /* an alias version ev whose original's visibility only the run tells, as the alias finds it (`private :orig if c;
    alias copy orig`): the original's versions into src[0..cap) (elab_history_versions), and 1 + the index of the one
    the alias copies, whose visibility cell the alias's own takes as it runs; 0 for any other version */

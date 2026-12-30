@@ -666,6 +666,9 @@ int rb_str_cmp(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_cmp"); }
 VALUE rb_str_equal(VALUE a,VALUE b) { (void)a;(void)b;DENIED("rb_str_equal"); }
 int rb_proc_arity(VALUE v) { (void)v;DENIED("rb_proc_arity"); }
 VALUE sp_cext_to_str(VALUE v,VALUE c) { (void)v;(void)c;DENIED("StringValue"); }
+int rb_scan_args_kw(int flag,int argc,const VALUE *argv,const char *fmt,...) {
+    (void)flag;(void)argc;(void)argv;(void)fmt;DENIED("rb_scan_args_kw");
+}
 int rb_scan_args(int argc,const VALUE *argv,const char *fmt,...) { (void)argc;(void)argv;(void)fmt;DENIED("rb_scan_args"); }
 void *ruby_xmalloc(size_t n) { return alloc(n); }
 static size_t allocation_size(size_t c,size_t n) {

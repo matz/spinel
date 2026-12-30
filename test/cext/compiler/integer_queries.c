@@ -6,6 +6,11 @@ static VALUE size_of(VALUE self, VALUE v) {
     size_t bytes = rb_absint_size(v, &leading);
     return rb_ary_new_from_args(3, SIZET2NUM(bytes), INT2FIX(leading), RBIGNUM_POSITIVE_P(v) ? Qtrue : Qfalse);
 }
+static VALUE words(VALUE self, VALUE v, VALUE width) {
+    size_t unused, bits = NUM2SIZET(width);
+    size_t n = rb_absint_numwords(v, bits, &unused);
+    return rb_ary_new_from_args(3, SIZET2NUM(n), SIZET2NUM(unused), SIZET2NUM(rb_absint_numwords(v, bits, NULL)));
+}
 static VALUE to_ll(VALUE self, VALUE v) { return LL2NUM(rb_big2ll(v)); }
 static VALUE to_ull(VALUE self, VALUE v) { return ULL2NUM(rb_big2ull(v)); }
 /* the argument is evaluated once */
@@ -18,6 +23,7 @@ static VALUE float_p(VALUE self) { return RB_FLOAT_TYPE_P(rb_yield(Qnil)) ? Qtru
 void Init_integer_queries(void) {
     VALUE m = rb_define_module("IntegerQueries");
     rb_define_module_function(m, "size_of", size_of, 1);
+    rb_define_module_function(m, "words", words, 2);
     rb_define_module_function(m, "to_ll", to_ll, 1);
     rb_define_module_function(m, "to_ull", to_ull, 1);
     rb_define_module_function(m, "float?", float_p, 0);

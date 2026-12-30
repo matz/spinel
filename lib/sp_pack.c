@@ -2103,21 +2103,27 @@ static inline void uk_int_reserve(sp_IntArray *out, size_t add) {
   }
 }
 
-/* The UTF-8 character at str[*off] for `U`: its codepoint, with *off moved
-   past it. */
+/* The UTF-8 character at str[*off] for `U`: its codepoint, with *off moved past it. As CRuby's utf8_to_uv, it takes
+   the old forms of 5 and 6 bytes too, and raises ArgumentError for a byte that starts no character, one cut off by
+   the end of the String, one with a byte that does not continue it, and one longer than its codepoint needs. */
 static int64_t uk_utf8_cp(const char *str, size_t slen, size_t *off) {
+  static const int64_t least[] = { 0, 0, 0x80, 0x800, 0x10000, 0x200000, 0x4000000 };
   unsigned char b0 = (unsigned char)str[*off];
-  int len = b0 < 0x80 ? 1 : (b0 >> 5) == 0x6 ? 2 : (b0 >> 4) == 0xE ? 3 : (b0 >> 3) == 0x1E ? 4 : 0;
-  /* A lead byte with no valid length, or a truncated / mis-continued
-     sequence, is malformed UTF-8 -- ArgumentError, as in MRI. */
-  if (len == 0 || *off + (size_t)len > slen)
-    sp_raise_cls("ArgumentError", "malformed UTF-8 character");
-  int64_t cp = len == 1 ? b0 : (b0 & (0x7F >> len));
+  if (b0 < 0x80) { (*off)++; return b0; }
+  int len = b0 < 0xC0 ? 0 : b0 < 0xE0 ? 2 : b0 < 0xF0 ? 3 : b0 < 0xF8 ? 4 : b0 < 0xFC ? 5 : b0 < 0xFE ? 6 : 0;
+  if (len == 0) sp_raise_cls("ArgumentError", "malformed UTF-8 character");
+  if ((size_t)len > slen - *off) {
+    char msg[80];
+    snprintf(msg, sizeof msg, "malformed UTF-8 character (expected %d bytes, given %d bytes)", len, (int)(slen - *off));
+    sp_raise_cls("ArgumentError", msg);
+  }
+  int64_t cp = b0 & (0x7F >> len);
   for (int j = 1; j < len; j++) {
-    unsigned char cb = (unsigned char)str[*off + j];
+    unsigned char cb = (unsigned char)str[*off + (size_t)j];
     if ((cb & 0xC0) != 0x80) sp_raise_cls("ArgumentError", "malformed UTF-8 character");
     cp = (cp << 6) | (cb & 0x3F);
   }
+  if (cp < least[len]) sp_raise_cls("ArgumentError", "redundant UTF-8 sequence");
   *off += (size_t)len;
   return cp;
 }
@@ -2390,24 +2396,19 @@ else if (spec == 'Z') {
           if (b0 < 0x80) {
             dst[n++] = sp_box_int((sp_int)b0);
             off++;
-          } else if ((b0 >> 5) == 0x6 && off + 2 <= slen) {
-            unsigned char b1 = s[off + 1];
-            if (SP_UNLIKELY((b1 & 0xC0) != 0x80)) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
-            dst[n++] = sp_box_int((sp_int)(((b0 & 0x1F) << 6) | (b1 & 0x3F)));
+          } else if (b0 >= 0xC2 && b0 < 0xE0 && off + 2 <= slen && (s[off + 1] & 0xC0) == 0x80) {
+            dst[n++] = sp_box_int((sp_int)(((b0 & 0x1F) << 6) | (s[off + 1] & 0x3F)));
             off += 2;
-          } else if ((b0 >> 4) == 0xE && off + 3 <= slen) {
-            unsigned char b1 = s[off + 1], b2 = s[off + 2];
-            if (SP_UNLIKELY(((b1 & 0xC0) != 0x80) | ((b2 & 0xC0) != 0x80))) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
-            dst[n++] = sp_box_int((sp_int)(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)));
+          } else if (b0 >= 0xE0 && b0 < 0xF0 && off + 3 <= slen && (s[off + 1] & 0xC0) == 0x80 && (s[off + 2] & 0xC0) == 0x80 &&
+                     (b0 > 0xE0 || s[off + 1] >= 0xA0)) {
+            dst[n++] = sp_box_int((sp_int)(((b0 & 0x0F) << 12) | ((s[off + 1] & 0x3F) << 6) | (s[off + 2] & 0x3F)));
             off += 3;
-          } else if ((b0 >> 3) == 0x1E && off + 4 <= slen) {
-            unsigned char b1 = s[off + 1], b2 = s[off + 2], b3 = s[off + 3];
-            if (SP_UNLIKELY(((b1 & 0xC0) != 0x80) | ((b2 & 0xC0) != 0x80) | ((b3 & 0xC0) != 0x80))) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
-            dst[n++] = sp_box_int((sp_int)(((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)));
+          } else if (b0 >= 0xF0 && b0 < 0xF8 && off + 4 <= slen && (s[off + 1] & 0xC0) == 0x80 && (s[off + 2] & 0xC0) == 0x80 &&
+                     (s[off + 3] & 0xC0) == 0x80 && (b0 > 0xF0 || s[off + 1] >= 0x90)) {
+            dst[n++] = sp_box_int((sp_int)(((b0 & 0x07) << 18) | ((s[off + 1] & 0x3F) << 12) | ((s[off + 2] & 0x3F) << 6) | (s[off + 3] & 0x3F)));
             off += 4;
-          } else {
-            out->len += (sp_int)n;
-            (void)uk_utf8_cp(str, slen, &off);
+          } else {   /* (the rest, and what raises) */
+            dst[n++] = sp_box_int((sp_int)uk_utf8_cp(str, slen, &off));
           }
         }
         out->len += (sp_int)n;
@@ -2727,24 +2728,19 @@ sp_IntArray *sp_str_unpack_ints(const char *str, const char *fmt) {
           if (b0 < 0x80) {
             dst[n++] = (sp_int)b0;
             off++;
-          } else if ((b0 >> 5) == 0x6 && off + 2 <= slen) {
-            unsigned char b1 = s[off + 1];
-            if (SP_UNLIKELY((b1 & 0xC0) != 0x80)) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
-            dst[n++] = (sp_int)(((b0 & 0x1F) << 6) | (b1 & 0x3F));
+          } else if (b0 >= 0xC2 && b0 < 0xE0 && off + 2 <= slen && (s[off + 1] & 0xC0) == 0x80) {
+            dst[n++] = (sp_int)(((b0 & 0x1F) << 6) | (s[off + 1] & 0x3F));
             off += 2;
-          } else if ((b0 >> 4) == 0xE && off + 3 <= slen) {
-            unsigned char b1 = s[off + 1], b2 = s[off + 2];
-            if (SP_UNLIKELY(((b1 & 0xC0) != 0x80) | ((b2 & 0xC0) != 0x80))) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
-            dst[n++] = (sp_int)(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F));
+          } else if (b0 >= 0xE0 && b0 < 0xF0 && off + 3 <= slen && (s[off + 1] & 0xC0) == 0x80 && (s[off + 2] & 0xC0) == 0x80 &&
+                     (b0 > 0xE0 || s[off + 1] >= 0xA0)) {
+            dst[n++] = (sp_int)(((b0 & 0x0F) << 12) | ((s[off + 1] & 0x3F) << 6) | (s[off + 2] & 0x3F));
             off += 3;
-          } else if ((b0 >> 3) == 0x1E && off + 4 <= slen) {
-            unsigned char b1 = s[off + 1], b2 = s[off + 2], b3 = s[off + 3];
-            if (SP_UNLIKELY(((b1 & 0xC0) != 0x80) | ((b2 & 0xC0) != 0x80) | ((b3 & 0xC0) != 0x80))) { out->len += (sp_int)n; sp_raise_cls("ArgumentError", "malformed UTF-8 character"); }
-            dst[n++] = (sp_int)(((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F));
+          } else if (b0 >= 0xF0 && b0 < 0xF8 && off + 4 <= slen && (s[off + 1] & 0xC0) == 0x80 && (s[off + 2] & 0xC0) == 0x80 &&
+                     (s[off + 3] & 0xC0) == 0x80 && (b0 > 0xF0 || s[off + 1] >= 0x90)) {
+            dst[n++] = (sp_int)(((b0 & 0x07) << 18) | ((s[off + 1] & 0x3F) << 12) | ((s[off + 2] & 0x3F) << 6) | (s[off + 3] & 0x3F));
             off += 4;
-          } else {
-            out->len += (sp_int)n;
-            (void)uk_utf8_cp(str, slen, &off);
+          } else {   /* (the rest, and what raises) */
+            dst[n++] = (sp_int)uk_utf8_cp(str, slen, &off);
           }
         }
         out->len += (sp_int)n;

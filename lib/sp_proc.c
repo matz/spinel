@@ -474,6 +474,7 @@ const char *sp_bm_desc_tpl(void *bmp) {
   const char *d = bm->desc_tpl + 1; void *self = bm->self;   /* (past the \x01 that marks it) */
   size_t cap = strlen(d) + 160, n = 0;
   char *out = (char *)malloc(cap);
+  if (!out) sp_oom_die();
   for (const char *p = d; *p;) {
     char piece[160]; const char *add = NULL; size_t al = 0;
     if (*p == 2) {
@@ -488,11 +489,25 @@ const char *sp_bm_desc_tpl(void *bmp) {
       add = piece; al = strlen(piece); p = e ? e + 1 : p + 1 + cl;
     }
     else { add = p; al = 1; p++; }
-    if (n + al + 1 > cap) { cap = (n + al + 1) * 2; out = (char *)realloc(out, cap); }
+    if (n + al + 1 > cap) {
+      cap = (n + al + 1) * 2;
+      char *nb = (char *)realloc(out, cap);
+      if (!nb) { free(out); sp_oom_die(); }
+      out = nb;
+    }
     memcpy(out + n, add, al); n += al;
   }
   out[n] = 0;
-  if (bm->unbound && strncmp(out, "#<Method: ", 10) == 0) { memmove(out + 17, out + 10, n - 10 + 1); memcpy(out, "#<UnboundMethod: ", 17); }
+  if (bm->unbound && strncmp(out, "#<Method: ", 10) == 0) {
+    if (n + 8 > cap) {
+      cap = n + 8;
+      char *nb = (char *)realloc(out, cap);
+      if (!nb) { free(out); sp_oom_die(); }
+      out = nb;
+    }
+    memmove(out + 17, out + 10, n - 10 + 1);
+    memcpy(out, "#<UnboundMethod: ", 17);
+  }
   const char *r = sp_sprintf("%s", out);
   free(out);
   return r;

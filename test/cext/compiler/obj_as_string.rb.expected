@@ -5,3 +5,8 @@ true
 "1.5"
 "named"
 "#<NotAString:0x>"
+"custom"
+"[1, :a]"
+"nil"
+"#<Thing:0x>"
+true

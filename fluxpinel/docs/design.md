@@ -2899,18 +2899,23 @@ owns the socket, and gives each line to the session.
     the program exports classes (`ext_sub_receiver`, `sp_ext_sub_recv`).
     It costs one test of a flag, which the first class of this kind sets.
   - No check is there for `to_s`, `inspect`, `==`, `===` and `<=>` (and `<`
-    and its kin of a String or a Time, `hash` and `eql?` of a Time, and `<<`
-    of a String): a hook of the runtime runs the method of the script.
+    and its kin of a String or a Time, and `<<` of a String), nor for the
+    `hash` and `eql?` of a key: a hook of the runtime runs the method of the
+    script.
   - These run the builtin method, and give no error:
-    - a call on what `dup`, `clone` or `-s` makes of a String, and one by a
-      Method object (`s.method(:size).call`)
     - a call in a package of spinel (`set`, `json`), as CRuby has most of
       them in C
     - a method that a builtin one is made of (an `each` of the class under a
       method of Enumerable is told: `x.each_slice(2)`)
-    - what no call names: `[*h]` of a Hash with its own `to_a`, `f(&x)`, a
-      pattern (`in [a, *]`), `inject(:+)`, `dig`, and `hash` and `eql?` of
-      a key of a Hash
+    - a call on the `**k` that a method takes from `**h`, which is of the
+      class of `h` in CRuby and a plain Hash here
+  - Where no call names the method, the runtime checks at its own place: a
+    pattern (`deconstruct`, `length` and `[]`, or `deconstruct_keys`, `key?`
+    and `[]`: `sp_ext_sub_pattern`), `dig`, `inject(:+)`, `[*h]` (`to_a`) and
+    `f(&x)` (`to_proc`). `x.method(:size)` is checked as a call of `size`.
+    A String that equals a key of a Hash or another element of an Array of
+    Strings (`uniq`, `&`, `|`, `-`) is checked for `eql?`, and one in
+    `["b", s].max` for `<=>`, where CRuby runs them.
   - A String is checked where the call is, also in a parameter that only
     Strings reach: the bytes that a call reads lead back to the object
     (`sp_ext_sub_text`).
@@ -2946,7 +2951,8 @@ owns the socket, and gives each line to the session.
       where the answer differs, and an instance variable where the object
       has it.
     - Where the module is neither a constant nor such a parameter, each
-      object of a script's class is an error: the module can be its class.
+      object of a script's class is an error, also where the answer would be
+      the same (the module is `Array`): it can be the class of the object.
   - A plain Array or Hash passes as before.
   - An object that AOT code has as itself (boxed, a String, an Array or Hash
     of mixed elements) answers for its own class: `class`, `is_a?`, `===`,

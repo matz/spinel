@@ -2,6 +2,8 @@
    scalar/object/value/range/poly), split out of codegen_call.c. Pure code
    movement, no logic change. */
 
+#define SP_CODEGEN_ALLOW_NODE_MUT
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "order_plan.h"
 #include "implicit_calls.h"
@@ -756,7 +758,7 @@ const char *conv_builtin_class_name(TyKind t) {
   if (t == TY_REGEX) return "Regexp";
   return "Object";
 }
-/* conv_to_ary_impossible, obj_no_to_str, and conv_to_ary_misfit are defined in call_plan.c. */
+/* obj_no_to_str and conv_to_ary_misfit are defined in call_plan.c. */
 
 /* find_index { |x| cond } / index { |x| cond } / rindex { |x| cond } on an
    array of kind `k` ("Int", ..., "Poly") - the index or nil (rindex scans
@@ -2839,10 +2841,15 @@ static int emit_kind_array_count_block(Compiler *c, Buf *b, const NodeTable *nt,
   if (bp && sp_streq(k, "Str")) {
     Scope *bsc = comp_scope_of(c, blk);
     LocalVar *blv = bsc ? scope_local(bsc, bp0) : NULL;
-    emit_indent(g_pre, g_indent + 1);
-    int blh = repr_of_slot(c, blv).handle;
-    buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp,
-               str_handle_face_open(blh), trecv, ti, str_handle_face_close(blh));
+    if (blv && blv->type == TY_POLY) {   /* (the parameter of a call split by its receiver's class) */
+      char src[80]; snprintf(src, sizeof src, "sp_strbuf_read(sp_StrArray_get_e(_t%d, _t%d))", trecv, ti);
+      emit_iter_param_assign(c, blk, bp0, bp, TY_STRING, src, g_pre, g_indent + 1);
+    } else {
+      emit_indent(g_pre, g_indent + 1);
+      int blh = repr_of_slot(c, blv).handle;
+      buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp,
+                 str_handle_face_open(blh), trecv, ti, str_handle_face_close(blh));
+    }
   } else if (bp && (sp_streq(k, "Int") || sp_streq(k, "Float"))) {
     char src[64]; snprintf(src, sizeof src, "sp_%sArray_get(_t%d, _t%d)", k, trecv, ti);
     emit_iter_param_assign(c, blk, bp0, bp, ty_array_elem(rt), src, g_pre, g_indent + 1);

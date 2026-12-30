@@ -45,3 +45,4 @@ begin
 rescue NoMethodError => e
   p e.class
 end
+p CextSymbolIds.by_id(shape, :area)

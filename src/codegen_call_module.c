@@ -3,6 +3,7 @@
    a run of its arms, in their order, and answers 1 when one emitted the call
    (codegen_call_arms.h). */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "repr.h"
 #include "codegen_poly.h"
@@ -657,6 +658,16 @@ static int emit_file_chown_chmod_arm(Compiler *c, const NodeTable *nt, const cha
   return 1;
 }
 
+static void emit_file_write_offset(Compiler *c, const int *argv, Buf *b) {
+  TyKind t = repr_as_ty(c, argv[2]);
+  int optional = t == TY_POLY || (t == TY_INT && repr_opt_producer(c, argv[2]));
+  emit_file_write_head(c, optional ? "sp_file_write_from" : "sp_file_write_at", argv, b);
+  buf_puts(b, ", ");
+  if (optional) emit_perm_expr(c, argv[2], b);
+  else emit_int_expr(c, argv[2], b);
+  buf_puts(b, ")");
+}
+
 static int emit_file_write_arm(Compiler *c, int id, const NodeTable *nt, int argc, const int *argv, Buf *b) {
   if ((argc == 3 || argc == 4) && nt_kind(nt, argv[argc - 1]) == NK_KeywordHashNode) {
     int kwh = argv[argc - 1];
@@ -679,8 +690,7 @@ static int emit_file_write_arm(Compiler *c, int id, const NodeTable *nt, int arg
     if (argc == 4 && !nil_off) {
       if (mv >= 0 || pv >= 0)
         unsupported_feature(c, id, "File.write with an offset and mode: or perm: is not supported");
-      emit_file_write_head(c, "sp_file_write_at", argv, b); buf_puts(b, ", ");
-      emit_int_expr(c, argv[2], b); buf_puts(b, ")");
+      emit_file_write_offset(c, argv, b);
       return 1;
     }
     if (nil_off) { buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[2], b); buf_puts(b, "); "); }
@@ -707,8 +717,7 @@ static int emit_file_write_arm(Compiler *c, int id, const NodeTable *nt, int arg
       buf_puts(b, "); "); emit_file_write_head(c, "sp_file_write", argv, b); buf_puts(b, "); })");
       return 1;
     }
-    emit_file_write_head(c, "sp_file_write_at", argv, b); buf_puts(b, ", ");
-    emit_int_expr(c, argv[2], b); buf_puts(b, ")");
+    emit_file_write_offset(c, argv, b);
     return 1;
   }
   if (argc == 2) {
@@ -1814,6 +1823,17 @@ static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *na
   return 0;
 }
 
+/* Hoist a module class method's resolved block as a proc temp, refusing an
+   unresolvable block form through CRF_CALL_SHAPE. Returns the temp id, or -1. */
+static int emit_mod_block_proc(Compiler *c, int id) {
+  int cblk = resolve_forwarded_block(c, nt_ref(c->nt, id, "block"));
+  if (cblk < 0) {
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+    return -1;
+  }
+  return hoist_block_proc(c, cblk);
+}
+
 static int emit_fiber_cmethod_arms(Compiler *c, int id, const NodeTable *nt, const char *name,
                                    int argc, const int *argv, Buf *b) {
   enum { FIBOP_YIELD = MOD_OP_BASE, FIBOP_BLOCKING };
@@ -1833,9 +1853,8 @@ static int emit_fiber_cmethod_arms(Compiler *c, int id, const NodeTable *nt, con
     return 1;
   }
   if (arm->op == FIBOP_BLOCKING && nt_ref(nt, id, "block") >= 0) {
-    int cblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-    int bt = cblk >= 0 ? hoist_block_proc(c, cblk) : -1;
-    if (bt < 0) unsupported(c, id, "Fiber.blocking block form");
+    int bt = emit_mod_block_proc(c, id);
+    if (bt < 0) return 0;
     buf_printf(b, "sp_Fiber_blocking_proc(_t%d)", bt);
     return 1;
   }
@@ -2923,9 +2942,8 @@ static int emit_thread_cmethod(Compiler *c, int id, const NodeTable *nt, const c
   }
   case THROP_HANDLE_INTERRUPT:
     if (nt_ref(nt, id, "block") >= 0) {
-      int cblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-      int bt = cblk >= 0 ? hoist_block_proc(c, cblk) : -1;
-      if (bt < 0) unsupported(c, id, "Thread.handle_interrupt block form");
+      int bt = emit_mod_block_proc(c, id);
+      if (bt < 0) return 0;
       buf_puts(b, "sp_Thread_handle_interrupt_proc("); emit_boxed(c, argv[0], b);
       buf_printf(b, ", _t%d)", bt);
       return 1;
@@ -2944,7 +2962,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
   if (!tcn) return 0;
   if (emit_builtin_time_parser_arm(c, id, argv, b)) return 1;
   /* IO.popen is not implemented: refused at compile time (#7199). */
-  if ((sp_streq(tcn, "IO") || sp_streq(tcn, "File")) && sp_streq(name, "popen") &&
+  if (is_io_class_name(tcn) && sp_streq(name, "popen") &&
       builtin_cmethod_unshadowed(c, id, tcn, name)) {
     unsupported_feature(c, id, "IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)");
     buf_puts(b, "sp_box_nil()");

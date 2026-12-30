@@ -19,3 +19,6 @@ end
   calls = 0
   p [q.float? { calls += 1; v }, calls]
 end
+[0, 1, -1, 255, -256, 2**64 - 1, 2**64, -(2**71)].each do |n|
+  p [1, 7, 8, 32].map { |bits| q.words(n, bits) }
+end

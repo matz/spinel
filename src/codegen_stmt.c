@@ -1,3 +1,6 @@
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_SETTLED
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "implicit_calls.h"
 #include "order_plan.h"
@@ -4647,6 +4650,16 @@ void emit_if(Compiler *c, int id, Buf *b, int indent, int is_unless, int tail) {
 /* Emit `when ClassName` test against a poly (sp_RbVal) scrutinee temp.
    Returns 1 if the class is known and the check was emitted, 0 otherwise. */
 static void emit_runtime_class_match_tmp(Compiler *c, TyKind pt, int t, int cls_node, Buf *b);
+/* 1 if the `when` label (named cn) on a Class value names a module whose
+   test the arm can ask the class at run time (sp_poly_is_a): a program's
+   module or Comparable, where the analysis vouches that every extend the
+   test counts has run by the label (comp_class_val_module_known) */
+static int class_val_when_module(Compiler *c, const char *cn, int label) {
+  int ci = const_node_class_index(c, label);
+  if (ci >= 0) return comp_class_is_module(c, &c->classes[ci]) && comp_class_val_module_known(c, ci, label);
+  const char *bn = const_node_builtin_name(c, label);
+  return is_comparable_module_name(bn ? bn : cn) && comp_class_val_module_known(c, -1, label);
+}
 /* `ClassName === _t<t>` for a Class-typed scrutinee: a class or module value
    is an instance of Module and the roots, and of Class unless it is a
    module; the slot's nil is a NilClass. A module a reopened builtin class
@@ -4656,7 +4669,12 @@ static void emit_class_val_when(Compiler *c, const char *cn, int label, int t, B
   if (sp_streq(cn, "Class")) buf_printf(b, "(!sp_class_nil_p(_t%d) && !sp_class_is_module_val(_t%d))", t, t);
   else if (sp_streq(cn, "Module")) buf_printf(b, "!sp_class_nil_p(_t%d)", t);
   else if (sp_streq(cn, "NilClass")) buf_printf(b, "sp_class_nil_p(_t%d)", t);
-  else buf_puts(b, is_object_root(cn) ? "1" : "0");
+  else if (is_object_root(cn)) buf_puts(b, "1");
+  /* a module may be on the value's singleton chain (`class K; extend M;
+     end`, `K.extend(M)`): tested as `M === k` is, where every extend that
+     test counts has run by then */
+  else if (class_val_when_module(c, cn, label)) emit_runtime_class_match_tmp(c, TY_CLASS, t, label, b);
+  else buf_puts(b, "0");
 }
 
 /* The rest of `(<not nil> ? yes : <nil's own class test against module mod>)` */
@@ -4987,6 +5005,7 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
     buf_puts(b, "); else ");
   }
   free(ks); free(mis);
+  if (ext_classes_on()) buf_printf(b, "sp_ext_sub_pattern(_t%d, 0); ", t);
   if (may_md)
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA && _t%d.v.p)"
                   " _t%d = sp_box_poly_array(sp_MatchData_captures((sp_MatchData *)_t%d.v.p));"
@@ -21413,16 +21432,18 @@ static void emit_stmt_capture_recv(Compiler *c, int recv, const char *open, int 
    TypeError / NoMethodError / visibility-cell write). */
 /* A bare `attr`, `private`, `include` and the other class-body words in an instance method's body, where self is
    the object, are calls of the object's methods: one of the program's own of that name runs (CRuby's), the word
-   declares nothing. */
+   declares nothing. So is one at the top level that main has no method for, only a class does (`def attr(x)`, `attr(1)`). */
 static int bare_word_runs_own_def(Compiler *c, int id, const char *nm) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
+  static const char *const no_main[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "module_function", NULL };
   int dn = -1;
   for (int p = par[id]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) { dn = p; break; }
     if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
   }
+  if (dn < 0 && str_in(nm, no_main) && self_is_main(c, id)) return call_target(c, id, -1, nm, CT_TOP, NULL) >= 0;
   if (dn < 0 || nt_ref(nt, dn, "receiver") >= 0) return 0;
   for (int s = 0; s < c->nscopes; s++) {
     const Scope *sc = &c->scopes[s];
@@ -25215,6 +25236,23 @@ static int emit_tail_celled_op_write(Compiler *c, int id, Buf *b, int indent, co
 
 /* Tail block-iteration statement (`each`, `times`, `upto`, ...): emit statement
    loop and re-read a plain receiver as the tail value (#3517). Returns 1 if handled. */
+/* emit_iteration_stmt, with the check of its receiver ahead (emit_ext_sub_asked) */
+static int emit_tail_iteration(Compiler *c, int id, Buf *b, int indent) {
+  const char *name = NULL;
+  int recv = ext_classes_on() ? ext_sub_receiver(c, id, &name) : -1;
+  if (recv < 0 || g_arm.ext_recv == recv || !ext_sub_ahead(c, recv)) return emit_iteration_stmt(c, id, b, indent);
+  Buf it = {0};
+  int tok = view_push_ext_recv(recv, NULL);
+  int ok = emit_iteration_stmt(c, id, &it, indent);
+  view_pop(c, tok);
+  if (ok) {
+    emit_indent(b, indent);
+    emit_ext_sub_asked(c, recv, name, 1, b);
+    buf_printf(b, "\n%s", it.p ? it.p : "");
+  }
+  free(it.p);
+  return ok;
+}
 static int emit_tail_iter_call(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   if (nt_ref(nt, id, "block") < 0 || cplan_kernel_loop(c, id) || call_breaks(c, id)) return 0;
   const char *tv_name = key_name(c, id);
@@ -25230,7 +25268,7 @@ static int emit_tail_iter_call(Compiler *c, int id, Buf *b, int indent, const No
                           (tv_name && is_scan_name(tv_name))) &&
                          tail_iter_receiver(c, id) < 0;
   if (is_tail_valued || is_tail_recv_val || iter_fwd_proc_to_driver(c, id) ||
-      output_tail_drops_block(c, id) || !emit_iteration_stmt(c, id, b, indent))
+      output_tail_drops_block(c, id) || !emit_tail_iteration(c, id, b, indent))
     return 0;
   int rr = tail_iter_receiver(c, id);
   if (rr < 0) return 1;

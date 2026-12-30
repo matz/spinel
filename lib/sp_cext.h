@@ -41,7 +41,7 @@ sp_RbVal sp_cext_rational_num(sp_RbVal);
 sp_RbVal sp_cext_rational_den(sp_RbVal);
 sp_RbVal sp_cext_complex_real(sp_RbVal);
 sp_RbVal sp_cext_complex_imag(sp_RbVal);
-int sp_cext_integer_pack(sp_RbVal, void *, size_t, size_t);
+int sp_cext_integer_pack(sp_RbVal, void *, size_t, int);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
 sp_RbVal sp_cext_str_plus(sp_RbVal, sp_RbVal);
@@ -75,6 +75,8 @@ extern sp_RbVal (*sp_cext_dispatch_fn)(int, const char *, sp_RbVal, int, const s
 sp_RbVal sp_cext_invoke(sp_cext_extension *, int, int, sp_RbVal, sp_PolyArray *, sp_Proc *);
 void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
+extern sp_Class (*sp_cext_superclass_fn)(sp_Class);
+extern sp_PolyArray *(*sp_cext_ancestors_fn)(sp_Class);
 extern void *(*sp_cext_class_alloc_fn)(int);
 extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
 extern const char *(*sp_cext_mod_name_fn)(sp_Class);
@@ -88,6 +90,8 @@ extern void (*sp_cext_throw_fn)(sp_RbVal, sp_RbVal);
 VALUE sp_cext_value(sp_RbVal value);
 sp_RbVal sp_cext_rbval(VALUE value);
 typedef struct { size_t handles, depth; } sp_cext_arena_mark;
+/* Restore depth but leave handles pinned for the enclosing C call. */
+#define SP_CEXT_KEEP_PINS ((size_t)-1)
 typedef struct { void *entries; size_t length, capacity, depth; void *block; VALUE errinfo; } sp_cext_arena_context;
 void sp_cext_arena_context_save(sp_cext_arena_context *);
 void sp_cext_arena_context_load(const sp_cext_arena_context *);

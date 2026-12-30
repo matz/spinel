@@ -50,6 +50,20 @@ typedef pid_t rb_pid_t;
    RACC_INFO_VERSION) */
 #define STRINGIZE(expr) STRINGIZE0(expr)
 #define STRINGIZE0(expr) #expr
+#define PRI_SIZE_PREFIX "z"
+#define PRIdSIZE PRI_SIZE_PREFIX "d"
+#define PRIiSIZE PRI_SIZE_PREFIX "i"
+#define PRIoSIZE PRI_SIZE_PREFIX "o"
+#define PRIuSIZE PRI_SIZE_PREFIX "u"
+#define PRIxSIZE PRI_SIZE_PREFIX "x"
+#define PRIXSIZE PRI_SIZE_PREFIX "X"
+#define PRI_PTRDIFF_PREFIX "t"
+#define PRIdPTRDIFF PRI_PTRDIFF_PREFIX "d"
+#define PRIiPTRDIFF PRI_PTRDIFF_PREFIX "i"
+#define PRIoPTRDIFF PRI_PTRDIFF_PREFIX "o"
+#define PRIuPTRDIFF PRI_PTRDIFF_PREFIX "u"
+#define PRIxPTRDIFF PRI_PTRDIFF_PREFIX "x"
+#define PRIXPTRDIFF PRI_PTRDIFF_PREFIX "X"
 /* "%"PRIsVALUE in an rb_raise format takes a VALUE and prints its to_s, or
    its inspect with the + flag, as CRuby's does */
 #define PRI_VALUE_PREFIX "l"
@@ -142,11 +156,38 @@ VALUE rb_complex_new(VALUE, VALUE);
 #define ULONG2NUM(v) ULL2NUM((unsigned long)(v))
 #define UINT2NUM(v) ULL2NUM((unsigned int)(v))
 #define SIZET2NUM(v) ULL2NUM((size_t)(v))
+/* The width and signedness of mode_t and dev_t vary by platform. */
+#define SP_CEXT_NUM_TO(t, v) _Generic((t)0, \
+    short: rb_num2short, unsigned short: rb_num2ushort, \
+    int: rb_num2int, unsigned int: rb_num2uint, \
+    long: rb_num2long, unsigned long: rb_num2ulong, \
+    long long: rb_num2ll, unsigned long long: rb_num2ull)((VALUE)(v))
+#define SP_CEXT_TO_NUM(t, v) _Generic((t)0, \
+    unsigned short: rb_ull2inum, unsigned int: rb_ull2inum, \
+    unsigned long: rb_ull2inum, unsigned long long: rb_ull2inum, \
+    default: rb_ll2inum)((t)(v))
+#define NUM2PIDT(v) SP_CEXT_NUM_TO(pid_t, v)
+#define PIDT2NUM(v) SP_CEXT_TO_NUM(pid_t, v)
+#define NUM2UIDT(v) SP_CEXT_NUM_TO(uid_t, v)
+#define UIDT2NUM(v) SP_CEXT_TO_NUM(uid_t, v)
+#define NUM2GIDT(v) SP_CEXT_NUM_TO(gid_t, v)
+#define GIDT2NUM(v) SP_CEXT_TO_NUM(gid_t, v)
+#define NUM2MODET(v) SP_CEXT_NUM_TO(mode_t, v)
+#define MODET2NUM(v) SP_CEXT_TO_NUM(mode_t, v)
+#define NUM2TIMET(v) SP_CEXT_NUM_TO(time_t, v)
+#define TIMET2NUM(v) SP_CEXT_TO_NUM(time_t, v)
+#define NUM2OFFT(v) SP_CEXT_NUM_TO(off_t, v)
+#define OFFT2NUM(v) SP_CEXT_TO_NUM(off_t, v)
+#define NUM2SSIZET(v) SP_CEXT_NUM_TO(ssize_t, v)
+#define SSIZET2NUM(v) SP_CEXT_TO_NUM(ssize_t, v)
+#define NUM2DEVT(v) SP_CEXT_NUM_TO(dev_t, v)
+#define DEVT2NUM(v) SP_CEXT_TO_NUM(dev_t, v)
 /* of a Bignum: its sign, the bytes of its magnitude with the leading zero bits of the top one, and its value,
    RangeError when the value does not fit */
 int sp_cext_integer_sign(VALUE);
 #define RBIGNUM_POSITIVE_P(v) (sp_cext_integer_sign((VALUE)(v)) >= 0)
 size_t rb_absint_size(VALUE, int *);
+size_t rb_absint_numwords(VALUE, size_t, size_t *);
 long long rb_big2ll(VALUE);
 unsigned long long rb_big2ull(VALUE);
 VALUE rb_int2big(intptr_t);
@@ -163,11 +204,12 @@ VALUE rb_rational_num(VALUE);
 VALUE rb_rational_den(VALUE);
 VALUE rb_complex_real(VALUE);
 VALUE rb_complex_imag(VALUE);
-/* CRuby's integer pack flags; rb_integer_pack takes two's complement in the
- * native byte order */
 enum { INTEGER_PACK_MSWORD_FIRST = 0x01, INTEGER_PACK_LSWORD_FIRST = 0x02,
        INTEGER_PACK_MSBYTE_FIRST = 0x10, INTEGER_PACK_LSBYTE_FIRST = 0x20,
-       INTEGER_PACK_NATIVE_BYTE_ORDER = 0x40, INTEGER_PACK_2COMP = 0x80 };
+       INTEGER_PACK_NATIVE_BYTE_ORDER = 0x40, INTEGER_PACK_2COMP = 0x80,
+       INTEGER_PACK_FORCE_GENERIC_IMPLEMENTATION = 0x400 };
+#define INTEGER_PACK_BIG_ENDIAN (INTEGER_PACK_MSWORD_FIRST | INTEGER_PACK_MSBYTE_FIRST)
+#define INTEGER_PACK_LITTLE_ENDIAN (INTEGER_PACK_LSWORD_FIRST | INTEGER_PACK_LSBYTE_FIRST)
 int rb_integer_pack(VALUE, void *, size_t, size_t, size_t, int);
 #define ID2SYM(id) (((VALUE)(id) << RUBY_SPECIAL_SHIFT) | RUBY_SYMBOL_FLAG)
 #ifdef SP_CEXT_RECORDER
@@ -222,6 +264,8 @@ static inline int sp_cext_integer_type_p(VALUE v) { return FIXNUM_P(v) || RB_TYP
 VALUE rb_obj_class(VALUE);
 const char *rb_class2name(VALUE);
 VALUE rb_mod_name(VALUE klass);
+VALUE rb_class_name(VALUE);
+VALUE rb_class_path(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
@@ -236,7 +280,11 @@ VALUE rb_obj_frozen_p(VALUE);
 /* the class of the value; a singleton class is not told apart */
 #define rb_class_of(v) rb_obj_class((VALUE)(v))
 const char *rb_obj_classname(VALUE);
+VALUE rb_obj_is_instance_of(VALUE, VALUE);
+VALUE rb_obj_is_proc(VALUE);
 VALUE rb_obj_is_kind_of(VALUE, VALUE);
+VALUE rb_class_superclass(VALUE);
+VALUE rb_mod_ancestors(VALUE);
 VALUE rb_class_inherited_p(VALUE, VALUE);
 /* a literal name and length, as rb_intern2; the encoding is not kept */
 #define rb_intern3(name, len, enc) ((void)(enc), rb_intern2(name, len))
@@ -246,6 +294,7 @@ int rb_scan_args(int, const VALUE *, const char *, ...);
 
 void rb_gc_mark(VALUE);
 void rb_gc_mark_locations(const VALUE *, const VALUE *);
+void rb_gc_mark_maybe(VALUE);
 void rb_gc_mark_movable(VALUE);
 VALUE rb_gc_location(VALUE);
 void rb_gc_register_address(VALUE *);
@@ -271,8 +320,10 @@ typedef struct rb_data_type_struct {
     void *data;
     VALUE flags;
 } rb_data_type_t;
-#define RUBY_TYPED_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
-#define RUBY_TYPED_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_DEFAULT_FREE ((RUBY_DATA_FUNC)-1)
+#define RUBY_NEVER_FREE ((RUBY_DATA_FUNC)0)
+#define RUBY_TYPED_DEFAULT_FREE RUBY_DEFAULT_FREE
+#define RUBY_TYPED_NEVER_FREE RUBY_NEVER_FREE
 #define RUBY_TYPED_FREE_IMMEDIATELY ((VALUE)1)
 #define RUBY_TYPED_WB_PROTECTED ((VALUE)32)
 
@@ -334,6 +385,9 @@ void rb_warning(const char *, ...);
 VALUE rb_str_plus(VALUE, VALUE);
 int rb_str_cmp(VALUE, VALUE);
 VALUE rb_str_equal(VALUE, VALUE);
+ID rb_sym2id(VALUE);
+VALUE rb_id2sym(ID);
+VALUE rb_id2str(ID);
 VALUE rb_sym2str(VALUE);
 int rb_proc_arity(VALUE);
 int rb_block_given_p(void);
@@ -346,6 +400,8 @@ VALUE rb_struct_new(VALUE, ...);
 VALUE sp_cext_struct_get(VALUE, int);
 #define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
 #define NORETURN(x) __attribute__((__noreturn__)) x
+VALUE rb_yield_splat(VALUE);
+VALUE rb_yield_block(VALUE, VALUE, int, const VALUE *, VALUE);
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);
@@ -421,6 +477,8 @@ void rb_set_errinfo(VALUE);
 #else
 #define SP_CEXT_NORETURN
 #endif
+void rb_memerror(void) SP_CEXT_NORETURN;
+void ruby_malloc_size_overflow(size_t, size_t) SP_CEXT_NORETURN;
 void rb_raise(VALUE, const char *, ...) SP_CEXT_NORETURN;
 void rb_exc_raise(VALUE) SP_CEXT_NORETURN;
 #define UNLIMITED_ARGUMENTS (-1)

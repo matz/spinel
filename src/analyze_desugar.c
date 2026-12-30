@@ -72853,6 +72853,14 @@ static int mm_collect_recv_misses(Compiler *c, MmPass *mp, MmSite *s) {
   s->reread = rk == NK_SelfNode || rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode;
   /* (an object of the program's, or a box that may hold one) */
   TyKind rt = infer_type(c, r);
+  int fr = nt_int(nt, r, "fact_like", 0) ? (int)nt_int(nt, r, "fact_like", 0) - 1 : r;
+  const ClsSet *set = cls_fact_node(c, fr);
+  /* A send arm can first see a String while the receiver's class set
+     already includes a user class with its own method_missing. */
+  if (s->dyn && rt == TY_STRING && set && !set->all) {
+    for (int k = mm_set_next_bit(set, mp->mm_bits, mp->mm_nwords, -1); k >= 0; k = mm_set_next_bit(set, mp->mm_bits, mp->mm_nwords, k))
+      if (k < c->nclasses && c->classes[k].core_slot < 0) { rt = TY_POLY; break; }
+  }
   if (rt != TY_STRING && rt != TY_POLY && !ty_is_object(rt) && rt != TY_NIL && rt != TY_BOOL &&
       builtin_class_of_type(rt) && core_of_type(rt) >= 0 && comp_core_class(c, core_of_type(rt)) >= 0) {
     s->ucore = core_of_type(rt);
@@ -72886,8 +72894,6 @@ static int mm_collect_recv_misses(Compiler *c, MmPass *mp, MmSite *s) {
                      rk == NK_RangeNode || rk == NK_TrueNode || rk == NK_FalseNode || rk == NK_NilNode;
   }
   if (!ty_is_object(rt) && rt != TY_POLY && !s->str_arm && !s->typed_builtin) return 0;
-  int fr = nt_int(nt, r, "fact_like", 0) ? (int)nt_int(nt, r, "fact_like", 0) - 1 : r;
-  const ClsSet *set = cls_fact_node(c, fr);
   if (s->typed_builtin && !s->object_answers) {
     for (int bi = 0; bi < 2 && bcores[bi] >= 0; bi++) {
       int bk = comp_core_class(c, bcores[bi]);

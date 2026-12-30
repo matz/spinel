@@ -57287,10 +57287,16 @@ int desugar_toplevel_cond_include(Compiler *c) {
 /* `C.extend(M)` at the top level where it may not run, under an `if`, an `unless` or a `case` or in a `begin`, is
    written as the reopening it amounts to, `class C; extend M; end` (whose value is C, too): the load record places an
    extend in a class body whether or not it runs, and one with a receiver only where it surely does. */
-/* (an opening d of another name, one that is a statement of the program, or one xce_walk made) */
+/* (the text of a literal Symbol or String, or NULL) */
+static const char *xce_literal(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+/* (an opening d of another name, one by the bare name that is a statement of the program, or one xce_walk made) */
 static int xce_opens_at_top(const NodeTable *nt, int d, const char *nm, const int *body, int n) {
   int cp = nt_ref(nt, d, "constant_path");
   if (cp < 0 || !nt_str_is(nt, cp, "name", nm) || nt_int(nt, d, "cond_extend", 0)) return 1;
+  if (nt_kind(nt, cp) != NK_ConstantReadNode) return 0;   /* (`module C::M`) */
   for (int i = 0; i < n; i++) if (body[i] == d) return 1;
   return 0;
 }
@@ -57308,9 +57314,17 @@ static int xce_name(const NodeTable *nt, int ref, int top, int module) {
   }
   if (hdr < 0) return -1;
   /* (not where the name is given in a body or by a write as well: it may name another one there) */
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) if (nt_str_is(nt, w, "name", nm)) return -1;
-  NT_FOREACH_KIND(nt, NK_ConstantTargetNode, w) if (nt_str_is(nt, w, "name", nm)) return -1;
-  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) if (nt_str_is(nt, nt_ref(nt, w, "target"), "name", nm)) return -1;
+  for (int id = 0; id < nt->count; id++) {
+    const char *wn = nt_const_write_name(nt, id);
+    if (wn && sp_streq(wn, nm)) return -1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {   /* (`const_set(name, ..)` may be of any name) */
+    if (!nt_str_is(nt, id, "name", "const_set")) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    const char *cn = an > 0 ? xce_literal(nt, av[0]) : NULL;
+    if (!cn || sp_streq(cn, nm)) return -1;
+  }
   NT_FOREACH_KIND(nt, NK_ClassNode, d) if (!xce_opens_at_top(nt, d, nm, body, n)) return -1;
   NT_FOREACH_KIND(nt, NK_ModuleNode, d) if (!xce_opens_at_top(nt, d, nm, body, n)) return -1;
   return hdr;

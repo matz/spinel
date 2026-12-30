@@ -427,6 +427,7 @@ ID rb_sym2id(VALUE);
 VALUE rb_id2sym(ID);
 VALUE rb_id2str(ID);
 VALUE rb_sym2str(VALUE);
+VALUE rb_sym_to_s(VALUE);
 int rb_proc_arity(VALUE);
 int rb_block_given_p(void);
 void rb_need_block(void);

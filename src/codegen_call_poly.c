@@ -1209,7 +1209,8 @@ static int emit_poly_collection_method(Compiler *c, int id, const char *name, in
     if (wb) buf_puts(b, ")");
     return 1;
   }
-  if (is_pop_shift(name) && argc == 1) {
+  /* (a splat, kept whole beside a method of the program's, is spread by the dispatch's default) */
+  if (is_pop_shift(name) && argc == 1 && nt_kind(nt, argv[0]) != NK_SplatNode) {
     if (repr_as_ty(c, argv[0]) == TY_BOOL) {
       Buf qv = {0};
       buf_puts(&qv, "sp_poly_queue_pop_flag("); emit_expr(c, recv, &qv);

@@ -14003,8 +14003,8 @@ static int splat_binding_call(Compiler *c, NativeMethod *m, int cid, int kind, i
       int t = ++g_tmp;
       if (aw == TY_INT) buf_printf(&pre, "sp_int _t%d = sp_poly_arg_int_chk(%s); ", t, el);
       else
-        buf_printf(&pre, "const char *_t%d = %s(%s); SP_GC_ROOT_STR(_t%d); ", t,
-                   a == 0 && kind && (m->share & NSH_NONE) ? "sp_poly_arg_str_or_null" : "sp_poly_arg_str_chk", el, t);
+        emit_root_cstrf(&pre, t, " ", "%s(%s)",
+                        a == 0 && kind && (m->share & NSH_NONE) ? "sp_poly_arg_str_or_null" : "sp_poly_arg_str_chk", el);
       buf_printf(cb, "_t%d", t);
     }
     else emit_unbox_text(c, aw, el, cb);

@@ -6884,7 +6884,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     free(mc.p);
   }
   if (kv >= 0) {
-    buf_printf(b, "sp_RbVal _v%d = sp_box_nil(); %s _w%d; if (sp_pd_%s(_k%d, _t%d, ", kv, def ? "sp_bool" : "sp_RbVal", kv,
+    buf_printf(b, "sp_RbVal _v%d = sp_box_nil(); %s _w%d; if (!memchr(_t%d, 0, sp_str_byte_len(_t%d)) && sp_pd_%s(_k%d, _t%d, ",
+               kv, def ? "sp_bool" : "sp_RbVal", kv, t, t,
                builtin_const_table_fn(c), kv, t);
     if (argc == 2) emit_cond(c, argv[1], b); else buf_puts(b, "1");
     if (def) buf_printf(b, ", 1, &_v%d)) _w%d = 1; else _w%d = ({ ", kv, kv, kv);
@@ -6978,6 +6979,8 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   }
   buf_printf(b, "%s _t%d; switch (0) { default: ", def ? "sp_bool" : "sp_RbVal", tr);
   int need_miss = 0;
+  /* A name with an embedded NUL cannot match a C string by its prefix. */
+  if (narm) buf_printf(b, "if (!memchr(_t%d, 0, sp_str_byte_len(_t%d))) { ", t, t);
   for (int k = 0; k < narm; k++) {
     int arm = arms[k];
     TyKind at = repr_as_ty(c, arm);
@@ -7032,6 +7035,7 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     }
     free(pre.p); free(body.p);
   }
+  if (narm) buf_puts(b, "} ");
   TyKind nty = TY_STRING;
   if (def) {
     buf_printf(b, "{ if (!sp_const_name_plain_p(_t%d)) { ", t);

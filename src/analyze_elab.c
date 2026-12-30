@@ -37859,11 +37859,20 @@ static const LrDef *lr_single_include(Compiler *c, const LrHist *h, int mod) {
   return found ? mh->v : NULL;
 }
 
+/* Does the program write super_method's name, called or as a Symbol? A computed send alone could reach it too
+   (elab_reads_super_method), and does not make a lone definition an entry of its own: every method would be one. */
+static int super_method_written(Compiler *c) {
+  if (an_calls_named_first(c, "super_method") >= 0) return 1;
+  NT_FOREACH_KIND(c->nt, NK_SymbolNode, s)
+    if (is_super_method_name(nt_str(c->nt, s, "value"))) return 1;
+  return 0;
+}
 /* An unconditional include behind a class's own definitions cannot
    choose between them. Keep the class history when the module has
    one fixed method and no other mixin can supply the same name. */
 static int lr_fixed_super_include(Compiler *c, const LrHist *h, int mod) {
-  if (h->b || h->n < 2 || !lr_unconditional_defs(h) || !lr_super_descendants_supported(c, h->a, 0, h->name, 0)) return 0;
+  /* (or a lone definition of the class's that a lookup can come ahead of) */
+  if (h->b || !h->n || (h->n == 1 && (h->v[0].early || !super_method_written(c))) || !lr_unconditional_defs(h) || !lr_super_descendants_supported(c, h->a, 0, h->name, 0)) return 0;
   for (int i = 0; i < h->n; i++)
     if (!lr_plain_capture_def(c, &h->v[i])) return 0;
   /* A superseded body can be retained even by an unrelated
@@ -37947,7 +37956,7 @@ void elab_mark_super_captures(Compiler *c) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || !elab_reads_super_method(c)) return;
   ElabWindow first_lookup;
-  int bounded = lr_first_super_lookup(c, &first_lookup);
+  int bounded = lr_first_super_lookup(c, &first_lookup), written = super_method_written(c);
   for (int i = 0; i < r->nhist; i++) {
     LrHist *h = &r->hist[i];
     h->capture_undef = 0;
@@ -37965,8 +37974,11 @@ void elab_mark_super_captures(Compiler *c) {
     ElabVersion vs[VER_MAX_ARMS];
     int n = lr_chain_versions(c, h->a, h->b, h->name, vs, VER_MAX_ARMS);
     /* Even a lone late or conditional accessor can change from absent
-       to present. Its entry already has the installation test. */
-    int changing = (presence && n > 1) || (n == 1 && accessor_entry);
+       to present. Its entry already has the installation test. So can a
+       lone late def with nothing behind it. */
+    int lone = written && n == 1 && presence && !stop && !accessor_entry && first && first->kind == LR_DEF && lr_unconditional_defs(h) &&
+               !cplan_other_answers(c, h->a, h->b, h->name, 0);
+    int changing = (presence && n > 1) || (n == 1 && accessor_entry) || lone;
     for (int j = 0; j < n; j++) {
       int owner = elab_version_owner(c, &vs[j]);
       const LrDef *v = vs[j].v;
@@ -37980,7 +37992,7 @@ void elab_mark_super_captures(Compiler *c) {
     }
     if (!changing) continue;
     h->capture_undef = stop;
-    if (bounded && n > 1) {
+    if (bounded && (n > 1 || lone)) {
       int fixed = 1;
       for (int j = 0; j < n; j++)
         if (vs[j].v->kind != LR_DEF || !elab_def_before_window(c, &first_lookup, vs[j].v->node)) fixed = 0;

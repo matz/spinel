@@ -56,3 +56,16 @@ z = [made(9), Other.new([10, "10"])]
   z[i] = nil
   o.instance_eval { o = nil; fill(3); p @v }
 end
+
+# an argument of the call that does it, or an instance_eval parameter's default
+r1 = made(11)
+r1.instance_exec((r1 = made(2); fill(3); 5)) { |i| fill(i); p @v }
+
+r2 = made(12)
+r2.instance_exec((r2 = made(2); fill(3); 5)) { |i| p i, @v }
+
+$x = made(15)
+$x.instance_exec(swap.v.size) { |i| fill(i); p @v }
+
+r6 = made(16)
+r6.instance_eval { |s, t = (r6 = made(2); fill(3); 8)| p t, @v, s.v }

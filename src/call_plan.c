@@ -10841,6 +10841,17 @@ static int caller_may_be_kind_of(Compiler *c, int caller, int owner) {
   }
   return 0;
 }
+/* May a version of `name` that class a itself holds be protected as it runs: its def's word, or one only the run tells? */
+static int ver_class_may_protect(Compiler *c, int a, const char *name) {
+  ElabVersion vs[VER_MAX_ARMS];
+  int n = elab_history_versions(c, a, 0, name, vs, VER_MAX_ARMS);
+  for (int i = 0; i < n; i++) {
+    if (vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE) continue;
+    int v = elab_version_vis(c, &vs[i]);
+    if (v < 0 || v == SP_VIS_PROTECTED) return 1;
+  }
+  return n < 0;   /* (more versions than are read here) */
+}
 /* Is a protected version of name on program class rcls's instance chain
    closed to call id: is its caller's self (an instance of the class its
    scope is in; a class in a class method; main at the top level; in a
@@ -10859,9 +10870,8 @@ static int ver_protected_closed(Compiler *c, int id, int rcls, const char *name)
   int scope = cs && !cs->is_cmethod ? cs->class_id : -1, caller = cplan_protected_caller(c, id, scope);
   if (caller == CPLAN_SELF_UNKNOWN) caller = scope;
   ElabVersion vs[VER_MAX_ARMS];
-  /* (-1: more versions than one) */
   for (int a = rcls, k = 0; a >= 0 && a < c->nclasses && k <= c->nclasses; a = c->classes[a].parent, k++)
-    if (elab_history_versions(c, a, 0, name, vs, 1) != 0 && !cplan_protected_owner_open(c, caller, 0, a)) return 1;
+    if (ver_class_may_protect(c, a, name) && !cplan_protected_owner_open(c, caller, 0, a)) return 1;
   /* (and a module's history on the chain: an include's or a prepend's copy is the module's method, whose owner a
      protected one is open to is the module, open to a caller whose self may be kind_of? it: caller_may_be_kind_of) */
   for (int i = 0, nv = elab_chain_versions(c, rcls, 0, name, vs, VER_MAX_ARMS); i < nv; i++) {

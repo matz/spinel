@@ -23946,7 +23946,12 @@ int elab_def_before_window(Compiler *c, const ElabWindow *w, int def) {
   if (def < 0) return 0;
   LoadPoint d = elab_point_of(c, def);
   /* (and made for sure: not under a condition or in a block that may not run) */
-  return d.region >= 0 && !elab_point_may(c, def) && !elab_point_partial(c, def) && elab_cmp(d, w->from) == PROG_BEFORE;
+  if (d.region < 0 || elab_point_may(c, def) || elab_point_partial(c, def)) return 0;
+  if (elab_cmp(d, w->from) == PROG_BEFORE) return 1;
+  /* A file a method may require has its own region. The caller's file
+     can also have required it before the first call. */
+  return d.region != w->from.region && d.seq >= 0 && w->from.region >= 0 && w->from.seq >= 0 &&
+         elab_req_before(c, elab_fresh(c), d.seq, w->from.seq);
 }
 
 /* See analyze.h. */

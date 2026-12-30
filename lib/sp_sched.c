@@ -7142,6 +7142,10 @@ static void sp_offload_atfork_child(void) {
   pthread_cond_init(&g_off_cv, NULL);
   g_off_head = g_off_tail = NULL;
   g_off_threads = g_off_idle = g_off_pending = 0;
+  /* the free pipes are the parent's too: a call here would read the byte meant
+     for a call there, which then waits for good */
+  for (int i = 0; i < 2 * g_off_npipes; i++) close(g_off_pipes[i]);
+  g_off_npipes = 0;
 }
 /* PRE: g_off_mu held. 0 when no thread could be made */
 static int sp_offload_spawn_locked(void) {

@@ -24,6 +24,11 @@ ArgumentError: invalid access mode :UTF-8
 "orig"
 TypeError: no implicit conversion of Symbol into String
 TypeError: no implicit conversion of true into String
+TypeError: no implicit conversion of BadIntLike into String
 "orig"
+"orig"
+"orig"
+Errno::EEXIST
+Errno::EEXIST
 "created"
 "rw"

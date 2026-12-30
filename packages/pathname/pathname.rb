@@ -558,6 +558,8 @@ class Pathname
     perm = 0o666 if perm.nil?
     if mode.is_a?(Integer)
       flags = mode
+    elsif !mode.is_a?(String) && mode.respond_to?(:to_int) && (iv = mode.to_int).is_a?(Integer)
+      flags = iv
     else
       if mode.is_a?(String)
         s = mode

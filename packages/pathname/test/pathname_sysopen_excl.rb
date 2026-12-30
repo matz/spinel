@@ -1,11 +1,26 @@
 # Pathname#sysopen honors "x" (File::EXCL) on write modes, rejects invalid
-# access modes and NUL bytes, and handles nil/to_str modes matching CRuby.
+# access modes and NUL bytes, and handles nil/to_str/to_int/Float modes
+# matching CRuby.
 require "pathname"
 require "tmpdir"
 
 class StrLike
   def initialize(s) = (@s = s)
   def to_str = @s
+end
+
+class IntLike
+  def initialize(v) = (@v = v)
+  def to_int = @v
+end
+
+class BothLike
+  def to_str = "r"
+  def to_int = File::WRONLY | File::CREAT | File::EXCL
+end
+
+class BadIntLike
+  def to_int = "not_int"
 end
 
 def try
@@ -33,6 +48,7 @@ Dir.mktmpdir do |dir|
 
     try { existing.sysopen(:w) }
     try { existing.sysopen(true) }
+    try { existing.sysopen(BadIntLike.new) }
 
     try do
       fd = existing.sysopen(nil)
@@ -41,6 +57,19 @@ Dir.mktmpdir do |dir|
       io.close
       s
     end
+
+    [0.0, IntLike.new(0)].each do |m|
+      try do
+        fd = existing.sysopen(m)
+        io = IO.for_fd(fd)
+        s = io.read
+        io.close
+        s
+      end
+    end
+
+    try { existing.sysopen(IntLike.new(File::WRONLY | File::CREAT | File::EXCL)) }
+    try { existing.sysopen(BothLike.new) }
 
     fresh = Pathname.new("fresh.txt")
     try do

@@ -4533,6 +4533,11 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
              !comp_ty_value_obj(c, acc_ty)) {
       buf_puts(&tail, "((void)("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, "), NULL)");
     }
+    /* (a `break` or a `return`, in parentheses or not, gives no value, and renders as 0) */
+    else if (acc_ty == TY_POLY && (nt_kind(nt, an_paren_tail(nt, bb[bn - 1])) == NK_BreakNode ||
+                                   nt_kind(nt, an_paren_tail(nt, bb[bn - 1])) == NK_ReturnNode)) {
+      buf_puts(&tail, "((void)("); emit_expr(c, bb[bn - 1], &tail); buf_puts(&tail, "), sp_box_nil())");
+    }
     else emit_expr(c, bb[bn - 1], &tail);
     g_pre = saved_pre;
     buf_printf(b, "_t%d = %s; } } ", tacc, tail.p ? tail.p : "0");

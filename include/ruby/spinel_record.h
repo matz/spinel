@@ -37,6 +37,10 @@ void rb_undef_alloc_func(VALUE);
 ID rb_intern(const char *);
 ID rb_intern2(const char *, long);
 #define rb_intern_const rb_intern
+#define RUBY_CONST_ID(var, str) ((var) = rb_intern(str))
+#define RUBY_CONST_ID_CACHE(result, str) do { result rb_intern(str); } while (0)
+#define CONST_ID RUBY_CONST_ID
+#define CONST_ID_CACHE RUBY_CONST_ID_CACHE
 const char *rb_id2name(ID);
 VALUE rb_str_new(const char *, long);
 VALUE rb_str_new_cstr(const char *);

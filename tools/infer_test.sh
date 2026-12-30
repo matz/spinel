@@ -103,6 +103,12 @@ part_1a() {
   grep -Eq 'sp_int lv_x\b' "$tmp/dcg.c" || { echo "infer-test: FAIL (a computed const_get whose class is only inspected boxed an Integer of the program's)"; ok=0; };
   compile_c test/dynamic_new_beside_json.rb dbj.c
   grep -Eq 'sp_int lv_x\b' "$tmp/dbj.c" || { echo "infer-test: FAIL (require \"json\" alone boxed an Integer of the program's)"; ok=0; };
+  compile_c test/dynamic_new_class_methods.rb dcm.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcm.c" || { echo "infer-test: FAIL (a class method's def bound its class's initialize to a new on an unpinned receiver)"; ok=0; };
+  compile_c test/dynamic_new_class_named_by_string.rb dcs.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcs.c" || { echo "infer-test: FAIL (a String spelling a class's name bound its initialize to a new on an unpinned receiver)"; ok=0; };
+  compile_c test/dynamic_new_class_compared_redefined.rb dcr.c
+  grep -Eq 'sp_int lv_x\b' "$tmp/dcr.c" || { echo "infer-test: FAIL (a class that defines its == again bound every initialize to a new on an unpinned receiver)"; ok=0; };
   compile_c test/never_returning_receiver_typed_store.rb nrts.c
   assert_struct Helper nrts.c 'sp_SymPolyHash * iv_options;' "a call no method answers boxed the ivar its method reads"
   [ "$(struct_body Helper nrts.c | grep -cE '^  (sp_StrArray \* iv_names|sp_String \* iv_label);')" = 2 ] || { echo "infer-test: FAIL (the value of a call no method answers boxed @names or @label, the slots it is stored into)"; ok=0; };

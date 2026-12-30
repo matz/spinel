@@ -14287,8 +14287,8 @@ int dynamic_new_may_reach(Compiler *c, int call_id, int cid) {
    is asked as a value of any class instead), no string
    eval, no load by a name read at run time (`Marshal.load`), no hook
    handed a class (`inherited`, `included`...), and no Symbol or String
-   naming a reader, a name-taker (`send(:const_get, :K)`) or the class
-   itself. */
+   naming a reader or a name-taker (`send(:const_get, :K)`), nor, where the
+   program runs code this scan does not read, the class itself. */
 static const char *const scv_producers[] = {
   "class", "singleton_class", "superclass", "ancestors", "included_modules", "attached_object", "owner",
   "receiver", "const_get", "nesting", "subclasses", "descendants", "defined_class", "each_object",
@@ -14302,6 +14302,7 @@ static const char *const scv_name_takers[] = {
   "send", "__send__", "public_send", "method", "public_method", "singleton_method", "instance_method",
   "public_instance_method", "define_method", "define_singleton_method", "alias_method", "const_get",
   "const_source_location", "eval", "instance_eval", "class_eval", "module_eval", NULL };
+static const char *const scv_loaders[] = { "load", "restore", "unsafe_load", "load_file", "unsafe_load_file", NULL };
 static const char *const scv_evals[] = { "eval", "instance_eval", "class_eval", "module_eval", NULL };
 static const char *const scv_hooks[] = {
   "inherited", "included", "extended", "prepended", "method_added", "singleton_method_added",
@@ -14386,9 +14387,14 @@ static int scv_owner_of(const Scv *s, int h, int e) {
   }
   return -1;
 }
+static int scv_builder_block(const Scv *s, int u, int *cls);
 static int scv_cmethod_class(const Scv *s, int d) {
   int rc = nt_ref(s->nt, d, "receiver");
-  int h = scv_holder(s, d);
+  int h = scv_holder(s, d), bc;
+  /* (`self` in a builder's block, `Struct.new(:a) do def self.m`, is the class the builder makes) */
+  int sing = rc < 0 && h >= 0 && nt_kind(s->nt, h) == NK_SingletonClassNode;
+  int on = sing ? nt_ref(s->nt, h, "expression") : rc;
+  if (on >= 0 && nt_kind(s->nt, on) == NK_SelfNode && scv_builder_block(s, sing ? h : d, &bc)) return bc;
   if (rc >= 0) return scv_owner_of(s, h, rc);
   if (h >= 0 && nt_kind(s->nt, h) == NK_SingletonClassNode)
     return scv_owner_of(s, scv_holder(s, h), nt_ref(s->nt, h, "expression"));
@@ -14511,6 +14517,29 @@ static int scv_pos_safe(Scv *s, int u, int cid) {
   for (int i = 0; i < s->nasked && !ok; i++) s->loc.lref_tab[s->asked[i]].scv_state = -1;
   return ok;
 }
+/* Is def `d` an instance method of a plain class of the program's? A copy a
+   method has for one call's argument types hangs in no tree: the method made
+   from it says whose it is. */
+static int scv_plain_instance_def(const Scv *s, int d) {
+  Compiler *c = s->c;
+  int h = scv_holder(s, d), ci = -1;
+  if (h >= 0) {
+    if (scv_def_is_cmethod(s, d) || nt_kind(s->nt, h) != NK_ClassNode) return 0;
+    ci = elab_header_class(c, h, NULL, NULL);
+    return ci >= 0 && !sp_streq(c->classes[ci].name, "NilClass");
+  }
+  if (nt_ref(s->nt, d, "receiver") >= 0) return 0;
+  int n = 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    if (c->scopes[i].def_node != d) continue;
+    ci = c->scopes[i].class_id;
+    int on = ci >= 0 ? c->classes[ci].def_node : -1;
+    if (on < 0 || c->scopes[i].is_cmethod || nt_kind(s->nt, on) != NK_ClassNode || scv_core_holder(s, on) ||
+        sp_streq(c->classes[ci].name, "NilClass")) return 0;
+    n++;
+  }
+  return n > 0;
+}
 /* Does no class of the program's compare a Class value its own way: every
    `==`, `!=` and `<=>` it defines is an instance method of a plain class
    (no module's, no class method, no alias, none of Object's, Module's...,
@@ -14522,11 +14551,7 @@ static int scv_class_compares_builtin(Scv *s) {
   for (int i = 0; N[i]; i++) if (scv_core_has(s, N[i]) || scv_given(s, N[i])) return 0;
   NT_FOREACH_KIND(s->nt, NK_DefNode, d) {
     const char *dn = nt_str(s->nt, d, "name");
-    if (!dn || !str_in(dn, N)) continue;
-    int h = scv_holder(s, d);
-    if (scv_def_is_cmethod(s, d) || h < 0 || nt_kind(s->nt, h) != NK_ClassNode) return 0;
-    int ci = elab_header_class(s->c, h, NULL, NULL);
-    if (ci < 0 || sp_streq(s->c->classes[ci].name, "NilClass")) return 0;
+    if (dn && str_in(dn, N) && !scv_plain_instance_def(s, d)) return 0;
   }
   s->plain_eq = 1;
   return 1;
@@ -14613,6 +14638,9 @@ static int scv_value_at(Scv *s, int u, int cid, int held) {
       if (!scv_local_safe(s, p, cid)) return 0;
       u = p; held = 1; continue;
     }
+    /* `def self.m`, `def K.m`: names the class the method is put on (what its
+       body does with that self is asked there) */
+    if (pk == NK_DefNode) return !held && nt_ref(nt, p, "receiver") == u;
     if (pk == NK_ConstantPathNode) return nt_ref(nt, p, "parent") == u;
     if (pk == NK_ClassNode) return nt_ref(nt, p, "superclass") == u || nt_ref(nt, p, "constant_path") == u;
     if (pk == NK_ModuleNode) return nt_ref(nt, p, "constant_path") == u;
@@ -14777,6 +14805,11 @@ static int class_value_sealed(Compiler *c, int cid) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
     if (dn) sp_strset_add_ref(&s.defs, dn, 64);
+    /* a builtin's Method object (`Object.method(:const_get)`): the call is in
+       a def of the compiler's that no tree holds, and gives what it answers
+       to anything */
+    const char *held = nt_str(nt, d, "bam_sym");
+    if (held && (str_in(held, scv_producers) || str_in(held, scv_name_takers) || str_in(held, scv_loaders))) s.all = 1;
     if (dn && seen[d] && !scv_def_is_cmethod(&s, d) && scv_core_holder(&s, scv_holder(&s, d))) s.core_names[s.ncore++] = dn;
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) {
@@ -14801,6 +14834,10 @@ static int class_value_sealed(Compiler *c, int cid) {
                  sp_streq(drn, "BasicObject"))))
       s.core_names[s.ncore++] = an;
   }
+  /* Can code this scan does not read find a class by a name the program
+     hands it: a C extension's rb_path2class, a feature without a source? In
+     Ruby only const_get does, whose answer is asked. */
+  int names_reach = c->n_cext_extensions > 0 || sp_requires_fileless_feature();
   for (int u = 0; u < nt->count && !s.all; u++) {
     if (!seen[u]) continue;
     NodeKind k = nt_kind(nt, u);
@@ -14812,6 +14849,7 @@ static int class_value_sealed(Compiler *c, int cid) {
       int ca = parent[u] >= 0 && nt_kind(nt, parent[u]) == NK_ArgumentsNode ? parent[parent[u]] : -1;
       if (ca >= 0 && nt_int(nt, ca, "dyn_arm", 0)) continue;
       if (str_in(lit, scv_producers) || str_in(lit, scv_name_takers) || str_in(lit, scv_hooks)) { s.all = 1; break; }
+      if (!names_reach) continue;
       const char *leaf = strrchr(lit, ':');
       leaf = leaf ? leaf + 1 : lit;
       for (int d = 0; d < c->nclasses; d++) {
@@ -14875,8 +14913,7 @@ static int class_value_sealed(Compiler *c, int cid) {
       if (!scv_lit(nt, av[0], &lit)) { s.all = 1; break; }
     }
     if (str_in(un, scv_evals) && an > 0) { s.all = 1; break; }
-    if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode && (sp_streq(un, "load") || sp_streq(un, "restore") ||
-        sp_streq(un, "unsafe_load") || sp_streq(un, "load_file") || sp_streq(un, "unsafe_load_file"))) {
+    if (rc >= 0 && nt_kind(nt, rc) == NK_ConstantReadNode && str_in(un, scv_loaders)) {
       const char *rn = nt_str(nt, rc, "name");
       /* (json's loader is Ruby source this scan reads, where JSON is the module that source opens) */
       int jm = rn && sp_streq(rn, "JSON") ? const_node_class_index(c, rc) : -1;

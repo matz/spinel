@@ -85,9 +85,10 @@ static int refl_vis_wanted(int v, int pub, int prot, int priv) {
 typedef struct { Compiler *c; ReflNames *r; int pub, prot, priv, cls, own; } ReflCand;
 /* (the visibilities a list shows, as ReflNames.vis_mask holds them) */
 static int refl_vis_mask(int pub, int prot, int priv) { return (!!pub) | ((!!prot) << 1) | ((!!priv) << 2); }
+static ReflNames *g_refl_skip;   /* (names the list being made leaves to a later pass, or out; NULL for none) */
 static void refl_cand_note(void *ud, const char *nm, int vis) {
   ReflCand *n = ud;
-  if (name_is_synth_method(n->c, nm)) return;
+  if (name_is_synth_method(n->c, nm) || (g_refl_skip && refl_find(g_refl_skip, nm) >= 0)) return;
   /* (the visibility where the list runs: its own class's, or for the inherited form the receiving class's as its
      chain has it there) */
   if (n->r->at && !(n->r->at_side & CT_CMETHOD)) vis = cplan_own_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
@@ -587,20 +588,22 @@ int refl_names_may_list(Compiler *c, const ReflNames *r) {
   return n;
 }
 
-/* Does a module singleton class cid is extended with set the visibility of a name of its by a word the run decides
-   (`private :m if x`)? The list takes a module's word as run, so such an object's own list leaves its modules out,
-   and the class's method of the name stays as it is. */
-static int refl_extended_vis_unsure(Compiler *c, int cid) {
+/* The names a module singleton class cid is extended with sets the visibility of by a word the run decides
+   (`private :m if x`), into out. The list takes a module's word as run, so such a name is not listed from the
+   module: the class's method of the name stays as it is. */
+static void refl_extended_vis_unsure(Compiler *c, int cid, ReflNames *out) {
   ReflNames all = {0};
   refl_own_instance_methods(c, cid, 1, 1, 1, 1, &all);
-  int *mods = NULL, cap = 0, n = class_mixin_set(c, cid, &mods, &cap), unsure = 0;
-  for (int i = 0; i < all.n && !unsure; i++) {
+  int *mods = NULL, cap = 0, n = class_mixin_set(c, cid, &mods, &cap);
+  for (int i = 0; i < all.n; i++) {
     if (elab_method_vis_words_sure(c, all.v[i])) continue;
-    for (int j = 0; j < n && !unsure; j++) unsure = elab_history_vis_word(c, mods[j], 0, all.v[i]);
+    int si = comp_method_in_class(c, cid, all.v[i]);
+    if (si >= 0 && c->scopes[si].origin_module_ci == 0) continue;   /* (the object's own def) */
+    for (int j = 0; j < n; j++)
+      if (elab_history_vis_word(c, mods[j], 0, all.v[i])) { refl_note(out, all.v[i], 1); break; }
   }
   free(mods);
   refl_free(&all);
-  return unsure;
 }
 
 /* The names obj.methods(false) / public_methods(false) /
@@ -616,7 +619,12 @@ static void refl_object_own_methods(Compiler *c, int id, int cid, const char *na
   mtab_build_enter(c);
   if (c->classes[cid].is_singleton_of) {
     /* (by_vis: the modules the object is extended with are its own too, and hide the class's method of a name) */
-    refl_own_instance_methods(c, cid, pub, prot, priv, by_vis && !refl_extended_vis_unsure(c, cid), r);
+    ReflNames unsure = {0};
+    if (by_vis) refl_extended_vis_unsure(c, cid, &unsure);
+    g_refl_skip = &unsure;
+    refl_own_instance_methods(c, cid, pub, prot, priv, by_vis, r);
+    g_refl_skip = NULL;
+    refl_free(&unsure);
     for (int i = 0; i < r->n; i++) r->show[i] |= REFL_OWN;   /* (the object's own, whatever the class's cells say of the name) */
     k = c->classes[cid].is_singleton_of - 1;
   }

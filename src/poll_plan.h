@@ -19,6 +19,7 @@ typedef struct {
   int uses_traps;
   int uses_threads;
   int uses_finalizers;
+  int poll_hook_only;   /* uses_finalizers stands for --poll-hook alone: its ticks may be one per chunk */
   int (*scope_has_begin)(Compiler *c, int si);
   int (*dedit_on)(Compiler *c);
   int (*view_depth)(void);

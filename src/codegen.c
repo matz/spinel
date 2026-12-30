@@ -10941,10 +10941,6 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
   g_cdefer_scope = NULL;
   /* a method's entry is a safe point for pending finalizers (sp_gc.h) */
   if (g_cgp.uses_finalizers) buf_puts(b, "    SP_FIN_POLL();\n");
-  /* and for the program's poll hook (--poll-hook), in a method on a call
-     cycle: a recursion runs long with no loop, and every loop polls at its
-     back-edge */
-  if (g_cgp.uses_poll_hook && poll_scope_on_cycle(c, si)) buf_puts(b, "    SP_POLL_TICK();\n");
   /* and for a delivered Signal.trap */
   if (method_entry_polls(c, si))
     buf_printf(b, "    %s;\n", sig_poll_stmt());
@@ -29796,6 +29792,7 @@ static void scan_prologue_features(Compiler *c) {
     .uses_traps = g_cgp.uses_traps,
     .uses_threads = g_cgp.uses_threads,
     .uses_finalizers = g_cgp.uses_finalizers || g_cgp.uses_poll_hook,
+    .poll_hook_only = g_cgp.uses_poll_hook && !g_cgp.uses_finalizers,
     .scope_has_begin = scope_has_begin,
     .dedit_on = dedit_on,
     .view_depth = view_depth,

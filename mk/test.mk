@@ -629,7 +629,7 @@ build/view-mark-test: tools/view_mark_test.c $(filter-out build/csrc/main.o,$(SP
 test-run: view-mark-test
 
 # --poll-hook: the counted polls reach the program's sp_poll_hook from a
-# pure loop, an allocating loop and a recursion, and only with the option
+# pure loop and an allocating loop (loop back-edges only), and only with the option
 # (tools/poll_hook_test.sh). One of test-run's legs.
 .PHONY: poll-hook-test
 poll-hook-test: $(SPINEL)

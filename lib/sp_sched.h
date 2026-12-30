@@ -277,7 +277,8 @@ extern volatile int sp_safepoint_flag;
 #endif
 void sp_safepoint(void);
 /* --poll-hook: in a program with no threads, codegen emits SP_POLL_TICK()
-   where a pending finalizer would run (loop back-edges, method entries): a
+   at loop back-edges, where a signal poll goes (pure loops too, once per
+   1024-pass chunk): a
    decrement of sp_poll_budget and a predicted-not-taken branch. Every
    SPINEL_POLL_EVERY ticks (default 4096) sp_poll() refills the budget and
    calls sp_poll_hook, when the program has set it. The hook runs where Ruby

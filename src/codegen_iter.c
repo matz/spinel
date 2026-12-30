@@ -4139,7 +4139,12 @@ static int emit_polls(Compiler *c, int body, Buf *b, int indent, int uncounted, 
      finalizer is Ruby code that may resize an array this loop has cached, so
      the cache reloads after one runs, as after a safepoint. */
   if (g_cgp.uses_finalizers && !quiet) { emit_indent(b, indent); buf_printf(b, "%sif (SP_UNLIKELY(SP_ATOMIC_LOAD(&sp_fin_pending_flag, __ATOMIC_RELAXED))) sp_fin_run_pending()%s;%s\n", mo, hc_mark(), mc); }
-  if (g_cgp.uses_poll_hook && !quiet) { emit_indent(b, indent); buf_printf(b, "%sSP_POLL_TICK()%s;%s\n", mo, hc_mark(), mc); }
+  /* and the poll hook's tick (--poll-hook), where a signal poll would go (an uncounted loop, the outermost of its
+     function, a counted one that keeps it), pure or not: a bounded counted loop inside another runs no tick of its
+     own, as it runs no signal poll */
+  if (g_cgp.uses_poll_hook && !quiet && (uncounted || nest == 1 || loop_keeps_sig_poll(c, body))) {
+    emit_indent(b, indent); buf_printf(b, "%sSP_POLL_TICK()%s;%s\n", mo, hc_mark(), mc);
+  }
   /* and for a delivered Signal.trap, Ruby code as a finalizer is */
   if (loop_pass_polls(c, body, uncounted, nest)) {
     if (latch) return 1;

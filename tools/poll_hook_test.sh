@@ -1,7 +1,7 @@
 #!/bin/sh
 # --poll-hook (sp_sched.h): test/poll_hook/hook.rb built with the option
-# reaches its hook from a pure loop, a loop that allocates and a recursion;
-# built without it, it never does (the hook is set, no poll calls it).
+# reaches its hook from a pure loop and a loop that allocates, not from a
+# recursion with no loop; built without it, it never does (the hook is set, no poll calls it).
 set -e
 : "${SPINEL:=./bin/spinel}"
 d=$(mktemp -d)

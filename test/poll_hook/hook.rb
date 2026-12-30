@@ -1,7 +1,8 @@
 # --poll-hook: a counted poll at each safe point of a program with no
 # threads calls the program's sp_poll_hook every SPINEL_POLL_EVERY polls.
-# The hook here counts its calls; a pure loop (one poll per 1024 passes: it runs in chunks), a loop that allocates and a
-# recursion with no loop all reach it. Run by tools/poll_hook_test.sh with
+# The hook here counts its calls; a pure loop (one poll per 1024 passes: it runs in chunks) and a loop that
+# allocates reach it; a recursion with no loop does not (the ticks are at
+# loop back-edges only). Run by tools/poll_hook_test.sh with
 # SPINEL_POLL_EVERY=1000 (built with --poll-hook: CRuby has no hook, and
 # the counts print as "some" or "none").
 module Hook

@@ -598,7 +598,7 @@ int poll_pred_quiet(Compiler *c, int pred) {
    for those at each pass anyway. */
 int poll_chunk_loop(Compiler *c, int id) {
   const PollPlanCaches *p = poll_plan_caches(c);
-  if (g_promote_mode || !poll_sig_polls(p) || p->env.uses_threads || p->env.uses_finalizers) return 0;
+  if (g_promote_mode || !poll_sig_polls(p) || p->env.uses_threads || (p->env.uses_finalizers && !p->env.poll_hook_only)) return 0;
   (void)poll_pure_method(c, 0);
   const NodeTable *nt = c->nt;
   int pred = nt_ref(nt, id, "predicate"), body = nt_ref(nt, id, "statements");
@@ -608,7 +608,7 @@ int poll_chunk_loop(Compiler *c, int id) {
 /* May a loop that runs `body`, a block's, poll once per SP_SIG_CHUNK passes: a body as poll_chunk_loop asks for? */
 int poll_chunk_body(Compiler *c, int body) {
   const PollPlanCaches *p = poll_plan_caches(c);
-  if (g_promote_mode || !poll_sig_polls(p) || p->env.uses_threads || p->env.uses_finalizers) return 0;
+  if (g_promote_mode || !poll_sig_polls(p) || p->env.uses_threads || (p->env.uses_finalizers && !p->env.poll_hook_only)) return 0;
   (void)poll_pure_method(c, 0);
   return body < 0 || (!poll_has_loop(c->nt, body) && poll_pure_node(c, body, 0, 1));
 }

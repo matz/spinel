@@ -114,9 +114,15 @@ module CextExtconf
     sources = if objects.empty?
       Shellwords.split(get.call('SRCS')).map { |file| File.expand_path(file, srcdir) }
     else
+      places = [srcdir, *get.call('VPATH').split(/[:\s]+/).map { |path| File.expand_path(path, dir) }, dir].uniq
       objects.map do |object|
-        stem = File.expand_path(object, srcdir).delete_suffix('.o')
-        ['.c', *CextRecord::ASSEMBLY].map { |ext| stem + ext }.find { |candidate| File.file?(candidate) } || stem + '.c'
+        stem = object.delete_suffix('.o')
+        found = nil
+        ['.c', *CextRecord::ASSEMBLY].each do |ext|
+          found = places.map { |place| File.expand_path(stem + ext, place) }.find { |path| File.file?(path) }
+          break if found
+        end
+        found || File.expand_path(stem + '.c', srcdir)
       end
     end.uniq
     raise Refusal, 'extconf did not name its C sources' if sources.empty? || sources.any? { |path| !CextRecord.source?(path) }

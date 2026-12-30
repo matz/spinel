@@ -43320,7 +43320,7 @@ int desugar_builtins(Compiler *c) {
              nt_kind(nt, d) != NK_SingletonClassNode)
         d = par[d];
       const char *dn = d >= 0 && nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
-      if (dn && nt_int(nt, d, "mixin_behind", 0)) dn = nt_str(nt, d, "super_target");
+      if (dn && (nt_int(nt, d, "mixin_behind", 0) || nt_int(nt, d, "enum_alias", 0))) dn = nt_str(nt, d, "super_target");
       const LowerRow *dal = dn ? lower_row_named(LR_ENUM_NAME, dn) : NULL;
       if (!dn || (builtin_enum_name_index(dn) < 0 && !(dal && builtin_enum_name_index(dal->target) >= 0))) continue;
       nt_node_set_str(nt, id, "enum_super_name", dn);
@@ -54342,7 +54342,8 @@ static int ria_makes(const NodeTable *nt, int id, const char *nm) {
   return 0;
 }
 /* Does the alias s of od in the record class up[0] bind the builtin while a method of the program's takes the name
-   after it? Not where one may be there ahead of it, in the class, one above it or a module it mixes in */
+   after it: 1, or -1 where none takes it at all? 0 where one may be there ahead of it, in the class, one above it or a
+   module it mixes in */
 static int ria_taken_after(Compiler *c, int s, const char *od, char **up, int nup, int n0) {
   const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
@@ -54352,7 +54353,12 @@ static int ria_taken_after(Compiler *c, int s, const char *od, char **up, int nu
     int p = par[id], sing = 0;
     while (p >= 0 && !class_def_opens_frame(nt, p) && class_def_record(nt, p) < 0) { sing |= nt_kind(nt, p) == NK_SingletonClassNode; p = par[p]; }
     if (p < 0 || sing) continue;   /* (Object's own is behind the builtin) */
-    if (class_def_is_module(nt, p)) { after = by_module = 1; continue; }
+    if (class_def_is_module(nt, p)) {
+      const char *mk = ria_key(c, p);   /* (the module's own, for an alias in a module) */
+      if (mk && sp_streq(mk, up[0]) && ria_ahead(nt, par, s, id) != 1) return 0;
+      after = by_module = 1;
+      continue;
+    }
     const char *k = ria_key(c, p);
     if (!k || sp_streq(k, "Struct") || sp_streq(k, "Data")) return 0;
     int at = 0;
@@ -54365,7 +54371,25 @@ static int ria_taken_after(Compiler *c, int s, const char *od, char **up, int nu
     const char *cn = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     if (cn && (sp_streq(cn, "include") || sp_streq(cn, "prepend")) && ria_ahead(nt, par, s, id) != 1) return 0;
   }
-  return after;
+  return after ? 1 : -1;
+}
+/* Is name the module mod, or one of the program's whose body includes it, itself or by another? */
+static int ria_brings(Compiler *c, const char *name, const char *mod, int n0, int depth) {
+  const NodeTable *nt = c->nt;
+  if (!name || sp_streq(name, mod)) return name != NULL;
+  for (int m = 0; m < n0 && depth < RIA_CHAIN; m++) {
+    if (!class_def_is_module(nt, m) || !sp_streq(ria_key(c, m), name)) continue;
+    int n = 0, body = class_def_body(nt, m);
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) {
+      const char *cn = nt_kind(nt, st[i]) == NK_CallNode && nt_ref(nt, st[i], "receiver") < 0 ? nt_str(nt, st[i], "name") : NULL;
+      if (!cn || !sp_streq(cn, "include")) continue;
+      int ac = 0; const int *av = nt_call_args(nt, st[i], &ac);
+      for (int a = 0; a < ac; a++)
+        if (nt_kind(nt, av[a]) == NK_ConstantReadNode && ria_brings(c, nt_str(nt, av[a], "name"), mod, n0, depth + 1)) return 1;
+    }
+  }
+  return 0;
 }
 /* The same for an alias of Enumerable's or Comparable's method in a class that includes the module, itself or by a
    class above it (up[], ria_record's chain): does a body of the chain include it ahead of alias s? Not where the
@@ -54373,14 +54397,24 @@ static int ria_taken_after(Compiler *c, int s, const char *od, char **up, int nu
 static int ria_mixes(Compiler *c, int s, const char *od, char **up, int nup, int n0) {
   const NodeTable *nt = c->nt;
   int ar = 0;
-  const char *mod = is_comparable_module_method(od) ? "Comparable" : builtin_enumerable_arity(od, &ar) && !sp_streq(od, "lazy") ? "Enumerable" : NULL;
+  const char *mod = is_comparable_module_method(od) ? "Comparable" : builtin_enumerable_call_arity(od, &ar) && !sp_streq(od, "lazy") ? "Enumerable" : NULL;
   if (!mod || nup == RIA_CHAIN) return 0;
   const int *par = nt_parents((NodeTable *)nt);
   int mixed = 0;
+  /* (a module the program includes in Object: its methods are behind every builtin's) */
+  for (int id = 0; id < n0; id++) {
+    const char *cn = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+    if (!cn || !sp_streq(cn, "include")) continue;
+    int p = par[id], ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    while (p >= 0 && !class_def_opens_frame(nt, p) && nt_kind(nt, p) != NK_SingletonClassNode && nt_kind(nt, p) != NK_BlockNode) p = par[p];
+    for (int a = 0; a < ac && p < 0; a++)
+      if (nt_kind(nt, av[a]) == NK_ConstantReadNode && sp_streq(nt_str(nt, av[a], "name"), up[0])) return 0;
+  }
   for (int m = 0; m < n0; m++) {
-    if (!class_def_is_class(nt, m)) continue;
+    int in_class = class_def_is_class(nt, m);
+    if (!in_class && !class_def_is_module(nt, m)) continue;
     const char *k = ria_key(c, m);
-    int at = 0, sup = class_def_super(nt, m);
+    int at = 0, sup = in_class ? class_def_super(nt, m) : -1;
     while (k && at < nup && !sp_streq(up[at], k)) at++;
     if (!k || at == nup) continue;
     if (sup >= 0 && at == nup - 1) {
@@ -54394,7 +54428,8 @@ static int ria_mixes(Compiler *c, int s, const char *od, char **up, int nup, int
       if (!cn || !sp_streq(cn, "include")) continue;
       int ac = 0; const int *av = nt_call_args(nt, st[i], &ac);
       for (int a = 0; a < ac && !mixed; a++)
-        mixed = nt_kind(nt, av[a]) == NK_ConstantReadNode && sp_streq(nt_str(nt, av[a], "name"), mod) && ria_ahead(nt, par, st[i], s) == 1;
+        mixed = nt_kind(nt, av[a]) == NK_ConstantReadNode && ria_ahead(nt, par, st[i], s) == 1 &&
+                ria_brings(c, nt_str(nt, av[a], "name"), mod, n0, 0);
     }
   }
   return mixed;
@@ -54568,11 +54603,33 @@ int desugar_record_class_aliases(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* Does a statement of body st[0..k) run code that may call the class's methods: any but a def, an alias and a call with
+   no receiver or block (`include M`, `attr_reader :x`, `private`)? */
+static int ria_body_runs(const NodeTable *nt, const int *st, int k) {
+  for (int i = 0; i < k; i++) {
+    NodeKind sk = nt_kind(nt, st[i]);
+    if (sk == NK_DefNode || sk == NK_AliasMethodNode) continue;
+    if (sk != NK_CallNode || nt_ref(nt, st[i], "receiver") >= 0 || nt_ref(nt, st[i], "block") >= 0) return 1;
+    int ac = 0; const int *av = nt_call_args(nt, st[i], &ac);
+    for (int a = 0; a < ac; a++) if (nt_kind(nt, av[a]) == NK_CallNode) return 1;
+  }
+  return 0;
+}
+/* May class statement m reopen a class another statement made, whose instances are there already? */
+static int ria_reopens(Compiler *c, int m, int n0) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  const char *key = ria_key(c, m);
+  for (int o = 0; key && o < n0; o++)
+    if (o != m && (class_def_is_class(nt, o) || class_def_is_module(nt, o)) && sp_streq(ria_key(c, o), key) &&
+        ria_ahead(nt, par, m, o) != 1) return 1;
+  return 0;
+}
 int desugar_record_instance_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, ear = 0;
   for (int m = 0; m < n0; m++) {
-    if (!class_def_is_class(nt, m) && class_def_record(nt, m) < 0) continue;
+    if (!class_def_is_class(nt, m) && !class_def_is_module(nt, m) && class_def_record(nt, m) < 0) continue;
     int body = class_def_body(nt, m), n = 0, kind = -1, nup = 0, made = -1;
     char *up[RIA_CHAIN];
     const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
@@ -54580,12 +54637,17 @@ int desugar_record_instance_aliases(Compiler *c) {
       const char *nw = NULL, *od = NULL;
       alias_pair_names(nt, st[k], &nw, &od);
       if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#')) continue;
-      if (ria_arity(od, 0) < 0 && !sp_streq(od, "each") && !builtin_enumerable_arity(od, &ear) && !is_comparable_module_method(od)) continue;
+      if (ria_arity(od, 0) < 0 && !sp_streq(od, "each") && !builtin_enumerable_call_arity(od, &ear) && !is_comparable_module_method(od)) continue;
       if (kind < 0) kind = ria_record(c, ria_key(c, m), n0, up, &nup, &made);
       int argc = kind ? ria_arity(od, kind == 2) : -1, bare = 0, named = 0;
       int mixed = !kind && ria_mixes(c, st[k], od, up, nup, n0);   /* (its arguments by a rest) */
       int senum = kind == 1 && argc < 0 && ria_struct_enum(c, od, up, nup, n0);
-      if ((argc < 0 && !mixed && !senum) || !ria_taken_after(c, st[k], od, up, nup, n0) || sca_name_taken(nt, od, n0)) continue;
+      if (argc < 0 && !mixed && !senum) continue;
+      /* (an alias of Enumerable's own binds no method of the program's, whether or not one takes the name later) */
+      int taken = ria_taken_after(c, st[k], od, up, nup, n0);
+      if (!taken || (taken < 0 && !mixed) || sca_name_taken(nt, od, n0)) continue;
+      /* (an Enumerator's size is the aliased one from where the alias is made on: class_size_aliased) */
+      if (taken < 0 && sp_streq(nw, "size") && (ria_body_runs(nt, st, k) || ria_reopens(c, m, n0))) continue;
       for (int j = 0; j < k; j++) {
         const char *w = nt_kind(nt, st[j]) == NK_CallNode && nt_ref(nt, st[j], "receiver") < 0 ? nt_str(nt, st[j], "name") : NULL;
         if (!w || !visibility_of_name(w)) continue;
@@ -54596,6 +54658,7 @@ int desugar_record_instance_aliases(Compiler *c) {
       if (named) continue;
       int s = st[k], out2[2] = { ria_forwarder(nt, s, nw, od, argc), -1 };
       if (senum) ria_struct_enum_body(nt, out2[0], nt_name_hold(nt, od));
+      if (mixed) nt_node_set_int(nt, out2[0], "enum_alias", 1);   /* (its super is a site of Enumerable's method: desugar_builtins) */
       if (bare) {   /* (a bare `private` ahead is not the alias's: it has the visibility of the method it names) */
         int sym = fwd_new_node_like(nt, s, "SymbolNode");
         nt_node_set_str(nt, sym, "value", nt_str(nt, out2[0], "name"));

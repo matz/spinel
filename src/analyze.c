@@ -36880,6 +36880,14 @@ static void mark_enum_super(NodeTable *nt, int n, const char *mn) {
   nt_pass_flag_set(nt, n, NT_PF_ENUM_SUPER);
 }
 
+/* Has class ci, or one below it, a method m of the program's (its own, or one it inherits)? An alias's Enumerator
+   calls the name the alias took, which without one is Enumerable's. */
+static int class_or_below_defines(Compiler *c, int ci, const char *m) {
+  int nd = 0, has = comp_method_in_chain(c, ci, m, NULL) >= 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = 0; i < nd && !has; i++) has = comp_method_in_chain(c, ds[i], m, NULL) >= 0;
+  return has;
+}
 /* Does Enumerable's method mn, given argc arguments and no block, answer an Enumerator of its own call? */
 static int enum_blockless_enumerates(const char *mn, int argc) {
   static const char *const none[] = { "each_with_index", "reverse_each", "find_index", "find_all", "select", "filter",
@@ -37116,7 +37124,8 @@ static void lower_builtin_supers(Compiler *c) {
     int kfn = path == BSP_KERNEL;
     /* (the method's own block, which it may have been given none of: the call with none is an Enumerator's) */
     int calls_again = enum_super && !reopen_enum && !prog_enum && st->class_id >= 0 && comp_enum_reaches(c, st->class_id) &&
-                      (enum_blockless_enumerates(mname, 0) || enum_blockless_enumerates(mname, 1));
+                      (enum_blockless_enumerates(mname, 0) || enum_blockless_enumerates(mname, 1)) &&
+                      (sp_streq(mname, comp_scope_user_name(st)) || class_or_below_defines(c, st->class_id, mname));
     if (calls_again && super_hands_own_block(c, s, blk)) blk = -1;
     /* (a `super(...)` that passes what a bare super does, SAS_BARE, is spelled as one: the slots the calls' arity gave
        the `...`, the keywords among them, and the block, lower_super_call's) */

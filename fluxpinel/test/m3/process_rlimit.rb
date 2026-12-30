@@ -95,6 +95,33 @@ cur_obj = Object.new
 cur_obj.define_singleton_method(:to_int) { calls += 1; c_soft }
 Process.setrlimit(:CORE, cur_obj)
 p [:setrlimit_to_int_calls, calls]
+# Exercise the unsigned half even when the host's core limit is small.
+# An invalid resource lets both conversions run without changing a limit.
+wide = (2**63 rescue nil)
+if wide
+  wrapped = Object.new
+  wrapped.define_singleton_method(:to_int) { wide }
+  errors = [wide, wrapped].map do |limit|
+    Process.setrlimit(:NOPE, limit, :INFINITY)
+  rescue ArgumentError, RangeError => e
+    e.class
+  end
+  p errors.first == errors.last
+else
+  p true
+end
+class MissingLimit
+  def respond_to_missing?(name, priv)
+    p name if name == :to_int
+    false
+  end
+  def method_missing(name, *args) = super
+end
+begin
+  Process.setrlimit(:NOPE, MissingLimit.new)
+rescue TypeError => e
+  p e.class
+end
 res_obj = Object.new
 res_obj.define_singleton_method(:to_str) { "CORE" }
 p [:getrlimit_to_str, Process.getrlimit(res_obj) == Process.getrlimit(:CORE)]

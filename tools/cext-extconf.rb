@@ -68,9 +68,30 @@ module CextExtconf
         end
       end
     end
-    scripts.map { |script| recipe(File.join(target, File.dirname(script.delete_prefix(root + '/')), 'Makefile')) }
+    scripts.map do |script|
+      dir = File.dirname(script.delete_prefix(root + '/'))
+      made = recipe(File.join(target, dir, 'Makefile'))
+      dir == 'ext' ? made : in_place(root, dir.delete_prefix('ext/'), made)
+    end
   rescue Errno::ENOENT => error
     raise Refusal, "C extension needs [cext.*] in spin.toml or a host CRuby: #{error.message}"
+  end
+
+  # A gem with ext/ on the load path can require the extension beside its Makefile.
+  def in_place(root, dir, made)
+    installed = made.fetch('require')
+    local = File.join(dir, made.fetch('name'))
+    return made if local == installed
+    found = false
+    Dir.glob(File.join(root, 'lib/**/*.rb')).each do |file|
+      File.binread(file).each_line do |line|
+        match = line.match(/^\s*(?:Kernel\.)?require(?:\s+|\s*\(\s*)["']([^"']+)["']/)
+        next unless match
+        return made if match[1] == installed
+        found = true if match[1] == local
+      end
+    end
+    found ? made.merge('require' => local) : made
   end
 
   def variables(path)

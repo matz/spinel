@@ -102,4 +102,20 @@ Dir.mktmpdir('spinel-extconf-configure-') do |dir|
     previous ? ENV['SPIN_CEXT_RUBY'] = previous : ENV.delete('SPIN_CEXT_RUBY')
   end
 end
+Dir.mktmpdir('spinel-extconf-place-') do |dir|
+  root = File.join(dir, 'gem')
+  ext = File.join(root, 'ext/digest/crc')
+  lib = File.join(root, 'lib')
+  FileUtils.mkdir_p(ext)
+  FileUtils.mkdir_p(lib)
+  File.write(File.join(ext, 'crc_ext.c'), 'void Init_crc_ext(void) {}')
+  File.write(File.join(ext, 'extconf.rb'), "require 'mkmf'\ncreate_makefile('crc_ext')\n")
+  feature = -> { CextExtconf.configure(root, cache: File.join(dir, 'cache'), cc: 'cc').first.fetch('require') }
+  File.write(File.join(lib, 'crc.rb'), "# require 'digest/crc/crc_ext'\n")
+  raise 'comment moved the extension' unless feature.call == 'crc_ext'
+  File.write(File.join(lib, 'crc.rb'), "  require('digest/crc/crc_ext')\n")
+  raise 'missed the in-place extension' unless feature.call == 'digest/crc/crc_ext'
+  File.write(File.join(lib, 'both.rb'), "require \"crc_ext\"\n")
+  raise 'lost the installed feature' unless feature.call == 'crc_ext'
+end
 puts 'extconf Makefile flags: OK'

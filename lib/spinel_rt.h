@@ -3498,8 +3498,8 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 }
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
-  const char *s = sp_re_escape_operand(v);
-  uint32_t flags = sp_rbval_is_string(v) ? sp_re_union_str_flag(sp_rbval_string_bytes(v)) : 0;
+  uint32_t flags = 0;
+  const char *s = v.tag == SP_TAG_SYM ? sp_re_escape_operand(v) : sp_re_union_operand_f(v, &flags);
   return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), flags));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its

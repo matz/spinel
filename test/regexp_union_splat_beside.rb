@@ -90,3 +90,8 @@ bn.pop
 e { Regexp.union(bn).encoding }
 e { Regexp.union(*bn).encoding }
 e { Regexp.union(*bn, "a").encoding }
+class Bin; def to_str = (puts "to_str"; "\xC3\xA9".b); end
+def ub(*a) = Regexp.union(*a)
+e { ub(Bin.new).encoding }
+e { ub(Bin.new, "a").encoding }
+e { Regexp.union(:"a.b") }

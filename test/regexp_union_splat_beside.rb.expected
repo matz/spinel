@@ -51,3 +51,8 @@ TypeError: no implicit conversion of Integer into String
 #<Encoding:BINARY (ASCII-8BIT)>
 #<Encoding:BINARY (ASCII-8BIT)>
 #<Encoding:BINARY (ASCII-8BIT)>
+to_str
+#<Encoding:BINARY (ASCII-8BIT)>
+to_str
+#<Encoding:BINARY (ASCII-8BIT)>
+/a\.b/

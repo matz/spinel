@@ -30602,7 +30602,7 @@ static void cpoly_cases_n(Compiler *c, int id, const char *name, int argc, const
   if (ps->include) cpoly_family(p, cap, PB_INCLUDE_CASES);
   if (ps->arr_index && argc == 1) cpoly_family(p, cap, PB_ARR_INDEX);
   if (ps->intersect) cpoly_family(p, cap, PB_INTERSECT);
-  if (ps->strftime) cpoly_family(p, cap, PB_STRFTIME);
+  if (ps->strftime && (ps->ncand == 0 || ret == TY_STRING || ret == TY_POLY)) cpoly_family(p, cap, PB_STRFTIME);
   /* a Hash's `[]` or fetch, by the key's kind */
   int aref = (sp_streq(name, "[]") && argc == 1 && splat_a < 0) ||
              (sp_streq(name, "fetch") && (argc == 1 || argc == 2) && splat_a < 0 &&
@@ -31018,10 +31018,11 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     Scope *ks = &c->scopes[pfi >= 0 ? pfi : mi];
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
-    if (splat_a >= 0 && !L.gather && !p->splat_refuse) p->splat_refuse = 1;
     PolyArgFit fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, &kw);
+    int gather = L.gather;
     arg_layout_free(&L);
     if (fits == PAF_DROP) continue;
+    if (splat_a >= 0 && !gather && !p->splat_refuse) p->splat_refuse = 1;
     if (fits == PAF_UNFIT_DECL) { cpoly_add(p, &cap, PA_UNFIT, k, mi, TY_UNKNOWN, PC_VOID); continue; }
     TyKind mret = repr_method_ret_ty(ks);
     int conv = is_setter_val || ty_is_nil_or_void(mret) || method_is_void(ks) ? PC_VOID
@@ -31253,7 +31254,9 @@ static void cpoly_defaults0(Compiler *c, int id, const char *name, const PolySpe
      the class, enum_split_build, where no builtin Array comes) */
   if (sp_streq(name, "__enum_to_a") && (ret == TY_POLY || ret == TY_POLY_ARRAY)) cpoly_family(p, cap, PB_N_ENUM_TO_A);
   if (sp_streq(name, "signal") || sp_streq(name, "broadcast")) cpoly_family(p, cap, PB_N_CONDVAR);
-  if (blockless && (sp_streq(name, "name") || sp_streq(name, "report_on_exception") || sp_streq(name, "abort_on_exception") || boxed_thread_method_fn(name, 0)))
+  if (blockless && (sp_streq(name, "name") || sp_streq(name, "report_on_exception") || sp_streq(name, "abort_on_exception") ||
+                    (boxed_thread_method_fn(name, 0) &&
+                     (ret == TY_POLY || (sp_streq(name, "priority") && ret == TY_INT) || (sp_streq(name, "stop?") && ret == TY_BOOL)))))
     cpoly_family(p, cap, PB_N_THREAD_READER);
 }
 

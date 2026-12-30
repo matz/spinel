@@ -106,6 +106,7 @@ static inline SIGNED_VALUE sp_cext_fix2long(VALUE v) {
 #define RB_INT2FIX INT2FIX
 #define FIX2ULONG(v) ((unsigned long)FIX2LONG(v))
 int rb_num2int(VALUE);
+VALUE rb_Integer(VALUE);
 VALUE rb_ll2inum(long long);
 VALUE rb_float_new(double);
 #define NUM2INT(v) rb_num2int((VALUE)(v))

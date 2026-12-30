@@ -774,6 +774,28 @@ void rb_check_type(VALUE value,int type) {
     const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));
     rb_raise(rb_eTypeError,"wrong argument type %s (expected %s)",name,type_name(type));
 }
+extern sp_RbVal sp_kernel_Integer_val(sp_RbVal,sp_int,int);
+static VALUE try_to_int(VALUE v) { return rb_funcall(v,rb_intern("to_int"),0); }
+VALUE rb_Integer(VALUE v) {
+    if(RB_TYPE_P(v,T_OBJECT)) {
+        if(rb_obj_respond_to(v,rb_intern("to_int"),1)) {
+            int state;
+            VALUE saved=rb_errinfo();
+            VALUE n=rb_protect(try_to_int,v,&state);
+            if(state)rb_set_errinfo(saved);
+            else if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
+        }
+        VALUE s=rb_check_convert_type(v,T_STRING,"String","to_str");
+        if(!NIL_P(s))v=s;
+        else if(rb_obj_respond_to(v,rb_intern("to_i"),1)) {
+            VALUE n=rb_funcall(v,rb_intern("to_i"),0);
+            if(FIXNUM_P(n) || RB_TYPE_P(n,T_BIGNUM))return n;
+            const char *name=rb_obj_classname(v);
+            rb_raise(rb_eTypeError,"can't convert %s to Integer (%s#to_i gives %s)",name,name,rb_obj_classname(n));
+        } else rb_raise(rb_eTypeError,"can't convert %s into Integer",rb_obj_classname(v));
+    }
+    return sp_cext_value(sp_kernel_Integer_val(integer_part(v),0,1));
+}
 VALUE rb_ll2inum(long long number) { return sp_cext_value(sp_box_int(number)); }
 VALUE rb_float_new(double number) { return sp_cext_value(sp_box_float(number)); }
 /* the extension is about to write the bytes: what was cached of them is dropped now */

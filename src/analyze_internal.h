@@ -2005,7 +2005,7 @@ int lr_name_makes_code(const char *name);   /* a builtin name that hands back co
 int pum_name_is_implicit_callback(const char *nm);   /* the names builtin code calls back unspelled, builtin method names left out */
 /* The fixpoint's rounds infer the methods a run may reach alone (analyze.c; SPINEL_REACH_SKIP=0 infers them all) */
 int an_reach_skip_on(void);
-void an_reach_live_update(Compiler *c);
+int an_reach_live_update(Compiler *c, int ask);
 void an_reach_park(Compiler *c);
 void an_reach_settle(Compiler *c);
 int sym_block_override_counts(Compiler *c, int id, int *lo, int *hi);
@@ -2325,6 +2325,7 @@ extern int g_enum_late;
 int promote_boxed_var_read(Compiler *c, int v);
 int call_answer_may_be_nil(Compiler *c, int v);
 void cr_literal_locals_build(Compiler *c);
+void cr_literal_locals_drop(void);   /* none known, until the next build */
 #ifndef SP_CODEGEN_TU
 void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
 #endif

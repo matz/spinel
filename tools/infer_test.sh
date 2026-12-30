@@ -1332,6 +1332,12 @@ part_3a() {
   compile_c test/infer/class_method_table_arg.rb m.c || return 1
   grep -Eq 'sp_PtrArray \* *lv_rows' "$tmp/m.c" || { echo "infer-test: FAIL (a table passed to a class method lost its typed representation)"; grep -E 'sp_M_s_consume\(' "$tmp/m.c" | head -1; ok=0; };
   grep -Eq 'static (inline )?((__attribute__\(\(always_inline\)\)|SP_ALWAYS_INLINE) )?sp_int sp_F_s_mul\(sp_o?int [A-Za-z_]+, sp_o?int [A-Za-z_]+\)' "$tmp/m.c" || { echo "infer-test: FAIL (a helper reading an element of the table bound a boxed parameter)"; grep -E 'sp_F_s_mul\(' "$tmp/m.c" | head -1; ok=0; };
+  compile_c test/infer/class_beside_unreached_package.rb cup.c || return 1
+  grep -A4 'struct sp_Base_s {' "$tmp/cup.c" | grep -Eq '^ +sp_int iv_n;' || { echo "infer-test: FAIL (a package method nothing reaches boxed what the program's own initialize takes)"; grep -A4 'struct sp_Base_s {' "$tmp/cup.c"; ok=0; };
+  compile_c test/infer/boxed_eq_beside_unreached_package.rb beq.c || return 1
+  grep -Eq 'sp_bool sp_Box_same_p\(' "$tmp/beq.c" || { echo "infer-test: FAIL (the == of a package class nothing builds boxed a program's own comparison)"; grep -E 'sp_Box_same_p\(' "$tmp/beq.c" | head -1; ok=0; };
+  compile_c test/infer/header_hash_beside_unsent_request.rb hdr.c || return 1
+  grep -A3 '^struct sp_Headers_s {' "$tmp/hdr.c" | grep -Eq 'sp_StrPolyHash \* *iv_header;' || { echo "infer-test: FAIL (a request never sent boxed the headers of a program's own class)"; grep -A3 '^struct sp_Headers_s {' "$tmp/hdr.c"; ok=0; };
   compile_c test/infer/const_float_table_arg.rb cft.c || return 1
   grep -Eq 'sp_Curve_s_land\(sp_PtrArray \* *lv_table,' "$tmp/cft.c" || { echo "infer-test: FAIL (a constant table of Float rows passed to a class method stayed a boxed poly array)"; grep -E 'sp_Curve_s_land\(' "$tmp/cft.c" | head -1; ok=0; };
   grep -Eq 'sp_o?float sp_Curve_s_spline\(sp_FloatArray \* *lv_xs, sp_FloatArray \* *lv_ys, sp_float lv_v\)' "$tmp/cft.c" || { echo "infer-test: FAIL (a row of a constant Float table bound a boxed parameter or return)"; grep -E 'sp_Curve_s_spline\(' "$tmp/cft.c" | head -1; ok=0; };

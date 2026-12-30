@@ -62,6 +62,36 @@ class Resolv
     nil
   end
 
+  def initialize(resolvers = nil)
+    @resolvers = resolvers || [Hosts.new, SystemResolver.new]
+  end
+
+  def getaddress(name)
+    each_address(name) { |address| return address }
+    raise ResolvError, "no address for #{name}"
+  end
+
+  def getaddresses(name)
+    ret = []
+    each_address(name) { |address| ret << address }
+    ret
+  end
+
+  def each_address(name)
+    if AddressRegex.match?(name)
+      yield name
+      return
+    end
+    yielded = false
+    @resolvers.each do |resolver|
+      resolver.each_address(name) do |address|
+        yielded = true
+        yield address.to_s
+      end
+      return if yielded
+    end
+  end
+
   class Hosts
     # CRuby's Windows answer comes from the registry (win32/resolv); this is
     # the path that answer has unless an administrator moved it.

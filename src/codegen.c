@@ -26218,6 +26218,9 @@ static int obj_valeq_user_scope(Compiler *c, int k, int *defcls_out, int *obj_pa
   return mi;
 }
 
+/* Does the body of the `<=>` mi ask ==: by a call of it, or by Object#<=>, which
+   asks == of the two objects? A super that reaches Object#<=> is by now the call
+   `self <=> o`. */
 int cmp_body_asks_eq(Compiler *c, int mi) {
   if (mi < 0 || mi >= c->nscopes) return 0;
   int def = c->scopes[mi].def_node;
@@ -26227,7 +26230,10 @@ int cmp_body_asks_eq(Compiler *c, int mi) {
   const int *calls = nt_nodes_of_kind(c->nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {
     const char *nm = nt_str(c->nt, calls[i], "name");
-    if (!nm || !(sp_streq(nm, "==") || sp_streq(nm, "!="))) continue;
+    if (!nm) continue;
+    int recv = nt_ref(c->nt, calls[i], "receiver");
+    if (!(sp_streq(nm, "==") || sp_streq(nm, "!=") ||
+          (sp_streq(nm, "<=>") && recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode))) continue;
     for (int p = par[calls[i]]; p >= 0; p = par[p])
       if (p == def) return 1;
   }

@@ -11586,6 +11586,25 @@ static void emit_arg_spread(Compiler *c, int v) {
   else if (kw_splat_bad_cls(c, t)) emit_kw_splat_bad_operand(c, v);
 }
 
+/* Copy a `**` hash operand into its own storage so a later argument or
+   default cannot mutate it in place before binding. */
+static void emit_kw_splat_snapshot(Compiler *c, int v, int start) {
+  if (view_copied(v)) return;
+  int t = ran_first_temp_of(v);
+  if (t < 0) return;
+  Repr r = repr_of(c, v);
+  if (r.kind != RK_BOXED && !ty_is_hash(r.as_ty)) return;
+  char name[24]; snprintf(name, sizeof name, "_t%d", t);
+  t = spread_copy_temp(c, v, start, name);
+  view_mark_copied(v, start);
+  emit_indent(g_pre, g_indent);
+  if (r.kind == RK_BOXED)
+    buf_printf(g_pre, "if (_t%d.tag != SP_TAG_NIL) _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH);\n",
+               t, t, t);
+  else
+    buf_printf(g_pre, "if (_t%d) _t%d = sp_%sHash_dup(_t%d);\n", t, t, ty_hash_cname(r.as_ty), t);
+}
+
 /* A dynamic call can use the whole keyword Hash or bind the individual
    arguments. Keep each operand as the literal encounters it. */
 void emit_kw_arg_first(Compiler *c, int elem, int snapshot) {
@@ -11601,18 +11620,7 @@ void emit_kw_arg_first(Compiler *c, int elem, int snapshot) {
   emit_arg_spread(c, v);
   /* A later expression can mutate the source before an initializer binds
      it. Copy the storage without calling a subclass's initialize_copy. */
-  int t = ran_first_temp_of(v);
-  if (!snapshot || t < 0) return;
-  Repr r = repr_of(c, v);
-  if (r.kind != RK_BOXED && !ty_is_hash(r.as_ty)) return;
-  char name[24]; snprintf(name, sizeof name, "_t%d", t);
-  t = spread_copy_temp(c, v, start, name);
-  view_mark_copied(v, start);
-  if (r.kind == RK_BOXED)
-    buf_printf(g_pre, "if (_t%d.tag != SP_TAG_NIL) _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, sp_box_nil()), SP_BUILTIN_POLY_POLY_HASH);\n",
-               t, t, t);
-  else
-    buf_printf(g_pre, "if (_t%d) _t%d = sp_%sHash_dup(_t%d);\n", t, t, ty_hash_cname(r.as_ty), t);
+  if (snapshot) emit_kw_splat_snapshot(c, v, start);
 }
 
 /* A parameter binder can read a keyword's value directly. Hold every
@@ -11652,9 +11660,19 @@ int arg_may_raise(Compiler *c, int v) {
 static void args_run(Compiler *c, const int *argv, int argc, int raising) {
   int nv = 0; char *ds = NULL;
   int *vals = source_values(c->nt, argv, argc, &nv, &ds);
+  int last_eff = -1;
+  for (int i = 0; i < nv; i++)
+    if (subtree_has_side_effect(c, vals[i])) last_eff = i;
   for (int i = 0; i < nv; i++) {
-    emit_arg_first(c, vals[i], raising && arg_may_raise(c, vals[i]) ? 2 : value_rebound(c, vals, ds, nv, i, NULL, 0), g_pre);
-    if (ds[i] == 1) emit_arg_spread(c, vals[i]);
+    int start = g_argov.n;
+    int snap = ds[i] == 1 && i < last_eff;
+    int rb = raising && arg_may_raise(c, vals[i]) ? 2 :
+             snap || value_rebound(c, vals, ds, nv, i, NULL, 0);
+    emit_arg_first(c, vals[i], rb, g_pre);
+    if (ds[i] == 1) {
+      emit_arg_spread(c, vals[i]);
+      if (snap) emit_kw_splat_snapshot(c, vals[i], start);
+    }
   }
   free(vals); free(ds);
 }

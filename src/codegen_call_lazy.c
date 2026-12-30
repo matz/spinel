@@ -753,7 +753,7 @@ static int lazy_pipe_classify_src(LazyPipeCtx *P) {
   P->src_is_intarr = (sr.elem == TY_INT);
   P->src_is_enum = (st == TY_ENUMERATOR);
   /* a boxed source streams as an Enumerator over it (sp_poly_lazy_src) */
-  P->src_is_poly = (st == TY_POLY && !(diag_user_defines(c, P->id, "lazy") && an_lazy_user_live(c)));
+  P->src_is_poly = (st == TY_POLY && !(diag_user_defines(c, P->id, "lazy") && an_lazy_user_live_at(c, P->lazy_src)));
   if (P->src_is_poly) P->src_is_enum = 1;
   /* a String Range streams the same way once boxed, an endless one by succ */
   P->src_is_srange = (st == TY_STR_RANGE);
@@ -1426,6 +1426,8 @@ static void lazy_pipe_emit_epilogue(const LazyPipeCtx *P, Buf *b) {
   /* bare `first` yields the element itself, nil when the chain ran dry */
   else if (P->is_first && P->count_node < 0)
     buf_printf(b, "(sp_PolyArray_length(_t%d) ? sp_PolyArray_get(_t%d, 0) : sp_box_nil())", P->tres, P->tres);
+  /* (a chain over a boxed receiver, `(x..).lazy` with x a block's parameter, is typed boxed) */
+  else if (repr_of(P->c, P->id).kind == RK_BOXED) buf_printf(b, "sp_box_poly_array(_t%d)", P->tres);
   else buf_printf(b, "_t%d", P->tres);
 }
 

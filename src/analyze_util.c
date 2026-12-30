@@ -3519,6 +3519,7 @@ static int lazy_name_is_programs(Compiler *c, int call) {
   if (!any) return 0;
   /* (a receiver of one class: whether its own lookup reaches the program's; any other receiver may be one) */
   int recv = nt_ref(c->nt, call, "receiver");
+  if (cplan_builtin_call(c, call)) return 0;
   TyKind t = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
@@ -6838,6 +6839,11 @@ int an_lazy_user_live(Compiler *c) {
     if (call_target(c, -1, k, "lazy", CT_METHODS, NULL) >= 0 || call_attr_target(c, -1, k, "lazy", 0, &ml)) return 1;
   }
   return 0;
+}
+/* See analyze.h. */
+int an_lazy_user_live_at(Compiler *c, int src) {
+  src = nt_paren_single(c->nt, src);
+  return !(src >= 0 && nt_int(c->nt, src, "lazy_builtin", 0)) && an_lazy_user_live(c);
 }
 /* See analyze.h. */
 int an_proc_binding_poly_user(Compiler *c) { return an_user_recv_defines_method(c, "binding"); }

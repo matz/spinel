@@ -88294,6 +88294,14 @@ int desugar_lazy_values(Compiler *c) {
   int base = nt->count;
   int own = lzv_own(nt), mm = lzv_method_missing(nt);
   for (int i = 0; i < n; i++) if (lzv_call(nt, ids[i]) && !lzv_forced_in_place(nt, ids[i]) && lzv_lazy_known(nt, ids[i], own, mm)) hold[nh++] = ids[i];
+  /* (a chain a loop forces where it stands stays as written: `lazy` of a Range literal is the builtin's there, not the
+     class's own, also where the Range's ends are boxed and it could be any object) */
+  for (int i = 0; !own && !mm && i < n; i++) {
+    int src = nt_paren_single(nt, nt_ref(nt, ids[i], "receiver"));
+    if (src < 0 || nt_kind(nt, src) != NK_RangeNode || !lzv_call(nt, ids[i]) || !lzv_forced_in_place(nt, ids[i])) continue;
+    nt_mark_builtin_call(nt, ids[i]);
+    nt_node_set_int(nt, src, "lazy_builtin", 1);
+  }
   int sup[32], ns = own == 1 ? lzv_def_supers(nt, sup, 32) : 0;
   for (int i = 0; i < ns; i++) {
     /* (one the first compile did not meet has a method of the program's to call) */

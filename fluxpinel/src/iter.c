@@ -754,6 +754,9 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       FX_STOP();
       if (sp_poly_truthy(y)) { *out = find ? v : sp_box_int(i); return 1; }
     }
+    /* The fallback runs after the walk and can add a key. */
+    fx_hash_walked(&fx_seq_mark);
+    fx_seq_mark = -1;
     *out = (find && argc == 1 && argv[0].tag != SP_TAG_NIL) ? fx_send(argv[0], "call", 0, NULL) : sp_box_nil();
     return 1;
   }

@@ -344,6 +344,14 @@ static void fx_remove_method(FxClass *k, int singleton, sp_sym name) {
   FxMethodTable *t = singleton ? &k->smethods : &k->methods;
   int i = 0;
   while (i < t->n && (t->items[i]->name != name || t->items[i]->kind == FX_M_UNDEF)) i++;
+  /* A private function of Kernel has no entry until the program
+     replaces it. Removing the replacement also hides the builtin.
+     The module function remains available. */
+  if (!singleton && k == fx_builtin("Kernel") && fx_kernel_private(sp_sym_to_s(name)) &&
+      (i < t->n || !fx_undef_in(k, name, 0))) {
+    fx_undef(k, 0, name);
+    return;
+  }
   if (i == t->n)
     sp_raise_cls("NameError", sp_sprintf("method '%s' not defined in %s", sp_sym_to_s(name), k->name));
   for (; i + 1 < t->n; i++) t->items[i] = t->items[i + 1];

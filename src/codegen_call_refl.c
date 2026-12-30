@@ -587,6 +587,22 @@ int refl_names_may_list(Compiler *c, const ReflNames *r) {
   return n;
 }
 
+/* Does a module singleton class cid is extended with set the visibility of a name of its by a word the run decides
+   (`private :m if x`)? The list takes a module's word as run, so such an object's own list leaves its modules out,
+   and the class's method of the name stays as it is. */
+static int refl_extended_vis_unsure(Compiler *c, int cid) {
+  ReflNames all = {0};
+  refl_own_instance_methods(c, cid, 1, 1, 1, 1, &all);
+  int *mods = NULL, cap = 0, n = class_mixin_set(c, cid, &mods, &cap), unsure = 0;
+  for (int i = 0; i < all.n && !unsure; i++) {
+    if (elab_method_vis_words_sure(c, all.v[i])) continue;
+    for (int j = 0; j < n && !unsure; j++) unsure = elab_history_vis_word(c, mods[j], 0, all.v[i]);
+  }
+  free(mods);
+  refl_free(&all);
+  return unsure;
+}
+
 /* The names obj.methods(false) / public_methods(false) /
    singleton_methods(false) answer for an instance of `cid`: the singleton
    methods the object has of its own (public and protected), and for
@@ -600,7 +616,7 @@ static void refl_object_own_methods(Compiler *c, int id, int cid, const char *na
   mtab_build_enter(c);
   if (c->classes[cid].is_singleton_of) {
     /* (by_vis: the modules the object is extended with are its own too, and hide the class's method of a name) */
-    refl_own_instance_methods(c, cid, pub, prot, priv, by_vis, r);
+    refl_own_instance_methods(c, cid, pub, prot, priv, by_vis && !refl_extended_vis_unsure(c, cid), r);
     for (int i = 0; i < r->n; i++) r->show[i] |= REFL_OWN;   /* (the object's own, whatever the class's cells say of the name) */
     k = c->classes[cid].is_singleton_of - 1;
   }

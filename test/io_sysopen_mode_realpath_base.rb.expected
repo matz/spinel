@@ -1,0 +1,36 @@
+:ok
+:ok
+:ok
+:ok
+Errno::EEXIST: File exists @ rb_sysopen - D/f
+ArgumentError: invalid access mode zz
+:ok
+:ok
+:ok
+:ok
+:ok
+TypeError: no implicit conversion of Symbol into String
+ArgumentError: invalid access mode 
+Errno::ENOENT: No such file or directory @ rb_sysopen - D/none
+:ok
+"100600"
+:ok
+"100000"
+:ok
+:ok
+TypeError: no implicit conversion of O into String
+TypeError: no implicit conversion of Array into String
+ArgumentError: invalid access mode q
+true
+"/"
+true
+Errno::ENOENT: No such file or directory @ rb_check_realpath_internal - f
+Errno::ENOENT: No such file or directory @ rb_check_realpath_internal - D/nope
+true
+true
+"/"
+"/usr"
+"/usr"
+true
+true
+TypeError: no implicit conversion of Integer into String

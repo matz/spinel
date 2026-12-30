@@ -3511,6 +3511,9 @@ mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v);
    Everything else is the strict String slot's protocol, unchanged. */
 const char *sp_Dir_path(sp_Dir *d);
 const char *sp_poly_arg_path_slow(sp_RbVal v);   /* lib/sp_poly_cold.c */
+/* File.realpath(path, base), and File.realdirpath where dir; IO.sysopen(path, mode, perm). lib/sp_poly_cold.c */
+const char *sp_file_realpath2(sp_RbVal path, sp_RbVal base, int dir);
+sp_int sp_io_sysopen_boxed(sp_RbVal path, sp_RbVal mode, sp_RbVal perm);
 static SP_INLINE const char *sp_poly_arg_path(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_path_slow(v);

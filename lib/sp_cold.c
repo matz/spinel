@@ -11299,7 +11299,7 @@ sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm) {SP_GC_ROOT_ST
   /* flags are CRuby's File::Constants (O_* on this platform); 0 is O_RDONLY.
      They were dropped at codegen and every sysopen was O_RDONLY -- a FIFO
      opened for writing hung waiting for a writer of its own (#4206). */
-  int fd = open(path ? path : "", (int)flags, (mode_t)(perm ? perm : 0666));
+  int fd = open(path ? path : "", (int)flags, (mode_t)perm);
   if (fd < 0) {
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   }

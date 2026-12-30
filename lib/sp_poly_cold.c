@@ -4448,6 +4448,32 @@ static int sp_process_mode_flags(sp_RbVal mode) {
     default: return -1;
   }
 }
+/* A base that is nil, or a path that is absolute, leaves the path as it is. */
+const char *sp_file_realpath2(sp_RbVal path, sp_RbVal base, int dir) {
+  SP_GC_ROOT_RBVAL(path); SP_GC_ROOT_RBVAL(base);
+  const char *p = sp_poly_arg_path(path); SP_GC_ROOT_STR(p);
+  const char *b = base.tag == SP_TAG_NIL ? NULL : sp_poly_arg_path(base); SP_GC_ROOT_STR(b);
+  if (b && !sp_file_absolute_path_p(p)) p = sp_file_join((const char *[]){b, p}, 2);
+  return dir ? sp_file_realdirpath(p) : sp_file_realpath(p);
+}
+/* The mode as File.open reads it: flags, or a String of its letters; nil is "r", and a perm that is nil 0666. */
+sp_int sp_io_sysopen_boxed(sp_RbVal path, sp_RbVal mode, sp_RbVal perm) {
+  SP_GC_ROOT_RBVAL(path); SP_GC_ROOT_RBVAL(mode); SP_GC_ROOT_RBVAL(perm);
+  const char *p = sp_poly_arg_path(path); SP_GC_ROOT_STR(p);
+  sp_int pm = perm.tag == SP_TAG_NIL ? 0666 : sp_poly_arg_int_chk(perm), fl = O_RDONLY;
+  int ok = mode.tag == SP_TAG_NIL;
+  if (mode.tag == SP_TAG_INT || mode.tag == SP_TAG_FLT) { fl = sp_poly_arg_int_chk(mode); ok = 1; }
+  else if (mode.tag == SP_TAG_OBJ && mode.cls_id >= 0 && mode.v.p && sp_obj_to_int_fn) {
+    sp_int v = sp_obj_to_int_fn((int)mode.cls_id, mode.v.p, &ok);
+    if (ok) fl = v;
+  }
+  if (!ok) {
+    const char *m = sp_poly_arg_str_chk(mode); SP_GC_ROOT_STR(m);
+    fl = sp_io_mode_open_flags(m);
+    if (fl < 0) sp_raise_cls("ArgumentError", sp_sprintf("invalid access mode %s", m));
+  }
+  return sp_io_sysopen(p, fl, pm);
+}
 /* A standard stream sent to `[path]`, `[path, mode]` or `[path, mode,
    perm]`: the file opened as File.open reads them, with the default of the
    slot for no mode. The fd is this spawn's (owned[slot]). */

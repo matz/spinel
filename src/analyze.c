@@ -2962,6 +2962,14 @@ int warn_category_may_convert(Compiler *c) {
   }
   return 0;
 }
+/* Is call id a sub or gsub given a replacement, which may be an object that converts through #to_hash? */
+static int sub_with_replacement(const NodeTable *nt, int id, const char *nm) {
+  int ac = 0;
+  const int *av = is_substitution(nm) || sp_streq(nm, "sub!") || sp_streq(nm, "gsub!") ? nt_call_args(nt, id, &ac) : NULL;
+  if (ac != 2) return 0;
+  NodeKind k = nt_kind(nt, av[1]);
+  return k != NK_StringNode && k != NK_InterpolatedStringNode && k != NK_HashNode && k != NK_KeywordHashNode;
+}
 /* Record which implicit conversion bridges the program needs (Kernel#Integer,
    Float, Rational, Complex, format/printf/%, Hash/Regexp/Time conversions,
    native String args, json) and mark their target conversion methods live. */
@@ -2987,7 +2995,7 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
     if (sp_streq(nm, "Integer")) has_kint = 1;
     else if (sp_streq(nm, "Rational") && nt_ref(nt, id, "receiver") < 0) has_krat = 1;
     else if (sp_streq(nm, "Float")) has_kflt = 1;
-    else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
+    else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || (!has_hmerge && sub_with_replacement(nt, id, nm)) || sp_streq(nm, "update") || sp_streq(nm, "Hash") ||
              sp_streq(nm, "replace") ||
              ((sp_streq(nm, "transform_keys") || sp_streq(nm, "transform_keys!")) && nt_ref(nt, id, "arguments") >= 0) ||
              sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") || sp_streq(nm, ">=")) has_hmerge = 1;
@@ -36428,6 +36436,8 @@ static void an_phase_class_structure(Compiler *c) {
   AN_STEP_V("split_self_calls_undefined_below", split_self_calls_undefined_below(c));   /* sort on self, which a class below undefines */
   AN_STEP_V("an_spread_waiting_printf", an_spread_waiting_printf(c, 0));   /* printf(*a) beside a class's own printf */
   AN_STEP_V("split_queries_before_undef", split_queries_before_undef(c));   /* o.respond_to?(:sort) ahead of a later `undef_method :sort` */
+  AN_STEP_V("desugar_const_method_calls", desugar_const_method_calls(c));
+  AN_STEP_V("desugar_dynamic_new_kwrest", desugar_dynamic_new_kwrest(c));
   AN_STEP_V("rewrite_array_subclass_calls", rewrite_array_subclass_calls(c));
   AN_STEP_V("lower_builtin_supers", lower_builtin_supers(c));   /* super with no program method -> the builtin's call on self */
   AN_STEP_V("lower_zsuper_assigned_rest", lower_zsuper_assigned_rest(c));   /* a bare super after the rest was assigned passes its current value */
@@ -39735,6 +39745,16 @@ static void an_post_fixpoint_body_param_prop(Compiler *c, int force) {
   }
 }
 
+/* Does parameter i of sc, of kind t, take the box for the nil its `= nil` default gives it (an_post_fixpoint_backstops)?
+   1 for a Symbol, Bool or Range, 2 for a Time, Complex, Rational or Tms, whose slot has no nil the readers check (its
+   ty_traits row keeps null_is_nil 0): boxed, as a nilable Time ivar is, when a call can leave it out. */
+int nil_default_boxes(Compiler *c, Scope *sc, int i, TyKind t) {
+  if (sc->pdefault[i] < 0 || nt_kind(c->nt, sc->pdefault[i]) != NK_NilNode) return 0;
+  /* (a type clone none of whose calls leaves it out never holds the nil) */
+  if (t == TY_SYMBOL || t == TY_BOOL || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE)
+    return !(sc->ts_source && !nil_default_maybe_taken(c, sc, i));
+  return (t == TY_TIME || t == TY_COMPLEX || t == TY_RATIONAL || t == TY_TMS) && nil_default_maybe_taken(c, sc, i) ? 2 : 0;
+}
 static int an_post_fixpoint_backstops(Compiler *c) {
   /* Backstop: a constant bound to an EMPTY array literal has no element type to
      read off the literal, and nothing else in the program need ever narrow it
@@ -39775,18 +39795,12 @@ static int an_post_fixpoint_backstops(Compiler *c) {
       if (dk != NK_NilNode) continue;
       LocalVar *p = scope_local(sc, sc->pnames[i]);
       if (!p || p->rbs_seeded) continue;
+      int boxes = nil_default_boxes(c, sc, i, p->type);
       if (p->type == TY_UNKNOWN)
         slot_rule(c, p, TY_POLY, sc->pdefault[i], "a `= nil` default and no call site typing it: the parameter holds nil or a value, untyped");
-      else if ((p->type == TY_SYMBOL || p->type == TY_BOOL || p->type == TY_RANGE ||
-                p->type == TY_FLOAT_RANGE || p->type == TY_STR_RANGE) &&
-               /* (a type clone none of whose calls leaves it out never holds the nil) */
-               !(sc->ts_source && !nil_default_maybe_taken(c, sc, i)))
+      else if (boxes == 1)
         slot_rule(c, p, TY_POLY, sc->pdefault[i], "a `= nil` default on a Symbol, Bool or Range parameter, which has no nil of its own: boxed, untyped");
-      /* a Time, Complex, Rational or Tms slot has no nil the readers
-         check (its ty_traits row keeps null_is_nil 0): boxed, as a
-         nilable Time ivar is, when a call can leave it out */
-      else if ((p->type == TY_TIME || p->type == TY_COMPLEX || p->type == TY_RATIONAL || p->type == TY_TMS) &&
-               nil_default_maybe_taken(c, sc, i)) {
+      else if (boxes) {
         slot_rule(c, p, TY_POLY, sc->pdefault[i], "a `= nil` default on a Time, Complex, Rational or Tms parameter, which has no nil the readers check: boxed, untyped");
         p->nil_default_boxed = 1;
       }

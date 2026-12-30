@@ -11806,6 +11806,13 @@ const char *sp_re_sub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_Pol
 /* msg: an explicit second argument overrides the SIG<name> message (only the
    Integer-signal form accepts one, matching CRuby); NULL keeps the default. */
 sp_Exception *sp_signal_exc_new_m(sp_RbVal sig, const char *msg) {SP_GC_ROOT_RBVAL(sig);SP_GC_ROOT_STR(msg);
+  /* (a number first, through to_int, a Float's too, where trap and Process.kill take none) */
+  if (sig.tag == SP_TAG_FLT) sig = sp_box_int((sp_int)sig.v.f);
+  else if (sig.tag == SP_TAG_OBJ && sig.cls_id >= 0 && sig.v.p && sp_obj_to_int_fn) {
+    int ok = 0;
+    sp_int n = sp_obj_to_int_fn((int)sig.cls_id, sig.v.p, &ok);
+    if (ok) sig = sp_box_int(n);
+  }
   if (msg && sig.tag != SP_TAG_INT)
     sp_raise_cls("ArgumentError", "wrong number of arguments");
   int no = sp_signal_resolve(sig);

@@ -3249,6 +3249,7 @@ static SP_INLINE sp_oint sp_poly_gets_olim(sp_RbVal v) { return v.tag == SP_TAG_
    on this one root: sp_poly_cmp_to_str below, and the poly casecmp arm the
    emitter renders. */
 sp_RbVal sp_poly_check_str_obj(sp_RbVal v);   /* lib/sp_poly_cold.c */
+const char *sp_exc_msg_of(sp_RbVal v);        /* lib/sp_poly_cold.c */
 /* A conversion returning a Ruby value keeps the original String object.
    A comparison or a native argument borrows its bytes at the read. */
 static inline sp_RbVal sp_poly_check_str_box(sp_RbVal v) {
@@ -7348,7 +7349,13 @@ static SP_INLINE sp_RbVal sp_arr_store_recv(sp_RbVal v, sp_RbVal val) {
       !sp_typed_fwds(v.v.p)) return v;
   return sp_arr_for_store(v, val);
 }
+/* A yielder's copy (dup, clone) is tied to no generator: its fiber has no body, and a step through it raises */
+static SP_INLINE int sp_yielder_live(sp_RbVal yielder) {
+  if (!((sp_Fiber *)yielder.v.p)->body) sp_raise_cls("ArgumentError", "uninitialized yielder");
+  return 1;
+}
 static SP_INLINE sp_RbVal sp_yielder_push(sp_RbVal yielder, sp_RbVal value) {
+  sp_yielder_live(yielder);
   sp_Fiber_yield(sp_yield_one(value));
   return yielder;
 }

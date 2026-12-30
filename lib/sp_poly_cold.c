@@ -2139,8 +2139,12 @@ const char *sp_poly_inspect(sp_RbVal v)
   if (sp_builtin_display_fn) {
     int found = 0;
     SP_GC_ROOT_RBVAL(v);
-    const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 1, &found));
-    if (found && us) return us;
+    sp_RbVal ur = sp_builtin_display_fn(v, 1, &found);
+    /* (an answer that is no String is converted by its to_s, as rb_inspect does: nil prints nothing) */
+    if (found) {
+      const char *us = sp_strface_b_box(ur);
+      return us ? us : sp_poly_to_s(ur);
+    }
   }
   /* (an instance of the program's Array, Hash or String subclass whose
      class defines inspect: its own, ahead of a reopened builtin's) */
@@ -2151,7 +2155,7 @@ const char *sp_poly_inspect(sp_RbVal v)
   /* a String, where the program reopens String#inspect (pp prints a String by its inspect too) */
   if (sp_str_user_inspect_fn && sp_rbval_is_string(v)) {
     const char *r = sp_str_user_inspect_fn(v);
-    if (r) return r;
+    return r ? r : sp_str_empty;
   }
   switch (v.tag) {
     case SP_TAG_INT:  return sp_int_to_s(v.v.i);
@@ -2173,12 +2177,12 @@ const char *sp_poly_inspect(sp_RbVal v)
       /* an Array of any kind, where the program reopens Array#inspect */
       if (sp_array_user_inspect_fn && !sp_pp_printing && sp_poly_is_array_kind(v.cls_id)) {
         const char *r = sp_array_user_inspect_fn(v);
-        if (r) return r;
+        return r ? r : sp_str_empty;
       }
       /* a Hash of any kind, where the program reopens Hash#inspect */
       if (sp_hash_user_inspect_fn && !sp_pp_printing && sp_poly_is_hash_kind(v.cls_id)) {
         const char *r = sp_hash_user_inspect_fn(v);
-        if (r) return r;
+        return r ? r : sp_str_empty;
       }
       /* (a Range subclass instance whose class defines the method) */
       if (sp_poly_is_range_kind(v.cls_id)) {
@@ -3232,6 +3236,8 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
     if (keep_frozen && sp_gc_is_frozen(p)) sp_gc_freeze(v.v.p);
     return v;
   }
+  /* (a yielder's copy has no generator to step: sp_yielder_live) */
+  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_YIELDER) return sp_box_obj(sp_Fiber_new(NULL), SP_BUILTIN_YIELDER);
   /* a Proc's copy is a new Proc, unfrozen unless clone keeps it frozen, as
      the typed receiver's (sp_proc_dup) */
   if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_PROC) {
@@ -7887,9 +7893,22 @@ SP_NORETURN SP_COLD void sp_raise_poly(sp_RbVal v) {
   sp_raise_operand_type("exception class/object expected");
 }
 
+/* The message an exception takes from a value: a String's bytes, an object's #to_str ahead of its #to_s (as
+   Kernel#String asks them), any other value's #to_s; none for nil, which leaves the class name. */
+const char *sp_exc_msg_of(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return sp_str_empty;
+  if (sp_rbval_is_string(v)) return sp_exc_msg_given(sp_rbval_string_bytes(v));
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal s = v.tag == SP_TAG_OBJ ? sp_poly_check_str_box(v) : sp_box_nil();
+  SP_GC_ROOT_RBVAL(s);
+  const char *m = s.tag == SP_TAG_NIL ? sp_poly_to_s(v) : sp_rbval_string_bytes(s);
+  SP_GC_ROOT_STR(m);
+  return sp_exc_msg_given(m);
+}
+
 SP_NORETURN SP_COLD void sp_raise_poly_msg(sp_RbVal v, sp_RbVal m) {
   const char *msg = m.tag == SP_TAG_NIL ? NULL
-                  : sp_exc_msg_given(sp_rbval_is_string(m) ? sp_rbval_string_bytes(m) : sp_poly_to_s(m));
+                  : sp_exc_msg_of(m);
   if (v.tag == SP_TAG_OBJ && v.v.p &&
       (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))) {
     /* a nil message runs exception(nil), which clears the message */
@@ -8028,7 +8047,19 @@ const char *sp_signal_signame(sp_int no) {
    or Integer) to its number; CRuby's errors for the invalid forms. */
 SP_COLD int sp_signal_resolve(sp_RbVal sig) {
   const char *nm = NULL;
-  if (sp_rbval_is_string(sig)) nm = sp_rbval_string_bytes(sig);
+  SP_GC_ROOT_RBVAL(sig);
+  /* (an object names it through its #to_str; one that answers nil names none) */
+  sp_RbVal str = sig;
+  SP_GC_ROOT_RBVAL(str);
+  if (sp_poly_is_user_obj(sig) && sig.v.p && sp_obj_to_str_fn) {
+    int found = 0;
+    sp_RbVal r = sp_obj_to_str_fn((int)sig.cls_id, sig.v.p, &found);
+    if (found && r.tag != SP_TAG_NIL) {
+      if (!sp_rbval_is_string(r)) (void)sp_obj_to_str_answer(r, sp_poly_class_name(sig));
+      str = r;
+    }
+  }
+  if (sp_rbval_is_string(str)) nm = sp_rbval_string_bytes(str);
   else if (sig.tag == SP_TAG_SYM) nm = sp_sym_to_s((sp_sym)sig.v.i);
   else if (sig.tag == SP_TAG_INT) {
     if (sp_signal_signame(sig.v.i)) return (int)sig.v.i;
@@ -8036,7 +8067,7 @@ SP_COLD int sp_signal_resolve(sp_RbVal sig) {
                  sp_sprintf("invalid signal number (%lld)", (long long)sig.v.i));
   }
   if (!nm)
-    sp_raise_cls("ArgumentError", "bad signal type");
+    sp_raise_cls("ArgumentError", sp_sprintf("bad signal type %s", sp_poly_class_name(sig)));
   if (strncmp(nm, "SIG", 3) == 0) nm += 3;
   for (int i = 0; sp_sig_table[i].name; i++)
     if (strcmp(sp_sig_table[i].name, nm) == 0) return sp_sig_table[i].no;
@@ -11051,9 +11082,7 @@ const char *sp_exc_attrs_super(sp_Exception *self, sp_int argc, const sp_RbVal *
      none clears it. An explicitly given message stays, even empty (#3713). */
   const char *m = NULL;
   if (argc > 0 && av[0].tag != SP_TAG_NIL) {
-    m = sp_poly_to_s(av[0]);
-    SP_GC_ROOT(m);
-    m = sp_exc_msg_given(m);
+    m = sp_exc_msg_of(av[0]);
   }
   SP_GC_ROOT_STR(m);
   sp_exc_set_msg(self, m);
@@ -14015,9 +14044,7 @@ const char *sp_sysexit_super(sp_Exception *self, sp_int argc, const sp_RbVal *av
      none clears it. An explicitly given message stays, even empty (#3713). */
   const char *m = NULL;
   if (argc > lead && av[lead].tag != SP_TAG_NIL) {
-    m = sp_poly_to_s(av[lead]);
-    SP_GC_ROOT(m);
-    m = sp_exc_msg_given(m);
+    m = sp_exc_msg_of(av[lead]);
   }
   SP_GC_ROOT_STR(m);
   sp_exc_set_msg(self, m);
@@ -15588,7 +15615,8 @@ sp_RbVal sp_yielder_yield_v(sp_int argc, const sp_RbVal *av) {
 }
 /* Yielder#to_proc: a Proc whose call is the yielder's yield */
 static sp_int sp_yielder_proc_fn(void *cap, sp_int argc, sp_int *args) {
-  (void)cap; (void)args;
+  (void)args;
+  sp_yielder_live(sp_box_obj(cap, SP_BUILTIN_YIELDER));
   sp_RbVal av[16];
   sp_int n = argc < 16 ? argc : 16;
   for (sp_int i = 0; i < n; i++) av[i] = _sp_proc_poly_args[i];
@@ -15661,7 +15689,7 @@ sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int ar
     sp_dyn_new_arity(argc, 1);
     const char *msg = sp_str_empty;
     if (argc == 1 && av[0].tag != SP_TAG_NIL)
-      msg = sp_exc_msg_given(sp_poly_to_s(av[0]));
+      msg = sp_exc_msg_of(av[0]);
     return sp_box_obj(sp_exc_new(cn, msg), SP_BUILTIN_EXCEPTION);
   }
   /* the builtin classes whose instances the runtime builds from no more than
@@ -25186,12 +25214,25 @@ sp_PolyPolyHash *sp_poly_hash_recv(sp_RbVal v, const char *m, int mut) {
     sp_raise_frozen_hash_at(v.v.p, v.cls_id);
   return sp_poly_as_pp_hash(v, m);
 }
+/* A replacement of sub or gsub that is an object: what its #to_hash answers, asked before its #to_str; as it is where
+   it has none or that answers nil. */
+static sp_RbVal sp_repl_conv(sp_RbVal r) {
+  if (!sp_poly_is_user_obj(r) || !sp_obj_conv_fn) return r;
+  sp_RbVal a = sp_box_nil();
+  SP_GC_ROOT_RBVAL(r);
+  if (!sp_obj_conv_fn((int)r.cls_id, r.v.p, 5, &a) || a.tag == SP_TAG_NIL) return r;
+  return sp_check_to_hash(a, NULL, r);
+}
 const char *sp_re_sub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
+  SP_GC_ROOT_STR(str);
+  r = sp_repl_conv(r);
   if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))
     return sp_re_sub_poly_hash(pat, str, sp_poly_hash_recv(r, "sub", 0));
   return sp_re_sub(pat, str, sp_poly_arg_str_chk(r));
 }
 const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
+  SP_GC_ROOT_STR(str);
+  r = sp_repl_conv(r);
   if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))
     return sp_re_gsub_poly_hash(pat, str, sp_poly_hash_recv(r, "gsub", 0));
   return sp_re_gsub(pat, str, sp_poly_arg_str_chk(r));
@@ -25201,15 +25242,16 @@ const char *sp_re_gsub_v(mrb_regexp_pattern *pat, const char *str, sp_RbVal r) {
 const char *sp_str_sub_v(const char *str, const char *pattern, sp_RbVal r, int once) {
   /* CRuby's order: the receiver, the replacement's conversion, then the pattern */
   if (!str) sp_nil_recv(once ? "sub" : "gsub");
+  SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(pattern);
+  r = sp_repl_conv(r);
   if (r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id)) {
     if (!pattern) sp_re_nil_pattern();
-    SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(pattern); SP_GC_ROOT_RBVAL(r);
+    SP_GC_ROOT_RBVAL(r);
     const char *es = sp_re_escape(pattern);
     mrb_regexp_pattern *re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
     sp_re_sub_matched = 0;
     return once ? sp_re_sub_v(re, str, r) : sp_re_gsub_v(re, str, r);
   }
-  SP_GC_ROOT_STR(str); SP_GC_ROOT_STR(pattern);
   const char *rs = sp_poly_arg_str_chk(r);
   if (!pattern) sp_re_nil_pattern();
   /* (the flag a sub! reads answers this call's match alone, as sp_str_sub_own's: the replacement ran before) */
@@ -25282,11 +25324,13 @@ const char *sp_poly_pat_gsub(sp_RbVal pat, const char *s, const char *rep, int o
 }
 /* A replacement's conversion alone, ahead of a bad pattern's TypeError: a Hash is taken as it is */
 void sp_repl_check(sp_RbVal r) {
+  r = sp_repl_conv(r);
   if (!(r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))) (void)sp_poly_arg_str_chk(r);
 }
 const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, int once) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_RBVAL(r); SP_GC_ROOT_RBVAL(pat);
   /* (the replacement converts first, and once: a Hash is taken as it is) */
+  r = sp_repl_conv(r);
   if (!(r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))) r = sp_box_str_new(sp_poly_arg_str_chk(r));
   if (sp_poly_pattern_converts(pat)) pat = sp_poly_pattern_conv(pat);
   sp_re_sub_matched = 0;   /* (either conversion may have substituted) */

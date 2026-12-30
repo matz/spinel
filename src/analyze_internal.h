@@ -597,6 +597,7 @@ int local_proc_literal_param_of(Compiler *c, Scope *sc, const char *nm);
 int an_store_call_name(const char *nm);   /* a name a call stores into its receiver by */
 int an_bam_repin_capture(Compiler *c, int cap);   /* a wrapper's receiver pin follows a receiver its stores widened */
 int proc_literal_calls_in_sight(Compiler *c, int lit);
+void desugar_dynamic_new_kwrest(Compiler *c);   /* analyze_pass.c */
 int proc_literal_uncalled(Compiler *c, int lit);
 int proc_lit_carrier(Compiler *c, int v, int lit);
 int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv);

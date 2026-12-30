@@ -538,7 +538,24 @@ static void emit_p_boxed_rooted(Compiler *c, int arg, Buf *b, int indent) {
   emit_indent(b, indent);
   buf_puts(b, "{ ");
   emit_root_boxed_node(c, arg, tb, " ", b);
-  buf_printf(b, "sp_puts_line(sp_poly_inspect(_t%d)); }\n", tb);
+  buf_printf(b, "%s(sp_poly_inspect(_t%d)); }\n", p_line_fn(c), tb);
+}
+
+/* Does the program reopen the inspect of the class of scalar t, or NilClass's where a slot of t may hold nil? */
+static int scalar_inspect_reopened(Compiler *c, int arg, TyKind t) {
+  switch (t) {
+    case TY_INT: case TY_BIGINT: if (builtin_display_has(c, "Integer", 1)) return 1; break;
+    case TY_FLOAT:  if (builtin_display_has(c, "Float", 1)) return 1; break;
+    case TY_SYMBOL: if (builtin_display_has(c, "Symbol", 1)) return 1; break;
+    case TY_RANGE:  return builtin_display_has(c, "Range", 1);
+    case TY_TIME:   if (builtin_display_has(c, "Time", 1)) return 1; break;
+    case TY_BOOL:   return builtin_display_has(c, "TrueClass", 1) || builtin_display_has(c, "FalseClass", 1);
+    case TY_STRING: case TY_NIL: break;
+    default: return 0;
+  }
+  NodeKind k = nt_kind(c->nt, arg);
+  return k != NK_IntegerNode && k != NK_FloatNode && k != NK_SymbolNode && k != NK_StringNode &&
+         k != NK_InterpolatedStringNode && builtin_display_has(c, "NilClass", 1);
 }
 
 /* Reopened builtin #inspect hooks that must dispatch through the boxed path. */
@@ -549,6 +566,10 @@ static int emit_p_builtin_reopen_inspect(Compiler *c, int arg, TyKind t, Buf *b,
   }
   if ((t == TY_REGEX || t == TY_RATIONAL || t == TY_COMPLEX || t == TY_PROC || t == TY_CURRY) &&
       builtin_display_has(c, t == TY_REGEX ? "Regexp" : t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : "Proc", 1)) {
+    emit_p_boxed_rooted(c, arg, b, indent);
+    return 1;
+  }
+  if (scalar_inspect_reopened(c, arg, t)) {
     emit_p_boxed_rooted(c, arg, b, indent);
     return 1;
   }

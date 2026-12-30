@@ -223,6 +223,7 @@ module CextRecord
   # rb_errinfo is closed by a rule of its own ("errinfo"): what it answers is
   # an exception a callback raised, which the program's raises make.
   HOST_OPEN_API = %w[
+    rb_catch_obj rb_throw_obj
     rb_const_get rb_const_get_at rb_path2class rb_path_to_class rb_eval_string rb_set_end_proc rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
     rb_obj_class rb_sym2id sp_cext_scanned_sym2id rb_errinfo
     rb_define_class_id

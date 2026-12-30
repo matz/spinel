@@ -1,3 +1,7 @@
+:ruby
+:native
+5
+["text", 6]
 [:returned, :cext_jump]
 [:thrown, :cext_jump]
 "raised in step"

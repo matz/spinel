@@ -2079,15 +2079,20 @@ static sp_RbVal catch_under(sp_RbVal tag, sp_RbVal (*fn)(void *), void *p) {
     if (!sp_cext_catch_fn || !sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");
     return sp_cext_catch_fn(tag, fn, p);
 }
+VALUE rb_catch_obj(VALUE tag, rb_block_call_func_t fn, VALUE data) {
+    CatchBody body = {fn, tag, data};
+    return sp_cext_value(catch_under(sp_cext_rbval(tag), catch_body, &body));
+}
 VALUE rb_catch(const char *tag, rb_block_call_func_t fn, VALUE data) {
-    VALUE symbol = ID2SYM(rb_intern(tag));
-    CatchBody body = {fn, symbol, data};
-    return sp_cext_value(catch_under(sp_cext_rbval(symbol), catch_body, &body));
+    return rb_catch_obj(ID2SYM(rb_intern(tag)), fn, data);
+}
+void rb_throw_obj(VALUE tag, VALUE value) {
+    if (!sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");
+    sp_cext_throw_fn(sp_cext_rbval(tag), sp_cext_rbval(value));
+    abort();
 }
 void rb_throw(const char *tag, VALUE value) {
-    if (!sp_cext_throw_fn) rb_raise(rb_eRuntimeError, "C extension catch hook is missing");
-    sp_cext_throw_fn(sp_box_sym((sp_sym)rb_intern(tag)), sp_cext_rbval(value));
-    abort();
+    rb_throw_obj(ID2SYM(rb_intern(tag)), value);
 }
 /* rb_block_call runs its call under a catch whose tag is the block call
  * itself, so rb_iter_break leaves the iteration as a Ruby break does: the

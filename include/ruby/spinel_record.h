@@ -125,6 +125,8 @@ VALUE rb_eval_string(const char *);
 #define rb_stdin rb_eval_string("$stdin")
 #define rb_stdout rb_eval_string("$stdout")
 #define rb_stderr rb_eval_string("$stderr")
+VALUE rb_catch_obj(VALUE, rb_block_call_func_t, VALUE);
+void rb_throw_obj(VALUE, VALUE) SP_CEXT_NORETURN;
 VALUE rb_catch(const char *, rb_block_call_func_t, VALUE);
 void rb_throw(const char *, VALUE) SP_CEXT_NORETURN;
 void rb_iter_break(void) SP_CEXT_NORETURN;

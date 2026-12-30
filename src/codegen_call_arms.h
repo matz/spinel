@@ -55,6 +55,8 @@ void emit_cmethod_arm_call(Compiler *c, int id, int mi, int cls, const char *rec
 int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int cls_reader_is_boxed(Compiler *c, int id);
+/* Module's comparison operator's number for sp_class_op_rv, < <= > >= <=>; -1 for another name */
+int class_cmp_op_code(const char *op);
 int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 /* The name a class-value dispatch's NoMethodError names for call id of `name`: the written one where the
    desugar sent the call to method_missing (desugar_missing_cvalue_calls), whose BasicObject arm raises for it */

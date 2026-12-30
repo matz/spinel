@@ -1282,6 +1282,13 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
   else if (nt_kind(nt, recv) == NK_CallNode) iv = object_call_ivar(c, recv, &ci, &mi);
   if (iv < 0 && nt_kind(nt, recv) == NK_CallNode) {
     int tg[CPT_MAX], ntg = cplan_targets(c, recv, tg, CPT_MAX);
+    /* A setter assignment and instance_variable_set return the assigned value. */
+    int setter = call_is_setter_assign(nt, recv);
+    if (setter || (!ntg && is_ivar_set_name(nt_str(nt, recv, "name")))) {
+      int an; const int *av = nt_call_args(nt, recv, &an);
+      if (an == (setter ? 1 : 2) && nt_kind(nt, av[an - 1]) != NK_SplatNode)
+        return r | elem_slots_d(c, av[an - 1], tail, depth + 1, fn, ud);
+    }
     for (int k = 0; k < ntg; k++) {
       /* (the call is a name of what its method answers, as a reader is) */
       r |= elem_slots_arms(c, scope_body_last(c, tg[k]), recv, tail, depth, fn, ud);

@@ -666,6 +666,8 @@ void register_cext_layouts(Compiler *c) {
        `require "sqlite3"` in an untaken RUBY_ENGINE
        branch; nothing makes it, and nothing of it runs) */
     if (cid < 0 && prog_node_in_dropped_file(c, cc->site)) continue;
+    /* The runtime supplies IO and File, and socket classes once socket is loaded. */
+    if (cid < 0 && cc->extension < 0 && io_family_name(cc->path)) continue;
     if (cid < 0) unsupported_feature(c, c->nt->root_id, "C extension class was not registered");
     /* -2: the allocator is undefined, so instances come only from
      * TypedData_Make_Struct / TypedData_Wrap_Struct; the layout is the same */

@@ -47478,7 +47478,7 @@ static int poly_recv_cmethod_answers(Compiler *c, int id, const char *qn) {
 
    Written so, the block is there twice, and one that holds another such
    call would double again at every level. A call inside a copied block goes
-   through a method made for its name and number of arguments,
+   through a method made for its name and number of arguments (or a rest),
 
      def __cls_side_map_0(t, &b) = t.map(&b)
 
@@ -47491,11 +47491,15 @@ static int csb_block(const NodeTable *nt, int id) {
   if (b < 0) return -1;
   return nt_kind(nt, b) == NK_BlockNode || (nt_kind(nt, b) == NK_BlockArgumentNode && nt_ref(nt, b, "expression") >= 0) ? b : -1;
 }
-/* The number of call id's arguments, or -1 where a helper of a fixed number cannot take them */
+/* Which helper takes call id's arguments: their number up to 4, a rest for more or a splat, with a `**` for keywords;
+   -1 where none does */
+enum { CSB_REST = 5, CSB_REST_KEYS };
 static int csb_argc(const NodeTable *nt, int id) {
   int an = 0;
   const int *av = nt_call_args(nt, id, &an);
-  return an > 4 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK) ? -1 : an;
+  if (nt_argv_has(nt, av, an, NT_ARG_BLOCK)) return -1;
+  if (nt_argv_has(nt, av, an, NT_ARG_KEYWORDS)) return CSB_REST_KEYS;
+  return an > 4 || nt_argv_has(nt, av, an, NT_ARG_SPLAT) ? CSB_REST : an;
 }
 static void csb_helper_name(char *out, size_t cap, const char *nm, int an) {
   size_t n = strlen(nm);
@@ -47547,9 +47551,13 @@ int desugar_cls_side_helpers(Compiler *c) {
     if (ad_namelist_has(&made, hn)) continue;
     ad_namelist_add(&made, hn);
     buf_printf(&text, "def %s(t", hn);
-    for (int a = 0; a < an; a++) buf_printf(&text, ", a%d", a);
-    buf_printf(&text, ", &b) = t.%s(", nm);
-    for (int a = 0; a < an; a++) buf_printf(&text, "a%d, ", a);
+    const char *keys = an == CSB_REST_KEYS ? ", **k" : "";
+    if (an >= CSB_REST) buf_printf(&text, ", *a%s, &b) = t.%s(*a%s, ", keys, nm, keys);
+    else {
+      for (int a = 0; a < an; a++) buf_printf(&text, ", a%d", a);
+      buf_printf(&text, ", &b) = t.%s(", nm);
+      for (int a = 0; a < an; a++) buf_printf(&text, "a%d, ", a);
+    }
     buf_printf(&text, "&b)\n");
   }
   if (parent) nt_parents_unpin(nt);
@@ -47596,6 +47604,18 @@ static int csb_defines(const NodeTable *nt, int n) {
     if (ch >= 0 && csb_defines(nt, ch)) return 1;
   return 0;
 }
+/* Scope n has slots of its own now: it is no copy of another (`clone_of`: the scopes that share theirs), and its
+   copies, which keep the slots it had, are the first one's. */
+static void csb_no_clone(NodeTable *nt, int n) {
+  int first = -1;
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_LambdaNode : NK_BlockNode, k) {
+      if (k == n || nt_int(nt, k, "clone_of", -1) != n) continue;
+      if (first < 0) first = k;
+      nt_node_set_int(nt, k, "clone_of", first);
+    }
+  if (nt_int(nt, n, "clone_of", -1) >= 0) nt_node_set_int(nt, n, "clone_of", n);
+}
 /* Gives the variables the blocks under n declare names of their own, tag's: the two copies of a block are typed apart,
    where one side's elements are Arrays and the other's Integers. (A keyword's name is what the caller passes, and
    `_1` and `it` are read by name.) */
@@ -47608,6 +47628,12 @@ static void csb_own_locals(Compiler *c, NodeTable *nt, Scope *sc, int n, const c
   const char *const *ls = nt_scope_locals(nt, n, &nl);
   char **names = sp_xmalloc(sizeof *names * (size_t)(nl + 1));
   for (int i = 0; i < nl; i++) names[i] = sp_xstrdup(ls[i]);
+  /* (both tags: the split's alone gives an inner block's `x` the outer one's slot, the block's alone the slot it had) */
+  const char *bt = comp_node_tag(c, n);
+  size_t tcap = strlen(tag) + strlen(bt) + 2;
+  char *own = sp_xmalloc(tcap);
+  snprintf(own, tcap, "%s_%s", tag, bt);
+  int renamed = 0;
   for (int i = 0; i < nl; i++) {
     int fixed = (names[i][0] == '_' && names[i][1] >= '1' && names[i][1] <= '9' && !names[i][2]) || sp_streq(names[i], "it");
     for (int q = 0; q < ns && !fixed; q++) {
@@ -47615,11 +47641,12 @@ static void csb_own_locals(Compiler *c, NodeTable *nt, Scope *sc, int n, const c
       fixed = (k == NK_RequiredKeywordParameterNode || k == NK_OptionalKeywordParameterNode) && sp_streq(nt_str(nt, ids[q], "name"), names[i]);
     }
     if (fixed) continue;
-    char *slot = sp_xstrdup(nt_slot_name(nt, names[i], tag));
+    const char *written = nt_slot_written(nt, names[i]);
+    char *slot = sp_xstrdup(nt_slot_name(nt, written ? written : names[i], own));
     for (int q = 0; q < ns; q++) {
       NodeKind k = nt_kind(nt, ids[q]);
       /* (`_1`'s slot, by numbered_param_name's keys) */
-      for (int p = 1; k == NK_NumberedParametersNode && p <= 9; p++) {
+      for (int p = 1; (k == NK_NumberedParametersNode || k == NK_LambdaNode) && p <= 9; p++) {
         char key[8]; snprintf(key, sizeof key, "n%d", p);
         const char *pn = nt_str(nt, ids[q], key);
         if (pn && sp_streq(pn, names[i])) nt_node_set_str(nt, ids[q], key, slot);
@@ -47628,16 +47655,19 @@ static void csb_own_locals(Compiler *c, NodeTable *nt, Scope *sc, int n, const c
                        k == NK_KeywordRestParameterNode || k == NK_BlockParameterNode || k == NK_BlockLocalVariableNode
                          ? nt_str(nt, ids[q], "name") : NULL;
       if (!nm || !sp_streq(nm, names[i])) continue;
-      if (!nt_str(nt, ids[q], "wname")) nt_node_set_str(nt, ids[q], "wname", names[i]);
+      if (!nt_str(nt, ids[q], "wname")) nt_node_set_str(nt, ids[q], "wname", written ? written : names[i]);
       nt_node_set_str(nt, ids[q], "name", slot);
     }
     if (sc) scope_local_intern(sc, slot);
     free(names[i]);
     names[i] = slot;
+    renamed = 1;
   }
   nt_scope_locals_set(nt, n, (const char *const *)names, nl);
   for (int i = 0; i < nl; i++) free(names[i]);
   free(names);
+  free(own);
+  if (renamed) csb_no_clone(nt, n);
   free(ids);
 }
 /* Call id, in a copied block, through its helper: `t.map(a) { }` -> `__cls_side_map_1(t, a) { }`. A `t&.map(a) { }`
@@ -47649,21 +47679,28 @@ static int csb_through_helper(Compiler *c, int id, const char *nm) {
   char hn[256];
   csb_helper_name(hn, sizeof hn, nm, an);
   int hs = cplan_table_method(c, -1, hn, CT_TOP);
+  /* (a splatted call written out for each number of arguments has the helper made for the splat) */
+  if (hs < 0 && an < CSB_REST) {
+    csb_helper_name(hn, sizeof hn, nm, CSB_REST);
+    hs = cplan_table_method(c, -1, hn, CT_TOP);
+  }
   /* (a program's own method of that name is not the helper) */
   if (hs < 0 || c->scopes[hs].def_node < 0 || !nt_pass_flag(nt, c->scopes[hs].def_node, NT_PF_PRIVATE_HELPER)) return 0;
   int base = nt->count, sc = c->nscope[id], cb = c->node_cbody ? c->node_cbody[id] : -1;
-  int argc = 0, v[8];
-  const int *av = nt_call_args(nt, id, &argc);
-  v[0] = nt_ref(nt, id, "receiver");
-  for (int a = 0; a < an; a++) v[a + 1] = av[a];
   int args = nt_new_node(nt, "ArgumentsNode");
   if (args < 0) return 0;
+  int argc = 0;
+  const int *av = nt_call_args(nt, id, &argc);
+  int *v = sp_xmalloc(sizeof *v * (size_t)(argc + 1));
+  v[0] = nt_ref(nt, id, "receiver");
+  for (int a = 0; a < argc; a++) v[a + 1] = av[a];
   if (nt_safe_nav(nt, id)) {
     char rn[64];
     snprintf(rn, sizeof rn, "__clsrecv_%s", comp_node_tag(c, id));
     int w = ast_lvar_write(nt, rn, v[0]);
     v[0] = ast_lvar_read(nt, rn);
-    nt_node_set_arr(nt, args, "arguments", v, an + 1);
+    nt_node_set_arr(nt, args, "arguments", v, argc + 1);
+    free(v);
     int hc = ast_call(nt, -1, hn, args), nil = fwd_nil_test(nt, ast_lvar_read(nt, rn));
     nt_node_set_ref(nt, hc, "block", nt_ref(nt, id, "block"));
     nt_copy_loc(nt, hc, id);
@@ -47680,7 +47717,8 @@ static int csb_through_helper(Compiler *c, int id, const char *nm) {
     c->an.pivs_hold_ready = 0;
     return 1;
   }
-  nt_node_set_arr(nt, args, "arguments", v, an + 1);
+  nt_node_set_arr(nt, args, "arguments", v, argc + 1);
+  free(v);
   an_keep_written_name(nt, id, id);
   nt_node_set_ref(nt, id, "arguments", args);
   nt_node_set_ref(nt, id, "receiver", -1);
@@ -47751,7 +47789,11 @@ static int csb_split(Compiler *c, int id, const char *nm) {
   mm_copy_facts(c, nt->count);
   Scope *s = comp_scope_of(c, id);
   if (s) lv_set_type(scope_local_intern(s, rn), TY_POLY);   /* (typed here, so that this round's passes see the call) */
-  if (nt_kind(nt, blk) == NK_BlockNode) csb_own_locals(c, nt, s, blk, comp_node_tag(c, own));
+  if (nt_kind(nt, blk) == NK_BlockNode) {
+    char *tag = sp_xstrdup(comp_node_tag(c, own));
+    csb_own_locals(c, nt, s, blk, tag);
+    free(tag);
+  }
   c->an.pivs_hold_ready = 0;
   return 1;
 }

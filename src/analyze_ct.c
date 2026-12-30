@@ -2300,6 +2300,14 @@ static int ct_macro_responds(void *host, const char *meth) {
   return 1;
 }
 
+/* Does the class whose body the macro runs in answer method_defined?(meth) at the call; -1 where the record does not
+   tell */
+static int ct_macro_method_defined(void *host, const char *meth) {
+  CtMacroHost *m = host;
+  if (elab_name_body_any(m->c, meth, m->cls)) return -1;
+  return elab_method_query_at(m->c, m->cls, meth, 3, 1, m->p);
+}
+
 /* the side of class own that alias d of name, found at p, is a method of: 1
    its singleton class's, 0 its instances', -1 not known. (Object's instance
    methods answer on its singleton side too.) */
@@ -2687,6 +2695,13 @@ static int ct_promote(CtBind *b, const CtLocal *l, const char *nm) {
 static const char *ct_promoted(const CtBind *b, int frame, const char *nm) {
   for (int i = 0; i < b->nprom; i++) if (b->prom[i].frame == frame && sp_streq(b->prom[i].name, nm)) return b->prom[i].as;
   return NULL;
+}
+
+/* Spells local read or write id as the promoted local `as`: a local of the class body's own, whatever name the macro's
+   frame wrote it by (a `*rest` the def assigns is one of another name there, desugar_rest_param_writes_at) */
+static void ct_prom_spell(NodeTable *nt, int id, const char *as) {
+  nt_node_set_str(nt, id, "name", as);
+  if (nt_str(nt, id, "wname")) nt_node_set_str(nt, id, "wname", as);
 }
 
 /* Does node id read a local named nm, anywhere under it? */
@@ -3303,7 +3318,7 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
      read the local that holds the Proc, ct_promote) */
   if (v && v->v.k == CT_BLOCK && nt_kind(nt, par) != NK_DefinedNode && (!b->fx || (b->residual && ct_read_later(b, nm)))) {
     if (!ct_promote(b, l, nm)) return 0;
-    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    if (b->apply) ct_prom_spell(nt, id, ct_promoted(b, b->frame, nm));
     return 1;
   }
   /* (`&block` of the macro's block parameter where the class body's call
@@ -3343,7 +3358,7 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   /* (self's method the macro took: the local, written in the call's statements) */
   if (v && v->v.k == CT_METHOD && nt_kind(nt, par) != NK_DefinedNode) {
     if (!ct_promote(b, l, nm)) return 0;
-    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    if (b->apply) ct_prom_spell(nt, id, ct_promoted(b, b->frame, nm));
     return 1;
   }
   if (!v || v->v.k != CT_VALUE || nt_kind(nt, par) == NK_DefinedNode || nt_kind(nt, par) == NK_BlockArgumentNode)
@@ -3366,7 +3381,7 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     int guarded = b->residual && ct_read_after(b, nm);
     if ((guarded && !ct_str_guarded(b, nm, 0)) || !ct_promote(b, l, nm)) return 0;
     if (guarded) ct_str_guarded(b, nm, 1);
-    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    if (b->apply) ct_prom_spell(nt, id, ct_promoted(b, b->frame, nm));
     return 1;
   }
   /* an Array or a Hash is an object the code may hold or change (`[type,
@@ -3378,14 +3393,14 @@ static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
     if (v->wr != l->wr || v->v.mv.a != l->v.mv.a || (b->residual && ct_container_read_after(b, nm, &mv, 0, &(int){CT_HOLDS_BUDGET})) ||
         !ct_promote(b, l, nm))
       return 0;
-    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    if (b->apply) ct_prom_spell(nt, id, ct_promoted(b, b->frame, nm));
     return 1;
   }
   /* (an object the run knows only by the read that answers it: the local, which the call's statements write that
      read to once) */
   if (mv.k == MV_REF) {
     if (v->wr != l->wr || l->v.k != CT_VALUE || l->v.mv.k != MV_REF || mv.i != l->v.mv.i || !ct_promote(b, l, nm)) return 0;
-    if (b->apply) nt_node_set_str(nt, id, "name", ct_promoted(b, b->frame, nm));
+    if (b->apply) ct_prom_spell(nt, id, ct_promoted(b, b->frame, nm));
     return 1;
   }
   /* an Array whose bytes alone are read (interpolated): a new Array of its
@@ -3984,7 +3999,7 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     if (f->k != CT_FX_LOCAL) return st;
     const char *to = ct_promoted(b, f->frame, f->name);
     if (!to) return nt_ref(nt, st, "value");   /* (a method taken and not read: ct_fx_kept) */
-    nt_node_set_str(nt, st, "name", to);
+    ct_prom_spell(nt, st, to);
     return st;
   }
   int n = f->k == CT_FX_DEFINE_METHOD ? 1 : f->nattrs;
@@ -5398,7 +5413,7 @@ static int ct_may_write_text(const NodeTable *nt) {
   return 0;
 }
 /* Does the program make a method by a name it computes, in a method (define_method_name 1: refused unless a run of
-   the macro takes it), or an accessor by a block's variable or a splat of a local (`attr_reader(*names)`), or has it
+   the macro takes it), or an accessor by a local, a call's value or an interpolation, or a splat of one (`attr_reader(*names)`), or has it
    an attr_* method of its own, whose super declares? */
 static int ct_may_define_computed(const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_DefNode, n) if (is_attr_name(nt_str(nt, n, "name"))) return 1;
@@ -5410,7 +5425,8 @@ static int ct_may_define_computed(const NodeTable *nt) {
     const int *av = nt_call_args(nt, n, &an);
     int x = an > 0 ? av[0] : -1;
     if (x >= 0 && nt_kind(nt, x) == NK_SplatNode) x = nt_ref(nt, x, "expression");
-    if (x >= 0 && nt_kind(nt, x) == NK_LocalVariableReadNode) return 1;
+    NodeKind k = x >= 0 ? nt_kind(nt, x) : NK_SymbolNode;
+    if (k == NK_LocalVariableReadNode || k == NK_CallNode || k == NK_InterpolatedSymbolNode || k == NK_InterpolatedStringNode) return 1;
   }
   return 0;
 }
@@ -5473,7 +5489,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   }
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
-  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super_core = ct_macro_super_core; e.self_responds = ct_macro_responds; e.self_const = ct_macro_const;
+  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super_core = ct_macro_super_core; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
   e.raise_plain = raise_plain;

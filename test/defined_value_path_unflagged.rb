@@ -21,10 +21,11 @@ p chk(Late)
 p A::VERSION, Late::VERSION, Klass::LEVEL
 
 # a constant a mixed-in module may supply keeps its old run-time choice
+# (asked before the writes, so the question alone would flag both holders)
+def chky(b) = defined?(b::Y)
 module MX; Y = "mod"; end
 class BaseY; Y = "base"; end
 class KY < BaseY
   include MX if ARGV.size == 0
 end
-def chky(b) = defined?(b::Y)
 p chky(KY), KY::Y

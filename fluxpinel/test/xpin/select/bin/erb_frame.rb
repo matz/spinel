@@ -61,6 +61,21 @@ class Frame
     out + first
   end
 
+  # in the body of one heredoc, the write after the call runs later
+  def inner
+    <<~OUTER
+      #{ERB.new('<%= title.inspect %>').result(binding)}#{title = 2}
+    OUTER
+  end
+
+  # Ruby reads the body of the heredoc ahead of the write on its line
+  def outer
+    out = <<~OUTER; q = 1
+      #{ERB.new('<%= q.inspect %>').result(binding)}
+    OUTER
+    out + q.to_s
+  end
+
   # CRuby gives true, "G", :frame and 9 here
   def frame(tpl)
     x = 5
@@ -77,6 +92,8 @@ f.shown("<%= 1 + 1 %> shown\n")
 puts f.apart("<%= [x, y, id, tags].inspect %>", [1, 2, 3], [[7, "a", "b"], [8, "c"]])
 puts f.heredoc
 puts f.heredocs
+puts f.inner
+puts f.outer
 want = ARGV.empty? ? "true G :frame 9" : "false  nil 5"
 got = f.frame("<% x = 9 %><%= block_given? %> <%= $mark %> <%= __method__.inspect %>") { 1 }
 puts got == want ? "frame: as the build tells" : "frame: #{got}"

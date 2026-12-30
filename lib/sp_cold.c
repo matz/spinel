@@ -4813,8 +4813,13 @@ sp_int sp_file_write_at(const char *path, const char *data, sp_int off) {SP_GC_R
     sp_file_raise_errno("rb_sysopen", path ? path : "");
   size_t n = sp_str_byte_len(data ? data : sp_str_empty);
   ssize_t w = pwrite(fd, data ? data : "", n, (off_t)off);
+  int err = errno;
   close(fd);
-  return w < 0 ? 0 : (sp_int)w;
+  if (w < 0) {
+    errno = err;
+    sp_file_raise_errno(off < 0 || err == ESPIPE ? "rb_io_seek" : "fptr_finalize_flush", path);
+  }
+  return (sp_int)w;
 }
 sp_int sp_file_write_mode(const char *path, const char *data, const char *mode) {SP_GC_ROOT_STR(path);SP_GC_ROOT_STR(data); sp_file_path_nil(path);
   FILE *fp = sp_fopen_waits(path ? path : "", mode && mode[0] ? mode : "w");

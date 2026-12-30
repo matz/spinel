@@ -85285,7 +85285,11 @@ static int sc_stage_call_args(SclassNewWalk *w, int call_node,
             if (val >= 0) {
               char vname[48];
               snprintf(vname, sizeof vname, "__spinel_sc_a%d", w->tmp_id++);
-              int vwr = ast_lvar_write(nt, vname, val);
+              int sp = nt_new_kind(nt, NK_AssocSplatNode);
+              nt_node_set_ref(nt, sp, "value", val);
+              int hsh = nt_new_kind(nt, NK_HashNode);
+              nt_node_set_arr(nt, hsh, "elements", &sp, 1);
+              int vwr = ast_lvar_write(nt, vname, hsh);
               SP_VEC_ENSURE(*stmts_out, *cs_out, *ns_out + 1, 8);
               (*stmts_out)[(*ns_out)++] = vwr;
               if (build_args) nt_node_set_ref(nt, elem, "value", ast_lvar_read(nt, vname));

@@ -2219,7 +2219,9 @@ int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
 /* Does the program define #to_int, #to_str or #to_path at the roots (a top-level def, a reopened Object's)? */
 int prog_has_root_conv(Compiler *c, const char *conv);
 
+#if !defined(SP_CODEGEN_TU) || defined(SP_CODEGEN_ALLOW_UNSUPPORTED)
 __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what);
+#endif
 int scope_dmp_gread(Compiler *c, int mi);
 void emit_dmp_proc(Compiler *c, int g, Buf *b);
 /* A warn(uplevel:) site records its caller around the call, including
@@ -3009,7 +3011,6 @@ int call_block_arg_callable(Compiler *c, int id);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
 int call_ignored_block_drops(Compiler *c, int id);
 int call_block_reaches_no_method_missing(Compiler *c, int id);
-TyKind infer_call(Compiler *c, int id);
 TyKind infer_builtin_self(Compiler *c, int self_cls);   /* analyze_infer.c: a reopened builtin's self kind */
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);

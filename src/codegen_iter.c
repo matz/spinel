@@ -1,6 +1,7 @@
 /* codegen_iter.c -- block invocation, inline-call, and iteration/loop
    lowering, split out of codegen_call.c. Pure code movement, no logic change. */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 
 #include "codegen_call_arms.h"

@@ -1,5 +1,6 @@
 #include <limits.h>
 #include <ctype.h>
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "emit_types.h"
 #include "order_plan.h"

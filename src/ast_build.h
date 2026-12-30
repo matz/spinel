@@ -7,6 +7,10 @@
 #ifndef SPINEL_AST_BUILD_H
 #define SPINEL_AST_BUILD_H
 
+#ifdef SP_CODEGEN_TU
+#error "ast_build.h is Layer 1 only (cg_node_create == 0)"
+#endif
+
 #include "node_table.h"
 
 static inline int ast_lvar_read(NodeTable *nt, const char *name) {

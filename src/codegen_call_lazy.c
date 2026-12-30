@@ -1,6 +1,7 @@
 /* codegen_call_lazy.c -- Enumerator::Lazy source and alias handling,
    size and class queries, and fused pipeline emission. */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "repr.h"
 #include "call_plan.h"

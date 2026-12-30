@@ -3639,7 +3639,7 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(h);
   FxObject *o = (FxObject *)h.v.p;
   /* a frozen object: an ivar, an attr writer or a Struct member */
-  if (fx_is_fx_object(self) ? sp_gc_is_frozen(self.v.p) : sp_poly_frozen(self)) fx_raise_frozen(self);
+  if (fx_is_fx_object(self) ? sp_gc_is_frozen(self.v.p) : fx_bsub_tail(self) && sp_poly_frozen(self)) fx_raise_frozen(self);
   int slot = fx_ivar_slot(fx_class_by_id(o->cls_id), name, 1);
   int old_len = o->iv ? (int)o->iv->len : 0;
   int was_absent = slot >= old_len || fx_ivar_gone(o->iv->data[slot]);
@@ -3817,8 +3817,8 @@ static const char *fx_hook_ext_cls_name(sp_int cls_id);
 static sp_RbVal fx_hook_ext_object(sp_RbVal v, const char *name, int argc, sp_RbVal *argv, sp_bool *ok) {
   sp_RbVal r = sp_box_nil();
   *ok = v.cls_id >= FX_CLS_BASE || (v.cls_id < 0 && fx_bsub_tail(v));
-  /* (the walker asks the runtime for the copy that it makes the object from) */
-  if (*ok && name && fx_lock_depth() && v.cls_id < 0) { *ok = FALSE; return r; }
+  /* (the walker asks the runtime for the copy that it makes the object from, and for the ivars that the map keeps) */
+  if (*ok && name && fx_lock_depth()) { *ok = FALSE; return r; }
   if (*ok && name) FX_HOOKED(r = fx_send(v, name, argc, argv));
   return r;
 }

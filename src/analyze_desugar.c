@@ -45678,6 +45678,11 @@ int desugar_builtin_splat_forward(Compiler *c) {
        builtin that reaches no such method takes the builtin's counts) */
     if (nt_int(nt, id, "spl_typed_wait", 0) && !g_infer_optimistic) {
       TyKind wt = infer_type(c, recv);
+      /* (2: left by splat_rest_owner_dispatch, which may have run ahead of the program's aliases) */
+      if (nt_int(nt, id, "spl_typed_wait", 0) == 2 && wt == TY_POLY && splat_name_aliased(c, nm)) {
+        nt_node_set_int(nt, id, "spl_typed_wait", 0);
+        continue;
+      }
       /* (a String's start_with? and end_with? spread a list of any length themselves) */
       int affix = sp_streq(nm, "start_with?") || sp_streq(nm, "end_with?");
       /* (a boxed one too, which may hold either: each count's call is the boxed dispatch of fixed arguments, where the

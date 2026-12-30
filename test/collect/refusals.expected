@@ -2456,6 +2456,14 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_run_by_instance_eval_send.rb [promote] rc=1
 spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/class_macro_sets_a_core_class_name.rb [default] rc=1
+spinel: test/reject/class_macro_sets_a_core_class_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_sets_a_core_class_name.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/class_macro_sets_a_core_class_name.rb [promote] rc=1
+spinel: test/reject/class_macro_sets_a_core_class_name.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/class_macro_sets_a_core_class_name.rb:9: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/class_macro_string_parameter_a_default_holds.rb [default] rc=1
 spinel: test/reject/class_macro_string_parameter_a_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

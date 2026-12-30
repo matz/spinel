@@ -393,6 +393,9 @@ static int ct_is_instance(const NodeTable *nt, CtEnv *e, Mv v, int cn, int eqq, 
     "Range", "Regexp", "String", "Symbol", "Class", "TrueClass", NULL };
   const char *of = ct_class_of(v), *n = cn >= 0 && nt_kind(nt, cn) == NK_ConstantReadNode ? nt_str(nt, cn, "name") : NULL;
   if (!of || !n || !e->self_core_class || !e->self_core_class(e->host, cn, eqq)) return -1;
+  /* (the run gave the class a constant of the name: `const_set(k, 1)`, k the name, or a text that holds it) */
+  for (int i = 0; i < e->nfx; i++)
+    if ((e->fx[i].k == CT_FX_CONST_SET && !strcmp(e->fx[i].name, n)) || (e->fx[i].k == CT_FX_EVAL && strstr(e->fx[i].name, n))) return -1;
   *exact = !strcmp(n, of);
   if (*exact || !strcmp(n, "Object") || !strcmp(n, "BasicObject")) return 1;
   if (!strcmp(n, "Numeric")) return v.k == MV_INT || v.k == MV_FLT;

@@ -28142,6 +28142,7 @@ static void splat_bare_builtin_self(Compiler *c, int id, const char *name) {
 
 void expand_static_splat_args(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
+  SplatClassVals vals = { .n = -1 };
   MtabMark mt_pass = mtab_mark(c);
   for (int id = from; id < count; id++) {
     mtab_pop(c, mt_pass);
@@ -28257,6 +28258,15 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if (ex < 0) continue;
     NodeKind exk = nt_kind(nt, ex);
     if (exk == NK_NONE) continue;
+    /* The program's own calls are spread before a type is known, by the counts of the instance methods of the name. Where
+       the program holds a builtin class as a value whose class method has it (`k.at(*a)`, k Time or an Array), the call
+       waits for its receiver's type: desugar_builtin_splat_forward spreads it on any but a class, whose arms take the
+       class method's counts */
+    if (from == 0 && !splat_static_len_known(c, id, argv[sp_at]) &&
+        splat_may_be_class_method(c, nt_ref(nt, id, "receiver"), cnm, &vals)) {
+      nt_node_set_int(nt, id, "spl_class_wait", 1);
+      continue;
+    }
     /* (a literal holding a splat, `[*e, 1]`, is of the run time's length too) */
     int is_lit = exk == NK_ArrayNode && splat_lit_len(c, ex) >= 0;
     int lit_n = 0, lit_el[24];
@@ -35432,6 +35442,10 @@ static int rewrite_time_maker_class_value(Compiler *c) {
       nt_node_set_int(nt, j, "node_line", line);
       nt_node_set_int(nt, j, "node_file", file);
     }
+    /* (a splat, `klass.at(*a)`: each arm takes its counts, as the call on the constant does) */
+    int an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, base, nt->count);
     changed = 1;
   }
   return changed;

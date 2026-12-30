@@ -14143,6 +14143,17 @@ static int cvb_recv_kind(NodeKind k) {
   return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode ||
          k == NK_ClassVariableReadNode || k == NK_CallNode || k == NK_ParenthesesNode || k == NK_ConstantReadNode;
 }
+/* See analyze_internal.h. */
+int splat_may_be_class_method(Compiler *c, int recv, const char *nm, SplatClassVals *v) {
+  if (recv < 0 || !isalpha((unsigned char)nm[0]) || is_new_name(nm) || !cvb_recv_kind(nt_kind(c->nt, recv)) ||
+      nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 0;
+  if (v->n < 0) v->n = cvb_value_builtins(c, v->slot, CORE_N);
+  for (int i = 0; i < v->n; i++) {
+    const BuiltinClass *row = builtin_class_at(v->slot[i]);
+    if (row && row->name && builtin_cmethod_known(row->name, nm)) return 1;
+  }
+  return 0;
+}
 /* No class value answers m in the dispatch of a Class-typed receiver: no
    program class has the class method, and every Class lacks the method in
    CRuby (Class's, Module's, Object's and Kernel's instance methods), where
@@ -45855,6 +45866,16 @@ int desugar_builtin_splat_forward(Compiler *c) {
        first, the arms taken in the next round */
     if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
     if (sp_streq(nm, "new") && spl_time_new_one_list(c, id)) changed = 1;
+    /* (one it left whole for the class a value may be, whose receiver is typed no class, takes the counts it had) */
+    if (nt_int(nt, id, "spl_class_wait", 0) && !g_infer_optimistic) {
+      TyKind wt = infer_type(c, recv);
+      if (wt != TY_UNKNOWN && wt != TY_CLASS) {
+        nt_node_set_int(nt, id, "spl_class_wait", 0);
+        expand_static_splat_args(c, id, id + 1);
+        changed = 1;
+        continue;
+      }
+    }
     /* (a call expand_static_splat_args left whole beside a method of the program's of the name: a receiver typed a
        builtin that reaches no such method takes the builtin's counts) */
     if (nt_int(nt, id, "spl_typed_wait", 0) && !g_infer_optimistic) {
@@ -51293,6 +51314,7 @@ int desugar_iter_splat_args(Compiler *c) {
     "each_with_index", "reverse_each", "uniq", "minmax_by", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
+  SplatClassVals vals = { .n = -1 };
   int changed = 0;
   int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
   signed char cmeth[32];   /* (iter_name_class_method per name, asked once: -1 not yet) */
@@ -51320,7 +51342,7 @@ int desugar_iter_splat_args(Compiler *c) {
        Array or a Struct) takes the same rewrite: the builtins' iterators
        of these names take no argument. Where the value may be an object
        whose method of the name takes arguments (IO#each, Enumerator#each,
-       String#partition, a program's own method), the splat that is not
+       String#partition, IO.select, a program's own method), the splat that is not
        empty keeps the call as written, and the empty one makes the call
        with no argument:
          (r = recv; s = [*args]; s.length > 0 ? r.each(*s, &b) : r.each(&b)) */
@@ -51332,7 +51354,8 @@ int desugar_iter_splat_args(Compiler *c) {
     if (rt == TY_POLY && cmeth[ni] < 0) cmeth[ni] = (signed char)iter_name_class_method(c, nm);
     if (rt == TY_POLY)
       poly = an_user_defines_method(c, nm) || cmeth[ni] || sp_streq(nm, "each") || sp_streq(nm, "each_with_index") ||
-             sp_streq(nm, "reverse_each") || sp_streq(nm, "partition") ? 1 : -1;
+             sp_streq(nm, "reverse_each") || sp_streq(nm, "partition") ||
+             splat_may_be_class_method(c, recv, nm, &vals) ? 1 : -1;
     if (!poly && !ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_RANGE && rt != TY_STR_RANGE && rt != TY_FLOAT_RANGE)
       continue;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);

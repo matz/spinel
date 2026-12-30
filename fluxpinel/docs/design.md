@@ -538,7 +538,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an
   unsupported node read it.
-- **Paths.** `require_relative` resolves from the real path of the file of
+- **Paths.** `require` and `require_relative` accept a String or an object
+  with `to_path` or `to_str`. `require_relative` resolves from the real path of the file of
   the call, and adds `.rb`. A file with a real path that is loaded already
   answers false. `require` of a path (`./x`, `../x`, `/x`) resolves from the
   current directory. After a file runs, `$LOADED_FEATURES` has its real
@@ -2112,7 +2113,7 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   runtime writes a Complex with Float parts, so `Complex(1.0, 2.0)` loads
   as `(1+2i)`.
 - **Singleton class.** `def obj.m`, `class << obj`, `extend` and
-  `define_singleton_method` on a heap value give it a singleton class: an
+  `define_singleton_method` (including aliases) on a heap value give it a singleton class: an
   anonymous class under its class, in a table keyed by the heap pointer
   (`fx_singleton_of`). The object keeps its class id, so `class`,
   `inspect` and the ivar slots do not change; the lookup of a method of
@@ -2885,6 +2886,81 @@ owns the socket, and gives each line to the session.
       redefines each builtin method.
   - `private`, `public` and `protected` on a method of the kernel are no
     error. The new visibility is that of a call of a script alone.
+- **A class of the script under String, Array, Hash or Time.** Its object
+  is a String, an Array, a Hash or a Time to the runtime, so a call in AOT
+  code runs the builtin method.
+  - Where the class has a method of the name (its own, one of a module, or
+    an `undef`), the call is an error (`fx_hook_ext_sub`):
+    `NotImplementedError`, with the message "compiled code runs
+    String#upcase on an object of Title, not Title#upcase of the script:
+    give the method of the script another name". A call of any other name
+    runs the builtin method, as in CRuby.
+  - spinel writes the check ahead of each call on a boxed receiver, when
+    the program exports classes (`ext_sub_receiver`, `sp_ext_sub_recv`).
+    It costs one test of a flag, which the first class of this kind sets.
+  - No check is there for `to_s`, `inspect`, `==`, `===` and `<=>` (and `<`
+    and its kin of a String or a Time, `hash` and `eql?` of a Time, and `<<`
+    of a String): a hook of the runtime runs the method of the script.
+  - These run the builtin method, and give no error:
+    - a call on what `dup`, `clone` or `-s` makes of a String, and one by a
+      Method object (`s.method(:size).call`)
+    - a call in a package of spinel (`set`, `json`), as CRuby has most of
+      them in C
+    - a method that a builtin one is made of (an `each` of the class under a
+      method of Enumerable is told: `x.each_slice(2)`)
+    - what no call names: `[*h]` of a Hash with its own `to_a`, `f(&x)`, a
+      pattern (`in [a, *]`), `inject(:+)`, `dig`, and `hash` and `eql?` of
+      a key of a Hash
+  - A String is checked where the call is, also in a parameter that only
+    Strings reach: the bytes that a call reads lead back to the object
+    (`sp_ext_sub_text`).
+  - A parameter that only Arrays with elements of one kind reach, or only
+    Hashes with keys of one kind, takes a copy of the object, which has no
+    class of the script. The call from the script is checked instead
+    (`emit_ext_param_check`, `fx_hook_ext_sub_pass`), by what the method can
+    do with the parameter, also in the methods that it passes it to:
+    - It can call a method that the class has: `NotImplementedError`,
+      "Item.push takes a copy of an object of Stack, and can run Array#size
+      on it, not Stack#size of the script: give the method of the script
+      another name".
+    - It can keep the copy or hand it on (in an Array, a Hash, a variable
+      that is no local, a Proc, a Thread, a `yield`, an exception), or spinel
+      cannot follow it: `NotImplementedError`, "... can keep it or hand it on
+      as a plain Array, with no class Stack: give it a plain Array (to_a)".
+    - The copy itself is the answer: the script gets its own object back,
+      with the changes that the method made (`fx_ext_sub_back_u`). Where the
+      object changed too, in a block of the script, it is a
+      `NotImplementedError`. A copy that a keyword took is not given back:
+      it is an error as one that the method keeps.
+    - The changes of a method that answers something else, or that raises,
+      stay in the copy, as with a plain Array.
+    - It can ask the copy something that the object answers otherwise:
+      `NotImplementedError`, "... can ask it whether it is a Comparable,
+      which a plain Array answers otherwise: give it a plain Array (to_a)"
+      (`ext_asks_copy`, `fx_ext_sub_asked`). `class` is always so, but where
+      it is only compared with a class that AOT code names, `instance_of?`
+      and that comparison are so for the builtin superclass alone. `is_a?`,
+      `===` and `when` are so where the script's class has the module (or
+      is under the class) and its builtin superclass does not, also with a
+      module that is a parameter of the method. `respond_to?(:size)` is so
+      where the answer differs, and an instance variable where the object
+      has it.
+    - Where the module is neither a constant nor such a parameter, each
+      object of a script's class is an error: the module can be its class.
+  - A plain Array or Hash passes as before.
+  - An object that AOT code has as itself (boxed, a String, an Array or Hash
+    of mixed elements) answers for its own class: `class`, `is_a?`, `===`,
+    `case`, `instance_of?`, `superclass`, `dup` and `clone`, and the instance
+    variables. The runtime asks Fluxpinel for them (`sp_ext_cls_name_fn`,
+    `sp_ext_cls_super_fn`, `sp_ext_cls_le_fn`, `sp_ext_object_fn`). The same
+    hooks answer for an object of any other class of the script. Where AOT
+    code asks this of a String or an Array of mixed elements that is in no
+    variable, and it is such an object, it is a `NotImplementedError`: "put
+    it in a local variable first".
+  - A method that only the script's class has (`Title#shout`) is a
+    NoMethodError in AOT code, and `respond_to?` answers false there.
+    This is so for every class of the script, one under Array, Hash, String
+    or Time as well as one under Object.
 
 ### 5.2 eval
 

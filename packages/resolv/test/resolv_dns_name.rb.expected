@@ -1,0 +1,26 @@
+"www.Example.test"
+false
+3
+"Example"
+["www", "Example", "test"]
+"www.example.test"
+true
+"#<Resolv::DNS::Name: www.example.test.>"
+true
+true
+false
+true
+true
+false
+false
+true
+false
+false
+4
+"a.b"
+"#<Resolv::DNS::Name: a.b.>"
+Resolv::ResolvError
+Resolv::ResolvError
+ArgumentError
+true
+1

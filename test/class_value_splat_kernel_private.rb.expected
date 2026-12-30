@@ -1,0 +1,39 @@
+File
+"/dev/null"
+Dir
+"NoMethodError: private method 'open' called for class String"
+"ArgumentError: wrong number of arguments (given 0, expected 1..3)"
+1
+0
+Float
+"NoMethodError: private method 'rand' called for class Integer"
+"3-x"
+"NoMethodError: private method 'format' called for class Object"
+12
+10
+"ArgumentError: invalid value for Integer(): \"z\""
+1
+two
+3
+"NoMethodError: private method 'puts' called for class File"
+args
+"NoMethodError: private method 'open' called for class Integer"
+args
+[0, "exit"]
+[3, "exit"]
+[1, "exit"]
+[0, "exit"]
+"ArgumentError: wrong number of arguments (given 2, expected 0..1)"
+[1, "exit"]
+[0, "exit"]
+[4, "exit"]
+[1, "exit"]
+"NoMethodError: private method 'exit' called for class String"
+"ArgumentError: wrong number of arguments (given 2, expected 0..1)"
+"/dev/null"
+"."
+"NoMethodError: private method 'open' called for class String"
+"/dev/null"
+"."
+File
+Dir

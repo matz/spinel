@@ -1,0 +1,23 @@
+{a: 2}
+K
+{1 => 2}
+true
+Opts
+[1, 2]
+[0, 0]
+3
+L
+{a: 1}
+[1, 2]
+3
+[1, 2]
+Row
+{a: 2}
+{"a" => 2}
+{"a" => 2}
+Opts
+[1, 2]
+{1 => 2}
+1
+8
+undefined method '[]' for class Plain

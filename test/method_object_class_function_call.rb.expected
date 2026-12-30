@@ -1,0 +1,34 @@
+T
+Time
+T
+T
+2000
+T
+T
+T
+S
+String
+A
+A
+H
+#<E: a>
+#<E: a>
+2.0
+4
+"b"
+[0, 0]
+[0, 1]
+"Comparable"
+Time
+String
+"a\\.b"
+"abc"
+"abc"
+3
+[1, 1, 1]
+5
+ArgumentError: wrong number of arguments (given 0, expected 1)
+Object
+8
+12
+0.0

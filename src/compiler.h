@@ -471,6 +471,7 @@ typedef struct {
   int gvar_seeded; /* (globals) gvar_seeded_before_read's answer, asked once:
                       0 not asked yet, 1 a read can see its first nil, 2 a
                       non-nil value is written before anything can read it */
+  unsigned char is_lastline; /* The frame owns $_ even when only a proc reads it. */
   unsigned char ver_cell; /* (globals) a version cell the call plan made
                              (ver_cell_node), not a global of the program's */
   int or_written; /* some write to this local is a `||=`, which can run before
@@ -1627,6 +1628,7 @@ typedef struct {
                         (LocalVar.obj_elem_may_nil); read through repr_of's
                         elem_nil_marked */
   int nil_fact_n;
+  unsigned nil_fact_gen; /* bumped each time nil_fact is rebuilt (analyze_nil.c) */
   unsigned char *unset_key_lit; /* [nil_fact_n] the Hash literals widened to boxed keys
                                    for a key that reads an unset ivar, which a later
                                    inference keeps (nil facts name no such key) */
@@ -2110,7 +2112,7 @@ typedef struct {
   int uses_blk_conv;
   int has_chain;   /* an Enumerator::Chain that holds its sources is made: its size asks a program class's own */
   int md_array_own;
-  int io_array_own;      /* sp_io_array_own */
+  int io_array_own;      /* sp_io_array_own (8: an Enumerator is wrapped) */
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
@@ -2673,6 +2675,9 @@ typedef struct {
     int pivs_hold_ready;
     int io_consts_mixed;   /* bit k: the program writes IO_NEW_CONSTS[k] into the class or a module it mixes in (io_const_mixed) */
     int inc_did_clone;
+    /* which time a splatted bare printf is met (splat_printf_as_format): as the splats are first spread, with the
+       parents and mixins known, or once the calls a subclass may answer are parted */
+    enum { PRINTF_EARLY, PRINTF_SETTLED, PRINTF_REST } printf_wait;
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
     int ie_rself_done;
@@ -2721,6 +2726,7 @@ static inline int comp_node_plain(const Compiler *c, int id) {
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
    no longer holds and it runs an iteration afresh. */
+extern int g_cmr_opt;
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
 void cmr_opt_drop_typed(Compiler *c);
@@ -3443,6 +3449,7 @@ const char *const_get_resolve(Compiler *c, int rk, const char *cgn, int *cls);
 int cg_flat_seen(Compiler *c, int rk, const char *cgn);
 void       const_get_leaves_begin(Compiler *c);  /* index the class leaves while the class table holds still */
 void       const_get_leaves_end(void);
+int        const_get_leaves_open(Compiler *c);   /* begin unless it is up: 1 where the asker ends it */
 int        const_defined_known(Compiler *c, int rk, const char *cgn);
 int        const_defined_top_level(Compiler *c, const char *n);   /* every class sees N: top-level, well-known or builtin */
 int        const_defined_basic_object_misses(Compiler *c, int recv, const char *cgn);   /* BasicObject.const_defined?(builtin name): false */
@@ -4149,6 +4156,7 @@ int cg_static_class_path_pure(Compiler *c, int p);   /* static, already-defined 
 const char *sp_re_literal_error(const char *src, int len, int flags);   /* re_lit_check.c */
 /* Compile-time builtin/module class-match & ENV.delete block queries (analyze_util.c) */
 int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
+int ty_matches_class_plain(Compiler *c, TyKind t, const char *cn, int mod, int exact);
 int builtin_reopen_includes_module(Compiler *c, int mod);
 int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv);
 int class_is_builtin_module_reopen(Compiler *c, int cid);
@@ -4214,6 +4222,7 @@ const char *comp_resolve_alias_ex(Compiler *c, int class_id, const char *name, i
    not a yield in a spliced context. */
 extern int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out);
 extern int g_scopes_settled;   /* analysis done: scope/class query caches may stay frozen */
+extern const char *g_ext_init_name;   /* --ext-init: emit library init instead of main */
 
 /* A node's type: see comp_ty_edits. The node's slots belong to its scope. */
 static inline void comp_touch_node(Compiler *c, int id) {

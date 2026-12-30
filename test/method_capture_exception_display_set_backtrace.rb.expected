@@ -1,0 +1,67 @@
+RuntimeError:
+mmnil
+nil
+:display
+-1
+true
+true
+["app.rb:1", "app.rb:2"]
+["app.rb:1", "app.rb:2"]
+["app.rb:3"]
+["app.rb:3"]
+nil
+nil
+["app.rb:4"]
+["app.rb:4"]
+:set_backtrace
+1
+true
+false
+true
+false
+"m"
+nil
+Failure:
+mmnil
+nil
+:display
+-1
+true
+true
+["app.rb:1", "app.rb:2"]
+["app.rb:1", "app.rb:2"]
+["app.rb:3"]
+["app.rb:3"]
+nil
+nil
+["app.rb:4"]
+["app.rb:4"]
+:set_backtrace
+1
+true
+false
+true
+false
+"m"
+7
+11nil
+nil
+twotwonil
+nil
+threethreenil
+nil
+4.54.5nil
+nil
+nil
+nil
+[6, "s"][6, "s"]nil
+nil
+{a: 7}{a: 7}nil
+nil
+mmnil
+nil
+["lib.rb:1"]
+["lib.rb:1"]
+nil
+nil
+undefined method 'set_backtrace' for an instance of Integer

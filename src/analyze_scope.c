@@ -4893,6 +4893,13 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
   else if (ty_k == NK_CallNode) {
     if (walk_scope_call(c, id, &w, proc, &child, &child_class)) return 0;
   }
+  /* (`made = field :a`: the macro's statements run ahead of the write, which takes the value it answers) */
+  else if (ty_k == NK_LocalVariableWriteNode && w.slot && class_id >= 0 && !dead && nt_kind(c->nt, nt_ref(c->nt, id, "value")) == NK_CallNode) {
+    int v = nt_ref(c->nt, id, "value");
+    c->nscope[v] = scope_idx;
+    int first = ct_macro_form(c, v, w.pos.list, w.slot - 1);
+    if (first >= 0) { walk_scope_in(c, first, w); return 0; }
+  }
   else if (nt_is_cond_kind(ty_k) && w.slot &&
            (w.direct >= 0 || (prog_is_top_scope(c, &c->scopes[scope_idx]) && class_id < 0)) &&
            !dead && nt_int(c->nt, id, "defer_md_guard", 0)) {
@@ -7038,7 +7045,7 @@ static int sg_new_class_ci(Compiler *c, int val) {
   const char *cn = nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
   if (cn && sp_streq(cn, "Object")) return -2;
   if (cn && sp_streq(cn, "BasicObject")) return -3;
-  int ci = nt_is_const_ref_kind(nt_kind(nt, recv)) ? const_node_class_index(c, recv)
+  int ci = nt_is_static_const_ref(nt, recv) ? const_node_class_index(c, recv)
          : nt_kind(nt, recv) == NK_LocalVariableReadNode ? class_var_static_ci(c, recv) : -1;
   if (ci < 0) return -1;
   /* Other object-base names and native/exception/struct classes do not have
@@ -12553,6 +12560,7 @@ static void check_class_redeclarations(Compiler *c) {
   for (int id = 0; id < n; id++) {
     NodeKind k = nt_kind(nt, id);
     if (!nt_is_class_or_mod_kind(k)) continue;
+    if (prog_node_in_dropped_file(c, id)) continue;   /* (nothing of it runs, and no pass keyed its name) */
     int cp = nt_ref(nt, id, "constant_path");
     /* (the name qualify keys a colliding header by, else the one written) */
     const char *nm = cp >= 0 ? key_name(c, cp) : nt_str(nt, id, "name");
@@ -13621,11 +13629,18 @@ static int mixin_method_behind(Compiler *c, int ci, const char *name, int like, 
     int pc = c->classes[ci].parent;
     int sm = pc >= 0 ? call_target(c, -1, pc, name, 0, NULL) : -1, self = 0;
     const char *root = sm < 0 ? comp_super_builtin_root(c, ci, &self) : NULL, *bo = root ? builtin_super_owner(root, name, self) : NULL;
+    /* (Enumerable's, which the class includes, is ahead of what its builtin parent has) */
+    if (sm < 0 && an_class_includes_enumerable(c, ci) && builtin_super_owner("Enumerable", name, 0)) bo = "Enumerable";
     int bp = bo ? disp_builtin_params(nt, bo, name) : -2;
     /* (BasicObject#initialize, which the facts do not list, takes no arguments: `new` with the module's is the
        ArgumentError it raises, and `new` with none runs it) */
     if (bp == -2 && bo && sp_streq(bo, "BasicObject") && sp_streq(name, "initialize")) bp = -1;
     int lp = nt_ref(nt, sm >= 0 ? c->scopes[sm].def_node : like, "parameters");
+    int ec = bo && sp_streq(bo, "Enumerable") ? (int)nt_int(nt, like, "behind_enum_copy", -1) : -1;
+    if (ec >= 0) {   /* (the builtins/ copy desugar_builtins made for this super) */
+      nt_node_set_int(nt, call, "enum_copy", ec);
+      nt_node_set_int(nt, ec, "enum_site", call);
+    }
     /* (a send's re-sends a name of the send family itself: the run-time-name send its super is lists none) */
     def = disp_def_build(nt, like, name, 0, 0, 0, NULL, 0, bp >= 0 && is_send_family(name) ? disp_send_behind_body(nt, call) : call);
     nt_node_set_int(nt, def, "behind_super", call + 1);
@@ -13758,6 +13773,8 @@ static const char *mixin_chain_end(Compiler *c, int ci, int cm, const char *name
   return name;
 }
 
+/* Is method k one an includer gets: an instance method, or a module function, which is a private one too */
+static int mixin_inst_side(const Scope *k) { return !k->is_cmethod || k->is_module_function; }
 /* The module's chain (what a super in one of its methods reaches among the
    module's own copies: a module it includes, one it prepends), carried into
    class ci by the copies an include, prepend or extend (cm: ci's class
@@ -13775,7 +13792,7 @@ static void include_chain_copy(Compiler *c, int ci, int mod_id, const int *made,
     int sf = -1, st = -1;
     for (int s = 0; s < snap && (sf < 0 || st < 0); s++) {
       const Scope *sc = &c->scopes[s];
-      if (sc->class_id != mod_id || sc->is_cmethod || !sc->name || !made[s]) continue;
+      if (sc->class_id != mod_id || !mixin_inst_side(sc) || !sc->name || !made[s]) continue;
       if (sp_streq(sc->name, mod->prep_from[k])) sf = s;
       if (sp_streq(sc->name, mod->prep_to[k])) st = s;
     }
@@ -13804,7 +13821,6 @@ static void include_chain_copy(Compiler *c, int ci, int mod_id, const int *made,
    method of the name at a time, so a later version is a version of that
    copy, under its name: the record orders them (elab_mark_versions,
    ct_def_version), and the super of each reaches past the module. */
-static int mixin_inst_side(const Scope *k) { return !k->is_cmethod || k->is_module_function; }
 static int mixin_prev_version(Compiler *c, int mod_id, int ms, const int *made) {
   const Scope *src = &c->scopes[ms];
   for (int s = ms - 1; s >= 0; s--) {
@@ -14044,6 +14060,14 @@ static int include_copy_behind_own(Compiler *c, int own, Scope *src) {
   return r;
 }
 
+/* Module ci's own module function of the name, where it calls super; -1 for none */
+static int module_function_super(Compiler *c, int ci, const char *name) {
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *m = &c->scopes[s];
+    if (m->class_id == ci && m->is_module_function && m->name && sp_streq(m->name, name) && scope_calls_super(c, s)) return s;
+  }
+  return -1;
+}
 /* Copy module mod_id's instance methods into class ci, one clone per
    includer, as `include` does (process_include_body). guard: an include a
    reopening runs after the class's first body; the copy that becomes the
@@ -14098,6 +14122,11 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
        of what the module includes; a top-level def is Object's own private
        method, main's singleton method is not) */
     int oc = -1, own = src->shadow ? -1 : comp_self_method_in_chain(c, ci, src->name, &oc), behind = -1;
+    /* (a module function of the module this include is in: the include's method is what its super reaches) */
+    if (own < 0 && !src->shadow && comp_class_is_module(c, &c->classes[ci])) {
+      own = module_function_super(c, ci, src->name);
+      if (own >= 0) oc = ci;
+    }
     /* (a hidden copy the module holds stands behind the module's method of its own name: where the class defines that
        name itself and nothing reaches the module's version before the def, the class's def answers and the copies
        are never reached, as a method of the module the def overrides is not) */
@@ -17261,13 +17290,15 @@ static int module_prepend_list_from(Compiler *c, int mod_id, int *out, int n, in
 }
 
 /* Conditional non-body `extend` / singleton `prepend` calls that may not run,
-   and an `extend` behind code that may ask for it (LrMixin.asked), carry
+   and an `extend` behind code that may ask for it (LrMixin.asked, or one in a
+   reopening, elab_extend_reopened, where the program asks for an ancestry), carry
    their own ancestry cell (`mixin_anc_cell`), matching
    `mixin_ancestry_cells` for `include`/`prepend`, so leaf classes that also
    method-body-extend an overlapping module combine ancestor and leaf runtime
    guards rather than omitting the ancestor extension. */
 static void extend_ancestry_cells(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int asks = -1;
   for (int ci = 0; ci < c->nclasses; ci++) {
     const ClassInfo *k = &c->classes[ci];
     if (!k->name || builtin_class_id(k->name) || is_builtin_reopen_name(k->name) ||
@@ -17276,13 +17307,14 @@ static void extend_ancestry_cells(Compiler *c) {
     const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
     for (int i = 0; i < nmx; i++) {
       const LrMixin *m = &mx[i];
+      int again = elab_extend_reopened(c, ci, m) && (asks >= 0 ? asks : (asks = program_asks_ancestry(c)));
       if ((m->kind != LR_EXTEND && m->kind != LR_SG_PREPEND) || m->body > 0 ||
-          !(m->cond || m->may || !m->applied || (m->asked && m->kind == LR_EXTEND)) || m->unplaced || m->node < 0 ||
+          !(m->cond || m->may || !m->applied || again || (m->asked && m->kind == LR_EXTEND)) || m->unplaced || m->node < 0 ||
           nt_int(nt, m->node, "mixin_anc_cell", 0)) continue;
       int mod = elab_mixin_module(c, m);
       if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) continue;
       int list = elab_conditional_mixin_list(c, m);
-      if (list < 0 && m->asked) list = elab_stmt_list(c, m->node, NULL);
+      if (list < 0 && (m->asked || again)) list = elab_stmt_list(c, m->node, NULL);
       if (list < 0 || !list_has_stmt(nt, list, m->node)) continue;
       int tf = -1, tr = 0;
       elab_top_place(c, m->node, &tf, &tr);
@@ -18417,7 +18449,7 @@ static int cmethod_needs_specialization_own(Compiler *c, int mi, int ci, int def
    codegen folds it only where the original's `new` builds each class the
    copy is for; with new_ok 2, one that does wherever that `new` is. */
 static int body_tail_is_bare_new(const NodeTable *nt, int body);
-int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok) {
+static int cmethod_copy_for_override_only_ask(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok) {
   int has_new = 0;
   int own = cmethod_needs_specialization_own(c, mi, ci, def_cls, &has_new);
   if ((has_new && new_ok < 2 && !(new_ok && body_tail_is_bare_new(c->nt, c->scopes[mi].body))) ||
@@ -18487,20 +18519,13 @@ static int cmethod_needs_specialization_d(Compiler *c, int mi, int ci, int def_c
   if (need_key) cmk_put(as, need_key, need | (hn << 1));
   return need;
 }
-/* The same answer for an asker that asks while the program stands still
-   (the call plan, of every class method of a class in turn), kept between
-   the asks: see c->an_scope->cmk. */
-int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, int *has_new) {
+/* Opens and closes an ask that keeps what it learns for the next, for an asker that asks while the program stands
+   still: see c->an_scope->cmk. 0 where the ask goes the plain way: one from inside another, or one the keys have no
+   room for */
+static int cmk_open(Compiler *c, int mi, int ci, int *sn_own) {
   AnScopeCaches *as = an_scope_caches(c);
   if (as->cmk.on || comp_scope_moving() || mi < 0 || mi >= c->nscopes || ci < 0 || ci >= c->nclasses ||
-      c->nscopes >= (1 << 28) || c->nclasses >= (1 << 28)) {
-    /* (an ask from inside one, or one the keys have no room for: the plain way) */
-    int was = as->cmk.on;
-    as->cmk.on = 0;
-    int r = cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
-    as->cmk.on = was;
-    return r;
-  }
+      c->nscopes >= (1 << 28) || c->nclasses >= (1 << 28)) return 0;
   struct CmkKey key;
   memset(&key, 0, sizeof key);
   key.index = comp_scope_index_gen(); key.edit = c->scope_edit_gen; key.shape = comp_class_shape_gen();
@@ -18509,18 +18534,46 @@ int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, 
   if (!as->cmk.ivar || memcmp(&key, &as->cmk.key, sizeof key) != 0) { cmk_clear(c); as->cmk.key = key; as->sn.kept = 0; }
   /* (the chains of each scope's nodes are kept with the key, which moves with any node or scope: the asks scanned
      the whole table for each class method's body) */
-  int sn_own = !as->sn.on;
-  if (sn_own) {
+  *sn_own = !as->sn.on;
+  if (*sn_own) {
     if (!as->sn.kept) { as->sn.upto = 0; as->sn.ns = 0; as->sn.kept = 1; }
     as->sn.on = 1;
   }
   as->cmk.on = 1; as->cmk.taint = 0; as->cmk.nvis = 0;
-  int r = cmethod_needs_specialization_d(c, mi, ci, def_cls, has_new, 0);
+  return 1;
+}
+/* 0 where the answer is not to be used, and the ask is made again the plain way */
+static int cmk_close(Compiler *c, int sn_own) {
+  AnScopeCaches *as = c->an_scope;
   as->cmk.on = 0;
   if (sn_own) as->sn.on = 0;
-  if (!as->cmk.taint) return r;
+  if (!as->cmk.taint) return 1;
   cmk_clear(c);
-  return cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
+  return 0;
+}
+/* cmethod_needs_specialization for the call plan, which asks of every class method of a class in turn */
+int cmethod_needs_specialization_kept(Compiler *c, int mi, int ci, int def_cls, int *has_new) {
+  int sn_own = 0;
+  if (cmk_open(c, mi, ci, &sn_own)) {
+    int r = cmethod_needs_specialization_d(c, mi, ci, def_cls, has_new, 0);
+    if (cmk_close(c, sn_own)) return r;
+    return cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
+  }
+  AnScopeCaches *as = c->an_scope;
+  int was = as->cmk.on;
+  as->cmk.on = 0;
+  int r = cmethod_needs_specialization(c, mi, ci, def_cls, has_new);
+  as->cmk.on = was;
+  return r;
+}
+/* cmethod_copy_for_override_only for the fold of the copies, which asks of every copy in turn */
+int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok, int new_ok) {
+  int sn_own = 0;
+  if (cmk_open(c, mi, ci, &sn_own)) {
+    int r = cmethod_copy_for_override_only_ask(c, mi, ci, def_cls, sibling_ok, new_ok);
+    if (cmk_close(c, sn_own)) return r;
+  }
+  return cmethod_copy_for_override_only_ask(c, mi, ci, def_cls, sibling_ok, new_ok);
 }
 
 /* Clone inherited cls method `mi` (defined on def_cls) as a ci-owned copy whose
@@ -18705,12 +18758,12 @@ static const char *cls_call_name(Compiler *c, int id) {
   return sym ? sym : nm;
 }
 
-/* Does call id, written as `send`, `__send__` or `public_send`, run the
+/* Does call id, written as `send`, `__send__`, `public_send` or `method`, run the
    class method s on cls by that name (a program's own `def self.send`)? */
 static int cls_call_runs_written(Compiler *c, int id, int cls, int s) {
   if (nt_kind(c->nt, id) != NK_CallNode) return 0;
   const char *nm = nt_str(c->nt, id, "name");
-  if (!nm || !is_send_family(nm) || !c->scopes[s].name || !sp_streq(c->scopes[s].name, nm)) return 0;
+  if (!nm || !is_send_or_method(nm) || !c->scopes[s].name || !sp_streq(c->scopes[s].name, nm)) return 0;
   return call_target(c, id, cls, nm, CT_CMETHOD, NULL) == s;
 }
 
@@ -18731,7 +18784,10 @@ static int cls_call_computed_send(Compiler *c, int id) {
    name of each class method of cls and its ancestors, and with raw for a
    `method(name)` too. NULL past the last. */
 static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int raw) {
-  const char *own = raw ? nt_str(c->nt, id, "name") : cls_call_name(c, id);
+  const char *nm = nt_str(c->nt, id, "name");
+  /* (a class's own `def self.method` is what `method :get` calls) */
+  int mine = !raw && nm && sp_streq(nm, "method") && call_target(c, id, cls, nm, CT_CMETHOD, NULL) >= 0;
+  const char *own = raw || mine ? nm : cls_call_name(c, id);
   int taken = raw && cm_call_takes_method(c, id, cls);
   const char *lit = taken ? method_sym_arg(c, id) : NULL;
   if (lit) own = lit;
@@ -18837,7 +18893,7 @@ static int name_called_on_dynamic_recv(Compiler *c, int mi, const int *from, int
     /* (`k.public_send(:m)` runs a program's own `public_send` by the name
        as written) */
     const char *wn = nt_str(nt, id, "name");
-    int written = wn && is_send_family(wn) && c->scopes[mi].name && sp_streq(c->scopes[mi].name, wn);
+    int written = wn && is_send_or_method(wn) && c->scopes[mi].name && sp_streq(c->scopes[mi].name, wn);
     if (!written && (!nm || !(cls_call_computed_send(c, id) || cm_call_names(c, nm, mi, from, nfrom, an, memo)))) continue;
     int r = nt_ref(nt, id, "receiver");
     if (r < 0) {

@@ -1,0 +1,17 @@
+2
+4
+5
+wrong number of arguments (given 2, expected 0..1)
+2361183241434822606848
+2361183241434822606850
+2361183241434822606851
+wrong number of arguments (given 2, expected 0..1)
+2361183241434822606850
+8
+[:args, :args]
+[1, 1, 2]
+[1, :x, :y]
+wrong number of arguments (given 0, expected 2)
+[1180591620717411303424, 1, 2]
+[1180591620717411303424, :x, :y]
+wrong number of arguments (given 0, expected 2)

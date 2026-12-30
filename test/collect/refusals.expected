@@ -2434,6 +2434,10 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_residual_string_through_an_alias.rb [promote] rc=1
 spinel: test/reject/class_macro_residual_string_through_an_alias.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_run_by_instance_eval_send.rb [default] rc=1
+spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
+== test/reject/class_macro_run_by_instance_eval_send.rb [promote] rc=1
+spinel: test/reject/class_macro_run_by_instance_eval_send.rb:6: Module#define_method in a method body with a block that reads or writes that method's locals where a run may define it on another class or object than the one it is registered on is not supported (see docs/limitations.md)
 == test/reject/class_macro_string_parameter_a_default_holds.rb [default] rc=1
 spinel: test/reject/class_macro_string_parameter_a_default_holds.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -2597,9 +2601,9 @@ spinel: test/reject/class_method_missing_object_extend_word_var_class.rb:8: a cl
 == test/reject/class_method_missing_object_extend_word_var_class.rb [promote] rc=1
 spinel: test/reject/class_method_missing_object_extend_word_var_class.rb:8: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
 == test/reject/class_method_missing_object_extend_word_var_cond.rb [default] rc=1
-spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
 == test/reject/class_method_missing_object_extend_word_var_cond.rb [promote] rc=1
-spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where an extended module holds `x` and a visibility word names a method the source does not spell
+spinel: test/reject/class_method_missing_object_extend_word_var_cond.rb:7: a class-side call of `x` with a class-side method_missing, where the `x` of module Q, which an extend places on the class object's lookup path, answers first
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
 spinel: test/reject/class_method_self_direct_word_barred.rb:8: calling 'private' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
@@ -5438,6 +5442,12 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/singleton_class_self_in_instance_method.rb:19: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
 == test/reject/singleton_class_self_in_instance_method.rb [promote] rc=1
 spinel: test/reject/singleton_class_self_in_instance_method.rb:19: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
+== test/reject/singleton_def_on_computed_path_new.rb [default] rc=1
+spinel: test/reject/singleton_def_on_computed_path_new.rb:11: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
+spinel: 1 refusal, nothing written
+== test/reject/singleton_def_on_computed_path_new.rb [promote] rc=1
+spinel: test/reject/singleton_def_on_computed_path_new.rb:11: singleton method on a receiver spinel cannot trace to one `new` of a user class or Object (a String, an Array, a parameter, a value read out of a collection, a class held in a variable): no call on it would reach the method
+spinel: 1 refusal, nothing written
 == test/reject/singleton_def_self_in_instance_method.rb [default] rc=1
 spinel: test/reject/singleton_def_self_in_instance_method.rb:18: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
 == test/reject/singleton_def_self_in_instance_method.rb [promote] rc=1
@@ -6006,6 +6016,14 @@ spinel: test/reject/superclass_mismatch_run_time_constant.rb:8: superclass misma
 spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
 == test/reject/superclass_mismatch_send_const_set.rb [promote] rc=1
 spinel: test/reject/superclass_mismatch_send_const_set.rb:8: superclass mismatch for class C (T here, S at line 7)
+== test/reject/superclass_path_multi_assigned.rb [default] rc=1
+spinel: test/reject/superclass_path_multi_assigned/kit/p_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: test/reject/superclass_path_multi_assigned/kit/q_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
+== test/reject/superclass_path_multi_assigned.rb [promote] rc=1
+spinel: test/reject/superclass_path_multi_assigned/kit/p_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: test/reject/superclass_path_multi_assigned/kit/q_base.rb:5: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
+spinel: 2 refusals, nothing written
 == test/reject/systemcallerror_subclass_errno_const.rb [default] rc=1
 spinel: test/reject/systemcallerror_subclass_errno_const.rb:5: an Errno constant defined in a subclass of SystemCallError (its errno is read from the Errno class above it)
 == test/reject/systemcallerror_subclass_errno_const.rb [promote] rc=1

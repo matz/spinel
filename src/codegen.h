@@ -2,6 +2,7 @@
 #define SPINEL_CODEGEN_H
 
 #include "node_table.h"
+#include "sp_diag.h"
 
 /* Generate the full C translation unit for the program in `nt`.
    Returns a malloc'd NUL-terminated buffer (caller frees). Aborts the
@@ -33,16 +34,8 @@ extern int g_inline_hot;
 extern int g_no_write_barrier;
 /* A data file selected by --embed-file (any number of times) for whole-file library reads. */
 int codegen_embed_file(const char *path);
-/* --file-prefix-map OLD=NEW (any number of times): 0 for a spec with no OLD= */
-int codegen_file_prefix_map(const char *spec);
-enum { SP_OUT_PATH_MAX = 4352 };   /* the room a mapped path is written into */
-/* path with a leading OLD a --file-prefix-map gives replaced (into buf), else path itself */
-const char *codegen_out_path(const char *path, char *buf, size_t sz);
-/* The i-th --file-prefix-map, in the order given; 0 past the last */
-int codegen_file_prefix_map_at(int i, const char **old_p, const char **new_p);
 /* Warn of each selected file no whole-file library read named, after codegen. */
 void codegen_embed_report_unused(void);
-extern const char *g_ext_init_name;
 extern const char *g_ext_entries;
 extern const char *g_ext_classes;
 extern const char *g_ext_target;

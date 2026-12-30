@@ -1,0 +1,11 @@
+[:red, 2]
+:color
+1
+[:blue, 2]
+:color
+1
+:color
+[:red, 3]
+[NameError, :color]
+[:blue, 4]
+[NameError, :color]

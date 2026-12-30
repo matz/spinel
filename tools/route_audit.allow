@@ -15,6 +15,7 @@ files: src/analyze_desugar_respond_to.c
 files: src/analyze_desugar_engine.c
 files: src/analyze_desugar_op_write.c src/analyze_desugar_rescue_eqq.c src/analyze_desugar_md_guard.c
 files: src/analyze_desugar_const.c
+files: src/analyze_empty.c
 files: src/codegen_call_class.c src/codegen_call_concurrency.c
 files: src/codegen_call_ffi.c
 files: src/codegen_call_exception.c src/codegen_call_hash.c src/codegen_call_io.c
@@ -299,6 +300,7 @@ src/call_plan.c user_defines_or_reads_walk which classes define or read the name
 
 # Guard construction and callback reach read the table, not an ordinary call.
 src/analyze_pass.c cr_mark_implied the implicit-callback rows' method-table names
+src/analyze_pass.c cr_mark_own_class_arm comp_cmethod_in_chain each class's own class methods, for a run-time name's arm on self in a class method
 src/call_plan.c cps_key_callbacks_run_code the builtin-callback rows' names a builtin []= calls on its keys, in a key's class
 src/call_plan.c ver_entries_build the current own body of each public name before entries are installed
 src/call_plan.c ver_need_guards the guarded copies of the name on a super's chain, which the entries are made for, before entries are installed

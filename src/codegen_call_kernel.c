@@ -2007,9 +2007,11 @@ static int emit_kflow_trap(Compiler *c, int id, int recv, int argc, const int *a
   }
   if (!is_trap) return 0;
   g_cgp.uses_symbols = 1;   /* :INT designators resolve through the sym table */
-  buf_puts(b, "sp_signal_trap(");
-  emit_boxed(c, argv[0], b);
-  buf_puts(b, ", ");
+  /* (the signal first and rooted: C runs a call's arguments in no fixed order, and either one may allocate) */
+  int ts = ++g_tmp;
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, argv[0], ts, " ", b);
+  buf_printf(b, "sp_signal_trap(_t%d, ", ts);
   if (nt_ref(nt, id, "block") >= 0) {
     buf_puts(b, "sp_box_proc(");
     emit_proc_literal(c, id, b);
@@ -2017,7 +2019,7 @@ static int emit_kflow_trap(Compiler *c, int id, int recv, int argc, const int *a
   }
   else if (argc >= 2) emit_boxed(c, argv[1], b);
   else buf_puts(b, "sp_box_str_new((&(\"\\xff\" \"DEFAULT\")[1]))");
-  buf_puts(b, ")");
+  buf_puts(b, "); })");
   return 1;
 }
 
@@ -2429,22 +2431,21 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             int bt = nt_call_has_block_arg(nt, id) ? poly_call_blk_proc(c, id, -1) : -1;
             /* a hash of any other variant (a shared String value, nil, an
                Integer, `{}`), or something a hash may be, goes boxed, as the
-               blockless arm below takes it; rooted, as building the proc after
-               it allocates */
+               blockless arm below takes it; either way rooted, as building the
+               proc after it allocates */
             int boxed = !repr_hash_is(repr_of(c, eav[0]), TY_STRING, TY_STRING);
-            int tn = boxed ? ++g_tmp : 0;
+            int tn = ++g_tmp;
             if (boxed) {
               buf_puts(b, "({ "); emit_root_boxed_node(c, eav[0], tn, " ", b);
               buf_printf(b, "sp_env_update_v_blk(_t%d, ", tn);
             }
             else {
-              buf_puts(b, "sp_env_update_h_blk(");
-              emit_expr(c, eav[0], b);
-              buf_puts(b, ", ");
+              buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_StrStrHash", eav[0], tn, " ", b);
+              buf_printf(b, "sp_env_update_h_blk(_t%d, ", tn);
             }
             if (bt >= 0) buf_printf(b, "_t%d", bt);
             else emit_proc_literal(c, id, b);
-            buf_puts(b, boxed ? "); })" : ")");
+            buf_puts(b, "); })");
             return 1;
           }
           else {

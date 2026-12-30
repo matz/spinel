@@ -47,7 +47,6 @@
 #include <limits.h>
 #include "builtin_names.h"
 #include "call_plan.h"
-#include "codegen_call_arms.h"
 #include "holder.h"
 #include "method_table_check.h"
 #include "sp_strtab.h"
@@ -91,7 +90,6 @@ typedef struct {
   int *k_mi;              /* !versioned: per class k: scope >=0, -1 none, -2 ML_ATTR, -3 fallback to call_target */
   int *k_cm;              /* !versioned && !elab_method_versions: per class k: cmethod scope >=0, -1 none */
   int *open_cls; int *open_mi; int nopen_cls;
-  int *ver_cls; int nver_cls;   /* candidates for a versioned call on an unknown receiver */
   int *ro_k; int nro;     /* the builtin classes the program reopens and the modules that define the name, one per method */
   unsigned char ro_top;   /* a def outside every class does */
 } CFByName;
@@ -1536,13 +1534,6 @@ static CFByName *cf_byname(CF *f, const char *name) {
   if (e->has_tl) {
     int ob = comp_core_class(c, CORE_OBJECT);
     if (ob >= 0 && ob < c->nclasses) e->k_flags[ob] |= 1;
-  }
-  if (e->versioned) {
-    int vcap = 0;
-    for (int k = 0; k < c->nclasses; k++) if (e->k_flags[k] & 3) {
-      SP_VEC_ENSURE(e->ver_cls, vcap, e->nver_cls + 1, 4);
-      e->ver_cls[e->nver_cls++] = k;
-    }
   }
   if (tl >= 0) {
     int seen = 0;
@@ -4233,7 +4224,17 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) cf_all_block_params(f, blk);
 }
 
+/* May `x.new` run class x's own method_missing: a class of its chain hides `new`, or an undef of the name is about? */
+static int cf_new_missing(Compiler *c, int x) {
+  if (x < 0 || x >= c->nclasses || comp_cmethod_in_chain(c, x, "method_missing", NULL) < 0) return 0;
+  if (elab_name_has_undef(c, "new")) return 1;
+  for (int k = x, d = 0; k >= 0 && k < c->nclasses && d <= c->nclasses; k = c->classes[k].parent, d++)
+    if (elab_history_vis_word(c, k, 1, "new")) return 1;
+  return 0;
+}
 static void cf_construct(CF *f, int v, int x, const int *argv, int argc, int blk, const char *nm) {
+  /* (the call is rewritten to the hook's once these facts are solved, and keeps the fact: its value is what that gives) */
+  if (v >= 0 && is_new_name(nm) && cf_new_missing(f->c, x)) cf_all(f, v);
   cf_construct_ut(f, v, x, argv, argc, blk, nm, NULL, NULL, NULL, NULL, NULL);
 }
 
@@ -5304,14 +5305,16 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
   for (int i = 0; i < b->n; i++) { cf_bind_args(f, b->mi[i], argv, argc); cf_bind_block(f, b->mi[i], blk); }
   for (int i = 0; i < b->ncm; i++) { cf_bind_args(f, b->cmi[i], argv, argc); cf_bind_block(f, b->cmi[i], blk); }
   /* (the lists hold the last version of a method: one with several is called
-     through its entry, whose body hands each version the arguments) */
+     through its entry, whose body hands each version the arguments. A
+     class that holds one version alone answers with it, or as an ancestor
+     that is asked here: ver_holders) */
   if (b->versioned) {
-    int ut_mi[CF_UT_CAP], ut_r[CF_UT_CAP], nut = 0;
-    for (int i = 0; i < b->nver_cls; i++) {
-      int k = b->ver_cls[i];
-      for (int cm = 0; cm < 2; cm++)
-        if (b->k_flags[k] & (cm ? 2 : 1))
-          (void)cf_user_target_once(f, v, call_target(c, v, k, nm, cm ? CT_CMETHOD : 0, NULL), argv, argc, blk, ut_mi, ut_r, &nut);
+    int ut_mi[CF_UT_CAP], ut_r[CF_UT_CAP], nut = 0, nh;
+    const int *hold = ver_holders(c, nm, &nh);
+    for (int i = 0; i < nh; i++) {
+      int mi = call_target(c, v, hold[2 * i], nm, hold[2 * i + 1] ? CT_CMETHOD : 0, NULL);
+      hold = ver_holders(c, nm, &nh);   /* (the lookup may have moved the pool) */
+      (void)cf_user_target_once(f, v, mi, argv, argc, blk, ut_mi, ut_r, &nut);
     }
   }
   if (b->nwr) {
@@ -7689,6 +7692,11 @@ static int cf_exec_call(CF *f, const char *nm) {
   if (cf_exec_name(nm)) return 1;
   if (!nm) return 0;
   CFByName *b = cf_byname(f, nm);
+  /* A missing call such as builder.top { mid.low } can hand its block
+     to method_missing and on to instance_eval. Keep known names like
+     each on their own path. */
+  if (!b->n && !b->ncm && !bop_any_answers(nm) && !builtin_method_known_any(nm) && !builtin_cmethod_name_any(nm))
+    b = cf_byname(f, METHOD_MISSING_NAME);
   for (int i = 0; i < b->n; i++) if (f->exec_esc[b->mi[i]]) return 1;
   for (int i = 0; i < b->ncm; i++) if (f->exec_esc[b->cmi[i]]) return 1;
   /* `new` hands its block to initialize */
@@ -8375,7 +8383,7 @@ static void cf_shared_free(CFShared *sh) {
     free((char *)e->name); free(e->mi); free(e->cmi); free(e->rd); free(e->wr); free(e->sg);
     free(e->inst_mi); free(e->inst_rep); free(e->cm_rep); free(e->mod_mi); free(e->mod_rep);
     free(e->k_flags); free(e->k_mi); free(e->k_cm);
-    free(e->open_cls); free(e->open_mi); free(e->ro_k); free(e->ver_cls);
+    free(e->open_cls); free(e->open_mi); free(e->ro_k);
     free(e);
   }
   free(sh->bn);

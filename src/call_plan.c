@@ -13886,7 +13886,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     /* an object, or self in an instance method: each class the slot may hold (a defined?'s, as its call asks) */
     int at = dm ? v : id;
     const Scope *s = recv < 0 ? comp_scope_of(c, at) : NULL;
-    if (recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt)) cid = ty_object_class(rt), out->nil = !dm && is_respond_to_name(rn) ? cplan_nil_responds_static(c, id, qm, ac, av, &(int){0}) > 0 : nil_answers_name(qm);
+    if (recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt)) cid = ty_object_class(rt), out->nil = !dm && is_respond_to_name(rn) ? cplan_nil_responds_static(c, id, qm, ac, av, &(int){0}) > 0 : is_nil_method(qm);
     else if (s && s->class_id >= 0 && !s->is_cmethod && !c->classes[s->class_id].is_value_type &&
              !comp_class_is_module(c, &c->classes[s->class_id])) cid = s->class_id;
     for (int k = 0; ok && cid >= 0 && k < c->nclasses; k++) {
@@ -14595,24 +14595,6 @@ static int obj_to_ary_misfit(Compiler *c, TyKind t) {
    an object or a Regexp stopped the C build. */
 int conv_to_ary_misfit(Compiler *c, TyKind t) {
   return t == TY_NIL || t == TY_BOOL || conv_to_ary_impossible(t) || obj_to_ary_misfit(c, t);
-}
-
-int nil_answers_name(const char *n) {
-  static const char *const names[] = {
-    "to_s", "inspect", "to_i", "to_f", "to_r", "to_c", "to_a", "to_h",
-    "nil?", "hash", "class", "object_id", "frozen?", "dup", "clone", "freeze",
-    "itself", "tap", "then", "yield_self", "display",
-    "==", "!=", "===", "eql?", "equal?", "=~", "!",
-    "is_a?", "kind_of?", "instance_of?", "respond_to?",
-    "&", "|", "^",
-    "send", "__send__", "public_send", "method", "methods",
-    "instance_variables", "instance_variable_get", "instance_variable_set",
-    "instance_variable_defined?", "singleton_class", "define_singleton_method",
-    "extend", "enum_for", "to_enum", "pretty_print",
-  };
-  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
-    if (sp_streq(n, names[i])) return 1;
-  return 0;
 }
 
 /* Has the inference typed the argument as some other kind than the owner's
@@ -43061,6 +43043,307 @@ int cplan_builtin_guarded_include(Compiler *c, TyKind rt, const char *qm) {
   }
   return -1;
 }
+/* Adjust a class-side respond_to? answer for method visibility and private
+   Class/Module/Object methods. */
+static int rto_class_vis_finish(Compiler *c, int id, int ci, const char *qm,
+                                int include_all, int foldable, int yes, int *hidden_out) {
+  int hidden = 0;
+  if (yes && foldable && cplan_method_vis(c, id, ci, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC) {
+    yes = include_all;
+    hidden = !include_all;
+  }
+  if (!yes && foldable && include_all &&
+      cplan_class_value_private_answers(c, ci, qm, comp_class_is_module(c, &c->classes[ci])))
+    yes = 1;
+  if (hidden_out) *hidden_out = hidden;
+  return yes;
+}
+
+/* Universal (Object public) and class-reopening visibility checks for
+   cplan_respond_to_static. Returns 1 if resolved (*yes_out set), 0 to
+   continue, or -1 to leave respond_to? unresolved (ans = -1). */
+static int rto_check_universal(Compiler *c, int id, int recv, TyKind rt, const char *qm,
+                               int include_all, int foldable, int *yes_out) {
+  const NodeTable *nt = c->nt;
+  int qm_uni = object_public_method_name(qm);
+  /* a class value whose own singleton makes the name private or protected (`class << C; private; def methods`),
+     or a builtin's function a reopening's word makes private with no def of the program's
+     (`module Math; private_class_method :cbrt; end`) */
+  if (recv >= 0 && rt == TY_CLASS && nt_is_static_const_ref(nt, recv)) {
+    int ucls = const_node_class_index(c, recv);
+    if (qm_uni && ucls >= 0 && call_target(c, id, ucls, qm, CT_CMETHOD, NULL) >= 0 &&
+        cplan_method_vis(c, id, ucls, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC) {
+      if (!foldable) return -1;
+      *yes_out = include_all;
+      return 1;
+    }
+    else if (ucls >= 0 && c->classes[ucls].is_builtin_const && call_target(c, id, ucls, qm, CT_CMETHOD, NULL) < 0 &&
+             cplan_method_vis(c, id, ucls, qm, CPV_CMETHOD, NULL) == SP_VIS_PRIVATE) {
+      if (!foldable) return -1;
+      *yes_out = include_all;
+      return 1;
+    }
+  }
+  if (!qm_uni) return 0;
+  if (ty_is_untyped(rt) && !basicobject_own_method(qm) && program_has_blank_slate(c)) {
+    if (program_has_basic_object(c)) {
+      int bk = comp_core_class(c, CORE_BASIC_OBJECT);
+      if (bk < 0 || (cplan_class_kernel(c, bk) == KERN_LACKS &&
+                     call_target(c, -1, bk, qm, 0, NULL) < 0 &&
+                     !call_attr_target(c, -1, bk, qm, CT_ATTR, NULL)))
+        return -1;
+    }
+    for (int k = 0; k < c->nclasses; k++)
+      if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k]) &&
+          call_target(c, -1, k, qm, 0, NULL) < 0 && !call_attr_target(c, -1, k, qm, CT_ATTR, NULL)) return -1;
+  }
+  /* a universal name the program makes private or protected for the receiver's class (`private :methods` with no def of
+     its own), or undefines there, is no longer answered to a false include_all */
+  if (recv >= 0 && ty_is_untyped(rt)) {
+    for (int k = 0; k < c->nclasses; k++) {
+      int kat = -1;
+      if (!c->classes[k].instantiated) continue;
+      /* (...or defines itself and makes private or protected, `def to_s` with a `private :to_s`) */
+      if (call_target(c, -1, k, qm, CT_METHODS, NULL) >= 0) {
+        if (cplan_obj_responds(c, k, qm, id) != 2) return -1;
+        continue;
+      }
+      if (cplan_undefined(c, k, 0, qm) || (cplan_method_vis(c, -1, k, qm, 0, &kat) != SP_VIS_PUBLIC && kat >= 0)) return -1;
+    }
+  }
+  if (recv >= 0 && ty_is_object(rt)) {
+    int ucls = ty_object_class(rt), uat = -1;
+    if (call_target(c, -1, ucls, qm, CT_METHODS, NULL) < 0) {
+      if (cplan_undefined(c, ucls, 0, qm)) { *yes_out = 0; return 1; }
+      else if (cplan_method_vis(c, -1, ucls, qm, 0, &uat) != SP_VIS_PUBLIC && uat >= 0) {
+        if (!foldable) return -1;
+        *yes_out = include_all;
+        return 1;
+      }
+    }
+  }
+  /* ...and one `class Object` (or Kernel) makes private or protected with no def of its own, for every receiver */
+  if (recv >= 0 && rt != TY_CLASS) {
+    static const int roots[] = { CORE_OBJECT, CORE_KERNEL, -1 };
+    for (int r = 0; roots[r] >= 0; r++) {
+      int rk = comp_core_class(c, roots[r]), rat = -1;
+      if (rk < 0 || call_target(c, -1, rk, qm, CT_METHODS, NULL) >= 0) continue;
+      if (cplan_method_vis(c, -1, rk, qm, 0, &rat) != SP_VIS_PUBLIC && rat >= 0) {
+        if (!foldable) return -1;
+        *yes_out = include_all;
+        return 1;
+      }
+    }
+  }
+  /* (not where the receiver's class, or a class the slot may hold, defines the name itself: the object branch
+     below reads that def's visibility) */
+  int own_uni = recv >= 0 && ty_is_object(rt) && rto_subtree_defines(c, ty_object_class(rt), qm);
+  if (recv < 0) {
+    Scope *us = comp_scope_of(c, id);
+    own_uni = us && us->class_id >= 0 && !us->is_cmethod && rto_subtree_defines(c, us->class_id, qm);
+  }
+  if (own_uni) {
+    if (rto_subtree_def_unplaced(c, id, recv >= 0 ? ty_object_class(rt) : comp_scope_of(c, id)->class_id, qm))
+      return -1;
+    return 0;
+  }
+  *yes_out = 1;
+  return 1;
+}
+
+enum {
+  RTO_REOPEN_OWN  = 1,  /* check own builtin class reopen def via cplan_builtin_ancestor_def_ran */
+  RTO_CORE_PUB    = 2,  /* fold public core_method_vis(cls, qm, 1) == 1 (respecting own undef) */
+  RTO_CORE_ALL    = 4,  /* fold any core_method_vis + optional required library feature */
+  RTO_STOP_AFTER  = 8,  /* if still unresolved, bail (ans = -1) instead of rt_probe_answer */
+  RTO_ENUM_CURSOR = 16, /* bail on cplan_is_enum_cursor_name(qm) */
+};
+typedef struct {
+  TyKind ty;
+  const char *cls;
+  unsigned flags;
+  const char *feature;
+} RtoBuiltinSpec;
+
+/* Non-object, non-class, non-untyped builtin receiver checks for
+   cplan_respond_to_static: root reopenings, core ancestor reopenings, and
+   the per-TyKind builtin surface table. Returns 1 if resolved (*yes_out set),
+   0 to continue, or -1 to bail (ans = -1). */
+static int rto_check_builtin(Compiler *c, int id, int recv, TyKind rt, const char *qm,
+                             int include_all, int foldable, CplanRespondTo *rto, int *yes_out) {
+  static const RtoBuiltinSpec k_specs[] = {
+    { TY_SYMBOL,      "Symbol",     RTO_CORE_PUB,                    NULL   },
+    { TY_PROC,        "Proc",       RTO_CORE_PUB,                    NULL   },
+    { TY_BIGINT,      "Integer",    RTO_REOPEN_OWN,                  NULL   },
+    { TY_RANGE,       "Range",      RTO_REOPEN_OWN | RTO_STOP_AFTER, NULL   },
+    { TY_FLOAT_RANGE, "Range",      RTO_REOPEN_OWN | RTO_STOP_AFTER, NULL   },
+    { TY_STR_RANGE,   "Range",      RTO_REOPEN_OWN | RTO_STOP_AFTER, NULL   },
+    { TY_TIME,        "Time",       RTO_REOPEN_OWN | RTO_CORE_ALL,   "time" },
+    { TY_ENUMERATOR,  "Enumerator", RTO_ENUM_CURSOR,                 NULL   },
+  };
+  if (recv < 0 || ty_is_object(rt) || rt == TY_CLASS || ty_is_untyped(rt)) return 0;
+  if (rt == TY_IO) {
+    static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
+    for (int u = 0; roots[u] >= 0; u++) {
+      int k = comp_core_class(c, roots[u]);
+      if (k < 0 || call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
+      CplanPresence rpr;
+      cplan_table_presence(c, k, 0, qm, &rpr);
+      if (rpr.vis == SP_VIS_PUBLIC) { *yes_out = 1; return 1; }
+      if (!foldable) return -1;
+      *yes_out = include_all;
+      return 1;
+    }
+    return -1;
+  }
+  {
+    int bv = rt == TY_BOOL, rv = -1;
+    const int cores[2] = { bv ? CORE_TRUECLASS : builtin_class_of_type(rt) ? core_of_type(rt) : -1, bv ? CORE_FALSECLASS : -1 };
+    if (cores[0] >= 0) rv = root_reopen_method_vis(c, id, -1, qm, core_class_name(cores[0]));
+    if (cores[0] >= 0 && rv < 0 && !builtin_method_known(core_class_name(cores[0]), qm)) rv = cplan_top_def_vis(c, id, qm);
+    for (int i = 0; i < 2 && rv >= 0 && cores[i] >= 0; i++) {
+      int bci = comp_core_class(c, cores[i]);
+      if (builtin_method_known(core_class_name(cores[i]), qm) ||
+          (bci >= 0 && !is_object_root(c->classes[bci].name) && call_target(c, -1, bci, qm, CT_METHODS, NULL) >= 0)) rv = -1;
+    }
+    if (rv >= 0) {
+      if (rv == SP_VIS_PUBLIC) { *yes_out = 1; return 1; }
+      if (!foldable) return -1;
+      *yes_out = include_all;
+      return 1;
+    }
+  }
+  if (rt != TY_BOOL) {
+    const char *bn = rt == TY_RATIONAL || rt == TY_COMPLEX ? core_class_name(core_of_type(rt))
+                                                           : respond_to_builtin_class(rt);
+    const char *anc = core_class_ancestors(bn);
+    int bcls = bn ? core_of_type(rt) : -1;
+    int bci = bcls >= 0 ? comp_core_class(c, bcls) : -1;
+    if (anc && (bci < 0 || !builtin_ancestor_accessor(c, bci, qm)) && !builtin_method_known(bn, qm) &&
+        core_method_vis(bn, qm, 1, NULL) <= 0 && !core_method_undefined(bn, qm) &&
+        (bci < 0 || (call_target(c, -1, bci, qm, CT_METHODS, NULL) < 0 && !cplan_undefined(c, bci, 0, qm)))) {
+      size_t len;
+      for (const char *a = core_ancestor_step(anc, &len); a;) {
+        char name[96];
+        const char *next = core_ancestor_step(a, &len);
+        snprintf(name, sizeof name, "%.*s", (int)len, a);
+        if (is_object_class_name(name)) break;
+        a = next;
+        int k = comp_builtin_class_named(c, name);
+        if (k < 0) continue;
+        if (cplan_undefined(c, k, 0, qm) || builtin_ancestor_accessor(c, k, qm)) break;
+        if (call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
+        if (!cplan_builtin_ancestor_def_ran(c, id, k, qm)) break;
+        CplanPresence apr;
+        cplan_table_presence(c, k, 0, qm, &apr);
+        int resolved = 0, yes = 0;
+        if (apr.vis == SP_VIS_PUBLIC) resolved = yes = 1;
+        else if (foldable) { resolved = 1; yes = include_all; }
+        if (resolved) {
+          if (yes && rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto->nil_obj = 1;
+          *yes_out = yes;
+          return 1;
+        }
+        break;
+      }
+    }
+  }
+  const RtoBuiltinSpec *sp = NULL;
+  for (size_t i = 0; i < sizeof k_specs / sizeof k_specs[0]; i++)
+    if (k_specs[i].ty == rt) { sp = &k_specs[i]; break; }
+  if (!sp) return 0;
+  if (sp->flags & RTO_REOPEN_OWN) {
+    int k = comp_builtin_class_named(c, sp->cls);
+    if (k >= 0 && call_target(c, -1, k, qm, CT_METHODS, NULL) >= 0 && cplan_builtin_ancestor_def_ran(c, id, k, qm)) {
+      CplanPresence tpr;
+      cplan_table_presence(c, k, 0, qm, &tpr);
+      if (tpr.vis == SP_VIS_PUBLIC) { *yes_out = 1; return 1; }
+      if (!foldable) return -1;
+      *yes_out = include_all;
+      return 1;
+    }
+  }
+  if ((sp->flags & RTO_STOP_AFTER) || ((sp->flags & RTO_ENUM_CURSOR) && cplan_is_enum_cursor_name(qm))) return -1;
+  if (sp->flags & RTO_CORE_PUB) {
+    if (core_method_vis(sp->cls, qm, 1, NULL) == 1) {
+      int own = comp_builtin_class_named(c, sp->cls);
+      *yes_out = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1);
+      return 1;
+    }
+  }
+  if (sp->flags & RTO_CORE_ALL) {
+    int vis = core_method_vis(sp->cls, qm, 1, NULL);
+    if (vis > 1 && !foldable) return -1;
+    int own = comp_builtin_class_named(c, sp->cls);
+    *yes_out = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1) &&
+               (vis == 1 || (vis > 1 && include_all) ||
+                (vis == 0 && sp->feature && sp_feature_required(sp->feature) && builtin_method_answers(sp->cls, qm, 1)));
+    return 1;
+  }
+  return 0;
+}
+
+/* Constant-class receiver check for cplan_respond_to_static. Returns 1 if
+   resolved (*yes_out set), 0 if unresolved, or -1 to bail (ans = -1). */
+static int rto_check_const_class(Compiler *c, int id, int ci, const char *rcn, TyKind rt,
+                                 const char *qm, int include_all, int foldable, int *yes_out) {
+  int yes = 0;
+  if (rcn && ci < 0 && core_class_value_answers(rcn, qm)) { *yes_out = 1; return 1; }
+  if (rcn && ci < 0 && builtin_class_id(rcn) != 0 &&
+      class_object_universal_method(qm) &&
+      !(class_only_method(qm) && is_builtin_module_name(rcn))) {
+    *yes_out = !builtin_singleton(rcn, qm, BSG_CHAIN).undefines;
+    return 1;
+  }
+  if (rcn && ci < 0 && sp_streq(rcn, "Symbol") && sp_streq(qm, "all_symbols")) { *yes_out = 1; return 1; }
+  if (rcn && ci < 0 && sp_streq(rcn, "Struct") && sp_streq(qm, "new")) { *yes_out = 1; return 1; }
+  if (rcn && ci < 0 && sp_streq(rcn, "Data") && sp_streq(qm, "define")) { *yes_out = 1; return 1; }
+  if (ci >= 0) {
+    const char *bcn = c->classes[ci].is_builtin_const ? c->classes[ci].name : NULL;
+    yes = cplan_class_responds(c, ci, qm, id);
+    if (yes && cplan_builtin_class_lacks_cmethod(c, ci, qm)) yes = 0;
+    if (!yes && bcn && (is_builtin_class_name(bcn) || is_builtin_module_const_name(bcn)) &&
+        !(comp_class_is_module(c, &c->classes[ci]) && class_only_method(qm)) && rt_probe_answer(c, id, &yes) &&
+        yes && cplan_class_value_root_vis(c, id, ci, bcn, qm) > SP_VIS_PUBLIC) {
+      if (!foldable) return -1;
+      yes = include_all;
+    }
+    /* (a builtin's class method the program made private, `private_class_method :cbrt` in a reopened Math, is
+       not answered back by the builtin's table below) */
+    int hidden = 0;
+    yes = rto_class_vis_finish(c, id, ci, qm, include_all, foldable, yes, &hidden);
+    if (!yes && !hidden && bcn && core_class_value_answers(bcn, qm) &&
+        (is_builtin_class_name(bcn) || is_builtin_module_const_name(bcn))) {
+      CplanPresence pr;
+      cplan_table_presence(c, ci, CT_CMETHOD, qm, &pr);
+      if (!pr.table && !cplan_undefined(c, ci, CT_CMETHOD, qm)) yes = 1;
+    }
+    *yes_out = yes;
+    return 1;
+  }
+  if (rcn && is_builtin_module_name(rcn) && class_only_method(qm)) { *yes_out = 0; return 1; }
+  if (rcn && builtin_class_id(rcn) != 0 && foldable && include_all &&
+      cplan_class_value_private_answers(c, -1, qm, is_builtin_module_name(rcn))) { *yes_out = 1; return 1; }
+  if (rcn && builtin_class_id(rcn) != 0 && (bop_flags(TY_CLASS, qm) & BOPF_PRIVATE)) {
+    if (foldable) { *yes_out = 0; return 1; }
+    return 0;
+  }
+  /* (a constant that holds a class value, no class's own name: its class's answer where the call runs, which
+     the class value's arms give, not the table's at the end of the load) */
+  if ((rt == TY_CLASS || ty_is_untyped(rt)) && rcn && builtin_class_id(rcn) == 0 && !is_builtin_class_name(rcn) &&
+      !is_builtin_module_const_name(rcn))
+    return -1;
+  if (rt_probe_answer(c, id, &yes)) {
+    if (yes && rcn && cplan_class_value_root_vis(c, id, -1, rcn, qm) > SP_VIS_PUBLIC) {
+      if (!foldable) return -1;
+      yes = include_all;
+    }
+    *yes_out = yes;
+    return 1;
+  }
+  return 0;
+}
+
 CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt, const char *qm,
                                        int argc, const int *argv, int force_ia) {
   const NodeTable *nt = c->nt;
@@ -43074,7 +43357,6 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     else if (a1_k == NK_FalseNode || a1_k == NK_NilNode) include_all = 0;
     else foldable = 0;
   }
-  const char *const *uni = respond_universal;
   int yes = 0, resolved = 0;
   { int ta, fa;
     if (recv >= 0 && rt == TY_BOOL && cplan_respond_to_bool_sides(c, id, qm, include_all, foldable, &ta, &fa)) {
@@ -43121,90 +43403,11 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     if (!foldable) return rto;
     resolved = 1; yes = include_all;
   }
-  if (!resolved && (ty_is_untyped(rt)) && !basicobject_own_method(qm) && program_has_blank_slate(c)) {
-    int in_uni = 0;
-    for (int u = 0; uni[u] && !in_uni; u++) in_uni = sp_streq(qm, uni[u]);
-    if (in_uni && program_has_basic_object(c)) {
-      int bk = comp_core_class(c, CORE_BASIC_OBJECT);
-      if (bk < 0 || (cplan_class_kernel(c, bk) == KERN_LACKS &&
-                     call_target(c, -1, bk, qm, 0, NULL) < 0 &&
-                     !call_attr_target(c, -1, bk, qm, CT_ATTR, NULL)))
-        return rto;
-    }
-    for (int k = 0; in_uni && k < c->nclasses; k++)
-      if (class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k]) &&
-          call_target(c, -1, k, qm, 0, NULL) < 0 && !call_attr_target(c, -1, k, qm, CT_ATTR, NULL)) return rto;
+  if (!resolved) {
+    int u = rto_check_universal(c, id, recv, rt, qm, include_all, foldable, &yes);
+    if (u < 0) return rto;
+    resolved = u;
   }
-  /* a universal name the program makes private or protected for the receiver's class (`private :methods` with no def of
-     its own), or undefines there, is no longer answered to a false include_all */
-  if (!resolved && recv >= 0 && ty_is_untyped(rt)) {
-    int in_uni = 0;
-    for (int u = 0; !in_uni && uni[u]; u++) in_uni = sp_streq(qm, uni[u]);
-    for (int k = 0; in_uni && k < c->nclasses; k++) {
-      int kat = -1;
-      if (!c->classes[k].instantiated) continue;
-      /* (...or defines itself and makes private or protected, `def to_s` with a `private :to_s`) */
-      if (call_target(c, -1, k, qm, CT_METHODS, NULL) >= 0) {
-        if (cplan_obj_responds(c, k, qm, id) != 2) return rto;
-        continue;
-      }
-      if (cplan_undefined(c, k, 0, qm) || (cplan_method_vis(c, -1, k, qm, 0, &kat) != SP_VIS_PUBLIC && kat >= 0)) return rto;
-    }
-  }
-  if (!resolved && recv >= 0 && ty_is_object(rt)) {
-    int ucls = ty_object_class(rt), uat = -1, in_uni = 0;
-    for (int u = 0; !in_uni && uni[u]; u++) in_uni = sp_streq(qm, uni[u]);
-    if (in_uni && call_target(c, -1, ucls, qm, CT_METHODS, NULL) < 0) {
-      if (cplan_undefined(c, ucls, 0, qm)) { resolved = 1; yes = 0; }
-      else if (cplan_method_vis(c, -1, ucls, qm, 0, &uat) != SP_VIS_PUBLIC && uat >= 0) {
-        if (!foldable) return rto;
-        resolved = 1; yes = include_all;
-      }
-    }
-  }
-  /* a class value whose own singleton makes the name private or protected (`class << C; private; def methods`) */
-  if (!resolved && recv >= 0 && rt == TY_CLASS && nt_is_static_const_ref(nt, recv)) {
-    int ucls = const_node_class_index(c, recv), in_uni = 0;
-    for (int u = 0; !in_uni && uni[u]; u++) in_uni = sp_streq(qm, uni[u]);
-    if (in_uni && ucls >= 0 && call_target(c, id, ucls, qm, CT_CMETHOD, NULL) >= 0 &&
-        cplan_method_vis(c, id, ucls, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC) {
-      if (!foldable) return rto;
-      resolved = 1; yes = include_all;
-    }
-    /* ...or a builtin's function a reopening's word makes private with no def of the program's
-       (`module Math; private_class_method :cbrt; end`) */
-    else if (ucls >= 0 && c->classes[ucls].is_builtin_const && call_target(c, id, ucls, qm, CT_CMETHOD, NULL) < 0 &&
-             cplan_method_vis(c, id, ucls, qm, CPV_CMETHOD, NULL) == SP_VIS_PRIVATE) {
-      if (!foldable) return rto;
-      resolved = 1; yes = include_all;
-    }
-  }
-  /* ...and one `class Object` (or Kernel) makes private or protected with no def of its own, for every receiver */
-  if (!resolved && recv >= 0 && rt != TY_CLASS) {
-    int in_uni = 0;
-    for (int u = 0; !in_uni && uni[u]; u++) in_uni = sp_streq(qm, uni[u]);
-    static const int roots[] = { CORE_OBJECT, CORE_KERNEL, -1 };
-    for (int r = 0; in_uni && roots[r] >= 0 && !resolved; r++) {
-      int rk = comp_core_class(c, roots[r]), rat = -1;
-      if (rk < 0 || call_target(c, -1, rk, qm, CT_METHODS, NULL) >= 0) continue;
-      if (cplan_method_vis(c, -1, rk, qm, 0, &rat) != SP_VIS_PUBLIC && rat >= 0) {
-        if (!foldable) return rto;
-        resolved = 1; yes = include_all;
-      }
-    }
-  }
-  /* (not where the receiver's class, or a class the slot may hold, defines the name itself: the object branch
-     below reads that def's visibility) */
-  int own_uni = !resolved && recv >= 0 && ty_is_object(rt) && rto_subtree_defines(c, ty_object_class(rt), qm);
-  if (!resolved && recv < 0) {
-    Scope *us = comp_scope_of(c, id);
-    own_uni = us && us->class_id >= 0 && !us->is_cmethod && rto_subtree_defines(c, us->class_id, qm);
-  }
-  int qm_uni = 0;
-  for (int u = 0; !qm_uni && uni[u]; u++) qm_uni = sp_streq(qm, uni[u]);
-  if (own_uni && qm_uni && rto_subtree_def_unplaced(c, id, recv >= 0 ? ty_object_class(rt) : comp_scope_of(c, id)->class_id, qm))
-    return rto;
-  for (int u = 0; !resolved && !own_uni && uni[u]; u++) if (sp_streq(qm, uni[u])) { yes = resolved = 1; break; }
   if (!resolved && recv >= 0 && comp_ty_ary_root(c, rt) >= 0 &&
       comp_arysub_builtin_name(c, -1, ty_object_class(rt), qm) &&
       !(cplan_undefined(c, ty_object_class(rt), 0, qm) && (id < 0 || cplan_undef_at(c, id, ty_object_class(rt), qm) != 0)) &&
@@ -43220,100 +43423,10 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     if (!private_answer_overridden(c, qm, rt)) resolved = yes = 1;
     else if (cplan_respond_to_runtime_reaches(c, id, rt)) return rto;
   }
-  if (!resolved && recv >= 0 && !ty_is_object(rt) && rt != TY_CLASS && rt != TY_IO &&
-      !ty_is_untyped(rt)) {
-    int bv = rt == TY_BOOL, rv = -1;
-    const int cores[2] = { bv ? CORE_TRUECLASS : builtin_class_of_type(rt) ? core_of_type(rt) : -1, bv ? CORE_FALSECLASS : -1 };
-    if (cores[0] >= 0) rv = root_reopen_method_vis(c, id, -1, qm, core_class_name(cores[0]));
-    if (cores[0] >= 0 && rv < 0 && !builtin_method_known(core_class_name(cores[0]), qm)) rv = cplan_top_def_vis(c, id, qm);
-    for (int i = 0; i < 2 && rv >= 0 && cores[i] >= 0; i++) {
-      int bci = comp_core_class(c, cores[i]);
-      if (builtin_method_known(core_class_name(cores[i]), qm) ||
-          (bci >= 0 && !is_object_root(c->classes[bci].name) && call_target(c, -1, bci, qm, CT_METHODS, NULL) >= 0)) rv = -1;
-    }
-    if (rv >= 0) {
-      if (rv == SP_VIS_PUBLIC) resolved = yes = 1;
-      else if (foldable) { resolved = 1; yes = include_all; }
-      else return rto;
-    }
-  }
-  if (!resolved && recv >= 0 && !ty_is_object(rt) && rt != TY_CLASS && rt != TY_IO &&
-      rt != TY_POLY && rt != TY_UNKNOWN && rt != TY_BOOL) {
-    const char *bn = rt == TY_RATIONAL || rt == TY_COMPLEX ? core_class_name(core_of_type(rt))
-                                                           : respond_to_builtin_class(rt);
-    const char *anc = core_class_ancestors(bn);
-    int bcls = bn ? core_of_type(rt) : -1;
-    int bci = bcls >= 0 ? comp_core_class(c, bcls) : -1;
-    if (anc && (bci < 0 || !builtin_ancestor_accessor(c, bci, qm)) && !builtin_method_known(bn, qm) && core_method_vis(bn, qm, 1, NULL) <= 0 &&
-        !core_method_undefined(bn, qm) &&
-        (bci < 0 || (call_target(c, -1, bci, qm, CT_METHODS, NULL) < 0 && !cplan_undefined(c, bci, 0, qm)))) {
-      size_t len;
-      for (const char *a = core_ancestor_step(anc, &len); a;) {
-        char name[96];
-        const char *next = core_ancestor_step(a, &len);
-        snprintf(name, sizeof name, "%.*s", (int)len, a);
-        if (is_object_class_name(name)) break;
-        a = next;
-        int k = comp_builtin_class_named(c, name);
-        if (k < 0) continue;
-        if (cplan_undefined(c, k, 0, qm) || builtin_ancestor_accessor(c, k, qm)) break;
-        if (call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
-        if (!cplan_builtin_ancestor_def_ran(c, id, k, qm)) break;
-        CplanPresence apr;
-        cplan_table_presence(c, k, 0, qm, &apr);
-        int v = apr.vis;
-        if (v == SP_VIS_PUBLIC) resolved = yes = 1;
-        else if (foldable) { resolved = 1; yes = include_all; }
-        if (resolved && yes && rt != TY_SYMBOL && nil_fact_tracked(rt) && nil_fact_node(c, recv)) rto.nil_obj = 1;
-        break;
-      }
-    }
-  }
-  if (!resolved && recv >= 0 && rt == TY_IO) {
-    static const int roots[] = { CORE_BASIC_OBJECT, CORE_OBJECT, CORE_KERNEL, -1 };
-    for (int u = 0; roots[u] >= 0; u++) {
-      int k = comp_core_class(c, roots[u]);
-      if (k < 0 || call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
-      CplanPresence rpr;
-      cplan_table_presence(c, k, 0, qm, &rpr);
-      if (rpr.vis == SP_VIS_PUBLIC) { rto.ans = 1; return rto; }
-      rto.ans = foldable ? include_all : -1;
-      return rto;
-    }
-    return rto;
-  }
-  if (!resolved && recv >= 0 && rt == TY_SYMBOL && core_method_vis("Symbol", qm, 1, NULL) == 1) {
-    int own = comp_builtin_class_named(c, "Symbol");
-    yes = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1);
-    resolved = 1;
-  }
-  if (!resolved && recv >= 0 &&
-      (rt == TY_TIME || rt == TY_BIGINT || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE)) {
-    int k = comp_builtin_class_named(c, rt == TY_TIME ? "Time" : rt == TY_BIGINT ? "Integer" : "Range");
-    if (k >= 0 && call_target(c, -1, k, qm, CT_METHODS, NULL) >= 0 && cplan_builtin_ancestor_def_ran(c, id, k, qm)) {
-      CplanPresence tpr;
-      cplan_table_presence(c, k, 0, qm, &tpr);
-      if (tpr.vis == SP_VIS_PUBLIC) resolved = yes = 1;
-      else if (foldable) { resolved = 1; yes = include_all; }
-      else return rto;
-    }
-  }
-  if (!resolved && recv >= 0 &&
-      (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE)) return rto;
-  if (!resolved && recv >= 0 && rt == TY_ENUMERATOR && cplan_is_enum_cursor_name(qm)) return rto;
-  if (!resolved && recv >= 0 && rt == TY_PROC && core_method_vis("Proc", qm, 1, NULL) == 1) {
-    int own = comp_builtin_class_named(c, "Proc");
-    yes = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1);
-    resolved = 1;
-  }
-  if (!resolved && recv >= 0 && rt == TY_TIME) {
-    int vis = core_method_vis("Time", qm, 1, NULL);
-    if (vis > 1 && !foldable) return rto;
-    int own = comp_builtin_class_named(c, "Time");
-    yes = !(own >= 0 && cplan_undef_at(c, id, own, qm) == 1) &&
-          (vis == 1 || (vis > 1 && include_all) ||
-           (vis == 0 && sp_feature_required("time") && builtin_method_answers("Time", qm, 1)));
-    resolved = 1;
+  if (!resolved) {
+    int b = rto_check_builtin(c, id, recv, rt, qm, include_all, foldable, &rto, &yes);
+    if (b < 0) return rto;
+    resolved = b;
   }
   if (!resolved) {
     NodeKind rk = nt_kind(nt, recv);
@@ -43325,71 +43438,19 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     int ccls = rk == NK_ConstantReadNode ? !cobj
              : is_cref && (ci >= 0 || (rcn && (builtin_class_id(rcn) != 0 || is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn))));
     if (ccls) {
-      if (!resolved && rcn && ci < 0 && core_class_value_answers(rcn, qm)) { resolved = 1; yes = 1; }
-      else if (!resolved && rcn && ci < 0 && builtin_class_id(rcn) != 0 &&
-          class_object_universal_method(qm) &&
-          !(class_only_method(qm) && is_builtin_module_name(rcn))) {
-        resolved = 1; yes = !builtin_singleton(rcn, qm, BSG_CHAIN).undefines;
-      }
-      else if (!resolved && rcn && ci < 0 && sp_streq(rcn, "Symbol") &&
-               sp_streq(qm, "all_symbols")) { resolved = 1; yes = 1; }
-      else if (!resolved && rcn && sp_streq(rcn, "Struct") && ci < 0 &&
-          sp_streq(qm, "new")) { resolved = 1; yes = 1; }
-      else if (!resolved && rcn && sp_streq(rcn, "Data") && ci < 0 &&
-               sp_streq(qm, "define")) { resolved = 1; yes = 1; }
-      else if (ci >= 0) {
-        const char *bcn = c->classes[ci].is_builtin_const ? c->classes[ci].name : NULL;
-        resolved = 1;
-        yes = cplan_class_responds(c, ci, qm, id);
-        if (yes && cplan_builtin_class_lacks_cmethod(c, ci, qm)) yes = 0;
-        if (!yes && bcn && (is_builtin_class_name(bcn) || is_builtin_module_const_name(bcn)) &&
-            !(comp_class_is_module(c, &c->classes[ci]) && class_only_method(qm)) && rt_probe_answer(c, id, &yes) &&
-            yes && cplan_class_value_root_vis(c, id, ci, bcn, qm) > SP_VIS_PUBLIC) {
-          if (!foldable) return rto;
-          yes = include_all;
-        }
-        /* (a builtin's class method the program made private, `private_class_method :cbrt` in a reopened Math, is
-           not answered back by the builtin's table below) */
-        int hidden = 0;
-        if (yes && foldable && cplan_method_vis(c, id, ci, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
-          yes = include_all, hidden = !include_all;
-        if (!yes && foldable && include_all && cplan_class_value_private_answers(c, ci, qm, comp_class_is_module(c, &c->classes[ci])))
-          yes = 1;
-        if (!yes && !hidden && bcn && core_class_value_answers(bcn, qm) && (is_builtin_class_name(bcn) || is_builtin_module_const_name(bcn))) {
-          CplanPresence pr;
-          cplan_table_presence(c, ci, CT_CMETHOD, qm, &pr);
-          if (!pr.table && !cplan_undefined(c, ci, CT_CMETHOD, qm)) yes = 1;
-        }
-      }
-      else if (rcn && ci < 0 && is_builtin_module_name(rcn) && class_only_method(qm)) { resolved = 1; yes = 0; }
-      else if (rcn && ci < 0 && builtin_class_id(rcn) != 0 && foldable && include_all &&
-               cplan_class_value_private_answers(c, -1, qm, is_builtin_module_name(rcn))) { resolved = 1; yes = 1; }
-      else if (rcn && ci < 0 && builtin_class_id(rcn) != 0 && (bop_flags(TY_CLASS, qm) & BOPF_PRIVATE)) {
-        if (foldable) { resolved = 1; yes = 0; }
-      }
-      /* (a constant that holds a class value, no class's own name: its class's answer where the call runs, which
-         the class value's arms give, not the table's at the end of the load) */
-      else if (ci < 0 && (rt == TY_CLASS || ty_is_untyped(rt)) && rcn && builtin_class_id(rcn) == 0 && !is_builtin_class_name(rcn) &&
-               !is_builtin_module_const_name(rcn))
-        return rto;
-      else if (rt_probe_answer(c, id, &yes)) {
-        resolved = 1;
-        if (yes && rcn && ci < 0 && cplan_class_value_root_vis(c, id, -1, rcn, qm) > SP_VIS_PUBLIC) {
-          if (!foldable) return rto;
-          yes = include_all;
-        }
-      }
+      int cc = rto_check_const_class(c, id, ci, rcn, rt, qm, include_all, foldable, &yes);
+      if (cc < 0) return rto;
+      resolved = cc;
     }
     else if (rk == NK_SelfNode && class_body_self_ci(c, recv) >= 0) {
-      int ci = class_body_self_ci(c, recv);
-      const char *rcn = c->classes[ci].name;
-      int mod = comp_class_is_module(c, &c->classes[ci]);
+      int sci = class_body_self_ci(c, recv);
+      const char *scn = c->classes[sci].name;
+      int mod = comp_class_is_module(c, &c->classes[sci]);
       resolved = 1;
-      yes = cplan_class_responds(c, ci, qm, id);
-      if (!yes && (is_builtin_class_name(rcn) || is_builtin_module_const_name(rcn)) && !(mod && class_only_method(qm)))
+      yes = cplan_class_responds(c, sci, qm, id);
+      if (!yes && (is_builtin_class_name(scn) || is_builtin_module_const_name(scn)) && !(mod && class_only_method(qm)))
         rt_probe_answer(c, id, &yes);
-      if (yes && foldable && cplan_method_vis(c, id, ci, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC) yes = include_all;
-      if (!yes && foldable && include_all && cplan_class_value_private_answers(c, ci, qm, mod)) yes = 1;
+      yes = rto_class_vis_finish(c, id, sci, qm, include_all, foldable, yes, NULL);
     }
     else if (recv >= 0 && ty_is_object(rt)) {
       int cid = ty_object_class(rt);
@@ -43412,11 +43473,8 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
         if (!ss->is_cmethod && call_target(c, id, cid, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return rto;
         if (ss->is_cmethod) {
           resolved = 1;
-          yes = cplan_class_responds(c, cid, qm, id);
-          if (yes && foldable && cplan_method_vis(c, id, cid, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
-            yes = include_all;
-          if (!yes && foldable && include_all && cplan_class_value_private_answers(c, cid, qm, comp_class_is_module(c, &c->classes[cid])))
-            yes = 1;
+          yes = rto_class_vis_finish(c, id, cid, qm, include_all, foldable,
+                                     cplan_class_responds(c, cid, qm, id), NULL);
         }
         else {
           int a = rto_subtree_answer(c, cid, qm, include_all, foldable, id, &rto.by_cls);
@@ -43432,11 +43490,8 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
         int cid = emit_self_class_body(c, id);
         if (cid >= 0) {
           resolved = 1;
-          yes = cplan_class_responds(c, cid, qm, id);
-          if (yes && foldable && cplan_method_vis(c, id, cid, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
-            yes = include_all;
-          if (!yes && foldable && include_all && cplan_class_value_private_answers(c, cid, qm, comp_class_is_module(c, &c->classes[cid])))
-            yes = 1;
+          yes = rto_class_vis_finish(c, id, cid, qm, include_all, foldable,
+                                     cplan_class_responds(c, cid, qm, id), NULL);
           if (!foldable && !yes) resolved = 0;
         }
       }
@@ -43463,6 +43518,10 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
   return rto;
 }
 
+static int cplan_nil_builtin_responds(const char *qm, int include_all) {
+  return qm && (is_nil_method(qm) || (include_all && builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), qm, NULL)));
+}
+
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog) {
   int ia = 0;
   if (argc == 2) {
@@ -43471,8 +43530,7 @@ int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, con
   }
   int r = argc <= 2 ? cplan_nil_program_responds(c, id, qm, ia) : -1;
   *prog = r >= 0;
-  if (r < 0 && ia == 1 && builtin_answers_ahead_of(core_class_name(CORE_NILCLASS), qm, NULL)) return 1;
-  return r >= 0 ? r : nil_answers_name(qm) || sp_streq(qm, "rationalize");
+  return r >= 0 ? r : cplan_nil_builtin_responds(qm, ia == 1);
 }
 
 /* Does recv read a MatchData slot that may hold nil? Not where nil answers
@@ -44882,21 +44940,6 @@ int cplan_block_param_rebind_len(const NodeTable *nt, int body) {
 
 /* ---- Layer 1 ivar/receiver nil-guard policy ---- */
 
-/* A user method called on an object-typed parameter some caller passes nil
-   (obj_nilable): nil has no such method, so the call raises NoMethodError
-   where the typed emission would run the method with a NULL self -- and
-   answer, when the method reads no ivar (#5088). The names nil answers
-   itself keep their own emission. 0 when the call needs no guard. */
-static int cplan_nil_answers_call(const char *nm) {
-  static const char *const nil_answers[] = {
-    "nil?", "to_s", "to_a", "to_h", "to_i", "to_f", "inspect", "==", "!=", "!",
-    "===", "=~", "&", "|", "^", "class", "is_a?", "kind_of?", "instance_of?",
-    "respond_to?", "frozen?", "freeze", "object_id", "equal?", "eql?", "hash",
-    "dup", "clone", "itself", "send", "public_send", "__send__", "tap", "then",
-    "instance_variables", "method", "methods", "display", "singleton_class", NULL };
-  return str_in(nm, nil_answers);
-}
-
 /* Whether ivar `ivn` is only ever filled by memoization: the program writes
    it with `@x ||= v` and in no other way, so it is nil until the first
    memoizing read. One walk of the node table answers every name. */
@@ -45034,7 +45077,7 @@ static int cplan_ivar_nil_guard_policy_of(Compiler *c, int id, int recv, int *re
   const char *nm = nt_str(nt, id, "name");
   /* (a method nil answers itself, CRuby's nil.public_methods: `__id__`
      and `equal?` on a nil slot are nil's) */
-  if (!nm || cplan_nil_answers_call(nm) || is_nil_method(nm)) return 0;
+  if (!nm || is_nil_method(nm)) return 0;
   Repr rr = repr_of(c, recv);
   TyKind rt = rr.as_ty;
   if (ty_is_object(rt)) {
@@ -45121,7 +45164,7 @@ int cplan_nil_recv_guard(Compiler *c, int id, int *recv_out) {
   if (recv < 0) return 0;
   if (comp_safe_nav(c, id)) return 0;
   const char *nm = nt_str(nt, id, "name");
-  if (!nm || cplan_nil_answers_call(nm)) return 0;
+  if (!nm || is_nil_method(nm)) return 0;
   if (nt_kind(nt, recv) == NK_InstanceVariableReadNode) return cplan_ivar_nil_recv_guard(c, id, recv_out);
   /* (a receiver of statements in parentheses that ends in such an ivar read, `(f; @c)[k] = v`: the whole
      receiver, which the guard reads once into a temp, cplan_nil_guard_reads_once) */

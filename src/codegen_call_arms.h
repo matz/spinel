@@ -198,7 +198,7 @@ void emit_poly_dispatch_key(Compiler *c, int tv, int cls0_cand, int prim_cand, i
 void emit_poly_plan_key(Compiler *c, int id, unsigned form, int tv, const char *name, Buf *b);
 void emit_responds_name(Compiler *c, int k, const char *nm, Buf *pub, Buf *priv);
 int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, const char *qm, int argc, const int *argv, Buf *b);
-int emit_respond_to_exc_cls(Compiler *c, int recv, const char *qm, int argc, const int *argv, Buf *b);
+int emit_respond_to_exc_cls(Compiler *c, int id, int recv, const char *qm, int argc, const int *argv, Buf *b);
 void emit_cell_match(Compiler *c, const char *cell, int value, Buf *b);
 /* Is version cell `cell` an Integer's own global, `static sp_int gv_<cell>`, not a boxed or an optional one? */
 int cell_is_plain_int(Compiler *c, const char *cell);

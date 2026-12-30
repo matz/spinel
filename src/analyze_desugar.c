@@ -9748,6 +9748,43 @@ static int reduce_proc_arg_name(const char *nm) {
          is_reduce_alias(nm) || is_sort_family(nm) || is_extrema_family(nm) || iter_proc_arg_name(nm) ||
          (nm && sp_streq(nm, "to_h"));
 }
+static int feat_ck_closure_writes(const NodeTable *nt, int node, const char *name, int inner);
+/* The proc call id's `&ex` hands over is the one ex holds when the call starts. The block built for it reads ex again
+   for each element, so a local that a block or lambda writes, which the receiver's each may run, is held ahead of
+   them: `t.inject(&b)` -> `(h = b; t).inject { |x, y| h.call(x, y) }`. The node to read it by: ex where it is not held */
+static int fold_hold_block(Compiler *c, int id, int ex) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *nm = nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
+  Scope *s = nm ? comp_scope_of(c, id) : NULL;
+  int at = id, recv = nt_ref(nt, id, "receiver"), an = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  /* (ahead of a walk the compiler wrote into the receiver, `t.__enum_to_a.inject(&b)`: a method of the program's own
+     runs before the block is read) */
+  while (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "receiver") >= 0 && nt_int(nt, recv, "recv_hop", 0) &&
+         nt_str(nt, recv, "name") && !strncmp(nt_str(nt, recv, "name"), "__enum_", 7)) {
+    at = recv;
+    recv = nt_ref(nt, recv, "receiver");
+  }
+  if (!s || recv < 0) return ex;
+  for (int k = 0; k < an; k++) if (subtree_has_side_effect(c, av[k])) return ex;
+  const LocalVar *lv = scope_local(s, nm);
+  if (!lv || !feat_ck_closure_writes(nt, s->def_node >= 0 ? s->def_node : nt->root_id, nm, 0)) return ex;
+  char hn[72], rn[72];
+  snprintf(hn, sizeof hn, "__foldb_%s", comp_node_tag(c, id));
+  snprintf(rn, sizeof rn, "__foldr_%s", comp_node_tag(c, id));
+  TyKind bt = lv->type, rt = infer_type(c, recv);
+  int plain = nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, recv));
+  int st[3], n = 0;
+  if (!plain) st[n++] = ast_lvar_write(nt, rn, recv);
+  st[n++] = ast_lvar_write(nt, hn, ex);
+  st[n++] = plain ? recv : ast_lvar_read(nt, rn);
+  int paren = nt_new_node(nt, "ParenthesesNode");
+  nt_node_set_ref(nt, paren, "body", ast_stmts(nt, st, n));
+  nt_node_set_ref(nt, at, "receiver", paren);
+  if (!plain) lv_set_type(scope_local_intern(s, rn), rt);
+  lv_set_type(scope_local_intern(s, hn), bt);
+  return ast_lvar_read(nt, hn);
+}
 int desugar_reduce_proc_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -9860,6 +9897,7 @@ int desugar_reduce_proc_arg(Compiler *c) {
     if ((exk == NK_InstanceVariableReadNode || exk == NK_GlobalVariableReadNode) && (is_sort_family(nm) || is_extrema_family(nm))) continue;
 
     int base = nt->count;
+    ex = fold_hold_block(c, id, ex);
     char pn[3][64]; int reqs[3], reads[3];
     int ok = 1;
     for (int k = 0; k < arity && ok; k++) {

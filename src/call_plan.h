@@ -988,6 +988,9 @@ int cplan_recv_class(Compiler *c, int id, int recv);
 /* the classes a call of a versioned name (ct_version_named) may run on,
    each handed to fn with the flags call_target is asked with */
 int ct_version_named(Compiler *c, const char *nm);
+/* The classes of a name with several versions, as pairs of a class and its side (1: the class side), *n of them:
+   those that hold two or more, the ones a call on an unknown receiver may bind an entry for. Good until the next ask. */
+const int *ver_holders(Compiler *c, const char *nm, int *n);
 int ct_version_marked(Compiler *c, const char *nm);
 void ver_hold_free(Compiler *c);
 void ver_active_free(Compiler *c);

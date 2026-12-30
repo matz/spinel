@@ -4708,12 +4708,9 @@ int an_user_ret_disagrees(Compiler *c, int id, const char *name, TyKind want) {
    lands in disagrees with what the emitter renders. */
 int an_chunk_family_to_a(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  NT_FOREACH_KIND(nt, NK_CallNode, w) {
-    if (nt_ref(nt, w, "receiver") != id) continue;
-    const char *wn = nt_str(nt, w, "name");
-    if (wn && sp_streq(wn, "to_a") && !nt_str(nt, w, "enum_each_wrap")) return 1;
-  }
-  return 0;
+  int p = comp_recv_parent(c, id);
+  return p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && sp_streq(nt_str(nt, p, "name"), "to_a") &&
+         !nt_str(nt, p, "enum_each_wrap");
 }
 
 /* Can this type's C slot hold a nil of its own? Integer and Float hold theirs

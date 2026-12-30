@@ -549,33 +549,6 @@ class String
     self
   end
 
-  def each_line(sep = "\n", chomp: false)
-    if sep.nil?
-      yield self unless self.empty?
-      return self
-    end
-    __fx_gap__ "String#each_line in paragraph mode" if sep.empty?
-    i = 0
-    n = self.size
-    while i < n
-      j = self.index(sep, i)
-      if j.nil?
-        yield self[i, n - i]
-        break
-      end
-      e = j + sep.size
-      if chomp
-        line = self[i, j - i]
-        line = line[0, line.size - 1] if sep == "\n" && line.end_with?("\r")
-        yield line
-      else
-        yield self[i, e - i]
-      end
-      i = e
-    end
-    self
-  end
-
   def upto(last, exclusive = false)
     (exclusive ? (self...last) : (self..last)).each { |s| yield s }
     self

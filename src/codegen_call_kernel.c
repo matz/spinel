@@ -297,36 +297,7 @@ int emit_dispatch_row_answer(Compiler *c, int id, const int *atmp, int natmp, Ty
 /* Does Kernel's function `name` answer call id (the answer cplan_kernel_fn gives for the emission): receiverless,
    or, for a conversion, on a receiver the program defines no method of the name on? */
 static int kernel_fn_reaches(Compiler *c, int id, int recv, const char *name) {
-  const NodeTable *nt = c->nt;
-  /* Kernel conversions. These are private Kernel methods available on every
-     object, so an explicit-receiver form (obj.send(:Float, x), desugared to
-     obj.Float(x)) dispatches here too when the receiver is a plain user object
-     whose chain does not define the name. Only a side-effect-free receiver
-     (a local/ivar read or self) is accepted, since it is discarded. */
-  /* ...and the enclosing chain's own method, which `comp_method_index`
-     does not see: only a TOP-LEVEL def registers there, so a module's
-     `module_function; def format(...)` beside a sibling that calls it
-     bare lost to Kernel#format (#4592). Nor where the bare-call owner
-     answers Kernel's row on none of the selves it lists (a public_send's of
-     a private function raises). Where Kernel's answers some of them, the
-     dispatch on self has no Kernel arm for these hand-lowered functions, so
-     the class this emits decides. */
-  if (recv < 0) {
-    switch (cplan_kernel_fn(c, id, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) {
-    case KF_ALL: case KF_SOME: case KF_HELD: return 1;
-    case KF_NONE: case KF_TOP: case KF_MISS: return 0;
-    }
-  }
-  /* (a public_send is held to the function's visibility: Kernel's are private) */
-  if (nt_vis_enforce(nt, id)) return 0;
-  /* (nor a send's arm on self that its guard picks for the subclasses defining the name: the function is its
-     other branch, dsend_kernel_else, desugar_dynamic_send) */
-  if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  /* (a nil/poly/untyped receiver, e.g. an unassigned @object in specs, still reaches Kernel in CRuby where no class
-     defines the name: the plan's answer) */
-  return (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode) &&
-         is_kernel_conversion_name(name) && cplan_kernel_conv_reaches(c, id, repr_as_ty(c, recv), name);
+  return cplan_kernel_fn_reaches(c, id, recv, name, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
 }
 
 /* Kernel#Integer, #Float, #Array and #Hash (BOPE_KERNEL_CONV) */
@@ -744,7 +715,10 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         return 1;
       }
       int hfn = scope_unspliced_fn(c, hmi);   /* (a yielding one's clone, given no block) */
-      if (hfn < 0 || c->scopes[hfn].ret != c->scopes[hmi].ret) unsupported(c, id, "Hash() of an object whose #to_hash yields");
+      if (hfn < 0 || c->scopes[hfn].ret != c->scopes[hmi].ret) {
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+        return 0;
+      }
       if (hfn == hmi && sp_streq(c->scopes[hmi].name, "to_hash")) buf_printf(b, "sp_%s_to_hash(", c->classes[hdef].c_name);
       else { buf_puts(b, mc_method(c, &c->scopes[hfn])); buf_puts(b, "("); }
       Buf hs = {0}, hbox = {0};
@@ -1322,7 +1296,7 @@ int emit_op_kernel_introspect(Compiler *c, const BopCtx *x, Buf *b) {
     if (body >= 0 || (scid >= 0 && s->is_cmethod)) {
       int levels;
       if (body >= 0 && elab_word_singleton(c, id, &levels) >= 0) {
-        unsupported(c, id, "the receiver of freeze or frozen? is a singleton class");
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
         return 1;
       }
       if (cplan_has_method(c, id, body >= 0 ? body : scid, name, CT_CMETHOD)) return 0;

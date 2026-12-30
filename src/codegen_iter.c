@@ -7385,7 +7385,7 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       int rs_np = 0; while (block_param_name(c, block, rs_np)) rs_np++;
       TyKind rs_et = ty_array_elem(rt);
       if (emit_iter_bind_rest(c, block, rs_np, rs_et, rs_es, b, indent + 1) < 0) {
-        unsupported(c, id, "block splat parameter alongside required params over a poly element");
+        refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
         return 1;
       } }
     each_body:

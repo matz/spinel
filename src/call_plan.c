@@ -27385,7 +27385,12 @@ enum {
   CRCS_COMPARE_BY_ID,
   CRCS_DATA_WITH,
   CRCS_IVAR_SET,
-  CRCS_IVAR_GET
+  CRCS_IVAR_GET,
+  CRCS_KERNEL_HASH,
+  CRCS_BARE_FREEZE,
+  CRCS_FIBER_BLOCKING,
+  CRCS_THREAD_HANDLE_INTERRUPT,
+  CRCS_POLY_EACH_REST
 };
 
 static int cplan_call_shape_op(const char *name) {
@@ -27410,6 +27415,13 @@ static int cplan_call_shape_op(const char *name) {
     { "with",                  CRCS_DATA_WITH },
     { "instance_variable_set", CRCS_IVAR_SET },
     { "instance_variable_get", CRCS_IVAR_GET },
+    { "Hash",                  CRCS_KERNEL_HASH },
+    { "freeze",                CRCS_BARE_FREEZE },
+    { "frozen?",               CRCS_BARE_FREEZE },
+    { "blocking",              CRCS_FIBER_BLOCKING },
+    { "handle_interrupt",      CRCS_THREAD_HANDLE_INTERRUPT },
+    { "each_entry",            CRCS_POLY_EACH_REST },
+    { "reverse_each",          CRCS_POLY_EACH_REST },
   };
   for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++)
     if (sp_streq(name, rows[i].name)) return rows[i].op;
@@ -27529,6 +27541,22 @@ CplanReopenArm cplan_reopen_arm(Compiler *c, int id) {
   return (CplanReopenArm){ REOPEN_EMPTY, mi, ci, lt };
 }
 
+/* See call_plan.h. */
+int cplan_kernel_fn_reaches(Compiler *c, int id, int recv, const char *name, int iec, int emc) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0) {
+    switch (cplan_kernel_fn(c, id, name, iec, emc)) {
+    case KF_ALL: case KF_SOME: case KF_HELD: return 1;
+    case KF_NONE: case KF_TOP: case KF_MISS: return 0;
+    }
+  }
+  if (nt_vis_enforce(nt, id)) return 0;
+  if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
+  NodeKind rk = nt_kind(nt, recv);
+  return (rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_SelfNode) &&
+         is_kernel_conversion_name(name) && cplan_kernel_conv_reaches(c, id, repr_as_ty(c, recv), name);
+}
+
 /* Builtin / reflection call-shape refusals decided purely from the CallNode,
    settled types and class/scope tables (CRF_CALL_SHAPE). Returns the `what`
    string for unsup_message, or NULL when no refusal applies. */
@@ -27537,9 +27565,10 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   if (nt_kind(nt, id) != NK_CallNode) return NULL;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv < 0) return NULL;
+  if (!name) return NULL;
   int op = cplan_call_shape_op(name);
   if (!op) return NULL;
+  if (recv < 0 && op != CRCS_KERNEL_HASH && op != CRCS_BARE_FREEZE) return NULL;
 
   int block = nt_ref(nt, id, "block");
   int argc = 0;
@@ -27668,6 +27697,56 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
     }
     break;
   }
+
+  case CRCS_KERNEL_HASH: {
+    Scope *ks = comp_scope_of(c, id);
+    if (argc == 1 && block < 0 &&
+        cplan_kernel_fn_reaches(c, id, recv, name, ie_class_of(c, id), ks ? ks->class_id : -1)) {
+      TyKind at = repr_as_ty(c, argv[0]);
+      if (ty_is_object(at) && !comp_ary_is_hash(c, ty_object_class(at))) {
+        int hci = ty_object_class(at);
+        int hmi = cplan_implied_target(c, id, argv[0], hci, "to_hash", 0, NULL);
+        if (hmi >= 0 && !cplan_hash_conv_at_run(c, hmi) &&
+            !cplan_conv_by_hook(c, id, argv[0], hci, "to_hash")) {
+          int hfn = scope_unspliced_fn(c, hmi);
+          if (hfn < 0 || c->scopes[hfn].ret != c->scopes[hmi].ret)
+            why = "Hash() of an object whose #to_hash yields";
+        }
+      }
+    }
+    break;
+  }
+
+  case CRCS_BARE_FREEZE: {
+    int levels;
+    int body = recv < 0 && argc == 0 ? self_class_body(c, id) : -1;
+    if (body >= 0 && elab_word_singleton(c, id, &levels) >= 0 &&
+        !cplan_has_method(c, id, body, name, CT_CMETHOD))
+      why = "the receiver of freeze or frozen? is a singleton class";
+    break;
+  }
+
+  case CRCS_FIBER_BLOCKING:
+    if (const_recv_core_class(c, recv) == CORE_FIBER && cplan_const_user(c, id, recv, 0).mi < 0 &&
+        argc == 0 && block >= 0 && resolve_forwarded_block(c, block) < 0)
+      why = "Fiber.blocking block form";
+    break;
+
+  case CRCS_THREAD_HANDLE_INTERRUPT:
+    if (const_recv_core_class(c, recv) == CORE_THREAD && cplan_const_user(c, id, recv, 0).mi < 0 &&
+        argc == 1 && block >= 0 && resolve_forwarded_block(c, block) < 0)
+      why = "Thread.handle_interrupt block form";
+    break;
+
+  case CRCS_POLY_EACH_REST:
+    if (argc == 0 && block >= 0 && nt_kind(nt, block) == NK_BlockNode &&
+        repr_as_ty(c, recv) == TY_POLY_ARRAY && cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
+      const char *rn = block_rest_name(c, block);
+      int np = 0; while (block_param_name(c, block, np)) np++;
+      if (rn && *rn && np >= 1 && (np < 2 || block_param_is_multi(c, block, 0)))
+        why = "block splat parameter alongside required params over a poly element";
+    }
+    break;
   }
 
   if (!why) return NULL;
@@ -27692,7 +27771,7 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   /* emit_call_body_ordinary routes yielding builtin reopens through their proc
      form (emit_call_reopen_arms) ahead of the builtin emitters for receiver
      kinds emit_call_reopen_arms dispatches. */
-  if (block >= 0 && !comp_safe_nav(c, id) &&
+  if (recv >= 0 && block >= 0 && !comp_safe_nav(c, id) &&
       rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields &&
       scope_proc_form_of(c, rp.mi) >= 0) {
     TyKind rrt = repr_as_ty(c, recv);
@@ -29822,8 +29901,10 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     from = CRF_CALL_SHAPE;
   if (!what && cplan_io_reopen_gap(c, id)) { what = "call"; from = CRF_IO_REOPEN; }
   if (!what && cplan_bind_call_gap(c, id)) { what = "call"; from = CRF_BIND_CALL; }
-  if (!what && cplan_poly_splat_gap(c, id)) {
-    what = "a splat into this parameter list, on a value of more than one type";
+  int psg = !what ? cplan_poly_splat_gap(c, id) : 0;
+  if (psg) {
+    what = psg == 2 ? "a splat before other arguments into a method called on a value of more than one type"
+                    : "a splat into this parameter list, on a value of more than one type";
     from = CRF_POLY_SPLAT;
   }
   if (!what) return;
@@ -30437,6 +30518,8 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
      wide store) */
   if (callable && ((!ps.has_splat_arg && (ps.kw_pos || kwh >= 0)) || splat_last))
     cpoly_family(p, cap, PB_CALLABLE);
+  else if (splat_a >= 0 && is_call_alias(name))
+    p->splat_refuse = 2;
   if (ps.kw_pos && ps.straset && ps.str_arm == CP_STR_BUILTIN) cpoly_family(p, cap, PB_STR_ASET);
   if (ps.kw_pos && !ps.has_splat_arg && ps.str_arm == CP_STR_BUILTIN &&
       cpoly_str_trial(c, id, name, argc, argv, atmp_ty, ret, p))
@@ -30665,7 +30748,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     Scope *ks = &c->scopes[pfi >= 0 ? pfi : mi];
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
-    if (splat_a >= 0 && !L.gather) p->splat_refuse = 1;
+    if (splat_a >= 0 && !L.gather && !p->splat_refuse) p->splat_refuse = 1;
     PolyArgFit fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, &kw);
     arg_layout_free(&L);
     if (fits == PAF_DROP) continue;

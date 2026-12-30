@@ -2371,7 +2371,7 @@ typedef struct PolyPlan_s {
                            the receiver's type and the candidates' fields,
                            which change with the tables, not with the node */
   unsigned flags;       /* PPF_* */
-  unsigned char splat_refuse; /* a splat cannot be gathered by a reachable user arm (CRF_POLY_SPLAT) */
+  unsigned char splat_refuse; /* 1: splat cannot be gathered by a reachable user arm; 2: splat before other args into a callable (CRF_POLY_SPLAT) */
   int native_block;     /* a block plan contains a native Ruby user arm */
   int full;             /* every arm, not only the class arms (cplan_poly_arms) */
   int n;
@@ -3524,6 +3524,9 @@ int cplan_kernel_undef_at(Compiler *c, int id, int iec, int emc);
    program and no top-level def defines it (for a send, which reaches private methods: no top-level def does)?
    Emission (kernel_fn_reaches) and inference (infer_kernel_conv_recv) answer the call by it. */
 int cplan_kernel_conv_reaches(Compiler *c, int id, TyKind rt, const char *name);
+/* Does Kernel's function or conversion `name` answer call `id` (with receiver
+   `recv`, or -1 for bare calls in emitting/instance_eval class `iec`/`emc`)? */
+int cplan_kernel_fn_reaches(Compiler *c, int id, int recv, const char *name, int iec, int emc);
 /* ...or does a top-level def of the name (cplan_kernel_fn's KF_NONE or KF_TOP)? */
 int cplan_kernel_shadowed(Compiler *c, int id, const char *name, int iec, int emc);
 /* May an object of the program lack Kernel's function nm, where a self.nm

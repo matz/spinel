@@ -27392,6 +27392,8 @@ static int cplan_bind_call_gap(Compiler *c, int id) {
   return class_value_instance_method_sym(c, recv) && class_value_bind_call_gap(c, recv);
 }
 
+static const char poly_splat_parameter_gap[] = "a splat into this parameter list, on a value of more than one type";
+
 /* A poly call passing a splat to a reachable candidate whose parameter list
    cannot gather it (recorded by cpoly_user_arms_n in PolyPlan.splat_refuse). */
 static int cplan_poly_splat_gap(Compiler *c, int id) {
@@ -30132,7 +30134,7 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
   int psg = !what ? cplan_poly_splat_gap(c, id) : 0;
   if (psg) {
     what = psg == 2 ? "a splat before other arguments into a method called on a value of more than one type"
-                    : "a splat into this parameter list, on a value of more than one type";
+                    : poly_splat_parameter_gap;
     from = CRF_POLY_SPLAT;
   }
   if (!what) return;
@@ -31152,7 +31154,7 @@ static int cpoly_cls_value_arms(Compiler *c, int id, const char *name, int argc,
   int *cmi = sp_xmalloc(sizeof(int) * (size_t)(ncc > 0 ? ncc : 1));
   char (*cexp)[600] = sp_xmalloc(sizeof *cexp * (size_t)(ncc > 0 ? ncc : 1));
   int wants_blk = 0;
-  int n = poly_cls_value_cands(c, id, name, argc, A, 0, ccls, cmi, cexp, &wants_blk);
+  int n = poly_cls_value_cands(c, id, name, argc, A, NULL, ccls, cmi, cexp, &wants_blk);
   for (int i = 0; i < n; i++) {
     Scope *ks = &c->scopes[cmi[i]];
     /* (a class method the call may not reach raises NoMethodError, emit_poly_cls_value_prearm) */
@@ -46942,7 +46944,7 @@ int poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int 
   return nmi;
 }
 
-int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int diag,
+int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, const char **refusal,
                          int *ccls8, int *cmi8, char (*cexp8)[600], int *wants_blk) {
   const NodeTable *nt = c->nt;
   const PolyKw *kw = A->kw;
@@ -46957,6 +46959,7 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
     if (nt_kind(nt, A->argv[k]) == NK_SplatNode) splat = k;
   int has_kw = kw && kw->kwh >= 0;
   int sg_ok = splat < 0 && !(has_kw && kw->kwall >= 0);
+  if (refusal) *refusal = NULL;
   *wants_blk = 0;
   for (int ki = 0; ki < ncc8; ki++) {
     int k = cc8[ki].cls;
@@ -46977,8 +46980,11 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
       cexp8[nc8][0] = 0;
       ArgLayout L;
       poly_arm_layout(c, ks, &pargs, &L);
-      if (diag && splat >= 0 && !L.gather)
-        unsupported(c, id, "a splat into this parameter list, on a value of more than one type");
+      if (refusal && splat >= 0 && !L.gather) {
+        arg_layout_free(&L);
+        *refusal = poly_splat_parameter_gap;
+        return 0;
+      }
       PolyArgFit af = cplan_arm_args_fit(c, ks, &L, argc, atmp_ty, kw);
       arg_layout_free(&L);
       if (af == PAF_DROP) continue;

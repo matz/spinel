@@ -3294,7 +3294,12 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
   int *cmi8 = sp_xmalloc(sizeof(int) * (size_t)(ncc8 > 0 ? ncc8 : 1));
   char (*cexp8)[600] = sp_xmalloc(sizeof *cexp8 * (size_t)(ncc8 > 0 ? ncc8 : 1));
   int wants_blk = 0;
-  int nc8 = poly_cls_value_cands(c, id, name, argc, &pargs, 1, ccls8, cmi8, cexp8, &wants_blk);
+  const char *refusal;
+  int nc8 = poly_cls_value_cands(c, id, name, argc, &pargs, &refusal, ccls8, cmi8, cexp8, &wants_blk);
+  if (refusal) {
+    free(ccls8); free(cmi8); free(cexp8);
+    unsupported(c, id, refusal);
+  }
   int nsg8 = 0;
   int *csg8 = NULL;
   int sg_has_kw8 = kw && kw->kwh >= 0;

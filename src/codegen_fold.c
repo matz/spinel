@@ -4037,8 +4037,10 @@ int emit_inject_expr(Compiler *c, int id, Buf *b) {
       else { buf_printf(b, "_t%d > 0 ? sp_PolyArray_get(_t%d, 0) : sp_box_nil()", tn, ta); start = 1; }
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);"
                     " for (sp_int _t%d = %d; _t%d < _t%d; _t%d++)"
-                    " _t%d = %s(_t%d, sp_PolyArray_get(_t%d, _t%d)); ",
-                 tacc, ti, start, ti, tn, ti, tacc, pfn, tacc, ta, ti);
+                    " ",
+                 tacc, ti, start, ti, tn, ti);
+      if (ext_classes_on()) buf_printf(b, "sp_ext_sub_recv(_t%d, \"%s\"), ", tacc, pop);
+      buf_printf(b, "_t%d = %s(_t%d, sp_PolyArray_get(_t%d, _t%d)); ", tacc, pfn, tacc, ta, ti);
       /* the fold accumulates boxed; unbox to the call's inferred scalar type
          so `c = [].reduce(5, :+)` lands in an sp_int slot (#2365) */
       {

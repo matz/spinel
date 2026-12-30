@@ -16789,9 +16789,9 @@ sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b) {
    rb_invcmp); an object without one answers nil, and so does one that asks
    that String back. a and b are rooted by the caller. */
 static sp_oint sp_poly_invcmp(sp_RbVal a, sp_RbVal b) {
-  const char *s = sp_rbval_string_bytes(a);   /* (its bytes: a String typed char * gets a new box each time) */
-  if (sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, s, NULL)) return sp_oint_nil();
-  int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, s, NULL);
+  const void *key = a.v.p;   /* (the sp_String handle does not move when its payload grows) */
+  if (sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, key, NULL)) return sp_oint_nil();
+  int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, key, NULL);
   sp_RbVal u;
   int has = sp_poly_user_cmp("<=>", b, a, &u);
   sp_poly_recur_pop(mark);
@@ -16849,10 +16849,10 @@ sp_oint sp_str_cmp_obj(const char *s, sp_RbVal o) {
   SP_GC_ROOT_RBVAL(a);
   sp_oint r = sp_poly_spaceship(a, o);
   if (!r.nil) return r;
-  if (o.tag == SP_TAG_OBJ && o.cls_id >= 0 && sp_obj_cmp_hook &&
-      !sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, sp_rbval_string_bytes(a), NULL)) {
+  if (!sp_user_binop_hook && o.tag == SP_TAG_OBJ && o.cls_id >= 0 && sp_obj_cmp_hook &&
+      !sp_poly_recur_seen(SP_POLY_RECUR_INVCMP, a.v.p, NULL)) {
     sp_bool ok = FALSE;
-    int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, sp_rbval_string_bytes(a), NULL);
+    int mark = sp_poly_recur_push(SP_POLY_RECUR_INVCMP, a.v.p, NULL);
     sp_int ir = sp_obj_cmp_hook(o, a, &ok);
     sp_poly_recur_pop(mark);
     if (ok) return sp_oint_of((ir < 0) - (ir > 0));

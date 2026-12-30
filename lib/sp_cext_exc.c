@@ -23,7 +23,7 @@ void sp_cext_exception_caught(void *);
 
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-VALUE rb_eNotImpError;
+VALUE rb_eNotImpError, rb_eLoadError;
 VALUE rb_eEOFError, rb_eFrozenError;
 #define errinfo sp_cext_errinfo
 static int initialized;
@@ -45,6 +45,7 @@ void sp_cext_exceptions_init(void) {
     rb_eNoMemError = named_class(&("\xff" "NoMemoryError")[1]);
     rb_eSystemCallError = named_class(&("\xff" "SystemCallError")[1]);
     rb_eNotImpError = named_class(&("\xff" "NotImplementedError")[1]);
+    rb_eLoadError = named_class(&("\xff" "LoadError")[1]);
     rb_eEOFError = named_class(&("\xff" "EOFError")[1]);
     rb_eFrozenError = named_class(&("\xff" "FrozenError")[1]);
 }
@@ -194,6 +195,13 @@ void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *message = format(fmt, args, NULL); va_end(args);
     SP_GC_ROOT_STR(message);
     rb_exc_raise(new_exception(name, message));
+}
+void rb_eof_error(void) { rb_raise(rb_eEOFError, "end of file reached"); }
+void rb_loaderror(const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    const char *message = format(fmt, args, NULL); va_end(args);
+    SP_GC_ROOT_STR(message);
+    rb_exc_raise(new_exception(class_name(rb_eLoadError), message));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 void rb_warn(const char *fmt, ...) {

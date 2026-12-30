@@ -36,7 +36,7 @@ VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-VALUE rb_eNotImpError;
+VALUE rb_eNotImpError, rb_eLoadError;
 VALUE rb_cSymbol, rb_cNumeric, rb_eEOFError, rb_eFrozenError;
 
 static void refuse(const char *api, const char *why) SP_CEXT_NORETURN;
@@ -144,6 +144,7 @@ void sp_cext_record_begin(const char *name) {
     BUILTIN(rb_eArgError, "ArgumentError", 0); BUILTIN(rb_eRangeError, "RangeError", 0);
     BUILTIN(rb_eNoMemError, "NoMemoryError", 0); BUILTIN(rb_eSystemCallError, "SystemCallError", 0);
     BUILTIN(rb_eNotImpError, "NotImplementedError", 0);
+    BUILTIN(rb_eLoadError, "LoadError", 0);
     BUILTIN(rb_cSymbol, "Symbol", 0); BUILTIN(rb_cNumeric, "Numeric", 0);
     BUILTIN(rb_eEOFError, "EOFError", 0); BUILTIN(rb_eFrozenError, "FrozenError", 0);
 #undef BUILTIN
@@ -349,6 +350,8 @@ VALUE rb_exc_new(VALUE v,const char *s,long n) { (void)v;(void)s;(void)n;DENIED(
 VALUE rb_exc_new_cstr(VALUE v,const char *s) { (void)v;(void)s;DENIED("rb_exc_new_cstr"); }
 void rb_jump_tag(int n) { (void)n;DENIED("rb_jump_tag"); }
 void rb_sys_fail(const char *s) { (void)s;DENIED("rb_sys_fail"); }
+void rb_eof_error(void) { DENIED("rb_eof_error"); }
+void rb_loaderror(const char *fmt,...) { (void)fmt;DENIED("rb_loaderror"); }
 void rb_bug(const char *s,...) { (void)s;DENIED("rb_bug"); }
 void rb_fatal(const char *s,...) { (void)s;DENIED("rb_fatal"); }
 void rb_gc_mark(VALUE v) { (void)v;DENIED("rb_gc_mark"); }

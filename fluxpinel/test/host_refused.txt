@@ -33,6 +33,7 @@ extend_no_receiver_undefined
 fast_array_ends
 fast_calls
 fast_calls_reopen
+fast_integer_predicates
 gem_deprecate
 hash_subclass_each
 ignored_block_dup_super

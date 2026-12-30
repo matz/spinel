@@ -2895,7 +2895,7 @@ sp_int sp_file_write(const char *path, const char *data) {SP_GC_ROOT_STR(path);S
   if (sp_file_directory(path)) {
     sp_raise_cls("Errno::EISDIR", sp_sprintf("Is a directory @ rb_sysopen - %s", path));
   }
-  FILE *f = fopen(path, "wb");
+  FILE *f = sp_fopen_waits(path, "wb");   /* (a FIFO waits for its reader as in File.open) */
   if (!f) {
     sp_file_raise_errno("rb_sysopen", path);
     return 0;

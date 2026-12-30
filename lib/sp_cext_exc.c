@@ -326,6 +326,9 @@ void rb_category_warn(rb_warning_category_t category, const char *fmt, ...) {
 void rb_category_warning(rb_warning_category_t category, const char *fmt, ...) {
     (void)category; (void)fmt;
 }
+void rb_notimplement(void) {
+    rb_raise(rb_eNotImpError, "function is unimplemented on this machine");
+}
 void rb_error_arity(int argc, int min, int max) {
     if (min == max) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d)", argc, min);
     if (max == UNLIMITED_ARGUMENTS) rb_raise(rb_eArgError, "wrong number of arguments (given %d, expected %d+)", argc, min);

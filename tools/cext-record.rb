@@ -194,6 +194,7 @@ module CextRecord
     rb_make_backtrace
     rb_name_error
     rb_nogvl
+    rb_notimplement
     rb_rational_num rb_rational_den rb_complex_real rb_complex_imag
     rb_memerror
     rb_obj_dup rb_obj_clone

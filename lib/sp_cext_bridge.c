@@ -524,6 +524,17 @@ int rb_integer_pack(VALUE value,void *words,size_t numwords,size_t wordsize,size
 }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
+VALUE rb_obj_is_instance_of(VALUE value,VALUE klass) {
+    sp_RbVal k=sp_cext_rbval(klass);
+    if(k.tag!=SP_TAG_CLASS)rb_raise(rb_eTypeError,"class or module required");
+    if(!sp_class_cmp_fn)sp_raise_cls("RuntimeError","C extension class hook is missing");
+    sp_RbVal order=sp_class_cmp_fn(sp_cext_object_class(sp_cext_rbval(value)),k);
+    return order.tag==SP_TAG_INT && order.v.i==0 ? Qtrue : Qfalse;
+}
+VALUE rb_obj_is_proc(VALUE value) {
+    sp_RbVal v=sp_cext_rbval(value);
+    return v.tag==SP_TAG_OBJ && v.cls_id==SP_BUILTIN_PROC ? Qtrue : Qfalse;
+}
 VALUE rb_obj_is_kind_of(VALUE value,VALUE klass) {
     sp_RbVal k=sp_cext_rbval(klass);
     if(k.tag!=SP_TAG_CLASS)rb_raise(rb_eTypeError,"class or module required");

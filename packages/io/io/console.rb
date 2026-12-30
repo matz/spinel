@@ -43,7 +43,7 @@ class IO
 
   def echo=(flag)
     SpinelConsole.echo_set(fileno, flag ? 1 : 0)
-    flag
+    self
   end
 
   def iflush
@@ -72,6 +72,7 @@ class IO
   end
 
   def cursor=(pos)
+    raise TypeError, "no implicit conversion of #{pos.class} into Array" unless pos.respond_to?(:to_ary)
     pos = pos.to_ary
     raise ArgumentError, "expected 2D coordinate" unless pos.size == 2
     goto(pos[0], pos[1])
@@ -88,7 +89,8 @@ class IO
   def cursor_right(n) = SpinelConsole.move(self, 0, n.to_int)
 
   # The terminal's answer to "\e[6n" is "\e[LINE;COLUMNR", one-based; it is
-  # read in raw mode, as CRuby reads it.
+  # read in raw mode, as CRuby reads it, and an answer of another shape is
+  # nil.
   def cursor
     raw do |io|
       io.write("\e[6n")
@@ -99,8 +101,7 @@ class IO
         break if c == "R"
       end
       m = /\e\[(\d+);(\d+)R\z/.match(ans)
-      raise RuntimeError, "unexpected response: #{ans.inspect}" unless m
-      [m[1].to_i - 1, m[2].to_i - 1]
+      m ? [m[1].to_i - 1, m[2].to_i - 1] : nil
     end
   end
 
@@ -127,20 +128,21 @@ class IO
 
   def scroll_backward(n) = scroll_forward(-n.to_int)
 
-  # The line read without echo, chomped, the prompt and the newline after
-  # it written to the IO itself, or to $stderr when the IO is STDIN, as
-  # console.c's getpass writes them. (The reads name their IO: a bare
-  # `gets` here was Kernel's, which reads $stdin.)
+  # The line read without echo, up to "\n" whatever $/ is, and chomped of
+  # it; the prompt and the newline after it written to the IO itself, or to
+  # $stderr when the IO is $stdin, as console.c's getpass writes them. (The
+  # reads name their IO: a bare `gets` here was Kernel's, which reads
+  # $stdin.)
   def getpass(prompt = nil)
-    wio = equal?(STDIN) ? $stderr : self
+    wio = equal?($stdin) ? $stderr : self
     wio.write(prompt) if prompt
     wio.flush
     begin
-      str = noecho { |io| io.gets }
+      str = noecho { |io| io.gets("\n") }
     ensure
       wio.write("\n")
     end
-    str.chomp! if str
+    str.chomp!("\n") if str
     str
   end
 end

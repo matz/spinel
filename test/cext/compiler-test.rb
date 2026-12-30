@@ -197,6 +197,7 @@ cruby_oracle('bigconv')
 cruby_oracle('digits')
 cruby_oracle('integer_queries')
 cruby_oracle('numparts')
+cruby_oracle('packing')
 cruby_oracle('integer_conversions')
 cruby_oracle('inum')
 # A to_int of the program's own; one changed in a form the compiler does not follow is refused where a conversion runs

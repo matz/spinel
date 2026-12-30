@@ -41,7 +41,7 @@ sp_RbVal sp_cext_rational_num(sp_RbVal);
 sp_RbVal sp_cext_rational_den(sp_RbVal);
 sp_RbVal sp_cext_complex_real(sp_RbVal);
 sp_RbVal sp_cext_complex_imag(sp_RbVal);
-int sp_cext_integer_pack(sp_RbVal, void *, size_t, size_t);
+int sp_cext_integer_pack(sp_RbVal, void *, size_t, int);
 sp_RbVal sp_cext_sym2str(sp_sym);
 struct sp_String_s *sp_cext_sym_name_handle(sp_sym);
 sp_RbVal sp_cext_str_plus(sp_RbVal, sp_RbVal);

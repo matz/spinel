@@ -1,6 +1,7 @@
-# Whole-program call-plan summaries (capt_collect / cplan_class_copy_unsure)
-# must latch settled analysis types in cplan_seal() before any codegen
-# view_push or ie_body_retype runs.
+# Whole-program capt_collect summaries must latch settled analysis types in
+# cplan_seal() before any codegen view_push or ie_body_retype runs.
+# Kept separate from define_singleton_method/extend tests so capt_state stays 1
+# and cplan_capture_never_made actually exercises capt_open marks.
 
 # 1. capt_collect inside emit_ie_poly object arm (ie_body_retype on self) before non-object arm
 class CapA; end
@@ -33,26 +34,3 @@ begin
 rescue NameError => e
   p [:cap_yield_int, e.class, e.name, e.message.include?("Integer")]
 end
-
-# 3. cplan_class_copy_unsure alongside module dsm_memo and view_push Class narrowing
-module DsmMemoMod
-  def counter
-    n = 0
-    define_singleton_method(:counter) { n += 1 }
-    n
-  end
-end
-
-class DsmBase
-  extend DsmMemoMod
-end
-
-class DsmSub < DsmBase; end
-
-y = ARGV.empty? ? "hi" : DsmBase
-if y.is_a?(Class)
-  p [y.dup.superclass.name, DsmBase.counter, DsmSub.counter]
-else
-  p [y.dup, DsmBase.counter, DsmSub.counter]
-end
-p [DsmBase.counter, DsmSub.counter]

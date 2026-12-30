@@ -14740,6 +14740,9 @@ static int class_value_sealed(Compiler *c, int cid) {
   ap->scv.unseal = NULL;
   size_t nn = (size_t)(nt->count > 0 ? nt->count : 1);
   Scv s = { .c = c, .nt = nt, .unnamed = -1, .plain_eq = -1, .reads_left = 8L * nt->count + 4096 };
+  /* (code no tree shows may find a class by any name, one spelled only in C
+     too: a C extension's rb_path2class) */
+  s.all = c->n_cext_extensions > 0 || sp_requires_fileless_feature();
   int *parent = (int *)sp_xmalloc(sizeof(int) * nn);
   int *stack = (int *)sp_xmalloc(sizeof(int) * nn);
   char *seen = (char *)sp_xcalloc(nn, 1);

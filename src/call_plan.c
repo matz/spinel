@@ -393,9 +393,11 @@ static void udrc_clear(struct CplanMemo *m) {
   free(m->udrc.name); free(m->udrc.ans);
   m->udrc.name = NULL; m->udrc.ans = NULL; m->udrc.cap = m->udrc.n = 0;
 }
+static void cplan_targets_detach(Compiler *c);
 void cplan_memo_free(Compiler *c) {
   struct CplanMemo *m = c->cplan_memo;
   mv_caches_free(c);
+  cplan_targets_detach(c);
   self_only_free(c);
   free(c->bare_memo); c->bare_memo = NULL; c->bare_memo_cap = c->bare_memo_n = 0;
   free(c->bare_tree_memo); c->bare_tree_memo = NULL;
@@ -5938,14 +5940,21 @@ int cplan_virtual_member(Compiler *c, int id, const CallPlan *p, int mi, PolyBlo
   return 0;
 }
 
-static const char *g_cp_site[16];
-static int g_cp_site_n[16];
-static int g_cp_nsites;
+static const char **g_cp_site;
+static int *g_cp_site_n;
+static int g_cp_nsites, g_cp_cap;
 
 void cplan_served(const char *site) {
   for (int i = 0; i < g_cp_nsites; i++)
     if (g_cp_site[i] == site || sp_streq(g_cp_site[i], site)) { g_cp_site_n[i]++; return; }
-  if (g_cp_nsites < 16) { g_cp_site[g_cp_nsites] = site; g_cp_site_n[g_cp_nsites++] = 1; }
+  if (g_cp_nsites == g_cp_cap) {
+    int ncap = g_cp_cap ? g_cp_cap * 2 : 32;
+    g_cp_site = (const char **)sp_xrealloc(g_cp_site, (size_t)ncap * sizeof *g_cp_site);
+    g_cp_site_n = (int *)sp_xrealloc(g_cp_site_n, (size_t)ncap * sizeof *g_cp_site_n);
+    g_cp_cap = ncap;
+  }
+  g_cp_site[g_cp_nsites] = site;
+  g_cp_site_n[g_cp_nsites++] = 1;
 }
 
 void cplan_served_report(void) {
@@ -24452,6 +24461,9 @@ void cplan_targets_drop(void) {
   g_ct_npool = 0;
   g_ct_nidx = -1;
 }
+static void cplan_targets_detach(Compiler *c) {
+  if (g_ct_c == c) { cplan_targets_drop(); g_ct_c = NULL; }
+}
 unsigned cplan_targets_drops(void) { return g_ct_drops; }
 
 static void ct_index_build(Compiler *c) {
@@ -25263,10 +25275,11 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *o
   return n;
 }
 
+static int g_ct_depth;
 int cplan_targets_unsettled(void) { return g_ct_unsettled; }
 
 static int ct_held(Compiler *c, int id) {
-  g_ct_unsettled = 0;
+  if (g_ct_depth == 0) g_ct_unsettled = 0;
   if (id < 0 || id >= c->node_cap) return 0;
   if (g_ct_c != c || g_ct_cap < c->node_cap) {
     int ncap = c->node_cap;
@@ -25282,7 +25295,9 @@ static int ct_held(Compiler *c, int id) {
     int tmp[CPT_MAX];
     int saved = g_ct_unsettled;
     g_ct_unsettled = 0;
+    g_ct_depth++;
     int n = ct_resolve(c, id, tmp);
+    g_ct_depth--;
     int mine = g_ct_unsettled;
     g_ct_unsettled = saved | mine;
     if (mine) return CPT_UNKNOWN;
@@ -25300,11 +25315,13 @@ static int ct_held(Compiler *c, int id) {
   return g_ct_n[id];
 }
 static int ct_resolve_fresh(Compiler *c, int id, int *tmp) {
-  g_ct_unsettled = 0;
+  if (g_ct_depth == 0) g_ct_unsettled = 0;
   if (id < 0 || id >= c->node_cap) return 0;
   int saved = g_ct_unsettled;
   g_ct_unsettled = 0;
+  g_ct_depth++;
   int n = ct_resolve(c, id, tmp);
+  g_ct_depth--;
   int mine = g_ct_unsettled;
   g_ct_unsettled = saved | mine;
   return mine ? CPT_UNKNOWN : n;
@@ -25533,7 +25550,7 @@ static void cplan_ce_sync(Compiler *c, struct CplanMemo *cm) {
 
 int cplan_entries(Compiler *c, int id, int *out, int cap) {
   if (!cplan_entries_typed(c, id)) return cplan_targets(c, id, out, cap);
-  g_ct_unsettled = 0;
+  if (g_ct_depth == 0) g_ct_unsettled = 0;
   int use_cache = !imemo_dep_on && !sp_yield_site_type_hook && cplan_plain_ctx() &&
                   !g_method_table_check && !elab_check_on(c) &&
                   comp_node_plain(c, id) && id >= 0 && id < c->node_cap &&
@@ -25550,8 +25567,14 @@ int cplan_entries(Compiler *c, int id, int *out, int cap) {
     }
   }
   int tmp[CPT_MAX];
+  int saved = g_ct_unsettled;
+  g_ct_unsettled = 0;
+  g_ct_depth++;
   int n = ct_new_entries(c, id, tmp);
-  if (use_cache && !g_ct_unsettled && cplan_ce_holds(c, cm)) {
+  g_ct_depth--;
+  int mine = g_ct_unsettled;
+  g_ct_unsettled = saved | mine;
+  if (use_cache && !mine && cplan_ce_holds(c, cm)) {
     if (id >= cm->ce.cap) {
       int ncap = c->node_cap > id ? c->node_cap : id + 1;
       cm->ce.stamp = (unsigned *)sp_xrealloc(cm->ce.stamp, (size_t)ncap * sizeof *cm->ce.stamp);
@@ -26918,8 +26941,7 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
        a method of that name in an unrelated class (`def include` in some
        Foo) does not */
     *lx = LX_RECV_CMETHOD;
-    static char buf[512];
-    snprintf(buf, sizeof buf,
+    snprintf(buf, cap,
              "%s.%s(...) is not supported by AOT compilation: the class graph, ancestor "
              "chain, and method/ivar layout are baked at compile time, so a class cannot be "
              "restructured through an explicit receiver. Move the `%s` inside `class %s ... "
@@ -41916,17 +41938,22 @@ static int ver_cells_put(Compiler *c) {
 }
 void ver_memo_drop(Compiler *c) {
   c->ver_memo_gen++;
-  /* (and the user calls' plans and poly arms, which bind those versions
-     and entries; the arms handed out stay kept with the Compiler) */
+  /* (and the cached user/refuse/limits plans, poly arms, entries, and targets
+     that bind those versions; kept arm/message buffers stay with Compiler) */
   struct CplanMemo *m = c->cplan_memo;
   if (m) {
     cplan_table_free(&m->user);
     m->user = (struct CplanTable){0};
+    cplan_table_free(&m->refuse);
+    m->refuse = (struct CplanTable){0};
+    cplan_table_free(&m->limits_clear);
+    m->limits_clear = (struct CplanTable){0};
     for (int s = 0; s < 2; s++)
       for (int i = 0; i < m->poly[s].cap; i++) { free(m->poly[s].name[i]); m->poly[s].name[i] = NULL; }
     m->ce.nt = NULL;
     m->ce.npool = 0;
   }
+  if (g_ct_c == c) cplan_targets_drop();
   free(c->ver_memo);
   c->ver_memo = NULL;
   c->ver_memo_cap = c->ver_memo_n = 0;

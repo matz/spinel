@@ -1839,7 +1839,7 @@ int obj_class_unrelated(Compiler *c, int a, int b) {
    reopened Integer/Float/String/Symbol/nil method still dispatches), else to a
    sentinel matching no case -- this keeps a plain scalar (cls_id 0) from
    aliasing a regular user class that happens to occupy index 0. */
-/* class_is_prim_reopen, comp_prim_reopen_classes, and comp_exc_subclasses are defined in call_plan.c. */
+/* class_is_prim_reopen and comp_exc_subclasses are defined in call_plan.c. */
 
 /* Enumerator::ArithmeticSequence.instance_methods(false): a reopened
    Enumerator's method of one of these names is not an arithmetic sequence's */

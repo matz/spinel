@@ -12866,8 +12866,9 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
   /* A forwarded proc takes the receiver-valued runtime path: the
      enumerable driver answers the receiver for each, and for every other
      walk its iterator rows say answers it where the plan has the driver
-     answer the call (cplan_driver_walks_recv; typed nil, a method answering
-     `a.reverse_each(&b)` returned a zero). Keep this structural rule here:
+     answer the call (cplan_driver_answers_boxed and !an_fwd_block_may_be_nil;
+     typed nil, a method answering `a.reverse_each(&b)` returned a zero). Keep
+     this structural rule here:
      builtin rows cannot distinguish a block argument from a literal block. */
   /* A typed Array's each the forward desugar did not reach (its slot typed
      after that pass, or an empty `[]` with no element typed only after it)

@@ -6158,7 +6158,13 @@ static int emit_if_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKi
          line (#4139). The prelude keeps them in source order. */
       for (int j = 0; j < ln - 1; j++) emit_stmt(c, lb[j], g_pre, g_indent);
       int tail = lb[ln - 1];
-      if (fo || fbox || fempty || node_diverges(c, nt_paren_single(nt, tail)))
+      /* ...and an arm with no value of its own (a call no class of the receiver
+         answers, whose arms all raise) is held boxed or is void: beside a typed
+         result it is run, and the slot takes its own nil */
+      TyKind tt = repr_as_ty(c, tail);
+      int fnone = fres != TY_POLY && !ty_is_untyped(fres) &&
+                  (ty_is_nil_or_void(tt) || (tt == TY_UNKNOWN && nt_is_cond_kind(nt_kind(nt, nt_paren_single(nt, tail)))));
+      if (fo || fbox || fempty || fnone || node_diverges(c, nt_paren_single(nt, tail)))
         emit_ternary_arm_o(c, tail, fres, fo, b);
       else emit_expr(c, tail, b);
       return 1;

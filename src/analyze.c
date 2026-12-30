@@ -30352,7 +30352,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
     if (nt_ref(nt, id, "receiver") < 0 && call_target(c, id, -1, cnm, CT_TOP, NULL) >= 0) continue;
     /* ...nor the arm a send's guard picks on self for the subclasses that define a Kernel function's name: it
        reaches their def, which binds the splat itself (the function is its other branch, dsend_kernel_else) */
-    if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) continue;
+    int kg = nt_ref(nt, id, "dsend_kernel_guard");
+    if (kg >= 0 && !nt_int(nt, kg, "dsend_shared_guard", 0)) continue;
     /* Nor is `File.delete(*paths)` the listed `delete` (Hash#delete's): it
        takes any number of paths, and its File arm spreads a lone splat */
     if (argc == 1 && sp_streq(cnm, "delete")) {

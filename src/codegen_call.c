@@ -5666,8 +5666,11 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
        unresolved: it is kept as the program's method is. One with a splat
        is a call on the switch over its count, whose every branch raises,
        with the receiver the send has too) */
+    /* (nor one whose name Kernel has too, dsend_kernel_shared_guard: `exit(2)` is no call of Thread's, and Kernel's
+       function on every other object) */
     int ar = nt_ref(nt, arm, "receiver"), kern = nt_int(nt, arm, "kernel_recv", 0);
-    if (cplan_user(c, arm).mi < 0 && !(kern && ar < 0) &&
+    int shared = kg0 >= 0 && ke0 >= 0 && nt_int(nt, kg0, "dsend_shared_guard", 0);
+    if (cplan_user(c, arm).mi < 0 && !(kern && ar < 0) && !shared &&
         !((kern || (is_diverging_call(nm) && kernel_private_method(nm))) && block_never_answers(c, ar)) &&
         !cplan_diverges(c, arm, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) return;
     at = TY_NIL;

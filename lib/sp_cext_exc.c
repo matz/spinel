@@ -25,7 +25,7 @@ void sp_cext_exception_caught(void *);
 
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
 VALUE rb_eArgError, rb_eRangeError, rb_eNoMemError, rb_eSystemCallError;
-VALUE rb_eNotImpError, rb_eLoadError;
+VALUE rb_eNotImpError, rb_eLoadError, rb_eNameError;
 VALUE rb_eEOFError, rb_eFrozenError;
 #define errinfo sp_cext_errinfo
 static int initialized;
@@ -46,6 +46,7 @@ void sp_cext_exceptions_init(void) {
     rb_eRangeError = named_class(&("\xff" "RangeError")[1]);
     rb_eNoMemError = named_class(&("\xff" "NoMemoryError")[1]);
     rb_eSystemCallError = named_class(&("\xff" "SystemCallError")[1]);
+    rb_eNameError = named_class(&("\xff" "NameError")[1]);
     rb_eNotImpError = named_class(&("\xff" "NotImplementedError")[1]);
     rb_eLoadError = named_class(&("\xff" "LoadError")[1]);
     rb_eEOFError = named_class(&("\xff" "EOFError")[1]);
@@ -227,6 +228,20 @@ void rb_enc_raise(rb_encoding *encoding, VALUE klass, const char *fmt, ...) {
     SP_GC_ROOT_STR(text);
     VALUE error = new_exception(class_name(klass), text);
     sp_exc_attach_msg(exception(error), sp_cext_rbval(message).v.p);
+    rb_exc_raise(error);
+}
+void rb_name_error(ID id, const char *fmt, ...) {
+    va_list args; va_start(args, fmt);
+    size_t bytes;
+    const char *s = format(fmt, args, &bytes); va_end(args);
+    SP_GC_ROOT_STR(s);
+    VALUE message = rb_str_new(s, (long)bytes);
+    const char *text = sp_exc_msg_given(RSTRING_PTR(message));
+    SP_GC_ROOT_STR(text);
+    VALUE error = new_exception("NameError", text);
+    sp_Exception *e = exception(error);
+    sp_exc_attach_msg(e, sp_cext_rbval(message).v.p);
+    e->xname = sp_cext_rbval(ID2SYM(id));
     rb_exc_raise(error);
 }
 void rb_raise(VALUE klass, const char *fmt, ...) {

@@ -223,7 +223,7 @@ sp_cext_arena_mark sp_cext_arena_snapshot(void) {
     sp_cext_arena_mark mark = {arena_n, arena_depth}; return mark;
 }
 void sp_cext_arena_restore(sp_cext_arena_mark mark) {
-    if (mark.depth > arena_depth || mark.handles > arena_n) abort();
+    if (mark.depth > arena_depth || (mark.handles != SP_CEXT_KEEP_PINS && mark.handles > arena_n)) abort();
     while (arena_n > mark.handles) handle_unpin(arena[--arena_n]);
     arena_depth = mark.depth;
 }
@@ -321,7 +321,10 @@ static int live(sp_cext_handle *h, int full) {
     }
     /* Heap liveness above is authoritative even on a GC generation wrap;
        an old handle stamp must never retain a pointer the sweep will free. */
-    return h->marked == sp_gc_mark_gen;
+    /* These values have no collected object to check. Minor collections
+       skip old write-barrier-protected holders, so keep a marked handle
+       until a full collection can visit its holder again. */
+    return h->marked == sp_gc_mark_gen || (!full && h->marked);
 }
 void sp_cext_sweep_handles(int full) {
     if (!capacity) return;
@@ -341,8 +344,6 @@ void sp_cext_sweep_handles(int full) {
                 handle_free(h);
                 table[i] = NULL;
                 --count;
-            } else {
-                h->marked = 0;
             }
         }
         rehash(target);
@@ -364,7 +365,6 @@ void sp_cext_sweep_handles(int full) {
             --count;
             delete_at(i);
         } else {
-            h->marked = 0;
             ++step;
         }
     }

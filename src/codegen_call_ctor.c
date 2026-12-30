@@ -4,6 +4,7 @@
    exceptions and containers (emit_new_call_arms, emit_class_new_call).
    Moved from codegen_call.c unchanged. */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "sp_strtab.h"
 #include "order_plan.h"

@@ -3,6 +3,7 @@
    a run of its arms, in their order, and answers 1 when one emitted the call
    (codegen_call_arms.h). */
 
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "repr.h"
 #include "codegen_poly.h"
@@ -443,6 +444,7 @@ static int kwh_read_options(const NodeTable *nt, int kwh, int *universal) {
    (enc_rt, -1 for none). */
 typedef struct {
   int path, mode, str_mode, perm, flags, int_mode, poly_mode, enc_lit, enc_rt;
+  int fd_or_path, fd_path, autoclose;
 } FileOpenSite;
 
 /* The permission bits, an sp_oint (nil is CRuby's default) */
@@ -456,7 +458,21 @@ static void emit_perm_expr(Compiler *c, int n, Buf *b) {
 
 /* The open itself, an sp_File * */
 static void emit_file_open(Compiler *c, const FileOpenSite *s, Buf *b) {
-  if (s->poly_mode || s->flags >= 0) {
+  if (s->fd_or_path) {
+    int arg = ++g_tmp, mode = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_boxed_node(c, s->path, arg, " ", b);
+    if (s->int_mode) {
+      buf_printf(b, "sp_RbVal _t%d = sp_box_int(", mode); emit_int_expr(c, s->mode, b); buf_puts(b, "); ");
+    }
+    else if (s->str_mode >= 0) emit_root_boxed_node(c, s->str_mode, mode, " ", b);
+    else emit_root_rbval(b, mode, NULL, " ");
+    buf_printf(b, "sp_File_open_arg(_t%d, _t%d, ", arg, mode);
+    if (s->autoclose >= 0) emit_kw_flag(c, s->autoclose, b); else buf_puts(b, "1");
+    buf_puts(b, ", ");
+    if (s->fd_path >= 0) emit_str_expr(c, s->fd_path, b); else buf_puts(b, "NULL");
+    buf_puts(b, "); })");
+  }
+  else if (s->poly_mode || s->flags >= 0) {
     buf_puts(b, s->flags >= 0 ? "sp_File_open_val_flags(" : "sp_File_open_val(");
     emit_path_expr(c, s->path, b); buf_puts(b, ", ");
     if (s->int_mode) { buf_puts(b, "sp_box_int("); emit_int_expr(c, s->mode, b); buf_puts(b, ")"); }
@@ -831,21 +847,6 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
                                    int argc, const int *argv, Buf *b) {
   int block = nt_ref(nt, id, "block");
   int kwh = nt_argv_kwh(nt, argv, argc);
-  if (is_new_name(name) && block < 0 && argc >= 1 && repr_as_ty(c, argv[0]) == TY_INT) {
-    int pk = kwh >= 0 ? kwh_lookup(nt, kwh, "path") : -1;
-    int ak = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
-    int mk = kwh >= 0 ? kwh_lookup(nt, kwh, "mode") : -1;
-    buf_puts(b, "sp_File_for_fd_path("); emit_int_expr(c, argv[0], b); buf_puts(b, ", ");
-    if (argc >= 2 && argv[1] != kwh) emit_str_expr(c, argv[1], b);
-    else if (mk >= 0) emit_str_expr(c, mk, b);
-    else buf_puts(b, "\"\"");
-    buf_puts(b, ", ");
-    if (ak >= 0) emit_kw_flag(c, ak, b); else buf_puts(b, "1");
-    buf_puts(b, ", ");
-    if (pk >= 0) emit_str_expr(c, pk, b); else buf_puts(b, "NULL");
-    buf_puts(b, ")");
-    return;
-  }
   FileOpenSite fo = { .flags = -1, .path = argv[0], .enc_lit = KWH_ENC_NONE, .enc_rt = -1 };
   int kw_mode = -1;
   if (argc >= 2 && kwh >= 0) {
@@ -868,6 +869,13 @@ static void emit_file_open_new_arm(Compiler *c, int id, const NodeTable *nt, con
     perm = argv[2];
   if (perm >= 0 && repr_as_ty(c, perm) == TY_NIL) perm = -1;
   fo.perm = perm;
+  Repr first = repr_of(c, argv[0]);
+  fo.fd_or_path = argc - (kwh >= 0) <= 2 && perm < 0 && fo.flags < 0 && !nt_int(nt, id, "kernel_open", 0) &&
+                  (first.as_ty == TY_INT || first.kind == RK_BOXED);
+  if (fo.fd_or_path) {
+    fo.fd_path = kwh >= 0 ? kwh_lookup(nt, kwh, "path") : -1;
+    fo.autoclose = kwh >= 0 ? kwh_lookup(nt, kwh, "autoclose") : -1;
+  }
   fo.poly_mode = mnode >= 0 && !fo.int_mode && mr.kind == RK_BOXED;
   if (block < 0 || is_new_name(name)) { emit_file_open_enc(c, &fo, b); return; }
   emit_file_open_block(c, id, nt, &fo, block, b);
@@ -1807,6 +1815,17 @@ static int emit_gc_cmethod_arms(Compiler *c, const NodeTable *nt, const char *na
   return 0;
 }
 
+/* Hoist a module class method's resolved block as a proc temp, refusing an
+   unresolvable block form through CRF_CALL_SHAPE. Returns the temp id, or -1. */
+static int emit_mod_block_proc(Compiler *c, int id) {
+  int cblk = resolve_forwarded_block(c, nt_ref(c->nt, id, "block"));
+  if (cblk < 0) {
+    refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
+    return -1;
+  }
+  return hoist_block_proc(c, cblk);
+}
+
 static int emit_fiber_cmethod_arms(Compiler *c, int id, const NodeTable *nt, const char *name,
                                    int argc, const int *argv, Buf *b) {
   enum { FIBOP_YIELD = MOD_OP_BASE, FIBOP_BLOCKING };
@@ -1826,9 +1845,8 @@ static int emit_fiber_cmethod_arms(Compiler *c, int id, const NodeTable *nt, con
     return 1;
   }
   if (arm->op == FIBOP_BLOCKING && nt_ref(nt, id, "block") >= 0) {
-    int cblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-    int bt = cblk >= 0 ? hoist_block_proc(c, cblk) : -1;
-    if (bt < 0) unsupported(c, id, "Fiber.blocking block form");
+    int bt = emit_mod_block_proc(c, id);
+    if (bt < 0) return 0;
     buf_printf(b, "sp_Fiber_blocking_proc(_t%d)", bt);
     return 1;
   }
@@ -2929,9 +2947,8 @@ static int emit_thread_cmethod(Compiler *c, int id, const NodeTable *nt, const c
   }
   case THROP_HANDLE_INTERRUPT:
     if (nt_ref(nt, id, "block") >= 0) {
-      int cblk = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
-      int bt = cblk >= 0 ? hoist_block_proc(c, cblk) : -1;
-      if (bt < 0) unsupported(c, id, "Thread.handle_interrupt block form");
+      int bt = emit_mod_block_proc(c, id);
+      if (bt < 0) return 0;
       buf_puts(b, "sp_Thread_handle_interrupt_proc("); emit_boxed(c, argv[0], b);
       buf_printf(b, ", _t%d)", bt);
       return 1;
@@ -2950,7 +2967,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
   if (!tcn) return 0;
   if (emit_builtin_time_parser_arm(c, id, argv, b)) return 1;
   /* IO.popen is not implemented: refused at compile time (#7199). */
-  if ((sp_streq(tcn, "IO") || sp_streq(tcn, "File")) && sp_streq(name, "popen") &&
+  if (is_io_class_name(tcn) && sp_streq(name, "popen") &&
       builtin_cmethod_unshadowed(c, id, tcn, name)) {
     unsupported_feature(c, id, "IO.popen is not supported (Open3.capture2 / capture3 or Process.spawn cover its uses)");
     buf_puts(b, "sp_box_nil()");

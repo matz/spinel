@@ -49,6 +49,10 @@ static VALUE set_binary(VALUE self, VALUE text) {
     return INT2NUM(ENCODING_GET_INLINED(text) == rb_ascii8bit_encindex());
 }
 
+static VALUE ascii_flags(VALUE self, VALUE text) {
+    return rb_ary_new_from_args(2, rb_enc_str_asciicompat_p(text) ? Qtrue : Qfalse,
+        rb_enc_str_asciionly_p(text) ? Qtrue : Qfalse);
+}
 static VALUE ascii_only(VALUE self, VALUE text) {
     (void)self;
     rb_enc_str_coderange(text);
@@ -73,6 +77,7 @@ void Init_string_copies(void) {
     rb_define_module_function(mod, "interned", interned, 1);
     rb_define_module_function(mod, "interned_binary", interned_binary, 1);
     rb_define_module_function(mod, "set_binary", set_binary, 1);
+    rb_define_module_function(mod, "ascii_flags", ascii_flags, 1);
     rb_define_module_function(mod, "ascii_only", ascii_only, 1);
     rb_define_module_function(mod, "moved", moved, 0);
 }

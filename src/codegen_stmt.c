@@ -1,3 +1,6 @@
+#define SP_CODEGEN_ALLOW_CALL_TARGET
+#define SP_CODEGEN_ALLOW_SETTLED
+#define SP_CODEGEN_ALLOW_UNSUPPORTED
 #include "codegen_internal.h"
 #include "implicit_calls.h"
 #include "order_plan.h"
@@ -2215,7 +2218,7 @@ static void emit_unbound_strbuf_value(Compiler *c, int v, Buf *b) {
      that it takes a copy of the receiver's variables, as CRuby's does
      (sp_String_dup_h); wrapped fresh below, the copy had no object to land
      on */
-  if (c->bivar_table && (call == CSV_DUP || call == CSV_CLONE) &&
+  if ((c->bivar_table || ext_classes_on()) && (call == CSV_DUP || call == CSV_CLONE) &&
       ty_is_string(repr_as_ty(c, nt_ref(c->nt, inner, "receiver")))) {
     buf_puts(b, "sp_String_dup_h(");
     emit_strbuf_handle_of(c, nt_ref(c->nt, inner, "receiver"), b);
@@ -4169,7 +4172,7 @@ int static_isa_cond(Compiler *c, int pred) {
       (rt == TY_INT || rt == TY_BIGINT || rt == TY_FLOAT || rt == TY_BOOL ||
        rt == TY_SYMBOL || rt == TY_STRING) &&
       target_name && !is_builtin_class_name(target_name)) {
-    if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return -1;
+    if (nt_kind(nt, recv) != NK_LocalVariableReadNode || ty_matches_class(c, rt, target_name, target, 0) < 0) return -1;
     for (int k = 0; k < c->nclasses; k++) {
       if (!c->classes[k].name || !is_builtin_class_name(c->classes[k].name)) continue;
       for (int m = 0; m < c->classes[k].nincluded_mods; m++)
@@ -4987,6 +4990,7 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
     buf_puts(b, "); else ");
   }
   free(ks); free(mis);
+  if (ext_classes_on()) buf_printf(b, "sp_ext_sub_pattern(_t%d, 0); ", t);
   if (may_md)
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA && _t%d.v.p)"
                   " _t%d = sp_box_poly_array(sp_MatchData_captures((sp_MatchData *)_t%d.v.p));"
@@ -25213,6 +25217,23 @@ static int emit_tail_celled_op_write(Compiler *c, int id, Buf *b, int indent, co
 
 /* Tail block-iteration statement (`each`, `times`, `upto`, ...): emit statement
    loop and re-read a plain receiver as the tail value (#3517). Returns 1 if handled. */
+/* emit_iteration_stmt, with the check of its receiver ahead (emit_ext_sub_asked) */
+static int emit_tail_iteration(Compiler *c, int id, Buf *b, int indent) {
+  const char *name = NULL;
+  int recv = ext_classes_on() ? ext_sub_receiver(c, id, &name) : -1;
+  if (recv < 0 || g_arm.ext_recv == recv || !ext_sub_ahead(c, recv)) return emit_iteration_stmt(c, id, b, indent);
+  Buf it = {0};
+  int tok = view_push_ext_recv(recv, NULL);
+  int ok = emit_iteration_stmt(c, id, &it, indent);
+  view_pop(c, tok);
+  if (ok) {
+    emit_indent(b, indent);
+    emit_ext_sub_asked(c, recv, name, 1, b);
+    buf_printf(b, "\n%s", it.p ? it.p : "");
+  }
+  free(it.p);
+  return ok;
+}
 static int emit_tail_iter_call(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
   if (nt_ref(nt, id, "block") < 0 || cplan_kernel_loop(c, id) || call_breaks(c, id)) return 0;
   const char *tv_name = key_name(c, id);
@@ -25228,7 +25249,7 @@ static int emit_tail_iter_call(Compiler *c, int id, Buf *b, int indent, const No
                           (tv_name && is_scan_name(tv_name))) &&
                          tail_iter_receiver(c, id) < 0;
   if (is_tail_valued || is_tail_recv_val || iter_fwd_proc_to_driver(c, id) ||
-      output_tail_drops_block(c, id) || !emit_iteration_stmt(c, id, b, indent))
+      output_tail_drops_block(c, id) || !emit_tail_iteration(c, id, b, indent))
     return 0;
   int rr = tail_iter_receiver(c, id);
   if (rr < 0) return 1;

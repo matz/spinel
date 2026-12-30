@@ -8,3 +8,4 @@
 "next_token() returned Hash (must be Array[2]): {b: 2}"
 "next_token() returned Float (must be Array[2]): 2.5"
 "next_token() returned FormatsToken (must be Array[2]): #<token>"
+"42 -2 2a -7 2A"

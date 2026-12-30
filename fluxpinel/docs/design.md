@@ -533,7 +533,9 @@ The walker evaluates the prism AST directly (`src/walk.c`).
 - **One constant pool.** Each file has a prism parser of its own. A node
   names a local, a method or a constant by an id in the constant pool of
   its parser, so all the parsers share one pool (`L.pool`). The pool only
-  grows, and an id stays valid.
+  grows, and an id stays valid. Once the parse finishes, the source keeps
+  the newline offsets, starting line and encoding. Fluxpinel releases the
+  parser before calling `Warning.warn`.
 - **File of a node.** A source keeps its bytes, and a node points into
   them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an

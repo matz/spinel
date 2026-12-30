@@ -474,8 +474,10 @@ typedef struct {
   const char *path;          /* as given for the main program; real path otherwise */
   const char *real;          /* the real path, by which a file loads once */
   const uint8_t *start, *end;   /* the bytes, to find the file of a node */
-  pm_options_t options;      /* the parser reads its filepath from here */
-  pm_parser_t parser;
+  pm_newline_list_t newline_list;
+  const pm_encoding_t *encoding;
+  int32_t start_line;
+  uint8_t warned;             /* a cached eval would skip the warnings */
   pm_node_t *root;
   uint8_t of_kernel;         /* its defs are the kernel's own (fx_redefines_compiled): 1 a text the kernel
                                 handed over with Fluxpinel.eval_with, 2 a file the kernel was compiled

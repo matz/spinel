@@ -994,7 +994,12 @@ static void fx_bind_block(FxFrame *f, const pm_node_t *params, int argc, sp_RbVa
     if (fx_is_array_value(one)) argv = &one;
   }
   int spread = !(lambda && strict) && argc == 1 && many >= 2 && fx_is_array_value(argv[0]);
-  int len = spread ? (int)sp_poly_length(argv[0]) : 0;
+  sp_int length = spread ? sp_poly_length(argv[0]) : 0;
+  /* A loose block with only required parameters drops the tail. */
+  if (spread && !lambda && ps && !ps->optionals.size && !ps->rest && !ps->posts.size &&
+      !ps->keywords.size && !ps->keyword_rest && length > (sp_int)ps->requireds.size)
+    length = (sp_int)ps->requireds.size;
+  int len = (int)length;
   sp_RbVal elts[len ? len : 1];
   if (spread) {
     sp_RbVal a = argv[0];

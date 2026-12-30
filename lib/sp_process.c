@@ -286,12 +286,11 @@ SP_TLS int sp_process_named[64], sp_process_nnamed;
    re-raises such an Errno even without exception: true and clears $?. */
 static SP_TLS int sp_spawn_redir_failed = 0;
 void sp_process_spawn_redir_clear(void) { sp_spawn_redir_failed = 0; }
-/* Set by IO.popen (Process.__sp_popen_mark) right before its spawn: that spawn takes keys that are no spawn option,
-   as CRuby's popen reads them as IO options or ignores them. The next spawn or exec takes it and clears it. It goes
-   beside the options, not in them, so a program's own Process.spawn never sees it. */
+/* Set by IO.popen's own spawn (Process.__sp_popen_spawn), after its arguments ran and right before the call: that
+   spawn takes keys that are no spawn option, as CRuby's popen reads them as IO options or ignores them. The spawn
+   takes it and clears it. */
 static SP_TLS int sp_spawn_popen_marked = 0;
-sp_bool sp_process_popen_mark(void) { sp_spawn_popen_marked = 1; return TRUE; }
-sp_bool sp_process_popen_unmark(void) { sp_spawn_popen_marked = 0; return TRUE; }
+void sp_process_popen_mark(void) { sp_spawn_popen_marked = 1; }
 sp_bool sp_process_system_redir_err(void) {
   if (!sp_spawn_redir_failed) return FALSE;
   sp_spawn_redir_failed = 0;

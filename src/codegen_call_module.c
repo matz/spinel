@@ -1921,8 +1921,6 @@ static int emit_process_mod_arms(Compiler *c, int id, const NodeTable *nt, const
     {"__sp_popen_attach", PROCOP_POPEN_ATTACH, 2,  2, NULL,                             0},
     {"__sp_popen_duplex", PROCOP_POPEN_DUPLEX, 0,  0, NULL,                             0},
     {"__sp_system_redir_err", MOD_LIT0,        0,  0, "sp_process_system_redir_err()",  0},
-    {"__sp_popen_mark",   MOD_LIT0,            0,  0, "sp_process_popen_mark()",        0},
-    {"__sp_popen_unmark", MOD_LIT0,            0,  0, "sp_process_popen_unmark()",      0},
   };
   const ModArm *arm = MOD_ARM_FIND(k_process_mod_arms, name, argc);
   if (!arm) return 0;
@@ -2697,12 +2695,10 @@ static int emit_signal_cmethod(Compiler *c, const char *name, int argc, const in
 /* May the program change what the Hash methods that Spinel's own Ruby code calls on spawn's options do (system's
    dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
    CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
-   out, as before it. A program's own spawn may drop a key or pass one of its own, which CRuby's popen never passes
-   through Process.spawn, so that name counts too. So do hash and eql?: a key's own method runs while the options
-   Hash is built, after IO.popen's mark, and may start a spawn of its own. */
+   out, as before it. */
 static int spawn_opts_listed(const char *s) {
   static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
-    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", "spawn", "hash", "eql?", NULL };
+    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", NULL };
   for (int i = 0; names[i]; i++) if (sp_streq(s, names[i])) return 1;
   return 0;
 }
@@ -2875,7 +2871,10 @@ static void emit_process_spawn_cmethod(Compiler *c, const NodeTable *nt, int arg
   }
   /* (slot 13: the Hash, whose keys the runtime checks last) */
   if (last_is_opts && !spawn_opts_methods_touched(c)) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", topts, tlast);
-  if (is_exec)
+  /* (IO.popen's own spawn: the mark goes in after every argument ran, so no program code can start
+     another spawn between the two) */
+  if (is_exec == 2) buf_puts(b, " sp_process_popen_mark();");
+  if (is_exec == 1)
     buf_printf(b, " sp_process_exec(_t%d, sp_box_poly_array(_t%d), sp_box_poly_array(_t%d)); sp_int _r = 0;", tcmd, targs, topts);
   else
     buf_printf(b, " sp_int _r = sp_process_spawn(_t%d, sp_box_poly_array(_t%d), sp_box_poly_array(_t%d));", tcmd, targs, topts);
@@ -2890,6 +2889,7 @@ static int emit_process_cmethod(Compiler *c, const NodeTable *nt, const char *na
     {"last_status", MOD_LIT0, 0, 0, "sp_last_process_status()", 0},
     {"waitall", MOD_LIT0, 0, 0, "sp_process_waitall()", 0}, {"kill", BPROCOP_KILL, 2, -1, NULL, 0},
     {"spawn", BPROCOP_SPAWN, 1, -1, NULL, 0}, {"exec", BPROCOP_SPAWN, 1, -1, NULL, 1},
+    {"__sp_popen_spawn", BPROCOP_SPAWN, 1, -1, NULL, 2},
     {"waitpid2", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid2", 0}, {"wait2", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid2", 0},
     {"wait", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid", 0}, {"waitpid", BPROCOP_WAIT1, 0, 1, "sp_process_waitpid", 0},
     {"wait", BPROCOP_WAIT2, 2, 2, NULL, 0}, {"waitpid", BPROCOP_WAIT2, 2, 2, NULL, 0},

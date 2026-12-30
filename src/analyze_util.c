@@ -11352,11 +11352,11 @@ static int lower_local_other_source(const NodeTable *nt, int rd, const char *con
   const char *vn = nt_str(nt, rd, "name");
   if (!vn) return 0;
   const int *par = nt_parents_pin(nt);
-  int own = par && par[rd] >= 0, frame = own ? ll_frame_def(nt, par, rd) : -1, other = 0;
+  int own = par && par[rd] >= 0, frame = own ? ll_frame_def(NULL, nt, par, rd) : -1, other = 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
     if (other) break;
     if (!sp_streq(nt_str(nt, w, "name"), vn)) continue;
-    if (own && ll_frame_def(nt, par, w) != frame) continue;
+    if (own && ll_frame_def(NULL, nt, par, w) != frame) continue;
     int v = nt_ref(nt, w, "value");
     while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
       int b = nt_ref(nt, v, "body"), n = 0;

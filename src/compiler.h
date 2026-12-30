@@ -257,6 +257,10 @@ enum { NIE_MARKED = 1, NIE_STORED = 2, NIE_REACH = 4, NIE_GAP = 8 };
    (LocalVar.rest_elem_at): the first REST_ELEM_HEAD and the last
    REST_ELEM_TAIL. ELEM_ANY: an index not known, or past them. */
 enum { REST_ELEM_HEAD = 4, REST_ELEM_TAIL = 2, ELEM_ANY = -1000 };
+/* The frame a $_ local is of (LocalVar.is_lastline, a node's ll_local): a def or a class body, or the block of a
+   thread or a fiber. */
+enum { LL_DEF = 1, LL_BLOCK = 2 };
+
 typedef struct {
   char *name;       /* Ruby local name (without sigil) */
   char *wname;      /* (a parameter) the name the program wrote where a pass renamed it
@@ -471,7 +475,7 @@ typedef struct {
   int gvar_seeded; /* (globals) gvar_seeded_before_read's answer, asked once:
                       0 not asked yet, 1 a read can see its first nil, 2 a
                       non-nil value is written before anything can read it */
-  unsigned char is_lastline; /* The frame owns $_ even when only a proc reads it. */
+  unsigned char is_lastline; /* The frame owns $_ even when only a proc reads it: LL_DEF or LL_BLOCK. */
   unsigned char ver_cell; /* (globals) a version cell the call plan made
                              (ver_cell_node), not a global of the program's */
   int or_written; /* some write to this local is a `||=`, which can run before

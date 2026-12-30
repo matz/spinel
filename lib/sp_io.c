@@ -2524,15 +2524,15 @@ sp_int sp_File_tty_restore(sp_File *f, sp_int slot) {
   sp_mutex_rt_unlock(&sp_tty_mu);
 #endif
   if (!saved) return 0;
-  if (f) {
-    FILE *fp = sp_io_try_use(f);
-    if (fp) {
-      if (fp != sp_io_closed_sentinel() && fileno(fp) == saved->fd)
-        sp_tty_put(saved->fd, &saved->state);
-      sp_io_unuse(f);
-    }
-  }
+  /* Retire the snapshot before checking the stream. Like io/console, a
+     block that closed its IO raises IOError here, even for autoclose: false.
+     Never restore through the old descriptor alone: it may be reused. */
+  sp_tty_state state = saved->state;
+  int original = saved->fd;
   free(saved);
+  int fd = sp_io_fd_use(f);
+  if (fd == original) sp_tty_put(fd, &state);
+  sp_io_fd_unuse(f);
   return 0;
 }
 #endif

@@ -173,5 +173,15 @@ if has_pty
     end
     m.write("done\n")
     p [:restored_after_unwind, s.gets]
+
+    # A closed wrapper cannot restore even if the slave is still open.
+    wrapper = IO.for_fd(s.fileno, autoclose: false)
+    begin
+      wrapper.noecho { |io| io.close }
+    rescue IOError => e
+      p [:closed_wrapper, e.class, e.message]
+    end
+    m.write("wrapped\n")
+    p [:slave_after_close, s.gets, !IO.select([m], nil, nil, 0.1).nil?]
   end
 end

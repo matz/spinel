@@ -2936,14 +2936,19 @@ owns the socket, and gives each line to the session.
       it is an error as one that the method keeps.
     - The changes of a method that answers something else, or that raises,
       stay in the copy, as with a plain Array.
-    - It can ask the copy for its class, or for what only the object has
-      (`class`, `instance_of?`, `is_a?` or a `when` with a module or a class
-      that is not one of the builtin ones, `dup.class`, an instance
-      variable): `NotImplementedError`, "... can ask it for its class or for
-      what the class has, which a plain Array does not: give it a plain
-      Array (to_a)" (`ext_asks_copy`). `is_a?(Array)` is no such question,
-      and `respond_to?(:size)` is one only where the script's class has a
-      method of that name.
+    - It can ask the copy something that the object answers otherwise:
+      `NotImplementedError`, "... can ask it whether it is a Comparable,
+      which a plain Array answers otherwise: give it a plain Array (to_a)"
+      (`ext_asks_copy`, `fx_ext_sub_asked`). `class` is always so, but where
+      it is only compared with a class that AOT code names, `instance_of?`
+      and that comparison are so for the builtin superclass alone. `is_a?`,
+      `===` and `when` are so where the script's class has the module (or
+      is under the class) and its builtin superclass does not, also with a
+      module that is a parameter of the method. `respond_to?(:size)` is so
+      where the answer differs, and an instance variable where the object
+      has it.
+    - Where the module is neither a constant nor such a parameter, each
+      object of a script's class is an error: the module can be its class.
   - A plain Array or Hash passes as before.
   - An object that AOT code has as itself (boxed, a String, an Array or Hash
     of mixed elements) answers for its own class: `class`, `is_a?`, `===`,

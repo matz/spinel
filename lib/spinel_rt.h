@@ -10855,20 +10855,28 @@ static SP_O0_INLINE void sp_sum_init(sp_SumState *s, sp_RbVal seed) {
   else if (seed.tag == SP_TAG_FLT) { s->phase = 1; s->f = seed.v.f; }
   else s->phase = 2;
 }
-static SP_O0_INLINE void sp_sum_step(sp_SumState *s, sp_RbVal e) {
+/* Add e where the total and e are numbers. FALSE leaves the + to the caller. */
+static SP_O0_INLINE sp_bool sp_sum_step_num(sp_SumState *s, sp_RbVal e) {
   if (s->phase == 0) {
-    if (sp_poly_sum_exact_p(e)) { s->acc = sp_poly_add(s->acc, e); return; }
+    if (sp_poly_sum_exact_p(e)) { s->acc = sp_poly_add(s->acc, e); return TRUE; }
     if (e.tag == SP_TAG_FLT) { s->phase = 1; s->f = sp_poly_to_f(s->acc); s->c = 0.0; }
     else s->phase = 2;
   }
   if (s->phase == 1) {
-    if (e.tag == SP_TAG_FLT || sp_poly_sum_exact_p(e)) { sp_float_sum_step(&s->f, &s->c, sp_poly_to_f(e)); return; }
+    if (e.tag == SP_TAG_FLT || sp_poly_sum_exact_p(e)) { sp_float_sum_step(&s->f, &s->c, sp_poly_to_f(e)); return TRUE; }
     /* a run that ends before the last value folds no compensation back,
        as CRuby's does not */
     s->acc = sp_box_float(s->f);
     s->phase = 2;
   }
-  s->acc = sp_poly_add(s->acc, e);
+  return FALSE;
+}
+static SP_O0_INLINE void sp_sum_step(sp_SumState *s, sp_RbVal e) {
+  if (!sp_sum_step_num(s, e)) s->acc = sp_poly_add(s->acc, e);
+}
+/* ...with the + of an Array's or a String's subclass where it has its own */
+static inline void sp_sum_step_bsub(sp_SumState *s, sp_RbVal e) {
+  if (!sp_sum_step_num(s, e)) s->acc = sp_poly_bsub_add(s->acc, e);
 }
 static sp_RbVal sp_sum_result(sp_SumState *s) SP_UNUSED;
 static SP_O0_INLINE sp_RbVal sp_sum_result(sp_SumState *s) {
@@ -12433,6 +12441,8 @@ extern SP_TLS sp_RbVal sp_catch_val[SP_CATCH_STACK_MAX];
 extern SP_TLS int sp_catch_exc_top[SP_CATCH_STACK_MAX];  /* exception depth at each catch's entry */
 extern SP_TLS int sp_catch_rootmark[SP_CATCH_STACK_MAX]; /* GC-root watermark at entry (see sp_exc_rootmark) */
 extern SP_TLS int sp_catch_recur_mark[SP_CATCH_STACK_MAX]; /* walk-path depth at entry (see sp_poly_recur_mark) */
+extern SP_TLS int sp_catch_brk_top[SP_CATCH_STACK_MAX]; /* break scopes at catch entry */
+extern SP_TLS volatile int sp_brk_top;
 extern SP_TLS volatile int sp_catch_top;
 #endif
 /* Guard a catch push, like sp_exc_check_depth: the arm's first store is
@@ -12442,6 +12452,7 @@ extern SP_TLS volatile int sp_catch_top;
 static inline void sp_catch_check_depth(void) {
   if (SP_UNLIKELY(sp_catch_top >= SP_CATCH_STACK_MAX)) sp_stack_too_deep();
   sp_catch_recur_mark[sp_catch_top] = sp_poly_recur_top;
+  sp_catch_brk_top[sp_catch_top] = sp_brk_top;
 }
 /* A catch scope's guard (SP_CLEANUP), as sp_brk_scope_end is a break
    scope's: a C `return` or a `goto` out of the block (a `return` in it,
@@ -12486,7 +12497,6 @@ extern SP_TLS sp_int *sp_brk_serial;
 extern SP_TLS int *sp_brk_exc_top;                /* sp_exc_top at scope entry */
 extern SP_TLS int *sp_brk_recur_mark;            /* walk-path depth at scope entry (see sp_poly_recur_mark) */
 extern SP_TLS void **sp_brk_re_top;              /* $~ frame live at scope entry (sp_re_frame_top) */
-extern SP_TLS volatile int sp_brk_top;
 #endif
 /* sp_brk_seq, sp_brk_stack_init, and sp_brk_throw live in lib/sp_exc.c (lib/sp_exc.h). */
 static SP_O0_INLINE sp_int sp_brk_push(void) {
@@ -14904,8 +14914,8 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_enum_collector_each(sp_RbVal v, int op
 /* sum(init) { } on a boxed Array, Hash or Range: init plus each answer.
    A String Range walks its members; a Float Range raises the TypeError of
    its walk in sp_poly_enum_proc, as sum { } without init does. */
-sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk, const sp_PolyModeOps *ops, sp_RbVal (*bsub_add)(sp_RbVal, sp_RbVal));
-static inline sp_RbVal sp_poly_sum_init_proc(sp_RbVal recv, sp_RbVal init, sp_Proc *blk) { return sp_poly_sum_init_proc_m(recv, init, blk, sp_poly_mode_ops(), sp_poly_bsub_add); }
+sp_RbVal sp_poly_sum_init_proc_m(sp_RbVal recv, sp_RbVal init, sp_Proc *blk, const sp_PolyModeOps *ops, void (*step)(sp_SumState *, sp_RbVal));
+static inline sp_RbVal sp_poly_sum_init_proc(sp_RbVal recv, sp_RbVal init, sp_Proc *blk) { return sp_poly_sum_init_proc_m(recv, init, blk, sp_poly_mode_ops(), sp_sum_step_bsub); }
 /* `new` on a Class value that turns out at run time to be String, Array,
    Hash or Object (`kind` 'S', 'A', 'H', 'O'), with the call's arguments
    boxed: what the constant spelling constructs, boxed. */

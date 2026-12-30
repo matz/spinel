@@ -407,6 +407,7 @@ module FFI
   def self.errno = Native.errno
   def self.errno=(v)
     Native.set_errno(v)
+    v
   end
 
   module LastError
@@ -479,6 +480,7 @@ module FFI
     def order(*_) = self
     def autorelease? = true
     def autorelease=(v)
+      v
     end
 
     def __addr(off, n)

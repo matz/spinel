@@ -27572,7 +27572,7 @@ int bind_coerce_operator_params(Compiler *c) {
     if (!sc->name || sc->class_id < 0 || sc->is_cmethod) continue;
     if (sp_streq(sc->name, coerce_nm)) {
       has_coerce_def = 1;
-      if (sc->nparams >= 1 && sc->pnames[0]) {
+      if (sc->nparams >= 1 && sc->pnames[0] && sc->rest_idx != 0) {
         LocalVar *cp = scope_local(sc, sc->pnames[0]);
         if (cp && !cp->rbs_seeded && lv_widen(cp, TY_POLY)) changed = 1;
       }
@@ -27740,7 +27740,7 @@ int bind_coerce_operator_params(Compiler *c) {
         if (coerce_mi < 0) continue;
         {
           Scope *cm = &c->scopes[coerce_mi];
-          if (cm->nparams >= 1 && cm->pnames[0]) {
+          if (cm->nparams >= 1 && cm->pnames[0] && cm->rest_idx != 0) {
             LocalVar *cp = scope_local(cm, cm->pnames[0]);
             if (cp && !cp->rbs_seeded) {
               if (lv_widen(cp, TY_POLY)) changed = 1;

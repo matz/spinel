@@ -16252,8 +16252,10 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            emitted the String into an sp_int. Poly boxes each site's. */
         const char *wn = nt_str(nt, w, "name");
         if (wn && call_may_reach_user_method(c, w, wn)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
-        /* (then and instance_eval answer their block's value in a slot of their own) */
+        /* (then and instance_eval answer their block's value in a slot of their own; transform_keys builds a Hash whose
+           keys are of the block's kind) */
         if (wn && (((sp_streq(wn, "synchronize") || is_then_alias(wn)) && nt_ref(nt, w, "receiver") >= 0) ||
+                   (sp_streq(wn, "transform_keys") && nt_ref(nt, w, "receiver") >= 0) ||
                    is_instance_eval_family(wn) || file_open_answer_block(c, w) >= 0))
           { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;

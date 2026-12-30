@@ -716,6 +716,14 @@ as the positional Hash CRuby hands it. Three forms differ:
   that answers no exception raises that TypeError with the class's wording
   (`exception class/object expected`, CRuby's `exception object expected`).
 
+### Resolv
+
+`require "resolv"` provides `Resolv::DNS::Name` for parsing and comparing
+domain names. `Resolv::IPv4` and `Resolv::IPv6` parse numeric addresses and
+return the reverse DNS name from `to_name`. Address lookups use the hosts
+file and the system resolver.
+DNS record queries such as `getresource` are unsupported.
+
 ### Sockets
 
 `require "socket"` is mandatory (see [require.md](require.md)); without it the

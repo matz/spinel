@@ -27324,9 +27324,9 @@ int make_yield_proc_forms(Compiler *c) {
     int exc_text = src->class_id >= 0 && !src->is_cmethod && is_exception_message(src->name) &&
                    (class_is_exc_subclass(c, src->class_id) || class_is_exc_reopen(c, src->class_id));
     /* so do a hash key's hash and eql? and a sort's <=> (emit_obj_hashkey_dispatch, emit_obj_cmp_dispatch) */
-    /* dup and clone also invoke the hook without splicing a block. */
+    /* dup and clone also invoke the hook without splicing a block; so does a number's operator its operand's coerce. */
     int hook = src->class_id >= 0 && !src->is_cmethod &&
-               (is_object_hook_name(src->name) ||
+               (is_object_hook_name(src->name) || sp_streq(src->name, "coerce") ||
                 (is_initialize_hook_name(src->name) && !is_initialize_name(src->name)));
     /* and a `when` value's, a pin's or a class value's ===, the == Kernel#=== runs, and a pattern's deconstruct
        and deconstruct_keys (pf_implied_version_wanted) */
@@ -28145,7 +28145,9 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   /* (a find with no block is an Enumerator the call with its splat makes: an arm of one count has no form for a boxed
      receiver) */
   if (!with_block && splat_find_name(name)) return 0;
-  if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
+  /* (the probe that makes the tables skips Kernel#display, which writes; one the program has may take any count) */
+  if (sp_streq(name, "display") && an_name_binder_free(c, name)) l = 0, h = 1;
+  else if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
   if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;

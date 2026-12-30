@@ -8663,14 +8663,17 @@ static int rbs_param_misfit(Compiler *c, const LocalVar *p, int provided, TyKind
          (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BOOL || conv_cls_name_of(c, pt));
 }
 
-/* The raise of such an argument; `tail` is the parameter's C value after it. */
-static void emit_rbs_param_misfit(Compiler *c, int provided, TyKind pt, const char *tail, Buf *out) {
+/* A nilable parameter takes its nil value (tail) when the argument
+   holds nil at run time. A bool has no nil value. */
+static void emit_rbs_param_misfit(Compiler *c, int provided, TyKind pt, int nilable, const char *tail, Buf *out) {
   const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : pt == TY_BOOL ? "true or false"
                    : conv_cls_name_of(c, pt);
   int tv = ++g_tmp;
   buf_printf(out, "({ sp_RbVal _t%d = ", tv);
   emit_boxed(c, provided, out);
-  buf_printf(out, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
+  if (nilable && pt != TY_BOOL) buf_printf(out, "; if (_t%d.tag != SP_TAG_NIL) ", tv);
+  else buf_puts(out, "; ");
+  buf_printf(out, "sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
                   "sp_poly_class_name(_t%d))); %s; })", want, tv, tail);
 }
 
@@ -8969,7 +8972,7 @@ static void emit_arg_provided_fill(Compiler *c, Scope *m, int idx, LocalVar *p, 
   }
   if (oint_kind(pt) && slot_is_oint(p)) {
     if (at != TY_NIL && at != TY_POLY && !ty_is_numeric(at) && rbs_param_misfit(c, p, provided, at, pt))
-      emit_rbs_param_misfit(c, provided, pt, oint_nil(pt), out);
+      emit_rbs_param_misfit(c, provided, pt, p->rbs_nilable, oint_nil(pt), out);
     else emit_oint_expr(c, provided, pt, out);
     return;
   }
@@ -9017,7 +9020,7 @@ static void emit_arg_provided_fill(Compiler *c, Scope *m, int idx, LocalVar *p, 
   }
   if (pt == TY_STRING) { emit_str_expr(c, provided, out); return; }
   if (rbs_param_misfit(c, p, provided, at, pt)) {
-    emit_rbs_param_misfit(c, provided, pt, raise_tail_value_c(c, pt), out);
+    emit_rbs_param_misfit(c, provided, pt, p->rbs_nilable, raise_tail_value_c(c, pt), out);
     return;
   }
   emit_obj_upcast_prefix(c, pt, at, out);

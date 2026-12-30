@@ -1564,33 +1564,36 @@ class BigDecimal < Numeric
   INFINITY = BigDecimal.new(1, __no_digits, 0, 2)
 end
 
-# BigDecimal(value), BigDecimal(value, digits), as CRuby's
-# rb_convert_to_BigDecimal: a String is parsed strictly, an Integer or a
-# BigDecimal is taken whole (digits does not round it), a Float is its
-# shortest decimal kept to 16 digits or, given digits (at most 16), rounded
-# to them, and a Rational is numerator.div(denominator, digits), which it
-# cannot omit.
-# With exception: false, invalid values and invalid precisions yield nil
-# instead of raising; non-boolean exception: values, non-integer digit
-# arguments, null bytes in Strings, and FloatDomainError from
-# BigDecimal.mode raise as in CRuby.
-def BigDecimal(v, *args, exception: true)
-  raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
-  unless true.equal?(exception) || false.equal?(exception)
-    raise ArgumentError, "expected true or false as exception: #{exception.inspect}"
-  end
-  if args.length == 1
-    n = args[0]
-    raise TypeError, "no implicit conversion of nil into Integer" if n.nil?
-    digs = BigDecimal.__precision(n)
-    if digs < 0
-      return nil unless exception
-      raise ArgumentError, "negative precision"
+module Kernel
+  # BigDecimal(value), BigDecimal(value, digits), as CRuby's
+  # rb_convert_to_BigDecimal: a String is parsed strictly, an Integer or a
+  # BigDecimal is taken whole (digits does not round it), a Float is its
+  # shortest decimal kept to 16 digits or, given digits (at most 16), rounded
+  # to them, and a Rational is numerator.div(denominator, digits), which it
+  # cannot omit.
+  # With exception: false, invalid values and invalid precisions yield nil
+  # instead of raising; non-boolean exception: values, non-integer digit
+  # arguments, null bytes in Strings, and FloatDomainError from
+  # BigDecimal.mode raise as in CRuby.
+  def BigDecimal(v, *args, exception: true)
+    raise ArgumentError, "wrong number of arguments (given #{args.length + 1}, expected 1..2)" if args.length > 1
+    unless true.equal?(exception) || false.equal?(exception)
+      raise ArgumentError, "expected true or false as exception: #{exception.inspect}"
     end
-  else
-    digs = -1
+    if args.length == 1
+      n = args[0]
+      raise TypeError, "no implicit conversion of nil into Integer" if n.nil?
+      digs = BigDecimal.__precision(n)
+      if digs < 0
+        return nil unless exception
+        raise ArgumentError, "negative precision"
+      end
+    else
+      digs = -1
+    end
+    exception ? BigDecimal.__convert(v, digs) : BigDecimal.__try_convert(v, digs)
   end
-  exception ? BigDecimal.__convert(v, digs) : BigDecimal.__try_convert(v, digs)
+  module_function :BigDecimal
 end
 
 class BigDecimal

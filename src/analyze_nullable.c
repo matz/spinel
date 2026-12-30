@@ -7150,6 +7150,39 @@ static int ivar_write_nullable(Compiler *c, int id) {
   return 1;
 }
 
+/* The array assigned through an attribute writer is shared with the reader. */
+static int mark_array_writer(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  const char *base = setter_base(nm);
+  if (!base && !is_ivar_set_name(nm)) return 0;
+  int recv = nt_ref(nt, id, "receiver"), an;
+  const int *av = nt_call_args(nt, id, &an);
+  if (recv < 0 || an != (base ? 1 : 2) || !ty_is_num_array(infer_type(c, av[an - 1]))) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (!ty_is_object(rt)) return 0;
+  int cid = ty_object_class(rt);
+  const char *name;
+  if (base) {
+    MethodLookup ml = { .def_class = -1 };
+    if (!call_attr_target(c, id, cid, base, CT_WRITER, &ml)) return 0;
+    name = ivar_name_of(comp_resolve_alias(c, cid, base));
+    if (ml.def_class >= 0) cid = ml.def_class;
+  } else {
+    if (call_target(c, id, cid, nm, 0, NULL) >= 0) return 0;
+    name = an_literal_name(nt, av[0]);
+  }
+  ClassInfo *ci = NULL;
+  int iv = nullable_elem_ivar_in(c, cid, name, &ci);
+  if (iv < 0 || !ty_is_num_array(ci->ivar_types[iv])) return 0;
+  int v = av[an - 1], bits = ci->ivar_nullable_int_elem[iv];
+  int changed = (bits & NIE_STORED) ? mark_elem_slot(c, v, nie_alias_bits(bits)) : 0;
+  if (!(bits & NIE_REACH) && elem_nil_reach_expr(c, v)) bits |= NIE_REACH;
+  if (!(bits & NIE_MARKED) && nullable_int_elem_expr(c, v)) bits |= NIE_MARKED;
+  if (bits & ~ci->ivar_nullable_int_elem[iv]) { ci->ivar_nullable_int_elem[iv] |= bits; changed = 1; }
+  return changed;
+}
+
 static int mark_nullable_ivar_struct_round(Compiler *c) {
   const NodeTable *nt = c->nt;
   MethodLookup ml = { .def_class = -1 };
@@ -7228,8 +7261,9 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
       }
     }
   }
-  /* ... and `o.send(:x=, v)`: the attr writer's ivar takes v */
+  /* A writer shares an array with its reader. A send can also store a nil scalar. */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    changed |= mark_array_writer(c, id);
     const char *sn = nt_str(nt, id, "name");
     if (!sn || (!is_send_family(sn))) continue;
     int recv = nt_ref(nt, id, "receiver");

@@ -79,7 +79,8 @@ typedef enum {
   CT_FX_DEFINE_METHOD,  /* self's method name (sg: its singleton method), its body block (the call at site's) */
   CT_FX_ATTR,        /* the attr_* method name, of self (sg: of its singleton class), for attrs[0..nattrs);
                         or the visibility word name, for the methods attrs name;
-                        or self's alias_method, attrs its new name and its old one */
+                        or self's alias_method, attrs its new name and its old one;
+                        or self's remove_method of attrs */
   CT_FX_LOCAL,       /* site wrote the frame's local name = val */
   CT_FX_RESIDUAL,    /* statement site, not followed: it runs as written */
   CT_FX_EVAL,        /* site, a class_eval / module_eval on self, runs text name as self's body's code (block: the call whose file and line it takes, or -1) */
@@ -147,7 +148,7 @@ typedef struct {
   /* does self answer respond_to?(meth) before the call: 1, 0, or -1 where that is not known */
   int (*self_responds)(void *host, const char *meth);
   /* ...and method_defined?(meth), of its instances, in the same way */
-  int (*self_method_defined)(void *host, const char *meth);
+  int (*self_method_defined)(void *host, const char *meth, int inherit);
   /* the def a call of meth on self finds when it is a macro the frame may
      run (one of the program's), or -1 */
   int (*self_macro)(void *host, const char *meth);

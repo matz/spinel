@@ -767,8 +767,9 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
     int r = e->self_responds(e->host, m.s);
     return r >= 0 && ct_truth(out, r);
   }
-  /* method_defined?(:name) of self (`attr_reader n unless method_defined?(n)`), in the same way */
-  if (name && argc == 1 && !strcmp(name, "method_defined?") && e->self_method_defined && nt_ref(nt, call, "block") < 0 &&
+  /* method_defined?(:name) of self (`attr_reader n unless method_defined?(n)`), in the same way; with false, of the
+     class's own methods */
+  if (name && (argc == 1 || (argc == 2 && nt_kind(nt, av[1]) == NK_FalseNode)) && !strcmp(name, "method_defined?") && e->self_method_defined && nt_ref(nt, call, "block") < 0 &&
       ct_self_core(nt, e, call, name)) {
     Mv m;
     if (!ct_value(nt, e, av[0], &m) || (m.k != MV_SYM && m.k != MV_STR)) return 0;
@@ -789,7 +790,7 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
         if (is_attr_writer_family(f->name) && !strncmp(f->attrs[k], m.s, l) && !strcmp(m.s + l, "=")) return ct_truth(out, 1);
       }
     }
-    int r = e->self_method_defined(e->host, m.s);
+    int r = e->self_method_defined(e->host, m.s, argc == 1);
     return r >= 0 && ct_truth(out, r);
   }
   /* the frame's class's name, which Module#name answers frozen */
@@ -2202,24 +2203,25 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     f->nattrs = n;
     return 1;
   }
-  /* self's alias_method, by names the frame computes */
-  if (e->self_macro && name && argc == 2 && blk < 0 && !strcmp(name, "alias_method") && ct_self_core(nt, e, call, name)) {
-    char **v = sp_xcalloc(2, sizeof *v);
+  /* self's alias_method or remove_method, by names the frame computes */
+  if (e->self_macro && name && blk < 0 && ((argc == 2 && !strcmp(name, "alias_method")) || (argc >= 1 && is_remove_method_name(name))) &&
+      ct_self_core(nt, e, call, name)) {
+    char **v = sp_xcalloc((size_t)argc, sizeof *v);
     int ok = 1;
-    for (int i = 0; i < 2 && ok; i++) {
+    for (int i = 0; i < argc && ok; i++) {
       Mv mn;
       ok = ct_value(nt, e, av[i], &mn) && (mn.k == MV_SYM || mn.k == MV_STR) && mn.s[0];
       if (ok) v[i] = ct_strdup(mn.s);
     }
     if (!ok) {
-      for (int i = 0; i < 2; i++) free(v[i]);
+      for (int i = 0; i < argc; i++) free(v[i]);
       free(v);
       return 0;
     }
     CtFx *f = ct_fx(e, CT_FX_ATTR, call);
     f->name = ct_strdup(name);
     f->attrs = v;
-    f->nattrs = 2;
+    f->nattrs = argc;
     return 1;
   }
   /* self's body's code, as text the frame computes; the caller parses it

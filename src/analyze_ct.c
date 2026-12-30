@@ -2317,10 +2317,10 @@ static int ct_macro_responds(void *host, const char *meth) {
 
 /* Does the class whose body the macro runs in answer method_defined?(meth) at the call; -1 where the record does not
    tell */
-static int ct_macro_method_defined(void *host, const char *meth) {
+static int ct_macro_method_defined(void *host, const char *meth, int inherit) {
   CtMacroHost *m = host;
   if (elab_name_body_any(m->c, meth, m->cls, 0)) return -1;
-  return elab_method_query_at(m->c, m->cls, meth, 3, 1, m->p);
+  return elab_method_query_at(m->c, m->cls, meth, 3, inherit, m->p);
 }
 
 /* the side of class own that alias d of name, found at p, is a method of: 1
@@ -3911,6 +3911,31 @@ static int ct_target_there(Compiler *c, const CtEnv *e, int f, const char *old, 
   if (at == ELAB_YES) return d && !d->may && !d->arm1 && d->node >= 0 && !elab_point_may(c, d->node);
   return at == ELAB_NO && !comp_class_is_module(c, &c->classes[cls]) && !elab_undef_stop_at(c, cls, old, p) &&
          !class_is_blank_slate(c, cls) && core_method_vis("Object", old, 1, NULL) > 0;
+}
+
+/* Does each name that effect f, a remove_method, takes away belong to a method of class cls's own, there for certain when
+   it runs: one an earlier effect of the call makes, or one the record places in cls at p? Another raises NameError. And
+   does a later effect of the call make it again? A macro that only removes keeps its call. */
+static int ct_removes_own(Compiler *c, const CtEnv *e, int f, int cls, LoadPoint p) {
+  const CtFx *r = &e->fx[f];
+  for (int k = 0; k < r->nattrs; k++) {
+    const char *nm = r->attrs[k];
+    int made = 0, again = 0;
+    for (int j = 0; j < k; j++) if (sp_streq(r->attrs[j], nm)) return 0;
+    for (int i = f + 1; i < e->nfx && !again; i++) again = !e->fx[i].sg && !ct_fx_each_name(&e->fx[i], ct_name_is, &nm);
+    if (!again) return 0;
+    for (int i = f - 1; i >= 0 && !made; i--) {
+      const CtFx *x = &e->fx[i];
+      if (x->k == CT_FX_RESIDUAL || x->k == CT_FX_EVAL || x->k == CT_FX_CODE) return 0;
+      if (x->k == CT_FX_ATTR && is_remove_method_name(x->name))
+        for (int j = 0; j < x->nattrs; j++) if (sp_streq(x->attrs[j], nm)) return 0;
+      made = !x->sg && !ct_fx_each_name(x, ct_name_is, &nm);
+    }
+    const LrDef *d = NULL;
+    if (!made && (elab_method_at(c, cls, nm, 0, p, &d) != ELAB_YES || !d || d->owner != cls || d->may || d->arm1 ||
+                  d->node < 0 || elab_point_may(c, d->node))) return 0;
+  }
+  return 1;
 }
 
 /* A node of kind type, at the call's place */
@@ -5805,6 +5830,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
                 (k == CT_FX_CONST_SET && ct_macro_const_set_ok(c, &e, f, cls, p)));
     if (ok) ok = ct_fx_each_name(&e.fx[f], ct_name_unasked, c);
     if (ok && k == CT_FX_ATTR && is_alias_method_name(e.fx[f].name)) ok = ct_target_there(c, &e, f, e.fx[f].attrs[1], cls, p);
+    if (ok && k == CT_FX_ATTR && is_remove_method_name(e.fx[f].name)) ok = ct_removes_own(c, &e, f, cls, p);
     if (ok && ct_fx_takes_method(&e.fx[f])) ok = ct_target_there(c, &e, f, e.fx[f].foldv[0], cls, p);
     }
   if (ok) ok = (defs > 0 || raises || ct_ran_dm_refusal(nt, &e) || ct_ran_own_attr(nt, &e)) && !ct_macro_core_changed(c, h, e.ran, e.nran) && !ct_relied_redefined(c, nt, &e, tid, tn) &&

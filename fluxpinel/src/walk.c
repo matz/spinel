@@ -2634,6 +2634,12 @@ static int fx_main_own(sp_RbVal self, const char *name) {
   return 0;
 }
 
+static int fx_has_builtin_initialize(sp_RbVal v) {
+  return fx_is_fx_object(v) || fx_is_exc(v) || fx_bsub_tail(v);
+}
+
+static sp_RbVal fx_builtin_initialize(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk);
+
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
   /* fx_call marks a call with no arguments and no parentheses */
   int why = L.vcall ? FX_MISS_VCALL : FX_MISS_METHOD;
@@ -2675,6 +2681,9 @@ static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *a
   /* (block_given? of Kernel under define_method reads the frame of the call) */
   if (m && fx_is_block_given(m, argc)) return sp_box_bool(f->block != NULL);
   if (m) return fx_invoke_b(m, self, argc, argv, blk);
+  /* a class with no initialize of its own has the builtin one, by its name on self too */
+  if (!strcmp(name, "initialize") && fx_has_builtin_initialize(self) && !fx_undef_hides(self, s))
+    return fx_builtin_initialize(self, argc, argv, blk);
   /* define_method, private, public and autoload of main act on Object, as
      a top-level def does; define_method there is public */
   if (fx_main_like(self)) {
@@ -2860,6 +2869,27 @@ static sp_RbVal fx_super(FxFrame *f, const pm_node_t *n, const pm_arguments_node
   return fx_catch_break(f, outer, &lit, v);
 }
 
+/* The builtin initialize of an object of the program: an exception takes its message, a Struct or a Data its
+   members */
+static sp_RbVal fx_builtin_initialize(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  if (fx_is_exc(self)) { fx_exc_init(self, argc, argv); return self; }
+  else if (fx_arysub_of(self)) { fx_arysub_init(self, argc, argv, blk); return self; }
+  else if (fx_hashsub_of(self)) { fx_hashsub_init(self, argc, argv, blk); return self; }
+  else if (fx_strsub_of(self)) { fx_strsub_init(self, argc, argv, blk); return self; }
+  else if (fx_timesub_of(self)) { fx_timesub_init(self, argc, argv, blk); return self; }
+  else if (fx_is_fx_object(self) && fx_record_of(fx_class_of(self))) fx_record_init(self, argc, argv);
+  else if (fx_is_fx_object(self) && fx_queue_kind(fx_class_of(self)) != 1) fx_queue_init(self, argc, argv, blk);
+  else if (self.tag == SP_TAG_CLASS && fx_class_value(self)->mod_class) {
+    if (argc > 0) fx_arity_error(argc, 0, 0, 0);
+    if (blk) {
+      sp_RbVal cv = self;
+      SP_GC_ROOT_RBVAL(cv);
+      fx_yield_under(blk, cv, fx_class_value(cv), 1, &cv);
+    }
+  } else if (argc > 0) fx_arity_error(argc, 0, 0, 0);
+  return sp_box_nil();
+}
+
 /* The plain Times that dup and clone made and whose copy hook has not read
    its source yet: super from that hook is Time's initialize_copy, which
    fills a copy once. A ring, since a hook need not call super. */
@@ -2937,26 +2967,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   if (!strcmp(name, "respond_to_missing?")) return sp_box_bool(0);
   /* the builtin instance_variables_to_inspect: nil, each variable */
   if (!strcmp(name, "instance_variables_to_inspect") && argc == 0) return sp_box_nil();
-  /* the builtin initialize: an exception takes its message, a Struct or a
-     Data its members */
-  if (!strcmp(name, "initialize")) {
-    if (fx_is_exc(f->self)) fx_exc_init(f->self, argc, argv);
-    else if (fx_arysub_of(f->self)) fx_arysub_init(f->self, argc, argv, blk);
-    else if (fx_hashsub_of(f->self)) fx_hashsub_init(f->self, argc, argv, blk);
-    else if (fx_strsub_of(f->self)) fx_strsub_init(f->self, argc, argv, blk);
-    else if (fx_timesub_of(f->self)) { fx_timesub_init(f->self, argc, argv, blk); return f->self; }
-    else if (fx_is_fx_object(f->self) && fx_record_of(fx_class_of(f->self))) fx_record_init(f->self, argc, argv);
-    else if (fx_is_fx_object(f->self) && fx_queue_kind(fx_class_of(f->self)) != 1) fx_queue_init(f->self, argc, argv, blk);
-    else if (f->self.tag == SP_TAG_CLASS && fx_class_value(f->self)->mod_class && !strcmp(name, "initialize")) {
-      if (argc > 0) fx_arity_error(argc, 0, 0, 0);
-      if (blk) {
-        sp_RbVal cv = f->self;
-        SP_GC_ROOT_RBVAL(cv);
-        fx_yield_under(blk, cv, fx_class_value(cv), 1, &cv);
-      }
-    }
-    return sp_box_nil();
-  }
+  if (!strcmp(name, "initialize")) return fx_builtin_initialize(f->self, argc, argv, blk);
   if (fx_math_self(f->self, m, name, argc, argv, blk, &out)) return out;
   /* the builtin const_added does nothing, with a block or with none */
   if (f->self.tag == SP_TAG_CLASS && !strcmp(name, "const_added")) {

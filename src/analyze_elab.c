@@ -25279,21 +25279,77 @@ static int lr_unordered_supply(Compiler *c, int cls, int sg, const char *name, L
   return 0;
 }
 
-/* Is AST node `node` recorded as a placed, non-unplaced def/removal entry in
-   `r`'s histories for `name` (with no unplaced entry sharing `node`)? */
-static int lr_node_recorded_for_name(Compiler *c, LoadRecord *r, const char *name, int node) {
-  LrVers *x = lr_vers(r, name);
-  int found = 0;
-  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+/* Pre-indexed `(name, node)` recording status built once per cache build in
+   `lr_ast_globally_recorded`: status 1 = at least one placed, non-unplaced
+   def/removal entry for `(name, node)` and no body/unplaced entry sharing
+   `(name, node)`; status -1 = tainted by a body/unplaced entry. */
+typedef struct {
+  const char *name;
+  int node;
+  signed char status;
+} LrRecNodeSlot;
+
+typedef struct {
+  LrRecNodeSlot *slots;
+  size_t mask;
+} LrRecNodeIdx;
+
+static size_t lr_rec_node_hash(const char *name, int node) {
+  return (size_t)(sp_strhash(name) ^ ((unsigned)node * 2654435761u));
+}
+
+static LrRecNodeIdx lr_rec_node_idx_build(Compiler *c, const LoadRecord *r) {
+  LrRecNodeIdx idx = { NULL, 0 };
+  size_t cnt = 0;
+  for (int i = 0; i < r->nhist; i++) {
     const LrHist *h = &r->hist[i];
+    if (h->a < LR_MAIN || !h->name) continue;
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
-      if (d->node != node || d->kind > LR_REMOVE) continue;
-      if (d->body || lr_def_unplaced_entry(c, d, 1)) return 0;
-      found = 1;
+      if (d->node >= 0 && d->kind <= LR_REMOVE) cnt++;
     }
   }
-  return found;
+  if (!cnt) return idx;
+  size_t cap = 64;
+  while (cap <= cnt * 2) cap <<= 1;
+  idx.slots = sp_xcalloc(cap, sizeof *idx.slots);
+  idx.mask = cap - 1;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a < LR_MAIN || !h->name) continue;
+    for (int j = 0; j < h->n; j++) {
+      const LrDef *d = &h->v[j];
+      if (d->node < 0 || d->kind > LR_REMOVE) continue;
+      int bad = d->body || lr_def_unplaced_entry(c, d, 1);
+      size_t s = lr_rec_node_hash(h->name, d->node) & idx.mask;
+      for (;;) {
+        LrRecNodeSlot *sl = &idx.slots[s];
+        if (!sl->name) {
+          sl->name = h->name;
+          sl->node = d->node;
+          sl->status = bad ? -1 : 1;
+          break;
+        }
+        if (sl->node == d->node && sp_streq(sl->name, h->name)) {
+          if (bad) sl->status = -1;
+          break;
+        }
+        s = (s + 1) & idx.mask;
+      }
+    }
+  }
+  return idx;
+}
+
+static int lr_rec_node_idx_has(const LrRecNodeIdx *idx, const char *name, int node) {
+  if (!idx->slots || !name || node < 0) return 0;
+  size_t s = lr_rec_node_hash(name, node) & idx->mask;
+  for (;;) {
+    const LrRecNodeSlot *sl = &idx->slots[s];
+    if (!sl->name) return 0;
+    if (sl->node == node && sp_streq(sl->name, name)) return sl->status == 1;
+    s = (s + 1) & idx->mask;
+  }
 }
 static int lr_is_meta_definer_name(const char *nm) {
   return nm && (is_send_family(nm) || is_code_eval_name(nm) || is_eval_exec_family(nm) ||
@@ -25372,6 +25428,7 @@ static int lr_ast_globally_recorded(Compiler *c, LoadRecord *r, int check_mixins
     return check_mixins ? ((r->ast_rec_glob & 6) == 6) : ((r->ast_rec_glob & 2) != 0);
   int pn = nt->count;
   const int *par = nt_parents_pin(nt);
+  LrRecNodeIdx rec_idx = lr_rec_node_idx_build(c, r);
   int ok = 1, mix_ok = 1;
   /* 1. Reject any `const_missing` definition anywhere, and note any unrecorded
         non-synth instance DefNode outside a direct `class << x` body. */
@@ -25392,7 +25449,7 @@ static int lr_ast_globally_recorded(Compiler *c, LoadRecord *r, int check_mixins
           pk == NK_BlockNode || pk == NK_LambdaNode)
         break;
     }
-    if (!in_sclass && !lr_node_recorded_for_name(c, r, dn, id))
+    if (!in_sclass && !lr_rec_node_idx_has(&rec_idx, dn, id))
       sp_strint_put_copy(&r->ast_rec_names, dn, 1, 32);
   }
   /* 2. Every UndefNode must use literal Symbol names; note any unrecorded name. */
@@ -25403,7 +25460,7 @@ static int lr_ast_globally_recorded(Compiler *c, LoadRecord *r, int check_mixins
       for (int i = 0; i < nn; i++) {
         const char *un = nt_kind(nt, nv[i]) == NK_SymbolNode ? nt_str(nt, nv[i], "value") : NULL;
         if (!un) { ok = 0; break; }
-        if (!lr_node_recorded_for_name(c, r, un, id))
+        if (!lr_rec_node_idx_has(&rec_idx, un, id))
           sp_strint_put_copy(&r->ast_rec_names, un, 1, 32);
       }
       if (!ok) break;
@@ -25418,7 +25475,7 @@ static int lr_ast_globally_recorded(Compiler *c, LoadRecord *r, int check_mixins
       const char *an = nn >= 0 && nt_kind(nt, nn) == NK_SymbolNode ? nt_str(nt, nn, "value") : NULL;
       const char *oa = on >= 0 && nt_kind(nt, on) == NK_SymbolNode ? nt_str(nt, on, "value") : NULL;
       if (!an || !oa || sp_streq(an, "const_missing") || lr_is_meta_definer_name(oa)) { ok = 0; break; }
-      if (!lr_node_recorded_for_name(c, r, an, id))
+      if (!lr_rec_node_idx_has(&rec_idx, an, id))
         sp_strint_put_copy(&r->ast_rec_names, an, 1, 32);
     }
   }
@@ -25438,7 +25495,7 @@ static int lr_ast_globally_recorded(Compiler *c, LoadRecord *r, int check_mixins
         to_proc / reduce-inject / to_enum of meta-definers, unrecorded mixins
         (recorded in mix_ok), and dynamic/computed/unrecorded definers/removals. */
   if (ok) {
-    int mod_load = -1;
+    int mod_load = -1, marshal_written = -1;
     signed char *mix_rec = NULL;
     if (nt->count > 0) {
       mix_rec = sp_xcalloc((size_t)nt->count, 1);
@@ -25468,17 +25525,20 @@ static int lr_ast_globally_recorded(Compiler *c, LoadRecord *r, int check_mixins
           if (rn && sp_streq(rn, "Marshal") && const_node_class_ref(c, rv) == CLASS_REF_NONE) {
             if (mod_load < 0) mod_load = lr_ast_modifies_load(nt);
             if (!mod_load) {
-              int written = 0, nwk = 0;
-              const NodeKind *wk = elab_const_write_kinds(&nwk);
-              for (int ki = 0; ki < nwk && !written; ki++) {
-                int wn = 0;
-                const int *wv = nt_nodes_of_kind(nt, wk[ki], &wn);
-                for (int wi = 0; wi < wn; wi++) {
-                  const char *cw = lr_const_written(nt, wv[wi]);
-                  if (cw && sp_streq(cw, rn)) { written = 1; break; }
+              if (marshal_written < 0) {
+                marshal_written = 0;
+                int nwk = 0;
+                const NodeKind *wk = elab_const_write_kinds(&nwk);
+                for (int ki = 0; ki < nwk && !marshal_written; ki++) {
+                  int wn = 0;
+                  const int *wv = nt_nodes_of_kind(nt, wk[ki], &wn);
+                  for (int wi = 0; wi < wn; wi++) {
+                    const char *cw = lr_const_written(nt, wv[wi]);
+                    if (cw && sp_streq(cw, "Marshal")) { marshal_written = 1; break; }
+                  }
                 }
               }
-              if (!written) safe_load = 1;
+              if (!marshal_written) safe_load = 1;
             }
           }
         }
@@ -25553,7 +25613,7 @@ static int lr_ast_globally_recorded(Compiler *c, LoadRecord *r, int check_mixins
       for (int i = 0; i < ncheck; i++) {
         const char *an = vis_arg_name(nt, av[i]);
         if (!an || sp_streq(an, "const_missing")) { ok = 0; break; }
-        if ((is_dm || is_al || is_ur || is_ar) && !lr_node_recorded_for_name(c, r, an, id))
+        if ((is_dm || is_al || is_ur || is_ar) && !lr_rec_node_idx_has(&rec_idx, an, id))
           sp_strint_put_copy(&r->ast_rec_names, an, 1, 32);
         if (is_aw || legacy_attr_w) {
           size_t alen = strlen(an);
@@ -25562,7 +25622,7 @@ static int lr_ast_globally_recorded(Compiler *c, LoadRecord *r, int check_mixins
           memcpy(wn, an, alen);
           wn[alen] = '=';
           wn[alen + 1] = '\0';
-          if (!lr_node_recorded_for_name(c, r, wn, id))
+          if (!lr_rec_node_idx_has(&rec_idx, wn, id))
             sp_strint_put_copy(&r->ast_rec_names, wn, 1, 32);
         }
       }
@@ -25638,6 +25698,7 @@ static int lr_ast_globally_recorded(Compiler *c, LoadRecord *r, int check_mixins
       sp_strint_free_refs(&cseen);
     }
   }
+  free(rec_idx.slots);
   nt_parents_unpin(nt);
   r->ast_rec_glob = (unsigned char)(1 | (ok ? 2 : 0) | ((ok && mix_ok) ? 4 : 0));
   return check_mixins ? (ok && mix_ok) : ok;

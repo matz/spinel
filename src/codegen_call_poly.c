@@ -2916,11 +2916,12 @@ int poly_arm_probe(Compiler *c, int id, PolyProbeFn fn, void *ctx, Buf *nb, char
 }
 typedef struct { const char *name; int argc; TyKind ret, bt; int slot_o, box_o, root_mi; Repr result; } BuiltinDefaultProbe;
 /* The names whose builtin default reads a splatted operand itself: the
-   key-list readers, and the line readers (gets, readline: the boxed IO arm
-   gathers their separator, limit and `chomp:` from the list at run time). */
+   key-list readers, a String's start_with? and end_with?, and the line
+   readers (gets, readline: the boxed IO arm gathers their separator, limit
+   and `chomp:` from the list at run time). */
 int poly_splat_keyed(const char *name) {
   static const char *const splat_keyed[] = {
-    "slice", "values_at", "fetch_values", "dig", "except", "delete", NULL };
+    "slice", "values_at", "fetch_values", "dig", "except", "delete", "start_with?", "end_with?", NULL };
   if (is_line_read(name)) return 1;
   for (int k = 0; splat_keyed[k]; k++) if (sp_streq(name, splat_keyed[k])) return 1;
   return 0;

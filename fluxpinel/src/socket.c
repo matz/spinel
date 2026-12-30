@@ -184,7 +184,8 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
       sp_RbVal tv = sp_PolyPolyHash_get(h, sp_box_sym(sp_sym_intern("connect_timeout")));
       sp_float secs = tv.tag == SP_TAG_NIL ? -SP_FLT(1.0) : fx_time_interval(tv, 0);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
-      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_from(host, port, sp_box_nil(), sp_box_nil(), secs), SP_GC_ROOT(f));
+      FX_UNLOCKED_ROOT(f = sp_sock_tcp_connect_from(host, port, sp_box_nil(), sp_box_nil(),
+                                                    secs < 0 ? sp_box_nil() : sp_box_float(secs)), SP_GC_ROOT(f));
     } else {
       FX_UNLOCKED_ROOT(f = sp_sock_tcp_client(host, port), SP_GC_ROOT(f));
     }

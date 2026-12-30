@@ -1,0 +1,11 @@
+TCPServer: 127.0.0.1, then 127.0.0.2
+TCPSocket: 127.0.0.1
+UDPSocket#bind: 127.0.0.1
+Socket.sockaddr_in: [80, "127.0.0.1"]
+Addrinfo.getaddrinfo: 127.0.0.1
+Addrinfo.tcp: 127.0.0.1
+host: RuntimeError converting host
+port: RuntimeError converting port
+local host: RuntimeError converting local host
+local port: RuntimeError converting local port
+timeout: ArgumentError time interval must not be negative

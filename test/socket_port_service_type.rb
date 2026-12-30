@@ -13,9 +13,10 @@ end
 server = TCPServer.new("127.0.0.1", 0)
 port = server.addr[1]
 
-rows = File.exist?("/etc/services") ? File.readlines("/etc/services").map { |l| l.split[0, 2] } : []
-tcp = rows.select { |_, w| w.to_s.end_with?("/tcp") }.map(&:first)
-name = rows.select { |n, w| w.to_s.end_with?("/udp") && !tcp.include?(n) }.map(&:first)[0] || "no-such-service"
+rows = File.exist?("/etc/services") ? File.readlines("/etc/services").map { |l| l.sub(/#.*/, "").split } : []
+# (a row is a name, port/protocol, then the name's aliases)
+tcp = rows.select { |r| r[1].to_s.end_with?("/tcp") }.flat_map { |r| [r[0]] + r.drop(2) }
+name = rows.select { |r| r[1].to_s.end_with?("/udp") && !tcp.include?(r[0]) }.map { |r| r[0] }[0] || "no-such-service"
 try("TCPSocket") { TCPSocket.new("127.0.0.1", name) }
 try("with a timeout") { TCPSocket.new("127.0.0.1", name, connect_timeout: 1) }
 try("the local port") { TCPSocket.new("127.0.0.1", port, "127.0.0.1", name) }

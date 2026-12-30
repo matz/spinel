@@ -2355,9 +2355,8 @@ int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b) {
   if (tv >= 0) emit_root_boxed_node(c, tv, tt, " ", b);
   else buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); ", tt);
   emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
-  buf_printf(b, "sp_sock_tcp_connect_from(_t%d, sp_sock_port_arg_tcp(_t%d), _t%d, _t%d, "
-                "_t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(_t%d)); })",
-             tn, tp, tl[0], tl[1], tt, tt);
+  buf_printf(b, "sp_sock_tcp_connect_from(_t%d, sp_sock_port_arg_tcp(_t%d), _t%d, _t%d, _t%d); })",
+             tn, tp, tl[0], tl[1], tt);
   return 1;
 }
 

@@ -4558,10 +4558,11 @@ sp_int sp_sock_port_arg_tcp(sp_RbVal v);
    seconds): a connect nothing answers within the seconds raises CRuby's
    IO::TimeoutError, which names the address it was waiting on. A refusal or
    a failed lookup raises what TCPSocket.new(host, port) raises for it. A
-   negative timeout_s is connect_timeout: nil, no limit. A local host or port
-   that is not nil is bound first. */
+   nil timeout is no limit. A local host or port that is not nil is bound
+   first. The timeout converts last, as CRuby reads it after the addresses. */
 sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_host, sp_RbVal local_port,
-                                  double timeout_s) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);
+                                  sp_RbVal timeout) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(local_host);SP_GC_ROOT_RBVAL(local_port);SP_GC_ROOT_RBVAL(timeout);
+  extern double sp_sock_connect_seconds(sp_RbVal v);
   extern int sp_net_take_connect_timeout(void);
   extern int sp_net_connect_timeout_ip(char *ipbuf, int cap);
   const char *lh = sp_sock_host_arg(local_host);
@@ -4569,6 +4570,7 @@ sp_File *sp_sock_tcp_connect_from(const char *host, sp_int port, sp_RbVal local_
   int bound = local_host.tag != SP_TAG_NIL || local_port.tag != SP_TAG_NIL;
   sp_int lp = bound ? sp_sock_port_arg_tcp(local_port) : 0;
   int lport = bound ? sp_sock_int_arg(lp) : 0;
+  double timeout_s = sp_sock_connect_seconds(timeout);
   int fd = sp_net_connect_from(host, (int)port, lh, bound ? &lport : NULL, timeout_s);
   if (fd < 0 && sp_net_take_connect_timeout()) {
     char ip[64] = "";
@@ -4832,7 +4834,9 @@ sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
 sp_int sp_sock_port_arg_tcp(sp_RbVal v) { return sp_sock_port_arg_st(v, SOCK_STREAM); }
 sp_int sp_sock_port_arg_udp(sp_RbVal v) { return sp_sock_port_arg_st(v, SOCK_DGRAM); }
 /* A host argument: nil (NULL), a String, or an IPv4 address as an Integer
-   (Socket::INADDR_ANY), as CRuby's getaddrinfo takes one */
+   (Socket::INADDR_ANY), as CRuby's getaddrinfo takes one. A String's bytes are
+   copied, as CRuby copies them: the port's to_str, which runs next, may change
+   the String */
 const char *sp_sock_host_arg(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_NIL) return NULL;
@@ -4844,8 +4848,10 @@ const char *sp_sock_host_arg(sp_RbVal v) {
     return sp_sprintf("%u.%u.%u.%u", a >> 24, a >> 16 & 255, a >> 8 & 255, a & 255);
   }
   const char *s = sp_sock_str_arg(v);
-  if (strlen(s) != sp_str_byte_len(s)) sp_raise_cls("ArgumentError", "string contains null byte");
-  return s;
+  SP_GC_ROOT_STR(s);
+  size_t n = (size_t)sp_str_byte_len(s);
+  if (strlen(s) != n) sp_raise_cls("ArgumentError", "string contains null byte");
+  return sp_str_from_bytes(s, n);
 }
 /* The name an Addrinfo's #inspect shows beside its address, as CRuby keeps
    it: the host asked for and the port's text, each where the address does
@@ -4865,11 +4871,8 @@ static void sp_addrinfo_keep_name(sp_Addrinfo *a, const char *host, const char *
    service's name, which #inspect shows after the host as CRuby's does */
 sp_Addrinfo *sp_addrinfo_resolve_port(const char *host, sp_RbVal port, sp_int stype) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(port);
   extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
-  if (port.tag != SP_TAG_INT && port.tag != SP_TAG_NIL && !sp_rbval_is_string(port)) {
-    /* (the program's to_str may change the host's String: its bytes are those of before, as CRuby copies them first) */
-    if (host) host = sp_str_from_bytes(host, (size_t)sp_str_byte_len(host));
+  if (port.tag != SP_TAG_INT && port.tag != SP_TAG_NIL && !sp_rbval_is_string(port))
     port = sp_box_str_new(sp_poly_arg_str_chk_slow(port));
-  }
   sp_Addrinfo *a = sp_addrinfo_resolve(host, sp_sock_port_arg_st(port, stype), stype);
   /* (any text but the port's own digits: "080" and "" too) */
   if (sp_rbval_is_string(port)) sp_addrinfo_keep_name(a, host, sp_rbval_string_bytes(port), a->ip, a->port);

@@ -23042,6 +23042,10 @@ static double sp_io_wait_seconds(sp_File *f, sp_RbVal v, int nil_ok) {
   if (v.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return sp_io_wait_interval(v);
 }
+/* connect_timeout: as seconds, -1 for nil (no limit) */
+double sp_sock_connect_seconds(sp_RbVal v) {
+  return v.tag == SP_TAG_NIL ? -1.0 : sp_io_wait_interval(v);
+}
 /* IO#wait(events, timeout) answers the mask of the events that are ready, and
    IO#wait(timeout, mode...), whose arguments come in any order and default to
    no timeout and :read, the handle. Both answer nil at the timeout, and false

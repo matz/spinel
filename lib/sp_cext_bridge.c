@@ -964,6 +964,10 @@ static VALUE cext_str_new(const char *s,long len,int binary) {
     return sp_cext_value(sp_box_obj(cext_str_alloc(s,len,len,binary),SP_BUILTIN_STRBUF));
 }
 VALUE rb_str_new(const char *s,long len) { return cext_str_new(s,len,1); }
+VALUE rb_str_tmp_new(long len) {
+    if(len<0)rb_raise(rb_eArgError,"negative string size (or size too big)");
+    return rb_str_new(NULL,len);
+}
 VALUE rb_str_new_cstr(const char *s) { return rb_str_new(s,(long)strlen(s)); }
 void ruby_xfree(void *pointer) { free(pointer); }
 void *sp_cext_allocv(VALUE *handle,size_t size,size_t count) {

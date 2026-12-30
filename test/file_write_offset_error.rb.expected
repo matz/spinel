@@ -1,0 +1,5 @@
+[Errno::EINVAL, true, true]
+Errno::EINVAL
+"abc"
+1
+"axc"

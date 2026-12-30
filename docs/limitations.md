@@ -1857,6 +1857,8 @@ under another spelling, `/i` included, except that `\p{Punct}` leaves out the
 nine ASCII symbols `$`, `+`, `<`, `=`, `>`, `^`, `` ` ``, `|` and `~` that
 `[[:punct:]]` holds, as CRuby does. `Alphabetic`, `Uppercase`, `Lowercase` and
 `White_Space` are `Alpha`, `Upper`, `Lower` and `Space` by their Unicode names.
+`ASCII_Hex_Digit` (`AHex`) is `XDigit`. `Noncharacter_Code_Point` (`NChar`)
+holds U+FDD0 through U+FDEF and the last two code points of each plane.
 The general categories are the thirty two-letter ones (`\p{Lu}` .. `\p{Cn}`) and
 the first letter alone for a group (`\p{L}`, `\p{M}`, `\p{N}`, `\p{P}`,
 `\p{S}`, `\p{Z}`, `\p{C}`), with `Any` for all of them and `Assigned` for all

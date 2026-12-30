@@ -1,0 +1,13 @@
+[:own, 1]
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+made
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+[:own, 1]
+4
+4
+nil

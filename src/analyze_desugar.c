@@ -38319,8 +38319,13 @@ int disp_ahead(NodeTable *nt, const int *st, int n, int expr) {
 
 /* See analyze_internal.h. */
 int disp_builtin_params(NodeTable *nt, const char *owner, const char *name) {
-  int req, rest;
-  if (!builtin_method_plain_params(owner, name, &req, &rest)) return -2;
+  int req, rest, ar;
+  if (!builtin_method_plain_params(owner, name, &req, &rest)) {
+    /* (Enumerable's, whose parameters have no names either: by the count) */
+    if (!owner || !sp_streq(owner, "Enumerable") || !builtin_enumerable_call_arity(name, &ar)) return -2;
+    rest = ar < 0;
+    req = rest ? -1 - ar : ar;
+  }
   if (!req && !rest) return -1;
   char pn[32];
   int params = nt_new_node(nt, "ParametersNode"), pv[req > 0 ? req : 1];
@@ -43189,6 +43194,54 @@ static int bi_reopened_defs(Compiler *c, int n0, const unsigned char *skip, ANam
   anh_free(&once); anh_free(&twice);
   return any;
 }
+static const char *od_const_leaf(const NodeTable *nt, int n);
+/* The modules, by name, that an include or prepend may bring after a call of the class's has run (late_includes_of). */
+typedef struct { const char **v; int n, cap; } LateIncludes;
+static int late_includes_has(const LateIncludes *l, const char *name) {
+  for (int i = 0; name && i < l->n; i++) if (sp_streq(l->v[i], name)) return 1;
+  return 0;
+}
+/* Does statement s of a class body call nothing of the class's: a def, a nested module, or a word such as include? */
+static int late_include_quiet(const NodeTable *nt, int s) {
+  static const char *const words[] = { "include", "extend", "prepend", "attr_reader", "attr_writer", "attr_accessor", "private", "public",
+                                       "protected", "module_function", "alias_method", "private_constant", NULL };
+  NodeKind k = nt_kind(nt, s);
+  return k == NK_DefNode || k == NK_ModuleNode ||
+         (k == NK_CallNode && nt_ref(nt, s, "receiver") < 0 && str_in(nt_str(nt, s, "name"), words));
+}
+/* Is the include at id one of the quiet statements that begin the only body the class has? */
+static int late_include_early(const NodeTable *nt, const int *par, const unsigned char *skip, int id, int hi) {
+  int l = par[id], k = l >= 0 ? par[l] : -1, n = 0;
+  if (nt_ref(nt, id, "receiver") >= 0 || k < 0 || nt_kind(nt, l) != NK_StatementsNode || nt_kind(nt, k) != NK_ClassNode) return 0;
+  const int *b = nt_arr(nt, l, "body", &n);
+  for (int i = 0; i < n && b[i] != id; i++) if (!late_include_quiet(nt, b[i])) return 0;
+  const char *kn = od_const_leaf(nt, nt_ref(nt, k, "constant_path"));
+  for (int o = 0; o < hi; o++)
+    if (o != k && !skip[o] && nt_kind(nt, o) == NK_ClassNode && sp_streq(od_const_leaf(nt, nt_ref(nt, o, "constant_path")), kn)) return 0;
+  return 1;
+}
+/* The modules of the includes and prepends that may be late, and those such a module includes in turn. */
+static void late_includes_of(const NodeTable *nt, const int *par, const unsigned char *skip, int hi, LateIncludes *l) {
+  static const char *const words[] = { "include", "prepend", "send", "__send__", "public_send", NULL };
+  for (int more = 1; more; ) {
+    more = 0;
+    for (int id = 0; id < hi; id++) {
+      int an = 0, k = -1;
+      if (skip[id] || nt_kind(nt, id) != NK_CallNode || !str_in(nt_str(nt, id, "name"), words)) continue;
+      const int *av = nt_call_args(nt, id, &an);
+      if (par[id] >= 0 && nt_kind(nt, par[id]) == NK_StatementsNode) k = par[par[id]];
+      int in_mod = nt_ref(nt, id, "receiver") < 0 && k >= 0 && nt_kind(nt, k) == NK_ModuleNode;
+      for (int a = 0; a < an; a++) {
+        const char *mn = od_const_leaf(nt, av[a]);
+        if (!mn || late_includes_has(l, mn)) continue;
+        if (in_mod ? !late_includes_has(l, od_const_leaf(nt, nt_ref(nt, k, "constant_path"))) : late_include_early(nt, par, skip, id, hi)) continue;
+        SP_VEC_ENSURE(l->v, l->cap, l->n + 1, 8);
+        l->v[l->n++] = mn;
+        more = 1;
+      }
+    }
+  }
+}
 
 int desugar_builtins(Compiler *c) {
   AnDesugarCaches *ad = ad_caches(c);
@@ -43533,6 +43586,30 @@ int desugar_builtins(Compiler *c) {
       EnumSiteCtx x = { ad, nt, n0, in_generic, gdef, bdef, nbdef, nbuiltin, 0 };
       if (!enum_site_one(c, &x, id, &nb, &nbn, &cap)) break;
     }
+    /* So is what stands behind a module's method of such a name until the include that brings it has run
+       (mixin_method_behind): its super is made with the scopes, and takes the copy kept on the def. */
+    int names_enum = 0;
+    for (int id = 0; id < own_lo && !names_enum; id++)
+      names_enum = nt_kind(nt, id) == NK_ConstantReadNode && !in_generic[id] && nt_str_is(nt, id, "name", "Enumerable");
+    LateIncludes late = { NULL, 0, 0 };
+    if (names_enum) late_includes_of(nt, par, in_generic, own_lo, &late);
+    for (int id = 0; late.n && id < own_lo; id++) {
+      if (in_generic[id] || nt_kind(nt, id) != NK_DefNode || nt_ref(nt, id, "receiver") >= 0) continue;
+      int d = par[id];
+      while (d >= 0 && (nt_kind(nt, d) == NK_StatementsNode || nt_kind(nt, d) == NK_CallNode || nt_kind(nt, d) == NK_ArgumentsNode)) d = par[d];
+      const char *dn = d >= 0 && nt_kind(nt, d) == NK_ModuleNode &&
+                       late_includes_has(&late, od_const_leaf(nt, nt_ref(nt, d, "constant_path"))) ? nt_str(nt, id, "name") : NULL;
+      const LowerRow *dal = dn ? lower_row_named(LR_ENUM_NAME, dn) : NULL;
+      if (!dn || (builtin_enum_name_index(dn) < 0 && !(dal && builtin_enum_name_index(dal->target) >= 0))) continue;
+      int sup = nt_new_node(nt, "ForwardingSuperNode");
+      nt_node_set_str(nt, sup, "enum_super_name", dn);
+      EnumSiteCtx x = { ad, nt, n0, in_generic, gdef, bdef, nbdef, nbuiltin, 0 };
+      int ok = enum_site_one(c, &x, sup, &nb, &nbn, &cap), ec = (int)nt_int(nt, sup, "enum_copy", -1);
+      if (ec >= 0) nt_node_set_int(nt, id, "behind_enum_copy", ec);
+      nt_node_reset_keep_loc(nt, sup, "NilNode");
+      if (!ok) break;
+    }
+    free(late.v);
   }
   for (int id = 0; id < nt->count; id++) {
     if (id == own_lo) id = n0;

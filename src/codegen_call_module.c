@@ -2695,10 +2695,11 @@ static int emit_signal_cmethod(Compiler *c, const char *name, int argc, const in
 /* May the program change what the Hash methods that Spinel's own Ruby code calls on spawn's options do (system's
    dup and delete of exception:, IO.popen's and Open3's merge, ...)? Such a method may leave a key in the options that
    CRuby's code never puts there, so the runtime's check of unknown keys (lib/sp_process.c spawn_keys_check) is left
-   out, as before it. */
+   out, as before it. A program's own spawn may drop IO.popen's __sp_popen mark, which CRuby's popen never passes
+   through Process.spawn, so that name counts too. */
 static int spawn_opts_listed(const char *s) {
   static const char *const names[] = { "dup", "clone", "initialize_copy", "initialize_dup", "delete", "merge", "merge!",
-    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", NULL };
+    "update", "key?", "each_key", "each", "each_pair", "pop", "[]", "[]=", "store", "reject", "spawn", NULL };
   for (int i = 0; names[i]; i++) if (sp_streq(s, names[i])) return 1;
   return 0;
 }

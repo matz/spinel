@@ -174,6 +174,7 @@ other_cc = %w[gcc clang].find { |cc| system("command -v #{cc} >/dev/null 2>&1") 
 cruby_oracle('conversions', cc: other_cc) if other_cc
 cruby_oracle('spread_sends')
 cruby_oracle('applyargs')
+cruby_oracle('callbacks')
 cruby_oracle('callback_versions')
 cruby_oracle('syserr')
 cruby_oracle('string_returns')

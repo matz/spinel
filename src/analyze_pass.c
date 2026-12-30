@@ -20730,7 +20730,7 @@ static int *proc_call_sites(Compiler *c, int lit, int *n) {
    ends the generation at the next store or walk. */
 typedef struct { unsigned gen; TyKind elem; signed char depth, poly_depth; } WbasRec;
 /* the walks for a container's stores, each at 4 levels (widen_container_call_stores) */
-enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_INNER, SW_COUNT, STORE_LEVELS = 4 };
+enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_INNER, SW_HANDED, SW_COUNT, STORE_LEVELS = 4 };
 #define STORE_WALK(walk, level) ((walk) * STORE_LEVELS + (level))
 enum { WBAS_WALKS = 5, WBAS_KINDS = WBAS_WALKS + SW_COUNT * STORE_LEVELS };
 static struct { int cap; WbasRec *rec; } wbas_memo[WBAS_KINDS];
@@ -22606,6 +22606,31 @@ static int enum_walked_rows(Compiler *c, const char *nm, int recv, int an, int *
   *in = str_in(s, rows);
   return *in || str_in(s, same) ? src : -1;
 }
+static int widen_once_per_variable(Compiler *c, int r, TyKind elem, int depth, int level, int walk_id,
+                                   int (*walk)(Compiler *, int, TyKind, int, int));
+/* widen_handed_on_level for a read r of a local, `under` one less than its level: once for all the local's reads
+   (`a = a[0]`, repeated, reads each of its writes at every level) */
+static int widen_handed_on_local(Compiler *c, int r, TyKind elem, int depth, int under) {
+  const NodeTable *nt = c->nt;
+  int ch = 0, level = under + 1;
+  const char *nm = nt_str(nt, r, "name");
+  Scope *sc = nm ? comp_scope_of(c, r) : NULL;
+  int si = sc ? (int)(sc - c->scopes) : -1;
+  for (int w = sc ? comp_lvw_first_valued(c, si, nm) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+    if (v >= 0 && nt_kind(nt, v) != NK_LocalVariableReadNode) ch |= widen_handed_on_level(c, v, elem, depth + 1, level);
+  }
+  /* (`x, y = rows.partition { }`: an element of it) */
+  for (int t = sc ? comp_lvw_first_sc(c, si, nm) : -1; t >= 0; t = comp_lvw_next_sc(c, t)) {
+    int rhs = -1;
+    if (nt_kind(nt, t) == NK_LocalVariableTargetNode && comp_scope_of(c, t) == sc && nt_str_is(nt, t, "name", nm) &&
+        masgn_target_value(c, t, &rhs, NULL, NULL) == MTV_ELEM)
+      ch |= widen_handed_on_level(c, rhs, elem, depth + 1, level + 1);
+  }
+  LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (lv && lv->is_block_param) ch |= widen_iter_param_elems(c, sc, nm, elem, depth + 1, level);
+  return ch;
+}
 /* The Arrays `level` containers (1 to 4) down in `r` where r, or a value the local r reads is written, is a call that
    hands on another container's elements (elem_hand_on). */
 static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int level) {
@@ -22613,25 +22638,8 @@ static int widen_handed_on_level(Compiler *c, int r, TyKind elem, int depth, int
   int ch = 0;
   r = nt_paren_single(nt, r);
   if (r < 0 || depth > 6 || level > 4) return 0;
-  if (nt_kind(nt, r) == NK_LocalVariableReadNode) {
-    const char *nm = nt_str(nt, r, "name");
-    Scope *sc = nm ? comp_scope_of(c, r) : NULL;
-    int si = sc ? (int)(sc - c->scopes) : -1;
-    for (int w = sc ? comp_lvw_first_valued(c, si, nm) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
-      int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
-      if (v >= 0 && nt_kind(nt, v) != NK_LocalVariableReadNode) ch |= widen_handed_on_level(c, v, elem, depth + 1, level);
-    }
-    /* (`x, y = rows.partition { }`: an element of it) */
-    for (int t = sc ? comp_lvw_first_sc(c, si, nm) : -1; t >= 0; t = comp_lvw_next_sc(c, t)) {
-      int rhs = -1;
-      if (nt_kind(nt, t) == NK_LocalVariableTargetNode && comp_scope_of(c, t) == sc && nt_str_is(nt, t, "name", nm) &&
-          masgn_target_value(c, t, &rhs, NULL, NULL) == MTV_ELEM)
-        ch |= widen_handed_on_level(c, rhs, elem, depth + 1, level + 1);
-    }
-    LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
-    if (lv && lv->is_block_param) ch |= widen_iter_param_elems(c, sc, nm, elem, depth + 1, level);
-    return ch;
-  }
+  if (nt_kind(nt, r) == NK_LocalVariableReadNode)
+    return level > 0 ? widen_once_per_variable(c, r, elem, depth, level - 1, SW_HANDED, widen_handed_on_local) : 0;
   if (nt_kind(nt, r) != NK_CallNode) {
     /* (`rows.select! { } || rows`: each value it may be) */
     int lv[16], n = value_leaves_ex(c, r, lv, 0, 16, VL_NIL);

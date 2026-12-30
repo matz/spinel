@@ -538,7 +538,8 @@ The walker evaluates the prism AST directly (`src/walk.c`).
   them. Thus Fluxpinel finds the file of a node by the address. `__FILE__`,
   `__LINE__`, `__dir__`, `require_relative` and the message of an
   unsupported node read it.
-- **Paths.** `require_relative` resolves from the real path of the file of
+- **Paths.** `require` and `require_relative` accept a String or an object
+  with `to_path` or `to_str`. `require_relative` resolves from the real path of the file of
   the call, and adds `.rb`. A file with a real path that is loaded already
   answers false. `require` of a path (`./x`, `../x`, `/x`) resolves from the
   current directory. After a file runs, `$LOADED_FEATURES` has its real

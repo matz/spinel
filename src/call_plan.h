@@ -1518,6 +1518,9 @@ int cplan_new_arm_class(Compiler *c, int recv, int ci);
    table's method alone with *whole 0, which a memo of the facts
    (ivar_assigned_in_initialize) would keep as "not set". */
 int cplan_new_initializers(Compiler *c, int ci, int *out, int cap, int *whole);
+/* The lists kept through a loop of the fixpoint: forgotten, and whether each is still what an ask afresh answers. */
+void cplan_new_initializers_drop(void);
+int cplan_new_initializers_hold(Compiler *c);
 /* The initialize a Kernel `raise K` or `raise K, msg` (call id) runs, K a
    constant naming an exception class of the program's: K.new's there
    (cplan_hook_target); -1 for any other call */

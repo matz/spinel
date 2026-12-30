@@ -4795,7 +4795,7 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
       /* a module a builtin's reopening or a guarded (conditional/method-body)
          mixin includes: ask the ancestor walk, which reads those reopenings
          and link cells */
-      if (builtin_reopen_includes_module(c, cid) || guarded)
+      if (builtin_reopen_includes_module(c, cid) || guarded || main_extends_module(c, cid))
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", tmp, cid);
       /* a class value that extends the module (`class K; extend M; end`):
          `when M` matches K itself, as is_a?(M) does */
@@ -23518,6 +23518,11 @@ static void emit_const_path_write_stmt(Compiler *c, int id, Buf *b, int indent, 
       emit_indent(b, indent);
       buf_printf(b, "(cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\"));\n", alias.lv->name, disp);
     }
+  }
+  if (cv->type == TY_VOID && v >= 0) {   /* a value that never comes: `M::X = raise(..)` */
+    emit_indent(b, indent);
+    buf_puts(b, "(void)("); emit_expr(c, v, b); buf_puts(b, ");\n");
+    return;
   }
   int val_t = recv_t >= 0 ? ++g_tmp : -1;
   emit_indent(b, indent);

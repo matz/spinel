@@ -880,6 +880,7 @@ static void prepare_spread(Compiler *c, int id) {
   /* The caller can forward &b to a program method even when the
      builtin reader takes no block. Measure the actual builtin form. */
   if (sp.block >= 0 && builtin_read_ignores_block(name)) sp.block = -1;
+  if (sp.block >= 0) builtin_span_join_block(name, &lo, &hi);
   int counted = sp.kw >= 0 && spread_keywords_count(name);
   sp.lo = lo - counted < 0 ? 0 : lo - counted;
   sp.hi = hi - counted;
@@ -6856,7 +6857,9 @@ static TyKind an_splat_count_join(Compiler *c, int id, TyKind bt) {
   const char *name = nt_str(nt, id, "name");
   int lo = 0, hi = 0;
   if (!name || poly_splat_keyed(name) ||
-      !builtin_name_arity_span(name, 0, &lo, &hi) || lo != 0 || hi < 1) return bt;
+      !builtin_name_arity_span(name, 0, &lo, &hi)) return bt;
+  if (nt_ref(nt, id, "block") >= 0 && hi >= 0 && hi <= 2) builtin_span_join_block(name, &lo, &hi);
+  if (lo != 0 || hi < 1) return bt;
   NtRefProbe probe;
   nt_ref_probe_begin(&probe, nt, id, "arguments");
   TyKind t0 = an_builtin_answer(c, id);
@@ -9332,7 +9335,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
           st == TY_POLY_ARRAY || st == TY_STR_ARRAY || st == TY_FLOAT_ARRAY) { *out = res; return 1; }
       /* a source only known at run time streams as an Enumerator over it
          (sp_poly_lazy_src), unless the program defines a lazy of its own */
-      if (st == TY_POLY && !an_lazy_user_live(c)) { *out = res; return 1; }
+      if (st == TY_POLY && !an_lazy_user_live_at(c, lazy_src)) { *out = res; return 1; }
       /* an empty array literal has no element type and so types UNKNOWN, but
          the pipeline over it is still well defined -- it yields [] (#2996) */
       if (st == TY_UNKNOWN &&

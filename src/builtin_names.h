@@ -167,6 +167,7 @@ int builtin_counts_when_walked(const char *cls, const char *m);
 int builtin_splat_forward_bounded(const char *m, int cap);
 int builtin_name_arity_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_recv_arity_span(const char *name, int *lo, int *hi);
+void builtin_span_join_block(const char *name, int *lo, int *hi);
 int builtin_recv_owner_classes(const char *name, const char **out, int cap);
 int builtin_method_names(const char *cls, const char **out, int cap);
 int builtin_cmethod_known(const char *cls, const char *name);
@@ -900,6 +901,8 @@ int builtin_method_answers(const char *cls, const char *name, int certain);
    it: 0 where CRuby's tables have the method only with a library and that is not `feature`, 1 otherwise (the --check-bop-features
    check) */
 int builtin_method_lib_ok(const char *cls, const char *name, const char *feature);
+/* Does the builtin method need a library the program has not loaded? */
+int builtin_name_unloaded(const char *m);
 
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */
@@ -1064,7 +1067,7 @@ enum {
   LR_BLOCK = 1,          /* a block, literal or `&arg` */
   LR_BLOCK_LITERAL = 2,  /* a literal block */
   LR_NO_BLOCK = 4,
-  LR_BREAKS = 8,         /* the literal block's body breaks out of it */
+  LR_BREAKS = 8,         /* the literal block's body breaks out of it, or returns from the method around it */
   LR_KWHASH = 16,        /* an argument is a keyword hash */
   LR_NO_SPLAT = 32,      /* no argument is a splat */
   LR_PLAIN_ARGS = 64,    /* no argument is a splat, a keyword hash or a block argument */

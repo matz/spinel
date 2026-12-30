@@ -3487,6 +3487,27 @@ static int lr_read_misses_nested(Compiler *c, int k, int at) {
   }
   return lr_nested_out_of_reach(c, k, in);
 }
+/* Do class or module headers a and b name one constant: each a bare name, in the bodies of headers of the same bare
+   names out to the top level of a file, with nothing else between? */
+static int lr_headers_same_name(const NodeTable *nt, int a, int b) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int d = 0; d < 64; d++) {
+    int h[2] = { a, b }, top = 0;
+    const char *nm[2];
+    if (nt_kind(nt, a) != nt_kind(nt, b)) return 0;
+    for (int i = 0; i < 2; i++) {
+      int cp = nt_is_class_or_mod_kind(nt_kind(nt, h[i])) ? class_def_path(nt, h[i]) : -1;
+      if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
+      nm[i] = lr_written_name(nt, cp);
+      if (par[h[i]] < 0 || nt_kind(nt, par[h[i]]) != NK_StatementsNode || (h[i] = par[par[h[i]]]) < 0) return 0;
+      top += nt_kind(nt, h[i]) == NK_ProgramNode;
+    }
+    if (!nm[0] || !nm[1] || !sp_streq(nm[0], nm[1]) || top == 1) return 0;
+    if (top) return 1;
+    a = h[0]; b = h[1];
+  }
+  return 0;
+}
 static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int pc) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
@@ -3504,6 +3525,8 @@ static int lr_one_header_class(Compiler *c, const char *name, int h, int at, int
     if (!nt_is_class_or_mod_kind(nt_kind(nt, w))) return -1;
     int wk = elab_header_class(c, w, NULL, NULL);
     if (wk == one) continue;
+    /* (one of the same names, in a file the walk has yet to take: no class is its yet) */
+    if (wk < 0 && (w >= r->n || r->at[w] < 0) && lr_headers_same_name(nt, h, w)) continue;
     /* (a header of a class nested in a module a top-level read does not look into, `module Lhs; class Leaf`, writes
        another constant than the read's, `if c then class Leaf; end end; Leaf`) */
     if (wk >= 0 && wk < c->nclasses && !comp_class_in_namespace(c, one) && comp_class_in_namespace(c, wk) &&
@@ -19180,9 +19203,24 @@ int elab_chain_versions(Compiler *c, int cls, int sg, const char *name, ElabVers
   LoadRecord *r = c->lrec;
   return r && r->recorded && name && cls >= LR_MAIN ? lr_chain_versions(c, cls, sg, name, out, cap) : -1;
 }
-int elab_only_cmethod_yet(Compiler *c, int cls, const char *name, int node) {
-  ElabVersion v[2];
-  return c->lrec && name && cls >= 0 && lr_chain_versions(c, cls, 1, name, v, 2) == 1 && v[0].v->node == node;
+int elab_cmethod_above_at(Compiler *c, int cls, const char *name, int node, LoadPoint p) {
+  enum { CAP = 16 };
+  ElabVersion v[CAP];
+  int n = c->lrec && name && cls >= 0 ? lr_chain_versions(c, cls, 1, name, v, CAP) : -1, defs[CAP], nd = 0, at = -1;
+  if (n > CAP) return ELAB_ABOVE_UNKNOWN;
+  for (int i = 0; i < n; i++) {
+    const LrDef *d = v[i].v;
+    if (d->kind != LR_DEF || d->may || d->body || d->unplaced || d->node < 0 || elab_cmp(elab_point_of(c, d->node), p) != PROG_BEFORE)
+      return ELAB_ABOVE_UNKNOWN;
+    /* (a class or module that defined it again: its last one) */
+    if (i && v[i - 1].cell == v[i].cell) {
+      if (elab_cmp(elab_point_of(c, v[i - 1].v->node), elab_point_of(c, d->node)) != PROG_BEFORE) return ELAB_ABOVE_UNKNOWN;
+      nd--;
+    }
+    defs[nd++] = d->node;
+  }
+  for (int i = 0; i < nd; i++) if (defs[i] == node) at = i;
+  return at < 0 ? ELAB_ABOVE_UNKNOWN : at + 1 < nd ? defs[at + 1] : ELAB_ABOVE_NONE;
 }
 int elab_super_versions(Compiler *c, int cls, int sg, const char *name, int node, ElabVersion *out, int cap) {
   int n = elab_chain_versions(c, cls, sg, name, out, cap), near;
@@ -24723,10 +24761,33 @@ int elab_instance_settled(Compiler *c, int cls, const char *name, int has) {
 int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out, int cap) {
   LoadRecord *r = elab_fresh(c);
   if (!r->recorded) return -1;
+  /* (every class with an initialize asks it in every round. What an instance meets is a fact of the load phase, as LrDef.early
+     is: it is kept over the builds of the map, whose run points are not made for it again, until a history, a mixin or a
+     class changes) */
+  struct LrInstSpan *m = NULL;
+  if (cls >= 0 && cls < c->nclasses && sp_streq(name, "initialize")) {
+    if (!r->init_span.of || r->init_span.n != c->nclasses || r->init_span.hgen != r->hgen || r->init_span.mix != r->mix_edits ||
+        r->init_span.shape != comp_class_shape_gen() || r->init_span.nhist != r->nhist) {
+      free(r->init_span.of);
+      r->init_span.of = sp_xcalloc((size_t)c->nclasses, sizeof *r->init_span.of);
+      r->init_span.n = c->nclasses; r->init_span.hgen = r->hgen; r->init_span.mix = r->mix_edits;
+      r->init_span.shape = comp_class_shape_gen(); r->init_span.nhist = r->nhist;
+    }
+    m = &r->init_span.of[cls];
+    if (m->kept) {
+      for (int i = 0; i < m->n && i < cap; i++) out[i] = m->v[i];
+      return m->n;
+    }
+  }
   lr_run_points(c);
   int from = cls >= 0 ? lr_instance_from(c, r, cls) : 0;
   ElabWindow w = { { 0, from < 0 ? 0 : from, -1 }, { 0, r->rend[0], -1 }, 0, 0, 0 };
-  return lr_span(c, cls, name, 0, &w, out, cap, NULL, 0);
+  int n = lr_span(c, cls, name, 0, &w, out, cap, NULL, 0);
+  if (m && n <= cap && n <= (int)(sizeof m->v / sizeof *m->v)) {
+    for (int i = 0; i < n; i++) m->v[i] = out[i];
+    m->n = n; m->kept = 1;
+  }
+  return n;
 }
 void elab_call_meet(Compiler *c, int id, int cls, const char *name, int sg, int how, ElabMeet *m, const LrDef **out, int cap) {
   LoadPoint p = elab_point_of(c, id);
@@ -26202,8 +26263,16 @@ unsigned elab_return_jumps(Compiler *c) {
 void elab_names_add(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !name) return;
-  if (r->lated >= 0) { r->lated = -1; r->hgen++; }
-  if (lr_named(c, name)) return;
+  int had = lr_named(c, name);
+  if (r->lated >= 0) {
+    /* (the run points and what an instance's initialize may be read no late bit: with no new name they stand, where each
+       helper that joins made them again) */
+    if (had && r->runs_hgen == r->hgen) r->runs_hgen++;
+    if (had && r->plan.runs_hgen == r->hgen) r->plan.runs_hgen++;
+    if (had && r->init_span.hgen == r->hgen) r->init_span.hgen++;
+    r->lated = -1; r->hgen++;
+  }
+  if (had) return;
   lr_name(r, name, "");
   char *d = r->names[r->nnames - 1];
   int i = r->nnames - 1;
@@ -38787,6 +38856,7 @@ void elab_free(Compiler *c) {
   free(r->prov.cls); free(r->prov.np); free(r->prov.hdr); free(r->prov.owner);
   free(r->prov.name); free(r->prov.of);
   free(r->req_cache.first_req_seq); free(r->req_cache.first_site);
+  free(r->init_span.of);
   free(r->lr_had.has);
   elab_unplaced_headers_free(r);
   free(r->lambda_hdrs.idx); free(r->body_hdrs.idx);

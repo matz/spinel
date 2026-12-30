@@ -1283,8 +1283,13 @@ emit:;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d->ie_cls != -1 && ", tp);
   if (rs) buf_printf(g_pre, "_t%d->ie_cls != -3 && ", tp);
-  buf_printf(g_pre, "!sp_class_le_ids(%d, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
-             "\"instance_eval of a proc spinel could not trace to %s\");\n", rc, tp, class_ruby_name(c, rc));
+  /* (the object's own class: a method a subclass inherits runs the block its caller made for the subclass;
+     an exception's struct holds no class id) */
+  char oc[64];
+  if (class_has_subclass(c, rc) && !class_is_exc_subclass(c, rc)) snprintf(oc, sizeof oc, "_t%d ? (int)_t%d->cls_id : %d", ts, ts, rc);
+  else snprintf(oc, sizeof oc, "%d", rc);
+  buf_printf(g_pre, "!sp_class_le_ids(%s, (int)_t%d->ie_cls - 1)) sp_raise_cls(\"NotImplementedError\", "
+             "\"instance_eval of a proc spinel could not trace to %s\");\n", oc, tp, class_ruby_name(c, rc));
   char self[24];
   snprintf(self, sizeof self, "_t%d", ts);
   /* (a literal that reads its self at run time takes the receiver boxed:
@@ -17670,7 +17675,10 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf 
           if (!declared) continue;
         }
       }
-      else if (!call_attr_target(c, id, k, vnm, CT_ATTR, NULL)) continue;
+      /* (Enumerable's own method, which the builtin arms answer, where the class makes it protected) */
+      else if (!call_attr_target(c, id, k, vnm, CT_ATTR, NULL) &&
+               !(core_method_vis("Enumerable", vnm, 0, NULL) > 0 && comp_enum_reaches(c, k) > 0 &&
+                 cplan_method_vis(c, id, k, vnm, 0, NULL) == SP_VIS_PROTECTED)) continue;
       /* undefined unless a class below the `undef` declares the reader
          again, or an alias of that name (comp_is_undeffed_in_chain stops
          only at a method; a reader is not inherited past an `undef`, so a
@@ -20810,9 +20818,9 @@ int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int 
         buf_puts(b, ")))");
       }
       /* a module a builtin's reopening or a guarded (conditional/method-body)
-         mixin includes: ask the ancestor walk, which reads those reopenings
-         and link cells */
-      if (!exact && (builtin_reopen_includes_module(c, cid) || guarded))
+         mixin includes, or main extends: ask the ancestor walk, which reads
+         those reopenings and link cells */
+      if (!exact && (builtin_reopen_includes_module(c, cid) || guarded || main_extends_module(c, cid)))
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", v, cid);
       /* the program reopens a builtin module (`module Comparable; def m;
          end`): a builtin value that includes it (3, "s", [1]) has no

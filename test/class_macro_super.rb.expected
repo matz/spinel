@@ -1,0 +1,21 @@
+Loud
+Base.option size [:extra]
+7
+true
+nil
+[:extra, :extra=, :size, :size?]
+Loud
+Base.option only []
+1
+[:only, :only?]
+[:new_two, :new_two=, :one, :one=]
+Child [:z]
+Parent [:z]
+1
+[:a, :a=, :b, :b=]
+true
+[:a, :a=, :b, :b=]
+1
+private method 'a' called for an instance of Hidden
+[:a, :b, :a]
+[:a, :a=, :b, :b=, :orig]

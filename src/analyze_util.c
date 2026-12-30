@@ -3519,6 +3519,7 @@ static int lazy_name_is_programs(Compiler *c, int call) {
   if (!any) return 0;
   /* (a receiver of one class: whether its own lookup reaches the program's; any other receiver may be one) */
   int recv = nt_ref(c->nt, call, "receiver");
+  if (cplan_builtin_call(c, call)) return 0;
   TyKind t = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
   if (ty_is_object(t)) {
     int cid = ty_object_class(t);
@@ -4105,6 +4106,12 @@ void const_get_leaves_end(void) {
   g_cgl_first = g_cgl_next = NULL;
   g_cgl_c = NULL;
 }
+/* begin, unless a caller further out has it up: 1 where the asker ends it */
+int const_get_leaves_open(Compiler *c) {
+  if (g_cgl_c == c) return 0;
+  const_get_leaves_begin(c);
+  return 1;
+}
 /* The first class of leaf LEAF, -1 for none, while the index is up. */
 static int cgl_first(const char *leaf) {
   int h = anh_find(&g_cgl_leaves, leaf);
@@ -4496,15 +4503,17 @@ int const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn, const 
   TyKind rt = infer_type(c, recv);
   if (rt != TY_CLASS && rt != TY_POLY) return 0;
   if (const_name_resolves_top_level(c, cgn) || cg_flat_seen(c, CG_UNTABLED, cgn)) return 0;
-  int miss = 0;
-  for (int k = 0; k < c->nclasses; k++) {
+  /* (every class is asked: the class leaves by an index, not by the names of each one's nested classes) */
+  int own = const_get_leaves_open(c), miss = 0, sees = 1;
+  for (int k = 0; k < c->nclasses && sees; k++) {
     if (!c->classes[k].name) continue;
     int kc = -1;
     const char *kk = const_get_resolve(c, k, cgn, &kc);
-    if (kk ? !sp_streq(kk, key) : kc >= 0) return 0;
+    if (kk ? !sp_streq(kk, key) : kc >= 0) sees = 0;
     if (!kk) miss = 1;
   }
-  return miss;
+  if (own) const_get_leaves_end();
+  return sees && miss;
 }
 /* const_get_resolve for the call id: R's mixins come before its superclass
    only where the record proves each ran before the call (no
@@ -6840,6 +6849,11 @@ int an_lazy_user_live(Compiler *c) {
   return 0;
 }
 /* See analyze.h. */
+int an_lazy_user_live_at(Compiler *c, int src) {
+  src = nt_paren_single(c->nt, src);
+  return !(src >= 0 && nt_int(c->nt, src, "lazy_builtin", 0)) && an_lazy_user_live(c);
+}
+/* See analyze.h. */
 int an_proc_binding_poly_user(Compiler *c) { return an_user_recv_defines_method(c, "binding"); }
 /* A call of merge!, update or fetch_values with no argument is a Hash or Array
    method only when the program defines no method of that name: with one (on
@@ -6873,7 +6887,7 @@ int an_struct_members_of_class_value(Compiler *c, int recv, TyKind rt) {
 
 /* May the program give a method of this name to anything, or take CRuby's away? A def, define_method and its kin,
    alias, attr_*, undef and private of the name; and a definer whose name is not a literal, which may make it. */
-static int prog_touches_method_scan(Compiler *c, const char *name);
+static int prog_touches_method_scan(Compiler *c, const char *name, int own);
 /* Inference asks once per call: the result is kept until the tree or the class table grows. */
 int an_prog_touches_method(Compiler *c, const char *name) {
   if (c->touch_name && sp_streq(c->touch_name, name) && c->touch_nodes == c->nt->count && c->touch_classes == c->nclasses)
@@ -6882,9 +6896,20 @@ int an_prog_touches_method(Compiler *c, const char *name) {
   c->touch_name = strdup(name);
   c->touch_nodes = c->nt->count;
   c->touch_classes = c->nclasses;
-  return c->touch_result = prog_touches_method_scan(c, name);
+  return c->touch_result = prog_touches_method_scan(c, name, 0);
 }
-static int prog_touches_method_scan(Compiler *c, const char *name) {
+/* The same of the program's own code alone: what builtins/ defines (node_bi) is CRuby's, and a Struct or Data class
+   gives only its members' readers and writers (and its name) a method. Kept for each tree and name. */
+int an_prog_own_touches_method(Compiler *c, const char *name) {
+  static const Compiler *memo_c; static int memo_n = -1, memo_k = -1, memo_v; static unsigned memo_ver; static char *memo_name;
+  if (memo_c == c && memo_n == c->nt->count && memo_ver == c->nt->version && memo_k == c->nclasses && memo_name &&
+      sp_streq(memo_name, name)) return memo_v;
+  free(memo_name);
+  memo_name = strdup(name);
+  memo_c = c; memo_n = c->nt->count; memo_ver = c->nt->version; memo_k = c->nclasses;
+  return memo_v = prog_touches_method_scan(c, name, 1);
+}
+static int prog_touches_method_scan(Compiler *c, const char *name, int own) {
   const NodeTable *nt = c->nt;
   /* (`Module.class_eval "..."` and the like may define any method of Class or Module) */
   if (sp_streq(name, "set_temporary_name"))
@@ -6899,12 +6924,15 @@ static int prog_touches_method_scan(Compiler *c, const char *name) {
     }
   /* (a Struct or Data class with no constant keeps its name where the setter does not reach) */
   for (int k = 0; k < c->nclasses; k++)
-    if (c->classes[k].is_anon_struct) return 1;
+    if (c->classes[k].is_anon_struct && (!own || sp_streq(name, "name") || sp_streq(name, "set_temporary_name") ||
+                                         sp_streq(name, "to_s") || sp_streq(name, "inspect"))) return 1;
   NT_FOREACH_KIND(nt, NK_DefNode, id) {
     const char *n = nt_str(nt, id, "name");
+    if (own && nt_int(nt, id, "node_bi", 0)) continue;
     if (n && sp_streq(n, name)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_UndefNode, id) {
+    if (own && nt_int(nt, id, "node_bi", 0)) continue;
     int argc = 0;
     const int *argv = nt_arr(nt, id, "names", &argc);
     for (int i = 0; i < argc; i++) {
@@ -6914,6 +6942,7 @@ static int prog_touches_method_scan(Compiler *c, const char *name) {
   }
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
+    if (own && nt_int(nt, id, "node_bi", 0)) continue;
     if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
       const char *n = nn >= 0 ? an_literal_name(nt, nn) : NULL;
@@ -6928,6 +6957,18 @@ static int prog_touches_method_scan(Compiler *c, const char *name) {
       m = an_literal_name(nt, argv[0]);
       first = 1;
       if (!m) continue;
+    }
+    /* (a Struct's or a Data's members: `Struct.new(:to_a)`) */
+    if (own && (sp_streq(m, "new") || sp_streq(m, "define")) && nt_ref(nt, id, "receiver") >= 0) {
+      int r = nt_ref(nt, id, "receiver");
+      const char *rn = nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+      if (rn && (sp_streq(rn, "Struct") || sp_streq(rn, "Data")))
+        for (int i = 0; i < argc; i++) {
+          const char *n = an_literal_name(nt, argv[i]);
+          size_t l = n ? strlen(n) : 0, nl = strlen(name);
+          if (nt_kind(nt, argv[i]) == NK_SplatNode || (n && (sp_streq(n, name) || (nl == l + 1 && name[l] == '=' && !strncmp(n, name, l)))))
+            return 1;
+        }
     }
     int one = sp_streq(m, "define_method") || sp_streq(m, "define_singleton_method") || sp_streq(m, "alias_method");
     int each = strncmp(m, "attr", 4) == 0 || sp_streq(m, "undef_method") || sp_streq(m, "remove_method");
@@ -11282,7 +11323,8 @@ static int lower_args_fit(const NodeTable *nt, int call, int lo, int hi, unsigne
     if ((flags & (LR_NO_SPLAT | LR_PLAIN_ARGS)) && k == NK_SplatNode) return 0;
     if ((flags & LR_PLAIN_ARGS) && (k == NK_KeywordHashNode || k == NK_BlockArgumentNode)) return 0;
   }
-  if ((flags & LR_BREAKS) && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0) return 0;
+  if ((flags & LR_BREAKS) && vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0 &&
+      vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_RETURN | VJ_BLOCKS_AS_PROCS) < 0) return 0;
   return 1;
 }
 /* Is `n` the constant read `name` (bare or top-level rooted `::name`)? */

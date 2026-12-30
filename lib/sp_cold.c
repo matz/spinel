@@ -3399,7 +3399,7 @@ static int sp_bt_is_runtime(const char *n) {
     "File_reopen_poly", "catch_tag_of", "throw", "throw_boxed",
     "brk_stack_init", "brk_throw", "proc_return", "cmperr_desc",
     "time_clamped", "cmp_eq_outer", "poly_slice_groups", "poly_Integer_big",
-    "srange_cover_poly", 0
+    "srange_cover_poly", "sig_default_handler", 0
   };
   for (int i = 0; pfx[i]; i++) {
     size_t l = strlen(pfx[i]);
@@ -7686,8 +7686,8 @@ static int sp_sig_pending[SP_SIG_MAX];
 extern volatile int sp_sig_pending_flag;   /* (lib/sp_alloc.c: sp_gc_alloc_nogc sets it too) */
 /* #9222: the default SIGINT / SIGTERM's handler records a signal that
    arrives outside a blocking call (sp_sig_async_ok, sp_types.h) in
-   sp_sig_default_pending, and the raise it makes is the generated program's
-   (sp_sig_default_raiser, set by sp_sig_install_defaults) */
+   sp_sig_default_pending, and the raise it makes goes through
+   sp_sig_default_raiser (set by sp_sig_install_defaults) */
 volatile int sp_sig_async_ok;
 /* Nonzero while sp_process_spawn is between fork() and its return. A signal
    that arrives then is recorded and runs at the next safe point, after the
@@ -7736,8 +7736,8 @@ void sp_sig_poll_raise(void) {
 #ifndef SP_TLS_GROUP
 extern SP_TLS void *sp_pending_exc_obj;
 #endif
-/* The raise of the default SIGINT / SIGTERM (see sp_sig_default_handler in
-   spinel_rt.h, which installs it as sp_sig_default_raiser). */
+/* The raise of the default SIGINT / SIGTERM (see sp_sig_default_handler
+   below; sp_sig_install_defaults installs it as sp_sig_default_raiser). */
 SP_NORETURN void sp_sig_default_raise(int no) {
   sp_sig_async_ok = 0;
   if (no == SIGINT) sp_raise_cls("Interrupt", sp_exc_no_msg);   /* the message is empty, as the interrupt CRuby raises for the signal */
@@ -8156,9 +8156,47 @@ static sp_int sp_trap_exit_fn(void *cap, sp_int argc, sp_int *args) {
 sp_Proc *sp_proc_of_method(void *m);
 sp_Proc *sp_proc_of_cfn(void *fn);
 void *sp_proc_bound_method(sp_Proc *p);
-/* the default handler of SIGINT and SIGTERM (sp_sig_install_defaults), which
-   a "DEFAULT" command puts back */
-void (*sp_sig_default_handler_fn)(int);
+/* The default handler of SIGINT and SIGTERM (sp_sig_install_defaults).
+   Raised at once only inside a blocking call (SP_SIG_BLOCKING): anywhere
+   else the program may be inside malloc, the collector or stdio, whose state
+   a raise would leave half-updated (#9222), so the signal is recorded for
+   the next safe point (sp_sig_poll_raise, sp_sig_run_pending).
+   sp_sig_default_pending has a slot for SIGINT and a slot for SIGTERM
+   (sp_sig_default_take). The raise leaves by a jump, so the signal is
+   unblocked first (as sp_trap_call does). */
+#ifndef SP_NO_SIGNALS
+void sp_sig_default_handler(int no) {
+  if (!sp_sig_async_ok || SP_ATOMIC_LOAD(&sp_sig_hold, __ATOMIC_SEQ_CST)) {
+    sp_sig_default_pending[no == SIGTERM] = 1;
+    SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
+    return;
+  }
+  sp_sig_unblock(no, 0);
+  sp_sig_default_raise(no);
+}
+#endif
+/* the handler above, once installed, which a "DEFAULT" command puts back */
+static void (*sp_sig_default_handler_fn)(int);
+void sp_sig_install_defaults(void) {
+#ifndef SP_NO_SIGNALS   /* a target with no signals (bare metal): nothing to install, and
+                           no handler reference keeps Interrupt / SignalException linked */
+  static const int sigs[] = { SIGINT, SIGTERM };
+  sp_sig_default_raiser = sp_sig_default_raise;
+  sp_sig_default_handler_fn = sp_sig_default_handler;
+  for (int i = 0; i < 2; i++) {
+    int no = sigs[i];
+    if (sp_trap_proc[no] || sp_trap_state[no]) continue;
+    /* a signal the process started with ignored (nohup, a job a shell
+       runs in the background) stays ignored, as CRuby's does */
+    struct sigaction sa;
+    if (sigaction(no, NULL, &sa) == 0 && sa.sa_handler == SIG_IGN) continue;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = sp_sig_default_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(no, &sa, NULL);
+  }
+#endif
+}
 /* the handler of a signal was given as a Method, which reads back as itself */
 static unsigned char sp_trap_method_given[SP_SIG_MAX];
 /* The default of SIGINT and SIGTERM in a program that starts threads: the

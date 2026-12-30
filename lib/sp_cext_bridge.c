@@ -1741,7 +1741,10 @@ VALUE rb_str_intern(VALUE v) {
     return ID2SYM(rb_intern2(s->data, (long)s->len));
 }
 /* SYM2ID in the retained objects, compiled for the recorder's scan */
-ID sp_cext_scanned_sym2id(VALUE v) { return SYM2ID(v); }
+ID sp_cext_scanned_sym2id(VALUE v) {
+    if(!SYMBOL_P(v))rb_check_type(v,T_SYMBOL);
+    return SYM2ID(v);
+}
 #endif
 
 #ifdef SP_CEXT

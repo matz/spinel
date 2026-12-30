@@ -10098,15 +10098,20 @@ static int cvm_mixin_before(Compiler *c, const LrMixin *m, int at) {
 static int cvm_names_comparable(Compiler *c, const LrMixin *m) {
   if (m->mod >= 0 || m->ref < 0 || nt_kind(c->nt, m->ref) != NK_ConstantReadNode ||
       !is_comparable_module_name(nt_str(c->nt, m->ref, "name"))) return 0;
-  int nk = 0;
+  /* (the program's writes are scanned once per program) */
+  static const Compiler *memo_c = NULL;
+  static int memo = 0;
+  if (memo_c == c) return memo;
+  int nk = 0, ok = 1;
   const NodeKind *wk = elab_const_write_kinds(&nk);
-  for (int i = 0; i < c->nt->count; i++) {
+  for (int i = 0; ok && i < c->nt->count; i++) {
     NodeKind k = nt_kind(c->nt, i);
     for (int j = 0; j < nk; j++)
-      if (k == wk[j] && is_comparable_module_name(nt_str(c->nt, i, "name"))) return 0;
-    if (k == NK_CallNode && nt_name_is(c->nt, i, SYM_CONST_SET)) return 0;
+      if (k == wk[j] && is_comparable_module_name(nt_str(c->nt, i, "name"))) ok = 0;
+    if (k == NK_CallNode && nt_name_is(c->nt, i, SYM_CONST_SET)) ok = 0;
   }
-  return 1;
+  memo_c = c; memo = ok;
+  return ok;
 }
 /* Does module mod reach module want (want < 0: Comparable): it, or a
    module it includes before `at`, as cvm_mixin_before counts them, that

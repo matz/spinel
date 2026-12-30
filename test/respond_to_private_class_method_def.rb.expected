@@ -1,0 +1,29 @@
+[Made, :build, true, true]
+[Made, :secret, false, true]
+[Made, :later, false, true]
+[Made, :closed, false, true]
+[Made, :closed_too, false, true]
+[Made, :reach, true, true]
+"private method 'closed' called for class Made"
+"private method 'secret' called for class Made"
+[Below, :build, true, true]
+[Below, :secret, false, true]
+[Below, :later, false, true]
+[Below, :closed, true, true]
+[Below, :closed_too, false, true]
+[Below, :reach, true, true]
+3
+"private method 'secret' called for class Below"
+[Other, :build, false, false]
+[Other, :secret, false, false]
+[Other, :later, false, false]
+[Other, :closed, true, true]
+[Other, :closed_too, false, false]
+[Other, :reach, false, false]
+:open
+"undefined method 'secret' for class Other"
+6
+3
+3
+[false, true]
+[true, true]

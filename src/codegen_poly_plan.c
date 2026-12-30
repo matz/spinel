@@ -122,10 +122,14 @@ void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv)
   buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(_t%d.cls_id) || sp_poly_is_hash_kind(_t%d.cls_id) || ", tv, tv, tv);
   /* (an Integer Range, unless the program's Range has the method itself (`class Range; def each`): the dispatch's
      Range arm takes it, as the key maps it to the reopening) */
-  if (an_builtin_reopen_owner(c, id, CORE_RANGE, name) < 0) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_RANGE || ", tv);
-  buf_printf(b, "_t%d.cls_id == SP_BUILTIN_STR_RANGE || _t%d.cls_id == SP_BUILTIN_ENUMERATOR || "
-                "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE",
-             tv, tv, tv, tv);
+  int own_range = an_builtin_reopen_owner(c, id, CORE_RANGE, name) >= 0;
+  if (!own_range) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_RANGE || ", tv);
+  /* (and a Range of other ends, where the reopening takes self boxed: the kinds the key maps to it) */
+  int own_ends = own_range && g_range_self_boxed;
+  if (!own_ends) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_STR_RANGE || ", tv);
+  buf_printf(b, "_t%d.cls_id == SP_BUILTIN_ENUMERATOR", tv);
+  if (!own_ends) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE", tv);
+  if (!own_ends || g_range_walk_owned) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE", tv);
   /* an IO walks its lines for Enumerable's names, unless the program's
      reopening of IO or File has the method; it has no index */
   if ((!name || !sp_streq(name, "index")) && an_builtin_reopen_owner(c, id, CORE_IO, name) < 0 &&
@@ -1742,7 +1746,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
       /* the value only lands when the result slot can hold it: poly boxes
          it, an exactly matching concrete slot takes it raw, anything else
          keeps the call for its effect and leaves the seed */
-      if (ret == TY_POLY && pop == P0_GETBYTE)
+      if (res == TY_IO && (ret == TY_POLY || ret == TY_IO))
+        buf_printf(b, ret == TY_POLY ? "%s; _t%d = _t%d" : "%s; _t%d = (sp_File *)_t%d.v.p", ioex, tr, tv);
+      else if (ret == TY_POLY && pop == P0_GETBYTE)
         buf_printf(b, "_t%d = sp_box_oint(%s)", tr, ioex);
       else if (ret == TY_POLY && res != TY_VOID) {
         buf_printf(b, "_t%d = ", tr);
@@ -2655,6 +2661,8 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       buf_printf(b, " case SP_BUILTIN_IO: ");
       if (ret == TY_POLY)
         buf_printf(b, "sp_File_flush((sp_File *)_t%d.v.p); _t%d = _t%d;", tv, tr, tv);
+      else if (ret == TY_IO)
+        buf_printf(b, "sp_File_flush((sp_File *)_t%d.v.p); _t%d = (sp_File *)_t%d.v.p;", tv, tr, tv);
       else
         buf_printf(b, "_t%d = sp_File_flush((sp_File *)_t%d.v.p);", tr, tv);
       buf_puts(b, " break;");

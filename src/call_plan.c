@@ -4660,16 +4660,23 @@ int kernel_fn_super_path(const char *uname) {
   return is_kernel_module_function(uname) && !is_frame_reading_function(uname) &&
          (kernel_fn_takes_block(uname) || !iter_row(BOP_KERNEL, uname, -1, 0));
 }
-/* Does a super in class method s reach Kernel's function uname: no method of the name in the singleton chain (ml), nor
-   one the program gives Class, Module, Object or Kernel, whose instance the class is? */
-static int cplan_super_class_kernel(Compiler *c, const Scope *s, const MethodLookup *ml, const char *uname) {
+/* Does a super in class method s for uname reach past the program: no method of the name in the singleton chain (ml),
+   nor one the program gives Class, Module, Object or Kernel, whose instance the class is? */
+static int cplan_super_class_builtin(Compiler *c, const Scope *s, const MethodLookup *ml, const char *uname) {
   static const int cores[] = { CORE_CLASS, CORE_MODULE, CORE_OBJECT, CORE_KERNEL };
-  if (ml->kind != ML_NONE || ml->why == MLW_UNDEF || s->super_behind || !kernel_fn_super_path(uname)) return 0;
+  if (ml->kind != ML_NONE || ml->why == MLW_UNDEF || s->super_behind) return 0;
   for (int i = 0; i < 4; i++) {
     int k = comp_core_class(c, cores[i]);
     if (k >= 0 && call_target(c, -1, k, uname, CT_METHODS, NULL) >= 0) return 0;
   }
   return 1;
+}
+/* Is uname a method of Module's or Object's that a call on self in a class method answers past the class's own def of
+   the name (builtin_only)? A super there is that call. (Not `!=`, whose own calls the class's ==.) */
+static int class_self_call_method(const char *uname) {
+  static const char *const names[] = { "hash", "frozen?", "respond_to?", "==", "eql?", "nil?", "itself", "freeze",
+    "singleton_class", "method_defined?", "constants", "class_variables", NULL };
+  return str_in(uname, names);
 }
 /* Does a call of the program name uname with an explicit receiver, not self or Kernel, and a block (or does a
    public_send with a block, whose name the run may give)? Read once over the calls for a name, and again when nodes
@@ -4939,7 +4946,7 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
     p->bpath = (unsigned char)cplan_super_path(c, id, s, st, mname, ml.bowner);
   /* (the default text answers ahead of a prepend chain's shadow; a class method's shadow is its own lookup) */
   if (s->is_cmethod && uname && mname && s->class_id != c->toplevel_class && !p->bowner && !cplan_super_defined_operand(c, id) &&
-      cplan_super_class_kernel(c, s, &ml, mname)) {
+      kernel_fn_super_path(mname) && cplan_super_class_builtin(c, s, &ml, mname)) {
     p->bowner = "Kernel";
     p->bpath = BSP_KERNEL;
   }
@@ -4948,6 +4955,10 @@ static void cplan_resolve_super(Compiler *c, int id, CallPlan *p) {
   if (p->bsuper == BSUP_NONE && uname)
     p->bsuper = (unsigned char)(s->is_cmethod ? cplan_super_class_arm(c, id, s, uname, p->bowner, &unread)
                                               : cplan_super_instance_arm(c, id, s, uname, p->bowner, &unread));
+  if (p->bsuper == BSUP_NONE && p->bpath == BSP_NONE && s->is_cmethod && uname && mname && s->class_id != c->toplevel_class &&
+      !cplan_super_defined_operand(c, id) && class_self_call_method(mname) && cplan_super_class_builtin(c, s, &ml, mname) &&
+      cplan_object_args_spelled(c, id, s, mname, "Module"))
+    p->bpath = BSP_OBJECT;
   /* A class override can reach Module's visibility operation. When
      lowering did not consume the forwarding word, there is no runtime
      implementation to update the named methods. A replacement of the
@@ -9899,24 +9910,38 @@ static int new_inits_add(Compiler *c, int ci, const LrDef *d, int *out, int *n) 
    that holds it (its class's own), or every one of that history where the
    record cannot tell them apart, and the ones of a class above, which an
    instance made before ci had its own ran. How many; *whole as
-   cplan_new_initializers says. */
-static int new_inits_list(Compiler *c, int ci, int *out, int *whole) {
+   cplan_new_initializers says, but for *none: an instance may be made where
+   there is no version, or the record cannot tell, and the constructions say
+   whether one is (new_census_none). */
+static int new_inits_list(Compiler *c, int ci, int *out, int *whole, int *none) {
   int n = 0;
   mtab_enter(c);   /* (the plan's own read: the table's method, which the versions of its history then refine) */
   int tm = comp_method_in_chain(c, ci, "initialize", NULL);
   int own = tm >= 0 ? c->scopes[tm].class_id : -1;
   int above = own >= 0 && c->classes[own].parent >= 0 && comp_method_in_chain(c, c->classes[own].parent, "initialize", NULL) >= 0;
   mtab_leave(c);
-  *whole = 1;
+  *whole = *none = 1;
   if (tm < 0) return 0;
   out[n++] = tm;
+  int base = ci;
+  if (own != ci) {
+    for (int h = 0; c->classes[base].is_singleton_of && h <= c->nclasses; h++)
+      base = c->classes[base].is_singleton_of - 1;
+  }
   ElabVersion hv[VER_MAX_ARMS];
   const LrDef *ds[VER_MAX_ARMS];
   int nh = elab_history_versions(c, own, 0, "initialize", hv, VER_MAX_ARMS);
   if (nh < 0) *whole = 0;
-  if (nh <= 1 && !above) return n;
-  int ns = elab_instance_span(c, ci, "initialize", ds, VER_MAX_ARMS), all = ns < 0 || ns > VER_MAX_ARMS;
-  if (all) ns = 0;
+  ElabVersion cv[VER_MAX_ARMS];
+  int ncv = elab_chain_versions(c, base, 0, "initialize", cv, VER_MAX_ARMS);
+  if (ncv < 0) *whole = 0;
+  int other = above || ncv < 0;
+  for (int i = 0; i < ncv && !other; i++)
+    if (cv[i].v && elab_version_owner(c, &cv[i]) != own) other = 1;
+  int ns = elab_instance_span(c, base, "initialize", ds, VER_MAX_ARMS), all = ns < 0 || ns > VER_MAX_ARMS;
+  if (all) { ns = 0; if (other) *whole = 0; }
+  *none = all;
+  for (int j = 0; j < ns; j++) *none |= !ds[j];
   if (nh > 1) {
     /* (an interval of the span with no version, after a removal: an instance
        made there runs no initialize of the program's) */
@@ -10036,8 +10061,8 @@ int cplan_new_initializers(Compiler *c, int ci, int *out, int cap, int *whole) {
     m->ncls = c->nclasses;
   }
   if (m->lo[ci] < 0) {
-    int ms[VER_MAX_ARMS], w, n = new_inits_list(c, ci, ms, &w);
-    if (n > 0 && w && new_census_none(c, m, ci)) w = 0;
+    int ms[VER_MAX_ARMS], w, none, n = new_inits_list(c, ci, ms, &w, &none);
+    if (n > 0 && w && none && new_census_none(c, m, ci)) w = 0;
     if (m->npool + n + 2 > m->cpool) {
       m->cpool = m->npool + n + 2 > 2 * m->cpool ? m->npool + n + 2 : 2 * m->cpool;
       m->pool = sp_xrealloc(m->pool, sizeof(int) * (size_t)m->cpool);
@@ -13872,10 +13897,11 @@ static int class_value_vis_counts(Compiler *c, int id, int k, const char *qm, co
   LoadPoint p = elab_point_of(c, id);
   int vis = p.region >= 0 ? elab_method_vis_at(c, k, qm, 1, p) : -1;
   if (vis < 0 && !elab_method_vis_varies(c, qm)) vis = pr->vis;
-  /* (a subclass's own word is no version: the visibility over the whole of the window the reader runs in) */
+  /* (a subclass's own word, in a class with no def of the name, is no version: the visibility over the whole of the
+     window the reader runs in) */
   ElabWindow w;
   if (vis < 0 && elab_call_window(c, id, &w) == ELAB_YES) vis = elab_cmethod_vis_over(c, k, qm, &w);
-  for (int i = 0, nv = vis < 0 && !elab_vis_word_on_chain(c, k, 1, qm) ? elab_chain_versions(c, k, 1, qm, vs, VER_MAX_ARMS) : 0, v; i < nv; i++) {
+  for (int i = 0, nv = vis < 0 && !elab_vis_word_on_chain(c, k, 1, qm, 1) ? elab_chain_versions(c, k, 1, qm, vs, VER_MAX_ARMS) : 0, v; i < nv; i++) {
     v = vs[i].v->kind == LR_UNDEF || vs[i].v->kind == LR_REMOVE ? -1 : elab_version_vis(c, &vs[i]);
     if (v < 0 || (i && v != vis)) { vis = -1; break; }
     vis = v;
@@ -25607,7 +25633,8 @@ int cplan_boxed_cmethod(Compiler *c, int id, const char *name) {
   int blk = nt_ref(c->nt, id, "block");
   /* (a literal block goes to the arms that splice it, but for size, length and an IO's read, write, ...: the builtins
      take none, and theirs would answer for the class's own method) */
-  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !is_len_alias(name) && !poly_io_arm_name(name)) return 0;
+  if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && !is_len_alias(name) && !poly_io_arm_name(name) &&
+      !nt_int(c->nt, id, "enum_cls_own", 0)) return 0;
   int ncc = 0;
   comp_cmethod_candidates(c, name, &ncc);
   int has_sg = cls_value_sg_accessor_any(c, name);
@@ -31483,7 +31510,7 @@ int cplan_module_call_on_class(Compiler *c, int id) {
    asked of every class of the program meets mostly such classes. */
 static int one_visibility_on_chain(Compiler *c, int ci, int sg, const char *name) {
   int first = 0, body = 0, late = 0;
-  if (elab_method_vis_unplaced(c, name) || elab_vis_word_on_chain(c, ci, sg, name)) return 0;
+  if (elab_method_vis_unplaced(c, name) || elab_vis_word_on_chain(c, ci, sg, name, 0)) return 0;
   int n = ver_chain_count(c, ci, sg, name, &first, &body, &late);
   return n == 0 || (n == 1 && first && !body && late != 2);
 }

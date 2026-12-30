@@ -7199,10 +7199,12 @@ static int ctor_cls_id(Compiler *c, int cid) {
 
 /* The class id Ruby sees for user class `k`: a synthesized singleton class
    answers as the class it hides behind, and the stand-in an Object.new's
-   singleton class stands on answers as the builtin Object. */
+   singleton class stands on answers as the builtin Object, a BasicObject.new's
+   as BasicObject. */
 int visible_cls_id(Compiler *c, int k) {
   int v = singleton_visible_ci(c, k);
   if (c->object_standin && v == c->object_standin - 1) return builtin_class_id("Object");
+  if (comp_basic_standin(c, v)) return builtin_class_id("BasicObject");
   return v;
 }
 
@@ -17387,8 +17389,12 @@ int obj_each_elems_text(Compiler *c, int cid, const char *v, char *out, size_t c
   int mi = h.mi, defc = h.def_class;
   int vobj = comp_ty_value_obj(c, ty_object(defc));
   char callx[256];
-  snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)(%s).v.p)" : "%s((sp_%s *)(%s).v.p)",
-           mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
+  /* (a reopened builtin's, Hash's own for a subclass instance, takes self boxed: infer_builtin_self) */
+  if (defc != cid && class_is_builtin_class_reopen(c, defc) && infer_builtin_self(c, defc) == TY_POLY)
+    snprintf(callx, sizeof callx, "%s(%s)", mc_method(c, &c->scopes[mi]), v);
+  else
+    snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)(%s).v.p)" : "%s((sp_%s *)(%s).v.p)",
+             mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
   TyKind mret = (TyKind)c->scopes[mi].ret;
   if (mret == TY_POLY) { snprintf(out, cap, "%s", callx); return 1; }
   if (!ty_is_array(mret)) return 0;
@@ -17592,7 +17598,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
    answers. */
 static int obj_each_a_serves(Compiler *c, int cid) {
   /* (a Struct is Enumerable too: with an #each the program writes, its methods walk that and not the members) */
-  return comp_enum_reaches(c, cid) || (c->classes[cid].is_struct && !c->classes[cid].is_data && struct_each_hand_written(c, cid));
+  return comp_enum_reaches(c, cid) || struct_walks_own_each(c, cid);
 }
 static int obj_each_a_any(Compiler *c) {
   char elems[320];
@@ -17652,7 +17658,7 @@ static void emit_obj_elems_dispatch(Compiler *c, Buf *b) {
    0 when the class has none to call. */
 static int obj_each_gen_text(Compiler *c, int cid, const char *v, char *out, size_t cap) {
   if (enum_hook_skips(c, cid)) return 0;
-  if (!comp_enum_reaches(c, cid)) return 0;
+  if (!obj_each_a_serves(c, cid)) return 0;
   /* (the one that knows the class's size, for each_slice's and each_cons's) */
   CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_win_enum#each");
   if (h.mi < 0) h = cplan_enum_helper_hook(c, cid, "__to_enum#each");
@@ -17698,7 +17704,7 @@ static int obj_each_yields_pair(Compiler *c, int i) {
   ClassInfo *ci = &c->classes[i];
   char elems[320];
   if (enum_hook_skips(c, i)) return 0;
-  if (!comp_enum_reaches(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 0;
+  if (!obj_each_a_serves(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 0;
   return ci->enum_yield_arity > 1 && !ci->enum_yield_packed;
 }
 static int obj_yields_pair_any(Compiler *c) {
@@ -27829,7 +27835,7 @@ static char *build_rbs_text(Compiler *c) {
        of one: a leaf two modules share is keyed `A__Item`, and a program may
        name a class `Http__Client`. */
     if (cls->is_anon_struct || singleton_visible_ci(c, ci) != ci || ci == c->object_standin - 1 ||
-        ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
+        comp_basic_standin(c, ci) || ci == c->sg_parked - 1 || ci == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
     const char *rn = rbs_class_name(c, ci);
     if (!rbs_class_path_ok(rn)) continue;
     /* a class Spinel's own Ruby defines is the program's where the program
@@ -29832,7 +29838,8 @@ static void scan_prologue_features(Compiler *c) {
   /* only where a call of one of those names has a boxed receiver: the
      dispatch is unreachable otherwise, and every Struct program would carry it */
   if (g_cgp.gen_obj_struct_values) {
-    int reached = 0;
+    int reached = 0, own_each = 0;
+    for (int k = 0; k < c->nclasses && !own_each; k++) own_each = c->classes[k].instantiated && struct_walks_own_each(c, k);
     for (int id = 0; id < c->nt->count && !reached; id++) {
       NodeKind nk = nt_kind(c->nt, id);
       if (nk != NK_CallNode) continue;
@@ -29856,6 +29863,9 @@ static void scan_prologue_features(Compiler *c) {
       { int argc = 0; call_args(c->nt, id, &argc);
         if (nm && rv >= 0 && (((argc == 0 || argc == 2) && sp_streq(nm, "[]")) || (argc == 3 && sp_streq(nm, "[]="))) &&
             repr_of(c, rv).kind == RK_BOXED) reached = 1; }
+      /* Struct's own select and filter, where the walk of the other names is an #each the program writes */
+      if (own_each && nm && rv >= 0 && is_select_alias(nm) && nt_ref(c->nt, id, "block") >= 0 &&
+          repr_of(c, rv).kind == RK_BOXED) reached = 1;
       /* a block walk a class of the program's takes by name too, a Struct's over its members */
       if (nm && rv >= 0 && nt_ref(c->nt, id, "block") >= 0 && repr_of(c, rv).kind == RK_BOXED)
         for (int k = 0, walks = 0, user = 0; k < c->nclasses && !reached; k++) {
@@ -30033,6 +30043,9 @@ typedef struct EmitUnitState {
      the block left its frame, and a lazy chain in a later unit read the
      dead frame's self */
   int ie_depth;
+  /* the call being emitted past its read through ENV (emit_call_env_box_read): a refusal in a call inside that one
+     left the inner call's id, and the outer call was read through ENV again without end */
+  int env_skip;
 } EmitUnitState;
 
 static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
@@ -30043,6 +30056,7 @@ static void emit_unit_state_save(Compiler *c, EmitUnitState *s) {
   s->views = view_mark();
   s->inline_depth = inline_splice_depth();
   s->ie_depth = ie_frame_depth();
+  s->env_skip = env_read_skip_mark();
   s->cg = cg_frame_enter();
   s->pre = g_pre;
   s->indent = g_indent;
@@ -30058,6 +30072,7 @@ static void emit_unit_state_restore(Compiler *c, const EmitUnitState *s) {
   view_unwind(s->views);
   inline_splice_depth_reset(s->inline_depth);
   ie_frame_depth_reset(s->ie_depth);
+  env_read_skip_reset(s->env_skip);
   cg_frame_leave(&s->cg);
   g_pre = s->pre;
   g_indent = s->indent;
@@ -32722,6 +32737,13 @@ static void emit_class_ancestors_machinery(Compiler *c, Buf *b, char **isa_ext, 
               "static SP_UNUSED sp_bool sp_poly_instance_of(sp_RbVal v, sp_Class k) {\n"
               "  return (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION && v.v.p) ? strcmp(((sp_Exception *)v.v.p)->cls_name, sp_class_to_s(k)) == 0\n"
               "                                                                           : sp_class_eq(sp_poly_get_class(v), k);\n}\n"
+              "static SP_UNUSED sp_bool sp_poly_instance_of_vis(sp_RbVal v, sp_Class k) {\n"
+              "  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION && v.v.p)\n"
+              "    return strcmp(((sp_Exception *)v.v.p)->cls_name, sp_class_to_s(k)) == 0;\n"
+              "  sp_Class vc = sp_poly_get_class(v);\n"
+              "  if (sp_cls_visible_fn && vc.cls_id >= 0 && (k.cls_id < 0 || sp_cls_visible_fn(k.cls_id) == k.cls_id))\n"
+              "    vc.cls_id = sp_cls_visible_fn(vc.cls_id);\n"
+              "  return sp_class_eq(vc, k);\n}\n"
               "static sp_Class sp_user_exc_class(const char *cls) SP_UNUSED;\n"
               "static int sp_poly_is_a(sp_RbVal obj,sp_Class klass){\n");
   int any_exc = 0;

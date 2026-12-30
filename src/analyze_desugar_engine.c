@@ -240,6 +240,7 @@ typedef struct {
   int n_opaque_mix, cap_opaque_mix;
   ANameIndex const_set_names;
   int has_dyn_const_set;
+  int has_remove_const;
   int object_mixes_in;      /* 0 unasked, 1 no, 2 yes */
 } EngineAbsIx;
 
@@ -997,6 +998,42 @@ static int engine_absent_socket_const(const NodeTable *nt, int e, const char *en
   return 0;
 }
 
+/* Match a guarded reopening against a prior declaration, walking from
+   the leaf through both qualified names and enclosing module bodies. */
+static int engine_opened_before(Compiler *c, int e, int in, const EngineAbsIx *ix) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int val = nt_ref(nt, e, "value");
+  const char *leaf = nt_str(nt, val, "name");
+  if (!leaf || ix->has_remove_const || !engine_surely_top_stmt(c, in)) return 0;
+  for (int q = val; nt_kind(nt, q) == NK_ConstantPathNode; ) {
+    q = nt_ref(nt, q, "parent");
+    if (q < 0) break;
+    if (engine_const_may_alias(nt, nt_str(nt, q, "name"), ix)) return 0;
+  }
+  const int *par = nt_parents(nt);
+  const ANameIndex *writes = &ix->written_leaf;
+  for (int i = ani_first(writes, leaf); i < writes->n && sp_streq(writes->e[i].name, leaf); i++) {
+    int id = writes->e[i].v, cur = id, q = val;
+    while (cur >= 0 && nt_is_class_or_mod_kind(nt_kind(nt, cur))) {
+      int p = nt_ref(nt, cur, "constant_path");
+      while (p >= 0 && q >= 0 && nt_is_const_ref_kind(nt_kind(nt, p)) &&
+             nt_is_const_ref_kind(nt_kind(nt, q)) && sp_streq(nt_str(nt, p, "name"), nt_str(nt, q, "name"))) {
+        q = nt_kind(nt, q) == NK_ConstantPathNode ? nt_ref(nt, q, "parent") : -1;
+        if (q >= 0 && nt_kind(nt, p) == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0) break;
+        p = nt_kind(nt, p) == NK_ConstantPathNode ? nt_ref(nt, p, "parent") : -1;
+      }
+      if (p >= 0) break;
+      if (q < 0) {
+        if (engine_surely_top_stmt(c, cur) && elab_order(c, id, in) == PROG_BEFORE) return 1;
+        break;
+      }
+      int body = par[cur];
+      cur = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? par[body] : -1;
+    }
+  }
+  return 0;
+}
+
 static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *x = NULL;
@@ -1057,6 +1094,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   if (!x || comp_is_wellknown_const(x) || is_builtin_class_name(x) || is_builtin_module_name(x) ||
       is_builtin_exception_name(x)) return -1;
   engine_abs_ix_ensure(c, ix);
+  if (nt_kind(nt, e) == NK_DefinedNode && engine_opened_before(c, e, in, ix)) return 0;
   /* A top-level `defined?(X)` looks X up in Object alone, so a same-named
      constant some module or class owns (ffi-yajl's FFI_Yajl::FFI beside the
      `require "ffi" unless defined?(FFI)` guard) is not the one it asks about. */
@@ -3191,7 +3229,7 @@ int desugar_engine_branches(Compiler *c) {
      class statement that stands under another guard is not surely run in
      it, so no proof leans on a fold made in this loop */
   elab_hold(c, 1);
-  EngineAbsIx abs_ix = { 0 };
+  EngineAbsIx abs_ix = { .has_remove_const = pctx.has_remove_const };
   for (int id = 0; id < n0; id++)
     if ((nt_is_cond_kind(nt_kind(nt, id))) && !in_pat[id])
       changed |= engine_absent_fold(c, nt_ref(nt, id, "predicate"), id, &abs_ix);

@@ -31807,6 +31807,28 @@ static int block_kept_by_builtin(const char *name) {
   return str_in(name, keep);
 }
 
+/* Does a method of the name that takes a block stand where a builtin's value finds it: at the top level, or in a
+   builtin class or a module? Asked ahead of the call's plan, which most calls with a block have no need of. */
+static int root_takes_block(Compiler *c, const char *name) {
+  for (int u = an_scopes_named_first(c, name); u >= 1; u = an_scopes_named_next(c, name, u)) {
+    const Scope *us = &c->scopes[u];
+    if (us->is_cmethod || !(us->yields || (us->blk_param && us->blk_param[0]))) continue;
+    if (us->class_id < 0 || comp_class_is_module(c, &c->classes[us->class_id]) || class_is_builtin_reopen(c, us->class_id)) return 1;
+  }
+  return 0;
+}
+/* How many class methods of the name yield to call id's block, 2 for more than one, past *found, which takes the last. */
+static int yielding_cmethods(Compiler *c, int id, const char *name, int *found) {
+  int n = 0, nr;
+  const int *rp = comp_name_responders(c, name, 1, &nr);
+  for (int i = 0, k = 0; n < 2 && (rp ? i < nr : k < c->nclasses); i++, k++) {
+    int km = rp ? rp[2 * i + 1] : call_target(c, id, k, name, CT_CMETHOD, NULL);
+    if (km < 0 || km == *found || cplan_forwarded_yield_target(c, km) < 0) continue;
+    n++; *found = km;
+  }
+  return n;
+}
+
 /* Where a block handed to scope `si` is bound besides si's own sites: the
    calls si hands its &block on to, with `&blk` or with `super`, bind it
    too, through every site of the callee (`def m(&b) = (inner(&b); yield
@@ -31858,6 +31880,11 @@ static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, Blo
       if (ty_is_object(rt)) t = call_target(c, f, ty_object_class(rt), fn, 0, NULL);
       /* a boxed one, or one still untyped, may be any class defining it */
       else byname = ty_is_untyped(rt);
+      /* a builtin's value runs the program's method on its class, or Object's */
+      if (t < 0 && !byname && root_takes_block(c, fn)) {
+        const CallPlan rp = cplan_user_fresh(c, f);
+        if (rp.mi >= 0 && rp.via == UC_REOPEN) t = rp.mi;
+      }
     }
     if (t >= 0) {
       int y = cplan_forwarded_yield_target(c, t);
@@ -32377,8 +32404,17 @@ int desugar_class_eval_value(Compiler *c) {
          `(K.class_eval { defs }; :name)`, the call a statement as it is alone */
       int bn2 = 0;
       const int *bb2 = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn2) : NULL;
-      if (ie || !bb2 || bn2 < 1 || nt_kind(nt, bb2[bn2 - 1]) != NK_DefNode || class_eval_reopen_class(c, id, -1) < 0) continue;
-      const char *dn = nt_str(nt, bb2[bn2 - 1], "name");
+      if (ie || !bb2 || bn2 < 1) continue;
+      int def = bb2[bn2 - 1];
+      if (nt_kind(nt, def) == NK_CallNode) {   /* private def m */
+        const char *word = nt_str(nt, def, "name");
+        if (!word || visibility_of_name(word) <= BVIS_MODULE_FUNCTION) continue;
+        int an = 0; const int *av = nt_call_args(nt, def, &an);
+        if (an != 1 || !av) continue;
+        def = av[0];
+      }
+      if (nt_kind(nt, def) != NK_DefNode || class_eval_reopen_class(c, id, -1) < 0) continue;
+      const char *dn = nt_str(nt, def, "name");
       if (!dn) continue;
       if (!parent_map) parent_map = an_parent_map(nt);
       int par = parent_map && id < n0 ? parent_map[id] : -1;
@@ -38101,6 +38137,18 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       const CallPlan rp = cplan_user_fresh(c, id);
       if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) mi = rp.mi;
     }
+    /* (a value of any other class, `3.each_pair_of { |s| s << "x" }`: Object's method, or the top level's. Left
+       unbound, a parameter was typed by its use in the block alone, `s << "x"` an Array, and read the String as one) */
+    if (mi < 0 && !ty_is_object(rt0) && !ty_is_untyped(rt0) && root_takes_block(c, name)) {
+      const CallPlan rp = cplan_user_fresh(c, id);
+      if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) {
+        if (reopen_yields_known_container(c, &c->scopes[rp.mi])) {
+          *out_changed |= block_params_box(c, block);
+          return 1;
+        }
+        mi = rp.mi;
+      }
+    }
     /* Receiver typed as a superclass whose subclasses define the method. */
     if (mi < 0 && ty_is_object(rt0) && !comp_chain_builtin_answers(c, ty_object_class(rt0), name)) {
       int rci = ty_object_class(rt0), found = -1, several = 0;
@@ -38119,6 +38167,15 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       int cid = const_node_class_index(c, recv);
       if (cid >= 0) mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
     }
+    /* A class in a variable (`k.with_text { }`): the class methods of the name it can run. Not one written, the arm
+       `Dir.glob(a) { }` of a call split by class: a method of another class yields nothing to it. */
+    if (mi < 0 && rt0 == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv))) {
+      int found = -1;
+      if (yielding_cmethods(c, id, name, &found) > 1) { *out_changed |= block_params_box(c, block); return 1; }
+      /* (a container it yields is of the proc form's kind, which the block is a Proc for) */
+      int pfm = found >= 0 && yields_container(c, found) ? scope_proc_form_of(c, found) : -1;
+      mi = pfm >= 0 ? pfm : found;
+    }
     /* Poly / not-yet-resolved receiver (#2448, #3409, #4086, #4100). */
     if (mi < 0 && ty_is_untyped(rt0)) {
       if (rt0 == TY_UNKNOWN && g_infer_optimistic) return 1;
@@ -38129,6 +38186,8 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
         if (km < 0 || cplan_forwarded_yield_target(c, km) < 0) continue;
         ndef++; found = km;
       }
+      /* (the box may hold a class: `[A, B].each { |k| k.with_text { } }`) */
+      if (rt0 == TY_POLY) ndef += yielding_cmethods(c, id, name, &found);
       if (ndef == 1 && !(rt0 == TY_POLY && boxed_recv_may_be_callable(c, recv, name))) mi = found;
       if (mi >= 0 && rt0 == TY_POLY && yields_container(c, mi)) {
         int pfm = scope_proc_form_of(c, mi);
@@ -39192,6 +39251,15 @@ int infer_block_params(Compiler *c) {
       pt = TY_POLY;
     changed |= ibp_bind_block_elem(c, block, name, rt, p0, pt);
   }
+  /* (a super's own block: the method it runs yields to it) */
+  static const NodeKind sk[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int i = 0; i < 2; i++)
+    NT_FOREACH_KIND(nt, sk[i], su) {
+      int block = nt_ref(nt, su, "block"), si = comp_node_in(c, su) ? c->nscope[su] : -1;
+      if (si < 0 || block < 0 || nt_kind(nt, block) != NK_BlockNode || an_reach_skips(c, si)) continue;
+      int t = cplan_super_target(c, su, comp_scope_of(c, su), NULL);
+      if (t >= 0) infer_bp_bind_user_target(c, su, block, t, TY_UNKNOWN, &changed);
+    }
   return changed;
 }
 

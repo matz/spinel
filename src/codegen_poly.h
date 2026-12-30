@@ -81,6 +81,7 @@ int  poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int
 int  poly_pred_kind(const char *name, int argc);
 int  poly_exc_cand(Compiler *c, const char *name);
 int  hoist_block_proc(Compiler *c, int cblk);
+int  emit_held_block_proc(Compiler *c, int blk, Buf *b);
 int  hoist_call_block_proc(Compiler *c, int id);
 int  hoist_dispatch_blk_proc(Compiler *c, int id, int cblk);
 void emit_trailing_blk_arg(Compiler *c, const Scope *m, int id, int blk_tmp, Buf *b);

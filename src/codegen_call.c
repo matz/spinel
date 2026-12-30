@@ -3021,6 +3021,7 @@ int poly_cmethod_collision(Compiler *c, int id, const char *name) {
   call_args(c->nt, id, &argc);
   Repr r = repr_of(c, id);
   return (!ty_is_untyped(r.as_ty)) ||
+         nt_int(c->nt, id, "enum_cls_own", 0) ||   /* (the Module arm of an Enumerable name's test: no builtin's) */
          (argc == 0 && (is_name_reader(name) || poly_is_cls_reflect_name(name))) ||
          (!boxed_stat_name(name) &&
           bop_find(TY_IO, name, argc, nt_ref(c->nt, id, "block") >= 0));
@@ -13809,6 +13810,9 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
             : c->classes[ocid].is_data ? "Data" : "Object";
     }
     if (!bcn) return 0;
+    /* TY_IO covers File, IO, File::Stat and nil; descriptor controls check the
+       handle class and argument count in sp_File_desc_args and sp_File_ioctl_args. */
+    if (rt == TY_IO && !kwh && (is_io_desc_control(name) || sp_streq(name, "ioctl"))) return 0;
     /* a name the class inherits from Object unchanged has Object's row: the
        table keeps a class's own row only where the class defines the name,
        and a forwarding name keeps one that never fires */
@@ -22568,7 +22572,10 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     ArmDflt sv_arm = arm_dflt_enter(self, &c->scopes[mi]);
     emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), ", ", &nb);
     arm_dflt_leave(sv_arm);
-    if (g_bool_side_proc && c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]) buf_printf(&nb, ", _t%d", g_bool_side_proc);
+    if (c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]) {
+      if (g_bool_side_proc) buf_printf(&nb, ", _t%d", g_bool_side_proc);
+      else if (!c->scopes[mi].yields) buf_puts(&nb, ", NULL");
+    }
     buf_puts(&nb, ")");
     /* (boxed, the method's answer is boxed as its own return is: an
        Integer or Float that can be nil keeps its nil) */
@@ -22630,16 +22637,23 @@ static int emit_call_bool_sides(Compiler *c, int id, Buf *b) {
   if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) return 0;
   /* (a call with a block reaches a yielding side's method through its
      proc form, which only a yielding method has: one that keeps its `&b`
-     without yielding takes the block as a proc, made once for both sides) */
+     without yielding takes the block as a proc, made once for both sides,
+     and NULL where the call passes none) */
   const CallPlan pl = cplan_user(c, id);
   if (pl.via != UC_REOPEN || pl.dispatch != CP_SWITCH || !cplan_bool_sides(c, id, &tmi, &fmi)) return 0;
   int bblk = nt_ref(c->nt, id, "block");
   int keeps = (tmi >= 0 && !c->scopes[tmi].yields && c->scopes[tmi].blk_param && c->scopes[tmi].blk_param[0]) ||
               (fmi >= 0 && !c->scopes[fmi].yields && c->scopes[fmi].blk_param && c->scopes[fmi].blk_param[0]);
-  /* (a block argument other than a literal block, `&pr`, stays on the old path) */
-  if (keeps && (bblk < 0 || nt_kind(c->nt, bblk) != NK_BlockNode)) return 0;
   int sv_bsp = g_bool_side_proc;
-  g_bool_side_proc = keeps ? hoist_block_proc(c, bblk) : 0;
+  g_bool_side_proc = 0;
+  if (keeps && bblk >= 0) {
+    if (nt_kind(c->nt, bblk) == NK_BlockNode) g_bool_side_proc = hoist_block_proc(c, bblk);
+    else {   /* (`&pr`, `&:sym`, a forwarded block, which may be nil) */
+      emit_indent(g_pre, g_indent);
+      g_bool_side_proc = emit_held_block_proc(c, bblk, g_pre);
+      buf_puts(g_pre, "\n");
+    }
+  }
   Repr result = repr_of(c, id);
   int handle = result.kind != RK_BOXED && result.as_ty == TY_STRING;
   int boxed = result.kind == RK_BOXED || handle;
@@ -22690,6 +22704,8 @@ static int emit_call_on_missing_builtin_path(Compiler *c, int id, Buf *b) {
    expression, not the prelude, which would run it ahead of an `&&` or an
    `if` around the call. The names that ask the object itself keep it. */
 static int g_env_read_skip = -1;
+int env_read_skip_mark(void) { return g_env_read_skip; }
+void env_read_skip_reset(int id) { g_env_read_skip = id; }
 static int env_box_keeps_name(const char *n) {
   static const char *const K[] = { "equal?", "eql?", "==", "!=", "===", "object_id", "__id__", "class",
                                    "frozen?", "nil?", "is_a?", "kind_of?", "instance_of?", "to_s", "hash",
@@ -27682,7 +27698,7 @@ static int emit_reopen_call_first(Compiler *c, int id, int recv, TyKind rt, cons
 /* A helper, not the usual `id != g_brk_skip_id && call_breaks` test inline:
    emit_call_body may only shrink (tools/gate.rb check). */
 static int enum_own_outside_brk_wrapper(Compiler *c, int id) {
-  return nt_int(c->nt, id, "enum_own", 0) && (id == g_cg.loop.brk_skip_id || !call_breaks(c, id));
+  return (nt_int(c->nt, id, "enum_own", 0) || nt_int(c->nt, id, "enum_cls_own", 0)) && (id == g_cg.loop.brk_skip_id || !call_breaks(c, id));
 }
 
 static int emit_cext_call(Compiler *c, int id, Buf *b) {

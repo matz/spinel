@@ -1,0 +1,15 @@
+out path: Errno::ENOENT: No such file or directory - <BAD> status=nil fds=0
+in path: Errno::ENOENT: No such file or directory - <BAD> status=nil fds=0
+err path: Errno::ENOENT: No such file or directory - <BAD> status=nil fds=0
+out array: Errno::ENOENT: No such file or directory - <BAD> status=nil fds=0
+fd3 path: Errno::ENOENT: No such file or directory - <BAD> status=nil fds=0
+in+bad out: Errno::ENOENT: No such file or directory - <BAD> status=nil fds=0
+out+bad err: Errno::ENOENT: No such file or directory - <BAD> status=nil fds=0
+exc false: Errno::ENOENT: No such file or directory - <BAD> status=nil fds=0
+exc true: Errno::ENOENT: No such file or directory - <BAD> status=nil fds=0
+spawn out: Errno::ENOENT: No such file or directory - <BAD> status=0 fds=0
+[:after_spawn_bad_cmd, nil, 127]
+bad chdir: ret=nil status=127 fds=0
+out [path,mode]: ret=true status=0 fds=0
+err :out: ret=true status=0 fds=0
+[:loop_fds, 0]

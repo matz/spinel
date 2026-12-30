@@ -1305,11 +1305,18 @@ static int sp_pm_body_only_defs(const pm_node_t *body) {
   return 1;
 }
 
-typedef struct { const pm_parser_t *p; int hit; } SpPreOpScan;
+static int sp_pm_visit_branch(const pm_parser_t *p, const pm_node_t *node,
+                              const SpPreFileCtx *pre, int *in_pattern,
+                              int allow_bare, int allow_pure_lit, int *had_pre_fold,
+                              bool (*visit)(const pm_node_t *, void *), void *data);
+
+typedef struct { const pm_parser_t *p; const SpPreFileCtx *pure; int in_pattern; int hit; } SpPreOpScan;
 
 static bool sp_pre_pm_op_visit(const pm_node_t *node, void *data) {
   SpPreOpScan *s = data;
   if (s->hit) return false;
+  if (sp_pm_visit_branch(s->p, node, s->pure, &s->in_pattern, 0, 1, NULL, sp_pre_pm_op_visit, s))
+    return false;
   pm_node_type_t t = PM_NODE_TYPE(node);
   if (t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) return false;
   if (t == PM_DEF_NODE) {
@@ -1743,6 +1750,7 @@ static void sp_pre_note_frame(const pm_parser_t *p, SpPreFileCtx *ctx, const pm_
 typedef struct {
   const pm_parser_t *p;
   SpPreFileCtx *ctx;
+  SpPreFileCtx pure;
   unsigned char *def_guarded;
   unsigned char *all_shad;
   int in_cli_def_dead;
@@ -1818,7 +1826,7 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
   SpPreScan *s = data;
   pm_node_type_t t = PM_NODE_TYPE(node);
   if (t == PM_DEF_NODE || t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) sp_pre_note_frame(s->p, s->ctx, node);
-  if (sp_pm_visit_branch(s->p, node, NULL, &s->in_pattern, !s->in_bo, 0, NULL, sp_pre_scan_visit, s))
+  if (sp_pm_visit_branch(s->p, node, &s->pure, &s->in_pattern, !s->in_bo, 1, NULL, sp_pre_scan_visit, s))
     return false;
   SpPmCond cond;
   if (!s->in_pattern && s->ctx->ndefs > 0 && s->all_shad && sp_pm_cond_parts(node, &cond)) {
@@ -1902,7 +1910,7 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
       const char *top_nm = NULL; size_t top_len = 0;
       int opens_top = sp_pre_pm_const_name(s->p, cp, &top_nm, &top_len, s->nest_depth == 0);
       if (!s->ctx->core_ops_reopened && body && opens_top && sp_pre_is_core_op_owner(top_nm, top_len)) {
-        SpPreOpScan os = { s->p, 0 };
+        SpPreOpScan os = { s->p, &s->pure, 0, 0 };
         pm_visit_node(body, sp_pre_pm_op_visit, &os);
         if (os.hit) s->ctx->core_ops_reopened = 1;
       }
@@ -1976,7 +1984,7 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
         /* (`Object.class_eval do ... end` that only defines methods writes them where they can be read) */
         if ((ml == 10 || ml == 11) && !c->arguments && c->block && PM_NODE_TYPE(c->block) == PM_BLOCK_NODE &&
             sp_pm_body_only_defs(((const pm_block_node_t *)c->block)->body)) {
-          SpPreOpScan os = { s->p, 0 };
+          SpPreOpScan os = { s->p, &s->pure, 0, 0 };
           if (((const pm_block_node_t *)c->block)->body) pm_visit_node(((const pm_block_node_t *)c->block)->body, sp_pre_pm_op_visit, &os);
           if (os.hit) s->ctx->core_ops_reopened = 1;
         }
@@ -2015,7 +2023,15 @@ static void sp_pre_scan_file(const pm_parser_t *p, const pm_node_t *root,
   unsigned char *all_shad = nd > 0 ? malloc((size_t)nd) : NULL;
   if (nd > 0 && (!guarded || !guarded_call || !all_shad)) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
   if (all_shad) memset(all_shad, 1, (size_t)nd);
-  SpPreScan s = { p, out, guarded, all_shad, 0, 0, 0, 0, guarded_call, 0 };
+  SpPreFileCtx pure = {
+    .initialized = 1,
+    .has_remove_const = 1,
+    .core_ops_reopened = 1,
+    .cli_defined_only = 1,
+    .def_shadowed = all_shad,
+    .ndefs = nd,
+  };
+  SpPreScan s = { p, out, pure, guarded, all_shad, 0, 0, 0, 0, guarded_call, 0 };
   pm_visit_node(root, sp_pre_scan_visit, &s);
   sp_pre_note_frame(p, out, root);
   /* The guards were decided as if no core operator were reopened: one that

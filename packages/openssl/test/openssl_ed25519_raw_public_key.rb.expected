@@ -1,0 +1,7 @@
+ED25519
+true
+ASCII-8BIT
+true
+false
+OpenSSL::PKey::PKeyError
+OpenSSL::PKey::PKeyError

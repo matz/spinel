@@ -2705,6 +2705,8 @@ int ie_self_outside(Compiler *c, int node, CgSelfState *out);   /* the self arou
 void ie_frame_scope(Compiler *c, int frame, int outside, int *moved);   /* ...and the class-method scope around them */
 int ie_frame_depth(void);              /* instance_eval splices in flight (EmitUnitState) */
 void ie_frame_depth_reset(int d);
+int env_read_skip_mark(void);         /* the call emitted past its read through ENV (emit_call_env_box_read), for a refusal to put back */
+void env_read_skip_reset(int id);
 int lazy_alias_write_suppressible(Compiler *c, int write);  /* lazy-alias write whose uses all force it */
 int lazy_alias_src_hoist(Compiler *c, int write);           /* ...the source it evaluates once, or -1 */
 int emit_native_ctor(Compiler *c, int id, int ci, int argc, const int *argv, Buf *b);
@@ -2864,9 +2866,10 @@ void emit_super_data_with(Compiler *c, int id, Scope *s, Buf *b);
 int emit_data_with_entry_body(Compiler *c, int scid, Scope *vm, const char *obj, const char *ov, Buf *b);
 int emit_data_with_plain_poly(Compiler *c, int scid, const char *obj, const char *ov, int raw_alloc, Buf *b);
 int class_value_new_kw_handles_struct(Compiler *c, int id, int ci);
-/* True when emit_ds_hash_materialize runs keyword code with an effect ahead
-   of the call's positionals: a kwh_merged call's merged hash, or a first
-   `**` operand with a side effect that it evaluates. */
+/* True when emit_ds_hash_materialize evaluates keyword code ahead of the
+   call's positionals: a kwh_merged call's merged hash, or a first `**`
+   operand that it materializes (which may read state mutated by a preceding
+   positional argument). */
 int kwh_runs_ahead(Compiler *c, Scope *m, int kwh);
 /* True when the literal keys of the keyword hash `kwh` into `m` do not come
    in the order `m` binds them: a key names a keyword parameter ahead of an

@@ -575,6 +575,8 @@ int sp_system_prog_env_args(sp_RbVal env, const char *prog, int argc, const char
 void sp_command_ask(void);   /* lib/sp_system.c: before system's argv is made or a spawn's redirections are opened */
 void sp_process_exec(sp_RbVal cmd, sp_RbVal args, sp_RbVal opts);   /* lib/sp_process.c: Kernel#exec, with spawn's options */
 int sp_process_open_redirect(const char *path, int slot, int *owned);
+void sp_process_spawn_redir_clear(void);
+sp_bool sp_process_system_redir_err(void);
 void sp_process_fd_past_check(sp_RbVal v, int *owned, const char *beyond);   /* lib/sp_poly_cold.c: as below, with the ArgumentError message of the position */
 void sp_process_child_fd_check(sp_RbVal opts, int n, int slot, int *owned);   /* lib/sp_poly_cold.c: [:child, n] for a standard slot names a descriptor the options redirect */
 void sp_process_fd_value_check(sp_RbVal v, int *owned);   /* lib/sp_poly_cold.c: an Integer past a C int as a redirect value raises after the spawn's copies are released */

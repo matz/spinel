@@ -4721,7 +4721,7 @@ int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Evaluate a forwarded block once after the arguments and keep it alive across the loop. */
-static int emit_held_block_proc(Compiler *c, int blk, Buf *b) {
+int emit_held_block_proc(Compiler *c, int blk, Buf *b) {
   Buf pp = {0};
   CgPre saved = cg_pre_enter(b, g_indent);
   int pb = resolve_forwarded_block(c, blk);

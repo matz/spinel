@@ -1,4 +1,5 @@
 # ---- wasm32-emscripten runtime archives ----
+.PHONY: emscripten-rt emscripten-test
 # `spinel --target=wasm32-emscripten` links lib/wasm32-emscripten/libspinel_rt.a:
 # the runtime compiled by emcc (EMCC, default: the one on PATH), for a
 # program that runs in a browser (an HTML page with WebGL, input and audio:

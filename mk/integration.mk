@@ -1,4 +1,5 @@
 # ---- ruby/spec coverage harness (tools/rubyspec/) ----
+.PHONY: optcarrot rubyboy rubyspec rubyspec-gate
 # Measures CRuby-compatibility coverage: extracts ruby/spec into one program
 # per example, classifies each as PASS/FAIL/REJECT/ERROR against spinel, and
 # ranks the reject diagnostics -- the "what to implement next" list. Not part

@@ -13,7 +13,7 @@ def __sp_system_spawn(*args)
   pid = begin
     Process.spawn(*args, opts)
   rescue SystemCallError => e
-    raise e if raise_on
+    raise e if Process.__sp_system_redir_err || raise_on
     return nil
   end
   Process.wait(pid)

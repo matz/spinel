@@ -24151,14 +24151,14 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
                  exk == NK_InstanceVariableReadNode || exk == NK_ClassVariableReadNode ||
                  exk == NK_GlobalVariableReadNode)) {
       TyKind et = repr_of(c, sexpr).as_ty;
-      /* one on an Object.new the pass did not trace (a parameter it flowed
-         into) has no class to put its defs on: refused as on any Object */
+      /* one on an Object.new or BasicObject.new the pass did not trace (a
+         parameter it flowed into) has no class to put its defs on */
       int et_obj = 0;
-      if (ty_is_object(et) && sg_activates_ci(c, id) < 0 && c->object_standin) {
+      if (ty_is_object(et) && sg_activates_ci(c, id) < 0) {
         int r = ty_object_class(et);
         for (int d = 0; d < 64 && r >= 0 && c->classes[r].is_singleton_of; d++)
           r = c->classes[r].is_singleton_of - 1;
-        et_obj = r == c->object_standin - 1;
+        et_obj = (c->object_standin && r == c->object_standin - 1) || comp_basic_standin(c, r);
       }
       if (ty_is_object(et) && c->classes[ty_object_class(et)].is_singleton_of && !et_obj) {
         /* only the body's plain defs were reattached, `private def m` and

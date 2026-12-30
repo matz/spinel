@@ -835,7 +835,10 @@ sp_RbVal sp_orange_send_m(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0, 
 
 sp_RbVal sp_poly_struct_enum_proc_m(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*add)(sp_RbVal, sp_RbVal)) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT(blk);
-  sp_RbVal values = sp_poly_struct_values(recv); SP_GC_ROOT_RBVAL(values);
+  /* (Enumerable's walk an #each the program writes; select is Struct's own) */
+  sp_RbVal values = op == SP_PENUM_SELECT ? sp_box_nil() : sp_obj_each_elems(recv); SP_GC_ROOT_RBVAL(values);
+  if (values.tag == SP_TAG_OBJ) return sp_poly_enum_proc_add(values, op, blk, add);
+  values = sp_poly_struct_values(recv);
   if (!blk) return sp_poly_enum_proc_add(values, op, blk, add);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_PolyArray *keys = sp_PolyArray_new(); SP_GC_ROOT(keys);

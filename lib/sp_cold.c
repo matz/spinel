@@ -9313,6 +9313,9 @@ static int sp_argf_getc(FILE *in) {
    mode: a run of blank lines ends a line and is skipped before the next) or
    NULL (nil: the rest of the file). A line does not run on into the next
    file, as CRuby's does not. */
+/* the lines ARGF has read, across its files: `$.` after Kernel#gets, as
+   CRuby's ARGF.lineno */
+static sp_int sp_argf_lines;
 static const char *sp_argf_gets_sep(const char *sep) {
   int para = sep && sp_str_byte_len(sep) == 0;
   const char *term = para ? "\n\n" : sep;
@@ -9344,6 +9347,7 @@ static const char *sp_argf_gets_sep(const char *sep) {
       free(buf);
       sp_str_set_len(r, len);
       if (sp_enc_default_ext_bin) sp_str_mark_binary(r);
+      sp_last_lineno = ++sp_argf_lines;
       return r;
     }
     free(buf);
@@ -9366,6 +9370,7 @@ const char *sp_argf_gets(void) {
       memcpy(r, line, (size_t)n); r[n] = '\0';
       sp_str_set_len(r, (size_t)n);
       if (sp_enc_default_ext_bin) sp_str_mark_binary(r);
+      sp_last_lineno = ++sp_argf_lines;
       return r;
     }
     if (sp_argf_obj.cur && sp_argf_obj.cur != stdin) fclose(sp_argf_obj.cur);
@@ -9393,7 +9398,7 @@ const char *sp_argf_gets_limit(const char *sep, sp_oint limit, sp_bool chomp) {S
   for (;;) {
     if (!sp_argf_ensure()) return NULL;
     const char *r = sp_File_gets_limit(sp_io_argf(sp_argf_obj.cur), sep, limit, chomp);
-    if (r) return r;
+    if (r) { sp_last_lineno = ++sp_argf_lines; return r; }
     if (sp_argf_obj.cur != stdin) fclose(sp_argf_obj.cur);
     sp_argf_obj.cur = NULL;
     sp_io_argf(NULL);

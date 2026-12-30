@@ -3297,6 +3297,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       {"$$",     "((sp_int)getpid())",       SC_RAW},
       {"$;",     "0",                        SC_RAW},
       {"$,",     "0",                        SC_RAW},
+      {"$.",     "sp_last_lineno",           SC_RAW},   /* the line number of the last line a reader took */
     };
     if (EMIT_SCOPED_CONST(gvar_rows, nm, b)) return 1;
     if (nm && (is_program_name_global(nm))) { buf_puts(b, "sp_program_name"); return 1; }

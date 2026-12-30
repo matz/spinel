@@ -36490,6 +36490,37 @@ int desugared_param_name(const NodeTable *nt, int p, const char **written) {
 /* A define_method or define_singleton_method block that takes `_1` .. `_9` or `it` is the method's body, and
    its numbered parameters are the method's: write them out as required parameters, which every pass that
    makes a method of the block reads. `it`'s parameter has no name to Method#parameters. */
+/* `$@` is the backtrace of `$!`, nil while no exception is being handled:
+   its read becomes `$!&.backtrace`, which every later pass knows. (A write
+   of `$@`, which sets that backtrace, is left as it is.) */
+int desugar_errpos_gvar(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int cnt = 0;
+  const int *ids0 = nt_nodes_of_kind(nt, NK_GlobalVariableReadNode, &cnt);
+  int *ids = cnt > 0 ? sp_xmalloc(sizeof(int) * (size_t)cnt) : NULL;
+  if (cnt > 0) memcpy(ids, ids0, sizeof(int) * (size_t)cnt);
+  int changed = 0;
+  for (int i = 0; i < cnt; i++) {
+    int id = ids[i];
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "$@")) continue;
+    int base = nt->count;
+    int r = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
+    if (r < 0) continue;
+    nt_node_set_str(nt, r, "name", "$!");
+    nt_node_reset_keep_loc(nt, id, "CallNode");
+    nt_node_set_ref(nt, id, "receiver", r);
+    nt_node_set_str(nt, id, "name", "backtrace");
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+    nt_set_safe_nav(nt, id, 1);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  free(ids);
+  return changed;
+}
+
 int desugar_define_method_numbered_params(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, count = nt->count;

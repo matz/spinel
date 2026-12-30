@@ -23352,6 +23352,15 @@ static int emit_special_gvar_write_stmt(Compiler *c, int id, Buf *b, int indent,
   }
   const char *gn = nt_str(nt, id, "name");
   if (!gn) return 0;
+  /* `$. = n` sets the number the next read of $. answers (until a reader
+     takes another line), as CRuby's does */
+  if (sp_streq(gn, "$.")) {
+    emit_indent(b, indent);
+    buf_puts(b, "sp_last_lineno = ");
+    if (v >= 0) emit_int_expr(c, v, b); else buf_puts(b, "0");
+    buf_puts(b, ";\n");
+    return 1;
+  }
   if (sp_streq(gn, "$-i")) {
     TyKind vt = v >= 0 ? repr_of(c, v).as_ty : TY_UNKNOWN;
     emit_indent(b, indent);

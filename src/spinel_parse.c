@@ -581,6 +581,13 @@ static const SpGvarAlias *sp_gvar_alias_of(pm_constant_id_t name) {
   return hit && hit->kind != SP_GA_NONE ? hit : NULL;
 }
 
+/* `$>` is `$stdout` under another name in CRuby -- one variable, which a
+   write of either sets -- so it is emitted as `$stdout`, read or written,
+   and an `alias $DEFAULT_OUTPUT $>` (English's) aliases `$stdout`. */
+static const char *sp_gvar_canon(const char *nm) {
+  return nm && strcmp(nm, "$>") == 0 ? "$stdout" : nm;
+}
+
 /* `s` as the body of a JSON string: the two escapes JSON requires and the
    control characters, for the parse-error diagnostics --emit-types writes
    before codegen (whose own writer) exists. */
@@ -1665,6 +1672,7 @@ static bool sp_gvar_alias_visit(const pm_node_t *node, void *data) {
     a.to = sp_pool_str(cx->p, ((const pm_global_variable_read_node_t *)n->old_name)->name);
     if (sp_gvar_special(a.to)) a.kind = SP_GA_GVAR;
     else { free(a.to); a.to = NULL; a.kind = SP_GA_NONE; }   /* an ordinary global: it undoes an earlier special alias of the name */
+    if (a.kind == SP_GA_GVAR && strcmp(a.to, "$>") == 0) { free(a.to); a.to = strdup("$stdout"); }   /* (sp_gvar_canon) */
     break;
   case PM_BACK_REFERENCE_READ_NODE:
     a.to = sp_pool_str(cx->p, ((const pm_back_reference_read_node_t *)n->old_name)->name);
@@ -2292,6 +2300,22 @@ static void flat_class(int id, const pm_class_node_t *n) {
 #define R(field, child) emit_ref(id, field, (pm_node_t *)(child))
 #define A(field, list) emit_node_array(id, field, list)
 #define NAME(field, cid) emit_const_name(id, field, cid)
+/* a global's name as the node keeps it (sp_gvar_canon) */
+static void sp_emit_gvar_name(int id, pm_constant_id_t name) {
+  char *nm = cstr(name);
+  const char *cn = sp_gvar_canon(nm);
+  if (cn != nm) emit_str(id, "name", cn);
+  else NAME("name", name);
+  free(nm);
+}
+/* does the read of `name`, through its alias ga if any, read the special `want`? */
+static int sp_gvar_named(pm_constant_id_t name, const SpGvarAlias *ga, const char *want) {
+  if (ga) return ga->kind == SP_GA_GVAR && strcmp(ga->to, want) == 0;
+  char *nm = cstr(name);
+  int r = strcmp(nm, want) == 0;
+  free(nm);
+  return r;
+}
 
 /* Variable, constant, index, and call-assign node flattening (called from flatten_node). */
 static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
@@ -2571,7 +2595,7 @@ static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
     N(GlobalVariableWriteNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
-      else NAME("name", n->name); }
+      else sp_emit_gvar_name(id, n->name); }
     R("value", n->value);
     break;
   }
@@ -2586,9 +2610,11 @@ static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
       I("flags", 0);
       break;
     }
+    /* `$<` is ARGF, which it reads as (an alias of it too: English's $DEFAULT_INPUT) */
+    if (!g_in_gvar_alias && sp_gvar_named(n->name, ga, "$<")) { N(ConstantReadNode); emit_str(id, "name", "ARGF"); break; }
     N(GlobalVariableReadNode);
     if (ga) emit_str(id, "name", ga->to);
-    else NAME("name", n->name);
+    else sp_emit_gvar_name(id, n->name);
     break;
   }
   case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE: {
@@ -2596,7 +2622,7 @@ static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
     N(GlobalVariableOperatorWriteNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
-      else NAME("name", n->name); }
+      else sp_emit_gvar_name(id, n->name); }
     NAME("binary_operator", n->binary_operator);
     R("value", n->value);
     break;
@@ -2606,7 +2632,7 @@ static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
     N(GlobalVariableOrWriteNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
-      else NAME("name", n->name); }
+      else sp_emit_gvar_name(id, n->name); }
     R("value", n->value);
     break;
   }
@@ -2615,7 +2641,7 @@ static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
     N(GlobalVariableAndWriteNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
-      else NAME("name", n->name); }
+      else sp_emit_gvar_name(id, n->name); }
     R("value", n->value);
     break;
   }
@@ -2624,7 +2650,7 @@ static int flatten_var_node(pm_node_type_t t, const pm_node_t *node, int id) {
     N(GlobalVariableTargetNode);
     { const SpGvarAlias *ga = sp_gvar_alias_of(n->name);   /* a write of `alias $NEW $special`'s $NEW */
       if (ga && ga->kind == SP_GA_GVAR) emit_str(id, "name", ga->to);
-      else NAME("name", n->name); }
+      else sp_emit_gvar_name(id, n->name); }
     break;
   }
   default:

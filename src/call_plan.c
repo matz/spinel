@@ -46312,3 +46312,20 @@ int user_defines_or_reads(Compiler *c, const char *name) {
   m->udrc.ans[j] = (unsigned char)ans; m->udrc.n++;
   return ans;
 }
+
+const char *cplan_proc_guard_ran(Compiler *c, int id, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || !nt_int(c->nt, id, "wr_call", 0) || !root_guard_marked(c, name) ||
+      !root_guard_admits(c, oc, name, core_class_name(CORE_PROC)))
+    return NULL;
+  int mi = call_target(c, -1, oc, name, CT_OWN, NULL);
+  return mi >= 0 ? nt_str(c->nt, c->scopes[mi].def_node, "mo_proc_ran") : NULL;
+}
+
+int cplan_poly_default_obj_spreads(Compiler *c, int id, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  MethodLookup ml = { .def_class = -1 };
+  int omi = oc >= 0 ? call_target(c, id, oc, name, 0, &ml) : -1;
+  return omi >= 0 && ml.def_class == oc && !builtin_object_method_known(name) &&
+         !builtin_instance_name_known(name);
+}

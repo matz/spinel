@@ -4369,7 +4369,7 @@ static int emit_enum_copy_miss_raise(Compiler *c, int id, const char *name, int 
   if (sp_streq(wn, name)) return 0;
   Buf in; memset(&in, 0, sizeof in);
   for (int k = 0; k < c->nclasses; k++) {
-    if (comp_class_is_module(c, &c->classes[k]) || !comp_enum_reaches(c, k) || call_target(c, id, k, name, 0, NULL) >= 0) continue;
+    if (comp_class_is_module(c, &c->classes[k]) || !comp_enum_reaches(c, k) || cplan_has_method(c, id, k, name, 0)) continue;
     buf_printf(&in, "%s_t%d.cls_id == %d", in.p ? " || " : "", tv, k);
   }
   if (in.p) buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(_t%d.tag == SP_TAG_OBJ && (%s) ? \"%s\" : \"%s\", _t%d)); break;",

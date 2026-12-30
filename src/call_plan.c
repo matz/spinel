@@ -46639,9 +46639,13 @@ int diag_user_defines(Compiler *c, int id, const char *name) {
   return cplan_recv_user_defines(c, name) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0;
 }
 
+/* Neither class is the other, nor an ancestor of the other. Such a pair has no
+   conversion: their structs share no prefix by construction. */
 int obj_class_unrelated(Compiler *c, int a, int b) {
   if (a < 0 || b < 0 || a == b) return 0;
-  return !is_descendant(c, a, b) && !is_descendant(c, b, a);
+  for (int k = c->classes[a].parent; k >= 0; k = c->classes[k].parent) if (k == b) return 0;
+  for (int k = c->classes[b].parent; k >= 0; k = c->classes[k].parent) if (k == a) return 0;
+  return 1;
 }
 
 int poly_exc_cand(Compiler *c, const char *name) {

@@ -2897,9 +2897,10 @@ sp_int sp_str_scrub_bad(const char *s, sp_int bl, sp_int from, sp_int *len) {
   *len = 0;
   return bl;
 }
-/* A replacement scrub's block answered: valid UTF-8, or CRuby's
-   ArgumentError naming it. */
+/* A replacement for scrub (argument or block): encoding-compatible with UTF-8
+   and valid UTF-8, or CRuby's Encoding::CompatibilityError / ArgumentError. */
 const char *sp_str_scrub_repl(const char *r) {
+  if (sp_str_is_binary(r) && !sp_str_ascii_only(r)) sp_str_enc_incompatible(0);
   sp_int len, bl = (sp_int)sp_str_byte_len(r);
   if (sp_str_scrub_bad(r, bl, 0, &len) < bl)
     sp_raise_cls("ArgumentError", sp_sprintf("replacement must be valid byte sequence '%s'", sp_str_inspect(r)));

@@ -580,6 +580,12 @@ VALUE rb_cstr_to_inum(const char *s,int base,int strict) {
     return rb_str_to_inum(text,base,strict);
 }
 VALUE rb_cstr2inum(const char *s,int base) { return rb_cstr_to_inum(s,base,base==0); }
+extern void sp_raise_frozen_obj(sp_RbVal,const char *) SP_CEXT_NORETURN;
+void rb_error_frozen_object(VALUE v) {
+    sp_raise_frozen_obj(sp_cext_rbval(v),sp_sprintf("can't modify frozen %s",rb_obj_classname(v)));
+}
+void rb_error_frozen(const char *what) { rb_raise(rb_eFrozenError,"can't modify frozen %s",what); }
+void rb_check_frozen(VALUE v) { if(OBJ_FROZEN(v))rb_error_frozen_object(v); }
 VALUE rb_obj_frozen_p(VALUE value) { return sp_cext_frozen(sp_cext_rbval(value)) ? Qtrue : Qfalse; }
 const char *rb_obj_classname(VALUE value) { return rb_class2name(rb_obj_class(value)); }
 VALUE rb_obj_is_kind_of(VALUE value,VALUE klass) {

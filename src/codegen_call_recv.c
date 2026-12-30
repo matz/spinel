@@ -8089,7 +8089,7 @@ int emit_hash_call(Compiler *c, int id, Buf *b) {
     if (block >= 0) return emit_hash_fetch_block(c, id, recv, argc, argv, rt, hn, b);
     if (argc == 2) return emit_hash_fetch_default(c, id, recv, argv, rt, hn, b);
   }
-  if (argc == 1 && block < 0 && sp_streq(name, "sum"))
+  if (argc == 1 && block < 0 && is_sum_name(name))
     return emit_hash_sum_seed(c, recv, argv[0], rt, hn, b);
   if (argc == 1 && (sp_streq(name, "value?") || sp_streq(name, "has_value?")))
     return emit_hash_value_query(c, id, recv, argv[0], rt, name, hn, b);

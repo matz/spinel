@@ -2436,7 +2436,7 @@ int emit_sum_block_poly_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "sum")) return 0;
+  if (!is_sum_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   /* concrete typed arrays keep the tuned integer/float/string path below */
@@ -2527,7 +2527,7 @@ int emit_sum_block_expr(Compiler *c, int id, Buf *b) {
   int block = resolve_forwarded_block(c, nt_ref(nt, id, "block"));
   if (block < 0) return 0;
   const char *name = nt_str(nt, id, "name");
-  if (!name || !sp_streq(name, "sum")) return 0;
+  if (!is_sum_name(name)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   return emit_sum_block_over(c, id, recv, block, b);

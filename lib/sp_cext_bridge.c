@@ -617,11 +617,15 @@ VALUE sp_cext_check_convert(VALUE value,int type,const char *tname,const char *m
     const char *name=rb_class2name(rb_obj_class(value));
     rb_raise(rb_eTypeError,"can't convert %s to %s (%s#%s gives %s)",name,tname,name,method,rb_class2name(rb_obj_class(converted)));
 }
-VALUE sp_cext_obj_as_string(VALUE value,VALUE converted) {
-    if(rb_type(converted)==T_STRING)return converted;
-    char text[512];
-    snprintf(text,sizeof text,"#<%s:%p>",rb_class2name(rb_obj_class(value)),(void *)value);
+VALUE rb_any_to_s(VALUE value) {
+    sp_RbVal v=sp_cext_rbval(value);
+    void *identity=v.tag==SP_TAG_OBJ ? v.v.p : (void *)value;
+    const char *text=sp_sprintf("#<%s:%p>",rb_obj_classname(value),identity);
+    SP_GC_ROOT_STR(text);
     return rb_utf8_str_new_cstr(text);
+}
+VALUE sp_cext_obj_as_string(VALUE value,VALUE converted) {
+    return rb_type(converted)==T_STRING ? converted : rb_any_to_s(value);
 }
 VALUE sp_cext_to_str(VALUE value,VALUE converted) {
     const char *name=value==Qnil ? "nil" : value==Qtrue ? "true" : value==Qfalse ? "false" : rb_class2name(rb_obj_class(value));

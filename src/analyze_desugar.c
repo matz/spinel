@@ -75807,7 +75807,8 @@ int desugar_class_value_iters(Compiler *c) {
     int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), own[CVI_CLASSES];
     const char *nm = nt_str(nt, id, "name");
     if (r < 0 || blk < 0 || !nm) continue;
-    if (!builtin_name_below_object(nm) || cvi_served(nt, id, nm) || nt_safe_nav(nt, id) || nt_int(nt, id, "cvi_split", 0)) continue;
+    if (!builtin_name_below_object(nm) || cvi_served(nt, id, nm) || nt_safe_nav(nt, id) || nt_int(nt, id, "cvi_split", 0) ||
+        nt_int(nt, id, "cext_struct_alloc", 0)) continue;
     if (infer_type(c, r) != TY_POLY || an_user_recv_defines_method(c, nm)) continue;
     int all, n = cvi_classes(c, id, r, nm, own, &all);
     if (!n) continue;

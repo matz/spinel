@@ -191,6 +191,7 @@ module CextRecord
     rb_str_append rb_str_buf_append
     rb_str_cmp rb_str_equal
     rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_str_unlocktmp rb_struct_define rb_struct_new rb_sym2str rb_sym_to_s rb_sys_fail
+    rb_struct_alloc
     rb_sys_fail_str
     rb_syserr_new rb_syserr_new_str rb_syserr_fail rb_syserr_fail_str
     rb_str_times rb_str_split
@@ -685,6 +686,7 @@ module CextRecord
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
       manifest["link_flags"] = weak_flags unless weak_flags.empty?
+      manifest["struct_alloc"] = true if undefined.include?("rb_struct_alloc")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -813,6 +815,7 @@ module CextRecord
       lines << "__cext_stub(8, \"new\", #{arity})" if arity.positive?
       lines << "__cext_stub(0, \"new\", #{arity})" unless lines.include?("__cext_stub(0, \"new\", #{arity})")
     end
+    lines << '__cext_stub(11, "new", 1)' if manifest["struct_alloc"]
     if manifest["spread_sends"]
       manifest["literal_ids"].each do |name|
         next if name.start_with?("@") || name.match?(HIDDEN_IVAR)

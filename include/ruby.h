@@ -566,6 +566,7 @@ VALUE rb_block_proc(void);
 /* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
    NULL. rb_struct_new takes one value for each. */
 VALUE rb_struct_define(const char *, ...);
+VALUE rb_struct_alloc(VALUE, VALUE);
 VALUE rb_struct_new(VALUE, ...);
 #define rb_struct_alloc_noinit rb_obj_alloc
 VALUE sp_cext_struct_get(VALUE, int);

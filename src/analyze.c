@@ -28728,6 +28728,7 @@ static int splat_class_methods_only(Compiler *c, const char *nm) {
 }
 /* The call split by splat_rest_owner_split, and its second copy by its count */
 static int splat_rest_owner_apart(Compiler *c, int id, int sp_at, const int *range) {
+  if (nt_int(c->nt, id, "cext_struct_alloc", 0)) return 0;   /* (no class's own new: user_new_at) */
   int other = splat_rest_owner_split(c, id), on = 0;
   if (other < 0) {
     /* (beside class methods alone, whose call has no dispatch that spreads the list; one with a block is left as it is) */

@@ -14697,6 +14697,8 @@ static int user_new_at(Compiler *c, int id, int ci, int *unplaced) {
   /* Thread.start and Thread.fork build a thread even when Thread.new
      is overridden. Only their spelling changed in desugar_thread_start. */
   if (nt_str(c->nt, id, "thread_ctor")) return -1;
+  /* rb_struct_alloc runs initialize directly, bypassing a custom new. */
+  if (c->n_cext_extensions && nt_int(c->nt, id, "cext_struct_alloc", 0)) return -1;
   /* (`S[x]`, which desugar_struct_index_ctor gives new's name, is the
      class's own `[]`: a program's `new` is not what it calls) */
   const char *nm = comp_index_ctor(c, id) ? "[]" : "new";

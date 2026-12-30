@@ -464,7 +464,9 @@ void desugar_cext_decls(Compiler *c) {
         need(c, site, ac, 3);
         int kind = (int)integer(c, site, av[0]), argc = (int)integer(c, site, av[2]);
         const char *key = text(c, site, av[1]);
-        if (kind == 9 ? argc != 0 : (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1)))
+        if (kind == 11) {
+          if (argc != 1 || !sp_streq(key, "new")) unsupported_feature(c, site, "invalid C extension Struct allocation");
+        } else if (kind == 9 ? argc != 0 : (kind < 0 || kind > 8 || argc < 0 || (kind == 8 && !argc) || ((kind == 6 || kind == 7) && argc != 1)))
           unsupported_feature(c, site, "invalid C extension dispatch stub");
         int idx = c->n_cext_stubs++;
         c->cext_stubs = sp_xrealloc(c->cext_stubs, sizeof(CextStub) * (size_t)c->n_cext_stubs);
@@ -498,7 +500,7 @@ void desugar_cext_decls(Compiler *c) {
             for (int j = 0; j < argc; j++) buf_printf(&b, ", a%d", j);
             buf_puts(&b, ")");
           }
-        } else if (kind == 6) {
+        } else if (kind == 6 || kind == 11) {
           /* a spread send: the arguments as one Array (rb_apply, and a
            * rb_funcallv whose count the extension computes) */
           buf_puts(&b, "r.__cext_target(*a0, &block)");
@@ -545,6 +547,7 @@ void desugar_cext_decls(Compiler *c) {
       for (int j = imported; j < nt->count; j++) if (nt_kind(nt, j) == NK_CallNode &&
           nt_str(nt, j, "name") && sp_streq(nt_str(nt, j, "name"), "__cext_target")) {
         nt_node_set_str(nt, j, "name", stub->key);
+        if (stub->kind == 11) nt_node_set_int(nt, j, "cext_struct_alloc", 1);
         /* CRuby's rb_funcall is a function call (CALL_FCALL): it reaches a private method */
         nt_set_ignore_visibility(nt, j, 1);
       }

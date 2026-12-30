@@ -18,6 +18,16 @@ static VALUE describe(VALUE self, VALUE s) {
                                 rb_ary_subseq(names, 0, RARRAY_LEN(names)));
 }
 
+static VALUE alloc(VALUE self, VALUE klass, VALUE values) {
+    (void)self;
+    return rb_struct_alloc(klass, values);
+}
+
+static VALUE alloc_from(VALUE self, VALUE klass, VALUE holder) {
+    (void)self;
+    return rb_struct_alloc(klass, rb_funcall(holder, rb_intern("list"), 0));
+}
+
 void Init_struct_values(void) {
     VALUE m = rb_define_module("StructValues");
     cPair = rb_struct_define(NULL, "type", "payload", NULL);
@@ -29,4 +39,6 @@ void Init_struct_values(void) {
     rb_define_module_function(m, "member", member, 2);
     rb_define_module_function(m, "describe", describe, 1);
     rb_define_module_function(m, "parts", parts, 1);
+    rb_define_module_function(m, "alloc", alloc, 2);
+    rb_define_module_function(m, "alloc_from", alloc_from, 2);
 }

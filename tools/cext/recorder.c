@@ -316,6 +316,7 @@ VALUE rb_struct_define(const char *name, ...) {
     fputc(']', events); end();
     return v;
 }
+VALUE rb_struct_alloc(VALUE klass,VALUE values) { (void)klass;(void)values;DENIED("rb_struct_alloc"); }
 VALUE rb_struct_new(VALUE klass, ...) { (void)klass;DENIED("rb_struct_new"); }
 VALUE sp_cext_struct_get(VALUE v, int i) { (void)v;(void)i;DENIED("RSTRUCT_GET"); }
 VALUE rb_funcall(VALUE v, ID id, int argc, ...) {

@@ -27,3 +27,28 @@ nil
 FrozenError
 [2, [:x, :y], [:x, :y]]
 [2, [:type, :payload], [:type, :payload]]
+#<struct StructValues::Pair type=3, payload="x">
+#<struct StructValues::Pair type=:only, payload=nil>
+#<struct StructValues::Pair type=nil, payload=nil>
+struct size differs
+[1, 2]
+#<struct Named value=5>
+:override
+#<struct Doubled value=14>
+[1, 2]
+["a", "b"]
+[1.5, 2.5]
+[:a, 1]
+[1, 2]
+[3, 4]
+[0.5, 1.5]
+[1, 2]
+[8, 9]
+[6, 7]
+5
+3
+#<struct Yielded value=50>
+#<struct Yielded value=5>
+[1, 2]
+#<struct Yielded value=4>
+true

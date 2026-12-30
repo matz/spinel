@@ -1953,6 +1953,11 @@ VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
 VALUE rb_each(VALUE receiver) { return dispatch(0, "each", receiver, 0, NULL, NULL); }
 /* rb_apply: a send of the Array's elements, through the spread stub of
  * the name (a call with as many arguments as the Array holds) */
+VALUE rb_struct_alloc(VALUE klass, VALUE values) {
+    values = sp_cext_value(sp_cext_widen_array(sp_cext_rbval(values)));
+    (void)array(values);
+    return dispatch(11, "new", klass, 1, &values, current_block);
+}
 VALUE rb_apply(VALUE receiver, ID id, VALUE list) {
     const char *name = rb_id2name(id);
     if (!name) rb_raise(rb_eArgError, "unknown method ID");

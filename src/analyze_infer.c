@@ -2256,7 +2256,19 @@ int call_breaks(Compiler *c, int id) {
       hit = call_target(c, id, pk[i], name, 0, NULL) >= 0;
     if (!hit) return 0;
   }
-  return vp_first_jump(c->nt, nt_ref(nt, block, "body"), VJ_BREAK) >= 0;
+  if (vp_first_jump(nt, nt_ref(nt, block, "body"), VJ_BREAK) < 0) return 0;
+  /* An attribute reader never yields. Its unused block cannot contribute
+     a break value to the result. Ask which method wins at this call site. */
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && name && nt_ref(nt, id, "arguments") < 0) {
+    TyKind rt = c->repr_sealed ? comp_ntype(c, recv) : infer_type(c, recv);
+    if (ty_is_object(rt) && call_attr_target(c, id, ty_object_class(rt), name, 0, NULL)) {
+      CplanAccessorArms overrides = cplan_reader_overrides(c, id, ty_object_class(rt), name);
+      free(overrides.arm);
+      if (!overrides.n) return 0;
+    }
+  }
+  return 1;
 }
 
 /* CRuby (and lib/sp_pack.c) allows '<' / '>' endian modifiers only after

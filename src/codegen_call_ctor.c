@@ -5727,11 +5727,10 @@ static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, in
                       "_t%d = sp_re_unfrozen(re_compile(sp_re_source(_t%d), (int64_t)sp_re_source_len(_t%d), sp_re_raw_flags(_t%d))); }\n",
                tv, tv, ts, tv, tp, ts, ts, ts);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "else { const char *_t%d = sp_poly_arg_str_chk(_t%d); "
-                      "_t%d = sp_re_unfrozen(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), ",
-               ts, tv, tp, ts, ts, ts);
-    if (to >= 0) buf_printf(g_pre, "sp_re_opts_from_poly(_t%d))); }\n", to);
-    else buf_puts(g_pre, "0)); }\n");
+    buf_printf(g_pre, "else { const char *_t%d = sp_poly_arg_str_chk(_t%d); _t%d = sp_re_new_string(_t%d, ",
+               ts, tv, tp, ts);
+    if (to >= 0) buf_printf(g_pre, "sp_re_opts_from_poly(_t%d)); }\n", to);
+    else buf_puts(g_pre, "0); }\n");
     free(bv.p);
     buf_printf(b, "_t%d", tp);
     return;
@@ -5758,8 +5757,8 @@ static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, in
     emit_regexp_new_kw(c, kw);
   }
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_re_unfrozen(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), %s));\n",
-             tp, ts, ts, ts, flagbuf.p ? flagbuf.p : "0");
+  buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_re_new_string(_t%d, %s);\n",
+             tp, ts, flagbuf.p ? flagbuf.p : "0");
   free(flagbuf.p);
   buf_printf(b, "_t%d", tp);
 }

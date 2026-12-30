@@ -1,0 +1,31 @@
+Silent: nil [nil, nil] nil
+  sent nil, assigned 5
+Chatty: "noted 1" ["noted 2", "noted 2"] "noted 3"
+  sent "noted 4", assigned 5
+Plain: 1 [2, 2] 3
+  sent 4, assigned 5
+Row: 1 [2, 2] 3
+  sent 4, assigned 5
+SilentError: nil [nil, nil] nil
+  sent nil, assigned 5
+ChattyError: [:noted, 1] [[:noted, 2], [:noted, 2]] [:noted, 3]
+  sent [:noted, 4], assigned 5
+PlainError: 1 [2, 2] 3
+  sent 4, assigned 5
+2
+nil
+5
+5
+5
+6
+6
+6
+7
+7
+7
+8
+8
+8
+8
+nil
+2.5

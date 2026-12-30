@@ -2145,7 +2145,8 @@ int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
 int dedit_call_vis_exempt(const NodeTable *nt, int id);
 
 /* Is `arg` a read of the name parameter of the method_missing it stands in
-   (its first required parameter, which nothing in the method binds again)?
+   (its first required parameter, or the first of its rest where it has no other, `*args` or `args[0]`, which nothing in the
+   method binds again or changes)?
    A send of it forwards the names the method_missing is handed. */
 int an_missing_name_param(Compiler *c, int arg);
 /* ...or of a copy of one that takes its block as a Proc (`method_missing#pf`)? */

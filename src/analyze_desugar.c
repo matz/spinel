@@ -13201,28 +13201,18 @@ static int cva_named(const NodeTable *nt, int attr, const ANameHash *h) {
   return 0;
 }
 static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd);
-int desugar_cond_visibility_attrs(Compiler *c) {
+/* See analyze_internal.h. */
+int attr_words_to_defs(Compiler *c, const ANameHash *h) {
   NodeTable *nt = (NodeTable *)c->nt;
-  static const char *const words[] = { "public", "private", "protected", NULL };
-  ANameHash h = {0};
-  const int *par = NULL;
-  int any = 0, changed = 0;
-  for (int w = 0; words[w]; w++)
-    for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
-      int an = 0;
-      nt_call_args(nt, id, &an);
-      if (!an || nt_ref(nt, id, "receiver") >= 0) continue;
-      if (!par) par = comp_parent_map(c);
-      if (cva_under_condition(nt, par, id)) { cva_names(nt, id, &h); any = 1; }
-    }
-  for (int d = 0, n0 = any ? nt->count : 0; d < n0; d++) {
+  int changed = 0;
+  for (int d = 0, n0 = nt->count; d < n0; d++) {
     NodeKind dk = nt_kind(nt, d);
     if (dk != NK_ClassNode && dk != NK_ModuleNode && dk != NK_SingletonClassNode) continue;
     int body = class_def_body(nt, d), bn = 0, m = 0, cap = 0, hit = 0, *nb = NULL;
     if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) nt_arr(nt, body, "body", &bn);
     for (int i = 0; i < bn; i++) {
       int st = nt_arr(nt, body, "body", &bn)[i], *defs = NULL, nd = 0;
-      int val = -1, attr = cvb_attr_word_value(nt, st) && cva_named(nt, st, &h);
+      int val = -1, attr = cvb_attr_word_value(nt, st) && cva_named(nt, st, h);
       if (attr && i == bn - 1) val = cvb_attr_names_node(nt, st, st);   /* (the body's value is the names) */
       attr = attr && biv_attr_defs(nt, st, &defs, &nd);
       SP_VEC_ENSURE(nb, cap, m + nd + 2, 16);
@@ -13235,8 +13225,25 @@ int desugar_cond_visibility_attrs(Compiler *c) {
     if (hit) { nt_node_set_arr(nt, body, "body", nb, m); changed = 1; }
     free(nb);
   }
-  anh_free(&h);
   if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+int desugar_cond_visibility_attrs(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const words[] = { "public", "private", "protected", NULL };
+  ANameHash h = {0};
+  const int *par = NULL;
+  int any = 0;
+  for (int w = 0; words[w]; w++)
+    for (int id = an_calls_named_first(c, words[w]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0;
+      nt_call_args(nt, id, &an);
+      if (!an || nt_ref(nt, id, "receiver") >= 0) continue;
+      if (!par) par = comp_parent_map(c);
+      if (cva_under_condition(nt, par, id)) { cva_names(nt, id, &h); any = 1; }
+    }
+  int changed = any && attr_words_to_defs(c, &h);
+  anh_free(&h);
   return changed;
 }
 /* Does expression n end in a value no type is known of yet, though its other ends have one (`b ? a.map(&b) : a.map`,

@@ -1714,6 +1714,9 @@ int desugar_kernel_fn_aliases(Compiler *c);
 int desugar_enum_method_aliases(Compiler *c);
 int desugar_called_visibility_block(Compiler *c);
 int desugar_cond_visibility_attrs(Compiler *c);
+int desugar_reopened_visibility_words(Compiler *c);
+/* Write each attr word of a class body that makes a name of h as its defs, `def e = @e`: 1 where one is written so */
+int attr_words_to_defs(Compiler *c, const ANameHash *h);
 int desugar_exc_text_readers(Compiler *c);
 int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);

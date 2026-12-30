@@ -607,6 +607,10 @@ ID rb_intern2(const char *s, long len) {
     memcpy(name, s, (size_t)len); name[len] = 0;
     ID id = rb_intern(name); free(name); return id;
 }
+VALUE rb_check_funcall(VALUE v, ID id, int argc, const VALUE *args) {
+    (void)v; (void)id; (void)argc; (void)args;
+    DENIED("rb_check_funcall");
+}
 VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     if (v == rb_cClass && argc <= 1 && !strcmp(required_id_name(id), "new")) return rb_class_new(argc ? args[0] : rb_cObject);
     DENIED("rb_funcallv");

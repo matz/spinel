@@ -54,6 +54,7 @@ void sp_cext_exceptions_init(void) {
     rb_eEOFError = named_class(&("\xff" "EOFError")[1]);
     rb_eFrozenError = named_class(&("\xff" "FrozenError")[1]);
 }
+VALUE sp_cext_no_method_error(void) { return named_class(&("\xff" "NoMethodError")[1]); }
 static const char *class_name(VALUE klass) {
     sp_RbVal v = sp_cext_rbval(klass);
     if (v.tag == SP_TAG_CLASS) {

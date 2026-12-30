@@ -2306,9 +2306,9 @@ void emit_sock_host_port(Compiler *c, int host, int port, int *th, int *tp, Buf 
   *tp = ++g_tmp;
   if (host >= 0) emit_root_boxed_node(c, host, vh, " ", b);
   emit_root_boxed_node(c, port, vp, " ", b);
-  buf_printf(b, "const char *_t%d = ", *th);
-  if (host >= 0) buf_printf(b, "sp_sock_host_arg(_t%d)", vh); else buf_puts(b, "NULL");
-  buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = sp_sock_port_arg(_t%d); ", *th, *tp, vp);
+  if (host >= 0) emit_root_cstrf(b, *th, " ", "sp_sock_host_arg(_t%d)", vh);
+  else emit_root_cstr(b, *th, "NULL", " ");
+  buf_printf(b, "sp_int _t%d = sp_sock_port_arg(_t%d); ", *tp, vp);
 }
 
 /* [end0, end1] of a socket pair: Socket.pair(domain, type[, protocol]), or
@@ -2353,10 +2353,11 @@ int emit_tcp_connect_from(Compiler *c, int argc, const int *argv, Buf *b) {
   }
   buf_printf(b, "sp_RbVal _t%d = ", tt);
   if (tv >= 0) emit_boxed(c, tv, b); else buf_puts(b, "sp_box_nil()");
-  buf_printf(b, "; const char *_t%d = sp_sock_host_arg(_t%d); SP_GC_ROOT_STR(_t%d); "
-                "sp_sock_tcp_connect_from(_t%d, sp_sock_port_arg(_t%d), _t%d, _t%d, "
+  buf_puts(b, "; ");
+  emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
+  buf_printf(b, "sp_sock_tcp_connect_from(_t%d, sp_sock_port_arg(_t%d), _t%d, _t%d, "
                 "_t%d.tag == SP_TAG_NIL ? -SP_FLT(1.0) : sp_io_wait_interval(_t%d)); })",
-             tn, th, tn, tn, tp, tl[0], tl[1], tt, tt);
+             tn, tp, tl[0], tl[1], tt, tt);
   return 1;
 }
 
@@ -2519,7 +2520,7 @@ static int emit_addrinfo_cmethod(Compiler *c, const char *name, int argc, const 
     emit_root_boxed_node(c, argv[0], th, " ", b);
     emit_root_boxed_node(c, argv[1], tp, " ", b);
     emit_root_boxed_args4(c, argv, argc, 2, tv, b);
-    buf_printf(b, "const char *_t%d = sp_sock_host_arg(_t%d); SP_GC_ROOT_STR(_t%d); ", tn, th, tn);
+    emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
     buf_printf(b, "sp_addrinfo_getaddrinfo(_t%d, sp_sock_port_arg(_t%d), _t%d, _t%d, _t%d, _t%d, _t%d); })",
                tn, tp, tp, tv[0], tv[1], tv[2], tv[3]);
     return 1;
@@ -2630,8 +2631,8 @@ static int emit_socket_family_cmethod(Compiler *c, int id, const NodeTable *nt, 
     buf_puts(b, "({ ");
     emit_root_boxed_node(c, argv[0], tp, " ", b);
     emit_root_boxed_node(c, argv[1], th, " ", b);
-    buf_printf(b, "const char *_t%d = sp_sock_host_arg(_t%d); SP_GC_ROOT_STR(_t%d); "
-                  "sp_sock_pack_sockaddr_in(sp_sock_port_arg(_t%d), _t%d); })", tn, th, tn, tp, tn);
+    emit_root_cstrf(b, tn, " ", "sp_sock_host_arg(_t%d)", th);
+    buf_printf(b, "sp_sock_pack_sockaddr_in(sp_sock_port_arg(_t%d), _t%d); })", tp, tn);
     return 1;
   }
   case SOCKOP_TCP_SERVER_SOCKETS:

@@ -20,6 +20,8 @@ ids, arities, bridge = CextRecord.scan(<<~C)
   rb_eval_string("ENV['FLAG']");
 C
 check(ids == %w[@@count @other Error split strip], "bridge literal IDs")
+scanned = CextRecord.scan('rb_cvar_get(k, rb_intern("@@count")); rb_cvar_defined(k, rb_intern2("@@total_x", 7)); rb_ivar_get(o, rb_intern("@other"));')
+check(scanned[0] == %w[@@count @@total @other] && scanned[2]["ivars"] == %w[@other], "class variable IDs")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,
@@ -55,6 +57,8 @@ check(!CextRecord.scan("rb_funcallv(obj, id, 2, argv);")[2]["spread_sends"], "a 
   'rb_block_call(obj, id, 1, argv)' => "argument count",
   'rb_iv_get(obj, name)' => "literal",
   'rb_iv_set(obj, "@@bad", value)' => "instance variable",
+  'rb_cvar_get(klass, rb_intern("@@1"))' => "@@1",
+  'rb_cvar_get(klass, rb_intern2("@@a", 2))' => "@@",
   'rb_eval_string(code)' => "literal",
   'rb_to_id(value)' => "runtime-computed",
   'rb_check_id(&value)' => "runtime-computed",

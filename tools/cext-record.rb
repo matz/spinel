@@ -147,6 +147,7 @@ module CextRecord
     rb_class_name rb_class_path
     rb_default_external_encoding rb_enc_default_external rb_enc_default_internal rb_filesystem_encoding rb_locale_encoding
     rb_each
+    rb_cv_get rb_cvar_defined rb_cvar_get
     rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
     rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_id_under rb_define_class_under rb_define_const rb_define_method
     rb_define_module rb_define_module_id_under rb_define_module_function rb_define_module_under rb_define_private_method
@@ -232,6 +233,7 @@ module CextRecord
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
+  CLASS_VARIABLE = /\A@@[A-Za-z_][A-Za-z_0-9]*\z/
   DYNAMIC_IDS = %w[rb_to_id rb_check_id].freeze
   # SYM2ID of a Symbol the program made: a call through that ID is sent as
   # Ruby sends a computed name, over the methods the program defines.
@@ -334,8 +336,9 @@ module CextRecord
       end
     end
     # ID-based ivar operations use the literal intern pool as well. Conservatively
-    # include @name but keep class variable IDs (@@name) out of the ivar list.
-    ivars.concat(names.select { |n| n.start_with?("@") && !n.start_with?("@@") })
+    # include every @name; their receiver is intentionally boxed and polymorphic.
+    # The ID of a class variable needs no stub of its own.
+    ivars.concat(names.select { |n| n.start_with?("@") && !n.match?(CLASS_VARIABLE) })
     ivars.each do |name|
       raise Refusal, "invalid literal instance variable #{name.inspect}" unless name =~ /\A@[A-Za-z_][A-Za-z_0-9]*\z/
     end
@@ -639,6 +642,8 @@ module CextRecord
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
       manifest["end_proc"] = true if undefined.include?("rb_set_end_proc")
+      manifest["cvar_get"] = true if undefined.include?("rb_cvar_get") || undefined.include?("rb_cv_get")
+      manifest["cvar_defined"] = true if undefined.include?("rb_cvar_defined")
       manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
       structs = events.select { _1["kind"] == "struct" }
       unless structs.empty?
@@ -756,6 +761,8 @@ module CextRecord
     # Keep the class-value allocation path reachable even for a class only C builds.
     lines << '__cext_stub(4, "at_exit(&block)", 0)' if manifest["end_proc"]
     lines << '__cext_stub(9, "allocate", 0)' if manifest["object_allocation"]
+    lines << '__cext_stub(16, "get", 1)' if manifest["cvar_get"]
+    lines << '__cext_stub(16, "defined", 1)' if manifest["cvar_defined"]
     manifest.fetch("ivars", []).each do |name|
       lines << "__cext_stub(1, #{name.dump}, 0)"
       lines << "__cext_stub(2, #{name.dump}, 1)"

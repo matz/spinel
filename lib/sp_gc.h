@@ -1009,12 +1009,17 @@ extern int (*sp_bsub_cls_fn)(sp_RbVal v);
    function raises where the class of v has a method of the name that the call
    ahead would not run. */
 extern int sp_ext_sub_live;
-extern void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name);
+extern void (*sp_ext_sub_check_fn)(sp_RbVal v, const char *name, int typed);   /* (typed: the call asks no hook, `s == "a"` of a String) */
+/* ...and where the method called at has a copy of v: it calls the names on it, and `kept` says that it can keep it. The
+   answer is what the copy was, for sp_ext_sub_back_fn, the object in place of a result r that is the copy; nil for a
+   value that is no such object */
+extern sp_RbVal (*sp_ext_sub_pass_fn)(sp_RbVal v, sp_RbVal copy, const char *at, const char *const *names, int kept);
+extern sp_RbVal (*sp_ext_sub_back_fn)(sp_RbVal v, sp_RbVal was, sp_RbVal r);
 extern int sp_enum_sub_edited;
-/* the program's own <=> of a reopened Hash or Array (`class Hash; def <=>(o)
+/* the program's own <=> of a reopened Hash, Array or Time (`class Hash; def <=>(o)
    = nil; end`), which a Range of them asks (sp_orange_cmp): 1 with the
    order in *c and whether it compares in *ok, 0 for a value whose class the
-   program gives none. NULL in a program that reopens neither with one. */
+   program gives none. NULL in a program that defines no such method. */
 extern int (*sp_builtin_cmp_fn)(sp_RbVal a, sp_RbVal b, sp_int *c, sp_bool *ok);
 /* the hash of an instance of a Time subclass by the class's own hash: TRUE
    with it in *h, FALSE where the instant decides. Raises for an uninitialized

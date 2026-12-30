@@ -2006,6 +2006,9 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
     if (fx_method_missing(recv, name, argc, argv, blk, FX_MISS_METHOD, &out)) return out;
     fx_no_method_args(recv, name, argc, argv, FX_MISS_METHOD);
   }
+  /* A send can reach the private initializer, including one that takes a block. */
+  if (!check && !strcmp(name, "initialize") && fx_has_builtin_initialize(recv))
+    return fx_builtin_initialize(recv, argc, argv, blk);
   /* an instance of a subclass of BasicObject has no builtin method of
      Kernel or Object: method_missing, or a NoMethodError */
   if (fx_basic_only(recv, name)) {
@@ -2055,10 +2058,6 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   if (blk && priv && !strcmp(name, "open")) return fx_kernel_open(argc, argv, blk);
   /* loop, by a send or on self; with no block (`&nil`) its Enumerator */
   if (!check && priv && argc == 0 && !strcmp(name, "loop")) return blk ? fx_loop(blk) : fx_loop_enum(recv);
-  if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize")) {
-    fx_timesub_init(recv, argc, argv, blk);
-    return recv;
-  }
   if (!check && fx_timesub_of(recv) && !strcmp(name, "initialize_copy")) {
     if (argc != 1) fx_arity_error(argc, 1, 1, 0);
     fx_timesub_copy_init(recv, argv[0]);

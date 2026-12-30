@@ -1972,7 +1972,7 @@ static TyKind pm_object_deconstruct_array(Compiler *c, int pat, TyKind scrut) {
   int cid = ty_object_class(scrut);
   if (cid < 0 || cid >= c->nclasses) return TY_UNKNOWN;
   int mi = cplan_implied_target(c, pat, NTI_MATCHED, cid, "deconstruct", 0, NULL);
-  if (mi < 0) return TY_UNKNOWN;
+  if (mi < 0) return cplan_conv_mm_helper(c, cid, "deconstruct").mi >= 0 ? TY_POLY_ARRAY : TY_UNKNOWN;
   TyKind rt = c->scopes[mi].ret;
   return ty_is_array(rt) ? rt : TY_POLY_ARRAY;
 }
@@ -21083,6 +21083,7 @@ static int widen_unseen_proc_call_args(Compiler *c, Scope *sc, const char *nm, T
   }
   if (np) upc_index(c);
   for (int e = 0; np && e < upc.n; e++) {
+    if (upc.gen[e] == wbas_gen && !upc.runs[e]) continue;   /* (asked in this generation: no Proc) */
     int ac = 0; const int *av = nt_call_args(nt, upc.id[e], &ac);
     int may = 0;
     for (int i = 0; i < np && !may; i++) may = pos[i] < ac && !upc_plain_literal(nt, av[pos[i]]);
@@ -27571,7 +27572,7 @@ int bind_coerce_operator_params(Compiler *c) {
     if (!sc->name || sc->class_id < 0 || sc->is_cmethod) continue;
     if (sp_streq(sc->name, coerce_nm)) {
       has_coerce_def = 1;
-      if (sc->nparams >= 1 && sc->pnames[0]) {
+      if (sc->nparams >= 1 && sc->pnames[0] && sc->rest_idx != 0) {
         LocalVar *cp = scope_local(sc, sc->pnames[0]);
         if (cp && !cp->rbs_seeded && lv_widen(cp, TY_POLY)) changed = 1;
       }
@@ -27739,7 +27740,7 @@ int bind_coerce_operator_params(Compiler *c) {
         if (coerce_mi < 0) continue;
         {
           Scope *cm = &c->scopes[coerce_mi];
-          if (cm->nparams >= 1 && cm->pnames[0]) {
+          if (cm->nparams >= 1 && cm->pnames[0] && cm->rest_idx != 0) {
             LocalVar *cp = scope_local(cm, cm->pnames[0]);
             if (cp && !cp->rbs_seeded) {
               if (lv_widen(cp, TY_POLY)) changed = 1;
@@ -28828,9 +28829,14 @@ static int widen_eqq_rest_subject(Compiler *c, int mi, int pred) {
 static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
   const NodeTable *nt = c->nt;
   int ch = 0;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CaseNode && k != NK_CaseMatchNode) continue;
+  /* (both kinds in the order of their nodes) */
+  NtKindIter kc __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin(nt, NK_CaseNode);
+  NtKindIter km __attribute__((cleanup(nt_kind_iter_close))) = nt_kind_iter_begin(nt, NK_CaseMatchNode);
+  int hc = nt_kind_iter_next(&kc), hm = nt_kind_iter_next(&km);
+  while (hc || hm) {
+    int id;
+    if (hc && (!hm || kc.id < km.id)) { id = kc.id; hc = nt_kind_iter_next(&kc); }
+    else { id = km.id; hm = nt_kind_iter_next(&km); }
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0) continue;
     TyKind at = infer_type(c, pred);
@@ -42381,8 +42387,10 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
     int r = cr_collect_node(c, nt, it.id, out, n, cap, it.self);
     if (r >= 0) { CR_PUSH(r, it.self); continue; }
     if (r == CR_SKIP) continue;
-    int inner_self = it.self && !nt_is_block_kind(nt_kind(nt, it.id));
-    int m = 0;
+    NodeKind ik = nt_kind(nt, it.id);
+    int inner_self = it.self && (it.self == 2 || !nt_is_block_kind(ik));   /* (2: a block that keeps the self around it) */
+    int m = 0, keeps = inner_self && ik == NK_CallNode ? nt_ref(nt, it.id, "block") : -1;
+    if (keeps >= 0 && (nt_kind(nt, keeps) != NK_BlockNode || !elab_block_keeps_self(c, it.id))) keeps = -1;
     { int _ch; for (NtChildIter _ci = nt_children(nt, it.id); nt_child_next(nt, &_ci, &_ch); ) CR_KID(_ch); }
     /* a boxed receiver's call keeps its Bignum arm's call of the method's
        copy beside it, out of the tree (bx_big_call): the arm calls it */
@@ -42390,7 +42398,7 @@ void cr_collect_calls(Compiler *c, const NodeTable *nt, int id,
       int bc = (int)nt_int(nt, it.id, "bx_big_call", -1);
       if (bc >= 0) CR_KID(bc);
     }
-    while (m > 0) CR_PUSH(kids[--m], inner_self);
+    while (m > 0) { m--; CR_PUSH(kids[m], kids[m] == keeps ? 2 : inner_self != 0); }
   }
 #undef CR_KID
 #undef CR_PUSH

@@ -6663,8 +6663,10 @@ static void pc_clear(void) {
     pf_tab[b] = NULL;
   }
 }
+static void pm_clear(void);
 void comp_poly_candidates_reset(void) {
   pc_clear();
+  pm_clear();
   for (int b = 0; b < PC_BUCKETS; b++) {
     for (struct pc_entry *e = cc_tab[b]; e; ) { struct pc_entry *nx = e->next; e->next = pc_retired; pc_retired = e; e = nx; }
     cc_tab[b] = NULL;
@@ -6874,12 +6876,53 @@ static void pc_group_note_pf(Compiler *c, struct pc_entry *e) {
   for (int i = 0; i < e->n; i++) e->gpf[i] = e->cands[i].mi >= 0 ? comp_scope_pf_clone(c, &c->scopes[e->cands[i].mi]) : -1;
   imemo_dep_on = on;
 }
+/* The lists asked while a scope is moved (pc_memo keeps none), each built from every class of the program: a block
+   run by instance_exec asked for the same few names at every boxed call in it. A lookup leaves the moved scopes out
+   (sm_owns) and reads nothing else of the move, so the lists stand while the same scopes are moved, to the same
+   classes, and pc_memo's own stamps do; NULL where nothing may be kept. */
+static struct pc_entry *pm_tab[PC_BUCKETS];
+static struct { unsigned gen, table; int nscopes, nclasses, n, cap; int (*mv)[3]; const Compiler *c; } pm_stamp;
+static void pm_clear(void) {
+  for (int b = 0; b < PC_BUCKETS; b++) {
+    for (struct pc_entry *e = pm_tab[b]; e; ) { struct pc_entry *nx = e->next; e->next = pc_retired; pc_retired = e; e = nx; }
+    pm_tab[b] = NULL;
+  }
+}
+static struct pc_entry *pm_memo(Compiler *c, const char *name) {
+  if (!sm_frozen || !mv_n) return NULL;
+  int same = pm_stamp.c == c && pm_stamp.gen == sm_gen && pm_stamp.table == comp_table_gen && pm_stamp.nscopes == c->nscopes &&
+             pm_stamp.nclasses == c->nclasses && pm_stamp.n == mv_n;
+  for (int i = 0; i < mv_n && same; i++)
+    same = pm_stamp.mv[i][0] == mv_s[i] && pm_stamp.mv[i][1] == c->scopes[mv_s[i]].class_id &&
+           pm_stamp.mv[i][2] == (int)c->scopes[mv_s[i]].is_cmethod;
+  if (!same) {
+    pm_clear();
+    SP_VEC_ENSURE(pm_stamp.mv, pm_stamp.cap, mv_n, 8);
+    for (int i = 0; i < mv_n; i++) {
+      pm_stamp.mv[i][0] = mv_s[i]; pm_stamp.mv[i][1] = c->scopes[mv_s[i]].class_id;
+      pm_stamp.mv[i][2] = (int)c->scopes[mv_s[i]].is_cmethod;
+    }
+    pm_stamp.c = c; pm_stamp.gen = sm_gen; pm_stamp.table = comp_table_gen; pm_stamp.nscopes = c->nscopes;
+    pm_stamp.nclasses = c->nclasses; pm_stamp.n = mv_n;
+  }
+  unsigned b = sp_strhash(name) % PC_BUCKETS;
+  for (struct pc_entry *e = pm_tab[b]; e; e = e->next)
+    if (sp_streq(e->name, name)) return e;
+  struct pc_entry *e = sp_xcalloc(1, sizeof *e);
+  e->name = sp_xstrdup(name);
+  e->n = -1;
+  e->next = pm_tab[b]; pm_tab[b] = e;
+  return e;
+}
 const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n) {
   if (!name) { *n = 0; return NULL; }
   mtab_enter(c);
   struct pc_entry *e = pc_memo(c, name);
   int kept = e && !mv_n;
-  if (!kept) {
+  if (!kept && (e = pm_memo(c, name))) {
+    if (e->n < 0) pc_build(c, name, &e->cands, &e->n);
+  }
+  else if (!kept) {
     /* scope shape may still change: answer fresh, and keep nothing */
     e = sp_xcalloc(1, sizeof *e);
     pc_build(c, name, &e->cands, &e->n);

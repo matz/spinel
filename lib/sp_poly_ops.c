@@ -494,7 +494,7 @@ sp_int sp_poly_cmp_slow(sp_RbVal a, sp_RbVal b, sp_bool *comparable) {
     if (sp_poly_bsub_cmp(a, b, &_sr, comparable)) return _sr;
   }
   if (SP_UNLIKELY(sp_builtin_cmp_fn != NULL) && a.tag == SP_TAG_OBJ &&
-      (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id)) &&
+      (sp_poly_is_hash_kind(a.cls_id) || sp_poly_is_array_kind(a.cls_id) || a.cls_id == SP_BUILTIN_TIME) &&
       !sp_poly_recur_seen_val(SP_POLY_RECUR_BCMP_PAIR, a.v.p, b)) {
     int _hm = sp_poly_recur_push_val(SP_POLY_RECUR_BCMP_PAIR, a.v.p, b);
     sp_int _hc = 0; sp_bool _hok = FALSE;

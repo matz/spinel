@@ -7107,19 +7107,60 @@ static int lr_body_module_subclassed(const NodeTable *nt, const int *par, int n)
   }
   return 0;
 }
+/* Does a definition the tree spells name the method, whatever a computed send may define besides (elab_names_method)? */
+static int elab_spells_method(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  return !r || (!r->names && !r->recorded && !r->walk) || lr_defines(r, name);
+}
+/* See analyze.h. */
+int elab_block_keeps_self(Compiler *c, int call) {
+  static const char *const iters[] = { "each", "map", "collect", "flat_map", "each_with_index", "each_with_object", "select", "filter",
+    "reject", "filter_map", "find", "detect", "any?", "all?", "none?", "to_h", "inject", "reduce", "each_pair", "times", "upto",
+    "each_slice", "each_cons", "sort_by", "group_by", "partition", "sum", "transform_values", NULL };
+  const char *nm = nt_str(c->nt, call, "name");
+  return nm && nt_ref(c->nt, call, "receiver") >= 0 && str_in(nm, iters) && !elab_spells_method(c, nm) &&
+         !elab_spells_method(c, METHOD_MISSING_NAME);
+}
 /* ...is self at node an instance of a program class, whatever class of the program the walk has reached: in a def
-   directly in a class's body, in no block (which may run with another self)? A computed send there runs no class
-   method and binds no constant (const_set is Module's). In a reopening of Object, Kernel or BasicObject, or of
-   Module, Refinement or Class, self may be a module; so where a class descends from one (lr_body_module_subclassed). */
-static int lr_body_self_instance(const NodeTable *nt, const int *par, int n, int node) {
-  int d = par[node];
+   directly in a class's body, or in the block of a define_method that class's body or a class method of it runs, in no
+   other block (which may run with another self) but a core iterator's (elab_block_keeps_self)? A computed send there
+   runs no class method and binds no constant (const_set is Module's). In a reopening of Object, Kernel or BasicObject,
+   or of Module, Refinement or Class, self may be a module; so where a class descends from one (lr_body_module_subclassed). */
+static int lr_body_self_instance(Compiler *c, const int *par, int n, int node) {
+  const NodeTable *nt = c->nt;
+  int d = par[node], dm = 0;
   while (d >= 0 && d < n && nt_kind(nt, d) != NK_DefNode) {
     NodeKind k = nt_kind(nt, d);
-    if (nt_is_block_kind(k) || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
+    if (k == NK_BlockNode && par[d] >= 0 && par[d] < n && nt_kind(nt, par[d]) == NK_CallNode) {
+      int call = par[d], rv = nt_ref(nt, call, "receiver");
+      if (is_define_method_name(nt_str(nt, call, "name")) && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) &&
+          !elab_spells_method(c, DEFINE_METHOD_NAME)) { dm = 1; d = call; break; }
+      if (!elab_block_keeps_self(c, call)) return 0;
+    }
+    else if (nt_is_block_kind(k) || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
     d = par[d];
   }
-  if (d < 0 || d >= n || nt_ref(nt, d, "receiver") >= 0) return 0;
-  int h = par[d];
+  if (d < 0 || d >= n) return 0;
+  if (dm) {   /* (out to the class method that runs it, `def self.m` or a def of `class << self`, or to the class's body) */
+    while (d >= 0 && d < n && nt_kind(nt, d) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, d))) {
+      NodeKind k = nt_kind(nt, d);
+      if (k == NK_SingletonClassNode || (nt_is_block_kind(k) && (k != NK_BlockNode || par[d] < 0 || nt_kind(nt, par[d]) != NK_CallNode ||
+                                                                 !elab_block_keeps_self(c, par[d])))) return 0;
+      d = par[d];
+    }
+    if (d < 0 || d >= n) return 0;
+    if (nt_kind(nt, d) == NK_DefNode) {
+      int dr = nt_ref(nt, d, "receiver"), up = par[d];
+      if (dr >= 0) { if (nt_kind(nt, dr) != NK_SelfNode) return 0; }
+      else {
+        while (up >= 0 && up < n && (nt_kind(nt, up) == NK_StatementsNode || nt_kind(nt, up) == NK_BeginNode)) up = par[up];
+        if (up < 0 || up >= n || nt_kind(nt, up) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, up, "expression")) != NK_SelfNode) return 0;
+        d = up;
+      }
+    }
+  }
+  else if (nt_ref(nt, d, "receiver") >= 0) return 0;
+  int h = dm && nt_is_class_or_mod_kind(nt_kind(nt, d)) ? d : par[d];
   while (h >= 0 && h < n && !nt_is_class_or_mod_kind(nt_kind(nt, h))) {
     NodeKind k = nt_kind(nt, h);
     if (nt_is_block_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode) return 0;
@@ -7186,7 +7227,7 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
     else if (rself && lr_body_header(nt, par, n, id) >= 0) ani_add(&x->sites, cn, lr_body_header(nt, par, n, id));
     else anh_add(&x->unsure, cn);
     int writer = !a0 && ac >= 1 && lr_built_writer(nt, av[0]);
-    int on_inst = !a0 && rself && (is_send_family(cn) || is_method_object_maker(cn)) && lr_body_self_instance(nt, par, n, id);
+    int on_inst = !a0 && rself && (is_send_family(cn) || is_method_object_maker(cn)) && lr_body_self_instance(c, par, n, id);
     if (on_inst && modsub < 0) modsub = lr_body_module_subclassed(nt, par, n);
     on_inst = on_inst && !modsub;
     if (is_send_family(cn) || is_method_object_maker(cn)) {
@@ -7544,7 +7585,8 @@ static int lr_body_word_barred(Compiler *c, const int *par, int n, int node, LrB
    subclass (lr_body_self_unsure: the call defines on the class it runs on; so in a define_singleton_method's block,
    lr_body_dsm_unsure), for a definer the program's own method
    of its name may answer (an_user_method_reaches: Module's may never run), for a name that is not public where it
-   runs (a section's word or a visibility word around it, lr_body_def_vis; initialize and its kin), and on the instance
+   runs (a section's word or a visibility word around it, lr_body_def_vis; of a define_method the names that bar a
+   def too, lr_kin_barred, of another form initialize and its kin), and on the instance
    side where the program gives an object a singleton method or module (LrBodyNames.osg: the class the analysis
    makes of that object reads its class's methods from the start) */
 static int lr_body_extend_targets(Compiler *c, const int *par, int n, int id, int *out, int cap, int *mod);
@@ -7575,7 +7617,7 @@ static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrB
     const char *cn;
     r->ipn_any = 0;
     for (int k = 0; !r->ipn_any && (cn = elab_call_form_name(c->nt, node, k, b, sizeof b, NULL)); k++)
-      r->ipn_any = lr_kin_name(cn, sg);
+      r->ipn_any = kind == LR_DEFINE_METHOD ? lr_kin_barred(cn, sg) : lr_kin_name(cn, sg);
     r->ipn_node = node + 1;
   }
   return r->ipn_any;
@@ -24398,6 +24440,75 @@ static int lr_mixin_runs_with_class(Compiler *c, const LrClass *kc, const LrMixi
   return 1;
 }
 
+/* Extend lr_plain_decl for a literal array, a visibility change on a
+   preceding def, or a module already present at the class header. */
+static int lr_body_stmt_plain(Compiler *c, int cls, const int *sts, int i, int d) {
+  const NodeTable *nt = c->nt;
+  int st = sts[i], n;
+  if (lr_plain_decl(c, cls, st)) return 1;
+  if (nt_kind(nt, st) == NK_ConstantWriteNode) {
+    int v = nt_ref(nt, st, "value");
+    if (nt_kind(nt, v) == NK_CallNode && sp_streq(nt_str(nt, v, "name"), "freeze") &&
+        nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0 && !lr_defines(c->lrec, "freeze"))
+      v = nt_ref(nt, v, "receiver");
+    if (v < 0 || nt_kind(nt, v) != NK_ArrayNode) return 0;
+    const int *el = nt_arr(nt, v, "elements", &n);
+    for (int j = 0; j < n; j++) {
+      NodeKind k = nt_kind(nt, el[j]);
+      if (k != NK_IntegerNode && k != NK_FloatNode && k != NK_StringNode && k != NK_SymbolNode) return 0;
+    }
+    return 1;
+  }
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  if (!nm || lr_defines(c->lrec, nm)) return 0;
+  const int *av = nt_call_args(nt, st, &n);
+  if (visibility_of_name(nm) > BVIS_MODULE_FUNCTION && n == 1 && nt_kind(nt, av[0]) == NK_SymbolNode) {
+    const char *of = vis_arg_name(nt, av[0]);
+    for (int j = 0; of && j < i; j++)
+      if (nt_kind(nt, sts[j]) == NK_DefNode && sp_streq(nt_str(nt, sts[j], "name"), of)) return 1;
+    return 0;
+  }
+  if (!lr_body_quiet_stmt(c, st)) return 0;
+  for (int j = 0; j < n; j++) if (!lr_module_there_at(c, const_node_class_index(c, av[j]), d)) return 0;
+  return 1;
+}
+static int lr_node_within(const int *par, int np, int node, int d) {
+  for (int g = 0; node >= 0 && node < np && g < 100000; node = par[node], g++) if (node == d) return 1;
+  return 0;
+}
+/* See analyze.h. */
+int elab_class_whole_held(Compiler *c, int cls, int id) {
+  LoadRecord *r = elab_fresh(c);
+  const NodeTable *nt = c->nt;
+  const LrClass *kc = r->recorded && !g_require_unread && !r->names_any && !r->nanon && cls >= 0 && cls < c->nclasses ? lr_class(r, cls) : NULL;
+  int d = kc && kc->nopen == 1 ? kc->open[0].node : -1, n = 0, np;
+  if (d < 0 || nt_kind(nt, d) != NK_ClassNode || lr_header_builtin(r, d)) return 0;
+  int sup = nt_ref(nt, d, "superclass"), body = nt_ref(nt, d, "body");
+  if ((sup >= 0 && !nt_is_const_ref_kind(nt_kind(nt, sup))) || r->names_def_any || r->defs_computed ||
+      nt->has_cext_decls || c->n_cext_extensions || lr_defines(r, "inherited") || lr_defines(r, "const_added") ||
+      lr_warning_runs_code(c) || lr_decl_words_unstable(c, r) || lr_autoloads(c)) return 0;
+  if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *par = elab_node_parents(c, &np);
+  if (lr_node_within(par, np, id, d)) return 0;
+  for (int i = 0; i < r->nhist; i++) {
+    const LrHist *h = &r->hist[i];
+    if (h->a != cls || h->b || lr_key_memo(h->a)) continue;
+    for (int j = 0; j < h->n; j++) if (h->v[j].may || h->v[j].unplaced || !lr_node_within(par, np, h->v[j].node, d)) return 0;
+  }
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *sc = &c->scopes[si];
+    if (sc->class_id != cls || sc->is_cmethod || !sc->name || lr_scope_mixed_in(sc) || name_is_synth_method(c, sc->name) ||
+        sc->entry == ENTRY_DISPATCH) continue;
+    if (!lr_node_within(par, np, sc->def_node, d)) return 0;
+  }
+  const ClassInfo *ki = &c->classes[cls];
+  for (int j = 0; j < ki->naliases; j++) if (!(ki->alias_sg && ki->alias_sg[j])) return 0;
+  const int *sts = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (!lr_body_stmt_plain(c, cls, sts, i, d)) return 0;
+  return 1;
+}
+
 /* Did every mixin the record holds of cls -- its own, its superclasses'
    and those modules' own -- run for sure before call id's window starts?
    Asked where the ancestry as a whole is not known (lr_ancestry_owners:
@@ -36311,6 +36422,21 @@ static int lr_in_uncalled_def(Compiler *c, int id, SpStrIntMap *spelled, int *bu
   }
   return *built == 1 && !sp_strint_get(spelled, dn, 0);
 }
+/* A computed send can dispatch to a constant writer only if the program names it. */
+static int lr_spells_const_writer(const NodeTable *nt) {
+  static const NodeKind kinds[] = { NK_SymbolNode, NK_StringNode };
+  for (int k = 0; k < 2; k++) {
+    int n = 0;
+    const int *v = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n; i++) {
+      const char *w = nt_str(nt, v[i], k ? "content" : "value");
+      /* (an eval or instance_eval of a String writes none, lr_consts_by_value) */
+      if (w && (is_const_set_name(w) || is_autoload_name(w) ||
+                (is_code_eval_name(w) && !sp_streq(w, "eval") && !sp_streq(w, "instance_eval")))) return 1;
+    }
+  }
+  return 0;
+}
 /* Does computed send `id`, whose first forwarded argument is `a0`, run where no constant can be written by it: in an
    instance method written in a class body (`send(@dispatcher[el.type], el, indent)`), with a name for a constant
    that no literal spells? The dispatch has no arm for const_set or autoload of such a name: both raise when it runs.
@@ -36322,6 +36448,7 @@ static int lr_send_writes_no_const(Compiler *c, int id, int a0) {
   const int *par = comp_parent_map(c);
   int d = par[id];
   while (d >= 0 && nt_kind(nt, d) != NK_DefNode) {
+    if (nt_kind(nt, d) == NK_BlockNode && nt_kind(nt, a0) == NK_SplatNode) return 0;
     if (nt_is_class_or_mod_kind(nt_kind(nt, d)) || nt_kind(nt, d) == NK_SingletonClassNode) return 0;
     d = par[d];
   }
@@ -36340,7 +36467,7 @@ static int lr_send_writes_no_const(Compiler *c, int id, int a0) {
    desugar_dynamic_send makes, after the record may have been asked */
 static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
   const NodeTable *nt = c->nt;
-  int hit = 0, n = 0, built = 0;
+  int hit = 0, n = 0, built = 0, writer = -1;
   SpStrIntMap spelled; memset(&spelled, 0, sizeof spelled);
   const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; !hit && i < n; i++) {
@@ -36359,6 +36486,14 @@ static int lr_consts_by_value(Compiler *c, int unheld, int arms) {
         splat = k == NK_SplatNode || k == NK_ForwardingArgumentsNode;
       }
       hit = splat || (an - u >= 2 && !lr_send_writes_no_const(c, v[i], av[u]));
+      /* In a class's instance method, a splat on an implicit send needs
+         the same check: its first value can be a literal after expansion. */
+      if (splat && u == 1 && u < an && nt_kind(nt, av[0]) != NK_SplatNode &&
+          nt_kind(nt, av[u]) == NK_SplatNode && nt_ref(nt, v[i], "receiver") < 0 &&
+          lr_send_writes_no_const(c, v[i], av[u])) {
+        if (writer < 0) writer = lr_spells_const_writer(nt);
+        hit = writer;
+      }
     } else if (is_const_set_name(m) || (unheld && is_autoload_name(m))) {
       hit = lr_call_const_name(nt, v[i], unheld) == NULL;
     } else if (is_code_eval_name(m) && !sp_streq(m, "eval") && !sp_streq(m, "instance_eval")) {
@@ -39953,6 +40088,14 @@ int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
       nt_int(c->nt, m->node, "mixin_anc_cell", 0)) return 1;
   return m->asked && (m->kind == LR_INCLUDE || m->kind == LR_PREPEND) && cls >= 0 && cls < c->nclasses && c->classes[cls].def_node >= 0 &&
          m->open >= 0 ? 1 : lr_mixin_late(c, cls, m);
+}
+/* See analyze.h. */
+int elab_extend_asked(Compiler *c, int cls, const LrMixin *m) {
+  return (m->asked && m->kind == LR_EXTEND) || elab_extend_reopened(c, cls, m);
+}
+int elab_extend_reopened(Compiler *c, int cls, const LrMixin *m) {
+  int made = cls >= 0 && cls < c->nclasses ? c->classes[cls].def_node : -1;
+  return (m->kind == LR_EXTEND || m->kind == LR_SG_PREPEND) && made >= 0 && m->open >= 0 && m->open != made;
 }
 /* ...but for one that is late only as the class's own body asks ahead of it (LrMixin.asked) */
 static int lr_mixin_late(Compiler *c, int cls, const LrMixin *m) {

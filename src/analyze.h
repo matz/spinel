@@ -830,6 +830,10 @@ enum { ELAB_GAIN_METHODS = 1, ELAB_GAIN_INHERITED = 2, ELAB_GAIN_CONSTS = 4, ELA
 /* (what a class-tag arm's emitter reads of its class where no gain changes it, view_class_is: the class itself) */
 enum { ELAB_READ_SETTLED = 16 };
 unsigned elab_class_unsettled(Compiler *c, int cls, unsigned kinds, int id, int keep);
+/* Has class cls all the methods of its own wherever code outside its body holds it, call id's among it? Its one
+   header's body makes them all, and no statement there runs code of the program's or stops the body: who holds the
+   class holds it whole, though the call may run before the class is there. */
+int elab_class_whole_held(Compiler *c, int cls, int id);
 /* every mixin the record holds of cls and its ancestors ran for sure before call id's window (analyze_elab.c) */
 int elab_class_mixins_before(Compiler *c, int cls, int id);
 /* the class whose body is node's lexical scope (cref), which owns a
@@ -1161,6 +1165,10 @@ int elab_mixin_may_not_run(const LrMixin *m);   /* under a condition, after one 
    body that did not make cls (a reopening, `K.include(M)`), which a query on cls itself (`K.ancestors`, `K < M`) can
    run ahead of with no object of cls */
 int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m);
+/* Is m an extend in a reopening of class cls, which a query can run ahead of? */
+int elab_extend_reopened(Compiler *c, int cls, const LrMixin *m);
+/* ...or one behind code of the class's own body that may ask for it (LrMixin.asked)? */
+int elab_extend_asked(Compiler *c, int cls, const LrMixin *m);
 /* Does a superclass of class cls surely have module mod, and its methods (elab_mixin_lost), where statement stmt runs?
    asked: only where code ahead of an
    include or prepend among the superclasses' may ask about it (LrMixin.asked) */
@@ -1628,6 +1636,9 @@ int elab_form_runs(Compiler *c, int node);
    cannot read (a computed one, a send of a definition form, an eval of a
    String)? Yes too while the record is not being made. */
 int elab_names_method(Compiler *c, const char *name);
+/* Does the literal block of call `call` run with the self around it: an iterator of the core classes, of a name neither
+   the program nor a method_missing of its own answers? */
+int elab_block_keeps_self(Compiler *c, int call);
 /* the kinds a walk for `return` asks the jump fact (vp_first_jump): VJ_RETURN,
    with VJ_BLOCKS_AS_PROCS when the program defines a method by a name whose
    builtin binds its literal block's `return` (block_return_binder_names, as

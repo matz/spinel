@@ -754,6 +754,9 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       FX_STOP();
       if (sp_poly_truthy(y)) { *out = find ? v : sp_box_int(i); return 1; }
     }
+    /* The fallback runs after the walk and can add a key. */
+    fx_hash_walked(&fx_seq_mark);
+    fx_seq_mark = -1;
     *out = (find && argc == 1 && argv[0].tag != SP_TAG_NIL) ? fx_send(argv[0], "call", 0, NULL) : sp_box_nil();
     return 1;
   }
@@ -3151,16 +3154,35 @@ static int fx_mv_each_defined(sp_RbVal v) {
   return k && k->cls_id >= FX_CLS_BASE && fx_find_method(k, sp_sym_intern("each")) != NULL;
 }
 
-/* Comparable#==: the same object, else the <=> of the receiver answering 0. */
-static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out) {
-  if (r.tag == arg.tag && r.cls_id == arg.cls_id && r.v.i == arg.v.i) { *out = sp_box_bool(1); return; }
-  sp_RbVal c = fx_send(r, "<=>", 1, &arg);
+/* Whether the <=> of a, of the program, finds a and b equal. */
+static sp_bool fx_comparable_eq_body(sp_RbVal a, sp_RbVal b) {
+  SP_GC_SAVE();
+  sp_RbVal c = fx_send(a, "<=>", 1, &b);
   SP_GC_ROOT_RBVAL(c);
   /* rb_cmpint: nil is false, an Integer is compared with 0, anything else is asked > 0 and < 0 */
   sp_RbVal zero = sp_box_int(0);
-  int eq = c.tag == SP_TAG_INT ? c.v.i == 0
-         : c.tag == SP_TAG_NIL ? 0
-         : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
+  return c.tag == SP_TAG_INT ? c.v.i == 0
+       : c.tag == SP_TAG_NIL ? 0
+       : !sp_poly_truthy(fx_send(c, ">", 1, &zero)) && !sp_poly_truthy(fx_send(c, "<", 1, &zero));
+}
+
+/* Comparable#==: the same object, else the <=> of the receiver answering 0.
+   A <=> that asks == of the same pair again (its super, Object#<=>, does)
+   unwinds to the outermost == of the pair, which answers false
+   (sp_cmp_eq_outer). That landing is deeper in the frame stack than here,
+   and the state of the walker goes back as after a throw (fx_catch). */
+static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out) {
+  if (r.tag == arg.tag && r.cls_id == arg.cls_id && r.v.i == arg.v.i) { *out = sp_box_bool(1); return; }
+  const int depth = fx_fs()->depth, lockmark = fx_lock_depth(), brk_top = sp_brk_top;
+  sp_bool eq = sp_cmp_eq_outer(r, arg, fx_comparable_eq_body);
+  if (fx_fs()->depth != depth) {
+    fx_lock_set_depth(lockmark);
+    sp_brk_top = brk_top;
+    fx_fs()->depth = depth;
+    fx_load_path_landed(__builtin_frame_address(0));
+    L.ctl = FX_CTL_NONE;
+    L.kwhash = NULL;
+  }
   *out = sp_box_bool(eq);
 }
 
@@ -4161,25 +4183,28 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   const sp_Range *g = (const sp_Range *)r.v.p;
   sp_int last = g->excl ? g->last - 1 : g->last;
   sp_int size = g->nobeg || g->noend ? -1 : last >= g->first ? last - g->first + 1 : 0;
+  /* a Float end keeps its exclusion in fe: 2 for `...`, where excl is of the walk (sp_range_new_fend) */
+  const int excl = g->fe ? g->fe == 2 : g->excl != 0;
   if (argc == 0) {
     if (FX_IS("begin") || (FX_IS("first") && !g->nobeg)) {
       *out = g->nobeg ? sp_box_nil() : sp_box_int(g->first);
       return 1;
     }
     if (FX_IS("end")) {
-      *out = g->noend ? sp_box_nil() : g->fe ? sp_box_float(g->fend) : sp_box_int(g->last);
+      *out = g->fe ? sp_box_float(g->fend) : g->noend ? sp_box_nil() : sp_box_int(g->last);
       return 1;
     }
-    if (FX_IS("exclude_end?")) { *out = sp_box_bool(g->excl); return 1; }
+    if (FX_IS("exclude_end?")) { *out = sp_box_bool(excl); return 1; }
     /* min and max of an open Range or of a Float end, as CRuby's range_min
        and range_max; minmax calls max first, as CRuby does */
     if (FX_IS("min") || FX_IS("max") || FX_IS("minmax")) {
       sp_RbVal lo = sp_box_nil(), hi = sp_box_nil();
       if (!FX_IS("min")) {
-        if (g->noend) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
+        /* (a Float end of infinity is an end, and the maximum) */
+        if (g->noend && !g->fe) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
         if (g->fe) {
           if (g->nobeg || (double)g->first <= g->fend) {
-            if (g->excl) sp_raise_cls("TypeError", "cannot exclude non Integer end value");
+            if (excl) sp_raise_cls("TypeError", "cannot exclude non Integer end value");
             hi = sp_box_float(g->fend);
           }
         } else if (g->nobeg || size > 0) {
@@ -4189,7 +4214,7 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       SP_GC_ROOT_RBVAL(hi);
       if (!FX_IS("max")) {
         if (g->nobeg) sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
-        int empty = g->noend ? 0 : g->fe ? ((double)g->first > g->fend || (g->excl && (double)g->first == g->fend))
+        int empty = g->noend ? 0 : g->fe ? ((double)g->first > g->fend || (excl && (double)g->first == g->fend))
                                          : size <= 0;
         if (!empty) lo = sp_box_int(g->first);
       }
@@ -4197,10 +4222,13 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       *out = FX_IS("minmax") ? fx_pair(lo, hi) : FX_IS("min") ? lo : hi;
       return 1;
     }
+    /* an infinite Float end: the size has no bound, and last is the end */
+    if (g->noend && g->fe && !g->nobeg && (FX_IS("size") || FX_IS("count"))) { *out = sp_box_float(HUGE_VAL); return 1; }
+    if (g->fe && FX_IS("last")) { *out = sp_box_float(g->fend); return 1; }
     if (size < 0) return 0;
     if (FX_IS("to_a") || FX_IS("entries")) { *out = sp_box_poly_array(fx_seq_array(r)); return 1; }
     if (FX_IS("size") || FX_IS("count")) { *out = sp_box_int(size); return 1; }
-    if (FX_IS("last")) { *out = g->fe ? sp_box_float(g->fend) : sp_box_int(g->last); return 1; }
+    if (FX_IS("last")) { *out = sp_box_int(g->last); return 1; }
     /* the runtime has the sum of a Range of Integers with no Array of its
        elements, which a long Range has no memory for */
     if (FX_IS("sum")) {

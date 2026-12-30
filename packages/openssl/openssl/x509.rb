@@ -289,6 +289,7 @@ module OpenSSL
 
       def error=(code)
         Native.vstore_set_error(__slot, code)
+        code
       end
 
       def error_string

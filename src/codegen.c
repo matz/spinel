@@ -11624,6 +11624,15 @@ static int proc_does_nonlocal_return(Compiler *c, int create) {
     if (lbk == NK_BlockNode) {
       an_pure_read_begin();
       lifted = a_block_is_lifted(c, create) || a_block_taken_by_class_switch(c, create);
+      /* A computed send owns the literal block shared by its arms. An
+         arm that lifts the block needs the enclosing method's return frame. */
+      int n = 0;
+      const int *arms = nt_arr(c->nt, create, "dyn_send_arms", &n);
+      for (int i = 0; !lifted && i < n; i++) {
+        int arm = arms[i];
+        if (nt_ref(c->nt, arm, "block") == lblk)
+          lifted = a_block_is_lifted(c, arm) || a_block_taken_by_class_switch(c, arm);
+      }
       an_pure_read_end();
     }
     if (lifted)
@@ -18087,7 +18096,9 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
    `case/in` array pattern matches a boxed element against. A Data answers
    #deconstruct with its members but has no #to_a at all, so the to_a dispatch
    deliberately skips it and a nested array sub-pattern never matched a Data
-   element (#3882). Everything else defers to that dispatch. */
+   element (#3882). A Struct answers its members, whatever its #to_a is. No
+   other class has the method: an object with a #to_a or an #each alone is
+   matched by no array pattern. */
 /* The scope whose function a #deconstruct call on class cid runs, and the
    class defining it, else -1. An alias resolves to its target's scope, so
    the C function is named after the scope (`alias deconstruct child_nodes`
@@ -18175,11 +18186,27 @@ void emit_obj_deconstruct_call(Compiler *c, int mi, int dcls, const char *v, Buf
   emit_boxed_ret_call(c, &c->scopes[mi], call.p, b);
   free(call.p);
 }
+/* Does class i answer the builtin #deconstruct, a Struct's or a Data's members? */
+static int members_deconstruct(Compiler *c, int i) {
+  const ClassInfo *ci = &c->classes[i];
+  return (ci->is_data || ci->is_struct) && ci->instantiated && !ci->is_native_class && !cplan_undefined(c, i, 0, "deconstruct");
+}
+/* The helper that asks class i's method_missing for a #deconstruct it has no method for (desugar_conv_method_missing),
+   or mi -1 */
+static CplanClassHook deconstruct_missing(Compiler *c, int i) {
+  if (!c->classes[i].instantiated || c->classes[i].is_native_class || members_deconstruct(c, i) || user_deconstruct_scope(c, i, NULL) >= 0)
+    return (CplanClassHook){ -1, -1 };
+  return cplan_conv_mm_helper(c, i, "deconstruct");
+}
+int comp_deconstruct_missing(Compiler *c, int i) { return deconstruct_missing(c, i).mi >= 0; }
 static int obj_deconstruct_any(Compiler *c) {
+  /* (a Struct's is asked for by a pattern alone: a call of the name has its to_h) */
+  int nap, nfp;
+  nt_nodes_of_kind(c->nt, NK_ArrayPatternNode, &nap);
+  nt_nodes_of_kind(c->nt, NK_FindPatternNode, &nfp);
   for (int i = 0; i < c->nclasses; i++) {
-    if (c->classes[i].is_data && c->classes[i].instantiated && !c->classes[i].is_native_class)
-      return 1;
-    if (user_deconstruct_scope(c, i, NULL) >= 0) return 1;
+    if ((c->classes[i].is_data || nap || nfp) && members_deconstruct(c, i)) return 1;
+    if (user_deconstruct_scope(c, i, NULL) >= 0 || deconstruct_missing(c, i).mi >= 0) return 1;
   }
   return 0;
 }
@@ -18202,10 +18229,12 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
       buf_puts(b, ";\n");
       continue;
     }
-    if (!ci->is_data || !ci->instantiated || ci->is_native_class) continue;
-    emit_members_arm(c, i, "", b);
+    if (!members_deconstruct(c, i)) continue;
+    /* (the arm #to_a has for the same members) */
+    if (!ci->is_data && cplan_struct_to_a_members(c, i) && obj_to_a_any(c, -1, -1)) buf_printf(b, "    case %d: return sp_obj_to_a_fn(v);\n", i);
+    else emit_members_arm(c, i, "", b);
   }
-  buf_puts(b, "    default: return sp_obj_to_a_fn ? sp_obj_to_a_fn(v) : sp_box_nil();\n  }\n}\n");
+  buf_puts(b, "    default: return sp_box_nil();\n  }\n}\n");
   /* ...and an array pattern's: a class's own #deconstruct must answer an
      Array, CRuby's TypeError for anything else (pm_deconstructed) */
   buf_puts(b, "static SP_UNUSED sp_RbVal sp_obj_deconstruct_pm(sp_RbVal v) {\n");
@@ -18213,6 +18242,13 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
   emit_hook_cls_switch(c, b);
   for (int i = 0; i < c->nclasses; i++) {
     int dcls = -1, dmi = user_deconstruct_scope(c, i, &dcls);
+    CplanClassHook mm = deconstruct_missing(c, i);
+    if (mm.mi >= 0) {
+      buf_printf(b, "    case %d: { sp_RbVal _mr = ", i);
+      emit_conv_row_call(c, mm, b);
+      buf_printf(b, "; return _mr.tag == SP_TAG_SYM && _mr.v.i == %d ? sp_box_nil() : sp_pm_deconstructed_chk(_mr); }\n", comp_sym_intern(c, "__mmc_none"));
+      continue;
+    }
     if (dmi < 0) continue;
     buf_printf(b, "    case %d: ", i);
     emit_conv_row_live(c, i, "deconstruct", "return sp_box_nil();", b);
@@ -25698,6 +25734,10 @@ static void emit_native_write_through_dispatch(Compiler *c, Buf *b) {
    directly whenever the object's class is known at the call site, but an
    operand that only reads poly reached sp_poly_binop_bad and raised
    "can't be coerced" instead (#3960). */
+/* The type a #coerce takes the other operand in: its first parameter's, or boxed into the Array of a rest */
+static TyKind coerce_operand_type(Compiler *c, Scope *m) {
+  return m->rest_idx == 0 ? TY_POLY : scope_param_type(c, m, 0);
+}
 /* The emitted #coerce scope for class k in emit_user_coerce_dispatch, or -1 if none. */
 static int class_coerce_arm_scope(Compiler *c, int k, int *defcls_out) {
   if (!c->classes[k].instantiated || !class_coerce_emittable(c, k)) return -1;
@@ -25706,7 +25746,7 @@ static int class_coerce_arm_scope(Compiler *c, int k, int *defcls_out) {
   if (mi < 0) return -1;
   mi = scope_unspliced_fn(c, mi);
   if (mi < 0) return -1;
-  TyKind pt = scope_param_type(c, &c->scopes[mi], 0);
+  TyKind pt = coerce_operand_type(c, &c->scopes[mi]);
   if (pt != TY_POLY && pt != TY_INT && pt != TY_FLOAT) return -1;
   if (defcls_out) *defcls_out = defcls;
   return mi;
@@ -25721,7 +25761,7 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
     int mi = class_coerce_arm_scope(c, k, &defcls);
     if (mi < 0) continue;
     Scope *cm = &c->scopes[mi];
-    TyKind pt = scope_param_type(c, cm, 0);
+    TyKind pt = coerce_operand_type(c, cm);
     /* the parameter takes the boxed numeric receiver; a narrower slot would
        have to be unboxed, and only the poly and numeric shapes can be */
     const char *arg;
@@ -31050,6 +31090,11 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
                   "  for (int _i = %d; _i < argc; _i++) sp_PolyArray_push(_rest, argv[_i]);\n"
                   "  sp_RbVal _restv = sp_box_poly_array(_rest);\n", rest_at);
   else fw_rest = 0;
+  int fwd = ext_fwd_callee(c, ci, s, NULL);
+  if (fw_kw && fwd >= 0) emit_ext_keyword_checks(c, ci, fwd, "_kw", b);
+  unsigned long long back = 0;   /* the arguments whose copy can be the result (emit_ext_param_back) */
+  char slots[64][16];
+  TyKind kinds[64] = {0};   /* of the Arrays and the Hashes among them */
   for (int p = 0; p < sc->nparams; p++) {
     LocalVar *lv = scope_local(sc, sc->pnames[p]);
     char ex[32], nm[16];
@@ -31063,6 +31108,9 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
       char cn[16];
       snprintf(cn, sizeof cn, "_c%d", p);
       ext_thunk_arg(c, fill, ex, cn, b);
+      snprintf(slots[p < 64 ? p : 63], sizeof slots[0], "%s", cn);
+      if (p < 64 && (ty_is_array(fill->type) || ty_is_hash(fill->type))) kinds[p] = fill->type;
+      if (emit_ext_param_check(c, ci, fwd, c->scopes[fwd].pnames[p], ex, p < 64 ? cn : NULL, p, b)) back |= 1ull << p;
       buf_printf(b, "  sp_RbVal %s = ", nm);
       if (slot_is_oint(fill)) buf_printf(b, "%s(%s)", oint_box(fill->type), cn);
       else emit_boxed_repr(c, repr_of_slot(c, fill), cn, b);
@@ -31070,6 +31118,17 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
       continue;
     }
     ext_thunk_arg(c, lv, ex, nm, b);
+    snprintf(slots[p < 64 ? p : 63], sizeof slots[0], "%s", nm);
+    if (p < 64 && (ty_is_array(lv->type) || ty_is_hash(lv->type))) kinds[p] = lv->type;
+    if (emit_ext_param_check(c, ci, s, sc->pnames[p], ex, p < 64 ? nm : NULL, p, b)) back |= 1ull << p;
+  }
+  for (int p = 0; p < sc->nparams && p < 64; p++) {   /* (one object given twice is one copy) */
+    for (int q = 0; (back >> p & 1) && q < sc->nparams && q < 64; q++) {
+      if (q == p || (q < p && (back >> q & 1)) || !kinds[q] || kinds[q] != kinds[p]) continue;
+      buf_printf(b, "  if (_w%d.tag != SP_TAG_NIL && argv[%d].tag == SP_TAG_OBJ && argv[%d].v.p == argv[%d].v.p) {\n    %s = %s;\n", p, q, q, p, slots[q], slots[p]);
+      if (slots[q][1] == 'c') buf_printf(b, "    _a%d = _a%d;\n", q, p);
+      buf_puts(b, "  }\n");
+    }
   }
   /* the call */
   Buf call; memset(&call, 0, sizeof call);
@@ -31086,7 +31145,16 @@ static void ext_emit_method_thunk(Compiler *c, int ci, int s, Buf *b) {
   }
   for (int p = 0; p < sc->nparams; p++) { buf_printf(&call, "%s_a%d", sep, p); sep = ", "; }
   buf_puts(&call, ")");
-  if (method_is_void(sc)) buf_printf(b, "  %s;\n  return sp_box_nil();\n}\n", call.p);
+  if (back && !method_is_void(sc) && !method_ret_is_oint(sc)) {
+    Buf r; memset(&r, 0, sizeof r);
+    const char *at[64];
+    for (int p = 0; p < 64; p++) at[p] = slots[p];
+    if (sc->ret == TY_POLY) buf_puts(&r, call.p);
+    else emit_boxed_repr(c, repr_rendered(c, sc->ret, repr_method_ret_is_handle(sc)), call.p, &r);
+    emit_ext_param_back(back, at, r.p, b);
+    free(r.p);
+  }
+  else if (method_is_void(sc)) buf_printf(b, "  %s;\n  return sp_box_nil();\n}\n", call.p);
   else if (method_ret_is_oint(sc))
     buf_printf(b, "  return %s(%s);\n}\n", oint_box(sc->ret), call.p);
   else if (sc->ret == TY_POLY) buf_printf(b, "  return %s;\n}\n", call.p);   /* boxed already */
@@ -32598,7 +32666,7 @@ static AncRawEv *anc_collect_raw_events(Compiler *c, int *n_raw_out, int *any_gu
       int prep = mx[g].kind == LR_PREPEND;
       int cell = 0;
       for (int x = g; x < ge; x++) {
-        if (!elab_mixin_anc_late(c, ci, &mx[x])) continue;
+        if (!elab_mixin_anc_late(c, ci, &mx[x]) && !elab_extend_asked(c, ci, &mx[x])) continue;
         cell = (int)nt_int(c->nt, mx[x].node, "mixin_anc_cell", 0);
         break;
       }

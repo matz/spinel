@@ -17505,7 +17505,10 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   const char *nm = nt_str(nt, id, "name");
   int blk = nt_ref(nt, id, "block");
   int to_each = an > 0 && enum_each_args_name(nm);
-  if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode)) return 0;
+  /* (a forwarded `&b`, a local, is read again by each arm: a send by a run-time name keeps the one its caller gave) */
+  int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  int fwd = bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode;
+  if (an > 1 || nt_argv_has_splat(nt, av, an) || (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && !fwd)) return 0;
   /* (enum_lazy_source's) */
   if (sp_streq(nm, "lazy")) return 0;
   if (an == 1 && (nt_kind(nt, av[0]) == NK_KeywordHashNode || nt_kind(nt, av[0]) == NK_BlockArgumentNode)) return 0;

@@ -1,0 +1,72 @@
+4
+4
+3
+3
+7
+7
+[4, 3]
+[4, 3]
+[4]
+false
+7
+[5, 4]
+[5, 4]
+9
+9
+[4, 3]
+[4, 3]
+[3, 4]
+[3, 4]
+12
+4
+nil
+[5, 4]
+:enum
+undefined method 'first' for an instance of Gone
+undefined method 'first' for an instance of Gone
+undefined method 'min' for an instance of Gone
+undefined method 'min' for an instance of Gone
+undefined method 'sum' for an instance of Gone
+undefined method 'sum' for an instance of Gone
+undefined method 'to_a' for an instance of Gone
+undefined method 'to_a' for an instance of Gone
+undefined method 'first' for an instance of Gone
+undefined method 'include?' for an instance of Gone
+undefined method 'inject' for an instance of Gone
+undefined method 'map' for an instance of Gone
+undefined method 'map' for an instance of Gone
+undefined method 'sum' for an instance of Gone
+undefined method 'sum' for an instance of Gone
+undefined method 'select' for an instance of Gone
+undefined method 'select' for an instance of Gone
+undefined method 'sort_by' for an instance of Gone
+undefined method 'sort_by' for an instance of Gone
+undefined method 'inject' for an instance of Gone
+undefined method 'min' for an instance of Gone
+undefined method 'each_slice' for an instance of Gone
+undefined method 'map' for an instance of Gone
+undefined method 'map' for an instance of Gone
+2
+2
+1
+1
+3
+3
+[2, 1]
+[2, 1]
+[2]
+true
+3
+[3, 2]
+[3, 2]
+5
+5
+[2, 1]
+[2, 1]
+[1, 2]
+[1, 2]
+2
+2
+nil
+[3, 2]
+:enum

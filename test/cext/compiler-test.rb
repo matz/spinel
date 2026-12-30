@@ -122,6 +122,7 @@ def cruby_oracle(name, assembly: [], cc: nil, program: name)
 end
 cruby_oracle('display')
 cruby_oracle('dispatch')
+cruby_oracle('numnew')
 cruby_oracle('object_class')
 cruby_oracle('numbers')
 cruby_oracle('types')

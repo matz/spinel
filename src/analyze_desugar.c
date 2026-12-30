@@ -18529,7 +18529,7 @@ static int dsend_mm_name_late(Compiler *c, int k, int mm, const char *nm) {
 }
 static void dsend_mm_late_names(Compiler *c, char ***names, int *n, int *cap, ANameHash *seen, DsendMmBlocks *blocks) {
   for (int k = 0; k < c->nclasses; k++) {
-    int mm = comp_class_is_module(c, &c->classes[k]) ? -1 : comp_method_in_chain(c, k, "method_missing", NULL);
+    int mm = comp_class_is_module(c, &c->classes[k]) ? -1 : cplan_mm_owner(c, -1, k, 0).hook;
     if (mm < 0 || c->scopes[mm].def_node < 0) continue;
     for (int s = 0; s < c->nscopes; s++) {
       const Scope *sc = &c->scopes[s];

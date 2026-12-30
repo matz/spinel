@@ -40974,12 +40974,19 @@ static int lr_inherited_stands(Compiler *c, const LrHist *h, int owner) {
   int np;
   const int *par = elab_node_parents(c, &np);
   int first = c->classes[owner].def_node;
-  /* (a class written inside that body reads it before the body's later words ran) */
+  /* (a class between the two may answer the name its own way, reopened after the word's class was written) */
+  for (int k = an_class_parent(c, h->a), d = 0; k >= 0 && k != owner && d < c->nclasses; k = an_class_parent(c, k), d++)
+    if (lr_hist(c->lrec, k, h->b, h->name, 0)) return 0;
+  /* (a class written inside that body reads it before the body's later words ran: they must all stand ahead of it) */
+  int nested = 0;
   for (int a = c->classes[h->a].def_node; a >= 0 && a < np; a = par[a])
-    if (a != c->classes[h->a].def_node && a == first) return 0;
+    if (a != c->classes[h->a].def_node && a == first) nested = 1;
+  LoadPoint inner = elab_point_of(c, c->classes[h->a].def_node);
+  if (nested && inner.region < 0) return 0;
   for (int i = 0; i < o->n; i++) {
     const LrDef *v = &o->v[i];
     if (v->unplaced || v->body || v->may || v->node < 0 || v->node >= np) return 0;
+    if (nested && elab_cmp(elab_point_of(c, v->node), inner) != PROG_BEFORE) return 0;
     int a = par[v->node];
     while (a >= 0 && a < np && nt_kind(c->nt, a) != NK_ClassNode && nt_kind(c->nt, a) != NK_ModuleNode &&
            nt_kind(c->nt, a) != NK_SingletonClassNode && nt_kind(c->nt, a) != NK_DefNode)

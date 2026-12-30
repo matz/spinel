@@ -57398,6 +57398,9 @@ static int xce_walk(NodeTable *nt, int n, int top, int may, int val) {
 int desugar_toplevel_cond_extend(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (nt_str_is(nt, d, "name", "extend")) return 0;
+  /* (nor where an alias, a define_method or the like is given the name: a module extended may bring that one) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (nt_str_is(nt, s, "value", "extend")) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, s) if (nt_str_is(nt, s, "content", "extend")) return 0;
   int n = 0, changed = 0;
   int list = nt_ref(nt, nt->root_id, "statements");
   for (int i = 0; nt_arr(nt, list, "body", &n) && i < n; i++) changed |= xce_walk(nt, nt_arr(nt, list, "body", &n)[i], i, 0, 0);

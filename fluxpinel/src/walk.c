@@ -1193,6 +1193,9 @@ static int fx_singleton_query(sp_RbVal r, const char *name, int argc, sp_RbVal *
   return fx_singleton_core(r, name, argc, argv, NULL, out);
 }
 
+static int fx_eval_block(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                         sp_RbVal *out);
+
 /* Calls the method m. at is the entry of the ancestors where a super found
    m, and NULL for a call: a super in m goes on after that entry
    (fx_find_super). */
@@ -1237,6 +1240,8 @@ static sp_RbVal fx_invoke_at(const FxMethod *m, const FxEntry *at, sp_RbVal self
       if (fx_iter(self, name, argc, argv, blk, &out)) return out;
     }
     if (m->bound_mod == FX_BOUND_ENUM && fx_enum_core_of(self, name, argc, argv, blk, &out, 1)) return out;
+    if ((!strcmp(name, "instance_eval") || !strcmp(name, "instance_exec")) &&
+        fx_eval_block(self, name, argc, argv, blk, &out)) return out;
     if (m->bound_mod == FX_BOUND_CMP && argc == 1 && !strcmp(name, "==")) {
       fx_comparable_eq(self, argv[0], &out);
       return out;
@@ -1530,16 +1535,16 @@ static int fx_eval_string_on(FxFrame *under, sp_RbVal r, const char *name, int a
 
 /* Whether the program defines a method of the name sym on recv: on the
    class (from an extend) for a class, or on the object. */
-static int fx_own_method(sp_RbVal recv, sp_sym sym) {
+static const FxMethod *fx_own_method(sp_RbVal recv, sp_sym sym) {
   FxClass *k = fx_class_value(recv);
-  return k ? fx_find_smethod(k, sym) != NULL : fx_find_method(fx_lookup_class(recv), sym) != NULL;
+  return k ? fx_find_smethod(k, sym) : fx_find_method(fx_lookup_class(recv), sym);
 }
 
 /* The same at a call node, with the frame of the call for the locals of
    the caller, unless the program defines a method of the name on the
    receiver. A send, __send__ or public_send of one of the names at the
    node is the same call. */
-static int fx_eval_string_call(FxFrame *f, sp_RbVal recv, sp_sym sym, int argc, sp_RbVal *argv, sp_RbVal *out) {
+static int fx_eval_string_call(FxFrame *f, const pm_call_node_t *c, sp_RbVal recv, sp_sym sym, int argc, sp_RbVal *argv, sp_RbVal *out) {
   static struct { int ready; sp_sym inst, cls, mod, send, usend, psend; } s;
   if (SP_UNLIKELY(!s.ready)) {
     s.inst = sp_sym_intern("instance_eval");
@@ -1560,7 +1565,14 @@ static int fx_eval_string_call(FxFrame *f, sp_RbVal recv, sp_sym sym, int argc, 
   }
   if (sym != s.inst && sym != s.cls && sym != s.mod) return 0;
   /* the program's own method of the name, or its own send, takes the call */
-  if (fx_own_method(recv, sym) || (via != sym && fx_own_method(recv, via))) return 0;
+  if (via != sym && fx_own_method(recv, via)) return 0;
+  const FxMethod *m = fx_own_method(recv, sym);
+  if (m) {
+    if (sym != s.inst || m->kind != FX_M_BUILTIN || m->builtin != FX_NO_SYM) return 0;
+    /* A visibility entry still evaluates the string in the caller's frame. */
+    if (m->vis != FX_VIS_PUBLIC && (via == s.psend ||
+        (via == sym && c->receiver && !PM_NODE_TYPE_P(c->receiver, PM_SELF_NODE)))) return 0;
+  }
   return fx_eval_string_on(f, recv, sp_sym_to_s(sym), argc, argv, out);
 }
 
@@ -2170,6 +2182,7 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
    FILE:LINE)" of the call under evaluation in the frame f, as CRuby names
    it; "(eval)" for a frame with no call yet. */
 static const char *fx_eval_source_name(const FxFrame *f) {
+  if (!f) return fx_eval_source_name_top();
   const pm_node_t *at = f->fs->tr[f->depth].at;
   if (!at) return SPL("(eval)");
   return sp_sprintf("(eval at %s:%d)", fx_source_of(at)->path, fx_line(at));
@@ -2398,7 +2411,7 @@ static sp_RbVal fx_call(FxFrame *f, const pm_call_node_t *c) {
       fx_refined_call(cc, (const pm_node_t *)c, c->receiver ? recv : f->self, sym, argc, argv, blk, &v)) {
   } else if (c->receiver && !blk && !kw && !(cc->dyn && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_STRBUF) &&
              fx_fast_call(recv, sym, argc, argv, &v)) {
-  } else if (!blk && !kw && fx_eval_string_call(f, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
+  } else if (!blk && !kw && fx_eval_string_call(f, c, c->receiver ? recv : f->self, sym, argc, argv, &v)) {
   } else if ((!c->receiver || fx_is_kernel(recv)) && !blk &&
              fx_load_call((const pm_node_t *)c, f->self, c->receiver != NULL, name, argc, argv, &v)) {
   } else if (fx_binding_call(f, (const pm_node_t *)c, c->receiver != NULL, recv, name, argc, blk, &v)) {

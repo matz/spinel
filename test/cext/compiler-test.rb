@@ -132,6 +132,7 @@ end
 cruby_oracle('arywrite')
 cruby_oracle('display')
 cruby_oracle('lenint')
+cruby_oracle('initbuf')
 cruby_oracle('proccall')
 cruby_oracle('cstreams')
 cruby_oracle('ioprint')

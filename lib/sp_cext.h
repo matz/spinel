@@ -65,6 +65,7 @@ void *sp_cext_allocate(sp_cext_extension *, int, int);
 sp_RbVal sp_cext_duplicate(sp_RbVal, int);
 extern void *(*sp_cext_class_alloc_fn)(int);
 extern sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
+extern const char *(*sp_cext_mod_name_fn)(sp_Class);
 extern void *(*sp_cext_object_alloc_fn)(int);
 extern int (*sp_cext_data_class_fn)(int);
 /* catch and throw over the generated unit's catch stack (rb_catch, rb_throw,

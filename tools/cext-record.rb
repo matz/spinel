@@ -192,7 +192,7 @@ module CextRecord
     sp_cext_integer_sign sp_cext_integer_type_p sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
     sp_cext_scan_digits
     sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
-    sp_cext_struct_get sp_cext_to_str sp_st_murmur_finish sp_st_murmur_step
+    sp_cext_struct_get sp_cext_to_str sp_st_bucket sp_st_murmur_finish sp_st_murmur_step sp_st_rebuild
   ].freeze
   # Each hands back a value the closed host does not hold: a constant or a
   # class by a name (rb_const_get and rb_path2class are closed for a literal

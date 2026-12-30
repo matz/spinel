@@ -225,6 +225,7 @@ const char *sp_hash_key_from_bytes(const char *data, size_t len, int bin) {
 const char *sp_hash_key_from_str(const char *data) {
   size_t len = sp_str_byte_len(data);
   int bin = sp_str_is_binary(data);
+  int ascii_name = sp_str_ascii_name(data);
   /* the source is read again after the copy allocates, so root it here:
      a caller may hold only the handle, whose payload another thread's
      growth can retire under the allocation's collection */
@@ -259,6 +260,7 @@ const char *sp_hash_key_from_str(const char *data) {
     }
   }
   sp_String *h = sp_hash_key_new(data, len);
+  h->ascii_name = ascii_name;
   if (bin) { h->binary = 1; sp_fd_publish(h); if (len == 0) sp_fd_mark_ascii7(h); }
   sp_String_freeze(h);
   if (sh && sp_str_marker_load(data) == m && sh->len == len &&

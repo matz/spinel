@@ -1398,6 +1398,9 @@ struct CtMacroFacts {
   unsigned char *changed;
   int n, cap;
   ElabMade made;
+  /* the core classes a macro's checks name (ct_macro_core_class): the nodes read so far, and what they say of each:
+     1 the program binds another constant of the name, 2 it may give the class a === of its own */
+  struct { const char *name; int seen, says; } *core; int ncore;
   signed char texts;   /* ct_may_write_text's answer: 1 no, 2 yes, 0 until asked */
   /* a macro call left as written whose run the evaluator followed, and
      the instance variables of self it writes when it runs */
@@ -1563,7 +1566,9 @@ void ct_macro_facts_free(struct CtMacroFacts *f) {
   free(f->both);
   for (int i = 0; i < f->ntouch; i++) { free(f->touch[i].iv); free(f->touch[i].wr); }
   free(f->touch);
-  free(f->ran); free(f->changed); free(f->parent); free(f);
+  free(f->ran); free(f->changed); free(f->parent);
+  for (int i = 0; i < f->ncore; i++) free((char *)f->core[i].name);
+  free(f->core); free(f);
 }
 
 /* put name nm in set s, one of f's two, and among both where the other has it */
@@ -2585,6 +2590,62 @@ static int ct_macro_const(void *host, int node, Mv *out) {
     return 0;
   *out = v.mv;
   return 1;
+}
+
+/* What node id says of core class n (CtMacroFacts.core): 1 it binds another constant of the name, 2 it may give the
+   class a === of its own (`def Symbol.===`, a `class << Symbol`, a call on the constant that may make one) */
+static int ct_core_class_says(const NodeTable *nt, const struct CtMacroFacts *f, int id, const char *n) {
+  NodeKind k = nt_kind(nt, id);
+  unsigned t = nt_kind_traits(k);
+  if (nt_is_class_or_mod_kind(k)) {
+    int cp = nt_ref(nt, id, "constant_path");
+    const char *l = scg_const_name(nt, cp);
+    if (!l || !sp_streq(l, n)) return 0;
+    /* (`class Symbol` at the top level reopens it, wherever the file does; one in a class or a module is another) */
+    if (nt_kind(nt, cp) != NK_ConstantReadNode || id >= f->count) return 1;
+    for (int u = f->parent[id]; u >= 0; u = f->parent[u])
+      if (nt_is_class_or_mod_kind(nt_kind(nt, u)) || nt_kind(nt, u) == NK_SingletonClassNode) return 1;
+    return 0;
+  }
+  if ((t & NTK_CONST_SLOT) && (t & NTK_ANY_WRITE)) {
+    int tg = nt_ref(nt, id, "target");
+    const char *w = nt_str(nt, tg >= 0 ? tg : id, "name");
+    return !w || sp_streq(w, n);
+  }
+  if (k != NK_CallNode && k != NK_DefNode && k != NK_SingletonClassNode) return 0;
+  int r = nt_ref(nt, id, k == NK_SingletonClassNode ? "expression" : "receiver");
+  const char *m = k == NK_SingletonClassNode ? NULL : nt_str(nt, id, "name");
+  if (k == NK_CallNode) {
+    if (is_const_set_name(m)) {
+      int ac = 0;
+      const int *av = nt_call_args(nt, id, &ac);
+      const char *w = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
+      return w && sp_streq(w, n);
+    }
+    if (!m || !(is_extend_name(m) || is_define_singleton_method_name(m) || is_send_family(m) || sp_streq(m, "singleton_class") ||
+                sp_streq(m, "instance_eval") || sp_streq(m, "instance_exec") || sp_streq(m, "class_eval") || sp_streq(m, "class_exec"))) return 0;
+  }
+  if (r < 0) return 0;
+  if (nt_is_const_ref_kind(nt_kind(nt, r))) return sp_streq(nt_str(nt, r, "name"), n) ? 2 : 0;
+  return k == NK_DefNode && m && sp_streq(m, "===") && nt_kind(nt, r) == NK_SelfNode ? 2 : 0;
+}
+/* Is constant read `node` the core class or module of its name (CtEnv.self_core_class)? Not where the program binds
+   any other constant of the name, in whatever scope. */
+static int ct_macro_core_class(void *host, int node, int eqq) {
+  CtMacroHost *m = host;
+  const NodeTable *nt = m->c->nt;
+  const char *n = nt_str(nt, node, "name");
+  if (!n || !m->h || (!is_builtin_class_name(n) && !sp_streq(n, "Comparable") && !sp_streq(n, "Enumerable"))) return 0;
+  struct CtMacroFacts *f = ct_macro_facts(m->c, m->h);
+  int i = 0;
+  while (i < f->ncore && !sp_streq(f->core[i].name, n)) i++;
+  if (i == f->ncore) {
+    f->core = sp_xrealloc(f->core, sizeof *f->core * (size_t)(i + 1));
+    f->core[i].name = sp_xstrdup(n); f->core[i].seen = f->core[i].says = 0;
+    f->ncore++;
+  }
+  for (; f->core[i].seen < nt->count; f->core[i].seen++) f->core[i].says |= ct_core_class_says(nt, f, f->core[i].seen, n);
+  return !(f->core[i].says & (eqq ? 3 : 1));
 }
 
 /* The code a macro's effect becomes, read in macro frame `frame` at block
@@ -5539,7 +5600,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   }
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
-  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const;
+  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_super = ct_macro_super; e.self_responds = ct_macro_responds; e.self_method_defined = ct_macro_method_defined; e.self_const = ct_macro_const; e.self_core_class = ct_macro_core_class;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
   e.raise_plain = raise_plain;

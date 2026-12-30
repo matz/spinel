@@ -3078,7 +3078,7 @@ static int is_setjmp_construct(Compiler *c, int id) {
   return (k == NK_BeginNode && begin_has_handler(c->nt, id) && !an_begin_elides_setjmp(c, id)) ||
          (k == NK_RescueModifierNode && !an_rescue_mod_elides_setjmp(c, id)) ||
          is_stopiter_loop(c, id) || is_catch_call(c, id) || is_heavy_brk_call(c, id) ||
-         is_enum_stream_walk(c, id) || is_enum_pull_walk(c, id);
+         is_enum_stream_walk(c, id) || is_enum_pull_walk(c, id) || is_lazy_run_region(c, id);
 }
 
 /* Does scope `si` itself emit a setjmp: one of the constructs above, or a

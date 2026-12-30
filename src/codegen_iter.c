@@ -9448,6 +9448,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
      with g_sn_skip set, and that pass has to lower normally. */
   if (nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id &&
       recv >= 0 && repr_of(c, recv).kind == RK_BOXED) return 0;
+  /* (a lazy chain held in a local has no value to walk: the call fuses it, emit_lazy_pipeline_expr) */
+  if (an_lazy_each_fuses(c, id)) return 0;
   /* CRuby checks arity and argument classes at dispatch, before the
      iteration starts: a loop emitted here never reaches emit_call, so both
      guards run here too (3.step(4, 1, 2) { } ran the loop with the extra

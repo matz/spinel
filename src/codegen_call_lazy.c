@@ -594,6 +594,7 @@ typedef struct {
   int src_is_range, src_is_intarr, src_is_enum, src_is_poly, src_is_srange, src_is_frange, src_is_arr;
   int excl, endless, right, left_n, src_range_literal, trange;
   int tres, tn, tlo, lo_bind, thi, hi_bind, tsrc, tesrc, src_bind, tloop, tv, tenum, tenum_fib;
+  PolyWalkRegion region;   /* (around the loop, where a run is closed however a block leaves it) */
   char vbuf[24];
   char cbuf[64];
   char source_pair[24];
@@ -1015,6 +1016,24 @@ static void lazy_pipe_emit_stage_inits(LazyPipeCtx *P, int ie_cnt, int ie_sw, in
   }
 }
 
+/* See codegen_internal.h. */
+int is_lazy_run_region(Compiler *c, int id) {
+  return nt_kind(c->nt, id) == NK_CallNode && an_program_sees_close(c) &&
+         (an_lazy_terminal_fuses(c->nt, id) || an_lazy_each_fuses(c, id));
+}
+/* An early exit (`break`, `return`, `raise`, `throw`) from a block of the
+   chain leaves an Enumerator source's run suspended: the loop stands in an
+   ensure region that closes it. (A zipped run stays open there, in CRuby too.) */
+static void lazy_pipe_region_open(LazyPipeCtx *P) {
+  P->region.loop = g_cg.loop;
+  if (g_exc_abort || g_cg.fn.ensure_depth >= MAX_ENSURE_DEPTH || !is_lazy_run_region(P->c, P->id)) return;
+  P->region.eid = ++g_tmp;
+  emit_walk_ensure_open(P->c, P->region.eid, g_pre, g_indent);
+  /* (an ensure in a block ends its own jumps there, not in this region) */
+  g_cg.loop.exc_base = g_cg.fn.exc_frame_depth; g_cg.loop.rescue_base = g_cg.fn.rescue_save_depth;
+  g_cg.loop.ensure_base = g_cg.fn.ensure_depth;
+}
+
 /* Emit the source loop header, item binding into _t<P->tv>, and (for
    Enumerator sources) pair-projection state. Returns the initial pair expr. */
 static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
@@ -1142,6 +1161,7 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
                te, te, tf, te, tf);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = 0;\n", tidx);
+    lazy_pipe_region_open(P);
     emit_indent(g_pre, g_indent);
     if (*limit) buf_printf(g_pre, "for (; 1%s;) {\n", limit);
     else buf_puts(g_pre, "for (;;) {\n");
@@ -1403,9 +1423,15 @@ static void lazy_pipe_emit_epilogue(const LazyPipeCtx *P, Buf *b) {
     buf_printf(g_pre, "sp_PolyArray_push(_t%d, %s);\n", P->tres, P->vbuf);
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  EnsureCtx completed;
+  if (P->region.eid) completed = emit_walk_ensure_cleanup(P->region.eid, g_pre, g_indent);
   if (P->tenum) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d);\n", P->tenum, P->tenum_fib);
+  }
+  if (P->region.eid) {
+    emit_walk_ensure_finish(P->c, &completed, g_pre, g_indent);
+    g_cg.loop = P->region.loop;
   }
   for (int oi = 0; oi < P->nops; oi++) {
     if (P->ops[oi].kind != OP_ZIP) continue;

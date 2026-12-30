@@ -719,6 +719,15 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = fx_walk_answer(r, s.src);
     return 1;
   }
+  if (FX_IS("each_index") && fx_is_array(r)) {
+    if (argc) fx_arity_error(argc, 0, 0, 0);
+    for (sp_int i = 0; i < sp_poly_length(r); i++) {
+      fx_y1(blk, sp_box_int(i));
+      FX_STOP();
+    }
+    *out = r;
+    return 1;
+  }
   if (argc == 0 && FX_IS("reverse_each")) {
     acc = fx_seq_array(r);
     /* (from here on a Hash is not walked, its Array is) */

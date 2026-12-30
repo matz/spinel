@@ -511,9 +511,13 @@ VALUE rb_funcallv(VALUE v, ID id, int argc, const VALUE *args) {
     DENIED("rb_funcallv");
 }
 VALUE rb_iv_get(VALUE v, const char *s) { (void)v;(void)s;DENIED("rb_iv_get"); }
-VALUE rb_iv_set(VALUE v, const char *s, VALUE a) { (void)v;(void)s;(void)a;DENIED("rb_iv_set"); }
+VALUE rb_iv_set(VALUE v, const char *s, VALUE a) {
+    Node *n=owner(v,"rb_iv_set");
+    if (n->module<0 || !s || s[0]!='@') DENIED("rb_iv_set");
+    return a;
+}
 VALUE rb_ivar_get(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_get"); }
-VALUE rb_ivar_set(VALUE v, ID id, VALUE a) { (void)v;(void)id;(void)a;DENIED("rb_ivar_set"); }
+VALUE rb_ivar_set(VALUE v, ID id, VALUE a) { return rb_iv_set(v,rb_id2name(id),a); }
 VALUE rb_ivar_defined(VALUE v, ID id) { (void)v;(void)id;DENIED("rb_ivar_defined"); }
 
 VALUE rb_proc_new(rb_block_call_func_t f,VALUE d) { (void)f;(void)d;DENIED("rb_proc_new"); }

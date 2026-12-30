@@ -1,0 +1,11 @@
+true
+[:x, :y]
+[:x, :y]
+names: [:a, :b]
+[:a, :b]
+[:a, :b, :more]
+names: [:c]
+[:c]
+[:c, :other]
+:a
+:c

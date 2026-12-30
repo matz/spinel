@@ -5795,8 +5795,25 @@ static int ct_answer_scalar(Mv v) {
   return v.k == MV_NIL || v.k == MV_TRUE || v.k == MV_FALSE || v.k == MV_SYM || v.k == MV_INT || v.k == MV_FLT ||
          (v.k == MV_STR && v.frozen && v.lit);
 }
-/* Is v, what a macro answered, a value a literal in the call's place gives: a scalar, or an Array of them that
-   nothing else holds (no local a kept block or a statement left as written reads, no instance variable)? */
+/* May code `id` hold on to the object its local nm holds? Text that interpolates it does not. */
+static NtWalkAction ct_may_hold_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  if (nt_kind(nt, id) == NK_EmbeddedStatementsNode) {
+    int st = nt_ref(nt, id, "statements"), n = 0;
+    const int *b = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
+    if (n == 1 && nt_kind(nt, b[0]) == NK_LocalVariableReadNode) return NT_WALK_SKIP;
+  }
+  return nt_kind(nt, id) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, id, "name"), (const char *)ud) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+/* ...effect x, a statement left as written, which runs once, there: nor does a puts, print or p on self */
+static int ct_fx_may_hold(const NodeTable *nt, const CtFx *x, const char *nm) {
+  int code = ct_fx_code(x, nt);
+  if (x->k != CT_FX_RESIDUAL) return ct_reads_name(nt, code, nm);
+  if (nt_kind(nt, code) == NK_CallNode && nt_ref(nt, code, "receiver") < 0 && nt_ref(nt, code, "block") < 0 && is_stmt_output_name(nt_str(nt, code, "name"))) return 0;
+  return nt_walk_preorder(nt, code, ct_may_hold_cb, (void *)nm);
+}
+/* Is v, what a macro answered, a value a literal in the call's place gives: a scalar, or an Array of them that nothing
+   else holds (no local that a kept block, a lambda or a statement left as written may hold on to, no instance variable)? */
 static int ct_answer_literal(const NodeTable *nt, const CtEnv *e, const CtVal *v) {
   if (v->k != CT_VALUE || v->stale) return 0;
   if (v->mv.k != MV_ARR) return ct_answer_scalar(v->mv);
@@ -5805,11 +5822,11 @@ static int ct_answer_literal(const NodeTable *nt, const CtEnv *e, const CtVal *v
   for (int i = 0; i < e->nivar; i++) if (e->ivar[i].v.k == CT_VALUE && mv_shares(e->ivar[i].v.mv, v->mv)) return 0;
   for (int f = 0; f < e->nfx; f++) {
     const CtFx *x = &e->fx[f];
-    if (x->k == CT_FX_ATTR || x->k == CT_FX_LOCAL) continue;
-    if (x->k != CT_FX_DEFINE_METHOD && x->k != CT_FX_RESIDUAL) return 0;
+    if (x->k == CT_FX_ATTR || (x->k == CT_FX_LOCAL && (x->val.k != CT_METHOD || x->nfold))) continue;
+    if (x->k != CT_FX_DEFINE_METHOD && x->k != CT_FX_RESIDUAL && x->k != CT_FX_LOCAL) return 0;
     const CtFrame *fr = &e->frames[x->frame];
     for (int i = 0; i < fr->nloc; i++)
-      if (fr->loc[i].v.k == CT_VALUE && mv_shares(fr->loc[i].v.mv, v->mv) && ct_reads_name(nt, ct_fx_code(x, nt), fr->loc[i].name)) return 0;
+      if (fr->loc[i].v.k == CT_VALUE && mv_shares(fr->loc[i].v.mv, v->mv) && ct_fx_may_hold(nt, x, fr->loc[i].name)) return 0;
   }
   return 1;
 }

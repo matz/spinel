@@ -7136,8 +7136,12 @@ static void *sp_offload_main(void *u) {
   }
   return NULL;
 }
+/* a fork waits for a thread that is changing the free pipes: its child reads them */
+static void sp_offload_atfork_prepare(void) { sp_mutex_rt_lock(&g_off_mu); }
+static void sp_offload_atfork_parent(void) { sp_mutex_rt_unlock(&g_off_mu); }
 /* (a forked child has none of the parent's offload threads) */
 static void sp_offload_atfork_child(void) {
+  sp_mutex_rt_unlock(&g_off_mu);   /* (its count of held locks too) */
   pthread_mutex_init(&g_off_mu, NULL);
   pthread_cond_init(&g_off_cv, NULL);
   g_off_head = g_off_tail = NULL;
@@ -7149,7 +7153,7 @@ static void sp_offload_atfork_child(void) {
 }
 /* PRE: g_off_mu held. 0 when no thread could be made */
 static int sp_offload_spawn_locked(void) {
-  if (!g_off_atfork) { g_off_atfork = 1; pthread_atfork(NULL, NULL, sp_offload_atfork_child); }
+  if (!g_off_atfork) { g_off_atfork = 1; pthread_atfork(sp_offload_atfork_prepare, sp_offload_atfork_parent, sp_offload_atfork_child); }
   pthread_attr_t at;
   pthread_attr_init(&at);
   pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);

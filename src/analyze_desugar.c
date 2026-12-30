@@ -16056,6 +16056,8 @@ static int ostruct_member_written(Compiler *c, const char *name) {
    dispatch has an arm only for the writers of the program's classes. ->
    `(r = x; w = v; r.is_a?(OpenStruct) ? (r[:name] = w) : r.name = w; w)`,
    the receiver and the value each read once, in that order. */
+/* For delete_field beside a method of the same name, only a plain
+   OpenStruct takes the builtin arm. Return the call result on either arm. */
 int desugar_ostruct_boxed_writer(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -16067,7 +16069,9 @@ int desugar_ostruct_boxed_writer(Compiler *c) {
     int recv = nt_ref(nt, id, "receiver");
     if (!nm || recv < 0 || nt_pass_flag(nt, id, NT_PF_OSTRUCT_KEPT) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) continue;
     size_t nml = strlen(nm);
-    if (nml < 2 || nml > 120 || nm[nml - 1] != '=' || !(isalnum((unsigned char)nm[nml - 2]) || nm[nml - 2] == '_')) continue;
+    int del = sp_streq(nm, "delete_field");
+    if (del && !an_user_defines_or_reads(c, nm)) continue;
+    if (!del && (nml < 2 || nml > 120 || nm[nml - 1] != '=' || !(isalnum((unsigned char)nm[nml - 2]) || nm[nml - 2] == '_'))) continue;
     if (!(isalpha((unsigned char)nm[0]) || nm[0] == '_')) continue;
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     if (an != 1 || !av || nt_kind(nt, av[0]) == NK_SplatNode || nt_kind(nt, av[0]) == NK_KeywordHashNode) continue;
@@ -16077,27 +16081,33 @@ int desugar_ostruct_boxed_writer(Compiler *c) {
     char rn[160], vn[160], mem[128];
     snprintf(rn, sizeof rn, "__osw_recv_%s", comp_node_tag(c, id));
     snprintf(vn, sizeof vn, "__osw_val_%s", comp_node_tag(c, id));
-    memcpy(mem, nm, nml - 1); mem[nml - 1] = 0;
     int val = av[0];
     int wr = ast_lvar_write(nt, rn, recv); nt_node_set_int(nt, wr, "depth", 0);
     int wv = ast_lvar_write(nt, vn, val); nt_node_set_int(nt, wv, "depth", 0);
     int r1 = ast_lvar_read(nt, rn), r2 = ast_lvar_read(nt, rn), r3 = ast_lvar_read(nt, rn);
-    int v1 = ast_lvar_read(nt, vn), v2 = ast_lvar_read(nt, vn), v3 = ast_lvar_read(nt, vn);
+    int v1 = ast_lvar_read(nt, vn), v2 = ast_lvar_read(nt, vn), v3 = del ? -1 : ast_lvar_read(nt, vn);
     int rds[6] = { r1, r2, r3, v1, v2, v3 };
-    for (int i = 0; i < 6; i++) nt_node_set_int(nt, rds[i], "depth", 0);
+    for (int i = 0; i < (del ? 5 : 6); i++) nt_node_set_int(nt, rds[i], "depth", 0);
     int kc = ast_const_read(nt, "OpenStruct");
-    int isa = ast_call_args(nt, r1, "is_a?", &kc, 1);
+    int isa = ast_call_args(nt, r1, del ? "instance_of?" : "is_a?", &kc, 1);
     nt_pass_flag_set(nt, isa, NT_PF_OSTRUCT_KEPT);
     nt_mark_builtin_call(nt, isa);
-    int sa[2] = { ast_sym(nt, mem), v1 };
-    int aset = ast_call_args(nt, r2, "[]=", sa, 2);
-    nt_pass_flag_set(nt, aset, NT_PF_OSTRUCT_KEPT);
+    int builtin;
+    if (del) {
+      builtin = ast_call_args(nt, r2, nm, &v1, 1);
+      nt_mark_builtin_call(nt, builtin);
+    } else {
+      memcpy(mem, nm, nml - 1); mem[nml - 1] = 0;
+      int sa[2] = { ast_sym(nt, mem), v1 };
+      builtin = ast_call_args(nt, r2, "[]=", sa, 2);
+    }
+    nt_pass_flag_set(nt, builtin, NT_PF_OSTRUCT_KEPT);
     int kept = ast_call_args(nt, r3, nm, &v2, 1);
     nt_pass_flag_set(nt, kept, NT_PF_OSTRUCT_KEPT);
-    int ifn = disp_choose(nt, isa, aset, kept);
+    int ifn = disp_choose(nt, isa, builtin, kept);
     int body[4] = { wr, wv, ifn, v3 };
     int stmts = nt_new_node(nt, "StatementsNode");
-    nt_node_set_arr(nt, stmts, "body", body, 4);
+    nt_node_set_arr(nt, stmts, "body", body, del ? 3 : 4);
     scope_local_intern(comp_scope_of(c, id), rn);
     scope_local_intern(comp_scope_of(c, id), vn);
     sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);

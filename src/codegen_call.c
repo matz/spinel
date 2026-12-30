@@ -13644,12 +13644,12 @@ static int arity_call_block(Compiler *c, int id, int non_nil, int *argc, int *kw
      probed with a block, so a call with a LITERAL block checks against that
      one (a row the probe could not characterize is the -1 sentinel quartet,
      which never fires). An `&expr` block argument can be nil at runtime,
-     where CRuby applies the bare-call arity: unknowable here, skip -- unless
+     where CRuby applies the bare-call arity: unknowable here, 2 -- unless
      it is typed nil, which is the bare call. */
   int blk = nt_ref(nt, id, "block");
   int with_block = 0;
   if (blk >= 0) {
-    if (nt_call_has_block_arg(nt, id)) { if (!block_arg_typed_nil(c, id)) return -1; }
+    if (nt_call_has_block_arg(nt, id)) { if (!block_arg_typed_nil(c, id)) with_block = 2; }
     else with_block = 1;
   }
   return arity_call_args(c, id, argc, kwh) ? with_block : -1;
@@ -13725,17 +13725,16 @@ static int class_arity_spec_row(Compiler *c, int id, const char *cls, const char
   }
   return 0;
 }
-/* Does call id pass a count CRuby refuses: then exp is the expected range,
-   eval_recv whether the receiver is evaluated first, and given the count
-   CRuby's message gives. */
-static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n, int *eval_recv,
-                           int *given) {
+/* arity_violation's answer, a call whose `&expr` may be a block or nil read as one with a block where either is 1 */
+static int arity_violation_as(Compiler *c, int id, int non_nil, int either, char *exp, size_t n, int *eval_recv,
+                              int *given) {
   const NodeTable *nt = c->nt;
   const char *name = view_swap_name(c, id);
   int recv = nt_ref(nt, id, "receiver");
   if (!name) return 0;
   int argc = 0, kwh, with_block = arity_call_block(c, id, non_nil, &argc, &kwh);
   if (with_block < 0) return 0;
+  if (with_block == 2) with_block = either;
   exp[0] = 0;
   *eval_recv = 1;
   NodeKind rty2_k = nt_kind(nt, recv);
@@ -13885,6 +13884,17 @@ static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n
 #define POLY_ARITY_BUILTINS 22
 #define POLY_ARITY_EVERY 9
 #define POLY_ARITY_MAX (POLY_ARITY_BUILTINS + 7)
+/* Does call id pass a count CRuby refuses: then exp is the expected range,
+   eval_recv whether the receiver is evaluated first, and given the count
+   CRuby's message gives. A call with `&expr` does where the method refuses
+   the count with a block and without one, in the same words. */
+static int arity_violation(Compiler *c, int id, int non_nil, char *exp, size_t n, int *eval_recv,
+                           int *given) {
+  if (!arity_violation_as(c, id, non_nil, 0, exp, n, eval_recv, given)) return 0;
+  if (!nt_call_has_block_arg(c->nt, id) || block_arg_typed_nil(c, id)) return 1;
+  char with[32]; int er, g;
+  return arity_violation_as(c, id, non_nil, 1, with, sizeof with, &er, &g) && sp_streq(with, exp);
+}
 static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
                            char exps[][32], char ntst[][64]);
 static int poly_arity_rows(Compiler *c, int id, const char *name, int with_block, int argc, int kwh, int partial,
@@ -14313,7 +14323,7 @@ static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int p
   /* (a keyword hash the plan counts as a Hash, which poly_arity_rows checks
      every class passes as one; one it counts as nothing would change the
      count the guard words) */
-  if (with_block < 0 || (kwh && cplan_hash_positionals(c, id, 1) != 1)) return 0;
+  if (with_block < 0 || with_block == 2 || (kwh && cplan_hash_positionals(c, id, 1) != 1)) return 0;
   if ((cplan_recv_user_defines(c, name) && !(argc > 0 && !kwh && only_paramless_cmethods(c, name))) ||
       call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* a method_missing anywhere: the classes whose chain answers it, or every
@@ -14851,9 +14861,11 @@ static int emit_case_opts_guard(Compiler *c, int id, Buf *b) {
 int emit_builtin_arity_guard(Compiler *c, int id, Buf *b) {
   char exp[32]; int eval_recv, given;
   if (!arity_violation(c, id, 0, exp, sizeof exp, &eval_recv, &given)) return 0;
-  /* a `&` operand typed nil runs after the arguments, ahead of the raise */
+  /* a `&` operand known to be no block raises its TypeError in the count's place */
+  if (nt_call_has_block_arg(c->nt, id) && emit_ie_non_proc_block(c, id, nt_ref(c->nt, id, "receiver"), nt_ref(c->nt, id, "block"), b)) return 1;
+  /* any other runs, and is checked, after the arguments, ahead of the raise */
   Buf eb; memset(&eb, 0, sizeof eb);
-  if (block_arg_typed_nil(c, id)) emit_block_arg_check_staged(c, id, &eb);
+  if (nt_call_has_block_arg(c->nt, id) && nt_ref(c->nt, nt_ref(c->nt, id, "block"), "expression") >= 0) emit_block_arg_check_staged(c, id, &eb);
   /* One TyKind holds Queue and SizedQueue, and their push takes 1 and 1..2
      (SizedQueue's non_block): the table keeps the wider range, and the
      message is the receiver's own, read off its capacity */

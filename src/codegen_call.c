@@ -24851,7 +24851,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
          dispatch's builtin arms; the skip's re-entry guard is for an arm
          re-entering its own node) */
       int va = view_push_arm(g_arm.pd_skip, g_arm.prbd_skip, 1);
-      if (!cplan_marked_builtin(c, id)) g_arm.facts_call = id + 1;
+      g_arm.facts_call = id + 1;
       /* --int-overflow=promote boxed the prepended method's own Integer
          answer, so the call is poly while the builtin's stays scalar: the
          builtin's answer is emitted as its own type, then boxed. A reflective

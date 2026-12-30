@@ -595,16 +595,18 @@ static void refl_object_own_methods(Compiler *c, int id, int cid, const char *na
   int vm = method_list_vis_mask(name);
   int pub = (vm >> SP_VIS_PUBLIC) & 1, prot = (vm >> SP_VIS_PROTECTED) & 1, priv = (vm >> SP_VIS_PRIVATE) & 1;
   int k = cid;
+  /* (public_methods, private_methods and protected_methods, unlike methods(false) and singleton_methods(false)) */
+  int by_vis = sp_streq(name, "public_methods") || sp_streq(name, "private_methods") || sp_streq(name, "protected_methods");
   mtab_build_enter(c);
   if (c->classes[cid].is_singleton_of) {
-    refl_own_instance_methods(c, cid, pub, prot, priv, 0, r);
+    /* (by_vis: the modules the object is extended with are its own too, and hide the class's method of a name) */
+    refl_own_instance_methods(c, cid, pub, prot, priv, by_vis, r);
     for (int i = 0; i < r->n; i++) r->show[i] |= REFL_OWN;   /* (the object's own, whatever the class's cells say of the name) */
     k = c->classes[cid].is_singleton_of - 1;
   }
   /* (methods(false) and singleton_methods(false) are the singleton methods alone; public_methods(false),
      private_methods(false) and protected_methods(false) add the class's own of their visibility) */
-  if ((sp_streq(name, "public_methods") || sp_streq(name, "private_methods") || sp_streq(name, "protected_methods")) &&
-      k >= 0) {
+  if (by_vis && k >= 0) {
     refl_at(r, id, k, CT_OWN);   /* (the class's own methods ask the plan at the call, as a chain's list does) */
     refl_own_instance_methods(c, k, pub, prot, priv, 0, r);
   }

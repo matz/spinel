@@ -13129,6 +13129,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
         continue;
       }
     }
+    int lo = 1, hi = 0;
+    if (!is_toproc && nt_kind(nt, id) == NK_CallNode && nt_str(nt, id, "name") &&
+        sym_block_override_counts(c, id, &lo, &hi) < 0) continue;
     /* `&s` and `s.to_proc` take the Symbol s holds where they are evaluated:
        the block sends the local __svs_N bound there, not s, which a later
        write -- after the call, or between two of its yields -- would have
@@ -13166,8 +13169,8 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int hop_rest = !is_toproc && recv0 >= 0 && nt_kind(nt, recv0) == NK_CallNode && nt_str(nt, recv0, "enum_hop") &&
                    sp_streq(nt_str(nt, recv0, "name"), "to_a") && cn0 && enum_pair_spread_iter_name(cn0) &&
                    !enum_pair_source_call(nt, recv0);
-    int open = is_toproc || hop_rest ? 0 : sym_block_open(c, id);
-    if (open >= 2 && sym_block_arms(c, id, NULL, sym, 1, open)) npar = 0;
+    int open = is_toproc || hop_rest ? 0 : hi ? hi : sym_block_open(c, id);
+    if (open >= 2 && sym_block_arms(c, id, NULL, sym, lo, open)) npar = 0;
     else if (hop_rest) {
       npar = 0;
       snprintf(pn[0], sizeof pn[0], "__svp_r_%s", comp_node_tag(c, id));

@@ -2426,16 +2426,24 @@ static sp_int sp_tty_sec_to_ds(sp_int vtime) {
     sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)vtime));
   return vtime < 0 ? -1 : vtime * 10;
 }
-#define SP_TTY_SLOTS 16
-static sp_tty_state sp_tty_saved[SP_TTY_SLOTS];
-static int sp_tty_saved_fd[SP_TTY_SLOTS];
-/* 3-state slot lock: 0 = free, 1 = busy (writing or draining), 2 = active. */
-static int sp_tty_saved_state[SP_TTY_SLOTS];
+/* Each block owns one snapshot. Keep the integer handle used by the
+   desugared ensure, including for blocks that finish out of order. Only
+   publication and removal are serialized, never a terminal operation. */
+typedef struct sp_tty_saved {
+  sp_tty_state state;
+  int fd;
+  sp_int slot;
+  struct sp_tty_saved *next;
+} sp_tty_saved;
+static sp_tty_saved *sp_tty_active;
+#ifdef SP_THREADS
+static pthread_mutex_t sp_tty_mu = PTHREAD_MUTEX_INITIALIZER;
+#endif
 sp_int sp_File_tty_mode(sp_File *f, sp_int kind) { return sp_File_tty_mode_ds(f, kind, -1, -1, -1); }
 /* ... with raw's keywords: intr 1 keeps the interrupt keys live (ISIG,
    BRKINT and OPOST stay, as CRuby's set_rawmode with intr: true), min and
    time set the read's VMIN and VTIME; -1 leaves each as the mode has it. */
-sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
+static sp_int sp_tty_change(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds, int save) {
   int fd = sp_io_fd_use(f);
   sp_tty_state t;
   if (sp_tty_get(fd, &t) != 0) {
@@ -2443,53 +2451,54 @@ sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp
     sp_io_fd_unuse(f);
     sp_raise_cls(sp_errno_class_name(e), strerror(e));
   }
-  int slot = -1;
-  for (int i = 0; i < SP_TTY_SLOTS; i++) {
-    int expected = 0;
-    if (SP_ATOMIC_CAS(&sp_tty_saved_state[i], &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-      slot = i;
-      break;
+  sp_tty_saved *saved = NULL;
+  if (save) {
+    saved = malloc(sizeof *saved);
+    if (!saved) {
+      sp_io_fd_unuse(f);
+      sp_oom_die();
     }
+    saved->state = t;
+    saved->fd = fd;
   }
-  if (slot < 0) {
-    sp_io_fd_unuse(f);
-    sp_raise_cls("RuntimeError", "io/console: terminal modes nested too deep");
-  }
-  sp_tty_saved[slot] = t;
-  sp_tty_saved_fd[slot] = fd;
   sp_tty_apply(&t, kind, intr, vmin, vtime_ds);
   int r = sp_tty_put(fd, &t);
   int e = errno;
   sp_io_fd_unuse(f);
   if (r != 0) {
-    SP_ATOMIC_STORE(&sp_tty_saved_state[slot], 0, __ATOMIC_RELEASE);
+    free(saved);
     sp_raise_cls(sp_errno_class_name(e), strerror(e));
   }
-  SP_ATOMIC_STORE(&sp_tty_saved_state[slot], 2, __ATOMIC_RELEASE);
-  return (sp_int)slot;
+  if (!saved) return 0;
+#ifdef SP_THREADS
+  sp_mutex_rt_lock(&sp_tty_mu);
+#endif
+  /* The first gap in the ordered list is a free handle. */
+  sp_int slot = 0;
+  sp_tty_saved **link = &sp_tty_active;
+  while (*link && (*link)->slot == slot) {
+    slot++;
+    link = &(*link)->next;
+  }
+  saved->slot = slot;
+  saved->next = *link;
+  *link = saved;
+#ifdef SP_THREADS
+  sp_mutex_rt_unlock(&sp_tty_mu);
+#endif
+  return slot;
+}
+sp_int sp_File_tty_mode_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
+  return sp_tty_change(f, kind, intr, vmin, vtime_ds, 1);
 }
 sp_int sp_File_tty_mode_opts(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
   if (vmin < (sp_int)INT_MIN || vmin > (sp_int)INT_MAX)
     sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)vmin));
   return sp_File_tty_mode_ds(f, kind, intr, vmin, sp_tty_sec_to_ds(vtime));
 }
-/* raw! / cooked!: the mode set for good, so no settings are saved and no slot
-   is taken. Through the slot-keeping entry each raw! held one of the sixteen
-   slots, and the seventeenth call raised "terminal modes nested too deep". */
+/* raw! / cooked!: the mode set for good, without saving a snapshot. */
 sp_int sp_File_tty_set_ds(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime_ds) {
-  int fd = sp_io_fd_use(f);
-  sp_tty_state t;
-  if (sp_tty_get(fd, &t) != 0) {
-    int e = errno;
-    sp_io_fd_unuse(f);
-    sp_raise_cls(sp_errno_class_name(e), strerror(e));
-  }
-  sp_tty_apply(&t, kind, intr, vmin, vtime_ds);
-  int r = sp_tty_put(fd, &t);
-  int e = errno;
-  sp_io_fd_unuse(f);
-  if (r != 0) sp_raise_cls(sp_errno_class_name(e), strerror(e));
-  return 0;
+  return sp_tty_change(f, kind, intr, vmin, vtime_ds, 0);
 }
 sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int vtime) {
   if (vmin < (sp_int)INT_MIN || vmin > (sp_int)INT_MAX)
@@ -2499,20 +2508,26 @@ sp_int sp_File_tty_set(sp_File *f, sp_int kind, sp_int intr, sp_int vmin, sp_int
 /* The settings slot `slot` saved, back on the terminal they came from,
    provided the handle is still open on the same descriptor. */
 sp_int sp_File_tty_restore(sp_File *f, sp_int slot) {
-  if (slot < 0 || slot >= SP_TTY_SLOTS) return 0;
-  int expected = 2;
-  if (!SP_ATOMIC_CAS(&sp_tty_saved_state[slot], &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return 0;
-  sp_tty_state saved = sp_tty_saved[slot];
-  int saved_fd = sp_tty_saved_fd[slot];
-  SP_ATOMIC_STORE(&sp_tty_saved_state[slot], 0, __ATOMIC_RELEASE);
+#ifdef SP_THREADS
+  sp_mutex_rt_lock(&sp_tty_mu);
+#endif
+  sp_tty_saved **link = &sp_tty_active;
+  while (*link && (*link)->slot != slot) link = &(*link)->next;
+  sp_tty_saved *saved = *link;
+  if (saved) *link = saved->next;
+#ifdef SP_THREADS
+  sp_mutex_rt_unlock(&sp_tty_mu);
+#endif
+  if (!saved) return 0;
   if (f) {
     FILE *fp = sp_io_try_use(f);
     if (fp) {
-      if (fp != sp_io_closed_sentinel() && fileno(fp) == saved_fd)
-        sp_tty_put(saved_fd, &saved);
+      if (fp != sp_io_closed_sentinel() && fileno(fp) == saved->fd)
+        sp_tty_put(saved->fd, &saved->state);
       sp_io_unuse(f);
     }
   }
+  free(saved);
   return 0;
 }
 #endif

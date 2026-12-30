@@ -51,6 +51,9 @@ File.open(File::NULL) do |f|
     [:nontty_badtime, -> { f.raw(time: "x") {} }],
     [:nontty_bigmin, -> { f.raw(min: 2**40) {} }],
     [:nontty_bigtime, -> { f.raw(time: 2**40) {} }],
+    # Just below 2**31 after scaling. A double rounds up and raises RangeError.
+    [:nontty_ratmin, -> { f.raw(min: Rational(2**60 - 1, 2**29)) {} }],
+    [:nontty_rattime, -> { f.raw(time: Rational(2**60 - 1, 10 * 2**29)) {} }],
     [:nontty_inftime, -> { f.raw(time: Float::INFINITY) {} }],
     [:nontty_nantime, -> { f.raw(time: Float::NAN) {} }],
     [:nontty_cookedkw, -> { f.cooked(intr: true) {} }],
@@ -88,8 +91,19 @@ rescue LoadError
   false
 end
 
+def nested_noecho(io, depth)
+  raise "bottom" if depth == 0
+  io.noecho { nested_noecho(io, depth - 1) }
+end
+
 if has_pty
   PTY.open do |m, s|
+    begin
+      nested_noecho(s, 24)
+    rescue RuntimeError => e
+      p [:nested_noecho, e.message]
+    end
+
     # raw(min: 0, time: 1) sets VTIME = 10 tenths (1.0s), not 1 tenth (0.1s)
     s.raw(min: 0, time: 1) do |io|
       p [:raw_yield, io.equal?(s)]

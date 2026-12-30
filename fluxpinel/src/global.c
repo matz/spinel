@@ -842,14 +842,22 @@ static sp_RbVal fx_io_select(int argc, sp_RbVal *argv) {
    leaves the setting unchanged (-1); out-of-range values raise RangeError. */
 static sp_int fx_tty_num_opt(sp_RbVal v, int scale) {
   if (v.tag == SP_TAG_NIL) return -1;
+  if (sp_poly_is_rat_kind(v)) {
+    /* VTIME is in tenths. Scale exactly before truncating, even when
+       the intermediate numerator needs a Bignum. */
+    SP_GC_ROOT_RBVAL(v);
+    if (scale != 1) v = sp_poly_mul_cold(v, sp_box_int(scale), SP_OV_PROMOTE);
+    v = sp_poly_truncate(v);
+    scale = 1;
+  }
   if (v.tag == SP_TAG_INT) {
     if (v.v.i < (sp_int)INT_MIN / scale || v.v.i > (sp_int)INT_MAX / scale)
       sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to `int'", (long long)v.v.i));
     sp_int n = v.v.i * scale;
     return n < 0 ? -1 : n;
   }
-  if (v.tag == SP_TAG_FLT || sp_poly_is_rat_kind(v)) {
-    double d = (v.tag == SP_TAG_FLT ? v.v.f : sp_poly_to_f(v)) * (double)scale;
+  if (v.tag == SP_TAG_FLT) {
+    double d = v.v.f * (double)scale;
     if (!isfinite(d))
       sp_raise_cls("RangeError", sp_sprintf("float %s out of range of integer",
                                             isnan(d) ? "NaN" : (d < 0 ? "-Inf" : "Inf")));

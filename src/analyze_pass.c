@@ -11434,6 +11434,9 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed, LocalVar *lv_hint
     if (cur) IMEMO_DEP_SCOPE(cur->owner);
     TyKind ct = cur ? lv_prior(cur, stashed) : TY_UNKNOWN;
     newt = an_unify_value(c, ct, nt_ref(nt, id, "value"));
+    /* (nil or an empty container, `h = nil; h ||= []`: boxed, as nothing but nil in the slot ends up too, but in time
+       for the stores into it to be followed) */
+    if (newt == TY_NIL && !g_infer_optimistic && an_empty_container_kind(c, nt_ref(nt, id, "value"))) newt = TY_POLY;
   }
   /* A void value assigned in value position (`v = always_raising_method`)
      is nil-ish: type the slot poly so it is declarable. The RHS call is

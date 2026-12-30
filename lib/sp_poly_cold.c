@@ -21445,6 +21445,10 @@ SP_UNUSED sp_int sp_int_bit_range_of(sp_int n, sp_Range r) {
 }
 sp_Bigint *sp_bigint_bit_range(sp_Bigint *n, sp_int start, sp_int len) {
   SP_GC_ROOT(n);
+  /* (a field below bit 0 holds only the zeros a left shift brings in; the
+     most negative start has no positive shift, and CRuby raises for it) */
+  if (start < 0 && len >= 0 && (uintptr_t)len <= (uintptr_t)0 - (uintptr_t)start) return sp_bigint_new_int(0);
+  if (start == INTPTR_MIN) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
   sp_Bigint *s = start >= 0 ? sp_bigint_shr(n, (int64_t)start) : sp_bigint_shl(n, -(int64_t)start);
   if (len < 0) return s;
   if (len == 0) return sp_bigint_new_int(0);
@@ -21459,7 +21463,7 @@ sp_int sp_bigint_bit_range_i(sp_Bigint *n, sp_int start, sp_int len) {
   if (len <= 0 || len > 63) return (sp_int)sp_bigint_to_int(sp_bigint_bit_range(n, start, len));
   uint64_t mask = ((uint64_t)1 << len) - 1, w;
   if (start >= 0) w = sp_bigint_low_u64(sp_bigint_shr(n, (int64_t)start));
-  else w = -start >= 64 ? 0 : sp_bigint_low_u64(n) << -start;
+  else w = start <= -64 ? 0 : sp_bigint_low_u64(n) << -start;
   return (sp_int)(w & mask);
 }
 /* `n[range]`: the bits from its begin up to its end. An endless range, or one
@@ -21475,8 +21479,10 @@ sp_Bigint *sp_bigint_bit_range_of(sp_Bigint *n, sp_Range r) {
     sp_raise_cls("ArgumentError", "The beginless range for Integer#[] results in infinity");
   }
   if (r.noend || r.last < r.first) return sp_bigint_bit_range(n, r.first, -1);
-  uintptr_t d = (uintptr_t)r.last - (uintptr_t)r.first + (r.excl ? 0 : 1);
-  if (d > (uintptr_t)INTPTR_MAX) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
+  /* (the width checked before the inclusive end adds 1, which can wrap it) */
+  uintptr_t d = (uintptr_t)r.last - (uintptr_t)r.first;
+  if (d > (uintptr_t)INTPTR_MAX - (r.excl ? 0 : 1)) sp_raise_cls("RangeError", "bignum too big to convert into 'long long'");
+  d += r.excl ? 0 : 1;
   return sp_bigint_bit_range(n, r.first, (sp_int)d);
 }
 sp_int sp_bigint_bit_range_of_i(sp_Bigint *n, sp_Range r) {

@@ -1,0 +1,13 @@
+0
+[RangeError, "bignum too big to convert into 'long long'"]
+0
+0
+0
+8
+0
+8
+[RangeError, "bignum too big to convert into 'long long'"]
+[RangeError, "bignum too big to convert into 'long long'"]
+[RangeError, "bignum too big to convert into 'long long'"]
+1180591620717411303429
+1180591620717411303429

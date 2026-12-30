@@ -1418,10 +1418,15 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         buf_puts(b, nar ? ")); })" : "))); })");
       }
       else if (bigint_aref_boxed_arg(c, argv[0])) {
-        /* (an index known only at run time, a Range among what it may hold: the boxed read, sp_poly_index_poly) */
-        buf_printf(b, "sp_poly_index_poly(sp_box_bigint(_t%d), ", trv);
+        /* (an index known only at run time: a Range it holds takes the boxed read, sp_poly_index_poly; any
+           other value the one-bit read below, which converts it as an Integer index) */
+        int tv = ++g_tmp, tn = ++g_tmp;
+        buf_printf(b, "sp_RbVal _t%d = ", tv);
         emit_boxed(c, argv[0], b);
-        buf_puts(b, "); })");
+        buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.v.p && sp_poly_is_range_kind(_t%d.cls_id) ? sp_poly_index_poly(sp_box_bigint(_t%d), _t%d)"
+                      " : ({ sp_int _t%d = _t%d.tag == SP_TAG_BIGINT && _t%d.v.p ? sp_bigint_shift_count((sp_Bigint *)_t%d.v.p) : sp_poly_arg_int_chk(_t%d);"
+                      " sp_box_int(_t%d < 0 ? (sp_int)0 : (sp_int)(sp_bigint_to_int(sp_bigint_shr(_t%d, _t%d)) & 1)); }); })",
+                   tv, tv, tv, trv, tv, tn, tv, tv, tv, tv, tn, trv, tn);
       }
       else {
         int tn = ++g_tmp;

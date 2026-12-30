@@ -9692,7 +9692,9 @@ TyKind bigint_aref_field_type(Compiler *c, int argc, const int *argv) {
     int lo = nt_ref(nt, argv[0], "left"), hi = nt_ref(nt, argv[0], "right");
     if (lo >= 0 && hi >= 0 && nt_kind(nt, lo) == NK_IntegerNode && nt_kind(nt, hi) == NK_IntegerNode) {
       long long l = nt_int(nt, lo, "value", 0), h = nt_int(nt, hi, "value", 0);
-      if (h >= l && h - l < 64) w = h - l + (nt_range_excl(nt, argv[0]) ? 0 : 1);
+      /* (the distance taken unsigned: literal ends far apart must not overflow) */
+      unsigned long long d = (unsigned long long)h - (unsigned long long)l;
+      if (h >= l && d < 64) w = (long long)d + (nt_range_excl(nt, argv[0]) ? 0 : 1);
     }
   }
   return w >= 0 && w <= 31 ? TY_INT : TY_POLY;

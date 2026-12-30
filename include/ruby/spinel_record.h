@@ -48,6 +48,7 @@ VALUE rb_funcallv(VALUE, ID, int, const VALUE *);
 #define rb_funcall2 rb_funcallv
 /* a send whose argument count is the Array's, known only when it runs */
 VALUE rb_apply(VALUE, ID, VALUE);
+#define rb_proc_call(proc, args) rb_apply((proc), rb_intern("call"), (args))
 /* Class.new during Init: a class with no constant of its own */
 VALUE rb_class_new(VALUE);
 #define rb_class_new_instance(argc, argv, klass) rb_funcallv((klass), rb_intern("new"), (argc), (argv))

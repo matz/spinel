@@ -39071,6 +39071,23 @@ int cplan_enum_version_guard(Compiler *c, int id, int cls, const char *name, int
     sel = sp_xrealloc(sel, 32 * (size_t)(n + nv));
     for (int i = 0; i < nv; i++) {
       const LrDef *v = own[i].v;
+      /* A stand-in represents Enumerable itself until a later mixin can
+         intercept its super. Keep the normal dispatch if order is uncertain. */
+      if (v->node >= 0 && nt_int(c->nt, v->node, "mixin_stand_in", 0) &&
+          id >= 0 && !cplan_in_closure(c, id, 0)) {
+        int nm = 0, intercept = 0;
+        const LrMixin *mix = elab_class_mixins(c, k, &nm);
+        LoadPoint call = elab_point_of(c, id);
+        for (int j = 0; j < nm; j++) {
+          const LrMixin *m = &mix[j];
+          if (m->kind != LR_INCLUDE && m->kind != LR_PREPEND) continue;
+          if (m->ref >= 0 && nt_kind(c->nt, m->ref) == NK_ConstantReadNode &&
+              sp_streq(nt_str(c->nt, m->ref, "name"), "Enumerable")) continue;
+          if (m->body || m->unplaced || elab_cmp(call, elab_point_of(c, m->node)) != PROG_BEFORE ||
+              elab_runs_before(c, m->node, id)) { intercept = 1; break; }
+        }
+        if (!intercept && call.region >= 0) continue;
+      }
       if (v->body || v->arm1 || v->may == LR_MAY_IN || v->cut || v->gate || v->unplaced ||
           (v->kind != LR_DEF && v->kind != LR_DEFINE_METHOD && v->kind != LR_ALIAS && v->kind != LR_UNDEF && v->kind != LR_REMOVE)) goto done;
       if ((how & EVG_UNDEF) && v->kind != LR_UNDEF && v->kind != LR_REMOVE) goto done;

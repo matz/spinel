@@ -21513,8 +21513,8 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
   int n, cap = 0, mcap = 0, hcap = 0, at = 0;
   CplanClassArm *arms = cplan_capture_class_arms(c, id, sym, &n);
   for (int k = 0; k < c->nclasses; k++) {
-    int has = 0;
-    if (g.builtin && class_is_exc_subclass(c, k)) {
+    int has = 0, undone = cplan_undef_proved(c, id, k, sym);   /* (an undef in force wherever the capture runs: k lacks the name) */
+    if (g.builtin && !undone && class_is_exc_subclass(c, k)) {
       mtab_enter(c);
       has = comp_method_in_chain(c, k, sym, NULL) >= 0 || ct_accessor_class(c, k, sym) >= 0;
       mtab_leave(c);
@@ -21525,7 +21525,10 @@ CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const ch
         g.exc_has[g.nexc_has++] = k;
       }
     }
-    if (at < n && arms[at].cls == k) { at++; continue; }
+    if (at < n && arms[at].cls == k) {
+      at++;
+      if (!undone) continue;
+    }
     const ClassInfo *ci = &c->classes[k];
     if (comp_class_is_module(c, ci) || ci->core_slot >= 0 || ci->rt_family || ci->is_struct ||
         ci->is_data || ci->is_anon_struct || ci->is_builtin_const) continue;

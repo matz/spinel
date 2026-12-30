@@ -1929,6 +1929,37 @@ static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
   return kept[i].real = fx_real_path(dir);
 }
 
+/* After $LOAD_PATH, require checks Fluxpinel's libraries and spinel's
+   packages. A file there can open a module while its autoload is pending. */
+static char *fx_autoload_bundled(const char *path, size_t n) {
+  char *real = fx_real_path(sp_sprintf("%s/%.*s.rb", FX_LIB_DIR, (int)n, path));
+  if (real) return real;
+  size_t first = strcspn(path, "/");
+  if (first > n) first = n;
+  return fx_real_path(sp_sprintf("%s/%.*s/%.*s.rb", FX_PACKAGES_DIR, (int)first, path, (int)n, path));
+}
+
+static int fx_bundled_part_provided(sp_StrArray *feats, const char *part) {
+  if ((feats && fx_feature_listed(feats, part)) || fx_feature_running(part)) return 1;
+  char *real = fx_real_path(part);
+  if (!real) return 1;
+  const int ok = (feats && fx_feature_listed(feats, real)) || fx_feature_running(real);
+  free(real);
+  return ok;
+}
+
+/* Companion files that fx_require_lib_run loads after a bundled package
+   (and retries if an earlier require raised in them). */
+static int fx_bundled_addons_provided(sp_StrArray *feats, const char *path, size_t n) {
+  if (n == 4 && !strncmp(path, "json", 4))
+    return fx_bundled_part_provided(feats, fx_dir_path(FX_LIB_DIR, "/fluxpinel/json.rb"));
+  if (n == 5 && !strncmp(path, "psych", 5))
+    return fx_bundled_part_provided(feats, fx_dir_path(FX_LIB_DIR, "/fluxpinel/psych.rb")) &&
+           fx_bundled_part_provided(feats, fx_dir_path(FX_PACKAGES_DIR, "/psych/psych_nodes.rb")) &&
+           fx_bundled_part_provided(feats, fx_dir_path(FX_PACKAGES_DIR, "/psych/psych_scalar_scanner.rb"));
+  return 1;
+}
+
 /* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. running: only a
@@ -1959,7 +1990,16 @@ static int fx_autoload_provided_in(const char *path, int quiet, int running) {
     SP_GC_ROOT_STR(feat);
     if ((feats && fx_feature_listed(feats, feat)) || fx_feature_running(feat)) return 1;
   }
-  return 0;
+  /* A library that ran still provides the feature after a directory
+     containing another copy is added to $LOAD_PATH. */
+  const size_t bn = rb ? nl - 3 : nl;
+  char *real = fx_autoload_bundled(path, bn);
+  if (!real) return 0;
+  const int provided = fx_feature_running(real) ||
+                       (feats && fx_feature_listed(feats, real) &&
+                        fx_bundled_addons_provided(feats, path, bn));
+  free(real);
+  return provided;
 }
 static int fx_autoload_provided(const char *path) { return fx_autoload_provided_in(path, 0, 0); }
 /* ...as the autoload is defined: CRuby calls no to_path of $LOAD_PATH there, and a bad entry does not raise */
@@ -1983,6 +2023,7 @@ static int fx_autoload_same(const FxLoading *p, const char *path) {
       const char *rd = sp_StrArray_get(lp, i) ? fx_load_path_real(lp, i) : NULL;
       if (rd) real = fx_real_path(sp_sprintf("%s/%s%s", rd, path, ext));
     }
+    if (!real) real = fx_autoload_bundled(path, *ext ? n : n - 3);
   }
   int same = real && p->real && !strcmp(real, p->real);
   for (int i = 0; real && !p->real && !same && i < L.nsources; i++)

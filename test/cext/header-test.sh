@@ -35,6 +35,14 @@ int main(void) {
 EOF
 ${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iinclude "$tmp/clib.c" -o "$tmp/clib"
 "$tmp/clib"
+# and the file mkmf's create_header wrote, which CRuby's config.h includes (raindrops)
+printf '#define HAVE_SAMPLE 3\n' > "$tmp/extconf.h"
+cat > "$tmp/extconf.c" <<'EOF'
+#include <ruby.h>
+int main(void) { return HAVE_SAMPLE == 3 ? 0 : 1; }
+EOF
+${CC:-cc} -std=c11 -Wall -Wextra -Werror -Iinclude -I"$tmp" '-DRUBY_EXTCONF_H="extconf.h"' "$tmp/extconf.c" -o "$tmp/extconf"
+"$tmp/extconf"
 "$tmp/immediates"
 for api in RBASIC ROBJECT RSTRUCT; do
     printf '#include <ruby.h>\nint main(void) { return %s(Qnil) != 0; }\n' "$api" > "$tmp/refuse.c"

@@ -5498,6 +5498,19 @@ int emit_poly_default_blk_arm(Compiler *c, int id, const char *name, const PolyT
   /* Both sum's initial value and fetch's key are one held positional. */
   int sum = is_sum_name(name);
   if (!sum && !(block && sp_streq(name, "fetch"))) return 0;
+  /* (a `&b` in a body inlined for a caller that gave no block passes none: the fetch without one) */
+  if (!sum && blk_tmp2 < 0 && !g_cg.yield.proc_ref && resolve_forwarded_block(c, nt_ref(nt, id, "block")) < 0) {
+    if ((T->argc != 1 && T->argc != 2) || T->atmp[0] <= 0 || nt_argv_has_splat(nt, T->argv, T->argc)) return 0;
+    buf_printf(b, " _t%d = sp_poly_fetch(_t%d, ", T->tr, T->tv);
+    for (int k = 0; k < T->argc; k++) {
+      char tn[32]; snprintf(tn, sizeof tn, "_t%d", T->atmp[k]);
+      if (k) buf_puts(b, ", 1, ");
+      if (T->atmp_ty[k] == TY_POLY) buf_puts(b, tn);
+      else emit_boxed_repr(c, repr_rendered(c, T->atmp_ty[k], T->atmp_h && T->atmp_h[k]), tn, b);
+    }
+    buf_puts(b, T->argc == 2 ? "); break;" : ", 0, sp_box_nil()); break;");
+    return 1;
+  }
   if (T->argc != 1 || T->atmp[0] <= 0 || nt_argv_has_splat(nt, T->argv, 1)) return 0;
   int tp = block ? poly_call_blk_proc(c, id, blk_tmp2) : -1;
   if (block && tp < 0) return 0;

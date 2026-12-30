@@ -1341,7 +1341,7 @@ int desugar_eval_block_self_param(Compiler *c) {
     if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
     const char *nm = nt_str(nt, id, "name");
     /* (class_exec and module_exec pass their own arguments, not the class: with none, the parameter is nil) */
-    if (!nm || !is_class_eval_family(nm) || ebs_program_defines(nt, n0, nm)) continue;
+    if (!nm || !is_class_eval_family(nm) || (ebs_program_defines(nt, n0, nm) && !nt_int(nt, id, "oce_builtin", 0))) continue;
     int exec = sp_streq(nm, "class_exec") || sp_streq(nm, "module_exec");
     int an = 0; (void)nt_call_args(nt, id, &an);
     int blk = nt_ref(nt, id, "block");
@@ -2580,9 +2580,8 @@ static int sclass_cond_includes_out(NodeTable *nt, int body, int dropped);
    find the class method of that name. */
 typedef struct { ANameHash named, reached, written, meta, attrs; int any, off; } SclassSelf;
 /* Is this class body or constant one whose methods the singleton class has? */
-static int sclass_self_root(const char *cn) {
-  return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "Module") || sp_streq(cn, "Class") ||
-                sp_streq(cn, "BasicObject"));
+int sclass_self_root(const char *cn) {
+  return cn && (is_object_root(cn) || is_class_or_module_const(cn));
 }
 /* named: the class side's (`def self.x`, a def or an attr in a `class << self`); reached: a def, attr or definer of a
    root class or of a module, which the singleton class may have; meta: one a body defines on its singleton class
@@ -6203,17 +6202,6 @@ static int feat_ck_writes(const NodeTable *nt, int node, const char *name) {
     if (ch >= 0 && !nt_is_class_mod_def_kind(nt_kind(nt, ch)) && feat_ck_writes(nt, ch, name)) return 1;
   return 0;
 }
-/* Does a block or lambda under node write the local name? */
-static int feat_ck_closure_writes(const NodeTable *nt, int node, const char *name, int inner) {
-  if (node < 0) return 0;
-  NodeKind k = nt_kind(nt, node);
-  if (inner && nt_is_lvar_write_kind(k) && nt_str(nt, node, "name") && sp_streq(nt_str(nt, node, "name"), name) &&
-      nt_int(nt, node, "depth", 0) > 0) return 1;
-  int ch;
-  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
-    if (!nt_is_class_mod_def_kind(nt_kind(nt, ch)) && feat_ck_closure_writes(nt, ch, name, inner || nt_is_block_kind(k))) return 1;
-  return 0;
-}
 /* A local that neither the call's arguments nor any block or lambda writes: nothing between its read and the
    call can rebind it, so it is read where the call reads it, and the call resolves as it was written. */
 static int feat_ck_local_fixed(const NodeTable *nt, const int *par, int call, int at) {
@@ -6222,7 +6210,7 @@ static int feat_ck_local_fixed(const NodeTable *nt, const int *par, int call, in
   if (args >= 0 && feat_ck_writes(nt, args, nt_str(nt, at, "name"))) return 0;
   int d = at;
   while (par[d] >= 0 && !nt_is_class_mod_def_kind(nt_kind(nt, d))) d = par[d];
-  return !feat_ck_closure_writes(nt, d, nt_str(nt, at, "name"), 0);
+  return !an_closure_writes_local(nt, d, nt_str(nt, at, "name"));
 }
 static int feat_ck_arg_stages(const NodeTable *nt, int a) {
   NodeKind k = nt_kind(nt, a);

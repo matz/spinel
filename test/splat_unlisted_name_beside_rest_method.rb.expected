@@ -1,0 +1,50 @@
+[:zip, []]
+[:zip, [[1, 2]]]
+[:zip, [[1], [2, 3]]]
+[:zip, [[1], [2], [3]]]
+[:find_index, [5]]
+[:find_index, [[1, 2]]]
+[:zip, []]
+[:zip, [[1, 2]]]
+[:zip, [[1], [2, 3]]]
+[:zip, [[1], [2], [3]]]
+[:find_index, [5]]
+[:find_index, [[1, 2]]]
+[[4], [5]]
+[[4, 1], [5, 2]]
+[[4, 1, 2], [5, nil, 3]]
+[[4, 1, 2, 3], [5, nil, nil, nil]]
+1
+nil
+[[4], [5]]
+[[4, 1], [5, 2]]
+[[4, 1, 2], [5, nil, 3]]
+[[4, 1, 2, 3], [5, nil, nil, nil]]
+1
+nil
+[[[1, 2]]]
+[[[1, 2], 1]]
+[[[1, 2], 1, 2]]
+[[[1, 2], 1, 2, 3]]
+nil
+0
+[[1], [2], [3]]
+[[1, 1], [2, 2], [3, nil]]
+[[1, 1, 2], [2, nil, 3], [3, nil, nil]]
+[[1, 1, 2, 3], [2, nil, nil, nil], [3, nil, nil, nil]]
+nil
+nil
+[[6], [7]]
+[[6, 1], [7, 2]]
+[[6, 1, 2], [7, nil, 3]]
+[[6, 1, 2, 3], [7, nil, nil, nil]]
+nil
+nil
+NoMethodError: undefined method 'zip' for nil
+NoMethodError: undefined method 'find_index' for nil
+NoMethodError: undefined method 'zip' for an instance of Integer
+NoMethodError: undefined method 'find_index' for an instance of Integer
+NoMethodError: undefined method 'zip' for an instance of Symbol
+NoMethodError: undefined method 'find_index' for an instance of Symbol
+ArgumentError: wrong number of arguments (given 2, expected 0..1)
+[:zip, [1, 2, 3, 4, 5, 6]]

@@ -2841,10 +2841,15 @@ static int emit_kind_array_count_block(Compiler *c, Buf *b, const NodeTable *nt,
   if (bp && sp_streq(k, "Str")) {
     Scope *bsc = comp_scope_of(c, blk);
     LocalVar *blv = bsc ? scope_local(bsc, bp0) : NULL;
-    emit_indent(g_pre, g_indent + 1);
-    int blh = repr_of_slot(c, blv).handle;
-    buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp,
-               str_handle_face_open(blh), trecv, ti, str_handle_face_close(blh));
+    if (blv && blv->type == TY_POLY) {   /* (the parameter of a call split by its receiver's class) */
+      char src[80]; snprintf(src, sizeof src, "sp_strbuf_read(sp_StrArray_get_e(_t%d, _t%d))", trecv, ti);
+      emit_iter_param_assign(c, blk, bp0, bp, TY_STRING, src, g_pre, g_indent + 1);
+    } else {
+      emit_indent(g_pre, g_indent + 1);
+      int blh = repr_of_slot(c, blv).handle;
+      buf_printf(g_pre, "lv_%s = %ssp_StrArray_get_e(_t%d, _t%d)%s;\n", bp,
+                 str_handle_face_open(blh), trecv, ti, str_handle_face_close(blh));
+    }
   } else if (bp && (sp_streq(k, "Int") || sp_streq(k, "Float"))) {
     char src[64]; snprintf(src, sizeof src, "sp_%sArray_get(_t%d, _t%d)", k, trecv, ti);
     emit_iter_param_assign(c, blk, bp0, bp, ty_array_elem(rt), src, g_pre, g_indent + 1);
@@ -8318,8 +8323,6 @@ int recv_may_be_sentinel(Compiler *c, int node) {
   return 0;
 }
 
-/* nil_answers_name is defined in call_plan.c. */
-
 /* nullable_scalar_nil_only_call's names: a slot whose nil flag is set is
    nil, so it answers nil's value, and any other value raises the receiver
    class's NoMethodError the gate below would have. */
@@ -10512,7 +10515,7 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   int g_noguard = 0, g_hdl = 0;
   for (int ai = 0; rt == TY_STRING && ai < argc; ai++) g_hdl |= order_runs_code(c, argv[ai]);
   int enc_holds = rt == TY_STRING && name && (sp_streq(name, "encode") || sp_streq(name, "encode!")) && argc <= 3;
-  int need_nil_guard = (rt == TY_INT || rt == TY_STRING) && name && !nil_answers_name(name) &&
+  int need_nil_guard = (rt == TY_INT || rt == TY_STRING) && name && !is_nil_method(name) &&
                        recv_may_be_sentinel(c, recv);
   if (rt == TY_STRING && name && subtree_may_allocate(c, recv) && !arg_ran_first(recv, 0) &&
       !enc_holds && !need_nil_guard && !nt_safe_nav(nt, id)) {

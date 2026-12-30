@@ -2871,6 +2871,12 @@ static int method_held_targets(Compiler *c, int id, int mi, int mn, int *to) {
   return n;
 }
 
+/* The class id at run time of the object the C text p points to, of class k or one under it: its header's, or for an
+   exception the one its class name gives (emit_exc_user_cls_id) */
+static void emit_family_cls_id(Compiler *c, int k, const char *p, Buf *b) {
+  if (class_is_exc_subclass(c, k)) emit_exc_user_cls_id(p, b);
+  else buf_printf(b, "(%s)->cls_id", p);
+}
 /* Binding preserves the captured fn. The entry's target list supplies
    each definition's descriptor and ABI; its live cells are not read again. */
 int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
@@ -2902,7 +2908,11 @@ int emit_op_method_bind(Compiler *c, const BopCtx *x, Buf *b) {
         is_descendant(c, tc, ty_object_class(at)) && bind_owner_mismatch(c, to[i], argv[0], at)) {
       int nd = 0;
       const int *ds = comp_descendants(c, tc, &nd);
-      buf_printf(b, "(({ switch (_t%d ? (int)_t%d->cls_id : -1) { case %d:", rr, rr, tc);
+      char p[24];
+      snprintf(p, sizeof p, "_t%d", rr);
+      buf_printf(b, "(({ switch (%s ? (int)", p);
+      emit_family_cls_id(c, tc, p, b);
+      buf_printf(b, " : -1) { case %d:", tc);
       for (int j = 0; j < nd; j++) if (ds[j] != tc) buf_printf(b, " case %d:", ds[j]);
       buf_printf(b, " break; default: sp_raise_cls(\"TypeError\", \"bind argument must be an instance of %s\"); } }), ",
                  bind_owner_name(c, to[i]));
@@ -5944,7 +5954,8 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   int *fc = NULL, *fm = NULL, nf = method_obj_self_family(c, id, &fc, &fm);
   int on_self = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
   /* (a variable's object is read by its pointer: a boxed one keeps the capture's own path) */
-  if (nf > 0 && !on_self && repr_of(c, recv).kind == RK_BOXED) nf = 0;
+  Repr rr = nf > 0 && !on_self ? repr_of(c, recv) : (Repr){0};
+  if (nf > 0 && !on_self && rr.kind == RK_BOXED) nf = 0;
   if (nf == 0) {
     free(fc); free(fm);
     /* A class method's self is the class or a subclass. Where the class has no class method of the name and only
@@ -5977,7 +5988,9 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   buf_printf(b, "({ sp_BoundMethod *_t%d; ", tr);
   if (on_self) {
     snprintf(obj, sizeof obj, "%s", g_cg.self.self);
-    buf_printf(b, "switch ((%s)->cls_id) { ", obj);
+    buf_puts(b, "switch (");
+    emit_family_cls_id(c, fc[0], obj, b);
+    buf_puts(b, ") { ");
   }
   else {
     /* (a nil the variable holds takes the capture's own path, which raises CRuby's NameError for nil) */
@@ -5985,9 +5998,16 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     snprintf(obj, sizeof obj, "_t%d", th);
     buf_printf(b, "__auto_type %s = (", obj);
     emit_expr(c, recv, b);
-    buf_printf(b, "); switch (%s ? (int)%s->cls_id : -1) { ", obj, obj);
+    buf_printf(b, "); switch (%s ? (int)", obj);
+    emit_family_cls_id(c, fc[0], obj, b);
+    buf_puts(b, " : -1) { ");
   }
+  TyKind rt = ty_is_object(rr.narrowed) ? rr.narrowed : ty_is_object(rr.as_ty) ? rr.as_ty : rr.ty;
+  int sk = on_self ? comp_scope_of(c, id)->class_id : ty_is_object(rt) ? ty_object_class(rt) : -1;
   for (int i = 0; i < nf && ok; i++) {
+    /* (an exception class's method has no entry that picks its version, so one the capture may run ahead of is left to
+       the default: the method above it, or the NameError) */
+    if (class_is_exc_subclass(c, sk) && cplan_capture_override_late(c, id, fc[i], sk, method_sym_arg(c, id))) continue;
     buf_printf(b, "case %d: _t%d = ", fc[i], tr);
     if (c->scopes[fm[i]].entry) {
       CallPlan plan = cplan_method_target_plan(c, id, id, fm[i]);
@@ -6008,7 +6028,8 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       if (th >= 0) buf_printf(b, "if (%s) ", obj);
       buf_puts(b, "sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
       emit_str_literal(b, sym);
-      buf_printf(b, ", sp_box_nullable_obj_dyn((void *)(%s), 0))); ", obj);
+      buf_printf(b, class_is_exc_subclass(c, sk) ? ", sp_box_obj((void *)(%s), SP_BUILTIN_EXCEPTION))); "
+                                                 : ", sp_box_nullable_obj_dyn((void *)(%s), 0))); ", obj);
     }
     buf_printf(b, "_t%d = ", tr);
     ok = emit_call_method_obj_arms_one(c, id, b, nt, name, recv, argc, argv);

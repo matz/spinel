@@ -7107,19 +7107,60 @@ static int lr_body_module_subclassed(const NodeTable *nt, const int *par, int n)
   }
   return 0;
 }
+/* Does a definition the tree spells name the method, whatever a computed send may define besides (elab_names_method)? */
+static int elab_spells_method(Compiler *c, const char *name) {
+  const LoadRecord *r = c->lrec;
+  return !r || (!r->names && !r->recorded && !r->walk) || lr_defines(r, name);
+}
+/* See analyze.h. */
+int elab_block_keeps_self(Compiler *c, int call) {
+  static const char *const iters[] = { "each", "map", "collect", "flat_map", "each_with_index", "each_with_object", "select", "filter",
+    "reject", "filter_map", "find", "detect", "any?", "all?", "none?", "to_h", "inject", "reduce", "each_pair", "times", "upto",
+    "each_slice", "each_cons", "sort_by", "group_by", "partition", "sum", "transform_values", NULL };
+  const char *nm = nt_str(c->nt, call, "name");
+  return nm && nt_ref(c->nt, call, "receiver") >= 0 && str_in(nm, iters) && !elab_spells_method(c, nm) &&
+         !elab_spells_method(c, METHOD_MISSING_NAME);
+}
 /* ...is self at node an instance of a program class, whatever class of the program the walk has reached: in a def
-   directly in a class's body, in no block (which may run with another self)? A computed send there runs no class
-   method and binds no constant (const_set is Module's). In a reopening of Object, Kernel or BasicObject, or of
-   Module, Refinement or Class, self may be a module; so where a class descends from one (lr_body_module_subclassed). */
-static int lr_body_self_instance(const NodeTable *nt, const int *par, int n, int node) {
-  int d = par[node];
+   directly in a class's body, or in the block of a define_method that class's body or a class method of it runs, in no
+   other block (which may run with another self) but a core iterator's (elab_block_keeps_self)? A computed send there
+   runs no class method and binds no constant (const_set is Module's). In a reopening of Object, Kernel or BasicObject,
+   or of Module, Refinement or Class, self may be a module; so where a class descends from one (lr_body_module_subclassed). */
+static int lr_body_self_instance(Compiler *c, const int *par, int n, int node) {
+  const NodeTable *nt = c->nt;
+  int d = par[node], dm = 0;
   while (d >= 0 && d < n && nt_kind(nt, d) != NK_DefNode) {
     NodeKind k = nt_kind(nt, d);
-    if (nt_is_block_kind(k) || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
+    if (k == NK_BlockNode && par[d] >= 0 && par[d] < n && nt_kind(nt, par[d]) == NK_CallNode) {
+      int call = par[d], rv = nt_ref(nt, call, "receiver");
+      if (is_define_method_name(nt_str(nt, call, "name")) && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) &&
+          !elab_spells_method(c, DEFINE_METHOD_NAME)) { dm = 1; d = call; break; }
+      if (!elab_block_keeps_self(c, call)) return 0;
+    }
+    else if (nt_is_block_kind(k) || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) return 0;
     d = par[d];
   }
-  if (d < 0 || d >= n || nt_ref(nt, d, "receiver") >= 0) return 0;
-  int h = par[d];
+  if (d < 0 || d >= n) return 0;
+  if (dm) {   /* (out to the class method that runs it, `def self.m` or a def of `class << self`, or to the class's body) */
+    while (d >= 0 && d < n && nt_kind(nt, d) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, d))) {
+      NodeKind k = nt_kind(nt, d);
+      if (k == NK_SingletonClassNode || (nt_is_block_kind(k) && (k != NK_BlockNode || par[d] < 0 || nt_kind(nt, par[d]) != NK_CallNode ||
+                                                                 !elab_block_keeps_self(c, par[d])))) return 0;
+      d = par[d];
+    }
+    if (d < 0 || d >= n) return 0;
+    if (nt_kind(nt, d) == NK_DefNode) {
+      int dr = nt_ref(nt, d, "receiver"), up = par[d];
+      if (dr >= 0) { if (nt_kind(nt, dr) != NK_SelfNode) return 0; }
+      else {
+        while (up >= 0 && up < n && (nt_kind(nt, up) == NK_StatementsNode || nt_kind(nt, up) == NK_BeginNode)) up = par[up];
+        if (up < 0 || up >= n || nt_kind(nt, up) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, up, "expression")) != NK_SelfNode) return 0;
+        d = up;
+      }
+    }
+  }
+  else if (nt_ref(nt, d, "receiver") >= 0) return 0;
+  int h = dm && nt_is_class_or_mod_kind(nt_kind(nt, d)) ? d : par[d];
   while (h >= 0 && h < n && !nt_is_class_or_mod_kind(nt_kind(nt, h))) {
     NodeKind k = nt_kind(nt, h);
     if (nt_is_block_kind(k) || k == NK_SingletonClassNode || k == NK_DefNode) return 0;
@@ -7186,7 +7227,7 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
     else if (rself && lr_body_header(nt, par, n, id) >= 0) ani_add(&x->sites, cn, lr_body_header(nt, par, n, id));
     else anh_add(&x->unsure, cn);
     int writer = !a0 && ac >= 1 && lr_built_writer(nt, av[0]);
-    int on_inst = !a0 && rself && (is_send_family(cn) || is_method_object_maker(cn)) && lr_body_self_instance(nt, par, n, id);
+    int on_inst = !a0 && rself && (is_send_family(cn) || is_method_object_maker(cn)) && lr_body_self_instance(c, par, n, id);
     if (on_inst && modsub < 0) modsub = lr_body_module_subclassed(nt, par, n);
     on_inst = on_inst && !modsub;
     if (is_send_family(cn) || is_method_object_maker(cn)) {
@@ -7544,7 +7585,8 @@ static int lr_body_word_barred(Compiler *c, const int *par, int n, int node, LrB
    subclass (lr_body_self_unsure: the call defines on the class it runs on; so in a define_singleton_method's block,
    lr_body_dsm_unsure), for a definer the program's own method
    of its name may answer (an_user_method_reaches: Module's may never run), for a name that is not public where it
-   runs (a section's word or a visibility word around it, lr_body_def_vis; initialize and its kin), and on the instance
+   runs (a section's word or a visibility word around it, lr_body_def_vis; of a define_method the names that bar a
+   def too, lr_kin_barred, of another form initialize and its kin), and on the instance
    side where the program gives an object a singleton method or module (LrBodyNames.osg: the class the analysis
    makes of that object reads its class's methods from the start) */
 static int lr_body_extend_targets(Compiler *c, const int *par, int n, int id, int *out, int cap, int *mod);
@@ -7575,7 +7617,7 @@ static int lr_body_call_barred(Compiler *c, const int *par, int n, int node, LrB
     const char *cn;
     r->ipn_any = 0;
     for (int k = 0; !r->ipn_any && (cn = elab_call_form_name(c->nt, node, k, b, sizeof b, NULL)); k++)
-      r->ipn_any = lr_kin_name(cn, sg);
+      r->ipn_any = kind == LR_DEFINE_METHOD ? lr_kin_barred(cn, sg) : lr_kin_name(cn, sg);
     r->ipn_node = node + 1;
   }
   return r->ipn_any;

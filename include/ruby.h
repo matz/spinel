@@ -282,6 +282,8 @@ struct timespec rb_time_timespec_interval(VALUE);
 struct timeval rb_time_timeval(VALUE);
 struct timeval rb_time_interval(VALUE);
 
+double rb_cstr_to_dbl(const char *, int);
+double rb_str_to_dbl(VALUE, int);
 double rb_num2dbl(VALUE);
 VALUE rb_str_to_inum(VALUE, int, int);
 VALUE rb_cstr_to_inum(const char *, int, int);

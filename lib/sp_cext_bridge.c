@@ -678,6 +678,16 @@ VALUE rb_Float(VALUE v) {
 }
 double rb_big2dbl(VALUE v) { return rb_num2dbl(v); }
 double rb_float_value(VALUE v) { return rb_num2dbl(v); }
+extern sp_float sp_str_to_f_cruby(const char *);
+extern sp_float sp_str_to_f_strict(const char *);
+double rb_str_to_dbl(VALUE value,int strict) {
+    const char *bytes=RSTRING_PTR(value);
+    return strict ? sp_str_to_f_strict(bytes) : sp_str_to_f_cruby(bytes);
+}
+double rb_cstr_to_dbl(const char *text,int strict) {
+    if(!strict)return sp_str_to_f_cruby(text);
+    return rb_str_to_dbl(rb_utf8_str_new_cstr(text),strict);
+}
 double rb_num2dbl(VALUE value) { return sp_cext_num2dbl(sp_cext_rbval(value)); }
 VALUE rb_rational_num(VALUE v) { return sp_cext_value(sp_cext_rational_num(sp_cext_rbval(v))); }
 VALUE rb_rational_den(VALUE v) { return sp_cext_value(sp_cext_rational_den(sp_cext_rbval(v))); }

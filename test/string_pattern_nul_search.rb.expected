@@ -12,3 +12,17 @@ nil
 [195, 169, 0]
 "a\u0000b"
 []
+Encoding::CompatibilityError
+[195, 169]
+true
+Encoding::CompatibilityError
+[195, 169]
+true
+Encoding::CompatibilityError
+[195, 169]
+true
+Encoding::CompatibilityError
+[255]
+true
+"ASCII-8BIT"
+"UTF-8"

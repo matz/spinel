@@ -2467,10 +2467,10 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
        String with its bytes */
     int tk = ++g_tmp;
     buf_puts(b, " "); emit_root_str_node(c, argv[0], 0, tk, "", b);
-    /* the answer is copied before the cut, which can rewrite the bytes the
-       key reads when the key is the receiver itself (`s.slice!(s)`) */
-    buf_printf(b, " const char *_hit%d = NULL; SP_GC_ROOT_STR(_hit%d);"
-                  " if (_t%d && sp_str_include(%s, _t%d)) { _hit%d = sp_str_dup(_t%d);", tk, tk, tk, cs.p, tk, tk, tk);
+    /* Share String#[]'s compatibility and byte search. Its result is
+       already a copy, even when the key is the receiver itself. */
+    buf_printf(b, " const char *_hit%d = sp_String_cstr_nil(sp_str_slice_key(%s, _t%d));"
+                  " SP_GC_ROOT_STR(_hit%d); if (_hit%d) {", tk, cs.p, tk, tk, tk);
     /* sub would set `$~`, which slice! leaves alone; a program that never
        reads it has sub record nothing */
     if (g_cgp.reads_match_regs)

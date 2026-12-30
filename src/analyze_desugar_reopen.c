@@ -1378,6 +1378,19 @@ int desugar_eval_block_self_param(Compiler *c) {
   }
   return changed;
 }
+/* The empty reopening gives a builtin exception class a place for
+   singleton methods. Instance methods need their own visibility checks
+   before the class_eval runs. */
+static int bce_exception_singletons(const NodeTable *nt, int recv, int body) {
+  if (nt_kind(nt, recv) != NK_ConstantReadNode || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const char *name = nt_str(nt, recv, "name");
+  if (!name || !is_builtin_exception_name(name)) return 0;
+  int n = 0;
+  const int *bb = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++)
+    if (nt_kind(nt, bb[i]) != NK_DefNode || nt_kind(nt, nt_ref(nt, bb[i], "receiver")) != NK_SelfNode) return 0;
+  return n > 0;
+}
 int desugar_builtin_class_eval(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -1412,9 +1425,11 @@ int desugar_builtin_class_eval(Compiler *c) {
         (void)nt_call_args(nt, st, &an);
         if (an || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 || an_block_captures(nt, blk, 0)) continue;
         int recv = nt_ref(nt, st, "receiver");
-        if (!bce_target(nt, recv, &is_mod)) continue;
         int body = nt_ref(nt, blk, "body"), bn2 = 0;
+        int exc = !bce_target(nt, recv, &is_mod);
+        if (exc && !bce_exception_singletons(nt, recv, body)) continue;
         int in_def = bce_in_method_body(c, st);
+        if (exc && !in_def) continue;
         if (in_def) changed |= bce_drop_undef_before_def(nt, body);
         const int *bb2 = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn2) : NULL;
         if (!bn2 || nt_kind(nt, bb2[bn2 - 1]) != NK_DefNode || !nt_str(nt, bb2[bn2 - 1], "name")) continue;
@@ -1424,9 +1439,10 @@ int desugar_builtin_class_eval(Compiler *c) {
         /* ...but one of defs alone in a method body stays where it runs, as on a class of the program's
            (class_eval_reopen_class), which places each def at the call: the reopening taken to the start is an empty
            one, for the builtin's class */
-        int defs_only = in_def;
+        int defs_only = in_def, singleton_only = 1;
         for (int i = 0; i < bn2 && defs_only; i++) {
           int rv = nt_ref(nt, bb2[i], "receiver");
+          if (rv < 0) singleton_only = 0;
           defs_only = nt_kind(nt, bb2[i]) == NK_DefNode && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode);
         }
         if (defs_only) {
@@ -1434,6 +1450,12 @@ int desugar_builtin_class_eval(Compiler *c) {
             if (nt_ref(nt, bb2[i], "receiver") >= 0)
               nt_node_set_int(nt, bb2[i], "bce_class_self", 1);
           int empty = nt_new_node(nt, "StatementsNode");
+          /* desugar_builtin_reopen_methods drops an empty reopening of
+             these classes. Keep the class for the singleton defs at st. */
+          if (empty >= 0 && singleton_only && mo_guard_class(nt_str(nt, recv, "name"))) {
+            int keep = fwd_new_node_like(nt, st, "NilNode");
+            nt_node_set_arr(nt, empty, "body", &keep, 1);
+          }
           int rn0 = empty >= 0 ? bce_reopening(nt, st, recv, is_mod, empty) : -1;
           if (rn0 >= 0) { hoist[nh++] = rn0; changed = 1; }
           nt_node_set_int(nt, st, "bce_in_def", 1);   /* (desugar_builtin_reopen_self_calls: its defs' bare calls) */

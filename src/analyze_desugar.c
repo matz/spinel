@@ -37313,7 +37313,7 @@ static void cdef_add(CondDef x, CondDef **v, int *n, int *cap) {
   x.path = sp_xstrdup(x.path);
   (*v)[(*n)++] = x;
 }
-static const char *mo_guard_class(const char *cn);
+/* mo_guard_class is declared in analyze_internal.h. */
 /* Does def d's class node reopen a builtin class (an_reopens_builtin), and is
    it that builtin class itself: a header at the top
    level (d's path is the class's own, `/Range`, or a block's in its body,
@@ -75436,7 +75436,7 @@ static int mo_proc_aliases_builtin(const NodeTable *nt, int n0) {
   return 0;
 }
 
-static const char *mo_guard_class(const char *cn) {
+const char *mo_guard_class(const char *cn) {
   /* Hash, Time and Range reopenings are modelled directly (a typed receiver
      dispatches to the reopening's own method, a boxed one through the
      dispatch key, and respond_to? sees them): the guard form is for the

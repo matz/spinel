@@ -2580,6 +2580,7 @@ int cg_def(NodeTable *nt, int like, const char *mname, const char *op,
            char **names, int nn, const char *mod, const char *rbn, int plain);
 int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
 int fwd_new_node_like(NodeTable *nt, int like, const char *ty);
+const char *mo_guard_class(const char *cn);
 char **inh_qualified_names(const NodeTable *nt, const int *parent, int n0, char ***qsuper);
 int inh_scope_of(const NodeTable *nt, const int *parent, int id);
 const char *sym_or_str_literal(const NodeTable *nt, int node);

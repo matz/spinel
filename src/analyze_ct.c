@@ -3273,6 +3273,7 @@ static void ct_write_literal(CtBind *b, int id, Mv mv, int arr) {
   if (file >= 0) nt_node_set_int(nt, id, "node_file", file);
   if (col >= 0) nt_node_set_int(nt, id, "node_col", col);
 }
+static const char *ct_hidden_name(CtBind *b, int tmp);
 static int ct_str_exposed(const CtEnv *e, const char *s);
 /* The kept block of define_method b->each reads local id of a loop's block it ran in: the value of that round, which
    no later statement of the round wrote (ct_fx_round). One a literal spells: no String but a frozen literal's, or
@@ -3286,6 +3287,14 @@ static int ct_bind_round(CtBind *b, int id, int lv, int par, int gpar) {
   if (!r || ((!b->residual || lv > 0) && (r->lost || !r->done)) || nt_kind(nt, par) == NK_DefinedNode || nt_kind(nt, par) == NK_BlockArgumentNode) return 0;
   int bytes = nt_kind(nt, par) == NK_StatementsNode && nt_kind(nt, gpar) == NK_EmbeddedStatementsNode;
   MvKind k = r->v.k;
+  /* (one a hidden local of the call's statements holds, which stands outside the loops: `old = instance_method(n)`) */
+  if (k == MV_REF && r->v.i < 0) {
+    if (b->apply) {
+      ct_prom_spell(b->nt, id, ct_hidden_name(b, (int)-r->v.i));
+      nt_node_set_int(b->nt, id, "depth", lv);
+    }
+    return 1;
+  }
   if (k == MV_STR ? !(r->v.frozen && r->v.lit) && !(bytes && ((b->residual && lv == 0) || !ct_str_exposed(b->e, r->v.s)))
                   : k != MV_NIL && k != MV_TRUE && k != MV_FALSE && k != MV_INT && k != MV_SYM && k != MV_FLT) return 0;
   if (b->apply) ct_write_literal(b, id, r->v, 0);
@@ -3305,7 +3314,6 @@ static int ct_read_later(const CtBind *b, const char *nm) {
   return 0;
 }
 
-static const char *ct_hidden_name(CtBind *b, int tmp);
 static int ct_bind_read(CtBind *b, int id, int lv, int par, int gpar) {
   NodeTable *nt = b->nt;
   const char *nm = nt_str(nt, id, "name");
@@ -3689,7 +3697,7 @@ static int ct_tmp_read(const CtEnv *e, int tmp) {
 }
 
 /* is effect f a local's write of `instance_method(name)` itself, not of a local that holds one (`copy = orig`)? */
-static int ct_fx_takes_method(const CtFx *f) { return f->k == CT_FX_LOCAL && f->val.k == CT_METHOD && f->nfold > 0; }
+static int ct_fx_takes_method(const CtFx *f) { return ((f->k == CT_FX_LOCAL && f->val.k == CT_METHOD) || f->k == CT_FX_CODE) && f->nfold > 0; }
 
 /* is effect f one the call's statements carry: a definition, a residual,
    the write of a promoted local, or a method taken, which raises where a
@@ -3781,7 +3789,7 @@ static int ct_relied_redefined(Compiler *c, const NodeTable *nt, const CtEnv *e,
 static int ct_ivar_outrun(Compiler *c, const CtEnv *e) {
   for (int f = 0; f < e->ivar_used && f < e->nfx; f++)
     if ((e->fx[f].k == CT_FX_RESIDUAL && elab_stmt_sends_computed(c, e->fx[f].site)) ||
-        (e->fx[f].k == CT_FX_CODE && elab_stmt_sends_computed(c, e->fx[f].block)) ||
+        (e->fx[f].k == CT_FX_CODE && !e->fx[f].nfold && elab_stmt_sends_computed(c, e->fx[f].block)) ||
         (e->fx[f].k == CT_FX_CONST_SET && e->fx[f].vcode && elab_stmt_sends_computed(c, e->fx[f].vcode - 1)))
       return 1;
   return 0;
@@ -3984,6 +3992,7 @@ static NtWalkAction ct_code_stays_cb(const NodeTable *nt, int id, int depth, voi
 }
 static int ct_code_expr(NodeTable *nt, const CtFx *f) {
   int x = f->block;
+  if (f->nfold) return x;   /* (`instance_method(n)`, n the name the run knows) */
   if (nt_kind(nt, x) == NK_BlockNode) {
     if (nt_ref(nt, x, "parameters") >= 0) return -1;
     x = nt_ref(nt, x, "body");
@@ -3994,11 +4003,13 @@ static int ct_code_expr(NodeTable *nt, const CtFx *f) {
   if (!ct_block_closed(nt, x, 0) || nt_walk_preorder(nt, x, ct_code_stays_cb, NULL) || host_prewalk_shape(nt, &x, 1) >= 0) return -1;
   return x;
 }
+static void ct_write_folds(NodeTable *nt, const CtFx *f, int code, int copy);
 static int ct_code_stmt(CtBind *b, int call, const CtFx *f) {
   NodeTable *nt = b->nt;
   int x = ct_code_expr(nt, f), n = 0;
   const int *b_arr = nt_kind(nt, x) == NK_StatementsNode ? nt_arr(nt, x, "body", &n) : NULL;
   int v = nt_clone_subtree(nt, n == 1 ? b_arr[0] : x);
+  ct_write_folds(nt, f, x, v);
   if (b_arr && n != 1) {
     int pr = ct_node_at(nt, "ParenthesesNode", call);
     nt_node_set_ref(nt, pr, "body", v);

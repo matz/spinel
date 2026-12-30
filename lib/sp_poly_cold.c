@@ -660,6 +660,48 @@ static sp_RbVal sp_cext_array_recv(sp_RbVal v) {
 }
 sp_int sp_cext_ary_len(sp_RbVal ary) { return sp_poly_arr_len(sp_cext_array_recv(ary)); }
 sp_RbVal sp_cext_ary_get(sp_RbVal ary, sp_int i) { return sp_poly_arr_get(sp_cext_array_recv(ary), i); }
+static int sp_cext_sort_cmp(const void *pa, const void *pb, sp_sort_ctx *ctx) {
+  (void)ctx;
+  sp_RbVal a = *(const sp_RbVal *)pa, b = *(const sp_RbVal *)pb;
+  VALUE result = rb_yield_values(2, sp_cext_value(a), sp_cext_value(b));
+  sp_int c = sp_poly_cmp_ans(sp_cext_rbval(result), a, b);
+  return c < 0 ? -1 : c > 0;
+}
+/* A typed Array is reordered where it stands, so its other holders see it:
+   the new order is made in a poly copy and stored back. The copy also keeps
+   a comparison block from changing the elements the merge reads. */
+static sp_PolyArray *sp_cext_ary_copy(sp_RbVal ary) {
+  return ary.cls_id == SP_BUILTIN_POLY_ARRAY ? sp_PolyArray_dup((sp_PolyArray *)ary.v.p) : sp_poly_to_poly_array(ary);
+}
+static void sp_cext_ary_refill(sp_RbVal ary, sp_PolyArray *from) {
+  if (ary.cls_id == SP_BUILTIN_POLY_ARRAY) { sp_PolyArray_replace((sp_PolyArray *)ary.v.p, from); return; }
+  /* sp_poly_arr_set and sp_poly_pop have no Symbol Array arm */
+  if (ary.cls_id == SP_BUILTIN_SYM_ARRAY) { sp_poly_arr_writeback(ary, from); return; }
+  for (sp_int i = 0; i < from->len; i++) sp_poly_arr_set(ary, i, from->data[i]);
+  while (sp_poly_arr_len(ary) > from->len) (void)sp_poly_pop(ary);
+}
+sp_RbVal sp_cext_ary_sort(sp_RbVal ary, int block, int inplace) {
+  ary = sp_cext_array_recv(ary);
+  if (inplace && sp_poly_frozen(ary)) sp_raise_frozen_array_v(ary);
+  SP_GC_ROOT_RBVAL(ary);
+  sp_PolyArray *copy = sp_cext_ary_copy(ary);
+  SP_GC_ROOT(copy);
+  if (block) _sp_poly_msort(copy, sp_cext_sort_cmp, NULL);
+  else sp_PolyArray_sort_bang(copy);
+  if (!inplace) return sp_box_poly_array(copy);
+  sp_cext_ary_refill(ary, copy);
+  return ary;
+}
+sp_RbVal sp_cext_ary_reverse(sp_RbVal ary) {
+  ary = sp_cext_array_recv(ary);
+  if (sp_poly_frozen(ary)) sp_raise_frozen_array_v(ary);
+  SP_GC_ROOT_RBVAL(ary);
+  sp_PolyArray *copy = sp_cext_ary_copy(ary);
+  SP_GC_ROOT(copy);
+  sp_PolyArray_reverse_bang(copy);
+  sp_cext_ary_refill(ary, copy);
+  return ary;
+}
 /* A block can hand C a typed Array. Compact the same Array so Ruby
    aliases see the deletion, and keep the last matching element (2 when
    the search argument is 2.0). */
@@ -10174,6 +10216,8 @@ void sp_poly_arr_writeback(sp_RbVal orig, sp_PolyArray *work) { orig = sp_arr_re
   SP_GC_ROOT_RBVAL(orig);
   SP_GC_ROOT(work);
   if (orig.tag != SP_TAG_OBJ || !work) return;
+  /* (a typed array is emptied and refilled below: a block that froze it raises before that) */
+  if (orig.cls_id != SP_BUILTIN_POLY_ARRAY && sp_poly_frozen(orig) && sp_poly_arr_len(orig) > 0) sp_raise_frozen_array_v(orig);
   /* a typed array that became (or had become) a general one takes the
      working copy's elements */
   if (orig.cls_id == SP_BUILTIN_POLY_ARRAY && orig.v.p && orig.v.p != (void *)work) {

@@ -19824,7 +19824,10 @@ int proc_lit_carrier(Compiler *c, int v, int lit) {
    went into a String-keyed Hash as a NULL String. Returns 1 on a change. */
 static int widen_call_recv_hash(Compiler *c, int recv, TyKind kt, TyKind vt) {
   TyKind rt = infer_type(c, recv);
-  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH || kt == TY_UNKNOWN || vt == TY_UNKNOWN) return 0;
+  if (kt == TY_UNKNOWN || vt == TY_UNKNOWN) return 0;
+  /* (a boxed answer, `def cache(k) = k::CACHE` over Hashes of several kinds: each that cannot hold the store) */
+  if (rt == TY_POLY) return widen_boxed_store_hash_sources(c, recv, kt, vt, 0);
+  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH) return 0;
   /* (a boxed value is exempt, as for an ivar's Hash: the typed setter
      converts it at run time, #651) */
   if (vt == TY_POLY) vt = ty_hash_val(rt);
@@ -34641,6 +34644,7 @@ int kernel_open_as_file(Compiler *c, int id) {
   int base = nt->count, file = nt_new_node(nt, "ConstantReadNode");
   nt_node_set_str(nt, file, "name", "File");
   nt_node_set_ref(nt, id, "receiver", file);
+  nt_node_set_int(nt, id, "kernel_open", 1);   /* Kernel.open accepts only a path. */
   nt_mark_builtin_call(nt, id);
   comp_stamp_scope_from(c, base, id);
   int an = 0;
@@ -38303,8 +38307,10 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       if (cid >= 0) mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
     }
     /* A class in a variable (`k.with_text { }`): the class methods of the name it can run. Not one written, the arm
-       `Dir.glob(a) { }` of a call split by class: a method of another class yields nothing to it. */
-    if (mi < 0 && rt0 == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv))) {
+       `Dir.glob(a) { }` of a call split by class: a method of another class yields nothing to it. (Nor does one yield
+       to a `self.then { }` the plan gives no method of the program's, which is Kernel's.) */
+    if (mi < 0 && rt0 == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        !(is_tap_alias(name) && cplan_user_fresh(c, id).mi < 0)) {
       int found = -1;
       if (yielding_cmethods(c, id, name, &found) > 1) { *out_changed |= block_params_box(c, block); return 1; }
       /* (a container it yields is of the proc form's kind, which the block is a Proc for) */
@@ -39217,6 +39223,7 @@ static TyKind ibp_iter_elem_type(Compiler *c, const NodeTable *nt, int id, int b
   if (sp_streq(name, "step") && rt == TY_FLOAT_RANGE && ibp_float_range_float_step(c, nt, id))
     return TY_FLOAT;
   if (rt == TY_STR_RANGE && is_range_member_walk(name)) return TY_STRING;
+  if (rt == TY_TIME_RANGE && sp_streq(name, "step")) return TY_TIME;
   if (rt == TY_OBJ_RANGE && is_range_member_walk(name)) return TY_POLY;
   if (sp_streq(name, "step") && (rt == TY_RATIONAL || rt == TY_BIGINT ||
                                  (rt == TY_POLY && an_rat_value(c, recv))))

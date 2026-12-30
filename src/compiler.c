@@ -821,6 +821,7 @@ static void comp_class_free(ClassInfo *ci) {
 static void comp_static_caches_free(Compiler *c);
 int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out) = NULL;
 int g_scopes_settled = 0;
+const char *g_ext_init_name = NULL;
 const char *g_ext_entries = NULL;
 const char *g_ext_classes = NULL;      /* --ext-class: classes whose instance methods the library exports by name */
 static unsigned char *g_breopen;

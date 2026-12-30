@@ -545,6 +545,10 @@ def section_compile(checks, root, _prefix, _sources)
   out, err, st = run(calc, "Ruby", writer, dir: File.dirname(calc))
   checks << ["compile: OpenStruct reports the writer of a member",
              st.success? && out.lines.include?("#{writer} = true\n") && err.empty?, out + err]
+  expr = '[(2**63 - 1).succ, (2**63 - 1).next, (-2**63).pred] == [2**63, 2**63, -2**63 - 1]'
+  out, err, st = run(calc, "Ruby", expr, dir: File.dirname(calc))
+  checks << ["compile: Integer steps promote at the int64 endpoints",
+             st.success? && out.lines.include?("#{expr} = true\n") && err.empty?, out + err]
   out, err, st = run(calc, "--irb", "2", dir: File.dirname(calc))
   checks << ["compile: the binary has no option, each argument is in ARGV",
              st.success? && out.start_with?("hello, --irb\n2 = 2\n{\"args\":2}\n") && err.empty?, out + err]
@@ -1124,7 +1128,7 @@ def section_select(checks, root, _prefix, _sources)
   want_frame, = Open3.capture2("ruby", "bin/erb_frame.rb", chdir: dir)
   _, err, st = run(XPIN, "compile", "--select", "bin/erb_frame.rb", "-o", "erb_frame", dir: dir)
   checks << ["select: a program whose class has methods with the names of the locals of an ERB",
-             st.success? && err.lines.last.start_with?("xpin: built erb_frame with the interpreter for those 8 places in "), err]
+             st.success? && err.lines.last.start_with?("xpin: built erb_frame with the interpreter for those 11 places in "), err]
   # The template does not have the frame of the method: with an
   # argument, the program expects the differences that the build tells.
   out, err, st = run(File.join(dir, "erb_frame"), "differences", dir: dir)

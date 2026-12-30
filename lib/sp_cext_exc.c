@@ -83,6 +83,12 @@ VALUE rb_exc_new(VALUE klass, const char *message, long length) {
 VALUE rb_exc_new_cstr(VALUE klass, const char *message) {
     return rb_exc_new(klass, message, (long)strlen(message));
 }
+VALUE rb_exc_new_str(VALUE klass, VALUE message) {
+    StringValue(message);
+    const char *text = sp_exc_msg_given(RSTRING_PTR(message));
+    SP_GC_ROOT_STR(text);
+    return new_exception(class_name(klass), text);
+}
 const char *sp_poly_to_s(sp_RbVal);
 const char *sp_poly_inspect(sp_RbVal);
 /* printf's conversions, plus CRuby's "%"PRIsVALUE: an integer conversion

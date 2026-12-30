@@ -500,6 +500,18 @@ int sp_cext_hash_find(sp_RbVal hash, sp_RbVal key, sp_RbVal *value) {
   *value = sp_poly_index_poly(hash, key);
   return 1;
 }
+sp_RbVal sp_cext_hash_fetch(sp_RbVal hash, sp_RbVal key) {
+  sp_RbVal value;
+  if (sp_cext_hash_find(hash, key, &value)) return value;
+  sp_exc_stage_recv(hash);
+  sp_raise_key_not_found(key);
+}
+static sp_RbVal sp_hash_remove_entry(sp_RbVal, sp_RbVal);
+/* CRuby's rb_hash_delete removes the entry even on a frozen Hash. */
+sp_RbVal sp_cext_hash_delete(sp_RbVal hash, sp_RbVal key) {
+  sp_cext_hash_check(hash);
+  return sp_hash_remove_entry(hash, key);
+}
 sp_RbVal sp_cext_hash_copy(sp_RbVal hash) { sp_cext_hash_check(hash); return sp_poly_dup(hash, 0); }
 void sp_cext_hash_empty(sp_RbVal hash) {
   if (hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH) sp_raise_cls("TypeError", "expected a widened Hash");
@@ -618,6 +630,7 @@ void sp_cext_hidden_set(sp_RbVal o, sp_sym name, sp_RbVal value) {
 sp_RbVal sp_cext_freeze(sp_RbVal v) {
   return sp_poly_freeze(v);
 }
+sp_RbVal sp_cext_ary_shift(sp_PolyArray *ary) { return sp_PolyArray_shift(ary); }
 /* rb_ary_delete: every element == item goes, and the answer is item, or nil
    when none was there */
 sp_RbVal sp_cext_ary_delete(sp_RbVal ary, sp_RbVal item) {
@@ -714,6 +727,16 @@ void sp_cext_hash_set(sp_RbVal hash, sp_RbVal key, sp_RbVal value) {
     sp_raise_cls("TypeError", "expected a widened Hash");
   if(sp_gc_is_frozen(hash.v.p))sp_raise_frozen_hash_at(hash.v.p,SP_BUILTIN_POLY_POLY_HASH);
   sp_PolyPolyHash_set(hash.v.p,key,value);
+}
+void sp_cext_hash_set_default(sp_RbVal hash, sp_RbVal value) {
+  if (hash.tag != SP_TAG_OBJ || hash.cls_id != SP_BUILTIN_POLY_POLY_HASH)
+    sp_raise_cls("TypeError", "expected a widened Hash");
+  sp_PolyPolyHash *h = hash.v.p;
+  /* RHASH_SET_IFNONE writes the slot even on a frozen Hash. */
+  sp_gc_wb(h);
+  h->dproc = NULL;
+  h->dproc_self = NULL;
+  h->default_v = value;
 }
 #endif
 

@@ -2108,7 +2108,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     if (npc > 0) return g_gsub_dispatch_id == id ? 0 : emit_gsub_block_split(c, id, recv, b);
   }
   int argc; const int *argv = nt_call_args(nt, id, &argc);
-  if (argc != 1) return 0;
+  if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode) return 0;   /* (a whole list is no pattern) */
   int reidx = re_lit_index(c, argv[0]);
   int strpat = 0, dynre = 0, polypat = 0;
   if (reidx < 0) {
@@ -15135,7 +15135,7 @@ static int disp_delegated_oint(Compiler *c, int cid, const char *name, int is_vi
   const int *ds = comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
     if (c->classes[ds[i]].unreferenced) continue;
-    int kmi = call_target(c, call_id, ds[i], name, 0, NULL);
+    int kmi = cplan_method_target(c, call_id, ds[i], name, 0, NULL);
     if (kmi >= 0 && disp_arm_oint_or_nil(&c->scopes[kmi])) return 1;
   }
   return 0;

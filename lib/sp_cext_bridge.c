@@ -42,6 +42,7 @@ VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 VALUE rb_cSymbol, rb_cNumeric;
 sp_RbVal (*sp_cext_class_lookup_fn)(const char *);
+const char *(*sp_cext_mod_name_fn)(sp_Class);
 void *(*sp_cext_object_alloc_fn)(int);
 void *(*sp_cext_class_alloc_fn)(int);
 static sp_cext_extension *binding;
@@ -99,6 +100,12 @@ const char *rb_class2name(VALUE klass) {
         return sp_class_is_module_fn && sp_class_is_module_fn(attached) ? "Module" : "Class";
     }
     return class_name(klass);
+}
+VALUE rb_mod_name(VALUE klass) {
+    sp_RbVal value=sp_cext_rbval(klass);
+    if(value.tag!=SP_TAG_CLASS) rb_raise(rb_eTypeError,"class or module expected");
+    if(!sp_cext_mod_name_fn) sp_raise_cls("RuntimeError","C extension class name hook is missing");
+    return sp_cext_value(sp_box_nullable_str_new(sp_cext_mod_name_fn(sp_unbox_class(value))));
 }
 static VALUE lookup(const char *name) {
     if (!sp_cext_class_lookup_fn) sp_raise_cls("RuntimeError", "C extension class hook is missing");
@@ -940,6 +947,12 @@ long sp_cext_string_len(VALUE v) {
 }
 VALUE rb_str_cat(VALUE v,const char *s,long len) { if(len<0)rb_raise(rb_eArgError,"negative string size");sp_String_append_n(string(v),s,(size_t)len);return v; }
 VALUE rb_str_cat_cstr(VALUE v,const char *s) { return rb_str_cat(v,s,(long)strlen(s)); }
+extern sp_RbVal sp_poly_str_shl_builtin(sp_RbVal,sp_RbVal);
+VALUE rb_str_concat(VALUE v,VALUE other) {
+    (void)string(v);
+    sp_poly_str_shl_builtin(sp_cext_rbval(v),sp_cext_rbval(other));
+    return v;
+}
 static sp_String *writable_string(VALUE v) {
     sp_String *s=string(v);
     if(sp_String_is_immutable(s))sp_raise_frozen_str(s->data);
@@ -984,6 +997,8 @@ VALUE rb_str_buf_new(long capacity) {
     return sp_cext_value(sp_box_obj(cext_str_alloc(NULL,0,capacity,1),SP_BUILTIN_STRBUF));
 }
 extern const char *sp_str_sub_range(const char *,sp_int,sp_int);
+extern sp_int sp_str_length(const char *);
+extern size_t sp_utf8_byte_offset(const char *,sp_int);
 /* a new shared String of these bytes in the encoding of `like` */
 static VALUE string_like(const char *bytes,long len,const char *like) {
     int mode=sp_str_encoding_mode_of(like);
@@ -997,9 +1012,20 @@ VALUE rb_str_substr(VALUE v,long beg,long len) {
     if(!part)return Qnil;
     return string_like(part,(long)sp_str_byte_len(part),bytes);
 }
+long rb_str_strlen(VALUE v) { return (long)sp_str_length(RSTRING_PTR(v)); }
+VALUE rb_str_length(VALUE v) { return LONG2NUM(rb_str_strlen(v)); }
+long rb_str_offset(VALUE v,long pos) { return (long)sp_utf8_byte_offset(RSTRING_PTR(v),pos); }
 VALUE rb_str_dup(VALUE v) {
     const char *bytes=RSTRING_PTR(v);
     return string_like(bytes,RSTRING_LEN(v),bytes);
+}
+VALUE rb_str_new_shared(VALUE v) { return rb_str_dup(v); }
+VALUE rb_str_new_static(const char *s,long n) { return rb_str_new(s,n); }
+VALUE rb_str_subseq(VALUE v,long beg,long len) {
+    long size=RSTRING_LEN(v);
+    if(beg<0 || beg>size || len<0 || len>size-beg)return Qnil;
+    const char *bytes=RSTRING_PTR(v);
+    return string_like(bytes+beg,len,bytes);
 }
 VALUE rb_str_replace(VALUE v,VALUE from) {
     sp_String *s=writable_string(v);
@@ -1030,14 +1056,30 @@ VALUE rb_hash_aset(VALUE hash,VALUE key,VALUE value) {
     sp_cext_hash_set(sp_cext_rbval(hash),sp_cext_rbval(key),sp_cext_rbval(value));
     return value;
 }
+void rb_hash_bulk_insert(long n,const VALUE *items,VALUE hash) {
+    if(n<0 || n%2)rb_raise(rb_eArgError,"expected key-value pairs");
+    for(long i=0;i<n;i+=2)rb_hash_aset(hash,items[i],items[i+1]);
+}
 size_t sp_cext_hash_size(VALUE hash) { return (size_t)sp_cext_hash_len(sp_cext_rbval(hash)); }
+size_t rb_hash_size_num(VALUE hash) { return sp_cext_hash_size(hash); }
+VALUE rb_hash_size(VALUE hash) { return SIZET2NUM(rb_hash_size_num(hash)); }
 VALUE rb_hash_lookup2(VALUE hash,VALUE key,VALUE fallback) {
     sp_RbVal value;
     return sp_cext_hash_find(sp_cext_rbval(hash),sp_cext_rbval(key),&value) ? sp_cext_value(value) : fallback;
 }
+VALUE rb_hash_fetch(VALUE hash,VALUE key) {
+    return sp_cext_value(sp_cext_hash_fetch(sp_cext_rbval(hash),sp_cext_rbval(key)));
+}
+VALUE rb_hash_delete(VALUE hash,VALUE key) {
+    return sp_cext_value(sp_cext_hash_delete(sp_cext_rbval(hash),sp_cext_rbval(key)));
+}
 VALUE rb_hash_lookup(VALUE hash,VALUE key) { return rb_hash_lookup2(hash,key,Qnil); }
 VALUE rb_hash_dup(VALUE hash) {
     return sp_cext_value(sp_cext_hash_copy(sp_cext_rbval(hash)));
+}
+VALUE rb_hash_set_ifnone(VALUE hash,VALUE value) {
+    sp_cext_hash_set_default(sp_cext_rbval(hash),sp_cext_rbval(value));
+    return hash;
 }
 VALUE rb_hash_clear(VALUE hash) { sp_cext_hash_empty(sp_cext_rbval(hash)); return hash; }
 VALUE rb_hash_freeze(VALUE hash) { return rb_obj_freeze(hash); }
@@ -1061,6 +1103,13 @@ VALUE rb_ary_new_capa(long capacity) {
     return sp_cext_value(sp_box_poly_array(capacity>0?sp_PolyArray_new_cap((sp_int)capacity):sp_PolyArray_new()));
 }
 VALUE rb_ary_push(VALUE v,VALUE item) { sp_PolyArray_push(array(v),sp_cext_rbval(item));return v; }
+VALUE rb_ary_cat(VALUE ary,const VALUE *items,long n) {
+    if(n<0)rb_raise(rb_eArgError,"negative array size");
+    sp_PolyArray *a=array(ary);
+    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
+    for(long i=0;i<n;i++)sp_PolyArray_push(a,sp_cext_rbval(items[i]));
+    return ary;
+}
 VALUE rb_ary_new_from_values(long n,const VALUE *values) {
     if(n<0)rb_raise(rb_eArgError,"negative array size");
     if((uintmax_t)n>SIZE_MAX/sizeof(sp_RbVal))rb_raise(rb_eArgError,"array size too big");
@@ -1084,6 +1133,19 @@ VALUE rb_ary_pop(VALUE v) {
     if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
     return a->len ? sp_cext_value(a->data[--a->len]) : Qnil;
 }
+VALUE rb_ary_shift(VALUE ary) {
+    return sp_cext_value(sp_cext_ary_shift(array(ary)));
+}
+VALUE rb_ary_unshift(VALUE ary,VALUE item) {
+    sp_PolyArray_insert(array(ary),0,sp_cext_rbval(item));
+    return ary;
+}
+VALUE rb_ary_clear(VALUE ary) {
+    sp_PolyArray *a=array(ary);
+    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
+    a->len=0;
+    return ary;
+}
 void rb_ary_store(VALUE v,long index,VALUE item) {
     sp_PolyArray *a=array(v);
     if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
@@ -1093,6 +1155,18 @@ void rb_ary_store(VALUE v,long index,VALUE item) {
     while(a->len<index)sp_PolyArray_push(a,sp_box_nil());
     if(index==a->len)sp_PolyArray_push(a,value);
     else { sp_gc_wb(a);a->data[index]=value; }
+}
+VALUE rb_ary_resize(VALUE ary,long size) {
+    sp_PolyArray *a=array(ary);
+    if(size<0)rb_raise(rb_eArgError,"negative array size");
+    if((uintmax_t)size>SIZE_MAX/sizeof(sp_RbVal))rb_raise(rb_eArgError,"array size too big");
+    if(a->frozen)sp_raise_frozen_array_at(a,SP_BUILTIN_POLY_ARRAY);
+    if(size>a->len)rb_ary_store(ary,size-1,Qnil);
+    else a->len=(sp_int)size;
+    return ary;
+}
+VALUE rb_ary_delete_at(VALUE ary,long index) {
+    return sp_cext_value(sp_PolyArray_delete_at(array(ary),(sp_int)index));
 }
 /* A new Array of the elements from begin, as CRuby's rb_ary_subseq: nil when
  * begin is past the end or either bound is negative. */
@@ -1107,6 +1181,9 @@ VALUE rb_ary_subseq(VALUE v,long begin,long length) {
     slice->len=(sp_int)length;
     return sp_cext_value(sp_box_poly_array(slice));
 }
+VALUE rb_ary_dup(VALUE ary) { return rb_ary_subseq(ary,0,RARRAY_LEN(ary)); }
+VALUE rb_ary_freeze(VALUE ary) { return rb_obj_freeze(ary); }
+VALUE rb_assoc_new(VALUE key,VALUE value) { return rb_ary_new_from_args(2,key,value); }
 VALUE rb_hash_aref(VALUE hash,VALUE key) { return sp_cext_value(sp_cext_hash_get(sp_cext_rbval(hash),sp_cext_rbval(key))); }
 VALUE rb_ary_entry(VALUE v,long i) { sp_PolyArray *a=array(v);if(i<0)i+=a->len;return i<0||i>=a->len?Qnil:sp_cext_value(a->data[i]); }
 long sp_cext_array_len(VALUE v) { return (long)array(v)->len; }
